@@ -1,11 +1,11 @@
 /* =============================================================================
-   effects.js - theme toggle (light/dark/system) + tab switchers + clipboard copy
+   effects.js — theme controller (archival paper default), copy, tabs, TOC spy
    ============================================================================= */
 (function () {
   "use strict";
 
-  var THEME_KEY = "secvec:theme";
-  var root = document.documentElement;
+  const THEME_KEY = "secvec:theme";
+  const root = document.documentElement;
 
   function getSystem() {
     return (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)
@@ -14,19 +14,27 @@
   }
 
   function applyTheme(pref) {
-    var effective = pref === "system" ? getSystem() : pref;
+    const effective = pref === "system" ? getSystem() : pref;
     root.setAttribute("data-theme", effective);
     root.setAttribute("data-theme-pref", pref);
-    var btn = document.getElementById("theme-toggle");
+    const btn = document.getElementById("theme-toggle");
     if (btn) {
-      var labels = { light: "Theme: light", dark: "Theme: dark", system: "Theme: system (auto)" };
-      btn.title = labels[pref] || labels.system;
-      btn.setAttribute("aria-label", labels[pref] || labels.system);
+      const labels = {
+        light: "Theme: archival paper (light)",
+        dark: "Theme: archival obsidian (dark)",
+        system: "Theme: follow system"
+      };
+      btn.title = labels[pref] || labels.light;
+      btn.setAttribute("aria-label", labels[pref] || labels.light);
     }
   }
 
   function getStored() {
-    try { return localStorage.getItem(THEME_KEY) || "system"; } catch (e) { return "system"; }
+    try {
+      return localStorage.getItem(THEME_KEY) || "light";
+    } catch (e) {
+      return "light";
+    }
   }
 
   function setStored(v) {
@@ -34,37 +42,22 @@
   }
 
   function cycle() {
-    var cur = getStored();
-    var next = cur === "system" ? "light" : cur === "light" ? "dark" : "system";
+    const cur = getStored();
+    const next = cur === "light" ? "dark" : cur === "dark" ? "system" : "light";
     setStored(next);
     applyTheme(next);
     showToast("theme: " + next);
     return next;
   }
 
-  var toastTimer = null;
+  let toastTimer = null;
   function showToast(msg) {
-    var t = document.getElementById("toast");
+    const t = document.getElementById("toast");
     if (!t) return;
     t.textContent = msg;
     t.classList.add("toast-show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove("toast-show"); }, 1400);
-  }
-
-  function fallbackCopy(text) {
-    try {
-      var ta = document.createElement("textarea");
-      ta.value = text;
-      ta.setAttribute("readonly", "");
-      ta.style.position = "absolute";
-      ta.style.left = "-9999px";
-      document.body.appendChild(ta);
-      ta.select();
-      var ok = document.execCommand("copy");
-      document.body.removeChild(ta);
-      return ok;
-    } catch (e) { return false; }
+    toastTimer = setTimeout(function () { t.classList.remove("toast-show"); }, 1500);
   }
 
   function copyText(text) {
@@ -75,28 +68,40 @@
     return Promise.resolve(fallbackCopy(text));
   }
 
-  function flashCopied(btn) {
-    if (!btn) return;
-    btn.setAttribute("data-copied", "1");
-    setTimeout(function () { btn.removeAttribute("data-copied"); }, 1100);
+  function fallbackCopy(text) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "absolute";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e) {
+      return false;
+    }
   }
 
   function bindGlobalCopy() {
     document.addEventListener("click", function (e) {
-      var btn = e.target.closest("[data-copy-target], [data-copy-text]");
+      const btn = e.target.closest("[data-copy-target], [data-copy-text]");
       if (!btn) return;
       e.preventDefault();
-      var text = btn.dataset.copyText;
+      let text = btn.dataset.copyText;
       if (!text) {
-        var sel = btn.dataset.copyTarget;
-        var node = sel ? document.querySelector(sel) : null;
+        const sel = btn.dataset.copyTarget;
+        const node = sel ? document.querySelector(sel) : null;
         if (node) text = node.innerText || node.textContent || "";
       }
       if (!text) return;
       copyText(text.trim()).then(function (ok) {
         if (ok) {
-          flashCopied(btn);
-          showToast("copied to clipboard");
+          btn.setAttribute("data-copied", "1");
+          setTimeout(function () { btn.removeAttribute("data-copied"); }, 1200);
+          showToast(document.documentElement.getAttribute("data-lang") === "zh" ? "已复制到剪贴板" : "Copied to clipboard");
         } else {
           showToast("copy failed");
         }
@@ -104,35 +109,50 @@
     });
   }
 
-  function bindTabGroups() {
+  function bindTabs() {
     document.querySelectorAll("[data-tab-group]").forEach(function (group) {
-      var groupName = group.getAttribute("data-tab-group");
-      var tabs = group.querySelectorAll("[data-tab]");
-      var panels = document.querySelectorAll('[data-panel-group="' + groupName + '"]');
+      const tabs = group.querySelectorAll("[role='tab']");
+      const panels = group.querySelectorAll("[role='tabpanel']");
       tabs.forEach(function (tab) {
         tab.addEventListener("click", function () {
-          var target = tab.getAttribute("data-tab");
+          const target = tab.getAttribute("data-tab");
           tabs.forEach(function (t) { t.setAttribute("aria-selected", String(t === tab)); });
           panels.forEach(function (p) {
-            var match = p.getAttribute("data-panel") === target;
-            if (match) {
-              p.removeAttribute("hidden");
-              p.setAttribute("data-active", "true");
-            } else {
-              p.setAttribute("hidden", "");
-              p.removeAttribute("data-active");
-            }
+            if (p.getAttribute("data-panel") === target) p.removeAttribute("hidden");
+            else p.setAttribute("hidden", "");
           });
         });
       });
     });
   }
 
+  function bindTocSpy() {
+    const links = Array.from(document.querySelectorAll(".toc-list a[href^='#']"));
+    if (!links.length) return;
+    const sections = links.map(function (a) {
+      const id = a.getAttribute("href").slice(1);
+      return { link: a, el: document.getElementById(id) };
+    }).filter(function (x) { return Boolean(x.el); });
+
+    function update() {
+      const y = window.scrollY + 120;
+      let current = sections[0];
+      for (const s of sections) {
+        if (s.el.offsetTop <= y) current = s;
+      }
+      links.forEach(function (a) { a.classList.remove("active"); });
+      if (current) current.link.classList.add("active");
+    }
+
+    window.addEventListener("scroll", update, { passive: true });
+    update();
+  }
+
   applyTheme(getStored());
 
   if (window.matchMedia) {
-    var mql = window.matchMedia("(prefers-color-scheme: dark)");
-    var onChange = function () {
+    const mql = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = function () {
       if (getStored() === "system") applyTheme("system");
     };
     if (mql.addEventListener) mql.addEventListener("change", onChange);
@@ -140,17 +160,23 @@
   }
 
   document.addEventListener("DOMContentLoaded", function () {
-    var btn = document.getElementById("theme-toggle");
+    const btn = document.getElementById("theme-toggle");
     if (btn) btn.addEventListener("click", cycle);
     bindGlobalCopy();
-    bindTabGroups();
-    var y = document.getElementById("foot-year");
+    bindTabs();
+    bindTocSpy();
+    const y = document.getElementById("foot-year");
     if (y) y.textContent = String(new Date().getFullYear());
   });
 
   window.SecVecFx = {
     showToast: showToast,
     copyText: copyText,
-    cycleTheme: cycle
+    cycleTheme: cycle,
+    getTheme: getStored,
+    applyTheme: function (pref) {
+      setStored(pref);
+      applyTheme(pref);
+    }
   };
 })();

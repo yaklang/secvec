@@ -42,6 +42,7 @@ jobs:
           test -f site/assets/css/style.css
           test -f site/assets/js/matrix.js
           test -f site/assets/js/effects.js
+          test -f site/assets/js/charts.js
           test -f site/assets/img/favicon.svg
           test -f site/assets/img/hero-banner.svg
           echo "=== site directory listing ==="
