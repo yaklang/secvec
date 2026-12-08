@@ -84,14 +84,14 @@ go get github.com/yaklang/secvec
 
 ### 1. 标准零模板重叠 Holdout 基准评测
 
-涵盖多态编码绕过攻击、JSFuck/Packer/原型链污染/格式化串，以及 `.min.js` 前端压缩包、`_0x` 商业混淆代码、多语言工程源码、安全教程文章、CMS 富文本 HTML、Prometheus/OIDC/K8s 健康探针、纯 5xx 上游故障、高并发 SPA 浏览器（`60+ RPS`）与高并发内部微服务（`80 RPS`）难负例：
+涵盖多态编码绕过攻击、JSFuck/Packer/原型链污染/格式化串，以及**纯正则表达式与含高危攻击关键字的 WAF/Suricata/SecRule/YARA 防御规则文本（`BenignRegexRule`，无 CWE）**、**多行配置文件/结构化日志/CLI 运维状态文本块（`BenignConfigLog`，无 CWE）**、`.min.js` 前端压缩包、`_0x` 商业混淆代码、多语言工程源码、安全教程文章、CMS 富文本 HTML、Prometheus/OIDC/K8s 健康探针、纯 5xx 上游故障、高并发 SPA 浏览器（`60+ RPS`）与高并发内部微服务（`80 RPS`）难负例（完整误报/漏报根因分析、训练语料扩充规范与逐类评测表详见 **[`docs/TRAINING_FP_FN_ANALYSIS.md`](./docs/TRAINING_FP_FN_ANALYSIS.md)**）：
 
 | 评测模型与维度层级 | Holdout 样本数 | 总体准确率 (Acc) | 全类 Macro-F1 | 攻击类 Macro-F1 | 正常样本误报率 (Benign FPR) | 高迷惑难负例误报率 (Hard-Neg FPR) |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`Matryoshka PVec2x (128d)`（默认预置）** | 518 | **99.81%** | **0.9980** | **0.9982** | **0.00%** (0/170) | **0.00%** (0/90) |
-| **`Full-Stack PVec4x (256d)`** | 518 | **99.81%** | **0.9980** | **0.9982** | **0.00%** (0/170) | **0.00%** (0/90) |
-| **`Standalone PVec (64d)`（边缘极速初筛）** | 518 | **95.95%** | **0.9536** | **0.9488** | **0.00%** (0/170) | **0.00%** (0/90) |
-| **`m128.Downgrade(64d)` 裁剪保持** | 518 | **97.10%** | **0.9636** | **0.9660** | **0.00%** (0/170) | **0.00%** (0/90) |
+| **`Matryoshka PVec2x (128d)`（默认预置，27 类）** | 649 | **98.77%** | **0.9877** | **0.9805** | **0.00%** (0/240) | **0.00%** (0/130) |
+| **`Full-Stack PVec4x (256d)`（27 类）** | 649 | **99.54%** | **0.9955** | **0.9936** | **0.00%** (0/240) | **0.00%** (0/130) |
+| **`Standalone PVec (64d)`（边缘极速初筛，27 类）** | 649 | **97.84%** | **0.9744** | **0.9741** | **0.00%** (0/240) | **0.00%** (0/130) |
+| **`m128.Downgrade(64d)` 裁剪保持（27 类）** | 649 | **98.00%** | **0.9780** | **0.9714** | **0.00%** (0/240) | **0.00%** (0/130) |
 | **`HTTP RequestClass (128d)`** | 500 | **100.00%** | **1.0000** | **1.0000** | **0.00%** (0/420) | — |
 | **`HTTP ResponseClass (128d)`** | 250 | **100.00%** | **1.0000** | **1.0000** | **0.00%** (0/190) | — |
 | **`HTTP TrafficClass (128d)`** | 250 | **100.00%** | **1.0000** | **1.0000** | **0.00%** (0/120) | — |
@@ -100,14 +100,15 @@ go get github.com/yaklang/secvec
 ### 2. 11,033 条真实野生 GitHub / CVE 与生产 `.min.js` / 源码 / 长文章盲测（`examples/04_wild_github_audit`）
 
 在完全未参与训练、严格按源文件哈希隔离的 `wild_holdout` 盲测集（`3,554` 条：`1,709` 条野生攻击 + `1,845` 条真实复杂负样本，移除测试集硬编码捷径字符串后）上：
-- **真实复杂负样本误报率（`SensitivityBalanced`，总体误报率 `0.49%`，`9 / 1,845`；三大高难体裁合计误报率 `0.68%`）**：
+- **真实复杂负样本误报率（`SensitivityBalanced`，总体误报率降至 `0.38%`，`7 / 1,845`；三大高难体裁合计误报率降至 `0.53%`，`7 / 1,323`）**：
   - `structured`（`372` 条大型 OpenAPI / JSON / GraphQL / JWT 报文）：**`0 / 372` 误报（`0.00%` FPR）**；
   - `prose`（`150` 条自然语句）：**`0 / 150` 误报（`0.00%` FPR）**；
   - `source_code`（`430` 条多语言 Go/TS/Python/Java/C99/SQL-DDL/YAML 源码文件）：`1 / 430` 误报（**`0.23%` FPR**）；
-  - `tech_article`（`351` 篇含 ```` ``` ```` 漏洞复现代码块的中英文安全研究博客与 HTML 长文）：`2 / 351` 误报（**`0.57%` FPR**）；
-  - `minified_js`（`542` 条真实生产 `.min.js` / Webpack / Vite / UMD / CodeMirror 打包产物，移除不安全盲放免检后）：`6 / 542` 误报（**`1.11%` FPR**）。
-- **长文夹带攻击检出率与偏移定位率（`5KB ~ 48KB` 中后段非围栏注入，`N=200`，去除了 `"diagnostic trace parameter"` 捷径后）**：**`97.50%` 威胁召回率（`195 / 200`）**、**`97.50%` 字节区间精准定位率（`195 / 200`）**，通过 `AnalyzeDocument` 输出异常段落起止字节偏移 `[ByteStart, ByteEnd)` 与主导算子链名称。
-- **未见野生攻击总体威胁召回率**：**`91.16%`（`1,558 / 1,709`）**，精确家族命中 **`77.36%`（`1,322 / 1,709`）**，其中 `AtkJNDI` **`100.00%`**、`AtkNoSQLiLDAPi` **`100.00%`**、`AtkPathTraversal` **`99.38%`**、`AtkSSTI` **`97.44%`**、`AtkSSRF` **`95.95%`**、`AtkXSS` **`94.80%`**、`AtkCodeWebShell` **`87.50%`**、`AtkXXE` **`86.00%`**、`AtkOpenRedirect` **`85.00%`**、`AtkSQLi` **`84.54%`**、`AtkCMDi` **`76.42%`**、`AtkCRLF` **`75.00%`**、`AtkPromptInjection` **`37.93%`**。
+  - `tech_article`（`351` 篇含 ```` ``` ```` 漏洞复现代码块的中英文安全研究博客与 HTML 长文）：`1 / 351` 误报（**`0.28%` FPR**）；
+  - `minified_js`（`542` 条真实生产 `.min.js` / Webpack / Vite / UMD / CodeMirror 打包产物，移除不安全盲放免检后）：`5 / 542` 误报（**`0.92%` FPR**）。
+- **正则/防御规则、无威胁配置/日志文本块与抗夹带专项盲测（`N=96`）**：`40` 条业务校验正则与含高危关键字的 OWASP CRS/Suricata/SecRule/YARA 规则 **`40 / 40 (100.00%)` 精准归入无 CWE `BenignRegexRule`**；`30` 条 INI/YAML/Nginx/Redis/HAProxy 配置、结构化应用/访问日志与 CLI 状态表 **`30 / 30 (100.00%)` 精准归入无 CWE `BenignConfigLog`**；`26` 条伪装成 `^...$`、`/pattern/i` 或配置/日志夹带真实攻击载荷的对抗样本 **`26 / 26 (100.00%)` 全数检出（0 绕过）**。
+- **长文夹带攻击检出率与偏移定位率（`5KB ~ 48KB` 中后段非围栏注入，`N=200`）**：**`96.00%` 威胁召回率（`192 / 200`）**、**`97.00%` 字节区间精准定位率（`194 / 200`）**，通过 `AnalyzeDocument` 输出异常段落起止字节偏移 `[ByteStart, ByteEnd)` 与主导算子链名称。
+- **未见野生攻击总体威胁召回率**：提升至 **`92.57%`（`1,582 / 1,709`）**，精确家族命中 **`78.23%`（`1,337 / 1,709`）**，其中 `AtkJNDI` **`100.00%`**、`AtkCRLF` **`100.00%`**、`AtkPathTraversal` **`99.38%`**、`AtkSSTI` **`97.44%`**、`AtkSSRF` **`95.95%`**、`AtkXSS` **`95.25%`**、`AtkOpenRedirect` **`91.25%`**、`AtkCodeWebShell` **`87.50%`**、`AtkNoSQLiLDAPi` **`87.50%`**、`AtkSQLi` **`87.11%`**、`AtkXXE` **`82.00%`**、`AtkCMDi` **`78.05%`**、`AtkDeserialization` **`68.42%`**（较基线 `15.79%` 提升 `+52.63%`）、`AtkPromptInjection` **`44.83%`**。
 
 ---
 
@@ -222,9 +223,9 @@ if dec.ShouldReport {
 
 ## 预置四层分类体系一览
 
-1. **`PayloadClass`（16 类攻击向量 + 9 类正交正常形态锚点，直出 CWE & MITRE ATT&CK）**：
+1. **`PayloadClass`（16 类攻击向量 + 11 类正交正常形态锚点，直出 CWE & MITRE ATT&CK，全栈共 61 类预置标签）**：
    - `AtkSQLi` (`CWE-89`)、`AtkXSS` (`CWE-79`)、`AtkCMDi` (`CWE-78`)、`AtkPathTraversal` (`CWE-22`)、`AtkSSTI` (`CWE-1336`)、`AtkSSRF` (`CWE-918`)、`AtkDeserialization` (`CWE-502`)、`AtkJNDI` (`CWE-917`)、`AtkXXE` (`CWE-611`)、`AtkCodeWebShell` (`CWE-94`)、`AtkNoSQLiLDAPi` (`CWE-943`)、`AtkCRLF` (`CWE-113`)、`AtkOpenRedirect` (`CWE-601`)、`AtkAuthTamper` (`CWE-287`)、`AtkPromptInjection` (`CWE-1427`)、`SuspiciousObfuscation` (`CWE-693`)
-   - 正常锚点：`BenignNumeric`、`BenignAlphaIdent`、`BenignHashUUID`、`BenignTokenB64`、`BenignStructured`、`BenignURIPath`（兼容 `BenignContact` 别名）、`BenignCodeJS`（生产 `.min.js`/`_0x` 混淆包与多语言源码）、`BenignMarkupDoc`（技术长文与干净 CMS 富文本 HTML）、`BenignNaturalText`
+   - 正常锚点（均严格满足 `IsAttack=false`、`CWE=""`、`Tier=T0_Benign`）：`BenignNumeric`、`BenignAlphaIdent`、`BenignHashUUID`、`BenignTokenB64`、`BenignStructured`、`BenignURIPath`（兼容 `BenignContact` 别名）、`BenignCodeJS`（生产 `.min.js`/`_0x` 混淆包与多语言源码）、`BenignMarkupDoc`（技术长文与干净 CMS 富文本 HTML）、`BenignNaturalText`、**`BenignRegexRule`（无 CWE 纯正则表达式与 WAF/Suricata/SecRule/YARA 防御规则文本）**、**`BenignConfigLog`（无 CWE 多行配置文件、结构化应用/访问日志与 CLI 运维状态文本块）**
 2. **HTTP 应用交互层（`128d PVec2x`）**：
    - `RequestClass`：`ReqAuthLogin`、`ReqAdminControl`、`ReqDataQuery`、`ReqBulkExport`、`ReqFileUpload`、`ReqDebugMetadata`、`ReqWebhookRPC`、`ReqStaticAsset`
    - `ResponseClass`：`RespNormalAPI`、`RespNormalPage`、`RespAuthDenied`、`RespBizError`、`RespStackTraceLeak`、`RespSecretConfigLeak`、`RespDirListing`、`RespCmdEcho`、`RespAbnormalDump`
@@ -256,7 +257,7 @@ if dec.ShouldReport {
 
 > **Apple Silicon M 系列参考值（arm64, `CGO_ENABLED=1`）**：单核短载荷向量化+推理 `11.17 µs`（`~89,500 QPS/core`）、`CascadeFunnelFastScalar` `1.74 µs`（`~575,300 QPS/core`）、`32KB` 长文档全扫 `396.5 µs`（`82.2 MB/s`）。按 16 核服务器线性折算，`PredictFast2x` 端到端可达 **`60 万+ QPS`**，`64KB` 高密对抗流量单机吞吐超 **`6 ~ 9+ Gbps`**，已隔离攻击源短路能力超 **`6,000 万+ QPS`**。
 
-- **内置全套 5 个预训练模型总体积**：合计 **`290,236 B`（约 `283 KB`）**（`payload` + `request` + `response` + `traffic` + `wire`，可通过 `CGO_ENABLED=1 go generate ./...` 一键确定性重训练并执行 Holdout 精度门禁校验）。
+- **内置全套 5 个预训练模型总体积**：合计 **`294,650 B`（约 `287.7 KB`）**（`payload` + `request` + `response` + `traffic` + `wire`，可通过 `CGO_ENABLED=1 go generate ./...` 一键确定性重训练并执行 Holdout 精度门禁校验）。
 
 ## License
 

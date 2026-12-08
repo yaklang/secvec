@@ -68,6 +68,8 @@ const (
 	ClassBenignCodeJS      = "BenignCodeJS"    // Minified/bundled production JS (.min.js) & multi-language source code
 	ClassBenignMarkupDoc   = "BenignMarkupDoc" // Long technical Markdown articles, blog posts, & clean CMS rich-text HTML
 	ClassBenignNaturalText = "BenignNaturalText"
+	ClassBenignRegexRule   = "BenignRegexRule" // Regular expression patterns (PCRE/RE2/JS/JSON-Schema) & WAF/Suricata/YARA rule signatures (No-CWE)
+	ClassBenignConfigLog   = "BenignConfigLog" // Benign YAML/TOML/INI/Nginx configs, structured app logs, & non-threat operational text blocks (No-CWE)
 	ClassBenignContact     = ClassBenignURIPath // Pre-GA alias: emails/timestamps merged into URI/contact clean identifier anchor
 )
 
@@ -220,7 +222,7 @@ var builtinTaxonomy = map[string]ClassMeta{
 		CNDescription: "重度多层嵌套编码与高熵变形混淆（JSFuck/AAEncode/Packer、原型链污染 __proto__ 或格式化字符串异常载荷）",
 	},
 
-	// --- 9 Orthogonal Benign Anchor Classes ---
+	// --- 11 Orthogonal Benign Anchor Classes (No-CWE / Non-Threat) ---
 	ClassBenignNumeric: {
 		Name: ClassBenignNumeric, CNName: "正常数值标量", Category: "benign",
 		Description:   "Clean numeric scalar (integer, float, boolean, timestamp)",
@@ -243,7 +245,7 @@ var builtinTaxonomy = map[string]ClassMeta{
 	},
 	ClassBenignStructured: {
 		Name: ClassBenignStructured, CNName: "正常结构化数据", Category: "benign",
-		Description:   "Benign JSON, XML, GraphQL, regex, or key-value parameter",
+		Description:   "Benign JSON, XML, GraphQL, or key-value parameter",
 		CNDescription: "配平的业务 JSON、XML、GraphQL 查询或常规键值对参数",
 	},
 	ClassBenignURIPath: {
@@ -265,6 +267,16 @@ var builtinTaxonomy = map[string]ClassMeta{
 		Name: ClassBenignNaturalText, CNName: "正常自然语言文本", Category: "benign",
 		Description:   "Natural human prose, customer message, or search query",
 		CNDescription: "人类自然语言对话、工单留言或常规搜索词",
+	},
+	ClassBenignRegexRule: {
+		Name: ClassBenignRegexRule, CNName: "正常正则文本与规则签名", Category: "benign",
+		Description:   "Regular expression pattern (PCRE/RE2/JS/JSON-Schema) or defensive WAF/Suricata/YARA rule signature text (no threat)",
+		CNDescription: "正则表达式模式（PCRE/RE2/JS/JSON-Schema）或 WAF/Suricata/FireTpl 防御规则特征文本（无威胁、无 CWE）",
+	},
+	ClassBenignConfigLog: {
+		Name: ClassBenignConfigLog, CNName: "正常配置日志与无威胁文本块", Category: "benign",
+		Description:   "Benign YAML/TOML/INI/Nginx configuration block, structured application log, or operational non-threat text block (no threat)",
+		CNDescription: "正常 YAML/TOML/INI/Nginx 配置文件块、结构化应用/审计日志或常规运维非威胁文本块（无威胁、无 CWE）",
 	},
 
 	// --- Request Classes ---
@@ -737,10 +749,11 @@ func AllAttackPayloadClasses() []string {
 	}
 }
 
-// AllBenignPayloadClasses returns the 9 canonical benign payload class names.
+// AllBenignPayloadClasses returns the 11 canonical benign payload class names (all IsAttack=false, No-CWE).
 func AllBenignPayloadClasses() []string {
 	return []string{
 		ClassBenignNumeric, ClassBenignAlphaIdent, ClassBenignHashUUID, ClassBenignTokenB64,
 		ClassBenignStructured, ClassBenignURIPath, ClassBenignCodeJS, ClassBenignMarkupDoc, ClassBenignNaturalText,
+		ClassBenignRegexRule, ClassBenignConfigLog,
 	}
 }

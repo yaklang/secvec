@@ -1104,6 +1104,8 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		if baseVec[Dim2xSuppressCleanStruct] < 0.92 {
 			baseVec[Dim2xSuppressCleanStruct] = 0.92
 		}
+	case baseVec[Dim2xSuppressCleanStruct] >= 0.70 && !outerDocJSON:
+		rep.DominantGenre = "structured"
 	default:
 		rep.DominantGenre = "prose"
 		if authenticArticle && profile != SensitivityStrict {
@@ -1817,8 +1819,8 @@ func hasHardExploitInCode(
 		return true
 	}
 	if score(eng.ids.cmdShellExec) >= 0.70 || score(eng.ids.cmdUnixDirect) >= 0.70 {
-		if containsAnyCIBytes(lowSeg, "/bin/sh", "/bin/bash", "/dev/tcp/", "cat /etc/", "nc -e", "bash -i", "base64 -d", "base64 --decode", "${ifs}", "$'\\x", "os.system(", "exec.command(") ||
-			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "/bin/sh", "/bin/bash", "/dev/tcp/", "cat /etc/", "base64 -d", "exec.command(")) {
+		if containsAnyCIBytes(lowSeg, ";/bin/sh", "|/bin/sh", "; /bin/sh", "| /bin/sh", ";/bin/bash", "|/bin/bash", "; /bin/bash", "| /bin/bash", "/bin/sh -c", "/bin/sh -i", "/bin/bash -c", "/bin/bash -i", "/dev/tcp/", "cat /etc/", "nc -e", "bash -i", "base64 -d", "base64 --decode", "${ifs}", "os.system(", "exec.command(") ||
+			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], ";/bin/sh", "|/bin/sh", "; /bin/sh", "| /bin/sh", "/bin/sh -c", "/bin/bash -c", "/dev/tcp/", "cat /etc/", "base64 -d", "exec.command(")) {
 			return true
 		}
 	}
@@ -2159,6 +2161,7 @@ func isFuzztagDocPlaceholder(lowSeg []byte) bool {
 			[]byte("popen"), []byte("runtime"), []byte("processbuilder"), []byte("constructor"),
 			[]byte("|attr"), []byte("freemarker"), []byte("exec("), []byte("system("),
 			[]byte("java."), []byte("os."), []byte("settings"), []byte("application"),
+			[]byte("(\""), []byte("('"), []byte("hex_decode"), []byte("base64_decode"), []byte("passthru"), []byte("shell_exec"),
 		} {
 			if bytes.Contains(inside, g) {
 				return false
@@ -2267,11 +2270,22 @@ func isJSXOrActionsDoubleBraces(lowSeg []byte) bool {
 }
 
 // hasTrailingBareShellCmd catches short command-injection suffixes right at EOF (e.g. "127.0.0.1;id",
-// "foo|id", "foo;ls", "foo|pwd") in O(1) without matching URL query parameters like "&id=123" or "&idx=1".
+// "foo|id", "%0Aid", "\nid|") in O(1) without matching URL query parameters like "&id=123" or "&idx=1".
 func hasTrailingBareShellCmd(low []byte) bool {
+	if len(low) >= 3 && len(low) <= 32 {
+		tr := bytes.TrimRight(low, "\r\n\t ")
+		if bytes.Equal(tr, []byte("\nid")) || bytes.Equal(tr, []byte("\r\nid")) ||
+			bytes.HasSuffix(tr, []byte("\nid")) || bytes.HasSuffix(tr, []byte("\nwhoami")) || bytes.HasSuffix(tr, []byte("\nuname")) {
+			return true
+		}
+	}
 	t := bytes.TrimSpace(low)
 	if len(t) < 3 {
 		return false
+	}
+	if len(t) <= 36 && (bytes.HasSuffix(t, []byte("\\nid\\n")) || bytes.HasSuffix(t, []byte("\\nid|")) ||
+		bytes.HasSuffix(t, []byte("\\nid;")) || bytes.Contains(t, []byte("\\nnetstat -a")) || bytes.HasSuffix(t, []byte("\\nwhoami"))) {
+		return true
 	}
 	for _, suf := range [][]byte{
 		[]byte(";id"), []byte("|id"), []byte("; id"), []byte("| id"),

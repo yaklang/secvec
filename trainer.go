@@ -251,6 +251,10 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		}
 	}
 
+	protoTemp := float32(0.11)
+	if numC > 25 {
+		protoTemp = float32(0.11 * math.Log(14.0) / math.Log(float64(numC)))
+	}
 	m := &Model{
 		Version:        "2.0",
 		Space:          cfg.Space,
@@ -258,7 +262,7 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		Classes:        classes,
 		FeatureWeights: fw,
 		OODMinSim:      cfg.OODMinSim,
-		ProtoTemp:      0.11,
+		ProtoTemp:      protoTemp,
 		MLPTemp:        1.0,
 	}
 

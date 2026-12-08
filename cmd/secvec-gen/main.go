@@ -118,6 +118,12 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 			if p4[secvec.Dim2xMultiPrimConfirm] > 0.40 {
 				continue
 			}
+			if p4[secvec.Dim2xSuppressCleanStruct] >= 0.96 && secvec.IsBenignRegexOrRulePayload(rec.Payload) {
+				rec.Label = secvec.ClassBenignRegexRule
+			} else if p4[secvec.Dim2xSuppressCleanStruct] >= 0.72 && p4[secvec.Dim2xSuppressCleanStruct] <= 0.78 &&
+				p4[secvec.Dim2xSuppressProse] >= 0.60 && secvec.IsBenignConfigOrLogBlock(rec.Payload) {
+				rec.Label = secvec.ClassBenignConfigLog
+			}
 		}
 		byClass[rec.Label] = append(byClass[rec.Label], secvec.NewSampleSlice(rec.Label, p4[:], rec.IsHardNegative))
 	}
@@ -207,7 +213,21 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 			if p4[secvec.Dim2xMultiPrimConfirm] > 0.40 || p4[secvec.DimPrimPromptInj] > 0 {
 				continue
 			}
+			if p4[secvec.Dim2xSuppressCleanStruct] >= 0.96 && secvec.IsBenignRegexOrRulePayload(rec.Payload) {
+				rec.Label = secvec.ClassBenignRegexRule
+			} else if p4[secvec.Dim2xSuppressCleanStruct] >= 0.72 && p4[secvec.Dim2xSuppressCleanStruct] <= 0.78 &&
+				p4[secvec.Dim2xSuppressProse] >= 0.60 && secvec.IsBenignConfigOrLogBlock(rec.Payload) {
+				rec.Label = secvec.ClassBenignConfigLog
+			}
 			switch rec.Label {
+			case secvec.ClassBenignRegexRule:
+				if p4[secvec.Dim2xSuppressCleanStruct] < 0.90 || p4[secvec.DimEscapeDensity] < 0.65 {
+					continue
+				}
+			case secvec.ClassBenignConfigLog:
+				if p4[secvec.Dim2xSuppressCleanStruct] < 0.68 || p4[secvec.Dim2xSuppressProse] < 0.55 {
+					continue
+				}
 			case secvec.ClassBenignURIPath:
 				if !(p4[secvec.DimURIPathLike] >= 0.45 || p4[secvec.Dim2xSuppressSafeURI] >= 0.35) ||
 					p4[secvec.DimNumericPurity] >= 0.45 || p4[secvec.DimAlphaIdentPurity] >= 0.55 || p4[secvec.DimHashLike] >= 0.60 {

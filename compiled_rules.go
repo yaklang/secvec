@@ -503,6 +503,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"information_schema", "pg_catalog", "sqlite_master", "sys.databases", "sysobjects",
 		"rdb$database", "dbms_utility", "case when ",
 		"@@version", "@@datadir", "load_file(", "into outfile", "into dumpfile",
+		"select version(", "select session_user", "current_setting(", "select md5(", "declare @",
 		"xp_cmdshell", "xp_dirtree", "sp_oacreate", "sp_executesql",
 		"utl_http", "utl_inaddr", ",chr(", "(chr(", "+chr(", ",char(", "(char(", "+char(", "char(0x",
 		"group_concat(", "concat_ws("))
@@ -576,10 +577,10 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"-urlcache", "iex(", "iex ", "invoke-webrequest", "invoke-expression", "downloadstring", "/c "))
 
 	opDotDot := b.Cat(CatShellMetaBin, safeLitGroup(b,
-		"../", "..\\", "..;/", "%2e%2e/", "%2e%2e\\", "..%2f", "..%5c", "%252e%252e", "....//", ".\\./", "..%c0%af", "..%ef%bc%8f"))
+		"../", "..\\", "..;/", "%2e%2e/", "%2e%2e\\", "..%2f", "..%5c", "..2f", "..5c", "%252e%252e", "....//", ".\\./", "..%c0%af", "..%ef%bc%8f"))
 	opSensPath := b.Cat(CatShellMetaBin, safeLitGroup(b,
-		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/group", "/etc/issue",
-		"/etc/", "/proc/self/", "/proc/version", "/proc/cmdline", "/var/log/", "/var/mail/", "/root/.",
+		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/etc/group", "/etc/issue", "etc2fpasswd",
+		"/etc/", "/proc/self/", "/proc/version", "/proc/cmdline", "/var/log/", "/var/mail/", "/root/.", "/.rhosts",
 		"win.ini", "boot.ini", "c:\\windows", "c:/windows", "php.ini", "my.cnf", "httpd.conf", "nginx.conf",
 		"system32\\drivers\\etc", "system32/drivers/etc", "web.xml", "web.config", "web-inf/", "meta-inf/",
 		"/.env", ".git/config", ".git/head", "id_rsa", "authorized_keys", ".bash_history",
@@ -616,17 +617,22 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	opSSTIGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
 		"__import__", "_templatereference", ".subclasses(", ".class.", "app.request", "|join(", "|filter(", "|map(", "config.items", "config.iteritems",
-		".popen(", "os.popen", "lipsum", "cycler", "joiner",
+		".popen(", "os.popen", "lipsum", "cycler", "joiner", "hex_decode(",
 		"|attr(", "freemarker.template", "java.lang.runtime", "processbuilder", "getruntime()", "execsync("))
 
 	opDeserJava := b.Cat(CatDeserGadget, safeLitGroup(b,
-		"ro0ab", "\"@type\"", "\\\"@type\\\"", "com.sun.rowset", "javax.naming.",
-		"org.apache.commons.collections", "org.apache.xalan", "templatesimpl",
+		"ro0ab", "\"@type\"", "\\\"@type\\\"", "com.sun.rowset", "com.mchange.v2.c3p0", "com.alibaba.fastjson", "javax.naming.", "javax.management.",
+		"org.apache.commons.collections", "org.apache.xalan", "org.codehaus.groovy", "org.hibernate.engine", "org.mozilla.javascript", "templatesimpl",
 		"java.beans.xmldecoder", "java.beans.eventhandler", "javax.script.scriptenginemanager",
+		"java.io.bufferedreader", "java.io.chararrayreader", "java.io.fileinputstream", "java.io.fileoutputstream",
+		"java.io.filterinputstream", "java.io.filteroutputstream", "java.io.filterreader", "java.io.inputstream", "java.io.outputstream",
+		"java.io.objectinput", "java.io.objectoutput", "java.io.printstream", "java.io.pushbackinputstream",
+		"java.io.pipedinputstream", "java.io.randomaccessfile", "java.io.sequenceinputstream",
+		"java.lang.processbuilder", "java.lang.unixprocess", "ch.qos.logback",
 		"org.springframework.context", "com.opensymphony.xwork2", "bcel$$",
 		"<sorted-set>", "<dynamic-proxy>", "java.rmi.marshalledobject", "org.omg.corba"))
 	opDeserPHPPy := b.Cat(CatDeserGadget, safeLitGroup(b,
-		"\":0:{", "\":1:{", "\":2:{", "\":3:{", "\":4:{", "o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"",
+		"\":0:{", "\":1:{", "\":2:{", "\":3:{", "\":4:{", "o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"",
 		"a:1:{i:", "a:2:{i:", "__wakeup", "__destruct", "__tostring", "__reduce__",
 		"cos\nsystem", "cposix\nsystem", "pickle.loads", "yaml.load(", "!!python/", "gasv"))
 

@@ -152,7 +152,7 @@ $$\text{PVec}(64) \subset \text{PVec2x}(128) \subset \text{PVec4x}(256)$$
 | `78` | `suppress_source_code` | 多语言工程源码抑制器 | 全长词法配平且无注入逃逸时，识别 Go/Python/Java/TS/Rust/C/CSS 工程源码特征（`package`/`func`/`err != nil`/`def`/`public class`/`export function`/`#include`/`diff --git`）及无永真式的干净 `CREATE/ALTER TABLE` SQL DDL，置 `0.72~1.00`。 |
 | `79` | `suppress_article_html` | 富文本/技术文章抑制器 | 识别含标题/列表/链接/围栏的多段中英文 Markdown 技术教程，以及**零 `<script>/<svg>/<iframe>`、零 `on*=` 事件与 `javascript:`** 的干净 CMS 富文本排版 HTML（`<article>/<p>/<div>/<h1>..<h3>/<ul>/<table>`），置 `0.75~1.00`。 |
 | `80` | `suppress_safe_uri` | 合规URL/路由/邮箱抑制 | 无内网 SSRF/目录穿越/引号尖括号/十六进制 IP/权威 `@` 欺骗的标准公网 URL、REST 路由或合规邮箱/ISO 时间戳给 `0.92~0.95`。 |
-| `81` | `suppress_clean_struct` | 合规结构化数据抑制器 | 带有效非空签名且非 `alg:none` 的标准 JWT（`0.95`）、配平干净 JSON/GraphQL（`0.90`）或合法纯正则表达式（`0.88`）。 |
+| `81` | `suppress_clean_struct` | 合规结构化数据抑制器 | 经抗夹带语法校验的纯正则表达式与 WAF/Suricata/SecRule/YARA 防御规则文本（`0.98`，映射到无 CWE 的 `BenignRegexRule`）、带有效非空签名且非 `alg:none` 的标准 JWT（`0.95`）、配平干净 JSON/GraphQL/URL-KV（`0.90`）以及无威胁多行配置文件/结构化日志/运维状态文本块（`0.74`，配合 `suppress_prose=0.64` 映射到无 CWE 的 `BenignConfigLog`）。 |
 | `82` | `multi_prim_confirm` | 多原语交叉确认锚 | 当 `[76..81]` 抑制器均未激活（$<0.35$）且攻击原语与逃逸结构共现时，输出 $\sqrt{P_{\text{atk}} \cdot \max(B_{\text{breakout}}, 0.45)} \cdot (1 - S_{\max})$ 作为高置信 WAF 阻断确认信号。 |
 | `83` | `short_probe_risk` | 短载荷高危探针分 | 专门强化 $\le 20\text{B}$ 极短高危探针（如 `\|id\|`、`%0aid`、`${7*7}`、`@(1+2)`、`1' or 1=1`），置 `0.90~0.92`。 |
 

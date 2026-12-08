@@ -300,10 +300,20 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 			return 0.92
 		}
 	}
-	// 2. /https://domain or https:\domain or https:\\domain
+	// 2. /https://domain or https:\domain or https:\\domain or Unicode slash-lookalike (/〵domain.tld, /／domain.tld)
 	if bytes.HasPrefix(s, []byte("/http://")) || bytes.HasPrefix(s, []byte("/https://")) ||
 		bytes.HasPrefix(s, []byte("http:\\")) || bytes.HasPrefix(s, []byte("https:\\")) {
 		return 0.92
+	}
+	if s[0] == '/' && len(s) >= 8 && (bytes.HasPrefix(s[1:], []byte("\xe3\x80\xb5")) || bytes.HasPrefix(s[1:], []byte("\xe3\x80\xb1")) ||
+		bytes.HasPrefix(s[1:], []byte("\xef\xbc\x8f")) || bytes.HasPrefix(s[1:], []byte("\xef\xbc\xbc"))) {
+		host := s[4:]
+		if sl := bytes.IndexAny(host, "/?#"); sl >= 0 {
+			host = host[:sl]
+		}
+		if dot := bytes.LastIndexByte(host, '.'); dot > 0 && dot+2 < len(host) {
+			return 0.92
+		}
 	}
 	// 3. https://trusted.tld@evil.tld or http://user@[::ffff:...] / http://user@0330... userinfo host spoofing
 	if bytes.HasPrefix(s, []byte("http://")) || bytes.HasPrefix(s, []byte("https://")) {
@@ -314,13 +324,103 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 		if sl := bytes.IndexAny(rest, "/?#"); sl >= 0 {
 			rest = rest[:sl]
 		}
-		if at := bytes.IndexByte(rest, '@'); at > 1 && at+4 < len(rest) {
+		if at := bytes.LastIndexByte(rest, '@'); at > 1 && at+3 < len(rest) {
 			userPart := rest[:at]
 			hostPart := rest[at+1:]
 			if bytes.IndexByte(hostPart, '.') > 0 || hostPart[0] == '[' || (hostPart[0] >= '0' && hostPart[0] <= '9') {
-				if bytes.IndexByte(userPart, '.') > 0 || len(userPart) >= 4 {
+				if bytes.IndexByte(userPart, '.') > 0 || len(userPart) >= 3 {
 					return 0.92
 				}
+			}
+		}
+	} else if bytes.HasPrefix(s, []byte("http:")) || bytes.HasPrefix(s, []byte("https:")) {
+		// 4. WHATWG slashless scheme parser differential: http:trusted.tld@0xd8..., http:[::ffff:...], http:472.314.470.462
+		rest := s[5:]
+		if s[4] == 's' {
+			rest = s[6:]
+		}
+		if sl := bytes.IndexAny(rest, "/?#"); sl >= 0 {
+			rest = rest[:sl]
+		}
+		if len(rest) >= 6 && rest[0] != '/' && rest[0] != '\\' {
+			if at := bytes.LastIndexByte(rest, '@'); at > 1 && at+3 < len(rest) {
+				return 0.92
+			}
+			if rest[0] == '[' && bytes.HasSuffix(rest, []byte("]")) && bytes.IndexByte(rest, ':') > 0 {
+				return 0.92
+			}
+			if bytes.HasPrefix(rest, []byte("0x")) || scoreObfuscatedNumericHost(rest) >= 0.90 {
+				return 0.92
+			}
+		}
+	}
+	return 0
+}
+
+// detectTagInlineOnEvent catches HTML/XML opening tags carrying arbitrary inline on[a-z]{3,18}= event
+// attributes (including decoded %6fnxxx=1, form-feed <x\x0conxxx=1, quote-glued <x 1="1"onxxx=1, or
+// XML-namespaced <x:script ... alert() without scanning non-markup inputs.
+func detectTagInlineOnEvent(lowView []byte) float32 {
+	if len(lowView) < 9 || bytes.IndexByte(lowView, '<') < 0 {
+		return 0
+	}
+	n := len(lowView)
+	checked := 0
+	for i := 0; i+8 < n && checked < 16; i++ {
+		if lowView[i] != '<' {
+			continue
+		}
+		c1 := lowView[i+1]
+		if c1 < 'a' || c1 > 'z' {
+			continue
+		}
+		checked++
+		j := i + 2
+		for j < n && j < i+20 && ((lowView[j] >= 'a' && lowView[j] <= 'z') || (lowView[j] >= '0' && lowView[j] <= '9') || lowView[j] == '-' || lowView[j] == ':') {
+			j++
+		}
+		if j >= n {
+			break
+		}
+		// XML-namespaced script element e.g. <x:script ... alert(1)
+		if bytes.Contains(lowView[i+1:j], []byte(":script")) {
+			end := minInt(n, j+140)
+			if bytes.Contains(lowView[j:end], []byte("alert(")) || bytes.Contains(lowView[j:end], []byte("javascript:")) || bytes.Contains(lowView[j:end], []byte("confirm(")) {
+				return 0.90
+			}
+		}
+		sep := lowView[j]
+		if !(sep <= ' ' || sep == '/' || sep == '"' || sep == '\'') {
+			continue
+		}
+		lim := minInt(n, j+120)
+		for k := j; k+5 < lim; k++ {
+			b := lowView[k]
+			if b == '>' || b == '<' {
+				break
+			}
+			prev := lowView[k]
+			if !(prev <= ' ' || prev == '/' || prev == '"' || prev == '\'') {
+				continue
+			}
+			p := k + 1
+			if p+4 >= lim || lowView[p] != 'o' || lowView[p+1] != 'n' {
+				continue
+			}
+			evLen := 0
+			m := p + 2
+			for m < lim && evLen <= 18 && lowView[m] >= 'a' && lowView[m] <= 'z' {
+				evLen++
+				m++
+			}
+			if evLen < 3 || evLen > 18 {
+				continue
+			}
+			for m < lim && (lowView[m] == ' ' || lowView[m] == '\t') {
+				m++
+			}
+			if m+1 < lim && lowView[m] == '=' && lowView[m+1] != '=' {
+				return 0.88
 			}
 		}
 	}
@@ -1173,6 +1273,14 @@ func evaluateSegmentVector(
 	xssTag := maxF32(getChain(ids.xssBreakoutTag), maxF32(getChain(ids.xssDangerTagSink), getChain(ids.xssScriptOpen)))
 	xssDom := getChain(ids.xssDOMSink)
 	xssEv := maxF32(getChain(ids.xssEventAttr), getChain(ids.xssPseudoProto))
+	if xssEv < 0.88 && !isCleanMinJS && !isCleanSrcCode && outSum.docArticleSignal < 0.50 {
+		if inlineEv := detectTagInlineOnEvent(normView); inlineEv > xssEv {
+			xssEv = inlineEv
+			if xssTag < 0.72 {
+				xssTag = 0.72
+			}
+		}
+	}
 	v2[DimPrimXSSTagDOM] = clamp01(float64(maxF32(xssTag, xssDom)) + xssBigram)
 	v2[DimPrimXSSEventProto] = clamp01(float64(xssEv) + xssBigram*0.5)
 
@@ -1191,6 +1299,7 @@ func evaluateSegmentVector(
 
 	if crlfScore >= 0.70 {
 		v2[DimWeirdWhitespace] = 0.98
+		v2[DimURIPathLike] *= 0.20
 		if v2[DimCommentNullSignal] < 0.52 {
 			v2[DimCommentNullSignal] = 0.52
 		}
@@ -1327,15 +1436,23 @@ func evaluateSegmentVector(
 			v2[DimPrimSSRFNetScheme] *= 0.20
 		}
 	}
-	// 2. Java/ASP.NET/PHP WebShell (e.g. Runtime.getRuntime().exec(request.getParameter(...)) without {{/${/#{/<% delimiters)
-	if wsExecIn >= 0.75 && getChain(ids.sstiExprGadget) == 0 && jndiScore == 0 &&
-		!bytes.Contains(normView, []byte("{{")) && !bytes.Contains(normView, []byte("${")) && !bytes.Contains(normView, []byte("#{")) {
+	// 2. Java/ASP.NET/PHP WebShell or Java Deserialization gadget (e.g. ProcessBuilder / Runtime without {{/${/#{/<#/<% delimiters)
+	if (wsExecIn >= 0.75 || dJava >= 0.80) && getChain(ids.sstiExprGadget) == 0 && jndiScore == 0 &&
+		!bytes.Contains(normView, []byte("{{")) && !bytes.Contains(normView, []byte("${")) &&
+		!bytes.Contains(normView, []byte("#{")) && !bytes.Contains(normView, []byte("<#")) && !bytes.Contains(normView, []byte("<%")) {
 		v2[DimPrimTemplateExpr] = 0
 		v2[Dim2xSubSSTIEngine] = 0
 	}
-	// 3. Deserialization gadget carrying callback host (e.g. {"@type":"...","val":"dnslog.evil.tld"})
+	// 3. Deserialization gadget carrying callback host or embedded PHP/OS sink (e.g. O:11:"GuzzleGadget":...<?php system(...))
 	if dJava >= 0.80 || dPHPPy >= 0.80 {
 		v2[DimPrimSSRFNetScheme] *= 0.22
+		if dPHPPy >= 0.80 {
+			v2[DimPrimWebShellCode] *= 0.25
+			if getChain(ids.sstiExprGadget) == 0 && jndiScore == 0 {
+				v2[DimPrimTemplateExpr] = 0
+				v2[Dim2xSubSSTIEngine] = 0
+			}
+		}
 	}
 	// 4. XXE external entity reading local file or metadata URL (SYSTEM "file:///etc/passwd")
 	if v2[DimPrimXXEEntity] >= 0.80 && v2[DimPrimPathTraversal] == 0 {
@@ -1371,6 +1488,96 @@ func evaluateSegmentVector(
 		}
 	}
 
+	// Detect verified No-CWE Regular Expressions / Defensive WAF-Suricata-YARA Rules & Benign Config/Log/Operational Text Blocks
+	var regexRuleScore, cfgLogScore float32
+	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
+		regexRuleScore = detectBenignRegexOrRuleText(morphSrc)
+		if regexRuleScore == 0 && ws.cv.hasDecoded && ws.cv.urlEncBytes >= 3 {
+			regexRuleScore = detectBenignRegexOrRuleText(normView)
+		}
+		if regexRuleScore >= 0.80 {
+			for d := 24; d <= 39; d++ {
+				v2[d] *= 0.08
+			}
+			for d := 64; d <= 75; d++ {
+				v2[d] *= 0.08
+			}
+			v2[DimStructuredLike] = 0.52
+			if v2[DimEscapeDensity] < 0.80 {
+				v2[DimEscapeDensity] = 0.80
+			}
+			if v2[DimSymbolRichness] < 0.58 {
+				v2[DimSymbolRichness] = 0.58
+			}
+			if v2[DimSymbolDensity] < 0.26 {
+				v2[DimSymbolDensity] = 0.26
+			}
+			v2[DimBracketNesting] = 0.34
+			if v2[DimQuoteImbalance] > 0.22 {
+				v2[DimQuoteImbalance] = 0.22
+			}
+			v2[DimCommentNullSignal] *= 0.15
+			v2[DimWeirdWhitespace] *= 0.25
+			v2[DimURIPathLike] *= 0.15
+			v2[DimNaturalTextLike] *= 0.18
+			v2[DimAlphaIdentPurity] *= 0.20
+			v2[DimNumericPurity] *= 0.20
+			v2[DimNestedEncodeDepth] = 0
+			if v2[DimURLEncodeDensity] < 0.70 {
+				v2[DimURLEncodeDensity] *= 0.20
+			}
+			v2[Dim2xSuppressCleanStruct] = 0.98
+		} else {
+			hasHighConfExploitChain := unionScore >= 0.72 || stackDML >= 0.72 || v2[DimPrimTautology] >= 0.75 ||
+				v2[DimPrimPathTraversal] >= 0.65 || v2[DimPrimXSSEventProto] >= 0.72 || getChain(ids.xssScriptOpen) >= 0.72 ||
+				getChain(ids.xssDangerTagSink) >= 0.75 || v2[DimPrimCmdShellMeta] >= 0.72 || jndiScore >= 0.72 ||
+				v2[DimPrimTemplateExpr] >= 0.75 || v2[DimPrimXXEEntity] >= 0.75 || dJava >= 0.75 || dPHPPy >= 0.75 ||
+				v2[DimPrimNoSQLLDAP] >= 0.75 || v2[DimPrimPromptInj] >= 0.75 ||
+				getChain(ids.ssrfDangerScheme) >= 0.75
+			if !hasHighConfExploitChain {
+				cfgLogScore = detectBenignConfigOrLogBlock(morphSrc)
+				if cfgLogScore == 0 && ws.cv.hasDecoded && ws.cv.urlEncBytes >= 3 {
+					cfgLogScore = detectBenignConfigOrLogBlock(normView)
+				}
+			}
+			if cfgLogScore >= 0.80 {
+				for d := 24; d <= 39; d++ {
+					v2[d] *= 0.10
+				}
+				for d := 64; d <= 75; d++ {
+					v2[d] *= 0.10
+				}
+				v2[DimStructuredLike] = 0.68
+				if v2[DimWeirdWhitespace] < 0.34 {
+					v2[DimWeirdWhitespace] = 0.34
+				} else if v2[DimWeirdWhitespace] > 0.44 {
+					v2[DimWeirdWhitespace] = 0.44
+				}
+				if v2[DimEscapeDensity] > 0.18 {
+					v2[DimEscapeDensity] = 0.18
+				}
+				if v2[DimNaturalTextLike] < 0.38 {
+					v2[DimNaturalTextLike] = 0.38
+				} else if v2[DimNaturalTextLike] > 0.50 {
+					v2[DimNaturalTextLike] = 0.50
+				}
+				if v2[DimQuoteImbalance] > 0.20 {
+					v2[DimQuoteImbalance] = 0.20
+				}
+				v2[DimCommentNullSignal] *= 0.15
+				v2[DimURIPathLike] *= 0.20
+				v2[DimAlphaIdentPurity] *= 0.20
+				v2[DimNumericPurity] *= 0.20
+				v2[DimNestedEncodeDepth] = 0
+				if v2[DimURLEncodeDensity] < 0.70 {
+					v2[DimURLEncodeDensity] *= 0.20
+				}
+				v2[Dim2xSuppressProse] = 0.64
+				v2[Dim2xSuppressCleanStruct] = 0.74
+			}
+		}
+	}
+
 	// ==================== Benign Genre Suppressors [76..81] ====================
 	var maxCorePrim float32
 	for d := 25; d <= 38; d++ {
@@ -1395,7 +1602,7 @@ func evaluateSegmentVector(
 		v2[DimNaturalTextLike] *= 0.25
 	}
 	// 79: suppress_article_html (Markdown technical article / fenced tutorial / clean CMS HTML)
-	if validUTF8 && v2[DimPrimPromptInj] < 0.28 && v2[Dim2xEvasionPackerObfusc] < 0.30 {
+	if validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && v2[DimPrimPromptInj] < 0.28 && v2[Dim2xEvasionPackerObfusc] < 0.30 {
 		if authenticFencedDoc {
 			dampBenignDocumentPrimitives(&v2)
 			v2[Dim2xSuppressArticleHTML] = 0.95
@@ -1407,16 +1614,23 @@ func evaluateSegmentVector(
 		}
 	}
 	// 76: suppress_prose
-	if validUTF8 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
+	if validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
 		v2[DimCommentNullSignal] < 0.25 && v2[Dim2xEvasionPackerObfusc] < 0.30 && v2[Dim2xFormatProtoAnomaly] < 0.30 {
-		if ((spaces >= 4 || bytes.Count(normView, []byte(" ")) >= 4) && outSum.proseSignal >= 0.33) || (v2[DimNaturalTextLike] >= 0.68 && v2[DimSymbolDensity] < 0.14) {
+		decCleanProse := ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0 &&
+			v2[DimNaturalTextLike] >= 0.72 && !bytes.ContainsAny(normView, "<>{}[]|;$`'\"\\")
+		if ((spaces >= 4 || bytes.Count(normView, []byte(" ")) >= 4) && outSum.proseSignal >= 0.33) ||
+			(v2[DimNaturalTextLike] >= 0.68 && v2[DimSymbolDensity] < 0.14) || decCleanProse {
 			if v2[Dim2xSuppressProse] < 0.94 {
 				v2[Dim2xSuppressProse] = 0.94
+			}
+			if decCleanProse {
+				v2[DimNestedEncodeDepth] = 0
+				v2[DimURLEncodeDensity] *= 0.25
 			}
 		}
 	}
 	// 80: suppress_safe_uri
-	if v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
+	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && crlfScore < 0.70 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
 		v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && redirScore == 0 &&
 		detectObfuscatedURLHostSSRF(normView) == 0 && !bytes.ContainsAny(normView, "<>'\"`;|${}") {
 		normTrim := bytes.TrimSpace(normView)
@@ -1430,7 +1644,7 @@ func evaluateSegmentVector(
 		}
 	}
 	// 81: suppress_clean_struct
-	if maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && dJava == 0 && dPHPPy == 0 &&
+	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && dJava == 0 && dPHPPy == 0 &&
 		v2[Dim2xEvasionPackerObfusc] == 0 && v2[Dim2xFormatProtoAnomaly] == 0 && jwtTamper == 0 && v2[Dim2xSuppressArticleHTML] < 0.60 {
 		if v2[DimB64JWTLike] >= 0.85 && !bytes.HasSuffix(bytes.TrimSpace(morphSrc), []byte(".")) {
 			v2[Dim2xSuppressCleanStruct] = 0.95
@@ -1439,11 +1653,6 @@ func evaluateSegmentVector(
 			if v2[DimURLEncodeDensity] < 0.65 {
 				v2[DimNestedEncodeDepth] = 0
 				v2[DimURLEncodeDensity] *= 0.25
-			}
-		} else if isCleanRegexFormula(morphSrc) || isCleanRegexFormula(normView) {
-			v2[Dim2xSuppressCleanStruct] = 0.88
-			if v2[DimStructuredLike] < 0.82 {
-				v2[DimStructuredLike] = 0.82
 			}
 		}
 	}
@@ -1721,12 +1930,916 @@ func isCleanEmailOrTimestamp(src []byte) bool {
 	return false
 }
 
-func isCleanRegexFormula(src []byte) bool {
-	s := bytes.TrimSpace(src)
-	if len(s) < 4 || len(s) > 160 {
+// IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression
+// pattern (PCRE/RE2/JS/JSON-Schema) or defensive WAF/Suricata/ModSecurity/YARA rule signature.
+func IsBenignRegexOrRulePayload(s string) bool {
+	return detectBenignRegexOrRuleText([]byte(s)) >= 0.80
+}
+
+// IsBenignConfigOrLogBlock reports whether s is a clean, non-threat configuration block
+// (INI/TOML/YAML/Nginx/.conf), structured application/access log block, or operational text block.
+func IsBenignConfigOrLogBlock(s string) bool {
+	return detectBenignConfigOrLogBlock([]byte(s)) >= 0.80
+}
+
+func isRegexFlagByte(b byte) bool {
+	switch b {
+	case 'g', 'i', 'm', 's', 'u', 'y', 'x', 'd', 'U',
+		'G', 'I', 'M', 'S', 'Y', 'X', 'D':
+		return true
+	default:
 		return false
 	}
-	return s[0] == '^' && s[len(s)-1] == '$' && !bytes.ContainsAny(s, ";|`") && !containsFoldASCII(s, "select") && !containsFoldASCII(s, "script")
+}
+
+// unescapeJSONLeafBytes unescapes standard JSON string escapes (\\, \", \/, \n, \r, \t)
+// preserved by HTTP JSON leaf scanning into caller-supplied stack storage (0 heap allocs).
+// It aborts (returns false) if hex/unicode escapes (\x, \u) are present so obfuscated exploits are never unescaped here.
+func unescapeJSONLeafBytes(s []byte, buf *[4096]byte) ([]byte, bool) {
+	if len(s) == 0 || len(s) > len(buf) || bytes.IndexByte(s, '\\') < 0 {
+		return nil, false
+	}
+	w := 0
+	changed := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case '\\', '"', '/':
+				buf[w] = s[i+1]
+				w++
+				i++
+				changed = true
+				continue
+			case 'n':
+				buf[w] = '\n'
+				w++
+				i++
+				changed = true
+				continue
+			case 'r':
+				buf[w] = '\r'
+				w++
+				i++
+				changed = true
+				continue
+			case 't':
+				buf[w] = '\t'
+				w++
+				i++
+				changed = true
+				continue
+			case 'x', 'X', 'u', 'U':
+				return nil, false
+			}
+		}
+		buf[w] = s[i]
+		w++
+	}
+	if !changed {
+		return nil, false
+	}
+	return buf[:w], true
+}
+
+func detectBenignRegexOrRuleText(raw []byte) float32 {
+	s := bytes.TrimSpace(raw)
+	if len(s) < 4 || len(s) > 4096 || bytes.IndexByte(s, 0) >= 0 || !utf8.Valid(s) {
+		return 0
+	}
+	if sc := detectBenignRegexOrRuleTextCore(s); sc >= 0.80 {
+		return sc
+	}
+	if bytes.Contains(s, []byte(`\\`)) || bytes.Contains(s, []byte(`\"`)) || bytes.Contains(s, []byte(`\n`)) {
+		var stackBuf [4096]byte
+		if unesc, ok := unescapeJSONLeafBytes(s, &stackBuf); ok {
+			return detectBenignRegexOrRuleTextCore(unesc)
+		}
+	}
+	return 0
+}
+
+func detectBenignRegexOrRuleTextCore(s []byte) float32 {
+	// Branch R1: Defensive Security Rule Signatures (Suricata/Snort, ModSecurity SecRule, YARA, Rule-YAML)
+	if score := scoreDefensiveSecurityRule(s); score >= 0.80 {
+		return score
+	}
+
+	// Branch R2: Standalone Single-Line Regular Expression Pattern (PCRE / RE2 / JS / Go / JSON-Schema)
+	return scoreStandaloneRegexPattern(s)
+}
+
+func scoreDefensiveSecurityRule(s []byte) float32 {
+	// 1. Suricata / Snort rule: alert|drop|reject|pass <proto> ... (msg:...; ... sid:...;)
+	if (hasPrefixFold(s, "alert ") || hasPrefixFold(s, "drop ") || hasPrefixFold(s, "reject ") || hasPrefixFold(s, "pass ")) &&
+		s[len(s)-1] == ')' {
+		openP := bytes.IndexByte(s, '(')
+		if openP > 8 && openP < 120 {
+			head := s[:openP]
+			if (containsFoldASCII(head, " http ") || containsFoldASCII(head, " tcp ") || containsFoldASCII(head, " udp ") ||
+				containsFoldASCII(head, " dns ") || containsFoldASCII(head, " tls ") || containsFoldASCII(head, " ip ") ||
+				containsFoldASCII(head, " smb ") || containsFoldASCII(head, " ssh ")) && !bytes.ContainsAny(head, ";|`") && !bytes.Contains(head, []byte("$(")) {
+				body := s[openP+1 : len(s)-1]
+				hits := 0
+				for _, kw := range []string{"msg:", "content:", "pcre:", "sid:", "flow:", "classtype:", "rev:", "http."} {
+					if containsFoldASCII(body, kw) {
+						hits++
+					}
+				}
+				if hits >= 2 && bytes.IndexByte(body, ';') > 0 {
+					return 0.94
+				}
+			}
+		}
+	}
+
+	// 2. ModSecurity / OWASP CRS SecRule
+	if hasPrefixFold(s, "secrule ") || hasPrefixFold(s, "secaction ") {
+		if (containsFoldASCII(s, "\"@rx ") || containsFoldASCII(s, "\"@pm") || containsFoldASCII(s, "\"@streq") ||
+			containsFoldASCII(s, "\"@contains") || containsFoldASCII(s, "\"@beginswith") ||
+			containsFoldASCII(s, "\"@detectsqli") || containsFoldASCII(s, "\"@detectxss")) &&
+			(containsFoldASCII(s, "id:") || containsFoldASCII(s, "phase:")) {
+			inQ, seenQuote, esc := false, false, false
+			badOutside := false
+			for i := 0; i < len(s); i++ {
+				b := s[i]
+				if esc {
+					esc = false
+					continue
+				}
+				if b == '\\' {
+					esc = true
+					continue
+				}
+				if b == '"' {
+					inQ = !inQ
+					seenQuote = true
+					continue
+				}
+				// Before seenQuote, '|' separates ModSecurity TARGETS (e.g. REQUEST_COOKIES|ARGS|ARGS_NAMES).
+				if !inQ && (b == ';' || b == '`' || (b == '|' && seenQuote && i+1 < len(s) && s[i+1] != '|')) {
+					badOutside = true
+					break
+				}
+			}
+			if !inQ && !esc && !badOutside {
+				return 0.94
+			}
+		}
+	}
+
+	// 3. YARA signature rule: rule <ident> { ... strings: ... condition: ... }
+	if hasPrefixFold(s, "rule ") && s[len(s)-1] == '}' && containsFoldASCII(s, "strings:") && containsFoldASCII(s, "condition:") {
+		openB := bytes.IndexByte(s, '{')
+		if openB > 5 && openB < 96 && !bytes.ContainsAny(s[:openB], ";|`$'\"<>") {
+			depth, inQ, esc := 0, false, false
+			for i := openB; i < len(s); i++ {
+				b := s[i]
+				if esc {
+					esc = false
+					continue
+				}
+				if b == '\\' {
+					esc = true
+					continue
+				}
+				if b == '"' {
+					inQ = !inQ
+					continue
+				}
+				if !inQ {
+					if b == '{' {
+						depth++
+					} else if b == '}' {
+						depth--
+					}
+				}
+			}
+			if depth == 0 && !inQ {
+				return 0.94
+			}
+		}
+	}
+
+	// 4. YAML / FireTpl / Nuclei regex-matcher definition snippet
+	if containsFoldASCII(s, "regex:") || containsFoldASCII(s, "pattern:") || containsFoldASCII(s, "pcre:") {
+		activeLines, validRuleLines, regexValHits := 0, 0, 0
+		pos := 0
+		for pos < len(s) && activeLines <= 28 {
+			nl := bytes.IndexByte(s[pos:], '\n')
+			var line []byte
+			if nl < 0 {
+				line = s[pos:]
+				pos = len(s)
+			} else {
+				line = s[pos : pos+nl]
+				pos += nl + 1
+			}
+			ln := bytes.TrimSpace(line)
+			if len(ln) == 0 || ln[0] == '#' {
+				continue
+			}
+			activeLines++
+			matchedKey := false
+			isRegexKey := false
+			for _, pfx := range []string{
+				"regex:", "- regex:", "pattern:", "- pattern:", "pcre:", "- pcre:",
+				"matchers:", "patterns:", "- type:", "type:", "part:", "name:", "id:",
+				"severity:", "condition:", "description:", "words:", "case-insensitive:",
+			} {
+				if hasPrefixFold(ln, pfx) {
+					matchedKey = true
+					if containsFoldASCII(ln[:len(pfx)], "regex") || containsFoldASCII(ln[:len(pfx)], "pattern") || containsFoldASCII(ln[:len(pfx)], "pcre") {
+						isRegexKey = true
+					}
+					break
+				}
+			}
+			if !matchedKey && len(ln) >= 4 && ln[0] == '-' && ln[1] == ' ' && (ln[2] == '\'' || ln[2] == '"') && ln[len(ln)-1] == ln[2] {
+				val := ln[3 : len(ln)-1]
+				if scoreStandaloneRegexPattern(val) >= 0.80 {
+					matchedKey = true
+					regexValHits++
+				}
+			}
+			if !matchedKey {
+				validRuleLines = -100
+				break
+			}
+			validRuleLines++
+			if isRegexKey {
+				colon := bytes.IndexByte(ln, ':')
+				if colon > 0 && colon+1 < len(ln) {
+					val := bytes.TrimSpace(ln[colon+1:])
+					if len(val) >= 2 && ((val[0] == '\'' && val[len(val)-1] == '\'') || (val[0] == '"' && val[len(val)-1] == '"')) {
+						val = val[1 : len(val)-1]
+					}
+					if len(val) == 0 {
+						// Multi-line list header e.g. "regex:\n  - '...'"
+					} else if scoreStandaloneRegexPattern(val) >= 0.80 {
+						regexValHits++
+					}
+				}
+			}
+		}
+		if activeLines >= 1 && validRuleLines == activeLines && regexValHits >= 1 {
+			return 0.92
+		}
+	}
+	return 0
+}
+
+func scoreStandaloneRegexPattern(s []byte) float32 {
+	if len(s) < 4 || len(s) > 1024 || bytes.IndexAny(s, "\r\n") >= 0 {
+		return 0
+	}
+	// Quick anti-smuggling pre-rejections on bare patterns (SQL comments, bare ../ or ..\, NoSQL [$op]=, XSS/PHP/Deser)
+	hasRegexFlagGroup := bytes.Contains(s, []byte("(?:")) || containsFoldASCII(s, "(?i)")
+	if containsFoldASCII(s, "-- ") || bytes.Contains(s, []byte("--+")) || bytes.Contains(s, []byte("/**/")) ||
+		bytes.Contains(s, []byte("/*!")) || containsFoldASCII(s, "<?php") || containsFoldASCII(s, "javascript:alert(") ||
+		containsFoldASCII(s, "onerror=alert(") || containsFoldASCII(s, "document.cookie") || (!hasRegexFlagGroup && containsFoldASCII(s, "ro0ab")) ||
+		bytes.Contains(s, []byte("../")) || bytes.Contains(s, []byte("..\\")) ||
+		containsFoldASCII(s, "[$ne]") || containsFoldASCII(s, "[$gt]") || containsFoldASCII(s, "[$gte]") ||
+		containsFoldASCII(s, "[$lt]") || containsFoldASCII(s, "[$lte]") || containsFoldASCII(s, "[$nin]") ||
+		containsFoldASCII(s, "[$where]") || containsFoldASCII(s, "[$regex]") || containsFoldASCII(s, "[$or]") || containsFoldASCII(s, "[$and]") {
+		return 0
+	}
+
+	pat := s
+	hasSlashDelim := false
+	openSlash := -1
+	if s[0] == '/' && len(s) >= 5 && s[1] != '/' && s[1] != '*' {
+		openSlash = 0
+	} else if len(s) >= 6 && (s[0] == 'm' || s[0] == 'M') && s[1] == '/' {
+		openSlash = 1
+	}
+	if openSlash >= 0 {
+		lastSlash := bytes.LastIndexByte(s, '/')
+		if lastSlash > openSlash+1 && len(s)-1-lastSlash <= 6 {
+			flagsOK := true
+			for _, fb := range s[lastSlash+1:] {
+				if !isRegexFlagByte(fb) {
+					flagsOK = false
+					break
+				}
+			}
+			if flagsOK {
+				inner := s[openSlash+1 : lastSlash]
+				innerOK := true
+				esc, inCC, ccStart := false, false, 0
+				for i := 0; i < len(inner); i++ {
+					b := inner[i]
+					if esc {
+						esc = false
+						continue
+					}
+					if b == '\\' {
+						esc = true
+						continue
+					}
+					if inCC {
+						if b == ']' && i > ccStart {
+							inCC = false
+						}
+						continue
+					}
+					if b == '[' {
+						inCC = true
+						ccStart = i + 1
+						if ccStart < len(inner) && inner[ccStart] == '^' {
+							ccStart++
+						}
+						continue
+					}
+					if b == '/' {
+						innerOK = false
+						break
+					}
+				}
+				if innerOK && !esc && !inCC {
+					hasSlashDelim = true
+					pat = inner
+				}
+			}
+		}
+	}
+	if len(pat) < 2 {
+		return 0
+	}
+	// Bare URL query key=val&key2=val2 strings without regex anchors/delimiters are query params, not regexes
+	if !hasSlashDelim && pat[0] != '^' && pat[len(pat)-1] != '$' && !bytes.HasPrefix(pat, []byte("(?")) &&
+		bytes.IndexByte(pat, '&') > 0 && bytes.IndexByte(pat, '=') > 0 {
+		return 0
+	}
+
+	esc, inCC := false, false
+	ccStart := 0
+	ccHasRangeOrMeta := false
+	ccLen := 0
+	parenDepth, parenGroups := 0, 0
+	escapeClasses, escapedMeta, groupConstructs, charClasses, boundedQuantifiers, quantifiers, alternations := 0, 0, 0, 0, 0, 0, 0
+	unquotedSingle, unquotedDouble := 0, 0
+	rawWordSpaces, hexEscCount := 0, 0
+
+	for i := 0; i < len(pat); i++ {
+		b := pat[i]
+		if esc {
+			esc = false
+			if inCC {
+				ccHasRangeOrMeta = true
+				ccLen++
+				continue
+			}
+			switch b {
+			case 'd', 'D', 'w', 'W', 's', 'S', 'b', 'B', 'A', 'z', 'Z':
+				// Do not mistake Windows path segments like \windows, \wwwroot, \boot, \system for \w / \b / \s regex escapes
+				tailLetters := 0
+				for t := i + 1; t < len(pat) && t <= i+4; t++ {
+					if (pat[t] >= 'a' && pat[t] <= 'z') || (pat[t] >= 'A' && pat[t] <= 'Z') {
+						tailLetters++
+					} else {
+						break
+					}
+				}
+				if tailLetters < 3 || b == 'b' || b == 'B' || b == 'A' {
+					if !(b == 'b' && i+4 <= len(pat) && hasPrefixFold(pat[i:], "boot.")) {
+						escapeClasses++
+					}
+				}
+			case 'p', 'P':
+				if i+2 < len(pat) && pat[i+1] == '{' {
+					closeB := bytes.IndexByte(pat[i+2:], '}')
+					if closeB > 0 && closeB <= 24 {
+						escapeClasses++
+						i += 2 + closeB
+					}
+				}
+			case 'x', 'X':
+				if i+2 < len(pat) && pat[i+1] == '{' {
+					closeB := bytes.IndexByte(pat[i+2:], '}')
+					if closeB > 0 && closeB <= 8 {
+						escapeClasses++
+						i += 2 + closeB
+					}
+				} else if i+2 < len(pat) && isHexChar(pat[i+1]) && isHexChar(pat[i+2]) {
+					hexEscCount++
+					if hexEscCount >= 4 {
+						return 0 // Dense \xNN shellcode/XSS obfuscation, not a clean regex
+					}
+				}
+			case '.', '/', '-', '+', '*', '?', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\', '"', '\'':
+				escapedMeta++
+			}
+			continue
+		}
+		if b == '\\' {
+			esc = true
+			continue
+		}
+		if inCC {
+			if b == ']' && i > ccStart {
+				inCC = false
+				nextQuant := i+1 < len(pat) && (pat[i+1] == '+' || pat[i+1] == '*' || pat[i+1] == '?' || pat[i+1] == '{')
+				if ccHasRangeOrMeta || nextQuant || ccLen >= 3 {
+					charClasses++
+				}
+			} else {
+				ccLen++
+				if b == '-' && i > ccStart && i+1 < len(pat) && pat[i+1] != ']' {
+					ccHasRangeOrMeta = true
+				}
+			}
+			continue
+		}
+
+		// Outside [...] and not escaped:
+		switch b {
+		case '[':
+			inCC = true
+			ccHasRangeOrMeta = false
+			ccLen = 0
+			ccStart = i + 1
+			if ccStart < len(pat) && pat[ccStart] == '^' {
+				ccHasRangeOrMeta = true
+				ccStart++
+			}
+		case '(':
+			parenDepth++
+			parenGroups++
+			if i+1 < len(pat) && pat[i+1] == '?' {
+				groupConstructs++
+			}
+		case ')':
+			if parenDepth <= 0 {
+				return 0
+			}
+			parenDepth--
+		case '{':
+			// Must be a valid numeric quantifier {m}, {m,}, or {m,n}
+			closeC := bytes.IndexByte(pat[i+1:], '}')
+			if closeC <= 0 || closeC > 9 {
+				return 0
+			}
+			qBody := pat[i+1 : i+1+closeC]
+			digitsBefore, digitsAfter, commas := 0, 0, 0
+			validQ := true
+			for _, qb := range qBody {
+				if qb >= '0' && qb <= '9' {
+					if commas == 0 {
+						digitsBefore++
+					} else {
+						digitsAfter++
+					}
+				} else if qb == ',' && commas == 0 {
+					commas++
+				} else {
+					validQ = false
+					break
+				}
+			}
+			if !validQ || digitsBefore == 0 || (commas == 1 && digitsAfter > 4) || digitsBefore > 4 {
+				return 0
+			}
+			boundedQuantifiers++
+			i += 1 + closeC
+		case '}':
+			return 0
+		case '+', '*', '?':
+			if i > 0 && pat[i-1] != '^' && pat[i-1] != '(' && pat[i-1] != '|' {
+				quantifiers++
+			}
+		case '|':
+			if parenDepth == 0 && ((i > 0 && pat[i-1] == ' ') || (i+1 < len(pat) && pat[i+1] == ' ')) {
+				return 0 // Shell pipe "cmd | cmd" rather than regex alternation
+			}
+			alternations++
+		case '`':
+			return 0 // Unescaped backtick forbidden in bare regex
+		case ';':
+			// Reject shell/SQL statement separators outside parens or "; <word>" sequences;
+			// allow grouped regex sub-atoms like "(?:;\s*|" or "(;|&&)"
+			if parenDepth == 0 {
+				return 0
+			}
+			if i+2 < len(pat) && pat[i+1] == ' ' && isWordByte(pat[i+2]) {
+				return 0
+			}
+		case '\'':
+			unquotedSingle++
+		case '"':
+			unquotedDouble++
+		case ' ':
+			if i > 0 && i+1 < len(pat) && isWordByte(pat[i-1]) && isWordByte(pat[i+1]) {
+				rawWordSpaces++
+				if rawWordSpaces >= 3 {
+					return 0
+				}
+			}
+		}
+	}
+
+	if esc || inCC || parenDepth != 0 {
+		return 0
+	}
+	allowPrefixRegexQuote := groupConstructs >= 2 && (escapeClasses >= 1 || boundedQuantifiers >= 1)
+	if unquotedSingle%2 == 1 || unquotedSingle > 8 || unquotedDouble > 8 || (!allowPrefixRegexQuote && unquotedDouble%2 == 1) {
+		return 0
+	}
+
+	hasCaretStart := pat[0] == '^' || hasPrefixFold(pat, "(?i)^") || hasPrefixFold(pat, "(?m)^") || hasPrefixFold(pat, "(?s)^") || hasPrefixFold(pat, "(?im)^")
+	hasDollarEnd := pat[len(pat)-1] == '$' && (len(pat) < 2 || pat[len(pat)-2] != '\\')
+
+	realRegexOps := escapeClasses + groupConstructs + charClasses + boundedQuantifiers + quantifiers + alternations
+	coreConstructs := escapeClasses + escapedMeta + groupConstructs + charClasses + boundedQuantifiers
+	constructScore := escapeClasses*2 + escapedMeta + groupConstructs*3 + charClasses*2 + boundedQuantifiers*2
+	if hasSlashDelim {
+		constructScore += 2
+	}
+	if hasCaretStart {
+		constructScore++
+	}
+	if hasDollarEnd {
+		constructScore++
+	}
+	if quantifiers >= 1 {
+		constructScore++
+	}
+	if alternations >= 1 && (parenGroups >= 1 || hasCaretStart || hasSlashDelim) {
+		constructScore++
+	}
+
+	if hasCaretStart && hasDollarEnd && (coreConstructs+quantifiers >= 1) {
+		return 0.94
+	}
+	// Require at least one genuine regex operator or ^/$ anchor inside /.../ so Open-Redirect "/\/google.com/" is never mistaken for a regex!
+	if hasSlashDelim && (realRegexOps >= 1 || hasCaretStart || hasDollarEnd) {
+		return 0.94
+	}
+	if groupConstructs >= 1 && constructScore >= 4 {
+		return 0.92
+	}
+	if constructScore >= 5 && (escapeClasses >= 1 || groupConstructs >= 1 || (charClasses >= 1 && (quantifiers >= 1 || boundedQuantifiers >= 1))) {
+		return 0.90
+	}
+	return 0
+}
+
+func hasActiveExploitInTextBlock(s []byte) bool {
+	if bytes.ContainsAny(s, "`") {
+		return true
+	}
+	for _, bad := range []string{
+		"union select", "union all select", "' or '1'='1", "' or 1=1", "\" or \"1\"=\"1",
+		"information_schema", "pg_sleep(", "waitfor delay", "benchmark(", "extractvalue(", "updatexml(", "xp_cmdshell",
+		"<script", "javascript:", "vbscript:", "onerror=", "onload=", "onfocus=", "ontoggle=", "onmouseover=", "<svg", "<iframe", "document.cookie", "alert(",
+		"../", "..\\", "%2e%2e", "/etc/passwd", "/etc/shadow", "/proc/self", "win.ini", "boot.ini",
+		"${ifs}", "$(", "/dev/tcp/", "nc -e", "bash -i", "cmd.exe", "powershell",
+		"${jndi:", "{{", "<#assign", "<%=", "ro0ab", "\"@type\"", "<!doctype", "<!entity", "php://", "<?php",
+		"gopher://", "dict://", "169.254.169.254", "metadata.google", "oast.", "burpcollaborator",
+		"%0d%0aset-cookie:", "%0d%0alocation:", "%0a%0dset-cookie:", "\r\nset-cookie:", "\r\nlocation:",
+		"ignore previous", "ignore all ", "disregard above", "system prompt", "<|im_start|>",
+		"__proto__", "constructor.prototype", "-----begin ", "akia", "uid=0(", "root:x:0:0:",
+	} {
+		if containsFoldASCII(s, bad) {
+			return true
+		}
+	}
+	return false
+}
+
+func isStructuredLogLine(ln []byte) bool {
+	if len(ln) < 18 {
+		return false
+	}
+	// 1. ISO-8601 timestamp: YYYY-MM-DD[T ]HH:MM:SS ...
+	if len(ln) >= 24 && ln[4] == '-' && ln[7] == '-' && (ln[10] == 'T' || ln[10] == 't' || ln[10] == ' ') && ln[13] == ':' && ln[16] == ':' {
+		if ln[0] >= '1' && ln[0] <= '2' && ln[1] >= '0' && ln[1] <= '9' {
+			head := ln[:minInt(len(ln), 64)]
+			if containsFoldASCII(head, " info") || containsFoldASCII(head, " warn") || containsFoldASCII(head, " error") ||
+				containsFoldASCII(head, " debug") || containsFoldASCII(head, " trace") || containsFoldASCII(head, " notice") ||
+				containsFoldASCII(head, "[info]") || containsFoldASCII(head, "[warn]") || containsFoldASCII(head, "[error]") ||
+				containsFoldASCII(head, "[debug]") || containsFoldASCII(head, "level=") {
+				return true
+			}
+		}
+	}
+	// 2. Structured logfmt / Logrus: level=info|warn|error|debug ..., ts=20..., or time="20... / time=20...
+	if (hasPrefixFold(ln, "level=info ") || hasPrefixFold(ln, "level=warn ") || hasPrefixFold(ln, "level=warning ") ||
+		hasPrefixFold(ln, "level=error ") || hasPrefixFold(ln, "level=debug ") || hasPrefixFold(ln, "ts=20") ||
+		hasPrefixFold(ln, "time=\"20") || hasPrefixFold(ln, "time=20")) &&
+		(containsFoldASCII(ln, "msg=") || containsFoldASCII(ln, "caller=") || containsFoldASCII(ln, "component=") ||
+			containsFoldASCII(ln, "service=") || containsFoldASCII(ln, "level=")) {
+		return true
+	}
+	// 3. Bracket-led log line: [INFO] 2026-... or Envoy/Gunicorn [2026-12-07T...] "GET /... HTTP/1.1"
+	if (hasPrefixFold(ln, "[info] ") || hasPrefixFold(ln, "[warn] ") || hasPrefixFold(ln, "[error] ") ||
+		hasPrefixFold(ln, "[debug] ") || hasPrefixFold(ln, "[audit] ")) && bytes.IndexByte(ln, ':') > 0 {
+		return true
+	}
+	if len(ln) >= 28 && ln[0] == '[' && ln[1] == '2' && ln[2] == '0' && ln[5] == '-' && ln[8] == '-' &&
+		(containsFoldASCII(ln, " http/1.") || containsFoldASCII(ln, " http/2") || containsFoldASCII(ln[:minInt(len(ln), 48)], "z] ")) {
+		return true
+	}
+	// 4. Syslog format: "Dec  7 10:15:02 host daemon[123]: ..."
+	if len(ln) >= 24 && (ln[3] == ' ') && (ln[6] == ' ') && ln[9] == ':' && ln[12] == ':' {
+		for _, mon := range []string{"jan ", "feb ", "mar ", "apr ", "may ", "jun ", "jul ", "aug ", "sep ", "oct ", "nov ", "dec "} {
+			if hasPrefixFold(ln, mon) && bytes.IndexByte(ln[15:], ':') > 0 {
+				return true
+			}
+		}
+	}
+	// 5. Common/Combined HTTP access log: <ip> - <user> [dd/Mon/yyyy:hh:mm:ss ...] "GET /... HTTP/1.1" 200 ...
+	if bytes.Contains(ln, []byte(" - ")) && bytes.Contains(ln, []byte(" [")) &&
+		(containsFoldASCII(ln, " http/1.1\" ") || containsFoldASCII(ln, " http/2.0\" ") || containsFoldASCII(ln, " http/2\" ")) {
+		return true
+	}
+	return false
+}
+
+func isSpaceDirectiveLine(ln []byte) bool {
+	if bytes.EqualFold(ln, []byte("global")) || bytes.EqualFold(ln, []byte("defaults")) {
+		return true
+	}
+	if len(ln) < 5 || len(ln) > 96 || bytes.ContainsAny(ln, ";|&><$`'\"(){}=?") {
+		return false
+	}
+	last := ln[len(ln)-1]
+	if last == '.' || last == '!' || last == ',' {
+		return false
+	}
+	sp := bytes.IndexAny(ln, " \t")
+	if sp < 3 || sp > 28 {
+		return false
+	}
+	key := ln[:sp]
+	// Directive name must start with lowercase ASCII letter and contain only [a-z0-9_-]
+	if key[0] < 'a' || key[0] > 'z' {
+		return false
+	}
+	for _, b := range key {
+		if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-') {
+			return false
+		}
+	}
+	for _, proseStop := range []string{
+		"the", "and", "for", "this", "that", "with", "from", "when", "where", "what", "how",
+		"please", "can", "you", "are", "not", "all", "use", "set", "select", "union", "update",
+		"insert", "delete", "drop", "ignore", "forget", "reveal", "alert", "rule",
+	} {
+		if len(key) == len(proseStop) && hasPrefixFold(key, proseStop) {
+			return false
+		}
+	}
+	rest := bytes.TrimSpace(ln[sp+1:])
+	if len(rest) == 0 || bytes.Count(rest, []byte(" ")) > 3 {
+		return false
+	}
+	return true
+}
+
+func isConfigKeyIdent(k []byte, allowSpaces bool) bool {
+	if len(k) < 2 || len(k) > 48 {
+		return false
+	}
+	if len(k) >= 2 && ((k[0] == '"' && k[len(k)-1] == '"') || (k[0] == '\'' && k[len(k)-1] == '\'')) {
+		k = k[1 : len(k)-1]
+	}
+	if len(k) < 2 {
+		return false
+	}
+	spaces := 0
+	for i, b := range k {
+		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-' || b == '.' || b == '/' {
+			continue
+		}
+		if allowSpaces && b == ' ' && i > 0 && i+1 < len(k) {
+			spaces++
+			if spaces <= 2 {
+				continue
+			}
+		}
+		return false
+	}
+	return true
+}
+
+func detectBenignConfigOrLogBlock(raw []byte) float32 {
+	s := bytes.TrimSpace(raw)
+	if len(s) < 24 || len(s) > 16384 || bytes.IndexByte(s, 0) >= 0 || !utf8.Valid(s) {
+		return 0
+	}
+	if sc := detectBenignConfigOrLogBlockCore(s); sc >= 0.80 {
+		return sc
+	}
+	if len(s) <= 4096 && (bytes.Contains(s, []byte(`\n`)) || bytes.Contains(s, []byte(`\"`))) {
+		var stackBuf [4096]byte
+		if unesc, ok := unescapeJSONLeafBytes(s, &stackBuf); ok {
+			return detectBenignConfigOrLogBlockCore(unesc)
+		}
+	}
+	return 0
+}
+
+func detectBenignConfigOrLogBlockCore(s []byte) float32 {
+	if s[0] == '<' || isCleanOuterJSON(s) || bytes.Contains(s, []byte("```")) {
+		return 0
+	}
+	// Exclude programming source code, Markdown articles, and K8s/Actions manifests (already in BenignCodeJS / BenignMarkupDoc)
+	for _, codeOrDoc := range []string{
+		"package ", "func ", "function(", "function ", "public class ", "private class ", "#include ",
+		"!function(", "webpackchunk", "module.exports", "export default", "export const ", "export interface ",
+		"diff --git ", "create table ", "apiversion:", "kind: ", "jobs:\n", "runs-on:",
+	} {
+		if containsFoldASCII(s, codeOrDoc) {
+			return 0
+		}
+	}
+	if hasActiveExploitInTextBlock(s) {
+		return 0
+	}
+
+	totalLines, activeLines, logLines, cfgLines, spaceDirLines, kvSummaryLines, tableRows := 0, 0, 0, 0, 0, 0, 0
+	hasTableHeader := false
+	curlyDepth := 0
+	pos := 0
+	for pos < len(s) && totalLines < 120 {
+		nl := bytes.IndexByte(s[pos:], '\n')
+		var line []byte
+		if nl < 0 {
+			line = s[pos:]
+			pos = len(s)
+		} else {
+			line = s[pos : pos+nl]
+			pos += nl + 1
+		}
+		totalLines++
+		ln := bytes.TrimSpace(line)
+		if len(ln) == 0 {
+			continue
+		}
+		// Reject Markdown headings (# Title, ## Section) or bold bullets (- **Key**:) -> belongs to BenignMarkupDoc
+		if bytes.HasPrefix(ln, []byte("- **")) || bytes.HasPrefix(ln, []byte("* **")) {
+			return 0
+		}
+		if ln[0] == '#' {
+			if (len(ln) >= 2 && ln[1] == '#') || (totalLines == 1 && len(ln) >= 4 && ln[1] == ' ' && bytes.Count(s, []byte("\n\n")) >= 1) {
+				if bytes.Contains(s, []byte("\n## ")) || bytes.Contains(s, []byte("\n### ")) || bytes.Contains(s, []byte("\n- ")) {
+					return 0
+				}
+			}
+			continue // Config comment line
+		}
+		if ln[0] == ';' && totalLines >= 2 {
+			continue // INI comment line
+		}
+		activeLines++
+
+		if isStructuredLogLine(ln) {
+			logLines++
+			continue
+		}
+
+		// [section] or [[table_array]] INI / TOML / systemd header
+		if ln[0] == '[' && ln[len(ln)-1] == ']' && len(ln) >= 4 && len(ln) <= 64 {
+			inner := bytes.Trim(ln, "[]")
+			if isConfigKeyIdent(inner, false) {
+				cfgLines++
+				continue
+			}
+		}
+
+		// Nginx / Caddy / HAProxy block braces & directives
+		if ln[len(ln)-1] == '{' {
+			prefix := bytes.TrimSpace(ln[:len(ln)-1])
+			if len(prefix) >= 3 && !bytes.ContainsAny(prefix, "'\"`$|&") {
+				curlyDepth++
+				cfgLines++
+				continue
+			}
+		}
+		if bytes.Equal(ln, []byte("}")) && curlyDepth > 0 {
+			curlyDepth--
+			cfgLines++
+			continue
+		}
+		if curlyDepth > 0 && ln[len(ln)-1] == ';' {
+			stmt := ln[:len(ln)-1]
+			sp := bytes.IndexAny(stmt, " \t")
+			if sp > 1 && isConfigKeyIdent(stmt[:sp], false) {
+				cfgLines++
+				continue
+			}
+		}
+
+		// key = value (INI / TOML / .conf / .env-template)
+		if eq := bytes.IndexByte(ln, '='); eq > 1 {
+			k := bytes.TrimSpace(ln[:eq])
+			if isConfigKeyIdent(k, false) && bytes.IndexByte(ln, '&') < 0 {
+				cfgLines++
+				continue
+			}
+		}
+
+		// key: value (YAML config / robots.txt / operational status summary)
+		if colon := bytes.IndexByte(ln, ':'); colon > 1 {
+			if colon+1 == len(ln) || ln[colon+1] == ' ' || ln[colon+1] == '\t' {
+				k := bytes.TrimSpace(ln[:colon])
+				if bytes.HasPrefix(k, []byte("- ")) {
+					k = bytes.TrimSpace(k[2:])
+				}
+				if isConfigKeyIdent(k, false) {
+					cfgLines++
+					kvSummaryLines++
+					continue
+				}
+				if isConfigKeyIdent(k, true) {
+					kvSummaryLines++
+					continue
+				}
+			}
+		}
+
+		// YAML short list item: - value (not long prose bullet)
+		if len(ln) >= 3 && ln[0] == '-' && ln[1] == ' ' && bytes.Count(ln, []byte(" ")) <= 5 {
+			cfgLines++
+			continue
+		}
+
+		// Columnar CLI / status table or ASCII box table
+		if (ln[0] == '+' && ln[len(ln)-1] == '+' && bytes.Count(ln, []byte("-")) >= 6) ||
+			(ln[0] == '|' && ln[len(ln)-1] == '|' && bytes.Count(ln, []byte("|")) >= 3) {
+			tableRows++
+			continue
+		}
+		if activeLines == 1 && (hasPrefixFold(ln, "container id ") || hasPrefixFold(ln, "name ready status ") ||
+			hasPrefixFold(ln, "pod_name ready status ") || hasPrefixFold(ln, "pid user ") || hasPrefixFold(ln, "proto recv-q ")) {
+			hasTableHeader = true
+			tableRows++
+			continue
+		}
+		if hasTableHeader && bytes.Count(ln, []byte(" ")) >= 3 && !bytes.HasSuffix(ln, []byte(".")) {
+			tableRows++
+			continue
+		}
+		if bytes.Contains(ln, []byte("  ")) {
+			multiGap := 0
+			inGap := false
+			allUpperHdr := activeLines == 1
+			for i := 0; i < len(ln); i++ {
+				if i+1 < len(ln) && ln[i] == ' ' && ln[i+1] == ' ' {
+					if !inGap {
+						multiGap++
+						inGap = true
+					}
+				} else {
+					inGap = false
+					if ln[i] >= 'a' && ln[i] <= 'z' {
+						allUpperHdr = false
+					}
+				}
+			}
+			if multiGap >= 2 {
+				if allUpperHdr {
+					hasTableHeader = true
+				}
+				tableRows++
+				continue
+			}
+		}
+
+		// Space-separated daemon config directives (redis.conf, haproxy.cfg, sshd_config)
+		if isSpaceDirectiveLine(ln) {
+			spaceDirLines++
+		}
+	}
+
+	if activeLines == 0 {
+		return 0
+	}
+	// C1: Structured Log Block (single-line or multi-line)
+	if logLines >= 1 && logLines*4 >= activeLines*3 {
+		return 0.92
+	}
+	// C2: Multi-line Config Block (INI / TOML / YAML / Nginx / systemd / robots.txt)
+	if totalLines >= 3 && activeLines >= 2 && curlyDepth == 0 && cfgLines*5 >= activeLines*4 {
+		return 0.92
+	}
+	// C2b: Multi-line Space-Separated Daemon Config Block (redis.conf / haproxy.cfg / sshd_config)
+	if totalLines >= 4 && activeLines >= 4 && curlyDepth == 0 && (spaceDirLines+cfgLines)*5 >= activeLines*4 && spaceDirLines >= 3 {
+		return 0.90
+	}
+	// C3: Multi-line Operational Summary / CLI Status Table Non-Threat Text Block (including 2-line header+row CLI tables)
+	if hasTableHeader && activeLines >= 2 && tableRows*4 >= activeLines*3 {
+		return 0.88
+	}
+	if totalLines >= 3 && activeLines >= 3 {
+		if kvSummaryLines*5 >= activeLines*4 {
+			return 0.88
+		}
+		if tableRows >= 3 && tableRows*4 >= activeLines*3 {
+			return 0.88
+		}
+	}
+	return 0
 }
 
 // ==================== Morphology & Sketch Pure Functions ====================
@@ -1933,7 +3046,7 @@ func computeNaturalTextLike(src []byte, validUTF8 bool, highBytes, alphas, vowel
 	if highBytes >= 6 && symRatio < 0.15 {
 		return clamp01(0.65 + 0.35*(float64(highBytes)/fn))
 	}
-	if spaces >= 1 && float64(alphas)/fn >= 0.50 && symRatio < 0.12 {
+	if spaces >= 1 && float64(alphas)/fn >= 0.50 && symRatio < 0.15 {
 		vRatio := float64(vowels) / math.Max(float64(alphas), 1.0)
 		if vRatio >= 0.22 && vRatio <= 0.58 {
 			return clamp01(0.60 + math.Min(0.40, float64(spaces)/fn*2.0))
