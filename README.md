@@ -1,12 +1,12 @@
-# secvec (v2.2)
+# secvec (v0.2.3)
 
-`secvec`（`github.com/yaklang/secvec`）是一个**基于 [`github.com/yaklang/minirehs`](https://github.com/yaklang/minirehs)（C99 16-bucket Fat Teddy SIMD + Glushkov 位并行 `BackendMVS` + Go 原生 `minirehs/ragel` 算子链组合子编译器）、单协程确定性串行执行、高可解释**的安全载荷、长文档、HTTP 交互与底层传输流量向量化（Security Embedding）及轻量级**非阻断风险评分 / 告警分诊 / 聚类**引擎。
+`secvec`（`github.com/yaklang/secvec`）是一个**基于 [`github.com/yaklang/minirehs`](https://github.com/yaklang/minirehs)（C99 16-bucket Fat Teddy SIMD + Glushkov 位并行 `BackendMVS` + Go 原生 `minirehs/ragel` 算子链组合子编译器）、单协程确定性串行执行、高可解释**的安全载荷、长文档、HTTP 交互与底层传输流量向量化（Security Embedding）及轻量级**非阻断风险评分 / 告警分诊 / 边缘旁路防 DDoS 熔断 / 聚类**引擎。
 
 它无需任何深度学习或外部推理框架（无 ONNX / Python 运行时，仅在 `CGO_ENABLED=1` 下静态编译链接 `minirehs` 与 `go-pcre2-lite`），定位为**MITM 代理审计、WAF/NDR 旁路观测（Observability）、告警优先级排序与无监督样本聚类底座**，将任意长度参数/长文档 Payload、HTTP Request/Response 双向报文及 L4/TLS/DNS/会话时序遥测统一编码进**协议栈三层嵌套套娃向量空间**：
 
 $$\text{PVec}(64) \subset \text{PVec2x}(128) \subset \text{PVec4x}(256)$$
 
-支持**有界多窗口语法感知分段扫描（`SplitSegments` + `AnalyzeDocument`）、单遍编译态算子链深度与正交转移频谱、多分辨率串行漏斗（`CascadeFunnel`）、上下文消误报、CWE / MITRE ATT&CK 风险打分与归因、纯 Go 模型训练与动态升降级（`Downgrade`/`Upgrade`）、`.svmodel`（v2/v1 兼容）导出重载、免重训小样本增量学习以及无监督自动聚类打标**。
+支持**单遍 L1d 流式 + `Top-N` 饱和分段扫描（`SplitSegments` + `AnalyzeDocumentTopN`）、高密对抗 Payload 自检与边缘旁路防 DDoS IP 隔离器（`EdgeGuard`）、单遍编译态算子链深度与正交转移频谱、多分辨率串行漏斗（`CascadeFunnel`）、上下文消误报、CWE / MITRE ATT&CK 中文概率直读与按需战术生成、纯 Go 模型训练与动态升降级（`Downgrade`/`Upgrade`）、`.svmodel`（v2/v1 兼容）导出重载、免重训小样本增量学习以及无监督自动聚类打标**。
 
 ---
 
@@ -16,10 +16,12 @@ $$\text{PVec}(64) \subset \text{PVec2x}(128) \subset \text{PVec4x}(256)$$
 > **`secvec` 的核心定位是“非阻断（Non-Blocking）”可解释安全向量化、连续风险评分、告警富化分诊与无监督聚类引擎，而非单凭单一 `IsAttack` 布尔阈值的独立线上硬阻断（Hard-Blocking）WAF/IPS。**
 
 - **推荐生产用法**：
-  1. **旁路风险评分与告警优先级分诊（Triage & Prioritization）**：结合 `Predict2x()` 的连续 `Confidence`、同类族 `Probs`、`IsOOD` 拒识标志与白盒 Top 贡献维度（`TopDrivers`），将海量 WAF/API/Agent 日志按真实威胁置信度分层降噪或自动聚类（`ClusterAndTag`）。
-  2. **参数/长文段落级精准定位（Attribution & Enrichment）**：消费 `AnalyzeHTTP()` 的分位置 `ParamHits`（`Query` / `Cookie` / `Header` / `Body` / `JSON Key`）与 `AnalyzeDocument()` 返回的非围栏异常段落字节区间 `Findings`（`[ByteStart, ByteEnd)` + `DominantChain`），辅助下游精确规则或人工审计快速聚焦。
-  3. **策略联动建议**：统计分类器在复杂/混淆语料下存在固有精度边界（如纯语义 Prompt Injection、无头反序列化或合法 SQL 查询与注入句的语法重叠）；**如需触发线上阻断动作，应由策略引擎将 `secvec` 风险分、`Attacker.Score` 与精确语法解析器/规则引擎/频率限制协同判定，避免单一模型直连硬拦截。**
-- **v2.2 工程加固与去过拟合摘要（含 v2.1 全量修复）**：
+  1. **旁路风险评分与告警优先级分诊（Triage & Prioritization）**：结合 `Predict2x()` / `PredictFast2x()` 的连续 `Confidence`、同类族 `Probs`、`IsOOD` 拒识标志与白盒 Top 贡献维度（`TopDrivers`），将海量 WAF/API/Agent 日志按真实威胁置信度分层降噪或自动聚类（`ClusterAndTag`）。
+  2. **参数/长文段落级精准定位（Attribution & Enrichment）**：消费 `AnalyzeHTTP()` 的分位置 `ParamHits`（`Query` / `Cookie` / `Header` / `Body` / `JSON Key`）与 `AnalyzeDocumentTopN()` 返回的 `Top-N` 非围栏异常段落字节区间 `Findings`（`[ByteStart, ByteEnd)` + `DominantChain`），辅助下游精确规则或人工审计快速聚焦。
+  3. **边缘 WAF 旁路防 DDoS IP 画像与控制面上报（`EdgeGuard`）**：利用固定内存分片的 `EdgeGuard` 在首次捕获 `64KB` 高密对抗炸弹（`HighDensityBomb`）或短窗跨 CWE 高频扫描时即刻隔离该 IP（后续 DDoS 请求 `~127 ns/op` 零分配短路），并按 `ReportCooldown` 去重上报中心 WAF 控制面协同处置。
+  4. **策略联动建议**：统计分类器在复杂/混淆语料下存在固有精度边界（如纯语义 Prompt Injection、无头反序列化或合法 SQL 查询与注入句的语法重叠）；**如需触发线上阻断动作，应由策略引擎将 `secvec` 风险分、`EdgeGuard` 隔离信号、`Attacker.Score` 与精确语法解析器/规则引擎/频率限制协同判定，避免单一模型直连硬拦截。**
+- **v0.2.3 / v2.2 工程加固、流式防 DDoS 与去过拟合摘要**：
+  - **单遍 L1d 流式扫描 + `gateDB` 无位置存在门控 + `Top-N` 饱和截断 + `EdgeGuard` 四层防 DDoS 熔断（v0.2.3）**：引入 `WithReportLocation(false)` 纯位并行双生库 `gateDB` 配合 `512B` 微窗洪泛门控与 `AnalyzeDocumentTopN`（默认 `Top 3`），彻底消灭 `64KB` 高密攻击与部分子链重复对抗下的 C 层 `cLocs` 二次重扫（`64KB` 高密炸弹吞吐从 `29.9 Mbps` 跃升至 **`1,105.9 Mbps` [2c] / `674.8 Mbps` [1c]，提速 `36.9×`**，干净与子链洪泛流量全面稳定在 **`740 ~ 1,180+ Mbps`**，且 `wild_holdout` 精度 **0 回退**）；新增固定内存 `64` 分片 × `4` 路组相联 `EdgeGuard`，首次捕获高密炸弹即刻隔离 IP，后续高频 DDoS 请求耗时压至 **`127.0 ns/op`（`~787 万 QPS / 2 核`，`0 B/op, 0 allocs/op`）**。
   - **监督 MLP 与黑盒原型彻底解耦 + 零原语碰撞兜底**：用 `8×36` Paley Hadamard + `H16` 中心化正交矩阵重构 `syntax_rhythm [40..47]`；在 `SpacePayload` MLP 训练与推理中清零未采集 HTTP（`[88..127]`）与 `InterpOpaque`（`[48..63, 84..87, 192..255]`）列，使 MLP **100% 专注 60 维白盒 + 8 维正交灰盒信号**，同时保留 `InterpOpaque` 供原型匹配、无监督聚类（`ClusterAndTag`）与增量 OOD 扩展；叠加“零原语高确定度回退护栏”，彻底消除 SQL DDL、`traceparent` 与纯字母数字表单项的黑盒 Hash 碰撞误报。
   - **DoS 有界多窗口扫描、长重复字节流折叠与 HTTP 零分配尾兜底**：`AnalyzeDocument` 对 `<= 64KB` 全量直扫、超大输入（`> 64KB`）执行 `4×16KB` 对齐采样，并对 `>= 1KB` 单字节超长填充（如 `8KB..128KB` `'A'` 缓冲区溢出前置填充）执行带精准偏移映射的游程折叠（防止尾巴 RCE 载荷被稀释）；`extractKVQuery2x` 对超出 48 个配额的 Query 参数直接零堆分配扫描过滤。
   - **抗夹带、Tier-2 抑制器修复与 HTTP/规则盲区清零**：将 Tier-2 子原语 `[64..75]` 纳入 `suppress_prose` 的 `maxCorePrim` 守卫，修复无引号/科学计数法 `UNION SELECT` 被自然语言抑制器误消的问题；`AnalyzeFullStack` 在零参数命中时直接沿用最佳参数判决而非二次拼接池化全包向量 `fd.Vec2x`；补齐 SSI 指令（`<!--#exec`）、`getent`/`printf`/`|rev` 子命令及逆序/孤立换行 CRLF 原语，并清理硬编码捷径 `"diagnostic trace parameter"`。
