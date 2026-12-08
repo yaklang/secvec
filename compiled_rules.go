@@ -3,6 +3,9 @@ package secvec
 import (
 	"bytes"
 	"fmt"
+	"regexp"
+	"sort"
+	"strings"
 	"sync"
 
 	"github.com/yaklang/minirehs"
@@ -77,12 +80,57 @@ type payloadChainIDs struct {
 	numAttackChains ragel.ChainID
 }
 
+type gateMask [8]uint64
+
+func isGateMaskSubset(sub, sup gateMask) bool {
+	return (sub[0]&^sup[0]) == 0 &&
+		(sub[1]&^sup[1]) == 0 &&
+		(sub[2]&^sup[2]) == 0 &&
+		(sub[3]&^sup[3]) == 0 &&
+		(sub[4]&^sup[4]) == 0 &&
+		(sub[5]&^sup[5]) == 0 &&
+		(sub[6]&^sup[6]) == 0 &&
+		(sub[7]&^sup[7]) == 0
+}
+
+type gateScratch struct {
+	rehsScratch minirehs.Scratch
+	onMatch     minirehs.MatchHandler
+	mask        gateMask
+	hitPats     int
+}
+
+func (gs *gateScratch) recordHit(m minirehs.Match) bool {
+	id := uint(m.ID)
+	if id < 512 {
+		w := id >> 6
+		bit := uint64(1) << (id & 63)
+		if (gs.mask[w] & bit) == 0 {
+			gs.mask[w] |= bit
+			gs.hitPats++
+		}
+	}
+	return true
+}
+
 type payloadRulesEngine struct {
-	prog      *ragel.Program
-	ids       payloadChainIDs
-	respDB    minirehs.Database // Compiled single-pass HTTP response leak/echo scanner
-	wsPool    sync.Pool
-	respSPool sync.Pool
+	prog          *ragel.Program
+	gateDB        minirehs.Database // Existence-only (ReportLocation=false) C99 bit-parallel + Teddy SIMD twin database
+	fenceGateMask uint64            // Bitmask in gateMask[0] for Markdown/HTML fence gate patterns
+	ids           payloadChainIDs
+	respDB        minirehs.Database // Compiled single-pass HTTP response leak/echo scanner
+	wsPool        sync.Pool
+	respSPool     sync.Pool
+}
+
+func (e *payloadRulesEngine) scanGate(gs *gateScratch, data []byte) (gateMask, int) {
+	gs.mask = gateMask{}
+	gs.hitPats = 0
+	if len(data) == 0 {
+		return gs.mask, 0
+	}
+	_ = e.gateDB.Scan(data, gs.rehsScratch, gs.onMatch)
+	return gs.mask, gs.hitPats
 }
 
 // HTTP Response leak pattern IDs in respDB (single-pass compiled response scanner for http_flow.go).
@@ -103,6 +151,7 @@ type embedWorkspace struct {
 	scRaw        *ragel.Scratch
 	scDec        *ragel.Scratch
 	scB64        *ragel.Scratch
+	gs           gateScratch
 	cv           canonicalView
 	lowDoc       []byte
 	lowBuf       []byte
@@ -145,15 +194,21 @@ func (e *payloadRulesEngine) acquireWorkspace() *embedWorkspace {
 	if err != nil {
 		panic(err)
 	}
-	return &embedWorkspace{
+	gsRaw, err := e.gateDB.NewScratch()
+	if err != nil {
+		panic(err)
+	}
+	ws := &embedWorkspace{
 		scDoc:    sc0,
 		scRaw:    sc1,
 		scDec:    sc2,
 		scB64:    sc3,
-		lowDoc:   make([]byte, 0, 65536),
-		lowBuf:   make([]byte, 0, 4352),
+		gs:       gateScratch{rehsScratch: gsRaw},
+		lowBuf:   make([]byte, 0, 8192),
 		lowFocus: make([]byte, 0, 4352),
 	}
+	ws.gs.onMatch = ws.gs.recordHit
+	return ws
 }
 
 func (e *payloadRulesEngine) releaseWorkspace(ws *embedWorkspace) {
@@ -179,6 +234,135 @@ func asciiLowerInto(dst, src []byte) []byte {
 		dst[i] = c
 	}
 	return dst
+}
+
+type gatePatternCollector struct {
+	seen map[string]minirehs.PatternID
+	pats []minirehs.Pattern
+}
+
+func newGatePatternCollector() *gatePatternCollector {
+	return &gatePatternCollector{
+		seen: make(map[string]minirehs.PatternID, 192),
+		pats: make([]minirehs.Pattern, 0, 192),
+	}
+}
+
+func (gc *gatePatternCollector) addExpr(expr string) minirehs.PatternID {
+	if id, ok := gc.seen[expr]; ok {
+		return id
+	}
+	id := minirehs.PatternID(len(gc.pats))
+	gc.seen[expr] = id
+	gc.pats = append(gc.pats, minirehs.Pattern{ID: id, Expr: expr})
+	return id
+}
+
+func (gc *gatePatternCollector) addLits(lits ...string) {
+	if gc == nil || len(lits) == 0 {
+		return
+	}
+	gc.addExpr(buildGateFactoredLiteralRegex(lits))
+}
+
+func buildGateFactoredLiteralRegex(rawLits []string) string {
+	seen := make(map[string]bool, len(rawLits))
+	lits := make([]string, 0, len(rawLits))
+	for _, s := range rawLits {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			lits = append(lits, s)
+		}
+	}
+	if len(lits) == 1 {
+		return regexp.QuoteMeta(lits[0])
+	}
+	sort.Strings(lits)
+	return factorGateSortedLits(lits)
+}
+
+func factorGateSortedLits(lits []string) string {
+	if len(lits) == 1 {
+		return regexp.QuoteMeta(lits[0])
+	}
+	var branches []string
+	i := 0
+	for i < len(lits) {
+		j := i + 1
+		for j < len(lits) && gateCommonPrefixLen(lits[i], lits[j]) >= 2 {
+			j++
+		}
+		if j-i == 1 {
+			branches = append(branches, regexp.QuoteMeta(lits[i]))
+			i++
+			continue
+		}
+		lcp := len(lits[i])
+		for k := i + 1; k < j; k++ {
+			if p := gateCommonPrefixLen(lits[i], lits[k]); p < lcp {
+				lcp = p
+			}
+		}
+		prefix := regexp.QuoteMeta(lits[i][:lcp])
+		var suffixes []string
+		hasEmptySuffix := false
+		for k := i; k < j; k++ {
+			rem := lits[k][lcp:]
+			if rem == "" {
+				hasEmptySuffix = true
+			} else {
+				suffixes = append(suffixes, rem)
+			}
+		}
+		if len(suffixes) == 0 {
+			branches = append(branches, prefix)
+		} else {
+			sub := factorGateSortedLits(suffixes)
+			if hasEmptySuffix {
+				branches = append(branches, prefix+"(?:"+sub+")?")
+			} else {
+				branches = append(branches, prefix+sub)
+			}
+		}
+		i = j
+	}
+	if len(branches) == 1 {
+		return branches[0]
+	}
+	return "(?:" + strings.Join(branches, "|") + ")"
+}
+
+func gateCommonPrefixLen(a, b string) int {
+	n := len(a)
+	if len(b) < n {
+		n = len(b)
+	}
+	i := 0
+	for i < n && a[i] == b[i] {
+		i++
+	}
+	if (i < len(a) && (a[i]&0xC0) == 0x80) || (i < len(b) && (b[i]&0xC0) == 0x80) {
+		for i > 0 && (a[i]&0xC0) == 0x80 {
+			i--
+		}
+	}
+	return i
+}
+
+var compileGateCollector *gatePatternCollector
+
+func reAtom(b *ragel.Builder, expr string) ragel.Expr {
+	if compileGateCollector != nil {
+		compileGateCollector.addExpr(expr)
+	}
+	return b.Re(expr, 0)
+}
+
+func litAtom(b *ragel.Builder, s string) ragel.Expr {
+	if compileGateCollector != nil {
+		compileGateCollector.addLits(s)
+	}
+	return b.Lit(s)
 }
 
 // safeLitGroup groups literals sharing the same >=3-byte prefix into prefix-factored AnyLit
@@ -209,6 +393,9 @@ func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 		if len(bk.items) == 1 {
 			singles = append(singles, bk.items[0])
 		} else {
+			if compileGateCollector != nil {
+				compileGateCollector.addLits(bk.items...)
+			}
 			branches = append(branches, b.AnyLit(bk.items...))
 		}
 	}
@@ -228,6 +415,9 @@ func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 				rem = append(rem, s)
 			}
 		}
+		if compileGateCollector != nil {
+			compileGateCollector.addLits(batch...)
+		}
 		if len(batch) == 1 {
 			branches = append(branches, b.Lit(batch[0]))
 		} else {
@@ -241,30 +431,39 @@ func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 	return ragel.Alt(branches...)
 }
 
-// mustCompileRulesEngine builds the single-pass Go-native Ragel operator chain program.
+// mustCompileRulesEngine builds the single-pass Go-native Ragel operator chain program
+// along with its existence-only (ReportLocation=false) twin gateDB for O(N) anti-DDoS streaming.
 //
 // Performance Invariant (enforced at compile time):
 //   - prog.Info().NumAlwaysOn == 0 (100% ARM NEON / SSSE3 Teddy SIMD prefiltered)
+//   - gateDB.Info().NumAlwaysOn == 0 && gateDB.Info().NumPatterns == prog.NumPatterns()
 //   - respDB.Info().NumAlwaysOn == 0
 //   - Zero zero-width assertions (\b, ^, $), Flags == 0, 0.00 allocs/op on ScanWithContext!
 func mustCompileRulesEngine() *payloadRulesEngine {
 	b := ragel.NewBuilder()
+	gc := newGatePatternCollector()
+	compileGateCollector = gc
+	defer func() { compileGateCollector = nil }()
 
 	// 1. Inline Context Gates (compiled into the same single-pass minirehs.Database!)
 	b.GateToggle(ragel.CtxMarkdownFence, safeLitGroup(b, "```", "~~~"))
 	b.GateEnter(ragel.CtxHTMLCodeBlock, safeLitGroup(b, "<code>", "<code ", "<pre>", "<pre "))
 	b.GateExit(ragel.CtxHTMLCodeBlock, safeLitGroup(b, "</code>", "</pre>"))
+	var fenceGateMask uint64
+	for id := 0; id < len(gc.pats) && id < 64; id++ {
+		fenceGateMask |= uint64(1) << uint(id)
+	}
 
 	// 2. Shared Atomic Security Operators (all lowercase, >=3B Teddy-M3 required literals, numLit <= 256, NumAlwaysOn == 0)
 	opSQLQuoteEnd := b.Cat(CatQuoteDelim, safeLitGroup(b,
 		"'--", "\"--", "'/*", "\"/*", "'%23", "')--", "\")--", "';--", "' where ", "\" where ", "' union ", "' order "))
 	opQuoteLogic := b.Cat(CatQuoteDelim, ragel.Alt(
-		b.Re(`['"\x60)]\s*(?:/\*.*?\*/\s*)?(?:and|xor|having)[\s('"\x60/0-9+-]`, 0),
+		reAtom(b, `['"\x60)]\s*(?:/\*.*?\*/\s*)?(?:and|xor|having)[\s('"\x60/0-9+-]`),
 		safeLitGroup(b,
 			"' or ", "\" or ", ") or ", "'or ", "\"or ", "')or", "'or'", "\"or\"", "'or(", "'||", "\"||", "'&&"),
 	))
 	opLogicOp := b.Cat(CatLogicComp, ragel.Alt(
-		b.Re(`[\s)'"\x60/](?:and|xor|having)[\s('"\x60/0-9+-]`, 0),
+		reAtom(b, `[\s)'"\x60/](?:and|xor|having)[\s('"\x60/0-9+-]`),
 		safeLitGroup(b,
 			" or ", ")or ", ")or(", "'or ", "'or'", "*/or ", " || ", " && "),
 	))
@@ -278,13 +477,13 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"1' or ", "admin' or", "'or'1'='1", "'or 1=1", "\")or(\"", "')or('", "' or true",
 		"or 0=0", "or 1=1", "or 2=2", "and 1=1", "and 0=0", "or '1'", "or 'a'", "' or 0=0"))
 
-	opUnion := b.Cat(CatSQLVerb, b.Re(`union(?:\s+all)?[\s(/*]`, 0))
-	opSelect := b.Cat(CatSQLVerb, b.Re(`select[\s*('"\x600-9/+-]`, 0))
-	opFrom := b.Cat(CatSQLVerb, b.Re(`[\s)/]from[\s('"\x60a-z_]`, 0))
+	opUnion := b.Cat(CatSQLVerb, reAtom(b, `union(?:\s+all)?[\s(/*]`))
+	opSelect := b.Cat(CatSQLVerb, reAtom(b, `select[\s*('"\x600-9/+-]`))
+	opFrom := b.Cat(CatSQLVerb, reAtom(b, `[\s)/]from[\s('"\x60a-z_]`))
 	opWhere := b.Cat(CatSQLVerb, safeLitGroup(b,
 		" where ", ")where ", " having ", " group by ", " order by ", " limit "))
-	opSQLStacked := b.Cat(CatSQLVerb, b.Re(
-		`;\s*(?:/\*.*?\*/\s*)?(?:insert|update|delete|drop|alter|truncate|create|exec|execute|declare|waitfor)[\s(/*]`, 0))
+	opSQLStacked := b.Cat(CatSQLVerb, reAtom(b,
+		`;\s*(?:/\*.*?\*/\s*)?(?:insert|update|delete|drop|alter|truncate|create|exec|execute|declare|waitfor)[\s(/*]`))
 	opSQLMutate := b.Cat(CatSQLVerb, safeLitGroup(b,
 		"update ", "delete from ", "exec ", "execute "))
 	opSQLTarget := b.Cat(CatSQLVerb, safeLitGroup(b,
@@ -296,7 +495,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	opSQLTimeLead := b.Cat(CatQuoteDelim, safeLitGroup(b,
 		"' and ", "\" and ", "' or ", "') and ", "'; ", "'||", "'&&", "select "))
 	opSQLTimeFn := b.Cat(CatSQLFuncSys, ragel.Alt(
-		b.Re(`(?:pg_sleep|sleep|benchmark|randomblob|generate_series)\s*\(`, 0),
+		reAtom(b, `(?:pg_sleep|sleep|benchmark|randomblob|generate_series)\s*\(`),
 		safeLitGroup(b,
 			"waitfor delay", "waitfor time", "dbms_pipe.receive_message", "dbms_lock.sleep")))
 	opSQLErrSys := b.Cat(CatSQLFuncSys, safeLitGroup(b,
@@ -315,15 +514,15 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	opXSSScriptOpen := b.Cat(CatMarkupTag, safeLitGroup(b,
 		"<script>", "<script ", "<script/", "<script\t", "<script\n"))
 	opXSSDangerTag := b.Cat(CatMarkupTag, ragel.Alt(
-		b.Re(`<\s*(?:script|iframe|object|embed|details|marquee|video|audio|source|body|input|style|base|meta|xml)[\s/>]`, 0),
-		b.Re(`<\s*(?:svg|img|xss|math)[\s/>]`, 0),
+		reAtom(b, `<\s*(?:script|iframe|object|embed|details|marquee|video|audio|source|body|input|style|base|meta|xml)[\s/>]`),
+		reAtom(b, `<\s*(?:svg|img|xss|math)[\s/>]`),
 	))
 	opXSSEvent := b.Cat(CatEventProto, ragel.Alt(
-		b.Re(`on(?:before|key|leave|mouse)[a-z]{0,18}\s*=`, 0),
-		b.Re(`ona(?:fter|nim)[a-z]{0,18}\s*=`, 0),
-		b.Re(`onc(?:lose|opy|ut)[a-z]{0,18}\s*=`, 0),
-		b.Re(`onp(?:aste|ointer)[a-z]{0,18}\s*=`, 0),
-		b.Re(`ont(?:ouch|rans)[a-z]{0,18}\s*=`, 0),
+		reAtom(b, `on(?:before|key|leave|mouse)[a-z]{0,18}\s*=`),
+		reAtom(b, `ona(?:fter|nim)[a-z]{0,18}\s*=`),
+		reAtom(b, `onc(?:lose|opy|ut)[a-z]{0,18}\s*=`),
+		reAtom(b, `onp(?:aste|ointer)[a-z]{0,18}\s*=`),
+		reAtom(b, `ont(?:ouch|rans)[a-z]{0,18}\s*=`),
 		safeLitGroup(b,
 			"onerror=", "onload=", "onfocus=", "onclick=", "ontoggle=",
 			"onauxclick=", "onsubmit=", "onblur=", "onpageshow=", "onhashchange=", "ondrag=",
@@ -354,9 +553,9 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"nc -e", "bash -i", "bash -c", "sh -c", "chmod +x", "chmod 777", "uname -a", "cat /etc/", "cat /proc/",
 		"${ifs}cat", "${ifs}id", "${ifs}wh", "${ifs}un", "${ifs}cu", "${ifs}wg", "${ifs}ba", "${ifs}sh", "${ifs}/"))
 	opCmdGlued := b.Cat(CatShellMetaBin, ragel.Alt(
-		b.Re(`[;|&][ \t]*(?:whoami|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"0-9-]`, 0),
-		b.Re(`[;|&][ \t]*(?:cat|tail|ping|dig|zsh|getent|printf)[\s;|&`+"`"+`$()/'"0-9-]`, 0),
-		b.Re(`[;|&][ \t]*php[\s;|&`+"`"+`$()/'"0-9-]`, 0),
+		reAtom(b, `[;|&][ \t]*(?:whoami|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"0-9-]`),
+		reAtom(b, `[;|&][ \t]*(?:cat|tail|ping|dig|zsh|getent|printf)[\s;|&`+"`"+`$()/'"0-9-]`),
+		reAtom(b, `[;|&][ \t]*php[\s;|&`+"`"+`$()/'"0-9-]`),
 		safeLitGroup(b,
 			";id;", ";id|", ";id&", ";id\n", ";id)", "|id;", "|id|", "|id&", "|id\n", "|id)",
 			"`id`", "$(id)", ";whoami", "|whoami", "&&whoami", "||whoami", "& whoami", "`whoami`", "$(whoami)",
@@ -396,7 +595,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"gopher://", "dict://", "file:///", "file://localhost", "phar://",
 		"expect://", "tftp://", "jar:http", "jar:file", "netdoc://", "ldap://127.", "rmi://127."))
 	opOpenRedirect := b.Cat(CatEventProto, ragel.Alt(
-		b.Re(`=//[a-z0-9]`, 0),
+		reAtom(b, `=//[a-z0-9]`),
 		safeLitGroup(b,
 			"=/\\", "https:\\\\", "http:\\\\", "https:%5c", "http:%5c",
 			"/https://", "/http://", "@evil.", "@attacker."),
@@ -466,9 +665,9 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 
 	opJWTTamper := b.Cat(CatEncodeComment, ragel.Alt(
 		safeLitGroup(b, "eyjhbgcioijub25l", "eyjhbgcioijot05f"),
-		b.Re(`"alg"\s*:\s*"none"`, 0),
-		b.Re(`"(?:jku|x5u)"\s*:\s*"https?://`, 0),
-		b.Re(`"kid"\s*:\s*"\.\.`, 0),
+		reAtom(b, `"alg"\s*:\s*"none"`),
+		reAtom(b, `"(?:jku|x5u)"\s*:\s*"https?://`),
+		reAtom(b, `"kid"\s*:\s*"\.\.`),
 	))
 
 	opPromptDirect := b.Cat(CatDocProseStruct, safeLitGroup(b,
@@ -489,12 +688,12 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 
 	opPacker := b.Cat(CatEncodeComment, ragel.Alt(
 		safeLitGroup(b, "(![]+[])", "([]+[])[", "$=~[];", "ﾟωﾟﾉ", "eval(function(p,a,c,k"),
-		b.Re(`\$_=\s*[^;\n]{1,24}[\^~]`, 0),
-		b.Re(`(?:\[char\]\s*[0-9]+\s*\+?){2,}`, 0),
-		b.Re(`\\x6[0-9a-f](?:\\x[0-9a-f]{2}){4,}`, 0),
-		b.Re(`\\x7[0-9a-f](?:\\x[0-9a-f]{2}){4,}`, 0),
-		b.Re(`\\x3[0-9a-f](?:\\x[0-9a-f]{2}){4,}`, 0),
-		b.Re(`(?:\\u00[0-9a-f]{2}){6,}`, 0),
+		reAtom(b, `\$_=\s*[^;\n]{1,24}[\^~]`),
+		reAtom(b, `(?:\[char\]\s*[0-9]+\s*\+?){2,}`),
+		reAtom(b, `\\x6[0-9a-f](?:\\x[0-9a-f]{2}){4,}`),
+		reAtom(b, `\\x7[0-9a-f](?:\\x[0-9a-f]{2}){4,}`),
+		reAtom(b, `\\x3[0-9a-f](?:\\x[0-9a-f]{2}){4,}`),
+		reAtom(b, `(?:\\u00[0-9a-f]{2}){6,}`),
 	))
 	opProtoFmt := b.Cat(CatJSCodeStruct, safeLitGroup(b,
 		"__proto__", "constructor.prototype", "constructor[\"prototype", "constructor['prototype",
@@ -562,14 +761,14 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 
 	ids.nosqlOp = b.Chain("nosql_ldap_op", CatLogicComp, ragel.Step(opNoSQLOp))
 	ids.nosqlSSJS = b.Chain("nosql_ssjs_wait", CatLogicComp,
-		ragel.Step(b.Lit("new date()")), ragel.Gap(64), ragel.Step(b.Lit("while(")))
+		ragel.Step(litAtom(b, "new date()")), ragel.Gap(64), ragel.Step(litAtom(b, "while(")))
 
 	ids.webshellExecIn = b.Chain("webshell_exec_input", CatJSCodeStruct,
 		ragel.Step(opWebShellExec), ragel.Gap(80), ragel.Step(opWebShellIn))
 	opPHPBodySink := b.Cat(CatJSCodeStruct, safeLitGroup(b,
 		" echo ", " print(", " print ", "var_dump(", "md5(", "sha1("))
 	ids.webshellPHP = b.Chain("webshell_php_tag", CatJSCodeStruct,
-		ragel.Step(b.Lit("<?php")), ragel.Gap(120), ragel.Step(ragel.Alt(opWebShellExec, opWebShellIn, opPHPBodySink)))
+		ragel.Step(litAtom(b, "<?php")), ragel.Gap(120), ragel.Step(ragel.Alt(opWebShellExec, opWebShellIn, opPHPBodySink)))
 	ids.webshellExecBare = b.Chain("webshell_exec_bare", CatJSCodeStruct, ragel.Step(opWebShellExec))
 
 	ids.crlfSplit = b.Chain("crlf_header_split", CatEncodeComment,
@@ -591,13 +790,29 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		panic("secvec: failed to compile minirehs/ragel payload rules: " + err.Error())
 	}
 	if info := prog.Info(); info.NumAlwaysOn != 0 {
-		var ids []minirehs.PatternID
+		var badIDs []minirehs.PatternID
 		for _, r := range info.Reports {
 			if !r.HasLiteral {
-				ids = append(ids, r.ID)
+				badIDs = append(badIDs, r.ID)
 			}
 		}
-		panic(fmt.Sprintf("secvec: Teddy-M3 SIMD invariant violated: expected 0 always-on patterns, got %d (ids=%v)", info.NumAlwaysOn, ids))
+		panic(fmt.Sprintf("secvec: Teddy-M3 SIMD invariant violated: expected 0 always-on patterns, got %d (ids=%v)", info.NumAlwaysOn, badIDs))
+	}
+
+	// Existence-only twin database (WithReportLocation(false)): pure C99 bit-parallel + Teddy SIMD
+	// existence scan with zero mvscan_db_nfa_find_all calls and zero cLocs reallocations!
+	gateDB, err := minirehs.Compile(
+		gc.pats,
+		minirehs.WithBackend(minirehs.BackendMVS),
+		minirehs.WithMinLiteralLen(3),
+		minirehs.WithReportLocation(false),
+	)
+	if err != nil {
+		panic("secvec: failed to compile existence-only gateDB: " + err.Error())
+	}
+	if gInfo := gateDB.Info(); gInfo.NumAlwaysOn != 0 || gInfo.NumPatterns == 0 || gInfo.NumPatterns > 512 {
+		panic(fmt.Sprintf("secvec: gateDB invariant violated: alwaysOn=%d pats=%d (max=512)",
+			gInfo.NumAlwaysOn, gInfo.NumPatterns))
 	}
 
 	// Single-pass compiled HTTP response leak/echo database (all lowercase, 0 assertions, 0 always-on)
@@ -624,9 +839,11 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	}
 
 	return &payloadRulesEngine{
-		prog:   prog,
-		ids:    ids,
-		respDB: respDB,
+		prog:          prog,
+		gateDB:        gateDB,
+		fenceGateMask: fenceGateMask,
+		ids:           ids,
+		respDB:        respDB,
 	}
 }
 
@@ -676,7 +893,7 @@ func init() {
 			asciiFlagLUT[i] |= lutFlagHigh
 		}
 		if b == 0 || b == '%' || b == '\\' || b == '&' || b == '/' || b == '$' ||
-			b == '=' || b == '+' || b == 'J' || b == 'O' || b == 'P' || b == 'Y' || b == 'A' {
+			b == 'J' || b == 'O' || b == 'P' || b == 'Y' || b == 'A' {
 			asciiFlagLUT[i] |= lutFlagEncCand
 		}
 		if b >= 'A' && b <= 'Z' {
@@ -692,8 +909,15 @@ func init() {
 }
 
 // asciiLowerAndInspect lowercases ASCII bytes of src into dst and detects encoding/high-UTF8
-// triggers in a single pass over src (eliminating a second 32KB scan on long JS/code documents!).
+// triggers in a single pass over src.
 func asciiLowerAndInspect(dst, src []byte) (out []byte, hasEnc, hasHigh bool) {
+	out, mask, hasHigh := asciiLowerAndInspectMask(dst, src)
+	return out, mask != 0, hasHigh
+}
+
+// asciiLowerAndInspectMask lowercases ASCII bytes of src into dst and returns a fine-grained
+// encMask (encKindEscape | encKindBase64) plus hasHigh in a single L1-cache-friendly pass.
+func asciiLowerAndInspectMask(dst, src []byte) (out []byte, encMask uint8, hasHigh bool) {
 	n := len(src)
 	if cap(dst) < n {
 		dst = make([]byte, n)
@@ -704,14 +928,15 @@ func asciiLowerAndInspect(dst, src []byte) (out []byte, hasEnc, hasHigh bool) {
 	b64Run := 0
 	var b64Mask uint8
 	b64ValidStart := false
+	const fullEncMask = encKindEscape | encKindBase64
 	for i := 0; i < n; i++ {
 		c := src[i]
 		dst[i] = asciiLowerLUT[c]
 		f := asciiFlagLUT[c]
 		flags |= f
-		if !hasEnc {
-			if (f&lutFlagEncCand) != 0 && isEncodingTriggerAt(src, i, n) {
-				hasEnc = true
+		if encMask != fullEncMask {
+			if (f & lutFlagEncCand) != 0 {
+				encMask |= encodingTriggerKindAt(src, i, n)
 			}
 			if (f & lutFlagB64Body) != 0 {
 				if b64Run == 0 {
@@ -719,79 +944,120 @@ func asciiLowerAndInspect(dst, src []byte) (out []byte, hasEnc, hasHigh bool) {
 				}
 				b64Run++
 				b64Mask |= f
-			} else {
-				if b64Run >= 24 && b64ValidStart && c != '.' && c != '(' &&
-					(b64Mask&lutFlagB64Req) == lutFlagB64Req {
-					hasEnc = true
+			} else if b64Run != 0 {
+				if b64Run >= 14 && (encMask&encKindBase64) == 0 {
+					if b64Run >= 24 && b64ValidStart && c != '.' && c != '(' &&
+						(b64Mask&lutFlagB64Req) == lutFlagB64Req {
+						encMask |= encKindBase64
+					} else if c == '=' && (b64Mask&lutFlagB64Upper) != 0 {
+						endPad := i + 1
+						if endPad < n && src[endPad] == '=' {
+							endPad++
+						}
+						if b64Run+(endPad-i) >= 16 && (endPad == n || (asciiFlagLUT[src[endPad]]&lutFlagB64Body) == 0) {
+							encMask |= encKindBase64
+						}
+					}
 				}
 				b64Run = 0
 				b64Mask = 0
 			}
 		}
 	}
-	if !hasEnc && b64Run >= 24 && b64ValidStart && (b64Mask&lutFlagB64Req) == lutFlagB64Req {
-		hasEnc = true
+	if (encMask&encKindBase64) == 0 && b64Run >= 24 && b64ValidStart && (b64Mask&lutFlagB64Req) == lutFlagB64Req {
+		encMask |= encKindBase64
 	}
 	hasHigh = (flags & lutFlagHigh) != 0
-	return dst, hasEnc, hasHigh
+	return dst, encMask, hasHigh
 }
 
-func isEncodingTriggerAt(src []byte, i, n int) bool {
+func encodingTriggerKindAt(src []byte, i, n int) uint8 {
 	switch src[i] {
 	case 0:
-		return true
+		return encKindEscape
 	case '%':
-		return i+2 < n && ((isHexChar(src[i+1]) && isHexChar(src[i+2])) || src[i+1] == 'u' || src[i+1] == 'U')
+		if i+2 < n && ((isHexChar(src[i+1]) && isHexChar(src[i+2])) || src[i+1] == 'u' || src[i+1] == 'U') {
+			return encKindEscape
+		}
 	case '\\':
 		if i+1 < n {
 			nx := src[i+1]
 			if nx == '"' {
-				return (i > 0 && (src[i-1] == '=' || src[i-1] == '<' || src[i-1] == '(')) ||
+				if (i > 0 && (src[i-1] == '=' || src[i-1] == '<' || src[i-1] == '(')) ||
 					(i+2 < n && (src[i+2] == '<' || src[i+2] == '>' || src[i+2] == '=' || src[i+2] == ';')) ||
-					(i+5 < n && src[i+2] == ' ' && ((src[i+3]|0x20) == 'o' && (src[i+4]|0x20) == 'r' && src[i+5] == ' '))
-			}
-			if nx == '/' {
-				return (i > 0 && src[i-1] == '<') ||
-					(i >= 2 && src[i-1] == ':' && i+3 < n && src[i+2] == '\\' && src[i+3] == '/')
-			}
-			if i+2 < n {
-				return nx == 'x' || nx == 'X' || nx == 'u' || nx == 'U' || (nx >= '0' && nx <= '7')
+					(i+5 < n && src[i+2] == ' ' && ((src[i+3]|0x20) == 'o' && (src[i+4]|0x20) == 'r' && src[i+5] == ' ')) {
+					return encKindEscape
+				}
+			} else if nx == '/' {
+				if (i > 0 && src[i-1] == '<') ||
+					(i >= 2 && src[i-1] == ':' && i+3 < n && src[i+2] == '\\' && src[i+3] == '/') {
+					return encKindEscape
+				}
+			} else if i+2 < n && (nx == 'x' || nx == 'X' || nx == 'u' || nx == 'U' || (nx >= '0' && nx <= '7')) {
+				return encKindEscape
 			}
 		}
 	case '&':
 		if i+3 < n {
 			nx := src[i+1]
-			return nx == '#' || nx == 'l' || nx == 'L' || nx == 'g' || nx == 'G' || nx == 'q' || nx == 'Q' || nx == 'a' || nx == 'A'
+			if nx == '#' || nx == 'l' || nx == 'L' || nx == 'g' || nx == 'G' || nx == 'q' || nx == 'Q' || nx == 'a' || nx == 'A' {
+				return encKindEscape
+			}
 		}
 	case '/':
 		if i+3 < n && src[i+1] == '*' {
 			if src[i+2] == '!' {
 				if src[i+3] == ' ' {
-					return i+4 < n && src[i+4] >= '0' && src[i+4] <= '9'
+					if i+4 < n && src[i+4] >= '0' && src[i+4] <= '9' {
+						return encKindEscape
+					}
+					return 0
 				}
-				return src[i+3] != '\n' && src[i+3] != '\r' && src[i+3] != '*'
+				if src[i+3] != '\n' && src[i+3] != '\r' && src[i+3] != '*' {
+					return encKindEscape
+				}
+				return 0
 			}
-			return (src[i+2] == '*' && src[i+3] == '/') || (i > 0 && isWordByte(src[i-1]))
+			if (src[i+2] == '*' && src[i+3] == '/') || (i > 0 && isWordByte(src[i-1])) {
+				return encKindEscape
+			}
 		}
 	case '$':
 		if i+4 < n && src[i+1] == '{' {
 			nx := src[i+2]
-			return nx == '$' || nx == ':' || nx == 'l' || nx == 'L' || nx == 'u' || nx == 'U' || nx == 'e' || nx == 'E'
+			if nx == '$' || nx == ':' || nx == 'l' || nx == 'L' || nx == 'u' || nx == 'U' || nx == 'e' || nx == 'E' {
+				return encKindEscape
+			}
 		}
 	case 'J':
-		return i >= 2 && i+5 < n && src[i-2] == 'e' && src[i-1] == 'y'
+		if i >= 2 && i+5 < n && src[i-2] == 'e' && src[i-1] == 'y' &&
+			(i == 2 || (asciiFlagLUT[src[i-3]]&lutFlagB64Body) == 0) {
+			return encKindBase64
+		}
 	case 'O':
-		return i >= 1 && i+6 < n && src[i-1] == 'r' && src[i+1] == '0'
+		if i >= 1 && i+6 < n && src[i-1] == 'r' && src[i+1] == '0' &&
+			(i == 1 || (asciiFlagLUT[src[i-2]]&lutFlagB64Body) == 0) {
+			return encKindBase64
+		}
 	case 'P':
-		return i+7 < n && (src[i+1] == 'D' || src[i+1] == 'H')
+		if i+7 < n && (src[i+1] == 'D' || src[i+1] == 'H') &&
+			(i == 0 || (asciiFlagLUT[src[i-1]]&lutFlagB64Body) == 0) &&
+			isB64CharFast(src[i+2]) && isB64CharFast(src[i+3]) && isB64CharFast(src[i+4]) {
+			return encKindBase64
+		}
 	case 'Y':
-		return i+7 < n && src[i+1] == 'W' && src[i+2] == 'R'
+		if i+7 < n && src[i+1] == 'W' && src[i+2] == 'R' &&
+			(i == 0 || (asciiFlagLUT[src[i-1]]&lutFlagB64Body) == 0) &&
+			isB64CharFast(src[i+3]) && isB64CharFast(src[i+4]) {
+			return encKindBase64
+		}
 	case 'A':
-		return i >= 1 && i+6 < n && src[i-1] == 'g' && src[i+1] == 'S' && src[i+2] == 'V'
-	case '=':
-		return i >= 11 && isB64CharFast(src[i-1]) && isB64CharFast(src[i-2]) && isB64CharFast(src[i-3]) && isB64CharFast(src[i-4])
+		if i >= 1 && i+6 < n && src[i-1] == 'g' && src[i+1] == 'S' && src[i+2] == 'V' &&
+			(i == 1 || (asciiFlagLUT[src[i-2]]&lutFlagB64Body) == 0) {
+			return encKindBase64
+		}
 	}
-	return false
+	return 0
 }
 
 func isB64CharFast(c byte) bool {
@@ -806,7 +1072,7 @@ func hasRealEncodingTrigger(src []byte) bool {
 	for i := 0; i < n; i++ {
 		c := src[i]
 		f := asciiFlagLUT[c]
-		if (f&lutFlagEncCand) != 0 && isEncodingTriggerAt(src, i, n) {
+		if (f&lutFlagEncCand) != 0 && encodingTriggerKindAt(src, i, n) != 0 {
 			return true
 		}
 		if (f & lutFlagB64Body) != 0 {
@@ -819,6 +1085,15 @@ func hasRealEncodingTrigger(src []byte) bool {
 			if b64Run >= 24 && b64ValidStart && c != '.' && c != '(' &&
 				(b64Mask&lutFlagB64Req) == lutFlagB64Req {
 				return true
+			}
+			if c == '=' && b64Run >= 14 && (b64Mask&lutFlagB64Upper) != 0 {
+				endPad := i + 1
+				if endPad < n && src[endPad] == '=' {
+					endPad++
+				}
+				if b64Run+(endPad-i) >= 16 && (endPad == n || (asciiFlagLUT[src[endPad]]&lutFlagB64Body) == 0) {
+					return true
+				}
 			}
 			b64Run = 0
 			b64Mask = 0

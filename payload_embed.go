@@ -332,6 +332,9 @@ func detectObfuscatedURLHostSSRF(lowView []byte) float32 {
 	if n < 7 {
 		return 0
 	}
+	if !bytes.Contains(lowView, []byte("//")) && !bytes.Contains(lowView, []byte(":\\")) && !bytes.Contains(lowView, []byte(":/\\")) {
+		return 0
+	}
 	var best float32
 	for i := 0; i < n; i++ {
 		authStart := -1

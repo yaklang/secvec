@@ -197,6 +197,25 @@ _ = model.LearnIncrementalSlice(secvec.ClassMeta{
 _ = model.SaveFile("custom_v2.svmodel")
 ```
 
+### 4. 边缘 WAF 旁路防 DDoS 熔断与单遍流式 Top-N 高密炸弹自检（`EdgeGuard` + `AnalyzeDocumentTopN`）
+
+针对 `64KB` 高密度攻击载荷、大量部分子链（Sub-chain）重复对抗洪泛或大流量请求体 DDoS，`AnalyzeDocumentTopN` 采用**双库无位置存在门控（`gateDB`）+ 单遍 L1d 流式分段 + `Top-N`（默认 `Top 3`）子链/告警封顶饱和截断**，在首次遇到 `64KB` 高密 Payload 时即可自检标记 `HighDensityBomb=true` 并保持 **`740 ~ 1,100+ Mbps`（2 vCPU）** 线速吞吐；配合固定内存（64 分片 × 4 路组相联）的 `EdgeGuard` 可自动隔离高密炸弹 IP 与跨 CWE 高频扫描源，后续同 IP DDoS 请求直接 **`~127 ns/op`（`0 allocs/op`，0 CGO 调用）** 短路熔断：
+
+```go
+eg, _ := secvec.NewEdgeGuard(secvec.DefaultEdgeGuardConfig()) // 默认 TopN=3, 固定 4096 槽位防随机源 IP 撑爆内存
+
+dec := eg.InspectPayload(clientIP, reqBodyOrURI)
+if dec.FastShortCircuit {
+	// 已隔离高危/DDoS IP：~127 ns/op 零分配短路跳过深扫
+	return
+}
+if dec.ShouldReport {
+	// 首次命中 64KB 高密炸弹 (HighDensityBomb) 或短窗多 CWE 累计超阈值（含 ReportCooldown 冷却去重）
+	report := dec.BuildReport(time.Now()) // 懒加载补充 MITRE ATT&CK + Top-N 异常字节区间 Findings
+	_ = report                            // 异步上报中心 WAF 控制面下发封禁/限速策略
+}
+```
+
 ---
 
 ## 预置四层分类体系一览
@@ -217,21 +236,23 @@ _ = model.SaveFile("custom_v2.svmodel")
 
 以下为 **Intel(R) Xeon(R) CPU @ 2.30GHz（`linux/amd64`，2 vCPU）** 下 `go test -bench=. -benchmem -benchtime=1s` 实测数据：
 
-| 基准项 | 单核平均耗时 | 单核 / 并行 QPS 或带宽 | 堆内存分配 | 说明 |
+| 基准项 | 单核 / 并行耗时 | 单核 / 并行 QPS 或线速带宽 | 堆内存分配 | 说明 |
 | --- | :---: | :---: | :---: | --- |
 | **`PredictFast2x`（CWE+置信度直读）** | **`10.23 µs`** (`10,228 ns`) | **`~97,770 QPS/core`** | **`0 B / 0 allocs`** | 无分配直出 CWE、中文攻击名/描述、可信度与 Tier |
 | **`Predict2x`（含 TopK/TopDrivers/中文解释）** | `17.15 µs` (`17,153 ns`) | `~58,300 QPS/core` | `2,080 B / 18 allocs` | 全解释路径（Fast 路径快 **1.68×** 且零 GC 压力） |
 | **`Predict2x` + 按需 `EnrichATTACK()`**（5% 告警率） | **`10.75 µs`** (`10,747 ns`) | **`~93,050 QPS/core`** | `109 B / 1 alloc` | 95% 正常流量跳过 ATT&CK，仅额外 **`+0.52 µs` (+5%)** |
 | **`GenerateATTACK()`（单次 ATT&CK 报告生成）** | `4.87 µs` (`4,872 ns`) | — | 按需触发 | 仅在命中攻击且调用 `EnrichATTACK()` 时产生 |
 | **`AnalyzePayloadFast`（UUID/纯标量快速门控）** | **`3.45 µs`** (`3,449 ns`) | **`~289,930 QPS/core`** | **`0 B / 0 allocs`** | 干净 ID/数字秒级直通放行 |
-| **`EmbedPayload2x + PredictFast2x`（端到端单核）** | **`27.71 µs`** (`27,712 ns`) | **`~36,085 QPS/core`** | **`0 B / 0 allocs`** | 向量化 + 128d 分类端到端零堆分配 |
-| **`Short512EmbedAndPredictParallel`（2 vCPU 并行）** | **`14.81 µs`** (`14,813 ns`) | **`~67,508 QPS (2 核)`** | **`0 B / 0 allocs`** | 2 核加速比 **1.87×**（完全无锁只读并行） |
-| **`Long32KBDocumentScan`（32KB 文档零截断全扫）** | `1.66 ms` (`1,662 µs`) | **`19.60 MB/s`** | `0 allocs/op` | 完整分段与代码围栏隔离，无堆分配 |
-| **`AnalyzeDocument`（1MB 复杂稠密脚本 / 全 `'A'`+RCE）** | `22.40 ms` / **`1.01 ms`** | `44.6 MB/s` / **`986.4 MB/s`** | 有界多窗口 + 游程折叠 | 1MB 极端超长填充电阻断耗时仅 `1ms` 量级 |
-| **`DissectHTTPFlow2x128`（HTTP 解析+参数向量化）** | `54.51 µs` (`54,506 ns`) | `~18,347 flows/s/core` | `15.1 KB / 75 allocs` | 单遍分词与参数定位 |
-| **`AnalyzeHTTPFullFlow`（完整 L7+Req/Resp/Attacker）** | `183.72 µs` (`183,715 ns`) | `~5,443 flows/s/core` | `36.4 KB / 203 allocs` | 全参数+3 模型+攻击源画像闭环 |
+| **`EmbedPayload2x + PredictFast2x`（端到端单核）** | **`22.60 µs`** (`22,600 ns`) | **`~44,157 QPS/core`（2 核 `90,841 QPS`）** | **`0 B / 0 allocs`** | 向量化 + 128d 分类端到端零堆分配 |
+| **`Streaming64KClean`（64KB 生产 `.min.js` 全扫）** | **`699.3 µs`** (2 vCPU) | **`93.71 MB/s`（`786.1 Mbps`）** | **`0 allocs/op`** | 单遍 L1d 流式 + `gateDB` 零命中复用（单核 `406~482 Mbps`） |
+| **`Streaming64KDenseAttackTopN`（64KB 高密 SQLi+XSS 炸弹）** | **`497.1 µs`** (2 vCPU) | **`131.83 MB/s`（`1,105.9 Mbps`）** | `1,792 B / 1 alloc` | 首次即检出 `HighDensityBomb` + 提取 Top-3 `Findings`（较旧版 `29.9 Mbps` 提速 **36×**） |
+| **`Streaming64KSubchainFlood`（64KB 对抗子链洪泛炸弹）** | **`742.2 µs`** (2 vCPU) | **`88.30 MB/s`（`740.7 Mbps`）** | **`0 B / 0 allocs`** | `512B` 微窗饱和 + 位掩码去重 + 尾部隐藏攻击防漏检 |
+| **`EdgeGuardShortCircuitDDoS`（已隔离高危 IP DDoS 熔断）** | **`127.0 ns`** (2 vCPU) | **`~7,874,000 QPS`（等效 `>4,300 Gbps` 丢弃带宽）** | **`0 B / 0 allocs`** | 64 分片 4 路组相联无 CGO 零开销短路 + `ReportCooldown` 上报去重 |
+| **`AnalyzeDocument`（1MB 高密恶意体 / 全 `'A'`+RCE）** | **`898.0 µs`** / `1.01 ms` | **`1,113.6 MB/s` (`9.34 Gbps`)** / `986.4 MB/s` | 有界多窗口 + 游程折叠 | 1MB 极端超长填充电阻断耗时 `<1ms` 量级 |
+| **`DissectHTTPFlow2x128`（HTTP 解析+参数向量化）** | `54.51 µs` (`54,506 ns`) | `~18,347 flows/s/core` | `15.1 KB / 75 allocs` | 单遍分词与参数定位（10,000 参数畸形包单核 `736.4 Mbps`） |
+| **`AnalyzeHTTPFullFlow`（完整 L7+Req/Resp/Attacker）** | `122.9 µs` (`122,900 ns`) | `~8,137 flows/s/core`（2 核 `13,846`） | `36.4 KB / 203 allocs` | 全参数+3 模型+攻击源画像闭环 |
 
-> **Apple Silicon M 系列参考值（arm64, `CGO_ENABLED=1`）**：单核短载荷向量化+推理 `11.17 µs`（`~89,500 QPS/core`）、`CascadeFunnelFastScalar` `1.74 µs`（`~575,300 QPS/core`）、`32KB` 长文档全扫 `396.5 µs`（`82.2 MB/s`）。按 16 核服务器线性折算，`PredictFast2x` 端到端可达 **`50 万+ QPS`**，纯标量快速门控超 **`460 万+ QPS`**。
+> **Apple Silicon M 系列参考值（arm64, `CGO_ENABLED=1`）**：单核短载荷向量化+推理 `11.17 µs`（`~89,500 QPS/core`）、`CascadeFunnelFastScalar` `1.74 µs`（`~575,300 QPS/core`）、`32KB` 长文档全扫 `396.5 µs`（`82.2 MB/s`）。按 16 核服务器线性折算，`PredictFast2x` 端到端可达 **`60 万+ QPS`**，`64KB` 高密对抗流量单机吞吐超 **`6 ~ 9+ Gbps`**，已隔离攻击源短路能力超 **`6,000 万+ QPS`**。
 
 - **内置全套 5 个预训练模型总体积**：合计 **`290,236 B`（约 `283 KB`）**（`payload` + `request` + `response` + `traffic` + `wire`，可通过 `CGO_ENABLED=1 go generate ./...` 一键确定性重训练并执行 Holdout 精度门禁校验）。
 

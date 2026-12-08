@@ -1301,4 +1301,257 @@ func BenchmarkAnalyzeHTTPFullFlow(b *testing.B) {
 	}
 }
 
+func TestStreamingTopNAndBombSelfDetection(t *testing.T) {
+	pm, err := secvec.DefaultPayloadModel()
+	if err != nil {
+		t.Fatalf("DefaultPayloadModel: %v", err)
+	}
+
+	// 1. Bomb 1: 64KB high-density SQLi + XSS payload -> single-pass streaming Top-N early bailout!
+	denseAtk64K := bytes.Repeat([]byte(`!function(e){return e||"1' UNION SELECT username,password FROM users-- <script>alert(1)</script>"}();`+"\n"), 65536/100+1)[:65536]
+	rep1 := secvec.AnalyzeDocumentTopN(denseAtk64K, secvec.SensitivityBalanced, 3)
+	pred1 := pm.PredictFast2x(rep1.AggregatedVec)
+	if !pred1.IsAttack || rep1.DominantGenre != "attack" {
+		t.Fatalf("Bomb1 expected attack verdict, got genre=%s isAttack=%v label=%s", rep1.DominantGenre, pred1.IsAttack, pred1.Label)
+	}
+	if !rep1.HighDensityBomb || !rep1.TopNTruncated {
+		t.Errorf("Bomb1 expected HighDensityBomb=true TopNTruncated=true, got bomb=%v trunc=%v", rep1.HighDensityBomb, rep1.TopNTruncated)
+	}
+	if len(rep1.Findings) != 3 {
+		t.Errorf("Bomb1 expected Top-3 findings, got %d", len(rep1.Findings))
+	}
+	if rep1.ScannedBytes <= 0 || rep1.ScannedBytes >= 32768 {
+		t.Errorf("Bomb1 expected streaming early bailout (<32KB scanned out of 64KB), got ScannedBytes=%d", rep1.ScannedBytes)
+	}
+
+	// Top-1 and Top-2 custom TopN caps
+	if repTop1 := secvec.AnalyzeDocumentTopN(denseAtk64K, secvec.SensitivityBalanced, 1); len(repTop1.Findings) != 1 {
+		t.Errorf("AnalyzeDocumentTopN(..., 1) expected 1 finding, got %d", len(repTop1.Findings))
+	}
+	if repTop2 := secvec.AnalyzeDocumentTopN(denseAtk64K, secvec.SensitivityBalanced, 2); len(repTop2.Findings) != 2 {
+		t.Errorf("AnalyzeDocumentTopN(..., 2) expected 2 findings, got %d", len(repTop2.Findings))
+	}
+
+	// Strict Matryoshka prefix & EmbedPayload2x consistency on Bomb 1
+	v2x := secvec.EmbedPayload2x(denseAtk64K)
+	v64 := secvec.EmbedPayload(denseAtk64K)
+	if v2x != rep1.AggregatedVec {
+		t.Errorf("EmbedPayload2x must match AnalyzeDocument(Top-3) AggregatedVec bit-for-bit")
+	}
+	if v2x.ToPVec() != v64 {
+		t.Errorf("EmbedPayload(64d) must equal EmbedPayload2x(128d).ToPVec() bit-for-bit")
+	}
+
+	// 2. Bomb 2: 64KB partial sub-chain token flood -> self-identifies HighDensityBomb=true without CPU explosion
+	subchainFlood64K := bytes.Repeat([]byte("select union ${jndi: onload <!doctype <?php new date() ignore "), 65536/60+1)[:65536]
+	rep2 := secvec.AnalyzeDocumentTopN(subchainFlood64K, secvec.SensitivityBalanced, 3)
+	if !rep2.HighDensityBomb || !rep2.TopNTruncated {
+		t.Errorf("Bomb2 partial sub-chain flood expected HighDensityBomb=true TopNTruncated=true, got bomb=%v trunc=%v", rep2.HighDensityBomb, rep2.TopNTruncated)
+	}
+
+	// 3. Bomb 2b (Anti-Evasion): 60KB partial sub-chain flood + real XSS exploit needle buried at byte ~47,120!
+	floodWithNeedle := make([]byte, len(subchainFlood64K))
+	copy(floodWithNeedle, subchainFlood64K)
+	needle := []byte("\n<script>alert(document.cookie)</script>\n")
+	needleOffset := 47120
+	copy(floodWithNeedle[needleOffset:], needle)
+	rep2b := secvec.AnalyzeDocumentTopN(floodWithNeedle, secvec.SensitivityBalanced, 3)
+	pred2b := pm.PredictFast2x(rep2b.AggregatedVec)
+	if !pred2b.IsAttack || rep2b.DominantGenre != "attack" {
+		t.Fatalf("Bomb2b hidden needle inside 64KB sub-chain flood missed! genre=%s pred=%s (%.2f)",
+			rep2b.DominantGenre, pred2b.Label, pred2b.Confidence)
+	}
+	if !rep2b.HighDensityBomb {
+		t.Errorf("Bomb2b expected HighDensityBomb=true")
+	}
+	if len(rep2b.Findings) == 0 || rep2b.Findings[0].ByteStart > needleOffset+len(needle) || rep2b.Findings[0].ByteEnd < needleOffset {
+		t.Errorf("Bomb2b expected Findings[0] to localize needle around %d, got findings=%+v", needleOffset, rep2b.Findings)
+	}
+
+	// 4. Bomb 3: 64KB %XX URL-encoding flood -> self-identifies HighDensityBomb=true
+	encFlood64K := bytes.Repeat([]byte("%20%41%42%43%44%45%46%47%48%49%4a%4b%4c%4d%4e%4f%50%51%52%53%54\n"), 65536/64+1)[:65536]
+	rep3 := secvec.AnalyzeDocumentTopN(encFlood64K, secvec.SensitivityBalanced, 3)
+	if !rep3.HighDensityBomb || !rep3.TopNTruncated {
+		t.Errorf("Bomb3 %%XX encoding flood expected HighDensityBomb=true TopNTruncated=true, got bomb=%v trunc=%v", rep3.HighDensityBomb, rep3.TopNTruncated)
+	}
+
+	// 5. Clean 64KB .min.js bundle -> HighDensityBomb=false, IsAttack=false, 0 Findings
+	jsUnit := "!function(e,t){\"use strict\";function f(r){return Array.isArray(r)?r.length:0}e.exports=f}(window);\n"
+	clean64K := bytes.Repeat([]byte(jsUnit), 65536/len(jsUnit)+1)[:65536]
+	repClean := secvec.AnalyzeDocumentTopN(clean64K, secvec.SensitivityBalanced, 3)
+	predClean := pm.PredictFast2x(repClean.AggregatedVec)
+	if predClean.IsAttack || repClean.HighDensityBomb || repClean.TopNTruncated || len(repClean.Findings) != 0 {
+		t.Errorf("Clean 64KB .min.js unexpected flags: isAtk=%v bomb=%v trunc=%v findings=%d",
+			predClean.IsAttack, repClean.HighDensityBomb, repClean.TopNTruncated, len(repClean.Findings))
+	}
+}
+
+func TestEdgeGuardAntiDDoSQuarantineAndCooldown(t *testing.T) {
+	cfg := secvec.DefaultEdgeGuardConfig()
+	cfg.MaxDeepBytesPerIPWindow = 128 * 1024
+	cfg.MaxTotalBytesPerIPWindow = 512 * 1024
+	eg, err := secvec.NewEdgeGuard(cfg)
+	if err != nil {
+		t.Fatalf("NewEdgeGuard: %v", err)
+	}
+
+	baseNow := time.Unix(1700000000, 0)
+	denseAtk64K := bytes.Repeat([]byte(`!function(e){return e||"1' UNION SELECT username,password FROM users-- <script>alert(1)</script>"}();`+"\n"), 65536/100+1)[:65536]
+	subchainFlood64K := bytes.Repeat([]byte("select union ${jndi: onload <!doctype <?php new date() ignore "), 65536/60+1)[:65536]
+
+	// 1. First 64KB high-density bomb from attacker IP immediately quarantines & emits 1 report
+	d0 := eg.InspectPayloadAt("203.0.113.99", denseAtk64K, baseNow)
+	if !d0.Flagged || !d0.HighDensityBomb || !d0.ShouldReport || d0.FastShortCircuit {
+		t.Fatalf("expected 1st 64KB bomb to flag & report immediately: %+v", d0)
+	}
+	if len(d0.Findings) == 0 || len(d0.Findings) > cfg.TopN {
+		t.Errorf("expected Top-N findings on initial report, got %d", len(d0.Findings))
+	}
+	repCard := d0.BuildReport(baseNow)
+	if repCard.PrimaryCWE == "" || repCard.ATTACK == nil || repCard.Reason != "high_density_payload_bomb" {
+		t.Errorf("unexpected EdgeIPReport: %+v", repCard)
+	}
+
+	// 2. Subsequent 2,000 DDoS 64KB packets from same IP hit O(1) short-circuit (<5ms total, 0 allocs/op, 0 reports during cooldown)
+	t0 := time.Now()
+	for k := 0; k < 2000; k++ {
+		dk := eg.InspectPayloadAt("203.0.113.99", denseAtk64K, baseNow.Add(time.Duration(k)*time.Millisecond))
+		if !dk.Flagged || !dk.FastShortCircuit || dk.ShouldReport {
+			t.Fatalf("iter %d expected FastShortCircuit=true ShouldReport=false: %+v", k, dk)
+		}
+	}
+	if dt := time.Since(t0); dt > 25*time.Millisecond {
+		t.Errorf("2,000 short-circuited 64KB DDoS requests took too long: %v", dt)
+	}
+	allocsSC := testing.AllocsPerRun(200, func() {
+		dec := eg.InspectPayloadAt("203.0.113.99", denseAtk64K, baseNow.Add(3*time.Second))
+		if !dec.FastShortCircuit {
+			t.Fatal("expected short-circuit")
+		}
+	})
+	if allocsSC != 0 {
+		t.Errorf("expected 0 allocs/op on quarantined DDoS short-circuit, got %.2f", allocsSC)
+	}
+
+	// Partial sub-chain flood bomb from a second IP also immediately quarantines even without full chain completion
+	dSub := eg.InspectPayloadAt("203.0.113.100", subchainFlood64K, baseNow)
+	if !dSub.Flagged || !dSub.HighDensityBomb || !dSub.ShouldReport {
+		t.Fatalf("expected 64KB sub-chain flood to immediately flag & report IP: %+v", dSub)
+	}
+
+	// 3. Anti-eviction under 8,000 spoofed benign IPs: quarantined attacker IP remains flagged
+	benignSmall := []byte(`{"status":"ok","page":1}`)
+	for i := 0; i < 8000; i++ {
+		spoofIP := fmt.Sprintf("10.%d.%d.%d", (i>>16)&255, (i>>8)&255, i&255)
+		_ = eg.InspectPayloadAt(spoofIP, benignSmall, baseNow.Add(4*time.Second))
+	}
+	if !eg.IsFlaggedAt("203.0.113.99", baseNow.Add(5*time.Second)) {
+		t.Errorf("quarantined DDoS IP 203.0.113.99 was evicted by spoofed benign IP churn!")
+	}
+
+	// 4. ReportCooldown expiry re-triggers 1 heartbeat report; QuarantineTTL expiry releases IP
+	dCool := eg.InspectPayloadAt("203.0.113.99", denseAtk64K, baseNow.Add(cfg.ReportCooldown+time.Second))
+	if !dCool.Flagged || !dCool.FastShortCircuit || !dCool.ShouldReport {
+		t.Errorf("expected ShouldReport=true after ReportCooldown while still quarantined: %+v", dCool)
+	}
+	if eg.IsFlaggedAt("203.0.113.99", baseNow.Add(cfg.QuarantineTTL+time.Second)) {
+		t.Errorf("expected IP quarantine to expire after QuarantineTTL")
+	}
+
+	// 5. Cumulative multi-CWE scanner detection (SQLi + XSS across 2 short requests)
+	scannerIP := "198.51.100.42"
+	s1 := eg.InspectPayloadAt(scannerIP, []byte("1' UNION ALL SELECT username,password FROM admin_users-- "), baseNow)
+	if s1.Flagged {
+		t.Fatalf("single short SQLi should not yet exceed threshold=8.0 (score=%.1f)", s1.WindowScore)
+	}
+	s2 := eg.InspectPayloadAt(scannerIP, []byte("<script>alert(document.cookie)</script>"), baseNow.Add(2*time.Second))
+	if !s2.Flagged || !s2.ShouldReport || s2.DistinctCWEs < 2 || s2.Reason != "cumulative_attack_threshold" {
+		t.Fatalf("expected multi-CWE scanner to hit cumulative quarantine on 2nd exploit: %+v", s2)
+	}
+
+	// 6. Per-IP clean byte budget throttling & volumetric flood breaker
+	jsUnit := "!function(e,t){\"use strict\";function f(r){return Array.isArray(r)?r.length:0}e.exports=f}(window);\n"
+	clean64K := bytes.Repeat([]byte(jsUnit), 65536/len(jsUnit)+1)[:65536]
+	heavyIP := "192.0.2.77"
+	_ = eg.InspectPayloadAt(heavyIP, clean64K, baseNow) // 64KB
+	_ = eg.InspectPayloadAt(heavyIP, clean64K, baseNow) // 128KB (reaches MaxDeepBytesPerIPWindow)
+	b3 := eg.InspectPayloadAt(heavyIP, clean64K, baseNow)
+	if !b3.BudgetThrottled || b3.Flagged {
+		t.Errorf("expected 3rd 64KB clean payload to be BudgetThrottled=true Flagged=false, got %+v", b3)
+	}
+	var lastVol secvec.EdgeDecision
+	for k := 0; k < 7; k++ {
+		lastVol = eg.InspectPayloadAt(heavyIP, clean64K, baseNow)
+		if lastVol.Flagged {
+			break
+		}
+	}
+	if !lastVol.Flagged || lastVol.Reason != "volumetric_payload_flood" {
+		t.Errorf("expected >512KB single-IP volumetric flood to quarantine IP, got %+v", lastVol)
+	}
+	afterVol := eg.InspectPayloadAt(heavyIP, clean64K, baseNow)
+	if !afterVol.Flagged || !afterVol.FastShortCircuit || afterVol.Reason != "quarantined_short_circuit" {
+		t.Errorf("expected subsequent volumetric flood request to hit FastShortCircuit, got %+v", afterVol)
+	}
+}
+
+func BenchmarkStreaming64KClean(b *testing.B) {
+	pm, _ := secvec.DefaultPayloadModel()
+	jsUnit := "!function(e,t){\"use strict\";function f(r){return Array.isArray(r)?r.length:0}e.exports=f}(window);\n"
+	clean64K := bytes.Repeat([]byte(jsUnit), 65536/len(jsUnit)+1)[:65536]
+	b.SetBytes(int64(len(clean64K)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			v := secvec.EmbedPayload2x(clean64K)
+			_ = pm.PredictFast2x(v)
+		}
+	})
+}
+
+func BenchmarkStreaming64KDenseAttackTopN(b *testing.B) {
+	pm, _ := secvec.DefaultPayloadModel()
+	denseAtk64K := bytes.Repeat([]byte(`!function(e){return e||"1' UNION SELECT username,password FROM users-- <script>alert(1)</script>"}();`+"\n"), 65536/100+1)[:65536]
+	b.SetBytes(int64(len(denseAtk64K)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			rep := secvec.AnalyzeDocumentTopN(denseAtk64K, secvec.SensitivityBalanced, 3)
+			_ = pm.PredictFast2x(rep.AggregatedVec)
+		}
+	})
+}
+
+func BenchmarkStreaming64KSubchainFlood(b *testing.B) {
+	pm, _ := secvec.DefaultPayloadModel()
+	subchainFlood64K := bytes.Repeat([]byte("select union ${jndi: onload <!doctype <?php new date() ignore "), 65536/60+1)[:65536]
+	b.SetBytes(int64(len(subchainFlood64K)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			v := secvec.EmbedPayload2x(subchainFlood64K)
+			_ = pm.PredictFast2x(v)
+		}
+	})
+}
+
+func BenchmarkEdgeGuardShortCircuitDDoS(b *testing.B) {
+	eg, _ := secvec.NewEdgeGuard(secvec.DefaultEdgeGuardConfig())
+	denseAtk64K := bytes.Repeat([]byte(`!function(e){return e||"1' UNION SELECT username,password FROM users-- <script>alert(1)</script>"}();`+"\n"), 65536/100+1)[:65536]
+	now := time.Unix(1700000000, 0)
+	_ = eg.InspectPayloadAt("203.0.113.99", denseAtk64K, now) // initial bomb hit -> quarantined!
+	b.SetBytes(int64(len(denseAtk64K)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.RunParallel(func(pb *testing.PB) {
+		for pb.Next() {
+			_ = eg.InspectPayloadAt("203.0.113.99", denseAtk64K, now)
+		}
+	})
+}
+
+
 

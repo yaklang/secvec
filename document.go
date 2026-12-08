@@ -5,7 +5,6 @@ import (
 	"math"
 	"unicode/utf8"
 
-	"github.com/yaklang/minirehs"
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -38,12 +37,20 @@ type SegmentFinding struct {
 	Vec           PVec2x  `json:"-"`
 }
 
+// DefaultTopNFindings is the default upper bound on localized SegmentFindings extracted
+// and streaming dense-attack segments evaluated per document.
+const DefaultTopNFindings = 3
+
 // DocumentReport summarizes multi-segment genre coherence, outlier contrast,
-// localized findings, and the prefix-consistent aggregated PVec2x.
+// localized Top-N findings, high-density bomb telemetry, and the prefix-consistent aggregated PVec2x.
 type DocumentReport struct {
 	AggregatedVec       PVec2x           `json:"aggregated_vec"`
 	DominantGenre       string           `json:"dominant_genre"` // "attack" | "minified_js" | "source_code" | "tech_article" | "structured" | "prose"
 	SegmentCount        int              `json:"segment_count"`
+	ScannedBytes        int              `json:"scanned_bytes,omitempty"`
+	OperatorDensity     float32          `json:"operator_density,omitempty"`
+	TopNTruncated       bool             `json:"top_n_truncated,omitempty"`
+	HighDensityBomb     bool             `json:"high_density_bomb,omitempty"`
 	MinifiedJSCoherence float32          `json:"minified_js_coherence"`
 	SourceCodeCoherence float32          `json:"source_code_coherence"`
 	FencedAttackRatio   float32          `json:"fenced_attack_ratio"`
@@ -228,37 +235,77 @@ func sampleLargeDocument(raw []byte) ([]byte, func(int) int) {
 	return sampled, mapOffset
 }
 
-// AnalyzeDocument runs zero-copy syntax-aware segmentation and single-pass minirehs/ragel
-// operator chain evaluation across arbitrarily large inputs, returning genre attribution,
-// segment-level anomaly byte offsets, and the aggregated PVec2x.
+// AnalyzeDocument runs zero-copy syntax-aware segmentation and single-pass streaming
+// minirehs/ragel evaluation across arbitrarily large inputs, extracting up to DefaultTopNFindings
+// localized anomaly byte spans, high-density bomb telemetry, and the aggregated PVec2x.
 func AnalyzeDocument(raw []byte, profile SensitivityProfile) DocumentReport {
-	return analyzeDocumentInternal(raw, profile, true)
+	return analyzeDocumentInternal(raw, profile, true, DefaultTopNFindings)
+}
+
+// AnalyzeDocumentTopN runs the single-pass streaming analyzer while capping both dense-attack
+// streaming evaluation and localized SegmentFindings extraction at topN (defaults to DefaultTopNFindings when <= 0).
+func AnalyzeDocumentTopN(raw []byte, profile SensitivityProfile, topN int) DocumentReport {
+	if topN <= 0 {
+		topN = DefaultTopNFindings
+	}
+	return analyzeDocumentInternal(raw, profile, true, topN)
 }
 
 // EmbedPayloadWithProfile computes the 128d PVec2x under the requested SensitivityProfile.
 // EmbedPayload2x(raw) is identical to EmbedPayloadWithProfile(raw, SensitivityBalanced),
 // and EmbedPayload(raw) is bit-identical to EmbedPayload2x(raw).ToPVec().
 func EmbedPayloadWithProfile(raw []byte, profile SensitivityProfile) PVec2x {
-	rep := analyzeDocumentInternal(raw, profile, false)
+	rep := analyzeDocumentInternal(raw, profile, false, DefaultTopNFindings)
 	return rep.AggregatedVec
 }
 
 func hasLongIdenticalByteRun(raw []byte, minRun int) bool {
-	if len(raw) < minRun || minRun <= 1 {
+	n := len(raw)
+	if n < minRun || minRun <= 1 {
 		return false
 	}
-	run := 1
-	prev := raw[0]
-	for i := 1; i < len(raw); i++ {
-		b := raw[i]
-		if b == prev && b != '\n' && b != '\r' {
-			run++
-			if run >= minRun {
-				return true
+	if minRun < 8 {
+		run := 1
+		prev := raw[0]
+		for i := 1; i < n; i++ {
+			b := raw[i]
+			if b == prev && b != '\n' && b != '\r' {
+				run++
+				if run >= minRun {
+					return true
+				}
+			} else {
+				prev = b
+				run = 1
 			}
-		} else {
-			prev = b
-			run = 1
+		}
+		return false
+	}
+	// Exact stride-probing: any contiguous run of >= minRun identical bytes MUST cross at least
+	// one multiple of step = minRun/2 with raw[pos] == raw[pos-1].
+	step := minRun >> 1
+	for pos := step; pos < n; pos += step {
+		b := raw[pos]
+		if b != raw[pos-1] || b == '\n' || b == '\r' {
+			continue
+		}
+		lo := pos - 1
+		for lo > 0 && raw[lo-1] == b {
+			lo--
+		}
+		hi := pos + 1
+		limit := lo + minRun
+		if limit > n {
+			return false
+		}
+		for hi < limit && raw[hi] == b {
+			hi++
+		}
+		if hi-lo >= minRun {
+			return true
+		}
+		if hi > pos {
+			pos = hi
 		}
 	}
 	return false
@@ -348,11 +395,18 @@ func collapseIdenticalByteRuns(raw []byte, keepRun int) ([]byte, func(int) int) 
 	return out, mapOffset
 }
 
-func analyzeDocumentInternal(raw []byte, profile SensitivityProfile, buildFindings bool) DocumentReport {
+func analyzeDocumentInternal(raw []byte, profile SensitivityProfile, buildFindings bool, topN int) DocumentReport {
+	if topN <= 0 {
+		topN = DefaultTopNFindings
+	}
 	var mapOffset func(int) int
 	scanRaw := raw
+	collapsedBomb := false
 	if len(raw) >= 2048 && hasLongIdenticalByteRun(raw, 1024) {
 		scanRaw, mapOffset = collapseIdenticalByteRuns(raw, 128)
+		if len(raw) >= 16384 && len(scanRaw)*4 < len(raw) {
+			collapsedBomb = true
+		}
 	}
 	if len(scanRaw) > maxBoundedDocBytes {
 		sampRaw, sampMap := sampleLargeDocument(scanRaw)
@@ -367,33 +421,44 @@ func analyzeDocumentInternal(raw []byte, profile SensitivityProfile, buildFindin
 			}
 		}
 	}
-	rep := analyzeDocumentCore(scanRaw, profile, buildFindings)
-	if mapOffset != nil && buildFindings {
-		for i := range rep.Findings {
-			rep.Findings[i].ByteStart = mapOffset(rep.Findings[i].ByteStart)
-			rep.Findings[i].ByteEnd = mapOffset(rep.Findings[i].ByteEnd)
+	rep := analyzeDocumentCore(scanRaw, profile, buildFindings, topN)
+	if collapsedBomb && rep.DominantGenre == "attack" {
+		rep.HighDensityBomb = true
+	}
+	if mapOffset != nil {
+		rep.ScannedBytes = mapOffset(rep.ScannedBytes)
+		if buildFindings {
+			for i := range rep.Findings {
+				rep.Findings[i].ByteStart = mapOffset(rep.Findings[i].ByteStart)
+				rep.Findings[i].ByteEnd = mapOffset(rep.Findings[i].ByteEnd)
+			}
 		}
 	}
 	return rep
 }
 
-func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings bool) DocumentReport {
+func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings bool, topN int) DocumentReport {
 	var rep DocumentReport
 	if len(raw) == 0 {
 		rep.DominantGenre = "prose"
 		return rep
+	}
+	if topN <= 0 {
+		topN = DefaultTopNFindings
 	}
 
 	// Ultra-fast zero-CGO shortcut for clean pure numeric scalars & standard UUID/hex hashes
 	if len(raw) <= 64 {
 		if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
 			rep.SegmentCount = 1
+			rep.ScannedBytes = len(raw)
 			rep.DominantGenre = "structured"
 			rep.AggregatedVec = embedFastCleanNumeric(raw)
 			return rep
 		}
 		if isStrictCleanUUIDOrHex(raw) {
 			rep.SegmentCount = 1
+			rep.ScannedBytes = len(raw)
 			rep.DominantGenre = "structured"
 			rep.AggregatedVec = embedFastCleanUUIDOrHex(raw)
 			return rep
@@ -411,6 +476,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	spans, unclosedDocQ, docBracketImb := splitSegmentsInto(raw, targetSeg, ws.spans[:0])
 	numSegs := len(spans)
 	rep.SegmentCount = numSegs
+	rep.ScannedBytes = len(raw)
 
 	// Fast single-segment path (len(raw) <= 1536B)
 	if numSegs == 1 {
@@ -419,6 +485,19 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		rep.AggregatedVec = v2
 		rep.MinifiedJSCoherence = v2[Dim2xSuppressMinifiedJS]
 		rep.SourceCodeCoherence = v2[Dim2xSuppressSourceCode]
+		unfOps := rawScratchCatSum(ws.scRaw)
+		if ws.cv.hasDecoded {
+			if decOps := rawScratchCatSum(ws.scDec); decOps > unfOps {
+				unfOps = decOps
+			}
+		}
+		if !sum.inCodeFence && unfOps > 0 {
+			opsPerKB := float64(unfOps) * 1024.0 / float64(maxInt(len(raw), 64))
+			rep.OperatorDensity = clamp01(opsPerKB / 24.0)
+			if len(raw) >= 1024 && unfOps >= 28 && opsPerKB >= 20.0 {
+				rep.HighDensityBomb = true
+			}
+		}
 		if sum.fencedAtkScore > 0 && sum.unfencedAtkScore == 0 {
 			rep.FencedAttackRatio = 1.0
 		}
@@ -469,7 +548,10 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		return rep
 	}
 
-	// ==================== Multi-Segment Document Pipeline (> 1.5KB .. MBs) ====================
+	// ==================== Single-Pass Streaming Multi-Segment Pipeline (> 1.5KB .. MBs) ====================
+	// Instead of running located ScanAllMatches across an entire 64KB buffer (which explodes in
+	// mvscan_db_nfa_find_all when adversarial tokens repeat hundreds of times), we stream one L1-cache-resident
+	// segment at a time using existence-only gateDB + micro-window flood guards + Top-N saturation!
 	lexClean := !unclosedDocQ && docBracketImb <= 3
 
 	var evals []segmentSummary
@@ -479,12 +561,13 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		evals = make([]segmentSummary, numSegs)
 	}
 
-	// Single-pass document-wide ASCII lowercase + single-pass SIMD/MVS match extraction!
-	var docHasEnc, docHasHigh bool
-	ws.lowDoc, docHasEnc, docHasHigh = asciiLowerAndInspect(ws.lowDoc, raw)
-	allHits, _ := eng.prog.ScanAllMatches(ws.lowDoc, ws.scDoc)
-	hitIdx := 0
-	totalHits := len(allHits)
+	anySpanFenced := false
+	for i := 0; i < numSegs; i++ {
+		if spans[i].StartsFence || spans[i].Kind == SegKindMarkdownFence || spans[i].Kind == SegKindHTMLCodeBlock {
+			anySpanFenced = true
+			break
+		}
+	}
 
 	curCtx := ragel.ContextFlag(0)
 	jsSegHits := 0
@@ -496,39 +579,176 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	totalUnfencedProseBytes := 0
 	var fencedAtkMass, totalAtkMass float64
 
+	evaluatedSegs := 0
+	denseSegCount := 0
+	totalUnfencedOpHits := 0
+	confidentAtkSegs := 0
+	encFloodSegs := 0
+	encFloodDetected := false
+
+	floodActive := false
+	floodPrimed := false
+	var floodMask gateMask
+	var floodCharMask [4]uint64
+	var floodEval segmentSummary
+
+	var encFloodCharMask [4]uint64
+	var encFloodEval segmentSummary
+
+	denseAtkActive := false
+	var denseAtkMask gateMask
+	var denseAtkEval segmentSummary
+
 	for i := 0; i < numSegs; i++ {
 		sp := spans[i]
 		seg := raw[sp.Start:sp.End]
-		lowSeg := ws.lowDoc[sp.Start:sp.End]
+		evaluatedSegs = i + 1
+		rep.ScannedBytes = sp.End
 		inFenceBefore := sp.StartsFence || (curCtx&ragel.CtxCodeFenceMask) != 0
 
-		// Slice pre-collected matches belonging to [sp.Start, sp.End)
-		for hitIdx < totalHits && allHits[hitIdx].From >= 0 && allHits[hitIdx].From < sp.Start {
-			hitIdx++
-		}
-		hStart := hitIdx
-		for hitIdx < totalHits && allHits[hitIdx].From >= 0 && allHits[hitIdx].From < sp.End {
-			hitIdx++
-		}
-		segHits := allHits[hStart:hitIdx]
+		var segEncMask uint8
+		var segHasHigh bool
+		ws.lowBuf, segEncMask, segHasHigh = asciiLowerAndInspectMask(ws.lowBuf, seg)
+		lowSeg := ws.lowBuf
+		segHasEnc := segEncMask != 0
 
-		// Fast genre reuse on long homogeneous clean JS/code bundles (already verified 0 Ragel hits by full-doc SIMD scan!)
-		if numSegs >= 6 && len(segHits) == 0 && !docHasHigh && i >= 1 && !inFenceBefore &&
-			evals[i-1].strictAtkScore == 0 && (evals[i-1].minJSSignal >= 0.55 || evals[i-1].sourceCodeSignal >= 0.55) &&
-			(!docHasEnc || !hasRealEncodingTrigger(seg)) {
-			evals[i] = evals[i-1]
-			evals[i].span = sp
-		} else {
-			segInitCtx := curCtx
-			if !sp.StartsFence && sp.Kind != SegKindMarkdownFence && sp.Kind != SegKindHTMLCodeBlock {
-				segInitCtx = 0
+		// Once Top-N dense partial-chain or encoding-flood segments (>= topN) have already confirmed
+		// HighDensityBomb, check the 256-bit byte-presence mask: if lowSeg introduces ZERO novel characters,
+		// reuse the flood summary in O(1) without redundant CGO NFA scans (while still scanning the tail
+		// segment and any segment introducing even 1 novel byte!).
+		skipGateViaCharMask := false
+		skipEncViaCharMask := false
+		gateProbeTail512 := false
+		if floodActive && denseSegCount >= 2 && !segHasEnc && !inFenceBefore {
+			cm := computeBytePresenceMask(lowSeg)
+			if isByteMaskSubset(cm, floodCharMask) {
+				if i+1 < numSegs {
+					skipGateViaCharMask = true
+				} else if len(lowSeg) > 512 {
+					gateProbeTail512 = true
+				}
+				rep.TopNTruncated = true
 			}
-			endCtx := evalPreScannedSegment(eng, ws, seg, lowSeg, segHits, docHasEnc, docHasHigh, sp, segInitCtx, &evals[i])
-			evals[i].inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock
-			if evals[i].inCodeFence {
-				curCtx = endCtx
+		} else if encFloodDetected && encFloodSegs >= 2 && segHasEnc && (segEncMask&encKindBase64) == 0 &&
+			!inFenceBefore && i+1 < numSegs {
+			cm := computeBytePresenceMask(lowSeg)
+			if isByteMaskSubset(cm, encFloodCharMask) {
+				skipEncViaCharMask = true
+				rep.TopNTruncated = true
+			}
+		}
+
+		if skipGateViaCharMask {
+			evals[i] = floodEval
+			evals[i].span = sp
+			denseSegCount++
+			totalUnfencedOpHits += 24
+		} else if skipEncViaCharMask {
+			evals[i] = encFloodEval
+			evals[i].span = sp
+			encFloodSegs++
+		} else {
+			var segMask gateMask
+			var segPatHits int
+			if gateProbeTail512 {
+				segMask, segPatHits = eng.scanGate(&ws.gs, lowSeg[len(lowSeg)-512:])
+			} else if len(lowSeg) >= 4096 && !inFenceBefore {
+				segMask, segPatHits = eng.scanGate(&ws.gs, lowSeg[:512])
+				if segPatHits < 2 || (segMask[0]&eng.fenceGateMask) != 0 ||
+					!isByteMaskSubset(computeBytePresenceMask(lowSeg[512:]), computeBytePresenceMask(lowSeg[:512])) {
+					restMask, restHits := eng.scanGate(&ws.gs, lowSeg[512:])
+					if restHits > 0 {
+						for w := 0; w < len(segMask); w++ {
+							segMask[w] |= restMask[w]
+						}
+						segPatHits += restHits
+					}
+				}
 			} else {
-				curCtx = 0
+				segMask, segPatHits = eng.scanGate(&ws.gs, lowSeg)
+			}
+			segHasFenceGate := (segMask[0] & eng.fenceGateMask) != 0
+			if segHasFenceGate {
+				anySpanFenced = true
+			}
+
+			// 1. Fast genre reuse on long homogeneous clean JS/code bundles (verified 0 Ragel hits by gateDB SIMD scan!)
+			if numSegs >= 6 && segPatHits == 0 && !segHasEnc && !segHasHigh && i >= 1 && !inFenceBefore &&
+				evals[i-1].strictAtkScore == 0 && (evals[i-1].minJSSignal >= 0.55 || evals[i-1].sourceCodeSignal >= 0.55) {
+				evals[i] = evals[i-1]
+				evals[i].span = sp
+			} else if denseAtkActive && segPatHits > 0 && !segHasEnc && !inFenceBefore && !segHasFenceGate &&
+				isGateMaskSubset(segMask, denseAtkMask) {
+				// 2A. Dense Full-Attack Flood O(1) Mask Reuse (Bomb 1): identical/subset dense attack pattern set
+				// already evaluated to unfencedAtkScore >= 0.80 — skip redundant located NFA re-scans!
+				evals[i] = denseAtkEval
+				evals[i].span = sp
+				denseSegCount++
+				totalUnfencedOpHits += 24
+			} else if floodActive && segPatHits > 0 && !segHasEnc && !inFenceBefore && !segHasFenceGate &&
+				isGateMaskSubset(segMask, floodMask) {
+				// 2B. Partial Sub-Chain Flood O(1) Mask Reuse (Bomb 2): every atomic pattern in lowSeg is already
+				// in the verified partial-flood mask (zero new Step-1/Step-2 tokens or hidden exploit families!)
+				evals[i] = floodEval
+				evals[i].span = sp
+				denseSegCount++
+				totalUnfencedOpHits += 24
+			} else {
+				segInitCtx := curCtx
+				if !sp.StartsFence && sp.Kind != SegKindMarkdownFence && sp.Kind != SegKindHTMLCodeBlock {
+					segInitCtx = 0
+				}
+				throttleEnc := encFloodSegs >= 2 && i+1 < numSegs
+				endCtx, segOpHits, segIsDense, segIsEncFlood := evalStreamedSegment(
+					eng, ws, seg, lowSeg, segMask, segPatHits, segHasFenceGate,
+					segEncMask, segHasHigh, throttleEnc, sp, segInitCtx, &evals[i],
+				)
+				evals[i].inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock
+				if evals[i].inCodeFence {
+					curCtx = endCtx
+				} else {
+					curCtx = 0
+				}
+
+				if !evals[i].inCodeFence {
+					totalUnfencedOpHits += segOpHits
+					if segIsDense {
+						denseSegCount++
+						if len(lowSeg) >= 5120 {
+							denseSegCount++ // Double-length hardMax segment (>=5KB) counts as 2 dense units
+						}
+					}
+				}
+				if segIsEncFlood && evals[i].strictAtkScore < 0.48 {
+					encFloodSegs++
+					encFloodEval = evals[i]
+					encCM := computeBytePresenceMask(lowSeg)
+					for w := 0; w < 4; w++ {
+						encFloodCharMask[w] |= encCM[w]
+					}
+					if encFloodSegs >= 2 {
+						encFloodDetected = true
+					}
+				}
+				// Activate dense full-attack mask cache on high-density unfenced attack floods
+				if !denseAtkActive && segIsDense && !segHasEnc && !evals[i].inCodeFence && !segHasFenceGate &&
+					evals[i].unfencedAtkScore >= 0.80 {
+					denseAtkActive = true
+					denseAtkMask = segMask
+					denseAtkEval = evals[i]
+				}
+				// Activate sub-chain flood mask cache once a dense partial-chain flood segment (without completion) is observed
+				if !floodActive && segIsDense && !segHasEnc && !evals[i].inCodeFence && !segHasFenceGate &&
+					evals[i].unfencedAtkScore < 0.48 {
+					if segOpHits >= segPatHits*2 || segPatHits <= 2 || evals[i].maxChainDepth <= 0.50 || floodPrimed {
+						floodActive = true
+						floodMask = segMask
+						floodCharMask = computeBytePresenceMask(lowSeg)
+						floodEval = evals[i]
+					} else {
+						floodPrimed = true
+					}
+				}
 			}
 		}
 
@@ -564,7 +784,24 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		} else if !evals[i].inCodeFence && evals[i].unfencedAtkScore >= 0.45 {
 			totalAtkMass += float64(evals[i].unfencedAtkScore)
 		}
+
+		// 3. Streaming Top-N Attack Early Bailout: once topN irrevocable unfenced attack segments
+		// saturate during a high-density attack flood, stop scanning trailing bomb segments immediately!
+		if !evals[i].inCodeFence && evals[i].unfencedAtkScore >= 0.80 &&
+			(evals[i].hardExploit || (!anySpanFenced && jsSegHits == 0 && srcSegHits == 0 && docSegHits == 0 &&
+				evals[i].minJSSignal < 0.35 && evals[i].sourceCodeSignal < 0.35)) {
+			confidentAtkSegs++
+			if !anySpanFenced && confidentAtkSegs >= topN && denseSegCount >= 2 {
+				rep.HighDensityBomb = true
+				if i+1 < numSegs {
+					rep.TopNTruncated = true
+				}
+				break
+			}
+		}
 	}
+
+	evals = evals[:evaluatedSegs]
 
 	// 1. Compute Cross-Segment MinifiedJSCoherence & SourceCodeCoherence
 	// (Note: multi-segment .min.js bundles and Python/Go source files often contain regex literals /['"]/g
@@ -599,18 +836,26 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		rep.FencedAttackRatio = clamp01(fencedAtkMass / totalAtkMass)
 	}
 
-	// 2. Compute Effective Segment Attack Scores & Outlier Contrast
+	// 2. Compute Effective Segment Attack Scores, OperatorDensity, HighDensityBomb & Outlier Contrast
 	isCoherentCodeOrJS := rep.MinifiedJSCoherence >= 0.45 || rep.SourceCodeCoherence >= 0.45
-	authenticArticle := totalUnfencedProseBytes >= 140 && (docSegHits >= 2 || (numSegs >= 4 && docSegHits >= 1))
+	authenticArticle := totalUnfencedProseBytes >= 140 && (docSegHits >= 2 || (evaluatedSegs >= 4 && docSegHits >= 1))
+
+	scannedKB := float64(maxInt(rep.ScannedBytes, 256)) / 1024.0
+	opsPerKB := float64(totalUnfencedOpHits) / scannedKB
+	rep.OperatorDensity = clamp01(opsPerKB / 24.0)
+	if encFloodDetected || denseSegCount >= 3 ||
+		(rep.ScannedBytes >= 4096 && totalUnfencedOpHits >= 64 && opsPerKB >= 14.0) {
+		rep.HighDensityBomb = true
+	}
 
 	var scores []float32
 	var sortedScores []float32
-	if numSegs <= len(ws.scores) {
-		scores = ws.scores[:numSegs]
-		sortedScores = ws.sortedScores[:numSegs]
+	if evaluatedSegs <= len(ws.scores) {
+		scores = ws.scores[:evaluatedSegs]
+		sortedScores = ws.sortedScores[:evaluatedSegs]
 	} else {
-		scores = make([]float32, numSegs)
-		sortedScores = make([]float32, numSegs)
+		scores = make([]float32, evaluatedSegs)
+		sortedScores = make([]float32, evaluatedSegs)
 	}
 	bestOutlierIdx := -1
 	var bestOutlierScore float32
@@ -618,7 +863,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	bestStrictIdx := 0
 	var bestStrictScore float32
 
-	for i := 0; i < numSegs; i++ {
+	for i := 0; i < evaluatedSegs; i++ {
 		ev := &evals[i]
 		var eff float32
 		switch profile {
@@ -659,7 +904,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	// Compute median segment score for OutlierContrast = maxScore - medianScore (zero-alloc insertion sort)
 	copy(sortedScores, scores)
 	sortFloat32Asc(sortedScores)
-	medianScore := sortedScores[numSegs/2]
+	medianScore := sortedScores[evaluatedSegs/2]
 	if bestOutlierScore > medianScore {
 		rep.OutlierContrast = bestOutlierScore - medianScore
 	}
@@ -698,10 +943,41 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		rep.AggregatedVec = winVec
 
 		if buildFindings {
-			for i := 0; i < numSegs; i++ {
-				if scores[i] < 0.18 {
-					continue
+			// Rank candidate segments by AttackScore descending (with bestOutlierIdx pinned first)
+			// and cap extracted findings & vector evaluations strictly to Top-N!
+			var candBuf [64]int
+			cands := candBuf[:0]
+			if evaluatedSegs > len(candBuf) {
+				cands = make([]int, 0, evaluatedSegs)
+			}
+			cands = append(cands, bestOutlierIdx)
+			for i := 0; i < evaluatedSegs; i++ {
+				if i != bestOutlierIdx && scores[i] >= 0.18 {
+					cands = append(cands, i)
 				}
+			}
+			// Insertion-sort secondary candidates cands[1:] by score descending, tie-broken by depth
+			for k := 2; k < len(cands); k++ {
+				idx := cands[k]
+				j := k - 1
+				for j >= 1 {
+					prev := cands[j]
+					if scores[idx] > scores[prev] ||
+						(scores[idx] == scores[prev] && evals[idx].maxChainDepth > evals[prev].maxChainDepth) {
+						cands[j+1] = prev
+						j--
+					} else {
+						break
+					}
+				}
+				cands[j+1] = idx
+			}
+			if len(cands) > topN {
+				rep.TopNTruncated = true
+				cands = cands[:topN]
+			}
+			rep.Findings = make([]SegmentFinding, 0, len(cands))
+			for _, i := range cands {
 				ev := &evals[i]
 				bStart, bEnd := ev.span.Start, ev.span.End
 				if !ev.inCodeFence && !ev.needleFromDecoded && (bEnd-bStart) > 2400 && ev.needleRelFrom >= 0 && ev.needleRelTo > ev.needleRelFrom {
@@ -718,10 +994,17 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 				if i == bestOutlierIdx {
 					segVec = winVec
 				} else {
+					segRaw := raw[ev.span.Start:ev.span.End]
 					sb := raw[bStart:bEnd]
+					if !ev.inCodeFence && len(segRaw) > 200 && ev.needleRelFrom >= 0 && ev.needleRelTo > ev.needleRelFrom {
+						fLo, fHi := tightenNeedleBounds(segRaw, int(ev.needleRelFrom), int(ev.needleRelTo))
+						if fHi-fLo >= 8 {
+							sb = segRaw[fLo:fHi]
+						}
+					}
 					segVec = evaluateSegmentVector(eng, ws, sb, sb, SegmentSpan{Start: 0, End: len(sb)}, 0, SensitivityStrict, true, 1, false, false, &dummy)
 				}
-				finding := SegmentFinding{
+				rep.Findings = append(rep.Findings, SegmentFinding{
 					Index:         i,
 					ByteStart:     bStart,
 					ByteEnd:       bEnd,
@@ -730,12 +1013,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 					MaxChainDepth: ev.maxChainDepth,
 					DominantChain: domName,
 					Vec:           segVec,
-				}
-				if i == bestOutlierIdx && len(rep.Findings) > 0 {
-					rep.Findings = append([]SegmentFinding{finding}, rep.Findings...)
-				} else {
-					rep.Findings = append(rep.Findings, finding)
-				}
+				})
 			}
 		}
 		return rep
@@ -744,7 +1022,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	// Case B: Coherent Benign Document (.min.js bundle, multi-language source file, tech article, large JSON, or prose)
 	// Pick a representative non-fenced segment (or representative middle segment) and infuse document-wide coherence!
 	repIdx := 0
-	for i := 0; i < numSegs; i++ {
+	for i := 0; i < evaluatedSegs; i++ {
 		if !evals[i].inCodeFence && len(bytes.TrimSpace(raw[evals[i].span.Start:evals[i].span.End])) >= 48 {
 			repIdx = i
 			break
@@ -757,12 +1035,24 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	repSeg := raw[repSpan.Start:repSpan.End]
 	repSum := evals[repIdx]
 	reuseClean := repSum.strictAtkScore == 0 && !repSum.hasEnc && repSum.packerSignal == 0 && repSum.protoFmtSignal == 0
-	if reuseClean && len(repSeg) > 1024 {
-		cut := 1024
-		// Rewind to a clean UTF-8 rune boundary so cutting at 1024B never splits a multibyte CJK character
-		// into invalid UTF-8 (which would falsely spike DimBinaryCtrlRatio = 1.00)!
+	maxRepBytes := 0
+	if rep.HighDensityBomb {
+		maxRepBytes = 512
+	} else if reuseClean {
+		maxRepBytes = 1024
+	}
+	if maxRepBytes > 0 && len(repSeg) > maxRepBytes {
+		cut := maxRepBytes
+		// Rewind to a clean UTF-8 rune boundary (and avoid splitting a trailing %XX escape)
 		for cut > 0 && (repSeg[cut]&0xC0) == 0x80 {
 			cut--
+		}
+		if cut >= 2 && (repSeg[cut-1] == '%' || repSeg[cut-2] == '%') {
+			if repSeg[cut-1] == '%' {
+				cut--
+			} else {
+				cut -= 2
+			}
 		}
 		if cut > 0 {
 			repSeg = repSeg[:cut]
@@ -840,6 +1130,22 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	return rep
 }
 
+func computeBytePresenceMask(b []byte) [4]uint64 {
+	var m [4]uint64
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		m[c>>6] |= uint64(1) << (c & 63)
+	}
+	return m
+}
+
+func isByteMaskSubset(sub, sup [4]uint64) bool {
+	return (sub[0]&^sup[0]) == 0 &&
+		(sub[1]&^sup[1]) == 0 &&
+		(sub[2]&^sup[2]) == 0 &&
+		(sub[3]&^sup[3]) == 0
+}
+
 func maxVecPrimitive(v2 *PVec2x) float32 {
 	var m float32
 	for d := 24; d <= 39; d++ {
@@ -905,20 +1211,93 @@ func classifySingleGenre(v2 *PVec2x, effAtk float32) string {
 	}
 }
 
-// evalPreScannedSegment evaluates a multi-segment document slice using pre-collected document
-// matches (zero per-segment CGO calls on unencoded segments, and zero state-reset overhead on clean segments!).
-func evalPreScannedSegment(
+func rawScratchCatSum(sc *ragel.Scratch) int {
+	sum := 0
+	for i := 0; i < NumOperatorCats; i++ {
+		sum += int(sc.CatHits[i])
+	}
+	return sum
+}
+
+func maxRawUnfencedChainHits(sc *ragel.Scratch, numChains int) uint16 {
+	var m uint16
+	for c := 0; c < numChains; c++ {
+		if sc.UnfencedHits[c] > m {
+			m = sc.UnfencedHits[c]
+		}
+	}
+	return m
+}
+
+func isHighDensityEscapeSlice(seg []byte) bool {
+	if len(seg) < 512 {
+		return false
+	}
+	sample := seg
+	if len(sample) > 512 {
+		sample = sample[:512]
+	}
+	esc := 0
+	for _, c := range sample {
+		if c == '%' || c == '\\' || c == '&' {
+			esc++
+		}
+	}
+	return esc*6 >= len(sample) // >= ~16.7% raw escape sigils (e.g. >50% %XX or &#XX; encoded bytes)
+}
+
+func scanBoundedWithGate(
+	eng *payloadRulesEngine,
+	ws *embedWorkspace,
+	lowData []byte,
+	fullMask gateMask,
+	fullPatHits int,
+	hasFence bool,
+	initCtx ragel.ContextFlag,
+	sc *ragel.Scratch,
+) (endCtx ragel.ContextFlag, opHits int, isDense bool) {
+	if fullPatHits == 0 {
+		endCtx = eng.prog.EvalSegmentMatches(nil, 0, len(lowData), initCtx, sc)
+		return endCtx, 0, false
+	}
+	const headWin = 512
+	if len(lowData) > 640 && !hasFence {
+		headMask, headHits := eng.scanGate(&ws.gs, lowData[:headWin])
+		if headHits > 0 && isGateMaskSubset(fullMask, headMask) {
+			endCtx, _ = eng.prog.ScanWithContext(lowData[:headWin], initCtx, sc)
+			headOps := rawScratchCatSum(sc)
+			if (headOps >= 8 && maxRawUnfencedChainHits(sc, int(eng.ids.numAttackChains)) > 0) ||
+				(headOps >= 10 && headOps >= headHits*2) {
+				scaledOps := headOps * len(lowData) / headWin
+				return endCtx, scaledOps, true
+			}
+		}
+	}
+	endCtx, _ = eng.prog.ScanWithContext(lowData, initCtx, sc)
+	opHits = rawScratchCatSum(sc)
+	if !hasFence && ((opHits >= 20 && len(lowData) >= 1280) || (opHits >= 14 && len(lowData) >= 640 && opHits*64 >= len(lowData))) {
+		isDense = true
+	}
+	return endCtx, opHits, isDense
+}
+
+// evalStreamedSegment evaluates one L1-cache-resident segment using its pre-computed existence-only
+// gateDB bitmask, micro-window flood saturation, and mask-guided canonical decoding.
+func evalStreamedSegment(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
 	seg []byte,
 	lowSeg []byte,
-	segHits []minirehs.Match,
-	docHasEnc bool,
-	docHasHigh bool,
+	segMask gateMask,
+	segPatHits int,
+	segHasFenceGate bool,
+	segEncMask uint8,
+	segHasHigh bool,
+	throttleEncFlood bool,
 	sp SegmentSpan,
 	initCtx ragel.ContextFlag,
 	out *segmentSummary,
-) ragel.ContextFlag {
+) (endCtx ragel.ContextFlag, segOpHits int, segIsDense bool, segIsEncFlood bool) {
 	*out = segmentSummary{
 		span:            sp,
 		dominantChainID: -1,
@@ -926,15 +1305,14 @@ func evalPreScannedSegment(
 		needleRelTo:     -1,
 	}
 	if len(seg) == 0 {
-		return initCtx
+		return initCtx, 0, false, false
 	}
 
-	segHasEnc := docHasEnc && hasRealEncodingTrigger(seg)
-	segHasHigh := docHasHigh && hasHighByteSlice(seg)
+	segHasEnc := segEncMask != 0
 	out.hasEnc = segHasEnc
 
 	// Ultra-fast clean segment path: 0 Ragel hits and 0 encoding triggers -> skip Scratch reset & 44-chain scan!
-	if len(segHits) == 0 && !segHasEnc {
+	if segPatHits == 0 && !segHasEnc {
 		if (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence {
 			if len(seg) <= 512 {
 				if rScore := detectBareOpenRedirect(lowSeg); rScore > 0 {
@@ -946,20 +1324,18 @@ func evalPreScannedSegment(
 					out.needleRelTo = int32(len(seg))
 				}
 			}
-			if bytes.Contains(lowSeg, []byte("://")) || bytes.Contains(lowSeg, []byte(":\\")) {
-				if obfSSRF := detectObfuscatedURLHostSSRF(lowSeg); obfSSRF > out.unfencedAtkScore {
-					out.unfencedAtkScore = obfSSRF
-					if obfSSRF > out.strictAtkScore {
-						out.strictAtkScore = obfSSRF
-					}
-					if obfSSRF >= 0.88 {
-						out.hardExploit = true
-					}
-					out.maxChainDepth = 1.0
-					out.dominantChainID = int(eng.ids.ssrfInternal)
-					out.needleRelFrom = 0
-					out.needleRelTo = int32(len(seg))
+			if obfSSRF := detectObfuscatedURLHostSSRF(lowSeg); obfSSRF > out.unfencedAtkScore {
+				out.unfencedAtkScore = obfSSRF
+				if obfSSRF > out.strictAtkScore {
+					out.strictAtkScore = obfSSRF
 				}
+				if obfSSRF >= 0.88 {
+					out.hardExploit = true
+				}
+				out.maxChainDepth = 1.0
+				out.dominantChainID = int(eng.ids.ssrfInternal)
+				out.needleRelFrom = 0
+				out.needleRelTo = int32(len(seg))
 			}
 		}
 		if segHasHigh && bytes.Contains(seg, []byte{0xac, 0xed, 0x00, 0x05}) {
@@ -974,13 +1350,13 @@ func evalPreScannedSegment(
 			out.maxChainDepth = 1.0
 		}
 		populateGenreSignals(lowSeg, seg, segHasHigh, 0, out)
-		return initCtx
+		return initCtx, 0, false, false
 	}
 
-	if len(segHits) > 512 {
-		segHits = segHits[:512]
-	}
-	endCtx := eng.prog.EvalSegmentMatches(segHits, sp.Start, sp.End, initCtx, ws.scRaw)
+	hasFence := (initCtx&ragel.CtxCodeFenceMask) != 0 || sp.StartsFence ||
+		sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock || segHasFenceGate
+	endCtx, segOpHits, segIsDense = scanBoundedWithGate(eng, ws, lowSeg, segMask, segPatHits, hasFence, initCtx, ws.scRaw)
+
 	decCtx := initCtx
 	if sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock {
 		decCtx |= ragel.CtxMarkdownFence
@@ -988,10 +1364,29 @@ func evalPreScannedSegment(
 	hasDec := false
 	hasB64 := false
 	if segHasEnc {
-		canonicalizeSegment(seg, &ws.cv)
+		decSrc := seg
+		if throttleEncFlood && segPatHits == 0 && (segEncMask&encKindBase64) == 0 &&
+			len(seg) > 512 && isHighDensityEscapeSlice(seg) {
+			decSrc = seg[:512]
+			segIsEncFlood = true
+		}
+		canonicalizeSegmentWithMask(decSrc, segEncMask, &ws.cv)
+		if !segIsEncFlood && len(seg) >= 1024 &&
+			(ws.cv.urlEncBytes*3 >= len(seg) || ws.cv.hexUniEsc >= 32 || ws.cv.htmlEntCount >= 32) {
+			segIsEncFlood = true
+		}
 		hasDec = ws.cv.hasDecoded
 		if hasDec {
-			_, _ = eng.prog.ScanWithContext(ws.cv.normBuf[:ws.cv.normLen], decCtx, ws.scDec)
+			normSlice := ws.cv.normBuf[:ws.cv.normLen]
+			decMask, decPatHits := eng.scanGate(&ws.gs, normSlice)
+			decHasFence := (decCtx&ragel.CtxCodeFenceMask) != 0 || (decMask[0]&eng.fenceGateMask) != 0
+			_, decOps, decDense := scanBoundedWithGate(eng, ws, normSlice, decMask, decPatHits, decHasFence, decCtx, ws.scDec)
+			if decOps > segOpHits {
+				segOpHits = decOps
+			}
+			if decDense {
+				segIsDense = true
+			}
 		}
 		hasB64 = ws.cv.b64Len > 0
 		if hasB64 {
@@ -1014,7 +1409,7 @@ func evalPreScannedSegment(
 		mergeDecodedGenreSignals(ws.cv.normBuf[:ws.cv.normLen], ws.scDec.TotalFenceToggles, out)
 	}
 	summarizeAttackChains(eng, ws, seg, lowSeg, sp, initCtx, hasDec, hasB64, segHasHigh, out)
-	return endCtx
+	return endCtx, segOpHits, segIsDense, segIsEncFlood
 }
 
 func hasOnlyFencedRawHits(sc *ragel.Scratch, numChains int) bool {
@@ -1050,10 +1445,23 @@ func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte,
 	if len(seg) == 0 {
 		return initCtx
 	}
-	var hasEnc, hasHigh bool
-	ws.lowBuf, hasEnc, hasHigh = asciiLowerAndInspect(ws.lowBuf, seg)
+	var encMask uint8
+	var hasHigh bool
+	ws.lowBuf, encMask, hasHigh = asciiLowerAndInspectMask(ws.lowBuf, seg)
+	hasEnc := encMask != 0
 	out.hasEnc = hasEnc
-	endCtx, _ := eng.prog.ScanWithContext(ws.lowBuf, initCtx, ws.scRaw)
+
+	var endCtx ragel.ContextFlag
+	if len(ws.lowBuf) > 640 {
+		segMask, segPatHits := eng.scanGate(&ws.gs, ws.lowBuf)
+		hasFence := (initCtx&ragel.CtxCodeFenceMask) != 0 || sp.StartsFence ||
+			sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
+			(segMask[0]&eng.fenceGateMask) != 0
+		endCtx, _, _ = scanBoundedWithGate(eng, ws, ws.lowBuf, segMask, segPatHits, hasFence, initCtx, ws.scRaw)
+	} else {
+		endCtx, _ = eng.prog.ScanWithContext(ws.lowBuf, initCtx, ws.scRaw)
+	}
+
 	decCtx := initCtx
 	if sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock {
 		decCtx |= ragel.CtxMarkdownFence
@@ -1061,10 +1469,17 @@ func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte,
 	hasDec := false
 	hasB64 := false
 	if hasEnc {
-		canonicalizeSegment(seg, &ws.cv)
+		canonicalizeSegmentWithMask(seg, encMask, &ws.cv)
 		hasDec = ws.cv.hasDecoded
 		if hasDec {
-			_, _ = eng.prog.ScanWithContext(ws.cv.normBuf[:ws.cv.normLen], decCtx, ws.scDec)
+			normSlice := ws.cv.normBuf[:ws.cv.normLen]
+			if len(normSlice) > 640 {
+				decMask, decPatHits := eng.scanGate(&ws.gs, normSlice)
+				decHasFence := (decCtx&ragel.CtxCodeFenceMask) != 0 || (decMask[0]&eng.fenceGateMask) != 0
+				_, _, _ = scanBoundedWithGate(eng, ws, normSlice, decMask, decPatHits, decHasFence, decCtx, ws.scDec)
+			} else {
+				_, _ = eng.prog.ScanWithContext(normSlice, decCtx, ws.scDec)
+			}
 		}
 		hasB64 = ws.cv.b64Len > 0
 		if hasB64 {

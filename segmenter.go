@@ -58,7 +58,8 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 	if maxSegBytes > 0 && maxSegBytes < fastCap {
 		fastCap = maxSegBytes
 	}
-	if n <= fastCap && !bytes.Contains(raw, []byte("```")) && !bytes.Contains(raw, []byte("~~~")) && !bytes.Contains(raw, []byte("<pre")) {
+	docMayHaveFences := bytes.Contains(raw, []byte("```")) || bytes.Contains(raw, []byte("~~~")) || containsPreTagFold(raw)
+	if n <= fastCap && !docMayHaveFences {
 		unclosedQ, bImb := checkFullLexicalImbalance(raw)
 		return append(dst, SegmentSpan{
 			Start: 0,
@@ -138,72 +139,74 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 			continue
 		}
 
-		// Priority 1A: Markdown ``` or ~~~ fence detection at line start (when not inside single/double quotes)
-		if atLineStart && !inSingle && !inDouble && !inHTMLPre {
-			j := i
-			spaces := 0
-			for j < n && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '>') && spaces < 14 {
-				j++
-				spaces++
-			}
-			if j+2 < n && ((raw[j] == '`' && raw[j+1] == '`' && raw[j+2] == '`') ||
-				(raw[j] == '~' && raw[j+1] == '~' && raw[j+2] == '~')) {
-				fch := raw[j]
-				runLen := 3
-				for j+runLen < n && raw[j+runLen] == fch {
-					runLen++
+		if docMayHaveFences {
+			// Priority 1A: Markdown ``` or ~~~ fence detection at line start (when not inside single/double quotes)
+			if atLineStart && !inSingle && !inDouble && !inHTMLPre {
+				j := i
+				spaces := 0
+				for j < n && (raw[j] == ' ' || raw[j] == '\t' || raw[j] == '>') && spaces < 14 {
+					j++
+					spaces++
 				}
-				// Find end of fence header/closer line
-				lineEnd := j + runLen
-				onlySpaceTail := true
-				for lineEnd < n && raw[lineEnd] != '\n' {
-					if raw[lineEnd] != ' ' && raw[lineEnd] != '\t' && raw[lineEnd] != '\r' {
-						onlySpaceTail = false
+				if j+2 < n && ((raw[j] == '`' && raw[j+1] == '`' && raw[j+2] == '`') ||
+					(raw[j] == '~' && raw[j+1] == '~' && raw[j+2] == '~')) {
+					fch := raw[j]
+					runLen := 3
+					for j+runLen < n && raw[j+runLen] == fch {
+						runLen++
 					}
-					lineEnd++
+					// Find end of fence header/closer line
+					lineEnd := j + runLen
+					onlySpaceTail := true
+					for lineEnd < n && raw[lineEnd] != '\n' {
+						if raw[lineEnd] != ' ' && raw[lineEnd] != '\t' && raw[lineEnd] != '\r' {
+							onlySpaceTail = false
+						}
+						lineEnd++
+					}
+					if lineEnd < n && raw[lineEnd] == '\n' {
+						lineEnd++
+					}
+					if !inMDFence {
+						// Emit preceding unfenced prose segment before opening fence so fenced block is cleanly isolated
+						if i > segStart {
+							emit(i, SegKindParagraph, false)
+						}
+						inMDFence = true
+						mdFenceChar = fch
+						mdFenceLen = runLen
+						inSingle, inDouble, inBacktick, escaped = false, false, false, false
+						i = lineEnd
+						atLineStart = true
+						continue
+					} else if fch == mdFenceChar && runLen >= mdFenceLen && onlySpaceTail {
+						// Close current fenced segment right after the closing ``` line
+						emit(lineEnd, SegKindMarkdownFence, true)
+						inMDFence = false
+						mdFenceChar = 0
+						mdFenceLen = 0
+						inSingle, inDouble, inBacktick, escaped = false, false, false, false
+						i = lineEnd
+						atLineStart = true
+						continue
+					}
 				}
-				if lineEnd < n && raw[lineEnd] == '\n' {
-					lineEnd++
-				}
-				if !inMDFence {
-					// Emit preceding unfenced prose segment before opening fence so fenced block is cleanly isolated
+			}
+
+			// Priority 1B: HTML <pre ...> / </pre> block isolation when outside quotes & MD fences
+			if !inMDFence && !inSingle && !inDouble && !inBacktick && b == '<' && i+5 < n {
+				if !inHTMLPre && hasPrefixFold(raw[i:], "<pre") && (raw[i+4] == '>' || raw[i+4] == ' ' || raw[i+4] == '\t') {
 					if i > segStart {
 						emit(i, SegKindParagraph, false)
 					}
-					inMDFence = true
-					mdFenceChar = fch
-					mdFenceLen = runLen
-					inSingle, inDouble, inBacktick, escaped = false, false, false, false
-					i = lineEnd
-					atLineStart = true
-					continue
-				} else if fch == mdFenceChar && runLen >= mdFenceLen && onlySpaceTail {
-					// Close current fenced segment right after the closing ``` line
-					emit(lineEnd, SegKindMarkdownFence, true)
-					inMDFence = false
-					mdFenceChar = 0
-					mdFenceLen = 0
-					inSingle, inDouble, inBacktick, escaped = false, false, false, false
-					i = lineEnd
-					atLineStart = true
+					inHTMLPre = true
+				} else if inHTMLPre && hasPrefixFold(raw[i:], "</pre>") {
+					endPre := i + 6
+					emit(endPre, SegKindHTMLCodeBlock, true)
+					inHTMLPre = false
+					i = endPre
 					continue
 				}
-			}
-		}
-
-		// Priority 1B: HTML <pre ...> / </pre> block isolation when outside quotes & MD fences
-		if !inMDFence && !inSingle && !inDouble && !inBacktick && b == '<' && i+5 < n {
-			if !inHTMLPre && hasPrefixFold(raw[i:], "<pre") && (raw[i+4] == '>' || raw[i+4] == ' ' || raw[i+4] == '\t') {
-				if i > segStart {
-					emit(i, SegKindParagraph, false)
-				}
-				inHTMLPre = true
-			} else if inHTMLPre && hasPrefixFold(raw[i:], "</pre>") {
-				endPre := i + 6
-				emit(endPre, SegKindHTMLCodeBlock, true)
-				inHTMLPre = false
-				i = endPre
-				continue
 			}
 		}
 
@@ -222,11 +225,7 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 			if maxQuoteEnd > n {
 				maxQuoteEnd = n
 			}
-			for i < maxQuoteEnd {
-				c := raw[i]
-				if c == '\\' || c == '\'' || c == '"' || c == '`' || c == '\n' {
-					break
-				}
+			for i < maxQuoteEnd && segQuoteSkipLUT[raw[i]] {
 				i++
 			}
 			if i >= maxQuoteEnd && (i-segStart) >= hardMax {
@@ -296,21 +295,14 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 			continue
 		}
 
-		// Fast-skip plain identifier/number/whitespace runs when not at line start and below target length
-		if !atLineStart && (i-segStart) < target {
+		// Fast-skip plain identifier/number/punctuation/UTF-8 runs when not at line start and below target length
+		if (!atLineStart || !docMayHaveFences) && (i-segStart) < target {
 			lim := segStart + target
 			if lim > n {
 				lim = n
 			}
-			for i < lim {
-				c := raw[i]
-				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-					c == '_' || c == '.' || c == ':' || c == '=' || c == ' ' || c == '-' || c == '+' ||
-					c == ',' || c == '?' || c == '&' || c == '!' {
-					i++
-					continue
-				}
-				break
+			for i < lim && segPlainSkipLUT[raw[i]] {
+				i++
 			}
 			if i >= n {
 				break
@@ -513,3 +505,44 @@ func findSafeHardCut(raw []byte, segStart, pos, totalLen int) int {
 	}
 	return pos
 }
+
+var (
+	segQuoteSkipLUT [256]bool
+	segPlainSkipLUT [256]bool
+)
+
+func init() {
+	for i := 0; i < 256; i++ {
+		c := byte(i)
+		if c != '\\' && c != '\'' && c != '"' && c != '`' && c != '\n' {
+			segQuoteSkipLUT[i] = true
+		}
+		switch c {
+		case '\n', '\r', '/', '\'', '"', '`', '{', '}', '[', ']', '(', ')', '<':
+			segPlainSkipLUT[i] = false
+		default:
+			segPlainSkipLUT[i] = true
+		}
+	}
+}
+
+func containsPreTagFold(raw []byte) bool {
+	if bytes.IndexByte(raw, '<') < 0 {
+		return false
+	}
+	idx := 0
+	for idx+5 < len(raw) {
+		rel := bytes.IndexByte(raw[idx:], '<')
+		if rel < 0 {
+			return false
+		}
+		pos := idx + rel
+		if pos+4 < len(raw) && (raw[pos+1]|0x20) == 'p' && (raw[pos+2]|0x20) == 'r' && (raw[pos+3]|0x20) == 'e' {
+			return true
+		}
+		idx = pos + 1
+	}
+	return false
+}
+
+

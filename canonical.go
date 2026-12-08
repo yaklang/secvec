@@ -384,17 +384,33 @@ func tryUnrollLookupChar(s []byte) (byte, int) {
 	return 0, 0
 }
 
+const (
+	encKindEscape uint8 = 1 << 0
+	encKindBase64 uint8 = 1 << 1
+)
+
 // canonicalizeSegment populates cv only when encoding escapes or embedded Base64 blobs exist.
 // When cv.hasDecoded == false, callers use the zero-copy raw segment directly!
 func canonicalizeSegment(src []byte, cv *canonicalView) {
+	var mask uint8
+	if hasEncodingTriggers(src) {
+		mask |= encKindEscape
+	}
+	mask |= encKindBase64
+	canonicalizeSegmentWithMask(src, mask, cv)
+}
+
+// canonicalizeSegmentWithMask executes only the escape and/or Base64 decode passes flagged in encMask
+// by asciiLowerAndInspectMask, avoiding redundant O(N) pre-scans on multi-kilobyte segments.
+func canonicalizeSegmentWithMask(src []byte, encMask uint8, cv *canonicalView) {
 	cv.reset()
-	if len(src) == 0 {
+	if len(src) == 0 || encMask == 0 {
 		return
 	}
 	if len(src) > canonicalSegmentCap {
 		src = src[:canonicalSegmentCap]
 	}
-	if hasEncodingTriggers(src) {
+	if (encMask & encKindEscape) != 0 {
 		n1, ch1 := decodePass(src, cv.bufA[:], cv, 0)
 		if ch1 {
 			cv.hasDecoded = true
@@ -410,7 +426,9 @@ func canonicalizeSegment(src []byte, cv *canonicalView) {
 			}
 		}
 	}
-	tryDecodeBase64Peek(src, cv)
+	if (encMask & encKindBase64) != 0 {
+		tryDecodeBase64Peek(src, cv)
+	}
 }
 
 func isASCIIAlphaByte(b byte) bool {
