@@ -1,0 +1,84 @@
+[
+  {
+    "id": "aiwaf",
+    "repository": "https://huggingface.co/datasets/notesbymuneeb/ai-waf-dataset",
+    "revision": "1b4d732b3c227fe2345240cbb7e6c30e936ed81b",
+    "publisher_license": "MIT",
+    "attribution": "notesbymuneeb/ai-waf-dataset",
+    "selection": "Publisher-generated HTTP observations including difficult legitimate content. Keep the binary labels.",
+    "files": [
+      {
+        "upstream": "data/train-00000-of-00001.parquet",
+        "local": "notesbymuneeb/data_train-00000-of-00001.parquet",
+        "bytes": 1637726,
+        "sha256": "78a2aca0816824b42cfc1083d863427d10577087ac0283186c366cadbf1e6fcf"
+      }
+    ]
+  },
+  {
+    "id": "http_class",
+    "repository": "https://huggingface.co/datasets/Richhh1267/http-attack-requests",
+    "revision": "a304359ad75b094007f7dd3fd5bcf6d45531a01c",
+    "publisher_license": "CC-BY-4.0",
+    "attribution": "Richhh1267/http-attack-requests",
+    "selection": "URL-only observations. Represent these with GET and empty headers/body. Normal URLs derive from CSIC, the SSRF examples are templated. Preserve upstream split restrictions.",
+    "files": [
+      {
+        "upstream": "data/test-00000-of-00001.parquet",
+        "local": "Richhh1267/data_test-00000-of-00001.parquet",
+        "bytes": 69572,
+        "sha256": "df2ac3ade4ecdc7169660e0beaff02995c0f0feb16fff4977f06ae75e3616ffc"
+      },
+      {
+        "upstream": "data/train-00000-of-00001.parquet",
+        "local": "Richhh1267/data_train-00000-of-00001.parquet",
+        "bytes": 236083,
+        "sha256": "0f73700a70327a8ef7ef6c9ec0e51a84f2f0ff0ad9b4bb01376156e28635772d"
+      },
+      {
+        "upstream": "data/validation-00000-of-00001.parquet",
+        "local": "Richhh1267/data_validation-00000-of-00001.parquet",
+        "bytes": 37274,
+        "sha256": "ca0da9cbc2a7b12c2c94887a51a50064a38cd74333d144ef25763253feb5dcb3"
+      },
+      {
+        "upstream": "provenance.json",
+        "local": "Richhh1267/provenance.json",
+        "bytes": 395,
+        "sha256": "be41be42528bf0a637f4c92678361928b3cafc493b2919c4c631a542888758c9"
+      }
+    ]
+  },
+  {
+    "id": "access",
+    "repository": "https://huggingface.co/datasets/chYassine/WebAttack-CVSSMetrics",
+    "revision": "69caf7e24e82d0ba13cff1503fdd876b647e5258",
+    "publisher_license": "Apache-2.0",
+    "attribution": "chYassine/WebAttack-CVSSMetrics",
+    "selection": "Access log projection, using only method and target. Null Type is the publisher normal class. Exclude body-bearing positive labels without an observed query.",
+    "files": [
+      {
+        "upstream": "data/data-00000-of-00001.parquet",
+        "local": "chYassine/data_data-00000-of-00001.parquet",
+        "bytes": 2012662,
+        "sha256": "15ed9453c9360615c4322b0b3cd44410d3408a57cfa4f3fb6f2ffe88f9b3e4c3"
+      }
+    ]
+  },
+  {
+    "id": "wafbench",
+    "repository": "https://huggingface.co/datasets/netgoat-ai/WAF-Bench",
+    "revision": "674f8bdcfc2d177beaf323cb80d3d889baaff063",
+    "publisher_license": "CC-BY-4.0",
+    "attribution": "netgoat-ai/WAF-Bench",
+    "selection": "Hand-curated benchmark. Reserve the entire source for evaluation. Project method, target, content type and body.",
+    "files": [
+      {
+        "upstream": "test.jsonl",
+        "local": "netgoat-ai/test.jsonl",
+        "bytes": 27347,
+        "sha256": "0065adf48f29f82c50652e788a8f89b418dd66888d32853dd3a79aa57c7b27f0"
+      }
+    ]
+  }
+]

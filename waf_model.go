@@ -10,7 +10,7 @@ import (
 // WAFRequestModel is a binary ingress classifier with a calibrated decision
 // threshold. A trained model can be shared by concurrent requests.
 type WAFRequestModel struct {
-	fastView        bool
+	view            string
 	native          *Model
 	dimension       int
 	weights         []float64
@@ -52,10 +52,26 @@ func DecodeWAFRequestModel(r io.Reader) (*WAFRequestModel, error) {
 	if err := json.NewDecoder(r).Decode(&doc); err != nil {
 		return nil, err
 	}
-	fastView := doc.FeatureView == "waf-fast-v1"
-	if fastView && (doc.Dimension != DimFastWAFRequest || doc.Format != "secvec-waf-boosted-v1") ||
-		!fastView && (!ValidInputDim(doc.Dimension) || doc.FeatureView != "" && doc.FeatureView != "waf_request_v1") {
-		return nil, errors.New("secvec: invalid WAF dimension")
+	view := doc.FeatureView
+	if view == "waf_request_v1" {
+		view = ""
+	}
+	valid := false
+	switch view {
+	case "":
+		valid = ValidInputDim(doc.Dimension)
+	case wafFastContent:
+		valid = doc.Dimension == DimFastWAFRequest+DimWAFContent
+	case wafRequestContent:
+		valid = doc.Dimension == DimPVec2x+DimWAFContent
+	case wafFastView:
+		valid = doc.Dimension == DimFastWAFRequest
+	case wafContentView:
+		valid = doc.Dimension == DimWAFContent
+
+	}
+	if !valid || view != "" && doc.Format != "secvec-waf-boosted-v1" {
+		return nil, errors.New("secvec: invalid WAF feature view or dimension")
 	}
 	if doc.Format == "secvec-waf-native-v1" {
 		if doc.ProbabilityThreshold == nil || *doc.ProbabilityThreshold < 0 || *doc.ProbabilityThreshold > 1.000000001 ||
@@ -82,7 +98,7 @@ func DecodeWAFRequestModel(r io.Reader) (*WAFRequestModel, error) {
 	if doc.Intercept == nil || doc.Threshold == nil {
 		return nil, errors.New("secvec: missing WAF model dimension, intercept or threshold")
 	}
-	m := &WAFRequestModel{fastView: fastView, dimension: doc.Dimension, bias: *doc.Intercept, threshold: *doc.Threshold}
+	m := &WAFRequestModel{view: view, dimension: doc.Dimension, bias: *doc.Intercept, threshold: *doc.Threshold}
 	switch doc.Format {
 	case "secvec-waf-linear-v1":
 		if len(doc.Weights) != doc.Dimension || len(doc.Trees) != 0 {
@@ -114,12 +130,12 @@ func DecodeWAFRequestModel(r io.Reader) (*WAFRequestModel, error) {
 func (m *WAFRequestModel) Dimension() int { return m.dimension }
 
 // PredictFeatures accepts a request vector with the model's feature layout.
-// A fast-view model requires exactly the 80 coordinates of EmbedFastWAFRequest.
+// Named non-prefix views require the exact coordinate count and layout.
 func (m *WAFRequestModel) PredictFeatures(v []float32) (WAFVerdict, error) {
 	if m == nil || m.dimension == 0 {
 		return WAFVerdict{}, errors.New("secvec: uninitialized WAF request model")
 	}
-	if len(v) < m.dimension || m.fastView && len(v) != m.dimension {
+	if len(v) < m.dimension || m.view != "" && len(v) != m.dimension {
 		return WAFVerdict{}, errors.New("secvec: incompatible WAF feature vector dimension")
 	}
 	if m.native != nil || len(m.trees) > 0 {
@@ -133,6 +149,16 @@ func (m *WAFRequestModel) PredictFeatures(v []float32) (WAFVerdict, error) {
 		p := float64(m.native.PredictFastSlice(v[:m.dimension]).AttackProb)
 		return WAFVerdict{AttackProbability: p, Anomalous: p >= m.threshold}, nil
 	}
+	logit := m.logit(v)
+	if math.IsNaN(logit) || math.IsInf(logit, 0) {
+		return WAFVerdict{}, errors.New("secvec: non-finite WAF score")
+	}
+	return WAFVerdict{AttackProbability: wafProbability(logit), Anomalous: logit >= m.threshold}, nil
+}
+
+func wafProbability(logit float64) float64 { return 1 / (1 + math.Exp(-logit)) }
+
+func (m *WAFRequestModel) logit(v []float32) float64 {
 	logit := m.bias
 	if len(m.trees) == 0 {
 		for i, w := range m.weights {
@@ -152,10 +178,7 @@ func (m *WAFRequestModel) PredictFeatures(v []float32) (WAFVerdict, error) {
 			logit += t.leaves[slot-7]
 		}
 	}
-	if math.IsNaN(logit) || math.IsInf(logit, 0) {
-		return WAFVerdict{}, errors.New("secvec: non-finite WAF score")
-	}
-	return WAFVerdict{AttackProbability: 1 / (1 + math.Exp(-logit)), Anomalous: logit >= m.threshold}, nil
+	return logit
 }
 
 // PredictRequest classifies one request using the pre-response fields available
@@ -164,7 +187,32 @@ func (m *WAFRequestModel) PredictRequest(method, target, contentType string, bod
 	if m == nil || m.dimension == 0 {
 		return WAFVerdict{}, errors.New("secvec: uninitialized WAF request model")
 	}
-	if m.fastView {
+	if m.view == wafFastContent || m.view == wafRequestContent {
+		t, media, err := wafRequestFields(method, target, contentType)
+		if err != nil {
+			return WAFVerdict{}, err
+		}
+		raw := wafRequestBytes(method, t, media, body)
+		c := contentVector(t, body)
+		var buf [DimPVec2x + DimWAFContent]float32
+		if m.view == wafFastContent {
+			f := fastWAFVector(method, t, media, body, raw)
+			copy(buf[:], f[:])
+		} else {
+			v := EmbedRequest2x(raw)
+			copy(buf[:], v[:])
+		}
+		copy(buf[m.dimension-DimWAFContent:], c[:])
+		return m.PredictFeatures(buf[:m.dimension])
+	}
+	if m.view == wafContentView {
+		v, err := EmbedWAFContent(method, target, contentType, body)
+		if err != nil {
+			return WAFVerdict{}, err
+		}
+		return m.PredictFeatures(v[:])
+	}
+	if m.view == wafFastView {
 		v, err := EmbedFastWAFRequest(method, target, contentType, body)
 		if err != nil {
 			return WAFVerdict{}, err

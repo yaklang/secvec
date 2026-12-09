@@ -89,12 +89,12 @@ CGO_ENABLED=1 go run ./examples/05_long_doc_and_waf_ndr
 
 ### 教程 06 · 用公开 HTTP 数据训练入口 WAF 分类器
 
-示例附带可直接加载的两阶段模型。在线只需要 HTTP 方法、原始请求目标、Content-Type 和请求体。快速阶段计算 80 个特征，超过门限才提取完整的 128 维请求特征并调用原生分类器。Go 服务在启动时调用一次 `secvec.DecodeWAFCascade(reader)`，多个 goroutine 可共享模型并调用 `PredictRequest(method, target, contentType, body)`。结果里的 `Escalated` 表示第二阶段已运行，`Anomalous` 是二元判定。离线校准门限在模型文件内。[模型](06_waf_request/waf-cascade.json)
+入口 WAF 可以使用两份经过校准的模型。原配置使用 80 维快速门和 128 维原生复判。低误报配置在快速门放行后，额外从请求目标和正文提取 40 个内容特征，并结合原生分数和浅层树作二元判断。服务启动时用 `secvec.DecodeWAFCascade(reader)` 加载选定配置，多个 goroutine 可以共享模型。逐请求传入方法、原始请求目标、Content-Type 和请求体。结果中的 `Anomalous` 为最终判定，`Escalated` 表示是否执行完整复判，`RequestProbability` 是复判时的原生模型分数。两份配置在内部召回与跨来源误报之间的取舍见 PR 对照。[低误报配置](06_waf_request/waf-cascade-low-fp.json) · [原配置](06_waf_request/waf-cascade.json)
 
 ```sh
 go build -o /tmp/secvec-waf ./examples/06_waf_request
 printf '%s\n' '{"method":"GET","target":"/catalog?page=2","content_type":""}' |
-  /tmp/secvec-waf score -model examples/06_waf_request/waf-cascade.json
+  /tmp/secvec-waf score -model examples/06_waf_request/waf-cascade-low-fp.json
 ```
 
 训练包中有四份 Parquet。每行包含来源、上游分区、标签、请求和路由组摘要、请求结构统计及 256 个 float32。前 64、128 维分别可用于两个前缀模型，128–191 为预留传输层坐标，192–255 为字节特征。快速模型的 80 维属于独立视图，前 64 个取自 192–255，另有 16 个方法、媒体类型、请求长度和查询统计。现有 Parquet 可以直接派生该视图。扩充站点、时间、会话或传输层数据时，应保留可用性标记，为新增视图重新校准门限。
@@ -120,4 +120,23 @@ done
 "$py" "$example/cascade.py" --dataset "$DATA" --models "$DATA/models" --encoder /tmp/secvec-waf
 ```
 
-训练只用训练分区，按路由组划分主数据，并验证同一请求、64/128/256 维输入均不跨分区。单模型阈值由校准集正常请求的千分之一误报预算确定，快速门限在校准集上保留至少 99% 的原生真阳性。外部评估覆盖 WAMM、上游 heldout 分区及单独留出的 open-appsec 抓包。原始标签包含生成和重标注样本。在本版的 WAMM 留出中，级联对 8,000 条正常请求误报 1,019 条，适合作为旁路标记，业务拦截阈值需要本地确认。训练采用 puyang2025 的 WAF Data v2、neuroX3 的 MicroData 合成子集和 open-appsec 的合法请求。WAMM 仅用于外部评估。各来源许可、原作者与派生方式见输入清单。[数据来源](06_waf_request/sources.json)
+主数据按路由组划分。WAMM 只用于评估。部分来源的标签经过生成或重标注。外部数据的错误率、家族召回和原生 Go 请求入口延迟见本次 PR；上线阈值需要有业务确认标签的流量来校验。[原数据来源](06_waf_request/sources.json)
+
+低误报配置可用原 50 万条主数据和增量包重新训练。增量包内有原始行顺序对应的 40 维内容特征、新样本的 256 维请求特征与 40 维内容特征、来源、分区和许可证。读取时校验原请求 ID 的顺序摘要。`content-dimensions` 输出内容特征的固定顺序，`encode-content` 从与 `score` 相同的 JSONL 请求字段输出小端 float32。[数值增量包](datasets/waf-http-quality-v2.zip) · [新增来源与署名](06_waf_request/quality-sources.json)
+
+```sh
+unzip examples/datasets/waf-http-quality-v2.zip -d "$SCRATCH"
+quality="$SCRATCH/waf-http-quality-v2"
+"$py" "$example/quality_train.py" fit --base "$DATA" --quality "$quality" \
+  --encoder /tmp/secvec-waf --out "$SCRATCH/candidate.json"
+"$py" "$example/quality_train.py" evaluate --base "$DATA" --quality "$quality" \
+  --encoder /tmp/secvec-waf --model "$SCRATCH/candidate.json" --out "$SCRATCH/quality-evaluation.json"
+```
+
+从公开输入重建增量时，先将新增清单中的文件按 `local` 路径放入 `$INPUTS`，然后使用原构建保留的 `pool.parquet` 和独立评估所需的 `wamm.parquet`。
+
+```sh
+"$py" "$example/quality_data.py" --base "$DATA" --pool "$SCRATCH/pool.parquet" \
+  --inputs "$INPUTS" --scratch "$SCRATCH/quality-stage" --out "$SCRATCH/rebuilt-quality" \
+  --audit-source "$SCRATCH/wamm.parquet" --encoder /tmp/secvec-waf
+```

@@ -13,7 +13,11 @@ func EmbedFastWAFRequest(method, target, contentType string, body []byte) ([DimF
 	if err != nil {
 		return v, err
 	}
-	raw := wafRequestBytes(method, target, media, body)
+	return fastWAFVector(method, target, media, body, wafRequestBytes(method, target, media, body)), nil
+}
+
+func fastWAFVector(method, target, media string, body, raw []byte) [DimFastWAFRequest]float32 {
+	var v [DimFastWAFRequest]float32
 	var seed [640]byte
 	n := appendCompactWireSeed(seed[:], raw, len(seed))
 	fillWideMultiScaleSketch(seed[:n], v[:64])
@@ -51,5 +55,5 @@ func EmbedFastWAFRequest(method, target, contentType string, body []byte) ([DimF
 		v[78] = float32(min(strings.Count(query, "&")+1, 255)) / 256
 		v[79] = 1
 	}
-	return v, nil
+	return v
 }

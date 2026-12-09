@@ -211,7 +211,7 @@ func score(path string, in io.Reader, out io.Writer) error {
 		if err := json.Unmarshal(data, &header); err != nil {
 			return err
 		}
-		if header.Format == "secvec-waf-cascade-v1" {
+		if header.Format == "secvec-waf-cascade-v1" || header.Format == "secvec-waf-cascade-v2" {
 			m, err := secvec.DecodeWAFCascade(bytes.NewReader(data))
 			if err != nil {
 				return err
@@ -263,6 +263,12 @@ func score(path string, in io.Reader, out io.Writer) error {
 }
 
 func requestFeatures(r *request, dim int) (secvec.PVec4x, error) {
+	if dim == secvec.DimWAFContent {
+		v, err := secvec.EmbedWAFContent(r.Method, r.Target, r.ContentType, r.Body)
+		var result secvec.PVec4x
+		copy(result[:], v[:])
+		return result, err
+	}
 	if dim == secvec.DimFastWAFRequest {
 		v, err := secvec.EmbedFastWAFRequest(r.Method, r.Target, r.ContentType, r.Body)
 		var result secvec.PVec4x
@@ -280,22 +286,28 @@ func requestFeatures(r *request, dim int) (secvec.PVec4x, error) {
 
 func run() error {
 	if len(os.Args) < 2 {
-		return errors.New("choose encode, dimensions, train, evaluate, score, or bench")
+		return errors.New("choose encode, encode-content, dimensions, content-dimensions, train, evaluate, score, or bench")
 	}
 	out := bufio.NewWriterSize(os.Stdout, 1<<20)
 	var err error
 	switch os.Args[1] {
 	case "bench":
 		return benchmark(os.Args[2:])
+	case "content-dimensions":
+		return json.NewEncoder(os.Stdout).Encode(secvec.WAFContentDimensions())
 	case "dimensions":
 		return json.NewEncoder(os.Stdout).Encode(secvec.AllDimSpecs())
-	case "encode":
+	case "encode", "encode-content":
+		dim := secvec.DimPVec4x
+		if os.Args[1] == "encode-content" {
+			dim = secvec.DimWAFContent
+		}
 		var encoded [secvec.DimPVec4x * 4]byte
-		err = requests(os.Stdin, secvec.DimPVec4x, func(v secvec.PVec4x) error {
-			for i, x := range v {
+		err = requests(os.Stdin, dim, func(v secvec.PVec4x) error {
+			for i, x := range v[:dim] {
 				binary.LittleEndian.PutUint32(encoded[4*i:], math.Float32bits(x))
 			}
-			_, e := out.Write(encoded[:])
+			_, e := out.Write(encoded[:dim*4])
 			return e
 		})
 	case "train":

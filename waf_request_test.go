@@ -125,3 +125,35 @@ func TestCleanSegmentResetsReusedEncodingCounters(t *testing.T) {
 		}
 	}
 }
+
+func TestWAFContentView(t *testing.T) {
+	names := WAFContentDimensions()
+	if names[0] != "absolute_uri" || names[DimWAFContent-1] != "long_value" {
+		t.Fatal("content view coordinate order changed")
+	}
+	for _, r := range []struct {
+		target string
+		body   string
+	}{
+		{"/preview/https%3A%2F%2Fdocs.example.org/help", ""},
+		{"/preview?url=https%3A%2F%2Fdocs.example.org/help", ""},
+		{"/preview", "url=https%3A%2F%2Fdocs.example.org/help"},
+	} {
+		v, err := EmbedWAFContent("POST", r.target, "text/plain", []byte(r.body))
+		if err != nil || v[0] != 1 || v[1] != 1 || v[7] != 1 || v[14] == 0 {
+			t.Fatalf("missing normalized URI features: %v, %v", v[:16], err)
+		}
+	}
+	a, err := EmbedWAFContent("GET", "https://docs.example.org/help", "", nil)
+	b, _ := EmbedWAFContent("GET", "/help", "", nil)
+	if err != nil || a != b {
+		t.Fatal("absolute-form authority entered the content view")
+	}
+	html, err := EmbedWAFContent("POST", "/preview", "text/html", []byte("<p title='intro'>Guide</p>"))
+	if err != nil || html[16] != 1 || html[17] != 1 || html[18] != 1 || html[20] != 0 {
+		t.Fatal("incorrect benign markup features")
+	}
+	if _, err = EmbedWAFContent("BAD METHOD", "/", "", nil); err == nil {
+		t.Fatal("invalid method accepted")
+	}
+}

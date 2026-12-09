@@ -34,13 +34,8 @@ def read_arrays(root, split):
     )
 
 
-def read_fast_arrays(root, split, previous, return_mask=False):
-    x, y, s, f, r = read_arrays(root, split)
-    data = pq.read_table(
-        root / (split + ".parquet"),
-        columns=["method", "content_type", "target_bytes", "body_bytes", "query_count"],
-    )
-    v = np.zeros((len(y), 80), dtype=np.float32)
+def fast_features(x, data):
+    v = np.zeros((len(x), 80), dtype=np.float32)
     v[:, :64] = x[:, 192:256]
     methods = {"GET": 64, "POST": 65, "PUT": 66, "PATCH": 67, "DELETE": 68}
     for i, (method, media) in enumerate(
@@ -64,6 +59,16 @@ def read_fast_arrays(root, split, previous, return_mask=False):
     count = data["query_count"].to_numpy()
     v[:, 78] = np.minimum(count, 255) / 256
     v[:, 79] = count > 0
+    return v
+
+
+def read_fast_arrays(root, split, previous, return_mask=False):
+    x, y, s, f, r = read_arrays(root, split)
+    data = pq.read_table(
+        root / (split + ".parquet"),
+        columns=["method", "content_type", "target_bytes", "body_bytes", "query_count"],
+    )
+    v = fast_features(x, data)
     keys = [hashlib.sha256(row).digest()[:16] for row in v.astype("<f4", copy=False)]
     mask = np.array([k not in previous for k in keys])
     previous.update(keys)
