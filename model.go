@@ -765,8 +765,8 @@ func prepareMLPInputInto(dst, raw, unit []float32, space SpaceKind) {
 			switch {
 			case i >= 88 && i <= 119:
 				dst[i] = raw[i] * 1.40 // Prioritize white-box HTTP WAF/NDR protocol & interaction dimensions
-			case (i >= 24 && i <= 39) || (i >= 64 && i <= 83):
-				dst[i] = raw[i] // Keep canonicalized payload security primitives & code/JS/article suppressors
+			case (i >= 24 && i <= 39) || (i >= 64 && i <= 87):
+				dst[i] = raw[i] // Keep canonicalized payload security primitives, disambiguated [84..87], & code/JS/article suppressors
 			case i < 24:
 				dst[i] = raw[i] * 0.40 // Damp raw parameter scalar morphology
 			default:
@@ -929,7 +929,7 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 
 	if m.fastReady && m.totalProtos > 0 && activeMask > 0 && activeMask < 16 && len(m.protoInvNorm[activeMask]) == m.totalProtos {
 		totalP := m.totalProtos
-		var sDots [256]float32
+		var sDots [512]float32
 		var dots []float32
 		if totalP <= len(sDots) {
 			dots = sDots[:totalP]
@@ -948,7 +948,14 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 						continue
 					}
 					col := m.protoColT[d*totalP : (d+1)*totalP]
-					for p := 0; p < totalP; p++ {
+					p := 0
+					for ; p+3 < totalP; p += 4 {
+						dots[p] += wq * col[p]
+						dots[p+1] += wq * col[p+1]
+						dots[p+2] += wq * col[p+2]
+						dots[p+3] += wq * col[p+3]
+					}
+					for ; p < totalP; p++ {
 						dots[p] += wq * col[p]
 					}
 				}
@@ -1080,7 +1087,14 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 					continue
 				}
 				col := m.MLP.w1T[d*H : (d+1)*H]
-				for h := 0; h < H; h++ {
+				h := 0
+				for ; h+3 < H; h += 4 {
+					hidden[h] += xd * col[h]
+					hidden[h+1] += xd * col[h+1]
+					hidden[h+2] += xd * col[h+2]
+					hidden[h+3] += xd * col[h+3]
+				}
+				for ; h < H; h++ {
 					hidden[h] += xd * col[h]
 				}
 			}
@@ -1216,7 +1230,7 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 			}
 		}
 		if len(raw) >= DimPVec2x {
-			for i := Dim2xSubSQLiUnionStack; i <= Dim2xShortProbeRisk && i < len(raw); i++ {
+			for i := Dim2xSubSQLiUnionStack; i <= Dim2xSubURLAuthorityRisk && i < len(raw); i++ {
 				if i <= Dim2xFormatProtoAnomaly || i >= Dim2xMultiPrimConfirm {
 					if raw[i] > maxPrim {
 						maxPrim = raw[i]
@@ -1442,7 +1456,9 @@ func (m *Model) LearnIncrementalSlice(meta ClassMeta, rawVecs [][]float32, maxPr
 	protos := buildClassPrototypesSlice(adapted, D, maxProtos, 42)
 	for i := range m.Classes {
 		if m.Classes[i].Meta.Name == meta.Name {
-			m.Classes[i].Prototypes = append(m.Classes[i].Prototypes, protos...)
+			combined := append(m.Classes[i].Prototypes, protos...)
+			compacted, _ := mergePrototypesOnline(combined, 0.945)
+			m.Classes[i].Prototypes = compacted
 			m.refreshProtoNormCache()
 			return nil
 		}
@@ -1454,6 +1470,50 @@ func (m *Model) LearnIncrementalSlice(meta ClassMeta, rawVecs [][]float32, maxPr
 	})
 	m.refreshProtoNormCache()
 	return nil
+}
+
+// CompactPrototypes performs greedy intra-class self-aggregation across all classes in m,
+// merging sibling quality centers whose pairwise block-cosine similarity >= mergeCosSim
+// (default 0.945 when <= 0) into sample-weighted centroids and refreshing the fast cache.
+// Returns the total number of merged (eliminated) prototypes.
+func (m *Model) CompactPrototypes(mergeCosSim float32) int {
+	if m == nil || len(m.Classes) == 0 {
+		return 0
+	}
+	if mergeCosSim <= 0 {
+		mergeCosSim = 0.945
+	}
+	totalMerged := 0
+	for i := range m.Classes {
+		compacted, merged := mergePrototypesOnline(m.Classes[i].Prototypes, mergeCosSim)
+		m.Classes[i].Prototypes = compacted
+		totalMerged += merged
+	}
+	if totalMerged > 0 {
+		m.refreshProtoNormCache()
+	}
+	return totalMerged
+}
+
+// TotalPrototypes returns the total number of active quality centers across all classes.
+func (m *Model) TotalPrototypes() int {
+	if m == nil {
+		return 0
+	}
+	total := 0
+	for i := range m.Classes {
+		total += len(m.Classes[i].Prototypes)
+	}
+	return total
+}
+
+// PrototypeCounts returns the per-class quality center counts after adaptive split & self-aggregation.
+func (m *Model) PrototypeCounts() map[string]int {
+	out := make(map[string]int, len(m.Classes))
+	for i := range m.Classes {
+		out[m.Classes[i].Meta.Name] = len(m.Classes[i].Prototypes)
+	}
+	return out
 }
 
 // ==================== Binary (.svmodel v2 + v1 Back-Compat) & JSON ====================

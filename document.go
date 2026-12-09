@@ -838,7 +838,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 
 	// 2. Compute Effective Segment Attack Scores, OperatorDensity, HighDensityBomb & Outlier Contrast
 	isCoherentCodeOrJS := rep.MinifiedJSCoherence >= 0.45 || rep.SourceCodeCoherence >= 0.45
-	authenticArticle := totalUnfencedProseBytes >= 140 && (docSegHits >= 2 || (evaluatedSegs >= 4 && docSegHits >= 1))
+	authenticArticle := totalUnfencedProseBytes >= 140 && (docSegHits >= 2 || (evaluatedSegs >= 2 && docSegHits >= 1))
 
 	scannedKB := float64(maxInt(rep.ScannedBytes, 256)) / 1024.0
 	opsPerKB := float64(totalUnfencedOpHits) / scannedKB
@@ -1160,6 +1160,11 @@ func maxVecPrimitive(v2 *PVec2x) float32 {
 			m = v2[d]
 		}
 	}
+	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
+		if v2[d] > m {
+			m = v2[d]
+		}
+	}
 	return m
 }
 
@@ -1168,6 +1173,9 @@ func dampBenignDocumentPrimitives(v2 *PVec2x) {
 		v2[d] = 0
 	}
 	for d := 64; d <= 75; d++ {
+		v2[d] = 0
+	}
+	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
 		v2[d] = 0
 	}
 	v2[Dim2xMultiPrimConfirm] = 0
@@ -1582,7 +1590,13 @@ func summarizeAttackChains(
 			inInlineCode := isChainInInlineDocCode(seg, ws, c, hasDec)
 			switch cid {
 			case eng.ids.ssrfInternal, eng.ids.ssrfDangerScheme:
-				if inInlineCode || (cid == eng.ids.ssrfInternal && !hasHighRiskSSRFTokens(lowSeg)) ||
+				mdLocalFileLink := cid == eng.ids.ssrfDangerScheme &&
+					bytes.Contains(lowSeg, []byte("](file:///")) &&
+					ws.scRaw.UnfencedHits[eng.ids.pathSensitiveFile] == 0 &&
+					ws.scRaw.UnfencedHits[eng.ids.pathDotDotSingle] == 0 &&
+					!bytes.Contains(lowSeg, []byte("<!entity")) &&
+					!hasNonFileSSRFDangerScheme(lowSeg)
+				if inInlineCode || mdLocalFileLink || (cid == eng.ids.ssrfInternal && !hasHighRiskSSRFTokens(lowSeg)) ||
 					(cid == eng.ids.ssrfDangerScheme && isBareSchemeMentionWithoutHost(lowSeg)) {
 					weight = 0.20
 				}
@@ -2309,12 +2323,25 @@ func hasTrailingBareShellCmd(low []byte) bool {
 
 func hasHighRiskSSRFTokens(lowSeg []byte) bool {
 	return bytes.Contains(lowSeg, []byte("169.254.169.254")) ||
+		bytes.Contains(lowSeg, []byte("169.254.170.2")) ||
 		bytes.Contains(lowSeg, []byte("metadata.google")) ||
+		bytes.Contains(lowSeg, []byte("metadata.goog")) ||
 		bytes.Contains(lowSeg, []byte("100.100.100.200")) ||
+		bytes.Contains(lowSeg, []byte("fd00:ec2::254")) ||
 		bytes.Contains(lowSeg, []byte("oast.")) ||
+		bytes.Contains(lowSeg, []byte("oastify.com")) ||
+		bytes.Contains(lowSeg, []byte("interact.sh")) ||
+		bytes.Contains(lowSeg, []byte("interactsh")) ||
 		bytes.Contains(lowSeg, []byte("burpcollaborator")) ||
+		bytes.Contains(lowSeg, []byte("dnslog.cn")) ||
+		bytes.Contains(lowSeg, []byte(".dnslog.")) ||
+		bytes.Contains(lowSeg, []byte("ceye.io")) ||
 		bytes.Contains(lowSeg, []byte("0x7f000001")) ||
-		bytes.Contains(lowSeg, []byte("2130706433"))
+		bytes.Contains(lowSeg, []byte("0x7f.0.0.1")) ||
+		bytes.Contains(lowSeg, []byte("0xa9fea9fe")) ||
+		bytes.Contains(lowSeg, []byte("2130706433")) ||
+		bytes.Contains(lowSeg, []byte("2852039166")) ||
+		bytes.Contains(lowSeg, []byte("0177.0.0.1"))
 }
 
 func hasHighRiskFileTokens(lowSeg []byte) bool {

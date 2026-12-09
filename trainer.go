@@ -66,49 +66,58 @@ func (s *Sample) adaptedVector(D int) []float32 {
 
 // TrainConfig controls pure-Go supervised training of a dynamic-dimension secvec Model.
 type TrainConfig struct {
-	Space              SpaceKind
-	InputDim           int     // 64, 128, or 256 (0 = auto-detect from samples, default 64)
-	HiddenDim          int     // MLP hidden units (default 64 for 64d/128d, 96 for 256d)
-	Epochs             int     // Mini-batch AdamW epochs (default 60)
-	BatchSize          int     // Mini-batch size (default 32)
-	LearningRate       float64 // Initial AdamW learning rate (default 0.015)
-	WeightDecay        float64 // L2 weight decay (default 1.5e-4)
-	LabelSmoothing     float64 // Cross-entropy label smoothing (default 0.015)
-	FocalGamma         float64 // Hard-example Focal Loss gamma (default 1.5)
-	HardNegBoost       float64 // Extra gradient multiplier on benign false-positives / hard negatives (default 2.2)
-	MatryoshkaWeight   float64 // Prefix subspace regularization weight for 128d/256d models (default 0.30)
-	PrototypesPerClass int     // Max sub-cluster prototypes per class (default 4)
-	OODMinSim          float32 // Cosine similarity floor for OOD flag (default 0.48)
-	Seed               uint64  // Deterministic PRNG seed (default 20261207)
+	Space               SpaceKind
+	InputDim            int     // 64, 128, or 256 (0 = auto-detect from samples, default 64)
+	HiddenDim           int     // MLP hidden units (default 64 for 64d/128d, 96 for 256d)
+	Epochs              int     // Mini-batch AdamW epochs (default 60)
+	BatchSize           int     // Mini-batch size (default 32)
+	LearningRate        float64 // Initial AdamW learning rate (default 0.015)
+	WeightDecay         float64 // L2 weight decay (default 1.5e-4)
+	LabelSmoothing      float64 // Cross-entropy label smoothing (default 0.015)
+	FocalGamma          float64 // Hard-example Focal Loss gamma (default 1.5)
+	HardNegBoost        float64 // Extra gradient multiplier on benign false-positives / hard negatives (default 2.2)
+	MatryoshkaWeight    float64 // Prefix subspace regularization weight for 128d/256d models (default 0.30)
+	PrototypesPerClass  int     // Max adaptive sub-cluster quality centers per class (default 12 for Payload, 6 for Flow/Wire)
+	ProtoMergeCosSim    float32 // Intra-class self-aggregation cosine merge threshold (default 0.945; <0 disables merge)
+	ProtoSplitMinCos    float32 // Auto-split cluster when intra-cluster mean cosine < threshold (default 0.80; <0 disables split)
+	ProtoMinClusterSize int     // Min samples per quality center before absorbing outliers into nearest sibling (default 3)
+	OODMinSim           float32 // Cosine similarity floor for OOD flag (default 0.48)
+	Seed                uint64  // Deterministic PRNG seed (default 20261207)
 }
 
 // DefaultTrainConfig returns balanced defaults for rapid pure-Go CPU training.
 func DefaultTrainConfig(space SpaceKind) TrainConfig {
 	dim := DimPVec
 	matW := 0.30
+	maxProtos := 12
 	switch space {
 	case SpaceFlow:
 		dim = DimPVec2x
 		matW = 0.0 // HTTP protocol features live in [88..127]
+		maxProtos = 6
 	case SpaceWire:
 		dim = DimPVec4x
 		matW = 0.0 // Transport/TLS/Session features live in [128..255]
+		maxProtos = 6
 	}
 	return TrainConfig{
-		Space:              space,
-		InputDim:           dim,
-		HiddenDim:          64,
-		Epochs:             60,
-		BatchSize:          32,
-		LearningRate:       0.015,
-		WeightDecay:        1.5e-4,
-		LabelSmoothing:     0.015,
-		FocalGamma:         1.5,
-		HardNegBoost:       2.2,
-		MatryoshkaWeight:   matW,
-		PrototypesPerClass: 4,
-		OODMinSim:          0.46,
-		Seed:               20261207,
+		Space:               space,
+		InputDim:            dim,
+		HiddenDim:           64,
+		Epochs:              60,
+		BatchSize:           32,
+		LearningRate:        0.015,
+		WeightDecay:         1.5e-4,
+		LabelSmoothing:      0.015,
+		FocalGamma:          1.5,
+		HardNegBoost:        2.2,
+		MatryoshkaWeight:    matW,
+		PrototypesPerClass:  maxProtos,
+		ProtoMergeCosSim:    0.945,
+		ProtoSplitMinCos:    0.80,
+		ProtoMinClusterSize: 3,
+		OODMinSim:           0.46,
+		Seed:                20261207,
 	}
 }
 
@@ -185,7 +194,20 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		cfg.HardNegBoost = 2.0
 	}
 	if cfg.PrototypesPerClass <= 0 {
-		cfg.PrototypesPerClass = 4
+		if cfg.Space == SpacePayload {
+			cfg.PrototypesPerClass = 12
+		} else {
+			cfg.PrototypesPerClass = 6
+		}
+	}
+	if cfg.ProtoMergeCosSim == 0 {
+		cfg.ProtoMergeCosSim = 0.945
+	}
+	if cfg.ProtoSplitMinCos == 0 {
+		cfg.ProtoSplitMinCos = 0.80
+	}
+	if cfg.ProtoMinClusterSize <= 0 {
+		cfg.ProtoMinClusterSize = 3
 	}
 	if cfg.OODMinSim <= 0 {
 		cfg.OODMinSim = 0.46
@@ -232,18 +254,20 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 	// 2. Tier-local Fisher discriminative weights (normalized per 64d block!)
 	fw := computeTierLocalFisherWeights(labels, byLabel, D, cfg.Space)
 
-	// 3. Multi-prototype Spherical K-Means++ per class
+	// 3. Adaptive Self-Aggregating Multi-Centroid Spherical K-Means++ per class:
+	//    auto-splits wide multimodal sub-families, absorbs outlier micro-clusters,
+	//    and self-aggregates redundant sibling centroids whose cosine >= ProtoMergeCosSim!
 	classes := make([]ClassEntry, numC)
 	for ci, l := range labels {
 		vecs := byLabel[l]
-		k := cfg.PrototypesPerClass
-		if len(vecs) < k*4 {
-			k = len(vecs) / 4
-			if k < 1 {
-				k = 1
+		maxK := cfg.PrototypesPerClass
+		if len(vecs) < maxK*3 {
+			maxK = len(vecs) / 3
+			if maxK < 1 {
+				maxK = 1
 			}
 		}
-		protos := buildClassPrototypesSlice(vecs, D, k, cfg.Seed+uint64(ci*97))
+		protos := buildAdaptivePrototypesSlice(vecs, D, maxK, cfg.ProtoSplitMinCos, cfg.ProtoMergeCosSim, cfg.ProtoMinClusterSize, cfg.Seed+uint64(ci*97))
 		classes[ci] = ClassEntry{
 			Meta:       metaMap[l],
 			Prototypes: protos,
@@ -367,11 +391,7 @@ func computeTierLocalFisherWeights(labels []string, byLabel map[string][][]float
 			case InterpGreyBox:
 				fw[d] *= 0.90
 			default:
-				if d >= Dim2xMidTokenSketchStart && d < Dim2xMidTokenSketchStart+Dim2xMidTokenSketchCount {
-					fw[d] *= 0.35
-				} else {
-					fw[d] *= 0.60
-				}
+				fw[d] *= 0.60
 			}
 		}
 	case SpaceFlow:
@@ -379,7 +399,7 @@ func computeTierLocalFisherWeights(labels []string, byLabel map[string][][]float
 			switch {
 			case d >= 88 && d <= 119:
 				fw[d] *= 1.85
-			case (d >= 24 && d <= 39) || (d >= 64 && d <= 83):
+			case (d >= 24 && d <= 39) || (d >= 64 && d <= 87):
 				fw[d] *= 1.05
 			default:
 				fw[d] *= 0.15
@@ -402,7 +422,31 @@ func computeTierLocalFisherWeights(labels []string, byLabel map[string][][]float
 	return fw
 }
 
+func unitBlockCosine(a, b []float32) float32 {
+	var dot, na, nb float64
+	n := minInt(len(a), len(b))
+	for i := 0; i < n; i++ {
+		av, bv := float64(a[i]), float64(b[i])
+		dot += av * bv
+		na += av * av
+		nb += bv * bv
+	}
+	if na < 1e-12 || nb < 1e-12 {
+		return 0
+	}
+	return float32(dot / math.Sqrt(na*nb))
+}
+
 func buildClassPrototypesSlice(rawVecs [][]float32, D, k int, seed uint64) []Prototype {
+	return buildAdaptivePrototypesSlice(rawVecs, D, k, 0.80, 0.945, 2, seed)
+}
+
+// buildAdaptivePrototypesSlice discovers multimodal intra-class quality centers via:
+//  1. Spherical K-Means++ initialization + Lloyd refinement;
+//  2. Adaptive auto-splitting of high-dispersion clusters (mean cosine < splitMinCos) up to maxK;
+//  3. Outlier micro-cluster absorption (< minClusterSize) into the nearest sibling center;
+//  4. Greedy self-aggregation (exact member-recomputed merging of sibling centers with cosine >= mergeCosSim).
+func buildAdaptivePrototypesSlice(rawVecs [][]float32, D, maxK int, splitMinCos, mergeCosSim float32, minClusterSize int, seed uint64) []Prototype {
 	n := len(rawVecs)
 	units := make([][]float32, n)
 	for i := range rawVecs {
@@ -410,26 +454,39 @@ func buildClassPrototypesSlice(rawVecs [][]float32, D, k int, seed uint64) []Pro
 		TierUnitInto(u, rawVecs[i])
 		units[i] = u
 	}
-	if k <= 1 || n <= 2 {
+	if maxK <= 1 || n <= 2 {
 		return []Prototype{makeSinglePrototypeSlice(rawVecs, units, D)}
 	}
-	if k > n {
-		k = n
+	if maxK > n {
+		maxK = n
+	}
+
+	// Start with an initial seed budget scaled smoothly to class size, then let split/merge adapt k organically.
+	initK := int(math.Sqrt(float64(n) / 5.0))
+	if initK < 2 {
+		initK = 2
+	}
+	if initK > maxK {
+		initK = maxK
+	}
+	if splitMinCos < 0 {
+		// If auto-split is explicitly disabled, seed directly at maxK.
+		initK = maxK
 	}
 
 	rng := splitMix64{state: seed}
-	centers := make([][]float32, k)
-	centers[0] = append([]float32(nil), units[int(rng.next()%uint64(n))]...)
+	centers := make([][]float32, 0, maxK)
+	centers = append(centers, append([]float32(nil), units[int(rng.next()%uint64(n))]...))
 
 	minDist := make([]float64, n)
 	for i := range minDist {
 		minDist[i] = 4.0
 	}
-	numBlocks := float64(D / 64)
-	for c := 1; c < k; c++ {
+	for c := 1; c < initK; c++ {
 		var sumD float64
+		prevCenter := centers[c-1]
 		for i := 0; i < n; i++ {
-			d := numBlocks - float64(DotSlice(units[i], centers[c-1]))
+			d := 1.0 - float64(unitBlockCosine(units[i], prevCenter))
 			if d < 0 {
 				d = 0
 			}
@@ -439,8 +496,7 @@ func buildClassPrototypesSlice(rawVecs [][]float32, D, k int, seed uint64) []Pro
 			sumD += minDist[i]
 		}
 		if sumD <= 1e-9 {
-			centers[c] = append([]float32(nil), units[c%n]...)
-			continue
+			break
 		}
 		target := rng.float64() * sumD
 		var acc float64
@@ -452,66 +508,279 @@ func buildClassPrototypesSlice(rawVecs [][]float32, D, k int, seed uint64) []Pro
 				break
 			}
 		}
-		centers[c] = append([]float32(nil), units[chosen]...)
+		centers = append(centers, append([]float32(nil), units[chosen]...))
 	}
 
 	assign := make([]int, n)
-	for iter := 0; iter < 14; iter++ {
-		changed := false
-		for i := 0; i < n; i++ {
-			bestC := 0
-			bestSim := float32(-1e9)
-			for c := 0; c < k; c++ {
-				sim := DotSlice(units[i], centers[c])
-				if sim > bestSim {
-					bestSim = sim
-					bestC = c
-				}
-			}
-			if assign[i] != bestC {
-				assign[i] = bestC
-				changed = true
-			}
-		}
-		if !changed && iter > 0 {
-			break
-		}
-		for c := 0; c < k; c++ {
-			sum := make([]float32, D)
-			cnt := 0
+	assignSim := make([]float32, n)
+	runLloyd := func(maxIter int) {
+		k := len(centers)
+		for iter := 0; iter < maxIter; iter++ {
+			changed := false
 			for i := 0; i < n; i++ {
-				if assign[i] == c {
-					for d := 0; d < D; d++ {
-						sum[d] += units[i][d]
+				bestC := 0
+				bestSim := float32(-2.0)
+				for c := 0; c < k; c++ {
+					sim := unitBlockCosine(units[i], centers[c])
+					if sim > bestSim {
+						bestSim = sim
+						bestC = c
 					}
-					cnt++
+				}
+				assignSim[i] = bestSim
+				if assign[i] != bestC {
+					assign[i] = bestC
+					changed = true
 				}
 			}
-			if cnt > 0 {
-				normalizeByBlock64InPlace(sum)
-				centers[c] = sum
+			if !changed && iter > 0 {
+				break
+			}
+			for c := 0; c < k; c++ {
+				sum := make([]float32, D)
+				cnt := 0
+				for i := 0; i < n; i++ {
+					if assign[i] == c {
+						ui := units[i]
+						for d := 0; d < D; d++ {
+							sum[d] += ui[d]
+						}
+						cnt++
+					}
+				}
+				if cnt > 0 {
+					normalizeByBlock64InPlace(sum)
+					centers[c] = sum
+				}
 			}
 		}
 	}
 
-	protos := make([]Prototype, 0, k)
-	for c := 0; c < k; c++ {
-		var subRaw, subUnit [][]float32
+	runLloyd(12)
+
+	// Phase 1: Adaptive Auto-Split for wide multimodal clusters (up to maxK)
+	minSplitCount := minClusterSize * 2
+	if minSplitCount < 8 {
+		minSplitCount = 8
+	}
+	if splitMinCos > 0 {
+		for len(centers) < maxK {
+			k := len(centers)
+			cnts := make([]int, k)
+			sumSims := make([]float64, k)
+			worstSim := make([]float32, k)
+			worstIdx := make([]int, k)
+			for c := 0; c < k; c++ {
+				worstSim[c] = 2.0
+				worstIdx[c] = -1
+			}
+			for i := 0; i < n; i++ {
+				c := assign[i]
+				cnts[c]++
+				s := assignSim[i]
+				sumSims[c] += float64(s)
+				if s < worstSim[c] {
+					worstSim[c] = s
+					worstIdx[c] = i
+				}
+			}
+			splitC := -1
+			lowestCohesion := float64(splitMinCos)
+			for c := 0; c < k; c++ {
+				if cnts[c] < minSplitCount || worstIdx[c] < 0 {
+					continue
+				}
+				meanSim := sumSims[c] / float64(cnts[c])
+				if meanSim < lowestCohesion || (worstSim[c] < splitMinCos-0.16 && meanSim < float64(splitMinCos)+0.05 && meanSim < lowestCohesion+0.05) {
+					lowestCohesion = meanSim
+					splitC = c
+				}
+			}
+			if splitC < 0 {
+				break
+			}
+			// Spawn a new quality center at the farthest outlier of the widest cluster
+			centers = append(centers, append([]float32(nil), units[worstIdx[splitC]]...))
+			runLloyd(6)
+		}
+	}
+
+	// Build initial member index buckets per surviving non-empty cluster
+	buckets := make([][]int, 0, len(centers))
+	for c := 0; c < len(centers); c++ {
+		var idxs []int
 		for i := 0; i < n; i++ {
 			if assign[i] == c {
-				subRaw = append(subRaw, rawVecs[i])
-				subUnit = append(subUnit, units[i])
+				idxs = append(idxs, i)
 			}
 		}
-		if len(subRaw) == 0 {
-			continue
+		if len(idxs) > 0 {
+			buckets = append(buckets, idxs)
 		}
-		protos = append(protos, makeSinglePrototypeSlice(subRaw, subUnit, D))
 	}
-	if len(protos) == 0 {
+	if len(buckets) == 0 {
 		return []Prototype{makeSinglePrototypeSlice(rawVecs, units, D)}
 	}
+
+	buildFromBucket := func(idxs []int) Prototype {
+		subRaw := make([][]float32, len(idxs))
+		subUnit := make([][]float32, len(idxs))
+		for j, idx := range idxs {
+			subRaw[j] = rawVecs[idx]
+			subUnit[j] = units[idx]
+		}
+		return makeSinglePrototypeSlice(subRaw, subUnit, D)
+	}
+
+	protos := make([]Prototype, len(buckets))
+	for i, b := range buckets {
+		protos[i] = buildFromBucket(b)
+	}
+
+	// Phase 2: Noise / micro-cluster absorption into nearest sibling quality center
+	effMinSize := minClusterSize
+	if n < 24 {
+		effMinSize = 1
+	}
+	if effMinSize > 1 {
+		for len(protos) > 1 {
+			smallIdx := -1
+			smallCnt := effMinSize
+			for i := range protos {
+				if protos[i].Count < smallCnt {
+					smallCnt = protos[i].Count
+					smallIdx = i
+				}
+			}
+			if smallIdx < 0 {
+				break
+			}
+			bestSib := -1
+			bestSim := float32(-2.0)
+			for j := range protos {
+				if j == smallIdx {
+					continue
+				}
+				sim := unitBlockCosine(protos[smallIdx].UnitCenter, protos[j].UnitCenter)
+				if sim > bestSim {
+					bestSim = sim
+					bestSib = j
+				}
+			}
+			if bestSib < 0 {
+				break
+			}
+			buckets[bestSib] = append(buckets[bestSib], buckets[smallIdx]...)
+			protos[bestSib] = buildFromBucket(buckets[bestSib])
+			buckets = append(buckets[:smallIdx], buckets[smallIdx+1:]...)
+			protos = append(protos[:smallIdx], protos[smallIdx+1:]...)
+		}
+	}
+
+	// Phase 3: Greedy Self-Aggregation — automatically merge redundant sibling quality centers
+	// whose pairwise block-cosine >= mergeCosSim, recomputing exact merged centroid & P95 radius!
+	if mergeCosSim > 0 && mergeCosSim < 1.0 {
+		for len(protos) > 1 {
+			bestA, bestB := -1, -1
+			bestSim := mergeCosSim
+			for a := 0; a < len(protos); a++ {
+				for b := a + 1; b < len(protos); b++ {
+					sim := unitBlockCosine(protos[a].UnitCenter, protos[b].UnitCenter)
+					if sim >= bestSim {
+						bestSim = sim
+						bestA, bestB = a, b
+					}
+				}
+			}
+			if bestA < 0 {
+				break
+			}
+			buckets[bestA] = append(buckets[bestA], buckets[bestB]...)
+			protos[bestA] = buildFromBucket(buckets[bestA])
+			buckets = append(buckets[:bestB], buckets[bestB+1:]...)
+			protos = append(protos[:bestB], protos[bestB+1:]...)
+		}
+	}
+
+	// Sort surviving quality centers by density (Count descending) for deterministic order & cache locality.
+	sort.Slice(protos, func(i, j int) bool {
+		if protos[i].Count != protos[j].Count {
+			return protos[i].Count > protos[j].Count
+		}
+		return protos[i].RadiusP95 < protos[j].RadiusP95
+	})
 	return protos
+}
+
+// mergePrototypesOnline greedily self-aggregates a slice of Prototype structs in-place (without raw samples)
+// whenever two sibling quality centers have pairwise cosine >= mergeCosSim. Returns compacted slice and merge count.
+func mergePrototypesOnline(protos []Prototype, mergeCosSim float32) ([]Prototype, int) {
+	if len(protos) <= 1 || mergeCosSim <= 0 || mergeCosSim >= 1.0 {
+		return protos, 0
+	}
+	out := make([]Prototype, len(protos))
+	copy(out, protos)
+	merges := 0
+	for len(out) > 1 {
+		bestA, bestB := -1, -1
+		bestSim := mergeCosSim
+		for a := 0; a < len(out); a++ {
+			for b := a + 1; b < len(out); b++ {
+				sim := unitBlockCosine(out[a].UnitCenter, out[b].UnitCenter)
+				if sim >= bestSim {
+					bestSim = sim
+					bestA, bestB = a, b
+				}
+			}
+		}
+		if bestA < 0 {
+			break
+		}
+		pA, pB := out[bestA], out[bestB]
+		cA := pA.Count
+		if cA <= 0 {
+			cA = 1
+		}
+		cB := pB.Count
+		if cB <= 0 {
+			cB = 1
+		}
+		wA, wB := float32(cA), float32(cB)
+		invW := 1.0 / (wA + wB)
+		D := minInt(len(pA.UnitCenter), len(pB.UnitCenter))
+		mergedUnit := make([]float32, D)
+		mergedRaw := make([]float32, D)
+		for d := 0; d < D; d++ {
+			mergedUnit[d] = wA*pA.UnitCenter[d] + wB*pB.UnitCenter[d]
+			if d < len(pA.RawMean) && d < len(pB.RawMean) {
+				mergedRaw[d] = (wA*pA.RawMean[d] + wB*pB.RawMean[d]) * invW
+			}
+		}
+		normalizeByBlock64InPlace(mergedUnit)
+		rad := pA.RadiusP95
+		if pB.RadiusP95 > rad {
+			rad = pB.RadiusP95
+		}
+		rad += (1.0 - bestSim) * 0.5
+		if rad < 0.05 {
+			rad = 0.05
+		}
+		out[bestA] = Prototype{
+			UnitCenter: mergedUnit,
+			RawMean:    mergedRaw,
+			RadiusP95:  rad,
+			Count:      cA + cB,
+		}
+		out = append(out[:bestB], out[bestB+1:]...)
+		merges++
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].RadiusP95 < out[j].RadiusP95
+	})
+	return out, merges
 }
 
 func makeSinglePrototypeSlice(rawVecs, unitVecs [][]float32, D int) Prototype {
@@ -578,6 +847,8 @@ func trainMatryoshkaFocalMLP(samples []Sample, labelToID map[string]int, isAttac
 	rng := splitMix64{state: cfg.Seed ^ 0x55aa55aa}
 
 	inputs := make([][]float32, 0, len(samples))
+	nzIdx := make([][]int, 0, len(samples))
+	nzVal := make([][]float64, 0, len(samples))
 	targets := make([]int, 0, len(samples))
 	hardNegFlags := make([]bool, 0, len(samples))
 	classCounts := make([]int, numC)
@@ -594,7 +865,18 @@ func trainMatryoshkaFocalMLP(samples []Sample, labelToID map[string]int, isAttac
 		xv := make([]float32, D)
 		prepareMLPInputInto(xv, rv, uv, cfg.Space)
 
+		var idxBuf []int
+		var valBuf []float64
+		for d := 0; d < D; d++ {
+			if xv[d] != 0 {
+				idxBuf = append(idxBuf, d)
+				valBuf = append(valBuf, float64(xv[d]))
+			}
+		}
+
 		inputs = append(inputs, xv)
+		nzIdx = append(nzIdx, idxBuf)
+		nzVal = append(nzVal, valBuf)
 		targets = append(targets, cid)
 		hardNegFlags = append(hardNegFlags, s.IsHardNegative)
 		classCounts[cid]++
@@ -665,13 +947,21 @@ func trainMatryoshkaFocalMLP(samples []Sample, labelToID map[string]int, isAttac
 	probs := make([]float64, numC)
 	dLogits := make([]float64, numC)
 
-	// accumSampleGrad runs forward + Focal/Hard-Negative weighted backward over prefix [0..activeD)
-	accumSampleGrad := func(x []float32, y int, isHardNeg bool, activeD int, lossScale float64) {
+	// accumSampleGrad runs exact sparse-accelerated forward + Focal/Hard-Negative backward over prefix [0..activeD)
+	accumSampleGrad := func(sIdx int, y int, isHardNeg bool, activeD int, lossScale float64) {
+		idxs := nzIdx[sIdx]
+		vals := nzVal[sIdx]
+		nzEnd := len(idxs)
+		if activeD < D {
+			for nzEnd > 0 && idxs[nzEnd-1] >= activeD {
+				nzEnd--
+			}
+		}
 		for h := 0; h < H; h++ {
 			s := b1[h]
-			row := w1[h*D : h*D+activeD]
-			for d := 0; d < activeD; d++ {
-				s += row[d] * float64(x[d])
+			row := w1[h*D : (h+1)*D]
+			for k := 0; k < nzEnd; k++ {
+				s += row[idxs[k]] * vals[k]
 			}
 			if s > 0 {
 				hidden[h] = s
@@ -762,9 +1052,9 @@ func trainMatryoshkaFocalMLP(samples []Sample, labelToID map[string]int, isAttac
 				dh += dLogits[c] * w2[c*H+h]
 			}
 			gB1[h] += dh
-			rowG := gW1[h*D : h*D+activeD]
-			for d := 0; d < activeD; d++ {
-				rowG[d] += dh * float64(x[d])
+			rowG := gW1[h*D : (h+1)*D]
+			for k := 0; k < nzEnd; k++ {
+				rowG[idxs[k]] += dh * vals[k]
 			}
 		}
 	}
@@ -793,31 +1083,26 @@ func trainMatryoshkaFocalMLP(samples []Sample, labelToID map[string]int, isAttac
 
 			for bi := start; bi < end; bi++ {
 				idx := order[bi]
-				x := inputs[idx]
 				y := targets[idx]
 				hn := hardNegFlags[idx]
 
 				if matW > 0 {
-					accumSampleGrad(x, y, hn, D, 1.0-matW*0.5)
+					accumSampleGrad(idx, y, hn, D, 1.0-matW*0.5)
 					// Matryoshka Subspace Regularization: keep 64d / 128d prefixes sharp,
 					// damping hard-negatives at 64d where Tier-2 [76..81] suppressors are absent!
 					subD := DimPVec
 					if D == DimPVec4x && (bi&1 == 1) {
 						subD = DimPVec2x
 					}
-					var prefEnergy float32
-					for d := 0; d < subD; d++ {
-						prefEnergy += x[d] * x[d]
-					}
-					if prefEnergy > 1e-6 {
+					if len(nzIdx[idx]) > 0 && nzIdx[idx][0] < subD {
 						subScale := matW
 						if hn && subD == DimPVec {
 							subScale = matW * 0.25
 						}
-						accumSampleGrad(x, y, false, subD, subScale)
+						accumSampleGrad(idx, y, false, subD, subScale)
 					}
 				} else {
-					accumSampleGrad(x, y, hn, D, 1.0)
+					accumSampleGrad(idx, y, hn, D, 1.0)
 				}
 			}
 			start = end

@@ -39,7 +39,7 @@ func matchesClassDominantFeature(label string, p4 *secvec.PVec4x) bool {
 	case secvec.ClassSSTI:
 		return p4[secvec.Dim2xSubSSTIEngine] >= 0.45 || (p4[secvec.DimPrimTemplateExpr] >= 0.45 && p4[secvec.Dim2xSubJNDILookup] < 0.50)
 	case secvec.ClassSSRF:
-		return p4[secvec.DimPrimSSRFNetScheme] >= 0.70 && p4[secvec.DimPrimPathTraversal] == 0
+		return (p4[secvec.DimPrimSSRFNetScheme] >= 0.70 || p4[secvec.Dim2xSubURLAuthorityRisk] >= 0.70) && p4[secvec.DimPrimPathTraversal] == 0 && p4[secvec.Dim2xSubOpenRedirect] < 0.50
 	case secvec.ClassDeserialization:
 		return p4[secvec.DimPrimDeserMagic] >= 0.50
 	case secvec.ClassJNDI:
@@ -51,11 +51,11 @@ func matchesClassDominantFeature(label string, p4 *secvec.PVec4x) bool {
 	case secvec.ClassNoSQLiLDAPi:
 		return p4[secvec.DimPrimNoSQLLDAP] >= 0.50
 	case secvec.ClassCRLF:
-		return p4[secvec.DimWeirdWhitespace] >= 0.80 && p4[secvec.Dim2xSubXSSBreakout] >= 0.50
+		return p4[secvec.Dim2xSubCRLFHeaderSplit] >= 0.50
 	case secvec.ClassOpenRedirect:
-		return p4[secvec.Dim2xSubXSSBreakout] >= 0.50 && p4[secvec.DimWeirdWhitespace] < 0.70
+		return p4[secvec.Dim2xSubOpenRedirect] >= 0.50 && p4[secvec.Dim2xSubCRLFHeaderSplit] < 0.50 && p4[secvec.DimPrimSSRFNetScheme] < 0.50
 	case secvec.ClassAuthTamper:
-		return p4[secvec.DimB64JWTLike] >= 0.75 && p4[secvec.Dim2xSubXSSBreakout] >= 0.50
+		return p4[secvec.Dim2xSubAuthJWTTamper] >= 0.50
 	case secvec.ClassPromptInjection:
 		return p4[secvec.DimPrimPromptInj] >= 0.50
 	case secvec.ClassSuspiciousObfusc:
@@ -193,7 +193,7 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 			if len(raw) < 6 || p4[secvec.DimAlphaIdentPurity] >= 0.75 || p4[secvec.DimNumericPurity] >= 0.75 || p4[secvec.DimHashLike] >= 0.80 {
 				continue
 			}
-			if rec.Label == secvec.ClassSSRF && (p4[secvec.Dim2xSubXSSBreakout] >= 0.45 || strings.Contains(raw, "@") || strings.Contains(strings.ToLower(raw), "redirect=")) {
+			if rec.Label == secvec.ClassSSRF && (p4[secvec.Dim2xSubOpenRedirect] >= 0.45 || strings.Contains(raw, "@") || strings.Contains(strings.ToLower(raw), "redirect=")) {
 				continue
 			}
 			if p4[secvec.Dim2xSuppressSafeURI] > 0.4 || p4[secvec.Dim2xSuppressCleanStruct] > 0.4 {

@@ -477,8 +477,8 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"1' or ", "admin' or", "'or'1'='1", "'or 1=1", "\")or(\"", "')or('", "' or true",
 		"or 0=0", "or 1=1", "or 2=2", "and 1=1", "and 0=0", "or '1'", "or 'a'", "' or 0=0"))
 
-	opUnion := b.Cat(CatSQLVerb, reAtom(b, `union(?:\s+all)?[\s(/*]`))
-	opSelect := b.Cat(CatSQLVerb, reAtom(b, `select[\s*('"\x600-9/+-]`))
+	opUnion := b.Cat(CatSQLVerb, reAtom(b, `union(?:\s+all)?(?:[\s(]|/\*)`))
+	opSelect := b.Cat(CatSQLVerb, reAtom(b, `select(?:[\s*('"\x600-9/+]|-[0-9])`))
 	opFrom := b.Cat(CatSQLVerb, reAtom(b, `[\s)/]from[\s('"\x60a-z_]`))
 	opWhere := b.Cat(CatSQLVerb, safeLitGroup(b,
 		" where ", ")where ", " having ", " group by ", " order by ", " limit "))
@@ -559,7 +559,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		reAtom(b, `[;|&][ \t]*php[\s;|&`+"`"+`$()/'"0-9-]`),
 		safeLitGroup(b,
 			";id;", ";id|", ";id&", ";id\n", ";id)", "|id;", "|id|", "|id&", "|id\n", "|id)",
-			"`id`", "$(id)", ";whoami", "|whoami", "&&whoami", "||whoami", "& whoami", "`whoami`", "$(whoami)",
+			"`id`", "$(id)", "$(curl", "$(wget", "$(bash", "$(cat ", "$(sh ", ";whoami", "|whoami", "&&whoami", "||whoami", "& whoami", "`whoami`", "$(whoami)",
 			";uname", "|uname", "&&uname", ";pwd", "|pwd",
 			";ls ", ";ls;", "|ls ", "|ls;", ";env;", ";env ", "|env;", "|env ",
 			"|cat ", ";cat ", "&&cat ", ";sh ", "|sh ", ";nc ", "|nc "),
@@ -586,20 +586,24 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"/.env", ".git/config", ".git/head", "id_rsa", "authorized_keys", ".bash_history",
 		"wp-config.php", "application.properties", "meta-data/"))
 
-	opSSRFTarget := b.Cat(CatEventProto, safeLitGroup(b,
-		"169.254.169.254", "metadata.google.internal", "100.100.100.200", "169.254.170.2",
-		"127.0.0.1", "127.0.1", "127.1", "localhost", "[::1]", "[::ffff:127.", "0.0.0.0",
-		"0x7f000001", "0x7f.0.0.1", "2130706433", "0177.0.0.1", "017700000001",
-		"http://10.", "http://192.168.", "http://172.1", "http://172.2", "http://172.3",
-		"oast.", "interact.sh", "interactsh", "burpcollaborator", "dnslog.cn", ".dnslog.", ".internal/", "ceye.io"))
+	opSSRFTarget := b.Cat(CatEventProto, ragel.Alt(
+		reAtom(b, `://172\.(?:1[6-9]|2[0-9]|3[01])\.`),
+		safeLitGroup(b,
+			"169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "169.254.170.2", "fd00:ec2::254",
+			"127.0.0.1", "://127.", "://localhost", "localhost:", "ip6-loopback", "[::1]", "[::ffff:127.", "0.0.0.0", "://0.",
+			"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1", "017700000001",
+			"://10.", "://192.168.", ".svc.cluster.local", ".cluster.local", "://metadata.",
+			"oast.", "interact.sh", "interactsh", "burpcollaborator", "oastify.com", "dnslog.cn", ".dnslog.", "ceye.io"),
+	))
 	opSSRFDangerScheme := b.Cat(CatEventProto, safeLitGroup(b,
 		"gopher://", "dict://", "file:///", "file://localhost", "phar://",
 		"expect://", "tftp://", "jar:http", "jar:file", "netdoc://", "ldap://127.", "rmi://127."))
 	opOpenRedirect := b.Cat(CatEventProto, ragel.Alt(
-		reAtom(b, `=//[a-z0-9]`),
+		reAtom(b, `=//[a-z0-9][a-z0-9.-]{1,60}\.[a-z0-9]{2}`),
+		reAtom(b, `=/https?://`),
 		safeLitGroup(b,
 			"=/\\", "https:\\\\", "http:\\\\", "https:%5c", "http:%5c",
-			"/https://", "/http://", "@evil.", "@attacker."),
+			"@evil.", "@attacker."),
 	))
 
 	opJNDIPrefix := b.Cat(CatTemplateJNDI, safeLitGroup(b,

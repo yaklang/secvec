@@ -163,6 +163,10 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 			"http://172.16.0.5:8500/v1/agent/self",
 			"tftp://10.0.0.8:69/boot.cfg",
 			"jar:http://127.0.0.1:8080/app.jar!/META-INF/MANIFEST.MF",
+			"https://10.0.0.1:8443/api/v1/secrets",
+			"https://192.168.1.1/admin/config",
+			"http://kubernetes.default.svc.cluster.local/api/v1/namespaces/default/secrets",
+			"http://[fd00:ec2::254]/latest/meta-data/iam/security-credentials/",
 		},
 		ClassDeserialization: {
 			"rO0ABXNyABFqYXZhLnV0aWwuSGFzaE1hcAUH2sHDFmDRAwACRgAKbG9hZEZhY3RvckkACXRocmVzaG9sZHhwP0AAAAAAAAx3CAAAABAAAAABdAAEdGVzdHQABHRlc3R4",
@@ -277,6 +281,10 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 			"http:[::ffff:198.51.100.42]",
 			"/\xe3\x80\xb5evil-login.org",
 			"https:portal.company.io@198.51.100.88",
+			"/https://evil.attacker.org/sso/login",
+			"next=//evil.attacker.org/callback",
+			"redirect=/https://phish.attacker.net/auth",
+			"https://sso.company.org:443@evil.attacker.net/login",
 		},
 		ClassAuthTamper: {
 			"eyJhbGciOiJub25lIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZG1pbiIsInJvbGUiOiJzdXBlcmFkbWluIn0.",
@@ -402,11 +410,23 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 			{"2026-11-30T23:59:59.999Z", true},
 			{"security.admin+alerts@corp-domain.co.uk", true},
 			{"select.service@union-logistics.com", true},
-			// Hard negatives: complex public URLs with query strings, fragments, and keywords
+			// Hard negatives: complex public URLs with query strings, fragments, @ handles, public 172.x IPs, nested archive URLs, and keywords
 			{"https://shop.example.com/catalog/search?category=books&sort=select_rank&page=2", true},
 			{"https://blog.company.io/2026/12/how-to-update-admin-panel-theme?utm_source=rss", true},
 			{"https://github.com/yaklang/secvec/blob/main/README.md", true},
 			{"/v1/workspaces/ws_9981/reports/monthly-summary-2026.pdf", true},
+			{"https://docs.example.com/guides/running-on-localhost-for-development", true},
+			{"https://cdn.example.com/releases/v127.1.0/app.tar.gz", true},
+			{"http://172.217.14.206/generate_204", true},
+			{"https://medium.com/@engineering/scaling-edge-waf-2026", true},
+			{"https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.production.min.js", true},
+			{"https://api.example.com/v1/users/lookup?email=alice.smith@example.com&active=true", true},
+			{"https://web.archive.org/web/20250101120000/https://example.com/index.html", true},
+			{"https://git@github.com/yaklang/secvec.git", true},
+			{"https://news.example.com/european-union/select-committee-report", true},
+			{"https://docs.nginx.com/nginx/admin-guide/basic-functionality/nginx.conf-example", true},
+			{"https://auth.example.com/oauth2/authorize?client_id=web&redirect_uri=https://app.example.com/cb", true},
+			{"https://api.example.com/v1/notes?text=//12345", true},
 		},
 		ClassBenignCodeJS: {
 			// Production UMD / Webpack / Vite / Terser / _0x minified JS bundles & multi-language source files (Hard Negatives!)

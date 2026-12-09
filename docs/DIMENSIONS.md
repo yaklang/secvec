@@ -21,8 +21,8 @@ $$\text{PVec}(64) \subset \text{PVec2x}(128) \subset \text{PVec4x}(256)$$
 | 向量类型 | 维度范围 | 覆盖协议栈范围 | 白盒可读 (`whitebox`) | 灰盒频谱 (`greybox`) | 机器指纹 (`opaque`) | 可解释占比 (白盒) |
 | --- | --- | --- | --- | --- | --- | --- |
 | **`PVec` (`Vec64`)** | `[0..63]` (64d) | L7 核心 Payload 层 | **40 维** (`[0..39]`) | **8 维** (`[40..47]`) | **16 维** (`[48..63]`) | **62.5%** |
-| **`PVec2x`** | `[0..127]` (128d) | `PVec` + 扩展载荷/代码文章抑制 + HTTP WAF 交互层 | **92 维** (`+52`：`[64..83]`, `[88..119]`) | **8 维** (`+0`) | **28 维** (`+12`：`[84..87]`, `[120..127]`) | **71.9%** |
-| **`PVec4x`** | `[0..255]` (256d) | `PVec2x` + L4/TLS/NDR 高频攻击源锁定 + 宽桶全息层 | **148 维** (`+56`：`[128..183]`) | **16 维** (`+8`：`[184..191]`) | **92 维** (`+64`：`[192..255]`) | **57.8%** |
+| **`PVec2x`** | `[0..127]` (128d) | `PVec` + 扩展载荷/代码文章抑制 + HTTP WAF 交互层 | **96 维** (`+56`：`[64..87]`, `[88..119]`) | **8 维** (`+0`) | **24 维** (`+8`：`[120..127]`) | **75.0%** |
+| **`PVec4x`** | `[0..255]` (256d) | `PVec2x` + L4/TLS/NDR 高频攻击源锁定 + 宽桶全息层 | **152 维** (`+56`：`[128..183]`) | **16 维** (`+8`：`[184..191]`) | **88 维** (`+64`：`[192..255]`) | **59.4%** |
 
 ---
 
@@ -129,15 +129,15 @@ $$\text{PVec}(64) \subset \text{PVec2x}(128) \subset \text{PVec4x}(256)$$
 
 ## 4. Tier 2：`PVec2x [64..127]`（扩展 Payload 精判 + 代码/文章抑制 + HTTP WAF 交互层）逐维详解
 
-> **Pre-GA 高权重维度裁剪说明**：针对实时 WAF + NDR 生产场景，裁剪了区分度较低的 `pos_bias_front/tail`、4 个冗余词元哈希桶及 2 个 HTTP 灰盒转移槽，开放给 **JS 压缩混淆代码抑制、多语言工程源码抑制、富文本技术文章抑制、恶意 Packer/原型链污染检测、WAF 伪造走私头以及加密 WebShell 通信拟态** 等高权重白盒特征，使 `PVec2x` 白盒可解释率跃升至 **`71.9%`（92/128）**。
+> **维度理性化与白盒升级说明**：针对实时 WAF + NDR 生产场景，不仅裁剪了区分度较低的 `pos_bias_front/tail` 与 2 个 HTTP 灰盒转移槽，还将原本在 `SpacePayload` MLP 中置零的 4 个冗余词元哈希桶 `[84..87]` 升级为**四个解耦白盒细分原语**（`sub_open_redirect`、`sub_crlf_header_split`、`sub_auth_jwt_tamper`、`sub_url_authority_risk`），彻底消除 `d[66]` 的四族复用过载，并把“协议危险度”与“URL 主机权威风险度”解耦，使 `PVec2x` 白盒可解释率跃升至 **`75.0%`（96/128）**，同时省去热路径词元哈希循环以进一步提升速度。
 
-### 4.1 Sub-block 2A `[64..83]`：细分漏洞子原语与代码/JS/文章硬负例抑制器（`whitebox` 可解释）
+### 4.1 Sub-block 2A `[64..87]`：细分漏洞子原语与代码/JS/文章硬负例抑制器（24 维 `whitebox` 可解释）
 
 | 索引 | 指标名 | 中文名 | 精确算法说明 |
 | --- | --- | --- | --- |
 | `64` | `sub_sqli_union_stack` | SQL联合/堆叠子原语 | 精确匹配 `union [all] select` 或 `; drop/insert/update/delete/exec` 堆叠语法。 |
 | `65` | `sub_sqli_time_error` | SQL时间/报错子原语 | 细分延时函数（`sleep/pg_sleep/waitfor/benchmark`）与报错提取函数（`extractvalue/updatexml/gtid_subset`）。 |
-| `66` | `sub_xss_breakout` | XSS属性/标签逃逸 | 检测 `"><`、`'><`、`" on`、`</script>`、开放重定向协议相对/权威/十六进制 IP 欺骗、CRLF 拆分头及篡改 JWT 逃逸。 |
+| `66` | `sub_xss_breakout` | XSS属性/标签逃逸 | 专职检测 `"><`、`'><`、`" on`、`</script>` 等 HTML/属性上下文闭合逃逸序列（不再混用 OpenRedirect/CRLF/JWT）。 |
 | `67` | `sub_xss_dom_sink` | XSS脚本执行汇点 | 聚焦 `document.cookie/domain`、`window.location`、`eval/atob/fetch/fromcharcode` 执行与外带汇点（独立配平 `.min.js` Bundle 自动阻尼）。 |
 | `68` | `sub_deser_java_json` | Java/JSON反序列化细分 | 聚焦 Java `rO0AB`/`0xACED` 与 Fastjson/Jackson/Spring/XStream 类加载链。 |
 | `69` | `sub_deser_php_py` | PHP/Pickle反序列化细分 | 聚焦 PHP `O:N:"`/`__wakeup` 与 Python Pickle `gASV`/`__reduce__`/`cos\nsystem`。 |
@@ -155,8 +155,10 @@ $$\text{PVec}(64) \subset \text{PVec2x}(128) \subset \text{PVec4x}(256)$$
 | `81` | `suppress_clean_struct` | 合规结构化数据抑制器 | 经抗夹带语法校验的纯正则表达式与 WAF/Suricata/SecRule/YARA 防御规则文本（`0.98`，映射到无 CWE 的 `BenignRegexRule`）、带有效非空签名且非 `alg:none` 的标准 JWT（`0.95`）、配平干净 JSON/GraphQL/URL-KV（`0.90`）以及无威胁多行配置文件/结构化日志/运维状态文本块（`0.74`，配合 `suppress_prose=0.64` 映射到无 CWE 的 `BenignConfigLog`）。 |
 | `82` | `multi_prim_confirm` | 多原语交叉确认锚 | 当 `[76..81]` 抑制器均未激活（$<0.35$）且攻击原语与逃逸结构共现时，输出 $\sqrt{P_{\text{atk}} \cdot \max(B_{\text{breakout}}, 0.45)} \cdot (1 - S_{\max})$ 作为高置信 WAF 阻断确认信号。 |
 | `83` | `short_probe_risk` | 短载荷高危探针分 | 专门强化 $\le 20\text{B}$ 极短高危探针（如 `\|id\|`、`%0aid`、`${7*7}`、`@(1+2)`、`1' or 1=1`），置 `0.90~0.92`。 |
-
-- **`[84..87] mid_token_sketch_0..3`（`opaque` 不可直读）**：按词边界与单符号切分规范化词元，对词元 Unigram（权重 `1.0`）与相邻词元 Bigram（权重 `0.75`）做 4 桶带符号哈希 L2 归一化。
+| `84` | `sub_open_redirect` | 开放重定向欺骗原语 | 专职检测协议相对 `//evil.com`、反斜杠 `\/evil.com`、参数重定向 `redirect=https://` 与权威 `trusted.com@evil.com` 欺骗（`CWE-601`），与 SSRF 和 XSS 几何正交。 |
+| `85` | `sub_crlf_header_split` | CRLF响应头拆分原语 | 专职检测 `%0d%0a` / `\r\n` 与 `Set-Cookie:`/`Location:`/`Transfer-Encoding:` 等 HTTP 响应头拆分攻击（`CWE-113`）。 |
+| `86` | `sub_auth_jwt_tamper` | 认证/JWT篡改原语 | 专职检测 JWT `alg:none`、`jku`/`x5u`/`kid` 篡改与无签名尾点令牌（`CWE-287`）。 |
+| `87` | `sub_url_authority_risk` | URL主机/权威高危度 | 独立刻画 URL 目标主机/权威本身的风险层级：云 IMDS（`169.254.169.254`/`100.100.100.200`/`metadata.google.internal`）、进制/IPv6/圈字符混淆 IP、K8s 内网与 OOB 外带域置 `0.95+`；常规 `localhost`/RFC1918 私网置 `0.78`；普通公网完整 URL 严格为 `0.00`。 |
 
 ### 4.2 Sub-block 2B `[88..127]`：HTTP 协议与 WAF 交互层（32 白盒 + 8 骨架指纹）
 

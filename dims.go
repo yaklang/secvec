@@ -182,9 +182,11 @@ const (
 	Dim2xSuppressCleanStruct = 81 // Benign suppressor: balanced clean JSON/GraphQL/signed-JWT/regex without exploit sinks
 	Dim2xMultiPrimConfirm    = 82 // High-precision WAF confirmation: syntax/encoding breakout co-occurring with execution primitive & zero suppressors
 	Dim2xShortProbeRisk      = 83 // Short-payload (<=14B) high-risk probe detector (%0Aid, '|id|', ${7*7}, @(1+2), or 0=0#)
-	// [84..87] = 4d Opaque Mid-Resolution Canonical Word/Token Sketch
-	Dim2xMidTokenSketchStart = 84
-	Dim2xMidTokenSketchCount = 4
+	// Sub-block 2A-ext [84..87]: Dedicated Disambiguated Sub-Primitives (4d White-box)
+	Dim2xSubOpenRedirect     = 84 // Dedicated OpenRedirect parser-differential & userinfo-spoof primitive (CWE-601)
+	Dim2xSubCRLFHeaderSplit  = 85 // Dedicated CRLF / HTTP response header splitting primitive (CWE-113)
+	Dim2xSubAuthJWTTamper    = 86 // Dedicated JWT alg:none / jku / x5u / kid / unsigned tamper primitive (CWE-287)
+	Dim2xSubURLAuthorityRisk = 87 // Dedicated URL authority/host risk (IMDS/obfuscated-IP/K8s/OOB=0.95+, localhost/RFC1918=0.78, public=0)
 
 	// Sub-block 2B [88..119]: HTTP Application WAF & NDR Req/Resp Interaction (32d White-box)
 	Dim2xHasHTTPCtx           = 88  // 1.0 when HTTP context is populated, 0.0 for bare payload
@@ -400,11 +402,10 @@ var allDimSpecs = func() [DimPVec4x]DimSpec {
 	add(82, 2, "multi_prim_confirm", "多原语交叉确认锚", "t2_ext_payload", InterpWhiteBox, "语法/编码逃逸与执行原语共现且零业务抑制器的高置信WAF拦截信号")
 	add(83, 2, "short_probe_risk", "短载荷高危探针分", "t2_ext_payload", InterpWhiteBox, "<=14B短载荷中的换行命令/管道闭合/算术模板/永真探针特征")
 
-	for i := 0; i < 4; i++ {
-		idx := 84 + i
-		add(idx, 2, fmt.Sprintf("mid_token_sketch_%d", i), fmt.Sprintf("词元中分辨指纹#%d", i),
-			"t2_token_sketch", InterpOpaque, "规范化词元与双词组合带符号哈希投影分量")
-	}
+	add(84, 2, "sub_open_redirect", "开放重定向欺骗原语", "t2_ext_payload", InterpWhiteBox, "协议相对 //evil.com、反斜杠\\/、权威 userinfo@evil 与 redirect=外域 开放重定向欺骗强度 (CWE-601)")
+	add(85, 2, "sub_crlf_header_split", "CRLF响应头拆分原语", "t2_ext_payload", InterpWhiteBox, "CRLF (%0d%0a) 与 Set-Cookie/Location/Transfer-Encoding HTTP 响应拆分原语 (CWE-113)")
+	add(86, 2, "sub_auth_jwt_tamper", "认证/JWT篡改原语", "t2_ext_payload", InterpWhiteBox, "JWT alg:none、jku/x5u/kid 注入与无签名尾点令牌篡改原语 (CWE-287)")
+	add(87, 2, "sub_url_authority_risk", "URL主机/权威高危度", "t2_ext_payload", InterpWhiteBox, "URL 主机权威风险分层：云元数据/进制混淆IP/K8s/OOB外带(0.95+) vs 本地回环/RFC1918(0.78) vs 正常公网(0)")
 
 	add(88, 2, "has_http_ctx", "存在HTTP上下文", "t2_http_ctx", InterpWhiteBox, "掩码位：1.0表示携带HTTP请求/响应上下文，0.0表示纯裸Payload")
 	add(89, 2, "has_resp_ctx", "存在HTTP响应", "t2_http_ctx", InterpWhiteBox, "掩码位：1.0表示已关联HTTP响应报文")
