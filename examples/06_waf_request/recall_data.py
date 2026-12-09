@@ -4,19 +4,18 @@ import argparse
 import base64
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import tempfile
+from pathlib import Path
 
 import duckdb
 import numpy as np
 import orjson
 import pyarrow as pa
 import pyarrow.parquet as pq
-from scipy import sparse
-
 from quality_data import encode, fixed, order_digest, signatures
 from quality_train import decisions, native_scores, vectors
+from scipy import sparse
 from train import fast_features
 
 META = ("request_id", "route_group", "label", "source", "family")
@@ -36,12 +35,12 @@ def term_counts(raw_path, encoder):
                 ):
                     proc.stdin.write(
                         orjson.dumps(
-                            dict(
-                                method=method,
-                                target=target,
-                                content_type=media,
-                                body_b64=base64.b64encode(body).decode("ascii"),
-                            ),
+                            {
+                                "method": method,
+                                "target": target,
+                                "content_type": media,
+                                "body_b64": base64.b64encode(body).decode("ascii"),
+                            },
                             option=orjson.OPT_APPEND_NEWLINE,
                         )
                     )

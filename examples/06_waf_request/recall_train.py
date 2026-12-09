@@ -2,20 +2,19 @@
 
 import argparse
 import base64
-from collections import defaultdict
 import json
+from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
+from quality_data import order_digest
+from quality_train import vectors
+from recall_data import check_digest
 from scipy import sparse
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.linear_model import SGDClassifier
 from threadpoolctl import threadpool_limits
-
-from quality_data import order_digest
-from quality_train import vectors
-from recall_data import check_digest
 from train import export_tree
 
 MARKUP = (18, 20, 19, 22, 24, 25, 31, 32, 33, 34, 38, 39)
@@ -117,11 +116,11 @@ def fit_text(blocks, native_floor):
         coef = (clf.coef_.ravel() * idf).astype(float)
         scale = max(abs(coef)) / 24000
         packed = np.rint(coef / scale).astype("<i2")
-        heads[name] = dict(
-            weights=base64.b64encode(packed.tobytes()).decode("ascii"),
-            scale=scale,
-            bias=float(clf.intercept_[0]),
-        )
+        heads[name] = {
+            "weights": base64.b64encode(packed.tobytes()).decode("ascii"),
+            "scale": scale,
+            "bias": float(clf.intercept_[0]),
+        }
         # Hold out complete route or fragment-template groups for the evidence head.
         oof = np.empty(len(y))
         for k in range(3):
@@ -180,11 +179,11 @@ def evidence_head(requests, oof, native_floor):
         random_state=SEED,
     )
     clf.fit(X, y, sample_weight=weights / weights.mean())
-    return dict(
-        dimension=X.shape[1],
-        intercept=float(clf._baseline_prediction[0, 0]),
-        trees=[export_tree(stage[0].nodes) for stage in clf._predictors],
-    )
+    return {
+        "dimension": X.shape[1],
+        "intercept": float(clf._baseline_prediction[0, 0]),
+        "trees": [export_tree(stage[0].nodes) for stage in clf._predictors],
+    }
 
 
 def presence(field, indices):

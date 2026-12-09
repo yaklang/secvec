@@ -3,14 +3,13 @@
 import argparse
 import base64
 import json
-from pathlib import Path
 import subprocess
 import tempfile
+from pathlib import Path
 
 import numpy as np
 import orjson
 import pyarrow.parquet as pq
-
 from quality_train import counts
 from recall_data import META, WIRE, align_wire, historical_inputs
 from train import SPLITS
@@ -42,12 +41,12 @@ def compare(meta, pools, args, scratch):
             ):
                 f.write(
                     orjson.dumps(
-                        dict(
-                            method=method,
-                            target=target,
-                            content_type=media,
-                            body_b64=base64.b64encode(body).decode("ascii"),
-                        ),
+                        {
+                            "method": method,
+                            "target": target,
+                            "content_type": media,
+                            "body_b64": base64.b64encode(body).decode("ascii"),
+                        },
                         option=orjson.OPT_APPEND_NEWLINE,
                     )
                 )
@@ -58,20 +57,20 @@ def compare(meta, pools, args, scratch):
     ]
     if len(before) != len(y) or len(after) != len(y):
         raise ValueError("incomplete Go scoring stream")
-    return dict(
-        before=counts(y, before),
-        after=counts(y, after),
-        newly_detected=int((~before & after & (y == 1)).sum()),
-        lost_detections=int((before & ~after & (y == 1)).sum()),
-        families={
-            k: dict(
-                before=int(before[family == k].sum()),
-                after=int(after[family == k].sum()),
-                total=int((family == k).sum()),
-            )
+    return {
+        "before": counts(y, before),
+        "after": counts(y, after),
+        "newly_detected": int((~before & after & (y == 1)).sum()),
+        "lost_detections": int((before & ~after & (y == 1)).sum()),
+        "families": {
+            k: {
+                "before": int(before[family == k].sum()),
+                "after": int(after[family == k].sum()),
+                "total": int((family == k).sum()),
+            }
             for k in ("xss", "ssrf")
         },
-    )
+    }
 
 
 def evaluate(args):
