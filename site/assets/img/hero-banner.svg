@@ -17,9 +17,9 @@
 
     <text x="38" y="20" fill="#151514" font-family="Georgia, 'Times New Roman', serif" font-size="20" font-weight="700" letter-spacing="-0.4">SecVec</text>
     <rect x="108" y="5" width="46" height="18" rx="2" fill="#f6f3ec" stroke="#e5dfd4"/>
-    <text x="131" y="17.5" text-anchor="middle" fill="#525049" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">v0.2.4</text>
+    <text x="131" y="17.5" text-anchor="middle" fill="#525049" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">v0.2.5</text>
 
-    <text x="856" y="18" text-anchor="end" fill="#a8241c" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5" font-weight="700" letter-spacing="1.1">SYSTEMS MONOGRAPH · TEDDY SIMD + GLUSHKOV MVS · MIT ARTIFACT</text>
+    <text x="856" y="18" text-anchor="end" fill="#a8241c" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5" font-weight="700" letter-spacing="1.1">SYSTEMS MONOGRAPH · TEDDY SIMD + GLUSHKOV MVS · .SVMODEL V3</text>
   </g>
 
   <line x1="32" y1="62" x2="888" y2="62" stroke="#e5dfd4" stroke-width="1"/>
@@ -31,8 +31,8 @@
     <text x="0" y="75" fill="#2b2a27" font-family="Georgia, 'Times New Roman', serif" font-size="17.5" font-weight="400">Non-Blocking Triage &amp; Trainable Anti-DDoS Engine</text>
 
     <text x="0" y="104" fill="#525049" font-family="Georgia, 'Times New Roman', serif" font-size="13" font-style="italic">Zero-GPU, zero-ONNX single-binary Go security embedding engine encoding L7 payloads,</text>
-    <text x="0" y="122" fill="#525049" font-family="Georgia, 'Times New Roman', serif" font-size="13" font-style="italic">64KB+ code/prose documents, HTTP dialogs, and L4/TLS wire telemetry into prefix-identical</text>
-    <text x="0" y="140" fill="#525049" font-family="Georgia, 'Times New Roman', serif" font-size="13" font-style="italic">PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256) subspaces with 287.7 KB embedded hybrid models.</text>
+    <text x="0" y="122" fill="#525049" font-family="Georgia, 'Times New Roman', serif" font-size="13" font-style="italic">64KB+ code/prose documents, HTTP dialogs, and L4/TLS telemetry into prefix-identical</text>
+    <text x="0" y="140" fill="#525049" font-family="Georgia, 'Times New Roman', serif" font-size="13" font-style="italic">PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256) (78.1% white-box) · 188K .svmodel v3 (367.8 KB).</text>
   </g>
 
   <!-- Right PLATE 0 Graphical Abstract Card -->
@@ -43,7 +43,7 @@
     <rect x="1" y="2" width="362" height="24" fill="#f6f3ec"/>
     <line x1="0" y1="26" x2="364" y2="26" stroke="#e5dfd4" stroke-width="1"/>
     <text x="12" y="17" fill="#a8241c" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1">PLATE 0</text>
-    <text x="64" y="17" fill="#525049" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1">GRAPHICAL ABSTRACT · MATRYOSHKA STACK</text>
+    <text x="64" y="17" fill="#525049" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1">GRAPHICAL ABSTRACT · MATRYOSHKA V3</text>
 
     <!-- Flow boxes -->
     <rect x="12" y="34" width="154" height="38" rx="2" fill="#f6f3ec" stroke="#e5dfd4"/>
@@ -53,19 +53,19 @@
     <text x="176" y="57" text-anchor="middle" fill="#767268" font-family="ui-monospace, monospace" font-size="12">→</text>
 
     <rect x="188" y="34" width="164" height="38" rx="2" fill="#f9efee" stroke="#e0b5b1"/>
-    <text x="196" y="48" fill="#a8241c" font-family="-apple-system, sans-serif" font-size="9" font-weight="700" letter-spacing="0.6">TEDDY SIMD + MVS + MLP</text>
+    <text x="196" y="48" fill="#a8241c" font-family="-apple-system, sans-serif" font-size="9" font-weight="700" letter-spacing="0.6">TEDDY + MVS + AVX2 V3</text>
     <text x="196" y="62" fill="#151514" font-family="ui-monospace, Menlo, monospace" font-size="9.8">64⊂128⊂256d · 0 allocs</text>
 
     <!-- 3 progress bars -->
-    <text x="12" y="90" fill="#525049" font-family="-apple-system, sans-serif" font-size="10" font-weight="500">Holdout FPR 0.00% · Wild Complex Benign Specificity</text>
+    <text x="12" y="90" fill="#525049" font-family="-apple-system, sans-serif" font-size="10" font-weight="500">Holdout &amp; GoTestWAF 0.00% FPR · Wild Benign Specificity</text>
     <text x="352" y="90" text-anchor="end" fill="#176b5c" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">99.62%</text>
     <rect x="12" y="94" width="340" height="4.5" fill="#f0ece3"/><rect x="12" y="94" width="338.7" height="4.5" fill="#176b5c"/>
 
-    <text x="12" y="114" fill="#525049" font-family="-apple-system, sans-serif" font-size="10" font-weight="500">Unseen Wild Threat Recall (1,584/1,709) · 32/32 Anti-Smuggle</text>
-    <text x="352" y="114" text-anchor="end" fill="#a8241c" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">92.69%</text>
-    <rect x="12" y="118" width="340" height="4.5" fill="#f0ece3"/><rect x="12" y="118" width="315.1" height="4.5" fill="#a8241c"/>
+    <text x="12" y="114" fill="#525049" font-family="-apple-system, sans-serif" font-size="10" font-weight="500">Wild Recall 93.45% (Exact 84.79%) · GoTestWAF 98.25%</text>
+    <text x="352" y="114" text-anchor="end" fill="#a8241c" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">93.45%</text>
+    <rect x="12" y="118" width="340" height="4.5" fill="#f0ece3"/><rect x="12" y="118" width="317.7" height="4.5" fill="#a8241c"/>
 
-    <text x="12" y="138" fill="#525049" font-family="-apple-system, sans-serif" font-size="10" font-weight="500">16-Core Zero-Alloc QPS (14.11×) · 64KB Stream Bandwidth</text>
+    <text x="12" y="138" fill="#525049" font-family="-apple-system, sans-serif" font-size="10" font-weight="500">16-Core Zero-Alloc QPS · 64KB Stream · 10.1K HF 99.7% P</text>
     <text x="352" y="138" text-anchor="end" fill="#1b4d7e" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">1.35M · 21.8G</text>
     <rect x="12" y="142" width="340" height="4.5" fill="#f0ece3"/><rect x="12" y="142" width="340" height="4.5" fill="#1b4d7e"/>
   </g>
@@ -80,27 +80,27 @@
     <line x1="642" y1="0" x2="642" y2="68" stroke="#e5dfd4" stroke-width="1"/>
 
     <g transform="translate(14, 17)">
-      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">HOLDOUT / WILD BENIGN FPR</text>
+      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">HOLDOUT / WAF / WILD FPR</text>
       <text x="0" y="25" fill="#176b5c" font-family="Georgia, serif" font-size="22" font-weight="700">0.00% / 0.38%</text>
-      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">0/370 holdout · 7/1,845 wild · 70/70 rules</text>
+      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">0/285 hold · 0/47 WAF · 7/1,845 wild</text>
     </g>
 
     <g transform="translate(228, 17)">
       <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">WILD RECALL &amp; LONG-DOC LOC</text>
-      <text x="0" y="25" fill="#a8241c" font-family="Georgia, serif" font-size="22" font-weight="700">92.69% · 97.0%</text>
-      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">14 families (7.31% FNR) · 32/32 anti-smuggle</text>
+      <text x="0" y="25" fill="#a8241c" font-family="Georgia, serif" font-size="22" font-weight="700">93.45% · 98.0%</text>
+      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">84.79% exact CWE · 10.1K HF 99.7% P</text>
     </g>
 
     <g transform="translate(442, 17)">
-      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">16-CORE ZERO-ALLOC QPS</text>
-      <text x="0" y="25" fill="#1b4d7e" font-family="Georgia, serif" font-size="22" font-weight="700">1.35M QPS</text>
-      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">10.4 µs 1-core (14.11×) · 0 B/op, 0 allocs</text>
+      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">C99 AVX2 V3 &amp; 16-CORE QPS</text>
+      <text x="0" y="25" fill="#1b4d7e" font-family="Georgia, serif" font-size="22" font-weight="700">9.08 µs · 1.35M</text>
+      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">Xeon 110K QPS/c · 0 B/op, 0 allocs</text>
     </g>
 
     <g transform="translate(656, 17)">
-      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">64KB STREAM &amp; DDOS CUTOFF</text>
+      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">188K V3 &amp; 64KB DDOS CUTOFF</text>
       <text x="0" y="25" fill="#151514" font-family="Georgia, serif" font-size="22" font-weight="700">21.85 Gbps</text>
-      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">11.2 Gbps clean · 42.7 ns cutoff · 287.7 KB</text>
+      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">42.7 ns cutoff · 63+1 cls · 367.8 KB</text>
     </g>
   </g>
 </svg>

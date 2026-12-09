@@ -1,57 +1,56 @@
 /* =============================================================================
    charts.js — Nature-Publication-Grade Vector SVG Figures & Booktabs Tables
-   Single source of truth for all verified SecVec v0.2.4 GA empirical benchmarks.
+   Single source of truth for all verified SecVec v0.2.5 empirical benchmarks.
    Zero external dependencies; theme-aware (CSS variables) & bilingual (EN/ZH).
    ============================================================================= */
 (function () {
   "use strict";
 
   // ---------------------------------------------------------------------------
-  // 1. Verified Empirical Benchmark Datasets (v0.2.4 GA)
+  // 1. Verified Empirical Benchmark Datasets (v0.2.5 · .svmodel v3 + 188K HF)
   // ---------------------------------------------------------------------------
   const HOLDOUT_MODELS = [
-    { name: "Matryoshka PVec2x (128d)", badge: "payload.svmodel", tier: "core", classes: 27, train: 4558, evalN: 649, acc: 98.77, macroF1: 98.77, atkF1: 98.05, fpr: "0.00% (0/240)", hardFpr: "0.00% (0/130)", bytes: "82,161 B" },
-    { name: "Full-Stack PVec4x (256d)", badge: "256d full", tier: "256d", classes: 27, train: 4558, evalN: 649, acc: 99.54, macroF1: 99.55, atkF1: 99.36, fpr: "0.00% (0/240)", hardFpr: "0.00% (0/130)", bytes: "—" },
-    { name: "m128.Downgrade(64d)", badge: "0-retrain crop", tier: "64d", classes: 27, train: 4558, evalN: 649, acc: 98.00, macroF1: 97.80, atkF1: 97.14, fpr: "0.00% (0/240)", hardFpr: "0.00% (0/130)", bytes: "—" },
-    { name: "Standalone PVec (64d)", badge: "64d gate", tier: "64d", classes: 27, train: 4558, evalN: 649, acc: 97.84, macroF1: 97.44, atkF1: 97.41, fpr: "0.00% (0/240)", hardFpr: "0.00% (0/130)", bytes: "—" },
-    { name: "HTTP RequestClass (128d)", badge: "request.svmodel", tier: "http", classes: 8, train: 1500, evalN: 500, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/420)", hardFpr: "—", bytes: "41,385 B" },
-    { name: "HTTP ResponseClass (128d)", badge: "response.svmodel", tier: "http", classes: 9, train: 750, evalN: 250, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/190)", hardFpr: "—", bytes: "42,297 B" },
-    { name: "HTTP TrafficClass (128d)", badge: "traffic.svmodel", tier: "http", classes: 8, train: 750, evalN: 250, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/120)", hardFpr: "—", bytes: "42,399 B" },
-    { name: "Transport WireClass (256d)", badge: "wire.svmodel", tier: "256d", classes: 9, train: 252, evalN: 84, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/36)", hardFpr: "0.00% (0/36)", bytes: "86,408 B" }
+    { name: "Matryoshka PVec2x (128d V3)", badge: "payload.svmodel", tier: "core", classes: 29, train: 188213, evalN: 735, acc: 99.32, macroF1: 99.22, atkF1: 99.00, fpr: "0.00% (0/285)", hardFpr: "0.00% (0/175)", bytes: "179,625 B" },
+    { name: "m128.Downgrade(64d)", badge: "0-retrain crop", tier: "64d", classes: 29, train: 188213, evalN: 735, acc: 97.96, macroF1: 97.46, atkF1: 98.42, fpr: "0.00% (0/285)", hardFpr: "0.00% (0/175)", bytes: "—" },
+    { name: "HTTP RequestClass (128d)", badge: "request.svmodel", tier: "http", classes: 8, train: 1500, evalN: 500, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/420)", hardFpr: "—", bytes: "39,999 B" },
+    { name: "HTTP ResponseClass (128d)", badge: "response.svmodel", tier: "http", classes: 9, train: 750, evalN: 250, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/190)", hardFpr: "—", bytes: "39,583 B" },
+    { name: "HTTP TrafficClass (128d)", badge: "traffic.svmodel", tier: "http", classes: 8, train: 750, evalN: 250, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/120)", hardFpr: "—", bytes: "39,434 B" },
+    { name: "Transport WireClass (256d)", badge: "wire.svmodel", tier: "256d", classes: 9, train: 252, evalN: 84, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/36)", hardFpr: "0.00% (0/36)", bytes: "77,971 B" }
   ];
 
   const WILD_BENIGN_FPR = [
-    { genreEn: "JSON / OpenAPI / Structured Config", genreZh: "大型 JSON / OpenAPI / 结构化配置", n: 300, fp: 0, fpr: 0.00, spec: 100.00, targetClass: "BenignStructured", noteEn: "Deeply nested REST/GraphQL payloads & JWTs", noteZh: "深层嵌套 REST/GraphQL 参数与长 JWT 令牌" },
-    { genreEn: "Technical Prose / Docs / Search", genreZh: "自然技术散文 / 文档 / 搜索词", n: 215, fp: 0, fpr: 0.00, spec: 100.00, targetClass: "BenignNaturalText", noteEn: "Prose containing SQL/cmd keywords (select, union, admin)", noteZh: "含 select/union/script/admin 等敏感词的自然英文/中文段落" },
-    { genreEn: "Admin WAF / Suricata / YARA Regex", genreZh: "管理面正则 / Suricata / SecRule / YARA", n: 40, fp: 0, fpr: 0.00, spec: 100.00, targetClass: "BenignRegexRule", noteEn: "No-CWE benign anchor (0 CWE pollution, 0 self-lockout)", noteZh: "无 CWE 良性锚点（0 CWE 污染，策略下发不自锁）", isRule: true },
-    { genreEn: "Nginx / K8s / Systemd Config & Logs", genreZh: "Nginx / K8s / Systemd 运维配置与日志", n: 30, fp: 0, fpr: 0.00, spec: 100.00, targetClass: "BenignConfigLog", noteEn: "Multi-line ops configs, Java stacktraces & CLI tables", noteZh: "多行配置文件、访问日志、堆栈回放与 CLI 状态表", isRule: true },
-    { genreEn: "Polyglot Source Code (Go/TS/Py/SQL)", genreZh: "多语言源码文件 (Go/TS/Py/Java/SQL)", n: 430, fp: 1, fpr: 0.23, spec: 99.77, targetClass: "BenignCodeJS", noteEn: "Real GitHub source files with string templates & regexes", noteZh: "真实开源仓库源码文件（含模板字符串与内联查询）" },
-    { genreEn: "Security Tech Blogs (Fenced Exploits)", genreZh: "安全技术博客 (含围栏漏洞代码块)", n: 355, fp: 1, fpr: 0.28, spec: 99.72, targetClass: "BenignMarkupDoc", noteEn: "Markdown writeups containing ```sql / ```bash PoCs", noteZh: "含 ```sql / ```bash 漏洞 PoC 代码块的安全研究文章" },
-    { genreEn: "Minified JS Bundles (React/Three .min.js)", genreZh: "前端混淆压缩包 (React/Three/Monaco .min.js)", n: 545, fp: 5, fpr: 0.92, spec: 99.08, targetClass: "BenignCodeJS", noteEn: "Dense AST punctuation, eval/Function tokens & webpack chunks", noteZh: "高符号密度 Webpack/Rollup 压缩产物（含大量括号与转义）" }
+    { genreEn: "JSON / OpenAPI / Structured", genreZh: "大型 JSON / OpenAPI / 结构化报文", n: 372, fp: 0, fpr: 0.00, spec: 100.00, targetClass: "BenignStructured", noteEn: "Deeply nested REST/GraphQL payloads & JWTs", noteZh: "深层嵌套 REST/GraphQL 参数与长 JWT 令牌" },
+    { genreEn: "Polyglot Source Code (Go/TS/Py/SQL)", genreZh: "多语言源码文件 (Go/TS/Py/Java/SQL)", n: 430, fp: 0, fpr: 0.00, spec: 100.00, targetClass: "BenignCodeJS", noteEn: "Zero FP on real GitHub source files & inline templates", noteZh: "真实开源仓库多语言源码文件零误报（0/430）" },
+    { genreEn: "Admin WAF Rules & Ops Configs", genreZh: "管理面正则 / YARA / 运维配置与日志", n: 70, fp: 0, fpr: 0.00, spec: 100.00, targetClass: "BenignRegexRule/Config", noteEn: "40/40 regex/WAF rules + 30/30 ops logs (0 CWE pollution)", noteZh: "40/40 正则与 WAF 规则 + 30/30 运维配置日志零误报、零 CWE 污染", isRule: true },
+    { genreEn: "Wallarm GoTestWAF + Nemesida Benign", genreZh: "第三方 GoTestWAF + Nemesida 良性集", n: 54, fp: 0, fpr: 0.00, spec: 100.00, targetClass: "Benign (Unseen WAF)", noteEn: "0/47 GoTestWAF + 0/7 Nemesida (0.00% unseen WAF FPR)", noteZh: "GoTestWAF (0/47) 与 Nemesida (0/7) 双双达成 0.00% 误报", isRule: true },
+    { genreEn: "Security Tech Blogs (Fenced PoCs)", genreZh: "安全技术博客 (含围栏漏洞代码块)", n: 351, fp: 1, fpr: 0.28, spec: 99.72, targetClass: "BenignMarkupDoc", noteEn: "UTF-8-safe fence gating across Markdown/HTML writeups", noteZh: "围栏门控 + UTF-8 边界安全聚焦，免疫含 PoC 技术长文" },
+    { genreEn: "Official HuggingFace Benign (5 sets)", genreZh: "官方 HuggingFace 盲测良性集 (5 库)", n: 2850, fp: 16, fpr: 0.56, spec: 99.44, targetClass: "Benign / Crawler", noteEn: "99.71% binary prec · 99.90% T3+T4 prec (5/2,850 FP)", noteZh: "10,160 条官方测试集精确率 99.71% · T3+T4 精确率 99.90%", isRule: true },
+    { genreEn: "Technical Prose / Search Queries", genreZh: "多语种自然散文 / 搜索词 / 工单", n: 150, fp: 1, fpr: 0.67, spec: 99.33, targetClass: "BenignNaturalText", noteEn: "Prose containing SQL/cmd keywords & URL-decoded text", noteZh: "含 SQL/运维敏感词的自然中英文段落与 URL 解码散文" },
+    { genreEn: "Minified JS Bundles (React/Monaco)", genreZh: "前端混淆压缩包 (.min.js 打包产物)", n: 542, fp: 5, fpr: 0.92, spec: 99.08, targetClass: "BenignCodeJS", noteEn: "256B–64KB Webpack/Rollup bundles (5 residual shell-mode files)", noteZh: "256B–64KB Webpack/Rollup 压缩产物（残余 5 条含 shell 语法高亮样例）" }
   ];
 
   const WILD_RECALL_14 = [
-    { cls: "AtkJNDI", cwe: "CWE-917", attck: "T1190", n: 9, tp: 9, fn: 0, recall: 100.00, fnr: 0.00, exact: 100.00, group: "core", noteEn: "3-pass ${lower:...} / ${::-j} de-obfuscation", noteZh: "3 遍 ${lower:...} / ${::-j} 嵌套展开，满分清零" },
-    { cls: "AtkCRLF", cwe: "CWE-113", attck: "T1190", n: 4, tp: 4, fn: 0, recall: 100.00, fnr: 0.00, exact: 100.00, group: "core", noteEn: "Covers path-prefix /%0D%0ASet-Cookie: splitting", noteZh: "覆盖逆序与路径前缀 /%0D%0ASet-Cookie: 响应拆分" },
-    { cls: "AtkPathTraversal", cwe: "CWE-22", attck: "T1083", n: 481, tp: 478, fn: 3, recall: 99.38, fnr: 0.62, exact: 85.24, group: "core", noteEn: "Double URL, overlong UTF-8 & %-less ..2f mutations", noteZh: "覆盖双重 URL 编码、UTF-8 超长编码与无 % 变形 ..2f" },
-    { cls: "AtkSSTI", cwe: "CWE-1336", attck: "T1190", n: 156, tp: 152, fn: 4, recall: 97.44, fnr: 2.56, exact: 57.69, group: "core", noteEn: "Jinja2/Twig/Freemarker/SpEL reflection & math probes", noteZh: "覆盖 Jinja2/Twig/Freemarker/SpEL 反射链与算术探针" },
-    { cls: "AtkSSRF", cwe: "CWE-918", attck: "T1190", n: 74, tp: 71, fn: 3, recall: 95.95, fnr: 4.05, exact: 87.84, group: "core", noteEn: "Cloud IMDSv1/v2, octal/hex/IPv6-mapped loopback hosts", noteZh: "覆盖云元数据端点与八进制/十六进制/IPv6 映射环回地址" },
-    { cls: "AtkXSS", cwe: "CWE-79", attck: "T1059.007", n: 442, tp: 423, fn: 19, recall: 95.70, fnr: 4.30, exact: 93.21, group: "core", noteEn: "Tag breakouts, arbitrary on[a-z]+= handlers, SVG/MathML", noteZh: "覆盖标签逃逸、任意内联 on[a-z]+= 事件与命名空间脚本" },
-    { cls: "AtkOpenRedirect", cwe: "CWE-601", attck: "T1566.002", n: 80, tp: 73, fn: 7, recall: 91.25, fnr: 8.75, exact: 35.00, group: "core", noteEn: "//evil, /\\evil, fullwidth slash & @ authority spoofing", noteZh: "覆盖 //evil、/\\evil、全角斜杠与 @ 权威域欺骗" },
-    { cls: "AtkCodeWebShell", cwe: "CWE-94", attck: "T1505.003", n: 40, tp: 35, fn: 5, recall: 87.50, fnr: 12.50, exact: 80.00, group: "tail", noteEn: "5 misses are bare benign PHP function names (strip_tags())", noteZh: "剩余 5 条为孤立无害函数名（如 strip_tags()）" },
-    { cls: "AtkNoSQLiLDAPi", cwe: "CWE-943", attck: "T1190", n: 8, tp: 7, fn: 1, recall: 87.50, fnr: 12.50, exact: 87.50, group: "tail", noteEn: "MongoDB $ne/$where/$regex & LDAP filter injection", noteZh: "覆盖 MongoDB $ne/$where/$regex 与 LDAP 过滤器注入" },
-    { cls: "AtkSQLi", cwe: "CWE-89", attck: "T1190", n: 194, tp: 169, fn: 25, recall: 87.11, fnr: 12.89, exact: 85.57, group: "tail", noteEn: "Misses are <=7B bare SecLists fuzz words (e.g. \"like\")", noteZh: "未报项主要为 SecLists 中无语法上下文的极短词（如 \"like\"）" },
-    { cls: "AtkXXE", cwe: "CWE-611", attck: "T1190", n: 50, tp: 41, fn: 9, recall: 82.00, fnr: 18.00, exact: 76.00, group: "tail", noteEn: "Misses are plain XML prologs lacking <!ENTITY / SYSTEM", noteZh: "未报项主要为不含 <!ENTITY / SYSTEM 的纯 XML 声明头" },
-    { cls: "AtkCMDi", cwe: "CWE-78", attck: "T1059", n: 123, tp: 96, fn: 27, recall: 78.05, fnr: 21.95, exact: 50.41, group: "tail", noteEn: "Misses are delimiter-free format-string fuzzers (%g%g%g)", noteZh: "未报项集中于无管道/分隔符的纯模糊字典串（如 %g%g%g）" },
-    { cls: "AtkDeserialization", cwe: "CWE-502", attck: "T1190", n: 19, tp: 13, fn: 6, recall: 68.42, fnr: 31.58, exact: 63.16, group: "tail", noteEn: "+52.6pp vs v0.2.3; 6 misses are bare java.lang.Object names", noteZh: "较 v0.2.3 (+52.6pp) 大幅跃升；余 6 条为 java.lang.Object 类名" },
-    { cls: "AtkPromptInjection", cwe: "CWE-1427", attck: "T1059", n: 29, tp: 13, fn: 16, recall: 44.83, fnr: 55.17, exact: 17.24, group: "tail", noteEn: "Pure narrative roleplay prose without override anchors", noteZh: "不含指令覆盖锚点的纯自然语言故事/角色扮演文本" }
+    { cls: "AtkSSRF", cwe: "CWE-918", attck: "T1190", n: 74, tp: 74, fn: 0, recall: 100.00, fnr: 0.00, exact: 93.24, group: "core", noteEn: "d[87] URL authority risk isolates IMDS & obfuscated IPs", noteZh: "独立 d[87] 精准区分云元数据/混淆内网 IP 与普通公网 URL" },
+    { cls: "AtkJNDI", cwe: "CWE-917", attck: "T1190", n: 9, tp: 9, fn: 0, recall: 100.00, fnr: 0.00, exact: 100.00, group: "core", noteEn: "3-pass ${lower:...} / ${::-j} de-obfuscation (100% exact)", noteZh: "3 遍 ${lower:...} / ${::-j} 嵌套展开，检出与精确归因双满分" },
+    { cls: "AtkCRLF", cwe: "CWE-113", attck: "T1190", n: 4, tp: 4, fn: 0, recall: 100.00, fnr: 0.00, exact: 100.00, group: "core", noteEn: "d[85] CRLF header split incl. UTF-8 truncation %E5%98%8D", noteZh: "独立 d[85] 覆盖逆序与 UTF-8 截断响应拆分，双满分" },
+    { cls: "AtkPathTraversal", cwe: "CWE-22", attck: "T1083", n: 481, tp: 480, fn: 1, recall: 99.79, fnr: 0.21, exact: 92.10, group: "core", noteEn: "Double URL, overlong UTF-8, UNC shares & d[63] Unicode split", noteZh: "覆盖双编码、UTF-8 超长编码、UNC 共享与 d[63] 畸形编码" },
+    { cls: "AtkXSS", cwe: "CWE-79", attck: "T1059.007", n: 442, tp: 439, fn: 3, recall: 99.32, fnr: 0.68, exact: 98.64, group: "core", noteEn: "Tag breakouts, ZWSP/Bidi/CSS hex, <x> split & templates", noteZh: "覆盖标签逃逸、ZWSP/Bidi/CSS 十六进制、<x> 分割与模板字面量" },
+    { cls: "AtkSSTI", cwe: "CWE-1336", attck: "T1190", n: 156, tp: 152, fn: 4, recall: 97.44, fnr: 2.56, exact: 87.18, group: "core", noteEn: "Exact family jumped +29.5pp to 87.18% with v3 DCN-v2 + 188K", noteZh: "v3 深度蒸馏后精确家族命中率由 57.7% 暴涨至 87.18%（+29.5pp）" },
+    { cls: "AtkOpenRedirect", cwe: "CWE-601", attck: "T1566.002", n: 80, tp: 72, fn: 8, recall: 90.00, fnr: 10.00, exact: 31.25, group: "core", noteEn: "d[84] covers //evil, /\\evil, https:\\evil & @ spoofing", noteZh: "独立 d[84] 覆盖 //evil、/\\evil、https:\\evil 与 @ 欺骗" },
+    { cls: "AtkSQLi", cwe: "CWE-89", attck: "T1190", n: 194, tp: 171, fn: 23, recall: 88.14, fnr: 11.86, exact: 87.63, group: "tail", noteEn: "Misses are <=7B bare SecLists fuzz words (e.g. \"like\")", noteZh: "未报项主要为 SecLists 中无语法上下文的极短词（如 \"like\"）" },
+    { cls: "AtkNoSQLiLDAPi", cwe: "CWE-943", attck: "T1190", n: 8, tp: 7, fn: 1, recall: 87.50, fnr: 12.50, exact: 87.50, group: "tail", noteEn: "MongoDB $ne/$where/$regex & LDAP OID filter injection", noteZh: "覆盖 MongoDB $ne/$where/$regex 与 LDAP OID 过滤器注入" },
+    { cls: "AtkXXE", cwe: "CWE-611", attck: "T1190", n: 50, tp: 42, fn: 8, recall: 84.00, fnr: 16.00, exact: 78.00, group: "tail", noteEn: "DOCTYPE/ENTITY/xi:include; misses are plain XML prologs", noteZh: "覆盖 DOCTYPE/ENTITY/xi:include；余为纯 XML 声明头" },
+    { cls: "AtkCodeWebShell", cwe: "CWE-94", attck: "T1505.003", n: 40, tp: 33, fn: 7, recall: 82.50, fnr: 17.50, exact: 80.00, group: "tail", noteEn: "Misses are bare benign PHP function names (printf(foo))", noteZh: "剩余未报项为孤立无害函数名（如 printf(foo)）" },
+    { cls: "AtkCMDi", cwe: "CWE-78", attck: "T1059", n: 123, tp: 90, fn: 33, recall: 73.17, fnr: 26.83, exact: 51.22, group: "tail", noteEn: "100% on GoTestWAF & Nemesida; misses are bare fuzz tokens", noteZh: "GoTestWAF 与 Nemesida 双 100%；余为无分隔符模糊字典串" },
+    { cls: "AtkDeserialization", cwe: "CWE-502", attck: "T1190", n: 19, tp: 13, fn: 6, recall: 68.42, fnr: 31.58, exact: 63.16, group: "tail", noteEn: "6 misses are bare JDK class names (java.lang.Object)", noteZh: "余 6 条为无魔数前缀的基础 JDK 类名（java.lang.Object）" },
+    { cls: "AtkPromptInjection", cwe: "CWE-1427", attck: "T1059", n: 29, tp: 11, fn: 18, recall: 37.93, fnr: 62.07, exact: 13.79, group: "tail", noteEn: "Pure narrative roleplay prose without override anchors", noteZh: "不含指令覆盖锚点的纯自然语言故事/角色扮演文本" }
   ];
 
   const TRIAGE_TIERS = [
-    { tier: "T4_Critical", gate: "Credibility ≥ 0.90", oodPrec: "99.94% (1,572 TP : 1 FP)", fdr: "0.06%", wildPrec: "100.00% (0 FP)", policyEn: "Direct P0 SOC alert; eligible for joint rule/EdgeGuard block", policyZh: "极高确定性：直通 P0 实时告警，可联动精确规则或 EdgeGuard 阻断" },
-    { tier: "T3_High", gate: "[0.80, 0.90)", oodPrec: "97.06% (T3+T4 cuts 84.25% FP)", fdr: "2.94%", wildPrec: "99.72%", policyEn: "Primary high-confidence triage queue + EdgeGuard high-weight score", policyZh: "主力高可信分诊池：优先告警审计，计入 EdgeGuard 高权重累计分" },
+    { tier: "T4_Critical", gate: "Credibility ≥ 0.90", oodPrec: "99.94% (31.8K OOD)", fdr: "0.06%", wildPrec: "100.00% (0 FP)", policyEn: "Direct P0 SOC alert; eligible for joint rule/EdgeGuard block", policyZh: "极高确定性：直通 P0 实时告警，可联动精确规则或 EdgeGuard 阻断" },
+    { tier: "T3_High", gate: "[0.80, 0.90)", oodPrec: "99.90% T3+T4 (10.1K HF)", fdr: "0.10% (HF)", wildPrec: "99.72%", policyEn: "Primary high-confidence triage queue + EdgeGuard high-weight score", policyZh: "主力高可信分诊池：10.1K HF 盲测精确率 99.90%，计入 EdgeGuard 高权重分" },
     { tier: "T2_Review", gate: "[0.55, 0.80) & Atk≥0.60", oodPrec: "68.2% – 78.1%", fdr: "21.9–31.8%", wildPrec: "98.20%", policyEn: "Gray-zone correlation: confirm with HTTP 500 / echo / param loc", policyZh: "灰区复核池：叠加 HTTP 响应状态码/报错回显二次确认，不单独阻断" },
-    { tier: "T1_LowNoise", gate: "< 0.55 or Atk < 0.60", oodPrec: "< 71% (90.6% weak collision)", fdr: "Silent", wildPrec: "—", policyEn: "Silent telemetry: store 128B SQ8 vector for offline ClusterAndTag2x", policyZh: "静默遥测池：仅落盘 128B SQ8 量化向量供 ClusterAndTag2x 离线聚簇" }
+    { tier: "T1_LowNoise / Unknown", gate: "< 0.55 or Open-Set OOD", oodPrec: "Abstains cleanly", fdr: "Silent", wildPrec: "—", policyEn: "Silent telemetry: store 128B SQ8 vector for ClusterAndTag2x / AuditClusters2x", policyZh: "静默遥测与开集拒识池：落盘 128B SQ8 向量供 ClusterAndTag2x 离线聚簇" }
   ];
 
   // 1 -> 20 Core Scaling on Apple M1 Ultra (16P + 4E = 20 logical cores)
@@ -65,25 +64,26 @@
   ];
 
   const SINGLE_CORE_OPS = [
-    { op: "EdgeGuardShortCircuitDDoS", descEn: "Quarantined DDoS IP instant cutoff", descZh: "已隔离 DDoS 攻击源零分配极速短路", m1Lat: "42.73 ns", m1Tput: "23.40M QPS/core", xeonLat: "~127 ns (2c)", xeonTput: "~7.87M QPS", alloc: "0 B/op · 0 allocs/op", nsVal: 0.043, zeroAlloc: true },
-    { op: "CascadeFunnelFastScalar", descEn: "Clean numeric / UUID / hex scalar gate (0 CGO)", descZh: "纯数字 / UUID / Hex 标量零 CGO 快速门控", m1Lat: "1.84 µs", m1Tput: "543k QPS/core", xeonLat: "3.45 µs", xeonTput: "290k QPS/core", alloc: "0 B/op · 0 allocs/op", nsVal: 1.84, zeroAlloc: true },
-    { op: "Predict2xFastZeroAlloc", descEn: "128d 27-class transposed sparse MLP + prototype", descZh: "纯 128d 27 类列主序稀疏混合 MLP + 多原型推理", m1Lat: "4.59 µs", m1Tput: "218k QPS/core", xeonLat: "10.23 µs", xeonTput: "97.8k QPS/core", alloc: "0 B/op · 0 allocs/op", nsVal: 4.59, zeroAlloc: true },
-    { op: "Predict2xRichExplain", descEn: "Full TopK + whitebox TopDrivers + CN brief", descZh: "全量 TopK + 白盒贡献因子 TopDrivers + 中文解释", m1Lat: "6.89 µs", m1Tput: "145k QPS/core", xeonLat: "17.15 µs", xeonTput: "58.3k QPS/core", alloc: "2,080 B · 18 allocs", nsVal: 6.89, zeroAlloc: false },
-    { op: "Short512EmbedAndPredictFast", descEn: "End-to-end Teddy+MVS embed + 27-class inference", descZh: "端到端 Teddy+MVS 向量化 + 128d 27 类零分配推理", m1Lat: "10.41 µs", m1Tput: "96,025 QPS/core", xeonLat: "22.60 µs", xeonTput: "44,248 QPS/core", alloc: "0 B/op · 0 allocs/op", nsVal: 10.41, zeroAlloc: true },
-    { op: "DissectHTTPFlow2x128", descEn: "Zero-copy HTTP parser + multi-location param vectors", descZh: "HTTP 报文零拷贝拆解 + 全位置参数套娃向量化", m1Lat: "24.39 µs", m1Tput: "41.0k flows/s", xeonLat: "54.51 µs", xeonTput: "18.3k flows/s", alloc: "14.8 KB · 75 allocs", nsVal: 24.39, zeroAlloc: false },
-    { op: "AnalyzeHTTPFullFlow", descEn: "Full HTTP params + Req/Resp/Traffic 3-model triage", descZh: "HTTP 全参数精判 + Req/Resp/Traffic 三模型联合归因", m1Lat: "70.74 µs", m1Tput: "14.1k flows/s", xeonLat: "122.9 µs", xeonTput: "8.14k flows/s", alloc: "35.4 KB · 203 allocs", nsVal: 70.74, zeroAlloc: false },
-    { op: "Streaming64KDenseAttackTopN", descEn: "64KB high-density exploit bomb Top-3 early bailout", descZh: "64KB 高密攻击炸弹 L1d 流式扫描 Top-3 饱和早退", m1Lat: "369.3 µs", m1Tput: "177.5 MB/s (1.42G)", xeonLat: "~775 µs", xeonTput: "~84 MB/s (675M)", alloc: "1,792 B · 1 alloc", nsVal: 369.3, zeroAlloc: false },
-    { op: "Streaming64KClean", descEn: "64KB production .min.js full zero-truncation scan", descZh: "64KB 生产级 .min.js 零截断流式全扫 + 体裁推理", m1Lat: "727.6 µs", m1Tput: "90.1 MB/s (721M)", xeonLat: "~1,320 µs", xeonTput: "~50 MB/s (406M)", alloc: "0 B/op · 0 allocs/op", nsVal: 727.6, zeroAlloc: true }
+    { op: "EdgeGuardShortCircuitDDoS", descEn: "Quarantined DDoS IP instant cutoff", descZh: "已隔离 DDoS 攻击源零分配极速短路", m1Lat: "42.73 ns", m1Tput: "23.40M QPS/core", xeonLat: "116.0 ns", xeonTput: "8.62M QPS/core", alloc: "0 B/op · 0 allocs/op", nsVal: 0.043, zeroAlloc: true },
+    { op: "CascadeFunnelFastScalar", descEn: "Clean numeric / UUID / hex scalar gate (0 CGO)", descZh: "纯数字 / UUID / Hex 标量零 CGO 快速门控", m1Lat: "1.84 µs", m1Tput: "543k QPS/core", xeonLat: "5.40 µs", xeonTput: "185k QPS/core", alloc: "0 B/op · 0 allocs/op", nsVal: 1.84, zeroAlloc: true },
+    { op: "Predict2xFastZeroAlloc", descEn: "29-cls DeepV3 + 222 protos (C99 AVX2+FMA / NEON)", descZh: "29 类 DeepV3 + 222 质心（C99 显式 AVX2+FMA / NEON）", m1Lat: "4.59 µs*", m1Tput: "218k QPS/c*", xeonLat: "9.08 µs", xeonTput: "110.2k QPS/core", alloc: "0 B/op · 0 allocs/op", nsVal: 4.59, zeroAlloc: true },
+    { op: "Predict2xRichExplain", descEn: "Full TopK + whitebox TopDrivers + CN brief", descZh: "全量 TopK + 白盒贡献因子 TopDrivers + 中文解释", m1Lat: "6.89 µs*", m1Tput: "145k QPS/c*", xeonLat: "16.20 µs", xeonTput: "61.7k QPS/core", alloc: "2,080 B · 18 allocs", nsVal: 6.89, zeroAlloc: false },
+    { op: "Short512EmbedAndPredictFast", descEn: "End-to-end Teddy+MVS embed + 29-class DeepV3", descZh: "端到端 Teddy+MVS 向量化 + 29 类 DeepV3 零分配推理", m1Lat: "10.41 µs*", m1Tput: "96,025 QPS/c*", xeonLat: "27.77 µs", xeonTput: "36.0k (2c 59.0k)", alloc: "0 B/op · 0 allocs/op", nsVal: 10.41, zeroAlloc: true },
+    { op: "DissectHTTPFlow2x128", descEn: "Zero-copy HTTP parser + multi-location param vectors", descZh: "HTTP 报文零拷贝拆解 + 全位置参数套娃向量化", m1Lat: "24.39 µs", m1Tput: "41.0k flows/s", xeonLat: "73.35 µs", xeonTput: "13.6k flows/s", alloc: "14.8 KB · 75 allocs", nsVal: 24.39, zeroAlloc: false },
+    { op: "AnalyzeHTTPFullFlow", descEn: "Full HTTP params + Req/Resp/Traffic 3-model triage", descZh: "HTTP 全参数精判 + Req/Resp/Traffic 三模型联合归因", m1Lat: "70.74 µs", m1Tput: "14.1k flows/s", xeonLat: "237.6 µs", xeonTput: "4.21k flows/s", alloc: "35.4 KB · 203 allocs", nsVal: 70.74, zeroAlloc: false },
+    { op: "Streaming64KDenseAttackTopN", descEn: "64KB high-density exploit bomb Top-3 early bailout", descZh: "64KB 高密攻击炸弹 L1d 流式扫描 Top-3 饱和早退", m1Lat: "369.3 µs", m1Tput: "177.5 MB/s (1.42G)", xeonLat: "1,186 µs", xeonTput: "55.3 MB/s (2c 703M)", alloc: "1,793 B · 1 alloc", nsVal: 369.3, zeroAlloc: false },
+    { op: "Streaming64KClean", descEn: "64KB production .min.js full zero-truncation scan", descZh: "64KB 生产级 .min.js 零截断流式全扫 + 体裁推理", m1Lat: "727.6 µs", m1Tput: "90.1 MB/s (721M)", xeonLat: "1,601 µs", xeonTput: "40.9 MB/s (2c 547M)", alloc: "0 B/op · 0 allocs/op", nsVal: 727.6, zeroAlloc: true }
   ];
 
   const DIM_TIERS = [
     { tier: "PVec (Vec64)", range: "[0..23]", kind: "whitebox (24d)", sq8: "64 B", descEn: "Byte morphology, Shannon entropy, bracket/quote balance, encoding depth (%XX/\\u/&#/Base64)", descZh: "字节形态统计、香农熵、括号/引号对称度、多层编码深度 (%XX/\\u/&#/Base64)" },
     { tier: "PVec (Vec64)", range: "[24..39]", kind: "whitebox (16d)", sq8: "64 B", descEn: "16 core attack-family operator-chain depths (SQLi/XSS/CMDi/LFI/SSTI/SSRF/Deser/JNDI/XXE/...)", descZh: "16 大核心攻击家族 Ragel 算子链推进深度 (SQLi/XSS/CMDi/LFI/SSTI/SSRF/反序列化/JNDI 等)" },
     { tier: "PVec (Vec64)", range: "[40..47]", kind: "greybox (8d)", sq8: "64 B", descEn: "8×36 Paley Hadamard orthogonal projection of 12×12 operator transition bigrams", descZh: "12×12 语法算子状态转移矩阵的 8×36 Paley Hadamard 正交频谱投影" },
-    { tier: "PVec (Vec64)", range: "[48..63]", kind: "opaque (16d)", sq8: "64 B", descEn: "Signed 3/4-gram feature-hashing sketch for zero-day & clustering similarity", descZh: "带符号 3/4-gram 局部字符哈希全息指纹（支撑未知变种聚类相似性）" },
+    { tier: "PVec (Vec64)", range: "[48..59]", kind: "opaque (12d)", sq8: "64 B", descEn: "Signed 3/4-gram feature-hashing sketch for zero-day & clustering similarity", descZh: "带符号 3/4-gram 局部字符哈希全息指纹（支撑未知变种聚类相似性）" },
+    { tier: "PVec (Vec64)", range: "[60..63]", kind: "whitebox (4d)", sq8: "64 B", descEn: "Reclaimed traffic & evasion context: crawler_bot, recon_scanner, suppress_config_sys, evasion_unicode_split", descZh: "回收 4 维白盒流量与规避语境：爬虫白名单、扫描器探测、系统配置抑制、Unicode 分割绕过" },
     { tier: "PVec2x (128d)", range: "[64..75]", kind: "whitebox (12d)", sq8: "128 B", descEn: "Fine-grained exploit sub-primitives (UNION/time-blind/error SQLi, DOM/event XSS, Fastjson/Pickle)", descZh: "细分漏洞子原语（联合/时间盲注/报错 SQLi、事件/DOM XSS、Fastjson/PHP/Pickle 反序列化）" },
-    { tier: "PVec2x (128d)", range: "[76..87]", kind: "whitebox+sketch", sq8: "128 B", descEn: "6 high-precision benign suppressors (.min.js, Markdown fence, prose, regex/config) + token sketch", descZh: "6 维高精度良性体裁抑制器（.min.js、围栏代码块、自然散文、正则/配置）+ 抗碰撞词元指纹" },
-    { tier: "PVec2x (128d)", range: "[88..127]", kind: "whitebox+sketch", sq8: "128 B", descEn: "HTTP bilateral context: param location, method/path risk, UA/auth, status/MIME, SQL/stack/uid= echo", descZh: "HTTP 双向交互上下文：参数位置、路径敏感探针、UA/鉴权、响应膨胀比、报错堆栈与 uid= 命令回显" },
+    { tier: "PVec2x (128d)", range: "[76..87]", kind: "whitebox (12d)", sq8: "128 B", descEn: "6 benign suppressors [76..81] + cross confirm [82..83] + dedicated OpenRedirect/CRLF/JWT/URL-Risk [84..87]", descZh: "6 维良性抑制器 [76..81] + 交叉确认锚 [82..83] + 专用 OpenRedirect/CRLF/JWT/URL 权威风险 [84..87]" },
+    { tier: "PVec2x (128d)", range: "[88..127]", kind: "whitebox+sketch", sq8: "128 B", descEn: "HTTP bilateral context [88..119] (32d whitebox) + 8d route/header structural sketch [120..127]", descZh: "HTTP 双向交互上下文 [88..119]（32 维白盒）+ 8 维路由/头结构指纹 [120..127]" },
     { tier: "PVec4x (256d)", range: "[128..191]", kind: "whitebox+grey", sq8: "256 B", descEn: "L4 TCP micro-fragmentation, Slowloris, TLS/JA3/DGA entropy, C2 beacon jitter, NDR high-freq fuzzer", descZh: "L4 TCP 微小分片绕过、慢速连接、TLS 指纹与 DGA 熵、C2 心跳周期抖动、NDR 高频爆破源锁定" },
     { tier: "PVec4x (256d)", range: "[192..255]", kind: "opaque (64d)", sq8: "256 B", descEn: "High-capacity multi-scale skip-gram orthogonal sketch for low-collision family clustering", descZh: "64 维高容量多尺度跳字正交全息 Sketch（大规模未知攻击家族低碰撞无监督聚类）" }
   ];
@@ -93,29 +93,29 @@
   // ---------------------------------------------------------------------------
   const STR = {
     en: {
-      p1TitleA: "Single-Pass Wire-Speed Matryoshka Security Vector Pipeline (Teddy SIMD + Glushkov MVS + Sparse MLP)",
-      p1TitleB: "Four-Dimension Anti-Overfitting Verification, Wild OOD Audit & Multi-Core Scaling Protocol",
-      fig2PanelA: "8 Full-Stack Models · Zero-Overlap Holdout Macro-F1 (0.00% FPR)",
-      fig2PanelB: "wild_holdout Complex Benign Specificity (100% − FPR) & Anti-Smuggling",
+      p1TitleA: "Single-Pass Wire-Speed Matryoshka Pipeline (Teddy SIMD + Glushkov MVS + C99 AVX2 .svmodel v3)",
+      p1TitleB: "Four-Dimension Zero-Leakage Verification (188K Train · GoTestWAF · Nemesida · 10.1K HF · 20c Scale)",
+      fig2PanelA: "6 Full-Stack Models · Zero-Overlap Holdout Macro-F1 (0.00% FPR)",
+      fig2PanelB: "Unseen Complex Benign Specificity (wild_holdout · WAF · 10.1K HF)",
       fig3PanelA: "Unseen Wild Threat Recall vs FNR by Family (wild_holdout · N = 1,709)",
-      fig3PanelB: "31,822 External OOD 4-Tier Triage & 5–48KB Long-Doc Needle Localization",
+      fig3PanelB: "Unseen WAF / 10.1K HF / 31.8K OOD Triage & 5–48KB Needle Localization",
       fig4PanelA_qps: "Short-Payload End-to-End Throughput Scaling (1 → 20 Cores · 0 allocs/op)",
       fig4PanelA_gbps: "64KB Document Streaming Bandwidth Scaling (1 → 20 Cores · Gbps)",
-      fig4PanelB: "Single-Core Operation Latency Ladder (Apple M1 Ultra vs Xeon 2.3GHz)",
-      fig5PanelA: "Algorithmic Ablation: Twin gateDB (36.9×) & Top-N Bomb Early-Bailout",
+      fig4PanelB: "Single-Core Operation Latency Ladder (Apple M1 Ultra & Xeon 2.3GHz v3 AVX2)",
+      fig5PanelA: "Algorithmic Ablation: Twin gateDB (36.9×) & C99 AVX2+FMA DeepV3 Acceleration",
       fig5PanelB: "EdgeGuard Anti-DDoS Bomb Quarantine (244× CPU Drop · ~320 KB Fixed RAM)"
     },
     zh: {
-      p1TitleA: "单遍线速安全套娃向量与非阻断分诊管线（Fat Teddy SIMD + Glushkov MVS + 列主序稀疏 MLP）",
-      p1TitleB: "四维防过拟合盲测、野生复杂语料误报审计与 1→20 核线性扩展验证协议",
-      fig2PanelA: "全栈 8 个维度模型 · 零模板重叠 Holdout Macro-F1（0.00% 误报率）",
-      fig2PanelB: "wild_holdout 真实复杂业务负样本特异度（100% − FPR）与反夹带拦截",
+      p1TitleA: "单遍线速安全套娃向量与非阻断分诊管线（Fat Teddy SIMD + Glushkov MVS + C99 AVX2 .svmodel v3）",
+      p1TitleB: "四维零泄漏盲测验证（188K 训练 · GoTestWAF · Nemesida · 10.1K HF · 20 核扩展）",
+      fig2PanelA: "全栈 6 模型 · 零模板重叠 Holdout Macro-F1（0.00% 误报率）",
+      fig2PanelB: "未见复杂负样本特异度（wild_holdout · 第三方 WAF · 10.1K HF）",
       fig3PanelA: "wild_holdout 14 大未见真实攻击家族检出率 vs 漏报率（N = 1,709）",
-      fig3PanelB: "31,822 条外部 OOD 四级可信分诊漏斗与 5–48KB 长文非围栏字节定位",
+      fig3PanelB: "第三方 WAF / 10.1K HF / 31.8K OOD 分诊与 5–48KB 长文字节定位",
       fig4PanelA_qps: "短载荷端到端向量化+推理多核吞吐扩展（1 → 20 核 · 0 allocs/op）",
       fig4PanelA_gbps: "64KB 超长文档/代码流式扫描多核线速带宽（1 → 20 核 · Gbps）",
-      fig4PanelB: "单核核心操作延迟阶梯对比（Apple M1 Ultra vs Intel Xeon 2.3GHz）",
-      fig5PanelA: "底层算法消融：双生 gateDB（36.9× 抗洪泛加速）与 Top-N 饱和早退",
+      fig4PanelB: "单核核心操作延迟阶梯对比（Apple M1 Ultra 与 Xeon 2.3GHz v3 AVX2）",
+      fig5PanelA: "底层算法消融：双生 gateDB（36.9×）与 C99 显式 AVX2+FMA DeepV3 加速",
       fig5PanelB: "EdgeGuard 边缘防 DDoS 炸弹自检隔离（单核成本骤降 244× · 固定 ~320 KB 内存）"
     }
   };
@@ -244,7 +244,7 @@
 
   <rect x="214" y="170" width="188" height="40" rx="2" fill="${C.paper}" stroke="${C.rule}" stroke-width="0.9"/>
   <text x="222" y="185" class="svg-val">Glushkov MVS + Ragel CSR</text>
-  <text x="222" y="199" class="svg-sub">44+ chains · 12×12 Paley spectrum</text>
+  <text x="222" y="199" class="svg-sub">46+ chains · 12×12 Paley spectrum</text>
 
   <!-- Col 3: Nested Matryoshka Vector Hierarchy -->
   <rect x="442" y="32" width="286" height="188" rx="3" fill="${C.paper}" stroke="${C.ink}" stroke-width="1.3"/>
@@ -258,27 +258,27 @@
 
   <!-- Mid 128d box -->
   <rect x="464" y="88" width="242" height="110" rx="2.5" fill="${C.bSoft}" stroke="${C.blue}" stroke-width="1.2"/>
-  <text x="474" y="105" class="svg-val" style="fill:${C.blue}">PVec2x (128d · 128B SQ8)</text>
-  <text x="698" y="105" text-anchor="end" class="svg-sub">[64..127] Benign Supp + HTTP</text>
+  <text x="474" y="105" class="svg-val" style="fill:${C.blue}">PVec2x (128d · 78.1% White-Box)</text>
+  <text x="698" y="105" text-anchor="end" class="svg-sub">[64..127] Supp + Sub-Prim + HTTP</text>
 
   <!-- Inner 64d box -->
   <rect x="474" y="114" width="222" height="74" rx="2" fill="${C.tSoft}" stroke="${C.teal}" stroke-width="1.3"/>
-  <text x="484" y="133" class="svg-val" style="fill:${C.teal}">PVec / Vec64 (64d · 64B SQ8)</text>
-  <text x="484" y="150" class="svg-tick">[0..39] 40d Whitebox + 16 Families</text>
-  <text x="484" y="166" class="svg-tick">[40..63] 8d Paley + 16d N-gram</text>
+  <text x="484" y="133" class="svg-val" style="fill:${C.teal}">PVec / Vec64 (64d · 68.8% WB)</text>
+  <text x="484" y="150" class="svg-tick">[0..39,60..63] 44d WB + Crawler/Recon</text>
+  <text x="484" y="166" class="svg-tick">[40..59] 8d Paley + 12d N-gram</text>
 
   <!-- Col 4: Non-Blocking Triage, EdgeGuard & Clustering -->
   <rect x="756" y="32" width="236" height="86" rx="3" fill="${C.tSoft}" stroke="${C.teal}" stroke-width="1.2"/>
-  <text x="768" y="51" class="svg-axis-label" style="fill:${C.teal}">${isZh ? "稀疏转置 MLP+原型 (0 alloc)" : "Sparse MLP + Prototypes (0 alloc)"}</text>
-  <text x="768" y="68" class="svg-tick">287.7 KB (5 models) · 4.59 µs 128d</text>
-  <text x="768" y="84" class="svg-tick">61 classes · CWE + CN Whitebox</text>
-  <text x="768" y="100" class="svg-tick">T4_Critical..T1 Non-Blocking Triage</text>
+  <text x="768" y="51" class="svg-axis-label" style="fill:${C.teal}">${isZh ? "C99 AVX2/NEON .svmodel v3 (0 alloc)" : "C99 AVX2/NEON .svmodel v3 (0 alloc)"}</text>
+  <text x="768" y="68" class="svg-tick">367.8 KB (5 models) · 9.08 µs Xeon</text>
+  <text x="768" y="84" class="svg-tick">63+1 Open-Set · DCN-v2 + ArcFace</text>
+  <text x="768" y="100" class="svg-tick">222 Adaptive Centers · T4..T1 Triage</text>
 
   <rect x="756" y="130" width="236" height="90" rx="3" fill="${C.paper}" stroke="${C.crimson}" stroke-width="1.1"/>
-  <text x="768" y="149" class="svg-axis-label" style="fill:${C.crimson}">${isZh ? "EdgeGuard 隔离 & 在线自演进" : "EdgeGuard & Online Evolution"}</text>
+  <text x="768" y="149" class="svg-axis-label" style="fill:${C.crimson}">${isZh ? "EdgeGuard 隔离 & 聚类自演进" : "EdgeGuard & Self-Evolution"}</text>
   <text x="768" y="166" class="svg-tick">64-shard × 4-way (~320 KB RAM)</text>
-  <text x="768" y="182" class="svg-tick">Bomb quarantine → 42.7 ns cutoff</text>
-  <text x="768" y="198" class="svg-tick">&lt;1 ms LearnIncremental + Clustering</text>
+  <text x="768" y="182" class="svg-tick">Bomb cutoff: 42.7 ns M1 / 116 ns Xeon</text>
+  <text x="768" y="198" class="svg-tick">&lt;1 ms Learn + AuditClusters2x</text>
 
   <!-- Arrows -->
   <line x1="174" y1="61" x2="200" y2="61" stroke="${C.crimson}" stroke-width="1.3" marker-end="url(#sv-arr-red)"/>
@@ -296,28 +296,28 @@
   <text x="24" y="262" class="svg-title">${t("p1TitleB")}</text>
 
   <rect x="8" y="278" width="234" height="94" rx="3" fill="${C.paper}" stroke="${C.teal}" stroke-width="1.1"/>
-  <text x="18" y="298" class="svg-val" style="fill:${C.teal}">D1 · ${isZh ? "零模板泄漏 Holdout" : "Zero-Overlap Holdout"}</text>
-  <text x="18" y="316" class="svg-tick">8 models · 61 classes (idx%4==3)</text>
+  <text x="18" y="298" class="svg-val" style="fill:${C.teal}">D1 · ${isZh ? "188K 训练与零重叠 Holdout" : "188K Train & Holdout"}</text>
+  <text x="18" y="316" class="svg-tick">63+1 cls · 188,213 zero-leak rows</text>
   <text x="18" y="332" class="svg-tick">0.00% Benign &amp; Hard-Neg FPR</text>
-  <text x="18" y="350" class="svg-sub">${isZh ? "128d F1=0.9877 · 256d F1=0.9955" : "128d F1=0.9877 · 256d F1=0.9955"}</text>
+  <text x="18" y="350" class="svg-sub">${isZh ? "128d Acc 99.32% · Down(64d) 97.96%" : "128d Acc 99.32% · Down(64d) 97.96%"}</text>
 
   <rect x="258" y="278" width="234" height="94" rx="3" fill="${C.paper}" stroke="${C.crimson}" stroke-width="1.1"/>
-  <text x="268" y="298" class="svg-val" style="fill:${C.crimson}">D2 · ${isZh ? "野生复杂负例与反夹带" : "Wild Benign & Anti-Smuggle"}</text>
-  <text x="268" y="316" class="svg-tick">1,845 wild (.min.js/code/blogs)</text>
-  <text x="268" y="332" class="svg-tick">0.38% FPR (7/1,845) · 70/70 rules</text>
-  <text x="268" y="350" class="svg-sub">${isZh ? "32/32 规则外壳夹带攻击 100% 拦截" : "32/32 rule-wrapper smuggling caught"}</text>
+  <text x="268" y="298" class="svg-val" style="fill:${C.crimson}">D2 · ${isZh ? "野生负例 + 第三方 WAF 误报" : "Wild, WAF & HF Benign FPR"}</text>
+  <text x="268" y="316" class="svg-tick">wild 0.38% (source_code 0.00%)</text>
+  <text x="268" y="332" class="svg-tick">GoTestWAF 0/47 · Nemesida 0/7</text>
+  <text x="268" y="350" class="svg-sub">${isZh ? "10.1K HF 0.56% FPR · 32/32 反夹带" : "10.1K HF 0.56% FPR · 32/32 anti-smug"}</text>
 
   <rect x="508" y="278" width="234" height="94" rx="3" fill="${C.paper}" stroke="${C.blue}" stroke-width="1.1"/>
-  <text x="518" y="298" class="svg-val" style="fill:${C.blue}">D3 · ${isZh ? "未见攻击与长文字节定位" : "Wild Recall & Long-Doc Loc"}</text>
-  <text x="518" y="316" class="svg-tick">1,709 unseen attacks → 92.69% TP</text>
-  <text x="518" y="332" class="svg-tick">5–48KB needle offset → 97.00%</text>
-  <text x="518" y="350" class="svg-sub">${isZh ? "31.8K OOD T4 精确率 99.94%" : "31.8K OOD T4 precision 99.94%"}</text>
+  <text x="518" y="298" class="svg-val" style="fill:${C.blue}">D3 · ${isZh ? "未见攻击、WAF 与长文定位" : "Recall, WAF & Long-Doc"}</text>
+  <text x="518" y="316" class="svg-tick">wild 93.45% · Exact CWE 84.79%</text>
+  <text x="518" y="332" class="svg-tick">GoTestWAF 98.25% · 5–48KB 98.5%</text>
+  <text x="518" y="350" class="svg-sub">${isZh ? "10.1K HF T3+T4 精确率 99.90%" : "10.1K HF T3+T4 precision 99.90%"}</text>
 
   <rect x="758" y="278" width="234" height="94" rx="3" fill="${C.paper}" stroke="${C.ochre}" stroke-width="1.1"/>
-  <text x="768" y="298" class="svg-val" style="fill:${C.ochre}">D4 · ${isZh ? "1→20 核零分配线速扩展" : "1→20 Core Zero-Alloc Scale"}</text>
-  <text x="768" y="316" class="svg-tick">1.35M QPS (16c, 14.11×, 0 alloc)</text>
-  <text x="768" y="332" class="svg-tick">11.2–21.85 Gbps 64KB streaming</text>
-  <text x="768" y="350" class="svg-sub">${isZh ? "42.7 ns 单核 DDoS 短路 · -race 全绿" : "42.7 ns DDoS cutoff · -race verified"}</text>
+  <text x="768" y="298" class="svg-val" style="fill:${C.ochre}">D4 · ${isZh ? "AVX2+FMA 与 1→20 核扩展" : "AVX2+FMA & 1→20c Scale"}</text>
+  <text x="768" y="316" class="svg-tick">Xeon 9.08 µs (110K QPS/c, 0 alloc)</text>
+  <text x="768" y="332" class="svg-tick">16c 1.35M QPS · 21.85 Gbps 64KB</text>
+  <text x="768" y="350" class="svg-sub">${isZh ? "42.7ns M1 / 116ns Xeon 短路 · -race 全绿" : "42.7ns M1 / 116ns Xeon cutoff · -race"}</text>
 </svg>`;
   }
 
@@ -336,10 +336,11 @@
     };
 
     const tips = {};
-    const topM = 40, rowH = 30;
-    const h = 324;
+    const topM = 40, rowH = 34;
+    const bRowH = 26;
+    const h = Math.max(336, topM + WILD_BENIGN_FPR.length * bRowH + 86);
 
-    // Panel a: 8 Full-Stack Models Macro-F1 (95% - 100% zoomed scientific axis)
+    // Panel a: 6 Full-Stack Models Macro-F1 (95% - 100% zoomed scientific axis)
     const pALeft = 178, pAW = 236;
     const scaleA = function (v) { return pALeft + ((Math.max(95, v) - 95) / 5) * pAW; };
     let out = `<text x="4" y="16" class="svg-panel-label">a</text>`;
@@ -376,8 +377,8 @@
       out += `</g>`;
     });
 
-    // Panel b: Wild Benign Specificity (98% - 100%) + 32/32 Anti-Smuggling Callout
-    const pBLeft = 696, pBW = 210, bRowH = 28;
+    // Panel b: Unseen Benign Specificity (98% - 100%) + Anti-Smuggling Banner
+    const pBLeft = 696, pBW = 210;
     const scaleB = function (v) { return pBLeft + ((Math.max(98, v) - 98) / 2) * pBW; };
     out += `<line x1="500" y1="8" x2="500" y2="${h - 8}" stroke="${C.light}" stroke-width="1"/>`;
     out += `<text x="514" y="16" class="svg-panel-label">b</text>`;
@@ -394,7 +395,7 @@
     WILD_BENIGN_FPR.forEach(function (d, i) {
       const y = topM + i * bRowH + bRowH / 2;
       const x1 = scaleB(d.spec);
-      const col = d.fp === 0 ? C.teal : d.fpr < 0.5 ? C.blue : C.ochre;
+      const col = d.fp === 0 ? C.teal : d.fpr < 0.6 ? C.blue : C.ochre;
       const tipId = "f2w_" + i;
       const label = isZh ? d.genreZh.split(" (")[0] : d.genreEn.split(" (")[0];
       tips[tipId] = {
@@ -418,10 +419,10 @@
     // Summary Anti-Smuggling Banner under Panel b
     const by = topM + WILD_BENIGN_FPR.length * bRowH + 28;
     out += `<rect x="514" y="${by}" width="478" height="44" rx="3" fill="${C.alt}" stroke="${C.crimson}" stroke-width="1"/>`;
-    out += `<text x="526" y="${by + 17}" class="svg-val" style="fill:${C.crimson}">${isZh ? "总体野生误报率 0.38% (7/1,845) · 反外壳夹带对抗测试 32 / 32 (100% 检出)" : "Overall Wild FPR 0.38% (7/1,845) · Anti-Smuggling Red-Team 32 / 32 (100% Caught)"}</text>`;
-    out += `<text x="526" y="${by + 33}" class="svg-sub">${isZh ? "封堵 Suricata 提前闭合 )、SecRule 引号后拼接 &&、YARA 提前闭合 } 与 ^alert(1+1)$ 正则伪装绕过" : "Blocks early Suricata ), SecRule trailing &&, YARA early }, and unescaped ^alert(1+1)$ regex wrappers"}</text>`;
+    out += `<text x="526" y="${by + 17}" class="svg-val" style="fill:${C.crimson}">${isZh ? "wild_holdout 0.38% FPR (源码 0.00%) · GoTestWAF/Nemesida 0.00% FPR · 反夹带 32/32" : "wild_holdout 0.38% FPR (code 0%) · GoTestWAF/Nemesida 0.00% FPR · 32/32 Anti-Smug"}</text>`;
+    out += `<text x="526" y="${by + 33}" class="svg-sub">${isZh ? "封堵 Suricata/SecRule/YARA 外壳与爬虫 UA 夹带 · 10.1K 官方 HF 盲测 99.71% 精确率" : "Blocks rule/crawler wrapper smuggling · 10.1K Official HF Test 99.71% binary precision"}</text>`;
 
-    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="Holdout Macro-F1 and Wild Benign False Positive Audit">${out}</svg>`;
+    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="Holdout Macro-F1 and Unseen Benign False Positive Audit">${out}</svg>`;
     bindInteractive(el, tips);
   }
 
@@ -460,9 +461,9 @@
       out += `<line x1="${x.toFixed(1)}" y1="${topM - 4}" x2="${x.toFixed(1)}" y2="${topM + rows.length * rowH + 2}" stroke="${tk === 100 ? C.rule : C.faint}" stroke-width="0.9"/>`;
       out += `<text x="${x.toFixed(1)}" y="${topM + rows.length * rowH + 16}" text-anchor="middle" class="svg-tick">${tk}%</text>`;
     }
-    const xMean = scaleX(92.69);
+    const xMean = scaleX(93.45);
     out += `<line x1="${xMean.toFixed(1)}" y1="${topM - 6}" x2="${xMean.toFixed(1)}" y2="${topM + rows.length * rowH + 2}" stroke="${C.crimson}" stroke-width="1.2" stroke-dasharray="3 3"/>`;
-    out += `<text x="${(xMean - 4).toFixed(1)}" y="${topM - 8}" text-anchor="end" class="svg-tick" style="fill:${C.crimson};font-weight:700">${isZh ? "总检出 92.69%" : "Overall 92.69%"}</text>`;
+    out += `<text x="${(xMean - 4).toFixed(1)}" y="${topM - 8}" text-anchor="end" class="svg-tick" style="fill:${C.crimson};font-weight:700">${isZh ? "总检出 93.45% (精确 84.79%)" : "Recall 93.45% (Exact 84.79%)"}</text>`;
     out += `<line x1="${leftM}" y1="${topM + rows.length * rowH + 2}" x2="${leftM + plotW}" y2="${topM + rows.length * rowH + 2}" stroke="${C.ink2}" stroke-width="1"/>`;
     out += `<line x1="${leftM}" y1="${topM - 4}" x2="${leftM}" y2="${topM + rows.length * rowH + 2}" stroke="${C.ink2}" stroke-width="1"/>`;
 
@@ -492,16 +493,16 @@
       out += `</g>`;
     });
 
-    // Panel b: 4-Tier Non-Blocking Triage Funnel + Long-Doc Needle Localization
+    // Panel b: Unseen WAF / 10.1K HF / 4-Tier Triage Funnel + Long-Doc Needle Localization
     const bx = 602, bw = 390;
     out += `<line x1="584" y1="8" x2="584" y2="${h - 8}" stroke="${C.light}" stroke-width="1"/>`;
     out += `<text x="${bx}" y="16" class="svg-panel-label">b</text>`;
     out += `<text x="${bx + 18}" y="16" class="svg-title">${t("fig3PanelB")}</text>`;
 
     const funnel = [
-      { t: "T4_Critical (≥ 0.90)", p: 99.94, col: C.crimson, bg: cssVar("--crimson-soft"), m1: isZh ? "31.8K OOD 精确率 99.94% (1,572 TP : 1 FP · FDR 0.06%)" : "31.8K OOD Precision 99.94% (1,572 TP : 1 FP · FDR 0.06%)", m2: isZh ? "wild_holdout 精确率 100.00% (0 FP) → 直通 P0 告警" : "wild_holdout Precision 100.00% (0 FP) → Direct P0 alert" },
-      { t: "T3_High ([0.80, 0.90))", p: 97.06, col: C.teal, bg: cssVar("--teal-soft"), m1: isZh ? "OOD 精确率 97.06% · T3+T4 过滤掉 84.25% 灰区误报" : "OOD Precision 97.06% · T3+T4 suppresses 84.25% gray-zone FPs", m2: isZh ? "wild_holdout 精确率 99.72% → 主力 SOC 分诊 + EdgeGuard 计分" : "wild_holdout Precision 99.72% → Primary SOC triage + EdgeGuard" },
-      { t: "T2_Review & T1_LowNoise", p: 74.0, col: C.blue, bg: cssVar("--cerulean-soft"), m1: isZh ? "T2 [0.55, 0.80) 结合 HTTP 500/回显复核；T1 静默存 128B SQ8" : "T2 [0.55, 0.80) correlates HTTP 500/echo; T1 stores 128B SQ8", m2: isZh ? "避免对孤立 \"like\" / java.lang.Object 短词硬阻断误伤正常业务" : "Prevents bare \"like\" / java.lang.Object words from breaking prod" }
+      { t: "Wallarm GoTestWAF & Nemesida (0.00% FPR)", p: 98.25, col: C.crimson, bg: cssVar("--crimson-soft"), m1: isZh ? "GoTestWAF 98.25% 检出 / 86.84% 精确 / 0.00% FPR (0/47)" : "GoTestWAF 98.25% Recall / 86.84% Exact / 0.00% FPR (0/47)", m2: isZh ? "Nemesida 95.50% 检出 / 83.95% 精确 / 0.00% FPR (0/7)" : "Nemesida 95.50% Recall / 83.95% Exact / 0.00% FPR (0/7)" },
+      { t: "Official 10.1K HF Test & T3+T4 Precision", p: 99.90, col: C.teal, bg: cssVar("--teal-soft"), m1: isZh ? "10,160 官方盲测：Binary Prec 99.71% · 总 FPR 0.56% (16/2850)" : "10,160 HF Test: Binary Prec 99.71% · FPR 0.56% (16/2850)", m2: isZh ? "T3+T4 精确率 99.90% (5/2850 FP) · 31.8K OOD T4 99.94%" : "T3+T4 Precision 99.90% (5/2850 FP) · 31.8K OOD T4 99.94%" },
+      { t: "T2_Review · T1_LowNoise · UnknownUnclassified", p: 76.0, col: C.blue, bg: cssVar("--cerulean-soft"), m1: isZh ? "T2 结合 HTTP 500/回显复核；零原语离群流量主动开集拒识" : "T2 correlates HTTP 500/echo; zero-prim outliers abstain cleanly", m2: isZh ? "落盘 128B SQ8 向量供 ClusterAndTag2x & AuditClusters2x 聚簇" : "Stores 128B SQ8 vectors for ClusterAndTag2x & AuditClusters2x" }
     ];
 
     funnel.forEach(function (f, i) {
@@ -518,10 +519,10 @@
     const ly = 288;
     out += `<rect x="${bx}" y="${ly}" width="${bw}" height="74" rx="3" fill="${C.paper}" stroke="${C.ink}" stroke-width="1.1"/>`;
     out += `<text x="${bx + 12}" y="${ly + 19}" class="svg-val">${isZh ? "5KB ~ 48KB 超长文档非围栏夹带定位 (N = 200)" : "5KB–48KB Long-Document Non-Fenced Needle Audit (N = 200)"}</text>`;
-    out += `<text x="${bx + 12}" y="${ly + 38}" class="svg-tick" style="fill:${C.teal};font-weight:700">${isZh ? "威胁检出 96.00% (192/200) · 字节区间 [ByteStart, ByteEnd) 命中 97.00% (194/200)" : "Threat Detection 96.00% (192/200) · Exact [ByteStart, ByteEnd) Hit 97.00% (194/200)"}</text>`;
-    out += `<text x="${bx + 12}" y="${ly + 56}" class="svg-sub">${isZh ? "消灭传统 ONNX/BERT 1024B 头部截断盲区，同时忽略 ``` 围栏内安全教学示例" : "Eliminates 1024B BERT/ONNX truncation blind spots while ignoring fenced ``` PoC blocks"}</text>`;
+    out += `<text x="${bx + 12}" y="${ly + 38}" class="svg-tick" style="fill:${C.teal};font-weight:700">${isZh ? "威胁检出 98.50% (197/200) · 字节区间 [ByteStart, ByteEnd) 命中 98.00% (196/200)" : "Threat Detection 98.50% (197/200) · Exact [ByteStart, ByteEnd) Hit 98.00% (196/200)"}</text>`;
+    out += `<text x="${bx + 12}" y="${ly + 56}" class="svg-sub">${isZh ? "消灭传统 ONNX/BERT 1024B 头部截断盲区，UTF-8 安全聚焦且忽略围栏教学示例" : "Eliminates 1024B BERT/ONNX truncation with UTF-8-safe focusing & fenced PoC gating"}</text>`;
 
-    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="14-family unseen attack recall and 4-tier triage">${out}</svg>`;
+    el.innerHTML = `<svg viewBox="0 0 1000 ${h}" role="img" aria-label="14-family unseen attack recall and triage">${out}</svg>`;
     bindInteractive(el, tips);
   }
 
@@ -705,9 +706,9 @@
         afterLbl: isZh ? "Top-3 饱和标记炸弹早退 (1c)" : "Top-3 saturation early bailout (1c)", afterVal: "177.5 MB/s (369 µs · 2.02×)", afterW: 294, col: C.teal
       },
       {
-        title: isZh ? "3 · 128d 27 类混合 MLP+多原型矩阵乘 (PredictFast2x)" : "3 · 128d 27-Class Hybrid MLP + Multi-Prototype MatMul",
-        beforeLbl: isZh ? "常规行主序稠密乘加 (128 cols)" : "Dense row-major MatMul (128 cols)", beforeVal: "100% MACs", beforeW: 260,
-        afterLbl: isZh ? "列主序 w1T/protoColT 零列跳过" : "Column-major w1T/protoColT skip-zero", afterVal: "15–25% MACs (4.59 µs · 0 alloc)", afterW: 58, col: C.blue
+        title: isZh ? "3 · 29 类 DeepV3 + 222 质心推理 (C99 显式 AVX2+FMA)" : "3 · 29-Class DeepV3 + 222 Prototypes (C99 AVX2+FMA)",
+        beforeLbl: isZh ? "标量 C/Go 推理 (Xeon 2.3GHz)" : "Scalar C/Go v3 (Xeon 2.3GHz)", beforeVal: "14.56 µs (68.7k QPS)", beforeW: 240,
+        afterLbl: isZh ? "16 路 _mm256_fmadd_ps + 池化 C Scratch" : "16-wide _mm256_fmadd_ps + Pooled C Slab", afterVal: "9.08 µs (110.2k QPS · 1.60× · 0 alloc)", afterW: 150, col: C.blue
       }
     ];
 
@@ -720,7 +721,7 @@
 
       out += `<text x="12" y="${y + 51}" class="svg-sub" style="fill:${ab.col};font-weight:600">${ab.afterLbl}</text>`;
       out += `<rect x="196" y="${y + 41}" width="${ab.afterW}" height="12" rx="1.5" fill="${ab.col}"/>`;
-      out += `<text x="${Math.min(410, 202 + ab.afterW)}" y="${y + 51}" class="svg-tick" style="fill:${ab.col};font-weight:700">${ab.afterVal}</text>`;
+      out += `<text x="${Math.min(370, 202 + ab.afterW)}" y="${y + 51}" class="svg-tick" style="fill:${ab.col};font-weight:700">${ab.afterVal}</text>`;
     });
 
     // Panel b: EdgeGuard Anti-DDoS Lifecycle & Fixed Memory Architecture
@@ -739,7 +740,7 @@
 
     out += `<rect x="${bx}" y="138" width="${bw}" height="76" rx="3" fill="${cssVar("--teal-soft")}" stroke="${C.teal}" stroke-width="1.2"/>`;
     out += `<text x="${bx + 12}" y="157" class="svg-val" style="fill:${C.teal}">${isZh ? "后续洪泛包 (Packet #2..∞)：零 CGO · 零分词 · 零分配极速短路" : "Subsequent Flood Packets (#2..∞): Zero-CGO, Zero-Parse, Zero-Alloc Cutoff"}</text>`;
-    out += `<text x="${bx + 12}" y="175" class="svg-tick" style="font-weight:700">1-Core: 42.73 ns/op (23.4M QPS)  |  20-Core Same Hot IP: 207.2 ns/op (4.83M QPS)</text>`;
+    out += `<text x="${bx + 12}" y="175" class="svg-tick" style="font-weight:700">1-Core: 42.7 ns (M1) / 116.0 ns (Xeon)  |  20c Same Hot IP: 207.2 ns</text>`;
     out += `<text x="${bx + 12}" y="193" class="svg-sub">${isZh ? "分布式多源僵尸网络均匀散列至 64 个 FNV-1a 分片 → 整机短路能力 > 1 亿 QPS" : "Distributed multi-IP botnet across 64 FNV-1a shards → >100M QPS node cutoff capacity"}</text>`;
 
     out += `<rect x="${bx}" y="226" width="${bw}" height="52" rx="3" fill="${C.alt}" stroke="${C.rule}" stroke-width="1"/>`;
@@ -755,7 +756,7 @@
   function renderTables() {
     const isZh = lang() === "zh";
 
-    // Table 1: 8 Full-Stack Models Holdout
+    // Table 1: Full-Stack Models Holdout
     const tModels = document.getElementById("tbl-models-body");
     if (tModels) {
       let html = HOLDOUT_MODELS.map(function (d) {
@@ -772,14 +773,14 @@
         </tr>`;
       }).join("");
       html += `<tr class="row-total">
-        <td>${isZh ? "内置 5 个生产 .svmodel 制品合计 (61 类全栈标签)" : "5 Embedded Production .svmodel Artifacts Combined (61 Classes)"}</td>
-        <td class="num-col">61</td>
-        <td class="num-col">7,810 / 1,733</td>
-        <td class="num-col col-ok">98.77–100%</td>
-        <td class="num-col col-hi">0.9877–1.00</td>
-        <td class="num-col col-ok">0.00% (0/1,006)</td>
-        <td class="num-col col-ok">0.00% (0/166)</td>
-        <td class="num-col col-hi">287.7 KB</td>
+        <td>${isZh ? "内置 5 个生产 .svmodel 制品合计 (63 训练类 + 开集拒识)" : "5 Embedded Production .svmodel Artifacts Combined (63 Trained + Open-Set)"}</td>
+        <td class="num-col">63+1</td>
+        <td class="num-col">191,465 / 1,819</td>
+        <td class="num-col col-ok">99.32–100%</td>
+        <td class="num-col col-hi">0.9922–1.00</td>
+        <td class="num-col col-ok">0.00% (0/1,051)</td>
+        <td class="num-col col-ok">0.00% (0/211)</td>
+        <td class="num-col col-hi">367.8 KB</td>
       </tr>`;
       tModels.innerHTML = html;
     }
@@ -803,20 +804,20 @@
         <td class="num-col">7</td>
         <td class="num-col col-ok">0.38%</td>
         <td><code>Tier=T0_Benign</code></td>
-        <td>${isZh ? "99.62% 特异度 · 零训练模板接触" : "99.62% specificity · zero overlap with trainer"}</td>
+        <td>${isZh ? "99.62% 特异度 · source_code/structured 双 0.00%" : "99.62% specificity · 0.00% FPR on source_code & structured"}</td>
       </tr>
       <tr class="row-total">
-        <td>${isZh ? "红队反夹带对抗载荷 (Suricata/SecRule/YARA/Regex 外壳伪装)" : "Red-Team Wrapper Anti-Smuggling Adversarial Suite"}</td>
+        <td>${isZh ? "红队反夹带对抗载荷 (Suricata/SecRule/YARA/Regex/爬虫外壳)" : "Red-Team Wrapper Anti-Smuggling Adversarial Suite"}</td>
         <td class="num-col">32</td>
         <td class="num-col col-ok">32 / 32 TP</td>
         <td class="num-col col-hi">100.0% Recall</td>
         <td><code>IsAttack=true</code></td>
-        <td>${isZh ? "0 绕过 · 引号感知括号深度校验阻止规则外壳洗白攻击" : "0 bypasses · quote-aware depth check blocks wrapper laundering"}</td>
+        <td>${isZh ? "0 绕过 · 引号感知括号深度与爬虫反夹带门控阻止外壳洗白" : "0 bypasses · quote-aware depth & crawler anti-smuggling guards"}</td>
       </tr>`;
       tFpr.innerHTML = html;
     }
 
-    // Table 3: 14-Family Wild Recall & FNR
+    // Table 3: 14-Family Wild Recall, Third-Party WAF & HF Unseen Suite
     const tRec = document.getElementById("tbl-recall-body");
     if (tRec) {
       let html = WILD_RECALL_14.map(function (d) {
@@ -835,20 +836,50 @@
         <td><code>Long-Doc Needle (5–48KB)</code></td>
         <td>${isZh ? "跨家族中后段非围栏夹带" : "Mid/Tail Non-Fenced Injection"}</td>
         <td class="num-col">200</td>
-        <td class="num-col col-ok">192 (194 loc)</td>
-        <td class="num-col">8 (6 loc)</td>
-        <td class="num-col col-ok">96.0% / 97.0%</td>
-        <td class="num-col">4.00%</td>
+        <td class="num-col col-ok">197 (196 loc)</td>
+        <td class="num-col">3 (4 loc)</td>
+        <td class="num-col col-ok">98.5% / 98.0%</td>
+        <td class="num-col">1.50%</td>
         <td>${isZh ? "精确返回异常段落字节偏移 [ByteStart, ByteEnd)" : "Returns exact [ByteStart, ByteEnd) byte span"}</td>
+      </tr>
+      <tr class="row-subtotal">
+        <td><code>Wallarm GoTestWAF</code></td>
+        <td>${isZh ? "第三方未见 WAF 绕过集" : "Third-Party Unseen WAF"}</td>
+        <td class="num-col">114 (+47 ben)</td>
+        <td class="num-col col-ok">112 (0 FP)</td>
+        <td class="num-col">2</td>
+        <td class="num-col col-ok">98.25%</td>
+        <td class="num-col">1.75%</td>
+        <td>${isZh ? "精确家族 86.84% · 良性 FPR 0.00% (0/47)" : "Exact family 86.84% · Benign FPR 0.00% (0/47)"}</td>
+      </tr>
+      <tr class="row-subtotal">
+        <td><code>Nemesida WAF Bypass</code></td>
+        <td>${isZh ? "第三方未见 WAF 绕过集" : "Third-Party Unseen WAF"}</td>
+        <td class="num-col">511 (+7 ben)</td>
+        <td class="num-col col-ok">488 (0 FP)</td>
+        <td class="num-col">23</td>
+        <td class="num-col col-ok">95.50%</td>
+        <td class="num-col">4.50%</td>
+        <td>${isZh ? "精确家族 83.95% · 良性 FPR 0.00% (0/7)" : "Exact family 83.95% · Benign FPR 0.00% (0/7)"}</td>
+      </tr>
+      <tr class="row-subtotal">
+        <td><code>Official HF Test (5 sets)</code></td>
+        <td>${isZh ? "10,160 官方未见 HF 测试" : "10,160 Official HF Test"}</td>
+        <td class="num-col">7,310 (+2,850 ben)</td>
+        <td class="num-col col-ok">5,461 (16 FP)</td>
+        <td class="num-col">1,849</td>
+        <td class="num-col col-hi">74.71%</td>
+        <td class="num-col">25.29%</td>
+        <td>${isZh ? "Binary Prec 99.71% · FPR 0.56% · T3+T4 Prec 99.90%" : "Binary Prec 99.71% · FPR 0.56% · T3+T4 Prec 99.90%"}</td>
       </tr>
       <tr class="row-total">
         <td colspan="2">${isZh ? "wild_holdout 14 大真实攻击家族总计" : "wild_holdout All 14 Unseen Attack Families Total"}</td>
         <td class="num-col">1,709</td>
-        <td class="num-col col-ok">1,584</td>
-        <td class="num-col">125</td>
-        <td class="num-col col-hi">92.69%</td>
-        <td class="num-col">7.31%</td>
-        <td>${isZh ? "余 125 条短模糊词由 EdgeGuard 会话滑窗 + 256d NDR 锁定" : "Remaining bare fuzz words caught at session layer by EdgeGuard"}</td>
+        <td class="num-col col-ok">1,597</td>
+        <td class="num-col">112</td>
+        <td class="num-col col-hi">93.45% (Exact 84.79%)</td>
+        <td class="num-col">6.55%</td>
+        <td>${isZh ? "余 112 条孤立短模糊词由 EdgeGuard 会话滑窗 + 256d NDR 锁定" : "Remaining bare fuzz words caught at session layer by EdgeGuard"}</td>
       </tr>`;
       tRec.innerHTML = html;
     }
