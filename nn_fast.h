@@ -55,6 +55,15 @@ typedef struct {
     const float* v3W3;       // [mlpOut * H2]
     const float* v3B3;       // [mlpOut]
     const float* v3SubUnit;  // [mlpOut * v3SubK * H2] (row-normalized unit sub-centers)
+
+    // Optional Matryoshka Oblivious GBDT residual forest + Neyman-Pearson class bias
+    int32_t treeCount;
+    int32_t treeDepth;
+    int32_t treeClasses;
+    const uint16_t* treeFeatIdx; // [treeCount * treeDepth]
+    const float* treeThresholds; // [treeCount * treeDepth]
+    const float* treeLeafValues; // [treeCount * (1 << treeDepth) * treeClasses]
+    const float* classBias;      // [mlpOut] or NULL
 } sv_infer_ctx_t;
 
 typedef struct {
@@ -136,6 +145,7 @@ typedef struct {
     const float* classW;        // [C]
     const float* logPrior;      // [C]
     const uint8_t* isAttack;    // [C]
+    const float* confusePenalty; // [C * C] asymmetric confusion repulsion matrix or NULL
 
     // Parameters (read-only during batch gradient accumulation)
     const float* crossV;

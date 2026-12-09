@@ -90,3 +90,41 @@ func TestBinaryEvaluationCountsWrongFamilyAsDetected(t *testing.T) {
 	}
 	t.Fatal("expected a built-in attack prediction")
 }
+
+func TestNeymanPearsonBiasCalibrationAndCoresetDedup(t *testing.T) {
+	model, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cal := []Sample{
+		NewPayloadSample2x(ClassSQLi, "1' UNION ALL SELECT username,password FROM users-- ", false),
+		NewPayloadSample2x(ClassOpenRedirect, "redirect=https://evil.example.com/phish", false),
+		NewPayloadSample2x(ClassBenignCodeJS, "function initTable(el){return el.querySelector('table.select')||null;}", true),
+		NewPayloadSample2x(ClassBenignNaturalText, "Monthly financial reconciliation report for Q4 operations.", false),
+	}
+	before := Evaluate(model, cal)
+	tuned, err := model.CalibrateNeymanPearsonBiases(cal)
+	if err != nil {
+		t.Fatalf("CalibrateNeymanPearsonBiases: %v", err)
+	}
+	if tuned == model {
+		t.Fatal("expected cloned model from CalibrateNeymanPearsonBiases")
+	}
+	after := Evaluate(tuned, cal)
+	if after.BenignFP > before.BenignFP || after.HardNegFP > before.HardNegFP {
+		t.Fatalf("Neyman-Pearson constraint violated: BenignFP %d -> %d, HardNegFP %d -> %d",
+			before.BenignFP, after.BenignFP, before.HardNegFP, after.HardNegFP)
+	}
+
+	// Verify CoresetDedupThreshold returns inner threshold on confident interior and boundary threshold on gray zone
+	vClean := EmbedPayload2xString("Monthly financial reconciliation report for Q4 operations.")
+	pClean := tuned.PredictFast2x(vClean)
+	if thr := CoresetDedupThreshold(pClean, vClean, 0.975, 0.999); thr != 0.975 {
+		t.Fatalf("expected inner cos 0.975 on clean interior prose, got %.4f (atkProb=%.4f)", thr, pClean.AttackProb)
+	}
+	pGray := pClean
+	pGray.AttackProb = 0.42
+	if thr := CoresetDedupThreshold(pGray, vClean, 0.975, 0.999); thr != 0.999 {
+		t.Fatalf("expected boundary cos 0.999 in gray zone AttackProb=0.42, got %.4f", thr)
+	}
+}

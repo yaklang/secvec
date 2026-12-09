@@ -26,9 +26,10 @@ type v3TrainParams struct {
 	HardNegBoost, MatWeight  float32
 	DistillAlpha, DistillT   float32
 
-	ClassW   []float32
-	LogPrior []float32
-	IsAttack []uint8
+	ClassW         []float32
+	LogPrior       []float32
+	IsAttack       []uint8
+	ConfusePenalty []float32
 
 	CrossV, CrossU, CrossB []float32
 	W1, B1, W2, B2, W3, B3 []float32

@@ -52,3 +52,112 @@ func TestIPv6AuthorityUsesAddressScope(t *testing.T) {
 		}
 	}
 }
+
+func TestCleanSegmentResetsReusedEncodingCounters(t *testing.T) {
+	eng := getRulesEngine()
+	ws := eng.acquireWorkspace()
+	defer eng.releaseWorkspace(ws)
+	clean := []byte("delivery window for store orders")
+	span := SegmentSpan{End: len(clean)}
+	for _, reuse := range []bool{false, true} {
+		ws.cv.evasionUnicodeHits = 3
+		ws.cv.normLen = 9
+		var summary segmentSummary
+		vec := evaluateSegmentVector(eng, ws, clean, clean, span, 0, SensitivityBalanced, false, 0, false, reuse, &summary)
+		if vec[DimEvasionUnicodeSplit] != 0 || ws.cv.evasionUnicodeHits != 0 || ws.cv.normLen != 0 {
+			t.Fatalf("clean input inherited encoding counters, reuse=%t", reuse)
+		}
+	}
+}
+
+func TestFastCleanAlphaIdentBitIdentity(t *testing.T) {
+	eng := getRulesEngine()
+	ws := eng.acquireWorkspace()
+	defer eng.releaseWorkspace(ws)
+
+	samples := []string{
+		"a", "id", "ok", "v1", "en-US", "zh_CN", "paid", "laptop", "status", "keyword",
+		"created_at", "active_orders", "true", "false", "TRUE", "FALSE", "Bearer", "GET", "POST",
+		"deadbeef01234567", "TokenAbCdEf123456789", "order_item_2026_v2", "user-profile-header",
+		"whoami", "sqlmap", "select0", "select-1", "googlebot", "ro0ab1234", "__proto__", "codemirror",
+		"webpackchunk", "_0x1234", "PD94bWw8c2NyaXB0", "eyJhbGciOiJIUzI1NiJ9", "-nop",
+	}
+	for i := 0; i < 512; i++ {
+		sum := sha256.Sum256([]byte(fmt.Sprintf("ident-seed-%d", i)))
+		const alpha = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+		ln := 1 + (int(sum[0]) % 23)
+		buf := make([]byte, ln)
+		for j := 0; j < ln; j++ {
+			buf[j] = alpha[int(sum[j+1])%len(alpha)]
+		}
+		samples = append(samples, string(buf))
+	}
+
+	for _, s := range samples {
+		raw := []byte(s)
+		got := EmbedPayload2x(raw)
+		var summary segmentSummary
+		want := evaluateSegmentVector(eng, ws, raw, raw, SegmentSpan{End: len(raw)}, 0, SensitivityBalanced, false, 0, true, false, &summary)
+		if got != want {
+			for d := 0; d < DimPVec2x; d++ {
+				if got[d] != want[d] {
+					t.Fatalf("ident %q (fast=%t) mismatch at dim %d: got=%g want=%g", s, isStrictCleanAlphaIdent(raw, eng), d, got[d], want[d])
+				}
+			}
+		}
+	}
+}
+
+func TestHTTPDissectPathEmbeddedURLAndPooling(t *testing.T) {
+	eng, err := NewDefaultEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	attacks := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{
+			name: "PathEmbeddedRawIMDS",
+			raw:  "GET /preview/http://169.254.169.254/latest/meta-data/iam/ HTTP/1.1\r\nHost: app.example.com\r\nUser-Agent: Mozilla/5.0\r\n\r\n",
+			want: Dim2xSubURLAuthorityRisk,
+		},
+		{
+			name: "PathEmbeddedMixedEncodedIMDS",
+			raw:  "GET /proxy/https%3A//169.254.169.254/latest/meta-data/ HTTP/1.1\r\nHost: app.example.com\r\nUser-Agent: Mozilla/5.0\r\n\r\n",
+			want: Dim2xSubURLAuthorityRisk,
+		},
+		{
+			name: "PathEmbeddedIPv6Loopback",
+			raw:  "GET /connect/[::1]/admin HTTP/1.1\r\nHost: app.example.com\r\nUser-Agent: Mozilla/5.0\r\n\r\n",
+			want: Dim2xSubURLAuthorityRisk,
+		},
+		{
+			name: "MultiParamOpenRedirectPooling",
+			raw:  "GET /auth/continue?client=portal&locale=en_US&theme=light&next=//evil.attacker.example/login HTTP/1.1\r\nHost: app.example.com\r\nUser-Agent: Mozilla/5.0\r\n\r\n",
+			want: Dim2xSubOpenRedirect,
+		},
+	}
+	for _, tc := range attacks {
+		rep := eng.AnalyzeHTTP([]byte(tc.raw), nil, FlowMeta{})
+		if rep.Dissection.Vec2x[tc.want] < 0.75 {
+			t.Fatalf("[%s] expected pooled dim %d >= 0.75, got %g", tc.name, tc.want, rep.Dissection.Vec2x[tc.want])
+		}
+		if rep.Dissection.Vec2x[Dim2xHTTPMaxParamAtk] < 0.70 {
+			t.Fatalf("[%s] expected Dim2xHTTPMaxParamAtk >= 0.70, got %g", tc.name, rep.Dissection.Vec2x[Dim2xHTTPMaxParamAtk])
+		}
+		if !rep.TopPayload.IsAttack || len(rep.ParamHits) == 0 {
+			t.Fatalf("[%s] expected attack ParamHit, got top=%s (%g) hits=%d", tc.name, rep.TopPayload.Label, rep.TopPayload.Confidence, len(rep.ParamHits))
+		}
+	}
+
+	benignPathURL := []byte("GET /preview/https://docs.example.org/guides/getting-started HTTP/1.1\r\nHost: app.example.com\r\nUser-Agent: Mozilla/5.0\r\n\r\n")
+	benRep := eng.AnalyzeHTTP(benignPathURL, nil, FlowMeta{})
+	if benRep.Dissection.Vec2x[Dim2xSubURLAuthorityRisk] != 0 || benRep.TopPayload.IsAttack {
+		t.Fatalf("unexpected alert on benign path-embedded doc URL: authRisk=%g top=%s", benRep.Dissection.Vec2x[Dim2xSubURLAuthorityRisk], benRep.TopPayload.Label)
+	}
+}
+
+
+

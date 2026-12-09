@@ -97,6 +97,7 @@ func buildCFastModel(m *Model) *cFastModel {
 
 	var offV2W1T, offV2B1, offV2W2T, offV2B2 uintptr
 	var offCrossV, offCrossVT, offCrossU, offCrossB, offV3W1, offV3W1T, offV3B1, offV3W2, offV3W2T, offV3B2, offV3W3, offV3B3, offV3Sub uintptr
+	var offTreeFeat, offTreeThr, offTreeLeaf, offClassBias uintptr
 
 	if headMode == 2 {
 		offV2W1T = alloc(uintptr(mlpInDim*m.MLP.HiddenDim) * 4)
@@ -121,6 +122,22 @@ func buildCFastModel(m *Model) *cFastModel {
 		offV3B3 = alloc(uintptr(mlpOut) * 4)
 		if v3.SubCenters > 0 && len(v3.SubUnit) >= mlpOut*v3.SubCenters*v3.Hidden2 {
 			offV3Sub = alloc(uintptr(mlpOut*v3.SubCenters*v3.Hidden2) * 4)
+		}
+	}
+	if headMode >= 2 && m.TreeV3 != nil && mlpOut > 0 {
+		tr := m.TreeV3
+		if len(tr.ClassBias) >= mlpOut {
+			offClassBias = alloc(uintptr(mlpOut) * 4)
+		}
+		if tr.NumTrees > 0 && tr.Depth > 0 && tr.Depth <= 10 && tr.OutClasses > 0 {
+			nLeaves := 1 << uint(tr.Depth)
+			if len(tr.FeatIdx) >= tr.NumTrees*tr.Depth &&
+				len(tr.Thresholds) >= tr.NumTrees*tr.Depth &&
+				len(tr.LeafValues) >= tr.NumTrees*nLeaves*tr.OutClasses {
+				offTreeFeat = alloc(uintptr(tr.NumTrees*tr.Depth) * 2)
+				offTreeThr = alloc(uintptr(tr.NumTrees*tr.Depth) * 4)
+				offTreeLeaf = alloc(uintptr(tr.NumTrees*nLeaves*tr.OutClasses) * 4)
+			}
 		}
 	}
 
@@ -251,6 +268,24 @@ func buildCFastModel(m *Model) *cFastModel {
 			ctx.v3SubK = 0
 		}
 	}
+	if headMode >= 2 && m.TreeV3 != nil && mlpOut > 0 {
+		tr := m.TreeV3
+		if offClassBias != 0 {
+			ctx.classBias = copyF32(offClassBias, tr.ClassBias, mlpOut)
+		}
+		if offTreeFeat != 0 && offTreeThr != 0 && offTreeLeaf != 0 {
+			nSplits := tr.NumTrees * tr.Depth
+			nLeaves := 1 << uint(tr.Depth)
+			ctx.treeCount = C.int32_t(tr.NumTrees)
+			ctx.treeDepth = C.int32_t(tr.Depth)
+			ctx.treeClasses = C.int32_t(tr.OutClasses)
+			featDst := ptrAt(offTreeFeat)
+			C.memcpy(featDst, unsafe.Pointer(&tr.FeatIdx[0]), C.size_t(nSplits*2))
+			ctx.treeFeatIdx = (*C.uint16_t)(featDst)
+			ctx.treeThresholds = copyF32(offTreeThr, tr.Thresholds, nSplits)
+			ctx.treeLeafValues = copyF32(offTreeLeaf, tr.LeafValues, tr.NumTrees*nLeaves*tr.OutClasses)
+		}
+	}
 
 	cm := &cFastModel{slab: slab, ctx: ctx}
 	runtime.SetFinalizer(cm, func(c *cFastModel) {
@@ -338,9 +373,10 @@ type v3TrainParams struct {
 	HardNegBoost, MatWeight  float32
 	DistillAlpha, DistillT   float32
 
-	ClassW   []float32
-	LogPrior []float32
-	IsAttack []uint8
+	ClassW         []float32
+	LogPrior       []float32
+	IsAttack       []uint8
+	ConfusePenalty []float32
 
 	CrossV, CrossU, CrossB []float32
 	W1, B1, W2, B2, W3, B3 []float32
@@ -408,6 +444,7 @@ func runCV3TrainChunk(
 	cCtx.classW = pinF(p.ClassW)
 	cCtx.logPrior = pinF(p.LogPrior)
 	cCtx.isAttack = pinU8(p.IsAttack)
+	cCtx.confusePenalty = pinF(p.ConfusePenalty)
 
 	cCtx.crossV = pinF(p.CrossV)
 	cCtx.crossU = pinF(p.CrossU)

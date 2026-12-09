@@ -212,3 +212,58 @@ func TestCrawlerIdentityPublisherHoldout(t *testing.T) {
 		}
 	}
 }
+
+func TestFlowCorpusRouteGroupIsolation(t *testing.T) {
+	dir := t.TempDir()
+	validPath := filepath.Join(dir, "flows.jsonl")
+	rows := []externalFlowEntry{
+		{
+			ID: "f1", RouteGroup: "rg_train_1", Split: "train",
+			RawReq: "GET /api/v1/orders?page=1 HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+			RawResp: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}",
+			LatencyMs: 12, ReqClass: secvec.ReqDataQuery, RespClass: secvec.RespNormalAPI, TfcClass: secvec.TfcNormalAPIClient,
+		},
+		{
+			ID: "f2", RouteGroup: "rg_hold_1", Split: "holdout",
+			RawReq: "GET /.env HTTP/1.1\r\nHost: target.example.com\r\nUser-Agent: nuclei/3.2\r\n\r\n",
+			RawResp: "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nNot Found",
+			LatencyMs: 4, ReqClass: secvec.ReqDebugMetadata, RespClass: secvec.RespBizError, TfcClass: secvec.TfcReconScan,
+		},
+	}
+	f, err := os.Create(validPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc := json.NewEncoder(f)
+	for _, r := range rows {
+		if err := enc.Encode(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = f.Close()
+
+	reqTr, reqHo, respTr, respHo, tfcTr, tfcHo, err := loadFlowCorpusParallel(validPath)
+	if err != nil {
+		t.Fatalf("loadFlowCorpusParallel valid: %v", err)
+	}
+	if len(reqTr) != 2 || len(reqHo) != 2 || len(respTr) != 1 || len(respHo) != 1 || len(tfcTr) != 1 || len(tfcHo) != 1 {
+		t.Fatalf("unexpected sample counts: req=%d/%d resp=%d/%d tfc=%d/%d",
+			len(reqTr), len(reqHo), len(respTr), len(respHo), len(tfcTr), len(tfcHo))
+	}
+
+	// Leaking the same route_group across train and holdout MUST fail
+	leakPath := filepath.Join(dir, "leak.jsonl")
+	rows[1].RouteGroup = "rg_train_1"
+	lf, err := os.Create(leakPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lenc := json.NewEncoder(lf)
+	for _, r := range rows {
+		_ = lenc.Encode(r)
+	}
+	_ = lf.Close()
+	if _, _, _, _, _, _, err := loadFlowCorpusParallel(leakPath); err == nil {
+		t.Fatal("expected error on route_group leakage across train and holdout")
+	}
+}

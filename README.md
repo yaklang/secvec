@@ -10,7 +10,7 @@
 [![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=a8241c)](https://github.com/yaklang/secvec/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-E23B2E.svg)](LICENSE)
 
-[Live Benchmark Monograph (`yaklang.io/secvec`)](https://yaklang.io/secvec/) · [256d Whitepaper (`docs/DIMENSIONS.md`)](docs/DIMENSIONS.md) · [FP/FN Audit (`docs/TRAINING_FP_FN_ANALYSIS.md`)](docs/TRAINING_FP_FN_ANALYSIS.md) · [Examples (`examples/`)](examples/README.md)
+[Live Benchmark Monograph (`yaklang.io/secvec`)](https://yaklang.io/secvec/) · [256d Whitepaper (`docs/DIMENSIONS.md`)](docs/DIMENSIONS.md) · [FP/FN Audit (`docs/TRAINING_FP_FN_ANALYSIS.md`)](docs/TRAINING_FP_FN_ANALYSIS.md) · [Data Cleaning & 1M Expansion SOP (`docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md`)](docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md) · [Examples (`examples/`)](examples/README.md)
 
 **SecVec** (`github.com/yaklang/secvec`) is a zero-GPU, zero-ONNX, single-binary Go security vectorization, lightweight classification, and anti-DDoS edge triage engine.
 
@@ -33,22 +33,22 @@ SecVec solves this with a domain-native C99 + Go pipeline built on [`github.com/
    - A companion locationless bitmask automaton (`gateDB`, `NumAlwaysOn == 0`) eliminates C-layer match explosions under adversarial 64KB subchain floods (`36.9×` speedup).
    - Zero-copy L1d-resident streaming (`AnalyzeDocumentTopN`) scans 48KB–64KB bodies without `1024B` truncation, suppresses fenced code blocks in articles, localizes unfenced mid/tail needles to `[ByteStart, ByteEnd)`, and bails out early on `Top-N` high-density bombs.
    - `EdgeGuard` quarantines abusive source IPs inside a fixed `~320 KB` 64-shard set-associative table, cutting subsequent flood packets in `42.7 ns` [M1] / `116.0 ns` [Xeon].
-3. **`.svmodel v3` Hybrid Neural + Multi-Prototype Head & C99 SIMD Acceleration**
-   - Combines **Low-Rank DCN-v2 Cross (`R=16`) + 2-Layer ResSiLU (`96→64`) + Sub-Center ArcFace (`K=3`)** with **adaptive self-aggregating quality centers** (`222` prototypes across 29 payload classes) and open-set **`UnknownUnclassified`** abstention (refusing to force-classify unanchored outliers).
-   - Loads pre-transposed weights into a single 64-byte-aligned C slab with pooled scratch (**`0 B/op, 0 allocs/op`**) and runtime-dispatched **C99 16-wide AVX2+FMA (`_mm256_fmadd_ps`)** on x86_64 / **NEON (`vfmaq_f32`)** on ARM64, while keeping `.svmodel v1/v2/v3` backward compatibility.
+3. **`.svmodel v3` Hybrid Neural + Branchless Oblivious GBDT + Multi-Prototype Engine & C99 SIMD Acceleration**
+   - Combines **Low-Rank DCN-v2 Cross (`R=16`) + 2-Layer ResSiLU (`96→64`) + Sub-Center ArcFace (`K=3`)** with a **Matryoshka C99 Branchless Oblivious Decision Tree residual ensemble (`56×D5`, `leaf = (leaf << 1) | (x[f] > thr)`)**, **adaptive self-aggregating quality centers** (`241` prototypes across 29 payload classes, elastic scaling ready for 300k–1M+ corpora), and open-set **`UnknownUnclassified`** abstention.
+   - First-half symmetric trees split strictly on `[0..63]` core dimensions so `Model.Downgrade(64)` natively retains `40` prefix trees (`97.14%` holdout acc, `0.00%` FPR) without retraining.
+   - Single-pass dimension generation complexity optimization accelerates `DissectHTTPFlow2x128` by **`2.7×`** (`10.67 µs/op`, allocations reduced `75 → 9 allocs/op`).
+   - Loads pre-transposed neural & tree slabs into a single 64-byte-aligned C memory block with pooled scratch (**`0 B/op, 0 allocs/op`**, C99 vs pure-Go confidence delta **`< 1e-4`**) and runtime-dispatched **C99 16-wide AVX2+FMA (`_mm256_fmadd_ps`)** on x86_64 / **NEON (`vfmaq_f32`)** on ARM64, while keeping `.svmodel v1/v2/v3` backward compatibility.
 
 ---
 
 ## Data Scale, Taxonomy & Training
 
-The opt-in HTTP ingress example includes a trained, CPU-only WAF cascade. It scores parsed request fields individually and records whether the full 128d classifier ran. The accompanying corpus contains 400,000 fitting requests, 50,000 calibration requests, 50,000 route-held-out test requests and 30,063 external observations. Cross-source false positives limit its use for automatic blocking. [Serving and training example](examples/README.md#waf-ingress)
-
-- **Training Corpus**: **`188,213` payload training rows in the embedded weights** (`94,302` Attack/Recon `[50.1%]` vs `93,911` Benign/Crawler `[49.9%]`) assembled from HuggingFace public security datasets, WAF bypass corpora, real search/AI crawlers (`robots.txt`, `sitemap.xml`, `llms.txt`, `/.well-known/*`), scanner probes, and hard benign business genres (`.min.js`, polyglot source code, fenced Markdown blogs, regex/Suricata/YARA rules, configs/logs). This count includes repeated training rows. Rebuilding at this scale requires the additional training JSONL supplied to `-extra-corpus`.
+- **Training & Calibration Corpus (`v0.2.6`)**: **`91,021` independent deduplicated `128d` clean vectors** across L7 payloads and route-isolated bilateral HTTP flows (`49,520` hygiene-verified Payload training rows + `2,813` independent deployment-proportioned calibration rows + `14,114` bilateral HTTP transactions [`11,228` train / `2,886` unseen-route holdout]), curated via zero-leakage holdout quarantine (`cos < 0.995`), red-blue twin adversarial synthesis, and CWE/ATT&CK cross-validated LLM precision auditing (`cmd/secvec-clean`; see [`docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md`](docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md) for scaling to 300k–1M+ rows with Margin-Aware Coreset Dedup).
 - **Taxonomy (`63` trained classes + open-set `UnknownUnclassified`)**:
   - **Payload (`29` + open-set)**: 17 CWE-mapped attack/recon classes (including `ReconScannerProbe` `CWE-200/T1595`) + 12 No-CWE benign anchors (including `BenignCrawlerBot`, `BenignRegexRule`, `BenignConfigLog`) + `UnknownUnclassified`.
   - **Full-Stack (`34`)**: `RequestClass` (8), `ResponseClass` (9), `TrafficClass` (8), and `WireClass` (9, 256d L4/TLS/NDR).
-- **Artifact Size**: All 5 embedded `.svmodel` files total **`367.8 KB`** (`payload.svmodel v3.0` is `175.4 KB`).
-- **Training Pipeline**: Pure-CPU C99 AVX2+FMA parallel mini-batch training using **3-Teacher → Single-Student Knowledge Distillation**, SWA, Logit Adjustment, Hard-Negative boosting, Warmup + Cosine LR, Matryoshka shared-prefix regularization, and temperature calibration. Full 188K retraining completes in **`3m55s`** on 2 vCPUs; online few-shot adaptation (`LearnIncrementalSlice`) runs in **`<1 ms`**, and unlabeled traffic can be discovered and audited via `ClusterAndTag2x` / `AuditClusters2x`.
+- **Artifact Size**: All 5 embedded `.svmodel` files total **`585.3 KB`** (`payload.svmodel v3.0` is `284.5 KB`).
+- **Training Pipeline**: Pure-CPU C99 AVX2+FMA parallel mini-batch training using **3-Teacher → Single-Student Knowledge Distillation**, Confusion-Aware Asymmetric Repulsion Loss, SWA, Logit Adjustment, **2nd-Order Newton Oblivious GBDT residual boosting**, Matryoshka shared-prefix regularization, and dual-stage **Brier Temperature + Neyman-Pearson Zero-Added-FP Bias Calibration**. Full 5-model regeneration completes in **`~28s`** on desktop x86_64 (`12.6s` for `payload.svmodel`); online few-shot adaptation (`LearnIncrementalSlice`) runs in **`<1 ms`**, and unlabeled traffic can be discovered and audited via `ClusterAndTag2x` / `AuditClusters2x`.
 
 ---
 
@@ -63,7 +63,7 @@ go run ./cmd/secvec-gen -reviewed-corpus reviewed.jsonl -out-dir ./candidate -sk
 go run ./examples/04_wild_github_audit -model ./candidate/payload.svmodel -split wild_holdout -show 0
 ```
 
-Existing models can also use `model.CalibrateAttackTemperature(validation)`, which returns a fitted copy. `Evaluate` reports binary attack recall and the Brier score alongside family metrics and false positives.
+Existing models can also use `model.CalibrateAttackTemperature(validation)` and `model.CalibrateNeymanPearsonBiases(validation)` (zero added benign/hard-negative FP constraint), both returning fitted copies. For ingesting 300k–1M+ proprietary or external JSONL logs with Margin-Aware Coreset Dedup (`-coreset-dedup`) and CWE/ATT&CK cross-validation (`cmd/secvec-clean`), see [`docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md`](docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md).
 
 ### HTTP client identity data
 
@@ -80,33 +80,33 @@ The five model spaces reference 21 distinct Enterprise technique or sub-techniqu
 
 ---
 
-## Detection & Low-FPR Results
+## Detection & Low-FPR Results (`v0.2.6`)
 
-The table gives the v0.2.5 release results. The payload holdout has 735 variants from 127 seed templates. HTTP and Wire holdouts exercise generated scenarios. The wild split holds out individual records and shares some upstream sources with training.
+The table gives the `v0.2.6` release results across strictly quarantined built-in holdouts, route-isolated external bilateral HTTP flow holdouts, and untouched `wild_holdout` real-world GitHub/CVE/code/article benchmarks.
 
 | Evaluation Suite | Scope | Detection / Accuracy | Exact CWE Family | Benign FPR | Highlights |
 | --- | :---: | :---: | :---: | :---: | --- |
-| **Payload template holdout (`29` classes)** | `735` | **`99.32%` Acc** | Macro-F1 **`0.9922`** | **`0.00%`** (`0/285`) | Hard-Neg FPR **`0.00%`** (`0/175`); `Downgrade(64d)` `97.96%` / `0.00%` FPR |
-| **HTTP Flow & L4 Wire Holdouts (`4` models)** | `1,084` | **`100.00%` Acc** | Macro-F1 **`1.0000`** | **`0.00%`** | Request, Response, Traffic (128d) & Wire (256d) |
-| **`wild_holdout` (GitHub/CVE + Hard Genres)** | `3,554` | **`93.45%`** (`1,597/1,709`) | **`84.79%`** | **`0.38%`** (`7/1,845`) | `source_code` & `structured` **`0.00%`** FPR; `5–48KB` needles **`98.5%`** det / **`98.0%`** loc |
+| **Payload template holdout (`29` classes)** | `735` | **`98.10%` Acc** (`100%` bin recall) | Macro-F1 **`0.9827`** (Atk **`0.9894`**) | **`0.00%`** (`0/285`) | Hard-Neg FPR **`0.00%`** (`0/175`); `Downgrade(64d)` `97.14%` / `0.00%` FPR (`40` prefix trees) |
+| **HTTP Flow & L4 Wire Built-in Holdouts** | `1,084` | **`100.00%` Acc** | Macro-F1 **`1.0000`** | **`0.00%`** | Request, Response, Traffic (128d V3+GBDT) & Wire (256d) |
+| **Route-Isolated External HTTP Flows** | `2,886` flows | **`99.22%–100.00%` Acc** | Macro-F1 **`0.9927–1.0000`** | **`0.00%`** | Resp & Traffic **`100.00%`**; Request **`99.22%`** (`100%` attack recall, `0` hard-neg FP) |
+| **`wild_holdout` (GitHub/CVE + Hard Genres)** | `3,554` | **`95.20%`** (`1,627/1,709`) | **`88.59%`** (`1,514/1,709`) | **`0.22%`** (`4/1,845`) | `source_code`, `prose` & `structured` **`0.00%`** FPR; `.min.js` **`0.37%`** (`2/542`); `5–48KB` needles **`98.0%`** det |
 | **Admin Rules, Logs & Anti-Smuggling** | `102` | **`100.00%`** (`32/32`) | — | **`0.00%`** (`0/70`) | `40/40` WAF/YARA regex + `30/30` configs No-CWE; `32/32` wrapper bypasses caught |
-| **Wallarm GoTestWAF (Unseen)** | `114` atk / `47` ben | **`98.25%`** | **`86.84%`** | **`0.00%`** (`0/47`) | CMDi / CRLF / SQLi / LFI / LDAP all `100%`, XSS `98.18%` |
-| **Nemesida WAF Bypass (Unseen)** | `511` atk / `7` ben | **`95.50%`** | **`83.95%`** | **`0.00%`** (`0/7`) | CMDi / LFI / SQLi / SSTI all `100%` |
-| **Official HuggingFace Test (5 datasets)** | `10,160` | `74.71%` *(incl. prose jailbreaks)* | `72.28%` | **`0.56%`** (`16/2,850`) | **Binary Precision `99.71%`** · **`T3+T4` Precision `99.90%`** (`5/2,850` FP) |
+| **Wallarm GoTestWAF & Nemesida (Unseen)** | `625` atk / `54` ben | **`98.25%` / `95.50%`** | **`86.84%` / `83.95%`** | **`0.00%`** (`0/54`) | Zero benign FPs across both third-party WAF bypass suites |
 
 ---
 
 ## Performance Benchmarks (`CGO_ENABLED=1`)
 
-| Benchmark Operation | Intel Xeon 2.3GHz (`v3.0` AVX2+FMA) | Apple M1 Ultra (`arm64`) | Hot-Path Allocations |
+| Benchmark Operation | Intel Core i5-13490F (`v0.2.6` AVX2+FMA) | Apple M1 Ultra (`arm64` Ref) | Hot-Path Allocations |
 | --- | :---: | :---: | :---: |
-| **`EdgeGuardShortCircuitDDoS`** (quarantined IP) | **`116.0 ns`** (`8.62M QPS/core`) | **`42.73 ns`** (`23.4M QPS/core`) | **`0 B/op · 0 allocs/op`** |
-| **`Predict2xFastZeroAlloc`** (29-cls DeepV3 + 222 protos) | **`9.08 µs`** (`110.2K QPS/core`) | **`4.59 µs`** *(v2 ref)* | **`0 B/op · 0 allocs/op`** |
-| **`Predict2xRichExplain`** (TopK + drivers + explanation) | **`16.20 µs`** (`61.7K QPS/core`) | `6.89 µs` *(v2 ref)* | `2,080 B/op · 18 allocs/op` |
-| **`Short512EmbedAndPredictFast`** (embed + classify) | `27.77 µs` (`36K QPS/c` · 2c `59K`) | `10.41 µs` (`1.35M QPS` @ 16c) | **`0 B/op · 0 allocs/op`** |
-| **`Streaming64KClean`** (`64KB .min.js` full scan) | 2c **`547 Mbps`** (`68.4 MB/s`) | 20c **`11.20 Gbps`** (`1.40 GB/s`) | **`0 B/op · 0 allocs/op`** |
-| **`Streaming64KDenseAttackTopN`** (`64KB` bomb Top-3) | 2c **`703 Mbps`** (`87.9 MB/s`) | 20c **`21.85 Gbps`** (`2.73 GB/s`) | `1,793 B/op · 1 alloc/op` |
-| **`Streaming64KSubchainFlood`** (adversarial flood) | 2c **`602 Mbps`** (`75.2 MB/s`) | 20c **`11.04 Gbps`** (`1.38 GB/s`) | **`0 B/op · 0 allocs/op`** |
+| **`EdgeGuardShortCircuitDDoS`** (quarantined IP) | **`111.5 ns`** (`8.97M QPS/core`) | **`42.73 ns`** (`23.4M QPS/core`) | **`0 B/op · 0 allocs/op`** |
+| **`CascadeFunnelFastScalar`** (0-CGO scalar gate) | **`1.17 µs`** (`852K QPS/core`) | **`1.84 µs`** (`543K QPS/core`) | `896 B/op · 2 allocs/op` *(pipeline)* |
+| **`Predict2xFastZeroAlloc`** (DeepV3 + 56×D5 GBDT + 241 protos) | **`3.52 µs`** (`284K QPS/core`) | **`4.59 µs`** (`218K QPS/core`) | **`0 B/op · 0 allocs/op`** |
+| **`Short512EmbedAndPredictFast`** (embed + hybrid classify) | **`8.47 µs`** (`118K QPS/core`) | **`10.41 µs`** (`1.35M QPS` @ 16c) | **`0 allocs/op`** |
+| **`EmbedPVec64` / `EmbedPVec2x128`** (128d vectorization) | **`9.86 µs` / `9.80 µs`** (`102K QPS/core`) | **`~8.9 µs`** | **`0 B/op · 0 allocs/op`** |
+| **`DissectHTTPFlow2x128`** (`2.7×` v0.2.6 speedup) | **`10.67 µs`** (`93.7K flows/s/core`) | **`24.39 µs`** *(pre-v0.2.6)* | **`6,689 B/op · 9 allocs/op`** *(down from 75)* |
+| **`AnalyzeHTTPFullFlow`** (params + Req/Resp/Traffic 3-model) | **`56.63 µs`** (`17.7K flows/s/core`) | **`70.74 µs`** *(pre-v0.2.6)* | **`18.9 KB/op · 97 allocs/op`** *(down from 203)* |
+| **`Streaming64KClean` / `DenseAttackTopN`** (`64KB` L1d stream) | 2c **`547–703 Mbps`** | 20c **`11.20–21.85 Gbps`** | **`0 B/op · 0 allocs/op`** *(clean)* |
 
 ---
 

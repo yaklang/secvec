@@ -286,13 +286,31 @@ func (c *Chain) RunSlice(rawVec []float32) ChainVerdict {
 	if len(c.Stages) == 0 {
 		return out
 	}
-	out.Stages = make([]StageResult, 0, len(c.Stages))
 	var best Prediction
 	hasBest := false
 
 	for _, st := range c.Stages {
 		pred, wantStop := st.EvaluateSlice(rawVec)
+		stopNow := false
+		switch c.Policy {
+		case PolicyStopOnAttack:
+			stopNow = pred.IsAttack && (wantStop || pred.Confidence >= 0.52)
+		case PolicyCascade:
+			stopNow = wantStop
+		case PolicyRunAll:
+		}
 		if pred.Label != "" {
+			if stopNow && len(out.Stages) == 0 {
+				out.Stages = []StageResult{{
+					StageName:  st.Name(),
+					Prediction: pred,
+				}}
+				out.Final = pred
+				return out
+			}
+			if out.Stages == nil {
+				out.Stages = make([]StageResult, 0, len(c.Stages))
+			}
 			out.Stages = append(out.Stages, StageResult{
 				StageName:  st.Name(),
 				Prediction: pred,
@@ -302,19 +320,9 @@ func (c *Chain) RunSlice(rawVec []float32) ChainVerdict {
 				hasBest = true
 			}
 		}
-		switch c.Policy {
-		case PolicyStopOnAttack:
-			if pred.IsAttack && (wantStop || pred.Confidence >= 0.52) {
-				out.Final = pred
-				return out
-			}
-		case PolicyCascade:
-			if wantStop {
-				out.Final = pred
-				return out
-			}
-		case PolicyRunAll:
-			// Continue through all stages
+		if stopNow {
+			out.Final = pred
+			return out
 		}
 	}
 	if hasBest {
@@ -511,33 +519,35 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 	rep := FlowAnalysisReport{Dissection: fd}
 
 	if e.PayloadChain != nil {
-		var bestAtk, bestBenign, bestEval Prediction
-		hasAtk, hasBenign, hasEval := false, false, false
-		for _, p := range fd.Params {
+		var bestAtk, bestBenignFast, bestEvalFast Prediction
+		bestBenignIdx, bestEvalIdx := -1, -1
+		hasAtk := false
+		for idx := range fd.Params {
+			p := &fd.Params[idx]
 			if p.Location == LocHeader && p.Name == "user-agent" && !strings.ContainsAny(p.Value, "'\"${}<>;|`%\\") {
 				continue
 			}
-			// Pass full 128d p.Vec2x so Stage 1 sees [0..63] and Stage 2 sees [0..127] (including HTTP context!)
-			cv := e.PayloadChain.RunVec2x(p.Vec2x)
-			verdict := cv.Final
-			if !hasEval || verdict.Confidence > bestEval.Confidence {
-				bestEval = verdict
-				hasEval = true
+			// Zero-alloc fast screening across parameters; build rich TopK/TopDrivers/ExplanationCN only for hits & winning TopPayload!
+			verdict := e.PayloadChain.RunVec2xFast(p.Vec2x)
+			if bestEvalIdx < 0 || verdict.Confidence > bestEvalFast.Confidence {
+				bestEvalFast = verdict
+				bestEvalIdx = idx
 			}
 			if !verdict.IsAttack {
-				if !hasBenign || verdict.AttackProb > bestBenign.AttackProb {
-					bestBenign = verdict
-					hasBenign = true
+				if bestBenignIdx < 0 || verdict.AttackProb > bestBenignFast.AttackProb {
+					bestBenignFast = verdict
+					bestBenignIdx = idx
 				}
 			} else if verdict.Confidence >= 0.48 {
+				fullVerdict := e.PayloadChain.RunVec2x(p.Vec2x).Final
 				rep.ParamHits = append(rep.ParamHits, ParamHit{
 					Location: p.Location,
 					Name:     p.Name,
 					Value:    p.Value,
-					Verdict:  verdict,
+					Verdict:  fullVerdict,
 				})
-				if !hasAtk || verdict.Confidence > bestAtk.Confidence {
-					bestAtk = verdict
+				if !hasAtk || fullVerdict.Confidence > bestAtk.Confidence {
+					bestAtk = fullVerdict
 					hasAtk = true
 				}
 			}
@@ -549,10 +559,10 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 		}
 		if hasAtk {
 			rep.TopPayload = bestAtk
-		} else if hasBenign {
-			rep.TopPayload = bestBenign
-		} else if hasEval {
-			rep.TopPayload = bestEval
+		} else if bestBenignIdx >= 0 {
+			rep.TopPayload = e.PayloadChain.RunVec2x(fd.Params[bestBenignIdx].Vec2x).Final
+		} else if bestEvalIdx >= 0 {
+			rep.TopPayload = e.PayloadChain.RunVec2x(fd.Params[bestEvalIdx].Vec2x).Final
 		} else if len(fd.Params) > 0 {
 			meta := LookupClassMeta(ClassBenignAlphaIdent)
 			rep.TopPayload = Prediction{

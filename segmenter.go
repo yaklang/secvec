@@ -58,15 +58,17 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 	if maxSegBytes > 0 && maxSegBytes < fastCap {
 		fastCap = maxSegBytes
 	}
-	docMayHaveFences := bytes.Contains(raw, []byte("```")) || bytes.Contains(raw, []byte("~~~")) || containsPreTagFold(raw)
-	if n <= fastCap && !docMayHaveFences {
-		unclosedQ, bImb := checkFullLexicalImbalance(raw)
-		return append(dst, SegmentSpan{
-			Start: 0,
-			End:   n,
-			Kind:  SegKindPlain,
-		}), unclosedQ, bImb
+	if n <= fastCap {
+		hasFences, unclosedQ, bImb := fastInspectShortSegment(raw)
+		if !hasFences {
+			return append(dst, SegmentSpan{
+				Start: 0,
+				End:   n,
+				Kind:  SegKindPlain,
+			}), unclosedQ, bImb
+		}
 	}
+	docMayHaveFences := n <= fastCap || bytes.Contains(raw, []byte("```")) || bytes.Contains(raw, []byte("~~~")) || containsPreTagFold(raw)
 
 	hardMax := target * 2
 	if hardMax < defaultHardMaxSegmentBytes && maxSegBytes <= 0 {
@@ -507,8 +509,9 @@ func findSafeHardCut(raw []byte, segStart, pos, totalLen int) int {
 }
 
 var (
-	segQuoteSkipLUT [256]bool
-	segPlainSkipLUT [256]bool
+	segQuoteSkipLUT   [256]bool
+	segPlainSkipLUT   [256]bool
+	segFastInspectLUT [256]bool
 )
 
 func init() {
@@ -523,7 +526,129 @@ func init() {
 		default:
 			segPlainSkipLUT[i] = true
 		}
+		switch c {
+		case '\'', '"', '`', '~', '<', '/', '(', ')', '[', ']', '{', '}':
+			segFastInspectLUT[i] = false
+		default:
+			segFastInspectLUT[i] = true
+		}
 	}
+}
+
+// fastInspectShortSegment fuses Markdown/HTML fence detection ("```", "~~~", "<pre") and
+// string/comment-aware quote & bracket balance into a single LUT-accelerated pass for short inputs.
+func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, bracketImb int) {
+	n := len(raw)
+	inS, inD, inBT, esc := false, false, false, false
+	inLineC, inBlockC := false, false
+	rD, sD, cD, imb := 0, 0, 0, 0
+
+	for i := 0; i < n; {
+		if !inLineC && !inBlockC && !inS && !inD && !inBT {
+			for i < n && segFastInspectLUT[raw[i]] {
+				i++
+			}
+			if i >= n {
+				break
+			}
+		}
+		b := raw[i]
+		if (b == '`' || b == '~') && i+2 < n && raw[i+1] == b && raw[i+2] == b {
+			return true, false, 0
+		}
+		if b == '<' && n >= 6 && i+4 < n && (raw[i+1]|0x20) == 'p' && (raw[i+2]|0x20) == 'r' && (raw[i+3]|0x20) == 'e' {
+			return true, false, 0
+		}
+		if inLineC {
+			if b == '\n' {
+				inLineC = false
+			}
+			i++
+			continue
+		}
+		if inBlockC {
+			if b == '*' && i+1 < n && raw[i+1] == '/' {
+				inBlockC = false
+				if i+3 < n && raw[i+2] == '/' && raw[i+3] == '/' {
+					// normal continuation on next iteration
+				}
+				i += 2
+				continue
+			}
+			i++
+			continue
+		}
+		if inS || inD || inBT {
+			if esc {
+				esc = false
+				i++
+				continue
+			}
+			if b == '\\' {
+				esc = true
+				i++
+				continue
+			}
+			if inS && b == '\'' {
+				inS = false
+			} else if inD && b == '"' {
+				inD = false
+			} else if inBT && b == '`' {
+				inBT = false
+			}
+			i++
+			continue
+		}
+		if b == '/' && i+1 < n {
+			nx := raw[i+1]
+			if nx == '/' && (i == 0 || raw[i-1] != ':') {
+				inLineC = true
+				i += 2
+				continue
+			}
+			if nx == '*' {
+				inBlockC = true
+				i += 2
+				continue
+			}
+		}
+		switch b {
+		case '\'':
+			if !isProseContraction(raw, i) {
+				inS = true
+			}
+		case '"':
+			inD = true
+		case '`':
+			inBT = true
+		case '(':
+			rD++
+		case ')':
+			if rD > 0 {
+				rD--
+			} else {
+				imb++
+			}
+		case '[':
+			sD++
+		case ']':
+			if sD > 0 {
+				sD--
+			} else {
+				imb++
+			}
+		case '{':
+			cD++
+		case '}':
+			if cD > 0 {
+				cD--
+			} else {
+				imb++
+			}
+		}
+		i++
+	}
+	return false, inS || inD || inBT, imb + rD + sD + cD
 }
 
 func containsPreTagFold(raw []byte) bool {
