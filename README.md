@@ -63,6 +63,19 @@ go run ./examples/04_wild_github_audit -model ./candidate/payload.svmodel -split
 
 Existing models can also use `model.CalibrateAttackTemperature(validation)`, which returns a fitted copy. `Evaluate` reports binary attack recall and the Brier score alongside family metrics and false positives.
 
+### HTTP client identity data
+
+The optional client identity corpus contains 129 distinct public User-Agent strings. Its training file contains 14 declared scanner identities and 73 crawler or monitor identities from 67 publisher groups. The other 31 groups contribute 7 scanner and 35 crawler identities to the holdout. Rows include the product name and a zero-based index in the pinned registry. Crawler labels use matching categorized fixtures. Scanner labels identify clients associated with active scanning. The observed string alone cannot authenticate the client or establish hostile intent. [Source registry (MIT)](https://github.com/monperrus/crawler-user-agents/blob/9bb63c8927da01eea29e3ee0c75f9289e7dfaaad/crawler-user-agents.json) · [Category reference](https://github.com/matomo-org/device-detector/blob/7553c89bc9bed626cae97f0fe7e6f6d4fdbef22c/Tests/fixtures/bots.yml) · [Dataset license](examples/datasets/crawler_identity.LICENSE)
+
+```sh
+go run ./cmd/secvec-gen -reviewed-corpus examples/datasets/crawler_identity_train.jsonl -out-dir ./candidate -skip-comparisons -skip-flow
+go run ./examples/04_wild_github_audit -dataset examples/datasets/crawler_identity_holdout.jsonl -split wild_holdout -model ./candidate/payload.svmodel -show 0
+```
+
+### Interpreting ATT&CK mappings
+
+The five model spaces reference 21 distinct Enterprise technique or sub-technique IDs across 11 tactics. Thirteen of the IDs match a directory in the 353-technique Atomic Red Team snapshot exactly. This comparison measures taxonomy overlap. Detection rates require labeled observations from the relevant sensor. `EnrichATTACK()` distinguishes the predicted family's `technique_basis` from its observed feature evidence and supplies `verification_cn` with corroborating data to collect. For example, a scanner identity can be checked against request history and an authorized scanner inventory. [ATT&CK Enterprise v20.1 data](https://github.com/mitre-attack/attack-stix-data/tree/a8db2f52eb933c9c99060c123e088b3326d3a607/enterprise-attack) · [Atomic Red Team catalog snapshot](https://github.com/redcanaryco/atomic-red-team/tree/a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6/atomics)
+
 ---
 
 ## Detection & Low-FPR Results

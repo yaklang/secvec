@@ -444,6 +444,12 @@ func main() {
 			filepath.Join("examples", "datasets", "wild_github_benchmark.jsonl"),
 			filepath.Join("examples", "datasets", "external_ood_train.jsonl"),
 		}
+		identityHoldout := filepath.Join("examples", "datasets", "crawler_identity_holdout.jsonl")
+		if _, err := os.Stat(identityHoldout); err == nil {
+			references = append(references, identityHoldout)
+		} else if !os.IsNotExist(err) {
+			panic(err)
+		}
 		if *extraCorpusPath != "" {
 			references = append(references, *extraCorpusPath)
 		}

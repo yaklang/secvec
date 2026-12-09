@@ -114,6 +114,7 @@ func main() {
 	splitFlag := flag.String("split", "all", "Filter split: all | wild_train | wild_holdout")
 	maxShow := flag.Int("show", 3, "Max missed examples to display per category")
 	modelPath := flag.String("model", "", "Payload .svmodel to audit (default: embedded model)")
+	dataPath := flag.String("dataset", locateDataset("wild_github_benchmark.jsonl"), "Labeled payload JSONL to evaluate")
 	flag.Parse()
 
 	var pm *secvec.Model
@@ -130,8 +131,7 @@ func main() {
 	if pm.Space != secvec.SpacePayload {
 		panic("wild payload evaluation requires a payload model")
 	}
-	dataPath := locateDataset("wild_github_benchmark.jsonl")
-	f, err := os.Open(dataPath)
+	f, err := os.Open(*dataPath)
 	if err != nil {
 		panic(err)
 	}
@@ -145,6 +145,13 @@ func main() {
 	totalBen, fpBen := 0, 0
 	needleTotal, needleDetected, needleLocalized := 0, 0, 0
 
+	classes := make(map[string]secvec.ClassMeta)
+	for _, label := range append(secvec.AllAttackPayloadClasses(), secvec.AllBenignPayloadClasses()...) {
+		classes[label] = secvec.LookupClassMeta(label)
+	}
+	for _, class := range pm.Classes {
+		classes[class.Meta.Name] = class.Meta
+	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
 	for sc.Scan() {
@@ -160,9 +167,12 @@ func main() {
 			continue
 		}
 
+		meta, ok := classes[rec.Label]
+		if !ok || strings.TrimSpace(rec.Payload) == "" {
+			panic(fmt.Sprintf("invalid payload or label %q in %s (record %s)", rec.Label, *dataPath, rec.ID))
+		}
 		p2 := secvec.EmbedPayload2xString(rec.Payload)
 		pred := pm.Predict2x(p2)
-		meta := secvec.LookupClassMeta(rec.Label)
 
 		if !meta.IsAttack {
 			totalBen++
@@ -255,9 +265,11 @@ func main() {
 	sort.Strings(labels)
 
 	detRate := 0.0
+	missRate := 0.0
 	exactRate := 0.0
 	if totalAtk > 0 {
 		detRate = float64(detectedAtk) * 100 / float64(totalAtk)
+		missRate = float64(totalAtk-detectedAtk) * 100 / float64(totalAtk)
 		exactRate = float64(exactAtk) * 100 / float64(totalAtk)
 	}
 	fpRate := 0.0
@@ -265,9 +277,12 @@ func main() {
 		fpRate = float64(fpBen) * 100 / float64(totalBen)
 	}
 
-	fmt.Printf("=== secvec Wild GitHub & CVE Corpus Audit (split=%s) ===\n", *splitFlag)
+	if totalAtk+totalBen == 0 {
+		panic(fmt.Sprintf("no records in %s with split %q", *dataPath, *splitFlag))
+	}
+	fmt.Printf("=== secvec Corpus Audit (%s, split=%s) ===\n", filepath.Base(*dataPath), *splitFlag)
 	fmt.Printf("Attack Vectors : %d | Detected(IsAttack)=%d (%.2f%%) | Missed(FN)=%d (%.2f%%) | Exact Family=%d (%.2f%%)\n",
-		totalAtk, detectedAtk, detRate, totalAtk-detectedAtk, 100.0-detRate, exactAtk, exactRate)
+		totalAtk, detectedAtk, detRate, totalAtk-detectedAtk, missRate, exactAtk, exactRate)
 	if totalBen > 0 {
 		fmt.Printf("Wild Benign    : %d | False Positives=%d (%.2f%%)\n", totalBen, fpBen, fpRate)
 		benLabels := make([]string, 0, len(benByClass))

@@ -176,3 +176,39 @@ func TestSourceCaps(t *testing.T) {
 		}
 	}
 }
+
+func TestCrawlerIdentityPublisherHoldout(t *testing.T) {
+	dir := filepath.Join("..", "..", "examples", "datasets")
+	trainPath := filepath.Join(dir, "crawler_identity_train.jsonl")
+	holdPath := filepath.Join(dir, "crawler_identity_holdout.jsonl")
+	train, _, err := loadReviewedCorpus(trainPath, []string{holdPath}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := make(map[secvec.PVec2x]bool)
+	trainLabels := make(map[string]bool)
+	for _, sample := range train {
+		trainLabels[sample.Label] = true
+		seen[input128(sample)] = true
+	}
+	holdLabels := make(map[string]bool)
+	err = scanCorpus(holdPath, func(row externalOODTrainEntry) error {
+		if row.Split != "wild_holdout" || row.Source == "" || row.Payload == "" {
+			t.Fatalf("incomplete holdout row %s", row.ID)
+		}
+		v := secvec.EmbedPayload2xString(row.Payload)
+		if seen[v] {
+			t.Fatalf("reused model input in %s", row.ID)
+		}
+		seen[v], holdLabels[row.Label] = true, true
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, label := range []string{secvec.ClassReconScanner, secvec.ClassBenignCrawlerBot} {
+		if !trainLabels[label] || !holdLabels[label] {
+			t.Errorf("missing %s in a publisher split", label)
+		}
+	}
+}

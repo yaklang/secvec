@@ -66,8 +66,8 @@ const (
 	ClassBenignTokenB64    = "BenignTokenB64"
 	ClassBenignStructured  = "BenignStructured"
 	ClassBenignURIPath     = "BenignURIPath"
-	ClassBenignCodeJS      = "BenignCodeJS"     // Minified/bundled production JS (.min.js) & multi-language source code
-	ClassBenignMarkupDoc   = "BenignMarkupDoc"  // Long technical Markdown articles, blog posts, & clean CMS rich-text HTML
+	ClassBenignCodeJS      = "BenignCodeJS"    // Minified/bundled production JS (.min.js) & multi-language source code
+	ClassBenignMarkupDoc   = "BenignMarkupDoc" // Long technical Markdown articles, blog posts, & clean CMS rich-text HTML
 	ClassBenignNaturalText = "BenignNaturalText"
 	ClassBenignRegexRule   = "BenignRegexRule"  // Regular expression patterns (PCRE/RE2/JS/JSON-Schema) & WAF/Suricata/YARA rule signatures (No-CWE)
 	ClassBenignConfigLog   = "BenignConfigLog"  // Benign YAML/TOML/INI/Nginx/systemd configs, structured app logs, & non-threat operational text blocks (No-CWE)
@@ -211,7 +211,7 @@ var builtinTaxonomy = map[string]ClassMeta{
 	},
 	ClassAuthTamper: {
 		Name: ClassAuthTamper, CNName: "认证凭据与 JWT 篡改", Category: "attack", IsAttack: true, Severity: 3,
-		CWE: "CWE-287", AttackID: "T1550.001", AttackTactic: "TA0005",
+		CWE: "CWE-287", AttackID: "T1550.001", AttackTactic: "TA0008",
 		Description:   "Authentication Token Tampering (JWT alg:none, forged claims, malformed bearer)",
 		CNDescription: "身份认证令牌伪造与降级篡改（JWT alg:none 签名剥离、特权声明伪造及畸形 Bearer 凭据绕过）",
 	},
@@ -427,7 +427,7 @@ var builtinTaxonomy = map[string]ClassMeta{
 	},
 	TfcExploitSucceeded: {
 		Name: TfcExploitSucceeded, CNName: "高危漏洞利用成功闭环", Category: "traffic", IsAttack: true, Severity: 4,
-		CWE: "CWE-94", AttackID: "T1190", AttackTactic: "TA0002",
+		CWE: "CWE-94", AttackID: "T1190", AttackTactic: "TA0001",
 		Description:   "Confirmed/High-risk compromise: inbound exploit coupled with command echo or error/data dump",
 		CNDescription: "入站漏洞利用载荷与出站命令回显、报错注入回显或敏感数据倾泻形成闭环",
 	},
@@ -482,7 +482,7 @@ var builtinTaxonomy = map[string]ClassMeta{
 	},
 	WireReconSweep: {
 		Name: WireReconSweep, CNName: "高频端口与多路径横向测绘", Category: "wire", IsAttack: true, Severity: 2,
-		CWE: "CWE-200", AttackID: "T1046", AttackTactic: "TA0043",
+		CWE: "CWE-200", AttackID: "T1046", AttackTactic: "TA0007",
 		Description:   "High-burst SYN/RST port scan or high-4xx multi-path enumeration sweep",
 		CNDescription: "高突发 SYN/RST 端口扫描或高 4xx 错误率的多路径横向枚举探测",
 	},
@@ -577,7 +577,7 @@ var builtinATTACKTechniques = map[string]ATTACKTechniqueInfo{
 		DefaultMitigationCN: "禁止将用户输入拼接至 OS Shell 或 LLM 系统指令模板，改用安全参数数组 API、沙箱权限隔离与命令白名单。",
 	},
 	"T1059.007": {
-		ID: "T1059.007", Name: "JavaScript Execution", CNName: "JavaScript 跨站脚本执行",
+		ID: "T1059.007", Name: "JavaScript", CNName: "JavaScript",
 		KillChainCN:         "客户端载荷执行 (Execution)",
 		DefaultMitigationCN: "严格实施上下文输出编码（HTML/Attr/JS）、启用严格 CSP 策略并禁止内联脚本与危险 DOM 汇点（innerHTML/eval）。",
 	},
@@ -587,7 +587,7 @@ var builtinATTACKTechniques = map[string]ATTACKTechniqueInfo{
 		DefaultMitigationCN: "规范化路径并校检基准根目录前缀，禁用 Web 目录索引与符号链接穿透，剥离敏感配置文件的静态可读权限。",
 	},
 	"T1090": {
-		ID: "T1090", Name: "Proxy / Server-Side Request Forgery", CNName: "代理转发与服务端请求伪造",
+		ID: "T1090", Name: "Proxy", CNName: "代理",
 		KillChainCN:         "内网穿透与命令控制 (C2 / SSRF)",
 		DefaultMitigationCN: "禁止业务接口访问云元数据 IP（169.254.169.254）及内网私网网段，限制仅允许 http/https 并强制目标域名白名单。",
 	},
@@ -597,23 +597,23 @@ var builtinATTACKTechniques = map[string]ATTACKTechniqueInfo{
 		DefaultMitigationCN: "全局禁用 XML 外部实体与 DTD 声明（disallow-doctype-decl），对批量导出接口施加行级配额与脱敏策略。",
 	},
 	"T1505.003": {
-		ID: "T1505.003", Name: "Server Software Component: Web Shell", CNName: "服务端 WebShell 后门植入与代码执行",
+		ID: "T1505.003", Name: "Web Shell", CNName: "服务端 WebShell 后门植入与代码执行",
 		KillChainCN:         "持久化驻留与控制 (Persistence)",
 		DefaultMitigationCN: "排查可疑上传目录与动态脚本文件（PHP/JSP/ASPX），禁用运行时代码 eval/反序列化加载并审计异常 200 POST 加密信道。",
 	},
 	"T1566.002": {
-		ID: "T1566.002", Name: "Spearphishing Link / Open Redirect Hijack", CNName: "恶意跳转链接欺诈与回调劫持",
+		ID: "T1566.002", Name: "Spearphishing Link", CNName: "鱼叉式钓鱼链接",
 		KillChainCN:         "初始诱导与跳转劫持 (Initial Access)",
 		DefaultMitigationCN: "对跳转目标与 OAuth redirect_uri 执行严格 Host 白名单校验，拒绝 //、\\ 及未知协议相对路径跳转。",
 	},
 	"T1550.001": {
-		ID: "T1550.001", Name: "Use Alternate Authentication Material: Token Tampering", CNName: "利用篡改令牌绕过身份认证",
-		KillChainCN:         "防御规避与越权访问 (Defense Evasion)",
+		ID: "T1550.001", Name: "Application Access Token", CNName: "应用访问令牌",
+		KillChainCN:         "横向移动 (Lateral Movement)",
 		DefaultMitigationCN: "服务端强制固定 JWT 验签算法（拒绝 alg:none 与非预期 HMAC/RSA 切换），校验 iss/aud/exp 并校验令牌吊销列表。",
 	},
 	"T1027": {
 		ID: "T1027", Name: "Obfuscated Files or Information", CNName: "多层编码混淆与分片规避检测",
-		KillChainCN:         "防御规避 (Defense Evasion)",
+		KillChainCN:         "隐蔽活动 (Stealth)",
 		DefaultMitigationCN: "在网关前哨执行统一多层解码规范化与 HTTP 流重组，拦截非标准畸形编码、微小分片及超长高熵异常载荷。",
 	},
 	"T1595": {
@@ -622,7 +622,7 @@ var builtinATTACKTechniques = map[string]ATTACKTechniqueInfo{
 		DefaultMitigationCN: "针对高 4xx/404 比率来源启用动态限流、行为挑战与扫描器指纹阻断，收敛冗余测试路由暴露面。",
 	},
 	"T1595.002": {
-		ID: "T1595.002", Name: "Vulnerability Scanning / Automated Metadata Probe", CNName: "自动化漏洞扫描与智能体元数据探测",
+		ID: "T1595.002", Name: "Vulnerability Scanning", CNName: "自动化漏洞扫描与智能体元数据探测",
 		KillChainCN:         "定向资产与脆弱性测绘 (Reconnaissance)",
 		DefaultMitigationCN: "禁止公网暴露 .git/.env/Actuator/Swagger/MCP 调试端点，对非浏览器高频探针及 AI 渗透会话施加认证与限流管控。",
 	},
@@ -647,17 +647,17 @@ var builtinATTACKTechniques = map[string]ATTACKTechniqueInfo{
 		DefaultMitigationCN: "在登录与令牌接口强制部署单源速率限制、账号锁定退避、多因素认证（MFA）及连续认证失败风控告警。",
 	},
 	"T1071.001": {
-		ID: "T1071.001", Name: "Application Layer Protocol: Web Protocols (C2 Beacon)", CNName: "基于 Web/TLS 协议的 C2 隐蔽信标通信",
+		ID: "T1071.001", Name: "Web Protocols", CNName: "基于 Web/TLS 协议的 C2 隐蔽信标通信",
 		KillChainCN:         "命令与控制信道 (Command & Control)",
 		DefaultMitigationCN: "排查对应内网主机的异常常驻进程与外联，阻断周期性低抖动/自签名 TLS 信标与 DGA 域名出网。",
 	},
 	"T1071.004": {
-		ID: "T1071.004", Name: "Application Layer Protocol: DNS Tunneling", CNName: "DNS 隐蔽隧道命令控制与外带",
+		ID: "T1071.004", Name: "DNS", CNName: "DNS 隐蔽隧道命令控制与外带",
 		KillChainCN:         "命令与控制与隐蔽外传 (Command & Control)",
 		DefaultMitigationCN: "限制内网节点直连外部未知 DNS 解析器，对超长高熵 TXT/NULL/CNAME 子域查询进行阻断与溯源。",
 	},
 	"T1499.001": {
-		ID: "T1499.001", Name: "Endpoint Denial of Service: Slowloris / OS Exhaustion", CNName: "慢速连接耗尽与拒绝服务 (SlowDoS)",
+		ID: "T1499.001", Name: "OS Exhaustion Flood", CNName: "慢速连接耗尽与拒绝服务 (SlowDoS)",
 		KillChainCN:         "可用性破坏 (Impact)",
 		DefaultMitigationCN: "在反向代理/负载均衡缩短读取请求头与空闲连接超时（read_timeout），限制单源并发半开连接上限。",
 	},
@@ -668,23 +668,50 @@ var builtinATTACKTechniques = map[string]ATTACKTechniqueInfo{
 	},
 	"T1046": {
 		ID: "T1046", Name: "Network Service Discovery", CNName: "网络服务端口与拓扑横向扫描",
-		KillChainCN:         "主动侦察测绘 (Reconnaissance)",
+		KillChainCN:         "网络服务发现 (Discovery)",
 		DefaultMitigationCN: "在边界防火墙与主机安全组收敛非必需开放端口，封禁突发 SYN/RST 扫描源 IP。",
 	},
 }
 
 var builtinATTACKTactics = map[string]ATTACKTacticInfo{
+	"TA0042": {ID: "TA0042", Name: "Resource Development", CNName: "资源开发"},
 	"TA0001": {ID: "TA0001", Name: "Initial Access", CNName: "初始访问"},
 	"TA0002": {ID: "TA0002", Name: "Execution", CNName: "代码/命令执行"},
 	"TA0003": {ID: "TA0003", Name: "Persistence", CNName: "持久化驻留"},
-	"TA0005": {ID: "TA0005", Name: "Defense Evasion", CNName: "防御规避"},
+	"TA0004": {ID: "TA0004", Name: "Privilege Escalation", CNName: "权限提升"},
+	"TA0005": {ID: "TA0005", Name: "Stealth", CNName: "隐蔽活动"},
+	"TA0112": {ID: "TA0112", Name: "Defense Impairment", CNName: "防御能力削弱"},
 	"TA0006": {ID: "TA0006", Name: "Credential Access", CNName: "凭据访问"},
 	"TA0007": {ID: "TA0007", Name: "Discovery", CNName: "信息发现"},
 	"TA0008": {ID: "TA0008", Name: "Lateral Movement", CNName: "横向移动"},
 	"TA0009": {ID: "TA0009", Name: "Collection", CNName: "数据收集"},
+	"TA0010": {ID: "TA0010", Name: "Exfiltration", CNName: "数据外传"},
 	"TA0011": {ID: "TA0011", Name: "Command and Control", CNName: "命令与控制"},
 	"TA0040": {ID: "TA0040", Name: "Impact", CNName: "影响破坏"},
 	"TA0043": {ID: "TA0043", Name: "Reconnaissance", CNName: "主动侦察"},
+}
+
+// These are follow-up data sources for a family-level mapping. A prediction only
+// contains the observations supplied to the model.
+func verificationForClass(label string) string {
+	switch label {
+	case ClassReconScanner, TfcReconScan, ReqDebugMetadata, TfcAIAgentProbe:
+		return "关联入口日志中的来源、时间窗、请求范围与响应状态，并核对授权扫描清单。客户端可自行填写 User-Agent。"
+	case ClassAuthTamper, TfcCredentialBrute:
+		return "关联身份提供方的登录、令牌验证和审计结果，使用脱敏的主体与会话标识核对授权结果。"
+	case ClassCodeWebShell, ClassCMDi, RespCmdEcho:
+		return "按请求时间关联服务器进程创建、父子进程和文件变更记录，核对部署工单。"
+	case ClassSSRF, ClassOpenRedirect:
+		return "核对服务端响应与重定向目标，并关联同一请求的 DNS、代理和出站连接记录。"
+	case ClassPromptInjection:
+		return "核对应用的指令来源、工具授权决策与实际调用记录，区分输入文本与执行结果。"
+	case WireC2Beacon, WireDNSTunnel:
+		return "按主机与时间窗关联 DNS、代理和流量记录，核对连接进程与正常业务基线。"
+	case WireReconSweep:
+		return "按来源主机和时间窗检查目标地址与端口的分布，并核对资产发现任务和授权运维清单。"
+	default:
+		return "按请求或会话标识关联应用审计记录和处置结果，核对是否出现了与预测家族一致的行为。"
+	}
 }
 
 type cweKnowledge struct {

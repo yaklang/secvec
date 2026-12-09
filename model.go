@@ -103,7 +103,7 @@ type Model struct {
 	protoInvNorm  [16][]float32 // Cached 1/sqrt(db) per 4-bit activeBlock mask
 	classProtoOff []int         // Prefix sum [len(Classes)+1] into flattened prototypes
 	fastReady     bool
-	cFast         *cFastModel   // 64-byte-aligned read-only C99 inference slab (single CGO call, 0 allocs/op)
+	cFast         *cFastModel // 64-byte-aligned read-only C99 inference slab (single CGO call, 0 allocs/op)
 }
 
 // ClassScore holds a candidate class probability and similarity score.
@@ -135,6 +135,8 @@ type ATTACKReport struct {
 	AttackMethodCN   string  `json:"attack_method_cn,omitempty"`
 	DirectReadingCN  string  `json:"direct_reading_cn"`
 	EvidenceCN       string  `json:"evidence_cn,omitempty"`
+	TechniqueBasis   string  `json:"technique_basis,omitempty"` // "class_mapping" for a technique associated with the predicted family.
+	VerificationCN   string  `json:"verification_cn,omitempty"` // Additional observations for an analyst to collect.
 	MitigationCN     string  `json:"mitigation_cn,omitempty"`
 }
 
@@ -438,6 +440,10 @@ func (p Prediction) GenerateATTACK() ATTACKReport {
 	rep.TechniqueName = tech.Name
 	rep.TechniqueCN = tech.CNName
 	rep.KillChainPhaseCN = tech.KillChainCN
+	if techID != "" {
+		rep.TechniqueBasis = "class_mapping"
+		rep.VerificationCN = verificationForClass(p.Label)
+	}
 
 	tac := LookupATTACKTactic(tacticID)
 	rep.TacticID = tacticID
