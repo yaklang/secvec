@@ -129,9 +129,8 @@ func buildCFastModel(m *Model) *cFastModel {
 	if slab == nil {
 		return nil
 	}
-	base := uintptr(slab)
 	ptrAt := func(o uintptr) unsafe.Pointer {
-		return unsafe.Pointer(base + o)
+		return unsafe.Add(slab, o)
 	}
 	copyF32 := func(o uintptr, src []float32, count int) *C.float {
 		dst := ptrAt(o)

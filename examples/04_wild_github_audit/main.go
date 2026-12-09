@@ -113,13 +113,23 @@ func classifyMissReason(trueLabel, payload string, vec secvec.PVec2x) string {
 func main() {
 	splitFlag := flag.String("split", "all", "Filter split: all | wild_train | wild_holdout")
 	maxShow := flag.Int("show", 3, "Max missed examples to display per category")
+	modelPath := flag.String("model", "", "Payload .svmodel to audit (default: embedded model)")
 	flag.Parse()
 
-	pm, err := secvec.DefaultPayloadModel()
+	var pm *secvec.Model
+	var err error
+	if *modelPath == "" {
+		pm, err = secvec.DefaultPayloadModel()
+	} else {
+		pm, err = secvec.LoadModel(*modelPath)
+	}
 	if err != nil {
 		panic(err)
 	}
 
+	if pm.Space != secvec.SpacePayload {
+		panic("wild payload evaluation requires a payload model")
+	}
 	dataPath := locateDataset("wild_github_benchmark.jsonl")
 	f, err := os.Open(dataPath)
 	if err != nil {

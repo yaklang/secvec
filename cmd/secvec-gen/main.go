@@ -1,4 +1,4 @@
-// Command secvec-gen trains the v2 Matryoshka CWE/ATT&CK payload model (128d),
+// Command secvec-gen trains the v3 Matryoshka CWE/ATT&CK payload model (128d),
 // HTTP Request/Response/Traffic models (128d), and Transport WireModel (256d)
 // on template-isolated Train splits, verifies strict Holdout Macro-F1 & Hard-Negative
 // FPR gates across 64d / 128d / 256d & downgraded models, and writes ./assets/*.svmodel.
@@ -21,6 +21,7 @@ import (
 )
 
 type wildBenchEntry struct {
+	Source         string `json:"source"`
 	ID             string `json:"id"`
 	Label          string `json:"label"`
 	Split          string `json:"split"`
@@ -74,8 +75,8 @@ func matchesClassDominantFeature(label string, p4 *secvec.PVec4x) bool {
 }
 
 // loadWildTrainSamples loads only the "wild_train" split from examples/datasets/wild_github_benchmark.jsonl
-// (leaving "wild_holdout" 100% untouched for zero-leak external evaluation), applies family-hygiene filtering
-// on raw multi-tag wordlists/CVEs, and stride-balances per-class counts so all sub-genres are represented evenly.
+// (reserving "wild_holdout" for evaluation), filters noisy family labels, and
+// samples by recorded source within each class budget.
 func loadWildTrainSamples() ([]secvec.Sample, int) {
 	p := filepath.Join("examples", "datasets", "wild_github_benchmark.jsonl")
 	f, err := os.Open(p)
@@ -133,32 +134,15 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 				rec.Label = secvec.ClassBenignConfigLog
 			}
 		}
-		byClass[rec.Label] = append(byClass[rec.Label], secvec.NewSampleSlice(rec.Label, p4[:], rec.IsHardNegative))
+		byClass[rec.Label] = append(byClass[rec.Label], sourceSample(rec.Label, p4[:], rec.IsHardNegative, rec.Source))
 	}
 
 	const maxWildPerClass = 360
-	keys := make([]string, 0, len(byClass))
-	for k := range byClass {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var out []secvec.Sample
-	for _, cls := range keys {
-		cands := byClass[cls]
-		if len(cands) <= maxWildPerClass {
-			out = append(out, cands...)
-			continue
-		}
-		// Deterministic uniform stride across the class pool so every sub-genre (.min.js + source_code, MD + HTML, JSON + GraphQL) is sampled!
-		for k := 0; k < maxWildPerClass; k++ {
-			idx := (k * len(cands)) / maxWildPerClass
-			out = append(out, cands[idx])
-		}
-	}
-	return out, totalWildRecords
+	return capTrainingClasses(byClass, maxWildPerClass), totalWildRecords
 }
 
 type externalOODTrainEntry struct {
+	Split          string `json:"split"`
 	ID             string `json:"id"`
 	Source         string `json:"source"`
 	Label          string `json:"label"`
@@ -191,6 +175,9 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 			continue
 		}
 		totalOODRecords++
+		if !isTrainingSplit(rec.Split) {
+			continue
+		}
 		meta := secvec.LookupClassMeta(rec.Label)
 		if meta.Name != rec.Label {
 			continue
@@ -257,64 +244,30 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 				}
 			}
 		}
-		byClass[rec.Label] = append(byClass[rec.Label], secvec.NewSampleSlice(rec.Label, p4[:], rec.IsHardNegative))
+		byClass[rec.Label] = append(byClass[rec.Label], sourceSample(rec.Label, p4[:], rec.IsHardNegative, rec.Source))
 	}
 
 	const maxOODPerClass = 800
-	keys := make([]string, 0, len(byClass))
-	for k := range byClass {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var out []secvec.Sample
-	for _, cls := range keys {
-		cands := byClass[cls]
-		if len(cands) <= maxOODPerClass {
-			out = append(out, cands...)
-			continue
-		}
-		for k := 0; k < maxOODPerClass; k++ {
-			idx := (k * len(cands)) / maxOODPerClass
-			out = append(out, cands[idx])
-		}
-	}
-	return out, totalOODRecords
+	return capTrainingClasses(byClass, maxOODPerClass), totalOODRecords
 }
 
-// loadExtraCorpusParallel reads a large zero-leakage JSONL corpus (e.g. ~200K HuggingFace + crawler + recon samples),
+// loadExtraCorpusParallel reads a supplementary training JSONL corpus (e.g. ~200K HuggingFace + crawler + recon samples),
 // embeds all rows across runtime.NumCPU() workers using 128d PVec2x, applies strict anti-poisoning hygiene rules,
 // and caps per-class volume deterministically.
-func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int, int) {
-	if path == "" {
-		return nil, 0, 0
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		fmt.Printf("[WARN] failed to open -extra-corpus %q: %v\n", path, err)
-		return nil, 0, 0
-	}
-	defer f.Close()
-
+func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int, int, error) {
 	var rawRecs []externalOODTrainEntry
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 128*1024), 8*1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
-			continue
+	err := scanCorpus(path, func(rec externalOODTrainEntry) error {
+		if isTrainingSplit(rec.Split) && rec.Label != "" && rec.Payload != "" {
+			rawRecs = append(rawRecs, rec)
 		}
-		var rec externalOODTrainEntry
-		if err := json.Unmarshal(line, &rec); err != nil {
-			continue
-		}
-		if rec.Label == "" || rec.Payload == "" {
-			continue
-		}
-		rawRecs = append(rawRecs, rec)
+		return nil
+	})
+	if err != nil {
+		return nil, 0, 0, err
 	}
 	totalRaw := len(rawRecs)
 	if totalRaw == 0 {
-		return nil, 0, 0
+		return nil, 0, 0, fmt.Errorf("%s: no training records", path)
 	}
 
 	nWorkers := runtime.NumCPU()
@@ -412,7 +365,7 @@ func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int
 						}
 					}
 				}
-				bin[label] = append(bin[label], secvec.NewSampleSlice(label, p2[:], rec.IsHardNegative))
+				bin[label] = append(bin[label], sourceSample(label, p2[:], rec.IsHardNegative, rec.Source))
 			}
 		}(w, s0, s1)
 	}
@@ -427,28 +380,15 @@ func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int
 		}
 	}
 
-	keys := make([]string, 0, len(byClass))
-	for k := range byClass {
-		keys = append(keys, k)
+	if keptBeforeCap == 0 {
+		return nil, totalRaw, 0, fmt.Errorf("%s: no eligible samples after training filters", path)
 	}
-	sort.Strings(keys)
-	var out []secvec.Sample
-	for _, cls := range keys {
-		cands := byClass[cls]
-		if maxPerClass <= 0 || len(cands) <= maxPerClass {
-			out = append(out, cands...)
-			continue
-		}
-		for k := 0; k < maxPerClass; k++ {
-			idx := (k * len(cands)) / maxPerClass
-			out = append(out, cands[idx])
-		}
-	}
-	return out, totalRaw, keptBeforeCap
+	return capTrainingClasses(byClass, maxPerClass), totalRaw, keptBeforeCap, nil
 }
 
 func main() {
-	extraCorpusPath := flag.String("extra-corpus", "", "Optional path to extra zero-leakage JSONL corpus (e.g. 200K HuggingFace + crawler + recon corpus)")
+	extraCorpusPath := flag.String("extra-corpus", "", "Optional path to extra training JSONL (e.g. 200K HuggingFace + crawler + recon corpus)")
+	reviewedPath := flag.String("reviewed-corpus", "", "Independently labeled payload JSONL with source and train/calibration splits")
 	extraMaxPerClass := flag.Int("extra-max-per-class", 16000, "Max samples per class loaded from -extra-corpus")
 	epochsFlag := flag.Int("epochs", 0, "Override training epochs for 128d payload model (0 = auto: 18 with extra-corpus, 65 without)")
 	teacherEpochsFlag := flag.Int("teacher-epochs", 0, "Override teacher epochs when teachers>=2 (0 = auto)")
@@ -456,9 +396,10 @@ func main() {
 	teachersFlag := flag.Int("teachers", 3, "Number of ensemble teachers for V3 Teacher->Student distillation (0/1 disables KD)")
 	skipComparisons := flag.Bool("skip-comparisons", false, "Skip training standalone 64d and 256d comparison models")
 	skipFlow := flag.Bool("skip-flow", false, "Skip retraining Flow (request/response/traffic) and Wire models")
+	outDir := flag.String("out-dir", "assets", "Directory for generated model files")
 	flag.Parse()
 
-	if err := os.MkdirAll("assets", 0755); err != nil {
+	if err := os.MkdirAll(*outDir, 0755); err != nil {
 		panic(err)
 	}
 
@@ -466,23 +407,26 @@ func main() {
 	pTrain, pHold := secvec.BuildPayloadBenchmarkDataset()
 	wildTrain, totalWildSuite := loadWildTrainSamples()
 	if len(wildTrain) > 0 {
-		fmt.Printf("Augmented Payload Training Set with %d class-balanced wild GitHub/CRS/CVE samples (from %d wild benchmark records; wild_holdout strictly excluded)\n",
+		fmt.Printf("Augmented Payload Training Set with %d source-capped wild GitHub/CRS/CVE samples (from %d wild benchmark records; wild_holdout strictly excluded)\n",
 			len(wildTrain), totalWildSuite)
 		pTrain = append(pTrain, wildTrain...)
 	}
 	oodTrain, totalOODSuite := loadExternalOODTrainSamples()
 	if len(oodTrain) > 0 {
-		fmt.Printf("Augmented Payload Training Set with %d class-balanced external OOD train samples (from %d zero-overlap records)\n",
+		fmt.Printf("Augmented Payload Training Set with %d source-capped external OOD train samples (from %d records)\n",
 			len(oodTrain), totalOODSuite)
 		pTrain = append(pTrain, oodTrain...)
 	}
 	if *extraCorpusPath != "" {
 		tLoad := time.Now()
-		extraTrain, rawN, keptN := loadExtraCorpusParallel(*extraCorpusPath, *extraMaxPerClass)
-		fmt.Printf("Augmented Payload Training Set with %d extra-corpus samples (from %d raw -> %d hygiene-passed in %v; zero-leakage)\n",
+		extraTrain, rawN, keptN, err := loadExtraCorpusParallel(*extraCorpusPath, *extraMaxPerClass)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("Augmented Payload Training Set with %d extra-corpus samples (from %d train rows -> %d hygiene-passed in %v)\n",
 			len(extraTrain), rawN, keptN, time.Since(tLoad).Round(time.Millisecond))
 		if len(extraTrain) >= 50000 {
-			// Preserve balanced gradient weight for curated multi-genre train-only archetypes (strictly zero Holdout overlap)
+			// Preserve the weight of the curated training examples when the supplementary corpus is large.
 			baseCurated := append([]secvec.Sample(nil), pTrain[:len(pTrain)-len(oodTrain)-len(wildTrain)]...)
 			for r := 0; r < 2; r++ {
 				pTrain = append(pTrain, baseCurated...)
@@ -492,6 +436,24 @@ func main() {
 			}
 		}
 		pTrain = append(pTrain, extraTrain...)
+	}
+
+	var calibration []secvec.Sample
+	if *reviewedPath != "" {
+		references := []string{
+			filepath.Join("examples", "datasets", "wild_github_benchmark.jsonl"),
+			filepath.Join("examples", "datasets", "external_ood_train.jsonl"),
+		}
+		if *extraCorpusPath != "" {
+			references = append(references, *extraCorpusPath)
+		}
+		reviewed, heldForCalibration, err := loadReviewedCorpus(*reviewedPath, references, pTrain, pHold)
+		if err != nil {
+			panic(err)
+		}
+		pTrain = append(pTrain, reviewed...)
+		calibration = heldForCalibration
+		fmt.Printf("Independent review: %d new training inputs, %d calibration inputs\n", len(reviewed), len(calibration))
 	}
 
 	// Print class distribution of final Payload training set
@@ -510,7 +472,7 @@ func main() {
 		distKeys = append(distKeys, k)
 	}
 	sort.Strings(distKeys)
-	fmt.Printf("Final Payload Training Set: %d samples across %d classes (Attack/Recon=%d [%.1f%%], Benign/Crawler=%d [%.1f%%]) | Holdout=%d (Zero Template Overlap)\n",
+	fmt.Printf("Final Payload Training Set: %d samples across %d classes (Attack/Recon=%d [%.1f%%], Benign/Crawler=%d [%.1f%%]) | Built-in seed holdout=%d\n",
 		len(pTrain), len(distKeys), atkTot, 100*float64(atkTot)/float64(len(pTrain)), benTot, 100*float64(benTot)/float64(len(pTrain)), len(pHold))
 	for i, k := range distKeys {
 		fmt.Printf("  %-22s: %6d", k, trainDist[k])
@@ -599,6 +561,14 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	if len(calibration) > 0 {
+		oldTemp := m128.MLPTemp
+		m128, err = m128.CalibrateAttackTemperature(calibration)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("Held-out binary calibration: %d rows, neural temperature %.2f -> %.2f\n", len(calibration), oldTemp, m128.MLPTemp)
+	}
 	trainDur := time.Since(t0)
 	rep128 := secvec.Evaluate(m128, pHold)
 	fmt.Print(rep128.FormatTable("Holdout Eval · Matryoshka PVec2x (128d V3)"))
@@ -659,7 +629,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	pPath := filepath.Join("assets", "payload.svmodel")
+	pPath := filepath.Join(*outDir, "payload.svmodel")
 	if err := m128.SaveFile(pPath); err != nil {
 		panic(err)
 	}
@@ -692,7 +662,7 @@ func main() {
 				filename, rep.AllMacroF1, minMacroF1, rep.BenignFPR)
 			os.Exit(1)
 		}
-		out := filepath.Join("assets", filename)
+		out := filepath.Join(*outDir, filename)
 		if err := m.SaveFile(out); err != nil {
 			panic(err)
 		}

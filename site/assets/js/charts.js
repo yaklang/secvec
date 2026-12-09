@@ -11,10 +11,10 @@
   // ---------------------------------------------------------------------------
   const HOLDOUT_MODELS = [
     { name: "Matryoshka PVec2x (128d V3)", badge: "payload.svmodel", tier: "core", classes: 29, train: 188213, evalN: 735, acc: 99.32, macroF1: 99.22, atkF1: 99.00, fpr: "0.00% (0/285)", hardFpr: "0.00% (0/175)", bytes: "179,625 B" },
-    { name: "m128.Downgrade(64d)", badge: "0-retrain crop", tier: "64d", classes: 29, train: 188213, evalN: 735, acc: 97.96, macroF1: 97.46, atkF1: 98.42, fpr: "0.00% (0/285)", hardFpr: "0.00% (0/175)", bytes: "—" },
-    { name: "HTTP RequestClass (128d)", badge: "request.svmodel", tier: "http", classes: 8, train: 1500, evalN: 500, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/420)", hardFpr: "—", bytes: "39,999 B" },
-    { name: "HTTP ResponseClass (128d)", badge: "response.svmodel", tier: "http", classes: 9, train: 750, evalN: 250, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/190)", hardFpr: "—", bytes: "39,583 B" },
-    { name: "HTTP TrafficClass (128d)", badge: "traffic.svmodel", tier: "http", classes: 8, train: 750, evalN: 250, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/120)", hardFpr: "—", bytes: "39,434 B" },
+    { name: "m128.Downgrade(64d)", badge: "0-retrain crop", tier: "64d", classes: 29, train: null, evalN: 735, acc: 97.96, macroF1: 97.46, atkF1: 98.42, fpr: "0.00% (0/285)", hardFpr: "0.00% (0/175)", bytes: "—" },
+    { name: "HTTP RequestClass (128d)", badge: "request.svmodel", tier: "http", classes: 8, train: 500, evalN: 500, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/420)", hardFpr: "—", bytes: "39,999 B" },
+    { name: "HTTP ResponseClass (128d)", badge: "response.svmodel", tier: "http", classes: 9, train: 250, evalN: 250, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/190)", hardFpr: "—", bytes: "39,583 B" },
+    { name: "HTTP TrafficClass (128d)", badge: "traffic.svmodel", tier: "http", classes: 8, train: 250, evalN: 250, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/120)", hardFpr: "—", bytes: "39,434 B" },
     { name: "Transport WireClass (256d)", badge: "wire.svmodel", tier: "256d", classes: 9, train: 252, evalN: 84, acc: 100.00, macroF1: 100.00, atkF1: 100.00, fpr: "0.00% (0/36)", hardFpr: "0.00% (0/36)", bytes: "77,971 B" }
   ];
 
@@ -94,10 +94,10 @@
   const STR = {
     en: {
       p1TitleA: "Single-Pass Wire-Speed Matryoshka Pipeline (Teddy SIMD + Glushkov MVS + C99 AVX2 .svmodel v3)",
-      p1TitleB: "Four-Dimension Zero-Leakage Verification (188K Train · GoTestWAF · Nemesida · 10.1K HF · 20c Scale)",
-      fig2PanelA: "6 Full-Stack Models · Zero-Overlap Holdout Macro-F1 (0.00% FPR)",
-      fig2PanelB: "Unseen Complex Benign Specificity (wild_holdout · WAF · 10.1K HF)",
-      fig3PanelA: "Unseen Wild Threat Recall vs FNR by Family (wild_holdout · N = 1,709)",
+      p1TitleB: "Four-Dimension Benchmark Results (188K Train · GoTestWAF · Nemesida · 10.1K HF · 20c Scale)",
+      fig2PanelA: "6 Model Configurations · Built-in Holdout Macro-F1 (0.00% FPR)",
+      fig2PanelB: "Complex Benign Specificity (wild_holdout · WAF · 10.1K HF)",
+      fig3PanelA: "Wild Threat Recall vs FNR by Family (wild_holdout · N = 1,709)",
       fig3PanelB: "Unseen WAF / 10.1K HF / 31.8K OOD Triage & 5–48KB Needle Localization",
       fig4PanelA_qps: "Short-Payload End-to-End Throughput Scaling (1 → 20 Cores · 0 allocs/op)",
       fig4PanelA_gbps: "64KB Document Streaming Bandwidth Scaling (1 → 20 Cores · Gbps)",
@@ -107,10 +107,10 @@
     },
     zh: {
       p1TitleA: "单遍线速安全套娃向量与非阻断分诊管线（Fat Teddy SIMD + Glushkov MVS + C99 AVX2 .svmodel v3）",
-      p1TitleB: "四维零泄漏盲测验证（188K 训练 · GoTestWAF · Nemesida · 10.1K HF · 20 核扩展）",
-      fig2PanelA: "全栈 6 模型 · 零模板重叠 Holdout Macro-F1（0.00% 误报率）",
-      fig2PanelB: "未见复杂负样本特异度（wild_holdout · 第三方 WAF · 10.1K HF）",
-      fig3PanelA: "wild_holdout 14 大未见真实攻击家族检出率 vs 漏报率（N = 1,709）",
+      p1TitleB: "四组基准评测（188K 训练 · GoTestWAF · Nemesida · 10.1K HF · 20 核扩展）",
+      fig2PanelA: "6 项模型配置 · 内置 Holdout Macro-F1（0.00% 误报率）",
+      fig2PanelB: "复杂负样本特异度（wild_holdout · 第三方 WAF · 10.1K HF）",
+      fig3PanelA: "wild_holdout 14 个攻击家族检出率 vs 漏报率（N = 1,709）",
       fig3PanelB: "第三方 WAF / 10.1K HF / 31.8K OOD 分诊与 5–48KB 长文字节定位",
       fig4PanelA_qps: "短载荷端到端向量化+推理多核吞吐扩展（1 → 20 核 · 0 allocs/op）",
       fig4PanelA_gbps: "64KB 超长文档/代码流式扫描多核线速带宽（1 → 20 核 · Gbps）",
@@ -296,8 +296,8 @@
   <text x="24" y="262" class="svg-title">${t("p1TitleB")}</text>
 
   <rect x="8" y="278" width="234" height="94" rx="3" fill="${C.paper}" stroke="${C.teal}" stroke-width="1.1"/>
-  <text x="18" y="298" class="svg-val" style="fill:${C.teal}">D1 · ${isZh ? "188K 训练与零重叠 Holdout" : "188K Train & Holdout"}</text>
-  <text x="18" y="316" class="svg-tick">63+1 cls · 188,213 zero-leak rows</text>
+  <text x="18" y="298" class="svg-val" style="fill:${C.teal}">D1 · ${isZh ? "188K 训练与内置 Holdout" : "188K Train & Holdout"}</text>
+  <text x="18" y="316" class="svg-tick">63+1 cls · 188,213 training rows</text>
   <text x="18" y="332" class="svg-tick">0.00% Benign &amp; Hard-Neg FPR</text>
   <text x="18" y="350" class="svg-sub">${isZh ? "128d Acc 99.32% · Down(64d) 97.96%" : "128d Acc 99.32% · Down(64d) 97.96%"}</text>
 
@@ -764,7 +764,7 @@
         return `<tr>
           <td><code>${d.name}</code> <span class="wave-badge ${cls}">${d.badge}</span></td>
           <td class="num-col">${d.classes}</td>
-          <td class="num-col">${fmtInt(d.train)} / ${fmtInt(d.evalN)}</td>
+          <td class="num-col">${d.train === null ? "—" : fmtInt(d.train)} / ${fmtInt(d.evalN)}</td>
           <td class="num-col">${d.acc.toFixed(2)}%</td>
           <td class="num-col col-hi">${(d.macroF1 / 100).toFixed(4)}</td>
           <td class="num-col col-ok">${d.fpr}</td>
@@ -775,7 +775,7 @@
       html += `<tr class="row-total">
         <td>${isZh ? "内置 5 个生产 .svmodel 制品合计 (63 训练类 + 开集拒识)" : "5 Embedded Production .svmodel Artifacts Combined (63 Trained + Open-Set)"}</td>
         <td class="num-col">63+1</td>
-        <td class="num-col">191,465 / 1,819</td>
+        <td class="num-col">${fmtInt(HOLDOUT_MODELS.reduce((sum, d) => sum + (d.train || 0), 0))} / 1,819</td>
         <td class="num-col col-ok">99.32–100%</td>
         <td class="num-col col-hi">0.9922–1.00</td>
         <td class="num-col col-ok">0.00% (0/1,051)</td>
@@ -799,7 +799,7 @@
         </tr>`;
       }).join("");
       html += `<tr class="row-subtotal">
-        <td>${isZh ? "wild_holdout 真实复杂业务负样本合计" : "wild_holdout Unseen Complex Benign Subtotal"}</td>
+        <td>${isZh ? "wild_holdout 真实复杂业务负样本合计" : "wild_holdout Complex Benign Subtotal"}</td>
         <td class="num-col">1,845</td>
         <td class="num-col">7</td>
         <td class="num-col col-ok">0.38%</td>

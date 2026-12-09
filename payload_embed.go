@@ -2,7 +2,9 @@ package secvec
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
+	"net/netip"
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -250,7 +252,6 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 	v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
 	projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
 	fillNgramSketch(lowBuf[:n], v2[SketchDimStart:SketchDimStart+SketchDimCount])
-	fillWordTokenSketch(lowBuf[:n], v2[84:88])
 	return v2
 }
 
@@ -527,13 +528,7 @@ func classifyObfuscatedURLHost(lowView []byte) (ssrfRisk float32, obfPublicRedir
 		}
 		if auth[0] == '[' {
 			if endBr := bytes.IndexByte(auth, ']'); endBr > 1 {
-				v6 := auth[1:endBr]
-				if bytes.Equal(v6, []byte("::1")) || bytes.Equal(v6, []byte("::")) ||
-					containsASCIICase(v6, "::ffff:") || containsASCIICase(v6, "0:0:0:0:0:ffff") ||
-					containsASCIICase(v6, "7f00:") || containsASCIICase(v6, "a9fe:") ||
-					containsASCIICase(v6, "fe80:") || hasPrefixFold(v6, "fc") || hasPrefixFold(v6, "fd") ||
-					bytes.Contains(v6, []byte("127.")) || bytes.Contains(v6, []byte("169.254.")) ||
-					bytes.Contains(v6, []byte("0:0:0:0:0:0:0:1")) {
+				if isInternalIPv6Authority(auth[1:endBr]) {
 					return 0.96, bestRedir
 				}
 			}
@@ -604,6 +599,18 @@ func hasSuffixFold(b []byte, suffix string) bool {
 		return false
 	}
 	return hasPrefixFold(b[len(b)-len(suffix):], suffix)
+}
+
+func isInternalIPv6Authority(host []byte) bool {
+	addr, err := netip.ParseAddr(string(host))
+	if err != nil || !addr.Is6() {
+		return false
+	}
+	if addr.Is4In6() {
+		v4 := addr.As4()
+		return isInternalOrSpecialIPv4(binary.BigEndian.Uint32(v4[:]))
+	}
+	return addr.IsLoopback() || addr.IsUnspecified() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
 }
 
 func isInternalOrSpecialIPv4(ip uint32) bool {
@@ -3763,69 +3770,6 @@ func fillNgramSketch(buf []byte, dst []float32) {
 		inv := float32(1.0 / math.Sqrt(sq))
 		for i := range dst {
 			dst[i] *= inv
-		}
-	}
-}
-
-func fillWordTokenSketch(buf []byte, dst []float32) {
-	for i := range dst {
-		dst[i] = 0
-	}
-	if len(buf) == 0 || len(dst) == 0 {
-		return
-	}
-	nBuckets := uint64(len(dst))
-	var prevHash uint64
-	hasPrev := false
-	i := 0
-	for i < len(buf) {
-		for i < len(buf) && buf[i] <= ' ' {
-			i++
-		}
-		if i >= len(buf) {
-			break
-		}
-		start := i
-		if isWordByte(buf[i]) {
-			for i < len(buf) && isWordByte(buf[i]) {
-				i++
-			}
-		} else {
-			i++
-		}
-		tok := buf[start:i]
-		var h uint64 = 0xcbf29ce484222325
-		for _, b := range tok {
-			h = (h ^ uint64(toLowerASCII(b))) * 0x100000001b3
-		}
-		h ^= h >> 31
-		h *= 0xbf58476d1ce4e5b9
-		b1 := int(h % nBuckets)
-		if (h>>8)&1 == 0 {
-			dst[b1] += 1.0
-		} else {
-			dst[b1] -= 1.0
-		}
-		if hasPrev {
-			bi := prevHash ^ (h * 0x9e3779b97f4a7c15)
-			b2 := int((bi >> 12) % nBuckets)
-			if (bi>>20)&1 == 0 {
-				dst[b2] += 0.75
-			} else {
-				dst[b2] -= 0.75
-			}
-		}
-		prevHash = h
-		hasPrev = true
-	}
-	var sq float64
-	for _, x := range dst {
-		sq += float64(x * x)
-	}
-	if sq > 1e-12 {
-		inv := float32(1.0 / math.Sqrt(sq))
-		for k := range dst {
-			dst[k] *= inv
 		}
 	}
 }

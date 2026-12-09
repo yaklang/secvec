@@ -56,13 +56,16 @@ func NewSampleSlice(label string, vec []float32, hardNeg bool) Sample {
 	}
 }
 
+func (s *Sample) inputVector() []float32 {
+	if len(s.VecSlice) > 0 {
+		return s.VecSlice
+	}
+	return s.Vec[:]
+}
+
 func (s *Sample) adaptedVector(D int) []float32 {
 	out := make([]float32, D)
-	if len(s.VecSlice) > 0 {
-		copy(out, s.VecSlice[:minInt(len(s.VecSlice), D)])
-	} else {
-		copy(out, s.Vec[:minInt(DimPVec, D)])
-	}
+	copy(out, s.inputVector())
 	return out
 }
 

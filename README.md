@@ -41,7 +41,7 @@ SecVec solves this with a domain-native C99 + Go pipeline built on [`github.com/
 
 ## Data Scale, Taxonomy & Training
 
-- **Training Corpus**: **`188,213` zero-leakage Payload samples** (`94,302` Attack/Recon `[50.1%]` vs `93,911` Benign/Crawler `[49.9%]`) assembled from HuggingFace public security datasets, WAF bypass corpora, real search/AI crawlers (`robots.txt`, `sitemap.xml`, `llms.txt`, `/.well-known/*`), scanner probes, and hard benign business genres (`.min.js`, polyglot source code, fenced Markdown blogs, regex/Suricata/YARA rules, configs/logs). All holdout and third-party benchmark suites are strictly excluded from training.
+- **Training Corpus**: **`188,213` payload training rows in the embedded weights** (`94,302` Attack/Recon `[50.1%]` vs `93,911` Benign/Crawler `[49.9%]`) assembled from HuggingFace public security datasets, WAF bypass corpora, real search/AI crawlers (`robots.txt`, `sitemap.xml`, `llms.txt`, `/.well-known/*`), scanner probes, and hard benign business genres (`.min.js`, polyglot source code, fenced Markdown blogs, regex/Suricata/YARA rules, configs/logs). This count includes repeated training rows. Rebuilding at this scale requires the additional training JSONL supplied to `-extra-corpus`.
 - **Taxonomy (`63` trained classes + open-set `UnknownUnclassified`)**:
   - **Payload (`29` + open-set)**: 17 CWE-mapped attack/recon classes (including `ReconScannerProbe` `CWE-200/T1595`) + 12 No-CWE benign anchors (including `BenignCrawlerBot`, `BenignRegexRule`, `BenignConfigLog`) + `UnknownUnclassified`.
   - **Full-Stack (`34`)**: `RequestClass` (8), `ResponseClass` (9), `TrafficClass` (8), and `WireClass` (9, 256d L4/TLS/NDR).
@@ -50,13 +50,28 @@ SecVec solves this with a domain-native C99 + Go pipeline built on [`github.com/
 
 ---
 
+### Reviewed training and calibration
+
+When sampling the wild, external, and supplementary corpora, the generator reserves one row per source when the class budget permits. A reviewed JSONL can supply independently confirmed labels for cases rejected by the automatic feature filters. Each row takes `source`, `payload`, `label`, and `split` (`train` or `calibration`). Use a stable upstream source ID and a trained payload label. The optional `is_hard_negative` flag applies to benign examples.
+
+Training rows enter the supervised corpus. Calibration rows fit the neural temperature against the final attack probability, including prototype fusion and open-set scoring. Include benign and attack outcomes in proportions representative of deployment. Repeated calibration observations retain their frequency. The generator checks recorded source groups, percent-decoded content, and exact 128d inputs for overlap before fitting. Keep a third set for the final comparison.
+
+```sh
+go run ./cmd/secvec-gen -reviewed-corpus reviewed.jsonl -out-dir ./candidate -skip-comparisons -skip-flow
+go run ./examples/04_wild_github_audit -model ./candidate/payload.svmodel -split wild_holdout -show 0
+```
+
+Existing models can also use `model.CalibrateAttackTemperature(validation)`, which returns a fitted copy. `Evaluate` reports binary attack recall and the Brier score alongside family metrics and false positives.
+
+---
+
 ## Detection & Low-FPR Results
 
-All external benchmarks are strictly zero-leakage (never seen during training):
+The table gives the v0.2.5 release results. The payload holdout has 735 variants from 127 seed templates. HTTP and Wire holdouts exercise generated scenarios. The wild split holds out individual records and shares some upstream sources with training.
 
 | Evaluation Suite | Scope | Detection / Accuracy | Exact CWE Family | Benign FPR | Highlights |
 | --- | :---: | :---: | :---: | :---: | --- |
-| **Zero-Overlap Holdout (`29` classes)** | `735` | **`99.32%` Acc** | Macro-F1 **`0.9922`** | **`0.00%`** (`0/285`) | Hard-Neg FPR **`0.00%`** (`0/175`); `Downgrade(64d)` `97.96%` / `0.00%` FPR |
+| **Payload template holdout (`29` classes)** | `735` | **`99.32%` Acc** | Macro-F1 **`0.9922`** | **`0.00%`** (`0/285`) | Hard-Neg FPR **`0.00%`** (`0/175`); `Downgrade(64d)` `97.96%` / `0.00%` FPR |
 | **HTTP Flow & L4 Wire Holdouts (`4` models)** | `1,084` | **`100.00%` Acc** | Macro-F1 **`1.0000`** | **`0.00%`** | Request, Response, Traffic (128d) & Wire (256d) |
 | **`wild_holdout` (GitHub/CVE + Hard Genres)** | `3,554` | **`93.45%`** (`1,597/1,709`) | **`84.79%`** | **`0.38%`** (`7/1,845`) | `source_code` & `structured` **`0.00%`** FPR; `5–48KB` needles **`98.5%`** det / **`98.0%`** loc |
 | **Admin Rules, Logs & Anti-Smuggling** | `102` | **`100.00%`** (`32/32`) | — | **`0.00%`** (`0/70`) | `40/40` WAF/YARA regex + `30/30` configs No-CWE; `32/32` wrapper bypasses caught |
@@ -85,7 +100,7 @@ All external benchmarks are strictly zero-leakage (never seen during training):
 Requires Go 1.22+ with `CGO_ENABLED=1` (default; all C99 SIMD/MVS sources are embedded with zero external system libraries):
 
 ```bash
-go get github.com/yaklang/secvec@v0.2.5
+go get github.com/yaklang/secvec@latest
 ```
 
 ```go
@@ -135,7 +150,7 @@ func main() {
 # Run full race-enabled test suite (holdout quality gates, anti-smuggling, C99/Go parity, doc sync)
 CGO_ENABLED=1 go test -race -count=1 ./...
 
-# Reproduce wild_holdout benchmark (3,554 unseen samples + 200 long-doc needles)
+# Evaluate 3,554 wild_holdout records, including 200 long-document needles
 CGO_ENABLED=1 go run ./examples/04_wild_github_audit -split=wild_holdout
 
 # Run single/multi-core zero-alloc benchmarks
