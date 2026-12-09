@@ -56,13 +56,16 @@ func NewSampleSlice(label string, vec []float32, hardNeg bool) Sample {
 	}
 }
 
+func (s *Sample) inputVector() []float32 {
+	if len(s.VecSlice) > 0 {
+		return s.VecSlice
+	}
+	return s.Vec[:]
+}
+
 func (s *Sample) adaptedVector(D int) []float32 {
 	out := make([]float32, D)
-	if len(s.VecSlice) > 0 {
-		copy(out, s.VecSlice[:minInt(len(s.VecSlice), D)])
-	} else {
-		copy(out, s.Vec[:minInt(DimPVec, D)])
-	}
+	copy(out, s.inputVector())
 	return out
 }
 
@@ -101,6 +104,16 @@ type TrainConfig struct {
 	TeacherEpochs   int     // Optional teacher epoch count (0 = max(12, Epochs*2/3))
 	DistillAlpha    float32 // KL soft-target blend weight during student training (default 0.25)
 	DistillTemp     float32 // KL distillation temperature (default 2.0)
+
+	// V3 Hybrid Oblivious GBDT + Confusion-Aware Repulsion + Large-Capacity Absorption Foundation
+	UseObliviousTrees     bool                     // Enable C99 branchless symmetric decision tree residual ensemble on DeepV3 logits
+	TreeCount             int                      // Symmetric trees in residual ensemble (default 56; <0 disables trees)
+	TreeDepth             int                      // Symmetric depth per tree (default 5 -> 32 leaves, max 6)
+	TreeShrinkage         float32                  // Newton leaf step shrinkage eta (default 0.11)
+	TreeL2Reg             float32                  // Leaf L2 Hessian regularization lambda (default 14.0)
+	ConfusionRepulsion    float32                  // Asymmetric repulsion scale on confusable CWE & hard-negative pairs (default 0.35; <=0 disables)
+	AdaptiveMaxPrototypes int                      // Elastic per-class prototype ceiling for 80k-1M+ corpora (0 = auto 28 when N>=80k)
+	LexicalProjector      LexicalResidualProjector // Optional sparse lexical hash residual capacity interface for 300k-1M+ deployments
 }
 
 // DefaultTrainConfig returns balanced defaults for rapid CPU training.
@@ -154,6 +167,12 @@ func DefaultTrainConfig(space SpaceKind) TrainConfig {
 		DistillTeachers:     0,
 		DistillAlpha:        0.25,
 		DistillTemp:         2.0,
+		UseObliviousTrees:   useV3,
+		TreeCount:           56,
+		TreeDepth:           5,
+		TreeShrinkage:       0.11,
+		TreeL2Reg:           14.0,
+		ConfusionRepulsion:  0.35,
 	}
 }
 
@@ -322,13 +341,7 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 			for ci := range jobs {
 				l := labels[ci]
 				vecs := byLabel[l]
-				maxK := cfg.PrototypesPerClass
-				if len(vecs) < maxK*3 {
-					maxK = len(vecs) / 3
-					if maxK < 1 {
-						maxK = 1
-					}
-				}
+				maxK := computeAdaptiveMaxPrototypes(len(vecs), len(samples), numC, cfg)
 				protos := buildAdaptivePrototypesSlice(vecs, D, maxK, cfg.ProtoSplitMinCos, cfg.ProtoMergeCosSim, cfg.ProtoMinClusterSize, cfg.Seed+uint64(ci*97))
 				classes[ci] = ClassEntry{
 					Meta:       metaMap[l],
@@ -355,12 +368,13 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		MLPTemp:        1.0,
 	}
 
-	// 4. Train Neural Head (v3 Paper-Grade Cross+ResSiLU+SubCenter ArcFace or v2 Matryoshka MLP) & calibrate temperature
+	// 4. Train Neural Head (v3 Paper-Grade Cross+ResSiLU+SubCenter ArcFace + Oblivious GBDT, or v2 Matryoshka MLP) & calibrate temperature
 	if cfg.HiddenDim > 0 {
 		if cfg.UseDeepV3 && numC <= 64 {
-			v3, optTemp := trainDeepV3(samples, labelToID, isAttackClass, numC, cfg)
+			v3, treeV3, optTemp := trainDeepV3(samples, labels, labelToID, isAttackClass, numC, cfg)
 			m.Version = "3.0"
 			m.DeepV3 = v3
+			m.TreeV3 = treeV3
 			m.MLPTemp = optTemp
 		} else {
 			mlp, optTemp := trainMatryoshkaFocalMLP(samples, labelToID, isAttackClass, numC, cfg)
@@ -1476,7 +1490,7 @@ func adamWUpdateF32(p, g []float32, m, v []float64, scale, lr, wd, beta1, beta2,
 	}
 }
 
-func trainDeepV3(samples []Sample, labelToID map[string]int, isAttackClass []bool, numC int, cfg TrainConfig) (*deepHeadV3, float32) {
+func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, isAttackClass []bool, numC int, cfg TrainConfig) (*deepHeadV3, *obliviousForestV3, float32) {
 	D := cfg.InputDim
 	H1 := cfg.HiddenDim
 	if H1 <= 0 {
@@ -1647,6 +1661,10 @@ func trainDeepV3(samples []Sample, labelToID map[string]int, isAttackClass []boo
 	if D == DimPVec {
 		matW = 0
 	}
+	var confusePenalty []float32
+	if cfg.ConfusionRepulsion > 0 {
+		confusePenalty = buildConfusionPenaltyMatrix(labels, isAttackClass, cfg.Space, cfg.ConfusionRepulsion)
+	}
 
 	numWorkers := runtime.NumCPU()
 	if numWorkers > 8 {
@@ -1674,10 +1692,11 @@ func trainDeepV3(samples []Sample, labelToID map[string]int, isAttackClass []boo
 			MatWeight:    matW,
 			DistillAlpha: 0,
 			DistillT:     distillTemp,
-			ClassW:       classW,
-			LogPrior:     logPrior,
-			IsAttack:     isAttackU8,
-			W1:           make([]float32, H1*D),
+			ClassW:         classW,
+			LogPrior:       logPrior,
+			IsAttack:       isAttackU8,
+			ConfusePenalty: confusePenalty,
+			W1:             make([]float32, H1*D),
 			B1:           make([]float32, H1),
 			W2:           make([]float32, H2*H1),
 			B2:           make([]float32, H2),
@@ -2009,8 +2028,12 @@ func trainDeepV3(samples []Sample, labelToID map[string]int, isAttackClass []boo
 	}
 
 	student := trainSingle(cfg.Seed^0x55aa55aa, cfg.Epochs, softTargets)
-	optTemp := calibrateTemperatureV3(student, allX, allTargets, N)
-	return student, optTemp
+	var treeV3 *obliviousForestV3
+	if cfg.UseObliviousTrees && cfg.TreeCount >= 0 {
+		treeV3 = trainObliviousForestV3(student, allX, allTargets, allHardNeg, classW, isAttackU8, N, D, numC, cfg)
+	}
+	optTemp := calibrateTemperatureV3WithTrees(student, treeV3, allX, allTargets, N)
+	return student, treeV3, optTemp
 }
 
 // calibrateTemperatureV3 performs a fast 1D grid search over T in [0.65, 1.60] to minimize NLL on up to 2048 strided samples.
@@ -2306,6 +2329,25 @@ func runGoV3TrainChunk(
 					dLogits[c] -= probs[c] * atkProb * fpScale
 				}
 			}
+		}
+
+		if len(p.ConfusePenalty) >= C*C && activeD >= 64 {
+			penRow := p.ConfusePenalty[y*C : (y+1)*C]
+			omY := (1.0 - py) + 0.20
+			repBase := float64(p.ClassW[y]) * lossScale * hardScale * omY
+			if p.IsAttack[y] == 0 && isHardNeg {
+				repBase *= 1.35
+			}
+			var sumPush float64
+			for c := 0; c < C; c++ {
+				pen := float64(penRow[c])
+				if pen > 0 && probs[c] > 0.008 {
+					push := pen * probs[c] * repBase
+					dLogits[c] += push
+					sumPush += push
+				}
+			}
+			dLogits[y] -= sumPush
 		}
 
 		if len(softTgt) == C && p.DistillAlpha > 0 && activeD == D {

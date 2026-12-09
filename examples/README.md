@@ -54,8 +54,8 @@ go run ./examples/02_train_and_eval
 **核心讲解点**：
 1. **特征嵌入与样本构造**：调用 `secvec.NewPayloadSample2x(label, payload, isHardNeg)` 将 JSONL 训练集与 Holdout 集转为 `128d` 样本。
 2. **套娃双头 + 难负例 Focal 训练**：通过 `secvec.Train(trainSamples, cfg)` 在百毫秒内完成类内多原型球面 K-Means++、层内独立 Fisher 权重、Hard-Negative Focal MLP 与温度校准训练，并用 `secvec.Evaluate` 输出 Holdout 准确率、攻击 Macro-F1 与难负例误报率。
-3. **动态升降级互操作**：调用 `model.Downgrade(64)` 裁剪出极速 64 维边缘初筛模型，调用 `model.Upgrade(256)` 零填充扩展至 256 维全栈空间。
-4. **免重训增量吸收新型漏洞与模型持久化**：调用 `LearnIncrementalSlice` 吸收一条自定义新型利用载荷，经 `MarshalBinary()` / `DecodeModel()` 二进制 `.svmodel v2` 序列化重载后立即识别其同族变种。
+3. **动态升降级互操作**：调用 `model.Downgrade(64)` 免重训裁剪出极速 64 维边缘初筛模型（自动保留仅分裂 `[0..63]` 核心维的套娃对称决策树残差集，`0.00%` 误报），调用 `model.Upgrade(256)` 零填充扩展至 256 维全栈空间。
+4. **免重训增量吸收新型漏洞与模型持久化**：调用 `LearnIncrementalSlice` 吸收一条自定义新型利用载荷，经 `MarshalBinary()` / `DecodeModel()` 二进制 `.svmodel v3`（含 `DeepV3` + `ObliviousForestV3` + `Neyman-Pearson` 偏置）序列化重载后立即识别其同族变种。
 
 ### 教程 03：HTTP 报文解剖、串行级联漏斗与传输层全栈流水线
 ```bash
@@ -68,11 +68,12 @@ go run ./examples/03_http_and_wire_pipeline
 
 ### 教程 04：万级真实代码/文章/CVE 盲测与漏报根因审计
 ```bash
-CGO_ENABLED=1 go run ./examples/04_wild_github_audit -split=wild_holdout -show=3
+CGO_ENABLED=1 go run ./examples/04_wild_github_audit -split=wild_holdout -show=0
 ```
 **核心讲解点**：
-- 对完全未参与训练的 `wild_holdout` 盲测集执行逐类威胁检出率（Threat Detection Recall）、精确家族命中率、真实 `.min.js` / 多语言源码 / 含代码块安全技术文章分体裁误报率（Per-Genre FPR `< 0.5%`），以及 `5KB ~ 48KB` 长文夹带攻击召回率与异常段落字节定位准确率评测；
+- 对完全未参与训练的 `wild_holdout` 盲测集（`3,554` 条）执行逐类威胁检出率（`v0.2.6` 达 **`95.20%`**）、精确 CWE 家族命中率（**`88.59%`**）、真实 `.min.js`（**`0.37%`**）/ 多语言源码（**`0.00%`**）/ 自然散文（**`0.00%`**）/ 结构化数据（**`0.00%`**）/ 含代码块安全技术文章分体裁误报率（总体误报率 **`0.22%`**），以及 `5KB ~ 48KB` 长文非围栏夹带攻击召回率（**`98.00%`**）与异常段落字节定位准确率评测；
 - 自动对未报出样本（False Negatives）进行白盒维度诊断归因。
+- 如需接入百万级自有网关灰区数据执行零泄漏清洗与重训，请参阅 [`docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md`](../docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md)。
 
 ### 教程 05：超长文档零截断分段定位 + WAF/NDR 实时高频攻击源识别
 ```bash

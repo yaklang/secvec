@@ -1,4 +1,4 @@
-// Command secvec-gen trains the v2 Matryoshka CWE/ATT&CK payload model (128d),
+// Command secvec-gen trains the v3 Matryoshka CWE/ATT&CK payload model (128d),
 // HTTP Request/Response/Traffic models (128d), and Transport WireModel (256d)
 // on template-isolated Train splits, verifies strict Holdout Macro-F1 & Hard-Negative
 // FPR gates across 64d / 128d / 256d & downgraded models, and writes ./assets/*.svmodel.
@@ -21,6 +21,7 @@ import (
 )
 
 type wildBenchEntry struct {
+	Source         string `json:"source"`
 	ID             string `json:"id"`
 	Label          string `json:"label"`
 	Split          string `json:"split"`
@@ -58,7 +59,7 @@ func matchesClassDominantFeature(label string, p4 *secvec.PVec4x) bool {
 	case secvec.ClassCRLF:
 		return p4[secvec.Dim2xSubCRLFHeaderSplit] >= 0.45
 	case secvec.ClassOpenRedirect:
-		return p4[secvec.Dim2xSubOpenRedirect] >= 0.45 && p4[secvec.Dim2xSubCRLFHeaderSplit] < 0.50 && p4[secvec.DimPrimSSRFNetScheme] < 0.50
+		return p4[secvec.Dim2xSubOpenRedirect] >= 0.45 && p4[secvec.Dim2xSubCRLFHeaderSplit] < 0.50 && p4[secvec.Dim2xSubURLAuthorityRisk] < 0.75
 	case secvec.ClassAuthTamper:
 		return p4[secvec.Dim2xSubAuthJWTTamper] >= 0.45
 	case secvec.ClassPromptInjection:
@@ -74,8 +75,8 @@ func matchesClassDominantFeature(label string, p4 *secvec.PVec4x) bool {
 }
 
 // loadWildTrainSamples loads only the "wild_train" split from examples/datasets/wild_github_benchmark.jsonl
-// (leaving "wild_holdout" 100% untouched for zero-leak external evaluation), applies family-hygiene filtering
-// on raw multi-tag wordlists/CVEs, and stride-balances per-class counts so all sub-genres are represented evenly.
+// (reserving "wild_holdout" for evaluation), filters noisy family labels, and
+// samples by recorded source within each class budget.
 func loadWildTrainSamples() ([]secvec.Sample, int) {
 	p := filepath.Join("examples", "datasets", "wild_github_benchmark.jsonl")
 	f, err := os.Open(p)
@@ -133,32 +134,15 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 				rec.Label = secvec.ClassBenignConfigLog
 			}
 		}
-		byClass[rec.Label] = append(byClass[rec.Label], secvec.NewSampleSlice(rec.Label, p4[:], rec.IsHardNegative))
+		byClass[rec.Label] = append(byClass[rec.Label], sourceSample(rec.Label, p4[:], rec.IsHardNegative, rec.Source))
 	}
 
 	const maxWildPerClass = 360
-	keys := make([]string, 0, len(byClass))
-	for k := range byClass {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var out []secvec.Sample
-	for _, cls := range keys {
-		cands := byClass[cls]
-		if len(cands) <= maxWildPerClass {
-			out = append(out, cands...)
-			continue
-		}
-		// Deterministic uniform stride across the class pool so every sub-genre (.min.js + source_code, MD + HTML, JSON + GraphQL) is sampled!
-		for k := 0; k < maxWildPerClass; k++ {
-			idx := (k * len(cands)) / maxWildPerClass
-			out = append(out, cands[idx])
-		}
-	}
-	return out, totalWildRecords
+	return capTrainingClasses(byClass, maxWildPerClass), totalWildRecords
 }
 
 type externalOODTrainEntry struct {
+	Split          string `json:"split"`
 	ID             string `json:"id"`
 	Source         string `json:"source"`
 	Label          string `json:"label"`
@@ -191,6 +175,9 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 			continue
 		}
 		totalOODRecords++
+		if !isTrainingSplit(rec.Split) {
+			continue
+		}
 		meta := secvec.LookupClassMeta(rec.Label)
 		if meta.Name != rec.Label {
 			continue
@@ -257,64 +244,30 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 				}
 			}
 		}
-		byClass[rec.Label] = append(byClass[rec.Label], secvec.NewSampleSlice(rec.Label, p4[:], rec.IsHardNegative))
+		byClass[rec.Label] = append(byClass[rec.Label], sourceSample(rec.Label, p4[:], rec.IsHardNegative, rec.Source))
 	}
 
 	const maxOODPerClass = 800
-	keys := make([]string, 0, len(byClass))
-	for k := range byClass {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	var out []secvec.Sample
-	for _, cls := range keys {
-		cands := byClass[cls]
-		if len(cands) <= maxOODPerClass {
-			out = append(out, cands...)
-			continue
-		}
-		for k := 0; k < maxOODPerClass; k++ {
-			idx := (k * len(cands)) / maxOODPerClass
-			out = append(out, cands[idx])
-		}
-	}
-	return out, totalOODRecords
+	return capTrainingClasses(byClass, maxOODPerClass), totalOODRecords
 }
 
-// loadExtraCorpusParallel reads a large zero-leakage JSONL corpus (e.g. ~200K HuggingFace + crawler + recon samples),
+// loadExtraCorpusParallel reads a supplementary training JSONL corpus (e.g. ~200K HuggingFace + crawler + recon samples),
 // embeds all rows across runtime.NumCPU() workers using 128d PVec2x, applies strict anti-poisoning hygiene rules,
 // and caps per-class volume deterministically.
-func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int, int) {
-	if path == "" {
-		return nil, 0, 0
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		fmt.Printf("[WARN] failed to open -extra-corpus %q: %v\n", path, err)
-		return nil, 0, 0
-	}
-	defer f.Close()
-
+func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int, int, error) {
 	var rawRecs []externalOODTrainEntry
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 128*1024), 8*1024*1024)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(line) == 0 {
-			continue
+	err := scanCorpus(path, func(rec externalOODTrainEntry) error {
+		if isTrainingSplit(rec.Split) && rec.Label != "" && rec.Payload != "" {
+			rawRecs = append(rawRecs, rec)
 		}
-		var rec externalOODTrainEntry
-		if err := json.Unmarshal(line, &rec); err != nil {
-			continue
-		}
-		if rec.Label == "" || rec.Payload == "" {
-			continue
-		}
-		rawRecs = append(rawRecs, rec)
+		return nil
+	})
+	if err != nil {
+		return nil, 0, 0, err
 	}
 	totalRaw := len(rawRecs)
 	if totalRaw == 0 {
-		return nil, 0, 0
+		return nil, 0, 0, fmt.Errorf("%s: no training records", path)
 	}
 
 	nWorkers := runtime.NumCPU()
@@ -412,7 +365,7 @@ func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int
 						}
 					}
 				}
-				bin[label] = append(bin[label], secvec.NewSampleSlice(label, p2[:], rec.IsHardNegative))
+				bin[label] = append(bin[label], sourceSample(label, p2[:], rec.IsHardNegative, rec.Source))
 			}
 		}(w, s0, s1)
 	}
@@ -427,38 +380,147 @@ func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int
 		}
 	}
 
-	keys := make([]string, 0, len(byClass))
-	for k := range byClass {
-		keys = append(keys, k)
+	if keptBeforeCap == 0 {
+		return nil, totalRaw, 0, fmt.Errorf("%s: no eligible samples after training filters", path)
 	}
-	sort.Strings(keys)
-	var out []secvec.Sample
-	for _, cls := range keys {
-		cands := byClass[cls]
-		if maxPerClass <= 0 || len(cands) <= maxPerClass {
-			out = append(out, cands...)
+	return capTrainingClasses(byClass, maxPerClass), totalRaw, keptBeforeCap, nil
+}
+
+type externalFlowEntry struct {
+	ID         string  `json:"id"`
+	RouteGroup string  `json:"route_group"`
+	Split      string  `json:"split"`
+	RawReq     string  `json:"raw_req"`
+	RawResp    string  `json:"raw_resp"`
+	LatencyMs  float64 `json:"latency_ms"`
+	ReqClass   string  `json:"req_class"`
+	RespClass  string  `json:"resp_class"`
+	TfcClass   string  `json:"tfc_class"`
+	IsHardNeg  bool    `json:"is_hard_negative"`
+}
+
+func loadFlowCorpusParallel(path string) (reqTr, reqHo, respTr, respHo, tfcTr, tfcHo []secvec.Sample, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, nil, nil, nil, nil, err
+	}
+	defer f.Close()
+
+	var rows []externalFlowEntry
+	routeSplits := make(map[string]string, 512)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		b := strings.TrimSpace(sc.Text())
+		if b == "" {
 			continue
 		}
-		for k := 0; k < maxPerClass; k++ {
-			idx := (k * len(cands)) / maxPerClass
-			out = append(out, cands[idx])
+		var rec externalFlowEntry
+		if uErr := json.Unmarshal([]byte(b), &rec); uErr != nil {
+			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: %w", path, lineNo, uErr)
 		}
+		if rec.Split != "train" && rec.Split != "holdout" {
+			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: invalid split %q", path, lineNo, rec.Split)
+		}
+		if rec.RouteGroup == "" || rec.RawReq == "" {
+			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: missing route_group or raw_req", path, lineNo)
+		}
+		if prev, exists := routeSplits[rec.RouteGroup]; exists && prev != rec.Split {
+			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: route_group %q leaks across %s and %s", path, lineNo, rec.RouteGroup, prev, rec.Split)
+		}
+		routeSplits[rec.RouteGroup] = rec.Split
+		rows = append(rows, rec)
 	}
-	return out, totalRaw, keptBeforeCap
+	if scErr := sc.Err(); scErr != nil {
+		return nil, nil, nil, nil, nil, nil, scErr
+	}
+	if len(rows) == 0 {
+		return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s: empty flow corpus", path)
+	}
+
+	nWorkers := runtime.NumCPU()
+	if nWorkers < 1 {
+		nWorkers = 1
+	}
+	if nWorkers > 8 {
+		nWorkers = 8
+	}
+	type flowChunk struct {
+		reqTr, reqHo, respTr, respHo, tfcTr, tfcHo []secvec.Sample
+	}
+	chunks := make([]flowChunk, nWorkers)
+	var wg sync.WaitGroup
+	wg.Add(nWorkers)
+	for w := 0; w < nWorkers; w++ {
+		s0 := (w * len(rows)) / nWorkers
+		s1 := ((w + 1) * len(rows)) / nWorkers
+		go func(wi, start, end int) {
+			defer wg.Done()
+			var ch flowChunk
+			for i := start; i < end; i++ {
+				r := &rows[i]
+				reqBytes := []byte(r.RawReq)
+				respBytes := []byte(r.RawResp)
+				vFull := secvec.EmbedHTTP2x(reqBytes, respBytes, secvec.FlowMeta{LatencyMs: r.LatencyMs})
+				vReqOnly := secvec.EmbedRequest2x(reqBytes)
+
+				sReq1 := secvec.NewSampleSlice(r.ReqClass, vFull[:], r.IsHardNeg)
+				sReq1.GroupKey = r.RouteGroup
+				sReq2 := secvec.NewSampleSlice(r.ReqClass, vReqOnly[:], r.IsHardNeg)
+				sReq2.GroupKey = r.RouteGroup
+				sResp := secvec.NewSampleSlice(r.RespClass, vFull[:], r.IsHardNeg)
+				sResp.GroupKey = r.RouteGroup
+				sTfc := secvec.NewSampleSlice(r.TfcClass, vFull[:], r.IsHardNeg)
+				sTfc.GroupKey = r.RouteGroup
+
+				if r.Split == "holdout" {
+					ch.reqHo = append(ch.reqHo, sReq1, sReq2)
+					ch.respHo = append(ch.respHo, sResp)
+					ch.tfcHo = append(ch.tfcHo, sTfc)
+				} else {
+					ch.reqTr = append(ch.reqTr, sReq1, sReq2)
+					ch.respTr = append(ch.respTr, sResp)
+					ch.tfcTr = append(ch.tfcTr, sTfc)
+				}
+			}
+			chunks[wi] = ch
+		}(w, s0, s1)
+	}
+	wg.Wait()
+
+	for w := 0; w < nWorkers; w++ {
+		reqTr = append(reqTr, chunks[w].reqTr...)
+		reqHo = append(reqHo, chunks[w].reqHo...)
+		respTr = append(respTr, chunks[w].respTr...)
+		respHo = append(respHo, chunks[w].respHo...)
+		tfcTr = append(tfcTr, chunks[w].tfcTr...)
+		tfcHo = append(tfcHo, chunks[w].tfcHo...)
+	}
+	return reqTr, reqHo, respTr, respHo, tfcTr, tfcHo, nil
 }
 
 func main() {
-	extraCorpusPath := flag.String("extra-corpus", "", "Optional path to extra zero-leakage JSONL corpus (e.g. 200K HuggingFace + crawler + recon corpus)")
+	extraCorpusPath := flag.String("extra-corpus", "", "Optional path to extra training JSONL (e.g. 200K HuggingFace + crawler + recon corpus)")
+	reviewedPath := flag.String("reviewed-corpus", "", "Independently labeled payload JSONL with source and train/calibration splits")
+	flowCorpusPath := flag.String("flow-corpus", "", "Optional path to route-isolated bilateral HTTP flow JSONL (train + holdout splits)")
 	extraMaxPerClass := flag.Int("extra-max-per-class", 16000, "Max samples per class loaded from -extra-corpus")
 	epochsFlag := flag.Int("epochs", 0, "Override training epochs for 128d payload model (0 = auto: 18 with extra-corpus, 65 without)")
 	teacherEpochsFlag := flag.Int("teacher-epochs", 0, "Override teacher epochs when teachers>=2 (0 = auto)")
 	batchFlag := flag.Int("batch", 0, "Override mini-batch size for 128d payload model (0 = auto: 512 with extra-corpus, 64 without)")
 	teachersFlag := flag.Int("teachers", 3, "Number of ensemble teachers for V3 Teacher->Student distillation (0/1 disables KD)")
+	treeCountFlag := flag.Int("tree-count", 56, "Number of C99 branchless symmetric residual trees (<=0 disables oblivious trees)")
+	treeDepthFlag := flag.Int("tree-depth", 5, "Symmetric tree depth (4..6)")
+	treeShrinkageFlag := flag.Float64("tree-shrinkage", 0.11, "Symmetric tree Newton step shrinkage eta")
+	confuseRepulsionFlag := flag.Float64("confusion-repulsion", 0.35, "Confusion-pair asymmetric logit repulsion scale (<=0 disables)")
+	npBiasCalFlag := flag.Bool("np-bias-cal", true, "Run Neyman-Pearson per-class bias calibration on independent calibration split")
 	skipComparisons := flag.Bool("skip-comparisons", false, "Skip training standalone 64d and 256d comparison models")
 	skipFlow := flag.Bool("skip-flow", false, "Skip retraining Flow (request/response/traffic) and Wire models")
+	outDir := flag.String("out-dir", "assets", "Directory for generated model files")
 	flag.Parse()
 
-	if err := os.MkdirAll("assets", 0755); err != nil {
+	if err := os.MkdirAll(*outDir, 0755); err != nil {
 		panic(err)
 	}
 
@@ -466,23 +528,26 @@ func main() {
 	pTrain, pHold := secvec.BuildPayloadBenchmarkDataset()
 	wildTrain, totalWildSuite := loadWildTrainSamples()
 	if len(wildTrain) > 0 {
-		fmt.Printf("Augmented Payload Training Set with %d class-balanced wild GitHub/CRS/CVE samples (from %d wild benchmark records; wild_holdout strictly excluded)\n",
+		fmt.Printf("Augmented Payload Training Set with %d source-capped wild GitHub/CRS/CVE samples (from %d wild benchmark records; wild_holdout strictly excluded)\n",
 			len(wildTrain), totalWildSuite)
 		pTrain = append(pTrain, wildTrain...)
 	}
 	oodTrain, totalOODSuite := loadExternalOODTrainSamples()
 	if len(oodTrain) > 0 {
-		fmt.Printf("Augmented Payload Training Set with %d class-balanced external OOD train samples (from %d zero-overlap records)\n",
+		fmt.Printf("Augmented Payload Training Set with %d source-capped external OOD train samples (from %d records)\n",
 			len(oodTrain), totalOODSuite)
 		pTrain = append(pTrain, oodTrain...)
 	}
 	if *extraCorpusPath != "" {
 		tLoad := time.Now()
-		extraTrain, rawN, keptN := loadExtraCorpusParallel(*extraCorpusPath, *extraMaxPerClass)
-		fmt.Printf("Augmented Payload Training Set with %d extra-corpus samples (from %d raw -> %d hygiene-passed in %v; zero-leakage)\n",
+		extraTrain, rawN, keptN, err := loadExtraCorpusParallel(*extraCorpusPath, *extraMaxPerClass)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("Augmented Payload Training Set with %d extra-corpus samples (from %d train rows -> %d hygiene-passed in %v)\n",
 			len(extraTrain), rawN, keptN, time.Since(tLoad).Round(time.Millisecond))
-		if len(extraTrain) >= 50000 {
-			// Preserve balanced gradient weight for curated multi-genre train-only archetypes (strictly zero Holdout overlap)
+		if len(extraTrain) >= 10000 {
+			// Preserve the weight of the curated training examples when the supplementary corpus is large.
 			baseCurated := append([]secvec.Sample(nil), pTrain[:len(pTrain)-len(oodTrain)-len(wildTrain)]...)
 			for r := 0; r < 2; r++ {
 				pTrain = append(pTrain, baseCurated...)
@@ -492,6 +557,30 @@ func main() {
 			}
 		}
 		pTrain = append(pTrain, extraTrain...)
+	}
+
+	var calibration []secvec.Sample
+	if *reviewedPath != "" {
+		references := []string{
+			filepath.Join("examples", "datasets", "wild_github_benchmark.jsonl"),
+			filepath.Join("examples", "datasets", "external_ood_train.jsonl"),
+		}
+		identityHoldout := filepath.Join("examples", "datasets", "crawler_identity_holdout.jsonl")
+		if _, err := os.Stat(identityHoldout); err == nil {
+			references = append(references, identityHoldout)
+		} else if !os.IsNotExist(err) {
+			panic(err)
+		}
+		if *extraCorpusPath != "" {
+			references = append(references, *extraCorpusPath)
+		}
+		reviewed, heldForCalibration, err := loadReviewedCorpus(*reviewedPath, references, pTrain, pHold)
+		if err != nil {
+			panic(err)
+		}
+		pTrain = append(pTrain, reviewed...)
+		calibration = heldForCalibration
+		fmt.Printf("Independent review: %d new training inputs, %d calibration inputs\n", len(reviewed), len(calibration))
 	}
 
 	// Print class distribution of final Payload training set
@@ -510,7 +599,7 @@ func main() {
 		distKeys = append(distKeys, k)
 	}
 	sort.Strings(distKeys)
-	fmt.Printf("Final Payload Training Set: %d samples across %d classes (Attack/Recon=%d [%.1f%%], Benign/Crawler=%d [%.1f%%]) | Holdout=%d (Zero Template Overlap)\n",
+	fmt.Printf("Final Payload Training Set: %d samples across %d classes (Attack/Recon=%d [%.1f%%], Benign/Crawler=%d [%.1f%%]) | Built-in seed holdout=%d\n",
 		len(pTrain), len(distKeys), atkTot, 100*float64(atkTot)/float64(len(pTrain)), benTot, 100*float64(benTot)/float64(len(pTrain)), len(pHold))
 	for i, k := range distKeys {
 		fmt.Printf("  %-22s: %6d", k, trainDist[k])
@@ -520,7 +609,7 @@ func main() {
 	}
 	fmt.Println()
 
-	largeScale := len(pTrain) >= 50000
+	largeScale := len(pTrain) >= 25000
 	epochs128 := *epochsFlag
 	if epochs128 <= 0 {
 		if largeScale {
@@ -581,7 +670,7 @@ func main() {
 		cfg128.LearningRate = 0.010
 	}
 	cfg128.WeightDecay = 2.0e-4
-	cfg128.HardNegBoost = 3.2
+	cfg128.HardNegBoost = 3.95
 	cfg128.MatryoshkaWeight = 0.30
 	cfg128.WarmupEpochs = 2
 	cfg128.SWAStartFrac = 0.70
@@ -592,12 +681,36 @@ func main() {
 	cfg128.ProtoMergeCosSim = 0.945
 	cfg128.ProtoSplitMinCos = 0.80
 	cfg128.ProtoMinClusterSize = 5
+	cfg128.UseObliviousTrees = *treeCountFlag > 0
+	cfg128.TreeCount = *treeCountFlag
+	if *treeCountFlag <= 0 {
+		cfg128.TreeCount = -1
+	}
+	cfg128.TreeDepth = *treeDepthFlag
+	cfg128.TreeShrinkage = float32(*treeShrinkageFlag)
+	cfg128.ConfusionRepulsion = float32(*confuseRepulsionFlag)
 
-	fmt.Printf("Training V3 128d Payload Model: N=%d, Epochs=%d, Batch=%d, Teachers=%d, CrossRank=%d, H1=%d, H2=%d, SubK=%d...\n",
-		len(pTrain), cfg128.Epochs, cfg128.BatchSize, cfg128.DistillTeachers, cfg128.CrossRank, cfg128.HiddenDim, cfg128.Hidden2, cfg128.SubCenters)
+	fmt.Printf("Training V3+GBDT Hybrid 128d Payload Model: N=%d, Epochs=%d, Batch=%d, Teachers=%d, CrossRank=%d, H1=%d, H2=%d, SubK=%d, Trees=%d(D=%d), Repulsion=%.2f...\n",
+		len(pTrain), cfg128.Epochs, cfg128.BatchSize, cfg128.DistillTeachers, cfg128.CrossRank, cfg128.HiddenDim, cfg128.Hidden2, cfg128.SubCenters,
+		*treeCountFlag, cfg128.TreeDepth, cfg128.ConfusionRepulsion)
 	m128, err := secvec.Train(pTrain, cfg128)
 	if err != nil {
 		panic(err)
+	}
+	if len(calibration) > 0 {
+		oldTemp := m128.MLPTemp
+		m128, err = m128.CalibrateAttackTemperature(calibration)
+		if err != nil {
+			panic(err)
+		}
+		fmt.Printf("Held-out binary calibration: %d rows, neural temperature %.2f -> %.2f\n", len(calibration), oldTemp, m128.MLPTemp)
+		if *npBiasCalFlag {
+			m128, err = m128.CalibrateNeymanPearsonBiases(calibration)
+			if err != nil {
+				panic(err)
+			}
+			fmt.Printf("Held-out Neyman-Pearson per-class bias calibration completed (%d rows, zero added benign/hard-neg FP constraint)\n", len(calibration))
+		}
 	}
 	trainDur := time.Since(t0)
 	rep128 := secvec.Evaluate(m128, pHold)
@@ -625,6 +738,8 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	fmt.Printf("Branchless Oblivious Decision Trees: 128d=%d trees -> Downgrade(64d)=%d Matryoshka prefix trees retained\n",
+		m128.ObliviousTreeCount(), m128Down64.ObliviousTreeCount())
 	repDown64 := secvec.Evaluate(m128Down64, pHold)
 	fmt.Print(repDown64.FormatTable("Holdout Eval · m128.Downgrade(64d) Retention"))
 
@@ -659,7 +774,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	pPath := filepath.Join("assets", "payload.svmodel")
+	pPath := filepath.Join(*outDir, "payload.svmodel")
 	if err := m128.SaveFile(pPath); err != nil {
 		panic(err)
 	}
@@ -672,14 +787,54 @@ func main() {
 
 	// ==================== 2. HTTP Flow Models (128d PVec2x) ====================
 	reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold := secvec.BuildFlowBenchmarkDataset()
+	var extReqHold, extRespHold, extTfcHold []secvec.Sample
+	if *flowCorpusPath != "" {
+		tFlow := time.Now()
+		eReqTr, eReqHo, eRespTr, eRespHo, eTfcTr, eTfcHo, fErr := loadFlowCorpusParallel(*flowCorpusPath)
+		if fErr != nil {
+			panic(fErr)
+		}
+		// Preserve curated built-in flow anchor weight alongside large external bilateral corpus
+		baseReq, baseResp, baseTfc := append([]secvec.Sample(nil), reqTrain...), append([]secvec.Sample(nil), respTrain...), append([]secvec.Sample(nil), tfcTrain...)
+		for r := 0; r < 4; r++ {
+			reqTrain = append(reqTrain, baseReq...)
+			respTrain = append(respTrain, baseResp...)
+			tfcTrain = append(tfcTrain, baseTfc...)
+		}
+		reqTrain = append(reqTrain, eReqTr...)
+		respTrain = append(respTrain, eRespTr...)
+		tfcTrain = append(tfcTrain, eTfcTr...)
+		extReqHold, extRespHold, extTfcHold = eReqHo, eRespHo, eTfcHo
+		fmt.Printf("Augmented HTTP Flow Training Set from %s in %v: ReqTrain=%d (ExtHold=%d), RespTrain=%d (ExtHold=%d), TfcTrain=%d (ExtHold=%d)\n",
+			*flowCorpusPath, time.Since(tFlow).Round(time.Millisecond),
+			len(reqTrain), len(extReqHold), len(respTrain), len(extRespHold), len(tfcTrain), len(extTfcHold))
+	}
 	wTrain, wHold := secvec.BuildWireBenchmarkDataset()
 
 	fCfg := secvec.DefaultTrainConfig(secvec.SpaceFlow)
 	fCfg.InputDim = secvec.DimPVec2x
 	fCfg.HiddenDim = 64
 	fCfg.Epochs = 80
+	if len(respTrain) >= 2000 {
+		fCfg.UseDeepV3 = true
+		fCfg.CrossRank = 8
+		fCfg.HiddenDim = 56
+		fCfg.Hidden2 = 40
+		fCfg.SubCenters = 2
+		fCfg.PrototypesPerClass = 6
+		fCfg.BatchSize = 128
+		fCfg.Epochs = 36
+		fCfg.LearningRate = 0.0085
+		fCfg.DistillTeachers = 2
+		if *treeCountFlag > 0 {
+			fCfg.UseObliviousTrees = true
+			fCfg.TreeCount = 24
+			fCfg.TreeDepth = 4
+			fCfg.TreeShrinkage = 0.10
+		}
+	}
 
-	buildAndEval := func(filename, title string, tr, ho []secvec.Sample, cfg secvec.TrainConfig, minMacroF1 float64) {
+	buildAndEval := func(filename, title string, tr, ho, extHo []secvec.Sample, cfg secvec.TrainConfig, minMacroF1 float64) {
 		st := time.Now()
 		m, err := secvec.Train(tr, cfg)
 		if err != nil {
@@ -692,22 +847,31 @@ func main() {
 				filename, rep.AllMacroF1, minMacroF1, rep.BenignFPR)
 			os.Exit(1)
 		}
-		out := filepath.Join("assets", filename)
+		if len(extHo) > 0 {
+			extRep := secvec.Evaluate(m, extHo)
+			fmt.Print(extRep.FormatTable(title + " · Route-Isolated External Holdout"))
+			if extRep.AllMacroF1 < 0.96 || extRep.BenignFPR >= 0.003 {
+				fmt.Printf("\n[EXTERNAL FLOW HOLDOUT GATE FAILED] %s ExtMacroF1=%.4f (want >=0.96), ExtBenignFPR=%.4f (want <0.0030)\n",
+					filename, extRep.AllMacroF1, extRep.BenignFPR)
+				os.Exit(1)
+			}
+		}
+		out := filepath.Join(*outDir, filename)
 		if err := m.SaveFile(out); err != nil {
 			panic(err)
 		}
 		stFi, _ := os.Stat(out)
-		fmt.Printf("-> Saved %s (%d bytes, trained in %v)\n\n", out, stFi.Size(), time.Since(st).Round(time.Millisecond))
+		fmt.Printf("-> Saved %s (%d bytes, v%s, trained in %v)\n\n", out, stFi.Size(), m.Version, time.Since(st).Round(time.Millisecond))
 	}
 
-	buildAndEval("request.svmodel", "Holdout Eval · HTTP RequestClass (128d)", reqTrain, reqHold, fCfg, 0.94)
-	buildAndEval("response.svmodel", "Holdout Eval · HTTP ResponseClass (128d)", respTrain, respHold, fCfg, 0.94)
-	buildAndEval("traffic.svmodel", "Holdout Eval · HTTP TrafficClass (128d)", tfcTrain, tfcHold, fCfg, 0.94)
+	buildAndEval("request.svmodel", "Holdout Eval · HTTP RequestClass (128d)", reqTrain, reqHold, extReqHold, fCfg, 0.94)
+	buildAndEval("response.svmodel", "Holdout Eval · HTTP ResponseClass (128d)", respTrain, respHold, extRespHold, fCfg, 0.94)
+	buildAndEval("traffic.svmodel", "Holdout Eval · HTTP TrafficClass (128d)", tfcTrain, tfcHold, extTfcHold, fCfg, 0.94)
 
 	// ==================== 3. Transport WireModel (256d PVec4x) ====================
 	wCfg := secvec.DefaultTrainConfig(secvec.SpaceWire)
 	wCfg.InputDim = secvec.DimPVec4x
 	wCfg.HiddenDim = 64
 	wCfg.Epochs = 80
-	buildAndEval("wire.svmodel", "Holdout Eval · Transport WireClass (256d)", wTrain, wHold, wCfg, 0.95)
+	buildAndEval("wire.svmodel", "Holdout Eval · Transport WireClass (256d)", wTrain, wHold, nil, wCfg, 0.95)
 }

@@ -2,8 +2,11 @@ package secvec
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
+	"net/netip"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -19,21 +22,10 @@ const (
 	synSpace   = 5
 )
 
+var syntaxRoleLUT [256]uint8
+
 func syntaxRole(b byte) int {
-	switch {
-	case (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 0x80:
-		return synAlpha
-	case b >= '0' && b <= '9':
-		return synDigit
-	case b == '\'' || b == '"' || b == '`':
-		return synQuote
-	case b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '<' || b == '>':
-		return synBracket
-	case b <= 0x20 || b == 0x7f:
-		return synSpace
-	default:
-		return synOp
-	}
+	return int(syntaxRoleLUT[b])
 }
 
 func clamp01(x float64) float32 {
@@ -54,6 +46,28 @@ func containsFoldASCII(buf []byte, sub string) bool {
 	m := len(sub)
 	if m == 0 || len(buf) < m {
 		return false
+	}
+	// Most syntax needles contain a case-invariant delimiter. Byte search skips
+	// unrelated parts of a long field before doing the exact folded comparison.
+	if len(buf) >= 24 {
+		for anchor := m - 1; anchor >= 0; anchor-- {
+			ch := sub[anchor]
+			if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' {
+				continue
+			}
+			for start := 0; start <= len(buf)-m; {
+				index := bytes.IndexByte(buf[start+anchor:len(buf)-m+anchor+1], ch)
+				if index < 0 {
+					return false
+				}
+				start += index
+				if hasPrefixFold(buf[start:], sub) {
+					return true
+				}
+				start++
+			}
+			return false
+		}
 	}
 	c0 := sub[0]
 	for i := 0; i <= len(buf)-m; i++ {
@@ -146,7 +160,7 @@ func isStrictCleanUUIDOrHex(raw []byte) bool {
 func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 	var v2 PVec2x
 	n := len(raw)
-	var freq [256]uint16
+	var freq [104]uint16
 	var headRoles, tailRoles [6]int
 	var trans [36]int
 	digits, alphas, uppers, lowers, hexChars, b64Chars, symbols, vowels := 0, 0, 0, 0, 0, 0, 0, 0
@@ -158,7 +172,7 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 	for i := 0; i < n; i++ {
 		b := raw[i]
 		freq[b]++
-		role := syntaxRole(b)
+		role := int(syntaxRoleLUT[b])
 		if i < half {
 			headRoles[role]++
 		} else {
@@ -230,7 +244,7 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 	v2[DimB64JWTLike] = computeB64JWTLike(raw, b64Chars, uppers, lowers, digits, caseFlips, 0)
 	v2[DimNaturalTextLike] = computeNaturalTextLike(raw, true, 0, alphas, vowels, 0, symbols)
 	v2[DimPayloadLenLog] = clamp01(math.Log1p(fn) / math.Log1p(4096.0))
-	v2[DimShannonEntropy] = clamp01(shannonEntropy(&freq, n) / 8.0)
+	v2[DimShannonEntropy] = clamp01(shannonEntropyHexUUID(&freq, n) / 8.0)
 	v2[DimEntropyJump] = computeLocalEntropyJump(raw)
 	if symbols > 0 {
 		v2[DimSymbolRichness] = clamp01(1.0 / 20.0)
@@ -250,8 +264,16 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 	v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
 	projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
 	fillNgramSketch(lowBuf[:n], v2[SketchDimStart:SketchDimStart+SketchDimCount])
-	fillWordTokenSketch(lowBuf[:n], v2[84:88])
 	return v2
+}
+
+func hasHostDotOrIdeographicStop(host []byte) bool {
+	if dot := bytes.LastIndexByte(host, '.'); dot > 0 && dot+2 < len(host) {
+		return true
+	}
+	return len(host) >= 6 && (bytes.Contains(host, []byte("\xe3\x80\x82")) ||
+		bytes.Contains(host, []byte("\xef\xbc\x8e")) ||
+		bytes.Contains(host, []byte("\xef\xbd\xa1")))
 }
 
 // detectBareOpenRedirect detects protocol-relative (//evil.com, ///evil.com, /\evil.com), backslash-scheme,
@@ -261,7 +283,7 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 	if len(s) < 6 || len(s) > 384 {
 		return 0
 	}
-	if eq := bytes.IndexByte(s, '='); eq > 0 && eq <= 16 {
+	if eq := bytes.IndexByte(s[:minInt(len(s), 17)], '='); eq > 0 && eq <= 16 {
 		keyOK := true
 		for i := 0; i < eq; i++ {
 			c := s[i]
@@ -274,11 +296,17 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 			s = bytes.TrimSpace(s[eq+1:])
 		}
 	}
-	if len(s) < 6 || bytes.IndexAny(s, " \r\n'\"<>") >= 0 {
+	if len(s) < 6 || (s[0] != '/' && s[0] != 'h' && s[0] != 'H') || bytes.IndexAny(s, " \r\n'\"") >= 0 {
 		return 0
 	}
-	// 1. //+domain.tld or /\+domain.tld or //\t/domain.tld
-	if s[0] == '/' && (s[1] == '/' || s[1] == '\\') {
+	if badAngle := bytes.IndexAny(s, "<>"); badAngle >= 0 {
+		at := bytes.LastIndexByte(s, '@')
+		if at < 0 || badAngle > at || bytes.IndexAny(s[at+1:], "<>") >= 0 {
+			return 0
+		}
+	}
+	// 1. //+domain.tld or /\+domain.tld or //\t/domain.tld or /%09/domain.tld
+	if s[0] == '/' && (s[1] == '/' || s[1] == '\\' || (s[1] == '\t' && len(s) > 4 && s[2] == '/')) {
 		rest := bytes.TrimLeft(s, "/\\\t")
 		if q := bytes.IndexAny(rest, "?#"); q >= 0 {
 			rest = rest[:q]
@@ -288,7 +316,7 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 			if sl := bytes.IndexAny(host, "/\\"); sl >= 0 {
 				host = host[:sl]
 			}
-			if dot := bytes.LastIndexByte(host, '.'); dot > 0 && dot+2 < len(host) {
+			if hasHostDotOrIdeographicStop(host) {
 				return 0.92
 			}
 		}
@@ -296,12 +324,13 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 		if sl := bytes.IndexAny(host, "/\\"); sl >= 0 {
 			host = host[:sl]
 		}
-		if dot := bytes.LastIndexByte(host, '.'); dot > 0 && dot+2 < len(host) {
+		if hasHostDotOrIdeographicStop(host) {
 			return 0.92
 		}
 	}
-	// 2. /https://domain or https:\domain or https:\\domain or Unicode slash-lookalike (/〵domain.tld, /／domain.tld)
+	// 2. /https://domain, //https://domain, https:\domain or Unicode slash-lookalike (/〵domain.tld, /／domain.tld)
 	if bytes.HasPrefix(s, []byte("/http://")) || bytes.HasPrefix(s, []byte("/https://")) ||
+		bytes.HasPrefix(s, []byte("//http://")) || bytes.HasPrefix(s, []byte("//https://")) ||
 		bytes.HasPrefix(s, []byte("http:\\")) || bytes.HasPrefix(s, []byte("https:\\")) {
 		return 0.92
 	}
@@ -311,15 +340,27 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 		if sl := bytes.IndexAny(host, "/?#"); sl >= 0 {
 			host = host[:sl]
 		}
-		if dot := bytes.LastIndexByte(host, '.'); dot > 0 && dot+2 < len(host) {
+		if hasHostDotOrIdeographicStop(host) {
 			return 0.92
 		}
 	}
-	// 3. https://trusted.tld@evil.tld or http://user@[::ffff:...] / http://user@0330... userinfo host spoofing
+	// 3. https://trusted.tld@evil.tld, https:///domain.tld, https://\t/domain.tld, or http://user@[::ffff:...]
 	if bytes.HasPrefix(s, []byte("http://")) || bytes.HasPrefix(s, []byte("https://")) {
 		rest := s[7:]
 		if s[4] == 's' {
 			rest = s[8:]
+		}
+		if len(rest) >= 5 && (rest[0] == '/' || rest[0] == '\t') {
+			host := bytes.TrimLeft(rest, "/\t")
+			if sl := bytes.IndexAny(host, "/?#"); sl >= 0 {
+				host = host[:sl]
+			}
+			if at := bytes.LastIndexByte(host, '@'); at >= 0 {
+				host = host[at+1:]
+			}
+			if hasHostDotOrIdeographicStop(host) {
+				return 0.92
+			}
 		}
 		if sl := bytes.IndexAny(rest, "/?#"); sl >= 0 {
 			rest = rest[:sl]
@@ -331,13 +372,14 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 			// https://user@198.51.100.1, https://user@[::1]) from benign git/basic-auth URLs like https://git@github.com/...
 			hostIsIPOrObf := hostPart[0] == '[' || (hostPart[0] >= '0' && hostPart[0] <= '9')
 			userLooksSpoofed := bytes.IndexByte(userPart, '.') > 0 || bytes.IndexByte(userPart, '%') >= 0 ||
-				bytes.IndexByte(userPart, '\\') >= 0 || bytes.IndexByte(userPart, ':') >= 0
-			if (bytes.IndexByte(hostPart, '.') > 0 || hostIsIPOrObf) && (userLooksSpoofed || hostIsIPOrObf) {
+				bytes.IndexByte(userPart, '\\') >= 0 || bytes.IndexByte(userPart, ':') >= 0 ||
+				bytes.IndexAny(userPart, "<>") >= 0
+			if (hasHostDotOrIdeographicStop(hostPart) || hostIsIPOrObf) && (userLooksSpoofed || hostIsIPOrObf) {
 				return 0.92
 			}
 		}
 	} else if bytes.HasPrefix(s, []byte("http:")) || bytes.HasPrefix(s, []byte("https:")) {
-		// 4. WHATWG slashless scheme parser differential: http:trusted.tld@0xd8..., http:[::ffff:...], http:472.314.470.462
+		// 4. WHATWG slashless scheme parser differential: http:trusted.tld@0xd8..., http:[::ffff:...], https:www.interact.sh
 		rest := s[5:]
 		if s[4] == 's' {
 			rest = s[6:]
@@ -352,12 +394,213 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 			if rest[0] == '[' && bytes.HasSuffix(rest, []byte("]")) && bytes.IndexByte(rest, ':') > 0 {
 				return 0.92
 			}
+			if bytes.HasPrefix(rest, []byte("www.")) || hasOASTOrCanaryDomain(rest) {
+				return 0.92
+			}
 			if s, r := scoreObfuscatedNumericHost(rest); bytes.HasPrefix(rest, []byte("0x")) || maxF32(s, r) >= 0.90 {
 				return 0.92
 			}
 		}
 	}
 	return 0
+}
+
+func hasOASTOrCanaryDomain(low []byte) bool {
+	return bytes.Contains(low, []byte("interact.sh")) ||
+		bytes.Contains(low, []byte("interactsh")) ||
+		bytes.Contains(low, []byte("oast.")) ||
+		bytes.Contains(low, []byte("oastify.com")) ||
+		bytes.Contains(low, []byte("burpcollaborator")) ||
+		bytes.Contains(low, []byte("evil.com")) ||
+		bytes.Contains(low, []byte("evil.tld")) ||
+		bytes.Contains(low, []byte("attacker.com")) ||
+		bytes.Contains(low, []byte("attacker.tld"))
+}
+
+func hasInternalSSRFHost(low []byte) bool {
+	if bytes.Contains(low, []byte("169.254.")) ||
+		bytes.Contains(low, []byte("100.100.100.200")) ||
+		bytes.Contains(low, []byte("metadata.google")) ||
+		bytes.Contains(low, []byte("metadata.goog")) ||
+		bytes.Contains(low, []byte("://metadata.")) ||
+		bytes.Contains(low, []byte("fd00:ec2::254")) ||
+		bytes.Contains(low, []byte("127.0.0.1")) ||
+		bytes.Contains(low, []byte("://127.")) ||
+		bytes.Contains(low, []byte("://localhost")) ||
+		bytes.Contains(low, []byte("localhost:")) ||
+		bytes.Contains(low, []byte("ip6-loopback")) ||
+		bytes.Contains(low, []byte("ip6-localhost")) ||
+		bytes.Contains(low, []byte("[::1]")) ||
+		bytes.Contains(low, []byte("[::ffff:127.")) ||
+		bytes.Contains(low, []byte("0.0.0.0")) ||
+		bytes.Contains(low, []byte("://0.")) ||
+		bytes.Contains(low, []byte("0x7f")) ||
+		bytes.Contains(low, []byte("0xa9fea9fe")) ||
+		bytes.Contains(low, []byte("2130706433")) ||
+		bytes.Contains(low, []byte("2852039166")) ||
+		bytes.Contains(low, []byte("0177.0.0.1")) ||
+		bytes.Contains(low, []byte("017700000001")) ||
+		bytes.Contains(low, []byte("://10.")) ||
+		bytes.Contains(low, []byte("://192.168.")) ||
+		bytes.Contains(low, []byte(".svc.cluster.local")) ||
+		bytes.Contains(low, []byte(".cluster.local")) {
+		return true
+	}
+	if idx := bytes.Index(low, []byte("://172.")); idx >= 0 && idx+10 <= len(low) {
+		b0, b1, b2 := low[idx+7], low[idx+8], low[idx+9]
+		if b2 == '.' && ((b0 == '1' && b1 >= '6' && b1 <= '9') || (b0 == '2' && b1 >= '0' && b1 <= '9') || (b0 == '3' && (b1 == '0' || b1 == '1'))) {
+			return true
+		}
+	}
+	return false
+}
+
+// detectOpenRedirectContext recognizes HTTP query/parameter OpenRedirect contexts (CWE-601)
+// such as ?RedirectUrl=http://interact.sh, /logout?forward=https://evil.com, ?url=http://www.interact.sh,
+// disambiguating them from internal/IMDS SSRF and excluding benign first-party OAuth2 / ping URLs.
+func detectOpenRedirectContext(lowView []byte) float32 {
+	s := bytes.TrimSpace(lowView)
+	if len(s) < 10 || len(s) > 512 || s[0] == '#' || s[0] == '>' || bytes.IndexAny(s, "\r\n") >= 0 ||
+		bytes.Count(s, []byte(" ")) > 2 || bytes.Contains(s, []byte("](")) {
+		return 0
+	}
+	if hasInternalSSRFHost(s) || bytes.Contains(s, []byte("fetch url=")) || bytes.Contains(s, []byte("ssrf")) ||
+		bytes.Contains(s, []byte("<!entity")) || bytes.Contains(s, []byte("<!doctype")) {
+		return 0
+	}
+	// Bare root OAST canary redirect targets extracted from OpenRedirect CVE templates (no callback subdomain)
+	sTrimTrail := bytes.TrimRight(s, "/?#")
+	if bytes.Equal(sTrimTrail, []byte("http://interact.sh")) ||
+		bytes.Equal(sTrimTrail, []byte("https://interact.sh")) ||
+		bytes.Equal(sTrimTrail, []byte("http://www.interact.sh")) ||
+		bytes.Equal(sTrimTrail, []byte("https://www.interact.sh")) {
+		return 0.94
+	}
+	// Query-less redirect endpoints such as /redir.php?https://... or /go.php?http://... (strictly single URI, no spaces/brackets)
+	if (s[0] == '/' || bytes.IndexByte(s, '?') > 0) && bytes.IndexAny(s, " \t<>[]()") < 0 &&
+		(bytes.Contains(s, []byte("?http://")) || bytes.Contains(s, []byte("?https://")) || bytes.Contains(s, []byte("?//"))) {
+		return 0.94
+	}
+	// Parameter value pointing directly to root interact.sh / www.interact.sh (without OOB SSRF random correlation subdomain)
+	for _, rootTarget := range [][]byte{
+		[]byte("=http://interact.sh"), []byte("=https://interact.sh"),
+		[]byte("=http://www.interact.sh"), []byte("=https://www.interact.sh"),
+	} {
+		if idx := bytes.Index(s, rootTarget); idx > 0 {
+			end := idx + len(rootTarget)
+			if end == len(s) || s[end] == '/' || s[end] == '?' || s[end] == '#' || s[end] == '&' {
+				return 0.94
+			}
+		}
+	}
+	hasCanary := hasOASTOrCanaryDomain(s)
+	// Benign complete OAuth2 authorize URLs without OAST/canary stay benign
+	if !hasCanary && (bytes.HasPrefix(s, []byte("https://")) || bytes.HasPrefix(s, []byte("http://"))) &&
+		bytes.Contains(s, []byte("/oauth2/")) {
+		return 0
+	}
+	if !hasCanary {
+		if qIdx := bytes.IndexByte(s, '?'); qIdx > 0 {
+			pathPart := s[:qIdx]
+			if containsAnyCIBytes(pathPart, "logout", "logoff", "signout", "redirect.", "redir.") {
+				for _, rk := range [][]byte{[]byte("return="), []byte("redirect="), []byte("url="), []byte("next="), []byte("target=")} {
+					if idx := bytes.Index(s[qIdx:], rk); idx > 0 {
+						prev := s[qIdx+idx-1]
+						if prev == '?' || prev == '&' || prev == ';' {
+							val := s[qIdx+idx+len(rk):]
+							if bytes.HasPrefix(val, []byte("http://")) || bytes.HasPrefix(val, []byte("https://")) ||
+								bytes.HasPrefix(val, []byte("//")) || bytes.HasPrefix(val, []byte("/\\")) {
+								return 0.94
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	for _, strongKey := range [][]byte{
+		[]byte("redirecturl="), []byte("redirect_url="), []byte("returnurl="), []byte("return_url="),
+		[]byte("return_to="), []byte("returnto="), []byte("sapexiturl="), []byte("forward="),
+		[]byte("goto="), []byte("rurl="), []byte("dest="), []byte("destination="),
+	} {
+		if idx := bytes.Index(s, strongKey); idx >= 0 {
+			if idx == 0 || s[idx-1] == '?' || s[idx-1] == '&' || s[idx-1] == ';' {
+				val := s[idx+len(strongKey):]
+				if bytes.HasPrefix(val, []byte("http://")) || bytes.HasPrefix(val, []byte("https://")) ||
+					bytes.HasPrefix(val, []byte("//")) || bytes.HasPrefix(val, []byte("/\\")) ||
+					bytes.HasPrefix(val, []byte("http:")) || bytes.HasPrefix(val, []byte("https:")) {
+					return 0.94
+				}
+			}
+		}
+	}
+	if hasCanary {
+		isRedirEndpointOrRootCanary := bytes.Contains(s, []byte("www.interact.sh")) ||
+			bytes.HasSuffix(s, []byte("://interact.sh")) || bytes.HasSuffix(s, []byte("://interact.sh/")) ||
+			containsAnyCIBytes(s, "redirect", "redir", "logout", "logoff", "login", "signin", "signout", "sso", "link", "jump", "goto", "return", "leave", "external", "forward", "out.")
+		for _, anyKey := range [][]byte{
+			[]byte("redirect="), []byte("redirect_uri="), []byte("return="),
+			[]byte("next="), []byte("continue="), []byte("out="), []byte("jump="), []byte("to="),
+		} {
+			if idx := bytes.Index(s, anyKey); idx >= 0 {
+				if idx == 0 || s[idx-1] == '?' || s[idx-1] == '&' || s[idx-1] == ';' || s[idx-1] == '_' || s[idx-1] == '-' {
+					val := s[idx+len(anyKey):]
+					if bytes.HasPrefix(val, []byte("http://")) || bytes.HasPrefix(val, []byte("https://")) ||
+						bytes.HasPrefix(val, []byte("//")) || bytes.HasPrefix(val, []byte("/\\")) ||
+						bytes.HasPrefix(val, []byte("http:")) || bytes.HasPrefix(val, []byte("https:")) {
+						return 0.94
+					}
+				}
+			}
+		}
+		if isRedirEndpointOrRootCanary {
+			for _, ambigKey := range [][]byte{
+				[]byte("url="), []byte("target="), []byte("view="), []byte("u="), []byte("uri="),
+			} {
+				if idx := bytes.Index(s, ambigKey); idx >= 0 {
+					if idx == 0 || s[idx-1] == '?' || s[idx-1] == '&' || s[idx-1] == ';' {
+						val := s[idx+len(ambigKey):]
+						if bytes.HasPrefix(val, []byte("http://")) || bytes.HasPrefix(val, []byte("https://")) ||
+							bytes.HasPrefix(val, []byte("//")) || bytes.HasPrefix(val, []byte("/\\")) ||
+							bytes.HasPrefix(val, []byte("http:")) || bytes.HasPrefix(val, []byte("https:")) {
+							return 0.94
+						}
+					}
+				}
+			}
+		}
+	}
+	return 0
+}
+
+func dangerCheckCleanForRedir(trimNorm []byte, dangerSSRF float32) bool {
+	if dangerSSRF > 0 || len(trimNorm) < 12 || len(trimNorm) > 384 || bytes.IndexAny(trimNorm, " \r\n'\"<>") >= 0 {
+		return false
+	}
+	if bytes.Contains(trimNorm, []byte("../../..")) || bytes.Contains(trimNorm, []byte("..\\..\\..")) || hasInternalSSRFHost(trimNorm) {
+		return false
+	}
+	var rest []byte
+	switch {
+	case bytes.HasPrefix(trimNorm, []byte("https://")):
+		rest = trimNorm[8:]
+	case bytes.HasPrefix(trimNorm, []byte("http://")):
+		rest = trimNorm[7:]
+	case bytes.HasPrefix(trimNorm, []byte("//")):
+		rest = bytes.TrimLeft(trimNorm, "/\t")
+	default:
+		return false
+	}
+	rest = bytes.TrimLeft(rest, "/\t")
+	sl := bytes.IndexByte(rest, '/')
+	if sl <= 3 {
+		return false
+	}
+	host := rest[:sl]
+	if at := bytes.LastIndexByte(host, '@'); at >= 0 {
+		host = host[at+1:]
+	}
+	return hasHostDotOrIdeographicStop(host)
 }
 
 // detectTagInlineOnEvent catches HTML/XML opening tags carrying arbitrary inline on[a-z]{3,18}= event
@@ -440,7 +683,8 @@ func classifyObfuscatedURLHost(lowView []byte) (ssrfRisk float32, obfPublicRedir
 	if n < 7 {
 		return 0, 0
 	}
-	if !bytes.Contains(lowView, []byte("//")) && !bytes.Contains(lowView, []byte(":\\")) && !bytes.Contains(lowView, []byte(":/\\")) {
+	if !bytes.Contains(lowView, []byte("//")) &&
+		(bytes.IndexByte(lowView, '\\') < 0 || (!bytes.Contains(lowView, []byte(":\\")) && !bytes.Contains(lowView, []byte(":/\\")))) {
 		return 0, 0
 	}
 	var bestSSRF, bestRedir float32
@@ -489,8 +733,18 @@ func classifyObfuscatedURLHost(lowView []byte) (ssrfRisk float32, obfPublicRedir
 				continue
 			}
 			if c == '/' || c == '?' || c == '#' || c <= ' ' || c == '"' || c == '\'' ||
-				c == '<' || c == '>' || c == ')' || c == '}' || c == ',' || c == ';' {
+				c == ')' || c == '}' || c == ',' || c == ';' {
 				break
+			}
+			if c == '<' || c == '>' {
+				// Allow WHATWG userinfo fuzzing characters before '@' (e.g. http://XY>.7d8T\205pZM@0xd8.0x3a.0xd6.0xce)
+				rem := lowView[j+1:]
+				if endAuth := bytes.IndexAny(rem, "/?# \t\r\n\"'"); endAuth >= 0 {
+					rem = rem[:endAuth]
+				}
+				if bytes.IndexByte(rem, '@') < 0 {
+					break
+				}
 			}
 			j++
 		}
@@ -527,13 +781,7 @@ func classifyObfuscatedURLHost(lowView []byte) (ssrfRisk float32, obfPublicRedir
 		}
 		if auth[0] == '[' {
 			if endBr := bytes.IndexByte(auth, ']'); endBr > 1 {
-				v6 := auth[1:endBr]
-				if bytes.Equal(v6, []byte("::1")) || bytes.Equal(v6, []byte("::")) ||
-					containsASCIICase(v6, "::ffff:") || containsASCIICase(v6, "0:0:0:0:0:ffff") ||
-					containsASCIICase(v6, "7f00:") || containsASCIICase(v6, "a9fe:") ||
-					containsASCIICase(v6, "fe80:") || hasPrefixFold(v6, "fc") || hasPrefixFold(v6, "fd") ||
-					bytes.Contains(v6, []byte("127.")) || bytes.Contains(v6, []byte("169.254.")) ||
-					bytes.Contains(v6, []byte("0:0:0:0:0:0:0:1")) {
+				if isInternalIPv6Authority(auth[1:endBr]) {
 					return 0.96, bestRedir
 				}
 			}
@@ -604,6 +852,24 @@ func hasSuffixFold(b []byte, suffix string) bool {
 		return false
 	}
 	return hasPrefixFold(b[len(b)-len(suffix):], suffix)
+}
+
+func isInternalIPv6Authority(host []byte) bool {
+	if len(host) == 0 || len(host) > 96 {
+		return false
+	}
+	if pct := bytes.IndexByte(host, '%'); pct > 0 {
+		host = host[:pct]
+	}
+	addr, err := netip.ParseAddr(unsafe.String(unsafe.SliceData(host), len(host)))
+	if err != nil || !addr.Is6() {
+		return false
+	}
+	if addr.Is4In6() {
+		v4 := addr.As4()
+		return isInternalOrSpecialIPv4(binary.BigEndian.Uint32(v4[:]))
+	}
+	return addr.IsLoopback() || addr.IsUnspecified() || addr.IsPrivate() || addr.IsLinkLocalUnicast()
 }
 
 func isInternalOrSpecialIPv4(ip uint32) bool {
@@ -717,12 +983,12 @@ func scoreObfuscatedNumericHost(host []byte) (ssrfRisk float32, obfPublicRedir f
 		return 0, 0
 	}
 
-	if hasHex || hasOct || numLabels < 4 {
+	if hasHex || hasOct || numLabels < 4 || vals[0] > 255 || vals[1] > 255 || vals[2] > 255 || vals[3] > 255 {
 		if isInternalOrSpecialIPv4(ip) {
 			return 0.96, 0
 		}
-		// Obfuscated PUBLIC IPv4 (e.g. http://0xd83ad6ce = 216.58.214.206 = google.com) -> OpenRedirect CWE-601, NOT SSRF!
-		if hasHex || hasOct || numLabels == 1 {
+		// Obfuscated PUBLIC IPv4 (e.g. http://0xd83ad6ce or http://472.314.470.462 = 216.58.214.206 = google.com) -> OpenRedirect CWE-601, NOT SSRF!
+		if hasHex || hasOct || numLabels == 1 || vals[0] > 255 || vals[1] > 255 || vals[2] > 255 || vals[3] > 255 {
 			return 0, 0.92
 		}
 		return 0, 0
@@ -855,13 +1121,14 @@ func detectEncodedCRLFHeaderInjection(raw, normView []byte, urlEncBytes, evasion
 // detectArithmeticTemplateProbe detects arithmetic SSTI expressions like {{228*...}}, ${12345+7},
 // #{27*23}, *{19*17}, or @(41*33) without colliding with React JSX style={{ or GitHub Actions ${{.
 func detectArithmeticTemplateProbe(lowView []byte) float32 {
-	for _, open := range [][]byte{[]byte("{{"), []byte("${"), []byte("#{"), []byte("*{"), []byte("@(")} {
+	hasBrace := bytes.IndexByte(lowView, '{') >= 0
+	for idxOp, open := range [5][]byte{[]byte("{{"), []byte("${"), []byte("#{"), []byte("*{"), []byte("@(")} {
+		if idxOp < 4 && !hasBrace {
+			continue
+		}
 		idx := bytes.Index(lowView, open)
 		if idx < 0 {
 			continue
-		}
-		if open[0] == '{' && idx > 0 && lowView[idx-1] == '$' {
-			continue // GitHub Actions ${{ ... }}
 		}
 		if idx >= 6 && bytes.Equal(lowView[idx-6:idx], []byte("style=")) {
 			continue // JSX style={{ ... }}
@@ -972,10 +1239,193 @@ func isStrictCleanNumericScalar(raw []byte) bool {
 	return true
 }
 
+func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
+	n := len(raw)
+	if n == 0 || n > 23 || raw[0] == '-' {
+		return false
+	}
+	if n >= 8 && raw[0] == 'P' && (raw[1] == 'D' || raw[1] == 'H') {
+		return false
+	}
+	hasAlpha := false
+	var i0, i1 uint8
+	for i := 0; i < n; i++ {
+		b := raw[i]
+		idx := identCharIdxLUT[b]
+		if idx == 0 {
+			return false
+		}
+		if idx <= 26 {
+			hasAlpha = true
+		}
+		if i == 0 {
+			i0 = idx
+		} else if i == 1 {
+			i1 = idx
+		} else {
+			id := (int(i0)-1)*1444 + (int(i1)-1)*38 + (int(idx) - 1)
+			if (eng.identReject3Gram[id>>6] & (uint64(1) << (id & 63))) != 0 {
+				return false
+			}
+			i0 = i1
+			i1 = idx
+		}
+	}
+	return hasAlpha
+}
+
+var identEntropyAlphabet = [...]byte{
+	'-',
+	'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+	'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
+	'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
+	'_',
+	'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
+	'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
+}
+
+func embedFastCleanAlphaIdent(raw []byte) PVec2x {
+	var v2 PVec2x
+	n := len(raw)
+	var freq [128]uint16
+	var headRoles, tailRoles [6]int
+	var trans [36]int
+	digits, alphas, uppers, lowers, hexChars, symbols, distinctSyms, vowels := 0, 0, 0, 0, 0, 0, 0, 0
+	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0, 0, 0
+	prevRole, prevCase := -1, 0
+	half := n / 2
+	var lowBuf [24]byte
+
+	for i := 0; i < n; i++ {
+		b := raw[i]
+		freq[b]++
+		role := int(syntaxRoleLUT[b])
+		if i < half {
+			headRoles[role]++
+		} else {
+			tailRoles[role]++
+		}
+		if prevRole >= 0 {
+			trans[prevRole*6+role]++
+			if role != prevRole {
+				tokenSwitches++
+			}
+		}
+		prevRole = role
+		if i > 0 && b == raw[i-1] {
+			repeatAdj++
+		}
+		if i >= 3 && b == raw[i-3] {
+			periodicAdj++
+		}
+		switch {
+		case b >= 'a' && b <= 'z':
+			alphas++
+			lowers++
+			if b <= 'f' {
+				hexChars++
+			}
+			if b == 'a' || b == 'e' || b == 'i' || b == 'o' || b == 'u' {
+				vowels++
+			}
+			if prevCase == 2 {
+				caseFlips++
+			}
+			if prevCase != 0 {
+				alphaAdj++
+			}
+			prevCase = 1
+			lowBuf[i] = b
+		case b >= 'A' && b <= 'Z':
+			alphas++
+			uppers++
+			if b <= 'F' {
+				hexChars++
+			}
+			if b == 'A' || b == 'E' || b == 'I' || b == 'O' || b == 'U' {
+				vowels++
+			}
+			if prevCase == 1 {
+				caseFlips++
+			}
+			if prevCase != 0 {
+				alphaAdj++
+			}
+			prevCase = 2
+			lowBuf[i] = b + ('a' - 'A')
+		case b >= '0' && b <= '9':
+			digits++
+			hexChars++
+			prevCase = 0
+			lowBuf[i] = b
+		default: // '_' or '-'
+			symbols++
+			if freq[b] == 1 {
+				distinctSyms++
+			}
+			prevCase = 0
+			lowBuf[i] = b
+		}
+	}
+
+	fn := float64(n)
+	v2[DimNumericPurity] = computeNumericPurity(raw, digits, symbols, alphas)
+	v2[DimAlphaIdentPurity] = computeAlphaIdentPurity(raw, alphas, digits, symbols, 0)
+	v2[DimHashLike] = computeHashUUIDLike(raw, hexChars, digits, alphas)
+	v2[DimB64JWTLike] = computeB64JWTLike(raw, n, uppers, lowers, digits, caseFlips, 0)
+	if v2[DimB64JWTLike] >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
+		v2[DimAlphaIdentPurity] = 0.28
+	}
+	v2[DimPayloadLenLog] = clamp01(math.Log1p(fn) / math.Log1p(4096.0))
+	if n > 1 {
+		var sum float64
+		for _, ch := range identEntropyAlphabet {
+			if c := int(freq[ch]); c > 1 {
+				sum += entropyCLog2CLUT[c]
+			}
+		}
+		if h := entropyLog2LUT[n] - sum/fn; h > 0 {
+			v2[DimShannonEntropy] = clamp01(h / 8.0)
+		}
+	}
+	if distinctSyms > 0 {
+		denom := n
+		if denom > 20 {
+			denom = 20
+		}
+		v2[DimSymbolRichness] = clamp01(float64(distinctSyms) / float64(denom))
+		v2[DimSymbolDensity] = clamp01(float64(symbols) / fn)
+	}
+	if alphaAdj > 0 {
+		v2[DimCaseFlipRate] = clamp01(float64(caseFlips) / float64(alphaAdj) * 1.6)
+	}
+	if n > 2 {
+		runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
+		v2[DimRepeatRunRatio] = clamp01(runScore)
+		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
+	}
+	if half >= 4 {
+		var l1 float64
+		tailN, headN := float64(n-half), float64(half)
+		for r := 0; r < 6; r++ {
+			l1 += math.Abs(float64(headRoles[r])/headN - float64(tailRoles[r])/tailN)
+		}
+		v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
+	}
+	if v2[DimB64JWTLike] >= 0.85 {
+		v2[Dim2xSuppressCleanStruct] = 0.95
+	}
+	if n > 1 {
+		projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
+	}
+	fillNgramSketch12(lowBuf[:n], (*[SketchDimCount]float32)(v2[SketchDimStart:SketchDimStart+SketchDimCount]))
+	return v2
+}
+
 func embedFastCleanNumeric(raw []byte) PVec2x {
 	var v2 PVec2x
 	n := len(raw)
-	var freq [256]uint16
+	var freq [64]uint16
 	var trans [36]int
 	repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0
 	prevRole := -1
@@ -983,7 +1433,7 @@ func embedFastCleanNumeric(raw []byte) PVec2x {
 	for i := 0; i < n; i++ {
 		b := raw[i]
 		freq[b]++
-		role := syntaxRole(b)
+		role := int(syntaxRoleLUT[b])
 		if prevRole >= 0 {
 			trans[prevRole*6+role]++
 			if role != prevRole {
@@ -1006,7 +1456,7 @@ func embedFastCleanNumeric(raw []byte) PVec2x {
 	v2[DimNumericPurity] = computeNumericPurity(raw, digits, symbols, 0)
 	v2[DimAlphaIdentPurity] = computeAlphaIdentPurity(raw, 0, digits, symbols, 0)
 	v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(n)) / math.Log1p(4096.0))
-	v2[DimShannonEntropy] = clamp01(shannonEntropy(&freq, n) / 8.0)
+	v2[DimShannonEntropy] = clamp01(shannonEntropyNumeric(&freq, n) / 8.0)
 	if symbols > 0 {
 		denom := n
 		if denom > 20 {
@@ -1023,11 +1473,7 @@ func embedFastCleanNumeric(raw []byte) PVec2x {
 	if n > 1 {
 		projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
 	}
-	var lowBuf [32]byte
-	for i := 0; i < n; i++ {
-		lowBuf[i] = toLowerASCII(raw[i])
-	}
-	fillNgramSketch(lowBuf[:n], v2[SketchDimStart:SketchDimStart+SketchDimCount])
+	fillNgramSketch(raw, v2[SketchDimStart:SketchDimStart+SketchDimCount])
 	return v2
 }
 
@@ -1054,23 +1500,16 @@ func evaluateSegmentVector(
 
 	if reuseCleanSummary {
 		ws.lowBuf = asciiLowerInto(ws.lowBuf, seg)
-		ws.cv.urlEncBytes = 0
-		ws.cv.nestedLayers = 0
-		ws.cv.hexUniEsc = 0
-		ws.cv.htmlEntCount = 0
-		ws.cv.commentHits = 0
-		ws.cv.nullBytes = 0
-		ws.cv.b64Len = 0
-		ws.cv.hasDecoded = false
+		ws.cv.reset()
 	} else {
 		_ = scanSegmentSummary(eng, ws, seg, sp, initCtx, outSum)
 	}
 	outSum.inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
-		(outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore == 0)
+		(outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore < 0.45)
 
 	// Determine whether fenced examples inside this segment are suppressed by authentic article prose
 	lexClean := !docUnclosedQuote && docBracketImb <= 2
-	authenticFencedDoc := outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore == 0 && !outSum.hardExploit &&
+	authenticFencedDoc := outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore < 0.45 && !outSum.hardExploit &&
 		((outSum.unfencedProseByte >= 450 && outSum.docArticleSignal >= 0.45) || (profile == SensitivityCodeAndDocSafe && outSum.unfencedProseByte >= 64)) &&
 		profile != SensitivityStrict
 
@@ -1079,7 +1518,10 @@ func evaluateSegmentVector(
 		(ws.cv.urlEncBytes >= 9 && float64(ws.cv.urlEncBytes)/math.Max(float64(len(seg)), 1.0) >= 0.12))
 	codeBalanceOK := lexClean || len(seg) >= 384 || (len(seg) >= 160 && docBracketImb <= 6)
 	isCleanMinJS := !outerJSON && !decEscOrEncAttack && codeBalanceOK && !outSum.hardExploit && outSum.packerSignal < 0.45 && outSum.webshellInSignal < 0.55 &&
-		outSum.minJSSignal >= 0.48 && len(seg) >= 70 && !startsWithMarkupEscape(seg)
+		outSum.minJSSignal >= 0.48 && len(seg) >= 70 && !startsWithMarkupEscape(seg) &&
+		!bytes.Contains(ws.lowBuf[:len(seg)], []byte("@@version")) && !bytes.Contains(ws.lowBuf[:len(seg)], []byte("pg_sleep(")) && !bytes.Contains(ws.lowBuf[:len(seg)], []byte("waitfor delay")) &&
+		!bytes.Contains(ws.lowBuf[:len(seg)], []byte("union all select")) && !bytes.Contains(ws.lowBuf[:len(seg)], []byte("union%20all%20select")) &&
+		!bytes.Contains(ws.lowBuf[:len(seg)], []byte("union select null")) && !bytes.Contains(ws.lowBuf[:len(seg)], []byte("union%20select%20null"))
 	isCleanSrcCode := !outerJSON && !decEscOrEncAttack && codeBalanceOK && !outSum.hardExploit && outSum.packerSignal < 0.45 && outSum.webshellInSignal < 0.55 &&
 		outSum.sourceCodeSignal >= 0.48 && len(seg) >= 48 && !startsWithMarkupEscape(seg)
 
@@ -1102,7 +1544,8 @@ func evaluateSegmentVector(
 
 	hasDec := ws.cv.hasDecoded
 	hasB64 := ws.cv.b64Len > 0
-	if !reuseCleanSummary {
+	zeroChains := reuseCleanSummary || outSum.zeroChainHits
+	if !zeroChains {
 		numC := eng.prog.NumChains()
 		for c := 0; c < numC && c < maxChains; c++ {
 			scoreStrict[c] = chainActivationScore(ws.scRaw, ws.scDec, ws.scB64, hasDec, hasB64, c, false)
@@ -1135,7 +1578,6 @@ func evaluateSegmentVector(
 	}
 
 	var freq [256]uint16
-	var symSeen [256]bool
 	var headRoles [6]int
 	var tailRoles [6]int
 	var trans [36]int
@@ -1151,7 +1593,7 @@ func evaluateSegmentVector(
 	for i := 0; i < n; i++ {
 		b := morphSrc[i]
 		freq[b]++
-		role := syntaxRole(b)
+		role := int(syntaxRoleLUT[b])
 		if i < half {
 			headRoles[role]++
 		} else {
@@ -1227,8 +1669,7 @@ func evaluateSegmentVector(
 			prevCase = 0
 		default:
 			symbols++
-			if !symSeen[b] {
-				symSeen[b] = true
+			if freq[b] == 1 {
 				distinctSyms++
 			}
 			if b == '+' || b == '/' || b == '=' || b == '-' || b == '_' {
@@ -1286,7 +1727,7 @@ func evaluateSegmentVector(
 	bracketImbalance += roundDepth + sqDepth + curlyDepth
 
 	fn := float64(n)
-	validUTF8 := utf8.Valid(morphSrc)
+	validUTF8 := highBytes == 0 || utf8.Valid(morphSrc)
 
 	// Group 1A [0..7]
 	v2[DimNumericPurity] = computeNumericPurity(morphSrc, digits, symbols, alphas)
@@ -1387,7 +1828,7 @@ func evaluateSegmentVector(
 						nSyms++
 					}
 				}
-				if nt := computeNaturalTextLike(normView, utf8.Valid(normView), nHigh, nAlphas, nVowels, nSpaces, nSyms); nt > v2[DimNaturalTextLike] {
+				if nt := computeNaturalTextLike(normView, nHigh == 0 || utf8.Valid(normView), nHigh, nAlphas, nVowels, nSpaces, nSyms); nt > v2[DimNaturalTextLike] {
 					v2[DimNaturalTextLike] = nt
 				}
 			}
@@ -1398,10 +1839,12 @@ func evaluateSegmentVector(
 		ws.lowFocus = asciiLowerInto(ws.lowFocus, morphSrc)
 		normView = ws.lowFocus
 	}
+	rawOnly := !ws.cv.hasDecoded
 
 	commScore := float64(ws.cv.commentHits)*0.40 + float64(ws.cv.nullBytes)*0.70
-	if bytes.Contains(normView, []byte("-- ")) || bytes.Contains(normView, []byte("--+")) ||
-		bytes.HasSuffix(bytes.TrimSpace(normView), []byte("--")) || bytes.HasSuffix(bytes.TrimSpace(normView), []byte("#")) {
+	if (!rawOnly || freq['-'] >= 2 || freq['#'] > 0) &&
+		(bytes.Contains(normView, []byte("-- ")) || bytes.Contains(normView, []byte("--+")) ||
+			bytes.HasSuffix(bytes.TrimSpace(normView), []byte("--")) || bytes.HasSuffix(bytes.TrimSpace(normView), []byte("#"))) {
 		if !bytes.HasPrefix(bytes.TrimSpace(normView), []byte("#")) && v2[DimURIPathLike] < 0.85 {
 			commScore += 0.55
 		}
@@ -1426,10 +1869,25 @@ func evaluateSegmentVector(
 
 	// ==================== Group 1D [24..39] & Sub-block 2A [64..83] Driven by Ragel Chains + Bigram ====================
 	ids := &eng.ids
-	proseLike := validUTF8 && !bytes.ContainsAny(normView, "'\"`;|$<>\\{}") && !bytes.Contains(normView, []byte("--")) &&
+	noProseExploitSyms := false
+	if rawOnly {
+		noProseExploitSyms = totalQuotes == 0 && backslashes == 0 &&
+			freq[';'] == 0 && freq['|'] == 0 && freq['$'] == 0 &&
+			freq['<'] == 0 && freq['>'] == 0 && freq['{'] == 0 && freq['}'] == 0 &&
+			(freq['-'] < 2 || !bytes.Contains(normView, []byte("--")))
+	} else {
+		noProseExploitSyms = !bytes.ContainsAny(normView, "'\"`;|$<>\\{}") && !bytes.Contains(normView, []byte("--"))
+	}
+	proseLike := validUTF8 && noProseExploitSyms &&
 		((highBytes >= 9 && float64(symbols)/fn < 0.12) || (spaces >= 3 && float64(symbols)/fn < 0.08 && outSum.proseSignal >= 0.33))
-	cleanURIOrMail := !bytes.ContainsAny(normView, "'\"();*, \t\r\n") && !bytes.Contains(normView, []byte("--")) &&
-		(isCleanEmailOrTimestamp(normView) || hasPrefixFold(bytes.TrimSpace(normView), "https://") || hasPrefixFold(bytes.TrimSpace(normView), "http://"))
+	cleanURIOrMail := false
+	if !rawOnly || (quotesSingle == 0 && quotesDouble == 0 &&
+		freq[' '] == 0 && freq['\t'] == 0 && freq['\r'] == 0 && freq['\n'] == 0 &&
+		freq['('] == 0 && freq[')'] == 0 && freq[';'] == 0 && freq['*'] == 0 && freq[','] == 0 &&
+		(freq['@'] > 0 || freq[':'] > 0)) {
+		cleanURIOrMail = !bytes.ContainsAny(normView, "'\"();*, \t\r\n") && !bytes.Contains(normView, []byte("--")) &&
+			(isCleanEmailOrTimestamp(normView) || hasPrefixFold(bytes.TrimSpace(normView), "https://") || hasPrefixFold(bytes.TrimSpace(normView), "http://"))
+	}
 
 	// Bigram 2nd-order operator transition bonuses
 	sqlBigram := float64(mergedBigram[CatQuoteDelim][CatLogicComp]+mergedBigram[CatLogicComp][CatSQLVerb]+
@@ -1446,7 +1904,8 @@ func evaluateSegmentVector(
 	mutDML := getChain(ids.sqlMutateTarget)
 	orderByProbe := getChain(ids.sqlOrderBy)
 	sqlDML := clamp01(math.Max(math.Max(float64(maxF32(unionScore, stackDML)), float64(maxF32(selFrom, mutDML))), float64(orderByProbe)*0.92) + sqlBigram)
-	if (proseLike || cleanURIOrMail || (outSum.docArticleSignal >= 0.50 && selFrom < 0.70 && mutDML < 0.70)) && unionScore < 0.70 && stackDML < 0.70 && orderByProbe < 0.70 {
+	isExplicitSelectStarStmt := selFrom >= 0.85 && bytes.Contains(normView, []byte("select * from ")) && bytes.HasSuffix(bytes.TrimSpace(normView), []byte(";"))
+	if !isExplicitSelectStarStmt && (proseLike || cleanURIOrMail || (outSum.docArticleSignal >= 0.50 && selFrom < 0.70 && mutDML < 0.70)) && unionScore < 0.70 && stackDML < 0.70 && orderByProbe < 0.70 {
 		sqlDML *= 0.14
 	}
 	v2[DimPrimSQLDML] = sqlDML
@@ -1487,7 +1946,7 @@ func evaluateSegmentVector(
 		xssPseudo = 0
 	}
 	xssEv := maxF32(getChain(ids.xssEventAttr), xssPseudo)
-	if xssEv < 0.88 && !isCleanMinJS && !isCleanSrcCode && outSum.docArticleSignal < 0.50 {
+	if xssEv < 0.88 && !isCleanMinJS && !isCleanSrcCode && outSum.docArticleSignal < 0.50 && (!rawOnly || freq['<'] > 0) {
 		if inlineEv := detectTagInlineOnEvent(normView); inlineEv > xssEv {
 			xssEv = inlineEv
 			if xssTag < 0.72 {
@@ -1495,23 +1954,41 @@ func evaluateSegmentVector(
 			}
 		}
 	}
+	trimNorm := bytes.TrimSpace(normView)
+	schemeRelJSTarget := bytes.HasPrefix(trimNorm, []byte("//javascript:")) ||
+		bytes.HasPrefix(trimNorm, []byte("//\\javascript:")) ||
+		bytes.HasPrefix(trimNorm, []byte("/\t/javascript:")) ||
+		bytes.HasPrefix(trimNorm, []byte("<>javascript:"))
+	if schemeRelJSTarget {
+		xssTag = 0
+		xssDom = 0
+		xssEv = 0
+	}
 	v2[DimPrimXSSTagDOM] = clamp01(float64(maxF32(xssTag, xssDom)) + xssBigram)
 	v2[DimPrimXSSEventProto] = clamp01(float64(xssEv) + xssBigram*0.5)
 
 	// CRLF response/request splitting requires full 2-step completion (newline + HTTP header/request-line),
 	// preventing bare %0d%0a form newlines from triggering AtkCRLF, while letting gopher:// SSRF keep AtkSSRF!
 	ssrfRaw := maxF32(getChain(ids.ssrfInternal), getChain(ids.ssrfDangerScheme))
-	obfSSRF, obfPublicRedir := classifyObfuscatedURLHost(normView)
+	var obfSSRF, obfPublicRedir float32
+	if !rawOnly || slashes >= 2 || (freq[':'] > 0 && backslashes > 0) {
+		obfSSRF, obfPublicRedir = classifyObfuscatedURLHost(normView)
+	}
 	crlfScore := maxF32(getChain(ids.crlfSplit), detectEncodedCRLFHeaderInjection(morphSrc, normView, ws.cv.urlEncBytes, ws.cv.evasionUnicodeHits))
 	if crlfScore < 0.75 || ssrfRaw >= 0.85 {
 		crlfScore = 0
 	}
 	var redirScore float32
-	if crlfScore < 0.70 && ssrfRaw < 0.70 && obfSSRF < 0.70 && xssTag < 0.70 && xssDom < 0.70 {
-		redirScore = maxF32(maxF32(getChain(ids.openRedirect), detectBareOpenRedirect(normView)), obfPublicRedir)
+	redirCand := maxF32(maxF32(getChain(ids.openRedirect), maxF32(detectBareOpenRedirect(normView), detectOpenRedirectContext(normView))), obfPublicRedir)
+	if schemeRelJSTarget && redirCand < 0.92 {
+		redirCand = 0.92
+	}
+	openRedirOverridesOAST := redirCand >= 0.85 && obfSSRF < 0.70 && getChain(ids.ssrfDangerScheme) == 0 && !hasInternalSSRFHost(normView)
+	if crlfScore < 0.70 && obfSSRF < 0.70 && xssTag < 0.70 && xssDom < 0.70 && (ssrfRaw < 0.70 || openRedirOverridesOAST) {
+		redirScore = redirCand
 	}
 	jwtTamper := getChain(ids.authJWTTamper)
-	if isUnsignedTrailingDotJWT(morphSrc) || isUnsignedTrailingDotJWT(normView) {
+	if (freq['.'] >= 2 && isUnsignedTrailingDotJWT(morphSrc)) || (!rawOnly && isUnsignedTrailingDotJWT(normView)) {
 		jwtTamper = 0.94
 	}
 	v2[Dim2xSubXSSBreakout] = getChain(ids.xssBreakoutTag)
@@ -1537,7 +2014,7 @@ func evaluateSegmentVector(
 	}
 
 	// 29: prim_cmd_shell_meta, 30: prim_cmd_bin_os, 70: sub_cmdi_unix, 71: sub_cmdi_win_ps
-	cleanSystemd := profile != SensitivityStrict && isCleanSystemdUnitConfig(normView)
+	cleanSystemd := profile != SensitivityStrict && (!rawOnly || (freq['['] >= 2 && freq[']'] >= 2)) && isCleanSystemdUnitConfig(normView)
 	cmdExec := getChain(ids.cmdShellExec)
 	if cmdExec < 0.92 && len(morphSrc) <= 512 && !proseLike && !isCleanMinJS && !isCleanSrcCode && !cleanSystemd && hasTrailingBareShellCmd(normView) {
 		cmdExec = 0.92
@@ -1565,14 +2042,15 @@ func evaluateSegmentVector(
 	v2[Dim2xSubCMDiWinPS] = cmdWin
 
 	// 31: prim_path_traversal & 32: prim_sensitive_path
-	openAPIRef := profile != SensitivityStrict && isBenignOpenAPIRef(normView)
+	openAPIRef := profile != SensitivityStrict && (!rawOnly || freq['$'] > 0) && isBenignOpenAPIRef(normView)
 	relModImport := openAPIRef || ((isCleanSrcCode || isCleanMinJS || outSum.docArticleSignal >= 0.35 || outSum.proseSignal >= 0.33) &&
+		(!rawOnly || (freq['.'] >= 2 && slashes > 0)) &&
 		(isRelativeModuleImportOnly(normView) || isBenignRelativeDocOrCodePath(normView)))
 	if relModImport {
 		v2[DimPrimPathTraversal] = 0
 	} else {
 		pathTrav := maxF32(getChain(ids.pathDotDotMulti), getChain(ids.pathDotDotSingle)*0.85)
-		if pathTrav < 0.82 && !proseLike && hasTrailingDotDotTraversal(normView) {
+		if pathTrav < 0.82 && !proseLike && (!rawOnly || (freq['.'] >= 2 && (slashes > 0 || backslashes > 0))) && hasTrailingDotDotTraversal(normView) {
 			pathTrav = 0.84
 		}
 		v2[DimPrimPathTraversal] = pathTrav
@@ -1580,6 +2058,16 @@ func evaluateSegmentVector(
 	v2[DimPrimSensitivePath] = getChain(ids.pathSensitiveFile)
 	if v2[DimPrimSensitivePath] > 0 && v2[DimPrimPathTraversal] == 0 && profile != SensitivityStrict && isBenignPublicDocConfigSlugURL(normView) {
 		v2[DimPrimSensitivePath] = 0
+	}
+	// External HTTP/HTTPS or scheme-relative URL using shallow "/.." or "/%2e%2e" allowlist path normalization
+	// without any sensitive file target is OpenRedirect (CWE-601), not local filesystem PathTraversal (CWE-22)!
+	if v2[DimPrimPathTraversal] > 0 && v2[DimPrimSensitivePath] == 0 && obfSSRF < 0.70 && dangerCheckCleanForRedir(trimNorm, getChain(ids.ssrfDangerScheme)) {
+		if redirScore < 0.92 {
+			redirScore = 0.92
+			v2[Dim2xSubOpenRedirect] = redirScore
+			openRedirOverridesOAST = true
+		}
+		v2[DimPrimPathTraversal] *= 0.15
 	}
 	if v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70 {
 		v2[DimURIPathLike] *= 0.25
@@ -1596,6 +2084,9 @@ func evaluateSegmentVector(
 		dangerSSRF = 0
 	}
 	ssrfIntern := getChain(ids.ssrfInternal)
+	if openRedirOverridesOAST && dangerSSRF == 0 && obfSSRF < 0.70 {
+		ssrfIntern = 0
+	}
 	hostAuthRisk := maxF32(ssrfIntern, obfSSRF)
 	if hostAuthRisk > 0 {
 		if obfSSRF >= 0.90 || hasHighRiskSSRFTokens(normView) {
@@ -1619,9 +2110,14 @@ func evaluateSegmentVector(
 
 	// 34: prim_template_expr, 72: sub_jndi_lookup, 73: sub_ssti_engine
 	jndiScore := getChain(ids.jndiLookup)
-	sstiScore := maxF32(maxF32(getChain(ids.sstiExprGadget), getChain(ids.sstiReflect)), detectArithmeticTemplateProbe(normView))
+	var arithProbe float32
+	if !rawOnly || freq['{'] > 0 || (freq['@'] > 0 && freq['('] > 0) {
+		arithProbe = detectArithmeticTemplateProbe(normView)
+	}
+	sstiScore := maxF32(maxF32(getChain(ids.sstiExprGadget), getChain(ids.sstiReflect)), arithProbe)
 	if sstiScore > 0 && getChain(ids.sstiReflect) == 0 &&
-		(bytes.Contains(normView, []byte("style={{")) || bytes.Contains(normView, []byte("${{")) ||
+		(bytes.Contains(normView, []byte("style={{")) ||
+			(arithProbe == 0 && bytes.Contains(normView, []byte("${{")) && isJSXOrActionsDoubleBraces(normView)) ||
 			((isCleanMinJS || isCleanSrcCode || outSum.docArticleSignal >= 0.35 || outSum.proseSignal >= 0.33) && isJSXOrActionsDoubleBraces(normView))) {
 		sstiScore = 0
 	}
@@ -1635,16 +2131,26 @@ func evaluateSegmentVector(
 
 	// 35: prim_deser_magic, 68: sub_deser_java_json, 69: sub_deser_php_py
 	dJava := getChain(ids.deserJavaJSON)
-	if dJava < 0.94 && (bytes.Contains(morphSrc, []byte{0xac, 0xed, 0x00, 0x05}) || (ws.cv.b64Len >= 4 && bytes.Contains(ws.cv.b64Buf[:ws.cv.b64Len], []byte{0xac, 0xed, 0x00, 0x05}))) {
+	if dJava < 0.94 && ((highBytes >= 2 && bytes.Contains(morphSrc, []byte{0xac, 0xed, 0x00, 0x05})) || (ws.cv.b64Len >= 4 && bytes.Contains(ws.cv.b64Buf[:ws.cv.b64Len], []byte{0xac, 0xed, 0x00, 0x05}))) {
 		dJava = 0.94
+	}
+	if dJava > 0 && v2[Dim2xSubSSTIEngine] >= 0.85 &&
+		(bytes.Contains(normView, []byte("${")) || bytes.Contains(normView, []byte("{{")) || bytes.Contains(normView, []byte("#{")) || bytes.Contains(normView, []byte("*{"))) &&
+		!bytes.Contains(normView, []byte("ro0ab")) && !bytes.Contains(normView, []byte("\"@type\"")) {
+		dJava *= 0.18
 	}
 	dPHPPy := getChain(ids.deserPHPPy)
 	v2[DimPrimDeserMagic] = maxF32(dJava, dPHPPy)
 	v2[Dim2xSubDeserJavaJSON] = dJava
 	v2[Dim2xSubDeserPHPPy] = dPHPPy
 
-	// 36: prim_xxe_entity
-	v2[DimPrimXXEEntity] = maxF32(getChain(ids.xxeEntitySys), getChain(ids.xxePHPFilter))
+	// 36: prim_xxe_entity (exclude standard W3C HTML/XHTML/SVG DOCTYPE declarations lacking <!ENTITY or xi:include)
+	xxeSysScore := getChain(ids.xxeEntitySys)
+	if xxeSysScore > 0 && bytes.Contains(normView, []byte("-//w3c//dtd ")) &&
+		!bytes.Contains(normView, []byte("<!entity")) && !bytes.Contains(normView, []byte("xi:include")) {
+		xxeSysScore = 0
+	}
+	v2[DimPrimXXEEntity] = maxF32(xxeSysScore, getChain(ids.xxePHPFilter))
 
 	// 37: prim_nosql_ldap
 	v2[DimPrimNoSQLLDAP] = maxF32(getChain(ids.nosqlOp), getChain(ids.nosqlSSJS))
@@ -1657,8 +2163,16 @@ func evaluateSegmentVector(
 	}
 	v2[DimPrimWebShellCode] = wsScore
 
-	// 39: prim_prompt_inj
-	v2[DimPrimPromptInj] = maxF32(getChain(ids.promptDirect), maxF32(getChain(ids.promptVerbNoun), getChain(ids.promptNounVerb)))
+	// 39: prim_prompt_inj (2-step verb/noun chains require full completion >= 0.75 so single English verbs never disable prose/article suppressors)
+	pVerbNoun := getChain(ids.promptVerbNoun)
+	if pVerbNoun < 0.75 {
+		pVerbNoun = 0
+	}
+	pNounVerb := getChain(ids.promptNounVerb)
+	if pNounVerb < 0.75 {
+		pNounVerb = 0
+	}
+	v2[DimPrimPromptInj] = maxF32(getChain(ids.promptDirect), maxF32(pVerbNoun, pNounVerb))
 
 	// 74: evasion_packer_obfusc & 75: format_proto_anomaly
 	packerScore := getChain(ids.packerObfusc)
@@ -1682,13 +2196,14 @@ func evaluateSegmentVector(
 	}
 
 	// Cross-family primitive disambiguation:
-	// 1. Shell command injection (e.g. ";${IFS}cat${IFS}/etc/group;" or "127.0.0.1 & powershell ...")
+	// 1. Shell command injection (e.g. ";${IFS}cat${IFS}/etc/group;" or "127.0.0.1 & powershell ..." or ";curl http://oast...")
 	if v2[DimPrimCmdShellMeta] >= 0.65 || cmdUnix >= 0.70 || cmdWin >= 0.70 {
 		if v2[DimPrimPathTraversal] == 0 {
 			v2[DimPrimSensitivePath] *= 0.20
 		}
-		if !hasURLSchemePrefix(normView) {
-			v2[DimPrimSSRFNetScheme] *= 0.20
+		if !hasURLSchemePrefix(normView) || (v2[DimPrimCmdShellMeta] >= 0.75 && !hasPrefixFold(trimNorm, "gopher://")) {
+			v2[DimPrimSSRFNetScheme] *= 0.18
+			v2[Dim2xSubURLAuthorityRisk] *= 0.15
 		}
 	}
 	// 2. SSTI expression carrying os.system/Runtime.exec (e.g. ${self.module.runtime.util.os.system("id")}):
@@ -1741,6 +2256,10 @@ func evaluateSegmentVector(
 		v2[Dim2xSubCMDiUnix] *= 0.15
 		v2[Dim2xSubCMDiWinPS] *= 0.15
 		v2[DimPrimPromptInj] *= 0.15
+		v2[DimPrimXXEEntity] *= 0.15
+		if isCleanSrcCode && outSum.sourceCodeSignal >= 0.65 {
+			v2[DimPrimPathTraversal] *= 0.18
+		}
 		if !hasHighRiskSSRFTokens(normView) && getChain(ids.ssrfDangerScheme) == 0 {
 			v2[DimPrimSSRFNetScheme] *= 0.15
 			v2[Dim2xSubURLAuthorityRisk] *= 0.15
@@ -1755,7 +2274,9 @@ func evaluateSegmentVector(
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		regexRuleScore = detectBenignRegexOrRuleText(morphSrc)
+		if freq[0] == 0 {
+			regexRuleScore = detectBenignRegexOrRuleTextTrustedUTF8(morphSrc)
+		}
 		if regexRuleScore == 0 && ws.cv.hasDecoded && ws.cv.urlEncBytes >= 3 {
 			regexRuleScore = detectBenignRegexOrRuleText(normView)
 		}
@@ -1806,7 +2327,9 @@ func evaluateSegmentVector(
 				if cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					cfgLogScore = detectBenignConfigOrLogBlock(morphSrc)
+					if freq[0] == 0 {
+						cfgLogScore = detectBenignConfigOrLogBlockTrustedUTF8(morphSrc)
+					}
 					if cfgLogScore == 0 && ws.cv.hasDecoded && ws.cv.urlEncBytes >= 3 {
 						cfgLogScore = detectBenignConfigOrLogBlock(normView)
 					}
@@ -1933,7 +2456,7 @@ func evaluateSegmentVector(
 		v2[DimNaturalTextLike] *= 0.25
 	}
 	// 78: suppress_source_code
-	if isCleanSrcCode && wsExecIn < 0.70 && v2[DimPrimPromptInj] < 0.45 && v2[DimPrimPathTraversal] == 0 && jndiScore == 0 {
+	if isCleanSrcCode && wsExecIn < 0.70 && v2[DimPrimPromptInj] < 0.45 && v2[DimPrimPathTraversal] < 0.35 && jndiScore == 0 {
 		v2[Dim2xSuppressSourceCode] = clamp01(0.72 + float64(outSum.sourceCodeSignal)*0.28)
 		v2[DimNaturalTextLike] *= 0.25
 	}
@@ -1944,13 +2467,13 @@ func evaluateSegmentVector(
 			v2[Dim2xSuppressArticleHTML] = 0.95
 			v2[Dim2xSuppressProse] = 0.88
 		} else if outSum.docArticleSignal >= 0.50 && v2[DimPrimXSSEventProto] == 0 && v2[DimPrimXXEEntity] == 0 &&
-			getChain(ids.xssDangerTagSink) == 0 && getChain(ids.xssScriptOpen) == 0 &&
+			getChain(ids.xssDangerTagSink) < 0.70 && getChain(ids.xssScriptOpen) == 0 &&
 			(v2[DimNaturalTextLike] >= 0.30 || bytes.Count(morphSrc, []byte("\n")) >= 2 || bytes.Count(normView, []byte("\n")) >= 2 || outSum.docArticleSignal >= 0.72) {
 			v2[Dim2xSuppressArticleHTML] = clamp01(0.76 + float64(outSum.docArticleSignal)*0.22)
 		}
 	}
 	// 76: suppress_prose
-	if validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
+	if !isExplicitSelectStarStmt && validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
 		v2[DimCommentNullSignal] < 0.25 && v2[Dim2xEvasionPackerObfusc] < 0.30 && v2[Dim2xFormatProtoAnomaly] < 0.30 {
 		decCleanProse := ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0 &&
 			v2[DimNaturalTextLike] >= 0.72 && !bytes.ContainsAny(normView, "<>{}[]|;$`'\"\\")
@@ -1982,8 +2505,11 @@ func evaluateSegmentVector(
 		}
 	}
 	// 81: suppress_clean_struct
-	hasTmplDelim := bytes.Contains(normView, []byte("{{")) || bytes.Contains(normView, []byte("${")) ||
-		bytes.Contains(normView, []byte("#{")) || bytes.Contains(normView, []byte("*{")) || bytes.Contains(normView, []byte("{$"))
+	hasTmplDelim := false
+	if (!rawOnly || freq['{'] > 0) && bytes.IndexByte(normView, '{') >= 0 {
+		hasTmplDelim = bytes.Contains(normView, []byte("{{")) || bytes.Contains(normView, []byte("${")) ||
+			bytes.Contains(normView, []byte("#{")) || bytes.Contains(normView, []byte("*{")) || bytes.Contains(normView, []byte("{$"))
+	}
 	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && !hasTmplDelim && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && dJava == 0 && dPHPPy == 0 &&
 		v2[Dim2xEvasionPackerObfusc] == 0 && v2[Dim2xFormatProtoAnomaly] == 0 && jwtTamper == 0 && v2[Dim2xSuppressArticleHTML] < 0.60 {
 		if v2[DimB64JWTLike] >= 0.85 && !bytes.HasSuffix(bytes.TrimSpace(morphSrc), []byte(".")) {
@@ -2030,7 +2556,11 @@ func evaluateSegmentVector(
 
 	// ==================== Grey-Box Spectrum [40..47] & Opaque Sketch [48..59] ====================
 	if n > 1 {
-		projectSyntaxSpectrum(&trans, n-1, &mergedBigram, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
+		var bgPtr *[ragel.MaxCategories][ragel.MaxCategories]uint16
+		if !zeroChains {
+			bgPtr = &mergedBigram
+		}
+		projectSyntaxSpectrum(&trans, n-1, bgPtr, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
 	}
 
 	fillNgramSketch(normView, v2[SketchDimStart:SketchDimStart+SketchDimCount])
@@ -2064,51 +2594,58 @@ var hadamard36Masks = [TransitionDimCount]uint64{
 
 func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.MaxCategories][ragel.MaxCategories]uint16, dst []float32) {
 	invT := 1.0 / float64(maxInt(totalByteTrans, 1))
+	const meanUniform = 1.0 / 36.0
+	var centered [36]float64
+	for t := 0; t < 36; t++ {
+		centered[t] = float64(trans[t])*invT - meanUniform
+	}
+
 	var opTotal int
+	var nzIdx [NumOperatorCats * NumOperatorCats]uint8
+	var nzScaled [NumOperatorCats * NumOperatorCats]float64
+	nNZ := 0
 	if opBigram != nil {
 		for r := 0; r < NumOperatorCats; r++ {
 			for c := 0; c < NumOperatorCats; c++ {
-				opTotal += int(opBigram[r][c])
+				cnt := opBigram[r][c]
+				if cnt != 0 {
+					opTotal += int(cnt)
+					nzIdx[nNZ] = uint8((r*NumOperatorCats + c) & 15)
+					nzScaled[nNZ] = float64(cnt)
+					nNZ++
+				}
+			}
+		}
+		if opTotal > 0 {
+			invOp := 1.0 / float64(opTotal)
+			for j := 0; j < nNZ; j++ {
+				nzScaled[j] *= invOp
 			}
 		}
 	}
-	invOp := 0.0
-	if opTotal > 0 {
-		invOp = 1.0 / float64(opTotal)
-	}
 
-	const meanUniform = 1.0 / 36.0
 	for k := 0; k < TransitionDimCount; k++ {
 		mask := hadamard36Masks[k]
 		var acc float64
 		for t := 0; t < 36; t++ {
-			sign := -1.0
 			if (mask>>uint(t))&1 != 0 {
-				sign = 1.0
+				acc += centered[t]
+			} else {
+				acc -= centered[t]
 			}
-			centered := float64(trans[t])*invT - meanUniform
-			acc += sign * centered
 		}
 		val := acc * 1.5
 		if opTotal > 0 {
-			row := uint(k + 1)
+			row := uint8(k + 1)
 			var opAcc float64
-			for r := 0; r < NumOperatorCats; r++ {
-				for c := 0; c < NumOperatorCats; c++ {
-					cnt := opBigram[r][c]
-					if cnt == 0 {
-						continue
-					}
-					idx := uint(r*NumOperatorCats + c)
-					// Balanced H16 rows 1..8 (exact zero-sum over 144 = 9*16 entries).
-					v := row & (idx & 15)
-					v ^= v >> 2
-					v ^= v >> 1
-					sign := 1.0
-					if (v & 1) != 0 {
-						sign = -1.0
-					}
-					opAcc += sign * float64(cnt) * invOp
+			for j := 0; j < nNZ; j++ {
+				v := row & nzIdx[j]
+				v ^= v >> 2
+				v ^= v >> 1
+				if (v & 1) != 0 {
+					opAcc -= nzScaled[j]
+				} else {
+					opAcc += nzScaled[j]
 				}
 			}
 			val = 0.78*val + 0.35*opAcc
@@ -2125,10 +2662,13 @@ func startsWithMarkupEscape(seg []byte) bool {
 
 func isUnsignedTrailingDotJWT(raw []byte) bool {
 	s := bytes.TrimSpace(raw)
+	if len(s) < 5 || s[len(s)-1] != '.' {
+		return false
+	}
 	if hasPrefixFold(s, "bearer ") {
 		s = bytes.TrimSpace(s[7:])
 	}
-	return bytes.HasPrefix(s, []byte("eyJ")) && bytes.Count(s, []byte(".")) == 2 && bytes.HasSuffix(s, []byte("."))
+	return len(s) >= 5 && s[len(s)-1] == '.' && bytes.HasPrefix(s, []byte("eyJ")) && bytes.Count(s, []byte(".")) == 2
 }
 
 // checkFullLexicalImbalance verifies string-aware quote and bracket balance up to 64KB
@@ -2338,13 +2878,26 @@ func unescapeJSONLeafBytes(s []byte, buf *[4096]byte) ([]byte, bool) {
 
 func detectBenignRegexOrRuleText(raw []byte) float32 {
 	s := bytes.TrimSpace(raw)
-	if len(s) < 4 || len(s) > 4096 || bytes.IndexByte(s, 0) >= 0 || !utf8.Valid(s) {
+	if len(s) < 4 || len(s) > 4096 || bytes.IndexByte(s, 0) >= 0 || (hasHighByteSlice(s) && !utf8.Valid(s)) {
 		return 0
 	}
+	return detectBenignRegexOrRuleTextTrimmed(s)
+}
+
+func detectBenignRegexOrRuleTextTrustedUTF8(raw []byte) float32 {
+	s := bytes.TrimSpace(raw)
+	if len(s) < 4 || len(s) > 4096 {
+		return 0
+	}
+	return detectBenignRegexOrRuleTextTrimmed(s)
+}
+
+func detectBenignRegexOrRuleTextTrimmed(s []byte) float32 {
 	if sc := detectBenignRegexOrRuleTextCore(s); sc >= 0.80 {
 		return sc
 	}
-	if bytes.Contains(s, []byte(`\\`)) || bytes.Contains(s, []byte(`\"`)) || bytes.Contains(s, []byte(`\n`)) {
+	if bytes.IndexByte(s, '\\') >= 0 &&
+		(bytes.Contains(s, []byte(`\\`)) || bytes.Contains(s, []byte(`\"`)) || bytes.Contains(s, []byte(`\n`))) {
 		var stackBuf [4096]byte
 		if unesc, ok := unescapeJSONLeafBytes(s, &stackBuf); ok {
 			return detectBenignRegexOrRuleTextCore(unesc)
@@ -2631,7 +3184,7 @@ func scoreDefensiveSecurityRule(s []byte) float32 {
 	}
 
 	// 4. YAML / FireTpl / Nuclei regex-matcher definition snippet
-	if containsFoldASCII(s, "regex:") || containsFoldASCII(s, "pattern:") || containsFoldASCII(s, "pcre:") {
+	if bytes.IndexByte(s, ':') >= 4 && (containsFoldASCII(s, "regex:") || containsFoldASCII(s, "pattern:") || containsFoldASCII(s, "pcre:")) {
 		activeLines, validRuleLines, regexValHits := 0, 0, 0
 		pos := 0
 		for pos < len(s) && activeLines <= 28 {
@@ -2706,13 +3259,9 @@ func scoreDefensiveSecurityRule(s []byte) float32 {
 	return 0
 }
 
-func scoreStandaloneRegexPattern(s []byte) float32 {
-	if len(s) < 4 || len(s) > 1024 || bytes.IndexAny(s, "\r\n") >= 0 {
-		return 0
-	}
-	// Quick anti-smuggling pre-rejections on bare patterns (SQL comments/tautologies, bare ../ or ..\, NoSQL [$op]=, unescaped XSS calls/tags, subshells, PHP/Deser)
+func hasSmuggledExploitInRegex(s []byte) bool {
 	hasRegexFlagGroup := bytes.Contains(s, []byte("(?:")) || containsFoldASCII(s, "(?i)")
-	if containsFoldASCII(s, "-- ") || bytes.Contains(s, []byte("--+")) || bytes.Contains(s, []byte("--$")) ||
+	return containsFoldASCII(s, "-- ") || bytes.Contains(s, []byte("--+")) || bytes.Contains(s, []byte("--$")) ||
 		bytes.Contains(s, []byte("/**/")) || bytes.Contains(s, []byte("/*!")) ||
 		containsFoldASCII(s, "' or '") || containsFoldASCII(s, "\" or \"") || containsFoldASCII(s, "'1'='1") ||
 		containsFoldASCII(s, "or 1=1") || containsFoldASCII(s, "pg_sleep(5") ||
@@ -2723,7 +3272,24 @@ func scoreStandaloneRegexPattern(s []byte) float32 {
 		bytes.Contains(s, []byte("../")) || bytes.Contains(s, []byte("..\\")) ||
 		containsFoldASCII(s, "[$ne]") || containsFoldASCII(s, "[$gt]") || containsFoldASCII(s, "[$gte]") ||
 		containsFoldASCII(s, "[$lt]") || containsFoldASCII(s, "[$lte]") || containsFoldASCII(s, "[$nin]") ||
-		containsFoldASCII(s, "[$where]") || containsFoldASCII(s, "[$regex]") || containsFoldASCII(s, "[$or]") || containsFoldASCII(s, "[$and]") {
+		containsFoldASCII(s, "[$where]") || containsFoldASCII(s, "[$regex]") || containsFoldASCII(s, "[$or]") || containsFoldASCII(s, "[$and]")
+}
+
+func scoreStandaloneRegexPattern(s []byte) float32 {
+	if len(s) < 4 || len(s) > 1024 {
+		return 0
+	}
+	hasMeta := s[0] == '^' || s[0] == '/' || (len(s) >= 6 && (s[0] == 'm' || s[0] == 'M') && s[1] == '/')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\r' || c == '\n' {
+			return 0
+		}
+		if c == '\\' || c == '[' || c == '(' {
+			hasMeta = true
+		}
+	}
+	if !hasMeta {
 		return 0
 	}
 
@@ -2995,18 +3561,19 @@ func scoreStandaloneRegexPattern(s []byte) float32 {
 		constructScore++
 	}
 
+	var candScore float32
 	if hasCaretStart && hasDollarEnd && (coreConstructs+quantifiers >= 1) {
-		return 0.94
+		candScore = 0.94
+	} else if hasSlashDelim && (realRegexOps >= 1 || hasCaretStart || hasDollarEnd) {
+		// Require at least one genuine regex operator or ^/$ anchor inside /.../ so Open-Redirect "/\/google.com/" is never mistaken for a regex!
+		candScore = 0.94
+	} else if groupConstructs >= 1 && constructScore >= 4 {
+		candScore = 0.92
+	} else if constructScore >= 5 && (escapeClasses >= 1 || groupConstructs >= 1 || (charClasses >= 1 && (quantifiers >= 1 || boundedQuantifiers >= 1))) {
+		candScore = 0.90
 	}
-	// Require at least one genuine regex operator or ^/$ anchor inside /.../ so Open-Redirect "/\/google.com/" is never mistaken for a regex!
-	if hasSlashDelim && (realRegexOps >= 1 || hasCaretStart || hasDollarEnd) {
-		return 0.94
-	}
-	if groupConstructs >= 1 && constructScore >= 4 {
-		return 0.92
-	}
-	if constructScore >= 5 && (escapeClasses >= 1 || groupConstructs >= 1 || (charClasses >= 1 && (quantifiers >= 1 || boundedQuantifiers >= 1))) {
-		return 0.90
+	if candScore > 0 && !hasSmuggledExploitInRegex(s) {
+		return candScore
 	}
 	return 0
 }
@@ -3081,7 +3648,7 @@ func isStructuredLogLine(ln []byte) bool {
 		}
 	}
 	// 5. Common/Combined HTTP access log: <ip> - <user> [dd/Mon/yyyy:hh:mm:ss ...] "GET /... HTTP/1.1" 200 ...
-	if bytes.Contains(ln, []byte(" - ")) && bytes.Contains(ln, []byte(" [")) &&
+	if bytes.IndexByte(ln, '[') > 0 && bytes.Contains(ln, []byte(" [")) && bytes.Contains(ln, []byte(" - ")) &&
 		(containsFoldASCII(ln, " http/1.1\" ") || containsFoldASCII(ln, " http/2.0\" ") || containsFoldASCII(ln, " http/2\" ")) {
 		return true
 	}
@@ -3157,13 +3724,25 @@ func isConfigKeyIdent(k []byte, allowSpaces bool) bool {
 
 func detectBenignConfigOrLogBlock(raw []byte) float32 {
 	s := bytes.TrimSpace(raw)
-	if len(s) < 24 || len(s) > 16384 || bytes.IndexByte(s, 0) >= 0 || !utf8.Valid(s) {
+	if len(s) < 24 || len(s) > 16384 || bytes.IndexByte(s, 0) >= 0 || (hasHighByteSlice(s) && !utf8.Valid(s)) {
 		return 0
 	}
+	return detectBenignConfigOrLogBlockTrimmed(s)
+}
+
+func detectBenignConfigOrLogBlockTrustedUTF8(raw []byte) float32 {
+	s := bytes.TrimSpace(raw)
+	if len(s) < 24 || len(s) > 16384 {
+		return 0
+	}
+	return detectBenignConfigOrLogBlockTrimmed(s)
+}
+
+func detectBenignConfigOrLogBlockTrimmed(s []byte) float32 {
 	if sc := detectBenignConfigOrLogBlockCore(s); sc >= 0.80 {
 		return sc
 	}
-	if len(s) <= 4096 && (bytes.Contains(s, []byte(`\n`)) || bytes.Contains(s, []byte(`\"`))) {
+	if len(s) <= 4096 && bytes.IndexByte(s, '\\') >= 0 && (bytes.Contains(s, []byte(`\n`)) || bytes.Contains(s, []byte(`\"`))) {
 		var stackBuf [4096]byte
 		if unesc, ok := unescapeJSONLeafBytes(s, &stackBuf); ok {
 			return detectBenignConfigOrLogBlockCore(unesc)
@@ -3172,9 +3751,9 @@ func detectBenignConfigOrLogBlock(raw []byte) float32 {
 	return 0
 }
 
-func detectBenignConfigOrLogBlockCore(s []byte) float32 {
-	if s[0] == '<' || isCleanOuterJSON(s) || bytes.Contains(s, []byte("```")) {
-		return 0
+func isExcludedCodeDocOrExploitBlock(s []byte) bool {
+	if bytes.Contains(s, []byte("```")) {
+		return true
 	}
 	// Exclude programming source code, Markdown articles, and K8s/Actions manifests (already in BenignCodeJS / BenignMarkupDoc)
 	for _, codeOrDoc := range []string{
@@ -3183,16 +3762,35 @@ func detectBenignConfigOrLogBlockCore(s []byte) float32 {
 		"diff --git ", "create table ", "apiversion:", "kind: ", "jobs:\n", "runs-on:",
 	} {
 		if containsFoldASCII(s, codeOrDoc) {
-			return 0
+			return true
 		}
 	}
 	// Exclude robots.txt blocks (now dedicated to BenignCrawlerBot via d[60] traffic_crawler_bot)
 	if containsFoldASCII(s, "user-agent:") && (containsFoldASCII(s, "disallow:") || containsFoldASCII(s, "allow:") || containsFoldASCII(s, "crawl-delay:") || containsFoldASCII(s, "sitemap:")) {
+		return true
+	}
+	return hasActiveExploitInTextBlock(s)
+}
+
+func detectBenignConfigOrLogBlockCore(s []byte) float32 {
+	if s[0] == '<' || isCleanOuterJSON(s) {
 		return 0
 	}
-	if hasActiveExploitInTextBlock(s) {
+	// Fast single-line gate: without '\n', only C1 (a structured log line) can ever match!
+	if bytes.IndexByte(s, '\n') < 0 {
+		if !isStructuredLogLine(s) || isExcludedCodeDocOrExploitBlock(s) {
+			return 0
+		}
+		return 0.92
+	}
+	score := classifyMultiLineConfigOrLogStructure(s)
+	if score < 0.80 || isExcludedCodeDocOrExploitBlock(s) {
 		return 0
 	}
+	return score
+}
+
+func classifyMultiLineConfigOrLogStructure(s []byte) float32 {
 
 	totalLines, activeLines, logLines, cfgLines, spaceDirLines, kvSummaryLines, tableRows := 0, 0, 0, 0, 0, 0, 0
 	hasTableHeader := false
@@ -3308,7 +3906,8 @@ func detectBenignConfigOrLogBlockCore(s []byte) float32 {
 			continue
 		}
 		if activeLines == 1 && (hasPrefixFold(ln, "container id ") || hasPrefixFold(ln, "name ready status ") ||
-			hasPrefixFold(ln, "pod_name ready status ") || hasPrefixFold(ln, "pid user ") || hasPrefixFold(ln, "proto recv-q ")) {
+			hasPrefixFold(ln, "pod_name ready status ") || hasPrefixFold(ln, "pid user ") || hasPrefixFold(ln, "proto recv-q ") ||
+			hasPrefixFold(ln, "filesystem ")) {
 			hasTableHeader = true
 			tableRows++
 			continue
@@ -3617,11 +4216,72 @@ var (
 )
 
 func init() {
+	for i := 0; i < 256; i++ {
+		b := byte(i)
+		switch {
+		case (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' || b >= 0x80:
+			syntaxRoleLUT[i] = synAlpha
+		case b >= '0' && b <= '9':
+			syntaxRoleLUT[i] = synDigit
+		case b == '\'' || b == '"' || b == '`':
+			syntaxRoleLUT[i] = synQuote
+		case b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' || b == '<' || b == '>':
+			syntaxRoleLUT[i] = synBracket
+		case b <= 0x20 || b == 0x7f:
+			syntaxRoleLUT[i] = synSpace
+		default:
+			syntaxRoleLUT[i] = synOp
+		}
+	}
 	for i := 1; i < len(entropyLog2LUT); i++ {
 		l := math.Log2(float64(i))
 		entropyLog2LUT[i] = l
 		entropyCLog2CLUT[i] = float64(i) * l
 	}
+}
+
+var (
+	numericAlphabet = [...]byte{'+', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'}
+	hexUUIDAlphabet = [...]byte{
+		'-',
+		'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
+		'A', 'B', 'C', 'D', 'E', 'F',
+		'a', 'b', 'c', 'd', 'e', 'f',
+	}
+)
+
+func shannonEntropyNumeric(freq *[64]uint16, total int) float64 {
+	if total <= 1 {
+		return 0
+	}
+	var sum float64
+	for _, b := range numericAlphabet {
+		if c := int(freq[b]); c > 1 {
+			sum += entropyCLog2CLUT[c]
+		}
+	}
+	h := entropyLog2LUT[total] - sum/float64(total)
+	if h < 0 {
+		return 0
+	}
+	return h
+}
+
+func shannonEntropyHexUUID(freq *[104]uint16, total int) float64 {
+	if total <= 1 {
+		return 0
+	}
+	var sum float64
+	for _, b := range hexUUIDAlphabet {
+		if c := int(freq[b]); c > 1 {
+			sum += entropyCLog2CLUT[c]
+		}
+	}
+	h := entropyLog2LUT[total] - sum/float64(total)
+	if h < 0 {
+		return 0
+	}
+	return h
 }
 
 func shannonEntropy(freq *[256]uint16, total int) float64 {
@@ -3707,6 +4367,10 @@ func computeLocalEntropyJump(src []byte) float32 {
 }
 
 func fillNgramSketch(buf []byte, dst []float32) {
+	if len(dst) == SketchDimCount {
+		fillNgramSketch12(buf, (*[SketchDimCount]float32)(dst))
+		return
+	}
 	for i := range dst {
 		dst[i] = 0
 	}
@@ -3767,65 +4431,70 @@ func fillNgramSketch(buf []byte, dst []float32) {
 	}
 }
 
-func fillWordTokenSketch(buf []byte, dst []float32) {
-	for i := range dst {
-		dst[i] = 0
-	}
-	if len(buf) == 0 || len(dst) == 0 {
+// fillNgramSketch12 is the bit-identical, zero-DIVQ specialization of fillNgramSketch for
+// SketchDimCount (12): compile-time "% 12" compiles to a 3-cycle magic multiply instead of
+// hardware 64-bit DIVQ, and the rolling 3/4-gram window performs 1 LUT lookup per byte instead of 4.
+func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
+	*dst = [SketchDimCount]float32{}
+	n := len(buf)
+	if n == 0 {
 		return
 	}
-	nBuckets := uint64(len(dst))
-	var prevHash uint64
-	hasPrev := false
-	i := 0
-	for i < len(buf) {
-		for i < len(buf) && buf[i] <= ' ' {
-			i++
+	if n < 3 {
+		h := uint64(0x9e3779b97f4a7c15)
+		for i := 0; i < n; i++ {
+			h = (h ^ uint64(asciiLowerLUT[buf[i]])) * 0xbf58476d1ce4e5b9
 		}
-		if i >= len(buf) {
-			break
-		}
-		start := i
-		if isWordByte(buf[i]) {
-			for i < len(buf) && isWordByte(buf[i]) {
-				i++
-			}
+		b := int(h % SketchDimCount)
+		if (h>>4)&1 == 0 {
+			dst[b] = 1.0
 		} else {
-			i++
+			dst[b] = -1.0
 		}
-		tok := buf[start:i]
-		var h uint64 = 0xcbf29ce484222325
-		for _, b := range tok {
-			h = (h ^ uint64(toLowerASCII(b))) * 0x100000001b3
-		}
+		return
+	}
+	g3 := (uint64(asciiLowerLUT[buf[0]]) << 16) | (uint64(asciiLowerLUT[buf[1]]) << 8) | uint64(asciiLowerLUT[buf[2]])
+	for i := 3; i < n; i++ {
+		h := (g3 ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
+		h ^= h >> 27
+		h *= 0x94d049bb133111eb
 		h ^= h >> 31
-		h *= 0xbf58476d1ce4e5b9
-		b1 := int(h % nBuckets)
-		if (h>>8)&1 == 0 {
-			dst[b1] += 1.0
+		bucket := int(h % SketchDimCount)
+		if (h>>5)&1 == 0 {
+			dst[bucket] += 1.0
 		} else {
-			dst[b1] -= 1.0
+			dst[bucket] -= 1.0
 		}
-		if hasPrev {
-			bi := prevHash ^ (h * 0x9e3779b97f4a7c15)
-			b2 := int((bi >> 12) % nBuckets)
-			if (bi>>20)&1 == 0 {
-				dst[b2] += 0.75
-			} else {
-				dst[b2] -= 0.75
-			}
+		g4 := (g3 << 8) | uint64(asciiLowerLUT[buf[i]])
+		h4 := (g4 ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
+		h4 ^= h4 >> 29
+		b4 := int(h4 % SketchDimCount)
+		if (h4>>6)&1 == 0 {
+			dst[b4] += 0.75
+		} else {
+			dst[b4] -= 0.75
 		}
-		prevHash = h
-		hasPrev = true
+		g3 = g4 & 0xffffff
+	}
+	h := (g3 ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
+	h ^= h >> 27
+	h *= 0x94d049bb133111eb
+	h ^= h >> 31
+	bucket := int(h % SketchDimCount)
+	if (h>>5)&1 == 0 {
+		dst[bucket] += 1.0
+	} else {
+		dst[bucket] -= 1.0
 	}
 	var sq float64
-	for _, x := range dst {
+	for i := 0; i < SketchDimCount; i++ {
+		x := dst[i]
 		sq += float64(x * x)
 	}
 	if sq > 1e-12 {
 		inv := float32(1.0 / math.Sqrt(sq))
-		for k := range dst {
-			dst[k] *= inv
+		for i := 0; i < SketchDimCount; i++ {
+			dst[i] *= inv
 		}
 	}
 }

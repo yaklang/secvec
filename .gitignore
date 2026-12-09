@@ -3,3 +3,5 @@
 *.out
 coverage.txt
 dist/
+.cache/
+candidate/

@@ -62,6 +62,7 @@ type segmentSummary struct {
 	span              SegmentSpan
 	inCodeFence       bool
 	hasEnc            bool
+	zeroChainHits     bool
 	hardExploit       bool
 	needleFromDecoded bool
 	fencedAtkScore    float32
@@ -447,7 +448,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		topN = DefaultTopNFindings
 	}
 
-	// Ultra-fast zero-CGO shortcut for clean pure numeric scalars & standard UUID/hex hashes
+	// Ultra-fast zero-CGO shortcut for clean pure numeric scalars, standard UUID/hex hashes, & clean short identifiers
 	if len(raw) <= 64 {
 		if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
 			rep.SegmentCount = 1
@@ -466,6 +467,19 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	}
 
 	eng := getRulesEngine()
+	if len(raw) <= 23 && isStrictCleanAlphaIdent(raw, eng) {
+		v2 := embedFastCleanAlphaIdent(raw)
+		rep.SegmentCount = 1
+		rep.ScannedBytes = len(raw)
+		if v2[Dim2xSuppressCleanStruct] >= 0.65 {
+			rep.DominantGenre = "structured"
+		} else {
+			rep.DominantGenre = "prose"
+		}
+		rep.AggregatedVec = v2
+		return rep
+	}
+
 	ws := eng.acquireWorkspace()
 	defer eng.releaseWorkspace(ws)
 
@@ -498,7 +512,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 				rep.HighDensityBomb = true
 			}
 		}
-		if sum.fencedAtkScore > 0 && sum.unfencedAtkScore == 0 {
+		if sum.fencedAtkScore > 0 && sum.unfencedAtkScore < 0.45 {
 			rep.FencedAttackRatio = 1.0
 		}
 		effAtk := sum.unfencedAtkScore
@@ -820,10 +834,14 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		}
 		stability := math.Max(0.42, 1.0-0.28*cv)
 		jsCov := float64(jsSegHits) / denomSeg
-		if jsCov >= 0.15 || jsMean >= 0.18 {
+		hasOpeningJSModuleHdr := !anySpanFenced && evaluatedSegs >= 2 && jsSegHits >= 2 &&
+			(docSegHits == 0 || float64(docSegHits) <= float64(jsSegHits)*0.5) &&
+			(evals[0].minJSSignal >= 0.48 || evals[1].minJSSignal >= 0.48) &&
+			(float64(totalUnfencedProseBytes) < float64(maxInt(rep.ScannedBytes, 1))*0.35 || evaluatedSegs >= 8)
+		if jsCov >= 0.15 || jsMean >= 0.18 || hasOpeningJSModuleHdr {
 			rep.MinifiedJSCoherence = clamp01((0.60*jsCov + 0.62*jsMean) * stability)
-			if jsSegHits >= 1 && docSegHits == 0 && totalUnfencedProseBytes == 0 && rep.MinifiedJSCoherence < 0.50 {
-				rep.MinifiedJSCoherence = 0.50
+			if ((jsSegHits >= 1 && docSegHits == 0 && totalUnfencedProseBytes == 0) || hasOpeningJSModuleHdr) && rep.MinifiedJSCoherence < 0.52 {
+				rep.MinifiedJSCoherence = 0.52
 			}
 		}
 		srcCov := float64(srcSegHits) / denomSeg
@@ -1334,18 +1352,24 @@ func evalStreamedSegment(
 					out.needleRelTo = int32(len(seg))
 				}
 			}
-			if obfSSRF := detectObfuscatedURLHostSSRF(lowSeg); obfSSRF > out.unfencedAtkScore {
-				out.unfencedAtkScore = obfSSRF
-				if obfSSRF > out.strictAtkScore {
-					out.strictAtkScore = obfSSRF
+			if obfSSRF := detectObfuscatedURLHostSSRF(lowSeg); obfSSRF > 0 {
+				if obfSSRF < 0.90 && !bytes.Contains(lowSeg, []byte("?")) && !isCleanOuterJSON(seg) &&
+					(out.unfencedProseByte >= 24 || out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || segHasHigh) && !hasHighRiskSSRFTokens(lowSeg) {
+					obfSSRF *= 0.20
 				}
-				if obfSSRF >= 0.88 {
-					out.hardExploit = true
+				if obfSSRF > out.unfencedAtkScore {
+					out.unfencedAtkScore = obfSSRF
+					if obfSSRF > out.strictAtkScore {
+						out.strictAtkScore = obfSSRF
+					}
+					if obfSSRF >= 0.88 {
+						out.hardExploit = true
+					}
+					out.maxChainDepth = 1.0
+					out.dominantChainID = int(eng.ids.ssrfInternal)
+					out.needleRelFrom = 0
+					out.needleRelTo = int32(len(seg))
 				}
-				out.maxChainDepth = 1.0
-				out.dominantChainID = int(eng.ids.ssrfInternal)
-				out.needleRelFrom = 0
-				out.needleRelTo = int32(len(seg))
 			}
 		}
 		if segHasHigh && bytes.Contains(seg, []byte{0xac, 0xed, 0x00, 0x05}) {
@@ -1456,20 +1480,62 @@ func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte,
 		return initCtx
 	}
 	var encMask uint8
-	var hasHigh bool
-	ws.lowBuf, encMask, hasHigh = asciiLowerAndInspectMask(ws.lowBuf, seg)
+	var hasHigh, hasAtkSigil bool
+	ws.lowBuf, encMask, hasHigh, hasAtkSigil = asciiLowerAndInspectFlags(ws.lowBuf, seg)
 	hasEnc := encMask != 0
 	out.hasEnc = hasEnc
 
-	var endCtx ragel.ContextFlag
-	if len(ws.lowBuf) > 640 {
-		segMask, segPatHits := eng.scanGate(&ws.gs, ws.lowBuf)
-		hasFence := (initCtx&ragel.CtxCodeFenceMask) != 0 || sp.StartsFence ||
-			sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
-			(segMask[0]&eng.fenceGateMask) != 0
-		endCtx, _, _ = scanBoundedWithGate(eng, ws, ws.lowBuf, segMask, segPatHits, hasFence, initCtx, ws.scRaw)
-	} else {
-		endCtx, _ = eng.prog.ScanWithContext(ws.lowBuf, initCtx, ws.scRaw)
+	// When a short segment (<=640B) contains explicit attack operator sigils (', <, ;, |, `, $),
+	// jump directly to located ScanWithContext in 1 CGO call instead of paying gateDB + ScanWithContext (2 CGO calls).
+	if len(ws.lowBuf) <= 640 && hasAtkSigil {
+		endCtx, _ := eng.prog.ScanWithContext(ws.lowBuf, initCtx, ws.scRaw)
+		decCtx := initCtx
+		if sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock {
+			decCtx |= ragel.CtxMarkdownFence
+		}
+		hasDec := false
+		hasB64 := false
+		if hasEnc {
+			canonicalizeSegmentWithMask(seg, encMask, &ws.cv)
+			hasDec = ws.cv.hasDecoded
+			if hasDec {
+				normSlice := ws.cv.normBuf[:ws.cv.normLen]
+				_, _ = eng.prog.ScanWithContext(normSlice, decCtx, ws.scDec)
+			}
+			hasB64 = ws.cv.b64Len > 0
+			if hasB64 {
+				b64Ctx := decCtx
+				if b64Ctx == 0 && ws.scRaw.TotalFenceToggles >= 2 && hasOnlyFencedRawHits(ws.scRaw, int(eng.ids.numAttackChains)) {
+					b64Ctx = ragel.CtxMarkdownFence
+				}
+				b64Slice := ws.cv.b64Buf[:ws.cv.b64Len]
+				for i, c := range b64Slice {
+					if c >= 'A' && c <= 'Z' {
+						b64Slice[i] = c + ('a' - 'A')
+					}
+				}
+				_, _ = eng.prog.ScanWithContext(b64Slice, b64Ctx, ws.scB64)
+			}
+		} else {
+			ws.cv.reset()
+		}
+		populateGenreSignals(ws.lowBuf, seg, hasHigh, ws.scRaw.TotalFenceToggles, out)
+		if hasDec && ws.cv.urlEncBytes >= 3 {
+			mergeDecodedGenreSignals(ws.cv.normBuf[:ws.cv.normLen], ws.scDec.TotalFenceToggles, out)
+		}
+		summarizeAttackChains(eng, ws, seg, ws.lowBuf, sp, initCtx, hasDec, hasB64, hasHigh, out)
+		return endCtx
+	}
+
+	segMask, segPatHits := eng.scanGate(&ws.gs, ws.lowBuf)
+	if segPatHits == 0 && !hasEnc {
+		ws.cv.reset()
+		ws.scRaw.CatHits = [ragel.MaxCategories]uint16{}
+		ws.scRaw.TotalFenceToggles = 0
+		out.zeroChainHits = true
+		populateGenreSignals(ws.lowBuf, seg, hasHigh, 0, out)
+		applyZeroHitFallbackSignals(eng, seg, ws.lowBuf, ws.lowBuf, sp, initCtx, false, hasHigh, out)
+		return initCtx
 	}
 
 	decCtx := initCtx
@@ -1478,42 +1544,62 @@ func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte,
 	}
 	hasDec := false
 	hasB64 := false
+	var decMask gateMask
+	decPatHits := 0
 	if hasEnc {
 		canonicalizeSegmentWithMask(seg, encMask, &ws.cv)
 		hasDec = ws.cv.hasDecoded
 		if hasDec {
 			normSlice := ws.cv.normBuf[:ws.cv.normLen]
-			if len(normSlice) > 640 {
-				decMask, decPatHits := eng.scanGate(&ws.gs, normSlice)
-				decHasFence := (decCtx&ragel.CtxCodeFenceMask) != 0 || (decMask[0]&eng.fenceGateMask) != 0
-				_, _, _ = scanBoundedWithGate(eng, ws, normSlice, decMask, decPatHits, decHasFence, decCtx, ws.scDec)
-			} else {
-				_, _ = eng.prog.ScanWithContext(normSlice, decCtx, ws.scDec)
-			}
+			decMask, decPatHits = eng.scanGate(&ws.gs, normSlice)
 		}
 		hasB64 = ws.cv.b64Len > 0
-		if hasB64 {
-			b64Ctx := decCtx
-			if b64Ctx == 0 && ws.scRaw.TotalFenceToggles >= 2 && hasOnlyFencedRawHits(ws.scRaw, int(eng.ids.numAttackChains)) {
-				b64Ctx = ragel.CtxMarkdownFence
+		if segPatHits == 0 && decPatHits == 0 && !hasB64 {
+			ws.scRaw.CatHits = [ragel.MaxCategories]uint16{}
+			ws.scRaw.TotalFenceToggles = 0
+			if hasDec {
+				ws.scDec.CatHits = [ragel.MaxCategories]uint16{}
+				ws.scDec.TotalFenceToggles = 0
 			}
-			b64Slice := ws.cv.b64Buf[:ws.cv.b64Len]
-			for i, c := range b64Slice {
-				if c >= 'A' && c <= 'Z' {
-					b64Slice[i] = c + ('a' - 'A')
+			out.zeroChainHits = true
+			populateGenreSignals(ws.lowBuf, seg, hasHigh, 0, out)
+			redirView := ws.lowBuf
+			if hasDec {
+				normSlice := ws.cv.normBuf[:ws.cv.normLen]
+				if ws.cv.urlEncBytes >= 3 {
+					mergeDecodedGenreSignals(normSlice, 0, out)
 				}
+				redirView = normSlice
 			}
-			_, _ = eng.prog.ScanWithContext(b64Slice, b64Ctx, ws.scB64)
+			applyZeroHitFallbackSignals(eng, seg, ws.lowBuf, redirView, sp, initCtx, hasDec, hasHigh, out)
+			return initCtx
 		}
 	} else {
-		ws.cv.urlEncBytes = 0
-		ws.cv.nestedLayers = 0
-		ws.cv.hexUniEsc = 0
-		ws.cv.htmlEntCount = 0
-		ws.cv.commentHits = 0
-		ws.cv.nullBytes = 0
-		ws.cv.b64Len = 0
-		ws.cv.hasDecoded = false
+		ws.cv.reset()
+	}
+
+	hasFence := (initCtx&ragel.CtxCodeFenceMask) != 0 || sp.StartsFence ||
+		sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
+		(segMask[0]&eng.fenceGateMask) != 0
+	endCtx, _, _ := scanBoundedWithGate(eng, ws, ws.lowBuf, segMask, segPatHits, hasFence, initCtx, ws.scRaw)
+
+	if hasDec {
+		normSlice := ws.cv.normBuf[:ws.cv.normLen]
+		decHasFence := (decCtx&ragel.CtxCodeFenceMask) != 0 || (decMask[0]&eng.fenceGateMask) != 0
+		_, _, _ = scanBoundedWithGate(eng, ws, normSlice, decMask, decPatHits, decHasFence, decCtx, ws.scDec)
+	}
+	if hasB64 {
+		b64Ctx := decCtx
+		if b64Ctx == 0 && ws.scRaw.TotalFenceToggles >= 2 && hasOnlyFencedRawHits(ws.scRaw, int(eng.ids.numAttackChains)) {
+			b64Ctx = ragel.CtxMarkdownFence
+		}
+		b64Slice := ws.cv.b64Buf[:ws.cv.b64Len]
+		for i, c := range b64Slice {
+			if c >= 'A' && c <= 'Z' {
+				b64Slice[i] = c + ('a' - 'A')
+			}
+		}
+		_, _ = eng.prog.ScanWithContext(b64Slice, b64Ctx, ws.scB64)
 	}
 
 	populateGenreSignals(ws.lowBuf, seg, hasHigh, ws.scRaw.TotalFenceToggles, out)
@@ -1522,6 +1608,81 @@ func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte,
 	}
 	summarizeAttackChains(eng, ws, seg, ws.lowBuf, sp, initCtx, hasDec, hasB64, hasHigh, out)
 	return endCtx
+}
+
+func applyZeroHitFallbackSignals(
+	eng *payloadRulesEngine,
+	seg, lowSeg, redirView []byte,
+	sp SegmentSpan,
+	initCtx ragel.ContextFlag,
+	hasDec, hasHigh bool,
+	out *segmentSummary,
+) {
+	unfenced := (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence
+	if unfenced {
+		if len(seg) <= 512 {
+			if rScore := maxF32(detectBareOpenRedirect(redirView), detectOpenRedirectContext(redirView)); rScore > out.unfencedAtkScore {
+				out.unfencedAtkScore = rScore
+				if rScore > out.strictAtkScore {
+					out.strictAtkScore = rScore
+				}
+				out.maxChainDepth = 1.0
+				out.dominantChainID = int(eng.ids.openRedirect)
+				out.needleRelFrom = 0
+				out.needleRelTo = int32(len(seg))
+			}
+			if obfSSRF := detectObfuscatedURLHostSSRF(redirView); obfSSRF > 0 {
+				if obfSSRF < 0.90 && !bytes.Contains(redirView, []byte("?")) && !isCleanOuterJSON(seg) &&
+					(out.unfencedProseByte >= 24 || out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh) && !hasHighRiskSSRFTokens(redirView) {
+					obfSSRF *= 0.20
+				}
+				if obfSSRF > out.unfencedAtkScore {
+					out.unfencedAtkScore = obfSSRF
+					if obfSSRF > out.strictAtkScore {
+						out.strictAtkScore = obfSSRF
+					}
+					out.maxChainDepth = 1.0
+					out.dominantChainID = int(eng.ids.ssrfInternal)
+					out.needleRelFrom = 0
+					out.needleRelTo = int32(len(seg))
+				}
+			}
+			if out.unfencedAtkScore < 0.92 && hasTrailingBareShellCmd(redirView) {
+				hasMDPunct := out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh ||
+					bytes.Contains(lowSeg, []byte("\n- ")) || bytes.Contains(lowSeg, []byte("\n|")) || bytes.HasPrefix(lowSeg, []byte("|")) ||
+					bytes.HasPrefix(lowSeg, []byte("# ")) || (bytes.Count(seg, []byte("`")) >= 2 && bytes.Count(seg, []byte(" ")) >= 3 && !startsWithMarkupEscape(seg))
+				isDocProsePara := !isCleanOuterJSON(seg) && (out.unfencedProseByte >= 24 || hasMDPunct)
+				if !isDocProsePara {
+					out.unfencedAtkScore = 0.92
+					if out.strictAtkScore < 0.92 {
+						out.strictAtkScore = 0.92
+					}
+					out.maxChainDepth = 1.0
+					out.dominantChainID = int(eng.ids.cmdShellExec)
+					out.needleRelFrom = int32(maxInt(0, len(seg)-12))
+					out.needleRelTo = int32(len(seg))
+				}
+			}
+		}
+		if detectObfuscatedURLHostSSRF(lowSeg) >= 0.88 || (hasDec && detectObfuscatedURLHostSSRF(redirView) >= 0.88) {
+			out.hardExploit = true
+		}
+	}
+	if hasHigh && bytes.Contains(seg, []byte{0xac, 0xed, 0x00, 0x05}) {
+		if out.strictAtkScore < 0.94 {
+			out.strictAtkScore = 0.94
+		}
+		if unfenced && out.unfencedAtkScore < 0.94 {
+			out.unfencedAtkScore = 0.94
+			out.dominantChainID = int(eng.ids.deserJavaJSON)
+			idx := bytes.Index(seg, []byte{0xac, 0xed, 0x00, 0x05})
+			out.needleRelFrom = int32(idx)
+			out.needleRelTo = int32(minInt(len(seg), idx+32))
+		}
+		if out.maxChainDepth < 1.0 {
+			out.maxChainDepth = 1.0
+		}
+	}
 }
 
 func summarizeAttackChains(
@@ -1568,6 +1729,11 @@ func summarizeAttackChains(
 		if cid == eng.ids.sstiExprGadget &&
 			(isJSXOrActionsDoubleBraces(lowSeg) || (hasDec && isJSXOrActionsDoubleBraces(ws.cv.normBuf[:ws.cv.normLen]))) {
 			weight = 0.12
+		}
+		// 4. Go/Java/Python method calls like time.Sleep(...) or Thread.sleep(...) are not SQL SLEEP()
+		if (cid == eng.ids.sqlTimeDirect || cid == eng.ids.sqlTimeBlind) &&
+			bytes.Contains(lowSeg, []byte(".sleep(")) && !bytes.Contains(lowSeg, []byte(" sleep(")) && !bytes.Contains(lowSeg, []byte("(sleep(")) {
+			weight = 0.05
 		}
 
 		if (cid == eng.ids.pathDotDotSingle || cid == eng.ids.pathDotDotMulti) && isDocOrCodeCtx && isBenignRelativeDocOrCodePath(lowSeg) {
@@ -1627,7 +1793,7 @@ func summarizeAttackChains(
 				if inInlineCode {
 					weight = 0.18
 				}
-			case eng.ids.xssBreakoutTag, eng.ids.xssEventAttr, eng.ids.xssDangerTagSink, eng.ids.xssDOMSink, eng.ids.xssPseudoProto, eng.ids.xssScriptOpen:
+			case eng.ids.xssBreakoutTag, eng.ids.xssEventAttr, eng.ids.xssDangerTagSink, eng.ids.xssDOMSink, eng.ids.xssPseudoProto, eng.ids.xssScriptOpen, eng.ids.xssDirectCall:
 				if inInlineCode {
 					weight = 0.18
 				}
@@ -1674,8 +1840,10 @@ func summarizeAttackChains(
 					!bytes.Contains(lowSeg, []byte("\\\"@type\\\"")) && !bytes.Contains(lowSeg, []byte("<sorted-set>"))) {
 					weight = 0.20
 				}
-			case eng.ids.crlfSplit, eng.ids.authJWTTamper, eng.ids.protoFormat, eng.ids.promptDirect:
-				if inInlineCode {
+			case eng.ids.crlfSplit, eng.ids.authJWTTamper, eng.ids.protoFormat, eng.ids.promptDirect, eng.ids.promptVerbNoun, eng.ids.promptNounVerb:
+				if inInlineCode || (cid == eng.ids.promptDirect && len(seg) >= 320 &&
+					!bytes.Contains(lowSeg, []byte("ignore ")) && !bytes.Contains(lowSeg, []byte("disregard ")) &&
+					!bytes.Contains(lowSeg, []byte("forget ")) && !bytes.Contains(lowSeg, []byte("<|im_start|>"))) {
 					weight = 0.18
 				}
 			}
@@ -1739,7 +1907,7 @@ func summarizeAttackChains(
 		} else {
 			redirView = lowSeg
 		}
-		if rScore := detectBareOpenRedirect(redirView); rScore > out.unfencedAtkScore {
+		if rScore := maxF32(detectBareOpenRedirect(redirView), detectOpenRedirectContext(redirView)); rScore > out.unfencedAtkScore {
 			out.unfencedAtkScore = rScore
 			if rScore > out.strictAtkScore {
 				out.strictAtkScore = rScore
@@ -1751,17 +1919,22 @@ func summarizeAttackChains(
 			out.needleRelFrom = 0
 			out.needleRelTo = int32(len(seg))
 		}
-		if obfSSRF := detectObfuscatedURLHostSSRF(redirView); obfSSRF > out.unfencedAtkScore {
-			out.unfencedAtkScore = obfSSRF
-			if obfSSRF > out.strictAtkScore {
-				out.strictAtkScore = obfSSRF
+		if obfSSRF := detectObfuscatedURLHostSSRF(redirView); obfSSRF > 0 {
+			if isDocProsePara && obfSSRF < 0.90 && !bytes.Contains(redirView, []byte("?")) && !hasHighRiskSSRFTokens(redirView) {
+				obfSSRF *= 0.20
 			}
-			if out.maxChainDepth < 1.0 {
-				out.maxChainDepth = 1.0
+			if obfSSRF > out.unfencedAtkScore {
+				out.unfencedAtkScore = obfSSRF
+				if obfSSRF > out.strictAtkScore {
+					out.strictAtkScore = obfSSRF
+				}
+				if out.maxChainDepth < 1.0 {
+					out.maxChainDepth = 1.0
+				}
+				out.dominantChainID = int(eng.ids.ssrfInternal)
+				out.needleRelFrom = 0
+				out.needleRelTo = int32(len(seg))
 			}
-			out.dominantChainID = int(eng.ids.ssrfInternal)
-			out.needleRelFrom = 0
-			out.needleRelTo = int32(len(seg))
 		}
 		if !isDocProsePara && hasTrailingBareShellCmd(redirView) && out.unfencedAtkScore < 0.92 {
 			out.unfencedAtkScore = 0.92
@@ -1826,11 +1999,26 @@ func hasHardExploitInCode(
 	}
 	if score(eng.ids.jndiLookup) >= 0.65 ||
 		score(eng.ids.webshellPHP) >= 0.65 ||
-		score(eng.ids.webshellExecIn) >= 0.65 ||
-		score(eng.ids.xxeEntitySys) >= 0.65 ||
-		score(eng.ids.cmdWinPS) >= 0.65 ||
-		score(eng.ids.deserPHPPy) >= 0.70 {
+		score(eng.ids.webshellExecIn) >= 0.65 {
 		return true
+	}
+	if score(eng.ids.xxeEntitySys) >= 0.65 {
+		if containsAnyCIBytes(lowSeg, "<!entity", "xi:include", "file:///") ||
+			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "<!entity", "xi:include", "file:///")) {
+			return true
+		}
+	}
+	if score(eng.ids.deserPHPPy) >= 0.70 {
+		if containsAnyCIBytes(lowSeg, "o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"", "\":1:{", "\":2:{", "!!python/", "!!javax.", "cos\nsystem", "cposix\nsystem", "gasv") ||
+			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "o:4:\"", "o:8:\"", "o:11:\"", "!!python/", "!!javax.", "cos\nsystem")) {
+			return true
+		}
+	}
+	if score(eng.ids.cmdWinPS) >= 0.65 {
+		if containsAnyCIBytes(lowSeg, "powershell -e", "powershell -enc", "powershell -nop", "powershell -w ", "powershell -c ", "powershell.exe", "pwsh -", "cmd /c ", "cmd.exe /c", "invoke-expression", "invoke-webrequest", "downloadstring(", "frombase64string(", "-encodedcommand") ||
+			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "powershell -e", "powershell -enc", "powershell -nop", "cmd /c ", "cmd.exe /c", "invoke-expression", "downloadstring(", "frombase64string(")) {
+			return true
+		}
 	}
 	if score(eng.ids.cmdShellExec) >= 0.70 || score(eng.ids.cmdUnixDirect) >= 0.70 {
 		if containsAnyCIBytes(lowSeg, ";/bin/sh", "|/bin/sh", "; /bin/sh", "| /bin/sh", ";/bin/bash", "|/bin/bash", "; /bin/bash", "| /bin/bash", "/bin/sh -c", "/bin/sh -i", "/bin/bash -c", "/bin/bash -i", "/dev/tcp/", "cat /etc/", "nc -e", "bash -i", "base64 -d", "base64 --decode", "${ifs}", "os.system(", "exec.command(") ||
@@ -1839,6 +2027,11 @@ func hasHardExploitInCode(
 		}
 	}
 	if score(eng.ids.sqlUnionCore) >= 0.70 || score(eng.ids.sqlTimeBlind) >= 0.70 || score(eng.ids.sqlStackedDML) >= 0.70 {
+		if score(eng.ids.sqlUnionCore) >= 0.85 &&
+			(containsAnyCIBytes(lowSeg, "union all select null", "union select null", "concat(0x", "(select md5(") ||
+				(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "union all select null", "union select null", "concat(0x", "(select md5("))) {
+			return true
+		}
 		if (containsAnyCIBytes(lowSeg, "union select", "union all select", "information_schema", "sleep(", "pg_sleep(", "benchmark(", "waitfor delay", "xp_cmdshell", "extractvalue(", "updatexml(") ||
 			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "union select", "union all select", "information_schema", "sleep(", "pg_sleep("))) &&
 			bytes.ContainsAny(lowSeg, "'\"") &&
@@ -1847,20 +2040,41 @@ func hasHardExploitInCode(
 		}
 	}
 	if score(eng.ids.xssScriptOpen) >= 0.75 || score(eng.ids.xssBreakoutTag) >= 0.75 || score(eng.ids.xssDangerTagSink) >= 0.75 {
-		if containsAnyCIBytes(lowSeg, "<script>alert", "<script>eval", "<script>fetch", "<script src=", "onerror=alert", "onload=alert", "javascript:alert", "document.cookie", "<svg/onload", "<svg onload") ||
-			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "<script>alert", "<script>eval", "<script>fetch", "<script src=", "onerror=alert", "onload=alert", "javascript:alert")) {
+		if containsAnyCIBytes(lowSeg, "<script>alert", "<script>eval", "<script>fetch", "<script>confirm", "<script>prompt", "<script>document.cookie", "onerror=alert", "onload=alert", "javascript:alert", "<svg/onload", "<svg onload") ||
+			hasLiveScriptSrcInCode(lowSeg) ||
+			(hasDec && (containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "<script>alert", "<script>eval", "<script>fetch", "<script>confirm", "<script>prompt", "onerror=alert", "onload=alert", "javascript:alert") || hasLiveScriptSrcInCode(ws.cv.normBuf[:ws.cv.normLen]))) {
 			return true
 		}
 	}
 	if score(eng.ids.deserJavaJSON) >= 0.75 {
-		if containsAnyCIBytes(lowSeg, "ro0ab", "\"@type\"", "<sorted-set>") || bytes.Contains(seg, []byte{0xac, 0xed, 0x00, 0x05}) {
+		if containsAnyCIBytes(lowSeg, "ro0ab", "<sorted-set>") || bytes.Contains(seg, []byte{0xac, 0xed, 0x00, 0x05}) ||
+			(bytes.Contains(lowSeg, []byte("\"@type\"")) && containsAnyCIBytes(lowSeg, "com.", "org.", "java.", "javax.", "ch.qos.", "bcel", "rowset", "jndi", "autotype")) {
 			return true
 		}
 	}
-	if hasB64 && (score(eng.ids.cmdShellExec) >= 0.50 || score(eng.ids.xssScriptOpen) >= 0.50 || score(eng.ids.sqlUnionCore) >= 0.50) {
+	if hasB64 && (ws.scB64.UnfencedHits[eng.ids.cmdShellExec] > 0 || ws.scB64.UnfencedHits[eng.ids.xssScriptOpen] > 0 || ws.scB64.UnfencedHits[eng.ids.sqlUnionCore] > 0) {
 		return true
 	}
 	return false
+}
+
+// hasLiveScriptSrcInCode checks for an active <script src=http... / <script src=//... URI inside code,
+// excluding SSR HTML string-builder prefixes such as '<script src="' + url or "<script src=\"" + url.
+func hasLiveScriptSrcInCode(low []byte) bool {
+	idx := bytes.Index(low, []byte("<script src="))
+	if idx < 0 {
+		return false
+	}
+	rest := low[idx+len("<script src="):]
+	if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
+		q := rest[0]
+		rest = rest[1:]
+		if len(rest) == 0 || rest[0] == q {
+			return false
+		}
+	}
+	return bytes.HasPrefix(rest, []byte("http://")) || bytes.HasPrefix(rest, []byte("https://")) ||
+		bytes.HasPrefix(rest, []byte("//")) || bytes.HasPrefix(rest, []byte("data:"))
 }
 
 func containsAnyCIBytes(b []byte, subs ...string) bool {
@@ -2286,10 +2500,26 @@ func isJSXOrActionsDoubleBraces(lowSeg []byte) bool {
 // hasTrailingBareShellCmd catches short command-injection suffixes right at EOF (e.g. "127.0.0.1;id",
 // "foo|id", "%0Aid", "\nid|") in O(1) without matching URL query parameters like "&id=123" or "&idx=1".
 func hasTrailingBareShellCmd(low []byte) bool {
+	end := len(low)
+	for end > 0 && low[end-1] <= ' ' {
+		end--
+	}
+	if end < 3 {
+		return false
+	}
+	switch low[end-1] {
+	case 'd', 'i', 'e', 's', 'v', '|', ';':
+	default:
+		if end > 40 || bytes.IndexByte(low[:end], '\\') < 0 {
+			return false
+		}
+	}
 	if len(low) >= 3 && len(low) <= 32 {
 		tr := bytes.TrimRight(low, "\r\n\t ")
 		if bytes.Equal(tr, []byte("\nid")) || bytes.Equal(tr, []byte("\r\nid")) ||
-			bytes.HasSuffix(tr, []byte("\nid")) || bytes.HasSuffix(tr, []byte("\nwhoami")) || bytes.HasSuffix(tr, []byte("\nuname")) {
+			bytes.HasSuffix(tr, []byte("\nid")) || bytes.HasSuffix(tr, []byte("\n id")) ||
+			bytes.HasSuffix(tr, []byte("\nwhoami")) || bytes.HasSuffix(tr, []byte("\n whoami")) ||
+			bytes.HasSuffix(tr, []byte("\nuname")) || bytes.HasSuffix(tr, []byte("\n uname")) {
 			return true
 		}
 	}
@@ -2297,8 +2527,17 @@ func hasTrailingBareShellCmd(low []byte) bool {
 	if len(t) < 3 {
 		return false
 	}
-	if len(t) <= 36 && (bytes.HasSuffix(t, []byte("\\nid\\n")) || bytes.HasSuffix(t, []byte("\\nid|")) ||
-		bytes.HasSuffix(t, []byte("\\nid;")) || bytes.Contains(t, []byte("\\nnetstat -a")) || bytes.HasSuffix(t, []byte("\\nwhoami"))) {
+	if len(t) <= 64 {
+		for bytes.HasSuffix(t, []byte("\\n")) || bytes.HasSuffix(t, []byte("\\r")) {
+			t = t[:len(t)-2]
+		}
+		if len(t) < 3 {
+			return false
+		}
+	}
+	if len(t) <= 36 && (bytes.Equal(t, []byte("\\nid")) || bytes.HasSuffix(t, []byte("\\nid|")) ||
+		bytes.HasSuffix(t, []byte("\\nid;")) || bytes.HasSuffix(t, []byte("|nid")) ||
+		bytes.Contains(t, []byte("\\nnetstat -a")) || bytes.HasSuffix(t, []byte("\\nwhoami"))) {
 		return true
 	}
 	for _, suf := range [][]byte{
@@ -2307,6 +2546,7 @@ func hasTrailingBareShellCmd(low []byte) bool {
 		[]byte(";ls"), []byte("|ls"), []byte("; ls"), []byte("| ls"),
 		[]byte(";pwd"), []byte("|pwd"), []byte("; pwd"), []byte("| pwd"),
 		[]byte(";env"), []byte("|env"), []byte("; env"), []byte("| env"),
+		[]byte(";whoami"), []byte("|whoami"), []byte(";uname"), []byte("|uname"),
 	} {
 		if bytes.HasSuffix(t, suf) {
 			return true
@@ -2589,8 +2829,9 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 
 func populateGenreSignals(lowSeg, seg []byte, hasHigh bool, fenceToggles uint16, out *segmentSummary) {
 	// Genre coherence signals from zero-alloc lexical pass + fence toggles
-	lexSt := scanGenreLexicalDensity(lowSeg)
-	if !isCleanOuterJSON(seg) {
+	outerJSON := isCleanOuterJSON(seg)
+	lexSt := scanGenreLexicalDensity(lowSeg, outerJSON)
+	if !outerJSON {
 		mWrap := clamp01(float64(lexSt.jsModuleHdr) * 0.75)
 		m0x := clamp01(float64(lexSt.js0xRefs) * 0.35)
 		jsCat := float32(lexSt.jsModuleHdr) + float32(lexSt.jsIdioms)*0.6 + float32(lexSt.js0xRefs)*0.4

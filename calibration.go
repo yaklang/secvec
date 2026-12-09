@@ -1,0 +1,413 @@
+package secvec
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"runtime"
+	"sync"
+)
+
+// CalibrateAttackTemperature returns a copy whose neural temperature is selected by grid search on the binary
+// Brier score on labeled validation examples. Predictions include the prototype mixture
+// and the open-set decision. Supply a separate calibration set with both attack and benign
+// traffic in proportions representative of deployment. Keep final evaluation data separate.
+func (m *Model) CalibrateAttackTemperature(validation []Sample) (*Model, error) {
+	if m == nil || (m.DeepV3 == nil && m.MLP == nil) {
+		return nil, errors.New("secvec: temperature calibration requires a neural head")
+	}
+	attack := make(map[string]bool, len(m.Classes))
+	for _, class := range m.Classes {
+		attack[class.Meta.Name] = class.Meta.IsAttack
+	}
+	targets := make([]float64, len(validation))
+	positives := 0
+	for i := range validation {
+		isAttack, ok := attack[validation[i].Label]
+		if !ok {
+			return nil, fmt.Errorf("secvec: unknown calibration label %q at sample %d", validation[i].Label, i)
+		}
+		v := validation[i].inputVector()
+		for _, value := range v[:minInt(m.effectiveDim(), len(v))] {
+			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+				return nil, fmt.Errorf("secvec: non-finite calibration input at sample %d", i)
+			}
+		}
+		if isAttack {
+			positives++
+			targets[i] = 1
+		}
+	}
+	if positives == 0 || positives == len(validation) {
+		return nil, errors.New("secvec: calibration needs attack and benign samples")
+	}
+
+	// The C inference slab captures the temperature. Build a private slab for each
+	// candidate so scoring follows the same path as the returned model.
+	loss := func(model *Model) float64 {
+		var sum float64
+		for i := range validation {
+			p := model.PredictFastSlice(validation[i].inputVector())
+			residual := float64(p.AttackProb) - targets[i]
+			sum += residual * residual
+		}
+		return sum
+	}
+	probe := *m
+	bestTemp, bestLoss := m.MLPTemp, loss(m)
+	if math.IsNaN(bestLoss) || math.IsInf(bestLoss, 0) {
+		return nil, errors.New("secvec: non-finite calibration score")
+	}
+	for _, temp := range [...]float32{0.35, 0.5, 0.65, 0.8, 1.0, 1.25, 1.6, 2.0, 2.5, 3.2, 4.0} {
+		if temp == m.MLPTemp {
+			continue
+		}
+		probe.MLPTemp = temp
+		probe.cFast = buildCFastModel(&probe)
+		if score := loss(&probe); score < bestLoss {
+			bestLoss, bestTemp = score, temp
+		}
+	}
+	probe.MLPTemp = bestTemp
+	return probe.Clone(), nil
+}
+
+// CalibrateNeymanPearsonBiases returns a copy whose per-class pre-temperature logit biases
+// are coordinate-tuned on a separate labeled validation set to maximize exact CWE classification
+// and long-tail attack recall subject to a strict Neyman-Pearson constraint:
+//   - Zero added false positives on benign samples (benignFP <= baseline)
+//   - Zero added false positives on hard-negative samples (hardNegFP <= baseline)
+//   - Zero added benign near-cliff samples (AttackProb >= 0.44 <= baseline)
+//
+// The calibrated biases are folded directly into the zero-allocation C99 / Pure-Go inference slab
+// so runtime latency and memory footprint have zero added per-call overhead.
+func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error) {
+	if m == nil || (m.DeepV3 == nil && m.MLP == nil) {
+		return nil, errors.New("secvec: Neyman-Pearson bias calibration requires a neural head")
+	}
+	numC := len(m.Classes)
+	mlpOut := 0
+	if m.DeepV3 != nil {
+		mlpOut = minInt(numC, m.DeepV3.OutClasses)
+	} else if m.MLP != nil {
+		mlpOut = minInt(numC, m.MLP.OutClasses)
+	}
+	if mlpOut < 2 {
+		return nil, errors.New("secvec: model requires at least 2 neural output classes")
+	}
+
+	labelIdx := make(map[string]int, numC)
+	isAttackCls := make([]bool, numC)
+	for i, class := range m.Classes {
+		labelIdx[class.Meta.Name] = i
+		isAttackCls[i] = class.Meta.IsAttack
+	}
+
+	N := len(validation)
+	D := m.effectiveDim()
+	trueCls := make([]int, N)
+	isAtk := make([]bool, N)
+	isHardNeg := make([]bool, N)
+	vecs := make([][]float32, N)
+	positives := 0
+	for i := range validation {
+		cid, ok := labelIdx[validation[i].Label]
+		if !ok {
+			return nil, fmt.Errorf("secvec: unknown calibration label %q at sample %d", validation[i].Label, i)
+		}
+		v := validation[i].inputVector()
+		for _, value := range v[:minInt(D, len(v))] {
+			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
+				return nil, fmt.Errorf("secvec: non-finite calibration input at sample %d", i)
+			}
+		}
+		trueCls[i] = cid
+		isAtk[i] = isAttackCls[cid]
+		isHardNeg[i] = !isAtk[i] && validation[i].IsHardNegative
+		vecs[i] = v
+		if isAtk[i] {
+			positives++
+		}
+	}
+	if positives == 0 || positives == N {
+		return nil, errors.New("secvec: calibration needs attack and benign samples")
+	}
+
+	out := m.Clone()
+	if out.TreeV3 == nil {
+		out.TreeV3 = &obliviousForestV3{
+			OutClasses: mlpOut,
+			ClassBias:  make([]float32, mlpOut),
+		}
+	} else {
+		if out.TreeV3.OutClasses <= 0 {
+			out.TreeV3.OutClasses = mlpOut
+		}
+		if len(out.TreeV3.ClassBias) < out.TreeV3.OutClasses {
+			cb := make([]float32, out.TreeV3.OutClasses)
+			copy(cb, out.TreeV3.ClassBias)
+			out.TreeV3.ClassBias = cb
+		}
+	}
+	baseBias := append([]float32(nil), out.TreeV3.ClassBias[:mlpOut]...)
+
+	type npMetrics struct {
+		benignFP  int
+		hardNegFP int
+		nearCliff int
+		atkTP     int
+		exactTP   int
+		brier     float64
+	}
+
+	nw := runtime.NumCPU()
+	if nw > 8 {
+		nw = 8
+	}
+	if nw < 1 || N < 256 {
+		nw = 1
+	}
+
+	evalModel := func(cand *Model) npMetrics {
+		if nw == 1 {
+			var st npMetrics
+			for i := 0; i < N; i++ {
+				p := cand.PredictFastSlice(vecs[i])
+				tgt := 0.0
+				if isAtk[i] {
+					tgt = 1.0
+					if p.IsAttack {
+						st.atkTP++
+					}
+				} else {
+					if p.IsAttack {
+						st.benignFP++
+						if isHardNeg[i] {
+							st.hardNegFP++
+						}
+					}
+					if p.AttackProb >= 0.44 {
+						st.nearCliff++
+					}
+				}
+				if p.Label == m.Classes[trueCls[i]].Meta.Name {
+					st.exactTP++
+				}
+				res := float64(p.AttackProb) - tgt
+				st.brier += res * res
+			}
+			return st
+		}
+		partials := make([]npMetrics, nw)
+		var wg sync.WaitGroup
+		wg.Add(nw)
+		for w := 0; w < nw; w++ {
+			s0 := (w * N) / nw
+			s1 := ((w + 1) * N) / nw
+			go func(wi, a, b int) {
+				defer wg.Done()
+				var st npMetrics
+				for i := a; i < b; i++ {
+					p := cand.PredictFastSlice(vecs[i])
+					tgt := 0.0
+					if isAtk[i] {
+						tgt = 1.0
+						if p.IsAttack {
+							st.atkTP++
+						}
+					} else {
+						if p.IsAttack {
+							st.benignFP++
+							if isHardNeg[i] {
+								st.hardNegFP++
+							}
+						}
+						if p.AttackProb >= 0.44 {
+							st.nearCliff++
+						}
+					}
+					if p.Label == m.Classes[trueCls[i]].Meta.Name {
+						st.exactTP++
+					}
+					res := float64(p.AttackProb) - tgt
+					st.brier += res * res
+				}
+				partials[wi] = st
+			}(w, s0, s1)
+		}
+		wg.Wait()
+		var tot npMetrics
+		for w := 0; w < nw; w++ {
+			tot.benignFP += partials[w].benignFP
+			tot.hardNegFP += partials[w].hardNegFP
+			tot.nearCliff += partials[w].nearCliff
+			tot.atkTP += partials[w].atkTP
+			tot.exactTP += partials[w].exactTP
+			tot.brier += partials[w].brier
+		}
+		return tot
+	}
+
+	out.cFast = buildCFastModel(out)
+	anchor := evalModel(out)
+	bestMetrics := anchor
+
+	clsSupport := make([]int, numC)
+	for i := 0; i < N; i++ {
+		clsSupport[trueCls[i]]++
+	}
+
+	utility := func(st npMetrics, bias []float32) float64 {
+		var l2 float64
+		for c := 0; c < mlpOut; c++ {
+			d := float64(bias[c] - baseBias[c])
+			l2 += d * d
+		}
+		return -float64(st.benignFP)*500.0 - float64(st.hardNegFP)*500.0 -
+			float64(st.nearCliff)*2.0 + float64(st.atkTP)*2.2 +
+			float64(st.exactTP)*1.5 - st.brier*0.20 - l2*0.45
+	}
+	bestUtil := utility(bestMetrics, out.TreeV3.ClassBias)
+
+	deltas := [...]float32{-0.20, -0.14, -0.08, -0.04, 0.04, 0.08, 0.14, 0.20, 0.26}
+	const maxAbsDelta = float32(0.28)
+
+	// Step 1: Optional shared benign barrier shift (shifts all benign classes uniformly so relative
+	// intra-benign ordering — e.g. BenignConfigLog vs BenignCrawlerBot vs BenignRegexRule — stays 100% invariant!).
+	bestBenShift := float32(0)
+	for _, d := range deltas {
+		for c := 0; c < mlpOut; c++ {
+			if !isAttackCls[c] {
+				out.TreeV3.ClassBias[c] = baseBias[c] + d
+			}
+		}
+		out.cFast = buildCFastModel(out)
+		st := evalModel(out)
+		if st.benignFP > anchor.benignFP || st.hardNegFP > anchor.hardNegFP || st.nearCliff > anchor.nearCliff {
+			continue
+		}
+		if st.benignFP > bestMetrics.benignFP || st.hardNegFP > bestMetrics.hardNegFP {
+			continue
+		}
+		u := utility(st, out.TreeV3.ClassBias)
+		if u > bestUtil+1e-6 {
+			bestUtil = u
+			bestMetrics = st
+			bestBenShift = d
+		}
+	}
+	for c := 0; c < mlpOut; c++ {
+		if !isAttackCls[c] {
+			out.TreeV3.ClassBias[c] = baseBias[c] + bestBenShift
+		}
+	}
+
+	// Step 2: Per-class coordinate ascent across Attack/Recon classes with sufficient calibration support,
+	// unlocking exact-CWE disambiguation and long-tail recall under strict zero-added-FPR constraints.
+	minSupport := 12
+	if N < 64 {
+		minSupport = 1
+	}
+	for sweep := 0; sweep < 2; sweep++ {
+		changed := false
+		for c := 0; c < mlpOut; c++ {
+			if !isAttackCls[c] || clsSupport[c] < minSupport {
+				continue
+			}
+			curB := out.TreeV3.ClassBias[c]
+			bestB := curB
+			for _, d := range deltas {
+				candB := curB + d
+				shift := candB - baseBias[c]
+				if shift < -maxAbsDelta || shift > maxAbsDelta {
+					continue
+				}
+				out.TreeV3.ClassBias[c] = candB
+				out.cFast = buildCFastModel(out)
+				st := evalModel(out)
+				if st.benignFP > anchor.benignFP || st.hardNegFP > anchor.hardNegFP || st.nearCliff > anchor.nearCliff {
+					continue
+				}
+				if st.benignFP > bestMetrics.benignFP || st.hardNegFP > bestMetrics.hardNegFP || st.atkTP < bestMetrics.atkTP {
+					continue
+				}
+				u := utility(st, out.TreeV3.ClassBias)
+				if u > bestUtil+1e-6 {
+					bestUtil = u
+					bestMetrics = st
+					bestB = candB
+					changed = true
+				}
+			}
+			out.TreeV3.ClassBias[c] = bestB
+		}
+		if !changed {
+			break
+		}
+	}
+
+	return out.Clone(), nil
+}
+
+// CoresetDedupThreshold computes the Margin-Aware Coreset cosine deduplication ceiling for
+// large-scale (300k-1M+) corpus ingestion:
+//   - High-confidence interior samples use innerCos (default 0.975) to compress redundant templates.
+//   - Decision-boundary gray-zone samples (AttackProb in [0.12, 0.88]), multi-primitive competition,
+//     or high-suppressor + attack-literal collision zones relax to boundaryCos (default 0.999)
+//     to retain high-density support vectors along sharp CWE and hard-negative boundaries.
+func CoresetDedupThreshold(pred Prediction, v PVec2x, innerCos, boundaryCos float32) float32 {
+	if innerCos <= 0 {
+		innerCos = 0.975
+	}
+	if boundaryCos <= 0 {
+		boundaryCos = 0.999
+	}
+	if boundaryCos < innerCos {
+		boundaryCos = innerCos
+	}
+	if pred.AttackProb >= 0.12 && pred.AttackProb <= 0.88 {
+		return boundaryCos
+	}
+	if v[Dim2xMultiPrimConfirm] >= 0.25 {
+		return boundaryCos
+	}
+	activePrims := 0
+	var maxPrim float32
+	for d := DimPrimSQLDML; d <= DimPrimPromptInj; d++ {
+		if v[d] > maxPrim {
+			maxPrim = v[d]
+		}
+		if v[d] >= 0.30 {
+			activePrims++
+		}
+	}
+	for d := Dim2xSubSQLiUnionStack; d <= Dim2xFormatProtoAnomaly; d++ {
+		if v[d] > maxPrim {
+			maxPrim = v[d]
+		}
+		if v[d] >= 0.35 {
+			activePrims++
+		}
+	}
+	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
+		if v[d] > maxPrim {
+			maxPrim = v[d]
+		}
+		if v[d] >= 0.35 {
+			activePrims++
+		}
+	}
+	if activePrims >= 2 {
+		return boundaryCos
+	}
+	var maxSupp float32
+	for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
+		if v[d] > maxSupp {
+			maxSupp = v[d]
+		}
+	}
+	if maxPrim >= 0.25 && maxSupp >= 0.25 {
+		return boundaryCos
+	}
+	return innerCos
+}

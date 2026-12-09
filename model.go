@@ -80,6 +80,130 @@ type deepHeadV3 struct {
 	SubUnit    []float32 `json:"sub_unit,omitempty"` // [OutClasses * SubCenters * Hidden2] unit-normalized
 }
 
+// obliviousForestV3 stores a Matryoshka-compatible ensemble of symmetric (oblivious) decision trees
+// fitted via 2nd-order Newton gradient boosting on neural logit residuals, plus optional
+// Neyman-Pearson calibrated per-class logit biases.
+type obliviousForestV3 struct {
+	NumTrees   int       `json:"num_trees"`
+	Depth      int       `json:"depth"`
+	OutClasses int       `json:"out_classes"`
+	FeatIdx    []uint16  `json:"feat_idx,omitempty"`    // [NumTrees * Depth]
+	Thresholds []float32 `json:"thresholds,omitempty"`  // [NumTrees * Depth]
+	LeafValues []float32 `json:"leaf_values,omitempty"` // [NumTrees * (1<<Depth) * OutClasses]
+	ClassBias  []float32 `json:"class_bias,omitempty"`  // [OutClasses]
+}
+
+func (f *obliviousForestV3) clone() *obliviousForestV3 {
+	if f == nil {
+		return nil
+	}
+	return &obliviousForestV3{
+		NumTrees:   f.NumTrees,
+		Depth:      f.Depth,
+		OutClasses: f.OutClasses,
+		FeatIdx:    append([]uint16(nil), f.FeatIdx...),
+		Thresholds: append([]float32(nil), f.Thresholds...),
+		LeafValues: append([]float32(nil), f.LeafValues...),
+		ClassBias:  append([]float32(nil), f.ClassBias...),
+	}
+}
+
+// filterForDim retains only symmetric trees whose split features all lie strictly within [0, targetDim),
+// providing native zero-retrain Matryoshka prefix compatibility on Model.Downgrade(targetDim).
+func (f *obliviousForestV3) filterForDim(targetDim int) *obliviousForestV3 {
+	if f == nil {
+		return nil
+	}
+	if f.NumTrees <= 0 || f.Depth <= 0 || f.OutClasses <= 0 {
+		if len(f.ClassBias) > 0 {
+			return &obliviousForestV3{
+				OutClasses: f.OutClasses,
+				ClassBias:  append([]float32(nil), f.ClassBias...),
+			}
+		}
+		return nil
+	}
+	numLeaves := 1 << uint(f.Depth)
+	leafStride := numLeaves * f.OutClasses
+	if len(f.FeatIdx) < f.NumTrees*f.Depth || len(f.Thresholds) < f.NumTrees*f.Depth ||
+		len(f.LeafValues) < f.NumTrees*leafStride {
+		return nil
+	}
+	var keptFeat []uint16
+	var keptThr []float32
+	var keptLeaves []float32
+	kept := 0
+	for t := 0; t < f.NumTrees; t++ {
+		base := t * f.Depth
+		ok := true
+		for l := 0; l < f.Depth; l++ {
+			if int(f.FeatIdx[base+l]) >= targetDim {
+				ok = false
+				break
+			}
+		}
+		if !ok {
+			continue
+		}
+		kept++
+		keptFeat = append(keptFeat, f.FeatIdx[base:base+f.Depth]...)
+		keptThr = append(keptThr, f.Thresholds[base:base+f.Depth]...)
+		lOff := t * leafStride
+		keptLeaves = append(keptLeaves, f.LeafValues[lOff:lOff+leafStride]...)
+	}
+	if kept == 0 && len(f.ClassBias) == 0 {
+		return nil
+	}
+	return &obliviousForestV3{
+		NumTrees:   kept,
+		Depth:      f.Depth,
+		OutClasses: f.OutClasses,
+		FeatIdx:    keptFeat,
+		Thresholds: keptThr,
+		LeafValues: keptLeaves,
+		ClassBias:  append([]float32(nil), f.ClassBias...),
+	}
+}
+
+func (f *obliviousForestV3) addLogitsPureGo(x []float32, usableD int, logits []float64) {
+	if f == nil || len(logits) == 0 {
+		return
+	}
+	outC := minInt(len(logits), f.OutClasses)
+	if len(f.ClassBias) >= outC {
+		for c := 0; c < outC; c++ {
+			logits[c] += float64(f.ClassBias[c])
+		}
+	}
+	if f.NumTrees <= 0 || f.Depth <= 0 || f.Depth > 10 || outC <= 0 {
+		return
+	}
+	numLeaves := 1 << uint(f.Depth)
+	leafStride := numLeaves * f.OutClasses
+	if len(f.FeatIdx) < f.NumTrees*f.Depth || len(f.Thresholds) < f.NumTrees*f.Depth ||
+		len(f.LeafValues) < f.NumTrees*leafStride {
+		return
+	}
+	limD := minInt(usableD, len(x))
+	for t := 0; t < f.NumTrees; t++ {
+		leaf := 0
+		base := t * f.Depth
+		for l := 0; l < f.Depth; l++ {
+			fi := int(f.FeatIdx[base+l])
+			bit := 0
+			if fi < limD && x[fi] > f.Thresholds[base+l] {
+				bit = 1
+			}
+			leaf = (leaf << 1) | bit
+		}
+		lvOff := t*leafStride + leaf*f.OutClasses
+		lv := f.LeafValues[lvOff : lvOff+outC]
+		for c := 0; c < outC; c++ {
+			logits[c] += float64(lv[c])
+		}
+	}
+}
+
 // Model is a dynamic-dimension (64 / 128 / 256), serializable security vector classifier combining:
 //  1. Tier-local Fisher-weighted Adaptive Multi-Prototype Centroids (supporting instant few-shot
 //     incremental learning, active-subspace cross-tier matching, OOD rejection, and attribution),
@@ -95,15 +219,16 @@ type Model struct {
 	OODMinSim      float32      `json:"ood_min_sim"`
 	ProtoTemp      float32      `json:"proto_temp"`
 	MLPTemp        float32      `json:"mlp_temp"`
-	MLP            *mlpWeights  `json:"mlp,omitempty"`
-	DeepV3         *deepHeadV3  `json:"deep_v3,omitempty"`
+	MLP            *mlpWeights        `json:"mlp,omitempty"`
+	DeepV3         *deepHeadV3        `json:"deep_v3,omitempty"`
+	TreeV3         *obliviousForestV3 `json:"tree_v3,omitempty"`
 
 	totalProtos   int
 	protoColT     []float32     // Column-major [InputDim * totalProtos] for sparse SAXPY dot products
 	protoInvNorm  [16][]float32 // Cached 1/sqrt(db) per 4-bit activeBlock mask
 	classProtoOff []int         // Prefix sum [len(Classes)+1] into flattened prototypes
 	fastReady     bool
-	cFast         *cFastModel   // 64-byte-aligned read-only C99 inference slab (single CGO call, 0 allocs/op)
+	cFast         *cFastModel // 64-byte-aligned read-only C99 inference slab (single CGO call, 0 allocs/op)
 }
 
 // ClassScore holds a candidate class probability and similarity score.
@@ -135,6 +260,8 @@ type ATTACKReport struct {
 	AttackMethodCN   string  `json:"attack_method_cn,omitempty"`
 	DirectReadingCN  string  `json:"direct_reading_cn"`
 	EvidenceCN       string  `json:"evidence_cn,omitempty"`
+	TechniqueBasis   string  `json:"technique_basis,omitempty"` // "class_mapping" for a technique associated with the predicted family.
+	VerificationCN   string  `json:"verification_cn,omitempty"` // Additional observations for an analyst to collect.
 	MitigationCN     string  `json:"mitigation_cn,omitempty"`
 }
 
@@ -438,6 +565,10 @@ func (p Prediction) GenerateATTACK() ATTACKReport {
 	rep.TechniqueName = tech.Name
 	rep.TechniqueCN = tech.CNName
 	rep.KillChainPhaseCN = tech.KillChainCN
+	if techID != "" {
+		rep.TechniqueBasis = "class_mapping"
+		rep.VerificationCN = verificationForClass(p.Label)
+	}
 
 	tac := LookupATTACKTactic(tacticID)
 	rep.TacticID = tacticID
@@ -545,6 +676,9 @@ func (m *Model) Clone() *Model {
 		v3.SubUnit = append([]float32(nil), m.DeepV3.SubUnit...)
 		cp.DeepV3 = &v3
 	}
+	if m.TreeV3 != nil {
+		cp.TreeV3 = m.TreeV3.clone()
+	}
 	cp.cFast = nil
 	cp.refreshProtoNormCache()
 	return &cp
@@ -646,6 +780,9 @@ func (m *Model) Downgrade(targetDim int) (*Model, error) {
 			v3.CrossB = append([]float32(nil), src.CrossB[:targetDim]...)
 		}
 		out.DeepV3 = v3
+	}
+	if m.TreeV3 != nil {
+		out.TreeV3 = m.TreeV3.filterForDim(targetDim)
 	}
 	out.refreshProtoNormCache()
 	return out, nil
@@ -760,8 +897,19 @@ func (m *Model) Upgrade(targetDim int) (*Model, error) {
 		}
 		out.DeepV3 = v3
 	}
+	if m.TreeV3 != nil {
+		out.TreeV3 = m.TreeV3.clone()
+	}
 	out.refreshProtoNormCache()
 	return out, nil
+}
+
+// ObliviousTreeCount returns the number of active symmetric residual decision trees in the Model.
+func (m *Model) ObliviousTreeCount() int {
+	if m == nil || m.TreeV3 == nil {
+		return 0
+	}
+	return m.TreeV3.NumTrees
 }
 
 // refreshProtoNormCache precomputes per-64d-block weighted prototype L2^2 norms,
@@ -1403,6 +1551,13 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 				mlpProb = make([]float64, mlpOut)
 			}
 			metricMaxSim = m.DeepV3.forwardPureGo(x, logits)
+			if m.TreeV3 != nil {
+				usableV3D := m.DeepV3.InputDim
+				if usableV3D <= 0 || usableV3D > D {
+					usableV3D = D
+				}
+				m.TreeV3.addLogitsPureGo(x, usableV3D, logits)
+			}
 			invMTemp := 1.0
 			if m.MLPTemp > 0.05 {
 				invMTemp = 1.0 / float64(m.MLPTemp)
@@ -1527,11 +1682,7 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 					}
 				}
 				for c := 0; c < mlpOut; c++ {
-					sc := float64(logits32[c]) * invMTemp
-					logits[c] = sc
-					if sc > maxLogit {
-						maxLogit = sc
-					}
+					logits[c] = float64(logits32[c])
 				}
 			} else {
 				for c := 0; c < mlpOut; c++ {
@@ -1540,11 +1691,17 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 					for h := 0; h < H; h++ {
 						sum += row[h] * hidden[h]
 					}
-					sc := float64(sum) * invMTemp
-					logits[c] = sc
-					if sc > maxLogit {
-						maxLogit = sc
-					}
+					logits[c] = float64(sum)
+				}
+			}
+			if m.TreeV3 != nil {
+				m.TreeV3.addLogitsPureGo(x, usableD, logits)
+			}
+			for c := 0; c < mlpOut; c++ {
+				sc := logits[c] * invMTemp
+				logits[c] = sc
+				if sc > maxLogit {
+					maxLogit = sc
 				}
 			}
 			var sumExp float64
@@ -1959,7 +2116,8 @@ func (m *Model) PrototypeCounts() map[string]int {
 // (format v3 when DeepV3 is present, format v2 otherwise).
 func (m *Model) MarshalBinary() ([]byte, error) {
 	ver := modelFormatVersionV2
-	if m.DeepV3 != nil && len(m.DeepV3.W1) > 0 && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0 {
+	if (m.DeepV3 != nil && len(m.DeepV3.W1) > 0 && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0) ||
+		(m.TreeV3 != nil && (m.TreeV3.NumTrees > 0 || len(m.TreeV3.ClassBias) > 0)) {
 		ver = modelFormatVersionV3
 	}
 	var payload bytes.Buffer
@@ -2086,6 +2244,11 @@ type modelHeaderJSON struct {
 	V3SubCenters int         `json:"v3_sub_centers,omitempty"`
 	V3CosScale   float32     `json:"v3_cos_scale,omitempty"`
 	V3CosAlpha   float32     `json:"v3_cos_alpha,omitempty"`
+	HasTreeV3    bool        `json:"has_tree_v3,omitempty"`
+	TreeCount    int         `json:"tree_count,omitempty"`
+	TreeDepth    int         `json:"tree_depth,omitempty"`
+	TreeClasses  int         `json:"tree_classes,omitempty"`
+	HasTreeBias  bool        `json:"has_tree_bias,omitempty"`
 	Classes      []classWire `json:"classes"`
 }
 
@@ -2132,6 +2295,23 @@ func writeModelPayload(w io.Writer, m *Model, ver uint16) error {
 		hdr.V3SubCenters = v3.SubCenters
 		hdr.V3CosScale = v3.CosScale
 		hdr.V3CosAlpha = v3.CosAlpha
+	}
+	if ver == modelFormatVersionV3 && m.TreeV3 != nil && m.TreeV3.OutClasses > 0 {
+		tr := m.TreeV3
+		hasForest := tr.NumTrees > 0 && tr.Depth > 0 && tr.Depth <= 10 &&
+			len(tr.FeatIdx) >= tr.NumTrees*tr.Depth &&
+			len(tr.Thresholds) >= tr.NumTrees*tr.Depth &&
+			len(tr.LeafValues) >= tr.NumTrees*(1<<uint(tr.Depth))*tr.OutClasses
+		hasBias := len(tr.ClassBias) >= tr.OutClasses
+		if hasForest || hasBias {
+			hdr.HasTreeV3 = true
+			hdr.TreeClasses = tr.OutClasses
+			if hasForest {
+				hdr.TreeCount = tr.NumTrees
+				hdr.TreeDepth = tr.Depth
+			}
+			hdr.HasTreeBias = hasBias
+		}
 	}
 	for i, c := range m.Classes {
 		cw := classWire{
@@ -2230,6 +2410,27 @@ func writeModelPayload(w io.Writer, m *Model, ver uint16) error {
 		}
 		if SubK > 0 {
 			if err := binary.Write(w, binary.LittleEndian, v3.SubUnit[:C*SubK*H2]); err != nil {
+				return err
+			}
+		}
+	}
+	if hdr.HasTreeV3 {
+		tr := m.TreeV3
+		if hdr.TreeCount > 0 && hdr.TreeDepth > 0 {
+			nSplits := hdr.TreeCount * hdr.TreeDepth
+			nLeaves := (1 << uint(hdr.TreeDepth)) * hdr.TreeCount * hdr.TreeClasses
+			if err := binary.Write(w, binary.LittleEndian, tr.FeatIdx[:nSplits]); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.LittleEndian, tr.Thresholds[:nSplits]); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.LittleEndian, tr.LeafValues[:nLeaves]); err != nil {
+				return err
+			}
+		}
+		if hdr.HasTreeBias {
+			if err := binary.Write(w, binary.LittleEndian, tr.ClassBias[:hdr.TreeClasses]); err != nil {
 				return err
 			}
 		}
@@ -2397,6 +2598,41 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 		m.DeepV3 = v3
 	} else {
 		m.DeepV3 = nil
+	}
+	if hdr.HasTreeV3 {
+		if hdr.TreeClasses <= 0 || hdr.TreeClasses > 256 || hdr.TreeCount < 0 || hdr.TreeCount > 1024 || hdr.TreeDepth < 0 || hdr.TreeDepth > 10 {
+			return errInvalidModelFile
+		}
+		tr := &obliviousForestV3{
+			NumTrees:   hdr.TreeCount,
+			Depth:      hdr.TreeDepth,
+			OutClasses: hdr.TreeClasses,
+		}
+		if hdr.TreeCount > 0 && hdr.TreeDepth > 0 {
+			nSplits := hdr.TreeCount * hdr.TreeDepth
+			nLeaves := (1 << uint(hdr.TreeDepth)) * hdr.TreeCount * hdr.TreeClasses
+			tr.FeatIdx = make([]uint16, nSplits)
+			tr.Thresholds = make([]float32, nSplits)
+			tr.LeafValues = make([]float32, nLeaves)
+			if err := binary.Read(r, binary.LittleEndian, tr.FeatIdx); err != nil {
+				return err
+			}
+			if err := binary.Read(r, binary.LittleEndian, tr.Thresholds); err != nil {
+				return err
+			}
+			if err := binary.Read(r, binary.LittleEndian, tr.LeafValues); err != nil {
+				return err
+			}
+		}
+		if hdr.HasTreeBias {
+			tr.ClassBias = make([]float32, hdr.TreeClasses)
+			if err := binary.Read(r, binary.LittleEndian, tr.ClassBias); err != nil {
+				return err
+			}
+		}
+		m.TreeV3 = tr
+	} else {
+		m.TreeV3 = nil
 	}
 	return nil
 }

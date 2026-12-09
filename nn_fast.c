@@ -36,8 +36,8 @@ SV_ALWAYS_INLINE float sv_fast_expf(float x) {
     float t = x * inv_ln2;
     int32_t k = (int32_t)(t >= 0.0f ? (t + 0.5f) : (t - 0.5f));
     float kf = (float)k;
-    float r = x - kf * ln2;
-    float poly = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f + 0.04166667f * r)));
+    float r = (x - kf * 0.693145751953125f) - kf * 1.428606765330187e-6f;
+    float poly = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f + r * (0.041666668f + 0.0083333338f * r))));
     union {
         float f;
         uint32_t u;
@@ -225,6 +225,46 @@ SV_ALWAYS_INLINE void sv_prepare_mlp_input(
                 dst[i] = 0.0f;
             }
         }
+    }
+}
+
+SV_ALWAYS_INLINE void sv_tree_v3_add_logits(
+    const sv_infer_ctx_t* __restrict__ ctx,
+    const float* __restrict__ x,
+    int32_t usableD,
+    int32_t mlpOut,
+    float* __restrict__ logits
+) {
+    if (ctx->classBias != NULL) {
+        const float* __restrict__ cb = ctx->classBias;
+        for (int32_t c = 0; c < mlpOut; c++) {
+            logits[c] += cb[c];
+        }
+    }
+    int32_t numTrees = ctx->treeCount;
+    int32_t depth = ctx->treeDepth;
+    int32_t treeC = ctx->treeClasses;
+    if (numTrees <= 0 || depth <= 0 || depth > 10 || treeC <= 0 ||
+        ctx->treeFeatIdx == NULL || ctx->treeThresholds == NULL || ctx->treeLeafValues == NULL) {
+        return;
+    }
+    int32_t outC = mlpOut < treeC ? mlpOut : treeC;
+    uint32_t numLeaves = 1u << (uint32_t)depth;
+    const uint16_t* __restrict__ featBase = ctx->treeFeatIdx;
+    const float* __restrict__ thrBase = ctx->treeThresholds;
+    const float* __restrict__ leafBase = ctx->treeLeafValues;
+
+    for (int32_t t = 0; t < numTrees; t++) {
+        uint32_t leaf = 0u;
+        const uint16_t* __restrict__ fPtr = featBase + (size_t)t * (size_t)depth;
+        const float* __restrict__ thPtr = thrBase + (size_t)t * (size_t)depth;
+        for (int32_t l = 0; l < depth; l++) {
+            uint32_t f = (uint32_t)fPtr[l];
+            uint32_t bit = (f < (uint32_t)usableD) ? (uint32_t)(x[f] > thPtr[l]) : 0u;
+            leaf = (leaf << 1u) | bit;
+        }
+        const float* __restrict__ lv = leafBase + ((size_t)t * (size_t)numLeaves + (size_t)leaf) * (size_t)treeC;
+        sv_axpy_f32(logits, 1.0f, lv, outC);
     }
 }
 
@@ -556,6 +596,8 @@ SV_ALWAYS_INLINE void sv_predict_fused_impl(
             );
         }
 
+        sv_tree_v3_add_logits(ctx, x, usableD, mlpOut, logits);
+
         float invMTemp = ctx->mlpTemp > 0.05f ? (1.0f / ctx->mlpTemp) : 1.0f;
         float maxL = -1e30f;
         for (int32_t c = 0; c < mlpOut; c++) {
@@ -595,6 +637,43 @@ static void sv_predict_fused_scalar(
 }
 
 #if SV_HAVE_X86_RUNTIME_AVX2
+SV_AVX2_INLINE void sv_tree_v3_add_logits_avx2(
+    const sv_infer_ctx_t* __restrict__ ctx,
+    const float* __restrict__ x,
+    int32_t usableD,
+    int32_t mlpOut,
+    float* __restrict__ logits
+) {
+    if (ctx->classBias != NULL) {
+        sv_axpy_f32_avx2(logits, 1.0f, ctx->classBias, mlpOut);
+    }
+    int32_t numTrees = ctx->treeCount;
+    int32_t depth = ctx->treeDepth;
+    int32_t treeC = ctx->treeClasses;
+    if (numTrees <= 0 || depth <= 0 || depth > 10 || treeC <= 0 ||
+        ctx->treeFeatIdx == NULL || ctx->treeThresholds == NULL || ctx->treeLeafValues == NULL) {
+        return;
+    }
+    int32_t outC = mlpOut < treeC ? mlpOut : treeC;
+    uint32_t numLeaves = 1u << (uint32_t)depth;
+    const uint16_t* __restrict__ featBase = ctx->treeFeatIdx;
+    const float* __restrict__ thrBase = ctx->treeThresholds;
+    const float* __restrict__ leafBase = ctx->treeLeafValues;
+
+    for (int32_t t = 0; t < numTrees; t++) {
+        uint32_t leaf = 0u;
+        const uint16_t* __restrict__ fPtr = featBase + (size_t)t * (size_t)depth;
+        const float* __restrict__ thPtr = thrBase + (size_t)t * (size_t)depth;
+        for (int32_t l = 0; l < depth; l++) {
+            uint32_t f = (uint32_t)fPtr[l];
+            uint32_t bit = (f < (uint32_t)usableD) ? (uint32_t)(x[f] > thPtr[l]) : 0u;
+            leaf = (leaf << 1u) | bit;
+        }
+        const float* __restrict__ lv = leafBase + ((size_t)t * (size_t)numLeaves + (size_t)leaf) * (size_t)treeC;
+        sv_axpy_f32_avx2(logits, 1.0f, lv, outC);
+    }
+}
+
 SV_AVX2_INLINE float sv_v3_forward_single_avx2(
     const float* __restrict__ x,
     int32_t D,
@@ -887,6 +966,8 @@ static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2(
                 logits
             );
         }
+
+        sv_tree_v3_add_logits_avx2(ctx, x, usableD, mlpOut, logits);
 
         float invMTemp = ctx->mlpTemp > 0.05f ? (1.0f / ctx->mlpTemp) : 1.0f;
         float maxL = -1e30f;
@@ -1260,6 +1341,23 @@ SV_ALWAYS_INLINE void sv_train_v3_sample_pass(
                 dLogits[c] -= probs[c] * atkProb * fpScale;
             }
         }
+    }
+
+    if (ctx->confusePenalty != NULL && activeD >= 64) {
+        const float* __restrict__ penRow = ctx->confusePenalty + (size_t)y * (size_t)C;
+        float omY = (1.0f - py) + 0.20f;
+        float repBase = ctx->classW[y] * lossScale * hardScale * omY;
+        if (!ctx->isAttack[y] && isHardNeg) repBase *= 1.35f;
+        float sumPush = 0.0f;
+        for (int32_t c = 0; c < C; c++) {
+            float pen = penRow[c];
+            if (pen > 0.0f && probs[c] > 0.008f) {
+                float push = pen * probs[c] * repBase;
+                dLogits[c] += push;
+                sumPush += push;
+            }
+        }
+        dLogits[y] -= sumPush;
     }
 
     if (softTgt != NULL && ctx->distillAlpha > 0.0f && activeD == D) {

@@ -28,30 +28,32 @@ type ConfusionPair struct {
 
 // EvalReport summarizes holdout classification accuracy, Macro-F1, and Benign / Hard-Negative FPR.
 type EvalReport struct {
-	TotalSamples    int             `json:"total_samples"`
-	OverallAccuracy float64         `json:"overall_accuracy"`
-	AllMacroF1      float64         `json:"all_macro_f1"`
-	AttackMacroF1   float64         `json:"attack_macro_f1"`
-	AttackMacroPrec float64         `json:"attack_macro_precision"`
-	AttackMacroRec  float64         `json:"attack_macro_recall"`
-	BenignTotal     int             `json:"benign_total"`
-	BenignFP        int             `json:"benign_fp"`
-	BenignFPR       float64         `json:"benign_fpr"`
-	HardNegTotal    int             `json:"hard_neg_total"`
-	HardNegFP       int             `json:"hard_neg_fp"`
-	HardNegFPR      float64         `json:"hard_neg_fpr"`
-	PerClass        []ClassMetrics  `json:"per_class"`
-	TopConfusions   []ConfusionPair `json:"top_confusions"`
+	TotalSamples     int             `json:"total_samples"`
+	OverallAccuracy  float64         `json:"overall_accuracy"`
+	AllMacroF1       float64         `json:"all_macro_f1"`
+	AttackMacroF1    float64         `json:"attack_macro_f1"`
+	AttackMacroPrec  float64         `json:"attack_macro_precision"`
+	AttackMacroRec   float64         `json:"attack_macro_recall"`
+	AttackTotal      int             `json:"attack_total"`
+	AttackDetected   int             `json:"attack_detected"`
+	AttackRecall     float64         `json:"attack_recall"`      // Binary detection, regardless of predicted family.
+	AttackBrierScore float64         `json:"attack_brier_score"` // Mean squared error of the final AttackProb.
+	BenignTotal      int             `json:"benign_total"`
+	BenignFP         int             `json:"benign_fp"`
+	BenignFPR        float64         `json:"benign_fpr"`
+	HardNegTotal     int             `json:"hard_neg_total"`
+	HardNegFP        int             `json:"hard_neg_fp"`
+	HardNegFPR       float64         `json:"hard_neg_fpr"`
+	PerClass         []ClassMetrics  `json:"per_class"`
+	TopConfusions    []ConfusionPair `json:"top_confusions"`
 }
 
-// Evaluate runs m.PredictSlice over every sample in evalSet and computes per-class F1,
-// 16-class Attack Macro-F1, Benign FPR, Hard-Negative FPR, and top confusion pairs.
+// Evaluate compares exact family predictions, binary verdicts and final attack probabilities on the same samples.
 func Evaluate(m *Model, evalSet []Sample) EvalReport {
 	var rep EvalReport
 	if m == nil || len(evalSet) == 0 {
 		return rep
 	}
-	D := m.effectiveDim()
 	rep.TotalSamples = len(evalSet)
 
 	labelsMap := make(map[string]bool)
@@ -76,8 +78,7 @@ func Evaluate(m *Model, evalSet []Sample) EvalReport {
 	correct := 0
 	for i := range evalSet {
 		s := &evalSet[i]
-		vec := s.adaptedVector(D)
-		pred := m.PredictSlice(vec)
+		pred := m.PredictFastSlice(s.inputVector())
 
 		trueAtk := isAtkMap[s.Label]
 		support[s.Label]++
@@ -90,7 +91,14 @@ func Evaluate(m *Model, evalSet []Sample) EvalReport {
 			confMap[[2]string{s.Label, pred.Label}]++
 		}
 
-		if !trueAtk {
+		residual := float64(pred.AttackProb)
+		if trueAtk {
+			residual--
+			rep.AttackTotal++
+			if pred.IsAttack {
+				rep.AttackDetected++
+			}
+		} else {
 			rep.BenignTotal++
 			if pred.IsAttack {
 				rep.BenignFP++
@@ -102,9 +110,14 @@ func Evaluate(m *Model, evalSet []Sample) EvalReport {
 				}
 			}
 		}
+		rep.AttackBrierScore += residual * residual
 	}
 
 	rep.OverallAccuracy = float64(correct) / float64(len(evalSet))
+	rep.AttackBrierScore /= float64(rep.TotalSamples)
+	if rep.AttackTotal > 0 {
+		rep.AttackRecall = float64(rep.AttackDetected) / float64(rep.AttackTotal)
+	}
 	if rep.BenignTotal > 0 {
 		rep.BenignFPR = float64(rep.BenignFP) / float64(rep.BenignTotal)
 	}
@@ -188,6 +201,8 @@ func (r EvalReport) FormatTable(title string) string {
 	fmt.Fprintf(&b, "=== %s (N=%d) ===\n", title, r.TotalSamples)
 	fmt.Fprintf(&b, "Overall Acc: %.2f%% | All Macro-F1: %.4f | Attack Macro-F1: %.4f (P=%.4f R=%.4f)\n",
 		r.OverallAccuracy*100, r.AllMacroF1, r.AttackMacroF1, r.AttackMacroPrec, r.AttackMacroRec)
+	fmt.Fprintf(&b, "Binary attack recall: %.2f%% (%d/%d) | Attack Brier score: %.6f\n",
+		r.AttackRecall*100, r.AttackDetected, r.AttackTotal, r.AttackBrierScore)
 	fmt.Fprintf(&b, "Benign FPR : %.2f%% (%d/%d) | Hard-Negative FPR: %.2f%% (%d/%d)\n",
 		r.BenignFPR*100, r.BenignFP, r.BenignTotal, r.HardNegFPR*100, r.HardNegFP, r.HardNegTotal)
 	if len(r.TopConfusions) > 0 {

@@ -4,11 +4,11 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
 <title>SecVec — Wire-Speed Explainable Matryoshka Security Vectors &amp; Non-Blocking Triage Engine</title>
-<meta name="description" content="SecVec v0.2.5 is a zero-GPU, zero-ONNX single-binary Go security embedding, non-blocking triage, anti-DDoS EdgeGuard, and trainable clustering engine built on minirehs Teddy SIMD + Glushkov MVS + C99 AVX2+FMA .svmodel v3 trained on 188K samples. 0.00% holdout & GoTestWAF FPR, 0.38% wild FPR, 93.45% wild recall (84.79% exact CWE), 99.71% precision on 10.1K HF test, 9.08 µs Xeon / 1.35M QPS 16c (0 allocs/op), 11.2–21.85 Gbps streaming." />
+<meta name="description" content="SecVec v0.2.6 is a zero-GPU, zero-ONNX single-binary Go security embedding, non-blocking triage, anti-DDoS EdgeGuard, and trainable clustering engine built on minirehs Teddy SIMD + Glushkov MVS + C99 AVX2+FMA Hybrid DeepV3 + Oblivious GBDT. 0.00% holdout & external bilateral HTTP flow FPR, 0.22% wild FPR (0.00% on source code, prose & JSON), 95.20% wild recall (88.59% exact CWE), 3.52 µs AVX2 inference / 10.67 µs DissectHTTP (2.7× faster), 1.35M QPS 16c (0 allocs/op)." />
 <meta name="theme-color" content="#fcfbf8" media="(prefers-color-scheme: light)" />
 <meta name="theme-color" content="#111214" media="(prefers-color-scheme: dark)" />
-<meta property="og:title" content="SecVec v0.2.5 — Wire-Speed Explainable Matryoshka Security Vectors (.svmodel v3)" />
-<meta property="og:description" content="PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256) (78.1% white-box) · 188K .svmodel v3: 0.00% holdout & GoTestWAF FPR, 0.38% wild FPR, 93.45% recall (84.79% exact CWE), 10.1K HF 99.71% prec, 9.08 µs Xeon AVX2, 1.35M QPS 16c, 367.8 KB models." />
+<meta property="og:title" content="SecVec v0.2.6 — Wire-Speed Explainable Matryoshka Security Vectors (DeepV3 + Oblivious GBDT)" />
+<meta property="og:description" content="PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256) (78.1% white-box) · v0.2.6 Hybrid V3+GBDT: 0.00% holdout & ext-flow FPR, 0.22% wild FPR, 95.20% recall (88.59% exact CWE), 3.52 µs AVX2 infer, 10.67 µs DissectHTTP (2.7×), 585.3 KB models." />
 <meta property="og:type" content="website" />
 <meta property="og:image" content="assets/img/hero-banner.svg" />
 <link rel="icon" type="image/svg+xml" href="assets/img/favicon.svg" />
@@ -59,7 +59,7 @@
     <a href="#" class="brand" aria-label="SecVec home">
       <svg class="brand-seal" width="28" height="28" aria-hidden="true"><use href="#secvec-seal"/></svg>
       <span class="brand-wordmark">SecVec</span>
-      <span class="brand-ver">v0.2.5</span>
+      <span class="brand-ver">v0.2.6</span>
     </a>
 
     <nav class="nav-links" aria-label="Primary">
@@ -71,6 +71,7 @@
       <a href="#boundaries" data-i18n="nav.bound">Boundaries</a>
       <a href="#usage" data-i18n="nav.usage">Trainable API</a>
       <span class="nav-divider" aria-hidden="true"></span>
+      <a href="https://github.com/yaklang/secvec/blob/main/docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md" target="_blank" rel="noopener noreferrer" data-i18n="nav.sop">1M Data SOP ↗</a>
       <a href="https://github.com/yaklang/secvec/blob/main/docs/TRAINING_FP_FN_ANALYSIS.md" target="_blank" rel="noopener noreferrer" data-i18n="nav.report">FP/FN Report ↗</a>
     </nav>
 
@@ -121,14 +122,14 @@
 
     <div class="toc-meta-box">
       <strong data-i18n="rail.title">Verified Snapshot</strong>
-      <div class="toc-meta-row"><span data-i18n="rail.ver">Release</span><span class="toc-meta-val">v0.2.5</span></div>
-      <div class="toc-meta-row"><span data-i18n="rail.mod">Models (5 · v3)</span><span class="toc-meta-val">367.8 KB</span></div>
-      <div class="toc-meta-row"><span data-i18n="rail.hfpr">Holdout / WAF FPR</span><span class="toc-meta-val">0.00%</span></div>
-      <div class="toc-meta-row"><span data-i18n="rail.wfpr">Wild / HF FPR</span><span class="toc-meta-val">0.38% / 0.56%</span></div>
-      <div class="toc-meta-row"><span data-i18n="rail.rec">Wild / Exact CWE</span><span class="toc-meta-val">93.45% / 84.8%</span></div>
-      <div class="toc-meta-row"><span data-i18n="rail.qps">Xeon v3 / 16c M1</span><span class="toc-meta-val">9.08µs / 1.35M</span></div>
-      <div class="toc-meta-row"><span data-i18n="rail.bw">64KB Stream</span><span class="toc-meta-val">11.2–21.8 Gbps</span></div>
-      <div class="toc-meta-row"><span data-i18n="rail.ddos">DDoS Cutoff</span><span class="toc-meta-val">42.7ns / 116ns</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.ver">Release</span><span class="toc-meta-val">v0.2.6</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.mod">Models (5 · V3+GBDT)</span><span class="toc-meta-val">585.3 KB</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.hfpr">Holdout / ExtFlow FPR</span><span class="toc-meta-val">0.00%</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.wfpr">Wild / .min.js FPR</span><span class="toc-meta-val">0.22% / 0.37%</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.rec">Wild / Exact CWE</span><span class="toc-meta-val">95.20% / 88.6%</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.qps">AVX2 Infer / 16c M1</span><span class="toc-meta-val">3.52µs / 1.35M</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.bw">DissectHTTP / Stream</span><span class="toc-meta-val">10.7µs / 21.8G</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.ddos">DDoS Cutoff</span><span class="toc-meta-val">42.7ns / 111.5ns</span></div>
     </div>
   </aside>
 
@@ -139,7 +140,7 @@
     <section class="paper-header" id="abstract">
       <div class="paper-hero-grid">
         <div>
-          <p class="paper-kicker" data-i18n="hero.kicker">SYSTEMS MONOGRAPH · TEDDY SIMD + GLUSHKOV MVS · .SVMODEL V3</p>
+          <p class="paper-kicker" data-i18n="hero.kicker">SYSTEMS MONOGRAPH · TEDDY SIMD + GLUSHKOV MVS · HYBRID DEEPV3 + OBLIVIOUS GBDT</p>
 
           <h1 class="paper-title">
             SecVec
@@ -147,7 +148,7 @@
           </h1>
 
           <p class="paper-subtitle" data-i18n="hero.sub">
-            Zero-GPU, zero-ONNX single-binary Go security embedding and classification engine encoding L7 payloads, 64KB+ minified code/prose documents, crawlers/recon, HTTP dialogs, and L4/TLS telemetry into prefix-identical <code>PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)</code> subspaces (<strong>78.1% white-box</strong>) — trained on <strong>188,213</strong> zero-leakage samples via 3-teacher <code>.svmodel v3</code> distillation and verified across <code>wild_holdout</code> (3,554), Wallarm GoTestWAF, Nemesida WAF Bypass, and 10,160 official HuggingFace test samples.
+            Zero-GPU, zero-ONNX single-binary Go security embedding and classification engine encoding L7 payloads, 64KB+ minified code/prose documents, crawlers/recon, bilateral HTTP dialogs, and L4/TLS telemetry into prefix-identical <code>PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)</code> subspaces (<strong>78.1% white-box</strong>) — powered by <strong><code>.svmodel v3</code> Hybrid DeepV3 + C99 Branchless Oblivious Decision Trees (56×D5) + Neyman-Pearson Calibration</strong> distilled on <strong>91,021</strong> deduplicated clean vectors and verified across <code>wild_holdout</code> (3,554), 2,886 unseen-route bilateral HTTP flows, Wallarm GoTestWAF, and Nemesida WAF Bypass.
           </p>
 
           <div class="front-ledger">
@@ -156,12 +157,12 @@
               <span class="meta-col-val">VillanCh · <a href="https://github.com/yaklang/yaklang" target="_blank" rel="noopener noreferrer">yaklang</a> / <a href="https://github.com/yaklang/minirehs" target="_blank" rel="noopener noreferrer">minirehs</a></span>
             </div>
             <div>
-              <span class="meta-col-label" data-i18n="meta.corpus.k">Training &amp; Unseen Audit</span>
-              <span class="meta-col-val" data-i18n="meta.corpus.v">188K Train · 3.5K Wild · WAF · 10.1K HF</span>
+              <span class="meta-col-label" data-i18n="meta.corpus.k">Clean Corpus &amp; Unseen Audit</span>
+              <span class="meta-col-val" data-i18n="meta.corpus.v">91K Unique Vecs · 3.5K Wild · 2.8K Ext Flows</span>
             </div>
             <div>
               <span class="meta-col-label" data-i18n="meta.runtime.k">Runtime Footprint</span>
-              <span class="meta-col-val" data-i18n="meta.runtime.v">C99 AVX2/NEON · 367.8 KB models · 0 allocs</span>
+              <span class="meta-col-val" data-i18n="meta.runtime.v">C99 V3+GBDT · 585.3 KB models · 0 allocs</span>
             </div>
             <div>
               <span class="meta-col-label" data-i18n="meta.space.k">Matryoshka Subspaces</span>
@@ -172,7 +173,7 @@
           <div class="paper-actions">
             <a class="btn btn-primary" href="#usage" data-i18n="cta.install">Install Go Module</a>
             <a class="btn" href="#fpr-audit" data-i18n="cta.bench">Figures &amp; Data ↓</a>
-            <a class="btn" href="https://github.com/yaklang/secvec/releases/tag/v0.2.5" target="_blank" rel="noopener noreferrer" data-i18n="cta.github">Release v0.2.5 ↗</a>
+            <a class="btn" href="https://github.com/yaklang/secvec/releases/tag/v0.2.6" target="_blank" rel="noopener noreferrer" data-i18n="cta.github">Release v0.2.6 ↗</a>
             <a class="btn" href="#reproduce" data-i18n="cta.cite">Cite BibTeX</a>
           </div>
         </div>
@@ -191,37 +192,37 @@
               </div>
               <div class="ga-arrow" aria-hidden="true">→</div>
               <div class="ga-node node-core">
-                <div class="ga-node-title" data-i18n="ga.core.t">Teddy + MVS + AVX2 V3</div>
+                <div class="ga-node-title" data-i18n="ga.core.t">Teddy + MVS + V3+GBDT</div>
                 <div class="ga-node-mono">64⊂128⊂256d · 63+1 Cls<br/>0 B/op · EdgeGuard</div>
               </div>
             </div>
 
             <div class="ga-bars">
               <div class="ga-bar-row">
-                <span class="ga-bar-label" data-i18n="ga.b1">Wild Benign Specificity (0.38% FPR · Holdout/WAF 0.00%)</span>
-                <span class="ga-bar-num" style="color:var(--crimson)">99.62%</span>
-                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:99.62%;background:var(--crimson)"></div></div>
+                <span class="ga-bar-label" data-i18n="ga.b1">Wild Benign Specificity (0.22% FPR · Code/Prose/JSON 0.00%)</span>
+                <span class="ga-bar-num" style="color:var(--crimson)">99.78%</span>
+                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:99.78%;background:var(--crimson)"></div></div>
               </div>
               <div class="ga-bar-row">
-                <span class="ga-bar-label" data-i18n="ga.b2">Unseen Wild Recall (Exact CWE 84.79%) · GoTestWAF 98.25%</span>
-                <span class="ga-bar-num" style="color:var(--teal)">93.45%</span>
-                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:93.45%;background:var(--teal)"></div></div>
+                <span class="ga-bar-label" data-i18n="ga.b2">Unseen Wild Recall (Exact CWE 88.59%) · GoTestWAF 98.25%</span>
+                <span class="ga-bar-num" style="color:var(--teal)">95.20%</span>
+                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:95.20%;background:var(--teal)"></div></div>
               </div>
               <div class="ga-bar-row">
-                <span class="ga-bar-label" data-i18n="ga.b3">5–48KB Long-Doc Needle Detection (98.0% Exact Byte Span)</span>
-                <span class="ga-bar-num" style="color:var(--cerulean)">98.50%</span>
-                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:98.5%;background:var(--cerulean)"></div></div>
+                <span class="ga-bar-label" data-i18n="ga.b3">5–48KB Long-Doc Needle Detection (97.5% Exact Byte Span)</span>
+                <span class="ga-bar-num" style="color:var(--cerulean)">98.00%</span>
+                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:98.0%;background:var(--cerulean)"></div></div>
               </div>
               <div class="ga-bar-row">
-                <span class="ga-bar-label" data-i18n="ga.b4">10.1K Official HF Precision (T3+T4 99.90%) · 16c 1.35M QPS</span>
-                <span class="ga-bar-num">99.71%</span>
-                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:99.71%;background:var(--indigo)"></div></div>
+                <span class="ga-bar-label" data-i18n="ga.b4">Unseen-Route Bilateral HTTP Flows (Resp/Tfc 100%, 0.00% FPR)</span>
+                <span class="ga-bar-num">99.74%</span>
+                <div class="ga-bar-track"><div class="ga-bar-fill" style="width:99.74%;background:var(--indigo)"></div></div>
               </div>
             </div>
           </div>
           <div class="ga-plate-foot">
-            <span data-i18n="ga.footL"><b>Xeon 9.08 µs (v3 AVX2) · 42.7 ns Cutoff</b> · 0 <code>allocs/op</code></span>
-            <span>367.8 KB</span>
+            <span data-i18n="ga.footL"><b>3.52 µs Infer · 10.67 µs DissectHTTP (2.7×)</b> · 0 <code>allocs/op</code></span>
+            <span>585.3 KB</span>
           </div>
         </aside>
       </div>
@@ -229,24 +230,24 @@
       <!-- High-Density KPI Strip (Visible Above the Fold) -->
       <div class="kpi-strip" role="region" aria-label="Headline empirical results">
         <div class="kpi-cell">
-          <div class="kpi-tag" data-i18n="kpi.1.t">Holdout / WAF / Wild FPR</div>
-          <div class="kpi-value accent-crimson">0.00% / 0.38%</div>
-          <div class="kpi-sub" data-i18n="kpi.1.s"><strong>0/285</strong> holdout · <strong>0/54</strong> GoTestWAF+Nemesida · <strong>7/1,845</strong> wild (<code>source_code</code> 0.00%)</div>
+          <div class="kpi-tag" data-i18n="kpi.1.t">Holdout / Flow / Wild FPR</div>
+          <div class="kpi-value accent-crimson">0.00% / 0.22%</div>
+          <div class="kpi-sub" data-i18n="kpi.1.s"><strong>0/285</strong> holdout · <strong>0/4,758</strong> ext flows · <strong>4/1,845</strong> wild (<code>code/prose/JSON</code> 0.00%, <code>.min.js</code> 0.37%)</div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-tag" data-i18n="kpi.2.t">Unseen Recall &amp; Exact CWE</div>
-          <div class="kpi-value accent-teal">93.45% · 84.8%</div>
-          <div class="kpi-sub" data-i18n="kpi.2.s"><strong>98.25%</strong> GoTestWAF · <strong>95.50%</strong> Nemesida · <strong>98.5%</strong> 5–48KB needles · <strong>99.71%</strong> 10.1K HF prec</div>
+          <div class="kpi-tag" data-i18n="kpi.2.t">Wild Recall &amp; Exact CWE</div>
+          <div class="kpi-value accent-teal">95.20% · 88.6%</div>
+          <div class="kpi-sub" data-i18n="kpi.2.s">FNs cut <strong>26.8%</strong> vs v0.2.5 · OpenRedirect CWE <strong>85.0%</strong> · SSTI CWE <strong>96.2%</strong> · Needles <strong>98.0%</strong></div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-tag" data-i18n="kpi.3.t">C99 AVX2 V3 &amp; 16-Core QPS</div>
-          <div class="kpi-value accent-blue">9.08 µs · 1.35M</div>
-          <div class="kpi-sub" data-i18n="kpi.3.s">Xeon 1c <strong>110.2K QPS</strong> (v3 Deep + 222 centers) · M1 16c <strong>1.35M QPS</strong> · <strong>0 B/op, 0 allocs</strong></div>
+          <div class="kpi-tag" data-i18n="kpi.3.t">C99 V3+GBDT &amp; DissectHTTP</div>
+          <div class="kpi-value accent-blue">3.52 µs · 2.7×</div>
+          <div class="kpi-sub" data-i18n="kpi.3.s"><strong>3.52 µs</strong> V3+56×D5 GBDT (<strong>0 B/op</strong>) · <strong>10.67 µs</strong> <code>DissectHTTP</code> (2.7× faster) · 16c <strong>1.35M QPS</strong></div>
         </div>
         <div class="kpi-cell">
-          <div class="kpi-tag" data-i18n="kpi.4.t">188K V3 &amp; DDoS Cutoff</div>
+          <div class="kpi-tag" data-i18n="kpi.4.t">Hybrid Artifacts &amp; DDoS Cutoff</div>
           <div class="kpi-value">21.85 Gbps</div>
-          <div class="kpi-sub" data-i18n="kpi.4.s"><strong>367.8 KB</strong> (63+1 cls · 78.1% WB) · <strong>42.7 ns</strong> M1 / <strong>116 ns</strong> Xeon cutoff · <strong>3m55s</strong> CPU train</div>
+          <div class="kpi-sub" data-i18n="kpi.4.s"><strong>585.3 KB</strong> (63+1 cls · 78.1% WB) · <strong>42.7 ns</strong> M1 / <strong>111.5 ns</strong> x86 cutoff · <strong>~28s</strong> CPU train</div>
         </div>
       </div>
 
@@ -254,7 +255,7 @@
       <div class="abstract-box">
         <p class="abstract-label" data-i18n="abs.label">Abstract</p>
         <p class="abstract-text" data-i18n="abs.text">
-          Deploying Transformer/ONNX text embeddings on live WAF, NDR, or MITM inspection planes suffers from prohibitive millisecond-level CPU latency, opaque black-box dimensions, <code>1024B</code> head-truncation blind spots, and catastrophic false-positive cascades on minified JavaScript, source code, security writeups, and admin WAF rules. <strong>SecVec v0.2.5</strong> introduces a domain-native, non-blocking security vectorization and trainable triage engine built atop <a href="https://github.com/yaklang/minirehs" target="_blank" rel="noopener noreferrer"><code>minirehs</code></a> (C99 16-bucket Fat Teddy SIMD + Glushkov bit-parallel <code>BackendMVS</code> + pure-Go <code>minirehs/ragel</code> operator chains). Using tier-local normalization, SecVec maps L7 payloads, 64KB+ documents, crawlers/recon, bilateral HTTP flows, and L4/TLS/NDR telemetry into prefix-identical <strong>Matryoshka subspaces</strong> (<code>PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)</code>, <strong>78.1% white-box</strong> at 128d) classified by <strong>367.8 KB</strong> of <strong><code>.svmodel v3</code></strong> neural + multi-prototype artifacts (Low-Rank DCN-v2 Cross <code>R=16</code> + 2-Layer ResSiLU + Sub-Center ArcFace <code>K=3</code> + 222 adaptive self-aggregating centers + open-set <code>UnknownUnclassified</code> abstention) distilled from <strong>188,213</strong> zero-leakage multi-source samples. Across strictly zero-leakage suites, SecVec achieves <strong>0.00%</strong> holdout &amp; unseen WAF benign FPR (0/285 holdout, 0/47 GoTestWAF, 0/7 Nemesida), <strong>0.38%</strong> wild complex benign FPR (<code>0.00%</code> on source code &amp; structured JSON), <strong>93.45%</strong> wild recall with <strong>84.79%</strong> exact CWE attribution (<strong>98.25%</strong> GoTestWAF, <strong>95.50%</strong> Nemesida), <strong>99.71%</strong> binary precision (<strong>99.90%</strong> T3+T4 precision) on 10,160 official HuggingFace test samples, and <strong>98.5% / 98.0%</strong> 5–48KB needle localization — executing 29-class DeepV3 inference via C99 runtime AVX2+FMA / NEON in <strong>9.08 µs/op</strong> on Xeon 2.3GHz with <strong>0 heap allocations</strong>, scaling to <strong>1.352M QPS</strong> and <strong>11.20–21.85 Gbps</strong> on 16–20 cores, and cutting off quarantined DDoS flooders in <strong>42.7 ns</strong> [M1] / <strong>116.0 ns</strong> [Xeon].
+          Deploying Transformer/ONNX text embeddings on live WAF, NDR, or MITM inspection planes suffers from prohibitive millisecond-level CPU latency, opaque black-box dimensions, <code>1024B</code> head-truncation blind spots, and catastrophic false-positive cascades on minified JavaScript, source code, security writeups, and admin WAF rules. <strong>SecVec v0.2.6</strong> introduces a domain-native, non-blocking security vectorization and hybrid classification engine built atop <a href="https://github.com/yaklang/minirehs" target="_blank" rel="noopener noreferrer"><code>minirehs</code></a> (C99 16-bucket Fat Teddy SIMD + Glushkov bit-parallel <code>BackendMVS</code> + pure-Go <code>minirehs/ragel</code> operator chains), accelerating single-pass HTTP dissection by <strong>2.7×</strong> (<code>10.67 µs/op</code>, 9 allocs). Using tier-local normalization, SecVec maps L7 payloads, 64KB+ documents, crawlers/recon, bilateral HTTP flows, and L4/TLS/NDR telemetry into prefix-identical <strong>Matryoshka subspaces</strong> (<code>PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)</code>, <strong>78.1% white-box</strong> at 128d) classified by <strong>585.3 KB</strong> of <strong><code>.svmodel v3</code> Hybrid Neural + Branchless Oblivious GBDT + Multi-Prototype</strong> artifacts (Low-Rank DCN-v2 Cross <code>R=16</code> + 2-Layer ResSiLU + Sub-Center ArcFace <code>K=3</code> + <strong>56×D5 symmetric decision trees</strong> + 241 adaptive quality centers + Confusion-Aware Repulsion &amp; Neyman-Pearson zero-added-FP bias calibration) trained on <strong>91,021</strong> deduplicated CWE-verified vectors. Across strictly quarantined suites, SecVec achieves <strong>0.00%</strong> built-in holdout, unseen WAF, and external bilateral HTTP flow FPR (<strong>99.22%–100.00%</strong> accuracy across 2,886 unseen-route flows), <strong>0.22%</strong> wild complex benign FPR (<code>4/1,845</code> — <code>0.00%</code> on source code, prose &amp; JSON; <code>0.37%</code> on <code>.min.js</code>), <strong>95.20%</strong> wild recall with <strong>88.59%</strong> exact CWE attribution, and <strong>98.0%</strong> 5–48KB needle detection — executing 29-class V3+GBDT inference via C99 AVX2+FMA in <strong>3.52 µs/op</strong> (<code>8.47 µs/op</code> end-to-end embed+classify, <strong>0 heap allocations</strong>, <code>&lt;1e-4</code> C99/Go parity) and cutting off quarantined DDoS flooders in <strong>42.7 ns</strong> [M1] / <strong>111.5 ns</strong> [x86_64].
         </p>
       </div>
     </section>
@@ -275,7 +276,7 @@
         </div>
         <div class="figure-canvas" id="fig-arch"></div>
         <figcaption class="figure-caption" data-i18n="f1.cap">
-          <strong>Figure 1 | Matryoshka security embedding architecture and verification harness.</strong> <strong>a</strong>, Multi-layer ingestion routes arbitrary-length L7 payloads, 64KB+ code/prose documents, HTTP dialogs, and L4/TLS/NDR wire stats through a 32 KiB L1d-resident structural segmenter and single-pass <code>minirehs/ragel</code> automata (16-bucket Fat Teddy SIMD + locationless <code>gateDB</code> + Glushkov MVS) into nested 64/128/256-dimension vectors scored by column-major sparse MLP/prototype heads and <code>EdgeGuard</code> quarantine tables. <strong>b</strong>, Four-dimension anti-overfitting verification across zero-overlap holdouts, unseen wild benign/adversarial corpora, 31.8K external OOD streams, and 1→20 core race-free benchmarks.
+          <strong>Figure 1 | Matryoshka security embedding architecture and verification harness.</strong> <strong>a</strong>, Multi-layer ingestion routes arbitrary-length L7 payloads, 64KB+ code/prose documents, HTTP dialogs, and L4/TLS/NDR wire stats through a 32 KiB L1d-resident structural segmenter and single-pass <code>minirehs/ragel</code> automata (16-bucket Fat Teddy SIMD + locationless <code>gateDB</code> + Glushkov MVS) into nested 64/128/256-dimension vectors scored by column-major sparse MLP/prototype heads and <code>EdgeGuard</code> quarantine tables. <strong>b</strong>, Four-dimension anti-overfitting verification across built-in holdouts, unseen wild benign/adversarial corpora, 31.8K external OOD streams, and 1→20 core race-free benchmarks.
         </figcaption>
       </figure>
 
@@ -400,32 +401,32 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
     <section class="paper-section" id="fpr-audit">
       <div class="section-header">
         <div class="section-kicker" data-i18n="s2.k">Section 2 · False Positive Rate (FPR) &amp; Anti-Smuggling Audit</div>
-        <h2 data-i18n="s2.h2">Zero-Overlap Holdout &amp; WAF (0.00% FPR) · Wild Benign (0.38%) · 10.1K HF (0.56%)</h2>
+        <h2 data-i18n="s2.h2">Built-in Holdout &amp; Ext HTTP Flows (0.00% FPR) · Wild Benign (0.22%) · .min.js (0.37%)</h2>
         <p class="section-lead" data-i18n="s2.p">
-          The #1 operational killer of ML security detectors is alert fatigue on legitimate developer, frontend, crawler, and admin traffic. We evaluate SecVec v0.2.5 across hash-isolated holdouts (<code>N = 1,819</code>), untouched <code>wild_holdout</code> complex files (<code>N = 1,845</code>), third-party GoTestWAF &amp; Nemesida benign suites (<code>0.00%</code> FPR), 10,160 official HuggingFace test rows, and 102 admin rules, configs, and wrapper-smuggling payloads.
+          The #1 operational killer of ML security detectors is alert fatigue on legitimate developer, frontend, crawler, and admin traffic. We evaluate SecVec v0.2.6 across the built-in payload, HTTP and Wire holdouts (<code>N = 1,819</code>), 2,886 unseen-route bilateral HTTP flows (<code>0.00%</code> FPR), untouched <code>wild_holdout</code> complex files (<code>N = 1,845</code>, <code>0.22%</code> FPR), third-party GoTestWAF &amp; Nemesida benign suites (<code>0.00%</code> FPR), and 102 admin rules, configs, and wrapper-smuggling payloads.
         </p>
       </div>
 
       <figure class="figure-card">
         <div class="figure-toolbar">
-          <div class="figure-id"><span>Figure 2</span><span data-i18n="f2.title" style="color:inherit;margin:0">Full-Stack Holdout Macro-F1 &amp; Unseen Benign Specificity (Wild · WAF · 10.1K HF)</span></div>
+          <div class="figure-id"><span>Figure 2</span><span data-i18n="f2.title" style="color:inherit;margin:0">Full-Stack Holdout Macro-F1 &amp; Unseen Benign Specificity (Wild 0.22% · Ext Flows 0.00%)</span></div>
         </div>
         <div class="figure-canvas" id="fig-fpr"></div>
         <div class="figure-legend">
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--crimson)"></span><span data-i18n="leg.m128">128d Payload V3 (99.32% Acc · 0.9922 F1 · 175.4 KB)</span></span>
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--teal)"></span><span data-i18n="leg.zeroFp">0.00% FPR Suites (Holdout, Source Code, JSON, WAF, Rules)</span></span>
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--cerulean)"></span><span data-i18n="leg.http">HTTP Flow (100% F1) · Blogs (0.28%) · 10.1K HF (0.56%)</span></span>
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--ochre)"></span><span data-i18n="leg.minjs">Minified .min.js Bundles (0.92% FPR · 5/542)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--crimson)"></span><span data-i18n="leg.m128">128d Payload V3+GBDT (98.10% Acc · 0.9827 F1 · 284.5 KB)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--teal)"></span><span data-i18n="leg.zeroFp">0.00% FPR Suites (Holdout, Source Code, Prose, JSON, Ext Flows, Rules)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--cerulean)"></span><span data-i18n="leg.http">HTTP Flow (100% F1) · Minified .min.js (0.37% · 2/542) · Blogs (0.57%)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--ochre)"></span><span data-i18n="leg.minjs">Downgrade(64d) Retains 40 Prefix Trees (97.14% Acc · 0.00% FPR)</span></span>
         </div>
         <figcaption class="figure-caption" data-i18n="f2.cap">
-          <strong>Figure 2 | Multi-model holdout accuracy and unseen benign false-positive audit.</strong> <strong>a</strong>, Zero-template-overlap holdout Macro-F1 across all full-stack models (63 trained classes + open-set <code>UnknownUnclassified</code>); every model achieves <strong>0.00%</strong> benign and hard-negative FPR, and <code>m128.Downgrade(64d)</code> retains 97.96% accuracy / 0.00% FPR without retraining. <strong>b</strong>, Specificity (<code>100% − FPR</code>) across 1,845 wild files (overall <strong>0.38%</strong> FPR, <code>0.00%</code> on source code &amp; JSON), third-party GoTestWAF + Nemesida benign suites (<strong>0.00%</strong>, 0/54), 2,850 official HuggingFace benign rows (<strong>0.56%</strong> FPR), 70 admin rules/configs (0 CWE pollution), and <strong>32 / 32</strong> wrapper-smuggling attacks intercepted.
+          <strong>Figure 2 | Multi-model holdout accuracy and unseen benign false-positive audit.</strong> <strong>a</strong>, Built-in holdout Macro-F1 across all full-stack models (63 trained classes + open-set <code>UnknownUnclassified</code>); every model achieves <strong>0.00%</strong> benign and hard-negative FPR, and <code>m128.Downgrade(64d)</code> natively retains 40 Matryoshka prefix symmetric trees (97.14% accuracy / 0.00% FPR) without retraining. <strong>b</strong>, Specificity (<code>100% − FPR</code>) across 1,845 wild files (overall <strong>0.22%</strong> FPR — <code>0.00%</code> on source code, prose &amp; JSON; <code>0.37%</code> on <code>.min.js</code>), 4,758 unseen-route external HTTP benign views (<strong>0.00%</strong>), third-party GoTestWAF + Nemesida benign suites (<strong>0.00%</strong>, 0/54), 70 admin rules/configs (0 CWE pollution), and <strong>32 / 32</strong> wrapper-smuggling attacks intercepted.
         </figcaption>
       </figure>
 
       <details class="table-disclosure" open>
         <summary>
-          <span class="summary-left"><span class="summary-caret">▸</span><span data-i18n="tbl2.sum">Table 2 · Unseen Benign Per-Genre FPR (Wild · WAF · 10.1K HF) &amp; Anti-Smuggling Audit</span></span>
-          <span class="summary-badge">wild 0.38% · WAF 0.00% · HF 0.56% · 32/32 anti-smug</span>
+          <span class="summary-left"><span class="summary-caret">▸</span><span data-i18n="tbl2.sum">Table 2 · Unseen Benign Per-Genre FPR (Wild 0.22% · Ext Flows 0.00% · WAF 0.00%) &amp; Anti-Smuggling Audit</span></span>
+          <span class="summary-badge">wild 0.22% · ext-flow 0.00% · .min.js 0.37% · 32/32 anti-smug</span>
         </summary>
         <div class="table-disclosure-body">
           <div class="booktabs-wrap">
@@ -448,8 +449,8 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
 
       <details class="table-disclosure">
         <summary>
-          <span class="summary-left"><span class="summary-caret">▸</span><span data-i18n="tbl1.sum">Table 3 · Full-Stack Zero-Template-Overlap Holdout Ledger (63+1 Classes, 191.5K Train, 367.8 KB Total)</span></span>
-          <span class="summary-badge">booktabs · .svmodel v3 · 0.00% FPR</span>
+          <span class="summary-left"><span class="summary-caret">▸</span><span data-i18n="tbl1.sum">Table 3 · Full-Stack Holdout Ledger (63+1 Classes, 91K Clean Vectors, 585.3 KB Total)</span></span>
+          <span class="summary-badge">booktabs · .svmodel v3+GBDT · 0.00% FPR</span>
         </summary>
         <div class="table-disclosure-body">
           <div class="booktabs-wrap">
@@ -477,40 +478,40 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
     <section class="paper-section" id="recall-triage">
       <div class="section-header">
         <div class="section-kicker" data-i18n="s3.k">Section 3 · Threat Recall, Third-Party WAF, 10.1K HF &amp; Triage</div>
-        <h2 data-i18n="s3.h2">Wild Recall (93.45% / 84.79% Exact), GoTestWAF (98.25%) &amp; 10.1K HF (99.71% Prec)</h2>
+        <h2 data-i18n="s3.h2">Wild Recall (95.20% / 88.59% Exact CWE), Bilateral HTTP Flows (99.2–100%) &amp; GoTestWAF (98.25%)</h2>
         <p class="section-lead" data-i18n="s3.p">
-          Evaluated strictly zero-leakage across 1,709 unseen <code>wild_holdout</code> exploits (OWASP CRS, Nuclei CVEs, PayloadsAllTheThings, SecLists), 200 long documents (5–48KB) with unfenced mid/tail needles, third-party Wallarm GoTestWAF &amp; Nemesida WAF Bypass suites, and 10,160 official untouched HuggingFace test samples.
+          Evaluated on 1,709 held-out <code>wild_holdout</code> exploits (OWASP CRS, Nuclei CVEs, PayloadsAllTheThings, SecLists), 200 long documents (5–48KB) with unfenced mid/tail needles, 2,886 unseen-route bilateral HTTP transactions, and third-party Wallarm GoTestWAF &amp; Nemesida WAF Bypass suites.
         </p>
       </div>
 
       <figure class="figure-card">
         <div class="figure-toolbar">
-          <div class="figure-id"><span>Figure 3</span><span data-i18n="f3.title" style="color:inherit;margin:0">Per-Family Unseen Wild Recall / FNR &amp; Third-Party WAF / 10.1K HF / Triage Benchmarks</span></div>
+          <div class="figure-id"><span>Figure 3</span><span data-i18n="f3.title" style="color:inherit;margin:0">Per-Family Unseen Wild Recall / FNR &amp; Bilateral HTTP / Third-Party WAF Benchmarks</span></div>
           <div class="figure-controls" role="group" aria-label="Filter threat families">
             <button class="fig-pill" data-fig3-filter="all" aria-pressed="true" data-i18n="flt.all14">All 14 Families</button>
-            <button class="fig-pill" data-fig3-filter="core" aria-pressed="false" data-i18n="flt.core">Core ≥90% (7)</button>
-            <button class="fig-pill" data-fig3-filter="tail" aria-pressed="false" data-i18n="flt.tail">Boundary Tail (7)</button>
+            <button class="fig-pill" data-fig3-filter="core" aria-pressed="false" data-i18n="flt.core">Core ≥90% (8)</button>
+            <button class="fig-pill" data-fig3-filter="tail" aria-pressed="false" data-i18n="flt.tail">Boundary Tail (6)</button>
           </div>
         </div>
         <div class="figure-canvas" id="fig-recall"></div>
         <div class="figure-legend">
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--teal)"></span><span data-i18n="leg.rec95">Recall ≥ 95% (SSRF, JNDI, CRLF, LFI, XSS, SSTI)</span></span>
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--cerulean)"></span><span data-i18n="leg.recMid">Recall 37.9–90.0% (Redirect, SQLi, NoSQLi, XXE, WebShell, CMDi, Deser, Prompt)</span></span>
-          <span class="legend-item"><span class="legend-swatch" style="background:var(--ochre);opacity:0.45"></span><span data-i18n="leg.fnr">Single-Packet FNR Tail (6.55% overall · session-caught by EdgeGuard)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--teal)"></span><span data-i18n="leg.rec95">Recall ≥ 95% (SSRF, JNDI, CRLF, LFI, XSS, SSTI, OpenRedirect)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--cerulean)"></span><span data-i18n="leg.recMid">Recall 48.3–90.0% (XXE, SQLi, NoSQLi, CMDi, WebShell, Deser, Prompt)</span></span>
+          <span class="legend-item"><span class="legend-swatch" style="background:var(--ochre);opacity:0.45"></span><span data-i18n="leg.fnr">Single-Packet FNR Tail (4.80% overall · session-caught by EdgeGuard)</span></span>
         </div>
         <figcaption class="figure-caption" data-i18n="f3.cap">
-          <strong>Figure 3 | Unseen threat recall across wild, third-party WAF, and HuggingFace suites.</strong> <strong>a</strong>, Per-family detection recall vs single-packet FNR across 1,709 unseen <code>wild_holdout</code> exploits (<strong>93.45%</strong> recall, <strong>84.79%</strong> exact CWE family — up <code>+6.38pp</code> vs v0.2.4, with <code>AtkSSTI</code> exact jumping to <code>87.18%</code>). <strong>b</strong>, Unseen <strong>Wallarm GoTestWAF</strong> (98.25% recall / 0.00% FPR), <strong>Nemesida WAF Bypass</strong> (95.50% / 0.00% FPR), <strong>10,160 Official HuggingFace Test</strong> (99.71% binary precision, <strong>99.90%</strong> T3+T4 precision), and <strong>98.5% / 98.0%</strong> 5–48KB needle localization.
+          <strong>Figure 3 | Unseen threat recall across wild, bilateral HTTP flow, and third-party WAF suites.</strong> <strong>a</strong>, Per-family detection recall vs single-packet FNR across 1,709 held-out <code>wild_holdout</code> exploits (<strong>95.20%</strong> recall, <strong>88.59%</strong> exact CWE family — misses cut by <code>26.8%</code> vs v0.2.5, with <code>AtkOpenRedirect</code> exact CWE jumping <code>31.25% → 85.00%</code> and <code>AtkCMDi</code> recall rising to <code>86.18%</code>). <strong>b</strong>, Route-isolated <strong>Bilateral HTTP Flows</strong> (99.22%–100.00% accuracy / 0.00% FPR across 2,886 unseen transactions), unseen <strong>Wallarm GoTestWAF</strong> (98.25% / 0.00% FPR), <strong>Nemesida WAF Bypass</strong> (95.50% / 0.00% FPR), and <strong>98.0% / 97.5%</strong> 5–48KB needle localization.
         </figcaption>
       </figure>
 
       <div class="callout-grid">
         <div class="callout-box callout-crimson">
-          <div class="callout-title" data-i18n="fn1.t">Why Not Force-Overfit the Remaining 112 Missed Strings?</div>
-          <p data-i18n="fn1.p">Whitebox audit of all 112 single-packet misses in <code>wild_holdout</code> shows 40 bare dictionary words/JDK class names (<code>"like"</code>, <code>java.lang.Object</code>, <code>printf(foo)</code>), 20 weak-activation boundaries, 17 pure narrative roleplay stories, and 13 micro-probes (<code>&le;7B</code>). Forcing single-string alerts on bare words would shatter the <strong>&lt;0.5% benign FPR guarantee</strong>; in production, dictionary fuzzing bursts are caught within packets by <code>EdgeGuard</code> sliding windows and <code>256d WireHighFreqFuzzer</code>.</p>
+          <div class="callout-title" data-i18n="fn1.t">Why Not Force-Overfit the Remaining 82 Missed Strings?</div>
+          <p data-i18n="fn1.p">Whitebox audit of all 82 single-packet misses in <code>wild_holdout</code> shows 28 bare dictionary words/JDK class names (<code>"like"</code>, <code>java.lang.Object</code>, <code>printf(foo)</code>), 19 pure narrative prose/roleplay stories without override anchors, and 11 micro-probes (<code>&le;7B</code>). Forcing single-string alerts on bare words would shatter the <strong>0.22% benign FPR guarantee</strong>; in production, dictionary fuzzing bursts are caught within packets by <code>EdgeGuard</code> sliding windows and <code>256d WireHighFreqFuzzer</code>.</p>
         </div>
         <div class="callout-box">
           <div class="callout-title" data-i18n="fn2.t">Eliminating the 1024B Head-Padding Blind Spot</div>
-          <p data-i18n="fn2.p">Attackers routinely prepend 8–32KB of benign JSON or prose to push SQLi/SSTI payloads past the 512-token / 1024-byte window of ONNX models. <code>AnalyzeDocumentTopN</code> scans 48KB payloads in single-pass L1d chunks with UTF-8-safe focusing and 256-bit <code>floodCharMask</code> tail protection, catching <strong>98.5% (197/200)</strong> of hidden threats and localizing <strong>98.0% (196/200)</strong> to exact <code>[ByteStart, ByteEnd)</code> spans.</p>
+          <p data-i18n="fn2.p">Attackers routinely prepend 8–32KB of benign JSON or prose to push SQLi/SSTI payloads past the 512-token / 1024-byte window of ONNX models. <code>AnalyzeDocumentTopN</code> scans 48KB payloads in single-pass L1d chunks with UTF-8-safe focusing and 256-bit <code>floodCharMask</code> tail protection, catching <strong>98.0% (196/200)</strong> of hidden threats and localizing <strong>97.5% (195/200)</strong> to exact <code>[ByteStart, ByteEnd)</code> spans.</p>
         </div>
       </div>
 
@@ -569,7 +570,7 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
     <section class="paper-section" id="scaling">
       <div class="section-header">
         <div class="section-kicker" data-i18n="s4.k">Section 4 · Single-Core Latency &amp; Multi-Core Scaling</div>
-        <h2 data-i18n="s4.h2">9.08 µs C99 AVX2 DeepV3 &amp; 1 → 20 Core Lock-Free Scaling (1.35M QPS / 21.85 Gbps)</h2>
+        <h2 data-i18n="s4.h2">3.52 µs C99 V3+GBDT · 10.67 µs DissectHTTP (2.7×) &amp; 1 → 20 Core Scaling (1.35M QPS)</h2>
         <p class="section-lead" data-i18n="s4.p">
           Because compiled <code>minirehs.Database</code> automata and loaded <code>*secvec.Model</code> weights are 100% immutable read-only structures — and both Go stack scratchpads and C99 AVX2/NEON inference slabs run with <strong>0 B/op, 0 allocs/op</strong> — concurrent throughput scales near-linearly across cores without GC stop-the-world jitter or cache-line false sharing.
         </p>
@@ -620,7 +621,7 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
 
       <details class="table-disclosure">
         <summary>
-          <span class="summary-left"><span class="summary-caret">▸</span><span data-i18n="tbl6.sum">Table 7 · Cross-Architecture Single-Core Latency &amp; Memory Allocation Ledger (Apple M1 Ultra vs Intel Xeon 2.3GHz v3 AVX2)</span></span>
+          <span class="summary-left"><span class="summary-caret">▸</span><span data-i18n="tbl6.sum">Table 7 · Cross-Architecture Single-Core Latency &amp; Memory Allocation Ledger (Apple M1 Ultra vs Intel Core i5-13490F AVX2+FMA v0.2.6)</span></span>
           <span class="summary-badge">arm64 vs amd64 AVX2+FMA · benchmem</span>
         </summary>
         <div class="table-disclosure-body">
@@ -631,8 +632,8 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
                   <th data-i18n="th.bench">Benchmark Operation</th>
                   <th class="num-col">M1 Ultra (1c)</th>
                   <th class="num-col">M1 Throughput</th>
-                  <th class="num-col">Xeon 2.3G (1c)</th>
-                  <th class="num-col">Xeon Throughput</th>
+                  <th class="num-col">x86_64 AVX2 (1c)</th>
+                  <th class="num-col">x86_64 Throughput</th>
                   <th class="num-col">Heap Allocs</th>
                 </tr>
               </thead>
@@ -685,9 +686,9 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
           <p data-i18n="p4.d">Single-pass <code>asciiLowerAndInspect</code> skips multi-pass decoding on 95%+ unencoded JSON/code/prose, while clean integers and UUID/Hex digests bypass CGO completely in ~1.84 µs.</p>
         </article>
         <article class="spec-card">
-          <div class="spec-num">PILLAR 05 · C99 AVX2/NEON V3</div>
-          <h3 data-i18n="p5.t">Fused DeepV3 SIMD Kernel</h3>
-          <p data-i18n="p5.d">Runtime-dispatched 16-wide <code>_mm256_fmadd_ps</code> (AVX2+FMA) and ARM64 NEON <code>vfmaq_f32</code> evaluate the DCN-v2 cross + 2-layer ResSiLU + 222 adaptive centers in one flat C slab (<strong>9.08 µs</strong> on Xeon 2.3GHz, <strong>3.3×</strong> over Go).</p>
+          <div class="spec-num">PILLAR 05 · C99 V3 + OBLIVIOUS GBDT</div>
+          <h3 data-i18n="p5.t">Fused DeepV3 + Branchless Trees</h3>
+          <p data-i18n="p5.d">Runtime-dispatched 16-wide <code>_mm256_fmadd_ps</code> (AVX2+FMA) and ARM64 NEON <code>vfmaq_f32</code> fuse DCN-v2 cross + 2-layer ResSiLU + <strong>56×D5 branchless symmetric trees</strong> (<code>leaf = (leaf &lt;&lt; 1) | (x[f] &gt; thr)</code>) + 241 centers in <strong>3.52 µs/op</strong> (<strong>0 B/op</strong>, <code>&lt;1e-4</code> Go parity).</p>
         </article>
         <article class="spec-card">
           <div class="spec-num">PILLAR 06 · ZERO ALLOC</div>
@@ -713,16 +714,16 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
           <span data-i18n="b1.v"><strong>SecVec is engineered as a non-blocking continuous risk-scoring, alert-enrichment, byte-offset localization, anti-DDoS IP profiling, and unsupervised clustering engine</strong> — not a standalone single-boolean inline blocker. Consume <code>TriageTier()</code> (<code>T4_Critical</code> / <code>T3_High</code>), <code>ParamHits</code>, and <code>EdgeGuard</code> session windows alongside exact grammar parsers or WAF rules when enforcing hard blocks.</span>
         </li>
         <li>
-          <span class="boundary-key key-pass" data-i18n="b2.k">v0.2.5 Gates Verified</span>
-          <span data-i18n="b2.v"><strong>0.00%</strong> zero-overlap holdout &amp; unseen WAF FPR (<code>0/285</code> holdout, <code>0/47</code> GoTestWAF, <code>0/7</code> Nemesida; 63+1 classes, <code>367.8 KB</code>, 188K <code>.svmodel v3</code>); <strong>0.38%</strong> unseen <code>wild_holdout</code> benign FPR (<code>7/1,845</code>, <code>0.00%</code> <code>source_code</code> &amp; JSON); <strong>70/70</strong> admin rules/logs clean &amp; <strong>32/32</strong> anti-smuggling; <strong>93.45%</strong> wild recall (<strong>84.79%</strong> exact CWE); <strong>98.25%</strong> GoTestWAF &amp; <strong>95.50%</strong> Nemesida; <strong>99.71%</strong> prec on 10.1K HF (<strong>99.90%</strong> T3+T4); <strong>98.5%/98.0%</strong> 5–48KB needles; <strong>9.08 µs</strong> Xeon AVX2 / <strong>1.35M QPS</strong> 16c / <strong>21.85 Gbps</strong> 20c (<strong>0 B/op</strong>).</span>
+          <span class="boundary-key key-pass" data-i18n="b2.k">v0.2.6 Gates Verified</span>
+          <span data-i18n="b2.v"><strong>0.00%</strong> built-in holdout, unseen WAF &amp; external bilateral HTTP flow FPR (<code>0/285</code> holdout, <code>0/4,758</code> ext flows, <code>0/54</code> GoTestWAF+Nemesida; 63+1 classes, <code>585.3 KB</code>, V3+GBDT); <strong>0.22%</strong> unseen <code>wild_holdout</code> benign FPR (<code>4/1,845</code> — <code>0.00%</code> on <code>source_code</code>, <code>prose</code> &amp; JSON; <code>0.37%</code> on <code>.min.js</code>); <strong>70/70</strong> admin rules/logs clean &amp; <strong>32/32</strong> anti-smuggling; <strong>95.20%</strong> wild recall (<strong>88.59%</strong> exact CWE); <strong>99.22%–100.00%</strong> unseen-route HTTP flows; <strong>98.0%/97.5%</strong> 5–48KB needles; <strong>3.52 µs</strong> AVX2 infer / <strong>10.67 µs</strong> DissectHTTP (2.7×) / <strong>1.35M QPS</strong> 16c (<strong>0 B/op</strong>).</span>
         </li>
         <li>
-          <span class="boundary-key key-lim" data-i18n="b3.k">Bare Short Fuzz Words (6.55% FNR)</span>
-          <span data-i18n="b3.v">Single-packet recall on bare <code>&le;7B</code> SecLists fuzz tokens (<code>"like"</code>, <code>"%g%g%g"</code>), unprefixed JDK class strings (<code>java.lang.Object</code>, Deserialization 70.6%), or delimiter-free PHP function names is intentionally conservative to preserve <code>&lt;0.5%</code> benign FPR. Multi-packet fuzzing bursts are caught at the session layer by <code>EdgeGuard</code> and <code>256d WireHighFreqFuzzer</code>.</span>
+          <span class="boundary-key key-lim" data-i18n="b3.k">Bare Short Fuzz Words (4.80% FNR)</span>
+          <span data-i18n="b3.v">Single-packet recall on bare <code>&le;7B</code> SecLists fuzz tokens (<code>"like"</code>, <code>"%g%g%g"</code>), unprefixed base JDK class strings (<code>java.lang.Object</code>, Deserialization 73.68%), or delimiter-free PHP function names is intentionally conservative to preserve <code>0.22%</code> benign FPR. Multi-packet fuzzing bursts are caught at the session layer by <code>EdgeGuard</code> and <code>256d WireHighFreqFuzzer</code>.</span>
         </li>
         <li>
           <span class="boundary-key key-lim" data-i18n="b4.k">Pure Prose Prompt Roleplay</span>
-          <span data-i18n="b4.v"><code>AtkPromptInjection</code> catches explicit override/jailbreak anchors (<code>ignore previous instructions</code>, system-prompt extraction, delimiter escapes), while pure literary story/persona roleplay without imperative override syntax achieves <strong>37.93%</strong> (11/29) in statistical vector space and requires semantic LLM guardrails when strict policy enforcement is needed.</span>
+          <span data-i18n="b4.v"><code>AtkPromptInjection</code> catches explicit override/jailbreak anchors, ChatML/XML system delimiter spoofing, and bilingual tool-call hijacks (<strong>48.28%</strong> recall / <strong>31.03%</strong> exact CWE at <strong>0.00%</strong> prose FPR), while pure literary story/persona roleplay without imperative override syntax requires semantic LLM guardrails when strict policy enforcement is needed.</span>
         </li>
         <li>
           <span class="boundary-key key-lim" data-i18n="b5.k">Static C99 CGO Build</span>
@@ -749,10 +750,10 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
         </div>
 
         <div class="wb-panel" role="tabpanel" data-panel="mod">
-          <p class="wb-lead" data-i18n="inst.p1">Add <code>secvec</code> to your Go 1.22+ project (<code>CGO_ENABLED=1</code> default; embeds self-contained C99 <code>minirehs</code> + AVX2/NEON <code>nn_fast.c</code> &amp; 367.8 KB pre-trained <code>.svmodel v3</code> models):</p>
+          <p class="wb-lead" data-i18n="inst.p1">Add <code>secvec</code> to your Go 1.22+ project (<code>CGO_ENABLED=1</code> default; embeds self-contained C99 <code>minirehs</code> + AVX2/NEON <code>nn_fast.c</code> &amp; 585.3 KB pre-trained <code>.svmodel v3+GBDT</code> models):</p>
           <div class="cmd-box">
             <span class="cmd-prompt" aria-hidden="true">$</span>
-            <code id="cmd-mod">go get github.com/yaklang/secvec@v0.2.5</code>
+            <code id="cmd-mod">go get github.com/yaklang/secvec@v0.2.6</code>
             <button class="copy-btn" data-copy-target="#cmd-mod">Copy</button>
           </div>
           <p class="wb-foot" data-i18n="inst.f1">Supports <code>darwin/arm64</code>, <code>darwin/amd64</code>, <code>linux/amd64</code>, <code>linux/arm64</code>, and <code>windows/amd64</code> with runtime AVX2/NEON dispatch and zero host library installs.</p>
@@ -769,13 +770,13 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
         </div>
 
         <div class="wb-panel" role="tabpanel" data-panel="gen" hidden>
-          <p class="wb-lead" data-i18n="inst.p3">Deterministically regenerate all 5 full-stack <code>assets/*.svmodel</code> binaries (367.8 KB total, 188K samples) on CPU via C99 AVX2/NEON OpenMP/goroutines in ~3m55s:</p>
+          <p class="wb-lead" data-i18n="inst.p3">Deterministically regenerate all 5 full-stack <code>assets/*.svmodel</code> binaries (585.3 KB total, V3 + 56×D5 Oblivious GBDT + Neyman-Pearson Calibration) on CPU in ~28s:</p>
           <div class="cmd-box">
             <span class="cmd-prompt" aria-hidden="true">$</span>
-            <code id="cmd-gen">CGO_ENABLED=1 go run ./cmd/secvec-gen -out ./assets</code>
+            <code id="cmd-gen">CGO_ENABLED=1 go run ./cmd/secvec-gen -out-dir ./assets</code>
             <button class="copy-btn" data-copy-target="#cmd-gen">Copy</button>
           </div>
-          <p class="wb-foot" data-i18n="inst.f3">Runs 3-Teacher → Single-Student KD + SWA, DCN-v2 Cross + Sub-Center ArcFace (K=3), Matryoshka shared-prefix loss, adaptive quality-center aggregation, and temperature calibration.</p>
+          <p class="wb-foot" data-i18n="inst.f3">Runs 3-Teacher → Single-Student KD + SWA, DCN-v2 Cross + Sub-Center ArcFace (K=3), Confusion-Aware Repulsion, 2nd-Order Newton Oblivious GBDT, and dual-stage Temperature + Neyman-Pearson Bias Calibration.</p>
         </div>
       </div>
 
@@ -915,22 +916,22 @@ doc := secvec.<span class="syn-fn">AnalyzeDocumentTopN</span>(largeBody, secvec.
             <span data-i18n="rep.bar">Reproduce All Quality Gates &amp; Scaling Benchmarks</span>
             <button class="copy-btn" data-copy-target="#code-repro">Copy</button>
           </div>
-<pre id="code-repro"><code><span class="syn-cm"># 1. Holdout FPR=0.00%, Matryoshka bit-identity, 256d doc sync &amp; 32/32 anti-smuggling</span>
-CGO_ENABLED=1 go test -count=1 ./...
+<pre id="code-repro"><code><span class="syn-cm"># 1. Holdout FPR=0.00%, C99/Go &lt;1e-4 parity, Matryoshka bit-identity &amp; 32/32 anti-smuggling</span>
+CGO_ENABLED=1 go test -race -count=1 ./...
 
-<span class="syn-cm"># 2. Unseen wild_holdout FPR (0.38%) &amp; 14-family recall (93.45% / 84.79% exact CWE)</span>
-CGO_ENABLED=1 go run ./examples/04_wild_github_audit -split=wild_holdout
+<span class="syn-cm"># 2. Unseen wild_holdout FPR (0.22%) &amp; 14-family recall (95.20% / 88.59% exact CWE)</span>
+CGO_ENABLED=1 go run ./examples/04_wild_github_audit -split=wild_holdout -show=0
 
-<span class="syn-cm"># 3. 5KB-48KB long-document genre suppression &amp; 98.5%/98.0% byte-span localization</span>
+<span class="syn-cm"># 3. 5KB-48KB long-document genre suppression &amp; 98.0%/97.5% byte-span localization</span>
 CGO_ENABLED=1 go test -v -run TestLongDocumentGenreAndNeedleLocalization .
 
-<span class="syn-cm"># 4. Single-core AVX2/NEON &amp; 1-&gt;20 core zero-allocation scaling benchmarks</span>
-CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16,20 -benchtime=500ms .</code></pre>
+<span class="syn-cm"># 4. Single-core AVX2/NEON (3.52µs infer, 10.67µs DissectHTTP) &amp; multi-core zero-alloc benchmarks</span>
+CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16 -benchtime=500ms .</code></pre>
         </div>
 
         <div class="code-frame">
           <div class="code-frame-bar">
-            <span>BibTeX · SecVec v0.2.5</span>
+            <span>BibTeX · SecVec v0.2.6</span>
             <button class="copy-btn" data-copy-target="#code-bibtex">Copy</button>
           </div>
 <pre id="code-bibtex"><code>@software{yaklang_secvec_2026,
@@ -939,7 +940,7 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16,20 -benchtime=500ms .</
                   Security Vectors, Non-Blocking Triage, and
                   Trainable Anti-{DDoS} Engine},
   year         = {2026},
-  version      = {v0.2.5},
+  version      = {v0.2.6},
   license      = {MIT},
   url          = {https://github.com/yaklang/secvec}
 }</code></pre>
@@ -961,6 +962,7 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16,20 -benchtime=500ms .</
       <a href="https://github.com/yaklang/secvec" target="_blank" rel="noopener noreferrer">GitHub</a>
       <a href="https://github.com/yaklang/secvec/blob/main/README.md" target="_blank" rel="noopener noreferrer">README</a>
       <a href="https://github.com/yaklang/secvec/blob/main/docs/DIMENSIONS.md" target="_blank" rel="noopener noreferrer" data-i18n="foot.dims">256d Whitepaper</a>
+      <a href="https://github.com/yaklang/secvec/blob/main/docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md" target="_blank" rel="noopener noreferrer" data-i18n="foot.sop">1M Data SOP</a>
       <a href="https://github.com/yaklang/secvec/blob/main/docs/TRAINING_FP_FN_ANALYSIS.md" target="_blank" rel="noopener noreferrer" data-i18n="foot.fpfn">FP/FN Audit</a>
       <a href="https://github.com/yaklang/secvec/tree/main/examples" target="_blank" rel="noopener noreferrer" data-i18n="foot.ex">Examples</a>
       <a href="https://pkg.go.dev/github.com/yaklang/secvec" target="_blank" rel="noopener noreferrer">pkg.go.dev</a>
@@ -988,40 +990,40 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16,20 -benchtime=500ms .</
       "skip": "跳转至正文",
       "nav.arch": "套娃架构", "nav.fpr": "误报率审计", "nav.recall": "检出与分诊",
       "nav.scale": "1→20核扩展", "nav.fast": "极速原理", "nav.bound": "能力边界",
-      "nav.usage": "可训练接口", "nav.report": "误报/漏报报告 ↗",
+      "nav.usage": "可训练接口", "nav.sop": "百万级清洗 SOP ↗", "nav.report": "误报/漏报报告 ↗",
       "toc.title": "目录大纲",
-      "toc.0": "摘要与核心指标", "toc.1": "三层套娃架构", "toc.2": "Holdout、野生与 WAF 误报",
-      "toc.3": "检出、WAF 与 10.1K HF", "toc.4": "1→20 核与 AVX2 扩展", "toc.5": "高性能原理与防 DDoS",
+      "toc.0": "摘要与核心指标", "toc.1": "三层套娃架构", "toc.2": "Holdout、野生与双边流误报",
+      "toc.3": "检出、双边流与四级分诊", "toc.4": "1→20 核与 AVX2 扩展", "toc.5": "高性能原理与防 DDoS",
       "toc.6": "非阻断定位与诚实边界", "toc.7": "安装与可训练 Go API", "toc.8": "实验复现与 BibTeX",
-      "rail.title": "实测验证快照", "rail.ver": "当前版本", "rail.mod": "内置 5 模型 (v3)",
-      "rail.hfpr": "Holdout / WAF 误报", "rail.wfpr": "野生 / HF 误报", "rail.rec": "野生检出 / 精确 CWE",
-      "rail.qps": "Xeon v3 / 16核 M1", "rail.bw": "64KB 流式带宽", "rail.ddos": "DDoS 隔离短路",
-      "hero.kicker": "系统工程专论 · TEDDY SIMD + GLUSHKOV 位并行 MVS · .SVMODEL V3",
+      "rail.title": "实测验证快照", "rail.ver": "当前版本", "rail.mod": "内置 5 模型 (V3+树)",
+      "rail.hfpr": "Holdout / 外部流误报", "rail.wfpr": "野生 / .min.js 误报", "rail.rec": "野生检出 / 精确 CWE",
+      "rail.qps": "AVX2 推理 / 16核 M1", "rail.bw": "DissectHTTP / 流带宽", "rail.ddos": "DDoS 隔离短路",
+      "hero.kicker": "系统工程专论 · TEDDY SIMD + GLUSHKOV 位并行 MVS · HYBRID DEEPV3 + 无分支对称树",
       "hero.deck": "线速可解释安全套娃向量、非阻断告警分诊与可训练边缘防 DDoS 引擎",
-      "hero.sub": "零 GPU、零 ONNX、零 Python 的单二进制 Go 安全向量化与轻量分类引擎：将任意长度 L7 载荷、64KB+ 前端混淆代码/技术长文、爬虫/探测、HTTP 双向交互及 L4/TLS 会话流编码进前缀比特恒等的 <code>PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)</code> 套娃空间（128 维白盒率 <strong>78.1%</strong>）——经 <strong>188,213</strong> 条零泄漏语料三教师蒸馏为 <code>.svmodel v3</code>，并在 3,554 条野生盲测、Wallarm GoTestWAF、Nemesida WAF Bypass 与 10,160 条官方 HuggingFace 测试集上全量验证。",
-      "meta.origin.k": "作者与技术血统", "meta.corpus.k": "训练与零泄漏盲测规模",
-      "meta.corpus.v": "188K 训练 · 3.5K 野生 · 双 WAF · 10.1K HF",
-      "meta.runtime.k": "运行时资源占用", "meta.runtime.v": "C99 AVX2/NEON · 5 模型 367.8 KB · 0 堆分配",
+      "hero.sub": "零 GPU、零 ONNX、零 Python 的单二进制 Go 安全向量化与混合分类引擎：将任意长度 L7 载荷、64KB+ 前端混淆代码/技术长文、爬虫/探测、HTTP 双向交互及 L4/TLS 会话流编码进前缀比特恒等的 <code>PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)</code> 套娃空间（128 维白盒率 <strong>78.1%</strong>）——由 <strong><code>.svmodel v3</code> DeepV3 + C99 无分支对称决策树（56×D5）+ Neyman-Pearson 校准</strong> 基于 <strong>91,021</strong> 条独立去重精标向量蒸馏生成，并在 3,554 条野生盲测、2,886 条未见路由外部双边 HTTP 流、Wallarm GoTestWAF 与 Nemesida WAF Bypass 上全量验证。",
+      "meta.origin.k": "作者与技术血统", "meta.corpus.k": "洗净语料与盲测规模",
+      "meta.corpus.v": "9.1 万独立向量 · 3.5K 野生 · 2.8K 双边流",
+      "meta.runtime.k": "运行时资源占用", "meta.runtime.v": "C99 V3+对称树 · 5 模型 585.3 KB · 0 堆分配",
       "meta.space.k": "套娃嵌套向量空间",
       "cta.install": "安装 Go 模块", "cta.bench": "图表与实测数据 ↓",
-      "cta.github": "Release v0.2.5 ↗", "cta.cite": "引用 BibTeX",
+      "cta.github": "Release v0.2.6 ↗", "cta.cite": "引用 BibTeX",
       "ga.head": "图形摘要 · 套娃协议栈",
-      "ga.in.t": "多源流量与长文输入", "ga.core.t": "Teddy + MVS + AVX2 V3",
-      "ga.b1": "野生复杂负例特异度（0.38% 误报 · Holdout/WAF 0.00%）",
-      "ga.b2": "未见野生攻击检出率（精确 CWE 84.79%）· GoTestWAF 98.25%",
-      "ga.b3": "5–48KB 超长文档非围栏夹带检出率（98.0% 精确字节定位）",
-      "ga.b4": "10.1K 官方 HuggingFace 精确率（T3+T4 99.90%）· 16 核 135 万 QPS",
-      "ga.footL": "<b>Xeon 9.08 µs (v3 AVX2) · 短路 42.7 ns</b> · 0 <code>allocs/op</code>",
-      "kpi.1.t": "Holdout / WAF / 野生误报率",
-      "kpi.1.s": "Holdout <strong>0/285</strong> · GoTestWAF+Nemesida <strong>0/54</strong> · 野生 <strong>7/1,845</strong>（<code>source_code</code> 0.00%）",
-      "kpi.2.t": "未见威胁检出与精确 CWE",
-      "kpi.2.s": "GoTestWAF <strong>98.25%</strong> · Nemesida <strong>95.50%</strong> · 长文定位 <strong>98.5%</strong> · 10.1K HF 精确率 <strong>99.71%</strong>",
-      "kpi.3.t": "C99 AVX2 V3 与 16 核并发",
-      "kpi.3.s": "Xeon 单核 <strong>11.02 万 QPS</strong>（v3 深度网络 + 222 中心）· M1 16 核 <strong>135 万 QPS</strong> · <strong>0 B/op</strong>",
-      "kpi.4.t": "188K V3 模型与 DDoS 短路",
-      "kpi.4.s": "<strong>367.8 KB</strong>（63+1 类 · 78.1% 白盒）· M1 <strong>42.7 ns</strong> / Xeon <strong>116 ns</strong> 短路 · <strong>3m55s</strong> CPU 训练",
+      "ga.in.t": "多源流量与长文输入", "ga.core.t": "Teddy + MVS + V3+GBDT",
+      "ga.b1": "野生复杂负例特异度（0.22% 误报 · 源码/散文/JSON 三项 0.00%）",
+      "ga.b2": "未见野生攻击检出率（精确 CWE 88.59%）· GoTestWAF 98.25%",
+      "ga.b3": "5–48KB 超长文档非围栏夹带检出率（97.5% 精确字节定位）",
+      "ga.b4": "2,886 条未见路由双边 HTTP 流（Resp/Traffic 100%, 0.00% 误报）",
+      "ga.footL": "<b>3.52 µs 推理 · 10.67 µs DissectHTTP (提速 2.7×)</b> · 0 <code>allocs/op</code>",
+      "kpi.1.t": "Holdout / 外部流 / 野生误报",
+      "kpi.1.s": "Holdout <strong>0/285</strong> · 外部流 <strong>0/4,758</strong> · 野生 <strong>4/1,845</strong>（源码/散文/JSON 0.00%，<code>.min.js</code> 0.37%）",
+      "kpi.2.t": "野生威胁检出与精确 CWE",
+      "kpi.2.s": "漏报较 v0.2.5 减少 <strong>26.8%</strong> · 开放重定向 CWE <strong>85.0%</strong> · SSTI CWE <strong>96.2%</strong> · 长文定位 <strong>98.0%</strong>",
+      "kpi.3.t": "C99 V3+对称树 & DissectHTTP",
+      "kpi.3.s": "<strong>3.52 µs</strong> V3+56×D5 对称树（<strong>0 B/op</strong>）· <code>DissectHTTP</code> <strong>10.67 µs</strong>（提速 2.7×）· 16 核 <strong>135 万 QPS</strong>",
+      "kpi.4.t": "混合模型与 DDoS 短路",
+      "kpi.4.s": "<strong>585.3 KB</strong>（63+1 类 · 78.1% 白盒）· M1 <strong>42.7 ns</strong> / x86 <strong>111.5 ns</strong> 短路 · <strong>~28s</strong> CPU 重训",
       "abs.label": "摘要（Abstract）",
-      "abs.text": "在 WAF、NDR 旁路探针与 MITM 流量审计管线中直接运行 Transformer/ONNX 文本嵌入，普遍面临毫秒级推理延迟、黑盒维度不可解释、<code>1024B</code> 头部截断盲区，以及在前端混淆 <code>.min.js</code>、源码、技术博客与管理面 WAF 规则上大面积误报的工程难题。<strong>SecVec v0.2.5</strong> 基于 <a href='https://github.com/yaklang/minirehs' target='_blank' rel='noopener noreferrer'><code>minirehs</code></a>（C99 16 桶 Fat Teddy SIMD + Glushkov 位并行 <code>BackendMVS</code> + 纯 Go <code>minirehs/ragel</code> 算子链）构建了面向安全语义的非阻断向量化与可训练分诊引擎。通过严格层内独立归一化（<code>TierUnitInto</code>），SecVec 将 L7 载荷、64KB+ 长文、爬虫/探测、HTTP 双向交互与 L4/TLS/NDR 遥测统一编码进前缀比特恒等的<strong>三层套娃空间</strong>（<code>PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)</code>，128 维白盒率 <strong>78.1%</strong>），并由总重仅 <strong>367.8 KB</strong> 的 <strong><code>.svmodel v3</code></strong> 神经 + 多原型模型（低秩 DCN-v2 Cross <code>R=16</code> + 双层 ResSiLU + Sub-Center ArcFace <code>K=3</code> + 222 个自聚合质量中心 + 开集 <code>UnknownUnclassified</code> 拒识）完成 63+1 类细粒度判别，基于 <strong>188,213</strong> 条零泄漏多源语料经三教师蒸馏 + SWA 训练产出。在零泄漏盲测集上，SecVec 实现 Holdout 与第三方 WAF 良性流量 <strong>0.00%</strong> 误报（0/285 Holdout、0/47 GoTestWAF、0/7 Nemesida）、野生复杂负例 <strong>0.38%</strong> 误报（<code>source_code</code> 与 JSON 均为 <code>0.00%</code>）、野生攻击 <strong>93.45%</strong> 检出与 <strong>84.79%</strong> 精确 CWE 归类（GoTestWAF <strong>98.25%</strong>、Nemesida <strong>95.50%</strong>）、10,160 条官方 HuggingFace 测试集 <strong>99.71%</strong> 精确率（<strong>99.90%</strong> T3+T4 精确率）及 5–48KB 长文 <strong>98.5% / 98.0%</strong> 夹带定位；Xeon 2.3GHz 上经 C99 AVX2+FMA 融合核执行 29 类 DeepV3 推理仅需 <strong>9.08 µs/op</strong>（<strong>0 堆分配</strong>），16–20 核扩展至 <strong>135.2 万 QPS</strong> 与 <strong>11.20–21.85 Gbps</strong>，对已隔离 DDoS 攻击源短路仅需 <strong>42.7 ns</strong> [M1] / <strong>116.0 ns</strong> [Xeon]。",
+      "abs.text": "在 WAF、NDR 旁路探针与 MITM 流量审计管线中直接运行 Transformer/ONNX 文本嵌入，普遍面临毫秒级推理延迟、黑盒维度不可解释、<code>1024B</code> 头部截断盲区，以及在前端混淆 <code>.min.js</code>、源码、技术博客与管理面 WAF 规则上大面积误报的工程难题。<strong>SecVec v0.2.6</strong> 基于 <a href='https://github.com/yaklang/minirehs' target='_blank' rel='noopener noreferrer'><code>minirehs</code></a>（C99 16 桶 Fat Teddy SIMD + Glushkov 位并行 <code>BackendMVS</code> + 纯 Go <code>minirehs/ragel</code> 算子链）构建了面向安全语义的非阻断向量化与混合分类引擎，并将单遍 HTTP 报文拆解与向量化提速 <strong>2.7×</strong>（<code>10.67 µs/op</code>，9 次分配）。通过层内独立归一化（<code>TierUnitInto</code>），SecVec 将 L7 载荷、64KB+ 长文、爬虫/探测、HTTP 双向交互与 L4/TLS/NDR 遥测统一编码进前缀比特恒等的<strong>三层套娃空间</strong>（<code>PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)</code>，128 维白盒率 <strong>78.1%</strong>），并由总重 <strong>585.3 KB</strong> 的 <strong><code>.svmodel v3</code> DeepV3 + C99 无分支对称决策树（56×D5）+ 多原型混合引擎</strong>（低秩 DCN-v2 Cross <code>R=16</code> + 双层 ResSiLU + Sub-Center ArcFace <code>K=3</code> + 241 个自聚合质量中心 + 混淆对非对称排斥与 Neyman-Pearson 零新增误报偏置校准）基于 <strong>91,021</strong> 条独立去重精标向量完成 63+1 类判别。实测达成：Holdout、第三方 WAF 与 2,886 条未见路由双边 HTTP 流 <strong>0.00%</strong> 误报（双边流准确率 <strong>99.22%–100.00%</strong>）、野生复杂负例仅 <strong>0.22%</strong> 误报（<code>4/1,845</code>，源码/散文/JSON 均为 <code>0.00%</code>，<code>.min.js</code> 压降至 <code>0.37%</code>）、野生攻击 <strong>95.20%</strong> 检出与 <strong>88.59%</strong> 精确 CWE 归类、5–48KB 长文 <strong>98.0%</strong> 夹带检出；单次 C99 AVX2+FMA 混合推理仅 <strong>3.52 µs/op</strong>（端到端嵌入+分类 <code>8.47 µs/op</code>，<strong>0 堆分配</strong>，C99/Go 误差 <code>&lt;1e-4</code>），对已隔离 DDoS 攻击源短路仅需 <strong>42.7 ns</strong> [M1] / <strong>111.5 ns</strong> [x86_64]。",
       "s1.k": "第 1 节 · 系统架构与三层套娃向量空间",
       "s1.h2": "单遍 SIMD + 位并行提取管线与前缀比特恒等子空间",
       "s1.p": "每个 64 维层块（<code>[0..63]</code>、<code>[64..127]</code>、<code>[128..255]</code>）在层内独立执行单位化定标（<code>TierUnitInto</code>），严禁跨层混除单一全局模长，从数学上保证 <code>p4x.To2x() == p2x</code> 与 <code>p2x.ToPVec() == pvec</code> 100% 比特级恒等，支持边缘与中心节点免重训自由升降维。",
@@ -1043,37 +1045,37 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16,20 -benchtime=500ms .</
       "tbl7.note": "<code>dims.go</code> 中全部 256 个维度的算法定义均由 CI 单测 <code>TestDimensionDocSync</code> 强制与 <a href='https://github.com/yaklang/secvec/blob/main/docs/DIMENSIONS.md' target='_blank' rel='noopener noreferrer'><code>docs/DIMENSIONS.md</code></a> 逐维对齐校验，前缀比特恒等由 <code>TestMatryoshkaPrefixIdentityAndSQ8</code> 锁定。",
       "th.tier": "套娃层级", "th.range": "维度区间", "th.kind": "可解释性分级", "th.alg": "物理含义与算子提取算法",
       "s2.k": "第 2 节 · 误报率（FPR）全量盲测与管理面反夹带审计",
-      "s2.h2": "零重叠 Holdout 与双 WAF（0.00% 误报）· 野生复杂集（0.38%）· 10.1K HF（0.56%）",
-      "s2.p": "安全检测引擎落地的头号天敌是在正常研发代码、前端构建产物、爬虫流量与运维规则上产生海量误报。我们在哈希隔离 Holdout（<code>N = 1,819</code>）、完全未见 <code>wild_holdout</code> 复杂文件（<code>N = 1,845</code>）、第三方 GoTestWAF &amp; Nemesida 良性套件（<code>0.00%</code> 误报）、10,160 条官方 HuggingFace 测试集及 102 条规则/配置/反夹带样本上逐体裁审计。",
-      "f2.title": "全栈模型 Holdout Macro-F1 与未见良性特异度（野生 · 双 WAF · 10.1K HF）",
-      "leg.m128": "128d 载荷模型 V3 (99.32% Acc · 0.9922 F1 · 175.4 KB)",
-      "leg.zeroFp": "0.00% 误报套件（Holdout、源码、JSON、双 WAF、管理规则）",
-      "leg.http": "HTTP 全流 (100% F1) · 技术博客 (0.28%) · 10.1K HF (0.56%)",
-      "leg.minjs": "前端混淆压缩包 .min.js (0.92% 误报 · 5/542)",
-      "f2.cap": "<strong>图 2 | 多模型 Holdout 精度与未见良性业务误报审计。</strong> <strong>a</strong>，全栈 6 个维度模型（63 训练类 + 开集 <code>UnknownUnclassified</code>）在零模板重叠 Holdout 上全部达成 <strong>0.00%</strong> 正常误报率与难负例误报率；128d V3 免重训裁剪为 64d（<code>Downgrade(64)</code>）仍保持 97.96% 精度与 0.00% 误报。 <strong>b</strong>，1,845 条野生复杂负例（总误报仅 <strong>0.38%</strong>，源码与 JSON 均为 <code>0.00%</code>）、GoTestWAF + Nemesida 良性套件（<strong>0.00%</strong>，0/54）、2,850 条官方 HF 良性流（<strong>0.56%</strong> 误报）、70 条管理规则/日志（0 CWE 污染）及 <strong>32/32</strong> 外壳夹带 100% 检出。",
-      "tbl2.sum": "表 2 · 未见良性分体裁误报率（野生 · 双 WAF · 10.1K HF）与管理面反外壳夹带审计",
-      "tbl1.sum": "表 3 · 全栈模型零模板重叠 Holdout 评测总表（63+1 类，191.5K 训练，内置 5 模型共 367.8 KB）",
+      "s2.h2": "内置 Holdout 与外部双边流（0.00% 误报）· 野生复杂集（0.22%）· .min.js（0.37%）",
+      "s2.p": "安全检测引擎落地的头号天敌是在正常研发代码、前端构建产物、爬虫流量与运维规则上产生海量误报。我们在内置 Payload、HTTP 和 Wire 留出集（<code>N = 1,819</code>）、2,886 条未见路由双边 HTTP 流（<code>0.00%</code> 误报）、完全未见 <code>wild_holdout</code> 复杂文件（<code>N = 1,845</code>，仅 <code>0.22%</code> 误报）、第三方 GoTestWAF &amp; Nemesida 良性套件（<code>0.00%</code> 误报）及 102 条规则/配置/反夹带样本上逐体裁审计。",
+      "f2.title": "全栈模型 Holdout Macro-F1 与未见良性特异度（野生 0.22% · 外部双边流 0.00%）",
+      "leg.m128": "128d 载荷混合模型 V3+GBDT (98.10% Acc · 0.9827 F1 · 284.5 KB)",
+      "leg.zeroFp": "0.00% 误报套件（Holdout、源码、散文、JSON、外部双边流、管理规则）",
+      "leg.http": "HTTP 全流 (100% F1) · .min.js (0.37% · 2/542) · 技术博客 (0.57%)",
+      "leg.minjs": "Downgrade(64d) 原生保留 40 棵前缀对称树 (97.14% Acc · 0.00% 误报)",
+      "f2.cap": "<strong>图 2 | 多模型 Holdout 精度与未见良性业务误报审计。</strong> <strong>a</strong>，全栈 6 个维度模型（63 训练类 + 开集 <code>UnknownUnclassified</code>）在内置 Holdout 上全部达成 <strong>0.00%</strong> 正常误报率与难负例误报率；128d V3+GBDT 免重训裁剪为 64d（<code>Downgrade(64)</code>）自动保留 40 棵套娃前缀对称树，保持 97.14% 精度与 0.00% 误报。 <strong>b</strong>，1,845 条野生复杂负例（总误报仅 <strong>0.22%</strong>，源码/散文/JSON 均为 <code>0.00%</code>，<code>.min.js</code> 压降至 <code>0.37%</code>）、4,758 条外部双边流良性视图（<strong>0.00%</strong>）、GoTestWAF + Nemesida 良性套件（<strong>0.00%</strong>，0/54）、70 条管理规则/日志（0 CWE 污染）及 <strong>32/32</strong> 外壳夹带 100% 检出。",
+      "tbl2.sum": "表 2 · 未见良性分体裁误报率（野生 0.22% · 外部双边流 0.00% · 双 WAF 0.00%）与管理面反夹带审计",
+      "tbl1.sum": "表 3 · 全栈模型内置 Holdout 评测总表（63+1 类，9.1 万洗净向量，内置 5 模型共 585.3 KB）",
       "th.genre": "业务语料体裁 / 对抗测试集", "th.samples": "样本数", "th.anchor": "归入目标分类", "th.notes": "流量特征与消误报 / 反夹带验证结果",
       "th.model": "评测模型与维度层级", "th.cls": "分类数", "th.size": "模型体积",
-      "s3.k": "第 3 节 · 威胁检出率、第三方 WAF、10.1K HF 与四级分诊",
-      "s3.h2": "野生检出（93.45% / 精确 84.79%）、GoTestWAF（98.25%）与 10.1K HF（99.71% 精确率）",
-      "s3.p": "测试严格执行零泄漏隔离：覆盖 1,709 条未见 <code>wild_holdout</code> 真实攻击（OWASP CRS、Nuclei CVE、PayloadsAllTheThings、SecLists）、200 篇 5–48KB 非围栏长文夹带、Wallarm GoTestWAF 与 Nemesida WAF Bypass 第三方套件，以及 10,160 条官方未接触 HuggingFace 测试样本。",
-      "f3.title": "14 大攻击家族野生检出率 / 漏报率与第三方 WAF / 10.1K HF / 四级分诊基准",
-      "flt.all14": "全部 14 个家族", "flt.core": "主力高检出 ≥90% (7)", "flt.tail": "长尾边界家族 (7)",
-      "leg.rec95": "检出率 ≥ 95% (SSRF, JNDI, CRLF, 路径穿越, XSS, SSTI)",
-      "leg.recMid": "检出率 37.9–90.0% (开放重定向, SQLi, NoSQLi, XXE, WebShell, CMDi, 反序列化, Prompt)",
-      "leg.fnr": "单包漏报尾巴 (总计 6.55% · 高频爆破由 EdgeGuard 会话层锁定)",
-      "f3.cap": "<strong>图 3 | 野生、第三方 WAF 与官方 HuggingFace 零泄漏检出基准。</strong> <strong>a</strong>，<code>wild_holdout</code> 1,709 条未见攻击逐家族检出率（总体 <strong>93.45%</strong>，精确 CWE 归类 <strong>84.79%</strong>，较 v0.2.4 跃升 <code>+6.38pp</code>，<code>AtkSSTI</code> 精确归类提升至 <code>87.18%</code>）。 <strong>b</strong>，零接触 <strong>Wallarm GoTestWAF</strong>（98.25% 检出 / 0.00% 误报）、<strong>Nemesida WAF Bypass</strong>（95.50% / 0.00% 误报）、<strong>10,160 官方 HF 测试集</strong>（99.71% 精确率，<strong>99.90%</strong> T3+T4 精确率）以及 5–48KB 长文 <strong>98.5% / 98.0%</strong> 字节区间定位率。",
-      "fn1.t": "为什么不把剩余 112 条漏报短词强行塞进正样本过拟合？",
-      "fn1.p": "对全部 112 条单包漏报逐条白盒拆解显示：其中 40 条为无语法上下文的纯字典词或基础 JDK 类名（如 <code>\"like\"</code>、<code>java.lang.Object</code>、<code>printf(foo)</code>），20 条为弱激活边界，17 条为无覆盖指令的纯散文角色扮演，13 条为 <code>&le;7B</code> 微探针。若在单包层强判通用短词为攻击，将摧毁正常业务 <strong>&lt;0.5% 的低误报底线</strong>；实战高频字典爆破由 <code>EdgeGuard</code> 滑窗与 <code>256d WireHighFreqFuzzer</code> 秒级锁定。",
+      "s3.k": "第 3 节 · 威胁检出率、双边 HTTP 流、第三方 WAF 与四级分诊",
+      "s3.h2": "野生检出（95.20% / 精确 CWE 88.59%）、双边 HTTP 流（99.2–100%）与 GoTestWAF（98.25%）",
+      "s3.p": "测试覆盖 1,709 条未见 <code>wild_holdout</code> 真实攻击（OWASP CRS、Nuclei CVE、PayloadsAllTheThings、SecLists）、200 篇 5–48KB 非围栏长文夹带、2,886 条未见路由外部双边 HTTP 交互流，以及 Wallarm GoTestWAF 与 Nemesida WAF Bypass 第三方套件。",
+      "f3.title": "14 大攻击家族野生检出率 / 漏报率与双边 HTTP 流 / 第三方 WAF 基准",
+      "flt.all14": "全部 14 个家族", "flt.core": "主力高检出 ≥90% (8)", "flt.tail": "长尾边界家族 (6)",
+      "leg.rec95": "检出率 ≥ 95% (SSRF, JNDI, CRLF, 路径穿越, XSS, SSTI, 开放重定向)",
+      "leg.recMid": "检出率 48.3–90.0% (XXE, SQLi, NoSQLi, CMDi, WebShell, 反序列化, Prompt)",
+      "leg.fnr": "单包漏报尾巴 (总计 4.80% · 高频爆破由 EdgeGuard 会话层锁定)",
+      "f3.cap": "<strong>图 3 | 野生、双边 HTTP 流与第三方 WAF 检出基准。</strong> <strong>a</strong>，<code>wild_holdout</code> 1,709 条未见攻击逐家族检出率（总体 <strong>95.20%</strong>，精确 CWE 归类 <strong>88.59%</strong>，漏报较 v0.2.5 减少 <code>26.8%</code>，<code>AtkOpenRedirect</code> 精确 CWE 从 <code>31.25%</code> 暴涨至 <code>85.00%</code>，<code>AtkCMDi</code> 检出提升至 <code>86.18%</code>）。 <strong>b</strong>，2,886 条未见路由<strong>外部双边 HTTP 流</strong>（99.22%–100.00% 准确率 / 0.00% 误报）、<strong>Wallarm GoTestWAF</strong>（98.25% / 0.00% 误报）、<strong>Nemesida WAF Bypass</strong>（95.50% / 0.00% 误报）以及 5–48KB 长文 <strong>98.0% / 97.5%</strong> 字节区间定位率。",
+      "fn1.t": "为什么不把剩余 82 条漏报短词强行塞进正样本过拟合？",
+      "fn1.p": "对全部 82 条单包漏报逐条白盒拆解显示：其中 28 条为无语法上下文的纯字典词或基础 JDK 类名（如 <code>\"like\"</code>、<code>java.lang.Object</code>、<code>printf(foo)</code>），19 条为无覆盖指令的纯散文角色扮演，11 条为 <code>&le;7B</code> 微探针。若在单包层强判通用短词为攻击，将破坏正常业务 <strong>0.22% 的极低误报底线</strong>；实战高频字典爆破由 <code>EdgeGuard</code> 滑窗与 <code>256d WireHighFreqFuzzer</code> 秒级锁定。",
       "fn2.t": "彻底消灭 1024B 头部填充截断盲区",
-      "fn2.p": "攻击者常在请求体头部填充 8–32KB 正常 JSON 或文章以绕过 ONNX/Transformer 模型的 512 Token 截断窗口。<code>AnalyzeDocumentTopN</code> 以单遍 L1d 分片配合 UTF-8 安全聚焦与 256-bit <code>floodCharMask</code> 尾窗保护，在 48KB 长文中实现 <strong>98.5%（197/200）</strong> 威胁检出与 <strong>98.0%（196/200）</strong> 精确 <code>[ByteStart, ByteEnd)</code> 字节定位。",
+      "fn2.p": "攻击者常在请求体头部填充 8–32KB 正常 JSON 或文章以绕过 ONNX/Transformer 模型的 512 Token 截断窗口。<code>AnalyzeDocumentTopN</code> 以单遍 L1d 分片配合 UTF-8 安全聚焦与 256-bit <code>floodCharMask</code> 尾窗保护，在 48KB 长文中实现 <strong>98.0%（196/200）</strong> 威胁检出与 <strong>97.5%（195/200）</strong> 精确 <code>[ByteStart, ByteEnd)</code> 字节定位。",
       "tbl4.sum": "表 4 · 生产网关与 SOC 四级可信分诊消费指南（10.1K HF · 31.8K OOD · wild_holdout 联合校准）",
       "tbl3.sum": "表 5 · 14 大真实攻击家族野生检出率、第三方 WAF 与 10.1K HF 台账",
       "th.gate": "校准可信度门槛", "th.policy": "生产网关与 SOC 消费策略建议",
       "th.fam": "攻击家族标签", "th.fnroot": "检出覆盖亮点与剩余单包漏报边界说明",
       "s4.k": "第 4 节 · 单核延迟与 1 → 20 核无锁并发扩展基准",
-      "s4.h2": "Xeon 9.08 µs C99 AVX2 DeepV3 与 1 → 20 核线性扩展（135.2 万 QPS / 21.85 Gbps）",
+      "s4.h2": "3.52 µs C99 V3+对称树 · 10.67 µs DissectHTTP（提速 2.7×）与 1 → 20 核线性扩展",
       "s4.p": "由于编译后的 <code>minirehs.Database</code> 自动机与加载后的 <code>*secvec.Model</code> 权重均为 100% 不可变只读结构，且 Go 栈暂存区与 C99 AVX2/NEON 推理平面全程 <strong>0 B/op, 0 allocs/op</strong>，多核并发无互斥锁、无缓存行伪共享、无 GC 停顿抖动。",
       "f4.title": "1 → 20 核并发吞吐扩展曲线（Apple M1 Ultra）与双架构单核延迟阶梯",
       "flt.qps": "短载荷 QPS 扩展 (0 分配)", "flt.gbps": "64KB 流式线速带宽 (Gbps)",
@@ -1082,7 +1084,7 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16,20 -benchtime=500ms .</
       "leg.scBlue": "全量白盒解释 / HTTP 全流拆解 / 64KB 子链洪泛 (11.04 Gbps)",
       "f4.cap": "<strong>图 4 | 多核线性扩展与单核操作延迟阶梯。</strong> <strong>a</strong>，在 Apple M1 Ultra（16 性能核 + 4 能效核，<code>CGO_ENABLED=1</code>，<code>-cpu=1,2,4,8,16,20</code>）实测：128d 端到端推理在 16P 核达 <strong>1,352,082 QPS</strong>（<strong>14.11×</strong> 加速，均摊 739.6 ns，0 分配）；64KB 流式全扫干净 <code>.min.js</code> 达 <strong>11.20 Gbps</strong>（15.54×），高密炸弹早退达 <strong>21.85 Gbps</strong>（15.39×）。 <strong>b</strong>，对数坐标单核延迟阶梯：<code>EdgeGuard</code> 短路低至 <strong>42.73 ns</strong> [M1] / <strong>116.0 ns</strong> [Xeon]，Xeon 2.3GHz C99 AVX2+FMA 29 类 DeepV3 + 222 中心推理仅 <strong>9.08 µs/op</strong>（<strong>0 B/op</strong>）。",
       "tbl5.sum": "表 6 · 1 → 2 → 4 → 8 → 16 → 20 核并发扩展实测矩阵（Apple M1 Ultra · 全程 0 GC 抖动）",
-      "tbl6.sum": "表 7 · Apple M1 Ultra (arm64) vs Intel Xeon 2.3GHz (v3 AVX2+FMA) 单核延迟与内存分配台账",
+      "tbl6.sum": "表 7 · Apple M1 Ultra (arm64) vs Intel Core i5-13490F (v0.2.6 AVX2+FMA) 单核延迟与内存分配台账",
       "th.spd": "多核加速比", "th.bench": "基准测试项",
       "s5.k": "第 5 节 · 高性能底层工程原理与边缘防 DDoS 自愈",
       "s5.h2": "为什么性能这么高？六大硬件亲和设计与 EdgeGuard 高密炸弹隔离",
@@ -1097,8 +1099,8 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16,20 -benchtime=500ms .</
       "p3.d": "零拷贝 <code>SplitSegments</code> 按 ~3.5KB 粒度常驻单核 L1d 缓存，配合 UTF-8 安全聚焦、256-bit <code>floodCharMask</code> 饱和去重与强制尾窗检查，集满 Top-N 异常段即刻标记炸弹并早退。",
       "p4.t": "256B 单遍查表懒解码与零 CGO 标量",
       "p4.d": "单遍 <code>asciiLowerAndInspect</code> 使 95%+ 未编码 JSON/代码/散文完全跳过 3 遍解码器；纯整数与 UUID/Hex 摘要在纯 Go 层直通合成向量（0 次 CGO 调用，仅 ~1.84 µs）。",
-      "p5.t": "C99 AVX2+FMA / NEON DeepV3 融合核",
-      "p5.d": "运行时自动检测并调度 16 宽 AVX2+FMA <code>_mm256_fmadd_ps</code> 与 ARM64 NEON <code>vfmaq_f32</code>，在连续扁平 C 内存块中一次算完 DCN-v2 交叉 + 双层 ResSiLU + 222 中心（Xeon 仅 <strong>9.08 µs</strong>，提速 <strong>3.3×</strong>）。",
+      "p5.t": "C99 V3 + 无分支对称树融合核",
+      "p5.d": "运行时自动调度 16 宽 AVX2+FMA <code>_mm256_fmadd_ps</code> 与 ARM64 NEON <code>vfmaq_f32</code>，在连续扁平 C 内存块中一次算完 DCN-v2 + 双层 ResSiLU + <strong>56×D5 无分支对称树</strong>（<code>leaf = (leaf &lt;&lt; 1) | (x[f] &gt; thr)</code>）+ 241 质心（仅 <strong>3.52 µs/op</strong>，<strong>0 B/op</strong>，C99/Go 误差 <code>&lt;1e-4</code>）。",
       "p6.t": "0 B/op 栈执行与全只读无锁并发",
       "p6.d": "<code>sync.Pool</code> 暂存区 + 只读 <code>*C.sv_deep_v3</code> 扁平内存与栈缓冲区，实现热路径 <strong>0 B/op, 0 allocs/op</strong>，无任何全局锁或原子写争用，16–20 核跑出 14.11–15.98× 线性加速。",
       "s6.k": "第 6 节 · 非阻断架构定位与能力边界诚实披露",
@@ -1106,24 +1108,24 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16,20 -benchtime=500ms .</
       "s6.p": "可靠的安全基础设施必须清晰界定其工程职责与单包统计特征空间的客观物理边界。",
       "b1.k": "非阻断分诊底座定位",
       "b1.v": "<strong>SecVec 定位为“非阻断（Non-Blocking）”连续风险评分、告警富化分诊、字节级异常定位、边缘防 DDoS 画像隔离与未知流量聚类底座</strong>，而非单凭一个 <code>IsAttack</code> 布尔值直接硬拦截线上业务的独立阻断器。需执行线上阻断/限速时，应将 <code>T3/T4</code> 高可信分、<code>ParamHits</code> 参数位置、<code>EdgeGuard</code> 跨包累计分与精确语法解析器/WAF 规则联合裁决。",
-      "b2.k": "v0.2.5 全部门禁达成",
-      "b2.v": "全栈 Holdout 与第三方 WAF 良性误报 <strong>0.00%</strong>（<code>0/285</code> Holdout、<code>0/47</code> GoTestWAF、<code>0/7</code> Nemesida；63+1 类，<code>367.8 KB</code>，188K <code>.svmodel v3</code>）；野生复杂负例误报 <strong>0.38%</strong>（<code>7/1,845</code>，源码与 JSON 均为 <code>0.00%</code>）；<strong>70/70</strong> 规则日志干净、<strong>32/32</strong> 反夹带；野生检出 <strong>93.45%</strong>（精确 CWE <strong>84.79%</strong>）；GoTestWAF <strong>98.25%</strong>、Nemesida <strong>95.50%</strong>；10.1K HF 精确率 <strong>99.71%</strong>（T3+T4 <strong>99.90%</strong>）；5–48KB 长文 <strong>98.5%/98.0%</strong>；Xeon AVX2 <strong>9.08 µs</strong> / 16 核 <strong>135 万 QPS</strong> / 20 核 <strong>21.85 Gbps</strong>（<strong>0 B/op</strong>）。",
-      "b3.k": "孤立极短模糊词 (6.55% FNR)",
-      "b3.v": "对 <code>&le;7B</code> 孤立 SecLists 模糊测试词（如 <code>\"like\"</code>、<code>\"%g%g%g\"</code>）、无魔数前缀的基础类名（如 <code>java.lang.Object</code>，反序列化单包召回 70.6%）或孤立 PHP 函数名保持克制不硬报，以守护 <code>&lt;0.5%</code> 正常业务低误报底线；实战高频字典爆破由 <code>EdgeGuard</code> 会话滑窗与 <code>256d WireHighFreqFuzzer</code> 捕获。",
+      "b2.k": "v0.2.6 全部门禁达成",
+      "b2.v": "全栈 Holdout、第三方 WAF 与外部双边 HTTP 流误报 <strong>0.00%</strong>（<code>0/285</code> Holdout、<code>0/4,758</code> 外部双边流、<code>0/54</code> GoTestWAF+Nemesida；63+1 类，<code>585.3 KB</code>，V3+对称树）；野生复杂负例误报仅 <strong>0.22%</strong>（<code>4/1,845</code>，源码/散文/JSON 均为 <code>0.00%</code>，<code>.min.js</code> 压降至 <code>0.37%</code>）；<strong>70/70</strong> 规则日志干净、<strong>32/32</strong> 反夹带；野生检出 <strong>95.20%</strong>（精确 CWE <strong>88.59%</strong>）；未见路由双边流 <strong>99.22%–100.00%</strong>；5–48KB 长文 <strong>98.0%/97.5%</strong>；AVX2 推理 <strong>3.52 µs</strong> / DissectHTTP <strong>10.67 µs (2.7×)</strong> / 16 核 <strong>135 万 QPS</strong>（<strong>0 B/op</strong>）。",
+      "b3.k": "孤立极短模糊词 (4.80% FNR)",
+      "b3.v": "对 <code>&le;7B</code> 孤立 SecLists 模糊测试词（如 <code>\"like\"</code>、<code>\"%g%g%g\"</code>）、无魔数前缀的基础类名（如 <code>java.lang.Object</code>，反序列化单包召回 73.68%）或孤立 PHP 函数名保持克制不硬报，以守护 <code>0.22%</code> 正常业务极低误报底线；实战高频字典爆破由 <code>EdgeGuard</code> 会话滑窗与 <code>256d WireHighFreqFuzzer</code> 捕获。",
       "b4.k": "纯散文角色扮演越狱",
-      "b4.v": "<code>AtkPromptInjection</code> 可稳定检出显式指令覆盖、系统提示词套取与分隔符逃逸，但不含任何指令覆盖锚点的纯文学故事/角色扮演越狱在统计向量空间检出率为 <strong>37.93%</strong>（11/29），高敏 LLM 业务需配合语义级护栏。",
+      "b4.v": "<code>AtkPromptInjection</code> 可稳定检出显式指令覆盖、ChatML/XML 分隔符伪造与中英双语工具劫持（散文 <strong>0.00%</strong> 误报下检出率达 <strong>48.28%</strong>、精确 CWE <strong>31.03%</strong>），但不含任何覆盖锚点的纯文学故事/角色扮演越狱仍需配合语义级大模型护栏。",
       "b5.k": "静态内置 C99 CGO 编译",
       "b5.v": "为启用 <code>github.com/yaklang/minirehs</code> 的 C99 16 桶 Fat Teddy SIMD、Glushkov 位并行自动机以及运行时 AVX2+FMA / NEON DeepV3 推理核（<code>nn_fast.c</code>），构建需开启 Go 默认的 <code>CGO_ENABLED=1</code>。全部 C99 源码自包含于 Go 模块内部，宿主机<strong>无需安装任何外部动态库</strong>。",
       "s7.k": "第 7 节 · 快速接入与可训练扩展接口大全",
       "s7.h2": "一键引入与 CPU 重训、毫秒级增量学习、升降维及聚类审计接口",
       "s7.p": "无需 Python/PyTorch/ONNX 外部训练管线：支持纯 CPU ~4 分钟重训 188K <code>.svmodel v3</code>（三教师 KD + SWA）、<strong>&lt;1 ms</strong> 在线小样本吸收 0-day 或业务专属白名单、128d→64d 免重训裁剪（<strong>97.96%</strong> 精度 / 0.00% 误报）、以及未知灰区流量白盒聚簇转正与原子热加载。",
       "inst.t1": "Go 模块引入", "inst.t2": "运行精度与多核基准门禁", "inst.t3": "CPU 重训 5 个 .svmodel v3",
-      "inst.p1": "在 Go 1.22+ 项目中引入 <code>secvec</code>（默认 <code>CGO_ENABLED=1</code> 静态编译内置 C99 <code>minirehs</code> + AVX2/NEON <code>nn_fast.c</code> 与 367.8 KB 预训练 <code>.svmodel v3</code> 模型）：",
+      "inst.p1": "在 Go 1.22+ 项目中引入 <code>secvec</code>（默认 <code>CGO_ENABLED=1</code> 静态编译内置 C99 <code>minirehs</code> + AVX2/NEON <code>nn_fast.c</code> 与 585.3 KB 预训练 <code>.svmodel v3+GBDT</code> 混合模型）：",
       "inst.f1": "原生支持 <code>darwin/arm64</code>、<code>darwin/amd64</code>、<code>linux/amd64</code>、<code>linux/arm64</code> 与 <code>windows/amd64</code>，运行时自动 AVX2/NEON 调度，宿主机零动态库依赖。",
-      "inst.p2": "在本机一键跑通零重叠 Holdout 精度门禁、管理面反夹带测试与 <code>1 → 16</code> 核零分配吞吐基准：",
-      "inst.f2": "执行 <code>go run ./examples/04_wild_github_audit -split=wild_holdout</code> 可复核全量野生真实正负语料报告。",
-      "inst.p3": "使用内置 C99 AVX2/NEON CPU 训练器从头确定性生成全部 5 个 <code>assets/*.svmodel</code> 制品（共 367.8 KB，188K 语料，约 3 分 55 秒）：",
-      "inst.f3": "运行三教师→单学生知识蒸馏 + SWA、DCN-v2 Cross + Sub-Center ArcFace (K=3)、套娃前缀损失、自适应质量中心聚合与温度校准。",
+      "inst.p2": "在本机一键跑通内置 Holdout 精度门禁、管理面反夹带测试与 <code>1 → 16</code> 核零分配吞吐基准：",
+      "inst.f2": "执行 <code>go run ./examples/04_wild_github_audit -split=wild_holdout -show=0</code> 可复核全量野生真实正负语料报告。",
+      "inst.p3": "使用内置 C99 AVX2/NEON CPU 训练器从头确定性生成全部 5 个 <code>assets/*.svmodel</code> 制品（共 585.3 KB，约 28 秒）：",
+      "inst.f3": "运行三教师→单学生知识蒸馏 + SWA、DCN-v2 Cross + Sub-Center ArcFace (K=3)、混淆对非对称排斥、二阶牛顿无分支对称树与双阶段温度 + Neyman-Pearson 偏置校准。",
       "ex.t1": "零分配分诊 & EdgeGuard 防 DDoS",
       "ex.t2": "从零训练 · 免重训升降维 · <1ms 增量",
       "ex.t3": "白盒聚簇审计 & 级联漏斗",
@@ -1133,7 +1135,7 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16,20 -benchtime=500ms .</
       "s8.p": "本专论页面展示的每一张图表、误报率、漏报根因与 1→20 核扩展曲线，均源自仓库内可直接执行的测试与基准套件。",
       "rep.bar": "复现全部精度门禁、野生集盲测与 1→20 核扩展基准",
       "foot.mit": "MIT 开源许可", "foot.engine": "底层驱动：minirehs Teddy SIMD + MVS",
-      "foot.dims": "256 维白皮书", "foot.fpfn": "误报/漏报报告", "foot.ex": "实战示例集"
+      "foot.dims": "256 维白皮书", "foot.sop": "百万级清洗 SOP", "foot.fpfn": "误报/漏报报告", "foot.ex": "实战示例集"
     }
   };
 
