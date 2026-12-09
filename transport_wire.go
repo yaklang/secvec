@@ -2,8 +2,11 @@ package secvec
 
 import (
 	"bytes"
+	"encoding/hex"
+	"encoding/json"
 	"math"
 	"strings"
+	"unicode/utf8"
 )
 
 // TCP flag bitmask constants for WirePacket.TCPFlags.
@@ -26,64 +29,131 @@ const (
 
 // WirePacket summarizes a single L4 segment/datagram for transport & timing analysis.
 type WirePacket struct {
-	Dir        PacketDir
-	PayloadLen int     // L4 payload byte length (excluding IP/TCP headers)
-	TCPFlags   uint8   // Bitmask of TCPFlag*
-	WinSize    uint16  // Advertised TCP receive window (0 if unset/UDP)
-	IATMs      float64 // Inter-arrival time in milliseconds since previous packet
-	IsRetrans  bool    // True if retransmission or overlapping sequence segment
+	Dir        PacketDir `json:"dir"`
+	PayloadLen int       `json:"payload_len,omitempty"` // L4 payload byte length (excluding IP/TCP headers)
+	TCPFlags   uint8     `json:"tcp_flags,omitempty"`   // Bitmask of TCPFlag*
+	WinSize    uint16    `json:"win_size,omitempty"`    // Advertised TCP receive window (0 if unset/UDP)
+	IATMs      float64   `json:"iat_ms,omitempty"`      // Inter-arrival time in milliseconds since previous packet
+	IsRetrans  bool      `json:"is_retrans,omitempty"`  // True if retransmission or overlapping sequence segment
 }
 
 // TLSInfo captures optional TLS ClientHello / ServerHello / Certificate metadata.
 type TLSInfo struct {
-	Present          bool
-	Version          uint16 // e.g. 0x0301 (TLS1.0), 0x0303 (TLS1.2), 0x0304 (TLS1.3)
-	CipherCount      int    // Number of cipher suites offered
-	HasWeakCipher    bool   // RC4 / NULL / EXPORT / ANON offered or selected
-	ExtensionCount   int    // Number of ClientHello extensions
-	HasGREASE        bool   // Browser GREASE values present
-	ALPN             string // Negotiated or first offered ALPN (e.g. "h2", "http/1.1")
-	SNI              string // Server Name Indication hostname
-	HTTPDeclaredHost string // Optional HTTP Host header to detect SNI!=Host domain fronting
-	SelfSignedOrBad  bool   // Self-signed, expired, or CN/SAN mismatch certificate
+	Present          bool   `json:"present,omitempty"`
+	Version          uint16 `json:"version,omitempty"`            // e.g. 0x0301 (TLS1.0), 0x0303 (TLS1.2), 0x0304 (TLS1.3)
+	CipherCount      int    `json:"cipher_count,omitempty"`       // Number of cipher suites offered
+	HasWeakCipher    bool   `json:"has_weak_cipher,omitempty"`    // RC4 / NULL / EXPORT / ANON offered or selected
+	ExtensionCount   int    `json:"extension_count,omitempty"`    // Number of ClientHello extensions
+	HasGREASE        bool   `json:"has_grease,omitempty"`         // Browser GREASE values present
+	ALPN             string `json:"alpn,omitempty"`               // Negotiated or first offered ALPN (e.g. "h2", "http/1.1")
+	SNI              string `json:"sni,omitempty"`                // Server Name Indication hostname
+	HTTPDeclaredHost string `json:"http_declared_host,omitempty"` // Optional HTTP Host header to detect SNI!=Host domain fronting
+	SelfSignedOrBad  bool   `json:"self_signed_or_bad,omitempty"` // Self-signed, expired, or CN/SAN mismatch certificate
 }
 
 // DNSInfo captures optional DNS query/response telemetry for DNS tunnel / DGA detection.
 type DNSInfo struct {
-	QName       string // Full queried domain name, e.g. "a8f91c002b...data.evil.com"
-	QType       string // e.g. "A", "AAAA", "TXT", "NULL", "CNAME", "MX"
-	AnswerBytes int    // Total answer payload size
+	QName       string `json:"qname,omitempty"`        // Full queried domain name, e.g. "a8f91c002b...data.evil.com"
+	QType       string `json:"qtype,omitempty"`        // e.g. "A", "AAAA", "TXT", "NULL", "CNAME", "MX"
+	AnswerBytes int    `json:"answer_bytes,omitempty"` // Total answer payload size
 }
 
 // SessionInfo captures multi-request session / source-IP behavior over a sliding window
 // for real-time WAF & NDR attacker identification ("Who is attacking?").
 type SessionInfo struct {
-	DurationMs            float64   // Total connection or session observation window (ms)
-	ReqCount              int       // Total requests observed in window
-	UniquePathCount       int       // Distinct normalized paths requested
-	Status4xxCount        int       // Count of 400/401/403/404/405/429 responses
-	Status5xxCount        int       // Count of 500..599 server error responses
-	PostReqCount          int       // Count of state-mutating POST/PUT/DELETE requests
-	AuthFailStreak        int       // Consecutive authentication failures
-	StaticAssetCount      int       // Count of static asset (.js/.css/.png) requests
-	ParamMutationRate     float32   // [0..1] Rate of distinct high-entropy/symbol payload mutations on same endpoint (Fuzzing)
-	DistinctAttackVectors int       // Number of distinct CWE/attack primitive families triggered by this source
-	ClaimedBrowserUA      bool      // True if HTTP User-Agent claims interactive browser (Mozilla/Chrome/Safari)
-	IncompleteHeaders     bool      // True if connection held open without completing HTTP headers
-	RequestIATMs          []float64 // Optional inter-request intervals (ms) across session
-	FollowedHiddenClue    bool      // True if client requested a path/header token revealed only in prior response
+	DurationMs            float64   `json:"duration_ms,omitempty"`             // Total connection or session observation window (ms)
+	ReqCount              int       `json:"req_count,omitempty"`               // Total requests observed in window
+	UniquePathCount       int       `json:"unique_path_count,omitempty"`       // Distinct normalized paths requested
+	Status4xxCount        int       `json:"status_4xx_count,omitempty"`        // Count of 400/401/403/404/405/429 responses
+	Status5xxCount        int       `json:"status_5xx_count,omitempty"`        // Count of 500..599 server error responses
+	PostReqCount          int       `json:"post_req_count,omitempty"`          // Count of state-mutating POST/PUT/DELETE requests
+	AuthFailStreak        int       `json:"auth_fail_streak,omitempty"`        // Consecutive authentication failures
+	StaticAssetCount      int       `json:"static_asset_count,omitempty"`      // Count of static asset (.js/.css/.png) requests
+	ParamMutationRate     float32   `json:"param_mutation_rate,omitempty"`     // [0..1] Rate of distinct high-entropy/symbol payload mutations on same endpoint (Fuzzing)
+	DistinctAttackVectors int       `json:"distinct_attack_vectors,omitempty"` // Number of distinct CWE/attack primitive families triggered by this source
+	ClaimedBrowserUA      bool      `json:"claimed_browser_ua,omitempty"`      // True if HTTP User-Agent claims interactive browser (Mozilla/Chrome/Safari)
+	IncompleteHeaders     bool      `json:"incomplete_headers,omitempty"`      // True if connection held open without completing HTTP headers
+	RequestIATMs          []float64 `json:"request_iat_ms,omitempty"`          // Optional inter-request intervals (ms) across session
+	FollowedHiddenClue    bool      `json:"followed_hidden_clue,omitempty"`    // True if client requested a path/header token revealed only in prior response
 }
 
 // WireInput provides L4 transport, packet sequence, TLS, DNS, session timing, and raw L4 stream bytes
 // to populate Tier 3 ([128..255]) of a 256-dimensional PVec4x.
 type WireInput struct {
-	IsUDP      bool
-	DstPort    uint16
-	Packets    []WirePacket
-	RawPayload []byte // Optional raw client->server stream prefix (for chunk-split & binary protocol magic)
-	TLS        *TLSInfo
-	DNS        *DNSInfo
-	Session    *SessionInfo
+	IsUDP      bool         `json:"is_udp,omitempty"`
+	DstPort    uint16       `json:"dst_port,omitempty"`
+	Packets    []WirePacket `json:"packets,omitempty"`
+	RawPayload []byte       `json:"raw_payload,omitempty"` // Optional raw client->server stream prefix (for chunk-split & binary protocol magic)
+	TLS        *TLSInfo     `json:"tls,omitempty"`
+	DNS        *DNSInfo     `json:"dns,omitempty"`
+	Session    *SessionInfo `json:"session,omitempty"`
+}
+
+// wireInputJSON is the on-disk JSONL representation of WireInput. RawPayload can be supplied as
+// base64 (raw_payload), as a UTF-8 string (raw_payload_text), or as hex (raw_payload_hex) so
+// binary protocol magic stays human-editable and losslessly round-trippable.
+type wireInputJSON struct {
+	IsUDP          bool         `json:"is_udp,omitempty"`
+	DstPort        uint16       `json:"dst_port,omitempty"`
+	Packets        []WirePacket `json:"packets,omitempty"`
+	RawPayload     []byte       `json:"raw_payload,omitempty"`
+	RawPayloadText string       `json:"raw_payload_text,omitempty"`
+	RawPayloadHex  string       `json:"raw_payload_hex,omitempty"`
+	TLS            *TLSInfo     `json:"tls,omitempty"`
+	DNS            *DNSInfo     `json:"dns,omitempty"`
+	Session        *SessionInfo `json:"session,omitempty"`
+}
+
+// MarshalJSON emits compact, human-readable JSON with UTF-8 raw payloads as text and other
+// binary streams as hex, so dataset files stay diff-friendly and lossless.
+func (w WireInput) MarshalJSON() ([]byte, error) {
+	aux := wireInputJSON{
+		IsUDP:      w.IsUDP,
+		DstPort:    w.DstPort,
+		Packets:    w.Packets,
+		TLS:        w.TLS,
+		DNS:        w.DNS,
+		Session:    w.Session,
+		RawPayload: w.RawPayload,
+	}
+	if len(w.RawPayload) > 0 {
+		if utf8.Valid(w.RawPayload) {
+			aux.RawPayload = nil
+			aux.RawPayloadText = string(w.RawPayload)
+		} else {
+			aux.RawPayload = nil
+			aux.RawPayloadHex = hex.EncodeToString(w.RawPayload)
+		}
+	}
+	return json.Marshal(aux)
+}
+
+// UnmarshalJSON accepts raw_payload (base64), raw_payload_text (UTF-8), or raw_payload_hex
+// (hex) for the raw L4 stream.
+func (w *WireInput) UnmarshalJSON(b []byte) error {
+	var aux wireInputJSON
+	if err := json.Unmarshal(b, &aux); err != nil {
+		return err
+	}
+	w.IsUDP = aux.IsUDP
+	w.DstPort = aux.DstPort
+	w.Packets = aux.Packets
+	w.TLS = aux.TLS
+	w.DNS = aux.DNS
+	w.Session = aux.Session
+	switch {
+	case aux.RawPayloadText != "":
+		w.RawPayload = []byte(aux.RawPayloadText)
+	case aux.RawPayloadHex != "":
+		raw, err := hex.DecodeString(aux.RawPayloadHex)
+		if err != nil {
+			return err
+		}
+		w.RawPayload = raw
+	default:
+		w.RawPayload = aux.RawPayload
+	}
+	return nil
 }
 
 // WireInputFromRawStream constructs a basic WireInput directly from raw L4 stream bytes and destination port,

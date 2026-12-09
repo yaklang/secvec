@@ -414,6 +414,52 @@ if flowRep.Attacker.IsAttacker {
 }
 ```
 
+### 5.4 外置数据集与免改代码自定义训练（`datasets/*.jsonl`）
+
+所有内置训练/基准数据均已外置为 `datasets/` 下的 JSONL 文件（通过 `go:embed` 打包进库），扩充或替换数据**无需修改 Go 代码**：
+
+```text
+datasets/
+├── payload/attacks.jsonl      # 268 条种子 → 16 类攻击（label/payload/split/group_key/...）
+├── payload/benign.jsonl       # 190 条锚点 → 11 类正常形态与难负例（is_hard_negative）
+├── flow/http_flows.jsonl      # 500 条 HTTP 双向报文（req/resp/req_class/resp_class/tfc_class）
+└── wire/wire_scenarios.jsonl  # 336 条传输层场景（wire.packets/tls/dns/session/raw_payload_*）
+```
+
+```bash
+# 使用外部数据集训练（目录下自动读取 payload/、flow/、wire/；默认 expand=true 做多态变体扩增）
+go run ./cmd/secvec-gen -data-dir ./datasets -out-dir /tmp/secvec-models -expand=true
+
+# 单独替换某一类数据（优先级高于 -data-dir 对应子目录）；同时禁用野生/OOD 增强数据
+go run ./cmd/secvec-gen -payload-data ./my_payloads.jsonl -flow-data ./my_flows/ \
+	-wild-data "" -ood-data none -out-dir ./assets
+```
+
+| CLI 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `-data-dir` | `""`（内置 embedded 语料） | 外置数据集根目录，包含 `payload/`、`flow/`、`wire/` |
+| `-payload-data` / `-flow-data` / `-wire-data` | `""` | 单文件或目录，优先级高于 `-data-dir` 对应子目录 |
+| `-wild-data` | `examples/datasets/wild_github_benchmark.jsonl` | 仅注入 `wild_train`；`""` / `none` 禁用 |
+| `-ood-data` | `examples/datasets/external_ood_train.jsonl` | 外部 OOD 去重训练集；`""` / `none` 禁用 |
+| `-out-dir` | `assets` | 模型输出目录（`*.svmodel`） |
+| `-expand` | `true` | 是否对 payload 种子做确定性多态扩增（URL 编码/大小写/空白/HTTP 参数视图） |
+
+```go
+// 程序化加载单文件或目录（目录内 *.jsonl 按文件名升序递归、确定性单协程加载）
+train, holdout, err := secvec.LoadPayloadDataset("datasets/payload",
+	secvec.DatasetLoadOptions{ExpandVariants: true, HoldoutModulo: 4})
+
+// 或直接读取 go:embed 内置语料，并自定义加载选项
+train, holdout, err = secvec.LoadPayloadDatasetFS(secvec.BuiltinDatasetFS(), "datasets/payload",
+	secvec.DatasetLoadOptions{ExpandVariants: false})
+reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold, err := secvec.LoadFlowDataset("datasets/flow", opts)
+wireTrain, wireHold, err := secvec.LoadWireDataset("datasets/wire", opts)
+```
+
+`group_key` 是**防模板泄露**的关键：同一 `group_key`（及其全部多态变体、HTTP Query/Body 参数视图）只会进入 Train 或 Holdout 之一；加载器会直接拒绝跨集冲突。未声明 `split` 且无 `group_key` 时，按 `HoldoutModulo`（默认 4）对每个类别的第 4/8/12… 个模板做确定性 Holdout 切分。含二进制字节的 payload 用 `payload_hex` 表达；Wire 原始流可用 `raw_payload_text`（UTF-8）/ `raw_payload_hex`（十六进制）/ `raw_payload`（base64）表达，三者 JSON 往返均无字段丢失。空行与 `#` / `//` 注释行会被跳过，单行上限 4 MiB。
+
+内置语料与磁盘 JSONL 逐条等价（标签、向量、难负例标记、Train/Holdout 切分完全一致，由 `TestDatasetDiskMatchesBuiltinSamples` 守护）。
+
 ---
 
 ## 6. 本机一键复现与验证命令清单

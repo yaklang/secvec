@@ -7,6 +7,7 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -65,11 +66,23 @@ func matchesClassDominantFeature(label string, p4 *secvec.PVec4x) bool {
 	}
 }
 
-// loadWildTrainSamples loads only the "wild_train" split from examples/datasets/wild_github_benchmark.jsonl
-// (leaving "wild_holdout" 100% untouched for zero-leak external evaluation), applies family-hygiene filtering
-// on raw multi-tag wordlists/CVEs, and stride-balances per-class counts so all sub-genres are represented evenly.
-func loadWildTrainSamples() ([]secvec.Sample, int) {
-	p := filepath.Join("examples", "datasets", "wild_github_benchmark.jsonl")
+// datasetDisabled reports whether a path selector disables optional augmentation data.
+func datasetDisabled(p string) bool {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "", "none", "off", "-":
+		return true
+	}
+	return false
+}
+
+// loadWildTrainSamples loads only the "wild_train" split from -wild-data
+// (examples/datasets/wild_github_benchmark.jsonl by default; leaving "wild_holdout" 100% untouched
+// for zero-leak external evaluation), applies family-hygiene filtering on raw multi-tag
+// wordlists/CVEs, and stride-balances per-class counts so all sub-genres are represented evenly.
+func loadWildTrainSamples(p string) ([]secvec.Sample, int) {
+	if datasetDisabled(p) {
+		return nil, 0
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, 0
@@ -159,10 +172,12 @@ type externalOODTrainEntry struct {
 }
 
 // loadExternalOODTrainSamples loads strictly deduplicated external OOD training samples from
-// examples/datasets/external_ood_train.jsonl, applying the same hygiene filtering as wild_train
-// and deterministic stride-capping at 160 samples per class.
-func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
-	p := filepath.Join("examples", "datasets", "external_ood_train.jsonl")
+// -ood-data (examples/datasets/external_ood_train.jsonl by default), applying the same hygiene
+// filtering as wild_train and deterministic stride-capping at 90 samples per class.
+func loadExternalOODTrainSamples(p string) ([]secvec.Sample, int) {
+	if datasetDisabled(p) {
+		return nil, 0
+	}
 	f, err := os.Open(p)
 	if err != nil {
 		return nil, 0
@@ -273,27 +288,100 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 	return out, totalOODRecords
 }
 
+// resolveDataPaths applies -data-dir defaults while letting -payload-data / -flow-data /
+// -wire-data override individual datasets. An empty result means "use the embedded corpus".
+func resolveDataPaths(dataDir, payloadData, flowData, wireData string) (string, string, string) {
+	if dataDir == "" {
+		return payloadData, flowData, wireData
+	}
+	if payloadData == "" {
+		payloadData = filepath.Join(dataDir, "payload")
+	}
+	if flowData == "" {
+		flowData = filepath.Join(dataDir, "flow")
+	}
+	if wireData == "" {
+		wireData = filepath.Join(dataDir, "wire")
+	}
+	return payloadData, flowData, wireData
+}
+
+func loadPayload(path string, opts secvec.DatasetLoadOptions) (train, holdout []secvec.Sample) {
+	var err error
+	if path == "" {
+		train, holdout, err = secvec.LoadPayloadDatasetFS(secvec.BuiltinDatasetFS(), "datasets/payload", opts)
+	} else {
+		train, holdout, err = secvec.LoadPayloadDataset(path, opts)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("load payload dataset: %v", err))
+	}
+	return train, holdout
+}
+
+func loadFlow(path string, opts secvec.DatasetLoadOptions) (reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold []secvec.Sample) {
+	var err error
+	if path == "" {
+		reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold, err = secvec.LoadFlowDatasetFS(secvec.BuiltinDatasetFS(), "datasets/flow", opts)
+	} else {
+		reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold, err = secvec.LoadFlowDataset(path, opts)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("load flow dataset: %v", err))
+	}
+	return
+}
+
+func loadWire(path string, opts secvec.DatasetLoadOptions) (train, holdout []secvec.Sample) {
+	var err error
+	if path == "" {
+		train, holdout, err = secvec.LoadWireDatasetFS(secvec.BuiltinDatasetFS(), "datasets/wire", opts)
+	} else {
+		train, holdout, err = secvec.LoadWireDataset(path, opts)
+	}
+	if err != nil {
+		panic(fmt.Sprintf("load wire dataset: %v", err))
+	}
+	return
+}
+
 func main() {
-	if err := os.MkdirAll("assets", 0755); err != nil {
+	dataDir := flag.String("data-dir", "", "external dataset root containing payload/, flow/, and wire/ (empty = embedded default corpus)")
+	payloadData := flag.String("payload-data", "", "payload *.jsonl file or directory (overrides -data-dir/payload)")
+	flowData := flag.String("flow-data", "", "HTTP flow *.jsonl file or directory (overrides -data-dir/flow)")
+	wireData := flag.String("wire-data", "", "transport wire *.jsonl file or directory (overrides -data-dir/wire)")
+	wildData := flag.String("wild-data", filepath.Join("examples", "datasets", "wild_github_benchmark.jsonl"), "wild GitHub benchmark *.jsonl for wild_train augmentation (\"\" or \"none\" disables)")
+	oodData := flag.String("ood-data", filepath.Join("examples", "datasets", "external_ood_train.jsonl"), "external OOD train *.jsonl augmentation (\"\" or \"none\" disables)")
+	outDir := flag.String("out-dir", "assets", "model output directory")
+	expand := flag.Bool("expand", true, "enable deterministic polymorphic payload expansion")
+	flag.Parse()
+
+	if err := os.MkdirAll(*outDir, 0755); err != nil {
 		panic(err)
+	}
+	opts := secvec.DatasetLoadOptions{ExpandVariants: *expand, HoldoutModulo: 4}
+	payloadPath, flowPath, wirePath := resolveDataPaths(*dataDir, *payloadData, *flowData, *wireData)
+	if *dataDir != "" || payloadPath != "" || flowPath != "" || wirePath != "" {
+		fmt.Printf("Dataset source: data-dir=%q payload=%q flow=%q wire=%q (expand=%v)\n",
+			*dataDir, payloadPath, flowPath, wirePath, *expand)
 	}
 
 	// ==================== 1. Payload Benchmark: 64d vs 128d vs 256d + Downgrade ====================
-	pTrain, pHold := secvec.BuildPayloadBenchmarkDataset()
-	wildTrain, totalWildSuite := loadWildTrainSamples()
+	pTrain, pHold := loadPayload(payloadPath, opts)
+	wildTrain, totalWildSuite := loadWildTrainSamples(*wildData)
 	if len(wildTrain) > 0 {
 		fmt.Printf("Augmented Payload Training Set with %d class-balanced wild GitHub/CRS/CVE samples (from %d wild benchmark records; wild_holdout strictly excluded)\n",
 			len(wildTrain), totalWildSuite)
 		pTrain = append(pTrain, wildTrain...)
 	}
-	oodTrain, totalOODSuite := loadExternalOODTrainSamples()
+	oodTrain, totalOODSuite := loadExternalOODTrainSamples(*oodData)
 	if len(oodTrain) > 0 {
 		fmt.Printf("Augmented Payload Training Set with %d class-balanced external OOD train samples (from %d zero-overlap records)\n",
 			len(oodTrain), totalOODSuite)
 		pTrain = append(pTrain, oodTrain...)
 	}
-	reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold := secvec.BuildFlowBenchmarkDataset()
-	wTrain, wHold := secvec.BuildWireBenchmarkDataset()
+	reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold := loadFlow(flowPath, opts)
+	wTrain, wHold := loadWire(wirePath, opts)
 	grandTotal := len(pTrain) + len(pHold) + len(reqTrain) + len(reqHold) + len(respTrain) + len(respHold) + len(tfcTrain) + len(tfcHold) + len(wTrain) + len(wHold)
 	fmt.Printf("Total Active Train+Holdout Suite: %d samples (+ %d Full Wild Benchmark) | Payload=%d (Train=%d, Holdout=%d, Zero Template Overlap)\n\n",
 		grandTotal, totalWildSuite, len(pTrain)+len(pHold), len(pTrain), len(pHold))
@@ -359,7 +447,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	pPath := filepath.Join("assets", "payload.svmodel")
+	pPath := filepath.Join(*outDir, "payload.svmodel")
 	if err := m128.SaveFile(pPath); err != nil {
 		panic(err)
 	}
@@ -385,7 +473,7 @@ func main() {
 				filename, rep.AllMacroF1, minMacroF1, rep.BenignFPR)
 			os.Exit(1)
 		}
-		out := filepath.Join("assets", filename)
+		out := filepath.Join(*outDir, filename)
 		if err := m.SaveFile(out); err != nil {
 			panic(err)
 		}
