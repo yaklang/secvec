@@ -1506,14 +1506,7 @@ func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte,
 			_, _ = eng.prog.ScanWithContext(b64Slice, b64Ctx, ws.scB64)
 		}
 	} else {
-		ws.cv.urlEncBytes = 0
-		ws.cv.nestedLayers = 0
-		ws.cv.hexUniEsc = 0
-		ws.cv.htmlEntCount = 0
-		ws.cv.commentHits = 0
-		ws.cv.nullBytes = 0
-		ws.cv.b64Len = 0
-		ws.cv.hasDecoded = false
+		ws.cv.reset()
 	}
 
 	populateGenreSignals(ws.lowBuf, seg, hasHigh, ws.scRaw.TotalFenceToggles, out)

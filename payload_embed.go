@@ -1061,14 +1061,7 @@ func evaluateSegmentVector(
 
 	if reuseCleanSummary {
 		ws.lowBuf = asciiLowerInto(ws.lowBuf, seg)
-		ws.cv.urlEncBytes = 0
-		ws.cv.nestedLayers = 0
-		ws.cv.hexUniEsc = 0
-		ws.cv.htmlEntCount = 0
-		ws.cv.commentHits = 0
-		ws.cv.nullBytes = 0
-		ws.cv.b64Len = 0
-		ws.cv.hasDecoded = false
+		ws.cv.reset()
 	} else {
 		_ = scanSegmentSummary(eng, ws, seg, sp, initCtx, outSum)
 	}

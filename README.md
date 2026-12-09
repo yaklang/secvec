@@ -41,6 +41,8 @@ SecVec solves this with a domain-native C99 + Go pipeline built on [`github.com/
 
 ## Data Scale, Taxonomy & Training
 
+The opt-in HTTP ingress example includes a trained, CPU-only WAF cascade. It scores parsed request fields individually and records whether the full 128d classifier ran. The accompanying corpus contains 400,000 fitting requests, 50,000 calibration requests, 50,000 route-held-out test requests and 30,063 external observations. Cross-source false positives limit its use for automatic blocking. [Serving and training example](examples/README.md#waf-ingress)
+
 - **Training Corpus**: **`188,213` payload training rows in the embedded weights** (`94,302` Attack/Recon `[50.1%]` vs `93,911` Benign/Crawler `[49.9%]`) assembled from HuggingFace public security datasets, WAF bypass corpora, real search/AI crawlers (`robots.txt`, `sitemap.xml`, `llms.txt`, `/.well-known/*`), scanner probes, and hard benign business genres (`.min.js`, polyglot source code, fenced Markdown blogs, regex/Suricata/YARA rules, configs/logs). This count includes repeated training rows. Rebuilding at this scale requires the additional training JSONL supplied to `-extra-corpus`.
 - **Taxonomy (`63` trained classes + open-set `UnknownUnclassified`)**:
   - **Payload (`29` + open-set)**: 17 CWE-mapped attack/recon classes (including `ReconScannerProbe` `CWE-200/T1595`) + 12 No-CWE benign anchors (including `BenignCrawlerBot`, `BenignRegexRule`, `BenignConfigLog`) + `UnknownUnclassified`.

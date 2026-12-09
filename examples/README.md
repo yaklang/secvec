@@ -84,3 +84,40 @@ CGO_ENABLED=1 go run ./examples/05_long_doc_and_waf_ndr
   2. **20KB 含 ```` ``` ```` 漏洞复现代码块的安全技术博客** → `SensitivityBalanced` 下 `FencedAttackRatio=1.00`，**零误报放行**（对比 `SensitivityStrict` 高敏告警）；
   3. **20KB 长文第 12 段夹带真实非围栏注入** → `AnalyzeDocument` 精确定位异常段落 `[ByteStart, ByteEnd)` 字节区间与触发规则链 `DominantChain` 并拦截；
   4. **60 RPS 正常 SPA 浏览器并发会话 vs 60 RPS 伪造浏览器 UA 的高频参数 Fuzz 扫描器** → `FlowAnalysisReport.Attacker` 精准区分正常高并发流量与 `WireHighFreqFuzzer` 攻击源。
+
+<a id="waf-ingress"></a>
+
+### 教程 06 · 用公开 HTTP 数据训练入口 WAF 分类器
+
+示例附带可直接加载的两阶段模型。在线只需要 HTTP 方法、原始请求目标、Content-Type 和请求体。快速阶段计算 80 个特征，超过门限才提取完整的 128 维请求特征并调用原生分类器。Go 服务在启动时调用一次 `secvec.DecodeWAFCascade(reader)`，多个 goroutine 可共享模型并调用 `PredictRequest(method, target, contentType, body)`。结果里的 `Escalated` 表示第二阶段已运行，`Anomalous` 是二元判定。离线校准门限在模型文件内。[模型](06_waf_request/waf-cascade.json)
+
+```sh
+go build -o /tmp/secvec-waf ./examples/06_waf_request
+printf '%s\n' '{"method":"GET","target":"/catalog?page=2","content_type":""}' |
+  /tmp/secvec-waf score -model examples/06_waf_request/waf-cascade.json
+```
+
+训练包中有四份 Parquet。每行包含来源、上游分区、标签、请求和路由组摘要、请求结构统计及 256 个 float32。前 64、128 维分别可用于两个前缀模型，128–191 为预留传输层坐标，192–255 为字节特征。快速模型的 80 维属于独立视图，前 64 个取自 192–255，另有 16 个方法、媒体类型、请求长度和查询统计。现有 Parquet 可以直接派生该视图。扩充站点、时间、会话或传输层数据时，应保留可用性标记，为新增视图重新校准门限。
+
+使用 Python 3.12，按 `sources.json` 中的版本、文件名和 SHA-256 准备本地输入。open-appsec 使用合法流量归档，WAMM 使用解压后的 `wamm.db`。构建的中间文件包含原始请求，输出目录只保留数值特征、结构及来源元数据。已有数据包可直接从训练步骤开始。[固定输入清单与署名](06_waf_request/sources.json)
+
+```sh
+example=examples/06_waf_request
+python3.12 -m venv /tmp/secvec-waf-venv
+py=/tmp/secvec-waf-venv/bin/python
+"$py" -m pip install -r "$example/requirements.txt"
+# INPUTS 为本地源数据目录，SCRATCH 为工作目录，DATA 为新的输出目录。
+for source in waf_v2 micro openappsec wamm; do
+  "$py" "$example/prepare.py" --inputs "$INPUTS" --scratch "$SCRATCH" --source "$source" || exit 1
+done
+for action in index pool encode publish; do
+  "$py" "$example/build.py" "$action" --scratch "$SCRATCH" --encoder /tmp/secvec-waf --out "$DATA" || exit 1
+done
+"$py" "$example/verify.py" --dataset "$DATA" --out "$DATA/audit.json"
+for head in linear native boosted fast; do
+  "$py" "$example/train.py" "$head" --dataset "$DATA" --out "$DATA/models" --encoder /tmp/secvec-waf || exit 1
+done
+"$py" "$example/cascade.py" --dataset "$DATA" --models "$DATA/models" --encoder /tmp/secvec-waf
+```
+
+训练只用训练分区，按路由组划分主数据，并验证同一请求、64/128/256 维输入均不跨分区。单模型阈值由校准集正常请求的千分之一误报预算确定，快速门限在校准集上保留至少 99% 的原生真阳性。外部评估覆盖 WAMM、上游 heldout 分区及单独留出的 open-appsec 抓包。原始标签包含生成和重标注样本。在本版的 WAMM 留出中，级联对 8,000 条正常请求误报 1,019 条，适合作为旁路标记，业务拦截阈值需要本地确认。训练采用 puyang2025 的 WAF Data v2、neuroX3 的 MicroData 合成子集和 open-appsec 的合法请求。WAMM 仅用于外部评估。各来源许可、原作者与派生方式见输入清单。[数据来源](06_waf_request/sources.json)
