@@ -1,0 +1,68 @@
+[
+  {
+    "id": "CtoXplt",
+    "repository": "https://huggingface.co/datasets/CtoXplt/XSSentitel",
+    "attribution": "CtoXplt/XSSentitel",
+    "publisher_license": "MIT",
+    "revision": "8c06529a417280a7138cedff8e4aebb95aebe8ee",
+    "files": [
+      {
+        "file": "XSS_dataset.csv",
+        "size": 1665313,
+        "sha256": "1890838860bc48b5e2522d6b6e5528ae52ebee0a1ba239e4a1856d1422444e92"
+      }
+    ],
+    "unit": "labelled text fragment",
+    "labels": "normal or XSS"
+  },
+  {
+    "id": "YangYang-Research",
+    "repository": "https://huggingface.co/datasets/YangYang-Research/web-attack-detection",
+    "attribution": "YangYang Research, web-attack-detection",
+    "publisher_license": "MIT",
+    "revision": "ed876f54831cc3ea599c782e9844145b81f60d9e",
+    "files": [
+      {
+        "file": "dataset.csv",
+        "size": 162322310,
+        "sha256": "d31cc6191584a0a5bf1d5495c9c6926a5708443b456b0e2b1dced5cee09daf7d"
+      }
+    ],
+    "unit": "labelled text fragment",
+    "labels": "normal or binary anomalous; family unavailable"
+  },
+  {
+    "id": "waf_v2",
+    "repository": "https://huggingface.co/datasets/puyang2025/waf_data_v2",
+    "revision": "b035dc17f875f1f732c10654709abed66a4e9742",
+    "attribution": "puyang2025, WAF Data v2",
+    "publisher_license": "MIT",
+    "selection": "Upstream binary HTTP labels. The heldout split contributes only to the external evaluation.",
+    "files": [
+      {
+        "upstream": "eval.parquet",
+        "local": "waf_v2/eval.parquet",
+        "bytes": 11204310,
+        "sha256": "911faa18eae10ce81b25e92ac947aed39eeb697ef6137c67700270143780c47f"
+      },
+      {
+        "upstream": "heldout.parquet",
+        "local": "waf_v2/heldout.parquet",
+        "bytes": 208828803,
+        "sha256": "8a9fb198761f9646cf346e465387a5da1ec26fe1057c69879e265f2b1980095b"
+      },
+      {
+        "upstream": "test.parquet",
+        "local": "waf_v2/test.parquet",
+        "bytes": 11181374,
+        "sha256": "5ca60150e6ee9f5140d2d86e70f183123c10eb55966b915a7817b78a84073a33"
+      },
+      {
+        "upstream": "train.parquet",
+        "local": "waf_v2/train.parquet",
+        "bytes": 80180766,
+        "sha256": "3e1f8bc6e3acfccf87218fc9e5272ff2218e808d7686c6ce461335c00a7a3fd6"
+      }
+    ]
+  }
+]

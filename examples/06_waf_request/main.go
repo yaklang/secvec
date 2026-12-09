@@ -211,7 +211,7 @@ func score(path string, in io.Reader, out io.Writer) error {
 		if err := json.Unmarshal(data, &header); err != nil {
 			return err
 		}
-		if header.Format == "secvec-waf-cascade-v1" || header.Format == "secvec-waf-cascade-v2" {
+		if header.Format == "secvec-waf-cascade-v1" || header.Format == "secvec-waf-cascade-v2" || header.Format == "secvec-waf-cascade-v3" {
 			m, err := secvec.DecodeWAFCascade(bytes.NewReader(data))
 			if err != nil {
 				return err
@@ -284,6 +284,47 @@ func requestFeatures(r *request, dim int) (secvec.PVec4x, error) {
 	return result, err
 }
 
+func encodeTextTerms(in io.Reader, out io.Writer, fieldStats bool) error {
+	dec := json.NewDecoder(bufio.NewReader(in))
+	var ids []uint16
+	var packed []byte
+	for {
+		var r request
+		if err := dec.Decode(&r); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
+			return err
+		}
+		if fieldStats {
+			v, err := secvec.EmbedWAFFieldStats(r.Method, r.Target, r.ContentType, r.Body)
+			if err != nil {
+				return err
+			}
+			packed = packed[:0]
+			for _, x := range v {
+				packed = binary.LittleEndian.AppendUint32(packed, math.Float32bits(x))
+			}
+			if _, err = out.Write(packed); err != nil {
+				return err
+			}
+			continue
+		}
+		var err error
+		ids, err = secvec.AppendWAFTextTerms(ids[:0], r.Method, r.Target, r.ContentType, r.Body)
+		if err != nil {
+			return err
+		}
+		packed = binary.LittleEndian.AppendUint16(packed[:0], uint16(len(ids)))
+		for _, id := range ids {
+			packed = binary.LittleEndian.AppendUint16(packed, id)
+		}
+		if _, err = out.Write(packed); err != nil {
+			return err
+		}
+	}
+}
+
 func run() error {
 	if len(os.Args) < 2 {
 		return errors.New("choose encode, encode-content, dimensions, content-dimensions, train, evaluate, score, or bench")
@@ -293,6 +334,8 @@ func run() error {
 	switch os.Args[1] {
 	case "bench":
 		return benchmark(os.Args[2:])
+	case "encode-text-terms", "encode-field-stats":
+		err = encodeTextTerms(os.Stdin, out, os.Args[1] == "encode-field-stats")
 	case "content-dimensions":
 		return json.NewEncoder(os.Stdout).Encode(secvec.WAFContentDimensions())
 	case "dimensions":

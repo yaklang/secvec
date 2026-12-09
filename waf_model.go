@@ -20,9 +20,42 @@ type WAFRequestModel struct {
 
 // Store shallow trees in breadth-first order. Each tree takes three comparisons.
 type wafTree struct {
-	features   [7]int
-	thresholds [7]float64
+	features   [7]uint16
+	thresholds [7]float32
 	leaves     [8]float64
+}
+
+type wafTreeJSON struct {
+	Features   []int     `json:"features"`
+	Thresholds []float64 `json:"thresholds"`
+	Leaves     []float64 `json:"leaves"`
+}
+
+func compileWAFTrees(doc []wafTreeJSON, dim int) ([]wafTree, error) {
+	if len(doc) == 0 {
+		return nil, errors.New("secvec: empty WAF tree ensemble")
+	}
+	result := make([]wafTree, len(doc))
+	for i, t := range doc {
+		if len(t.Features) != 7 || len(t.Thresholds) != 7 || len(t.Leaves) != 8 {
+			return nil, errors.New("secvec: invalid WAF tree depth")
+		}
+		for j, f := range t.Features {
+			if f < 0 || f >= dim {
+				return nil, errors.New("secvec: WAF tree feature out of range")
+			}
+			result[i].features[j] = uint16(f)
+			// The inputs are float32. Rounding a split down preserves exactly
+			// the result of comparing its float32 input to the original float64.
+			v := float32(t.Thresholds[j])
+			if float64(v) > t.Thresholds[j] {
+				v = math.Nextafter32(v, float32(math.Inf(-1)))
+			}
+			result[i].thresholds[j] = v
+		}
+		copy(result[i].leaves[:], t.Leaves)
+	}
+	return result, nil
 }
 
 // WAFVerdict contains the model's sigmoid score and the decision at its saved
@@ -35,19 +68,15 @@ type WAFVerdict struct {
 // DecodeWAFRequestModel loads a calibrated native, linear or depth-three boosted classifier.
 func DecodeWAFRequestModel(r io.Reader) (*WAFRequestModel, error) {
 	var doc struct {
-		FeatureView          string    `json:"feature_view"`
-		Native               []byte    `json:"svmodel"`
-		ProbabilityThreshold *float64  `json:"attack_probability_threshold"`
-		Format               string    `json:"format"`
-		Dimension            int       `json:"dimension"`
-		Weights              []float64 `json:"weights"`
-		Intercept            *float64  `json:"intercept"`
-		Threshold            *float64  `json:"logit_threshold"`
-		Trees                []struct {
-			Features   []int     `json:"features"`
-			Thresholds []float64 `json:"thresholds"`
-			Leaves     []float64 `json:"leaves"`
-		} `json:"trees"`
+		FeatureView          string        `json:"feature_view"`
+		Native               []byte        `json:"svmodel"`
+		ProbabilityThreshold *float64      `json:"attack_probability_threshold"`
+		Format               string        `json:"format"`
+		Dimension            int           `json:"dimension"`
+		Weights              []float64     `json:"weights"`
+		Intercept            *float64      `json:"intercept"`
+		Threshold            *float64      `json:"logit_threshold"`
+		Trees                []wafTreeJSON `json:"trees"`
 	}
 	if err := json.NewDecoder(r).Decode(&doc); err != nil {
 		return nil, err
@@ -109,16 +138,10 @@ func DecodeWAFRequestModel(r io.Reader) (*WAFRequestModel, error) {
 		if len(doc.Trees) == 0 || len(doc.Weights) != 0 {
 			return nil, errors.New("secvec: invalid WAF boosted head")
 		}
-		for _, t := range doc.Trees {
-			if len(t.Features) != 7 || len(t.Thresholds) != 7 || len(t.Leaves) != 8 {
-				return nil, errors.New("secvec: invalid WAF tree depth")
-			}
-			for _, i := range t.Features {
-				if i < 0 || i >= doc.Dimension {
-					return nil, errors.New("secvec: WAF tree feature out of range")
-				}
-			}
-			m.trees = append(m.trees, wafTree{[7]int(t.Features), [7]float64(t.Thresholds), [8]float64(t.Leaves)})
+		var err error
+		m.trees, err = compileWAFTrees(doc.Trees, doc.Dimension)
+		if err != nil {
+			return nil, err
 		}
 	default:
 		return nil, errors.New("secvec: unsupported WAF model format")
@@ -167,15 +190,19 @@ func (m *WAFRequestModel) logit(v []float32) float64 {
 	} else {
 		for i := range m.trees {
 			t := &m.trees[i]
-			slot := 0
-			for level := 0; level < 3; level++ {
-				right := float64(v[t.features[slot]]) > t.thresholds[slot]
-				slot = 2*slot + 1
-				if right {
-					slot++
-				}
+			slot := 1
+			if v[t.features[0]] > t.thresholds[0] {
+				slot = 2
 			}
-			logit += t.leaves[slot-7]
+			next := slot*2 + 1
+			if v[t.features[slot]] > t.thresholds[slot] {
+				next++
+			}
+			leaf := (next - 3) * 2
+			if v[t.features[next]] > t.thresholds[next] {
+				leaf++
+			}
+			logit += t.leaves[leaf]
 		}
 	}
 	return logit

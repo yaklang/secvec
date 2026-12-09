@@ -57,6 +57,28 @@ func containsFoldASCII(buf []byte, sub string) bool {
 	if m == 0 || len(buf) < m {
 		return false
 	}
+	// Most syntax needles contain a case-invariant delimiter. Byte search skips
+	// unrelated parts of a long field before doing the exact folded comparison.
+	if len(buf) >= 24 {
+		for anchor := m - 1; anchor >= 0; anchor-- {
+			ch := sub[anchor]
+			if ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' {
+				continue
+			}
+			for start := 0; start <= len(buf)-m; {
+				index := bytes.IndexByte(buf[start+anchor:len(buf)-m+anchor+1], ch)
+				if index < 0 {
+					return false
+				}
+				start += index
+				if hasPrefixFold(buf[start:], sub) {
+					return true
+				}
+				start++
+			}
+			return false
+		}
+	}
 	c0 := sub[0]
 	for i := 0; i <= len(buf)-m; i++ {
 		if toLowerASCII(buf[i]) != c0 {

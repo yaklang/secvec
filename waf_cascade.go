@@ -11,6 +11,7 @@ import (
 type WAFCascade struct {
 	gate, confirm, family, fastAccept, confirmBoost *WAFRequestModel
 	ordinary, fastReject                            float64
+	recall                                          *wafRecall
 }
 
 // WAFCascadeVerdict exposes whether the second stage ran. GateProbability is
@@ -22,10 +23,11 @@ type WAFCascadeVerdict struct {
 	RequestProbability float64 `json:"request_probability,omitempty"`
 }
 
-// DecodeWAFCascade loads either the original native cascade or the content-aware profile.
+// DecodeWAFCascade loads a versioned ingress profile and checks its stage layouts.
 func DecodeWAFCascade(r io.Reader) (*WAFCascade, error) {
 	var doc struct {
 		Format       string          `json:"format"`
+		Recall       *wafRecallJSON  `json:"recall"`
 		Gate         json.RawMessage `json:"gate"`
 		Confirm      json.RawMessage `json:"confirm"`
 		Family       json.RawMessage `json:"family"`
@@ -37,8 +39,11 @@ func DecodeWAFCascade(r io.Reader) (*WAFCascade, error) {
 	if err := json.NewDecoder(r).Decode(&doc); err != nil {
 		return nil, err
 	}
-	if doc.Format != "secvec-waf-cascade-v1" && doc.Format != "secvec-waf-cascade-v2" {
+	if doc.Format != "secvec-waf-cascade-v1" && doc.Format != "secvec-waf-cascade-v2" && doc.Format != "secvec-waf-cascade-v3" {
 		return nil, errors.New("secvec: unsupported WAF cascade")
+	}
+	if (doc.Format == "secvec-waf-cascade-v3") != (doc.Recall != nil) {
+		return nil, errors.New("secvec: WAF recall profile version mismatch")
 	}
 	gate, err := DecodeWAFRequestModel(bytes.NewReader(doc.Gate))
 	if err != nil {
@@ -74,6 +79,15 @@ func DecodeWAFCascade(r io.Reader) (*WAFCascade, error) {
 	if fast.view != wafFastContent || boost.view != wafRequestContent || doc.FastReject == nil || *doc.FastReject > fast.threshold {
 		return nil, errors.New("secvec: incompatible auxiliary WAF heads")
 	}
+	if doc.Recall != nil {
+		m.recall, err = compileWAFRecall(doc.Recall)
+		if err != nil {
+			return nil, err
+		}
+		if m.recall.nativeFloor > *doc.Ordinary {
+			return nil, errors.New("secvec: invalid WAF recovery threshold")
+		}
+	}
 	m.fastReject = *doc.FastReject
 	m.family, m.ordinary, m.fastAccept, m.confirmBoost = family, *doc.Ordinary, fast, boost
 	return m, nil
@@ -93,32 +107,48 @@ func (m *WAFCascade) PredictRequest(method, target, contentType string, body []b
 		fast := fastWAFVector(method, target, media, body, raw)
 		q := m.gate.logit(fast[:])
 		v := WAFCascadeVerdict{GateProbability: wafProbability(q)}
-		if q < m.gate.threshold {
-			return v, nil
+		opened := q >= m.gate.threshold
+		var c [DimWAFContent]float32
+		var fastScore float64
+		if opened {
+			c = contentVector(target, body)
+			if m.family.logit(c[:]) >= m.family.threshold {
+				v.Anomalous = true
+				return v, nil
+			}
+			var fastContent [DimFastWAFRequest + DimWAFContent]float32
+			copy(fastContent[:], fast[:])
+			copy(fastContent[DimFastWAFRequest:], c[:])
+			fastScore = m.fastAccept.logit(fastContent[:])
+			if fastScore >= m.fastAccept.threshold {
+				v.Anomalous = true
+				return v, nil
+			}
 		}
-		c := contentVector(target, body)
-		if m.family.logit(c[:]) >= m.family.threshold {
-			v.Anomalous = true
-			return v, nil
+		var recall wafRecallContext
+		if m.recall != nil {
+			recall = m.recall.inspect(target, body)
+			if recall.markup || recall.layout && m.recall.agrees(target, body, &fast, &c, opened, &recall.shape, m.recall.layout) {
+				v.Anomalous = true
+				return v, nil
+			}
 		}
-		var fastContent [DimFastWAFRequest + DimWAFContent]float32
-		copy(fastContent[:], fast[:])
-		copy(fastContent[DimFastWAFRequest:], c[:])
-		fastScore := m.fastAccept.logit(fastContent[:])
-		if fastScore >= m.fastAccept.threshold {
-			v.Anomalous = true
-			return v, nil
-		}
-		if fastScore < m.fastReject {
+		if !opened || fastScore < m.fastReject {
 			return v, nil
 		}
 		cutoff := m.ordinary
 		if corroboratedWAFContent(&c) {
 			cutoff = m.confirm.threshold
 		}
+		if recall.layout {
+			cutoff = min(cutoff, m.recall.nativeFloor)
+		}
 		request := EmbedRequest2x(raw)
 		p := float64(m.confirm.native.PredictFastSlice(request[:]).AttackProb)
 		v.Escalated, v.Anomalous, v.RequestProbability = true, p >= cutoff, p
+		if !v.Anomalous && recall.conditional && p >= m.recall.nativeFloor {
+			v.Anomalous = m.recall.agrees(target, body, &fast, &c, true, &recall.shape, m.recall.rescue)
+		}
 		if !v.Anomalous {
 			var full [DimPVec2x + DimWAFContent]float32
 			copy(full[:], request[:])

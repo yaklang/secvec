@@ -89,12 +89,12 @@ CGO_ENABLED=1 go run ./examples/05_long_doc_and_waf_ndr
 
 ### 教程 06 · 用公开 HTTP 数据训练入口 WAF 分类器
 
-入口 WAF 可以使用两份经过校准的模型。原配置使用 80 维快速门和 128 维原生复判。低误报配置在快速门放行后，额外从请求目标和正文提取 40 个内容特征，并结合原生分数和浅层树作二元判断。服务启动时用 `secvec.DecodeWAFCascade(reader)` 加载选定配置，多个 goroutine 可以共享模型。逐请求传入方法、原始请求目标、Content-Type 和请求体。结果中的 `Anomalous` 为最终判定，`Escalated` 表示是否执行完整复判，`RequestProbability` 是复判时的原生模型分数。两份配置在内部召回与跨来源误报之间的取舍见 PR 对照。[低误报配置](06_waf_request/waf-cascade-low-fp.json) · [原配置](06_waf_request/waf-cascade.json)
+入口 WAF 可以加载三份配置。召回增强配置在低误报模型上增加按字段学习的结构和文本证据，允许部分请求提前判定，并对达到原生分数要求的请求补充复判。原配置使用 80 维快速门和 128 维原生复判。低误报配置在快速门放行后，额外从请求目标和正文提取 40 个内容特征，并结合原生分数和浅层树作二元判断。服务启动时用 `secvec.DecodeWAFCascade(reader)` 加载选定配置，多个 goroutine 可以共享模型。逐请求传入方法、原始请求目标、Content-Type 和请求体。结果中的 `Anomalous` 为最终判定，`Escalated` 表示是否执行完整复判，`RequestProbability` 是复判时的原生模型分数。各配置的召回、误报与端到端延迟见 PR 对照。[召回增强配置](06_waf_request/waf-cascade-recall.json) · [低误报配置](06_waf_request/waf-cascade-low-fp.json) · [原配置](06_waf_request/waf-cascade.json)
 
 ```sh
 go build -o /tmp/secvec-waf ./examples/06_waf_request
 printf '%s\n' '{"method":"GET","target":"/catalog?page=2","content_type":""}' |
-  /tmp/secvec-waf score -model examples/06_waf_request/waf-cascade-low-fp.json
+  /tmp/secvec-waf score -model examples/06_waf_request/waf-cascade-recall.json
 ```
 
 训练包中有四份 Parquet。每行包含来源、上游分区、标签、请求和路由组摘要、请求结构统计及 256 个 float32。前 64、128 维分别可用于两个前缀模型，128–191 为预留传输层坐标，192–255 为字节特征。快速模型的 80 维属于独立视图，前 64 个取自 192–255，另有 16 个方法、媒体类型、请求长度和查询统计。现有 Parquet 可以直接派生该视图。扩充站点、时间、会话或传输层数据时，应保留可用性标记，为新增视图重新校准门限。
@@ -139,4 +139,21 @@ quality="$SCRATCH/waf-http-quality-v2"
 "$py" "$example/quality_data.py" --base "$DATA" --pool "$SCRATCH/pool.parquet" \
   --inputs "$INPUTS" --scratch "$SCRATCH/quality-stage" --out "$SCRATCH/rebuilt-quality" \
   --audit-source "$SCRATCH/wamm.parquet" --encoder /tmp/secvec-waf
+```
+
+
+召回增强配置使用额外的 11,511 条 HTTP 请求和 38,546 条带标签文本片段。数值包记录来源、分区、形态向量与稀疏字符特征。片段保留上游标签，独立 WAMM 抽样仅供评估。[召回增量包](datasets/waf-http-recall-v3.zip) · [固定来源](06_waf_request/recall-sources.json)
+
+```sh
+unzip examples/datasets/waf-http-recall-v3.zip -d "$SCRATCH"
+delta="$SCRATCH/waf-http-recall-v3"
+"$py" "$example/recall_data.py" --base "$DATA" --quality "$quality" --delta "$delta" \
+  --pool "$SCRATCH/pool.parquet" --quality-stage "$SCRATCH/quality-stage" \
+  --encoder /tmp/secvec-waf --out "$SCRATCH/recall-views"
+"$py" "$example/recall_train.py" --views "$SCRATCH/recall-views" --delta "$delta" \
+  --out "$SCRATCH/recall.json"
+"$py" "$example/recall_eval.py" --base "$DATA" --quality "$quality" --delta "$delta" \
+  --pool "$SCRATCH/pool.parquet" --quality-stage "$SCRATCH/quality-stage" \
+  --wamm-source "$SCRATCH/wamm.parquet" --waf-source "$SCRATCH/waf_v2.parquet" \
+  --encoder /tmp/secvec-waf --after "$SCRATCH/recall.json"
 ```

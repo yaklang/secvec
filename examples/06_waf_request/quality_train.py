@@ -272,6 +272,8 @@ def train(base, quality, encoder, out):
 
 
 def decisions(doc, x, f, c, p):
+    if doc["format"] == "secvec-waf-cascade-v3":
+        raise ValueError("v3 requires field-local inputs; use recall_eval.py")
     gate = tree_logits(doc["gate"], f) >= doc["gate"]["logit_threshold"]
     if doc["format"] == "secvec-waf-cascade-v1":
         return gate & (p >= doc["confirm"]["attack_probability_threshold"]), gate
