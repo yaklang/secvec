@@ -1291,7 +1291,11 @@ func evaluateSegmentVector(
 
 	// 27: prim_xss_tag_dom, 28: prim_xss_event_proto, 66: sub_xss_breakout, 67: sub_xss_dom_sink
 	xssTag := maxF32(getChain(ids.xssBreakoutTag), maxF32(getChain(ids.xssDangerTagSink), getChain(ids.xssScriptOpen)))
-	xssDom := maxF32(getChain(ids.xssDOMSink), getChain(ids.xssDirectCall))
+	xssDirect := getChain(ids.xssDirectCall)
+	if xssDirect > 0 && xssTag == 0 && getChain(ids.xssEventAttr) == 0 && (isCleanMinJS || isCleanSrcCode || outSum.docArticleSignal >= 0.50) {
+		xssDirect *= 0.15
+	}
+	xssDom := maxF32(getChain(ids.xssDOMSink), xssDirect)
 	xssPseudo := getChain(ids.xssPseudoProto)
 	if xssPseudo > 0 && xssTag == 0 && xssDom == 0 && getChain(ids.xssEventAttr) == 0 &&
 		spaces >= 3 && !bytes.ContainsAny(normView, "()<>=;`'\"%\\{}") &&
@@ -1312,12 +1316,12 @@ func evaluateSegmentVector(
 	v2[DimPrimXSSEventProto] = clamp01(float64(xssEv) + xssBigram*0.5)
 
 	// CRLF response/request splitting requires full 2-step completion (newline + HTTP header/request-line),
-	// preventing bare %0d%0a form newlines from triggering AtkCRLF!
+	// preventing bare %0d%0a form newlines from triggering AtkCRLF, while letting gopher:// SSRF keep AtkSSRF!
+	ssrfRaw := maxF32(getChain(ids.ssrfInternal), getChain(ids.ssrfDangerScheme))
 	crlfScore := getChain(ids.crlfSplit)
-	if crlfScore < 0.75 {
+	if crlfScore < 0.75 || ssrfRaw >= 0.85 {
 		crlfScore = 0
 	}
-	ssrfRaw := maxF32(getChain(ids.ssrfInternal), getChain(ids.ssrfDangerScheme))
 	var redirScore float32
 	if crlfScore < 0.70 && ssrfRaw < 0.70 && xssTag < 0.70 && xssDom < 0.70 {
 		redirScore = maxF32(getChain(ids.openRedirect), detectBareOpenRedirect(normView))

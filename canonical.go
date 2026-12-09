@@ -64,17 +64,25 @@ func hasEncodingTriggers(src []byte) bool {
 	n := len(src)
 	for i := 0; i < n; i++ {
 		switch src[i] {
-		case 0:
-			return true
+		case 0, 0xc0, 0xc1, 0xc4, 0xe2, 0xe5, 0xef:
+			if hasUTF8EvasionAt(src, i, n) || src[i] == 0 {
+				return true
+			}
 		case '%':
 			if i+2 < n && (unhex(src[i+1]) >= 0 && unhex(src[i+2]) >= 0 || src[i+1] == 'u' || src[i+1] == 'U') {
 				return true
 			}
 		case '\\':
-			if i+1 < n && (src[i+1] == '"' || src[i+1] == '/') {
+			if i+1 < n && (src[i+1] == '"' || src[i+1] == '/' || src[i+1] == '0' || src[i+1] == '\\' ||
+				isASCIIAlphaByte(src[i+1]) || (i+2 < n && isHexChar(src[i+1]) && isHexChar(src[i+2]))) {
 				return true
 			}
-			if i+3 < n && (src[i+1] == 'x' || src[i+1] == 'X' || src[i+1] == 'u' || src[i+1] == 'U') {
+		case '<':
+			if i+2 < n && (src[i+1] == 'x' || src[i+1] == 'y' || src[i+1] == 'z' || src[i+1] == 'X') && src[i+2] == '>' {
+				return true
+			}
+		case '\'', '"':
+			if i+1 < n && src[i+1] == src[i] {
 				return true
 			}
 		case '&':
@@ -100,14 +108,138 @@ func hasEncodingTriggers(src []byte) bool {
 	return false
 }
 
+func hasUTF8EvasionAt(src []byte, i, n int) bool {
+	b := src[i]
+	switch b {
+	case 0xc0, 0xc1:
+		return i+1 < n && src[i+1] >= 0x80 && src[i+1] <= 0xbf
+	case 0xc4:
+		return i+1 < n && (src[i+1] == 0x8a || src[i+1] == 0x8d)
+	case 0xe2:
+		if i+2 < n && src[i+1] == 0x80 {
+			b3 := src[i+2]
+			return (b3 >= 0x8b && b3 <= 0x8f) || (b3 >= 0xaa && b3 <= 0xae)
+		}
+	case 0xe5:
+		return i+2 < n && src[i+1] == 0x98 && (src[i+2] == 0x8a || src[i+2] == 0x8d)
+	case 0xef:
+		return i+2 < n && ((src[i+1] == 0xbf && src[i+2] == 0xbd) || (src[i+1] == 0xbb && src[i+2] == 0xbf))
+	}
+	return false
+}
+
+// isSplitURISchemeCtrl checks if a control byte (\t/\r/\n) at src[i] sits inside a browser-stripped
+// "javascript:" or "vbscript:" URI scheme (e.g. j\n\ravascript:, java\r\nscript\r\n:).
+func isSplitURISchemeCtrl(dst []byte, w int, src []byte, i, n int) bool {
+	if w == 0 || !isASCIIAlphaByte(dst[w-1]) {
+		return false
+	}
+	var word [16]byte
+	// Walk back over already-written alpha chars (up to 10)
+	back := w
+	for back > 0 && w-back < 10 && isASCIIAlphaByte(dst[back-1]) {
+		back--
+	}
+	wl := 0
+	for k := back; k < w && wl < 15; k++ {
+		word[wl] = toLowerASCII(dst[k])
+		wl++
+	}
+	// Walk forward skipping \t/\r/\n and collecting ASCII letters up to ':'
+	j := i
+	foundColon := false
+	for j < n && j-i < 24 && wl < 15 {
+		c := src[j]
+		if c == '\t' || c == '\r' || c == '\n' {
+			j++
+			continue
+		}
+		if c == ':' {
+			foundColon = true
+			break
+		}
+		if isASCIIAlphaByte(c) {
+			word[wl] = toLowerASCII(c)
+			wl++
+			j++
+			continue
+		}
+		break
+	}
+	if !foundColon {
+		return false
+	}
+	return bytes.Equal(word[:wl], []byte("javascript")) || bytes.Equal(word[:wl], []byte("vbscript"))
+}
+
+func isCSSHexEscapeAt(src []byte, i, n int) (byte, int, bool) {
+	if i+2 >= n || src[i] != '\\' {
+		return 0, 0, false
+	}
+	h1, h2 := unhex(src[i+1]), unhex(src[i+2])
+	if h1 < 0 || h2 < 0 {
+		return 0, 0, false
+	}
+	val := byte((h1 << 4) | h2)
+	if val < 0x20 || val > 0x7e {
+		return 0, 0, false
+	}
+	adv := 3
+	if i+3 < n && src[i+3] == ' ' {
+		adv = 4
+	}
+	return val, adv, true
+}
+
+func countConsecutiveCSSHex(src []byte, i, n int) int {
+	cnt := 0
+	pos := i
+	for pos < n && cnt < 4 {
+		_, adv, ok := isCSSHexEscapeAt(src, pos, n)
+		if !ok {
+			break
+		}
+		cnt++
+		pos += adv
+	}
+	return cnt
+}
+
 // decodePass performs one pass of URL (%XX, %u00XX, overlong UTF-8 %C0%AE/%C0%AF/%C0%A0, query '+'),
-// backslash (\xXX, \u00XX, octal \74..\176), HTML entity (&Tab;, &colon;, &#x6A;),
+// Unicode ZWSP/Bidi/U+FFFD stripping, Unicode CRLF truncation (%E5%98%8A/%8D),
+// backslash (\xXX, \u00XX, octal \74..\176, CSS \6A\61, \0, tag/shell unescape),
+// HTML entity (&Tab;, &colon;, &#x000006A;), dummy-tag stripping (<x>),
 // Log4j/EL lookup (${lower:x}, ${::-x}), and inline SQL comment (/**/ / /*!50000...*/) normalization.
 func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool) {
 	n := len(src)
 	w := 0
 	changed := false
 	convertQueryPlus := pass == 0 && bytes.IndexByte(src, ' ') < 0 && hasPctHexEscape(src)
+
+	// Pre-detect short non-JSON obfuscation splitting patterns (zero cost on long docs/JSON)
+	stripJSONSplit := false
+	stripShellDblBS := false
+	stripShellEmptyQ := false
+	stripEscELBraces := false
+	if n < 512 && n >= 10 {
+		if src[0] != '{' && src[0] != '[' && bytes.Count(src, []byte(`\",\"`)) >= 2 {
+			stripJSONSplit = true
+		}
+		if bytes.Contains(src, []byte(`$\{`)) && bytes.Contains(src, []byte(`::`)) {
+			stripEscELBraces = true
+		}
+		if bytes.IndexAny(src, ";|&{") >= 0 {
+			if bytes.Count(src, []byte(`\\`)) >= 4 {
+				stripShellDblBS = true
+			}
+			if bytes.Contains(src, []byte(`''`)) || bytes.Contains(src, []byte(`""`)) {
+				stripShellEmptyQ = true
+			}
+		}
+	}
+
+	inCSSHexRun := false
+	lastOpenTagW := -1
 	for i := 0; i < n && w < len(dst); {
 		b := src[i]
 		if b == 0 {
@@ -116,6 +248,7 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			w++
 			i++
 			changed = true
+			inCSSHexRun = false
 			continue
 		}
 		// Raw 2-byte overlong UTF-8 bypass (0xC0 0x80..0xBF -> ASCII 0x00..0x3F, 0xC1 0x80..0xBF -> 0x40..0x7F)
@@ -133,6 +266,56 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			w++
 			i += 2
 			changed = true
+			inCSSHexRun = false
+			continue
+		}
+		// UTF-8 CRLF truncation (U+010A/U+010D -> 0xC4 0x8A/8D; U+560A/U+560D -> 0xE5 0x98 0x8A/8D)
+		if b == 0xc4 && i+1 < n && (src[i+1] == 0x8a || src[i+1] == 0x8d) {
+			cv.hexUniEsc++
+			if src[i+1] == 0x8a {
+				dst[w] = '\n'
+			} else {
+				dst[w] = '\r'
+			}
+			w++
+			i += 2
+			changed = true
+			inCSSHexRun = false
+			continue
+		}
+		if b == 0xe5 && i+2 < n && src[i+1] == 0x98 && (src[i+2] == 0x8a || src[i+2] == 0x8d) {
+			cv.hexUniEsc++
+			if src[i+2] == 0x8a {
+				dst[w] = '\n'
+			} else {
+				dst[w] = '\r'
+			}
+			w++
+			i += 3
+			changed = true
+			inCSSHexRun = false
+			continue
+		}
+		// UTF-8 invisible evasion chars: ZWSP/ZWNJ/ZWJ/LRM/RLM/Bidi (E2 80 [8B..8F, AA..AE]), U+FFFD (EF BF BD), BOM (EF BB BF)
+		if b == 0xe2 && i+2 < n && src[i+1] == 0x80 && ((src[i+2] >= 0x8b && src[i+2] <= 0x8f) || (src[i+2] >= 0xaa && src[i+2] <= 0xae)) {
+			cv.hexUniEsc++
+			i += 3
+			changed = true
+			inCSSHexRun = false
+			continue
+		}
+		if b == 0xef && i+2 < n && ((src[i+1] == 0xbf && src[i+2] == 0xbd) || (src[i+1] == 0xbb && src[i+2] == 0xbf)) {
+			cv.hexUniEsc++
+			i += 3
+			changed = true
+			inCSSHexRun = false
+			continue
+		}
+		// Strip raw control chars (\t/\r/\n) splitting javascript:/vbscript: schemes (e.g. after pass-0 %0d%0a decode)
+		if (b == '\t' || b == '\r' || b == '\n') && isSplitURISchemeCtrl(dst, w, src, i, n) {
+			i++
+			changed = true
+			inCSSHexRun = false
 			continue
 		}
 		if convertQueryPlus && b == '+' {
@@ -140,10 +323,41 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			w++
 			i++
 			changed = true
+			inCSSHexRun = false
 			continue
 		}
+		// Strip HTML sanitizer-bypass dummy single-letter tags <x>/<y>/<z> embedded inside ASCII identifiers (e.g. o<x>nfocus=alert<x>(1))
+		if b == '<' && i+2 < n && w > 0 && isASCIIAlphaByte(dst[w-1]) &&
+			(toLowerASCII(src[i+1]) == 'x' || toLowerASCII(src[i+1]) == 'y' || toLowerASCII(src[i+1]) == 'z') && src[i+2] == '>' {
+			cv.hexUniEsc++
+			i += 3
+			changed = true
+			inCSSHexRun = false
+			continue
+		}
+		// Strip shell empty quotes '' / "" embedded between identifier/path chars (e.g. \c''\a""t, e''cho)
+		if stripShellEmptyQ && (b == '\'' || b == '"') && i+1 < n && src[i+1] == b &&
+			w > 0 && (isASCIIAlphaByte(dst[w-1]) || dst[w-1] == '/' || dst[w-1] == '*') {
+			cv.hexUniEsc++
+			i += 2
+			changed = true
+			inCSSHexRun = false
+			continue
+		}
+		// Strip non-JSON escaped quote-comma SQLi keyword splitting (e.g. un\",\"ion se\",\"lect)
+		if stripJSONSplit && b == '\\' && i+4 < n && w > 0 && isASCIIAlphaByte(dst[w-1]) &&
+			src[i+1] == '"' && src[i+2] == ',' && src[i+3] == '\\' && src[i+4] == '"' &&
+			i+5 < n && isASCIIAlphaByte(src[i+5]) {
+			cv.hexUniEsc++
+			i += 5
+			changed = true
+			inCSSHexRun = false
+			continue
+		}
+
 		// 1. Percent encoding %XX, Overlong UTF-8 %C0%AE/%C0%AF/%C0%A0/%C1%9C & IIS %u00XX
 		if b == '%' && i+2 < n {
+			inCSSHexRun = false
 			hi, lo := unhex(src[i+1]), unhex(src[i+2])
 			if hi >= 0 && lo >= 0 {
 				dec := byte((hi << 4) | lo)
@@ -188,7 +402,7 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 						changed = true
 						continue
 					}
-					if (nx == ':' || (w >= 4 && bytes.HasSuffix(dst[:w], []byte("java")) && hasPrefixFold(src[i+3:], "script"))) {
+					if nx == ':' || (w >= 4 && bytes.HasSuffix(dst[:w], []byte("java")) && hasPrefixFold(src[i+3:], "script")) {
 						i += 3
 						changed = true
 						continue
@@ -213,61 +427,115 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			}
 		}
 
-		// 2. JSON string quote/slash unescape (\" -> ", \/ -> /) & Backslash hex/unicode/octal escape (\xXX, \u00XX, \74..\176)
-		if b == '\\' && i+1 < n && pass == 0 && (src[i+1] == '"' || src[i+1] == '/') {
-			dst[w] = src[i+1]
-			w++
-			i += 2
-			changed = true
-			continue
-		}
-		if b == '\\' && i+2 < n {
-			if i+3 < n && (src[i+1] == 'x' || src[i+1] == 'X') {
-				hi, lo := unhex(src[i+2]), unhex(src[i+3])
-				if hi >= 0 && lo >= 0 {
-					cv.hexUniEsc++
-					dst[w] = toLowerASCII(byte((hi << 4) | lo))
-					w++
-					i += 4
-					changed = true
-					continue
-				}
+		// 2. Backslash escapes: literal \0 in words, tag \<char>, shell \\<char>, CSS \6A\61, JSON \" \/, \xXX, \u00XX, octal \74..\176
+		if b == '\\' && i+1 < n {
+			nx := src[i+1]
+			// Literal \0 inside ASCII keyword (e.g. <<scr\0ipt/src=...)
+			if nx == '0' && w > 0 && isASCIIAlphaByte(dst[w-1]) && i+2 < n && isASCIIAlphaByte(src[i+2]) {
+				cv.nullBytes++
+				i += 2
+				changed = true
+				inCSSHexRun = false
+				continue
 			}
-			if i+5 < n && (src[i+1] == 'u' || src[i+1] == 'U') {
-				h1, h2, h3, h4 := unhex(src[i+2]), unhex(src[i+3]), unhex(src[i+4]), unhex(src[i+5])
-				if h1 == 0 && h2 == 0 && h3 >= 0 && h4 >= 0 {
-					cv.hexUniEsc++
-					dst[w] = toLowerASCII(byte((h3 << 4) | h4))
-					w++
-					i += 6
-					changed = true
-					continue
-				}
-			}
-			// JS/Python octal ASCII escape: 3-digit \100..\176 (letters/symbols) or 2-digit \74 ('<'), \75 ('='), \76 ('>')
-			if i+3 < n && src[i+1] == '1' && src[i+2] >= '0' && src[i+2] <= '7' && src[i+3] >= '0' && src[i+3] <= '7' {
-				val := 64 + int(src[i+2]-'0')*8 + int(src[i+3]-'0')
-				if val >= 64 && val < 127 {
-					cv.hexUniEsc++
-					dst[w] = toLowerASCII(byte(val))
-					w++
-					i += 4
-					changed = true
-					continue
-				}
-			}
-			if src[i+1] == '7' && (src[i+2] == '4' || src[i+2] == '5' || src[i+2] == '6') {
-				val := 56 + int(src[i+2]-'0') // '<', '=', '>'
+			// CSS hex escape run (\6A\61\76\61\73\63\72\69\70\74 -> javascript)
+			if val, adv, ok := isCSSHexEscapeAt(src, i, n); ok && (inCSSHexRun || countConsecutiveCSSHex(src, i, n) >= 3) {
 				cv.hexUniEsc++
-				dst[w] = byte(val)
+				dst[w] = toLowerASCII(val)
 				w++
-				i += 3
+				i += adv
+				changed = true
+				inCSSHexRun = true
+				continue
+			}
+			inCSSHexRun = false
+			// Shell double-backslash letter/slash quoting (; c\\a\\t \\/\\e\\t\\c)
+			if stripShellDblBS && nx == '\\' && i+2 < n && (isASCIIAlphaByte(src[i+2]) || src[i+2] == '/') {
+				cv.hexUniEsc++
+				i += 2
 				changed = true
 				continue
 			}
+			// Shell single-backslash quoting inside {...} brace expansion (e.g. {\c''\a""t,/e''*?})
+			if stripShellEmptyQ && isASCIIAlphaByte(nx) && w > 0 && (dst[w-1] == '{' || dst[w-1] == ',' || isASCIIAlphaByte(dst[w-1])) {
+				cv.hexUniEsc++
+				i++
+				changed = true
+				continue
+			}
+			// Shell-escaped Log4j/EL braces ($\{::-j\} -> ${::-j})
+			if stripEscELBraces && (nx == '{' || nx == '}') {
+				cv.hexUniEsc++
+				dst[w] = nx
+				w++
+				i += 2
+				changed = true
+				continue
+			}
+			// Backslash-escaped tag letters inside short <tag...> (e.g. <s\Cr\ipt\>)
+			if lastOpenTagW >= 0 && w-lastOpenTagW <= 24 && (isASCIIAlphaByte(nx) || nx == '>') {
+				cv.hexUniEsc++
+				i++
+				changed = true
+				continue
+			}
+			if pass == 0 && (nx == '"' || nx == '/') {
+				dst[w] = nx
+				w++
+				i += 2
+				changed = true
+				continue
+			}
+			if i+2 < n {
+				if i+3 < n && (nx == 'x' || nx == 'X') {
+					hi, lo := unhex(src[i+2]), unhex(src[i+3])
+					if hi >= 0 && lo >= 0 {
+						cv.hexUniEsc++
+						dst[w] = toLowerASCII(byte((hi << 4) | lo))
+						w++
+						i += 4
+						changed = true
+						continue
+					}
+				}
+				if i+5 < n && (nx == 'u' || nx == 'U') {
+					h1, h2, h3, h4 := unhex(src[i+2]), unhex(src[i+3]), unhex(src[i+4]), unhex(src[i+5])
+					if h1 == 0 && h2 == 0 && h3 >= 0 && h4 >= 0 {
+						cv.hexUniEsc++
+						dst[w] = toLowerASCII(byte((h3 << 4) | h4))
+						w++
+						i += 6
+						changed = true
+						continue
+					}
+				}
+				// JS/Python octal ASCII escape: 3-digit \100..\176 (letters/symbols) or 2-digit \74 ('<'), \75 ('='), \76 ('>')
+				if i+3 < n && nx == '1' && src[i+2] >= '0' && src[i+2] <= '7' && src[i+3] >= '0' && src[i+3] <= '7' {
+					val := 64 + int(src[i+2]-'0')*8 + int(src[i+3]-'0')
+					if val >= 64 && val < 127 {
+						cv.hexUniEsc++
+						dst[w] = toLowerASCII(byte(val))
+						w++
+						i += 4
+						changed = true
+						continue
+					}
+				}
+				if nx == '7' && (src[i+2] == '4' || src[i+2] == '5' || src[i+2] == '6') {
+					val := 56 + int(src[i+2]-'0') // '<', '=', '>'
+					cv.hexUniEsc++
+					dst[w] = byte(val)
+					w++
+					i += 3
+					changed = true
+					continue
+				}
+			}
+		} else {
+			inCSSHexRun = false
 		}
 
-		// 3. HTML entities (&lt; &gt; &quot; &apos; &amp; &Tab; &NewLine; &colon; &#x000003c; &#60;)
+		// 3. HTML entities (&lt; &gt; &quot; &apos; &amp; &Tab; &NewLine; &colon; &#x000003c; &#000000000041)
 		if b == '&' && i+3 < n {
 			if dec, adv := tryDecodeHTMLEntity(src[i:]); adv > 0 {
 				cv.htmlEntCount++
@@ -345,7 +613,13 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			continue
 		}
 
-		dst[w] = toLowerASCII(b)
+		outB := toLowerASCII(b)
+		if outB == '<' {
+			lastOpenTagW = w
+		} else if outB == '>' || outB == ' ' || outB == '\n' {
+			lastOpenTagW = -1
+		}
+		dst[w] = outB
 		w++
 		i++
 	}
@@ -364,10 +638,13 @@ func hasPctHexEscape(src []byte) bool {
 func tryDecodeHTMLEntity(s []byte) (byte, int) {
 	if len(s) >= 4 && s[1] == '#' {
 		if s[2] == 'x' || s[2] == 'X' {
-			val := 0
 			j := 3
-			// Support leading zero padding like &#x000003C; (up to 12 hex digits) and HTML5 semicolon-less &#x6A
-			for j < len(s) && j < 15 && s[j] != ';' {
+			for j < len(s) && j < 40 && s[j] == '0' {
+				j++
+			}
+			sigStart := j
+			val := 0
+			for j < len(s) && j-sigStart < 6 && s[j] != ';' {
 				h := unhex(s[j])
 				if h < 0 {
 					break
@@ -387,9 +664,13 @@ func tryDecodeHTMLEntity(s []byte) (byte, int) {
 			}
 			return 0, 0
 		}
-		val := 0
 		j := 2
-		for j < len(s) && j < 12 && s[j] != ';' {
+		for j < len(s) && j < 40 && s[j] == '0' {
+			j++
+		}
+		sigStart := j
+		val := 0
+		for j < len(s) && j-sigStart < 6 && s[j] != ';' {
 			if s[j] < '0' || s[j] > '9' {
 				break
 			}
@@ -519,7 +800,10 @@ func canonicalizeSegmentWithMask(src []byte, encMask uint8, cv *canonicalView) {
 				cv.normLen = n2
 			} else {
 				cv.nestedLayers = 2
-				n3, _ := decodePass(cv.bufB[:n2], cv.normBuf[:], cv, 2)
+				n3, ch3 := decodePass(cv.bufB[:n2], cv.normBuf[:], cv, 2)
+				if ch3 {
+					cv.nestedLayers = 3
+				}
 				cv.normLen = n3
 			}
 		}

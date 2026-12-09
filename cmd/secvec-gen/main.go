@@ -324,6 +324,7 @@ func main() {
 	cfg128.PrototypesPerClass = 12
 	cfg128.ProtoMergeCosSim = 0.945
 	cfg128.ProtoSplitMinCos = 0.80
+	cfg128.ProtoMinClusterSize = 5
 	m128, err := secvec.Train(pTrain, cfg128)
 	if err != nil {
 		panic(err)
@@ -339,7 +340,7 @@ func main() {
 		pKeys = append(pKeys, k)
 	}
 	sort.Strings(pKeys)
-	fmt.Printf("Adaptive Self-Aggregating Quality Centers (128d): %d total across %d classes (max=12, mergeCos>=0.945, splitCos<0.80)\n",
+	fmt.Printf("Adaptive Self-Aggregating Quality Centers (128d): %d total across %d classes (max=12, mergeCos>=0.945, splitCos<0.80, minCluster=5)\n",
 		m128.TotalPrototypes(), len(pKeys))
 	for i, k := range pKeys {
 		fmt.Printf("  %-22s: %2d", k, pCounts[k])
