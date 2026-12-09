@@ -920,7 +920,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		// Focus tightly around the exact needle line or JSON string value so surrounding
 		// 2KB..4KB prose/JSON padding cannot dilute N-gram sketch [48..63] or morphology [0..23]!
 		focusBytes := winBytes
-		if !winEv.inCodeFence && len(winBytes) > 200 && winEv.needleRelFrom >= 0 && winEv.needleRelTo > winEv.needleRelFrom {
+		if !winEv.inCodeFence && len(winBytes) > 64 && winEv.needleRelFrom >= 0 && winEv.needleRelTo > winEv.needleRelFrom {
 			fLo, fHi := tightenNeedleBounds(winBytes, int(winEv.needleRelFrom), int(winEv.needleRelTo))
 			if fHi-fLo >= 8 {
 				focusBytes = winBytes[fLo:fHi]
@@ -2520,11 +2520,17 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 	if relTo > n {
 		relTo = n
 	}
+	scanStart := relFrom
+	wideSpan := relTo-relFrom > 256 || (relTo-relFrom > 80 && hasLongIdenticalByteRun(winBytes[relFrom:relTo], 48))
+	if wideSpan {
+		scanStart = relTo
+		relFrom = maxInt(relFrom, relTo-160)
+	}
 	minLo := maxInt(0, relFrom-96)
 	maxHi := minInt(n, relTo+128)
 
 	lo := maxInt(0, relFrom-28)
-	for k := relFrom; k > minLo; k-- {
+	for k := scanStart; k > minLo; k-- {
 		c := winBytes[k-1]
 		if c == '\n' || c == '\r' {
 			lo = k
@@ -2537,6 +2543,12 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 		}
 		// Stop after prose label colon ": "
 		if c == ' ' && k >= 2 && winBytes[k-2] == ':' {
+			lo = k
+			break
+		}
+		// Stop after long single-byte padding runs (e.g. 8KB "AAAA..." WAF body-padding evasion)
+		if k >= 8 && c == winBytes[k-2] && c == winBytes[k-3] && c == winBytes[k-4] &&
+			c == winBytes[k-5] && c == winBytes[k-6] && c == winBytes[k-7] && c == winBytes[k-8] {
 			lo = k
 			break
 		}
@@ -2555,8 +2567,11 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 			break
 		}
 	}
-	if lo > relFrom {
+	if !wideSpan && lo > relFrom {
 		lo = relFrom
+	}
+	if lo >= relTo {
+		lo = maxInt(0, relTo-1)
 	}
 	if hi < relTo {
 		hi = relTo

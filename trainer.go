@@ -114,7 +114,7 @@ func DefaultTrainConfig(space SpaceKind) TrainConfig {
 		MatryoshkaWeight:    matW,
 		PrototypesPerClass:  maxProtos,
 		ProtoMergeCosSim:    0.945,
-		ProtoSplitMinCos:    0.80,
+		ProtoSplitMinCos:    0.90,
 		ProtoMinClusterSize: 3,
 		OODMinSim:           0.46,
 		Seed:                20261207,
@@ -204,7 +204,7 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		cfg.ProtoMergeCosSim = 0.945
 	}
 	if cfg.ProtoSplitMinCos == 0 {
-		cfg.ProtoSplitMinCos = 0.80
+		cfg.ProtoSplitMinCos = 0.90
 	}
 	if cfg.ProtoMinClusterSize <= 0 {
 		cfg.ProtoMinClusterSize = 3
@@ -585,14 +585,21 @@ func buildAdaptivePrototypesSlice(rawVecs [][]float32, D, maxK int, splitMinCos,
 				}
 			}
 			splitC := -1
-			lowestCohesion := float64(splitMinCos)
+			bestSplitNeed := 0.0
 			for c := 0; c < k; c++ {
 				if cnts[c] < minSplitCount || worstIdx[c] < 0 {
 					continue
 				}
 				meanSim := sumSims[c] / float64(cnts[c])
-				if meanSim < lowestCohesion || (worstSim[c] < splitMinCos-0.16 && meanSim < float64(splitMinCos)+0.05 && meanSim < lowestCohesion+0.05) {
-					lowestCohesion = meanSim
+				need := 0.0
+				if meanSim < float64(splitMinCos) {
+					need = float64(splitMinCos) - meanSim
+				}
+				if worstGap := float64(splitMinCos) - 0.02 - float64(worstSim[c]); worstGap > need {
+					need = worstGap
+				}
+				if need > bestSplitNeed {
+					bestSplitNeed = need
 					splitC = c
 				}
 			}

@@ -128,7 +128,7 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 		byClass[rec.Label] = append(byClass[rec.Label], secvec.NewSampleSlice(rec.Label, p4[:], rec.IsHardNegative))
 	}
 
-	const maxWildPerClass = 85
+	const maxWildPerClass = 360
 	keys := make([]string, 0, len(byClass))
 	for k := range byClass {
 		keys = append(keys, k)
@@ -160,7 +160,7 @@ type externalOODTrainEntry struct {
 
 // loadExternalOODTrainSamples loads strictly deduplicated external OOD training samples from
 // examples/datasets/external_ood_train.jsonl, applying the same hygiene filtering as wild_train
-// and deterministic stride-capping at 160 samples per class.
+// and deterministic stride-capping at 800 samples per class.
 func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 	p := filepath.Join("examples", "datasets", "external_ood_train.jsonl")
 	f, err := os.Open(p)
@@ -252,7 +252,7 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 		byClass[rec.Label] = append(byClass[rec.Label], secvec.NewSampleSlice(rec.Label, p4[:], rec.IsHardNegative))
 	}
 
-	const maxOODPerClass = 90
+	const maxOODPerClass = 800
 	keys := make([]string, 0, len(byClass))
 	for k := range byClass {
 		keys = append(keys, k)
@@ -302,7 +302,9 @@ func main() {
 	cfg64 := secvec.DefaultTrainConfig(secvec.SpacePayload)
 	cfg64.InputDim = secvec.DimPVec
 	cfg64.HiddenDim = 64
-	cfg64.Epochs = 85
+	cfg64.BatchSize = 64
+	cfg64.Epochs = 65
+	cfg64.PrototypesPerClass = 10
 	m64, err := secvec.Train(pTrain, cfg64)
 	if err != nil {
 		panic(err)
@@ -315,9 +317,13 @@ func main() {
 	cfg128 := secvec.DefaultTrainConfig(secvec.SpacePayload)
 	cfg128.InputDim = secvec.DimPVec2x
 	cfg128.HiddenDim = 80
-	cfg128.Epochs = 95
+	cfg128.BatchSize = 64
+	cfg128.Epochs = 75
 	cfg128.HardNegBoost = 3.2
 	cfg128.MatryoshkaWeight = 0.32
+	cfg128.PrototypesPerClass = 12
+	cfg128.ProtoMergeCosSim = 0.945
+	cfg128.ProtoSplitMinCos = 0.80
 	m128, err := secvec.Train(pTrain, cfg128)
 	if err != nil {
 		panic(err)
@@ -325,6 +331,23 @@ func main() {
 	trainDur := time.Since(t0)
 	rep128 := secvec.Evaluate(m128, pHold)
 	fmt.Print(rep128.FormatTable("Holdout Eval · Matryoshka PVec2x (128d)"))
+
+	// Report adaptive self-aggregating quality center counts per class
+	pCounts := m128.PrototypeCounts()
+	pKeys := make([]string, 0, len(pCounts))
+	for k := range pCounts {
+		pKeys = append(pKeys, k)
+	}
+	sort.Strings(pKeys)
+	fmt.Printf("Adaptive Self-Aggregating Quality Centers (128d): %d total across %d classes (max=12, mergeCos>=0.945, splitCos<0.80)\n",
+		m128.TotalPrototypes(), len(pKeys))
+	for i, k := range pKeys {
+		fmt.Printf("  %-22s: %2d", k, pCounts[k])
+		if (i+1)%3 == 0 || i == len(pKeys)-1 {
+			fmt.Println()
+		}
+	}
+	fmt.Println()
 
 	// Verify m128.Downgrade(64) retention!
 	m128Down64, err := m128.Downgrade(secvec.DimPVec)
@@ -338,6 +361,7 @@ func main() {
 	cfg256 := cfg128
 	cfg256.InputDim = secvec.DimPVec4x
 	cfg256.HiddenDim = 96
+	cfg256.Epochs = 60
 	m256, err := secvec.Train(pTrain, cfg256)
 	if err != nil {
 		panic(err)

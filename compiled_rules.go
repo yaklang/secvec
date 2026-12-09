@@ -47,6 +47,7 @@ type payloadChainIDs struct {
 	xssEventAttr      ragel.ChainID
 	xssPseudoProto    ragel.ChainID
 	xssDOMSink        ragel.ChainID
+	xssDirectCall     ragel.ChainID
 	cmdShellExec      ragel.ChainID
 	cmdSubshell       ragel.ChainID
 	cmdUnixDirect     ragel.ChainID
@@ -510,8 +511,9 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 
 	opXSSBreakout := b.Cat(CatMarkupTag, safeLitGroup(b,
 		"\"><", "'><", "\" on", "' on", "/onload=", "/onerror=", "/ontoggle=",
-		"';alert(", "\";alert(", "';confirm(", "\";confirm(", "string.fromcharcode(",
-		"</script>", "</textarea>", "</title>", "</style>", "--><", "javascript:"))
+		"';alert(", "\";alert(", "';confirm(", "\";confirm(", "';prompt(", "\";prompt(",
+		"'-alert(", "\"-alert(", "'-confirm(", "'-prompt(", "; alert(", "string.fromcharcode(",
+		"</script>", "</textarea>", "</title>", "</style>", "--><"))
 	opXSSScriptOpen := b.Cat(CatMarkupTag, safeLitGroup(b,
 		"<script>", "<script ", "<script/", "<script\t", "<script\n"))
 	opXSSDangerTag := b.Cat(CatMarkupTag, ragel.Alt(
@@ -533,11 +535,19 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 			"=alert(", "=confirm(", "=prompt(")))
 	opXSSProto := b.Cat(CatEventProto, safeLitGroup(b,
 		"javascript:", "vbscript:", "data:text/html"))
+	opXSSDirectCall := b.Cat(CatEventProto, safeLitGroup(b,
+		"document?.cookie", "document[\"cookie", "document['cookie",
+		"alert.call(", "alert.apply(", "confirm.call(", "confirm.apply(", "prompt.call(", "prompt.apply(",
+		"alert?.(", "confirm?.(", "prompt?.("))
 	opDOMSource := b.Cat(CatEventProto, safeLitGroup(b,
-		"document.cookie", "document.domain", "document.write", "window.location",
+		"document.cookie", "document?.cookie", "document[\"cookie", "document['cookie",
+		"document.domain", "document.write", "window.location",
 		"location.href", "location.search", "location.hash", ".innerhtml", ".outerhtml", "srcdoc="))
 	opXSSJSSink := b.Cat(CatJSCodeStruct, safeLitGroup(b,
-		"alert(", "alert`", "confirm(", "prompt(", "eval(", "settimeout(", "setinterval(",
+		"alert(", "alert`", "alert?.(", "alert.call(", "alert.apply(",
+		"confirm(", "confirm`", "confirm.call(", "confirm.apply(",
+		"prompt(", "prompt`", "prompt.call(", "prompt.apply(",
+		"eval(", "eval.apply", "settimeout(", "setinterval(",
 		"fromcharcode", "atob(", "fetch(", "xmlhttprequest", "</script>", "onerror="))
 
 	opShellSep := b.Cat(CatShellMetaBin, safeLitGroup(b,
@@ -561,14 +571,14 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 			";id;", ";id|", ";id&", ";id\n", ";id)", "|id;", "|id|", "|id&", "|id\n", "|id)",
 			"`id`", "$(id)", "$(curl", "$(wget", "$(bash", "$(cat ", "$(sh ", ";whoami", "|whoami", "&&whoami", "||whoami", "& whoami", "`whoami`", "$(whoami)",
 			";uname", "|uname", "&&uname", ";pwd", "|pwd",
-			";ls ", ";ls;", "|ls ", "|ls;", ";env;", ";env ", "|env;", "|env ",
+			";ls ", ";ls;", "|ls ", "|ls;", "&& ls ", "; ls ", "| ls ", ";env;", ";env ", "|env;", "|env ",
 			"|cat ", ";cat ", "&&cat ", ";sh ", "|sh ", ";nc ", "|nc "),
 	))
 	opCmdWord := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"whoami", "uname", "ifconfig", "ipconfig", "netstat", "nslookup",
 		"curl ", "wget ", "ncat ", "socat ", "bash ", "powershell", "pwsh",
 		"cmd.exe", "certutil", "bitsadmin", "chmod ", "chown ", "python", "perl -e", "php -r",
-		"cat /", "head /", "tail /", "ping -c", "ping -n"))
+		"ls /", "cat /", "head /", "tail /", "ping -c", "ping -n"))
 	opCmdWinBin := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"cmd.exe", "cmd /c", "powershell", "pwsh", "certutil", "bitsadmin",
 		"mshta", "rundll32", "regsvr32", "wmic ", "%comspec%"))
@@ -597,7 +607,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	))
 	opSSRFDangerScheme := b.Cat(CatEventProto, safeLitGroup(b,
 		"gopher://", "dict://", "file:///", "file://localhost", "phar://",
-		"expect://", "tftp://", "jar:http", "jar:file", "netdoc://", "ldap://127.", "rmi://127."))
+		"expect://", "tftp://", "sftp://", "ldap://", "ldaps://", "rmi://", "jar:http", "jar:file", "netdoc://"))
 	opOpenRedirect := b.Cat(CatEventProto, ragel.Alt(
 		reAtom(b, `=//[a-z0-9][a-z0-9.-]{1,60}\.[a-z0-9]{2}`),
 		reAtom(b, `=/https?://`),
@@ -615,12 +625,14 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"{{0", "{{1", "{{2", "{{3", "{{4", "{{5", "{{6", "{{7", "{{8", "{{9",
 		"{{'", "{{\"", "{{_", "{{ ", "{{[", "{{(",
 		"{{a", "{{b", "{{c", "{{d", "{{e", "{{f", "{{g", "{{h", "{{i", "{{l", "{{m", "{{n", "{{o", "{{p", "{{r", "{{s", "{{t", "{{u", "{{v", "{{w", "{{x",
-		"{% ", "${1", "${2", "${7", "${t(", "${java", "#{1", "#{7", "<#assign", "<#import", "<%=", "@(7", "@(1+"))
+		"{% ", "${1", "${2", "${7", "${t(", "${java", "${class.", "{$smarty", "#{1", "#{7", "*{1", "*{7", "<#assign", "<#import", "<%=", "@(7", "@(1+"))
 	opSSTIClose := b.Cat(CatTemplateJNDI, safeLitGroup(b,
-		"7*7", "7*'7'", "1+2)", "0}}", "1}}", "2}}", "3}}", "4}}", "5}}", "6}}", "7}}", "8}}", "9}}", ")}}", "]}}", "'}}", "\"}}", " }}", " %}", " %>"))
+		"7*7", "7*'7'", "1+1}", "1*1}", "1+2)", "self}}", "config}}", "request}}",
+		"0}}", "1}}", "2}}", "3}}", "4}}", "5}}", "6}}", "7}}", "8}}", "9}}", ")}}", "]}}", "'}}", "\"}}", " }}", " %}", " %>"))
 	opSSTIGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
-		"__import__", "_templatereference", ".subclasses(", ".class.", "app.request", "|join(", "|filter(", "|map(", "config.items", "config.iteritems",
+		"__import__", "_templatereference", ".subclasses(", ".class.", "getclassloader", "{$smarty.",
+		"app.request", "|join(", "|filter(", "|map(", "config.items", "config.iteritems",
 		".popen(", "os.popen", "lipsum", "cycler", "joiner", "hex_decode(",
 		"|attr(", "freemarker.template", "java.lang.runtime", "processbuilder", "getruntime()", "execsync("))
 
@@ -652,7 +664,9 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"\"$where\"", "'$where'", "$where:", "\"$regex\"", "[$regex]", "$regex:",
 		"\"$nin\"", "[$nin]", "$nin:", "$elemmatch", "$comment",
 		"\"$or\"", "[$or]", "$or:", "\"$and\"", "[$and]", "$and:",
-		"__schema", "__type", "introspectionquery", "*)(&", "*)(|", "*)(u", "*)(c", "*)(o", ")(cn=", ")(uid=", ")(objectclass=", "(|(objectclass="))
+		"|| 1==1", "||1==1", ";return true", "db.injection",
+		"__schema", "__type", "introspectionquery",
+		"*)(", "*)(&", "*)(|", ")(&(", ")(|(", "(&(uid=", "(&(|", "userpassword=", ")(cn=", ")(uid=", ")(objectclass=", "(|(objectclass="))
 
 	opWebShellExec := b.Cat(CatJSCodeStruct, safeLitGroup(b,
 		"eval(", "assert(", "system(", "passthru(", "shell_exec(", "popen(", "proc_open(",
@@ -664,14 +678,18 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"$_post", "$_get", "$_request", "$_cookie", "$_server", "$_files", "$globals", "php://input",
 		"getparameter(", "request.item", "request.form", "request.querystring"))
 
-	opCRLF := b.Cat(CatEncodeComment, safeLitGroup(b,
-		"%0d%0a", "%0a%0d", "%0a%0a", "%250d%250a", "%e5%98%8a", "%e5%98%8d",
-		"\r\nset-cookie:", "\r\nlocation:", "\r\nhttp/1.1 ",
-		"\rset-cookie:", "\rlocation:",
-		"\nset-cookie:", "\nlocation:", "\nrefresh:", "\ncontent-type:", "\ncontent-length:"))
+	opCRLFPrefix := b.Cat(CatEncodeComment, safeLitGroup(b,
+		"%0d%0a", "%0a%0d", "%0a%0a", "%250d%250a", "%e5%98%8a", "%e5%98%8d"))
+	opCRLFDirect := b.Cat(CatEncodeComment, safeLitGroup(b,
+		"\r\nset-cookie:", "\r\nlocation:", "\r\nhttp/1.1 ", "\r\npost /", "\r\nget /", "\r\nhead ",
+		"\r\nrefresh:", "\r\ncontent-type:", "\r\ncontent-length:", "\r\nx-xss-protection:", "\r\naccess-control-allow-origin:",
+		"\rset-cookie:", "\rlocation:", "\rpost /", "\rget /", "\rhead ",
+		"\nset-cookie:", "\nlocation:", "\nrefresh:", "\ncontent-type:", "\ncontent-length:",
+		"\nx-xss-protection:", "\naccess-control-allow-origin:", "\nhttp/1.1 ",
+		"\npost /", "\nget /", "\nhead "))
 	opCRLFHdr := b.Cat(CatEncodeComment, safeLitGroup(b,
 		"set-cookie:", "location:", "refresh:", "content-type:", "content-length:",
-		"x-xss-protection:", "access-control-allow-origin:", "http/1.1 "))
+		"x-xss-protection:", "access-control-allow-origin:", "http/1.1 ", "post / http/1.", "get / http/1.", "head http://"))
 
 	opJWTTamper := b.Cat(CatEncodeComment, ragel.Alt(
 		safeLitGroup(b, "eyjhbgcioijub25l", "eyjhbgcioijot05f"),
@@ -738,6 +756,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	ids.xssPseudoProto = b.Chain("xss_pseudo_proto", CatEventProto, ragel.Step(opXSSProto))
 	ids.xssDOMSink = b.Chain("xss_dom_sink", CatEventProto,
 		ragel.Step(opDOMSource), ragel.Gap(80), ragel.Step(ragel.Alt(opXSSJSSink, opXSSProto)))
+	ids.xssDirectCall = b.Chain("xss_direct_call", CatEventProto, ragel.Step(opXSSDirectCall))
 
 	ids.cmdShellExec = b.Chain("cmd_shell_exec", CatShellMetaBin,
 		ragel.Step(ragel.Alt(opCmdGlued, ragel.Seq(opShellSep, ragel.Gap(24), ragel.Alt(opCmdWord, opCmdUnixBin)))))
@@ -782,7 +801,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	ids.webshellExecBare = b.Chain("webshell_exec_bare", CatJSCodeStruct, ragel.Step(opWebShellExec))
 
 	ids.crlfSplit = b.Chain("crlf_header_split", CatEncodeComment,
-		ragel.Step(opCRLF), ragel.Gap(20), ragel.Opt(opCRLFHdr))
+		ragel.Step(ragel.Alt(opCRLFDirect, ragel.Seq(opCRLFPrefix, ragel.Gap(24), opCRLFHdr))))
 	ids.authJWTTamper = b.Chain("auth_jwt_tamper", CatEncodeComment, ragel.Step(opJWTTamper))
 
 	ids.promptDirect = b.Chain("prompt_inj_direct", CatDocProseStruct, ragel.Step(opPromptDirect))
@@ -1010,7 +1029,8 @@ func encodingTriggerKindAt(src []byte, i, n int) uint8 {
 	case '&':
 		if i+3 < n {
 			nx := src[i+1]
-			if nx == '#' || nx == 'l' || nx == 'L' || nx == 'g' || nx == 'G' || nx == 'q' || nx == 'Q' || nx == 'a' || nx == 'A' {
+			if nx == '#' || nx == 'l' || nx == 'L' || nx == 'g' || nx == 'G' || nx == 'q' || nx == 'Q' || nx == 'a' || nx == 'A' ||
+				nx == 't' || nx == 'T' || nx == 'n' || nx == 'N' || nx == 'c' || nx == 'C' || nx == 's' || nx == 'S' || nx == 'r' || nx == 'R' {
 				return encKindEscape
 			}
 		}

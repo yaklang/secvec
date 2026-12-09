@@ -893,16 +893,19 @@ func evaluateSegmentVector(
 		profile != SensitivityStrict
 
 	outerJSON := isCleanOuterJSON(fullDoc)
+	decEscOrEncAttack := ws.cv.hasDecoded && (startsWithMarkupEscape(ws.cv.normBuf[:ws.cv.normLen]) ||
+		(ws.cv.urlEncBytes >= 9 && float64(ws.cv.urlEncBytes)/math.Max(float64(len(seg)), 1.0) >= 0.12))
 	codeBalanceOK := lexClean || len(seg) >= 384 || (len(seg) >= 160 && docBracketImb <= 6)
-	isCleanMinJS := !outerJSON && codeBalanceOK && !outSum.hardExploit && outSum.packerSignal < 0.45 && outSum.webshellInSignal < 0.55 &&
+	isCleanMinJS := !outerJSON && !decEscOrEncAttack && codeBalanceOK && !outSum.hardExploit && outSum.packerSignal < 0.45 && outSum.webshellInSignal < 0.55 &&
 		outSum.minJSSignal >= 0.48 && len(seg) >= 70 && !startsWithMarkupEscape(seg)
-	isCleanSrcCode := !outerJSON && codeBalanceOK && !outSum.hardExploit && outSum.packerSignal < 0.45 && outSum.webshellInSignal < 0.55 &&
+	isCleanSrcCode := !outerJSON && !decEscOrEncAttack && codeBalanceOK && !outSum.hardExploit && outSum.packerSignal < 0.45 && outSum.webshellInSignal < 0.55 &&
 		outSum.sourceCodeSignal >= 0.48 && len(seg) >= 48 && !startsWithMarkupEscape(seg)
 
 	// If a >360B single-segment prose/JSON carries a localized unfenced exploit needle, focus morphology on the needle!
 	morphSrc := seg
-	if allowNeedleFocus && len(seg) > 360 && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc &&
-		outSum.unfencedAtkScore >= 0.72 && outSum.needleRelFrom >= 0 && outSum.needleRelTo > outSum.needleRelFrom {
+	if allowNeedleFocus && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc &&
+		outSum.unfencedAtkScore >= 0.72 && outSum.needleRelFrom >= 0 && outSum.needleRelTo > outSum.needleRelFrom &&
+		(len(seg) > 360 || (len(seg) > 96 && hasLongIdenticalByteRun(seg, 48))) {
 		fLo, fHi := tightenNeedleBounds(seg, int(outSum.needleRelFrom), int(outSum.needleRelTo))
 		if fHi-fLo >= 8 {
 			morphSrc = seg[fLo:fHi]
@@ -1260,7 +1263,7 @@ func evaluateSegmentVector(
 	stackDML := getChain(ids.sqlStackedDML)
 	mutDML := getChain(ids.sqlMutateTarget)
 	sqlDML := clamp01(math.Max(float64(maxF32(unionScore, stackDML)), float64(maxF32(selFrom, mutDML))) + sqlBigram)
-	if (proseLike || cleanURIOrMail) && unionScore < 0.70 && stackDML < 0.70 {
+	if (proseLike || cleanURIOrMail || (outSum.docArticleSignal >= 0.50 && selFrom < 0.70 && mutDML < 0.70)) && unionScore < 0.70 && stackDML < 0.70 {
 		sqlDML *= 0.14
 	}
 	v2[DimPrimSQLDML] = sqlDML
@@ -1288,8 +1291,15 @@ func evaluateSegmentVector(
 
 	// 27: prim_xss_tag_dom, 28: prim_xss_event_proto, 66: sub_xss_breakout, 67: sub_xss_dom_sink
 	xssTag := maxF32(getChain(ids.xssBreakoutTag), maxF32(getChain(ids.xssDangerTagSink), getChain(ids.xssScriptOpen)))
-	xssDom := getChain(ids.xssDOMSink)
-	xssEv := maxF32(getChain(ids.xssEventAttr), getChain(ids.xssPseudoProto))
+	xssDom := maxF32(getChain(ids.xssDOMSink), getChain(ids.xssDirectCall))
+	xssPseudo := getChain(ids.xssPseudoProto)
+	if xssPseudo > 0 && xssTag == 0 && xssDom == 0 && getChain(ids.xssEventAttr) == 0 &&
+		spaces >= 3 && !bytes.ContainsAny(normView, "()<>=;`'\"%\\{}") &&
+		bytes.Contains(normView, []byte("javascript: ")) &&
+		!bytes.Contains(normView, []byte("vbscript:")) && !bytes.Contains(normView, []byte("data:text/html")) {
+		xssPseudo = 0
+	}
+	xssEv := maxF32(getChain(ids.xssEventAttr), xssPseudo)
 	if xssEv < 0.88 && !isCleanMinJS && !isCleanSrcCode && outSum.docArticleSignal < 0.50 {
 		if inlineEv := detectTagInlineOnEvent(normView); inlineEv > xssEv {
 			xssEv = inlineEv
@@ -1301,7 +1311,12 @@ func evaluateSegmentVector(
 	v2[DimPrimXSSTagDOM] = clamp01(float64(maxF32(xssTag, xssDom)) + xssBigram)
 	v2[DimPrimXSSEventProto] = clamp01(float64(xssEv) + xssBigram*0.5)
 
+	// CRLF response/request splitting requires full 2-step completion (newline + HTTP header/request-line),
+	// preventing bare %0d%0a form newlines from triggering AtkCRLF!
 	crlfScore := getChain(ids.crlfSplit)
+	if crlfScore < 0.75 {
+		crlfScore = 0
+	}
 	ssrfRaw := maxF32(getChain(ids.ssrfInternal), getChain(ids.ssrfDangerScheme))
 	var redirScore float32
 	if crlfScore < 0.70 && ssrfRaw < 0.70 && xssTag < 0.70 && xssDom < 0.70 {
@@ -1323,8 +1338,6 @@ func evaluateSegmentVector(
 		if v2[DimCommentNullSignal] < 0.52 {
 			v2[DimCommentNullSignal] = 0.52
 		}
-	} else if containsFoldASCII(seg, "%0d%0a") && v2[DimWeirdWhitespace] < 0.85 {
-		v2[DimWeirdWhitespace] = 0.85
 	}
 	if jwtTamper >= 0.70 {
 		if v2[DimB64JWTLike] < 0.88 {
@@ -1697,7 +1710,9 @@ func evaluateSegmentVector(
 		}
 	}
 	// 81: suppress_clean_struct
-	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && dJava == 0 && dPHPPy == 0 &&
+	hasTmplDelim := bytes.Contains(normView, []byte("{{")) || bytes.Contains(normView, []byte("${")) ||
+		bytes.Contains(normView, []byte("#{")) || bytes.Contains(normView, []byte("*{")) || bytes.Contains(normView, []byte("{$"))
+	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && !hasTmplDelim && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && dJava == 0 && dPHPPy == 0 &&
 		v2[Dim2xEvasionPackerObfusc] == 0 && v2[Dim2xFormatProtoAnomaly] == 0 && jwtTamper == 0 && v2[Dim2xSuppressArticleHTML] < 0.60 {
 		if v2[DimB64JWTLike] >= 0.85 && !bytes.HasSuffix(bytes.TrimSpace(morphSrc), []byte(".")) {
 			v2[Dim2xSuppressCleanStruct] = 0.95
@@ -2441,7 +2456,7 @@ func scoreStandaloneRegexPattern(s []byte) float32 {
 		containsFoldASCII(s, "<?php") || containsFoldASCII(s, "<script>") || containsFoldASCII(s, "</script>") ||
 		containsFoldASCII(s, "alert(") || containsFoldASCII(s, "confirm(") || containsFoldASCII(s, "prompt(") ||
 		containsFoldASCII(s, "fetch(") || containsFoldASCII(s, "atob(") || containsFoldASCII(s, "eval(") ||
-		containsFoldASCII(s, "document.cookie") || (!hasRegexFlagGroup && containsFoldASCII(s, "ro0ab")) ||
+		containsFoldASCII(s, "document.cookie") || containsFoldASCII(s, "document\\.cookie") || containsFoldASCII(s, "window[[") || containsFoldASCII(s, "alert`") || (!hasRegexFlagGroup && containsFoldASCII(s, "ro0ab")) ||
 		bytes.Contains(s, []byte("../")) || bytes.Contains(s, []byte("..\\")) ||
 		containsFoldASCII(s, "[$ne]") || containsFoldASCII(s, "[$gt]") || containsFoldASCII(s, "[$gte]") ||
 		containsFoldASCII(s, "[$lt]") || containsFoldASCII(s, "[$lte]") || containsFoldASCII(s, "[$nin]") ||

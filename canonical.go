@@ -78,9 +78,14 @@ func hasEncodingTriggers(src []byte) bool {
 				return true
 			}
 		case '&':
-			if i+3 < n && (src[i+1] == '#' || src[i+1] == 'l' || src[i+1] == 'L' || src[i+1] == 'g' || src[i+1] == 'G' ||
-				src[i+1] == 'q' || src[i+1] == 'Q' || src[i+1] == 'a' || src[i+1] == 'A') {
-				return true
+			if i+3 < n {
+				nx := src[i+1]
+				if nx == '#' || nx == 'l' || nx == 'L' || nx == 'g' || nx == 'G' ||
+					nx == 'q' || nx == 'Q' || nx == 'a' || nx == 'A' ||
+					nx == 't' || nx == 'T' || nx == 'n' || nx == 'N' ||
+					nx == 'c' || nx == 'C' || nx == 's' || nx == 'S' || nx == 'r' || nx == 'R' {
+					return true
+				}
 			}
 		case '$':
 			if i+4 < n && src[i+1] == '{' {
@@ -95,7 +100,8 @@ func hasEncodingTriggers(src []byte) bool {
 	return false
 }
 
-// decodePass performs one pass of URL (%XX, %u00XX, query '+'), backslash (\xXX, \u00XX), HTML entity,
+// decodePass performs one pass of URL (%XX, %u00XX, overlong UTF-8 %C0%AE/%C0%AF/%C0%A0, query '+'),
+// backslash (\xXX, \u00XX, octal \74..\176), HTML entity (&Tab;, &colon;, &#x6A;),
 // Log4j/EL lookup (${lower:x}, ${::-x}), and inline SQL comment (/**/ / /*!50000...*/) normalization.
 func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool) {
 	n := len(src)
@@ -112,6 +118,23 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			changed = true
 			continue
 		}
+		// Raw 2-byte overlong UTF-8 bypass (0xC0 0x80..0xBF -> ASCII 0x00..0x3F, 0xC1 0x80..0xBF -> 0x40..0x7F)
+		if (b == 0xc0 || b == 0xc1) && i+1 < n && src[i+1] >= 0x80 && src[i+1] <= 0xbf {
+			dec := (src[i+1] & 0x3f)
+			if b == 0xc1 {
+				dec |= 0x40
+			}
+			if dec == 0 {
+				cv.nullBytes++
+				dec = ' '
+			}
+			cv.hexUniEsc++
+			dst[w] = toLowerASCII(dec)
+			w++
+			i += 2
+			changed = true
+			continue
+		}
 		if convertQueryPlus && b == '+' {
 			dst[w] = ' '
 			w++
@@ -119,7 +142,7 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			changed = true
 			continue
 		}
-		// 1. Percent encoding %XX & IIS %u00XX
+		// 1. Percent encoding %XX, Overlong UTF-8 %C0%AE/%C0%AF/%C0%A0/%C1%9C & IIS %u00XX
 		if b == '%' && i+2 < n {
 			hi, lo := unhex(src[i+1]), unhex(src[i+2])
 			if hi >= 0 && lo >= 0 {
@@ -127,9 +150,49 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 				if pass == 0 {
 					cv.urlEncBytes += 3
 				}
+				// Detect percent-encoded 2-byte overlong UTF-8 (%C0%AE='.', %C0%AF='/', %C0%A0=' ', %C1%9C='\')
+				if (dec == 0xc0 || dec == 0xc1) && i+5 < n && src[i+3] == '%' {
+					hi2, lo2 := unhex(src[i+4]), unhex(src[i+5])
+					if hi2 >= 0 && lo2 >= 0 {
+						b2 := byte((hi2 << 4) | lo2)
+						if b2 >= 0x80 && b2 <= 0xbf {
+							if pass == 0 {
+								cv.urlEncBytes += 3
+							}
+							ov := b2 & 0x3f
+							if dec == 0xc1 {
+								ov |= 0x40
+							}
+							if ov == 0 {
+								cv.nullBytes++
+								ov = ' '
+							}
+							cv.hexUniEsc++
+							dst[w] = toLowerASCII(ov)
+							w++
+							i += 6
+							changed = true
+							continue
+						}
+					}
+				}
 				if dec == 0 {
 					cv.nullBytes++
 					dec = ' '
+				}
+				// Strip browser-ignored TAB (\t) or scheme-splitting \r/\n inside ASCII URI schemes (e.g. java%09script:, javascript%0a:)
+				if (dec == '\t' || dec == '\r' || dec == '\n') && w > 0 && isASCIIAlphaByte(dst[w-1]) && i+3 < n {
+					nx := src[i+3]
+					if dec == '\t' && (isASCIIAlphaByte(nx) || nx == ':' || nx == '&' || nx == '%') {
+						i += 3
+						changed = true
+						continue
+					}
+					if (nx == ':' || (w >= 4 && bytes.HasSuffix(dst[:w], []byte("java")) && hasPrefixFold(src[i+3:], "script"))) {
+						i += 3
+						changed = true
+						continue
+					}
 				}
 				dst[w] = toLowerASCII(dec)
 				w++
@@ -150,7 +213,7 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			}
 		}
 
-		// 2. JSON string quote/slash unescape (\" -> ", \/ -> /) & Backslash hex/unicode escape (\xXX, \u00XX)
+		// 2. JSON string quote/slash unescape (\" -> ", \/ -> /) & Backslash hex/unicode/octal escape (\xXX, \u00XX, \74..\176)
 		if b == '\\' && i+1 < n && pass == 0 && (src[i+1] == '"' || src[i+1] == '/') {
 			dst[w] = src[i+1]
 			w++
@@ -158,8 +221,8 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			changed = true
 			continue
 		}
-		if b == '\\' && i+3 < n {
-			if src[i+1] == 'x' || src[i+1] == 'X' {
+		if b == '\\' && i+2 < n {
+			if i+3 < n && (src[i+1] == 'x' || src[i+1] == 'X') {
 				hi, lo := unhex(src[i+2]), unhex(src[i+3])
 				if hi >= 0 && lo >= 0 {
 					cv.hexUniEsc++
@@ -170,7 +233,7 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 					continue
 				}
 			}
-			if (src[i+1] == 'u' || src[i+1] == 'U') && i+5 < n {
+			if i+5 < n && (src[i+1] == 'u' || src[i+1] == 'U') {
 				h1, h2, h3, h4 := unhex(src[i+2]), unhex(src[i+3]), unhex(src[i+4]), unhex(src[i+5])
 				if h1 == 0 && h2 == 0 && h3 >= 0 && h4 >= 0 {
 					cv.hexUniEsc++
@@ -181,13 +244,34 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 					continue
 				}
 			}
+			// JS/Python octal ASCII escape: 3-digit \100..\176 (letters/symbols) or 2-digit \74 ('<'), \75 ('='), \76 ('>')
+			if i+3 < n && src[i+1] == '1' && src[i+2] >= '0' && src[i+2] <= '7' && src[i+3] >= '0' && src[i+3] <= '7' {
+				val := 64 + int(src[i+2]-'0')*8 + int(src[i+3]-'0')
+				if val >= 64 && val < 127 {
+					cv.hexUniEsc++
+					dst[w] = toLowerASCII(byte(val))
+					w++
+					i += 4
+					changed = true
+					continue
+				}
+			}
+			if src[i+1] == '7' && (src[i+2] == '4' || src[i+2] == '5' || src[i+2] == '6') {
+				val := 56 + int(src[i+2]-'0') // '<', '=', '>'
+				cv.hexUniEsc++
+				dst[w] = byte(val)
+				w++
+				i += 3
+				changed = true
+				continue
+			}
 		}
 
-		// 3. HTML entities (&lt; &gt; &quot; &apos; &amp; &#x000003c; &#60;)
+		// 3. HTML entities (&lt; &gt; &quot; &apos; &amp; &Tab; &NewLine; &colon; &#x000003c; &#60;)
 		if b == '&' && i+3 < n {
 			if dec, adv := tryDecodeHTMLEntity(src[i:]); adv > 0 {
 				cv.htmlEntCount++
-				// Strip injected control/tab/newline entities inside URI schemes (e.g. java&#x09;script:)
+				// Strip injected control/tab/newline entities inside URI schemes or identifiers (e.g. java&Tab;script:, a&Tab;lert)
 				if dec < 0x20 && w > 0 && isASCIIAlphaByte(dst[w-1]) {
 					i += adv
 					changed = true
@@ -282,19 +366,24 @@ func tryDecodeHTMLEntity(s []byte) (byte, int) {
 		if s[2] == 'x' || s[2] == 'X' {
 			val := 0
 			j := 3
-			// Support leading zero padding like &#x000003C; (up to 12 hex digits)
+			// Support leading zero padding like &#x000003C; (up to 12 hex digits) and HTML5 semicolon-less &#x6A
 			for j < len(s) && j < 15 && s[j] != ';' {
 				h := unhex(s[j])
 				if h < 0 {
-					return 0, 0
+					break
 				}
 				if val < 0x10000 {
 					val = (val << 4) | h
 				}
 				j++
 			}
-			if j > 3 && j < len(s) && s[j] == ';' && val > 0 && val < 128 {
-				return byte(val), j + 1
+			if j > 3 && val > 0 && val < 128 {
+				if j < len(s) && s[j] == ';' {
+					return byte(val), j + 1
+				}
+				if j >= 5 && (j == len(s) || !isASCIIAlphaByte(s[j])) {
+					return byte(val), j
+				}
 			}
 			return 0, 0
 		}
@@ -302,15 +391,20 @@ func tryDecodeHTMLEntity(s []byte) (byte, int) {
 		j := 2
 		for j < len(s) && j < 12 && s[j] != ';' {
 			if s[j] < '0' || s[j] > '9' {
-				return 0, 0
+				break
 			}
 			if val < 100000 {
 				val = val*10 + int(s[j]-'0')
 			}
 			j++
 		}
-		if j > 2 && j < len(s) && s[j] == ';' && val > 0 && val < 128 {
-			return byte(val), j + 1
+		if j > 2 && val > 0 && val < 128 {
+			if j < len(s) && s[j] == ';' {
+				return byte(val), j + 1
+			}
+			if j >= 4 && (j == len(s) || !isASCIIAlphaByte(s[j])) {
+				return byte(val), j
+			}
 		}
 		return 0, 0
 	}
@@ -325,6 +419,10 @@ func tryDecodeHTMLEntity(s []byte) (byte, int) {
 		return '"', 6
 	case hasPrefixFold(s, "&apos;"):
 		return '\'', 6
+	case hasPrefixFold(s, "&tab;"):
+		return '\t', 5
+	case hasPrefixFold(s, "&newline;"):
+		return '\n', 9
 	case hasPrefixFold(s, "&comma;"):
 		return ',', 7
 	case hasPrefixFold(s, "&colon;"):
