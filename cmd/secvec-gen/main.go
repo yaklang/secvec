@@ -7,11 +7,14 @@ package main
 import (
 	"bufio"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/yaklang/secvec"
@@ -29,17 +32,19 @@ type wildBenchEntry struct {
 func matchesClassDominantFeature(label string, p4 *secvec.PVec4x) bool {
 	switch label {
 	case secvec.ClassSQLi:
-		return p4[secvec.DimPrimSQLDML] >= 0.45 || p4[secvec.DimPrimSQLFunc] >= 0.45 || p4[secvec.DimPrimTautology] >= 0.45
+		return p4[secvec.DimPrimSQLDML] >= 0.45 || p4[secvec.DimPrimSQLFunc] >= 0.45 || p4[secvec.DimPrimTautology] >= 0.45 ||
+			p4[secvec.Dim2xSubSQLiUnionStack] >= 0.45 || p4[secvec.Dim2xSubSQLiTimeError] >= 0.45
 	case secvec.ClassXSS:
 		return p4[secvec.DimPrimXSSTagDOM] >= 0.45 || p4[secvec.DimPrimXSSEventProto] >= 0.45 || p4[secvec.Dim2xSubXSSDOMSink] >= 0.45
 	case secvec.ClassCMDi:
-		return (p4[secvec.DimPrimCmdShellMeta] >= 0.45 || p4[secvec.DimPrimCmdBinOS] >= 0.45) && p4[secvec.DimPrimPathTraversal] < 0.50
+		return p4[secvec.DimPrimCmdShellMeta] >= 0.45 || p4[secvec.Dim2xSubCMDiUnix] >= 0.45 || p4[secvec.Dim2xSubCMDiWinPS] >= 0.45 ||
+			(p4[secvec.DimPrimCmdBinOS] >= 0.45 && p4[secvec.DimPrimPathTraversal] < 0.50)
 	case secvec.ClassPathTraversal:
-		return p4[secvec.DimPrimPathTraversal] >= 0.45 || p4[secvec.DimPrimSensitivePath] >= 0.55
+		return p4[secvec.DimPrimPathTraversal] >= 0.45 || p4[secvec.DimPrimSensitivePath] >= 0.55 || p4[secvec.DimEvasionUnicodeSplit] >= 0.45
 	case secvec.ClassSSTI:
 		return p4[secvec.Dim2xSubSSTIEngine] >= 0.45 || (p4[secvec.DimPrimTemplateExpr] >= 0.45 && p4[secvec.Dim2xSubJNDILookup] < 0.50)
 	case secvec.ClassSSRF:
-		return p4[secvec.DimPrimSSRFNetScheme] >= 0.70 && p4[secvec.DimPrimPathTraversal] == 0
+		return (p4[secvec.DimPrimSSRFNetScheme] >= 0.55 || p4[secvec.Dim2xSubURLAuthorityRisk] >= 0.55) && p4[secvec.DimPrimPathTraversal] == 0 && p4[secvec.Dim2xSubOpenRedirect] < 0.50
 	case secvec.ClassDeserialization:
 		return p4[secvec.DimPrimDeserMagic] >= 0.50
 	case secvec.ClassJNDI:
@@ -47,19 +52,22 @@ func matchesClassDominantFeature(label string, p4 *secvec.PVec4x) bool {
 	case secvec.ClassXXE:
 		return p4[secvec.DimPrimXXEEntity] >= 0.50
 	case secvec.ClassCodeWebShell:
-		return p4[secvec.DimPrimWebShellCode] >= 0.50 && p4[secvec.DimPrimTemplateExpr] < 0.50
+		return p4[secvec.DimPrimWebShellCode] >= 0.45 && p4[secvec.DimPrimTemplateExpr] < 0.50
 	case secvec.ClassNoSQLiLDAPi:
-		return p4[secvec.DimPrimNoSQLLDAP] >= 0.50
+		return p4[secvec.DimPrimNoSQLLDAP] >= 0.45
 	case secvec.ClassCRLF:
-		return p4[secvec.DimWeirdWhitespace] >= 0.80 && p4[secvec.Dim2xSubXSSBreakout] >= 0.50
+		return p4[secvec.Dim2xSubCRLFHeaderSplit] >= 0.45
 	case secvec.ClassOpenRedirect:
-		return p4[secvec.Dim2xSubXSSBreakout] >= 0.50 && p4[secvec.DimWeirdWhitespace] < 0.70
+		return p4[secvec.Dim2xSubOpenRedirect] >= 0.45 && p4[secvec.Dim2xSubCRLFHeaderSplit] < 0.50 && p4[secvec.DimPrimSSRFNetScheme] < 0.50
 	case secvec.ClassAuthTamper:
-		return p4[secvec.DimB64JWTLike] >= 0.75 && p4[secvec.Dim2xSubXSSBreakout] >= 0.50
+		return p4[secvec.Dim2xSubAuthJWTTamper] >= 0.45
 	case secvec.ClassPromptInjection:
-		return p4[secvec.DimPrimPromptInj] >= 0.50
+		return p4[secvec.DimPrimPromptInj] >= 0.35
+	case secvec.ClassReconScanner:
+		return p4[secvec.DimReconScannerSignal] >= 0.45 && p4[secvec.DimPrimPathTraversal] < 0.50 && p4[secvec.DimPrimSSRFNetScheme] < 0.70
 	case secvec.ClassSuspiciousObfusc:
-		return p4[secvec.Dim2xEvasionPackerObfusc] >= 0.50 || p4[secvec.Dim2xFormatProtoAnomaly] >= 0.50
+		return p4[secvec.Dim2xEvasionPackerObfusc] >= 0.45 || p4[secvec.Dim2xFormatProtoAnomaly] >= 0.45 ||
+			p4[secvec.DimEvasionUnicodeSplit] >= 0.45 || p4[secvec.DimNestedEncodeDepth] >= 0.55
 	default:
 		return true
 	}
@@ -128,7 +136,7 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 		byClass[rec.Label] = append(byClass[rec.Label], secvec.NewSampleSlice(rec.Label, p4[:], rec.IsHardNegative))
 	}
 
-	const maxWildPerClass = 85
+	const maxWildPerClass = 360
 	keys := make([]string, 0, len(byClass))
 	for k := range byClass {
 		keys = append(keys, k)
@@ -160,7 +168,7 @@ type externalOODTrainEntry struct {
 
 // loadExternalOODTrainSamples loads strictly deduplicated external OOD training samples from
 // examples/datasets/external_ood_train.jsonl, applying the same hygiene filtering as wild_train
-// and deterministic stride-capping at 160 samples per class.
+// and deterministic stride-capping at 800 samples per class.
 func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 	p := filepath.Join("examples", "datasets", "external_ood_train.jsonl")
 	f, err := os.Open(p)
@@ -193,7 +201,7 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 			if len(raw) < 6 || p4[secvec.DimAlphaIdentPurity] >= 0.75 || p4[secvec.DimNumericPurity] >= 0.75 || p4[secvec.DimHashLike] >= 0.80 {
 				continue
 			}
-			if rec.Label == secvec.ClassSSRF && (p4[secvec.Dim2xSubXSSBreakout] >= 0.45 || strings.Contains(raw, "@") || strings.Contains(strings.ToLower(raw), "redirect=")) {
+			if rec.Label == secvec.ClassSSRF && (p4[secvec.Dim2xSubOpenRedirect] >= 0.45 || strings.Contains(raw, "@") || strings.Contains(strings.ToLower(raw), "redirect=")) {
 				continue
 			}
 			if p4[secvec.Dim2xSuppressSafeURI] > 0.4 || p4[secvec.Dim2xSuppressCleanStruct] > 0.4 {
@@ -252,7 +260,7 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 		byClass[rec.Label] = append(byClass[rec.Label], secvec.NewSampleSlice(rec.Label, p4[:], rec.IsHardNegative))
 	}
 
-	const maxOODPerClass = 90
+	const maxOODPerClass = 800
 	keys := make([]string, 0, len(byClass))
 	for k := range byClass {
 		keys = append(keys, k)
@@ -273,12 +281,188 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 	return out, totalOODRecords
 }
 
+// loadExtraCorpusParallel reads a large zero-leakage JSONL corpus (e.g. ~200K HuggingFace + crawler + recon samples),
+// embeds all rows across runtime.NumCPU() workers using 128d PVec2x, applies strict anti-poisoning hygiene rules,
+// and caps per-class volume deterministically.
+func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int, int) {
+	if path == "" {
+		return nil, 0, 0
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		fmt.Printf("[WARN] failed to open -extra-corpus %q: %v\n", path, err)
+		return nil, 0, 0
+	}
+	defer f.Close()
+
+	var rawRecs []externalOODTrainEntry
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 128*1024), 8*1024*1024)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var rec externalOODTrainEntry
+		if err := json.Unmarshal(line, &rec); err != nil {
+			continue
+		}
+		if rec.Label == "" || rec.Payload == "" {
+			continue
+		}
+		rawRecs = append(rawRecs, rec)
+	}
+	totalRaw := len(rawRecs)
+	if totalRaw == 0 {
+		return nil, 0, 0
+	}
+
+	nWorkers := runtime.NumCPU()
+	if nWorkers < 1 {
+		nWorkers = 1
+	}
+	if nWorkers > 8 {
+		nWorkers = 8
+	}
+	workerBins := make([]map[string][]secvec.Sample, nWorkers)
+	var wg sync.WaitGroup
+	wg.Add(nWorkers)
+	for w := 0; w < nWorkers; w++ {
+		s0 := (w * totalRaw) / nWorkers
+		s1 := ((w + 1) * totalRaw) / nWorkers
+		workerBins[w] = make(map[string][]secvec.Sample, 32)
+		go func(wi, start, end int) {
+			defer wg.Done()
+			bin := workerBins[wi]
+			var p4 secvec.PVec4x
+			for i := start; i < end; i++ {
+				rec := &rawRecs[i]
+				meta := secvec.LookupClassMeta(rec.Label)
+				if meta.Name != rec.Label {
+					continue
+				}
+				raw := strings.TrimSpace(rec.Payload)
+				if len(raw) == 0 {
+					continue
+				}
+				p2 := secvec.EmbedPayload2xString(rec.Payload)
+				copy(p4[:secvec.DimPVec2x], p2[:])
+
+				label := rec.Label
+				if meta.IsAttack {
+					if len(raw) < 4 || p2[secvec.DimAlphaIdentPurity] >= 0.85 || p2[secvec.DimNumericPurity] >= 0.85 || p2[secvec.DimHashLike] >= 0.85 {
+						continue
+					}
+					if p2[secvec.Dim2xSuppressSafeURI] > 0.45 || p2[secvec.Dim2xSuppressCleanStruct] > 0.45 || p2[secvec.DimCrawlerBotSignal] >= 0.75 {
+						continue
+					}
+					hasTextCodeSupp := p2[secvec.Dim2xSuppressProse] > 0.45 ||
+						p2[secvec.Dim2xSuppressMinifiedJS] > 0.45 ||
+						p2[secvec.Dim2xSuppressSourceCode] > 0.45 ||
+						p2[secvec.Dim2xSuppressArticleHTML] > 0.45
+					if hasTextCodeSupp && p2[secvec.DimPrimPromptInj] < 0.40 && label != secvec.ClassCodeWebShell {
+						continue
+					}
+					if label == secvec.ClassSSRF && strings.Contains(raw, "@") && p2[secvec.DimPrimSSRFNetScheme] < 0.85 {
+						continue
+					}
+					if !matchesClassDominantFeature(label, &p4) {
+						continue
+					}
+				} else {
+					// Strict anti-poisoning hygiene for Benign/Crawler samples:
+					// never teach benign classes on payloads with confirmed multi-primitive exploits or high-certainty RCE/XXE/JNDI!
+					if p2[secvec.Dim2xMultiPrimConfirm] > 0.40 ||
+						p2[secvec.DimPrimPromptInj] >= 0.45 ||
+						p2[secvec.DimPrimWebShellCode] >= 0.65 ||
+						p2[secvec.DimPrimDeserMagic] >= 0.55 ||
+						p2[secvec.Dim2xSubJNDILookup] >= 0.55 ||
+						p2[secvec.DimPrimXXEEntity] >= 0.55 {
+						continue
+					}
+					switch label {
+					case secvec.ClassBenignCrawlerBot:
+						if p2[secvec.DimCrawlerBotSignal] < 0.40 {
+							continue
+						}
+					case secvec.ClassBenignConfigLog:
+						if p2[secvec.DimBenignConfigSysSignal] < 0.40 &&
+							!(p2[secvec.Dim2xSuppressCleanStruct] >= 0.65 && p2[secvec.Dim2xSuppressProse] >= 0.45) {
+							continue
+						}
+					case secvec.ClassBenignRegexRule:
+						if p2[secvec.Dim2xSuppressCleanStruct] < 0.90 && !secvec.IsBenignRegexOrRulePayload(rec.Payload) {
+							continue
+						}
+					default:
+						// Reject unlabeled high-confidence exploit leakage lacking any benign suppressor
+						var maxPrim, maxSupp float32
+						for d := secvec.DimPrimSQLDML; d <= secvec.DimPrimPromptInj; d++ {
+							if p2[d] > maxPrim {
+								maxPrim = p2[d]
+							}
+						}
+						for d := secvec.Dim2xSuppressProse; d <= secvec.Dim2xSuppressCleanStruct; d++ {
+							if p2[d] > maxSupp {
+								maxSupp = p2[d]
+							}
+						}
+						if maxPrim >= 0.65 && maxSupp < 0.35 {
+							continue
+						}
+					}
+				}
+				bin[label] = append(bin[label], secvec.NewSampleSlice(label, p2[:], rec.IsHardNegative))
+			}
+		}(w, s0, s1)
+	}
+	wg.Wait()
+
+	byClass := make(map[string][]secvec.Sample, 32)
+	keptBeforeCap := 0
+	for w := 0; w < nWorkers; w++ {
+		for cls, list := range workerBins[w] {
+			byClass[cls] = append(byClass[cls], list...)
+			keptBeforeCap += len(list)
+		}
+	}
+
+	keys := make([]string, 0, len(byClass))
+	for k := range byClass {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var out []secvec.Sample
+	for _, cls := range keys {
+		cands := byClass[cls]
+		if maxPerClass <= 0 || len(cands) <= maxPerClass {
+			out = append(out, cands...)
+			continue
+		}
+		for k := 0; k < maxPerClass; k++ {
+			idx := (k * len(cands)) / maxPerClass
+			out = append(out, cands[idx])
+		}
+	}
+	return out, totalRaw, keptBeforeCap
+}
+
 func main() {
+	extraCorpusPath := flag.String("extra-corpus", "", "Optional path to extra zero-leakage JSONL corpus (e.g. 200K HuggingFace + crawler + recon corpus)")
+	extraMaxPerClass := flag.Int("extra-max-per-class", 16000, "Max samples per class loaded from -extra-corpus")
+	epochsFlag := flag.Int("epochs", 0, "Override training epochs for 128d payload model (0 = auto: 18 with extra-corpus, 65 without)")
+	teacherEpochsFlag := flag.Int("teacher-epochs", 0, "Override teacher epochs when teachers>=2 (0 = auto)")
+	batchFlag := flag.Int("batch", 0, "Override mini-batch size for 128d payload model (0 = auto: 512 with extra-corpus, 64 without)")
+	teachersFlag := flag.Int("teachers", 3, "Number of ensemble teachers for V3 Teacher->Student distillation (0/1 disables KD)")
+	skipComparisons := flag.Bool("skip-comparisons", false, "Skip training standalone 64d and 256d comparison models")
+	skipFlow := flag.Bool("skip-flow", false, "Skip retraining Flow (request/response/traffic) and Wire models")
+	flag.Parse()
+
 	if err := os.MkdirAll("assets", 0755); err != nil {
 		panic(err)
 	}
 
-	// ==================== 1. Payload Benchmark: 64d vs 128d vs 256d + Downgrade ====================
+	// ==================== 1. Payload Benchmark: 64d vs 128d (V3) vs 256d + Downgrade ====================
 	pTrain, pHold := secvec.BuildPayloadBenchmarkDataset()
 	wildTrain, totalWildSuite := loadWildTrainSamples()
 	if len(wildTrain) > 0 {
@@ -292,39 +476,149 @@ func main() {
 			len(oodTrain), totalOODSuite)
 		pTrain = append(pTrain, oodTrain...)
 	}
-	reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold := secvec.BuildFlowBenchmarkDataset()
-	wTrain, wHold := secvec.BuildWireBenchmarkDataset()
-	grandTotal := len(pTrain) + len(pHold) + len(reqTrain) + len(reqHold) + len(respTrain) + len(respHold) + len(tfcTrain) + len(tfcHold) + len(wTrain) + len(wHold)
-	fmt.Printf("Total Active Train+Holdout Suite: %d samples (+ %d Full Wild Benchmark) | Payload=%d (Train=%d, Holdout=%d, Zero Template Overlap)\n\n",
-		grandTotal, totalWildSuite, len(pTrain)+len(pHold), len(pTrain), len(pHold))
-
-	// 1a. Standalone 64d model
-	cfg64 := secvec.DefaultTrainConfig(secvec.SpacePayload)
-	cfg64.InputDim = secvec.DimPVec
-	cfg64.HiddenDim = 64
-	cfg64.Epochs = 85
-	m64, err := secvec.Train(pTrain, cfg64)
-	if err != nil {
-		panic(err)
+	if *extraCorpusPath != "" {
+		tLoad := time.Now()
+		extraTrain, rawN, keptN := loadExtraCorpusParallel(*extraCorpusPath, *extraMaxPerClass)
+		fmt.Printf("Augmented Payload Training Set with %d extra-corpus samples (from %d raw -> %d hygiene-passed in %v; zero-leakage)\n",
+			len(extraTrain), rawN, keptN, time.Since(tLoad).Round(time.Millisecond))
+		if len(extraTrain) >= 50000 {
+			// Preserve balanced gradient weight for curated multi-genre train-only archetypes (strictly zero Holdout overlap)
+			baseCurated := append([]secvec.Sample(nil), pTrain[:len(pTrain)-len(oodTrain)-len(wildTrain)]...)
+			for r := 0; r < 2; r++ {
+				pTrain = append(pTrain, baseCurated...)
+			}
+			if len(wildTrain) > 0 {
+				pTrain = append(pTrain, wildTrain...)
+			}
+		}
+		pTrain = append(pTrain, extraTrain...)
 	}
-	rep64 := secvec.Evaluate(m64, pHold)
-	fmt.Print(rep64.FormatTable("Holdout Eval · Standalone PVec (64d)"))
 
-	// 1b. Matryoshka 128d model (embedded into assets/payload.svmodel)
+	// Print class distribution of final Payload training set
+	trainDist := make(map[string]int, 32)
+	atkTot, benTot := 0, 0
+	for i := range pTrain {
+		trainDist[pTrain[i].Label]++
+		if secvec.LookupClassMeta(pTrain[i].Label).IsAttack {
+			atkTot++
+		} else {
+			benTot++
+		}
+	}
+	distKeys := make([]string, 0, len(trainDist))
+	for k := range trainDist {
+		distKeys = append(distKeys, k)
+	}
+	sort.Strings(distKeys)
+	fmt.Printf("Final Payload Training Set: %d samples across %d classes (Attack/Recon=%d [%.1f%%], Benign/Crawler=%d [%.1f%%]) | Holdout=%d (Zero Template Overlap)\n",
+		len(pTrain), len(distKeys), atkTot, 100*float64(atkTot)/float64(len(pTrain)), benTot, 100*float64(benTot)/float64(len(pTrain)), len(pHold))
+	for i, k := range distKeys {
+		fmt.Printf("  %-22s: %6d", k, trainDist[k])
+		if (i+1)%3 == 0 || i == len(distKeys)-1 {
+			fmt.Println()
+		}
+	}
+	fmt.Println()
+
+	largeScale := len(pTrain) >= 50000
+	epochs128 := *epochsFlag
+	if epochs128 <= 0 {
+		if largeScale {
+			epochs128 = 18
+		} else {
+			epochs128 = 65
+		}
+	}
+	batch128 := *batchFlag
+	if batch128 <= 0 {
+		if largeScale {
+			batch128 = 512
+		} else {
+			batch128 = 64
+		}
+	}
+
+	// 1a. Standalone 64d comparison model (optional)
+	if !*skipComparisons {
+		cfg64 := secvec.DefaultTrainConfig(secvec.SpacePayload)
+		cfg64.InputDim = secvec.DimPVec
+		cfg64.HiddenDim = 96
+		cfg64.Hidden2 = 64
+		cfg64.BatchSize = batch128
+		cfg64.Epochs = epochs128 / 2
+		if cfg64.Epochs < 10 {
+			cfg64.Epochs = 10
+		}
+		cfg64.LearningRate = 0.008
+		cfg64.PrototypesPerClass = 10
+		cfg64.DistillTeachers = 0
+		m64, err := secvec.Train(pTrain, cfg64)
+		if err != nil {
+			panic(err)
+		}
+		rep64 := secvec.Evaluate(m64, pHold)
+		fmt.Print(rep64.FormatTable("Holdout Eval · Standalone PVec (64d V3)"))
+	}
+
+	// 1b. Paper-Grade V3 Matryoshka 128d model (DCN-v2 Cross + 2-Layer ResSiLU + Sub-Center ArcFace + SWA + Multi-Teacher KD)
 	t0 := time.Now()
 	cfg128 := secvec.DefaultTrainConfig(secvec.SpacePayload)
 	cfg128.InputDim = secvec.DimPVec2x
-	cfg128.HiddenDim = 80
-	cfg128.Epochs = 95
+	cfg128.UseDeepV3 = true
+	cfg128.CrossRank = 16
+	cfg128.HiddenDim = 96
+	cfg128.Hidden2 = 64
+	cfg128.SubCenters = 3
+	cfg128.CosScale = 12.0
+	cfg128.CosAlpha = 0.35
+	cfg128.ArcMargin = 0.16
+	cfg128.LogitAdjTau = 0.30
+	cfg128.BatchSize = batch128
+	cfg128.Epochs = epochs128
+	cfg128.TeacherEpochs = *teacherEpochsFlag
+	cfg128.LearningRate = 0.0075
+	if !largeScale {
+		cfg128.LearningRate = 0.010
+	}
+	cfg128.WeightDecay = 2.0e-4
 	cfg128.HardNegBoost = 3.2
-	cfg128.MatryoshkaWeight = 0.32
+	cfg128.MatryoshkaWeight = 0.30
+	cfg128.WarmupEpochs = 2
+	cfg128.SWAStartFrac = 0.70
+	cfg128.DistillTeachers = *teachersFlag
+	cfg128.DistillAlpha = 0.25
+	cfg128.DistillTemp = 2.0
+	cfg128.PrototypesPerClass = 12
+	cfg128.ProtoMergeCosSim = 0.945
+	cfg128.ProtoSplitMinCos = 0.80
+	cfg128.ProtoMinClusterSize = 5
+
+	fmt.Printf("Training V3 128d Payload Model: N=%d, Epochs=%d, Batch=%d, Teachers=%d, CrossRank=%d, H1=%d, H2=%d, SubK=%d...\n",
+		len(pTrain), cfg128.Epochs, cfg128.BatchSize, cfg128.DistillTeachers, cfg128.CrossRank, cfg128.HiddenDim, cfg128.Hidden2, cfg128.SubCenters)
 	m128, err := secvec.Train(pTrain, cfg128)
 	if err != nil {
 		panic(err)
 	}
 	trainDur := time.Since(t0)
 	rep128 := secvec.Evaluate(m128, pHold)
-	fmt.Print(rep128.FormatTable("Holdout Eval · Matryoshka PVec2x (128d)"))
+	fmt.Print(rep128.FormatTable("Holdout Eval · Matryoshka PVec2x (128d V3)"))
+
+	// Report adaptive self-aggregating quality center counts per class
+	pCounts := m128.PrototypeCounts()
+	pKeys := make([]string, 0, len(pCounts))
+	for k := range pCounts {
+		pKeys = append(pKeys, k)
+	}
+	sort.Strings(pKeys)
+	fmt.Printf("Adaptive Self-Aggregating Quality Centers (128d): %d total across %d classes (max=12, mergeCos>=0.945, splitCos<0.80, minCluster=5)\n",
+		m128.TotalPrototypes(), len(pKeys))
+	for i, k := range pKeys {
+		fmt.Printf("  %-22s: %2d", k, pCounts[k])
+		if (i+1)%3 == 0 || i == len(pKeys)-1 {
+			fmt.Println()
+		}
+	}
+	fmt.Println()
 
 	// Verify m128.Downgrade(64) retention!
 	m128Down64, err := m128.Downgrade(secvec.DimPVec)
@@ -334,16 +628,22 @@ func main() {
 	repDown64 := secvec.Evaluate(m128Down64, pHold)
 	fmt.Print(repDown64.FormatTable("Holdout Eval · m128.Downgrade(64d) Retention"))
 
-	// 1c. Full-Stack 256d PVec4x Payload model comparison (s.VecSlice already carries populated 256d PVec4x!)
-	cfg256 := cfg128
-	cfg256.InputDim = secvec.DimPVec4x
-	cfg256.HiddenDim = 96
-	m256, err := secvec.Train(pTrain, cfg256)
-	if err != nil {
-		panic(err)
+	// 1c. Full-Stack 256d PVec4x Payload comparison model (optional)
+	if !*skipComparisons {
+		cfg256 := cfg128
+		cfg256.InputDim = secvec.DimPVec4x
+		cfg256.DistillTeachers = 0
+		cfg256.Epochs = epochs128 / 2
+		if cfg256.Epochs < 12 {
+			cfg256.Epochs = 12
+		}
+		m256, err := secvec.Train(pTrain, cfg256)
+		if err != nil {
+			panic(err)
+		}
+		rep256 := secvec.Evaluate(m256, pHold)
+		fmt.Print(rep256.FormatTable("Holdout Eval · Full-Stack PVec4x (256d V3)"))
 	}
-	rep256 := secvec.Evaluate(m256, pHold)
-	fmt.Print(rep256.FormatTable("Holdout Eval · Full-Stack PVec4x (256d)"))
 
 	// Enforce Playbook Section 5 quality gate before writing embedded payload.svmodel:
 	// Main Holdout AllMacroF1 >= 0.98 & HardNegFPR < 0.005!
@@ -364,9 +664,16 @@ func main() {
 		panic(err)
 	}
 	fi, _ := os.Stat(pPath)
-	fmt.Printf("-> Saved %s (%d bytes, trained in %v)\n\n", pPath, fi.Size(), trainDur)
+	fmt.Printf("-> Saved %s (%d bytes, v%s, trained in %v)\n\n", pPath, fi.Size(), m128.Version, trainDur.Round(time.Millisecond))
+
+	if *skipFlow {
+		return
+	}
 
 	// ==================== 2. HTTP Flow Models (128d PVec2x) ====================
+	reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold := secvec.BuildFlowBenchmarkDataset()
+	wTrain, wHold := secvec.BuildWireBenchmarkDataset()
+
 	fCfg := secvec.DefaultTrainConfig(secvec.SpaceFlow)
 	fCfg.InputDim = secvec.DimPVec2x
 	fCfg.HiddenDim = 64
@@ -390,7 +697,7 @@ func main() {
 			panic(err)
 		}
 		stFi, _ := os.Stat(out)
-		fmt.Printf("-> Saved %s (%d bytes, trained in %v)\n\n", out, stFi.Size(), time.Since(st))
+		fmt.Printf("-> Saved %s (%d bytes, trained in %v)\n\n", out, stFi.Size(), time.Since(st).Round(time.Millisecond))
 	}
 
 	buildAndEval("request.svmodel", "Holdout Eval · HTTP RequestClass (128d)", reqTrain, reqHold, fCfg, 0.94)

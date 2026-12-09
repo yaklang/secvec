@@ -9,7 +9,7 @@ import (
 
 // Unified Matryoshka vector dimensions:
 //
-//	PVec   ( 64d) : [0..63]    L7 Core Payload Layer (40 white-box + 8 syntax rhythm + 16 N-gram sketch)
+//	PVec   ( 64d) : [0..63]    L7 Core Payload Layer (44 white-box + 8 syntax rhythm + 12 N-gram sketch)
 //	PVec2x (128d) : [0..127]   PVec + [64..87] Extended Payload Refinement + [88..127] HTTP Protocol & Interaction
 //	PVec4x (256d) : [0..255]   PVec2x + [128..191] Transport/TLS/Session/RawProto + [192..255] Wide Multi-Scale Sketch
 const (
@@ -24,7 +24,7 @@ const (
 	TransitionDimStart = 40
 	TransitionDimCount = 8
 	SketchDimStart     = 48
-	SketchDimCount     = 16
+	SketchDimCount     = 12
 )
 
 // PVec is the 64-dimensional L7 core payload security vector.
@@ -156,7 +156,12 @@ const (
 	DimPrimWebShellCode  = 38
 	DimPrimPromptInj     = 39
 	// [40..47] = 8d Grey-box Syntax Markov Transition Rhythm
-	// [48..63] = 16d Opaque Signed Byte 3/4-gram JL Sketch
+	// [48..59] = 12d Opaque Signed Byte 3/4-gram JL Sketch
+	// Group 1E [60..63]: Traffic Context, System Config & Unicode Evasion (4d White-box)
+	DimCrawlerBotSignal      = 60 // Known search/AI/infra crawler UA, robots.txt, sitemap.xml, /.well-known discovery (anti-smuggling gated)
+	DimReconScannerSignal    = 61 // Automated security scanner UA & sensitive admin/debug/backup endpoint recon probe (CWE-200/T1595)
+	DimBenignConfigSysSignal = 62 // Clean systemd/Nginx/YAML/TOML/log config block or OpenAPI relative $ref suppressor
+	DimEvasionUnicodeSplit   = 63 // Unicode fullwidth/overlong UTF-8/IIS %u/%c0/hex-literal/tag-split obfuscation evasion signal
 )
 
 // Tier 2 [64..127]: Extended Payload Refinement & Code/JS/Article Suppressors [64..87] + HTTP WAF/NDR Layer [88..127] (PVec2x).
@@ -182,9 +187,11 @@ const (
 	Dim2xSuppressCleanStruct = 81 // Benign suppressor: balanced clean JSON/GraphQL/signed-JWT/regex without exploit sinks
 	Dim2xMultiPrimConfirm    = 82 // High-precision WAF confirmation: syntax/encoding breakout co-occurring with execution primitive & zero suppressors
 	Dim2xShortProbeRisk      = 83 // Short-payload (<=14B) high-risk probe detector (%0Aid, '|id|', ${7*7}, @(1+2), or 0=0#)
-	// [84..87] = 4d Opaque Mid-Resolution Canonical Word/Token Sketch
-	Dim2xMidTokenSketchStart = 84
-	Dim2xMidTokenSketchCount = 4
+	// Sub-block 2A-ext [84..87]: Dedicated Disambiguated Sub-Primitives (4d White-box)
+	Dim2xSubOpenRedirect     = 84 // Dedicated OpenRedirect parser-differential & userinfo-spoof primitive (CWE-601)
+	Dim2xSubCRLFHeaderSplit  = 85 // Dedicated CRLF / HTTP response header splitting primitive (CWE-113)
+	Dim2xSubAuthJWTTamper    = 86 // Dedicated JWT alg:none / jku / x5u / kid / unsigned tamper primitive (CWE-287)
+	Dim2xSubURLAuthorityRisk = 87 // Dedicated URL authority/host risk (IMDS/obfuscated-IP/K8s/OOB=0.95+, localhost/RFC1918=0.78, public=0)
 
 	// Sub-block 2B [88..119]: HTTP Application WAF & NDR Req/Resp Interaction (32d White-box)
 	Dim2xHasHTTPCtx           = 88  // 1.0 when HTTP context is populated, 0.0 for bare payload
@@ -372,11 +379,15 @@ var allDimSpecs = func() [DimPVec4x]DimSpec {
 		add(idx, 1, fmt.Sprintf("syntax_rhythm_%d", i), fmt.Sprintf("语法转移谱#%d", i),
 			"t1_syntax_rhythm", InterpGreyBox, "6类语法角色6x6二阶马尔可夫转移频率Walsh正交投影分量")
 	}
-	for i := 0; i < 16; i++ {
+	for i := 0; i < 12; i++ {
 		idx := 48 + i
 		add(idx, 1, fmt.Sprintf("ngram_sketch_%d", i), fmt.Sprintf("字节N-gram指纹#%d", i),
 			"t1_ngram_sketch", InterpOpaque, "归一化字节3/4-gram带符号SplitMix64随机投影分量")
 	}
+	add(60, 1, "traffic_crawler_bot", "合规爬虫/robots.txt特征", "t1_traffic_context", InterpWhiteBox, "主流搜索引擎/AI爬虫/探活UA与robots.txt/sitemap.xml/ads.txt/.well-known标准发现特征（含抗夹带门控）")
+	add(61, 1, "traffic_recon_scanner", "扫描器/敏感端点探测", "t1_traffic_context", InterpWhiteBox, "自动化安全扫描器指纹(sqlmap/nuclei/nikto/ffuf/xray等)及管理后台/调试/备份敏感端点测绘探测(CWE-200)")
+	add(62, 1, "suppress_config_sys", "系统配置/OpenAPI抑制", "t1_traffic_context", InterpWhiteBox, "干净systemd/Nginx/YAML/TOML/结构化日志及OpenAPI相对$ref引用块抑制信号")
+	add(63, 1, "evasion_unicode_split", "Unicode/全宽/超长编码绕过", "t1_traffic_context", InterpWhiteBox, "IIS全宽%uff0e/%u2215、超长UTF-8(%c0%ae/%e0%80%ae)、畸形%c0%qf、十六进制0x2e路径与标签/引号拆分混淆绕过信号")
 
 	// ==================== Tier 2 [64..127]: PVec2x ====================
 	add(64, 2, "sub_sqli_union_stack", "SQL联合/堆叠子原语", "t2_ext_payload", InterpWhiteBox, "UNION [ALL] SELECT 或分号堆叠 DDL/DML 精确语法配对强度")
@@ -400,11 +411,10 @@ var allDimSpecs = func() [DimPVec4x]DimSpec {
 	add(82, 2, "multi_prim_confirm", "多原语交叉确认锚", "t2_ext_payload", InterpWhiteBox, "语法/编码逃逸与执行原语共现且零业务抑制器的高置信WAF拦截信号")
 	add(83, 2, "short_probe_risk", "短载荷高危探针分", "t2_ext_payload", InterpWhiteBox, "<=14B短载荷中的换行命令/管道闭合/算术模板/永真探针特征")
 
-	for i := 0; i < 4; i++ {
-		idx := 84 + i
-		add(idx, 2, fmt.Sprintf("mid_token_sketch_%d", i), fmt.Sprintf("词元中分辨指纹#%d", i),
-			"t2_token_sketch", InterpOpaque, "规范化词元与双词组合带符号哈希投影分量")
-	}
+	add(84, 2, "sub_open_redirect", "开放重定向欺骗原语", "t2_ext_payload", InterpWhiteBox, "协议相对 //evil.com、反斜杠\\/、权威 userinfo@evil 与 redirect=外域 开放重定向欺骗强度 (CWE-601)")
+	add(85, 2, "sub_crlf_header_split", "CRLF响应头拆分原语", "t2_ext_payload", InterpWhiteBox, "CRLF (%0d%0a) 与 Set-Cookie/Location/Transfer-Encoding HTTP 响应拆分原语 (CWE-113)")
+	add(86, 2, "sub_auth_jwt_tamper", "认证/JWT篡改原语", "t2_ext_payload", InterpWhiteBox, "JWT alg:none、jku/x5u/kid 注入与无签名尾点令牌篡改原语 (CWE-287)")
+	add(87, 2, "sub_url_authority_risk", "URL主机/权威高危度", "t2_ext_payload", InterpWhiteBox, "URL 主机权威风险分层：云元数据/进制混淆IP/K8s/OOB外带(0.95+) vs 本地回环/RFC1918(0.78) vs 正常公网(0)")
 
 	add(88, 2, "has_http_ctx", "存在HTTP上下文", "t2_http_ctx", InterpWhiteBox, "掩码位：1.0表示携带HTTP请求/响应上下文，0.0表示纯裸Payload")
 	add(89, 2, "has_resp_ctx", "存在HTTP响应", "t2_http_ctx", InterpWhiteBox, "掩码位：1.0表示已关联HTTP响应报文")
@@ -678,12 +688,12 @@ func dimIntraBlockWeight(idx int) float32 {
 		return 1.35 // Tier 1 explicit attack primitives
 	case idx >= 40 && idx < 48:
 		return 0.75 // Tier 1 syntax transition
-	case idx >= 48 && idx < 64:
-		return 0.85 // Tier 1 N-gram sketch
-	case idx >= 64 && idx < 84:
-		return 1.30 // Tier 2 extended payload sub-primitives & code/JS/article suppressors
-	case idx >= 84 && idx < 88:
-		return 0.75 // Tier 2 mid-res token sketch
+	case idx >= 48 && idx < 60:
+		return 0.75 // Tier 1 opaque N-gram sketch [48..59]
+	case idx >= 60 && idx < 64:
+		return 1.30 // Tier 1 white-box traffic context & unicode evasion [60..63]
+	case idx >= 64 && idx < 88:
+		return 1.30 // Tier 2 extended payload sub-primitives, suppressors & disambiguated [64..87]
 	case idx >= 88 && idx < 120:
 		return 1.25 // Tier 2 HTTP WAF/NDR context & interaction metrics
 	case idx >= 120 && idx < 128:

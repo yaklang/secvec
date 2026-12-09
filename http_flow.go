@@ -249,8 +249,12 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				if strings.ContainsAny(val, "<>'\"`${}()\\|%@") {
 					addHeaderParam(kLower, val)
 				}
-			case "referer", "origin":
+			case "referer":
 				addHeaderParam(kLower, val)
+			case "origin":
+				if !isCleanBrowserOrigin(val) {
+					addHeaderParam(kLower, val)
+				}
 			case "x-original-url", "x-rewrite-url", "x-override-url":
 				wafBypassHdr = 0.95
 				addHeaderParam(kLower, val)
@@ -460,13 +464,62 @@ func parseRequestLine(line []byte) (method, target string) {
 	return method, string(rest[:sp2])
 }
 
+func isCleanBrowserOrigin(val string) bool {
+	s := strings.TrimSpace(val)
+	if s == "" || strings.EqualFold(s, "null") {
+		return true
+	}
+	if len(s) > 160 || strings.ContainsAny(s, " \t\r\n'\"<>`${};|\\@%?#") {
+		return false
+	}
+	low := strings.ToLower(s)
+	var hostPort string
+	switch {
+	case strings.HasPrefix(low, "https://"):
+		hostPort = low[8:]
+	case strings.HasPrefix(low, "http://"):
+		hostPort = low[7:]
+	default:
+		return false
+	}
+	if hostPort == "" || strings.Contains(hostPort, "/") {
+		return false
+	}
+	// Never skip cloud metadata, OOB callback domains, or obfuscated hex/octal/decimal hosts in Origin
+	if strings.Contains(hostPort, "169.254.") || strings.Contains(hostPort, "100.100.100.200") ||
+		strings.Contains(hostPort, "metadata.google") || strings.Contains(hostPort, "oast.") ||
+		strings.Contains(hostPort, "interact.sh") || strings.Contains(hostPort, "burpcollaborator") ||
+		strings.Contains(hostPort, "dnslog.") || strings.HasPrefix(hostPort, "0x") || strings.HasPrefix(hostPort, "0177") {
+		return false
+	}
+	return true
+}
+
 func splitPathQuery(target string) (pathPart, queryPart []byte) {
-	if idx := strings.Index(target, "://"); idx > 0 {
-		rest := target[idx+3:]
-		if sl := strings.IndexByte(rest, '/'); sl >= 0 {
-			target = rest[sl:]
-		} else {
-			target = "/"
+	// Only strip scheme://authority for RFC 7230 absolute-form proxy requests (e.g. "GET http://host/path?q=1"),
+	// NEVER when target is origin-form ("/api/fetch?url=http://169.254.169.254/...") where "://" appears inside query!
+	if len(target) > 0 && target[0] != '/' {
+		if idx := strings.Index(target, "://"); idx > 0 {
+			qPos := strings.IndexByte(target, '?')
+			slPos := strings.IndexByte(target, '/')
+			if (qPos < 0 || idx < qPos) && (slPos < 0 || idx < slPos) {
+				validScheme := (target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')
+				for i := 1; validScheme && i < idx; i++ {
+					c := target[i]
+					validScheme = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+						(c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.'
+				}
+				if validScheme {
+					rest := target[idx+3:]
+					if sl := strings.IndexByte(rest, '/'); sl >= 0 {
+						target = rest[sl:]
+					} else if q := strings.IndexByte(rest, '?'); q >= 0 {
+						target = "/" + rest[q:]
+					} else {
+						target = "/"
+					}
+				}
+			}
 		}
 	}
 	if q := strings.IndexByte(target, '?'); q >= 0 {
@@ -1163,7 +1216,7 @@ func poolParamVectors2x(params []ParamSlot, hb *[40]float32) [88]float32 {
 				agg[d] = p.Vec2x[d]
 			}
 		}
-		for d := Dim2xMultiPrimConfirm; d <= Dim2xShortProbeRisk; d++ {
+		for d := Dim2xMultiPrimConfirm; d <= Dim2xSubURLAuthorityRisk; d++ {
 			if p.Vec2x[d] > agg[d] {
 				agg[d] = p.Vec2x[d]
 			}

@@ -38,9 +38,9 @@ type ClassMeta struct {
 	CNDescription string `json:"cn_description,omitempty"` // 攻击方式或流量形态的中文详细描述
 }
 
-// Predefined PayloadClass names (16 Attack Vectors + 8 Orthogonal Benign Anchors).
+// Predefined PayloadClass names (17 Attack/Recon Vectors + 12 Orthogonal Benign Anchors + Open-Set UnknownUnclassified).
 // Note: ClassBenignContact is consolidated into ClassBenignURIPath pre-GA to eliminate
-// email/URI overlap and make room for dedicated JS/Code and Rich-Article/HTML anchors.
+// email/URI overlap and make room for dedicated JS/Code, Rich-Article/HTML, and Crawler/Bot anchors.
 const (
 	ClassSQLi             = "AtkSQLi"
 	ClassXSS              = "AtkXSS"
@@ -58,6 +58,7 @@ const (
 	ClassAuthTamper       = "AtkAuthTamper"
 	ClassPromptInjection  = "AtkPromptInjection"
 	ClassSuspiciousObfusc = "SuspiciousObfuscation"
+	ClassReconScanner     = "ReconScannerProbe" // Automated scanner UAs & sensitive admin/debug/backup endpoint recon (CWE-200 / T1595)
 
 	ClassBenignNumeric     = "BenignNumeric"
 	ClassBenignAlphaIdent  = "BenignAlphaIdent"
@@ -65,12 +66,17 @@ const (
 	ClassBenignTokenB64    = "BenignTokenB64"
 	ClassBenignStructured  = "BenignStructured"
 	ClassBenignURIPath     = "BenignURIPath"
-	ClassBenignCodeJS      = "BenignCodeJS"    // Minified/bundled production JS (.min.js) & multi-language source code
-	ClassBenignMarkupDoc   = "BenignMarkupDoc" // Long technical Markdown articles, blog posts, & clean CMS rich-text HTML
+	ClassBenignCodeJS      = "BenignCodeJS"     // Minified/bundled production JS (.min.js) & multi-language source code
+	ClassBenignMarkupDoc   = "BenignMarkupDoc"  // Long technical Markdown articles, blog posts, & clean CMS rich-text HTML
 	ClassBenignNaturalText = "BenignNaturalText"
-	ClassBenignRegexRule   = "BenignRegexRule" // Regular expression patterns (PCRE/RE2/JS/JSON-Schema) & WAF/Suricata/YARA rule signatures (No-CWE)
-	ClassBenignConfigLog   = "BenignConfigLog" // Benign YAML/TOML/INI/Nginx configs, structured app logs, & non-threat operational text blocks (No-CWE)
+	ClassBenignRegexRule   = "BenignRegexRule"  // Regular expression patterns (PCRE/RE2/JS/JSON-Schema) & WAF/Suricata/YARA rule signatures (No-CWE)
+	ClassBenignConfigLog   = "BenignConfigLog"  // Benign YAML/TOML/INI/Nginx/systemd configs, structured app logs, & non-threat operational text blocks (No-CWE)
+	ClassBenignCrawlerBot  = "BenignCrawlerBot" // Known search/AI/monitoring crawler UAs, robots.txt, sitemap.xml, ads.txt, & /.well-known discovery traffic (No-CWE)
 	ClassBenignContact     = ClassBenignURIPath // Pre-GA alias: emails/timestamps merged into URI/contact clean identifier anchor
+
+	// Open-set abstention label returned when an input is far from ALL known attack & benign quality centers
+	// and has no active exploit primitives, refusing to force-misclassify unclassifiable traffic.
+	ClassUnknownUnclassified = "UnknownUnclassified"
 )
 
 // Predefined HTTP RequestClass names (evaluated on 128d PVec2x).
@@ -221,8 +227,14 @@ var builtinTaxonomy = map[string]ClassMeta{
 		Description:   "Heavy Multi-Layer Encoding / High-Entropy Obfuscated Payload",
 		CNDescription: "重度多层嵌套编码与高熵变形混淆（JSFuck/AAEncode/Packer、原型链污染 __proto__ 或格式化字符串异常载荷）",
 	},
+	ClassReconScanner: {
+		Name: ClassReconScanner, CNName: "自动化扫描器与敏感资产探测", Category: "recon", IsAttack: true, Severity: 2,
+		CWE: "CWE-200", AttackID: "T1595", AttackTactic: "TA0043",
+		Description:   "Automated Security Scanner & Sensitive Admin/Debug/Backup Asset Reconnaissance Probe",
+		CNDescription: "自动化安全扫描器指纹（sqlmap/nuclei/nikto/ffuf/xray 等）或针对后台管理、调试接口、备份归档与元数据端点的主动测绘探测",
+	},
 
-	// --- 11 Orthogonal Benign Anchor Classes (No-CWE / Non-Threat) ---
+	// --- 12 Orthogonal Benign Anchor Classes (No-CWE / Non-Threat) ---
 	ClassBenignNumeric: {
 		Name: ClassBenignNumeric, CNName: "正常数值标量", Category: "benign",
 		Description:   "Clean numeric scalar (integer, float, boolean, timestamp)",
@@ -275,8 +287,18 @@ var builtinTaxonomy = map[string]ClassMeta{
 	},
 	ClassBenignConfigLog: {
 		Name: ClassBenignConfigLog, CNName: "正常配置日志与无威胁文本块", Category: "benign",
-		Description:   "Benign YAML/TOML/INI/Nginx configuration block, structured application log, or operational non-threat text block (no threat)",
-		CNDescription: "正常 YAML/TOML/INI/Nginx 配置文件块、结构化应用/审计日志或常规运维非威胁文本块（无威胁、无 CWE）",
+		Description:   "Benign YAML/TOML/INI/Nginx/systemd configuration block, structured application log, or operational non-threat text block (no threat)",
+		CNDescription: "正常 YAML/TOML/INI/Nginx/systemd 配置文件块、结构化应用/审计日志或常规运维非威胁文本块（无威胁、无 CWE）",
+	},
+	ClassBenignCrawlerBot: {
+		Name: ClassBenignCrawlerBot, CNName: "常见合规爬虫与站点发现流量", Category: "benign",
+		Description:   "Known search/AI/monitoring crawler User-Agent (Googlebot/Bingbot/Baiduspider/GPTBot/ClaudeBot/kube-probe), robots.txt, sitemap.xml, ads.txt, or /.well-known discovery traffic (no threat)",
+		CNDescription: "主流搜索引擎、AI 爬虫与运维探活（Googlebot/Bingbot/Baiduspider/GPTBot/ClaudeBot/kube-probe 等）及 robots.txt、sitemap.xml、ads.txt、/.well-known 标准站点发现流量（无威胁、无 CWE）",
+	},
+	ClassUnknownUnclassified: {
+		Name: ClassUnknownUnclassified, CNName: "未知未归类流量（拒识保留）", Category: "unknown",
+		Description:   "Open-set abstention: sample lies outside known attack and benign quality centers with zero active exploit primitives and is intentionally not force-classified",
+		CNDescription: "开集未知分布样本：偏离所有已知攻击与正常质量中心且无明确漏洞利用原语，系统主动拒识不强行归类（无 CWE）",
 	},
 
 	// --- Request Classes ---
@@ -739,21 +761,22 @@ func LookupCWECN(cwe string) (nameCN, mitigationCN string) {
 	return cwe, "对不可信输入执行严格白名单校验、上下文编码输出及最小权限隔离。"
 }
 
-// AllAttackPayloadClasses returns the 16 canonical attack payload class names.
+// AllAttackPayloadClasses returns the 17 canonical attack & recon payload class names.
 func AllAttackPayloadClasses() []string {
 	return []string{
 		ClassSQLi, ClassXSS, ClassCMDi, ClassPathTraversal,
 		ClassSSTI, ClassSSRF, ClassDeserialization, ClassJNDI,
 		ClassXXE, ClassCodeWebShell, ClassNoSQLiLDAPi, ClassCRLF,
 		ClassOpenRedirect, ClassAuthTamper, ClassPromptInjection, ClassSuspiciousObfusc,
+		ClassReconScanner,
 	}
 }
 
-// AllBenignPayloadClasses returns the 11 canonical benign payload class names (all IsAttack=false, No-CWE).
+// AllBenignPayloadClasses returns the 12 canonical benign payload class names (all IsAttack=false, No-CWE).
 func AllBenignPayloadClasses() []string {
 	return []string{
 		ClassBenignNumeric, ClassBenignAlphaIdent, ClassBenignHashUUID, ClassBenignTokenB64,
 		ClassBenignStructured, ClassBenignURIPath, ClassBenignCodeJS, ClassBenignMarkupDoc, ClassBenignNaturalText,
-		ClassBenignRegexRule, ClassBenignConfigLog,
+		ClassBenignRegexRule, ClassBenignConfigLog, ClassBenignCrawlerBot,
 	}
 }

@@ -1,0 +1,1454 @@
+#include "nn_fast.h"
+#include <math.h>
+#include <string.h>
+
+#if defined(__GNUC__) || defined(__clang__)
+#define SV_ALWAYS_INLINE static inline __attribute__((always_inline))
+#else
+#define SV_ALWAYS_INLINE static inline
+#endif
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__))
+#include <immintrin.h>
+#define SV_HAVE_X86_RUNTIME_AVX2 1
+#define SV_AVX2_INLINE static inline __attribute__((always_inline, target("avx2,fma")))
+static int sv_cpu_has_avx2_fma(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        __builtin_cpu_init();
+        cached = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
+    }
+    return cached;
+}
+#else
+#define SV_HAVE_X86_RUNTIME_AVX2 0
+#endif
+
+#if defined(__aarch64__)
+#include <arm_neon.h>
+#endif
+
+SV_ALWAYS_INLINE float sv_fast_expf(float x) {
+    if (x < -80.0f) return 0.0f;
+    if (x > 80.0f) x = 80.0f;
+    const float inv_ln2 = 1.4426950408889634f;
+    const float ln2 = 0.6931471805599453f;
+    float t = x * inv_ln2;
+    int32_t k = (int32_t)(t >= 0.0f ? (t + 0.5f) : (t - 0.5f));
+    float kf = (float)k;
+    float r = x - kf * ln2;
+    float poly = 1.0f + r * (1.0f + r * (0.5f + r * (0.16666667f + 0.04166667f * r)));
+    union {
+        float f;
+        uint32_t u;
+    } p2;
+    p2.u = (uint32_t)(k + 127) << 23;
+    return poly * p2.f;
+}
+
+SV_ALWAYS_INLINE float sv_fast_sigmoidf(float x) {
+    if (x >= 0.0f) {
+        float e = sv_fast_expf(-x);
+        return 1.0f / (1.0f + e);
+    }
+    float e = sv_fast_expf(x);
+    return e / (1.0f + e);
+}
+
+SV_ALWAYS_INLINE float sv_dot_f32(const float* __restrict__ a, const float* __restrict__ b, int32_t n) {
+#if defined(__aarch64__)
+    float32x4_t acc0 = vdupq_n_f32(0.0f);
+    float32x4_t acc1 = vdupq_n_f32(0.0f);
+    int32_t i = 0;
+    for (; i + 7 < n; i += 8) {
+        acc0 = vfmaq_f32(acc0, vld1q_f32(a + i), vld1q_f32(b + i));
+        acc1 = vfmaq_f32(acc1, vld1q_f32(a + i + 4), vld1q_f32(b + i + 4));
+    }
+    acc0 = vaddq_f32(acc0, acc1);
+    for (; i + 3 < n; i += 4) {
+        acc0 = vfmaq_f32(acc0, vld1q_f32(a + i), vld1q_f32(b + i));
+    }
+    float sum = vaddvq_f32(acc0);
+    for (; i < n; i++) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+#else
+    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+    int32_t i = 0;
+    for (; i + 3 < n; i += 4) {
+        s0 += a[i] * b[i];
+        s1 += a[i + 1] * b[i + 1];
+        s2 += a[i + 2] * b[i + 2];
+        s3 += a[i + 3] * b[i + 3];
+    }
+    float sum = (s0 + s1) + (s2 + s3);
+    for (; i < n; i++) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+#endif
+}
+
+SV_ALWAYS_INLINE void sv_axpy_f32(float* __restrict__ y, float a, const float* __restrict__ x, int32_t n) {
+#if defined(__aarch64__)
+    float32x4_t va = vdupq_n_f32(a);
+    int32_t i = 0;
+    for (; i + 7 < n; i += 8) {
+        vst1q_f32(y + i, vfmaq_f32(vld1q_f32(y + i), va, vld1q_f32(x + i)));
+        vst1q_f32(y + i + 4, vfmaq_f32(vld1q_f32(y + i + 4), va, vld1q_f32(x + i + 4)));
+    }
+    for (; i + 3 < n; i += 4) {
+        vst1q_f32(y + i, vfmaq_f32(vld1q_f32(y + i), va, vld1q_f32(x + i)));
+    }
+    for (; i < n; i++) {
+        y[i] += a * x[i];
+    }
+#else
+    for (int32_t i = 0; i < n; i++) {
+        y[i] += a * x[i];
+    }
+#endif
+}
+
+#if SV_HAVE_X86_RUNTIME_AVX2
+SV_AVX2_INLINE float sv_dot_f32_avx2(const float* __restrict__ a, const float* __restrict__ b, int32_t n) {
+    __m256 acc0 = _mm256_setzero_ps();
+    __m256 acc1 = _mm256_setzero_ps();
+    int32_t i = 0;
+    for (; i + 15 < n; i += 16) {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), acc0);
+        acc1 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i + 8), _mm256_loadu_ps(b + i + 8), acc1);
+    }
+    acc0 = _mm256_add_ps(acc0, acc1);
+    for (; i + 7 < n; i += 8) {
+        acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), acc0);
+    }
+    __m128 hi = _mm256_extractf128_ps(acc0, 1);
+    __m128 lo = _mm256_castps256_ps128(acc0);
+    __m128 s = _mm_add_ps(lo, hi);
+    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+    float sum = _mm_cvtss_f32(s);
+    for (; i < n; i++) {
+        sum += a[i] * b[i];
+    }
+    return sum;
+}
+
+SV_AVX2_INLINE void sv_axpy_f32_avx2(float* __restrict__ y, float a, const float* __restrict__ x, int32_t n) {
+    __m256 va = _mm256_set1_ps(a);
+    int32_t i = 0;
+    for (; i + 15 < n; i += 16) {
+        _mm256_storeu_ps(y + i, _mm256_fmadd_ps(va, _mm256_loadu_ps(x + i), _mm256_loadu_ps(y + i)));
+        _mm256_storeu_ps(y + i + 8, _mm256_fmadd_ps(va, _mm256_loadu_ps(x + i + 8), _mm256_loadu_ps(y + i + 8)));
+    }
+    for (; i + 7 < n; i += 8) {
+        _mm256_storeu_ps(y + i, _mm256_fmadd_ps(va, _mm256_loadu_ps(x + i), _mm256_loadu_ps(y + i)));
+    }
+    for (; i < n; i++) {
+        y[i] += a * x[i];
+    }
+}
+#endif
+
+SV_ALWAYS_INLINE void sv_tier_unit(
+    float* __restrict__ dst,
+    const float* __restrict__ src,
+    const float* __restrict__ intraW,
+    int32_t D
+) {
+    for (int32_t base = 0; base + 64 <= D; base += 64) {
+        double sq = 0.0;
+        for (int32_t off = 0; off < 64; off++) {
+            float val = src[base + off] * intraW[base + off];
+            dst[base + off] = val;
+            sq += (double)val * (double)val;
+        }
+        if (sq > 1e-12) {
+            float inv = (float)(1.0 / sqrt(sq));
+            for (int32_t off = 0; off < 64; off++) {
+                dst[base + off] *= inv;
+            }
+        } else {
+            for (int32_t off = 0; off < 64; off++) {
+                dst[base + off] = 0.0f;
+            }
+        }
+    }
+}
+
+SV_ALWAYS_INLINE void sv_prepare_mlp_input(
+    float* __restrict__ dst,
+    const float* __restrict__ raw,
+    const float* __restrict__ unit,
+    const uint8_t* __restrict__ dimKind,
+    int32_t D,
+    int32_t spaceKind
+) {
+    if (spaceKind == 2) { // SpaceFlow
+        for (int32_t i = 0; i < D; i++) {
+            if (i >= 88 && i <= 119) {
+                dst[i] = raw[i] * 1.40f;
+            } else if ((i >= 24 && i <= 39) || (i >= 60 && i <= 87)) {
+                dst[i] = raw[i];
+            } else if (i < 24) {
+                dst[i] = raw[i] * 0.40f;
+            } else {
+                dst[i] = unit[i] * 0.15f;
+            }
+        }
+    } else if (spaceKind == 3) { // SpaceWire
+        for (int32_t i = 0; i < D; i++) {
+            if (i >= 128 && i <= 183) {
+                dst[i] = raw[i] * 1.35f;
+            } else if (dimKind[i] == 0) {
+                dst[i] = raw[i] * 0.80f;
+            } else if (i >= 184 && i <= 191) {
+                dst[i] = unit[i] * 0.85f;
+            } else {
+                dst[i] = unit[i] * 0.25f;
+            }
+        }
+    } else { // SpacePayload
+        for (int32_t i = 0; i < D; i++) {
+            if (i >= 88) {
+                dst[i] = 0.0f;
+                continue;
+            }
+            uint8_t k = dimKind[i];
+            if (k == 0) {
+                dst[i] = raw[i];
+            } else if (k == 1) {
+                dst[i] = unit[i] * 0.90f;
+            } else {
+                dst[i] = 0.0f;
+            }
+        }
+    }
+}
+
+SV_ALWAYS_INLINE float sv_v3_forward_single(
+    const float* __restrict__ x,
+    int32_t D,
+    int32_t usableD,
+    int32_t R,
+    int32_t H1,
+    int32_t H2,
+    int32_t C,
+    int32_t SubK,
+    float cosScale,
+    float cosAlpha,
+    const float* __restrict__ crossV,
+    const float* __restrict__ crossVT,
+    const float* __restrict__ crossU,
+    const float* __restrict__ crossB,
+    const float* __restrict__ W1,
+    const float* __restrict__ W1T,
+    const float* __restrict__ B1,
+    const float* __restrict__ W2,
+    const float* __restrict__ W2T,
+    const float* __restrict__ B2,
+    const float* __restrict__ W3,
+    const float* __restrict__ B3,
+    const float* __restrict__ subUnit,
+    float* __restrict__ outLogits
+) {
+    int32_t nzIdx[256];
+    float nzVal[256];
+    int32_t nz = 0;
+    for (int32_t d = 0; d < usableD; d++) {
+        float v = x[d];
+        if (v != 0.0f) {
+            nzIdx[nz] = d;
+            nzVal[nz] = v;
+            nz++;
+        }
+    }
+
+    // 1. Low-Rank DCN-v2 Cross Layer (sparse over non-zero coordinates)
+    float xcNZ[256];
+    if (R > 0 && crossU != NULL && crossB != NULL && (crossVT != NULL || crossV != NULL)) {
+        float zc[32];
+        if (crossVT != NULL) {
+            memset(zc, 0, (size_t)R * sizeof(float));
+            for (int32_t k = 0; k < nz; k++) {
+                float xk = nzVal[k];
+                const float* __restrict__ col = crossVT + (size_t)nzIdx[k] * (size_t)R;
+                for (int32_t r = 0; r < R; r++) {
+                    zc[r] += xk * col[r];
+                }
+            }
+        } else {
+            for (int32_t r = 0; r < R; r++) {
+                const float* __restrict__ vr = crossV + (size_t)r * (size_t)D;
+                float acc = 0.0f;
+                for (int32_t k = 0; k < nz; k++) {
+                    acc += vr[nzIdx[k]] * nzVal[k];
+                }
+                zc[r] = acc;
+            }
+        }
+        for (int32_t k = 0; k < nz; k++) {
+            int32_t d = nzIdx[k];
+            const float* __restrict__ ud = crossU + (size_t)d * (size_t)R;
+            float u = crossB[d] + sv_dot_f32(ud, zc, R);
+            xcNZ[k] = nzVal[k] * (1.0f + u);
+        }
+    } else {
+        for (int32_t k = 0; k < nz; k++) {
+            xcNZ[k] = nzVal[k];
+        }
+    }
+
+    // 2. Layer 1: SiLU(W1 * x_cross + B1)
+    float h1[192];
+    if (W1T != NULL) {
+        memcpy(h1, B1, (size_t)H1 * sizeof(float));
+        for (int32_t k = 0; k < nz; k++) {
+            float xk = xcNZ[k];
+            const float* __restrict__ col = W1T + (size_t)nzIdx[k] * (size_t)H1;
+            for (int32_t h = 0; h < H1; h++) {
+                h1[h] += xk * col[h];
+            }
+        }
+        for (int32_t h = 0; h < H1; h++) {
+            float acc = h1[h];
+            h1[h] = acc * sv_fast_sigmoidf(acc);
+        }
+    } else {
+        for (int32_t h = 0; h < H1; h++) {
+            const float* __restrict__ row = W1 + (size_t)h * (size_t)D;
+            float acc = B1[h];
+            for (int32_t k = 0; k < nz; k++) {
+                acc += row[nzIdx[k]] * xcNZ[k];
+            }
+            h1[h] = acc * sv_fast_sigmoidf(acc);
+        }
+    }
+
+    // 3. Layer 2: SiLU(W2 * h1 + B2) + Residual Skip from h1[0..H2)
+    float h2[128];
+    float normSq = 1e-8f;
+    if (W2T != NULL) {
+        memcpy(h2, B2, (size_t)H2 * sizeof(float));
+        for (int32_t h = 0; h < H1; h++) {
+            float vh = h1[h];
+            const float* __restrict__ col = W2T + (size_t)h * (size_t)H2;
+            for (int32_t j = 0; j < H2; j++) {
+                h2[j] += vh * col[j];
+            }
+        }
+        for (int32_t j = 0; j < H2; j++) {
+            float acc = h2[j];
+            float v = acc * sv_fast_sigmoidf(acc);
+            if (j < H1) {
+                v += h1[j];
+            }
+            h2[j] = v;
+            normSq += v * v;
+        }
+    } else {
+        for (int32_t j = 0; j < H2; j++) {
+            const float* __restrict__ row = W2 + (size_t)j * (size_t)H1;
+            float acc = B2[j] + sv_dot_f32(row, h1, H1);
+            float v = acc * sv_fast_sigmoidf(acc);
+            if (j < H1) {
+                v += h1[j];
+            }
+            h2[j] = v;
+            normSq += v * v;
+        }
+    }
+
+    // 4. Dual Linear + Sub-Center Cosine Metric Head
+    float invNorm = 1.0f / sqrtf(normSq);
+    float ehat[128];
+    for (int32_t j = 0; j < H2; j++) {
+        ehat[j] = h2[j] * invNorm;
+    }
+
+    float linW = 1.0f - cosAlpha;
+    float cosW = cosAlpha * cosScale;
+    float bestMetricSim = -1.0f;
+
+    for (int32_t c = 0; c < C; c++) {
+        const float* __restrict__ wRow = W3 + (size_t)c * (size_t)H2;
+        float lin = B3[c] + sv_dot_f32(wRow, h2, H2);
+        float bestCos = -1.0f;
+        if (SubK > 0 && subUnit != NULL && cosAlpha > 0.0f) {
+            const float* __restrict__ subBase = subUnit + (size_t)c * (size_t)SubK * (size_t)H2;
+            for (int32_t k = 0; k < SubK; k++) {
+                const float* __restrict__ sk = subBase + (size_t)k * (size_t)H2;
+                float dot = sv_dot_f32(sk, ehat, H2);
+                if (dot > bestCos) {
+                    bestCos = dot;
+                }
+            }
+            if (bestCos > bestMetricSim) {
+                bestMetricSim = bestCos;
+            }
+            outLogits[c] = linW * lin + cosW * bestCos;
+        } else {
+            outLogits[c] = lin;
+        }
+    }
+    return bestMetricSim;
+}
+
+SV_ALWAYS_INLINE void sv_predict_fused_impl(
+    const sv_infer_ctx_t* __restrict__ ctx,
+    const float* __restrict__ rawIn,
+    float* __restrict__ outProtoSim,
+    int32_t* __restrict__ outBestProto,
+    float* __restrict__ outProtoProb,
+    float* __restrict__ outMLPProb,
+    sv_infer_out_t* __restrict__ outMeta
+) {
+    const int32_t D = ctx->D;
+    const int32_t numC = ctx->numC;
+    const int32_t totalP = ctx->totalProtos;
+
+    float u[256];
+    sv_tier_unit(u, rawIn, ctx->intraWeights, D);
+
+    // 1. Active-block weighted query vector & L2^2 norm
+    float wq[256];
+    int32_t activeMask = 0;
+    int32_t numBlocks = D / 64;
+    double da = 0.0;
+    const float* __restrict__ fw = ctx->featureWeights;
+    for (int32_t b = 0; b < numBlocks && b < 4; b++) {
+        int32_t base = b * 64;
+        if (b > 0) {
+            float qEnergy = 0.0f;
+            for (int32_t off = 0; off < 64; off++) {
+                float v = u[base + off];
+                qEnergy += v * v;
+            }
+            if (qEnergy < 1e-10f) {
+                for (int32_t off = 0; off < 64; off++) {
+                    wq[base + off] = 0.0f;
+                }
+                continue;
+            }
+        }
+        activeMask |= (1 << b);
+        for (int32_t off = 0; off < 64; off++) {
+            float a = u[base + off];
+            float wa = fw[base + off] * a;
+            wq[base + off] = wa;
+            da += (double)wa * (double)a;
+        }
+    }
+
+    // 2. Sparse-accelerated column-major prototype dot products
+    float dots[1024];
+    float maxSim = -1.0f;
+    int32_t maxProtoClass = 0;
+    if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
+        memset(dots, 0, (size_t)totalP * sizeof(float));
+        const float* __restrict__ pColT = ctx->protoColT;
+        for (int32_t b = 0; b < numBlocks && b < 4; b++) {
+            if ((activeMask & (1 << b)) == 0) continue;
+            int32_t base = b * 64;
+            for (int32_t d = base; d < base + 64; d++) {
+                float wqd = wq[d];
+                if (wqd == 0.0f) continue;
+                const float* __restrict__ col = pColT + (size_t)d * (size_t)totalP;
+                for (int32_t p = 0; p < totalP; p++) {
+                    dots[p] += wqd * col[p];
+                }
+            }
+        }
+        float invDA = (float)(1.0 / sqrt(da));
+        const float* __restrict__ invNorms = ctx->protoInvNorm + (size_t)activeMask * (size_t)totalP;
+        const int32_t* __restrict__ cOff = ctx->classProtoOff;
+        for (int32_t c = 0; c < numC; c++) {
+            int32_t pStart = cOff[c];
+            int32_t pEnd = cOff[c + 1];
+            float best = -1.0f;
+            int32_t bIdx = 0;
+            for (int32_t pFlat = pStart; pFlat < pEnd; pFlat++) {
+                float sim = dots[pFlat] * invDA * invNorms[pFlat];
+                if (sim > best) {
+                    best = sim;
+                    bIdx = pFlat - pStart;
+                }
+            }
+            outProtoSim[c] = best;
+            outBestProto[c] = bIdx;
+            if (best > maxSim) {
+                maxSim = best;
+                maxProtoClass = c;
+            }
+        }
+    } else {
+        maxSim = 0.0f;
+        for (int32_t c = 0; c < numC; c++) {
+            outProtoSim[c] = 0.0f;
+            outBestProto[c] = 0;
+        }
+    }
+
+    // 3. Prototype softmax
+    float pTemp = ctx->protoTemp > 0.01f ? ctx->protoTemp : 0.11f;
+    float invPTemp = 1.0f / pTemp;
+    if (numC == 1) {
+        float v = (maxSim - 0.55f) / 0.45f;
+        outProtoProb[0] = v > 0.0f ? v : 0.0f;
+    } else {
+        float sumProto = 0.0f;
+        for (int32_t c = 0; c < numC; c++) {
+            float e = sv_fast_expf((outProtoSim[c] - maxSim) * invPTemp);
+            outProtoProb[c] = e;
+            sumProto += e;
+        }
+        if (sumProto > 0.0f) {
+            float invSum = 1.0f / sumProto;
+            for (int32_t c = 0; c < numC; c++) {
+                outProtoProb[c] *= invSum;
+            }
+        }
+    }
+
+    // 4. Neural head (v2 ReLU MLP or v3 DCN-v2 Cross + ResSiLU + Sub-Center Cosine)
+    float metricMaxSim = -1.0f;
+    if (ctx->headMode >= 2 && ctx->mlpOut > 0) {
+        float x[256];
+        sv_prepare_mlp_input(x, rawIn, u, ctx->dimKind, D, ctx->spaceKind);
+        int32_t mlpOut = ctx->mlpOut;
+        int32_t usableD = D < ctx->mlpInDim ? D : ctx->mlpInDim;
+        float logits[64];
+
+        if (ctx->headMode == 2) {
+            int32_t H = ctx->v2H;
+            float hidden[192];
+            memcpy(hidden, ctx->v2B1, (size_t)H * sizeof(float));
+            const float* __restrict__ w1t = ctx->v2W1T;
+            for (int32_t d = 0; d < usableD; d++) {
+                float xd = x[d];
+                if (xd == 0.0f) continue;
+                const float* __restrict__ col = w1t + (size_t)d * (size_t)H;
+                for (int32_t h = 0; h < H; h++) {
+                    hidden[h] += xd * col[h];
+                }
+            }
+            memcpy(logits, ctx->v2B2, (size_t)mlpOut * sizeof(float));
+            const float* __restrict__ w2t = ctx->v2W2T;
+            for (int32_t h = 0; h < H; h++) {
+                float hh = hidden[h];
+                if (hh <= 0.0f) continue;
+                const float* __restrict__ col = w2t + (size_t)h * (size_t)mlpOut;
+                for (int32_t c = 0; c < mlpOut; c++) {
+                    logits[c] += hh * col[c];
+                }
+            }
+        } else {
+            metricMaxSim = sv_v3_forward_single(
+                x, ctx->mlpInDim, usableD,
+                ctx->v3Rank, ctx->v3H1, ctx->v3H2, mlpOut, ctx->v3SubK,
+                ctx->v3CosScale, ctx->v3CosAlpha,
+                ctx->v3CrossV, ctx->v3CrossVT, ctx->v3CrossU, ctx->v3CrossB,
+                ctx->v3W1, ctx->v3W1T, ctx->v3B1, ctx->v3W2, ctx->v3W2T, ctx->v3B2,
+                ctx->v3W3, ctx->v3B3, ctx->v3SubUnit,
+                logits
+            );
+        }
+
+        float invMTemp = ctx->mlpTemp > 0.05f ? (1.0f / ctx->mlpTemp) : 1.0f;
+        float maxL = -1e30f;
+        for (int32_t c = 0; c < mlpOut; c++) {
+            logits[c] *= invMTemp;
+            if (logits[c] > maxL) maxL = logits[c];
+        }
+        float sumExp = 0.0f;
+        for (int32_t c = 0; c < mlpOut; c++) {
+            float e = sv_fast_expf(logits[c] - maxL);
+            outMLPProb[c] = e;
+            sumExp += e;
+        }
+        if (sumExp > 0.0f) {
+            float invSum = 1.0f / sumExp;
+            for (int32_t c = 0; c < mlpOut; c++) {
+                outMLPProb[c] *= invSum;
+            }
+        }
+    }
+
+    outMeta->maxSim = maxSim;
+    outMeta->maxProtoClass = maxProtoClass;
+    outMeta->metricMaxSim = metricMaxSim;
+    outMeta->activeMask = activeMask;
+}
+
+static void sv_predict_fused_scalar(
+    const sv_infer_ctx_t* __restrict__ ctx,
+    const float* __restrict__ rawIn,
+    float* __restrict__ outProtoSim,
+    int32_t* __restrict__ outBestProto,
+    float* __restrict__ outProtoProb,
+    float* __restrict__ outMLPProb,
+    sv_infer_out_t* __restrict__ outMeta
+) {
+    sv_predict_fused_impl(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta);
+}
+
+#if SV_HAVE_X86_RUNTIME_AVX2
+SV_AVX2_INLINE float sv_v3_forward_single_avx2(
+    const float* __restrict__ x,
+    int32_t D,
+    int32_t usableD,
+    int32_t R,
+    int32_t H1,
+    int32_t H2,
+    int32_t C,
+    int32_t SubK,
+    float cosScale,
+    float cosAlpha,
+    const float* __restrict__ crossV,
+    const float* __restrict__ crossVT,
+    const float* __restrict__ crossU,
+    const float* __restrict__ crossB,
+    const float* __restrict__ W1,
+    const float* __restrict__ W1T,
+    const float* __restrict__ B1,
+    const float* __restrict__ W2,
+    const float* __restrict__ W2T,
+    const float* __restrict__ B2,
+    const float* __restrict__ W3,
+    const float* __restrict__ B3,
+    const float* __restrict__ subUnit,
+    float* __restrict__ outLogits
+) {
+    int32_t nzIdx[256];
+    float nzVal[256];
+    int32_t nz = 0;
+    for (int32_t d = 0; d < usableD; d++) {
+        float v = x[d];
+        if (v != 0.0f) {
+            nzIdx[nz] = d;
+            nzVal[nz] = v;
+            nz++;
+        }
+    }
+
+    // 1. Low-Rank DCN-v2 Cross Layer (AVX2+FMA sparse over non-zero coordinates)
+    float xcNZ[256];
+    if (R > 0 && crossU != NULL && crossB != NULL && (crossVT != NULL || crossV != NULL)) {
+        float zc[32];
+        if (crossVT != NULL) {
+            memset(zc, 0, (size_t)R * sizeof(float));
+            for (int32_t k = 0; k < nz; k++) {
+                sv_axpy_f32_avx2(zc, nzVal[k], crossVT + (size_t)nzIdx[k] * (size_t)R, R);
+            }
+        } else {
+            for (int32_t r = 0; r < R; r++) {
+                const float* __restrict__ vr = crossV + (size_t)r * (size_t)D;
+                float acc = 0.0f;
+                for (int32_t k = 0; k < nz; k++) {
+                    acc += vr[nzIdx[k]] * nzVal[k];
+                }
+                zc[r] = acc;
+            }
+        }
+        for (int32_t k = 0; k < nz; k++) {
+            int32_t d = nzIdx[k];
+            float u = crossB[d] + sv_dot_f32_avx2(crossU + (size_t)d * (size_t)R, zc, R);
+            xcNZ[k] = nzVal[k] * (1.0f + u);
+        }
+    } else {
+        for (int32_t k = 0; k < nz; k++) {
+            xcNZ[k] = nzVal[k];
+        }
+    }
+
+    // 2. Layer 1: SiLU(W1 * x_cross + B1) via 16-wide AVX2+FMA column AXPY
+    float h1[192];
+    if (W1T != NULL) {
+        memcpy(h1, B1, (size_t)H1 * sizeof(float));
+        for (int32_t k = 0; k < nz; k++) {
+            sv_axpy_f32_avx2(h1, xcNZ[k], W1T + (size_t)nzIdx[k] * (size_t)H1, H1);
+        }
+        for (int32_t h = 0; h < H1; h++) {
+            float acc = h1[h];
+            h1[h] = acc * sv_fast_sigmoidf(acc);
+        }
+    } else {
+        for (int32_t h = 0; h < H1; h++) {
+            const float* __restrict__ row = W1 + (size_t)h * (size_t)D;
+            float acc = B1[h];
+            for (int32_t k = 0; k < nz; k++) {
+                acc += row[nzIdx[k]] * xcNZ[k];
+            }
+            h1[h] = acc * sv_fast_sigmoidf(acc);
+        }
+    }
+
+    // 3. Layer 2: SiLU(W2 * h1 + B2) + Residual Skip from h1[0..H2)
+    float h2[128];
+    float normSq = 1e-8f;
+    if (W2T != NULL) {
+        memcpy(h2, B2, (size_t)H2 * sizeof(float));
+        for (int32_t h = 0; h < H1; h++) {
+            sv_axpy_f32_avx2(h2, h1[h], W2T + (size_t)h * (size_t)H2, H2);
+        }
+        for (int32_t j = 0; j < H2; j++) {
+            float acc = h2[j];
+            float v = acc * sv_fast_sigmoidf(acc);
+            if (j < H1) {
+                v += h1[j];
+            }
+            h2[j] = v;
+            normSq += v * v;
+        }
+    } else {
+        for (int32_t j = 0; j < H2; j++) {
+            float acc = B2[j] + sv_dot_f32_avx2(W2 + (size_t)j * (size_t)H1, h1, H1);
+            float v = acc * sv_fast_sigmoidf(acc);
+            if (j < H1) {
+                v += h1[j];
+            }
+            h2[j] = v;
+            normSq += v * v;
+        }
+    }
+
+    // 4. Dual Linear + Sub-Center Cosine Metric Head (16-wide AVX2+FMA dot products)
+    float invNorm = 1.0f / sqrtf(normSq);
+    float ehat[128];
+    for (int32_t j = 0; j < H2; j++) {
+        ehat[j] = h2[j] * invNorm;
+    }
+
+    float linW = 1.0f - cosAlpha;
+    float cosW = cosAlpha * cosScale;
+    float bestMetricSim = -1.0f;
+
+    for (int32_t c = 0; c < C; c++) {
+        float lin = B3[c] + sv_dot_f32_avx2(W3 + (size_t)c * (size_t)H2, h2, H2);
+        float bestCos = -1.0f;
+        if (SubK > 0 && subUnit != NULL && cosAlpha > 0.0f) {
+            const float* __restrict__ subBase = subUnit + (size_t)c * (size_t)SubK * (size_t)H2;
+            for (int32_t k = 0; k < SubK; k++) {
+                float dot = sv_dot_f32_avx2(subBase + (size_t)k * (size_t)H2, ehat, H2);
+                if (dot > bestCos) {
+                    bestCos = dot;
+                }
+            }
+            if (bestCos > bestMetricSim) {
+                bestMetricSim = bestCos;
+            }
+            outLogits[c] = linW * lin + cosW * bestCos;
+        } else {
+            outLogits[c] = lin;
+        }
+    }
+    return bestMetricSim;
+}
+
+static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2(
+    const sv_infer_ctx_t* __restrict__ ctx,
+    const float* __restrict__ rawIn,
+    float* __restrict__ outProtoSim,
+    int32_t* __restrict__ outBestProto,
+    float* __restrict__ outProtoProb,
+    float* __restrict__ outMLPProb,
+    sv_infer_out_t* __restrict__ outMeta
+) {
+    const int32_t D = ctx->D;
+    const int32_t numC = ctx->numC;
+    const int32_t totalP = ctx->totalProtos;
+
+    float u[256];
+    sv_tier_unit(u, rawIn, ctx->intraWeights, D);
+
+    float wq[256];
+    int32_t activeMask = 0;
+    int32_t numBlocks = D / 64;
+    double da = 0.0;
+    const float* __restrict__ fw = ctx->featureWeights;
+    for (int32_t b = 0; b < numBlocks && b < 4; b++) {
+        int32_t base = b * 64;
+        if (b > 0) {
+            float qEnergy = sv_dot_f32_avx2(u + base, u + base, 64);
+            if (qEnergy < 1e-10f) {
+                memset(wq + base, 0, 64 * sizeof(float));
+                continue;
+            }
+        }
+        activeMask |= (1 << b);
+        for (int32_t off = 0; off < 64; off++) {
+            float a = u[base + off];
+            float wa = fw[base + off] * a;
+            wq[base + off] = wa;
+            da += (double)wa * (double)a;
+        }
+    }
+
+    float dots[1024];
+    float maxSim = -1.0f;
+    int32_t maxProtoClass = 0;
+    if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
+        memset(dots, 0, (size_t)totalP * sizeof(float));
+        const float* __restrict__ pColT = ctx->protoColT;
+        for (int32_t b = 0; b < numBlocks && b < 4; b++) {
+            if ((activeMask & (1 << b)) == 0) continue;
+            int32_t base = b * 64;
+            for (int32_t d = base; d < base + 64; d++) {
+                float wqd = wq[d];
+                if (wqd == 0.0f) continue;
+                sv_axpy_f32_avx2(dots, wqd, pColT + (size_t)d * (size_t)totalP, totalP);
+            }
+        }
+        float invDA = (float)(1.0 / sqrt(da));
+        const float* __restrict__ invNorms = ctx->protoInvNorm + (size_t)activeMask * (size_t)totalP;
+        const int32_t* __restrict__ cOff = ctx->classProtoOff;
+        for (int32_t c = 0; c < numC; c++) {
+            int32_t pStart = cOff[c];
+            int32_t pEnd = cOff[c + 1];
+            float best = -1.0f;
+            int32_t bIdx = 0;
+            for (int32_t pFlat = pStart; pFlat < pEnd; pFlat++) {
+                float sim = dots[pFlat] * invDA * invNorms[pFlat];
+                if (sim > best) {
+                    best = sim;
+                    bIdx = pFlat - pStart;
+                }
+            }
+            outProtoSim[c] = best;
+            outBestProto[c] = bIdx;
+            if (best > maxSim) {
+                maxSim = best;
+                maxProtoClass = c;
+            }
+        }
+    } else {
+        maxSim = 0.0f;
+        for (int32_t c = 0; c < numC; c++) {
+            outProtoSim[c] = 0.0f;
+            outBestProto[c] = 0;
+        }
+    }
+
+    float pTemp = ctx->protoTemp > 0.01f ? ctx->protoTemp : 0.11f;
+    float invPTemp = 1.0f / pTemp;
+    if (numC == 1) {
+        float v = (maxSim - 0.55f) / 0.45f;
+        outProtoProb[0] = v > 0.0f ? v : 0.0f;
+    } else {
+        float sumProto = 0.0f;
+        for (int32_t c = 0; c < numC; c++) {
+            float e = sv_fast_expf((outProtoSim[c] - maxSim) * invPTemp);
+            outProtoProb[c] = e;
+            sumProto += e;
+        }
+        if (sumProto > 0.0f) {
+            float invSum = 1.0f / sumProto;
+            for (int32_t c = 0; c < numC; c++) {
+                outProtoProb[c] *= invSum;
+            }
+        }
+    }
+
+    float metricMaxSim = -1.0f;
+    if (ctx->headMode >= 2 && ctx->mlpOut > 0) {
+        float x[256];
+        sv_prepare_mlp_input(x, rawIn, u, ctx->dimKind, D, ctx->spaceKind);
+        int32_t mlpOut = ctx->mlpOut;
+        int32_t usableD = D < ctx->mlpInDim ? D : ctx->mlpInDim;
+        float logits[64];
+
+        if (ctx->headMode == 2) {
+            int32_t H = ctx->v2H;
+            float hidden[192];
+            memcpy(hidden, ctx->v2B1, (size_t)H * sizeof(float));
+            const float* __restrict__ w1t = ctx->v2W1T;
+            for (int32_t d = 0; d < usableD; d++) {
+                float xd = x[d];
+                if (xd == 0.0f) continue;
+                sv_axpy_f32_avx2(hidden, xd, w1t + (size_t)d * (size_t)H, H);
+            }
+            memcpy(logits, ctx->v2B2, (size_t)mlpOut * sizeof(float));
+            const float* __restrict__ w2t = ctx->v2W2T;
+            for (int32_t h = 0; h < H; h++) {
+                float hh = hidden[h];
+                if (hh <= 0.0f) continue;
+                sv_axpy_f32_avx2(logits, hh, w2t + (size_t)h * (size_t)mlpOut, mlpOut);
+            }
+        } else {
+            metricMaxSim = sv_v3_forward_single_avx2(
+                x, ctx->mlpInDim, usableD,
+                ctx->v3Rank, ctx->v3H1, ctx->v3H2, mlpOut, ctx->v3SubK,
+                ctx->v3CosScale, ctx->v3CosAlpha,
+                ctx->v3CrossV, ctx->v3CrossVT, ctx->v3CrossU, ctx->v3CrossB,
+                ctx->v3W1, ctx->v3W1T, ctx->v3B1, ctx->v3W2, ctx->v3W2T, ctx->v3B2,
+                ctx->v3W3, ctx->v3B3, ctx->v3SubUnit,
+                logits
+            );
+        }
+
+        float invMTemp = ctx->mlpTemp > 0.05f ? (1.0f / ctx->mlpTemp) : 1.0f;
+        float maxL = -1e30f;
+        for (int32_t c = 0; c < mlpOut; c++) {
+            logits[c] *= invMTemp;
+            if (logits[c] > maxL) maxL = logits[c];
+        }
+        float sumExp = 0.0f;
+        for (int32_t c = 0; c < mlpOut; c++) {
+            float e = sv_fast_expf(logits[c] - maxL);
+            outMLPProb[c] = e;
+            sumExp += e;
+        }
+        if (sumExp > 0.0f) {
+            float invSum = 1.0f / sumExp;
+            for (int32_t c = 0; c < mlpOut; c++) {
+                outMLPProb[c] *= invSum;
+            }
+        }
+    }
+
+    outMeta->maxSim = maxSim;
+    outMeta->maxProtoClass = maxProtoClass;
+    outMeta->metricMaxSim = metricMaxSim;
+    outMeta->activeMask = activeMask;
+}
+#endif
+
+void sv_predict_fused(
+    const sv_infer_ctx_t* ctx,
+    const float* rawIn,
+    float* outProtoSim,
+    int32_t* outBestProto,
+    float* outProtoProb,
+    float* outMLPProb,
+    sv_infer_out_t* outMeta
+) {
+#if SV_HAVE_X86_RUNTIME_AVX2
+    if (sv_cpu_has_avx2_fma()) {
+        sv_predict_fused_avx2(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta);
+        return;
+    }
+#endif
+    sv_predict_fused_scalar(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta);
+}
+
+void sv_predict_fused_scratch(
+    const sv_infer_ctx_t* ctx,
+    sv_infer_scratch_t* sc
+) {
+#if SV_HAVE_X86_RUNTIME_AVX2
+    if (sv_cpu_has_avx2_fma()) {
+        sv_predict_fused_avx2(ctx, sc->rawIn, sc->outProtoSim, sc->outBestProto, sc->outProtoProb, sc->outMLPProb, &sc->outMeta);
+        return;
+    }
+#endif
+    sv_predict_fused_scalar(ctx, sc->rawIn, sc->outProtoSim, sc->outBestProto, sc->outProtoProb, sc->outMLPProb, &sc->outMeta);
+}
+
+SV_ALWAYS_INLINE void sv_v3_forward_batch_impl(
+    int32_t N,
+    int32_t D,
+    int32_t R,
+    int32_t H1,
+    int32_t H2,
+    int32_t C,
+    int32_t SubK,
+    float cosScale,
+    float cosAlpha,
+    float temperature,
+    const float* __restrict__ X,
+    const float* __restrict__ crossV,
+    const float* __restrict__ crossU,
+    const float* __restrict__ crossB,
+    const float* __restrict__ W1,
+    const float* __restrict__ B1,
+    const float* __restrict__ W2,
+    const float* __restrict__ B2,
+    const float* __restrict__ W3,
+    const float* __restrict__ B3,
+    const float* __restrict__ subUnit,
+    float* __restrict__ outProbs
+) {
+    float logits[64];
+    for (int32_t i = 0; i < N; i++) {
+        const float* __restrict__ xi = X + (size_t)i * (size_t)D;
+        sv_v3_forward_single(
+            xi, D, D, R, H1, H2, C, SubK, cosScale, cosAlpha,
+            crossV, NULL, crossU, crossB, W1, NULL, B1, W2, NULL, B2, W3, B3, subUnit, logits
+        );
+        float* __restrict__ dst = outProbs + (size_t)i * (size_t)C;
+        if (temperature <= 0.0f) {
+            for (int32_t c = 0; c < C; c++) {
+                dst[c] = logits[c];
+            }
+        } else {
+            float invT = 1.0f / temperature;
+            float maxL = -1e30f;
+            for (int32_t c = 0; c < C; c++) {
+                logits[c] *= invT;
+                if (logits[c] > maxL) maxL = logits[c];
+            }
+            float sumE = 0.0f;
+            for (int32_t c = 0; c < C; c++) {
+                float e = sv_fast_expf(logits[c] - maxL);
+                dst[c] = e;
+                sumE += e;
+            }
+            float invS = sumE > 0.0f ? (1.0f / sumE) : 0.0f;
+            for (int32_t c = 0; c < C; c++) {
+                dst[c] *= invS;
+            }
+        }
+    }
+}
+
+static void sv_v3_forward_batch_scalar(
+    int32_t N, int32_t D, int32_t R, int32_t H1, int32_t H2, int32_t C, int32_t SubK,
+    float cosScale, float cosAlpha, float temperature,
+    const float* X, const float* crossV, const float* crossU, const float* crossB,
+    const float* W1, const float* B1, const float* W2, const float* B2,
+    const float* W3, const float* B3, const float* subUnit, float* outProbs
+) {
+    sv_v3_forward_batch_impl(N, D, R, H1, H2, C, SubK, cosScale, cosAlpha, temperature,
+                             X, crossV, crossU, crossB, W1, B1, W2, B2, W3, B3, subUnit, outProbs);
+}
+
+#if SV_HAVE_X86_RUNTIME_AVX2
+static __attribute__((target("avx2,fma"))) void sv_v3_forward_batch_avx2(
+    int32_t N, int32_t D, int32_t R, int32_t H1, int32_t H2, int32_t C, int32_t SubK,
+    float cosScale, float cosAlpha, float temperature,
+    const float* X, const float* crossV, const float* crossU, const float* crossB,
+    const float* W1, const float* B1, const float* W2, const float* B2,
+    const float* W3, const float* B3, const float* subUnit, float* outProbs
+) {
+    sv_v3_forward_batch_impl(N, D, R, H1, H2, C, SubK, cosScale, cosAlpha, temperature,
+                             X, crossV, crossU, crossB, W1, B1, W2, B2, W3, B3, subUnit, outProbs);
+}
+#endif
+
+void sv_v3_forward_batch(
+    int32_t N, int32_t D, int32_t R, int32_t H1, int32_t H2, int32_t C, int32_t SubK,
+    float cosScale, float cosAlpha, float temperature,
+    const float* X, const float* crossV, const float* crossU, const float* crossB,
+    const float* W1, const float* B1, const float* W2, const float* B2,
+    const float* W3, const float* B3, const float* subUnit, float* outProbs
+) {
+#if SV_HAVE_X86_RUNTIME_AVX2
+    if (sv_cpu_has_avx2_fma()) {
+        sv_v3_forward_batch_avx2(N, D, R, H1, H2, C, SubK, cosScale, cosAlpha, temperature,
+                                 X, crossV, crossU, crossB, W1, B1, W2, B2, W3, B3, subUnit, outProbs);
+        return;
+    }
+#endif
+    sv_v3_forward_batch_scalar(N, D, R, H1, H2, C, SubK, cosScale, cosAlpha, temperature,
+                               X, crossV, crossU, crossB, W1, B1, W2, B2, W3, B3, subUnit, outProbs);
+}
+
+SV_ALWAYS_INLINE void sv_train_v3_sample_pass(
+    const sv_train_v3_ctx_t* __restrict__ ctx,
+    const float* __restrict__ x,
+    int32_t y,
+    uint8_t isHardNeg,
+    const float* __restrict__ softTgt,
+    int32_t activeD,
+    float lossScale,
+    float cosM,
+    float sinM,
+    float thresh,
+    float mm
+) {
+    const int32_t D = ctx->D;
+    const int32_t R = ctx->R;
+    const int32_t H1 = ctx->H1;
+    const int32_t H2 = ctx->H2;
+    const int32_t C = ctx->C;
+    const int32_t SubK = ctx->SubK;
+
+    // Bind restrict locals so GCC/Clang emit 8-wide AVX2+FMA instructions on all inner loops!
+    const float* __restrict__ crossV = ctx->crossV;
+    const float* __restrict__ crossU = ctx->crossU;
+    const float* __restrict__ crossB = ctx->crossB;
+    const float* __restrict__ W1 = ctx->W1;
+    const float* __restrict__ B1 = ctx->B1;
+    const float* __restrict__ W2 = ctx->W2;
+    const float* __restrict__ B2 = ctx->B2;
+    const float* __restrict__ W3 = ctx->W3;
+    const float* __restrict__ B3 = ctx->B3;
+    const float* __restrict__ subUnit = ctx->subUnit;
+
+    float* __restrict__ gCrossV = ctx->gCrossV;
+    float* __restrict__ gCrossU = ctx->gCrossU;
+    float* __restrict__ gCrossB = ctx->gCrossB;
+    float* __restrict__ gW1 = ctx->gW1;
+    float* __restrict__ gB1 = ctx->gB1;
+    float* __restrict__ gW2 = ctx->gW2;
+    float* __restrict__ gB2 = ctx->gB2;
+    float* __restrict__ gW3 = ctx->gW3;
+    float* __restrict__ gB3 = ctx->gB3;
+    float* __restrict__ gSub = ctx->gSub;
+
+    int32_t nzIdx[256];
+    float nzVal[256];
+    int32_t nz = 0;
+    for (int32_t d = 0; d < activeD; d++) {
+        float v = x[d];
+        if (v != 0.0f) {
+            nzIdx[nz] = d;
+            nzVal[nz] = v;
+            nz++;
+        }
+    }
+    if (nz == 0) return;
+
+    // 1. Cross forward
+    float zc[32];
+    float xcNZ[256];
+    if (R > 0) {
+        for (int32_t r = 0; r < R; r++) {
+            const float* __restrict__ vr = crossV + (size_t)r * (size_t)D;
+            float acc = 0.0f;
+            for (int32_t k = 0; k < nz; k++) {
+                acc += vr[nzIdx[k]] * nzVal[k];
+            }
+            zc[r] = acc;
+        }
+        for (int32_t k = 0; k < nz; k++) {
+            int32_t d = nzIdx[k];
+            const float* __restrict__ ud = crossU + (size_t)d * (size_t)R;
+            float u = crossB[d] + sv_dot_f32(ud, zc, R);
+            xcNZ[k] = nzVal[k] * (1.0f + u);
+        }
+    } else {
+        for (int32_t k = 0; k < nz; k++) {
+            xcNZ[k] = nzVal[k];
+        }
+    }
+
+    // 2. Layer 1 SiLU
+    float sig1[192], h1[192];
+    for (int32_t h = 0; h < H1; h++) {
+        const float* __restrict__ row = W1 + (size_t)h * (size_t)D;
+        float acc = B1[h];
+        for (int32_t k = 0; k < nz; k++) {
+            acc += row[nzIdx[k]] * xcNZ[k];
+        }
+        float sg = sv_fast_sigmoidf(acc);
+        sig1[h] = sg;
+        h1[h] = acc * sg;
+    }
+
+    // 3. Layer 2 ResSiLU
+    float sig2[128], silu2[128], h2[128];
+    float normSq = 1e-8f;
+    for (int32_t j = 0; j < H2; j++) {
+        const float* __restrict__ row = W2 + (size_t)j * (size_t)H1;
+        float acc = B2[j] + sv_dot_f32(row, h1, H1);
+        float sg = sv_fast_sigmoidf(acc);
+        sig2[j] = sg;
+        float sv = acc * sg;
+        silu2[j] = sv;
+        float v = sv + (j < H1 ? h1[j] : 0.0f);
+        h2[j] = v;
+        normSq += v * v;
+    }
+
+    float invNorm = 1.0f / sqrtf(normSq);
+    float ehat[128];
+    for (int32_t j = 0; j < H2; j++) {
+        ehat[j] = h2[j] * invNorm;
+    }
+
+    // 4. Dual Linear + Sub-Center ArcFace / Cosine Head + Logit Adjustment
+    float linW = 1.0f - ctx->cosAlpha;
+    float cosW = ctx->cosAlpha * ctx->cosScale;
+    float rawLogits[64];
+    float adjLogits[64];
+    int32_t bestSub[64];
+    float dPhiDSy = 1.0f;
+
+    float maxAdj = -1e30f;
+    for (int32_t c = 0; c < C; c++) {
+        const float* __restrict__ wRow = W3 + (size_t)c * (size_t)H2;
+        float lin = B3[c] + sv_dot_f32(wRow, h2, H2);
+        float bCos = -1.0f;
+        int32_t bK = 0;
+        if (SubK > 0 && ctx->cosAlpha > 0.0f) {
+            const float* __restrict__ subBase = subUnit + (size_t)c * (size_t)SubK * (size_t)H2;
+            for (int32_t k = 0; k < SubK; k++) {
+                const float* __restrict__ sk = subBase + (size_t)k * (size_t)H2;
+                float dot = sv_dot_f32(sk, ehat, H2);
+                if (dot > bCos) {
+                    bCos = dot;
+                    bK = k;
+                }
+            }
+        }
+        bestSub[c] = bK;
+
+        float effCos = bCos;
+        if (c == y && SubK > 0 && ctx->cosAlpha > 0.0f && ctx->arcMargin > 0.0f) {
+            float sy = bCos;
+            if (sy > 0.9995f) sy = 0.9995f;
+            if (sy < -0.9995f) sy = -0.9995f;
+            if (sy > thresh) {
+                float sinTh = sqrtf(1.0f - sy * sy);
+                effCos = sy * cosM - sinTh * sinM;
+                dPhiDSy = cosM + (sy / (sinTh + 1e-4f)) * sinM;
+                if (dPhiDSy < 0.2f) dPhiDSy = 0.2f;
+                if (dPhiDSy > 3.5f) dPhiDSy = 3.5f;
+            } else {
+                effCos = sy - mm;
+                dPhiDSy = 1.0f;
+            }
+        }
+        float baseL = (SubK > 0 && ctx->cosAlpha > 0.0f) ? (linW * lin + cosW * effCos) : lin;
+        rawLogits[c] = (SubK > 0 && ctx->cosAlpha > 0.0f) ? (linW * lin + cosW * bCos) : lin;
+        float aL = baseL + ctx->logitAdjTau * ctx->logPrior[c];
+        adjLogits[c] = aL;
+        if (aL > maxAdj) maxAdj = aL;
+    }
+
+    float probs[64];
+    float sumExp = 0.0f;
+    for (int32_t c = 0; c < C; c++) {
+        float e = sv_fast_expf(adjLogits[c] - maxAdj);
+        probs[c] = e;
+        sumExp += e;
+    }
+    float invSum = sumExp > 0.0f ? (1.0f / sumExp) : 0.0f;
+    float atkProb = 0.0f;
+    for (int32_t c = 0; c < C; c++) {
+        probs[c] *= invSum;
+        if (ctx->isAttack[c]) {
+            atkProb += probs[c];
+        }
+    }
+
+    // 5. Hard-Negative Focal Loss + Direct WAF FP Barrier + Optional KD Distillation
+    float py = probs[y];
+    float focal = 1.0f;
+    if (ctx->focalGamma > 0.0f) {
+        float om = 1.0f - py;
+        if (om < 0.02f) om = 0.02f;
+        focal = (ctx->focalGamma == 1.5f) ? (om * sqrtf(om) * 1.55f) : (powf(om, ctx->focalGamma) * 1.55f);
+    }
+    float hnMult = 1.0f;
+    if (!ctx->isAttack[y]) {
+        if (isHardNeg) hnMult += 0.65f;
+        if (atkProb > 0.10f) hnMult += ctx->hardNegBoost * atkProb;
+    }
+    float hardScale = (softTgt != NULL && ctx->distillAlpha > 0.0f) ? (1.0f - ctx->distillAlpha) : 1.0f;
+    float sampleW = ctx->classW[y] * focal * hnMult * lossScale * hardScale;
+
+    float offSmooth = ctx->labelSmooth / (float)C;
+    float onSmooth = (1.0f - ctx->labelSmooth) + offSmooth;
+
+    float dLogits[64];
+    for (int32_t c = 0; c < C; c++) {
+        float tgt = (c == y) ? onSmooth : offSmooth;
+        dLogits[c] = (probs[c] - tgt) * sampleW;
+    }
+
+    if (!ctx->isAttack[y] && activeD >= 128 && atkProb > 0.03f && ctx->hardNegBoost > 0.0f) {
+        float fpScale = ctx->hardNegBoost * 0.72f * ctx->classW[y] * lossScale;
+        if (isHardNeg) fpScale *= 1.45f;
+        for (int32_t c = 0; c < C; c++) {
+            if (ctx->isAttack[c]) {
+                dLogits[c] += probs[c] * (1.0f - atkProb) * fpScale;
+            } else {
+                dLogits[c] -= probs[c] * atkProb * fpScale;
+            }
+        }
+    }
+
+    if (softTgt != NULL && ctx->distillAlpha > 0.0f && activeD == D) {
+        float Td = ctx->distillTemp > 0.5f ? ctx->distillTemp : 2.0f;
+        float invTd = 1.0f / Td;
+        float maxR = -1e30f;
+        for (int32_t c = 0; c < C; c++) {
+            float v = rawLogits[c] * invTd;
+            if (v > maxR) maxR = v;
+        }
+        float pStu[64];
+        float sR = 0.0f;
+        for (int32_t c = 0; c < C; c++) {
+            float e = sv_fast_expf(rawLogits[c] * invTd - maxR);
+            pStu[c] = e;
+            sR += e;
+        }
+        float invSR = sR > 0.0f ? (1.0f / sR) : 0.0f;
+        float kdW = ctx->distillAlpha * Td * ctx->classW[y] * lossScale;
+        for (int32_t c = 0; c < C; c++) {
+            dLogits[c] += (pStu[c] * invSR - softTgt[c]) * kdW;
+        }
+    }
+
+    // 6. Backprop Dual Head -> dh2 & dehat
+    float dh2[128];
+    float dehat[128];
+    memset(dh2, 0, (size_t)H2 * sizeof(float));
+    memset(dehat, 0, (size_t)H2 * sizeof(float));
+
+    for (int32_t c = 0; c < C; c++) {
+        float dl = dLogits[c];
+        float dlLin = (SubK > 0 && ctx->cosAlpha > 0.0f) ? (dl * linW) : dl;
+        gB3[c] += dlLin;
+        float* __restrict__ gw3Row = gW3 + (size_t)c * (size_t)H2;
+        const float* __restrict__ w3Row = W3 + (size_t)c * (size_t)H2;
+        for (int32_t j = 0; j < H2; j++) {
+            gw3Row[j] += dlLin * h2[j];
+            dh2[j] += dlLin * w3Row[j];
+        }
+
+        if (SubK > 0 && ctx->cosAlpha > 0.0f) {
+            float dlCos = dl * cosW * (c == y ? dPhiDSy : 1.0f);
+            size_t subOff = ((size_t)c * (size_t)SubK + (size_t)bestSub[c]) * (size_t)H2;
+            const float* __restrict__ sRow = subUnit + subOff;
+            float* __restrict__ gsRow = gSub + subOff;
+            for (int32_t j = 0; j < H2; j++) {
+                gsRow[j] += dlCos * ehat[j];
+                dehat[j] += dlCos * sRow[j];
+            }
+        }
+    }
+
+    if (SubK > 0 && ctx->cosAlpha > 0.0f) {
+        float dotED = sv_dot_f32(ehat, dehat, H2);
+        for (int32_t j = 0; j < H2; j++) {
+            dh2[j] += (dehat[j] - ehat[j] * dotED) * invNorm;
+        }
+    }
+
+    // 7. Backprop Layer 2 ResSiLU -> dh1
+    float dh1[192];
+    memset(dh1, 0, (size_t)H1 * sizeof(float));
+    for (int32_t j = 0; j < H2; j++) {
+        if (j < H1) {
+            dh1[j] += dh2[j];
+        }
+        float dsilu = sig2[j] + silu2[j] * (1.0f - sig2[j]);
+        float da2 = dh2[j] * dsilu;
+        gB2[j] += da2;
+        float* __restrict__ gw2Row = gW2 + (size_t)j * (size_t)H1;
+        const float* __restrict__ w2Row = W2 + (size_t)j * (size_t)H1;
+        for (int32_t h = 0; h < H1; h++) {
+            gw2Row[h] += da2 * h1[h];
+            dh1[h] += da2 * w2Row[h];
+        }
+    }
+
+    // 8. Backprop Layer 1 SiLU -> dxcNZ
+    float dxcNZ[256];
+    memset(dxcNZ, 0, (size_t)nz * sizeof(float));
+    for (int32_t h = 0; h < H1; h++) {
+        float dsilu = sig1[h] + h1[h] * (1.0f - sig1[h]);
+        float da1 = dh1[h] * dsilu;
+        gB1[h] += da1;
+        float* __restrict__ gw1Row = gW1 + (size_t)h * (size_t)D;
+        const float* __restrict__ w1Row = W1 + (size_t)h * (size_t)D;
+        for (int32_t k = 0; k < nz; k++) {
+            int32_t d = nzIdx[k];
+            gw1Row[d] += da1 * xcNZ[k];
+            dxcNZ[k] += da1 * w1Row[d];
+        }
+    }
+
+    // 9. Backprop Low-Rank DCN-v2 Cross Layer
+    if (R > 0) {
+        float dzc[32];
+        memset(dzc, 0, (size_t)R * sizeof(float));
+        for (int32_t k = 0; k < nz; k++) {
+            int32_t d = nzIdx[k];
+            float du = dxcNZ[k] * nzVal[k];
+            gCrossB[d] += du;
+            float* __restrict__ guRow = gCrossU + (size_t)d * (size_t)R;
+            const float* __restrict__ uRow = crossU + (size_t)d * (size_t)R;
+            for (int32_t r = 0; r < R; r++) {
+                guRow[r] += du * zc[r];
+                dzc[r] += du * uRow[r];
+            }
+        }
+        for (int32_t r = 0; r < R; r++) {
+            float dr = dzc[r];
+            if (dr == 0.0f) continue;
+            float* __restrict__ gvRow = gCrossV + (size_t)r * (size_t)D;
+            for (int32_t k = 0; k < nz; k++) {
+                gvRow[nzIdx[k]] += dr * nzVal[k];
+            }
+        }
+    }
+}
+
+SV_ALWAYS_INLINE void sv_train_v3_chunk_impl(
+    const sv_train_v3_ctx_t* __restrict__ ctx,
+    const int32_t* __restrict__ sampleIdxs,
+    int32_t count,
+    const float* __restrict__ allX,
+    const int32_t* __restrict__ allTargets,
+    const uint8_t* __restrict__ allHardNeg,
+    const float* __restrict__ allSoftTargets
+) {
+    float cosM = cosf(ctx->arcMargin);
+    float sinM = sinf(ctx->arcMargin);
+    float thresh = cosf(3.14159265f - ctx->arcMargin);
+    float mm = sinM * ctx->arcMargin;
+    float matW = (ctx->D > 64) ? ctx->matWeight : 0.0f;
+
+    for (int32_t i = 0; i < count; i++) {
+        int32_t idx = sampleIdxs[i];
+        const float* __restrict__ xi = allX + (size_t)idx * (size_t)ctx->D;
+        int32_t y = allTargets[idx];
+        uint8_t hn = allHardNeg[idx];
+        const float* __restrict__ soft = (allSoftTargets != NULL) ? (allSoftTargets + (size_t)idx * (size_t)ctx->C) : NULL;
+
+        if (matW > 0.0f) {
+            sv_train_v3_sample_pass(ctx, xi, y, hn, soft, ctx->D, 1.0f - matW * 0.25f, cosM, sinM, thresh, mm);
+            // Subsample Matryoshka 64d prefix pass at 1-in-4 rate on large batches (keeps 64d retention sharp at ~40% less compute!)
+            if ((i & 3) == 0) {
+                int32_t subD = 64;
+                if (ctx->D == 256 && ((i >> 2) & 1) == 1) {
+                    subD = 128;
+                }
+                float subScale = (hn && subD == 64) ? (matW * 0.50f) : (matW * 2.0f);
+                sv_train_v3_sample_pass(ctx, xi, y, 0, NULL, subD, subScale, cosM, sinM, thresh, mm);
+            }
+        } else {
+            sv_train_v3_sample_pass(ctx, xi, y, hn, soft, ctx->D, 1.0f, cosM, sinM, thresh, mm);
+        }
+    }
+}
+
+static void sv_train_v3_chunk_scalar(
+    const sv_train_v3_ctx_t* ctx, const int32_t* sampleIdxs, int32_t count,
+    const float* allX, const int32_t* allTargets, const uint8_t* allHardNeg, const float* allSoftTargets
+) {
+    sv_train_v3_chunk_impl(ctx, sampleIdxs, count, allX, allTargets, allHardNeg, allSoftTargets);
+}
+
+#if SV_HAVE_X86_RUNTIME_AVX2
+static __attribute__((target("avx2,fma"))) void sv_train_v3_chunk_avx2(
+    const sv_train_v3_ctx_t* ctx, const int32_t* sampleIdxs, int32_t count,
+    const float* allX, const int32_t* allTargets, const uint8_t* allHardNeg, const float* allSoftTargets
+) {
+    sv_train_v3_chunk_impl(ctx, sampleIdxs, count, allX, allTargets, allHardNeg, allSoftTargets);
+}
+#endif
+
+void sv_train_v3_chunk(
+    const sv_train_v3_ctx_t* ctx,
+    const int32_t* sampleIdxs,
+    int32_t count,
+    const float* allX,
+    const int32_t* allTargets,
+    const uint8_t* allHardNeg,
+    const float* allSoftTargets
+) {
+#if SV_HAVE_X86_RUNTIME_AVX2
+    if (sv_cpu_has_avx2_fma()) {
+        sv_train_v3_chunk_avx2(ctx, sampleIdxs, count, allX, allTargets, allHardNeg, allSoftTargets);
+        return;
+    }
+#endif
+    sv_train_v3_chunk_scalar(ctx, sampleIdxs, count, allX, allTargets, allHardNeg, allSoftTargets);
+}

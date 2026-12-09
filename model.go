@@ -22,6 +22,7 @@ var (
 const (
 	modelFormatVersionV1 uint16 = 1
 	modelFormatVersionV2 uint16 = 2
+	modelFormatVersionV3 uint16 = 3
 )
 
 // Prototype represents a learned sub-cluster centroid within a class of dimension InputDim (64/128/256).
@@ -39,10 +40,10 @@ type Prototype struct {
 type ClassEntry struct {
 	Meta       ClassMeta   `json:"meta"`
 	Prototypes []Prototype `json:"prototypes"`
-	TrainedMLP bool        `json:"trained_mlp"` // True if covered by the MLP output layer
+	TrainedMLP bool        `json:"trained_mlp"` // True if covered by the MLP / DeepV3 output layer
 }
 
-// mlpWeights stores the 2-layer neural head (InputDim -> HiddenDim -> OutClasses).
+// mlpWeights stores the legacy v2 2-layer ReLU neural head (InputDim -> HiddenDim -> OutClasses).
 type mlpWeights struct {
 	InputDim   int       `json:"input_dim"`
 	HiddenDim  int       `json:"hidden_dim"`
@@ -56,11 +57,35 @@ type mlpWeights struct {
 	w2T []float32 // Column-major [HiddenDim * OutClasses] for ReLU-sparse SAXPY
 }
 
+// deepHeadV3 stores the v3 paper-grade neural head:
+// Low-Rank DCN-v2 Cross (R) -> Layer 1 SiLU (H1) -> Layer 2 ResSiLU (H2) -> Dual Linear + Sub-Center Cosine Metric Head.
+type deepHeadV3 struct {
+	InputDim   int       `json:"input_dim"`
+	CrossRank  int       `json:"cross_rank"`
+	Hidden1    int       `json:"hidden1"`
+	Hidden2    int       `json:"hidden2"`
+	OutClasses int       `json:"out_classes"`
+	SubCenters int       `json:"sub_centers"`
+	CosScale   float32   `json:"cos_scale"`
+	CosAlpha   float32   `json:"cos_alpha"`
+	CrossV     []float32 `json:"cross_v,omitempty"`  // [CrossRank * InputDim]
+	CrossU     []float32 `json:"cross_u,omitempty"`  // [InputDim * CrossRank]
+	CrossB     []float32 `json:"cross_b,omitempty"`  // [InputDim]
+	W1         []float32 `json:"w1"`                 // [Hidden1 * InputDim]
+	B1         []float32 `json:"b1"`                 // [Hidden1]
+	W2         []float32 `json:"w2"`                 // [Hidden2 * Hidden1]
+	B2         []float32 `json:"b2"`                 // [Hidden2]
+	W3         []float32 `json:"w3"`                 // [OutClasses * Hidden2]
+	B3         []float32 `json:"b3"`                 // [OutClasses]
+	SubUnit    []float32 `json:"sub_unit,omitempty"` // [OutClasses * SubCenters * Hidden2] unit-normalized
+}
+
 // Model is a dynamic-dimension (64 / 128 / 256), serializable security vector classifier combining:
-//  1. Tier-local Fisher-weighted Multi-Prototype Centroids (supporting instant few-shot
+//  1. Tier-local Fisher-weighted Adaptive Multi-Prototype Centroids (supporting instant few-shot
 //     incremental learning, active-subspace cross-tier matching, OOD rejection, and attribution),
-//  2. A Matryoshka-regularized 2-layer MLP head (InputDim -> H -> C) that retains strong accuracy
-//     even when truncated/downgraded to lower protocol tiers.
+//  2. A Matryoshka-regularized neural head (v3 Low-Rank DCN-v2 Cross + 2-Layer ResSiLU + Sub-Center
+//     ArcFace/Cosine Metric Head, or legacy v2 2-layer ReLU MLP) that retains strong accuracy even
+//     when truncated/downgraded to lower protocol tiers.
 type Model struct {
 	Version        string       `json:"version"`
 	Space          SpaceKind    `json:"space"`
@@ -71,12 +96,14 @@ type Model struct {
 	ProtoTemp      float32      `json:"proto_temp"`
 	MLPTemp        float32      `json:"mlp_temp"`
 	MLP            *mlpWeights  `json:"mlp,omitempty"`
+	DeepV3         *deepHeadV3  `json:"deep_v3,omitempty"`
 
 	totalProtos   int
-	protoColT     []float32    // Column-major [InputDim * totalProtos] for sparse SAXPY dot products
+	protoColT     []float32     // Column-major [InputDim * totalProtos] for sparse SAXPY dot products
 	protoInvNorm  [16][]float32 // Cached 1/sqrt(db) per 4-bit activeBlock mask
-	classProtoOff []int        // Prefix sum [len(Classes)+1] into flattened prototypes
+	classProtoOff []int         // Prefix sum [len(Classes)+1] into flattened prototypes
 	fastReady     bool
+	cFast         *cFastModel   // 64-byte-aligned read-only C99 inference slab (single CGO call, 0 allocs/op)
 }
 
 // ClassScore holds a candidate class probability and similarity score.
@@ -504,12 +531,27 @@ func (m *Model) Clone() *Model {
 		mlpCopy.B2 = append([]float32(nil), m.MLP.B2...)
 		cp.MLP = &mlpCopy
 	}
+	if m.DeepV3 != nil {
+		v3 := *m.DeepV3
+		v3.CrossV = append([]float32(nil), m.DeepV3.CrossV...)
+		v3.CrossU = append([]float32(nil), m.DeepV3.CrossU...)
+		v3.CrossB = append([]float32(nil), m.DeepV3.CrossB...)
+		v3.W1 = append([]float32(nil), m.DeepV3.W1...)
+		v3.B1 = append([]float32(nil), m.DeepV3.B1...)
+		v3.W2 = append([]float32(nil), m.DeepV3.W2...)
+		v3.B2 = append([]float32(nil), m.DeepV3.B2...)
+		v3.W3 = append([]float32(nil), m.DeepV3.W3...)
+		v3.B3 = append([]float32(nil), m.DeepV3.B3...)
+		v3.SubUnit = append([]float32(nil), m.DeepV3.SubUnit...)
+		cp.DeepV3 = &v3
+	}
+	cp.cFast = nil
 	cp.refreshProtoNormCache()
 	return &cp
 }
 
 // Downgrade produces a smaller lower-tier Model (targetDim in {64, 128} < m.InputDim)
-// by slicing feature weights, prototypes, and the Matryoshka-trained MLP input columns.
+// by slicing feature weights, prototypes, and the Matryoshka-trained neural input columns.
 func (m *Model) Downgrade(targetDim int) (*Model, error) {
 	if m == nil {
 		return nil, errors.New("secvec: nil model")
@@ -525,8 +567,12 @@ func (m *Model) Downgrade(targetDim int) (*Model, error) {
 		return m.Clone(), nil
 	}
 
+	ver := m.Version
+	if ver == "" {
+		ver = "2.0"
+	}
 	out := &Model{
-		Version:        "2.0",
+		Version:        ver,
 		Space:          m.Space,
 		InputDim:       targetDim,
 		FeatureWeights: append([]float32(nil), m.FeatureWeights[:targetDim]...),
@@ -567,6 +613,40 @@ func (m *Model) Downgrade(targetDim int) (*Model, error) {
 			B2:         append([]float32(nil), m.MLP.B2...),
 		}
 	}
+	if m.DeepV3 != nil && m.DeepV3.Hidden1 > 0 {
+		src := m.DeepV3
+		R := src.CrossRank
+		H1 := src.Hidden1
+		v3 := &deepHeadV3{
+			InputDim:   targetDim,
+			CrossRank:  R,
+			Hidden1:    H1,
+			Hidden2:    src.Hidden2,
+			OutClasses: src.OutClasses,
+			SubCenters: src.SubCenters,
+			CosScale:   src.CosScale,
+			CosAlpha:   src.CosAlpha,
+			W1:         make([]float32, H1*targetDim),
+			B1:         append([]float32(nil), src.B1...),
+			W2:         append([]float32(nil), src.W2...),
+			B2:         append([]float32(nil), src.B2...),
+			W3:         append([]float32(nil), src.W3...),
+			B3:         append([]float32(nil), src.B3...),
+			SubUnit:    append([]float32(nil), src.SubUnit...),
+		}
+		for h := 0; h < H1; h++ {
+			copy(v3.W1[h*targetDim:(h+1)*targetDim], src.W1[h*curDim:h*curDim+targetDim])
+		}
+		if R > 0 && len(src.CrossV) >= R*curDim && len(src.CrossU) >= curDim*R && len(src.CrossB) >= curDim {
+			v3.CrossV = make([]float32, R*targetDim)
+			for r := 0; r < R; r++ {
+				copy(v3.CrossV[r*targetDim:(r+1)*targetDim], src.CrossV[r*curDim:r*curDim+targetDim])
+			}
+			v3.CrossU = append([]float32(nil), src.CrossU[:targetDim*R]...)
+			v3.CrossB = append([]float32(nil), src.CrossB[:targetDim]...)
+		}
+		out.DeepV3 = v3
+	}
 	out.refreshProtoNormCache()
 	return out, nil
 }
@@ -594,8 +674,12 @@ func (m *Model) Upgrade(targetDim int) (*Model, error) {
 	for i := curDim; i < targetDim; i++ {
 		fw[i] = 1.0
 	}
+	ver := m.Version
+	if ver == "" {
+		ver = "2.0"
+	}
 	out := &Model{
-		Version:        "2.0",
+		Version:        ver,
 		Space:          m.Space,
 		InputDim:       targetDim,
 		FeatureWeights: fw,
@@ -640,13 +724,49 @@ func (m *Model) Upgrade(targetDim int) (*Model, error) {
 			B2:         append([]float32(nil), m.MLP.B2...),
 		}
 	}
+	if m.DeepV3 != nil && m.DeepV3.Hidden1 > 0 {
+		src := m.DeepV3
+		R := src.CrossRank
+		H1 := src.Hidden1
+		v3 := &deepHeadV3{
+			InputDim:   targetDim,
+			CrossRank:  R,
+			Hidden1:    H1,
+			Hidden2:    src.Hidden2,
+			OutClasses: src.OutClasses,
+			SubCenters: src.SubCenters,
+			CosScale:   src.CosScale,
+			CosAlpha:   src.CosAlpha,
+			W1:         make([]float32, H1*targetDim),
+			B1:         append([]float32(nil), src.B1...),
+			W2:         append([]float32(nil), src.W2...),
+			B2:         append([]float32(nil), src.B2...),
+			W3:         append([]float32(nil), src.W3...),
+			B3:         append([]float32(nil), src.B3...),
+			SubUnit:    append([]float32(nil), src.SubUnit...),
+		}
+		for h := 0; h < H1; h++ {
+			copy(v3.W1[h*targetDim:h*targetDim+curDim], src.W1[h*curDim:(h+1)*curDim])
+		}
+		if R > 0 && len(src.CrossV) >= R*curDim && len(src.CrossU) >= curDim*R && len(src.CrossB) >= curDim {
+			v3.CrossV = make([]float32, R*targetDim)
+			for r := 0; r < R; r++ {
+				copy(v3.CrossV[r*targetDim:r*targetDim+curDim], src.CrossV[r*curDim:(r+1)*curDim])
+			}
+			v3.CrossU = make([]float32, targetDim*R)
+			copy(v3.CrossU[:curDim*R], src.CrossU[:curDim*R])
+			v3.CrossB = make([]float32, targetDim)
+			copy(v3.CrossB[:curDim], src.CrossB[:curDim])
+		}
+		out.DeepV3 = v3
+	}
 	out.refreshProtoNormCache()
 	return out, nil
 }
 
-// refreshProtoNormCache precomputes per-64d-block weighted prototype L2^2 norms
-// and column-major sparse SAXPY matrices (protoColT, w1T, w2T) so PredictSlice skips
-// zero input coordinates and ReLU-inactive hidden units automatically.
+// refreshProtoNormCache precomputes per-64d-block weighted prototype L2^2 norms,
+// column-major sparse SAXPY matrices (protoColT, w1T, w2T), and the 64-byte-aligned
+// C99 fused inference slab so PredictSlice executes in a single CGO call with 0 allocs/op.
 func (m *Model) refreshProtoNormCache() {
 	if m == nil {
 		return
@@ -745,6 +865,8 @@ func (m *Model) refreshProtoNormCache() {
 			m.MLP.w2T = w2T
 		}
 	}
+
+	m.cFast = buildCFastModel(m)
 }
 
 func (m *Model) effectiveDim() int {
@@ -765,8 +887,8 @@ func prepareMLPInputInto(dst, raw, unit []float32, space SpaceKind) {
 			switch {
 			case i >= 88 && i <= 119:
 				dst[i] = raw[i] * 1.40 // Prioritize white-box HTTP WAF/NDR protocol & interaction dimensions
-			case (i >= 24 && i <= 39) || (i >= 64 && i <= 83):
-				dst[i] = raw[i] // Keep canonicalized payload security primitives & code/JS/article suppressors
+			case (i >= 24 && i <= 39) || (i >= 60 && i <= 87):
+				dst[i] = raw[i] // Keep canonicalized payload security primitives, traffic context [60..63], disambiguated [84..87], & suppressors
 			case i < 24:
 				dst[i] = raw[i] * 0.40 // Damp raw parameter scalar morphology
 			default:
@@ -797,9 +919,157 @@ func prepareMLPInputInto(dst, raw, unit []float32, space SpaceKind) {
 				dst[i] = raw[i]
 			case InterpGreyBox:
 				dst[i] = unit[i] * 0.90
-			default: // InterpOpaque reserved for Prototypes / Clustering / Incremental OOD, zeroed in supervised MLP
+			default: // InterpOpaque reserved for Prototypes / Clustering / Incremental OOD, zeroed in supervised neural head
 				dst[i] = 0
 			}
+		}
+	}
+}
+
+func silu64(x float64) float64 {
+	if x >= 0 {
+		return x / (1.0 + math.Exp(-x))
+	}
+	e := math.Exp(x)
+	return x * (e / (1.0 + e))
+}
+
+// forwardPureGo computes exact pure-Go DeepV3 logits and max sub-center cosine similarity (reference parity for C99 kernel).
+func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
+	D := v3.InputDim
+	usableD := minInt(len(x), D)
+	R := v3.CrossRank
+	H1 := v3.Hidden1
+	H2 := v3.Hidden2
+	C := minInt(len(outLogits), v3.OutClasses)
+
+	var xcBuf [DimPVec4x]float64
+	xc := xcBuf[:usableD]
+	if R > 0 && len(v3.CrossV) >= R*D && len(v3.CrossU) >= D*R && len(v3.CrossB) >= D {
+		var zcBuf [32]float64
+		zc := zcBuf[:R]
+		for r := 0; r < R; r++ {
+			vr := v3.CrossV[r*D : r*D+usableD]
+			var acc float64
+			for d := 0; d < usableD; d++ {
+				if x[d] != 0 {
+					acc += float64(vr[d]) * float64(x[d])
+				}
+			}
+			zc[r] = acc
+		}
+		for d := 0; d < usableD; d++ {
+			xd := float64(x[d])
+			if xd == 0 {
+				xc[d] = 0
+				continue
+			}
+			ud := v3.CrossU[d*R : (d+1)*R]
+			u := float64(v3.CrossB[d])
+			for r := 0; r < R; r++ {
+				u += float64(ud[r]) * zc[r]
+			}
+			xc[d] = xd * (1.0 + u)
+		}
+	} else {
+		for d := 0; d < usableD; d++ {
+			xc[d] = float64(x[d])
+		}
+	}
+
+	var h1Buf [192]float64
+	h1 := h1Buf[:H1]
+	for h := 0; h < H1; h++ {
+		acc := float64(v3.B1[h])
+		row := v3.W1[h*D : h*D+usableD]
+		for d := 0; d < usableD; d++ {
+			if xc[d] != 0 {
+				acc += float64(row[d]) * xc[d]
+			}
+		}
+		h1[h] = silu64(acc)
+	}
+
+	var h2Buf [128]float64
+	h2 := h2Buf[:H2]
+	normSq := 1e-8
+	for j := 0; j < H2; j++ {
+		acc := float64(v3.B2[j])
+		row := v3.W2[j*H1 : (j+1)*H1]
+		for h := 0; h < H1; h++ {
+			acc += float64(row[h]) * h1[h]
+		}
+		val := silu64(acc)
+		if j < H1 {
+			val += h1[j]
+		}
+		h2[j] = val
+		normSq += val * val
+	}
+
+	invNorm := 1.0 / math.Sqrt(normSq)
+	var ehatBuf [128]float64
+	ehat := ehatBuf[:H2]
+	for j := 0; j < H2; j++ {
+		ehat[j] = h2[j] * invNorm
+	}
+
+	useCos := v3.SubCenters > 0 && len(v3.SubUnit) >= C*v3.SubCenters*H2 && v3.CosAlpha > 0
+	linW := 1.0 - float64(v3.CosAlpha)
+	cosW := float64(v3.CosAlpha) * float64(v3.CosScale)
+	bestMetricSim := float32(-1.0)
+
+	for c := 0; c < C; c++ {
+		lin := float64(v3.B3[c])
+		row := v3.W3[c*H2 : (c+1)*H2]
+		for j := 0; j < H2; j++ {
+			lin += float64(row[j]) * h2[j]
+		}
+		if useCos {
+			bestCos := -1.0
+			for k := 0; k < v3.SubCenters; k++ {
+				off := (c*v3.SubCenters + k) * H2
+				sRow := v3.SubUnit[off : off+H2]
+				var dot float64
+				for j := 0; j < H2; j++ {
+					dot += float64(sRow[j]) * ehat[j]
+				}
+				if dot > bestCos {
+					bestCos = dot
+				}
+			}
+			if float32(bestCos) > bestMetricSim {
+				bestMetricSim = float32(bestCos)
+			}
+			outLogits[c] = linW*lin + cosW*bestCos
+		} else {
+			outLogits[c] = lin
+		}
+	}
+	return bestMetricSim
+}
+
+func softmaxIntoFloat32(dst []float32, logits []float64, temp float64) {
+	if temp <= 0.05 {
+		temp = 1.0
+	}
+	invT := 1.0 / temp
+	maxL := -1e30
+	for _, v := range logits {
+		if v*invT > maxL {
+			maxL = v * invT
+		}
+	}
+	var sum float64
+	for i, v := range logits {
+		e := math.Exp(v*invT - maxL)
+		dst[i] = float32(e)
+		sum += e
+	}
+	if sum > 0 {
+		invS := float32(1.0 / sum)
+		for i := range dst {
+			dst[i] *= invS
 		}
 	}
 }
@@ -849,22 +1119,21 @@ func (m *Model) PredictSlice(rawIn []float32) Prediction {
 }
 
 func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
+	return m.predictSliceCoreMode(rawIn, withExplain, true)
+}
+
+func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bool) Prediction {
 	if m == nil || len(m.Classes) == 0 || len(rawIn) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}
 	D := m.effectiveDim()
 	var sRaw [DimPVec4x]float32
-	var sUnit [DimPVec4x]float32
-	var sX [DimPVec4x]float32
-
 	raw := sRaw[:D]
 	if len(rawIn) >= D {
 		copy(raw, rawIn[:D])
 	} else {
 		copy(raw, rawIn)
 	}
-	u := sUnit[:D]
-	TierUnitInto(u, raw)
 
 	numC := len(m.Classes)
 	var sProtoSim [64]float32
@@ -894,76 +1163,200 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 
 	maxSim := float32(-1.0)
 	maxProtoClass := 0
-	var sWQ [DimPVec4x]float32
-	var activeBlock [4]bool
-	activeMask := 0
-	numBlocks := minInt(D, len(m.FeatureWeights)) / 64
-	var da float64
-	for b := 0; b < numBlocks && b < 4; b++ {
-		base := b * 64
-		if b > 0 {
-			var qEnergy float32
-			uq := u[base : base+64]
-			_ = uq[63]
-			for off := 0; off < 64; off += 4 {
-				x0, x1, x2, x3 := uq[off], uq[off+1], uq[off+2], uq[off+3]
-				qEnergy += x0*x0 + x1*x1 + x2*x2 + x3*x3
-			}
-			if qEnergy < 1e-10 {
-				continue
-			}
-		}
-		activeBlock[b] = true
-		activeMask |= 1 << uint(b)
-		uq := u[base : base+64]
-		fw := m.FeatureWeights[base : base+64]
-		wq := sWQ[base : base+64]
-		_, _, _ = uq[63], fw[63], wq[63]
-		for off := 0; off < 64; off++ {
-			a := uq[off]
-			wa := fw[off] * a
-			wq[off] = wa
-			da += float64(wa) * float64(a)
-		}
+	metricMaxSim := float32(-1.0)
+	hasV3 := m.DeepV3 != nil && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0
+	hasV2 := !hasV3 && m.MLP != nil && m.MLP.OutClasses > 0 && m.MLP.HiddenDim > 0
+	neuralWeight := 0.72
+	if hasV3 {
+		neuralWeight = 0.78
 	}
 
-	if m.fastReady && m.totalProtos > 0 && activeMask > 0 && activeMask < 16 && len(m.protoInvNorm[activeMask]) == m.totalProtos {
-		totalP := m.totalProtos
-		var sDots [256]float32
-		var dots []float32
-		if totalP <= len(sDots) {
-			dots = sDots[:totalP]
-		} else {
-			dots = make([]float32, totalP)
+	// Single-CGO-call C99 -O3 fused fast path (0 heap allocations!)
+	if allowCFast && hasCFastNN && m.cFast != nil && numC <= 64 {
+		var sBest32 [64]int32
+		var sPProb32 [64]float32
+		var sMProb32 [64]float32
+		mlpOut := 0
+		if hasV3 {
+			mlpOut = minInt(m.DeepV3.OutClasses, numC)
+		} else if hasV2 {
+			mlpOut = minInt(m.MLP.OutClasses, numC)
 		}
-		if da >= 1e-12 {
-			for b := 0; b < numBlocks && b < 4; b++ {
-				if !activeBlock[b] {
-					continue
+		var mSlice []float32
+		if mlpOut > 0 {
+			mSlice = sMProb32[:mlpOut]
+		}
+		maxSim, maxProtoClass, metricMaxSim, _ = m.cFast.runCFusedInfer(
+			raw, protoSim, sBest32[:numC], sPProb32[:numC], mSlice,
+		)
+		for c := 0; c < numC; c++ {
+			bestProtoIdx[c] = int(sBest32[c])
+			protoProb[c] = float64(sPProb32[c])
+		}
+		if mlpOut > 0 {
+			protoW := 1.0 - neuralWeight
+			var total float64
+			for c := 0; c < numC; c++ {
+				if c < mlpOut && m.Classes[c].TrainedMLP {
+					finalScore[c] = neuralWeight*float64(sMProb32[c]) + protoW*protoProb[c]
+				} else {
+					inc := protoProb[c]
+					if c == maxProtoClass && protoSim[c] >= 0.78 {
+						inc = math.Max(inc, float64(protoSim[c]))
+					}
+					finalScore[c] = inc
 				}
-				base := b * 64
-				for d := base; d < base+64; d++ {
-					wq := sWQ[d]
-					if wq == 0 {
-						continue
-					}
-					col := m.protoColT[d*totalP : (d+1)*totalP]
-					for p := 0; p < totalP; p++ {
-						dots[p] += wq * col[p]
-					}
+				total += finalScore[c]
+			}
+			if total > 0 {
+				invTot := 1.0 / total
+				for c := 0; c < numC; c++ {
+					finalScore[c] *= invTot
 				}
 			}
-			invDA := float32(1.0 / math.Sqrt(da))
-			invNorms := m.protoInvNorm[activeMask]
-			for c := 0; c < numC; c++ {
-				pStart, pEnd := m.classProtoOff[c], m.classProtoOff[c+1]
+		} else {
+			copy(finalScore, protoProb)
+		}
+	} else {
+		var sUnit [DimPVec4x]float32
+		var sX [DimPVec4x]float32
+		u := sUnit[:D]
+		TierUnitInto(u, raw)
+
+		var sWQ [DimPVec4x]float32
+		var activeBlock [4]bool
+		activeMask := 0
+		numBlocks := minInt(D, len(m.FeatureWeights)) / 64
+		var da float64
+		for b := 0; b < numBlocks && b < 4; b++ {
+			base := b * 64
+			if b > 0 {
+				var qEnergy float32
+				uq := u[base : base+64]
+				_ = uq[63]
+				for off := 0; off < 64; off += 4 {
+					x0, x1, x2, x3 := uq[off], uq[off+1], uq[off+2], uq[off+3]
+					qEnergy += x0*x0 + x1*x1 + x2*x2 + x3*x3
+				}
+				if qEnergy < 1e-10 {
+					continue
+				}
+			}
+			activeBlock[b] = true
+			activeMask |= 1 << uint(b)
+			uq := u[base : base+64]
+			fw := m.FeatureWeights[base : base+64]
+			wq := sWQ[base : base+64]
+			_, _, _ = uq[63], fw[63], wq[63]
+			for off := 0; off < 64; off++ {
+				a := uq[off]
+				wa := fw[off] * a
+				wq[off] = wa
+				da += float64(wa) * float64(a)
+			}
+		}
+
+		if m.fastReady && m.totalProtos > 0 && activeMask > 0 && activeMask < 16 && len(m.protoInvNorm[activeMask]) == m.totalProtos {
+			totalP := m.totalProtos
+			var sDots [1024]float32
+			var dots []float32
+			if totalP <= len(sDots) {
+				dots = sDots[:totalP]
+			} else {
+				dots = make([]float32, totalP)
+			}
+			if da >= 1e-12 {
+				for b := 0; b < numBlocks && b < 4; b++ {
+					if !activeBlock[b] {
+						continue
+					}
+					base := b * 64
+					for d := base; d < base+64; d++ {
+						wq := sWQ[d]
+						if wq == 0 {
+							continue
+						}
+						col := m.protoColT[d*totalP : (d+1)*totalP]
+						p := 0
+						for ; p+3 < totalP; p += 4 {
+							dots[p] += wq * col[p]
+							dots[p+1] += wq * col[p+1]
+							dots[p+2] += wq * col[p+2]
+							dots[p+3] += wq * col[p+3]
+						}
+						for ; p < totalP; p++ {
+							dots[p] += wq * col[p]
+						}
+					}
+				}
+				invDA := float32(1.0 / math.Sqrt(da))
+				invNorms := m.protoInvNorm[activeMask]
+				for c := 0; c < numC; c++ {
+					pStart, pEnd := m.classProtoOff[c], m.classProtoOff[c+1]
+					best := float32(-1.0)
+					bIdx := 0
+					for pFlat := pStart; pFlat < pEnd; pFlat++ {
+						sim := dots[pFlat] * invDA * invNorms[pFlat]
+						if sim > best {
+							best = sim
+							bIdx = pFlat - pStart
+						}
+					}
+					protoSim[c] = best
+					bestProtoIdx[c] = bIdx
+					if best > maxSim {
+						maxSim = best
+						maxProtoClass = c
+					}
+				}
+			} else {
+				for c := 0; c < numC; c++ {
+					protoSim[c] = 0
+					bestProtoIdx[c] = 0
+				}
+				maxSim = 0
+			}
+		} else {
+			for c := range m.Classes {
+				ce := &m.Classes[c]
 				best := float32(-1.0)
 				bIdx := 0
-				for pFlat := pStart; pFlat < pEnd; pFlat++ {
-					sim := dots[pFlat] * invDA * invNorms[pFlat]
+				for pi := range ce.Prototypes {
+					p := &ce.Prototypes[pi]
+					var sim float32
+					if da >= 1e-12 && len(p.UnitCenter) >= numBlocks*64 {
+						var num32 float32
+						var db float64
+						for b := 0; b < numBlocks && b < 4; b++ {
+							if !activeBlock[b] {
+								continue
+							}
+							base := b * 64
+							wq := sWQ[base : base+64]
+							uc := p.UnitCenter[base : base+64]
+							_, _ = wq[63], uc[63]
+							for off := 0; off < 64; off += 4 {
+								num32 += wq[off]*uc[off] + wq[off+1]*uc[off+1] + wq[off+2]*uc[off+2] + wq[off+3]*uc[off+3]
+							}
+							if p.normReady {
+								db += p.blockNormSq[b]
+							} else {
+								fw := m.FeatureWeights[base : base+64]
+								_ = fw[63]
+								for off := 0; off < 64; off++ {
+									bv := float64(uc[off])
+									db += float64(fw[off]) * bv * bv
+								}
+							}
+						}
+						denom := math.Sqrt(da * db)
+						if denom >= 1e-12 {
+							sim = float32(float64(num32) / denom)
+						}
+					}
 					if sim > best {
 						best = sim
-						bIdx = pFlat - pStart
+						bIdx = pi
 					}
 				}
 				protoSim[c] = best
@@ -973,216 +1366,218 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 					maxProtoClass = c
 				}
 			}
+		}
+
+		temp := float64(m.ProtoTemp)
+		if temp <= 0.01 {
+			temp = 0.11
+		}
+		if numC == 1 {
+			protoProb[0] = math.Max(0, (float64(maxSim)-0.55)/0.45)
 		} else {
+			var sumProto float64
 			for c := 0; c < numC; c++ {
-				protoSim[c] = 0
-				bestProtoIdx[c] = 0
+				e := math.Exp((float64(protoSim[c]) - float64(maxSim)) / temp)
+				protoProb[c] = e
+				sumProto += e
 			}
-			maxSim = 0
-		}
-	} else {
-		for c := range m.Classes {
-			ce := &m.Classes[c]
-			best := float32(-1.0)
-			bIdx := 0
-			for pi := range ce.Prototypes {
-				p := &ce.Prototypes[pi]
-				var sim float32
-				if da >= 1e-12 && len(p.UnitCenter) >= numBlocks*64 {
-					var num32 float32
-					var db float64
-					for b := 0; b < numBlocks && b < 4; b++ {
-						if !activeBlock[b] {
-							continue
-						}
-						base := b * 64
-						wq := sWQ[base : base+64]
-						uc := p.UnitCenter[base : base+64]
-						_, _ = wq[63], uc[63]
-						for off := 0; off < 64; off += 4 {
-							num32 += wq[off]*uc[off] + wq[off+1]*uc[off+1] + wq[off+2]*uc[off+2] + wq[off+3]*uc[off+3]
-						}
-						if p.normReady {
-							db += p.blockNormSq[b]
-						} else {
-							fw := m.FeatureWeights[base : base+64]
-							_ = fw[63]
-							for off := 0; off < 64; off++ {
-								bv := float64(uc[off])
-								db += float64(fw[off]) * bv * bv
-							}
-						}
-					}
-					denom := math.Sqrt(da * db)
-					if denom >= 1e-12 {
-						sim = float32(float64(num32) / denom)
-					}
-				}
-				if sim > best {
-					best = sim
-					bIdx = pi
-				}
-			}
-			protoSim[c] = best
-			bestProtoIdx[c] = bIdx
-			if best > maxSim {
-				maxSim = best
-				maxProtoClass = c
-			}
-		}
-	}
-
-	temp := float64(m.ProtoTemp)
-	if temp <= 0.01 {
-		temp = 0.11
-	}
-	if numC == 1 {
-		protoProb[0] = math.Max(0, (float64(maxSim)-0.55)/0.45)
-	} else {
-		var sumProto float64
-		for c := 0; c < numC; c++ {
-			e := math.Exp((float64(protoSim[c]) - float64(maxSim)) / temp)
-			protoProb[c] = e
-			sumProto += e
-		}
-		if sumProto > 0 {
-			for c := 0; c < numC; c++ {
-				protoProb[c] /= sumProto
-			}
-		}
-	}
-
-	if m.MLP != nil && m.MLP.OutClasses > 0 && m.MLP.HiddenDim > 0 {
-		mlpOut := m.MLP.OutClasses
-		if mlpOut > numC {
-			mlpOut = numC
-		}
-		mlpInDim := m.MLP.InputDim
-		if mlpInDim <= 0 {
-			mlpInDim = D
-		}
-		x := sX[:D]
-		prepareMLPInputInto(x, raw, u, m.Space)
-		H := m.MLP.HiddenDim
-		var sHidden [192]float32
-		var hidden []float32
-		if H <= len(sHidden) {
-			hidden = sHidden[:H]
-		} else {
-			hidden = make([]float32, H)
-		}
-		usableD := minInt(D, mlpInDim)
-		if len(m.MLP.w1T) >= usableD*H {
-			copy(hidden, m.MLP.B1[:H])
-			for d := 0; d < usableD; d++ {
-				xd := x[d]
-				if xd == 0 {
-					continue
-				}
-				col := m.MLP.w1T[d*H : (d+1)*H]
-				for h := 0; h < H; h++ {
-					hidden[h] += xd * col[h]
-				}
-			}
-			for h := 0; h < H; h++ {
-				if hidden[h] < 0 {
-					hidden[h] = 0
-				}
-			}
-		} else {
-			for h := 0; h < H; h++ {
-				sum := m.MLP.B1[h]
-				row := m.MLP.W1[h*mlpInDim : h*mlpInDim+usableD]
-				for d := 0; d < usableD; d++ {
-					sum += row[d] * x[d]
-				}
-				if sum > 0 {
-					hidden[h] = sum
+			if sumProto > 0 {
+				for c := 0; c < numC; c++ {
+					protoProb[c] /= sumProto
 				}
 			}
 		}
 
-		var sLogits [64]float64
-		var sMLPProb [64]float64
-		var logits, mlpProb []float64
-		if mlpOut <= 64 {
-			logits = sLogits[:mlpOut]
-			mlpProb = sMLPProb[:mlpOut]
-		} else {
-			logits = make([]float64, mlpOut)
-			mlpProb = make([]float64, mlpOut)
-		}
-		invMTemp := 1.0
-		if m.MLPTemp > 0.05 {
-			invMTemp = 1.0 / float64(m.MLPTemp)
-		}
-		maxLogit := -1e30
-		if len(m.MLP.w2T) >= H*m.MLP.OutClasses && mlpOut <= 64 {
-			var sLogits32 [64]float32
-			logits32 := sLogits32[:mlpOut]
-			copy(logits32, m.MLP.B2[:mlpOut])
-			fullC := m.MLP.OutClasses
-			for h := 0; h < H; h++ {
-				hh := hidden[h]
-				if hh <= 0 {
-					continue
-				}
-				col := m.MLP.w2T[h*fullC : h*fullC+mlpOut]
-				for c := 0; c < mlpOut; c++ {
-					logits32[c] += hh * col[c]
-				}
-			}
-			for c := 0; c < mlpOut; c++ {
-				sc := float64(logits32[c]) * invMTemp
-				logits[c] = sc
-				if sc > maxLogit {
-					maxLogit = sc
-				}
-			}
-		} else {
-			for c := 0; c < mlpOut; c++ {
-				sum := m.MLP.B2[c]
-				row := m.MLP.W2[c*H : (c+1)*H]
-				for h := 0; h < H; h++ {
-					sum += row[h] * hidden[h]
-				}
-				sc := float64(sum) * invMTemp
-				logits[c] = sc
-				if sc > maxLogit {
-					maxLogit = sc
-				}
-			}
-		}
-		var sumExp float64
-		for c := 0; c < mlpOut; c++ {
-			e := math.Exp(logits[c] - maxLogit)
-			mlpProb[c] = e
-			sumExp += e
-		}
-		for c := 0; c < mlpOut; c++ {
-			mlpProb[c] /= sumExp
-		}
-
-		var total float64
-		for c := 0; c < numC; c++ {
-			if c < mlpOut && m.Classes[c].TrainedMLP {
-				finalScore[c] = 0.72*mlpProb[c] + 0.28*protoProb[c]
+		if hasV3 {
+			mlpOut := minInt(m.DeepV3.OutClasses, numC)
+			x := sX[:D]
+			prepareMLPInputInto(x, raw, u, m.Space)
+			var sLogits [64]float64
+			var sMLPProb [64]float64
+			var logits, mlpProb []float64
+			if mlpOut <= 64 {
+				logits = sLogits[:mlpOut]
+				mlpProb = sMLPProb[:mlpOut]
 			} else {
-				inc := protoProb[c]
-				if c == maxProtoClass && protoSim[c] >= 0.78 {
-					inc = math.Max(inc, float64(protoSim[c]))
+				logits = make([]float64, mlpOut)
+				mlpProb = make([]float64, mlpOut)
+			}
+			metricMaxSim = m.DeepV3.forwardPureGo(x, logits)
+			invMTemp := 1.0
+			if m.MLPTemp > 0.05 {
+				invMTemp = 1.0 / float64(m.MLPTemp)
+			}
+			maxLogit := -1e30
+			for c := 0; c < mlpOut; c++ {
+				logits[c] *= invMTemp
+				if logits[c] > maxLogit {
+					maxLogit = logits[c]
 				}
-				finalScore[c] = inc
 			}
-			total += finalScore[c]
-		}
-		if total > 0 {
+			var sumExp float64
+			for c := 0; c < mlpOut; c++ {
+				e := math.Exp(logits[c] - maxLogit)
+				mlpProb[c] = e
+				sumExp += e
+			}
+			for c := 0; c < mlpOut; c++ {
+				mlpProb[c] /= sumExp
+			}
+			protoW := 1.0 - neuralWeight
+			var total float64
 			for c := 0; c < numC; c++ {
-				finalScore[c] /= total
+				if c < mlpOut && m.Classes[c].TrainedMLP {
+					finalScore[c] = neuralWeight*mlpProb[c] + protoW*protoProb[c]
+				} else {
+					inc := protoProb[c]
+					if c == maxProtoClass && protoSim[c] >= 0.78 {
+						inc = math.Max(inc, float64(protoSim[c]))
+					}
+					finalScore[c] = inc
+				}
+				total += finalScore[c]
 			}
+			if total > 0 {
+				for c := 0; c < numC; c++ {
+					finalScore[c] /= total
+				}
+			}
+		} else if hasV2 {
+			mlpOut := minInt(m.MLP.OutClasses, numC)
+			mlpInDim := m.MLP.InputDim
+			if mlpInDim <= 0 {
+				mlpInDim = D
+			}
+			x := sX[:D]
+			prepareMLPInputInto(x, raw, u, m.Space)
+			H := m.MLP.HiddenDim
+			var sHidden [192]float32
+			var hidden []float32
+			if H <= len(sHidden) {
+				hidden = sHidden[:H]
+			} else {
+				hidden = make([]float32, H)
+			}
+			usableD := minInt(D, mlpInDim)
+			if len(m.MLP.w1T) >= usableD*H {
+				copy(hidden, m.MLP.B1[:H])
+				for d := 0; d < usableD; d++ {
+					xd := x[d]
+					if xd == 0 {
+						continue
+					}
+					col := m.MLP.w1T[d*H : (d+1)*H]
+					h := 0
+					for ; h+3 < H; h += 4 {
+						hidden[h] += xd * col[h]
+						hidden[h+1] += xd * col[h+1]
+						hidden[h+2] += xd * col[h+2]
+						hidden[h+3] += xd * col[h+3]
+					}
+					for ; h < H; h++ {
+						hidden[h] += xd * col[h]
+					}
+				}
+				for h := 0; h < H; h++ {
+					if hidden[h] < 0 {
+						hidden[h] = 0
+					}
+				}
+			} else {
+				for h := 0; h < H; h++ {
+					sum := m.MLP.B1[h]
+					row := m.MLP.W1[h*mlpInDim : h*mlpInDim+usableD]
+					for d := 0; d < usableD; d++ {
+						sum += row[d] * x[d]
+					}
+					if sum > 0 {
+						hidden[h] = sum
+					}
+				}
+			}
+
+			var sLogits [64]float64
+			var sMLPProb [64]float64
+			var logits, mlpProb []float64
+			if mlpOut <= 64 {
+				logits = sLogits[:mlpOut]
+				mlpProb = sMLPProb[:mlpOut]
+			} else {
+				logits = make([]float64, mlpOut)
+				mlpProb = make([]float64, mlpOut)
+			}
+			invMTemp := 1.0
+			if m.MLPTemp > 0.05 {
+				invMTemp = 1.0 / float64(m.MLPTemp)
+			}
+			maxLogit := -1e30
+			if len(m.MLP.w2T) >= H*m.MLP.OutClasses && mlpOut <= 64 {
+				var sLogits32 [64]float32
+				logits32 := sLogits32[:mlpOut]
+				copy(logits32, m.MLP.B2[:mlpOut])
+				fullC := m.MLP.OutClasses
+				for h := 0; h < H; h++ {
+					hh := hidden[h]
+					if hh <= 0 {
+						continue
+					}
+					col := m.MLP.w2T[h*fullC : h*fullC+mlpOut]
+					for c := 0; c < mlpOut; c++ {
+						logits32[c] += hh * col[c]
+					}
+				}
+				for c := 0; c < mlpOut; c++ {
+					sc := float64(logits32[c]) * invMTemp
+					logits[c] = sc
+					if sc > maxLogit {
+						maxLogit = sc
+					}
+				}
+			} else {
+				for c := 0; c < mlpOut; c++ {
+					sum := m.MLP.B2[c]
+					row := m.MLP.W2[c*H : (c+1)*H]
+					for h := 0; h < H; h++ {
+						sum += row[h] * hidden[h]
+					}
+					sc := float64(sum) * invMTemp
+					logits[c] = sc
+					if sc > maxLogit {
+						maxLogit = sc
+					}
+				}
+			}
+			var sumExp float64
+			for c := 0; c < mlpOut; c++ {
+				e := math.Exp(logits[c] - maxLogit)
+				mlpProb[c] = e
+				sumExp += e
+			}
+			for c := 0; c < mlpOut; c++ {
+				mlpProb[c] /= sumExp
+			}
+
+			var total float64
+			for c := 0; c < numC; c++ {
+				if c < mlpOut && m.Classes[c].TrainedMLP {
+					finalScore[c] = 0.72*mlpProb[c] + 0.28*protoProb[c]
+				} else {
+					inc := protoProb[c]
+					if c == maxProtoClass && protoSim[c] >= 0.78 {
+						inc = math.Max(inc, float64(protoSim[c]))
+					}
+					finalScore[c] = inc
+				}
+				total += finalScore[c]
+			}
+			if total > 0 {
+				for c := 0; c < numC; c++ {
+					finalScore[c] /= total
+				}
+			}
+		} else {
+			copy(finalScore, protoProb)
 		}
-	} else {
-		copy(finalScore, protoProb)
 	}
 
 	var atkMass float64
@@ -1204,23 +1599,30 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 	}
 
 	winIdx := order[0]
-	hasDocOrCodeSupp := len(raw) >= DimPVec2x &&
-		(raw[Dim2xSuppressArticleHTML] >= 0.75 || raw[Dim2xSuppressProse] >= 0.85 ||
-			raw[Dim2xSuppressMinifiedJS] >= 0.75 || raw[Dim2xSuppressSourceCode] >= 0.75)
-	fellBackToBenign := false
-	if m.Space == SpacePayload && numC > 1 && m.Classes[winIdx].Meta.IsAttack && m.Classes[winIdx].TrainedMLP {
-		var maxPrim, structAnom float32
+	var maxPrim, maxSupp, structAnom float32
+	if m.Space == SpacePayload {
 		for i := DimPrimSQLDML; i <= DimPrimPromptInj && i < len(raw); i++ {
 			if raw[i] > maxPrim {
 				maxPrim = raw[i]
 			}
 		}
+		if DimReconScannerSignal < len(raw) && raw[DimReconScannerSignal] > maxPrim {
+			maxPrim = raw[DimReconScannerSignal]
+		}
+		if DimCrawlerBotSignal < len(raw) && raw[DimCrawlerBotSignal] > maxSupp {
+			maxSupp = raw[DimCrawlerBotSignal]
+		}
+		if DimBenignConfigSysSignal < len(raw) && raw[DimBenignConfigSysSignal] > maxSupp {
+			maxSupp = raw[DimBenignConfigSysSignal]
+		}
 		if len(raw) >= DimPVec2x {
-			for i := Dim2xSubSQLiUnionStack; i <= Dim2xShortProbeRisk && i < len(raw); i++ {
+			for i := Dim2xSubSQLiUnionStack; i <= Dim2xSubURLAuthorityRisk && i < len(raw); i++ {
 				if i <= Dim2xFormatProtoAnomaly || i >= Dim2xMultiPrimConfirm {
 					if raw[i] > maxPrim {
 						maxPrim = raw[i]
 					}
+				} else if raw[i] > maxSupp {
+					maxSupp = raw[i]
 				}
 			}
 		}
@@ -1232,6 +1634,15 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 		if DimNestedEncodeDepth < len(raw) && raw[DimNestedEncodeDepth] >= 0.55 && raw[DimNestedEncodeDepth] > structAnom {
 			structAnom = raw[DimNestedEncodeDepth]
 		}
+	}
+
+	hasDocOrCodeSupp := (DimCrawlerBotSignal < len(raw) && raw[DimCrawlerBotSignal] >= 0.75) ||
+		(DimBenignConfigSysSignal < len(raw) && raw[DimBenignConfigSysSignal] >= 0.85) ||
+		(len(raw) >= DimPVec2x &&
+			(raw[Dim2xSuppressArticleHTML] >= 0.75 || raw[Dim2xSuppressProse] >= 0.85 ||
+				raw[Dim2xSuppressMinifiedJS] >= 0.75 || raw[Dim2xSuppressSourceCode] >= 0.75))
+	fellBackToBenign := false
+	if m.Space == SpacePayload && numC > 1 && m.Classes[winIdx].Meta.IsAttack && m.Classes[winIdx].TrainedMLP {
 		noEnc := DimNestedEncodeDepth >= len(raw) || raw[DimNestedEncodeDepth] < 0.35
 		if (hasDocOrCodeSupp && (atkMass < 0.55 || (maxPrim < 0.15 && atkMass < 0.75))) ||
 			(maxPrim < 0.08 && structAnom < 0.35 && noEnc && atkMass < 0.78) ||
@@ -1263,7 +1674,8 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 		}
 		p := winEntry.Prototypes[bestProtoIdx[winIdx]]
 		var sketchDot, sA, sB float64
-		for i := SketchDimStart; i < DimPVec && i < len(p.RawMean); i++ {
+		sketchEnd := SketchDimStart + SketchDimCount
+		for i := SketchDimStart; i < sketchEnd && i < len(p.RawMean); i++ {
 			a, b := float64(raw[i]), float64(p.RawMean[i])
 			sketchDot += a * b
 			sA += a * a
@@ -1283,32 +1695,71 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 			atkMass = 0
 		}
 	}
+
+	// Open-set abstention ("UnknownUnclassified"): refuse to force-misclassify weird/unclassifiable
+	// inputs that sit far from ALL known attack & benign quality centers with zero active exploit primitives!
+	abstained := false
+	if m.Space == SpacePayload && numC >= 10 && maxPrim < 0.15 && maxSupp < 0.35 {
+		if isOOD {
+			abstained = true
+		} else if winEntry.TrainedMLP && len(raw) >= 7 {
+			noMorphAnchor := raw[DimNumericPurity] < 0.45 && raw[DimAlphaIdentPurity] < 0.45 &&
+				raw[DimHashLike] < 0.45 && raw[DimB64JWTLike] < 0.45 &&
+				raw[DimStructuredLike] < 0.45 && raw[DimURIPathLike] < 0.45 &&
+				raw[DimNaturalTextLike] < 0.45
+			farMetric := metricMaxSim >= 0 && metricMaxSim < 0.52 && maxSim < 0.75 && conf < 0.58
+			farProto := maxSim < 0.64 && conf < 0.56
+			if noMorphAnchor && (farProto || farMetric) {
+				abstained = true
+				isOOD = true
+			}
+		}
+	}
+
 	if isOOD {
 		scale := clamp01(float64(maxSim) / float64(oodFloor))
 		conf *= scale
 		atkMass *= float64(scale)
 	}
 
-	isAttack := winEntry.Meta.IsAttack && !isOOD
-	pred := Prediction{
-		Label:           winEntry.Meta.Name,
-		CNName:          winEntry.Meta.CNName,
-		CNDescription:   winEntry.Meta.CNDescription,
-		Meta:            winEntry.Meta,
-		Confidence:      conf,
-		AttackProb:      clamp01(atkMass),
-		ProtoSimilarity: winSim,
-		EvaluatedDim:    minInt(len(rawIn), D),
-		IsAttack:        isAttack,
-		IsOOD:           isOOD,
+	var pred Prediction
+	if abstained {
+		unkMeta := LookupClassMeta(ClassUnknownUnclassified)
+		pred = Prediction{
+			Label:           unkMeta.Name,
+			CNName:          unkMeta.CNName,
+			CNDescription:   unkMeta.CNDescription,
+			Meta:            unkMeta,
+			Confidence:      conf,
+			AttackProb:      clamp01(atkMass),
+			ProtoSimilarity: maxSim,
+			EvaluatedDim:    minInt(len(rawIn), D),
+			IsAttack:        false,
+			IsOOD:           true,
+			Tier:            TierBenign,
+		}
+	} else {
+		isAttack := winEntry.Meta.IsAttack && !isOOD
+		pred = Prediction{
+			Label:           winEntry.Meta.Name,
+			CNName:          winEntry.Meta.CNName,
+			CNDescription:   winEntry.Meta.CNDescription,
+			Meta:            winEntry.Meta,
+			Confidence:      conf,
+			AttackProb:      clamp01(atkMass),
+			ProtoSimilarity: winSim,
+			EvaluatedDim:    minInt(len(rawIn), D),
+			IsAttack:        isAttack,
+			IsOOD:           isOOD,
+		}
+		if isAttack {
+			pred.CWE = winEntry.Meta.CWE
+			pred.AttackID = winEntry.Meta.AttackID
+			pred.AttackTactic = winEntry.Meta.AttackTactic
+		}
+		pred.Credibility = pred.AlertCredibility()
+		pred.Tier = pred.TriageTier()
 	}
-	if isAttack {
-		pred.CWE = winEntry.Meta.CWE
-		pred.AttackID = winEntry.Meta.AttackID
-		pred.AttackTactic = winEntry.Meta.AttackTactic
-	}
-	pred.Credibility = pred.AlertCredibility()
-	pred.Tier = pred.TriageTier()
 
 	if !withExplain {
 		return pred
@@ -1442,7 +1893,9 @@ func (m *Model) LearnIncrementalSlice(meta ClassMeta, rawVecs [][]float32, maxPr
 	protos := buildClassPrototypesSlice(adapted, D, maxProtos, 42)
 	for i := range m.Classes {
 		if m.Classes[i].Meta.Name == meta.Name {
-			m.Classes[i].Prototypes = append(m.Classes[i].Prototypes, protos...)
+			combined := append(m.Classes[i].Prototypes, protos...)
+			compacted, _ := mergePrototypesOnline(combined, 0.945)
+			m.Classes[i].Prototypes = compacted
 			m.refreshProtoNormCache()
 			return nil
 		}
@@ -1456,16 +1909,65 @@ func (m *Model) LearnIncrementalSlice(meta ClassMeta, rawVecs [][]float32, maxPr
 	return nil
 }
 
-// ==================== Binary (.svmodel v2 + v1 Back-Compat) & JSON ====================
+// CompactPrototypes performs greedy intra-class self-aggregation across all classes in m,
+// merging sibling quality centers whose pairwise block-cosine similarity >= mergeCosSim
+// (default 0.945 when <= 0) into sample-weighted centroids and refreshing the fast cache.
+// Returns the total number of merged (eliminated) prototypes.
+func (m *Model) CompactPrototypes(mergeCosSim float32) int {
+	if m == nil || len(m.Classes) == 0 {
+		return 0
+	}
+	if mergeCosSim <= 0 {
+		mergeCosSim = 0.945
+	}
+	totalMerged := 0
+	for i := range m.Classes {
+		compacted, merged := mergePrototypesOnline(m.Classes[i].Prototypes, mergeCosSim)
+		m.Classes[i].Prototypes = compacted
+		totalMerged += merged
+	}
+	if totalMerged > 0 {
+		m.refreshProtoNormCache()
+	}
+	return totalMerged
+}
 
-// MarshalBinary encodes the Model into a compact v2 gzip-compressed, SHA-256 verified binary blob.
+// TotalPrototypes returns the total number of active quality centers across all classes.
+func (m *Model) TotalPrototypes() int {
+	if m == nil {
+		return 0
+	}
+	total := 0
+	for i := range m.Classes {
+		total += len(m.Classes[i].Prototypes)
+	}
+	return total
+}
+
+// PrototypeCounts returns the per-class quality center counts after adaptive split & self-aggregation.
+func (m *Model) PrototypeCounts() map[string]int {
+	out := make(map[string]int, len(m.Classes))
+	for i := range m.Classes {
+		out[m.Classes[i].Meta.Name] = len(m.Classes[i].Prototypes)
+	}
+	return out
+}
+
+// ==================== Binary (.svmodel v3 + v2/v1 Back-Compat) & JSON ====================
+
+// MarshalBinary encodes the Model into a compact gzip-compressed, SHA-256 verified binary blob
+// (format v3 when DeepV3 is present, format v2 otherwise).
 func (m *Model) MarshalBinary() ([]byte, error) {
+	ver := modelFormatVersionV2
+	if m.DeepV3 != nil && len(m.DeepV3.W1) > 0 && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0 {
+		ver = modelFormatVersionV3
+	}
 	var payload bytes.Buffer
 	gz, err := gzip.NewWriterLevel(&payload, gzip.BestCompression)
 	if err != nil {
 		return nil, err
 	}
-	if err := writeModelPayloadV2(gz, m); err != nil {
+	if err := writeModelPayload(gz, m, ver); err != nil {
 		_ = gz.Close()
 		return nil, err
 	}
@@ -1478,13 +1980,13 @@ func (m *Model) MarshalBinary() ([]byte, error) {
 	var out bytes.Buffer
 	out.Grow(4 + 2 + 32 + len(compressed))
 	out.Write(modelMagic[:])
-	_ = binary.Write(&out, binary.LittleEndian, modelFormatVersionV2)
+	_ = binary.Write(&out, binary.LittleEndian, ver)
 	out.Write(sum[:])
 	out.Write(compressed)
 	return out.Bytes(), nil
 }
 
-// UnmarshalBinary decodes and verifies both v2 and legacy v1 .svmodel binary blobs.
+// UnmarshalBinary decodes and verifies v3, v2, and legacy v1 .svmodel binary blobs.
 func (m *Model) UnmarshalBinary(data []byte) error {
 	if len(data) < 4+2+32 {
 		return errInvalidModelFile
@@ -1493,7 +1995,7 @@ func (m *Model) UnmarshalBinary(data []byte) error {
 		return errInvalidModelFile
 	}
 	ver := binary.LittleEndian.Uint16(data[4:6])
-	if ver != modelFormatVersionV1 && ver != modelFormatVersionV2 {
+	if ver != modelFormatVersionV1 && ver != modelFormatVersionV2 && ver != modelFormatVersionV3 {
 		return fmt.Errorf("secvec: unsupported model version %d", ver)
 	}
 	var expected [32]byte
@@ -1511,7 +2013,7 @@ func (m *Model) UnmarshalBinary(data []byte) error {
 	return readModelPayloadCompat(gz, m, ver)
 }
 
-// SaveFile writes the Model in compact .svmodel v2 binary format to path.
+// SaveFile writes the Model in compact .svmodel (v2/v3) binary format to path.
 func (m *Model) SaveFile(path string) error {
 	b, err := m.MarshalBinary()
 	if err != nil {
@@ -1520,7 +2022,7 @@ func (m *Model) SaveFile(path string) error {
 	return os.WriteFile(path, b, 0644)
 }
 
-// LoadModel loads a Model from a .svmodel (v1 or v2) or JSON file on disk.
+// LoadModel loads a Model from a .svmodel (v1, v2, or v3) or JSON file on disk.
 func LoadModel(path string) (*Model, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -1529,7 +2031,7 @@ func LoadModel(path string) (*Model, error) {
 	return DecodeModel(b)
 }
 
-// DecodeModel decodes a Model from .svmodel bytes (v1/v2) or JSON bytes.
+// DecodeModel decodes a Model from .svmodel bytes (v1/v2/v3) or JSON bytes.
 func DecodeModel(b []byte) (*Model, error) {
 	var m Model
 	trim := bytes.TrimSpace(b)
@@ -1566,16 +2068,25 @@ func (m *Model) SaveJSON(path string) error {
 }
 
 type modelHeaderJSON struct {
-	Version    string      `json:"version"`
-	Space      SpaceKind   `json:"space"`
-	InputDim   int         `json:"input_dim"`
-	OODMinSim  float32     `json:"ood_min_sim"`
-	ProtoTemp  float32     `json:"proto_temp"`
-	MLPTemp    float32     `json:"mlp_temp,omitempty"`
-	HasMLP     bool        `json:"has_mlp"`
-	HiddenDim  int         `json:"hidden_dim"`
-	OutClasses int         `json:"out_classes"`
-	Classes    []classWire `json:"classes"`
+	Version      string      `json:"version"`
+	Space        SpaceKind   `json:"space"`
+	InputDim     int         `json:"input_dim"`
+	OODMinSim    float32     `json:"ood_min_sim"`
+	ProtoTemp    float32     `json:"proto_temp"`
+	MLPTemp      float32     `json:"mlp_temp,omitempty"`
+	HasMLP       bool        `json:"has_mlp"`
+	HiddenDim    int         `json:"hidden_dim"`
+	OutClasses   int         `json:"out_classes"`
+	HasDeepV3    bool        `json:"has_deep_v3,omitempty"`
+	V3InputDim   int         `json:"v3_input_dim,omitempty"`
+	V3CrossRank  int         `json:"v3_cross_rank,omitempty"`
+	V3Hidden1    int         `json:"v3_hidden1,omitempty"`
+	V3Hidden2    int         `json:"v3_hidden2,omitempty"`
+	V3OutClasses int         `json:"v3_out_classes,omitempty"`
+	V3SubCenters int         `json:"v3_sub_centers,omitempty"`
+	V3CosScale   float32     `json:"v3_cos_scale,omitempty"`
+	V3CosAlpha   float32     `json:"v3_cos_alpha,omitempty"`
+	Classes      []classWire `json:"classes"`
 }
 
 type classWire struct {
@@ -1586,10 +2097,14 @@ type classWire struct {
 	Radii      []float32 `json:"radii"`
 }
 
-func writeModelPayloadV2(w io.Writer, m *Model) error {
+func writeModelPayload(w io.Writer, m *Model, ver uint16) error {
 	D := m.effectiveDim()
+	verStr := "2.0"
+	if ver == modelFormatVersionV3 {
+		verStr = "3.0"
+	}
 	hdr := modelHeaderJSON{
-		Version:   "2.0",
+		Version:   verStr,
 		Space:     m.Space,
 		InputDim:  D,
 		OODMinSim: m.OODMinSim,
@@ -1601,6 +2116,22 @@ func writeModelPayloadV2(w io.Writer, m *Model) error {
 		hdr.HasMLP = true
 		hdr.HiddenDim = m.MLP.HiddenDim
 		hdr.OutClasses = m.MLP.OutClasses
+	}
+	if ver == modelFormatVersionV3 && m.DeepV3 != nil && len(m.DeepV3.W1) > 0 {
+		v3 := m.DeepV3
+		v3InD := v3.InputDim
+		if v3InD <= 0 {
+			v3InD = D
+		}
+		hdr.HasDeepV3 = true
+		hdr.V3InputDim = v3InD
+		hdr.V3CrossRank = v3.CrossRank
+		hdr.V3Hidden1 = v3.Hidden1
+		hdr.V3Hidden2 = v3.Hidden2
+		hdr.V3OutClasses = v3.OutClasses
+		hdr.V3SubCenters = v3.SubCenters
+		hdr.V3CosScale = v3.CosScale
+		hdr.V3CosAlpha = v3.CosAlpha
 	}
 	for i, c := range m.Classes {
 		cw := classWire{
@@ -1658,6 +2189,49 @@ func writeModelPayloadV2(w io.Writer, m *Model) error {
 		}
 		if err := binary.Write(w, binary.LittleEndian, m.MLP.B2[:hdr.OutClasses]); err != nil {
 			return err
+		}
+	}
+	if hdr.HasDeepV3 {
+		v3 := m.DeepV3
+		inD := hdr.V3InputDim
+		R := hdr.V3CrossRank
+		H1 := hdr.V3Hidden1
+		H2 := hdr.V3Hidden2
+		C := hdr.V3OutClasses
+		SubK := hdr.V3SubCenters
+		if R > 0 {
+			if err := binary.Write(w, binary.LittleEndian, v3.CrossV[:R*inD]); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.LittleEndian, v3.CrossU[:inD*R]); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.LittleEndian, v3.CrossB[:inD]); err != nil {
+				return err
+			}
+		}
+		if err := binary.Write(w, binary.LittleEndian, v3.W1[:H1*inD]); err != nil {
+			return err
+		}
+		if err := binary.Write(w, binary.LittleEndian, v3.B1[:H1]); err != nil {
+			return err
+		}
+		if err := binary.Write(w, binary.LittleEndian, v3.W2[:H2*H1]); err != nil {
+			return err
+		}
+		if err := binary.Write(w, binary.LittleEndian, v3.B2[:H2]); err != nil {
+			return err
+		}
+		if err := binary.Write(w, binary.LittleEndian, v3.W3[:C*H2]); err != nil {
+			return err
+		}
+		if err := binary.Write(w, binary.LittleEndian, v3.B3[:C]); err != nil {
+			return err
+		}
+		if SubK > 0 {
+			if err := binary.Write(w, binary.LittleEndian, v3.SubUnit[:C*SubK*H2]); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -1752,6 +2326,77 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 		m.MLP = mlp
 	} else {
 		m.MLP = nil
+	}
+	if hdr.HasDeepV3 {
+		inD := hdr.V3InputDim
+		if inD <= 0 {
+			inD = D
+		}
+		R := hdr.V3CrossRank
+		H1 := hdr.V3Hidden1
+		H2 := hdr.V3Hidden2
+		C := hdr.V3OutClasses
+		SubK := hdr.V3SubCenters
+		if H1 <= 0 || H2 <= 0 || C <= 0 || R < 0 || SubK < 0 || !ValidInputDim(inD) {
+			return errInvalidModelFile
+		}
+		v3 := &deepHeadV3{
+			InputDim:   inD,
+			CrossRank:  R,
+			Hidden1:    H1,
+			Hidden2:    H2,
+			OutClasses: C,
+			SubCenters: SubK,
+			CosScale:   hdr.V3CosScale,
+			CosAlpha:   hdr.V3CosAlpha,
+			W1:         make([]float32, H1*inD),
+			B1:         make([]float32, H1),
+			W2:         make([]float32, H2*H1),
+			B2:         make([]float32, H2),
+			W3:         make([]float32, C*H2),
+			B3:         make([]float32, C),
+		}
+		if R > 0 {
+			v3.CrossV = make([]float32, R*inD)
+			v3.CrossU = make([]float32, inD*R)
+			v3.CrossB = make([]float32, inD)
+			if err := binary.Read(r, binary.LittleEndian, v3.CrossV); err != nil {
+				return err
+			}
+			if err := binary.Read(r, binary.LittleEndian, v3.CrossU); err != nil {
+				return err
+			}
+			if err := binary.Read(r, binary.LittleEndian, v3.CrossB); err != nil {
+				return err
+			}
+		}
+		if err := binary.Read(r, binary.LittleEndian, v3.W1); err != nil {
+			return err
+		}
+		if err := binary.Read(r, binary.LittleEndian, v3.B1); err != nil {
+			return err
+		}
+		if err := binary.Read(r, binary.LittleEndian, v3.W2); err != nil {
+			return err
+		}
+		if err := binary.Read(r, binary.LittleEndian, v3.B2); err != nil {
+			return err
+		}
+		if err := binary.Read(r, binary.LittleEndian, v3.W3); err != nil {
+			return err
+		}
+		if err := binary.Read(r, binary.LittleEndian, v3.B3); err != nil {
+			return err
+		}
+		if SubK > 0 {
+			v3.SubUnit = make([]float32, C*SubK*H2)
+			if err := binary.Read(r, binary.LittleEndian, v3.SubUnit); err != nil {
+				return err
+			}
+		}
+		m.DeepV3 = v3
+	} else {
+		m.DeepV3 = nil
 	}
 	return nil
 }

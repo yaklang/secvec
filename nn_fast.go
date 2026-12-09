@@ -1,0 +1,448 @@
+//go:build cgo
+
+package secvec
+
+/*
+#cgo CFLAGS: -O3
+#cgo LDFLAGS: -lm
+#include <stdlib.h>
+#include <string.h>
+#include "nn_fast.h"
+*/
+import "C"
+
+import (
+	"runtime"
+	"sync"
+	"unsafe"
+)
+
+// cFastModel holds a single read-only, 64-byte-aligned C heap slab containing sv_infer_ctx_t
+// plus all pre-transposed prototype & neural weights for a single-CGO-call, 0-alloc inference.
+type cFastModel struct {
+	slab unsafe.Pointer
+	ctx  *C.sv_infer_ctx_t
+}
+
+type cInferBuf struct {
+	sc *C.sv_infer_scratch_t
+}
+
+var cInferBufPool = sync.Pool{
+	New: func() any {
+		p := (*C.sv_infer_scratch_t)(C.calloc(1, C.size_t(unsafe.Sizeof(C.sv_infer_scratch_t{}))))
+		b := &cInferBuf{sc: p}
+		runtime.SetFinalizer(b, func(x *cInferBuf) {
+			if x != nil && x.sc != nil {
+				C.free(unsafe.Pointer(x.sc))
+				x.sc = nil
+			}
+		})
+		return b
+	},
+}
+
+func align64(n uintptr) uintptr {
+	return (n + 63) &^ 63
+}
+
+func buildCFastModel(m *Model) *cFastModel {
+	if m == nil || !m.fastReady || m.totalProtos <= 0 || m.totalProtos > 1024 || len(m.Classes) == 0 || len(m.Classes) > 64 {
+		return nil
+	}
+	D := m.effectiveDim()
+	if D <= 0 || D > DimPVec4x || len(m.FeatureWeights) < D {
+		return nil
+	}
+	numC := len(m.Classes)
+	totalP := m.totalProtos
+
+	headMode := int32(0)
+	mlpInDim := D
+	mlpOut := 0
+	if m.DeepV3 != nil && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0 &&
+		m.DeepV3.Hidden1 <= 192 && m.DeepV3.Hidden2 <= 128 && m.DeepV3.CrossRank <= 32 {
+		headMode = 3
+		mlpInDim = m.DeepV3.InputDim
+		if mlpInDim <= 0 {
+			mlpInDim = D
+		}
+		mlpOut = minInt(m.DeepV3.OutClasses, numC)
+	} else if m.MLP != nil && m.MLP.OutClasses > 0 && m.MLP.HiddenDim > 0 && m.MLP.HiddenDim <= 192 &&
+		len(m.MLP.w1T) > 0 && len(m.MLP.w2T) > 0 {
+		headMode = 2
+		mlpInDim = m.MLP.InputDim
+		if mlpInDim <= 0 {
+			mlpInDim = D
+		}
+		mlpOut = minInt(m.MLP.OutClasses, numC)
+	}
+
+	// Calculate total contiguous C slab size (every array 64-byte aligned for SIMD!)
+	var off uintptr
+	alloc := func(bytes uintptr) uintptr {
+		off = align64(off)
+		res := off
+		off += bytes
+		return res
+	}
+
+	offCtx := alloc(unsafe.Sizeof(C.sv_infer_ctx_t{}))
+	offFW := alloc(uintptr(D) * 4)
+	offIntraW := alloc(uintptr(D) * 4)
+	offProtoColT := alloc(uintptr(D*totalP) * 4)
+	offProtoInv := alloc(uintptr(16*totalP) * 4)
+	offClassOff := alloc(uintptr(numC+1) * 4)
+	offDimKind := alloc(uintptr(D))
+
+	var offV2W1T, offV2B1, offV2W2T, offV2B2 uintptr
+	var offCrossV, offCrossVT, offCrossU, offCrossB, offV3W1, offV3W1T, offV3B1, offV3W2, offV3W2T, offV3B2, offV3W3, offV3B3, offV3Sub uintptr
+
+	if headMode == 2 {
+		offV2W1T = alloc(uintptr(mlpInDim*m.MLP.HiddenDim) * 4)
+		offV2B1 = alloc(uintptr(m.MLP.HiddenDim) * 4)
+		offV2W2T = alloc(uintptr(m.MLP.HiddenDim*mlpOut) * 4)
+		offV2B2 = alloc(uintptr(mlpOut) * 4)
+	} else if headMode == 3 {
+		v3 := m.DeepV3
+		if v3.CrossRank > 0 && len(v3.CrossV) >= v3.CrossRank*mlpInDim && len(v3.CrossU) >= mlpInDim*v3.CrossRank && len(v3.CrossB) >= mlpInDim {
+			offCrossV = alloc(uintptr(v3.CrossRank*mlpInDim) * 4)
+			offCrossVT = alloc(uintptr(mlpInDim*v3.CrossRank) * 4)
+			offCrossU = alloc(uintptr(mlpInDim*v3.CrossRank) * 4)
+			offCrossB = alloc(uintptr(mlpInDim) * 4)
+		}
+		offV3W1 = alloc(uintptr(v3.Hidden1*mlpInDim) * 4)
+		offV3W1T = alloc(uintptr(mlpInDim*v3.Hidden1) * 4)
+		offV3B1 = alloc(uintptr(v3.Hidden1) * 4)
+		offV3W2 = alloc(uintptr(v3.Hidden2*v3.Hidden1) * 4)
+		offV3W2T = alloc(uintptr(v3.Hidden1*v3.Hidden2) * 4)
+		offV3B2 = alloc(uintptr(v3.Hidden2) * 4)
+		offV3W3 = alloc(uintptr(mlpOut*v3.Hidden2) * 4)
+		offV3B3 = alloc(uintptr(mlpOut) * 4)
+		if v3.SubCenters > 0 && len(v3.SubUnit) >= mlpOut*v3.SubCenters*v3.Hidden2 {
+			offV3Sub = alloc(uintptr(mlpOut*v3.SubCenters*v3.Hidden2) * 4)
+		}
+	}
+
+	totalBytes := align64(off)
+	slab := C.calloc(1, C.size_t(totalBytes))
+	if slab == nil {
+		return nil
+	}
+	base := uintptr(slab)
+	ptrAt := func(o uintptr) unsafe.Pointer {
+		return unsafe.Pointer(base + o)
+	}
+	copyF32 := func(o uintptr, src []float32, count int) *C.float {
+		dst := ptrAt(o)
+		if count > 0 && len(src) >= count {
+			C.memcpy(dst, unsafe.Pointer(&src[0]), C.size_t(count*4))
+		}
+		return (*C.float)(dst)
+	}
+
+	ctx := (*C.sv_infer_ctx_t)(ptrAt(offCtx))
+	ctx.D = C.int32_t(D)
+	ctx.numC = C.int32_t(numC)
+	ctx.totalProtos = C.int32_t(totalP)
+	ctx.spaceKind = C.int32_t(m.Space)
+	ctx.protoTemp = C.float(m.ProtoTemp)
+	ctx.mlpTemp = C.float(m.MLPTemp)
+	ctx.headMode = C.int32_t(headMode)
+	ctx.mlpInDim = C.int32_t(mlpInDim)
+	ctx.mlpOut = C.int32_t(mlpOut)
+
+	ctx.featureWeights = copyF32(offFW, m.FeatureWeights, D)
+	iwDst := unsafe.Slice((*float32)(ptrAt(offIntraW)), D)
+	for i := 0; i < D; i++ {
+		iwDst[i] = dimIntraBlockWeight(i)
+	}
+	ctx.intraWeights = (*C.float)(ptrAt(offIntraW))
+	ctx.protoColT = copyF32(offProtoColT, m.protoColT, D*totalP)
+
+	// Flatten protoInvNorm[0..15] into [16 * totalP]
+	invBase := ptrAt(offProtoInv)
+	for mask := 1; mask < 16; mask++ {
+		if len(m.protoInvNorm[mask]) == totalP {
+			dst := unsafe.Pointer(uintptr(invBase) + uintptr(mask*totalP*4))
+			C.memcpy(dst, unsafe.Pointer(&m.protoInvNorm[mask][0]), C.size_t(totalP*4))
+		}
+	}
+	ctx.protoInvNorm = (*C.float)(invBase)
+
+	// Class prototype offsets
+	clsOffPtr := (*[65]C.int32_t)(ptrAt(offClassOff))
+	for i := 0; i <= numC; i++ {
+		clsOffPtr[i] = C.int32_t(m.classProtoOff[i])
+	}
+	ctx.classProtoOff = (*C.int32_t)(ptrAt(offClassOff))
+
+	// Dimension interpretability kind LUT (0=whitebox, 1=greybox, 2=opaque)
+	dkPtr := (*[DimPVec4x]C.uint8_t)(ptrAt(offDimKind))
+	for i := 0; i < D; i++ {
+		switch allDimSpecs[i].Kind {
+		case InterpWhiteBox:
+			dkPtr[i] = 0
+		case InterpGreyBox:
+			dkPtr[i] = 1
+		default:
+			dkPtr[i] = 2
+		}
+	}
+	ctx.dimKind = (*C.uint8_t)(ptrAt(offDimKind))
+
+	if headMode == 2 {
+		H := m.MLP.HiddenDim
+		ctx.v2H = C.int32_t(H)
+		ctx.v2W1T = copyF32(offV2W1T, m.MLP.w1T, mlpInDim*H)
+		ctx.v2B1 = copyF32(offV2B1, m.MLP.B1, H)
+		fullC := m.MLP.OutClasses
+		w2Dst := unsafe.Slice((*float32)(ptrAt(offV2W2T)), H*mlpOut)
+		for h := 0; h < H; h++ {
+			copy(w2Dst[h*mlpOut:(h+1)*mlpOut], m.MLP.w2T[h*fullC:h*fullC+mlpOut])
+		}
+		ctx.v2W2T = (*C.float)(ptrAt(offV2W2T))
+		ctx.v2B2 = copyF32(offV2B2, m.MLP.B2, mlpOut)
+	} else if headMode == 3 {
+		v3 := m.DeepV3
+		R, H1, H2 := v3.CrossRank, v3.Hidden1, v3.Hidden2
+		ctx.v3Rank = C.int32_t(R)
+		ctx.v3H1 = C.int32_t(H1)
+		ctx.v3H2 = C.int32_t(H2)
+		ctx.v3SubK = C.int32_t(v3.SubCenters)
+		ctx.v3CosScale = C.float(v3.CosScale)
+		ctx.v3CosAlpha = C.float(v3.CosAlpha)
+		if offCrossV != 0 {
+			ctx.v3CrossV = copyF32(offCrossV, v3.CrossV, R*mlpInDim)
+			vtDst := unsafe.Slice((*float32)(ptrAt(offCrossVT)), mlpInDim*R)
+			for r := 0; r < R; r++ {
+				for d := 0; d < mlpInDim; d++ {
+					vtDst[d*R+r] = v3.CrossV[r*mlpInDim+d]
+				}
+			}
+			ctx.v3CrossVT = (*C.float)(ptrAt(offCrossVT))
+			ctx.v3CrossU = copyF32(offCrossU, v3.CrossU, mlpInDim*R)
+			ctx.v3CrossB = copyF32(offCrossB, v3.CrossB, mlpInDim)
+		} else {
+			ctx.v3Rank = 0
+		}
+		ctx.v3W1 = copyF32(offV3W1, v3.W1, H1*mlpInDim)
+		w1tDst := unsafe.Slice((*float32)(ptrAt(offV3W1T)), mlpInDim*H1)
+		for h := 0; h < H1; h++ {
+			for d := 0; d < mlpInDim; d++ {
+				w1tDst[d*H1+h] = v3.W1[h*mlpInDim+d]
+			}
+		}
+		ctx.v3W1T = (*C.float)(ptrAt(offV3W1T))
+		ctx.v3B1 = copyF32(offV3B1, v3.B1, H1)
+		ctx.v3W2 = copyF32(offV3W2, v3.W2, H2*H1)
+		w2tDst := unsafe.Slice((*float32)(ptrAt(offV3W2T)), H1*H2)
+		for j := 0; j < H2; j++ {
+			for h := 0; h < H1; h++ {
+				w2tDst[h*H2+j] = v3.W2[j*H1+h]
+			}
+		}
+		ctx.v3W2T = (*C.float)(ptrAt(offV3W2T))
+		ctx.v3B2 = copyF32(offV3B2, v3.B2, H2)
+		ctx.v3W3 = copyF32(offV3W3, v3.W3, mlpOut*H2)
+		ctx.v3B3 = copyF32(offV3B3, v3.B3, mlpOut)
+		if offV3Sub != 0 {
+			ctx.v3SubUnit = copyF32(offV3Sub, v3.SubUnit, mlpOut*v3.SubCenters*H2)
+		} else {
+			ctx.v3SubK = 0
+		}
+	}
+
+	cm := &cFastModel{slab: slab, ctx: ctx}
+	runtime.SetFinalizer(cm, func(c *cFastModel) {
+		if c != nil && c.slab != nil {
+			C.free(c.slab)
+			c.slab = nil
+			c.ctx = nil
+		}
+	})
+	return cm
+}
+
+// runCFusedInfer executes the single-CGO-call auto-vectorized inference kernel with 0 heap allocations
+// using a pooled C-allocated scratch struct (zero Go pointers cross the CGO boundary!).
+func (cm *cFastModel) runCFusedInfer(
+	raw []float32,
+	protoSim []float32,
+	bestProto []int32,
+	protoProb []float32,
+	mlpProb []float32,
+) (maxSim float32, maxProtoClass int, metricMaxSim float32, activeMask int) {
+	buf := cInferBufPool.Get().(*cInferBuf)
+	sc := buf.sc
+
+	inDst := unsafe.Slice((*float32)(unsafe.Pointer(&sc.rawIn[0])), len(raw))
+	copy(inDst, raw)
+
+	C.sv_predict_fused_scratch(cm.ctx, sc)
+
+	numC := len(protoSim)
+	copy(protoSim, unsafe.Slice((*float32)(unsafe.Pointer(&sc.outProtoSim[0])), numC))
+	copy(bestProto, unsafe.Slice((*int32)(unsafe.Pointer(&sc.outBestProto[0])), numC))
+	copy(protoProb, unsafe.Slice((*float32)(unsafe.Pointer(&sc.outProtoProb[0])), numC))
+	if len(mlpProb) > 0 {
+		copy(mlpProb, unsafe.Slice((*float32)(unsafe.Pointer(&sc.outMLPProb[0])), len(mlpProb)))
+	}
+	maxSim = float32(sc.outMeta.maxSim)
+	maxProtoClass = int(sc.outMeta.maxProtoClass)
+	metricMaxSim = float32(sc.outMeta.metricMaxSim)
+	activeMask = int(sc.outMeta.activeMask)
+
+	cInferBufPool.Put(buf)
+	runtime.KeepAlive(cm)
+	return maxSim, maxProtoClass, metricMaxSim, activeMask
+}
+
+const hasCFastNN = true
+
+// runCV3ForwardBatch runs C99 -O3 forward pass for N samples (used for Teacher ensemble soft-target extraction & calibration).
+func runCV3ForwardBatch(
+	N, D, R, H1, H2, CNum, SubK int,
+	cosScale, cosAlpha, temperature float32,
+	X, crossV, crossU, crossB, W1, B1, W2, B2, W3, B3, subUnit, outProbs []float32,
+) {
+	if N <= 0 {
+		return
+	}
+	var pCrossV, pCrossU, pCrossB, pSub *C.float
+	if R > 0 && len(crossV) > 0 {
+		pCrossV = (*C.float)(unsafe.Pointer(&crossV[0]))
+		pCrossU = (*C.float)(unsafe.Pointer(&crossU[0]))
+		pCrossB = (*C.float)(unsafe.Pointer(&crossB[0]))
+	}
+	if SubK > 0 && len(subUnit) > 0 {
+		pSub = (*C.float)(unsafe.Pointer(&subUnit[0]))
+	}
+	C.sv_v3_forward_batch(
+		C.int32_t(N), C.int32_t(D), C.int32_t(R), C.int32_t(H1), C.int32_t(H2), C.int32_t(CNum), C.int32_t(SubK),
+		C.float(cosScale), C.float(cosAlpha), C.float(temperature),
+		(*C.float)(unsafe.Pointer(&X[0])),
+		pCrossV, pCrossU, pCrossB,
+		(*C.float)(unsafe.Pointer(&W1[0])), (*C.float)(unsafe.Pointer(&B1[0])),
+		(*C.float)(unsafe.Pointer(&W2[0])), (*C.float)(unsafe.Pointer(&B2[0])),
+		(*C.float)(unsafe.Pointer(&W3[0])), (*C.float)(unsafe.Pointer(&B3[0])),
+		pSub,
+		(*C.float)(unsafe.Pointer(&outProbs[0])),
+	)
+}
+
+type v3TrainParams struct {
+	D, R, H1, H2, CNum, SubK int
+	CosScale, CosAlpha       float32
+	ArcMargin, LogitAdjTau   float32
+	LabelSmooth, FocalGamma  float32
+	HardNegBoost, MatWeight  float32
+	DistillAlpha, DistillT   float32
+
+	ClassW   []float32
+	LogPrior []float32
+	IsAttack []uint8
+
+	CrossV, CrossU, CrossB []float32
+	W1, B1, W2, B2, W3, B3 []float32
+	SubUnit                []float32
+}
+
+type v3TrainGrads struct {
+	GCrossV, GCrossU, GCrossB []float32
+	GW1, GB1, GW2, GB2        []float32
+	GW3, GB3, GSub            []float32
+}
+
+// runCV3TrainChunk computes exact forward + backward gradients in C99 -O3 for a slice of sample indices.
+// Uses runtime.Pinner so C struct pointers to Go slices are 100% safe under cgocheck=2 and -race.
+func runCV3TrainChunk(
+	p *v3TrainParams,
+	g *v3TrainGrads,
+	sampleIdxs []int32,
+	allX []float32,
+	allTargets []int32,
+	allHardNeg []uint8,
+	allSoftTargets []float32,
+) {
+	if len(sampleIdxs) == 0 {
+		return
+	}
+	var pin runtime.Pinner
+	defer pin.Unpin()
+
+	pinF := func(s []float32) *C.float {
+		if len(s) == 0 {
+			return nil
+		}
+		pin.Pin(&s[0])
+		return (*C.float)(unsafe.Pointer(&s[0]))
+	}
+	pinU8 := func(s []uint8) *C.uint8_t {
+		if len(s) == 0 {
+			return nil
+		}
+		pin.Pin(&s[0])
+		return (*C.uint8_t)(unsafe.Pointer(&s[0]))
+	}
+
+	cCtx := (*C.sv_train_v3_ctx_t)(C.calloc(1, C.size_t(unsafe.Sizeof(C.sv_train_v3_ctx_t{}))))
+	defer C.free(unsafe.Pointer(cCtx))
+
+	cCtx.D = C.int32_t(p.D)
+	cCtx.R = C.int32_t(p.R)
+	cCtx.H1 = C.int32_t(p.H1)
+	cCtx.H2 = C.int32_t(p.H2)
+	cCtx.C = C.int32_t(p.CNum)
+	cCtx.SubK = C.int32_t(p.SubK)
+	cCtx.cosScale = C.float(p.CosScale)
+	cCtx.cosAlpha = C.float(p.CosAlpha)
+	cCtx.arcMargin = C.float(p.ArcMargin)
+	cCtx.logitAdjTau = C.float(p.LogitAdjTau)
+	cCtx.labelSmooth = C.float(p.LabelSmooth)
+	cCtx.focalGamma = C.float(p.FocalGamma)
+	cCtx.hardNegBoost = C.float(p.HardNegBoost)
+	cCtx.matWeight = C.float(p.MatWeight)
+	cCtx.distillAlpha = C.float(p.DistillAlpha)
+	cCtx.distillTemp = C.float(p.DistillT)
+
+	cCtx.classW = pinF(p.ClassW)
+	cCtx.logPrior = pinF(p.LogPrior)
+	cCtx.isAttack = pinU8(p.IsAttack)
+
+	cCtx.crossV = pinF(p.CrossV)
+	cCtx.crossU = pinF(p.CrossU)
+	cCtx.crossB = pinF(p.CrossB)
+	cCtx.W1 = pinF(p.W1)
+	cCtx.B1 = pinF(p.B1)
+	cCtx.W2 = pinF(p.W2)
+	cCtx.B2 = pinF(p.B2)
+	cCtx.W3 = pinF(p.W3)
+	cCtx.B3 = pinF(p.B3)
+	cCtx.subUnit = pinF(p.SubUnit)
+
+	cCtx.gCrossV = pinF(g.GCrossV)
+	cCtx.gCrossU = pinF(g.GCrossU)
+	cCtx.gCrossB = pinF(g.GCrossB)
+	cCtx.gW1 = pinF(g.GW1)
+	cCtx.gB1 = pinF(g.GB1)
+	cCtx.gW2 = pinF(g.GW2)
+	cCtx.gB2 = pinF(g.GB2)
+	cCtx.gW3 = pinF(g.GW3)
+	cCtx.gB3 = pinF(g.GB3)
+	cCtx.gSub = pinF(g.GSub)
+
+	var pSoft *C.float
+	if len(allSoftTargets) > 0 {
+		pSoft = (*C.float)(unsafe.Pointer(&allSoftTargets[0]))
+	}
+	C.sv_train_v3_chunk(
+		cCtx,
+		(*C.int32_t)(unsafe.Pointer(&sampleIdxs[0])),
+		C.int32_t(len(sampleIdxs)),
+		(*C.float)(unsafe.Pointer(&allX[0])),
+		(*C.int32_t)(unsafe.Pointer(&allTargets[0])),
+		(*C.uint8_t)(unsafe.Pointer(&allHardNeg[0])),
+		pSoft,
+	)
+}

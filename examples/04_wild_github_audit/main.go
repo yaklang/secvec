@@ -85,6 +85,11 @@ func classifyMissReason(trueLabel, payload string, vec secvec.PVec2x) string {
 			maxPrim = vec[d]
 		}
 	}
+	for d := 84; d <= 87; d++ {
+		if vec[d] > maxPrim {
+			maxPrim = vec[d]
+		}
+	}
 	switch {
 	case len(p) <= 7:
 		return "极短单字符/微探针 (<=7B, 缺乏语义上下文)"

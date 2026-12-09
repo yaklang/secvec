@@ -838,7 +838,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 
 	// 2. Compute Effective Segment Attack Scores, OperatorDensity, HighDensityBomb & Outlier Contrast
 	isCoherentCodeOrJS := rep.MinifiedJSCoherence >= 0.45 || rep.SourceCodeCoherence >= 0.45
-	authenticArticle := totalUnfencedProseBytes >= 140 && (docSegHits >= 2 || (evaluatedSegs >= 4 && docSegHits >= 1))
+	authenticArticle := totalUnfencedProseBytes >= 140 && (docSegHits >= 2 || (evaluatedSegs >= 2 && docSegHits >= 1))
 
 	scannedKB := float64(maxInt(rep.ScannedBytes, 256)) / 1024.0
 	opsPerKB := float64(totalUnfencedOpHits) / scannedKB
@@ -920,7 +920,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		// Focus tightly around the exact needle line or JSON string value so surrounding
 		// 2KB..4KB prose/JSON padding cannot dilute N-gram sketch [48..63] or morphology [0..23]!
 		focusBytes := winBytes
-		if !winEv.inCodeFence && len(winBytes) > 200 && winEv.needleRelFrom >= 0 && winEv.needleRelTo > winEv.needleRelFrom {
+		if !winEv.inCodeFence && len(winBytes) > 64 && winEv.needleRelFrom >= 0 && winEv.needleRelTo > winEv.needleRelFrom {
 			fLo, fHi := tightenNeedleBounds(winBytes, int(winEv.needleRelFrom), int(winEv.needleRelTo))
 			if fHi-fLo >= 8 {
 				focusBytes = winBytes[fLo:fHi]
@@ -1160,6 +1160,11 @@ func maxVecPrimitive(v2 *PVec2x) float32 {
 			m = v2[d]
 		}
 	}
+	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
+		if v2[d] > m {
+			m = v2[d]
+		}
+	}
 	return m
 }
 
@@ -1168,6 +1173,9 @@ func dampBenignDocumentPrimitives(v2 *PVec2x) {
 		v2[d] = 0
 	}
 	for d := 64; d <= 75; d++ {
+		v2[d] = 0
+	}
+	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
 		v2[d] = 0
 	}
 	v2[Dim2xMultiPrimConfirm] = 0
@@ -1582,7 +1590,13 @@ func summarizeAttackChains(
 			inInlineCode := isChainInInlineDocCode(seg, ws, c, hasDec)
 			switch cid {
 			case eng.ids.ssrfInternal, eng.ids.ssrfDangerScheme:
-				if inInlineCode || (cid == eng.ids.ssrfInternal && !hasHighRiskSSRFTokens(lowSeg)) ||
+				mdLocalFileLink := cid == eng.ids.ssrfDangerScheme &&
+					bytes.Contains(lowSeg, []byte("](file:///")) &&
+					ws.scRaw.UnfencedHits[eng.ids.pathSensitiveFile] == 0 &&
+					ws.scRaw.UnfencedHits[eng.ids.pathDotDotSingle] == 0 &&
+					!bytes.Contains(lowSeg, []byte("<!entity")) &&
+					!hasNonFileSSRFDangerScheme(lowSeg)
+				if inInlineCode || mdLocalFileLink || (cid == eng.ids.ssrfInternal && !hasHighRiskSSRFTokens(lowSeg)) ||
 					(cid == eng.ids.ssrfDangerScheme && isBareSchemeMentionWithoutHost(lowSeg)) {
 					weight = 0.20
 				}
@@ -2309,12 +2323,25 @@ func hasTrailingBareShellCmd(low []byte) bool {
 
 func hasHighRiskSSRFTokens(lowSeg []byte) bool {
 	return bytes.Contains(lowSeg, []byte("169.254.169.254")) ||
+		bytes.Contains(lowSeg, []byte("169.254.170.2")) ||
 		bytes.Contains(lowSeg, []byte("metadata.google")) ||
+		bytes.Contains(lowSeg, []byte("metadata.goog")) ||
 		bytes.Contains(lowSeg, []byte("100.100.100.200")) ||
+		bytes.Contains(lowSeg, []byte("fd00:ec2::254")) ||
 		bytes.Contains(lowSeg, []byte("oast.")) ||
+		bytes.Contains(lowSeg, []byte("oastify.com")) ||
+		bytes.Contains(lowSeg, []byte("interact.sh")) ||
+		bytes.Contains(lowSeg, []byte("interactsh")) ||
 		bytes.Contains(lowSeg, []byte("burpcollaborator")) ||
+		bytes.Contains(lowSeg, []byte("dnslog.cn")) ||
+		bytes.Contains(lowSeg, []byte(".dnslog.")) ||
+		bytes.Contains(lowSeg, []byte("ceye.io")) ||
 		bytes.Contains(lowSeg, []byte("0x7f000001")) ||
-		bytes.Contains(lowSeg, []byte("2130706433"))
+		bytes.Contains(lowSeg, []byte("0x7f.0.0.1")) ||
+		bytes.Contains(lowSeg, []byte("0xa9fea9fe")) ||
+		bytes.Contains(lowSeg, []byte("2130706433")) ||
+		bytes.Contains(lowSeg, []byte("2852039166")) ||
+		bytes.Contains(lowSeg, []byte("0177.0.0.1"))
 }
 
 func hasHighRiskFileTokens(lowSeg []byte) bool {
@@ -2493,11 +2520,17 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 	if relTo > n {
 		relTo = n
 	}
+	scanStart := relFrom
+	wideSpan := relTo-relFrom > 256 || (relTo-relFrom > 80 && hasLongIdenticalByteRun(winBytes[relFrom:relTo], 48))
+	if wideSpan {
+		scanStart = relTo
+		relFrom = maxInt(relFrom, relTo-160)
+	}
 	minLo := maxInt(0, relFrom-96)
 	maxHi := minInt(n, relTo+128)
 
 	lo := maxInt(0, relFrom-28)
-	for k := relFrom; k > minLo; k-- {
+	for k := scanStart; k > minLo; k-- {
 		c := winBytes[k-1]
 		if c == '\n' || c == '\r' {
 			lo = k
@@ -2510,6 +2543,12 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 		}
 		// Stop after prose label colon ": "
 		if c == ' ' && k >= 2 && winBytes[k-2] == ':' {
+			lo = k
+			break
+		}
+		// Stop after long single-byte padding runs (e.g. 8KB "AAAA..." WAF body-padding evasion)
+		if k >= 8 && c == winBytes[k-2] && c == winBytes[k-3] && c == winBytes[k-4] &&
+			c == winBytes[k-5] && c == winBytes[k-6] && c == winBytes[k-7] && c == winBytes[k-8] {
 			lo = k
 			break
 		}
@@ -2528,11 +2567,22 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 			break
 		}
 	}
-	if lo > relFrom {
+	if !wideSpan && lo > relFrom {
 		lo = relFrom
+	}
+	if lo >= relTo {
+		lo = maxInt(0, relTo-1)
 	}
 	if hi < relTo {
 		hi = relTo
+	}
+	// Preserve UTF-8 rune boundaries so slicing never splits a multi-byte CJK/UTF-8 character
+	// into broken continuation bytes that would falsely trigger invalid-UTF-8 / binary-control signals.
+	for lo > 0 && lo < n && (winBytes[lo]&0xC0) == 0x80 {
+		lo--
+	}
+	for hi > lo && hi < n && (winBytes[hi]&0xC0) == 0x80 {
+		hi++
 	}
 	return lo, hi
 }
