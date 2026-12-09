@@ -2576,6 +2576,14 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 	if hi < relTo {
 		hi = relTo
 	}
+	// Preserve UTF-8 rune boundaries so slicing never splits a multi-byte CJK/UTF-8 character
+	// into broken continuation bytes that would falsely trigger invalid-UTF-8 / binary-control signals.
+	for lo > 0 && lo < n && (winBytes[lo]&0xC0) == 0x80 {
+		lo--
+	}
+	for hi > lo && hi < n && (winBytes[hi]&0xC0) == 0x80 {
+		hi++
+	}
 	return lo, hi
 }
 

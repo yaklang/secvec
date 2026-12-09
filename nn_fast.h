@@ -1,0 +1,179 @@
+#ifndef SECVEC_NN_FAST_H
+#define SECVEC_NN_FAST_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Inference configuration & parameter pointers for fused single-CGO-call prediction.
+typedef struct {
+    int32_t D;              // 64, 128, or 256
+    int32_t numC;           // Number of classes (<= 64 on fast path)
+    int32_t totalProtos;    // Total flattened prototypes across all classes
+    int32_t spaceKind;      // 1=Payload, 2=Flow, 3=Wire
+    float protoTemp;
+    float mlpTemp;
+
+    const float* featureWeights;  // [D]
+    const float* intraWeights;    // [D] dimIntraBlockWeight(d) for exact TierUnitInto parity
+    const float* protoColT;       // [D * totalProtos] (row d, col p)
+    const float* protoInvNorm;    // [16 * totalProtos] flattened; mask*totalProtos offset
+    const int32_t* classProtoOff; // [numC + 1]
+    const uint8_t* dimKind;       // [D]: 0=whitebox, 1=greybox, 2=opaque
+
+    // Head mode: 0 = proto-only, 2 = v2 2-layer ReLU MLP, 3 = v3 DCN-v2 Cross + 2-Layer ResSiLU + Sub-Center Cosine
+    int32_t headMode;
+    int32_t mlpInDim;
+    int32_t mlpOut;
+
+    // v2 MLP pointers (when headMode == 2)
+    int32_t v2H;
+    const float* v2W1T; // [mlpInDim * v2H]
+    const float* v2B1;  // [v2H]
+    const float* v2W2T; // [v2H * mlpOut]
+    const float* v2B2;  // [mlpOut]
+
+    // v3 Deep Residual Cross + Sub-Center Metric pointers (when headMode == 3)
+    int32_t v3Rank;       // Low-rank DCN-v2 cross rank R (e.g. 16)
+    int32_t v3H1;         // Hidden layer 1 (e.g. 96)
+    int32_t v3H2;         // Hidden layer 2 / metric dim (e.g. 64)
+    int32_t v3SubK;       // Sub-centers per class (e.g. 3)
+    float v3CosScale;     // Cosine logit scale (e.g. 12.0)
+    float v3CosAlpha;     // Weight of cosine metric logits vs linear logits (e.g. 0.35)
+    const float* v3CrossV;   // [R * mlpInDim]
+    const float* v3CrossVT;  // [mlpInDim * R] transposed for contiguous SIMD SAXPY
+    const float* v3CrossU;   // [mlpInDim * R]
+    const float* v3CrossB;   // [mlpInDim]
+    const float* v3W1;       // [H1 * mlpInDim]
+    const float* v3W1T;      // [mlpInDim * H1] transposed for contiguous SIMD SAXPY
+    const float* v3B1;       // [H1]
+    const float* v3W2;       // [H2 * H1]
+    const float* v3W2T;      // [H1 * H2] transposed for contiguous SIMD SAXPY
+    const float* v3B2;       // [H2]
+    const float* v3W3;       // [mlpOut * H2]
+    const float* v3B3;       // [mlpOut]
+    const float* v3SubUnit;  // [mlpOut * v3SubK * H2] (row-normalized unit sub-centers)
+} sv_infer_ctx_t;
+
+typedef struct {
+    float maxSim;
+    int32_t maxProtoClass;
+    float metricMaxSim;
+    int32_t activeMask;
+} sv_infer_out_t;
+
+typedef struct {
+    float rawIn[256];
+    float outProtoSim[64];
+    int32_t outBestProto[64];
+    float outProtoProb[64];
+    float outMLPProb[64];
+    sv_infer_out_t outMeta;
+} sv_infer_scratch_t;
+
+void sv_predict_fused(
+    const sv_infer_ctx_t* ctx,
+    const float* rawIn,      // [D]
+    float* outProtoSim,      // [numC]
+    int32_t* outBestProto,   // [numC]
+    float* outProtoProb,     // [numC]
+    float* outMLPProb,       // [mlpOut] (only written if headMode >= 2)
+    sv_infer_out_t* outMeta
+);
+
+void sv_predict_fused_scratch(
+    const sv_infer_ctx_t* ctx,
+    sv_infer_scratch_t* sc
+);
+
+// Forward-only batch logits for fast Teacher ensemble soft-target generation & calibration.
+void sv_v3_forward_batch(
+    int32_t N,
+    int32_t D,
+    int32_t R,
+    int32_t H1,
+    int32_t H2,
+    int32_t C,
+    int32_t SubK,
+    float cosScale,
+    float cosAlpha,
+    float temperature,
+    const float* X,         // [N * D]
+    const float* crossV,    // [R * D]
+    const float* crossU,    // [D * R]
+    const float* crossB,    // [D]
+    const float* W1,        // [H1 * D]
+    const float* B1,        // [H1]
+    const float* W2,        // [H2 * H1]
+    const float* B2,        // [H2]
+    const float* W3,        // [C * H2]
+    const float* B3,        // [C]
+    const float* subUnit,   // [C * SubK * H2]
+    float* outProbs         // [N * C] (or logits if temperature <= 0)
+);
+
+// Training configuration & parameter/gradient pointers for C99 -O3 mini-batch V3 backprop.
+typedef struct {
+    int32_t D;
+    int32_t R;
+    int32_t H1;
+    int32_t H2;
+    int32_t C;
+    int32_t SubK;
+    float cosScale;
+    float cosAlpha;
+    float arcMargin;        // Sub-Center ArcFace additive angular margin (e.g. 0.16)
+    float logitAdjTau;      // Logit adjustment tau (e.g. 0.30)
+    float labelSmooth;
+    float focalGamma;
+    float hardNegBoost;
+    float matWeight;        // Matryoshka prefix loss weight (0 disables)
+    float distillAlpha;     // KD soft-target blend weight (0 disables)
+    float distillTemp;      // KD temperature (e.g. 2.0)
+
+    const float* classW;        // [C]
+    const float* logPrior;      // [C]
+    const uint8_t* isAttack;    // [C]
+
+    // Parameters (read-only during batch gradient accumulation)
+    const float* crossV;
+    const float* crossU;
+    const float* crossB;
+    const float* W1;
+    const float* B1;
+    const float* W2;
+    const float* B2;
+    const float* W3;
+    const float* B3;
+    const float* subUnit;       // Unit-normalized [C * SubK * H2]
+
+    // Gradient accumulators (caller zeroes before batch)
+    float* gCrossV;
+    float* gCrossU;
+    float* gCrossB;
+    float* gW1;
+    float* gB1;
+    float* gW2;
+    float* gB2;
+    float* gW3;
+    float* gB3;
+    float* gSub;
+} sv_train_v3_ctx_t;
+
+void sv_train_v3_chunk(
+    const sv_train_v3_ctx_t* ctx,
+    const int32_t* sampleIdxs,  // [count]
+    int32_t count,
+    const float* allX,          // [N * D]
+    const int32_t* allTargets,  // [N]
+    const uint8_t* allHardNeg,  // [N]
+    const float* allSoftTargets // [N * C] or NULL if no distillation
+);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

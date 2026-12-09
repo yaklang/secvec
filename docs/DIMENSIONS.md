@@ -20,9 +20,9 @@ $$\text{PVec}(64) \subset \text{PVec2x}(128) \subset \text{PVec4x}(256)$$
 
 | 向量类型 | 维度范围 | 覆盖协议栈范围 | 白盒可读 (`whitebox`) | 灰盒频谱 (`greybox`) | 机器指纹 (`opaque`) | 可解释占比 (白盒) |
 | --- | --- | --- | --- | --- | --- | --- |
-| **`PVec` (`Vec64`)** | `[0..63]` (64d) | L7 核心 Payload 层 | **40 维** (`[0..39]`) | **8 维** (`[40..47]`) | **16 维** (`[48..63]`) | **62.5%** |
-| **`PVec2x`** | `[0..127]` (128d) | `PVec` + 扩展载荷/代码文章抑制 + HTTP WAF 交互层 | **96 维** (`+56`：`[64..87]`, `[88..119]`) | **8 维** (`+0`) | **24 维** (`+8`：`[120..127]`) | **75.0%** |
-| **`PVec4x`** | `[0..255]` (256d) | `PVec2x` + L4/TLS/NDR 高频攻击源锁定 + 宽桶全息层 | **152 维** (`+56`：`[128..183]`) | **16 维** (`+8`：`[184..191]`) | **88 维** (`+64`：`[192..255]`) | **59.4%** |
+| **`PVec` (`Vec64`)** | `[0..63]` (64d) | L7 核心 Payload + 流量语境层 | **44 维** (`[0..39]`, `[60..63]`) | **8 维** (`[40..47]`) | **12 维** (`[48..59]`) | **68.8%** |
+| **`PVec2x`** | `[0..127]` (128d) | `PVec` + 扩展载荷/代码文章抑制 + HTTP WAF 交互层 | **100 维** (`+56`：`[64..87]`, `[88..119]`) | **8 维** (`+0`) | **20 维** (`+8`：`[120..127]`) | **78.1%** |
+| **`PVec4x`** | `[0..255]` (256d) | `PVec2x` + L4/TLS/NDR 高频攻击源锁定 + 宽桶全息层 | **156 维** (`+56`：`[128..183]`) | **16 维** (`+8`：`[184..191]`) | **84 维** (`+64`：`[192..255]`) | **60.9%** |
 
 ---
 
@@ -120,16 +120,24 @@ $$\text{PVec}(64) \subset \text{PVec2x}(128) \subset \text{PVec4x}(256)$$
 - `38 prim_webshell_code`：`eval(` / `assert(` / `base64_decode(` / `gzinflate(` / `$_post[` / `$_request[` / `passthru(` / `shell_exec(` / `frombase64string`。
 - `39 prim_prompt_inj`：中英文指令覆盖（`ignore previous instructions`、`developer mode`、`<|im_start|>`、`[inst]`、`忽略之前`、`系统提示词`、`越狱模式`）。
 
-### 3.5 Group 1E `[40..47]`（`greybox` 半可解释）与 Group 1F `[48..63]`（`opaque` 不可解释）
+### 3.5 Group 1E `[40..47]`（`greybox` 半可解释）、Group 1F `[48..59]`（`opaque` 不可解释）与 Group 1G `[60..63]`（`whitebox` 流量语境与编码逃逸）
 
 - **`[40..47] syntax_rhythm_0..7`（灰盒）**：定义 6 种字节语法角色 `0=Alpha, 1=Digit, 2=Quote, 3=Bracket, 4=Op, 5=Space`，统计相邻字节二阶马尔可夫频数矩阵 $T \in \mathbb{N}^{36}$ 并除以 $L-1$，再用确定性正交符号核 $S_{k,t} \in \{-1, +1\}$ 压缩为 8 维分量。
-- **`[48..63] ngram_sketch_0..15`（不可直读机器指纹）**：在归一化字节流上提取滑动 `3-gram`（权重 `1.0`）与 `4-gram`（权重 `0.75`），经 64 位 SplitMix 终结器映射至桶 $b = h \bmod 16$ 与正负号 $s \in \{-1, +1\}$ 累加并做块内 L2 单位归一化（若存在 Base64 内窥则按 `0.6` 权重叠加后再归一化）。
+- **`[48..59] ngram_sketch_0..11`（不可直读机器指纹）**：在归一化字节流上提取滑动 `3-gram`（权重 `1.0`）与 `4-gram`（权重 `0.75`），经 64 位 SplitMix 终结器映射至桶 $b = h \bmod 12$ 与正负号 $s \in \{-1, +1\}$ 累加并做块内 L2 单位归一化（若存在 Base64 内窥则按 `0.6` 权重叠加后再归一化）。在监督神经网络（V3 Cross+ResSiLU）中自动置零，专供原型聚类与未知 0-day 增量学习。
+- **Group 1G `[60..63]`（白盒可解释，从原 Tier-1 哈希桶回收升级）**：
+
+| 索引 | 指标名 | 中文名 | 精确算法说明 |
+| --- | --- | --- | --- |
+| `60` | `traffic_crawler_bot` | 合规爬虫/robots.txt特征 | 识别主流搜索引擎/AI 爬虫/探活 UA（`Googlebot`、`Bingbot`、`GPTBot`、`ClaudeBot`、`Applebot`、`UptimeRobot` 等）以及 `robots.txt`、`sitemap.xml`、`ads.txt`、`/.well-known/security.txt`、`llms.txt`、`favicon.ico` 标准发现载荷；**严格抗夹带门控**：一旦检测到任意攻击原语（如 `Googlebot + ' OR 1=1--`）立即清零 `0.0`，杜绝伪造 UA 绕过。 |
+| `61` | `traffic_recon_scanner` | 扫描器/敏感端点探测 | 识别自动化扫描器指纹（`sqlmap`、`nuclei`、`nikto`、`ffuf`、`dirsearch`、`gobuster`、`xray`、`acunetix`、`nessus`、`masscan` 等）及后台管理/调试/备份资产测绘端点（`/actuator/env`、`/swagger-ui`、`/phpmyadmin`、`/wp-login.php`、`/.git/HEAD`、`backup.sql`、`phpinfo.php` 等，映射 `CWE-200` / `T1595`）。 |
+| `62` | `suppress_config_sys` | 系统配置/OpenAPI抑制 | 专门抑制无威胁 `systemd` 单元文件（`[Unit]`/`[Service]`/`ExecStart=`）、Nginx/HAProxy/YAML/TOML/INI/结构化日志及合规 OpenAPI 相对引用（`"$ref": "#/components/schemas/..."`），消除配置与规范文本误报。 |
+| `63` | `evasion_unicode_split` | Unicode/全宽/超长编码绕过 | 专职捕获 IIS 全宽编码（`%uff0e`、`%u2215`、`%u2216`、`%uff1c`）、3/4 字节超长 UTF-8（`%c0%ae`、`%e0%80%ae`、`%f0%80%80%af`）、畸形 IIS 字节（`%c0%qf`、`%c1%pc`、`%bg%qf`）与十六进制字面量路径混淆（`0x2e0x2e0x2f`）。 |
 
 ---
 
 ## 4. Tier 2：`PVec2x [64..127]`（扩展 Payload 精判 + 代码/文章抑制 + HTTP WAF 交互层）逐维详解
 
-> **维度理性化与白盒升级说明**：针对实时 WAF + NDR 生产场景，不仅裁剪了区分度较低的 `pos_bias_front/tail` 与 2 个 HTTP 灰盒转移槽，还将原本在 `SpacePayload` MLP 中置零的 4 个冗余词元哈希桶 `[84..87]` 升级为**四个解耦白盒细分原语**（`sub_open_redirect`、`sub_crlf_header_split`、`sub_auth_jwt_tamper`、`sub_url_authority_risk`），彻底消除 `d[66]` 的四族复用过载，并把“协议危险度”与“URL 主机权威风险度”解耦，使 `PVec2x` 白盒可解释率跃升至 **`75.0%`（96/128）**，同时省去热路径词元哈希循环以进一步提升速度。
+> **维度理性化与白盒升级说明**：针对实时 WAF + NDR 生产场景，除了早期将 `[84..87]` 升级为四个解耦白盒细分原语（`sub_open_redirect`、`sub_crlf_header_split`、`sub_auth_jwt_tamper`、`sub_url_authority_risk`）外，v0.2.5 进一步从 Tier-1 哈希桶回收 `[60..63]` 升级为四个白盒流量语境与编码绕过维度（`traffic_crawler_bot`、`traffic_recon_scanner`、`suppress_config_sys`、`evasion_unicode_split`），使 `PVec(64d)` 白盒率提升至 **`68.8%`（44/64）**、`PVec2x(128d)` 白盒可解释率跃升至 **`78.1%`（100/128）**，同时保持 `PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)` 100% 比特级前缀恒等。
 
 ### 4.1 Sub-block 2A `[64..87]`：细分漏洞子原语与代码/JS/文章硬负例抑制器（24 维 `whitebox` 可解释）
 

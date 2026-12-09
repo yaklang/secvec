@@ -11,19 +11,20 @@ const canonicalSegmentCap = 8192 // Accommodates full segments up to hardMax (71
 // without truncating inputs at 1024B. When hasDecoded == false, callers scan the
 // original zero-copy segment slice directly without a second minirehs pass!
 type canonicalView struct {
-	normBuf      [canonicalSegmentCap]byte
-	bufA         [canonicalSegmentCap]byte
-	bufB         [canonicalSegmentCap]byte
-	normLen      int
-	hasDecoded   bool
-	b64Buf       [512]byte
-	b64Len       int
-	urlEncBytes  int
-	htmlEntCount int
-	hexUniEsc    int
-	commentHits  int
-	nullBytes    int
-	nestedLayers int
+	normBuf            [canonicalSegmentCap]byte
+	bufA               [canonicalSegmentCap]byte
+	bufB               [canonicalSegmentCap]byte
+	normLen            int
+	hasDecoded         bool
+	b64Buf             [512]byte
+	b64Len             int
+	urlEncBytes        int
+	htmlEntCount       int
+	hexUniEsc          int
+	evasionUnicodeHits int
+	commentHits        int
+	nullBytes          int
+	nestedLayers       int
 }
 
 func (cv *canonicalView) reset() {
@@ -33,6 +34,7 @@ func (cv *canonicalView) reset() {
 	cv.urlEncBytes = 0
 	cv.htmlEntCount = 0
 	cv.hexUniEsc = 0
+	cv.evasionUnicodeHits = 0
 	cv.commentHits = 0
 	cv.nullBytes = 0
 	cv.nestedLayers = 0
@@ -64,12 +66,20 @@ func hasEncodingTriggers(src []byte) bool {
 	n := len(src)
 	for i := 0; i < n; i++ {
 		switch src[i] {
-		case 0, 0xc0, 0xc1, 0xc4, 0xe2, 0xe5, 0xef:
+		case 0, 0xc0, 0xc1, 0xc4, 0xe0, 0xe2, 0xe5, 0xef, 0xf0:
 			if hasUTF8EvasionAt(src, i, n) || src[i] == 0 {
 				return true
 			}
 		case '%':
-			if i+2 < n && (unhex(src[i+1]) >= 0 && unhex(src[i+2]) >= 0 || src[i+1] == 'u' || src[i+1] == 'U') {
+			if i+2 < n && (unhex(src[i+1]) >= 0 && unhex(src[i+2]) >= 0 ||
+				src[i+1] == 'u' || src[i+1] == 'U' ||
+				((src[i+1] == 'b' || src[i+1] == 'B') && (src[i+2] == 'g' || src[i+2] == 'G')) ||
+				((src[i+1] == 'q' || src[i+1] == 'Q') && (src[i+2] == 'f' || src[i+2] == 'F'))) {
+				return true
+			}
+		case '0':
+			if i+7 < n && (src[i+1] == 'x' || src[i+1] == 'X') && src[i+2] == '2' && (src[i+3] == 'e' || src[i+3] == 'E') &&
+				src[i+4] == '0' && (src[i+5] == 'x' || src[i+5] == 'X') && src[i+6] == '2' && (src[i+7] == 'e' || src[i+7] == 'E') {
 				return true
 			}
 		case '\\':
@@ -115,6 +125,8 @@ func hasUTF8EvasionAt(src []byte, i, n int) bool {
 		return i+1 < n && src[i+1] >= 0x80 && src[i+1] <= 0xbf
 	case 0xc4:
 		return i+1 < n && (src[i+1] == 0x8a || src[i+1] == 0x8d)
+	case 0xe0:
+		return i+2 < n && src[i+1] == 0x80 && src[i+2] >= 0x80 && src[i+2] <= 0xbf
 	case 0xe2:
 		if i+2 < n && src[i+1] == 0x80 {
 			b3 := src[i+2]
@@ -123,7 +135,10 @@ func hasUTF8EvasionAt(src []byte, i, n int) bool {
 	case 0xe5:
 		return i+2 < n && src[i+1] == 0x98 && (src[i+2] == 0x8a || src[i+2] == 0x8d)
 	case 0xef:
-		return i+2 < n && ((src[i+1] == 0xbf && src[i+2] == 0xbd) || (src[i+1] == 0xbb && src[i+2] == 0xbf))
+		return i+2 < n && ((src[i+1] == 0xbf && src[i+2] == 0xbd) || (src[i+1] == 0xbb && src[i+2] == 0xbf) ||
+			(src[i+1] == 0xbc && (src[i+2] == 0x8e || src[i+2] == 0x8f || src[i+2] == 0x9c || src[i+2] == 0x9e)))
+	case 0xf0:
+		return i+3 < n && src[i+1] == 0x80 && src[i+2] == 0x80 && src[i+3] >= 0x80 && src[i+3] <= 0xbf
 	}
 	return false
 }
@@ -205,9 +220,10 @@ func countConsecutiveCSSHex(src []byte, i, n int) int {
 	return cnt
 }
 
-// decodePass performs one pass of URL (%XX, %u00XX, overlong UTF-8 %C0%AE/%C0%AF/%C0%A0, query '+'),
-// Unicode ZWSP/Bidi/U+FFFD stripping, Unicode CRLF truncation (%E5%98%8A/%8D),
-// backslash (\xXX, \u00XX, octal \74..\176, CSS \6A\61, \0, tag/shell unescape),
+// decodePass performs one pass of URL (%XX, %u00XX, IIS fullwidth %uff0e/%u2215/%u2216,
+// overlong 2/3/4-byte UTF-8 %C0%AE/%E0%80%AE/%F0%80%80%AF, malformed IIS %c0%qf/%c0%9v/%bg%qf, query '+'),
+// hex-literal path traversal (0x2e0x2e0x2f), Unicode ZWSP/Bidi/U+FFFD stripping,
+// Unicode CRLF truncation (%E5%98%8A/%8D), backslash (\xXX, \u00XX, octal \74..\176, CSS \6A\61, \0, tag/shell unescape),
 // HTML entity (&Tab;, &colon;, &#x000006A;), dummy-tag stripping (<x>),
 // Log4j/EL lookup (${lower:x}, ${::-x}), and inline SQL comment (/**/ / /*!50000...*/) normalization.
 func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool) {
@@ -262,6 +278,7 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 				dec = ' '
 			}
 			cv.hexUniEsc++
+			cv.evasionUnicodeHits++
 			dst[w] = toLowerASCII(dec)
 			w++
 			i += 2
@@ -269,9 +286,42 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			inCSSHexRun = false
 			continue
 		}
+		// Raw 3-byte overlong UTF-8 (0xE0 0x80 0x80..0xBF -> ASCII 0x00..0x3F)
+		if b == 0xe0 && i+2 < n && src[i+1] == 0x80 && src[i+2] >= 0x80 && src[i+2] <= 0xbf {
+			dec := src[i+2] & 0x3f
+			if dec == 0 {
+				cv.nullBytes++
+				dec = ' '
+			}
+			cv.hexUniEsc++
+			cv.evasionUnicodeHits++
+			dst[w] = toLowerASCII(dec)
+			w++
+			i += 3
+			changed = true
+			inCSSHexRun = false
+			continue
+		}
+		// Raw 4-byte overlong UTF-8 (0xF0 0x80 0x80 0x80..0xBF -> ASCII 0x00..0x3F)
+		if b == 0xf0 && i+3 < n && src[i+1] == 0x80 && src[i+2] == 0x80 && src[i+3] >= 0x80 && src[i+3] <= 0xbf {
+			dec := src[i+3] & 0x3f
+			if dec == 0 {
+				cv.nullBytes++
+				dec = ' '
+			}
+			cv.hexUniEsc++
+			cv.evasionUnicodeHits++
+			dst[w] = toLowerASCII(dec)
+			w++
+			i += 4
+			changed = true
+			inCSSHexRun = false
+			continue
+		}
 		// UTF-8 CRLF truncation (U+010A/U+010D -> 0xC4 0x8A/8D; U+560A/U+560D -> 0xE5 0x98 0x8A/8D)
 		if b == 0xc4 && i+1 < n && (src[i+1] == 0x8a || src[i+1] == 0x8d) {
 			cv.hexUniEsc++
+			cv.evasionUnicodeHits++
 			if src[i+1] == 0x8a {
 				dst[w] = '\n'
 			} else {
@@ -285,6 +335,7 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 		}
 		if b == 0xe5 && i+2 < n && src[i+1] == 0x98 && (src[i+2] == 0x8a || src[i+2] == 0x8d) {
 			cv.hexUniEsc++
+			cv.evasionUnicodeHits++
 			if src[i+2] == 0x8a {
 				dst[w] = '\n'
 			} else {
@@ -296,17 +347,74 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			inCSSHexRun = false
 			continue
 		}
-		// UTF-8 invisible evasion chars: ZWSP/ZWNJ/ZWJ/LRM/RLM/Bidi (E2 80 [8B..8F, AA..AE]), U+FFFD (EF BF BD), BOM (EF BB BF)
+		// UTF-8 invisible evasion chars: ZWSP/ZWNJ/ZWJ/LRM/RLM/Bidi (E2 80 [8B..8F, AA..AE]), U+FFFD (EF BF BD), BOM (EF BB BF), fullwidth (EF BC 8E/8F/9C/9E)
 		if b == 0xe2 && i+2 < n && src[i+1] == 0x80 && ((src[i+2] >= 0x8b && src[i+2] <= 0x8f) || (src[i+2] >= 0xaa && src[i+2] <= 0xae)) {
-			cv.hexUniEsc++
+			asciiNeighbor := (w > 0 && dst[w-1] < 0x80 && dst[w-1] > ' ') || (i+3 < n && src[i+3] < 0x80 && src[i+3] > ' ')
+			if asciiNeighbor {
+				cv.hexUniEsc++
+				cv.evasionUnicodeHits++
+			}
 			i += 3
 			changed = true
 			inCSSHexRun = false
 			continue
 		}
-		if b == 0xef && i+2 < n && ((src[i+1] == 0xbf && src[i+2] == 0xbd) || (src[i+1] == 0xbb && src[i+2] == 0xbf)) {
-			cv.hexUniEsc++
-			i += 3
+		if b == 0xef && i+2 < n {
+			asciiNeighbor := (w > 0 && dst[w-1] < 0x80 && dst[w-1] > ' ') || (i+3 < n && src[i+3] < 0x80 && src[i+3] > ' ')
+			if (src[i+1] == 0xbf && src[i+2] == 0xbd) || (src[i+1] == 0xbb && src[i+2] == 0xbf) {
+				if asciiNeighbor {
+					cv.hexUniEsc++
+					cv.evasionUnicodeHits++
+				}
+				i += 3
+				changed = true
+				inCSSHexRun = false
+				continue
+			}
+			if src[i+1] == 0xbc && (src[i+2] == 0x8e || src[i+2] == 0x8f || src[i+2] == 0x9c || src[i+2] == 0x9e) {
+				if asciiNeighbor {
+					cv.hexUniEsc++
+					cv.evasionUnicodeHits++
+				}
+				switch src[i+2] {
+				case 0x8e:
+					dst[w] = '.'
+				case 0x8f:
+					dst[w] = '/'
+				case 0x9c:
+					dst[w] = '<'
+				case 0x9e:
+					dst[w] = '>'
+				}
+				w++
+				i += 3
+				changed = true
+				inCSSHexRun = false
+				continue
+			}
+		}
+		// Hex-literal path traversal bypass: 0x2e0x2e0x2f / 0x2e0x2e0x5c / 0x2e0x2e
+		if b == '0' && i+7 < n && (src[i+1] == 'x' || src[i+1] == 'X') && src[i+2] == '2' && (src[i+3] == 'e' || src[i+3] == 'E') &&
+			src[i+4] == '0' && (src[i+5] == 'x' || src[i+5] == 'X') && src[i+6] == '2' && (src[i+7] == 'e' || src[i+7] == 'E') {
+			cv.hexUniEsc += 2
+			cv.evasionUnicodeHits += 2
+			if w+2 < len(dst) {
+				dst[w] = '.'
+				dst[w+1] = '.'
+				w += 2
+			}
+			i += 8
+			if i+3 < n && src[i] == '0' && (src[i+1] == 'x' || src[i+1] == 'X') {
+				if src[i+2] == '2' && (src[i+3] == 'f' || src[i+3] == 'F') && w < len(dst) {
+					dst[w] = '/'
+					w++
+					i += 4
+				} else if src[i+2] == '5' && (src[i+3] == 'c' || src[i+3] == 'C') && w < len(dst) {
+					dst[w] = '\\'
+					w++
+					i += 4
+				}
+			}
 			changed = true
 			inCSSHexRun = false
 			continue
@@ -330,6 +438,7 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 		if b == '<' && i+2 < n && w > 0 && isASCIIAlphaByte(dst[w-1]) &&
 			(toLowerASCII(src[i+1]) == 'x' || toLowerASCII(src[i+1]) == 'y' || toLowerASCII(src[i+1]) == 'z') && src[i+2] == '>' {
 			cv.hexUniEsc++
+			cv.evasionUnicodeHits++
 			i += 3
 			changed = true
 			inCSSHexRun = false
@@ -339,6 +448,7 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 		if stripShellEmptyQ && (b == '\'' || b == '"') && i+1 < n && src[i+1] == b &&
 			w > 0 && (isASCIIAlphaByte(dst[w-1]) || dst[w-1] == '/' || dst[w-1] == '*') {
 			cv.hexUniEsc++
+			cv.evasionUnicodeHits++
 			i += 2
 			changed = true
 			inCSSHexRun = false
@@ -349,15 +459,27 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			src[i+1] == '"' && src[i+2] == ',' && src[i+3] == '\\' && src[i+4] == '"' &&
 			i+5 < n && isASCIIAlphaByte(src[i+5]) {
 			cv.hexUniEsc++
+			cv.evasionUnicodeHits++
 			i += 5
 			changed = true
 			inCSSHexRun = false
 			continue
 		}
 
-		// 1. Percent encoding %XX, Overlong UTF-8 %C0%AE/%C0%AF/%C0%A0/%C1%9C & IIS %u00XX
+		// 1. Percent encoding %XX, Overlong UTF-8 %C0%AE/%C0%AF/%E0%80%AE/%F0%80%80%AF, Malformed IIS %C0%QF/%C0%9V/%BG%QF & IIS %uXXXX
 		if b == '%' && i+2 < n {
 			inCSSHexRun = false
+			// Malformed IIS non-hex slash bypass: %bg%qf -> /
+			if i+5 < n && toLowerASCII(src[i+1]) == 'b' && toLowerASCII(src[i+2]) == 'g' && src[i+3] == '%' &&
+				toLowerASCII(src[i+4]) == 'q' && toLowerASCII(src[i+5]) == 'f' {
+				cv.hexUniEsc++
+				cv.evasionUnicodeHits++
+				dst[w] = '/'
+				w++
+				i += 6
+				changed = true
+				continue
+			}
 			hi, lo := unhex(src[i+1]), unhex(src[i+2])
 			if hi >= 0 && lo >= 0 {
 				dec := byte((hi << 4) | lo)
@@ -365,8 +487,10 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 					cv.urlEncBytes += 3
 				}
 				// Detect percent-encoded 2-byte overlong UTF-8 (%C0%AE='.', %C0%AF='/', %C0%A0=' ', %C1%9C='\')
+				// plus malformed IIS traversal encodings (%C0%2E='.', %C0%QF='/', %C0%9V='/', %C1%PC='\', %C1%1C='/')
 				if (dec == 0xc0 || dec == 0xc1) && i+5 < n && src[i+3] == '%' {
-					hi2, lo2 := unhex(src[i+4]), unhex(src[i+5])
+					c4, c5 := toLowerASCII(src[i+4]), toLowerASCII(src[i+5])
+					hi2, lo2 := unhex(c4), unhex(c5)
 					if hi2 >= 0 && lo2 >= 0 {
 						b2 := byte((hi2 << 4) | lo2)
 						if b2 >= 0x80 && b2 <= 0xbf {
@@ -382,9 +506,93 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 								ov = ' '
 							}
 							cv.hexUniEsc++
+							cv.evasionUnicodeHits++
 							dst[w] = toLowerASCII(ov)
 							w++
 							i += 6
+							changed = true
+							continue
+						}
+						if dec == 0xc0 && b2 == 0x2e {
+							if pass == 0 {
+								cv.urlEncBytes += 3
+							}
+							cv.hexUniEsc++
+							cv.evasionUnicodeHits++
+							dst[w] = '.'
+							w++
+							i += 6
+							changed = true
+							continue
+						}
+						if dec == 0xc1 && b2 == 0x1c {
+							if pass == 0 {
+								cv.urlEncBytes += 3
+							}
+							cv.hexUniEsc++
+							cv.evasionUnicodeHits++
+							dst[w] = '/'
+							w++
+							i += 6
+							changed = true
+							continue
+						}
+					} else if (dec == 0xc0 && ((c4 == 'q' && c5 == 'f') || (c4 == '9' && c5 == 'v'))) ||
+						(dec == 0xc1 && c4 == 'p' && c5 == 'c') {
+						cv.hexUniEsc++
+						cv.evasionUnicodeHits++
+						if dec == 0xc1 {
+							dst[w] = '\\'
+						} else {
+							dst[w] = '/'
+						}
+						w++
+						i += 6
+						changed = true
+						continue
+					}
+				}
+				// Detect percent-encoded 3-byte overlong UTF-8 (%E0%80%AE='.', %E0%80%AF='/', etc.)
+				if dec == 0xe0 && i+8 < n && src[i+3] == '%' && src[i+6] == '%' {
+					h2a, h2b := unhex(src[i+4]), unhex(src[i+5])
+					h3a, h3b := unhex(src[i+7]), unhex(src[i+8])
+					if h2a == 8 && h2b == 0 && h3a >= 8 && h3a <= 11 && h3b >= 0 {
+						b3 := byte((h3a << 4) | h3b)
+						ov := b3 & 0x3f
+						if pass == 0 {
+							cv.urlEncBytes += 6
+						}
+						cv.hexUniEsc++
+						cv.evasionUnicodeHits++
+						if ov == 0 {
+							cv.nullBytes++
+							ov = ' '
+						}
+						dst[w] = toLowerASCII(ov)
+						w++
+						i += 9
+						changed = true
+						continue
+					}
+				}
+				// Detect percent-encoded 4-byte overlong UTF-8 (%F0%80%80%AE='.', %F0%80%80%AF='/')
+				if dec == 0xf0 && i+11 < n && src[i+3] == '%' && src[i+6] == '%' && src[i+9] == '%' {
+					if unhex(src[i+4]) == 8 && unhex(src[i+5]) == 0 && unhex(src[i+7]) == 8 && unhex(src[i+8]) == 0 {
+						h4a, h4b := unhex(src[i+10]), unhex(src[i+11])
+						if h4a >= 8 && h4a <= 11 && h4b >= 0 {
+							ov := byte((h4a<<4)|h4b) & 0x3f
+							if pass == 0 {
+								cv.urlEncBytes += 9
+							}
+							cv.hexUniEsc++
+							cv.evasionUnicodeHits++
+							if ov == 0 {
+								cv.nullBytes++
+								ov = ' '
+							}
+							dst[w] = toLowerASCII(ov)
+							w++
+							i += 12
 							changed = true
 							continue
 						}
@@ -416,13 +624,36 @@ func decodePass(src []byte, dst []byte, cv *canonicalView, pass int) (int, bool)
 			}
 			if (src[i+1] == 'u' || src[i+1] == 'U') && i+5 < n {
 				h1, h2, h3, h4 := unhex(src[i+2]), unhex(src[i+3]), unhex(src[i+4]), unhex(src[i+5])
-				if h1 == 0 && h2 == 0 && h3 >= 0 && h4 >= 0 {
-					cv.hexUniEsc++
-					dst[w] = toLowerASCII(byte((h3 << 4) | h4))
-					w++
-					i += 6
-					changed = true
-					continue
+				if h1 >= 0 && h2 >= 0 && h3 >= 0 && h4 >= 0 {
+					cp := (h1 << 12) | (h2 << 8) | (h3 << 4) | h4
+					var mapped byte
+					switch {
+					case cp > 0 && cp < 128:
+						mapped = toLowerASCII(byte(cp))
+					case cp == 0xff0e: // fullwidth '.'
+						mapped = '.'
+					case cp == 0x2215 || cp == 0xff0f: // division slash / fullwidth '/'
+						mapped = '/'
+					case cp == 0x2216 || cp == 0xff3c: // set minus / fullwidth '\'
+						mapped = '\\'
+					case cp == 0xff1c: // fullwidth '<'
+						mapped = '<'
+					case cp == 0xff1e: // fullwidth '>'
+						mapped = '>'
+					case cp == 0xff07: // fullwidth '\''
+						mapped = '\''
+					case cp == 0xff02: // fullwidth '"'
+						mapped = '"'
+					}
+					if mapped != 0 {
+						cv.hexUniEsc++
+						cv.evasionUnicodeHits++
+						dst[w] = mapped
+						w++
+						i += 6
+						changed = true
+						continue
+					}
 				}
 			}
 		}

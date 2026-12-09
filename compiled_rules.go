@@ -36,6 +36,7 @@ type payloadChainIDs struct {
 	sqlSelectFrom     ragel.ChainID
 	sqlStackedDML     ragel.ChainID
 	sqlMutateTarget   ragel.ChainID
+	sqlOrderBy        ragel.ChainID
 	sqlTimeBlind      ragel.ChainID
 	sqlTimeDirect     ragel.ChainID
 	sqlErrorSys       ragel.ChainID
@@ -79,9 +80,14 @@ type payloadChainIDs struct {
 	protoFormat       ragel.ChainID
 
 	numAttackChains ragel.ChainID
+
+	// Short-HTTP recon / traffic context chains (strictly >= numAttackChains)
+	reconScanner  ragel.ChainID
+	crawlerAgent  ragel.ChainID
+	crawlerRobots ragel.ChainID
 }
 
-type gateMask [8]uint64
+type gateMask [12]uint64
 
 func isGateMaskSubset(sub, sup gateMask) bool {
 	return (sub[0]&^sup[0]) == 0 &&
@@ -91,7 +97,11 @@ func isGateMaskSubset(sub, sup gateMask) bool {
 		(sub[4]&^sup[4]) == 0 &&
 		(sub[5]&^sup[5]) == 0 &&
 		(sub[6]&^sup[6]) == 0 &&
-		(sub[7]&^sup[7]) == 0
+		(sub[7]&^sup[7]) == 0 &&
+		(sub[8]&^sup[8]) == 0 &&
+		(sub[9]&^sup[9]) == 0 &&
+		(sub[10]&^sup[10]) == 0 &&
+		(sub[11]&^sup[11]) == 0
 }
 
 type gateScratch struct {
@@ -103,7 +113,7 @@ type gateScratch struct {
 
 func (gs *gateScratch) recordHit(m minirehs.Match) bool {
 	id := uint(m.ID)
-	if id < 512 {
+	if id < 768 {
 		w := id >> 6
 		bit := uint64(1) << (id & 63)
 		if (gs.mask[w] & bit) == 0 {
@@ -582,7 +592,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 			"`id`", "$(id)", "$(curl", "$(wget", "$(bash", "$(cat ", "$(sh ", ";whoami", "|whoami", "&&whoami", "||whoami", "& whoami", "`whoami`", "$(whoami)",
 			";uname", "|uname", "&&uname", ";pwd", "|pwd",
 			";ls ", ";ls;", "|ls ", "|ls;", "&& ls ", "; ls ", "| ls ", ";env;", ";env ", "|env;", "|env ",
-			"|cat ", ";cat ", "&&cat ", ";sh ", "|sh ", ";nc ", "|nc "),
+			"|cat ", ";cat ", "&&cat ", ";sh ", "|sh ", ";nc ", "|nc ", "| set /a", "& set /a"),
 	))
 	opCmdWord := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"whoami", "uname", "ifconfig", "ipconfig", "netstat", "nslookup",
@@ -590,7 +600,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"cmd.exe", "certutil", "bitsadmin", "chmod ", "chown ", "python", "perl -e", "php -r",
 		"ls /", "cat /", "head /", "tail /", "ping -c", "ping -n"))
 	opCmdWinBin := b.Cat(CatShellMetaBin, safeLitGroup(b,
-		"cmd.exe", "cmd /c", "powershell", "pwsh", "certutil", "bitsadmin",
+		"cmd.exe", "cmd /c", "set /a ", "powershell", "pwsh", "certutil", "bitsadmin",
 		"mshta", "rundll32", "regsvr32", "wmic ", "%comspec%"))
 	opCmdWinFlag := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"-enc ", "-encodedcommand", "-nop", "-w hidden", "-windowstyle", "-command",
@@ -643,6 +653,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	opSSTIGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
 		"__import__", "_templatereference", ".subclasses(", ".class.", "getclassloader", "{$smarty.",
+		".module.runtime", "self.module.", "getclass().forname", ".forname(",
 		"app.request", "|join(", "|filter(", "|map(", "config.items", "config.iteritems",
 		".popen(", "os.popen", "lipsum", "cycler", "joiner", "hex_decode(",
 		"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync("))
@@ -685,24 +696,26 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"eval(", "assert(", "system(", "passthru(", "shell_exec(", "popen(", "proc_open(",
 		"pcntl_exec(", "call_user_func", "create_function", "base64_decode(", "gzinflate(", "bzdecompress(",
 		"gzuncompress(", "str_rot13(", "frombase64string", "aes.create", "getruntime().exec", "processbuilder(",
-		"phpinfo(", "<?php echo", "<?php print", "@exec(",
+		"phpinfo(", "<?php echo", "<?php print", "@exec(", "${@print(", "on error resume next",
 		"hex2bin(", "strrev(", "rawurldecode(", "file_put_contents(", "fsockopen("))
 	opWebShellIn := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"$_post", "$_get", "$_request", "$_cookie", "$_server", "$_files", "$globals", "php://input",
 		"getparameter(", "request.item", "request.form", "request.querystring"))
 
 	opCRLFPrefix := b.Cat(CatEncodeComment, safeLitGroup(b,
-		"%0d%0a", "%0a%0d", "%0a%0a", "%250d%250a", "%e5%98%8a", "%e5%98%8d"))
+		"%0d%0a", "%0a%0d", "%0a%0a", "%250d%250a", "%25%30a", "%25%30d", "%3f%0a", "%e5%98%8a", "%e5%98%8d"))
 	opCRLFDirect := b.Cat(CatEncodeComment, safeLitGroup(b,
 		"\r\nset-cookie:", "\r\nlocation:", "\r\nhttp/1.1 ", "\r\npost /", "\r\nget /", "\r\nhead ",
 		"\r\nrefresh:", "\r\ncontent-type:", "\r\ncontent-length:", "\r\nx-xss-protection:", "\r\naccess-control-allow-origin:",
+		"\r\nheader-test:", "\r\nx-injected", "\r\ntransfer-encoding:",
 		"\r\nquit\r\n", " capability\r\n",
-		"\rset-cookie:", "\rlocation:", "\rpost /", "\rget /", "\rhead ",
+		"\rset-cookie:", "\rlocation:", "\rpost /", "\rget /", "\rhead ", "\rheader-test:",
 		"\nset-cookie:", "\nlocation:", "\nrefresh:", "\ncontent-type:", "\ncontent-length:",
+		"\nheader-test:", "\nx-injected", "\ntransfer-encoding:",
 		"\nx-xss-protection:", "\naccess-control-allow-origin:", "\nhttp/1.1 ",
 		"\npost /", "\nget /", "\nhead "))
 	opCRLFHdr := b.Cat(CatEncodeComment, safeLitGroup(b,
-		"set-cookie:", "location:", "refresh:", "content-type:", "content-length:",
+		"set-cookie:", "location:", "refresh:", "content-type:", "content-length:", "header-test:", "x-injected", "transfer-encoding:",
 		"x-xss-protection:", "access-control-allow-origin:", "http/1.1 ", "post / http/1.", "get / http/1.", "head http://"))
 
 	opJWTTamper := b.Cat(CatEncodeComment, ragel.Alt(
@@ -741,6 +754,50 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		"__proto__", "constructor.prototype", "constructor[\"prototype", "constructor['prototype",
 		"\"prototype\":", "%n%n", "%08x.%08x", "%x.%x.%x", "%s%s%s%s", "%p.%p.%p"))
 
+	opSQLOrderBy := b.Cat(CatSQLVerb, reAtom(b, `order\s+by\s+[0-9]{1,4}\s*(?:--|#|/\*)`))
+
+	opReconScanner := b.Cat(CatEventProto, safeLitGroup(b,
+		// Security scanner UAs & fingerprints
+		"sqlmap", "nuclei/", "nuclei - ", "nikto/", "nmap scripting", "fuzz faster u fool", "ffuf/",
+		"gobuster", "dirsearch", "wpscan", "acunetix", "netsparker", "invicti/", "appscan", "nessus/",
+		"qualysguard", "masscan/", "zgrab/", "xray/", "feroxbuster", "wfuzz/", "dirbuster", "w3af/",
+		"owasp zap", "burpsuite", "goby/", "awvs/", "commix/", "arachni/", "skipfish/", "havij/",
+		"projectdiscovery", "dalfox/", "jaeles/", "katana/", "subfinder/", "hydra/", "metasploit",
+		// Sensitive admin, debug, backup, CMS & framework recon endpoints
+		"/wp-login.php", "/wp-admin/", "/xmlrpc.php", "/phpmyadmin", "/pma/index.php", "/myadmin/",
+		"/adminer", "/actuator/", "/jolokia/", "/swagger-ui", "/v2/api-docs", "/v3/api-docs",
+		"/swagger.json", "/openapi.json", "/graphiql", "/graphql/console", "/debug/pprof", "/debug/vars",
+		"/.ds_store", "/.svn/", "/.hg/", "/.bzr/", "/backup.sql", "/backup.zip", "/db.sql", "/dump.sql",
+		"/database.sql", "/site.tar.gz", "/www.zip", "/server-status", "/server-info", "/nginx_status",
+		"/phpinfo.php", "/manager/html", "/host-manager/html", "/solr/admin/", "/jenkins/script",
+		"/jenkins/asynchpeople", "/nacos/v1/", "/druid/index.html", "/druid/sql.html", "/druid/websession",
+		"/telescope/requests", "/_profiler/", "/_ignition/", "/h2-console", "/_cat/indices",
+		"/trace.axd", "/elmah.axd", "/jmx-console", "/web-console", "/wls-wsat/", "/geoserver/web",
+		"/web.config.bak", "/settings.py.bak", "/config.php.bak", "/config.json.old", "/application.yml.bak",
+		"/bea_wls_internal", "/invoker/jmxinvoker"))
+
+	opCrawlerAgent := b.Cat(CatDocProseStruct, safeLitGroup(b,
+		// Search engine, AI & infra crawler UAs
+		"googlebot", "bingbot", "baiduspider", "yandexbot", "yandeximages", "duckduckbot", "applebot",
+		"bytespider", "petalbot", "sogou web spider", "360spider", "yisouspider", "adsbot-google",
+		"mediapartners-google", "google-extended", "google-inspectiontool", "bingpreview",
+		"gptbot", "oai-searchbot", "chatgpt-user", "claudebot", "claude-web", "claude-user", "claude-searchbot",
+		"anthropic-ai", "perplexitybot", "perplexity-user", "amazonbot", "ccbot/", "meta-external",
+		"facebookexternalhit", "twitterbot", "linkedinbot", "slackbot", "discordbot", "telegrambot",
+		"ahrefsbot", "semrushbot", "mj12bot", "dotbot/", "archive.org_bot", "diffbot", "cohere-ai",
+		"omgili", "timpibot", "youbot", "mistralai-user", "deepseekbot", "firecrawl", "crawlcheck",
+		"uptimerobot", "pingdom", "statuscake", "datadog/synthetics", "kube-probe/", "prometheus/",
+		"googlehc/", "elb-healthchecker", "cloudflare-healthchecks",
+		// Standard crawler / discovery paths
+		"/robots.txt", "/sitemap.xml", "/sitemap_index.xml", "/sitemap-", "/ads.txt", "/app-ads.txt",
+		"/sellers.json", "/humans.txt", "/llms.txt", "/llms-full.txt", "/.well-known/security.txt",
+		"/.well-known/openid-configuration", "/.well-known/jwks.json", "/.well-known/apple-app-site-association",
+		"/.well-known/assetlinks.json", "/.well-known/ai-plugin.json", "/.well-known/webfinger",
+		"/.well-known/robots.txt", "/favicon.ico", "/manifest.json", "/site.webmanifest",
+		"/opensearch.xml", "/feed.xml", "/rss.xml", "/atom.xml", "/crossdomain.xml"))
+	opRobotsHead := b.Cat(CatDocProseStruct, litAtom(b, "user-agent:"))
+	opRobotsRule := b.Cat(CatDocProseStruct, safeLitGroup(b, "disallow:", "allow:", "crawl-delay:", "sitemap:"))
+
 	// 3. Register Multi-Step Ragel Operator Chains
 	var ids payloadChainIDs
 	ids.sqlUnionCore = b.Chain("sql_union_core", CatSQLVerb,
@@ -752,6 +809,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	ids.sqlStackedDML = b.Chain("sql_stacked_dml", CatSQLVerb, ragel.Step(ragel.Alt(opSQLStacked, opSQLInsertDDL)))
 	ids.sqlMutateTarget = b.Chain("sql_mutate_target", CatSQLVerb,
 		ragel.Step(opSQLMutate), ragel.Gap(64), ragel.Step(opSQLTarget))
+	ids.sqlOrderBy = b.Chain("sql_order_by_probe", CatSQLVerb, ragel.Step(opSQLOrderBy))
 	ids.sqlTimeBlind = b.Chain("sql_time_blind", CatSQLFuncSys,
 		ragel.Step(ragel.Alt(opSQLTimeLead, opLogicOp)), ragel.Gap(40), ragel.Step(opSQLTimeFn))
 	ids.sqlTimeDirect = b.Chain("sql_time_direct", CatSQLFuncSys, ragel.Step(opSQLTimeFn))
@@ -828,6 +886,13 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	ids.protoFormat = b.Chain("format_proto_anomaly", CatJSCodeStruct, ragel.Step(opProtoFmt))
 	ids.numAttackChains = ids.protoFormat + 1
 
+	// Short-HTTP recon / traffic context chains (strictly >= numAttackChains so long-document
+	// needle-in-a-haystack scanning does not flag security blogs merely mentioning sqlmap/Burpsuite)
+	ids.reconScanner = b.Chain("traffic_recon_scanner", CatEventProto, ragel.Step(opReconScanner))
+	ids.crawlerAgent = b.Chain("traffic_crawler_bot", CatDocProseStruct, ragel.Step(opCrawlerAgent))
+	ids.crawlerRobots = b.Chain("traffic_robots_txt", CatDocProseStruct,
+		ragel.Step(opRobotsHead), ragel.Gap(120), ragel.Step(opRobotsRule))
+
 	prog, err := b.Compile(minirehs.WithBackend(minirehs.BackendMVS), minirehs.WithMinLiteralLen(3))
 	if err != nil {
 		panic("secvec: failed to compile minirehs/ragel payload rules: " + err.Error())
@@ -853,8 +918,8 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	if err != nil {
 		panic("secvec: failed to compile existence-only gateDB: " + err.Error())
 	}
-	if gInfo := gateDB.Info(); gInfo.NumAlwaysOn != 0 || gInfo.NumPatterns == 0 || gInfo.NumPatterns > 512 {
-		panic(fmt.Sprintf("secvec: gateDB invariant violated: alwaysOn=%d pats=%d (max=512)",
+	if gInfo := gateDB.Info(); gInfo.NumAlwaysOn != 0 || gInfo.NumPatterns == 0 || gInfo.NumPatterns > 768 {
+		panic(fmt.Sprintf("secvec: gateDB invariant violated: alwaysOn=%d pats=%d (max=768)",
 			gInfo.NumAlwaysOn, gInfo.NumPatterns))
 	}
 
@@ -936,7 +1001,8 @@ func init() {
 			asciiFlagLUT[i] |= lutFlagHigh
 		}
 		if b == 0 || b == '%' || b == '\\' || b == '&' || b == '/' || b == '$' || b == '<' ||
-			b == 0xc0 || b == 0xc1 || b == 0xc4 || b == 0xe2 || b == 0xe5 || b == 0xef ||
+			b == 0xc0 || b == 0xc1 || b == 0xc4 || b == 0xe0 || b == 0xe2 || b == 0xe5 || b == 0xef || b == 0xf0 ||
+			b == 'x' || b == 'X' ||
 			b == 'J' || b == 'O' || b == 'P' || b == 'Y' || b == 'A' {
 			asciiFlagLUT[i] |= lutFlagEncCand
 		}
@@ -973,6 +1039,10 @@ func asciiLowerAndInspectMask(dst, src []byte) (out []byte, encMask uint8, hasHi
 	var b64Mask uint8
 	b64ValidStart := false
 	const fullEncMask = encKindEscape | encKindBase64
+	if n > 0 {
+		_ = dst[n-1]
+		_ = src[n-1]
+	}
 	for i := 0; i < n; i++ {
 		c := src[i]
 		dst[i] = asciiLowerLUT[c]
@@ -1019,8 +1089,13 @@ func encodingTriggerKindAt(src []byte, i, n int) uint8 {
 	switch src[i] {
 	case 0:
 		return encKindEscape
-	case 0xc0, 0xc1, 0xc4, 0xe2, 0xe5, 0xef:
+	case 0xc0, 0xc1, 0xc4, 0xe0, 0xe2, 0xe5, 0xef, 0xf0:
 		if hasUTF8EvasionAt(src, i, n) {
+			return encKindEscape
+		}
+	case 'x', 'X':
+		if i > 0 && src[i-1] == '0' && i+6 < n && src[i+1] == '2' && (src[i+2]|0x20) == 'e' &&
+			src[i+3] == '0' && (src[i+4]|0x20) == 'x' && src[i+5] == '2' && (src[i+6]|0x20) == 'e' {
 			return encKindEscape
 		}
 	case '<':
@@ -1029,7 +1104,10 @@ func encodingTriggerKindAt(src []byte, i, n int) uint8 {
 			return encKindEscape
 		}
 	case '%':
-		if i+2 < n && ((isHexChar(src[i+1]) && isHexChar(src[i+2])) || src[i+1] == 'u' || src[i+1] == 'U') {
+		if i+2 < n && ((isHexChar(src[i+1]) && isHexChar(src[i+2])) ||
+			src[i+1] == 'u' || src[i+1] == 'U' ||
+			((src[i+1]|0x20) == 'b' && (src[i+2]|0x20) == 'g') ||
+			((src[i+1]|0x20) == 'q' && (src[i+2]|0x20) == 'f')) {
 			return encKindEscape
 		}
 	case '\\':
@@ -1461,7 +1539,9 @@ func scanGenreLexicalDensity(lowSeg []byte) (st genreLexicalStats) {
 				bytes.HasPrefix(lowSeg[i:], []byte("<div")) || bytes.HasPrefix(lowSeg[i:], []byte("</div>")) ||
 				bytes.HasPrefix(lowSeg[i:], []byte("<h1>")) || bytes.HasPrefix(lowSeg[i:], []byte("<h2>")) ||
 				bytes.HasPrefix(lowSeg[i:], []byte("<h3>")) || bytes.HasPrefix(lowSeg[i:], []byte("<ul>")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("<li>")) || bytes.HasPrefix(lowSeg[i:], []byte("<blockquote")) {
+				bytes.HasPrefix(lowSeg[i:], []byte("<li>")) || bytes.HasPrefix(lowSeg[i:], []byte("<li ")) ||
+				bytes.HasPrefix(lowSeg[i:], []byte("<span ")) || bytes.HasPrefix(lowSeg[i:], []byte("<cite")) ||
+				bytes.HasPrefix(lowSeg[i:], []byte("<table")) || bytes.HasPrefix(lowSeg[i:], []byte("<blockquote")) {
 				st.htmlBlocks++
 			}
 		default:

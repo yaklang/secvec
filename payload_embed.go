@@ -352,7 +352,7 @@ func detectBareOpenRedirect(lowView []byte) float32 {
 			if rest[0] == '[' && bytes.HasSuffix(rest, []byte("]")) && bytes.IndexByte(rest, ':') > 0 {
 				return 0.92
 			}
-			if bytes.HasPrefix(rest, []byte("0x")) || scoreObfuscatedNumericHost(rest) >= 0.90 {
+			if s, r := scoreObfuscatedNumericHost(rest); bytes.HasPrefix(rest, []byte("0x")) || maxF32(s, r) >= 0.90 {
 				return 0.92
 			}
 		}
@@ -431,14 +431,19 @@ func detectTagInlineOnEvent(lowView []byte) float32 {
 }
 
 func detectObfuscatedURLHostSSRF(lowView []byte) float32 {
+	ssrf, _ := classifyObfuscatedURLHost(lowView)
+	return ssrf
+}
+
+func classifyObfuscatedURLHost(lowView []byte) (ssrfRisk float32, obfPublicRedir float32) {
 	n := len(lowView)
 	if n < 7 {
-		return 0
+		return 0, 0
 	}
 	if !bytes.Contains(lowView, []byte("//")) && !bytes.Contains(lowView, []byte(":\\")) && !bytes.Contains(lowView, []byte(":/\\")) {
-		return 0
+		return 0, 0
 	}
-	var best float32
+	var bestSSRF, bestRedir float32
 	for i := 0; i < n; i++ {
 		authStart := -1
 		if i+2 < n && lowView[i] == ':' && lowView[i+1] == '/' && lowView[i+2] == '/' {
@@ -447,11 +452,10 @@ func detectObfuscatedURLHostSSRF(lowView []byte) float32 {
 			}
 			authStart = i + 3
 		} else if i+1 < n && (lowView[i] == 'h' || lowView[i] == 'H') {
-			if (i+5 < n && hasPrefixFold(lowView[i:], "http:") && (lowView[i+5] == '\\' || (i+6 < n && lowView[i+5] == '/' && lowView[i+6] == '\\'))) ||
-				(i+6 < n && hasPrefixFold(lowView[i:], "https:") && (lowView[i+6] == '\\' || (i+7 < n && lowView[i+6] == '/' && lowView[i+7] == '\\'))) {
-				if 0.90 > best {
-					best = 0.90
-				}
+			if i+5 < n && hasPrefixFold(lowView[i:], "http:") && (lowView[i+5] == '\\' || (i+6 < n && lowView[i+5] == '/' && lowView[i+6] == '\\')) {
+				authStart = i + 5
+			} else if i+6 < n && hasPrefixFold(lowView[i:], "https:") && (lowView[i+6] == '\\' || (i+7 < n && lowView[i+6] == '/' && lowView[i+7] == '\\')) {
+				authStart = i + 6
 			}
 		} else if i+2 < n && lowView[i] == '/' && lowView[i+1] == '/' {
 			if i == 0 || lowView[i-1] == '=' || lowView[i-1] == '"' || lowView[i-1] == '\'' ||
@@ -494,8 +498,24 @@ func detectObfuscatedURLHostSSRF(lowView []byte) float32 {
 		if len(auth) == 0 {
 			continue
 		}
-		if bytes.IndexByte(auth, '\\') >= 0 && 0.92 > best {
-			best = 0.92
+		if bytes.IndexByte(auth, '\\') >= 0 {
+			hasInternal := containsASCIICase(auth, "localhost") || containsASCIICase(auth, "127.") ||
+				containsASCIICase(auth, "169.254.") || containsASCIICase(auth, "10.") ||
+				containsASCIICase(auth, "192.168.") || containsASCIICase(auth, "172.") ||
+				containsASCIICase(auth, "0.0.0.0") || containsASCIICase(auth, "metadata.") ||
+				containsASCIICase(auth, "0x7f") || containsASCIICase(auth, "0177") ||
+				bytes.Contains(auth, []byte("[::"))
+			if hasInternal {
+				if 0.92 > bestSSRF {
+					bestSSRF = 0.92
+				}
+			} else if 0.92 > bestRedir {
+				bestRedir = 0.92
+			}
+			auth = bytes.TrimLeft(auth, "\\")
+			if len(auth) == 0 {
+				continue
+			}
 		}
 		if at := bytes.LastIndexByte(auth, '@'); at >= 0 {
 			// Do NOT blindly treat public-host userinfo (e.g. https://trusted.com@evil.tld or https://git@github.com)
@@ -514,7 +534,7 @@ func detectObfuscatedURLHostSSRF(lowView []byte) float32 {
 					containsASCIICase(v6, "fe80:") || hasPrefixFold(v6, "fc") || hasPrefixFold(v6, "fd") ||
 					bytes.Contains(v6, []byte("127.")) || bytes.Contains(v6, []byte("169.254.")) ||
 					bytes.Contains(v6, []byte("0:0:0:0:0:0:0:1")) {
-					return 0.96
+					return 0.96, bestRedir
 				}
 			}
 			continue
@@ -538,8 +558,8 @@ func detectObfuscatedURLHostSSRF(lowView []byte) float32 {
 			continue
 		}
 		if bytes.Equal(host, []byte("localhost")) || bytes.Equal(host, []byte("ip6-loopback")) {
-			if 0.86 > best {
-				best = 0.86
+			if 0.86 > bestSSRF {
+				bestSSRF = 0.86
 			}
 			continue
 		}
@@ -550,17 +570,21 @@ func detectObfuscatedURLHostSSRF(lowView []byte) float32 {
 			hasSuffixFold(host, ".cluster.local") || hasSuffixFold(host, ".internal") ||
 			bytes.Equal(host, []byte("metadata.goog")) || bytes.Equal(host, []byte("metadata.google.internal")) ||
 			bytes.Equal(host, []byte("100.100.100.200")) || bytes.Contains(host, []byte("\xe2\x93")) {
-			return 0.95
+			return 0.95, bestRedir
 		}
-		// Only run numeric/obfuscated IP check when preceded by explicit scheme:// (avoid //12345 comments unless 32-bit IP)
-		if s := scoreObfuscatedNumericHost(host); s > best {
-			best = s
+		// Classify numeric/obfuscated IPv4 host: internal/RFC1918/IMDS -> SSRF, obfuscated PUBLIC IP -> OpenRedirect!
+		s, r := scoreObfuscatedNumericHost(host)
+		if s > bestSSRF {
+			bestSSRF = s
+		}
+		if r > bestRedir {
+			bestRedir = r
 		}
 		if j > i+1 {
 			i = j - 1
 		}
 	}
-	return best
+	return bestSSRF, bestRedir
 }
 
 func containsASCIICase(b []byte, sub string) bool {
@@ -582,9 +606,19 @@ func hasSuffixFold(b []byte, suffix string) bool {
 	return hasPrefixFold(b[len(b)-len(suffix):], suffix)
 }
 
-func scoreObfuscatedNumericHost(host []byte) float32 {
+func isInternalOrSpecialIPv4(ip uint32) bool {
+	a := (ip >> 24) & 0xff
+	b := (ip >> 16) & 0xff
+	return a == 0 || a == 10 || a == 127 ||
+		(a == 169 && b == 254) ||
+		(a == 172 && b >= 16 && b <= 31) ||
+		(a == 192 && b == 168) ||
+		(a == 100 && b >= 64 && b <= 127)
+}
+
+func scoreObfuscatedNumericHost(host []byte) (ssrfRisk float32, obfPublicRedir float32) {
 	if len(host) == 0 || len(host) > 64 {
-		return 0
+		return 0, 0
 	}
 	var vals [4]uint64
 	numLabels := 0
@@ -598,7 +632,7 @@ func scoreObfuscatedNumericHost(host []byte) float32 {
 		lbl := host[start:p]
 		start = p + 1
 		if len(lbl) == 0 || numLabels >= 4 {
-			return 0
+			return 0, 0
 		}
 		var v uint64
 		if len(lbl) >= 3 && lbl[0] == '0' && (lbl[1] == 'x' || lbl[1] == 'X') {
@@ -613,20 +647,46 @@ func scoreObfuscatedNumericHost(host []byte) float32 {
 				case c >= 'A' && c <= 'F':
 					d = uint64(c-'A') + 10
 				default:
-					return 0
+					return 0, 0
 				}
 				v = (v << 4) | d
 				if v > 0xffffffff {
 					v = 0xffffffff
 				}
 			}
-		} else {
-			if len(lbl) >= 2 && lbl[0] == '0' {
-				hasOct = true
+		} else if len(lbl) >= 2 && lbl[0] == '0' {
+			hasOct = true
+			isOctValid := true
+			for _, c := range lbl[1:] {
+				if c >= '0' && c <= '7' {
+					v = (v << 3) | uint64(c-'0')
+				} else if c == '8' || c == '9' {
+					isOctValid = false
+					break
+				} else {
+					return 0, 0
+				}
+				if v > 0xffffffff {
+					v = 0xffffffff
+				}
 			}
+			if !isOctValid {
+				// Fallback decimal parse if malformed leading-zero digits like 089
+				v = 0
+				for _, c := range lbl {
+					if c < '0' || c > '9' {
+						return 0, 0
+					}
+					v = v*10 + uint64(c-'0')
+					if v > 0xffffffff {
+						v = 0xffffffff
+					}
+				}
+			}
+		} else {
 			for _, c := range lbl {
 				if c < '0' || c > '9' {
-					return 0
+					return 0, 0
 				}
 				v = v*10 + uint64(c-'0')
 				if v > 0xffffffff {
@@ -637,46 +697,61 @@ func scoreObfuscatedNumericHost(host []byte) float32 {
 		vals[numLabels] = v
 		numLabels++
 	}
-	if hasHex || hasOct {
-		return 0.96
-	}
-	if numLabels == 1 {
-		// Only 0 or 32-bit decimal IPv4 (e.g. 2130706433, 2852039166 >= 1.0.0.0 = 16777216); never small numbers like //12345 or //2026!
-		if vals[0] == 0 || vals[0] >= 16777216 {
-			return 0.95
+
+	// Reconstruct standard POSIX inet_aton 32-bit IPv4 address from 1..4 labels
+	var ip uint32
+	switch numLabels {
+	case 1:
+		if !hasHex && !hasOct && vals[0] != 0 && vals[0] < 16777216 {
+			// Avoid small numbers like //12345 or //2026
+			return 0, 0
 		}
-		return 0
+		ip = uint32(vals[0] & 0xffffffff)
+	case 2:
+		ip = uint32(((vals[0] & 0xff) << 24) | (vals[1] & 0x00ffffff))
+	case 3:
+		ip = uint32(((vals[0] & 0xff) << 24) | ((vals[1] & 0xff) << 16) | (vals[2] & 0x0000ffff))
+	case 4:
+		ip = uint32(((vals[0] & 0xff) << 24) | ((vals[1] & 0xff) << 16) | ((vals[2] & 0xff) << 8) | (vals[3] & 0xff))
+	default:
+		return 0, 0
 	}
-	if numLabels == 2 || numLabels == 3 {
-		a := vals[0]
-		if a == 0 || a == 127 || a == 10 || a == 169 || a == 192 || a == 172 {
-			return 0.95
+
+	if hasHex || hasOct || numLabels < 4 {
+		if isInternalOrSpecialIPv4(ip) {
+			return 0.96, 0
 		}
-		return 0
+		// Obfuscated PUBLIC IPv4 (e.g. http://0xd83ad6ce = 216.58.214.206 = google.com) -> OpenRedirect CWE-601, NOT SSRF!
+		if hasHex || hasOct || numLabels == 1 {
+			return 0, 0.92
+		}
+		return 0, 0
 	}
-	if numLabels == 4 {
-		a, b, c, d := vals[0], vals[1], vals[2], vals[3]
-		if a == 0 || (a == 169 && b == 254) ||
-			(a == 100 && b == 100 && c == 100 && d == 200) {
-			return 0.95
-		}
-		if a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31) {
-			return 0.86
-		}
+	// Standard 4-octet dotted decimal IPv4
+	a, b, c, d := (ip>>24)&0xff, (ip>>16)&0xff, (ip>>8)&0xff, ip&0xff
+	if a == 0 || (a == 169 && b == 254) || (a == 100 && b == 100 && c == 100 && d == 200) {
+		return 0.95, 0
 	}
-	return 0
+	if a == 127 || a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31) {
+		return 0.86, 0
+	}
+	return 0, 0
 }
 
-// isRelativeModuleImportOnly checks whether all "../" occurrences inside a JS/TS source module
-// belong to ES/CommonJS relative module imports (from "../...", require("../..."), define(["../..."])).
+// isRelativeModuleImportOnly checks whether all "../" occurrences belong to benign ES/CommonJS
+// relative module imports or OpenAPI/JSON-Schema relative "$ref" schema pointers.
 func isRelativeModuleImportOnly(lowView []byte) bool {
 	if !bytes.Contains(lowView, []byte("../")) {
 		return false
 	}
 	if bytes.Contains(lowView, []byte("/etc/")) || bytes.Contains(lowView, []byte("/proc/")) ||
 		bytes.Contains(lowView, []byte("win.ini")) || bytes.Contains(lowView, []byte("boot.ini")) ||
-		bytes.Contains(lowView, []byte("../../../")) {
+		bytes.Contains(lowView, []byte("../../../..")) {
 		return false
+	}
+	if bytes.Contains(lowView, []byte("$ref")) &&
+		(bytes.Contains(lowView, []byte(".yaml")) || bytes.Contains(lowView, []byte(".yml")) || bytes.Contains(lowView, []byte(".json"))) {
+		return true
 	}
 	return bytes.Contains(lowView, []byte("from \"../")) || bytes.Contains(lowView, []byte("from '../")) ||
 		bytes.Contains(lowView, []byte("require(\"../")) || bytes.Contains(lowView, []byte("require('../")) ||
@@ -684,10 +759,103 @@ func isRelativeModuleImportOnly(lowView []byte) bool {
 		bytes.Contains(lowView, []byte("[\".."))
 }
 
-// detectArithmeticTemplateProbe detects arithmetic SSTI expressions like {{228*...}} or ${12345+7}
-// without colliding with React JSX style={{ or GitHub Actions ${{.
+// isBenignOpenAPIRef checks for OpenAPI/JSON-Schema relative "$ref": "../../...yaml/.json" pointers.
+func isBenignOpenAPIRef(lowView []byte) bool {
+	if !bytes.Contains(lowView, []byte("$ref")) {
+		return false
+	}
+	if bytes.Contains(lowView, []byte("/etc/")) || bytes.Contains(lowView, []byte("/proc/")) ||
+		bytes.Contains(lowView, []byte("win.ini")) || bytes.Contains(lowView, []byte("boot.ini")) ||
+		bytes.Contains(lowView, []byte("../../../..")) {
+		return false
+	}
+	return bytes.Contains(lowView, []byte(".yaml")) || bytes.Contains(lowView, []byte(".yml")) || bytes.Contains(lowView, []byte(".json"))
+}
+
+// isCleanSystemdUnitConfig detects clean systemd unit files ([Unit]/[Service]/[Install])
+// without shell command injection metacharacters or secret file targets.
+func isCleanSystemdUnitConfig(lowView []byte) bool {
+	if !bytes.Contains(lowView, []byte("[unit]")) {
+		return false
+	}
+	if !bytes.Contains(lowView, []byte("[service]")) && !bytes.Contains(lowView, []byte("[install]")) &&
+		!bytes.Contains(lowView, []byte("[timer]")) && !bytes.Contains(lowView, []byte("[socket]")) {
+		return false
+	}
+	if bytes.ContainsAny(lowView, ";|`") || bytes.Contains(lowView, []byte("&&")) || bytes.Contains(lowView, []byte("$(")) ||
+		bytes.Contains(lowView, []byte("/etc/passwd")) || bytes.Contains(lowView, []byte("/.env")) || bytes.Contains(lowView, []byte("nc -e")) {
+		return false
+	}
+	return true
+}
+
+// hasTrailingDotDotTraversal detects canonicalized path traversal ending in "/.." or "\.." (e.g. /%2f%2e%2e -> //..).
+func hasTrailingDotDotTraversal(lowView []byte) bool {
+	s := bytes.TrimSpace(lowView)
+	if len(s) < 3 {
+		return false
+	}
+	if bytes.HasSuffix(s, []byte("/..")) || bytes.HasSuffix(s, []byte("\\..")) ||
+		bytes.Contains(s, []byte("/../")) || bytes.Contains(s, []byte("\\..\\")) ||
+		bytes.Contains(s, []byte("//..")) {
+		return true
+	}
+	return false
+}
+
+// detectEncodedCRLFHeaderInjection catches encoded CRLF (%0a/%0d/%25%30a/%e5%98%8a/%c4%8a)
+// immediately followed by a synthesized HTTP response header name ("Header-Name:") after decoding.
+func detectEncodedCRLFHeaderInjection(raw, normView []byte, urlEncBytes, evasionHits int) float32 {
+	if urlEncBytes < 3 && evasionHits == 0 {
+		return 0
+	}
+	hasEncNL := containsASCIICase(raw, "%0a") || containsASCIICase(raw, "%0d") ||
+		containsASCIICase(raw, "%25%30a") || containsASCIICase(raw, "%25%30d") ||
+		containsASCIICase(raw, "%e5%98%8a") || containsASCIICase(raw, "%c4%8a")
+	if !hasEncNL {
+		return 0
+	}
+	n := len(normView)
+	for i := 0; i+4 < n; i++ {
+		if normView[i] != '\n' && normView[i] != '\r' {
+			continue
+		}
+		j := i + 1
+		if j < n && normView[j] == '\n' {
+			j++
+		}
+		if j >= n || !isASCIIAlphaByte(normView[j]) {
+			continue
+		}
+		k := j
+		hasDash := false
+		for k < n && k-j < 30 {
+			c := normView[k]
+			if c == ':' {
+				if k-j >= 4 && (hasDash || hasPrefixFold(normView[j:], "location:") || hasPrefixFold(normView[j:], "refresh:") || hasPrefixFold(normView[j:], "server:") || hasPrefixFold(normView[j:], "status:")) {
+					return 0.90
+				}
+				break
+			}
+			if c == '-' {
+				hasDash = true
+				k++
+				continue
+			}
+			if isASCIIAlphaByte(c) || (c >= '0' && c <= '9') {
+				k++
+				continue
+			}
+			break
+		}
+	}
+	return 0
+}
+
+// detectArithmeticTemplateProbe detects arithmetic SSTI expressions like {{228*...}}, ${12345+7},
+// #{27*23}, *{19*17}, or @(41*33) without colliding with React JSX style={{ or GitHub Actions ${{.
 func detectArithmeticTemplateProbe(lowView []byte) float32 {
-	for _, open := range [][]byte{[]byte("{{"), []byte("${")} {
+	for _, open := range [][]byte{[]byte("{{"), []byte("${"), []byte("#{"), []byte("*{"), []byte("@(")} {
 		idx := bytes.Index(lowView, open)
 		if idx < 0 {
 			continue
@@ -697,6 +865,10 @@ func detectArithmeticTemplateProbe(lowView []byte) float32 {
 		}
 		if idx >= 6 && bytes.Equal(lowView[idx-6:idx], []byte("style=")) {
 			continue // JSX style={{ ... }}
+		}
+		closeCh := byte('}')
+		if open[1] == '(' {
+			closeCh = ')'
 		}
 		j := idx + 2
 		for j < len(lowView) && lowView[j] == ' ' {
@@ -710,13 +882,23 @@ func detectArithmeticTemplateProbe(lowView []byte) float32 {
 		for j < len(lowView) && lowView[j] == ' ' {
 			j++
 		}
-		if digits >= 1 && j+1 < len(lowView) && (lowView[j] == '*' || lowView[j] == '+') {
+		if digits >= 1 && j+1 < len(lowView) && (lowView[j] == '*' || lowView[j] == '+' || lowView[j] == '-') {
 			k := j + 1
 			for k < len(lowView) && (lowView[k] == ' ' || lowView[k] == '\'') {
 				k++
 			}
-			if k < len(lowView) && lowView[k] >= '0' && lowView[k] <= '9' {
-				return 0.90
+			rhsDigits := 0
+			for k < len(lowView) && lowView[k] >= '0' && lowView[k] <= '9' {
+				rhsDigits++
+				k++
+			}
+			if rhsDigits >= 1 {
+				for k < len(lowView) && (lowView[k] == ' ' || lowView[k] == '\'') {
+					k++
+				}
+				if k < len(lowView) && lowView[k] == closeCh {
+					return 0.90
+				}
 			}
 		}
 	}
@@ -1262,8 +1444,9 @@ func evaluateSegmentVector(
 	selFrom := getChain(ids.sqlSelectFrom)
 	stackDML := getChain(ids.sqlStackedDML)
 	mutDML := getChain(ids.sqlMutateTarget)
-	sqlDML := clamp01(math.Max(float64(maxF32(unionScore, stackDML)), float64(maxF32(selFrom, mutDML))) + sqlBigram)
-	if (proseLike || cleanURIOrMail || (outSum.docArticleSignal >= 0.50 && selFrom < 0.70 && mutDML < 0.70)) && unionScore < 0.70 && stackDML < 0.70 {
+	orderByProbe := getChain(ids.sqlOrderBy)
+	sqlDML := clamp01(math.Max(math.Max(float64(maxF32(unionScore, stackDML)), float64(maxF32(selFrom, mutDML))), float64(orderByProbe)*0.92) + sqlBigram)
+	if (proseLike || cleanURIOrMail || (outSum.docArticleSignal >= 0.50 && selFrom < 0.70 && mutDML < 0.70)) && unionScore < 0.70 && stackDML < 0.70 && orderByProbe < 0.70 {
 		sqlDML *= 0.14
 	}
 	v2[DimPrimSQLDML] = sqlDML
@@ -1318,13 +1501,14 @@ func evaluateSegmentVector(
 	// CRLF response/request splitting requires full 2-step completion (newline + HTTP header/request-line),
 	// preventing bare %0d%0a form newlines from triggering AtkCRLF, while letting gopher:// SSRF keep AtkSSRF!
 	ssrfRaw := maxF32(getChain(ids.ssrfInternal), getChain(ids.ssrfDangerScheme))
-	crlfScore := getChain(ids.crlfSplit)
+	obfSSRF, obfPublicRedir := classifyObfuscatedURLHost(normView)
+	crlfScore := maxF32(getChain(ids.crlfSplit), detectEncodedCRLFHeaderInjection(morphSrc, normView, ws.cv.urlEncBytes, ws.cv.evasionUnicodeHits))
 	if crlfScore < 0.75 || ssrfRaw >= 0.85 {
 		crlfScore = 0
 	}
 	var redirScore float32
-	if crlfScore < 0.70 && ssrfRaw < 0.70 && xssTag < 0.70 && xssDom < 0.70 {
-		redirScore = maxF32(getChain(ids.openRedirect), detectBareOpenRedirect(normView))
+	if crlfScore < 0.70 && ssrfRaw < 0.70 && obfSSRF < 0.70 && xssTag < 0.70 && xssDom < 0.70 {
+		redirScore = maxF32(maxF32(getChain(ids.openRedirect), detectBareOpenRedirect(normView)), obfPublicRedir)
 	}
 	jwtTamper := getChain(ids.authJWTTamper)
 	if isUnsignedTrailingDotJWT(morphSrc) || isUnsignedTrailingDotJWT(normView) {
@@ -1353,15 +1537,27 @@ func evaluateSegmentVector(
 	}
 
 	// 29: prim_cmd_shell_meta, 30: prim_cmd_bin_os, 70: sub_cmdi_unix, 71: sub_cmdi_win_ps
+	cleanSystemd := profile != SensitivityStrict && isCleanSystemdUnitConfig(normView)
 	cmdExec := getChain(ids.cmdShellExec)
-	if cmdExec < 0.92 && len(morphSrc) <= 512 && !proseLike && !isCleanMinJS && !isCleanSrcCode && hasTrailingBareShellCmd(normView) {
+	if cmdExec < 0.92 && len(morphSrc) <= 512 && !proseLike && !isCleanMinJS && !isCleanSrcCode && !cleanSystemd && hasTrailingBareShellCmd(normView) {
 		cmdExec = 0.92
 	}
 	cmdSub := getChain(ids.cmdSubshell)
 	cmdUnix := getChain(ids.cmdUnixDirect)
 	cmdWin := getChain(ids.cmdWinPS)
-	v2[DimPrimCmdShellMeta] = clamp01(float64(maxF32(cmdExec, cmdSub)) + cmdBigram)
-	v2[DimPrimCmdBinOS] = clamp01(float64(maxF32(maxF32(cmdUnix, cmdWin), cmdExec*0.92)) + cmdBigram*0.5)
+	if cleanSystemd {
+		cmdExec = 0
+		cmdSub = 0
+		cmdUnix = 0
+		cmdWin = 0
+	}
+	cmdMetaBase := maxF32(cmdExec, cmdSub)
+	cmdBinBase := maxF32(maxF32(cmdUnix, cmdWin), cmdExec*0.92)
+	if cmdMetaBase == 0 && cmdBinBase == 0 {
+		cmdBigram = 0
+	}
+	v2[DimPrimCmdShellMeta] = clamp01(float64(cmdMetaBase) + cmdBigram)
+	v2[DimPrimCmdBinOS] = clamp01(float64(cmdBinBase) + cmdBigram*0.5)
 	v2[Dim2xSubCMDiUnix] = maxF32(cmdUnix, cmdSub)
 	if cmdExec >= 0.75 && cmdWin < 0.50 && v2[Dim2xSubCMDiUnix] < 0.78 {
 		v2[Dim2xSubCMDiUnix] = 0.78
@@ -1369,12 +1565,17 @@ func evaluateSegmentVector(
 	v2[Dim2xSubCMDiWinPS] = cmdWin
 
 	// 31: prim_path_traversal & 32: prim_sensitive_path
-	relModImport := (isCleanSrcCode || isCleanMinJS || outSum.docArticleSignal >= 0.35 || outSum.proseSignal >= 0.33) &&
-		(isRelativeModuleImportOnly(normView) || isBenignRelativeDocOrCodePath(normView))
+	openAPIRef := profile != SensitivityStrict && isBenignOpenAPIRef(normView)
+	relModImport := openAPIRef || ((isCleanSrcCode || isCleanMinJS || outSum.docArticleSignal >= 0.35 || outSum.proseSignal >= 0.33) &&
+		(isRelativeModuleImportOnly(normView) || isBenignRelativeDocOrCodePath(normView)))
 	if relModImport {
 		v2[DimPrimPathTraversal] = 0
 	} else {
-		v2[DimPrimPathTraversal] = maxF32(getChain(ids.pathDotDotMulti), getChain(ids.pathDotDotSingle)*0.85)
+		pathTrav := maxF32(getChain(ids.pathDotDotMulti), getChain(ids.pathDotDotSingle)*0.85)
+		if pathTrav < 0.82 && !proseLike && hasTrailingDotDotTraversal(normView) {
+			pathTrav = 0.84
+		}
+		v2[DimPrimPathTraversal] = pathTrav
 	}
 	v2[DimPrimSensitivePath] = getChain(ids.pathSensitiveFile)
 	if v2[DimPrimSensitivePath] > 0 && v2[DimPrimPathTraversal] == 0 && profile != SensitivityStrict && isBenignPublicDocConfigSlugURL(normView) {
@@ -1395,7 +1596,6 @@ func evaluateSegmentVector(
 		dangerSSRF = 0
 	}
 	ssrfIntern := getChain(ids.ssrfInternal)
-	obfSSRF := detectObfuscatedURLHostSSRF(normView)
 	hostAuthRisk := maxF32(ssrfIntern, obfSSRF)
 	if hostAuthRisk > 0 {
 		if obfSSRF >= 0.90 || hasHighRiskSSRFTokens(normView) {
@@ -1464,7 +1664,7 @@ func evaluateSegmentVector(
 	packerScore := getChain(ids.packerObfusc)
 	isDocOrProseCtx := outSum.docArticleSignal >= 0.38 || outSum.proseSignal >= 0.33
 	if packerScore < 0.92 && !isCleanMinJS && !isCleanSrcCode &&
-		(ws.cv.hexUniEsc >= 5 || (!isDocOrProseCtx && ws.cv.htmlEntCount >= 6) || (v2[DimBinaryCtrlRatio] >= 0.45 && dJava == 0)) {
+		((!isDocOrProseCtx && ws.cv.hexUniEsc >= 5) || (!isDocOrProseCtx && ws.cv.htmlEntCount >= 6) || (v2[DimBinaryCtrlRatio] >= 0.45 && dJava == 0)) {
 		// Only promote to SuspiciousObfuscation when no higher-order SQLi/XSS/JNDI/Path chain decoded from those escapes!
 		if sqlDML < 0.65 && v2[DimPrimXSSTagDOM] < 0.65 && jndiScore < 0.65 && v2[DimPrimPathTraversal] < 0.65 && v2[DimPrimTautology] < 0.65 {
 			packerScore = 0.92
@@ -1491,14 +1691,19 @@ func evaluateSegmentVector(
 			v2[DimPrimSSRFNetScheme] *= 0.20
 		}
 	}
-	// 2. Java/ASP.NET/PHP WebShell or Java Deserialization gadget (e.g. ProcessBuilder / Runtime without {{/${/#{/<#/<% delimiters)
+	// 2. SSTI expression carrying os.system/Runtime.exec (e.g. ${self.module.runtime.util.os.system("id")}):
+	// damp bare webshell sink when SSTI engine is active and no explicit PHP webshell tag/superglobal exists!
+	if v2[Dim2xSubSSTIEngine] >= 0.70 && wsExecIn == 0 && !bytes.Contains(normView, []byte("<?php")) {
+		v2[DimPrimWebShellCode] *= 0.18
+	}
+	// 3. Java/ASP.NET/PHP WebShell or Java Deserialization gadget (e.g. ProcessBuilder / Runtime without {{/${/#{/<#/<% delimiters)
 	if (wsExecIn >= 0.75 || dJava >= 0.80) && getChain(ids.sstiExprGadget) == 0 && jndiScore == 0 &&
 		!bytes.Contains(normView, []byte("{{")) && !bytes.Contains(normView, []byte("${")) &&
 		!bytes.Contains(normView, []byte("#{")) && !bytes.Contains(normView, []byte("<#")) && !bytes.Contains(normView, []byte("<%")) {
 		v2[DimPrimTemplateExpr] = 0
 		v2[Dim2xSubSSTIEngine] = 0
 	}
-	// 3. Deserialization gadget carrying callback host or embedded PHP/OS sink (e.g. O:11:"GuzzleGadget":...<?php system(...))
+	// 4. Deserialization gadget carrying callback host or embedded PHP/OS sink (e.g. O:11:"GuzzleGadget":...<?php system(...))
 	if dJava >= 0.80 || dPHPPy >= 0.80 {
 		v2[DimPrimSSRFNetScheme] *= 0.22
 		if dPHPPy >= 0.80 {
@@ -1509,7 +1714,7 @@ func evaluateSegmentVector(
 			}
 		}
 	}
-	// 4. XXE external entity reading local file or metadata URL (SYSTEM "file:///etc/passwd")
+	// 5. XXE external entity reading local file or metadata URL (SYSTEM "file:///etc/passwd")
 	if v2[DimPrimXXEEntity] >= 0.80 && v2[DimPrimPathTraversal] == 0 {
 		v2[DimPrimSensitivePath] *= 0.22
 		v2[DimPrimSSRFNetScheme] *= 0.22
@@ -1520,7 +1725,9 @@ func evaluateSegmentVector(
 		v2[DimPrimXSSTagDOM] *= 0.12
 		v2[DimPrimXSSEventProto] *= 0.12
 		v2[Dim2xSubXSSDOMSink] *= 0.12
-		v2[DimPrimWebShellCode] *= 0.15
+		if wsExecIn < 0.70 {
+			v2[DimPrimWebShellCode] *= 0.15
+		}
 		v2[DimPrimNoSQLLDAP] *= 0.12
 		v2[DimPrimSQLFunc] *= 0.15
 		v2[DimPrimTautology] *= 0.15
@@ -1546,6 +1753,7 @@ func evaluateSegmentVector(
 
 	// Detect verified No-CWE Regular Expressions / Defensive WAF-Suricata-YARA Rules & Benign Config/Log/Operational Text Blocks
 	var regexRuleScore, cfgLogScore float32
+	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
 		regexRuleScore = detectBenignRegexOrRuleText(morphSrc)
 		if regexRuleScore == 0 && ws.cv.hasDecoded && ws.cv.urlEncBytes >= 3 {
@@ -1586,7 +1794,7 @@ func evaluateSegmentVector(
 				v2[DimURLEncodeDensity] *= 0.20
 			}
 			v2[Dim2xSuppressCleanStruct] = 0.98
-		} else {
+		} else if !isRobotsDoc {
 			hasHighConfExploitChain := unionScore >= 0.72 || stackDML >= 0.72 || v2[DimPrimTautology] >= 0.75 ||
 				v2[DimPrimSQLFunc] >= 0.75 || v2[DimPrimPathTraversal] >= 0.65 || v2[DimPrimXSSEventProto] >= 0.72 ||
 				getChain(ids.xssScriptOpen) >= 0.72 || getChain(ids.xssDangerTagSink) >= 0.75 || v2[DimPrimCmdShellMeta] >= 0.72 ||
@@ -1595,9 +1803,13 @@ func evaluateSegmentVector(
 				jwtTamper >= 0.75 || v2[DimPrimNoSQLLDAP] >= 0.75 || v2[DimPrimPromptInj] >= 0.75 ||
 				getChain(ids.ssrfDangerScheme) >= 0.75 || redirScore >= 0.75 || hasHighRiskSSRFTokens(normView)
 			if !hasHighConfExploitChain {
-				cfgLogScore = detectBenignConfigOrLogBlock(morphSrc)
-				if cfgLogScore == 0 && ws.cv.hasDecoded && ws.cv.urlEncBytes >= 3 {
-					cfgLogScore = detectBenignConfigOrLogBlock(normView)
+				if cleanSystemd {
+					cfgLogScore = 0.94
+				} else {
+					cfgLogScore = detectBenignConfigOrLogBlock(morphSrc)
+					if cfgLogScore == 0 && ws.cv.hasDecoded && ws.cv.urlEncBytes >= 3 {
+						cfgLogScore = detectBenignConfigOrLogBlock(normView)
+					}
 				}
 			}
 			if cfgLogScore >= 0.80 {
@@ -1641,6 +1853,59 @@ func evaluateSegmentVector(
 		}
 	}
 
+	// ==================== Group 1E [60..63]: Traffic Context, System Config & Unicode Evasion ====================
+	// Compute pre-recon max exploit score so exploits ALWAYS override scanner/crawler context!
+	var maxExploitPrim float32
+	for d := 24; d <= 39; d++ {
+		if v2[d] > maxExploitPrim {
+			maxExploitPrim = v2[d]
+		}
+	}
+	for d := 64; d <= 75; d++ {
+		if v2[d] > maxExploitPrim {
+			maxExploitPrim = v2[d]
+		}
+	}
+	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
+		if v2[d] > maxExploitPrim {
+			maxExploitPrim = v2[d]
+		}
+	}
+
+	// 61: traffic_recon_scanner (damped when a higher-severity exploit or internal SSRF already fired)
+	reconScore := getChain(ids.reconScanner)
+	if reconScore > 0 {
+		if regexRuleScore >= 0.80 || cfgLogScore >= 0.80 || isCleanMinJS || isCleanSrcCode || outSum.docArticleSignal >= 0.50 {
+			reconScore *= 0.10
+		} else if maxExploitPrim >= 0.70 || v2[DimPrimSSRFNetScheme] >= 0.70 {
+			reconScore *= 0.18
+		}
+	}
+	v2[DimReconScannerSignal] = reconScore
+
+	// 60: traffic_crawler_bot (STRICT ANTI-SMUGGLING GATE: zeroed if any exploit >= 0.45 or recon >= 0.65 fired!)
+	crawlerRaw := maxF32(getChain(ids.crawlerAgent), getChain(ids.crawlerRobots))
+	if crawlerRaw > 0 {
+		if maxExploitPrim >= 0.45 || reconScore >= 0.65 || regexRuleScore >= 0.80 {
+			crawlerRaw = 0
+		}
+	}
+	v2[DimCrawlerBotSignal] = crawlerRaw
+
+	// 62: suppress_config_sys (clean systemd/Nginx/YAML/TOML/log config or OpenAPI relative $ref)
+	if cleanSystemd {
+		v2[DimBenignConfigSysSignal] = 0.94
+	} else if cfgLogScore >= 0.80 {
+		v2[DimBenignConfigSysSignal] = 0.90
+	} else if openAPIRef && maxExploitPrim < 0.35 {
+		v2[DimBenignConfigSysSignal] = 0.88
+	}
+
+	// 63: evasion_unicode_split (IIS fullwidth, 2/3/4-byte overlong UTF-8, %c0%qf/%bg%qf, hex 0x2e, tag/quote split)
+	if ws.cv.evasionUnicodeHits > 0 {
+		v2[DimEvasionUnicodeSplit] = clamp01(float64(ws.cv.evasionUnicodeHits) / 3.0)
+	}
+
 	// ==================== Benign Genre Suppressors [76..81] ====================
 	var maxCorePrim float32
 	for d := 25; d <= 38; d++ {
@@ -1658,6 +1923,9 @@ func evaluateSegmentVector(
 			maxCorePrim = v2[d]
 		}
 	}
+	if reconScore > maxCorePrim {
+		maxCorePrim = reconScore
+	}
 
 	// 77: suppress_minified_js
 	if isCleanMinJS && v2[DimPrimPathTraversal] == 0 && v2[DimPrimSSRFNetScheme] < 0.5 && jndiScore == 0 {
@@ -1665,7 +1933,7 @@ func evaluateSegmentVector(
 		v2[DimNaturalTextLike] *= 0.25
 	}
 	// 78: suppress_source_code
-	if isCleanSrcCode && v2[DimPrimPromptInj] < 0.45 && v2[DimPrimPathTraversal] == 0 && jndiScore == 0 {
+	if isCleanSrcCode && wsExecIn < 0.70 && v2[DimPrimPromptInj] < 0.45 && v2[DimPrimPathTraversal] == 0 && jndiScore == 0 {
 		v2[Dim2xSuppressSourceCode] = clamp01(0.72 + float64(outSum.sourceCodeSignal)*0.28)
 		v2[DimNaturalTextLike] *= 0.25
 	}
@@ -1682,7 +1950,7 @@ func evaluateSegmentVector(
 		}
 	}
 	// 76: suppress_prose
-	if validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
+	if validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
 		v2[DimCommentNullSignal] < 0.25 && v2[Dim2xEvasionPackerObfusc] < 0.30 && v2[Dim2xFormatProtoAnomaly] < 0.30 {
 		decCleanProse := ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0 &&
 			v2[DimNaturalTextLike] >= 0.72 && !bytes.ContainsAny(normView, "<>{}[]|;$`'\"\\")
@@ -1698,7 +1966,7 @@ func evaluateSegmentVector(
 		}
 	}
 	// 80: suppress_safe_uri
-	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && crlfScore < 0.70 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
+	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
 		v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
 		obfSSRF == 0 && !bytes.ContainsAny(normView, "<>'`|") && !bytes.Contains(normView, []byte("${")) && !bytes.Contains(normView, []byte("{{")) {
 		normTrim := bytes.TrimSpace(normView)
@@ -1706,7 +1974,7 @@ func evaluateSegmentVector(
 		normIsCleanPath := len(normTrim) >= 4 && normTrim[0] == '/' && normTrim[1] != '/' && normTrim[1] != '\\' &&
 			bytes.Count(normTrim, []byte("/")) >= 2 && bytes.IndexByte(normTrim, ' ') < 0 && v2[DimPrimSensitivePath] == 0
 		// Allow '@' in URL path/query/fragment (e.g. medium.com/@user, jsdelivr/react@18.2.0, ?email=a@b.com);
-		// suspicious authority '@' spoofing is already caught above by detectBareOpenRedirect / detectObfuscatedURLHostSSRF!
+		// suspicious authority '@' spoofing is already caught above by detectBareOpenRedirect / classifyObfuscatedURLHost!
 		if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !bytes.HasPrefix(normTrim, []byte("//")) {
 			v2[Dim2xSuppressSafeURI] = 0.92
 		} else if isCleanEmailOrTimestamp(normTrim) {
@@ -1736,22 +2004,13 @@ func evaluateSegmentVector(
 			maxSupp = v2[d]
 		}
 	}
-	var maxAtk float32
-	for d := 24; d <= 39; d++ {
-		if v2[d] > maxAtk {
-			maxAtk = v2[d]
-		}
+	if v2[DimCrawlerBotSignal] > maxSupp {
+		maxSupp = v2[DimCrawlerBotSignal]
 	}
-	for d := 64; d <= 75; d++ {
-		if v2[d] > maxAtk {
-			maxAtk = v2[d]
-		}
+	if v2[DimBenignConfigSysSignal] > maxSupp {
+		maxSupp = v2[DimBenignConfigSysSignal]
 	}
-	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-		if v2[d] > maxAtk {
-			maxAtk = v2[d]
-		}
-	}
+	maxAtk := maxF32(maxExploitPrim, reconScore)
 	breakout := math.Max(
 		math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
 		math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
@@ -1769,7 +2028,7 @@ func evaluateSegmentVector(
 		v2[Dim2xShortProbeRisk] = 0.90
 	}
 
-	// ==================== Grey-Box Spectrum [40..47] & Opaque Sketch [48..63] ====================
+	// ==================== Grey-Box Spectrum [40..47] & Opaque Sketch [48..59] ====================
 	if n > 1 {
 		projectSyntaxSpectrum(&trans, n-1, &mergedBigram, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
 	}
@@ -2927,6 +3186,10 @@ func detectBenignConfigOrLogBlockCore(s []byte) float32 {
 			return 0
 		}
 	}
+	// Exclude robots.txt blocks (now dedicated to BenignCrawlerBot via d[60] traffic_crawler_bot)
+	if containsFoldASCII(s, "user-agent:") && (containsFoldASCII(s, "disallow:") || containsFoldASCII(s, "allow:") || containsFoldASCII(s, "crawl-delay:") || containsFoldASCII(s, "sitemap:")) {
+		return 0
+	}
 	if hasActiveExploitInTextBlock(s) {
 		return 0
 	}
@@ -3348,19 +3611,45 @@ func computeNaturalTextLike(src []byte, validUTF8 bool, highBytes, alphas, vowel
 	return 0
 }
 
+var (
+	entropyLog2LUT   [4097]float64
+	entropyCLog2CLUT [4097]float64
+)
+
+func init() {
+	for i := 1; i < len(entropyLog2LUT); i++ {
+		l := math.Log2(float64(i))
+		entropyLog2LUT[i] = l
+		entropyCLog2CLUT[i] = float64(i) * l
+	}
+}
+
 func shannonEntropy(freq *[256]uint16, total int) float64 {
 	if total <= 1 {
 		return 0
 	}
-	inv := 1.0 / float64(total)
-	var h float64
+	var sum float64
 	for i := 0; i < 256; i++ {
-		c := freq[i]
-		if c == 0 {
+		c := int(freq[i])
+		if c <= 1 {
 			continue
 		}
-		p := float64(c) * inv
-		h -= p * math.Log2(p)
+		if c < len(entropyCLog2CLUT) {
+			sum += entropyCLog2CLUT[c]
+		} else {
+			fc := float64(c)
+			sum += fc * math.Log2(fc)
+		}
+	}
+	var log2Tot float64
+	if total < len(entropyLog2LUT) {
+		log2Tot = entropyLog2LUT[total]
+	} else {
+		log2Tot = math.Log2(float64(total))
+	}
+	h := log2Tot - sum/float64(total)
+	if h < 0 {
+		return 0
 	}
 	return h
 }
@@ -3376,12 +3665,34 @@ func computeLocalEntropyJump(src []byte) float32 {
 	if len(src) > 512 {
 		step = len(src) / 32
 	}
+	log2Win := entropyLog2LUT[win]
+	invWin := 1.0 / float64(win)
+	var f [256]uint8
+	var touched [win]byte
 	for start := 0; start+win <= len(src); start += step {
-		var f [256]uint16
+		nt := 0
+		seg := src[start : start+win]
 		for j := 0; j < win; j++ {
-			f[src[start+j]]++
+			b := seg[j]
+			if f[b] == 0 {
+				touched[nt] = b
+				nt++
+			}
+			f[b]++
 		}
-		h := shannonEntropy(&f, win)
+		var sum float64
+		for k := 0; k < nt; k++ {
+			b := touched[k]
+			c := int(f[b])
+			f[b] = 0
+			if c > 1 {
+				sum += entropyCLog2CLUT[c]
+			}
+		}
+		h := log2Win - sum*invWin
+		if h < 0 {
+			h = 0
+		}
 		if h < minH {
 			minH = h
 		}
@@ -3400,15 +3711,16 @@ func fillNgramSketch(buf []byte, dst []float32) {
 		dst[i] = 0
 	}
 	n := len(buf)
-	if n == 0 {
+	nb := uint64(len(dst))
+	if n == 0 || nb == 0 {
 		return
 	}
 	if n < 3 {
 		h := uint64(0x9e3779b97f4a7c15)
 		for i := 0; i < n; i++ {
-			h = (h ^ uint64(toLowerASCII(buf[i]))) * 0xbf58476d1ce4e5b9
+			h = (h ^ uint64(asciiLowerLUT[buf[i]])) * 0xbf58476d1ce4e5b9
 		}
-		b := int(h & 15)
+		b := int(h % nb)
 		if (h>>4)&1 == 0 {
 			dst[b] = 1.0
 		} else {
@@ -3417,25 +3729,25 @@ func fillNgramSketch(buf []byte, dst []float32) {
 		return
 	}
 	for i := 0; i+2 < n; i++ {
-		b0 := uint64(toLowerASCII(buf[i]))
-		b1 := uint64(toLowerASCII(buf[i+1]))
-		b2 := uint64(toLowerASCII(buf[i+2]))
+		b0 := uint64(asciiLowerLUT[buf[i]])
+		b1 := uint64(asciiLowerLUT[buf[i+1]])
+		b2 := uint64(asciiLowerLUT[buf[i+2]])
 		g3 := (b0 << 16) | (b1 << 8) | b2
 		h := (g3 ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
 		h ^= h >> 27
 		h *= 0x94d049bb133111eb
 		h ^= h >> 31
-		bucket := int(h & 15)
+		bucket := int(h % nb)
 		if (h>>5)&1 == 0 {
 			dst[bucket] += 1.0
 		} else {
 			dst[bucket] -= 1.0
 		}
 		if i+3 < n {
-			g4 := (g3 << 8) | uint64(toLowerASCII(buf[i+3]))
+			g4 := (g3 << 8) | uint64(asciiLowerLUT[buf[i+3]])
 			h4 := (g4 ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
 			h4 ^= h4 >> 29
-			b4 := int(h4 & 15)
+			b4 := int(h4 % nb)
 			if (h4>>6)&1 == 0 {
 				dst[b4] += 0.75
 			} else {
