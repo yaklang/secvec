@@ -175,6 +175,7 @@ type uriAuthTrackState struct {
 	spec         *embedRulesSpec
 	active       bool
 	sawProtoSep  bool
+	seededBS     bool
 	n            int
 	authBuf      [256]byte
 	acState      uint16
@@ -190,6 +191,7 @@ type uriAuthTrackState struct {
 func (u *uriAuthTrackState) Reset() {
 	u.active = false
 	u.sawProtoSep = false
+	u.seededBS = false
 	u.n = 0
 	u.acState = 0
 	u.hasInternal = false
@@ -205,10 +207,17 @@ func (u *uriAuthTrackState) seedBackslash() {
 	u.authBuf[0] = '\\'
 	u.n = 1
 	u.hasBackslash = true
+	u.seededBS = true
 }
 
 func (u *uriAuthTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
 	if !u.active {
+		return false
+	}
+	// RFC 8259 JSON-escaped forward slash in "https:\/\/host\/":
+	// after matching "https:\" (seededBS, n==1), an immediate '/' is JSON "\/" not a backslash host.
+	if u.seededBS && u.n == 1 && b == '/' {
+		u.active = false
 		return false
 	}
 	if u.n == 0 && b == '/' {
@@ -301,16 +310,19 @@ func (u *uriAuthTrackState) finish(ctx *ragel.ActionCtx) {
 					break
 				}
 			}
-			if hasInt {
-				bestSSRF = 0.92
-			} else {
-				bestRedir = 0.92
-			}
 			k := 0
 			for k < len(auth) && auth[k] == '\\' {
 				k++
 			}
-			auth = auth[k:]
+			stripped := auth[k:]
+			if hasInt {
+				bestSSRF = 0.92
+			} else if len(stripped) >= 3 && stripped[0] != '*' && hasHostDotOrIdeographicStop(stripped) {
+				// Require a real dot-qualified host after stripping leading backslashes,
+				// avoiding JSON-escaped quotes/slashes (e.g. "//*[@id=\"lede\"]" or "https:\/").
+				bestRedir = 0.92
+			}
+			auth = stripped
 			if len(auth) == 0 {
 				if bestSSRF > 0 {
 					ctx.SetRegMax(r.obfSSRFRisk, int32(math.Round(float64(bestSSRF)*100)))
@@ -885,7 +897,18 @@ func (u *uriRedirTrackState) evalBareOpenRedir(ctx *ragel.ActionCtx, orig []byte
 		}
 		host := rest
 		if sl := findFirstAny2(host, '/', '\\'); sl >= 0 {
+			pathPart := host[sl:]
 			host = host[:sl]
+			// Clean protocol-relative static asset URLs (e.g. //cdn.example.com/pixel.gif or //cdn/style.css)
+			// without userinfo '@', backslash, or triple-slash are benign web assets, not open redirects.
+			if s[1] == '/' && len(s) > 2 && s[2] != '/' && findByte(s, '\\') < 0 && findByte(s, '@') < 0 &&
+				(sliceHasSuffixASCII(pathPart, ".gif") || sliceHasSuffixASCII(pathPart, ".png") ||
+					sliceHasSuffixASCII(pathPart, ".jpg") || sliceHasSuffixASCII(pathPart, ".jpeg") ||
+					sliceHasSuffixASCII(pathPart, ".webp") || sliceHasSuffixASCII(pathPart, ".ico") ||
+					sliceHasSuffixASCII(pathPart, ".css") || sliceHasSuffixASCII(pathPart, ".woff") ||
+					sliceHasSuffixASCII(pathPart, ".woff2")) {
+				return 0
+			}
 		}
 		if hasHostDotOrIdeographicStop(host) {
 			return 92
