@@ -899,6 +899,7 @@ func (u *uriRedirTrackState) evalBareOpenRedir(ctx *ragel.ActionCtx, orig []byte
 	}
 	if s[0] == '/' && len(s) >= 8 &&
 		((s[1] == 0xe3 && s[2] == 0x80 && (s[3] == 0xb5 || s[3] == 0xb1)) ||
+			(s[1] == 0xe3 && s[2] == 0x83 && s[3] == 0xbc) ||
 			(s[1] == 0xef && s[2] == 0xbc && (s[3] == 0x8f || s[3] == 0xbc))) {
 		host := s[4:]
 		if sl := findFirstAny3(host, '/', '?', '#'); sl >= 0 {

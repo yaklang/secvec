@@ -1921,6 +1921,7 @@ func hasHardExploitInCode(
 		return chainActivationScore(sc, hasDec, hasB64, cid, true)
 	}
 	if score(eng.ids.jndiLookup) >= 0.65 ||
+		(score(eng.ids.sstiExprGadget) >= 0.75 && score(eng.ids.sstiReflect) >= 0.70) ||
 		score(eng.ids.webshellPHP) >= 0.65 ||
 		score(eng.ids.webshellExecIn) >= 0.65 {
 		return true

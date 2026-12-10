@@ -2236,3 +2236,49 @@ func TestV025V3CrawlerReconOpenSetAndAudit(t *testing.T) {
 		t.Errorf("expected AuditClusters2x to detect deliberate mislabeled XSS-as-Benign impostor, got 0 impostors")
 	}
 }
+
+func TestV028ModernExploitPrimitivesAndJSONLDGuard(t *testing.T) {
+	pm, err := secvec.DefaultPayloadModel()
+	if err != nil {
+		t.Fatalf("DefaultPayloadModel: %v", err)
+	}
+
+	attacks := []struct {
+		name    string
+		wantAtk bool
+		wantCls string
+		payload string
+	}{
+		{"rsc_flight_deser", true, secvec.ClassDeserialization, `test={"then":"$1:__proto__:then","status":"resolved_model","reason":-1,"_response":{"_prefix":"process.mainModule.require('child_process').execSync('id')"}}`},
+		{"node_serialize_deser", true, secvec.ClassDeserialization, `{"rce":"_$$ND_FUNC$$_function (){require('child_process').exec('id');}()"}`},
+		{"dotnet_binaryformatter", true, secvec.ClassDeserialization, `payload=AAEAAAD/////AQAAAAAAAAAMAgAAAFdTeXN0ZW0uV2luZG93cy5EYXRh`},
+		{"dotnet_jsonnet_gadget", true, secvec.ClassDeserialization, `{"$type":"System.Configuration.Install.AssemblyInstaller, System.Configuration.Install"}`},
+		{"ruby_yaml_deser", true, secvec.ClassDeserialization, "--- !ruby/object:Gem::Installer\ni: x"},
+		{"php_custom_c_deser", true, secvec.ClassDeserialization, `C:11:"ArrayObject":42:{a:1:{s:3:"cmd";s:6:"whoami";}}`},
+		{"php_webshell_in_html", true, secvec.ClassCodeWebShell, "<?php\r\n$o=shell_exec($_POST['cmd']);\r\necho \"<pre><h4>Result</h4><b><font color=red>$o</font></b></pre>\";\r\n?>"},
+		{"node_webshell_execsync", true, secvec.ClassCodeWebShell, `const cp=require('child_process');res.end(cp.execSync(req.query.c).toString())`},
+		{"pg_read_file_sqli", true, secvec.ClassSQLi, `1; SELECT pg_read_file('/etc/passwd');--`},
+		{"mssql_waitfor_plus_sqli", true, secvec.ClassSQLi, `id=1;WAITFOR+DELAY+'0:0:5'--`},
+		{"ssti_reflect_in_code", true, secvec.ClassSSTI, `param={{'a'.getClass().forName('java.lang.Runtime').getRuntime().exec('id').getInputStream()}}`},
+		{"nosql_return_true", true, secvec.ClassNoSQLiLDAPi, `";return(true);var xyz='a`},
+		{"openredir_relaystate", true, secvec.ClassOpenRedirect, `https://idp.example.com/sso/saml?RelayState=///evil.tld/login`},
+		{"openredir_katakana_slash", true, secvec.ClassOpenRedirect, `/ーgoogle.com`},
+		{"openredir_hash_at", true, secvec.ClassOpenRedirect, `http://google.com:80#@www.whitelisteddomain.tld/`},
+		{"ssrf_ip6_localhost", true, secvec.ClassSSRF, `url=http://ip6-localhost:8080/admin`},
+		{"modern_scanner_censys", true, secvec.ClassReconScanner, `User-Agent: Mozilla/5.0 (compatible; CensysInspect/1.1; +https://about.censys.io/)`},
+		{"modern_scanner_httpx", true, secvec.ClassReconScanner, `User-Agent: httpx/1.6.0 (https://github.com/projectdiscovery/httpx)`},
+		{"benign_jsonld_schema_org", false, "", `{"@context":"https://schema.org","@type":"Article","headline":"Go 1.24 Release Notes","author":{"@type":"Person","name":"Alice"}}`},
+		{"benign_oauth2_first_party", false, "", `https://auth.example.com/oauth2/authorize?response_type=code&client_id=web-client&redirect_uri=https://app.example.com/callback&scope=openid`},
+	}
+
+	for _, tc := range attacks {
+		v := secvec.EmbedPayload2xString(tc.payload)
+		p := pm.PredictFast2x(v)
+		if p.IsAttack != tc.wantAtk {
+			t.Errorf("[%s] IsAttack=%v want=%v (pred=%s conf=%.3f atkProb=%.3f)", tc.name, p.IsAttack, tc.wantAtk, p.Label, p.Confidence, p.AttackProb)
+		}
+		if tc.wantCls != "" && p.Label != tc.wantCls {
+			t.Logf("[%s] note: detected attack as %s (want exact %s, atkProb=%.3f)", tc.name, p.Label, tc.wantCls, p.AttackProb)
+		}
+	}
+}

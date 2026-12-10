@@ -851,6 +851,10 @@ func evaluateSegmentVector(
 	flagTmplAngleDelims := hasRawOrDecFlag(ws.sc, decViewActive, flags.tmplAngleDelims)
 	flagPHPOpenTag := hasRawOrDecFlag(ws.sc, decViewActive, flags.phpOpenTag)
 	flagJavaDeserTok := hasRawOrDecFlag(ws.sc, decViewActive, flags.javaDeserTok)
+	flagHardJavaSorted := hasRawOrDecFlag(ws.sc, decViewActive, flags.hardJavaSorted)
+	flagHardFastjsonPkg := hasRawOrDecFlag(ws.sc, decViewActive, flags.hardFastjsonPkg)
+	flagJSONLDSchemaOrg := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsonLDSchemaOrg)
+	flagJSONLDContext := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsonLDContext)
 	flagW3CDTD := hasRawOrDecFlag(ws.sc, decViewActive, flags.w3cDTD)
 	flagXXEActive := hasRawOrDecFlag(ws.sc, decViewActive, flags.xxeActive)
 
@@ -943,7 +947,9 @@ func evaluateSegmentVector(
 	}
 	errSysScore := getChain(ids.sqlErrorSys)
 	v2[DimPrimSQLFunc] = maxF32(timeScore, errSysScore)
-	v2[Dim2xSubSQLiTimeError] = clamp01(math.Max(float64(timeScore), float64(errSysScore)*0.92))
+	// Orthogonalize dim[65] (time-blind + ORDER BY probe SQLi) from dim[25] (combined time + error/metadata SQLi)
+	// to eliminate the r=0.999 collinearity discovered in the 88d feature audit while keeping 64d prefix intact.
+	v2[Dim2xSubSQLiTimeError] = maxF32(timeScore, orderByProbe)
 
 	// 26: prim_tautology
 	tautRaw := maxF32(getChain(ids.sqlQuoteTaut), getChain(ids.sqlBareTaut))
@@ -1201,8 +1207,12 @@ func evaluateSegmentVector(
 	if dJava < 0.94 && flagJavaSerMagic {
 		dJava = 0.94
 	}
+	// JSON-LD FP guard: Schema.org / W3C linked-data blocks use "@context" + "@type" without Java/Fastjson/modern gadgets.
+	if dJava > 0 && flagJSONLDContext && flagJSONLDSchemaOrg && !flagJavaSerMagic && !flagHardJavaSorted && !flagHardFastjsonPkg {
+		dJava = 0
+	}
 	if dJava > 0 && v2[Dim2xSubSSTIEngine] >= 0.85 &&
-		flagTmplDelims && !flagJavaDeserTok {
+		flagTmplDelims && !flagJavaDeserTok && !flagHardJavaSorted {
 		dJava *= 0.18
 	}
 	dPHPPy := getChain(ids.deserPHPPy)
@@ -1262,7 +1272,7 @@ func evaluateSegmentVector(
 	// Cross-family primitive disambiguation:
 	if v2[DimPrimCmdShellMeta] >= 0.65 || cmdUnix >= 0.70 || cmdWin >= 0.70 {
 		if v2[DimPrimPathTraversal] == 0 {
-			v2[DimPrimSensitivePath] *= 0.20
+			v2[DimPrimSensitivePath] *= 0.12
 		}
 		if rawOnly && st.Freq[':'] == 0 {
 			v2[DimPrimSSRFNetScheme] *= 0.18
@@ -1304,6 +1314,7 @@ func evaluateSegmentVector(
 		}
 		v2[DimPrimNoSQLLDAP] *= 0.12
 		v2[DimPrimSQLFunc] *= 0.15
+		v2[Dim2xSubSQLiTimeError] *= 0.15
 		v2[DimPrimTautology] *= 0.15
 		v2[DimPrimTemplateExpr] *= 0.15
 		v2[Dim2xSubSSTIEngine] *= 0.15
@@ -1323,7 +1334,7 @@ func evaluateSegmentVector(
 			v2[DimPrimSSRFNetScheme] *= 0.15
 			v2[Dim2xSubURLAuthorityRisk] *= 0.15
 		}
-		if v2[DimPrimDeserMagic] > 0 && !flagJavaSerMagic {
+		if v2[DimPrimDeserMagic] > 0 && !flagJavaSerMagic && !flagHardJavaSorted {
 			ro0abTr := ragel.TrackRaw
 			if !rawOnly {
 				ro0abTr = ragel.TrackDecoded
@@ -1476,6 +1487,9 @@ func evaluateSegmentVector(
 		}
 	}
 	v2[DimCrawlerBotSignal] = crawlerRaw
+	if crawlerRaw >= 0.70 && crlfScore < 0.70 {
+		v2[DimWeirdWhitespace] *= 0.15
+	}
 
 	if cleanSystemd {
 		v2[DimBenignConfigSysSignal] = 0.94
@@ -1511,12 +1525,12 @@ func evaluateSegmentVector(
 	}
 
 	// 77: suppress_minified_js
-	if isCleanMinJS && v2[DimPrimPathTraversal] == 0 && v2[DimPrimSSRFNetScheme] < 0.5 && jndiScore == 0 {
+	if isCleanMinJS && wsExecIn < 0.70 && !flagHardJavaSorted && v2[DimPrimPathTraversal] == 0 && v2[DimPrimSSRFNetScheme] < 0.5 && jndiScore == 0 && !(getChain(ids.sstiExprGadget) >= 0.75 && getChain(ids.sstiReflect) >= 0.70) {
 		v2[Dim2xSuppressMinifiedJS] = clamp01(0.72 + float64(outSum.minJSSignal)*0.28)
 		v2[DimNaturalTextLike] *= 0.25
 	}
 	// 78: suppress_source_code
-	if isCleanSrcCode && wsExecIn < 0.70 && v2[DimPrimPromptInj] < 0.45 && v2[DimPrimPathTraversal] < 0.35 && jndiScore == 0 {
+	if isCleanSrcCode && wsExecIn < 0.70 && !flagHardJavaSorted && v2[DimPrimPromptInj] < 0.45 && v2[DimPrimPathTraversal] < 0.35 && jndiScore == 0 && !(getChain(ids.sstiExprGadget) >= 0.75 && getChain(ids.sstiReflect) >= 0.70) {
 		v2[Dim2xSuppressSourceCode] = clamp01(0.72 + float64(outSum.sourceCodeSignal)*0.28)
 		v2[DimNaturalTextLike] *= 0.25
 	}
@@ -1528,6 +1542,7 @@ func evaluateSegmentVector(
 			v2[Dim2xSuppressProse] = 0.88
 		} else if outSum.docArticleSignal >= 0.50 && v2[DimPrimXSSEventProto] == 0 && v2[DimPrimXXEEntity] == 0 &&
 			getChain(ids.xssDangerTagSink) < 0.70 && getChain(ids.xssScriptOpen) == 0 &&
+			wsExecIn < 0.70 && getChain(ids.webshellPHP) < 0.70 && dJava < 0.75 && dPHPPy < 0.75 &&
 			(v2[DimNaturalTextLike] >= 0.30 || st.Freq['\n'] >= 2 || (!rawOnly && st.NormNewlines >= 2) || outSum.docArticleSignal >= 0.72) {
 			v2[Dim2xSuppressArticleHTML] = clamp01(0.76 + float64(outSum.docArticleSignal)*0.22)
 		}

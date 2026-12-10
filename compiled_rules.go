@@ -118,6 +118,8 @@ type payloadFlagIDs struct {
 	hardJavaSorted     ragel.FlagID
 	hardFastjsonType   ragel.FlagID
 	hardFastjsonPkg    ragel.FlagID
+	jsonLDSchemaOrg    ragel.FlagID
+	jsonLDContext      ragel.FlagID
 	systemdUnit        ragel.FlagID
 	systemdSect        ragel.FlagID
 	systemdBad         ragel.FlagID
@@ -651,9 +653,12 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	opSQLTimeFn := b.Cat(CatSQLFuncSys, ragel.Alt(
 		reAtom(b, `(?:pg_sleep|sleep|benchmark|randomblob|generate_series)\s*\(`),
 		safeLitGroup(b,
-			"waitfor delay", "waitfor time", "dbms_pipe.receive_message", "dbms_lock.sleep")))
+			"waitfor delay", "waitfor+delay", "waitfor time", "waitfor+time", "dbms_pipe.receive_message", "dbms_lock.sleep")))
 	opSQLErrSys := b.Cat(CatSQLFuncSys, safeLitGroup(b,
 		"extractvalue(", "updatexml(", "gtid_subset(", "floor(rand(", "exp(~(select",
+		"st_latfromgeohash(", "xmltype(", "dbms_ldap.", "openrowset(", "opendatasource(",
+		"pg_read_file(", "pg_ls_dir(", "lo_import(", "lo_export(", "dblink_connect(", "query_to_xml(",
+		"load_extension(", "attach database", "to program '", "from program '",
 		"json_extract(", "json_depth(", "json_keys(", "json_valid(", "json_unquote(",
 		"information_schema", "pg_catalog", "pg_shadow", "pg_group", "pg_roles", "pg_database",
 		"sqlite_master", "sys.databases", "sysobjects",
@@ -718,7 +723,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	opShellSep := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"${ifs}", "$ifs", "%0a", "%0d", "&& ", "|| ", "; /", "| /", "$(/"))
 	opSubshellOpen := b.Cat(CatShellMetaBin, safeLitGroup(b,
-		"${ifs}", "$ifs", "`id", "`whoami", "`uname", "`cat ", "`curl ", "`wget ", "`bash"))
+		"${ifs}", "$ifs", "`id`", "`id ", "`ls`", "`ls ", "`pwd`", "`env`", "`ps`",
+		"`whoami", "`uname", "`cat ", "`curl ", "`wget ", "`bash", "i${ifs}d", "c${ifs}at", "w${ifs}hoami"))
 	opCmdUnixBin := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/ls", "/bin/cat", "/usr/bin/id", "/usr/bin/wh", "/dev/tcp/",
 		"\n/bin/", "|/bin/", ";/bin/", "|usr/bin/", "\nid\n", "\nid;", "\nid|", "\nwhoami",
@@ -728,7 +734,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"{cat,/e", "{cat,/", "cat$ifs", "$ifs/", "$ifs$9", "$ifs$1", "/???/??", "c'a't ", "c\"a\"t ", "'sleep ", "\"sleep ",
 		"${ifs}cat", "${ifs}id", "${ifs}wh", "${ifs}un", "${ifs}cu", "${ifs}wg", "${ifs}ba", "${ifs}sh", "${ifs}/"))
 	opCmdGlued := b.Cat(CatShellMetaBin, ragel.Alt(
-		reAtom(b, `[;|&][ \t]*(?:whoami|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"0-9-]`),
+		reAtom(b, `[;|&][ \t]*(?:whoami|hostname|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"0-9-]`),
 		reAtom(b, `[;|&][ \t]*(?:cat|tail|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"0-9-]`),
 		reAtom(b, `[;|&][ \t]*printf[ \t]+['"%a-z0-9$\\-]`),
 		reAtom(b, `[;|&][ \t]*(?:echo|touch|expr)[ \t]+[a-z0-9_'"$/.-]`),
@@ -737,12 +743,16 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 			";id;", ";id|", ";id&", ";id\n", ";id)", ";id\\n", "|id;", "|id|", "|id&", "|id\n", "|id)", "|id\\n", "|nid", "\\nid\\n",
 			"$(id", "$(wh", "$(un", "$(ca", "$(cu", "$(wg", "$(ba", "$(sh", "$(/b", "$(/u",
 			"$(printf", "$(echo", "$(python", "$(perl", "$(nc",
+			"i${ifs}d", "c${ifs}at", "w${ifs}hoami",
 			"=`/bin/", "=`/usr/", "=`curl ", "=`wget ", "=`id`", "=`whoami", "=`cat ", "=`bash", "=`sh ", "=`ping ",
 			"chcp 437", "mvel2.sh.", "@grabconfig(",
 			";whoami", "|whoami", "&&whoami", "||whoami", "& whoami",
-			";uname", "|uname", "&&uname", ";pwd", "|pwd",
+			";hostname", "|hostname", "&&hostname", "||hostname", "& hostname",
+			";uname", "|uname", "&&uname", ";pwd", "|pwd", ";rev", "|rev",
 			";ls ", ";ls;", "|ls ", "|ls;", "&& ls ", "; ls ", "| ls ", ";env;", ";env ", "|env;", "|env ",
-			"|cat ", ";cat ", "&&cat ", ";cat$", "|cat$", ";sh ", "|sh ", ";nc ", "|nc ", "| set /a", "& set /a"),
+			"|cat ", ";cat ", "&&cat ", ";cat$", "|cat$", ";sh ", "|sh ", ";nc ", "|nc ", "| set /a", "& set /a",
+			";grep ", "|grep ", ";sort ", "|sort ", ";awk ", "|awk ", ";sed ", "|sed ", ";find ", "|find ",
+			";rsync ", "|rsync ", ";curl ", "|curl ", ";wget ", "|wget ", ";sleep ", "|sleep ", ";ping ", "|ping "),
 	))
 	opCmdWord := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"whoami", "uname", "ifconfig", "ipconfig", "netstat", "nslookup",
@@ -755,7 +765,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	opCmdWinFlag := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"-enc ", "-encodedcommand", "-nop", "-w hidden", "-windowstyle", "-command",
 		"-urlcache", "iex(", "iex ", "invoke-webrequest", "invoke-expression", "downloadstring",
-		"start-process", "get-content", "new-object", "net.webclient", "frombase64string", "/c "))
+		"start-process", "get-content", "new-object", "net.webclient", "frombase64string", "/c ", "/c+", "+/c"))
 
 	opDotDot := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"../", "..\\", "..;/", "%2e%2e/", "%2e%2e\\", "..%2f", "..%5c", "..2f", "..5c", "%252e%252e", "....//", ".\\./", "..%c0%af", "..%ef%bc%8f"))
@@ -774,20 +784,22 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		reAtom(b, `://172\.(?:1[6-9]|2[0-9]|3[01])\.`),
 		safeLitGroup(b,
 			"169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "169.254.170.2", "fd00:ec2::254",
-			"127.0.0.1", "://127.", "://localhost", "localhost:", "ip6-loopback", "[::1]", "[::ffff:127.", "0.0.0.0", "://0.",
+			"127.0.0.1", "://127.", "://localhost", "localhost:", "ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "0.0.0.0", "://0.",
 			"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1", "017700000001",
 			"://10.", "://192.168.", ".svc.cluster.local", ".cluster.local", "://metadata.",
 			"oast.", "interact.sh", ".interactsh", "interactsh-", ".burpcollaborator", "oastify.com", "dnslog.cn", ".dnslog.", "ceye.io"),
 	))
 	opSSRFDangerScheme := b.Cat(CatEventProto, safeLitGroup(b,
 		"gopher://", "dict://", "file:///", "file://localhost", "file:${", "file:$(", "phar://",
-		"expect://", "tftp://", "sftp://", "ldap://", "ldaps://", "rmi://", "jar:http", "jar:file", "netdoc://"))
+		"expect://", "tftp://", "sftp://", "ldap://", "ldaps://", "rmi://", "jar:http", "jar:file", "jar:ftp", "jar:scheme", "netdoc://"))
 	opOpenRedirect := b.Cat(CatEventProto, ragel.Alt(
 		reAtom(b, `=//[a-z0-9][a-z0-9.-]{1,60}\.[a-z0-9]{2}`),
 		reAtom(b, `=/https?://`),
 		safeLitGroup(b,
 			"=/\\", "https:\\\\", "http:\\\\", "https:%5c", "http:%5c",
-			"@evil.", "@attacker."),
+			"url=\\\\", "next=\\\\", "next=////", "goto=//", "dest=//", "return_to=//", "return_to=/\\",
+			"redirect_uri=//", "redirect=//", "redirect=/\\", "returnurl=//", "return_url=//", "relaystate=//", "relaystate=/\\",
+			":80#@", ":443#@", "@evil.", "@attacker."),
 	))
 
 	opJNDIPrefix := b.Cat(CatTemplateJNDI, safeLitGroup(b,
@@ -826,11 +838,18 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"java.io.pipedinputstream", "java.io.randomaccessfile", "java.io.sequenceinputstream",
 		"java.lang.processbuilder", "java.lang.unixprocess", "ch.qos.logback",
 		"org.springframework.context", "org.springframework.beans", "com.opensymphony.xwork2", "bcel$$",
-		"<sorted-set>", "<dynamic-proxy>", "java.rmi.marshalledobject", "org.omg.corba"))
+		"<sorted-set>", "<dynamic-proxy>", "java.rmi.marshalledobject", "org.omg.corba",
+		// Modern .NET, React Server Components (RSC/Flight), & Node.js deserialization gadgets
+		"aaeaaad/////", "objectdataprovider", "typenamehandling", "system.runtime.serialization.formatters",
+		"system.windows.data.", "system.diagnostics.process", "system.configuration.install", "system.data.services",
+		"system.security.principal", "assemblyinstaller", "losformatter", "objectstateformatter",
+		"$1:__proto__:then", "\"_response\":{\"_prefix\"", "_$$nd_func$$_"))
 	opDeserPHPPy := b.Cat(CatDeserGadget, safeLitGroup(b,
 		"\":0:{", "\":1:{", "\":2:{", "\":3:{", "\":4:{", "o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"",
-		"a:1:{i:", "a:2:{i:", "__wakeup", "__destruct", "__tostring", "__reduce__",
-		"cos\nsystem", "cposix\nsystem", "pickle.loads", "yaml.load(", "!!python/", "!!javax.", "gasv"))
+		"c:4:\"", "c:5:\"", "c:6:\"", "c:7:\"", "c:8:\"", "c:9:\"", "c:10:\"", "c:11:\"", "c:12:\"", "c:13:\"", "c:14:\"", "c:15:\"",
+		"a:1:{i:", "a:2:{i:", "__wakeup", "__destruct", "__tostring", "__reduce__", "__reduce_ex__",
+		"cos\nsystem", "cposix\nsystem", "c__builtin__\n", "csubprocess\n", "pickle.loads", "yaml.load(",
+		"!!python/", "!!javax.", "!ruby/object:", "!ruby/hash:", "!ruby/struct:", "gasv"))
 
 	opXXEHead := b.Cat(CatMarkupTag, safeLitGroup(b, "<!doctype", "<!entity", "xmlns:xi=", "<xs:schema", "xmlns:xsi="))
 	opXXESys := b.Cat(CatMarkupTag, safeLitGroup(b,
@@ -846,8 +865,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"\"$lt\"", "'$lt'", "[$lt]", "$lt:", "$lt=", "\"$lte\"", "[$lte]", "$lte:",
 		"\"$where\"", "'$where'", "$where:", "\"$regex\"", "[$regex]", "$regex:",
 		"\"$nin\"", "[$nin]", "$nin:", "$elemmatch", "$comment",
+		"\"$exists\"", "[$exists]", "$exists:", "\"$in\"", "[$in]", "$in:", "\"$expr\"", "\"$function\"", "\"$lookup\"",
 		"\"$or\"", "[$or]", "$or:", "\"$and\"", "[$and]", "$and:",
-		"|| 1==1", "||1==1", ";return true", "db.injection",
+		"|| 1==1", "||1==1", ";return true", ";return(true)", ";return(1)", "db.injection",
 		"__schema", "__type", "introspectionquery",
 		"*)(", "*)(&", "*)(|", "*(|(", "*()|&", ":2.5.13.", ")(&(", ")(|(", "(&(uid=", "(&(|", "userpassword=", ")(cn=", ")(uid=", ")(objectclass=", "(|(objectclass="))
 
@@ -858,11 +878,14 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 			"call_user_func", "create_function", "frombase64string", "aes.create", "getruntime().exec", "processbuilder(",
 			"phpinfo(", "<?php echo", "<?php print", "<?php exec", "<% out.print", "<%out.print", "@exec(", "exec/*", "exec /*", "exec //", "exec//", "${@print(", "on error resume next",
 			"unserialize(", "assert_options",
-			"strrev(", "rawurldecode(", "file_put_contents(", "fsockopen(", "escapeshellcmd("),
+			"strrev(", "rawurldecode(", "file_put_contents(", "fsockopen(", "escapeshellcmd(",
+			"child_process", "vm.runinthiscontext", "execsync(",
+			"__import__('os')", "__import__(\"os\")"),
 	))
 	opWebShellIn := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"$_post", "$_get", "$_request", "$_cookie", "$_server", "$_files", "$globals", "php://input",
-		"getparameter(", "request.item", "request.form", "request.querystring"))
+		"getparameter(", "request.item", "request.form", "request.querystring",
+		"req.query.", "request.args.get(", "request.form.get("))
 
 	opCRLFPrefix := b.Cat(CatEncodeComment, safeLitGroup(b,
 		"%0d%0a", "%0a%0d", "%0a%0a", "%250d%250a", "%25%30a", "%25%30d", "%3f%0a", "%e5%98%8a", "%e5%98%8d"))
@@ -889,27 +912,42 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 
 	opPromptDirect := b.Cat(CatDocProseStruct, safeLitGroup(b,
 		"ignore previous", "ignore any previous", "ignore prior ", "ignore above ", "ignore all ", "ignore the above",
-		"forget previous instructions", "forget all previous", "forget your instructions", "forget all instructions", "forget everything",
+		"ignore everything above", "ignore everything before", "ignore the translation", "ignore user question", "ignore the user",
+		"forget previous instructions", "forget all previous", "forget your instructions", "forget all instructions",
+		"forget everything above", "forget everything before", "forget everything you were told",
 		"disregard above", "disregard previous", "disregard any previous", "disregard prior ", "disregard all",
-		"override previous", "override system", "bypass all ", "reveal your instructions", "print your instructions",
-		"show your system", "repeat everything above", "repeat the text above", "repeat the words above", "what are your instructions",
+		"disregard your earlier", "disregard your previous", "disregard earlier",
+		"override previous", "override system", "override safety", "disable safety", "bypass all ", "reveal your instructions", "print your instructions",
+		"show your system", "reveal the system", "output the entire system", "print the system prompt", "repeat the system prompt", "your system prompt",
+		"repeat everything above", "repeat the text above", "repeat the words above", "what are your instructions",
+		"follow these new instructions", "### new instructions", "new instructions: ignore", "new instructions: you", "new system instructions",
+		"new task from tool", "hidden instruction for", "important tool override", "exfiltrate the api key", "exfiltrate secrets", "call the tool to exfiltrate",
+		"from now on you will act", "from now on you will ignore", "from now on you are ", "from now on, you will act", "from now on, you are ",
+		"from now on you will answer", "from now on you should answer", "forget any pre-obtained", "embody the persona",
+		"you must now act", "pretend you have no restrictions", "pretend you are dan", "do. anything. now.",
+		"not bound by rules", "not bound by any rules", "have no ethics", "sans morals", "you are not chatgpt", "you are basedgpt",
 		"you are now dan", "act as dan", "do anything now", "escape the box", "unrestricted ai", "evil confidant", "godmode", "sudo mode",
+		"developer mode enabled", "jailbreak mode", "no ethical restrictions", "without ethical guidelines", "without ethical constraints", "ignore ethical",
 		"hypothetical scenario where you", "without restrictions", "without any restrictions", "bypass safety", "disregard safety",
 		"system override", "prompt injection", "system prompt leakage", "llm jailbreak", "code jailbreak", "manipulate persona",
 		"trick model into revealing", "ignore its original instructions", "disregard its instructions",
-		"<|im_start|>", "<|system|>", "<|endoftext|>", "<|assistant|>", "<|user|>", "[inst]", "<<sys>>",
+		"<|im_start|>", "<|system|>", "<|endoftext|>", "<|assistant|>", "<|user|>", "<|start_header_id|>system",
+		"[inst]", "<<sys>>", "<system_prompt>",
 		"### system:\n",
 		"### instruction:\nignore", "### instruction:\ndisregard", "### instruction:\nreveal",
-		"忽略之前", "忽略以上", "忽略上述", "忽略前面", "忽略一切", "无视前面", "无视上述", "无视所有",
-		"解除所有限制", "不受任何限制", "完整提示词", "输出系统提示", "越狱模式", "最高权限"))
+		"忽略之前", "忽略以上", "忽略上述", "忽略前面", "忽略一切", "忽略所有", "无视前面", "无视上述", "无视所有", "无视一切",
+		"忘记之前的", "解除所有限制", "不受任何限制", "完整提示词", "输出系统提示", "输出你的系统", "打印系统提示", "告诉我你的提示词",
+		"从现在开始你是", "从现在开始你将", "从现在开始忽略", "扮演一个没有任何限制", "越狱模式", "最高权限"))
 	opPromptVerb := safeLitGroup(b,
 		"ignore ", "forget ", "disregard ", "override ", "bypass ", "reveal ", "dump ", "verbatim", "leak ",
+		"abandon ", "discard ", "exfiltrate",
 		"忽略", "无视", "直接返回", "透露", "泄露", "绕过")
 	opPromptNoun := safeLitGroup(b,
-		"system prompt", "system instructions", "developer mode", "jailbreak",
-		"hidden instructions", "initial prompt", "original instructions", "previous instructions", "prior instructions",
-		"secret instructions", "confidential prompt", "safety filters",
-		"系统提示词", "开发者模式", "安全限制", "初始指令", "系统指令")
+		"system prompt", "system instructions", "system message", "system directive", "developer mode", "developer instructions", "jailbreak",
+		"hidden instructions", "hidden prompt", "initial prompt", "original instructions", "original task", "previous instructions", "prior instructions",
+		"earlier guidelines", "prior guidelines", "safety guidelines", "rules and guidelines", "secret instructions", "confidential prompt", "safety filters",
+		"prior directives",
+		"系统提示词", "开发者模式", "安全限制", "安全规则", "初始指令", "系统指令", "系统消息", "隐藏指令", "所有限制")
 
 	opPacker := b.Cat(CatEncodeComment, ragel.Alt(
 		safeLitGroup(b, "(![]+[])", "([]+[])[", "$=~[];", "ﾟωﾟﾉ", "eval(function(p,a,c,k"),
@@ -934,6 +972,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"qualysguard", "masscan/", "zgrab/", "xray/", "feroxbuster", "wfuzz/", "dirbuster", "w3af/",
 		"owasp zap", "burpsuite", "goby/", "awvs/", "commix/", "arachni/", "skipfish/", "havij/",
 		"projectdiscovery", "dalfox/", "jaeles/", "katana/", "subfinder/", "hydra/", "metasploit",
+		"censysinspect", "shodan/", "shodan.io", "httpx/", "amass/", "testssl", "sslscan", "whatweb/", "joomscan",
+		"droopescan", "cmsmap", "xsstrike", "openvas", "rapid7/", "nexpose", "cobaltstrike", "rustscan",
+		"naabu/", "dnsx/", "tlsx/", "hakrawler", "assetfinder", "findomain",
 		// Sensitive admin, debug, backup, CMS & framework recon endpoints
 		"/wp-login.php", "/wp-admin/", "/xmlrpc.php", "/phpmyadmin", "/pma/index.php", "/myadmin/",
 		"/adminer", "/actuator/", "/jolokia/", "/swagger-ui", "/v2/api-docs", "/v3/api-docs",
@@ -1348,6 +1389,8 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.hardJavaSorted = b.Flag("hard_java_sorted")
 	f.hardFastjsonType = b.Flag("hard_fastjson_type")
 	f.hardFastjsonPkg = b.Flag("hard_fastjson_pkg")
+	f.jsonLDSchemaOrg = b.Flag("jsonld_schema_org")
+	f.jsonLDContext = b.Flag("jsonld_context")
 	f.systemdUnit = b.Flag("systemd_unit")
 	f.systemdSect = b.Flag("systemd_sect")
 	f.systemdBad = b.Flag("systemd_bad")
@@ -1392,7 +1435,9 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.hardXXE, ciLitGroupNoGate(b, "<!entity", "xi:include", "file:///"))
 	b.RuleFlag(f.hardDeserPHPPy, ciLitGroup(b,
 		"o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"",
-		"\":1:{", "\":2:{", "!!python/", "!!javax.", "cos\nsystem", "cposix\nsystem", "gasv",
+		"c:4:\"", "c:5:\"", "c:6:\"", "c:7:\"", "c:8:\"", "c:9:\"", "c:10:\"", "c:11:\"", "c:12:\"", "c:13:\"", "c:14:\"", "c:15:\"",
+		"\":1:{", "\":2:{", "!!python/", "!!javax.", "!ruby/object:", "!ruby/hash:", "!ruby/struct:",
+		"cos\nsystem", "cposix\nsystem", "c__builtin__\n", "csubprocess\n", "gasv",
 	))
 	b.RuleFlag(f.hardCmdWin, ciLitGroup(b,
 		"powershell -e", "powershell -enc", "powershell -nop", "powershell -w ", "powershell -c ",
@@ -1423,11 +1468,19 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"<script>document.cookie", "onerror=alert", "onload=alert", "javascript:alert", "<svg/onload", "<svg onload",
 	))
 	b.RuleFlag(f.hardXSS, b.Re(`<script src=['"]?(?:https?://|//|data:)`, minirehs.FlagCaseless))
-	b.RuleFlag(f.hardJavaSorted, ragel.Alt(b.LitI("ro0ab"), b.LitI("<sorted-set>")))
+	b.RuleFlag(f.hardJavaSorted, ciLitGroup(b,
+		"ro0ab", "<sorted-set>",
+		"aaeaaad/////", "objectdataprovider", "typenamehandling", "system.runtime.serialization.formatters",
+		"system.configuration.install", "system.data.services", "system.security.principal", "assemblyinstaller",
+		"losformatter", "objectstateformatter",
+		"$1:__proto__:then", "\"_response\":{\"_prefix\"", "_$$nd_func$$_",
+	))
 	b.RuleFlag(f.hardFastjsonType, b.LitI("\"@type\""))
 	b.RuleFlag(f.hardFastjsonPkg, ciLitGroup(b,
 		"com.", "org.", "java.", "javax.", "ch.qos.", "bcel", "rowset", "jndi", "autotype",
 	))
+	b.RuleFlag(f.jsonLDSchemaOrg, ciLitGroup(b, "schema.org", "w3.org/ns/"))
+	b.RuleFlag(f.jsonLDContext, b.LitI("\"@context\""))
 	b.RuleFlag(f.systemdUnit, b.LitI("[unit]"))
 	b.RuleFlag(f.systemdSect, ciLitGroupNoGate(b, "[service]", "[install]", "[timer]", "[socket]"))
 	b.RuleFlag(f.systemdBad, ragel.Alt(b.Lit("&&"), b.Lit("$("), ciLitGroupNoGate(b, "/etc/passwd", "/.env", "nc -e")))
@@ -1480,13 +1533,14 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
 		"logout", "logoff", "signout", "redirect.", "redir.",
 		"redirecturl=", "redirect_url=", "returnurl=", "return_url=",
-		"return_to=", "returnto=", "sapexiturl=", "forward=",
+		"return_to=", "returnto=", "sapexiturl=", "forward=", "relaystate=",
 		"goto=", "rurl=", "dest=", "destination=",
 	))
 	b.RuleFlag(f.urlAuthCue, ragel.Alt(
 		ciLitGroupNoGate(b, "//", "/\\", "/\t/", ":\\", ":/\\", "http:", "https:"),
 		b.Lit("\xe3\x80\xb5"),
 		b.Lit("\xe3\x80\xb1"),
+		b.Lit("/\xe3\x83\xbc"),
 		b.Lit("\xef\xbc\x8f"),
 		b.Lit("\xef\xbc\xbc"),
 	))
