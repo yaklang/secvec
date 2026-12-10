@@ -777,14 +777,16 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"win.ini", "boot.ini", "c:\\windows", "c:/windows", "php.ini", "my.cnf", "httpd.conf", "nginx.conf",
 		"\\::1\\", "\\127.0.0.1\\", "\\c$\\", "\\admin$\\", "ntuser.dat", "inetsrv\\metabase", "inetsrv/metabase",
 		"system32\\drivers\\etc", "system32/drivers/etc", "web.xml", "web.config", "web-inf/", "meta-inf/",
-		"/.env", ".git/config", ".git/head", "id_rsa", "authorized_keys", ".bash_history",
+		"/.env", "/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg",
+		"id_rsa", "authorized_keys", ".bash_history",
 		"wp-config.php", "application.properties", "meta-data/"))
 
 	opSSRFTarget := b.Cat(CatEventProto, ragel.Alt(
 		reAtom(b, `://172\.(?:1[6-9]|2[0-9]|3[01])\.`),
+		reAtom(b, `(?:^|[^0-9./])(?:0\.0\.0\.0|127\.0\.0\.1)(?:[^0-9.]|$)`),
 		safeLitGroup(b,
 			"169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "169.254.170.2", "fd00:ec2::254",
-			"127.0.0.1", "://127.", "://localhost", "localhost:", "ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "0.0.0.0", "://0.",
+			"://127.", "//127.0.0.1", "://localhost", "localhost:", "ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "://0.0.0.0", "//0.0.0.0", "://0.",
 			"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1", "017700000001",
 			"://10.", "://192.168.", ".svc.cluster.local", ".cluster.local", "://metadata.",
 			"oast.", "interact.sh", ".interactsh", "interactsh-", ".burpcollaborator", "oastify.com", "dnslog.cn", ".dnslog.", "ceye.io"),
@@ -967,7 +969,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 
 	opReconScanner := b.Cat(CatEventProto, safeLitGroup(b,
 		// Security scanner UAs & fingerprints
-		"sqlmap", "nuclei/", "nuclei - ", "nikto/", "nmap scripting", "fuzz faster u fool", "ffuf/",
+		"sqlmap", "nuclei/", "nuclei - ", "nuclei_probe=", "nikto/", "nmap scripting", "fuzz faster u fool", "ffuf/",
 		"gobuster", "dirsearch", "wpscan", "acunetix", "netsparker", "invicti/", "appscan", "nessus/",
 		"qualysguard", "masscan/", "zgrab/", "xray/", "feroxbuster", "wfuzz/", "dirbuster", "w3af/",
 		"owasp zap", "burpsuite", "goby/", "awvs/", "commix/", "arachni/", "skipfish/", "havij/",
@@ -1507,12 +1509,15 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"interact.sh", "interactsh", "burpcollaborator", "dnslog.cn", ".dnslog.", "ceye.io",
 		"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1",
 	))
-	b.RuleFlag(f.internalSSRFHost, ciLitGroupNoGate(b,
-		"169.254.", "100.100.100.200", "metadata.google", "metadata.goog", "://metadata.",
-		"fd00:ec2::254", "127.0.0.1", "://127.", "://localhost", "localhost:",
-		"ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "0.0.0.0", "://0.",
-		"0x7f", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1", "017700000001",
-		"://10.", "://192.168.", ".svc.cluster.local", ".cluster.local",
+	b.RuleFlag(f.internalSSRFHost, ragel.Alt(
+		reAtom(b, `(?:^|[^0-9./])(?:0\.0\.0\.0|127\.0\.0\.1)(?:[^0-9.]|$)`),
+		ciLitGroupNoGate(b,
+			"169.254.", "100.100.100.200", "metadata.google", "metadata.goog", "://metadata.",
+			"fd00:ec2::254", "://127.", "//127.0.0.1", "://localhost", "localhost:",
+			"ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "://0.0.0.0", "//0.0.0.0", "://0.",
+			"0x7f", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1", "017700000001",
+			"://10.", "://192.168.", ".svc.cluster.local", ".cluster.local",
+		),
 	))
 	b.OnMatch(b.LitI("://172."), func(ctx *ragel.ActionCtx) {
 		la := ctx.Lookahead(3)
@@ -1603,7 +1608,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.docSlugCritTarget, ciLitGroupNoGate(b,
 		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/proc/self",
 		"win.ini", "boot.ini", "system32", "/.env",
-		".git/config", ".git/head", "id_rsa", "authorized_keys",
+		"/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg", "id_rsa", "authorized_keys",
 		".bash_history", "wp-config.php", "meta-data/", "web-inf/",
 	))
 	b.RuleFlag(f.docConfigSlug, ciLitGroupNoGate(b,

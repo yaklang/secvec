@@ -2269,6 +2269,16 @@ func TestV028ModernExploitPrimitivesAndJSONLDGuard(t *testing.T) {
 		{"modern_scanner_httpx", true, secvec.ClassReconScanner, `User-Agent: httpx/1.6.0 (https://github.com/projectdiscovery/httpx)`},
 		{"benign_jsonld_schema_org", false, "", `{"@context":"https://schema.org","@type":"Article","headline":"Go 1.24 Release Notes","author":{"@type":"Person","name":"Alice"}}`},
 		{"benign_oauth2_first_party", false, "", `https://auth.example.com/oauth2/authorize?response_type=code&client_id=web-client&redirect_uri=https://app.example.com/callback&scope=openid`},
+		{"benign_chrome_140_ua_zero_boundary", false, "", `User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36`},
+		{"benign_chrome_130_ua_zero_boundary", false, "", `User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36`},
+		{"benign_chrome_120_ua_zero_boundary", false, "", `User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0`},
+		{"ssrf_0000_url", true, secvec.ClassSSRF, `url=http://0.0.0.0:8080/internal/metrics`},
+		{"ssrf_0000_bare_param", true, secvec.ClassSSRF, `host=0.0.0.0:6379`},
+		{"ssrf_127001_bare_param", true, secvec.ClassSSRF, `target=127.0.0.1:8080/admin`},
+		{"lfi_git_logs_head", true, secvec.ClassPathTraversal, `/.git/logs/HEAD`},
+		{"lfi_git_dir", true, secvec.ClassPathTraversal, `/.git/`},
+		{"lfi_git_index", true, secvec.ClassPathTraversal, `/.git/index`},
+		{"recon_nuclei_probe", true, secvec.ClassReconScanner, `/?rest_route=/wc/store/v1/cart&nuclei_probe=3NHkpXZbIz6XxIebsvpqRFSi3ZO`},
 	}
 
 	for _, tc := range attacks {
