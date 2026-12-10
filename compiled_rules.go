@@ -1,11 +1,8 @@
 package secvec
 
 import (
-	"bytes"
 	"fmt"
-	"regexp"
 	"regexp/syntax"
-	"sort"
 	"strings"
 	"sync"
 
@@ -88,87 +85,206 @@ type payloadChainIDs struct {
 	crawlerRobots ragel.ChainID
 }
 
-type gateMask [12]uint64
+type payloadFlagIDs struct {
+	javaSerMagic       ragel.FlagID
+	minJSSQLBlock      ragel.FlagID
+	hasEncNewline      ragel.FlagID
+	sqlCommentDash     ragel.FlagID
+	doubleDash         ragel.FlagID
+	selectStarFrom     ragel.FlagID
+	dotSleep           ragel.FlagID
+	sqlSleepCall       ragel.FlagID
+	jsEqOrOps          ragel.FlagID
+	jsColonSpace       ragel.FlagID
+	vbsOrDataHTML      ragel.FlagID
+	mdFileLink         ragel.FlagID
+	xmlEntityOrDoc     ragel.FlagID
+	styleDoubleBrace   ragel.FlagID
+	actionsDoubleBrace ragel.FlagID
+	tmplDelims         ragel.FlagID
+	tmplAngleDelims    ragel.FlagID
+	phpOpenTag         ragel.FlagID
+	javaDeserTok       ragel.FlagID
+	w3cDTD             ragel.FlagID
+	xxeActive          ragel.FlagID
+	hardXXE            ragel.FlagID
+	hardDeserPHPPy     ragel.FlagID
+	hardCmdWin         ragel.FlagID
+	hardCmdUnix        ragel.FlagID
+	hardSQLUnionNull   ragel.FlagID
+	hardSQLCore        ragel.FlagID
+	hardSQLConfirm     ragel.FlagID
+	hardXSS            ragel.FlagID
+	hardJavaSorted     ragel.FlagID
+	hardFastjsonType   ragel.FlagID
+	hardFastjsonPkg    ragel.FlagID
+	systemdUnit        ragel.FlagID
+	systemdSect        ragel.FlagID
+	systemdBad         ragel.FlagID
+	openAPIRef         ragel.FlagID
+	schemaExt          ragel.FlagID
+	openAPIBad          ragel.FlagID
+	dotDotSlash         ragel.FlagID
+	relImportTok        ragel.FlagID
+	highRiskSSRF        ragel.FlagID
+	internalSSRFHost    ragel.FlagID
+	oastCanaryHost      ragel.FlagID
+	openRedirHint       ragel.FlagID
+	urlAuthCue          ragel.FlagID
+	highRiskFile        ragel.FlagID
+	nonFileDangerScheme ragel.FlagID
 
-func isGateMaskSubset(sub, sup gateMask) bool {
-	return (sub[0]&^sup[0]) == 0 &&
-		(sub[1]&^sup[1]) == 0 &&
-		(sub[2]&^sup[2]) == 0 &&
-		(sub[3]&^sup[3]) == 0 &&
-		(sub[4]&^sup[4]) == 0 &&
-		(sub[5]&^sup[5]) == 0 &&
-		(sub[6]&^sup[6]) == 0 &&
-		(sub[7]&^sup[7]) == 0 &&
-		(sub[8]&^sup[8]) == 0 &&
-		(sub[9]&^sup[9]) == 0 &&
-		(sub[10]&^sup[10]) == 0 &&
-		(sub[11]&^sup[11]) == 0
+	ro0abLit              ragel.FlagID
+	xmlCloseTag           ragel.FlagID
+	htmlDocMarkup         ragel.FlagID
+	tripleDotDot          ragel.FlagID
+	midSlashDotDot        ragel.FlagID
+	docSlugCritTarget     ragel.FlagID
+	docConfigSlug         ragel.FlagID
+	redirBlockCue         ragel.FlagID
+	redirQueryProto       ragel.FlagID
+	redirOAuth2           ragel.FlagID
+	redirEndpointCue      ragel.FlagID
+	mdBulletOrTableLine   ragel.FlagID
+	nosqlActivePunct      ragel.FlagID
+	containerCLICmd       ragel.FlagID
+	hardUnixShellTok      ragel.FlagID
+	httpTripleSlash       ragel.FlagID
+	htmlEscJNDILit        ragel.FlagID
+	sqlBoolOrSelectSpace  ragel.FlagID
+	erbOpenTag            ragel.FlagID
+	sqlSemiUpdateTick     ragel.FlagID
+	sqlDDLOrWaitfor       ragel.FlagID
+	proseToSet            ragel.FlagID
+	escapedFastjsonType   ragel.FlagID
+	promptImperativeTok   ragel.FlagID
+	winNetstatLit         ragel.FlagID
+	sstiDoubleBraceGadget ragel.FlagID
+	redirPathAuthCue      ragel.FlagID
+	xmlNsScriptSink       ragel.FlagID
+	inlineTagOnEvent      ragel.FlagID
+	doubleBraceOpen       ragel.FlagID
+	nonPropDoubleBrace    ragel.FlagID
+	unclosedDoubleBrace   ragel.FlagID
+	fuzztagBadInside      ragel.FlagID
+	hasDotDotSlash        ragel.FlagID
+	relPathInvalid        ragel.FlagID
+	relNeedsCJK24         ragel.FlagID
+	sensFileAnyHit        ragel.FlagID
+	cjkSensFileHit        ragel.FlagID
+	cjkSleepHit           ragel.FlagID
+	encDotOrFileScheme    ragel.FlagID
+
+	// Morphology module flags
+	morphBoolLit         ragel.FlagID
+	morphPureInt         ragel.FlagID
+	morphPureFloat       ragel.FlagID
+	morphPureAlpha       ragel.FlagID
+	morphCleanIdent      ragel.FlagID
+	morphPureHex         ragel.FlagID
+	morphStandardUUID    ragel.FlagID
+	morphOuterJSON       ragel.FlagID
+	morphStructJSONRich  ragel.FlagID
+	morphStructJSONBare  ragel.FlagID
+	morphSingleCleanKV   ragel.FlagID
+	morphFormKV          ragel.FlagID
+	morphTrailingDotJWT  ragel.FlagID
+	morphJWTBody         ragel.FlagID
+	morphPostBearerLen12 ragel.FlagID
+	morphCleanEmail      ragel.FlagID
+	morphCleanTimestamp  ragel.FlagID
+	morphApostropheProse ragel.FlagID
+	trimPfxHash          ragel.FlagID
+	trimPfxDoubleSlash   ragel.FlagID
+	uriSchemeHTTP        ragel.FlagID
+	uriSchemeStd6        ragel.FlagID
+	uriPathLead          ragel.FlagID
+	cleanSingleSlashPath ragel.FlagID
+	trimSufDoubleDash    ragel.FlagID
+
+	// URI/SSRF module flags
+	urlSchemePrefix           ragel.FlagID
+	uriSchemeGopher           ragel.FlagID
+	schemeRelJS               ragel.FlagID
+	trailingDotDot            ragel.FlagID
+	trailingRootInteract      ragel.FlagID
+	dangerSchemeWithHost      ragel.FlagID
+	cleanDangerRedirCandidate ragel.FlagID
+	publicDocConfigSlugURL    ragel.FlagID
+
+	// DocContext module flags
+	mdSOIPipeOrH1           ragel.FlagID
+	startsMarkupEsc         ragel.FlagID
+	crlfSynthHeader         ragel.FlagID
+	numericSleepCall        ragel.FlagID
+	trailingBareShellSuf    ragel.FlagID
+	trailingNewlineShellSuf ragel.FlagID
+	trailingEscShellSuf     ragel.FlagID
+	trailingAmpID           ragel.FlagID
+	exactBareIDCmd          ragel.FlagID
+	trailingBareShellCmd    ragel.FlagID
 }
 
-type gateScratch struct {
-	rehsScratch minirehs.Scratch
-	onMatch     minirehs.MatchHandler
-	mask        gateMask
-	hitPats     int
+type payloadSlotIDs struct {
+	jsModuleHdr     ragel.SlotID
+	jsIdioms        ragel.SlotID
+	js0xRefs        ragel.SlotID
+	srcDecls        ragel.SlotID
+	srcKeywords     ragel.SlotID
+	mdMarkers       ragel.SlotID
+	htmlBlocks      ragel.SlotID
+	proseWords      ragel.SlotID
+	semiCommaExtra  ragel.SlotID
+	arithProbeScore ragel.SlotID
 }
 
-func (gs *gateScratch) recordHit(m minirehs.Match) bool {
-	id := uint(m.ID)
-	if id < 768 {
-		w := id >> 6
-		bit := uint64(1) << (id & 63)
-		if (gs.mask[w] & bit) == 0 {
-			gs.mask[w] |= bit
-			gs.hitPats++
-		}
-	}
-	return true
+type httpPathFlagIDs struct {
+	staticExt    ragel.FlagID
+	authLogin    ragel.FlagID
+	bulkExport   ragel.FlagID
+	upload       ragel.FlagID
+	webhookRPC   ragel.FlagID
+	admin        ragel.FlagID
+	debugProbe   ragel.FlagID
+	debugMetrics ragel.FlagID
+}
+
+type httpUAFlagIDs struct {
+	scannerTool   ragel.FlagID
+	aiOrCLIAgent  ragel.FlagID
+	sdkClient     ragel.FlagID
+	mozilla5      ragel.FlagID
+	browserEngine ragel.FlagID
 }
 
 type payloadRulesEngine struct {
 	prog             *ragel.Program
-	gateDB           minirehs.Database // Existence-only (ReportLocation=false) C99 bit-parallel + Teddy SIMD twin database
-	fenceGateMask    uint64            // Bitmask in gateMask[0] for Markdown/HTML fence gate patterns
-	identReject3Gram [864]uint64       // Exact 3-gram reject bitset over [a-z0-9_-] for zero-CGO clean identifier shortcut
+	identReject3Gram [864]uint64 // Exact 3-gram reject bitset over [a-z0-9_-] for clean identifier shortcut
 	ids              payloadChainIDs
-	respDB           minirehs.Database // Compiled single-pass HTTP response leak/echo scanner
+	flags            payloadFlagIDs
+	slots            payloadSlotIDs
+	regs             payloadRegIDs
+	subs             payloadSubIDs
+	dfas             payloadDFAIDs
+	respProg         *ragel.Program
+	respSlots        [4]ragel.SlotID
+	httpPathProg     *ragel.Program
+	pathFlags        httpPathFlagIDs
+	httpUAProg       *ragel.Program
+	uaFlags          httpUAFlagIDs
+	httpWireProg     *ragel.Program
+	httpWireFlags    httpWireFlagIDs
 	wsPool           sync.Pool
-	respSPool        sync.Pool
-}
-
-func (e *payloadRulesEngine) scanGate(gs *gateScratch, data []byte) (gateMask, int) {
-	gs.mask = gateMask{}
-	gs.hitPats = 0
-	if len(data) == 0 {
-		return gs.mask, 0
-	}
-	_ = e.gateDB.Scan(data, gs.rehsScratch, gs.onMatch)
-	return gs.mask, gs.hitPats
-}
-
-// HTTP Response leak pattern IDs in respDB (single-pass compiled response scanner for http_flow.go).
-const (
-	respPatStackSQL minirehs.PatternID = 0
-	respPatSecret   minirehs.PatternID = 1
-	respPatDirList  minirehs.PatternID = 2
-	respPatCmdEcho  minirehs.PatternID = 3
-)
-
-type respScanScratch struct {
-	sc     minirehs.Scratch
-	lowBuf []byte
+	respPool         sync.Pool
+	pathPool         sync.Pool
+	uaPool           sync.Pool
+	httpWirePool     sync.Pool
 }
 
 type embedWorkspace struct {
-	scDoc        *ragel.Scratch
-	scRaw        *ragel.Scratch
-	scDec        *ragel.Scratch
-	scB64        *ragel.Scratch
-	gs           gateScratch
+	sc           *ragel.Scratch
 	cv           canonicalView
-	lowDoc       []byte
-	lowBuf       []byte
-	lowFocus     []byte
+	docOuterJSON bool
 	spans        [64]SegmentSpan
 	segEvals     [64]segmentSummary
 	scores       [64]float32
@@ -191,37 +307,13 @@ func (e *payloadRulesEngine) acquireWorkspace() *embedWorkspace {
 	if v := e.wsPool.Get(); v != nil {
 		return v.(*embedWorkspace)
 	}
-	sc0, err := e.prog.NewScratch()
+	sc, err := e.prog.NewScratch()
 	if err != nil {
 		panic(err)
 	}
-	sc1, err := e.prog.NewScratch()
-	if err != nil {
-		panic(err)
+	return &embedWorkspace{
+		sc: sc,
 	}
-	sc2, err := e.prog.NewScratch()
-	if err != nil {
-		panic(err)
-	}
-	sc3, err := e.prog.NewScratch()
-	if err != nil {
-		panic(err)
-	}
-	gsRaw, err := e.gateDB.NewScratch()
-	if err != nil {
-		panic(err)
-	}
-	ws := &embedWorkspace{
-		scDoc:    sc0,
-		scRaw:    sc1,
-		scDec:    sc2,
-		scB64:    sc3,
-		gs:       gateScratch{rehsScratch: gsRaw},
-		lowBuf:   make([]byte, 0, 8192),
-		lowFocus: make([]byte, 0, 4352),
-	}
-	ws.gs.onMatch = ws.gs.recordHit
-	return ws
 }
 
 func (e *payloadRulesEngine) releaseWorkspace(ws *embedWorkspace) {
@@ -230,36 +322,12 @@ func (e *payloadRulesEngine) releaseWorkspace(ws *embedWorkspace) {
 	}
 }
 
-// asciiLowerInto writes ASCII-lowercased bytes of src into dst (reusing capacity without
-// touching UTF-8 bytes >= 0x80), enabling zero-assertion, zero-FoldCase SIMD matching.
-func asciiLowerInto(dst, src []byte) []byte {
-	n := len(src)
-	if cap(dst) < n {
-		dst = make([]byte, n)
-	} else {
-		dst = dst[:n]
-	}
-	for i := 0; i < n; i++ {
-		c := src[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		dst[i] = c
-	}
-	return dst
-}
-
 type gatePatternCollector struct {
-	seen             map[string]minirehs.PatternID
-	pats             []minirehs.Pattern
 	identReject3Gram [864]uint64
 }
 
 func newGatePatternCollector() *gatePatternCollector {
-	gc := &gatePatternCollector{
-		seen: make(map[string]minirehs.PatternID, 192),
-		pats: make([]minirehs.Pattern, 0, 192),
-	}
+	gc := &gatePatternCollector{}
 	for _, pfx := range []string{
 		"_0x", "__w", "__e", "__v", "web", "cod",
 		"eyj", "ro0", "ywr", "gas",
@@ -382,131 +450,30 @@ func extractLeadingIdentPrefix(re *syntax.Regexp) string {
 	return ""
 }
 
-func (gc *gatePatternCollector) addExpr(expr string) minirehs.PatternID {
-	if id, ok := gc.seen[expr]; ok {
-		return id
-	}
-	id := minirehs.PatternID(len(gc.pats))
-	gc.seen[expr] = id
-	gc.pats = append(gc.pats, minirehs.Pattern{ID: id, Expr: expr})
-	return id
-}
-
-func (gc *gatePatternCollector) addLits(lits ...string) {
-	if gc == nil || len(lits) == 0 {
-		return
-	}
-	for _, s := range lits {
-		gc.registerIdentLit(s)
-	}
-	gc.addExpr(buildGateFactoredLiteralRegex(lits))
-}
-
-func buildGateFactoredLiteralRegex(rawLits []string) string {
-	seen := make(map[string]bool, len(rawLits))
-	lits := make([]string, 0, len(rawLits))
-	for _, s := range rawLits {
-		if s != "" && !seen[s] {
-			seen[s] = true
-			lits = append(lits, s)
-		}
-	}
-	if len(lits) == 1 {
-		return regexp.QuoteMeta(lits[0])
-	}
-	sort.Strings(lits)
-	return factorGateSortedLits(lits)
-}
-
-func factorGateSortedLits(lits []string) string {
-	if len(lits) == 1 {
-		return regexp.QuoteMeta(lits[0])
-	}
-	var branches []string
-	i := 0
-	for i < len(lits) {
-		j := i + 1
-		for j < len(lits) && gateCommonPrefixLen(lits[i], lits[j]) >= 2 {
-			j++
-		}
-		if j-i == 1 {
-			branches = append(branches, regexp.QuoteMeta(lits[i]))
-			i++
-			continue
-		}
-		lcp := len(lits[i])
-		for k := i + 1; k < j; k++ {
-			if p := gateCommonPrefixLen(lits[i], lits[k]); p < lcp {
-				lcp = p
-			}
-		}
-		prefix := regexp.QuoteMeta(lits[i][:lcp])
-		var suffixes []string
-		hasEmptySuffix := false
-		for k := i; k < j; k++ {
-			rem := lits[k][lcp:]
-			if rem == "" {
-				hasEmptySuffix = true
-			} else {
-				suffixes = append(suffixes, rem)
-			}
-		}
-		if len(suffixes) == 0 {
-			branches = append(branches, prefix)
-		} else {
-			sub := factorGateSortedLits(suffixes)
-			if hasEmptySuffix {
-				branches = append(branches, prefix+"(?:"+sub+")?")
-			} else {
-				branches = append(branches, prefix+sub)
-			}
-		}
-		i = j
-	}
-	if len(branches) == 1 {
-		return branches[0]
-	}
-	return "(?:" + strings.Join(branches, "|") + ")"
-}
-
-func gateCommonPrefixLen(a, b string) int {
-	n := len(a)
-	if len(b) < n {
-		n = len(b)
-	}
-	i := 0
-	for i < n && a[i] == b[i] {
-		i++
-	}
-	if (i < len(a) && (a[i]&0xC0) == 0x80) || (i < len(b) && (b[i]&0xC0) == 0x80) {
-		for i > 0 && (a[i]&0xC0) == 0x80 {
-			i--
-		}
-	}
-	return i
-}
-
 var compileGateCollector *gatePatternCollector
 
 func reAtom(b *ragel.Builder, expr string) ragel.Expr {
 	if compileGateCollector != nil {
 		compileGateCollector.registerIdentRegex(expr)
-		compileGateCollector.addExpr(expr)
 	}
-	return b.Re(expr, 0)
+	return b.Re(expr, minirehs.FlagCaseless)
 }
 
 func litAtom(b *ragel.Builder, s string) ragel.Expr {
 	if compileGateCollector != nil {
-		compileGateCollector.addLits(s)
+		compileGateCollector.registerIdentLit(strings.ToLower(s))
 	}
-	return b.Lit(s)
+	return b.LitI(s)
 }
 
-// safeLitGroup groups literals sharing the same >=3-byte prefix into prefix-factored AnyLit
-// patterns, and packs remaining literals into conflict-free AnyLit batches (disjoint leading
+// safeLitGroup groups literals sharing the same >=3-byte prefix into prefix-factored AnyLitI
+// patterns, and packs remaining literals into conflict-free AnyLitI batches (disjoint leading
 // and trailing bytes) so RE2's AST simplifier can NEVER factor a <3-byte prefix/suffix!
 func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
+	return safeLitGroupOpt(b, true, lits...)
+}
+
+func safeLitGroupOpt(b *ragel.Builder, regIdent bool, lits ...string) ragel.Expr {
 	type bucket struct {
 		p3    string
 		items []string
@@ -515,9 +482,12 @@ func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 	idxByP3 := make(map[string]int, len(lits))
 	for _, s := range lits {
 		if len(s) < 3 {
-			panic("secvec: literal shorter than 3 bytes forbidden in Teddy-M3 SIMD rules: " + s)
+			panic("secvec: literal shorter than 3 bytes forbidden in safeLitGroup: " + s)
 		}
-		p3 := s[:3]
+		if regIdent && compileGateCollector != nil {
+			compileGateCollector.registerIdentLit(strings.ToLower(s))
+		}
+		p3 := strings.ToLower(s[:3])
 		if idx, ok := idxByP3[p3]; ok {
 			buckets[idx].items = append(buckets[idx].items, s)
 		} else {
@@ -537,25 +507,23 @@ func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 					end = len(bk.items)
 				}
 				chunk := bk.items[start:end]
-				if compileGateCollector != nil {
-					compileGateCollector.addLits(chunk...)
-				}
 				if len(chunk) == 1 {
-					branches = append(branches, b.Lit(chunk[0]))
+					branches = append(branches, b.LitI(chunk[0]))
 				} else {
-					branches = append(branches, b.AnyLit(chunk...))
+					branches = append(branches, b.AnyLitI(chunk...))
 				}
 			}
 		}
 	}
-	// Pack singles into batches with disjoint first byte AND disjoint last byte
+	// Pack singles into batches with disjoint case-folded first byte AND last byte
 	for len(singles) > 0 {
 		var batch []string
 		var rem []string
 		var usedFirst [256]bool
 		var usedLast [256]bool
 		for _, s := range singles {
-			f, l := s[0], s[len(s)-1]
+			f := asciiLowerLUT[s[0]]
+			l := asciiLowerLUT[s[len(s)-1]]
 			if !usedFirst[f] && !usedLast[l] {
 				usedFirst[f] = true
 				usedLast[l] = true
@@ -564,13 +532,10 @@ func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 				rem = append(rem, s)
 			}
 		}
-		if compileGateCollector != nil {
-			compileGateCollector.addLits(batch...)
-		}
 		if len(batch) == 1 {
-			branches = append(branches, b.Lit(batch[0]))
+			branches = append(branches, b.LitI(batch[0]))
 		} else {
-			branches = append(branches, b.AnyLit(batch...))
+			branches = append(branches, b.AnyLitI(batch...))
 		}
 		singles = rem
 	}
@@ -580,28 +545,62 @@ func safeLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 	return ragel.Alt(branches...)
 }
 
-// mustCompileRulesEngine builds the single-pass Go-native Ragel operator chain program
-// along with its existence-only (ReportLocation=false) twin gateDB for O(N) anti-DDoS streaming.
-//
-// Performance Invariant (enforced at compile time):
-//   - prog.Info().NumAlwaysOn == 0 (100% ARM NEON / SSSE3 Teddy SIMD prefiltered)
-//   - gateDB.Info().NumAlwaysOn == 0 && gateDB.Info().NumPatterns == prog.NumPatterns()
-//   - respDB.Info().NumAlwaysOn == 0
-//   - Zero zero-width assertions (\b, ^, $), Flags == 0, 0.00 allocs/op on ScanWithContext!
-func mustCompileRulesEngine() *payloadRulesEngine {
-	b := ragel.NewBuilder()
-	gc := newGatePatternCollector()
-	compileGateCollector = gc
-	defer func() { compileGateCollector = nil }()
+// ciLitGroup compiles case-insensitive literals with >=2B required literal bytes (keeping
+// 2B literals un-factored so NumAlwaysOn == 0 always holds) and registers pure-ident words.
+func ciLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
+	return ciLitGroupOpt(b, true, lits...)
+}
 
-	// 1. Inline Context Gates (compiled into the same single-pass minirehs.Database!)
-	b.GateToggle(ragel.CtxMarkdownFence, safeLitGroup(b, "```", "~~~"))
+// ciLitGroupNoGate compiles case-insensitive literals without updating identReject3Gram.
+func ciLitGroupNoGate(b *ragel.Builder, lits ...string) ragel.Expr {
+	return ciLitGroupOpt(b, false, lits...)
+}
+
+func ciLitGroupOpt(b *ragel.Builder, regIdent bool, lits ...string) ragel.Expr {
+	var branches []ragel.Expr
+	var threePlus []string
+	for _, s := range lits {
+		if len(s) < 2 {
+			panic("secvec: literal shorter than 2 bytes forbidden: " + s)
+		}
+		if len(s) == 2 {
+			branches = append(branches, b.LitI(s))
+		} else {
+			threePlus = append(threePlus, s)
+		}
+	}
+	if len(threePlus) > 0 {
+		branches = append(branches, safeLitGroupOpt(b, regIdent, threePlus...))
+	}
+	if len(branches) == 1 {
+		return branches[0]
+	}
+	return ragel.Alt(branches...)
+}
+
+type exploitChainModule struct {
+	spec *embedRulesSpec
+	gc   *gatePatternCollector
+}
+
+func (m *exploitChainModule) Name() string { return "exploit_chains" }
+
+func (m *exploitChainModule) Register(b *ragel.Builder) {
+	if m.gc != nil {
+		compileGateCollector = m.gc
+		defer func() { compileGateCollector = nil }()
+	}
+	ids := &m.spec.ids
+
+	// 1. Inline Context Gates (compiled into the same single-pass Ragel streaming machine!)
+	// GuardPrevNot ensures 3+ consecutive backticks/tildes (such as 14-backtick Markdown fences)
+	// trigger CtxMarkdownFence exactly ONCE per delimiter run rather than Parity-flipping!
+	b.GateToggle(ragel.CtxMarkdownFence, ragel.Alt(
+		b.GuardPrevNot('`', litAtom(b, "```")),
+		b.GuardPrevNot('~', litAtom(b, "~~~")),
+	))
 	b.GateEnter(ragel.CtxHTMLCodeBlock, safeLitGroup(b, "<code>", "<code ", "<pre>", "<pre "))
 	b.GateExit(ragel.CtxHTMLCodeBlock, safeLitGroup(b, "</code>", "</pre>"))
-	var fenceGateMask uint64
-	for id := 0; id < len(gc.pats) && id < 64; id++ {
-		fenceGateMask |= uint64(1) << uint(id)
-	}
 
 	// 2. Shared Atomic Security Operators (all lowercase, >=3B Teddy-M3 required literals, numLit <= 256, NumAlwaysOn == 0)
 	opSQLQuoteEnd := b.Cat(CatQuoteDelim, safeLitGroup(b,
@@ -914,7 +913,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 
 	opPacker := b.Cat(CatEncodeComment, ragel.Alt(
 		safeLitGroup(b, "(![]+[])", "([]+[])[", "$=~[];", "ﾟωﾟﾉ", "eval(function(p,a,c,k"),
-		reAtom(b, `\$_=\s*[^;\n]{1,24}[\^~]`),
+		reAtom(b, `\$_=\s*[\x09\x20-\x3a\x3c-\x7e]{1,24}[\^~]`),
 		reAtom(b, `(?:\[char\]\s*[0-9]+\s*\+?){2,}`),
 		reAtom(b, `\\x6[0-9a-f](?:\\x[0-9a-f]{2}){4,}`),
 		reAtom(b, `\\x7[0-9a-f](?:\\x[0-9a-f]{2}){4,}`),
@@ -971,7 +970,6 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	opRobotsRule := b.Cat(CatDocProseStruct, safeLitGroup(b, "disallow:", "allow:", "crawl-delay:", "sitemap:"))
 
 	// 3. Register Multi-Step Ragel Operator Chains
-	var ids payloadChainIDs
 	ids.sqlUnionCore = b.Chain("sql_union_core", CatSQLVerb,
 		ragel.Step(opUnion), ragel.Gap(28), ragel.Step(opSelect))
 	ids.sqlUnionFrom = b.Chain("sql_union_from", CatSQLVerb,
@@ -1065,9 +1063,36 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	ids.crawlerRobots = b.Chain("traffic_robots_txt", CatDocProseStruct,
 		ragel.Step(opRobotsHead), ragel.Gap(120), ragel.Step(opRobotsRule))
 
-	prog, err := b.Compile(minirehs.WithBackend(minirehs.BackendMVS), minirehs.WithMinLiteralLen(3))
+	registerPayloadFlagsAndSlots(b, m.spec)
+}
+
+// mustCompileRulesEngine compiles all 6 declarative Ragel rule modules into one merged
+// *ragel.Program (Teddy SIMD + Prefix/Line/Suffix tries + Product DFAs + TrackStates)
+// alongside isolated HTTP response/path/UA/wire sub-programs.
+//
+// Performance Invariant (enforced at compile time):
+//   - prog.Info().NumAlwaysOn == 0 (all patterns require >=2B literal prefix triggers)
+func mustCompileRulesEngine() *payloadRulesEngine {
+	spec := &embedRulesSpec{}
+	gc := newGatePatternCollector()
+
+	prog, err := ragel.CompileMergedWithOptions(
+		[]minirehs.Option{minirehs.WithMinLiteralLen(3)},
+		&exploitChainModule{spec: spec, gc: gc},
+		newMorphologyModule(spec),
+		newURISSRFModule(spec),
+		newRegexDefensiveModule(spec),
+		newConfigStructuredLogModule(spec),
+		newDocContextModule(spec),
+	)
 	if err != nil {
-		panic("secvec: failed to compile minirehs/ragel payload rules: " + err.Error())
+		panic("secvec: failed to compile minirehs/ragel merged payload rules: " + err.Error())
+	}
+	if mods := prog.Modules(); len(mods) != 6 {
+		panic(fmt.Sprintf("secvec: expected 6 merged ragel modules, got %d (%v)", len(mods), mods))
+	}
+	if prog.NumParallelDFAs() < 1 || prog.NumProductDFAs() < 1 {
+		panic(fmt.Sprintf("secvec: expected >=1 compiled ParallelDFA and ProductDFA, got parallel=%d product=%d", prog.NumParallelDFAs(), prog.NumProductDFAs()))
 	}
 	if info := prog.Info(); info.NumAlwaysOn != 0 {
 		var badIDs []minirehs.PatternID
@@ -1079,89 +1104,613 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		panic(fmt.Sprintf("secvec: Teddy-M3 SIMD invariant violated: expected 0 always-on patterns, got %d (ids=%v)", info.NumAlwaysOn, badIDs))
 	}
 
-	// Existence-only twin database (WithReportLocation(false)): pure C99 bit-parallel + Teddy SIMD
-	// existence scan with zero mvscan_db_nfa_find_all calls and zero cLocs reallocations!
-	gateDB, err := minirehs.Compile(
-		gc.pats,
-		minirehs.WithBackend(minirehs.BackendMVS),
-		minirehs.WithMinLiteralLen(3),
-		minirehs.WithReportLocation(false),
-	)
-	if err != nil {
-		panic("secvec: failed to compile existence-only gateDB: " + err.Error())
-	}
-	if gInfo := gateDB.Info(); gInfo.NumAlwaysOn != 0 || gInfo.NumPatterns == 0 || gInfo.NumPatterns > 768 {
-		panic(fmt.Sprintf("secvec: gateDB invariant violated: alwaysOn=%d pats=%d (max=768)",
-			gInfo.NumAlwaysOn, gInfo.NumPatterns))
-	}
-
-	// Single-pass compiled HTTP response leak/echo database (all lowercase, 0 assertions, 0 always-on)
-	respDB, err := minirehs.Compile([]minirehs.Pattern{
-		{
-			ID:   respPatStackSQL,
-			Expr: `(?:sql syntax|mysql_fetch|ora-[0-9]{4,5}|postgresql query failed|sqlstate\[|sqlite3::|unclosed quotation mark|syntax error at or near|traceback \(most recent call last\)|exception in thread|at java\.|at org\.springframework|referenceerror:|typeerror:|syntaxerror:|fatal error:|stack trace:|panic: runtime error)`,
-		},
-		{
-			ID:   respPatSecret,
-			Expr: `(?:-----begin (?:rsa |ec |openssh )?private key|akia[0-9a-z]{8,}|aws_secret_access_key|aws_access_key_id|db_password\s*=|database_url\s*=|redis_password|api_secret|jwt_secret|"private_key"\s*:)`,
-		},
-		{
-			ID:   respPatDirList,
-			Expr: `(?:index of /|<title>\s*index of|parent directory</a>|directory listing for /)`,
-		},
-		{
-			ID:   respPatCmdEcho,
-			Expr: `(?:uid=[0-9]+|gid=[0-9]+|groups=[0-9]+|root:x:0:0:|daemon:x:|/bin/bash|/sbin/nologin|windows ip configuration|volume serial number|directory of c:\\)`,
-		},
-	}, minirehs.WithBackend(minirehs.BackendMVS), minirehs.WithReportLocation(true))
-	if err != nil {
-		panic("secvec: failed to compile minirehs HTTP response rules: " + err.Error())
-	}
+	respProg, respSlots := compileHTTPRespProgram()
+	httpPathProg, pathFlags := compileHTTPPathProgram()
+	httpUAProg, uaFlags := compileHTTPUAProgram()
+	httpWireProg, httpWireFlags := compileHTTPWireProgram()
 
 	return &payloadRulesEngine{
 		prog:             prog,
-		gateDB:           gateDB,
-		fenceGateMask:    fenceGateMask,
 		identReject3Gram: gc.identReject3Gram,
-		ids:              ids,
-		respDB:           respDB,
+		ids:              spec.ids,
+		flags:            spec.flags,
+		slots:            spec.slots,
+		regs:             spec.regs,
+		subs:             spec.subs,
+		dfas:             spec.dfas,
+		respProg:         respProg,
+		respSlots:        respSlots,
+		httpPathProg:     httpPathProg,
+		pathFlags:        pathFlags,
+		httpUAProg:       httpUAProg,
+		uaFlags:          uaFlags,
+		httpWireProg:     httpWireProg,
+		httpWireFlags:    httpWireFlags,
 	}
 }
 
-// genreLexicalStats captures high-frequency JS, code, markdown, and prose density
-// in a single zero-alloc byte pass over lowSeg without triggering hundreds of C NFA location calls.
-type genreLexicalStats struct {
-	jsModuleHdr int
-	jsIdioms    int
-	js0xRefs    int
-	srcDecls    int
-	srcKeywords int
-	mdMarkers   int
-	htmlBlocks  int
-	proseWords  int
-	semicolons  int
-	semiComma   int
-	spaces      int
-	highUTF8    int
+func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
+	f := &spec.flags
+	s := &spec.slots
+	r := &spec.regs
+	dfas := &spec.dfas
+
+	r.javaSerMagicOffset = b.Reg("java_ser_magic_offset")
+
+	// ---- Genre Density Slots (capping matches per track to mirror legacy 640B/1500B scan window) ----
+	s.jsModuleHdr = b.Slot("genre_js_module_hdr")
+	s.jsIdioms = b.Slot("genre_js_idioms")
+	s.js0xRefs = b.Slot("genre_js_0x_refs")
+	s.srcDecls = b.Slot("genre_src_decls")
+	s.srcKeywords = b.Slot("genre_src_keywords")
+	s.mdMarkers = b.Slot("genre_md_markers")
+	s.htmlBlocks = b.Slot("genre_html_blocks")
+	s.proseWords = b.Slot("genre_prose_words")
+	s.semiCommaExtra = b.Slot("genre_semi_comma_extra")
+	s.arithProbeScore = b.Slot("ssti_arith_probe")
+
+	addGenreSlot := func(slot ragel.SlotID, expr ragel.Expr) {
+		b.OnMatch(expr, func(ctx *ragel.ActionCtx) {
+			if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) {
+				ctx.AddSlot(slot, 1)
+			}
+		})
+	}
+
+	addGenreSlot(s.jsModuleHdr, ciLitGroup(b,
+		"__webpack_require__", "__esmodule", "__vite_preload",
+		"(function(", "(()=>{", "(function ",
+		"\"use strict", "'use strict", "!function(",
+		"prism.languages", "jquery.", "jquery(",
+		"exports.", "module.exports",
+		"object.defineproperty(", "object.prototype.",
+		"sourcemappingurl=", "self.webpackchunk",
+		"webpackchunk", "window.", "require(", "codemirror",
+		"define.amd", "define(", "describe(",
+	))
+
+	addGenreSlot(s.jsIdioms, ciLitGroup(b,
+		".prototype.", ".call(", ".apply(", ".push(", ".replace(", ".extend(",
+		"/g,", "/i,", "/m,", "/gi,", "/gm,",
+		"=>", "===", "!==", ":!0", ":!1",
+		"function(", "function ", "for(", "for (",
+		"false,", "false}", "false;",
+		"let ", "new ",
+		"null,", "null}", "null;",
+		"if(", "if (",
+		"else ", "else{",
+		"stream.",
+		"return ", "return{", "return!", "return(", "return;", "regex:",
+		"void 0", "var ", "const ", "createelement(", "addeventlistener(",
+		"typeof ", "typeof\"", "this.", "token:", "true,", "true}",
+	))
+
+	b.OnMatch(b.LitI("_0x"), func(ctx *ragel.ActionCtx) {
+		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && len(ctx.Lookahead(4)) >= 4 {
+			ctx.AddSlot(s.js0xRefs, 1)
+		}
+	})
+
+	addGenreSlot(s.srcDecls, ciLitGroup(b,
+		" struct {", "font-size:", "flex-direction:",
+		"export default", "export const ", "export function ", "export interface ", "export type ", "export{",
+		"err != nil", "sizeof(", "size_t ", "std::",
+		"void *", "void (", "varchar(", "char *", "create table ", "create index ",
+		"alter table ", "diff --git ",
+		"#include ", "#define ", "#ifndef ", "#ifdef ", "#pragma ",
+	))
+	addGenreSlot(s.srcDecls, b.GuardLineStart(ciLitGroup(b,
+		"@media", "@override", "@keyframes",
+		"func ", "fn main(", "namespace ",
+		"package ", "public class ", "public interface ", "public static ", "public void ", "private ", "protected ",
+		"primary key", "padding:", "port: ",
+		"if __name__", "import ", "import{", "interface ", "int main(",
+		"uses: ", "entrypoint ", "metadata:", "margin:", "apiversion:", "display:",
+	)))
+	addGenreSlot(s.srcDecls, b.GuardExactLineStart(ciLitGroup(b, "jobs:", "kind: ", "workdir ")))
+	b.OnMatch(b.GuardExactLineStart(b.LitI("from ")), func(ctx *ragel.ActionCtx) {
+		if ctx.MatchStart() >= genreCapLimit(ctx.TrackBytes()) {
+			return
+		}
+		la := ctx.Lookahead(67)
+		if nl := findByte(la, '\n'); nl >= 0 {
+			la = la[:nl]
+		}
+		if hasFoldLitSmall(la, " import ") || findByte(la, ':') >= 0 {
+			ctx.AddSlot(s.srcDecls, 1)
+		}
+	})
+
+	addGenreSlot(s.srcKeywords, b.GuardLineStart(ciLitGroup(b,
+		"local ", "host: ", "hosts:", "services:", "static ", "struct ", "steps:", "spec:",
+		"readonly ", "runs-on:", "class ", "typedef ", "type ", "def ",
+	)))
+	b.OnMatch(b.GuardLineStart(b.LitI("self.")), func(ctx *ragel.ActionCtx) {
+		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && !sliceHasPrefixASCII(ctx.Lookahead(12), "webpackchunk") {
+			ctx.AddSlot(s.srcKeywords, 1)
+		}
+	})
+	addGenreSlot(s.srcKeywords, b.Re(`[a-z0-9_)]->[a-z_]`, minirehs.FlagCaseless))
+
+	b.OnMatch(ciLitGroupNoGate(b, "](h", "](/", "](#"), func(ctx *ragel.ActionCtx) {
+		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && len(ctx.Lookahead(3)) >= 3 {
+			ctx.AddSlot(s.mdMarkers, 1)
+		}
+	})
+	b.OnMatch(b.GuardExactLineStart(ragel.Alt(b.Lit("# "), b.Lit("##"))), func(ctx *ragel.ActionCtx) {
+		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && len(ctx.Lookahead(1)) >= 1 {
+			ctx.AddSlot(s.mdMarkers, 1)
+		}
+	})
+	b.OnMatch(ragel.Alt(b.Lit("\n- "), b.Lit("\n* ")), func(ctx *ragel.ActionCtx) {
+		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && len(ctx.Lookahead(1)) >= 1 {
+			ctx.AddSlot(s.mdMarkers, 1)
+		}
+	})
+	addGenreSlot(s.mdMarkers, b.Re(`\n[1-9]\. `, 0))
+
+	addGenreSlot(s.htmlBlocks, ciLitGroupNoGate(b,
+		"<article", "</article>", "<section", "</section>", "<p>", "<p ", "</p>",
+		"<div", "</div>", "<h1>", "<h2>", "<h3>", "<ul>", "<li>", "<li ",
+		"<span ", "<cite", "<table", "<blockquote",
+	))
+
+	addGenreSlot(s.proseWords, ciLitGroupNoGate(b,
+		" the ", " that ", " this ", " to ", " about ", " after ", " in ", " is ",
+		" of ", " on ", " for ", " with ", " which ", " would ",
+	))
+
+	addGenreSlot(s.semiCommaExtra, ragel.Alt(b.Lit("],"), b.Lit("];")))
+
+	// ---- Dormant Arithmetic SSTI ParallelDFAs ----
+	defineArithProbeDFA := func(name string, closeCh byte) ragel.DFAID {
+		return b.DefineParallelDFA(name, false, func(d *ragel.ParallelDFABuilder) {
+			sLeadSp := d.Start()
+			sLHS := d.NewState("lhs")
+			sMidSp := d.NewState("mid_sp")
+			sOp := d.NewState("op")
+			sRHS := d.NewState("rhs")
+			sTrailSp := d.NewState("trail_sp")
+
+			d.OnByte(sLeadSp, ' ', sLeadSp)
+			d.OnRange(sLeadSp, '0', '9', sLHS)
+
+			d.OnRange(sLHS, '0', '9', sLHS)
+			d.OnByte(sLHS, ' ', sMidSp)
+			d.OnSet(sLHS, "*+-", sOp)
+
+			d.OnByte(sMidSp, ' ', sMidSp)
+			d.OnSet(sMidSp, "*+-", sOp)
+
+			d.OnSet(sOp, " '", sOp)
+			d.OnRange(sOp, '0', '9', sRHS)
+
+			d.OnRange(sRHS, '0', '9', sRHS)
+			d.OnSet(sRHS, " '", sTrailSp)
+			d.OnByte(sRHS, closeCh, ragel.DeadDFAState, ragel.EffectSetSlotMax(s.arithProbeScore, 90), ragel.EffectPark())
+
+			d.OnSet(sTrailSp, " '", sTrailSp)
+			d.OnByte(sTrailSp, closeCh, ragel.DeadDFAState, ragel.EffectSetSlotMax(s.arithProbeScore, 90), ragel.EffectPark())
+		})
+	}
+	dfas.arithBrace = defineArithProbeDFA("ssti_arith_brace_dfa", '}')
+	dfas.arithParen = defineArithProbeDFA("ssti_arith_paren_dfa", ')')
+
+	b.OnMatch(ciLitGroupNoGate(b, "{{", "${", "#{", "*{", "@("), func(ctx *ragel.ActionCtx) {
+		if ctx.Slot(s.arithProbeScore) >= 90 {
+			return
+		}
+		mb := ctx.MatchedBytes()
+		if len(mb) == 2 && mb[1] == '{' {
+			lb := ctx.Lookbehind(6)
+			if len(lb) == 6 && sliceEqualASCII(lb, "style=") {
+				return
+			}
+		}
+		if len(mb) == 2 && mb[1] == '(' {
+			ctx.RestartDFA(dfas.arithParen)
+		} else {
+			ctx.RestartDFA(dfas.arithBrace)
+		}
+	})
+
+	// ---- Structural, Hard-Exploit & Disambiguator Flags ----
+	f.javaSerMagic = b.Flag("java_ser_magic")
+	f.minJSSQLBlock = b.Flag("minjs_sql_block")
+	f.hasEncNewline = b.Flag("has_enc_newline")
+	f.sqlCommentDash = b.Flag("sql_comment_dash")
+	f.doubleDash = b.Flag("double_dash")
+	f.selectStarFrom = b.Flag("select_star_from")
+	f.dotSleep = b.Flag("dot_sleep")
+	f.sqlSleepCall = b.Flag("sql_sleep_call")
+	f.jsEqOrOps = b.Flag("js_eq_or_ops")
+	f.jsColonSpace = b.Flag("js_colon_space")
+	f.vbsOrDataHTML = b.Flag("vbs_or_data_html")
+	f.mdFileLink = b.Flag("md_file_link")
+	f.xmlEntityOrDoc = b.Flag("xml_entity_or_doc")
+	f.styleDoubleBrace = b.Flag("style_double_brace")
+	f.actionsDoubleBrace = b.Flag("actions_double_brace")
+	f.tmplDelims = b.Flag("tmpl_delims")
+	f.tmplAngleDelims = b.Flag("tmpl_angle_delims")
+	f.phpOpenTag = b.Flag("php_open_tag")
+	f.javaDeserTok = b.Flag("java_deser_tok")
+	f.w3cDTD = b.Flag("w3c_dtd")
+	f.xxeActive = b.Flag("xxe_active")
+	f.hardXXE = b.Flag("hard_xxe")
+	f.hardDeserPHPPy = b.Flag("hard_deser_php_py")
+	f.hardCmdWin = b.Flag("hard_cmd_win")
+	f.hardCmdUnix = b.Flag("hard_cmd_unix")
+	f.hardSQLUnionNull = b.Flag("hard_sql_union_null")
+	f.hardSQLCore = b.Flag("hard_sql_core")
+	f.hardSQLConfirm = b.Flag("hard_sql_confirm")
+	f.hardXSS = b.Flag("hard_xss")
+	f.hardJavaSorted = b.Flag("hard_java_sorted")
+	f.hardFastjsonType = b.Flag("hard_fastjson_type")
+	f.hardFastjsonPkg = b.Flag("hard_fastjson_pkg")
+	f.systemdUnit = b.Flag("systemd_unit")
+	f.systemdSect = b.Flag("systemd_sect")
+	f.systemdBad = b.Flag("systemd_bad")
+	f.openAPIRef = b.Flag("openapi_ref")
+	f.schemaExt = b.Flag("schema_ext")
+	f.openAPIBad = b.Flag("openapi_bad")
+	f.dotDotSlash = b.Flag("dot_dot_slash")
+	f.relImportTok = b.Flag("rel_import_tok")
+
+	b.OnMatch(b.Lit("\xac\xed\x00\x05"), func(ctx *ragel.ActionCtx) {
+		ctx.SetFlag(f.javaSerMagic)
+		if ctx.Reg(r.javaSerMagicOffset) == 0 {
+			ctx.SetReg(r.javaSerMagicOffset, int32(ctx.MatchStart()+1))
+		}
+	})
+	b.RuleFlag(f.minJSSQLBlock, ciLitGroup(b,
+		"@@version", "pg_sleep(", "waitfor delay",
+		"union all select", "union%20all%20select", "union select null", "union%20select%20null",
+	))
+	b.RuleFlag(f.hasEncNewline, ciLitGroupNoGate(b,
+		"%0a", "%0d", "%25%30a", "%25%30d", "%e5%98%8a", "%c4%8a",
+	))
+	b.RuleFlag(f.sqlCommentDash, ciLitGroupNoGate(b, "-- ", "--+"))
+	b.RuleFlag(f.doubleDash, b.Lit("--"))
+	b.RuleFlag(f.selectStarFrom, b.LitI("select * from "))
+	b.RuleFlag(f.dotSleep, b.LitI(".sleep("))
+	b.RuleFlag(f.sqlSleepCall, ragel.Alt(b.LitI(" sleep("), b.LitI("(sleep(")))
+	b.RuleFlag(f.jsEqOrOps, ciLitGroupNoGate(b, "'||':", "'&&':", "=== \"=\"", "===\"=\"", "==='='"))
+	b.RuleFlag(f.jsColonSpace, b.LitI("javascript: "))
+	b.RuleFlag(f.vbsOrDataHTML, ragel.Alt(b.LitI("vbscript:"), b.LitI("data:text/html")))
+	b.RuleFlag(f.mdFileLink, b.LitI("](file:///"))
+	b.RuleFlag(f.xmlEntityOrDoc, ragel.Alt(b.LitI("<!entity"), b.LitI("<!doctype")))
+	b.RuleFlag(f.styleDoubleBrace, b.LitI("style={{"))
+	b.RuleFlag(f.actionsDoubleBrace, b.Lit("${{"))
+	b.RuleFlag(f.tmplDelims, ragel.Alt(b.Lit("{{"), b.Lit("${"), b.Lit("#{"), b.Lit("*{"), b.Lit("{$")))
+	b.RuleFlag(f.tmplAngleDelims, ragel.Alt(b.Lit("<#"), b.Lit("<%")))
+	b.RuleFlag(f.phpOpenTag, b.LitI("<?php"))
+	b.RuleFlag(f.javaDeserTok, ragel.Alt(b.LitI("ro0ab"), b.LitI("\"@type\"")))
+	b.RuleFlag(f.w3cDTD, b.LitI("-//w3c//dtd "))
+	b.RuleFlag(f.xxeActive, ragel.Alt(b.LitI("<!entity"), b.LitI("xi:include")))
+
+	b.RuleFlag(f.hardXXE, ciLitGroupNoGate(b, "<!entity", "xi:include", "file:///"))
+	b.RuleFlag(f.hardDeserPHPPy, ciLitGroup(b,
+		"o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"",
+		"\":1:{", "\":2:{", "!!python/", "!!javax.", "cos\nsystem", "cposix\nsystem", "gasv",
+	))
+	b.RuleFlag(f.hardCmdWin, ciLitGroup(b,
+		"powershell -e", "powershell -enc", "powershell -nop", "powershell -w ", "powershell -c ",
+		"powershell.exe", "pwsh -", "cmd /c ", "cmd.exe /c",
+		"invoke-expression", "invoke-webrequest", "downloadstring(", "frombase64string(", "-encodedcommand",
+	))
+	b.RuleFlag(f.hardCmdUnix, ciLitGroupNoGate(b,
+		";/bin/sh", "|/bin/sh", "; /bin/sh", "| /bin/sh",
+		";/bin/bash", "|/bin/bash", "; /bin/bash", "| /bin/bash",
+		"/bin/sh -c", "/bin/sh -i", "/bin/bash -c", "/bin/bash -i",
+		"/dev/tcp/", "cat /etc/", "nc -e", "bash -i", "base64 -d", "base64 --decode",
+		"${ifs}", "os.system(", "exec.command(",
+	))
+	b.RuleFlag(f.hardSQLUnionNull, ciLitGroupNoGate(b,
+		"union all select null", "union select null", "concat(0x", "(select md5(",
+	))
+	b.RuleFlag(f.hardSQLCore, ciLitGroupNoGate(b,
+		"union select", "union all select", "information_schema",
+		"sleep(", "pg_sleep(", "benchmark(", "waitfor delay",
+		"xp_cmdshell", "extractvalue(", "updatexml(",
+	))
+	b.RuleFlag(f.hardSQLConfirm, ragel.Alt(
+		b.Lit("--"),
+		ciLitGroupNoGate(b, "or 1=1", "union select", "union all select", "information_schema", "xp_cmdshell", "pg_sleep(", "waitfor delay"),
+	))
+	b.RuleFlag(f.hardXSS, ciLitGroupNoGate(b,
+		"<script>alert", "<script>eval", "<script>fetch", "<script>confirm", "<script>prompt",
+		"<script>document.cookie", "onerror=alert", "onload=alert", "javascript:alert", "<svg/onload", "<svg onload",
+	))
+	b.RuleFlag(f.hardXSS, b.Re(`<script src=['"]?(?:https?://|//|data:)`, minirehs.FlagCaseless))
+	b.RuleFlag(f.hardJavaSorted, ragel.Alt(b.LitI("ro0ab"), b.LitI("<sorted-set>")))
+	b.RuleFlag(f.hardFastjsonType, b.LitI("\"@type\""))
+	b.RuleFlag(f.hardFastjsonPkg, ciLitGroup(b,
+		"com.", "org.", "java.", "javax.", "ch.qos.", "bcel", "rowset", "jndi", "autotype",
+	))
+	b.RuleFlag(f.systemdUnit, b.LitI("[unit]"))
+	b.RuleFlag(f.systemdSect, ciLitGroupNoGate(b, "[service]", "[install]", "[timer]", "[socket]"))
+	b.RuleFlag(f.systemdBad, ragel.Alt(b.Lit("&&"), b.Lit("$("), ciLitGroupNoGate(b, "/etc/passwd", "/.env", "nc -e")))
+	b.RuleFlag(f.openAPIRef, b.LitI("$ref"))
+	b.RuleFlag(f.schemaExt, ciLitGroupNoGate(b, ".yaml", ".yml", ".json"))
+	b.RuleFlag(f.openAPIBad, ciLitGroupNoGate(b, "/etc/", "/proc/", "win.ini", "boot.ini", "../../../.."))
+	b.RuleFlag(f.dotDotSlash, b.Lit("../"))
+	b.RuleFlag(f.relImportTok, ciLitGroupNoGate(b,
+		"from \"../", "from '../", "require(\"../", "require('../",
+		"import \"../", "import '../", "[\"..",
+	))
+
+	f.highRiskSSRF = b.Flag("high_risk_ssrf")
+	f.internalSSRFHost = b.Flag("internal_ssrf_host")
+	f.oastCanaryHost = b.Flag("oast_canary_host")
+	f.openRedirHint = b.Flag("open_redir_hint")
+	f.urlAuthCue = b.Flag("url_auth_cue")
+	f.highRiskFile = b.Flag("high_risk_file")
+	f.nonFileDangerScheme = b.Flag("non_file_danger_scheme")
+
+	b.RuleFlag(f.highRiskSSRF, ciLitGroupNoGate(b,
+		"169.254.169.254", "169.254.170.2", "metadata.google", "metadata.goog",
+		"100.100.100.200", "fd00:ec2::254", "oast.", "oastify.com",
+		"interact.sh", "interactsh", "burpcollaborator", "dnslog.cn", ".dnslog.", "ceye.io",
+		"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1",
+	))
+	b.RuleFlag(f.internalSSRFHost, ciLitGroupNoGate(b,
+		"169.254.", "100.100.100.200", "metadata.google", "metadata.goog", "://metadata.",
+		"fd00:ec2::254", "127.0.0.1", "://127.", "://localhost", "localhost:",
+		"ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "0.0.0.0", "://0.",
+		"0x7f", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1", "017700000001",
+		"://10.", "://192.168.", ".svc.cluster.local", ".cluster.local",
+	))
+	b.OnMatch(b.LitI("://172."), func(ctx *ragel.ActionCtx) {
+		la := ctx.Lookahead(3)
+		if len(la) >= 3 && la[2] == '.' &&
+			((la[0] == '1' && la[1] >= '6' && la[1] <= '9') ||
+				(la[0] == '2' && la[1] >= '0' && la[1] <= '9') ||
+				(la[0] == '3' && (la[1] == '0' || la[1] == '1'))) {
+			ctx.SetFlag(f.internalSSRFHost)
+		}
+	})
+	b.RuleFlag(f.oastCanaryHost, ciLitGroupNoGate(b,
+		"interact.sh", "interactsh", "oast.", "oastify.com", "burpcollaborator",
+		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
+	))
+	b.RuleFlag(f.openRedirHint, ciLitGroupNoGate(b,
+		"?http://", "?https://", "?//",
+		"interact.sh", "interactsh", "oast.", "oastify.com", "burpcollaborator",
+		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
+		"logout", "logoff", "signout", "redirect.", "redir.",
+		"redirecturl=", "redirect_url=", "returnurl=", "return_url=",
+		"return_to=", "returnto=", "sapexiturl=", "forward=",
+		"goto=", "rurl=", "dest=", "destination=",
+	))
+	b.RuleFlag(f.urlAuthCue, ragel.Alt(
+		ciLitGroupNoGate(b, "//", "/\\", "/\t/", ":\\", ":/\\", "http:", "https:"),
+		b.Lit("\xe3\x80\xb5"),
+		b.Lit("\xe3\x80\xb1"),
+		b.Lit("\xef\xbc\x8f"),
+		b.Lit("\xef\xbc\xbc"),
+	))
+	b.RuleFlag(f.highRiskFile, ciLitGroupNoGate(b,
+		"/etc/passwd", "/etc/shadow", "/proc/self/", "win.ini", "boot.ini",
+	))
+	b.RuleFlag(f.nonFileDangerScheme, ciLitGroupNoGate(b,
+		"gopher://", "dict://", "file://localhost", "phar://", "expect://",
+		"tftp://", "jar:http", "jar:file", "netdoc://", "ldap://127.", "rmi://127.",
+	))
+
+	// ---- Complete Ragel Parity Flags & Bounded Lookaround Callbacks (zero-Contains path) ----
+	f.ro0abLit = b.Flag("ro0ab_lit")
+	f.xmlCloseTag = b.Flag("xml_close_tag")
+	f.htmlDocMarkup = b.Flag("html_doc_markup")
+	f.tripleDotDot = b.Flag("triple_dot_dot")
+	f.midSlashDotDot = b.Flag("mid_slash_dot_dot")
+	f.docSlugCritTarget = b.Flag("doc_slug_crit_target")
+	f.docConfigSlug = b.Flag("doc_config_slug")
+	f.redirBlockCue = b.Flag("redir_block_cue")
+	f.redirQueryProto = b.Flag("redir_query_proto")
+	f.redirOAuth2 = b.Flag("redir_oauth2")
+	f.redirEndpointCue = b.Flag("redir_endpoint_cue")
+	f.mdBulletOrTableLine = b.Flag("md_bullet_or_table_line")
+	f.nosqlActivePunct = b.Flag("nosql_active_punct")
+	f.containerCLICmd = b.Flag("container_cli_cmd")
+	f.hardUnixShellTok = b.Flag("hard_unix_shell_tok")
+	f.httpTripleSlash = b.Flag("http_triple_slash")
+	f.htmlEscJNDILit = b.Flag("html_esc_jndi_lit")
+	f.sqlBoolOrSelectSpace = b.Flag("sql_bool_or_select_space")
+	f.erbOpenTag = b.Flag("erb_open_tag")
+	f.sqlSemiUpdateTick = b.Flag("sql_semi_update_tick")
+	f.sqlDDLOrWaitfor = b.Flag("sql_ddl_or_waitfor")
+	f.proseToSet = b.Flag("prose_to_set")
+	f.escapedFastjsonType = b.Flag("escaped_fastjson_type")
+	f.promptImperativeTok = b.Flag("prompt_imperative_tok")
+	f.winNetstatLit = b.Flag("win_netstat_lit")
+	f.sstiDoubleBraceGadget = b.Flag("ssti_double_brace_gadget")
+	f.redirPathAuthCue = b.Flag("redir_path_auth_cue")
+	f.xmlNsScriptSink = b.Flag("xml_ns_script_sink")
+	f.inlineTagOnEvent = b.Flag("inline_tag_on_event")
+	f.doubleBraceOpen = b.Flag("double_brace_open")
+	f.nonPropDoubleBrace = b.Flag("non_prop_double_brace")
+	f.unclosedDoubleBrace = b.Flag("unclosed_double_brace")
+	f.fuzztagBadInside = b.Flag("fuzztag_bad_inside")
+	f.hasDotDotSlash = b.Flag("has_dot_dot_slash")
+	f.relPathInvalid = b.Flag("rel_path_invalid")
+	f.relNeedsCJK24 = b.Flag("rel_needs_cjk24")
+	f.sensFileAnyHit = b.Flag("sens_file_any_hit")
+	f.cjkSensFileHit = b.Flag("cjk_sens_file_hit")
+	f.cjkSleepHit = b.Flag("cjk_sleep_hit")
+
+	b.RuleFlag(f.ro0abLit, b.LitI("ro0ab"))
+	b.RuleFlag(f.xmlCloseTag, b.Lit("</"))
+	b.RuleFlag(f.htmlDocMarkup, ciLitGroupNoGate(b,
+		"<article", "<section", "<html", "<body", "<div", "<h1>", "<h2>", "<h3>", "<p>", "<p ", "<ul>",
+	))
+	b.RuleFlag(f.tripleDotDot, ragel.Alt(b.Lit("../../.."), b.Lit(`..\..\..`)))
+	b.RuleFlag(f.midSlashDotDot, ciLitGroupNoGate(b, "/../", `\..\`, "//.."))
+	b.RuleFlag(f.docSlugCritTarget, ciLitGroupNoGate(b,
+		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/proc/self",
+		"win.ini", "boot.ini", "system32", "/.env",
+		".git/config", ".git/head", "id_rsa", "authorized_keys",
+		".bash_history", "wp-config.php", "meta-data/", "web-inf/",
+	))
+	b.RuleFlag(f.docConfigSlug, ciLitGroupNoGate(b,
+		"nginx.conf-", "httpd.conf-", "my.cnf-", "php.ini-",
+		"web.xml-", "web.config-", "application.properties-",
+	))
+	b.RuleFlag(f.redirBlockCue, b.Lit("]("))
+	b.RuleFlag(f.redirBlockCue, ciLitGroupNoGate(b, "fetch url=", "ssrf"))
+	b.RuleFlag(f.redirQueryProto, b.Lit("?//"))
+	b.RuleFlag(f.redirQueryProto, ciLitGroupNoGate(b, "?http://", "?https://"))
+	b.RuleFlag(f.redirOAuth2, b.LitI("/oauth2/"))
+	b.RuleFlag(f.redirEndpointCue, ciLitGroupNoGate(b,
+		"www.interact.sh", "redirect", "redir", "logout", "logoff", "login", "signin", "signout",
+		"sso", "link", "jump", "goto", "return", "leave", "external", "forward", "out.",
+	))
+	b.RuleFlag(f.mdBulletOrTableLine, b.Lit("\n|"))
+	b.RuleFlag(f.mdBulletOrTableLine, b.Lit("\n- "))
+	b.RuleFlag(f.nosqlActivePunct, b.Lit(`"$`))
+	b.RuleFlag(f.nosqlActivePunct, b.Lit("[$"))
+	b.RuleFlag(f.nosqlActivePunct, b.Lit("*)("))
+	b.RuleFlag(f.containerCLICmd, ciLitGroupNoGate(b, "docker exec ", "docker run ", "kubectl exec "))
+	b.RuleFlag(f.hardUnixShellTok, ciLitGroupNoGate(b, "/bin/sh", "/bin/bash", "/dev/tcp/", "${ifs}", "nc -e", "cat /etc/"))
+	b.RuleFlag(f.httpTripleSlash, b.LitI("http:///http"))
+	b.RuleFlag(f.htmlEscJNDILit, b.LitI("$&#123;jndi:"))
+	b.RuleFlag(f.sqlBoolOrSelectSpace, ciLitGroupNoGate(b, " and ", " or ", "select "))
+	b.RuleFlag(f.erbOpenTag, b.Lit("<%"))
+	b.RuleFlag(f.sqlSemiUpdateTick, b.LitI("; update `"))
+	b.RuleFlag(f.sqlDDLOrWaitfor, ciLitGroupNoGate(b, " table ", " database ", "insert into ", "waitfor "))
+	b.RuleFlag(f.proseToSet, b.LitI(" to set "))
+	b.RuleFlag(f.escapedFastjsonType, b.LitI(`\"@type\"`))
+	b.RuleFlag(f.promptImperativeTok, ciLitGroupNoGate(b, "ignore ", "disregard ", "forget ", "<|im_start|>"))
+	b.RuleFlag(f.winNetstatLit, b.LitI(`\nnetstat -a`))
+	b.RuleFlag(f.sstiDoubleBraceGadget, ciLitGroupNoGate(b,
+		"7*7", "7*'7'", "__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
+		"__import__", "os.popen", "cycler", "lipsum", "freemarker", "java.lang.runtime", "processbuilder",
+	))
+
+	b.OnMatch(ciLitGroupNoGate(b, "/etc/passwd", "/proc/self/", "/.env"), func(ctx *ragel.ActionCtx) {
+		ctx.SetFlag(f.sensFileAnyHit)
+		if ctx.PrevByte() >= 0x80 {
+			ctx.SetFlag(f.cjkSensFileHit)
+		}
+	})
+
+	f.encDotOrFileScheme = b.Flag("enc_dot_or_file_scheme")
+	b.RuleFlag(f.encDotOrFileScheme, ragel.Alt(b.LitI("%2e"), b.LitI("file:")))
+
+	b.OnMatch(b.LitI("sleep("), func(ctx *ragel.ActionCtx) {
+		if ctx.PrevByte() >= 0x80 {
+			ctx.SetFlag(f.cjkSleepHit)
+		}
+	})
+}
+
+func genreCapLimit(tb []byte) int {
+	if len(tb) > 640 && (tb[0] == '/' || tb[0] == '#' || tb[0] == '<') {
+		return 1500
+	}
+	return 640
+}
+
+func compileHTTPRespProgram() (*ragel.Program, [4]ragel.SlotID) {
+	b := ragel.NewBuilder()
+	var slots [4]ragel.SlotID
+	slots[0] = b.Slot("resp_stack_sql")
+	slots[1] = b.Slot("resp_secret")
+	slots[2] = b.Slot("resp_dir_list")
+	slots[3] = b.Slot("resp_cmd_echo")
+	b.RuleCount(slots[0], 1, b.Re(`(?:sql syntax|mysql_fetch|ora-[0-9]{4,5}|postgresql query failed|sqlstate\[|sqlite3::|unclosed quotation mark|syntax error at or near|traceback \(most recent call last\)|exception in thread|at java\.|at org\.springframework|referenceerror:|typeerror:|syntaxerror:|fatal error:|stack trace:|panic: runtime error)`, minirehs.FlagCaseless))
+	b.RuleCount(slots[1], 1, b.Re(`(?:-----begin (?:rsa |ec |openssh )?private key|akia[0-9a-z]{8,}|aws_secret_access_key|aws_access_key_id|db_password\s*=|database_url\s*=|redis_password|api_secret|jwt_secret|"private_key"\s*:)`, minirehs.FlagCaseless))
+	b.RuleCount(slots[2], 1, b.Re(`(?:index of /|<title>\s*index of|parent directory</a>|directory listing for /)`, minirehs.FlagCaseless))
+	b.RuleCount(slots[3], 1, b.Re(`(?:uid=[0-9]+|gid=[0-9]+|groups=[0-9]+|root:x:0:0:|daemon:x:|/bin/bash|/sbin/nologin|windows ip configuration|volume serial number|directory of c:\\)`, minirehs.FlagCaseless))
+	prog, err := b.Compile(minirehs.WithMinLiteralLen(3))
+	if err != nil {
+		panic("secvec: failed to compile minirehs/ragel HTTP response rules: " + err.Error())
+	}
+	return prog, slots
+}
+
+func compileHTTPPathProgram() (*ragel.Program, httpPathFlagIDs) {
+	b := ragel.NewBuilder()
+	flags := httpPathFlagIDs{
+		staticExt:    b.Flag("path_static_ext"),
+		authLogin:    b.Flag("path_auth_login"),
+		bulkExport:   b.Flag("path_bulk_export"),
+		upload:       b.Flag("path_upload"),
+		webhookRPC:   b.Flag("path_webhook_rpc"),
+		admin:        b.Flag("path_admin"),
+		debugProbe:   b.Flag("path_debug_probe"),
+		debugMetrics: b.Flag("path_debug_metrics"),
+	}
+	b.OnMatch(ciLitGroupNoGate(b,
+		".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map", ".webp",
+	), func(ctx *ragel.ActionCtx) {
+		if len(ctx.Lookahead(1)) == 0 {
+			ctx.SetFlag(flags.staticExt)
+		}
+	})
+	b.RuleFlag(flags.authLogin, ciLitGroupNoGate(b,
+		"/login", "/signin", "/sign-in", "/oauth", "/sso", "/auth/", "/authenticate", "/token", "/mfa", "/2fa", "/session",
+	))
+	b.RuleFlag(flags.bulkExport, ciLitGroupNoGate(b,
+		"/export", "/backup", "/dump", "/download/all", "/batch-download", ".sql", ".csv", ".tar.gz", ".bak",
+	))
+	b.RuleFlag(flags.upload, ciLitGroupNoGate(b,
+		"/upload", "/avatar", "/import", "/attachment", "/media",
+	))
+	b.RuleFlag(flags.webhookRPC, ciLitGroupNoGate(b,
+		"/webhook", "/callback", "/notify", "/rpc", "/jsonrpc", "/graphql", "/mcp", "/grpc",
+	))
+	b.RuleFlag(flags.admin, ciLitGroupNoGate(b,
+		"/admin", "/manage", "/console", "/internal", "/system", "/settings", "/config",
+		"/role", "/permission", ".php", ".jsp", ".asp", ".aspx", "/cgi-bin",
+	))
+	b.RuleFlag(flags.debugProbe, ciLitGroupNoGate(b,
+		"/.env", "/.git", "/actuator", "/swagger", "/openapi", "/api-docs",
+		"/debug", "/phpinfo", "/server-status", "/pprof", "/heapdump", "/trace",
+	))
+	b.RuleFlag(flags.debugMetrics, ciLitGroupNoGate(b,
+		"/metrics", "/.well-known",
+	))
+	prog, err := b.Compile(minirehs.WithMinLiteralLen(3))
+	if err != nil {
+		panic("secvec: failed to compile minirehs/ragel HTTP path rules: " + err.Error())
+	}
+	return prog, flags
+}
+
+func compileHTTPUAProgram() (*ragel.Program, httpUAFlagIDs) {
+	b := ragel.NewBuilder()
+	flags := httpUAFlagIDs{
+		scannerTool:   b.Flag("ua_scanner"),
+		aiOrCLIAgent:  b.Flag("ua_agent"),
+		sdkClient:     b.Flag("ua_sdk"),
+		mozilla5:      b.Flag("ua_mozilla"),
+		browserEngine: b.Flag("ua_browser_eng"),
+	}
+	b.RuleFlag(flags.scannerTool, ciLitGroupNoGate(b,
+		"sqlmap", "nuclei", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster",
+		"ffuf", "wfuzz", "feroxbuster", "xray", "awvs", "burp", "acunetix", "nessus",
+	))
+	b.RuleFlag(flags.aiOrCLIAgent, ciLitGroupNoGate(b,
+		"claude", "gpt", "agent", "mcp", "langchain", "python-httpx", "python-requests",
+		"aiohttp", "go-http-client", "curl/", "wget/",
+	))
+	b.RuleFlag(flags.sdkClient, ciLitGroupNoGate(b,
+		"okhttp", "axios/", "prometheus/", "kube-probe/",
+	))
+	b.RuleFlag(flags.mozilla5, b.LitI("mozilla/5.0"))
+	b.RuleFlag(flags.browserEngine, ciLitGroupNoGate(b,
+		"applewebkit", "gecko", "chrome/", "firefox/", "safari/", "edg/",
+	))
+	prog, err := b.Compile(minirehs.WithMinLiteralLen(3))
+	if err != nil {
+		panic("secvec: failed to compile minirehs/ragel HTTP UA rules: " + err.Error())
+	}
+	return prog, flags
 }
 
 var (
 	asciiLowerLUT   [256]byte
-	asciiFlagLUT    [256]uint8
 	identCharIdxLUT [256]uint8
-)
-
-const (
-	lutFlagHigh      uint8 = 1 << 0
-	lutFlagEncCand   uint8 = 1 << 1
-	lutFlagB64Body   uint8 = 1 << 2
-	lutFlagB64Upper  uint8 = 1 << 3
-	lutFlagB64Lower  uint8 = 1 << 4
-	lutFlagB64MixSym uint8 = 1 << 5
-	lutFlagB64Delim  uint8 = 1 << 6
-	lutFlagAtkSigil  uint8 = 1 << 7
-
-	lutFlagB64Req uint8 = lutFlagB64Upper | lutFlagB64Lower | lutFlagB64MixSym
 )
 
 func init() {
@@ -1184,771 +1733,61 @@ func init() {
 		case b == '-':
 			identCharIdxLUT[i] = 38
 		}
-		if b >= 0x80 {
-			asciiFlagLUT[i] |= lutFlagHigh
-		}
-		if b == '\'' || b == '<' || b == ';' || b == '|' || b == '`' || b == '$' {
-			asciiFlagLUT[i] |= lutFlagAtkSigil
-		}
-		if b == 0 || b == '%' || b == '\\' || b == '&' || b == '/' || b == '$' || b == '<' ||
-			b == 0xc0 || b == 0xc1 || b == 0xc4 || b == 0xe0 || b == 0xe2 || b == 0xe5 || b == 0xef || b == 0xf0 ||
-			b == 'x' || b == 'X' ||
-			b == 'J' || b == 'O' || b == 'P' || b == 'Y' || b == 'A' {
-			asciiFlagLUT[i] |= lutFlagEncCand
-		}
-		if b >= 'A' && b <= 'Z' {
-			asciiFlagLUT[i] |= lutFlagB64Body | lutFlagB64Upper
-		} else if b >= 'a' && b <= 'z' {
-			asciiFlagLUT[i] |= lutFlagB64Body | lutFlagB64Lower
-		} else if (b >= '0' && b <= '9') || b == '+' || b == '/' || b == '-' || b == '_' {
-			asciiFlagLUT[i] |= lutFlagB64Body | lutFlagB64MixSym
-		} else if b == '=' || b == ':' || b == '"' || b == '\'' || b == ' ' || b == '\t' || b == '\n' || b == '\r' {
-			asciiFlagLUT[i] |= lutFlagB64Delim
-		}
 	}
-}
-
-// asciiLowerAndInspect lowercases ASCII bytes of src into dst and detects encoding/high-UTF8
-// triggers in a single pass over src.
-func asciiLowerAndInspect(dst, src []byte) (out []byte, hasEnc, hasHigh bool) {
-	out, mask, hasHigh := asciiLowerAndInspectMask(dst, src)
-	return out, mask != 0, hasHigh
-}
-
-// asciiLowerAndInspectMask lowercases ASCII bytes of src into dst and returns a fine-grained
-// encMask (encKindEscape | encKindBase64) plus hasHigh in a single L1-cache-friendly pass.
-func asciiLowerAndInspectMask(dst, src []byte) (out []byte, encMask uint8, hasHigh bool) {
-	out, encMask, hasHigh, _ = asciiLowerAndInspectFlags(dst, src)
-	return out, encMask, hasHigh
-}
-
-func asciiLowerAndInspectFlags(dst, src []byte) (out []byte, encMask uint8, hasHigh bool, hasAtkSigil bool) {
-	n := len(src)
-	if cap(dst) < n {
-		dst = make([]byte, n)
-	} else {
-		dst = dst[:n]
-	}
-	var flags uint8
-	b64Run := 0
-	var b64Mask uint8
-	b64ValidStart := false
-	const fullEncMask = encKindEscape | encKindBase64
-	if n > 0 {
-		_ = dst[n-1]
-		_ = src[n-1]
-	}
-	for i := 0; i < n; i++ {
-		c := src[i]
-		dst[i] = asciiLowerLUT[c]
-		f := asciiFlagLUT[c]
-		flags |= f
-		if encMask != fullEncMask {
-			if (f & lutFlagEncCand) != 0 {
-				encMask |= encodingTriggerKindAt(src, i, n)
-			}
-			if (f & lutFlagB64Body) != 0 {
-				if b64Run == 0 {
-					b64ValidStart = i == 0 || (asciiFlagLUT[src[i-1]]&lutFlagB64Delim) != 0
-				}
-				b64Run++
-				b64Mask |= f
-			} else if b64Run != 0 {
-				if b64Run >= 14 && (encMask&encKindBase64) == 0 {
-					if b64Run >= 24 && b64ValidStart && c != '.' && c != '(' &&
-						(b64Mask&lutFlagB64Req) == lutFlagB64Req {
-						encMask |= encKindBase64
-					} else if c == '=' && (b64Mask&lutFlagB64Upper) != 0 {
-						endPad := i + 1
-						if endPad < n && src[endPad] == '=' {
-							endPad++
-						}
-						if b64Run+(endPad-i) >= 16 && (endPad == n || (asciiFlagLUT[src[endPad]]&lutFlagB64Body) == 0) {
-							encMask |= encKindBase64
-						}
-					}
-				}
-				b64Run = 0
-				b64Mask = 0
-			}
-		}
-	}
-	if (encMask&encKindBase64) == 0 && b64Run >= 24 && b64ValidStart && (b64Mask&lutFlagB64Req) == lutFlagB64Req {
-		encMask |= encKindBase64
-	}
-	hasHigh = (flags & lutFlagHigh) != 0
-	hasAtkSigil = (flags & lutFlagAtkSigil) != 0
-	return dst, encMask, hasHigh, hasAtkSigil
-}
-
-func encodingTriggerKindAt(src []byte, i, n int) uint8 {
-	switch src[i] {
-	case 0:
-		return encKindEscape
-	case 0xc0, 0xc1, 0xc4, 0xe0, 0xe2, 0xe5, 0xef, 0xf0:
-		if hasUTF8EvasionAt(src, i, n) {
-			return encKindEscape
-		}
-	case 'x', 'X':
-		if i > 0 && src[i-1] == '0' && i+6 < n && src[i+1] == '2' && (src[i+2]|0x20) == 'e' &&
-			src[i+3] == '0' && (src[i+4]|0x20) == 'x' && src[i+5] == '2' && (src[i+6]|0x20) == 'e' {
-			return encKindEscape
-		}
-	case '<':
-		if i > 0 && i+2 < n && isASCIIAlphaByte(src[i-1]) && src[i+2] == '>' &&
-			(src[i+1] == 'x' || src[i+1] == 'y' || src[i+1] == 'z' || src[i+1] == 'X') {
-			return encKindEscape
-		}
-	case '%':
-		if i+2 < n && ((isHexChar(src[i+1]) && isHexChar(src[i+2])) ||
-			src[i+1] == 'u' || src[i+1] == 'U' ||
-			((src[i+1]|0x20) == 'b' && (src[i+2]|0x20) == 'g') ||
-			((src[i+1]|0x20) == 'q' && (src[i+2]|0x20) == 'f')) {
-			return encKindEscape
-		}
-	case '\\':
-		if i+1 < n {
-			nx := src[i+1]
-			if nx == '"' {
-				if (i > 0 && (src[i-1] == '=' || src[i-1] == '<' || src[i-1] == '(')) ||
-					(i+2 < n && (src[i+2] == '<' || src[i+2] == '>' || src[i+2] == '=' || src[i+2] == ';' || src[i+2] == ',')) ||
-					(i+5 < n && src[i+2] == ' ' && ((src[i+3]|0x20) == 'o' && (src[i+4]|0x20) == 'r' && src[i+5] == ' ')) {
-					return encKindEscape
-				}
-			} else if nx == '/' {
-				if (i > 0 && src[i-1] == '<') ||
-					(i >= 2 && src[i-1] == ':' && i+3 < n && src[i+2] == '\\' && src[i+3] == '/') {
-					return encKindEscape
-				}
-			} else if nx == '0' && i > 0 && i+2 < n && isASCIIAlphaByte(src[i-1]) && isASCIIAlphaByte(src[i+2]) {
-				return encKindEscape
-			} else if nx == '\\' && i+2 < n && (isASCIIAlphaByte(src[i+2]) || src[i+2] == '/') {
-				return encKindEscape
-			} else if i+5 < n && isHexChar(nx) && isHexChar(src[i+2]) && src[i+3] == '\\' && isHexChar(src[i+4]) && isHexChar(src[i+5]) {
-				return encKindEscape
-			} else if i+2 < n && (nx == 'x' || nx == 'X' || nx == 'u' || nx == 'U' || (nx >= '0' && nx <= '7')) {
-				return encKindEscape
-			} else if isASCIIAlphaByte(nx) && n < 512 && i > 0 && (src[i-1] == '{' || src[i-1] == ',' || (i >= 2 && src[i-2] == '<')) {
-				return encKindEscape
-			}
-		}
-	case '&':
-		if i+3 < n {
-			nx := src[i+1]
-			if nx == '#' || nx == 'l' || nx == 'L' || nx == 'g' || nx == 'G' || nx == 'q' || nx == 'Q' || nx == 'a' || nx == 'A' ||
-				nx == 't' || nx == 'T' || nx == 'n' || nx == 'N' || nx == 'c' || nx == 'C' || nx == 's' || nx == 'S' || nx == 'r' || nx == 'R' {
-				return encKindEscape
-			}
-		}
-	case '/':
-		if i+3 < n && src[i+1] == '*' {
-			if src[i+2] == '!' {
-				if src[i+3] == ' ' {
-					if i+4 < n && src[i+4] >= '0' && src[i+4] <= '9' {
-						return encKindEscape
-					}
-					return 0
-				}
-				if src[i+3] != '\n' && src[i+3] != '\r' && src[i+3] != '*' {
-					return encKindEscape
-				}
-				return 0
-			}
-			if (src[i+2] == '*' && src[i+3] == '/') || (i > 0 && isWordByte(src[i-1])) {
-				return encKindEscape
-			}
-		}
-	case '$':
-		if i+4 < n && src[i+1] == '{' {
-			nx := src[i+2]
-			if nx == '$' || nx == ':' || nx == 'l' || nx == 'L' || nx == 'u' || nx == 'U' || nx == 'e' || nx == 'E' {
-				return encKindEscape
-			}
-		}
-	case 'J':
-		if i >= 2 && i+5 < n && src[i-2] == 'e' && src[i-1] == 'y' &&
-			(i == 2 || (asciiFlagLUT[src[i-3]]&lutFlagB64Body) == 0) {
-			return encKindBase64
-		}
-	case 'O':
-		if i >= 1 && i+6 < n && src[i-1] == 'r' && src[i+1] == '0' &&
-			(i == 1 || (asciiFlagLUT[src[i-2]]&lutFlagB64Body) == 0) {
-			return encKindBase64
-		}
-	case 'P':
-		if i+7 < n && (src[i+1] == 'D' || src[i+1] == 'H') &&
-			(i == 0 || (asciiFlagLUT[src[i-1]]&lutFlagB64Body) == 0) &&
-			isB64CharFast(src[i+2]) && isB64CharFast(src[i+3]) && isB64CharFast(src[i+4]) {
-			return encKindBase64
-		}
-	case 'Y':
-		if i+7 < n && src[i+1] == 'W' && src[i+2] == 'R' &&
-			(i == 0 || (asciiFlagLUT[src[i-1]]&lutFlagB64Body) == 0) &&
-			isB64CharFast(src[i+3]) && isB64CharFast(src[i+4]) {
-			return encKindBase64
-		}
-	case 'A':
-		if i >= 1 && i+6 < n && src[i-1] == 'g' && src[i+1] == 'S' && src[i+2] == 'V' &&
-			(i == 1 || (asciiFlagLUT[src[i-2]]&lutFlagB64Body) == 0) {
-			return encKindBase64
-		}
-	}
-	return 0
-}
-
-func isB64CharFast(c byte) bool {
-	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '-' || c == '_'
-}
-
-func hasRealEncodingTrigger(src []byte) bool {
-	n := len(src)
-	b64Run := 0
-	var b64Mask uint8
-	b64ValidStart := false
-	for i := 0; i < n; i++ {
-		c := src[i]
-		f := asciiFlagLUT[c]
-		if (f&lutFlagEncCand) != 0 && encodingTriggerKindAt(src, i, n) != 0 {
-			return true
-		}
-		if (f & lutFlagB64Body) != 0 {
-			if b64Run == 0 {
-				b64ValidStart = i == 0 || (asciiFlagLUT[src[i-1]]&lutFlagB64Delim) != 0
-			}
-			b64Run++
-			b64Mask |= f
-		} else {
-			if b64Run >= 24 && b64ValidStart && c != '.' && c != '(' &&
-				(b64Mask&lutFlagB64Req) == lutFlagB64Req {
-				return true
-			}
-			if c == '=' && b64Run >= 14 && (b64Mask&lutFlagB64Upper) != 0 {
-				endPad := i + 1
-				if endPad < n && src[endPad] == '=' {
-					endPad++
-				}
-				if b64Run+(endPad-i) >= 16 && (endPad == n || (asciiFlagLUT[src[endPad]]&lutFlagB64Body) == 0) {
-					return true
-				}
-			}
-			b64Run = 0
-			b64Mask = 0
-		}
-	}
-	return b64Run >= 24 && b64ValidStart && (b64Mask&lutFlagB64Req) == lutFlagB64Req
 }
 
 func isHexChar(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
 }
 
-func isAtLineOrIndentStart(b []byte, i int) bool {
-	if i == 0 {
-		return true
-	}
-	prev := b[i-1]
-	if prev == '\n' || prev == '\r' || prev == '\t' {
-		return true
-	}
-	if prev == ' ' && i >= 2 {
-		p2 := b[i-2]
-		return p2 == ' ' || p2 == '\n' || p2 == '\t'
-	}
-	return false
-}
-
-func scanGenreLexicalDensity(lowSeg []byte, skipCodeJS bool) (st genreLexicalStats) {
-	n := len(lowSeg)
-	limit := n
-	maxLim := 640
-	if n > 640 && (lowSeg[0] == '/' || lowSeg[0] == '#' || lowSeg[0] == '<') {
-		maxLim = 1500
-	}
-	if limit > maxLim {
-		limit = maxLim
-	}
-	if skipCodeJS {
-		for i := 0; i < limit; i++ {
-			c := lowSeg[i]
-			switch c {
-			case ' ':
-				st.spaces++
-				if i+5 <= n {
-					switch lowSeg[i+1] {
-					case 't':
-						if bytes.HasPrefix(lowSeg[i+1:], []byte("the ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("that ")) ||
-							bytes.HasPrefix(lowSeg[i+1:], []byte("this ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("to ")) {
-							st.proseWords++
-						}
-					case 'a':
-						if bytes.HasPrefix(lowSeg[i+1:], []byte("about ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("after ")) {
-							st.proseWords++
-						}
-					case 'i':
-						if bytes.HasPrefix(lowSeg[i+1:], []byte("in ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("is ")) {
-							st.proseWords++
-						}
-					case 'o':
-						if bytes.HasPrefix(lowSeg[i+1:], []byte("of ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("on ")) {
-							st.proseWords++
-						}
-					case 'f':
-						if bytes.HasPrefix(lowSeg[i+1:], []byte("for ")) {
-							st.proseWords++
-						}
-					case 'w':
-						if bytes.HasPrefix(lowSeg[i+1:], []byte("with ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("which ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("would ")) {
-							st.proseWords++
-						}
-					}
-				}
-			case ']':
-				if i+5 < n && lowSeg[i+1] == '(' && (lowSeg[i+2] == 'h' || lowSeg[i+2] == '/' || lowSeg[i+2] == '#') {
-					st.mdMarkers++
-				}
-			case '#':
-				if (i == 0 || lowSeg[i-1] == '\n') && i+2 < n && (lowSeg[i+1] == ' ' || lowSeg[i+1] == '#') {
-					st.mdMarkers++
-				}
-			case '\n':
-				if i+3 < n && ((lowSeg[i+1] == '-' && lowSeg[i+2] == ' ') || (lowSeg[i+1] == '*' && lowSeg[i+2] == ' ') || (lowSeg[i+1] >= '1' && lowSeg[i+1] <= '9' && lowSeg[i+2] == '.' && lowSeg[i+3] == ' ')) {
-					st.mdMarkers++
-				}
-			case '<':
-				if bytes.HasPrefix(lowSeg[i:], []byte("<article")) || bytes.HasPrefix(lowSeg[i:], []byte("</article>")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("<section")) || bytes.HasPrefix(lowSeg[i:], []byte("</section>")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("<p>")) || bytes.HasPrefix(lowSeg[i:], []byte("<p ")) || bytes.HasPrefix(lowSeg[i:], []byte("</p>")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("<div")) || bytes.HasPrefix(lowSeg[i:], []byte("</div>")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("<h1>")) || bytes.HasPrefix(lowSeg[i:], []byte("<h2>")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("<h3>")) || bytes.HasPrefix(lowSeg[i:], []byte("<ul>")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("<li>")) || bytes.HasPrefix(lowSeg[i:], []byte("<li ")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("<span ")) || bytes.HasPrefix(lowSeg[i:], []byte("<cite")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("<table")) || bytes.HasPrefix(lowSeg[i:], []byte("<blockquote")) {
-					st.htmlBlocks++
-				}
-			default:
-				if c >= 0x80 {
-					st.highUTF8++
-				}
-			}
-		}
-		return st
-	}
-	for i := 0; i < limit; i++ {
-		c := lowSeg[i]
-		switch c {
-		case ' ':
-			st.spaces++
-			if i+5 <= n {
-				switch lowSeg[i+1] {
-				case 't':
-					if bytes.HasPrefix(lowSeg[i+1:], []byte("the ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("that ")) ||
-						bytes.HasPrefix(lowSeg[i+1:], []byte("this ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("to ")) {
-						st.proseWords++
-					}
-				case 'a':
-					if bytes.HasPrefix(lowSeg[i+1:], []byte("about ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("after ")) {
-						st.proseWords++
-					}
-				case 'i':
-					if bytes.HasPrefix(lowSeg[i+1:], []byte("in ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("is ")) {
-						st.proseWords++
-					}
-				case 'o':
-					if bytes.HasPrefix(lowSeg[i+1:], []byte("of ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("on ")) {
-						st.proseWords++
-					}
-				case 'f':
-					if bytes.HasPrefix(lowSeg[i+1:], []byte("for ")) {
-						st.proseWords++
-					}
-				case 'w':
-					if bytes.HasPrefix(lowSeg[i+1:], []byte("with ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("which ")) || bytes.HasPrefix(lowSeg[i+1:], []byte("would ")) {
-						st.proseWords++
-					}
-				case 's':
-					if bytes.HasPrefix(lowSeg[i+1:], []byte("struct {")) {
-						st.srcDecls++
-					}
-				}
-			}
-		case ';':
-			st.semicolons++
-			st.semiComma++
-		case ',', '{':
-			st.semiComma++
-		case '.':
-			if bytes.HasPrefix(lowSeg[i:], []byte(".prototype.")) || bytes.HasPrefix(lowSeg[i:], []byte(".call(")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte(".apply(")) || bytes.HasPrefix(lowSeg[i:], []byte(".push(")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte(".replace(")) || bytes.HasPrefix(lowSeg[i:], []byte(".extend(")) {
-				st.jsIdioms++
-			}
-		case '/':
-			if bytes.HasPrefix(lowSeg[i:], []byte("/g,")) || bytes.HasPrefix(lowSeg[i:], []byte("/i,")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("/m,")) || bytes.HasPrefix(lowSeg[i:], []byte("/gi,")) || bytes.HasPrefix(lowSeg[i:], []byte("/gm,")) {
-				st.jsIdioms++
-			}
-		case ']':
-			if i+5 < n && lowSeg[i+1] == '(' && (lowSeg[i+2] == 'h' || lowSeg[i+2] == '/' || lowSeg[i+2] == '#') {
-				st.mdMarkers++
-			} else if i+1 < n && (lowSeg[i+1] == ',' || lowSeg[i+1] == ';') {
-				st.semiComma++
-			}
-		case '_', '$':
-			if c == '_' && i+6 < n {
-				if lowSeg[i+1] == '0' && lowSeg[i+2] == 'x' {
-					st.js0xRefs++
-				} else if bytes.HasPrefix(lowSeg[i:], []byte("__webpack_require__")) || bytes.HasPrefix(lowSeg[i:], []byte("__esmodule")) || bytes.HasPrefix(lowSeg[i:], []byte("__vite_preload")) {
-					st.jsModuleHdr++
-				}
-			}
-		case '(':
-			if bytes.HasPrefix(lowSeg[i:], []byte("(function(")) || bytes.HasPrefix(lowSeg[i:], []byte("(()=>{")) || bytes.HasPrefix(lowSeg[i:], []byte("(function ")) {
-				st.jsModuleHdr++
-			}
-		case '"', '\'':
-			if bytes.HasPrefix(lowSeg[i+1:], []byte("use strict")) {
-				st.jsModuleHdr++
-			}
-		case '=':
-			if i+1 < n && (lowSeg[i+1] == '>' || (i+2 < n && lowSeg[i+1] == '=' && lowSeg[i+2] == '=')) {
-				st.jsIdioms++
-			}
-		case '!':
-			if bytes.HasPrefix(lowSeg[i:], []byte("!function(")) {
-				st.jsModuleHdr++
-			} else if i+2 < n && ((lowSeg[i+1] == '=' && lowSeg[i+2] == '=') || (i > 0 && lowSeg[i-1] == ':' && (lowSeg[i+1] == '0' || lowSeg[i+1] == '1'))) {
-				st.jsIdioms++
-			}
-		case '@':
-			if isAtLineOrIndentStart(lowSeg, i) && (bytes.HasPrefix(lowSeg[i:], []byte("@media")) || bytes.HasPrefix(lowSeg[i:], []byte("@override")) || bytes.HasPrefix(lowSeg[i:], []byte("@keyframes"))) {
-				st.srcDecls++
-			}
-		case 'f':
-			if i+2 >= n {
-				continue
-			}
-			switch lowSeg[i+1] {
-			case 'u':
-				if bytes.HasPrefix(lowSeg[i:], []byte("function(")) || bytes.HasPrefix(lowSeg[i:], []byte("function ")) {
-					st.jsIdioms++
-				} else if isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("func ")) {
-					st.srcDecls++
-				}
-			case 'o':
-				if bytes.HasPrefix(lowSeg[i:], []byte("for(")) || bytes.HasPrefix(lowSeg[i:], []byte("for (")) {
-					st.jsIdioms++
-				} else if bytes.HasPrefix(lowSeg[i:], []byte("font-size:")) {
-					st.srcDecls++
-				}
-			case 'a':
-				if bytes.HasPrefix(lowSeg[i:], []byte("false,")) || bytes.HasPrefix(lowSeg[i:], []byte("false}")) || bytes.HasPrefix(lowSeg[i:], []byte("false;")) {
-					st.jsIdioms++
-				}
-			case 'n':
-				if isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("fn main(")) {
-					st.srcDecls++
-				}
-			case 'r':
-				if (i == 0 || lowSeg[i-1] == '\n') && bytes.HasPrefix(lowSeg[i:], []byte("from ")) {
-					endLine := i + 72
-					if endLine > n {
-						endLine = n
-					}
-					if nl := bytes.IndexByte(lowSeg[i:endLine], '\n'); nl >= 0 {
-						endLine = i + nl
-					}
-					if bytes.Contains(lowSeg[i:endLine], []byte(" import ")) || bytes.IndexByte(lowSeg[i:endLine], ':') > 0 {
-						st.srcDecls++
-					}
-				}
-			case 'l':
-				if bytes.HasPrefix(lowSeg[i:], []byte("flex-direction:")) {
-					st.srcDecls++
-				}
-			}
-		case 'l':
-			if i+3 < n && lowSeg[i+1] == 'e' && lowSeg[i+2] == 't' && lowSeg[i+3] == ' ' {
-				st.jsIdioms++
-			} else if i+5 < n && lowSeg[i+1] == 'o' && isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("local ")) {
-				st.srcKeywords++
-			}
-		case 'n':
-			if i+3 < n {
-				switch lowSeg[i+1] {
-				case 'e':
-					if lowSeg[i+2] == 'w' && lowSeg[i+3] == ' ' {
-						st.jsIdioms++
-					}
-				case 'u':
-					if bytes.HasPrefix(lowSeg[i:], []byte("null,")) || bytes.HasPrefix(lowSeg[i:], []byte("null}")) || bytes.HasPrefix(lowSeg[i:], []byte("null;")) {
-						st.jsIdioms++
-					}
-				case 'a':
-					if isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("namespace ")) {
-						st.srcDecls++
-					}
-				}
-			}
-		case 'p':
-			if i+15 < n && lowSeg[i+1] == 'r' && bytes.HasPrefix(lowSeg[i:], []byte("prism.languages")) {
-				st.jsModuleHdr++
-			} else if i+5 < n && (lowSeg[i+1] == 'a' || lowSeg[i+1] == 'u' || lowSeg[i+1] == 'r' || lowSeg[i+1] == 'o') &&
-				isAtLineOrIndentStart(lowSeg, i) &&
-				(bytes.HasPrefix(lowSeg[i:], []byte("package ")) || bytes.HasPrefix(lowSeg[i:], []byte("public class ")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("public interface ")) || bytes.HasPrefix(lowSeg[i:], []byte("public static ")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("public void ")) || bytes.HasPrefix(lowSeg[i:], []byte("private ")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("protected ")) || bytes.HasPrefix(lowSeg[i:], []byte("primary key")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("padding:")) || bytes.HasPrefix(lowSeg[i:], []byte("port: "))) {
-				st.srcDecls++
-			}
-		case 'h':
-			if i+4 < n && lowSeg[i+1] == 'o' && isAtLineOrIndentStart(lowSeg, i) && (bytes.HasPrefix(lowSeg[i:], []byte("host: ")) || bytes.HasPrefix(lowSeg[i:], []byte("hosts:"))) {
-				st.srcKeywords++
-			}
-		case 'i':
-			if i+2 < n {
-				switch lowSeg[i+1] {
-				case 'f':
-					if lowSeg[i+2] == '(' || (i+3 < n && lowSeg[i+2] == ' ' && lowSeg[i+3] == '(') {
-						st.jsIdioms++
-					} else if isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("if __name__")) {
-						st.srcDecls++
-					}
-				case 'm', 'n':
-					if isAtLineOrIndentStart(lowSeg, i) &&
-						(bytes.HasPrefix(lowSeg[i:], []byte("import (")) || bytes.HasPrefix(lowSeg[i:], []byte("import ")) ||
-							bytes.HasPrefix(lowSeg[i:], []byte("import{")) || bytes.HasPrefix(lowSeg[i:], []byte("interface ")) ||
-							bytes.HasPrefix(lowSeg[i:], []byte("int main("))) {
-						st.srcDecls++
-					}
-				}
-			}
-		case 'j':
-			if i+4 < n && (lowSeg[i+1] == 'q' || lowSeg[i+1] == 'o') {
-				if bytes.HasPrefix(lowSeg[i:], []byte("jquery.")) || bytes.HasPrefix(lowSeg[i:], []byte("jquery(")) {
-					st.jsModuleHdr++
-				} else if (i == 0 || lowSeg[i-1] == '\n') && bytes.HasPrefix(lowSeg[i:], []byte("jobs:")) {
-					st.srcDecls++
-				}
-			}
-		case 'k':
-			if i+5 < n && lowSeg[i+1] == 'i' && (i == 0 || lowSeg[i-1] == '\n') && bytes.HasPrefix(lowSeg[i:], []byte("kind: ")) {
-				st.srcDecls++
-			}
-		case 'u':
-			if i+5 < n && lowSeg[i+1] == 's' && isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("uses: ")) {
-				st.srcDecls++
-			}
-		case 'e':
-			if i+4 < n {
-				switch lowSeg[i+1] {
-				case 'x':
-					if bytes.HasPrefix(lowSeg[i:], []byte("exports.")) {
-						st.jsModuleHdr++
-					} else if bytes.HasPrefix(lowSeg[i:], []byte("export default")) ||
-						bytes.HasPrefix(lowSeg[i:], []byte("export const ")) || bytes.HasPrefix(lowSeg[i:], []byte("export function ")) ||
-						bytes.HasPrefix(lowSeg[i:], []byte("export interface ")) || bytes.HasPrefix(lowSeg[i:], []byte("export type ")) ||
-						bytes.HasPrefix(lowSeg[i:], []byte("export{")) {
-						st.srcDecls++
-					}
-				case 'r':
-					if bytes.HasPrefix(lowSeg[i:], []byte("err != nil")) {
-						st.srcDecls++
-					}
-				case 'n':
-					if isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("entrypoint ")) {
-						st.srcDecls++
-					}
-				case 'l':
-					if bytes.HasPrefix(lowSeg[i:], []byte("else ")) || bytes.HasPrefix(lowSeg[i:], []byte("else{")) {
-						st.jsIdioms++
-					}
-				}
-			}
-		case 'm':
-			if i+6 < n && (lowSeg[i+1] == 'o' || lowSeg[i+1] == 'e' || lowSeg[i+1] == 'a') {
-				if bytes.HasPrefix(lowSeg[i:], []byte("module.exports")) {
-					st.jsModuleHdr++
-				} else if isAtLineOrIndentStart(lowSeg, i) && (bytes.HasPrefix(lowSeg[i:], []byte("metadata:")) || bytes.HasPrefix(lowSeg[i:], []byte("margin:"))) {
-					st.srcDecls++
-				}
-			}
-		case 'o':
-			if i+16 < n && lowSeg[i+1] == 'b' && (bytes.HasPrefix(lowSeg[i:], []byte("object.defineproperty(")) || bytes.HasPrefix(lowSeg[i:], []byte("object.prototype."))) {
-				st.jsModuleHdr++
-			}
-		case '-':
-			if i > 0 && i+2 < n && lowSeg[i+1] == '>' &&
-				(isWordByte(lowSeg[i-1]) || lowSeg[i-1] == ')') &&
-				((lowSeg[i+2] >= 'a' && lowSeg[i+2] <= 'z') || lowSeg[i+2] == '_') {
-				st.srcKeywords++
-			}
-		case 's':
-			if i+4 < n {
-				switch lowSeg[i+1] {
-				case 'i':
-					if bytes.HasPrefix(lowSeg[i:], []byte("sizeof(")) || bytes.HasPrefix(lowSeg[i:], []byte("size_t ")) {
-						st.srcDecls++
-					}
-				case 'o':
-					if bytes.HasPrefix(lowSeg[i:], []byte("sourcemappingurl=")) {
-						st.jsModuleHdr++
-					}
-				case 'e':
-					if bytes.HasPrefix(lowSeg[i:], []byte("self.webpackchunk")) {
-						st.jsModuleHdr++
-					} else if isAtLineOrIndentStart(lowSeg, i) && (bytes.HasPrefix(lowSeg[i:], []byte("services:")) || bytes.HasPrefix(lowSeg[i:], []byte("self."))) {
-						st.srcKeywords++
-					}
-				case 't':
-					if bytes.HasPrefix(lowSeg[i:], []byte("stream.")) {
-						st.jsIdioms++
-					} else if bytes.HasPrefix(lowSeg[i:], []byte("std::")) {
-						st.srcDecls++
-					} else if isAtLineOrIndentStart(lowSeg, i) && (bytes.HasPrefix(lowSeg[i:], []byte("static ")) || bytes.HasPrefix(lowSeg[i:], []byte("struct ")) || bytes.HasPrefix(lowSeg[i:], []byte("steps:"))) {
-						st.srcKeywords++
-					}
-				case 'p':
-					if isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("spec:")) {
-						st.srcKeywords++
-					}
-				}
-			}
-		case 'w':
-			if i+6 < n && (lowSeg[i+1] == 'e' || lowSeg[i+1] == 'i' || lowSeg[i+1] == 'o') {
-				if bytes.HasPrefix(lowSeg[i:], []byte("webpackchunk")) || bytes.HasPrefix(lowSeg[i:], []byte("window.")) {
-					st.jsModuleHdr++
-				} else if (i == 0 || lowSeg[i-1] == '\n') && bytes.HasPrefix(lowSeg[i:], []byte("workdir ")) {
-					st.srcDecls++
-				}
-			}
-		case 'r':
-			if i+5 < n && (lowSeg[i+1] == 'e' || lowSeg[i+1] == 'u') {
-				if bytes.HasPrefix(lowSeg[i:], []byte("require(")) {
-					st.jsModuleHdr++
-				} else if bytes.HasPrefix(lowSeg[i:], []byte("return ")) || bytes.HasPrefix(lowSeg[i:], []byte("return{")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("return!")) || bytes.HasPrefix(lowSeg[i:], []byte("return(")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("return;")) || bytes.HasPrefix(lowSeg[i:], []byte("regex:")) {
-					st.jsIdioms++
-				} else if isAtLineOrIndentStart(lowSeg, i) && (bytes.HasPrefix(lowSeg[i:], []byte("readonly ")) || bytes.HasPrefix(lowSeg[i:], []byte("runs-on:"))) {
-					st.srcKeywords++
-				}
-			}
-		case 'v':
-			if i+3 < n && (lowSeg[i+1] == 'o' || lowSeg[i+1] == 'a') {
-				if bytes.HasPrefix(lowSeg[i:], []byte("void 0")) || bytes.HasPrefix(lowSeg[i:], []byte("var ")) {
-					st.jsIdioms++
-				} else if bytes.HasPrefix(lowSeg[i:], []byte("void *")) || bytes.HasPrefix(lowSeg[i:], []byte("void (")) || bytes.HasPrefix(lowSeg[i:], []byte("varchar(")) {
-					st.srcDecls++
-				}
-			}
-		case 'c':
-			if i+5 < n && (lowSeg[i+1] == 'o' || lowSeg[i+1] == 'r' || lowSeg[i+1] == 'l' || lowSeg[i+1] == 'h') {
-				if bytes.HasPrefix(lowSeg[i:], []byte("codemirror")) {
-					st.jsModuleHdr++
-				} else if bytes.HasPrefix(lowSeg[i:], []byte("const ")) || bytes.HasPrefix(lowSeg[i:], []byte("createelement(")) {
-					st.jsIdioms++
-				} else if bytes.HasPrefix(lowSeg[i:], []byte("char *")) || bytes.HasPrefix(lowSeg[i:], []byte("create table ")) || bytes.HasPrefix(lowSeg[i:], []byte("create index ")) {
-					st.srcDecls++
-				} else if isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("class ")) {
-					st.srcKeywords++
-				}
-			}
-		case 'a':
-			if i+11 < n && (lowSeg[i+1] == 'd' || lowSeg[i+1] == 'l' || lowSeg[i+1] == 'p') {
-				if bytes.HasPrefix(lowSeg[i:], []byte("addeventlistener(")) {
-					st.jsIdioms++
-				} else if bytes.HasPrefix(lowSeg[i:], []byte("alter table ")) || (isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("apiversion:"))) {
-					st.srcDecls++
-				}
-			}
-		case 't':
-			if i+4 < n && (lowSeg[i+1] == 'y' || lowSeg[i+1] == 'h' || lowSeg[i+1] == 'o' || lowSeg[i+1] == 'r') {
-				if bytes.HasPrefix(lowSeg[i:], []byte("typeof ")) || bytes.HasPrefix(lowSeg[i:], []byte("typeof\"")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("this.")) || bytes.HasPrefix(lowSeg[i:], []byte("token:")) ||
-					bytes.HasPrefix(lowSeg[i:], []byte("true,")) || bytes.HasPrefix(lowSeg[i:], []byte("true}")) {
-					st.jsIdioms++
-				} else if isAtLineOrIndentStart(lowSeg, i) && (bytes.HasPrefix(lowSeg[i:], []byte("typedef ")) || bytes.HasPrefix(lowSeg[i:], []byte("type "))) {
-					st.srcKeywords++
-				}
-			}
-		case 'd':
-			if i+3 < n && (lowSeg[i+1] == 'e' || lowSeg[i+1] == 'i') {
-				if bytes.HasPrefix(lowSeg[i:], []byte("define.amd")) || bytes.HasPrefix(lowSeg[i:], []byte("define(")) || bytes.HasPrefix(lowSeg[i:], []byte("describe(")) {
-					st.jsModuleHdr++
-				} else if bytes.HasPrefix(lowSeg[i:], []byte("diff --git ")) || (isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("display:"))) {
-					st.srcDecls++
-				} else if isAtLineOrIndentStart(lowSeg, i) && bytes.HasPrefix(lowSeg[i:], []byte("def ")) {
-					st.srcKeywords++
-				}
-			}
-		case '#':
-			if bytes.HasPrefix(lowSeg[i:], []byte("#include ")) || bytes.HasPrefix(lowSeg[i:], []byte("#define ")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("#ifndef ")) || bytes.HasPrefix(lowSeg[i:], []byte("#ifdef ")) || bytes.HasPrefix(lowSeg[i:], []byte("#pragma ")) {
-				st.srcDecls++
-			} else if (i == 0 || lowSeg[i-1] == '\n') && i+2 < n && (lowSeg[i+1] == ' ' || lowSeg[i+1] == '#') {
-				st.mdMarkers++
-			}
-		case '\n':
-			if i+3 < n && ((lowSeg[i+1] == '-' && lowSeg[i+2] == ' ') || (lowSeg[i+1] == '*' && lowSeg[i+2] == ' ') || (lowSeg[i+1] >= '1' && lowSeg[i+1] <= '9' && lowSeg[i+2] == '.' && lowSeg[i+3] == ' ')) {
-				st.mdMarkers++
-			}
-		case '<':
-			if bytes.HasPrefix(lowSeg[i:], []byte("<article")) || bytes.HasPrefix(lowSeg[i:], []byte("</article>")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("<section")) || bytes.HasPrefix(lowSeg[i:], []byte("</section>")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("<p>")) || bytes.HasPrefix(lowSeg[i:], []byte("<p ")) || bytes.HasPrefix(lowSeg[i:], []byte("</p>")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("<div")) || bytes.HasPrefix(lowSeg[i:], []byte("</div>")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("<h1>")) || bytes.HasPrefix(lowSeg[i:], []byte("<h2>")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("<h3>")) || bytes.HasPrefix(lowSeg[i:], []byte("<ul>")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("<li>")) || bytes.HasPrefix(lowSeg[i:], []byte("<li ")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("<span ")) || bytes.HasPrefix(lowSeg[i:], []byte("<cite")) ||
-				bytes.HasPrefix(lowSeg[i:], []byte("<table")) || bytes.HasPrefix(lowSeg[i:], []byte("<blockquote")) {
-				st.htmlBlocks++
-			}
-		default:
-			if c >= 0x80 {
-				st.highUTF8++
-			}
-		}
-	}
-	return st
-}
-
-// scanHTTPResponseSignals scans an HTTP response body in a single C99 MVS pass,
+// scanHTTPResponseSignals scans an HTTP response body in a single Ragel pass,
 // returning match counts for [stackSQL, secretLeak, dirListing, cmdEcho].
 func scanHTTPResponseSignals(body []byte) (stackHits, secHits, dirHits, echoHits int) {
 	if len(body) == 0 {
 		return 0, 0, 0, 0
 	}
 	eng := getRulesEngine()
-	var rs *respScanScratch
-	if v := eng.respSPool.Get(); v != nil {
-		rs = v.(*respScanScratch)
+	var sc *ragel.Scratch
+	if v := eng.respPool.Get(); v != nil {
+		sc = v.(*ragel.Scratch)
 	} else {
-		sc, err := eng.respDB.NewScratch()
+		var err error
+		sc, err = eng.respProg.NewScratch()
 		if err != nil {
 			return 0, 0, 0, 0
 		}
-		rs = &respScanScratch{
-			sc:     sc,
-			lowBuf: make([]byte, 0, 4096),
+	}
+	_, _ = eng.respProg.ScanStream(body, 0, ragel.StreamOptions{}, sc)
+	stackHits = int(sc.Slot(eng.respSlots[0]))
+	secHits = int(sc.Slot(eng.respSlots[1]))
+	dirHits = int(sc.Slot(eng.respSlots[2]))
+	echoHits = int(sc.Slot(eng.respSlots[3]))
+	eng.respPool.Put(sc)
+	return
+}
+
+func hasFoldLitSmall(buf []byte, lowNeedle string) bool {
+	m := len(lowNeedle)
+	if m == 0 {
+		return true
+	}
+	if len(buf) < m {
+		return false
+	}
+	first := lowNeedle[0]
+	for i := 0; i <= len(buf)-m; i++ {
+		if asciiLowerLUT[buf[i]] == first {
+			matched := true
+			for j := 1; j < m; j++ {
+				if asciiLowerLUT[buf[i+j]] != lowNeedle[j] {
+					matched = false
+					break
+				}
+			}
+			if matched {
+				return true
+			}
 		}
 	}
-	rs.lowBuf = asciiLowerInto(rs.lowBuf, body)
-	_ = eng.respDB.Scan(rs.lowBuf, rs.sc, func(m minirehs.Match) bool {
-		switch m.ID {
-		case respPatStackSQL:
-			stackHits++
-		case respPatSecret:
-			secHits++
-		case respPatDirList:
-			dirHits++
-		case respPatCmdEcho:
-			echoHits++
-		}
-		return true
-	})
-	eng.respSPool.Put(rs)
-	return
+	return false
 }

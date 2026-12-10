@@ -1,9 +1,7 @@
 package secvec
 
 import (
-	"bytes"
 	"math"
-	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -60,6 +58,8 @@ type DocumentReport struct {
 
 type segmentSummary struct {
 	span              SegmentSpan
+	trimLen           int
+	outerJSON         bool
 	inCodeFence       bool
 	hasEnc            bool
 	zeroChainHits     bool
@@ -154,6 +154,16 @@ func alignDocWindowBoundary(raw []byte, target int, forward bool) int {
 	return alignDocOffsetUTF8(raw, target, forward)
 }
 
+func mdFenceParity(b []byte) bool {
+	toggles := 0
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == '`' && b[i+1] == '`' && b[i+2] == '`' && (i == 0 || b[i-1] != '`') {
+			toggles++
+		}
+	}
+	return toggles%2 == 1
+}
+
 func sampleLargeDocument(raw []byte) ([]byte, func(int) int) {
 	n := len(raw)
 	const winSize = 16384
@@ -163,8 +173,7 @@ func sampleLargeDocument(raw []byte) ([]byte, func(int) int) {
 		{(2 * (n - winSize)) / 3, (2*(n-winSize))/3 + winSize},
 		{n - winSize, n},
 	}
-	var out bytes.Buffer
-	out.Grow(maxBoundedDocBytes + 128)
+	out := make([]byte, 0, maxBoundedDocBytes+128)
 	chunks := make([]docSampleMapChunk, 0, 4)
 
 	inFence := false
@@ -188,37 +197,35 @@ func sampleLargeDocument(raw []byte) ([]byte, func(int) int) {
 		if wEnd <= wStart {
 			continue
 		}
-		if wStart > scanPos {
-			if bytes.Count(raw[scanPos:wStart], []byte("```"))%2 == 1 {
-				inFence = !inFence
-			}
+		if wStart > scanPos && mdFenceParity(raw[scanPos:wStart]) {
+			inFence = !inFence
 		}
-		if out.Len() > 0 {
-			out.WriteByte('\n')
+		if len(out) > 0 {
+			out = append(out, '\n')
 		}
 		if inFence {
-			out.WriteString("```\n")
+			out = append(out, "```\n"...)
 		}
-		sStart := out.Len()
-		out.Write(raw[wStart:wEnd])
-		sEnd := out.Len()
+		sStart := len(out)
+		out = append(out, raw[wStart:wEnd]...)
+		sEnd := len(out)
 		chunks = append(chunks, docSampleMapChunk{
 			sampStart: sStart,
 			sampEnd:   sEnd,
 			rawStart:  wStart,
 			rawEnd:    wEnd,
 		})
-		winFenceParity := bytes.Count(raw[wStart:wEnd], []byte("```"))%2 == 1
+		winFenceParity := mdFenceParity(raw[wStart:wEnd])
 		inFenceAfter := inFence != winFenceParity
 		if inFenceAfter {
-			out.WriteString("\n```\n")
+			out = append(out, "\n```\n"...)
 		}
 		inFence = inFenceAfter
 		scanPos = wEnd
 		prevEnd = wEnd
 	}
 
-	sampled := out.Bytes()
+	sampled := out
 	mapOffset := func(off int) int {
 		if len(chunks) == 0 {
 			return off
@@ -487,7 +494,10 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	if len(raw) > 12288 {
 		targetSeg = 3584
 	}
-	spans, unclosedDocQ, docBracketImb := splitSegmentsInto(raw, targetSeg, ws.spans[:0])
+	spans, splitInfo := splitSegmentsInto(raw, targetSeg, ws.spans[:0])
+	ws.docOuterJSON = splitInfo.docOuterJSON
+	unclosedDocQ := splitInfo.unclosedQ
+	docBracketImb := splitInfo.bracketImb
 	numSegs := len(spans)
 	rep.SegmentCount = numSegs
 	rep.ScannedBytes = len(raw)
@@ -499,12 +509,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		rep.AggregatedVec = v2
 		rep.MinifiedJSCoherence = v2[Dim2xSuppressMinifiedJS]
 		rep.SourceCodeCoherence = v2[Dim2xSuppressSourceCode]
-		unfOps := rawScratchCatSum(ws.scRaw)
-		if ws.cv.hasDecoded {
-			if decOps := rawScratchCatSum(ws.scDec); decOps > unfOps {
-				unfOps = decOps
-			}
-		}
+		unfOps := maxScratchCatSum(ws.sc)
 		if !sum.inCodeFence && unfOps > 0 {
 			opsPerKB := float64(unfOps) * 1024.0 / float64(maxInt(len(raw), 64))
 			rep.OperatorDensity = clamp01(opsPerKB / 24.0)
@@ -563,9 +568,6 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	}
 
 	// ==================== Single-Pass Streaming Multi-Segment Pipeline (> 1.5KB .. MBs) ====================
-	// Instead of running located ScanAllMatches across an entire 64KB buffer (which explodes in
-	// mvscan_db_nfa_find_all when adversarial tokens repeat hundreds of times), we stream one L1-cache-resident
-	// segment at a time using existence-only gateDB + micro-window flood guards + Top-N saturation!
 	lexClean := !unclosedDocQ && docBracketImb <= 3
 
 	var evals []segmentSummary
@@ -602,7 +604,6 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 
 	floodActive := false
 	floodPrimed := false
-	var floodMask gateMask
 	var floodCharMask [4]uint64
 	var floodEval segmentSummary
 
@@ -610,7 +611,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	var encFloodEval segmentSummary
 
 	denseAtkActive := false
-	var denseAtkMask gateMask
+	var denseAtkCharMask [4]uint64
 	var denseAtkEval segmentSummary
 
 	for i := 0; i < numSegs; i++ {
@@ -620,148 +621,109 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		rep.ScannedBytes = sp.End
 		inFenceBefore := sp.StartsFence || (curCtx&ragel.CtxCodeFenceMask) != 0
 
-		var segEncMask uint8
-		var segHasHigh bool
-		ws.lowBuf, segEncMask, segHasHigh = asciiLowerAndInspectMask(ws.lowBuf, seg)
-		lowSeg := ws.lowBuf
-		segHasEnc := segEncMask != 0
-
-		// Once Top-N dense partial-chain or encoding-flood segments (>= topN) have already confirmed
-		// HighDensityBomb, check the 256-bit byte-presence mask: if lowSeg introduces ZERO novel characters,
-		// reuse the flood summary in O(1) without redundant CGO NFA scans (while still scanning the tail
-		// segment and any segment introducing even 1 novel byte!).
-		skipGateViaCharMask := false
-		skipEncViaCharMask := false
-		gateProbeTail512 := false
-		if floodActive && denseSegCount >= 2 && !segHasEnc && !inFenceBefore {
-			cm := computeBytePresenceMask(lowSeg)
-			if isByteMaskSubset(cm, floodCharMask) {
+		// Once Top-N dense partial-chain, dense attack, or encoding-flood segments have saturated,
+		// use the 256-bit ASCII-folded byte-presence mask to reuse prior evaluations in O(1) when zero
+		// novel characters appear (while still probing the tail segment for any trailing needle!).
+		skipFloodReuse := false
+		skipDenseAtkReuse := false
+		skipEncFloodReuse := false
+		probeTail512 := false
+		if !inFenceBefore && (floodActive && denseSegCount >= 2 || denseAtkActive || (encFloodDetected && encFloodSegs >= 2)) {
+			cm := computeBytePresenceMask(seg)
+			switch {
+			case floodActive && denseSegCount >= 2 && isByteMaskSubset(cm, floodCharMask):
 				if i+1 < numSegs {
-					skipGateViaCharMask = true
-				} else if len(lowSeg) > 512 {
-					gateProbeTail512 = true
+					skipFloodReuse = true
+				} else if len(seg) > 512 {
+					probeTail512 = true
 				}
 				rep.TopNTruncated = true
-			}
-		} else if encFloodDetected && encFloodSegs >= 2 && segHasEnc && (segEncMask&encKindBase64) == 0 &&
-			!inFenceBefore && i+1 < numSegs {
-			cm := computeBytePresenceMask(lowSeg)
-			if isByteMaskSubset(cm, encFloodCharMask) {
-				skipEncViaCharMask = true
+			case denseAtkActive && i+1 < numSegs && isByteMaskSubset(cm, denseAtkCharMask):
+				skipDenseAtkReuse = true
+				rep.TopNTruncated = true
+			case encFloodDetected && encFloodSegs >= 2 && i+1 < numSegs && isByteMaskSubset(cm, encFloodCharMask):
+				skipEncFloodReuse = true
 				rep.TopNTruncated = true
 			}
 		}
 
-		if skipGateViaCharMask {
+		if skipFloodReuse {
 			evals[i] = floodEval
 			evals[i].span = sp
 			denseSegCount++
 			totalUnfencedOpHits += 24
-		} else if skipEncViaCharMask {
+		} else if skipDenseAtkReuse {
+			evals[i] = denseAtkEval
+			evals[i].span = sp
+			denseSegCount++
+			totalUnfencedOpHits += 24
+		} else if skipEncFloodReuse {
 			evals[i] = encFloodEval
 			evals[i].span = sp
 			encFloodSegs++
 		} else {
-			var segMask gateMask
-			var segPatHits int
-			if gateProbeTail512 {
-				segMask, segPatHits = eng.scanGate(&ws.gs, lowSeg[len(lowSeg)-512:])
-			} else if len(lowSeg) >= 4096 && !inFenceBefore {
-				segMask, segPatHits = eng.scanGate(&ws.gs, lowSeg[:512])
-				if segPatHits < 2 || (segMask[0]&eng.fenceGateMask) != 0 ||
-					!isByteMaskSubset(computeBytePresenceMask(lowSeg[512:]), computeBytePresenceMask(lowSeg[:512])) {
-					restMask, restHits := eng.scanGate(&ws.gs, lowSeg[512:])
-					if restHits > 0 {
-						for w := 0; w < len(segMask); w++ {
-							segMask[w] |= restMask[w]
-						}
-						segPatHits += restHits
-					}
-				}
-			} else {
-				segMask, segPatHits = eng.scanGate(&ws.gs, lowSeg)
+			segInitCtx := curCtx
+			if !sp.StartsFence && sp.Kind != SegKindMarkdownFence && sp.Kind != SegKindHTMLCodeBlock {
+				segInitCtx = 0
 			}
-			segHasFenceGate := (segMask[0] & eng.fenceGateMask) != 0
-			if segHasFenceGate {
+			scanSeg := seg
+			if probeTail512 {
+				scanSeg = seg[len(seg)-512:]
+			}
+			throttleEnc := encFloodSegs >= 2 && i+1 < numSegs
+			endCtx, segOpHits, segIsDense, segIsEncFlood := evalStreamedSegment(
+				eng, ws, scanSeg, throttleEnc, sp, segInitCtx, &evals[i],
+			)
+			if probeTail512 && len(seg) > len(scanSeg) && evals[i].needleRelFrom >= 0 {
+				off := int32(len(seg) - len(scanSeg))
+				evals[i].needleRelFrom += off
+				evals[i].needleRelTo += off
+			}
+			segHasFence := ws.sc.TrackTotalFenceToggles(ragel.TrackRaw) > 0
+			if segHasFence {
 				anySpanFenced = true
 			}
-
-			// 1. Fast genre reuse on long homogeneous clean JS/code bundles (verified 0 Ragel hits by gateDB SIMD scan!)
-			if numSegs >= 6 && segPatHits == 0 && !segHasEnc && !segHasHigh && i >= 1 && !inFenceBefore &&
-				evals[i-1].strictAtkScore == 0 && (evals[i-1].minJSSignal >= 0.55 || evals[i-1].sourceCodeSignal >= 0.55) {
-				evals[i] = evals[i-1]
-				evals[i].span = sp
-			} else if denseAtkActive && segPatHits > 0 && !segHasEnc && !inFenceBefore && !segHasFenceGate &&
-				isGateMaskSubset(segMask, denseAtkMask) {
-				// 2A. Dense Full-Attack Flood O(1) Mask Reuse (Bomb 1): identical/subset dense attack pattern set
-				// already evaluated to unfencedAtkScore >= 0.80 — skip redundant located NFA re-scans!
-				evals[i] = denseAtkEval
-				evals[i].span = sp
-				denseSegCount++
-				totalUnfencedOpHits += 24
-			} else if floodActive && segPatHits > 0 && !segHasEnc && !inFenceBefore && !segHasFenceGate &&
-				isGateMaskSubset(segMask, floodMask) {
-				// 2B. Partial Sub-Chain Flood O(1) Mask Reuse (Bomb 2): every atomic pattern in lowSeg is already
-				// in the verified partial-flood mask (zero new Step-1/Step-2 tokens or hidden exploit families!)
-				evals[i] = floodEval
-				evals[i].span = sp
-				denseSegCount++
-				totalUnfencedOpHits += 24
+			evals[i].inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock
+			if evals[i].inCodeFence {
+				curCtx = endCtx
 			} else {
-				segInitCtx := curCtx
-				if !sp.StartsFence && sp.Kind != SegKindMarkdownFence && sp.Kind != SegKindHTMLCodeBlock {
-					segInitCtx = 0
-				}
-				throttleEnc := encFloodSegs >= 2 && i+1 < numSegs
-				endCtx, segOpHits, segIsDense, segIsEncFlood := evalStreamedSegment(
-					eng, ws, seg, lowSeg, segMask, segPatHits, segHasFenceGate,
-					segEncMask, segHasHigh, throttleEnc, sp, segInitCtx, &evals[i],
-				)
-				evals[i].inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock
-				if evals[i].inCodeFence {
-					curCtx = endCtx
-				} else {
-					curCtx = 0
-				}
+				curCtx = 0
+			}
 
-				if !evals[i].inCodeFence {
-					totalUnfencedOpHits += segOpHits
-					if segIsDense {
+			if !evals[i].inCodeFence {
+				totalUnfencedOpHits += segOpHits
+				if segIsDense {
+					denseSegCount++
+					if len(seg) >= 5120 {
 						denseSegCount++
-						if len(lowSeg) >= 5120 {
-							denseSegCount++ // Double-length hardMax segment (>=5KB) counts as 2 dense units
-						}
 					}
 				}
-				if segIsEncFlood && evals[i].strictAtkScore < 0.48 {
-					encFloodSegs++
-					encFloodEval = evals[i]
-					encCM := computeBytePresenceMask(lowSeg)
-					for w := 0; w < 4; w++ {
-						encFloodCharMask[w] |= encCM[w]
-					}
-					if encFloodSegs >= 2 {
-						encFloodDetected = true
-					}
+			}
+			if segIsEncFlood && evals[i].strictAtkScore < 0.48 {
+				encFloodSegs++
+				encFloodEval = evals[i]
+				encCM := computeBytePresenceMask(seg)
+				for w := 0; w < 4; w++ {
+					encFloodCharMask[w] |= encCM[w]
 				}
-				// Activate dense full-attack mask cache on high-density unfenced attack floods
-				if !denseAtkActive && segIsDense && !segHasEnc && !evals[i].inCodeFence && !segHasFenceGate &&
-					evals[i].unfencedAtkScore >= 0.80 {
-					denseAtkActive = true
-					denseAtkMask = segMask
-					denseAtkEval = evals[i]
+				if encFloodSegs >= 2 {
+					encFloodDetected = true
 				}
-				// Activate sub-chain flood mask cache once a dense partial-chain flood segment (without completion) is observed
-				if !floodActive && segIsDense && !segHasEnc && !evals[i].inCodeFence && !segHasFenceGate &&
-					evals[i].unfencedAtkScore < 0.48 {
-					if segOpHits >= segPatHits*2 || segPatHits <= 2 || evals[i].maxChainDepth <= 0.50 || floodPrimed {
-						floodActive = true
-						floodMask = segMask
-						floodCharMask = computeBytePresenceMask(lowSeg)
-						floodEval = evals[i]
-					} else {
-						floodPrimed = true
-					}
+			}
+			if !denseAtkActive && segIsDense && !evals[i].hasEnc && !evals[i].inCodeFence && !segHasFence &&
+				evals[i].unfencedAtkScore >= 0.80 {
+				denseAtkActive = true
+				denseAtkCharMask = computeBytePresenceMask(seg)
+				denseAtkEval = evals[i]
+			}
+			if !floodActive && segIsDense && !evals[i].hasEnc && !evals[i].inCodeFence && !segHasFence &&
+				evals[i].unfencedAtkScore < 0.48 {
+				if segOpHits >= 12 || evals[i].maxChainDepth <= 0.50 || floodPrimed {
+					floodActive = true
+					floodCharMask = computeBytePresenceMask(seg)
+					floodEval = evals[i]
+				} else {
+					floodPrimed = true
 				}
 			}
 		}
@@ -799,7 +761,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 			totalAtkMass += float64(evals[i].unfencedAtkScore)
 		}
 
-		// 3. Streaming Top-N Attack Early Bailout: once topN irrevocable unfenced attack segments
+		// Streaming Top-N Attack Early Bailout: once topN irrevocable unfenced attack segments
 		// saturate during a high-density attack flood, stop scanning trailing bomb segments immediately!
 		if !evals[i].inCodeFence && evals[i].unfencedAtkScore >= 0.80 &&
 			(evals[i].hardExploit || (!anySpanFenced && jsSegHits == 0 && srcSegHits == 0 && docSegHits == 0 &&
@@ -820,9 +782,9 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	// 1. Compute Cross-Segment MinifiedJSCoherence & SourceCodeCoherence
 	// (Note: multi-segment .min.js bundles and Python/Go source files often contain regex literals /['"]/g
 	// or triple-quoted docstrings """...""", so we check !startsWithMarkupEscape(raw) instead of naive quote parity!)
-	outerDocJSON := isCleanOuterJSON(raw)
+	outerDocJSON := splitInfo.docOuterJSON
 	denomSeg := float64(maxInt(nonTrivialSegs, 1))
-	if !outerDocJSON && !startsWithMarkupEscape(raw) && maxPacker < 0.50 && maxWebshellIn < 0.50 {
+	if !outerDocJSON && !splitInfo.docStartsMarkup && maxPacker < 0.50 && maxWebshellIn < 0.50 {
 		jsMean := jsSum / denomSeg
 		jsVar := (jsSqSum / denomSeg) - jsMean*jsMean
 		if jsVar < 0 {
@@ -1041,7 +1003,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	// Pick a representative non-fenced segment (or representative middle segment) and infuse document-wide coherence!
 	repIdx := 0
 	for i := 0; i < evaluatedSegs; i++ {
-		if !evals[i].inCodeFence && len(bytes.TrimSpace(raw[evals[i].span.Start:evals[i].span.End])) >= 48 {
+		if !evals[i].inCodeFence && evals[i].trimLen >= 48 {
 			repIdx = i
 			break
 		}
@@ -1153,7 +1115,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 func computeBytePresenceMask(b []byte) [4]uint64 {
 	var m [4]uint64
 	for i := 0; i < len(b); i++ {
-		c := b[i]
+		c := asciiLowerLUT[b[i]]
 		m[c>>6] |= uint64(1) << (c & 63)
 	}
 	return m
@@ -1239,22 +1201,49 @@ func classifySingleGenre(v2 *PVec2x, effAtk float32) string {
 	}
 }
 
-func rawScratchCatSum(sc *ragel.Scratch) int {
+func trackCatSum(sc *ragel.Scratch, tk ragel.TrackKind) int {
+	hits := sc.TrackCatHits(tk)
+	if hits == nil {
+		return 0
+	}
 	sum := 0
 	for i := 0; i < NumOperatorCats; i++ {
-		sum += int(sc.CatHits[i])
+		sum += int(hits[i])
 	}
 	return sum
 }
 
-func maxRawUnfencedChainHits(sc *ragel.Scratch, numChains int) uint16 {
-	var m uint16
-	for c := 0; c < numChains; c++ {
-		if sc.UnfencedHits[c] > m {
-			m = sc.UnfencedHits[c]
+func maxScratchCatSum(sc *ragel.Scratch) int {
+	best := trackCatSum(sc, ragel.TrackRaw)
+	if sc.Stats.HasDecoded {
+		if d := trackCatSum(sc, ragel.TrackDecoded); d > best {
+			best = d
 		}
 	}
-	return m
+	return best
+}
+
+func hasAnyChainActivity(sc *ragel.Scratch, numChains int, hasDec, hasB64 bool) bool {
+	for c := 0; c < numChains; c++ {
+		cid := ragel.ChainID(c)
+		if sc.TrackChainHits(ragel.TrackRaw, cid) > 0 || sc.TrackChainDepth(ragel.TrackRaw, cid) > 0 {
+			return true
+		}
+		if hasDec && (sc.TrackChainHits(ragel.TrackDecoded, cid) > 0 || sc.TrackChainDepth(ragel.TrackDecoded, cid) > 0) {
+			return true
+		}
+		if hasB64 && (sc.TrackChainHits(ragel.TrackBase64, cid) > 0 || sc.TrackChainDepth(ragel.TrackBase64, cid) > 0) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasUnfencedRawOrDecFlag(sc *ragel.Scratch, hasDec bool, f ragel.FlagID) bool {
+	if sc.TrackHasUnfencedFlag(ragel.TrackRaw, f) {
+		return true
+	}
+	return hasDec && sc.TrackHasUnfencedFlag(ragel.TrackDecoded, f)
 }
 
 func isHighDensityEscapeSlice(seg []byte) bool {
@@ -1274,408 +1263,196 @@ func isHighDensityEscapeSlice(seg []byte) bool {
 	return esc*6 >= len(sample) // >= ~16.7% raw escape sigils (e.g. >50% %XX or &#XX; encoded bytes)
 }
 
-func scanBoundedWithGate(
+func scanSegmentWithOpts(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
-	lowData []byte,
-	fullMask gateMask,
-	fullPatHits int,
-	hasFence bool,
+	seg []byte,
+	sp SegmentSpan,
 	initCtx ragel.ContextFlag,
-	sc *ragel.Scratch,
-) (endCtx ragel.ContextFlag, opHits int, isDense bool) {
-	if fullPatHits == 0 {
-		endCtx = eng.prog.EvalSegmentMatches(nil, 0, len(lowData), initCtx, sc)
-		return endCtx, 0, false
+	opts ragel.StreamOptions,
+	out *segmentSummary,
+) (endCtx ragel.ContextFlag, opHits int) {
+	*out = segmentSummary{
+		span:            sp,
+		dominantChainID: -1,
+		needleRelFrom:   -1,
+		needleRelTo:     -1,
 	}
-	const headWin = 512
-	if len(lowData) > 640 && !hasFence {
-		headMask, headHits := eng.scanGate(&ws.gs, lowData[:headWin])
-		if headHits > 0 && isGateMaskSubset(fullMask, headMask) {
-			endCtx, _ = eng.prog.ScanWithContext(lowData[:headWin], initCtx, sc)
-			headOps := rawScratchCatSum(sc)
-			if (headOps >= 8 && maxRawUnfencedChainHits(sc, int(eng.ids.numAttackChains)) > 0) ||
-				(headOps >= 10 && headOps >= headHits*2) {
-				scaledOps := headOps * len(lowData) / headWin
-				return endCtx, scaledOps, true
-			}
-		}
+	if len(seg) == 0 {
+		return initCtx, 0
 	}
-	endCtx, _ = eng.prog.ScanWithContext(lowData, initCtx, sc)
-	opHits = rawScratchCatSum(sc)
-	if !hasFence && ((opHits >= 20 && len(lowData) >= 1280) || (opHits >= 14 && len(lowData) >= 640 && opHits*64 >= len(lowData))) {
-		isDense = true
+
+	endCtx, _ = eng.prog.ScanStream(seg, initCtx, opts, ws.sc)
+	ws.cv.syncFromStats(&ws.sc.Stats)
+	out.trimLen = ws.sc.Stats.RawTrim.TrimLen
+
+	hasDec := ws.cv.hasDecoded
+	hasB64 := ws.cv.b64Len > 0
+	hasHigh := ws.sc.Stats.HighBytes > 0
+	out.hasEnc = hasDec || hasB64
+
+	populateGenreSignalsFromScratch(eng, ws.sc, seg, out)
+	opHits = maxScratchCatSum(ws.sc)
+
+	javaMagic := ws.sc.HasFlag(eng.flags.javaSerMagic)
+	if !hasAnyChainActivity(ws.sc, eng.prog.NumChains(), hasDec, hasB64) && !javaMagic {
+		out.zeroChainHits = true
+		applyZeroHitFallbackSignals(eng, ws, seg, sp, initCtx, hasDec, hasHigh, false, out)
+		return endCtx, opHits
 	}
-	return endCtx, opHits, isDense
+
+	summarizeAttackChains(eng, ws, seg, sp, initCtx, hasDec, hasB64, hasHigh, javaMagic, out)
+	return endCtx, opHits
 }
 
-// evalStreamedSegment evaluates one L1-cache-resident segment using its pre-computed existence-only
-// gateDB bitmask, micro-window flood saturation, and mask-guided canonical decoding.
+// evalStreamedSegment evaluates one L1-cache-resident segment in a single Ragel ScanStream pass.
 func evalStreamedSegment(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
 	seg []byte,
-	lowSeg []byte,
-	segMask gateMask,
-	segPatHits int,
-	segHasFenceGate bool,
-	segEncMask uint8,
-	segHasHigh bool,
 	throttleEncFlood bool,
 	sp SegmentSpan,
 	initCtx ragel.ContextFlag,
 	out *segmentSummary,
 ) (endCtx ragel.ContextFlag, segOpHits int, segIsDense bool, segIsEncFlood bool) {
-	*out = segmentSummary{
-		span:            sp,
-		dominantChainID: -1,
-		needleRelFrom:   -1,
-		needleRelTo:     -1,
+	maxDec := 8192
+	if throttleEncFlood && len(seg) > 512 && isHighDensityEscapeSlice(seg) {
+		maxDec = 512
+		segIsEncFlood = true
 	}
-	if len(seg) == 0 {
-		return initCtx, 0, false, false
+	opts := ragel.StreamOptions{
+		EnableInlineDecode: true,
+		MaxDecodeBytes:     maxDec,
+		EnableBase64Peek:   true,
+		CollectMorphology:  true,
 	}
+	endCtx, segOpHits = scanSegmentWithOpts(eng, ws, seg, sp, initCtx, opts, out)
 
-	segHasEnc := segEncMask != 0
-	out.hasEnc = segHasEnc
-
-	// Ultra-fast clean segment path: 0 Ragel hits and 0 encoding triggers -> skip Scratch reset & 44-chain scan!
-	if segPatHits == 0 && !segHasEnc {
-		if (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence {
-			if len(seg) <= 512 {
-				if rScore := detectBareOpenRedirect(lowSeg); rScore > 0 {
-					out.unfencedAtkScore = rScore
-					out.strictAtkScore = rScore
-					out.maxChainDepth = 1.0
-					out.dominantChainID = int(eng.ids.openRedirect)
-					out.needleRelFrom = 0
-					out.needleRelTo = int32(len(seg))
-				}
-			}
-			if obfSSRF := detectObfuscatedURLHostSSRF(lowSeg); obfSSRF > 0 {
-				if obfSSRF < 0.90 && !bytes.Contains(lowSeg, []byte("?")) && !isCleanOuterJSON(seg) &&
-					(out.unfencedProseByte >= 24 || out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || segHasHigh) && !hasHighRiskSSRFTokens(lowSeg) {
-					obfSSRF *= 0.20
-				}
-				if obfSSRF > out.unfencedAtkScore {
-					out.unfencedAtkScore = obfSSRF
-					if obfSSRF > out.strictAtkScore {
-						out.strictAtkScore = obfSSRF
-					}
-					if obfSSRF >= 0.88 {
-						out.hardExploit = true
-					}
-					out.maxChainDepth = 1.0
-					out.dominantChainID = int(eng.ids.ssrfInternal)
-					out.needleRelFrom = 0
-					out.needleRelTo = int32(len(seg))
-				}
-			}
-		}
-		if segHasHigh && bytes.Contains(seg, []byte{0xac, 0xed, 0x00, 0x05}) {
-			out.strictAtkScore = 0.94
-			if (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence {
-				out.unfencedAtkScore = 0.94
-				out.dominantChainID = int(eng.ids.deserJavaJSON)
-				idx := bytes.Index(seg, []byte{0xac, 0xed, 0x00, 0x05})
-				out.needleRelFrom = int32(idx)
-				out.needleRelTo = int32(minInt(len(seg), idx+32))
-			}
-			out.maxChainDepth = 1.0
-		}
-		populateGenreSignals(lowSeg, seg, segHasHigh, 0, out)
-		return initCtx, 0, false, false
+	if !segIsEncFlood && len(seg) >= 1024 &&
+		(ws.cv.urlEncBytes*3 >= len(seg) || ws.cv.hexUniEsc >= 32 || ws.cv.htmlEntCount >= 32) {
+		segIsEncFlood = true
 	}
-
 	hasFence := (initCtx&ragel.CtxCodeFenceMask) != 0 || sp.StartsFence ||
-		sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock || segHasFenceGate
-	endCtx, segOpHits, segIsDense = scanBoundedWithGate(eng, ws, lowSeg, segMask, segPatHits, hasFence, initCtx, ws.scRaw)
-
-	decCtx := initCtx
-	if sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock {
-		decCtx |= ragel.CtxMarkdownFence
+		sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
+		ws.sc.TrackTotalFenceToggles(ragel.TrackRaw) > 0
+	if !hasFence && ((segOpHits >= 20 && len(seg) >= 1280) || (segOpHits >= 14 && len(seg) >= 640 && segOpHits*64 >= len(seg))) {
+		segIsDense = true
 	}
-	hasDec := false
-	hasB64 := false
-	if segHasEnc {
-		decSrc := seg
-		if throttleEncFlood && segPatHits == 0 && (segEncMask&encKindBase64) == 0 &&
-			len(seg) > 512 && isHighDensityEscapeSlice(seg) {
-			decSrc = seg[:512]
-			segIsEncFlood = true
-		}
-		canonicalizeSegmentWithMask(decSrc, segEncMask, &ws.cv)
-		if !segIsEncFlood && len(seg) >= 1024 &&
-			(ws.cv.urlEncBytes*3 >= len(seg) || ws.cv.hexUniEsc >= 32 || ws.cv.htmlEntCount >= 32) {
-			segIsEncFlood = true
-		}
-		hasDec = ws.cv.hasDecoded
-		if hasDec {
-			normSlice := ws.cv.normBuf[:ws.cv.normLen]
-			decMask, decPatHits := eng.scanGate(&ws.gs, normSlice)
-			decHasFence := (decCtx&ragel.CtxCodeFenceMask) != 0 || (decMask[0]&eng.fenceGateMask) != 0
-			_, decOps, decDense := scanBoundedWithGate(eng, ws, normSlice, decMask, decPatHits, decHasFence, decCtx, ws.scDec)
-			if decOps > segOpHits {
-				segOpHits = decOps
-			}
-			if decDense {
-				segIsDense = true
-			}
-		}
-		hasB64 = ws.cv.b64Len > 0
-		if hasB64 {
-			b64Ctx := decCtx
-			if b64Ctx == 0 && ws.scRaw.TotalFenceToggles >= 2 && hasOnlyFencedRawHits(ws.scRaw, int(eng.ids.numAttackChains)) {
-				b64Ctx = ragel.CtxMarkdownFence
-			}
-			b64Slice := ws.cv.b64Buf[:ws.cv.b64Len]
-			for i, c := range b64Slice {
-				if c >= 'A' && c <= 'Z' {
-					b64Slice[i] = c + ('a' - 'A')
-				}
-			}
-			_, _ = eng.prog.ScanWithContext(b64Slice, b64Ctx, ws.scB64)
-		}
-	}
-
-	populateGenreSignals(lowSeg, seg, segHasHigh, ws.scRaw.TotalFenceToggles, out)
-	if hasDec && ws.cv.urlEncBytes >= 3 {
-		mergeDecodedGenreSignals(ws.cv.normBuf[:ws.cv.normLen], ws.scDec.TotalFenceToggles, out)
-	}
-	summarizeAttackChains(eng, ws, seg, lowSeg, sp, initCtx, hasDec, hasB64, segHasHigh, out)
 	return endCtx, segOpHits, segIsDense, segIsEncFlood
 }
 
-func hasOnlyFencedRawHits(sc *ragel.Scratch, numChains int) bool {
-	sawFenced := false
-	for c := 0; c < numChains; c++ {
-		if sc.UnfencedHits[c] > 0 {
-			return false
-		}
-		if sc.FencedHits[c] > 0 {
-			sawFenced = true
-		}
-	}
-	return sawFenced
-}
-
-func hasHighByteSlice(b []byte) bool {
-	var acc byte
-	for i := 0; i < len(b); i++ {
-		acc |= b[i]
-	}
-	return (acc & 0x80) != 0
-}
-
-// scanSegmentSummary runs a lightweight single-pass Ragel scan on seg to extract
-// per-segment attack scores, needle offsets, and genre coherence signals.
+// scanSegmentSummary runs a single-pass Ragel ScanStream on seg with full morphology,
+// window entropy, and 12-d sketch accumulation ready for evaluateSegmentVector.
 func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte, sp SegmentSpan, initCtx ragel.ContextFlag, out *segmentSummary) ragel.ContextFlag {
-	*out = segmentSummary{
-		span:            sp,
-		dominantChainID: -1,
-		needleRelFrom:   -1,
-		needleRelTo:     -1,
+	opts := ragel.StreamOptions{
+		EnableInlineDecode:  true,
+		MaxDecodeBytes:      8192,
+		EnableBase64Peek:    true,
+		CollectMorphology:   true,
+		RoleLUT:             &syntaxRoleLUT,
+		EnableWindowEntropy: true,
+		EnableSketch12:      true,
 	}
-	if len(seg) == 0 {
-		return initCtx
-	}
-	var encMask uint8
-	var hasHigh, hasAtkSigil bool
-	ws.lowBuf, encMask, hasHigh, hasAtkSigil = asciiLowerAndInspectFlags(ws.lowBuf, seg)
-	hasEnc := encMask != 0
-	out.hasEnc = hasEnc
-
-	// When a short segment (<=640B) contains explicit attack operator sigils (', <, ;, |, `, $),
-	// jump directly to located ScanWithContext in 1 CGO call instead of paying gateDB + ScanWithContext (2 CGO calls).
-	if len(ws.lowBuf) <= 640 && hasAtkSigil {
-		endCtx, _ := eng.prog.ScanWithContext(ws.lowBuf, initCtx, ws.scRaw)
-		decCtx := initCtx
-		if sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock {
-			decCtx |= ragel.CtxMarkdownFence
-		}
-		hasDec := false
-		hasB64 := false
-		if hasEnc {
-			canonicalizeSegmentWithMask(seg, encMask, &ws.cv)
-			hasDec = ws.cv.hasDecoded
-			if hasDec {
-				normSlice := ws.cv.normBuf[:ws.cv.normLen]
-				_, _ = eng.prog.ScanWithContext(normSlice, decCtx, ws.scDec)
-			}
-			hasB64 = ws.cv.b64Len > 0
-			if hasB64 {
-				b64Ctx := decCtx
-				if b64Ctx == 0 && ws.scRaw.TotalFenceToggles >= 2 && hasOnlyFencedRawHits(ws.scRaw, int(eng.ids.numAttackChains)) {
-					b64Ctx = ragel.CtxMarkdownFence
-				}
-				b64Slice := ws.cv.b64Buf[:ws.cv.b64Len]
-				for i, c := range b64Slice {
-					if c >= 'A' && c <= 'Z' {
-						b64Slice[i] = c + ('a' - 'A')
-					}
-				}
-				_, _ = eng.prog.ScanWithContext(b64Slice, b64Ctx, ws.scB64)
-			}
-		} else {
-			ws.cv.reset()
-		}
-		populateGenreSignals(ws.lowBuf, seg, hasHigh, ws.scRaw.TotalFenceToggles, out)
-		if hasDec && ws.cv.urlEncBytes >= 3 {
-			mergeDecodedGenreSignals(ws.cv.normBuf[:ws.cv.normLen], ws.scDec.TotalFenceToggles, out)
-		}
-		summarizeAttackChains(eng, ws, seg, ws.lowBuf, sp, initCtx, hasDec, hasB64, hasHigh, out)
-		return endCtx
-	}
-
-	segMask, segPatHits := eng.scanGate(&ws.gs, ws.lowBuf)
-	if segPatHits == 0 && !hasEnc {
-		ws.cv.reset()
-		ws.scRaw.CatHits = [ragel.MaxCategories]uint16{}
-		ws.scRaw.TotalFenceToggles = 0
-		out.zeroChainHits = true
-		populateGenreSignals(ws.lowBuf, seg, hasHigh, 0, out)
-		applyZeroHitFallbackSignals(eng, seg, ws.lowBuf, ws.lowBuf, sp, initCtx, false, hasHigh, out)
-		return initCtx
-	}
-
-	decCtx := initCtx
-	if sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock {
-		decCtx |= ragel.CtxMarkdownFence
-	}
-	hasDec := false
-	hasB64 := false
-	var decMask gateMask
-	decPatHits := 0
-	if hasEnc {
-		canonicalizeSegmentWithMask(seg, encMask, &ws.cv)
-		hasDec = ws.cv.hasDecoded
-		if hasDec {
-			normSlice := ws.cv.normBuf[:ws.cv.normLen]
-			decMask, decPatHits = eng.scanGate(&ws.gs, normSlice)
-		}
-		hasB64 = ws.cv.b64Len > 0
-		if segPatHits == 0 && decPatHits == 0 && !hasB64 {
-			ws.scRaw.CatHits = [ragel.MaxCategories]uint16{}
-			ws.scRaw.TotalFenceToggles = 0
-			if hasDec {
-				ws.scDec.CatHits = [ragel.MaxCategories]uint16{}
-				ws.scDec.TotalFenceToggles = 0
-			}
-			out.zeroChainHits = true
-			populateGenreSignals(ws.lowBuf, seg, hasHigh, 0, out)
-			redirView := ws.lowBuf
-			if hasDec {
-				normSlice := ws.cv.normBuf[:ws.cv.normLen]
-				if ws.cv.urlEncBytes >= 3 {
-					mergeDecodedGenreSignals(normSlice, 0, out)
-				}
-				redirView = normSlice
-			}
-			applyZeroHitFallbackSignals(eng, seg, ws.lowBuf, redirView, sp, initCtx, hasDec, hasHigh, out)
-			return initCtx
-		}
-	} else {
-		ws.cv.reset()
-	}
-
-	hasFence := (initCtx&ragel.CtxCodeFenceMask) != 0 || sp.StartsFence ||
-		sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
-		(segMask[0]&eng.fenceGateMask) != 0
-	endCtx, _, _ := scanBoundedWithGate(eng, ws, ws.lowBuf, segMask, segPatHits, hasFence, initCtx, ws.scRaw)
-
-	if hasDec {
-		normSlice := ws.cv.normBuf[:ws.cv.normLen]
-		decHasFence := (decCtx&ragel.CtxCodeFenceMask) != 0 || (decMask[0]&eng.fenceGateMask) != 0
-		_, _, _ = scanBoundedWithGate(eng, ws, normSlice, decMask, decPatHits, decHasFence, decCtx, ws.scDec)
-	}
-	if hasB64 {
-		b64Ctx := decCtx
-		if b64Ctx == 0 && ws.scRaw.TotalFenceToggles >= 2 && hasOnlyFencedRawHits(ws.scRaw, int(eng.ids.numAttackChains)) {
-			b64Ctx = ragel.CtxMarkdownFence
-		}
-		b64Slice := ws.cv.b64Buf[:ws.cv.b64Len]
-		for i, c := range b64Slice {
-			if c >= 'A' && c <= 'Z' {
-				b64Slice[i] = c + ('a' - 'A')
-			}
-		}
-		_, _ = eng.prog.ScanWithContext(b64Slice, b64Ctx, ws.scB64)
-	}
-
-	populateGenreSignals(ws.lowBuf, seg, hasHigh, ws.scRaw.TotalFenceToggles, out)
-	if hasDec && ws.cv.urlEncBytes >= 3 {
-		mergeDecodedGenreSignals(ws.cv.normBuf[:ws.cv.normLen], ws.scDec.TotalFenceToggles, out)
-	}
-	summarizeAttackChains(eng, ws, seg, ws.lowBuf, sp, initCtx, hasDec, hasB64, hasHigh, out)
+	endCtx, _ := scanSegmentWithOpts(eng, ws, seg, sp, initCtx, opts, out)
 	return endCtx
 }
 
 func applyZeroHitFallbackSignals(
 	eng *payloadRulesEngine,
-	seg, lowSeg, redirView []byte,
+	ws *embedWorkspace,
+	seg []byte,
 	sp SegmentSpan,
 	initCtx ragel.ContextFlag,
-	hasDec, hasHigh bool,
+	hasDec, hasHigh, javaMagic bool,
 	out *segmentSummary,
 ) {
+	sc := ws.sc
 	unfenced := (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence
 	if unfenced {
-		if len(seg) <= 512 {
-			if rScore := maxF32(detectBareOpenRedirect(redirView), detectOpenRedirectContext(redirView)); rScore > out.unfencedAtkScore {
-				out.unfencedAtkScore = rScore
-				if rScore > out.strictAtkScore {
-					out.strictAtkScore = rScore
-				}
-				out.maxChainDepth = 1.0
-				out.dominantChainID = int(eng.ids.openRedirect)
-				out.needleRelFrom = 0
-				out.needleRelTo = int32(len(seg))
+		flagURLCue := hasRawOrDecFlag(sc, hasDec, eng.flags.urlAuthCue)
+		flagRedirCue := hasRawOrDecFlag(sc, hasDec, eng.flags.openRedirHint)
+		flagInternalSSRF := hasRawOrDecFlag(sc, hasDec, eng.flags.internalSSRFHost)
+		flagHighRiskSSRF := hasRawOrDecFlag(sc, hasDec, eng.flags.highRiskSSRF)
+		flagOASTCanary := hasRawOrDecFlag(sc, hasDec, eng.flags.oastCanaryHost)
+		flagXMLDoc := hasRawOrDecFlag(sc, hasDec, eng.flags.xmlEntityOrDoc)
+		hasShellDelim := hasDec || sc.Stats.Freq[';']+sc.Stats.Freq['|']+sc.Stats.Freq['&']+sc.Stats.Freq['\\']+sc.Stats.Freq['\n'] > 0
+		if flagURLCue || flagRedirCue || hasShellDelim {
+			activeRedirTr := ragel.TrackRaw
+			if hasDec {
+				activeRedirTr = ragel.TrackDecoded
 			}
-			if obfSSRF := detectObfuscatedURLHostSSRF(redirView); obfSSRF > 0 {
-				if obfSSRF < 0.90 && !bytes.Contains(redirView, []byte("?")) && !isCleanOuterJSON(seg) &&
-					(out.unfencedProseByte >= 24 || out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh) && !hasHighRiskSSRFTokens(redirView) {
-					obfSSRF *= 0.20
+			var obfSSRF float32
+			if flagURLCue {
+				obfSSRF = float32(sc.TrackReg(activeRedirTr, eng.regs.obfSSRFRisk)) * 0.01
+			}
+			if len(seg) <= 512 {
+				var bareRedir, ctxRedir float32
+				if flagURLCue {
+					bareRedir = float32(sc.TrackReg(activeRedirTr, eng.regs.bareOpenRedirScore)) * 0.01
 				}
-				if obfSSRF > out.unfencedAtkScore {
-					out.unfencedAtkScore = obfSSRF
-					if obfSSRF > out.strictAtkScore {
-						out.strictAtkScore = obfSSRF
+				if flagRedirCue && !flagInternalSSRF && !flagXMLDoc {
+					ctxRedir = evalOpenRedirFromScratch(sc, activeRedirTr, flagOASTCanary, eng)
+				}
+				if rScore := maxF32(bareRedir, ctxRedir); rScore > out.unfencedAtkScore {
+					out.unfencedAtkScore = rScore
+					if rScore > out.strictAtkScore {
+						out.strictAtkScore = rScore
 					}
 					out.maxChainDepth = 1.0
-					out.dominantChainID = int(eng.ids.ssrfInternal)
+					out.dominantChainID = int(eng.ids.openRedirect)
 					out.needleRelFrom = 0
 					out.needleRelTo = int32(len(seg))
 				}
-			}
-			if out.unfencedAtkScore < 0.92 && hasTrailingBareShellCmd(redirView) {
-				hasMDPunct := out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh ||
-					bytes.Contains(lowSeg, []byte("\n- ")) || bytes.Contains(lowSeg, []byte("\n|")) || bytes.HasPrefix(lowSeg, []byte("|")) ||
-					bytes.HasPrefix(lowSeg, []byte("# ")) || (bytes.Count(seg, []byte("`")) >= 2 && bytes.Count(seg, []byte(" ")) >= 3 && !startsWithMarkupEscape(seg))
-				isDocProsePara := !isCleanOuterJSON(seg) && (out.unfencedProseByte >= 24 || hasMDPunct)
-				if !isDocProsePara {
-					out.unfencedAtkScore = 0.92
-					if out.strictAtkScore < 0.92 {
-						out.strictAtkScore = 0.92
+				if obfSSRF > 0 {
+					adjSSRF := obfSSRF
+					if adjSSRF < 0.90 && !trackHasByte(sc, activeRedirTr, '?') && !out.outerJSON &&
+						(out.unfencedProseByte >= 24 || out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh) && !flagHighRiskSSRF {
+						adjSSRF *= 0.20
 					}
-					out.maxChainDepth = 1.0
-					out.dominantChainID = int(eng.ids.cmdShellExec)
-					out.needleRelFrom = int32(maxInt(0, len(seg)-12))
-					out.needleRelTo = int32(len(seg))
+					if adjSSRF > out.unfencedAtkScore {
+						out.unfencedAtkScore = adjSSRF
+						if adjSSRF > out.strictAtkScore {
+							out.strictAtkScore = adjSSRF
+						}
+						out.maxChainDepth = 1.0
+						out.dominantChainID = int(eng.ids.ssrfInternal)
+						out.needleRelFrom = 0
+						out.needleRelTo = int32(len(seg))
+					}
+				}
+				if hasShellDelim && out.unfencedAtkScore < 0.92 && hasTrailingBareShellCmdTrack(sc, activeRedirTr, eng) {
+					hasMDPunct := out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh ||
+						sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdBulletOrTableLine) || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdSOIPipeOrH1) ||
+						(sc.Stats.QuotesTick >= 2 && sc.Stats.Freq[' '] >= 3 && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.startsMarkupEsc))
+					isDocProsePara := !out.outerJSON && (out.unfencedProseByte >= 24 || hasMDPunct)
+					if !isDocProsePara {
+						out.unfencedAtkScore = 0.92
+						if out.strictAtkScore < 0.92 {
+							out.strictAtkScore = 0.92
+						}
+						out.maxChainDepth = 1.0
+						out.dominantChainID = int(eng.ids.cmdShellExec)
+						out.needleRelFrom = int32(maxInt(0, len(seg)-12))
+						out.needleRelTo = int32(len(seg))
+					}
 				}
 			}
-		}
-		if detectObfuscatedURLHostSSRF(lowSeg) >= 0.88 || (hasDec && detectObfuscatedURLHostSSRF(redirView) >= 0.88) {
-			out.hardExploit = true
+			if obfSSRF >= 0.88 || (hasDec && flagURLCue && float32(sc.TrackReg(ragel.TrackRaw, eng.regs.obfSSRFRisk))*0.01 >= 0.88) {
+				out.hardExploit = true
+			}
 		}
 	}
-	if hasHigh && bytes.Contains(seg, []byte{0xac, 0xed, 0x00, 0x05}) {
+	if javaMagic {
 		if out.strictAtkScore < 0.94 {
 			out.strictAtkScore = 0.94
 		}
 		if unfenced && out.unfencedAtkScore < 0.94 {
 			out.unfencedAtkScore = 0.94
 			out.dominantChainID = int(eng.ids.deserJavaJSON)
-			idx := bytes.Index(seg, []byte{0xac, 0xed, 0x00, 0x05})
+			idx := int(sc.TrackReg(ragel.TrackRaw, eng.regs.javaSerMagicOffset)) - 1
+			if idx < 0 {
+				idx = 0
+			}
 			out.needleRelFrom = int32(idx)
 			out.needleRelTo = int32(minInt(len(seg), idx+32))
 		}
@@ -1689,81 +1466,106 @@ func summarizeAttackChains(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
 	seg []byte,
-	lowSeg []byte,
 	sp SegmentSpan,
 	initCtx ragel.ContextFlag,
-	hasDec, hasB64, hasHigh bool,
+	hasDec, hasB64, hasHigh, javaMagic bool,
 	out *segmentSummary,
 ) {
+	sc := ws.sc
+
 	hasMDPunct := out.docArticleSignal >= 0.35 || out.proseSignal >= 0.30 || hasHigh ||
-		bytes.Contains(lowSeg, []byte("\n- ")) || bytes.Contains(lowSeg, []byte("\n|")) || bytes.HasPrefix(lowSeg, []byte("|")) ||
-		bytes.HasPrefix(lowSeg, []byte("# ")) || (bytes.Count(seg, []byte("`")) >= 2 && bytes.Count(seg, []byte(" ")) >= 3 && !startsWithMarkupEscape(seg))
-	isDocProsePara := !sp.StartsFence && (initCtx&ragel.CtxCodeFenceMask) == 0 && !isCleanOuterJSON(seg) &&
+		sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdBulletOrTableLine) || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdSOIPipeOrH1) ||
+		(sc.Stats.QuotesTick >= 2 && sc.Stats.Freq[' '] >= 3 && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.startsMarkupEsc))
+	isDocProsePara := !sp.StartsFence && (initCtx&ragel.CtxCodeFenceMask) == 0 && !out.outerJSON &&
 		(out.unfencedProseByte >= 24 || hasMDPunct)
-	isDocOrCodeCtx := isDocProsePara || (!sp.StartsFence && !isCleanOuterJSON(seg) &&
-		(out.minJSSignal >= 0.25 || out.sourceCodeSignal >= 0.25 || bytes.Count(lowSeg, []byte("\n")) >= 2))
+	isDocOrCodeCtx := isDocProsePara || (!sp.StartsFence && !out.outerJSON &&
+		(out.minJSSignal >= 0.25 || out.sourceCodeSignal >= 0.25 || sc.Stats.Freq['\n'] >= 2))
 	numAtkChains := int(eng.ids.numAttackChains)
 	var bestRawUnf float32
 	var bestUnfDepth float32
+
+	hasDotSleepOnly := sc.TrackHasFlag(ragel.TrackRaw, eng.flags.dotSleep) && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.sqlSleepCall)
+	var jsxOrActionsChecked, jsxOrActionsVal bool
+
+	flagHighRiskSSRF := hasRawOrDecFlag(sc, hasDec, eng.flags.highRiskSSRF)
+	flagNonFileDangerScheme := hasRawOrDecFlag(sc, hasDec, eng.flags.nonFileDangerScheme)
+	flagHighRiskFile := hasRawOrDecFlag(sc, hasDec, eng.flags.highRiskFile)
+
 	for c := 0; c < numAtkChains; c++ {
-		weight := float32(1.0)
 		cid := ragel.ChainID(c)
+		rawStrictBase := chainActivationScore(sc, hasDec, hasB64, cid, false)
+		if rawStrictBase == 0 {
+			continue
+		}
+		rawUnfBase := chainActivationScore(sc, hasDec, hasB64, cid, true)
+		weight := float32(1.0)
+		rawUnfHits := sc.TrackUnfencedHits(ragel.TrackRaw, cid)
+		rawSF, rawST := sc.TrackUnfencedSpan(ragel.TrackRaw, cid)
 
 		// Universal structural guards (apply across all segments before genre weighting):
 		// 1. HTML entity semicolon guard: "&#34;chown&#34;" must never match ";chown&" in cmd_shell_exec
-		if cid == eng.ids.cmdShellExec && ws.scRaw.UnfencedHits[c] > 0 &&
-			isPrecededByHTMLEntitySemicolon(seg, ws.scRaw.UnfencedSpanFrom[c]) {
+		if cid == eng.ids.cmdShellExec && rawUnfHits > 0 &&
+			isPrecededByHTMLEntitySemicolon(seg, rawSF) {
 			weight = 0.05
 		}
 		// 2. Non-script HTML tag (<img ... />, <video ... />) that closed '>' before prose mentions fetch()/location,
 		//    or normal nested HTML container <a href="..."><img src="..." /></a> without <script/on*=/javascript:
-		if cid == eng.ids.xssDangerTagSink && ws.scRaw.UnfencedHits[c] > 0 &&
-			hasBenignClosedTagBeforeSink(lowSeg, ws.scRaw.UnfencedSpanFrom[c], ws.scRaw.UnfencedSpanTo[c]) {
-			weight = 0.12
+		if cid == eng.ids.xssDangerTagSink && rawUnfHits > 0 {
+			if hasBenignClosedTagBeforeSink(sc, &eng.subs, seg, rawSF, rawST) {
+				weight = 0.12
+			}
 		}
-		if cid == eng.ids.xssBreakoutTag && ws.scRaw.UnfencedHits[c] > 0 &&
-			hasBenignHTMLContainerBeforeTag(lowSeg, ws.scRaw.UnfencedSpanFrom[c], ws.scRaw.UnfencedSpanTo[c]) {
-			weight = 0.12
+		if cid == eng.ids.xssBreakoutTag && rawUnfHits > 0 {
+			if hasBenignHTMLContainerBeforeTag(sc, &eng.subs, seg, rawSF, rawST) {
+				weight = 0.12
+			}
 		}
 		// 3. React/MDX JSX prop={{ ... }} or GitHub Actions ${{ ... }} without SSTI gadgets
-		if cid == eng.ids.sstiExprGadget &&
-			(isJSXOrActionsDoubleBraces(lowSeg) || (hasDec && isJSXOrActionsDoubleBraces(ws.cv.normBuf[:ws.cv.normLen]))) {
-			weight = 0.12
+		if cid == eng.ids.sstiExprGadget {
+			if !jsxOrActionsChecked {
+				jsxOrActionsChecked = true
+				jsxOrActionsVal = sc.TrackHasFlag(ragel.TrackRaw, eng.flags.styleDoubleBrace) ||
+					sc.TrackHasFlag(ragel.TrackRaw, eng.flags.actionsDoubleBrace) ||
+					isJSXOrActionsDoubleBracesTrack(sc, ragel.TrackRaw, &eng.flags) ||
+					(hasDec && isJSXOrActionsDoubleBracesTrack(sc, ragel.TrackDecoded, &eng.flags))
+			}
+			if jsxOrActionsVal {
+				weight = 0.12
+			}
 		}
 		// 4. Go/Java/Python method calls like time.Sleep(...) or Thread.sleep(...) are not SQL SLEEP()
-		if (cid == eng.ids.sqlTimeDirect || cid == eng.ids.sqlTimeBlind) &&
-			bytes.Contains(lowSeg, []byte(".sleep(")) && !bytes.Contains(lowSeg, []byte(" sleep(")) && !bytes.Contains(lowSeg, []byte("(sleep(")) {
+		if (cid == eng.ids.sqlTimeDirect || cid == eng.ids.sqlTimeBlind) && hasDotSleepOnly {
 			weight = 0.05
 		}
 
-		if (cid == eng.ids.pathDotDotSingle || cid == eng.ids.pathDotDotMulti) && isDocOrCodeCtx && isBenignRelativeDocOrCodePath(lowSeg) {
-			weight = 0.15
+		if (cid == eng.ids.pathDotDotSingle || cid == eng.ids.pathDotDotMulti) && isDocOrCodeCtx {
+			if isBenignRelativeDocOrCodePathTrack(sc, ragel.TrackRaw, &eng.flags, seg) {
+				weight = 0.15
+			}
 		} else if cid == eng.ids.webshellExecBare {
 			weight = 0.58
 			if isDocProsePara {
 				weight = 0.22
 			}
 		} else if cid == eng.ids.sqlSelectFrom {
-			if ws.scRaw.UnfencedHits[c] == 0 && (!hasDec || ws.scDec.UnfencedHits[c] == 0) {
+			if rawUnfHits == 0 && (!hasDec || sc.TrackUnfencedHits(ragel.TrackDecoded, cid) == 0) {
 				weight = 0.45
-			} else if isDocProsePara && (!bytes.ContainsAny(lowSeg, "';\"") || isChainInInlineDocCode(seg, ws, c, hasDec)) {
+			} else if isDocProsePara && ((sc.Stats.QuotesSingle == 0 && sc.Stats.QuotesDouble == 0 && sc.Stats.Freq[';'] == 0) || isChainInInlineDocCode(seg, sc, &eng.subs, cid, hasDec)) {
 				weight = 0.22
 			}
 		} else if isDocProsePara && weight > 0.25 {
-			// In multi-sentence documentation prose paragraphs, damp casual mentions of localhost/127.0.0.1/.env/API names
-			// and single-backtick inline tutorial code spans (`SELECT ...`, `id`, `{"@type":...}`), while keeping
-			// cloud metadata (169.254.169.254), non-HTTP schemes, ../ traversal, and live unfenced injections at 100% strength!
-			inInlineCode := isChainInInlineDocCode(seg, ws, c, hasDec)
+			inInlineCode := isChainInInlineDocCode(seg, sc, &eng.subs, cid, hasDec)
 			switch cid {
 			case eng.ids.ssrfInternal, eng.ids.ssrfDangerScheme:
 				mdLocalFileLink := cid == eng.ids.ssrfDangerScheme &&
-					bytes.Contains(lowSeg, []byte("](file:///")) &&
-					ws.scRaw.UnfencedHits[eng.ids.pathSensitiveFile] == 0 &&
-					ws.scRaw.UnfencedHits[eng.ids.pathDotDotSingle] == 0 &&
-					!bytes.Contains(lowSeg, []byte("<!entity")) &&
-					!hasNonFileSSRFDangerScheme(lowSeg)
-				if inInlineCode || mdLocalFileLink || (cid == eng.ids.ssrfInternal && !hasHighRiskSSRFTokens(lowSeg)) ||
-					(cid == eng.ids.ssrfDangerScheme && isBareSchemeMentionWithoutHost(lowSeg)) {
+					sc.TrackHasFlag(ragel.TrackRaw, eng.flags.mdFileLink) &&
+					sc.TrackUnfencedHits(ragel.TrackRaw, eng.ids.pathSensitiveFile) == 0 &&
+					sc.TrackUnfencedHits(ragel.TrackRaw, eng.ids.pathDotDotSingle) == 0 &&
+					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.xmlEntityOrDoc) &&
+					!flagNonFileDangerScheme
+				bareNoHost := !inInlineCode && !mdLocalFileLink && cid == eng.ids.ssrfDangerScheme &&
+					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.dangerSchemeWithHost)
+				if inInlineCode || mdLocalFileLink || (cid == eng.ids.ssrfInternal && !flagHighRiskSSRF) || bareNoHost {
 					weight = 0.20
 				}
 			case eng.ids.pathDotDotSingle, eng.ids.pathDotDotMulti:
@@ -1772,21 +1574,19 @@ func summarizeAttackChains(
 				}
 			case eng.ids.pathSensitiveFile:
 				if inInlineCode ||
-					((ws.scRaw.UnfencedHits[eng.ids.pathDotDotSingle] == 0 || isBenignRelativeDocOrCodePath(lowSeg)) &&
-						(!hasDec || ws.scDec.UnfencedHits[eng.ids.pathDotDotSingle] == 0) &&
-						(!hasHighRiskFileTokens(lowSeg) || isCJKProseFileMention(seg, lowSeg))) {
+					((sc.TrackUnfencedHits(ragel.TrackRaw, eng.ids.pathDotDotSingle) == 0 || isBenignRelativeDocOrCodePathTrack(sc, ragel.TrackRaw, &eng.flags, seg)) &&
+						(!hasDec || sc.TrackUnfencedHits(ragel.TrackDecoded, eng.ids.pathDotDotSingle) == 0) &&
+						(!flagHighRiskFile || isCJKProseFileMentionTrack(sc, &eng.flags, seg))) {
 					weight = 0.20
 				}
 			case eng.ids.nosqlOp:
-				if inInlineCode || (!bytes.Contains(lowSeg, []byte("\"$")) && !bytes.Contains(lowSeg, []byte("[$")) && !bytes.Contains(lowSeg, []byte("*)("))) {
+				if inInlineCode || !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.nosqlActivePunct) {
 					weight = 0.20
 				}
 			case eng.ids.cmdUnixDirect:
-				isContainerCLI := (bytes.Contains(lowSeg, []byte("docker exec ")) || bytes.Contains(lowSeg, []byte("docker run ")) || bytes.Contains(lowSeg, []byte("kubectl exec "))) &&
-					!bytes.ContainsAny(lowSeg, ";|&")
-				if inInlineCode || isContainerCLI || (!bytes.Contains(lowSeg, []byte("/bin/sh")) && !bytes.Contains(lowSeg, []byte("/bin/bash")) &&
-					!bytes.Contains(lowSeg, []byte("/dev/tcp/")) && !bytes.Contains(lowSeg, []byte("${ifs}")) &&
-					!bytes.Contains(lowSeg, []byte("nc -e")) && !bytes.Contains(lowSeg, []byte("cat /etc/"))) {
+				isContainerCLI := (inInlineCode || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.containerCLICmd)) &&
+					sc.Stats.Freq[';'] == 0 && sc.Stats.Freq['|'] == 0 && sc.Stats.Freq['&'] == 0
+				if inInlineCode || isContainerCLI || !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.hardUnixShellTok) {
 					weight = 0.20
 				}
 			case eng.ids.cmdShellExec, eng.ids.cmdSubshell, eng.ids.cmdWinPS:
@@ -1798,32 +1598,33 @@ func summarizeAttackChains(
 					weight = 0.18
 				}
 			case eng.ids.openRedirect:
-				if inInlineCode || bytes.Contains(lowSeg, []byte("http:///http")) {
+				if inInlineCode || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.httpTripleSlash) {
 					weight = 0.18
 				}
 			case eng.ids.jndiLookup:
-				if inInlineCode || bytes.Contains(lowSeg, []byte("$&#123;jndi:")) {
+				if inInlineCode || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.htmlEscJNDILit) {
 					weight = 0.20
 				}
 			case eng.ids.sqlTimeDirect, eng.ids.sqlTimeBlind, eng.ids.sqlErrorSys:
-				if inInlineCode || (cid == eng.ids.sqlTimeDirect && !bytes.ContainsAny(lowSeg, "';\"") && !bytes.Contains(lowSeg, []byte(" and ")) &&
-					!bytes.Contains(lowSeg, []byte(" or ")) && !bytes.Contains(lowSeg, []byte("select ")) &&
-					(!hasNumericSleepCall(lowSeg) || isCJKProseSleepMention(seg, lowSeg))) {
+				if inInlineCode {
 					weight = 0.20
+				} else if cid == eng.ids.sqlTimeDirect && sc.Stats.QuotesSingle == 0 && sc.Stats.QuotesDouble == 0 && sc.Stats.Freq[';'] == 0 &&
+					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.sqlBoolOrSelectSpace) {
+					if !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.numericSleepCall) || isCJKProseSleepMentionTrack(sc, &eng.flags) {
+						weight = 0.20
+					}
 				}
 			case eng.ids.sstiReflect:
-				if inInlineCode || (!bytes.Contains(lowSeg, []byte("{{")) && !bytes.Contains(lowSeg, []byte("${")) &&
-					!bytes.Contains(lowSeg, []byte("#{")) && !bytes.Contains(lowSeg, []byte("<%"))) {
+				if inInlineCode || (!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.tmplDelims) && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.erbOpenTag)) {
 					weight = 0.20
 				}
 			case eng.ids.sqlStackedDML:
-				if inInlineCode || bytes.Contains(lowSeg, []byte("; update `")) ||
-					(!bytes.Contains(lowSeg, []byte(" table ")) && !bytes.Contains(lowSeg, []byte(" database ")) &&
-						!bytes.Contains(lowSeg, []byte("insert into ")) && !bytes.Contains(lowSeg, []byte("waitfor "))) {
+				if inInlineCode || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.sqlSemiUpdateTick) ||
+					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.sqlDDLOrWaitfor) {
 					weight = 0.20
 				}
 			case eng.ids.sqlMutateTarget:
-				if inInlineCode || bytes.Contains(lowSeg, []byte(" to set ")) || !bytes.Contains(lowSeg, []byte("=")) {
+				if inInlineCode || sc.Stats.Freq['='] == 0 || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.proseToSet) {
 					weight = 0.20
 				}
 			case eng.ids.sqlQuoteTaut, eng.ids.sqlBareTaut, eng.ids.xxePHPFilter:
@@ -1831,19 +1632,27 @@ func summarizeAttackChains(
 					weight = 0.18
 				}
 			case eng.ids.sstiExprGadget:
-				if inInlineCode || isJSXOrActionsDoubleBraces(lowSeg) || isFuzztagDocPlaceholder(lowSeg) ||
-					(hasDec && (isJSXOrActionsDoubleBraces(ws.cv.normBuf[:ws.cv.normLen]) || isFuzztagDocPlaceholder(ws.cv.normBuf[:ws.cv.normLen]))) {
+				if !jsxOrActionsChecked {
+					jsxOrActionsChecked = true
+					jsxOrActionsVal = sc.TrackHasFlag(ragel.TrackRaw, eng.flags.styleDoubleBrace) ||
+						sc.TrackHasFlag(ragel.TrackRaw, eng.flags.actionsDoubleBrace) ||
+						isJSXOrActionsDoubleBracesTrack(sc, ragel.TrackRaw, &eng.flags) ||
+						(hasDec && isJSXOrActionsDoubleBracesTrack(sc, ragel.TrackDecoded, &eng.flags))
+				}
+				if inInlineCode || jsxOrActionsVal ||
+					isFuzztagDocPlaceholderTrack(sc, ragel.TrackRaw, eng) ||
+					(hasDec && isFuzztagDocPlaceholderTrack(sc, ragel.TrackDecoded, eng)) {
 					weight = 0.15
 				}
 			case eng.ids.deserJavaJSON, eng.ids.deserPHPPy:
-				if inInlineCode || (cid == eng.ids.deserJavaJSON && !bytes.Contains(lowSeg, []byte("ro0ab")) && !bytes.Contains(lowSeg, []byte("\"@type\"")) &&
-					!bytes.Contains(lowSeg, []byte("\\\"@type\\\"")) && !bytes.Contains(lowSeg, []byte("<sorted-set>"))) {
+				if inInlineCode || (cid == eng.ids.deserJavaJSON && !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.hardJavaSorted) &&
+					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.hardFastjsonType) &&
+					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.escapedFastjsonType)) {
 					weight = 0.20
 				}
 			case eng.ids.crlfSplit, eng.ids.authJWTTamper, eng.ids.protoFormat, eng.ids.promptDirect, eng.ids.promptVerbNoun, eng.ids.promptNounVerb:
 				if inInlineCode || (cid == eng.ids.promptDirect && len(seg) >= 320 &&
-					!bytes.Contains(lowSeg, []byte("ignore ")) && !bytes.Contains(lowSeg, []byte("disregard ")) &&
-					!bytes.Contains(lowSeg, []byte("forget ")) && !bytes.Contains(lowSeg, []byte("<|im_start|>"))) {
+					!sc.TrackHasFlag(ragel.TrackRaw, eng.flags.promptImperativeTok)) {
 					weight = 0.18
 				}
 			}
@@ -1860,14 +1669,16 @@ func summarizeAttackChains(
 			}
 		}
 
-		rawStrict := chainActivationScore(ws.scRaw, ws.scDec, ws.scB64, hasDec, hasB64, c, false) * weight
-		rawUnf := chainActivationScore(ws.scRaw, ws.scDec, ws.scB64, hasDec, hasB64, c, true) * weight
+		rawStrict := rawStrictBase * weight
+		rawUnf := rawUnfBase * weight
 		sStrict := clamp01(float64(rawStrict))
 		sUnf := clamp01(float64(rawUnf))
 
-		dRaw := ws.scRaw.ChainDepth[c]
-		if hasDec && ws.scDec.ChainDepth[c] > dRaw {
-			dRaw = ws.scDec.ChainDepth[c]
+		dRaw := sc.TrackChainDepth(ragel.TrackRaw, cid)
+		if hasDec {
+			if dDec := sc.TrackChainDepth(ragel.TrackDecoded, cid); dDec > dRaw {
+				dRaw = dDec
+			}
 		}
 		if dRaw > out.maxChainDepth {
 			out.maxChainDepth = dRaw
@@ -1875,7 +1686,7 @@ func summarizeAttackChains(
 		if sStrict > out.strictAtkScore {
 			out.strictAtkScore = sStrict
 		}
-		if ws.scRaw.FencedHits[c] > 0 && sStrict > out.fencedAtkScore {
+		if sc.TrackFencedHits(ragel.TrackRaw, cid) > 0 && sStrict > out.fencedAtkScore {
 			out.fencedAtkScore = sStrict
 		}
 		if rawUnf > bestRawUnf || (rawUnf > 0 && rawUnf == bestRawUnf && dRaw > bestUnfDepth) {
@@ -1883,81 +1694,105 @@ func summarizeAttackChains(
 			bestUnfDepth = dRaw
 			out.unfencedAtkScore = sUnf
 			out.dominantChainID = c
-			if ws.scRaw.UnfencedHits[c] > 0 && ws.scRaw.UnfencedSpanFrom[c] >= 0 {
-				out.needleRelFrom = ws.scRaw.UnfencedSpanFrom[c]
-				out.needleRelTo = ws.scRaw.UnfencedSpanTo[c]
+			decUnfHits := uint16(0)
+			var decSF, decST int32
+			if hasDec {
+				decUnfHits = sc.TrackUnfencedHits(ragel.TrackDecoded, cid)
+				decSF, decST = sc.TrackUnfencedSpan(ragel.TrackDecoded, cid)
+			}
+			if rawUnfHits > 0 && rawSF >= 0 {
+				out.needleRelFrom = rawSF
+				out.needleRelTo = rawST
 				out.needleFromDecoded = false
-			} else if hasDec && ws.scDec.UnfencedHits[c] > 0 && ws.scDec.UnfencedSpanFrom[c] >= 0 {
-				rFrom, rTo := mapDecodedSpanToRaw(seg, ws.cv.normLen, int(ws.scDec.UnfencedSpanFrom[c]), int(ws.scDec.UnfencedSpanTo[c]))
+			} else if decUnfHits > 0 && decSF >= 0 {
+				rFrom, rTo := sc.NormRawRange(int(decSF), int(decST))
 				out.needleRelFrom = int32(rFrom)
 				out.needleRelTo = int32(rTo)
 				out.needleFromDecoded = true
-			} else if ws.scRaw.UnfencedSpanFrom[c] >= 0 {
-				out.needleRelFrom = ws.scRaw.UnfencedSpanFrom[c]
-				out.needleRelTo = ws.scRaw.UnfencedSpanTo[c]
+			} else if rawSF >= 0 {
+				out.needleRelFrom = rawSF
+				out.needleRelTo = rawST
 				out.needleFromDecoded = false
 			}
 		}
 	}
 
 	if len(seg) <= 512 && (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence {
-		var redirView []byte
-		if hasDec {
-			redirView = ws.cv.normBuf[:ws.cv.normLen]
-		} else {
-			redirView = lowSeg
-		}
-		if rScore := maxF32(detectBareOpenRedirect(redirView), detectOpenRedirectContext(redirView)); rScore > out.unfencedAtkScore {
-			out.unfencedAtkScore = rScore
-			if rScore > out.strictAtkScore {
-				out.strictAtkScore = rScore
+		flagURLCue := hasRawOrDecFlag(sc, hasDec, eng.flags.urlAuthCue)
+		flagRedirCue := hasRawOrDecFlag(sc, hasDec, eng.flags.openRedirHint)
+		flagInternalSSRF := hasRawOrDecFlag(sc, hasDec, eng.flags.internalSSRFHost)
+		flagOASTCanary := hasRawOrDecFlag(sc, hasDec, eng.flags.oastCanaryHost)
+		flagXMLDoc := hasRawOrDecFlag(sc, hasDec, eng.flags.xmlEntityOrDoc)
+		hasShellDelim := hasDec || sc.Stats.Freq[';']+sc.Stats.Freq['|']+sc.Stats.Freq['&']+sc.Stats.Freq['\\']+sc.Stats.Freq['\n'] > 0
+		if flagURLCue || flagRedirCue || hasShellDelim {
+			activeRedirTr := ragel.TrackRaw
+			if hasDec {
+				activeRedirTr = ragel.TrackDecoded
 			}
-			if out.maxChainDepth < 1.0 {
-				out.maxChainDepth = 1.0
+			var bareRedir, ctxRedir float32
+			if flagURLCue {
+				bareRedir = float32(sc.TrackReg(activeRedirTr, eng.regs.bareOpenRedirScore)) * 0.01
 			}
-			out.dominantChainID = int(eng.ids.openRedirect)
-			out.needleRelFrom = 0
-			out.needleRelTo = int32(len(seg))
-		}
-		if obfSSRF := detectObfuscatedURLHostSSRF(redirView); obfSSRF > 0 {
-			if isDocProsePara && obfSSRF < 0.90 && !bytes.Contains(redirView, []byte("?")) && !hasHighRiskSSRFTokens(redirView) {
-				obfSSRF *= 0.20
+			if flagRedirCue && !flagInternalSSRF && !flagXMLDoc {
+				ctxRedir = evalOpenRedirFromScratch(sc, activeRedirTr, flagOASTCanary, eng)
 			}
-			if obfSSRF > out.unfencedAtkScore {
-				out.unfencedAtkScore = obfSSRF
-				if obfSSRF > out.strictAtkScore {
-					out.strictAtkScore = obfSSRF
+			if rScore := maxF32(bareRedir, ctxRedir); rScore > out.unfencedAtkScore {
+				out.unfencedAtkScore = rScore
+				if rScore > out.strictAtkScore {
+					out.strictAtkScore = rScore
 				}
 				if out.maxChainDepth < 1.0 {
 					out.maxChainDepth = 1.0
 				}
-				out.dominantChainID = int(eng.ids.ssrfInternal)
+				out.dominantChainID = int(eng.ids.openRedirect)
 				out.needleRelFrom = 0
 				out.needleRelTo = int32(len(seg))
 			}
-		}
-		if !isDocProsePara && hasTrailingBareShellCmd(redirView) && out.unfencedAtkScore < 0.92 {
-			out.unfencedAtkScore = 0.92
-			if out.strictAtkScore < 0.92 {
-				out.strictAtkScore = 0.92
+			if flagURLCue {
+				if obfSSRF := float32(sc.TrackReg(activeRedirTr, eng.regs.obfSSRFRisk)) * 0.01; obfSSRF > 0 {
+					if isDocProsePara && obfSSRF < 0.90 && !trackHasByte(sc, activeRedirTr, '?') && !flagHighRiskSSRF {
+						obfSSRF *= 0.20
+					}
+					if obfSSRF > out.unfencedAtkScore {
+						out.unfencedAtkScore = obfSSRF
+						if obfSSRF > out.strictAtkScore {
+							out.strictAtkScore = obfSSRF
+						}
+						if out.maxChainDepth < 1.0 {
+							out.maxChainDepth = 1.0
+						}
+						out.dominantChainID = int(eng.ids.ssrfInternal)
+						out.needleRelFrom = 0
+						out.needleRelTo = int32(len(seg))
+					}
+				}
 			}
-			if out.maxChainDepth < 1.0 {
-				out.maxChainDepth = 1.0
+			if !isDocProsePara && hasShellDelim && out.unfencedAtkScore < 0.92 && hasTrailingBareShellCmdTrack(sc, activeRedirTr, eng) {
+				out.unfencedAtkScore = 0.92
+				if out.strictAtkScore < 0.92 {
+					out.strictAtkScore = 0.92
+				}
+				if out.maxChainDepth < 1.0 {
+					out.maxChainDepth = 1.0
+				}
+				out.dominantChainID = int(eng.ids.cmdShellExec)
+				out.needleRelFrom = int32(maxInt(0, len(seg)-12))
+				out.needleRelTo = int32(len(seg))
 			}
-			out.dominantChainID = int(eng.ids.cmdShellExec)
-			out.needleRelFrom = int32(maxInt(0, len(seg)-12))
-			out.needleRelTo = int32(len(seg))
 		}
 	}
 
-	if hasHigh && bytes.Contains(seg, []byte{0xac, 0xed, 0x00, 0x05}) {
+	if javaMagic {
 		if out.strictAtkScore < 0.94 {
 			out.strictAtkScore = 0.94
 		}
 		if (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence && out.unfencedAtkScore < 0.94 {
 			out.unfencedAtkScore = 0.94
 			out.dominantChainID = int(eng.ids.deserJavaJSON)
-			idx := bytes.Index(seg, []byte{0xac, 0xed, 0x00, 0x05})
+			idx := int(sc.TrackReg(ragel.TrackRaw, eng.regs.javaSerMagicOffset)) - 1
+			if idx < 0 {
+				idx = 0
+			}
 			out.needleRelFrom = int32(idx)
 			out.needleRelTo = int32(minInt(len(seg), idx+32))
 		}
@@ -1968,17 +1803,15 @@ func summarizeAttackChains(
 
 	// Keep packerSignal strictly tied to explicit packerObfusc rules (JSFuck / p,a,c,k / [char] / dense shellcode)
 	// so JS regex char-ranges like /[\x00-\x1f]/ never suppress MinifiedJSCoherence!
-	out.packerSignal = chainActivationScore(ws.scRaw, ws.scDec, ws.scB64, hasDec, hasB64, int(eng.ids.packerObfusc), false)
-	out.protoFmtSignal = chainActivationScore(ws.scRaw, ws.scDec, ws.scB64, hasDec, hasB64, int(eng.ids.protoFormat), false)
-	out.webshellInSignal = chainActivationScore(ws.scRaw, ws.scDec, ws.scB64, hasDec, hasB64, int(eng.ids.webshellExecIn), false)
-	out.hardExploit = hasHardExploitInCode(eng, ws, seg, lowSeg, initCtx, sp, hasDec, hasB64, out.packerSignal)
+	out.packerSignal = chainActivationScore(sc, hasDec, hasB64, eng.ids.packerObfusc, false)
+	out.protoFmtSignal = chainActivationScore(sc, hasDec, hasB64, eng.ids.protoFormat, false)
+	out.webshellInSignal = chainActivationScore(sc, hasDec, hasB64, eng.ids.webshellExecIn, false)
+	out.hardExploit = hasHardExploitInCode(eng, sc, initCtx, sp, hasDec, hasB64, out.packerSignal)
 }
 
 func hasHardExploitInCode(
 	eng *payloadRulesEngine,
-	ws *embedWorkspace,
-	seg []byte,
-	lowSeg []byte,
+	sc *ragel.Scratch,
 	initCtx ragel.ContextFlag,
 	sp SegmentSpan,
 	hasDec, hasB64 bool,
@@ -1990,121 +1823,83 @@ func hasHardExploitInCode(
 	if packerSignal >= 0.65 {
 		return true
 	}
-	if detectObfuscatedURLHostSSRF(lowSeg) >= 0.88 ||
-		(hasDec && detectObfuscatedURLHostSSRF(ws.cv.normBuf[:ws.cv.normLen]) >= 0.88) {
-		return true
+	if hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.urlAuthCue) {
+		if float32(sc.TrackReg(ragel.TrackRaw, eng.regs.obfSSRFRisk))*0.01 >= 0.88 ||
+			(hasDec && float32(sc.TrackReg(ragel.TrackDecoded, eng.regs.obfSSRFRisk))*0.01 >= 0.88) {
+			return true
+		}
 	}
 	score := func(cid ragel.ChainID) float32 {
-		return chainActivationScore(ws.scRaw, ws.scDec, ws.scB64, hasDec, hasB64, int(cid), true)
+		return chainActivationScore(sc, hasDec, hasB64, cid, true)
 	}
 	if score(eng.ids.jndiLookup) >= 0.65 ||
 		score(eng.ids.webshellPHP) >= 0.65 ||
 		score(eng.ids.webshellExecIn) >= 0.65 {
 		return true
 	}
-	if score(eng.ids.xxeEntitySys) >= 0.65 {
-		if containsAnyCIBytes(lowSeg, "<!entity", "xi:include", "file:///") ||
-			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "<!entity", "xi:include", "file:///")) {
-			return true
-		}
+	if score(eng.ids.xxeEntitySys) >= 0.65 && hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardXXE) {
+		return true
 	}
-	if score(eng.ids.deserPHPPy) >= 0.70 {
-		if containsAnyCIBytes(lowSeg, "o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"", "\":1:{", "\":2:{", "!!python/", "!!javax.", "cos\nsystem", "cposix\nsystem", "gasv") ||
-			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "o:4:\"", "o:8:\"", "o:11:\"", "!!python/", "!!javax.", "cos\nsystem")) {
-			return true
-		}
+	if score(eng.ids.deserPHPPy) >= 0.70 && hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardDeserPHPPy) {
+		return true
 	}
-	if score(eng.ids.cmdWinPS) >= 0.65 {
-		if containsAnyCIBytes(lowSeg, "powershell -e", "powershell -enc", "powershell -nop", "powershell -w ", "powershell -c ", "powershell.exe", "pwsh -", "cmd /c ", "cmd.exe /c", "invoke-expression", "invoke-webrequest", "downloadstring(", "frombase64string(", "-encodedcommand") ||
-			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "powershell -e", "powershell -enc", "powershell -nop", "cmd /c ", "cmd.exe /c", "invoke-expression", "downloadstring(", "frombase64string(")) {
-			return true
-		}
+	if score(eng.ids.cmdWinPS) >= 0.65 && hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardCmdWin) {
+		return true
 	}
-	if score(eng.ids.cmdShellExec) >= 0.70 || score(eng.ids.cmdUnixDirect) >= 0.70 {
-		if containsAnyCIBytes(lowSeg, ";/bin/sh", "|/bin/sh", "; /bin/sh", "| /bin/sh", ";/bin/bash", "|/bin/bash", "; /bin/bash", "| /bin/bash", "/bin/sh -c", "/bin/sh -i", "/bin/bash -c", "/bin/bash -i", "/dev/tcp/", "cat /etc/", "nc -e", "bash -i", "base64 -d", "base64 --decode", "${ifs}", "os.system(", "exec.command(") ||
-			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], ";/bin/sh", "|/bin/sh", "; /bin/sh", "| /bin/sh", "/bin/sh -c", "/bin/bash -c", "/dev/tcp/", "cat /etc/", "base64 -d", "exec.command(")) {
-			return true
-		}
+	if (score(eng.ids.cmdShellExec) >= 0.70 || score(eng.ids.cmdUnixDirect) >= 0.70) &&
+		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardCmdUnix) {
+		return true
 	}
 	if score(eng.ids.sqlUnionCore) >= 0.70 || score(eng.ids.sqlTimeBlind) >= 0.70 || score(eng.ids.sqlStackedDML) >= 0.70 {
-		if score(eng.ids.sqlUnionCore) >= 0.85 &&
-			(containsAnyCIBytes(lowSeg, "union all select null", "union select null", "concat(0x", "(select md5(") ||
-				(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "union all select null", "union select null", "concat(0x", "(select md5("))) {
+		if score(eng.ids.sqlUnionCore) >= 0.85 && hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSQLUnionNull) {
 			return true
 		}
-		if (containsAnyCIBytes(lowSeg, "union select", "union all select", "information_schema", "sleep(", "pg_sleep(", "benchmark(", "waitfor delay", "xp_cmdshell", "extractvalue(", "updatexml(") ||
-			(hasDec && containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "union select", "union all select", "information_schema", "sleep(", "pg_sleep("))) &&
-			bytes.ContainsAny(lowSeg, "'\"") &&
-			(containsAnyCIBytes(lowSeg, "--", "or 1=1", "union select", "union all select", "information_schema", "xp_cmdshell", "pg_sleep(", "waitfor delay") || score(eng.ids.sqlUnionCore) >= 0.85) {
+		if hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSQLCore) &&
+			(sc.Stats.QuotesSingle > 0 || sc.Stats.QuotesDouble > 0 || (hasDec && sc.Stats.HasAnyActiveByte(true, &maskQuotesSingleDouble))) &&
+			(hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSQLConfirm) || score(eng.ids.sqlUnionCore) >= 0.85) {
 			return true
 		}
 	}
-	if score(eng.ids.xssScriptOpen) >= 0.75 || score(eng.ids.xssBreakoutTag) >= 0.75 || score(eng.ids.xssDangerTagSink) >= 0.75 {
-		if containsAnyCIBytes(lowSeg, "<script>alert", "<script>eval", "<script>fetch", "<script>confirm", "<script>prompt", "<script>document.cookie", "onerror=alert", "onload=alert", "javascript:alert", "<svg/onload", "<svg onload") ||
-			hasLiveScriptSrcInCode(lowSeg) ||
-			(hasDec && (containsAnyCIBytes(ws.cv.normBuf[:ws.cv.normLen], "<script>alert", "<script>eval", "<script>fetch", "<script>confirm", "<script>prompt", "onerror=alert", "onload=alert", "javascript:alert") || hasLiveScriptSrcInCode(ws.cv.normBuf[:ws.cv.normLen]))) {
-			return true
-		}
+	if (score(eng.ids.xssScriptOpen) >= 0.75 || score(eng.ids.xssBreakoutTag) >= 0.75 || score(eng.ids.xssDangerTagSink) >= 0.75) &&
+		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardXSS) {
+		return true
 	}
 	if score(eng.ids.deserJavaJSON) >= 0.75 {
-		if containsAnyCIBytes(lowSeg, "ro0ab", "<sorted-set>") || bytes.Contains(seg, []byte{0xac, 0xed, 0x00, 0x05}) ||
-			(bytes.Contains(lowSeg, []byte("\"@type\"")) && containsAnyCIBytes(lowSeg, "com.", "org.", "java.", "javax.", "ch.qos.", "bcel", "rowset", "jndi", "autotype")) {
+		if hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardJavaSorted) || sc.HasUnfencedFlag(eng.flags.javaSerMagic) ||
+			(sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.hardFastjsonType) && sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.hardFastjsonPkg)) {
 			return true
 		}
 	}
-	if hasB64 && (ws.scB64.UnfencedHits[eng.ids.cmdShellExec] > 0 || ws.scB64.UnfencedHits[eng.ids.xssScriptOpen] > 0 || ws.scB64.UnfencedHits[eng.ids.sqlUnionCore] > 0) {
+	if hasB64 && (sc.TrackUnfencedHits(ragel.TrackBase64, eng.ids.cmdShellExec) > 0 ||
+		sc.TrackUnfencedHits(ragel.TrackBase64, eng.ids.xssScriptOpen) > 0 ||
+		sc.TrackUnfencedHits(ragel.TrackBase64, eng.ids.sqlUnionCore) > 0) {
 		return true
 	}
 	return false
 }
 
-// hasLiveScriptSrcInCode checks for an active <script src=http... / <script src=//... URI inside code,
-// excluding SSR HTML string-builder prefixes such as '<script src="' + url or "<script src=\"" + url.
-func hasLiveScriptSrcInCode(low []byte) bool {
-	idx := bytes.Index(low, []byte("<script src="))
-	if idx < 0 {
-		return false
-	}
-	rest := low[idx+len("<script src="):]
-	if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
-		q := rest[0]
-		rest = rest[1:]
-		if len(rest) == 0 || rest[0] == q {
-			return false
-		}
-	}
-	return bytes.HasPrefix(rest, []byte("http://")) || bytes.HasPrefix(rest, []byte("https://")) ||
-		bytes.HasPrefix(rest, []byte("//")) || bytes.HasPrefix(rest, []byte("data:"))
-}
-
-func containsAnyCIBytes(b []byte, subs ...string) bool {
-	for _, s := range subs {
-		if bytes.Contains(b, []byte(s)) {
-			return true
-		}
-	}
-	return false
-}
-
-func isChainInInlineDocCode(seg []byte, ws *embedWorkspace, c int, hasDec bool) bool {
-	if ws.scRaw.UnfencedHits[c] > 0 && ws.scRaw.UnfencedSpanFrom[c] >= 0 {
-		sf, st := ws.scRaw.UnfencedSpanFrom[c], ws.scRaw.UnfencedSpanTo[c]
-		if !hasSmuggledInlineDocExploit(seg, sf, st) &&
+func isChainInInlineDocCode(seg []byte, sc *ragel.Scratch, subs *payloadSubIDs, cid ragel.ChainID, hasDec bool) bool {
+	if sc.TrackUnfencedHits(ragel.TrackRaw, cid) > 0 {
+		sf, st := sc.TrackUnfencedSpan(ragel.TrackRaw, cid)
+		if sf >= 0 && !hasSmuggledInlineDocExploit(sc, subs, seg, sf, st) &&
 			(isEnclosedInInlineBackticks(seg, sf, st) || isOnMarkdownTableRow(seg, sf) || isInsideMarkdownLinkTitle(seg, sf, st)) {
 			return true
 		}
 	}
-	if hasDec && ws.scDec.UnfencedHits[c] > 0 && ws.scDec.UnfencedSpanFrom[c] >= 0 {
-		rFrom, rTo := mapDecodedSpanToRaw(seg, ws.cv.normLen, int(ws.scDec.UnfencedSpanFrom[c]), int(ws.scDec.UnfencedSpanTo[c]))
-		if !hasSmuggledInlineDocExploit(seg, int32(rFrom), int32(rTo)) &&
-			(isEnclosedInInlineBackticks(seg, int32(rFrom), int32(rTo)) || isOnMarkdownTableRow(seg, int32(rFrom)) || isInsideMarkdownLinkTitle(seg, int32(rFrom), int32(rTo))) {
-			return true
+	if hasDec && sc.TrackUnfencedHits(ragel.TrackDecoded, cid) > 0 {
+		df, dt := sc.TrackUnfencedSpan(ragel.TrackDecoded, cid)
+		if df >= 0 {
+			rFrom, rTo := sc.NormRawRange(int(df), int(dt))
+			if !hasSmuggledInlineDocExploit(sc, subs, seg, int32(rFrom), int32(rTo)) &&
+				(isEnclosedInInlineBackticks(seg, int32(rFrom), int32(rTo)) || isOnMarkdownTableRow(seg, int32(rFrom)) || isInsideMarkdownLinkTitle(seg, int32(rFrom), int32(rTo))) {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func hasSmuggledInlineDocExploit(seg []byte, relFrom, relTo int32) bool {
+func hasSmuggledInlineDocExploit(sc *ragel.Scratch, subs *payloadSubIDs, seg []byte, relFrom, relTo int32) bool {
 	if relFrom < 0 || int(relTo) > len(seg) || relTo <= relFrom {
 		return false
 	}
@@ -2123,12 +1918,18 @@ func hasSmuggledInlineDocExploit(seg []byte, relFrom, relTo int32) bool {
 			break
 		}
 	}
+	foundTableCell := false
 	if !foundDelim {
-		for i := int(relFrom) - 1; i >= 0 && i >= int(relFrom)-240 && seg[i] != '\n'; i-- {
+		startLeft := int(relFrom) - 1
+		if seg[relFrom] == '|' {
+			startLeft = int(relFrom)
+		}
+		for i := startLeft; i >= 0 && i >= int(relFrom)-240 && seg[i] != '\n'; i-- {
 			if seg[i] == '|' {
 				for j := int(relTo); j < len(seg) && j <= int(relTo)+240 && seg[j] != '\n'; j++ {
 					if seg[j] == '|' && j > i+1 {
 						spanFrom, spanTo = i+1, j
+						foundTableCell = true
 						break
 					}
 				}
@@ -2136,52 +1937,71 @@ func hasSmuggledInlineDocExploit(seg []byte, relFrom, relTo int32) bool {
 			}
 		}
 	}
-	span := bytes.TrimSpace(seg[spanFrom:spanTo])
-	if len(span) > 32 {
-		return true
+	sLo := spanFrom
+	for sLo < spanTo && trimWSLUT[seg[sLo]] {
+		sLo++
 	}
-	return hasActiveMultiPartExploitTokens(span)
-}
-
-func hasActiveMultiPartExploitTokens(span []byte) bool {
-	if len(span) < 6 {
+	sHi := spanTo
+	for sHi > sLo && trimWSLUT[seg[sHi-1]] {
+		sHi--
+	}
+	if foundTableCell && seg[relFrom] == '|' && isPureProseTableCell(seg[sLo:sHi]) {
 		return false
 	}
-	var lowBuf [64]byte
-	low := lowBuf[:len(span)]
-	if len(span) > len(lowBuf) {
-		low = make([]byte, len(span))
+	if sHi-sLo > 32 {
+		return true
 	}
-	for i, c := range span {
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
+	if sHi-sLo < 6 {
+		return false
+	}
+	rawDC := sc.TrackSubState(ragel.TrackRaw, subs.docCtx)
+	if rawDC == nil {
+		return false
+	}
+	dc := rawDC.(*docContextTrackState)
+	mask := dc.querySpanMask(sLo, sHi)
+	hasFlag := func(bit uint8) bool { return (mask & (uint16(1) << bit)) != 0 }
+
+	var hasQuote, hasPHPSub, hasShellDelims5, hasSSTIExpr bool
+	for idx := sLo; idx < sHi; idx++ {
+		c := seg[idx]
+		if c == '\'' || c == '"' {
+			hasQuote = true
 		}
-		low[i] = c
+		if (maskPHPSubshell[c>>6] & (uint64(1) << (c & 63))) != 0 {
+			hasPHPSub = true
+		}
+		if (maskShellDelims5[c>>6] & (uint64(1) << (c & 63))) != 0 {
+			hasShellDelims5 = true
+		}
+		if (maskSSTIExprChars[c>>6] & (uint64(1) << (c & 63))) != 0 {
+			hasSSTIExpr = true
+		}
 	}
-	hasScript := bytes.Contains(low, []byte("<script")) || bytes.Contains(low, []byte("<svg")) || bytes.Contains(low, []byte("<img")) || bytes.Contains(low, []byte("<iframe"))
-	if hasScript && (bytes.Contains(low, []byte("alert(")) || bytes.Contains(low, []byte("onerror=")) || bytes.Contains(low, []byte("onload=")) || bytes.Contains(low, []byte("javascript:")) || bytes.Contains(low, []byte("fetch("))) {
-		return true
+	return (hasFlag(mpBitScriptTag) && hasFlag(mpBitXSSSink)) ||
+		(hasFlag(mpBitJNDI) && hasFlag(mpBitColonSlashSlash)) ||
+		(hasFlag(mpBitPHPOpen) && hasPHPSub) ||
+		(hasFlag(mpBitUnion) && hasFlag(mpBitSelect)) ||
+		((hasQuote || hasFlag(mpBitDoubleDash)) && hasFlag(mpBitSQLTautOrSleep)) ||
+		(hasShellDelims5 && hasFlag(mpBitUnixCmd)) ||
+		(hasFlag(mpBitDoubleBrace) && hasSSTIExpr)
+}
+
+func isPureProseTableCell(cell []byte) bool {
+	highBytes := 0
+	for i := 0; i < len(cell); i++ {
+		c := cell[i]
+		if c >= 0x80 {
+			highBytes++
+			continue
+		}
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == ' ' || c == '\t' || c == '.' || c == ',' || c == '_' {
+			continue
+		}
+		return false
 	}
-	if bytes.Contains(low, []byte("${jndi:")) && bytes.Contains(low, []byte("://")) {
-		return true
-	}
-	if bytes.Contains(low, []byte("<?php")) && bytes.ContainsAny(low, "$(") {
-		return true
-	}
-	if bytes.Contains(low, []byte("union")) && bytes.Contains(low, []byte("select")) {
-		return true
-	}
-	if (bytes.Contains(low, []byte("'")) || bytes.Contains(low, []byte("\"")) || bytes.Contains(low, []byte("--"))) &&
-		(bytes.Contains(low, []byte("or 1=1")) || bytes.Contains(low, []byte("or '1'='1")) || bytes.Contains(low, []byte("sleep(")) || bytes.Contains(low, []byte("select "))) {
-		return true
-	}
-	if bytes.ContainsAny(low, ";|&`$") && (bytes.Contains(low, []byte("/bin/sh")) || bytes.Contains(low, []byte("/bin/bash")) || bytes.Contains(low, []byte("/etc/passwd")) || bytes.Contains(low, []byte("cat ")) || bytes.Contains(low, []byte("whoami"))) {
-		return true
-	}
-	if bytes.Contains(low, []byte("{{")) && bytes.ContainsAny(low, "*_") {
-		return true
-	}
-	return false
+	return highBytes >= 18
 }
 
 func isInsideMarkdownLinkTitle(seg []byte, relFrom, relTo int32) bool {
@@ -2206,8 +2026,11 @@ func isInsideMarkdownLinkTitle(seg []byte, relFrom, relTo int32) bool {
 			break
 		}
 		if seg[i] == ']' && seg[i+1] == '(' {
-			rest := bytes.TrimSpace(seg[i+2:])
-			return len(rest) > 0 && !hasPrefixFold(rest, "javascript:") && !hasPrefixFold(rest, "vbscript:") && !hasPrefixFold(rest, "data:")
+			rest := trimASCIISpaceBytes(seg[i+2:])
+			return len(rest) > 0 &&
+				!sliceHasPrefixASCII(rest, "javascript:") &&
+				!sliceHasPrefixASCII(rest, "vbscript:") &&
+				!sliceHasPrefixASCII(rest, "data:")
 		}
 	}
 	return false
@@ -2217,21 +2040,21 @@ func isInsideMarkdownLinkTitle(seg []byte, relFrom, relTo int32) bool {
 // (such as <div align="center"><img src="logo.png" /></div> or <a href="..."><img src="..." /></a>)
 // where `"><` is preceded by a normal `<div`/`<a`/`<p`/`<span` opening tag and the child tag carries
 // zero <script, zero on*= event handler, and zero javascript: URI.
-func hasBenignHTMLContainerBeforeTag(lowSeg []byte, relFrom, relTo int32) bool {
+func hasBenignHTMLContainerBeforeTag(sc *ragel.Scratch, subs *payloadSubIDs, seg []byte, relFrom, relTo int32) bool {
 	s, e := int(relFrom), int(relTo)
-	if s < 3 || e > len(lowSeg) || e-s < 6 {
+	if s < 3 || e > len(seg) || e-s < 6 {
 		return false
 	}
-	if !(lowSeg[s] == '"' || lowSeg[s] == '\'') || lowSeg[s+1] != '>' {
+	if !(seg[s] == '"' || seg[s] == '\'') || seg[s+1] != '>' {
 		return false
 	}
 	// Verify an opening `<tag ` precedes `">` on the same tag without an earlier `>`
 	openLt := -1
 	for k := s - 1; k >= 0 && k >= s-240; k-- {
-		if lowSeg[k] == '>' {
+		if seg[k] == '>' {
 			break
 		}
-		if lowSeg[k] == '<' {
+		if seg[k] == '<' {
 			openLt = k
 			break
 		}
@@ -2239,21 +2062,22 @@ func hasBenignHTMLContainerBeforeTag(lowSeg []byte, relFrom, relTo int32) bool {
 	if openLt < 0 {
 		return false
 	}
-	// Check the remainder of the segment up to the end of the child tag (or +160B) for any active XSS sink
-	tailEnd := minInt(len(lowSeg), e+160)
-	child := lowSeg[s+2 : tailEnd]
-	if bytes.Contains(child, []byte("<script")) || bytes.Contains(child, []byte("javascript:")) ||
-		bytes.Contains(child, []byte("vbscript:")) || bytes.Contains(child, []byte("srcdoc=")) ||
-		bytes.Contains(child, []byte("alert(")) || bytes.Contains(child, []byte("confirm(")) || bytes.Contains(child, []byte("prompt(")) {
-		return false
+	// Check the remainder of the segment up to the end of the child tag (or +160B) via pre-recorded TrackRaw spans
+	tailEnd := minInt(len(seg), e+160)
+	if rawDC := sc.TrackSubState(ragel.TrackRaw, subs.docCtx); rawDC != nil {
+		dc := rawDC.(*docContextTrackState)
+		if (dc.querySpanMask(s+2, tailEnd) & (1 << mpBitHTMLChildSink)) != 0 {
+			return false
+		}
 	}
+	child := seg[s+2 : tailEnd]
 	for i := 1; i+4 < len(child); i++ {
 		if child[i] == '>' {
 			break
 		}
 		if (child[i-1] <= ' ' || child[i-1] == '/' || child[i-1] == '"' || child[i-1] == '\'') &&
-			child[i] == 'o' && child[i+1] == 'n' {
-			eq := bytes.IndexByte(child[i+2:], '=')
+			asciiLowerLUT[child[i]] == 'o' && asciiLowerLUT[child[i+1]] == 'n' {
+			eq := findByte(child[i+2:], '=')
 			if eq >= 2 && eq <= 24 {
 				return false
 			}
@@ -2264,9 +2088,6 @@ func hasBenignHTMLContainerBeforeTag(lowSeg []byte, relFrom, relTo int32) bool {
 
 func tightenParagraphOrRecordBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 	n := len(winBytes)
-	if !bytes.Contains(winBytes, []byte("\n\n")) {
-		return 0, n
-	}
 	if relFrom < 0 {
 		relFrom = 0
 	}
@@ -2313,109 +2134,60 @@ func isPrecededByHTMLEntitySemicolon(seg []byte, relFrom int32) bool {
 	return false
 }
 
-func hasBenignClosedTagBeforeSink(lowSeg []byte, relFrom, relTo int32) bool {
+func hasBenignClosedTagBeforeSink(sc *ragel.Scratch, subs *payloadSubIDs, seg []byte, relFrom, relTo int32) bool {
 	s, e := int(relFrom), int(relTo)
-	if s < 0 || e > len(lowSeg) || e-s < 12 || lowSeg[s] != '<' {
+	if s < 0 || e > len(seg) || e-s < 12 || seg[s] != '<' {
 		return false
 	}
-	span := lowSeg[s:e]
-	if bytes.HasPrefix(span, []byte("<script")) || bytes.HasPrefix(span, []byte("<svg")) || bytes.HasPrefix(span, []byte("<math")) {
+	span := seg[s:e]
+	if sliceHasPrefixASCII(span, "<script") || sliceHasPrefixASCII(span, "<svg") || sliceHasPrefixASCII(span, "<math") {
 		return false
 	}
-	gt := bytes.IndexByte(span, '>')
+	gt := findByte(span, '>')
 	if gt <= 0 || gt >= len(span)-4 {
 		return false
 	}
 	openTag := span[:gt+1]
-	if bytes.Contains(openTag, []byte("on")) && bytes.Contains(openTag, []byte("=")) {
+	if findByte(openTag, '=') >= 0 {
 		// Check if any " on*=" or "/on*=" exists inside openTag
 		for i := 1; i+4 < len(openTag); i++ {
 			if (openTag[i-1] <= ' ' || openTag[i-1] == '/' || openTag[i-1] == '"' || openTag[i-1] == '\'') &&
-				openTag[i] == 'o' && openTag[i+1] == 'n' {
-				eq := bytes.IndexByte(openTag[i+2:], '=')
+				asciiLowerLUT[openTag[i]] == 'o' && asciiLowerLUT[openTag[i+1]] == 'n' {
+				eq := findByte(openTag[i+2:], '=')
 				if eq >= 2 && eq <= 24 {
 					return false
 				}
 			}
 		}
 	}
-	if bytes.Contains(openTag, []byte("javascript:")) || bytes.Contains(openTag, []byte("srcdoc=")) || bytes.Contains(openTag, []byte("data:text/html")) {
-		return false
-	}
-	return true
-}
-
-func isBareSchemeMentionWithoutHost(lowSeg []byte) bool {
-	for _, sch := range [][]byte{
-		[]byte("gopher://"), []byte("dict://"), []byte("phar://"), []byte("expect://"), []byte("tftp://"), []byte("file:///"),
-	} {
-		idx := bytes.Index(lowSeg, sch)
-		if idx < 0 {
-			continue
-		}
-		after := idx + len(sch)
-		if after >= len(lowSeg) {
-			continue
-		}
-		c := lowSeg[after]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '[' {
+	if rawDC := sc.TrackSubState(ragel.TrackRaw, subs.docCtx); rawDC != nil {
+		dc := rawDC.(*docContextTrackState)
+		if (dc.querySpanMask(s, s+gt+1) & (1 << mpBitHTMLOpenTagSink)) != 0 {
 			return false
 		}
 	}
 	return true
 }
 
-func isFuzztagDocPlaceholder(lowSeg []byte) bool {
-	if !bytes.Contains(lowSeg, []byte("{{")) || detectArithmeticTemplateProbe(lowSeg) > 0 {
-		return false
-	}
-	idx := 0
-	found := false
-	for idx < len(lowSeg) {
-		rel := bytes.Index(lowSeg[idx:], []byte("{{"))
-		if rel < 0 {
-			break
-		}
-		openPos := idx + rel
-		closeRel := bytes.Index(lowSeg[openPos+2:], []byte("}}"))
-		if closeRel < 0 {
-			return false
-		}
-		found = true
-		inside := lowSeg[openPos+2 : openPos+2+closeRel]
-		for _, g := range [][]byte{
-			[]byte("__"), []byte("config"), []byte("self"), []byte("request"),
-			[]byte("lipsum"), []byte("cycler"), []byte("joiner"), []byte("namespace"),
-			[]byte("popen"), []byte("runtime"), []byte("processbuilder"), []byte("constructor"),
-			[]byte("|attr"), []byte("freemarker"), []byte("exec("), []byte("system("),
-			[]byte("java."), []byte("os."), []byte("settings"), []byte("application"),
-			[]byte("(\""), []byte("('"), []byte("hex_decode"), []byte("base64_decode"), []byte("passthru"), []byte("shell_exec"),
-		} {
-			if bytes.Contains(inside, g) {
-				return false
-			}
-		}
-		idx = openPos + 2 + closeRel + 2
-	}
-	return found
+func isFuzztagDocPlaceholderTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine) bool {
+	return sc.TrackHasFlag(tr, eng.flags.doubleBraceOpen) &&
+		sc.TrackSlot(tr, eng.slots.arithProbeScore) == 0 &&
+		!sc.TrackHasFlag(tr, eng.flags.unclosedDoubleBrace) &&
+		!sc.TrackHasFlag(tr, eng.flags.fuzztagBadInside)
 }
 
-func isCJKProseFileMention(seg, lowSeg []byte) bool {
-	if bytes.ContainsAny(lowSeg, ";|&`$") || bytes.Contains(lowSeg, []byte("../")) || bytes.Contains(lowSeg, []byte("%2e")) || bytes.Contains(lowSeg, []byte("file:")) {
+func isCJKProseFileMentionTrack(sc *ragel.Scratch, flags *payloadFlagIDs, seg []byte) bool {
+	if sc.Stats.HasAnyRawByte(&maskShellDelims5) ||
+		sc.TrackHasFlag(ragel.TrackRaw, flags.hasDotDotSlash) ||
+		sc.TrackHasFlag(ragel.TrackRaw, flags.encDotOrFileScheme) {
 		return false
 	}
-	for _, tok := range [][]byte{[]byte("/etc/passwd"), []byte("/proc/self/"), []byte("/.env")} {
-		idx := bytes.Index(lowSeg, tok)
-		if idx > 0 && idx < len(seg) && (seg[idx-1] >= 0x80 || countHighUTF8Bytes(seg) >= 24) {
-			return true
-		}
-	}
-	return false
+	return sc.TrackHasFlag(ragel.TrackRaw, flags.cjkSensFileHit) ||
+		(sc.TrackHasFlag(ragel.TrackRaw, flags.sensFileAnyHit) && sc.Stats.HighBytes >= 24)
 }
 
-func isCJKProseSleepMention(seg, lowSeg []byte) bool {
-	idx := bytes.Index(lowSeg, []byte("sleep("))
-	return idx > 0 && idx < len(seg) && seg[idx-1] >= 0x80 && !bytes.Contains(lowSeg, []byte("="))
+func isCJKProseSleepMentionTrack(sc *ragel.Scratch, flags *payloadFlagIDs) bool {
+	return sc.Stats.Freq['='] == 0 && sc.TrackHasFlag(ragel.TrackRaw, flags.cjkSleepHit)
 }
 
 func isEnclosedInInlineBackticks(seg []byte, relFrom, relTo int32) bool {
@@ -2466,130 +2238,44 @@ func isEnclosedInInlineBackticks(seg []byte, relFrom, relTo int32) bool {
 	return hasRight
 }
 
-func isJSXOrActionsDoubleBraces(lowSeg []byte) bool {
-	if !bytes.Contains(lowSeg, []byte("{{")) {
-		return false
-	}
-	for _, g := range [][]byte{
-		[]byte("7*7"), []byte("7*'7'"), []byte("__class__"), []byte("__mro__"),
-		[]byte("__subclasses__"), []byte("__globals__"), []byte("__builtins__"),
-		[]byte("__import__"), []byte("os.popen"), []byte("cycler"), []byte("lipsum"),
-		[]byte("freemarker"), []byte("java.lang.runtime"), []byte("processbuilder"),
-	} {
-		if bytes.Contains(lowSeg, g) {
-			return false
-		}
-	}
-	idx := 0
-	found := false
-	for idx < len(lowSeg) {
-		rel := bytes.Index(lowSeg[idx:], []byte("{{"))
-		if rel < 0 {
-			break
-		}
-		found = true
-		pos := idx + rel
-		if pos == 0 || (lowSeg[pos-1] != '=' && lowSeg[pos-1] != '$') {
-			return false
-		}
-		idx = pos + 2
-	}
-	return found
+func isJSXOrActionsDoubleBracesTrack(sc *ragel.Scratch, tr ragel.TrackKind, flags *payloadFlagIDs) bool {
+	return sc.TrackHasFlag(tr, flags.doubleBraceOpen) &&
+		!sc.TrackHasFlag(tr, flags.sstiDoubleBraceGadget) &&
+		!sc.TrackHasFlag(tr, flags.nonPropDoubleBrace)
 }
 
-// hasTrailingBareShellCmd catches short command-injection suffixes right at EOF (e.g. "127.0.0.1;id",
-// "foo|id", "%0Aid", "\nid|") in O(1) without matching URL query parameters like "&id=123" or "&idx=1".
-func hasTrailingBareShellCmd(low []byte) bool {
-	end := len(low)
-	for end > 0 && low[end-1] <= ' ' {
-		end--
-	}
-	if end < 3 {
-		return false
-	}
-	switch low[end-1] {
-	case 'd', 'i', 'e', 's', 'v', '|', ';':
-	default:
-		if end > 40 || bytes.IndexByte(low[:end], '\\') < 0 {
-			return false
-		}
-	}
-	if len(low) >= 3 && len(low) <= 32 {
-		tr := bytes.TrimRight(low, "\r\n\t ")
-		if bytes.Equal(tr, []byte("\nid")) || bytes.Equal(tr, []byte("\r\nid")) ||
-			bytes.HasSuffix(tr, []byte("\nid")) || bytes.HasSuffix(tr, []byte("\n id")) ||
-			bytes.HasSuffix(tr, []byte("\nwhoami")) || bytes.HasSuffix(tr, []byte("\n whoami")) ||
-			bytes.HasSuffix(tr, []byte("\nuname")) || bytes.HasSuffix(tr, []byte("\n uname")) {
-			return true
-		}
-	}
-	t := bytes.TrimSpace(low)
-	if len(t) < 3 {
-		return false
-	}
-	if len(t) <= 64 {
-		for bytes.HasSuffix(t, []byte("\\n")) || bytes.HasSuffix(t, []byte("\\r")) {
-			t = t[:len(t)-2]
-		}
-		if len(t) < 3 {
-			return false
-		}
-	}
-	if len(t) <= 36 && (bytes.Equal(t, []byte("\\nid")) || bytes.HasSuffix(t, []byte("\\nid|")) ||
-		bytes.HasSuffix(t, []byte("\\nid;")) || bytes.HasSuffix(t, []byte("|nid")) ||
-		bytes.Contains(t, []byte("\\nnetstat -a")) || bytes.HasSuffix(t, []byte("\\nwhoami"))) {
+// hasTrailingBareShellCmdTrack checks short command-injection suffixes at EOF using
+// pre-evaluated single-pass Ragel suffix/trim/track-state flags and byte masks.
+func hasTrailingBareShellCmdTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine) bool {
+	f := &eng.flags
+	if sc.TrackHasFlag(tr, f.trailingBareShellCmd) || sc.TrackHasFlag(tr, f.trailingBareShellSuf) {
 		return true
 	}
-	for _, suf := range [][]byte{
-		[]byte(";id"), []byte("|id"), []byte("; id"), []byte("| id"),
-		[]byte("&&id"), []byte("||id"), []byte("&& id"), []byte("|| id"), []byte("& id"),
-		[]byte(";ls"), []byte("|ls"), []byte("; ls"), []byte("| ls"),
-		[]byte(";pwd"), []byte("|pwd"), []byte("; pwd"), []byte("| pwd"),
-		[]byte(";env"), []byte("|env"), []byte("; env"), []byte("| env"),
-		[]byte(";whoami"), []byte("|whoami"), []byte(";uname"), []byte("|uname"),
-	} {
-		if bytes.HasSuffix(t, suf) {
-			return true
-		}
+	isDec := tr == ragel.TrackDecoded
+	bufLen := sc.Stats.BytesTotal
+	if isDec {
+		bufLen = sc.Stats.NormLen
 	}
-	if len(t) <= 8 && (bytes.Equal(t, []byte("id|")) || bytes.Equal(t, []byte("id;"))) {
+	trim := trackTrimStats(&sc.Stats, isDec)
+	if bufLen >= 3 && bufLen <= 32 && trim.TrimLen >= 2 && sc.TrackHasFlag(tr, f.trailingNewlineShellSuf) {
 		return true
 	}
-	if bytes.HasSuffix(t, []byte("&id")) && !bytes.Contains(t, []byte("=")) && !bytes.Contains(t, []byte("?")) {
+	if trim.TrimLen < 3 {
+		return false
+	}
+	if sc.TrackHasFlag(tr, f.exactBareIDCmd) {
+		return true
+	}
+	if sc.TrackHasFlag(tr, f.trailingAmpID) && !trackHasByte(sc, tr, '=') && !trackHasByte(sc, tr, '?') {
+		return true
+	}
+	if trim.TrimLen <= 36 && sc.TrackHasFlag(tr, f.trailingEscShellSuf) {
+		return true
+	}
+	if trim.TrimLen <= 38 && sc.TrackHasFlag(tr, f.winNetstatLit) {
 		return true
 	}
 	return false
-}
-
-func hasHighRiskSSRFTokens(lowSeg []byte) bool {
-	return bytes.Contains(lowSeg, []byte("169.254.169.254")) ||
-		bytes.Contains(lowSeg, []byte("169.254.170.2")) ||
-		bytes.Contains(lowSeg, []byte("metadata.google")) ||
-		bytes.Contains(lowSeg, []byte("metadata.goog")) ||
-		bytes.Contains(lowSeg, []byte("100.100.100.200")) ||
-		bytes.Contains(lowSeg, []byte("fd00:ec2::254")) ||
-		bytes.Contains(lowSeg, []byte("oast.")) ||
-		bytes.Contains(lowSeg, []byte("oastify.com")) ||
-		bytes.Contains(lowSeg, []byte("interact.sh")) ||
-		bytes.Contains(lowSeg, []byte("interactsh")) ||
-		bytes.Contains(lowSeg, []byte("burpcollaborator")) ||
-		bytes.Contains(lowSeg, []byte("dnslog.cn")) ||
-		bytes.Contains(lowSeg, []byte(".dnslog.")) ||
-		bytes.Contains(lowSeg, []byte("ceye.io")) ||
-		bytes.Contains(lowSeg, []byte("0x7f000001")) ||
-		bytes.Contains(lowSeg, []byte("0x7f.0.0.1")) ||
-		bytes.Contains(lowSeg, []byte("0xa9fea9fe")) ||
-		bytes.Contains(lowSeg, []byte("2130706433")) ||
-		bytes.Contains(lowSeg, []byte("2852039166")) ||
-		bytes.Contains(lowSeg, []byte("0177.0.0.1"))
-}
-
-func hasHighRiskFileTokens(lowSeg []byte) bool {
-	return bytes.Contains(lowSeg, []byte("/etc/passwd")) ||
-		bytes.Contains(lowSeg, []byte("/etc/shadow")) ||
-		bytes.Contains(lowSeg, []byte("/proc/self/")) ||
-		bytes.Contains(lowSeg, []byte("win.ini")) ||
-		bytes.Contains(lowSeg, []byte("boot.ini"))
 }
 
 func isOnMarkdownTableRow(seg []byte, relFrom int32) bool {
@@ -2606,148 +2292,18 @@ func isOnMarkdownTableRow(seg []byte, relFrom int32) bool {
 	return ls < len(seg) && seg[ls] == '|'
 }
 
-// isBenignRelativeDocOrCodePath identifies Markdown relative links [label](../README.md),
+// isBenignRelativeDocOrCodePathTrack identifies Markdown relative links [label](../README.md),
 // ellipsis routes (.../entries), inline doc code refs `../DESIGN.md`, quoted JS/AMD/CommonJS
 // module paths ("../../lib/codemirror", "/../lib/codemirror"), and YAML kustomize paths (- ../rbac)
-// when zero sensitive system/config LFI targets follow the ../ prefix.
-func isBenignRelativeDocOrCodePath(lowSeg []byte) bool {
-	if !bytes.Contains(lowSeg, []byte("../")) {
+// when zero sensitive system/config LFI targets follow the ../ prefix (via precomputed Ragel flags).
+func isBenignRelativeDocOrCodePathTrack(sc *ragel.Scratch, tr ragel.TrackKind, flags *payloadFlagIDs, buf []byte) bool {
+	if !sc.TrackHasFlag(tr, flags.hasDotDotSlash) || sc.TrackHasFlag(tr, flags.relPathInvalid) {
 		return false
 	}
-	idx := 0
-	found := false
-	for idx < len(lowSeg) {
-		rel := bytes.Index(lowSeg[idx:], []byte("../"))
-		if rel < 0 {
-			break
-		}
-		found = true
-		pos := idx + rel
-		// Check 48-byte target window immediately following "../" for any sensitive LFI target
-		tailEnd := minInt(len(lowSeg), pos+56)
-		tail := lowSeg[pos:tailEnd]
-		for _, sens := range [][]byte{
-			[]byte("etc/"), []byte("proc/"), []byte("var/"), []byte("root/"),
-			[]byte("win.ini"), []byte("boot.ini"), []byte("system32"),
-			[]byte("web.xml"), []byte("web.config"), []byte("wp-config"), []byte("web-inf"), []byte("meta-inf"),
-			[]byte("id_rsa"), []byte("authorized_keys"), []byte(".env"), []byte(".git/"),
-			[]byte("application.properties"), []byte("application.yml"),
-			[]byte("passwd"), []byte("shadow"), []byte("hosts"), []byte("cmdline"), []byte("environ"),
-			[]byte("%00"), []byte("%2e"), []byte("..;"),
-		} {
-			if bytes.Contains(tail, sens) {
-				return false
-			}
-		}
-		// Rewind across chained "../../"
-		lead := pos
-		for lead >= 3 && lowSeg[lead-3] == '.' && lowSeg[lead-2] == '.' && lowSeg[lead-1] == '/' {
-			lead -= 3
-		}
-		if lead == 0 {
-			return false
-		}
-		prev := lowSeg[lead-1]
-		hasDocAssetExt := bytes.Contains(tail, []byte(".md")) || bytes.Contains(tail, []byte(".png")) ||
-			bytes.Contains(tail, []byte(".jpg")) || bytes.Contains(tail, []byte(".svg")) ||
-			bytes.Contains(tail, []byte(".webp")) || bytes.Contains(tail, []byte(".gif")) ||
-			bytes.Contains(tail, []byte(".go")) || bytes.Contains(tail, []byte(".yak")) ||
-			bytes.Contains(tail, []byte(".js")) || bytes.Contains(tail, []byte(".ts")) ||
-			bytes.Contains(tail, []byte(".py")) || bytes.Contains(tail, []byte(".java")) ||
-			bytes.Contains(tail, []byte(".json")) || bytes.Contains(tail, []byte(".yaml")) ||
-			bytes.Contains(tail, []byte(".yml"))
-		shallowNonLFIInCJKProse := !bytes.Contains(tail, []byte("../../..")) && countHighUTF8Bytes(lowSeg) >= 24
-		ok := prev == '(' || prev == '`' || prev == '"' || prev == '\'' ||
-			(prev == '.' && (lead < 2 || lowSeg[lead-2] != '.')) || // ".../entries" or "./../"
-			(prev == '/' && lead >= 2 && (lowSeg[lead-2] == '"' || lowSeg[lead-2] == '\'' || lowSeg[lead-2] == '.' || isWordByte(lowSeg[lead-2]))) ||
-			(prev == ' ' && lead >= 2 && lowSeg[lead-2] == '-') || // YAML "- ../rbac"
-			((prev == ' ' || prev == ':' || prev >= 0x80) && (hasDocAssetExt || shallowNonLFIInCJKProse))
-		if !ok {
-			return false
-		}
-		idx = pos + 3
+	if sc.TrackHasFlag(tr, flags.relNeedsCJK24) && countHighUTF8Bytes(buf) < 24 {
+		return false
 	}
-	return found
-}
-
-func hasNumericSleepCall(lowSeg []byte) bool {
-	for _, fn := range [][]byte{[]byte("sleep("), []byte("pg_sleep("), []byte("benchmark(")} {
-		idx := bytes.Index(lowSeg, fn)
-		if idx >= 0 && idx+len(fn) < len(lowSeg) {
-			nx := lowSeg[idx+len(fn)]
-			if (nx >= '0' && nx <= '9') || nx == ' ' || nx == '/' {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// mapDecodedSpanToRaw maps a [decFrom, decTo) span inside cv.normBuf back to its raw byte
-// range inside seg so URL-encoded (%XX) and JSON-escaped (\") needles localize accurately!
-func mapDecodedSpanToRaw(seg []byte, normLen, decFrom, decTo int) (rawFrom, rawTo int) {
-	if len(seg) == 0 || normLen <= 0 {
-		return 0, len(seg)
-	}
-	if decFrom < 0 {
-		decFrom = 0
-	}
-	if decTo <= decFrom {
-		decTo = decFrom + 16
-	}
-	// Walk first-pass escape lengths (1:1 for plain bytes, 3:1 for %XX, 2:1 for \" or \/)
-	n := len(seg)
-	decPos := 0
-	foundStart := false
-	rawFrom = 0
-	rawTo = n
-	for i := 0; i < n; {
-		if !foundStart && decPos >= decFrom {
-			rawFrom = i
-			foundStart = true
-		}
-		if foundStart && decPos >= decTo {
-			rawTo = i
-			break
-		}
-		b := seg[i]
-		if b == '%' && i+2 < n && unhex(seg[i+1]) >= 0 && unhex(seg[i+2]) >= 0 {
-			// Check double-encoding %25XX -> 5 raw bytes per decoded byte
-			if seg[i+1] == '2' && seg[i+2] == '5' && i+4 < n && unhex(seg[i+3]) >= 0 && unhex(seg[i+4]) >= 0 {
-				i += 5
-			} else {
-				i += 3
-			}
-			decPos++
-			continue
-		}
-		if b == '\\' && i+1 < n {
-			if (seg[i+1] == 'x' || seg[i+1] == 'X') && i+3 < n {
-				i += 4
-				decPos++
-				continue
-			}
-			if (seg[i+1] == 'u' || seg[i+1] == 'U') && i+5 < n {
-				i += 6
-				decPos++
-				continue
-			}
-			if seg[i+1] == '"' || seg[i+1] == '/' {
-				i += 2
-				decPos++
-				continue
-			}
-		}
-		i++
-		decPos++
-	}
-	if !foundStart {
-		rawFrom = int(int64(decFrom) * int64(n) / int64(maxInt(normLen, 1)))
-	}
-	if rawTo <= rawFrom {
-		rawTo = minInt(n, rawFrom+48)
-	}
-	return rawFrom, rawTo
+	return true
 }
 
 // tightenNeedleBounds isolates the exact injected line or JSON string value around [relFrom, relTo)
@@ -2827,75 +2383,132 @@ func tightenNeedleBounds(winBytes []byte, relFrom, relTo int) (int, int) {
 	return lo, hi
 }
 
-func populateGenreSignals(lowSeg, seg []byte, hasHigh bool, fenceToggles uint16, out *segmentSummary) {
-	// Genre coherence signals from zero-alloc lexical pass + fence toggles
-	outerJSON := isCleanOuterJSON(seg)
-	lexSt := scanGenreLexicalDensity(lowSeg, outerJSON)
+func populateGenreSignalsFromScratch(eng *payloadRulesEngine, sc *ragel.Scratch, seg []byte, out *segmentSummary) {
+	semi := int(sc.Stats.Freq[';'])
+	semiCommaBase := semi + int(sc.Stats.Freq[',']) + int(sc.Stats.Freq['{'])
+	spaces := int(sc.Stats.Freq[' '])
+	highBytes := sc.Stats.HighBytes
+	validUTF8 := highBytes == 0 || sc.Stats.ValidUTF8
+
+	evalTrackGenre(eng, sc, ragel.TrackRaw, seg, semi, semiCommaBase, spaces, highBytes, validUTF8, out)
+
+	if sc.Stats.HasDecoded && sc.Stats.URLEncBytes >= 3 {
+		norm := sc.NormBytes()
+		if len(norm) > 0 {
+			lim := genreCapLimit(norm)
+			if lim > len(norm) {
+				lim = len(norm)
+			}
+			var dSemis, dSemiComma, dSpaces, dHigh int
+			for i := 0; i < lim; i++ {
+				switch norm[i] {
+				case ';':
+					dSemis++
+					dSemiComma++
+				case ',', '{':
+					dSemiComma++
+				case ' ':
+					dSpaces++
+				default:
+					if norm[i] >= 0x80 {
+						dHigh++
+					}
+				}
+			}
+			dValidUTF8 := dHigh == 0 || sc.Stats.NormValidUTF8
+			var decSum segmentSummary
+			evalTrackGenre(eng, sc, ragel.TrackDecoded, norm, dSemis, dSemiComma, dSpaces, dHigh, dValidUTF8, &decSum)
+			if decSum.minJSSignal > out.minJSSignal {
+				out.minJSSignal = decSum.minJSSignal
+			}
+			if decSum.sourceCodeSignal > out.sourceCodeSignal {
+				out.sourceCodeSignal = decSum.sourceCodeSignal
+			}
+			if decSum.docArticleSignal > out.docArticleSignal {
+				out.docArticleSignal = decSum.docArticleSignal
+			}
+			if decSum.proseSignal > out.proseSignal {
+				out.proseSignal = decSum.proseSignal
+			}
+			if decSum.unfencedProseByte > out.unfencedProseByte {
+				out.unfencedProseByte = decSum.unfencedProseByte
+			}
+		}
+	}
+}
+
+func evalTrackGenre(
+	eng *payloadRulesEngine,
+	sc *ragel.Scratch,
+	tk ragel.TrackKind,
+	buf []byte,
+	semis int,
+	semiCommaBase int,
+	spaces int,
+	highUTF8 int,
+	validUTF8 bool,
+	out *segmentSummary,
+) {
+	sl := &eng.slots
+	jsModuleHdr := int(sc.TrackSlot(tk, sl.jsModuleHdr))
+	jsIdioms := int(sc.TrackSlot(tk, sl.jsIdioms))
+	js0xRefs := int(sc.TrackSlot(tk, sl.js0xRefs))
+	srcDecls := int(sc.TrackSlot(tk, sl.srcDecls))
+	srcKeywords := int(sc.TrackSlot(tk, sl.srcKeywords))
+	mdMarkers := int(sc.TrackSlot(tk, sl.mdMarkers))
+	htmlBlocks := int(sc.TrackSlot(tk, sl.htmlBlocks))
+	proseWords := int(sc.TrackSlot(tk, sl.proseWords))
+	semiComma := semiCommaBase + int(sc.TrackSlot(tk, sl.semiCommaExtra))
+	fenceToggles := sc.TrackTotalFenceToggles(tk)
+
+	outerJSON := isCleanOuterJSONTrack(sc, tk, eng)
+	if tk == ragel.TrackRaw {
+		out.outerJSON = outerJSON
+	}
 	if !outerJSON {
-		mWrap := clamp01(float64(lexSt.jsModuleHdr) * 0.75)
-		m0x := clamp01(float64(lexSt.js0xRefs) * 0.35)
-		jsCat := float32(lexSt.jsModuleHdr) + float32(lexSt.jsIdioms)*0.6 + float32(lexSt.js0xRefs)*0.4
+		mWrap := clamp01(float64(jsModuleHdr) * 0.75)
+		m0x := clamp01(float64(js0xRefs) * 0.35)
+		jsCat := float32(jsModuleHdr) + float32(jsIdioms)*0.6 + float32(js0xRefs)*0.4
 		if mWrap >= 0.5 || m0x >= 0.7 ||
-			(lexSt.semicolons >= 1 && ((lexSt.jsIdioms >= 1 && lexSt.semiComma >= 5) || (jsCat >= 2.4 && lexSt.semiComma >= 4))) ||
-			(lexSt.jsIdioms >= 2 && lexSt.semiComma >= 8) {
-			idiomD := clamp01(float64(lexSt.jsIdioms) / 2.5)
+			(semis >= 1 && ((jsIdioms >= 1 && semiComma >= 5) || (jsCat >= 2.4 && semiComma >= 4))) ||
+			(jsIdioms >= 2 && semiComma >= 8) {
+			idiomD := clamp01(float64(jsIdioms) / 2.5)
 			sig := clamp01(float64(maxF32(mWrap, maxF32(idiomD, m0x)))*0.65 + math.Min(0.45, float64(jsCat)*0.08))
-			if sig < 0.52 && len(seg) >= 400 && lexSt.jsIdioms >= 3 && lexSt.semiComma >= 12 {
+			if sig < 0.52 && len(buf) >= 400 && jsIdioms >= 3 && semiComma >= 12 {
 				sig = 0.52
 			}
 			out.minJSSignal = sig
 		}
 
-		srcD := clamp01(float64(lexSt.srcDecls)*0.65 + float64(lexSt.srcKeywords)*0.38)
+		srcD := clamp01(float64(srcDecls)*0.65 + float64(srcKeywords)*0.38)
 		if srcD >= 0.38 {
 			out.sourceCodeSignal = clamp01(float64(srcD)*0.80 + math.Min(0.28, float64(jsCat)*0.05))
 		}
 	}
 
-	mdD := clamp01(float64(lexSt.mdMarkers)*0.40 + float64(fenceToggles)*0.55)
-	htmlD := clamp01(float64(lexSt.htmlBlocks) * 0.38)
-	proseD := clamp01(float64(lexSt.proseWords)*0.34 + float64(lexSt.highUTF8)*0.015)
+	mdD := clamp01(float64(mdMarkers)*0.40 + float64(fenceToggles)*0.55)
+	htmlD := clamp01(float64(htmlBlocks) * 0.38)
+	proseD := clamp01(float64(proseWords)*0.34 + float64(highUTF8)*0.015)
 	out.docArticleSignal = maxF32(mdD, htmlD)
 	out.proseSignal = proseD
 
-	validSegUTF8 := !hasHigh || utf8.Valid(seg)
-	if validSegUTF8 && out.minJSSignal < 0.45 && out.sourceCodeSignal < 0.45 && (proseD >= 0.33 || lexSt.highUTF8 >= 12) {
-		if lexSt.spaces >= 4 || lexSt.highUTF8 >= 12 {
-			out.unfencedProseByte = len(seg)
+	if validUTF8 && out.minJSSignal < 0.45 && out.sourceCodeSignal < 0.45 && (proseD >= 0.33 || highUTF8 >= 12) {
+		if spaces >= 4 || highUTF8 >= 12 {
+			out.unfencedProseByte = len(buf)
 		}
 	}
 }
 
-func mergeDecodedGenreSignals(normLow []byte, fenceToggles uint16, out *segmentSummary) {
-	var decSum segmentSummary
-	populateGenreSignals(normLow, normLow, hasHighByteSlice(normLow), fenceToggles, &decSum)
-	if decSum.minJSSignal > out.minJSSignal {
-		out.minJSSignal = decSum.minJSSignal
-	}
-	if decSum.sourceCodeSignal > out.sourceCodeSignal {
-		out.sourceCodeSignal = decSum.sourceCodeSignal
-	}
-	if decSum.docArticleSignal > out.docArticleSignal {
-		out.docArticleSignal = decSum.docArticleSignal
-	}
-	if decSum.proseSignal > out.proseSignal {
-		out.proseSignal = decSum.proseSignal
-	}
-	if decSum.unfencedProseByte > out.unfencedProseByte {
-		out.unfencedProseByte = decSum.unfencedProseByte
-	}
-}
-
-func chainActivationScore(scRaw, scDec, scB64 *ragel.Scratch, hasDec, hasB64 bool, cid int, unfencedOnly bool) float32 {
-	scoreOne := func(sc *ragel.Scratch, unf bool) float32 {
+func chainActivationScore(sc *ragel.Scratch, hasDec, hasB64 bool, cid ragel.ChainID, unfencedOnly bool) float32 {
+	scoreTrack := func(tk ragel.TrackKind, unf bool) float32 {
 		var hits uint16
 		var depth float32
 		if unf {
-			hits = sc.UnfencedHits[cid]
-			depth = sc.UnfencedDepth[cid]
+			hits = sc.TrackUnfencedHits(tk, cid)
+			depth = sc.TrackUnfencedDepth(tk, cid)
 		} else {
-			hits = sc.ChainHits[cid]
-			depth = sc.ChainDepth[cid]
+			hits = sc.TrackChainHits(tk, cid)
+			depth = sc.TrackChainDepth(tk, cid)
 		}
 		if hits > 0 {
 			return clamp01(0.80 + 0.12*float64(hits))
@@ -2907,14 +2520,14 @@ func chainActivationScore(scRaw, scDec, scB64 *ragel.Scratch, hasDec, hasB64 boo
 		return 0
 	}
 
-	best := scoreOne(scRaw, unfencedOnly)
+	best := scoreTrack(ragel.TrackRaw, unfencedOnly)
 	if hasDec {
-		if s := scoreOne(scDec, unfencedOnly); s > best {
+		if s := scoreTrack(ragel.TrackDecoded, unfencedOnly); s > best {
 			best = s
 		}
 	}
 	if hasB64 {
-		if s := scoreOne(scB64, unfencedOnly); s > best {
+		if s := scoreTrack(ragel.TrackBase64, unfencedOnly); s > best {
 			best = s
 		}
 	}

@@ -59,7 +59,7 @@
     <a href="#" class="brand" aria-label="SecVec home">
       <svg class="brand-seal" width="28" height="28" aria-hidden="true"><use href="#secvec-seal"/></svg>
       <span class="brand-wordmark">SecVec</span>
-      <span class="brand-ver">v0.2.7</span>
+      <span class="brand-ver">v0.2.8</span>
     </a>
 
     <nav class="nav-links" aria-label="Primary">
@@ -122,7 +122,7 @@
 
     <div class="toc-meta-box">
       <strong data-i18n="rail.title">Verified Snapshot</strong>
-      <div class="toc-meta-row"><span data-i18n="rail.ver">Release</span><span class="toc-meta-val">v0.2.7</span></div>
+      <div class="toc-meta-row"><span data-i18n="rail.ver">Release</span><span class="toc-meta-val">v0.2.8</span></div>
       <div class="toc-meta-row"><span data-i18n="rail.mod">Models (5 · V3+GBDT)</span><span class="toc-meta-val">585.3 KB</span></div>
       <div class="toc-meta-row"><span data-i18n="rail.hfpr">Holdout / ExtFlow FPR</span><span class="toc-meta-val">0.00%</span></div>
       <div class="toc-meta-row"><span data-i18n="rail.wfpr">Wild / .min.js FPR</span><span class="toc-meta-val">0.22% / 0.37%</span></div>
@@ -173,7 +173,7 @@
           <div class="paper-actions">
             <a class="btn btn-primary" href="#usage" data-i18n="cta.install">Install Go Module</a>
             <a class="btn" href="#fpr-audit" data-i18n="cta.bench">Figures &amp; Data ↓</a>
-            <a class="btn" href="https://github.com/yaklang/secvec/releases/tag/v0.2.7" target="_blank" rel="noopener noreferrer" data-i18n="cta.github">Release v0.2.7 ↗</a>
+            <a class="btn" href="https://github.com/yaklang/secvec/releases/tag/v0.2.8" target="_blank" rel="noopener noreferrer" data-i18n="cta.github">Release v0.2.8 ↗</a>
             <a class="btn" href="#reproduce" data-i18n="cta.cite">Cite BibTeX</a>
           </div>
         </div>
@@ -753,7 +753,7 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
           <p class="wb-lead" data-i18n="inst.p1">Add <code>secvec</code> to your Go 1.22+ project (<code>CGO_ENABLED=1</code> default; embeds self-contained C99 <code>minirehs</code> + AVX2/NEON <code>nn_fast.c</code> &amp; 585.3 KB pre-trained <code>.svmodel v3+GBDT</code> models):</p>
           <div class="cmd-box">
             <span class="cmd-prompt" aria-hidden="true">$</span>
-            <code id="cmd-mod">go get github.com/yaklang/secvec@v0.2.7</code>
+            <code id="cmd-mod">go get github.com/yaklang/secvec@v0.2.8</code>
             <button class="copy-btn" data-copy-target="#cmd-mod">Copy</button>
           </div>
           <p class="wb-foot" data-i18n="inst.f1">Supports <code>darwin/arm64</code>, <code>darwin/amd64</code>, <code>linux/amd64</code>, <code>linux/arm64</code>, and <code>windows/amd64</code> with runtime AVX2/NEON dispatch and zero host library installs.</p>
@@ -931,7 +931,7 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16 -benchtime=500ms .</cod
 
         <div class="code-frame">
           <div class="code-frame-bar">
-            <span>BibTeX · SecVec v0.2.7</span>
+            <span>BibTeX · SecVec v0.2.8</span>
             <button class="copy-btn" data-copy-target="#code-bibtex">Copy</button>
           </div>
 <pre id="code-bibtex"><code>@software{yaklang_secvec_2026,
@@ -940,7 +940,7 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16 -benchtime=500ms .</cod
                   Security Vectors, Non-Blocking Triage, and
                   Trainable Anti-{DDoS} Engine},
   year         = {2026},
-  version      = {v0.2.7},
+  version      = {v0.2.8},
   license      = {MIT},
   url          = {https://github.com/yaklang/secvec}
 }</code></pre>
@@ -1006,7 +1006,7 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16 -benchtime=500ms .</cod
       "meta.runtime.k": "运行时资源占用", "meta.runtime.v": "C99 V3+对称树 · 5 模型 585.3 KB · 0 堆分配",
       "meta.space.k": "套娃嵌套向量空间",
       "cta.install": "安装 Go 模块", "cta.bench": "图表与实测数据 ↓",
-      "cta.github": "Release v0.2.7 ↗", "cta.cite": "引用 BibTeX",
+      "cta.github": "Release v0.2.8 ↗", "cta.cite": "引用 BibTeX",
       "ga.head": "图形摘要 · 套娃协议栈",
       "ga.in.t": "多源流量与长文输入", "ga.core.t": "Teddy + MVS + V3+GBDT",
       "ga.b1": "野生复杂负例特异度（0.22% 误报 · 源码/散文/JSON 三项 0.00%）",

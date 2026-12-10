@@ -5,6 +5,8 @@ import (
 	"math"
 	"strconv"
 	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // ParamLocation identifies where a parameter was extracted in an HTTP message.
@@ -413,9 +415,9 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 			case "authorization", "x-api-key", "x-auth-token":
 				httpBlock[Dim2xHTTPHasAuth-88] = 1.0
 				authVal := vBytes
-				if len(authVal) > 7 && hasPrefixFold(authVal, "bearer ") {
+				if len(authVal) > 7 && httpHasPrefixFold(authVal, "bearer ") {
 					authVal = trimASCIISpaceBytes(authVal[7:])
-				} else if len(authVal) > 6 && hasPrefixFold(authVal, "basic ") {
+				} else if len(authVal) > 6 && httpHasPrefixFold(authVal, "basic ") {
 					authVal = trimASCIISpaceBytes(authVal[6:])
 				}
 				if len(authVal) > 0 {
@@ -440,7 +442,7 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				}
 			case "transfer-encoding":
 				hasTE = true
-				if containsFoldASCII(vBytes, "chunked") {
+				if containsMIMEFoldASCII(vBytes, "chunked") {
 					isChunkedReq = true
 				}
 				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
@@ -456,8 +458,8 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				wafBypassHdr = 0.95
 				addHeaderParam(string(kLow), vBytes)
 			case "x-forwarded-for", "x-real-ip", "x-client-ip", "x-custom-ip-authorization", "true-client-ip":
-				if containsFoldASCII(vBytes, "127.0.0.1") || containsFoldASCII(vBytes, "localhost") ||
-					bytes.Contains(vBytes, []byte("::1")) || bytes.Contains(vBytes, []byte("0.0.0.0")) {
+				if containsMIMEFoldASCII(vBytes, "127.0.0.1") || containsMIMEFoldASCII(vBytes, "localhost") ||
+					containsMIMEFoldASCII(vBytes, "::1") || containsMIMEFoldASCII(vBytes, "0.0.0.0") {
 					if wafBypassHdr < 0.88 {
 						wafBypassHdr = 0.88
 					}
@@ -607,17 +609,17 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 			case "content-encoding":
 				respContentEncoding = vBytes
 			case "transfer-encoding":
-				if containsFoldASCII(vBytes, "chunked") {
+				if containsMIMEFoldASCII(vBytes, "chunked") {
 					isChunkedResp = true
 				}
 			case "www-authenticate":
 				authChal = 0.85
 			case "location":
-				if containsFoldASCII(vBytes, "login") || containsFoldASCII(vBytes, "auth") || containsFoldASCII(vBytes, "sso") {
+				if containsMIMEFoldASCII(vBytes, "login") || containsMIMEFoldASCII(vBytes, "auth") || containsMIMEFoldASCII(vBytes, "sso") {
 					authChal = 0.75
 				}
 			case "content-disposition":
-				if containsFoldASCII(vBytes, "attachment") || containsFoldASCII(vBytes, "filename=") {
+				if containsMIMEFoldASCII(vBytes, "attachment") || containsMIMEFoldASCII(vBytes, "filename=") {
 					exportHdr = 0.92
 				}
 			}
@@ -727,8 +729,8 @@ func maxParamSlotAttack(v2 *PVec2x) float32 {
 }
 
 func hasDynamicScriptExt(rawPath []byte) bool {
-	return hasSuffixFold(rawPath, ".php") || hasSuffixFold(rawPath, ".jsp") || hasSuffixFold(rawPath, ".jspx") ||
-		hasSuffixFold(rawPath, ".asp") || hasSuffixFold(rawPath, ".aspx") || hasSuffixFold(rawPath, ".ashx")
+	return httpHasSuffixFold(rawPath, ".php") || httpHasSuffixFold(rawPath, ".jsp") || httpHasSuffixFold(rawPath, ".jspx") ||
+		httpHasSuffixFold(rawPath, ".asp") || httpHasSuffixFold(rawPath, ".aspx") || httpHasSuffixFold(rawPath, ".ashx")
 }
 
 func buildEndpointTemplate(method, tpl string) string {
@@ -827,13 +829,13 @@ func parseRequestLineBytes(line []byte) (method string, target []byte) {
 		method = "POST"
 	case len(mBytes) == 3 && (mBytes[0]|0x20) == 'p' && (mBytes[1]|0x20) == 'u' && (mBytes[2]|0x20) == 't':
 		method = "PUT"
-	case len(mBytes) == 6 && hasPrefixFold(mBytes, "delete"):
+	case len(mBytes) == 6 && httpHasPrefixFold(mBytes, "delete"):
 		method = "DELETE"
-	case len(mBytes) == 5 && hasPrefixFold(mBytes, "patch"):
+	case len(mBytes) == 5 && httpHasPrefixFold(mBytes, "patch"):
 		method = "PATCH"
-	case len(mBytes) == 4 && hasPrefixFold(mBytes, "head"):
+	case len(mBytes) == 4 && httpHasPrefixFold(mBytes, "head"):
 		method = "HEAD"
-	case len(mBytes) == 7 && hasPrefixFold(mBytes, "options"):
+	case len(mBytes) == 7 && httpHasPrefixFold(mBytes, "options"):
 		method = "OPTIONS"
 	default:
 		method = strings.ToUpper(string(mBytes))
@@ -850,7 +852,7 @@ func parseRequestLineBytes(line []byte) (method string, target []byte) {
 
 func isCleanBrowserOriginBytes(val []byte) bool {
 	s := trimASCIISpaceBytes(val)
-	if len(s) == 0 || (len(s) == 4 && hasPrefixFold(s, "null")) {
+	if len(s) == 0 || (len(s) == 4 && httpHasPrefixFold(s, "null")) {
 		return true
 	}
 	if len(s) > 160 || bytes.IndexAny(s, " \t\r\n'\"<>`${};|\\@%?#") >= 0 {
@@ -858,9 +860,9 @@ func isCleanBrowserOriginBytes(val []byte) bool {
 	}
 	var hostPort []byte
 	switch {
-	case hasPrefixFold(s, "https://"):
+	case httpHasPrefixFold(s, "https://"):
 		hostPort = s[8:]
-	case hasPrefixFold(s, "http://"):
+	case httpHasPrefixFold(s, "http://"):
 		hostPort = s[7:]
 	default:
 		return false
@@ -868,10 +870,14 @@ func isCleanBrowserOriginBytes(val []byte) bool {
 	if len(hostPort) == 0 || bytes.IndexByte(hostPort, '/') >= 0 {
 		return false
 	}
-	if bytes.Contains(hostPort, []byte("169.254.")) || bytes.Contains(hostPort, []byte("100.100.100.200")) ||
-		containsFoldASCII(hostPort, "metadata.google") || containsFoldASCII(hostPort, "oast.") ||
-		containsFoldASCII(hostPort, "interact.sh") || containsFoldASCII(hostPort, "burpcollaborator") ||
-		containsFoldASCII(hostPort, "dnslog.") || hasPrefixFold(hostPort, "0x") || bytes.HasPrefix(hostPort, []byte("0177")) {
+	if httpHasPrefixFold(hostPort, "0x") || bytes.HasPrefix(hostPort, []byte("0177")) {
+		return false
+	}
+	eng := getRulesEngine()
+	tsc := eng.scanHTTPWireFlags(hostPort)
+	bad := tsc.HasFlag(eng.httpWireFlags.hostSSRFOrOAST)
+	eng.releaseHTTPWireScratch(tsc)
+	if bad {
 		return false
 	}
 	return true
@@ -959,16 +965,16 @@ func isEmbeddedURLSchemeSeg(seg []byte) bool {
 				return false
 			}
 		}
-		return hasPrefixFold(seg, "http:") || hasPrefixFold(seg, "https:") ||
-			hasPrefixFold(seg, "gopher:") || hasPrefixFold(seg, "dict:") ||
-			hasPrefixFold(seg, "file:") || hasPrefixFold(seg, "ftp:") ||
-			hasPrefixFold(seg, "tftp:") || hasPrefixFold(seg, "ldap:") ||
-			hasPrefixFold(seg, "ldaps:") || hasPrefixFold(seg, "rmi:") ||
-			hasPrefixFold(seg, "phar:") || hasPrefixFold(seg, "expect:")
+		return httpHasPrefixFold(seg, "http:") || httpHasPrefixFold(seg, "https:") ||
+			httpHasPrefixFold(seg, "gopher:") || httpHasPrefixFold(seg, "dict:") ||
+			httpHasPrefixFold(seg, "file:") || httpHasPrefixFold(seg, "ftp:") ||
+			httpHasPrefixFold(seg, "tftp:") || httpHasPrefixFold(seg, "ldap:") ||
+			httpHasPrefixFold(seg, "ldaps:") || httpHasPrefixFold(seg, "rmi:") ||
+			httpHasPrefixFold(seg, "phar:") || httpHasPrefixFold(seg, "expect:")
 	}
 	// Partially encoded scheme opener followed by literal slash, e.g. /preview/https%3A//169.254.169.254/latest
-	return hasPrefixFold(seg, "http%3a") || hasPrefixFold(seg, "https%3a") ||
-		hasPrefixFold(seg, "gopher%3a") || hasPrefixFold(seg, "dict%3a") || hasPrefixFold(seg, "file%3a")
+	return httpHasPrefixFold(seg, "http%3a") || httpHasPrefixFold(seg, "https%3a") ||
+		httpHasPrefixFold(seg, "gopher%3a") || httpHasPrefixFold(seg, "dict%3a") || httpHasPrefixFold(seg, "file%3a")
 }
 
 func isEmbeddedHostAuthoritySeg(seg []byte) bool {
@@ -978,7 +984,7 @@ func isEmbeddedHostAuthoritySeg(seg []byte) bool {
 	if seg[0] == '[' && seg[len(seg)-1] == ']' && bytes.IndexByte(seg, ':') > 0 {
 		return true
 	}
-	if seg[0] >= '0' && seg[0] <= '9' && (bytes.IndexByte(seg, '.') > 0 || hasPrefixFold(seg, "0x")) {
+	if seg[0] >= '0' && seg[0] <= '9' && (bytes.IndexByte(seg, '.') > 0 || httpHasPrefixFold(seg, "0x")) {
 		s, r := scoreObfuscatedNumericHost(seg)
 		return s > 0 || r > 0
 	}
@@ -1146,71 +1152,50 @@ func scorePathSignals2x(rawPath []byte, method string, hb *[40]float32) {
 	if len(rawPath) == 0 {
 		return
 	}
-	var stackLow [256]byte
-	var lp []byte
-	if len(rawPath) <= len(stackLow) {
-		lp = stackLow[:len(rawPath)]
-		for i := 0; i < len(rawPath); i++ {
-			lp[i] = asciiLowerLUT[rawPath[i]]
-		}
+	eng := getRulesEngine()
+	var sc *ragel.Scratch
+	if v := eng.pathPool.Get(); v != nil {
+		sc = v.(*ragel.Scratch)
 	} else {
-		lp = bytes.ToLower(rawPath)
+		var err error
+		sc, err = eng.httpPathProg.NewScratch()
+		if err != nil {
+			return
+		}
 	}
 
-	for _, ext := range []string{".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map", ".webp"} {
-		if len(lp) >= len(ext) && string(lp[len(lp)-len(ext):]) == ext {
-			hb[Dim2xHTTPIsStaticExt-88] = 1.0
-			break
+	_, _ = eng.httpPathProg.ScanStream(rawPath, 0, ragel.StreamOptions{}, sc)
+	if sc.HasFlag(eng.pathFlags.staticExt) {
+		hb[Dim2xHTTPIsStaticExt-88] = 1.0
+	}
+	if sc.HasFlag(eng.pathFlags.authLogin) {
+		hb[Dim2xHTTPIsAuthLogin-88] = 0.95
+	}
+	if sc.HasFlag(eng.pathFlags.bulkExport) {
+		hb[Dim2xHTTPIsBulkExport-88] = 0.95
+	}
+	if (method == "POST" || method == "PUT") && sc.HasFlag(eng.pathFlags.upload) {
+		hb[Dim2xHTTPIsUpload-88] = 0.85
+	}
+	if sc.HasFlag(eng.pathFlags.webhookRPC) {
+		hb[Dim2xHTTPIsWebhookRPC-88] = 0.95
+	}
+	if sc.HasFlag(eng.pathFlags.admin) {
+		if hb[Dim2xHTTPIsAuthLogin-88] >= 0.9 || hb[Dim2xHTTPIsBulkExport-88] >= 0.9 {
+			hb[Dim2xHTTPIsAdmin-88] = 0.35
+		} else {
+			hb[Dim2xHTTPIsAdmin-88] = 0.92
 		}
 	}
-	for _, tok := range []string{"/login", "/signin", "/sign-in", "/oauth", "/sso", "/auth/", "/authenticate", "/token", "/mfa", "/2fa", "/session"} {
-		if bytes.Contains(lp, []byte(tok)) {
-			hb[Dim2xHTTPIsAuthLogin-88] = 0.95
-			break
+	if sc.HasFlag(eng.pathFlags.debugProbe) {
+		hb[Dim2xHTTPDebugProbe-88] = 0.95
+		if hb[Dim2xHTTPIsAdmin-88] > 0.30 {
+			hb[Dim2xHTTPIsAdmin-88] = 0.25
 		}
-	}
-	for _, tok := range []string{"/export", "/backup", "/dump", "/download/all", "/batch-download", ".sql", ".csv", ".tar.gz", ".bak"} {
-		if bytes.Contains(lp, []byte(tok)) {
-			hb[Dim2xHTTPIsBulkExport-88] = 0.95
-			break
-		}
-	}
-	if method == "POST" || method == "PUT" {
-		for _, tok := range []string{"/upload", "/avatar", "/import", "/attachment", "/media"} {
-			if bytes.Contains(lp, []byte(tok)) {
-				hb[Dim2xHTTPIsUpload-88] = 0.85
-				break
-			}
-		}
-	}
-	for _, tok := range []string{"/webhook", "/callback", "/notify", "/rpc", "/jsonrpc", "/graphql", "/mcp", "/grpc"} {
-		if bytes.Contains(lp, []byte(tok)) {
-			hb[Dim2xHTTPIsWebhookRPC-88] = 0.95
-			break
-		}
-	}
-	for _, tok := range []string{"/admin", "/manage", "/console", "/internal", "/system", "/settings", "/config", "/role", "/permission", ".php", ".jsp", ".asp", ".aspx", "/cgi-bin"} {
-		if bytes.Contains(lp, []byte(tok)) {
-			if hb[Dim2xHTTPIsAuthLogin-88] >= 0.9 || hb[Dim2xHTTPIsBulkExport-88] >= 0.9 {
-				hb[Dim2xHTTPIsAdmin-88] = 0.35
-			} else {
-				hb[Dim2xHTTPIsAdmin-88] = 0.92
-			}
-			break
-		}
-	}
-	for _, tok := range []string{"/.env", "/.git", "/actuator", "/swagger", "/openapi", "/api-docs", "/debug", "/phpinfo", "/server-status", "/pprof", "/heapdump", "/trace"} {
-		if bytes.Contains(lp, []byte(tok)) {
-			hb[Dim2xHTTPDebugProbe-88] = 0.95
-			if hb[Dim2xHTTPIsAdmin-88] > 0.30 {
-				hb[Dim2xHTTPIsAdmin-88] = 0.25
-			}
-			break
-		}
-	}
-	if hb[Dim2xHTTPDebugProbe-88] == 0 && (bytes.Contains(lp, []byte("/metrics")) || bytes.Contains(lp, []byte("/.well-known"))) {
+	} else if sc.HasFlag(eng.pathFlags.debugMetrics) {
 		hb[Dim2xHTTPDebugProbe-88] = 0.22
 	}
+	eng.pathPool.Put(sc)
 }
 
 func scoreBodySemanticSignals2x(bodyTrim []byte, hb *[40]float32) {
@@ -1218,13 +1203,15 @@ func scoreBodySemanticSignals2x(bodyTrim []byte, hb *[40]float32) {
 	if len(sample) > 2048 {
 		sample = sample[:2048]
 	}
-	if containsFoldASCII(sample, "content-disposition: form-data") && containsFoldASCII(sample, "filename=") {
+	eng := getRulesEngine()
+	tsc := eng.scanHTTPWireFlags(sample)
+	isUpload := tsc.HasFlag(eng.httpWireFlags.bodyFormDisp) && tsc.HasFlag(eng.httpWireFlags.bodyFilename)
+	isRPC := tsc.HasFlag(eng.httpWireFlags.bodyRPCQuery) || (len(sample) > 2 && sample[0] == '[' && tsc.HasFlag(eng.httpWireFlags.bodyQueryKey))
+	eng.releaseHTTPWireScratch(tsc)
+	if isUpload {
 		hb[Dim2xHTTPIsUpload-88] = 1.0
 	}
-	if containsFoldASCII(sample, "\"jsonrpc\"") || containsFoldASCII(sample, "\"query\":\"query") ||
-		containsFoldASCII(sample, "\"query\":\"mutation") || containsFoldASCII(sample, "\"query\": \"query") ||
-		containsFoldASCII(sample, "\"operationname\"") ||
-		(len(sample) > 2 && sample[0] == '[' && containsFoldASCII(sample, "\"query\"")) {
+	if isRPC {
 		if hb[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
 			hb[Dim2xHTTPIsWebhookRPC-88] = 0.95
 		}
@@ -1311,7 +1298,11 @@ func isSuspiciousQueryKeyBytes(k []byte) bool {
 	if bytes.IndexAny(k, " \t/%=") >= 0 {
 		return true
 	}
-	return containsFoldASCII(k, "union") || containsFoldASCII(k, "select") || bytes.Contains(k, []byte(".."))
+	eng := getRulesEngine()
+	tsc := eng.scanHTTPWireFlags(k)
+	hit := tsc.HasFlag(eng.httpWireFlags.sqlKeyOrDotDot)
+	eng.releaseHTTPWireScratch(tsc)
+	return hit
 }
 
 func hasSuspiciousOverflowBytes(b []byte) bool {
@@ -1321,7 +1312,11 @@ func hasSuspiciousOverflowBytes(b []byte) bool {
 			return true
 		}
 	}
-	return bytes.Contains(b, []byte("__proto__")) || bytes.Contains(b, []byte("constructor"))
+	eng := getRulesEngine()
+	tsc := eng.scanHTTPWireFlags(b)
+	hit := tsc.HasFlag(eng.httpWireFlags.protoPollute)
+	eng.releaseHTTPWireScratch(tsc)
+	return hit
 }
 
 func hasSuspiciousQueryKeyBytes(b []byte) bool {
@@ -1548,37 +1543,26 @@ func scoreUserAgent2xBytes(ua []byte, hasAcceptLang, hasSecFetch bool, hdrCount 
 		hb[Dim2xHTTPScannerUA-88] = 0.70
 		return
 	}
-	var stackLow [256]byte
-	var lu []byte
-	if len(ua) <= len(stackLow) {
-		lu = stackLow[:len(ua)]
-		for i := 0; i < len(ua); i++ {
-			lu[i] = asciiLowerLUT[ua[i]]
-		}
+	eng := getRulesEngine()
+	var sc *ragel.Scratch
+	if v := eng.uaPool.Get(); v != nil {
+		sc = v.(*ragel.Scratch)
 	} else {
-		lu = bytes.ToLower(ua)
-	}
-
-	for _, tool := range []string{"sqlmap", "nuclei", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster", "ffuf", "wfuzz", "feroxbuster", "xray", "awvs", "burp", "acunetix", "nessus"} {
-		if bytes.Contains(lu, []byte(tool)) {
-			hb[Dim2xHTTPScannerUA-88] = 1.00
+		var err error
+		sc, err = eng.httpUAProg.NewScratch()
+		if err != nil {
 			return
 		}
 	}
-	for _, agent := range []string{"claude", "gpt", "agent", "mcp", "langchain", "python-httpx", "python-requests", "aiohttp", "go-http-client", "curl/", "wget/"} {
-		if bytes.Contains(lu, []byte(agent)) {
-			hb[Dim2xHTTPScannerUA-88] = 0.76
-			return
-		}
-	}
-	for _, sdk := range []string{"okhttp", "axios/", "prometheus/", "kube-probe/"} {
-		if bytes.Contains(lu, []byte(sdk)) {
-			hb[Dim2xHTTPScannerUA-88] = 0.18
-			return
-		}
-	}
-	if bytes.Contains(lu, []byte("mozilla/5.0")) && (bytes.Contains(lu, []byte("applewebkit")) || bytes.Contains(lu, []byte("gecko")) ||
-		bytes.Contains(lu, []byte("chrome/")) || bytes.Contains(lu, []byte("firefox/")) || bytes.Contains(lu, []byte("safari/")) || bytes.Contains(lu, []byte("edg/"))) {
+	_, _ = eng.httpUAProg.ScanStream(ua, 0, ragel.StreamOptions{}, sc)
+	switch {
+	case sc.HasFlag(eng.uaFlags.scannerTool):
+		hb[Dim2xHTTPScannerUA-88] = 1.00
+	case sc.HasFlag(eng.uaFlags.aiOrCLIAgent):
+		hb[Dim2xHTTPScannerUA-88] = 0.76
+	case sc.HasFlag(eng.uaFlags.sdkClient):
+		hb[Dim2xHTTPScannerUA-88] = 0.18
+	case sc.HasFlag(eng.uaFlags.mozilla5) && sc.HasFlag(eng.uaFlags.browserEngine):
 		score := 0.55
 		if hasAcceptLang {
 			score += 0.25
@@ -1588,6 +1572,7 @@ func scoreUserAgent2xBytes(ua []byte, hasAcceptLang, hasSecFetch bool, hdrCount 
 		}
 		hb[Dim2xHTTPBrowserUA-88] = clamp01(score)
 	}
+	eng.uaPool.Put(sc)
 }
 
 func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, out *[]ParamSlot, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
@@ -1599,8 +1584,14 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, out *
 			return cnt, 2
 		}
 	}
-	if strings.Contains(contentType, "multipart/form-data") ||
-		(len(body) > 16 && body[0] == '-' && body[1] == '-' && containsFoldASCII(body[:minInt(len(body), 512)], "content-disposition:")) {
+	isMultipart := strings.Contains(contentType, "multipart/form-data")
+	if !isMultipart && len(body) > 16 && body[0] == '-' && body[1] == '-' {
+		eng := getRulesEngine()
+		tsc := eng.scanHTTPWireFlags(body[:minInt(len(body), 512)])
+		isMultipart = tsc.HasFlag(eng.httpWireFlags.bodyDispHdr)
+		eng.releaseHTTPWireScratch(tsc)
+	}
+	if isMultipart {
 		if cnt, ok := dissectMultipartBody2x(body, contentType, out, sketch, limit); ok {
 			return cnt, 2
 		}
@@ -1895,8 +1886,20 @@ func analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *
 
 	looksJSON := trim[0] == '{' || trim[0] == '['
 	headTrim := trim[:minInt(len(trim), 256)]
-	looksHTML := hasPrefixFold(trim, "<!doctype html") || hasPrefixFold(trim, "<html") ||
-		bytes.Contains(headTrim, []byte("<head")) || bytes.Contains(headTrim, []byte("<body"))
+	looksHTML := httpHasPrefixFold(trim, "<!doctype html") || httpHasPrefixFold(trim, "<html")
+
+	eng := getRulesEngine()
+	var sampleInsInto bool
+	if len(sample) > 0 {
+		sc := eng.scanHTTPWireFlags(sample)
+		sampleInsInto = sc.HasFlag(eng.httpWireFlags.sqlInsertInto)
+		if !looksHTML && sc.HasFlag(eng.httpWireFlags.htmlHeadOrBody) {
+			scHead := eng.scanHTTPWireFlags(headTrim)
+			looksHTML = scHead.HasFlag(eng.httpWireFlags.htmlHeadOrBody)
+			eng.releaseHTTPWireScratch(scHead)
+		}
+		eng.releaseHTTPWireScratch(sc)
+	}
 
 	if looksHTML || strings.Contains(respCT, "text/html") {
 		hb[Dim2xHTTPRespIsHTML-88] = 1.0
@@ -1909,8 +1912,7 @@ func analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *
 
 	// Bulk record dump / CSV / SQL dump signature
 	dumpScore := float64(hb[Dim2xHTTPRespAmpDump-88])
-	if strings.Contains(respCT, "text/csv") || strings.Contains(respCT, "application/sql") ||
-		containsFoldASCII(sample, "insert into ") {
+	if strings.Contains(respCT, "text/csv") || strings.Contains(respCT, "application/sql") || sampleInsInto {
 		dumpScore = math.Max(dumpScore, 0.92)
 	}
 
