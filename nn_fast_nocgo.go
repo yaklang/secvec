@@ -8,6 +8,24 @@ const hasCFastNN = false
 
 func buildCFastModel(_ *Model) *cFastModel { return nil }
 
+type cFastVerdict struct {
+	maxSim          float32
+	maxProtoClass   int
+	metricMaxSim    float32
+	activeMask      int
+	winIdx          int
+	winScore        float32
+	winSim          float32
+	bestBenignIdx   int
+	bestBenignScore float32
+	bestBenignSim   float32
+	atkMass         float64
+}
+
+func (cm *cFastModel) runCFusedFastVerdict(_ []float32, _ int) cFastVerdict {
+	return cFastVerdict{}
+}
+
 func (cm *cFastModel) runCFusedInfer(
 	_ []float32,
 	_ []float32,

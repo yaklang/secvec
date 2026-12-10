@@ -42,6 +42,9 @@ SecVec solves this with a domain-native C99 + Go pipeline built on [`github.com/
    - **Verified Allowlist Prototypes (`LearnVerifiedAllowlistSlice`)**: instant online false-positive veto (`0 allocs/op`, C99/Pure-Go parity, `Downgrade(64)`/`.svmodel v3` persisted) protected by a 3-layer differential anti-smuggling lock (zero elevated exploit primitives, bounded breakout/length delta, and `>= 0.88` byte 3/4-gram JL sketch coherence).
    - **Deep-Water HTTP Protocol De-Obfuscation**: zero-dependency RFC 9112 `Transfer-Encoding: chunked` de-chunking (with micro-chunk WAF-evasion detection), pooled `Content-Encoding: gzip / deflate` bounded decompression (`64 KB` Zip-Bomb cap), hardened `multipart/form-data` boundary & polyglot dissection, `UTF-16LE/BE` & `UTF-7` evasion normalization, GraphQL batch arrays, and `application/grpc-web` (`+proto` / `+json` / compressed frames) extraction.
    - **Multi-Site Stratified Calibration & Continuous Fuzz/ASan/ARM64 CI**: `BalanceSiteCalibrationWeights` for multi-tenant Neyman-Pearson/Brier calibration, plus 4 native Go fuzz targets (`FuzzEmbedPayload2x`, `FuzzDissectHTTP`, `FuzzAnalyzeDocumentTopN`, `FuzzDecodeModel`), Clang AddressSanitizer (`-asan`), and native `ubuntu-24.04-arm` NEON parity CI gates.
+5. **Declarative Merged Ragel Single-Pass Embedding (`v0.2.8`): 6 Merged State-Machine Modules & Zero Imperative Rescans**
+   - Compiles all payload/document rules as **6 declarative `ragel.Module`s** (`exploit_chains`, `morphology`, `uri_ssrf`, `regex_defensive`, `config_structured_log`, `doc_context`) via `minirehs/ragel.CompileMergedWithOptions` (prefix tries + merged `ParallelDFA`s with `DeadDFAState` fast-skip) executed in **one forward byte walk** (`Program.ScanStream`, **`0 allocs/op`**).
+   - Eliminates `"bytes"` imports and imperative `strings.Contains` / `HasPrefix` / `Index` rescans across the payload/document embedding pipeline (enforced at AST level by `TestZeroImperativeStringRescans`), achieving zero-retrain parity with `.svmodel v3` weights across built-in holdouts and `wild_holdout`.
 
 ---
 
@@ -84,7 +87,7 @@ The five model spaces reference 21 distinct Enterprise technique or sub-techniqu
 
 ---
 
-## Detection & Low-FPR Results (`v0.2.7`)
+## Detection & Low-FPR Results (`v0.2.8`)
 
 The table gives the `v0.2.6` release results across strictly quarantined built-in holdouts, route-isolated external bilateral HTTP flow holdouts, and untouched `wild_holdout` real-world GitHub/CVE/code/article benchmarks.
 

@@ -139,12 +139,12 @@ func decompressHTTPBodyBounded(raw, contentEncoding []byte, maxBytes int) ([]byt
 	if !hasCE && !isGzipMagic {
 		return raw, false
 	}
-	if isGzipMagic || (hasCE && containsFoldASCII(contentEncoding, "gzip")) {
+	if isGzipMagic || (hasCE && containsMIMEFoldASCII(contentEncoding, "gzip")) {
 		if dec, ok := readGzipBounded(raw, maxBytes); ok {
 			return dec, true
 		}
 	}
-	if hasCE && containsFoldASCII(contentEncoding, "deflate") {
+	if hasCE && containsMIMEFoldASCII(contentEncoding, "deflate") {
 		if dec, ok := readDeflateBounded(raw, maxBytes); ok {
 			return dec, true
 		}
@@ -469,7 +469,7 @@ func parseMIMEParamValue(hdr []byte, key string) []byte {
 	n := len(hdr)
 	kLen := len(key)
 	for i := 0; i+kLen < n; i++ {
-		if !hasPrefixFold(hdr[i:], key) {
+		if !httpHasPrefixFold(hdr[i:], key) {
 			continue
 		}
 		if i > 0 {
@@ -526,11 +526,11 @@ func isPureBinaryMediaWithoutPolyglot(partBody []byte, partCT []byte) bool {
 		if len(partCT) == 0 {
 			return false
 		}
-		if !containsFoldASCII(partCT, "image/") && !containsFoldASCII(partCT, "video/") &&
-			!containsFoldASCII(partCT, "audio/") && !containsFoldASCII(partCT, "font/") {
+		if !containsMIMEFoldASCII(partCT, "image/") && !containsMIMEFoldASCII(partCT, "video/") &&
+			!containsMIMEFoldASCII(partCT, "audio/") && !containsMIMEFoldASCII(partCT, "font/") {
 			return false
 		}
-		if containsFoldASCII(partCT, "svg") || containsFoldASCII(partCT, "xml") || containsFoldASCII(partCT, "html") {
+		if containsMIMEFoldASCII(partCT, "svg") || containsMIMEFoldASCII(partCT, "xml") || containsMIMEFoldASCII(partCT, "html") {
 			return false
 		}
 		return false
@@ -553,10 +553,11 @@ func isPureBinaryMediaWithoutPolyglot(partBody []byte, partCT []byte) bool {
 }
 
 func hasPolyglotScriptMarker(b []byte) bool {
-	return bytes.Contains(b, []byte("<?")) || bytes.Contains(b, []byte("<%")) ||
-		containsFoldASCII(b, "<script") || containsFoldASCII(b, "<svg") ||
-		containsFoldASCII(b, "<!entity") || containsFoldASCII(b, "${jndi:") ||
-		containsFoldASCII(b, "__halt_compiler")
+	eng := getRulesEngine()
+	sc := eng.scanHTTPWireFlags(b)
+	hit := sc.HasFlag(eng.httpWireFlags.polyglotMagic)
+	eng.releaseHTTPWireScratch(sc)
+	return hit
 }
 
 func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, sketch *httpTokenSketch, limit int) (int, bool) {
@@ -613,13 +614,13 @@ func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, s
 			hk := trimASCIISpaceBytes(ln[:colon])
 			hv := trimASCIISpaceBytes(ln[colon+1:])
 			switch {
-			case hasPrefixFold(hk, "content-disposition"):
+			case httpHasPrefixFold(hk, "content-disposition"):
 				fieldName = parseMIMEParamValue(hv, "name")
 				fileName = parseMIMEParamValue(hv, "filename")
 				if len(fileName) == 0 {
 					fileName = parseMIMEParamValue(hv, "filename*")
 				}
-			case hasPrefixFold(hk, "content-type"):
+			case httpHasPrefixFold(hk, "content-type"):
 				partCT = hv
 				if bytes.IndexAny(hv, "<>'\"`${}();|\\") >= 0 && added < limit {
 					p2 := EmbedPayload2x(hv)
@@ -632,7 +633,7 @@ func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, s
 					})
 					added++
 				}
-			case hasPrefixFold(hk, "content-transfer-encoding"):
+			case httpHasPrefixFold(hk, "content-transfer-encoding"):
 				partCTE = hv
 			}
 		}
@@ -660,7 +661,7 @@ func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, s
 		if len(pBody) == 0 || added >= limit {
 			continue
 		}
-		if len(partCTE) > 0 && containsFoldASCII(partCTE, "base64") {
+		if len(partCTE) > 0 && containsMIMEFoldASCII(partCTE, "base64") {
 			trimmedB64 := bytes.Map(func(r rune) rune {
 				if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
 					return -1
@@ -679,7 +680,7 @@ func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, s
 		if len(pTrim) == 0 {
 			continue
 		}
-		if (pTrim[0] == '{' || pTrim[0] == '[') || (len(partCT) > 0 && containsFoldASCII(partCT, "json")) {
+		if (pTrim[0] == '{' || pTrim[0] == '[') || (len(partCT) > 0 && containsMIMEFoldASCII(partCT, "json")) {
 			c, _ := scanJSONLeaves2x(pTrim, nil, "", out, sketch, limit-added)
 			added += c
 			continue
@@ -905,4 +906,28 @@ func extractProtobufStrings2x(b []byte, depth int, out *[]ParamSlot, limit int) 
 		}
 	}
 	return added
+}
+
+func containsMIMEFoldASCII(buf []byte, sub string) bool {
+	m := len(sub)
+	if m == 0 || len(buf) < m {
+		return false
+	}
+	c0 := sub[0]
+	for i := 0; i <= len(buf)-m; i++ {
+		if toLowerASCII(buf[i]) != c0 {
+			continue
+		}
+		ok := true
+		for j := 1; j < m; j++ {
+			if toLowerASCII(buf[i+j]) != sub[j] {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }

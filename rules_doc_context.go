@@ -1,0 +1,553 @@
+package secvec
+
+import (
+	"github.com/yaklang/minirehs"
+	"github.com/yaklang/minirehs/ragel"
+)
+
+type docContextModule struct {
+	spec *embedRulesSpec
+}
+
+func newDocContextModule(spec *embedRulesSpec) ragel.Module {
+	return &docContextModule{spec: spec}
+}
+
+func (m *docContextModule) Name() string { return "doc_context" }
+
+const (
+	mpBitScriptTag uint8 = iota
+	mpBitXSSSink
+	mpBitJNDI
+	mpBitColonSlashSlash
+	mpBitPHPOpen
+	mpBitUnion
+	mpBitSelect
+	mpBitDoubleDash
+	mpBitSQLTautOrSleep
+	mpBitUnixCmd
+	mpBitDoubleBrace
+	mpBitHTMLChildSink
+	mpBitHTMLOpenTagSink
+)
+
+type docSpanHit struct {
+	start uint16
+	end   uint16
+	bit   uint8
+}
+
+type relSensWin struct {
+	start int
+	end   int
+}
+
+type relCJKWin struct {
+	start   int
+	end     int
+	sawExt  bool
+	saw3Dot bool
+}
+
+type docContextTrackState struct {
+	spec *embedRulesSpec
+
+	// Encoded CRLF header synthesis start position on TrackDecoded
+	crlfHdrStart int
+
+	// XML <ns:script ...> window
+	xmlScriptWinStart int
+	xmlScriptWinEnd   int
+
+	// {{ ... }} brace & fuzztag tracking
+	inDoubleBrace bool
+
+	// ../ relative path chain tracking & bounded ahead windows
+	lastDotDotEnd    int
+	dotDotChainStart int
+	relSensWins      [8]relSensWin
+	relSensWinCnt    int
+	relCJKWins       [8]relCJKWin
+	relCJKWinCnt     int
+
+	// Bounded span hits recorded once per track for inline-backtick / HTML container guards
+	spanHits     [128]docSpanHit
+	spanHitCount int
+	spanOverflow bool
+}
+
+func (d *docContextTrackState) Reset() {
+	d.crlfHdrStart = -1
+	d.xmlScriptWinStart = 0
+	d.xmlScriptWinEnd = 0
+	d.inDoubleBrace = false
+	d.lastDotDotEnd = -1
+	d.dotDotChainStart = 0
+	d.relSensWinCnt = 0
+	d.relCJKWinCnt = 0
+	d.spanHitCount = 0
+	d.spanOverflow = false
+}
+
+func (d *docContextTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
+	// Return false immediately so activeSubMask is cleared on byte 0 (0.00 ns/byte interior overhead).
+	// OnMatch callbacks mutate d directly via ctx.TrackState(subs.docCtx), and subEnteredMask keeps OnEOF active!
+	return false
+}
+
+func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
+	f := &d.spec.flags
+	if d.inDoubleBrace {
+		ctx.SetFlag(f.unclosedDoubleBrace)
+	}
+	for i := 0; i < d.relCJKWinCnt; i++ {
+		w := &d.relCJKWins[i]
+		if !w.sawExt {
+			if w.saw3Dot {
+				ctx.SetFlag(f.relPathInvalid)
+			} else {
+				ctx.SetFlag(f.relNeedsCJK24)
+			}
+		}
+	}
+}
+
+func (d *docContextTrackState) recordSpanHit(bit uint8, mf, mt int) {
+	if mf < 0 || mt > 0xffff {
+		return
+	}
+	if d.spanHitCount >= len(d.spanHits) {
+		d.spanOverflow = true
+		return
+	}
+	d.spanHits[d.spanHitCount] = docSpanHit{
+		start: uint16(mf),
+		end:   uint16(mt),
+		bit:   bit,
+	}
+	d.spanHitCount++
+}
+
+func (d *docContextTrackState) querySpanMask(lo, hi int) uint16 {
+	if d.spanOverflow {
+		return 0xffff
+	}
+	var mask uint16
+	for i := 0; i < d.spanHitCount; i++ {
+		h := d.spanHits[i]
+		if int(h.start) >= lo && int(h.end) <= hi {
+			mask |= uint16(1) << h.bit
+		}
+	}
+	return mask
+}
+
+func (m *docContextModule) Register(b *ragel.Builder) {
+	f := &m.spec.flags
+	subs := &m.spec.subs
+	dfas := &m.spec.dfas
+
+	f.mdSOIPipeOrH1 = b.Flag("md_soi_pipe_or_h1")
+	f.startsMarkupEsc = b.Flag("starts_markup_esc")
+	f.crlfSynthHeader = b.Flag("crlf_synth_header")
+	f.numericSleepCall = b.Flag("numeric_sleep_call")
+	f.trailingBareShellSuf = b.Flag("trailing_bare_shell_suf")
+	f.trailingNewlineShellSuf = b.Flag("trailing_nl_shell_suf")
+	f.trailingEscShellSuf = b.Flag("trailing_esc_shell_suf")
+	f.trailingAmpID = b.Flag("trailing_amp_id")
+	f.exactBareIDCmd = b.Flag("exact_bare_id_cmd")
+	f.trailingBareShellCmd = b.Flag("trailing_bare_shell_cmd")
+
+	subs.docCtx = b.RegisterTrackState("doc_context_state", true, func() ragel.TrackState {
+		return &docContextTrackState{spec: m.spec}
+	})
+	subs.shortShellTail = b.RegisterTrackState("short_shell_tail", true, func() ragel.TrackState {
+		return &shortShellTailTrackState{spec: m.spec}
+	})
+
+	// 1. Declarative prefix/suffix/next-set rules
+	b.PrefixFlag(ragel.PrefixSOI, false, f.mdSOIPipeOrH1, "|", "# ")
+	b.PrefixFlag(ragel.PrefixTrimSOI, true, f.startsMarkupEsc,
+		"<", "\"><", "'><", "javascript:", "{%", "{{", "${jndi:",
+	)
+	sleepNextArgMask := ragel.BuildByteSetMask("0123456789 /")
+	b.RuleFlag(f.numericSleepCall, b.GuardNextInSet(
+		sleepNextArgMask,
+		ciLitGroupNoGate(b, "sleep(", "pg_sleep(", "benchmark("),
+	))
+
+	b.TrimSuffixFlag(true, f.trailingBareShellSuf,
+		";id", "|id", "; id", "| id",
+		"&&id", "||id", "&& id", "|| id", "& id",
+		";ls", "|ls", "; ls", "| ls",
+		";pwd", "|pwd", "; pwd", "| pwd",
+		";env", "|env", "; env", "| env",
+		";whoami", "|whoami", ";uname", "|uname",
+	)
+	b.TrimSuffixFlag(true, f.trailingNewlineShellSuf,
+		"\nid", "\n id", "\nwhoami", "\n whoami", "\nuname", "\n uname",
+	)
+	b.TrimSuffixFlag(true, f.trailingEscShellSuf,
+		"\\nid", "\\nid|", "\\nid;", "|nid", "\\nwhoami",
+	)
+	b.TrimSuffixFlag(true, f.trailingAmpID, "&id")
+	b.ExactTrimFlag(true, f.exactBareIDCmd, "id|", "id;", "\\nid")
+
+	// 2. Declarative Encoded CRLF Header Injection (solStrictTrie + dormant 3-state ParallelDFA)
+	b.OnLinePrefix(false, true, func(ctx *ragel.ActionCtx) {
+		if ctx.Track() == ragel.TrackDecoded && ctx.MatchStart() > 0 {
+			ctx.SetFlag(f.crlfSynthHeader)
+		}
+	}, "location:", "refresh:", "server:", "status:")
+
+	dfas.crlfDashHdr = b.DefineParallelDFA("crlf_dash_hdr_dfa", false, func(d *ragel.ParallelDFABuilder) {
+		s0 := d.Start()
+		sDash := d.NewState("dash")
+		mapAlnum := func(from, to ragel.DFAState) {
+			d.OnRange(from, 'A', 'Z', to)
+			d.OnRange(from, 'a', 'z', to)
+			d.OnRange(from, '0', '9', to)
+		}
+		mapAlnum(s0, s0)
+		d.OnByte(s0, '-', sDash)
+
+		mapAlnum(sDash, sDash)
+		d.OnByte(sDash, '-', sDash)
+		d.OnByte(sDash, ':', ragel.DeadDFAState,
+			ragel.EffectAction(func(ctx *ragel.ActionCtx) {
+				dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+				if dc.crlfHdrStart > 0 {
+					hdrLen := ctx.MatchStart() - dc.crlfHdrStart
+					if hdrLen >= 4 && hdrLen < 30 {
+						ctx.SetFlag(f.crlfSynthHeader)
+					}
+				}
+			}),
+			ragel.EffectPark(),
+		)
+	})
+
+	b.OnLinePrefix(false, true, func(ctx *ragel.ActionCtx) {
+		if ctx.Track() == ragel.TrackDecoded && ctx.MatchStart() > 0 {
+			dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+			dc.crlfHdrStart = ctx.MatchStart()
+			ctx.RestartDFA(dfas.crlfDashHdr)
+		}
+	},
+		"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+		"n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+	)
+
+	// 3. XML <ns:script ...> casual window + sink trigger (replaces scanning track slice)
+	b.OnMatch(b.LitI(":script"), func(ctx *ragel.ActionCtx) {
+		if ctx.HasFlag(f.xmlNsScriptSink) {
+			return
+		}
+		lb := ctx.Lookbehind(19)
+		k := len(lb) - 1
+		for k >= 0 {
+			c := lb[k]
+			if c == '<' {
+				if k+1 < len(lb) && isASCIIAlphaByte(lb[k+1]) {
+					tagStart := ctx.MatchStart() - (len(lb) - k)
+					la := ctx.Lookahead(20)
+					j := 0
+					for j < len(la) && ctx.MatchEnd()+j < tagStart+20 {
+						ch := la[j]
+						if isASCIIAlphaByte(ch) || (ch >= '0' && ch <= '9') || ch == '-' || ch == ':' {
+							j++
+						} else {
+							break
+						}
+					}
+					wStart := ctx.MatchEnd() + j
+					wEnd := wStart + 140
+					dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+					if wEnd > dc.xmlScriptWinEnd {
+						dc.xmlScriptWinStart = wStart
+						dc.xmlScriptWinEnd = wEnd
+					}
+				}
+				return
+			}
+			if !(isASCIIAlphaByte(c) || (c >= '0' && c <= '9') || c == '-' || c == ':') {
+				return
+			}
+			k--
+		}
+	})
+	b.OnMatch(ciLitGroupNoGate(b, "alert(", "javascript:", "confirm("), func(ctx *ragel.ActionCtx) {
+		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+		if dc.xmlScriptWinEnd > 0 && ctx.MatchStart() >= dc.xmlScriptWinStart && ctx.MatchEnd() <= dc.xmlScriptWinEnd {
+			ctx.SetFlag(f.xmlNsScriptSink)
+		}
+	})
+
+	// 4. Causal {{ ... }} & fuzztag checks
+	b.OnMatch(b.Lit("{{"), func(ctx *ragel.ActionCtx) {
+		ctx.SetFlag(f.doubleBraceOpen)
+		if ctx.MatchStart() == 0 || (ctx.PrevByte() != '=' && ctx.PrevByte() != '$') {
+			ctx.SetFlag(f.nonPropDoubleBrace)
+		}
+		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+		dc.inDoubleBrace = true
+	})
+	b.OnMatch(b.Lit("}}"), func(ctx *ragel.ActionCtx) {
+		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+		dc.inDoubleBrace = false
+	})
+	b.OnMatch(ragel.Alt(
+		b.Lit("__"), b.Lit("(\""), b.Lit("('"),
+		ciLitGroupNoGate(b,
+			"config", "self", "request", "lipsum", "cycler", "joiner", "namespace",
+			"popen", "runtime", "processbuilder", "constructor", "|attr", "freemarker",
+			"exec(", "system(", "java.", "os.", "settings", "application",
+			"hex_decode", "base64_decode", "passthru", "shell_exec",
+		),
+	), func(ctx *ragel.ActionCtx) {
+		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+		if dc.inDoubleBrace {
+			ctx.SetFlag(f.fuzztagBadInside)
+		}
+	})
+
+	// 5. Causal ../ benign relative path vs sensitive target / CJK24 windows
+	b.OnMatch(b.Lit("../"), func(ctx *ragel.ActionCtx) {
+		ctx.SetFlag(f.hasDotDotSlash)
+		if ctx.HasFlag(f.relPathInvalid) {
+			return
+		}
+		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+		mf, mt := ctx.MatchStart(), ctx.MatchEnd()
+		lead := mf
+		if dc.lastDotDotEnd == mf {
+			lead = dc.dotDotChainStart
+		} else {
+			dc.dotDotChainStart = mf
+		}
+		dc.lastDotDotEnd = mt
+
+		if lead == 0 {
+			ctx.SetFlag(f.relPathInvalid)
+			return
+		}
+		if dc.relSensWinCnt < len(dc.relSensWins) {
+			dc.relSensWins[dc.relSensWinCnt] = relSensWin{start: mf, end: mf + 56}
+			dc.relSensWinCnt++
+		} else {
+			dc.relSensWins[len(dc.relSensWins)-1] = relSensWin{start: mf, end: mf + 56}
+		}
+
+		// Bounded O(1) 2-byte lookbehind relative to lead
+		buf := ctx.TrackBytes()
+		prev := buf[lead-1]
+		easyOK := prev == '(' || prev == '`' || prev == '"' || prev == '\'' ||
+			(prev == '.' && (lead < 2 || buf[lead-2] != '.')) ||
+			(prev == '/' && lead >= 2 && (buf[lead-2] == '"' || buf[lead-2] == '\'' || buf[lead-2] == '.' || isWordByte(buf[lead-2]))) ||
+			(prev == ' ' && lead >= 2 && buf[lead-2] == '-')
+		if easyOK {
+			return
+		}
+		if prev == ' ' || prev == ':' || prev >= 0x80 {
+			if dc.relCJKWinCnt < len(dc.relCJKWins) {
+				dc.relCJKWins[dc.relCJKWinCnt] = relCJKWin{start: mf, end: mf + 56}
+				dc.relCJKWinCnt++
+			}
+			return
+		}
+		ctx.SetFlag(f.relPathInvalid)
+	})
+	b.OnMatch(ciLitGroupNoGate(b,
+		"etc/", "proc/", "var/", "root/", "win.ini", "boot.ini", "system32",
+		"web.xml", "web.config", "wp-config", "web-inf", "meta-inf",
+		"id_rsa", "authorized_keys", ".env", ".git/",
+		"application.properties", "application.yml",
+		"passwd", "shadow", "hosts", "cmdline", "environ",
+		"%00", "%2e", "..;",
+	), func(ctx *ragel.ActionCtx) {
+		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+		ms, me := ctx.MatchStart(), ctx.MatchEnd()
+		for i := 0; i < dc.relSensWinCnt; i++ {
+			w := dc.relSensWins[i]
+			if ms >= w.start && me <= w.end {
+				ctx.SetFlag(f.relPathInvalid)
+				return
+			}
+		}
+	})
+	b.OnMatch(ciLitGroupNoGate(b,
+		".md", ".png", ".jpg", ".svg", ".webp", ".gif", ".go", ".yak",
+		".js", ".ts", ".py", ".java", ".json", ".yaml", ".yml",
+	), func(ctx *ragel.ActionCtx) {
+		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+		ms, me := ctx.MatchStart(), ctx.MatchEnd()
+		for i := 0; i < dc.relCJKWinCnt; i++ {
+			if ms >= dc.relCJKWins[i].start && me <= dc.relCJKWins[i].end {
+				dc.relCJKWins[i].sawExt = true
+			}
+		}
+	})
+	b.OnMatch(b.Lit("../../.."), func(ctx *ragel.ActionCtx) {
+		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+		ms, me := ctx.MatchStart(), ctx.MatchEnd()
+		for i := 0; i < dc.relCJKWinCnt; i++ {
+			if ms >= dc.relCJKWins[i].start && me <= dc.relCJKWins[i].end {
+				dc.relCJKWins[i].saw3Dot = true
+			}
+		}
+	})
+
+	// 6. Causal multi-part inline backtick tokens & HTML child/open-tag XSS sink spans (RawTrack only!)
+	regRawSpan := func(bit uint8, e ragel.Expr) {
+		b.OnMatch(e, func(ctx *ragel.ActionCtx) {
+			if ctx.Track() != ragel.TrackRaw {
+				return
+			}
+			dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
+			dc.recordSpanHit(bit, ctx.MatchStart(), ctx.MatchEnd())
+		})
+	}
+	regRawSpan(mpBitScriptTag, ciLitGroupNoGate(b, "<script", "<svg", "<img", "<iframe"))
+	regRawSpan(mpBitXSSSink, ciLitGroupNoGate(b, "alert(", "onerror=", "onload=", "javascript:", "fetch("))
+	regRawSpan(mpBitJNDI, b.LitI("${jndi:"))
+	regRawSpan(mpBitColonSlashSlash, b.Lit("://"))
+	regRawSpan(mpBitPHPOpen, b.LitI("<?php"))
+	regRawSpan(mpBitUnion, b.LitI("union"))
+	regRawSpan(mpBitSelect, b.LitI("select"))
+	regRawSpan(mpBitDoubleDash, b.Lit("--"))
+	regRawSpan(mpBitSQLTautOrSleep, ciLitGroupNoGate(b, "or 1=1", "or '1'='1", "sleep(", "select "))
+	regRawSpan(mpBitUnixCmd, ciLitGroupNoGate(b, "/bin/sh", "/bin/bash", "/etc/passwd", "cat ", "whoami"))
+	regRawSpan(mpBitDoubleBrace, b.Lit("{{"))
+	regRawSpan(mpBitHTMLChildSink, ciLitGroupNoGate(b, "<script", "javascript:", "vbscript:", "srcdoc=", "alert(", "confirm(", "prompt("))
+	regRawSpan(mpBitHTMLOpenTagSink, ciLitGroupNoGate(b, "javascript:", "srcdoc=", "data:text/html"))
+
+	// 7. Inline HTML tag attribute on*= event detector (bounded <=125B lookbehind, zero track slice rescan)
+	b.OnMatch(b.Re(`[\x00-\x20/'"]on[a-z]{3,18}[ \t]*=`, minirehs.FlagCaseless), func(ctx *ragel.ActionCtx) {
+		if ctx.HasFlag(f.inlineTagOnEvent) {
+			return
+		}
+		la := ctx.Lookahead(1)
+		if len(la) == 0 || la[0] == '=' {
+			return
+		}
+		mf, mt := ctx.MatchStart(), ctx.MatchEnd()
+		lb := ctx.Lookbehind(125)
+		lbLen := len(lb)
+		for idx := lbLen - 1; idx >= 0; idx-- {
+			b0 := lb[idx]
+			if b0 == '>' {
+				return
+			}
+			if b0 == '<' {
+				k := mf - (lbLen - idx)
+				if idx+1 < lbLen && isASCIIAlphaByte(lb[idx+1]) {
+					jOff := idx + 2
+					for jOff < lbLen && jOff < idx+20 {
+						c := lb[jOff]
+						if isASCIIAlphaByte(c) || (c >= '0' && c <= '9') || c == '-' || c == ':' {
+							jOff++
+						} else {
+							break
+						}
+					}
+					j := mf - (lbLen - jOff)
+					if j <= mf && mf-j < 120 && mt <= j+120 {
+						var sep byte
+						if jOff < lbLen {
+							sep = lb[jOff]
+						} else if mb := ctx.MatchedBytes(); len(mb) > 0 {
+							sep = mb[0]
+						}
+						if sep <= ' ' || sep == '/' || sep == '"' || sep == '\'' {
+							ctx.SetFlag(f.inlineTagOnEvent)
+							return
+						}
+					}
+				}
+				_ = k
+			}
+		}
+	})
+}
+
+// ==================== Early-Parking Short Escaped-Newline Trailing Shell Cmd Tracker ====================
+
+type shortShellTailTrackState struct {
+	spec     *embedRulesSpec
+	dead     bool
+	leadDone bool
+	n        int
+	buf      [68]byte
+	pendWS   [16]byte
+	pendCnt  int
+}
+
+func (s *shortShellTailTrackState) Reset() {}
+
+func (s *shortShellTailTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
+	// Return false immediately so activeSubMask clears on byte 0 (0.00 ns/byte interior overhead).
+	// OnEOF inspects the trimmed tail only when the track ends in literal "\n" or "\r" and <= 64B.
+	return false
+}
+
+func (s *shortShellTailTrackState) OnEOF(ctx *ragel.ActionCtx) {
+	tb := ctx.TrackBytes()
+	end := len(tb)
+	for end > 0 && trimWSLUT[tb[end-1]] {
+		end--
+	}
+	if end < 5 {
+		return
+	}
+	// Fast reject 99.99% of inputs in 2 byte reads: must end with literal \n or \r (case-insensitive)
+	last := asciiLowerLUT[tb[end-1]]
+	if (last != 'n' && last != 'r') || tb[end-2] != '\\' {
+		return
+	}
+	start := 0
+	for start < end && trimWSLUT[tb[start]] {
+		start++
+	}
+	tLen := end - start
+	if tLen < 5 || tLen > 64 {
+		return
+	}
+	var lowBuf [64]byte
+	for k := 0; k < tLen; k++ {
+		lowBuf[k] = asciiLowerLUT[tb[start+k]]
+	}
+	t := lowBuf[:tLen]
+	for len(t) >= 2 && t[len(t)-2] == '\\' && (t[len(t)-1] == 'n' || t[len(t)-1] == 'r') {
+		t = t[:len(t)-2]
+	}
+	if len(t) < 3 {
+		return
+	}
+	f := &s.spec.flags
+	if len(t) <= 36 && (sliceEqualASCII(t, "\\nid") || sliceHasSuffixASCII(t, "\\nid|") ||
+		sliceHasSuffixASCII(t, "\\nid;") || sliceHasSuffixASCII(t, "|nid") ||
+		sliceHasSuffixASCII(t, "\\nwhoami")) {
+		ctx.SetFlag(f.trailingBareShellCmd)
+		return
+	}
+	for _, suf := range []string{
+		";id", "|id", "; id", "| id",
+		"&&id", "||id", "&& id", "|| id", "& id",
+		";ls", "|ls", "; ls", "| ls",
+		";pwd", "|pwd", "; pwd", "| pwd",
+		";env", "|env", "; env", "| env",
+		";whoami", "|whoami", ";uname", "|uname",
+	} {
+		if sliceHasSuffixASCII(t, suf) {
+			ctx.SetFlag(f.trailingBareShellCmd)
+			return
+		}
+	}
+	if len(t) <= 8 && (sliceEqualASCII(t, "id|") || sliceEqualASCII(t, "id;")) {
+		ctx.SetFlag(f.trailingBareShellCmd)
+		return
+	}
+	if sliceHasSuffixASCII(t, "&id") && findByte(t, '=') < 0 && findByte(t, '?') < 0 {
+		ctx.SetFlag(f.trailingBareShellCmd)
+	}
+}

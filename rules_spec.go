@@ -1,0 +1,226 @@
+package secvec
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+)
+
+var trimWSLUT = [256]bool{
+	' ':  true,
+	'\t': true,
+	'\n': true,
+	'\v': true,
+	'\f': true,
+	'\r': true,
+}
+
+// embedRulesSpec holds all compile-time Ragel IDs shared across the 6 declarative
+// sub-machine modules compiled into one single-walk *ragel.Program via
+// ragel.CompileMergedWithOptions.
+type embedRulesSpec struct {
+	ids   payloadChainIDs
+	flags payloadFlagIDs
+	slots payloadSlotIDs
+	regs  payloadRegIDs
+	subs  payloadSubIDs
+	dfas  payloadDFAIDs
+}
+
+type payloadRegIDs struct {
+	javaSerMagicOffset          ragel.RegID
+	obfSSRFRisk                 ragel.RegID
+	obfRedirRisk                ragel.RegID
+	bareOpenRedirScore          ragel.RegID
+	ctxOpenRedirNoCanaryScore   ragel.RegID
+	ctxOpenRedirWithCanaryScore ragel.RegID
+	regexRuleScore              ragel.RegID
+	cfgLogScore                 ragel.RegID
+}
+
+type payloadSubIDs struct {
+	uriAuth        ragel.SubMachineID
+	uriRedir       ragel.SubMachineID
+	regexDef       ragel.SubMachineID
+	configLog      ragel.SubMachineID
+	shortShellTail ragel.SubMachineID
+	docCtx         ragel.SubMachineID
+}
+
+type payloadDFAIDs struct {
+	arithBrace  ragel.DFAID
+	arithParen  ragel.DFAID
+	crlfDashHdr ragel.DFAID
+}
+
+func trackHasByte(sc *ragel.Scratch, tr ragel.TrackKind, b byte) bool {
+	if tr == ragel.TrackDecoded {
+		return (sc.Stats.NormByteMask[b>>6] & (uint64(1) << (b & 63))) != 0
+	}
+	return (sc.Stats.RawByteMask[b>>6] & (uint64(1) << (b & 63))) != 0
+}
+
+func trackTrimStats(st *ragel.StreamStats, isDec bool) *ragel.TrackTrimStats {
+	if isDec {
+		return &st.NormTrim
+	}
+	return &st.RawTrim
+}
+
+func trackCharCounts(st *ragel.StreamStats, isDec bool) (alphas, digits, vowels, blanks, spaces, newlines, slashes, highBytes, symbols int, validUTF8 bool) {
+	if isDec {
+		return st.NormAlphas, st.NormDigits, st.NormVowels, st.NormBlanks, st.NormSpaces, st.NormNewlines, st.NormSlashes, st.NormHighBytes, st.NormSymbols, st.NormValidUTF8
+	}
+	blanks = st.Spaces - st.WeirdSpaces
+	if blanks < 0 {
+		blanks = 0
+	}
+	return st.Alphas, st.Digits, st.Vowels, blanks, st.Spaces, int(st.Freq['\n']), st.Slashes, st.HighBytes, st.Symbols, st.HighBytes == 0 || st.ValidUTF8
+}
+
+// miniMaskAC is a zero-allocation, compile-time-built case-insensitive Aho-Corasick
+// bitmask automaton used inside complex multi-branch TrackState lexers (such as
+// defensive rule inspection and config/log classification) so literal recognition
+// never performs secondary ScanStream passes or strings/bytes searches.
+type miniMaskAC struct {
+	alphaMap   [256]uint8
+	alphaShift uint8
+	trans      []uint16
+	out0       []uint64
+	out1       []uint64
+}
+
+type miniMaskACPat struct {
+	bit int
+	lit string
+}
+
+func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
+	type node struct {
+		next [256]int
+		fail int
+		o0   uint64
+		o1   uint64
+	}
+	nodes := make([]node, 1, 128)
+	for i := range nodes[0].next {
+		nodes[0].next[i] = -1
+	}
+	var used [256]bool
+	for _, p := range pats {
+		if len(p.lit) == 0 {
+			continue
+		}
+		cur := 0
+		for i := 0; i < len(p.lit); i++ {
+			c := asciiLowerLUT[p.lit[i]]
+			used[c] = true
+			nx := nodes[cur].next[c]
+			if nx < 0 {
+				nx = len(nodes)
+				nodes = append(nodes, node{})
+				for j := range nodes[nx].next {
+					nodes[nx].next[j] = -1
+				}
+				nodes[cur].next[c] = nx
+			}
+			cur = nx
+		}
+		if p.bit < 64 {
+			nodes[cur].o0 |= uint64(1) << uint(p.bit)
+		} else if p.bit < 128 {
+			nodes[cur].o1 |= uint64(1) << uint(p.bit-64)
+		}
+	}
+
+	var alphaMap [256]uint8
+	var reps []byte
+	reps = append(reps, 0) // class 0 = any unused byte
+	for b := 0; b < 256; b++ {
+		if b >= 'A' && b <= 'Z' {
+			continue
+		}
+		if used[b] {
+			cls := uint8(len(reps))
+			reps = append(reps, byte(b))
+			alphaMap[b] = cls
+			if b >= 'a' && b <= 'z' {
+				alphaMap[b-'a'+'A'] = cls
+			}
+		}
+	}
+	numClasses := len(reps)
+	var shift uint8 = 1
+	for (1 << shift) < numClasses {
+		shift++
+	}
+	stride := 1 << shift
+
+	// Build failure links via BFS and materialize total goto transitions.
+	queue := make([]int, 0, len(nodes))
+	for _, rep := range reps {
+		c := int(rep)
+		nx := nodes[0].next[c]
+		if nx >= 0 {
+			nodes[nx].fail = 0
+			queue = append(queue, nx)
+		} else {
+			nodes[0].next[c] = 0
+		}
+	}
+	for head := 0; head < len(queue); head++ {
+		r := queue[head]
+		for _, rep := range reps {
+			c := int(rep)
+			u := nodes[r].next[c]
+			if u >= 0 {
+				f := nodes[nodes[r].fail].next[c]
+				if f < 0 {
+					f = 0
+				}
+				nodes[u].fail = f
+				nodes[u].o0 |= nodes[f].o0
+				nodes[u].o1 |= nodes[f].o1
+				queue = append(queue, u)
+			} else {
+				nx := nodes[nodes[r].fail].next[c]
+				if nx < 0 {
+					nx = 0
+				}
+				nodes[r].next[c] = nx
+			}
+		}
+	}
+
+	ac := &miniMaskAC{
+		alphaMap:   alphaMap,
+		alphaShift: shift,
+		trans:      make([]uint16, len(nodes)*stride),
+		out0:       make([]uint64, len(nodes)),
+		out1:       make([]uint64, len(nodes)),
+	}
+	for s := range nodes {
+		ac.out0[s] = nodes[s].o0
+		ac.out1[s] = nodes[s].o1
+		row := s * stride
+		for ci, rep := range reps {
+			nx := nodes[s].next[rep]
+			if nx < 0 {
+				nx = 0
+			}
+			v := uint16(nx)
+			if nodes[nx].o0 != 0 || nodes[nx].o1 != 0 {
+				v |= 0x8000
+			}
+			ac.trans[row+ci] = v
+		}
+	}
+	return ac
+}
+
+func (ac *miniMaskAC) step(state uint16, b byte) (uint16, uint64, uint64) {
+	raw := ac.trans[(int(state)<<int(ac.alphaShift))|int(ac.alphaMap[b])]
+	if raw < 0x8000 {
+		return raw, 0, 0
+	}
+	nxt := raw & 0x7fff
+	return nxt, ac.out0[nxt], ac.out1[nxt]
+}
