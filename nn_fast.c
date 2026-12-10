@@ -12,16 +12,22 @@
 #include <immintrin.h>
 #define SV_HAVE_X86_RUNTIME_AVX2 1
 #define SV_AVX2_INLINE static inline __attribute__((always_inline, target("avx2,fma")))
-static int sv_cpu_has_avx2_fma(void) {
-    static int cached = -1;
-    if (cached < 0) {
+static int sv_g_has_avx2_fma = -1;
+void sv_nn_init_cpu(void) {
+    if (sv_g_has_avx2_fma < 0) {
         __builtin_cpu_init();
-        cached = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
+        sv_g_has_avx2_fma = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
     }
-    return cached;
+}
+static inline int sv_cpu_has_avx2_fma(void) {
+    if (sv_g_has_avx2_fma < 0) {
+        sv_nn_init_cpu();
+    }
+    return sv_g_has_avx2_fma;
 }
 #else
 #define SV_HAVE_X86_RUNTIME_AVX2 0
+void sv_nn_init_cpu(void) {}
 #endif
 
 #if defined(__aarch64__)
@@ -32,7 +38,6 @@ SV_ALWAYS_INLINE float sv_fast_expf(float x) {
     if (x < -80.0f) return 0.0f;
     if (x > 80.0f) x = 80.0f;
     const float inv_ln2 = 1.4426950408889634f;
-    const float ln2 = 0.6931471805599453f;
     float t = x * inv_ln2;
     int32_t k = (int32_t)(t >= 0.0f ? (t + 0.5f) : (t - 0.5f));
     float kf = (float)k;
@@ -112,6 +117,52 @@ SV_ALWAYS_INLINE void sv_axpy_f32(float* __restrict__ y, float a, const float* _
 }
 
 #if SV_HAVE_X86_RUNTIME_AVX2
+SV_AVX2_INLINE float sv_hsum_avx2(__m256 v) {
+    __m128 hi = _mm256_extractf128_ps(v, 1);
+    __m128 lo = _mm256_castps256_ps128(v);
+    __m128 s = _mm_add_ps(lo, hi);
+    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+    return _mm_cvtss_f32(s);
+}
+
+// Horizontal sum of 4 independent 8-float YMM vectors into a single 4-float XMM vector:
+// out = [sum(a0), sum(a1), sum(a2), sum(a3)]
+SV_AVX2_INLINE __m128 sv_hsum4_avx2(__m256 a0, __m256 a1, __m256 a2, __m256 a3) {
+    __m256 t01 = _mm256_hadd_ps(a0, a1);
+    __m256 t23 = _mm256_hadd_ps(a2, a3);
+    __m256 t = _mm256_hadd_ps(t01, t23);
+    __m128 lo = _mm256_castps256_ps128(t);
+    __m128 hi = _mm256_extractf128_ps(t, 1);
+    return _mm_add_ps(lo, hi);
+}
+
+SV_AVX2_INLINE __m256 sv_fast_exp_avx2(__m256 x) {
+    const __m256 lo = _mm256_set1_ps(-80.0f);
+    const __m256 hi = _mm256_set1_ps(80.0f);
+    x = _mm256_max_ps(lo, _mm256_min_ps(hi, x));
+    const __m256 inv_ln2 = _mm256_set1_ps(1.4426950408889634f);
+    const __m256 ln2_hi  = _mm256_set1_ps(0.693145751953125f);
+    const __m256 ln2_lo  = _mm256_set1_ps(1.428606765330187e-6f);
+    __m256 kf = _mm256_round_ps(_mm256_mul_ps(x, inv_ln2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    __m256i k = _mm256_cvtps_epi32(kf);
+    __m256 r = _mm256_fnmadd_ps(kf, ln2_lo, _mm256_fnmadd_ps(kf, ln2_hi, x));
+    __m256 p = _mm256_set1_ps(0.0083333338f);
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.041666668f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.16666667f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(0.5f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0f));
+    p = _mm256_fmadd_ps(p, r, _mm256_set1_ps(1.0f));
+    __m256i pow2 = _mm256_slli_epi32(_mm256_add_epi32(k, _mm256_set1_epi32(127)), 23);
+    return _mm256_mul_ps(p, _mm256_castsi256_ps(pow2));
+}
+
+SV_AVX2_INLINE __m256 sv_fast_silu_avx2(__m256 x) {
+    __m256 neg = _mm256_sub_ps(_mm256_setzero_ps(), x);
+    __m256 e = sv_fast_exp_avx2(neg);
+    return _mm256_div_ps(x, _mm256_add_ps(_mm256_set1_ps(1.0f), e));
+}
+
 SV_AVX2_INLINE float sv_dot_f32_avx2(const float* __restrict__ a, const float* __restrict__ b, int32_t n) {
     __m256 acc0 = _mm256_setzero_ps();
     __m256 acc1 = _mm256_setzero_ps();
@@ -124,12 +175,7 @@ SV_AVX2_INLINE float sv_dot_f32_avx2(const float* __restrict__ a, const float* _
     for (; i + 7 < n; i += 8) {
         acc0 = _mm256_fmadd_ps(_mm256_loadu_ps(a + i), _mm256_loadu_ps(b + i), acc0);
     }
-    __m128 hi = _mm256_extractf128_ps(acc0, 1);
-    __m128 lo = _mm256_castps256_ps128(acc0);
-    __m128 s = _mm_add_ps(lo, hi);
-    s = _mm_add_ps(s, _mm_movehl_ps(s, s));
-    s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
-    float sum = _mm_cvtss_f32(s);
+    float sum = sv_hsum_avx2(acc0);
     for (; i < n; i++) {
         sum += a[i] * b[i];
     }
@@ -151,6 +197,87 @@ SV_AVX2_INLINE void sv_axpy_f32_avx2(float* __restrict__ y, float a, const float
     }
 }
 #endif
+
+SV_ALWAYS_INLINE void sv_finalize_verdict(
+    const sv_infer_ctx_t* __restrict__ ctx,
+    const float* __restrict__ outProtoSim,
+    const float* __restrict__ outProtoProb,
+    const float* __restrict__ outMLPProb,
+    float maxSim,
+    int32_t maxProtoClass,
+    float metricMaxSim,
+    int32_t activeMask,
+    sv_infer_out_t* __restrict__ outMeta
+) {
+    outMeta->maxSim = maxSim;
+    outMeta->maxProtoClass = maxProtoClass;
+    outMeta->metricMaxSim = metricMaxSim;
+    outMeta->activeMask = activeMask;
+
+    const int32_t numC = ctx->numC;
+    const int32_t mlpOut = (ctx->headMode >= 2 && ctx->mlpOut > 0) ? ctx->mlpOut : 0;
+    const uint8_t* __restrict__ clsTr = ctx->classTrainedMLP;
+    const uint8_t* __restrict__ clsAtk = ctx->classIsAttack;
+    double finalScore[64];
+
+    if (mlpOut > 0 && clsTr != NULL) {
+        double nw = (double)ctx->neuralWeight;
+        double pw = 1.0 - nw;
+        double total = 0.0;
+        for (int32_t c = 0; c < numC; c++) {
+            double sc;
+            if (c < mlpOut && clsTr[c]) {
+                sc = nw * (double)outMLPProb[c] + pw * (double)outProtoProb[c];
+            } else {
+                sc = (double)outProtoProb[c];
+                if (c == maxProtoClass && outProtoSim[c] >= 0.78f) {
+                    double ps = (double)outProtoSim[c];
+                    if (ps > sc) sc = ps;
+                }
+            }
+            finalScore[c] = sc;
+            total += sc;
+        }
+        if (total > 0.0) {
+            double invTot = 1.0 / total;
+            for (int32_t c = 0; c < numC; c++) {
+                finalScore[c] *= invTot;
+            }
+        }
+    } else {
+        for (int32_t c = 0; c < numC; c++) {
+            finalScore[c] = (double)outProtoProb[c];
+        }
+    }
+
+    int32_t winIdx = 0;
+    double winScore = -1.0;
+    int32_t bestBenignIdx = -1;
+    double bestBenignScore = -1.0;
+    double atkMass = 0.0;
+    for (int32_t c = 0; c < numC; c++) {
+        double sc = finalScore[c];
+        if (sc > winScore) {
+            winScore = sc;
+            winIdx = c;
+        }
+        if (clsAtk != NULL && clsAtk[c]) {
+            atkMass += sc;
+        } else {
+            if (sc > bestBenignScore) {
+                bestBenignScore = sc;
+                bestBenignIdx = c;
+            }
+        }
+    }
+    outMeta->winIdx = winIdx;
+    outMeta->winScore = (float)winScore;
+    outMeta->winSim = outProtoSim[winIdx];
+    outMeta->bestBenignIdx = bestBenignIdx;
+    outMeta->bestBenignScore = bestBenignIdx >= 0 ? (float)bestBenignScore : 0.0f;
+    outMeta->bestBenignSim = bestBenignIdx >= 0 ? outProtoSim[bestBenignIdx] : 0.0f;
+    outMeta->atkMass = (float)atkMass;
+}
 
 SV_ALWAYS_INLINE void sv_tier_unit(
     float* __restrict__ dst,
@@ -211,11 +338,8 @@ SV_ALWAYS_INLINE void sv_prepare_mlp_input(
             }
         }
     } else { // SpacePayload
-        for (int32_t i = 0; i < D; i++) {
-            if (i >= 88) {
-                dst[i] = 0.0f;
-                continue;
-            }
+        int32_t lim = D < 88 ? D : 88;
+        for (int32_t i = 0; i < lim; i++) {
             uint8_t k = dimKind[i];
             if (k == 0) {
                 dst[i] = raw[i];
@@ -224,6 +348,9 @@ SV_ALWAYS_INLINE void sv_prepare_mlp_input(
             } else {
                 dst[i] = 0.0f;
             }
+        }
+        if (D > lim) {
+            memset(dst + lim, 0, (size_t)(D - lim) * sizeof(float));
         }
     }
 }
@@ -244,6 +371,7 @@ SV_ALWAYS_INLINE void sv_tree_v3_add_logits(
     int32_t numTrees = ctx->treeCount;
     int32_t depth = ctx->treeDepth;
     int32_t treeC = ctx->treeClasses;
+    int32_t stride = ctx->treeClassStride > 0 ? ctx->treeClassStride : treeC;
     if (numTrees <= 0 || depth <= 0 || depth > 10 || treeC <= 0 ||
         ctx->treeFeatIdx == NULL || ctx->treeThresholds == NULL || ctx->treeLeafValues == NULL) {
         return;
@@ -263,7 +391,7 @@ SV_ALWAYS_INLINE void sv_tree_v3_add_logits(
             uint32_t bit = (f < (uint32_t)usableD) ? (uint32_t)(x[f] > thPtr[l]) : 0u;
             leaf = (leaf << 1u) | bit;
         }
-        const float* __restrict__ lv = leafBase + ((size_t)t * (size_t)numLeaves + (size_t)leaf) * (size_t)treeC;
+        const float* __restrict__ lv = leafBase + ((size_t)t * (size_t)numLeaves + (size_t)leaf) * (size_t)stride;
         sv_axpy_f32(logits, 1.0f, lv, outC);
     }
 }
@@ -273,8 +401,11 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
     int32_t D,
     int32_t usableD,
     int32_t R,
+    int32_t RPad,
     int32_t H1,
+    int32_t H1Pad,
     int32_t H2,
+    int32_t H2Pad,
     int32_t C,
     int32_t SubK,
     float cosScale,
@@ -314,7 +445,7 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
             memset(zc, 0, (size_t)R * sizeof(float));
             for (int32_t k = 0; k < nz; k++) {
                 float xk = nzVal[k];
-                const float* __restrict__ col = crossVT + (size_t)nzIdx[k] * (size_t)R;
+                const float* __restrict__ col = crossVT + (size_t)nzIdx[k] * (size_t)RPad;
                 for (int32_t r = 0; r < R; r++) {
                     zc[r] += xk * col[r];
                 }
@@ -331,7 +462,7 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
         }
         for (int32_t k = 0; k < nz; k++) {
             int32_t d = nzIdx[k];
-            const float* __restrict__ ud = crossU + (size_t)d * (size_t)R;
+            const float* __restrict__ ud = crossU + (size_t)d * (size_t)RPad;
             float u = crossB[d] + sv_dot_f32(ud, zc, R);
             xcNZ[k] = nzVal[k] * (1.0f + u);
         }
@@ -346,11 +477,7 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
     if (W1T != NULL) {
         memcpy(h1, B1, (size_t)H1 * sizeof(float));
         for (int32_t k = 0; k < nz; k++) {
-            float xk = xcNZ[k];
-            const float* __restrict__ col = W1T + (size_t)nzIdx[k] * (size_t)H1;
-            for (int32_t h = 0; h < H1; h++) {
-                h1[h] += xk * col[h];
-            }
+            sv_axpy_f32(h1, xcNZ[k], W1T + (size_t)nzIdx[k] * (size_t)H1Pad, H1);
         }
         for (int32_t h = 0; h < H1; h++) {
             float acc = h1[h];
@@ -373,11 +500,7 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
     if (W2T != NULL) {
         memcpy(h2, B2, (size_t)H2 * sizeof(float));
         for (int32_t h = 0; h < H1; h++) {
-            float vh = h1[h];
-            const float* __restrict__ col = W2T + (size_t)h * (size_t)H2;
-            for (int32_t j = 0; j < H2; j++) {
-                h2[j] += vh * col[j];
-            }
+            sv_axpy_f32(h2, h1[h], W2T + (size_t)h * (size_t)H2Pad, H2);
         }
         for (int32_t j = 0; j < H2; j++) {
             float acc = h2[j];
@@ -413,13 +536,13 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
     float bestMetricSim = -1.0f;
 
     for (int32_t c = 0; c < C; c++) {
-        const float* __restrict__ wRow = W3 + (size_t)c * (size_t)H2;
+        const float* __restrict__ wRow = W3 + (size_t)c * (size_t)H2Pad;
         float lin = B3[c] + sv_dot_f32(wRow, h2, H2);
         float bestCos = -1.0f;
         if (SubK > 0 && subUnit != NULL && cosAlpha > 0.0f) {
-            const float* __restrict__ subBase = subUnit + (size_t)c * (size_t)SubK * (size_t)H2;
+            const float* __restrict__ subBase = subUnit + (size_t)c * (size_t)SubK * (size_t)H2Pad;
             for (int32_t k = 0; k < SubK; k++) {
-                const float* __restrict__ sk = subBase + (size_t)k * (size_t)H2;
+                const float* __restrict__ sk = subBase + (size_t)k * (size_t)H2Pad;
                 float dot = sv_dot_f32(sk, ehat, H2);
                 if (dot > bestCos) {
                     bestCos = dot;
@@ -448,6 +571,7 @@ SV_ALWAYS_INLINE void sv_predict_fused_impl(
     const int32_t D = ctx->D;
     const int32_t numC = ctx->numC;
     const int32_t totalP = ctx->totalProtos;
+    const int32_t pStride = ctx->protoStride > 0 ? ctx->protoStride : totalP;
 
     float u[256];
     sv_tier_unit(u, rawIn, ctx->intraWeights, D);
@@ -461,15 +585,9 @@ SV_ALWAYS_INLINE void sv_predict_fused_impl(
     for (int32_t b = 0; b < numBlocks && b < 4; b++) {
         int32_t base = b * 64;
         if (b > 0) {
-            float qEnergy = 0.0f;
-            for (int32_t off = 0; off < 64; off++) {
-                float v = u[base + off];
-                qEnergy += v * v;
-            }
+            float qEnergy = sv_dot_f32(u + base, u + base, 64);
             if (qEnergy < 1e-10f) {
-                for (int32_t off = 0; off < 64; off++) {
-                    wq[base + off] = 0.0f;
-                }
+                memset(wq + base, 0, 64 * sizeof(float));
                 continue;
             }
         }
@@ -495,10 +613,7 @@ SV_ALWAYS_INLINE void sv_predict_fused_impl(
             for (int32_t d = base; d < base + 64; d++) {
                 float wqd = wq[d];
                 if (wqd == 0.0f) continue;
-                const float* __restrict__ col = pColT + (size_t)d * (size_t)totalP;
-                for (int32_t p = 0; p < totalP; p++) {
-                    dots[p] += wqd * col[p];
-                }
+                sv_axpy_f32(dots, wqd, pColT + (size_t)d * (size_t)pStride, totalP);
             }
         }
         float invDA = (float)(1.0 / sqrt(da));
@@ -569,25 +684,22 @@ SV_ALWAYS_INLINE void sv_predict_fused_impl(
             for (int32_t d = 0; d < usableD; d++) {
                 float xd = x[d];
                 if (xd == 0.0f) continue;
-                const float* __restrict__ col = w1t + (size_t)d * (size_t)H;
-                for (int32_t h = 0; h < H; h++) {
-                    hidden[h] += xd * col[h];
-                }
+                sv_axpy_f32(hidden, xd, w1t + (size_t)d * (size_t)H, H);
             }
             memcpy(logits, ctx->v2B2, (size_t)mlpOut * sizeof(float));
             const float* __restrict__ w2t = ctx->v2W2T;
             for (int32_t h = 0; h < H; h++) {
                 float hh = hidden[h];
                 if (hh <= 0.0f) continue;
-                const float* __restrict__ col = w2t + (size_t)h * (size_t)mlpOut;
-                for (int32_t c = 0; c < mlpOut; c++) {
-                    logits[c] += hh * col[c];
-                }
+                sv_axpy_f32(logits, hh, w2t + (size_t)h * (size_t)mlpOut, mlpOut);
             }
         } else {
             metricMaxSim = sv_v3_forward_single(
                 x, ctx->mlpInDim, usableD,
-                ctx->v3Rank, ctx->v3H1, ctx->v3H2, mlpOut, ctx->v3SubK,
+                ctx->v3Rank, ctx->v3RankPad > 0 ? ctx->v3RankPad : ctx->v3Rank,
+                ctx->v3H1, ctx->v3H1Pad > 0 ? ctx->v3H1Pad : ctx->v3H1,
+                ctx->v3H2, ctx->v3H2Pad > 0 ? ctx->v3H2Pad : ctx->v3H2,
+                mlpOut, ctx->v3SubK,
                 ctx->v3CosScale, ctx->v3CosAlpha,
                 ctx->v3CrossV, ctx->v3CrossVT, ctx->v3CrossU, ctx->v3CrossB,
                 ctx->v3W1, ctx->v3W1T, ctx->v3B1, ctx->v3W2, ctx->v3W2T, ctx->v3B2,
@@ -618,10 +730,7 @@ SV_ALWAYS_INLINE void sv_predict_fused_impl(
         }
     }
 
-    outMeta->maxSim = maxSim;
-    outMeta->maxProtoClass = maxProtoClass;
-    outMeta->metricMaxSim = metricMaxSim;
-    outMeta->activeMask = activeMask;
+    sv_finalize_verdict(ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass, metricMaxSim, activeMask, outMeta);
 }
 
 static void sv_predict_fused_scalar(
@@ -637,6 +746,214 @@ static void sv_predict_fused_scalar(
 }
 
 #if SV_HAVE_X86_RUNTIME_AVX2
+SV_AVX2_INLINE float sv_sqrtf_avx2(float x) {
+    return _mm_cvtss_f32(_mm_sqrt_ss(_mm_set_ss(x)));
+}
+
+SV_AVX2_INLINE double sv_sqrtd_avx2(double x) {
+    return _mm_cvtsd_f64(_mm_sqrt_sd(_mm_setzero_pd(), _mm_set_sd(x)));
+}
+
+SV_AVX2_INLINE void sv_tier_unit_avx2(
+    float* __restrict__ dst,
+    const float* __restrict__ src,
+    const float* __restrict__ intraW,
+    int32_t D
+) {
+    for (int32_t base = 0; base + 64 <= D; base += 64) {
+        __m256d sq0 = _mm256_setzero_pd();
+        __m256d sq1 = _mm256_setzero_pd();
+        for (int32_t off = 0; off < 64; off += 8) {
+            __m256 v = _mm256_mul_ps(_mm256_loadu_ps(src + base + off), _mm256_loadu_ps(intraW + base + off));
+            _mm256_storeu_ps(dst + base + off, v);
+            __m256d d0 = _mm256_cvtps_pd(_mm256_castps256_ps128(v));
+            __m256d d1 = _mm256_cvtps_pd(_mm256_extractf128_ps(v, 1));
+            sq0 = _mm256_fmadd_pd(d0, d0, sq0);
+            sq1 = _mm256_fmadd_pd(d1, d1, sq1);
+        }
+        __m256d s = _mm256_add_pd(sq0, sq1);
+        __m128d lo = _mm256_castpd256_pd128(s);
+        __m128d hi = _mm256_extractf128_pd(s, 1);
+        __m128d sum2 = _mm_add_pd(lo, hi);
+        double sq = _mm_cvtsd_f64(_mm_add_sd(sum2, _mm_unpackhi_pd(sum2, sum2)));
+        if (sq > 1e-12) {
+            __m256 vinv = _mm256_set1_ps((float)(1.0 / sv_sqrtd_avx2(sq)));
+            for (int32_t off = 0; off < 64; off += 8) {
+                _mm256_storeu_ps(dst + base + off, _mm256_mul_ps(_mm256_loadu_ps(dst + base + off), vinv));
+            }
+        } else {
+            __m256 vz = _mm256_setzero_ps();
+            for (int32_t off = 0; off < 64; off += 8) {
+                _mm256_storeu_ps(dst + base + off, vz);
+            }
+        }
+    }
+}
+
+SV_AVX2_INLINE void sv_prepare_mlp_input_avx2(
+    float* __restrict__ dst,
+    const float* __restrict__ raw,
+    const float* __restrict__ unit,
+    const uint8_t* __restrict__ dimKind,
+    int32_t D,
+    int32_t spaceKind
+) {
+    if (spaceKind == 1) { // SpacePayload
+        int32_t lim = D < 88 ? D : 88;
+        for (int32_t i = 0; i < lim; i++) {
+            uint8_t k = dimKind[i];
+            if (k == 0) {
+                dst[i] = raw[i];
+            } else if (k == 1) {
+                dst[i] = unit[i] * 0.90f;
+            } else {
+                dst[i] = 0.0f;
+            }
+        }
+        __m256 vz = _mm256_setzero_ps();
+        int32_t i = lim;
+        for (; i + 7 < D; i += 8) {
+            _mm256_storeu_ps(dst + i, vz);
+        }
+        for (; i < D; i++) {
+            dst[i] = 0.0f;
+        }
+    } else if (spaceKind == 2) { // SpaceFlow
+        for (int32_t i = 0; i < D; i++) {
+            if (i >= 88 && i <= 119) {
+                dst[i] = raw[i] * 1.40f;
+            } else if ((i >= 24 && i <= 39) || (i >= 60 && i <= 87)) {
+                dst[i] = raw[i];
+            } else if (i < 24) {
+                dst[i] = raw[i] * 0.40f;
+            } else {
+                dst[i] = unit[i] * 0.15f;
+            }
+        }
+    } else { // SpaceWire
+        for (int32_t i = 0; i < D; i++) {
+            if (i >= 128 && i <= 183) {
+                dst[i] = raw[i] * 1.35f;
+            } else if (dimKind[i] == 0) {
+                dst[i] = raw[i] * 0.80f;
+            } else if (i >= 184 && i <= 191) {
+                dst[i] = unit[i] * 0.85f;
+            } else {
+                dst[i] = unit[i] * 0.25f;
+            }
+        }
+    }
+}
+
+SV_AVX2_INLINE void sv_finalize_verdict_avx2(
+    const sv_infer_ctx_t* __restrict__ ctx,
+    const float* __restrict__ outProtoSim,
+    const float* __restrict__ outProtoProb,
+    const float* __restrict__ outMLPProb,
+    float maxSim,
+    int32_t maxProtoClass,
+    float metricMaxSim,
+    int32_t activeMask,
+    sv_infer_out_t* __restrict__ outMeta
+) {
+    outMeta->maxSim = maxSim;
+    outMeta->maxProtoClass = maxProtoClass;
+    outMeta->metricMaxSim = metricMaxSim;
+    outMeta->activeMask = activeMask;
+
+    const int32_t numC = ctx->numC;
+    const int32_t mlpOut = (ctx->headMode >= 2 && ctx->mlpOut > 0) ? ctx->mlpOut : 0;
+    const uint8_t* __restrict__ clsTr = ctx->classTrainedMLP;
+    const uint8_t* __restrict__ clsAtk = ctx->classIsAttack;
+    double finalScore[64];
+
+    if (mlpOut > 0 && clsTr != NULL) {
+        double nw = (double)ctx->neuralWeight;
+        double pw = 1.0 - nw;
+        double total = 0.0;
+        for (int32_t c = 0; c < numC; c++) {
+            double sc;
+            if (c < mlpOut && clsTr[c]) {
+                sc = nw * (double)outMLPProb[c] + pw * (double)outProtoProb[c];
+            } else {
+                sc = (double)outProtoProb[c];
+                if (c == maxProtoClass && outProtoSim[c] >= 0.78f) {
+                    double ps = (double)outProtoSim[c];
+                    if (ps > sc) sc = ps;
+                }
+            }
+            finalScore[c] = sc;
+            total += sc;
+        }
+        if (total > 0.0) {
+            double invTot = 1.0 / total;
+            for (int32_t c = 0; c < numC; c++) {
+                finalScore[c] *= invTot;
+            }
+        }
+    } else {
+        for (int32_t c = 0; c < numC; c++) {
+            finalScore[c] = (double)outProtoProb[c];
+        }
+    }
+
+    int32_t winIdx = 0;
+    double winScore = -1.0;
+    int32_t bestBenignIdx = -1;
+    double bestBenignScore = -1.0;
+    double atkMass = 0.0;
+    for (int32_t c = 0; c < numC; c++) {
+        double sc = finalScore[c];
+        if (sc > winScore) {
+            winScore = sc;
+            winIdx = c;
+        }
+        if (clsAtk != NULL && clsAtk[c]) {
+            atkMass += sc;
+        } else if (sc > bestBenignScore) {
+            bestBenignScore = sc;
+            bestBenignIdx = c;
+        }
+    }
+    outMeta->winIdx = winIdx;
+    outMeta->winScore = (float)winScore;
+    outMeta->winSim = outProtoSim[winIdx];
+    outMeta->bestBenignIdx = bestBenignIdx;
+    outMeta->bestBenignScore = bestBenignIdx >= 0 ? (float)bestBenignScore : 0.0f;
+    outMeta->bestBenignSim = bestBenignIdx >= 0 ? outProtoSim[bestBenignIdx] : 0.0f;
+    outMeta->atkMass = (float)atkMass;
+}
+
+SV_AVX2_INLINE void sv_softmax_avx2(const float* __restrict__ scores, float maxV, float invT, int32_t n, float* __restrict__ out) {
+    __m256 vmax = _mm256_set1_ps(maxV);
+    __m256 vinv = _mm256_set1_ps(invT);
+    __m256 vsum = _mm256_setzero_ps();
+    int32_t c = 0;
+    for (; c + 7 < n; c += 8) {
+        __m256 v = _mm256_mul_ps(_mm256_sub_ps(_mm256_loadu_ps(scores + c), vmax), vinv);
+        __m256 e = sv_fast_exp_avx2(v);
+        _mm256_storeu_ps(out + c, e);
+        vsum = _mm256_add_ps(vsum, e);
+    }
+    float sum = sv_hsum_avx2(vsum);
+    for (; c < n; c++) {
+        float e = sv_fast_expf((scores[c] - maxV) * invT);
+        out[c] = e;
+        sum += e;
+    }
+    if (sum > 0.0f) {
+        float invSum = 1.0f / sum;
+        __m256 vs = _mm256_set1_ps(invSum);
+        c = 0;
+        for (; c + 7 < n; c += 8) {
+            _mm256_storeu_ps(out + c, _mm256_mul_ps(_mm256_loadu_ps(out + c), vs));
+        }
+        for (; c < n; c++) {
+            out[c] *= invSum;
+        }
+    }
+}
+
 SV_AVX2_INLINE void sv_tree_v3_add_logits_avx2(
     const sv_infer_ctx_t* __restrict__ ctx,
     const float* __restrict__ x,
@@ -644,12 +961,108 @@ SV_AVX2_INLINE void sv_tree_v3_add_logits_avx2(
     int32_t mlpOut,
     float* __restrict__ logits
 ) {
-    if (ctx->classBias != NULL) {
-        sv_axpy_f32_avx2(logits, 1.0f, ctx->classBias, mlpOut);
-    }
     int32_t numTrees = ctx->treeCount;
     int32_t depth = ctx->treeDepth;
     int32_t treeC = ctx->treeClasses;
+    int32_t stride = ctx->treeClassStride > 0 ? ctx->treeClassStride : treeC;
+
+    // Register-resident 4-YMM path for <= 32 classes (zero logits loads/stores across all 56 trees!)
+    if (mlpOut <= 32 && stride <= 32 && stride == ((stride + 7) & ~7) &&
+        numTrees > 0 && depth > 0 && depth <= 10 && treeC > 0 &&
+        ctx->treeFeatIdx != NULL && ctx->treeThresholds != NULL && ctx->treeLeafValues != NULL) {
+        for (int32_t c = mlpOut; c < 32; c++) {
+            logits[c] = 0.0f;
+        }
+        __m256 l0 = _mm256_loadu_ps(logits + 0);
+        __m256 l1 = _mm256_loadu_ps(logits + 8);
+        __m256 l2 = _mm256_loadu_ps(logits + 16);
+        __m256 l3 = _mm256_loadu_ps(logits + 24);
+        if (ctx->classBias != NULL) {
+            const float* __restrict__ cb = ctx->classBias;
+            l0 = _mm256_add_ps(l0, _mm256_loadu_ps(cb + 0));
+            if (mlpOut > 8)  l1 = _mm256_add_ps(l1, _mm256_loadu_ps(cb + 8));
+            if (mlpOut > 16) l2 = _mm256_add_ps(l2, _mm256_loadu_ps(cb + 16));
+            if (mlpOut > 24) l3 = _mm256_add_ps(l3, _mm256_loadu_ps(cb + 24));
+        }
+
+        uint32_t numLeaves = 1u << (uint32_t)depth;
+        const uint16_t* __restrict__ featBase = ctx->treeFeatIdx;
+        const float* __restrict__ thrBase = ctx->treeThresholds;
+        const float* __restrict__ leafBase = ctx->treeLeafValues;
+        const uint32_t uD = (uint32_t)usableD;
+
+        if (depth == 5 && stride == 32) {
+            // Compute all 56 leaf offsets first and prefetch 4 trees ahead to hide L2 latency
+            uint32_t leafIdx[256];
+            if (numTrees <= 256) {
+                for (int32_t t = 0; t < numTrees; t++) {
+                    const uint16_t* __restrict__ fPtr = featBase + (size_t)t * 5;
+                    const float* __restrict__ thPtr = thrBase + (size_t)t * 5;
+                    uint32_t f0 = fPtr[0], f1 = fPtr[1], f2 = fPtr[2], f3 = fPtr[3], f4 = fPtr[4];
+                    uint32_t b0 = (f0 < uD) ? (uint32_t)(x[f0] > thPtr[0]) : 0u;
+                    uint32_t b1 = (f1 < uD) ? (uint32_t)(x[f1] > thPtr[1]) : 0u;
+                    uint32_t b2 = (f2 < uD) ? (uint32_t)(x[f2] > thPtr[2]) : 0u;
+                    uint32_t b3 = (f3 < uD) ? (uint32_t)(x[f3] > thPtr[3]) : 0u;
+                    uint32_t b4 = (f4 < uD) ? (uint32_t)(x[f4] > thPtr[4]) : 0u;
+                    leafIdx[t] = (((uint32_t)t << 5u) | (b0 << 4u) | (b1 << 3u) | (b2 << 2u) | (b3 << 1u) | b4) * 32u;
+                }
+                for (int32_t t = 0; t < numTrees; t++) {
+                    if (t + 4 < numTrees) {
+                        const float* pf = leafBase + (size_t)leafIdx[t + 4];
+                        _mm_prefetch((const char*)(pf), _MM_HINT_T0);
+                        _mm_prefetch((const char*)(pf + 16), _MM_HINT_T0);
+                    }
+                    const float* __restrict__ lv = leafBase + (size_t)leafIdx[t];
+                    l0 = _mm256_add_ps(l0, _mm256_loadu_ps(lv + 0));
+                    l1 = _mm256_add_ps(l1, _mm256_loadu_ps(lv + 8));
+                    l2 = _mm256_add_ps(l2, _mm256_loadu_ps(lv + 16));
+                    l3 = _mm256_add_ps(l3, _mm256_loadu_ps(lv + 24));
+                }
+            } else {
+                for (int32_t t = 0; t < numTrees; t++) {
+                    const uint16_t* __restrict__ fPtr = featBase + (size_t)t * 5;
+                    const float* __restrict__ thPtr = thrBase + (size_t)t * 5;
+                    uint32_t f0 = fPtr[0], f1 = fPtr[1], f2 = fPtr[2], f3 = fPtr[3], f4 = fPtr[4];
+                    uint32_t b0 = (f0 < uD) ? (uint32_t)(x[f0] > thPtr[0]) : 0u;
+                    uint32_t b1 = (f1 < uD) ? (uint32_t)(x[f1] > thPtr[1]) : 0u;
+                    uint32_t b2 = (f2 < uD) ? (uint32_t)(x[f2] > thPtr[2]) : 0u;
+                    uint32_t b3 = (f3 < uD) ? (uint32_t)(x[f3] > thPtr[3]) : 0u;
+                    uint32_t b4 = (f4 < uD) ? (uint32_t)(x[f4] > thPtr[4]) : 0u;
+                    uint32_t leaf = (b0 << 4u) | (b1 << 3u) | (b2 << 2u) | (b3 << 1u) | b4;
+                    const float* __restrict__ lv = leafBase + (((size_t)t << 5) + (size_t)leaf) * 32;
+                    l0 = _mm256_add_ps(l0, _mm256_loadu_ps(lv + 0));
+                    l1 = _mm256_add_ps(l1, _mm256_loadu_ps(lv + 8));
+                    l2 = _mm256_add_ps(l2, _mm256_loadu_ps(lv + 16));
+                    l3 = _mm256_add_ps(l3, _mm256_loadu_ps(lv + 24));
+                }
+            }
+        } else {
+            for (int32_t t = 0; t < numTrees; t++) {
+                uint32_t leaf = 0u;
+                const uint16_t* __restrict__ fPtr = featBase + (size_t)t * (size_t)depth;
+                const float* __restrict__ thPtr = thrBase + (size_t)t * (size_t)depth;
+                for (int32_t l = 0; l < depth; l++) {
+                    uint32_t f = (uint32_t)fPtr[l];
+                    uint32_t bit = (f < uD) ? (uint32_t)(x[f] > thPtr[l]) : 0u;
+                    leaf = (leaf << 1u) | bit;
+                }
+                const float* __restrict__ lv = leafBase + ((size_t)t * (size_t)numLeaves + (size_t)leaf) * (size_t)stride;
+                l0 = _mm256_add_ps(l0, _mm256_loadu_ps(lv + 0));
+                if (stride > 8)  l1 = _mm256_add_ps(l1, _mm256_loadu_ps(lv + 8));
+                if (stride > 16) l2 = _mm256_add_ps(l2, _mm256_loadu_ps(lv + 16));
+                if (stride > 24) l3 = _mm256_add_ps(l3, _mm256_loadu_ps(lv + 24));
+            }
+        }
+        _mm256_storeu_ps(logits + 0, l0);
+        _mm256_storeu_ps(logits + 8, l1);
+        _mm256_storeu_ps(logits + 16, l2);
+        _mm256_storeu_ps(logits + 24, l3);
+        return;
+    }
+
+    if (ctx->classBias != NULL) {
+        sv_axpy_f32_avx2(logits, 1.0f, ctx->classBias, mlpOut);
+    }
     if (numTrees <= 0 || depth <= 0 || depth > 10 || treeC <= 0 ||
         ctx->treeFeatIdx == NULL || ctx->treeThresholds == NULL || ctx->treeLeafValues == NULL) {
         return;
@@ -669,7 +1082,7 @@ SV_AVX2_INLINE void sv_tree_v3_add_logits_avx2(
             uint32_t bit = (f < (uint32_t)usableD) ? (uint32_t)(x[f] > thPtr[l]) : 0u;
             leaf = (leaf << 1u) | bit;
         }
-        const float* __restrict__ lv = leafBase + ((size_t)t * (size_t)numLeaves + (size_t)leaf) * (size_t)treeC;
+        const float* __restrict__ lv = leafBase + ((size_t)t * (size_t)numLeaves + (size_t)leaf) * (size_t)stride;
         sv_axpy_f32_avx2(logits, 1.0f, lv, outC);
     }
 }
@@ -679,8 +1092,11 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
     int32_t D,
     int32_t usableD,
     int32_t R,
+    int32_t RPad,
     int32_t H1,
+    int32_t H1Pad,
     int32_t H2,
+    int32_t H2Pad,
     int32_t C,
     int32_t SubK,
     float cosScale,
@@ -698,10 +1114,10 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
     const float* __restrict__ W3,
     const float* __restrict__ B3,
     const float* __restrict__ subUnit,
+    int32_t* __restrict__ nzIdx,
+    float* __restrict__ nzVal,
     float* __restrict__ outLogits
 ) {
-    int32_t nzIdx[256];
-    float nzVal[256];
     int32_t nz = 0;
     for (int32_t d = 0; d < usableD; d++) {
         float v = x[d];
@@ -712,14 +1128,48 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
         }
     }
 
-    // 1. Low-Rank DCN-v2 Cross Layer (AVX2+FMA sparse over non-zero coordinates)
+    // 1. Low-Rank DCN-v2 Cross Layer (register-resident YMM zc for R <= 16!)
     float xcNZ[256];
-    if (R > 0 && crossU != NULL && crossB != NULL && (crossVT != NULL || crossV != NULL)) {
+    if (R > 0 && crossU != NULL && crossB != NULL && crossVT != NULL && RPad == 16) {
+        __m256 z0 = _mm256_setzero_ps();
+        __m256 z1 = _mm256_setzero_ps();
+        for (int32_t k = 0; k < nz; k++) {
+            __m256 vx = _mm256_set1_ps(nzVal[k]);
+            const float* __restrict__ col = crossVT + (size_t)nzIdx[k] * 16;
+            z0 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 0), z0);
+            z1 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 8), z1);
+        }
+        int32_t k = 0;
+        for (; k + 3 < nz; k += 4) {
+            int32_t d0 = nzIdx[k], d1 = nzIdx[k + 1], d2 = nzIdx[k + 2], d3 = nzIdx[k + 3];
+            const float* __restrict__ u0 = crossU + (size_t)d0 * 16;
+            const float* __restrict__ u1 = crossU + (size_t)d1 * 16;
+            const float* __restrict__ u2 = crossU + (size_t)d2 * 16;
+            const float* __restrict__ u3 = crossU + (size_t)d3 * 16;
+            __m256 a0 = _mm256_fmadd_ps(_mm256_loadu_ps(u0 + 8), z1, _mm256_mul_ps(_mm256_loadu_ps(u0 + 0), z0));
+            __m256 a1 = _mm256_fmadd_ps(_mm256_loadu_ps(u1 + 8), z1, _mm256_mul_ps(_mm256_loadu_ps(u1 + 0), z0));
+            __m256 a2 = _mm256_fmadd_ps(_mm256_loadu_ps(u2 + 8), z1, _mm256_mul_ps(_mm256_loadu_ps(u2 + 0), z0));
+            __m256 a3 = _mm256_fmadd_ps(_mm256_loadu_ps(u3 + 8), z1, _mm256_mul_ps(_mm256_loadu_ps(u3 + 0), z0));
+            __m128 dots4 = sv_hsum4_avx2(a0, a1, a2, a3);
+            float dv[4];
+            _mm_storeu_ps(dv, dots4);
+            xcNZ[k + 0] = nzVal[k + 0] * (1.0f + crossB[d0] + dv[0]);
+            xcNZ[k + 1] = nzVal[k + 1] * (1.0f + crossB[d1] + dv[1]);
+            xcNZ[k + 2] = nzVal[k + 2] * (1.0f + crossB[d2] + dv[2]);
+            xcNZ[k + 3] = nzVal[k + 3] * (1.0f + crossB[d3] + dv[3]);
+        }
+        for (; k < nz; k++) {
+            int32_t d = nzIdx[k];
+            const float* __restrict__ ud = crossU + (size_t)d * 16;
+            __m256 a = _mm256_fmadd_ps(_mm256_loadu_ps(ud + 8), z1, _mm256_mul_ps(_mm256_loadu_ps(ud + 0), z0));
+            xcNZ[k] = nzVal[k] * (1.0f + crossB[d] + sv_hsum_avx2(a));
+        }
+    } else if (R > 0 && crossU != NULL && crossB != NULL && (crossVT != NULL || crossV != NULL)) {
         float zc[32];
         if (crossVT != NULL) {
-            memset(zc, 0, (size_t)R * sizeof(float));
+            for (int32_t r = 0; r < RPad; r++) zc[r] = 0.0f;
             for (int32_t k = 0; k < nz; k++) {
-                sv_axpy_f32_avx2(zc, nzVal[k], crossVT + (size_t)nzIdx[k] * (size_t)R, R);
+                sv_axpy_f32_avx2(zc, nzVal[k], crossVT + (size_t)nzIdx[k] * (size_t)RPad, RPad);
             }
         } else {
             for (int32_t r = 0; r < R; r++) {
@@ -733,7 +1183,7 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
         }
         for (int32_t k = 0; k < nz; k++) {
             int32_t d = nzIdx[k];
-            float u = crossB[d] + sv_dot_f32_avx2(crossU + (size_t)d * (size_t)R, zc, R);
+            float u = crossB[d] + sv_dot_f32_avx2(crossU + (size_t)d * (size_t)RPad, zc, R);
             xcNZ[k] = nzVal[k] * (1.0f + u);
         }
     } else {
@@ -742,16 +1192,66 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
         }
     }
 
-    // 2. Layer 1: SiLU(W1 * x_cross + B1) via 16-wide AVX2+FMA column AXPY
+    // 2. Layer 1: SiLU(W1 * x_cross + B1) — register-blocked 64/32/8-float tiles + AVX2 SiLU!
     float h1[192];
     if (W1T != NULL) {
-        memcpy(h1, B1, (size_t)H1 * sizeof(float));
-        for (int32_t k = 0; k < nz; k++) {
-            sv_axpy_f32_avx2(h1, xcNZ[k], W1T + (size_t)nzIdx[k] * (size_t)H1, H1);
+        int32_t h0 = 0;
+        for (; h0 + 63 < H1Pad; h0 += 64) {
+            __m256 a0 = _mm256_loadu_ps(B1 + h0 + 0);
+            __m256 a1 = _mm256_loadu_ps(B1 + h0 + 8);
+            __m256 a2 = _mm256_loadu_ps(B1 + h0 + 16);
+            __m256 a3 = _mm256_loadu_ps(B1 + h0 + 24);
+            __m256 a4 = _mm256_loadu_ps(B1 + h0 + 32);
+            __m256 a5 = _mm256_loadu_ps(B1 + h0 + 40);
+            __m256 a6 = _mm256_loadu_ps(B1 + h0 + 48);
+            __m256 a7 = _mm256_loadu_ps(B1 + h0 + 56);
+            for (int32_t k = 0; k < nz; k++) {
+                __m256 vx = _mm256_set1_ps(xcNZ[k]);
+                const float* __restrict__ col = W1T + (size_t)nzIdx[k] * (size_t)H1Pad + h0;
+                a0 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 0), a0);
+                a1 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 8), a1);
+                a2 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 16), a2);
+                a3 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 24), a3);
+                a4 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 32), a4);
+                a5 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 40), a5);
+                a6 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 48), a6);
+                a7 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 56), a7);
+            }
+            _mm256_storeu_ps(h1 + h0 + 0,  sv_fast_silu_avx2(a0));
+            _mm256_storeu_ps(h1 + h0 + 8,  sv_fast_silu_avx2(a1));
+            _mm256_storeu_ps(h1 + h0 + 16, sv_fast_silu_avx2(a2));
+            _mm256_storeu_ps(h1 + h0 + 24, sv_fast_silu_avx2(a3));
+            _mm256_storeu_ps(h1 + h0 + 32, sv_fast_silu_avx2(a4));
+            _mm256_storeu_ps(h1 + h0 + 40, sv_fast_silu_avx2(a5));
+            _mm256_storeu_ps(h1 + h0 + 48, sv_fast_silu_avx2(a6));
+            _mm256_storeu_ps(h1 + h0 + 56, sv_fast_silu_avx2(a7));
         }
-        for (int32_t h = 0; h < H1; h++) {
-            float acc = h1[h];
-            h1[h] = acc * sv_fast_sigmoidf(acc);
+        for (; h0 + 31 < H1Pad; h0 += 32) {
+            __m256 a0 = _mm256_loadu_ps(B1 + h0 + 0);
+            __m256 a1 = _mm256_loadu_ps(B1 + h0 + 8);
+            __m256 a2 = _mm256_loadu_ps(B1 + h0 + 16);
+            __m256 a3 = _mm256_loadu_ps(B1 + h0 + 24);
+            for (int32_t k = 0; k < nz; k++) {
+                __m256 vx = _mm256_set1_ps(xcNZ[k]);
+                const float* __restrict__ col = W1T + (size_t)nzIdx[k] * (size_t)H1Pad + h0;
+                a0 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 0), a0);
+                a1 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 8), a1);
+                a2 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 16), a2);
+                a3 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col + 24), a3);
+            }
+            _mm256_storeu_ps(h1 + h0 + 0,  sv_fast_silu_avx2(a0));
+            _mm256_storeu_ps(h1 + h0 + 8,  sv_fast_silu_avx2(a1));
+            _mm256_storeu_ps(h1 + h0 + 16, sv_fast_silu_avx2(a2));
+            _mm256_storeu_ps(h1 + h0 + 24, sv_fast_silu_avx2(a3));
+        }
+        for (; h0 < H1Pad; h0 += 8) {
+            __m256 a0 = _mm256_loadu_ps(B1 + h0);
+            for (int32_t k = 0; k < nz; k++) {
+                __m256 vx = _mm256_set1_ps(xcNZ[k]);
+                const float* __restrict__ col = W1T + (size_t)nzIdx[k] * (size_t)H1Pad + h0;
+                a0 = _mm256_fmadd_ps(vx, _mm256_loadu_ps(col), a0);
+            }
+            _mm256_storeu_ps(h1 + h0, sv_fast_silu_avx2(a0));
         }
     } else {
         for (int32_t h = 0; h < H1; h++) {
@@ -764,71 +1264,152 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
         }
     }
 
-    // 3. Layer 2: SiLU(W2 * h1 + B2) + Residual Skip from h1[0..H2)
+    // 3. Layer 2: SiLU(W2 * h1 + B2) + Residual Skip + L2 Norm (ALL 64 floats in 8 YMMs!)
     float h2[128];
-    float normSq = 1e-8f;
-    if (W2T != NULL) {
-        memcpy(h2, B2, (size_t)H2 * sizeof(float));
-        for (int32_t h = 0; h < H1; h++) {
-            sv_axpy_f32_avx2(h2, h1[h], W2T + (size_t)h * (size_t)H2, H2);
-        }
-        for (int32_t j = 0; j < H2; j++) {
-            float acc = h2[j];
-            float v = acc * sv_fast_sigmoidf(acc);
-            if (j < H1) {
-                v += h1[j];
-            }
-            h2[j] = v;
-            normSq += v * v;
-        }
-    } else {
-        for (int32_t j = 0; j < H2; j++) {
-            float acc = B2[j] + sv_dot_f32_avx2(W2 + (size_t)j * (size_t)H1, h1, H1);
-            float v = acc * sv_fast_sigmoidf(acc);
-            if (j < H1) {
-                v += h1[j];
-            }
-            h2[j] = v;
-            normSq += v * v;
-        }
-    }
-
-    // 4. Dual Linear + Sub-Center Cosine Metric Head (16-wide AVX2+FMA dot products)
-    float invNorm = 1.0f / sqrtf(normSq);
     float ehat[128];
-    for (int32_t j = 0; j < H2; j++) {
-        ehat[j] = h2[j] * invNorm;
+    float normSq = 1e-8f;
+    if (W2T != NULL && H2 == 64 && H2Pad == 64 && H1 >= 64) {
+        __m256 a0 = _mm256_loadu_ps(B2 + 0);
+        __m256 a1 = _mm256_loadu_ps(B2 + 8);
+        __m256 a2 = _mm256_loadu_ps(B2 + 16);
+        __m256 a3 = _mm256_loadu_ps(B2 + 24);
+        __m256 a4 = _mm256_loadu_ps(B2 + 32);
+        __m256 a5 = _mm256_loadu_ps(B2 + 40);
+        __m256 a6 = _mm256_loadu_ps(B2 + 48);
+        __m256 a7 = _mm256_loadu_ps(B2 + 56);
+        for (int32_t h = 0; h < H1; h++) {
+            __m256 vh = _mm256_set1_ps(h1[h]);
+            const float* __restrict__ col = W2T + (size_t)h * 64;
+            a0 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(col + 0), a0);
+            a1 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(col + 8), a1);
+            a2 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(col + 16), a2);
+            a3 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(col + 24), a3);
+            a4 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(col + 32), a4);
+            a5 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(col + 40), a5);
+            a6 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(col + 48), a6);
+            a7 = _mm256_fmadd_ps(vh, _mm256_loadu_ps(col + 56), a7);
+        }
+        a0 = _mm256_add_ps(sv_fast_silu_avx2(a0), _mm256_loadu_ps(h1 + 0));
+        a1 = _mm256_add_ps(sv_fast_silu_avx2(a1), _mm256_loadu_ps(h1 + 8));
+        a2 = _mm256_add_ps(sv_fast_silu_avx2(a2), _mm256_loadu_ps(h1 + 16));
+        a3 = _mm256_add_ps(sv_fast_silu_avx2(a3), _mm256_loadu_ps(h1 + 24));
+        a4 = _mm256_add_ps(sv_fast_silu_avx2(a4), _mm256_loadu_ps(h1 + 32));
+        a5 = _mm256_add_ps(sv_fast_silu_avx2(a5), _mm256_loadu_ps(h1 + 40));
+        a6 = _mm256_add_ps(sv_fast_silu_avx2(a6), _mm256_loadu_ps(h1 + 48));
+        a7 = _mm256_add_ps(sv_fast_silu_avx2(a7), _mm256_loadu_ps(h1 + 56));
+
+        _mm256_storeu_ps(h2 + 0, a0);
+        _mm256_storeu_ps(h2 + 8, a1);
+        _mm256_storeu_ps(h2 + 16, a2);
+        _mm256_storeu_ps(h2 + 24, a3);
+        _mm256_storeu_ps(h2 + 32, a4);
+        _mm256_storeu_ps(h2 + 40, a5);
+        _mm256_storeu_ps(h2 + 48, a6);
+        _mm256_storeu_ps(h2 + 56, a7);
+
+        __m256 sq0 = _mm256_fmadd_ps(a0, a0, _mm256_mul_ps(a1, a1));
+        __m256 sq1 = _mm256_fmadd_ps(a2, a2, _mm256_mul_ps(a3, a3));
+        __m256 sq2 = _mm256_fmadd_ps(a4, a4, _mm256_mul_ps(a5, a5));
+        __m256 sq3 = _mm256_fmadd_ps(a6, a6, _mm256_mul_ps(a7, a7));
+        normSq += sv_hsum_avx2(_mm256_add_ps(_mm256_add_ps(sq0, sq1), _mm256_add_ps(sq2, sq3)));
+
+        __m256 vinv = _mm256_set1_ps(1.0f / sv_sqrtf_avx2(normSq));
+        _mm256_storeu_ps(ehat + 0,  _mm256_mul_ps(a0, vinv));
+        _mm256_storeu_ps(ehat + 8,  _mm256_mul_ps(a1, vinv));
+        _mm256_storeu_ps(ehat + 16, _mm256_mul_ps(a2, vinv));
+        _mm256_storeu_ps(ehat + 24, _mm256_mul_ps(a3, vinv));
+        _mm256_storeu_ps(ehat + 32, _mm256_mul_ps(a4, vinv));
+        _mm256_storeu_ps(ehat + 40, _mm256_mul_ps(a5, vinv));
+        _mm256_storeu_ps(ehat + 48, _mm256_mul_ps(a6, vinv));
+        _mm256_storeu_ps(ehat + 56, _mm256_mul_ps(a7, vinv));
+    } else {
+        if (W2T != NULL) {
+            for (int32_t j = 0; j < H2; j++) h2[j] = B2[j];
+            for (int32_t h = 0; h < H1; h++) {
+                sv_axpy_f32_avx2(h2, h1[h], W2T + (size_t)h * (size_t)H2Pad, H2);
+            }
+            for (int32_t j = 0; j < H2; j++) {
+                float acc = h2[j];
+                float v = acc * sv_fast_sigmoidf(acc);
+                if (j < H1) v += h1[j];
+                h2[j] = v;
+                normSq += v * v;
+            }
+        } else {
+            for (int32_t j = 0; j < H2; j++) {
+                float acc = B2[j] + sv_dot_f32_avx2(W2 + (size_t)j * (size_t)H1, h1, H1);
+                float v = acc * sv_fast_sigmoidf(acc);
+                if (j < H1) v += h1[j];
+                h2[j] = v;
+                normSq += v * v;
+            }
+        }
+        float invNorm = 1.0f / sv_sqrtf_avx2(normSq);
+        for (int32_t j = 0; j < H2; j++) {
+            ehat[j] = h2[j] * invNorm;
+        }
+        for (int32_t j = H2; j < H2Pad; j++) {
+            h2[j] = 0.0f;
+            ehat[j] = 0.0f;
+        }
     }
 
+    // 4. Dual Linear + Sub-Center Cosine Metric Head (4-way fused FMA + hsum4 when SubK == 3!)
     float linW = 1.0f - cosAlpha;
     float cosW = cosAlpha * cosScale;
     float bestMetricSim = -1.0f;
 
-    for (int32_t c = 0; c < C; c++) {
-        float lin = B3[c] + sv_dot_f32_avx2(W3 + (size_t)c * (size_t)H2, h2, H2);
-        float bestCos = -1.0f;
-        if (SubK > 0 && subUnit != NULL && cosAlpha > 0.0f) {
-            const float* __restrict__ subBase = subUnit + (size_t)c * (size_t)SubK * (size_t)H2;
-            for (int32_t k = 0; k < SubK; k++) {
-                float dot = sv_dot_f32_avx2(subBase + (size_t)k * (size_t)H2, ehat, H2);
-                if (dot > bestCos) {
-                    bestCos = dot;
-                }
+    if (SubK == 3 && subUnit != NULL && cosAlpha > 0.0f && H2Pad == 64) {
+        for (int32_t c = 0; c < C; c++) {
+            const float* __restrict__ wRow = W3 + (size_t)c * 64;
+            const float* __restrict__ s0 = subUnit + ((size_t)c * 3 + 0) * 64;
+            const float* __restrict__ s1 = subUnit + ((size_t)c * 3 + 1) * 64;
+            const float* __restrict__ s2 = subUnit + ((size_t)c * 3 + 2) * 64;
+            __m256 aLin = _mm256_setzero_ps();
+            __m256 aS0 = _mm256_setzero_ps();
+            __m256 aS1 = _mm256_setzero_ps();
+            __m256 aS2 = _mm256_setzero_ps();
+            for (int32_t j = 0; j < 64; j += 8) {
+                __m256 vh = _mm256_loadu_ps(h2 + j);
+                __m256 ve = _mm256_loadu_ps(ehat + j);
+                aLin = _mm256_fmadd_ps(_mm256_loadu_ps(wRow + j), vh, aLin);
+                aS0 = _mm256_fmadd_ps(_mm256_loadu_ps(s0 + j), ve, aS0);
+                aS1 = _mm256_fmadd_ps(_mm256_loadu_ps(s1 + j), ve, aS1);
+                aS2 = _mm256_fmadd_ps(_mm256_loadu_ps(s2 + j), ve, aS2);
             }
-            if (bestCos > bestMetricSim) {
-                bestMetricSim = bestCos;
-            }
+            float res4[4];
+            _mm_storeu_ps(res4, sv_hsum4_avx2(aLin, aS0, aS1, aS2));
+            float lin = B3[c] + res4[0];
+            float bestCos = res4[1];
+            if (res4[2] > bestCos) bestCos = res4[2];
+            if (res4[3] > bestCos) bestCos = res4[3];
+            if (bestCos > bestMetricSim) bestMetricSim = bestCos;
             outLogits[c] = linW * lin + cosW * bestCos;
-        } else {
-            outLogits[c] = lin;
+        }
+    } else {
+        for (int32_t c = 0; c < C; c++) {
+            float lin = B3[c] + sv_dot_f32_avx2(W3 + (size_t)c * (size_t)H2Pad, h2, H2);
+            float bestCos = -1.0f;
+            if (SubK > 0 && subUnit != NULL && cosAlpha > 0.0f) {
+                const float* __restrict__ subBase = subUnit + (size_t)c * (size_t)SubK * (size_t)H2Pad;
+                for (int32_t k = 0; k < SubK; k++) {
+                    float dot = sv_dot_f32_avx2(subBase + (size_t)k * (size_t)H2Pad, ehat, H2);
+                    if (dot > bestCos) bestCos = dot;
+                }
+                if (bestCos > bestMetricSim) bestMetricSim = bestCos;
+                outLogits[c] = linW * lin + cosW * bestCos;
+            } else {
+                outLogits[c] = lin;
+            }
         }
     }
     return bestMetricSim;
 }
 
-static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2(
+static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2_work(
     const sv_infer_ctx_t* __restrict__ ctx,
     const float* __restrict__ rawIn,
+    float* __restrict__ dots,
     float* __restrict__ outProtoSim,
     int32_t* __restrict__ outBestProto,
     float* __restrict__ outProtoProb,
@@ -838,49 +1419,114 @@ static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2(
     const int32_t D = ctx->D;
     const int32_t numC = ctx->numC;
     const int32_t totalP = ctx->totalProtos;
+    const int32_t pStride = ctx->protoStride > 0 ? ctx->protoStride : totalP;
 
     float u[256];
-    sv_tier_unit(u, rawIn, ctx->intraWeights, D);
+    sv_tier_unit_avx2(u, rawIn, ctx->intraWeights, D);
 
-    float wq[256];
     int32_t activeMask = 0;
     int32_t numBlocks = D / 64;
     double da = 0.0;
     const float* __restrict__ fw = ctx->featureWeights;
+    int32_t nzIdx[256];
+    float nzVal[256];
+    int32_t nz = 0;
+
     for (int32_t b = 0; b < numBlocks && b < 4; b++) {
         int32_t base = b * 64;
         if (b > 0) {
             float qEnergy = sv_dot_f32_avx2(u + base, u + base, 64);
             if (qEnergy < 1e-10f) {
-                memset(wq + base, 0, 64 * sizeof(float));
                 continue;
             }
         }
         activeMask |= (1 << b);
         for (int32_t off = 0; off < 64; off++) {
             float a = u[base + off];
-            float wa = fw[base + off] * a;
-            wq[base + off] = wa;
-            da += (double)wa * (double)a;
+            if (a != 0.0f) {
+                float wa = fw[base + off] * a;
+                da += (double)wa * (double)a;
+                if (wa != 0.0f) {
+                    nzIdx[nz] = base + off;
+                    nzVal[nz] = wa;
+                    nz++;
+                }
+            }
         }
     }
 
-    float dots[1024];
+    // 2. Register-blocked 64-float (8 YMM) sparse prototype GEMV (zero dots reloads!)
     float maxSim = -1.0f;
     int32_t maxProtoClass = 0;
     if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
-        memset(dots, 0, (size_t)totalP * sizeof(float));
         const float* __restrict__ pColT = ctx->protoColT;
-        for (int32_t b = 0; b < numBlocks && b < 4; b++) {
-            if ((activeMask & (1 << b)) == 0) continue;
-            int32_t base = b * 64;
-            for (int32_t d = base; d < base + 64; d++) {
-                float wqd = wq[d];
-                if (wqd == 0.0f) continue;
-                sv_axpy_f32_avx2(dots, wqd, pColT + (size_t)d * (size_t)totalP, totalP);
+        int32_t p0 = 0;
+        for (; p0 + 63 < pStride; p0 += 64) {
+            __m256 a0 = _mm256_setzero_ps();
+            __m256 a1 = _mm256_setzero_ps();
+            __m256 a2 = _mm256_setzero_ps();
+            __m256 a3 = _mm256_setzero_ps();
+            __m256 a4 = _mm256_setzero_ps();
+            __m256 a5 = _mm256_setzero_ps();
+            __m256 a6 = _mm256_setzero_ps();
+            __m256 a7 = _mm256_setzero_ps();
+            for (int32_t k = 0; k < nz; k++) {
+                __m256 vw = _mm256_set1_ps(nzVal[k]);
+                const float* __restrict__ col = pColT + (size_t)nzIdx[k] * (size_t)pStride + p0;
+                a0 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 0), a0);
+                a1 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 8), a1);
+                a2 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 16), a2);
+                a3 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 24), a3);
+                a4 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 32), a4);
+                a5 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 40), a5);
+                a6 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 48), a6);
+                a7 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 56), a7);
             }
+            _mm256_storeu_ps(dots + p0 + 0, a0);
+            _mm256_storeu_ps(dots + p0 + 8, a1);
+            _mm256_storeu_ps(dots + p0 + 16, a2);
+            _mm256_storeu_ps(dots + p0 + 24, a3);
+            _mm256_storeu_ps(dots + p0 + 32, a4);
+            _mm256_storeu_ps(dots + p0 + 40, a5);
+            _mm256_storeu_ps(dots + p0 + 48, a6);
+            _mm256_storeu_ps(dots + p0 + 56, a7);
         }
-        float invDA = (float)(1.0 / sqrt(da));
+        for (; p0 + 31 < pStride; p0 += 32) {
+            __m256 a0 = _mm256_setzero_ps();
+            __m256 a1 = _mm256_setzero_ps();
+            __m256 a2 = _mm256_setzero_ps();
+            __m256 a3 = _mm256_setzero_ps();
+            for (int32_t k = 0; k < nz; k++) {
+                __m256 vw = _mm256_set1_ps(nzVal[k]);
+                const float* __restrict__ col = pColT + (size_t)nzIdx[k] * (size_t)pStride + p0;
+                a0 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 0), a0);
+                a1 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 8), a1);
+                a2 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 16), a2);
+                a3 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col + 24), a3);
+            }
+            _mm256_storeu_ps(dots + p0 + 0, a0);
+            _mm256_storeu_ps(dots + p0 + 8, a1);
+            _mm256_storeu_ps(dots + p0 + 16, a2);
+            _mm256_storeu_ps(dots + p0 + 24, a3);
+        }
+        for (; p0 + 7 < pStride; p0 += 8) {
+            __m256 a0 = _mm256_setzero_ps();
+            for (int32_t k = 0; k < nz; k++) {
+                __m256 vw = _mm256_set1_ps(nzVal[k]);
+                const float* __restrict__ col = pColT + (size_t)nzIdx[k] * (size_t)pStride + p0;
+                a0 = _mm256_fmadd_ps(vw, _mm256_loadu_ps(col), a0);
+            }
+            _mm256_storeu_ps(dots + p0, a0);
+        }
+        for (; p0 < totalP; p0++) {
+            float s = 0.0f;
+            for (int32_t k = 0; k < nz; k++) {
+                s += nzVal[k] * pColT[(size_t)nzIdx[k] * (size_t)pStride + p0];
+            }
+            dots[p0] = s;
+        }
+
+        float invDA = (float)(1.0 / sv_sqrtd_avx2(da));
         const float* __restrict__ invNorms = ctx->protoInvNorm + (size_t)activeMask * (size_t)totalP;
         const int32_t* __restrict__ cOff = ctx->classProtoOff;
         for (int32_t c = 0; c < numC; c++) {
@@ -916,24 +1562,13 @@ static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2(
         float v = (maxSim - 0.55f) / 0.45f;
         outProtoProb[0] = v > 0.0f ? v : 0.0f;
     } else {
-        float sumProto = 0.0f;
-        for (int32_t c = 0; c < numC; c++) {
-            float e = sv_fast_expf((outProtoSim[c] - maxSim) * invPTemp);
-            outProtoProb[c] = e;
-            sumProto += e;
-        }
-        if (sumProto > 0.0f) {
-            float invSum = 1.0f / sumProto;
-            for (int32_t c = 0; c < numC; c++) {
-                outProtoProb[c] *= invSum;
-            }
-        }
+        sv_softmax_avx2(outProtoSim, maxSim, invPTemp, numC, outProtoProb);
     }
 
     float metricMaxSim = -1.0f;
     if (ctx->headMode >= 2 && ctx->mlpOut > 0) {
         float x[256];
-        sv_prepare_mlp_input(x, rawIn, u, ctx->dimKind, D, ctx->spaceKind);
+        sv_prepare_mlp_input_avx2(x, rawIn, u, ctx->dimKind, D, ctx->spaceKind);
         int32_t mlpOut = ctx->mlpOut;
         int32_t usableD = D < ctx->mlpInDim ? D : ctx->mlpInDim;
         float logits[64];
@@ -941,14 +1576,14 @@ static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2(
         if (ctx->headMode == 2) {
             int32_t H = ctx->v2H;
             float hidden[192];
-            memcpy(hidden, ctx->v2B1, (size_t)H * sizeof(float));
+            for (int32_t h = 0; h < H; h++) hidden[h] = ctx->v2B1[h];
             const float* __restrict__ w1t = ctx->v2W1T;
             for (int32_t d = 0; d < usableD; d++) {
                 float xd = x[d];
                 if (xd == 0.0f) continue;
                 sv_axpy_f32_avx2(hidden, xd, w1t + (size_t)d * (size_t)H, H);
             }
-            memcpy(logits, ctx->v2B2, (size_t)mlpOut * sizeof(float));
+            for (int32_t c = 0; c < mlpOut; c++) logits[c] = ctx->v2B2[c];
             const float* __restrict__ w2t = ctx->v2W2T;
             for (int32_t h = 0; h < H; h++) {
                 float hh = hidden[h];
@@ -958,11 +1593,15 @@ static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2(
         } else {
             metricMaxSim = sv_v3_forward_single_avx2(
                 x, ctx->mlpInDim, usableD,
-                ctx->v3Rank, ctx->v3H1, ctx->v3H2, mlpOut, ctx->v3SubK,
+                ctx->v3Rank, ctx->v3RankPad > 0 ? ctx->v3RankPad : ctx->v3Rank,
+                ctx->v3H1, ctx->v3H1Pad > 0 ? ctx->v3H1Pad : ctx->v3H1,
+                ctx->v3H2, ctx->v3H2Pad > 0 ? ctx->v3H2Pad : ctx->v3H2,
+                mlpOut, ctx->v3SubK,
                 ctx->v3CosScale, ctx->v3CosAlpha,
                 ctx->v3CrossV, ctx->v3CrossVT, ctx->v3CrossU, ctx->v3CrossB,
                 ctx->v3W1, ctx->v3W1T, ctx->v3B1, ctx->v3W2, ctx->v3W2T, ctx->v3B2,
                 ctx->v3W3, ctx->v3B3, ctx->v3SubUnit,
+                nzIdx, nzVal,
                 logits
             );
         }
@@ -972,27 +1611,12 @@ static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2(
         float invMTemp = ctx->mlpTemp > 0.05f ? (1.0f / ctx->mlpTemp) : 1.0f;
         float maxL = -1e30f;
         for (int32_t c = 0; c < mlpOut; c++) {
-            logits[c] *= invMTemp;
             if (logits[c] > maxL) maxL = logits[c];
         }
-        float sumExp = 0.0f;
-        for (int32_t c = 0; c < mlpOut; c++) {
-            float e = sv_fast_expf(logits[c] - maxL);
-            outMLPProb[c] = e;
-            sumExp += e;
-        }
-        if (sumExp > 0.0f) {
-            float invSum = 1.0f / sumExp;
-            for (int32_t c = 0; c < mlpOut; c++) {
-                outMLPProb[c] *= invSum;
-            }
-        }
+        sv_softmax_avx2(logits, maxL, invMTemp, mlpOut, outMLPProb);
     }
 
-    outMeta->maxSim = maxSim;
-    outMeta->maxProtoClass = maxProtoClass;
-    outMeta->metricMaxSim = metricMaxSim;
-    outMeta->activeMask = activeMask;
+    sv_finalize_verdict_avx2(ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass, metricMaxSim, activeMask, outMeta);
 }
 #endif
 
@@ -1007,7 +1631,8 @@ void sv_predict_fused(
 ) {
 #if SV_HAVE_X86_RUNTIME_AVX2
     if (sv_cpu_has_avx2_fma()) {
-        sv_predict_fused_avx2(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta);
+        float dots[1024];
+        sv_predict_fused_avx2_work(ctx, rawIn, dots, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta);
         return;
     }
 #endif
@@ -1020,7 +1645,7 @@ void sv_predict_fused_scratch(
 ) {
 #if SV_HAVE_X86_RUNTIME_AVX2
     if (sv_cpu_has_avx2_fma()) {
-        sv_predict_fused_avx2(ctx, sc->rawIn, sc->outProtoSim, sc->outBestProto, sc->outProtoProb, sc->outMLPProb, &sc->outMeta);
+        sv_predict_fused_avx2_work(ctx, sc->rawIn, sc->dots, sc->outProtoSim, sc->outBestProto, sc->outProtoProb, sc->outMLPProb, &sc->outMeta);
         return;
     }
 #endif
@@ -1055,7 +1680,7 @@ SV_ALWAYS_INLINE void sv_v3_forward_batch_impl(
     for (int32_t i = 0; i < N; i++) {
         const float* __restrict__ xi = X + (size_t)i * (size_t)D;
         sv_v3_forward_single(
-            xi, D, D, R, H1, H2, C, SubK, cosScale, cosAlpha,
+            xi, D, D, R, R, H1, H1, H2, H2, C, SubK, cosScale, cosAlpha,
             crossV, NULL, crossU, crossB, W1, NULL, B1, W2, NULL, B2, W3, B3, subUnit, logits
         );
         float* __restrict__ dst = outProbs + (size_t)i * (size_t)C;

@@ -12,16 +12,20 @@ typedef struct {
     int32_t D;              // 64, 128, or 256
     int32_t numC;           // Number of classes (<= 64 on fast path)
     int32_t totalProtos;    // Total flattened prototypes across all classes
+    int32_t protoStride;    // align8(totalProtos) for aligned SIMD loads with zero tail
     int32_t spaceKind;      // 1=Payload, 2=Flow, 3=Wire
     float protoTemp;
     float mlpTemp;
+    float neuralWeight;     // 0.78 for v3, 0.72 for v2, 0.0 for proto-only
 
     const float* featureWeights;  // [D]
     const float* intraWeights;    // [D] dimIntraBlockWeight(d) for exact TierUnitInto parity
-    const float* protoColT;       // [D * totalProtos] (row d, col p)
+    const float* protoColT;       // [D * protoStride] (row d, col p, zero-padded to protoStride)
     const float* protoInvNorm;    // [16 * totalProtos] flattened; mask*totalProtos offset
     const int32_t* classProtoOff; // [numC + 1]
     const uint8_t* dimKind;       // [D]: 0=whitebox, 1=greybox, 2=opaque
+    const uint8_t* classTrainedMLP; // [numC]: 1 if class was trained in neural head
+    const uint8_t* classIsAttack;   // [numC]: 1 if class is an attack family
 
     // Head mode: 0 = proto-only, 2 = v2 2-layer ReLU MLP, 3 = v3 DCN-v2 Cross + 2-Layer ResSiLU + Sub-Center Cosine
     int32_t headMode;
@@ -37,33 +41,37 @@ typedef struct {
 
     // v3 Deep Residual Cross + Sub-Center Metric pointers (when headMode == 3)
     int32_t v3Rank;       // Low-rank DCN-v2 cross rank R (e.g. 16)
+    int32_t v3RankPad;    // align8(v3Rank)
     int32_t v3H1;         // Hidden layer 1 (e.g. 96)
+    int32_t v3H1Pad;      // align8(v3H1)
     int32_t v3H2;         // Hidden layer 2 / metric dim (e.g. 64)
+    int32_t v3H2Pad;      // align8(v3H2)
     int32_t v3SubK;       // Sub-centers per class (e.g. 3)
     float v3CosScale;     // Cosine logit scale (e.g. 12.0)
     float v3CosAlpha;     // Weight of cosine metric logits vs linear logits (e.g. 0.35)
     const float* v3CrossV;   // [R * mlpInDim]
-    const float* v3CrossVT;  // [mlpInDim * R] transposed for contiguous SIMD SAXPY
-    const float* v3CrossU;   // [mlpInDim * R]
+    const float* v3CrossVT;  // [mlpInDim * v3RankPad] transposed & zero-padded for SIMD
+    const float* v3CrossU;   // [mlpInDim * v3RankPad] zero-padded per row
     const float* v3CrossB;   // [mlpInDim]
     const float* v3W1;       // [H1 * mlpInDim]
-    const float* v3W1T;      // [mlpInDim * H1] transposed for contiguous SIMD SAXPY
-    const float* v3B1;       // [H1]
+    const float* v3W1T;      // [mlpInDim * v3H1Pad] transposed & zero-padded for SIMD
+    const float* v3B1;       // [v3H1Pad]
     const float* v3W2;       // [H2 * H1]
-    const float* v3W2T;      // [H1 * H2] transposed for contiguous SIMD SAXPY
-    const float* v3B2;       // [H2]
-    const float* v3W3;       // [mlpOut * H2]
+    const float* v3W2T;      // [H1 * v3H2Pad] transposed & zero-padded for SIMD
+    const float* v3B2;       // [v3H2Pad]
+    const float* v3W3;       // [mlpOut * v3H2Pad]
     const float* v3B3;       // [mlpOut]
-    const float* v3SubUnit;  // [mlpOut * v3SubK * H2] (row-normalized unit sub-centers)
+    const float* v3SubUnit;  // [mlpOut * v3SubK * v3H2Pad] (row-normalized unit sub-centers)
 
     // Optional Matryoshka Oblivious GBDT residual forest + Neyman-Pearson class bias
     int32_t treeCount;
     int32_t treeDepth;
     int32_t treeClasses;
+    int32_t treeClassStride;     // align8(treeClasses) for aligned zero-tail SIMD adds
     const uint16_t* treeFeatIdx; // [treeCount * treeDepth]
     const float* treeThresholds; // [treeCount * treeDepth]
-    const float* treeLeafValues; // [treeCount * (1 << treeDepth) * treeClasses]
-    const float* classBias;      // [mlpOut] or NULL
+    const float* treeLeafValues; // [treeCount * (1 << treeDepth) * treeClassStride]
+    const float* classBias;      // [align8(mlpOut)] or NULL
 } sv_infer_ctx_t;
 
 typedef struct {
@@ -71,6 +79,13 @@ typedef struct {
     int32_t maxProtoClass;
     float metricMaxSim;
     int32_t activeMask;
+    int32_t winIdx;
+    float winScore;
+    float winSim;
+    int32_t bestBenignIdx;
+    float bestBenignScore;
+    float bestBenignSim;
+    float atkMass;
 } sv_infer_out_t;
 
 typedef struct {
@@ -80,7 +95,10 @@ typedef struct {
     float outProtoProb[64];
     float outMLPProb[64];
     sv_infer_out_t outMeta;
+    float dots[1024];
 } sv_infer_scratch_t;
+
+void sv_nn_init_cpu(void);
 
 void sv_predict_fused(
     const sv_infer_ctx_t* ctx,

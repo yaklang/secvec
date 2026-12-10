@@ -1371,11 +1371,166 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 	return m.predictSliceCoreMode(rawIn, withExplain, true)
 }
 
+func (m *Model) predictFastViaC(rawIn []float32, D int) Prediction {
+	v := m.cFast.runCFusedFastVerdict(rawIn, D)
+	numC := len(m.Classes)
+	evalLen := minInt(len(rawIn), D)
+	raw := rawIn[:evalLen]
+
+	var maxPrim, maxSupp, structAnom float32
+	if m.Space == SpacePayload {
+		for i := DimPrimSQLDML; i <= DimPrimPromptInj && i < evalLen; i++ {
+			if raw[i] > maxPrim {
+				maxPrim = raw[i]
+			}
+		}
+		if DimReconScannerSignal < evalLen && raw[DimReconScannerSignal] > maxPrim {
+			maxPrim = raw[DimReconScannerSignal]
+		}
+		if DimCrawlerBotSignal < evalLen && raw[DimCrawlerBotSignal] > maxSupp {
+			maxSupp = raw[DimCrawlerBotSignal]
+		}
+		if DimBenignConfigSysSignal < evalLen && raw[DimBenignConfigSysSignal] > maxSupp {
+			maxSupp = raw[DimBenignConfigSysSignal]
+		}
+		if D >= DimPVec2x {
+			for i := Dim2xSubSQLiUnionStack; i <= Dim2xSubURLAuthorityRisk && i < evalLen; i++ {
+				if i <= Dim2xFormatProtoAnomaly || i >= Dim2xMultiPrimConfirm {
+					if raw[i] > maxPrim {
+						maxPrim = raw[i]
+					}
+				} else if raw[i] > maxSupp {
+					maxSupp = raw[i]
+				}
+			}
+		}
+		for _, sd := range [4]int{DimBinaryCtrlRatio, DimQuoteImbalance, DimWeirdWhitespace, DimCommentNullSignal} {
+			if sd < evalLen && raw[sd] > structAnom {
+				structAnom = raw[sd]
+			}
+		}
+		if DimNestedEncodeDepth < evalLen && raw[DimNestedEncodeDepth] >= 0.55 && raw[DimNestedEncodeDepth] > structAnom {
+			structAnom = raw[DimNestedEncodeDepth]
+		}
+	}
+
+	hasDocOrCodeSupp := (DimCrawlerBotSignal < evalLen && raw[DimCrawlerBotSignal] >= 0.75) ||
+		(DimBenignConfigSysSignal < evalLen && raw[DimBenignConfigSysSignal] >= 0.85) ||
+		(evalLen >= DimPVec2x &&
+			(raw[Dim2xSuppressArticleHTML] >= 0.75 || raw[Dim2xSuppressProse] >= 0.85 ||
+				raw[Dim2xSuppressMinifiedJS] >= 0.75 || raw[Dim2xSuppressSourceCode] >= 0.75))
+
+	winIdx := v.winIdx
+	winSim := v.winSim
+	conf := v.winScore
+	atkMass := v.atkMass
+	maxSim := v.maxSim
+	metricMaxSim := v.metricMaxSim
+
+	fellBackToBenign := false
+	if m.Space == SpacePayload && m.Classes[winIdx].Meta.IsAttack && m.Classes[winIdx].TrainedMLP {
+		noEnc := DimNestedEncodeDepth >= evalLen || raw[DimNestedEncodeDepth] < 0.35
+		if (hasDocOrCodeSupp && (atkMass < 0.55 || (maxPrim < 0.15 && atkMass < 0.75))) ||
+			(maxPrim < 0.08 && structAnom < 0.35 && noEnc && atkMass < 0.78) ||
+			(maxPrim < 0.12 && structAnom < 0.45 && atkMass < 0.52) {
+			if v.bestBenignIdx >= 0 {
+				winIdx = v.bestBenignIdx
+				winSim = v.bestBenignSim
+				conf = v.bestBenignScore
+				fellBackToBenign = true
+			}
+		}
+	}
+
+	winEntry := m.Classes[winIdx]
+	if fellBackToBenign && 1.0-atkMass > float64(conf) {
+		conf = float32(1.0 - atkMass)
+	}
+	oodFloor := m.OODMinSim
+	if oodFloor <= 0 {
+		oodFloor = 0.48
+	}
+	isOOD := maxSim < oodFloor
+
+	abstained := false
+	if m.Space == SpacePayload && numC >= 10 && maxPrim < 0.15 && maxSupp < 0.35 {
+		if isOOD {
+			abstained = true
+		} else if winEntry.TrainedMLP && D >= 7 {
+			getRaw := func(idx int) float32 {
+				if idx < evalLen {
+					return raw[idx]
+				}
+				return 0
+			}
+			noMorphAnchor := getRaw(DimNumericPurity) < 0.45 && getRaw(DimAlphaIdentPurity) < 0.45 &&
+				getRaw(DimHashLike) < 0.45 && getRaw(DimB64JWTLike) < 0.45 &&
+				getRaw(DimStructuredLike) < 0.45 && getRaw(DimURIPathLike) < 0.45 &&
+				getRaw(DimNaturalTextLike) < 0.45
+			farMetric := metricMaxSim >= 0 && metricMaxSim < 0.52 && maxSim < 0.75 && conf < 0.58
+			farProto := maxSim < 0.64 && conf < 0.56
+			if noMorphAnchor && (farProto || farMetric) {
+				abstained = true
+				isOOD = true
+			}
+		}
+	}
+
+	if isOOD {
+		scale := clamp01(float64(maxSim) / float64(oodFloor))
+		conf *= scale
+		atkMass *= float64(scale)
+	}
+
+	if abstained {
+		unkMeta := LookupClassMeta(ClassUnknownUnclassified)
+		return Prediction{
+			Label:           unkMeta.Name,
+			CNName:          unkMeta.CNName,
+			CNDescription:   unkMeta.CNDescription,
+			Meta:            unkMeta,
+			Confidence:      conf,
+			AttackProb:      clamp01(atkMass),
+			ProtoSimilarity: maxSim,
+			EvaluatedDim:    evalLen,
+			IsAttack:        false,
+			IsOOD:           true,
+			Tier:            TierBenign,
+		}
+	}
+
+	isAttack := winEntry.Meta.IsAttack && !isOOD
+	pred := Prediction{
+		Label:           winEntry.Meta.Name,
+		CNName:          winEntry.Meta.CNName,
+		CNDescription:   winEntry.Meta.CNDescription,
+		Meta:            winEntry.Meta,
+		Confidence:      conf,
+		AttackProb:      clamp01(atkMass),
+		ProtoSimilarity: winSim,
+		EvaluatedDim:    evalLen,
+		IsAttack:        isAttack,
+		IsOOD:           isOOD,
+	}
+	if isAttack {
+		pred.CWE = winEntry.Meta.CWE
+		pred.AttackID = winEntry.Meta.AttackID
+		pred.AttackTactic = winEntry.Meta.AttackTactic
+	}
+	pred.Credibility = pred.AlertCredibility()
+	pred.Tier = pred.TriageTier()
+	return pred
+}
+
 func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bool) Prediction {
 	if m == nil || len(m.Classes) == 0 || len(rawIn) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}
 	D := m.effectiveDim()
+	numC := len(m.Classes)
+	if !withExplain && allowCFast && hasCFastNN && m.cFast != nil && numC > 1 && numC <= 64 && len(m.Allowlist) == 0 {
+		return m.predictFastViaC(rawIn, D)
+	}
 	var sRaw [DimPVec4x]float32
 	raw := sRaw[:D]
 	if len(rawIn) >= D {
@@ -1383,8 +1538,6 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 	} else {
 		copy(raw, rawIn)
 	}
-
-	numC := len(m.Classes)
 	var sProtoSim [64]float32
 	var sBestIdx [64]int
 	var sProtoProb [64]float64
