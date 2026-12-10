@@ -810,8 +810,10 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"win.ini", "boot.ini", "c:\\windows", "c:/windows", "php.ini", "my.cnf", "httpd.conf", "nginx.conf",
 		"\\::1\\", "\\127.0.0.1\\", "\\c$\\", "\\admin$\\", "ntuser.dat", "inetsrv\\metabase", "inetsrv/metabase",
 		"system32\\drivers\\etc", "system32/drivers/etc", "web.xml", "web.config", "web-inf/", "meta-inf/",
-		"/.env", "/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg",
-		"id_rsa", "authorized_keys", ".bash_history",
+		"/.env", "/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg", "/.git-credentials",
+		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts", ".bash_history",
+		"/.aws/", "/.config/gcloud/", "/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
+		"/server.key", "/localhost.key", "/actuator/env", "/actuator/heapdump", "/actuator/configprops",
 		"wp-config.php", "application.properties", "meta-data/"))
 
 	opSSRFTarget := b.Cat(CatEventProto, ragel.Alt(
@@ -1672,7 +1674,10 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.docSlugCritTarget, ciLitGroupNoGate(b,
 		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/proc/self",
 		"win.ini", "boot.ini", "system32", "/.env",
-		"/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg", "id_rsa", "authorized_keys",
+		"/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg", "/.git-credentials",
+		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts",
+		"/.aws/", "/.config/gcloud/", "/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
+		"/server.key", "/localhost.key", "/actuator/env", "/actuator/heapdump", "/actuator/configprops",
 		".bash_history", "wp-config.php", "meta-data/", "web-inf/",
 	))
 	b.RuleFlag(f.docConfigSlug, ciLitGroupNoGate(b,

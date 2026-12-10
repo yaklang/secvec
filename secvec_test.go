@@ -2348,6 +2348,28 @@ func TestV0210WCPFalsePositiveAndLog4ShellRegressionGuards(t *testing.T) {
 		{"benign_bare_0000_version", false, `0.0.0.0`},
 		{"benign_proto_rel_gif", false, `//www.shutterfly.com/application/log.gif`},
 		{"benign_jsonld_com_au", false, `{"@context":"https://schema.org","@type":"Product","url":"https://shop.example.com.au/item/1"}`},
+		// v0.2.10 WCP corpus-optimization guards (6 previously missing benign web distributions)
+		{"benign_wcp_adobe_pers_cookie", false, `s_pers=%20s_vnum%3D1730419200795%2526vn%253D1%7C1730419200795%3B%20s_invisit%3Dtrue%7C1728353211000%3B%20s_nr%3D1728351411482-New%7C1759887411482%3B`},
+		{"benign_wcp_adobe_dynvar_c11", false, `D%3Dc11`},
+		{"benign_wcp_adobe_dynvar_v75", false, `D%3Dv75`},
+		{"benign_wcp_crqs_pipe_backtick", false, "t|1`s|1`l|en_US`c|USD`v|2`p|home"},
+		{"benign_wcp_css_media_encoded", false, `(min-width%3A%201024px)%20and%20(max-width%3A%201439px)`},
+		{"benign_wcp_css_media_decoded", false, `(min-width: 1024px) and (max-width: 1439px)`},
+		{"benign_wcp_shopify_or_search", false, `(tag:summer OR tag:sale) AND vendor:"Acme Co"`},
+		// v0.2.10 live production secret-file & cloud credential probes (must detect)
+		{"live_ssh_id_ed25519", true, `/.ssh/id_ed25519`},
+		{"live_ssh_id_dsa", true, `/.ssh/id_dsa`},
+		{"live_aws_ecs_creds", true, `/.aws/ecs-task-credentials.json`},
+		{"live_gcloud_access_tokens", true, `/.config/gcloud/access_tokens.db`},
+		{"live_git_credentials", true, `/.git-credentials`},
+		{"live_config_secrets_yml", true, `/config/secrets.yml`},
+		{"live_config_database_yml", true, `/config/database.yml`},
+		{"live_parameters_yml", true, `/parameters.yml`},
+		{"live_server_tls_key", true, `/server.key`},
+		{"live_actuator_env", true, `/actuator/env`},
+		// Contrastive real attacks must stay strongly detected despite benign WCP additions
+		{"contrast_real_crlf_set_cookie", true, `foo%0d%0aSet-Cookie:%20admin=1`},
+		{"contrast_real_double_enc_xss", true, `%253Cscript%253Ealert(1)%253C%252Fscript%253E`},
 	}
 
 	for _, tc := range cases {
