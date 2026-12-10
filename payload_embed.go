@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"math"
+	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -568,11 +569,14 @@ func evaluateSegmentVector(
 	}
 
 	if reuseCleanSummary {
+		skipAll := (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
 		_, _ = eng.prog.ScanStream(seg, initCtx, ragel.StreamOptions{
-			CollectMorphology:   true,
-			RoleLUT:             &syntaxRoleLUT,
-			EnableWindowEntropy: true,
-			EnableSketch12:      true,
+			CollectMorphology:     true,
+			RoleLUT:               &syntaxRoleLUT,
+			EnableWindowEntropy:   true,
+			EnableSketch12:        true,
+			SkipSubMachines:       skipAll,
+			SkipLegacyMaterialize: true,
 		}, ws.sc)
 		ws.cv.reset()
 	} else {
@@ -614,46 +618,61 @@ func evaluateSegmentVector(
 	}
 
 	// Copy Ragel chain & bigram results onto local fixed arrays BEFORE any needle-focus scan
+	useUnfenced := profile != SensitivityStrict && (authenticFencedDoc || profile == SensitivityCodeAndDocSafe)
 	const maxChains = 64
-	var scoreStrict [maxChains]float32
-	var scoreUnf [maxChains]float32
+	var chainScores [maxChains]float32
 	var mergedBigram [ragel.MaxCategories][ragel.MaxCategories]uint16
+	var bg *[ragel.MaxCategories][ragel.MaxCategories]uint16
 
 	hasDec := ws.cv.hasDecoded
 	hasB64 := ws.cv.b64Len > 0
 	zeroChains := reuseCleanSummary || outSum.zeroChainHits
 	if !zeroChains {
 		numC := eng.prog.NumChains()
-		for c := 0; c < numC && c < maxChains; c++ {
-			cid := ragel.ChainID(c)
-			scoreStrict[c] = chainActivationScore(ws.sc, hasDec, hasB64, cid, false)
-			scoreUnf[c] = chainActivationScore(ws.sc, hasDec, hasB64, cid, true)
+		activeMask := ws.sc.TrackActiveChainMask(ragel.TrackRaw)
+		if hasDec {
+			activeMask |= ws.sc.TrackActiveChainMask(ragel.TrackDecoded)
+		}
+		if hasB64 {
+			activeMask |= ws.sc.TrackActiveChainMask(ragel.TrackBase64)
+		}
+		if numC < maxChains {
+			activeMask &= (uint64(1) << numC) - 1
+		}
+		for activeMask != 0 {
+			c := bits.TrailingZeros64(activeMask)
+			activeMask &= activeMask - 1
+			if c >= numC || c >= maxChains {
+				break
+			}
+			chainScores[c] = chainActivationScore(ws.sc, hasDec, hasB64, ragel.ChainID(c), useUnfenced)
 		}
 		rawBG := ws.sc.TrackBigram(ragel.TrackRaw)
-		var decBG *[ragel.MaxCategories][ragel.MaxCategories]uint16
-		if hasDec {
-			decBG = ws.sc.TrackBigram(ragel.TrackDecoded)
-		}
-		for r := 0; r < NumOperatorCats; r++ {
-			for col := 0; col < NumOperatorCats; col++ {
-				var v uint16
-				if rawBG != nil {
-					v = rawBG[r][col]
+		if !hasDec {
+			bg = rawBG
+		} else {
+			decBG := ws.sc.TrackBigram(ragel.TrackDecoded)
+			for r := 0; r < NumOperatorCats; r++ {
+				for col := 0; col < NumOperatorCats; col++ {
+					var v uint16
+					if rawBG != nil {
+						v = rawBG[r][col]
+					}
+					if decBG != nil && decBG[r][col] > v {
+						v = decBG[r][col]
+					}
+					mergedBigram[r][col] = v
 				}
-				if decBG != nil && decBG[r][col] > v {
-					v = decBG[r][col]
-				}
-				mergedBigram[r][col] = v
 			}
+			bg = &mergedBigram
 		}
 	}
+	if bg == nil {
+		bg = &mergedBigram
+	}
 
-	useUnfenced := profile != SensitivityStrict && (authenticFencedDoc || profile == SensitivityCodeAndDocSafe)
 	getChain := func(id ragel.ChainID) float32 {
-		if useUnfenced {
-			return scoreUnf[id]
-		}
-		return scoreStrict[id]
+		return chainScores[id]
 	}
 
 	preFocusJavaSerMagic := ws.sc.HasFlag(eng.flags.javaSerMagic)
@@ -661,13 +680,14 @@ func evaluateSegmentVector(
 	if len(morphSrc) < len(seg) {
 		// Re-run ScanStream strictly on the localized needle slice without altering ws.cv
 		_, _ = eng.prog.ScanStream(morphSrc, 0, ragel.StreamOptions{
-			EnableInlineDecode:  hasDec,
-			MaxDecodeBytes:      8192,
-			EnableBase64Peek:    hasB64,
-			CollectMorphology:   true,
-			RoleLUT:             &syntaxRoleLUT,
-			EnableWindowEntropy: true,
-			EnableSketch12:      true,
+			EnableInlineDecode:    hasDec,
+			MaxDecodeBytes:        8192,
+			EnableBase64Peek:      hasB64,
+			CollectMorphology:     true,
+			RoleLUT:               &syntaxRoleLUT,
+			EnableWindowEntropy:   true,
+			EnableSketch12:        true,
+			SkipLegacyMaterialize: true,
 		}, ws.sc)
 	}
 
@@ -894,12 +914,12 @@ func evaluateSegmentVector(
 	}
 
 	// Bigram 2nd-order operator transition bonuses
-	sqlBigram := float64(mergedBigram[CatQuoteDelim][CatLogicComp]+mergedBigram[CatLogicComp][CatSQLVerb]+
-		mergedBigram[CatQuoteDelim][CatSQLVerb]+mergedBigram[CatSQLVerb][CatSQLVerb]+
-		mergedBigram[CatSQLVerb][CatSQLFuncSys]+mergedBigram[CatEncodeComment][CatSQLVerb]) * 0.08
-	xssBigram := float64(mergedBigram[CatMarkupTag][CatEventProto]+mergedBigram[CatEventProto][CatJSCodeStruct]+
-		mergedBigram[CatMarkupTag][CatJSCodeStruct]+mergedBigram[CatQuoteDelim][CatMarkupTag]) * 0.08
-	cmdBigram := float64(mergedBigram[CatShellMetaBin][CatShellMetaBin]+mergedBigram[CatQuoteDelim][CatShellMetaBin]) * 0.08
+	sqlBigram := float64(bg[CatQuoteDelim][CatLogicComp]+bg[CatLogicComp][CatSQLVerb]+
+		bg[CatQuoteDelim][CatSQLVerb]+bg[CatSQLVerb][CatSQLVerb]+
+		bg[CatSQLVerb][CatSQLFuncSys]+bg[CatEncodeComment][CatSQLVerb]) * 0.08
+	xssBigram := float64(bg[CatMarkupTag][CatEventProto]+bg[CatEventProto][CatJSCodeStruct]+
+		bg[CatMarkupTag][CatJSCodeStruct]+bg[CatQuoteDelim][CatMarkupTag]) * 0.08
+	cmdBigram := float64(bg[CatShellMetaBin][CatShellMetaBin]+bg[CatQuoteDelim][CatShellMetaBin]) * 0.08
 
 	// 24: prim_sql_dml & 64: sub_sqli_union_stack
 	unionScore := maxF32(getChain(ids.sqlUnionCore), getChain(ids.sqlUnionFrom))
@@ -1609,7 +1629,7 @@ func evaluateSegmentVector(
 	if n > 1 {
 		var bgPtr *[ragel.MaxCategories][ragel.MaxCategories]uint16
 		if !zeroChains {
-			bgPtr = &mergedBigram
+			bgPtr = bg
 		}
 		projectSyntaxSpectrum(&st.Trans, n-1, bgPtr, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
 	}
@@ -1649,13 +1669,60 @@ var hadamard36Masks = [TransitionDimCount]uint64{
 	0x2e747462d, 0x5ce868c5b, 0xb9d0518b7, 0x73a0e316d,
 }
 
-func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.MaxCategories][ragel.MaxCategories]uint16, dst []float32) {
-	invT := 1.0 / float64(maxInt(totalByteTrans, 1))
-	const meanUniform = 1.0 / 36.0
-	var centered [36]float64
+var hadamard36ColMask [36]uint8
+
+func init() {
 	for t := 0; t < 36; t++ {
-		centered[t] = float64(trans[t])*invT - meanUniform
+		var m uint8
+		bit := uint64(1) << uint(t)
+		for k := 0; k < TransitionDimCount; k++ {
+			if hadamard36Masks[k]&bit != 0 {
+				m |= uint8(1) << uint(k)
+			}
+		}
+		hadamard36ColMask[t] = m
 	}
+}
+
+func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.MaxCategories][ragel.MaxCategories]uint16, dst []float32) {
+	// Every row of hadamard36Masks has exactly 18 +1s and 18 -1s (zero-sum), so the
+	// -1/36 centering constant cancels identically:
+	//   sum_t s_{k,t} * (trans[t]/T - 1/36) == (2*sum_{t:s=+1} trans[t] - sum_t trans[t]) / T.
+	var sumPos [TransitionDimCount]int
+	sumAll := 0
+	for t := 0; t < 36; t++ {
+		c := trans[t]
+		if c == 0 {
+			continue
+		}
+		sumAll += c
+		m := hadamard36ColMask[t]
+		if m&0x01 != 0 {
+			sumPos[0] += c
+		}
+		if m&0x02 != 0 {
+			sumPos[1] += c
+		}
+		if m&0x04 != 0 {
+			sumPos[2] += c
+		}
+		if m&0x08 != 0 {
+			sumPos[3] += c
+		}
+		if m&0x10 != 0 {
+			sumPos[4] += c
+		}
+		if m&0x20 != 0 {
+			sumPos[5] += c
+		}
+		if m&0x40 != 0 {
+			sumPos[6] += c
+		}
+		if m&0x80 != 0 {
+			sumPos[7] += c
+		}
+	}
+	scale := 1.5 / float64(maxInt(totalByteTrans, 1))
 
 	var opTotal int
 	var nzIdx [NumOperatorCats * NumOperatorCats]uint8
@@ -1681,33 +1748,40 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 		}
 	}
 
+	if opTotal == 0 {
+		for k := 0; k < TransitionDimCount; k++ {
+			val := float64(2*sumPos[k]-sumAll) * scale
+			if val < -1 {
+				val = -1
+			} else if val > 1 {
+				val = 1
+			}
+			dst[k] = float32(val)
+		}
+		return
+	}
+
 	for k := 0; k < TransitionDimCount; k++ {
-		mask := hadamard36Masks[k]
-		var acc float64
-		for t := 0; t < 36; t++ {
-			if (mask>>uint(t))&1 != 0 {
-				acc += centered[t]
+		val := float64(2*sumPos[k]-sumAll) * scale
+		row := uint8(k + 1)
+		var opAcc float64
+		for j := 0; j < nNZ; j++ {
+			v := row & nzIdx[j]
+			v ^= v >> 2
+			v ^= v >> 1
+			if (v & 1) != 0 {
+				opAcc -= nzScaled[j]
 			} else {
-				acc -= centered[t]
+				opAcc += nzScaled[j]
 			}
 		}
-		val := acc * 1.5
-		if opTotal > 0 {
-			row := uint8(k + 1)
-			var opAcc float64
-			for j := 0; j < nNZ; j++ {
-				v := row & nzIdx[j]
-				v ^= v >> 2
-				v ^= v >> 1
-				if (v & 1) != 0 {
-					opAcc -= nzScaled[j]
-				} else {
-					opAcc += nzScaled[j]
-				}
-			}
-			val = 0.78*val + 0.35*opAcc
+		val = 0.78*val + 0.35*opAcc
+		if val < -1 {
+			val = -1
+		} else if val > 1 {
+			val = 1
 		}
-		dst[k] = float32(math.Max(-1, math.Min(1, val)))
+		dst[k] = float32(val)
 	}
 }
 
@@ -1719,7 +1793,11 @@ func IsBenignRegexOrRulePayload(s string) bool {
 	}
 	eng := getRulesEngine()
 	ws := eng.acquireWorkspace()
-	_, _ = eng.prog.ScanStream([]byte(s), 0, ragel.StreamOptions{}, ws.sc)
+	skip := (uint64(1) << eng.subs.configLog) | (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail) | (uint64(1) << eng.subs.docCtx)
+	_, _ = eng.prog.ScanStream([]byte(s), 0, ragel.StreamOptions{
+		SkipSubMachines:       skip,
+		SkipLegacyMaterialize: true,
+	}, ws.sc)
 	ok := ws.sc.TrackReg(ragel.TrackRaw, eng.regs.regexRuleScore) >= 80
 	eng.releaseWorkspace(ws)
 	return ok
@@ -1733,7 +1811,11 @@ func IsBenignConfigOrLogBlock(s string) bool {
 	}
 	eng := getRulesEngine()
 	ws := eng.acquireWorkspace()
-	_, _ = eng.prog.ScanStream([]byte(s), 0, ragel.StreamOptions{}, ws.sc)
+	skip := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail) | (uint64(1) << eng.subs.docCtx)
+	_, _ = eng.prog.ScanStream([]byte(s), 0, ragel.StreamOptions{
+		SkipSubMachines:       skip,
+		SkipLegacyMaterialize: true,
+	}, ws.sc)
 	ok := ws.sc.TrackReg(ragel.TrackRaw, eng.regs.cfgLogScore) >= 80
 	eng.releaseWorkspace(ws)
 	return ok

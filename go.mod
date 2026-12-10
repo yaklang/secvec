@@ -2,7 +2,7 @@ module github.com/yaklang/secvec
 
 go 1.22.12
 
-require github.com/yaklang/minirehs v0.1.3-0.20261210091331-649ee8dcad02
+require github.com/yaklang/minirehs v0.1.3-0.20261210104959-033791343467
 
 require (
 	github.com/VillanCh/go-pcre2-lite v0.1.6 // indirect

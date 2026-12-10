@@ -108,7 +108,6 @@ func (c *configLogTrackState) Reset() {
 	c.unescLive = false
 	c.escPend = false
 	c.hasJSONEsc = false
-	c.unescLexer.reset(4096)
 }
 
 func (c *configLogTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
@@ -267,11 +266,54 @@ type configLogCoreLexer struct {
 }
 
 func (l *configLogCoreLexer) reset(maxLen int) {
-	*l = configLogCoreLexer{
-		maxTrimLen:   maxLen,
-		lineEqPos:    -1,
-		lineColonPos: -1,
-	}
+	l.maxTrimLen = maxLen
+	l.leadDone = false
+	l.n = 0
+	l.firstByte = 0
+	l.lastByte = 0
+	l.dead = false
+	l.pendWSCnt = 0
+	l.pendOverflow = false
+	l.acState = 0
+	l.excluded = false
+	l.robotsUA = false
+	l.robotsDir = false
+	l.mdSub = false
+	l.sawDoubleNewline = false
+	l.prevWasNewline = false
+	l.anyHashHashLine = false
+	l.firstLineMDH1 = false
+	l.outerObjInit = 0
+	l.outerArrInit = 0
+	l.outerArrSemi = false
+	l.lastNonWSByte = 0
+	l.totalLines = 0
+	l.activeLines = 0
+	l.badLines = 0
+	l.logLines = 0
+	l.cfgLines = 0
+	l.spaceDirLines = 0
+	l.kvSummaryLines = 0
+	l.tableRows = 0
+	l.hasTableHeader = false
+	l.curlyDepth = 0
+	l.curLineLen = 0
+	l.lineTailLast = 0
+	l.lineAC = 0
+	l.lineMask64 = 0
+	l.lineMask48 = 0
+	l.lineMaskAll = 0
+	l.linePlusCnt = 0
+	l.linePipeCnt = 0
+	l.lineDashCnt = 0
+	l.lineSpaceCnt = 0
+	l.lineEqPos = -1
+	l.lineAmpSeen = false
+	l.lineColonPos = -1
+	l.lineColonAfter15 = false
+	l.lineInGap = false
+	l.lineMultiGap = 0
+	l.lineLowerSeen = false
 }
 
 func (l *configLogCoreLexer) trimLen() int {
@@ -333,6 +375,10 @@ func (l *configLogCoreLexer) stepTrimmed(b byte) {
 		return
 	}
 	l.n++
+	if l.n == 1 && b == '<' {
+		l.dead = true
+		return
+	}
 	if l.n > l.maxTrimLen {
 		l.dead = true
 		return

@@ -88,7 +88,7 @@ func (e *payloadRulesEngine) releaseHTTPWireScratch(sc *ragel.Scratch) {
 
 func (e *payloadRulesEngine) scanHTTPWireFlags(b []byte) *ragel.Scratch {
 	sc := acquirePoolHTTPWireScratch(e.httpWireProg, &e.httpWirePool)
-	_, _ = e.httpWireProg.ScanStream(b, 0, ragel.StreamOptions{}, sc)
+	_, _ = e.httpWireProg.ScanStream(b, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, sc)
 	return sc
 }
 

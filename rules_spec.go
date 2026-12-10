@@ -206,13 +206,21 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 			if nx < 0 {
 				nx = 0
 			}
-			ac.trans[row+ci] = uint16(nx)
+			v := uint16(nx)
+			if nodes[nx].o0 != 0 || nodes[nx].o1 != 0 {
+				v |= 0x8000
+			}
+			ac.trans[row+ci] = v
 		}
 	}
 	return ac
 }
 
 func (ac *miniMaskAC) step(state uint16, b byte) (uint16, uint64, uint64) {
-	nxt := ac.trans[(int(state)<<int(ac.alphaShift))|int(ac.alphaMap[b])]
+	raw := ac.trans[(int(state)<<int(ac.alphaShift))|int(ac.alphaMap[b])]
+	if raw < 0x8000 {
+		return raw, 0, 0
+	}
+	nxt := raw & 0x7fff
 	return nxt, ac.out0[nxt], ac.out1[nxt]
 }

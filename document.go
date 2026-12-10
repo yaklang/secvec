@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"math"
+	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -263,6 +264,53 @@ func AnalyzeDocumentTopN(raw []byte, profile SensitivityProfile, topN int) Docum
 // EmbedPayload2x(raw) is identical to EmbedPayloadWithProfile(raw, SensitivityBalanced),
 // and EmbedPayload(raw) is bit-identical to EmbedPayload2x(raw).ToPVec().
 func EmbedPayloadWithProfile(raw []byte, profile SensitivityProfile) PVec2x {
+	if len(raw) == 0 {
+		return PVec2x{}
+	}
+	if len(raw) <= defaultTargetSegmentBytes {
+		if len(raw) <= 64 {
+			if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
+				return embedFastCleanNumeric(raw)
+			}
+			if isStrictCleanUUIDOrHex(raw) {
+				return embedFastCleanUUIDOrHex(raw)
+			}
+		}
+		eng := getRulesEngine()
+		if len(raw) <= 23 && isStrictCleanAlphaIdent(raw, eng) {
+			return embedFastCleanAlphaIdent(raw)
+		}
+		ws := eng.acquireWorkspace()
+		spans, splitInfo := splitSegmentsInto(raw, defaultTargetSegmentBytes, ws.spans[:0])
+		if len(spans) == 1 {
+			ws.docOuterJSON = splitInfo.docOuterJSON
+			var sum segmentSummary
+			v2 := evaluateSegmentVector(eng, ws, raw, raw, spans[0], 0, profile, splitInfo.unclosedQ, splitInfo.bracketImb, true, false, &sum)
+			eng.releaseWorkspace(ws)
+			effAtk := sum.unfencedAtkScore
+			if profile == SensitivityStrict || (sum.unfencedProseByte < 48 && sum.fencedAtkScore > effAtk && profile != SensitivityCodeAndDocSafe) {
+				effAtk = sum.strictAtkScore
+			}
+			genre := classifySingleGenre(&v2, effAtk)
+			if genre != "attack" && profile != SensitivityStrict {
+				switch genre {
+				case "minified_js", "source_code", "tech_article":
+					dampBenignDocumentPrimitives(&v2)
+				case "prose":
+					hasStructAnomaly := v2[DimQuoteImbalance] >= 0.40 || v2[DimCommentNullSignal] >= 0.30 ||
+						v2[DimBracketNesting] >= 0.28 || v2[DimSymbolDensity] >= 0.11 || maxVecPrimitive(&v2) >= 0.35
+					if effAtk < 0.25 && !hasStructAnomaly && !sum.hardExploit && (sum.unfencedProseByte >= 64 || sum.docArticleSignal >= 0.38) {
+						dampBenignDocumentPrimitives(&v2)
+						if v2[Dim2xSuppressProse] < 0.90 {
+							v2[Dim2xSuppressProse] = 0.90
+						}
+					}
+				}
+			}
+			return v2
+		}
+		eng.releaseWorkspace(ws)
+	}
 	rep := analyzeDocumentInternal(raw, profile, false, DefaultTopNFindings)
 	return rep.AggregatedVec
 }
@@ -1224,6 +1272,16 @@ func maxScratchCatSum(sc *ragel.Scratch) int {
 }
 
 func hasAnyChainActivity(sc *ragel.Scratch, numChains int, hasDec, hasB64 bool) bool {
+	if numChains <= 64 {
+		m := sc.TrackActiveChainMask(ragel.TrackRaw)
+		if hasDec {
+			m |= sc.TrackActiveChainMask(ragel.TrackDecoded)
+		}
+		if hasB64 {
+			m |= sc.TrackActiveChainMask(ragel.TrackBase64)
+		}
+		return m != 0
+	}
 	for c := 0; c < numChains; c++ {
 		cid := ragel.ChainID(c)
 		if sc.TrackChainHits(ragel.TrackRaw, cid) > 0 || sc.TrackChainDepth(ragel.TrackRaw, cid) > 0 {
@@ -1320,11 +1378,19 @@ func evalStreamedSegment(
 		maxDec = 512
 		segIsEncFlood = true
 	}
+	// Multi-segment document triage never consumes regexDef or configLog TrackStates;
+	// for >512B segments, uriRedir and shortShellTail are also unused.
+	skipSubs := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
+	if len(seg) > 512 {
+		skipSubs |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+	}
 	opts := ragel.StreamOptions{
-		EnableInlineDecode: true,
-		MaxDecodeBytes:     maxDec,
-		EnableBase64Peek:   true,
-		CollectMorphology:  true,
+		EnableInlineDecode:    true,
+		MaxDecodeBytes:        maxDec,
+		EnableBase64Peek:      true,
+		CollectMorphology:     true,
+		SkipSubMachines:       skipSubs,
+		SkipLegacyMaterialize: true,
 	}
 	endCtx, segOpHits = scanSegmentWithOpts(eng, ws, seg, sp, initCtx, opts, out)
 
@@ -1344,14 +1410,20 @@ func evalStreamedSegment(
 // scanSegmentSummary runs a single-pass Ragel ScanStream on seg with full morphology,
 // window entropy, and 12-d sketch accumulation ready for evaluateSegmentVector.
 func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte, sp SegmentSpan, initCtx ragel.ContextFlag, out *segmentSummary) ragel.ContextFlag {
+	var skipSubs uint64
+	if len(seg) > 512 {
+		skipSubs |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+	}
 	opts := ragel.StreamOptions{
-		EnableInlineDecode:  true,
-		MaxDecodeBytes:      8192,
-		EnableBase64Peek:    true,
-		CollectMorphology:   true,
-		RoleLUT:             &syntaxRoleLUT,
-		EnableWindowEntropy: true,
-		EnableSketch12:      true,
+		EnableInlineDecode:    true,
+		MaxDecodeBytes:        8192,
+		EnableBase64Peek:      true,
+		CollectMorphology:     true,
+		RoleLUT:               &syntaxRoleLUT,
+		EnableWindowEntropy:   true,
+		EnableSketch12:        true,
+		SkipSubMachines:       skipSubs,
+		SkipLegacyMaterialize: true,
 	}
 	endCtx, _ := scanSegmentWithOpts(eng, ws, seg, sp, initCtx, opts, out)
 	return endCtx
@@ -1491,7 +1563,23 @@ func summarizeAttackChains(
 	flagNonFileDangerScheme := hasRawOrDecFlag(sc, hasDec, eng.flags.nonFileDangerScheme)
 	flagHighRiskFile := hasRawOrDecFlag(sc, hasDec, eng.flags.highRiskFile)
 
-	for c := 0; c < numAtkChains; c++ {
+	activeMask := sc.TrackActiveChainMask(ragel.TrackRaw)
+	if hasDec {
+		activeMask |= sc.TrackActiveChainMask(ragel.TrackDecoded)
+	}
+	if hasB64 {
+		activeMask |= sc.TrackActiveChainMask(ragel.TrackBase64)
+	}
+	if numAtkChains < 64 {
+		activeMask &= (uint64(1) << numAtkChains) - 1
+	}
+
+	for activeMask != 0 {
+		c := bits.TrailingZeros64(activeMask)
+		activeMask &= activeMask - 1
+		if c >= numAtkChains {
+			break
+		}
 		cid := ragel.ChainID(c)
 		rawStrictBase := chainActivationScore(sc, hasDec, hasB64, cid, false)
 		if rawStrictBase == 0 {
@@ -2499,35 +2587,34 @@ func evalTrackGenre(
 	}
 }
 
-func chainActivationScore(sc *ragel.Scratch, hasDec, hasB64 bool, cid ragel.ChainID, unfencedOnly bool) float32 {
-	scoreTrack := func(tk ragel.TrackKind, unf bool) float32 {
-		var hits uint16
-		var depth float32
-		if unf {
-			hits = sc.TrackUnfencedHits(tk, cid)
-			depth = sc.TrackUnfencedDepth(tk, cid)
-		} else {
-			hits = sc.TrackChainHits(tk, cid)
-			depth = sc.TrackChainDepth(tk, cid)
-		}
-		if hits > 0 {
-			return clamp01(0.80 + 0.12*float64(hits))
-		}
-		if depth > 0 {
-			// Multi-step partial progression (e.g. 2/3 = 0.67 -> 0.38)
-			return depth * 0.56
-		}
-		return 0
+func trackChainScore(sc *ragel.Scratch, tk ragel.TrackKind, cid ragel.ChainID, unf bool) float32 {
+	var hits uint16
+	var depth float32
+	if unf {
+		hits = sc.TrackUnfencedHits(tk, cid)
+		depth = sc.TrackUnfencedDepth(tk, cid)
+	} else {
+		hits = sc.TrackChainHits(tk, cid)
+		depth = sc.TrackChainDepth(tk, cid)
 	}
+	if hits > 0 {
+		return clamp01(0.80 + 0.12*float64(hits))
+	}
+	if depth > 0 {
+		return depth * 0.56
+	}
+	return 0
+}
 
-	best := scoreTrack(ragel.TrackRaw, unfencedOnly)
+func chainActivationScore(sc *ragel.Scratch, hasDec, hasB64 bool, cid ragel.ChainID, unfencedOnly bool) float32 {
+	best := trackChainScore(sc, ragel.TrackRaw, cid, unfencedOnly)
 	if hasDec {
-		if s := scoreTrack(ragel.TrackDecoded, unfencedOnly); s > best {
+		if s := trackChainScore(sc, ragel.TrackDecoded, cid, unfencedOnly); s > best {
 			best = s
 		}
 	}
 	if hasB64 {
-		if s := scoreTrack(ragel.TrackBase64, unfencedOnly); s > best {
+		if s := trackChainScore(sc, ragel.TrackBase64, cid, unfencedOnly); s > best {
 			best = s
 		}
 	}

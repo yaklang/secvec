@@ -116,7 +116,17 @@ func init() {
 	add(rdBitOptAtRx, "@rx")
 
 	regexDefAC = newMiniMaskAC(pats)
+
+	var rxPats []miniMaskACPat
+	for _, p := range pats {
+		if p.bit == rdBitRegexSmuggle || p.bit == rdBitRegexFlagGrp || p.bit == rdBitRo0ab {
+			rxPats = append(rxPats, p)
+		}
+	}
+	standaloneRegexAC = newMiniMaskAC(rxPats)
 }
+
+var standaloneRegexAC *miniMaskAC
 
 func isRegexFlagByte(b byte) bool {
 	switch b {
@@ -152,7 +162,6 @@ func (rs *regexDefTrackState) Reset() {
 	rs.unescLive = false
 	rs.escPend = false
 	rs.hasJSONEsc = false
-	rs.unescLexer.reset()
 }
 
 func (rs *regexDefTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
@@ -383,15 +392,77 @@ type regexDefCoreLexer struct {
 	yamlCurLineLen  int
 	yamlLineBuf     [1088]byte
 
-	rxLexer standaloneRegexLexer
+	rxOnlyMode bool
+	rxLexer    standaloneRegexLexer
 }
 
 func (l *regexDefCoreLexer) reset() {
-	*l = regexDefCoreLexer{
-		suriOpenP:    -1,
-		yaraOpenB:    -1,
-		yamlColonPos: -1,
-	}
+	l.leadDone = false
+	l.n = 0
+	l.lastByte = 0
+	l.pendWSCnt = 0
+	l.pendOverflow = false
+	l.allDead = false
+	l.acState = 0
+	l.jndiOpen = false
+	l.jndiLive = false
+	l.msgSeen = false
+	l.msgValDone = false
+	l.contentSeen = false
+	l.contentDone = false
+	l.rxSeen = false
+	l.rxDone = false
+	l.optCapKind = 0
+	l.optWhich = 0
+	l.optQuoteCh = 0
+	l.optEsc = false
+	l.optACState = 0
+	l.optJNDIOpen = false
+	l.optHasTick = false
+	l.optSmuggled = false
+	l.msgSmuggled = false
+	l.contSmuggled = false
+	l.rxSmuggled = false
+	l.suriDead = false
+	l.suriHasPfx = false
+	l.suriOpenP = -1
+	l.suriProto = false
+	l.suriBodyTick = false
+	l.suriBodySemi = false
+	l.suriBodySmug = false
+	l.suriOptMask = 0
+	l.suriPDepth = 0
+	l.suriInQ = false
+	l.suriEsc = false
+	l.suriClosedLast = false
+	l.suriPrevDollar = false
+	l.secDead = false
+	l.secHasPfx = false
+	l.secHasOp = false
+	l.secHasMeta = false
+	l.secInQ = false
+	l.secSeenQ = false
+	l.secEsc = false
+	l.secBadOut = false
+	l.yaraDead = false
+	l.yaraHasPfx = false
+	l.yaraOpenB = -1
+	l.yaraStrings = false
+	l.yaraCond = false
+	l.yaraSmuggled = false
+	l.yaraTick = false
+	l.yaraDepth = 0
+	l.yaraInQ = false
+	l.yaraEsc = false
+	l.yaraClosedLast = false
+	l.yamlDead = false
+	l.yamlColonPos = -1
+	l.yamlHasRegexKey = false
+	l.yamlActiveLines = 0
+	l.yamlValidLines = 0
+	l.yamlRegexHits = 0
+	l.yamlCurLineLen = 0
+	l.rxOnlyMode = false
 	l.rxLexer.reset()
 }
 
@@ -443,34 +514,67 @@ func (l *regexDefCoreLexer) stepTrimmed(b byte) {
 	}
 	l.n++
 	l.lastByte = b
+
+	if idx == 0 {
+		lb := asciiLowerLUT[b]
+		if lb != 'd' && lb != 'p' && lb != 'a' && lb != 'r' {
+			l.suriDead = true
+		}
+		if lb != 's' {
+			l.secDead = true
+		}
+		if lb != 'r' {
+			l.yaraDead = true
+		}
+		if b != '#' && b != '-' && lb != 'r' && lb != 'p' && lb != 'm' && lb != 't' &&
+			lb != 'n' && lb != 'i' && lb != 's' && lb != 'c' && lb != 'd' && lb != 'w' {
+			l.yamlDead = true
+		}
+		if l.suriDead && l.secDead && l.yaraDead && l.yamlDead {
+			l.rxOnlyMode = true
+		}
+	}
+
+	if l.rxOnlyMode {
+		var o0 uint64
+		l.acState, o0, _ = standaloneRegexAC.step(l.acState, b)
+		l.rxLexer.step(idx, b, o0)
+		if l.rxLexer.dead {
+			l.allDead = true
+		}
+		return
+	}
+
 	if idx < len(l.headBuf) {
 		l.headBuf[idx] = asciiLowerLUT[b]
 	}
 
 	if idx == 4 {
-		if sliceEqualASCII(l.headBuf[:5], "rule ") {
-			l.yaraHasPfx = true
-		} else {
-			l.yaraDead = true
+		if !l.yaraDead {
+			if sliceEqualASCII(l.headBuf[:5], "rule ") {
+				l.yaraHasPfx = true
+			} else {
+				l.yaraDead = true
+			}
 		}
-		if sliceEqualASCII(l.headBuf[:5], "drop ") || sliceEqualASCII(l.headBuf[:5], "pass ") {
+		if !l.suriDead && (sliceEqualASCII(l.headBuf[:5], "drop ") || sliceEqualASCII(l.headBuf[:5], "pass ")) {
 			l.suriHasPfx = true
 		}
-	} else if idx == 5 && !l.suriHasPfx {
+	} else if idx == 5 && !l.suriDead && !l.suriHasPfx {
 		if sliceEqualASCII(l.headBuf[:6], "alert ") {
 			l.suriHasPfx = true
 		}
-	} else if idx == 6 && !l.suriHasPfx {
+	} else if idx == 6 && !l.suriDead && !l.suriHasPfx {
 		if sliceEqualASCII(l.headBuf[:7], "reject ") {
 			l.suriHasPfx = true
 		} else {
 			l.suriDead = true
 		}
-	} else if idx == 7 {
+	} else if idx == 7 && !l.secDead {
 		if sliceEqualASCII(l.headBuf[:8], "secrule ") {
 			l.secHasPfx = true
 		}
-	} else if idx == 9 && !l.secHasPfx {
+	} else if idx == 9 && !l.secDead && !l.secHasPfx {
 		if sliceEqualASCII(l.headBuf[:10], "secaction ") {
 			l.secHasPfx = true
 		} else {
@@ -490,7 +594,9 @@ func (l *regexDefCoreLexer) stepTrimmed(b byte) {
 		l.yamlColonPos = idx
 	}
 
-	l.stepQuotedOptTracker(b, o0)
+	if !l.suriDead || !l.secDead {
+		l.stepQuotedOptTracker(b, o0)
+	}
 
 	if !l.suriDead {
 		l.stepSuri(idx, b, o0)
@@ -951,9 +1057,18 @@ type rxCoreState struct {
 }
 
 func (s *standaloneRegexLexer) reset() {
-	*s = standaloneRegexLexer{
-		openSlash: -1,
-	}
+	s.dead = false
+	s.hasMeta = false
+	s.smugHit = false
+	s.flagGrp = false
+	s.ro0abHit = false
+	s.hexEscCnt = 0
+	s.bare = rxCoreState{}
+	s.openSlash = -1
+	s.slashDead = false
+	s.slashClosed = false
+	s.slashSnapOK = false
+	s.slashFlagsLen = 0
 }
 
 func (c *rxCoreState) resolveEOF() {
@@ -985,8 +1100,11 @@ func (s *standaloneRegexLexer) step(idx int, b byte, o0 uint64) {
 		}
 		if b == '/' {
 			s.openSlash = 0
+			s.slashInner = rxCoreState{}
 		} else if b != 'm' && b != 'M' {
 			s.slashDead = true
+		} else {
+			s.slashInner = rxCoreState{}
 		}
 	} else if idx == 1 {
 		if s.openSlash == 0 {
@@ -1006,6 +1124,8 @@ func (s *standaloneRegexLexer) step(idx int, b byte, o0 uint64) {
 	}
 	if (o0 & (1 << rdBitRegexSmuggle)) != 0 {
 		s.smugHit = true
+		s.dead = true
+		return
 	}
 	if (o0 & (1 << rdBitRegexFlagGrp)) != 0 {
 		s.flagGrp = true
@@ -1015,13 +1135,22 @@ func (s *standaloneRegexLexer) step(idx int, b byte, o0 uint64) {
 	}
 
 	s.bare.stepByte(idx, b, idx == 0, &s.hexEscCnt)
-	if !s.slashDead && idx > s.openSlash {
+	if s.slashDead {
+		if s.bare.dead {
+			s.dead = true
+		}
+		return
+	}
+	if idx > s.openSlash {
 		if s.slashClosed {
 			if s.slashSnapOK && s.slashFlagsLen < 6 && isRegexFlagByte(b) {
 				s.slashFlagsLen++
 			} else {
 				s.slashSnapOK = false
 				s.slashDead = true
+				if s.bare.dead {
+					s.dead = true
+				}
 			}
 			return
 		}
@@ -1041,9 +1170,15 @@ func (s *standaloneRegexLexer) step(idx int, b byte, o0 uint64) {
 			}
 			s.slashSnapOK = false
 			s.slashDead = true
+			if s.bare.dead {
+				s.dead = true
+			}
 			return
 		}
 		s.slashInner.stepByte(relIdx, b, relIdx == 0, nil)
+		if s.slashInner.dead && s.bare.dead {
+			s.dead = true
+		}
 	}
 }
 
@@ -1457,7 +1592,7 @@ func evalStandaloneRegexSlice(s []byte) int32 {
 	st := uint16(0)
 	for i, b := range s {
 		var o0 uint64
-		st, o0, _ = regexDefAC.step(st, b)
+		st, o0, _ = standaloneRegexAC.step(st, b)
 		lex.step(i, b, o0)
 		if lex.dead {
 			return 0

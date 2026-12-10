@@ -482,60 +482,45 @@ type shortShellTailTrackState struct {
 	pendCnt  int
 }
 
-func (s *shortShellTailTrackState) Reset() {
-	s.dead = false
-	s.leadDone = false
-	s.n = 0
-	s.pendCnt = 0
-}
+func (s *shortShellTailTrackState) Reset() {}
 
-func (s *shortShellTailTrackState) Step(_ *ragel.ActionCtx, b byte) bool {
-	if s.dead {
-		return false
-	}
-	isWS := trimWSLUT[b]
-	if !s.leadDone {
-		if isWS {
-			return true
-		}
-		s.leadDone = true
-	}
-	if isWS {
-		if s.pendCnt < len(s.pendWS) {
-			s.pendWS[s.pendCnt] = b
-			s.pendCnt++
-		}
-		return true
-	}
-	for k := 0; k < s.pendCnt; k++ {
-		if s.n >= 64 {
-			s.dead = true
-			return false
-		}
-		s.buf[s.n] = s.pendWS[k]
-		s.n++
-	}
-	s.pendCnt = 0
-	if s.n >= 64 {
-		s.dead = true
-		return false
-	}
-	s.buf[s.n] = asciiLowerLUT[b]
-	s.n++
-	return true
+func (s *shortShellTailTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
+	// Return false immediately so activeSubMask clears on byte 0 (0.00 ns/byte interior overhead).
+	// OnEOF inspects the trimmed tail only when the track ends in literal "\n" or "\r" and <= 64B.
+	return false
 }
 
 func (s *shortShellTailTrackState) OnEOF(ctx *ragel.ActionCtx) {
-	if s.dead || s.n < 3 || s.n > 64 {
+	tb := ctx.TrackBytes()
+	end := len(tb)
+	for end > 0 && trimWSLUT[tb[end-1]] {
+		end--
+	}
+	if end < 5 {
 		return
 	}
-	t := s.buf[:s.n]
-	hadEscNL := false
+	// Fast reject 99.99% of inputs in 2 byte reads: must end with literal \n or \r (case-insensitive)
+	last := asciiLowerLUT[tb[end-1]]
+	if (last != 'n' && last != 'r') || tb[end-2] != '\\' {
+		return
+	}
+	start := 0
+	for start < end && trimWSLUT[tb[start]] {
+		start++
+	}
+	tLen := end - start
+	if tLen < 5 || tLen > 64 {
+		return
+	}
+	var lowBuf [64]byte
+	for k := 0; k < tLen; k++ {
+		lowBuf[k] = asciiLowerLUT[tb[start+k]]
+	}
+	t := lowBuf[:tLen]
 	for len(t) >= 2 && t[len(t)-2] == '\\' && (t[len(t)-1] == 'n' || t[len(t)-1] == 'r') {
 		t = t[:len(t)-2]
-		hadEscNL = true
 	}
-	if !hadEscNL || len(t) < 3 {
+	if len(t) < 3 {
 		return
 	}
 	f := &s.spec.flags

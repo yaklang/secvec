@@ -1164,7 +1164,7 @@ func scorePathSignals2x(rawPath []byte, method string, hb *[40]float32) {
 		}
 	}
 
-	_, _ = eng.httpPathProg.ScanStream(rawPath, 0, ragel.StreamOptions{}, sc)
+	_, _ = eng.httpPathProg.ScanStream(rawPath, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, sc)
 	if sc.HasFlag(eng.pathFlags.staticExt) {
 		hb[Dim2xHTTPIsStaticExt-88] = 1.0
 	}
@@ -1554,7 +1554,7 @@ func scoreUserAgent2xBytes(ua []byte, hasAcceptLang, hasSecFetch bool, hdrCount 
 			return
 		}
 	}
-	_, _ = eng.httpUAProg.ScanStream(ua, 0, ragel.StreamOptions{}, sc)
+	_, _ = eng.httpUAProg.ScanStream(ua, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, sc)
 	switch {
 	case sc.HasFlag(eng.uaFlags.scannerTool):
 		hb[Dim2xHTTPScannerUA-88] = 1.00

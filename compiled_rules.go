@@ -1149,12 +1149,13 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	s.semiCommaExtra = b.Slot("genre_semi_comma_extra")
 	s.arithProbeScore = b.Slot("ssti_arith_probe")
 
+	rGenreCap := b.Reg("genre_cap")
+	b.DefineParallelDFA("genre_head_cap_dfa", true, func(d *ragel.ParallelDFABuilder) {
+		d.OnSet(d.Start(), "/#<", ragel.DeadDFAState, ragel.EffectSetReg(rGenreCap, 1500))
+	})
+
 	addGenreSlot := func(slot ragel.SlotID, expr ragel.Expr) {
-		b.OnMatch(expr, func(ctx *ragel.ActionCtx) {
-			if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) {
-				ctx.AddSlot(slot, 1)
-			}
-		})
+		b.RuleCount(slot, 1, b.GuardOffsetBelowReg(rGenreCap, 640, expr))
 	}
 
 	addGenreSlot(s.jsModuleHdr, ciLitGroup(b,
@@ -1757,7 +1758,7 @@ func scanHTTPResponseSignals(body []byte) (stackHits, secHits, dirHits, echoHits
 			return 0, 0, 0, 0
 		}
 	}
-	_, _ = eng.respProg.ScanStream(body, 0, ragel.StreamOptions{}, sc)
+	_, _ = eng.respProg.ScanStream(body, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, sc)
 	stackHits = int(sc.Slot(eng.respSlots[0]))
 	secHits = int(sc.Slot(eng.respSlots[1]))
 	dirHits = int(sc.Slot(eng.respSlots[2]))
