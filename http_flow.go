@@ -496,7 +496,9 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				}
 			}
 		}
-		if len(reqBody) >= 2 && (len(reqContentEncoding) > 0 || (len(reqBody) >= 3 && reqBody[0] == 0x1f && reqBody[1] == 0x8b && reqBody[2] == 0x08)) {
+		if len(reqBody) >= 2 && (len(reqContentEncoding) > 0 ||
+			(len(reqBody) >= 3 && reqBody[0] == 0x1f && reqBody[1] == 0x8b && reqBody[2] == 0x08) ||
+			(reqBody[0] == 0x78 && (reqBody[1] == 0x01 || reqBody[1] == 0x5e || reqBody[1] == 0x9c || reqBody[1] == 0xda))) {
 			if dec, ok := decompressHTTPBodyBounded(reqBody, reqContentEncoding, maxDeobfuscatedHTTPBodyBytes); ok {
 				reqBody = dec
 				reqBodyDecoded = true
@@ -1475,8 +1477,30 @@ func extractKVQuery2x(raw, reqBase []byte, reqStr string, loc ParamLocation, out
 	return cnt
 }
 
+func isTrivialSafeCookieValue(v []byte) bool {
+	if len(v) == 0 || len(v) > 128 {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		c := v[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.' || c == ':' || c == '+' || c == '/' || c == '=' || c == '~' {
+			continue
+		}
+		return false
+	}
+	// Still inspect values containing potential traversal, scheme, or serialized object markers.
+	if bytes.Contains(v, []byte("..")) || bytes.Contains(v, []byte("://")) || bytes.Contains(v, []byte("//")) ||
+		bytes.Contains(v, []byte("gASV")) || bytes.Contains(v, []byte("rO0AB")) {
+		return false
+	}
+	return true
+}
+
 func extractCookies2x(cookieHdr, reqBase []byte, reqStr string, out *[]ParamSlot, limit int) {
 	added := 0
+	extraAdded := 0
+	const maxExtraIndividual = 40
 	n := len(cookieHdr)
 	start := 0
 	var overflow strings.Builder
@@ -1493,9 +1517,10 @@ func extractCookies2x(cookieHdr, reqBase []byte, reqStr string, out *[]ParamSlot
 		}
 		kBytes := p[:eq]
 		vBytes := p[eq+1:]
-		if added < limit {
+		keySusp := isSuspiciousQueryKeyBytes(kBytes)
+		if added < limit || (extraAdded < maxExtraIndividual && (keySusp || !isTrivialSafeCookieValue(vBytes))) {
 			embedSlice := vBytes
-			if isSuspiciousQueryKeyBytes(kBytes) {
+			if keySusp {
 				if len(kBytes)+1+len(vBytes) <= len(kvStack) {
 					embedSlice = kvStack[:len(kBytes)+1+len(vBytes)]
 					w := copy(embedSlice, kBytes)
@@ -1513,14 +1538,20 @@ func extractCookies2x(cookieHdr, reqBase []byte, reqStr string, out *[]ParamSlot
 				Vec:      p2.ToPVec(),
 				Vec2x:    p2,
 			})
-			added++
-		} else {
+			if added < limit {
+				added++
+			} else {
+				extraAdded++
+			}
+		} else if keySusp || !isTrivialSafeCookieValue(vBytes) {
 			if overflow.Len() < 4096 || (len(vBytes) <= 1024 && (bytes.IndexAny(kBytes, "<>'\"`${}();|/\\=%") >= 0 || bytes.IndexAny(vBytes, "<>'\"`${}();|/\\=%") >= 0) && overflow.Len() < 8192) {
 				if overflow.Len() > 0 {
-					overflow.WriteString("; ")
+					overflow.WriteByte(' ')
 				}
-				overflow.Write(kBytes)
-				overflow.WriteByte('=')
+				if keySusp {
+					overflow.Write(kBytes)
+					overflow.WriteByte('=')
+				}
 				overflow.Write(vBytes)
 			}
 		}
@@ -1691,6 +1722,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, out *[]ParamSlot, sketch
 				sketch.addPrefixLowerBytes("JK:", strBytes)
 				if isSuspiciousParamKeyBytes(strBytes) {
 					keyStr := resolveLastKey("")
+					if keyStr == "@type" {
+						// In JSON-LD (@context + schema.org/w3.org), "@type":"Product"/"WebSite" is benign;
+						// only emit "@type": as a standalone gadget cue when it is not a JSON-LD object
+						// or when the value itself looks like a class/gadget path (handled on value visit).
+						if bytes.Contains(b, []byte(`"@context"`)) && (containsMIMEFoldASCII(b, "schema.org") || containsMIMEFoldASCII(b, "w3.org/ns/")) {
+							continue
+						}
+					}
 					keyExpr := `"` + keyStr + `":`
 					if keyStr == "__proto__" || keyStr == "constructor" || keyStr == "prototype" {
 						keyExpr = `{"` + keyStr + `":{"polluted":1}}`

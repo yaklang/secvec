@@ -181,6 +181,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		"&&id", "||id", "&& id", "|| id", "& id",
 		";ls", "|ls", "; ls", "| ls",
 		";pwd", "|pwd", "; pwd", "| pwd",
+		";rev", "|rev", "; rev", "| rev",
 		";env", "|env", "; env", "| env",
 		";whoami", "|whoami", ";uname", "|uname",
 	)
@@ -535,6 +536,7 @@ func (s *shortShellTailTrackState) OnEOF(ctx *ragel.ActionCtx) {
 		"&&id", "||id", "&& id", "|| id", "& id",
 		";ls", "|ls", "; ls", "| ls",
 		";pwd", "|pwd", "; pwd", "| pwd",
+		";rev", "|rev", "; rev", "| rev",
 		";env", "|env", "; env", "| env",
 		";whoami", "|whoami", ";uname", "|uname",
 	} {

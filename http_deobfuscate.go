@@ -135,8 +135,9 @@ func decompressHTTPBodyBounded(raw, contentEncoding []byte, maxBytes int) ([]byt
 		maxBytes = maxDeobfuscatedHTTPBodyBytes
 	}
 	isGzipMagic := len(raw) >= 3 && raw[0] == 0x1f && raw[1] == 0x8b && raw[2] == 0x08
+	isZlibMagic := len(raw) >= 2 && raw[0] == 0x78 && (raw[1] == 0x01 || raw[1] == 0x5e || raw[1] == 0x9c || raw[1] == 0xda)
 	hasCE := len(contentEncoding) > 0
-	if !hasCE && !isGzipMagic {
+	if !hasCE && !isGzipMagic && !isZlibMagic {
 		return raw, false
 	}
 	if isGzipMagic || (hasCE && containsMIMEFoldASCII(contentEncoding, "gzip")) {
@@ -144,7 +145,7 @@ func decompressHTTPBodyBounded(raw, contentEncoding []byte, maxBytes int) ([]byt
 			return dec, true
 		}
 	}
-	if hasCE && containsMIMEFoldASCII(contentEncoding, "deflate") {
+	if isZlibMagic || (hasCE && containsMIMEFoldASCII(contentEncoding, "deflate")) {
 		if dec, ok := readDeflateBounded(raw, maxBytes); ok {
 			return dec, true
 		}

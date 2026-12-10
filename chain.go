@@ -539,6 +539,17 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 					bestBenignIdx = idx
 				}
 			} else if verdict.Confidence >= 0.48 {
+				// Browser Referer headers carry the previous page URL (often containing ?redirectUrl=https://...
+				// during normal SSO/OAuth navigation). Still inspect Referer for all injection classes (SQLi/XSS/JNDI/CMDi/etc.),
+				// but suppress pure OpenRedirect hits on clean https:// Referers without OAST/spoof markers.
+				if p.Location == LocHeader && p.Name == "referer" && verdict.Label == ClassOpenRedirect &&
+					!strings.ContainsAny(p.Value, "'\"<>\\@") &&
+					!strings.Contains(strings.ToLower(p.Value), "evil.") &&
+					!strings.Contains(strings.ToLower(p.Value), "attacker.") &&
+					!strings.Contains(strings.ToLower(p.Value), "interact.sh") &&
+					!strings.Contains(strings.ToLower(p.Value), "oast.") {
+					continue
+				}
 				fullVerdict := e.PayloadChain.RunVec2x(p.Vec2x).Final
 				rep.ParamHits = append(rep.ParamHits, ParamHit{
 					Location: p.Location,

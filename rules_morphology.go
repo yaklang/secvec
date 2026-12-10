@@ -680,6 +680,9 @@ func computeAlphaIdentPurityTrack(sc *ragel.Scratch, eng *payloadRulesEngine, or
 		}
 		return 0.85
 	}
+	if trimLen <= 4 && symbols == 1 && sc.Stats.Freq['.'] == 1 && alphas >= 1 && alphas+digits+1 == trimLen {
+		return 0.85
+	}
 	if symbols == 0 && digits == 0 && spaces > 0 && alphas+spaces == origLen {
 		return 0.65
 	}

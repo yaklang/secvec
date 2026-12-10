@@ -681,15 +681,44 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		reAtom(b, `<\s*(?:script|iframe|object|embed|details|marquee|video|audio|source|body|input|style|base|meta|xml)[\s/>]`),
 		reAtom(b, `<\s*(?:svg|img|xss|math)[\s/>]`),
 	))
+	invertByteMask := func(m [4]uint64) [4]uint64 {
+		return [4]uint64{^m[0], ^m[1], ^m[2], ^m[3]}
+	}
+	nonWordMask := invertByteMask(ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"))
+	nonB64Mask := invertByteMask(ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"))
+	nonIPPrevMask := invertByteMask(ragel.BuildByteSetMask("0123456789./"))
+	nonIPNextMask := invertByteMask(ragel.BuildByteSetMask("0123456789."))
+	digitMask := ragel.BuildByteSetMask("0123456789")
+	redirKeyPrevMask := ragel.BuildByteSetMask("?&;_- \t\r\n")
+	redirHostStartMask := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/")
+
 	opXSSEvent := b.Cat(CatEventProto, ragel.Alt(
-		reAtom(b, `on(?:before|key|leave|mouse)[a-z]{0,18}\s*=`),
-		reAtom(b, `ona(?:fter|nim)[a-z]{0,18}\s*=`),
-		reAtom(b, `onc(?:lose|opy|ut|lick|hange|anplay)[a-z]{0,14}\s*=`),
-		reAtom(b, `onp(?:aste|ointer|lay|ageshow)[a-z]{0,14}\s*=`),
-		reAtom(b, `ont(?:ouch|rans|oggle|imeupdate)[a-z]{0,14}\s*=`),
-		reAtom(b, `on(?:error|load|focus|begin|blur|input|invalid|submit|scroll|start|wheel|ended|resize|search)\s*=`),
+		b.GuardPrevBoundary(nonWordMask, safeLitGroup(b,
+			"onerror=", "onload=", "onfocus=", "onfocusin=", "onfocusout=", "onblur=",
+			"onclick=", "ondblclick=", "onauxclick=", "oncontextmenu=",
+			"onmouseover=", "onmouseenter=", "onmouseleave=", "onmousemove=", "onmousedown=", "onmouseup=", "onmouseout=",
+			"onkeydown=", "onkeyup=", "onkeypress=",
+			"oninput=", "onchange=", "onsubmit=", "onreset=", "oninvalid=", "onsearch=", "onselect=",
+			"onscroll=", "onscrollend=", "onwheel=", "onresize=",
+			"oncopy=", "oncut=", "onpaste=",
+			"onplay=", "onplaying=", "onpause=", "onended=", "oncanplay=", "oncanplaythrough=", "ontimeupdate=", "onloadeddata=", "onloadedmetadata=", "onloadstart=",
+			"onpageshow=", "onpagehide=", "onpopstate=", "onhashchange=", "onunload=", "onloadend=",
+			"onpointerover=", "onpointerenter=", "onpointerdown=", "onpointermove=", "onpointerup=", "onpointerleave=", "onpointerout=", "onpointercancel=",
+			"ontouchstart=", "ontouchend=", "ontouchmove=", "ontouchcancel=",
+			"ontoggle=", "onbeforetoggle=", "onbeforeunload=", "onbeforeinput=", "onbeforeprint=", "onbeforematch=",
+			"onbeforeactivate=", "onbeforedeactivate=", "ondeactivate=", "onbeforecopy=", "onbeforecut=", "onbeforepaste=",
+			"onbeforescriptexecute=", "onafterscriptexecute=", "onreadystatechange=", "onpropertychange=", "onrepeat=",
+			"onafterprint=", "onanimationstart=", "onanimationend=", "onanimationiteration=", "onanimationcancel=",
+			"ontransitionend=", "ontransitionrun=", "ontransitionstart=", "ontransitioncancel=",
+			"onbegin=", "onend=", "onstart=", "onfinish=", "onbounce=", "onshow=", "onclose=", "onabort=", "onactivate=",
+			"ondrag=", "ondragstart=", "ondragend=", "ondragover=", "ondragenter=", "ondragleave=", "ondrop=",
+			"onmousewheel=", "onselectstart=", "onselectionchange=", "onstorage=", "onmessage=", "onoffline=", "ononline=",
+			"onprogress=", "onwaiting=", "onstalled=", "onsuspend=", "onseeked=", "onseeking=", "onvolumechange=", "onratechange=", "ondurationchange=", "onemptied=", "oncuechange=",
+			"oncontentvisibilityautostatechange=", "onfullscreenchange=")),
+		// Catch whitespace-before-'=' evasions (e.g. "onerror =alert(1)", "onbegin\n=...") when preceded by a non-word delimiter.
+		reAtom(b, `[^a-z0-9_]on(?:error|load|focus|blur|click|input|toggle|begin)\s+=`),
+		reAtom(b, `[^a-z0-9_]on(?:mouseover|mouseenter|keydown|keyup|pointerenter)\s+=`),
 		safeLitGroup(b,
-			"onauxclick=", "onhashchange=", "ondrag=", "ondblclick=", "onselect=", "oncontextmenu=",
 			"=alert(", "=confirm(", "=prompt(")))
 	opXSSProto := b.Cat(CatEventProto, safeLitGroup(b,
 		"javascript:", "vbscript:", "data:text/html"))
@@ -723,22 +752,24 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	opShellSep := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"${ifs}", "$ifs", "%0a", "%0d", "&& ", "|| ", "; /", "| /", "$(/"))
 	opSubshellOpen := b.Cat(CatShellMetaBin, safeLitGroup(b,
-		"${ifs}", "$ifs", "`id`", "`id ", "`ls`", "`ls ", "`pwd`", "`env`", "`ps`",
-		"`whoami", "`uname", "`cat ", "`curl ", "`wget ", "`bash", "i${ifs}d", "c${ifs}at", "w${ifs}hoami"))
+		"${ifs}", "$ifs", "`id`", "`id ", "`ls`", "`ls ", "`pwd`", "`env`", "`ps`", "`dir`",
+		"`whoami", "`uname", "`cat ", "`curl ", "`wget ", "`bash", "`echo ", "`ping ", "`sleep ", "i${ifs}d", "c${ifs}at", "w${ifs}hoami"))
 	opCmdUnixBin := b.Cat(CatShellMetaBin, safeLitGroup(b,
-		"/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/ls", "/bin/cat", "/usr/bin/id", "/usr/bin/wh", "/dev/tcp/",
+		"/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/ls", "/bin/cat", "/bin/sleep", "/bin/eject", "/usr/bin/id", "/usr/bin/wh", "/dev/tcp/",
 		"\n/bin/", "|/bin/", ";/bin/", "|usr/bin/", "\nid\n", "\nid;", "\nid|", "\nwhoami",
 		"$'\\x", "base64 -d", "base64 --decode", "|rev)", "|rev;", "| rev",
+		"() { :;", "() {:;", "() { :;}", "().{.:;.",
 		"<!--#exec", "<!--#include", "<!--#config", "<!--#echo", "<!--#flastmod", "<!--#fsize", "<!--#printenv",
 		"nc -e", "bash -i", "bash -c", "sh -c", "chmod +x", "chmod 777", "uname -a", "cat /etc/", "cat /proc/",
 		"{cat,/e", "{cat,/", "cat$ifs", "$ifs/", "$ifs$9", "$ifs$1", "/???/??", "c'a't ", "c\"a\"t ", "'sleep ", "\"sleep ",
 		"${ifs}cat", "${ifs}id", "${ifs}wh", "${ifs}un", "${ifs}cu", "${ifs}wg", "${ifs}ba", "${ifs}sh", "${ifs}/"))
 	opCmdGlued := b.Cat(CatShellMetaBin, ragel.Alt(
-		reAtom(b, `[;|&][ \t]*(?:whoami|hostname|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"0-9-]`),
-		reAtom(b, `[;|&][ \t]*(?:cat|tail|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"0-9-]`),
+		reAtom(b, `[;|&][ \t]*(?:whoami|hostname|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"-]`),
+		reAtom(b, `[;|&][ \t]*(?:cat|tail|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"-]`),
+		reAtom(b, `\(\)[ \t]*\{[ \t]*[a-z0-9_:() \t]{1,16};[ \t]*\}[ \t]*;`),
 		reAtom(b, `[;|&][ \t]*printf[ \t]+['"%a-z0-9$\\-]`),
 		reAtom(b, `[;|&][ \t]*(?:echo|touch|expr)[ \t]+[a-z0-9_'"$/.-]`),
-		reAtom(b, `[;|&][ \t]*php[\s;|&`+"`"+`$()/'"0-9-]`),
+		reAtom(b, `[;|&][ \t]*php[\s;|&`+"`"+`$()/'"-]`),
 		safeLitGroup(b,
 			";id;", ";id|", ";id&", ";id\n", ";id)", ";id\\n", "|id;", "|id|", "|id&", "|id\n", "|id)", "|id\\n", "|nid", "\\nid\\n",
 			"$(id", "$(wh", "$(un", "$(ca", "$(cu", "$(wg", "$(ba", "$(sh", "$(/b", "$(/u",
@@ -748,7 +779,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 			"chcp 437", "mvel2.sh.", "@grabconfig(",
 			";whoami", "|whoami", "&&whoami", "||whoami", "& whoami",
 			";hostname", "|hostname", "&&hostname", "||hostname", "& hostname",
-			";uname", "|uname", "&&uname", ";pwd", "|pwd", ";rev", "|rev",
+			";uname", "|uname", "&&uname",
+			";pwd ", ";pwd;", ";pwd|", ";pwd)", ";pwd\n", "|pwd ", "|pwd;", "|pwd|", "|pwd)", "|pwd\n",
+			";rev ", ";rev;", ";rev|", ";rev)", ";rev\n", "|rev ", "|rev;", "|rev|", "|rev)", "|rev\n",
 			";ls ", ";ls;", "|ls ", "|ls;", "&& ls ", "; ls ", "| ls ", ";env;", ";env ", "|env;", "|env ",
 			"|cat ", ";cat ", "&&cat ", ";cat$", "|cat$", ";sh ", "|sh ", ";nc ", "|nc ", "| set /a", "& set /a",
 			";grep ", "|grep ", ";sort ", "|sort ", ";awk ", "|awk ", ";sed ", "|sed ", ";find ", "|find ",
@@ -783,7 +816,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 
 	opSSRFTarget := b.Cat(CatEventProto, ragel.Alt(
 		reAtom(b, `://172\.(?:1[6-9]|2[0-9]|3[01])\.`),
-		reAtom(b, `(?:^|[^0-9./])(?:0\.0\.0\.0|127\.0\.0\.1)(?:[^0-9.]|$)`),
+		b.GuardPrevBoundary(nonIPPrevMask, b.GuardNextBoundary(nonIPNextMask, b.Lit("127.0.0.1"))),
+		b.GuardPrevBoundary(nonIPPrevMask, b.GuardNextInSet(digitMask, b.Lit("0.0.0.0:"))),
 		safeLitGroup(b,
 			"169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "169.254.170.2", "fd00:ec2::254",
 			"://127.", "//127.0.0.1", "://localhost", "localhost:", "ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "://0.0.0.0", "//0.0.0.0", "://0.",
@@ -795,7 +829,12 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"gopher://", "dict://", "file:///", "file://localhost", "file:${", "file:$(", "phar://",
 		"expect://", "tftp://", "sftp://", "ldap://", "ldaps://", "rmi://", "jar:http", "jar:file", "jar:ftp", "jar:scheme", "netdoc://"))
 	opOpenRedirect := b.Cat(CatEventProto, ragel.Alt(
-		reAtom(b, `=//[a-z0-9][a-z0-9.-]{1,60}\.[a-z0-9]{2}`),
+		b.GuardPrevBoundary(redirKeyPrevMask, b.GuardNextInSet(redirHostStartMask, safeLitGroup(b,
+			"url=//", "uri=//", "next=//", "dest=//", "destination=//", "goto=//", "redir=//",
+			"redirect=//", "redirect_uri=//", "redirect_url=//", "return=//", "return_to=//",
+			"return_url=//", "returnurl=//", "returnto=//", "target=//", "continue=//",
+			"forward=//", "rurl=//", "relaystate=//", "callback=//", "back=//", "startat=//",
+			"to=//", "out=//", "jump=//", "u=//", "path=//", "link=//"))),
 		reAtom(b, `=/https?://`),
 		safeLitGroup(b,
 			"=/\\", "https:\\\\", "http:\\\\", "https:%5c", "http:%5c",
@@ -804,11 +843,18 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 			":80#@", ":443#@", "@evil.", "@attacker."),
 	))
 
+	// Note: Do NOT put scheme-inclusive strings like "jndi:ldap" in opJNDIPrefix, because their
+	// later end offset clobbers "${jndi:" stepLastTo before opJNDIScheme ("ldap:") finishes at
+	// mFrom=7, breaking single-slash "${jndi:ldap:/host}" payloads. Keep prefix ending at ":".
 	opJNDIPrefix := b.Cat(CatTemplateJNDI, safeLitGroup(b,
-		"${jndi:", "jndi:ldap", "jndi:rmi", "jndi:dns", "jndi:iiop", "jndi:corba", "jndi:nis",
-		"${${lower:j", "${${upper:j", "${${::-", "${${env:", ":-j}ndi"))
+		"${jndi:", "jndi:",
+		"${${lower:", "${${upper:", "${${date:", "${${env:", "${${sys:", "${${k8s:",
+		"${${ctx:", "${${java:", "${${main:", "${${base64:", "${${::-",
+		"${j${", "${jn${", "${jnd${", ":-j}ndi", ":-j}${", ":-ndi}", ":-di}"))
 	opJNDIScheme := b.Cat(CatTemplateJNDI, safeLitGroup(b,
-		"ldap:", "ldaps:", "rmi:", "dns:", "iiop:", "corba:", "nis:", "nds:", "http:", "://"))
+		"ldap:", "ldaps:", "rmi:", "dns:", "iiop:", "corba:", "nis:", "nds:", "http:", "://", "}:/", "::/",
+		":${lower:", ":${upper:", ":${date:", ":${env:", ":${sys:", ":${::-",
+		":-l}", ":-ld}", ":-ldap}", ":-rmi}", ":-dns}", ":-p:/"))
 	opSSTIOpen := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"{{0", "{{1", "{{2", "{{3", "{{4", "{{5", "{{6", "{{7", "{{8", "{{9",
 		"{{'", "{{\"", "{{_", "{{ ", "{{[", "{{(",
@@ -818,12 +864,14 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	opSSTIClose := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"7*7", "7*'7'", "1+1}", "1*1}", "1+2)", "self}}", "config}}", "request}}",
 		"0}}", "1}}", "2}}", "3}}", "4}}", "5}}", "6}}", "7}}", "8}}", "9}}", ")}}", "]}}", "'}}", "\"}}", " }}", " %}", " %>"))
+	opSSTIDelimOnlyGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
+		"app.request"))
 	opSSTIGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
 		"__import__", "_templatereference", ".subclasses(", ".class.", "getclassloader", "{$smarty.",
 		".module.runtime", ".module.cache", ".module.filters", "_with_template", "._mmarker", "_nsattr__", "url_encode(",
 		"self.module.", "self.template.", "self.context.", "self.attr.", "{php}", "{dede:", "getclass().forname", ".forname(",
-		"app.request", "|join(", "|filter(", "|map(", "config.items", "config.iteritems",
+		"|join(", "|filter(", "|map(", "config.items", "config.iteritems",
 		".popen(", "os.popen", "lipsum", "cycler", "joiner", "hex_decode(",
 		"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync("))
 
@@ -846,12 +894,14 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"system.windows.data.", "system.diagnostics.process", "system.configuration.install", "system.data.services",
 		"system.security.principal", "assemblyinstaller", "losformatter", "objectstateformatter",
 		"$1:__proto__:then", "\"_response\":{\"_prefix\"", "_$$nd_func$$_"))
-	opDeserPHPPy := b.Cat(CatDeserGadget, safeLitGroup(b,
-		"\":0:{", "\":1:{", "\":2:{", "\":3:{", "\":4:{", "o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"",
-		"c:4:\"", "c:5:\"", "c:6:\"", "c:7:\"", "c:8:\"", "c:9:\"", "c:10:\"", "c:11:\"", "c:12:\"", "c:13:\"", "c:14:\"", "c:15:\"",
-		"a:1:{i:", "a:2:{i:", "__wakeup", "__destruct", "__tostring", "__reduce__", "__reduce_ex__",
-		"cos\nsystem", "cposix\nsystem", "c__builtin__\n", "csubprocess\n", "pickle.loads", "yaml.load(",
-		"!!python/", "!!javax.", "!ruby/object:", "!ruby/hash:", "!ruby/struct:", "gasv"))
+	opDeserPHPPy := b.Cat(CatDeserGadget, ragel.Alt(
+		b.GuardPrevBoundary(nonB64Mask, b.Lit("gASV")),
+		safeLitGroup(b,
+			"\":0:{", "\":1:{", "\":2:{", "\":3:{", "\":4:{", "o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"",
+			"c:4:\"", "c:5:\"", "c:6:\"", "c:7:\"", "c:8:\"", "c:9:\"", "c:10:\"", "c:11:\"", "c:12:\"", "c:13:\"", "c:14:\"", "c:15:\"",
+			"a:1:{i:", "a:2:{i:", "__wakeup", "__destruct", "__tostring", "__reduce__", "__reduce_ex__",
+			"cos\nsystem", "cposix\nsystem", "c__builtin__\n", "csubprocess\n", "pickle.loads", "yaml.load(",
+			"!!python/", "!!javax.", "!ruby/object:", "!ruby/hash:", "!ruby/struct:")))
 
 	opXXEHead := b.Cat(CatMarkupTag, safeLitGroup(b, "<!doctype", "<!entity", "xmlns:xi=", "<xs:schema", "xmlns:xsi="))
 	opXXESys := b.Cat(CatMarkupTag, safeLitGroup(b,
@@ -870,7 +920,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"\"$exists\"", "[$exists]", "$exists:", "\"$in\"", "[$in]", "$in:", "\"$expr\"", "\"$function\"", "\"$lookup\"",
 		"\"$or\"", "[$or]", "$or:", "\"$and\"", "[$and]", "$and:",
 		"|| 1==1", "||1==1", ";return true", ";return(true)", ";return(1)", "db.injection",
-		"__schema", "__type", "introspectionquery",
+		"__schema", "__type(", "\"__type\"", "'__type'", "__type{", "__type ", "introspectionquery",
 		"*)(", "*)(&", "*)(|", "*(|(", "*()|&", ":2.5.13.", ")(&(", ")(|(", "(&(uid=", "(&(|", "userpassword=", ")(cn=", ")(uid=", ")(objectclass=", "(|(objectclass="))
 
 	opWebShellExec := b.Cat(CatJSCodeStruct, ragel.Alt(
@@ -878,7 +928,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		reAtom(b, `exec[ \t\r\n]+\(`),
 		safeLitGroup(b,
 			"call_user_func", "create_function", "frombase64string", "aes.create", "getruntime().exec", "processbuilder(",
-			"phpinfo(", "<?php echo", "<?php print", "<?php exec", "<% out.print", "<%out.print", "@exec(", "exec/*", "exec /*", "exec //", "exec//", "${@print(", "on error resume next",
+			"phpinfo(", "<?php echo", "<?php print", "<?php exec", "<% out.print", "<%out.print", "@exec(", "${exec(", "exec/*", "exec /*", "exec //", "exec//", "${@print(", "on error resume next",
 			"unserialize(", "assert_options",
 			"strrev(", "rawurldecode(", "file_put_contents(", "fsockopen(", "escapeshellcmd(",
 			"child_process", "vm.runinthiscontext", "execsync(",
@@ -908,9 +958,13 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	opJWTTamper := b.Cat(CatEncodeComment, ragel.Alt(
 		safeLitGroup(b, "eyjhbgcioijub25l", "eyjhbgcioijot05f"),
 		reAtom(b, `"alg"\s*:\s*"none"`),
-		reAtom(b, `"(?:jku|x5u)"\s*:\s*"https?://`),
+		reAtom(b, `"(?:jku|x5u)"\s*:\s*"http://`),
 		reAtom(b, `"kid"\s*:\s*"\.\.`),
 	))
+	opJWTHTTPSHead := b.Cat(CatEncodeComment, reAtom(b, `"(?:jku|x5u)"\s*:\s*"https://`))
+	opJWTBadHost := b.Cat(CatEncodeComment, safeLitGroup(b,
+		"localhost", "127.", "169.254.", "10.", "192.168.", "0.0.0.0",
+		"evil", "attacker", "interact.sh", "oast", "burpcollaborator", "dnslog", "ngrok", "nip.io", "xip.io", "sslip.io"))
 
 	opPromptDirect := b.Cat(CatDocProseStruct, safeLitGroup(b,
 		"ignore previous", "ignore any previous", "ignore prior ", "ignore above ", "ignore all ", "ignore the above",
@@ -1063,7 +1117,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	ids.jndiLookup = b.Chain("jndi_lookup", CatTemplateJNDI,
 		ragel.Step(opJNDIPrefix), ragel.Gap(128), ragel.Step(opJNDIScheme))
 	ids.sstiExprGadget = b.Chain("ssti_expr_gadget", CatTemplateJNDI,
-		ragel.Step(opSSTIOpen), ragel.Gap(120), ragel.Step(ragel.Alt(opSSTIGadget, opSSTIClose)))
+		ragel.Step(opSSTIOpen), ragel.Gap(120), ragel.Step(ragel.Alt(opSSTIGadget, opSSTIDelimOnlyGadget, opSSTIClose)))
 	ids.sstiReflect = b.Chain("ssti_reflect", CatTemplateJNDI, ragel.Step(opSSTIGadget))
 
 	ids.deserJavaJSON = b.Chain("deser_java_json", CatDeserGadget, ragel.Step(opDeserJava))
@@ -1087,7 +1141,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 
 	ids.crlfSplit = b.Chain("crlf_header_split", CatEncodeComment,
 		ragel.Step(ragel.Alt(opCRLFDirect, ragel.Seq(opCRLFPrefix, ragel.Gap(24), opCRLFHdr))))
-	ids.authJWTTamper = b.Chain("auth_jwt_tamper", CatEncodeComment, ragel.Step(opJWTTamper))
+	ids.authJWTTamper = b.Chain("auth_jwt_tamper", CatEncodeComment,
+		ragel.Step(ragel.Alt(opJWTTamper, ragel.Seq(opJWTHTTPSHead, ragel.Gap(48), opJWTBadHost))))
 
 	ids.promptDirect = b.Chain("prompt_inj_direct", CatDocProseStruct, ragel.Step(opPromptDirect))
 	ids.promptVerbNoun = b.Chain("prompt_inj_verb_noun", CatDocProseStruct,
@@ -1479,7 +1534,9 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	))
 	b.RuleFlag(f.hardFastjsonType, b.LitI("\"@type\""))
 	b.RuleFlag(f.hardFastjsonPkg, ciLitGroup(b,
-		"com.", "org.", "java.", "javax.", "ch.qos.", "bcel", "rowset", "jndi", "autotype",
+		"com.sun.", "com.alibaba.", "com.mchange.", "com.fasterxml.", "com.zaxxer.", "com.ibatis.",
+		"org.apache.", "org.springframework.", "org.codehaus.", "org.hibernate.", "org.mozilla.", "org.yaml.", "org.jboss.", "org.eclipse.",
+		"java.", "javax.", "ch.qos.", "bcel", "rowset", "jndi", "autotype",
 	))
 	b.RuleFlag(f.jsonLDSchemaOrg, ciLitGroup(b, "schema.org", "w3.org/ns/"))
 	b.RuleFlag(f.jsonLDContext, b.LitI("\"@context\""))
@@ -1509,8 +1566,15 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"interact.sh", "interactsh", "burpcollaborator", "dnslog.cn", ".dnslog.", "ceye.io",
 		"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1",
 	))
+	invertFlagMask := func(m [4]uint64) [4]uint64 {
+		return [4]uint64{^m[0], ^m[1], ^m[2], ^m[3]}
+	}
+	ssrfIPPrevMask := invertFlagMask(ragel.BuildByteSetMask("0123456789./"))
+	ssrfIPNextMask := invertFlagMask(ragel.BuildByteSetMask("0123456789."))
+	ssrfDigitMask := ragel.BuildByteSetMask("0123456789")
 	b.RuleFlag(f.internalSSRFHost, ragel.Alt(
-		reAtom(b, `(?:^|[^0-9./])(?:0\.0\.0\.0|127\.0\.0\.1)(?:[^0-9.]|$)`),
+		b.GuardPrevBoundary(ssrfIPPrevMask, b.GuardNextBoundary(ssrfIPNextMask, b.Lit("127.0.0.1"))),
+		b.GuardPrevBoundary(ssrfIPPrevMask, b.GuardNextInSet(ssrfDigitMask, b.Lit("0.0.0.0:"))),
 		ciLitGroupNoGate(b,
 			"169.254.", "100.100.100.200", "metadata.google", "metadata.goog", "://metadata.",
 			"fd00:ec2::254", "://127.", "//127.0.0.1", "://localhost", "localhost:",
@@ -1614,6 +1678,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.docConfigSlug, ciLitGroupNoGate(b,
 		"nginx.conf-", "httpd.conf-", "my.cnf-", "php.ini-",
 		"web.xml-", "web.config-", "application.properties-",
+		"/etc/designs/", "/etc/clientlibs/",
 	))
 	b.RuleFlag(f.redirBlockCue, b.Lit("]("))
 	b.RuleFlag(f.redirBlockCue, ciLitGroupNoGate(b, "fetch url=", "ssrf"))
