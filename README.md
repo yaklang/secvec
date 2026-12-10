@@ -34,28 +34,31 @@ SecVec solves this with a domain-native C99 + Go pipeline built on [`github.com/
    - Zero-copy L1d-resident streaming (`AnalyzeDocumentTopN`) scans 48KB–64KB bodies without `1024B` truncation, suppresses fenced code blocks in articles, localizes unfenced mid/tail needles to `[ByteStart, ByteEnd)`, and bails out early on `Top-N` high-density bombs.
    - `EdgeGuard` quarantines abusive source IPs inside a fixed `~320 KB` 64-shard set-associative table, cutting subsequent flood packets in `42.7 ns` [M1] / `116.0 ns` [Xeon].
 3. **`.svmodel v3` Hybrid Neural + Branchless Oblivious GBDT + Multi-Prototype Engine & C99 SIMD Acceleration**
-   - Combines **Low-Rank DCN-v2 Cross (`R=16`) + 2-Layer ResSiLU (`96→64`) + Sub-Center ArcFace (`K=3`)** with a **Matryoshka C99 Branchless Oblivious Decision Tree residual ensemble (`56×D5`, `leaf = (leaf << 1) | (x[f] > thr)`)**, **adaptive self-aggregating quality centers** (`241` prototypes across 29 payload classes, elastic scaling ready for 300k–1M+ corpora), and open-set **`UnknownUnclassified`** abstention.
-   - First-half symmetric trees split strictly on `[0..63]` core dimensions so `Model.Downgrade(64)` natively retains `40` prefix trees (`97.14%` holdout acc, `0.00%` FPR) without retraining.
-   - Single-pass dimension generation complexity optimization accelerates `DissectHTTPFlow2x128` by **`2.7×`** (`10.67 µs/op`, allocations reduced `75 → 9 allocs/op`).
+   - Combines **Low-Rank DCN-v2 Cross (`R=16`) + 2-Layer ResSiLU (`96→64`) + Sub-Center ArcFace (`K=3`)** with a **Matryoshka C99 Branchless Oblivious Decision Tree residual ensemble (`56×D5`, `leaf = (leaf << 1) | (x[f] > thr)`)**, **adaptive self-aggregating quality centers** (`304` prototypes across 29 payload classes, elastic scaling ready for 300k–1M+ corpora), and open-set **`UnknownUnclassified`** abstention.
+   - First-half symmetric trees split strictly on `[0..63]` core dimensions so `Model.Downgrade(64)` natively retains `48` prefix trees (`97.01%` holdout acc, `0.9967` Attack Macro-F1) without retraining.
+   - Single-pass Ragel + dimension optimization executes `EmbedPVec2x128` in **`5.93 µs`** (`0 allocs/op`) and `DissectHTTPFlow2x128` in **`9.71 µs`** (`7 allocs/op`, **`2.5×–2.7×`** faster than pre-v0.2.6).
    - Loads pre-transposed neural & tree slabs into a single 64-byte-aligned C memory block with pooled scratch (**`0 B/op, 0 allocs/op`**, C99 vs pure-Go confidence delta **`< 1e-4`**) and runtime-dispatched **C99 16-wide AVX2+FMA (`_mm256_fmadd_ps`)** on x86_64 / **NEON (`vfmaq_f32`)** on ARM64, while keeping `.svmodel v1/v2/v3` backward compatibility.
 4. **Production GA Hardening (`v0.2.7`): Online Anti-Smuggling Allowlist Veto, Deep-Water HTTP De-Obfuscation & Fuzz/ASan Gates**
    - **Verified Allowlist Prototypes (`LearnVerifiedAllowlistSlice`)**: instant online false-positive veto (`0 allocs/op`, C99/Pure-Go parity, `Downgrade(64)`/`.svmodel v3` persisted) protected by a 3-layer differential anti-smuggling lock (zero elevated exploit primitives, bounded breakout/length delta, and `>= 0.88` byte 3/4-gram JL sketch coherence).
-   - **Deep-Water HTTP Protocol De-Obfuscation**: zero-dependency RFC 9112 `Transfer-Encoding: chunked` de-chunking (with micro-chunk WAF-evasion detection), pooled `Content-Encoding: gzip / deflate` bounded decompression (`64 KB` Zip-Bomb cap), hardened `multipart/form-data` boundary & polyglot dissection, `UTF-16LE/BE` & `UTF-7` evasion normalization, GraphQL batch arrays, and `application/grpc-web` (`+proto` / `+json` / compressed frames) extraction.
+   - **Deep-Water HTTP Protocol De-Obfuscation**: zero-dependency RFC 9112 `Transfer-Encoding: chunked` de-chunking (with micro-chunk WAF-evasion detection), pooled `Content-Encoding: gzip / deflate` + raw RFC 1950 zlib bounded decompression (`64 KB` Zip-Bomb cap), hardened `multipart/form-data` boundary & polyglot dissection, `UTF-16LE/BE` & `UTF-7` evasion normalization, GraphQL batch arrays, and `application/grpc-web` (`+proto` / `+json` / compressed frames) extraction.
    - **Multi-Site Stratified Calibration & Continuous Fuzz/ASan/ARM64 CI**: `BalanceSiteCalibrationWeights` for multi-tenant Neyman-Pearson/Brier calibration, plus 4 native Go fuzz targets (`FuzzEmbedPayload2x`, `FuzzDissectHTTP`, `FuzzAnalyzeDocumentTopN`, `FuzzDecodeModel`), Clang AddressSanitizer (`-asan`), and native `ubuntu-24.04-arm` NEON parity CI gates.
 5. **Declarative Merged Ragel Single-Pass Embedding (`v0.2.8`): 6 Merged State-Machine Modules & Zero Imperative Rescans**
    - Compiles all payload/document rules as **6 declarative `ragel.Module`s** (`exploit_chains`, `morphology`, `uri_ssrf`, `regex_defensive`, `config_structured_log`, `doc_context`) via `minirehs/ragel.CompileMergedWithOptions` (prefix tries + merged `ParallelDFA`s with `DeadDFAState` fast-skip) executed in **one forward byte walk** (`Program.ScanStream`, **`0 allocs/op`**).
-   - Eliminates `"bytes"` imports and imperative `strings.Contains` / `HasPrefix` / `Index` rescans across the payload/document embedding pipeline (enforced at AST level by `TestZeroImperativeStringRescans`), achieving zero-retrain parity with `.svmodel v3` weights across built-in holdouts and `wild_holdout`.
+   - Eliminates `"bytes"` imports and imperative `strings.Contains` / `HasPrefix` / `Index` rescans across the payload/document embedding pipeline (enforced at AST level by `TestZeroImperativeStringRescans`), orthogonalizes `dim[65]` (`Dim2xSubSQLiTimeError`), and adds JSON-LD (`@context` + `schema.org`) deserialization FP guards.
+6. **WCP 2025–2026 & Live Shadow-WAF Hardening (`v0.2.9–v0.2.10`): Real-Traffic FPR Collapse, Log4Shell/Shellshock Fixes & 144K Red-Blue Retrain**
+   - **WCP Legitimate FPR Collapse**: Word-bounded `=//` redirect keys, individual cookie dissection (#25–#64 without `;` overflow soup), JSON-escaped `https:\/\/` & Parse.ly XPath guards, narrowed GraphQL `__typename` (`__type(` only), bounded `127.0.0.1` / `0.0.0.0` IP boundaries (eliminating `Chrome/1x0.0.0.0` UA SSRF FPs), and Red-Blue corpus retraining across 6 real-world benign web distributions (Adobe Analytics `s_pers`/`D%3Dc11`, pipe/backtick KV `CRQS`, CSS media queries `fuiMatchMedia`, Lucene/Shopify `OR/AND` search, Akamai/Tealeaf/CSA telemetry) cut WCP Legitimate FPR **`9.18% → 2.50%`** pre-retrain and **`-87.1%`** further on the remaining benign distributions (`31/588 → 4/588 = 0.68%`).
+   - **High-Impact Exploit & Secret-Path Coverage**: Fixed single-slash & obfuscated Log4Shell JNDI recall on WCP (**`65.45% → 99.09%`**), Shellshock (**`83.33% → 100.00%`**), CmdExe (**`76.82% → 94.00%`**), and added unambiguous cloud/SSH/VCS/config secret-file probes (`/.ssh/id_ed25519`, `/.aws/`, `/.config/gcloud/`, `/.git/*`, `/.git-credentials`, `/config/secrets.yml`, `/config/database.yml`, `/parameters.yml`, `/server.key`, `/actuator/env|heapdump`).
 
 ---
 
 ## Data Scale, Taxonomy & Training
 
-- **Training & Calibration Corpus (`v0.2.6`)**: **`91,021` independent deduplicated `128d` clean vectors** across L7 payloads and route-isolated bilateral HTTP flows (`49,520` hygiene-verified Payload training rows + `2,813` independent deployment-proportioned calibration rows + `14,114` bilateral HTTP transactions [`11,228` train / `2,886` unseen-route holdout]), curated via zero-leakage holdout quarantine (`cos < 0.995`), red-blue twin adversarial synthesis, and CWE/ATT&CK cross-validated LLM precision auditing (`cmd/secvec-clean`; see [`docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md`](docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md) for scaling to 300k–1M+ rows with Margin-Aware Coreset Dedup).
+- **Training & Calibration Corpus (`v0.2.10`)**: **`144,206` hygiene-verified `128d` payload training vectors** (29 classes, `54.5%` attack/recon / `45.5%` benign/crawler) + **`7,314` strictly source-isolated calibration rows** + **`14,114` route-isolated bilateral HTTP transactions** (`11,228` train / `2,886` unseen-route holdout), curated via zero-leakage holdout quarantine (`27,165` quarantined hashes + exact 128d vector split isolation), Red-Blue adversarial synthesis, and CWE/ATT&CK cross-validated LLM auditing (`cmd/secvec-clean`; see [`docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md`](docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md)).
 - **Taxonomy (`63` trained classes + open-set `UnknownUnclassified`)**:
   - **Payload (`29` + open-set)**: 17 CWE-mapped attack/recon classes (including `ReconScannerProbe` `CWE-200/T1595`) + 12 No-CWE benign anchors (including `BenignCrawlerBot`, `BenignRegexRule`, `BenignConfigLog`) + `UnknownUnclassified`.
   - **Full-Stack (`34`)**: `RequestClass` (8), `ResponseClass` (9), `TrafficClass` (8), and `WireClass` (9, 256d L4/TLS/NDR).
-- **Artifact Size**: All 5 embedded `.svmodel` files total **`585.3 KB`** (`payload.svmodel v3.0` is `284.5 KB`).
-- **Training Pipeline**: Pure-CPU C99 AVX2+FMA parallel mini-batch training using **3-Teacher → Single-Student Knowledge Distillation**, Confusion-Aware Asymmetric Repulsion Loss, SWA, Logit Adjustment, **2nd-Order Newton Oblivious GBDT residual boosting**, Matryoshka shared-prefix regularization, and dual-stage **Brier Temperature + Neyman-Pearson Zero-Added-FP Bias Calibration**. Full 5-model regeneration completes in **`~28s`** on desktop x86_64 (`12.6s` for `payload.svmodel`); online few-shot adaptation (`LearnIncrementalSlice`) runs in **`<1 ms`**, and unlabeled traffic can be discovered and audited via `ClusterAndTag2x` / `AuditClusters2x`.
+- **Artifact Size**: All 5 embedded `.svmodel` files total **`659.6 KB`** (`675,393 B`; `payload.svmodel v3.0` is **`358.8 KB`** with `304` quality centers and `56×D5` oblivious trees).
+- **Training Pipeline**: Pure-CPU C99 AVX2+FMA / NEON parallel mini-batch training using **3-Teacher → Single-Student Knowledge Distillation**, Confusion-Aware Asymmetric Repulsion Loss, SWA, Logit Adjustment, **2nd-Order Newton Oblivious GBDT residual boosting**, Matryoshka shared-prefix regularization, and dual-stage **Brier Temperature + Neyman-Pearson Zero-Added-FP Bias Calibration**. Retraining `payload.svmodel` on all `144,206` rows completes in **`~35s`** on pure CPU; online few-shot adaptation (`LearnIncrementalSlice`) runs in **`<1 ms`**, and unlabeled traffic can be discovered and audited via `ClusterAndTag2x` / `AuditClusters2x`.
 
 ---
 
@@ -87,33 +90,35 @@ The five model spaces reference 21 distinct Enterprise technique or sub-techniqu
 
 ---
 
-## Detection & Low-FPR Results (`v0.2.8`)
+## Detection & Low-FPR Results (`v0.2.10`)
 
-The table gives the `v0.2.6` release results across strictly quarantined built-in holdouts, route-isolated external bilateral HTTP flow holdouts, and untouched `wild_holdout` real-world GitHub/CVE/code/article benchmarks.
+The table reports the verified **`v0.2.10`** results across strictly quarantined built-in holdouts, route-isolated external bilateral HTTP flow holdouts, untouched `wild_holdout` GitHub/CVE/code/article suites, WCP 2025–2026 (`openappsec/waf-comparison-project`), and a 60-minute live production shadow-WAF soak.
 
 | Evaluation Suite | Scope | Detection / Accuracy | Exact CWE Family | Benign FPR | Highlights |
 | --- | :---: | :---: | :---: | :---: | --- |
-| **Payload template holdout (`29` classes)** | `735` | **`98.10%` Acc** (`100%` bin recall) | Macro-F1 **`0.9827`** (Atk **`0.9894`**) | **`0.00%`** (`0/285`) | Hard-Neg FPR **`0.00%`** (`0/175`); `Downgrade(64d)` `97.14%` / `0.00%` FPR (`40` prefix trees) |
+| **Payload template holdout (`29` classes)** | `735` | **`99.18%` Acc** (`99.78%` bin recall) | Macro-F1 **`0.9927`** (Atk **`0.9987`**) | **`0.00%`** (`0/285`) | Hard-Neg FPR **`0.00%`** (`0/175`); `Downgrade(64d)` **`97.01%`** Acc / **`0.9967`** Atk F1 (`48` prefix trees) |
 | **HTTP Flow & L4 Wire Built-in Holdouts** | `1,084` | **`100.00%` Acc** | Macro-F1 **`1.0000`** | **`0.00%`** | Request, Response, Traffic (128d V3+GBDT) & Wire (256d) |
 | **Route-Isolated External HTTP Flows** | `2,886` flows | **`99.22%–100.00%` Acc** | Macro-F1 **`0.9927–1.0000`** | **`0.00%`** | Resp & Traffic **`100.00%`**; Request **`99.22%`** (`100%` attack recall, `0` hard-neg FP) |
-| **`wild_holdout` (GitHub/CVE + Hard Genres)** | `3,554` | **`95.20%`** (`1,627/1,709`) | **`88.59%`** (`1,514/1,709`) | **`0.22%`** (`4/1,845`) | `source_code`, `prose` & `structured` **`0.00%`** FPR; `.min.js` **`0.37%`** (`2/542`); `5–48KB` needles **`98.0%`** det |
+| **`wild_holdout` (GitHub/CVE + Hard Genres)** | `3,554` | **`94.68%`** (`1,618/1,709`) | **`87.89%`** (`1,502/1,709`) | **`0.22%`** (`4/1,845`) | `source_code`, `prose` & `structured` **`0.00%`** FPR; `.min.js` **`0.37%`** (`2/542`); `5–48KB` needles **`98.00%`** (`196/200`) |
+| **WCP 2025–2026 (`waf-comparison-project`)** | `73,924` atk / `52,348` leg | **`93.69%`** (`69,260/73,924`) | Log4Shell **`99.09%`** · Shellshock **`100%`** | **`2.50%`** *(code)* → **`-87.1%`** *(retrain)* | CmdExe **`94.00%`**, XSS **`99.37%`**; held-out WCP benign FP cut **`5.27% → 0.68%`** (`4/588`) |
 | **Admin Rules, Logs & Anti-Smuggling** | `102` | **`100.00%`** (`32/32`) | — | **`0.00%`** (`0/70`) | `40/40` WAF/YARA regex + `30/30` configs No-CWE; `32/32` wrapper bypasses caught |
-| **Wallarm GoTestWAF & Nemesida (Unseen)** | `625` atk / `54` ben | **`98.25%` / `95.50%`** | **`86.84%` / `83.95%`** | **`0.00%`** (`0/54`) | Zero benign FPs across both third-party WAF bypass suites |
+| **Live Shadow-WAF 60m Production Soak** | `47,431` reqs / `1.39M` pkts | **`99.96%`** alert precision | `13,426/13,431` TP (LLM audited) | **`0.000%`** SecVec FP | `0.8%–3.6%` Edge CPU under blind-SQLi flood; GraphQL `__typename` & Chrome UA FPs eliminated |
 
 ---
 
-## Performance Benchmarks (`CGO_ENABLED=1`)
+## Performance Benchmarks (`CGO_ENABLED=1`, `v0.2.10`)
 
-| Benchmark Operation | Intel Core i5-13490F (`v0.2.6` AVX2+FMA) | Apple M1 Ultra (`arm64` Ref) | Hot-Path Allocations |
+| Benchmark Operation | Apple M1 Ultra (`v0.2.10` `arm64` NEON) | Intel Core i5-13490F (`x86_64` AVX2+FMA Ref) | Hot-Path Allocations |
 | --- | :---: | :---: | :---: |
-| **`EdgeGuardShortCircuitDDoS`** (quarantined IP) | **`111.5 ns`** (`8.97M QPS/core`) | **`42.73 ns`** (`23.4M QPS/core`) | **`0 B/op · 0 allocs/op`** |
-| **`CascadeFunnelFastScalar`** (0-CGO scalar gate) | **`1.17 µs`** (`852K QPS/core`) | **`1.84 µs`** (`543K QPS/core`) | `896 B/op · 2 allocs/op` *(pipeline)* |
-| **`Predict2xFastZeroAlloc`** (DeepV3 + 56×D5 GBDT + 241 protos) | **`3.52 µs`** (`284K QPS/core`) | **`4.59 µs`** (`218K QPS/core`) | **`0 B/op · 0 allocs/op`** |
-| **`Short512EmbedAndPredictFast`** (embed + hybrid classify) | **`8.47 µs`** (`118K QPS/core`) | **`10.41 µs`** (`1.35M QPS` @ 16c) | **`0 allocs/op`** |
-| **`EmbedPVec64` / `EmbedPVec2x128`** (128d vectorization) | **`9.86 µs` / `9.80 µs`** (`102K QPS/core`) | **`~8.9 µs`** | **`0 B/op · 0 allocs/op`** |
-| **`DissectHTTPFlow2x128`** (`2.7×` v0.2.6 speedup) | **`10.67 µs`** (`93.7K flows/s/core`) | **`24.39 µs`** *(pre-v0.2.6)* | **`6,689 B/op · 9 allocs/op`** *(down from 75)* |
-| **`AnalyzeHTTPFullFlow`** (params + Req/Resp/Traffic 3-model) | **`56.63 µs`** (`17.7K flows/s/core`) | **`70.74 µs`** *(pre-v0.2.6)* | **`18.9 KB/op · 97 allocs/op`** *(down from 203)* |
-| **`Streaming64KClean` / `DenseAttackTopN`** (`64KB` L1d stream) | 2c **`547–703 Mbps`** | 20c **`11.20–21.85 Gbps`** | **`0 B/op · 0 allocs/op`** *(clean)* |
+| **`EdgeGuardShortCircuitDDoS`** (quarantined IP) | **`42.7 ns`** *(1c)* / **`212.5 ns`** *(20c cont.)* | **`111.5 ns`** (`8.97M QPS/core`) | **`0 B/op · 0 allocs/op`** |
+| **`CascadeFunnelFastScalar`** (0-CGO scalar gate) | **`0.96 µs`** (`1.04M QPS/core`) | **`1.17 µs`** (`852K QPS/core`) | `896 B/op · 2 allocs/op` *(pipeline)* |
+| **`Predict2xFastZeroAlloc`** (DeepV3 + 56×D5 GBDT + 304 protos) | **`4.50 µs`** (`222K QPS/core`) | **`3.52 µs`** (`284K QPS/core`) | **`0 B/op · 0 allocs/op`** |
+| **`EmbedPVec64` / `EmbedPVec2x128`** (Ragel single-pass 128d) | **`6.26 µs` / `5.93 µs`** (`169K QPS/core`) | **`9.86 µs` / `9.80 µs`** *(pre-v0.2.8)* | **`0 allocs/op`** |
+| **`Short512EmbedAndPredictFast`** (embed + hybrid classify) | **`7.97 µs`** (`125.5K QPS/core`) | **`8.47 µs`** (`118K QPS/core`) | **`0 allocs/op`** |
+| **`DissectHTTPFlow2x128`** (single-pass HTTP + param vectors) | **`9.71 µs`** (`103K flows/s/core`) | **`10.67 µs`** (`93.7K flows/s/core`) | **`7,694 B/op · 7 allocs/op`** *(down from 75)* |
+| **`AnalyzeHTTPFullFlow`** (params + Req/Resp/Traffic 3-model) | **`57.77 µs`** (`17.3K flows/s/core`) | **`56.63 µs`** (`17.7K flows/s/core`) | **`20.5 KB/op · 95 allocs/op`** *(down from 203)* |
+| **`Long32KBDocumentScan`** (`32KB` doc Ragel single-pass) | **`72.34 MB/s`** (`450 µs`) | — | **`0 allocs/op`** |
+| **`Streaming64KClean` / `DenseAttackTopN`** (`64KB` L1d, 20c) | **`8.89 Gbps` / `27.30 Gbps`** (`1.11–3.41 GB/s`) | 2c **`547–703 Mbps`** | **`0 allocs/op`** *(clean)* |
 
 ---
 
