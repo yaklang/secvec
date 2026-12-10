@@ -688,7 +688,7 @@ param_id=991' AND 1=CAST((SELECT current_user) AS INT)--
         <article class="spec-card">
           <div class="spec-num">PILLAR 05 · C99 V3 + OBLIVIOUS GBDT</div>
           <h3 data-i18n="p5.t">Fused DeepV3 + Branchless Trees</h3>
-          <p data-i18n="p5.d">Runtime-dispatched 16-wide <code>_mm256_fmadd_ps</code> (AVX2+FMA) and ARM64 NEON <code>vfmaq_f32</code> fuse DCN-v2 cross + 2-layer ResSiLU + <strong>56×D5 branchless symmetric trees</strong> (<code>leaf = (leaf &lt;&lt; 1) | (x[f] &gt; thr)</code>) + 241 centers in <strong>3.52 µs/op</strong> (<strong>0 B/op</strong>, <code>&lt;1e-4</code> Go parity).</p>
+          <p data-i18n="p5.d">Runtime-dispatched 16-wide <code>_mm256_fmadd_ps</code> (AVX2+FMA) and ARM64 NEON <code>vfmaq_f32</code> fuse DCN-v2 cross + 2-layer ResSiLU + <strong>56×D5 branchless symmetric trees</strong> (<code>leaf = (leaf &lt;&lt; 1) | (x[f] &gt; thr)</code>) + 304 centers in <strong>3.52 µs AVX2 / 4.50 µs NEON</strong> (<strong>0 B/op</strong>, <code>&lt;1e-4</code> Go parity).</p>
         </article>
         <article class="spec-card">
           <div class="spec-num">PILLAR 06 · ZERO ALLOC</div>
@@ -1100,7 +1100,7 @@ CGO_ENABLED=1 go test -bench=. -benchmem -cpu=1,2,4,8,16 -benchtime=500ms .</cod
       "p4.t": "256B 单遍查表懒解码与零 CGO 标量",
       "p4.d": "单遍 <code>asciiLowerAndInspect</code> 使 95%+ 未编码 JSON/代码/散文完全跳过 3 遍解码器；纯整数与 UUID/Hex 摘要在纯 Go 层直通合成向量（0 次 CGO 调用，仅 ~1.84 µs）。",
       "p5.t": "C99 V3 + 无分支对称树融合核",
-      "p5.d": "运行时自动调度 16 宽 AVX2+FMA <code>_mm256_fmadd_ps</code> 与 ARM64 NEON <code>vfmaq_f32</code>，在连续扁平 C 内存块中一次算完 DCN-v2 + 双层 ResSiLU + <strong>56×D5 无分支对称树</strong>（<code>leaf = (leaf &lt;&lt; 1) | (x[f] &gt; thr)</code>）+ 241 质心（仅 <strong>3.52 µs/op</strong>，<strong>0 B/op</strong>，C99/Go 误差 <code>&lt;1e-4</code>）。",
+      "p5.d": "运行时自动调度 16 宽 AVX2+FMA <code>_mm256_fmadd_ps</code> 与 ARM64 NEON <code>vfmaq_f32</code>，在连续扁平 C 内存块中一次算完 DCN-v2 + 双层 ResSiLU + <strong>56×D5 无分支对称树</strong>（<code>leaf = (leaf &lt;&lt; 1) | (x[f] &gt; thr)</code>）+ 304 质心（<strong>3.52 µs AVX2 / 4.50 µs NEON</strong>，<strong>0 B/op</strong>，C99/Go 误差 <code>&lt;1e-4</code>）。",
       "p6.t": "0 B/op 栈执行与全只读无锁并发",
       "p6.d": "<code>sync.Pool</code> 暂存区 + 只读 <code>*C.sv_deep_v3</code> 扁平内存与栈缓冲区，实现热路径 <strong>0 B/op, 0 allocs/op</strong>，无任何全局锁或原子写争用，16–20 核跑出 14.11–15.98× 线性加速。",
       "s6.k": "第 6 节 · 非阻断架构定位与能力边界诚实披露",

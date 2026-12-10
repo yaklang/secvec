@@ -272,7 +272,7 @@
   <!-- Col 4: Non-Blocking Triage, EdgeGuard & Clustering -->
   <rect x="756" y="32" width="236" height="86" rx="3" fill="${C.tSoft}" stroke="${C.teal}" stroke-width="1.2"/>
   <text x="768" y="51" class="svg-axis-label" style="fill:${C.teal}">${isZh ? "C99 V3 + 无分支对称树 (0 alloc)" : "C99 V3 + Oblivious GBDT (0 alloc)"}</text>
-  <text x="768" y="68" class="svg-tick">585.3 KB (5 models) · 3.52 µs AVX2</text>
+  <text x="768" y="68" class="svg-tick">659.6 KB (5 models) · 4.50 µs NEON / 3.52 µs AVX2</text>
   <text x="768" y="84" class="svg-tick">63+1 Cls · DCN-v2 + 56×D5 Trees</text>
   <text x="768" y="100" class="svg-tick">241 Adaptive Centers · NP Calibrated</text>
 
