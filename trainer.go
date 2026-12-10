@@ -16,7 +16,8 @@ type Sample struct {
 	Label          string    `json:"label"`
 	Meta           ClassMeta `json:"meta,omitempty"`
 	IsHardNegative bool      `json:"is_hard_negative,omitempty"`
-	GroupKey       string    `json:"group_key,omitempty"` // Template/family ID for leak-free Train/Holdout split
+	GroupKey       string    `json:"group_key,omitempty"` // Template/family/site ID for leak-free split & stratified calibration
+	Weight         float32   `json:"weight,omitempty"`    // Optional per-sample calibration/loss weight (<=0 defaults to 1.0)
 }
 
 // NewPayloadSample embeds a raw payload string as a 64d Sample (v1 compatible).

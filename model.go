@@ -43,6 +43,17 @@ type ClassEntry struct {
 	TrainedMLP bool        `json:"trained_mlp"` // True if covered by the MLP / DeepV3 output layer
 }
 
+// AllowlistEntry stores an analyst-verified benign prototype capable of vetoing false-positive
+// attack verdicts when an incoming vector matches within AllowlistCosThreshold (default 0.985)
+// AND exhibits zero elevated exploit primitives, structural breakouts, or lexical 3/4-gram drift
+// relative to the verified baseline (anti-smuggling differential lock).
+type AllowlistEntry struct {
+	ClassName string    `json:"class_name"`
+	Prototype Prototype `json:"prototype"`
+
+	classIdx int
+}
+
 // mlpWeights stores the legacy v2 2-layer ReLU neural head (InputDim -> HiddenDim -> OutClasses).
 type mlpWeights struct {
 	InputDim   int       `json:"input_dim"`
@@ -223,6 +234,10 @@ type Model struct {
 	DeepV3         *deepHeadV3        `json:"deep_v3,omitempty"`
 	TreeV3         *obliviousForestV3 `json:"tree_v3,omitempty"`
 
+	// Analyst-verified benign prototypes for instant online false-positive veto (with anti-smuggling check).
+	Allowlist             []AllowlistEntry `json:"allowlist,omitempty"`
+	AllowlistCosThreshold float32          `json:"allowlist_cos_threshold,omitempty"`
+
 	totalProtos   int
 	protoColT     []float32     // Column-major [InputDim * totalProtos] for sparse SAXPY dot products
 	protoInvNorm  [16][]float32 // Cached 1/sqrt(db) per 4-bit activeBlock mask
@@ -285,6 +300,7 @@ type Prediction struct {
 	EvaluatedDim    int              `json:"evaluated_dim"`
 	IsAttack        bool             `json:"is_attack"`
 	IsOOD           bool             `json:"is_ood"`
+	AllowlistVetoed bool             `json:"allowlist_vetoed,omitempty"` // True when an attack verdict was vetoed by a verified allowlist prototype
 	Meta            ClassMeta        `json:"meta"`
 	TopK            []ClassScore     `json:"top_k,omitempty"`
 	TopDrivers      []DimExplanation `json:"top_drivers,omitempty"`
@@ -679,6 +695,20 @@ func (m *Model) Clone() *Model {
 	if m.TreeV3 != nil {
 		cp.TreeV3 = m.TreeV3.clone()
 	}
+	if len(m.Allowlist) > 0 {
+		cp.Allowlist = make([]AllowlistEntry, len(m.Allowlist))
+		for i, ae := range m.Allowlist {
+			cp.Allowlist[i] = AllowlistEntry{
+				ClassName: ae.ClassName,
+				Prototype: Prototype{
+					UnitCenter: append([]float32(nil), ae.Prototype.UnitCenter...),
+					RawMean:    append([]float32(nil), ae.Prototype.RawMean...),
+					RadiusP95:  ae.Prototype.RadiusP95,
+					Count:      ae.Prototype.Count,
+				},
+			}
+		}
+	}
 	cp.cFast = nil
 	cp.refreshProtoNormCache()
 	return &cp
@@ -783,6 +813,31 @@ func (m *Model) Downgrade(targetDim int) (*Model, error) {
 	}
 	if m.TreeV3 != nil {
 		out.TreeV3 = m.TreeV3.filterForDim(targetDim)
+	}
+	out.AllowlistCosThreshold = m.AllowlistCosThreshold
+	if len(m.Allowlist) > 0 {
+		out.Allowlist = make([]AllowlistEntry, len(m.Allowlist))
+		for i, ae := range m.Allowlist {
+			out.Allowlist[i] = AllowlistEntry{
+				ClassName: ae.ClassName,
+				Prototype: Prototype{
+					UnitCenter: append([]float32(nil), ae.Prototype.UnitCenter[:minInt(targetDim, len(ae.Prototype.UnitCenter))]...),
+					RawMean:    append([]float32(nil), ae.Prototype.RawMean[:minInt(targetDim, len(ae.Prototype.RawMean))]...),
+					RadiusP95:  ae.Prototype.RadiusP95,
+					Count:      ae.Prototype.Count,
+				},
+			}
+			if len(out.Allowlist[i].Prototype.UnitCenter) < targetDim {
+				uc := make([]float32, targetDim)
+				copy(uc, out.Allowlist[i].Prototype.UnitCenter)
+				out.Allowlist[i].Prototype.UnitCenter = uc
+			}
+			if len(out.Allowlist[i].Prototype.RawMean) < targetDim {
+				rm := make([]float32, targetDim)
+				copy(rm, out.Allowlist[i].Prototype.RawMean)
+				out.Allowlist[i].Prototype.RawMean = rm
+			}
+		}
 	}
 	out.refreshProtoNormCache()
 	return out, nil
@@ -900,6 +955,25 @@ func (m *Model) Upgrade(targetDim int) (*Model, error) {
 	if m.TreeV3 != nil {
 		out.TreeV3 = m.TreeV3.clone()
 	}
+	out.AllowlistCosThreshold = m.AllowlistCosThreshold
+	if len(m.Allowlist) > 0 {
+		out.Allowlist = make([]AllowlistEntry, len(m.Allowlist))
+		for i, ae := range m.Allowlist {
+			uc := make([]float32, targetDim)
+			rm := make([]float32, targetDim)
+			copy(uc, ae.Prototype.UnitCenter)
+			copy(rm, ae.Prototype.RawMean)
+			out.Allowlist[i] = AllowlistEntry{
+				ClassName: ae.ClassName,
+				Prototype: Prototype{
+					UnitCenter: uc,
+					RawMean:    rm,
+					RadiusP95:  ae.Prototype.RadiusP95,
+					Count:      ae.Prototype.Count,
+				},
+			}
+		}
+	}
 	out.refreshProtoNormCache()
 	return out, nil
 }
@@ -946,6 +1020,33 @@ func (m *Model) refreshProtoNormCache() {
 	}
 	m.classProtoOff[len(m.Classes)] = totalP
 	m.totalProtos = totalP
+
+	for i := range m.Allowlist {
+		ae := &m.Allowlist[i]
+		ae.classIdx = -1
+		for ci := range m.Classes {
+			if m.Classes[ci].Meta.Name == ae.ClassName {
+				if !m.Classes[ci].Meta.IsAttack {
+					ae.classIdx = ci
+				}
+				break
+			}
+		}
+		p := &ae.Prototype
+		p.blockNormSq = [4]float64{}
+		n := minInt(D, minInt(len(p.UnitCenter), len(fw)))
+		for b := 0; b*64+64 <= n && b < 4; b++ {
+			base := b * 64
+			var sum float64
+			for off := 0; off < 64; off++ {
+				idx := base + off
+				bv := float64(p.UnitCenter[idx])
+				sum += float64(fw[idx]) * bv * bv
+			}
+			p.blockNormSq[b] = sum
+		}
+		p.normReady = true
+	}
 
 	if totalP > 0 && len(fw) >= D {
 		colT := make([]float32, D*totalP)
@@ -1756,6 +1857,64 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 	}
 
 	winIdx := order[0]
+	allowlistVetoed := false
+	if len(m.Allowlist) > 0 {
+		if alCls, alSim, matched := m.matchVerifiedAllowlist(raw); matched {
+			wasAtk := m.Classes[winIdx].Meta.IsAttack || atkMass >= 0.50
+			allowlistVetoed = wasAtk
+			alScore := float64(alSim)
+			if alScore > 0.9999 {
+				alScore = 0.9999
+			}
+			rem := 1.0 - alScore
+			otherSum := 0.0
+			for c := 0; c < numC; c++ {
+				if c != alCls {
+					otherSum += finalScore[c]
+				}
+			}
+			finalScore[alCls] = alScore
+			if otherSum > 1e-12 {
+				scale := rem / otherSum
+				for c := 0; c < numC; c++ {
+					if c != alCls {
+						finalScore[c] *= scale
+					}
+				}
+			} else if numC > 1 {
+				each := rem / float64(numC-1)
+				for c := 0; c < numC; c++ {
+					if c != alCls {
+						finalScore[c] = each
+					}
+				}
+			}
+			if alSim > protoSim[alCls] {
+				protoSim[alCls] = alSim
+			}
+			if alSim > maxSim {
+				maxSim = alSim
+			}
+			atkMass = 0
+			for c := 0; c < numC; c++ {
+				order[c] = c
+				if m.Classes[c].Meta.IsAttack {
+					atkMass += finalScore[c]
+				}
+			}
+			for i := 1; i < numC; i++ {
+				v := order[i]
+				sv := finalScore[v]
+				j := i - 1
+				for j >= 0 && finalScore[order[j]] < sv {
+					order[j+1] = order[j]
+					j--
+				}
+				order[j+1] = v
+			}
+			winIdx = alCls
+		}
+	}
 	var maxPrim, maxSupp, structAnom float32
 	if m.Space == SpacePayload {
 		for i := DimPrimSQLDML; i <= DimPrimPromptInj && i < len(raw); i++ {
@@ -1829,27 +1988,33 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 		if oodFloor < 0.88 {
 			oodFloor = 0.88
 		}
-		p := winEntry.Prototypes[bestProtoIdx[winIdx]]
-		var sketchDot, sA, sB float64
-		sketchEnd := SketchDimStart + SketchDimCount
-		for i := SketchDimStart; i < sketchEnd && i < len(p.RawMean); i++ {
-			a, b := float64(raw[i]), float64(p.RawMean[i])
-			sketchDot += a * b
-			sA += a * a
-			sB += b * b
-		}
-		sketchSim := 0.0
-		if sA > 1e-9 && sB > 1e-9 {
-			sketchSim = sketchDot / math.Sqrt(sA*sB)
-		}
-		if maxSim < oodFloor || sketchSim < 0.45 {
+		if len(winEntry.Prototypes) == 0 || bestProtoIdx[winIdx] < 0 || bestProtoIdx[winIdx] >= len(winEntry.Prototypes) {
 			isOOD = true
-		}
-		conf = clamp01((float64(maxSim) - 0.70) / 0.30)
-		if !isOOD && winEntry.Meta.IsAttack {
-			atkMass = float64(conf)
-		} else {
+			conf = 0
 			atkMass = 0
+		} else {
+			p := winEntry.Prototypes[bestProtoIdx[winIdx]]
+			var sketchDot, sA, sB float64
+			sketchEnd := SketchDimStart + SketchDimCount
+			for i := SketchDimStart; i < sketchEnd && i < len(p.RawMean); i++ {
+				a, b := float64(raw[i]), float64(p.RawMean[i])
+				sketchDot += a * b
+				sA += a * a
+				sB += b * b
+			}
+			sketchSim := 0.0
+			if sA > 1e-9 && sB > 1e-9 {
+				sketchSim = sketchDot / math.Sqrt(sA*sB)
+			}
+			if maxSim < oodFloor || sketchSim < 0.45 {
+				isOOD = true
+			}
+			conf = clamp01((float64(maxSim) - 0.70) / 0.30)
+			if !isOOD && winEntry.Meta.IsAttack {
+				atkMass = float64(conf)
+			} else {
+				atkMass = 0
+			}
 		}
 	}
 
@@ -1908,6 +2073,7 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 			EvaluatedDim:    minInt(len(rawIn), D),
 			IsAttack:        isAttack,
 			IsOOD:           isOOD,
+			AllowlistVetoed: allowlistVetoed,
 		}
 		if isAttack {
 			pred.CWE = winEntry.Meta.CWE
@@ -1938,7 +2104,7 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 	}
 
 	var drivers []DimExplanation
-	if len(winEntry.Prototypes) > 0 {
+	if len(winEntry.Prototypes) > 0 && bestProtoIdx[winIdx] >= 0 && bestProtoIdx[winIdx] < len(winEntry.Prototypes) {
 		p := winEntry.Prototypes[bestProtoIdx[winIdx]]
 		drivers = explainDriversSlice(raw, p.RawMean, m.FeatureWeights, 5)
 	}
@@ -2066,6 +2232,342 @@ func (m *Model) LearnIncrementalSlice(meta ClassMeta, rawVecs [][]float32, maxPr
 	return nil
 }
 
+// LearnVerifiedAllowlist registers analyst-verified benign 64d vectors into the online allowlist
+// false-positive veto slab (with automatic anti-smuggling differential enforcement).
+func (m *Model) LearnVerifiedAllowlist(meta ClassMeta, rawVecs []PVec, maxEntries int) error {
+	slices := make([][]float32, len(rawVecs))
+	for i := range rawVecs {
+		v := rawVecs[i]
+		slices[i] = append([]float32(nil), v[:]...)
+	}
+	return m.LearnVerifiedAllowlistSlice(meta, slices, maxEntries)
+}
+
+// LearnVerifiedAllowlistSlice registers analyst-verified benign vectors (64d, 128d, or 256d)
+// into Model.Allowlist so matching benign traffic immediately vetoes false-positive neural/tree
+// attack verdicts while strictly rejecting any request that introduces elevated exploit primitives,
+// breakout characters, length spikes, or 3/4-gram sketch drift (anti-smuggling lock).
+func (m *Model) LearnVerifiedAllowlistSlice(meta ClassMeta, rawVecs [][]float32, maxEntries int) error {
+	if m == nil {
+		return errors.New("secvec: nil model")
+	}
+	if len(rawVecs) == 0 {
+		return errors.New("secvec: LearnVerifiedAllowlist requires at least 1 vector")
+	}
+	if meta.Name == "" {
+		meta = LookupClassMeta(ClassBenignStructured)
+	} else if meta.Category == "" {
+		looked := LookupClassMeta(meta.Name)
+		if looked.Category != "custom" {
+			meta = looked
+		} else if !meta.IsAttack {
+			meta.Category = "custom"
+		}
+	}
+	meta = EnrichClassMeta(meta)
+	if meta.IsAttack {
+		return fmt.Errorf("secvec: cannot add attack class %q to verified benign allowlist", meta.Name)
+	}
+	if maxEntries <= 0 {
+		maxEntries = 128
+	}
+	// Ensure target benign class exists in m.Classes and also benefits prototype prior.
+	if err := m.LearnIncrementalSlice(meta, rawVecs, 4); err != nil {
+		return err
+	}
+	D := m.effectiveDim()
+	for _, rv := range rawVecs {
+		rm := make([]float32, D)
+		if len(rv) >= D {
+			copy(rm, rv[:D])
+		} else {
+			copy(rm, rv)
+		}
+		valid := true
+		for _, val := range rm {
+			if math.IsNaN(float64(val)) || math.IsInf(float64(val), 0) {
+				valid = false
+				break
+			}
+		}
+		if !valid {
+			continue
+		}
+		uc := make([]float32, D)
+		TierUnitInto(uc, rm)
+		cand := Prototype{
+			UnitCenter: uc,
+			RawMean:    rm,
+			RadiusP95:  0.02,
+			Count:      1,
+		}
+		merged := false
+		for i := range m.Allowlist {
+			if m.Allowlist[i].ClassName != meta.Name {
+				continue
+			}
+			ex := &m.Allowlist[i].Prototype
+			if protoBlockCosine(ex.UnitCenter, cand.UnitCenter, m.FeatureWeights, D) >= 0.994 &&
+				allowlistSmugglingFree(cand.RawMean, ex.RawMean, m.Space) &&
+				allowlistSmugglingFree(ex.RawMean, cand.RawMean, m.Space) {
+				tot := float32(ex.Count + 1)
+				wOld := float32(ex.Count) / tot
+				wNew := 1.0 / tot
+				for d := 0; d < D; d++ {
+					ex.RawMean[d] = ex.RawMean[d]*wOld + cand.RawMean[d]*wNew
+				}
+				TierUnitInto(ex.UnitCenter, ex.RawMean)
+				ex.Count++
+				merged = true
+				break
+			}
+		}
+		if !merged {
+			m.Allowlist = append(m.Allowlist, AllowlistEntry{
+				ClassName: meta.Name,
+				Prototype: cand,
+			})
+		}
+	}
+	if len(m.Allowlist) > maxEntries {
+		m.Allowlist = append([]AllowlistEntry(nil), m.Allowlist[len(m.Allowlist)-maxEntries:]...)
+	}
+	m.refreshProtoNormCache()
+	return nil
+}
+
+// VerifiedAllowlistCount returns the number of active verified benign allowlist prototypes.
+func (m *Model) VerifiedAllowlistCount() int {
+	if m == nil {
+		return 0
+	}
+	return len(m.Allowlist)
+}
+
+// ClearVerifiedAllowlist removes all verified allowlist prototypes from the Model.
+func (m *Model) ClearVerifiedAllowlist() {
+	if m == nil || len(m.Allowlist) == 0 {
+		return
+	}
+	m.Allowlist = nil
+	m.refreshProtoNormCache()
+}
+
+func protoBlockCosine(ua, ub, fw []float32, D int) float32 {
+	numBlocks := minInt(D, minInt(len(ua), minInt(len(ub), len(fw)))) / 64
+	var num, da, db float64
+	for b := 0; b < numBlocks && b < 4; b++ {
+		base := b * 64
+		var eA, eB float64
+		for off := 0; off < 64; off++ {
+			a, bv := float64(ua[base+off]), float64(ub[base+off])
+			eA += a * a
+			eB += bv * bv
+		}
+		if b > 0 && (eA < 1e-10 || eB < 1e-10) {
+			continue
+		}
+		for off := 0; off < 64; off++ {
+			idx := base + off
+			w := float64(fw[idx])
+			a, bv := float64(ua[idx]), float64(ub[idx])
+			num += w * a * bv
+			da += w * a * a
+			db += w * bv * bv
+		}
+	}
+	denom := math.Sqrt(da * db)
+	if denom < 1e-12 {
+		return 0
+	}
+	return float32(num / denom)
+}
+
+func (m *Model) matchVerifiedAllowlist(raw []float32) (bestCls int, bestSim float32, matched bool) {
+	bestCls = -1
+	if m == nil || len(m.Allowlist) == 0 {
+		return -1, 0, false
+	}
+	D := m.effectiveDim()
+	if len(raw) < DimPVec || len(m.FeatureWeights) < D {
+		return -1, 0, false
+	}
+	var sUnit [DimPVec4x]float32
+	var sWQ [DimPVec4x]float32
+	u := sUnit[:D]
+	TierUnitInto(u, raw[:D])
+
+	var activeBlock [4]bool
+	numBlocks := D / 64
+	var da float64
+	for b := 0; b < numBlocks && b < 4; b++ {
+		base := b * 64
+		if b > 0 {
+			var qEnergy float32
+			uq := u[base : base+64]
+			_ = uq[63]
+			for off := 0; off < 64; off += 4 {
+				x0, x1, x2, x3 := uq[off], uq[off+1], uq[off+2], uq[off+3]
+				qEnergy += x0*x0 + x1*x1 + x2*x2 + x3*x3
+			}
+			if qEnergy < 1e-10 {
+				continue
+			}
+		}
+		activeBlock[b] = true
+		uq := u[base : base+64]
+		fw := m.FeatureWeights[base : base+64]
+		wq := sWQ[base : base+64]
+		_, _, _ = uq[63], fw[63], wq[63]
+		for off := 0; off < 64; off++ {
+			a := uq[off]
+			wa := fw[off] * a
+			wq[off] = wa
+			da += float64(wa) * float64(a)
+		}
+	}
+	if da < 1e-12 {
+		return -1, 0, false
+	}
+
+	thr := m.AllowlistCosThreshold
+	if thr <= 0 {
+		thr = 0.985
+	}
+
+	for i := range m.Allowlist {
+		ae := &m.Allowlist[i]
+		ci := ae.classIdx
+		if ci < 0 || ci >= len(m.Classes) || m.Classes[ci].Meta.IsAttack {
+			continue
+		}
+		p := &ae.Prototype
+		if len(p.UnitCenter) < D || len(p.RawMean) < DimPVec {
+			continue
+		}
+		var num32 float32
+		var db float64
+		for b := 0; b < numBlocks && b < 4; b++ {
+			if !activeBlock[b] {
+				continue
+			}
+			base := b * 64
+			wq := sWQ[base : base+64]
+			uc := p.UnitCenter[base : base+64]
+			_, _ = wq[63], uc[63]
+			for off := 0; off < 64; off += 4 {
+				num32 += wq[off]*uc[off] + wq[off+1]*uc[off+1] + wq[off+2]*uc[off+2] + wq[off+3]*uc[off+3]
+			}
+			if p.normReady {
+				db += p.blockNormSq[b]
+			} else {
+				fw := m.FeatureWeights[base : base+64]
+				_ = fw[63]
+				for off := 0; off < 64; off++ {
+					bv := float64(uc[off])
+					db += float64(fw[off]) * bv * bv
+				}
+			}
+		}
+		if db < 1e-12 {
+			continue
+		}
+		sim := float32(float64(num32) / math.Sqrt(da*db))
+		if sim < thr || sim <= bestSim {
+			continue
+		}
+		if !allowlistSmugglingFree(raw[:D], p.RawMean, m.Space) {
+			continue
+		}
+		bestSim = sim
+		bestCls = ci
+		matched = true
+	}
+	return bestCls, bestSim, matched
+}
+
+func allowlistPrimExceeded(cur, base float32) bool {
+	margin := float32(0.12)
+	if base >= 0.50 {
+		margin = 0.08
+	}
+	return cur > base+margin
+}
+
+// allowlistSmugglingFree enforces a 3-layer zero-allocation differential lock:
+//  1. Attack primitives ([24..39], 61, 63, [64..75], [82..87], and SpaceFlow compromise dims)
+//     must not rise above the verified benign baseline.
+//  2. Structural breakout/encoding dims (7, [17..21]), entropy jump (10), and log-length (8)
+//     must stay tightly bounded around the baseline.
+//  3. Byte 3/4-gram JL sketch ([48..59]) must preserve >= 0.88 cosine coherence with baseline.
+func allowlistSmugglingFree(raw, base []float32, space SpaceKind) bool {
+	n := minInt(len(raw), len(base))
+	if n < DimPVec {
+		return false
+	}
+	for d := DimPrimSQLDML; d <= DimPrimPromptInj; d++ {
+		if allowlistPrimExceeded(raw[d], base[d]) {
+			return false
+		}
+	}
+	if allowlistPrimExceeded(raw[DimReconScannerSignal], base[DimReconScannerSignal]) ||
+		allowlistPrimExceeded(raw[DimEvasionUnicodeSplit], base[DimEvasionUnicodeSplit]) {
+		return false
+	}
+	for _, sd := range [6]int{
+		DimBinaryCtrlRatio, DimNestedEncodeDepth, DimQuoteImbalance,
+		DimBracketNesting, DimCommentNullSignal, DimWeirdWhitespace,
+	} {
+		if raw[sd] > base[sd]+0.18 {
+			return false
+		}
+	}
+	if raw[DimEntropyJump] > base[DimEntropyJump]+0.22 {
+		return false
+	}
+	lenDiff := raw[DimPayloadLenLog] - base[DimPayloadLenLog]
+	if lenDiff < -0.18 || lenDiff > 0.15 {
+		return false
+	}
+	var sDot, sA, sB float64
+	sketchEnd := SketchDimStart + SketchDimCount
+	for d := SketchDimStart; d < sketchEnd; d++ {
+		a, b := float64(raw[d]), float64(base[d])
+		sDot += a * b
+		sA += a * a
+		sB += b * b
+	}
+	if sB > 1e-9 {
+		if sA <= 1e-9 || (sDot/math.Sqrt(sA*sB)) < 0.88 {
+			return false
+		}
+	}
+	if n >= DimPVec2x {
+		for d := Dim2xSubSQLiUnionStack; d <= Dim2xFormatProtoAnomaly; d++ {
+			if allowlistPrimExceeded(raw[d], base[d]) {
+				return false
+			}
+		}
+		for d := Dim2xMultiPrimConfirm; d <= Dim2xSubURLAuthorityRisk; d++ {
+			if allowlistPrimExceeded(raw[d], base[d]) {
+				return false
+			}
+		}
+		if space == SpaceFlow && raw[Dim2xHasHTTPCtx] > 0.5 {
+			for _, fd := range [9]int{
+				Dim2xHTTPDebugProbe, Dim2xHTTPMaxParamAtk,
+				Dim2xHTTPLeakStackSQL, Dim2xHTTPLeakSecret, Dim2xHTTPLeakDirList,
+				Dim2xHTTPEchoCmd, Dim2xHTTPCoupling, Dim2xHTTPWAFBypassHdr, Dim2xHTTPWebShellInteract,
+			} {
+				if allowlistPrimExceeded(raw[fd], base[fd]) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 // CompactPrototypes performs greedy intra-class self-aggregation across all classes in m,
 // merging sibling quality centers whose pairwise block-cosine similarity >= mergeCosSim
 // (default 0.945 when <= 0) into sample-weighted centroids and refreshing the fast cache.
@@ -2117,7 +2619,8 @@ func (m *Model) PrototypeCounts() map[string]int {
 func (m *Model) MarshalBinary() ([]byte, error) {
 	ver := modelFormatVersionV2
 	if (m.DeepV3 != nil && len(m.DeepV3.W1) > 0 && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0) ||
-		(m.TreeV3 != nil && (m.TreeV3.NumTrees > 0 || len(m.TreeV3.ClassBias) > 0)) {
+		(m.TreeV3 != nil && (m.TreeV3.NumTrees > 0 || len(m.TreeV3.ClassBias) > 0)) ||
+		len(m.Allowlist) > 0 {
 		ver = modelFormatVersionV3
 	}
 	var payload bytes.Buffer
@@ -2206,10 +2709,16 @@ func DecodeModel(b []byte) (*Model, error) {
 		for i := range m.Classes {
 			m.Classes[i].Meta = EnrichClassMeta(m.Classes[i].Meta)
 		}
+		if err := validateDecodedModel(&m); err != nil {
+			return nil, err
+		}
 		m.refreshProtoNormCache()
 		return &m, nil
 	}
 	if err := m.UnmarshalBinary(b); err != nil {
+		return nil, err
+	}
+	if err := validateDecodedModel(&m); err != nil {
 		return nil, err
 	}
 	m.refreshProtoNormCache()
@@ -2226,30 +2735,38 @@ func (m *Model) SaveJSON(path string) error {
 }
 
 type modelHeaderJSON struct {
-	Version      string      `json:"version"`
-	Space        SpaceKind   `json:"space"`
-	InputDim     int         `json:"input_dim"`
-	OODMinSim    float32     `json:"ood_min_sim"`
-	ProtoTemp    float32     `json:"proto_temp"`
-	MLPTemp      float32     `json:"mlp_temp,omitempty"`
-	HasMLP       bool        `json:"has_mlp"`
-	HiddenDim    int         `json:"hidden_dim"`
-	OutClasses   int         `json:"out_classes"`
-	HasDeepV3    bool        `json:"has_deep_v3,omitempty"`
-	V3InputDim   int         `json:"v3_input_dim,omitempty"`
-	V3CrossRank  int         `json:"v3_cross_rank,omitempty"`
-	V3Hidden1    int         `json:"v3_hidden1,omitempty"`
-	V3Hidden2    int         `json:"v3_hidden2,omitempty"`
-	V3OutClasses int         `json:"v3_out_classes,omitempty"`
-	V3SubCenters int         `json:"v3_sub_centers,omitempty"`
-	V3CosScale   float32     `json:"v3_cos_scale,omitempty"`
-	V3CosAlpha   float32     `json:"v3_cos_alpha,omitempty"`
-	HasTreeV3    bool        `json:"has_tree_v3,omitempty"`
-	TreeCount    int         `json:"tree_count,omitempty"`
-	TreeDepth    int         `json:"tree_depth,omitempty"`
-	TreeClasses  int         `json:"tree_classes,omitempty"`
-	HasTreeBias  bool        `json:"has_tree_bias,omitempty"`
-	Classes      []classWire `json:"classes"`
+	Version         string          `json:"version"`
+	Space           SpaceKind       `json:"space"`
+	InputDim        int             `json:"input_dim"`
+	OODMinSim       float32         `json:"ood_min_sim"`
+	ProtoTemp       float32         `json:"proto_temp"`
+	MLPTemp         float32         `json:"mlp_temp,omitempty"`
+	HasMLP          bool            `json:"has_mlp"`
+	HiddenDim       int             `json:"hidden_dim"`
+	OutClasses      int             `json:"out_classes"`
+	HasDeepV3       bool            `json:"has_deep_v3,omitempty"`
+	V3InputDim      int             `json:"v3_input_dim,omitempty"`
+	V3CrossRank     int             `json:"v3_cross_rank,omitempty"`
+	V3Hidden1       int             `json:"v3_hidden1,omitempty"`
+	V3Hidden2       int             `json:"v3_hidden2,omitempty"`
+	V3OutClasses    int             `json:"v3_out_classes,omitempty"`
+	V3SubCenters    int             `json:"v3_sub_centers,omitempty"`
+	V3CosScale      float32         `json:"v3_cos_scale,omitempty"`
+	V3CosAlpha      float32         `json:"v3_cos_alpha,omitempty"`
+	HasTreeV3       bool            `json:"has_tree_v3,omitempty"`
+	TreeCount       int             `json:"tree_count,omitempty"`
+	TreeDepth       int             `json:"tree_depth,omitempty"`
+	TreeClasses     int             `json:"tree_classes,omitempty"`
+	HasTreeBias     bool            `json:"has_tree_bias,omitempty"`
+	AllowlistCosThr float32         `json:"allowlist_cos_thr,omitempty"`
+	Allowlist       []allowlistWire `json:"allowlist,omitempty"`
+	Classes         []classWire     `json:"classes"`
+}
+
+type allowlistWire struct {
+	ClassName string  `json:"class_name"`
+	Count     int     `json:"count"`
+	Radius    float32 `json:"radius"`
 }
 
 type classWire struct {
@@ -2326,6 +2843,17 @@ func writeModelPayload(w io.Writer, m *Model, ver uint16) error {
 			cw.Radii[pi] = p.RadiusP95
 		}
 		hdr.Classes[i] = cw
+	}
+	if ver == modelFormatVersionV3 && len(m.Allowlist) > 0 {
+		hdr.AllowlistCosThr = m.AllowlistCosThreshold
+		hdr.Allowlist = make([]allowlistWire, len(m.Allowlist))
+		for i, ae := range m.Allowlist {
+			hdr.Allowlist[i] = allowlistWire{
+				ClassName: ae.ClassName,
+				Count:     ae.Prototype.Count,
+				Radius:    ae.Prototype.RadiusP95,
+			}
+		}
 	}
 	hb, err := json.Marshal(hdr)
 	if err != nil {
@@ -2435,6 +2963,28 @@ func writeModelPayload(w io.Writer, m *Model, ver uint16) error {
 			}
 		}
 	}
+	if len(hdr.Allowlist) > 0 {
+		for _, ae := range m.Allowlist {
+			uc := ae.Prototype.UnitCenter
+			if len(uc) < D {
+				pad := make([]float32, D)
+				copy(pad, uc)
+				uc = pad
+			}
+			rm := ae.Prototype.RawMean
+			if len(rm) < D {
+				pad := make([]float32, D)
+				copy(pad, rm)
+				rm = pad
+			}
+			if err := binary.Write(w, binary.LittleEndian, uc[:D]); err != nil {
+				return err
+			}
+			if err := binary.Write(w, binary.LittleEndian, rm[:D]); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -2461,6 +3011,9 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 	if !ValidInputDim(D) {
 		return fmt.Errorf("secvec: invalid InputDim %d in model header", D)
 	}
+	if len(hdr.Classes) > 256 || len(hdr.Allowlist) > 4096 {
+		return errInvalidModelFile
+	}
 
 	m.Version = hdr.Version
 	m.Space = hdr.Space
@@ -2471,13 +3024,22 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 	if m.MLPTemp <= 0 {
 		m.MLPTemp = 1.0
 	}
+	m.AllowlistCosThreshold = hdr.AllowlistCosThr
 
 	m.FeatureWeights = make([]float32, D)
 	if err := binary.Read(r, binary.LittleEndian, m.FeatureWeights); err != nil {
 		return err
 	}
 	m.Classes = make([]ClassEntry, len(hdr.Classes))
+	totalProtos := 0
 	for i, cw := range hdr.Classes {
+		if cw.NumProtos < 0 || cw.NumProtos > 4096 || len(cw.Counts) != cw.NumProtos || len(cw.Radii) != cw.NumProtos {
+			return errInvalidModelFile
+		}
+		totalProtos += cw.NumProtos
+		if totalProtos > 16384 {
+			return errInvalidModelFile
+		}
 		ce := ClassEntry{
 			Meta:       EnrichClassMeta(cw.Meta),
 			TrainedMLP: cw.TrainedMLP,
@@ -2503,6 +3065,9 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 	}
 	if hdr.HasMLP {
 		H, C := hdr.HiddenDim, hdr.OutClasses
+		if H <= 0 || H > 1024 || C <= 0 || C > 256 {
+			return errInvalidModelFile
+		}
 		mlp := &mlpWeights{
 			InputDim:   D,
 			HiddenDim:  H,
@@ -2538,7 +3103,7 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 		H2 := hdr.V3Hidden2
 		C := hdr.V3OutClasses
 		SubK := hdr.V3SubCenters
-		if H1 <= 0 || H2 <= 0 || C <= 0 || R < 0 || SubK < 0 || !ValidInputDim(inD) {
+		if H1 <= 0 || H1 > 192 || H2 <= 0 || H2 > 128 || C <= 0 || C > 256 || R < 0 || R > 32 || SubK < 0 || SubK > 32 || !ValidInputDim(inD) {
 			return errInvalidModelFile
 		}
 		v3 := &deepHeadV3{
@@ -2633,6 +3198,157 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 		m.TreeV3 = tr
 	} else {
 		m.TreeV3 = nil
+	}
+	if len(hdr.Allowlist) > 0 {
+		m.Allowlist = make([]AllowlistEntry, len(hdr.Allowlist))
+		for i, aw := range hdr.Allowlist {
+			uc := make([]float32, D)
+			rm := make([]float32, D)
+			if err := binary.Read(r, binary.LittleEndian, uc); err != nil {
+				return err
+			}
+			if err := binary.Read(r, binary.LittleEndian, rm); err != nil {
+				return err
+			}
+			m.Allowlist[i] = AllowlistEntry{
+				ClassName: aw.ClassName,
+				Prototype: Prototype{
+					UnitCenter: uc,
+					RawMean:    rm,
+					Count:      aw.Count,
+					RadiusP95:  aw.Radius,
+				},
+			}
+		}
+	} else {
+		m.Allowlist = nil
+	}
+	return validateDecodedModel(m)
+}
+
+func finiteFloat32(v float32) bool {
+	return !math.IsNaN(float64(v)) && !math.IsInf(float64(v), 0)
+}
+
+func finiteFloat32Slice(xs []float32) bool {
+	for _, v := range xs {
+		if !finiteFloat32(v) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateDecodedModel(m *Model) error {
+	if m == nil {
+		return errInvalidModelFile
+	}
+	D := m.InputDim
+	if !ValidInputDim(D) {
+		return fmt.Errorf("secvec: invalid InputDim %d", D)
+	}
+	if !finiteFloat32(m.OODMinSim) || !finiteFloat32(m.ProtoTemp) || !finiteFloat32(m.MLPTemp) || !finiteFloat32(m.AllowlistCosThreshold) {
+		return errInvalidModelFile
+	}
+	if len(m.FeatureWeights) == 0 {
+		m.FeatureWeights = make([]float32, D)
+		for i := range m.FeatureWeights {
+			m.FeatureWeights[i] = 1.0
+		}
+	} else if len(m.FeatureWeights) != D || !finiteFloat32Slice(m.FeatureWeights) {
+		return errInvalidModelFile
+	}
+	if len(m.Classes) > 256 || len(m.Allowlist) > 4096 {
+		return errInvalidModelFile
+	}
+	for i := range m.Classes {
+		if len(m.Classes[i].Prototypes) > 4096 {
+			return errInvalidModelFile
+		}
+		for pi := range m.Classes[i].Prototypes {
+			p := &m.Classes[i].Prototypes[pi]
+			if len(p.UnitCenter) != D || len(p.RawMean) != D || !finiteFloat32(p.RadiusP95) ||
+				!finiteFloat32Slice(p.UnitCenter) || !finiteFloat32Slice(p.RawMean) {
+				return errInvalidModelFile
+			}
+		}
+	}
+	for i := range m.Allowlist {
+		p := &m.Allowlist[i].Prototype
+		if len(p.UnitCenter) != D || len(p.RawMean) != D || !finiteFloat32(p.RadiusP95) ||
+			!finiteFloat32Slice(p.UnitCenter) || !finiteFloat32Slice(p.RawMean) {
+			return errInvalidModelFile
+		}
+	}
+	if m.MLP != nil {
+		inD := m.MLP.InputDim
+		if inD == 0 {
+			inD = D
+			m.MLP.InputDim = D
+		}
+		H, C := m.MLP.HiddenDim, m.MLP.OutClasses
+		if !ValidInputDim(inD) || H <= 0 || H > 1024 || C <= 0 || C > 256 ||
+			len(m.MLP.W1) != H*inD || len(m.MLP.B1) != H ||
+			len(m.MLP.W2) != C*H || len(m.MLP.B2) != C ||
+			!finiteFloat32Slice(m.MLP.W1) || !finiteFloat32Slice(m.MLP.B1) ||
+			!finiteFloat32Slice(m.MLP.W2) || !finiteFloat32Slice(m.MLP.B2) {
+			return errInvalidModelFile
+		}
+	}
+	if m.DeepV3 != nil {
+		v3 := m.DeepV3
+		inD := v3.InputDim
+		if inD == 0 {
+			inD = D
+			v3.InputDim = D
+		}
+		R, H1, H2, C, SubK := v3.CrossRank, v3.Hidden1, v3.Hidden2, v3.OutClasses, v3.SubCenters
+		if !ValidInputDim(inD) || H1 <= 0 || H1 > 192 || H2 <= 0 || H2 > 128 || C <= 0 || C > 256 ||
+			R < 0 || R > 32 || SubK < 0 || SubK > 32 ||
+			!finiteFloat32(v3.CosScale) || !finiteFloat32(v3.CosAlpha) ||
+			len(v3.W1) != H1*inD || len(v3.B1) != H1 ||
+			len(v3.W2) != H2*H1 || len(v3.B2) != H2 ||
+			len(v3.W3) != C*H2 || len(v3.B3) != C ||
+			!finiteFloat32Slice(v3.W1) || !finiteFloat32Slice(v3.B1) ||
+			!finiteFloat32Slice(v3.W2) || !finiteFloat32Slice(v3.B2) ||
+			!finiteFloat32Slice(v3.W3) || !finiteFloat32Slice(v3.B3) {
+			return errInvalidModelFile
+		}
+		if R > 0 {
+			if len(v3.CrossV) != R*inD || len(v3.CrossU) != inD*R || len(v3.CrossB) != inD ||
+				!finiteFloat32Slice(v3.CrossV) || !finiteFloat32Slice(v3.CrossU) || !finiteFloat32Slice(v3.CrossB) {
+				return errInvalidModelFile
+			}
+		}
+		if SubK > 0 && len(v3.SubUnit) > 0 {
+			if len(v3.SubUnit) != C*SubK*H2 || !finiteFloat32Slice(v3.SubUnit) {
+				return errInvalidModelFile
+			}
+		}
+	}
+	if m.TreeV3 != nil {
+		tr := m.TreeV3
+		if tr.OutClasses <= 0 || tr.OutClasses > 256 || tr.NumTrees < 0 || tr.NumTrees > 1024 || tr.Depth < 0 || tr.Depth > 10 {
+			return errInvalidModelFile
+		}
+		if tr.NumTrees > 0 && tr.Depth > 0 {
+			nSplits := tr.NumTrees * tr.Depth
+			nLeaves := (1 << uint(tr.Depth)) * tr.NumTrees * tr.OutClasses
+			if len(tr.FeatIdx) != nSplits || len(tr.Thresholds) != nSplits || len(tr.LeafValues) != nLeaves ||
+				!finiteFloat32Slice(tr.Thresholds) || !finiteFloat32Slice(tr.LeafValues) {
+				return errInvalidModelFile
+			}
+			for _, fi := range tr.FeatIdx {
+				if int(fi) >= D {
+					return errInvalidModelFile
+				}
+			}
+		}
+		if len(tr.ClassBias) > 0 {
+			if len(tr.ClassBias) < tr.OutClasses || !finiteFloat32Slice(tr.ClassBias) {
+				return errInvalidModelFile
+			}
+		}
 	}
 	return nil
 }

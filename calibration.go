@@ -5,8 +5,20 @@ import (
 	"fmt"
 	"math"
 	"runtime"
+	"strings"
 	"sync"
 )
+
+func calibrationSampleWeight(s *Sample) (float64, error) {
+	if s == nil || s.Weight <= 0 {
+		return 1.0, nil
+	}
+	w := float64(s.Weight)
+	if math.IsNaN(w) || math.IsInf(w, 0) {
+		return 0, errors.New("secvec: non-finite sample calibration weight")
+	}
+	return w, nil
+}
 
 // CalibrateAttackTemperature returns a copy whose neural temperature is selected by grid search on the binary
 // Brier score on labeled validation examples. Predictions include the prototype mixture
@@ -21,12 +33,18 @@ func (m *Model) CalibrateAttackTemperature(validation []Sample) (*Model, error) 
 		attack[class.Meta.Name] = class.Meta.IsAttack
 	}
 	targets := make([]float64, len(validation))
+	weights := make([]float64, len(validation))
 	positives := 0
 	for i := range validation {
 		isAttack, ok := attack[validation[i].Label]
 		if !ok {
 			return nil, fmt.Errorf("secvec: unknown calibration label %q at sample %d", validation[i].Label, i)
 		}
+		w, err := calibrationSampleWeight(&validation[i])
+		if err != nil {
+			return nil, fmt.Errorf("%w at sample %d", err, i)
+		}
+		weights[i] = w
 		v := validation[i].inputVector()
 		for _, value := range v[:minInt(m.effectiveDim(), len(v))] {
 			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
@@ -49,7 +67,7 @@ func (m *Model) CalibrateAttackTemperature(validation []Sample) (*Model, error) 
 		for i := range validation {
 			p := model.PredictFastSlice(validation[i].inputVector())
 			residual := float64(p.AttackProb) - targets[i]
-			sum += residual * residual
+			sum += weights[i] * residual * residual
 		}
 		return sum
 	}
@@ -108,6 +126,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 	trueCls := make([]int, N)
 	isAtk := make([]bool, N)
 	isHardNeg := make([]bool, N)
+	weights := make([]float64, N)
 	vecs := make([][]float32, N)
 	positives := 0
 	for i := range validation {
@@ -115,6 +134,11 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 		if !ok {
 			return nil, fmt.Errorf("secvec: unknown calibration label %q at sample %d", validation[i].Label, i)
 		}
+		w, err := calibrationSampleWeight(&validation[i])
+		if err != nil {
+			return nil, fmt.Errorf("%w at sample %d", err, i)
+		}
+		weights[i] = w
 		v := validation[i].inputVector()
 		for _, value := range v[:minInt(D, len(v))] {
 			if math.IsNaN(float64(value)) || math.IsInf(float64(value), 0) {
@@ -157,6 +181,8 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 		nearCliff int
 		atkTP     int
 		exactTP   int
+		wAtkTP    float64
+		wExactTP  float64
 		brier     float64
 	}
 
@@ -173,11 +199,13 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 			var st npMetrics
 			for i := 0; i < N; i++ {
 				p := cand.PredictFastSlice(vecs[i])
+				w := weights[i]
 				tgt := 0.0
 				if isAtk[i] {
 					tgt = 1.0
 					if p.IsAttack {
 						st.atkTP++
+						st.wAtkTP += w
 					}
 				} else {
 					if p.IsAttack {
@@ -192,9 +220,10 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 				}
 				if p.Label == m.Classes[trueCls[i]].Meta.Name {
 					st.exactTP++
+					st.wExactTP += w
 				}
 				res := float64(p.AttackProb) - tgt
-				st.brier += res * res
+				st.brier += w * res * res
 			}
 			return st
 		}
@@ -209,11 +238,13 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 				var st npMetrics
 				for i := a; i < b; i++ {
 					p := cand.PredictFastSlice(vecs[i])
+					sw := weights[i]
 					tgt := 0.0
 					if isAtk[i] {
 						tgt = 1.0
 						if p.IsAttack {
 							st.atkTP++
+							st.wAtkTP += sw
 						}
 					} else {
 						if p.IsAttack {
@@ -228,9 +259,10 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 					}
 					if p.Label == m.Classes[trueCls[i]].Meta.Name {
 						st.exactTP++
+						st.wExactTP += sw
 					}
 					res := float64(p.AttackProb) - tgt
-					st.brier += res * res
+					st.brier += sw * res * res
 				}
 				partials[wi] = st
 			}(w, s0, s1)
@@ -243,6 +275,8 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 			tot.nearCliff += partials[w].nearCliff
 			tot.atkTP += partials[w].atkTP
 			tot.exactTP += partials[w].exactTP
+			tot.wAtkTP += partials[w].wAtkTP
+			tot.wExactTP += partials[w].wExactTP
 			tot.brier += partials[w].brier
 		}
 		return tot
@@ -264,8 +298,8 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 			l2 += d * d
 		}
 		return -float64(st.benignFP)*500.0 - float64(st.hardNegFP)*500.0 -
-			float64(st.nearCliff)*2.0 + float64(st.atkTP)*2.2 +
-			float64(st.exactTP)*1.5 - st.brier*0.20 - l2*0.45
+			float64(st.nearCliff)*2.0 + st.wAtkTP*2.2 +
+			st.wExactTP*1.5 - st.brier*0.20 - l2*0.45
 	}
 	bestUtil := utility(bestMetrics, out.TreeV3.ClassBias)
 
@@ -410,4 +444,52 @@ func CoresetDedupThreshold(pred Prediction, v PVec2x, innerCos, boundaryCos floa
 		return boundaryCos
 	}
 	return innerCos
+}
+
+// BalanceSiteCalibrationWeights returns a shallow copy of samples with stratified Sample.Weight
+// values so that samples matching siteGroupPrefix contribute exactly siteShare (default 0.30,
+// clamped to [0.05, 0.95]) of total calibration mass while the remaining global baseline samples
+// contribute (1 - siteShare), normalized so mean weight equals 1.0.
+// If either group is empty, all samples receive weight 1.0.
+func BalanceSiteCalibrationWeights(samples []Sample, siteGroupPrefix string, siteShare float32) []Sample {
+	out := make([]Sample, len(samples))
+	copy(out, samples)
+	if len(out) == 0 {
+		return out
+	}
+	if siteShare <= 0 {
+		siteShare = 0.30
+	}
+	if siteShare < 0.05 {
+		siteShare = 0.05
+	}
+	if siteShare > 0.95 {
+		siteShare = 0.95
+	}
+	siteCount := 0
+	if siteGroupPrefix != "" {
+		for i := range out {
+			if strings.HasPrefix(out[i].GroupKey, siteGroupPrefix) {
+				siteCount++
+			}
+		}
+	}
+	globalCount := len(out) - siteCount
+	if siteCount == 0 || globalCount == 0 {
+		for i := range out {
+			out[i].Weight = 1.0
+		}
+		return out
+	}
+	total := float32(len(out))
+	wSite := (siteShare * total) / float32(siteCount)
+	wGlobal := ((1.0 - siteShare) * total) / float32(globalCount)
+	for i := range out {
+		if strings.HasPrefix(out[i].GroupKey, siteGroupPrefix) {
+			out[i].Weight = wSite
+		} else {
+			out[i].Weight = wGlobal
+		}
+	}
+	return out
 }

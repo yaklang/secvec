@@ -38,6 +38,10 @@ SecVec solves this with a domain-native C99 + Go pipeline built on [`github.com/
    - First-half symmetric trees split strictly on `[0..63]` core dimensions so `Model.Downgrade(64)` natively retains `40` prefix trees (`97.14%` holdout acc, `0.00%` FPR) without retraining.
    - Single-pass dimension generation complexity optimization accelerates `DissectHTTPFlow2x128` by **`2.7×`** (`10.67 µs/op`, allocations reduced `75 → 9 allocs/op`).
    - Loads pre-transposed neural & tree slabs into a single 64-byte-aligned C memory block with pooled scratch (**`0 B/op, 0 allocs/op`**, C99 vs pure-Go confidence delta **`< 1e-4`**) and runtime-dispatched **C99 16-wide AVX2+FMA (`_mm256_fmadd_ps`)** on x86_64 / **NEON (`vfmaq_f32`)** on ARM64, while keeping `.svmodel v1/v2/v3` backward compatibility.
+4. **Production GA Hardening (`v0.2.7`): Online Anti-Smuggling Allowlist Veto, Deep-Water HTTP De-Obfuscation & Fuzz/ASan Gates**
+   - **Verified Allowlist Prototypes (`LearnVerifiedAllowlistSlice`)**: instant online false-positive veto (`0 allocs/op`, C99/Pure-Go parity, `Downgrade(64)`/`.svmodel v3` persisted) protected by a 3-layer differential anti-smuggling lock (zero elevated exploit primitives, bounded breakout/length delta, and `>= 0.88` byte 3/4-gram JL sketch coherence).
+   - **Deep-Water HTTP Protocol De-Obfuscation**: zero-dependency RFC 9112 `Transfer-Encoding: chunked` de-chunking (with micro-chunk WAF-evasion detection), pooled `Content-Encoding: gzip / deflate` bounded decompression (`64 KB` Zip-Bomb cap), hardened `multipart/form-data` boundary & polyglot dissection, `UTF-16LE/BE` & `UTF-7` evasion normalization, GraphQL batch arrays, and `application/grpc-web` (`+proto` / `+json` / compressed frames) extraction.
+   - **Multi-Site Stratified Calibration & Continuous Fuzz/ASan/ARM64 CI**: `BalanceSiteCalibrationWeights` for multi-tenant Neyman-Pearson/Brier calibration, plus 4 native Go fuzz targets (`FuzzEmbedPayload2x`, `FuzzDissectHTTP`, `FuzzAnalyzeDocumentTopN`, `FuzzDecodeModel`), Clang AddressSanitizer (`-asan`), and native `ubuntu-24.04-arm` NEON parity CI gates.
 
 ---
 
@@ -80,7 +84,7 @@ The five model spaces reference 21 distinct Enterprise technique or sub-techniqu
 
 ---
 
-## Detection & Low-FPR Results (`v0.2.6`)
+## Detection & Low-FPR Results (`v0.2.7`)
 
 The table gives the `v0.2.6` release results across strictly quarantined built-in holdouts, route-isolated external bilateral HTTP flow holdouts, and untouched `wild_holdout` real-world GitHub/CVE/code/article benchmarks.
 

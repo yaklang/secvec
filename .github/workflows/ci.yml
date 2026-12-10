@@ -30,3 +30,48 @@ jobs:
 
       - name: Run 64KB Streaming Top-N & EdgeGuard Anti-DDoS Benchmarks
         run: go test -run=^$ -bench="Benchmark(Streaming64K|EdgeGuardShortCircuit)" -benchmem -benchtime=500ms ./...
+
+  arm64-neon-parity:
+    name: ARM64 NEON CGO Parity & Race Suite
+    runs-on: ubuntu-24.04-arm
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.x"
+          cache: true
+
+      - name: Run Full Unit & NEON Parity Tests (-race)
+        run: go test -race -count=1 ./...
+
+  c99-asan-and-fuzz:
+    name: C99 AddressSanitizer & Go Native Fuzz Gates
+    runs-on: ubuntu-latest
+    env:
+      CGO_ENABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23.x"
+          cache: true
+
+      - name: Run C99 Kernel & Model Loader under Clang ASan (-asan)
+        env:
+          CC: clang
+        run: go test -asan -count=1 -run "TestCFastPureGoParity|TestVerifiedAllowlistVetoAndAntiSmuggling|TestHTTPDeepWaterDeobfuscation|TestDecodeModelCorruptedInputsRejected" .
+
+      - name: Run Go Native Fuzz Smoke Targets
+        run: |
+          for target in FuzzEmbedPayload2x FuzzDissectHTTP FuzzAnalyzeDocumentTopN FuzzDecodeModel; do
+            echo "=== Fuzzing ${target} ==="
+            go test -run=^$ -fuzz="^${target}$" -fuzztime=4s .
+          done

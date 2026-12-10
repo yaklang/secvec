@@ -312,6 +312,8 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		var hdrOverflow strings.Builder
 		hasAcceptLang, hasSecFetch := false, false
 		hasCL, hasTE := false, false
+		isChunkedReq := false
+		var reqContentEncoding []byte
 		clCount := 0
 		wafBypassHdr := 0.0
 		var uaBytes []byte
@@ -375,8 +377,16 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				if strings.Contains(fd.ContentType, "multipart/form-data") || strings.Contains(fd.ContentType, "octet-stream") {
 					isUpload = 0.95
 				}
+				if isGRPCOrProtobufContentType(fd.ContentType) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
+					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.95
+				}
 				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
 					addHeaderParam("content-type", vBytes)
+				}
+			case "content-encoding":
+				reqContentEncoding = vBytes
+				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
+					addHeaderParam("content-encoding", vBytes)
 				}
 			case "x-signature", "x-hub-signature", "x-hub-signature-256", "x-stripe-signature", "x-webhook-token", "x-slack-signature":
 				if httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.90 {
@@ -430,6 +440,9 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				}
 			case "transfer-encoding":
 				hasTE = true
+				if containsFoldASCII(vBytes, "chunked") {
+					isChunkedReq = true
+				}
 				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
 					addHeaderParam("transfer-encoding", vBytes)
 				}
@@ -467,11 +480,52 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		if (hasCL && hasTE) || clCount > 1 {
 			wafBypassHdr = 1.0 // CL+TE or duplicate CL+CL HTTP Request Smuggling signature
 		}
+
+		// Protocol-layer body de-obfuscation (chunked -> gzip/deflate -> UTF-16/UTF-7), zero cost on plain HTTP.
+		isBinaryRPC := isGRPCOrProtobufContentType(fd.ContentType)
+		reqBody := body
+		reqBodyDecoded := false
+		if isChunkedReq && len(reqBody) > 0 {
+			if dec, microChunks, ok := decodeChunkedHTTPBody(reqBody, maxDeobfuscatedHTTPBodyBytes); ok {
+				reqBody = dec
+				reqBodyDecoded = true
+				if microChunks >= 4 && wafBypassHdr < 0.78 {
+					wafBypassHdr = 0.78
+				}
+			}
+		}
+		if len(reqBody) >= 2 && (len(reqContentEncoding) > 0 || (len(reqBody) >= 3 && reqBody[0] == 0x1f && reqBody[1] == 0x8b && reqBody[2] == 0x08)) {
+			if dec, ok := decompressHTTPBodyBounded(reqBody, reqContentEncoding, maxDeobfuscatedHTTPBodyBytes); ok {
+				reqBody = dec
+				reqBodyDecoded = true
+			}
+		}
+		if len(reqBody) >= 4 && !isBinaryRPC {
+			if dec, changed := normalizeBodyCharsetEvasion(reqBody, fd.ContentType, maxDeobfuscatedHTTPBodyBytes); changed {
+				reqBody = dec
+				reqBodyDecoded = true
+			}
+		}
+		if reqBodyDecoded {
+			if isBinaryRPC {
+				bodyTrim = reqBody
+			} else {
+				bodyTrim = trimASCIISpaceBytes(reqBody)
+			}
+		} else if isBinaryRPC {
+			bodyTrim = body
+		}
 		httpBlock[Dim2xHTTPWAFBypassHdr-88] = float32(wafBypassHdr)
 
 		// Request Body
 		if len(bodyTrim) > 0 {
-			extractBodyParams2x(bodyTrim, rawReq, reqStr, fd.ContentType, &fd.Params, &sketch, 24)
+			reqBaseForBody := rawReq
+			reqStrForBody := reqStr
+			if reqBodyDecoded {
+				reqBaseForBody = nil
+				reqStrForBody = ""
+			}
+			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, &fd.Params, &sketch, 24)
 			scoreBodySemanticSignals2x(bodyTrim, &httpBlock)
 		}
 		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
@@ -525,6 +579,8 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		}
 
 		var kLowStack [48]byte
+		isChunkedResp := false
+		var respContentEncoding []byte
 		for len(remLines) > 0 {
 			var ln []byte
 			ln, remLines = nextHTTPLine(remLines)
@@ -548,6 +604,12 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 			switch string(kLow) {
 			case "content-type":
 				fd.RespContentType = internLowerContentType(vBytes)
+			case "content-encoding":
+				respContentEncoding = vBytes
+			case "transfer-encoding":
+				if containsFoldASCII(vBytes, "chunked") {
+					isChunkedResp = true
+				}
 			case "www-authenticate":
 				authChal = 0.85
 			case "location":
@@ -564,10 +626,26 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 			httpBlock[Dim2xHTTPStatus401403-88] = float32(authChal)
 		}
 
-		respLog := math.Log1p(float64(len(body))) / math.Log1p(131072.0)
+		respBody := body
+		if isChunkedResp && len(respBody) > 0 {
+			if dec, _, ok := decodeChunkedHTTPBody(respBody, maxDeobfuscatedHTTPBodyBytes); ok {
+				respBody = dec
+			}
+		}
+		if len(respBody) >= 2 && (len(respContentEncoding) > 0 || (len(respBody) >= 3 && respBody[0] == 0x1f && respBody[1] == 0x8b && respBody[2] == 0x08)) {
+			if dec, ok := decompressHTTPBodyBounded(respBody, respContentEncoding, maxDeobfuscatedHTTPBodyBytes); ok {
+				respBody = dec
+			}
+		}
+		effRespLen := len(respBody)
+		if len(body) > effRespLen {
+			effRespLen = len(body)
+		}
+
+		respLog := math.Log1p(float64(effRespLen)) / math.Log1p(131072.0)
 		amp := 0.0
-		if len(rawReq) > 0 && len(body) > 256 {
-			diff := math.Log1p(float64(len(body))) - math.Log1p(float64(len(rawReq)))
+		if len(rawReq) > 0 && effRespLen > 256 {
+			diff := math.Log1p(float64(effRespLen)) - math.Log1p(float64(len(rawReq)))
 			if diff > 0 {
 				amp = diff / 5.5
 			}
@@ -578,7 +656,7 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		}
 		httpBlock[Dim2xHTTPRespAmpDump-88] = clamp01(math.Max(math.Max(respLog*0.75, amp*0.85), math.Max(lat*0.55, exportHdr)))
 
-		analyzeResponseBody2x(body, fd.RespContentType, &httpBlock, &sketch)
+		analyzeResponseBody2x(respBody, fd.RespContentType, &httpBlock, &sketch)
 
 		// Joint Request-Response Attack Coupling [Dim2xHTTPCoupling = 117]
 		reqAtk := math.Max(float64(httpBlock[Dim2xHTTPMaxParamAtk-88]), float64(httpBlock[Dim2xHTTPDebugProbe-88]))
@@ -1144,7 +1222,9 @@ func scoreBodySemanticSignals2x(bodyTrim []byte, hb *[40]float32) {
 		hb[Dim2xHTTPIsUpload-88] = 1.0
 	}
 	if containsFoldASCII(sample, "\"jsonrpc\"") || containsFoldASCII(sample, "\"query\":\"query") ||
-		containsFoldASCII(sample, "\"query\":\"mutation") || containsFoldASCII(sample, "\"query\": \"query") {
+		containsFoldASCII(sample, "\"query\":\"mutation") || containsFoldASCII(sample, "\"query\": \"query") ||
+		containsFoldASCII(sample, "\"operationname\"") ||
+		(len(sample) > 2 && sample[0] == '[' && containsFoldASCII(sample, "\"query\"")) {
 		if hb[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
 			hb[Dim2xHTTPIsWebhookRPC-88] = 0.95
 		}
@@ -1513,6 +1593,17 @@ func scoreUserAgent2xBytes(ua []byte, hasAcceptLang, hasSecFetch bool, hdrCount 
 func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, out *[]ParamSlot, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
 	if len(body) == 0 {
 		return 0, 0
+	}
+	if isGRPCOrProtobufContentType(contentType) {
+		if cnt, ok := dissectGRPCWebBody2x(body, contentType, out, sketch, limit); ok {
+			return cnt, 2
+		}
+	}
+	if strings.Contains(contentType, "multipart/form-data") ||
+		(len(body) > 16 && body[0] == '-' && body[1] == '-' && containsFoldASCII(body[:minInt(len(body), 512)], "content-disposition:")) {
+		if cnt, ok := dissectMultipartBody2x(body, contentType, out, sketch, limit); ok {
+			return cnt, 2
+		}
 	}
 	if (body[0] == '{' || body[0] == '[') || strings.Contains(contentType, "json") {
 		return scanJSONLeaves2x(body, reqBase, reqStr, out, sketch, limit)
