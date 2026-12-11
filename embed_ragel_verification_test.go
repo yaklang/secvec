@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"hash/fnv"
 	"math"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -315,10 +316,15 @@ func TestEmbedRagelC99VsPureGoBitExactParity(t *testing.T) {
 	gotDigest := hasher.Sum64()
 	t.Logf("Corpus IEEE-754 bit-exact FNV-1a64 golden digest (%d samples + HTTP/Wire): %#016x", len(corpus), gotDigest)
 	// Re-baselined for v0.2.11: merged #8/#9 feature-space rules + minirehs v0.2.2 chain-step
-	// history fix (gapped XXE chains now complete to 1.0). C99 vs Pure-Go parity is asserted below.
-	const wantGoldenDigest uint64 = 0xa15ee817153fe3d5
+	// history fix (gapped XXE chains now complete to 1.0). Go's SSA compiler fuses float64 FMA
+	// on arm64 (single rounding) vs separate mul+add on amd64, producing distinct deterministic
+	// IEEE-754 digests per GOARCH while C99 vs Pure-Go parity stays bit-exact on every GOARCH.
+	var wantGoldenDigest uint64 = 0xa15ee817153fe3d5
+	if runtime.GOARCH == "amd64" {
+		wantGoldenDigest = 0x7c538f4a2e8426c9
+	}
 	if gotDigest != wantGoldenDigest {
-		t.Fatalf("golden corpus IEEE-754 digest drifted: got %#016x, want %#016x", gotDigest, wantGoldenDigest)
+		t.Fatalf("golden corpus IEEE-754 digest drifted (%s): got %#016x, want %#016x", runtime.GOARCH, gotDigest, wantGoldenDigest)
 	}
 
 	withPureGoRagelEngine(eng, func() {
