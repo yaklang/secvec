@@ -27,6 +27,7 @@ type LLMClient struct {
 	payloadCachePath string
 	flowCachePath    string
 	requireCWECache  bool
+	offline          bool
 
 	mu           sync.Mutex
 	payloadCache map[string]PayloadVerdict
@@ -427,7 +428,7 @@ func (c *LLMClient) AuditPayloadsParallel(items []PayloadAuditInput, batchSize, 
 	}
 	c.mu.Unlock()
 
-	if len(uncached) == 0 {
+	if len(uncached) == 0 || c.offline || c.apiKey == "" {
 		return results
 	}
 
@@ -523,6 +524,23 @@ func (c *LLMClient) AuditPayloadsParallel(items []PayloadAuditInput, batchSize, 
 	return results
 }
 
+func (c *LLMClient) HasCachedPayloadVerdict(hint, payload string) bool {
+	if c == nil {
+		return false
+	}
+	kV2 := hashKey("v2_cwe|" + hint + "|" + payload)
+	kV1 := hashKey(hint + "|" + payload)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.payloadCache[kV2]; ok {
+		return true
+	}
+	if v1, ok1 := c.payloadCache[kV1]; ok1 && (!c.requireCWECache || !v1.ValidClean || v1.CWE != "") {
+		return true
+	}
+	return false
+}
+
 func (c *LLMClient) AuditFlowsParallel(items []FlowAuditInput, batchSize, workers int) map[string]FlowVerdict {
 	results := make(map[string]FlowVerdict, len(items))
 	var uncached []FlowAuditInput
@@ -539,7 +557,7 @@ func (c *LLMClient) AuditFlowsParallel(items []FlowAuditInput, batchSize, worker
 	}
 	c.mu.Unlock()
 
-	if len(uncached) == 0 {
+	if len(uncached) == 0 || c.offline || c.apiKey == "" {
 		return results
 	}
 

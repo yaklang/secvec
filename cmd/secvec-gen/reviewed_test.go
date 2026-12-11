@@ -267,3 +267,88 @@ func TestFlowCorpusRouteGroupIsolation(t *testing.T) {
 		t.Fatal("expected error on route_group leakage across train and holdout")
 	}
 }
+
+func TestEchoChamberZeroPrimBypassAndWireIsolation(t *testing.T) {
+	// 1. Unverified attack row lacking existing white-box dominant feature is rejected by loadExtraCorpusParallel,
+	//    while dual-judge (>=0.95) or explicitly verified zero-primitive evasion is admitted!
+	evasionPayload := "custom_proto_frame={op:exec_slot_9,arg:\"stage2_loader_payload_block\"}"
+	unverified := externalOODTrainEntry{
+		ID:      "z1",
+		Source:  "novel_feed",
+		Split:   "train",
+		Label:   secvec.ClassDeserialization,
+		Payload: evasionPayload,
+	}
+	if _, _, _, err := loadExtraCorpusParallel(corpusFile(t, unverified), 10); err == nil {
+		t.Fatal("expected unverified zero-primitive attack row to be rejected by dominant feature filter")
+	}
+
+	dualVerified := unverified
+	dualVerified.ID = "z2"
+	dualVerified.JudgeCount = 2
+	dualVerified.Confidence = 0.97
+	kept, _, keptN, err := loadExtraCorpusParallel(corpusFile(t, dualVerified), 10)
+	if err != nil || len(kept) != 1 || keptN != 1 {
+		t.Fatalf("expected dual-judge (>=0.95) zero-primitive evasion to bypass echo-chamber filter: kept=%d err=%v", len(kept), err)
+	}
+
+	// Scalar purity anti-poisoning MUST still block bare integers even if marked verified_zero_prim
+	poisonScalar := externalOODTrainEntry{
+		ID:               "z3",
+		Source:           "bad_feed",
+		Split:            "train",
+		Label:            secvec.ClassSQLi,
+		VerifiedZeroPrim: true,
+		Confidence:       0.99,
+		Payload:          "12345678",
+	}
+	if _, _, _, err := loadExtraCorpusParallel(corpusFile(t, poisonScalar), 10); err == nil {
+		t.Fatal("expected pure numeric scalar to be blocked by anti-poisoning guard even with VerifiedZeroPrim")
+	}
+
+	// 2. Session-group isolation check for 256d Wire telemetry JSONL
+	dir := t.TempDir()
+	wPath := filepath.Join(dir, "wire.jsonl")
+	wRows := []externalWireEntry{
+		{
+			ID: "w1", SessionGroup: "sg_train_a", Split: "train", WireClass: secvec.WireNormal,
+			Wire: secvec.WireInput{DstPort: 443, Packets: []secvec.WirePacket{{Dir: secvec.DirClientToServer, PayloadLen: 320, IATMs: 10}}},
+		},
+		{
+			ID: "w2", SessionGroup: "sg_hold_b", Split: "holdout", WireClass: secvec.WireSlowDoS,
+			Wire: secvec.WireInput{DstPort: 80, Packets: []secvec.WirePacket{{Dir: secvec.DirClientToServer, PayloadLen: 6, WinSize: 32, IATMs: 9500}}},
+		},
+	}
+	wf, err := os.Create(wPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wenc := json.NewEncoder(wf)
+	for _, r := range wRows {
+		if err := wenc.Encode(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = wf.Close()
+
+	wTr, wHo, err := loadWireCorpusParallel(wPath)
+	if err != nil || len(wTr) != 1 || len(wHo) != 1 {
+		t.Fatalf("loadWireCorpusParallel valid: tr=%d ho=%d err=%v", len(wTr), len(wHo), err)
+	}
+
+	// Leaking session_group across train and holdout MUST fail
+	leakWPath := filepath.Join(dir, "wire_leak.jsonl")
+	wRows[1].SessionGroup = "sg_train_a"
+	lwf, err := os.Create(leakWPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lwenc := json.NewEncoder(lwf)
+	for _, r := range wRows {
+		_ = lwenc.Encode(r)
+	}
+	_ = lwf.Close()
+	if _, _, err := loadWireCorpusParallel(leakWPath); err == nil {
+		t.Fatal("expected error on session_group leakage across train and holdout")
+	}
+}

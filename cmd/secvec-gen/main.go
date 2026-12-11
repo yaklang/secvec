@@ -21,13 +21,16 @@ import (
 )
 
 type wildBenchEntry struct {
-	Source         string `json:"source"`
-	ID             string `json:"id"`
-	Label          string `json:"label"`
-	Split          string `json:"split"`
-	IsHardNegative bool   `json:"is_hard_negative"`
-	IsNeedle       bool   `json:"is_needle"`
-	Payload        string `json:"payload"`
+	Source           string  `json:"source"`
+	ID               string  `json:"id"`
+	Label            string  `json:"label"`
+	Split            string  `json:"split"`
+	IsHardNegative   bool    `json:"is_hard_negative"`
+	IsNeedle         bool    `json:"is_needle"`
+	VerifiedZeroPrim bool    `json:"verified_zero_prim,omitempty"`
+	JudgeCount       int     `json:"judge_count,omitempty"`
+	Confidence       float64 `json:"confidence,omitempty"`
+	Payload          string  `json:"payload"`
 }
 
 func matchesClassDominantFeature(label string, p4 *secvec.PVec4x) bool {
@@ -119,7 +122,7 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 			if hasTextCodeSupp && p4[secvec.DimPrimPromptInj] < 0.4 {
 				continue
 			}
-			if !matchesClassDominantFeature(rec.Label, &p4) {
+			if !matchesClassDominantFeature(rec.Label, &p4) && !isVerifiedZeroPrimFields(rec.VerifiedZeroPrim, rec.JudgeCount, rec.Confidence) {
 				continue
 			}
 		} else {
@@ -142,12 +145,32 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 }
 
 type externalOODTrainEntry struct {
-	Split          string `json:"split"`
-	ID             string `json:"id"`
-	Source         string `json:"source"`
-	Label          string `json:"label"`
-	IsHardNegative bool   `json:"is_hard_negative"`
-	Payload        string `json:"payload"`
+	Split            string  `json:"split"`
+	ID               string  `json:"id"`
+	Source           string  `json:"source"`
+	Label            string  `json:"label"`
+	IsHardNegative   bool    `json:"is_hard_negative"`
+	VerifiedZeroPrim bool    `json:"verified_zero_prim,omitempty"`
+	JudgeCount       int     `json:"judge_count,omitempty"`
+	Confidence       float64 `json:"confidence,omitempty"`
+	Payload          string  `json:"payload"`
+}
+
+// isVerifiedZeroPrimEvasion reports whether an attack sample carries independent multi-judge
+// (or explicitly verified) consensus sufficient to bypass matchesClassDominantFeature's
+// white-box echo-chamber filter while still respecting scalar/benign-suppressor anti-poisoning guards.
+func isVerifiedZeroPrimFields(verified bool, judges int, conf float64) bool {
+	if verified {
+		return conf == 0 || conf >= 0.92
+	}
+	return judges >= 2 && conf >= 0.95
+}
+
+func isVerifiedZeroPrimEvasion(rec *externalOODTrainEntry) bool {
+	if rec == nil {
+		return false
+	}
+	return isVerifiedZeroPrimFields(rec.VerifiedZeroPrim, rec.JudgeCount, rec.Confidence)
 }
 
 // loadExternalOODTrainSamples loads strictly deduplicated external OOD training samples from
@@ -201,7 +224,7 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 			if hasTextCodeSupp && p4[secvec.DimPrimPromptInj] < 0.4 {
 				continue
 			}
-			if !matchesClassDominantFeature(rec.Label, &p4) {
+			if !matchesClassDominantFeature(rec.Label, &p4) && !isVerifiedZeroPrimFields(rec.VerifiedZeroPrim, rec.JudgeCount, rec.Confidence) {
 				continue
 			}
 		} else {
@@ -319,7 +342,7 @@ func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int
 					if label == secvec.ClassSSRF && strings.Contains(raw, "@") && p2[secvec.DimPrimSSRFNetScheme] < 0.85 {
 						continue
 					}
-					if !matchesClassDominantFeature(label, &p4) {
+					if !matchesClassDominantFeature(label, &p4) && !isVerifiedZeroPrimEvasion(rec) {
 						continue
 					}
 				} else {
@@ -501,10 +524,175 @@ func loadFlowCorpusParallel(path string) (reqTr, reqHo, respTr, respHo, tfcTr, t
 	return reqTr, reqHo, respTr, respHo, tfcTr, tfcHo, nil
 }
 
+type externalWireEntry struct {
+	ID           string           `json:"id"`
+	SessionGroup string           `json:"session_group"`
+	Split        string           `json:"split"`
+	WireClass    string           `json:"wire_class"`
+	RawReq       string           `json:"raw_req,omitempty"`
+	RawResp      string           `json:"raw_resp,omitempty"`
+	LatencyMs    float64          `json:"latency_ms,omitempty"`
+	IsHardNeg    bool             `json:"is_hard_negative,omitempty"`
+	Wire         secvec.WireInput `json:"wire"`
+}
+
+func loadWireCorpusParallel(path string) (wTr, wHo []secvec.Sample, err error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+
+	var rows []externalWireEntry
+	sessionSplits := make(map[string]string, 512)
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
+	lineNo := 0
+	for sc.Scan() {
+		lineNo++
+		b := strings.TrimSpace(sc.Text())
+		if b == "" {
+			continue
+		}
+		var rec externalWireEntry
+		if uErr := json.Unmarshal([]byte(b), &rec); uErr != nil {
+			return nil, nil, fmt.Errorf("%s:%d: %w", path, lineNo, uErr)
+		}
+		if rec.Split != "train" && rec.Split != "holdout" {
+			return nil, nil, fmt.Errorf("%s:%d: invalid split %q", path, lineNo, rec.Split)
+		}
+		if rec.SessionGroup == "" || rec.WireClass == "" {
+			return nil, nil, fmt.Errorf("%s:%d: missing session_group or wire_class", path, lineNo)
+		}
+		if secvec.LookupClassMeta(rec.WireClass).Name != rec.WireClass {
+			return nil, nil, fmt.Errorf("%s:%d: unknown wire_class %q", path, lineNo, rec.WireClass)
+		}
+		if prev, exists := sessionSplits[rec.SessionGroup]; exists && prev != rec.Split {
+			return nil, nil, fmt.Errorf("%s:%d: session_group %q leaks across %s and %s", path, lineNo, rec.SessionGroup, prev, rec.Split)
+		}
+		sessionSplits[rec.SessionGroup] = rec.Split
+		rows = append(rows, rec)
+	}
+	if scErr := sc.Err(); scErr != nil {
+		return nil, nil, scErr
+	}
+	if len(rows) == 0 {
+		return nil, nil, fmt.Errorf("%s: empty wire corpus", path)
+	}
+
+	nWorkers := runtime.NumCPU()
+	if nWorkers < 1 {
+		nWorkers = 1
+	}
+	if nWorkers > 8 {
+		nWorkers = 8
+	}
+	type wireChunk struct {
+		tr, ho []secvec.Sample
+	}
+	chunks := make([]wireChunk, nWorkers)
+	var wg sync.WaitGroup
+	wg.Add(nWorkers)
+	for w := 0; w < nWorkers; w++ {
+		s0 := (w * len(rows)) / nWorkers
+		s1 := ((w + 1) * len(rows)) / nWorkers
+		go func(wi, start, end int) {
+			defer wg.Done()
+			var ch wireChunk
+			for i := start; i < end; i++ {
+				r := &rows[i]
+				lat := r.LatencyMs
+				if lat <= 0 {
+					lat = 25.0
+				}
+				wiCopy := r.Wire
+				v4 := secvec.EmbedWire4x([]byte(r.RawReq), []byte(r.RawResp), secvec.FlowMeta{LatencyMs: lat}, &wiCopy)
+				hn := r.IsHardNeg || !secvec.LookupClassMeta(r.WireClass).IsAttack
+				sm := secvec.NewSampleSlice(r.WireClass, v4[:], hn)
+				sm.GroupKey = r.SessionGroup
+				if r.Split == "holdout" {
+					ch.ho = append(ch.ho, sm)
+				} else {
+					ch.tr = append(ch.tr, sm)
+				}
+			}
+			chunks[wi] = ch
+		}(w, s0, s1)
+	}
+	wg.Wait()
+	for w := 0; w < nWorkers; w++ {
+		wTr = append(wTr, chunks[w].tr...)
+		wHo = append(wHo, chunks[w].ho...)
+	}
+	return wTr, wHo, nil
+}
+
+func runTenantCalibrateOnly(baseModelPath, corpusPath, sitePrefix string, siteShare float64, npCal bool, outDir string) {
+	var base *secvec.Model
+	var err error
+	if baseModelPath != "" {
+		base, err = secvec.LoadModel(baseModelPath)
+	} else {
+		base, err = secvec.DefaultPayloadModel()
+	}
+	if err != nil {
+		panic(fmt.Errorf("load base model: %w", err))
+	}
+	if corpusPath == "" {
+		panic("tenant -calibrate-only mode requires -reviewed-corpus <tenant_calibration.jsonl>")
+	}
+	var calSamples []secvec.Sample
+	err = scanCorpus(corpusPath, func(row externalOODTrainEntry) error {
+		if row.Payload == "" || row.Label == "" {
+			return nil
+		}
+		if row.Split != "" && row.Split != "calibration" && row.Split != "train" {
+			return nil
+		}
+		if secvec.LookupClassMeta(row.Label).Name == "" {
+			return fmt.Errorf("unknown calibration label %q", row.Label)
+		}
+		v := secvec.EmbedPayload2xString(row.Payload)
+		sm := secvec.NewSampleSlice(row.Label, v[:], row.IsHardNegative)
+		sm.GroupKey = row.Source
+		calSamples = append(calSamples, sm)
+		return nil
+	})
+	if err != nil {
+		panic(err)
+	}
+	t0 := time.Now()
+	tuned, rep, err := base.CalibrateTenant(calSamples, secvec.TenantCalibrateConfig{
+		SiteGroupPrefix:  sitePrefix,
+		SiteShare:        float32(siteShare),
+		RunNeymanPearson: npCal,
+	})
+	if err != nil {
+		panic(err)
+	}
+	outPath := filepath.Join(outDir, "payload.svmodel")
+	if err := tuned.SaveFile(outPath); err != nil {
+		panic(err)
+	}
+	fmt.Printf("Zero-Retrain Tenant Calibration completed in %v (%d total / %d site samples): temp %.2f->%.2f | BenignFP %d->%d | HardNegFP %d->%d | ExactTP %d->%d -> %s\n",
+		time.Since(t0).Round(time.Millisecond), rep.TotalSamples, rep.TenantSamples,
+		rep.OldTemperature, rep.NewTemperature,
+		rep.BaselineBenignFP, rep.CalibratedBenignFP,
+		rep.BaselineHardNegFP, rep.CalibratedHardNegFP,
+		rep.BaselineExactTP, rep.CalibratedExactTP, outPath)
+}
+
 func main() {
 	extraCorpusPath := flag.String("extra-corpus", "", "Optional path to extra training JSONL (e.g. 200K HuggingFace + crawler + recon corpus)")
 	reviewedPath := flag.String("reviewed-corpus", "", "Independently labeled payload JSONL with source and train/calibration splits")
 	flowCorpusPath := flag.String("flow-corpus", "", "Optional path to route-isolated bilateral HTTP flow JSONL (train + holdout splits)")
+	wireCorpusPath := flag.String("wire-corpus", "", "Optional path to session-isolated 256d L4/TLS/NDR wire telemetry JSONL (train + holdout splits)")
+	anchorTeacherPath := flag.String("anchor-teacher", "", "Optional pre-trained .svmodel v3 path for prior-preserving continual distillation")
+	anchorWeightFlag := flag.Float64("anchor-weight", 0.35, "Blend weight of -anchor-teacher soft logits vs newly trained teacher ensemble")
+	calibrateOnlyFlag := flag.Bool("calibrate-only", false, "Run sub-second zero-retrain tenant temperature + Neyman-Pearson calibration on -base-model")
+	baseModelFlag := flag.String("base-model", "", "Base payload .svmodel for -calibrate-only (default: embedded DefaultPayloadModel)")
+	sitePrefixFlag := flag.String("site-prefix", "", "Optional GroupKey/source prefix identifying tenant-local traffic during calibration")
+	siteShareFlag := flag.Float64("site-share", 0.35, "Stratified calibration weight share for -site-prefix samples (0.05..0.95)")
 	extraMaxPerClass := flag.Int("extra-max-per-class", 16000, "Max samples per class loaded from -extra-corpus")
 	epochsFlag := flag.Int("epochs", 0, "Override training epochs for 128d payload model (0 = auto: 18 with extra-corpus, 65 without)")
 	teacherEpochsFlag := flag.Int("teacher-epochs", 0, "Override teacher epochs when teachers>=2 (0 = auto)")
@@ -522,6 +710,10 @@ func main() {
 
 	if err := os.MkdirAll(*outDir, 0755); err != nil {
 		panic(err)
+	}
+	if *calibrateOnlyFlag {
+		runTenantCalibrateOnly(*baseModelFlag, *reviewedPath, *sitePrefixFlag, *siteShareFlag, *npBiasCalFlag, *outDir)
+		return
 	}
 
 	// ==================== 1. Payload Benchmark: 64d vs 128d (V3) vs 256d + Downgrade ====================
@@ -689,6 +881,19 @@ func main() {
 	cfg128.TreeDepth = *treeDepthFlag
 	cfg128.TreeShrinkage = float32(*treeShrinkageFlag)
 	cfg128.ConfusionRepulsion = float32(*confuseRepulsionFlag)
+	if *anchorTeacherPath != "" {
+		anchorM, aErr := secvec.LoadModel(*anchorTeacherPath)
+		if aErr != nil {
+			panic(fmt.Errorf("load -anchor-teacher %s: %w", *anchorTeacherPath, aErr))
+		}
+		cfg128.AnchorTeacher = anchorM
+		cfg128.AnchorWeight = float32(*anchorWeightFlag)
+		fmt.Printf("Loaded prior-preserving AnchorTeacher %s (v%s, %d centers, weight=%.2f)\n",
+			*anchorTeacherPath, anchorM.Version, anchorM.TotalPrototypes(), cfg128.AnchorWeight)
+	}
+	if len(calibration) > 0 && *sitePrefixFlag != "" {
+		calibration = secvec.BalanceSiteCalibrationWeights(calibration, *sitePrefixFlag, float32(*siteShareFlag))
+	}
 
 	fmt.Printf("Training V3+GBDT Hybrid 128d Payload Model: N=%d, Epochs=%d, Batch=%d, Teachers=%d, CrossRank=%d, H1=%d, H2=%d, SubK=%d, Trees=%d(D=%d), Repulsion=%.2f...\n",
 		len(pTrain), cfg128.Epochs, cfg128.BatchSize, cfg128.DistillTeachers, cfg128.CrossRank, cfg128.HiddenDim, cfg128.Hidden2, cfg128.SubCenters,
@@ -869,9 +1074,43 @@ func main() {
 	buildAndEval("traffic.svmodel", "Holdout Eval · HTTP TrafficClass (128d)", tfcTrain, tfcHold, extTfcHold, fCfg, 0.94)
 
 	// ==================== 3. Transport WireModel (256d PVec4x) ====================
+	var extWireHold []secvec.Sample
+	if *wireCorpusPath != "" {
+		tWire := time.Now()
+		eWireTr, eWireHo, wErr := loadWireCorpusParallel(*wireCorpusPath)
+		if wErr != nil {
+			panic(wErr)
+		}
+		baseWire := append([]secvec.Sample(nil), wTrain...)
+		for r := 0; r < 4; r++ {
+			wTrain = append(wTrain, baseWire...)
+		}
+		wTrain = append(wTrain, eWireTr...)
+		extWireHold = eWireHo
+		fmt.Printf("Augmented 256d Wire Training Set from %s in %v: WireTrain=%d (ExtHold=%d)\n",
+			*wireCorpusPath, time.Since(tWire).Round(time.Millisecond), len(wTrain), len(extWireHold))
+	}
 	wCfg := secvec.DefaultTrainConfig(secvec.SpaceWire)
 	wCfg.InputDim = secvec.DimPVec4x
 	wCfg.HiddenDim = 64
 	wCfg.Epochs = 80
-	buildAndEval("wire.svmodel", "Holdout Eval · Transport WireClass (256d)", wTrain, wHold, nil, wCfg, 0.95)
+	if len(wTrain) >= 1000 {
+		wCfg.UseDeepV3 = true
+		wCfg.CrossRank = 8
+		wCfg.HiddenDim = 64
+		wCfg.Hidden2 = 48
+		wCfg.SubCenters = 2
+		wCfg.PrototypesPerClass = 6
+		wCfg.BatchSize = 128
+		wCfg.Epochs = 40
+		wCfg.LearningRate = 0.0085
+		wCfg.DistillTeachers = 2
+		if *treeCountFlag > 0 {
+			wCfg.UseObliviousTrees = true
+			wCfg.TreeCount = 24
+			wCfg.TreeDepth = 4
+			wCfg.TreeShrinkage = 0.10
+		}
+	}
+	buildAndEval("wire.svmodel", "Holdout Eval · Transport WireClass (256d)", wTrain, wHold, extWireHold, wCfg, 0.95)
 }

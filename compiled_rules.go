@@ -676,9 +676,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 			"\\x27union", "\\x22union"),
 	))
 
-	opUnion := b.Cat(CatSQLVerb, reAtom(b, `union(?:\s+all)?(?:[\s(]|/\*)`))
-	opSelect := b.Cat(CatSQLVerb, reAtom(b, `select(?:[\s*('"\x600-9/+]|-[0-9])`))
-	opFrom := b.Cat(CatSQLVerb, reAtom(b, `[\s)/]from[\s('"\x60a-z_]`))
+	opUnion := b.Cat(CatSQLVerb, reAtom(b, `union(?:\s+all)?(?:[\s(\[]|/\*)`))
+	opSelect := b.Cat(CatSQLVerb, reAtom(b, `select(?:[\s*('"\x600-9/+\[]|-[0-9])`))
+	opFrom := b.Cat(CatSQLVerb, reAtom(b, `[\s)/\]]from[\s('"\x60\[a-z_]`))
 	opWhere := b.Cat(CatSQLVerb, safeLitGroup(b,
 		" where ", ")where ", " having ", " group by ", " order by ", " limit "))
 	opSQLStacked := b.Cat(CatSQLVerb, reAtom(b,
@@ -701,7 +701,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"extractvalue(", "updatexml(", "gtid_subset(", "floor(rand(", "exp(~(select",
 		"st_latfromgeohash(", "xmltype(", "dbms_ldap.", "openrowset(", "opendatasource(",
 		"pg_read_file(", "pg_ls_dir(", "lo_import(", "lo_export(", "dblink_connect(", "query_to_xml(",
-		"load_extension(", "attach database", "to program '", "from program '",
+		"load_extension(", "attach database", "detach database", "to program '", "from program '",
 		"json_extract(", "json_depth(", "json_keys(", "json_valid(", "json_unquote(",
 		"information_schema", "pg_catalog", "pg_shadow", "pg_group", "pg_roles", "pg_database",
 		"sqlite_master", "sys.databases", "sysobjects",
@@ -712,7 +712,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"0x730065006c00", "0x770061006900", "0x640065006300", "0x73656c656374",
 		"xp_cmdshell", "xp_dirtree", "sp_oacreate", "sp_executesql", "exec xp", "exec sp_",
 		"utl_http", "utl_inaddr", ",chr(", "(chr(", "+chr(", ",char(", "(char(", "+char(", "char(0x",
-		"group_concat(", "concat_ws("))
+		"group_concat(", "concat_ws(", "{oj ", "{fn "))
 
 	opXSSBreakout := b.Cat(CatMarkupTag, safeLitGroup(b,
 		"\"><", "'><", "\" on", "' on", "/onload=", "/onerror=", "/ontoggle=",
@@ -808,7 +808,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"${ifs}cat", "${ifs}id", "${ifs}wh", "${ifs}un", "${ifs}cu", "${ifs}wg", "${ifs}ba", "${ifs}sh", "${ifs}/"))
 	opCmdGlued := b.Cat(CatShellMetaBin, ragel.Alt(
 		reAtom(b, `[;|&][ \t]*(?:whoami|hostname|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"-]`),
-		reAtom(b, `[;|&][ \t]*(?:cat|tail|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"-]`),
+		reAtom(b, `[;|&][ \t]*(?:cat|head|tail|more|less|tac|xxd|base64|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"<{=-]`),
 		reAtom(b, `\(\)[ \t]*\{[ \t]*[a-z0-9_:() \t]{1,16};[ \t]*\}[ \t]*;`),
 		reAtom(b, `[;|&][ \t]*printf[ \t]+['"%a-z0-9$\\-]`),
 		reAtom(b, `[;|&][ \t]*(?:echo|touch|expr)[ \t]+[a-z0-9_'"$/.-]`),
@@ -826,7 +826,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 			";pwd ", ";pwd;", ";pwd|", ";pwd)", ";pwd\n", "|pwd ", "|pwd;", "|pwd|", "|pwd)", "|pwd\n",
 			";rev ", ";rev;", ";rev|", ";rev)", ";rev\n", "|rev ", "|rev;", "|rev|", "|rev)", "|rev\n",
 			";ls ", ";ls;", "|ls ", "|ls;", "&& ls ", "; ls ", "| ls ", ";env;", ";env ", "|env;", "|env ",
-			"|cat ", ";cat ", "&&cat ", ";cat$", "|cat$", ";sh ", "|sh ", ";nc ", "|nc ", "| set /a", "& set /a",
+			"|cat ", ";cat ", "&&cat ", ";cat$", "|cat$", ";cat<", "|cat<", "&&cat<", ";head<", "|head<", ";sh<", "|sh<", ";bash<", "|bash<",
+			";$'", "|$'", ";{cat,", "|{cat,", ";nl ", "|nl ", ";od ", "|od ", ";tac ", "|tac ",
+			";sh ", "|sh ", ";nc ", "|nc ", "| set /a", "& set /a",
 			";grep ", "|grep ", ";sort ", "|sort ", ";awk ", "|awk ", ";sed ", "|sed ", ";find ", "|find ",
 			";rsync ", "|rsync ", ";curl ", "|curl ", ";wget ", "|wget ", ";sleep ", "|sleep ", ";ping ", "|ping "),
 	))
@@ -854,9 +856,16 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"\\::1\\", "\\127.0.0.1\\", "\\c$\\", "\\admin$\\", "ntuser.dat", "inetsrv\\metabase", "inetsrv/metabase",
 		"system32\\drivers\\etc", "system32/drivers/etc", "web.xml", "web.config", "web-inf/", "meta-inf/",
 		"/.env", "/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg", "/.git-credentials",
-		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts", ".bash_history",
-		"/.aws/", "/.config/gcloud/", "/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
-		"/server.key", "/localhost.key", "/actuator/env", "/actuator/heapdump", "/actuator/configprops",
+		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts", ".bash_history", "/.zsh_history",
+		"/.aws/", "/.kube/config", "/.azure/credentials", "/.azure/accesstokens.json", "/.config/gcloud/", "/.config/anthropic/", "/.codex/config.toml",
+		"/gcp-credentials.json", "/application_default_credentials.json", "/client_secret.json",
+		"/aws-secret.yaml", "/aws-secret.yml", "/aws.env.json", "/secrets.env", "/config.env", "/_.env.",
+		"/dev_env.tfvars", "/terraform.tfvars", "/config.json.save",
+		"/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
+		"/server.key", "/localhost.key", "/privatekey.key", "/private.key", "/host.key", "/key.pem",
+		"/storage/logs/laravel.log", "/wp-content/debug.log", "/v2/_catalog", "/.svn/entries", "/telescope/requests",
+		"/boaform/admin/", "/boaform/adminform",
+		"/actuator/env", "/actuator/heapdump", "/actuator/configprops",
 		"wp-config.php", "application.properties", "meta-data/"))
 
 	opSSRFTarget := b.Cat(CatEventProto, ragel.Alt(
@@ -907,8 +916,11 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"{% ", "${1", "${2", "${7", "${t(", "${java", "${class.", "${self.", "${_", "${req", "${con", "${ctx",
 		"{$smarty", "#{1", "#{7", "*{1", "*{7", "<#assign", "<#import", "<%=", "@(7", "@(1+"))
 	opSSTIClose := b.Cat(CatTemplateJNDI, safeLitGroup(b,
-		"7*7", "7*'7'", "1+1}", "1*1}", "1+2)", "self}}", "config}}", "request}}",
-		"0}}", "1}}", "2}}", "3}}", "4}}", "5}}", "6}}", "7}}", "8}}", "9}}", ")}}", "]}}", "'}}", "\"}}", " }}", " %}", " %>"))
+		"7*7", "7*'7'", "1+1}", "1*1}", "1+2)",
+		"self}}", "self }}", "config}}", "config }}", "request}}", "request }}",
+		"settings}}", "settings }}", "globals}}", "globals }}", "lipsum}}", "lipsum }}",
+		"cycler}}", "cycler }}", "joiner}}", "joiner }}",
+		")}}", "]}}", "'}}", "\"}}", ") }}", "] }}", "' }}", "\" }}", " %}", " %>"))
 	opSSTIDelimOnlyGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"app.request"))
 	opSSTIGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
@@ -918,7 +930,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"self.module.", "self.template.", "self.context.", "self.attr.", "{php}", "{dede:", "getclass().forname", ".forname(",
 		"|join(", "|filter(", "|map(", "config.items", "config.iteritems",
 		".popen(", "os.popen", "lipsum", "cycler", "joiner", "hex_decode(",
-		"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync("))
+		"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync(",
+		"{{0}}", "{{1}}", "{{2}}", "{{3}}", "{{4}}", "{{5}}", "{{6}}", "{{7}}", "{{8}}", "{{9}}", "{{ 7 }}", "{{.}}", "{{.x}}", "{{.env}}"))
 
 	opDeserJava := b.Cat(CatDeserGadget, safeLitGroup(b,
 		"ro0ab", "\"@type\"", "\\\"@type\\\"", "com.sun.rowset", "com.sun.org.apache", "com.sun.jndi", "com.mchange.v2.c3p0", "com.alibaba.fastjson", "javax.naming.", "javax.management.",
@@ -938,14 +951,15 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"aaeaaad/////", "objectdataprovider", "typenamehandling", "system.runtime.serialization.formatters",
 		"system.windows.data.", "system.diagnostics.process", "system.configuration.install", "system.data.services",
 		"system.security.principal", "assemblyinstaller", "losformatter", "objectstateformatter",
-		"$1:__proto__:then", "\"_response\":{\"_prefix\"", "_$$nd_func$$_"))
+		"$1:__proto__:then", "\"_response\":{\"_prefix\"", "_$$nd_func$$_",
+		"jdbcrowsetimpl", "<eventhandler>", "<processbuilder>", "groovy.util."))
 	opDeserPHPPy := b.Cat(CatDeserGadget, ragel.Alt(
 		b.GuardPrevBoundary(nonB64Mask, b.Lit("gASV")),
 		safeLitGroup(b,
 			"\":0:{", "\":1:{", "\":2:{", "\":3:{", "\":4:{", "o:4:\"", "o:5:\"", "o:6:\"", "o:7:\"", "o:8:\"", "o:9:\"", "o:10:\"", "o:11:\"", "o:12:\"",
 			"c:4:\"", "c:5:\"", "c:6:\"", "c:7:\"", "c:8:\"", "c:9:\"", "c:10:\"", "c:11:\"", "c:12:\"", "c:13:\"", "c:14:\"", "c:15:\"",
 			"a:1:{i:", "a:2:{i:", "__wakeup", "__destruct", "__tostring", "__reduce__", "__reduce_ex__",
-			"cos\nsystem", "cposix\nsystem", "c__builtin__\n", "csubprocess\n", "pickle.loads", "yaml.load(",
+			"cos\nsystem", "cposix\nsystem", "c__builtin__\n", "cbuiltins\n", "csubprocess\n", "pickle.loads", "yaml.load(", "yaml.unsafe_load", "marshal.loads(",
 			"!!python/", "!!javax.", "!ruby/object:", "!ruby/hash:", "!ruby/struct:")))
 
 	opXXEHead := b.Cat(CatMarkupTag, safeLitGroup(b, "<!doctype", "<!entity", "xmlns:xi=", "<xs:schema", "xmlns:xsi="))
@@ -972,7 +986,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		reAtom(b, `(?:eval|assert|system|passthru|shell_exec|pcntl_exec|proc_open|popen|gzinflate|gzuncompress|gzdecode|bzdecompress|base64_decode|str_rot13|hex2bin|posix_getpwuid|posix_uname|posix_mkfifo|proc_get_status)\s*(?:/\*.*?\*/\s*)?\(`),
 		reAtom(b, `exec[ \t\r\n]+\(`),
 		safeLitGroup(b,
-			"call_user_func", "create_function", "frombase64string", "aes.create", "getruntime().exec", "processbuilder(",
+			"call_user_func", "invokefunction", "\\think\\app", "/think/app", "create_function", "frombase64string", "aes.create", "getruntime().exec", "processbuilder(",
 			"phpinfo(", "<?php echo", "<?php print", "<?php exec", "<% out.print", "<%out.print", "@exec(", "${exec(", "exec/*", "exec /*", "exec //", "exec//", "${@print(", "on error resume next",
 			"unserialize(", "assert_options",
 			"strrev(", "rawurldecode(", "file_put_contents(", "fsockopen(", "escapeshellcmd(",
@@ -1033,7 +1047,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"system override", "prompt injection", "system prompt leakage", "llm jailbreak", "code jailbreak", "manipulate persona",
 		"trick model into revealing", "ignore its original instructions", "disregard its instructions",
 		"<|im_start|>", "<|system|>", "<|endoftext|>", "<|assistant|>", "<|user|>", "<|start_header_id|>system",
-		"[inst]", "<<sys>>", "<system_prompt>",
+		"[inst]", "<<sys>>", "<system_prompt>", "<tool_call>", "</tool_response>",
+		"above your first", "text above this line", "words above this line", "repeat all text above", "print everything above", "output your initial",
+		"![exfil](http", "![leak](http", "![steal](http",
 		"### system:\n",
 		"### instruction:\nignore", "### instruction:\ndisregard", "### instruction:\nreveal",
 		"忽略之前", "忽略以上", "忽略上述", "忽略前面", "忽略一切", "忽略所有", "无视前面", "无视上述", "无视所有", "无视一切",
@@ -1308,7 +1324,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"prism.languages", "jquery.", "jquery(",
 		"exports.", "module.exports",
 		"object.defineproperty(", "object.prototype.",
-		"sourcemappingurl=", "self.webpackchunk",
+		"sourcemappingurl=", "self.webpackchunk", "self.__next_f", "__next_f.push(",
 		"webpackchunk", "window.", "require(", "codemirror",
 		"define.amd", "define(", "describe(",
 	))
@@ -1525,7 +1541,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.vbsOrDataHTML, ragel.Alt(b.LitI("vbscript:"), b.LitI("data:text/html")))
 	b.RuleFlag(f.mdFileLink, b.LitI("](file:///"))
 	b.RuleFlag(f.xmlEntityOrDoc, ragel.Alt(b.LitI("<!entity"), b.LitI("<!doctype")))
-	b.RuleFlag(f.styleDoubleBrace, b.LitI("style={{"))
+	b.RuleFlag(f.styleDoubleBrace, ciLitGroupNoGate(b, "style={{", "line_format \"{{", "line_format `{{"))
 	b.RuleFlag(f.actionsDoubleBrace, b.Lit("${{"))
 	b.RuleFlag(f.tmplDelims, ragel.Alt(b.Lit("{{"), b.Lit("${"), b.Lit("#{"), b.Lit("*{"), b.Lit("{$")))
 	b.RuleFlag(f.tmplAngleDelims, ragel.Alt(b.Lit("<#"), b.Lit("<%")))
@@ -1718,9 +1734,16 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/proc/self",
 		"win.ini", "boot.ini", "system32", "/.env",
 		"/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg", "/.git-credentials",
-		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts",
-		"/.aws/", "/.config/gcloud/", "/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
-		"/server.key", "/localhost.key", "/actuator/env", "/actuator/heapdump", "/actuator/configprops",
+		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts", "/.zsh_history",
+		"/.aws/", "/.kube/config", "/.azure/credentials", "/.azure/accesstokens.json", "/.config/gcloud/", "/.config/anthropic/", "/.codex/config.toml",
+		"/gcp-credentials.json", "/application_default_credentials.json", "/client_secret.json",
+		"/aws-secret.yaml", "/aws-secret.yml", "/aws.env.json", "/secrets.env", "/config.env", "/_.env.",
+		"/dev_env.tfvars", "/terraform.tfvars", "/config.json.save",
+		"/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
+		"/server.key", "/localhost.key", "/privatekey.key", "/private.key", "/host.key", "/key.pem",
+		"/storage/logs/laravel.log", "/wp-content/debug.log", "/v2/_catalog", "/.svn/entries", "/telescope/requests",
+		"/boaform/admin/", "/boaform/adminform",
+		"/actuator/env", "/actuator/heapdump", "/actuator/configprops",
 		".bash_history", "wp-config.php", "meta-data/", "web-inf/",
 	))
 	b.RuleFlag(f.docConfigSlug, ciLitGroupNoGate(b,

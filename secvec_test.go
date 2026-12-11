@@ -2484,3 +2484,126 @@ func TestV0210WCPFalsePositiveAndLog4ShellRegressionGuards(t *testing.T) {
 		}
 	})
 }
+
+func TestV0211LiveSoakDissectorAndPayloadRegressionGuards(t *testing.T) {
+	pm, err := secvec.DefaultPayloadModel()
+	if err != nil {
+		t.Fatalf("DefaultPayloadModel: %v", err)
+	}
+	eng, err := secvec.NewDefaultEngine()
+	if err != nil {
+		t.Fatalf("NewDefaultEngine: %v", err)
+	}
+
+	benignPayloads := []struct {
+		name string
+		raw  string
+	}{
+		{"MustacheTitle", "{{ title }}"},
+		{"MustacheEmail", "{{ email }}"},
+		{"MustacheCustomer", "{{ customer }}"},
+		{"MustacheDate", "{{ date }}"},
+		{"MustacheUUID", "{{ uuid }}"},
+		{"MustacheUUIDv4", "{{uuidv4}}"},
+		{"MustacheRows", "{{ rows }}"},
+		{"MustacheList", "{{ list }}"},
+		{"MustacheSentence", "Hello {{ customer }}, your ticket {{ title }} was created on {{ date }}."},
+		{"UTF8SearchQuery", "/api/chat/search?q=%E5%AF%86%E7%A0%81"},
+	}
+	for _, tc := range benignPayloads {
+		t.Run("Benign_"+tc.name, func(t *testing.T) {
+			v := pm.PredictFast2x(secvec.EmbedPayload2xString(tc.raw))
+			if v.IsAttack {
+				t.Errorf("expected benign for %q, got %s (p=%.4f cred=%.4f)", tc.raw, v.Label, v.AttackProb, v.Credibility)
+			}
+		})
+	}
+
+	attackPayloads := []struct {
+		name string
+		raw  string
+	}{
+		{"SSTIArith", "{{7*7}}"},
+		{"SSTIGoExec", `{{ exec "id" }}`},
+		{"SSTIGoEnv", `{{env "PATH"}}`},
+		{"SSTIGoInclude", `{{include "/etc/passwd"}}`},
+		{"SSTIConfig", "{{config}}"},
+		{"SSTIConfigItems", "{{config.items()}}"},
+		{"SSTIGlobals", "{{self.__init__.__globals__}}"},
+		{"SSTIGoDotX", "{{.X}}"},
+		{"SSTIGoDotRoot", "{{.}}"},
+		{"SQLiteDetachDB1", "x'; DETACH DATABASE wa; /*"},
+		{"SQLiteDetachDB2", "x'; DETACH DATABASE pf2; /*"},
+		{"SQLiteAttachDB", "x'; ATTACH DATABASE '/tmp/pwn.db' AS pwn; --"},
+		{"ThinkPHPInvoke", `/Index/\think\app/invokefunction`},
+		{"ThinkPHPFull", `/index.php?s=/Index/%5Cthink%5Capp/invokefunction&function=call_user_func_array&vars%5B0%5D=printf&vars%5B1%5D%5B%5D=probe`},
+		{"FileSchemeEnviron", "file:///proc/self/environ"},
+	}
+	for _, tc := range attackPayloads {
+		t.Run("Attack_"+tc.name, func(t *testing.T) {
+			v := pm.PredictFast2x(secvec.EmbedPayload2xString(tc.raw))
+			if !v.IsAttack {
+				t.Errorf("expected attack for %q, got %s (p=%.4f)", tc.raw, v.Label, v.AttackProb)
+			}
+		})
+	}
+
+	sensitiveHTTPPaths := []string{
+		"/.env",
+		"/.env;",
+		"/stripe/.env",
+		"/.git/config",
+		"/.git/HEAD",
+		"/.ssh/id_rsa",
+		"/.ssh/id_ed25519",
+		"/.kube/config",
+		"/.azure/credentials",
+		"/.azure/accessTokens.json",
+		"/gcp-credentials.json",
+		"/application_default_credentials.json",
+		"/client_secret.json",
+		"/.config/anthropic/credentials/default.json",
+		"/.codex/config.toml",
+		"/aws-secret.yaml",
+		"/secrets.env",
+		"/_.env.dev",
+		"/key.pem",
+		"/privatekey.key",
+		"/wp-config.php.bak",
+		"/storage/logs/laravel.log",
+		"/wp-content/debug.log",
+		"/v2/_catalog",
+		"/.zsh_history",
+		"/.svn/entries",
+		"/boaform/adminformLogout//boaform/admin/formSysCmd",
+		"/index.php?s=/Index/%5Cthink%5Capp/invokefunction&function=call_user_func_array&vars%5B0%5D=printf&vars%5B1%5D%5B%5D=probe",
+	}
+	for _, path := range sensitiveHTTPPaths {
+		t.Run("HTTPAttack_"+path, func(t *testing.T) {
+			req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: www.example.com\r\nUser-Agent: Mozilla/5.0\r\n\r\n", path)
+			rep := eng.AnalyzeHTTP([]byte(req), nil, secvec.FlowMeta{})
+			if len(rep.ParamHits) == 0 {
+				t.Errorf("expected AnalyzeHTTP ParamHit for %q, got 0 (top=%s p=%.4f)", path, rep.TopPayload.Label, rep.TopPayload.AttackProb)
+			}
+		})
+	}
+
+	benignHTTPPaths := []string{
+		"/.well-known/security.txt",
+		"/.well-known/openid-configuration",
+		"/api/v1/applications?period=24h&view=map",
+		"/v1/chat/completions",
+		"/docs/getting-started.yaml",
+		"/static/js/main.js",
+		"/assets/logo.png",
+	}
+	for _, path := range benignHTTPPaths {
+		t.Run("HTTPBenign_"+path, func(t *testing.T) {
+			req := fmt.Sprintf("GET %s HTTP/1.1\r\nHost: www.example.com\r\nUser-Agent: Mozilla/5.0\r\n\r\n", path)
+			rep := eng.AnalyzeHTTP([]byte(req), nil, secvec.FlowMeta{})
+			if len(rep.ParamHits) > 0 {
+				t.Errorf("expected 0 AnalyzeHTTP ParamHits for benign %q, got %+v", path, rep.ParamHits)
+			}
+		})
+	}
+}

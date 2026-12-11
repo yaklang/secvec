@@ -144,7 +144,7 @@ func computeAdaptiveMaxPrototypes(classCount, totalSamples, numClasses int, cfg 
 	return maxK
 }
 
-const maxTreeBins = 15
+const maxTreeBins = 31
 
 // trainObliviousForestV3 fits a Matryoshka-partitioned ensemble of symmetric (oblivious) decision trees
 // via 2nd-order Newton gradient boosting on top of DeepV3 raw logits.
@@ -364,9 +364,9 @@ func trainObliviousForestV3(
 	subNode := make([]uint8, maxGOSS)
 
 	type workerHistBuf struct {
-		histG   [32][16][cStride]float32
-		histH   [32][16][cStride]float32
-		histCnt [32][16]int32
+		histG   [32][maxTreeBins + 1][cStride]float32
+		histH   [32][maxTreeBins + 1][cStride]float32
+		histCnt [32][maxTreeBins + 1]int32
 		bestD   int
 		bestQ   int
 		bestVal float64

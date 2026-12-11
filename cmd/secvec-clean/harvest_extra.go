@@ -612,6 +612,10 @@ func ExecutePlanA(repoRoot, cacheDir string, q *QuarantineIndex, llm *LLMClient,
 		stdCands := harvestGoStdlibAndCleanHardNegs()
 		envCands := harvestContextEnvelopeVariants(repoRoot)
 		twinCands := SynthesizeRedBlueTwinsParallel(cacheDir, llm, workers)
+		var deepCands []RawCandidate
+		if opts.IncludeDeepMining {
+			deepCands = HarvestDeepFinetuneAndMiningCandidates()
+		}
 
 		var prioHF, bulkWAF, bulkMicro []RawCandidate
 		for _, c := range append(append([]RawCandidate(nil), hfCands...), hfP2Cands...) {
@@ -625,7 +629,8 @@ func ExecutePlanA(repoRoot, cacheDir string, q *QuarantineIndex, llm *LLMClient,
 			}
 		}
 
-		// Highest priority front-loading: CWE-verified Red-Blue Twins, Nuclei CVEs, CRS, Crawler/Scanner UAs, Official CodeMirror/SSR/MultiLang Code
+		// Highest priority front-loading: Deep-Mined Triplets/Framework-DSL/Parser-Diffs, CWE-verified Red-Blue Twins, Nuclei CVEs, CRS, Crawler/Scanner UAs, Official CodeMirror/SSR/MultiLang Code
+		allRaw = append(allRaw, deepCands...)
 		allRaw = append(allRaw, twinCands...)
 		allRaw = append(allRaw, nucleiCands...)
 		allRaw = append(allRaw, crsCands...)
@@ -707,7 +712,8 @@ func ExecutePlanA(repoRoot, cacheDir string, q *QuarantineIndex, llm *LLMClient,
 			strings.HasPrefix(rc.Origin, "stdlib_c_") ||
 			strings.HasPrefix(rc.Origin, "stdlib_ts_") ||
 			strings.HasPrefix(rc.Origin, "goroot_doc_")
-		isPreVerifiedTwin := strings.HasPrefix(rc.Origin, "ds_cyber_red_twin_") ||
+		isPreVerifiedTwin := rc.PreVerified ||
+			strings.HasPrefix(rc.Origin, "ds_cyber_red_twin_") ||
 			strings.HasPrefix(rc.Origin, "ds_cyber_blue_twin_")
 		mustAudit := rc.IsExternalHF || rc.ForceAudit
 		if !mustAudit && !trustedOfficialCodeDoc && !isPreVerifiedTwin {
@@ -729,14 +735,17 @@ func ExecutePlanA(repoRoot, cacheDir string, q *QuarantineIndex, llm *LLMClient,
 
 		idx := len(survivors)
 		survivors = append(survivors, *rc)
-		if mustAudit && len(toAudit) < maxLLMPayloads {
-			needAuditIdx[rc.ID] = idx
-			toAudit = append(toAudit, PayloadAuditInput{
-				ID:            rc.ID,
-				UpstreamHint:  rc.HintLabel,
-				ActiveSignals: rc.ActiveSignals,
-				Payload:       rc.Payload,
-			})
+		if mustAudit {
+			isCached := llm != nil && llm.HasCachedPayloadVerdict(rc.HintLabel, rc.Payload)
+			if isCached || (!opts.Offline && len(toAudit) < maxLLMPayloads) {
+				needAuditIdx[rc.ID] = idx
+				toAudit = append(toAudit, PayloadAuditInput{
+					ID:            rc.ID,
+					UpstreamHint:  rc.HintLabel,
+					ActiveSignals: rc.ActiveSignals,
+					Payload:       rc.Payload,
+				})
+			}
 		}
 	}
 
@@ -748,6 +757,64 @@ func ExecutePlanA(repoRoot, cacheDir string, q *QuarantineIndex, llm *LLMClient,
 	var verdicts map[string]PayloadVerdict
 	if llm != nil && len(toAudit) > 0 {
 		verdicts = llm.AuditPayloadsParallel(toAudit, batchSize, workers)
+	}
+
+	// 3b. Optional Dual-Model Blind Cross-Verification for Zero-Primitive Attack Evasions (maxPrim < 0.35):
+	// When Judge #1 and Judge #2 independently agree with confidence >= 0.95, route to both
+	// zero_prim_mining_queue.jsonl (for mine.go Ragel synthesis) and verified_zero_prim admission!
+	dualVerifiedZero := make(map[string]bool)
+	var zeroPrimQueue []datasetRow
+	if opts.verifyLLM != nil && len(verdicts) > 0 {
+		var zeroAudit []PayloadAuditInput
+		for id, vd := range verdicts {
+			if !vd.ValidClean || vd.Confidence < 0.95 {
+				continue
+			}
+			meta, ok := validClasses[vd.Label]
+			if !ok || !meta.IsAttack {
+				continue
+			}
+			sIdx, ok := needAuditIdx[id]
+			if !ok || sIdx < 0 || sIdx >= len(survivors) {
+				continue
+			}
+			sv := &survivors[sIdx]
+			if maxAttackSignal(&sv.Vec) < 0.35 {
+				zeroAudit = append(zeroAudit, PayloadAuditInput{
+					ID:            sv.ID,
+					UpstreamHint:  "blind_verify",
+					ActiveSignals: sv.ActiveSignals,
+					Payload:       sv.Payload,
+				})
+			}
+		}
+		if len(zeroAudit) > 0 {
+			v2Map := opts.verifyLLM.AuditPayloadsParallel(zeroAudit, batchSize, workers)
+			for _, za := range zeroAudit {
+				v1 := verdicts[za.ID]
+				v2, ok := v2Map[za.ID]
+				if ok && v2.ValidClean && v2.Label == v1.Label && v2.Confidence >= 0.95 &&
+					validateTaxonomyConsistency(v2.Label, v2.CWE, v2.AttackID, v2.Tactic, true) {
+					dualVerifiedZero[za.ID] = true
+					sIdx := needAuditIdx[za.ID]
+					zeroPrimQueue = append(zeroPrimQueue, datasetRow{
+						ID:               za.ID,
+						Source:           "dual_judge_zero_prim:" + survivors[sIdx].Origin,
+						Label:            v1.Label,
+						Split:            "train",
+						VerifiedZeroPrim: true,
+						JudgeCount:       2,
+						Confidence:       (v1.Confidence + v2.Confidence) * 0.5,
+						Payload:          survivors[sIdx].Payload,
+					})
+				}
+			}
+		}
+	}
+	if len(zeroPrimQueue) > 0 {
+		qPath := filepath.Join(cacheDir, "zero_prim_mining_queue.jsonl")
+		_ = writeJSONLRows(qPath, zeroPrimQueue)
+		fmt.Printf("[dual-judge] Promoted %d dual-verified (>=0.95) zero-primitive evasions -> %s\n", len(zeroPrimQueue), qPath)
 	}
 
 	// 4. Final Admission, Geometric Margin Guard & Clean Partitioning (extra vs reviewed vs calibration)
@@ -790,8 +857,10 @@ func ExecutePlanA(repoRoot, cacheDir string, q *QuarantineIndex, llm *LLMClient,
 		hardNeg := rc.HardNeg
 		auditedOK := false
 
-		isPreVerifiedTwin := strings.HasPrefix(rc.Origin, "ds_cyber_red_twin_") ||
+		isPreVerifiedTwin := rc.PreVerified ||
+			strings.HasPrefix(rc.Origin, "ds_cyber_red_twin_") ||
 			strings.HasPrefix(rc.Origin, "ds_cyber_blue_twin_")
+		isVerifiedZero := rc.PreVerifiedZero || dualVerifiedZero[rc.ID]
 		if isPreVerifiedTwin {
 			auditedOK = true
 		}
@@ -845,12 +914,12 @@ func ExecutePlanA(repoRoot, cacheDir string, q *QuarantineIndex, llm *LLMClient,
 				stats.DroppedGeomMargin++
 				continue
 			}
-			if maxAtk < 0.14 {
+			if maxAtk < 0.14 && !isVerifiedZero {
 				stats.DroppedGeomMargin++
 				continue
 			}
-			// Never train or calibrate AtkPromptInjection on zero-primitive plain prose (prevents BenignNaturalText/tech_article FPs)
-			if finalLabel == secvec.ClassPromptInjection && rc.Vec[secvec.DimPrimPromptInj] < 0.35 {
+			// Never train or calibrate AtkPromptInjection on zero-primitive plain prose unless dual-verified
+			if finalLabel == secvec.ClassPromptInjection && rc.Vec[secvec.DimPrimPromptInj] < 0.35 && !isVerifiedZero {
 				stats.DroppedGeomMargin++
 				continue
 			}
@@ -937,15 +1006,21 @@ func ExecutePlanA(repoRoot, cacheDir string, q *QuarantineIndex, llm *LLMClient,
 
 		// Audited weak-primitive long-tail attacks & primitive-bearing official .min.js/code/doc hard negatives go to reviewedRows ("train")
 		// so loadReviewedCorpus preserves their exact DeepSeek-verified / official-AST-provenance boundaries!
-		putInReviewed := isPreVerifiedTwin || isHardCodeDocBoundary || (auditedOK && ((meta.IsAttack && !passesExtraDominantFilter(finalLabel, &rc.Vec)) || (!meta.IsAttack && hardNeg && maxAtk >= 0.20)))
-		if putInReviewed && stats.FinalReviewedTrain < 24000 {
+		putInReviewed := isVerifiedZero || isPreVerifiedTwin || isHardCodeDocBoundary || (auditedOK && ((meta.IsAttack && !passesExtraDominantFilter(finalLabel, &rc.Vec)) || (!meta.IsAttack && hardNeg && maxAtk >= 0.20)))
+		if putInReviewed && stats.FinalReviewedTrain < 36000 {
+			jCnt := 0
+			if dualVerifiedZero[rc.ID] {
+				jCnt = 2
+			}
 			reviewedRows = append(reviewedRows, datasetRow{
-				ID:             rc.ID,
-				Source:         "cyber_rev:" + rc.Origin,
-				Label:          finalLabel,
-				Split:          "train",
-				IsHardNegative: hardNeg && !meta.IsAttack,
-				Payload:        rc.Payload,
+				ID:               rc.ID,
+				Source:           "cyber_rev:" + rc.Origin,
+				Label:            finalLabel,
+				Split:            "train",
+				IsHardNegative:   hardNeg && !meta.IsAttack,
+				VerifiedZeroPrim: isVerifiedZero,
+				JudgeCount:       jCnt,
+				Payload:          rc.Payload,
 			})
 			stats.FinalReviewedTrain++
 			stats.ClassCountsTrain[finalLabel]++
