@@ -68,8 +68,10 @@
    {"id":"twin_redir_0042","source":"cyber_rev:ds_cyber_red_twin_AtkOpenRedirect","label":"AtkOpenRedirect","split":"train","payload":"next=https:evil-sso.example.org/ callback"}
    {"id":"cdn_prism_sql_w2600_0","source":"cyber_cal:cdn_minjs_prism_sql","label":"BenignCodeJS","split":"calibration","is_hard_negative":true,"payload":"Prism.languages.sql={comment:{pattern:/(^|[^\\\\])(?:\\/\\*[\\s\\S]*?\\*\\/|(?:--|\\/\\/|#).*)/}...}"}
    ```
-3. **`http_flow_clean.jsonl`**（按 `route_group` 严格 80/20 路由隔离的双边 HTTP 流语料，供 `cmd/secvec-gen -flow-corpus` 加载）。
-4. **`llm_payload_cache.jsonl` / `llm_flow_cache.jsonl`**：按内容哈希持久化的断点续跑缓存；中途中断或增量追加新 JSONL 时，已审样本 **0 Token 重复消耗**。
+3. **`http_flow_clean.jsonl` / `http_flow_deep.jsonl`**（按 `route_group` 严格 80/20 路由隔离的双边 HTTP 流语料，供 `cmd/secvec-gen -flow-corpus` 加载）。
+4. **`wire_telemetry_clean.jsonl`**（按 `session_group` 严格 80/20 会话隔离的 L4/TLS/NDR `256d` Wire 遥测语料，供 `cmd/secvec-gen -wire-corpus` 加载）。
+5. **`zero_prim_mining_queue.jsonl`**（双模型盲审一致 `judge_count >= 2 && confidence >= 0.95` 但当前白盒原语 `maxPrim < 0.35` 的零原语绕过真阳样本队列：一路供 Ragel 新算子归纳挖掘，另一路打标 `verified_zero_prim: true` 破除 `matchesClassDominantFeature` 过滤回音室直接入训）。
+6. **`llm_payload_cache.jsonl` / `llm_flow_cache.jsonl`**：按内容哈希持久化的断点续跑缓存；中途中断、`-offline` 离线回放或增量追加新 JSONL 时，已审样本 **0 Token 重复消耗**。
 
 ---
 
@@ -146,19 +148,70 @@ go run ./cmd/secvec-clean `
 
 ```powershell
 go run ./cmd/secvec-gen `
+  -anchor-teacher "assets/payload.svmodel" `
+  -anchor-weight 0.42 `
   -extra-corpus ".cache/corpora/payload_extra_clean.jsonl" `
   -reviewed-corpus ".cache/corpora/payload_reviewed_cal.jsonl" `
-  -flow-corpus ".cache/corpora/http_flow_clean.jsonl" `
+  -flow-corpus ".cache/corpora/http_flow_deep.jsonl" `
+  -wire-corpus ".cache/corpora/wire_telemetry_clean.jsonl" `
   -extra-max-per-class 32000 `
   -epochs 22 `
   -batch 384 `
   -teachers 3 `
   -tree-count 56 `
   -tree-depth 5 `
-  -confusion-repulsion 0.35 `
+  -confusion-repulsion 0.38 `
   -np-bias-cal=true `
   -skip-comparisons `
-  -out-dir "candidate"
+  -out-dir ".cache/candidate"
+```
+
+---
+
+## 三（续）、深水数据挖掘与租户级零重训微调 SOP（`v0.2.11+`）
+
+当公开漏洞字典（SecLists / PayloadsAllTheThings）边际收益递减时，使用以下四类深水数据管道精修决策超平面：
+
+### 3.5 一键深水边界合成 + 解析器差分 + 5 视图协议增广 + `256d` Wire 遥测构建（`-mode mine-deep`）
+无需外部 API Key（支持 `-offline` 复用本地审计缓存），一次性构建：
+- **Top 混淆对最小编辑距离三元组**（`OpenRedirect ↔ SSRF`、`CMDi ↔ PathTraversal/XSS/WebShell`、`SSTI ↔ WebShell/Deser`、`PromptInjection ↔ MarkupDoc/NaturalText`），配合跨类混淆自适应 Coreset（内部 `0.990`、边界与跨类竞争样本 `0.9995`）；
+- **5 种协议封装视图增广**（`ExpandVerifiedTransportSamples`：裸值、`%XX` Query、Cookie KV、RFC 8259 JSON 转义字符串、Multipart 表单切片）；
+- **真实后端解析器差分硬正例**（如 `SELECT[col]FROM[tbl]`、`;cat</etc/passwd`、ANSI-C `$'...'`、XStream/SnakeYAML/JdbcRowSet/Pickle-v0、间接工具标签与图片外带提示词注入）；
+- **现代框架与运维 DSL 红蓝成对语料**（Next.js App Router RSC Flight `text/x-component` / `__next_f`、ProseMirror/Quill/Slate 富文本 AST、PromQL / Grafana Loki LogQL `line_format "{{.msg}}"` / ES QueryDSL / Splunk SPL）；
+- **会话隔离 `256d` Wire NDR 遥测语料**（TCP 1~2B 分片逃逸、Slowloris、C2 低抖动信标、TLS 降级/JA3 扫描器、高频撞库 vs WebSocket/gRPC/CDN 突发正常流）。
+
+```powershell
+go run ./cmd/secvec-clean `
+  -mode mine-deep `
+  -coreset-inner-cos 0.990 `
+  -coreset-boundary-cos 0.9995 `
+  -cache-dir ".cache/corpora"
+```
+
+### 3.6 线上旁路“分歧矿”自动回捞（`firebreak-edge` / Shadow WAF `-mode mine-shadow`）
+调用 `secvec.MineShadowDisagreements` 从线上旁路 HTTP 观测日志自动挖掘两类最高含金量样本：
+- **Type-A 漏报矿**：触发后端 `500` SQL/堆栈泄漏、`200` 命令执行回显、敏感凭据泄漏、时间盲注 RTT 突增（`>= 4x BaselineP99`）或确定性规则命中，但 `SecVec AttackProb < 0.50`；
+- **Type-B 业务硬负例矿**：`SecVec` 判 `T2/T3` 灰区/告警，但响应为干净 `2xx` 且经 `ClusterAndTag2x` 聚成高频高内聚（`Cohesion >= 0.90`）业务参数模板簇。
+
+```powershell
+go run ./cmd/secvec-clean `
+  -mode mine-shadow `
+  -shadow-input "D:/edge_logs/firebreak_shadow_observations.jsonl" `
+  -verify-model "qwen-max" `
+  -cache-dir ".cache/corpora"
+```
+
+### 3.7 租户级秒级零重训偏置微调（`-calibrate-only` / `Model.CalibrateTenant`）
+无需重跑梯度下降或重训决策树，仅用目标站点旁路采集的 `3,000 ~ 5,000` 条校准样本，在亚秒级完成站点分层加权（`BalanceSiteCalibrationWeights`）+ Brier 温度校准 + Neyman-Pearson **零新增误报约束**下的 CWE 类偏置精调（可选吸收已验真业务白名单锚点）：
+
+```powershell
+go run ./cmd/secvec-gen `
+  -calibrate-only `
+  -in-model "assets/payload.svmodel" `
+  -tenant-corpus "D:/tenant_acme/site_calibration.jsonl" `
+  -tenant-prefix "tenant_acme:" `
+  -tenant-share 0.35 `
+  -out-model "D:/tenant_acme/payload_acme.svmodel"
 ```
 
 ### 步骤 4：四道上线门禁强检与模型晋升
