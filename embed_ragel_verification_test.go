@@ -314,7 +314,9 @@ func TestEmbedRagelC99VsPureGoBitExactParity(t *testing.T) {
 
 	gotDigest := hasher.Sum64()
 	t.Logf("Corpus IEEE-754 bit-exact FNV-1a64 golden digest (%d samples + HTTP/Wire): %#016x", len(corpus), gotDigest)
-	const wantGoldenDigest uint64 = 0x8331763c00d85709
+	// Re-baselined for v0.2.11: merged #8/#9 feature-space rules + minirehs v0.2.2 chain-step
+	// history fix (gapped XXE chains now complete to 1.0). C99 vs Pure-Go parity is asserted below.
+	const wantGoldenDigest uint64 = 0xa15ee817153fe3d5
 	if gotDigest != wantGoldenDigest {
 		t.Fatalf("golden corpus IEEE-754 digest drifted: got %#016x, want %#016x", gotDigest, wantGoldenDigest)
 	}
