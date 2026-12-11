@@ -82,19 +82,25 @@ func capTrainingClasses(byClass map[string][]secvec.Sample, limit int) []secvec.
 
 // Reserve complete training sources for calibration. Discard candidates whose
 // 128d input is also represented in the retained training partition.
-func splitTrainingCalibration(samples []secvec.Sample) (train, cal []secvec.Sample) {
+// With independent reviewed rows, augment only from built-in seed groups.
+func splitTrainingCalibration(samples, reviewed []secvec.Sample) (train, cal []secvec.Sample) {
 	seen := make(map[secvec.PVec2x]bool)
 	for _, s := range samples {
 		h := fnv.New64a()
 		h.Write([]byte(s.GroupKey))
-		if s.GroupKey != "" && h.Sum64()%10 == 0 {
+		if s.GroupKey != "" && (len(reviewed) == 0 || strings.HasPrefix(s.GroupKey, "builtin:")) && h.Sum64()%10 == 0 {
 			cal = append(cal, s)
 		} else {
 			train = append(train, s)
 			seen[input128(s)] = true
 		}
 	}
-	kept := cal[:0]
+	// loadReviewedCorpus has checked the independent review rows against
+	// training. Preserve their original multiplicity and sampling weights.
+	kept := append([]secvec.Sample(nil), reviewed...)
+	for _, s := range reviewed {
+		seen[input128(s)] = true
+	}
 	for _, s := range cal {
 		v := input128(s)
 		if !seen[v] {

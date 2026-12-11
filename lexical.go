@@ -161,7 +161,7 @@ func fitLexicalResidual(m *Model, samples []Sample, ids map[string]int) (*quanti
 // The log normalizers of the two heads are class-independent. Interpolating
 // log posterior scores followed by one normalization therefore interpolates
 // the temperature-scaled logits. Untrained incremental classes use prototypes.
-func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto, out []float64, neuralClasses int) {
+func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto, out []float64, neuralClasses int) float32 {
 	var prim, supp float32
 	for d, v := range raw {
 		switch {
@@ -181,6 +181,20 @@ func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto,
 			addCustomResidual(m.lexical, payload, &residual, neuralClasses)
 		}
 	}
+	var lexicalAttack float32
+	gain := float32(1)
+	if m.dampLexical {
+		gain -= min(float32(1), max(float32(0), (supp-0.45)/0.40))
+		if len(raw) == DimPVec && prim < 0.35 {
+			gain *= 0.20
+		}
+	}
+	for c, v := range residual[:neuralClasses] {
+		if v > 0 && m.Classes[c].Meta.IsAttack && m.Classes[c].TrainedMLP {
+			residual[c] *= gain
+			lexicalAttack = max(lexicalAttack, residual[c])
+		}
+	}
 	high := math.Inf(-1)
 	for c, p := range proto {
 		v := math.Log(math.Max(1e-30, p))
@@ -198,6 +212,7 @@ func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto,
 	for c := range out {
 		out[c] /= sum
 	}
+	return lexicalAttack
 }
 
 func addCustomResidual(projector LexicalResidualProjector, raw []byte, out *[64]float32, n int) {

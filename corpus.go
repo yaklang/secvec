@@ -763,6 +763,13 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 	}
 
 	// Deterministic sorted order across classes; every 4th seed template (idx%4 == 3) goes strictly to Holdout!
+	appendTrainingSeed := func(rows []Sample, cls string, idx int) {
+		key := fmt.Sprintf("builtin:%s:%d", cls, idx)
+		for i := range rows {
+			rows[i].GroupKey = key
+		}
+		trainSet = append(trainSet, rows...)
+	}
 	atkClasses := AllAttackPayloadClasses()
 	for _, cls := range atkClasses {
 		seeds := attackSeeds[cls]
@@ -771,7 +778,7 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 			if idx%4 == 3 {
 				holdoutSet = append(holdoutSet, expanded...)
 			} else {
-				trainSet = append(trainSet, expanded...)
+				appendTrainingSeed(expanded, cls, idx)
 			}
 		}
 	}
@@ -784,7 +791,7 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 			if idx%4 == 3 {
 				holdoutSet = append(holdoutSet, expanded...)
 			} else {
-				trainSet = append(trainSet, expanded...)
+				appendTrainingSeed(expanded, cls, idx)
 			}
 		}
 	}

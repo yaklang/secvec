@@ -19,15 +19,23 @@ typedef struct {
     float protoTemp;
     float mlpTemp;
     int32_t logitFusion;
+    const int8_t* lexicalWeights; // [16384 * lexicalClasses], bucket-major
+    int32_t lexicalClasses;
+    float lexicalScale;
+    int32_t dampLexical;
     float neuralWeight;     // 0.78 for v3, 0.72 for v2, 0.0 for proto-only
 
     const float* featureWeights;  // [D]
     const float* intraWeights;    // [D] dimIntraBlockWeight(d) for exact TierUnitInto parity
     const float* protoColT;       // [D * protoStride] (row d, col p, zero-padded to protoStride)
     const int8_t* protoQ8;       // [totalProtos * D] per-prototype symmetric SQ8
-    const float* routeRadius;     // [16 * routeGroups], one weighted ball per group of up to 16 centers
-    const float* routeCoarse;     // [D * routeGroups], first center of each tile
-    const float* routeFine;       // [routeGroups * D * 16], zero-padded SIMD tiles
+    const float* routeRadius;     // [active masks * routeGroups], cosine of the cap radius
+    const float* routeCoarse;     // [active masks * D * routeStride], normalized spherical centers
+    const float* routeFine;       // [D * routeGroups * 16], zero-padded SIMD tiles
+    const float* routeSin;
+    const float* routeFineNorm;
+    const int32_t* routeIDs;
+    int32_t routeStride;
     int32_t routeGroups;
     const float* protoScale;     // [totalProtos]
     const float* protoInvNorm;    // [16 * totalProtos] flattened; mask*totalProtos offset
@@ -95,6 +103,7 @@ typedef struct {
     float bestBenignScore;
     float bestBenignSim;
     float atkMass;
+    float lexicalAttack;
 } sv_infer_out_t;
 
 typedef struct {
@@ -127,10 +136,12 @@ void sv_predict_fused_scratch(
     sv_infer_scratch_t* sc
 );
 
-void sv_predict_verdict_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc);
+void sv_predict_verdict_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
+                                const uint8_t* payload, size_t length);
 
 void sv_predict_2x_batch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
-                         const float* vecs, size_t count, sv_infer_out_t* results);
+                         const float* vecs, size_t count, sv_infer_out_t* results,
+                         const sv_infer_ctx_t* vectorCtx, const uint8_t* bytes, const size_t* ends);
 
 // Forward-only batch logits for fast Teacher ensemble soft-target generation & calibration.
 void sv_v3_forward_batch(

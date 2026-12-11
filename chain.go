@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"unsafe"
 )
 
 // ChainPolicy controls how stages in a serial Chain short-circuit or cascade across resolutions.
@@ -531,12 +532,14 @@ type httpScreenWorkspace struct {
 	out, scores []Prediction
 	active      []int
 	vectors     []PVec2x
+	payload     []byte
+	ends        []uintptr
 }
 
 var httpScreenPool = sync.Pool{New: func() any { return new(httpScreenWorkspace) }}
 
 func (w *httpScreenWorkspace) release() {
-	if cap(w.out) > 256 {
+	if cap(w.out) > 256 || cap(w.payload) > 1<<20 {
 		return
 	}
 	clear(w.out)
@@ -576,9 +579,25 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 			break
 		}
 		ms, isModel := st.(*ModelStage)
-		batchModel := isModel && (ms.Model == nil || ms.Model.lexical == nil)
-		if batchModel {
-			ms.Model.PredictFast2xBatch(vectors, scores)
+		batchModel := isModel
+		if isModel {
+			switch {
+			case ms.Model == nil || ms.Model.lexical == nil:
+				ms.Model.PredictFast2xBatch(vectors, scores)
+			default:
+				_, builtin := ms.Model.lexical.(*quantizedLexical)
+				batchModel = builtin && ms.Model.canFuseFastVerdicts()
+				if batchModel {
+					// Pass disjoint Go strings to C through one pointer-free,
+					// reusable byte arena. Empty slots retain vector calibration.
+					w.payload, w.ends = w.payload[:0], w.ends[:0]
+					for _, i := range active {
+						w.payload = append(w.payload, params[i].Value...)
+						w.ends = append(w.ends, uintptr(len(w.payload)))
+					}
+					ms.Model.predictBatchViaC(vectors, scores, w.payload, w.ends)
+				}
+			}
 		}
 		next := 0
 		for j, i := range active {
@@ -588,7 +607,7 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 				v = scores[j]
 				stop = ms.fastStop(vectors[j][:], v)
 			} else if isModel {
-				v, stop = ms.evaluateSliceCore(vectors[j][:], []byte(params[i].Value), false)
+				v, stop = ms.evaluateSliceCore(vectors[j][:], ms.Model.httpParamBytes(params[i].Value), false)
 			} else {
 				v, stop = (FastScalarGate{}).EvaluateSliceFast(vectors[j][:])
 			}
@@ -615,6 +634,15 @@ func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
 	return w
 }
 
+// A custom projector may retain or modify its input. Only pass immutable
+// string storage to the built-in read-only projector.
+func (m *Model) httpParamBytes(value string) []byte {
+	if _, ok := m.lexical.(*quantizedLexical); ok {
+		return unsafe.Slice(unsafe.StringData(value), len(value))
+	}
+	return []byte(value)
+}
+
 // AnalyzeFullStack runs the complete 3-tier CascadeFunnel across L7 Payload (64d),
 // HTTP Application Context (128d PVec2x), and Transport/TLS/Session/Raw-Protocol (256d PVec4x).
 func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput) FlowAnalysisReport {
@@ -622,16 +650,18 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 	rep := FlowAnalysisReport{Dissection: fd}
 
 	if e.PayloadChain != nil {
-		hasLexical := false
+		var lexicalModel *Model
 		for _, stage := range e.PayloadChain.Stages {
 			if ms, ok := stage.(*ModelStage); ok && ms.Model != nil && ms.Model.lexical != nil {
-				hasLexical = true
-				break
+				lexicalModel = ms.Model
+				if _, builtin := ms.Model.lexical.(*quantizedLexical); !builtin {
+					break
+				}
 			}
 		}
 		paramBytes := func(p *ParamSlot) []byte {
-			if hasLexical {
-				return []byte(p.Value)
+			if lexicalModel != nil {
+				return lexicalModel.httpParamBytes(p.Value)
 			}
 			return nil
 		}

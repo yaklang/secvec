@@ -705,6 +705,8 @@ func main() {
 	flowCorpusPath := flag.String("flow-corpus", "", "Optional path to route-isolated bilateral HTTP flow JSONL (train + holdout splits)")
 	wireCorpusPath := flag.String("wire-corpus", "", "Optional path to session-isolated 256d L4/TLS/NDR wire telemetry JSONL (train + holdout splits)")
 	anchorTeacherPath := flag.String("anchor-teacher", "", "Optional pre-trained .svmodel v3 path for prior-preserving continual distillation")
+	warmAnchor := flag.Bool("warm-start-anchor", false, "Initialize the distilled student from a shape- and label-compatible anchor")
+	searchAnchor := flag.Bool("search-anchor", false, "Select teacher weight and confusion repulsion on the independent calibration split")
 	anchorWeightFlag := flag.Float64("anchor-weight", 0.35, "Blend weight of -anchor-teacher soft logits vs newly trained teacher ensemble")
 	calibrateOnlyFlag := flag.Bool("calibrate-only", false, "Run sub-second zero-retrain tenant temperature + Neyman-Pearson calibration on -base-model")
 	baseModelFlag := flag.String("base-model", "", "Base payload .svmodel for -calibrate-only (default: embedded DefaultPayloadModel)")
@@ -726,6 +728,9 @@ func main() {
 	skipFlow := flag.Bool("skip-flow", false, "Skip retraining Flow (request/response/traffic) and Wire models")
 	outDir := flag.String("out-dir", "", "Output directory (default: assets; experimental profiles use a temporary candidate directory)")
 	flag.Parse()
+	if *warmAnchor && (*anchorTeacherPath == "" || *teachersFlag < 2) {
+		panic("-warm-start-anchor requires -anchor-teacher and multiple teachers")
+	}
 
 	if *outDir == "" {
 		if *lexical || *server {
@@ -806,8 +811,8 @@ func main() {
 		fmt.Printf("Independent review: %d new training inputs, %d calibration inputs\n", len(reviewed), len(calibration))
 	}
 
-	if *lexical && len(calibration) == 0 {
-		pTrain, calibration = splitTrainingCalibration(pTrain)
+	if *lexical {
+		pTrain, calibration = splitTrainingCalibration(pTrain, calibration)
 		fmt.Printf("Reserved %d source-isolated training rows for calibration\n", len(calibration))
 	}
 
@@ -928,6 +933,7 @@ func main() {
 		if aErr != nil {
 			panic(fmt.Errorf("load -anchor-teacher %s: %w", *anchorTeacherPath, aErr))
 		}
+		cfg128.WarmStartAnchor = *warmAnchor
 		cfg128.AnchorTeacher = anchorM
 		cfg128.AnchorWeight = float32(*anchorWeightFlag)
 		fmt.Printf("Loaded prior-preserving AnchorTeacher %s (v%s, %d centers, weight=%.2f)\n",
@@ -940,7 +946,16 @@ func main() {
 	fmt.Printf("Training V3+GBDT Hybrid 128d Payload Model: N=%d, Epochs=%d, Batch=%d, Teachers=%d, CrossRank=%d, SubK=%d, Trees=%d, ServerHighCapacity=%t, Repulsion=%.2f...\n",
 		len(pTrain), cfg128.Epochs, cfg128.BatchSize, cfg128.DistillTeachers, cfg128.CrossRank, cfg128.SubCenters,
 		*treeCountFlag, cfg128.ServerHighCapacity, cfg128.ConfusionRepulsion)
-	m128, err := secvec.Train(pTrain, cfg128)
+	var m128 *secvec.Model
+	var err error
+	if *searchAnchor {
+		if cfg128.AnchorTeacher == nil || cfg128.AnchorTeacher.DeepV3 == nil || cfg128.AnchorTeacher.DeepV3.InputDim != cfg128.InputDim || len(calibration) == 0 || cfg128.DistillTeachers < 2 {
+			panic("-search-anchor requires a matching anchor teacher, multiple teachers and independent calibration")
+		}
+		m128, cfg128, err = trainAnchorGrid(pTrain, calibration, cfg128)
+	} else {
+		m128, err = secvec.Train(pTrain, cfg128)
+	}
 	if err != nil {
 		panic(err)
 	}
@@ -952,7 +967,11 @@ func main() {
 		}
 		fmt.Printf("Held-out binary calibration: %d rows, neural temperature %.2f -> %.2f\n", len(calibration), oldTemp, m128.MLPTemp)
 		if *npBiasCalFlag {
-			m128, err = m128.CalibrateNeymanPearsonBiases(calibration)
+			if *lexical {
+				m128, err = m128.CalibrateBiasesWithHardNegatives(calibration, pTrain)
+			} else {
+				m128, err = m128.CalibrateNeymanPearsonBiases(calibration)
+			}
 			if err != nil {
 				panic(err)
 			}
@@ -1155,4 +1174,35 @@ func main() {
 		}
 	}
 	buildAndEval("wire.svmodel", "Holdout Eval · Transport WireClass (256d)", wTrain, wHold, extWireHold, wCfg, 0.95)
+}
+
+// Select on source-isolated calibration before the generator evaluates either holdout.
+func trainAnchorGrid(train, cal []secvec.Sample, base secvec.TrainConfig) (*secvec.Model, secvec.TrainConfig, error) {
+	var best *secvec.Model
+	bestFP, bestRecall, bestExact := 0, 0, 0.
+	bestCfg := base
+	for _, weight := range []float32{0.35, 0.45, 0.55} {
+		for _, repulsion := range []float32{base.ConfusionRepulsion, base.ConfusionRepulsion * 1.5} {
+			cfg := base
+			cfg.AnchorWeight, cfg.ConfusionRepulsion = weight, repulsion
+			m, err := secvec.Train(train, cfg)
+			if err != nil {
+				return nil, base, err
+			}
+			prefix, err := m.Downgrade(secvec.DimPVec)
+			if err != nil {
+				return nil, base, err
+			}
+			full, down := secvec.Evaluate(m, cal), secvec.Evaluate(prefix, cal)
+			fp := full.BenignFP + down.BenignFP
+			recall := full.AttackDetected + down.AttackDetected
+			exact := full.OverallAccuracy + down.OverallAccuracy
+			fmt.Printf("Anchor validation weight=%.2f repulsion=%.3f FP=%d/%d detected=%d/%d accuracy=%.4f/%.4f\n", weight, repulsion, full.BenignFP, down.BenignFP, full.AttackDetected, down.AttackDetected, full.OverallAccuracy, down.OverallAccuracy)
+			if best == nil || fp < bestFP || fp == bestFP && (recall > bestRecall || recall == bestRecall && exact > bestExact) {
+				best, bestCfg, bestFP, bestRecall, bestExact = m, cfg, fp, recall, exact
+			}
+		}
+	}
+	fmt.Printf("Selected anchor weight=%.2f repulsion=%.3f\n", bestCfg.AnchorWeight, bestCfg.ConfusionRepulsion)
+	return best, bestCfg, nil
 }

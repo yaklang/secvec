@@ -129,6 +129,7 @@ type TrainConfig struct {
 	ConfusionRepulsion    float32                  // Asymmetric repulsion scale on confusable CWE & hard-negative pairs (default 0.35; <=0 disables)
 	AdaptiveMaxPrototypes int                      // Elastic per-class prototype ceiling for 80k-1M+ corpora (0 = auto 28 when N>=80k)
 	AnchorTeacher         *Model                   // Optional pre-trained .svmodel v3 teacher for prior-preserving continual distillation
+	WarmStartAnchor       bool                     // Initialize the distilled student from a compatible teacher at a reduced learning rate.
 	AnchorWeight          float32                  // Blend weight of AnchorTeacher soft logits vs fresh DistillTeachers ensemble (default 0.35)
 	LexicalProjector      LexicalResidualProjector // Optional sparse lexical hash residual capacity interface for 300k-1M+ deployments
 }
@@ -428,6 +429,7 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		}
 		m.logitFusion = true
 		m.lexical = cfg.LexicalProjector
+		m.dampLexical = cfg.TrainLexicalResidual || cfg.LexicalProjector != nil
 		if cfg.TrainLexicalResidual {
 			if cfg.LexicalProjector != nil {
 				return nil, errors.New("secvec: supply a projector or train a residual")
@@ -1800,6 +1802,32 @@ func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, is
 			}
 			normalizeSubCentersInPlace(p.SubUnit, numC*SubK, H2)
 		}
+		warm := false
+		if cfg.WarmStartAnchor && p.DistillAlpha > 0 && cfg.AnchorTeacher != nil {
+			anchor := cfg.AnchorTeacher
+			v := anchor.DeepV3
+			warm = v != nil && v.InputDim == D && v.CrossRank == R && v.Hidden1 == H1 && v.Hidden2 == H2 && v.OutClasses == numC && v.SubCenters == SubK && len(anchor.Classes) >= numC
+			if warm {
+				for i, label := range labels {
+					if anchor.Classes[i].Meta.Name != label {
+						warm = false
+						break
+					}
+				}
+			}
+			if warm {
+				copy(p.CrossV, v.CrossV)
+				copy(p.CrossU, v.CrossU)
+				copy(p.CrossB, v.CrossB)
+				copy(p.W1, v.W1)
+				copy(p.B1, v.B1)
+				copy(p.W2, v.W2)
+				copy(p.B2, v.B2)
+				copy(p.W3, v.W3)
+				copy(p.B3, v.B3)
+				copy(p.SubUnit, v.SubUnit)
+			}
+		}
 		if cfg.Space == SpacePayload {
 			zeroForbiddenPayloadV3Dims(&p)
 		}
@@ -1852,6 +1880,9 @@ func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, is
 		const beta1, beta2, eps = 0.9, 0.999, 1e-8
 		step := 0
 		peakLR := cfg.LearningRate
+		if warm {
+			peakLR *= 0.20
+		}
 
 		for ep := 0; ep < epochs; ep++ {
 			rng.shuffle32(order)

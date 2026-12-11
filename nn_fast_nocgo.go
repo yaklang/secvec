@@ -2,13 +2,15 @@
 
 package secvec
 
-type cFastModel struct{}
+type cFastModel struct{ slabBytes int }
 
 const hasCFastNN = false
 
 func buildCFastModel(_ *Model) *cFastModel { return nil }
 
-func (m *Model) predictBatchViaC(_ []PVec2x, _ []Prediction) { panic("cgo inference unavailable") }
+func (m *Model) predictBatchViaC(_ []PVec2x, _ []Prediction, _ []byte, _ []uintptr) {
+	panic("cgo inference unavailable")
+}
 
 type cFastVerdict struct {
 	maxSim          float32
@@ -22,9 +24,10 @@ type cFastVerdict struct {
 	bestBenignScore float32
 	bestBenignSim   float32
 	atkMass         float64
+	lexicalAttack   float32
 }
 
-func (cm *cFastModel) runCFusedFastVerdict(_ []float32, _ int) cFastVerdict {
+func (cm *cFastModel) runCFusedFastVerdict(_ []float32, _ int, _ []byte) cFastVerdict {
 	return cFastVerdict{}
 }
 
@@ -33,7 +36,7 @@ func (cm *cFastModel) runCFusedInfer(
 	_ []float32,
 	_ []int32,
 	_ []float32,
-	_ []float32,
+	_ []float32, _ bool,
 ) (float32, int, float32, int) {
 	return 0, 0, -1, 0
 }

@@ -66,7 +66,7 @@ func TestHighCapacityPrototypeRouting(t *testing.T) {
 		}
 		var sims, pp, mp [64]float32
 		var winners [64]int32
-		_, _, _, mask := m.cFast.runCFusedInfer(v[:], sims[:len(m.Classes)], winners[:len(m.Classes)], pp[:len(m.Classes)], mp[:len(m.Classes)])
+		_, _, _, mask := m.cFast.runCFusedInfer(v[:], sims[:len(m.Classes)], winners[:len(m.Classes)], pp[:len(m.Classes)], mp[:len(m.Classes)], true)
 		var u PVec2x
 		TierUnitInto(u[:], v[:])
 		var qnorm float64
@@ -99,14 +99,43 @@ func TestHighCapacityPrototypeRouting(t *testing.T) {
 }
 
 func BenchmarkPrototypeCapacity(b *testing.B) {
-	for _, n := range []int{0, 64, 128} {
+	for _, n := range []int{0, 64, 128, 512, 1024} {
 		m := capacityModel(b, n)
 		v := [4]PVec2x{EmbedPayload2xString("blue"), EmbedPayload2xString("select city from directory"), EmbedPayload2xString("field=example"), EmbedPayload2xString("item/2024/05")}
 		b.Run(fmt.Sprintf("%d", m.totalProtos), func(b *testing.B) {
+			b.StopTimer()
+			maxErr := float64(0)
+			probes := append([]PVec2x(nil), v[:]...)
+			rng := splitMix64{state: 47}
+			for i := 0; i < 32; i++ {
+				var x PVec2x
+				for k := range x {
+					if (i%2 == 0 && k >= 64) || (i%3 == 0 && k%5 != 0) {
+						continue
+					}
+					x[k] = float32(2*rng.float64() - 1)
+				}
+				probes = append(probes, x)
+			}
+			for _, x := range probes {
+				fast, ref := m.PredictFast2x(x), m.predictSliceCoreMode(x[:], false, false)
+				maxErr = max(maxErr, math.Abs(float64(fast.Confidence-ref.Confidence)))
+				if fast.Label != ref.Label || maxErr >= 1e-5 {
+					b.Fatal("prediction differs from exhaustive reference")
+				}
+			}
+			b.ResetTimer()
+			b.StartTimer()
 			b.ReportAllocs()
 			for i := 0; i < b.N; i++ {
 				m.PredictFast2x(v[i%len(v)])
 			}
+			b.StopTimer()
+			b.ReportMetric(maxErr, "max-conf-delta")
+			if m.cFast != nil {
+				b.ReportMetric(float64(m.cFast.slabBytes)/1048576, "MiB/c-slab")
+			}
+
 		})
 	}
 }
@@ -136,6 +165,75 @@ func TestOperatorEvidenceCoordinates(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("%s span missing: %+v", tc.track, report.Evidence)
+		}
+	}
+}
+
+func TestSphereMaskRoutingAndTies(t *testing.T) {
+	if !hasCFastNN {
+		t.Skip("requires C backend")
+	}
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err = m.Upgrade(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := splitMix64{state: 263}
+	for d := range m.FeatureWeights {
+		m.FeatureWeights[d] = float32(0.5 + rng.float64())
+	}
+	for c := range m.Classes {
+		ps := make([]Prototype, 21)
+		for i := range ps {
+			u := make([]float32, 256)
+			for d := range u {
+				u[d] = float32(2*rng.float64() - 1)
+			}
+			ps[i] = Prototype{UnitCenter: u, RawMean: u}
+		}
+		// Every member of the first class ties, including across tile boundaries.
+		if c == 0 {
+			for i := 1; i < len(ps); i++ {
+				ps[i] = ps[0]
+			}
+		}
+		m.Classes[c].Prototypes = ps
+	}
+	m.refreshProtoNormCache()
+	for mask := 1; mask < 16; mask += 2 {
+		var x, u PVec4x
+		for k := range x {
+			if mask&(1<<(k/64)) != 0 {
+				x[k] = float32(2*rng.float64() - 1)
+			}
+		}
+		TierUnitInto(u[:], x[:])
+		var da float64
+		for k, v := range u {
+			da += float64(v*m.FeatureWeights[k]) * float64(v)
+		}
+		n := len(m.Classes)
+		sim, pp, mp := make([]float32, n), make([]float32, n), make([]float32, n)
+		win := make([]int32, n)
+		_, _, _, gotMask := m.cFast.runCFusedInfer(x[:], sim, win, pp, mp, true)
+		if gotMask != mask || win[0] != 0 {
+			t.Fatalf("mask %d got mask %d and tied winner %d", mask, gotMask, win[0])
+		}
+		for c, cl := range m.Classes {
+			best := -1.
+			for i, p := range cl.Prototypes {
+				dot := 0.
+				for k, v := range u {
+					dot += float64(v*m.FeatureWeights[k]) * float64(p.UnitCenter[k])
+				}
+				best = max(best, dot/math.Sqrt(da)*float64(m.protoInvNorm[mask][m.classProtoOff[c]+i]))
+			}
+			if math.Abs(best-float64(sim[c])) >= 1e-5 {
+				t.Fatalf("mask %d class %d mispruned", mask, c)
+			}
 		}
 	}
 }
