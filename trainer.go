@@ -434,6 +434,7 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 			if cfg.LexicalProjector != nil {
 				return nil, errors.New("secvec: supply a projector or train a residual")
 			}
+			m.refreshProtoNormCache()
 			lex, err := fitLexicalResidual(m, samples, labelToID)
 			if err != nil {
 				return nil, err
@@ -2745,4 +2746,36 @@ func computeAnchorTeacherSoftTargets(anchor *Model, allX []float32, labels []str
 		}
 	}
 	return out
+}
+
+// GraftLexical fits only the lexical head on a released arithmetic-fusion
+// DeepV3 model. Vector-only inference retains the original fusion and policy.
+func GraftLexical(base *Model, training []Sample) (*Model, error) {
+	if base == nil || base.Space != SpacePayload || base.DeepV3 == nil || base.effectiveDim() != DimPVec2x || base.logitFusion {
+		return nil, errors.New("secvec: graft requires a 128d arithmetic-fusion DeepV3 payload model")
+	}
+	m := base.Clone()
+	prefix, err := base.Downgrade(DimPVec)
+	if err != nil {
+		return nil, err
+	}
+	freeze := func(x *Model) *neuralCalibration {
+		bias := make([]float32, x.DeepV3.OutClasses)
+		if x.TreeV3 != nil {
+			copy(bias, x.TreeV3.ClassBias)
+		}
+		return &neuralCalibration{Temp: x.MLPTemp, Bias: bias, Arithmetic: true}
+	}
+	m.vectorCal, m.prefixVectorCal = freeze(base), freeze(prefix)
+	m.logitFusion, m.dampLexical = true, true
+	ids := make(map[string]int, len(m.Classes))
+	for i, c := range m.Classes {
+		ids[c.Meta.Name] = i
+	}
+	m.lexical, err = fitLexicalResidual(m, training, ids)
+	if err != nil {
+		return nil, err
+	}
+	m.cFast = buildCFastModel(m)
+	return m, nil
 }

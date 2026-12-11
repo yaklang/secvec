@@ -704,6 +704,7 @@ func main() {
 	reviewedPath := flag.String("reviewed-corpus", "", "Independently labeled payload JSONL with source and train/calibration splits")
 	flowCorpusPath := flag.String("flow-corpus", "", "Optional path to route-isolated bilateral HTTP flow JSONL (train + holdout splits)")
 	wireCorpusPath := flag.String("wire-corpus", "", "Optional path to session-isolated 256d L4/TLS/NDR wire telemetry JSONL (train + holdout splits)")
+	graftBase := flag.String("graft-base", "", "Fit a lexical graft on a frozen released model; supply -anchor-teacher to compare against fine-tuning")
 	anchorTeacherPath := flag.String("anchor-teacher", "", "Optional pre-trained .svmodel v3 path for prior-preserving continual distillation")
 	warmAnchor := flag.Bool("warm-start-anchor", false, "Initialize the distilled student from a shape- and label-compatible anchor")
 	searchAnchor := flag.Bool("search-anchor", false, "Select teacher weight and confusion repulsion on the independent calibration split")
@@ -728,6 +729,12 @@ func main() {
 	skipFlow := flag.Bool("skip-flow", false, "Skip retraining Flow (request/response/traffic) and Wire models")
 	outDir := flag.String("out-dir", "", "Output directory (default: assets; experimental profiles use a temporary candidate directory)")
 	flag.Parse()
+	if *graftBase != "" {
+		*lexical = true
+	}
+	if *searchAnchor && *anchorTeacherPath == "" {
+		panic("-search-anchor requires -anchor-teacher")
+	}
 	if *warmAnchor && (*anchorTeacherPath == "" || *teachersFlag < 2) {
 		panic("-warm-start-anchor requires -anchor-teacher and multiple teachers")
 	}
@@ -881,6 +888,9 @@ func main() {
 		if err != nil {
 			panic(err)
 		}
+		if *graftBase != "" {
+			reportInputAccuracy("64d", m64, pHold)
+		}
 		rep64 := secvec.Evaluate(m64, pHold)
 		fmt.Print(rep64.FormatTable("Holdout Eval · Standalone PVec (64d V3)"))
 	}
@@ -948,37 +958,72 @@ func main() {
 		*treeCountFlag, cfg128.ServerHighCapacity, cfg128.ConfusionRepulsion)
 	var m128 *secvec.Model
 	var err error
-	if *searchAnchor {
-		if cfg128.AnchorTeacher == nil || cfg128.AnchorTeacher.DeepV3 == nil || cfg128.AnchorTeacher.DeepV3.InputDim != cfg128.InputDim || len(calibration) == 0 || cfg128.DistillTeachers < 2 {
-			panic("-search-anchor requires a matching anchor teacher, multiple teachers and independent calibration")
+	calibrate := func(candidate *secvec.Model) *secvec.Model {
+		if len(calibration) == 0 {
+			return candidate
 		}
-		m128, cfg128, err = trainAnchorGrid(pTrain, calibration, cfg128)
-	} else {
-		m128, err = secvec.Train(pTrain, cfg128)
-	}
-	if err != nil {
-		panic(err)
-	}
-	if len(calibration) > 0 {
-		oldTemp := m128.MLPTemp
-		m128, err = m128.CalibrateAttackTemperature(calibration)
+
+		oldTemp := candidate.MLPTemp
+		candidate, err = candidate.CalibrateAttackTemperature(calibration)
 		if err != nil {
 			panic(err)
 		}
-		fmt.Printf("Held-out binary calibration: %d rows, neural temperature %.2f -> %.2f\n", len(calibration), oldTemp, m128.MLPTemp)
+		fmt.Printf("Held-out binary calibration: %d rows, neural temperature %.2f -> %.2f\n", len(calibration), oldTemp, candidate.MLPTemp)
 		if *npBiasCalFlag {
 			if *lexical {
-				m128, err = m128.CalibrateBiasesWithHardNegatives(calibration, pTrain)
+				candidate, err = candidate.CalibrateBiasesWithHardNegatives(calibration, pTrain)
 			} else {
-				m128, err = m128.CalibrateNeymanPearsonBiases(calibration)
+				candidate, err = candidate.CalibrateNeymanPearsonBiases(calibration)
 			}
 			if err != nil {
 				panic(err)
 			}
 			fmt.Printf("Held-out Neyman-Pearson per-class bias calibration completed (%d rows, zero added benign/hard-neg FP constraint)\n", len(calibration))
 		}
+		return candidate
+	}
+	if *graftBase == "" || *anchorTeacherPath != "" {
+		if *searchAnchor {
+			if cfg128.AnchorTeacher == nil || cfg128.AnchorTeacher.DeepV3 == nil || cfg128.AnchorTeacher.DeepV3.InputDim != cfg128.InputDim || len(calibration) == 0 || cfg128.DistillTeachers < 2 {
+				panic("-search-anchor requires a matching anchor teacher, multiple teachers and independent calibration")
+			}
+			m128, cfg128, err = trainAnchorGrid(pTrain, calibration, cfg128)
+		} else {
+			m128, err = secvec.Train(pTrain, cfg128)
+		}
+		if err != nil {
+			panic(err)
+		}
+
+		m128 = calibrate(m128)
+	}
+	if *graftBase != "" {
+		base, err := secvec.LoadModel(*graftBase)
+		if err != nil {
+			panic(err)
+		}
+		graft, err := secvec.GraftLexical(base, pTrain)
+		if err != nil {
+			panic(err)
+		}
+		graft = calibrate(graft)
+		// Rank only fully calibrated candidates, before evaluating the winner on holdout.
+		gScore := scoreCandidate("graft", graft, calibration)
+		winner := "graft"
+		if m128 == nil || !scoreCandidate("finetune", m128, calibration).better(gScore) {
+			m128 = graft
+		} else {
+			winner = "finetune"
+		}
+		fmt.Printf("Selected candidate: %s\n", winner)
+		if err := m128.SaveFile(filepath.Join(*outDir, "payload-candidate.svmodel")); err != nil {
+			panic(err)
+		}
 	}
 	trainDur := time.Since(t0)
+	if *graftBase != "" {
+		reportInputAccuracy("128d", m128, pHold)
+	}
 	rep128 := secvec.Evaluate(m128, pHold)
 	fmt.Print(rep128.FormatTable("Holdout Eval · Matryoshka PVec2x (128d V3)"))
 
@@ -1006,6 +1051,9 @@ func main() {
 	}
 	fmt.Printf("Branchless Oblivious Decision Trees: 128d=%d trees -> Downgrade(64d)=%d Matryoshka prefix trees retained\n",
 		m128.ObliviousTreeCount(), m128Down64.ObliviousTreeCount())
+	if *graftBase != "" {
+		reportInputAccuracy("128d-to-64d", m128Down64, pHold)
+	}
 	repDown64 := secvec.Evaluate(m128Down64, pHold)
 	fmt.Print(repDown64.FormatTable("Holdout Eval · m128.Downgrade(64d) Retention"))
 
@@ -1021,6 +1069,9 @@ func main() {
 		m256, err := secvec.Train(pTrain, cfg256)
 		if err != nil {
 			panic(err)
+		}
+		if *graftBase != "" {
+			reportInputAccuracy("256d", m256, pHold)
 		}
 		rep256 := secvec.Evaluate(m256, pHold)
 		fmt.Print(rep256.FormatTable("Holdout Eval · Full-Stack PVec4x (256d V3)"))
@@ -1040,6 +1091,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	if *graftBase != "" {
+		if rep128.BenignFP != 0 || rep128.HardNegFP != 0 || rep128.OverallAccuracy < .991 ||
+			repDown64.BenignFP != 0 || repDown64.HardNegFP != 0 || repDown64.OverallAccuracy < .966 {
+			fmt.Fprintln(os.Stderr, "Candidate failed the full-width or 64d prefix promotion gate")
+			os.Exit(1)
+		}
+		// The separately named candidate still requires the independent wild audit.
+		return
+	}
 	pPath := filepath.Join(*outDir, "payload.svmodel")
 	if err := m128.SaveFile(pPath); err != nil {
 		panic(err)
@@ -1205,4 +1265,65 @@ func trainAnchorGrid(train, cal []secvec.Sample, base secvec.TrainConfig) (*secv
 	}
 	fmt.Printf("Selected anchor weight=%.2f repulsion=%.3f\n", bestCfg.AnchorWeight, bestCfg.ConfusionRepulsion)
 	return best, bestCfg, nil
+}
+
+type candidateScore struct {
+	fp, hard, detected int
+	acc                float64
+}
+
+func (s candidateScore) better(o candidateScore) bool {
+	if s.fp != o.fp {
+		return s.fp < o.fp
+	}
+	if s.hard != o.hard {
+		return s.hard < o.hard
+	}
+	if s.detected != o.detected {
+		return s.detected > o.detected
+	}
+	return s.acc > o.acc
+}
+func scoreCandidate(name string, m *secvec.Model, cal []secvec.Sample) candidateScore {
+	if len(cal) == 0 {
+		panic("graft comparison requires independent calibration")
+	}
+	p, err := m.Downgrade(64)
+	if err != nil {
+		panic(err)
+	}
+	a, b := secvec.Evaluate(m, cal), secvec.Evaluate(p, cal)
+	fmt.Printf("Independent candidate %s full/prefix FP=%d/%d hard=%d/%d detected=%d/%d accuracy=%.5f/%.5f\n", name, a.BenignFP, b.BenignFP, a.HardNegFP, b.HardNegFP, a.AttackDetected, b.AttackDetected, a.OverallAccuracy, b.OverallAccuracy)
+	return candidateScore{a.BenignFP + b.BenignFP, a.HardNegFP + b.HardNegFP, a.AttackDetected + b.AttackDetected, a.OverallAccuracy + b.OverallAccuracy}
+}
+func reportInputAccuracy(name string, m *secvec.Model, rows []secvec.Sample) {
+	var correct, fp, hard [2]int
+	benign, negatives := 0, 0
+	for _, s := range rows {
+		if len(s.RawPayload) == 0 {
+			panic("public payload evaluation requires original bytes for every row")
+		}
+		truth := secvec.LookupClassMeta(s.Label).IsAttack
+		if !truth {
+			benign++
+			if s.IsHardNegative {
+				negatives++
+			}
+		}
+		v := secvec.EmbedPayload2x(s.RawPayload)
+		for i, p := range [...]secvec.Prediction{m.PredictFast2x(v), m.PredictPayload2x(s.RawPayload)} {
+			if p.Label == s.Label {
+				correct[i]++
+			}
+			if !truth && p.IsAttack {
+				fp[i]++
+				if s.IsHardNegative {
+					hard[i]++
+				}
+			}
+		}
+	}
+	fmt.Printf("Public 2x %s correct=%d/%d,%d/%d benignFP=%d/%d,%d/%d hardFP=%d/%d,%d/%d (vector,payload)\n", name, correct[0], len(rows), correct[1], len(rows), fp[0], benign, fp[1], benign, hard[0], negatives, hard[1], negatives)
+	r := secvec.EvaluateVectors(m, rows)
+	fmt.Printf("Vector-only %s accuracy=%.4f FP=%d/%d hard=%d/%d\n", name, r.OverallAccuracy, r.BenignFP, r.BenignTotal, r.HardNegFP, r.HardNegTotal)
 }

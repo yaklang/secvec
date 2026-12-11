@@ -186,7 +186,7 @@ func TestSphereMaskRoutingAndTies(t *testing.T) {
 		m.FeatureWeights[d] = float32(0.5 + rng.float64())
 	}
 	for c := range m.Classes {
-		ps := make([]Prototype, 21)
+		ps := make([]Prototype, 69)
 		for i := range ps {
 			u := make([]float32, 256)
 			for d := range u {

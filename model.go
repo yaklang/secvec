@@ -655,6 +655,7 @@ func (m *Model) Clone() *Model {
 		return nil
 	}
 	cp := *m
+	cp.vectorCal, cp.prefixVectorCal = m.vectorCal.clone(), m.prefixVectorCal.clone()
 	cp.prefixBias = append([]float32(nil), m.prefixBias...)
 	if cp.InputDim == 0 {
 		cp.InputDim = DimPVec
@@ -849,9 +850,9 @@ func (m *Model) Downgrade(targetDim int) (*Model, error) {
 			}
 		}
 	}
-	out.vectorCal, out.prefixVectorCal = m.vectorCal, m.prefixVectorCal
+	out.vectorCal, out.prefixVectorCal = m.vectorCal.clone(), m.prefixVectorCal.clone()
 	if targetDim == DimPVec {
-		out.vectorCal, out.prefixVectorCal = m.prefixVectorCal, nil
+		out.vectorCal, out.prefixVectorCal = m.prefixVectorCal.clone(), nil
 	}
 	if targetDim == DimPVec && m.prefixTemp > 0 {
 		if out.TreeV3 == nil {
@@ -895,7 +896,7 @@ func (m *Model) Upgrade(targetDim int) (*Model, error) {
 		ver = "2.0"
 	}
 	out := &Model{
-		vectorCal: m.vectorCal, prefixVectorCal: m.prefixVectorCal,
+		vectorCal: m.vectorCal.clone(), prefixVectorCal: m.prefixVectorCal.clone(),
 		prefixTemp: m.prefixTemp, prefixBias: append([]float32(nil), m.prefixBias...),
 		dampLexical:    m.dampLexical,
 		lexical:        m.lexical,
@@ -1428,8 +1429,8 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 // Preserve the original safeguard for legacy models. A lexical model only
 // falls back for document-like inputs when its positive lexical evidence is
 // weak. The permitted attack mass decreases smoothly with primitive strength.
-func (m *Model) preferBenign(doc bool, prim, anomaly float32, noEncoding bool, mass float64, lexicalAttack float32) bool {
-	if m.logitFusion {
+func (m *Model) preferBenign(logitFusion, doc bool, prim, anomaly float32, noEncoding bool, mass float64, lexicalAttack float32) bool {
+	if logitFusion {
 		return m.dampLexical && doc && prim < 0.12 && lexicalAttack < 0.5 &&
 			mass < 0.55+0.20*(1-float64(prim)/0.12)
 	}
@@ -1438,7 +1439,7 @@ func (m *Model) preferBenign(doc bool, prim, anomaly float32, noEncoding bool, m
 		(prim < 0.12 && anomaly < 0.45 && mass < 0.52)
 }
 
-func (m *Model) finishFastVerdict(rawIn []float32, D int, v cFastVerdict) Prediction {
+func (m *Model) finishFastVerdict(rawIn []float32, D int, v cFastVerdict, vectorOnly bool) Prediction {
 	numC := len(m.Classes)
 	evalLen := minInt(len(rawIn), D)
 	raw := rawIn[:evalLen]
@@ -1496,7 +1497,7 @@ func (m *Model) finishFastVerdict(rawIn []float32, D int, v cFastVerdict) Predic
 	fellBackToBenign := false
 	if m.Space == SpacePayload && m.Classes[winIdx].Meta.IsAttack && m.Classes[winIdx].TrainedMLP {
 		noEnc := DimNestedEncodeDepth >= evalLen || raw[DimNestedEncodeDepth] < 0.35
-		if m.preferBenign(hasDocOrCodeSupp, maxPrim, structAnom, noEnc, atkMass, v.lexicalAttack) {
+		if m.preferBenign(m.logitFusion && !(vectorOnly && m.vectorCal != nil && m.vectorCal.Arithmetic), hasDocOrCodeSupp, maxPrim, structAnom, noEnc, atkMass, v.lexicalAttack) {
 			if v.bestBenignIdx >= 0 {
 				winIdx = v.bestBenignIdx
 				winSim = v.bestBenignSim
@@ -1603,14 +1604,20 @@ func (m *Model) PredictPayloadFast2x(raw []byte) Prediction {
 }
 
 func (m *Model) predictWithPayload(rawIn []float32, payload []byte, withExplain, allowCFast bool) Prediction {
+	return m.predictPosterior(rawIn, payload, withExplain, allowCFast, nil)
+}
+
+// During residual fitting the caller needs the unmodified posterior before any
+// policy veto, abstention, or label selection.
+func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, allowCFast bool, posterior []float64) Prediction {
 	if m == nil || len(m.Classes) == 0 || len(rawIn) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}
 	D := m.effectiveDim()
 	numC := len(m.Classes)
 	_, builtinLexical := m.lexical.(*quantizedLexical)
-	if !withExplain && allowCFast && m.canFuseFastVerdicts() && (len(payload) == 0 || m.lexical == nil || builtinLexical) {
-		return m.finishFastVerdict(rawIn, D, m.cFast.runCFusedFastVerdict(rawIn, D, payload))
+	if posterior == nil && !withExplain && allowCFast && m.canFuseFastVerdicts() && (len(payload) == 0 || m.lexical == nil || builtinLexical) {
+		return m.finishFastVerdict(rawIn, D, m.cFast.runCFusedFastVerdict(rawIn, D, payload), len(payload) == 0)
 	}
 	vectorOnly := len(payload) == 0
 	if vectorOnly && m.vectorCal != nil {
@@ -1622,6 +1629,9 @@ func (m *Model) predictWithPayload(rawIn []float32, payload []byte, withExplain,
 		forest.OutClasses = len(m.vectorCal.Bias)
 		forest.ClassBias = m.vectorCal.Bias
 		view.TreeV3, view.MLPTemp = &forest, m.vectorCal.Temp
+		if m.vectorCal.Arithmetic {
+			view.logitFusion, view.dampLexical = false, false
+		}
 		m = &view
 	}
 	var lexicalAttack float32
@@ -2082,6 +2092,10 @@ func (m *Model) predictWithPayload(rawIn []float32, payload []byte, withExplain,
 		}
 	}
 
+	if posterior != nil {
+		copy(posterior, finalScore)
+		return Prediction{ProtoSimilarity: maxSim}
+	}
 	var atkMass float64
 	for c := 0; c < numC; c++ {
 		order[c] = c
@@ -2204,7 +2218,7 @@ func (m *Model) predictWithPayload(rawIn []float32, payload []byte, withExplain,
 	fellBackToBenign := false
 	if m.Space == SpacePayload && numC > 1 && m.Classes[winIdx].Meta.IsAttack && m.Classes[winIdx].TrainedMLP {
 		noEnc := DimNestedEncodeDepth >= len(raw) || raw[DimNestedEncodeDepth] < 0.35
-		if m.preferBenign(hasDocOrCodeSupp, maxPrim, structAnom, noEnc, atkMass, lexicalAttack) {
+		if m.preferBenign(m.logitFusion, hasDocOrCodeSupp, maxPrim, structAnom, noEnc, atkMass, lexicalAttack) {
 			for _, idx := range order[1:] {
 				if !m.Classes[idx].Meta.IsAttack {
 					winIdx = idx
@@ -2976,9 +2990,19 @@ func (m *Model) SaveJSON(path string) error {
 	return os.WriteFile(path, b, 0644)
 }
 
+func (c *neuralCalibration) clone() *neuralCalibration {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.Bias = append([]float32(nil), c.Bias...)
+	return &cp
+}
+
 type neuralCalibration struct {
-	Temp float32   `json:"temp"`
-	Bias []float32 `json:"bias"`
+	Arithmetic bool      `json:"frozen_arithmetic,omitempty"`
+	Temp       float32   `json:"temp"`
+	Bias       []float32 `json:"bias"`
 }
 
 type modelExtensionHeader struct {

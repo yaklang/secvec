@@ -139,7 +139,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 // CalibrateBiasesWithHardNegatives fits on independent validation rows, adding
 // misclassified or near-boundary benign training rows as a separate constraint.
 func (m *Model) CalibrateBiasesWithHardNegatives(validation, training []Sample) (*Model, error) {
-	if m == nil || m.lexical == nil {
+	if m == nil || m.lexical == nil || (m.vectorCal != nil && m.vectorCal.Arithmetic) {
 		return m.calibrateBiases(validation, training)
 	}
 	// Fit the vector-only model without introducing payload-calibrated logits

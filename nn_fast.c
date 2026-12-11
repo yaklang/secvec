@@ -261,19 +261,31 @@ static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, 
     }
 }
 
-SV_ALWAYS_INLINE void sv_finalize_verdict(
-    const float* raw,
-    const sv_infer_ctx_t* __restrict__ ctx,
-    const float* __restrict__ outProtoSim,
-    const float* __restrict__ outProtoProb,
-    const float* __restrict__ outMLPProb,
-    float maxSim,
-    int32_t maxProtoClass,
-    float metricMaxSim,
-    int32_t activeMask,
-    sv_infer_out_t* __restrict__ outMeta,
-    const float* residual
-) {
+SV_ALWAYS_INLINE void sv_gate_features(const sv_infer_ctx_t* ctx, const float* raw, float* prim,
+                                       float* supp) {
+    *prim = *supp = 0;
+    for (int d = 0; d < ctx->D; d++) {
+        if ((d >= 24 && d <= 39) || d == 61 || (d >= 64 && d <= 75) || (d >= 82 && d <= 87))
+            *prim = fmaxf(*prim, raw[d]);
+        if (d == 60 || d == 62 || (d >= 76 && d <= 81))
+            *supp = fmaxf(*supp, raw[d]);
+    }
+}
+
+SV_ALWAYS_INLINE float sv_positive_gain(const sv_infer_ctx_t* ctx, float prim, float supp) {
+    if (!ctx->dampLexical)
+        return 1;
+    float gain = 1 - fminf(1, fmaxf(0, (supp - .45f) / .40f));
+    return ctx->D == 64 && prim < .35f ? gain * .20f : gain;
+}
+
+SV_ALWAYS_INLINE int sv_finalize_verdict(const float* raw, const sv_infer_ctx_t* __restrict__ ctx,
+                                         const float* __restrict__ outProtoSim,
+                                         const float* __restrict__ outProtoProb,
+                                         const float* __restrict__ outMLPProb, float maxSim,
+                                         int32_t maxProtoClass, float metricMaxSim, int32_t activeMask,
+                                         sv_infer_out_t* __restrict__ outMeta, const float* residual,
+                                         uint64_t omitted, const float* highProb) {
     outMeta->lexicalAttack = 0;
     outMeta->maxSim = maxSim;
     outMeta->maxProtoClass = maxProtoClass;
@@ -284,16 +296,11 @@ SV_ALWAYS_INLINE void sv_finalize_verdict(
     const int32_t mlpOut = (ctx->headMode >= 2 && ctx->mlpOut > 0) ? ctx->mlpOut : 0;
     const uint8_t* __restrict__ clsTr = ctx->classTrainedMLP;
     const uint8_t* __restrict__ clsAtk = ctx->classIsAttack;
-    double finalScore[64];
+    double finalScore[64], growth[64], uncertainty = 0;
 
     if (ctx->logitFusion && mlpOut > 0) {
-        float prim = 0, supp = 0;
-        for (int d = 0; d < ctx->D; d++) {
-            if ((d >= 24 && d <= 39) || d == 61 || (d >= 64 && d <= 75) || (d >= 82 && d <= 87))
-                prim = fmaxf(prim, raw[d]);
-            if (d == 60 || d == 62 || (d >= 76 && d <= 81))
-                supp = fmaxf(supp, raw[d]);
-        }
+        float prim, supp;
+        sv_gate_features(ctx, raw, &prim, &supp);
         double gate = 0.5 + 0.45 / (1 + exp(-2.0 * (prim + supp - maxSim)));
         double high = -INFINITY, total = 0;
         for (int c = 0; c < numC; c++) {
@@ -301,22 +308,24 @@ SV_ALWAYS_INLINE void sv_finalize_verdict(
             if (c < mlpOut && clsTr[c]) {
                 float delta = residual ? residual[c] : 0;
                 if (delta > 0 && clsAtk[c]) {
-                    if (ctx->dampLexical) {
-                        delta *= 1.0f - fminf(1, fmaxf(0, (supp - 0.45f) / 0.40f));
-                        if (ctx->D == 64 && prim < 0.35f)
-                            delta *= 0.20f;
-                    }
+                    delta *= sv_positive_gain(ctx, prim, supp);
                     outMeta->lexicalAttack = fmaxf(outMeta->lexicalAttack, delta);
                 }
                 v = (1 - gate) * v + gate * (log(fmax(1e-30, outMLPProb[c])) + delta);
             }
+            if ((omitted >> c) & 1)
+                growth[c] =
+                    expm1((1 - gate) * (log(fmax(1e-30, highProb[c])) - log(fmax(1e-30, outProtoProb[c]))));
             finalScore[c] = v;
             high = fmax(high, v);
         }
         for (int c = 0; c < numC; c++) {
             finalScore[c] = exp(finalScore[c] - high);
             total += finalScore[c];
+            if ((omitted >> c) & 1)
+                uncertainty += finalScore[c] * fmax(0, growth[c]);
         }
+        uncertainty /= total;
         for (int c = 0; c < numC; c++)
             finalScore[c] /= total;
     } else if (mlpOut > 0 && clsTr != NULL) {
@@ -376,6 +385,23 @@ SV_ALWAYS_INLINE void sv_finalize_verdict(
     outMeta->bestBenignScore = bestBenignIdx >= 0 ? (float)bestBenignScore : 0.0f;
     outMeta->bestBenignSim = bestBenignIdx >= 0 ? outProtoSim[bestBenignIdx] : 0.0f;
     outMeta->atkMass = (float)atkMass;
+    if (omitted && uncertainty > 0) {
+        // Renormalization scales every retained class equally. Bound all
+        // possible tail allocations, including the attack/benign split. If a
+        // bound crosses a float rounding boundary, compute the missing classes.
+        double e = uncertainty + 1e-13, scale = 1 / (1 + e);
+        if ((float)(winScore * scale - 1e-14) != (float)(winScore + 1e-14) ||
+            (bestBenignIdx >= 0 &&
+             (float)(bestBenignScore * scale - 1e-14) != (float)(bestBenignScore + 1e-14)) ||
+            (float)(atkMass * scale - 1e-14) != (float)((atkMass + e) * scale + 1e-14))
+            return 0;
+        for (int c = 0; c < numC; c++) {
+            if ((c != winIdx && fabs(finalScore[c] - winScore) < 1e-13) ||
+                (!clsAtk[c] && c != bestBenignIdx && fabs(finalScore[c] - bestBenignScore) < 1e-13))
+                return 0;
+        }
+    }
+    return 1;
 }
 
 SV_ALWAYS_INLINE void sv_tier_unit(
@@ -815,6 +841,51 @@ typedef struct {
     int group, cls, n;
 } sv_route_leaf;
 
+#if SV_HAVE_X86_RUNTIME_AVX2
+static __attribute__((target("avx2,fma"))) int sv_score_four_avx2(const sv_infer_ctx_t* ctx,
+                                                                  const sv_route_leaf* leaves, int count,
+                                                                  const int* idx, const float* val, int nz,
+                                                                  float invDA, const float* norms,
+                                                                  float* sims, int32_t* protoIdx) {
+    int j = 0;
+    for (; j + 3 < count; j += 4) {
+        __m256 lo[4], hi[4];
+        const float* src[4];
+        for (int t = 0; t < 4; t++) {
+            lo[t] = hi[t] = _mm256_setzero_ps();
+            src[t] = ctx->routeFine + leaves[j + t].group * 16;
+        }
+        for (int k = 0; k < nz; k++) {
+            size_t row = (size_t)idx[k] * ctx->routeGroups * 16;
+            __m256 w = _mm256_set1_ps(val[k]);
+            for (int t = 0; t < 4; t++) {
+                lo[t] = _mm256_fmadd_ps(w, _mm256_loadu_ps(src[t] + row), lo[t]);
+                hi[t] = _mm256_fmadd_ps(w, _mm256_loadu_ps(src[t] + row + 8), hi[t]);
+            }
+        }
+        for (int t = 0; t < 4; t++) {
+            sv_route_leaf leaf = leaves[j + t];
+            int c = leaf.cls, off = leaf.group * 16;
+            const int32_t* ids = ctx->routeIDs + off;
+            float values[16];
+            __m256 scale = _mm256_set1_ps(invDA);
+            _mm256_storeu_ps(values,
+                             _mm256_mul_ps(_mm256_mul_ps(lo[t], scale), _mm256_loadu_ps(norms + off)));
+            _mm256_storeu_ps(values + 8,
+                             _mm256_mul_ps(_mm256_mul_ps(hi[t], scale), _mm256_loadu_ps(norms + off + 8)));
+            for (int l = 0; l < leaf.n; l++) {
+                int id = ids[l] - ctx->classProtoOff[c];
+                if (values[l] > sims[c] || (values[l] == sims[c] && id < protoIdx[c])) {
+                    sims[c] = values[l];
+                    protoIdx[c] = id;
+                }
+            }
+        }
+    }
+    return j;
+}
+#endif
+
 static void sv_score_leaves(const sv_infer_ctx_t* ctx, const sv_route_leaf* leaves, int count, const int* idx,
                             const float* val, int nz, float invDA, const float* norms, const int8_t* q,
                             double step, double bound, float* sims, int32_t* protoIdx) {
@@ -873,6 +944,9 @@ static void sv_score_leaves(const sv_infer_ctx_t* ctx, const sv_route_leaf* leav
                 }
             }
         }
+#elif SV_HAVE_X86_RUNTIME_AVX2
+    if (!q && sv_cpu_has_avx2_fma())
+        j = sv_score_four_avx2(ctx, leaves, count, idx, val, nz, invDA, norms, sims, protoIdx);
 #endif
     for (; j < count; j++) {
         sv_route_leaf v = leaves[j];
@@ -881,8 +955,230 @@ static void sv_score_leaves(const sv_infer_ctx_t* ctx, const sv_route_leaf* leav
     }
 }
 
+SV_ALWAYS_INLINE void sv_cap_uppers(float* anchors, const float* radius, const float* sine, int count) {
+    int h = 0;
+#if defined(__aarch64__)
+    for (; h + 4 <= count; h += 4) {
+        float32x4_t one = vdupq_n_f32(1);
+        float32x4_t dot =
+            vminq_f32(one, vmaxq_f32(vnegq_f32(one), vaddq_f32(vld1q_f32(anchors + h), vdupq_n_f32(4e-5f))));
+        float32x4_t cosR = vld1q_f32(radius + h), sinR = vld1q_f32(sine + h);
+        float32x4_t orth = vsqrtq_f32(vmaxq_f32(vdupq_n_f32(0), vfmsq_f32(one, dot, dot)));
+        float32x4_t up = vfmaq_f32(vmulq_f32(dot, cosR), orth, sinR);
+        up = vbslq_f32(vcgeq_f32(dot, cosR), one, up);
+        up = vbslq_f32(vcltq_f32(cosR, vnegq_f32(one)), vdupq_n_f32(INFINITY), up);
+        vst1q_f32(anchors + h, vaddq_f32(up, vdupq_n_f32(5e-5f)));
+    }
+#endif
+    for (; h < count; h++)
+        anchors[h] = sv_cap_upper(anchors[h], radius[h], sine[h]);
+}
+
+// Bounds use the same normalization and positive-attack damping as finalization.
+// A class can disappear only when it cannot supply either reported winner.
+// We accumulate its worst-case probability; multiple classes can exceed the
+// error budget even when each lies fourteen logits below the winner.
+static uint64_t sv_tail_classes(const sv_infer_ctx_t* ctx, const float* raw, const float* neural,
+                                const float* residual, const float* lower, const float* upper) {
+    if (!ctx->logitFusion || ctx->mlpOut != ctx->numC || ctx->numC < 2)
+        return 0;
+    double maxLo = -1, maxHi = -1;
+    float prim, supp;
+    for (int c = 0; c < ctx->numC; c++) {
+        if (!ctx->classTrainedMLP[c] || !isfinite(upper[c]))
+            return 0;
+        maxLo = fmax(maxLo, lower[c]);
+        maxHi = fmax(maxHi, upper[c]);
+    }
+    sv_gate_features(ctx, raw, &prim, &supp);
+    double gateLo = 0.5 + 0.45 / (1 + exp(-2 * (prim + supp - maxHi))) - 1e-6;
+    double gateHi = 0.5 + 0.45 / (1 + exp(-2 * (prim + supp - maxLo))) + 1e-6;
+    double temp = ctx->protoTemp > .01f ? ctx->protoTemp : .11f;
+    double best = -INFINITY, benign = -INFINITY, hi[64];
+    for (int c = 0; c < ctx->numC; c++) {
+        float delta = residual ? residual[c] : 0;
+        if (ctx->classIsAttack[c] && delta > 0)
+            delta *= sv_positive_gain(ctx, prim, supp);
+        double n = log(fmax(1e-30, neural[c])) + delta;
+        // Score intervals include the unknown prototype softmax normalizer,
+        // FP32 exponential approximation, softmax rounding and the log floor.
+        double pLo = fmax(log(1e-30), (lower[c] - maxHi) / temp - log(ctx->numC) - .001);
+        double pHi = fmax(log(1e-30), fmin(0, (upper[c] - maxLo) / temp + .001));
+        hi[c] = fmax(pHi + gateLo * (n - pHi), pHi + gateHi * (n - pHi));
+        double l = fmin(pLo + gateLo * (n - pLo), pLo + gateHi * (n - pLo));
+        best = fmax(best, l);
+        if (!ctx->classIsAttack[c])
+            benign = fmax(benign, l);
+    }
+    double mass = 0;
+    uint64_t skip = 0;
+    for (int c = 0; c < ctx->numC; c++) {
+        double gap = hi[c] - best;
+        if (upper[c] >= maxLo || gap >= -14 || (!ctx->classIsAttack[c] && hi[c] >= benign - 14))
+            continue;
+        double next = mass + exp(gap);
+        if (next < 2e-6) {
+            mass = next;
+            skip |= UINT64_C(1) << c;
+        }
+    }
+    return skip;
+}
+
+static void sv_route_hierarchy(const sv_infer_ctx_t* ctx, const int* idx, const float* val, int nz, int slot,
+                               float invDA, const float* norms, const int8_t* q, double step, double bound,
+                               const float* raw, const float* neural, const float* residual, float* sims,
+                               int32_t* protoIdx, uint64_t* omitted, float* tailUpper) {
+    int groups = ctx->routeGroups, stride = ctx->routeStride;
+    const float* centers = ctx->routeCoarse + (size_t)slot * ctx->D * stride;
+    const float* radius = ctx->routeRadius + (size_t)slot * groups;
+    const float* sine = ctx->routeSin + (size_t)slot * groups;
+    float lower[64], upper[64], topDot[64], parentUp[64], parentDots[64] = {0};
+    int first[64], last[64], tail[64], top[64], globalGroup[2] = {-1, -1};
+    float globalDot[2] = {-INFINITY, -INFINITY};
+    // Stack storage is bounded by the caller; larger in-memory models stream
+    // through the single-level router.
+    float leafUp[groups];
+    int g = 0;
+    for (int c = 0; c < ctx->numC; c++) {
+        int n = ctx->classProtoOff[c + 1] - ctx->classProtoOff[c];
+        first[c] = g;
+        g += (n + 15) / 16;
+        last[c] = g;
+        tail[c] = n % 16 ? n % 16 : 16;
+        lower[c] = upper[c] = -1;
+        topDot[c] = -INFINITY;
+        top[c] = -1;
+    }
+    if (ctx->superCount) {
+        const float* sc = ctx->superCenters + (size_t)slot * ctx->D * 64;
+        for (int k = 0; k < nz; k++)
+            sv_axpy_f32(parentDots, val[k], sc + (size_t)idx[k] * 64, 64);
+        for (int i = 0; i < ctx->superCount; i++)
+            parentUp[i] = parentDots[i] * invDA;
+        sv_cap_uppers(parentUp, ctx->superCos + slot * 64, ctx->superSin + slot * 64, ctx->superCount);
+        for (int s = 0; s < ctx->superCount; s++) {
+            int c = ctx->superRanges[s * 3], i = slot * 64 + s;
+            if (ctx->superCos[i] >= -1)
+                lower[c] = fmaxf(lower[c], parentDots[s] * invDA * ctx->superMean[i] - 8e-5f);
+        }
+    }
+    uint8_t eligible[groups];
+    memset(eligible, 1, (size_t)groups);
+    for (int s = 0; s < ctx->superCount; s++) {
+        const int32_t* p = ctx->superRanges + s * 3;
+        if (parentUp[s] < lower[p[0]])
+            memset(eligible + p[1], 0, (size_t)(p[2] - p[1]));
+    }
+    // Load sixteen neighboring leaf centers per query dimension, even across
+    // parent boundaries. Entirely rejected blocks need no coarse dot products.
+    for (int h = 0; h < groups; h += 16) {
+        int n = groups - h < 16 ? groups - h : 16;
+        if (n == 16) {
+            uint64_t a, b;
+            memcpy(&a, eligible + h, 8);
+            memcpy(&b, eligible + h + 8, 8);
+            if (!(a | b)) {
+                memset(leafUp + h, 0, 16 * sizeof(float));
+                continue;
+            }
+        }
+        float dots[16] = {0};
+        for (int k = 0; k < nz; k++)
+            sv_axpy_f32(dots, val[k], centers + (size_t)idx[k] * stride + h, 16);
+        for (int j = 0; j < n; j++)
+            leafUp[h + j] = dots[j] * invDA;
+    }
+    for (int c = 0; c < ctx->numC; c++) {
+        for (int h = first[c]; h < last[c]; h++) {
+            if (!eligible[h])
+                continue;
+            float dot = leafUp[h];
+            if (dot > topDot[c]) {
+                topDot[c] = dot;
+                top[c] = h;
+            }
+            if (neural && dot > globalDot[1]) {
+                int pos = dot > globalDot[0] ? 0 : 1;
+                if (!pos) {
+                    globalDot[1] = globalDot[0];
+                    globalGroup[1] = globalGroup[0];
+                }
+                globalDot[pos] = dot;
+                globalGroup[pos] = h;
+            }
+        }
+    }
+    // The intersection of a spherical cap and a coordinate box is tighter
+    // for sparse queries. Hölder's inequality bounds the missing part by
+    // ||weighted query||_1 * ||normalized point - center||_infinity.
+    float l1 = 0;
+    for (int k = 0; k < nz; k++)
+        l1 += fabsf(val[k]);
+    l1 = l1 * invDA * 1.00005f;
+    for (int h = 0; h < groups; h += 16) {
+        int n = groups - h < 16 ? groups - h : 16;
+        float box[16];
+        for (int j = 0; j < n; j++)
+            box[j] = leafUp[h + j] + l1 * ctx->routeDeviation[slot * groups + h + j] + 8e-5f;
+        sv_cap_uppers(leafUp + h, radius + h, sine + h, n);
+        for (int j = 0; j < n; j++)
+            leafUp[h + j] = fminf(leafUp[h + j], box[j]);
+    }
+    if (neural) {
+        for (int c = 0; c < ctx->numC; c++)
+            for (int h = first[c]; h < last[c]; h++)
+                if (eligible[h])
+                    upper[c] = fmaxf(upper[c], leafUp[h]);
+    }
+    sv_route_leaf batch[64];
+    int n = 0;
+    if (neural) {
+        for (int c = 0; c < ctx->numC; c++)
+            for (int j = 0; j < 2; j++) {
+                int h = globalGroup[j];
+                if (h >= first[c] && h < last[c])
+                    batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
+            }
+        sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+        for (int c = 0; c < ctx->numC; c++)
+            lower[c] = fmaxf(lower[c], sims[c]);
+        *omitted = sv_tail_classes(ctx, raw, neural, residual, lower, upper);
+        for (int c = 0; c < ctx->numC; c++)
+            if ((*omitted >> c) & 1)
+                tailUpper[c] = upper[c];
+    }
+    n = 0;
+    for (int c = 0; c < ctx->numC; c++) {
+        int h = top[c];
+        if (h >= 0 && h != globalGroup[0] && h != globalGroup[1] && !((*omitted >> c) & 1))
+            batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
+    }
+    sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+    n = 0;
+    for (int c = 0; c < ctx->numC; c++) {
+        if ((*omitted >> c) & 1) {
+            sims[c] = -1.001f;
+            continue;
+        }
+        for (int h = first[c]; h < last[c]; h++) {
+            if (!eligible[h] || h == top[c] || h == globalGroup[0] || h == globalGroup[1] ||
+                leafUp[h] < fmaxf(sims[c], lower[c]))
+                continue;
+            batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
+            if (n == 64) {
+                sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+                n = 0;
+            }
+        }
+    }
+    sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+}
+
 static void sv_proto_routed(const sv_infer_ctx_t* ctx, const int* idx, const float* val, int nz, int mask,
-                            float invDA, float* sims, int32_t* protoIdx, float* maxSim, int32_t* maxClass) {
+                            float invDA, float* sims, int32_t* protoIdx, float* maxSim, int32_t* maxClass,
+                            const float* raw, const float* neural, const float* residual, uint64_t* omitted,
+                            float* tailUpper) {
     enum { BLOCK = 256, TILE = 16 };
     int groups = ctx->routeGroups, stride = ctx->routeStride, slot = mask / 2;
     const float* centers = ctx->routeCoarse + (size_t)slot * ctx->D * stride;
@@ -900,76 +1196,67 @@ static void sv_proto_routed(const sv_infer_ctx_t* ctx, const int* idx, const flo
         sims[c] = -1;
         protoIdx[c] = 0;
     }
-    int cls = 0, firstGroup = 0;
-    for (int start = 0; start < groups; start += BLOCK) {
-        int count = groups - start < BLOCK ? groups - start : BLOCK;
-        float anchors[BLOCK] = {0};
-        for (int j = 0; j < count; j += 16) {
-            float partial[16] = {0};
-            for (int k = 0; k < nz; k++)
-                sv_axpy_f32(partial, val[k], centers + (size_t)idx[k] * stride + start + j, 16);
-            for (int l = 0; l < 16; l++)
-                anchors[j + l] = partial[l] * invDA;
-        }
-        sv_route_leaf first[64], rest[BLOCK];
-        int firstCount = 0, alive = 0;
-        int prevCls = cls, prevGroup = firstGroup;
-        for (int g = start; g < start + count;) {
-            int base = ctx->classProtoOff[cls], end = ctx->classProtoOff[cls + 1];
-            int next = firstGroup + (end - base + TILE - 1) / TILE;
-            int until = next < start + count ? next : start + count;
-            if (g < until) {
-                int top = g;
-                for (int h = g + 1; h < until; h++)
-                    if (anchors[h - start] > anchors[top - start])
-                        top = h;
-                int n = end - base - (top - firstGroup) * TILE;
-                first[firstCount++] = (sv_route_leaf){top, cls, n < TILE ? n : TILE};
+    if (groups <= 4096 && (ctx->superCount || neural)) {
+        sv_route_hierarchy(ctx, idx, val, nz, slot, invDA, norms, q, step, bound, raw, neural, residual, sims,
+                           protoIdx, omitted, tailUpper);
+    } else {
+        int cls = 0, firstGroup = 0;
+        for (int start = 0; start < groups; start += BLOCK) {
+            int count = groups - start < BLOCK ? groups - start : BLOCK;
+            float anchors[BLOCK] = {0};
+            for (int j = 0; j < count; j += 16) {
+                float partial[16] = {0};
+                for (int k = 0; k < nz; k++)
+                    sv_axpy_f32(partial, val[k], centers + (size_t)idx[k] * stride + start + j, 16);
+                for (int l = 0; l < 16; l++)
+                    anchors[j + l] = partial[l] * invDA;
             }
-            g = until;
-            if (g == next) {
-                cls++;
-                firstGroup = next;
-            }
-        }
-        sv_score_leaves(ctx, first, firstCount, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
-        int h = 0;
-#if defined(__aarch64__)
-        for (; h + 4 <= count; h += 4) {
-            float32x4_t one = vdupq_n_f32(1);
-            float32x4_t dot = vminq_f32(
-                one, vmaxq_f32(vnegq_f32(one), vaddq_f32(vld1q_f32(anchors + h), vdupq_n_f32(4e-5f))));
-            float32x4_t cosR = vld1q_f32(radius + start + h), sinR = vld1q_f32(sine + start + h);
-            float32x4_t orth = vsqrtq_f32(vmaxq_f32(vdupq_n_f32(0), vfmsq_f32(one, dot, dot)));
-            float32x4_t up = vfmaq_f32(vmulq_f32(dot, cosR), orth, sinR);
-            up = vbslq_f32(vcgeq_f32(dot, cosR), one, up);
-            up = vbslq_f32(vcltq_f32(cosR, vnegq_f32(one)), vdupq_n_f32(INFINITY), up);
-            vst1q_f32(anchors + h, vaddq_f32(up, vdupq_n_f32(5e-5f)));
-        }
-#endif
-        for (; h < count; h++)
-            anchors[h] = sv_cap_upper(anchors[h], radius[start + h], sine[start + h]);
-        int fi = 0;
-        for (int g = start; g < start + count;) {
-            int base = ctx->classProtoOff[prevCls], end = ctx->classProtoOff[prevCls + 1];
-            int next = prevGroup + (end - base + TILE - 1) / TILE;
-            int until = next < start + count ? next : start + count;
-            if (g < until) {
-                int top = first[fi++].group;
-                for (int j = g; j < until; j++) {
-                    if (j == top || anchors[j - start] < sims[prevCls])
-                        continue;
-                    int n = end - base - (j - prevGroup) * TILE;
-                    rest[alive++] = (sv_route_leaf){j, prevCls, n < TILE ? n : TILE};
+            sv_route_leaf first[64], rest[BLOCK];
+            int firstCount = 0, alive = 0;
+            int prevCls = cls, prevGroup = firstGroup;
+            for (int g = start; g < start + count;) {
+                int base = ctx->classProtoOff[cls], end = ctx->classProtoOff[cls + 1];
+                int next = firstGroup + (end - base + TILE - 1) / TILE;
+                int until = next < start + count ? next : start + count;
+                if (g < until) {
+                    int top = g;
+                    for (int h = g + 1; h < until; h++)
+                        if (anchors[h - start] > anchors[top - start])
+                            top = h;
+                    int n = end - base - (top - firstGroup) * TILE;
+                    first[firstCount++] = (sv_route_leaf){top, cls, n < TILE ? n : TILE};
+                }
+                g = until;
+                if (g == next) {
+                    cls++;
+                    firstGroup = next;
                 }
             }
-            g = until;
-            if (g == next) {
-                prevCls++;
-                prevGroup = next;
+            sv_score_leaves(ctx, first, firstCount, idx, val, nz, invDA, norms, q, step, bound, sims,
+                            protoIdx);
+            sv_cap_uppers(anchors, radius + start, sine + start, count);
+            int fi = 0;
+            for (int g = start; g < start + count;) {
+                int base = ctx->classProtoOff[prevCls], end = ctx->classProtoOff[prevCls + 1];
+                int next = prevGroup + (end - base + TILE - 1) / TILE;
+                int until = next < start + count ? next : start + count;
+                if (g < until) {
+                    int top = first[fi++].group;
+                    for (int j = g; j < until; j++) {
+                        if (j == top || anchors[j - start] < sims[prevCls])
+                            continue;
+                        int n = end - base - (j - prevGroup) * TILE;
+                        rest[alive++] = (sv_route_leaf){j, prevCls, n < TILE ? n : TILE};
+                    }
+                }
+                g = until;
+                if (g == next) {
+                    prevCls++;
+                    prevGroup = next;
+                }
             }
+            sv_score_leaves(ctx, rest, alive, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
         }
-        sv_score_leaves(ctx, rest, alive, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
     }
     for (int c = 0; c < ctx->numC; c++)
         if (sims[c] > *maxSim) {
@@ -978,16 +1265,33 @@ static void sv_proto_routed(const sv_infer_ctx_t* ctx, const int* idx, const flo
         }
 }
 
-SV_ALWAYS_INLINE void sv_predict_fused_impl(
-    const sv_infer_ctx_t* __restrict__ ctx,
-    const float* __restrict__ rawIn,
-    float* __restrict__ outProtoSim,
-    int32_t* __restrict__ outBestProto,
-    float* __restrict__ outProtoProb,
-    float* __restrict__ outMLPProb,
-    sv_infer_out_t* __restrict__ outMeta,
-    const float* residual
-) {
+SV_ALWAYS_INLINE void sv_softmax_proto_scalar(const float* scores, float maxSim, float invPTemp, int numC,
+                                              float* out) {
+    if (numC == 1) {
+        float v = (maxSim - 0.55f) / 0.45f;
+        out[0] = v > 0.0f ? v : 0.0f;
+    } else {
+        float sumProto = 0.0f;
+        for (int32_t c = 0; c < numC; c++) {
+            float e = sv_fast_expf((scores[c] - maxSim) * invPTemp);
+            out[c] = e;
+            sumProto += e;
+        }
+        if (sumProto > 0.0f) {
+            float invSum = 1.0f / sumProto;
+            for (int32_t c = 0; c < numC; c++) {
+                out[c] *= invSum;
+            }
+        }
+    }
+}
+
+SV_ALWAYS_INLINE void sv_predict_fused_impl(const sv_infer_ctx_t* __restrict__ ctx,
+                                            const float* __restrict__ rawIn, float* __restrict__ outProtoSim,
+                                            int32_t* __restrict__ outBestProto,
+                                            float* __restrict__ outProtoProb, float* __restrict__ outMLPProb,
+                                            sv_infer_out_t* __restrict__ outMeta, const float* residual,
+                                            int verdictOnly) {
     const int32_t D = ctx->D;
     const int32_t numC = ctx->numC;
     const int32_t totalP = ctx->totalProtos;
@@ -1003,87 +1307,6 @@ SV_ALWAYS_INLINE void sv_predict_fused_impl(
     int32_t numBlocks = D / 64;
     double da = 0.0;
     const float* __restrict__ fw = ctx->featureWeights;
-    for (int32_t b = 0; b < numBlocks && b < 4; b++) {
-        int32_t base = b * 64;
-        if (b > 0) {
-            float qEnergy = sv_dot_f32(u + base, u + base, 64);
-            if (qEnergy < 1e-10f) {
-                continue;
-            }
-        }
-        activeMask |= (1 << b);
-        for (int32_t off = 0; off < 64; off++) {
-            float a = u[base + off];
-            float wa = fw[base + off] * a;
-            if (wa != 0) { nzIdx[nz] = base + off; nzVal[nz++] = wa; }
-            da += (double)wa * (double)a;
-        }
-    }
-
-    // 2. Sparse-accelerated column-major prototype dot products
-    float dots[1024];
-    float maxSim = -1.0f;
-    int32_t maxProtoClass = 0;
-    if (ctx->routeRadius && activeMask > 0 && da >= 1e-12) {
-        sv_proto_routed(ctx,nzIdx,nzVal,nz,activeMask,(float)(1.0/sqrt(da)),outProtoSim,outBestProto,&maxSim,&maxProtoClass);
-    } else if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
-        memset(dots, 0, (size_t)totalP * sizeof(float));
-        const float* __restrict__ pColT = ctx->protoColT;
-        for (int k = 0; k < nz; k++) {
-            sv_axpy_f32(dots, nzVal[k], pColT + (size_t)nzIdx[k] * pStride, totalP);
-        }
-        float invDA = (float)(1.0 / sqrt(da));
-        const float* __restrict__ invNorms = ctx->protoInvNorm + (size_t)activeMask * (size_t)totalP;
-        const int32_t* __restrict__ cOff = ctx->classProtoOff;
-        for (int32_t c = 0; c < numC; c++) {
-            int32_t pStart = cOff[c];
-            int32_t pEnd = cOff[c + 1];
-            float best = -1.0f;
-            int32_t bIdx = 0;
-            for (int32_t pFlat = pStart; pFlat < pEnd; pFlat++) {
-                float sim = dots[pFlat] * invDA * invNorms[pFlat];
-                if (sim > best) {
-                    best = sim;
-                    bIdx = pFlat - pStart;
-                }
-            }
-            outProtoSim[c] = best;
-            outBestProto[c] = bIdx;
-            if (best > maxSim) {
-                maxSim = best;
-                maxProtoClass = c;
-            }
-        }
-    } else {
-        maxSim = 0.0f;
-        for (int32_t c = 0; c < numC; c++) {
-            outProtoSim[c] = 0.0f;
-            outBestProto[c] = 0;
-        }
-    }
-
-    // 3. Prototype softmax
-    float pTemp = ctx->protoTemp > 0.01f ? ctx->protoTemp : 0.11f;
-    float invPTemp = 1.0f / pTemp;
-    if (numC == 1) {
-        float v = (maxSim - 0.55f) / 0.45f;
-        outProtoProb[0] = v > 0.0f ? v : 0.0f;
-    } else {
-        float sumProto = 0.0f;
-        for (int32_t c = 0; c < numC; c++) {
-            float e = sv_fast_expf((outProtoSim[c] - maxSim) * invPTemp);
-            outProtoProb[c] = e;
-            sumProto += e;
-        }
-        if (sumProto > 0.0f) {
-            float invSum = 1.0f / sumProto;
-            for (int32_t c = 0; c < numC; c++) {
-                outProtoProb[c] *= invSum;
-            }
-        }
-    }
-
-    // 4. Neural head (v2 ReLU MLP or v3 DCN-v2 Cross + ResSiLU + Sub-Center Cosine)
     float metricMaxSim = -1.0f;
     if (ctx->headMode >= 2 && ctx->mlpOut > 0) {
         float x[256];
@@ -1146,20 +1369,110 @@ SV_ALWAYS_INLINE void sv_predict_fused_impl(
         }
     }
 
-    sv_finalize_verdict(rawIn,ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass, metricMaxSim, activeMask, outMeta, residual);
+    for (int32_t b = 0; b < numBlocks && b < 4; b++) {
+        int32_t base = b * 64;
+        if (b > 0) {
+            float qEnergy = sv_dot_f32(u + base, u + base, 64);
+            if (qEnergy < 1e-10f) {
+                continue;
+            }
+        }
+        activeMask |= (1 << b);
+        for (int32_t off = 0; off < 64; off++) {
+            float a = u[base + off];
+            float wa = fw[base + off] * a;
+            if (wa != 0) {
+                nzIdx[nz] = base + off;
+                nzVal[nz++] = wa;
+            }
+            da += (double)wa * (double)a;
+        }
+    }
+
+    // 2. Sparse-accelerated column-major prototype dot products
+    float dots[1024];
+    float tailUpper[64], highProb[64];
+    uint64_t omitted;
+retry_route:
+    omitted = 0;
+    float maxSim = -1.0f;
+    int32_t maxProtoClass = 0;
+    if (ctx->routeRadius && activeMask > 0 && da >= 1e-12) {
+        sv_proto_routed(ctx, nzIdx, nzVal, nz, activeMask, (float)(1.0 / sqrt(da)), outProtoSim, outBestProto,
+                        &maxSim, &maxProtoClass, rawIn, verdictOnly && ctx->logitFusion ? outMLPProb : NULL,
+                        residual, &omitted, tailUpper);
+    } else if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
+        memset(dots, 0, (size_t)totalP * sizeof(float));
+        const float* __restrict__ pColT = ctx->protoColT;
+        for (int k = 0; k < nz; k++) {
+            sv_axpy_f32(dots, nzVal[k], pColT + (size_t)nzIdx[k] * pStride, totalP);
+        }
+        float invDA = (float)(1.0 / sqrt(da));
+        const float* __restrict__ invNorms = ctx->protoInvNorm + (size_t)activeMask * (size_t)totalP;
+        const int32_t* __restrict__ cOff = ctx->classProtoOff;
+        for (int32_t c = 0; c < numC; c++) {
+            int32_t pStart = cOff[c];
+            int32_t pEnd = cOff[c + 1];
+            float best = -1.0f;
+            int32_t bIdx = 0;
+            for (int32_t pFlat = pStart; pFlat < pEnd; pFlat++) {
+                float sim = dots[pFlat] * invDA * invNorms[pFlat];
+                if (sim > best) {
+                    best = sim;
+                    bIdx = pFlat - pStart;
+                }
+            }
+            outProtoSim[c] = best;
+            outBestProto[c] = bIdx;
+            if (best > maxSim) {
+                maxSim = best;
+                maxProtoClass = c;
+            }
+        }
+    } else {
+        maxSim = 0.0f;
+        for (int32_t c = 0; c < numC; c++) {
+            outProtoSim[c] = 0.0f;
+            outBestProto[c] = 0;
+        }
+    }
+
+    // 3. Prototype softmax
+    float pTemp = ctx->protoTemp > 0.01f ? ctx->protoTemp : 0.11f;
+    float invPTemp = 1.0f / pTemp;
+    sv_softmax_proto_scalar(outProtoSim, maxSim, invPTemp, numC, outProtoProb);
+    if (omitted) {
+        for (int c = 0; c < numC; c++) {
+            // Pad both ends beyond the polynomial exp approximation error,
+            // including either side of its range-reduction boundaries.
+            if ((omitted >> c) & 1)
+                tailUpper[c] += .001f * pTemp;
+            else
+                tailUpper[c] = outProtoSim[c];
+        }
+        sv_softmax_proto_scalar(tailUpper, maxSim, invPTemp, numC, highProb);
+        // The maximal class has unnormalized exp(0)==1. Equal reciprocals
+        // certify identical rounded probabilities for every retained class.
+        if (highProb[maxProtoClass] != outProtoProb[maxProtoClass]) {
+            verdictOnly = 0;
+            goto retry_route;
+        }
+    }
+    if (!sv_finalize_verdict(rawIn, ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass,
+                             metricMaxSim, activeMask, outMeta, residual, omitted,
+                             omitted ? highProb : NULL)) {
+        verdictOnly = 0;
+        goto retry_route;
+    }
 }
 
-static void sv_predict_fused_scalar(
-    const sv_infer_ctx_t* __restrict__ ctx,
-    const float* __restrict__ rawIn,
-    float* __restrict__ outProtoSim,
-    int32_t* __restrict__ outBestProto,
-    float* __restrict__ outProtoProb,
-    float* __restrict__ outMLPProb,
-    sv_infer_out_t* __restrict__ outMeta,
-    const float* residual
-) {
-    sv_predict_fused_impl(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta, residual);
+static void sv_predict_fused_scalar(const sv_infer_ctx_t* __restrict__ ctx, const float* __restrict__ rawIn,
+                                    float* __restrict__ outProtoSim, int32_t* __restrict__ outBestProto,
+                                    float* __restrict__ outProtoProb, float* __restrict__ outMLPProb,
+                                    sv_infer_out_t* __restrict__ outMeta, const float* residual,
+                                    int verdictOnly) {
+    sv_predict_fused_impl(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta, residual,
+                          verdictOnly);
 }
 
 #if SV_HAVE_X86_RUNTIME_AVX2
@@ -1671,17 +1984,12 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
     return bestMetricSim;
 }
 
-static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2_work(
-    const sv_infer_ctx_t* __restrict__ ctx,
-    const float* __restrict__ rawIn,
-    float* __restrict__ dots,
-    float* __restrict__ outProtoSim,
-    int32_t* __restrict__ outBestProto,
-    float* __restrict__ outProtoProb,
-    float* __restrict__ outMLPProb,
-    sv_infer_out_t* __restrict__ outMeta,
-    const float* residual
-) {
+static __attribute__((target("avx2,fma"))) void
+sv_predict_fused_avx2_work(const sv_infer_ctx_t* __restrict__ ctx, const float* __restrict__ rawIn,
+                           float* __restrict__ dots, float* __restrict__ outProtoSim,
+                           int32_t* __restrict__ outBestProto, float* __restrict__ outProtoProb,
+                           float* __restrict__ outMLPProb, sv_infer_out_t* __restrict__ outMeta,
+                           const float* residual, int verdictOnly) {
     const int32_t D = ctx->D;
     const int32_t numC = ctx->numC;
     const int32_t totalP = ctx->totalProtos;
@@ -1697,6 +2005,56 @@ static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2_work(
     int32_t nzIdx[256];
     float nzVal[256];
     int32_t nz = 0;
+
+    float metricMaxSim = -1.0f;
+    if (ctx->headMode >= 2 && ctx->mlpOut > 0) {
+        float x[256];
+        sv_prepare_mlp_input_avx2(x, rawIn, u, ctx->dimKind, D, ctx->spaceKind);
+        int32_t mlpOut = ctx->mlpOut;
+        int32_t usableD = D < ctx->mlpInDim ? D : ctx->mlpInDim;
+        float logits[64];
+
+        if (ctx->headMode == 2) {
+            int32_t H = ctx->v2H;
+            float hidden[192];
+            for (int32_t h = 0; h < H; h++)
+                hidden[h] = ctx->v2B1[h];
+            const float* __restrict__ w1t = ctx->v2W1T;
+            for (int32_t d = 0; d < usableD; d++) {
+                float xd = x[d];
+                if (xd == 0.0f)
+                    continue;
+                sv_axpy_f32_avx2(hidden, xd, w1t + (size_t)d * (size_t)H, H);
+            }
+            for (int32_t c = 0; c < mlpOut; c++)
+                logits[c] = ctx->v2B2[c];
+            const float* __restrict__ w2t = ctx->v2W2T;
+            for (int32_t h = 0; h < H; h++) {
+                float hh = hidden[h];
+                if (hh <= 0.0f)
+                    continue;
+                sv_axpy_f32_avx2(logits, hh, w2t + (size_t)h * (size_t)mlpOut, mlpOut);
+            }
+        } else {
+            metricMaxSim = sv_v3_forward_single_avx2(
+                x, ctx->mlpInDim, usableD, ctx->v3Rank, ctx->v3RankPad > 0 ? ctx->v3RankPad : ctx->v3Rank,
+                ctx->v3H1, ctx->v3H1Pad > 0 ? ctx->v3H1Pad : ctx->v3H1, ctx->v3H2,
+                ctx->v3H2Pad > 0 ? ctx->v3H2Pad : ctx->v3H2, mlpOut, ctx->v3SubK, ctx->v3CosScale,
+                ctx->v3CosAlpha, ctx->v3CrossV, ctx->v3CrossVT, ctx->v3CrossU, ctx->v3CrossB, ctx->v3W1,
+                ctx->v3W1T, ctx->v3B1, ctx->v3W2, ctx->v3W2T, ctx->v3B2, ctx->v3W3, ctx->v3B3, ctx->v3SubUnit,
+                nzIdx, nzVal, logits);
+        }
+
+        sv_tree_v3_add_logits_avx2(ctx, x, usableD, mlpOut, logits);
+
+        float invMTemp = ctx->mlpTemp > 0.05f ? (1.0f / ctx->mlpTemp) : 1.0f;
+        float maxL = -1e30f;
+        for (int32_t c = 0; c < mlpOut; c++) {
+            if (logits[c] > maxL)
+                maxL = logits[c];
+        }
+        sv_softmax_avx2(logits, maxL, invMTemp, mlpOut, outMLPProb);
+    }
 
     for (int32_t b = 0; b < numBlocks && b < 4; b++) {
         int32_t base = b * 64;
@@ -1722,10 +2080,16 @@ static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2_work(
     }
 
     // 2. Register-blocked 64-float (8 YMM) sparse prototype GEMV (zero dots reloads!)
+    float tailUpper[64], highProb[64];
+    uint64_t omitted;
+retry_route:
+    omitted = 0;
     float maxSim = -1.0f;
     int32_t maxProtoClass = 0;
     if (ctx->routeRadius && activeMask > 0 && da >= 1e-12) {
-        sv_proto_routed(ctx,nzIdx,nzVal,nz,activeMask,(float)(1.0/sqrt(da)),outProtoSim,outBestProto,&maxSim,&maxProtoClass);
+        sv_proto_routed(ctx, nzIdx, nzVal, nz, activeMask, (float)(1.0 / sqrt(da)), outProtoSim, outBestProto,
+                        &maxSim, &maxProtoClass, rawIn, verdictOnly && ctx->logitFusion ? outMLPProb : NULL,
+                        residual, &omitted, tailUpper);
     } else if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
         const float* __restrict__ pColT = ctx->protoColT;
         int32_t p0 = 0;
@@ -1832,59 +2196,29 @@ static __attribute__((target("avx2,fma"))) void sv_predict_fused_avx2_work(
     } else {
         sv_softmax_avx2(outProtoSim, maxSim, invPTemp, numC, outProtoProb);
     }
-
-    float metricMaxSim = -1.0f;
-    if (ctx->headMode >= 2 && ctx->mlpOut > 0) {
-        float x[256];
-        sv_prepare_mlp_input_avx2(x, rawIn, u, ctx->dimKind, D, ctx->spaceKind);
-        int32_t mlpOut = ctx->mlpOut;
-        int32_t usableD = D < ctx->mlpInDim ? D : ctx->mlpInDim;
-        float logits[64];
-
-        if (ctx->headMode == 2) {
-            int32_t H = ctx->v2H;
-            float hidden[192];
-            for (int32_t h = 0; h < H; h++) hidden[h] = ctx->v2B1[h];
-            const float* __restrict__ w1t = ctx->v2W1T;
-            for (int32_t d = 0; d < usableD; d++) {
-                float xd = x[d];
-                if (xd == 0.0f) continue;
-                sv_axpy_f32_avx2(hidden, xd, w1t + (size_t)d * (size_t)H, H);
-            }
-            for (int32_t c = 0; c < mlpOut; c++) logits[c] = ctx->v2B2[c];
-            const float* __restrict__ w2t = ctx->v2W2T;
-            for (int32_t h = 0; h < H; h++) {
-                float hh = hidden[h];
-                if (hh <= 0.0f) continue;
-                sv_axpy_f32_avx2(logits, hh, w2t + (size_t)h * (size_t)mlpOut, mlpOut);
-            }
-        } else {
-            metricMaxSim = sv_v3_forward_single_avx2(
-                x, ctx->mlpInDim, usableD,
-                ctx->v3Rank, ctx->v3RankPad > 0 ? ctx->v3RankPad : ctx->v3Rank,
-                ctx->v3H1, ctx->v3H1Pad > 0 ? ctx->v3H1Pad : ctx->v3H1,
-                ctx->v3H2, ctx->v3H2Pad > 0 ? ctx->v3H2Pad : ctx->v3H2,
-                mlpOut, ctx->v3SubK,
-                ctx->v3CosScale, ctx->v3CosAlpha,
-                ctx->v3CrossV, ctx->v3CrossVT, ctx->v3CrossU, ctx->v3CrossB,
-                ctx->v3W1, ctx->v3W1T, ctx->v3B1, ctx->v3W2, ctx->v3W2T, ctx->v3B2,
-                ctx->v3W3, ctx->v3B3, ctx->v3SubUnit,
-                nzIdx, nzVal,
-                logits
-            );
+    if (omitted) {
+        for (int c = 0; c < numC; c++) {
+            // Pad both ends beyond the polynomial exp approximation error,
+            // including either side of its range-reduction boundaries.
+            if ((omitted >> c) & 1)
+                tailUpper[c] += .001f * pTemp;
+            else
+                tailUpper[c] = outProtoSim[c];
         }
-
-        sv_tree_v3_add_logits_avx2(ctx, x, usableD, mlpOut, logits);
-
-        float invMTemp = ctx->mlpTemp > 0.05f ? (1.0f / ctx->mlpTemp) : 1.0f;
-        float maxL = -1e30f;
-        for (int32_t c = 0; c < mlpOut; c++) {
-            if (logits[c] > maxL) maxL = logits[c];
+        sv_softmax_avx2(tailUpper, maxSim, invPTemp, numC, highProb);
+        // The maximal class has unnormalized exp(0)==1. Equal reciprocals
+        // certify identical rounded probabilities for every retained class.
+        if (highProb[maxProtoClass] != outProtoProb[maxProtoClass]) {
+            verdictOnly = 0;
+            goto retry_route;
         }
-        sv_softmax_avx2(logits, maxL, invMTemp, mlpOut, outMLPProb);
     }
-
-    sv_finalize_verdict(rawIn,ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass, metricMaxSim, activeMask, outMeta, residual);
+    if (!sv_finalize_verdict(rawIn, ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass,
+                             metricMaxSim, activeMask, outMeta, residual, omitted,
+                             omitted ? highProb : NULL)) {
+        verdictOnly = 0;
+        goto retry_route;
+    }
 }
 #endif
 
@@ -1900,28 +2234,30 @@ void sv_predict_fused(
 #if SV_HAVE_X86_RUNTIME_AVX2
     if (sv_cpu_has_avx2_fma()) {
         float dots[1024];
-        sv_predict_fused_avx2_work(ctx, rawIn, dots, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta, NULL);
+        sv_predict_fused_avx2_work(ctx, rawIn, dots, outProtoSim, outBestProto, outProtoProb, outMLPProb,
+                                   outMeta, NULL, 0);
         return;
     }
 #endif
-    sv_predict_fused_scalar(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta, NULL);
+    sv_predict_fused_scalar(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta, NULL,
+                            0);
 }
 
-static void sv_forward_scratch(
-    const sv_infer_ctx_t* ctx,
-    sv_infer_scratch_t* sc, const float* residual
-) {
+static void sv_forward_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const float* residual,
+                               int verdictOnly) {
 #if SV_HAVE_X86_RUNTIME_AVX2
     if (sv_cpu_has_avx2_fma()) {
-        sv_predict_fused_avx2_work(ctx, sc->rawIn, sc->dots, sc->outProtoSim, sc->outBestProto, sc->outProtoProb, sc->outMLPProb, &sc->outMeta, residual);
+        sv_predict_fused_avx2_work(ctx, sc->rawIn, sc->dots, sc->outProtoSim, sc->outBestProto,
+                                   sc->outProtoProb, sc->outMLPProb, &sc->outMeta, residual, verdictOnly);
         return;
     }
 #endif
-    sv_predict_fused_scalar(ctx, sc->rawIn, sc->outProtoSim, sc->outBestProto, sc->outProtoProb, sc->outMLPProb, &sc->outMeta, residual);
+    sv_predict_fused_scalar(ctx, sc->rawIn, sc->outProtoSim, sc->outBestProto, sc->outProtoProb,
+                            sc->outMLPProb, &sc->outMeta, residual, verdictOnly);
 }
 
 void sv_predict_fused_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc) {
-    sv_forward_scratch(ctx, sc, NULL);
+    sv_forward_scratch(ctx, sc, NULL, 0);
 }
 
 // A zero primitive score alone cannot certify a benign classification. Only
@@ -1932,7 +2268,7 @@ void sv_predict_verdict_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* s
     if (length && ctx->lexicalWeights) {
         float residual[64] = {0};
         sv_lexical_project(ctx, payload, length, residual);
-        sv_forward_scratch(ctx, sc, residual);
+        sv_forward_scratch(ctx, sc, residual, 1);
         return;
     }
     size_t bytes = (size_t)ctx->D * sizeof(float);
@@ -1941,7 +2277,7 @@ void sv_predict_verdict_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* s
         sc->outMeta = sc->benignVerdict;
         return;
     }
-    sv_predict_fused_scratch(ctx, sc);
+    sv_forward_scratch(ctx, sc, NULL, 1);
     int winner = sc->outMeta.winIdx;
     if (ctx->spaceKind != 1 || ctx->classIsAttack[winner])
         return;
