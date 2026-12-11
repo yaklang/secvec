@@ -658,7 +658,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"extractvalue(", "updatexml(", "gtid_subset(", "floor(rand(", "exp(~(select",
 		"st_latfromgeohash(", "xmltype(", "dbms_ldap.", "openrowset(", "opendatasource(",
 		"pg_read_file(", "pg_ls_dir(", "lo_import(", "lo_export(", "dblink_connect(", "query_to_xml(",
-		"load_extension(", "attach database", "to program '", "from program '",
+		"load_extension(", "attach database", "detach database", "to program '", "from program '",
 		"json_extract(", "json_depth(", "json_keys(", "json_valid(", "json_unquote(",
 		"information_schema", "pg_catalog", "pg_shadow", "pg_group", "pg_roles", "pg_database",
 		"sqlite_master", "sys.databases", "sysobjects",
@@ -813,9 +813,16 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"\\::1\\", "\\127.0.0.1\\", "\\c$\\", "\\admin$\\", "ntuser.dat", "inetsrv\\metabase", "inetsrv/metabase",
 		"system32\\drivers\\etc", "system32/drivers/etc", "web.xml", "web.config", "web-inf/", "meta-inf/",
 		"/.env", "/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg", "/.git-credentials",
-		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts", ".bash_history",
-		"/.aws/", "/.config/gcloud/", "/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
-		"/server.key", "/localhost.key", "/actuator/env", "/actuator/heapdump", "/actuator/configprops",
+		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts", ".bash_history", "/.zsh_history",
+		"/.aws/", "/.kube/config", "/.azure/credentials", "/.azure/accesstokens.json", "/.config/gcloud/", "/.config/anthropic/", "/.codex/config.toml",
+		"/gcp-credentials.json", "/application_default_credentials.json", "/client_secret.json",
+		"/aws-secret.yaml", "/aws-secret.yml", "/aws.env.json", "/secrets.env", "/config.env", "/_.env.",
+		"/dev_env.tfvars", "/terraform.tfvars", "/config.json.save",
+		"/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
+		"/server.key", "/localhost.key", "/privatekey.key", "/private.key", "/host.key", "/key.pem",
+		"/storage/logs/laravel.log", "/wp-content/debug.log", "/v2/_catalog", "/.svn/entries", "/telescope/requests",
+		"/boaform/admin/", "/boaform/adminform",
+		"/actuator/env", "/actuator/heapdump", "/actuator/configprops",
 		"wp-config.php", "application.properties", "meta-data/"))
 
 	opSSRFTarget := b.Cat(CatEventProto, ragel.Alt(
@@ -866,8 +873,11 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"{% ", "${1", "${2", "${7", "${t(", "${java", "${class.", "${self.", "${_", "${req", "${con", "${ctx",
 		"{$smarty", "#{1", "#{7", "*{1", "*{7", "<#assign", "<#import", "<%=", "@(7", "@(1+"))
 	opSSTIClose := b.Cat(CatTemplateJNDI, safeLitGroup(b,
-		"7*7", "7*'7'", "1+1}", "1*1}", "1+2)", "self}}", "config}}", "request}}",
-		"0}}", "1}}", "2}}", "3}}", "4}}", "5}}", "6}}", "7}}", "8}}", "9}}", ")}}", "]}}", "'}}", "\"}}", " }}", " %}", " %>"))
+		"7*7", "7*'7'", "1+1}", "1*1}", "1+2)",
+		"self}}", "self }}", "config}}", "config }}", "request}}", "request }}",
+		"settings}}", "settings }}", "globals}}", "globals }}", "lipsum}}", "lipsum }}",
+		"cycler}}", "cycler }}", "joiner}}", "joiner }}",
+		")}}", "]}}", "'}}", "\"}}", ") }}", "] }}", "' }}", "\" }}", " %}", " %>"))
 	opSSTIDelimOnlyGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"app.request"))
 	opSSTIGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
@@ -877,7 +887,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"self.module.", "self.template.", "self.context.", "self.attr.", "{php}", "{dede:", "getclass().forname", ".forname(",
 		"|join(", "|filter(", "|map(", "config.items", "config.iteritems",
 		".popen(", "os.popen", "lipsum", "cycler", "joiner", "hex_decode(",
-		"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync("))
+		"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync(",
+		"{{0}}", "{{1}}", "{{2}}", "{{3}}", "{{4}}", "{{5}}", "{{6}}", "{{7}}", "{{8}}", "{{9}}", "{{ 7 }}", "{{.}}", "{{.x}}", "{{.env}}"))
 
 	opDeserJava := b.Cat(CatDeserGadget, safeLitGroup(b,
 		"ro0ab", "\"@type\"", "\\\"@type\\\"", "com.sun.rowset", "com.sun.org.apache", "com.sun.jndi", "com.mchange.v2.c3p0", "com.alibaba.fastjson", "javax.naming.", "javax.management.",
@@ -932,7 +943,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		reAtom(b, `(?:eval|assert|system|passthru|shell_exec|pcntl_exec|proc_open|popen|gzinflate|gzuncompress|gzdecode|bzdecompress|base64_decode|str_rot13|hex2bin|posix_getpwuid|posix_uname|posix_mkfifo|proc_get_status)\s*(?:/\*.*?\*/\s*)?\(`),
 		reAtom(b, `exec[ \t\r\n]+\(`),
 		safeLitGroup(b,
-			"call_user_func", "create_function", "frombase64string", "aes.create", "getruntime().exec", "processbuilder(",
+			"call_user_func", "invokefunction", "\\think\\app", "/think/app", "create_function", "frombase64string", "aes.create", "getruntime().exec", "processbuilder(",
 			"phpinfo(", "<?php echo", "<?php print", "<?php exec", "<% out.print", "<%out.print", "@exec(", "${exec(", "exec/*", "exec /*", "exec //", "exec//", "${@print(", "on error resume next",
 			"unserialize(", "assert_options",
 			"strrev(", "rawurldecode(", "file_put_contents(", "fsockopen(", "escapeshellcmd(",
@@ -1680,9 +1691,16 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"/etc/passwd", "/etc/shadow", "/etc/hosts", "/proc/self",
 		"win.ini", "boot.ini", "system32", "/.env",
 		"/.git/", ".git/config", ".git/head", ".git/index", ".git/packed-refs", ".git/logs/", ".git/commit_editmsg", "/.git-credentials",
-		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts",
-		"/.aws/", "/.config/gcloud/", "/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
-		"/server.key", "/localhost.key", "/actuator/env", "/actuator/heapdump", "/actuator/configprops",
+		"/.ssh/", "id_rsa", "id_dsa", "id_ed25519", "authorized_keys", "known_hosts", "/.zsh_history",
+		"/.aws/", "/.kube/config", "/.azure/credentials", "/.azure/accesstokens.json", "/.config/gcloud/", "/.config/anthropic/", "/.codex/config.toml",
+		"/gcp-credentials.json", "/application_default_credentials.json", "/client_secret.json",
+		"/aws-secret.yaml", "/aws-secret.yml", "/aws.env.json", "/secrets.env", "/config.env", "/_.env.",
+		"/dev_env.tfvars", "/terraform.tfvars", "/config.json.save",
+		"/config/secrets.yml", "/config/database.yml", "/config/databases.yml", "/parameters.yml", "/sites/default/settings.php",
+		"/server.key", "/localhost.key", "/privatekey.key", "/private.key", "/host.key", "/key.pem",
+		"/storage/logs/laravel.log", "/wp-content/debug.log", "/v2/_catalog", "/.svn/entries", "/telescope/requests",
+		"/boaform/admin/", "/boaform/adminform",
+		"/actuator/env", "/actuator/heapdump", "/actuator/configprops",
 		".bash_history", "wp-config.php", "meta-data/", "web-inf/",
 	))
 	b.RuleFlag(f.docConfigSlug, ciLitGroupNoGate(b,

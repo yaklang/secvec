@@ -1099,7 +1099,73 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, dst []pathParamPa
 	if len(tplBuf) == 0 {
 		return "/", depth, dynCount, dynParams
 	}
+	if isSensitiveURIPath(rawPath) {
+		dynParams = append(dynParams, pathParamPair{
+			name:   "_uri_path",
+			valStr: reqSliceString(reqBase, reqStr, rawPath),
+			rawVal: rawPath,
+		})
+	}
 	return string(tplBuf), depth, dynCount, dynParams
+}
+
+var (
+	wellKnownSegPrefix    = []byte("well-known")
+	sensitivePathSuffixes = [][]byte{
+		[]byte(".env"), []byte(".bak"), []byte(".swp"), []byte(".old"), []byte(".save"),
+		[]byte(".pem"), []byte(".key"), []byte(".tfvars"), []byte(".tfvars.json"),
+		[]byte(".sql"), []byte(".sql.gz"), []byte(".sql.zip"), []byte(".sqlite"), []byte("~"),
+	}
+	sensitivePathSubstrings = [][]byte{
+		[]byte("wp-config"), []byte("web.config"), []byte("id_rsa"), []byte("id_ed25519"),
+		[]byte("id_dsa"), []byte("authorized_keys"), []byte("credentials.json"),
+		[]byte("accesstokens.json"), []byte("client_secret"), []byte("aws-secret"),
+		[]byte("aws.env."), []byte("_.env."), []byte("/.env"), []byte("/%2eenv"), []byte("/.%2e"),
+		[]byte("secrets.yml"), []byte("database.yml"), []byte("databases.yml"), []byte("parameters.yml"),
+		[]byte("laravel.log"), []byte("debug.log"), []byte("error.log"), []byte("v2/_catalog"),
+		[]byte("boaform/"), []byte("actuator/"), []byte("telescope/"), []byte("invokefunction"),
+		[]byte("etc/passwd"), []byte("etc/shadow"), []byte("etc/env.php"), []byte("etc/local.xml"),
+		[]byte("proc/self"), []byte("web-inf/"), []byte("meta-inf/"), []byte("phpinfo"), []byte("settings.php"),
+	}
+)
+
+// isSensitiveURIPath reports whether rawPath targets a hidden dotfile (excluding RFC 8615
+// /.well-known/*), backup/key/credential file, or known high-risk exploit endpoint that may
+// lack traversal metacharacters or have been collapsed into /{suspect}. Strictly zero-allocation
+// for paths <= 256 bytes (stack-lowercased).
+func isSensitiveURIPath(rawPath []byte) bool {
+	var stackLower [256]byte
+	n := len(rawPath)
+	if n > len(stackLower) {
+		n = len(stackLower)
+	}
+	for i := 0; i < n; i++ {
+		stackLower[i] = asciiLowerLUT[rawPath[i]]
+	}
+	p := stackLower[:n]
+
+	// 1. Any dot-prefixed path segment ("/.") other than "/.well-known".
+	for i := 0; i+1 < len(p); i++ {
+		if p[i] == '/' && p[i+1] == '.' {
+			rest := p[i+2:]
+			if bytes.HasPrefix(rest, wellKnownSegPrefix) && (len(rest) == len(wellKnownSegPrefix) || rest[len(wellKnownSegPrefix)] == '/') {
+				continue
+			}
+			return true
+		}
+	}
+	// 2. High-risk secret, key, backup, and unauthenticated exploit path markers/suffixes.
+	for _, suf := range sensitivePathSuffixes {
+		if bytes.HasSuffix(p, suf) {
+			return true
+		}
+	}
+	for _, sub := range sensitivePathSubstrings {
+		if bytes.Contains(p, sub) {
+			return true
+		}
+	}
+	return false
 }
 
 func isAllDigits(s string) bool {
