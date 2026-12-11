@@ -1271,7 +1271,12 @@ func evaluateSegmentVector(
 
 	// Cross-family primitive disambiguation:
 	if v2[DimPrimCmdShellMeta] >= 0.65 || cmdUnix >= 0.70 || cmdWin >= 0.70 {
-		if v2[DimPrimPathTraversal] == 0 {
+		if v2[DimPrimCmdShellMeta] >= 0.72 && (v2[Dim2xSubCMDiUnix] >= 0.68 || v2[Dim2xSubCMDiWinPS] >= 0.68 || v2[DimPrimCmdBinOS] >= 0.68) {
+			// Explicit OS command chaining (; cat ../../etc/passwd, $(head ../etc/shadow)) is CWE-78 CMDi/RCE,
+			// not passive CWE-22 path traversal; damp traversal/sensitive-file vote-stealing.
+			v2[DimPrimPathTraversal] *= 0.30
+			v2[DimPrimSensitivePath] *= 0.12
+		} else if v2[DimPrimPathTraversal] == 0 {
 			v2[DimPrimSensitivePath] *= 0.12
 		}
 		if rawOnly && st.Freq[':'] == 0 {

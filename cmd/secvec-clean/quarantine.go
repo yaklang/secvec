@@ -17,16 +17,19 @@ import (
 )
 
 type datasetRow struct {
-	ID             string `json:"id"`
-	Source         string `json:"source"`
-	Label          string `json:"label"`
-	Split          string `json:"split"`
-	Genre          string `json:"genre,omitempty"`
-	IsHardNegative bool   `json:"is_hard_negative,omitempty"`
-	IsNeedle       bool   `json:"is_needle,omitempty"`
-	Payload        string `json:"payload"`
-	RawRequest     string `json:"raw_request,omitempty"`
-	RawResponse    string `json:"raw_response,omitempty"`
+	ID               string  `json:"id"`
+	Source           string  `json:"source"`
+	Label            string  `json:"label"`
+	Split            string  `json:"split"`
+	Genre            string  `json:"genre,omitempty"`
+	IsHardNegative   bool    `json:"is_hard_negative,omitempty"`
+	IsNeedle         bool    `json:"is_needle,omitempty"`
+	VerifiedZeroPrim bool    `json:"verified_zero_prim,omitempty"`
+	JudgeCount       int     `json:"judge_count,omitempty"`
+	Confidence       float64 `json:"confidence,omitempty"`
+	Payload          string  `json:"payload"`
+	RawRequest       string  `json:"raw_request,omitempty"`
+	RawResponse      string  `json:"raw_response,omitempty"`
 }
 
 func normContentKey(payload string) [32]byte {

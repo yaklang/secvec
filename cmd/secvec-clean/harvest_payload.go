@@ -18,16 +18,18 @@ import (
 )
 
 type RawCandidate struct {
-	ID            string `json:"id"`
-	Origin        string `json:"origin"` // e.g. "hf_waf_v2", "cdn_minjs", "poly_deser"
-	HintLabel     string `json:"hint_label"`
-	Payload       string `json:"payload"`
-	IsExternalHF  bool   `json:"is_external_hf"`
-	ForceAudit    bool   `json:"force_audit"`
-	HardNeg       bool   `json:"hard_neg"`
-	PreferCalib   bool   `json:"prefer_calib"`
-	ActiveSignals string `json:"active_signals,omitempty"`
-	Vec           secvec.PVec2x
+	ID              string `json:"id"`
+	Origin          string `json:"origin"` // e.g. "hf_waf_v2", "cdn_minjs", "poly_deser"
+	HintLabel       string `json:"hint_label"`
+	Payload         string `json:"payload"`
+	IsExternalHF    bool   `json:"is_external_hf"`
+	ForceAudit      bool   `json:"force_audit"`
+	HardNeg         bool   `json:"hard_neg"`
+	PreferCalib     bool   `json:"prefer_calib"`
+	PreVerified     bool   `json:"pre_verified,omitempty"`
+	PreVerifiedZero bool   `json:"pre_verified_zero,omitempty"`
+	ActiveSignals   string `json:"active_signals,omitempty"`
+	Vec             secvec.PVec2x
 }
 
 type PlanAStats struct {
