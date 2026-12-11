@@ -123,6 +123,7 @@ typedef struct {
     uint64_t benignGeneration;
     float benignInput[256];
     sv_infer_out_t benignVerdict;
+    double logProtoProb[64], logMLPProb[64];
 } sv_infer_scratch_t;
 
 void sv_nn_init_cpu(void);
@@ -141,6 +142,9 @@ void sv_predict_fused_scratch(
     const sv_infer_ctx_t* ctx,
     sv_infer_scratch_t* sc
 );
+
+// Return exhaustive head outputs for the caller's fusion and allowlist policy.
+void sv_predict_heads_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, int logarithmic);
 
 void sv_predict_verdict_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
                                 const uint8_t* payload, size_t length);

@@ -599,8 +599,7 @@ func (cm *cFastModel) runCFusedInfer(
 	raw []float32,
 	protoSim []float32,
 	bestProto []int32,
-	protoProb []float32,
-	mlpProb []float32, vectorOnly bool,
+	protoProb, mlpProb []float64, vectorOnly, logarithmic bool,
 ) (maxSim float32, maxProtoClass int, metricMaxSim float32, activeMask int) {
 	buf := cInferBufPool.Get().(*cInferBuf)
 	sc := buf.sc
@@ -612,14 +611,25 @@ func (cm *cFastModel) runCFusedInfer(
 	if vectorOnly {
 		ctx = cm.vectorCtx
 	}
-	C.sv_predict_fused_scratch(ctx, sc)
+	var wantLogs C.int
+	if logarithmic {
+		wantLogs = 1
+	}
+	C.sv_predict_heads_scratch(ctx, sc, wantLogs)
 
 	numC := len(protoSim)
 	copy(protoSim, unsafe.Slice((*float32)(unsafe.Pointer(&sc.outProtoSim[0])), numC))
 	copy(bestProto, unsafe.Slice((*int32)(unsafe.Pointer(&sc.outBestProto[0])), numC))
-	copy(protoProb, unsafe.Slice((*float32)(unsafe.Pointer(&sc.outProtoProb[0])), numC))
-	if len(mlpProb) > 0 {
-		copy(mlpProb, unsafe.Slice((*float32)(unsafe.Pointer(&sc.outMLPProb[0])), len(mlpProb)))
+	if logarithmic {
+		copy(protoProb, unsafe.Slice((*float64)(unsafe.Pointer(&sc.logProtoProb[0])), numC))
+		copy(mlpProb, unsafe.Slice((*float64)(unsafe.Pointer(&sc.logMLPProb[0])), len(mlpProb)))
+	} else {
+		for c := range protoProb {
+			protoProb[c] = float64(sc.outProtoProb[c])
+		}
+		for c := range mlpProb {
+			mlpProb[c] = float64(sc.outMLPProb[c])
+		}
 	}
 	maxSim = float32(sc.outMeta.maxSim)
 	maxProtoClass = int(sc.outMeta.maxProtoClass)

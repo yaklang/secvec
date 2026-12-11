@@ -1676,30 +1676,21 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 	// Single-CGO-call C99 -O3 fused fast path (0 heap allocations!)
 	if allowCFast && hasCFastNN && m.cFast != nil && numC <= 64 {
 		var sBest32 [64]int32
-		var sPProb32 [64]float32
-		var sMProb32 [64]float32
 		mlpOut := 0
 		if hasV3 {
 			mlpOut = minInt(m.DeepV3.OutClasses, numC)
 		} else if hasV2 {
 			mlpOut = minInt(m.MLP.OutClasses, numC)
 		}
-		var mSlice []float32
-		if mlpOut > 0 {
-			mSlice = sMProb32[:mlpOut]
-		}
+		logarithmic := useLogitFusion && hasV3
 		maxSim, maxProtoClass, metricMaxSim, _ = m.cFast.runCFusedInfer(
-			raw, protoSim, sBest32[:numC], sPProb32[:numC], mSlice, vectorOnly,
+			raw, protoSim, sBest32[:numC], protoProb, finalScore[:mlpOut], vectorOnly, logarithmic,
 		)
-		for c := 0; c < numC; c++ {
+		for c := range bestProtoIdx {
 			bestProtoIdx[c] = int(sBest32[c])
-			protoProb[c] = float64(sPProb32[c])
 		}
-		if useLogitFusion && hasV3 {
-			for c := 0; c < mlpOut; c++ {
-				finalScore[c] = float64(sMProb32[c])
-			}
-			lexicalAttack = m.fuseLogits(raw, payload, maxSim, protoProb, finalScore, mlpOut)
+		if logarithmic {
+			lexicalAttack = m.fuseLogProbabilities(raw, payload, maxSim, protoProb, finalScore, mlpOut)
 			if maxProtoClass >= 0 && maxProtoClass < numC && !(maxProtoClass < mlpOut && m.Classes[maxProtoClass].TrainedMLP) && protoSim[maxProtoClass] >= 0.78 {
 				if inc := float64(protoSim[maxProtoClass]); inc > finalScore[maxProtoClass] {
 					tot := 1.0 + (inc - finalScore[maxProtoClass])
@@ -1714,7 +1705,7 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 			var total float64
 			for c := 0; c < numC; c++ {
 				if c < mlpOut && m.Classes[c].TrainedMLP {
-					finalScore[c] = neuralWeight*float64(sMProb32[c]) + protoW*protoProb[c]
+					finalScore[c] = neuralWeight*finalScore[c] + protoW*protoProb[c]
 				} else {
 					inc := protoProb[c]
 					if c == maxProtoClass && protoSim[c] >= 0.78 {

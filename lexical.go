@@ -84,10 +84,21 @@ func (q *quantizedLexical) ProjectResidualLogits(raw []byte, logits []float32) {
 	}
 }
 
+// Convert the pure-Go head buffers in place before applying the lexical residual.
+func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto, out []float64, neuralClasses int) float32 {
+	for c, p := range proto {
+		proto[c] = math.Log(math.Max(1e-30, p))
+	}
+	for c, p := range out[:neuralClasses] {
+		out[c] = math.Log(math.Max(1e-30, p))
+	}
+	return m.fuseLogProbabilities(raw, payload, maxSim, proto, out, neuralClasses)
+}
+
 // The log normalizers of the two heads are class-independent. Interpolating
 // log posterior scores followed by one normalization therefore interpolates
 // the temperature-scaled logits. Untrained incremental classes use prototypes.
-func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto, out []float64, neuralClasses int) float32 {
+func (m *Model) fuseLogProbabilities(raw []float32, payload []byte, maxSim float32, logProto, out []float64, neuralClasses int) float32 {
 	gate, gain := m.lexicalGate(raw, maxSim)
 	prefixScale := float32(1)
 	if m.dampLexical && len(raw) == DimPVec {
@@ -124,11 +135,10 @@ func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto,
 			residual[c] = v * prefixScale
 		}
 	}
-	high := math.Inf(-1)
-	for c, p := range proto {
-		v := math.Log(math.Max(1e-30, p))
+	high := -math.MaxFloat64
+	for c, v := range logProto {
 		if c < neuralClasses && m.Classes[c].TrainedMLP {
-			v = (1-gate)*v + gate*(math.Log(math.Max(1e-30, out[c]))+float64(residual[c]))
+			v = (1-gate)*v + gate*(out[c]+float64(residual[c]))
 		}
 		out[c] = v
 		high = math.Max(high, v)

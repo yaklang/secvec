@@ -64,9 +64,10 @@ func TestHighCapacityPrototypeRouting(t *testing.T) {
 		if m.cFast == nil {
 			continue
 		}
-		var sims, pp, mp [64]float32
+		var sims [64]float32
+		var pp, mp [64]float64
 		var winners [64]int32
-		_, _, _, mask := m.cFast.runCFusedInfer(v[:], sims[:len(m.Classes)], winners[:len(m.Classes)], pp[:len(m.Classes)], mp[:len(m.Classes)], true)
+		_, _, _, mask := m.cFast.runCFusedInfer(v[:], sims[:len(m.Classes)], winners[:len(m.Classes)], pp[:len(m.Classes)], mp[:len(m.Classes)], true, false)
 		var u PVec2x
 		TierUnitInto(u[:], v[:])
 		var qnorm float64
@@ -216,9 +217,10 @@ func TestSphereMaskRoutingAndTies(t *testing.T) {
 			da += float64(v*m.FeatureWeights[k]) * float64(v)
 		}
 		n := len(m.Classes)
-		sim, pp, mp := make([]float32, n), make([]float32, n), make([]float32, n)
+		sim := make([]float32, n)
+		pp, mp := make([]float64, n), make([]float64, n)
 		win := make([]int32, n)
-		_, _, _, gotMask := m.cFast.runCFusedInfer(x[:], sim, win, pp, mp, true)
+		_, _, _, gotMask := m.cFast.runCFusedInfer(x[:], sim, win, pp, mp, true, false)
 		if gotMask != mask || win[0] != 0 {
 			t.Fatalf("mask %d got mask %d and tied winner %d", mask, gotMask, win[0])
 		}

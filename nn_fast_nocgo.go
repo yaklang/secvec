@@ -35,8 +35,7 @@ func (cm *cFastModel) runCFusedInfer(
 	_ []float32,
 	_ []float32,
 	_ []int32,
-	_ []float32,
-	_ []float32, _ bool,
+	_, _ []float64, _, _ bool,
 ) (float32, int, float32, int) {
 	return 0, 0, -1, 0
 }
