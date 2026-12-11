@@ -90,10 +90,10 @@ func (d *docContextTrackState) Reset() {
 }
 
 func (d *docContextTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
-	// Return false immediately so activeSubMask is cleared on byte 0 (0.00 ns/byte interior overhead).
-	// OnMatch callbacks mutate d directly via ctx.TrackState(subs.docCtx), and subEnteredMask keeps OnEOF active!
 	return false
 }
+
+func (d *docContextTrackState) EOFOnly() bool { return true }
 
 func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	f := &d.spec.flags
@@ -486,10 +486,10 @@ type shortShellTailTrackState struct {
 func (s *shortShellTailTrackState) Reset() {}
 
 func (s *shortShellTailTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
-	// Return false immediately so activeSubMask clears on byte 0 (0.00 ns/byte interior overhead).
-	// OnEOF inspects the trimmed tail only when the track ends in literal "\n" or "\r" and <= 64B.
 	return false
 }
+
+func (s *shortShellTailTrackState) EOFOnly() bool { return true }
 
 func (s *shortShellTailTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	tb := ctx.TrackBytes()

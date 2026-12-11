@@ -86,45 +86,45 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
-	javaSerMagic       ragel.FlagID
-	minJSSQLBlock      ragel.FlagID
-	hasEncNewline      ragel.FlagID
-	sqlCommentDash     ragel.FlagID
-	doubleDash         ragel.FlagID
-	selectStarFrom     ragel.FlagID
-	dotSleep           ragel.FlagID
-	sqlSleepCall       ragel.FlagID
-	jsEqOrOps          ragel.FlagID
-	jsColonSpace       ragel.FlagID
-	vbsOrDataHTML      ragel.FlagID
-	mdFileLink         ragel.FlagID
-	xmlEntityOrDoc     ragel.FlagID
-	styleDoubleBrace   ragel.FlagID
-	actionsDoubleBrace ragel.FlagID
-	tmplDelims         ragel.FlagID
-	tmplAngleDelims    ragel.FlagID
-	phpOpenTag         ragel.FlagID
-	javaDeserTok       ragel.FlagID
-	w3cDTD             ragel.FlagID
-	xxeActive          ragel.FlagID
-	hardXXE            ragel.FlagID
-	hardDeserPHPPy     ragel.FlagID
-	hardCmdWin         ragel.FlagID
-	hardCmdUnix        ragel.FlagID
-	hardSQLUnionNull   ragel.FlagID
-	hardSQLCore        ragel.FlagID
-	hardSQLConfirm     ragel.FlagID
-	hardXSS            ragel.FlagID
-	hardJavaSorted     ragel.FlagID
-	hardFastjsonType   ragel.FlagID
-	hardFastjsonPkg    ragel.FlagID
-	jsonLDSchemaOrg    ragel.FlagID
-	jsonLDContext      ragel.FlagID
-	systemdUnit        ragel.FlagID
-	systemdSect        ragel.FlagID
-	systemdBad         ragel.FlagID
-	openAPIRef         ragel.FlagID
-	schemaExt          ragel.FlagID
+	javaSerMagic        ragel.FlagID
+	minJSSQLBlock       ragel.FlagID
+	hasEncNewline       ragel.FlagID
+	sqlCommentDash      ragel.FlagID
+	doubleDash          ragel.FlagID
+	selectStarFrom      ragel.FlagID
+	dotSleep            ragel.FlagID
+	sqlSleepCall        ragel.FlagID
+	jsEqOrOps           ragel.FlagID
+	jsColonSpace        ragel.FlagID
+	vbsOrDataHTML       ragel.FlagID
+	mdFileLink          ragel.FlagID
+	xmlEntityOrDoc      ragel.FlagID
+	styleDoubleBrace    ragel.FlagID
+	actionsDoubleBrace  ragel.FlagID
+	tmplDelims          ragel.FlagID
+	tmplAngleDelims     ragel.FlagID
+	phpOpenTag          ragel.FlagID
+	javaDeserTok        ragel.FlagID
+	w3cDTD              ragel.FlagID
+	xxeActive           ragel.FlagID
+	hardXXE             ragel.FlagID
+	hardDeserPHPPy      ragel.FlagID
+	hardCmdWin          ragel.FlagID
+	hardCmdUnix         ragel.FlagID
+	hardSQLUnionNull    ragel.FlagID
+	hardSQLCore         ragel.FlagID
+	hardSQLConfirm      ragel.FlagID
+	hardXSS             ragel.FlagID
+	hardJavaSorted      ragel.FlagID
+	hardFastjsonType    ragel.FlagID
+	hardFastjsonPkg     ragel.FlagID
+	jsonLDSchemaOrg     ragel.FlagID
+	jsonLDContext       ragel.FlagID
+	systemdUnit         ragel.FlagID
+	systemdSect         ragel.FlagID
+	systemdBad          ragel.FlagID
+	openAPIRef          ragel.FlagID
+	schemaExt           ragel.FlagID
 	openAPIBad          ragel.FlagID
 	dotDotSlash         ragel.FlagID
 	relImportTok        ragel.FlagID
@@ -287,6 +287,8 @@ type embedWorkspace struct {
 	sc           *ragel.Scratch
 	cv           canonicalView
 	docOuterJSON bool
+	regexDefEval regexDefTrackState
+	cfgLogEval   configLogTrackState
 	spans        [64]SegmentSpan
 	segEvals     [64]segmentSummary
 	scores       [64]float32

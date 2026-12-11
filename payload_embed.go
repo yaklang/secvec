@@ -569,7 +569,8 @@ func evaluateSegmentVector(
 	}
 
 	if reuseCleanSummary {
-		skipAll := (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+		skipAll := (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail) |
+			(uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
 		_, _ = eng.prog.ScanStream(seg, initCtx, ragel.StreamOptions{
 			CollectMorphology:     true,
 			RoleLUT:               &syntaxRoleLUT,
@@ -679,6 +680,10 @@ func evaluateSegmentVector(
 	preFocusB64Sketch := ws.sc.Stats.B64Sketch12
 	if len(morphSrc) < len(seg) {
 		// Re-run ScanStream strictly on the localized needle slice without altering ws.cv
+		needleSkip := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
+		if len(morphSrc) > 512 {
+			needleSkip |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+		}
 		_, _ = eng.prog.ScanStream(morphSrc, 0, ragel.StreamOptions{
 			EnableInlineDecode:    hasDec,
 			MaxDecodeBytes:        8192,
@@ -687,6 +692,7 @@ func evaluateSegmentVector(
 			RoleLUT:               &syntaxRoleLUT,
 			EnableWindowEntropy:   true,
 			EnableSketch12:        true,
+			SkipSubMachines:       needleSkip,
 			SkipLegacyMaterialize: true,
 		}, ws.sc)
 	}
@@ -733,7 +739,7 @@ func evaluateSegmentVector(
 
 	// Group 1B [8..15]
 	v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
-	v2[DimShannonEntropy] = clamp01(shannonEntropy(&st.Freq, n) / 8.0)
+	v2[DimShannonEntropy] = clamp01(shannonEntropyMasked(&st.Freq, &st.RawByteMask, n) / 8.0)
 	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
 		v2[DimEntropyJump] = clamp01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
 	}
@@ -1350,11 +1356,11 @@ func evaluateSegmentVector(
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 {
-			regexRuleScore = float32(ws.sc.TrackReg(ragel.TrackRaw, eng.regs.regexRuleScore)) * 0.01
+		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) {
+			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
 		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 {
-			regexRuleScore = float32(ws.sc.TrackReg(ragel.TrackDecoded, eng.regs.regexRuleScore)) * 0.01
+		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) {
+			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
 		}
 		if regexRuleScore >= 0.80 {
 			for d := 24; d <= 39; d++ {
@@ -1403,11 +1409,11 @@ func evaluateSegmentVector(
 				if cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					if st.Freq[0] == 0 {
-						cfgLogScore = float32(ws.sc.TrackReg(ragel.TrackRaw, eng.regs.cfgLogScore)) * 0.01
+					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) {
+						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 {
-						cfgLogScore = float32(ws.sc.TrackReg(ragel.TrackDecoded, eng.regs.cfgLogScore)) * 0.01
+					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) {
+						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 					}
 				}
 			}
@@ -1800,6 +1806,12 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 	}
 }
 
+// Necessary O(1) byte-presence masks for non-zero regexDefCoreLexer and configLogCoreLexer scores.
+var (
+	maskRegexRuleCand = ragel.BuildByteSetMask("^/\\[(:")
+	maskCfgLogCand    = ragel.BuildByteSetMask("\n\r\\:=[")
+)
+
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression
 // pattern (PCRE/RE2/JS/JSON-Schema) or defensive WAF/Suricata/ModSecurity/YARA rule signature.
 func IsBenignRegexOrRulePayload(s string) bool {
@@ -1808,12 +1820,7 @@ func IsBenignRegexOrRulePayload(s string) bool {
 	}
 	eng := getRulesEngine()
 	ws := eng.acquireWorkspace()
-	skip := (uint64(1) << eng.subs.configLog) | (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail) | (uint64(1) << eng.subs.docCtx)
-	_, _ = eng.prog.ScanStream([]byte(s), 0, ragel.StreamOptions{
-		SkipSubMachines:       skip,
-		SkipLegacyMaterialize: true,
-	}, ws.sc)
-	ok := ws.sc.TrackReg(ragel.TrackRaw, eng.regs.regexRuleScore) >= 80
+	ok := ws.regexDefEval.evalString(s) >= 80
 	eng.releaseWorkspace(ws)
 	return ok
 }
@@ -1826,12 +1833,7 @@ func IsBenignConfigOrLogBlock(s string) bool {
 	}
 	eng := getRulesEngine()
 	ws := eng.acquireWorkspace()
-	skip := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail) | (uint64(1) << eng.subs.docCtx)
-	_, _ = eng.prog.ScanStream([]byte(s), 0, ragel.StreamOptions{
-		SkipSubMachines:       skip,
-		SkipLegacyMaterialize: true,
-	}, ws.sc)
-	ok := ws.sc.TrackReg(ragel.TrackRaw, eng.regs.cfgLogScore) >= 80
+	ok := ws.cfgLogEval.evalString(s) >= 80
 	eng.releaseWorkspace(ws)
 	return ok
 }
@@ -1922,6 +1924,41 @@ func shannonEntropyHexUUID(freq *[104]uint16, total int) float64 {
 		}
 	}
 	h := entropyLog2LUT[total] - sum/float64(total)
+	if h < 0 {
+		return 0
+	}
+	return h
+}
+
+func shannonEntropyMasked(freq *[256]uint16, mask *[4]uint64, total int) float64 {
+	if total <= 1 {
+		return 0
+	}
+	var sum float64
+	for w := 0; w < 4; w++ {
+		base := w << 6
+		for m := mask[w]; m != 0; {
+			bit := bits.TrailingZeros64(m)
+			m &= m - 1
+			c := int(freq[base|bit])
+			if c <= 1 {
+				continue
+			}
+			if c < len(entropyCLog2CLUT) {
+				sum += entropyCLog2CLUT[c]
+			} else {
+				fc := float64(c)
+				sum += fc * math.Log2(fc)
+			}
+		}
+	}
+	var log2Tot float64
+	if total < len(entropyLog2LUT) {
+		log2Tot = entropyLog2LUT[total]
+	} else {
+		log2Tot = math.Log2(float64(total))
+	}
+	h := log2Tot - sum/float64(total)
 	if h < 0 {
 		return 0
 	}

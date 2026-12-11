@@ -1410,7 +1410,7 @@ func evalStreamedSegment(
 // scanSegmentSummary runs a single-pass Ragel ScanStream on seg with full morphology,
 // window entropy, and 12-d sketch accumulation ready for evaluateSegmentVector.
 func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte, sp SegmentSpan, initCtx ragel.ContextFlag, out *segmentSummary) ragel.ContextFlag {
-	var skipSubs uint64
+	skipSubs := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
 	if len(seg) > 512 {
 		skipSubs |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
 	}

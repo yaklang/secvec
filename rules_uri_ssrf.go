@@ -693,7 +693,13 @@ func checkRedirValSchemePrefix(val []byte) (done bool, okStrict bool, okRelaxed 
 	}
 }
 
-func (u *uriRedirTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
+func (u *uriRedirTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
+	return false
+}
+
+func (u *uriRedirTrackState) EOFOnly() bool { return true }
+
+func (u *uriRedirTrackState) stepByte(b byte) bool {
 	if u.dead {
 		return false
 	}
@@ -740,11 +746,20 @@ func (u *uriRedirTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
 }
 
 func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
+	f := &u.spec.flags
+	if !ctx.Flag(f.urlAuthCue) && !ctx.Flag(f.openRedirHint) {
+		return
+	}
+	tb := ctx.TrackBytes()
+	for i := 0; i < len(tb); i++ {
+		if !u.stepByte(tb[i]) {
+			break
+		}
+	}
 	if u.dead || u.n < 6 || u.n > 512 {
 		return
 	}
 	s := u.buf[:u.n]
-	f := &u.spec.flags
 	r := &u.spec.regs
 
 	if u.pendRoot {
