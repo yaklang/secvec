@@ -86,45 +86,45 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
-	javaSerMagic       ragel.FlagID
-	minJSSQLBlock      ragel.FlagID
-	hasEncNewline      ragel.FlagID
-	sqlCommentDash     ragel.FlagID
-	doubleDash         ragel.FlagID
-	selectStarFrom     ragel.FlagID
-	dotSleep           ragel.FlagID
-	sqlSleepCall       ragel.FlagID
-	jsEqOrOps          ragel.FlagID
-	jsColonSpace       ragel.FlagID
-	vbsOrDataHTML      ragel.FlagID
-	mdFileLink         ragel.FlagID
-	xmlEntityOrDoc     ragel.FlagID
-	styleDoubleBrace   ragel.FlagID
-	actionsDoubleBrace ragel.FlagID
-	tmplDelims         ragel.FlagID
-	tmplAngleDelims    ragel.FlagID
-	phpOpenTag         ragel.FlagID
-	javaDeserTok       ragel.FlagID
-	w3cDTD             ragel.FlagID
-	xxeActive          ragel.FlagID
-	hardXXE            ragel.FlagID
-	hardDeserPHPPy     ragel.FlagID
-	hardCmdWin         ragel.FlagID
-	hardCmdUnix        ragel.FlagID
-	hardSQLUnionNull   ragel.FlagID
-	hardSQLCore        ragel.FlagID
-	hardSQLConfirm     ragel.FlagID
-	hardXSS            ragel.FlagID
-	hardJavaSorted     ragel.FlagID
-	hardFastjsonType   ragel.FlagID
-	hardFastjsonPkg    ragel.FlagID
-	jsonLDSchemaOrg    ragel.FlagID
-	jsonLDContext      ragel.FlagID
-	systemdUnit        ragel.FlagID
-	systemdSect        ragel.FlagID
-	systemdBad         ragel.FlagID
-	openAPIRef         ragel.FlagID
-	schemaExt          ragel.FlagID
+	javaSerMagic        ragel.FlagID
+	minJSSQLBlock       ragel.FlagID
+	hasEncNewline       ragel.FlagID
+	sqlCommentDash      ragel.FlagID
+	doubleDash          ragel.FlagID
+	selectStarFrom      ragel.FlagID
+	dotSleep            ragel.FlagID
+	sqlSleepCall        ragel.FlagID
+	jsEqOrOps           ragel.FlagID
+	jsColonSpace        ragel.FlagID
+	vbsOrDataHTML       ragel.FlagID
+	mdFileLink          ragel.FlagID
+	xmlEntityOrDoc      ragel.FlagID
+	styleDoubleBrace    ragel.FlagID
+	actionsDoubleBrace  ragel.FlagID
+	tmplDelims          ragel.FlagID
+	tmplAngleDelims     ragel.FlagID
+	phpOpenTag          ragel.FlagID
+	javaDeserTok        ragel.FlagID
+	w3cDTD              ragel.FlagID
+	xxeActive           ragel.FlagID
+	hardXXE             ragel.FlagID
+	hardDeserPHPPy      ragel.FlagID
+	hardCmdWin          ragel.FlagID
+	hardCmdUnix         ragel.FlagID
+	hardSQLUnionNull    ragel.FlagID
+	hardSQLCore         ragel.FlagID
+	hardSQLConfirm      ragel.FlagID
+	hardXSS             ragel.FlagID
+	hardJavaSorted      ragel.FlagID
+	hardFastjsonType    ragel.FlagID
+	hardFastjsonPkg     ragel.FlagID
+	jsonLDSchemaOrg     ragel.FlagID
+	jsonLDContext       ragel.FlagID
+	systemdUnit         ragel.FlagID
+	systemdSect         ragel.FlagID
+	systemdBad          ragel.FlagID
+	openAPIRef          ragel.FlagID
+	schemaExt           ragel.FlagID
 	openAPIBad          ragel.FlagID
 	dotDotSlash         ragel.FlagID
 	relImportTok        ragel.FlagID
@@ -277,6 +277,7 @@ type payloadRulesEngine struct {
 	httpWireProg     *ragel.Program
 	httpWireFlags    httpWireFlagIDs
 	wsPool           sync.Pool
+	batchPool        sync.Pool
 	respPool         sync.Pool
 	pathPool         sync.Pool
 	uaPool           sync.Pool
@@ -287,10 +288,35 @@ type embedWorkspace struct {
 	sc           *ragel.Scratch
 	cv           canonicalView
 	docOuterJSON bool
+	regexDefEval regexDefTrackState
+	cfgLogEval   configLogTrackState
 	spans        [64]SegmentSpan
 	segEvals     [64]segmentSummary
 	scores       [64]float32
 	sortedScores [64]float32
+}
+
+const embedBatchChunk = 8
+
+type embedBatchWorkspace struct {
+	ws     [embedBatchChunk]*embedWorkspace
+	scPtrs [embedBatchChunk]*ragel.Scratch
+}
+
+func (bws *embedBatchWorkspace) ensure(e *payloadRulesEngine, n int) {
+	if n > embedBatchChunk {
+		n = embedBatchChunk
+	}
+	for i := 0; i < n; i++ {
+		if bws.ws[i] == nil {
+			sc, err := e.prog.NewScratch()
+			if err != nil {
+				panic(err)
+			}
+			bws.ws[i] = &embedWorkspace{sc: sc}
+			bws.scPtrs[i] = sc
+		}
+	}
 }
 
 var (
@@ -321,6 +347,23 @@ func (e *payloadRulesEngine) acquireWorkspace() *embedWorkspace {
 func (e *payloadRulesEngine) releaseWorkspace(ws *embedWorkspace) {
 	if ws != nil {
 		e.wsPool.Put(ws)
+	}
+}
+
+func (e *payloadRulesEngine) acquireBatchWorkspace(n int) *embedBatchWorkspace {
+	var bws *embedBatchWorkspace
+	if v := e.batchPool.Get(); v != nil {
+		bws = v.(*embedBatchWorkspace)
+	} else {
+		bws = &embedBatchWorkspace{}
+	}
+	bws.ensure(e, n)
+	return bws
+}
+
+func (e *payloadRulesEngine) releaseBatchWorkspace(bws *embedBatchWorkspace) {
+	if bws != nil {
+		e.batchPool.Put(bws)
 	}
 }
 

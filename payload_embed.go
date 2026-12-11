@@ -98,6 +98,189 @@ func EmbedPayload2x(raw []byte) PVec2x {
 	return EmbedPayloadWithProfile(raw, SensitivityBalanced)
 }
 
+type batchSegItem struct {
+	idx        int
+	unclosedQ  bool
+	bracketImb int
+}
+
+// EmbedPayload2xBatch computes 128-dimensional PVec2x vectors for a batch of standalone payloads
+// under SensitivityBalanced, coalescing up to 8 C99-eligible non-scalar payloads into a single CGO
+// ScanStreamBatch call while evaluating clean numeric/UUID/hex/identifier scalars in pure Go (0 CGO).
+//
+// If cap(out) >= len(inputs), results are written directly into out[:len(inputs)] with 0 heap allocations
+// and that slice is returned; otherwise a new []PVec2x of length len(inputs) is allocated and returned.
+// Every element out[i] is IEEE-754 bit-identical (0.0 ULP) to EmbedPayload2x(inputs[i]).
+func EmbedPayload2xBatch(inputs [][]byte, out []PVec2x) []PVec2x {
+	return EmbedPayload2xBatchWithProfile(inputs, SensitivityBalanced, out)
+}
+
+// EmbedPayload2xBatchWithProfile computes 128-dimensional PVec2x vectors for inputs under profile,
+// amortizing CGO runtime transitions via 8-way ScanStreamBatch while guaranteeing bit-exact identity
+// with EmbedPayloadWithProfile(inputs[i], profile) across all payload sizes and shapes.
+func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile, out []PVec2x) []PVec2x {
+	n := len(inputs)
+	if n == 0 {
+		if out == nil {
+			return nil
+		}
+		return out[:0]
+	}
+	var dst []PVec2x
+	if cap(out) >= n {
+		dst = out[:n]
+	} else {
+		dst = make([]PVec2x, n)
+	}
+
+	var (
+		eng        *payloadRulesEngine
+		bws        *embedBatchWorkspace
+		shortData  [embedBatchChunk][]byte
+		shortItems [embedBatchChunk]batchSegItem
+		shortCnt   int
+		midData    [embedBatchChunk][]byte
+		midItems   [embedBatchChunk]batchSegItem
+		midCnt     int
+	)
+	defer func() {
+		if bws != nil {
+			eng.releaseBatchWorkspace(bws)
+		}
+	}()
+
+	flushChunk := func(chunkData [][]byte, chunkItems []batchSegItem, skipSubs uint64) {
+		cnt := len(chunkData)
+		if cnt == 0 {
+			return
+		}
+		if bws == nil {
+			bws = eng.acquireBatchWorkspace(cnt)
+		} else {
+			bws.ensure(eng, cnt)
+		}
+		opts := ragel.StreamOptions{
+			EnableInlineDecode:    true,
+			MaxDecodeBytes:        8192,
+			EnableBase64Peek:      true,
+			CollectMorphology:     true,
+			RoleLUT:               &syntaxRoleLUT,
+			EnableWindowEntropy:   true,
+			EnableSketch12:        true,
+			SkipSubMachines:       skipSubs,
+			SkipLegacyMaterialize: true,
+		}
+		_ = eng.prog.ScanStreamBatch(chunkData, 0, opts, bws.scPtrs[:cnt])
+		for k := 0; k < cnt; k++ {
+			ws := bws.ws[k]
+			raw := chunkData[k]
+			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
+			var sum segmentSummary
+			_ = summarizePreScannedSegment(eng, ws, raw, sp, 0, &sum)
+			v2 := evaluatePreScannedSegmentVector(
+				eng, ws, raw, raw, sp, profile,
+				chunkItems[k].unclosedQ, chunkItems[k].bracketImb,
+				true, false, &sum,
+			)
+			finalizeSingleSegmentGenre(&v2, &sum, profile)
+			dst[chunkItems[k].idx] = v2
+		}
+	}
+
+	for i := 0; i < n; i++ {
+		raw := inputs[i]
+		if len(raw) == 0 {
+			dst[i] = PVec2x{}
+			continue
+		}
+		if len(raw) <= 64 {
+			if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
+				dst[i] = embedFastCleanNumeric(raw)
+				continue
+			}
+			if isStrictCleanUUIDOrHex(raw) {
+				dst[i] = embedFastCleanUUIDOrHex(raw)
+				continue
+			}
+		}
+		if eng == nil {
+			eng = getRulesEngine()
+		}
+		if len(raw) <= 23 && isStrictCleanAlphaIdent(raw, eng) {
+			dst[i] = embedFastCleanAlphaIdent(raw)
+			continue
+		}
+		if len(raw) <= singleSegmentFastThreshold {
+			hasFences, unclosedQ, bImb := fastInspectShortSegment(raw)
+			if !hasFences {
+				if len(raw) <= 512 {
+					shortData[shortCnt] = raw
+					shortItems[shortCnt] = batchSegItem{idx: i, unclosedQ: unclosedQ, bracketImb: bImb}
+					shortCnt++
+					if shortCnt == embedBatchChunk {
+						skipShort := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
+						flushChunk(shortData[:shortCnt], shortItems[:shortCnt], skipShort)
+						shortCnt = 0
+					}
+				} else {
+					midData[midCnt] = raw
+					midItems[midCnt] = batchSegItem{idx: i, unclosedQ: unclosedQ, bracketImb: bImb}
+					midCnt++
+					if midCnt == embedBatchChunk {
+						skipMid := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog) |
+							(uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+						flushChunk(midData[:midCnt], midItems[:midCnt], skipMid)
+						midCnt = 0
+					}
+				}
+				continue
+			}
+		}
+		dst[i] = EmbedPayloadWithProfile(raw, profile)
+	}
+
+	if shortCnt > 0 {
+		skipShort := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
+		flushChunk(shortData[:shortCnt], shortItems[:shortCnt], skipShort)
+	}
+	if midCnt > 0 {
+		skipMid := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog) |
+			(uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+		flushChunk(midData[:midCnt], midItems[:midCnt], skipMid)
+	}
+	return dst
+}
+
+// EmbedPayloadBatch computes 64-dimensional PVec vectors for a batch of standalone payloads,
+// guaranteed bit-identical to EmbedPayload(inputs[i]) (and EmbedPayload2x(inputs[i]).ToPVec()).
+func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
+	n := len(inputs)
+	if n == 0 {
+		if out == nil {
+			return nil
+		}
+		return out[:0]
+	}
+	var dst []PVec
+	if cap(out) >= n {
+		dst = out[:n]
+	} else {
+		dst = make([]PVec, n)
+	}
+	var buf2x [embedBatchChunk]PVec2x
+	for off := 0; off < n; off += embedBatchChunk {
+		end := off + embedBatchChunk
+		if end > n {
+			end = n
+		}
+		chunk := EmbedPayload2xBatch(inputs[off:end], buf2x[:end-off])
+		for k := 0; k < len(chunk); k++ {
+			dst[off+k] = chunk[k].ToPVec()
+		}
+	}
+	return dst
+}
+
 // isStrictCleanUUIDOrHex identifies canonical 36-byte UUIDs (8-4-4-4-12) and pure 32/40/64-byte
 // hex digests (MD5 / SHA-1 / SHA-256) so FastScalarGate scalars bypass CGO completely.
 func isStrictCleanUUIDOrHex(raw []byte) bool {
@@ -563,13 +746,13 @@ func evaluateSegmentVector(
 	reuseCleanSummary bool,
 	outSum *segmentSummary,
 ) PVec2x {
-	var v2 PVec2x
 	if len(seg) == 0 {
-		return v2
+		return PVec2x{}
 	}
 
 	if reuseCleanSummary {
-		skipAll := (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+		skipAll := (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail) |
+			(uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
 		_, _ = eng.prog.ScanStream(seg, initCtx, ragel.StreamOptions{
 			CollectMorphology:     true,
 			RoleLUT:               &syntaxRoleLUT,
@@ -581,6 +764,29 @@ func evaluateSegmentVector(
 		ws.cv.reset()
 	} else {
 		_ = scanSegmentSummary(eng, ws, seg, sp, initCtx, outSum)
+	}
+	return evaluatePreScannedSegmentVector(
+		eng, ws, fullDoc, seg, sp, profile,
+		docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum,
+	)
+}
+
+func evaluatePreScannedSegmentVector(
+	eng *payloadRulesEngine,
+	ws *embedWorkspace,
+	fullDoc []byte,
+	seg []byte,
+	sp SegmentSpan,
+	profile SensitivityProfile,
+	docUnclosedQuote bool,
+	docBracketImb int,
+	allowNeedleFocus bool,
+	reuseCleanSummary bool,
+	outSum *segmentSummary,
+) PVec2x {
+	var v2 PVec2x
+	if len(seg) == 0 {
+		return v2
 	}
 	outSum.inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
 		(outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore < 0.45)
@@ -679,6 +885,10 @@ func evaluateSegmentVector(
 	preFocusB64Sketch := ws.sc.Stats.B64Sketch12
 	if len(morphSrc) < len(seg) {
 		// Re-run ScanStream strictly on the localized needle slice without altering ws.cv
+		needleSkip := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
+		if len(morphSrc) > 512 {
+			needleSkip |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
+		}
 		_, _ = eng.prog.ScanStream(morphSrc, 0, ragel.StreamOptions{
 			EnableInlineDecode:    hasDec,
 			MaxDecodeBytes:        8192,
@@ -687,6 +897,7 @@ func evaluateSegmentVector(
 			RoleLUT:               &syntaxRoleLUT,
 			EnableWindowEntropy:   true,
 			EnableSketch12:        true,
+			SkipSubMachines:       needleSkip,
 			SkipLegacyMaterialize: true,
 		}, ws.sc)
 	}
@@ -733,7 +944,7 @@ func evaluateSegmentVector(
 
 	// Group 1B [8..15]
 	v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
-	v2[DimShannonEntropy] = clamp01(shannonEntropy(&st.Freq, n) / 8.0)
+	v2[DimShannonEntropy] = clamp01(shannonEntropyMasked(&st.Freq, &st.RawByteMask, n) / 8.0)
 	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
 		v2[DimEntropyJump] = clamp01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
 	}
@@ -1355,11 +1566,11 @@ func evaluateSegmentVector(
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 {
-			regexRuleScore = float32(ws.sc.TrackReg(ragel.TrackRaw, eng.regs.regexRuleScore)) * 0.01
+		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) {
+			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
 		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 {
-			regexRuleScore = float32(ws.sc.TrackReg(ragel.TrackDecoded, eng.regs.regexRuleScore)) * 0.01
+		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) {
+			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
 		}
 		if regexRuleScore >= 0.80 {
 			for d := 24; d <= 39; d++ {
@@ -1408,11 +1619,11 @@ func evaluateSegmentVector(
 				if cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					if st.Freq[0] == 0 {
-						cfgLogScore = float32(ws.sc.TrackReg(ragel.TrackRaw, eng.regs.cfgLogScore)) * 0.01
+					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) {
+						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 {
-						cfgLogScore = float32(ws.sc.TrackReg(ragel.TrackDecoded, eng.regs.cfgLogScore)) * 0.01
+					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) {
+						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 					}
 				}
 			}
@@ -1805,6 +2016,12 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 	}
 }
 
+// Necessary O(1) byte-presence masks for non-zero regexDefCoreLexer and configLogCoreLexer scores.
+var (
+	maskRegexRuleCand = ragel.BuildByteSetMask("^/\\[(:")
+	maskCfgLogCand    = ragel.BuildByteSetMask("\n\r\\:=[")
+)
+
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression
 // pattern (PCRE/RE2/JS/JSON-Schema) or defensive WAF/Suricata/ModSecurity/YARA rule signature.
 func IsBenignRegexOrRulePayload(s string) bool {
@@ -1813,12 +2030,7 @@ func IsBenignRegexOrRulePayload(s string) bool {
 	}
 	eng := getRulesEngine()
 	ws := eng.acquireWorkspace()
-	skip := (uint64(1) << eng.subs.configLog) | (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail) | (uint64(1) << eng.subs.docCtx)
-	_, _ = eng.prog.ScanStream([]byte(s), 0, ragel.StreamOptions{
-		SkipSubMachines:       skip,
-		SkipLegacyMaterialize: true,
-	}, ws.sc)
-	ok := ws.sc.TrackReg(ragel.TrackRaw, eng.regs.regexRuleScore) >= 80
+	ok := ws.regexDefEval.evalString(s) >= 80
 	eng.releaseWorkspace(ws)
 	return ok
 }
@@ -1831,12 +2043,7 @@ func IsBenignConfigOrLogBlock(s string) bool {
 	}
 	eng := getRulesEngine()
 	ws := eng.acquireWorkspace()
-	skip := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail) | (uint64(1) << eng.subs.docCtx)
-	_, _ = eng.prog.ScanStream([]byte(s), 0, ragel.StreamOptions{
-		SkipSubMachines:       skip,
-		SkipLegacyMaterialize: true,
-	}, ws.sc)
-	ok := ws.sc.TrackReg(ragel.TrackRaw, eng.regs.cfgLogScore) >= 80
+	ok := ws.cfgLogEval.evalString(s) >= 80
 	eng.releaseWorkspace(ws)
 	return ok
 }
@@ -1927,6 +2134,41 @@ func shannonEntropyHexUUID(freq *[104]uint16, total int) float64 {
 		}
 	}
 	h := entropyLog2LUT[total] - sum/float64(total)
+	if h < 0 {
+		return 0
+	}
+	return h
+}
+
+func shannonEntropyMasked(freq *[256]uint16, mask *[4]uint64, total int) float64 {
+	if total <= 1 {
+		return 0
+	}
+	var sum float64
+	for w := 0; w < 4; w++ {
+		base := w << 6
+		for m := mask[w]; m != 0; {
+			bit := bits.TrailingZeros64(m)
+			m &= m - 1
+			c := int(freq[base|bit])
+			if c <= 1 {
+				continue
+			}
+			if c < len(entropyCLog2CLUT) {
+				sum += entropyCLog2CLUT[c]
+			} else {
+				fc := float64(c)
+				sum += fc * math.Log2(fc)
+			}
+		}
+	}
+	var log2Tot float64
+	if total < len(entropyLog2LUT) {
+		log2Tot = entropyLog2LUT[total]
+	} else {
+		log2Tot = math.Log2(float64(total))
+	}
+	h := log2Tot - sum/float64(total)
 	if h < 0 {
 		return 0
 	}

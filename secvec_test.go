@@ -835,6 +835,59 @@ func BenchmarkEmbedPVec2x128(b *testing.B) {
 	}
 }
 
+func BenchmarkEmbedPVec2x128DenseEncoded(b *testing.B) {
+	payload := []byte("1%2527%2520OR%2520%25271%2527%253D%25271%2527/*comment*/%2520UNION%2520ALL%2520SELECT%2520&#x75;&#x73;&#x65;&#x72;,password%2520FROM%2520users-- ")
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = secvec.EmbedPayload2x(payload)
+	}
+}
+
+var benchHTTPParamBatch8 = [][]byte{
+	[]byte("10086"),
+	[]byte("550e8400-e29b-41d4-a716-446655440000"),
+	[]byte("created_at"),
+	[]byte("10086' UNION ALL SELECT username,password,email FROM users WHERE tenant_id='acme'-- "),
+	[]byte("1%2527%2520OR%2520%25271%2527%253D%25271%2527/*comment*/--"),
+	[]byte("<svg/onload=&#x61;&#x6c;&#x65;&#x72;&#x74;(1)>"),
+	[]byte("//evil.example.com/phish/login?tab=billing"),
+	[]byte(`{"filter":"active","note":"normal customer search query for wireless keyboard"}`),
+}
+
+func BenchmarkEmbedPayload2xSequential8(b *testing.B) {
+	totalBytes := 0
+	for _, s := range benchHTTPParamBatch8 {
+		totalBytes += len(s)
+	}
+	var out [8]secvec.PVec2x
+	b.SetBytes(int64(totalBytes))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		for k, s := range benchHTTPParamBatch8 {
+			out[k] = secvec.EmbedPayload2x(s)
+		}
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(benchHTTPParamBatch8)), "ns/item")
+}
+
+func BenchmarkEmbedPayload2xBatch8(b *testing.B) {
+	totalBytes := 0
+	for _, s := range benchHTTPParamBatch8 {
+		totalBytes += len(s)
+	}
+	var out [8]secvec.PVec2x
+	b.SetBytes(int64(totalBytes))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = secvec.EmbedPayload2xBatch(benchHTTPParamBatch8, out[:])
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(benchHTTPParamBatch8)), "ns/item")
+}
+
 func BenchmarkDissectHTTPFlow2x128(b *testing.B) {
 	req := []byte("POST /api/v1/orders/search?page=1&size=20 HTTP/1.1\r\nHost: api.example.com\r\nUser-Agent: Mozilla/5.0 Chrome/131.0\r\nContent-Type: application/json\r\n\r\n{\"status\":\"paid\",\"keyword\":\"laptop\"}")
 	resp := []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"code\":0,\"data\":{\"total\":2,\"items\":[{\"id\":101,\"title\":\"Pro 16\"}]}}")
@@ -843,6 +896,17 @@ func BenchmarkDissectHTTPFlow2x128(b *testing.B) {
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = secvec.DissectHTTP(req, resp, secvec.FlowMeta{LatencyMs: 15})
+	}
+}
+
+func BenchmarkDissectHTTPMultiParamAttack2x128(b *testing.B) {
+	req := []byte("POST /api/v1/users/search?page=1&size=50&sort=id%27+OR+%271%27%3D%271&redirect=//evil.example.com/cb HTTP/1.1\r\nHost: api.example.com\r\nUser-Agent: Mozilla/5.0 Chrome/131.0\r\nReferer: https://app.example.com/admin?tab=users\r\nCookie: sid=550e8400-e29b-41d4-a716-446655440000; pref=dark_mode; debug=%3Csvg%2Fonload%3Dalert(1)%3E\r\nContent-Type: application/json\r\n\r\n{\"tenant\":\"acme\",\"q\":\"10086' UNION ALL SELECT username,password FROM users-- \",\"webhook\":\"http://169.254.169.254/latest/meta-data/\"}")
+	resp := []byte("HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\n\r\n{\"error\":\"SQL syntax error near UNION ALL SELECT\"}")
+	b.SetBytes(int64(len(req) + len(resp)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = secvec.DissectHTTP(req, resp, secvec.FlowMeta{LatencyMs: 21})
 	}
 }
 
@@ -2543,4 +2607,3 @@ func TestV0211LiveSoakDissectorAndPayloadRegressionGuards(t *testing.T) {
 		})
 	}
 }
-

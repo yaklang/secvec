@@ -39,7 +39,7 @@ type segSplitInfo struct {
 //   - For longer payloads (.min.js bundles, source files, large JSONs, 20KB+ Markdown/HTML articles):
 //     1. Priority 1: isolates ``` / ~~~ / <pre>...</pre> code fences and \n\n prose paragraphs;
 //     2. Priority 2: tracks single/double/template quotes & bracket depth, cutting after
-//        statement/element boundaries (';', '},', '};', ']\n', '\n', ',') near target ~2048B (hard max 4096B).
+//     statement/element boundaries (';', '},', '};', ']\n', '\n', ',') near target ~2048B (hard max 4096B).
 func SplitSegments(raw []byte, maxSegBytes int) []SegmentSpan {
 	if len(raw) == 0 {
 		return nil
@@ -526,7 +526,7 @@ func startsWithMarkupEscapeSpan(raw []byte, lo, hi int) bool {
 		sliceHasPrefixASCII(s, "${jndi:")
 }
 
-// isProseContraction returns true when raw[idx] == '\'' is an English contraction/possessive
+// isProseContraction returns true when raw[idx] == '\” is an English contraction/possessive
 // (e.g. don't, user's, it's, we'll) rather than a code string literal opener.
 func isProseContraction(raw []byte, idx int) bool {
 	if idx <= 0 || idx+1 >= len(raw) {
@@ -571,9 +571,12 @@ func findSafeHardCut(raw []byte, segStart, pos, totalLen int) int {
 }
 
 var (
-	segQuoteSkipLUT   [256]bool
-	segPlainSkipLUT   [256]bool
-	segFastInspectLUT [256]bool
+	segQuoteSkipLUT      [256]bool
+	segPlainSkipLUT      [256]bool
+	segFastInspectLUT    [256]bool
+	segFastQuoteSkipLUT  [256]bool
+	segFastLineCSkipLUT  [256]bool
+	segFastBlockCSkipLUT [256]bool
 )
 
 func init() {
@@ -594,6 +597,15 @@ func init() {
 		default:
 			segFastInspectLUT[i] = true
 		}
+		if c != '\\' && c != '\'' && c != '"' && c != '`' && c != '~' && c != '<' {
+			segFastQuoteSkipLUT[i] = true
+		}
+		if c != '\n' && c != '`' && c != '~' && c != '<' {
+			segFastLineCSkipLUT[i] = true
+		}
+		if c != '*' && c != '`' && c != '~' && c != '<' {
+			segFastBlockCSkipLUT[i] = true
+		}
 	}
 }
 
@@ -607,7 +619,34 @@ func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, br
 
 	for i := 0; i < n; {
 		if !inLineC && !inBlockC && !inS && !inD && !inBT {
+			for i+4 <= n && segFastInspectLUT[raw[i]] && segFastInspectLUT[raw[i+1]] && segFastInspectLUT[raw[i+2]] && segFastInspectLUT[raw[i+3]] {
+				i += 4
+			}
 			for i < n && segFastInspectLUT[raw[i]] {
+				i++
+			}
+			if i >= n {
+				break
+			}
+		} else if (inS || inD || inBT) && !esc {
+			for i+4 <= n && segFastQuoteSkipLUT[raw[i]] && segFastQuoteSkipLUT[raw[i+1]] && segFastQuoteSkipLUT[raw[i+2]] && segFastQuoteSkipLUT[raw[i+3]] {
+				i += 4
+			}
+			for i < n && segFastQuoteSkipLUT[raw[i]] {
+				i++
+			}
+			if i >= n {
+				break
+			}
+		} else if inLineC {
+			for i < n && segFastLineCSkipLUT[raw[i]] {
+				i++
+			}
+			if i >= n {
+				break
+			}
+		} else if inBlockC {
+			for i < n && segFastBlockCSkipLUT[raw[i]] {
 				i++
 			}
 			if i >= n {
@@ -712,4 +751,3 @@ func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, br
 	}
 	return false, inS || inD || inBT, imb + rD + sD + cD
 }
-

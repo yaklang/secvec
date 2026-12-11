@@ -110,7 +110,13 @@ func (c *configLogTrackState) Reset() {
 	c.hasJSONEsc = false
 }
 
-func (c *configLogTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
+func (c *configLogTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
+	return false
+}
+
+func (c *configLogTrackState) EOFOnly() bool { return true }
+
+func (c *configLogTrackState) stepByte(b byte) bool {
 	if c.dead {
 		return false
 	}
@@ -185,11 +191,10 @@ func (c *configLogTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
 	return true
 }
 
-func (c *configLogTrackState) OnEOF(ctx *ragel.ActionCtx) {
+func (c *configLogTrackState) finishScore() int32 {
 	if c.dead || (c.sawHigh && c.utf8State != 0) {
-		return
+		return 0
 	}
-	r := &c.spec.regs
 	sc := c.rawLexer.eval()
 	if c.unescLive && c.hasJSONEsc && sc < 80 && c.rawN <= 4096 {
 		if c.escPend {
@@ -199,8 +204,38 @@ func (c *configLogTrackState) OnEOF(ctx *ragel.ActionCtx) {
 			sc = usc
 		}
 	}
-	if sc > 0 {
-		ctx.SetRegMax(r.cfgLogScore, sc)
+	return sc
+}
+
+func (c *configLogTrackState) evalBytes(buf []byte) int32 {
+	if len(buf) < 24 {
+		return 0
+	}
+	c.Reset()
+	for i := 0; i < len(buf); i++ {
+		if !c.stepByte(buf[i]) {
+			return 0
+		}
+	}
+	return c.finishScore()
+}
+
+func (c *configLogTrackState) evalString(s string) int32 {
+	if len(s) < 24 {
+		return 0
+	}
+	c.Reset()
+	for i := 0; i < len(s); i++ {
+		if !c.stepByte(s[i]) {
+			return 0
+		}
+	}
+	return c.finishScore()
+}
+
+func (c *configLogTrackState) OnEOF(ctx *ragel.ActionCtx) {
+	if sc := c.evalBytes(ctx.TrackBytes()); sc > 0 {
+		ctx.SetRegMax(c.spec.regs.cfgLogScore, sc)
 	}
 }
 
@@ -234,35 +269,35 @@ type configLogCoreLexer struct {
 	lastNonWSByte byte
 
 	// Line accumulation
-	totalLines      int
-	activeLines     int
-	badLines        int
-	logLines        int
-	cfgLines        int
-	spaceDirLines   int
-	kvSummaryLines  int
-	tableRows       int
-	hasTableHeader  bool
-	curlyDepth      int
+	totalLines     int
+	activeLines    int
+	badLines       int
+	logLines       int
+	cfgLines       int
+	spaceDirLines  int
+	kvSummaryLines int
+	tableRows      int
+	hasTableHeader bool
+	curlyDepth     int
 
-	curLineLen int
-	curLineBuf [300]byte
-	lineTailLast byte
-	lineAC     uint16
-	lineMask64 uint32
-	lineMask48 uint32
-	lineMaskAll uint32
-	linePlusCnt  int
-	linePipeCnt  int
-	lineDashCnt  int
-	lineSpaceCnt int
-	lineEqPos    int
-	lineAmpSeen  bool
-	lineColonPos int
+	curLineLen       int
+	curLineBuf       [300]byte
+	lineTailLast     byte
+	lineAC           uint16
+	lineMask64       uint32
+	lineMask48       uint32
+	lineMaskAll      uint32
+	linePlusCnt      int
+	linePipeCnt      int
+	lineDashCnt      int
+	lineSpaceCnt     int
+	lineEqPos        int
+	lineAmpSeen      bool
+	lineColonPos     int
 	lineColonAfter15 bool
-	lineInGap    bool
-	lineMultiGap int
-	lineLowerSeen bool
+	lineInGap        bool
+	lineMultiGap     int
+	lineLowerSeen    bool
 }
 
 func (l *configLogCoreLexer) reset(maxLen int) {

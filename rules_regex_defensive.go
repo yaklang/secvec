@@ -164,7 +164,13 @@ func (rs *regexDefTrackState) Reset() {
 	rs.hasJSONEsc = false
 }
 
-func (rs *regexDefTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
+func (rs *regexDefTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
+	return false
+}
+
+func (rs *regexDefTrackState) EOFOnly() bool { return true }
+
+func (rs *regexDefTrackState) stepByte(b byte) bool {
 	if rs.dead {
 		return false
 	}
@@ -232,11 +238,10 @@ func (rs *regexDefTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
 	return true
 }
 
-func (rs *regexDefTrackState) OnEOF(ctx *ragel.ActionCtx) {
+func (rs *regexDefTrackState) finishScore() int32 {
 	if rs.dead || (rs.sawHigh && rs.utf8State != 0) {
-		return
+		return 0
 	}
-	r := &rs.spec.regs
 	sc := rs.rawLexer.eval()
 	if rs.unescLive && rs.hasJSONEsc && sc < 80 {
 		if rs.escPend {
@@ -246,8 +251,38 @@ func (rs *regexDefTrackState) OnEOF(ctx *ragel.ActionCtx) {
 			sc = usc
 		}
 	}
-	if sc > 0 {
-		ctx.SetRegMax(r.regexRuleScore, sc)
+	return sc
+}
+
+func (rs *regexDefTrackState) evalBytes(buf []byte) int32 {
+	if len(buf) < 4 {
+		return 0
+	}
+	rs.Reset()
+	for i := 0; i < len(buf); i++ {
+		if !rs.stepByte(buf[i]) {
+			return 0
+		}
+	}
+	return rs.finishScore()
+}
+
+func (rs *regexDefTrackState) evalString(s string) int32 {
+	if len(s) < 4 {
+		return 0
+	}
+	rs.Reset()
+	for i := 0; i < len(s); i++ {
+		if !rs.stepByte(s[i]) {
+			return 0
+		}
+	}
+	return rs.finishScore()
+}
+
+func (rs *regexDefTrackState) OnEOF(ctx *ragel.ActionCtx) {
+	if sc := rs.evalBytes(ctx.TrackBytes()); sc > 0 {
+		ctx.SetRegMax(rs.spec.regs.regexRuleScore, sc)
 	}
 }
 
@@ -592,6 +627,9 @@ func (l *regexDefCoreLexer) stepTrimmed(b byte) {
 	}
 	if b == ':' && l.yamlColonPos < 0 {
 		l.yamlColonPos = idx
+	}
+	if idx == 18 && !l.yamlDead && l.yamlActiveLines == 0 && l.yamlColonPos < 0 && l.headBuf[0] != '#' && l.headBuf[0] != '-' {
+		l.yamlDead = true
 	}
 
 	if !l.suriDead || !l.secDead {

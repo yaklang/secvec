@@ -287,32 +287,36 @@ func EmbedPayloadWithProfile(raw []byte, profile SensitivityProfile) PVec2x {
 			var sum segmentSummary
 			v2 := evaluateSegmentVector(eng, ws, raw, raw, spans[0], 0, profile, splitInfo.unclosedQ, splitInfo.bracketImb, true, false, &sum)
 			eng.releaseWorkspace(ws)
-			effAtk := sum.unfencedAtkScore
-			if profile == SensitivityStrict || (sum.unfencedProseByte < 48 && sum.fencedAtkScore > effAtk && profile != SensitivityCodeAndDocSafe) {
-				effAtk = sum.strictAtkScore
-			}
-			genre := classifySingleGenre(&v2, effAtk)
-			if genre != "attack" && profile != SensitivityStrict {
-				switch genre {
-				case "minified_js", "source_code", "tech_article":
-					dampBenignDocumentPrimitives(&v2)
-				case "prose":
-					hasStructAnomaly := v2[DimQuoteImbalance] >= 0.40 || v2[DimCommentNullSignal] >= 0.30 ||
-						v2[DimBracketNesting] >= 0.28 || v2[DimSymbolDensity] >= 0.11 || maxVecPrimitive(&v2) >= 0.35
-					if effAtk < 0.25 && !hasStructAnomaly && !sum.hardExploit && (sum.unfencedProseByte >= 64 || sum.docArticleSignal >= 0.38) {
-						dampBenignDocumentPrimitives(&v2)
-						if v2[Dim2xSuppressProse] < 0.90 {
-							v2[Dim2xSuppressProse] = 0.90
-						}
-					}
-				}
-			}
+			finalizeSingleSegmentGenre(&v2, &sum, profile)
 			return v2
 		}
 		eng.releaseWorkspace(ws)
 	}
 	rep := analyzeDocumentInternal(raw, profile, false, DefaultTopNFindings)
 	return rep.AggregatedVec
+}
+
+func finalizeSingleSegmentGenre(v2 *PVec2x, sum *segmentSummary, profile SensitivityProfile) {
+	effAtk := sum.unfencedAtkScore
+	if profile == SensitivityStrict || (sum.unfencedProseByte < 48 && sum.fencedAtkScore > effAtk && profile != SensitivityCodeAndDocSafe) {
+		effAtk = sum.strictAtkScore
+	}
+	genre := classifySingleGenre(v2, effAtk)
+	if genre != "attack" && profile != SensitivityStrict {
+		switch genre {
+		case "minified_js", "source_code", "tech_article":
+			dampBenignDocumentPrimitives(v2)
+		case "prose":
+			hasStructAnomaly := v2[DimQuoteImbalance] >= 0.40 || v2[DimCommentNullSignal] >= 0.30 ||
+				v2[DimBracketNesting] >= 0.28 || v2[DimSymbolDensity] >= 0.11 || maxVecPrimitive(v2) >= 0.35
+			if effAtk < 0.25 && !hasStructAnomaly && !sum.hardExploit && (sum.unfencedProseByte >= 64 || sum.docArticleSignal >= 0.38) {
+				dampBenignDocumentPrimitives(v2)
+				if v2[Dim2xSuppressProse] < 0.90 {
+					v2[Dim2xSuppressProse] = 0.90
+				}
+			}
+		}
+	}
 }
 
 func hasLongIdenticalByteRun(raw []byte, minRun int) bool {
@@ -1330,6 +1334,29 @@ func scanSegmentWithOpts(
 	opts ragel.StreamOptions,
 	out *segmentSummary,
 ) (endCtx ragel.ContextFlag, opHits int) {
+	if len(seg) == 0 {
+		*out = segmentSummary{
+			span:            sp,
+			dominantChainID: -1,
+			needleRelFrom:   -1,
+			needleRelTo:     -1,
+		}
+		return initCtx, 0
+	}
+
+	endCtx, _ = eng.prog.ScanStream(seg, initCtx, opts, ws.sc)
+	opHits = summarizePreScannedSegment(eng, ws, seg, sp, initCtx, out)
+	return endCtx, opHits
+}
+
+func summarizePreScannedSegment(
+	eng *payloadRulesEngine,
+	ws *embedWorkspace,
+	seg []byte,
+	sp SegmentSpan,
+	initCtx ragel.ContextFlag,
+	out *segmentSummary,
+) int {
 	*out = segmentSummary{
 		span:            sp,
 		dominantChainID: -1,
@@ -1337,10 +1364,8 @@ func scanSegmentWithOpts(
 		needleRelTo:     -1,
 	}
 	if len(seg) == 0 {
-		return initCtx, 0
+		return 0
 	}
-
-	endCtx, _ = eng.prog.ScanStream(seg, initCtx, opts, ws.sc)
 	ws.cv.syncFromStats(&ws.sc.Stats)
 	out.trimLen = ws.sc.Stats.RawTrim.TrimLen
 
@@ -1350,17 +1375,17 @@ func scanSegmentWithOpts(
 	out.hasEnc = hasDec || hasB64
 
 	populateGenreSignalsFromScratch(eng, ws.sc, seg, out)
-	opHits = maxScratchCatSum(ws.sc)
+	opHits := maxScratchCatSum(ws.sc)
 
 	javaMagic := ws.sc.HasFlag(eng.flags.javaSerMagic)
 	if !hasAnyChainActivity(ws.sc, eng.prog.NumChains(), hasDec, hasB64) && !javaMagic {
 		out.zeroChainHits = true
 		applyZeroHitFallbackSignals(eng, ws, seg, sp, initCtx, hasDec, hasHigh, false, out)
-		return endCtx, opHits
+		return opHits
 	}
 
 	summarizeAttackChains(eng, ws, seg, sp, initCtx, hasDec, hasB64, hasHigh, javaMagic, out)
-	return endCtx, opHits
+	return opHits
 }
 
 // evalStreamedSegment evaluates one L1-cache-resident segment in a single Ragel ScanStream pass.
@@ -1410,7 +1435,7 @@ func evalStreamedSegment(
 // scanSegmentSummary runs a single-pass Ragel ScanStream on seg with full morphology,
 // window entropy, and 12-d sketch accumulation ready for evaluateSegmentVector.
 func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte, sp SegmentSpan, initCtx ragel.ContextFlag, out *segmentSummary) ragel.ContextFlag {
-	var skipSubs uint64
+	skipSubs := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
 	if len(seg) > 512 {
 		skipSubs |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
 	}
@@ -2043,12 +2068,10 @@ func hasSmuggledInlineDocExploit(sc *ragel.Scratch, subs *payloadSubIDs, seg []b
 	if sHi-sLo < 6 {
 		return false
 	}
-	rawDC := sc.TrackSubState(ragel.TrackRaw, subs.docCtx)
-	if rawDC == nil {
+	if sc.TrackSubState(ragel.TrackRaw, subs.docCtx) == nil {
 		return false
 	}
-	dc := rawDC.(*docContextTrackState)
-	mask := dc.querySpanMask(sLo, sHi)
+	mask := evalDocSpanMask(seg[sLo:sHi])
 	hasFlag := func(bit uint8) bool { return (mask & (uint16(1) << bit)) != 0 }
 
 	var hasQuote, hasPHPSub, hasShellDelims5, hasSSTIExpr bool
@@ -2151,11 +2174,10 @@ func hasBenignHTMLContainerBeforeTag(sc *ragel.Scratch, subs *payloadSubIDs, seg
 	if openLt < 0 {
 		return false
 	}
-	// Check the remainder of the segment up to the end of the child tag (or +160B) via pre-recorded TrackRaw spans
+	// Check the remainder of the segment up to the end of the child tag (or +160B) via docSpanAC
 	tailEnd := minInt(len(seg), e+160)
-	if rawDC := sc.TrackSubState(ragel.TrackRaw, subs.docCtx); rawDC != nil {
-		dc := rawDC.(*docContextTrackState)
-		if (dc.querySpanMask(s+2, tailEnd) & (1 << mpBitHTMLChildSink)) != 0 {
+	if sc.TrackSubState(ragel.TrackRaw, subs.docCtx) != nil {
+		if (evalDocSpanMask(seg[s+2:tailEnd]) & (1 << mpBitHTMLChildSink)) != 0 {
 			return false
 		}
 	}
@@ -2249,9 +2271,8 @@ func hasBenignClosedTagBeforeSink(sc *ragel.Scratch, subs *payloadSubIDs, seg []
 			}
 		}
 	}
-	if rawDC := sc.TrackSubState(ragel.TrackRaw, subs.docCtx); rawDC != nil {
-		dc := rawDC.(*docContextTrackState)
-		if (dc.querySpanMask(s, s+gt+1) & (1 << mpBitHTMLOpenTagSink)) != 0 {
+	if sc.TrackSubState(ragel.TrackRaw, subs.docCtx) != nil {
+		if (evalDocSpanMask(seg[s:s+gt+1]) & (1 << mpBitHTMLOpenTagSink)) != 0 {
 			return false
 		}
 	}

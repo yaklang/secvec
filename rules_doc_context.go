@@ -31,22 +31,94 @@ const (
 	mpBitHTMLOpenTagSink
 )
 
-type docSpanHit struct {
-	start uint16
-	end   uint16
-	bit   uint8
+const (
+	relWinBitSens = 0
+	relWinBitExt  = 1
+	relWinBit3Dot = 2
+)
+
+var (
+	docSpanAC          *miniMaskAC
+	docXMLScriptSinkAC *miniMaskAC
+	docFuzztagAC       *miniMaskAC
+	docRelWinAC        *miniMaskAC
+)
+
+func init() {
+	var spanPats []miniMaskACPat
+	addSpan := func(bit uint8, lits ...string) {
+		for _, s := range lits {
+			spanPats = append(spanPats, miniMaskACPat{int(bit), s})
+		}
+	}
+	addSpan(mpBitScriptTag, "<script", "<svg", "<img", "<iframe")
+	addSpan(mpBitXSSSink, "alert(", "onerror=", "onload=", "javascript:", "fetch(")
+	addSpan(mpBitJNDI, "${jndi:")
+	addSpan(mpBitColonSlashSlash, "://")
+	addSpan(mpBitPHPOpen, "<?php")
+	addSpan(mpBitUnion, "union")
+	addSpan(mpBitSelect, "select")
+	addSpan(mpBitDoubleDash, "--")
+	addSpan(mpBitSQLTautOrSleep, "or 1=1", "or '1'='1", "sleep(", "select ")
+	addSpan(mpBitUnixCmd, "/bin/sh", "/bin/bash", "/etc/passwd", "cat ", "whoami")
+	addSpan(mpBitDoubleBrace, "{{")
+	addSpan(mpBitHTMLChildSink, "<script", "javascript:", "vbscript:", "srcdoc=", "alert(", "confirm(", "prompt(")
+	addSpan(mpBitHTMLOpenTagSink, "javascript:", "srcdoc=", "data:text/html")
+	docSpanAC = newMiniMaskAC(spanPats)
+
+	docXMLScriptSinkAC = newMiniMaskAC([]miniMaskACPat{
+		{0, "alert("},
+		{0, "javascript:"},
+		{0, "confirm("},
+	})
+
+	var fuzzPats []miniMaskACPat
+	for _, s := range []string{
+		"__", "(\"", "('",
+		"config", "self", "request", "lipsum", "cycler", "joiner", "namespace",
+		"popen", "runtime", "processbuilder", "constructor", "|attr", "freemarker",
+		"exec(", "system(", "java.", "os.", "settings", "application",
+		"hex_decode", "base64_decode", "passthru", "shell_exec",
+	} {
+		fuzzPats = append(fuzzPats, miniMaskACPat{0, s})
+	}
+	docFuzztagAC = newMiniMaskAC(fuzzPats)
+
+	var relPats []miniMaskACPat
+	for _, s := range []string{
+		"etc/", "proc/", "var/", "root/", "win.ini", "boot.ini", "system32",
+		"web.xml", "web.config", "wp-config", "web-inf", "meta-inf",
+		"id_rsa", "authorized_keys", ".env", ".git/",
+		"application.properties", "application.yml",
+		"passwd", "shadow", "hosts", "cmdline", "environ",
+		"%00", "%2e", "..;",
+	} {
+		relPats = append(relPats, miniMaskACPat{relWinBitSens, s})
+	}
+	for _, s := range []string{
+		".md", ".png", ".jpg", ".svg", ".webp", ".gif", ".go", ".yak",
+		".js", ".ts", ".py", ".java", ".json", ".yaml", ".yml",
+	} {
+		relPats = append(relPats, miniMaskACPat{relWinBitExt, s})
+	}
+	relPats = append(relPats, miniMaskACPat{relWinBit3Dot, "../../.."})
+	docRelWinAC = newMiniMaskAC(relPats)
+}
+
+func evalDocSpanMask(sub []byte) uint16 {
+	var st uint16
+	var mask uint64
+	for i := 0; i < len(sub); i++ {
+		var o0 uint64
+		st, o0, _ = docSpanAC.step(st, sub[i])
+		mask |= o0
+	}
+	return uint16(mask)
 }
 
 type relSensWin struct {
 	start int
 	end   int
-}
-
-type relCJKWin struct {
-	start   int
-	end     int
-	sawExt  bool
-	saw3Dot bool
 }
 
 type docContextTrackState struct {
@@ -55,91 +127,150 @@ type docContextTrackState struct {
 	// Encoded CRLF header synthesis start position on TrackDecoded
 	crlfHdrStart int
 
-	// XML <ns:script ...> window
-	xmlScriptWinStart int
-	xmlScriptWinEnd   int
+	// XML <ns:script ...> bounded windows
+	xmlScriptWins   [4]relSensWin
+	xmlScriptWinCnt int
 
-	// {{ ... }} brace & fuzztag tracking
-	inDoubleBrace bool
+	// {{ ... }} brace & fuzztag tracking (lazily scanned from firstBraceOff at OnEOF)
+	hasDoubleBrace bool
+	firstBraceOff  int
 
 	// ../ relative path chain tracking & bounded ahead windows
 	lastDotDotEnd    int
 	dotDotChainStart int
 	relSensWins      [8]relSensWin
 	relSensWinCnt    int
-	relCJKWins       [8]relCJKWin
+	relCJKWins       [8]relSensWin
 	relCJKWinCnt     int
-
-	// Bounded span hits recorded once per track for inline-backtick / HTML container guards
-	spanHits     [128]docSpanHit
-	spanHitCount int
-	spanOverflow bool
 }
 
 func (d *docContextTrackState) Reset() {
 	d.crlfHdrStart = -1
-	d.xmlScriptWinStart = 0
-	d.xmlScriptWinEnd = 0
-	d.inDoubleBrace = false
+	d.xmlScriptWinCnt = 0
+	d.hasDoubleBrace = false
+	d.firstBraceOff = 0
 	d.lastDotDotEnd = -1
 	d.dotDotChainStart = 0
 	d.relSensWinCnt = 0
 	d.relCJKWinCnt = 0
-	d.spanHitCount = 0
-	d.spanOverflow = false
 }
 
 func (d *docContextTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
-	// Return false immediately so activeSubMask is cleared on byte 0 (0.00 ns/byte interior overhead).
-	// OnMatch callbacks mutate d directly via ctx.TrackState(subs.docCtx), and subEnteredMask keeps OnEOF active!
 	return false
 }
 
+func (d *docContextTrackState) EOFOnly() bool { return true }
+
 func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
-	f := &d.spec.flags
-	if d.inDoubleBrace {
-		ctx.SetFlag(f.unclosedDoubleBrace)
+	if d.xmlScriptWinCnt == 0 && !d.hasDoubleBrace && d.relSensWinCnt == 0 && d.relCJKWinCnt == 0 {
+		return
 	}
+	f := &d.spec.flags
+	buf := ctx.TrackBytes()
+	n := len(buf)
+
+	for i := 0; i < d.xmlScriptWinCnt; i++ {
+		w := d.xmlScriptWins[i]
+		lo, hi := w.start, w.end
+		if lo < 0 {
+			lo = 0
+		}
+		if hi > n {
+			hi = n
+		}
+		var st uint16
+		hit := false
+		for k := lo; k < hi; k++ {
+			var o0 uint64
+			st, o0, _ = docXMLScriptSinkAC.step(st, buf[k])
+			if o0 != 0 {
+				ctx.SetFlag(f.xmlNsScriptSink)
+				hit = true
+				break
+			}
+		}
+		if hit {
+			break
+		}
+	}
+
+	if d.hasDoubleBrace && d.firstBraceOff < n {
+		inBrace := false
+		var st uint16
+		sub := buf[d.firstBraceOff:]
+		for k := 0; k < len(sub); k++ {
+			b := sub[k]
+			if k > 0 {
+				if sub[k-1] == '{' && b == '{' {
+					inBrace = true
+				} else if sub[k-1] == '}' && b == '}' {
+					inBrace = false
+				}
+			}
+			var o0 uint64
+			st, o0, _ = docFuzztagAC.step(st, b)
+			if o0 != 0 && inBrace {
+				ctx.SetFlag(f.fuzztagBadInside)
+			}
+		}
+		if inBrace {
+			ctx.SetFlag(f.unclosedDoubleBrace)
+		}
+	}
+
+	invalidAt := n + 1
+	if !ctx.HasFlag(f.relPathInvalid) {
+		for i := 0; i < d.relSensWinCnt; i++ {
+			w := d.relSensWins[i]
+			lo, hi := w.start, w.end
+			if lo < 0 {
+				lo = 0
+			}
+			if hi > n {
+				hi = n
+			}
+			var st uint16
+			for k := lo; k < hi; k++ {
+				var o0 uint64
+				st, o0, _ = docRelWinAC.step(st, buf[k])
+				if (o0 & (1 << relWinBitSens)) != 0 {
+					ctx.SetFlag(f.relPathInvalid)
+					if k+1 < invalidAt {
+						invalidAt = k + 1
+					}
+					break
+				}
+			}
+		}
+	}
+
 	for i := 0; i < d.relCJKWinCnt; i++ {
-		w := &d.relCJKWins[i]
-		if !w.sawExt {
-			if w.saw3Dot {
+		w := d.relCJKWins[i]
+		if w.start >= invalidAt {
+			continue
+		}
+		lo, hi := w.start, w.end
+		if lo < 0 {
+			lo = 0
+		}
+		if hi > n {
+			hi = n
+		}
+		var st uint16
+		var mask uint64
+		for k := lo; k < hi; k++ {
+			var o0 uint64
+			st, o0, _ = docRelWinAC.step(st, buf[k])
+			mask |= o0
+		}
+		if (mask & (1 << relWinBitExt)) == 0 {
+			if (mask & (1 << relWinBit3Dot)) != 0 {
 				ctx.SetFlag(f.relPathInvalid)
 			} else {
 				ctx.SetFlag(f.relNeedsCJK24)
 			}
 		}
 	}
-}
-
-func (d *docContextTrackState) recordSpanHit(bit uint8, mf, mt int) {
-	if mf < 0 || mt > 0xffff {
-		return
-	}
-	if d.spanHitCount >= len(d.spanHits) {
-		d.spanOverflow = true
-		return
-	}
-	d.spanHits[d.spanHitCount] = docSpanHit{
-		start: uint16(mf),
-		end:   uint16(mt),
-		bit:   bit,
-	}
-	d.spanHitCount++
-}
-
-func (d *docContextTrackState) querySpanMask(lo, hi int) uint16 {
-	if d.spanOverflow {
-		return 0xffff
-	}
-	var mask uint16
-	for i := 0; i < d.spanHitCount; i++ {
-		h := d.spanHits[i]
-		if int(h.start) >= lo && int(h.end) <= hi {
-			mask |= uint16(1) << h.bit
-		}
-	}
-	return mask
 }
 
 func (m *docContextModule) Register(b *ragel.Builder) {
@@ -239,7 +370,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		"n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
 	)
 
-	// 3. XML <ns:script ...> casual window + sink trigger (replaces scanning track slice)
+	// 3. XML <ns:script ...> bounded window (evaluated lazily at OnEOF via docXMLScriptSinkAC)
 	b.OnMatch(b.LitI(":script"), func(ctx *ragel.ActionCtx) {
 		if ctx.HasFlag(f.xmlNsScriptSink) {
 			return
@@ -264,9 +395,11 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 					wStart := ctx.MatchEnd() + j
 					wEnd := wStart + 140
 					dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-					if wEnd > dc.xmlScriptWinEnd {
-						dc.xmlScriptWinStart = wStart
-						dc.xmlScriptWinEnd = wEnd
+					if dc.xmlScriptWinCnt < len(dc.xmlScriptWins) {
+						dc.xmlScriptWins[dc.xmlScriptWinCnt] = relSensWin{start: wStart, end: wEnd}
+						dc.xmlScriptWinCnt++
+					} else {
+						dc.xmlScriptWins[len(dc.xmlScriptWins)-1] = relSensWin{start: wStart, end: wEnd}
 					}
 				}
 				return
@@ -277,42 +410,21 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 			k--
 		}
 	})
-	b.OnMatch(ciLitGroupNoGate(b, "alert(", "javascript:", "confirm("), func(ctx *ragel.ActionCtx) {
-		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-		if dc.xmlScriptWinEnd > 0 && ctx.MatchStart() >= dc.xmlScriptWinStart && ctx.MatchEnd() <= dc.xmlScriptWinEnd {
-			ctx.SetFlag(f.xmlNsScriptSink)
-		}
-	})
 
-	// 4. Causal {{ ... }} & fuzztag checks
+	// 4. Causal {{ ... }} & fuzztag checks (evaluated lazily from firstBraceOff at OnEOF via docFuzztagAC)
 	b.OnMatch(b.Lit("{{"), func(ctx *ragel.ActionCtx) {
 		ctx.SetFlag(f.doubleBraceOpen)
 		if ctx.MatchStart() == 0 || (ctx.PrevByte() != '=' && ctx.PrevByte() != '$') {
 			ctx.SetFlag(f.nonPropDoubleBrace)
 		}
 		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-		dc.inDoubleBrace = true
-	})
-	b.OnMatch(b.Lit("}}"), func(ctx *ragel.ActionCtx) {
-		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-		dc.inDoubleBrace = false
-	})
-	b.OnMatch(ragel.Alt(
-		b.Lit("__"), b.Lit("(\""), b.Lit("('"),
-		ciLitGroupNoGate(b,
-			"config", "self", "request", "lipsum", "cycler", "joiner", "namespace",
-			"popen", "runtime", "processbuilder", "constructor", "|attr", "freemarker",
-			"exec(", "system(", "java.", "os.", "settings", "application",
-			"hex_decode", "base64_decode", "passthru", "shell_exec",
-		),
-	), func(ctx *ragel.ActionCtx) {
-		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-		if dc.inDoubleBrace {
-			ctx.SetFlag(f.fuzztagBadInside)
+		if !dc.hasDoubleBrace {
+			dc.hasDoubleBrace = true
+			dc.firstBraceOff = ctx.MatchStart()
 		}
 	})
 
-	// 5. Causal ../ benign relative path vs sensitive target / CJK24 windows
+	// 5. Causal ../ benign relative path vs sensitive target / CJK24 windows (evaluated at OnEOF via docRelWinAC)
 	b.OnMatch(b.Lit("../"), func(ctx *ragel.ActionCtx) {
 		ctx.SetFlag(f.hasDotDotSlash)
 		if ctx.HasFlag(f.relPathInvalid) {
@@ -351,78 +463,15 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		}
 		if prev == ' ' || prev == ':' || prev >= 0x80 {
 			if dc.relCJKWinCnt < len(dc.relCJKWins) {
-				dc.relCJKWins[dc.relCJKWinCnt] = relCJKWin{start: mf, end: mf + 56}
+				dc.relCJKWins[dc.relCJKWinCnt] = relSensWin{start: mf, end: mf + 56}
 				dc.relCJKWinCnt++
 			}
 			return
 		}
 		ctx.SetFlag(f.relPathInvalid)
 	})
-	b.OnMatch(ciLitGroupNoGate(b,
-		"etc/", "proc/", "var/", "root/", "win.ini", "boot.ini", "system32",
-		"web.xml", "web.config", "wp-config", "web-inf", "meta-inf",
-		"id_rsa", "authorized_keys", ".env", ".git/",
-		"application.properties", "application.yml",
-		"passwd", "shadow", "hosts", "cmdline", "environ",
-		"%00", "%2e", "..;",
-	), func(ctx *ragel.ActionCtx) {
-		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-		ms, me := ctx.MatchStart(), ctx.MatchEnd()
-		for i := 0; i < dc.relSensWinCnt; i++ {
-			w := dc.relSensWins[i]
-			if ms >= w.start && me <= w.end {
-				ctx.SetFlag(f.relPathInvalid)
-				return
-			}
-		}
-	})
-	b.OnMatch(ciLitGroupNoGate(b,
-		".md", ".png", ".jpg", ".svg", ".webp", ".gif", ".go", ".yak",
-		".js", ".ts", ".py", ".java", ".json", ".yaml", ".yml",
-	), func(ctx *ragel.ActionCtx) {
-		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-		ms, me := ctx.MatchStart(), ctx.MatchEnd()
-		for i := 0; i < dc.relCJKWinCnt; i++ {
-			if ms >= dc.relCJKWins[i].start && me <= dc.relCJKWins[i].end {
-				dc.relCJKWins[i].sawExt = true
-			}
-		}
-	})
-	b.OnMatch(b.Lit("../../.."), func(ctx *ragel.ActionCtx) {
-		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-		ms, me := ctx.MatchStart(), ctx.MatchEnd()
-		for i := 0; i < dc.relCJKWinCnt; i++ {
-			if ms >= dc.relCJKWins[i].start && me <= dc.relCJKWins[i].end {
-				dc.relCJKWins[i].saw3Dot = true
-			}
-		}
-	})
 
-	// 6. Causal multi-part inline backtick tokens & HTML child/open-tag XSS sink spans (RawTrack only!)
-	regRawSpan := func(bit uint8, e ragel.Expr) {
-		b.OnMatch(e, func(ctx *ragel.ActionCtx) {
-			if ctx.Track() != ragel.TrackRaw {
-				return
-			}
-			dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-			dc.recordSpanHit(bit, ctx.MatchStart(), ctx.MatchEnd())
-		})
-	}
-	regRawSpan(mpBitScriptTag, ciLitGroupNoGate(b, "<script", "<svg", "<img", "<iframe"))
-	regRawSpan(mpBitXSSSink, ciLitGroupNoGate(b, "alert(", "onerror=", "onload=", "javascript:", "fetch("))
-	regRawSpan(mpBitJNDI, b.LitI("${jndi:"))
-	regRawSpan(mpBitColonSlashSlash, b.Lit("://"))
-	regRawSpan(mpBitPHPOpen, b.LitI("<?php"))
-	regRawSpan(mpBitUnion, b.LitI("union"))
-	regRawSpan(mpBitSelect, b.LitI("select"))
-	regRawSpan(mpBitDoubleDash, b.Lit("--"))
-	regRawSpan(mpBitSQLTautOrSleep, ciLitGroupNoGate(b, "or 1=1", "or '1'='1", "sleep(", "select "))
-	regRawSpan(mpBitUnixCmd, ciLitGroupNoGate(b, "/bin/sh", "/bin/bash", "/etc/passwd", "cat ", "whoami"))
-	regRawSpan(mpBitDoubleBrace, b.Lit("{{"))
-	regRawSpan(mpBitHTMLChildSink, ciLitGroupNoGate(b, "<script", "javascript:", "vbscript:", "srcdoc=", "alert(", "confirm(", "prompt("))
-	regRawSpan(mpBitHTMLOpenTagSink, ciLitGroupNoGate(b, "javascript:", "srcdoc=", "data:text/html"))
-
-	// 7. Inline HTML tag attribute on*= event detector (bounded <=125B lookbehind, zero track slice rescan)
+	// 6. Inline HTML tag attribute on*= event detector (bounded <=125B lookbehind, zero track slice rescan)
 	b.OnMatch(b.Re(`[\x00-\x20/'"]on[a-z]{3,18}[ \t]*=`, minirehs.FlagCaseless), func(ctx *ragel.ActionCtx) {
 		if ctx.HasFlag(f.inlineTagOnEvent) {
 			return
@@ -486,10 +535,10 @@ type shortShellTailTrackState struct {
 func (s *shortShellTailTrackState) Reset() {}
 
 func (s *shortShellTailTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
-	// Return false immediately so activeSubMask clears on byte 0 (0.00 ns/byte interior overhead).
-	// OnEOF inspects the trimmed tail only when the track ends in literal "\n" or "\r" and <= 64B.
 	return false
 }
+
+func (s *shortShellTailTrackState) EOFOnly() bool { return true }
 
 func (s *shortShellTailTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	tb := ctx.TrackBytes()
