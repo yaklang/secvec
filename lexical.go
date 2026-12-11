@@ -24,8 +24,8 @@ func (f *lexicalFeatures) collect(raw []byte) {
 	if len(raw) < 3 {
 		return
 	}
-	stride := 1 + (len(raw)-3)/96
-	for i := 0; i <= len(raw)-3; i += stride {
+	last := len(raw) - 3
+	addPos := func(i int) {
 		gram := uint64(1)
 		for n := 0; n < 5 && n < len(raw)-i; n++ {
 			b := asciiLowerLUT[raw[i+n]]
@@ -42,6 +42,19 @@ func (f *lexicalFeatures) collect(raw []byte) {
 				f.n++
 			}
 		}
+	}
+	if last < 96 {
+		for i := 0; i <= last; i++ {
+			addPos(i)
+		}
+		return
+	}
+	for k := 0; k < 32; k++ {
+		addPos(k * 2)
+	}
+	stride := 1 + (last-64)/64
+	for i, k := 64, 0; i <= last && k < 64; i, k = i+stride, k+1 {
+		addPos(i)
 	}
 }
 
@@ -76,6 +89,20 @@ func (q *quantizedLexical) ProjectResidualLogits(raw []byte, logits []float32) {
 // the temperature-scaled logits. Untrained incremental classes use prototypes.
 func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto, out []float64, neuralClasses int) float32 {
 	gate, gain := m.lexicalGate(raw, maxSim)
+	prefixScale := float32(1)
+	if m.dampLexical && len(raw) == DimPVec {
+		var prim float32
+		for d, v := range raw {
+			if (d >= DimPrimSQLDML && d <= DimPrimPromptInj) || d == DimReconScannerSignal {
+				prim = max(prim, v)
+			}
+		}
+		if prim < 0.35 {
+			prefixScale = 0.08
+		} else {
+			prefixScale = 0.18
+		}
+	}
 	var residual [64]float32
 	if len(payload) > 0 && m.lexical != nil {
 		// Built-in projector is monomorphic and can keep its outputs on stack.
@@ -87,9 +114,14 @@ func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto,
 	}
 	var lexicalAttack float32
 	for c, v := range residual[:neuralClasses] {
-		if v > 0 && m.Classes[c].Meta.IsAttack && m.Classes[c].TrainedMLP {
-			residual[c] *= gain
+		if !m.Classes[c].TrainedMLP {
+			continue
+		}
+		if v > 0 && m.Classes[c].Meta.IsAttack {
+			residual[c] = v * gain
 			lexicalAttack = max(lexicalAttack, residual[c])
+		} else {
+			residual[c] = v * prefixScale
 		}
 	}
 	high := math.Inf(-1)
@@ -119,21 +151,30 @@ func addCustomResidual(projector LexicalResidualProjector, raw []byte, out *[64]
 }
 
 func (m *Model) lexicalGate(raw []float32, maxSim float32) (float64, float32) {
-	var prim, supp float32
+	var prim, supp, codeSupp float32
 	for d, v := range raw {
 		switch {
 		case (d >= DimPrimSQLDML && d <= DimPrimPromptInj) || d == DimReconScannerSignal || (d >= Dim2xSubSQLiUnionStack && d <= Dim2xFormatProtoAnomaly) || (d >= Dim2xMultiPrimConfirm && d <= Dim2xSubURLAuthorityRisk):
 			prim = max(prim, v)
-		case d == DimCrawlerBotSignal || d == DimBenignConfigSysSignal || (d >= Dim2xSuppressProse && d <= Dim2xSuppressCleanStruct):
+		case d == DimCrawlerBotSignal || d == DimBenignConfigSysSignal || (d >= Dim2xSuppressMinifiedJS && d <= Dim2xSuppressArticleHTML):
+			supp = max(supp, v)
+			codeSupp = max(codeSupp, v)
+		case d == Dim2xSuppressProse || d == Dim2xSuppressSafeURI || d == Dim2xSuppressCleanStruct:
 			supp = max(supp, v)
 		}
 	}
 	gate := 0.5 + 0.45*sigmoid64(2*float64(prim+supp-maxSim))
 	gain := float32(1)
+	prefixScale := float32(1)
 	if m.dampLexical {
-		gain -= min(float32(1), max(float32(0), (supp-0.45)/0.40))
-		if len(raw) == DimPVec && prim < 0.35 {
-			gain *= 0.20
+		gain -= min(float32(1), max(float32(0), (codeSupp-0.45)/0.40))
+		if len(raw) == DimPVec {
+			if prim < 0.35 {
+				prefixScale = 0.08
+			} else {
+				prefixScale = 0.18
+			}
+			gain *= prefixScale
 		}
 	}
 	return gate, gain

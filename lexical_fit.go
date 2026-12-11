@@ -5,7 +5,7 @@ import (
 	"math"
 )
 
-const lexicalL1, lexicalGroup = 0.20, 0.35
+const lexicalL1, lexicalGroup, lexicalRidge = 0.045, 0.080, 0.050
 
 type signedBucket struct {
 	id    uint16
@@ -83,9 +83,33 @@ func fitLexicalResidual(m *Model, samples []Sample, ids map[string]int) (*quanti
 		}
 		w := float64(s.lossWeight())
 		if s.IsHardNegative && !attack[y] {
-			w *= 3.25
+			w *= 3.5
+			if s.LexicalOnly {
+				w *= 3.0
+			}
 		}
 		rows = append(rows, lexicalFitRow{features, prob, y, w, gate, float64(gain), 1 / math.Sqrt(float64(f.n))})
+		// Suppressor-dropout augmentation for multi-hundred-byte BenignCodeJS (.min.js / source files):
+		// teaches the whole-file lexical head to recognize authentic JS bundles & source modules even when
+		// single-segment outlier extraction clears Dim2xSuppressMinifiedJS / Dim2xSuppressSourceCode.
+		if !attack[y] && len(s.RawPayload) >= 512 && d >= DimPVec2x &&
+			raw[Dim2xSuppressMinifiedJS] >= 0.72 {
+			var drop PVec4x
+			copy(drop[:d], raw[:d])
+			for k := Dim2xSuppressProse; k <= Dim2xSuppressCleanStruct; k++ {
+				drop[k] = 0
+			}
+			drop[Dim2xMultiPrimConfirm] = 0.85
+			drop[DimPrimCmdShellMeta] = max(drop[DimPrimCmdShellMeta], 0.85)
+			drop[Dim2xSubCMDiUnix] = max(drop[Dim2xSubCMDiUnix], 0.80)
+			dProb := make([]float64, n)
+			dPred := base.predictPosterior(drop[:d], s.RawPayload, false, true, dProb)
+			dGate, dGain := base.lexicalGate(drop[:d], dPred.ProtoSimilarity)
+			for c := range dProb {
+				dProb[c] = math.Log(dProb[c])
+			}
+			rows = append(rows, lexicalFitRow{features, dProb, y, 1.15, dGate, float64(dGain), 1 / math.Sqrt(float64(f.n))})
+		}
 	}
 	if len(rows) == 0 {
 		return nil, errors.New("secvec: lexical training needs raw payload samples")
@@ -94,7 +118,7 @@ func fitLexicalResidual(m *Model, samples []Sample, ids map[string]int) (*quanti
 	proposal := make([]float64, len(weights))
 	grad, curv := make([]float64, len(weights)), make([]float64, len(weights))
 	trial := make([]float64, len(weights))
-	for iter := 0; iter < 3; iter++ {
+	for iter := 0; iter < 8; iter++ {
 		clear(grad)
 		clear(curv)
 		old := lexicalObjective(rows, weights, attack, trained, grad, curv)
@@ -185,7 +209,7 @@ func lexicalObjective(rows []lexicalFitRow, w []float64, attack, trained []bool,
 			loss += lexicalL1 * math.Abs(v)
 			square += v * v
 		}
-		loss += 0.5*square + lexicalGroup*math.Sqrt(square)
+		loss += 0.5*lexicalRidge*square + lexicalGroup*math.Sqrt(square)
 	}
 	return loss
 }
@@ -199,7 +223,7 @@ func lexicalNewtonBucket(w, g, h, dst []float64) {
 		a := h[c]*v + g[c]
 		z[c] = math.Copysign(max(0., math.Abs(a)-lexicalL1), a)
 		sq += z[c] * z[c]
-		maxD = max(maxD, h[c]+1)
+		maxD = max(maxD, h[c]+lexicalRidge)
 	}
 	norm := math.Sqrt(sq)
 	if norm <= lexicalGroup {
@@ -211,7 +235,7 @@ func lexicalNewtonBucket(w, g, h, dst []float64) {
 		t := (lo + hi) * 0.5
 		var n2 float64
 		for c, v := range z[:len(w)] {
-			a := t * v / (h[c] + 1 + t)
+			a := t * v / (h[c] + lexicalRidge + t)
 			n2 += a * a
 		}
 		if n2 > lexicalGroup*lexicalGroup {
@@ -221,6 +245,6 @@ func lexicalNewtonBucket(w, g, h, dst []float64) {
 		}
 	}
 	for c := range dst {
-		dst[c] = z[c] / (h[c] + 1 + hi)
+		dst[c] = z[c] / (h[c] + lexicalRidge + hi)
 	}
 }

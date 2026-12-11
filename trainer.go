@@ -12,6 +12,7 @@ import (
 // For backward compatibility, setting Vec (64d) without VecSlice is supported.
 type Sample struct {
 	RawPayload     []byte    `json:"-"` // Optional source bytes for the lexical residual.
+	LexicalOnly    bool      `json:"-"` // Excluded from vector prototypes/neural/trees; used in lexical & bias calibration.
 	Vec            PVec      `json:"vec"`
 	VecSlice       []float32 `json:"vec_slice,omitempty"`
 	Label          string    `json:"label"`
@@ -315,8 +316,14 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 	// 1. Group adapted vectors by class
 	byLabel := make(map[string][][]float32)
 	metaMap := make(map[string]ClassMeta)
+	vecSamples := make([]Sample, 0, len(samples))
 	for i := range samples {
-		s := &samples[i]
+		if !samples[i].LexicalOnly {
+			vecSamples = append(vecSamples, samples[i])
+		}
+	}
+	for i := range vecSamples {
+		s := &vecSamples[i]
 		if s.Label == "" {
 			continue
 		}
@@ -379,9 +386,9 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 			for ci := range jobs {
 				l := labels[ci]
 				vecs := byLabel[l]
-				maxK := computeAdaptiveMaxPrototypes(len(vecs), len(samples), cfg)
+				maxK := computeAdaptiveMaxPrototypes(len(vecs), len(vecSamples), cfg)
 				protos := buildAdaptivePrototypesSlice(vecs, D, maxK, cfg.ProtoSplitMinCos, cfg.ProtoMergeCosSim, cfg.ProtoMinClusterSize, cfg.Seed+uint64(ci*97))
-				if cfg.AnchorTeacher != nil && cfg.AnchorTeacher.effectiveDim() == D {
+				if cfg.AnchorTeacher != nil && cfg.AnchorTeacher.effectiveDim() == D && (!cfg.UseLogitFusion || isAttackClass[ci]) {
 					protos = mergeUncoveredAnchorPrototypes(protos, cfg.AnchorTeacher, l, maxK)
 				}
 				classes[ci] = ClassEntry{
@@ -412,13 +419,13 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 	// 4. Train Neural Head (v3 Paper-Grade Cross+ResSiLU+SubCenter ArcFace + Oblivious GBDT, or v2 Matryoshka MLP) & calibrate temperature
 	if cfg.HiddenDim > 0 {
 		if cfg.UseDeepV3 && numC <= 64 {
-			v3, treeV3, optTemp := trainDeepV3(samples, labels, labelToID, isAttackClass, numC, cfg)
+			v3, treeV3, optTemp := trainDeepV3(vecSamples, labels, labelToID, isAttackClass, numC, cfg)
 			m.Version = "3.0"
 			m.DeepV3 = v3
 			m.TreeV3 = treeV3
 			m.MLPTemp = optTemp
 		} else {
-			mlp, optTemp := trainMatryoshkaFocalMLP(samples, labelToID, isAttackClass, numC, cfg)
+			mlp, optTemp := trainMatryoshkaFocalMLP(vecSamples, labelToID, isAttackClass, numC, cfg)
 			m.MLP = mlp
 			m.MLPTemp = optTemp
 		}

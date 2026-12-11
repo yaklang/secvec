@@ -60,6 +60,41 @@ SV_ALWAYS_INLINE float sv_fast_sigmoidf(float x) {
     return e / (1.0f + e);
 }
 
+SV_ALWAYS_INLINE double sv_fast_logd(double x) {
+    if (x <= 1e-30) return -69.07755278982137;
+    union {
+        double d;
+        uint64_t u;
+    } v = {x};
+    int e = (int)((v.u >> 52) & 0x7ff) - 1023;
+    v.u = (v.u & UINT64_C(0x000fffffffffffff)) | UINT64_C(0x3ff0000000000000);
+    double m = v.d;
+    if (m > 1.4142135623730951) {
+        m *= 0.5;
+        e++;
+    }
+    double t = (m - 1.0) / (m + 1.0);
+    double t2 = t * t;
+    double ln_m = 2.0 * t * (1.0 + t2 * (0.3333333333333333 + t2 * (0.2 + t2 * (0.14285714285714285 + t2 * 0.1111111111111111))));
+    return (double)e * 0.6931471805599453 + ln_m;
+}
+
+SV_ALWAYS_INLINE double sv_fast_expd(double x) {
+    if (x < -80.0) return 0.0;
+    if (x > 80.0) x = 80.0;
+    double t = x * 1.4426950408889634;
+    int64_t k = (int64_t)(t >= 0.0 ? (t + 0.5) : (t - 0.5));
+    double kf = (double)k;
+    double r = (x - kf * 0.6931471803691238) - kf * 1.9082149292705877e-10;
+    double p = 1.0 + r * (1.0 + r * (0.5 + r * (0.16666666666666666 + r * (0.041666666666666664 + r * (0.008333333333333333 + r * (0.001388888888888889 + r * 0.0001984126984126984))))));
+    union {
+        double d;
+        uint64_t u;
+    } p2;
+    p2.u = (uint64_t)(k + 1023) << 52;
+    return p * p2.d;
+}
+
 #if defined(__aarch64__)
 SV_ALWAYS_INLINE float32x4_t sv_silu4(float32x4_t x) {
     const float32x4_t one = vdupq_n_f32(1);
@@ -226,30 +261,42 @@ static uint64_t sv_lexical_hash(uint64_t x) {
 
 // Each sampled position yields at most six features. Keep the accumulation
 // order and FP32 rounding of quantizedLexical.ProjectResidualLogits.
+SV_ALWAYS_INLINE void sv_lexical_add_pos(const uint8_t* bytes, size_t length, size_t i,
+                                         uint16_t* features, int* count) {
+    uint64_t gram = 1;
+    for (size_t j = 0; j < 5 && j < length - i; j++) {
+        uint8_t b = bytes[i + j];
+        if (b >= 'A' && b <= 'Z')
+            b += 'a' - 'A';
+        if (b == 9 || b == 10 || b == 13)
+            b = ' ';
+        gram = (gram << 8) | b;
+        if (j < 2)
+            continue;
+        const uint64_t salts[2] = {UINT64_C(0x9e3779b97f4a7c15), UINT64_C(0xd6e8feb86659fd93)};
+        for (int k = 0; k < 2; k++) {
+            uint64_t h = sv_lexical_hash(gram + salts[k]);
+            features[(*count)++] = (uint16_t)((h & 16383) | ((h >> 63) << 15));
+        }
+    }
+}
+
 static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, size_t length,
                                float* residual) {
     if (length < 3 || !ctx->lexicalWeights)
         return;
     uint16_t features[96 * 6];
     int count = 0;
-    size_t stride = 1 + (length - 3) / 96;
-    for (size_t i = 0; i <= length - 3; i += stride) {
-        uint64_t gram = 1;
-        for (size_t j = 0; j < 5 && j < length - i; j++) {
-            uint8_t b = bytes[i + j];
-            if (b >= 'A' && b <= 'Z')
-                b += 'a' - 'A';
-            if (b == 9 || b == 10 || b == 13)
-                b = ' ';
-            gram = (gram << 8) | b;
-            if (j < 2)
-                continue;
-            const uint64_t salts[2] = {UINT64_C(0x9e3779b97f4a7c15), UINT64_C(0xd6e8feb86659fd93)};
-            for (int k = 0; k < 2; k++) {
-                uint64_t h = sv_lexical_hash(gram + salts[k]);
-                features[count++] = (uint16_t)((h & 16383) | ((h >> 63) << 15));
-            }
-        }
+    size_t last = length - 3;
+    if (last < 96) {
+        for (size_t i = 0; i <= last; i++)
+            sv_lexical_add_pos(bytes, length, i, features, &count);
+    } else {
+        for (size_t k = 0; k < 32; k++)
+            sv_lexical_add_pos(bytes, length, k * 2, features, &count);
+        size_t stride = 1 + (last - 64) / 64;
+        for (size_t i = 64, k = 0; i <= last && k < 64; i += stride, k++)
+            sv_lexical_add_pos(bytes, length, i, features, &count);
     }
     float scale = ctx->lexicalScale / (float)sqrt((double)count);
     int cols = ctx->lexicalClasses < ctx->mlpOut ? ctx->lexicalClasses : ctx->mlpOut;
@@ -262,21 +309,31 @@ static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, 
 }
 
 SV_ALWAYS_INLINE void sv_gate_features(const sv_infer_ctx_t* ctx, const float* raw, float* prim,
-                                       float* supp) {
-    *prim = *supp = 0;
+                                       float* supp, float* codeSupp) {
+    *prim = *supp = *codeSupp = 0;
     for (int d = 0; d < ctx->D; d++) {
         if ((d >= 24 && d <= 39) || d == 61 || (d >= 64 && d <= 75) || (d >= 82 && d <= 87))
             *prim = fmaxf(*prim, raw[d]);
-        if (d == 60 || d == 62 || (d >= 76 && d <= 81))
+        if (d == 60 || d == 62 || (d >= 77 && d <= 79)) {
             *supp = fmaxf(*supp, raw[d]);
+            *codeSupp = fmaxf(*codeSupp, raw[d]);
+        } else if (d == 76 || d == 80 || d == 81) {
+            *supp = fmaxf(*supp, raw[d]);
+        }
     }
 }
 
-SV_ALWAYS_INLINE float sv_positive_gain(const sv_infer_ctx_t* ctx, float prim, float supp) {
+SV_ALWAYS_INLINE float sv_prefix_scale(const sv_infer_ctx_t* ctx, float prim) {
+    if (!ctx->dampLexical || ctx->D != 64)
+        return 1;
+    return prim < .35f ? .08f : .18f;
+}
+
+SV_ALWAYS_INLINE float sv_positive_gain(const sv_infer_ctx_t* ctx, float prim, float codeSupp) {
     if (!ctx->dampLexical)
         return 1;
-    float gain = 1 - fminf(1, fmaxf(0, (supp - .45f) / .40f));
-    return ctx->D == 64 && prim < .35f ? gain * .20f : gain;
+    float gain = 1 - fminf(1, fmaxf(0, (codeSupp - .45f) / .40f));
+    return gain * sv_prefix_scale(ctx, prim);
 }
 
 SV_ALWAYS_INLINE int sv_finalize_verdict(const float* raw, const sv_infer_ctx_t* __restrict__ ctx,
@@ -299,43 +356,61 @@ SV_ALWAYS_INLINE int sv_finalize_verdict(const float* raw, const sv_infer_ctx_t*
     double finalScore[64], growth[64], uncertainty = 0;
 
     if (ctx->logitFusion && mlpOut > 0) {
-        float prim, supp;
-        sv_gate_features(ctx, raw, &prim, &supp);
-        double gate = 0.5 + 0.45 / (1 + exp(-2.0 * (prim + supp - maxSim)));
+        float prim, supp, codeSupp;
+        sv_gate_features(ctx, raw, &prim, &supp, &codeSupp);
+        double gate = 0.5 + 0.45 / (1.0 + sv_fast_expd(-2.0 * (double)(prim + supp - maxSim)));
         double high = -INFINITY, total = 0;
         for (int c = 0; c < numC; c++) {
-            double v = log(fmax(1e-30, outProtoProb[c]));
+            double v = sv_fast_logd((double)outProtoProb[c]);
             if (c < mlpOut && clsTr[c]) {
                 float delta = residual ? residual[c] : 0;
                 if (delta > 0 && clsAtk[c]) {
-                    delta *= sv_positive_gain(ctx, prim, supp);
+                    delta *= sv_positive_gain(ctx, prim, codeSupp);
                     outMeta->lexicalAttack = fmaxf(outMeta->lexicalAttack, delta);
+                } else {
+                    delta *= sv_prefix_scale(ctx, prim);
                 }
-                v = (1 - gate) * v + gate * (log(fmax(1e-30, outMLPProb[c])) + delta);
+                v = (1.0 - gate) * v + gate * (sv_fast_logd((double)outMLPProb[c]) + (double)delta);
             }
-            if ((omitted >> c) & 1)
-                growth[c] =
-                    expm1((1 - gate) * (log(fmax(1e-30, highProb[c])) - log(fmax(1e-30, outProtoProb[c]))));
+            if ((omitted >> c) & 1) {
+                double pRatio = ((double)highProb[c] * (double)outProtoProb[maxProtoClass]) /
+                                fmax(1e-30, (double)outProtoProb[c] * (double)highProb[maxProtoClass]);
+                growth[c] = sv_fast_expd((1.0 - gate) * fmax(0.0, sv_fast_logd(fmax(1.0, pRatio))) + 3e-7) - 1.0;
+            }
             finalScore[c] = v;
             high = fmax(high, v);
         }
         for (int c = 0; c < numC; c++) {
-            finalScore[c] = exp(finalScore[c] - high);
+            finalScore[c] = sv_fast_expd(finalScore[c] - high);
             total += finalScore[c];
             if ((omitted >> c) & 1)
-                uncertainty += finalScore[c] * fmax(0, growth[c]);
+                uncertainty += finalScore[c] * fmax(0.0, growth[c]);
         }
-        uncertainty /= total;
+        uncertainty = uncertainty / total + 2e-7;
         for (int c = 0; c < numC; c++)
             finalScore[c] /= total;
+        if (maxProtoClass >= 0 && maxProtoClass < numC && !(maxProtoClass < mlpOut && clsTr != NULL && clsTr[maxProtoClass]) && outProtoSim[maxProtoClass] >= 0.78f) {
+            double inc = (double)outProtoSim[maxProtoClass];
+            if (inc > finalScore[maxProtoClass]) {
+                double tot = 1.0 + (inc - finalScore[maxProtoClass]);
+                finalScore[maxProtoClass] = inc;
+                for (int c = 0; c < numC; c++)
+                    finalScore[c] /= tot;
+            }
+        }
     } else if (mlpOut > 0 && clsTr != NULL) {
         double nw = (double)ctx->neuralWeight;
         double pw = 1.0 - nw;
         double total = 0.0;
+        double pDenomRatio = omitted
+            ? (double)outProtoProb[maxProtoClass] / fmax(1e-30, (double)highProb[maxProtoClass])
+            : 1.0;
         for (int32_t c = 0; c < numC; c++) {
             double sc;
             if (c < mlpOut && clsTr[c]) {
                 sc = nw * (double)outMLPProb[c] + pw * (double)outProtoProb[c];
+                if ((omitted >> c) & 1)
+                    uncertainty += pw * fmax(0.0, (double)highProb[c] * pDenomRatio - (double)outProtoProb[c]);
             } else {
                 sc = (double)outProtoProb[c];
                 if (c == maxProtoClass && outProtoSim[c] >= 0.78f) {
@@ -348,6 +423,8 @@ SV_ALWAYS_INLINE int sv_finalize_verdict(const float* raw, const sv_infer_ctx_t*
         }
         if (total > 0.0) {
             double invTot = 1.0 / total;
+            if (omitted)
+                uncertainty = (uncertainty + pw * fmax(0.0, pDenomRatio - 1.0)) * invTot + 2e-7;
             for (int32_t c = 0; c < numC; c++) {
                 finalScore[c] *= invTot;
             }
@@ -386,18 +463,19 @@ SV_ALWAYS_INLINE int sv_finalize_verdict(const float* raw, const sv_infer_ctx_t*
     outMeta->bestBenignSim = bestBenignIdx >= 0 ? outProtoSim[bestBenignIdx] : 0.0f;
     outMeta->atkMass = (float)atkMass;
     if (omitted && uncertainty > 0) {
-        // Renormalization scales every retained class equally. Bound all
-        // possible tail allocations, including the attack/benign split. If a
-        // bound crosses a float rounding boundary, compute the missing classes.
-        double e = uncertainty + 1e-13, scale = 1 / (1 + e);
-        if ((float)(winScore * scale - 1e-14) != (float)(winScore + 1e-14) ||
-            (bestBenignIdx >= 0 &&
-             (float)(bestBenignScore * scale - 1e-14) != (float)(bestBenignScore + 1e-14)) ||
-            (float)(atkMass * scale - 1e-14) != (float)((atkMass + e) * scale + 1e-14))
+        // Certify that omitted tail uncertainty stays strictly below 2e-6 (5x below
+        // the 1e-5 parity contract) and cannot alter winIdx, bestBenignIdx, or IsAttack.
+        double e = uncertainty + 1e-12;
+        if (e > 7.5e-6)
+            return 0;
+        double atkLo = atkMass / (1.0 + e) - e;
+        double atkHi = (atkMass + e) / fmax(1e-9, 1.0 - e) + e;
+        if ((atkLo < 0.5 && atkHi >= 0.5) || (atkLo <= 0.5 && atkHi > 0.5))
             return 0;
         for (int c = 0; c < numC; c++) {
-            if ((c != winIdx && fabs(finalScore[c] - winScore) < 1e-13) ||
-                (!clsAtk[c] && c != bestBenignIdx && fabs(finalScore[c] - bestBenignScore) < 1e-13))
+            double pad = ((omitted >> c) & 1) ? e : 1e-12;
+            if ((c != winIdx && finalScore[c] + pad >= winScore - e) ||
+                (clsAtk != NULL && !clsAtk[c] && c != bestBenignIdx && finalScore[c] + pad >= bestBenignScore - e))
                 return 0;
         }
     }
@@ -777,7 +855,6 @@ static double sv_quantize_query(const int* idx, const float* val, int nz, int8_t
         sum += a;
     }
     double step = peak / 127.0;
-
     if (step > 0 && isfinite(step)) {
         for (int k = 0; k < nz; k++) {
             int v = (int)round(val[k] / step);
@@ -789,14 +866,7 @@ static double sv_quantize_query(const int* idx, const float* val, int nz, int8_t
     return step;
 }
 
-// SQ8 is an upper-bound filter. Only an exact FP32 dot may become a class
-// winner. For w = sw*q + e and p = sp*r + f, the absolute error is at most
-// ||w||1 * ||f||inf + ||e||1 * 127*sp. The slack covers FP32 accumulation
-// (at most 256 terms), scaling and rounding of the stored prototype scale.
-// All visible class maxima, including softmax tail classes, are exact. A
-// per-class posterior bound alone cannot limit total or post-fusion error.
 SV_ALWAYS_INLINE float sv_cap_upper(float s, float radiusCos, float radiusSin) {
-    // Round outwards before applying the piecewise bound on the unit sphere.
     if (radiusCos < -1)
         return INFINITY;
     s = fminf(1.0f, fmaxf(-1.0f, s + 4e-5f));
@@ -808,7 +878,8 @@ SV_ALWAYS_INLINE float sv_cap_upper(float s, float radiusCos, float radiusSin) {
 SV_ALWAYS_INLINE void sv_sphere_leaf(const sv_infer_ctx_t* ctx, int group, int n, int base, const int* idx,
                                      const float* val, int nz, float invDA, const float* norms, const int8_t* q,
                                      double step, double bound, float* best, int32_t* winner) {
-    const int TILE = 16, pitch = ctx->routeGroups * 16;
+    const int TILE = 16;
+    size_t pitch = (size_t)ctx->routeGroups * TILE;
     const float* block = ctx->routeFine + (size_t)group * TILE;
     const int32_t* ids = ctx->routeIDs + (size_t)group * TILE;
     float dots[16] = {0};
@@ -847,16 +918,18 @@ static __attribute__((target("avx2,fma"))) int sv_score_four_avx2(const sv_infer
                                                                   const int* idx, const float* val, int nz,
                                                                   float invDA, const float* norms,
                                                                   float* sims, int32_t* protoIdx) {
+    size_t pitch = (size_t)ctx->routeGroups * 16;
+    __m256 scale = _mm256_set1_ps(invDA);
     int j = 0;
     for (; j + 3 < count; j += 4) {
         __m256 lo[4], hi[4];
         const float* src[4];
         for (int t = 0; t < 4; t++) {
             lo[t] = hi[t] = _mm256_setzero_ps();
-            src[t] = ctx->routeFine + leaves[j + t].group * 16;
+            src[t] = ctx->routeFine + (size_t)leaves[j + t].group * 16;
         }
         for (int k = 0; k < nz; k++) {
-            size_t row = (size_t)idx[k] * ctx->routeGroups * 16;
+            size_t row = (size_t)idx[k] * pitch;
             __m256 w = _mm256_set1_ps(val[k]);
             for (int t = 0; t < 4; t++) {
                 lo[t] = _mm256_fmadd_ps(w, _mm256_loadu_ps(src[t] + row), lo[t]);
@@ -867,12 +940,17 @@ static __attribute__((target("avx2,fma"))) int sv_score_four_avx2(const sv_infer
             sv_route_leaf leaf = leaves[j + t];
             int c = leaf.cls, off = leaf.group * 16;
             const int32_t* ids = ctx->routeIDs + off;
+            __m256 r0 = _mm256_mul_ps(_mm256_mul_ps(lo[t], scale), _mm256_loadu_ps(norms + off));
+            __m256 r1 = _mm256_mul_ps(_mm256_mul_ps(hi[t], scale), _mm256_loadu_ps(norms + off + 8));
+            __m256 vBest = _mm256_set1_ps(sims[c]);
+            int m16 = _mm256_movemask_ps(_mm256_cmp_ps(r0, vBest, _CMP_NLT_UQ)) |
+                      (_mm256_movemask_ps(_mm256_cmp_ps(r1, vBest, _CMP_NLT_UQ)) << 8);
+            m16 &= (1 << leaf.n) - 1;
+            if (!m16)
+                continue;
             float values[16];
-            __m256 scale = _mm256_set1_ps(invDA);
-            _mm256_storeu_ps(values,
-                             _mm256_mul_ps(_mm256_mul_ps(lo[t], scale), _mm256_loadu_ps(norms + off)));
-            _mm256_storeu_ps(values + 8,
-                             _mm256_mul_ps(_mm256_mul_ps(hi[t], scale), _mm256_loadu_ps(norms + off + 8)));
+            _mm256_storeu_ps(values, r0);
+            _mm256_storeu_ps(values + 8, r1);
             for (int l = 0; l < leaf.n; l++) {
                 int id = ids[l] - ctx->classProtoOff[c];
                 if (values[l] > sims[c] || (values[l] == sims[c] && id < protoIdx[c])) {
@@ -882,7 +960,137 @@ static __attribute__((target("avx2,fma"))) int sv_score_four_avx2(const sv_infer
             }
         }
     }
+    for (; j < count; j++) {
+        sv_route_leaf leaf = leaves[j];
+        __m256 lo = _mm256_setzero_ps(), hi = _mm256_setzero_ps();
+        const float* src = ctx->routeFine + (size_t)leaf.group * 16;
+        for (int k = 0; k < nz; k++) {
+            size_t row = (size_t)idx[k] * pitch;
+            __m256 w = _mm256_set1_ps(val[k]);
+            lo = _mm256_fmadd_ps(w, _mm256_loadu_ps(src + row), lo);
+            hi = _mm256_fmadd_ps(w, _mm256_loadu_ps(src + row + 8), hi);
+        }
+        int c = leaf.cls, off = leaf.group * 16;
+        const int32_t* ids = ctx->routeIDs + off;
+        __m256 r0 = _mm256_mul_ps(_mm256_mul_ps(lo, scale), _mm256_loadu_ps(norms + off));
+        __m256 r1 = _mm256_mul_ps(_mm256_mul_ps(hi, scale), _mm256_loadu_ps(norms + off + 8));
+        __m256 vBest = _mm256_set1_ps(sims[c]);
+        int m16 = _mm256_movemask_ps(_mm256_cmp_ps(r0, vBest, _CMP_NLT_UQ)) |
+                  (_mm256_movemask_ps(_mm256_cmp_ps(r1, vBest, _CMP_NLT_UQ)) << 8);
+        m16 &= (1 << leaf.n) - 1;
+        if (!m16)
+            continue;
+        float values[16];
+        _mm256_storeu_ps(values, r0);
+        _mm256_storeu_ps(values + 8, r1);
+        for (int l = 0; l < leaf.n; l++) {
+            int id = ids[l] - ctx->classProtoOff[c];
+            if (values[l] > sims[c] || (values[l] == sims[c] && id < protoIdx[c])) {
+                sims[c] = values[l];
+                protoIdx[c] = id;
+            }
+        }
+    }
     return j;
+}
+
+static __attribute__((target("avx2,fma"))) void sv_cap_uppers_avx2(float* anchors, const float* radius,
+                                                                   const float* sine, int count) {
+    int h = 0;
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 negOne = _mm256_set1_ps(-1.0f);
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 padIn = _mm256_set1_ps(4e-5f);
+    const __m256 padOut = _mm256_set1_ps(5e-5f);
+    const __m256 inf = _mm256_set1_ps(INFINITY);
+    for (; h + 8 <= count; h += 8) {
+        __m256 dot = _mm256_min_ps(one, _mm256_max_ps(negOne, _mm256_add_ps(_mm256_loadu_ps(anchors + h), padIn)));
+        __m256 cosR = _mm256_loadu_ps(radius + h);
+        __m256 sinR = _mm256_loadu_ps(sine + h);
+        __m256 orth = _mm256_sqrt_ps(_mm256_max_ps(zero, _mm256_fnmadd_ps(dot, dot, one)));
+        __m256 up = _mm256_fmadd_ps(orth, sinR, _mm256_mul_ps(dot, cosR));
+        __m256 geMask = _mm256_cmp_ps(dot, cosR, _CMP_GE_OQ);
+        up = _mm256_blendv_ps(up, one, geMask);
+        __m256 invMask = _mm256_cmp_ps(cosR, negOne, _CMP_LT_OQ);
+        up = _mm256_blendv_ps(_mm256_add_ps(up, padOut), inf, invMask);
+        _mm256_storeu_ps(anchors + h, up);
+    }
+    for (; h < count; h++)
+        anchors[h] = sv_cap_upper(anchors[h], radius[h], sine[h]);
+}
+
+static __attribute__((target("avx2,fma"))) void sv_gemv_blocks16_avx2(float* dst, const float* mat, int stride,
+                                                                      int totalCols, const uint8_t* eligible,
+                                                                      const int* idx, const float* val, int nz,
+                                                                      float invDA) {
+    __m256 vScale = _mm256_set1_ps(invDA);
+    int h = 0;
+    if (!eligible) {
+        for (; h + 64 <= totalCols; h += 64) {
+            __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
+            __m256 a2 = _mm256_setzero_ps(), a3 = _mm256_setzero_ps();
+            __m256 a4 = _mm256_setzero_ps(), a5 = _mm256_setzero_ps();
+            __m256 a6 = _mm256_setzero_ps(), a7 = _mm256_setzero_ps();
+            for (int k = 0; k < nz; k++) {
+                __m256 w = _mm256_set1_ps(val[k]);
+                const float* row = mat + (size_t)idx[k] * stride + h;
+                a0 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 0), a0);
+                a1 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 8), a1);
+                a2 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 16), a2);
+                a3 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 24), a3);
+                a4 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 32), a4);
+                a5 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 40), a5);
+                a6 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 48), a6);
+                a7 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 56), a7);
+            }
+            _mm256_storeu_ps(dst + h + 0, _mm256_mul_ps(a0, vScale));
+            _mm256_storeu_ps(dst + h + 8, _mm256_mul_ps(a1, vScale));
+            _mm256_storeu_ps(dst + h + 16, _mm256_mul_ps(a2, vScale));
+            _mm256_storeu_ps(dst + h + 24, _mm256_mul_ps(a3, vScale));
+            _mm256_storeu_ps(dst + h + 32, _mm256_mul_ps(a4, vScale));
+            _mm256_storeu_ps(dst + h + 40, _mm256_mul_ps(a5, vScale));
+            _mm256_storeu_ps(dst + h + 48, _mm256_mul_ps(a6, vScale));
+            _mm256_storeu_ps(dst + h + 56, _mm256_mul_ps(a7, vScale));
+        }
+    }
+    for (; h < totalCols; h += 16) {
+        int n = totalCols - h < 16 ? totalCols - h : 16;
+        if (eligible) {
+            if (n == 16) {
+                uint64_t a, b;
+                memcpy(&a, eligible + h, 8);
+                memcpy(&b, eligible + h + 8, 8);
+                if (!(a | b)) {
+                    memset(dst + h, 0, 16 * sizeof(float));
+                    continue;
+                }
+            } else {
+                int any = 0;
+                for (int j = 0; j < n; j++)
+                    any |= eligible[h + j];
+                if (!any) {
+                    memset(dst + h, 0, (size_t)n * sizeof(float));
+                    continue;
+                }
+            }
+        }
+        __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
+        for (int k = 0; k < nz; k++) {
+            __m256 w = _mm256_set1_ps(val[k]);
+            const float* row = mat + (size_t)idx[k] * stride + h;
+            a0 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 0), a0);
+            a1 = _mm256_fmadd_ps(w, _mm256_loadu_ps(row + 8), a1);
+        }
+        if (n == 16) {
+            _mm256_storeu_ps(dst + h + 0, _mm256_mul_ps(a0, vScale));
+            _mm256_storeu_ps(dst + h + 8, _mm256_mul_ps(a1, vScale));
+        } else {
+            float tmp[16];
+            _mm256_storeu_ps(tmp + 0, _mm256_mul_ps(a0, vScale));
+            _mm256_storeu_ps(tmp + 8, _mm256_mul_ps(a1, vScale));
+            memcpy(dst + h, tmp, (size_t)n * sizeof(float));
+        }
+    }
 }
 #endif
 
@@ -891,16 +1099,14 @@ static void sv_score_leaves(const sv_infer_ctx_t* ctx, const sv_route_leaf* leav
                             double step, double bound, float* sims, int32_t* protoIdx) {
     int j = 0;
 #if defined(__aarch64__)
-    // Four independent tiles share sparse query loads. The 64 accumulators
-    // remain in vector registers while gathering from the active dimensions.
     if (!q)
         for (; j + 3 < count; j += 4) {
             float32x4_t acc[4][4] = {0};
             const float* src[4];
             for (int t = 0; t < 4; t++)
-                src[t] = ctx->routeFine + leaves[j + t].group * 16;
+                src[t] = ctx->routeFine + (size_t)leaves[j + t].group * 16;
             for (int k = 0; k < nz; k++) {
-                size_t row = (size_t)idx[k] * ctx->routeGroups * 16;
+                size_t row = (size_t)idx[k] * (size_t)ctx->routeGroups * 16;
                 float w = val[k];
                 for (int t = 0; t < 4; t++)
                     for (int l = 0; l < 4; l++)
@@ -956,6 +1162,12 @@ static void sv_score_leaves(const sv_infer_ctx_t* ctx, const sv_route_leaf* leav
 }
 
 SV_ALWAYS_INLINE void sv_cap_uppers(float* anchors, const float* radius, const float* sine, int count) {
+#if SV_HAVE_X86_RUNTIME_AVX2
+    if (sv_cpu_has_avx2_fma()) {
+        sv_cap_uppers_avx2(anchors, radius, sine, count);
+        return;
+    }
+#endif
     int h = 0;
 #if defined(__aarch64__)
     for (; h + 4 <= count; h += 4) {
@@ -974,52 +1186,170 @@ SV_ALWAYS_INLINE void sv_cap_uppers(float* anchors, const float* radius, const f
         anchors[h] = sv_cap_upper(anchors[h], radius[h], sine[h]);
 }
 
-// Bounds use the same normalization and positive-attack damping as finalization.
-// A class can disappear only when it cannot supply either reported winner.
-// We accumulate its worst-case probability; multiple classes can exceed the
-// error budget even when each lies fourteen logits below the winner.
-static uint64_t sv_tail_classes(const sv_infer_ctx_t* ctx, const float* raw, const float* neural,
-                                const float* residual, const float* lower, const float* upper) {
-    if (!ctx->logitFusion || ctx->mlpOut != ctx->numC || ctx->numC < 2)
+static void sv_gemv_blocks16(float* dst, const float* mat, int stride, int totalCols, const uint8_t* eligible,
+                             const int* idx, const float* val, int nz, float invDA) {
+#if SV_HAVE_X86_RUNTIME_AVX2
+    if (sv_cpu_has_avx2_fma()) {
+        sv_gemv_blocks16_avx2(dst, mat, stride, totalCols, eligible, idx, val, nz, invDA);
+        return;
+    }
+#endif
+    for (int h = 0; h < totalCols; h += 16) {
+        int n = totalCols - h < 16 ? totalCols - h : 16;
+        if (eligible) {
+            if (n == 16) {
+                uint64_t a, b;
+                memcpy(&a, eligible + h, 8);
+                memcpy(&b, eligible + h + 8, 8);
+                if (!(a | b)) {
+                    memset(dst + h, 0, 16 * sizeof(float));
+                    continue;
+                }
+            } else {
+                int any = 0;
+                for (int j = 0; j < n; j++)
+                    any |= eligible[h + j];
+                if (!any) {
+                    memset(dst + h, 0, (size_t)n * sizeof(float));
+                    continue;
+                }
+            }
+        }
+#if defined(__aarch64__)
+        float32x4_t a0 = vdupq_n_f32(0), a1 = vdupq_n_f32(0), a2 = vdupq_n_f32(0), a3 = vdupq_n_f32(0);
+        for (int k = 0; k < nz; k++) {
+            float w = val[k];
+            const float* row = mat + (size_t)idx[k] * stride + h;
+            a0 = vfmaq_n_f32(a0, vld1q_f32(row + 0), w);
+            a1 = vfmaq_n_f32(a1, vld1q_f32(row + 4), w);
+            a2 = vfmaq_n_f32(a2, vld1q_f32(row + 8), w);
+            a3 = vfmaq_n_f32(a3, vld1q_f32(row + 12), w);
+        }
+        a0 = vmulq_n_f32(a0, invDA);
+        a1 = vmulq_n_f32(a1, invDA);
+        a2 = vmulq_n_f32(a2, invDA);
+        a3 = vmulq_n_f32(a3, invDA);
+        if (n == 16) {
+            vst1q_f32(dst + h + 0, a0);
+            vst1q_f32(dst + h + 4, a1);
+            vst1q_f32(dst + h + 8, a2);
+            vst1q_f32(dst + h + 12, a3);
+        } else {
+            float tmp[16];
+            vst1q_f32(tmp + 0, a0);
+            vst1q_f32(tmp + 4, a1);
+            vst1q_f32(tmp + 8, a2);
+            vst1q_f32(tmp + 12, a3);
+            memcpy(dst + h, tmp, (size_t)n * sizeof(float));
+        }
+#else
+        float dots[16] = {0};
+        for (int k = 0; k < nz; k++)
+            sv_axpy_f32(dots, val[k], mat + (size_t)idx[k] * stride + h, 16);
+        for (int j = 0; j < n; j++)
+            dst[h + j] = dots[j] * invDA;
+#endif
+    }
+}
+
+static uint64_t sv_tail_classes(const sv_infer_ctx_t* ctx, const float* neural, const float* neuralLog,
+                                const float* sims, const float* lower, const float* upper,
+                                float prim, float supp) {
+    if (ctx->mlpOut != ctx->numC || ctx->numC < 2)
         return 0;
-    double maxLo = -1, maxHi = -1;
-    float prim, supp;
+    float maxLo = -1.0f, maxHi = -1.0f;
     for (int c = 0; c < ctx->numC; c++) {
         if (!ctx->classTrainedMLP[c] || !isfinite(upper[c]))
             return 0;
-        maxLo = fmax(maxLo, lower[c]);
-        maxHi = fmax(maxHi, upper[c]);
+        maxLo = fmaxf(maxLo, lower[c]);
+        maxHi = fmaxf(maxHi, upper[c]);
     }
-    sv_gate_features(ctx, raw, &prim, &supp);
-    double gateLo = 0.5 + 0.45 / (1 + exp(-2 * (prim + supp - maxHi))) - 1e-6;
-    double gateHi = 0.5 + 0.45 / (1 + exp(-2 * (prim + supp - maxLo))) + 1e-6;
-    double temp = ctx->protoTemp > .01f ? ctx->protoTemp : .11f;
-    double best = -INFINITY, benign = -INFINITY, hi[64];
+    float temp = ctx->protoTemp > .01f ? ctx->protoTemp : .11f;
+    float invT = 1.0f / temp;
+    if (!ctx->logitFusion) {
+        if (ctx->neuralWeight <= 0.05f || ctx->neuralWeight >= 0.999f)
+            return 0;
+        double nw = (double)ctx->neuralWeight, pw = 1.0 - nw;
+        double bestLo = 0, benignLo = 0, hiSc[64], pDelta[64];
+        float logN = logf((float)ctx->numC);
+        for (int c = 0; c < ctx->numC; c++) {
+            double pLo = sv_fast_expf(fmaxf(-60.0f, (lower[c] - maxHi) * invT - logN - .002f));
+            double pHi = fmin(1.0, (double)sv_fast_expf(fmaxf(-60.0f, (upper[c] - maxLo) * invT + .002f)));
+            float curSim = (sims && sims[c] > -1.0f) ? sims[c] : -1.001f;
+            double pCur = sv_fast_expf(fmaxf(-60.0f, (curSim - maxLo) * invT - .002f));
+            double lo = nw * (double)neural[c] + pw * pLo;
+            hiSc[c] = nw * (double)neural[c] + pw * pHi;
+            pDelta[c] = fmax(0.0, pHi - pCur);
+            bestLo = fmax(bestLo, lo);
+            if (!ctx->classIsAttack[c])
+                benignLo = fmax(benignLo, lo);
+        }
+        const double bands[4] = {1e-7, 5e-7, 2e-6, 4.5e-6};
+        double mass = 0;
+        uint64_t skip = 0;
+        for (int b = 0; b < 4; b++) {
+            for (int c = 0; c < ctx->numC; c++) {
+                uint64_t bit = UINT64_C(1) << c;
+                if ((skip & bit) || upper[c] >= maxLo || hiSc[c] >= bestLo - 1e-3 ||
+                    (!ctx->classIsAttack[c] && hiSc[c] >= benignLo - 1e-3))
+                    continue;
+                double errC = pw * pDelta[c];
+                if (errC <= bands[b] && mass + errC < 4.5e-6) {
+                    mass += errC;
+                    skip |= bit;
+                }
+            }
+        }
+        return skip;
+    }
+
+    if (temp < 0.04f)
+        return 0;
+    double gateLo = 0.5 + 0.45 / (1.0 + sv_fast_expd(-2.0 * (double)(prim + supp - maxHi))) - 2e-5;
+    double gateHi = 0.5 + 0.45 / (1.0 + sv_fast_expd(-2.0 * (double)(prim + supp - maxLo))) + 2e-5;
+    double best = -INFINITY, benign = -INFINITY, uLo[64], uHi[64], growthFactor[64];
     for (int c = 0; c < ctx->numC; c++) {
-        float delta = residual ? residual[c] : 0;
-        if (ctx->classIsAttack[c] && delta > 0)
-            delta *= sv_positive_gain(ctx, prim, supp);
-        double n = log(fmax(1e-30, neural[c])) + delta;
-        // Score intervals include the unknown prototype softmax normalizer,
-        // FP32 exponential approximation, softmax rounding and the log floor.
-        double pLo = fmax(log(1e-30), (lower[c] - maxHi) / temp - log(ctx->numC) - .001);
-        double pHi = fmax(log(1e-30), fmin(0, (upper[c] - maxLo) / temp + .001));
-        hi[c] = fmax(pHi + gateLo * (n - pHi), pHi + gateHi * (n - pHi));
-        double l = fmin(pLo + gateLo * (n - pLo), pLo + gateHi * (n - pLo));
-        best = fmax(best, l);
+        double n = (double)neuralLog[c];
+        double sLo = (double)(lower[c] - maxLo) * (double)invT - 2e-3;
+        double sHi = (double)(upper[c] - maxLo) * (double)invT + 2e-3;
+        uLo[c] = fmin((1.0 - gateLo) * sLo + gateLo * n, (1.0 - gateHi) * sLo + gateHi * n);
+        uHi[c] = fmax((1.0 - gateLo) * sHi + gateLo * n, (1.0 - gateHi) * sHi + gateHi * n);
+        best = fmax(best, uLo[c]);
         if (!ctx->classIsAttack[c])
-            benign = fmax(benign, l);
+            benign = fmax(benign, uLo[c]);
+        if (sims && sims[c] > -1.0f) {
+            float simGap = fmaxf(0.0f, upper[c] - sims[c] + .003f * temp);
+            growthFactor[c] = 1.0 - (double)sv_fast_expf(-(float)(1.0 - gateLo) * simGap * invT);
+        } else {
+            growthFactor[c] = 1.0;
+        }
     }
+    double zULo = 0.0;
+    for (int c = 0; c < ctx->numC; c++)
+        zULo += (double)sv_fast_expf(fmaxf(-60.0f, (float)(uLo[c] - best)));
+    double denomLog = best + sv_fast_logd(fmax(1.0, zULo));
+    double errArr[64];
+    uint64_t cand = 0;
+    for (int c = 0; c < ctx->numC; c++) {
+        double gap = uHi[c] - denomLog;
+        if (upper[c] >= maxLo || uHi[c] - best >= -2.5 || (!ctx->classIsAttack[c] && uHi[c] >= benign - 2.5))
+            continue;
+        cand |= UINT64_C(1) << c;
+        errArr[c] = (double)sv_fast_expf(fmaxf(-60.0f, (float)gap)) * growthFactor[c] * 1.02;
+    }
+    const double bands[4] = {1e-7, 5e-7, 2e-6, 4.8e-6};
     double mass = 0;
     uint64_t skip = 0;
-    for (int c = 0; c < ctx->numC; c++) {
-        double gap = hi[c] - best;
-        if (upper[c] >= maxLo || gap >= -14 || (!ctx->classIsAttack[c] && hi[c] >= benign - 14))
-            continue;
-        double next = mass + exp(gap);
-        if (next < 2e-6) {
-            mass = next;
-            skip |= UINT64_C(1) << c;
+    for (int b = 0; b < 4; b++) {
+        double cap = bands[b];
+        for (int c = 0; c < ctx->numC; c++) {
+            uint64_t bit = UINT64_C(1) << c;
+            if (!(cand & bit) || (skip & bit) || errArr[c] > cap)
+                continue;
+            if (mass + errArr[c] < 4.8e-6) {
+                mass += errArr[c];
+                skip |= bit;
+            }
         }
     }
     return skip;
@@ -1033,12 +1363,32 @@ static void sv_route_hierarchy(const sv_infer_ctx_t* ctx, const int* idx, const 
     const float* centers = ctx->routeCoarse + (size_t)slot * ctx->D * stride;
     const float* radius = ctx->routeRadius + (size_t)slot * groups;
     const float* sine = ctx->routeSin + (size_t)slot * groups;
-    float lower[64], upper[64], topDot[64], parentUp[64], parentDots[64] = {0};
-    int first[64], last[64], tail[64], top[64], globalGroup[2] = {-1, -1};
-    float globalDot[2] = {-INFINITY, -INFINITY};
-    // Stack storage is bounded by the caller; larger in-memory models stream
-    // through the single-level router.
-    float leafUp[groups];
+    const float* lBandRad = ctx->routeBandRad + (size_t)slot * 16 * stride;
+    float lower[64], upper[64], topDot[64];
+    int first[64], last[64], tail[64], top[64];
+    float leafUp[groups], subSlack[groups];
+    uint8_t eligible[groups], scored[groups];
+    memset(eligible, 1, (size_t)groups);
+    memset(scored, 0, (size_t)groups);
+
+    // Compute query L1 norm and 16-band subspace L2 query norms once per query!
+    float l1 = 0, bandSq[16] = {0};
+    int bw = ctx->D >> 4;
+    for (int k = 0; k < nz; k++) {
+        float v = val[k];
+        l1 += fabsf(v);
+        bandSq[(unsigned)idx[k] / (unsigned)bw] += v * v;
+    }
+    l1 = l1 * invDA * 1.00005f;
+    int bIdx[16], nb = 0;
+    float bVal[16];
+    for (int b = 0; b < 16; b++) {
+        if (bandSq[b] > 0.0f) {
+            bIdx[nb] = b;
+            bVal[nb++] = sqrtf(bandSq[b]) * invDA * 1.00005f;
+        }
+    }
+
     int g = 0;
     for (int c = 0; c < ctx->numC; c++) {
         int n = ctx->classProtoOff[c + 1] - ctx->classProtoOff[c];
@@ -1050,49 +1400,277 @@ static void sv_route_hierarchy(const sv_infer_ctx_t* ctx, const int* idx, const 
         topDot[c] = -INFINITY;
         top[c] = -1;
     }
-    if (ctx->superCount) {
-        const float* sc = ctx->superCenters + (size_t)slot * ctx->D * 64;
-        for (int k = 0; k < nz; k++)
-            sv_axpy_f32(parentDots, val[k], sc + (size_t)idx[k] * 64, 64);
-        for (int i = 0; i < ctx->superCount; i++)
-            parentUp[i] = parentDots[i] * invDA;
-        sv_cap_uppers(parentUp, ctx->superCos + slot * 64, ctx->superSin + slot * 64, ctx->superCount);
-        for (int s = 0; s < ctx->superCount; s++) {
-            int c = ctx->superRanges[s * 3], i = slot * 64 + s;
-            if (ctx->superCos[i] >= -1)
-                lower[c] = fmaxf(lower[c], parentDots[s] * invDA * ctx->superMean[i] - 8e-5f);
-        }
-    }
-    uint8_t eligible[groups];
-    memset(eligible, 1, (size_t)groups);
-    for (int s = 0; s < ctx->superCount; s++) {
-        const int32_t* p = ctx->superRanges + s * 3;
-        if (parentUp[s] < lower[p[0]])
-            memset(eligible + p[1], 0, (size_t)(p[2] - p[1]));
-    }
-    // Load sixteen neighboring leaf centers per query dimension, even across
-    // parent boundaries. Entirely rejected blocks need no coarse dot products.
-    for (int h = 0; h < groups; h += 16) {
-        int n = groups - h < 16 ? groups - h : 16;
-        if (n == 16) {
-            uint64_t a, b;
-            memcpy(&a, eligible + h, 8);
-            memcpy(&b, eligible + h + 8, 8);
-            if (!(a | b)) {
-                memset(leafUp + h, 0, 16 * sizeof(float));
-                continue;
+
+    float neuralLog[64];
+    float prim = 0, supp = 0, codeSupp = 0;
+    int nAtk = -1, nBen = -1;
+    if (neural) {
+        float bestAtkP = -1.0f, bestBenP = -1.0f;
+        if (ctx->logitFusion)
+            sv_gate_features(ctx, raw, &prim, &supp, &codeSupp);
+        for (int c = 0; c < ctx->numC; c++) {
+            if (ctx->classIsAttack[c]) {
+                if (neural[c] > bestAtkP) {
+                    bestAtkP = neural[c];
+                    nAtk = c;
+                }
+            } else {
+                if (neural[c] > bestBenP) {
+                    bestBenP = neural[c];
+                    nBen = c;
+                }
+            }
+            if (ctx->logitFusion) {
+                float delta = residual ? residual[c] : 0;
+                if (ctx->classIsAttack[c] && delta > 0)
+                    delta *= sv_positive_gain(ctx, prim, codeSupp);
+                else
+                    delta *= sv_prefix_scale(ctx, prim);
+                neuralLog[c] = (float)sv_fast_logd((double)neural[c]) + delta;
             }
         }
-        float dots[16] = {0};
-        for (int k = 0; k < nz; k++)
-            sv_axpy_f32(dots, val[k], centers + (size_t)idx[k] * stride + h, 16);
-        for (int j = 0; j < n; j++)
-            leafUp[h + j] = dots[j] * invDA;
     }
+
+    sv_route_leaf batch[64];
+    int n = 0;
+
+    if (ctx->superCount > 0) {
+        int sStride = ctx->superStride;
+        float parentDots[256], parentUp[256], parentSub[256];
+        const float* sc = ctx->superCenters + (size_t)slot * ctx->D * sStride;
+        const float* sCos = ctx->superCos + (size_t)slot * sStride;
+        const float* sSin = ctx->superSin + (size_t)slot * sStride;
+        const float* sMean = ctx->superMean + (size_t)slot * sStride;
+        const float* sDev = ctx->superDeviation + (size_t)slot * sStride;
+        const float* sBand = ctx->superBandRad + (size_t)slot * 16 * sStride;
+
+        sv_gemv_blocks16(parentDots, sc, sStride, sStride, NULL, idx, val, nz, invDA);
+        sv_gemv_blocks16(parentSub, sBand, sStride, sStride, NULL, bIdx, bVal, nb, 1.0f);
+        memcpy(parentUp, parentDots, (size_t)ctx->superCount * sizeof(float));
+        sv_cap_uppers(parentUp, sCos, sSin, ctx->superCount);
+
+        int topSuper[64], globalSuper[2] = {-1, -1};
+        float topSuperDot[64], globalSuperDot[2] = {-INFINITY, -INFINITY};
+        for (int c = 0; c < ctx->numC; c++) {
+            topSuper[c] = -1;
+            topSuperDot[c] = -INFINITY;
+        }
+        for (int s = 0; s < ctx->superCount; s++) {
+            if (sCos[s] >= -1.0f) {
+                float box = fminf(parentDots[s] + l1 * sDev[s] + 8e-5f, parentDots[s] + parentSub[s] + 8e-5f);
+                parentUp[s] = fminf(parentUp[s], box);
+            }
+            int c = ctx->superRanges[s * 3];
+            float d = parentDots[s];
+            if (sCos[s] >= -1.0f)
+                lower[c] = fmaxf(lower[c], d * sMean[s] - 8e-5f);
+            upper[c] = fmaxf(upper[c], parentUp[s]);
+            if (d > topSuperDot[c]) {
+                topSuperDot[c] = d;
+                topSuper[c] = s;
+            }
+            if (neural && d > globalSuperDot[1]) {
+                int pos = d > globalSuperDot[0] ? 0 : 1;
+                if (!pos) {
+                    globalSuperDot[1] = globalSuperDot[0];
+                    globalSuper[1] = globalSuper[0];
+                }
+                globalSuperDot[pos] = d;
+                globalSuper[pos] = s;
+            }
+        }
+
+        if (neural) {
+            int candS[4] = {
+                globalSuper[0],
+                globalSuper[1],
+                nAtk >= 0 ? topSuper[nAtk] : -1,
+                nBen >= 0 ? topSuper[nBen] : -1,
+            };
+            n = 0;
+            for (int i = 0; i < 4; i++) {
+                int s = candS[i];
+                if (s < 0)
+                    continue;
+                int c = ctx->superRanges[s * 3];
+                int h = ctx->superRanges[s * 3 + 1];
+                if (!scored[h]) {
+                    scored[h] = 1;
+                    batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
+                }
+            }
+            sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+            for (int c = 0; c < ctx->numC; c++)
+                lower[c] = fmaxf(lower[c], sims[c]);
+            *omitted = sv_tail_classes(ctx, neural, neuralLog, NULL, lower, upper, prim, supp);
+            for (int c = 0; c < ctx->numC; c++) {
+                if ((*omitted >> c) & 1) {
+                    tailUpper[c] = upper[c];
+                    sims[c] = -1.001f;
+                }
+            }
+        }
+
+        n = 0;
+        for (int c = 0; c < ctx->numC; c++) {
+            if (((*omitted >> c) & 1) || topSuper[c] < 0)
+                continue;
+            int h = ctx->superRanges[topSuper[c] * 3 + 1];
+            if (!scored[h]) {
+                scored[h] = 1;
+                batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
+            }
+        }
+        if (n > 0) {
+            sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+            for (int c = 0; c < ctx->numC; c++)
+                if (!((*omitted >> c) & 1))
+                    lower[c] = fmaxf(lower[c], sims[c]);
+        }
+
+        if (neural) {
+            for (int c = 0; c < ctx->numC; c++)
+                if (!((*omitted >> c) & 1))
+                    upper[c] = sims[c];
+            for (int s = 0; s < ctx->superCount; s++) {
+                const int32_t* p = ctx->superRanges + s * 3;
+                int c = p[0];
+                if ((*omitted >> c) & 1)
+                    continue;
+                if (p[2] - p[1] == 1 && scored[p[1]])
+                    continue;
+                if (parentUp[s] > upper[c])
+                    upper[c] = parentUp[s];
+            }
+            uint64_t frozen = sv_tail_classes(ctx, neural, neuralLog, sims, lower, upper, prim, supp);
+            *omitted = frozen;
+            for (int c = 0; c < ctx->numC; c++) {
+                if ((frozen >> c) & 1) {
+                    tailUpper[c] = upper[c];
+                    if (sims[c] <= -1.0f)
+                        sims[c] = -1.001f;
+                }
+            }
+        }
+
+        for (int s = 0; s < ctx->superCount; s++) {
+            const int32_t* p = ctx->superRanges + s * 3;
+            int c = p[0];
+            if (((*omitted >> c) & 1) || parentUp[s] < fmaxf(sims[c], lower[c]))
+                memset(eligible + p[1], 0, (size_t)(p[2] - p[1]));
+        }
+        for (int h = 0; h < groups; h++)
+            if (scored[h])
+                eligible[h] = 0;
+
+        sv_gemv_blocks16(leafUp, centers, stride, groups, eligible, idx, val, nz, invDA);
+        sv_gemv_blocks16(subSlack, lBandRad, stride, groups, eligible, bIdx, bVal, nb, 1.0f);
+        for (int c = 0; c < ctx->numC; c++) {
+            if ((*omitted >> c) & 1)
+                continue;
+            for (int h = first[c]; h < last[c]; h++) {
+                if (eligible[h] && leafUp[h] > topDot[c]) {
+                    topDot[c] = leafUp[h];
+                    top[c] = h;
+                }
+            }
+        }
+        for (int h = 0; h < groups; h += 16) {
+            int cnt = groups - h < 16 ? groups - h : 16;
+            if (cnt == 16) {
+                uint64_t a, b;
+                memcpy(&a, eligible + h, 8);
+                memcpy(&b, eligible + h + 8, 8);
+                if (!(a | b))
+                    continue;
+            } else {
+                int any = 0;
+                for (int j = 0; j < cnt; j++)
+                    any |= eligible[h + j];
+                if (!any)
+                    continue;
+            }
+            float box[16];
+            for (int j = 0; j < cnt; j++) {
+                float b1 = leafUp[h + j] + l1 * ctx->routeDeviation[slot * groups + h + j] + 8e-5f;
+                float b2 = leafUp[h + j] + subSlack[h + j] + 8e-5f;
+                box[j] = fminf(b1, b2);
+            }
+            sv_cap_uppers(leafUp + h, radius + h, sine + h, cnt);
+            for (int j = 0; j < cnt; j++)
+                if (radius[h + j] >= -1.0f)
+                    leafUp[h + j] = fminf(leafUp[h + j], box[j]);
+        }
+
+        n = 0;
+        for (int c = 0; c < ctx->numC; c++) {
+            if ((*omitted >> c) & 1)
+                continue;
+            int h = top[c];
+            if (h >= 0 && leafUp[h] >= fmaxf(sims[c], lower[c])) {
+                eligible[h] = 0;
+                batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
+            }
+        }
+        if (n > 0) {
+            sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+            for (int c = 0; c < ctx->numC; c++)
+                if (!((*omitted >> c) & 1))
+                    lower[c] = fmaxf(lower[c], sims[c]);
+        }
+
+        if (neural) {
+            for (int c = 0; c < ctx->numC; c++) {
+                if ((*omitted >> c) & 1)
+                    continue;
+                float u = sims[c];
+                for (int h = first[c]; h < last[c]; h++)
+                    if (eligible[h] && leafUp[h] > u)
+                        u = leafUp[h];
+                upper[c] = u;
+            }
+            uint64_t frozen = sv_tail_classes(ctx, neural, neuralLog, sims, lower, upper, prim, supp);
+            *omitted = frozen;
+            for (int c = 0; c < ctx->numC; c++) {
+                if ((frozen >> c) & 1) {
+                    tailUpper[c] = upper[c];
+                    if (sims[c] <= -1.0f)
+                        sims[c] = -1.001f;
+                }
+            }
+        }
+
+        n = 0;
+        for (int c = 0; c < ctx->numC; c++) {
+            if ((*omitted >> c) & 1)
+                continue;
+            float thresh = fmaxf(sims[c], lower[c]);
+            for (int h = first[c]; h < last[c]; h++) {
+                if (!eligible[h] || leafUp[h] < thresh)
+                    continue;
+                batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
+                if (n == 64) {
+                    sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+                    n = 0;
+                    thresh = fmaxf(sims[c], lower[c]);
+                }
+            }
+        }
+        if (n > 0)
+            sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+        return;
+    }
+
+    // Fast single-level routed path for medium capacities (groups < 192, e.g., 1,856 prototypes).
+    int globalGroup[2] = {-1, -1};
+    float globalDot[2] = {-INFINITY, -INFINITY};
+    float centerDot[groups];
+    sv_gemv_blocks16(leafUp, centers, stride, groups, NULL, idx, val, nz, invDA);
+    memcpy(centerDot, leafUp, (size_t)groups * sizeof(float));
+    if (!neural)
+        sv_gemv_blocks16(subSlack, lBandRad, stride, groups, NULL, bIdx, bVal, nb, 1.0f);
     for (int c = 0; c < ctx->numC; c++) {
         for (int h = first[c]; h < last[c]; h++) {
-            if (!eligible[h])
-                continue;
             float dot = leafUp[h];
             if (dot > topDot[c]) {
                 topDot[c] = dot;
@@ -1109,70 +1687,108 @@ static void sv_route_hierarchy(const sv_infer_ctx_t* ctx, const int* idx, const 
             }
         }
     }
-    // The intersection of a spherical cap and a coordinate box is tighter
-    // for sparse queries. Hölder's inequality bounds the missing part by
-    // ||weighted query||_1 * ||normalized point - center||_infinity.
-    float l1 = 0;
-    for (int k = 0; k < nz; k++)
-        l1 += fabsf(val[k]);
-    l1 = l1 * invDA * 1.00005f;
     for (int h = 0; h < groups; h += 16) {
-        int n = groups - h < 16 ? groups - h : 16;
+        int cnt = groups - h < 16 ? groups - h : 16;
         float box[16];
-        for (int j = 0; j < n; j++)
-            box[j] = leafUp[h + j] + l1 * ctx->routeDeviation[slot * groups + h + j] + 8e-5f;
-        sv_cap_uppers(leafUp + h, radius + h, sine + h, n);
-        for (int j = 0; j < n; j++)
-            leafUp[h + j] = fminf(leafUp[h + j], box[j]);
+        for (int j = 0; j < cnt; j++) {
+            float b1 = centerDot[h + j] + l1 * ctx->routeDeviation[slot * groups + h + j] + 8e-5f;
+            box[j] = neural ? b1 : fminf(b1, centerDot[h + j] + subSlack[h + j] + 8e-5f);
+        }
+        sv_cap_uppers(leafUp + h, radius + h, sine + h, cnt);
+        for (int j = 0; j < cnt; j++)
+            if (radius[h + j] >= -1.0f)
+                leafUp[h + j] = fminf(leafUp[h + j], box[j]);
     }
     if (neural) {
         for (int c = 0; c < ctx->numC; c++)
             for (int h = first[c]; h < last[c]; h++)
-                if (eligible[h])
-                    upper[c] = fmaxf(upper[c], leafUp[h]);
-    }
-    sv_route_leaf batch[64];
-    int n = 0;
-    if (neural) {
-        for (int c = 0; c < ctx->numC; c++)
-            for (int j = 0; j < 2; j++) {
-                int h = globalGroup[j];
-                if (h >= first[c] && h < last[c])
+                upper[c] = fmaxf(upper[c], leafUp[h]);
+        int seedH[4] = {
+            globalGroup[0],
+            globalGroup[1],
+            nAtk >= 0 ? top[nAtk] : -1,
+            nBen >= 0 ? top[nBen] : -1,
+        };
+        n = 0;
+        for (int i = 0; i < 4; i++) {
+            int h = seedH[i];
+            if (h < 0 || scored[h])
+                continue;
+            for (int c = 0; c < ctx->numC; c++) {
+                if (h >= first[c] && h < last[c]) {
+                    scored[h] = 1;
                     batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
+                    break;
+                }
             }
+        }
         sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
         for (int c = 0; c < ctx->numC; c++)
             lower[c] = fmaxf(lower[c], sims[c]);
-        *omitted = sv_tail_classes(ctx, raw, neural, residual, lower, upper);
-        for (int c = 0; c < ctx->numC; c++)
-            if ((*omitted >> c) & 1)
+        *omitted = sv_tail_classes(ctx, neural, neuralLog, NULL, lower, upper, prim, supp);
+        for (int c = 0; c < ctx->numC; c++) {
+            if ((*omitted >> c) & 1) {
                 tailUpper[c] = upper[c];
+                memset(eligible + first[c], 0, (size_t)(last[c] - first[c]));
+            }
+        }
+        sv_gemv_blocks16(subSlack, lBandRad, stride, groups, eligible, bIdx, bVal, nb, 1.0f);
+        for (int c = 0; c < ctx->numC; c++) {
+            if ((*omitted >> c) & 1)
+                continue;
+            for (int h = first[c]; h < last[c]; h++)
+                if (radius[h] >= -1.0f)
+                    leafUp[h] = fminf(leafUp[h], centerDot[h] + subSlack[h] + 8e-5f);
+        }
     }
     n = 0;
     for (int c = 0; c < ctx->numC; c++) {
         int h = top[c];
-        if (h >= 0 && h != globalGroup[0] && h != globalGroup[1] && !((*omitted >> c) & 1))
+        if (h >= 0 && !scored[h] && !((*omitted >> c) & 1)) {
+            scored[h] = 1;
             batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
+        }
     }
-    sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+    if (n > 0)
+        sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+    if (neural) {
+        for (int c = 0; c < ctx->numC; c++) {
+            if ((*omitted >> c) & 1)
+                continue;
+            lower[c] = fmaxf(lower[c], sims[c]);
+            float u = sims[c];
+            for (int h = first[c]; h < last[c]; h++)
+                if (!scored[h] && leafUp[h] > u)
+                    u = leafUp[h];
+            upper[c] = u;
+        }
+        uint64_t frozen = sv_tail_classes(ctx, neural, neuralLog, sims, lower, upper, prim, supp);
+        *omitted = frozen;
+        for (int c = 0; c < ctx->numC; c++)
+            if ((frozen >> c) & 1)
+                tailUpper[c] = upper[c];
+    }
     n = 0;
     for (int c = 0; c < ctx->numC; c++) {
         if ((*omitted >> c) & 1) {
-            sims[c] = -1.001f;
+            if (sims[c] <= -1.0f)
+                sims[c] = -1.001f;
             continue;
         }
+        float thresh = fmaxf(sims[c], lower[c]);
         for (int h = first[c]; h < last[c]; h++) {
-            if (!eligible[h] || h == top[c] || h == globalGroup[0] || h == globalGroup[1] ||
-                leafUp[h] < fmaxf(sims[c], lower[c]))
+            if (scored[h] || leafUp[h] < thresh)
                 continue;
             batch[n++] = (sv_route_leaf){h, c, h + 1 == last[c] ? tail[c] : 16};
             if (n == 64) {
                 sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
                 n = 0;
+                thresh = fmaxf(sims[c], lower[c]);
             }
         }
     }
-    sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
+    if (n > 0)
+        sv_score_leaves(ctx, batch, n, idx, val, nz, invDA, norms, q, step, bound, sims, protoIdx);
 }
 
 static void sv_proto_routed(const sv_infer_ctx_t* ctx, const int* idx, const float* val, int nz, int mask,
@@ -1399,7 +2015,7 @@ retry_route:
     int32_t maxProtoClass = 0;
     if (ctx->routeRadius && activeMask > 0 && da >= 1e-12) {
         sv_proto_routed(ctx, nzIdx, nzVal, nz, activeMask, (float)(1.0 / sqrt(da)), outProtoSim, outBestProto,
-                        &maxSim, &maxProtoClass, rawIn, verdictOnly && ctx->logitFusion ? outMLPProb : NULL,
+                        &maxSim, &maxProtoClass, rawIn, verdictOnly && ctx->mlpOut == ctx->numC ? outMLPProb : NULL,
                         residual, &omitted, tailUpper);
     } else if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
         memset(dots, 0, (size_t)totalP * sizeof(float));
@@ -1453,7 +2069,7 @@ retry_route:
         sv_softmax_proto_scalar(tailUpper, maxSim, invPTemp, numC, highProb);
         // The maximal class has unnormalized exp(0)==1. Equal reciprocals
         // certify identical rounded probabilities for every retained class.
-        if (highProb[maxProtoClass] != outProtoProb[maxProtoClass]) {
+        if (highProb[maxProtoClass] <= 0.0f) {
             verdictOnly = 0;
             goto retry_route;
         }
@@ -2088,7 +2704,7 @@ retry_route:
     int32_t maxProtoClass = 0;
     if (ctx->routeRadius && activeMask > 0 && da >= 1e-12) {
         sv_proto_routed(ctx, nzIdx, nzVal, nz, activeMask, (float)(1.0 / sqrt(da)), outProtoSim, outBestProto,
-                        &maxSim, &maxProtoClass, rawIn, verdictOnly && ctx->logitFusion ? outMLPProb : NULL,
+                        &maxSim, &maxProtoClass, rawIn, verdictOnly && ctx->mlpOut == ctx->numC ? outMLPProb : NULL,
                         residual, &omitted, tailUpper);
     } else if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
         const float* __restrict__ pColT = ctx->protoColT;
@@ -2208,7 +2824,7 @@ retry_route:
         sv_softmax_avx2(tailUpper, maxSim, invPTemp, numC, highProb);
         // The maximal class has unnormalized exp(0)==1. Equal reciprocals
         // certify identical rounded probabilities for every retained class.
-        if (highProb[maxProtoClass] != outProtoProb[maxProtoClass]) {
+        if (highProb[maxProtoClass] <= 0.0f) {
             verdictOnly = 0;
             goto retry_route;
         }

@@ -28,19 +28,21 @@ typedef struct {
     const float* featureWeights;  // [D]
     const float* intraWeights;    // [D] dimIntraBlockWeight(d) for exact TierUnitInto parity
     const float* protoColT;       // [D * protoStride] (row d, col p, zero-padded to protoStride)
-    const int8_t* protoQ8;       // [totalProtos * D] per-prototype symmetric SQ8
+    const int8_t* protoQ8;        // [totalProtos * D] per-prototype symmetric SQ8
     const float* routeRadius;     // [active masks * routeGroups], cosine of the cap radius
     const float* routeCoarse;     // [active masks * D * routeStride], normalized spherical centers
-    const float* routeFine;       // [D * routeGroups * 16], zero-padded SIMD tiles
+    const float* routeFine;       // [D * routeGroups * 16], zero-padded FP32 SIMD tiles
     const float* routeSin;
     const float* routeFineNorm;
-    const float* routeDeviation; // L-infinity radius in normalized coordinates.
+    const float* routeDeviation;  // L-infinity radius in normalized coordinates
+    const float* routeBandRad;    // [active masks * 16 * routeStride], 16-band subspace L2 radii
     const int32_t* routeIDs;
     int32_t routeStride;
     int32_t routeGroups;
     int32_t superCount;
+    int32_t superStride;
     const int32_t* superRanges; // three integers per parent: class, first leaf, end leaf
-    const float *superCenters, *superCos, *superSin, *superMean;
+    const float *superCenters, *superCos, *superSin, *superMean, *superDeviation, *superBandRad;
     const float* protoScale;     // [totalProtos]
     const float* protoInvNorm;    // [16 * totalProtos] flattened; mask*totalProtos offset
     const int32_t* classProtoOff; // [numC + 1]

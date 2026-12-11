@@ -87,7 +87,7 @@ func TestLexicalFusedGradient(t *testing.T) {
 	loss := func() float64 {
 		v := lexicalObjective(rows, w, attack, trained, nil, nil)
 		n := math.Hypot(w[0], w[1])
-		return v - .5*n*n - lexicalGroup*n - lexicalL1*(math.Abs(w[0])+math.Abs(w[1]))
+		return v - .5*lexicalRidge*n*n - lexicalGroup*n - lexicalL1*(math.Abs(w[0])+math.Abs(w[1]))
 	}
 	lexicalObjective(rows, w, attack, trained, grad, h)
 	for i := range w {

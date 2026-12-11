@@ -88,7 +88,7 @@ func splitTrainingCalibration(samples, reviewed []secvec.Sample) (train, cal []s
 	for _, s := range samples {
 		h := fnv.New64a()
 		h.Write([]byte(s.GroupKey))
-		if s.GroupKey != "" && (len(reviewed) == 0 || strings.HasPrefix(s.GroupKey, "builtin:")) && h.Sum64()%10 == 0 {
+		if !s.LexicalOnly && s.GroupKey != "" && (len(reviewed) == 0 || strings.HasPrefix(s.GroupKey, "builtin:")) && h.Sum64()%10 == 0 {
 			cal = append(cal, s)
 		} else {
 			train = append(train, s)

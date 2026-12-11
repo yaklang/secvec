@@ -2,81 +2,172 @@ package secvec
 
 import (
 	"math"
-	"sort"
 )
 
-const sphereTile = 16
+const (
+	sphereTile   = 16
+	sphereBands  = 16
+	maxSuperCaps = 256
+)
 
-// Pack each class separately. The leaf order is shared across masks; spherical
-// centers and radii are fitted separately in each mask's weighted coordinates.
+// Pack each class separately using a greedy nearest-neighbor chain so multi-modal
+// classes visit each mode contiguously without mixing leftover points across modes,
+// then split multi-tile classes at their widest inter-mode boundaries.
 func (m *Model) packSphereLeaves(ids []int32, fine []float32, parents []sphereParent) {
 	d := m.effectiveDim()
 	groups := len(ids) / sphereTile
+	full := m.protoInvNorm[(1<<(d/64))-1]
 	tile, parent := 0, 0
+
 	for c, entry := range m.Classes {
 		base := m.classProtoOff[c]
 		n := len(entry.Prototypes)
-		order := make([]int, n)
-		score := make([]float64, n)
-		for i := range order {
-			order[i] = i
+		if n == 0 {
+			continue
 		}
-		full := m.protoInvNorm[(1<<(d/64))-1]
-		sortBySeed := func(order []int) {
-			// The lowest unused index seeds a group; nearest neighbours constrain
-			// the angular radius without assuming any order from the trainer.
-			seed := order[0]
-			for _, i := range order {
-				seed = min(seed, i)
+		L := (n + sphereTile - 1) / sphereTile
+		tail := (n-1)%sphereTile + 1
+		baseTile := tile
+
+		protoCos := func(i, j int) float64 {
+			a, b := entry.Prototypes[i].UnitCenter, entry.Prototypes[j].UnitCenter
+			if len(a) < d || len(b) < d {
+				return 0
 			}
-			a := entry.Prototypes[seed].UnitCenter
-			for _, i := range order {
-				var dot float64
-				p := entry.Prototypes[i].UnitCenter
-				if len(a) >= d && len(p) >= d {
-					for k := 0; k < d; k++ {
-						dot += float64(m.FeatureWeights[k]) * float64(a[k]) * float64(p[k])
+			var dot float64
+			for k := 0; k < d; k++ {
+				dot += float64(m.FeatureWeights[k]) * float64(a[k]) * float64(b[k])
+			}
+			return dot * float64(full[base+i]) * float64(full[base+j])
+		}
+
+		chain := make([]int, n)
+		used := make([]bool, n)
+		chain[0] = 0
+		used[0] = true
+		for step := 1; step < n; step++ {
+			prev := chain[step-1]
+			bestJ := -1
+			bestSim := math.Inf(-1)
+			for j := 0; j < n; j++ {
+				if used[j] {
+					continue
+				}
+				if s := protoCos(prev, j); s > bestSim {
+					bestSim = s
+					bestJ = j
+				}
+			}
+			chain[step] = bestJ
+			used[bestJ] = true
+		}
+
+		for t := 0; t < L; t++ {
+			start := t * sphereTile
+			count := min(sphereTile, n-start)
+			dstTile := baseTile + t
+			for lane, i := range chain[start : start+count] {
+				ids[dstTile*sphereTile+lane] = int32(base + i)
+				for k := 0; k < d; k++ {
+					fine[(k*groups+dstTile)*sphereTile+lane] = m.protoColT[k*m.totalProtos+base+i]
+				}
+			}
+		}
+		tile += L
+
+		pCount := 0
+		for parent+pCount < len(parents) && parents[parent+pCount].class == c {
+			pCount++
+		}
+		if pCount == 0 {
+			continue
+		}
+		if pCount == 1 {
+			parents[parent] = sphereParent{
+				class:    c,
+				first:    baseTile,
+				end:      baseTile + L,
+				classEnd: baseTile + L,
+				tail:     tail,
+			}
+			parent++
+			continue
+		}
+
+		boundarySim := make([]float64, L)
+		for t := 1; t < L; t++ {
+			lastPrev := chain[t*sphereTile-1]
+			firstCur := chain[t*sphereTile]
+			boundarySim[t] = protoCos(lastPrev, firstCur)
+		}
+
+		type seg struct{ a, b int }
+		segs := make([]seg, 1, pCount)
+		segs[0] = seg{0, L}
+		for len(segs) < pCount {
+			pickIdx := -1
+			worstSpanSim := math.Inf(1)
+			for si, sg := range segs {
+				if sg.b-sg.a < 2 {
+					continue
+				}
+				firstP := chain[sg.a*sphereTile]
+				lastIdx := min(n-1, sg.b*sphereTile-1)
+				spanSim := protoCos(firstP, chain[lastIdx])
+				adjSpan := spanSim - 1e-4*float64(sg.b-sg.a)
+				if adjSpan < worstSpanSim {
+					worstSpanSim = adjSpan
+					pickIdx = si
+				}
+			}
+			if pickIdx < 0 {
+				break
+			}
+			sg := segs[pickIdx]
+			minB := math.Inf(1)
+			for t := sg.a + 1; t < sg.b; t++ {
+				if boundarySim[t] < minB {
+					minB = boundarySim[t]
+				}
+			}
+			mid := (sg.a + sg.b) / 2
+			splitT := sg.a + 1
+			bestMidDist := L + 1
+			for t := sg.a + 1; t < sg.b; t++ {
+				if boundarySim[t] <= minB+0.005 {
+					dist := t - mid
+					if dist < 0 {
+						dist = -dist
+					}
+					if dist < bestMidDist {
+						bestMidDist = dist
+						splitT = t
 					}
 				}
-				score[i] = dot * float64(full[base+i]) * float64(full[base+seed])
 			}
-			sort.Slice(order, func(a, b int) bool {
-				i, j := order[a], order[b]
-				if score[i] == score[j] {
-					return i < j
-				}
-				return score[i] > score[j]
-			})
+			segs = append(segs, seg{})
+			copy(segs[pickIdx+2:], segs[pickIdx+1:len(segs)-1])
+			segs[pickIdx] = seg{sg.a, splitT}
+			segs[pickIdx+1] = seg{splitT, sg.b}
 		}
-		remaining := order
-		for len(remaining) > 0 {
-			limit := len(remaining)
-			if len(parents) > 0 {
-				limit = min(limit, (parents[parent].end-parents[parent].first)*sphereTile)
-				if limit < len(remaining) {
-					sortBySeed(remaining)
-				}
-				parent++
+
+		for s := 0; s < pCount; s++ {
+			sg := segs[s]
+			parents[parent] = sphereParent{
+				class:    c,
+				first:    baseTile + sg.a,
+				end:      baseTile + sg.b,
+				classEnd: baseTile + L,
+				tail:     tail,
 			}
-			order, remaining = remaining[:limit], remaining[limit:]
-			for len(order) > 0 {
-				sortBySeed(order)
-				count := min(sphereTile, len(order))
-				for lane, i := range order[:count] {
-					ids[tile*sphereTile+lane] = int32(base + i)
-					for k := 0; k < d; k++ {
-						fine[(k*groups+tile)*sphereTile+lane] = m.protoColT[k*m.totalProtos+base+i]
-					}
-				}
-				order = order[count:]
-				tile++
-			}
+			parent++
 		}
 	}
 }
 
-func (m *Model) fitSphereCaps(ids []int32, fine, coarse, cosRadius, sinRadius, fineNorm, deviation []float32, groups, stride int) {
+func (m *Model) fitSphereCaps(ids []int32, fine, coarse, cosRadius, sinRadius, fineNorm, deviation, bandRad []float32, groups, stride int) {
 	d := m.effectiveDim()
+	bw := d / sphereBands
 	for mask := 1; mask < 1<<(d/64); mask += 2 {
 		norm := m.protoInvNorm[mask]
 		slot := mask / 2
@@ -111,22 +202,39 @@ func (m *Model) fitSphereCaps(ids []int32, fine, coarse, cosRadius, sinRadius, f
 					normC := 1 / math.Sqrt(length)
 					width = 0
 					var dots [sphereTile]float64
+					var bandSq [sphereBands][sphereTile]float64
 					for k, w := range m.FeatureWeights[:d] {
 						v := sum[k] * normC
-						coarse[(slot*d+k)*stride+tile] = float32(v)
+						fv := float32(v)
+						coarse[(slot*d+k)*stride+tile] = fv
+						b := k / bw
+						inMask := mask&(1<<(k/64)) != 0
 						for j := range inv {
-							if mask&(1<<(k/64)) != 0 {
-								width = max(width, math.Abs(float64(local[k*groups*sphereTile+j])*float64(inv[j])-float64(float32(v))))
+							pVal := float64(local[k*groups*sphereTile+j])
+							if inMask {
+								diff := pVal*float64(inv[j]) - float64(fv)
+								width = max(width, math.Abs(diff))
+								bandSq[b][j] += diff * diff
 							}
-							dots[j] += float64(w) * v * float64(local[k*groups*sphereTile+j])
+							dots[j] += float64(w) * v * pVal
 						}
 					}
 					minCos = 1.
 					for j, ip := range inv {
 						minCos = min(minCos, dots[j]*float64(ip))
 					}
-					// Inflate the cap to account for FP32 prototype normalization.
 					minCos = max(-1., minCos-2e-6)
+					for b := 0; b < sphereBands; b++ {
+						maxR := 0.0
+						for j := range inv {
+							maxR = max(maxR, math.Sqrt(bandSq[b][j]))
+						}
+						bandRad[(slot*sphereBands+b)*stride+tile] = float32(maxR + 1e-6)
+					}
+				} else {
+					for b := 0; b < sphereBands; b++ {
+						bandRad[(slot*sphereBands+b)*stride+tile] = 1e30
+					}
 				}
 				deviation[slot*groups+tile] = float32(width + 1e-6)
 				cosRadius[slot*groups+tile] = float32(minCos)
@@ -137,12 +245,10 @@ func (m *Model) fitSphereCaps(ids []int32, fine, coarse, cosRadius, sinRadius, f
 	}
 }
 
-// Each parent owns a contiguous run of class-pure leaves. Allocate the next
-// parent to the class with the most leaves per parent, including short tails.
 type sphereParent struct{ class, first, end, classEnd, tail int }
 
 func (m *Model) sphereParents(groups int) []sphereParent {
-	if groups < 128 || groups > 4096 {
+	if groups < 192 || groups > 4096 {
 		return nil
 	}
 	parts := make([]int, len(m.Classes))
@@ -155,7 +261,8 @@ func (m *Model) sphereParents(groups int) []sphereParent {
 			total++
 		}
 	}
-	for total < 64 {
+	budget := min(maxSuperCaps, max(64, groups/2))
+	for total < budget {
 		pick := -1
 		for c, n := range parts {
 			if n > 0 && n < leaves[c] && (pick < 0 || leaves[c]*parts[pick] > leaves[pick]*n) {
@@ -171,22 +278,32 @@ func (m *Model) sphereParents(groups int) []sphereParent {
 	parents := make([]sphereParent, 0, total)
 	base := 0
 	for c, n := range parts {
+		tail := 0
+		if len(m.Classes[c].Prototypes) > 0 {
+			tail = (len(m.Classes[c].Prototypes)-1)%sphereTile + 1
+		}
 		for p := 0; p < n; p++ {
-			parents = append(parents, sphereParent{c, base + leaves[c]*p/n, base + leaves[c]*(p+1)/n, base + leaves[c], (len(m.Classes[c].Prototypes)-1)%sphereTile + 1})
+			parents = append(parents, sphereParent{c, base + leaves[c]*p/n, base + leaves[c]*(p+1)/n, base + leaves[c], tail})
 		}
 		base += leaves[c]
 	}
 	return parents
 }
 
-// Fit the enclosing radius against every original normalized point in the
-// active metric. The center's pre-normalization length also supplies a lower
-// bound on the best cosine via the mean dot product of its members.
-func (m *Model) fitSuperCaps(parents []sphereParent, ids []int32, centers, cosine, sine, mean []float32) {
+func (m *Model) fitSuperCaps(parents []sphereParent, ids []int32, centers, cosine, sine, mean, deviation, bandRad []float32, superStride int) {
 	d := m.effectiveDim()
+	bw := d / sphereBands
 	for mask := 1; mask < 1<<(d/64); mask += 2 {
 		slot := mask / 2
 		ip := m.protoInvNorm[mask]
+		for j := 0; j < superStride; j++ {
+			idx := slot*superStride + j
+			cosine[idx] = -2
+			deviation[idx] = float32(math.Inf(1))
+			for b := 0; b < sphereBands; b++ {
+				bandRad[(slot*sphereBands+b)*superStride+j] = 1e30
+			}
+		}
 		for i, p := range parents {
 			n := (p.end - p.first) * sphereTile
 			if p.end == p.classEnd {
@@ -208,8 +325,7 @@ func (m *Model) fitSuperCaps(parents []sphereParent, ids []int32, centers, cosin
 			for k, x := range center[:d] {
 				length += float64(m.FeatureWeights[k]) * x * x
 			}
-			index := slot*64 + i
-			cosine[index] = -2
+			index := slot*superStride + i
 			if !valid || length <= 0 {
 				continue
 			}
@@ -217,19 +333,36 @@ func (m *Model) fitSuperCaps(parents []sphereParent, ids []int32, centers, cosin
 			mean[index] = float32(length / float64(n))
 			for k := range center[:d] {
 				center[k] /= length
-				centers[(slot*d+k)*64+i] = float32(center[k])
+				centers[(slot*d+k)*superStride+i] = float32(center[k])
 			}
 			r := 1.
+			width := 0.
+			var maxBandR [sphereBands]float64
 			for _, j := range points {
 				var dot float64
+				var bSq [sphereBands]float64
+				invJ := float64(ip[j])
 				for k, w := range m.FeatureWeights[:d] {
-					dot += float64(w) * center[k] * float64(m.protoColT[k*m.totalProtos+int(j)])
+					val := float64(m.protoColT[k*m.totalProtos+int(j)])
+					if mask&(1<<(k/64)) != 0 {
+						diff := val*invJ - float64(centers[(slot*d+k)*superStride+i])
+						width = max(width, math.Abs(diff))
+						bSq[k/bw] += diff * diff
+					}
+					dot += float64(w) * center[k] * val
 				}
-				r = min(r, dot*float64(ip[j]))
+				r = min(r, dot*invJ)
+				for b := 0; b < sphereBands; b++ {
+					maxBandR[b] = max(maxBandR[b], math.Sqrt(bSq[b]))
+				}
 			}
 			r = max(-1., r-2e-6)
 			cosine[index] = float32(r)
 			sine[index] = float32(math.Sqrt(max(0., 1-r*r)))
+			deviation[index] = float32(width + 1e-6)
+			for b := 0; b < sphereBands; b++ {
+				bandRad[(slot*sphereBands+b)*superStride+i] = float32(maxBandR[b] + 1e-6)
+			}
 		}
 	}
 }

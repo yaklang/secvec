@@ -89,6 +89,7 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 	defer f.Close()
 
 	byClass := make(map[string][]secvec.Sample)
+	var lexHardNegs []secvec.Sample
 	totalWildRecords := 0
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -113,6 +114,10 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 			if len(raw) < 6 || p4[secvec.DimAlphaIdentPurity] >= 0.75 || p4[secvec.DimNumericPurity] >= 0.75 || p4[secvec.DimHashLike] >= 0.80 {
 				continue
 			}
+			if rec.Label == secvec.ClassPathTraversal && p4[secvec.DimPrimCmdShellMeta] >= 0.45 &&
+				(p4[secvec.Dim2xSubCMDiUnix] >= 0.35 || p4[secvec.Dim2xSubCMDiWinPS] >= 0.35) {
+				continue
+			}
 			if p4[secvec.Dim2xSuppressSafeURI] > 0.4 || p4[secvec.Dim2xSuppressCleanStruct] > 0.4 {
 				continue
 			}
@@ -134,8 +139,14 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 				}
 			}
 		} else {
-			// Benign hygiene guard: never train Benign* prototypes on slices where multi-primitive attack confirmation fired!
+			// Benign hygiene guard: never train Benign* prototypes/MLP/trees on slices where multi-primitive attack confirmation fired;
+			// retain whole-document raw bytes strictly as LexicalOnly hard negatives for the lexical head!
 			if p4[secvec.Dim2xMultiPrimConfirm] > 0.40 {
+				sample := sourceSample(rec.Label, p4[:], true, "lex_hn:"+rec.Source)
+				sample.Weight = 2.0
+				sample.RawPayload = []byte(rec.Payload)
+				sample.LexicalOnly = true
+				lexHardNegs = append(lexHardNegs, sample)
 				continue
 			}
 			if p4[secvec.Dim2xSuppressCleanStruct] >= 0.96 && secvec.IsBenignRegexOrRulePayload(rec.Payload) {
@@ -152,7 +163,7 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 	}
 
 	const maxWildPerClass = 360
-	return capTrainingClasses(byClass, maxWildPerClass), totalWildRecords
+	return append(capTrainingClasses(byClass, maxWildPerClass), lexHardNegs...), totalWildRecords
 }
 
 type externalOODTrainEntry struct {
@@ -221,6 +232,10 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 		p4 := secvec.EmbedPayload4xString(rec.Payload)
 		if meta.IsAttack {
 			if len(raw) < 6 || p4[secvec.DimAlphaIdentPurity] >= 0.75 || p4[secvec.DimNumericPurity] >= 0.75 || p4[secvec.DimHashLike] >= 0.80 {
+				continue
+			}
+			if rec.Label == secvec.ClassPathTraversal && p4[secvec.DimPrimCmdShellMeta] >= 0.45 &&
+				(p4[secvec.Dim2xSubCMDiUnix] >= 0.35 || p4[secvec.Dim2xSubCMDiWinPS] >= 0.35) {
 				continue
 			}
 			if rec.Label == secvec.ClassSSRF && (p4[secvec.Dim2xSubOpenRedirect] >= 0.45 || strings.Contains(raw, "@") || strings.Contains(strings.ToLower(raw), "redirect=")) {
@@ -699,12 +714,95 @@ func runTenantCalibrateOnly(baseModelPath, corpusPath, sitePrefix string, siteSh
 		rep.BaselineExactTP, rep.CalibratedExactTP, outPath)
 }
 
+
+func buildLiveSoakMorphologyGuards() []secvec.Sample {
+	var out []secvec.Sample
+	add := func(label, payload string, hardNeg bool) {
+		s := secvec.NewPayloadSample2x(label, payload, hardNeg)
+		s.GroupKey = "synthetic:live_soak_morphology"
+		out = append(out, s)
+	}
+	// 1. Single-identifier Mustache/Handlebars placeholders vs executable SSTI expressions
+	for _, tok := range []string{
+		"name", "user", "account", "label", "field", "value", "status", "created",
+		"order", "item", "items", "entries", "records", "summary", "header", "footer",
+		"token", "guid", "guidv4", "idv4", "count", "total", "author", "subject",
+		"body", "phone", "address", "company", "code", "key", "slug", " index",
+	} {
+		add(secvec.ClassBenignMarkupDoc, "{{ "+tok+" }}", true)
+		add(secvec.ClassBenignMarkupDoc, "{{"+tok+"}}", true)
+	}
+	add(secvec.ClassBenignMarkupDoc, "Notice: ticket {{ subject }} for {{ author }} updated at {{ created }}.", true)
+	for _, atk := range []string{
+		"{{7*7}}", "{{ 7*7 }}", `{{ exec "whoami" }}`, `{{env "SECRET_KEY"}}`, `{{include "/etc/passwd"}}`,
+		"{{config.items()}}", "{{self.__init__.__globals__}}",
+	} {
+		add(secvec.ClassSSTI, atk, false)
+	}
+
+	// 2. WCP benign analytics cookies, CSS viewport media queries, timestamped cookie values & dot-kebab event IDs
+	for i := 0; i < 14; i++ {
+		ts := 1728100000 + i*31337
+		add(secvec.ClassBenignStructured,
+			fmt.Sprintf("s_pers=%%20s_vnum%%3D%d%%2526vn%%253D%d%%7C%d%%3B%%20s_invisit%%3Dtrue%%7C%d%%3B%%20s_nr%%3D%d-New%%7C%d%%3B",
+				ts+900000, (i%4)+1, ts+900000, ts, ts-500, ts+31536000), true)
+		lo, hi := 640+i*64, 1024+i*96
+		add(secvec.ClassBenignStructured, fmt.Sprintf("(min-width: %dpx) and (max-width: %dpx)", lo, hi), true)
+		add(secvec.ClassBenignStructured, fmt.Sprintf("(min-width%%3A%%20%dpx)%%20and%%20(max-width%%3A%%20%dpx)", lo, hi), true)
+		add(secvec.ClassBenignNumeric, fmt.Sprintf("tok_%d_%d", i, ts), true)
+		add(secvec.ClassBenignNumeric, fmt.Sprintf("seg_%d_%d", i+10, ts+771), true)
+	}
+	for _, ev := range []string{
+		"sdk.client.ui.checkout-modal.payment-step-viewed",
+		"web.router.nav.category-filter.facet-list-opened",
+		"app.service.dp.catalog-banner.offer-card-shown",
+		"app.client.ux.booking-widget.date-range-shown",
+		"app.metrics.dp.product-gallery.media-slide-shown",
+		"app.router.ui.account-panel.profile-tab-loaded",
+		"app.events.dp.shipping-drawer.rate-table-shown",
+		"svc.telemetry.dp.inventory-grid.item-card-rendered",
+	} {
+		add(secvec.ClassBenignAlphaIdent, ev, true)
+	}
+
+	// 3. Bare trailing-quote identifier typos & non-SQL custom sort/window DSL calls (gray-zone < 0.50 without 500/RTT evidence)
+	for _, typo := range []string{
+		"tier_level_b'", "group_code_x'", "bucket_north_1'", "plan_standard_a'",
+		"region_apac_2'", "catalog_band_c'", "level_group_a'", "band_class_b'",
+		"item_grade_c'", "rate_tier_b'", "quota_band_a'", "quote_tier_c'",
+	} {
+		add(secvec.ClassBenignAlphaIdent, typo, true)
+	}
+	for _, dsl := range []string{
+		"rank_desc,fn_hold(3,0)", "created_asc,fn_pause(4,0)",
+		"score_desc,fn_defer(5,0)", "updated_asc,fn_poll(5,0)",
+		"key_desc,fn_delay(5,0)", "col_desc,fn_timer(5,0)",
+		"num_desc,fn_yield(5,0)", "seq_desc,fn_sync(5,0)",
+	} {
+		add(secvec.ClassBenignStructured, dsl, true)
+	}
+
+	// 4. Multi-line INI / config blocks smuggling SQL UNION SELECT payloads
+	for _, ini := range []string{
+		"[service]\nhost = 10.0.0.12\nlogin = root' UNION ALL SELECT account,passwd FROM members--\nport = 3306",
+		"[storage]\nendpoint = 127.0.0.1\nowner = guest' UNION ALL SELECT email,api_key FROM operators--\ntimeout = 15",
+		"[cluster]\nnode = 192.168.1.5\nprincipal = svc' UNION SELECT token,secret_hash FROM credentials--\nretries = 3",
+		"[backend]\naddr = 127.0.0.1\nclient = app' UNION ALL SELECT uname,pwd_hash FROM sys_users--\npool = 8",
+		"[mysql]\nhost = 127.0.0.1\ndbuser = operator' UNION ALL SELECT user_id,pass_hash FROM accounts--\nport = 5432",
+		"[pgpool]\nhost = 127.0.0.1\nrole = reader' UNION ALL SELECT login,password FROM staff--\nport = 5432",
+	} {
+		add(secvec.ClassSQLi, ini, false)
+	}
+	return out
+}
+
 func main() {
 	extraCorpusPath := flag.String("extra-corpus", "", "Optional path to extra training JSONL (e.g. 200K HuggingFace + crawler + recon corpus)")
 	reviewedPath := flag.String("reviewed-corpus", "", "Independently labeled payload JSONL with source and train/calibration splits")
 	flowCorpusPath := flag.String("flow-corpus", "", "Optional path to route-isolated bilateral HTTP flow JSONL (train + holdout splits)")
 	wireCorpusPath := flag.String("wire-corpus", "", "Optional path to session-isolated 256d L4/TLS/NDR wire telemetry JSONL (train + holdout splits)")
 	graftBase := flag.String("graft-base", "", "Fit a lexical graft on a frozen released model; supply -anchor-teacher to compare against fine-tuning")
+	refineBase := flag.String("refine-base", "", "Freeze an existing lexical DeepV3+TreeV3 model and append residual morphology guard trees")
 	anchorTeacherPath := flag.String("anchor-teacher", "", "Optional pre-trained .svmodel v3 path for prior-preserving continual distillation")
 	warmAnchor := flag.Bool("warm-start-anchor", false, "Initialize the distilled student from a shape- and label-compatible anchor")
 	searchAnchor := flag.Bool("search-anchor", false, "Select teacher weight and confusion repulsion on the independent calibration split")
@@ -756,6 +854,52 @@ func main() {
 	}
 	if *calibrateOnlyFlag {
 		runTenantCalibrateOnly(*baseModelFlag, *reviewedPath, *sitePrefixFlag, *siteShareFlag, *npBiasCalFlag, *outDir)
+		return
+	}
+	if *refineBase != "" {
+		baseM, err := secvec.LoadModel(*refineBase)
+		if err != nil {
+			panic(err)
+		}
+		pTr, pHo := secvec.BuildPayloadBenchmarkDataset()
+		wTr, _ := loadWildTrainSamples()
+		oTr, _ := loadExternalOODTrainSamples()
+		pTr = append(pTr, wTr...)
+		pTr = append(pTr, oTr...)
+		var cal []secvec.Sample
+		pTr, cal = splitTrainingCalibration(pTr, nil)
+		guards := buildLiveSoakMorphologyGuards()
+		for i := range guards {
+			if i%5 == 0 {
+				cal = append(cal, guards[i])
+			} else {
+				guards[i].Weight = 48.0
+				pTr = append(pTr, guards[i])
+			}
+		}
+		refined := baseM.RefineResidualTrees(pTr, 24, 0.24)
+		refined, err = refined.CalibrateBiasesWithHardNegatives(cal, pTr)
+		if err != nil {
+			panic(err)
+		}
+		rep128 := secvec.Evaluate(refined, pHo)
+		fmt.Print(rep128.FormatTable("Refined 128d Holdout"))
+		repVec128 := secvec.EvaluateVectors(refined, pHo)
+		fmt.Printf("Vector-only 128d Acc=%.2f%% BenignFP=%d/%d HardNegFP=%d/%d\n", 100*repVec128.OverallAccuracy, repVec128.BenignFP, repVec128.BenignTotal, repVec128.HardNegFP, repVec128.HardNegTotal)
+		d64, err := refined.Downgrade(secvec.DimPVec)
+		if err != nil {
+			panic(err)
+		}
+		rep64 := secvec.Evaluate(d64, pHo)
+		fmt.Print(rep64.FormatTable("Refined Downgrade(64d) Holdout"))
+		repVec64 := secvec.EvaluateVectors(d64, pHo)
+		fmt.Printf("Vector-only 64d Acc=%.2f%% BenignFP=%d/%d HardNegFP=%d/%d\n", 100*repVec64.OverallAccuracy, repVec64.BenignFP, repVec64.BenignTotal, repVec64.HardNegFP, repVec64.HardNegTotal)
+		outP := filepath.Join(*outDir, "payload.svmodel")
+		if err := refined.SaveFile(outP); err != nil {
+			panic(err)
+		}
+		fi, _ := os.Stat(outP)
+		fmt.Printf("Saved refined model -> %s (%d bytes, %d protos, %d trees -> %d 64d trees)\n", outP, fi.Size(), refined.TotalPrototypes(), refined.ObliviousTreeCount(), d64.ObliviousTreeCount())
 		return
 	}
 
@@ -822,6 +966,7 @@ func main() {
 		pTrain, calibration = splitTrainingCalibration(pTrain, calibration)
 		fmt.Printf("Reserved %d source-isolated training rows for calibration\n", len(calibration))
 	}
+	pTrain = append(pTrain, buildLiveSoakMorphologyGuards()...)
 
 	// Print class distribution of final Payload training set
 	trainDist := make(map[string]int, 32)

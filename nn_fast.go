@@ -108,12 +108,12 @@ func buildCFastModel(m *Model) *cFastModel {
 	offCtx := alloc(unsafe.Sizeof(C.sv_infer_ctx_t{}))
 	offFW := alloc(uintptr(D) * 4)
 	offIntraW := alloc(uintptr(D) * 4)
-	var offProtoColT, offProtoQ, offProtoScale, offRadius, offSin, offDeviation, offIDs, offFineNorm, offCoarse, offFine uintptr
+	var offProtoColT, offProtoQ, offProtoScale, offRadius, offSin, offDeviation, offBandRad, offIDs, offFineNorm, offCoarse, offFine uintptr
 	offProtoInv := alloc(uintptr(16*totalP) * 4)
 	offClassOff := alloc(uintptr(numC+1) * 4)
-	var routeGroups int
+	var routeGroups, superStride int
 	var parents []sphereParent
-	var offSuper, offSuperCos, offSuperSin, offSuperMean, offRanges uintptr
+	var offSuper, offSuperCos, offSuperSin, offSuperMean, offSuperDev, offSuperBand, offRanges uintptr
 
 	if totalP <= 512 {
 		offProtoColT = alloc(uintptr(D*protoStride) * 4)
@@ -127,15 +127,19 @@ func buildCFastModel(m *Model) *cFastModel {
 		stride := (routeGroups + 15) &^ 15
 		parents = m.sphereParents(routeGroups)
 		if len(parents) > 0 {
+			superStride = (len(parents) + 15) &^ 15
 			offRanges = alloc(uintptr(3 * len(parents) * 4))
-			offSuper = alloc(uintptr(masks * D * 64 * 4))
-			offSuperCos = alloc(uintptr(masks * 64 * 4))
-			offSuperSin = alloc(uintptr(masks * 64 * 4))
-			offSuperMean = alloc(uintptr(masks * 64 * 4))
+			offSuper = alloc(uintptr(masks * D * superStride * 4))
+			offSuperCos = alloc(uintptr(masks * superStride * 4))
+			offSuperSin = alloc(uintptr(masks * superStride * 4))
+			offSuperMean = alloc(uintptr(masks * superStride * 4))
+			offSuperDev = alloc(uintptr(masks * superStride * 4))
+			offSuperBand = alloc(uintptr(masks * sphereBands * superStride * 4))
 		}
 		offRadius = alloc(uintptr(routeGroups*masks) * 4)
 		offSin = alloc(uintptr(routeGroups*masks) * 4)
 		offDeviation = alloc(uintptr(routeGroups*masks) * 4)
+		offBandRad = alloc(uintptr(stride*sphereBands*masks) * 4)
 		offIDs = alloc(uintptr(routeGroups*sphereTile) * 4)
 		offFineNorm = alloc(uintptr(routeGroups*sphereTile*masks) * 4)
 		offCoarse = alloc(uintptr(stride*D*masks) * 4)
@@ -303,19 +307,22 @@ func buildCFastModel(m *Model) *cFastModel {
 		ids := unsafe.Slice((*int32)(ptrAt(offIDs)), routeGroups*sphereTile)
 		fine := view(offFine, routeGroups*D*sphereTile)
 		m.packSphereLeaves(ids, fine, parents)
-		m.fitSphereCaps(ids, fine, view(offCoarse, masks*D*stride), view(offRadius, masks*routeGroups), view(offSin, masks*routeGroups), view(offFineNorm, masks*routeGroups*sphereTile), view(offDeviation, masks*routeGroups), routeGroups, stride)
+		m.fitSphereCaps(ids, fine, view(offCoarse, masks*D*stride), view(offRadius, masks*routeGroups), view(offSin, masks*routeGroups), view(offFineNorm, masks*routeGroups*sphereTile), view(offDeviation, masks*routeGroups), view(offBandRad, masks*sphereBands*stride), routeGroups, stride)
 		if len(parents) > 0 {
 			ranges := unsafe.Slice((*int32)(ptrAt(offRanges)), len(parents)*3)
 			for i, p := range parents {
 				ranges[3*i], ranges[3*i+1], ranges[3*i+2] = int32(p.class), int32(p.first), int32(p.end)
 			}
-			m.fitSuperCaps(parents, ids, view(offSuper, masks*D*64), view(offSuperCos, masks*64), view(offSuperSin, masks*64), view(offSuperMean, masks*64))
+			m.fitSuperCaps(parents, ids, view(offSuper, masks*D*superStride), view(offSuperCos, masks*superStride), view(offSuperSin, masks*superStride), view(offSuperMean, masks*superStride), view(offSuperDev, masks*superStride), view(offSuperBand, masks*sphereBands*superStride), superStride)
 			ctx.superCount = C.int32_t(len(parents))
+			ctx.superStride = C.int32_t(superStride)
 			ctx.superRanges = (*C.int32_t)(ptrAt(offRanges))
 			ctx.superCenters = (*C.float)(ptrAt(offSuper))
 			ctx.superCos = (*C.float)(ptrAt(offSuperCos))
 			ctx.superSin = (*C.float)(ptrAt(offSuperSin))
 			ctx.superMean = (*C.float)(ptrAt(offSuperMean))
+			ctx.superDeviation = (*C.float)(ptrAt(offSuperDev))
+			ctx.superBandRad = (*C.float)(ptrAt(offSuperBand))
 		}
 		ctx.routeIDs = (*C.int32_t)(ptrAt(offIDs))
 		ctx.routeStride = C.int32_t(stride)
@@ -325,6 +332,7 @@ func buildCFastModel(m *Model) *cFastModel {
 		ctx.routeFineNorm = (*C.float)(ptrAt(offFineNorm))
 		ctx.routeRadius = (*C.float)(ptrAt(offRadius))
 		ctx.routeDeviation = (*C.float)(ptrAt(offDeviation))
+		ctx.routeBandRad = (*C.float)(ptrAt(offBandRad))
 		ctx.routeSin = (*C.float)(ptrAt(offSin))
 	}
 	// Class prototype offsets & verdict metadata

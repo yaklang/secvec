@@ -1620,19 +1620,15 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 		return m.finishFastVerdict(rawIn, D, m.cFast.runCFusedFastVerdict(rawIn, D, payload), len(payload) == 0)
 	}
 	vectorOnly := len(payload) == 0
+	useLogitFusion := m.logitFusion
+	mlpTemp := m.MLPTemp
+	var vecBias []float32
 	if vectorOnly && m.vectorCal != nil {
-		view := *m
-		var forest obliviousForestV3
-		if m.TreeV3 != nil {
-			forest = *m.TreeV3
-		}
-		forest.OutClasses = len(m.vectorCal.Bias)
-		forest.ClassBias = m.vectorCal.Bias
-		view.TreeV3, view.MLPTemp = &forest, m.vectorCal.Temp
+		mlpTemp = m.vectorCal.Temp
+		vecBias = m.vectorCal.Bias
 		if m.vectorCal.Arithmetic {
-			view.logitFusion, view.dampLexical = false, false
+			useLogitFusion = false
 		}
-		m = &view
 	}
 	var lexicalAttack float32
 	var sRaw [DimPVec4x]float32
@@ -1699,11 +1695,20 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 			bestProtoIdx[c] = int(sBest32[c])
 			protoProb[c] = float64(sPProb32[c])
 		}
-		if m.logitFusion && hasV3 {
+		if useLogitFusion && hasV3 {
 			for c := 0; c < mlpOut; c++ {
 				finalScore[c] = float64(sMProb32[c])
 			}
 			lexicalAttack = m.fuseLogits(raw, payload, maxSim, protoProb, finalScore, mlpOut)
+			if maxProtoClass >= 0 && maxProtoClass < numC && !(maxProtoClass < mlpOut && m.Classes[maxProtoClass].TrainedMLP) && protoSim[maxProtoClass] >= 0.78 {
+				if inc := float64(protoSim[maxProtoClass]); inc > finalScore[maxProtoClass] {
+					tot := 1.0 + (inc - finalScore[maxProtoClass])
+					finalScore[maxProtoClass] = inc
+					for c := 0; c < numC; c++ {
+						finalScore[c] /= tot
+					}
+				}
+			}
 		} else if mlpOut > 0 {
 			protoW := 1.0 - neuralWeight
 			var total float64
@@ -1908,9 +1913,18 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 				}
 				m.TreeV3.addLogitsPureGo(x, usableV3D, logits)
 			}
+			if vecBias != nil {
+				for c := 0; c < minInt(mlpOut, len(vecBias)); c++ {
+					var oldB float32
+					if m.TreeV3 != nil && c < len(m.TreeV3.ClassBias) {
+						oldB = m.TreeV3.ClassBias[c]
+					}
+					logits[c] += float64(vecBias[c] - oldB)
+				}
+			}
 			invMTemp := 1.0
-			if m.MLPTemp > 0.05 {
-				invMTemp = 1.0 / float64(m.MLPTemp)
+			if mlpTemp > 0.05 {
+				invMTemp = 1.0 / float64(mlpTemp)
 			}
 			maxLogit := -1e30
 			for c := 0; c < mlpOut; c++ {
@@ -1928,9 +1942,18 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 			for c := 0; c < mlpOut; c++ {
 				mlpProb[c] /= sumExp
 			}
-			if m.logitFusion {
+			if useLogitFusion {
 				copy(finalScore, mlpProb)
 				lexicalAttack = m.fuseLogits(raw, payload, maxSim, protoProb, finalScore, mlpOut)
+				if maxProtoClass >= 0 && maxProtoClass < numC && !(maxProtoClass < mlpOut && m.Classes[maxProtoClass].TrainedMLP) && protoSim[maxProtoClass] >= 0.78 {
+					if inc := float64(protoSim[maxProtoClass]); inc > finalScore[maxProtoClass] {
+						tot := 1.0 + (inc - finalScore[maxProtoClass])
+						finalScore[maxProtoClass] = inc
+						for c := 0; c < numC; c++ {
+							finalScore[c] /= tot
+						}
+					}
+				}
 			} else {
 				protoW := 1.0 - neuralWeight
 				var total float64
@@ -2218,7 +2241,7 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 	fellBackToBenign := false
 	if m.Space == SpacePayload && numC > 1 && m.Classes[winIdx].Meta.IsAttack && m.Classes[winIdx].TrainedMLP {
 		noEnc := DimNestedEncodeDepth >= len(raw) || raw[DimNestedEncodeDepth] < 0.35
-		if m.preferBenign(m.logitFusion, hasDocOrCodeSupp, maxPrim, structAnom, noEnc, atkMass, lexicalAttack) {
+		if m.preferBenign(useLogitFusion, hasDocOrCodeSupp, maxPrim, structAnom, noEnc, atkMass, lexicalAttack) {
 			for _, idx := range order[1:] {
 				if !m.Classes[idx].Meta.IsAttack {
 					winIdx = idx

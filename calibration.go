@@ -107,16 +107,25 @@ func (m *Model) calibrateAttackTemperature(validation []Sample, independent int)
 	if math.IsNaN(bestLoss) || math.IsInf(bestLoss, 0) {
 		return nil, errors.New("secvec: non-finite calibration score")
 	}
+	anchorFP := anchor.benignFP + anchor.hardFP + anchor.guardFP
+	bestFP := anchorFP
 	for _, temp := range [...]float32{0.35, 0.5, 0.65, 0.8, 1.0, 1.25, 1.6, 2.0, 2.5, 3.2, 4.0} {
+		if probe.logitFusion && (temp < 0.60 || (probe.effectiveDim() == DimPVec && temp < 0.65)) {
+			continue
+		}
 		if temp == m.MLPTemp {
 			continue
 		}
 		probe.MLPTemp = temp
 		probe.cFast = buildCFastModel(&probe)
 		st := score(&probe)
-		if st.loss < bestLoss && st.benignFP <= anchor.benignFP && st.hardFP <= anchor.hardFP &&
-			st.guardFP <= anchor.guardFP && st.missed <= anchor.missed {
-			bestLoss, bestTemp = st.loss, temp
+		stFP := st.benignFP + st.hardFP + st.guardFP
+		if probe.logitFusion && probe.effectiveDim() > DimPVec && len(validation) >= 16 && temp > m.MLPTemp && stFP >= bestFP {
+			continue
+		}
+		if st.benignFP <= anchor.benignFP && st.hardFP <= anchor.hardFP && st.guardFP <= anchor.guardFP &&
+			((stFP < bestFP && st.missed <= anchor.missed+2) || (stFP == bestFP && st.loss < bestLoss && st.missed <= anchor.missed)) {
+			bestFP, bestLoss, bestTemp = stFP, st.loss, temp
 		}
 	}
 	probe.MLPTemp = bestTemp
@@ -188,7 +197,7 @@ func (m *Model) calibrationWithTrainingNegatives(independent, training []Sample)
 	for i := range training {
 		s := &training[i]
 		isAttack, ok := classAttack[s.Label]
-		if !s.IsHardNegative || !ok || isAttack {
+		if s.LexicalOnly || (!s.IsHardNegative && m.effectiveDim() > DimPVec) || !ok || isAttack {
 			continue
 		}
 		pred := m.predictWithPayload(s.inputVector(), s.RawPayload, false, true)
@@ -364,7 +373,13 @@ func (m *Model) calibrateBiases(independent, training []Sample) (*Model, error) 
 	anchor := evalModel(out)
 	bestMetrics := anchor
 	admissible := func(st npMetrics) bool {
-		return (len(training) == 0 || st.atkTP >= anchor.atkTP) && st.guardFP <= anchor.guardFP && st.benignFP <= anchor.benignFP && st.hardNegFP <= anchor.hardNegFP && st.nearCliff <= anchor.nearCliff
+		if st.guardFP > anchor.guardFP || st.benignFP > anchor.benignFP || st.hardNegFP > anchor.hardNegFP || st.nearCliff > anchor.nearCliff {
+			return false
+		}
+		if D == DimPVec && (st.guardFP+st.benignFP+st.hardNegFP) < (anchor.guardFP+anchor.benignFP+anchor.hardNegFP) {
+			return st.atkTP+2 >= anchor.atkTP
+		}
+		return len(training) == 0 || st.atkTP >= anchor.atkTP
 	}
 
 	clsSupport := make([]int, numC)
@@ -391,10 +406,13 @@ func (m *Model) calibrateBiases(independent, training []Sample) (*Model, error) 
 	// intra-benign ordering — e.g. BenignConfigLog vs BenignCrawlerBot vs BenignRegexRule — stays 100% invariant!).
 	bestBenShift := float32(0)
 	barriers := deltas[:]
-	if len(training) > 0 {
+	if len(training) > 0 && (D == DimPVec || anchor.benignFP+anchor.hardNegFP > 0) {
 		barriers = append(append([]float32(nil), barriers...), 0.5, 1, 2, 4)
 	}
 	for _, d := range barriers {
+		if D == DimPVec && d < 0 {
+			continue
+		}
 		for c := 0; c < mlpOut; c++ {
 			if !isAttackCls[c] {
 				out.TreeV3.ClassBias[c] = baseBias[c] + d
@@ -436,6 +454,9 @@ func (m *Model) calibrateBiases(independent, training []Sample) (*Model, error) 
 			curB := out.TreeV3.ClassBias[c]
 			bestB := curB
 			for _, d := range deltas {
+				if D == DimPVec && out.logitFusion && d > 0 {
+					continue
+				}
 				candB := curB + d
 				shift := candB - baseBias[c]
 				if shift < -maxAbsDelta || shift > maxAbsDelta {
@@ -468,10 +489,25 @@ func (m *Model) calibrateBiases(independent, training []Sample) (*Model, error) 
 	// A 64d prefix has fewer trees and a different logit distribution. Fit
 	// its temperature and bias on the same independent calibration sources.
 	if out.logitFusion && D > DimPVec {
-		prefix, err := out.Downgrade(DimPVec)
+		cleanBase := *m
+		cleanBase.prefixTemp, cleanBase.prefixBias = 0, nil
+		prefix, err := (&cleanBase).Downgrade(DimPVec)
 		if err != nil {
 			return nil, err
 		}
+		if prefix.TreeV3 == nil {
+			prefix.TreeV3 = &obliviousForestV3{OutClasses: mlpOut, ClassBias: make([]float32, mlpOut)}
+		} else if len(prefix.TreeV3.ClassBias) < mlpOut {
+			cb := make([]float32, mlpOut)
+			copy(cb, prefix.TreeV3.ClassBias)
+			prefix.TreeV3.ClassBias = cb
+		}
+		for c := 0; c < mlpOut; c++ {
+			if !isAttackCls[c] {
+				prefix.TreeV3.ClassBias[c] += 0.30
+			}
+		}
+		prefix.cFast = buildCFastModel(prefix)
 		prefix, err = prefix.calibrateAttackTemperature(prefix.calibrationWithTrainingNegatives(independent, training), len(independent))
 		if err != nil {
 			return nil, err
@@ -482,6 +518,9 @@ func (m *Model) calibrateBiases(independent, training []Sample) (*Model, error) 
 		}
 		out.prefixTemp = prefix.MLPTemp
 		out.prefixBias = append([]float32(nil), prefix.TreeV3.ClassBias...)
+		if prefix.vectorCal != nil {
+			out.prefixVectorCal = prefix.vectorCal.clone()
+		}
 	}
 	return out.Clone(), nil
 }

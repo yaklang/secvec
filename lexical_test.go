@@ -114,7 +114,7 @@ func TestPositiveAttackResidualDamping(t *testing.T) {
 	eval := func(d int, supp, delta float32) float64 {
 		m.lexical = singleResidual{delta}
 		var raw PVec4x
-		raw[Dim2xSuppressProse] = supp
+		raw[Dim2xSuppressSourceCode] = supp
 		p := [2]float64{0.5, 0.5}
 		m.fuseLogits(raw[:d], []byte("text"), 0.5, []float64{0.5, 0.5}, p[:], 2)
 		return p[0]
@@ -207,18 +207,22 @@ func TestLexicalVerdictCalibrationAndBatches(t *testing.T) {
 			if view.cFast != nil && len(raw) > 0 {
 				var residual [64]float32
 				q.ProjectResidualLogits(raw, residual[:n])
-				var prim, supp float32
+				var prim, codeSupp float32
 				for k, x := range v[:dim] {
-					if k == 60 || k == 62 || k >= 76 && k <= 81 {
-						supp = max(supp, x)
+					if k == 60 || k == 62 || k >= 77 && k <= 79 {
+						codeSupp = max(codeSupp, x)
 					}
 					if k >= 24 && k <= 39 || k == 61 || k >= 64 && k <= 75 || k >= 82 && k <= 87 {
 						prim = max(prim, x)
 					}
 				}
-				gain := 1 - min(float32(1), max(float32(0), (supp-0.45)/0.40))
-				if dim == 64 && prim < 0.35 {
-					gain *= 0.20
+				gain := 1 - min(float32(1), max(float32(0), (codeSupp-0.45)/0.40))
+				if dim == 64 {
+					if prim < 0.35 {
+						gain *= 0.08
+					} else {
+						gain *= 0.18
+					}
 				}
 				var peak float32
 				for c, cl := range view.Classes {
