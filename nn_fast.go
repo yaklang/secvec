@@ -12,8 +12,10 @@ package secvec
 import "C"
 
 import (
+	"math"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
@@ -25,8 +27,11 @@ type cFastModel struct {
 }
 
 type cInferBuf struct {
-	sc *C.sv_infer_scratch_t
+	sc    *C.sv_infer_scratch_t
+	batch []C.sv_infer_out_t
 }
+
+var slabGeneration atomic.Uint64
 
 var cInferBufPool = sync.Pool{
 	New: func() any {
@@ -55,7 +60,7 @@ func align8Int(n int) int {
 }
 
 func buildCFastModel(m *Model) *cFastModel {
-	if m == nil || !m.fastReady || m.totalProtos <= 0 || m.totalProtos > 1024 || len(m.Classes) == 0 || len(m.Classes) > 64 {
+	if m == nil || !m.fastReady || m.totalProtos <= 0 || len(m.Classes) == 0 || len(m.Classes) > 64 {
 		return nil
 	}
 	D := m.effectiveDim()
@@ -102,9 +107,22 @@ func buildCFastModel(m *Model) *cFastModel {
 	offCtx := alloc(unsafe.Sizeof(C.sv_infer_ctx_t{}))
 	offFW := alloc(uintptr(D) * 4)
 	offIntraW := alloc(uintptr(D) * 4)
-	offProtoColT := alloc(uintptr(D*protoStride) * 4)
+	var offProtoColT, offProtoQ, offProtoScale, offRadius, offCoarse, offFine uintptr
 	offProtoInv := alloc(uintptr(16*totalP) * 4)
 	offClassOff := alloc(uintptr(numC+1) * 4)
+	var routeGroups int
+	if totalP <= 1024 {
+		offProtoColT = alloc(uintptr(D*protoStride) * 4)
+		offProtoQ = alloc(uintptr(D * totalP))
+		offProtoScale = alloc(uintptr(totalP) * 4)
+	} else {
+		for _, c := range m.Classes {
+			routeGroups += (len(c.Prototypes) + 15) / 16
+		}
+		offRadius = alloc(uintptr(routeGroups) * 16 * 4)
+		offCoarse = alloc(uintptr(routeGroups*D) * 4)
+		offFine = alloc(uintptr(routeGroups*D) * 16 * 4)
+	}
 	offDimKind := alloc(uintptr(D))
 	offClsTrained := alloc(uintptr(numC))
 	offClsAtk := alloc(uintptr(numC))
@@ -161,12 +179,12 @@ func buildCFastModel(m *Model) *cFastModel {
 	}
 
 	totalBytes := align64(off)
-	slab := C.calloc(1, C.size_t(totalBytes))
+	slab := C.calloc(1, C.size_t(totalBytes+63))
 	if slab == nil {
 		return nil
 	}
 	ptrAt := func(o uintptr) unsafe.Pointer {
-		return unsafe.Add(slab, o)
+		return unsafe.Add(slab, ((-uintptr(slab))&63)+o)
 	}
 	copyF32 := func(o uintptr, src []float32, count int) *C.float {
 		dst := ptrAt(o)
@@ -177,6 +195,7 @@ func buildCFastModel(m *Model) *cFastModel {
 	}
 
 	ctx := (*C.sv_infer_ctx_t)(ptrAt(offCtx))
+	ctx.generation = C.uint64_t(slabGeneration.Add(1))
 	ctx.D = C.int32_t(D)
 	ctx.numC = C.int32_t(numC)
 	ctx.totalProtos = C.int32_t(totalP)
@@ -185,6 +204,9 @@ func buildCFastModel(m *Model) *cFastModel {
 	ctx.protoTemp = C.float(m.ProtoTemp)
 	ctx.mlpTemp = C.float(m.MLPTemp)
 	ctx.neuralWeight = C.float(neuralWeight)
+	if m.logitFusion {
+		ctx.logitFusion = 1
+	}
 	ctx.headMode = C.int32_t(headMode)
 	ctx.mlpInDim = C.int32_t(mlpInDim)
 	ctx.mlpOut = C.int32_t(mlpOut)
@@ -196,13 +218,37 @@ func buildCFastModel(m *Model) *cFastModel {
 	}
 	ctx.intraWeights = (*C.float)(ptrAt(offIntraW))
 
-	// Row-padded [D * protoStride] prototype matrix (slab zero-initialized by calloc)
-	pColDst := unsafe.Slice((*float32)(ptrAt(offProtoColT)), D*protoStride)
-	for d := 0; d < D; d++ {
-		copy(pColDst[d*protoStride:d*protoStride+totalP], m.protoColT[d*totalP:(d+1)*totalP])
-	}
-	ctx.protoColT = (*C.float)(ptrAt(offProtoColT))
+	if routeGroups == 0 {
+		// Row-padded [D * protoStride] prototype matrix (slab zero-initialized by calloc)
+		pColDst := unsafe.Slice((*float32)(ptrAt(offProtoColT)), D*protoStride)
+		for d := 0; d < D; d++ {
+			copy(pColDst[d*protoStride:d*protoStride+totalP], m.protoColT[d*totalP:(d+1)*totalP])
+		}
+		ctx.protoColT = (*C.float)(ptrAt(offProtoColT))
 
+		q8 := unsafe.Slice((*int8)(ptrAt(offProtoQ)), D*totalP)
+		scales := unsafe.Slice((*float32)(ptrAt(offProtoScale)), totalP)
+		for p := 0; p < totalP; p++ {
+			var peak float64
+			for d := 0; d < D; d++ {
+				peak = math.Max(peak, math.Abs(float64(pColDst[d*protoStride+p])))
+			}
+			scale := float32(peak / 127)
+			if scale == 0 && peak != 0 {
+				scale = math.SmallestNonzeroFloat32
+			}
+			scales[p] = scale
+			if scale > 0 {
+				for d := 0; d < D; d++ {
+					q := math.Round(float64(pColDst[d*protoStride+p]) / float64(scale))
+					q8[p*D+d] = int8(math.Max(-127, math.Min(127, q)))
+				}
+			}
+		}
+		ctx.protoQ8 = (*C.int8_t)(ptrAt(offProtoQ))
+		ctx.protoScale = (*C.float)(ptrAt(offProtoScale))
+
+	}
 	// Flatten protoInvNorm[0..15] into [16 * totalP]
 	invBase := ptrAt(offProtoInv)
 	for mask := 1; mask < 16; mask++ {
@@ -212,6 +258,62 @@ func buildCFastModel(m *Model) *cFastModel {
 		}
 	}
 	ctx.protoInvNorm = (*C.float)(invBase)
+
+	if routeGroups > 0 {
+		coarse := unsafe.Slice((*float32)(ptrAt(offCoarse)), D*routeGroups)
+		fine := unsafe.Slice((*float32)(ptrAt(offFine)), D*16*routeGroups)
+		groupID := 0
+		for ci, ce := range m.Classes {
+			for j := 0; j < len(ce.Prototypes); j += 16 {
+				p := m.classProtoOff[ci] + j
+				n := min(16, len(ce.Prototypes)-j)
+				for d := 0; d < D; d++ {
+					col := m.protoColT[d*totalP+p : d*totalP+p+n]
+					coarse[d*routeGroups+groupID] = col[0]
+					copy(fine[(groupID*D+d)*16:(groupID*D+d+1)*16], col)
+				}
+				groupID++
+			}
+		}
+		ctx.routeCoarse = (*C.float)(ptrAt(offCoarse))
+		ctx.routeFine = (*C.float)(ptrAt(offFine))
+		radii := unsafe.Slice((*float32)(ptrAt(offRadius)), 16*routeGroups)
+		for mask, norms := range m.protoInvNorm {
+			if len(norms) != totalP {
+				continue
+			}
+			group := 0
+			for ci, ce := range m.Classes {
+				base := m.classProtoOff[ci]
+				for start := 0; start < len(ce.Prototypes); start += 16 {
+					var far float64
+					anchor := base + start
+					for p := anchor + 1; p < base+minInt(len(ce.Prototypes), start+16); p++ {
+						var dist float64
+						for d, w := range m.FeatureWeights[:D] {
+							if mask&(1<<uint(d/64)) == 0 {
+								continue
+							}
+							if w < 0 {
+								dist = math.Inf(1)
+								break
+							}
+							ap := float64(m.protoColT[d*totalP+anchor]) * float64(norms[anchor])
+							bp := float64(m.protoColT[d*totalP+p]) * float64(norms[p])
+							dist += float64(w) * (ap - bp) * (ap - bp)
+						}
+						far = math.Max(far, dist)
+					}
+					// The weighted norm of a normalized query is one. Include slack for
+					// rounding of weighted coordinates, FP32 dot products and inverse norms.
+					radii[mask*routeGroups+group] = float32(math.Sqrt(far)*(1+1e-5) + 1e-4)
+					group++
+				}
+			}
+		}
+		ctx.routeGroups = C.int32_t(routeGroups)
+		ctx.routeRadius = (*C.float)(ptrAt(offRadius))
+	}
 
 	// Class prototype offsets & verdict metadata
 	clsOffPtr := (*[65]C.int32_t)(ptrAt(offClassOff))
@@ -337,10 +439,22 @@ func buildCFastModel(m *Model) *cFastModel {
 			ctx.treeDepth = C.int32_t(tr.Depth)
 			ctx.treeClasses = C.int32_t(tr.OutClasses)
 			ctx.treeClassStride = C.int32_t(treeClassStride)
-			featDst := ptrAt(offTreeFeat)
-			C.memcpy(featDst, unsafe.Pointer(&tr.FeatIdx[0]), C.size_t(nSplits*2))
-			ctx.treeFeatIdx = (*C.uint16_t)(featDst)
-			ctx.treeThresholds = copyF32(offTreeThr, tr.Thresholds, nSplits)
+			feat := unsafe.Slice((*uint16)(ptrAt(offTreeFeat)), nSplits)
+			thr := unsafe.Slice((*float32)(ptrAt(offTreeThr)), nSplits)
+			// Interleave four trees at each depth so one comparison computes four split bits.
+			full := tr.NumTrees &^ 3
+			for t := 0; t < full; t += 4 {
+				for d := 0; d < tr.Depth; d++ {
+					for lane := 0; lane < 4; lane++ {
+						src, dst := (t+lane)*tr.Depth+d, t*tr.Depth+4*d+lane
+						feat[dst], thr[dst] = tr.FeatIdx[src], tr.Thresholds[src]
+					}
+				}
+			}
+			copy(feat[full*tr.Depth:], tr.FeatIdx[full*tr.Depth:])
+			copy(thr[full*tr.Depth:], tr.Thresholds[full*tr.Depth:])
+			ctx.treeFeatIdx = (*C.uint16_t)(ptrAt(offTreeFeat))
+			ctx.treeThresholds = (*C.float)(ptrAt(offTreeThr))
 			leafDst := unsafe.Slice((*float32)(ptrAt(offTreeLeaf)), tr.NumTrees*nLeaves*treeClassStride)
 			srcLeaf := tr.LeafValues
 			tc := tr.OutClasses
@@ -393,10 +507,16 @@ func (cm *cFastModel) runCFusedFastVerdict(rawIn []float32, D int) cFastVerdict 
 		}
 	}
 
-	C.sv_predict_fused_scratch(cm.ctx, sc)
+	C.sv_predict_verdict_scratch(cm.ctx, sc)
 
-	m := &sc.outMeta
-	res := cFastVerdict{
+	res := readCFastVerdict(&sc.outMeta)
+	cInferBufPool.Put(buf)
+	runtime.KeepAlive(cm)
+	return res
+}
+
+func readCFastVerdict(m *C.sv_infer_out_t) cFastVerdict {
+	return cFastVerdict{
 		maxSim:          float32(m.maxSim),
 		maxProtoClass:   int(m.maxProtoClass),
 		metricMaxSim:    float32(m.metricMaxSim),
@@ -409,10 +529,21 @@ func (cm *cFastModel) runCFusedFastVerdict(rawIn []float32, D int) cFastVerdict 
 		bestBenignSim:   float32(m.bestBenignSim),
 		atkMass:         float64(m.atkMass),
 	}
+}
 
+func (m *Model) predictBatchViaC(vecs []PVec2x, out []Prediction) {
+	buf := cInferBufPool.Get().(*cInferBuf)
+	if cap(buf.batch) < len(vecs) {
+		buf.batch = make([]C.sv_infer_out_t, len(vecs))
+	}
+	batch := buf.batch[:len(vecs)]
+	C.sv_predict_2x_batch(m.cFast.ctx, buf.sc, (*C.float)(unsafe.Pointer(&vecs[0][0])), C.size_t(len(vecs)), &batch[0])
+	D := m.effectiveDim()
+	for i := range vecs {
+		out[i] = m.finishFastVerdict(vecs[i][:], D, readCFastVerdict(&batch[i]))
+	}
 	cInferBufPool.Put(buf)
-	runtime.KeepAlive(cm)
-	return res
+	runtime.KeepAlive(m)
 }
 
 // runCFusedInfer executes the single-CGO-call auto-vectorized inference kernel with 0 heap allocations
@@ -483,6 +614,7 @@ func runCV3ForwardBatch(
 }
 
 type v3TrainParams struct {
+	SampleWeights            []float32
 	D, R, H1, H2, CNum, SubK int
 	CosScale, CosAlpha       float32
 	ArcMargin, LogitAdjTau   float32
@@ -570,6 +702,7 @@ func runCV3TrainChunk(
 	cCtx.B1 = pinF(p.B1)
 	cCtx.W2 = pinF(p.W2)
 	cCtx.B2 = pinF(p.B2)
+	cCtx.sampleWeights = pinF(p.SampleWeights)
 	cCtx.W3 = pinF(p.W3)
 	cCtx.B3 = pinF(p.B3)
 	cCtx.subUnit = pinF(p.SubUnit)

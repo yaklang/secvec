@@ -105,6 +105,7 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 		if rec.Split != "wild_train" || rec.IsNeedle {
 			continue
 		}
+		weight := float32(1)
 		meta := secvec.LookupClassMeta(rec.Label)
 		raw := strings.TrimSpace(rec.Payload)
 		p4 := secvec.EmbedPayload4xString(rec.Payload)
@@ -122,8 +123,15 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 			if hasTextCodeSupp && p4[secvec.DimPrimPromptInj] < 0.4 {
 				continue
 			}
-			if !matchesClassDominantFeature(rec.Label, &p4) && !isVerifiedZeroPrimFields(rec.VerifiedZeroPrim, rec.JudgeCount, rec.Confidence) {
-				continue
+			if !matchesClassDominantFeature(rec.Label, &p4) {
+				switch {
+				case isVerifiedZeroPrimFields(rec.VerifiedZeroPrim, rec.JudgeCount, rec.Confidence):
+					weight = 0.75
+				case strings.TrimSpace(rec.Source) != "":
+					weight = 0.25
+				default:
+					continue
+				}
 			}
 		} else {
 			// Benign hygiene guard: never train Benign* prototypes on slices where multi-primitive attack confirmation fired!
@@ -137,7 +145,10 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 				rec.Label = secvec.ClassBenignConfigLog
 			}
 		}
-		byClass[rec.Label] = append(byClass[rec.Label], sourceSample(rec.Label, p4[:], rec.IsHardNegative, rec.Source))
+		sample := sourceSample(rec.Label, p4[:], rec.IsHardNegative, rec.Source)
+		sample.Weight = weight
+		sample.RawPayload = []byte(rec.Payload)
+		byClass[rec.Label] = append(byClass[rec.Label], sample)
 	}
 
 	const maxWildPerClass = 360
@@ -145,6 +156,7 @@ func loadWildTrainSamples() ([]secvec.Sample, int) {
 }
 
 type externalOODTrainEntry struct {
+	IsNeedle         bool    `json:"is_needle"`
 	Split            string  `json:"split"`
 	ID               string  `json:"id"`
 	Source           string  `json:"source"`
@@ -198,7 +210,7 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 			continue
 		}
 		totalOODRecords++
-		if !isTrainingSplit(rec.Split) {
+		if rec.IsNeedle || !isTrainingSplit(rec.Split) {
 			continue
 		}
 		meta := secvec.LookupClassMeta(rec.Label)
@@ -267,7 +279,9 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 				}
 			}
 		}
-		byClass[rec.Label] = append(byClass[rec.Label], sourceSample(rec.Label, p4[:], rec.IsHardNegative, rec.Source))
+		sample := sourceSample(rec.Label, p4[:], rec.IsHardNegative, rec.Source)
+		sample.RawPayload = []byte(rec.Payload)
+		byClass[rec.Label] = append(byClass[rec.Label], sample)
 	}
 
 	const maxOODPerClass = 800
@@ -280,7 +294,7 @@ func loadExternalOODTrainSamples() ([]secvec.Sample, int) {
 func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int, int, error) {
 	var rawRecs []externalOODTrainEntry
 	err := scanCorpus(path, func(rec externalOODTrainEntry) error {
-		if isTrainingSplit(rec.Split) && rec.Label != "" && rec.Payload != "" {
+		if !rec.IsNeedle && isTrainingSplit(rec.Split) && rec.Label != "" && rec.Payload != "" {
 			rawRecs = append(rawRecs, rec)
 		}
 		return nil
@@ -388,7 +402,9 @@ func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int
 						}
 					}
 				}
-				bin[label] = append(bin[label], sourceSample(label, p2[:], rec.IsHardNegative, rec.Source))
+				sample := sourceSample(label, p2[:], rec.IsHardNegative, rec.Source)
+				sample.RawPayload = []byte(rec.Payload)
+				bin[label] = append(bin[label], sample)
 			}
 		}(w, s0, s1)
 	}
@@ -643,7 +659,7 @@ func runTenantCalibrateOnly(baseModelPath, corpusPath, sitePrefix string, siteSh
 	}
 	var calSamples []secvec.Sample
 	err = scanCorpus(corpusPath, func(row externalOODTrainEntry) error {
-		if row.Payload == "" || row.Label == "" {
+		if row.IsNeedle || row.Payload == "" || row.Label == "" {
 			return nil
 		}
 		if row.Split != "" && row.Split != "calibration" && row.Split != "train" {
@@ -655,6 +671,7 @@ func runTenantCalibrateOnly(baseModelPath, corpusPath, sitePrefix string, siteSh
 		v := secvec.EmbedPayload2xString(row.Payload)
 		sm := secvec.NewSampleSlice(row.Label, v[:], row.IsHardNegative)
 		sm.GroupKey = row.Source
+		sm.RawPayload = []byte(row.Payload)
 		calSamples = append(calSamples, sm)
 		return nil
 	})
@@ -703,11 +720,25 @@ func main() {
 	treeShrinkageFlag := flag.Float64("tree-shrinkage", 0.11, "Symmetric tree Newton step shrinkage eta")
 	confuseRepulsionFlag := flag.Float64("confusion-repulsion", 0.35, "Confusion-pair asymmetric logit repulsion scale (<=0 disables)")
 	npBiasCalFlag := flag.Bool("np-bias-cal", true, "Run Neyman-Pearson per-class bias calibration on independent calibration split")
+	server := flag.Bool("server-high-capacity", false, "Enable the high-capacity server training profile")
+	lexical := flag.Bool("lexical-residual", false, "Fit a signed lexical residual and enable adaptive logit fusion")
 	skipComparisons := flag.Bool("skip-comparisons", false, "Skip training standalone 64d and 256d comparison models")
 	skipFlow := flag.Bool("skip-flow", false, "Skip retraining Flow (request/response/traffic) and Wire models")
-	outDir := flag.String("out-dir", "assets", "Directory for generated model files")
+	outDir := flag.String("out-dir", "", "Output directory (default: assets; experimental profiles use a temporary candidate directory)")
 	flag.Parse()
 
+	if *outDir == "" {
+		if *lexical || *server {
+			dir, err := os.MkdirTemp("", "secvec-candidate-*")
+			if err != nil {
+				panic(err)
+			}
+			*outDir = dir
+			fmt.Printf("Candidate output directory: %s\n", dir)
+		} else {
+			*outDir = "assets"
+		}
+	}
 	if err := os.MkdirAll(*outDir, 0755); err != nil {
 		panic(err)
 	}
@@ -775,6 +806,11 @@ func main() {
 		fmt.Printf("Independent review: %d new training inputs, %d calibration inputs\n", len(reviewed), len(calibration))
 	}
 
+	if *lexical && len(calibration) == 0 {
+		pTrain, calibration = splitTrainingCalibration(pTrain)
+		fmt.Printf("Reserved %d source-isolated training rows for calibration\n", len(calibration))
+	}
+
 	// Print class distribution of final Payload training set
 	trainDist := make(map[string]int, 32)
 	atkTot, benTot := 0, 0
@@ -822,6 +858,9 @@ func main() {
 	// 1a. Standalone 64d comparison model (optional)
 	if !*skipComparisons {
 		cfg64 := secvec.DefaultTrainConfig(secvec.SpacePayload)
+		cfg64.ServerHighCapacity = *server
+		cfg64.UseLogitFusion = *lexical
+		cfg64.TrainLexicalResidual = *lexical
 		cfg64.InputDim = secvec.DimPVec
 		cfg64.HiddenDim = 96
 		cfg64.Hidden2 = 64
@@ -849,6 +888,9 @@ func main() {
 	cfg128.CrossRank = 16
 	cfg128.HiddenDim = 96
 	cfg128.Hidden2 = 64
+	cfg128.ServerHighCapacity = *server
+	cfg128.UseLogitFusion = *lexical
+	cfg128.TrainLexicalResidual = *lexical
 	cfg128.SubCenters = 3
 	cfg128.CosScale = 12.0
 	cfg128.CosAlpha = 0.35
@@ -895,9 +937,9 @@ func main() {
 		calibration = secvec.BalanceSiteCalibrationWeights(calibration, *sitePrefixFlag, float32(*siteShareFlag))
 	}
 
-	fmt.Printf("Training V3+GBDT Hybrid 128d Payload Model: N=%d, Epochs=%d, Batch=%d, Teachers=%d, CrossRank=%d, H1=%d, H2=%d, SubK=%d, Trees=%d(D=%d), Repulsion=%.2f...\n",
-		len(pTrain), cfg128.Epochs, cfg128.BatchSize, cfg128.DistillTeachers, cfg128.CrossRank, cfg128.HiddenDim, cfg128.Hidden2, cfg128.SubCenters,
-		*treeCountFlag, cfg128.TreeDepth, cfg128.ConfusionRepulsion)
+	fmt.Printf("Training V3+GBDT Hybrid 128d Payload Model: N=%d, Epochs=%d, Batch=%d, Teachers=%d, CrossRank=%d, SubK=%d, Trees=%d, ServerHighCapacity=%t, Repulsion=%.2f...\n",
+		len(pTrain), cfg128.Epochs, cfg128.BatchSize, cfg128.DistillTeachers, cfg128.CrossRank, cfg128.SubCenters,
+		*treeCountFlag, cfg128.ServerHighCapacity, cfg128.ConfusionRepulsion)
 	m128, err := secvec.Train(pTrain, cfg128)
 	if err != nil {
 		panic(err)
@@ -928,8 +970,8 @@ func main() {
 		pKeys = append(pKeys, k)
 	}
 	sort.Strings(pKeys)
-	fmt.Printf("Adaptive Self-Aggregating Quality Centers (128d): %d total across %d classes (max=12, mergeCos>=0.945, splitCos<0.80, minCluster=5)\n",
-		m128.TotalPrototypes(), len(pKeys))
+	fmt.Printf("Adaptive Self-Aggregating Quality Centers (128d): %d total across %d classes (base cap=%d, mergeCos>=0.945, splitCos<0.80, minCluster=5)\n",
+		m128.TotalPrototypes(), len(pKeys), cfg128.PrototypesPerClass)
 	for i, k := range pKeys {
 		fmt.Printf("  %-22s: %2d", k, pCounts[k])
 		if (i+1)%3 == 0 || i == len(pKeys)-1 {

@@ -299,11 +299,15 @@ type embedWorkspace struct {
 const embedBatchChunk = 8
 
 type embedBatchWorkspace struct {
-	ws     [embedBatchChunk]*embedWorkspace
-	scPtrs [embedBatchChunk]*ragel.Scratch
+	program *ragel.Program
+	ws      [embedBatchChunk]*embedWorkspace
+	scPtrs  [embedBatchChunk]*ragel.Scratch
 }
 
 func (bws *embedBatchWorkspace) ensure(e *payloadRulesEngine, n int) {
+	if bws.program != e.prog {
+		*bws = embedBatchWorkspace{program: e.prog}
+	}
 	if n > embedBatchChunk {
 		n = embedBatchChunk
 	}
@@ -1938,27 +1942,16 @@ func isHexChar(c byte) bool {
 
 // scanHTTPResponseSignals scans an HTTP response body in a single Ragel pass,
 // returning match counts for [stackSQL, secretLeak, dirListing, cmdEcho].
-func scanHTTPResponseSignals(body []byte) (stackHits, secHits, dirHits, echoHits int) {
+func scanHTTPResponseSignals(body []byte, ws *httpScanScratch) (stackHits, secHits, dirHits, echoHits int) {
 	if len(body) == 0 {
 		return 0, 0, 0, 0
 	}
 	eng := getRulesEngine()
-	var sc *ragel.Scratch
-	if v := eng.respPool.Get(); v != nil {
-		sc = v.(*ragel.Scratch)
-	} else {
-		var err error
-		sc, err = eng.respProg.NewScratch()
-		if err != nil {
-			return 0, 0, 0, 0
-		}
-	}
-	_, _ = eng.respProg.ScanStream(body, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, sc)
+	sc := ws.scan(eng.respProg, body)
 	stackHits = int(sc.Slot(eng.respSlots[0]))
 	secHits = int(sc.Slot(eng.respSlots[1]))
 	dirHits = int(sc.Slot(eng.respSlots[2]))
 	echoHits = int(sc.Slot(eng.respSlots[3]))
-	eng.respPool.Put(sc)
 	return
 }
 

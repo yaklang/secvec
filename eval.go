@@ -78,7 +78,7 @@ func Evaluate(m *Model, evalSet []Sample) EvalReport {
 	correct := 0
 	for i := range evalSet {
 		s := &evalSet[i]
-		pred := m.PredictFastSlice(s.inputVector())
+		pred := m.predictWithPayload(s.inputVector(), s.RawPayload, false, true)
 
 		trueAtk := isAtkMap[s.Label]
 		support[s.Label]++

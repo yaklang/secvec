@@ -5,22 +5,27 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
 )
 
 type httpParamBatch struct {
-	slots      *[]ParamSlot
+	wire       httpScanScratch
+	slots      []ParamSlot
 	rawSlices  [][]byte
 	sliceStack [32][]byte
 	arena      [2048]byte
 	arenaUsed  int
 }
 
-func (b *httpParamBatch) init(slots *[]ParamSlot) {
+func (b *httpParamBatch) init(slots []ParamSlot) {
 	b.slots = slots
-	b.rawSlices = b.sliceStack[:0]
+	if b.rawSlices == nil {
+		b.rawSlices = b.sliceStack[:0]
+	}
+	b.rawSlices = b.rawSlices[:0]
 	b.arenaUsed = 0
 }
 
@@ -52,7 +57,7 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 }
 
 func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedRaw []byte) {
-	*b.slots = append(*b.slots, ParamSlot{
+	b.slots = append(b.slots, ParamSlot{
 		Location: loc,
 		Name:     name,
 		Value:    valStr,
@@ -303,11 +308,82 @@ func estimateRequestParamCap(rawQuery, body []byte) int {
 	return est
 }
 
+// FlowWorkspace owns a reusable HTTP dissection and its backing storage. Its zero
+// value is ready for use. Set Meta before a call to include flow timing.
+type FlowWorkspace struct {
+	Meta    FlowMeta
+	result  FlowDissection
+	params  []ParamSlot
+	request []byte
+	scratch httpFlowScratch
+}
+
+// A Scratch belongs to its compiled program, including when switching backend views.
+type httpScanScratch struct {
+	program *ragel.Program
+	scratch *ragel.Scratch
+}
+
+func (s *httpScanScratch) scan(prog *ragel.Program, data []byte) *ragel.Scratch {
+	if s.program != prog {
+		sc, err := prog.NewScratch()
+		if err != nil {
+			panic(err)
+		}
+		s.program, s.scratch = prog, sc
+	}
+	_, _ = prog.ScanStream(data, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, s.scratch)
+	return s.scratch
+}
+
+type httpFlowScratch struct {
+	path, ua, response httpScanScratch
+	embed              embedBatchWorkspace
+
+	batch    httpParamBatch
+	endpoint []byte
+	vecs     []PVec2x
+}
+
+var flowScratchPool = sync.Pool{New: func() any { return new(httpFlowScratch) }}
+
+// DissectHTTPInto returns a workspace-owned result. Consume its slices and strings
+// before reusing the workspace. Separate goroutines need separate workspaces.
+// A nil workspace creates a fresh result.
+func DissectHTTPInto(rawReq, rawResp []byte, ws *FlowWorkspace) *FlowDissection {
+	if ws == nil {
+		ws = new(FlowWorkspace)
+	}
+	clear(ws.params)
+	ws.result = FlowDissection{}
+	var reqStr string
+	if len(rawReq) <= 4096 {
+		ws.request = append(ws.request[:0], rawReq...)
+		reqStr = unsafe.String(unsafe.SliceData(ws.request), len(ws.request))
+	}
+	dissectHTTP(rawReq, rawResp, ws.Meta, reqStr, &ws.result, &ws.scratch, ws.params[:0], true)
+	if ws.result.Params != nil {
+		ws.params = ws.result.Params
+	}
+	return &ws.result
+}
+
 // DissectHTTP parses rawReq and/or rawResp in pure Go (zero external deps),
 // embeds extracted parameters serially into both PVec(64) and PVec2x(128),
 // and produces the unified whole-flow PVec2x(128) where Vec2x.ToPVec() == AggPayloadVec.
 func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 	var fd FlowDissection
+	sc := flowScratchPool.Get().(*httpFlowScratch)
+	var reqStr string
+	if len(rawReq) <= 4096 {
+		reqStr = string(rawReq)
+	}
+	dissectHTTP(rawReq, rawResp, meta, reqStr, &fd, sc, nil, false)
+	flowScratchPool.Put(sc)
+	return fd
+}
+
+func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowDissection, sc *httpFlowScratch, params []ParamSlot, borrow bool) {
 	var httpBlock [40]float32 // Maps directly onto PVec2x[88..127]
 	var sketch httpTokenSketch
 
@@ -319,10 +395,6 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 
 	// ==================== 1. Parse HTTP Request ====================
 	if len(rawReq) > 0 {
-		var reqStr string
-		if len(rawReq) <= 4096 {
-			reqStr = string(rawReq)
-		}
 		head, body := splitHTTPHeadBody(rawReq)
 		bodyTrim := trimASCIISpaceBytes(body)
 
@@ -337,29 +409,39 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		fd.RawPath = reqSliceString(rawReq, reqStr, rawPath)
 
 		var pathParamsBuf [8]pathParamPair
-		tpl, depth, dynCount, pathParams := normalizePathInto(rawPath, rawReq, reqStr, pathParamsBuf[:0])
-		fd.EndpointTemplate = buildEndpointTemplate(m, tpl)
-		sketch.addPrefixStr("P:", tpl)
+		sc.endpoint = append(sc.endpoint[:0], m...)
+		sc.endpoint = append(sc.endpoint, ' ')
+		endpoint, depth, dynCount, pathParams := normalizePathInto(rawPath, rawReq, reqStr, pathParamsBuf[:0], sc.endpoint)
+		sc.endpoint = endpoint
+		if borrow {
+			fd.EndpointTemplate = unsafe.String(unsafe.SliceData(endpoint), len(endpoint))
+		} else {
+			fd.EndpointTemplate = string(endpoint)
+		}
+		sketch.addPrefixStr("P:", fd.EndpointTemplate[len(m)+1:])
 
 		estCap := estimateRequestParamCap(rawQuery, bodyTrim) + len(pathParams)
 		if estCap > 0 && (len(pathParams) > 0 || len(rawQuery) > 0 || len(bodyTrim) > 0 || bytes.IndexByte(remLines, ':') > 0) {
-			fd.Params = make([]ParamSlot, 0, estCap)
+			if cap(params) < estCap {
+				params = make([]ParamSlot, 0, estCap)
+			}
+			fd.Params = params
 		}
-		var pBatch httpParamBatch
-		pBatch.init(&fd.Params)
+		pBatch := &sc.batch
+		pBatch.init(fd.Params)
 
 		if depth > 0 {
 			httpBlock[Dim2xHTTPPathDepth-88] = clamp01(float64(depth) / 8.0)
 			httpBlock[Dim2xHTTPPathDynRatio-88] = clamp01(float64(dynCount) / float64(depth))
 		}
-		scorePathSignals2x(rawPath, m, &httpBlock)
+		sc.scorePathSignals2x(rawPath, m, &httpBlock)
 
 		for _, pp := range pathParams {
 			pBatch.addBytes(LocPath, pp.name, pp.valStr, pp.rawVal)
 		}
 
 		if len(rawQuery) > 0 {
-			_ = extractKVQuery2x(rawQuery, rawReq, reqStr, LocQuery, &pBatch, 48)
+			_ = extractKVQuery2x(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48)
 		}
 
 		// Request Headers
@@ -474,7 +556,7 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				if httpBlock[Dim2xHTTPHasAuth-88] < 0.8 {
 					httpBlock[Dim2xHTTPHasAuth-88] = 0.8
 				}
-				extractCookies2x(vBytes, rawReq, reqStr, &pBatch, 24)
+				extractCookies2x(vBytes, rawReq, reqStr, pBatch, 24)
 			case "content-length":
 				hasCL = true
 				clCount++
@@ -498,7 +580,7 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 			case "referer":
 				addHeaderParam("referer", vBytes)
 			case "origin":
-				if !isCleanBrowserOriginBytes(vBytes) {
+				if !sc.isCleanBrowserOriginBytes(vBytes) {
 					addHeaderParam("origin", vBytes)
 				}
 			case "x-original-url", "x-rewrite-url", "x-override-url":
@@ -522,7 +604,7 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 			ov := hdrOverflow.String()
 			pBatch.addString(LocHeader, "_overflow", ov[:minInt(len(ov), 512)], ov)
 		}
-		scoreUserAgent2xBytes(uaBytes, hasAcceptLang, hasSecFetch, hdrCount, &httpBlock)
+		sc.scoreUserAgent2xBytes(uaBytes, hasAcceptLang, hasSecFetch, hdrCount, &httpBlock)
 		if (hasCL && hasTE) || clCount > 1 {
 			wafBypassHdr = 1.0 // CL+TE or duplicate CL+CL HTTP Request Smuggling signature
 		}
@@ -573,27 +655,26 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				reqBaseForBody = nil
 				reqStrForBody = ""
 			}
-			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, &pBatch, &sketch, 24)
-			scoreBodySemanticSignals2x(bodyTrim, &httpBlock)
+			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, pBatch, &sketch, 24)
+			sc.scoreBodySemanticSignals2x(bodyTrim, &httpBlock)
 		}
 		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
 			httpBlock[Dim2xHTTPIsUpload-88] = float32(isUpload)
 		}
+		fd.Params = pBatch.slots
 		scoreParamKeySignals2x(fd.Params, &httpBlock)
 
 		if nParams := len(fd.Params); nParams > 0 {
-			var vecStack [32]PVec2x
-			var vecs []PVec2x
-			if nParams <= len(vecStack) {
-				vecs = EmbedPayload2xBatch(pBatch.rawSlices, vecStack[:nParams])
-			} else {
-				vecs = EmbedPayload2xBatch(pBatch.rawSlices, nil)
-			}
+			vecs := embedPayload2xBatch(pBatch.rawSlices, SensitivityBalanced, sc.vecs, &sc.embed)
+			sc.vecs = vecs
 			for i := 0; i < nParams; i++ {
 				fd.Params[i].Vec2x = vecs[i]
 				fd.Params[i].Vec = vecs[i].ToPVec()
 			}
 		}
+		clear(pBatch.rawSlices)
+		clear(pBatch.sliceStack[:])
+		pBatch.slots = nil
 	}
 
 	// Pool parameter vectors [0..87] via Max-Margin Pooling
@@ -718,7 +799,7 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		}
 		httpBlock[Dim2xHTTPRespAmpDump-88] = clamp01(math.Max(math.Max(respLog*0.75, amp*0.85), math.Max(lat*0.55, exportHdr)))
 
-		analyzeResponseBody2x(respBody, fd.RespContentType, &httpBlock, &sketch)
+		sc.analyzeResponseBody2x(respBody, fd.RespContentType, &httpBlock, &sketch)
 
 		// Joint Request-Response Attack Coupling [Dim2xHTTPCoupling = 117]
 		reqAtk := math.Max(float64(httpBlock[Dim2xHTTPMaxParamAtk-88]), float64(httpBlock[Dim2xHTTPDebugProbe-88]))
@@ -765,7 +846,6 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		}
 	}
 
-	return fd
 }
 
 func maxParamSlotAttack(v2 *PVec2x) float32 {
@@ -791,17 +871,6 @@ func maxParamSlotAttack(v2 *PVec2x) float32 {
 func hasDynamicScriptExt(rawPath []byte) bool {
 	return httpHasSuffixFold(rawPath, ".php") || httpHasSuffixFold(rawPath, ".jsp") || httpHasSuffixFold(rawPath, ".jspx") ||
 		httpHasSuffixFold(rawPath, ".asp") || httpHasSuffixFold(rawPath, ".aspx") || httpHasSuffixFold(rawPath, ".ashx")
-}
-
-func buildEndpointTemplate(method, tpl string) string {
-	var buf [128]byte
-	if len(method)+1+len(tpl) <= len(buf) {
-		n := copy(buf[:], method)
-		buf[n] = ' '
-		n += 1 + copy(buf[n+1:], tpl)
-		return string(buf[:n])
-	}
-	return method + " " + tpl
 }
 
 func internAuthHeaderName(kLow []byte) string {
@@ -844,8 +913,10 @@ func internLowerContentType(vBytes []byte) string {
 		switch string(low) {
 		case "application/json":
 			return "application/json"
-		case "application/json; charset=utf-8", "application/json;charset=utf-8":
-			return string(low)
+		case "application/json; charset=utf-8":
+			return "application/json; charset=utf-8"
+		case "application/json;charset=utf-8":
+			return "application/json;charset=utf-8"
 		case "application/x-www-form-urlencoded":
 			return "application/x-www-form-urlencoded"
 		case "text/html":
@@ -910,7 +981,7 @@ func parseRequestLineBytes(line []byte) (method string, target []byte) {
 	return method, rest
 }
 
-func isCleanBrowserOriginBytes(val []byte) bool {
+func (f *httpFlowScratch) isCleanBrowserOriginBytes(val []byte) bool {
 	s := trimASCIISpaceBytes(val)
 	if len(s) == 0 || (len(s) == 4 && httpHasPrefixFold(s, "null")) {
 		return true
@@ -934,9 +1005,8 @@ func isCleanBrowserOriginBytes(val []byte) bool {
 		return false
 	}
 	eng := getRulesEngine()
-	tsc := eng.scanHTTPWireFlags(hostPort)
+	tsc := f.batch.wire.scan(eng.httpWireProg, hostPort)
 	bad := tsc.HasFlag(eng.httpWireFlags.hostSSRFOrOAST)
-	eng.releaseHTTPWireScratch(tsc)
 	if bad {
 		return false
 	}
@@ -1051,9 +1121,9 @@ func isEmbeddedHostAuthoritySeg(seg []byte) bool {
 	return false
 }
 
-func normalizePathInto(rawPath, reqBase []byte, reqStr string, dst []pathParamPair) (tpl string, depth, dynCount int, dynParams []pathParamPair) {
+func normalizePathInto(rawPath, reqBase []byte, reqStr string, dst []pathParamPair, tplBuf []byte) (endpoint []byte, depth, dynCount int, dynParams []pathParamPair) {
 	if len(rawPath) == 0 || (len(rawPath) == 1 && rawPath[0] == '/') {
-		return "/", 0, 0, nil
+		return append(tplBuf, '/'), 0, 0, nil
 	}
 	lo := 0
 	for lo < len(rawPath) && rawPath[lo] == '/' {
@@ -1064,11 +1134,10 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, dst []pathParamPa
 		hi--
 	}
 	if lo >= hi {
-		return "/", 0, 0, nil
+		return append(tplBuf, '/'), 0, 0, nil
 	}
 
-	var stackTpl [256]byte
-	tplBuf := stackTpl[:0]
+	prefixLen := len(tplBuf)
 	dynParams = dst
 
 	segIdx := 0
@@ -1154,8 +1223,8 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, dst []pathParamPa
 			}
 		}
 	}
-	if len(tplBuf) == 0 {
-		return "/", depth, dynCount, dynParams
+	if len(tplBuf) == prefixLen {
+		return append(tplBuf, '/'), depth, dynCount, dynParams
 	}
 	if isSensitiveURIPath(rawPath) {
 		dynParams = append(dynParams, pathParamPair{
@@ -1164,7 +1233,7 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, dst []pathParamPa
 			rawVal: rawPath,
 		})
 	}
-	return string(tplBuf), depth, dynCount, dynParams
+	return tplBuf, depth, dynCount, dynParams
 }
 
 var (
@@ -1274,23 +1343,12 @@ func isUUIDSegBytes(s []byte) bool {
 	return true
 }
 
-func scorePathSignals2x(rawPath []byte, method string, hb *[40]float32) {
+func (f *httpFlowScratch) scorePathSignals2x(rawPath []byte, method string, hb *[40]float32) {
 	if len(rawPath) == 0 {
 		return
 	}
 	eng := getRulesEngine()
-	var sc *ragel.Scratch
-	if v := eng.pathPool.Get(); v != nil {
-		sc = v.(*ragel.Scratch)
-	} else {
-		var err error
-		sc, err = eng.httpPathProg.NewScratch()
-		if err != nil {
-			return
-		}
-	}
-
-	_, _ = eng.httpPathProg.ScanStream(rawPath, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, sc)
+	sc := f.path.scan(eng.httpPathProg, rawPath)
 	if sc.HasFlag(eng.pathFlags.staticExt) {
 		hb[Dim2xHTTPIsStaticExt-88] = 1.0
 	}
@@ -1321,19 +1379,17 @@ func scorePathSignals2x(rawPath []byte, method string, hb *[40]float32) {
 	} else if sc.HasFlag(eng.pathFlags.debugMetrics) {
 		hb[Dim2xHTTPDebugProbe-88] = 0.22
 	}
-	eng.pathPool.Put(sc)
 }
 
-func scoreBodySemanticSignals2x(bodyTrim []byte, hb *[40]float32) {
+func (f *httpFlowScratch) scoreBodySemanticSignals2x(bodyTrim []byte, hb *[40]float32) {
 	sample := bodyTrim
 	if len(sample) > 2048 {
 		sample = sample[:2048]
 	}
 	eng := getRulesEngine()
-	tsc := eng.scanHTTPWireFlags(sample)
+	tsc := f.batch.wire.scan(eng.httpWireProg, sample)
 	isUpload := tsc.HasFlag(eng.httpWireFlags.bodyFormDisp) && tsc.HasFlag(eng.httpWireFlags.bodyFilename)
 	isRPC := tsc.HasFlag(eng.httpWireFlags.bodyRPCQuery) || (len(sample) > 2 && sample[0] == '[' && tsc.HasFlag(eng.httpWireFlags.bodyQueryKey))
-	eng.releaseHTTPWireScratch(tsc)
 	if isUpload {
 		hb[Dim2xHTTPIsUpload-88] = 1.0
 	}
@@ -1417,7 +1473,7 @@ func isSuspiciousParamKeyBytes(k []byte) bool {
 	return bytes.IndexAny(k, "<>'\"`${}();|\\") >= 0
 }
 
-func isSuspiciousQueryKeyBytes(k []byte) bool {
+func (pb *httpParamBatch) isSuspiciousQueryKeyBytes(k []byte) bool {
 	if isSuspiciousParamKeyBytes(k) {
 		return true
 	}
@@ -1425,9 +1481,8 @@ func isSuspiciousQueryKeyBytes(k []byte) bool {
 		return true
 	}
 	eng := getRulesEngine()
-	tsc := eng.scanHTTPWireFlags(k)
+	tsc := pb.wire.scan(eng.httpWireProg, k)
 	hit := tsc.HasFlag(eng.httpWireFlags.sqlKeyOrDotDot)
-	eng.releaseHTTPWireScratch(tsc)
 	return hit
 }
 
@@ -1477,32 +1532,11 @@ func writePlusAsSpace(dst *strings.Builder, b []byte) {
 	}
 }
 
-func replacePlusWithSpaceInto(src []byte, stackBuf []byte) []byte {
-	if bytes.IndexByte(src, '+') < 0 {
-		return src
-	}
-	var dst []byte
-	if len(src) <= cap(stackBuf) {
-		dst = stackBuf[:len(src)]
-	} else {
-		dst = make([]byte, len(src))
-	}
-	for i := 0; i < len(src); i++ {
-		if src[i] == '+' {
-			dst[i] = ' '
-		} else {
-			dst[i] = src[i]
-		}
-	}
-	return dst
-}
-
 func extractKVQuery2x(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int) int {
 	cnt := 0
 	added := 0
 	n := len(raw)
 	var overflow strings.Builder
-	var kStack [128]byte
 	start := 0
 	for i := 0; i <= n; i++ {
 		if i < n && raw[i] != '&' {
@@ -1530,8 +1564,8 @@ func extractKVQuery2x(raw, reqBase []byte, reqStr string, loc ParamLocation, pb 
 			}
 			vClean := pb.replacePlusBytes(vBytes)
 			if eq >= 0 {
-				kClean := replacePlusWithSpaceInto(kBytes, kStack[:0])
-				if isSuspiciousQueryKeyBytes(kClean) {
+				kClean := pb.replacePlusBytes(kBytes)
+				if pb.isSuspiciousQueryKeyBytes(kClean) {
 					kv := pb.allocScratch(len(kClean) + 1 + len(vClean))
 					w := copy(kv, kClean)
 					kv[w] = '='
@@ -1612,7 +1646,7 @@ func extractCookies2x(cookieHdr, reqBase []byte, reqStr string, pb *httpParamBat
 		}
 		kBytes := p[:eq]
 		vBytes := p[eq+1:]
-		keySusp := isSuspiciousQueryKeyBytes(kBytes)
+		keySusp := pb.isSuspiciousQueryKeyBytes(kBytes)
 		if added < limit || (extraAdded < maxExtraIndividual && (keySusp || !isTrivialSafeCookieValue(vBytes))) {
 			embedSlice := vBytes
 			if keySusp {
@@ -1643,23 +1677,13 @@ func extractCookies2x(cookieHdr, reqBase []byte, reqStr string, pb *httpParamBat
 	}
 }
 
-func scoreUserAgent2xBytes(ua []byte, hasAcceptLang, hasSecFetch bool, hdrCount int, hb *[40]float32) {
+func (f *httpFlowScratch) scoreUserAgent2xBytes(ua []byte, hasAcceptLang, hasSecFetch bool, hdrCount int, hb *[40]float32) {
 	if len(ua) == 0 {
 		hb[Dim2xHTTPScannerUA-88] = 0.70
 		return
 	}
 	eng := getRulesEngine()
-	var sc *ragel.Scratch
-	if v := eng.uaPool.Get(); v != nil {
-		sc = v.(*ragel.Scratch)
-	} else {
-		var err error
-		sc, err = eng.httpUAProg.NewScratch()
-		if err != nil {
-			return
-		}
-	}
-	_, _ = eng.httpUAProg.ScanStream(ua, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, sc)
+	sc := f.ua.scan(eng.httpUAProg, ua)
 	switch {
 	case sc.HasFlag(eng.uaFlags.scannerTool):
 		hb[Dim2xHTTPScannerUA-88] = 1.00
@@ -1677,7 +1701,6 @@ func scoreUserAgent2xBytes(ua []byte, hasAcceptLang, hasSecFetch bool, hdrCount 
 		}
 		hb[Dim2xHTTPBrowserUA-88] = clamp01(score)
 	}
-	eng.uaPool.Put(sc)
 }
 
 func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
@@ -1692,9 +1715,8 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, pb *h
 	isMultipart := strings.Contains(contentType, "multipart/form-data")
 	if !isMultipart && len(body) > 16 && body[0] == '-' && body[1] == '-' {
 		eng := getRulesEngine()
-		tsc := eng.scanHTTPWireFlags(body[:minInt(len(body), 512)])
+		tsc := pb.wire.scan(eng.httpWireProg, body[:minInt(len(body), 512)])
 		isMultipart = tsc.HasFlag(eng.httpWireFlags.bodyDispHdr)
-		eng.releaseHTTPWireScratch(tsc)
 	}
 	if isMultipart {
 		if cnt, ok := dissectMultipartBody2x(body, contentType, pb, sketch, limit); ok {
@@ -1957,7 +1979,7 @@ func parseStatusCode(statusLine []byte) int {
 	return int(rest[0]-'0')*100 + int(rest[1]-'0')*10 + int(rest[2]-'0')
 }
 
-func analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *httpTokenSketch) {
+func (f *httpFlowScratch) analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *httpTokenSketch) {
 	if len(body) == 0 {
 		return
 	}
@@ -1977,14 +1999,12 @@ func analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *
 	eng := getRulesEngine()
 	var sampleInsInto bool
 	if len(sample) > 0 {
-		sc := eng.scanHTTPWireFlags(sample)
+		sc := f.batch.wire.scan(eng.httpWireProg, sample)
 		sampleInsInto = sc.HasFlag(eng.httpWireFlags.sqlInsertInto)
 		if !looksHTML && sc.HasFlag(eng.httpWireFlags.htmlHeadOrBody) {
-			scHead := eng.scanHTTPWireFlags(headTrim)
+			scHead := f.batch.wire.scan(eng.httpWireProg, headTrim)
 			looksHTML = scHead.HasFlag(eng.httpWireFlags.htmlHeadOrBody)
-			eng.releaseHTTPWireScratch(scHead)
 		}
-		eng.releaseHTTPWireScratch(sc)
 	}
 
 	if looksHTML || strings.Contains(respCT, "text/html") {
@@ -2050,7 +2070,7 @@ func analyzeResponseBody2x(body []byte, respCT string, hb *[40]float32, sketch *
 	hb[Dim2xHTTPRespAmpDump-88] = clamp01(dumpScore)
 
 	// Single-pass compiled minirehs C99 MVS scan for Stack/SQL, Secret, DirList, & Command Echo leaks
-	stackHits, secHits, dirHits, echoHits := scanHTTPResponseSignals(sample)
+	stackHits, secHits, dirHits, echoHits := scanHTTPResponseSignals(sample, &f.response)
 	if stackHits > 0 {
 		hb[Dim2xHTTPLeakStackSQL-88] = clamp01(0.60 + 0.35*float64(stackHits))
 	}

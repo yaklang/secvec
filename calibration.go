@@ -65,7 +65,7 @@ func (m *Model) CalibrateAttackTemperature(validation []Sample) (*Model, error) 
 	loss := func(model *Model) float64 {
 		var sum float64
 		for i := range validation {
-			p := model.PredictFastSlice(validation[i].inputVector())
+			p := model.predictWithPayload(validation[i].inputVector(), validation[i].RawPayload, false, true)
 			residual := float64(p.AttackProb) - targets[i]
 			sum += weights[i] * residual * residual
 		}
@@ -198,7 +198,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 		if nw == 1 {
 			var st npMetrics
 			for i := 0; i < N; i++ {
-				p := cand.PredictFastSlice(vecs[i])
+				p := cand.predictWithPayload(vecs[i], validation[i].RawPayload, false, true)
 				w := weights[i]
 				tgt := 0.0
 				if isAtk[i] {
@@ -237,7 +237,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 				defer wg.Done()
 				var st npMetrics
 				for i := a; i < b; i++ {
-					p := cand.PredictFastSlice(vecs[i])
+					p := cand.predictWithPayload(vecs[i], validation[i].RawPayload, false, true)
 					sw := weights[i]
 					tgt := 0.0
 					if isAtk[i] {
@@ -380,6 +380,24 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 		}
 	}
 
+	// A 64d prefix has fewer trees and a different logit distribution. Fit
+	// its temperature and bias on the same independent calibration sources.
+	if out.logitFusion && D > DimPVec {
+		prefix, err := out.Downgrade(DimPVec)
+		if err != nil {
+			return nil, err
+		}
+		prefix, err = prefix.CalibrateAttackTemperature(validation)
+		if err != nil {
+			return nil, err
+		}
+		prefix, err = prefix.CalibrateNeymanPearsonBiases(validation)
+		if err != nil {
+			return nil, err
+		}
+		out.prefixTemp = prefix.MLPTemp
+		out.prefixBias = append([]float32(nil), prefix.TreeV3.ClassBias...)
+	}
 	return out.Clone(), nil
 }
 
@@ -557,7 +575,7 @@ func (m *Model) CalibrateTenant(validation []Sample, cfg TenantCalibrateConfig) 
 
 	countMetrics := func(mod *Model) (benFP, hnFP, exTP int) {
 		for i := range weighted {
-			p := mod.PredictFastSlice(weighted[i].inputVector())
+			p := mod.predictWithPayload(weighted[i].inputVector(), weighted[i].RawPayload, false, true)
 			meta := LookupClassMeta(weighted[i].Label)
 			if !meta.IsAttack {
 				if p.IsAttack {

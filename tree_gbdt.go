@@ -100,8 +100,8 @@ func buildConfusionPenaltyMatrix(labels []string, isAttackClass []bool, space Sp
 }
 
 // computeAdaptiveMaxPrototypes scales per-class quality center capacity elastically for large corpora
-// (e.g. 100k-1M samples) while strictly respecting the C99 fast-slab 1024-prototype ceiling.
-func computeAdaptiveMaxPrototypes(classCount, totalSamples, numClasses int, cfg TrainConfig) int {
+// while keeping a minimum number of training examples per center.
+func computeAdaptiveMaxPrototypes(classCount, totalSamples int, cfg TrainConfig) int {
 	baseMax := cfg.PrototypesPerClass
 	if baseMax <= 0 {
 		if cfg.Space == SpacePayload {
@@ -125,15 +125,8 @@ func computeAdaptiveMaxPrototypes(classCount, totalSamples, numClasses int, cfg 
 			}
 		}
 	}
-	// Guarantee totalProtos across all classes never exceeds the 1024-prototype C99 stack slab
-	if numClasses > 0 {
-		hardCeil := 1000 / numClasses
-		if hardCeil < 1 {
-			hardCeil = 1
-		}
-		if maxK > hardCeil {
-			maxK = hardCeil
-		}
+	if cfg.ServerHighCapacity && totalSamples >= 80000 {
+		maxK = max(maxK, min(128, classCount/256))
 	}
 	if classCount < maxK*3 {
 		maxK = classCount / 3
@@ -144,7 +137,7 @@ func computeAdaptiveMaxPrototypes(classCount, totalSamples, numClasses int, cfg 
 	return maxK
 }
 
-const maxTreeBins = 31
+const maxTreeThresholds = 63 - 1 // Up to 63 histogram bins in the server profile.
 
 // trainObliviousForestV3 fits a Matryoshka-partitioned ensemble of symmetric (oblivious) decision trees
 // via 2nd-order Newton gradient boosting on top of DeepV3 raw logits.
@@ -155,6 +148,7 @@ func trainObliviousForestV3(
 	allX []float32,
 	allTargets []int32,
 	allHardNeg []uint8,
+	sampleWeights []float32,
 	classW []float32,
 	isAttackU8 []uint8,
 	N, D, numC int,
@@ -225,8 +219,12 @@ func trainObliviousForestV3(
 	}
 	fwg.Wait()
 
-	// 2. Build quantile candidate thresholds (up to 15 per active feature) & uint8 bin matrix [D][N]
-	var thrTable [DimPVec4x][maxTreeBins]float32
+	// Build per-feature quantile thresholds. The standard profile keeps 31 candidates.
+	bins := 31
+	if cfg.ServerHighCapacity {
+		bins = maxTreeThresholds
+	}
+	var thrTable [DimPVec4x][maxTreeThresholds]float32
 	var numThr [DimPVec4x]int
 	binCols := make([][]uint8, D)
 	activeFeats64 := make([]int, 0, DimPVec)
@@ -259,15 +257,15 @@ func trainObliviousForestV3(
 		}
 		sort.Slice(valBuf, func(i, j int) bool { return valBuf[i] < valBuf[j] })
 
-		var cands [maxTreeBins]float32
+		var cands [maxTreeThresholds]float32
 		nC := 0
 		// Always include 0.0 threshold if feature is non-negative sparse
 		if valBuf[0] > 0.001 {
 			cands[nC] = 0.0005
 			nC++
 		}
-		for q := 1; q <= maxTreeBins && nC < maxTreeBins; q++ {
-			pos := (q * len(valBuf)) / (maxTreeBins + 1)
+		for q := 1; q <= bins && nC < bins; q++ {
+			pos := (q * len(valBuf)) / (bins + 1)
 			if pos >= len(valBuf) {
 				pos = len(valBuf) - 1
 			}
@@ -341,7 +339,7 @@ func trainObliviousForestV3(
 	baseSampleW := make([]float32, N)
 	for i := 0; i < N; i++ {
 		y := allTargets[i]
-		w := balClassW[y]
+		w := balClassW[y] * sampleWeights[i]
 		if isAttackU8[y] == 0 && allHardNeg[i] != 0 {
 			w *= 1.25
 		}
@@ -364,14 +362,21 @@ func trainObliviousForestV3(
 	subNode := make([]uint8, maxGOSS)
 
 	type workerHistBuf struct {
-		histG   [32][maxTreeBins + 1][cStride]float32
-		histH   [32][maxTreeBins + 1][cStride]float32
-		histCnt [32][maxTreeBins + 1]int32
+		histG   [][cStride]float32
+		histH   [][cStride]float32
+		histCnt []int32
 		bestD   int
 		bestQ   int
 		bestVal float64
 	}
 	wBufs := make([]workerHistBuf, nw)
+	stride := bins + 1
+	for i := range wBufs {
+		rows := (1 << (depth - 1)) * stride
+		wBufs[i].histG = make([][cStride]float32, rows)
+		wBufs[i].histH = make([][cStride]float32, rows)
+		wBufs[i].histCnt = make([]int32, rows)
+	}
 
 	minLeafCnt := int32(10)
 	if N < 1024 {
@@ -567,18 +572,18 @@ func trainObliviousForestV3(
 						nBins := nQ + 1
 						for nd := 0; nd < numNodes; nd++ {
 							for bn := 0; bn < nBins; bn++ {
-								wb.histCnt[nd][bn] = 0
-								clear(wb.histG[nd][bn][:numC])
-								clear(wb.histH[nd][bn][:numC])
+								wb.histCnt[nd*stride+bn] = 0
+								clear(wb.histG[nd*stride+bn][:numC])
+								clear(wb.histH[nd*stride+bn][:numC])
 							}
 						}
 						bCol := binCols[d]
 						for m := 0; m < M; m++ {
-							nd := subNode[m]
-							bn := bCol[subIdx[m]]
-							wb.histCnt[nd][bn]++
-							hg := wb.histG[nd][bn][:numC]
-							hh := wb.histH[nd][bn][:numC]
+							nd := int(subNode[m])
+							bn := int(bCol[subIdx[m]])
+							wb.histCnt[nd*stride+bn]++
+							hg := wb.histG[nd*stride+bn][:numC]
+							hh := wb.histH[nd*stride+bn][:numC]
 							sg := subG[m*cStride : m*cStride+numC]
 							sh := subH[m*cStride : m*cStride+numC]
 							for c := 0; c < numC; c++ {
@@ -588,8 +593,8 @@ func trainObliviousForestV3(
 						}
 
 						// Prefix-sum across thresholds q in [0..nQ-1] per node
-						var gainByQ [maxTreeBins]float64
-						var validByQ [maxTreeBins]bool
+						var gainByQ [maxTreeThresholds]float64
+						var validByQ [maxTreeThresholds]bool
 						for nd := 0; nd < numNodes; nd++ {
 							totCnt := nodeTotCnt[nd]
 							if totCnt < minLeafCnt*2 {
@@ -603,10 +608,10 @@ func trainObliviousForestV3(
 							totH := nodeTotH[nd][:numC]
 
 							for q := 0; q < nQ; q++ {
-								lCnt += wb.histCnt[nd][q]
+								lCnt += wb.histCnt[nd*stride+q]
 								rCnt := totCnt - lCnt
-								hg := wb.histG[nd][q][:numC]
-								hh := wb.histH[nd][q][:numC]
+								hg := wb.histG[nd*stride+q][:numC]
+								hh := wb.histH[nd*stride+q][:numC]
 								for c := 0; c < numC; c++ {
 									leftG[c] += float64(hg[c])
 									leftH[c] += float64(hh[c])

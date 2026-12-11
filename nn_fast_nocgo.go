@@ -8,6 +8,8 @@ const hasCFastNN = false
 
 func buildCFastModel(_ *Model) *cFastModel { return nil }
 
+func (m *Model) predictBatchViaC(_ []PVec2x, _ []Prediction) { panic("cgo inference unavailable") }
+
 type cFastVerdict struct {
 	maxSim          float32
 	maxProtoClass   int
@@ -37,6 +39,7 @@ func (cm *cFastModel) runCFusedInfer(
 }
 
 type v3TrainParams struct {
+	SampleWeights            []float32
 	D, R, H1, H2, CNum, SubK int
 	CosScale, CosAlpha       float32
 	ArcMargin, LogitAdjTau   float32

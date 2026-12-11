@@ -119,6 +119,10 @@ func EmbedPayload2xBatch(inputs [][]byte, out []PVec2x) []PVec2x {
 // amortizing CGO runtime transitions via 8-way ScanStreamBatch while guaranteeing bit-exact identity
 // with EmbedPayloadWithProfile(inputs[i], profile) across all payload sizes and shapes.
 func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile, out []PVec2x) []PVec2x {
+	return embedPayload2xBatch(inputs, profile, out, nil)
+}
+
+func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec2x, owned *embedBatchWorkspace) []PVec2x {
 	n := len(inputs)
 	if n == 0 {
 		if out == nil {
@@ -135,7 +139,7 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 
 	var (
 		eng        *payloadRulesEngine
-		bws        *embedBatchWorkspace
+		bws        = owned
 		shortData  [embedBatchChunk][]byte
 		shortItems [embedBatchChunk]batchSegItem
 		shortCnt   int
@@ -144,7 +148,7 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 		midCnt     int
 	)
 	defer func() {
-		if bws != nil {
+		if owned == nil && bws != nil {
 			eng.releaseBatchWorkspace(bws)
 		}
 	}()

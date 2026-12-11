@@ -11,6 +11,7 @@ import (
 // Sample represents a labeled training vector of dimension 64, 128, or 256.
 // For backward compatibility, setting Vec (64d) without VecSlice is supported.
 type Sample struct {
+	RawPayload     []byte    `json:"-"` // Optional source bytes for the lexical residual.
 	Vec            PVec      `json:"vec"`
 	VecSlice       []float32 `json:"vec_slice,omitempty"`
 	Label          string    `json:"label"`
@@ -24,10 +25,11 @@ type Sample struct {
 func NewPayloadSample(label, payload string) Sample {
 	v := EmbedPayloadString(payload)
 	return Sample{
-		Vec:      v,
-		VecSlice: v[:],
-		Label:    label,
-		Meta:     LookupClassMeta(label),
+		RawPayload: []byte(payload),
+		Vec:        v,
+		VecSlice:   v[:],
+		Label:      label,
+		Meta:       LookupClassMeta(label),
 	}
 }
 
@@ -35,6 +37,7 @@ func NewPayloadSample(label, payload string) Sample {
 func NewPayloadSample2x(label, payload string, hardNeg bool) Sample {
 	p2 := EmbedPayload2xString(payload)
 	return Sample{
+		RawPayload:     []byte(payload),
 		Vec:            p2.ToPVec(),
 		VecSlice:       p2[:],
 		Label:          label,
@@ -57,6 +60,13 @@ func NewSampleSlice(label string, vec []float32, hardNeg bool) Sample {
 	}
 }
 
+func (s *Sample) lossWeight() float32 {
+	if s.Weight > 0 {
+		return s.Weight
+	}
+	return 1
+}
+
 func (s *Sample) inputVector() []float32 {
 	if len(s.VecSlice) > 0 {
 		return s.VecSlice
@@ -72,6 +82,10 @@ func (s *Sample) adaptedVector(D int) []float32 {
 
 // TrainConfig controls supervised training of a dynamic-dimension secvec Model.
 type TrainConfig struct {
+	ServerHighCapacity   bool // Wider DeepV3, depth-6 trees, 63 histogram bins and up to 128 centers/class.
+	UseLogitFusion       bool // Enable uncertainty-weighted logit fusion for a new DeepV3 payload model.
+	TrainLexicalResidual bool // Fit a quantized residual from samples with RawPayload.
+
 	Space               SpaceKind
 	InputDim            int     // 64, 128, or 256 (0 = auto-detect from samples, default 64)
 	HiddenDim           int     // Layer 1 hidden units (default 96 for V3 payload, 64 for V2 flow/wire)
@@ -225,6 +239,11 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 	if len(samples) == 0 {
 		return nil, errors.New("secvec: cannot train on empty sample slice")
 	}
+	for i := range samples {
+		if !finiteFloat32(samples[i].Weight) {
+			return nil, errors.New("secvec: non-finite sample weight")
+		}
+	}
 	if cfg.Space == 0 {
 		cfg.Space = SpacePayload
 	}
@@ -243,6 +262,15 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 	}
 	if !ValidInputDim(cfg.InputDim) {
 		return nil, errors.New("secvec: TrainConfig.InputDim must be 64, 128, or 256")
+	}
+	if cfg.ServerHighCapacity {
+		if cfg.HiddenDim > 0 {
+			cfg.HiddenDim = max(cfg.HiddenDim, 160)
+			cfg.Hidden2 = max(cfg.Hidden2, 96)
+		}
+		if cfg.TreeDepth >= 0 {
+			cfg.TreeDepth = max(cfg.TreeDepth, 6)
+		}
 	}
 	if cfg.Epochs <= 0 {
 		cfg.Epochs = 60
@@ -291,6 +319,9 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		if s.Label == "" {
 			continue
 		}
+		if !finiteFloat32(s.Weight) {
+			return nil, errors.New("secvec: non-finite training sample weight")
+		}
 		byLabel[s.Label] = append(byLabel[s.Label], s.adaptedVector(D))
 		if _, exists := metaMap[s.Label]; !exists {
 			if s.Meta.Name != "" {
@@ -310,6 +341,9 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 	}
 	sort.Strings(labels)
 	numC := len(labels)
+	if numC > 64 && (cfg.UseLogitFusion || cfg.TrainLexicalResidual || cfg.LexicalProjector != nil) {
+		return nil, errors.New("secvec: logit fusion supports up to 64 trained output classes")
+	}
 	labelToID := make(map[string]int, numC)
 	isAttackClass := make([]bool, numC)
 	for i, l := range labels {
@@ -344,7 +378,7 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 			for ci := range jobs {
 				l := labels[ci]
 				vecs := byLabel[l]
-				maxK := computeAdaptiveMaxPrototypes(len(vecs), len(samples), numC, cfg)
+				maxK := computeAdaptiveMaxPrototypes(len(vecs), len(samples), cfg)
 				protos := buildAdaptivePrototypesSlice(vecs, D, maxK, cfg.ProtoSplitMinCos, cfg.ProtoMergeCosSim, cfg.ProtoMinClusterSize, cfg.Seed+uint64(ci*97))
 				if cfg.AnchorTeacher != nil && cfg.AnchorTeacher.effectiveDim() == D {
 					protos = mergeUncoveredAnchorPrototypes(protos, cfg.AnchorTeacher, l, maxK)
@@ -386,6 +420,23 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 			mlp, optTemp := trainMatryoshkaFocalMLP(samples, labelToID, isAttackClass, numC, cfg)
 			m.MLP = mlp
 			m.MLPTemp = optTemp
+		}
+	}
+	if cfg.TrainLexicalResidual || cfg.UseLogitFusion || cfg.LexicalProjector != nil {
+		if m.DeepV3 == nil || m.Space != SpacePayload {
+			return nil, errors.New("secvec: logit fusion requires a DeepV3 payload model")
+		}
+		m.logitFusion = true
+		m.lexical = cfg.LexicalProjector
+		if cfg.TrainLexicalResidual {
+			if cfg.LexicalProjector != nil {
+				return nil, errors.New("secvec: supply a projector or train a residual")
+			}
+			lex, err := fitLexicalResidual(m, samples, labelToID)
+			if err != nil {
+				return nil, err
+			}
+			m.lexical = lex
 		}
 	}
 	m.refreshProtoNormCache()
@@ -983,6 +1034,7 @@ func trainMatryoshkaFocalMLP(samples []Sample, labelToID map[string]int, isAttac
 	nzIdx := make([][]int, 0, len(samples))
 	nzVal := make([][]float64, 0, len(samples))
 	targets := make([]int, 0, len(samples))
+	sampleWeights := make([]float32, 0, len(samples))
 	hardNegFlags := make([]bool, 0, len(samples))
 	classCounts := make([]int, numC)
 
@@ -1011,6 +1063,7 @@ func trainMatryoshkaFocalMLP(samples []Sample, labelToID map[string]int, isAttac
 		nzIdx = append(nzIdx, idxBuf)
 		nzVal = append(nzVal, valBuf)
 		targets = append(targets, cid)
+		sampleWeights = append(sampleWeights, s.lossWeight())
 		hardNegFlags = append(hardNegFlags, s.IsHardNegative)
 		classCounts[cid]++
 	}
@@ -1143,7 +1196,7 @@ func trainMatryoshkaFocalMLP(samples []Sample, labelToID map[string]int, isAttac
 				hnMult += cfg.HardNegBoost * atkProb
 			}
 		}
-		sampleWeight := classW[y] * focal * hnMult * lossScale
+		sampleWeight := classW[y] * focal * hnMult * lossScale * float64(sampleWeights[sIdx])
 
 		for c := 0; c < numC; c++ {
 			targetP := offSmooth
@@ -1570,6 +1623,7 @@ func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, is
 	// 1. Filter valid sample indices & count class frequencies
 	validIdx := make([]int, 0, len(samples))
 	allTargets := make([]int32, 0, len(samples))
+	sampleWeights := make([]float32, 0, len(samples))
 	allHardNeg := make([]uint8, 0, len(samples))
 	classCounts := make([]int, numC)
 	for i := range samples {
@@ -1577,6 +1631,7 @@ func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, is
 		if !ok {
 			continue
 		}
+		sampleWeights = append(sampleWeights, samples[i].lossWeight())
 		validIdx = append(validIdx, i)
 		allTargets = append(allTargets, int32(cid))
 		if samples[i].IsHardNegative {
@@ -1687,27 +1742,28 @@ func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, is
 	trainSingle := func(seed uint64, epochs int, softTargets []float32) *deepHeadV3 {
 		rng := splitMix64{state: seed}
 		p := v3TrainParams{
-			D: D, R: R, H1: H1, H2: H2, CNum: numC, SubK: SubK,
-			CosScale:     cosScale,
-			CosAlpha:     cosAlpha,
-			ArcMargin:    arcMargin,
-			LogitAdjTau:  logitAdjTau,
-			LabelSmooth:  float32(cfg.LabelSmoothing),
-			FocalGamma:   float32(cfg.FocalGamma),
-			HardNegBoost: float32(cfg.HardNegBoost),
-			MatWeight:    matW,
-			DistillAlpha: 0,
-			DistillT:     distillTemp,
+			SampleWeights: sampleWeights,
+			D:             D, R: R, H1: H1, H2: H2, CNum: numC, SubK: SubK,
+			CosScale:       cosScale,
+			CosAlpha:       cosAlpha,
+			ArcMargin:      arcMargin,
+			LogitAdjTau:    logitAdjTau,
+			LabelSmooth:    float32(cfg.LabelSmoothing),
+			FocalGamma:     float32(cfg.FocalGamma),
+			HardNegBoost:   float32(cfg.HardNegBoost),
+			MatWeight:      matW,
+			DistillAlpha:   0,
+			DistillT:       distillTemp,
 			ClassW:         classW,
 			LogPrior:       logPrior,
 			IsAttack:       isAttackU8,
 			ConfusePenalty: confusePenalty,
 			W1:             make([]float32, H1*D),
-			B1:           make([]float32, H1),
-			W2:           make([]float32, H2*H1),
-			B2:           make([]float32, H2),
-			W3:           make([]float32, numC*H2),
-			B3:           make([]float32, numC),
+			B1:             make([]float32, H1),
+			W2:             make([]float32, H2*H1),
+			B2:             make([]float32, H2),
+			W3:             make([]float32, numC*H2),
+			B3:             make([]float32, numC),
 		}
 		if len(softTargets) == N*numC {
 			p.DistillAlpha = distillAlpha
@@ -2049,7 +2105,7 @@ func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, is
 	student := trainSingle(cfg.Seed^0x55aa55aa, cfg.Epochs, softTargets)
 	var treeV3 *obliviousForestV3
 	if cfg.UseObliviousTrees && cfg.TreeCount >= 0 {
-		treeV3 = trainObliviousForestV3(student, allX, allTargets, allHardNeg, classW, isAttackU8, N, D, numC, cfg)
+		treeV3 = trainObliviousForestV3(student, allX, allTargets, allHardNeg, sampleWeights, classW, isAttackU8, N, D, numC, cfg)
 	}
 	optTemp := calibrateTemperatureV3WithTrees(student, treeV3, allX, allTargets, N)
 	return student, treeV3, optTemp
@@ -2493,13 +2549,17 @@ func runGoV3TrainChunk(
 		idx := int(sidx)
 		xi := allX[idx*p.D : (idx+1)*p.D]
 		y := int(allTargets[idx])
+		w := 1.0
+		if len(p.SampleWeights) > 0 {
+			w = float64(p.SampleWeights[idx])
+		}
 		hn := allHardNeg[idx] != 0
 		var soft []float32
 		if len(allSoftTargets) > 0 {
 			soft = allSoftTargets[idx*p.CNum : (idx+1)*p.CNum]
 		}
 		if matW > 0 {
-			samplePass(xi, y, hn, soft, p.D, 1.0-matW*0.5)
+			samplePass(xi, y, hn, soft, p.D, w*(1.0-matW*0.5))
 			subD := 64
 			if p.D == 256 && (i&1) == 1 {
 				subD = 128
@@ -2508,16 +2568,16 @@ func runGoV3TrainChunk(
 			if hn && subD == 64 {
 				subScale = matW * 0.25
 			}
-			samplePass(xi, y, false, nil, subD, subScale)
+			samplePass(xi, y, false, nil, subD, w*subScale)
 		} else {
-			samplePass(xi, y, hn, soft, p.D, 1.0)
+			samplePass(xi, y, hn, soft, p.D, w)
 		}
 	}
 }
 
 // mergeUncoveredAnchorPrototypes preserves rare long-tail quality centers from an AnchorTeacher
 // when their subspace region is not yet covered (block-cosine < 0.85) by locally fitted prototypes,
-// bounded strictly by maxK so total prototypes remain within the 1024-center C99 slab limit.
+// bounded by the configured per-class capacity.
 func mergeUncoveredAnchorPrototypes(local []Prototype, anchor *Model, label string, maxK int) []Prototype {
 	if anchor == nil || len(local) >= maxK {
 		return local

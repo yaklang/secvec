@@ -2,6 +2,7 @@
 #define SECVEC_NN_FAST_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -9,6 +10,7 @@ extern "C" {
 
 // Inference configuration & parameter pointers for fused single-CGO-call prediction.
 typedef struct {
+    uint64_t generation;    // Unique immutable slab identity for pooled verdict reuse
     int32_t D;              // 64, 128, or 256
     int32_t numC;           // Number of classes (<= 64 on fast path)
     int32_t totalProtos;    // Total flattened prototypes across all classes
@@ -16,11 +18,18 @@ typedef struct {
     int32_t spaceKind;      // 1=Payload, 2=Flow, 3=Wire
     float protoTemp;
     float mlpTemp;
+    int32_t logitFusion;
     float neuralWeight;     // 0.78 for v3, 0.72 for v2, 0.0 for proto-only
 
     const float* featureWeights;  // [D]
     const float* intraWeights;    // [D] dimIntraBlockWeight(d) for exact TierUnitInto parity
     const float* protoColT;       // [D * protoStride] (row d, col p, zero-padded to protoStride)
+    const int8_t* protoQ8;       // [totalProtos * D] per-prototype symmetric SQ8
+    const float* routeRadius;     // [16 * routeGroups], one weighted ball per group of up to 16 centers
+    const float* routeCoarse;     // [D * routeGroups], first center of each tile
+    const float* routeFine;       // [routeGroups * D * 16], zero-padded SIMD tiles
+    int32_t routeGroups;
+    const float* protoScale;     // [totalProtos]
     const float* protoInvNorm;    // [16 * totalProtos] flattened; mask*totalProtos offset
     const int32_t* classProtoOff; // [numC + 1]
     const uint8_t* dimKind;       // [D]: 0=whitebox, 1=greybox, 2=opaque
@@ -68,8 +77,8 @@ typedef struct {
     int32_t treeDepth;
     int32_t treeClasses;
     int32_t treeClassStride;     // align8(treeClasses) for aligned zero-tail SIMD adds
-    const uint16_t* treeFeatIdx; // [treeCount * treeDepth]
-    const float* treeThresholds; // [treeCount * treeDepth]
+    const uint16_t* treeFeatIdx; // Full four-tree groups are depth-major; tail trees are row-major.
+    const float* treeThresholds; // Full four-tree groups are depth-major; tail trees are row-major.
     const float* treeLeafValues; // [treeCount * (1 << treeDepth) * treeClassStride]
     const float* classBias;      // [align8(mlpOut)] or NULL
 } sv_infer_ctx_t;
@@ -95,7 +104,10 @@ typedef struct {
     float outProtoProb[64];
     float outMLPProb[64];
     sv_infer_out_t outMeta;
-    float dots[1024];
+    float dots[1024]; // Small-model AVX2 scratch; larger models use bounded tiles.
+    uint64_t benignGeneration;
+    float benignInput[256];
+    sv_infer_out_t benignVerdict;
 } sv_infer_scratch_t;
 
 void sv_nn_init_cpu(void);
@@ -114,6 +126,11 @@ void sv_predict_fused_scratch(
     const sv_infer_ctx_t* ctx,
     sv_infer_scratch_t* sc
 );
+
+void sv_predict_verdict_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc);
+
+void sv_predict_2x_batch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
+                         const float* vecs, size_t count, sv_infer_out_t* results);
 
 // Forward-only batch logits for fast Teacher ensemble soft-target generation & calibration.
 void sv_v3_forward_batch(
@@ -160,6 +177,7 @@ typedef struct {
     float distillAlpha;     // KD soft-target blend weight (0 disables)
     float distillTemp;      // KD temperature (e.g. 2.0)
 
+    const float* sampleWeights; // [N] or NULL for unit weights
     const float* classW;        // [C]
     const float* logPrior;      // [C]
     const uint8_t* isAttack;    // [C]

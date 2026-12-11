@@ -1,6 +1,7 @@
 package main
 
 import (
+	"hash/fnv"
 	"sort"
 	"strings"
 
@@ -77,4 +78,29 @@ func capTrainingClasses(byClass map[string][]secvec.Sample, limit int) []secvec.
 		}
 	}
 	return result
+}
+
+// Reserve complete training sources for calibration. Discard candidates whose
+// 128d input is also represented in the retained training partition.
+func splitTrainingCalibration(samples []secvec.Sample) (train, cal []secvec.Sample) {
+	seen := make(map[secvec.PVec2x]bool)
+	for _, s := range samples {
+		h := fnv.New64a()
+		h.Write([]byte(s.GroupKey))
+		if s.GroupKey != "" && h.Sum64()%10 == 0 {
+			cal = append(cal, s)
+		} else {
+			train = append(train, s)
+			seen[input128(s)] = true
+		}
+	}
+	kept := cal[:0]
+	for _, s := range cal {
+		v := input128(s)
+		if !seen[v] {
+			kept = append(kept, s)
+			seen[v] = true
+		}
+	}
+	return train, kept
 }

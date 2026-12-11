@@ -171,8 +171,7 @@ func main() {
 		if !ok || strings.TrimSpace(rec.Payload) == "" {
 			panic(fmt.Sprintf("invalid payload or label %q in %s (record %s)", rec.Label, *dataPath, rec.ID))
 		}
-		p2 := secvec.EmbedPayload2xString(rec.Payload)
-		pred := pm.Predict2x(p2)
+		pred := pm.PredictPayload2x([]byte(rec.Payload))
 
 		if !meta.IsAttack {
 			totalBen++
@@ -241,7 +240,7 @@ func main() {
 				exactAtk++
 			}
 		} else {
-			reason := classifyMissReason(rec.Label, rec.Payload, p2)
+			reason := classifyMissReason(rec.Label, rec.Payload, secvec.EmbedPayload2xString(rec.Payload))
 			reasonCounts[reason]++
 			ca.Missed = append(ca.Missed, missedItem{
 				ID:       rec.ID,
