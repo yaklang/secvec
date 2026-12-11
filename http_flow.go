@@ -1402,7 +1402,7 @@ func (f *httpFlowScratch) scoreBodySemanticSignals2x(bodyTrim []byte, hb *[40]fl
 
 func isNonTrivialHeaderBytes(kLow, val []byte) bool {
 	if bytes.IndexAny(val, "<>'\"`${}();|\\=%@") >= 0 {
-		return true
+		return string(kLow) != "accept" || !isAcceptNegotiation(val)
 	}
 	if len(kLow) >= 2 && kLow[0] == 'x' && kLow[1] == '-' {
 		return true
