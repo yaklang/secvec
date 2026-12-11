@@ -402,6 +402,15 @@ func CoresetDedupThreshold(pred Prediction, v PVec2x, innerCos, boundaryCos floa
 	if pred.AttackProb >= 0.12 && pred.AttackProb <= 0.88 {
 		return boundaryCos
 	}
+	// Preserve cross-CWE confusion support vectors where total AttackProb is high (>0.88)
+	// because probability mass is split across two competing CWE families (e.g. CMDi vs PathTraversal,
+	// OpenRedirect vs SSRF, SSTI vs CodeWebShell), leaving top-1 class confidence below 0.82.
+	if pred.IsAttack && pred.Confidence < 0.82 {
+		return boundaryCos
+	}
+	if !pred.IsAttack && pred.Confidence < 0.68 {
+		return boundaryCos
+	}
 	if v[Dim2xMultiPrimConfirm] >= 0.25 {
 		return boundaryCos
 	}
@@ -492,4 +501,110 @@ func BalanceSiteCalibrationWeights(samples []Sample, siteGroupPrefix string, sit
 		}
 	}
 	return out
+}
+
+// TenantCalibrateConfig controls zero-retrain tenant/site calibration on top of an existing
+// trained Model (typically 3,000–5,000 bypass-collected tenant samples mixed with global baseline).
+type TenantCalibrateConfig struct {
+	SiteGroupPrefix    string // GroupKey prefix identifying tenant-local observations (e.g. "tenant_acme:")
+	SiteShare          float32 // Stratified calibration weight mass assigned to tenant samples (default 0.35)
+	RunNeymanPearson   bool    // Tune per-class logit biases under strict zero-added-FPR constraint (default true)
+	AllowlistClass     string  // Optional benign class name when absorbing VerifiedBenignSlices
+	VerifiedBenignVecs [][]float32 // Optional analyst-verified benign vectors to absorb into anti-smuggling Allowlist
+}
+
+// TenantCalibrateReport records before/after calibration metrics on the validation suite.
+type TenantCalibrateReport struct {
+	TotalSamples      int     `json:"total_samples"`
+	TenantSamples     int     `json:"tenant_samples"`
+	OldTemperature    float32 `json:"old_temperature"`
+	NewTemperature    float32 `json:"new_temperature"`
+	BaselineBenignFP  int     `json:"baseline_benign_fp"`
+	CalibratedBenignFP int    `json:"calibrated_benign_fp"`
+	BaselineHardNegFP int     `json:"baseline_hard_neg_fp"`
+	CalibratedHardNegFP int   `json:"calibrated_hard_neg_fp"`
+	BaselineExactTP   int     `json:"baseline_exact_tp"`
+	CalibratedExactTP int     `json:"calibrated_exact_tp"`
+	AllowlistAdded    int     `json:"allowlist_added"`
+}
+
+// CalibrateTenant performs sub-second, zero-retrain tenant fine-tuning on an existing Model:
+//  1. Stratified sample reweighting via BalanceSiteCalibrationWeights;
+//  2. Binary Brier temperature scaling via CalibrateAttackTemperature;
+//  3. Neyman-Pearson per-class logit bias calibration (zero added benign/hard-neg FP constraint);
+//  4. Optional verified benign prototype veto absorption protected by the 3-layer anti-smuggling lock.
+func (m *Model) CalibrateTenant(validation []Sample, cfg TenantCalibrateConfig) (*Model, TenantCalibrateReport, error) {
+	var rep TenantCalibrateReport
+	if m == nil {
+		return nil, rep, errors.New("secvec: nil base model for tenant calibration")
+	}
+	if len(validation) == 0 {
+		return nil, rep, errors.New("secvec: empty validation slice for tenant calibration")
+	}
+	share := cfg.SiteShare
+	if share <= 0 {
+		share = 0.35
+	}
+	weighted := BalanceSiteCalibrationWeights(validation, cfg.SiteGroupPrefix, share)
+	rep.TotalSamples = len(weighted)
+	if cfg.SiteGroupPrefix != "" {
+		for i := range weighted {
+			if strings.HasPrefix(weighted[i].GroupKey, cfg.SiteGroupPrefix) {
+				rep.TenantSamples++
+			}
+		}
+	}
+
+	countMetrics := func(mod *Model) (benFP, hnFP, exTP int) {
+		for i := range weighted {
+			p := mod.PredictFastSlice(weighted[i].inputVector())
+			meta := LookupClassMeta(weighted[i].Label)
+			if !meta.IsAttack {
+				if p.IsAttack {
+					benFP++
+					if weighted[i].IsHardNegative {
+						hnFP++
+					}
+				}
+			}
+			if p.Label == weighted[i].Label {
+				exTP++
+			}
+		}
+		return
+	}
+
+	rep.OldTemperature = m.MLPTemp
+	rep.BaselineBenignFP, rep.BaselineHardNegFP, rep.BaselineExactTP = countMetrics(m)
+
+	out, err := m.CalibrateAttackTemperature(weighted)
+	if err != nil {
+		return nil, rep, err
+	}
+	rep.NewTemperature = out.MLPTemp
+
+	if cfg.RunNeymanPearson {
+		out, err = out.CalibrateNeymanPearsonBiases(weighted)
+		if err != nil {
+			return nil, rep, err
+		}
+	}
+
+	if len(cfg.VerifiedBenignVecs) > 0 {
+		cls := cfg.AllowlistClass
+		if cls == "" {
+			cls = ClassBenignStructured
+		}
+		meta := LookupClassMeta(cls)
+		if meta.Name == "" || meta.IsAttack {
+			meta = LookupClassMeta(ClassBenignStructured)
+		}
+		beforeAL := len(out.Allowlist)
+		if err := out.LearnVerifiedAllowlistSlice(meta, cfg.VerifiedBenignVecs, 8); err == nil {
+			rep.AllowlistAdded = len(out.Allowlist) - beforeAL
+		}
+	}
+
+	rep.CalibratedBenignFP, rep.CalibratedHardNegFP, rep.CalibratedExactTP = countMetrics(out)
+	return out, rep, nil
 }

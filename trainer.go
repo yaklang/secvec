@@ -114,6 +114,8 @@ type TrainConfig struct {
 	TreeL2Reg             float32                  // Leaf L2 Hessian regularization lambda (default 14.0)
 	ConfusionRepulsion    float32                  // Asymmetric repulsion scale on confusable CWE & hard-negative pairs (default 0.35; <=0 disables)
 	AdaptiveMaxPrototypes int                      // Elastic per-class prototype ceiling for 80k-1M+ corpora (0 = auto 28 when N>=80k)
+	AnchorTeacher         *Model                   // Optional pre-trained .svmodel v3 teacher for prior-preserving continual distillation
+	AnchorWeight          float32                  // Blend weight of AnchorTeacher soft logits vs fresh DistillTeachers ensemble (default 0.35)
 	LexicalProjector      LexicalResidualProjector // Optional sparse lexical hash residual capacity interface for 300k-1M+ deployments
 }
 
@@ -344,6 +346,9 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 				vecs := byLabel[l]
 				maxK := computeAdaptiveMaxPrototypes(len(vecs), len(samples), numC, cfg)
 				protos := buildAdaptivePrototypesSlice(vecs, D, maxK, cfg.ProtoSplitMinCos, cfg.ProtoMergeCosSim, cfg.ProtoMinClusterSize, cfg.Seed+uint64(ci*97))
+				if cfg.AnchorTeacher != nil && cfg.AnchorTeacher.effectiveDim() == D {
+					protos = mergeUncoveredAnchorPrototypes(protos, cfg.AnchorTeacher, l, maxK)
+				}
 				classes[ci] = ClassEntry{
 					Meta:       metaMap[l],
 					Prototypes: protos,
@@ -1981,8 +1986,9 @@ func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, is
 		}
 	}
 
-	// 3. Optional Multi-Teacher -> Single Student Ensemble Knowledge Distillation!
+	// 3. Optional Multi-Teacher (+ AnchorTeacher Prior-Preserving) -> Single Student Ensemble Knowledge Distillation!
 	var softTargets []float32
+	anchorSoft := computeAnchorTeacherSoftTargets(cfg.AnchorTeacher, allX, labels, N, D, numC, distillTemp)
 	if cfg.DistillTeachers >= 2 && N > 0 {
 		tEpochs := cfg.TeacherEpochs
 		if tEpochs <= 0 {
@@ -2026,6 +2032,18 @@ func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, is
 				softTargets[i] += tProbs[i] * invT
 			}
 		}
+		if len(anchorSoft) == N*numC {
+			aw := cfg.AnchorWeight
+			if aw <= 0 || aw >= 1.0 {
+				aw = 0.35
+			}
+			fw := 1.0 - aw
+			for i := range softTargets {
+				softTargets[i] = fw*softTargets[i] + aw*anchorSoft[i]
+			}
+		}
+	} else if len(anchorSoft) == N*numC {
+		softTargets = anchorSoft
 	}
 
 	student := trainSingle(cfg.Seed^0x55aa55aa, cfg.Epochs, softTargets)
@@ -2495,4 +2513,145 @@ func runGoV3TrainChunk(
 			samplePass(xi, y, hn, soft, p.D, 1.0)
 		}
 	}
+}
+
+// mergeUncoveredAnchorPrototypes preserves rare long-tail quality centers from an AnchorTeacher
+// when their subspace region is not yet covered (block-cosine < 0.85) by locally fitted prototypes,
+// bounded strictly by maxK so total prototypes remain within the 1024-center C99 slab limit.
+func mergeUncoveredAnchorPrototypes(local []Prototype, anchor *Model, label string, maxK int) []Prototype {
+	if anchor == nil || len(local) >= maxK {
+		return local
+	}
+	var anchorProtos []Prototype
+	for i := range anchor.Classes {
+		if anchor.Classes[i].Meta.Name == label {
+			anchorProtos = anchor.Classes[i].Prototypes
+			break
+		}
+	}
+	if len(anchorProtos) == 0 {
+		return local
+	}
+	D := anchor.effectiveDim()
+	out := append([]Prototype(nil), local...)
+	for _, ap := range anchorProtos {
+		if len(out) >= maxK {
+			break
+		}
+		if len(ap.UnitCenter) < D || len(ap.RawMean) < D {
+			continue
+		}
+		bestSim := float32(-1.0)
+		for i := range out {
+			sim := unitBlockCosine(ap.UnitCenter[:D], out[i].UnitCenter[:D])
+			if sim > bestSim {
+				bestSim = sim
+			}
+		}
+		if bestSim < 0.85 {
+			cnt := ap.Count / 2
+			if cnt < 3 {
+				cnt = 3
+			}
+			out = append(out, Prototype{
+				UnitCenter: append([]float32(nil), ap.UnitCenter[:D]...),
+				RawMean:    append([]float32(nil), ap.RawMean[:D]...),
+				RadiusP95:  ap.RadiusP95,
+				Count:      cnt,
+			})
+		}
+	}
+	return out
+}
+
+// computeAnchorTeacherSoftTargets evaluates a pre-trained AnchorTeacher (DeepV3 + TreeV3 + ClassBias)
+// across all N prepared input vectors at temperature distillTemp, mapping teacher classes onto labels.
+func computeAnchorTeacherSoftTargets(anchor *Model, allX []float32, labels []string, N, D, numC int, distillTemp float32) []float32 {
+	if anchor == nil || anchor.DeepV3 == nil || N <= 0 || numC < 2 {
+		return nil
+	}
+	av3 := anchor.DeepV3
+	if av3.InputDim != D || av3.OutClasses <= 0 {
+		return nil
+	}
+	aMap := make([]int, numC)
+	matched := 0
+	for c, lbl := range labels {
+		aMap[c] = -1
+		for ai := 0; ai < minInt(len(anchor.Classes), av3.OutClasses); ai++ {
+			if anchor.Classes[ai].Meta.Name == lbl {
+				aMap[c] = ai
+				matched++
+				break
+			}
+		}
+	}
+	if matched < numC {
+		return nil
+	}
+	aC := av3.OutClasses
+	rawLogits := make([]float32, N*aC)
+	nw := runtime.NumCPU()
+	if nw > 8 {
+		nw = 8
+	}
+	if nw < 1 || N < 1024 {
+		nw = 1
+	}
+	var wg sync.WaitGroup
+	wg.Add(nw)
+	for w := 0; w < nw; w++ {
+		s0 := (w * N) / nw
+		s1 := ((w + 1) * N) / nw
+		go func(a, b int) {
+			defer wg.Done()
+			if a < b {
+				runCV3ForwardBatch(
+					b-a, D, av3.CrossRank, av3.Hidden1, av3.Hidden2, aC, av3.SubCenters,
+					av3.CosScale, av3.CosAlpha, 0,
+					allX[a*D:b*D], av3.CrossV, av3.CrossU, av3.CrossB,
+					av3.W1, av3.B1, av3.W2, av3.B2, av3.W3, av3.B3, av3.SubUnit,
+					rawLogits[a*aC:b*aC],
+				)
+			}
+		}(s0, s1)
+	}
+	wg.Wait()
+
+	if distillTemp <= 0.1 {
+		distillTemp = 2.0
+	}
+	invT := 1.0 / float64(distillTemp)
+	out := make([]float32, N*numC)
+	var lgBuf [64]float64
+	for i := 0; i < N; i++ {
+		row := rawLogits[i*aC : (i+1)*aC]
+		for ac := 0; ac < aC && ac < len(lgBuf); ac++ {
+			lgBuf[ac] = float64(row[ac])
+		}
+		if anchor.TreeV3 != nil {
+			anchor.TreeV3.addLogitsPureGo(allX[i*D:(i+1)*D], D, lgBuf[:minInt(aC, len(lgBuf))])
+		}
+		maxL := -1e30
+		for c := 0; c < numC; c++ {
+			v := lgBuf[aMap[c]] * invT
+			if v > maxL {
+				maxL = v
+			}
+		}
+		var sumE float64
+		dst := out[i*numC : (i+1)*numC]
+		for c := 0; c < numC; c++ {
+			e := math.Exp(lgBuf[aMap[c]]*invT - maxL)
+			dst[c] = float32(e)
+			sumE += e
+		}
+		if sumE > 0 {
+			invS := float32(1.0 / sumE)
+			for c := 0; c < numC; c++ {
+				dst[c] *= invS
+			}
+		}
+	}
+	return out
 }

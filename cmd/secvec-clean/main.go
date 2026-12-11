@@ -14,13 +14,17 @@ import (
 )
 
 type CleanOptions struct {
-	InputJSONL         string  `json:"input_jsonl,omitempty"`
-	CustomOnly         bool    `json:"custom_only,omitempty"`
-	MinConfidence      float64 `json:"min_confidence"`
-	RequireCWEMatch    bool    `json:"require_cwe_match"`
-	CoresetDedup       bool    `json:"coreset_dedup"`
-	CoresetInnerCos    float64 `json:"coreset_inner_cos"`
-	CoresetBoundaryCos float64 `json:"coreset_boundary_cos"`
+	InputJSONL         string     `json:"input_jsonl,omitempty"`
+	CustomOnly         bool       `json:"custom_only,omitempty"`
+	Offline            bool       `json:"offline,omitempty"`
+	IncludeDeepMining  bool       `json:"include_deep_mining,omitempty"`
+	VerifyModel        string     `json:"verify_model,omitempty"`
+	MinConfidence      float64    `json:"min_confidence"`
+	RequireCWEMatch    bool       `json:"require_cwe_match"`
+	CoresetDedup       bool       `json:"coreset_dedup"`
+	CoresetInnerCos    float64    `json:"coreset_inner_cos"`
+	CoresetBoundaryCos float64    `json:"coreset_boundary_cos"`
+	verifyLLM          *LLMClient `json:"-"`
 }
 
 type FullCleaningReport struct {
@@ -36,13 +40,18 @@ type FullCleaningReport struct {
 }
 
 func main() {
-	mode := flag.String("mode", "all", "Execution mode: all | plan-a | plan-b | ingest | mine | audit-train")
+	mode := flag.String("mode", "all", "Execution mode: all | plan-a | plan-b | ingest | mine | mine-deep | mine-shadow | gen-wire | audit-train")
 	repoRoot := flag.String("repo", ".", "Path to secvec repository root")
 	cacheDir := flag.String("cache-dir", filepath.Join(".cache", "corpora"), "Directory for local cleaned JSONL corpora & resumable LLM checkpoint caches")
 	apiURL := flag.String("api-url", "https://aibalance.yaklang.com/v1/chat/completions", "OpenAI-compatible chat completions endpoint")
 	apiKeyFlag := flag.String("api-key", "", "LLM API key (falls back to SECVEC_LLM_API_KEY env var; never hardcode keys)")
 	model := flag.String("model", "deepseek-flash-cyber", "LLM auditor model ID (e.g. deepseek-flash-cyber, deepseek-v3, gpt-4.1, claude-sonnet-4)")
-	inputJSONL := flag.String("input-jsonl", "", "Comma-separated path(s) to custom external raw JSONL files (L7 payloads or bilateral HTTP flows)")
+	verifyURL := flag.String("verify-api-url", "", "Optional 2nd blind-judge chat completions endpoint for zero-primitive evasion consensus (defaults to -api-url)")
+	verifyKeyFlag := flag.String("verify-api-key", "", "Optional 2nd blind-judge API key (falls back to SECVEC_VERIFY_LLM_API_KEY or -api-key)")
+	verifyModel := flag.String("verify-model", "", "Optional 2nd blind-judge model ID (e.g. qwen-max, claude-sonnet-4) for >=0.95 dual-consensus zero-prim bypass")
+	offline := flag.Bool("offline", false, "Replay cached LLM verdicts & deterministic deep miners without making remote API calls")
+	deepMine := flag.Bool("deep-mine", true, "Include minimal-edit confusion triplets, 5-view transport variants, Next.js RSC/Ops-DSL hard negatives & parser-differential miners")
+	inputJSONL := flag.String("input-jsonl", "", "Comma-separated path(s) to custom external raw JSONL files (L7 payloads, shadow telemetry, or bilateral HTTP flows)")
 	customOnly := flag.Bool("custom-only", false, "Clean only -input-jsonl custom corpora without harvesting public web benchmarks")
 	minConf := flag.Float64("min-conf", 0.92, "Minimum LLM confidence threshold [0.50..1.00] required for sample admission")
 	requireCWEMatch := flag.Bool("require-cwe-match", true, "Enforce strict Class <-> canonical CWE-xxx + MITRE ATT&CK Txxxx/TAxxxx cross-validation")
@@ -59,6 +68,9 @@ func main() {
 	opts := CleanOptions{
 		InputJSONL:         *inputJSONL,
 		CustomOnly:         *customOnly || (*mode == "ingest" && *inputJSONL != ""),
+		Offline:            *offline,
+		IncludeDeepMining:  *deepMine || *mode == "mine-deep",
+		VerifyModel:        *verifyModel,
 		MinConfidence:      *minConf,
 		RequireCWEMatch:    *requireCWEMatch,
 		CoresetDedup:       *coresetDedup,
@@ -76,17 +88,25 @@ func main() {
 		return
 	}
 
+	if err := os.MkdirAll(*cacheDir, 0755); err != nil {
+		panic(err)
+	}
+
+	if *mode == "gen-wire" {
+		if _, err := GenerateCleanWireTelemetryCorpus(*repoRoot, *cacheDir); err != nil {
+			panic(err)
+		}
+		return
+	}
+
 	apiKey := *apiKeyFlag
 	if apiKey == "" {
 		apiKey = os.Getenv("SECVEC_LLM_API_KEY")
 	}
-	if apiKey == "" {
-		fmt.Fprintln(os.Stderr, "ERROR: missing LLM API key; pass -api-key or set SECVEC_LLM_API_KEY environment variable")
+	needRemoteKey := !*offline && *mode != "mine-deep" && *mode != "mine-shadow"
+	if apiKey == "" && needRemoteKey {
+		fmt.Fprintln(os.Stderr, "ERROR: missing LLM API key; pass -api-key / SECVEC_LLM_API_KEY, or pass -offline to replay cached verdicts & deterministic miners")
 		os.Exit(1)
-	}
-
-	if err := os.MkdirAll(*cacheDir, 0755); err != nil {
-		panic(err)
 	}
 
 	t0 := time.Now()
@@ -109,6 +129,60 @@ func main() {
 		panic(err)
 	}
 	llm.requireCWECache = opts.RequireCWEMatch
+	llm.offline = opts.Offline || apiKey == ""
+
+	if *verifyModel != "" {
+		vURL := *verifyURL
+		if vURL == "" {
+			vURL = *apiURL
+		}
+		vKey := *verifyKeyFlag
+		if vKey == "" {
+			vKey = os.Getenv("SECVEC_VERIFY_LLM_API_KEY")
+		}
+		if vKey == "" {
+			vKey = apiKey
+		}
+		vClient, vErr := NewLLMClient(
+			vURL,
+			vKey,
+			*verifyModel,
+			filepath.Join(*cacheDir, "llm_verify_payload_cache.jsonl"),
+			"",
+		)
+		if vErr != nil {
+			panic(vErr)
+		}
+		vClient.requireCWECache = true
+		vClient.offline = opts.Offline || vKey == ""
+		opts.verifyLLM = vClient
+	}
+
+	if *mode == "mine-shadow" {
+		if err := ExecuteShadowMiningCLI(*inputJSONL, *cacheDir, *evalModelPath, q); err != nil {
+			panic(err)
+		}
+		return
+	}
+
+	if *mode == "mine-deep" {
+		opts.Offline = true
+		opts.CoresetDedup = true
+		if opts.CoresetBoundaryCos < 0.9995 {
+			opts.CoresetBoundaryCos = 0.9995
+		}
+		llm.offline = true
+		if _, _, err := ExecutePlanA(*repoRoot, *cacheDir, q, llm, *maxLLMPayloads, *batchSize, *workers, opts); err != nil {
+			panic(err)
+		}
+		if _, err := GenerateDeepBilateralFlows(*cacheDir, q); err != nil {
+			panic(err)
+		}
+		if _, err := GenerateCleanWireTelemetryCorpus(*repoRoot, *cacheDir); err != nil {
+			panic(err)
+		}
+		return
+	}
 
 	report := FullCleaningReport{
 		Timestamp: time.Now().Format(time.RFC3339),
