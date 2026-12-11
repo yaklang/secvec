@@ -561,7 +561,7 @@ func hasPolyglotScriptMarker(b []byte) bool {
 	return hit
 }
 
-func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, sketch *httpTokenSketch, limit int) (int, bool) {
+func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (int, bool) {
 	delim := extractMultipartBoundary(contentType, body)
 	if len(delim) < 4 {
 		return 0, false
@@ -624,14 +624,7 @@ func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, s
 			case httpHasPrefixFold(hk, "content-type"):
 				partCT = hv
 				if bytes.IndexAny(hv, "<>'\"`${}();|\\") >= 0 && added < limit {
-					p2 := EmbedPayload2x(hv)
-					*out = append(*out, ParamSlot{
-						Location: LocBody,
-						Name:     "multipart@content-type",
-						Value:    string(hv[:minInt(len(hv), 256)]),
-						Vec:      p2.ToPVec(),
-						Vec2x:    p2,
-					})
+					pb.addBytes(LocBody, "multipart@content-type", string(hv[:minInt(len(hv), 256)]), hv)
 					added++
 				}
 			case httpHasPrefixFold(hk, "content-transfer-encoding"):
@@ -648,14 +641,7 @@ func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, s
 
 		// Always inspect filename for Path Traversal, double extensions (.php.jpg), null bytes, XSS, or CMDi!
 		if len(fileName) > 0 && added < limit {
-			p2 := EmbedPayload2x(fileName)
-			*out = append(*out, ParamSlot{
-				Location: LocBody,
-				Name:     nameStr + "@filename",
-				Value:    string(fileName[:minInt(len(fileName), 256)]),
-				Vec:      p2.ToPVec(),
-				Vec2x:    p2,
-			})
+			pb.addBytes(LocBody, nameStr+"@filename", string(fileName[:minInt(len(fileName), 256)]), fileName)
 			added++
 		}
 
@@ -682,7 +668,7 @@ func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, s
 			continue
 		}
 		if (pTrim[0] == '{' || pTrim[0] == '[') || (len(partCT) > 0 && containsMIMEFoldASCII(partCT, "json")) {
-			c, _ := scanJSONLeaves2x(pTrim, nil, "", out, sketch, limit-added)
+			c, _ := scanJSONLeaves2x(pTrim, nil, "", pb, sketch, limit-added)
 			added += c
 			continue
 		}
@@ -690,14 +676,7 @@ func dissectMultipartBody2x(body []byte, contentType string, out *[]ParamSlot, s
 		if len(sliceForEmbed) > maxDeobfuscatedHTTPBodyBytes {
 			sliceForEmbed = sliceForEmbed[:maxDeobfuscatedHTTPBodyBytes]
 		}
-		p2 := EmbedPayload2x(sliceForEmbed)
-		*out = append(*out, ParamSlot{
-			Location: LocBody,
-			Name:     nameStr,
-			Value:    string(sliceForEmbed[:minInt(len(sliceForEmbed), 512)]),
-			Vec:      p2.ToPVec(),
-			Vec2x:    p2,
-		})
+		pb.addBytes(LocBody, nameStr, string(sliceForEmbed[:minInt(len(sliceForEmbed), 512)]), sliceForEmbed)
 		added++
 	}
 	return added, partsParsed > 0
@@ -710,7 +689,7 @@ func isGRPCOrProtobufContentType(ct string) bool {
 		strings.Contains(ct, "x-protobuf") || strings.Contains(ct, "connect+proto")
 }
 
-func dissectGRPCWebBody2x(body []byte, contentType string, out *[]ParamSlot, sketch *httpTokenSketch, limit int) (int, bool) {
+func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (int, bool) {
 	if len(body) < 5 {
 		return 0, false
 	}
@@ -755,30 +734,23 @@ func dissectGRPCWebBody2x(body []byte, contentType string, out *[]ParamSlot, ske
 		if (flag & 0x80) != 0 {
 			// Trailer frame (HTTP-like key: value lines)
 			if bytes.IndexAny(frame, "<>'\"`${}();|\\") >= 0 && added < limit {
-				p2 := EmbedPayload2x(frame)
-				*out = append(*out, ParamSlot{
-					Location: LocBody,
-					Name:     "grpc_trailer",
-					Value:    string(frame[:minInt(len(frame), 256)]),
-					Vec:      p2.ToPVec(),
-					Vec2x:    p2,
-				})
+				pb.addBytes(LocBody, "grpc_trailer", string(frame[:minInt(len(frame), 256)]), frame)
 				added++
 			}
 			continue
 		}
 		fTrim := trimASCIISpaceBytes(frame)
 		if len(fTrim) > 0 && (fTrim[0] == '{' || fTrim[0] == '[' || strings.Contains(contentType, "+json")) {
-			c, _ := scanJSONLeaves2x(fTrim, nil, "", out, sketch, limit-added)
+			c, _ := scanJSONLeaves2x(fTrim, nil, "", pb, sketch, limit-added)
 			added += c
 			continue
 		}
-		added += extractProtobufStrings2x(frame, 0, out, limit-added)
+		added += extractProtobufStrings2x(frame, 0, pb, limit-added)
 	}
 
 	// Raw unframed application/x-protobuf body without 5-byte gRPC prefix.
 	if frames == 0 && (strings.Contains(contentType, "protobuf") || strings.Contains(contentType, "proto")) {
-		c := extractProtobufStrings2x(raw, 0, out, limit)
+		c := extractProtobufStrings2x(raw, 0, pb, limit)
 		return c, c > 0
 	}
 	return added, frames > 0
@@ -809,7 +781,7 @@ func isPrintableUTF8Payload(b []byte) bool {
 	return ctrl*20 <= len(b)
 }
 
-func extractProtobufStrings2x(b []byte, depth int, out *[]ParamSlot, limit int) int {
+func extractProtobufStrings2x(b []byte, depth int, pb *httpParamBatch, limit int) int {
 	if len(b) == 0 || limit <= 0 || depth > 4 {
 		return 0
 	}
@@ -860,17 +832,10 @@ func extractProtobufStrings2x(b []byte, depth int, out *[]ParamSlot, limit int) 
 			}
 			if isPrintableUTF8Payload(seg) {
 				name := "grpc." + strconv.Itoa(fieldNum)
-				p2 := EmbedPayload2x(seg)
-				*out = append(*out, ParamSlot{
-					Location: LocBody,
-					Name:     name,
-					Value:    string(seg[:minInt(len(seg), 512)]),
-					Vec:      p2.ToPVec(),
-					Vec2x:    p2,
-				})
+				pb.addBytes(LocBody, name, string(seg[:minInt(len(seg), 512)]), seg)
 				added++
 			} else if depth < 3 && len(seg) >= 3 {
-				added += extractProtobufStrings2x(seg, depth+1, out, limit-added)
+				added += extractProtobufStrings2x(seg, depth+1, pb, limit-added)
 			}
 		default:
 			validWire = false
@@ -893,14 +858,7 @@ func extractProtobufStrings2x(b []byte, depth int, out *[]ParamSlot, limit int) 
 		} else if start >= 0 {
 			if i-start >= 4 {
 				seg := b[start:i]
-				p2 := EmbedPayload2x(seg)
-				*out = append(*out, ParamSlot{
-					Location: LocBody,
-					Name:     "grpc_span",
-					Value:    string(seg[:minInt(len(seg), 512)]),
-					Vec:      p2.ToPVec(),
-					Vec2x:    p2,
-				})
+				pb.addBytes(LocBody, "grpc_span", string(seg[:minInt(len(seg), 512)]), seg)
 				added++
 			}
 			start = -1

@@ -5,9 +5,68 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
 )
+
+type httpParamBatch struct {
+	slots      *[]ParamSlot
+	rawSlices  [][]byte
+	sliceStack [32][]byte
+	arena      [2048]byte
+	arenaUsed  int
+}
+
+func (b *httpParamBatch) init(slots *[]ParamSlot) {
+	b.slots = slots
+	b.rawSlices = b.sliceStack[:0]
+	b.arenaUsed = 0
+}
+
+func (b *httpParamBatch) allocScratch(n int) []byte {
+	if n <= 0 {
+		return nil
+	}
+	if b.arenaUsed+n <= len(b.arena) {
+		s := b.arena[b.arenaUsed : b.arenaUsed+n]
+		b.arenaUsed += n
+		return s
+	}
+	return make([]byte, n)
+}
+
+func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
+	if bytes.IndexByte(src, '+') < 0 {
+		return src
+	}
+	dst := b.allocScratch(len(src))
+	for i := 0; i < len(src); i++ {
+		if src[i] == '+' {
+			dst[i] = ' '
+		} else {
+			dst[i] = src[i]
+		}
+	}
+	return dst
+}
+
+func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedRaw []byte) {
+	*b.slots = append(*b.slots, ParamSlot{
+		Location: loc,
+		Name:     name,
+		Value:    valStr,
+	})
+	b.rawSlices = append(b.rawSlices, embedRaw)
+}
+
+func (b *httpParamBatch) addString(loc ParamLocation, name, valStr, embedStr string) {
+	var raw []byte
+	if len(embedStr) > 0 {
+		raw = unsafe.Slice(unsafe.StringData(embedStr), len(embedStr))
+	}
+	b.addBytes(loc, name, valStr, raw)
+}
 
 // ParamLocation identifies where a parameter was extracted in an HTTP message.
 type ParamLocation string
@@ -286,6 +345,8 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		if estCap > 0 && (len(pathParams) > 0 || len(rawQuery) > 0 || len(bodyTrim) > 0 || bytes.IndexByte(remLines, ':') > 0) {
 			fd.Params = make([]ParamSlot, 0, estCap)
 		}
+		var pBatch httpParamBatch
+		pBatch.init(&fd.Params)
 
 		if depth > 0 {
 			httpBlock[Dim2xHTTPPathDepth-88] = clamp01(float64(depth) / 8.0)
@@ -294,18 +355,11 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		scorePathSignals2x(rawPath, m, &httpBlock)
 
 		for _, pp := range pathParams {
-			p2 := EmbedPayload2x(pp.rawVal)
-			fd.Params = append(fd.Params, ParamSlot{
-				Location: LocPath,
-				Name:     pp.name,
-				Value:    pp.valStr,
-				Vec:      p2.ToPVec(),
-				Vec2x:    p2,
-			})
+			pBatch.addBytes(LocPath, pp.name, pp.valStr, pp.rawVal)
 		}
 
 		if len(rawQuery) > 0 {
-			_ = extractKVQuery2x(rawQuery, rawReq, reqStr, LocQuery, &fd.Params, 48)
+			_ = extractKVQuery2x(rawQuery, rawReq, reqStr, LocQuery, &pBatch, 48)
 		}
 
 		// Request Headers
@@ -323,14 +377,7 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 
 		addHeaderParam := func(name string, valBytes []byte) {
 			if hdrParamCount < 48 {
-				p2 := EmbedPayload2x(valBytes)
-				fd.Params = append(fd.Params, ParamSlot{
-					Location: LocHeader,
-					Name:     name,
-					Value:    reqSliceString(rawReq, reqStr, valBytes),
-					Vec:      p2.ToPVec(),
-					Vec2x:    p2,
-				})
+				pBatch.addBytes(LocHeader, name, reqSliceString(rawReq, reqStr, valBytes), valBytes)
 				hdrParamCount++
 			} else if hdrOverflow.Len() < 4096 || (len(valBytes) <= 1024 && bytes.IndexAny(valBytes, "<>'\"`${}();|/\\=%@") >= 0 && hdrOverflow.Len() < 8192) {
 				if hdrOverflow.Len() > 0 {
@@ -427,7 +474,7 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				if httpBlock[Dim2xHTTPHasAuth-88] < 0.8 {
 					httpBlock[Dim2xHTTPHasAuth-88] = 0.8
 				}
-				extractCookies2x(vBytes, rawReq, reqStr, &fd.Params, 24)
+				extractCookies2x(vBytes, rawReq, reqStr, &pBatch, 24)
 			case "content-length":
 				hasCL = true
 				clCount++
@@ -473,10 +520,7 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 		}
 		if hdrOverflow.Len() > 0 {
 			ov := hdrOverflow.String()
-			p2 := EmbedPayload2xString(ov)
-			fd.Params = append(fd.Params, ParamSlot{
-				Location: LocHeader, Name: "_overflow", Value: ov[:minInt(len(ov), 512)], Vec: p2.ToPVec(), Vec2x: p2,
-			})
+			pBatch.addString(LocHeader, "_overflow", ov[:minInt(len(ov), 512)], ov)
 		}
 		scoreUserAgent2xBytes(uaBytes, hasAcceptLang, hasSecFetch, hdrCount, &httpBlock)
 		if (hasCL && hasTE) || clCount > 1 {
@@ -529,13 +573,27 @@ func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
 				reqBaseForBody = nil
 				reqStrForBody = ""
 			}
-			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, &fd.Params, &sketch, 24)
+			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, &pBatch, &sketch, 24)
 			scoreBodySemanticSignals2x(bodyTrim, &httpBlock)
 		}
 		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
 			httpBlock[Dim2xHTTPIsUpload-88] = float32(isUpload)
 		}
 		scoreParamKeySignals2x(fd.Params, &httpBlock)
+
+		if nParams := len(fd.Params); nParams > 0 {
+			var vecStack [32]PVec2x
+			var vecs []PVec2x
+			if nParams <= len(vecStack) {
+				vecs = EmbedPayload2xBatch(pBatch.rawSlices, vecStack[:nParams])
+			} else {
+				vecs = EmbedPayload2xBatch(pBatch.rawSlices, nil)
+			}
+			for i := 0; i < nParams; i++ {
+				fd.Params[i].Vec2x = vecs[i]
+				fd.Params[i].Vec = vecs[i].ToPVec()
+			}
+		}
 	}
 
 	// Pool parameter vectors [0..87] via Max-Margin Pooling
@@ -1373,14 +1431,12 @@ func replacePlusWithSpaceInto(src []byte, stackBuf []byte) []byte {
 	return dst
 }
 
-func extractKVQuery2x(raw, reqBase []byte, reqStr string, loc ParamLocation, out *[]ParamSlot, limit int) int {
+func extractKVQuery2x(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int) int {
 	cnt := 0
 	added := 0
 	n := len(raw)
 	var overflow strings.Builder
-	var vStack [256]byte
 	var kStack [128]byte
-	var kvStack [384]byte
 	start := 0
 	for i := 0; i <= n; i++ {
 		if i < n && raw[i] != '&' {
@@ -1406,39 +1462,20 @@ func extractKVQuery2x(raw, reqBase []byte, reqStr string, loc ParamLocation, out
 				vBytes = p
 				vStr = reqSliceString(reqBase, reqStr, vBytes)
 			}
-			vClean := replacePlusWithSpaceInto(vBytes, vStack[:0])
+			vClean := pb.replacePlusBytes(vBytes)
 			if eq >= 0 {
 				kClean := replacePlusWithSpaceInto(kBytes, kStack[:0])
 				if isSuspiciousQueryKeyBytes(kClean) {
-					var kv []byte
-					if len(kClean)+1+len(vClean) <= len(kvStack) {
-						kv = kvStack[:len(kClean)+1+len(vClean)]
-					} else {
-						kv = make([]byte, len(kClean)+1+len(vClean))
-					}
+					kv := pb.allocScratch(len(kClean) + 1 + len(vClean))
 					w := copy(kv, kClean)
 					kv[w] = '='
 					copy(kv[w+1:], vClean)
-					p2 := EmbedPayload2x(kv)
-					*out = append(*out, ParamSlot{
-						Location: loc,
-						Name:     kStr,
-						Value:    vStr,
-						Vec:      p2.ToPVec(),
-						Vec2x:    p2,
-					})
+					pb.addBytes(loc, kStr, vStr, kv)
 					added++
 					continue
 				}
 			}
-			p2 := EmbedPayload2x(vClean)
-			*out = append(*out, ParamSlot{
-				Location: loc,
-				Name:     kStr,
-				Value:    vStr,
-				Vec:      p2.ToPVec(),
-				Vec2x:    p2,
-			})
+			pb.addBytes(loc, kStr, vStr, vClean)
 			added++
 		} else {
 			var valSlice []byte
@@ -1465,14 +1502,7 @@ func extractKVQuery2x(raw, reqBase []byte, reqStr string, loc ParamLocation, out
 	}
 	if overflow.Len() > 0 {
 		ov := overflow.String()
-		p2 := EmbedPayload2xString(ov)
-		*out = append(*out, ParamSlot{
-			Location: loc,
-			Name:     "_overflow",
-			Value:    ov[:minInt(len(ov), 512)],
-			Vec:      p2.ToPVec(),
-			Vec2x:    p2,
-		})
+		pb.addString(loc, "_overflow", ov[:minInt(len(ov), 512)], ov)
 	}
 	return cnt
 }
@@ -1497,14 +1527,13 @@ func isTrivialSafeCookieValue(v []byte) bool {
 	return true
 }
 
-func extractCookies2x(cookieHdr, reqBase []byte, reqStr string, out *[]ParamSlot, limit int) {
+func extractCookies2x(cookieHdr, reqBase []byte, reqStr string, pb *httpParamBatch, limit int) {
 	added := 0
 	extraAdded := 0
 	const maxExtraIndividual = 40
 	n := len(cookieHdr)
 	start := 0
 	var overflow strings.Builder
-	var kvStack [384]byte
 	for i := 0; i <= n; i++ {
 		if i < n && cookieHdr[i] != ';' {
 			continue
@@ -1521,23 +1550,9 @@ func extractCookies2x(cookieHdr, reqBase []byte, reqStr string, out *[]ParamSlot
 		if added < limit || (extraAdded < maxExtraIndividual && (keySusp || !isTrivialSafeCookieValue(vBytes))) {
 			embedSlice := vBytes
 			if keySusp {
-				if len(kBytes)+1+len(vBytes) <= len(kvStack) {
-					embedSlice = kvStack[:len(kBytes)+1+len(vBytes)]
-					w := copy(embedSlice, kBytes)
-					embedSlice[w] = '='
-					copy(embedSlice[w+1:], vBytes)
-				} else {
-					embedSlice = p
-				}
+				embedSlice = p
 			}
-			p2 := EmbedPayload2x(embedSlice)
-			*out = append(*out, ParamSlot{
-				Location: LocCookie,
-				Name:     reqSliceString(reqBase, reqStr, kBytes),
-				Value:    reqSliceString(reqBase, reqStr, vBytes),
-				Vec:      p2.ToPVec(),
-				Vec2x:    p2,
-			})
+			pb.addBytes(LocCookie, reqSliceString(reqBase, reqStr, kBytes), reqSliceString(reqBase, reqStr, vBytes), embedSlice)
 			if added < limit {
 				added++
 			} else {
@@ -1558,14 +1573,7 @@ func extractCookies2x(cookieHdr, reqBase []byte, reqStr string, out *[]ParamSlot
 	}
 	if overflow.Len() > 0 {
 		ov := overflow.String()
-		p2 := EmbedPayload2xString(ov)
-		*out = append(*out, ParamSlot{
-			Location: LocCookie,
-			Name:     "_overflow",
-			Value:    ov[:minInt(len(ov), 512)],
-			Vec:      p2.ToPVec(),
-			Vec2x:    p2,
-		})
+		pb.addString(LocCookie, "_overflow", ov[:minInt(len(ov), 512)], ov)
 	}
 }
 
@@ -1606,12 +1614,12 @@ func scoreUserAgent2xBytes(ua []byte, hasAcceptLang, hasSecFetch bool, hdrCount 
 	eng.uaPool.Put(sc)
 }
 
-func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, out *[]ParamSlot, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
+func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
 	if len(body) == 0 {
 		return 0, 0
 	}
 	if isGRPCOrProtobufContentType(contentType) {
-		if cnt, ok := dissectGRPCWebBody2x(body, contentType, out, sketch, limit); ok {
+		if cnt, ok := dissectGRPCWebBody2x(body, contentType, pb, sketch, limit); ok {
 			return cnt, 2
 		}
 	}
@@ -1623,25 +1631,18 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, out *
 		eng.releaseHTTPWireScratch(tsc)
 	}
 	if isMultipart {
-		if cnt, ok := dissectMultipartBody2x(body, contentType, out, sketch, limit); ok {
+		if cnt, ok := dissectMultipartBody2x(body, contentType, pb, sketch, limit); ok {
 			return cnt, 2
 		}
 	}
 	if (body[0] == '{' || body[0] == '[') || strings.Contains(contentType, "json") {
-		return scanJSONLeaves2x(body, reqBase, reqStr, out, sketch, limit)
+		return scanJSONLeaves2x(body, reqBase, reqStr, pb, sketch, limit)
 	}
 	if strings.Contains(contentType, "x-www-form-urlencoded") || (bytes.IndexByte(body, '=') >= 0 && bytes.IndexAny(body, "<>\n") < 0) {
-		cnt := extractKVQuery2x(body, reqBase, reqStr, LocBody, out, limit)
+		cnt := extractKVQuery2x(body, reqBase, reqStr, LocBody, pb, limit)
 		return cnt, 1
 	}
-	p2 := EmbedPayload2x(body)
-	*out = append(*out, ParamSlot{
-		Location: LocBody,
-		Name:     "_body",
-		Value:    reqSliceString(reqBase, reqStr, body[:minInt(len(body), 512)]),
-		Vec:      p2.ToPVec(),
-		Vec2x:    p2,
-	})
+	pb.addBytes(LocBody, "_body", reqSliceString(reqBase, reqStr, body[:minInt(len(body), 512)]), body)
 	depth := bytes.Count(body[:minInt(len(body), 1024)], []byte("<")) / 2
 	if depth > 6 {
 		depth = 6
@@ -1649,7 +1650,7 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, out *
 	return 1, depth
 }
 
-func scanJSONLeaves2x(b, reqBase []byte, reqStr string, out *[]ParamSlot, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
+func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
 	depth := 0
 	n := len(b)
 	var lastKeyBytes []byte
@@ -1735,10 +1736,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, out *[]ParamSlot, sketch
 						keyExpr = `{"` + keyStr + `":{"polluted":1}}`
 					}
 					if added < limit {
-						p2 := EmbedPayload2xString(keyExpr)
-						*out = append(*out, ParamSlot{
-							Location: LocBody, Name: keyStr, Value: keyExpr, Vec: p2.ToPVec(), Vec2x: p2,
-						})
+						pb.addString(LocBody, keyStr, keyExpr, keyExpr)
 						added++
 					} else {
 						appendOverflowBytes([]byte(keyExpr))
@@ -1748,14 +1746,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, out *[]ParamSlot, sketch
 				count++
 				if added < limit {
 					k := resolveLastKey("json_item")
-					p2 := EmbedPayload2x(strBytes)
-					*out = append(*out, ParamSlot{
-						Location: LocBody,
-						Name:     k,
-						Value:    reqSliceString(reqBase, reqStr, strBytes),
-						Vec:      p2.ToPVec(),
-						Vec2x:    p2,
-					})
+					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
 					added++
 				} else {
 					appendOverflowBytes(strBytes)
@@ -1772,14 +1763,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, out *[]ParamSlot, sketch
 				count++
 				if added < limit && !(len(litBytes) == 4 && litBytes[0] == 'n' && litBytes[1] == 'u' && litBytes[2] == 'l' && litBytes[3] == 'l') {
 					k := resolveLastKey("json_scalar")
-					p2 := EmbedPayload2x(litBytes)
-					*out = append(*out, ParamSlot{
-						Location: LocBody,
-						Name:     k,
-						Value:    reqSliceString(reqBase, reqStr, litBytes),
-						Vec:      p2.ToPVec(),
-						Vec2x:    p2,
-					})
+					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, litBytes), litBytes)
 					added++
 				}
 				expectVal = false
@@ -1790,10 +1774,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, out *[]ParamSlot, sketch
 	}
 	if overflow.Len() > 0 {
 		ov := overflow.String()
-		p2 := EmbedPayload2xString(ov)
-		*out = append(*out, ParamSlot{
-			Location: LocBody, Name: "_overflow", Value: ov[:minInt(len(ov), 512)], Vec: p2.ToPVec(), Vec2x: p2,
-		})
+		pb.addString(LocBody, "_overflow", ov[:minInt(len(ov), 512)], ov)
 	}
 	return count, maxDepth
 }

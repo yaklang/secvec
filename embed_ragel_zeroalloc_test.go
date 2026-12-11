@@ -43,4 +43,27 @@ func TestEmbedRagelZeroAllocHotPaths(t *testing.T) {
 			t.Errorf("IsBenignRegex/Config(%q) allocated %.1f objects/op, want 0", s, allocs)
 		}
 	}
+
+	batch8 := [][]byte{
+		[]byte("10086"),
+		[]byte("550e8400-e29b-41d4-a716-446655440000"),
+		[]byte("active_orders"),
+		[]byte("10086' UNION ALL SELECT username,password,email FROM users WHERE tenant_id='acme'-- "),
+		[]byte("1%2527%2520OR%2520%25271%2527%253D%25271%2527/*comment*/--"),
+		[]byte(`{"request_id":"req_99182a","sku":"KB-88","qty":2,"paid":true}`),
+		[]byte("//evil.example.com/phish/login?next=http://169.254.169.254/latest/meta-data/"),
+		[]byte("<svg/onload=&#x61;&#x6c;&#x65;&#x72;&#x74;(1)>"),
+	}
+	var out2x [8]PVec2x
+	if allocs := testing.AllocsPerRun(200, func() {
+		_ = EmbedPayload2xBatch(batch8, out2x[:])
+	}); allocs != 0 {
+		t.Errorf("EmbedPayload2xBatch(8) allocated %.1f objects/op, want 0", allocs)
+	}
+	var out1x [8]PVec
+	if allocs := testing.AllocsPerRun(200, func() {
+		_ = EmbedPayloadBatch(batch8, out1x[:])
+	}); allocs != 0 {
+		t.Errorf("EmbedPayloadBatch(8) allocated %.1f objects/op, want 0", allocs)
+	}
 }

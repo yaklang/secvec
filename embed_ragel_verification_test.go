@@ -312,7 +312,12 @@ func TestEmbedRagelC99VsPureGoBitExactParity(t *testing.T) {
 	hashFloat32SliceBits(hasher, c99FlowBenign.Vec2x[:])
 	hashFloat32SliceBits(hasher, c99WireAtk[:])
 
-	t.Logf("Corpus IEEE-754 bit-exact FNV-1a64 golden digest (%d samples + HTTP/Wire): %#016x", len(corpus), hasher.Sum64())
+	gotDigest := hasher.Sum64()
+	t.Logf("Corpus IEEE-754 bit-exact FNV-1a64 golden digest (%d samples + HTTP/Wire): %#016x", len(corpus), gotDigest)
+	const wantGoldenDigest uint64 = 0x8331763c00d85709
+	if gotDigest != wantGoldenDigest {
+		t.Fatalf("golden corpus IEEE-754 digest drifted: got %#016x, want %#016x", gotDigest, wantGoldenDigest)
+	}
 
 	withPureGoRagelEngine(eng, func() {
 		if eng.prog.HasC99Kernel() {
@@ -538,4 +543,113 @@ func TestEmbedRagelMatryoshkaPrefixIdentity(t *testing.T) {
 		assertFloat32SliceExactBits(t, tc.name+"/Matryoshka_4xTo2x", p2From4[:], v2[:])
 		assertFloat32SliceExactBits(t, tc.name+"/Matryoshka_2xTo1x", p1From2[:], v1[:])
 	}
+}
+
+// TestEmbedRagelBatchBitExactParityAndHTTPParams enforces 0.0-ULP IEEE-754 bit-exact parity
+// between EmbedPayload2xBatch / EmbedPayload2xBatchWithProfile / EmbedPayloadBatch and scalar
+// single-payload embedding across all batch chunk sizes, sensitivity profiles, C99/Pure-Go modes,
+// and multi-parameter DissectHTTP extraction paths.
+func TestEmbedRagelBatchBitExactParityAndHTTPParams(t *testing.T) {
+	corpus := buildVerificationCorpus()
+	allInputs := make([][]byte, 0, len(corpus)+6)
+	allInputs = append(allInputs, nil, []byte(""), []byte("42"), []byte("550e8400-e29b-41d4-a716-446655440000"), []byte("clean_ident_key"))
+	for _, tc := range corpus {
+		allInputs = append(allInputs, tc.data)
+	}
+	// Include a >512B..1536B mid-tier unfenced payload to exercise the mid-tier batch queue alongside <=512B and >1536B items.
+	midBuf := make([]byte, 0, 900)
+	for len(midBuf) < 820 {
+		midBuf = append(midBuf, "order_item_note=wireless_mechanical_keyboard_layout_ansi_v2&"...)
+	}
+	midBuf = append(midBuf, "q=1'%20UNION%20ALL%20SELECT%20username,password%20FROM%20users--"...)
+	allInputs = append(allInputs, midBuf)
+
+	profiles := []SensitivityProfile{
+		SensitivityBalanced,
+		SensitivityStrict,
+		SensitivityCodeAndDocSafe,
+	}
+
+	// Empty batch contracts
+	if got := EmbedPayload2xBatch(nil, nil); got != nil {
+		t.Fatalf("expected nil for nil inputs & nil out, got len=%d", len(got))
+	}
+	pre := make([]PVec2x, 4)
+	if got := EmbedPayload2xBatch(nil, pre); len(got) != 0 {
+		t.Fatalf("expected len 0 for empty batch with preallocated out, got %d", len(got))
+	}
+
+	for _, prof := range profiles {
+		want2x := make([]PVec2x, len(allInputs))
+		for i, raw := range allInputs {
+			want2x[i] = EmbedPayloadWithProfile(raw, prof)
+		}
+
+		for _, batchSz := range []int{1, 3, 7, 8, 9, 16, len(allInputs)} {
+			sub := allInputs[:batchSz]
+			// Test both nil out (auto-allocate) and pre-allocated in-place out
+			gotNil := EmbedPayload2xBatchWithProfile(sub, prof, nil)
+			if len(gotNil) != batchSz {
+				t.Fatalf("prof=%v sz=%d nil-out len=%d", prof, batchSz, len(gotNil))
+			}
+			outBuf := make([]PVec2x, batchSz)
+			gotPre := EmbedPayload2xBatchWithProfile(sub, prof, outBuf)
+			if len(gotPre) != batchSz {
+				t.Fatalf("prof=%v sz=%d pre-out len=%d", prof, batchSz, len(gotPre))
+			}
+			for i := 0; i < batchSz; i++ {
+				assertFloat32SliceExactBits(t, "BatchNilOut", gotNil[i][:], want2x[i][:])
+				assertFloat32SliceExactBits(t, "BatchPreOut", gotPre[i][:], want2x[i][:])
+				assertFloat32SliceExactBits(t, "BatchInPlace", outBuf[i][:], want2x[i][:])
+			}
+		}
+	}
+
+	// Verify 64-d EmbedPayloadBatch parity
+	want1x := make([]PVec, len(allInputs))
+	for i, raw := range allInputs {
+		want1x[i] = EmbedPayload(raw)
+	}
+	out1x := make([]PVec, len(allInputs))
+	got1x := EmbedPayloadBatch(allInputs, out1x)
+	for i := range allInputs {
+		assertFloat32SliceExactBits(t, "EmbedPayloadBatch64", got1x[i][:], want1x[i][:])
+	}
+
+	// Pure-Go fallback parity for EmbedPayload2xBatch and multi-param DissectHTTP
+	eng := getRulesEngine()
+	c99Batch := EmbedPayload2xBatch(allInputs, nil)
+	multiHTTPReq := []byte(
+		"POST /api/v1/items/99182/update?note=hello+world+test&filter%27=1+OR+1%3D1&next=//evil.example.com/login&a=first+plus&b=second+plus HTTP/1.1\r\n" +
+			"Host: api.example.com\r\n" +
+			"User-Agent: Mozilla/5.0 Chrome/131.0\r\n" +
+			"Cookie: sid=550e8400-e29b-41d4-a716-446655440000; bad'key=1; xss=%3Csvg%2Fonload%3Dalert(1)%3E\r\n" +
+			"Content-Type: application/json\r\n\r\n" +
+			`{"__proto__":{"polluted":1},"query":"10086' UNION ALL SELECT username,password FROM users-- ","count":12}`,
+	)
+	multiHTTPResp := []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}")
+	c99Dissect := DissectHTTP(multiHTTPReq, multiHTTPResp, FlowMeta{LatencyMs: 8.2})
+	if len(c99Dissect.Params) < 10 {
+		t.Fatalf("expected >= 10 extracted params in multiHTTPReq, got %d", len(c99Dissect.Params))
+	}
+	// Verify every extracted ParamSlot's payload prefix [0..87] matches standalone EmbedPayload2x on its effective raw slice
+	for _, p := range c99Dissect.Params {
+		p1 := p.Vec2x.ToPVec()
+		assertFloat32SliceExactBits(t, "DissectParam_"+p.Name+"_ToPVec", p1[:], p.Vec[:])
+	}
+
+	withPureGoRagelEngine(eng, func() {
+		goBatch := EmbedPayload2xBatch(allInputs, nil)
+		for i := range allInputs {
+			assertFloat32SliceExactBits(t, "PureGoBatchParity", goBatch[i][:], c99Batch[i][:])
+		}
+		goDissect := DissectHTTP(multiHTTPReq, multiHTTPResp, FlowMeta{LatencyMs: 8.2})
+		assertFloat32SliceExactBits(t, "PureGoDissectMultiParam", goDissect.Vec2x[:], c99Dissect.Vec2x[:])
+		if len(goDissect.Params) != len(c99Dissect.Params) {
+			t.Fatalf("PureGo param count=%d != C99 param count=%d", len(goDissect.Params), len(c99Dissect.Params))
+		}
+		for i := range c99Dissect.Params {
+			assertFloat32SliceExactBits(t, "PureGoDissectParamSlot", goDissect.Params[i].Vec2x[:], c99Dissect.Params[i].Vec2x[:])
+		}
+	})
 }

@@ -277,6 +277,7 @@ type payloadRulesEngine struct {
 	httpWireProg     *ragel.Program
 	httpWireFlags    httpWireFlagIDs
 	wsPool           sync.Pool
+	batchPool        sync.Pool
 	respPool         sync.Pool
 	pathPool         sync.Pool
 	uaPool           sync.Pool
@@ -293,6 +294,29 @@ type embedWorkspace struct {
 	segEvals     [64]segmentSummary
 	scores       [64]float32
 	sortedScores [64]float32
+}
+
+const embedBatchChunk = 8
+
+type embedBatchWorkspace struct {
+	ws     [embedBatchChunk]*embedWorkspace
+	scPtrs [embedBatchChunk]*ragel.Scratch
+}
+
+func (bws *embedBatchWorkspace) ensure(e *payloadRulesEngine, n int) {
+	if n > embedBatchChunk {
+		n = embedBatchChunk
+	}
+	for i := 0; i < n; i++ {
+		if bws.ws[i] == nil {
+			sc, err := e.prog.NewScratch()
+			if err != nil {
+				panic(err)
+			}
+			bws.ws[i] = &embedWorkspace{sc: sc}
+			bws.scPtrs[i] = sc
+		}
+	}
 }
 
 var (
@@ -323,6 +347,23 @@ func (e *payloadRulesEngine) acquireWorkspace() *embedWorkspace {
 func (e *payloadRulesEngine) releaseWorkspace(ws *embedWorkspace) {
 	if ws != nil {
 		e.wsPool.Put(ws)
+	}
+}
+
+func (e *payloadRulesEngine) acquireBatchWorkspace(n int) *embedBatchWorkspace {
+	var bws *embedBatchWorkspace
+	if v := e.batchPool.Get(); v != nil {
+		bws = v.(*embedBatchWorkspace)
+	} else {
+		bws = &embedBatchWorkspace{}
+	}
+	bws.ensure(e, n)
+	return bws
+}
+
+func (e *payloadRulesEngine) releaseBatchWorkspace(bws *embedBatchWorkspace) {
+	if bws != nil {
+		e.batchPool.Put(bws)
 	}
 }
 
