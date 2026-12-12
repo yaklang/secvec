@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -263,6 +264,63 @@ func TestScreenGroupStorageAlternatingRequests(t *testing.T) {
 		b, err := f.FilterInto(small, cfg, nil, w)
 		if err != nil || b.Incomplete || b.Review || b.Alert || w.smallGroups == nil || len(w.smallGroups) != 0 || len(w.largeGroups) != 0 {
 			t.Fatal("stale state in legacy request", err)
+		}
+	}
+}
+
+func TestScreenMixedDirectionText(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	const address = "العربية 1\u200e2/3\u200f4 المدينة"
+	req := func(key, text, tail string) []byte {
+		return []byte("GET /items?" + key + "=" + url.QueryEscape(text) + tail + " HTTP/1.1\r\n\r\n")
+	}
+	raw := req("q", address, "")
+	legacy, err := f.FilterInto(raw, cfg, nil, w)
+	if err != nil || legacy.Signals&HTTPEncodedPath == 0 {
+		t.Fatal("legacy path evidence", legacy.Signals, err)
+	}
+	r, err := f.ScreenInto(raw, cfg, nil, w)
+	if err != nil || r.Incomplete || r.Alert || r.Review || r.Signals != 0 {
+		t.Fatal("ordinary address", r.Signals, r.Alert, r.Review, err)
+	}
+	for i, raw := range [][]byte{
+		req("redirect_uri", address, ""),
+		req("q", address+"../file", ""),
+		req("q", strings.ReplaceAll(address, "\u200e", "\u202e"), ""),
+		req("q", address, "&p=%00"),
+	} {
+		r, err := f.ScreenInto(raw, cfg, nil, w)
+		if err != nil || !r.Alert || r.Signals&(HTTPEncodedNUL|HTTPEncodedPath) == 0 {
+			t.Errorf("lost evidence %d signals=%d err=%v", i, r.Signals, err)
+		}
+	}
+}
+
+func TestScreenSQLPartialChain(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	request := func(v string) []byte {
+		return []byte("POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"title\":\"" + v + "\"}")
+	}
+	for _, v := range []string{"alpha and beta", "red or green", "select sleep(1)", "alpha and sleep(1)", "alpha and updatexml(1)"} {
+		raw := request(v)
+		old, err := f.FilterInto(raw, cfg, nil, w)
+		if err != nil || len(old.Regions.Fields) != 1 {
+			t.Fatal("legacy field", err)
+		}
+		x := old.Regions.Fields[0].Vector
+		r, err := f.ScreenInto(raw, cfg, nil, w)
+		if err != nil || len(r.Regions.Fields) != 1 || r.Regions.Refocused != 0 {
+			t.Fatal("screen field", err)
+		}
+		y := r.Regions.Fields[0].Vector
+		for _, d := range []int{DimPrimSQLFunc, Dim2xSubSQLiTimeError} {
+			want := x[d]
+			if !strings.Contains(v, "(") {
+				want = 0
+			}
+			if x[d] == 0 || y[d] != want {
+				t.Errorf("%q d=%d old=%v screen=%v", v, d, x[d], y[d])
+			}
 		}
 	}
 }

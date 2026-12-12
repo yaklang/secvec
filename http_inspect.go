@@ -101,6 +101,8 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 	}
 }
 
+var bidiSyntax = ragel.BuildByteSetMask(".%:=<>\x60()\\$|{};#?&")
+
 // Use the decoder's final statistics while the Ragel lane is live. Legacy
 // single-byte text is common. Do not alert on a UTF-8 error alone.
 func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x, rank float32, st *ragel.StreamStats) {
@@ -146,6 +148,15 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 	if c.screen && !st.NormValidUTF8 && st.NormOverlongLeads >= 2 && st.URLEncBytes >= 6 &&
 		st.NormSpaces == 0 && st.NormAlphas > 0 {
 		c.flags |= HTTPRepeatedInvalidEncoding
+	}
+	// A left/right mark next to digits or punctuation in multilingual prose
+	// is not itself a path separator. Keep all other decoder and model evidence.
+	if c.screen && st.BidiMarkHits >= 2 && st.BidiMarkHits == st.EvasionUnicodeHits &&
+		f.loc != LocPath && !isNavigationTarget(f.name) && meta.risk == 0 && !meta.broken && !meta.conflict &&
+		st.ValidUTF8 && st.NormValidUTF8 && st.NormSpaces >= 2 && st.NormHighBytes >= 6 && st.NormSlashes <= 1 &&
+		st.NullBytes == 0 && st.Ctrls == 0 && mask[0]&0xffffffff == 0 && mask[1]>>63 == 0 &&
+		!httpValueIntersects(mask, bidiSyntax) {
+		return
 	}
 	if malformed || st.EvasionUnicodeHits >= 2 {
 		separator := mask[0]&(1<<'/') != 0 || mask[1]&(1<<('\\'-64)) != 0

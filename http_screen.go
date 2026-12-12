@@ -73,7 +73,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		has(DimValueURLSafe) && st.Alphas > 0 && !st.HasDecoded && st.Freq['.'] > 0
 	title := f.loc == LocQuery && has(Dim2xSubCMDiUnix) && st.HasDecoded && st.NormSpaces >= 2 &&
 		st.NormAlphas >= 12 && !httpValueIntersects(mask, activeSyntax) && !has(DimValueNewOperators)
-	if id && singleFamily(v, networkID) || title && has(Dim2xSubSQLiTimeError) && singleFamily(v, titleHints|timeHints) {
+	if id && singleFamily(v[:], networkID) || title && has(Dim2xSubSQLiTimeError) && singleFamily(v[:], titleHints|timeHints) {
 		s.passive = true
 		return
 	}
@@ -99,7 +99,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	default:
 		return
 	}
-	if !singleFamily(v, allowed) {
+	if !singleFamily(v[:], allowed) {
 		s.resolution = 0
 	}
 }
@@ -112,7 +112,7 @@ const (
 
 // Only the primitive and sub-primitive coordinates are independent cues.
 // 40..63 and 76..83 are representation and aggregate features.
-func singleFamily(v *HTTPValueVector, allowed uint64) bool {
+func singleFamily(v []float32, allowed uint64) bool {
 	for _, interval := range [...][2]int{{24, 40}, {64, 76}, {84, 88}} {
 		for d := interval[0]; d < interval[1]; d++ {
 			if v[d] >= minHTTPValueRisk && allowed&(1<<(d-24)) == 0 {
@@ -237,4 +237,30 @@ func (s *httpValueSlot) ambiguous() bool {
 	return has(Dim2xSubOpenRedirect) || has(DimPrimXSSEventProto) || has(DimPrimXSSTagDOM) ||
 		has(DimPrimPathTraversal) || has(DimPrimSensitivePath) || has(DimPrimNoSQLLDAP) ||
 		has(Dim2xSubCMDiUnix) || has(Dim2xSubURLAuthorityRisk) && !has(DimValueNewPath)
+}
+
+// A partial chain is useful for retrieval, but the first step of a time
+// probe can be just an English conjunction. Do not count that one step
+// as two independent SQL primitives when screening a request. Check every
+// populated track before removing either coordinate.
+func (w *HTTPRegionWorkspace) screenPrimitives(v *PVec2x, sc *ragel.Scratch) {
+	if score := v[DimPrimSQLFunc]; score <= 0 || score >= .8 || score != v[Dim2xSubSQLiTimeError] ||
+		!sc.HasFlag(w.engine.flags.sqlBoolOrSelectSpace) || sc.Stats.B64Len != 0 || !sc.Stats.ValidUTF8 || sc.Stats.NullBytes != 0 {
+		return
+	}
+	f := &w.engine.flags
+	if sc.HasFlag(f.hardSQLCore) || sc.HasFlag(f.hardSQLConfirm) || sc.HasFlag(f.doubleDash) || !singleFamily(v[:], timeHints) {
+		return
+	}
+	id := &w.engine.ids
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !sc.Stats.HasDecoded {
+			continue
+		}
+		if sc.TrackChainHits(tr, id.sqlTimeBlind) > 0 || sc.TrackChainHits(tr, id.sqlTimeDirect) > 0 ||
+			sc.TrackChainHits(tr, id.sqlErrorSys) > 0 || sc.TrackChainHits(tr, id.sqlOrderBy) > 0 {
+			return
+		}
+	}
+	v[DimPrimSQLFunc], v[Dim2xSubSQLiTimeError] = 0, 0
 }

@@ -129,7 +129,7 @@ func (s *httpValueSlot) reviewMayPass(r *HTTPRegion) bool {
 	const event = 1 << (DimPrimXSSEventProto - 24)
 	const link = 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubOpenRedirect-24)
 	const packed = 1 << (Dim2xEvasionPackerObfusc - 24)
-	if !singleFamily(v, event|link|packed) ||
+	if !singleFamily(v[:], event|link|packed) ||
 		max(v[DimPrimXSSEventProto], v[Dim2xSubOpenRedirect], v[Dim2xEvasionPackerObfusc]) < minHTTPValueRisk {
 		return false
 	}

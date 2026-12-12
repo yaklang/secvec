@@ -62,8 +62,16 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		return 0
 	}
 	quote := has('\'') || has('"')
-	if has('`') && (has('|') || has('&') || has(';')) && hit(id.cmdShellExec) && hit(id.cmdSubshell) {
-		return HTTPBehaviorCommand
+	if (has('|') || has('&') || has(';')) && hit(id.cmdShellExec) {
+		// Resolve repeated pipelines with both quote styles on this track.
+		// A lone separator or a command-shaped metadata key is insufficient.
+		repeated := sc.TrackUnfencedHits(tr, id.cmdShellExec) >= 2
+		if has('`') && hit(id.cmdSubshell) ||
+			repeated && flag(f.pipeCommand) && has('|') && has('\'') && has('"') ||
+			flag(f.shellDelay) && (repeated || tr == ragel.TrackDecoded && loc == LocPath) ||
+			loc == LocHeader && has('{') && has('}') && has('(') && has(')') && hit(id.cmdUnixDirect) {
+			return HTTPBehaviorCommand
+		}
 	}
 	if n <= 512 && has('`') && has('\'') && has('"') && has('$') && (has('%') || has('\\')) && has('{') && !has('}') && flag(f.unclosedDoubleBrace) {
 		return HTTPBehaviorTemplateProbe

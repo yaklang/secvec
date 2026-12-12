@@ -315,10 +315,16 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		window = st.SyntaxWindow
 	}
 	f := w.frame.batch.slots[index]
-	risk := maxParamSlotAttack(v)
-	if st != nil && w.context.screen && w.context.evidence.Kind == 0 {
-		w.captureBehavior(index, w.embed.sc, v)
+	if st != nil && w.context.screen {
+		if w.context.evidence.Kind == 0 {
+			w.captureBehavior(index, w.embed.sc, v)
+		}
+		meta := &w.views.fields[index]
+		if (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
+			w.screenPrimitives(v, w.embed.sc)
+		}
 	}
+	risk := maxParamSlotAttack(v)
 	w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
 	score := httpRegionScore(v, risk)
 	if w.collectGlobal {

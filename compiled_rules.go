@@ -133,6 +133,8 @@ type payloadFlagIDs struct {
 	internalSSRFHost    ragel.FlagID
 	oastCanaryHost      ragel.FlagID
 	callbackEndpoint    ragel.FlagID
+	shellDelay          ragel.FlagID
+	pipeCommand         ragel.FlagID
 	openRedirHint       ragel.FlagID
 	urlAuthCue          ragel.FlagID
 	highRiskFile        ragel.FlagID
@@ -599,6 +601,25 @@ var callbackBoundary = func() [4]uint64 {
 	return m
 }()
 
+func encodedHostBoundary(tail []byte, end [4]uint64) bool {
+	if len(tail) < 3 || tail[0] != '%' {
+		return false
+	}
+	tail = tail[1:]
+	for len(tail) >= 2 && tail[0] == '2' && tail[1] == '5' {
+		tail = tail[2:]
+	}
+	if len(tail) < 2 {
+		return false
+	}
+	hi, lo := unhex(tail[0]), unhex(tail[1])
+	if hi < 0 || lo < 0 {
+		return false
+	}
+	c := byte(hi<<4 | lo)
+	return end[c>>6]&(1<<(c&63)) != 0
+}
+
 func oastLabel(b *ragel.Builder) ragel.Expr {
 	return b.GuardPrevBoundary(callbackBoundary, b.LitI("oast."))
 }
@@ -942,15 +963,18 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		")}}", "]}}", "'}}", "\"}}", ") }}", "] }}", "' }}", "\" }}", " %}", " %>"))
 	opSSTIDelimOnlyGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"app.request"))
-	opSSTIGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
+	// These template globals are identifiers. A longer identifier such as
+	// "recycler" or "joiners" is a different token, including inside URLs.
+	templateGlobal := b.GuardPrevBoundary(nonWordMask, b.GuardNextBoundary(nonWordMask, safeLitGroup(b, "cycler", "lipsum", "joiner")))
+	opSSTIGadget := b.Cat(CatTemplateJNDI, ragel.Alt(templateGlobal, safeLitGroup(b,
 		"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
 		"__import__", "_templatereference", ".subclasses(", ".class.", "getclassloader", "{$smarty.",
 		".module.runtime", ".module.cache", ".module.filters", "_with_template", "._mmarker", "_nsattr__", "url_encode(",
 		"self.module.", "self.template.", "self.context.", "self.attr.", "{php}", "{dede:", "getclass().forname", ".forname(",
 		"|join(", "|filter(", "|map(", "config.items", "config.iteritems",
-		".popen(", "os.popen", "lipsum", "cycler", "joiner", "hex_decode(",
+		".popen(", "os.popen", "hex_decode(",
 		"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync(",
-		"{{0}}", "{{1}}", "{{2}}", "{{3}}", "{{4}}", "{{5}}", "{{6}}", "{{7}}", "{{8}}", "{{9}}", "{{ 7 }}", "{{.}}", "{{.x}}", "{{.env}}"))
+		"{{0}}", "{{1}}", "{{2}}", "{{3}}", "{{4}}", "{{5}}", "{{6}}", "{{7}}", "{{8}}", "{{9}}", "{{ 7 }}", "{{.}}", "{{.x}}", "{{.env}}")))
 
 	opDeserJava := b.Cat(CatDeserGadget, safeLitGroup(b,
 		"ro0ab", "\"@type\"", "\\\"@type\\\"", "com.sun.rowset", "com.sun.org.apache", "com.sun.jndi", "com.mchange.v2.c3p0", "com.alibaba.fastjson", "javax.naming.", "javax.management.",
@@ -1629,6 +1653,11 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.internalSSRFHost = b.Flag("internal_ssrf_host")
 	f.oastCanaryHost = b.Flag("oast_canary_host")
 	f.callbackEndpoint = b.Flag("callback_endpoint")
+	f.pipeCommand = b.Flag("pipe_command")
+	b.RuleFlag(f.pipeCommand, ciLitGroupNoGate(b, "|echo ", "| echo ", "|printf ", "| printf ", "|sleep ", "| sleep "))
+	f.shellDelay = b.Flag("shell_delay")
+	b.RuleFlag(f.shellDelay, b.GuardNextInSet(ragel.BuildByteSetMask("0123456789"),
+		ciLitGroupNoGate(b, ";sleep ", "|sleep ", "&sleep ", "; sleep ", "| sleep ", "& sleep ")))
 	f.openRedirHint = b.Flag("open_redir_hint")
 	f.urlAuthCue = b.Flag("url_auth_cue")
 	f.highRiskFile = b.Flag("high_risk_file")
@@ -1679,7 +1708,16 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		suffixes = append(suffixes, "."+domain)
 		rooted = append(rooted, "."+domain+".")
 	}
-	b.RuleFlag(f.callbackEndpoint, b.GuardPrevInSet(labels, b.GuardNextBoundary(endHost, ragel.Alt(ciLitGroupNoGate(b, suffixes...), ciLitGroupNoGate(b, rooted...)))))
+	endpoint := ragel.Alt(ciLitGroupNoGate(b, suffixes...), ciLitGroupNoGate(b, rooted...))
+	b.RuleFlag(f.callbackEndpoint, b.GuardPrevInSet(labels, b.GuardNextBoundary(endHost, endpoint)))
+	// A nested URL may leave a quoted delimiter after the last decoded
+	// layer. Validate only the boundary at this match, with fixed lookahead.
+	// A percent sign or a quoted DNS continuation alone is insufficient.
+	b.OnMatch(b.GuardPrevInSet(labels, b.GuardNextInSet(ragel.BuildByteSetMask("%"), endpoint)), func(ctx *ragel.ActionCtx) {
+		if encodedHostBoundary(ctx.Lookahead(65), endHost) {
+			ctx.SetFlag(f.callbackEndpoint)
+		}
+	})
 	b.RuleFlag(f.oastCanaryHost, oastLabel(b))
 	b.RuleFlag(f.oastCanaryHost, ciLitGroupNoGate(b,
 		"interact.sh", "interactsh", "oastify.com", "burpcollaborator",
