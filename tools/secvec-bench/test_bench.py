@@ -571,6 +571,22 @@ class Performance(Data):
             check_summary(dict(s, complete_input_Mbit_per_second=s["input_Mbit_per_second"]), digest)
         with self.assertRaisesRegex(ValueError, "worker"):
             check_summary(dict(s, settings={"workers": 2}), digest)
+        cached = dict(
+            s,
+            settings=dict(s["settings"], user_agent_cache_entries=32),
+            user_agent_cache_lookups=1,
+            user_agent_cache_hits=0,
+            user_agent_reused_bytes=0,
+        )
+        check_summary(cached, digest)
+        for change in (
+            {"user_agent_cache_hits": 2},
+            {"user_agent_reused_bytes": 1},
+            {"user_agent_cache_lookups": 3},
+            {"settings": {"workers": 1, "user_agent_cache_entries": 0}},
+        ):
+            with self.assertRaisesRegex(ValueError, "User-Agent"):
+                check_summary(cached | change, digest)
 
 
 if __name__ == "__main__":

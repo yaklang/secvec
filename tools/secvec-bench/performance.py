@@ -27,6 +27,9 @@ MEASURES = (
     "complete_input_Mbit_per_second",
     "payload_Mbit_per_second",
     "complete_payload_Mbit_per_second",
+    "user_agent_cache_lookups",
+    "user_agent_cache_hits",
+    "user_agent_reused_bytes",
     "go_allocs_per_request",
     "go_bytes_per_request",
     "cpu_ns_per_request",
@@ -70,6 +73,18 @@ def check_summary(r, digest):
     for key, amount in rates.items():
         if not math.isclose(amount / duration, r[key], rel_tol=1e-9):
             raise ValueError(f"wrong denominator for {key}")
+    entries = r["settings"].get("user_agent_cache_entries")
+    counters = ("user_agent_cache_lookups", "user_agent_cache_hits", "user_agent_reused_bytes")
+    if entries is not None or any(k in r for k in counters):
+        if type(entries) is not int or any(type(r.get(k)) is not int for k in counters):
+            raise ValueError("missing or invalid User-Agent cache settings or counts")
+        lookups, hits, reused = (r[k] for k in counters)
+        if not (
+            0 <= entries <= 4096
+            and 0 <= hits <= lookups <= (n if entries else 0)
+            and hits * 24 <= reused <= min(hits * 512, r.get("payload_bytes", 0))
+        ):
+            raise ValueError("inconsistent User-Agent cache statistics")
     if r.get("process_cpu_ns") is not None:
         cpu = r["process_cpu_ns"] / n
         if not math.isclose(cpu, r.get("cpu_ns_per_request", cpu), rel_tol=1e-8):

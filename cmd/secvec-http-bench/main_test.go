@@ -36,6 +36,29 @@ func TestReportUnits(t *testing.T) {
 	}
 }
 
+func TestAgentCacheCountsPerRun(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ua = "Browser/12.0 Example (Release 1)"
+	raw := []byte("GET / HTTP/1.1\r\nUser-Agent: " + ua + "\r\n\r\n")
+	var out bytes.Buffer
+	if err := measure([]row{{0, raw, "benign"}, {1, raw, "benign"}}, 2, cfg, &out, options{agentEntries: 2}); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(&out)
+	for i := 1; i <= 2; i++ {
+		var r report
+		if err := dec.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Settings.AgentEntries != 2 || r.AgentLookups != 2 || r.AgentHits != 1 || r.AgentBytes != uint64(len(ua)) || r.Run != i {
+			t.Fatalf("run %d includes another run or warmup: %+v", i, r)
+		}
+	}
+}
+
 func TestReadAndMeasure(t *testing.T) {
 	cfg, err := secvec.DefaultHTTPScreenConfig()
 	if err != nil {
@@ -108,10 +131,10 @@ func TestWorkerReportAndRows(t *testing.T) {
 	}
 	raw := input.Bytes()
 	file := filepath.Join(t.TempDir(), "rows.jsonl")
-	if e := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 8, 2, file, 1); e == nil {
+	if e := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 8, 2, file, options{initNs: 1}); e == nil {
 		t.Fatal("per-request limit ignored")
 	}
-	if e := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 1024, 2, file, 1); e != nil {
+	if e := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 1024, 2, file, options{initNs: 1}); e != nil {
 		t.Fatal(e)
 	}
 	rows, err := os.ReadFile(file)
@@ -149,7 +172,7 @@ func TestWorkerReportAndRows(t *testing.T) {
 			t.Fatal("missing resource counters")
 		}
 	}
-	if err := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 1024, 1, file, 0); err == nil {
+	if err := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 1024, 1, file, options{}); err == nil {
 		t.Fatal("overwrote an existing file")
 	}
 }

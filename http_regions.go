@@ -76,6 +76,7 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	agents                        *userAgentCache
 	identifiers                   identifierSelection
 	frame                         httpFlowScratch
 	context                       httpContextState
@@ -316,6 +317,13 @@ func (w *HTTPRegionWorkspace) scan() error {
 	if err := w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
 		return err
 	}
+	cache := w.agents
+	if cache != nil {
+		cache.index = -1
+		if !w.context.screen || !w.values.filtering || !w.collectWindows || w.refocus {
+			cache = nil
+		}
+	}
 	for i, raw := range b.rawSlices {
 		var v PVec2x
 		switch {
@@ -329,6 +337,12 @@ func (w *HTTPRegionWorkspace) scan() error {
 			v = embedFastCleanAlphaIdent(raw)
 		default:
 			var err error
+			if cache != nil && cache.index < 0 && cache.lookup(w, i, raw) {
+				// Keep the original batch position. Fast scalars finish
+				// immediately, so observing this field early could change
+				// floating-point sums, peer statistics and heap eviction.
+				raw = nil
+			}
 			// Query and form slots are already unescaped for '+'. For
 			// structured values a plus is data. Paths and cookies may
 			// themselves carry serialized form data. Keep the raw view
@@ -343,7 +357,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 			}
 			continue
 		}
-		w.observe(i, &v, nil)
+		w.observe(i, &v, nil, ragel.SyntaxWindow{})
 	}
 	st, err := w.scanner.Finish()
 	b.stats.InputFields = len(b.slots)
@@ -356,6 +370,16 @@ func (w *HTTPRegionWorkspace) scan() error {
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
+	if len(raw) == 0 {
+		// Empty scalars never reach the scanner. This slot represents
+		// the one known neutral User-Agent. Recompute all peer features,
+		// ranking, pooling and decision logic for the current request.
+		entry := w.agents.entry
+		var v PVec2x
+		copy(v[:88], entry.prefix[:])
+		w.observe(i, &v, nil, entry.window)
+		return
+	}
 	meta := &w.views.fields[i]
 	meta.capture(sc)
 	// A low-rank field may never own a slot. Preserve anomalous bytes
@@ -380,14 +404,13 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		w.refocused++
 	}
 	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
-	w.observe(i, &v, &sc.Stats)
+	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow)
+	if c := w.agents; c != nil && c.index == i {
+		c.remember(w, &sc.Stats, &v)
+	}
 }
 
-func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats) {
-	var window ragel.SyntaxWindow
-	if st != nil {
-		window = st.SyntaxWindow
-	}
+func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow) {
 	f := w.frame.batch.slots[index]
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
 		if w.context.evidence.Kind == 0 {

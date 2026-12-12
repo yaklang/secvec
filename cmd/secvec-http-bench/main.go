@@ -139,6 +139,7 @@ type settings struct {
 	ContentDecoded bool    `json:"content_decoded"`
 	MinK           int     `json:"min_k"`
 	MaxK           int     `json:"max_k"`
+	AgentEntries   int     `json:"user_agent_cache_entries"`
 }
 
 type report struct {
@@ -152,6 +153,9 @@ type report struct {
 	CPUNs                *int64       `json:"process_cpu_ns"`
 	PeakRSS              *int64       `json:"process_peak_rss_bytes"`
 	WorkerHeap           int64        `json:"worker_go_heap_bytes"`
+	AgentLookups         uint64       `json:"user_agent_cache_lookups"`
+	AgentHits            uint64       `json:"user_agent_cache_hits"`
+	AgentBytes           uint64       `json:"user_agent_reused_bytes"`
 	CompletePayloadBytes int64        `json:"complete_payload_bytes"`
 	CompletePayloadMbit  float64      `json:"complete_payload_Mbit_per_second"`
 	ByFields             distribution `json:"latency_by_fields"`
@@ -213,6 +217,7 @@ type options struct {
 	sha, format    string
 	loadNs, initNs int64
 	rows           io.Writer
+	agentEntries   int
 }
 
 func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o options) error {
@@ -245,16 +250,26 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 	warmNs := time.Since(warm).Nanoseconds()
 	reports := make([]report, 0, runs)
 	for j := 0; j < runs; j++ {
+		// Warm detector storage, but never count a hit on a previous
+		// traversal or on the prefix used for setup.
+		initNs := o.initNs
+		if o.agentEntries != 0 {
+			now = time.Now()
+			if err := w.SetUserAgentCache(o.agentEntries); err != nil {
+				return err
+			}
+			initNs += time.Since(now).Nanoseconds()
+		}
 		r := report{
 			Schema: "secvec.http.bench.v2", InputSHA256: o.sha, Run: j + 1,
-			InitNs: o.initNs, LoadNs: o.loadNs, WarmNs: warmNs, WarmN: warmN,
+			InitNs: initNs, LoadNs: o.loadNs, WarmNs: warmNs, WarmN: warmN,
 			Verdicts: map[string]*counts{"benign": {}, "attack": {}, "unlabelled": {}},
 			Settings: settings{
 				GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(),
 				Format: o.format, Workers: 1, Runs: runs, ExpandAt: cfg.Selection.ExpandAt,
 				MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes,
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
-				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK,
+				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries,
 			},
 		}
 		var a, b runtime.MemStats
@@ -313,6 +328,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		elapsed := time.Since(start)
 		cpu1, peak, have1 := processUsage()
 		runtime.ReadMemStats(&b)
+		r.AgentLookups, r.AgentHits, r.AgentBytes = w.UserAgentCacheStats()
 		if have0 && have1 {
 			cpu := cpu1 - cpu0
 			r.CPUNs, r.PeakRSS = &cpu, &peak
@@ -347,14 +363,14 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 	return nil
 }
 
-func benchmark(src io.Reader, out io.Writer, cfg secvec.HTTPMultiConfig, format string, budget int64, maxBytes, runs int, rows string, initNs int64) error {
+func benchmark(src io.Reader, out io.Writer, cfg secvec.HTTPMultiConfig, format string, budget int64, maxBytes, runs int, rows string, o options) error {
 	start := time.Now()
 	h := sha256.New()
 	data, err := load(io.TeeReader(src, h), format, budget, maxBytes)
 	if err != nil {
 		return err
 	}
-	o := options{sha: hex.EncodeToString(h.Sum(nil)), format: format, loadNs: time.Since(start).Nanoseconds(), initNs: initNs}
+	o.sha, o.format, o.loadNs = hex.EncodeToString(h.Sum(nil)), format, time.Since(start).Nanoseconds()
 	if rows == "" {
 		return measure(data, runs, cfg, out, o)
 	}
@@ -373,6 +389,7 @@ func main() {
 	capBytes := flag.Int64("max-bytes", 256<<20, "maximum sum of request lengths in bytes")
 	maxBytes := flag.Int("max-request-bytes", maxRequest, "maximum bytes in a single request")
 	rows := flag.String("rows", "", "new per-record JSONL output file, written outside timing")
+	agents := flag.Int("user-agent-cache", 0, "worker-local neutral User-Agent entries (0 disables, max 4096)")
 	start := time.Now()
 	cfg, err := secvec.DefaultHTTPScreenConfig()
 	initNs := time.Since(start).Nanoseconds()
@@ -388,11 +405,11 @@ func main() {
 	flag.IntVar(&cfg.Selection.MaxK, "max-k", cfg.Selection.MaxK, "maximum retained fields")
 	flag.Parse()
 	runtime.GOMAXPROCS(1)
-	if flag.NArg() != 0 || *runs < 1 || *runs > 10000 || *capBytes < 1 || cfg.MaxDecodeBytes <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.Limits.MaxRegions <= 0 {
+	if flag.NArg() != 0 || *runs < 1 || *runs > 10000 || *capBytes < 1 || *agents < 0 || *agents > 4096 || cfg.MaxDecodeBytes <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.Limits.MaxRegions <= 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, initNs)
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
