@@ -171,6 +171,37 @@ func main() {
 }
 ```
 
+### Optional HTTP field scoring
+
+The independent HTTP classifier uses the first 120 dimensions of the request-only
+`HTTPParamVector`. Existing payload, request, response, traffic and wire models
+keep their own schemas. `AnalyzeHTTP` and `AnalyzeFullStack` retain their original
+behavior. To opt in, load the field model once and reuse it across goroutines.
+
+```go
+fields, err := secvec.DefaultHTTPParamModel()
+if err != nil {
+    return err
+}
+report := engine.AnalyzeHTTPWithParamModel(request, response, meta, fields)
+for i, prediction := range report.Fields {
+    param := report.Legacy.Dissection.Params[i]
+    fmt.Println(param.Location, param.Name, prediction.Score, prediction.IsAttack)
+}
+```
+
+`Legacy` contains the complete original report. `Alert` preserves request-model
+alerts and T3/T4 hits. Lower tiers without supporting field evidence may move
+to `Review`. Keep the review queue when evaluating recall. A new field alert
+requires a high score and local risk evidence. Scores rank fields and do not
+estimate a site's attack prevalence. For field-only scoring, use
+`DissectHTTPParamsInto` and `fields.Predict(&vectors[i])`.
+
+The [field extractor](cmd/secvec-http-param/main.go) accepts one explicitly
+labelled field per JSONL record. The [offline trainer](cmd/secvec-http-param/train.py)
+fits six prefix widths, calibrates each on a separate split and supports
+`--drop-groups 120` for retraining with one HTTP feature group removed at a time.
+
 ### Extending, Clustering & Reproducing
 
 ```bash

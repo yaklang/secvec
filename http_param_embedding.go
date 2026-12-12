@@ -9,8 +9,8 @@ import (
 
 // HTTPParamVector is the request-only field embedding. Dimensions 0..87
 // are the exact payload prefix of the corresponding ParamSlot.Vec2x.
-// Dimensions 88..127 have a separate schema. Use ParamSlot.Vec2x for the
-// shipped models, including for flows that also have a response.
+// Dimensions 88..127 have a separate schema for HTTPParamModel. Existing
+// payload and whole-flow models continue to use their original vectors.
 type HTTPParamVector [DimPVec2x]float32
 
 const (
@@ -129,6 +129,7 @@ type httpFieldMeta struct {
 	noTrack, unstable, residual           bool
 	invalidEscapes, agreement             float32
 	layers                                uint8
+	decision                              httpFieldDecision
 }
 
 type httpParamViews struct {

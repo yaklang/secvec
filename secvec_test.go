@@ -2711,3 +2711,36 @@ func TestV0211LiveSoakDissectorAndPayloadRegressionGuards(t *testing.T) {
 		})
 	}
 }
+
+func BenchmarkHTTPParamPredict(b *testing.B) {
+	req, _ := benchmarkHTTPFlow()
+	m, err := secvec.DefaultHTTPParamModel()
+	if err != nil {
+		b.Fatal(err)
+	}
+	views := secvec.EmbedHTTPParams2x(req)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = m.Predict(&views[i%len(views)])
+	}
+}
+
+func BenchmarkAnalyzeHTTPWithParamModel(b *testing.B) {
+	req, resp := benchmarkHTTPFlow()
+	eng, err := secvec.NewDefaultEngine()
+	if err != nil {
+		b.Fatal(err)
+	}
+	m, err := secvec.DefaultHTTPParamModel()
+	if err != nil {
+		b.Fatal(err)
+	}
+	meta := secvec.FlowMeta{LatencyMs: 15}
+	b.SetBytes(int64(len(req) + len(resp)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = eng.AnalyzeHTTPWithParamModel(req, resp, meta, m)
+	}
+}

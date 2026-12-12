@@ -341,13 +341,19 @@ func DissectHTTPInto(rawReq, rawResp []byte, ws *FlowWorkspace) *FlowDissection 
 // and parameter payloads, preserves both PVec(64) and PVec2x(128),
 // and produces the unified whole-flow PVec2x(128) where Vec2x.ToPVec() == AggPayloadVec.
 func DissectHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowDissection {
+	return dissectHTTPOwned(rawReq, rawResp, meta, nil)
+}
+
+func dissectHTTPOwned(rawReq, rawResp []byte, meta FlowMeta, views *httpParamViews) FlowDissection {
 	var fd FlowDissection
 	sc := flowScratchPool.Get().(*httpFlowScratch)
 	var reqStr string
 	if len(rawReq) <= 4096 {
 		reqStr = string(rawReq)
 	}
+	sc.batch.views = views
 	dissectHTTP(rawReq, rawResp, meta, reqStr, &fd, sc, nil, false)
+	sc.batch.views = nil
 	flowScratchPool.Put(sc)
 	return fd
 }

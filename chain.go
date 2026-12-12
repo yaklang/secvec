@@ -670,6 +670,10 @@ func (c *Chain) httpLexicalModel() (model *Model, builtIn bool) {
 // HTTP Application Context (128d PVec2x), and Transport/TLS/Session/Raw-Protocol (256d PVec4x).
 func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput) FlowAnalysisReport {
 	fd := DissectHTTP(rawReq, rawResp, meta)
+	return e.analyzeDissection(rawReq, rawResp, meta, wire, fd, nil)
+}
+
+func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput, fd FlowDissection, fields []httpFieldMeta) FlowAnalysisReport {
 	rep := FlowAnalysisReport{Dissection: fd}
 
 	if e.PayloadChain != nil {
@@ -689,9 +693,15 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 			defer batch.release()
 		}
 		var metadata httpMetadata
+		mark := func(idx int, decision httpFieldDecision) {
+			if fields != nil {
+				fields[idx].decision = decision
+			}
+		}
 		for idx := range fd.Params {
 			p := &fd.Params[idx]
 			if skipHTTPParam(p) {
+				mark(idx, fieldExcluded)
 				continue
 			}
 			// Zero-alloc fast screening across parameters; build rich TopK/TopDrivers/ExplanationCN only for hits & winning TopPayload!
@@ -705,6 +715,7 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 			// cannot reappear as the fallback TopPayload on a single field.
 			if verdict.IsAttack && builtIn && metadata.matches(p, verdict.Label, &fd, rawReq) {
 				metadata.found = true
+				mark(idx, fieldExcluded)
 				continue
 			}
 			if bestEvalIdx < 0 || verdict.Confidence > bestEvalFast.Confidence {
@@ -726,9 +737,11 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 					!strings.Contains(strings.ToLower(p.Value), "attacker.") &&
 					!strings.Contains(strings.ToLower(p.Value), "interact.sh") &&
 					!strings.Contains(strings.ToLower(p.Value), "oast.") {
+					mark(idx, fieldExcluded)
 					continue
 				}
 				fullVerdict := rich(p)
+				mark(idx, fieldHit)
 				rep.ParamHits = append(rep.ParamHits, ParamHit{
 					Location: p.Location,
 					Name:     p.Name,
