@@ -65,10 +65,122 @@ func (g *jsonGrammar) close(c byte) {
 
 // readString keeps the original escaped bytes for the inline decoder.
 // A bad escape is reported without discarding later, independent fields.
-func (g *jsonGrammar) readString(b []byte, i int) ([]byte, int) {
+// Consume a prefix of a JSON network report's URL during string framing.
+// Stop *before* any nontrivial JSON byte so the caller can validate the
+// rest normally. An encoded vertical bar can be a list separator inside
+// a query value. The authority, path and parameter names never qualify.
+// This is provisional until the whole report and all tracks are checked.
+func reportURLPrefix(b []byte, start int) (int, bool) {
+	if len(b)-start < 8 || string(b[start:start+8]) != "https://" {
+		return start, false
+	}
+	var query, value, separator bool
+	key := 0
+	i := start + 8
+	// Restrict this interpretation to absolute DNS URLs with a literal
+	// path boundary. User information and numeric or encoded authorities
+	// have different semantics.
+	dot, letter := false, false
+	for ; i < len(b) && b[i] != '/'; i++ {
+		c := b[i]
+		switch {
+		case isASCIIAlphaByte(c):
+			letter = true
+		case c == '.' && i > start+8 && b[i-1] != '.':
+			dot, letter = true, false
+		case c == '-' || jsonDigit(c):
+		default:
+			return i, false
+		}
+	}
+	if !dot || !letter {
+		return i, false
+	}
+	for ; i < len(b); i++ {
+		c := b[i]
+		switch {
+		case c == '"':
+			return i, separator
+		case c <= ' ' || c >= 0x7f || c == '\\' || c == '#' || c == '|':
+			return i, false
+		case c == '?' && !query:
+			query, key = true, i+1
+		case c == '&' && query:
+			value, key = false, i+1
+		case c == '=' && query && !value:
+			if i == key {
+				return i, false
+			}
+			value = true
+		case c == '%':
+			if !value || i+2 >= len(b) || !isHexChar(b[i+1]) || !isHexChar(b[i+2]) {
+				return i, false
+			}
+			if b[i+1] == '7' && (b[i+2] == 'C' || b[i+2] == 'c') {
+				separator = true
+			}
+			i += 2
+		}
+	}
+	return i, false
+}
+
+// Track a conservative subset of serialized CSP directives. Only a list
+// containing a connect-src directive can corroborate a network report.
+// Stop at the first unexpected byte so JSON validation resumes there.
+// This is a lexical check, not a general CSP parser.
+func policyListPrefix(b []byte, start int) (int, bool) {
+	var connect, sources, token bool
+	for i := start; i < len(b); i++ {
+		c := b[i]
+		switch {
+		case c == '"':
+			return i, connect && (token || start == i)
+		case c == ';':
+			if !token {
+				return i, false
+			}
+			start, sources, token = i+1, false, false
+		case c == ' ':
+			if start == i {
+				start++
+			} else if !sources {
+				if string(b[start:i]) == "connect-src" {
+					if connect {
+						return i, false
+					}
+					connect = true
+				}
+				sources = true
+			}
+		case c >= 'a' && c <= 'z' || c == '-' || jsonDigit(c):
+			token = sources
+		case !sources:
+			return i, false
+		case c >= 'A' && c <= 'Z':
+			token = true
+		default:
+			switch c {
+			case '\'', '*', '.', '/', ':', '_', '?', '&', '=', '+':
+				token = true
+			default:
+				return i, false
+			}
+		}
+	}
+	return len(b), false
+}
+
+func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy bool) ([]byte, int) {
 	start := i + 1
 	g.letterEscapes = 0
-	for i = start; i < len(b); {
+	i = start
+	if entry != nil && policy {
+		i, entry.policyList = policyListPrefix(b, start)
+	} else if entry != nil {
+		i, entry.querySeparator = reportURLPrefix(b, start)
+	}
+	for i < len(b) {
 		c := b[i]
 		switch {
 		case c == '"':
@@ -226,7 +338,7 @@ func jsonMedia(media string) (bool, jsonFormat) {
 	switch media {
 	case "application/x-ndjson", "application/ndjson", "application/x-json-stream":
 		return true, jsonLines
-	case "application/json", "text/json":
+	case "application/json", "text/json", "application/csp-report":
 		return true, jsonSingle
 	}
 	return strings.HasSuffix(media, "+json"), jsonSingle

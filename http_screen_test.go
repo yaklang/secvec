@@ -72,7 +72,9 @@ func TestScreenProxyRequiresCompleteReport(t *testing.T) {
 	const failure = `{"failure_data":{"custom_error":"net::ERR_ABORTED"},"network_changed":false,"protocol":"","request_age_ms":840,"request_elapsed_ms":204,"sample_rate":1,"server_ip":"","status":"aborted","url":"https://shop.example.org/","was_proxied":false}`
 	const single = `{"entries":[` + entry + `],"reporter":"chrome"}`
 	const mixed = `{"entries":[` + failure + "," + entry + `],"reporter":"chrome"}`
-	for _, report := range []string{single, mixed} {
+	const host = "shop.example.org/"
+	const list = host + "metrics?categories=a%7Cb%7cc&rank=5"
+	for _, report := range []string{single, mixed, strings.Replace(single, host, list, 1)} {
 		a, e := f.ScreenInto([]byte(header+report), cfg, nil, w)
 		if e != nil || a.Alert || a.Review || a.Resolution != HTTPResolvedProxy || a.Signals != HTTPProxyReport {
 			t.Fatalf("expected complete report: %v %v %d %d %v", a.Alert, a.Review, a.Resolution, a.Signals, e)
@@ -83,6 +85,15 @@ func TestScreenProxyRequiresCompleteReport(t *testing.T) {
 		t.Fatal("legacy proxy changed")
 	}
 	for i, body := range []string{
+		strings.Replace(single, host, "shop%7Corg.example/metrics?a=b", 1),
+		strings.Replace(single, host, host+"a%7Cb?key=x", 1),
+		strings.Replace(single, host, host+"a?key%7Cfoo=x", 1),
+		strings.Replace(single, host, host+"a?x=1&k%7Ch=2", 1),
+		strings.Replace(single, host, host+"a?key=x%257Cy", 1),
+		strings.Replace(single, host, host+"a?key=x%7Cy%3C", 1),
+		strings.Replace(single, host, host+"a?key=x%7Cy%0a", 1),
+		strings.Replace(single, host, host+"a?key=x|y", 1),
+		strings.Replace(single, host, list+"#fragment", 1),
 		strings.Replace(single, `"reporter":`, `"extra":null,"reporter":`, 1),
 		strings.Replace(single, `"entries":`, `"entries":[],"entries":`, 1),
 		single + "garbage",

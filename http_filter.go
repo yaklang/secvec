@@ -271,6 +271,10 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			(resolved&HTTPResolvedTitle == 0 || c.page) {
 			out.Review, out.Resolution = false, resolved
 		}
+		if out.Review && c.securityReport.active && !c.conflict && !w.values.blockPass && c.securityReport.complete() {
+			out.Signals |= HTTPReportedResource
+			out.Review, out.Resolution = false, HTTPResolvedMetadata
+		}
 	}
 	return out, nil
 }

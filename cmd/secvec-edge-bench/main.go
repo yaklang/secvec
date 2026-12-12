@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -106,20 +107,20 @@ type service struct {
 }
 
 type record struct {
-	service             *service
-	obs                 s.EdgeObservation
-	alert, review       bool
-	label               byte
-	id                  uint32
-	split, drift        string
-	annotated, retained bool
-	focus               int
+	service                     *service
+	obs                         s.EdgeObservation
+	alert, review               bool
+	label                       byte
+	id                          uint32
+	split, drift                string
+	annotated, retained, entity bool
+	focus                       int
 }
 
 // The publication controls use public, synthetic field aliases in a
 // metadata sidecar. Join them AFTER inference to measure target selection.
 // Never assume that a retained sibling is the annotated value.
-func focus(f *s.HTTPRegion, ev event) bool {
+func focus(f *s.HTTPRegion, ev event, trace []s.HTTPFieldTrace) bool {
 	if f.Identifier {
 		return false
 	}
@@ -131,17 +132,35 @@ func focus(f *s.HTTPRegion, ev event) bool {
 	} else if loc != ev.Slot {
 		return false
 	}
-	key, _ := json.Marshal([]any{"edge-scope-v1", "field", []string{ev.Route, ev.Slot, f.Name}})
-	h := sha256.Sum256(key)
+	var selector any = []string{ev.Route, ev.Slot, f.Name}
+	if trace != nil {
+		if f.Index < 0 || f.Index >= len(trace) {
+			return false
+		}
+		q := &trace[f.Index]
+		if q.Container != ev.Slot || q.Name != f.Name || q.Component != "value" || q.Broken || q.Truncated {
+			return false
+		}
+		selector = []any{ev.Route, ev.Slot + "_value", ev.Slot, f.Name, q.Occurrence}
+	}
+	var key bytes.Buffer
+	enc := json.NewEncoder(&key)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode([]any{"edge-scope-v1", "field", selector}); err != nil {
+		return false
+	}
+	h := sha256.Sum256(bytes.TrimSuffix(key.Bytes(), []byte{'\n'}))
 	return ev.Field == "field-"+hex.EncodeToString(h[:8])
 }
 
 type trial struct {
-	cfg      s.HTTPMultiConfig
-	key      [32]byte
-	worker   s.HTTPRegionWorkspace
-	services map[string]*service
-	train    map[string]bool
+	cfg         s.HTTPMultiConfig
+	key         [32]byte
+	worker      s.HTTPRegionWorkspace
+	services    map[string]*service
+	train       map[string]bool
+	occurrences bool
+	trace       []s.HTTPFieldTrace
 }
 
 func (t *trial) capture(f offline.Frame, ev event) (record, error) {
@@ -163,12 +182,22 @@ func (t *trial) capture(f offline.Frame, ev event) (record, error) {
 		svc = &service{detector: e, learner: l}
 		t.services[ev.Tenant] = svc
 	}
-	r, o, err := svc.detector.CaptureInto(f.Raw, nil, &t.worker)
+	var r s.HTTPEdgeResult
+	var o s.EdgeObservation
+	var err error
+	if t.occurrences {
+		r, o, t.trace, err = svc.detector.CaptureTraceInto(f.Raw, nil, &t.worker, t.trace)
+	} else {
+		r, o, err = svc.detector.CaptureInto(f.Raw, nil, &t.worker)
+	}
 	if err != nil {
 		return record{}, err
 	}
 	row := record{service: svc, obs: o, alert: r.Base.Alert, review: r.Base.Review, label: f.Label, id: f.ID, drift: ev.Drift, focus: -1}
-	if strings.HasPrefix(ev.Field, "field-") && ev.Route != "" && ev.Slot != "" {
+	if ev.Slot == "entity" {
+		// A whole-document label has no individual target region.
+		row.entity = true
+	} else if strings.HasPrefix(ev.Field, "field-") && ev.Route != "" && ev.Slot != "" {
 		row.annotated = true
 		fields := r.Base.Regions.Fields
 		for j := 0; j < len(fields)+len(r.Sampled); j++ {
@@ -178,7 +207,7 @@ func (t *trial) capture(f offline.Frame, ev event) (record, error) {
 			} else {
 				field = &r.Sampled[j-len(fields)]
 			}
-			if !focus(field, ev) {
+			if !focus(field, ev, t.trace) {
 				continue
 			}
 			row.retained = j < len(fields)
@@ -195,6 +224,7 @@ func (t *trial) capture(f offline.Frame, ev event) (record, error) {
 }
 
 type counters struct {
+	Entities                                                           int
 	N, Positive, Alert, Review, Incomplete, Eligible                   int
 	Usable, Observed, Known, Stable, Drift                             int
 	ProfileResolved, IncrementalResolved, ProfileMiss, IncrementalMiss int
@@ -203,6 +233,7 @@ type counters struct {
 }
 
 type outcome struct {
+	Entity                                                                                            bool
 	Alert, Review, Incomplete, Eligible, Usable, Observed, Known, Stable, Drift, Profile, Incremental bool
 	Annotated, Retained, FocusUsable, FocusKnown, FocusStable                                         bool
 	NewEncoding, NewPeerSet, NewShape                                                                 bool
@@ -214,6 +245,7 @@ func (s *counters) add(a outcome, positive bool) {
 		ok bool
 		n  *int
 	}{
+		{a.Entity, &s.Entities},
 		{positive, &s.Positive}, {a.Alert, &s.Alert}, {a.Review, &s.Review}, {a.Incomplete, &s.Incomplete}, {a.Eligible, &s.Eligible},
 		{a.Usable, &s.Usable}, {a.Observed, &s.Observed}, {a.Known, &s.Known}, {a.Stable, &s.Stable}, {a.Drift, &s.Drift},
 		{a.Profile, &s.ProfileResolved}, {a.Incremental, &s.IncrementalResolved}, {a.Profile && positive, &s.ProfileMiss}, {a.Incremental && positive, &s.IncrementalMiss},
@@ -232,6 +264,7 @@ func (r *record) score() (a outcome, err error) {
 	o, svc := r.obs, r.service
 	a.Alert, a.Review, a.Incomplete, a.Eligible = r.alert, r.review, o.Incomplete(), o.Eligible()
 	a.Annotated, a.Retained = r.annotated, r.retained
+	a.Entity = r.entity
 	if o.Incomplete() || o.Fields() == 0 {
 		return a, nil
 	}
@@ -265,6 +298,8 @@ type point struct {
 }
 
 type report struct {
+	TrainingWindow           string
+	Occurrences              bool
 	Schema                   string
 	MinK, MaxK, SampleFields int
 	Inputs                   map[string]window
@@ -285,6 +320,8 @@ func prefixes(raw string) ([]int, error) {
 }
 
 type options struct {
+	train            string
+	occurrences      bool
 	sample           int
 	dir, eval, sizes string
 	observe          bool
@@ -293,6 +330,13 @@ type options struct {
 
 func run(opt options, detail *json.Encoder) (report, error) {
 	rep := report{Schema: "secvec-edge-v1", Inputs: make(map[string]window)}
+	if opt.train == "" {
+		opt.train = "train"
+	}
+	if opt.train == "observe" {
+		return rep, errors.New("observations cannot be training controls")
+	}
+	rep.TrainingWindow, rep.Occurrences = opt.train, opt.occurrences
 	sizes, err := prefixes(opt.sizes)
 	if err != nil {
 		return rep, err
@@ -305,7 +349,7 @@ func run(opt options, detail *json.Encoder) (report, error) {
 		cfg.Selection.MinK = opt.minK
 	}
 	rep.MinK, rep.MaxK = cfg.Selection.MinK, cfg.Selection.MaxK
-	t := trial{cfg: cfg, services: make(map[string]*service), train: make(map[string]bool)}
+	t := trial{cfg: cfg, services: make(map[string]*service), train: make(map[string]bool), occurrences: opt.occurrences}
 	defer t.worker.Close()
 	rep.SampleFields = opt.sample
 	if err := t.worker.SetEdgeSampleLimit(opt.sample); err != nil {
@@ -319,7 +363,7 @@ func run(opt options, detail *json.Encoder) (report, error) {
 		fb s.EdgeFeedback
 	}
 	var train []example
-	rep.Inputs["train"], err = read(opt.dir, "train", true, func(f offline.Frame, ev event) error {
+	rep.Inputs[opt.train], err = read(opt.dir, opt.train, true, func(f offline.Frame, ev event) error {
 		if ev.Scope != "offline_static_control" && ev.Scope != "offline_synthetic_control" || ev.Group == "" || ev.Label != "benign" && ev.Label != "attack" ||
 			(ev.Label == "attack") != (f.Label == 1) {
 			return errors.New("explicit consistent offline controls required")
@@ -351,11 +395,14 @@ func run(opt options, detail *json.Encoder) (report, error) {
 	if len(train) < sizes[len(sizes)-1] {
 		return rep, errors.New("training prefix exceeds input")
 	}
+	var observed map[string]bool
 	if opt.observe {
+		observed = make(map[string]bool)
 		rep.Inputs["observe"], err = read(opt.dir, "observe", false, func(f offline.Frame, ev event) error {
-			if t.train[ev.SHA] {
-				return errors.New("observation overlaps train")
+			if t.train[ev.SHA] || observed[ev.SHA] {
+				return errors.New("duplicate or overlapping observation")
 			}
+			observed[ev.SHA] = true
 			r, err := t.capture(f, ev)
 			if err != nil {
 				return err
@@ -377,8 +424,8 @@ func run(opt options, detail *json.Encoder) (report, error) {
 			return rep, errors.New("duplicate window")
 		}
 		rep.Inputs[name], err = read(opt.dir, name, false, func(f offline.Frame, ev event) error {
-			if t.train[ev.SHA] {
-				return errors.New("evaluation overlaps train")
+			if t.train[ev.SHA] || observed[ev.SHA] {
+				return errors.New("evaluation overlaps training or observation")
 			}
 			r, err := t.capture(f, ev)
 			if err != nil {
@@ -473,6 +520,8 @@ func execute() error {
 	workers := flag.Int("workers", 1, "foreground timing workers")
 	runs := flag.Int("runs", 3, "timing rounds")
 	flag.StringVar(&opt.dir, "data", "", "directory of framed offline windows and metadata")
+	flag.StringVar(&opt.train, "train", "", "training control window with a feedback sidecar (default train)")
+	flag.BoolVar(&opt.occurrences, "occurrences", false, "match field aliases including role, container and zero-based occurrence")
 	flag.StringVar(&opt.eval, "eval", "validation", "comma-separated held-out windows")
 	flag.StringVar(&opt.sizes, "prefixes", "0,10,50,100,500,1000,5000,10000,50000", "increasing training prefix sizes")
 	flag.BoolVar(&opt.observe, "observe", false, "collect untrusted observe.bin statistics independently")
@@ -481,7 +530,7 @@ func execute() error {
 	flag.StringVar(&details, "details", "", "optional new file for per-sample JSON lines")
 	flag.Parse()
 	if *perf != "" {
-		if opt.dir != "" || details != "" || opt.minK != 0 || opt.observe || flag.NArg() != 0 {
+		if opt.dir != "" || details != "" || opt.minK != 0 || opt.observe || opt.train != "" || opt.occurrences || flag.NArg() != 0 {
 			return errors.New("timing requires a framed traffic file and default selection")
 		}
 		return timing(*perf, *cases, *workers, *runs, opt.sample, os.Stdout)

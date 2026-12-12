@@ -55,17 +55,38 @@ func (d *HTTPDetector) DetectTraceInto(raw []byte, cfg HTTPMultiConfig, profile 
 	if w == nil {
 		return HTTPDetection{}, nil, errors.New("secvec: HTTP trace requires a workspace")
 	}
+	w.beginTrace(dst)
+	r, err := d.DetectInto(raw, cfg, profile, w)
+	return r, w.endTrace(&r, err), err
+}
+
+// CaptureTraceInto is the offline equivalent of CaptureInto with the
+// selection trace from the same scan. Join a sampled or retained field
+// by Index before reusing the worker. Trace lifetime and handling of
+// sensitive names are the same as for DetectTraceInto.
+func (e *HTTPEdge) CaptureTraceInto(raw []byte, profile *HTTPProfile, w *HTTPRegionWorkspace, dst []HTTPFieldTrace) (HTTPEdgeResult, EdgeObservation, []HTTPFieldTrace, error) {
+	if w == nil {
+		return HTTPEdgeResult{}, EdgeObservation{}, nil, errors.New("secvec: HTTP trace requires a workspace")
+	}
+	w.beginTrace(dst)
+	r, o, err := e.CaptureInto(raw, profile, w)
+	return r, o, w.endTrace(&r.Base, err), err
+}
+
+func (w *HTTPRegionWorkspace) beginTrace(dst []HTTPFieldTrace) {
 	clear(dst)
 	w.trace = dst[:0]
 	if dst == nil {
 		w.trace = []HTTPFieldTrace{}
 	}
-	r, err := d.DetectInto(raw, cfg, profile, w)
+}
+
+func (w *HTTPRegionWorkspace) endTrace(r *HTTPDetection, err error) []HTTPFieldTrace {
 	trace := w.trace
 	w.trace = nil
 	if err != nil {
 		clear(trace)
-		return HTTPDetection{}, nil, err
+		return nil
 	}
 	// Fast scalars and batched fields can finish out of order. Count
 	// occurrences in input order, before any filtering of the trace.
@@ -83,7 +104,7 @@ func (d *HTTPDetector) DetectTraceInto(raw []byte, cfg HTTPMultiConfig, profile 
 	for j, field := range r.Regions.Fields {
 		trace[field.Index].Rank = j + 1
 	}
-	return r, trace, nil
+	return trace
 }
 
 func (w *HTTPRegionWorkspace) initTrace(n int) {

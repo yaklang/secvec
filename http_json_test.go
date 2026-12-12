@@ -165,6 +165,8 @@ func TestJSONLetterProjection(t *testing.T) {
 }
 
 func FuzzScreenJSONFraming(f *testing.F) {
+	f.Add([]byte(`{"entries":[{"url":"https://example.org/?a=s%7Cb"}]}`))
+	f.Add([]byte(`{"csp-report":{"original-policy":"default-src 'self'; connect-src 'self'"}}`))
 	f.Add([]byte(`{"title":"Le caf\u00e9 pr\u00e9f\u00e9r\u00e9 de Ren\u00e9"}`))
 	f.Add([]byte(strings.Repeat("[", 128) + "0" + strings.Repeat("]", 128)))
 	f.Add([]byte(strings.Repeat("[", 129) + "0" + strings.Repeat("]", 129)))

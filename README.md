@@ -653,6 +653,12 @@ Omissions before ranking are counted separately. Pass the entire returned
 slice to the next call for reuse. Names can contain sensitive information
 and borrow storage until worker reuse or close.
 
+The screen separates an exact `select` query or form key from a nonempty
+projection value. Both are inspected. Compound and escaped keys keep
+their joint view. `HTTPReportedResource` marks a narrowly framed browser
+report with an independently accounted-for blocked destination. All
+reported values are untrusted, even if the engine resolved the review.
+
 To train a custom detector, partition related requests upstream. Each JSONL
 object carries a base64 `request`, a `label` (`benign` or `attack`) and a
 `split` (`train`, `calibration` or `validation`). The trainer groups candidates
@@ -744,7 +750,14 @@ revokes in-memory releases from that learner even on duplicate feedback.
    An old file alone cannot prove freshness. Rotate keys before 2³² seals.
 
 `cmd/secvec-edge-bench` measures learning prefixes with framed inputs and
-digest-checked sidecars. Its `-timing` mode rotates cases on the same
+digest-checked sidecars. `-train` selects the control window with a
+feedback sidecar. For repeated names, `-occurrences` joins aliases by
+route, value role, container, name and zero-based occurrence using
+`edge.CaptureTraceInto`. Whole documents are counted separately as
+`Entities`. Only `Annotated` scalar targets contribute to `Retained`.
+`FocusUsable` includes an auxiliary sample when enabled.
+
+Its `-timing` mode rotates cases on the same
 offline requests. The synthetic lifecycle fixture is independent of the
 timed traffic. `sampled` sends about 1% to a bounded observation queue,
 `sample` captures every request, and `shared` and `dedicated` continuously

@@ -247,9 +247,11 @@ func (k *httpKeyState) step(c byte) {
 	}
 }
 
+const keySelect uint64 = 0x73656c656374
+
 func keyWindowHit(w uint64) bool {
 	// "..", "union", "select" in network byte order.
-	return uint16(w) == 0x2e2e || w&0xffffffffff == 0x756e696f6e || w&0xffffffffffff == 0x73656c656374
+	return uint16(w) == 0x2e2e || w&0xffffffffff == 0x756e696f6e || w&0xffffffffffff == keySelect
 }
 
 func reservedHTTPKey(name []byte) bool {

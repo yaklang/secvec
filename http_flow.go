@@ -102,10 +102,11 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 }
 
 type httpRegionBudget struct {
-	screen, reportFramed, contentDecoded, inlineName bool
-	activeUpload, uploadMarkup                       bool
-	rpc                                              rpcFormat
-	grpcCoding, connectCoding                        rpcCoding
+	screen, reportFramed, policyFramed bool
+	contentDecoded, inlineName         bool
+	activeUpload, uploadMarkup         bool
+	rpc                                rpcFormat
+	grpcCoding, connectCoding          rpcCoding
 	// Length of the actual final path component and its one-based
 	// field ordinal if the normalizer admitted it as a dynamic value.
 	pathLeaf, pathField       int
@@ -1699,10 +1700,16 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		}
 		count++
 		var k []byte
+		var projection bool
 		value, embed := pair, pair
 		if hasValue {
 			k, value = pair[:eq], pair[eq+1:]
-			if !key.suspicious && !reservedHTTPKey(k) {
+			// An exact projection keyword is a name in APIs that accept
+			// column lists. Keep both regions and do not mix the name into
+			// the value. Compound or escaped keys retain the joint view.
+			projection = key.suspicious && !cookie && len(value) > 0 && pb.regions != nil && pb.regions.screen &&
+				eq == 6 && key.window == keySelect
+			if projection || !key.suspicious && !reservedHTTPKey(k) {
 				embed = value
 			}
 		}
@@ -1743,7 +1750,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			pb.addBytes(loc, name, v, embed)
 			pb.current.formPlus = false
 			pb.current.component = httpValueOnly
-			if pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && key.shape.identifier(len(k)) {
+			if projection || pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && key.shape.identifier(len(k)) {
 				pb.addIdentifier(loc, name)
 			}
 		}
@@ -1894,7 +1901,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	// Validate delimiters as the normal leaf scanner advances. This
 	// stricter check never changes extraction for other consumers.
 	report := pb.regions != nil && pb.regions.screen && len(b) <= 16<<10
-	var entries bool
+	var entries, policy bool
 	var last byte
 	depth := 0
 	n := len(b)
@@ -1964,10 +1971,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				case 0:
 					report = last == 0 && c == '{'
 				case 1:
-					report = !entries && c == '[' && last == ':' && string(pendingKey) == "entries"
+					policy = !entries && c == '{' && last == ':' && string(pendingKey) == "csp-report"
+					report = policy || !entries && c == '[' && last == ':' && string(pendingKey) == "entries"
 					entries = true
 				case 2:
-					report = c == '{' && (last == '[' || last == ',')
+					report = !policy && c == '{' && (last == '[' || last == ',')
 				case 3:
 					report = c == '{' && last == ':' && string(pendingKey) == "failure_data"
 					pb.current.enclosing = pb.current.scope
@@ -2061,7 +2069,12 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			var strBytes []byte
 			var next int
 			if strict {
-				strBytes, next = grammar.readString(b, i)
+				var entry *httpFieldMeta
+				if report && last == ':' && (depth == 3 && string(pendingKey) == "url" ||
+					policy && depth == 2 && string(pendingKey) == "original-policy") {
+					entry = &pb.current
+				}
+				strBytes, next = grammar.readString(b, i, entry, policy)
 			} else {
 				strBytes, next = readJSONStringBytes(b, i)
 			}
@@ -2076,7 +2089,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			if report {
 				pb.current.literal = false
 				if j < n && b[j] == ':' {
-					report = (last == '{' || last == ',') && len(strBytes) > 0 && depth != 2
+					report = (last == '{' || last == ',') && len(strBytes) > 0 && (depth == 2) == policy
 					last = 'k'
 				} else {
 					report = last == ':'
@@ -2157,6 +2170,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.escapedLetters = strict && !grammar.bad && grammar.letterEscapes >= 5
 					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
 					pb.current.escapedLetters = false
+					pb.current.querySeparator = false
+					pb.current.policyList = false
 					added++
 				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(strBytes), strBytes) {
 					pb.addOverflow(LocBody, resolveLastKey("json_item"), reqSliceString(reqBase, reqStr, strBytes), strBytes)
@@ -2221,7 +2236,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		report = false
 	}
 	if report && entries {
-		pb.regions.reportFramed = true
+		if policy {
+			pb.regions.policyFramed = true
+		} else {
+			pb.regions.reportFramed = true
+		}
 	}
 	if depth != 0 || incomplete || pendingKey != nil {
 		pb.stats.mark(HTTPJSONFraming)

@@ -523,6 +523,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	}
 	if w.context.active {
 		w.context.field(f, &w.views.fields[index], v, score, st)
+		if w.context.securityReport.active {
+			w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
+		}
 	}
 	slot, ok := w.top.Offer(index, score)
 	if ok {

@@ -7,6 +7,70 @@ import (
 	"testing"
 )
 
+func TestProjectionFieldTrace(t *testing.T) {
+	e := testEdge(t, "catalog")
+	var ref, w HTTPRegionWorkspace
+	defer w.Close()
+	defer ref.Close()
+	for _, worker := range []*HTTPRegionWorkspace{&w, &ref} {
+		if err := worker.SetEdgeSampleLimit(12); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var trace []HTTPFieldTrace
+	for _, request := range []string{
+		"GET /items?select=name%2Cid&select=description HTTP/1.1\r\n\r\n",
+		"POST /items HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nselect=name%2Cid&select=description",
+	} {
+		expected, before, err := e.CaptureInto([]byte(request), nil, &ref)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, o, fields, err := e.CaptureTraceInto([]byte(request), nil, &w, trace)
+		if err != nil || !reflect.DeepEqual(r, expected) || !reflect.DeepEqual(o, before) || w.trace != nil {
+			t.Fatal("trace altered the edge observation", err)
+		}
+		trace = fields
+		var names, values int
+		for _, v := range fields {
+			if v.Name != "select" {
+				continue
+			}
+			switch v.Component {
+			case "name":
+				if v.Occurrence != names || v.Bytes != 6 {
+					t.Fatal("keyword occurrence", v)
+				}
+				names++
+			case "value":
+				if v.Occurrence != values || v.Bytes != []int{9, 11}[values] {
+					t.Fatal("value occurrence", v)
+				}
+				values++
+			default:
+				t.Fatal("keyword mixed with value")
+			}
+		}
+		if values != 2 || names != 2 || o.Fields() < 2 {
+			t.Fatal("missing evidence", values, names, o.Fields())
+		}
+	}
+	for _, key := range []string{"select+column", "se%6cect", "select%20", "selecting"} {
+		_, _, fields, err := e.CaptureTraceInto([]byte("GET /?"+key+"=a HTTP/1.1\r\n\r\n"), nil, &w, trace)
+		if err != nil || len(fields) == 0 || fields[0].Component != "pair" {
+			t.Fatalf("lost mixed view for %s", key)
+		}
+		trace = fields
+	}
+	r, _, fields, err := e.CaptureTraceInto([]byte("GET /?SeLeCt=check.oastify.com HTTP/1.1\r\n\r\n"), nil, &w, trace)
+	if err != nil || !r.Base.Alert || r.Base.Evidence.Kind != HTTPBehaviorCallback || fields[0].Component != "value" {
+		t.Fatal("lost value evidence", err)
+	}
+	if _, _, fields, err := e.CaptureTraceInto(nil, nil, &w, fields); err == nil || fields != nil || w.trace != nil {
+		t.Fatal("leaked trace after error")
+	}
+}
+
 func TestTraceEqualityOrderAndEviction(t *testing.T) {
 	_, cfg, w := screenWorker(t)
 	d, e := DefaultHTTPDetector()

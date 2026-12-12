@@ -35,6 +35,7 @@ const (
 
 var (
 	unsafeURLBytes   = ragel.BuildByteSetMask("<>\\\x60\"'@{}|")
+	unsafeQueryBytes = ragel.BuildByteSetMask("<>\\\x60\"'@{}")
 	activeSyntax     = ragel.BuildByteSetMask("<>()\\\x60$\"{};=/")
 	preferenceSyntax = ragel.BuildByteSetMask("<>()\\\x60$@/|")
 	unsafeLinkBytes  = ragel.BuildByteSetMask("<>\\\x60$'{}|%")
@@ -227,8 +228,13 @@ func reportLiteral(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 	case "quic_broken":
 		return f.value == "true" || f.value == "false"
 	case "url":
-		return st != nil && st.Ctrls == 0 && st.NullBytes == 0 && !httpValueIntersects(st.RawByteMask, unsafeURLBytes) &&
-			(!st.HasDecoded || st.NormByteMask[0]&0xffffffff == 0 && !httpValueIntersects(st.NormByteMask, unsafeURLBytes))
+		if st == nil || st.Ctrls != 0 || st.NullBytes != 0 || httpValueIntersects(st.RawByteMask, unsafeURLBytes) {
+			return false
+		}
+		if !st.HasDecoded || st.NormByteMask[0]&0xffffffff == 0 && !httpValueIntersects(st.NormByteMask, unsafeURLBytes) {
+			return true
+		}
+		return m.querySeparator && simpleHTTPText(st) && !httpValueIntersects(st.NormByteMask, unsafeQueryBytes)
 	}
 	return true
 }

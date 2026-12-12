@@ -32,6 +32,9 @@ const (
 	// HTTPExposureProbe identifies a retrieval of a backup, private
 	// server file or source-control metadata. It does not imply success.
 	HTTPExposureProbe
+	// HTTPReportedResource is a blocked connection described in a
+	// complete browser policy report. It does not authenticate its source.
+	HTTPReportedResource
 )
 
 // HTTPInspection retains the unmodified model prediction. Alert and Review
@@ -85,6 +88,7 @@ type httpContextState struct {
 	route                *httpRouteProfile
 	builder              *HTTPProfileBuilder
 	telemetry            proxyEvidence
+	securityReport       policyEvidence
 }
 
 func (c *httpContextState) reset() { *c = httpContextState{} }
@@ -121,6 +125,8 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 	if fd.Method == "POST" && len(b.slots) > 0 && !b.stats.Incomplete && b.stats.InputBytes <= 16<<10 {
 		c.telemetry.strict = c.screen
 		c.telemetry.active = (!c.screen || b.regions.reportFramed) && media == "application/json" && b.regions.block[Dim2xHTTPWAFBypassHdr-88] == 0
+		c.securityReport.active = c.screen && b.regions.policyFramed && media == "application/csp-report" &&
+			b.regions.block[Dim2xHTTPWAFBypassHdr-88] == 0
 	}
 }
 

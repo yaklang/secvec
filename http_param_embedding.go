@@ -134,7 +134,7 @@ type httpFieldMeta struct {
 	identifier, filename, formPlus, escapedLetters bool
 	component                                      uint8
 	enclosing                                      int
-	literal                                        bool
+	literal, querySeparator, policyList            bool
 	scope                                          int
 	parent                                         uint64
 	depth                                          int
