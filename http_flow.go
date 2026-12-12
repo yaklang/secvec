@@ -1704,7 +1704,11 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		if over {
 			pb.addOverflow(loc, name, v, embed)
 		} else {
+			if hasValue && len(embed) > len(value) {
+				pb.current.component = httpPair
+			}
 			pb.addBytes(loc, name, v, embed)
+			pb.current.component = httpValueOnly
 		}
 	}
 	return count
@@ -2052,7 +2056,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						keyExpr = `{"` + keyStr + `":{"polluted":1}}`
 					}
 					if added < limit {
+						pb.current.component = httpNameOnly
 						pb.addString(LocBody, keyStr, keyExpr, keyExpr)
+						pb.current.component = httpValueOnly
 						added++
 					} else {
 						raw := []byte(keyExpr)

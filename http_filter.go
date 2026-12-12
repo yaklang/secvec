@@ -44,13 +44,42 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 	}, nil
 }
 
+// HTTPAlertSource identifies the decision that established an alert.
+// The zero value means there was no alert.
+type HTTPAlertSource string
+
+const (
+	HTTPAlertRequest      HTTPAlertSource = "request"
+	HTTPAlertPolicy       HTTPAlertSource = "policy"
+	HTTPAlertSignal       HTTPAlertSource = "signal"
+	HTTPAlertBehavior     HTTPAlertSource = "behavior"
+	HTTPAlertConfirmation HTTPAlertSource = "confirmation"
+	HTTPAlertValue        HTTPAlertSource = "value"
+	HTTPAlertScalar       HTTPAlertSource = "scalar"
+	HTTPAlertReview       HTTPAlertSource = "review"
+)
+
+// HTTPAttribution records where the detector decided. Index is the original
+// field ordinal and is meaningful only when Location is nonempty. The
+// detector never imputes a request-level decision to the highest rank.
+type HTTPAttribution struct {
+	Source   HTTPAlertSource
+	Index    int
+	Location ParamLocation
+}
+
+func (out *HTTPFilterResult) attribute(source HTTPAlertSource, region *HTTPRegion) {
+	out.Attribution = HTTPAttribution{Source: source, Index: region.Index, Location: region.Location}
+}
+
 // HTTPFilterResult records the request-level decision in BaseAlert.
 // FilterInto matches InspectInto. ScreenInto uses extended decoder coverage.
 // Alert and Review are mutually exclusive. Review requires a separate
 // disposition. Resolution records a contextual pass in ScreenInto.
 // Regions borrows workspace and input storage until the next call.
 type HTTPFilterResult struct {
-	Resolution HTTPResolution
+	Resolution  HTTPResolution
+	Attribution HTTPAttribution
 	// Evidence identifies an independently verified behavior in ScreenInto.
 	Evidence HTTPBehaviorEvidence
 	// PolicyViolation identifies closed-service deviations separately
@@ -114,14 +143,23 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		out.PolicyViolation = c.policy()
 	}
 	out.Signals, out.Alert, out.Evidence = c.flags, out.BaseAlert, c.evidence
-	if out.PolicyViolation != 0 || c.evidence.Kind != 0 {
+	if c.evidence.Kind != 0 {
+		out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: c.evidence.Index, Location: c.evidence.Location}
 		out.Alert, out.Review = true, false
 		return out, nil
 	}
-
-	if c.flags&(HTTPRepeatedInvalidEncoding|HTTPActiveUpload|HTTPExposureProbe) != 0 {
+	if c.flags&(HTTPRepeatedInvalidEncoding|HTTPActiveUpload|HTTPExposureProbe|HTTPEncodedNUL|HTTPEncodedPath) != 0 {
+		out.Attribution.Source = HTTPAlertSignal
 		out.Alert, out.Review = true, false
 		return out, nil
+	}
+	if out.PolicyViolation != 0 {
+		out.Attribution.Source = HTTPAlertPolicy
+		out.Alert, out.Review = true, false
+		return out, nil
+	}
+	if out.Alert {
+		out.Attribution.Source = HTTPAlertRequest
 	}
 	if c.flags&HTTPProxyReport != 0 {
 		if screen && !c.conflict && !out.Incomplete {
@@ -129,7 +167,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		}
 		return out, nil
 	}
-	if c.flags&(HTTPEncodedNUL|HTTPEncodedPath) != 0 || out.Incomplete && !screen {
+	if out.Incomplete && !screen {
 		return out, nil
 	}
 	if out.Alert && (c.flags != 0 || r.Vector[117] > 0 || r.Regions.MaxDeselected >= minHTTPValueRank) {
@@ -166,6 +204,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 					uncertain = true
 					continue
 				}
+				out.attribute(HTTPAlertConfirmation, &r.Regions.Fields[i])
 				return out, nil
 			}
 			check = test
@@ -176,6 +215,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				continue
 			}
 			if screen && slot.sqlEvidence {
+				out.attribute(HTTPAlertScalar, &r.Regions.Fields[i])
 				out.Alert, out.Review = true, false
 				return out, nil
 			}
@@ -192,11 +232,15 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				uncertain = true
 				continue
 			}
+			out.attribute(HTTPAlertValue, &r.Regions.Fields[i])
 			out.Alert, out.Review = true, false
 			return out, nil
 		}
 	}
 	// An unattributed request alert cannot be vetoed by a benign sibling.
+	if uncertain || out.BaseAlert && candidate {
+		out.Attribution = HTTPAttribution{}
+	}
 	if uncertain {
 		out.Alert, out.Review = false, true
 	} else if out.BaseAlert && candidate {

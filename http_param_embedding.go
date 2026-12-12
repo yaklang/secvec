@@ -120,7 +120,14 @@ func jsonParent(parent uint64, key []byte, kind byte) uint64 {
 	return (h ^ uint64(kind)) * 0x100000001b3
 }
 
+const (
+	httpValueOnly uint8 = iota
+	httpNameOnly
+	httpPair
+)
+
 type httpFieldMeta struct {
+	component                             uint8
 	enclosing                             int
 	literal                               bool
 	scope                                 int

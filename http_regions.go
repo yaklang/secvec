@@ -72,6 +72,7 @@ type HTTPRegionWorkspace struct {
 	context                       httpContextState
 	values                        httpValueScratch
 	review                        []HTTPReviewCandidate
+	trace                         []HTTPFieldTrace
 	collectGlobal, collectWindows bool
 	global                        HTTPGlobalVector
 	windows                       []ragel.SyntaxWindow
@@ -176,6 +177,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.context.begin(&fd, b)
 	}
 	n := len(b.slots)
+	if w.trace != nil {
+		w.initTrace(n)
+	}
 	// Reuse one separate map for large structured requests within the
 	// screening preset. Otherwise alternating small and large requests
 	// repeatedly discard and rebuild the large table. The release path
@@ -354,6 +358,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	}
 	if w.ranker != nil {
 		score = w.ranker.rank(v[:88], score)
+	}
+	if w.trace != nil {
+		w.traceField(index, score, risk)
 	}
 	if w.context.active {
 		w.context.field(f, &w.views.fields[index], v, score, st)

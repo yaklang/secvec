@@ -266,6 +266,10 @@ func (d *HTTPDetector) resolve(out *HTTPDetection, candidates []HTTPReviewCandid
 		if high && a.MayAlert {
 			out.Alert, out.Review = true, false
 			out.Outcome = HTTPReviewAlerted
+			out.Attribution.Source = HTTPAlertReview
+			if uint(a.Field) < uint(len(out.Regions.Fields)) {
+				out.attribute(HTTPAlertReview, &out.Regions.Fields[a.Field])
+			}
 			return
 		}
 		if above {

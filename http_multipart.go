@@ -249,7 +249,9 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 	}
 	screen := pb.regions != nil && pb.regions.screen
 	if screen && added < limit && (isSuspiciousParamKeyBytes(disp.name) || bytes.IndexByte(disp.name, '%') >= 0) {
+		pb.current.component = httpNameOnly
 		pb.partValue("multipart@name", disp.name, 256)
+		pb.current.component = httpValueOnly
 		added++
 	}
 	if len(disp.filename) > 0 && added < limit {
