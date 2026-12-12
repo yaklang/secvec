@@ -43,6 +43,7 @@ const (
 	ShapeExportedProperties
 	ShapeNumberedTitles
 	ShapeFacetFilter
+	ShapeEntityRecord // JSON with HTML-quoted keys and restricted scalar values
 )
 
 // ContentProfile is a detached, text-free description of one region.
@@ -90,6 +91,9 @@ func describeContent(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode C
 	}
 	if sc.TrackHasFlag(ragel.TrackRaw, f.facetFilter) {
 		p.Shape |= ShapeFacetFilter
+	}
+	if sc.TrackHasFlag(ragel.TrackRaw, f.entityRecord) {
+		p.Shape |= ShapeEntityRecord
 	}
 	st := &sc.Stats
 	if st.BytesTotal >= 16 && st.B64Chars == st.BytesTotal && st.Alphas > 0 && (st.Digits > 0 || st.Freq['='] != 0) {

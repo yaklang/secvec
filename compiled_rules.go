@@ -91,6 +91,7 @@ type payloadFlagIDs struct {
 	exportedProps   ragel.FlagID
 	numberedTitles  ragel.FlagID
 	facetFilter     ragel.FlagID
+	entityRecord    ragel.FlagID
 	inertLinkRecord ragel.FlagID
 	sourceExcerpt   ragel.FlagID
 	qualifiedLabel  ragel.FlagID

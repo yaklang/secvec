@@ -20,6 +20,12 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 			continue
 		}
 		proof := w.values.slots[rank.Slot].verified
+		// A nested, entity-quoted record only explains a single cue.
+		// A repeated parent can change which value the application uses.
+		if proof == HTTPResolvedMetadata && w.values.slots[rank.Slot].vector[DimValueHTMLEntities] > 0 &&
+			(w.context.cues != 1 || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
+			return 0
+		}
 		if (proof == HTTPResolvedInertLink || proof == HTTPResolvedTitle) &&
 			(w.context.cues != 1 || !w.context.page || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
 			return 0
@@ -54,6 +60,9 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		return HTTPResolvedInertLink
 	}
 	if m.escapedLetters && escapedLetterText(f, m, sc, e, v) {
+		return HTTPResolvedMetadata
+	}
+	if v[Dim2xEvasionPackerObfusc] == .92 && st.HTMLEntCount >= 6 && entityRecord(f, m, sc, e, v) {
 		return HTTPResolvedMetadata
 	}
 	const templateHints = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
@@ -210,6 +219,26 @@ func sameDisplayTracks(sc *ragel.Scratch, e *payloadRulesEngine, spelling int32)
 }
 
 var escapedTextSyntax = ragel.BuildByteSetMask("/%:=\"'<>\x60$|{}[];#&@")
+
+// Only the entity-count heuristic is explained. The raw parser accounts for
+// every quote. Require exactly its contraction on the normalized track,
+// and no partial or complete attack chain on either track.
+func entityRecord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+	const raw, dec = ragel.TrackRaw, ragel.TrackDecoded
+	st := &sc.Stats
+	if f.loc != LocBody || m.component != httpValueOnly || m.container != httpJSON || m.literal ||
+		m.filename || m.noTrack || m.residual || m.invalidEscapes != 0 || st.BytesTotal != len(f.value) ||
+		st.BytesTotal > maxEntityRecord || !sc.TrackHasFlag(raw, e.flags.entityRecord) || !st.HasDecoded ||
+		st.NestedLayers != 1 || !st.ValidUTF8 || !st.NormValidUTF8 || st.B64Len != 0 ||
+		st.QueryPlusDecoded || st.URLEncBytes != 0 || st.HexUniEsc != 0 || st.CommentHits != 0 ||
+		st.EvasionUnicodeHits != 0 || st.NullBytes != 0 || st.Ctrls != 0 || st.HTMLEntCount != int(st.Freq['&']) ||
+		st.BytesTotal-st.NormLen != 5*st.HTMLEntCount || st.NormTrim.FirstByte != '{' || st.NormTrim.LastByte != '}' ||
+		!singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) || sc.TrackActiveChainMask(raw)|sc.TrackActiveChainMask(dec) != 0 {
+		return false
+	}
+	role, _ := fieldRole(&ParamSlot{Name: f.name, Location: f.loc}, m.shape, m.fit)
+	return role == HTTPRoleDocument && !isNavigationTarget(f.name)
+}
 
 // Resolve the escape-count heuristic only. Actual packer chains, mixed
 // escapes, control bytes and independent cues remain protected. The JSON
