@@ -1587,10 +1587,10 @@ func evaluatePreScannedSegmentVector(
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, false)) {
+		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, false, morphSrc)) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
 		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, true)) {
+		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, true, normView)) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
 		}
 		if regexRuleScore >= 0.80 {
@@ -2069,32 +2069,62 @@ var (
 // URL or a key/value pair often contains '/', ':' and '=' without any
 // possible document syntax. A backslash always admits the escaped lexer.
 var (
-	regexSyntax = ragel.BuildByteSetMask("^\\[(\"{\r\n")
-	logSyntax   = ragel.BuildByteSetMask("\r\n\\[ \t")
+	regexSyntax = ragel.BuildByteSetMask("^\\[\r\n")
+	slashSyntax = ragel.BuildByteSetMask("$*+?{|")
+	logSyntax   = ragel.BuildByteSetMask("\r\n\\[")
 )
 
-func possibleRegexDocument(st *ragel.StreamStats, decoded bool) bool {
-	first := st.RawTrim.FirstByte
+func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	trim, mask := &st.RawTrim, &st.RawByteMask
 	if decoded {
-		first = st.NormTrim.FirstByte
+		trim, mask = &st.NormTrim, &st.NormByteMask
 	}
-	switch first {
-	case '/', 'm', 'M', 'p', 'P', 'r', 'R', '-': // slash delimiters or single-line YAML
+	if st.HasAnyActiveByte(decoded, &regexSyntax) {
 		return true
 	}
-	return st.HasAnyActiveByte(decoded, &regexSyntax)
+	switch trim.FirstByte {
+	case '/':
+		return st.HasAnyActiveByte(decoded, &slashSyntax)
+	case 'm', 'M':
+		if i := trim.FirstNonWS + 1; i > 0 && i < len(data) && data[i] == '/' {
+			return st.HasAnyActiveByte(decoded, &slashSyntax)
+		}
+	case 'r', 'R': // YARA
+		if trim.LastByte == '}' {
+			return true
+		}
+		fallthrough
+	case 'p', 'P', '-': // single-line YAML
+		if mask[0]&(1<<':') != 0 {
+			return true
+		}
+	case 's', 'S': // SecRule or SecAction
+		if mask[0]&(1<<' ') != 0 {
+			return true
+		}
+	}
+	// Without anchors, escapes, classes or slash delimiters a bare
+	// expression can only score with a (? group. A single-line network
+	// rule needs an option block containing at least one semicolon.
+	return mask[0]&(1<<'(') != 0 && mask[0]&(1<<'?'|1<<';') != 0
 }
 
 func possibleLogDocument(st *ragel.StreamStats, decoded bool) bool {
-	first := st.RawTrim.FirstByte
+	first, mask := st.RawTrim.FirstByte, &st.RawByteMask
 	if decoded {
-		first = st.NormTrim.FirstByte
+		first, mask = st.NormTrim.FirstByte, &st.NormByteMask
 	}
-	switch first {
-	case '1', '2', 't', 'T': // single-line timestamp or logfmt record
+	if st.HasAnyActiveByte(decoded, &logSyntax) {
 		return true
 	}
-	return st.HasAnyActiveByte(decoded, &logSyntax)
+	switch first {
+	case '1', '2': // ISO timestamp
+		return mask[0]&(1<<'-'|1<<':') == 1<<'-'|1<<':'
+	case 't', 'T', 'l', 'L': // logfmt
+		return mask[0]&(1<<'=') != 0
+	}
+	// The remaining single-line form is syslog, with a month and a time.
+	return mask[0]&(1<<' '|1<<':') == 1<<' '|1<<':'
 }
 
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression
