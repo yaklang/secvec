@@ -242,6 +242,7 @@ type payloadSlotIDs struct {
 
 type httpPathFlagIDs struct {
 	staticExt    ragel.FlagID
+	sensitive    ragel.FlagID
 	authLogin    ragel.FlagID
 	bulkExport   ragel.FlagID
 	upload       ragel.FlagID
@@ -268,20 +269,9 @@ type payloadRulesEngine struct {
 	regs             payloadRegIDs
 	subs             payloadSubIDs
 	dfas             payloadDFAIDs
-	respProg         *ragel.Program
-	respSlots        [4]ragel.SlotID
-	httpPathProg     *ragel.Program
-	pathFlags        httpPathFlagIDs
-	httpUAProg       *ragel.Program
-	uaFlags          httpUAFlagIDs
-	httpWireProg     *ragel.Program
-	httpWireFlags    httpWireFlagIDs
-	wsPool           sync.Pool
-	batchPool        sync.Pool
-	respPool         sync.Pool
-	pathPool         sync.Pool
-	uaPool           sync.Pool
-	httpWirePool     sync.Pool
+	*httpRules
+	wsPool    sync.Pool
+	batchPool sync.Pool
 }
 
 type embedWorkspace struct {
@@ -1269,11 +1259,6 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		panic(fmt.Sprintf("secvec: Teddy-M3 SIMD invariant violated: expected 0 always-on patterns, got %d (ids=%v)", info.NumAlwaysOn, badIDs))
 	}
 
-	respProg, respSlots := compileHTTPRespProgram()
-	httpPathProg, pathFlags := compileHTTPPathProgram()
-	httpUAProg, uaFlags := compileHTTPUAProgram()
-	httpWireProg, httpWireFlags := compileHTTPWireProgram()
-
 	return &payloadRulesEngine{
 		prog:             prog,
 		identReject3Gram: gc.identReject3Gram,
@@ -1283,14 +1268,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		regs:             spec.regs,
 		subs:             spec.subs,
 		dfas:             spec.dfas,
-		respProg:         respProg,
-		respSlots:        respSlots,
-		httpPathProg:     httpPathProg,
-		pathFlags:        pathFlags,
-		httpUAProg:       httpUAProg,
-		uaFlags:          uaFlags,
-		httpWireProg:     httpWireProg,
-		httpWireFlags:    httpWireFlags,
+		httpRules:        compileHTTPRules(),
 	}
 }
 
@@ -1812,104 +1790,6 @@ func genreCapLimit(tb []byte) int {
 	return 640
 }
 
-func compileHTTPRespProgram() (*ragel.Program, [4]ragel.SlotID) {
-	b := ragel.NewBuilder()
-	var slots [4]ragel.SlotID
-	slots[0] = b.Slot("resp_stack_sql")
-	slots[1] = b.Slot("resp_secret")
-	slots[2] = b.Slot("resp_dir_list")
-	slots[3] = b.Slot("resp_cmd_echo")
-	b.RuleCount(slots[0], 1, b.Re(`(?:sql syntax|mysql_fetch|ora-[0-9]{4,5}|postgresql query failed|sqlstate\[|sqlite3::|unclosed quotation mark|syntax error at or near|traceback \(most recent call last\)|exception in thread|at java\.|at org\.springframework|referenceerror:|typeerror:|syntaxerror:|fatal error:|stack trace:|panic: runtime error)`, minirehs.FlagCaseless))
-	b.RuleCount(slots[1], 1, b.Re(`(?:-----begin (?:rsa |ec |openssh )?private key|akia[0-9a-z]{8,}|aws_secret_access_key|aws_access_key_id|db_password\s*=|database_url\s*=|redis_password|api_secret|jwt_secret|"private_key"\s*:)`, minirehs.FlagCaseless))
-	b.RuleCount(slots[2], 1, b.Re(`(?:index of /|<title>\s*index of|parent directory</a>|directory listing for /)`, minirehs.FlagCaseless))
-	b.RuleCount(slots[3], 1, b.Re(`(?:uid=[0-9]+|gid=[0-9]+|groups=[0-9]+|root:x:0:0:|daemon:x:|/bin/bash|/sbin/nologin|windows ip configuration|volume serial number|directory of c:\\)`, minirehs.FlagCaseless))
-	prog, err := b.Compile(minirehs.WithMinLiteralLen(3))
-	if err != nil {
-		panic("secvec: failed to compile minirehs/ragel HTTP response rules: " + err.Error())
-	}
-	return prog, slots
-}
-
-func compileHTTPPathProgram() (*ragel.Program, httpPathFlagIDs) {
-	b := ragel.NewBuilder()
-	flags := httpPathFlagIDs{
-		staticExt:    b.Flag("path_static_ext"),
-		authLogin:    b.Flag("path_auth_login"),
-		bulkExport:   b.Flag("path_bulk_export"),
-		upload:       b.Flag("path_upload"),
-		webhookRPC:   b.Flag("path_webhook_rpc"),
-		admin:        b.Flag("path_admin"),
-		debugProbe:   b.Flag("path_debug_probe"),
-		debugMetrics: b.Flag("path_debug_metrics"),
-	}
-	b.OnMatch(ciLitGroupNoGate(b,
-		".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map", ".webp",
-	), func(ctx *ragel.ActionCtx) {
-		if len(ctx.Lookahead(1)) == 0 {
-			ctx.SetFlag(flags.staticExt)
-		}
-	})
-	b.RuleFlag(flags.authLogin, ciLitGroupNoGate(b,
-		"/login", "/signin", "/sign-in", "/oauth", "/sso", "/auth/", "/authenticate", "/token", "/mfa", "/2fa", "/session",
-	))
-	b.RuleFlag(flags.bulkExport, ciLitGroupNoGate(b,
-		"/export", "/backup", "/dump", "/download/all", "/batch-download", ".sql", ".csv", ".tar.gz", ".bak",
-	))
-	b.RuleFlag(flags.upload, ciLitGroupNoGate(b,
-		"/upload", "/avatar", "/import", "/attachment", "/media",
-	))
-	b.RuleFlag(flags.webhookRPC, ciLitGroupNoGate(b,
-		"/webhook", "/callback", "/notify", "/rpc", "/jsonrpc", "/graphql", "/mcp", "/grpc",
-	))
-	b.RuleFlag(flags.admin, ciLitGroupNoGate(b,
-		"/admin", "/manage", "/console", "/internal", "/system", "/settings", "/config",
-		"/role", "/permission", ".php", ".jsp", ".asp", ".aspx", "/cgi-bin",
-	))
-	b.RuleFlag(flags.debugProbe, ciLitGroupNoGate(b,
-		"/.env", "/.git", "/actuator", "/swagger", "/openapi", "/api-docs",
-		"/debug", "/phpinfo", "/server-status", "/pprof", "/heapdump", "/trace",
-	))
-	b.RuleFlag(flags.debugMetrics, ciLitGroupNoGate(b,
-		"/metrics", "/.well-known",
-	))
-	prog, err := b.Compile(minirehs.WithMinLiteralLen(3))
-	if err != nil {
-		panic("secvec: failed to compile minirehs/ragel HTTP path rules: " + err.Error())
-	}
-	return prog, flags
-}
-
-func compileHTTPUAProgram() (*ragel.Program, httpUAFlagIDs) {
-	b := ragel.NewBuilder()
-	flags := httpUAFlagIDs{
-		scannerTool:   b.Flag("ua_scanner"),
-		aiOrCLIAgent:  b.Flag("ua_agent"),
-		sdkClient:     b.Flag("ua_sdk"),
-		mozilla5:      b.Flag("ua_mozilla"),
-		browserEngine: b.Flag("ua_browser_eng"),
-	}
-	b.RuleFlag(flags.scannerTool, ciLitGroupNoGate(b,
-		"sqlmap", "nuclei", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster",
-		"ffuf", "wfuzz", "feroxbuster", "xray", "awvs", "burp", "acunetix", "nessus",
-	))
-	b.RuleFlag(flags.aiOrCLIAgent, ciLitGroupNoGate(b,
-		"claude", "gpt", "agent", "mcp", "langchain", "python-httpx", "python-requests",
-		"aiohttp", "go-http-client", "curl/", "wget/",
-	))
-	b.RuleFlag(flags.sdkClient, ciLitGroupNoGate(b,
-		"okhttp", "axios/", "prometheus/", "kube-probe/",
-	))
-	b.RuleFlag(flags.mozilla5, b.LitI("mozilla/5.0"))
-	b.RuleFlag(flags.browserEngine, ciLitGroupNoGate(b,
-		"applewebkit", "gecko", "chrome/", "firefox/", "safari/", "edg/",
-	))
-	prog, err := b.Compile(minirehs.WithMinLiteralLen(3))
-	if err != nil {
-		panic("secvec: failed to compile minirehs/ragel HTTP UA rules: " + err.Error())
-	}
-	return prog, flags
-}
-
 var (
 	asciiLowerLUT   [256]byte
 	identCharIdxLUT [256]uint8
@@ -1940,21 +1820,6 @@ func init() {
 
 func isHexChar(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
-// scanHTTPResponseSignals scans an HTTP response body in a single Ragel pass,
-// returning match counts for [stackSQL, secretLeak, dirListing, cmdEcho].
-func scanHTTPResponseSignals(body []byte, ws *httpScanScratch) (stackHits, secHits, dirHits, echoHits int) {
-	if len(body) == 0 {
-		return 0, 0, 0, 0
-	}
-	eng := getRulesEngine()
-	sc := ws.scan(eng.respProg, body)
-	stackHits = int(sc.Slot(eng.respSlots[0]))
-	secHits = int(sc.Slot(eng.respSlots[1]))
-	dirHits = int(sc.Slot(eng.respSlots[2]))
-	echoHits = int(sc.Slot(eng.respSlots[3]))
-	return
 }
 
 func hasFoldLitSmall(buf []byte, lowNeedle string) bool {

@@ -1,0 +1,396 @@
+package secvec
+
+import (
+	"math"
+	"math/bits"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// HTTPParamVector is the request-only field embedding. Dimensions 0..87
+// are the exact payload prefix of the corresponding ParamSlot.Vec2x.
+// Dimensions 88..127 have a separate schema. Use ParamSlot.Vec2x for the
+// shipped models, including for flows that also have a response.
+type HTTPParamVector [DimPVec2x]float32
+
+const (
+	DimHTTPParamPresent = 88 + iota
+	DimHTTPParamPath
+	DimHTTPParamQuery
+	DimHTTPParamBody
+	DimHTTPParamHeader
+	DimHTTPParamCookie
+	DimHTTPParamRole           // normalized enum, use Role()
+	DimHTTPParamRoleConfidence // heuristic, not a calibrated probability
+
+	DimHTTPParamShapeFit       // maximum existing data-type purity
+	DimHTTPParamComplete       // intact field/container boundaries, not schema validation
+	DimHTTPParamEncodingFit    // fraction of percent signs accounted for by URL escapes
+	DimHTTPParamDecodeDepth    // saturated at four layers
+	DimHTTPParamTypeStable     // same broad character class after inline decoding
+	DimHTTPParamResidualEscape // percent marker still present after decoding
+	DimHTTPParamDepth          // container depth, saturated at eight
+	DimHTTPParamRoleFit        // value shape appropriate for the role
+
+	DimHTTPParamCount // log-normalized retained field count
+	DimHTTPParamLocationShare
+	DimHTTPParamRepeated // same location, parent and key
+	DimHTTPParamRepeatedTypeConflict
+	DimHTTPParamRelativeRisk // positive excess over mean of other fields
+	DimHTTPParamPeerRisk     // maximum other-field primitive activation
+	DimHTTPParamRouteFit     // role supported by endpoint context
+	DimHTTPParamIncomplete   // field or collection was truncated, sampled or skipped
+
+	DimHTTPParamRisk           // own primitive activation
+	DimHTTPParamFamilyCount    // independent active primitive groups, saturated at four
+	DimHTTPParamTrackAgreement // Jaccard similarity of non-empty raw and decoded categories
+	DimHTTPParamBoundaryIssue
+	DimHTTPParamContainerConflict
+	DimHTTPParamBenignStructure
+	DimHTTPParamRoleRisk // risk evidence specific to the expected value type
+	DimHTTPParamProtocolAnomaly
+	DimHTTPParamSketchStart // eight signed normalized buckets, no field values
+)
+
+// HTTPParamRole is a coarse semantic hint. Roles never suppress a verdict.
+type HTTPParamRole uint8
+
+const (
+	HTTPRoleUnknown HTTPParamRole = iota
+	HTTPRoleIdentifier
+	HTTPRoleNumber
+	HTTPRoleToken
+	HTTPRoleCredential
+	HTTPRoleURL
+	HTTPRoleText
+	HTTPRoleDocument
+	HTTPRoleFile
+	HTTPRoleMetadata
+)
+
+// Role returns the semantic hint encoded in the request-only view.
+func (v *HTTPParamVector) Role() HTTPParamRole {
+	return HTTPParamRole(v[DimHTTPParamRole]*float32(HTTPRoleMetadata) + 0.5)
+}
+
+// DissectHTTPParamsInto produces one request-only vector per returned
+// ParamSlot, in the same order, during a normal HTTP dissection. Both slices
+// are valid until the next workspace use. A nil workspace gives owned results.
+func DissectHTTPParamsInto(rawReq, rawResp []byte, ws *FlowWorkspace) (*FlowDissection, []HTTPParamVector) {
+	if ws == nil {
+		ws = new(FlowWorkspace)
+	}
+	v := &ws.views
+	v.fields = v.fields[:0]
+	v.out = v.out[:0]
+	ws.scratch.batch.views = v
+	fd := DissectHTTPInto(rawReq, rawResp, ws)
+	ws.scratch.batch.views = nil
+	return fd, v.out
+}
+
+// EmbedHTTPParams2x returns owned per-parameter embeddings in dissection order.
+func EmbedHTTPParams2x(rawReq []byte) []HTTPParamVector {
+	_, out := DissectHTTPParamsInto(rawReq, nil, nil)
+	return out
+}
+
+const (
+	httpOpaque uint8 = iota
+	httpForm
+	httpJSON
+	httpRPC
+	httpMultipart
+)
+
+// A bounded stack tracks the structural parent without storing JSON paths
+// or including a leaf value in the route sketch. Use the object offset only
+// for within-request grouping so array items do not look like duplicate keys.
+type jsonScope struct {
+	delimiter byte
+	parent    uint64
+	offset    int
+}
+
+func jsonParent(parent uint64, key []byte, kind byte) uint64 {
+	h := parent ^ 0xcbf29ce484222325
+	for _, c := range key {
+		h = (h ^ uint64(c)) * 0x100000001b3
+	}
+	return (h ^ uint64(kind)) * 0x100000001b3
+}
+
+type httpFieldMeta struct {
+	scope                                 int
+	parent                                uint64
+	depth                                 int
+	container                             uint8
+	truncated, overflow, broken, conflict bool
+	noTrack, unstable, residual           bool
+	invalidEscapes, agreement             float32
+	layers                                uint8
+}
+
+type httpParamViews struct {
+	fields []httpFieldMeta
+	out    []HTTPParamVector
+	groups map[httpGroup]httpGroupStats
+}
+
+type httpGroup struct {
+	scope  int
+	name   string
+	parent uint64
+	loc    ParamLocation
+}
+type httpGroupStats struct {
+	shape              uint8
+	repeated, conflict bool
+}
+
+// Read the statistics while the payload batch still owns the scratch.
+// Never issue an extra scan for the field view. The clean scalar fast paths
+// are identities. A segmented fallback has no single track to compare.
+func (f *httpFieldMeta) capture(sc *ragel.Scratch) {
+	st := &sc.Stats
+	if p := int(st.Freq['%']); p > 0 {
+		f.invalidEscapes = 1 - clamp01(float64(st.URLEncBytes/3)/float64(p))
+	}
+	if !st.HasDecoded {
+		return
+	}
+
+	f.layers = uint8(min(4, max(1, st.NestedLayers)))
+	f.residual = st.NormByteMask['%'>>6]&(uint64(1)<<('%'&63)) != 0
+	f.unstable = charType(st.BytesTotal, st.Digits, st.Alphas, st.Slashes, st.Spaces) != charType(st.NormLen, st.NormDigits, st.NormAlphas, st.NormSlashes, st.NormSpaces)
+	raw, norm := sc.TrackCatHits(ragel.TrackRaw), sc.TrackCatHits(ragel.TrackDecoded)
+	shared, union := 0, 0
+	for i, x := range raw {
+		if x != 0 || norm[i] != 0 {
+			union++
+		}
+		if x != 0 && norm[i] != 0 {
+			shared++
+		}
+	}
+	if union > 0 {
+		f.agreement = float32(shared) / float32(union)
+	}
+}
+
+func charType(n, digits, letters, slashes, spaces int) uint8 {
+	switch {
+	case n == 0:
+		return 0
+	case n == digits:
+		return 1
+	case n == letters+digits:
+		return 2
+	case slashes != 0:
+		return 3
+	case spaces != 0:
+		return 4
+	default:
+		return 5
+	}
+}
+
+func httpBit(ok bool) float32 {
+	if ok {
+		return 1
+	}
+	return 0
+}
+
+func fieldShape(v *PVec2x) (uint8, float32) {
+	var shape uint8
+	var fit float32
+	for i := DimNumericPurity; i <= DimNaturalTextLike; i++ {
+		if v[i] > fit {
+			fit = v[i]
+			shape = uint8(i + 1)
+		}
+	}
+	return shape, fit
+}
+
+func fieldRole(p *ParamSlot, shape uint8, fit float32) (HTTPParamRole, float32) {
+	var key [40]byte
+	if len(p.Name) <= len(key) {
+		for i := 0; i < len(p.Name); i++ {
+			key[i] = asciiLowerLUT[p.Name[i]]
+		}
+		switch string(key[:len(p.Name)]) {
+		case "id", "user_id", "userid", "order_id", "uuid", "sku", "account", "username":
+			return HTTPRoleIdentifier, 1
+		case "page", "limit", "page_size", "offset", "size", "count", "qty", "rows", "price", "amount", "timestamp":
+			return HTTPRoleNumber, 1
+		case "authorization", "proxy-authorization", "token", "access_token", "refresh_token", "session", "sessionid", "sid", "csrf", "csrf_token", "api_key", "x-api-key":
+			return HTTPRoleToken, 1
+		case "password", "passwd", "pass", "pwd", "client_secret", "otp", "totp":
+			return HTTPRoleCredential, 1
+		case "_uri_path", "url", "uri", "href", "link", "redirect", "redirect_uri", "return_url", "next", "referer", "origin", "path", "target", "callback":
+			return HTTPRoleURL, 1
+		case "q", "query", "keyword", "search", "text", "comment", "message", "description", "title":
+			return HTTPRoleText, 1
+		case "json", "payload", "document", "xml":
+			return HTTPRoleDocument, 1
+		case "file", "filename", "upload", "attachment":
+			return HTTPRoleFile, 1
+		}
+	}
+	if p.Location == LocHeader {
+		return HTTPRoleMetadata, 0.8
+	}
+	if p.Location == LocCookie {
+		return HTTPRoleMetadata, 0.6
+	}
+	if p.Location == LocPath {
+		return HTTPRoleIdentifier, 0.75
+	}
+	if fit < 0.65 {
+		return HTTPRoleUnknown, 0
+	}
+	roles := [8]HTTPParamRole{0, HTTPRoleNumber, HTTPRoleIdentifier, HTTPRoleToken, HTTPRoleToken, HTTPRoleDocument, HTTPRoleURL, HTTPRoleText}
+	return roles[shape], fit * 0.5
+}
+
+func roleEvidence(role HTTPParamRole, v *PVec2x, hb *[40]float32) (fit, route, risk float32) {
+	switch role {
+	case HTTPRoleCredential, HTTPRoleToken:
+		fit = max(v[DimHashLike], v[DimB64JWTLike], v[DimAlphaIdentPurity], v[DimNumericPurity])
+		route = hb[Dim2xHTTPIsAuthLogin-88]
+		risk = v[Dim2xSubAuthJWTTamper]
+	case HTTPRoleURL:
+		fit = max(v[DimURIPathLike], v[Dim2xSuppressSafeURI])
+		route = hb[Dim2xHTTPIsWebhookRPC-88]
+		risk = max(v[Dim2xSubURLAuthorityRisk], v[Dim2xSubOpenRedirect], v[DimPrimPathTraversal])
+	case HTTPRoleDocument:
+		fit = max(v[DimStructuredLike], v[Dim2xSuppressCleanStruct])
+		route = hb[Dim2xHTTPIsWebhookRPC-88]
+		risk = max(v[DimPrimDeserMagic], v[Dim2xFormatProtoAnomaly], v[DimPrimXXEEntity])
+	case HTTPRoleFile:
+		fit = max(v[DimURIPathLike], v[DimAlphaIdentPurity])
+		route = hb[Dim2xHTTPIsUpload-88]
+		risk = max(v[DimPrimPathTraversal], v[DimPrimSensitivePath])
+	case HTTPRoleText:
+		fit = max(v[DimNaturalTextLike], v[DimAlphaIdentPurity], v[Dim2xSuppressProse])
+		risk = max(v[Dim2xSubXSSBreakout], v[Dim2xSubXSSDOMSink])
+	case HTTPRoleMetadata:
+		fit = max(v[DimB64JWTLike], v[DimHashLike], v[DimAlphaIdentPurity], v[DimNumericPurity], v[Dim2xSuppressCleanStruct])
+		risk = v[Dim2xSubCRLFHeaderSplit]
+	case HTTPRoleNumber, HTTPRoleIdentifier:
+		fit = v[DimNumericPurity]
+		if role == HTTPRoleIdentifier {
+			fit = max(fit, v[DimAlphaIdentPurity], v[DimHashLike])
+		}
+		route = hb[Dim2xHTTPIsBulkExport-88]
+		risk = max(v[DimPrimTautology], v[Dim2xSubSQLiUnionStack], v[Dim2xSubSQLiTimeError])
+	}
+	return
+}
+
+// Count distinct families, grouping related primary primitives together.
+func fieldFamilies(v *PVec2x) float32 {
+	families := [16]uint8{0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10}
+	var mask uint16
+	for i, f := range families {
+		if v[DimPrimSQLDML+i] > 0 {
+			mask |= 1 << f
+		}
+	}
+	return float32(min(4, bits.OnesCount16(mask))) / 4
+}
+
+func (w *httpParamViews) build(fd *FlowDissection, hb *[40]float32, batch *httpParamBatch) {
+	stats := &batch.stats
+	n := len(fd.Params)
+	if n == 0 {
+		return
+	}
+	if cap(w.out) < n {
+		w.out = make([]HTTPParamVector, n)
+	} else {
+		w.out = w.out[:n]
+	}
+	if w.groups == nil {
+		w.groups = make(map[httpGroup]httpGroupStats, n)
+	}
+	var counts [5]int
+	var first, second float32
+	var sum float64
+	var route httpTokenSketch
+	route.addPrefixStr("R:", fd.EndpointTemplate)
+	for i := range fd.Params {
+		p, m, out := &fd.Params[i], &w.fields[i], &w.out[i]
+		v := &p.Vec2x
+		copy(out[:88], v[:88])
+		clear(out[88:])
+		loc := locationIndex(p.Location)
+		counts[loc]++
+		out[DimHTTPParamPresent] = 1
+		out[DimHTTPParamPath+loc] = 1
+		shape, fit := fieldShape(v)
+		group := httpGroup{m.scope, p.Name, m.parent, p.Location}
+		g, seen := w.groups[group]
+		g.conflict = g.conflict || (seen && shape != g.shape)
+		g.shape, g.repeated = shape, seen
+		w.groups[group] = g
+		role, confidence := fieldRole(p, shape, fit)
+		out[DimHTTPParamRole] = float32(role) / float32(HTTPRoleMetadata)
+		out[DimHTTPParamRoleConfidence] = confidence
+		out[DimHTTPParamShapeFit] = fit
+		out[DimHTTPParamComplete] = httpBit(!m.truncated && !m.broken)
+		if !m.noTrack {
+			out[DimHTTPParamEncodingFit] = 1 - m.invalidEscapes
+			out[DimHTTPParamTypeStable] = httpBit(!m.unstable)
+			out[DimHTTPParamDecodeDepth] = float32(m.layers) / 4
+			out[DimHTTPParamResidualEscape] = httpBit(m.residual)
+			out[DimHTTPParamTrackAgreement] = m.agreement
+		}
+		out[DimHTTPParamDepth] = float32(min(m.depth, 8)) / 8
+		out[DimHTTPParamRoleFit], out[DimHTTPParamRouteFit], out[DimHTTPParamRoleRisk] = roleEvidence(role, v, hb)
+		out[DimHTTPParamIncomplete] = httpBit(m.truncated || m.overflow || m.noTrack || m.broken || batch.budget[loc].partial || (p.Location == LocCookie && stats.FilteredCookies > 0) || (p.Location == LocBody && stats.Incomplete))
+		risk := maxParamSlotAttack(v)
+		out[DimHTTPParamRisk] = risk
+		sum += float64(risk)
+		if risk >= first {
+			second = first
+			first = risk
+		} else if risk > second {
+			second = risk
+		}
+		out[DimHTTPParamFamilyCount] = fieldFamilies(v)
+		out[DimHTTPParamBoundaryIssue] = max(httpBit(m.broken), v[DimQuoteImbalance], v[Dim2xSubCRLFHeaderSplit])
+		out[DimHTTPParamContainerConflict] = httpBit(m.conflict)
+		out[DimHTTPParamBenignStructure] = max(v[Dim2xSuppressCleanStruct], v[Dim2xSuppressSafeURI], v[Dim2xSuppressProse], v[Dim2xSuppressArticleHTML])
+		out[DimHTTPParamProtocolAnomaly] = hb[Dim2xHTTPWAFBypassHdr-88]
+		sketch := route
+		sketch.addPrefixStr("K:", p.Name)
+		if m.parent != 0 {
+			sketch.recordHash(m.parent)
+		}
+		sketch.recordHash(0x100 + uint64(loc))
+		sketch.recordHash(0x200 + uint64(role))
+		sketch.recordHash(0x300 + uint64(m.container))
+		sketch.finish(out[DimHTTPParamSketchStart:])
+	}
+	count := clamp01(math.Log1p(float64(n)) / math.Log1p(256))
+	for i := range fd.Params {
+		p, out := &fd.Params[i], &w.out[i]
+		out[DimHTTPParamCount] = count
+		out[DimHTTPParamLocationShare] = float32(counts[locationIndex(p.Location)]) / float32(n)
+		g := w.groups[httpGroup{w.fields[i].scope, p.Name, w.fields[i].parent, p.Location}]
+		out[DimHTTPParamRepeated] = httpBit(g.repeated)
+		out[DimHTTPParamRepeatedTypeConflict] = httpBit(g.conflict)
+		risk := out[DimHTTPParamRisk]
+		if n > 1 {
+			out[DimHTTPParamRelativeRisk] = clamp01(float64(risk) - (sum-float64(risk))/float64(n-1))
+			out[DimHTTPParamPeerRisk] = first
+			if risk == first {
+				out[DimHTTPParamPeerRisk] = second
+			}
+		}
+	}
+	clear(w.groups)
+}

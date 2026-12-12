@@ -119,10 +119,10 @@ func EmbedPayload2xBatch(inputs [][]byte, out []PVec2x) []PVec2x {
 // amortizing CGO runtime transitions via 8-way ScanStreamBatch while guaranteeing bit-exact identity
 // with EmbedPayloadWithProfile(inputs[i], profile) across all payload sizes and shapes.
 func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile, out []PVec2x) []PVec2x {
-	return embedPayload2xBatch(inputs, profile, out, nil)
+	return embedPayload2xBatch(inputs, profile, out, nil, nil)
 }
 
-func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec2x, owned *embedBatchWorkspace) []PVec2x {
+func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec2x, owned *embedBatchWorkspace, httpBatch *httpParamBatch) []PVec2x {
 	n := len(inputs)
 	if n == 0 {
 		if out == nil {
@@ -158,6 +158,10 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 		if cnt == 0 {
 			return
 		}
+		if httpBatch != nil {
+			httpBatch.stats.PayloadBatches++
+			httpBatch.stats.BatchedFields += cnt
+		}
 		if bws == nil {
 			bws = eng.acquireBatchWorkspace(cnt)
 		} else {
@@ -177,6 +181,9 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 		_ = eng.prog.ScanStreamBatch(chunkData, 0, opts, bws.scPtrs[:cnt])
 		for k := 0; k < cnt; k++ {
 			ws := bws.ws[k]
+			if httpBatch != nil && httpBatch.views != nil {
+				httpBatch.views.fields[chunkItems[k].idx].capture(ws.sc)
+			}
 			raw := chunkData[k]
 			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 			var sum segmentSummary
@@ -193,6 +200,10 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 
 	for i := 0; i < n; i++ {
 		raw := inputs[i]
+		if httpBatch != nil {
+			httpBatch.stats.InputFields++
+			httpBatch.stats.PayloadBytes += len(raw)
+		}
 		if len(raw) == 0 {
 			dst[i] = PVec2x{}
 			continue
@@ -238,6 +249,12 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 					}
 				}
 				continue
+			}
+		}
+		if httpBatch != nil {
+			httpBatch.stats.ScalarFields++
+			if httpBatch.views != nil {
+				httpBatch.views.fields[i].noTrack = true
 			}
 		}
 		dst[i] = EmbedPayloadWithProfile(raw, profile)

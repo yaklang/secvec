@@ -907,6 +907,24 @@ func BenchmarkDissectHTTPFlow2x128ZeroAlloc(b *testing.B) {
 	}
 }
 
+func BenchmarkDissectHTTPParamsInto(b *testing.B) {
+	req, resp := benchmarkHTTPFlow()
+	ws := new(secvec.FlowWorkspace)
+	secvec.DissectHTTPParamsInto(req, resp, ws)
+	b.SetBytes(int64(len(req) + len(resp)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		secvec.DissectHTTPParamsInto(req, resp, ws)
+	}
+	b.StopTimer()
+	st := ws.ScanStats()
+	b.ReportMetric(float64(st.ProtocolCalls), "protocol-calls/op")
+	b.ReportMetric(float64(st.ProtocolBytes), "protocol-bytes/op")
+	b.ReportMetric(float64(st.PayloadBatches), "payload-batches/op")
+	b.ReportMetric(float64(st.PayloadBytes), "payload-bytes/op")
+}
+
 func TestHTTPWorkspaceReuse(t *testing.T) {
 	req, resp := benchmarkHTTPFlow()
 	ws := &secvec.FlowWorkspace{Meta: secvec.FlowMeta{LatencyMs: 1500}}

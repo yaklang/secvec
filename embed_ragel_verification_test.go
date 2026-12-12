@@ -189,35 +189,24 @@ func hashFloat32SliceBits(h interface{ Write([]byte) (int, error) }, vec []float
 func withPureGoRagelEngine(eng *payloadRulesEngine, fn func()) {
 	origProg := eng.prog
 	origResp := eng.respProg
-	origPath := eng.httpPathProg
-	origUA := eng.httpUAProg
+	origRequest := eng.requestProg
 	origWire := eng.httpWireProg
 
 	// Drain sync.Pools before and after swapping Program views so cached Scratches
 	// bind cleanly to the active Program view.
 	eng.wsPool = sync.Pool{}
-	eng.respPool = sync.Pool{}
-	eng.pathPool = sync.Pool{}
-	eng.uaPool = sync.Pool{}
-	eng.httpWirePool = sync.Pool{}
 
 	eng.prog = origProg.PureGoView()
 	eng.respProg = origResp.PureGoView()
-	eng.httpPathProg = origPath.PureGoView()
-	eng.httpUAProg = origUA.PureGoView()
+	eng.requestProg = origRequest.PureGoView()
 	eng.httpWireProg = origWire.PureGoView()
 
 	defer func() {
 		eng.prog = origProg
 		eng.respProg = origResp
-		eng.httpPathProg = origPath
-		eng.httpUAProg = origUA
+		eng.requestProg = origRequest
 		eng.httpWireProg = origWire
 		eng.wsPool = sync.Pool{}
-		eng.respPool = sync.Pool{}
-		eng.pathPool = sync.Pool{}
-		eng.uaPool = sync.Pool{}
-		eng.httpWirePool = sync.Pool{}
 	}()
 
 	fn()
@@ -241,8 +230,7 @@ func TestEmbedRagelEngineInvariants(t *testing.T) {
 		for name, p := range map[string]*ragel.Program{
 			"prog":         eng.prog,
 			"respProg":     eng.respProg,
-			"httpPathProg": eng.httpPathProg,
-			"httpUAProg":   eng.httpUAProg,
+			"requestProg":  eng.requestProg,
 			"httpWireProg": eng.httpWireProg,
 		} {
 			if !p.HasC99Kernel() {

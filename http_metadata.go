@@ -37,8 +37,8 @@ type httpMetadata struct {
 }
 
 func (m *httpMetadata) matches(p *ParamSlot, label string, fd *FlowDissection, rawReq []byte) bool {
-	// Bound work on the alert path. Overflow slots can contain a truncated
-	// prefix of the bytes that produced the vector.
+	// Limit metadata matching to complete fields, excluding synthetic
+	// payloads and legacy aggregate slots.
 	if p.Name == "_overflow" || p.Name == "_body" || p.Name == "_raw" || len(p.Name) > 128 ||
 		len(p.Value) == 0 || len(p.Value) > 1024 {
 		return false
@@ -158,8 +158,13 @@ func isMetadataKey(name string, loc ParamLocation) bool {
 		return false
 	}
 	allowOrg := loc == LocCookie
+	var window uint64
 	for i := 0; i < len(name); i++ {
 		c := name[i]
+		window = window<<8 | uint64(asciiLowerLUT[c])
+		if keyWindowHit(window) {
+			return false
+		}
 		if isASCIIAlphaByte(c) || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' {
 			continue
 		}
@@ -170,11 +175,7 @@ func isMetadataKey(name string, loc ParamLocation) bool {
 		}
 		return false
 	}
-	eng := getRulesEngine()
-	sc := eng.scanHTTPWireFlags([]byte(name))
-	suspicious := sc.HasFlag(eng.httpWireFlags.sqlKeyOrDotDot)
-	eng.releaseHTTPWireScratch(sc)
-	return !suspicious
+	return true
 }
 
 func isMetricCookie(value string) bool {

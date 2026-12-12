@@ -515,7 +515,7 @@ func parseMIMEParamValue(hdr []byte, key string) []byte {
 	return nil
 }
 
-func isPureBinaryMediaWithoutPolyglot(partBody []byte, partCT []byte) bool {
+func (pb *httpParamBatch) isPureBinaryMediaWithoutPolyglot(partBody []byte, partCT []byte) bool {
 	if len(partBody) < 8 {
 		return false
 	}
@@ -541,24 +541,21 @@ func isPureBinaryMediaWithoutPolyglot(partBody []byte, partCT []byte) bool {
 	if len(head) > 4096 {
 		head = head[:4096]
 	}
-	if hasPolyglotScriptMarker(head) {
+	if pb.hasPolyglotScriptMarker(head) {
 		return false
 	}
 	if len(partBody) > 4096 {
 		tail := partBody[len(partBody)-minInt(512, len(partBody)-4096):]
-		if hasPolyglotScriptMarker(tail) {
+		if pb.hasPolyglotScriptMarker(tail) {
 			return false
 		}
 	}
 	return true
 }
 
-func hasPolyglotScriptMarker(b []byte) bool {
+func (pb *httpParamBatch) hasPolyglotScriptMarker(b []byte) bool {
 	eng := getRulesEngine()
-	sc := eng.scanHTTPWireFlags(b)
-	hit := sc.HasFlag(eng.httpWireFlags.polyglotMagic)
-	eng.releaseHTTPWireScratch(sc)
-	return hit
+	return pb.wire.scan(eng.httpWireProg, b, &pb.stats).HasFlag(eng.httpWireFlags.polyglotMagic)
 }
 
 func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (int, bool) {
@@ -588,6 +585,7 @@ func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch,
 		var part []byte
 		if nextIdx < 0 {
 			part = rem
+			pb.stats.Incomplete = true
 			rem = nil
 		} else {
 			part = rem[:nextIdx]
@@ -646,6 +644,9 @@ func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch,
 		}
 
 		if len(pBody) == 0 || added >= limit {
+			if len(pBody) > 0 {
+				pb.stats.Incomplete = true
+			}
 			continue
 		}
 		if len(partCTE) > 0 && containsMIMEFoldASCII(partCTE, "base64") {
@@ -660,7 +661,7 @@ func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch,
 				pBody = decBuf[:nDec]
 			}
 		}
-		if isPureBinaryMediaWithoutPolyglot(pBody, partCT) {
+		if pb.isPureBinaryMediaWithoutPolyglot(pBody, partCT) {
 			continue
 		}
 		pTrim := trimASCIISpaceBytes(pBody)
@@ -674,10 +675,14 @@ func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch,
 		}
 		sliceForEmbed := pBody
 		if len(sliceForEmbed) > maxDeobfuscatedHTTPBodyBytes {
+			pb.stats.Incomplete = true
 			sliceForEmbed = sliceForEmbed[:maxDeobfuscatedHTTPBodyBytes]
 		}
 		pb.addBytes(LocBody, nameStr, string(sliceForEmbed[:minInt(len(sliceForEmbed), 512)]), sliceForEmbed)
 		added++
+	}
+	if len(rem) > 0 && !bytes.HasPrefix(rem, []byte("--")) {
+		pb.stats.Incomplete = true
 	}
 	return added, partsParsed > 0
 }
@@ -752,6 +757,9 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 	if frames == 0 && (strings.Contains(contentType, "protobuf") || strings.Contains(contentType, "proto")) {
 		c := extractProtobufStrings2x(raw, 0, pb, limit)
 		return c, c > 0
+	}
+	if frames > 0 && len(rem) > 0 {
+		pb.stats.Incomplete = true
 	}
 	return added, frames > 0
 }
