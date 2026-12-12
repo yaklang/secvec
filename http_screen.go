@@ -29,6 +29,7 @@ const (
 	HTTPResolvedTitle
 	HTTPResolvedInertLink
 	HTTPResolvedReportQuery
+	HTTPResolvedMetadata
 )
 
 var (

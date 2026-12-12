@@ -125,7 +125,7 @@ func (m *HTTPMultiModel) InspectValuesInto(raw []byte, cfg HTTPMultiConfig, prof
 
 type httpValueSlot struct {
 	tracks                                                  httpReviewTracks
-	resolution                                              HTTPResolution
+	resolution, verified                                    HTTPResolution
 	sqlEvidence, passive                                    bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
@@ -192,11 +192,8 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 			dst.captureReviewTracks(sc, e)
 		}
 		if w.context.screen {
-			if x[DimPrimSQLDML] >= minHTTPValueRisk && reportQueryField(f, meta, sc, e, v) {
-				dst.resolution = HTTPResolvedReportQuery
-			} else {
-				dst.context(f, meta, sc, e.ids.xssPseudoProto, e.flags.quotedMutation)
-			}
+			dst.verified = w.verifyStructure(index, meta, sc, v)
+			dst.context(f, meta, sc, e.ids.xssPseudoProto, e.flags.quotedMutation)
 		}
 	}
 }

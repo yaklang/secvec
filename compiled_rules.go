@@ -86,6 +86,8 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
+	scalarArray         ragel.FlagID
+	versionTag          ragel.FlagID
 	javaSerMagic        ragel.FlagID
 	minJSSQLBlock       ragel.FlagID
 	hasEncNewline       ragel.FlagID

@@ -215,3 +215,135 @@ func jsonFragmentEnd(b []byte, start int) int {
 	}
 	return len(b)
 }
+
+// A schema declaration is local to an object and its children. A declaration in a
+// sibling, an unrelated URL, and repeated keys cannot neutralize a
+// class name. Keep both the raw name and value in the candidate set.
+const (
+	jsonTypeKey uint8 = 1 << iota
+	jsonContextKey
+	jsonKeyRepeated
+)
+
+func (s *jsonScope) metadataKey(k []byte) {
+	var mask uint8
+	switch string(k) {
+	case "@type":
+		mask = jsonTypeKey
+	case "@context":
+		mask = jsonContextKey
+	default:
+		return
+	}
+	if s.linkedKeys&mask != 0 {
+		s.linkedKeys |= jsonKeyRepeated
+	}
+	s.linkedKeys |= mask
+}
+
+// Recognize only the root of a dotted HTTP(S) origin in an explicit
+// @context string. This is syntax evidence for the type name only. Never
+// fetch or trust the remote vocabulary. The URL is scanned independently.
+func simpleJSONContext(v []byte) bool {
+	if len(v) < 10 || len(v) > 262 {
+		return false
+	}
+	switch {
+	case string(v[:8]) == "https://":
+		v = v[8:]
+	case string(v[:7]) == "http://":
+		v = v[7:]
+	default:
+		return false
+	}
+	if v[len(v)-1] == '/' {
+		v = v[:len(v)-1]
+	}
+	if len(v) > 253 {
+		return false
+	}
+	part, dots := 0, 0
+	letters := true
+	for i, c := range v {
+		if c == '.' {
+			if part == 0 || v[i-1] == '-' {
+				return false
+			}
+			part = 0
+			dots++
+			letters = true
+			continue
+		}
+		if !isASCIIAlphaByte(c) {
+			if !jsonDigit(c) && (c != '-' || part == 0) {
+				return false
+			}
+			letters = false
+		}
+		part++
+		if part > 63 {
+			return false
+		}
+	}
+	return dots > 0 && letters && part >= 2
+}
+
+func (s *jsonScope) metadataValue(b *httpParamBatch, k, v []byte) {
+	switch string(k) {
+	case "@context":
+		s.schema = simpleJSONContext(v)
+	case "@type":
+		n := len(b.slots)
+		if n > 0 && b.slots[n-1].name == "@type" && b.views.fields[n-1].component == httpNameOnly && b.views.fields[n-1].scope == s.offset+1 {
+			s.typeSlot = n
+		}
+	}
+}
+
+// Unresolved names propagate up to the nearest explicit context, never
+// sideways to another object. Each field index enters and leaves this
+// stack once. Arrays, later declarations and nested overrides are local
+// to this document. Unknown contexts are boundaries as well.
+func (s *jsonScope) finishMetadata(b *httpParamBatch, root bool) {
+	if s.linkedKeys&jsonKeyRepeated == 0 && s.typeSlot > 0 {
+		i := s.typeSlot - 1
+		if b.localTypeLabel(i, &b.views.fields[i]) {
+			b.jsonTypes = append(b.jsonTypes, i)
+		}
+	}
+	if s.linkedKeys&jsonContextKey == 0 && !root {
+		return
+	}
+	if s.schema && s.linkedKeys&jsonKeyRepeated == 0 {
+		for _, i := range b.jsonTypes[s.typeStart:] {
+			b.views.fields[i].identifier = true
+			b.regions.inlineName = true
+		}
+	}
+	b.jsonTypes = b.jsonTypes[:s.typeStart]
+}
+
+// A synthetic type-key lane contains only the key, never its value.
+// Require the adjacent scalar in this exact object. Class paths, URLs,
+// escape sequences, bracketed types and encoded names cannot qualify.
+func (b *httpParamBatch) localTypeLabel(index int, m *httpFieldMeta) bool {
+	if index+1 >= len(b.views.fields) {
+		return false
+	}
+	next := &b.views.fields[index+1]
+	field := b.slots[index+1]
+	if next.container != httpJSON || next.component != httpValueOnly || next.scope != m.scope || next.parent != m.parent ||
+		next.depth != m.depth || next.conflict || next.truncated || next.broken || field.name != "@type" {
+		return false
+	}
+	name := field.value
+	if len(name) < 2 || len(name) > 63 || !isASCIIAlphaByte(name[0]) {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if b := name[i]; !isASCIIAlphaByte(b) && !jsonDigit(b) && b != '_' && b != '-' {
+			return false
+		}
+	}
+	return name != "true" && name != "false" && name != "null"
+}

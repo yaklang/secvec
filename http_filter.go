@@ -173,6 +173,15 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	if out.Alert && (c.flags != 0 || r.Vector[117] > 0 || r.Regions.MaxDeselected >= minHTTPValueRank) {
 		return out, nil
 	}
+	// All N candidates contribute to the required count. If the default
+	// confirmation would keep a field, a weak title or sibling cannot
+	// excuse it. Only an exact explanation for every cue can do so.
+	if screen && out.Alert && !out.Incomplete && !c.conflict && !w.values.blockPass && c.cues > 0 {
+		if why := w.verifiedResolution(&r.Regions, c.cues); why != 0 {
+			out.Alert, out.Resolution, out.Attribution = false, why, HTTPAttribution{}
+			return out, nil
+		}
+	}
 	// The request model can combine unrelated weak activations
 	// across a large field population. Resolve each candidate separately.
 	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
@@ -194,11 +203,6 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			if screen && slot.resolution != 0 {
 				resolved |= slot.resolution
 				nresolved++
-			}
-			// A standalone query can explain its own SQL chains, but
-			// never another cue, an incomplete scan or a policy signal.
-			if screen && slot.resolution == HTTPResolvedReportQuery && c.cues == 1 && !out.Incomplete && !c.conflict && c.flags == 0 && !w.values.blockPass {
-				continue
 			}
 			keep, test := f.confirmation(slot, high)
 			if screen && slot.passive && c.page {

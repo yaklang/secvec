@@ -20,6 +20,7 @@ type httpParamRef struct {
 
 type httpParamBatch struct {
 	identifiers []httpIdentifier
+	jsonTypes   []int
 	// An optional region consumer takes the framed spans before legacy
 	// overflow selection and pooling. Its own budgets apply across locations.
 	regions             *httpRegionBudget
@@ -100,10 +101,10 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 }
 
 type httpRegionBudget struct {
-	screen, reportFramed, contentDecoded bool
-	activeUpload, uploadMarkup           bool
-	rpc                                  rpcFormat
-	grpcCoding, connectCoding            rpcCoding
+	screen, reportFramed, contentDecoded, inlineName bool
+	activeUpload, uploadMarkup                       bool
+	rpc                                              rpcFormat
+	grpcCoding, connectCoding                        rpcCoding
 	// Length of the actual final path component and its one-based
 	// field ordinal if the normalizer admitted it as a dynamic value.
 	pathLeaf, pathField       int
@@ -1844,6 +1845,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	outer := pb.current
 	pb.current.container = httpJSON
 	slotStart, overflowStart := len(pb.slots), len(pb.overflow)
+	pb.jsonTypes = pb.jsonTypes[:0]
 	var stack [32]jsonScope
 	jsonLDKnown, jsonLD := pb.jsonLDKnown, pb.jsonLD
 	if outer.container == httpMultipart || outer.container == httpRPC {
@@ -1939,7 +1941,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			}
 			if depth < len(stack) {
 				scope := &stack[depth]
-				*scope = jsonScope{delimiter: c, offset: i}
+				*scope = jsonScope{delimiter: c, offset: i, typeStart: len(pb.jsonTypes)}
 				if pb.views != nil {
 					scope.parent = jsonParent(pb.current.parent, pendingKey, c)
 					pb.current.parent = scope.parent
@@ -1959,6 +1961,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		case '}', ']':
 			if strict {
 				grammar.close(c)
+				if depth > 0 && depth <= len(stack) && !grammar.bad && (stack[depth-1].linkedKeys != 0 || depth == 1) {
+					stack[depth-1].finishMetadata(pb, depth == 1)
+				}
 			}
 			if report {
 				report = last == 'v'
@@ -2041,6 +2046,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			if j < n && b[j] == ':' {
 				if strict {
 					grammar.key()
+					if depth > 0 && depth <= len(stack) && len(strBytes) > 0 && strBytes[0] == '@' {
+						stack[depth-1].metadataKey(strBytes)
+					}
 				}
 				i = j
 				lastKeyBytes = strBytes
@@ -2064,7 +2072,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						continue
 					}
 					keyStr := resolveLastKey("")
-					if keyStr == "@type" {
+					if !strict && keyStr == "@type" {
 						// In JSON-LD (@context + schema.org/w3.org), "@type":"Product"/"WebSite" is benign;
 						// only emit "@type": as a standalone gadget cue when it is not a JSON-LD object
 						// or when the value itself looks like a class/gadget path (handled on value visit).
@@ -2095,6 +2103,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			} else {
 				if strict {
 					grammar.value('v')
+					if depth > 0 && depth <= len(stack) && len(pendingKey) > 0 && pendingKey[0] == '@' && pb.views != nil {
+						stack[depth-1].metadataValue(pb, pendingKey, strBytes)
+					}
 				}
 				pendingKey = nil
 				if pb.views != nil && depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '[' {

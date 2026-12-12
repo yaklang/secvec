@@ -107,9 +107,13 @@ const (
 // or including a leaf value in the route sketch. Use the object offset only
 // for within-request grouping so array items do not look like duplicate keys.
 type jsonScope struct {
-	delimiter byte
-	parent    uint64
-	offset    int
+	typeStart  int
+	linkedKeys uint8
+	schema     bool
+	typeSlot   int
+	delimiter  byte
+	parent     uint64
+	offset     int
 }
 
 func jsonParent(parent uint64, key []byte, kind byte) uint64 {

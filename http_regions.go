@@ -185,7 +185,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.context.active {
 		w.context.begin(&fd, b)
 	}
-	names := len(b.identifiers) > 0
+	names := len(b.identifiers) > 0 || w.budget.inlineName
 	if names {
 		// Retain one representative key if the caller requests a
 		// minimum and the primary selection leaves room. Further
@@ -341,7 +341,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	meta.capture(sc)
 	// A low-rank field may never own a slot. Preserve anomalous bytes
 	// from every lane before top-K selection can discard their evidence.
-	if w.values.reviewing && !w.values.blockPass {
+	if w.context.screen && !w.values.blockPass {
 		st := &sc.Stats
 		w.values.blockPass = st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			(st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0))
@@ -370,7 +370,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		window = st.SyntaxWindow
 	}
 	f := w.frame.batch.slots[index]
-	if st != nil && w.context.screen {
+	if st != nil && w.context.screen && !w.views.fields[index].identifier {
 		if w.context.evidence.Kind == 0 {
 			w.captureBehavior(index, w.embed.sc, v)
 		}
@@ -391,8 +391,8 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	var score float32
 	if m := &w.views.fields[index]; m.identifier {
 		// Do not count a name as another value, a duplicate parameter
-		// or an independent vote from the value model. Keep its vector
-		// and any direct behavior. A bare type identifier is weaker than
+		// or an independent vote from the value model. A dotted label
+		// alone cannot be a callback. A bare identifier is weaker than
 		// the normal expansion threshold.
 		w.totals.identifiers++
 		w.totals.identifierBytes += len(f.value)

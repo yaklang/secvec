@@ -275,6 +275,9 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 
 func (m *docContextModule) Register(b *ragel.Builder) {
 	m.reportQueries(b)
+	m.scalarArrays(b)
+	m.spec.flags.versionTag = b.Flag("script_version")
+	b.RuleFlag(m.spec.flags.versionTag, reAtom(b, `javascript:[0-9]{1,6}(?:\.[0-9]{1,6}){2,3}$`))
 	f := &m.spec.flags
 	subs := &m.spec.subs
 	dfas := &m.spec.dfas
