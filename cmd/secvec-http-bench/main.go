@@ -6,7 +6,8 @@ package main
 
 import (
 	"bufio"
-	"encoding/binary"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -18,9 +19,11 @@ import (
 	"time"
 
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/internal/offline"
 )
 
 type row struct {
+	ID      uint32
 	Request []byte
 	Label   string
 }
@@ -29,13 +32,16 @@ const maxRequest = 16 << 20
 
 // load separates decoding and file I/O from inference. A limit is a hard
 // error, since silently benchmarking a prefix would change the traffic mix.
-func load(src io.Reader, format string, budget int64) ([]row, error) {
+func load(src io.Reader, format string, budget int64, maxBytes int) ([]row, error) {
+	if maxBytes <= 0 || maxBytes > int(^uint(0)>>1)/2 {
+		return nil, errors.New("invalid request byte limit")
+	}
 	var data []row
 	var next func(*row) error
 	switch format {
 	case "jsonl":
 		sc := bufio.NewScanner(src)
-		sc.Buffer(nil, 2*maxRequest)
+		sc.Buffer(nil, 2*maxBytes)
 		next = func(r *row) error {
 			if !sc.Scan() {
 				if err := sc.Err(); err != nil {
@@ -43,6 +49,7 @@ func load(src io.Reader, format string, budget int64) ([]row, error) {
 				}
 				return io.EOF
 			}
+			r.ID = uint32(len(data))
 			if err := json.Unmarshal(sc.Bytes(), r); err != nil {
 				return errors.New("invalid JSON or base64")
 			}
@@ -51,22 +58,11 @@ func load(src io.Reader, format string, budget int64) ([]row, error) {
 	case "framed":
 		br := bufio.NewReaderSize(src, 64<<10)
 		next = func(r *row) error {
-			var header [9]byte
-			if _, e := io.ReadFull(br, header[:]); e != nil {
-				return e
+			f, err := offline.ReadFrame(br, min(int64(maxBytes), budget), nil)
+			if err != nil {
+				return err
 			}
-			if header[4] > 1 {
-				return errors.New("invalid label")
-			}
-			r.Label = [2]string{"benign", "attack"}[header[4]]
-			size := int64(binary.BigEndian.Uint32(header[5:]))
-			if size > maxRequest || size > budget {
-				return errors.New("request or dataset exceeds byte limit")
-			}
-			r.Request = make([]byte, size)
-			if _, e := io.ReadFull(br, r.Request); e != nil {
-				return io.ErrUnexpectedEOF
-			}
+			r.ID, r.Label, r.Request = f.ID, [2]string{"benign", "attack"}[f.Label], f.Raw
 			return nil
 		}
 	default:
@@ -81,7 +77,7 @@ func load(src io.Reader, format string, budget int64) ([]row, error) {
 		if err != nil {
 			return nil, fmt.Errorf("record %d: %w", i, err)
 		}
-		if len(r.Request) == 0 || len(r.Request) > maxRequest || int64(len(r.Request)) > budget {
+		if len(r.Request) == 0 || len(r.Request) > maxBytes || int64(len(r.Request)) > budget {
 			return nil, fmt.Errorf("record %d: empty or over byte limit", i)
 		}
 		switch r.Label {
@@ -130,20 +126,42 @@ var coverageNames = [...]struct {
 }
 
 type settings struct {
-	MaxFields      int  `json:"max_fields"`
-	MaxPayload     int  `json:"max_payload_bytes"`
-	MaxDecode      int  `json:"max_decode_bytes"`
-	ContentDecoded bool `json:"content_decoded"`
-	MinK           int  `json:"min_k"`
-	MaxK           int  `json:"max_k"`
+	Workers        int     `json:"workers"`
+	Runs           int     `json:"runs"`
+	GOOS           string  `json:"goos"`
+	GOARCH         string  `json:"goarch"`
+	GoVersion      string  `json:"go_version"`
+	Format         string  `json:"format"`
+	ExpandAt       float32 `json:"expand_at"`
+	MaxFields      int     `json:"max_fields"`
+	MaxPayload     int     `json:"max_payload_bytes"`
+	MaxDecode      int     `json:"max_decode_bytes"`
+	ContentDecoded bool    `json:"content_decoded"`
+	MinK           int     `json:"min_k"`
+	MaxK           int     `json:"max_k"`
 }
 
 type report struct {
-	coverage    [len(coverageNames)]int
-	Settings    settings       `json:"settings"`
-	Reasons     map[string]int `json:"incomplete_reasons"`
-	CompleteQPS float64        `json:"complete_requests_per_second"`
-	PayloadMbit float64        `json:"payload_Mbit_per_second"`
+	Schema               string       `json:"schema"`
+	InputSHA256          string       `json:"input_sha256"`
+	Run                  int          `json:"run"`
+	InitNs               int64        `json:"initialization_ns"`
+	LoadNs               int64        `json:"load_ns"`
+	WarmNs               int64        `json:"warmup_ns"`
+	WarmN                int          `json:"warmup_requests"`
+	CPUNs                *int64       `json:"process_cpu_ns"`
+	PeakRSS              *int64       `json:"process_peak_rss_bytes"`
+	WorkerHeap           int64        `json:"worker_go_heap_bytes"`
+	CompletePayloadBytes int64        `json:"complete_payload_bytes"`
+	CompletePayloadMbit  float64      `json:"complete_payload_Mbit_per_second"`
+	ByFields             distribution `json:"latency_by_fields"`
+	ByK                  distribution `json:"latency_by_k"`
+	BySize               distribution `json:"latency_by_bytes"`
+	coverage             [len(coverageNames)]int
+	Settings             settings       `json:"settings"`
+	Reasons              map[string]int `json:"incomplete_reasons"`
+	CompleteQPS          float64        `json:"complete_requests_per_second"`
+	PayloadMbit          float64        `json:"payload_Mbit_per_second"`
 
 	Requests      int                `json:"requests"`
 	InputBytes    int64              `json:"input_bytes"`
@@ -180,6 +198,7 @@ func (r *report) finish(ns []int64, dt time.Duration) {
 	}
 	r.CompleteQPS = float64(len(ns)-r.Incomplete) / r.Seconds
 	r.PayloadMbit = 8 * float64(r.PayloadBytes) / 1e6 / r.Seconds
+	r.CompletePayloadMbit = 8 * float64(r.CompletePayloadBytes) / 1e6 / r.Seconds
 	r.QPS = float64(len(ns)) / r.Seconds
 	r.InputMBs = float64(r.InputBytes) / 1e6 / r.Seconds
 	r.InputMbit = 8 * r.InputMBs
@@ -190,29 +209,58 @@ func (r *report) finish(ns []int64, dt time.Duration) {
 	r.P50, r.P95, r.P99, r.P999 = quantile(500), quantile(950), quantile(990), quantile(999)
 }
 
-func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer) error {
+type options struct {
+	sha, format    string
+	loadNs, initNs int64
+	rows           io.Writer
+}
+
+func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o options) error {
 	if len(data) == 0 || runs < 1 {
 		return errors.New("positive run count and nonempty dataset required")
 	}
+	now := time.Now()
 	d, err := secvec.DefaultHTTPDetector()
 	if err != nil {
 		return err
 	}
-	enc := json.NewEncoder(out)
+	o.initNs += time.Since(now).Nanoseconds()
 	ns := make([]int64, len(data))
+	var samples series
+	if o.rows != nil {
+		samples, err = newSeries(len(data), runs)
+		if err != nil {
+			return err
+		}
+	}
 	var w secvec.HTTPRegionWorkspace
 	defer w.Close()
-	for i := 0; i < min(512, len(data)); i++ {
+	warmN := min(512, len(data))
+	warm := time.Now()
+	for i := 0; i < warmN; i++ {
 		if _, err := d.DetectInto(data[i].Request, cfg, nil, &w); err != nil {
 			return fmt.Errorf("warmup record %d: %w", i+1, err)
 		}
 	}
+	warmNs := time.Since(warm).Nanoseconds()
+	reports := make([]report, 0, runs)
 	for j := 0; j < runs; j++ {
-		r := report{Verdicts: map[string]*counts{"benign": {}, "attack": {}, "unlabelled": {}}}
-		r.Settings = settings{MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes, MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded, MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK}
+		r := report{
+			Schema: "secvec.http.bench.v2", InputSHA256: o.sha, Run: j + 1,
+			InitNs: o.initNs, LoadNs: o.loadNs, WarmNs: warmNs, WarmN: warmN,
+			Verdicts: map[string]*counts{"benign": {}, "attack": {}, "unlabelled": {}},
+			Settings: settings{
+				GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(),
+				Format: o.format, Workers: 1, Runs: runs, ExpandAt: cfg.Selection.ExpandAt,
+				MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes,
+				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
+				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK,
+			},
+		}
 		var a, b runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&a)
+		cpu0, _, have0 := processUsage()
 		start := time.Now()
 		for i, ex := range data {
 			t := time.Now()
@@ -222,6 +270,16 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer) er
 				return fmt.Errorf("record %d: %w", i+1, err)
 			}
 			n := int64(len(ex.Request))
+			r.BySize.add(len(ex.Request), ns[i])
+			r.ByFields.add(result.Regions.Stats.InputFields, ns[i])
+			r.ByK.add(len(result.Regions.Fields), ns[i])
+			if o.rows != nil {
+				x := details(&result)
+				if j != 0 && samples.stats[i] != x {
+					return fmt.Errorf("nondeterministic result at record %d", i+1)
+				}
+				samples.stats[i] = x
+			}
 			r.InputBytes += n
 			r.PayloadBytes += int64(result.Regions.Stats.PayloadBytes)
 			r.ProtocolBytes += int64(result.Regions.Stats.ProtocolBytes)
@@ -235,6 +293,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer) er
 					}
 				}
 			} else {
+				r.CompletePayloadBytes += int64(result.Regions.Stats.PayloadBytes)
 				r.CompleteBytes += n
 			}
 			r.OmittedFields += int64(result.Regions.Stats.OmittedFields)
@@ -252,22 +311,71 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer) er
 			}
 		}
 		elapsed := time.Since(start)
+		cpu1, peak, have1 := processUsage()
 		runtime.ReadMemStats(&b)
+		if have0 && have1 {
+			cpu := cpu1 - cpu0
+			r.CPUNs, r.PeakRSS = &cpu, &peak
+		}
+		if o.rows != nil {
+			copy(samples.times[j*len(data):], ns)
+		}
 		r.Allocs = float64(b.Mallocs-a.Mallocs) / float64(len(data))
 		r.GoBytes = float64(b.TotalAlloc-a.TotalAlloc) / float64(len(data))
 		r.finish(ns, elapsed)
-		if err := enc.Encode(r); err != nil {
+		reports = append(reports, r)
+	}
+	live, err := retainedHeap(&w)
+	runtime.KeepAlive(data)
+	runtime.KeepAlive(ns)
+	runtime.KeepAlive(d)
+	if err != nil {
+		return err
+	}
+	if o.rows != nil {
+		if err := samples.write(o.rows, data, runs); err != nil {
+			return err
+		}
+	}
+	enc := json.NewEncoder(out)
+	for i := range reports {
+		reports[i].WorkerHeap = live
+		if err := enc.Encode(&reports[i]); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+func benchmark(src io.Reader, out io.Writer, cfg secvec.HTTPMultiConfig, format string, budget int64, maxBytes, runs int, rows string, initNs int64) error {
+	start := time.Now()
+	h := sha256.New()
+	data, err := load(io.TeeReader(src, h), format, budget, maxBytes)
+	if err != nil {
+		return err
+	}
+	o := options{sha: hex.EncodeToString(h.Sum(nil)), format: format, loadNs: time.Since(start).Nanoseconds(), initNs: initNs}
+	if rows == "" {
+		return measure(data, runs, cfg, out, o)
+	}
+	f, err := os.OpenFile(rows, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	o.rows = f
+	err = measure(data, runs, cfg, out, o)
+	return errors.Join(err, f.Close())
+}
+
 func main() {
 	format := flag.String("format", "jsonl", "input on stdin, jsonl (base64 request and optional benign/attack label) or framed (big-endian ID, byte label, big-endian length, request)")
 	runs := flag.Int("runs", 3, "timed traversals of the input")
 	capBytes := flag.Int64("max-bytes", 256<<20, "maximum sum of request lengths in bytes")
+	maxBytes := flag.Int("max-request-bytes", maxRequest, "maximum bytes in a single request")
+	rows := flag.String("rows", "", "new per-record JSONL output file, written outside timing")
+	start := time.Now()
 	cfg, err := secvec.DefaultHTTPScreenConfig()
+	initNs := time.Since(start).Nanoseconds()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -280,14 +388,11 @@ func main() {
 	flag.IntVar(&cfg.Selection.MaxK, "max-k", cfg.Selection.MaxK, "maximum retained fields")
 	flag.Parse()
 	runtime.GOMAXPROCS(1)
-	if flag.NArg() != 0 || *runs < 1 || *capBytes < 1 || cfg.MaxDecodeBytes <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.Limits.MaxRegions <= 0 {
+	if flag.NArg() != 0 || *runs < 1 || *runs > 10000 || *capBytes < 1 || cfg.MaxDecodeBytes <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.Limits.MaxRegions <= 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	data, err := load(os.Stdin, *format, *capBytes)
-	if err == nil {
-		err = measure(data, *runs, cfg, os.Stdout)
-	}
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, initNs)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

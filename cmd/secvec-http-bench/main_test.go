@@ -4,8 +4,13 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -39,7 +44,7 @@ func TestReadAndMeasure(t *testing.T) {
 	one := []byte("GET /?q=hello HTTP/1.1\r\nHost: example.test\r\n\r\n")
 	two := []byte("POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nX")
 	var f, j bytes.Buffer
-	for i, r := range []row{{one, "benign"}, {two, "attack"}} {
+	for i, r := range []row{{0, one, "benign"}, {1, two, "attack"}} {
 		if err := json.NewEncoder(&j).Encode(r); err != nil {
 			t.Fatal(err)
 		}
@@ -51,15 +56,15 @@ func TestReadAndMeasure(t *testing.T) {
 	}
 	size := int64(len(one) + len(two))
 	for format, buf := range map[string][]byte{"jsonl": j.Bytes(), "framed": f.Bytes()} {
-		if _, e := load(bytes.NewReader(buf), format, size-1); e == nil {
+		if _, e := load(bytes.NewReader(buf), format, size-1, maxRequest); e == nil {
 			t.Fatal("truncated a dataset", format)
 		}
-		data, e := load(bytes.NewReader(buf), format, size)
+		data, e := load(bytes.NewReader(buf), format, size, maxRequest)
 		if e != nil || len(data) != 2 || data[0].Label != "benign" || data[1].Label != "attack" || !bytes.Equal(data[1].Request, two) {
 			t.Fatal(e)
 		}
 		var out bytes.Buffer
-		if e := measure(data, 2, cfg, &out); e != nil {
+		if e := measure(data, 2, cfg, &out, options{}); e != nil {
 			t.Fatal(e)
 		}
 		if bytes.Contains(out.Bytes(), []byte("example.test")) {
@@ -77,13 +82,74 @@ func TestReadAndMeasure(t *testing.T) {
 		}
 	}
 	for _, b := range [][]byte{nil, f.Bytes()[:6], f.Bytes()[:9], f.Bytes()[:f.Len()-1], {0, 0, 0, 0, 2, 0, 0, 0, 1, 1}, {0, 0, 0, 0, 1, 255, 255, 255, 255}} {
-		if _, e := load(bytes.NewReader(b), "framed", size); e == nil {
+		if _, e := load(bytes.NewReader(b), "framed", size, maxRequest); e == nil {
 			t.Fatal("accepted malformed frames")
 		}
 	}
 	for _, s := range []string{"{}", `{"request":"YQ==","label":"x"}`, `{"request":"bad!"}`} {
-		if _, e := load(strings.NewReader(s), "jsonl", size); e == nil {
+		if _, e := load(strings.NewReader(s), "jsonl", size, maxRequest); e == nil {
 			t.Fatal("accepted invalid row")
 		}
+	}
+}
+
+func TestWorkerReportAndRows(t *testing.T) {
+	cfg, e := secvec.DefaultHTTPScreenConfig()
+	if e != nil {
+		t.Fatal(e)
+	}
+	var input, out bytes.Buffer
+	for i := 1; i <= 3; i++ {
+		b := []byte("GET /?q=private_value HTTP/1.1\r\nHost: foo.test\r\n\r\n")
+		h := binary.BigEndian.AppendUint32(nil, uint32(i+7))
+		h = binary.BigEndian.AppendUint32(append(h, 0), uint32(len(b)))
+		input.Write(h)
+		input.Write(b)
+	}
+	raw := input.Bytes()
+	file := filepath.Join(t.TempDir(), "rows.jsonl")
+	if e := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 8, 2, file, 1); e == nil {
+		t.Fatal("per-request limit ignored")
+	}
+	if e := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 1024, 2, file, 1); e != nil {
+		t.Fatal(e)
+	}
+	rows, err := os.ReadFile(file)
+	if err != nil || bytes.Contains(rows, []byte("private_value")) || bytes.Contains(out.Bytes(), []byte("private_value")) {
+		t.Fatal("missing or sensitive output", err)
+	}
+	dec := json.NewDecoder(bytes.NewReader(rows))
+	var samples [2][]int64
+	for i := 0; i < 3; i++ {
+		var r struct {
+			ID     uint32
+			Ns     []int64
+			Fields int
+			K      int
+		}
+		if dec.Decode(&r) != nil || len(r.Ns) != 2 || r.ID != uint32(i+8) || r.Fields != 1 || r.K != 1 {
+			t.Fatal(r)
+		}
+		for j, n := range r.Ns {
+			samples[j] = append(samples[j], n)
+		}
+	}
+	reports := json.NewDecoder(&out)
+	h := sha256.Sum256(raw)
+	for j, a := range samples {
+		var r report
+		if err := reports.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(a)
+		if r.InputSHA256 != hex.EncodeToString(h[:]) || r.Run != j+1 || r.P50 != a[1] || r.P999 != a[2] || r.WorkerHeap < 0 || r.Settings.Workers != 1 || r.WarmN != 3 || r.ByFields[0].Count != 3 || r.ByK[0].Ns != a[0]+a[1]+a[2] || r.CompletePayloadBytes != r.PayloadBytes {
+			t.Fatal("summary and rows differ")
+		}
+		if _, _, ok := processUsage(); ok && (r.CPUNs == nil || r.PeakRSS == nil) {
+			t.Fatal("missing resource counters")
+		}
+	}
+	if err := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 1024, 1, file, 0); err == nil {
+		t.Fatal("overwrote an existing file")
 	}
 }
