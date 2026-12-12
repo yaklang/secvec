@@ -279,6 +279,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.graphQueries(b)
 	m.displayExpressions(b)
 	m.scalarArrays(b)
+	m.computedOutput(b)
 	m.spec.flags.versionTag = b.Flag("script_version")
 	b.RuleFlag(m.spec.flags.versionTag, reAtom(b, `javascript:[0-9]{1,6}(?:\.[0-9]{1,6}){2,3}$`))
 	f := &m.spec.flags

@@ -45,6 +45,46 @@ func TestScreenFieldBehavior(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenComputedOutput(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	// A made-up outer function keeps the test independent of any
+	// particular language implementation or application.
+	const open = "fixture(\x60echo "
+	const expr = "$((17 - 2))"
+	const closeCall = "\x60);"
+	for _, tc := range []struct {
+		value string
+		want  bool
+		track ragel.TrackKind
+	}{
+		{open + expr + closeCall, true, ragel.TrackRaw},
+		{"fixture(\x60printf\tvalue=%24((10*20))\x60);", true, ragel.TrackDecoded},
+		{open + "label " + expr + " units" + closeCall, true, ragel.TrackRaw},
+		{open + "price" + closeCall, false, 0},
+		{"echo " + expr, false, 0},
+		{open + "\\" + expr + closeCall, false, 0},
+		{open + "$((1 2 - 2))" + closeCall, false, 0},
+		{open + "$((1 - 2 3))" + closeCall, false, 0},
+		{open + "$((17 2))" + closeCall, false, 0},
+		{open + "$((17 - ))" + closeCall, false, 0},
+		{open + expr + "\x60", false, 0},
+		{open + strings.Repeat("x", 192) + expr + closeCall, false, 0},
+		{"fixture(\x60echoed " + expr + closeCall, false, 0},
+		{open + expr + "\r\nX-Other: " + closeCall, false, 0},
+		{"fixture(\x60echo total\x60); " + expr, false, 0},
+		{open + expr + closeCall, true, ragel.TrackRaw},
+		{"ordinary", false, 0},
+	} {
+		req := []byte("GET / HTTP/1.1\r\nX-Label: " + tc.value + "\r\n\r\n")
+		r, err := f.ScreenInto(req, cfg, nil, w)
+		if err != nil || (r.Evidence.Kind == HTTPBehaviorCommand) != tc.want ||
+			tc.want && (!r.Alert || r.Review || r.Evidence.Track != tc.track) {
+			t.Errorf("%q evidence=%+v alert=%v review=%v err=%v", tc.value, r.Evidence, r.Alert, r.Review, err)
+		}
+	}
+}
+
 func TestScreenBehaviorIsolation(t *testing.T) {
 	f, cfg, w := screenWorker(t)
 	for _, hdr := range []string{

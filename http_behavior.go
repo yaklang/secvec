@@ -68,6 +68,10 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		return 0
 	}
 	quote := has('\'') || has('"')
+	if flag(f.computedOutput) && v[Dim2xSuppressSourceCode] == 0 &&
+		v[Dim2xSuppressMinifiedJS] == 0 && v[Dim2xSuppressArticleHTML] == 0 {
+		return HTTPBehaviorCommand
+	}
 	if (has('|') || has('&') || has(';')) && hit(id.cmdShellExec) {
 		// Resolve repeated pipelines with both quote styles on this track.
 		// A lone separator or a command-shaped metadata key is insufficient.
