@@ -280,6 +280,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.displayExpressions(b)
 	m.scalarArrays(b)
 	m.computedOutput(b)
+	m.quotedComparison(b)
 	m.staticContent(b)
 	m.catalogText(b)
 	m.entityRecords(b)

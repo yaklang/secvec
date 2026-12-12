@@ -34,14 +34,14 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 	f := w.frame.batch.slots[index]
 	meta := &w.views.fields[index]
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
-		mask, n := st.RawByteMask, st.BytesTotal
+		mask, data := &st.RawByteMask, w.frame.batch.rawSlices[index]
 		if tr == ragel.TrackDecoded {
 			if !st.HasDecoded || meta.truncated || st.NormLen == 0 {
 				return
 			}
-			mask, n = st.NormByteMask, st.NormLen
+			mask, data = &st.NormByteMask, sc.NormBytes()
 		}
-		kind := fieldBehavior(sc, w.engine, v, tr, &mask, n, f.loc, meta.container)
+		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, meta.container)
 		if kind != 0 {
 			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
 			return
@@ -49,7 +49,8 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 	}
 }
 
-func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, n int, loc ParamLocation, container uint8) HTTPBehavior {
+func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, container uint8) HTTPBehavior {
+	n := len(data)
 	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
 	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
 	has := func(b byte) bool { return mask[b>>6]&(1<<(b&63)) != 0 }
@@ -91,6 +92,14 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	if has('<') && has('>') && quote && flag(f.xxeActive) && flag(f.urlAuthCue) && (has('!') || has(':')) {
 		return HTTPBehaviorExternalEntity
 	}
+	// An interrupted scalar followed by a complete predicate and a
+	// comment is independently useful even if the numeric constants
+	// do not occur in the legacy tautology dictionary.
+	if quote && flag(f.quotedComparison) && !flag(f.standaloneSQL) && !flag(f.leadingComment) &&
+		!hit(id.sqlSelectFrom) && !has('\n') && !has('\r') && sc.TrackTotalFenceToggles(tr) == 0 &&
+		v[Dim2xSuppressSourceCode] == 0 && v[Dim2xSuppressArticleHTML] == 0 && v[Dim2xSuppressMinifiedJS] == 0 {
+		return HTTPBehaviorSQL
+	}
 	// Document and source-code suppressors run during the same payload
 	// pass. Do not restore a lexical SQL match they have discounted.
 	if max(v[DimPrimSQLDML], v[DimPrimSQLFunc], v[DimPrimTautology]) < minHTTPValueRisk {
@@ -103,8 +112,8 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	// migration, template or HTML comment. Only use this fallback for a
 	// single-line comparison without statement or markup delimiters.
 	compact := has(' ') && !has('\n') && !has('\r') && !has(';') && !has('<') && !has('>') && sc.TrackTotalFenceToggles(tr) == 0
-	if quote && has('=') && (hit(id.sqlQuoteTaut) || hit(id.sqlBareTaut) ||
-		compact && flag(f.sqlCommentDash) && flag(f.sqlBoolOrSelectSpace)) {
+	if quote && has('=') && (comparisonBoundary(sc, tr, id.sqlQuoteTaut, data) || comparisonBoundary(sc, tr, id.sqlBareTaut, data) ||
+		compact && !flag(f.leadingComment) && flag(f.sqlCommentDash) && flag(f.sqlBoolOrSelectSpace)) {
 		return HTTPBehaviorSQL
 	}
 	if (flag(f.hardSQLCore) || flag(f.hardSQLUnionNull)) &&
@@ -113,4 +122,21 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		return HTTPBehaviorSQL
 	}
 	return 0
+}
+
+// The compatibility dictionary includes three-byte equalities. A match
+// such as 3=3 inside 173=325 is not a token-level comparison. Inspect only
+// the reported end and the two neighboring bytes, never the field again.
+func comparisonBoundary(sc *ragel.Scratch, tr ragel.TrackKind, id ragel.ChainID, data []byte) bool {
+	switch sc.TrackUnfencedHits(tr, id) {
+	case 0:
+		return false
+	case 1:
+		_, end := sc.TrackUnfencedSpan(tr, id)
+		i := int(end)
+		if i >= 3 && i <= len(data) && data[i-2] == '=' && jsonDigit(data[i-3]) && jsonDigit(data[i-1]) {
+			return (i == 3 || !jsonDigit(data[i-4])) && (i == len(data) || !jsonDigit(data[i]))
+		}
+	}
+	return true
 }
