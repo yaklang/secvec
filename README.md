@@ -584,6 +584,11 @@ available. For offline selection audits, call
 `DetectInto`. It returns the decision, an updated slice of `HTTPFieldTrace`
 and an error. Each trace entry has an input index, field component,
 occurrence and rank. Rank zero means the field was dropped by selection.
+`FormPlus` marks an explicit `+` to space conversion in a query or form.
+For paths and cookies the raw track retains the literal character.
+`InferredPlus` marks cases where the decoded track also considered form
+semantics. JSON strings keep literal plus signs even alongside percent
+escapes. `NormalizedBytes` reports the length of the decoded track, if any.
 Omissions before ranking are counted separately. Pass the entire returned
 slice to the next call for reuse. Names can contain sensitive information
 and borrow storage until worker reuse or close.

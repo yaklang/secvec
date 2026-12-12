@@ -131,7 +131,7 @@ const (
 )
 
 type httpFieldMeta struct {
-	identifier, filename                  bool
+	identifier, filename, formPlus        bool
 	component                             uint8
 	enclosing                             int
 	literal                               bool

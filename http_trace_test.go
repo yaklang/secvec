@@ -142,3 +142,27 @@ func TestScreenNameBudgetAndValueIsolation(t *testing.T) {
 		t.Fatal("uncapped selection", e, r.Regions.Stats)
 	}
 }
+
+func TestTracePlusOrigin(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	cfg.Selection.MinK, cfg.Selection.MaxK = 1, 1
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const query = "POST /?k=x+y%2bz&b=plain&tag+name=x%2by HTTP/1.1\r\n"
+	const body = "Cookie: tag=x+y%2bz; other=x%2by\r\nContent-Type: application/json\r\n\r\n" + `{"tag":"x+y%2bz"}`
+	var trace []HTTPFieldTrace
+	for pass := 0; pass < 2; pass++ {
+		var r HTTPDetection
+		r, trace, err = d.DetectTraceInto([]byte(query+body), cfg, nil, w, trace)
+		if err != nil || r.Incomplete || len(trace) != 6 {
+			t.Fatal("scan", err, len(trace))
+		}
+		for i, f := range trace {
+			if f.FormPlus != (i == 0 || i == 2) || f.InferredPlus != (i == 3) || f.NormalizedBytes != [6]int{5, 0, 12, 5, 3, 5}[i] {
+				t.Fatalf("field %d pass %d: %+v", i, pass, f)
+			}
+		}
+	}
+}

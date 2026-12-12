@@ -20,6 +20,11 @@ type HTTPFieldTrace struct {
 	RankScore, Risk         float32
 	Layers                  uint8
 	Broken, Truncated       bool
+	// FormPlus indicates an explicit '+' to space conversion while
+	// framing the query or form. InferredPlus indicates that only the
+	// decoder interpreted a literal plus as a potential space.
+	FormPlus, InferredPlus bool
+	NormalizedBytes        int // Decoded length, zero when there is no decoded track.
 }
 
 func traceContainer(loc ParamLocation, kind uint8) string {
@@ -97,5 +102,6 @@ func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 		Name:      f.name, Location: f.loc, Container: traceContainer(f.loc, m.container),
 		Bytes: len(b.rawSlices[i]), RankScore: score, Risk: risk, Layers: m.layers,
 		Broken: m.broken, Truncated: m.truncated,
+		FormPlus: m.formPlus,
 	}
 }

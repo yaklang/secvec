@@ -38,19 +38,22 @@ type payloadRow struct {
 }
 
 type field struct {
-	Component  string               `json:"component"`
-	Index      int                  `json:"index"`
-	Location   secvec.ParamLocation `json:"location"`
-	Name       *string              `json:"name,omitempty"`
-	Occurrence int                  `json:"occurrence"`
-	Rank       int                  `json:"rank"`
-	RankScore  float32              `json:"rank_score"`
-	Risk       float32              `json:"risk"`
-	Bytes      int                  `json:"bytes"`
-	Layers     uint8                `json:"layers"`
-	Container  string               `json:"container"`
-	Broken     bool                 `json:"broken"`
-	Truncated  bool                 `json:"truncated"`
+	Component       string               `json:"component"`
+	Index           int                  `json:"index"`
+	Location        secvec.ParamLocation `json:"location"`
+	Name            *string              `json:"name,omitempty"`
+	Occurrence      int                  `json:"occurrence"`
+	Rank            int                  `json:"rank"`
+	RankScore       float32              `json:"rank_score"`
+	Risk            float32              `json:"risk"`
+	Bytes           int                  `json:"bytes"`
+	Layers          uint8                `json:"layers"`
+	FormPlus        bool                 `json:"form_plus,omitempty"`
+	InferredPlus    bool                 `json:"inferred_plus,omitempty"`
+	NormalizedBytes int                  `json:"normalized_bytes,omitempty"`
+	Container       string               `json:"container"`
+	Broken          bool                 `json:"broken"`
+	Truncated       bool                 `json:"truncated"`
 }
 
 type evidence struct {
@@ -98,6 +101,7 @@ func (s *httpStream) field(i int) field {
 		Component: f.Component, Index: i, Location: f.Location, Occurrence: f.Occurrence,
 		Rank: f.Rank, RankScore: f.RankScore, Risk: f.Risk,
 		Bytes: f.Bytes, Layers: f.Layers, Container: f.Container,
+		FormPlus: f.FormPlus, InferredPlus: f.InferredPlus, NormalizedBytes: f.NormalizedBytes,
 		Broken: f.Broken, Truncated: f.Truncated,
 	}
 	if s.o.names {

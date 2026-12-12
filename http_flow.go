@@ -92,6 +92,7 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 	dst := b.allocScratch(len(src))
 	for i := 0; i < len(src); i++ {
 		if src[i] == '+' {
+			b.current.formPlus = true
 			dst[i] = ' '
 		} else {
 			dst[i] = src[i]
@@ -1715,11 +1716,13 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		v := reqSliceString(reqBase, reqStr, value)
 		if over {
 			pb.addOverflow(loc, name, v, embed)
+			pb.current.formPlus = false
 		} else {
 			if hasValue && len(embed) > len(value) {
 				pb.current.component = httpPair
 			}
 			pb.addBytes(loc, name, v, embed)
+			pb.current.formPlus = false
 			pb.current.component = httpValueOnly
 			if pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && key.shape.identifier(len(k)) {
 				pb.addIdentifier(loc, name)

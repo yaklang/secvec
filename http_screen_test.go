@@ -329,3 +329,35 @@ func TestScreenSQLPartialChain(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenLiteralPlusByLocation(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	cfg.Selection = ragel.RegionSelection{MaxK: 16}
+	const value = "first+second%2Btail+end"
+	for _, tc := range []struct {
+		prefix, suffix string
+		form, inferred bool
+	}{
+		{"GET /?tag=", " HTTP/1.1\r\n\r\n", true, false},
+		{"POST / HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\ntag=", "", true, false},
+		{"GET / HTTP/1.1\r\nCookie: tag=", "\r\n\r\n", false, true},
+		{"POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n" + `{"tag":"`, `"}`, false, false},
+	} {
+		// Capture all values, including those below the filter's risk gate.
+		for _, screen := range []bool{true, false, true} {
+			w.context.screen, w.context.decodeBytes = screen, cfg.MaxDecodeBytes
+			w.values.active = true
+			r, err := EmbedHTTPMultiInto([]byte(tc.prefix+value+tc.suffix), cfg, w)
+			if err != nil || len(r.Regions.Fields) != 1 || len(w.values.slots) != 1 {
+				t.Fatal(tc.prefix, err, len(r.Regions.Fields))
+			}
+			v := w.values.slots[0].vector
+			// Raw '+' becomes a form space once. The escaped plus
+			// remains data on every track, including the legacy view.
+			if v[DimValueDecoded] != 1 || (v[DimValuePlus] > 0) == tc.form || (v[DimValueSpace] > 0) != tc.form ||
+				(v[DimValueSpace]+v[DimValueSpaceDelta] > .01) != (tc.form || tc.inferred || !screen) {
+				t.Errorf("input %q screen=%v plus=%g space=%g delta=%g", tc.prefix, screen, v[DimValuePlus], v[DimValueSpace], v[DimValueSpaceDelta])
+			}
+		}
+	}
+}

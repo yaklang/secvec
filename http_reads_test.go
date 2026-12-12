@@ -44,6 +44,12 @@ func TestReportQueryState(t *testing.T) {
 		check(second, reportScalar)
 		check(query+"=off", reportKey)
 		check(second+".csv", reportFilename)
+		if _, err := p.ScanStream([]byte(url.QueryEscape(query)), 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, s); err != nil {
+			t.Fatal(err)
+		}
+		if !s.Stats.QueryPlusDecoded || s.TrackReg(ragel.TrackDecoded, e.regs.reportQuery) != reportScalar || simpleHTTPText(&s.Stats) {
+			t.Fatal("inferred form separators cannot prove a literal report")
+		}
 		for _, x := range []string{
 			"prefix " + query, query + " /*note*/", query + "; " + second, query + " --", query + " LIMIT -1", query + ".bin", query + "=custom",
 			strings.Replace(query, "sku, price", "*", 1), strings.Replace(query, "sku, price", "count(sku)", 1),

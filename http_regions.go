@@ -328,7 +328,17 @@ func (w *HTTPRegionWorkspace) scan() error {
 		case len(raw) <= 23 && isStrictCleanAlphaIdent(raw, e):
 			v = embedFastCleanAlphaIdent(raw)
 		default:
-			if _, err := w.scanner.Push(i, raw); err != nil {
+			var err error
+			// Query and form slots are already unescaped for '+'. For
+			// structured values a plus is data. Paths and cookies may
+			// themselves carry serialized form data. Keep the raw view
+			// and record any inferred conversion on the decoded view.
+			if w.context.screen && b.slots[i].loc != LocPath && b.slots[i].loc != LocCookie {
+				_, err = w.scanner.PushLiteralPlus(i, raw)
+			} else {
+				_, err = w.scanner.Push(i, raw)
+			}
+			if err != nil {
 				return err
 			}
 			continue
@@ -420,6 +430,10 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	}
 	if w.trace != nil {
 		w.traceField(index, score, risk)
+		if st != nil {
+			w.trace[index].InferredPlus = st.QueryPlusDecoded
+			w.trace[index].NormalizedBytes = st.NormLen
+		}
 	}
 	loc := locationIndex(f.loc)
 	w.peak[loc] = max(w.peak[loc], score)

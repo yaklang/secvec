@@ -271,10 +271,10 @@ func (w *HTTPRegionWorkspace) screenPrimitives(v *PVec2x, sc *ragel.Scratch) {
 
 // A context exception may inspect a directly URL-escaped scalar. The
 // normalized text on its own is not sufficient: removal of a comment,
-// nested escape or another transformation could hide extra operators.
+// nested escape or an inferred interpretation of '+' can change syntax.
 func simpleHTTPText(st *ragel.StreamStats) bool {
 	return st.ValidUTF8 && st.Ctrls == 0 && st.NullBytes == 0 && st.B64Len == 0 &&
-		st.CommentHits == 0 && st.EvasionUnicodeHits == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
+		!st.QueryPlusDecoded && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
 		(!st.HasDecoded || st.NormLen > 0 && st.NormValidUTF8 && st.NestedLayers <= 1 &&
 			st.NormByteMask[0]&0xffffffff == 0 && st.NormByteMask[1]>>63 == 0 &&
 			st.BytesTotal-st.NormLen == st.URLEncBytes/3*2)
