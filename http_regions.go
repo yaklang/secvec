@@ -149,7 +149,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.peak = [5]float32{}
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
-	w.budget = httpRegionBudget{checkReport: w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes}
+	w.budget = httpRegionBudget{screen: w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes}
 	b := &w.frame.batch
 	b.regions, b.views = &w.budget, &w.views
 	defer w.releaseInput()
@@ -316,6 +316,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	}
 	f := w.frame.batch.slots[index]
 	risk := maxParamSlotAttack(v)
+	if st != nil && w.context.screen && w.context.evidence.Kind == 0 {
+		w.captureBehavior(index, w.embed.sc, v)
+	}
 	w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
 	score := httpRegionScore(v, risk)
 	if w.collectGlobal {

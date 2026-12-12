@@ -68,8 +68,9 @@ func (r *httpRules) registerWire(b *ragel.Builder) {
 func (r *httpRules) registerOrigin(b *ragel.Builder) {
 	f := &r.httpWireFlags
 	f.hostSSRFOrOAST = b.Flag("hw_host_ssrf_oast")
+	b.RuleFlag(f.hostSSRFOrOAST, oastLabel(b))
 	b.RuleFlag(f.hostSSRFOrOAST, ciLitGroupNoGate(b,
-		"169.254.", "100.100.100.200", "metadata.google", "oast.", "interact.sh", "burpcollaborator", "dnslog.",
+		"169.254.", "100.100.100.200", "metadata.google", "oastify.com", "interact.sh", "burpcollaborator", "dnslog.",
 	))
 }
 

@@ -132,6 +132,7 @@ type payloadFlagIDs struct {
 	highRiskSSRF        ragel.FlagID
 	internalSSRFHost    ragel.FlagID
 	oastCanaryHost      ragel.FlagID
+	callbackEndpoint    ragel.FlagID
 	openRedirHint       ragel.FlagID
 	urlAuthCue          ragel.FlagID
 	highRiskFile        ragel.FlagID
@@ -587,6 +588,21 @@ func safeLitGroupOpt(b *ragel.Builder, regIdent bool, lits ...string) ragel.Expr
 	return ragel.Alt(branches...)
 }
 
+// A callback label may start the host or follow a delimiter. Matching
+// "oast." in an ordinary word (for example "coast.example") fabricates
+// both a network target and its corroborating callback flag.
+var callbackBoundary = func() [4]uint64 {
+	m := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+	for i := range m {
+		m[i] = ^m[i]
+	}
+	return m
+}()
+
+func oastLabel(b *ragel.Builder) ragel.Expr {
+	return b.GuardPrevBoundary(callbackBoundary, b.LitI("oast."))
+}
+
 // ciLitGroup compiles case-insensitive literals with >=2B required literal bytes (keeping
 // 2B literals un-factored so NumAlwaysOn == 0 always holds) and registers pure-ident words.
 func ciLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
@@ -868,15 +884,19 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"wp-config.php", "application.properties", "meta-data/"))
 
 	opSSRFTarget := b.Cat(CatEventProto, ragel.Alt(
+		oastLabel(b),
 		reAtom(b, `://172\.(?:1[6-9]|2[0-9]|3[01])\.`),
 		b.GuardPrevBoundary(nonIPPrevMask, b.GuardNextBoundary(nonIPNextMask, b.Lit("127.0.0.1"))),
+		// Keep the exact loopback token inside an authority. A slash
+		// before an ordinary path component is not an IP boundary.
+		b.GuardPrevInSet(ragel.BuildByteSetMask("/"), b.GuardNextBoundary(nonIPNextMask, b.Lit("/127.0.0.1"))),
 		b.GuardPrevBoundary(nonIPPrevMask, b.GuardNextInSet(digitMask, b.Lit("0.0.0.0:"))),
 		safeLitGroup(b,
 			"169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "169.254.170.2", "fd00:ec2::254",
 			"://127.", "//127.0.0.1", "://localhost", "localhost:", "ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "://0.0.0.0", "//0.0.0.0", "://0.",
 			"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1", "017700000001",
 			"://10.", "://192.168.", ".svc.cluster.local", ".cluster.local", "://metadata.",
-			"oast.", "interact.sh", ".interactsh", "interactsh-", ".burpcollaborator", "oastify.com", "dnslog.cn", ".dnslog.", "ceye.io"),
+			"interact.sh", ".interactsh", "interactsh-", ".burpcollaborator", "oastify.com", "dnslog.cn", ".dnslog.", "ceye.io"),
 	))
 	opSSRFDangerScheme := b.Cat(CatEventProto, safeLitGroup(b,
 		"gopher://", "dict://", "file:///", "file://localhost", "file:${", "file:$(", "phar://",
@@ -1608,14 +1628,16 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.highRiskSSRF = b.Flag("high_risk_ssrf")
 	f.internalSSRFHost = b.Flag("internal_ssrf_host")
 	f.oastCanaryHost = b.Flag("oast_canary_host")
+	f.callbackEndpoint = b.Flag("callback_endpoint")
 	f.openRedirHint = b.Flag("open_redir_hint")
 	f.urlAuthCue = b.Flag("url_auth_cue")
 	f.highRiskFile = b.Flag("high_risk_file")
 	f.nonFileDangerScheme = b.Flag("non_file_danger_scheme")
 
+	b.RuleFlag(f.highRiskSSRF, oastLabel(b))
 	b.RuleFlag(f.highRiskSSRF, ciLitGroupNoGate(b,
 		"169.254.169.254", "169.254.170.2", "metadata.google", "metadata.goog",
-		"100.100.100.200", "fd00:ec2::254", "oast.", "oastify.com",
+		"100.100.100.200", "fd00:ec2::254", "oastify.com",
 		"interact.sh", "interactsh", "burpcollaborator", "dnslog.cn", ".dnslog.", "ceye.io",
 		"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1",
 	))
@@ -1645,13 +1667,28 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 			ctx.SetFlag(f.internalSSRFHost)
 		}
 	})
+	// A callback endpoint needs a subdomain and an exact DNS suffix.
+	// Keep this independent of broad hints used by the legacy model.
+	labels := ragel.BuildByteSetMask("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	endHost := ragel.BuildByteSetMask(" /\\:?#&;=,|<>{}()[]'\"`\t\n\r")
+	var suffixes, rooted []string
+	for _, domain := range []string{
+		"interact.sh", "burpcollaborator.net", "oastify.com", "dnslog.cn", "ceye.io",
+		"oast.live", "oast.online", "oast.site", "oast.fun", "oast.me", "oast.pro",
+	} {
+		suffixes = append(suffixes, "."+domain)
+		rooted = append(rooted, "."+domain+".")
+	}
+	b.RuleFlag(f.callbackEndpoint, b.GuardPrevInSet(labels, b.GuardNextBoundary(endHost, ragel.Alt(ciLitGroupNoGate(b, suffixes...), ciLitGroupNoGate(b, rooted...)))))
+	b.RuleFlag(f.oastCanaryHost, oastLabel(b))
 	b.RuleFlag(f.oastCanaryHost, ciLitGroupNoGate(b,
-		"interact.sh", "interactsh", "oast.", "oastify.com", "burpcollaborator",
+		"interact.sh", "interactsh", "oastify.com", "burpcollaborator",
 		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
 	))
+	b.RuleFlag(f.openRedirHint, oastLabel(b))
 	b.RuleFlag(f.openRedirHint, ciLitGroupNoGate(b,
 		"?http://", "?https://", "?//",
-		"interact.sh", "interactsh", "oast.", "oastify.com", "burpcollaborator",
+		"interact.sh", "interactsh", "oastify.com", "burpcollaborator",
 		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
 		"logout", "logoff", "signout", "redirect.", "redir.",
 		"redirecturl=", "redirect_url=", "returnurl=", "return_url=",

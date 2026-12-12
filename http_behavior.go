@@ -1,0 +1,96 @@
+//go:build minirehs_regions
+
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// HTTPBehavior identifies a combination of syntax on a single field and
+// track. A zero value means that no independent behavior was confirmed.
+type HTTPBehavior uint8
+
+const (
+	HTTPBehaviorCallback HTTPBehavior = iota + 1
+	HTTPBehaviorCommand
+	HTTPBehaviorTemplateProbe
+	HTTPBehaviorSQL
+	HTTPBehaviorExternalEntity
+)
+
+// HTTPBehaviorEvidence is a copyable audit record. Index is the zero-based
+// input field index, like HTTPRegion.Index. Its field may be outside top-K.
+// No user-supplied names, values or pointers are retained.
+type HTTPBehaviorEvidence struct {
+	Kind     HTTPBehavior
+	Track    ragel.TrackKind
+	Index    int
+	Location ParamLocation
+}
+
+// captureBehavior runs before top-K admission and before the scanner reuses
+// its lane. A decoded operator must not corroborate a raw-only chain.
+func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
+	st := &sc.Stats
+	f := w.frame.batch.slots[index]
+	meta := &w.views.fields[index]
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		mask, n := st.RawByteMask, st.BytesTotal
+		if tr == ragel.TrackDecoded {
+			if !st.HasDecoded || meta.truncated || st.NormLen == 0 {
+				return
+			}
+			mask, n = st.NormByteMask, st.NormLen
+		}
+		kind := fieldBehavior(sc, w.engine, v, tr, &mask, n, f.loc, meta.container)
+		if kind != 0 {
+			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
+			return
+		}
+	}
+}
+
+func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, n int, loc ParamLocation, container uint8) HTTPBehavior {
+	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
+	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
+	has := func(b byte) bool { return mask[b>>6]&(1<<(b&63)) != 0 }
+	f, id := &e.flags, &e.ids
+	if has('.') && flag(f.callbackEndpoint) && (loc != LocBody || n <= 2048) {
+		return HTTPBehaviorCallback
+	}
+	// Weak lexical signals are common in embedded documents. Restrict
+	// syntax combinations to bounded scalar regions.
+	if n > 2048 || (loc == LocBody && container != httpJSON && container != httpForm && container != httpMultipart) {
+		return 0
+	}
+	quote := has('\'') || has('"')
+	if has('`') && (has('|') || has('&') || has(';')) && hit(id.cmdShellExec) && hit(id.cmdSubshell) {
+		return HTTPBehaviorCommand
+	}
+	if n <= 512 && has('`') && has('\'') && has('"') && has('$') && (has('%') || has('\\')) && has('{') && !has('}') && flag(f.unclosedDoubleBrace) {
+		return HTTPBehaviorTemplateProbe
+	}
+	if has('<') && has('>') && quote && flag(f.xxeActive) && flag(f.urlAuthCue) && (has('!') || has(':')) {
+		return HTTPBehaviorExternalEntity
+	}
+	// Document and source-code suppressors run during the same payload
+	// pass. Do not restore a lexical SQL match they have discounted.
+	if max(v[DimPrimSQLDML], v[DimPrimSQLFunc], v[DimPrimTautology]) < minHTTPValueRisk {
+		return 0
+	}
+	if hit(id.sqlUnionCore) && (hit(id.sqlUnionFrom) || flag(f.hardSQLUnionNull) || flag(f.doubleDash) || quote && has(',')) {
+		return HTTPBehaviorSQL
+	}
+	// A comment and a logical keyword can occur together in a pasted
+	// migration, template or HTML comment. Only use this fallback for a
+	// single-line comparison without statement or markup delimiters.
+	compact := has(' ') && !has('\n') && !has('\r') && !has(';') && !has('<') && !has('>') && sc.TrackTotalFenceToggles(tr) == 0
+	if quote && has('=') && (hit(id.sqlQuoteTaut) || hit(id.sqlBareTaut) ||
+		compact && flag(f.sqlCommentDash) && flag(f.sqlBoolOrSelectSpace)) {
+		return HTTPBehaviorSQL
+	}
+	if (flag(f.hardSQLCore) || flag(f.hardSQLUnionNull)) &&
+		(hit(id.sqlErrorSys) || hit(id.sqlTimeBlind) || hit(id.sqlSelectFrom)) &&
+		(has(',') || has('=') || flag(f.doubleDash)) {
+		return HTTPBehaviorSQL
+	}
+	return 0
+}

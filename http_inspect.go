@@ -68,6 +68,7 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 }
 
 type httpContextState struct {
+	evidence             HTTPBehaviorEvidence
 	fields, cues         int
 	conflict, page       bool
 	active, form, screen bool

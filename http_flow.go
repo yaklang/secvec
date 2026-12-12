@@ -78,7 +78,7 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 }
 
 type httpRegionBudget struct {
-	checkReport, reportFramed bool
+	screen, reportFramed      bool
 	maxFields, maxBytes, used int
 	block                     [40]float32
 }
@@ -401,7 +401,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		var body []byte
 
 		reqLine, remLines := nextHTTPLine(rawReq)
-		m, target := parseRequestLineBytes(reqLine)
+		m, target, ambiguous := parseRequestLineBytes(reqLine)
+		if ambiguous && sc.batch.regions != nil && sc.batch.regions.screen {
+			sc.batch.stats.Incomplete = true
+		}
 		fd.Method = m
 		httpBlock[Dim2xHTTPMethodRisk-88] = encodeMethodRisk(m)
 		sketch.addPrefixStr("M:", m)
@@ -490,6 +493,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			colon := bytes.IndexByte(ln, ':')
 			if colon <= 0 {
 				pBatch.stats.Incomplete = true
+				if pBatch.regions != nil && pBatch.regions.screen {
+					addHeaderParam("_raw", ln)
+				}
 				continue
 			}
 			hdrCount++
@@ -532,6 +538,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			case "x-signature", "x-hub-signature", "x-hub-signature-256", "x-stripe-signature", "x-webhook-token", "x-slack-signature":
 				if httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.90 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.90
+				}
+				if pBatch.regions != nil && pBatch.regions.screen && bytes.IndexAny(vBytes, "<>'\"`${}();|\\%@") >= 0 {
+					addHeaderParam(string(kLow), vBytes)
 				}
 			case "user-agent":
 				uaBytes = vBytes
@@ -1017,10 +1026,10 @@ func splitHTTPHeadBody(raw []byte) (head, body []byte) {
 	return raw, nil
 }
 
-func parseRequestLineBytes(line []byte) (method string, target []byte) {
+func parseRequestLineBytes(line []byte) (method string, target []byte, ambiguous bool) {
 	sp1 := bytes.IndexByte(line, ' ')
 	if sp1 <= 0 {
-		return "GET", line
+		return "GET", line, true
 	}
 	mBytes := line[:sp1]
 	switch {
@@ -1046,9 +1055,17 @@ func parseRequestLineBytes(line []byte) (method string, target []byte) {
 		rest = rest[1:]
 	}
 	if sp2 := bytes.IndexByte(rest, ' '); sp2 >= 0 {
-		return method, rest[:sp2]
+		// A proxy or log exporter may have decoded spaces in the target.
+		// Retain the entire value for inspection and flag uncertain framing.
+		if version := rest[sp2+1:]; len(version) > 8 || !bytes.HasPrefix(version, []byte("HTTP/")) {
+			if last := bytes.LastIndex(rest[sp2:], []byte(" HTTP/")); last > 0 {
+				return method, rest[:sp2+last], true
+			}
+			return method, rest, true
+		}
+		return method, rest[:sp2], sp2 == 0
 	}
-	return method, rest
+	return method, rest, true
 }
 
 func browserOriginHost(val []byte) ([]byte, bool) {
@@ -1077,8 +1094,6 @@ func browserOriginHost(val []byte) ([]byte, bool) {
 	return hostPort, true
 }
 
-var slashOnlyPath = []byte{'/'}
-
 func splitPathQueryBytes(target []byte) (pathPart, queryPart []byte) {
 	// Only strip scheme://authority for RFC 7230 absolute-form proxy requests (e.g. "GET http://host/path?q=1"),
 	// NEVER when target is origin-form ("/api/fetch?url=http://169.254.169.254/...") where "://" appears inside query!
@@ -1095,13 +1110,16 @@ func splitPathQueryBytes(target []byte) (pathPart, queryPart []byte) {
 				}
 				if validScheme {
 					rest := target[idx+3:]
-					if sl := bytes.IndexByte(rest, '/'); sl >= 0 {
-						target = rest[sl:]
-					} else if q := bytes.IndexByte(rest, '?'); q >= 0 {
-						return slashOnlyPath, rest[q+1:]
-					} else {
-						return slashOnlyPath, nil
+					// An absolute target may omit its path. A slash in a
+					// query value must never move the authority boundary.
+					end := bytes.IndexAny(rest, "/?")
+					if end < 0 {
+						return target[idx+1 : idx+2], nil
 					}
+					if rest[end] == '?' {
+						return target[idx+1 : idx+2], rest[end+1:]
+					}
+					target = rest[end:]
 				}
 			}
 		}
@@ -1518,11 +1536,20 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		}
 		pair := raw[:end]
 		raw = raw[min(len(raw), end+1):]
-		if len(pair) == 0 || (cookie && (!hasValue || eq == 0)) {
+		if len(pair) == 0 {
 			continue
 		}
 		if cookie {
 			pair = trimASCIISpaceBytes(pair)
+			if !hasValue || eq == 0 {
+				// Retain unkeyed fragments as a single cookie lane in
+				// screening mode. Keep legacy pair extraction unchanged.
+				if pb.regions != nil && pb.regions.screen && len(pair) > 0 {
+					pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
+					count++
+				}
+				continue
+			}
 		}
 		count++
 		var k []byte
@@ -1670,7 +1697,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	// A possible network report must have one nonempty entries array.
 	// Validate delimiters as the normal leaf scanner advances. This
 	// stricter check never changes extraction for other consumers.
-	report := pb.regions != nil && pb.regions.checkReport && len(b) <= 16<<10
+	report := pb.regions != nil && pb.regions.screen && len(b) <= 16<<10
 	var entries bool
 	var last byte
 	depth := 0

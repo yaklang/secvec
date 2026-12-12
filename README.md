@@ -439,6 +439,16 @@ case result.Resolution != 0:
   The per-field decoder can grow to 128 KiB. Raw protocol framing, decoded
   tracks and bounded token inspection are separate from the single payload
   submission per field. Selected values are never submitted again.
+* `ScreenInto` and `DetectInto` record the first independently confirmed
+  behavior in `result.Evidence`. When `Kind` is nonzero, `Location` and
+  `Track` identify where the evidence appeared. `Index` is the input field
+  number and can be matched against `HTTPRegion.Index`. A field outside
+  top-K can still trigger an alert. The record contains no request bytes.
+  A zero kind leaves the model and context checks responsible for the decision.
+* Screening includes unkeyed Cookie fragments. A request target containing
+  unescaped spaces is inspected through the final HTTP version delimiter
+  and marked incomplete. Keep the upstream HTTP parser responsible for
+  rejecting malformed framing.
 * A complete browser proxy report, a metadata link, an inert link, a
   numeric preference array or a page title can explain an unconfirmed
   model signal. Coverage gaps prevent a contextual pass. Weak matches

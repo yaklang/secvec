@@ -50,6 +50,8 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 // Regions borrows workspace and input storage until the next call.
 type HTTPFilterResult struct {
 	Resolution HTTPResolution
+	// Evidence identifies an independently verified behavior in ScreenInto.
+	Evidence HTTPBehaviorEvidence
 	// PolicyViolation identifies closed-service deviations separately
 	// from a positive attack classification. It is zero without opt-in.
 	PolicyViolation                        HTTPContextFlags
@@ -100,8 +102,8 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	if !out.Incomplete {
 		out.PolicyViolation = c.policy()
 	}
-	out.Signals, out.Alert = c.flags, out.BaseAlert
-	if out.PolicyViolation != 0 {
+	out.Signals, out.Alert, out.Evidence = c.flags, out.BaseAlert, c.evidence
+	if out.PolicyViolation != 0 || c.evidence.Kind != 0 {
 		out.Alert, out.Review = true, false
 		return out, nil
 	}

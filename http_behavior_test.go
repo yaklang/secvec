@@ -1,0 +1,87 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+func TestScreenFieldBehavior(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		line  string
+		kind  HTTPBehavior
+		loc   ParamLocation
+		track ragel.TrackKind
+	}{
+		{"GET / HTTP/1.1\r\nCookie: mode=day; id=check.oastify.com", HTTPBehaviorCallback, LocCookie, ragel.TrackRaw},
+		{"GET / HTTP/1.1\r\nReferer: https://check.oastify.com./", HTTPBehaviorCallback, LocHeader, ragel.TrackRaw},
+		{"GET / HTTP/1.1\r\nOrigin: https://check.oastify.com", HTTPBehaviorCallback, LocHeader, ragel.TrackRaw},
+		{"GET /?value=check%252eoastify%252ecom HTTP/1.1", HTTPBehaviorCallback, LocQuery, ragel.TrackDecoded},
+		{"GET /?n=1+UNION+SELECT+NULL HTTP/1.1", HTTPBehaviorSQL, LocQuery, ragel.TrackRaw},
+		{"GET / HTTP/1.1\r\nCookie: theme=x%27%20OR%201%3D1--", HTTPBehaviorSQL, LocCookie, ragel.TrackDecoded},
+		{"GET / HTTP/1.1\r\nX-Test: \x60id\x60|whoami", HTTPBehaviorCommand, LocHeader, ragel.TrackRaw},
+		{"GET / HTTP/1.1\r\nCookie: k=plain%60%27%22%24%25%7b%7b", HTTPBehaviorTemplateProbe, LocCookie, ragel.TrackDecoded},
+		{"GET / HTTP/1.1\r\nX-Test: <xi:include href='https://export.invalid/data'/>", HTTPBehaviorExternalEntity, LocHeader, ragel.TrackRaw},
+	} {
+		raw := []byte(tc.line + "\r\n\r\n")
+		r, err := d.DetectInto(raw, cfg, nil, w)
+		if err != nil || r.Review || !r.Alert || r.Regions.Refocused != 0 || r.Evidence.Kind != tc.kind || r.Evidence.Location != tc.loc || r.Evidence.Track != tc.track || r.Evidence.Index < 0 || r.Evidence.Index >= r.Regions.Stats.InputFields {
+			t.Errorf("%q gave evidence=%+v alert=%v review=%v err=%v", tc.line, r.Evidence, r.Alert, r.Review, err)
+		}
+		old, err := f.FilterInto(raw, cfg, nil, w)
+		if err != nil || old.Evidence.Kind != 0 {
+			t.Fatal("screen evidence leaked into legacy inference", err)
+		}
+	}
+}
+func TestScreenBehaviorIsolation(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	for _, hdr := range []string{
+		"Cookie: message=on_toast.notice",
+		"Referer: https://west-coast.example/",
+		"Cookie: value=example.oastify.com.example",
+		"Cookie: value=example.oastify.company",
+		"Cookie: value=oastify.com",
+		"Cookie: theme=check.; site=oastify.com",
+		"Cookie: check.oastify.com=normal",
+		"X-Example: SELECT a FROM products",
+		"Cookie: v=1%20union; v=select%20null",
+		"Cookie: v=plain%60%27%22; v=%24%25%7b%7b",
+		"X-Example: {{ user.title }}",
+		"Accept: text/html,application/xhtml+xml,*/*;q=0.8",
+	} {
+		r, err := f.ScreenInto([]byte("GET / HTTP/1.1\r\n"+hdr+"\r\n\r\n"), cfg, nil, w)
+		if err != nil || r.Evidence != (HTTPBehaviorEvidence{}) {
+			t.Errorf("%q fabricated evidence %+v err=%v", hdr, r.Evidence, err)
+		}
+		if (strings.Contains(hdr, "toast") || strings.Contains(hdr, "coast")) && (r.Alert || r.Review) {
+			t.Errorf("ordinary word escalated for %q", hdr)
+		}
+	}
+}
+func TestScreenBehaviorSurvivesEviction(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Selection = ragel.RegionSelection{MaxK: 1}
+	raw := []byte("GET /?q=onload%3Dtest HTTP/1.1\r\nCookie: p=plain%60%27%22%24%25%7b%7b\r\n\r\n")
+	r, err := d.DetectInto(raw, cfg, nil, w)
+	if err != nil || !r.Alert || r.Review || r.Evidence.Kind != HTTPBehaviorTemplateProbe || r.Evidence.Index != 1 || len(r.Regions.Fields) != 1 || r.Regions.Fields[0].Index == r.Evidence.Index || r.Regions.Refocused != 0 {
+		t.Fatalf("discarded signal or unexpected rank, evidence=%+v stats=%+v err=%v", r.Evidence, r.Regions.Stats, err)
+	}
+	cfg.Limits.MaxRegions = 1
+	r, err = d.DetectInto(raw, cfg, nil, w)
+	if err != nil || r.Evidence.Kind != 0 || !r.Incomplete || !r.Review && !r.Alert {
+		t.Fatal("omitted data was used, or incomplete coverage passed", err)
+	}
+}
