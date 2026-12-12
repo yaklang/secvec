@@ -14,6 +14,7 @@ const (
 	HTTPBehaviorTemplateProbe
 	HTTPBehaviorSQL
 	HTTPBehaviorExternalEntity
+	HTTPBehaviorSystemPath
 )
 
 // HTTPBehaviorEvidence is a copyable audit record. Index is the zero-based
@@ -53,6 +54,9 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
 	has := func(b byte) bool { return mask[b>>6]&(1<<(b&63)) != 0 }
 	f, id := &e.flags, &e.ids
+	if flag(f.maskedSystemPath) && (loc != LocBody || container == httpJSON || container == httpForm || container == httpMultipart) {
+		return HTTPBehaviorSystemPath
+	}
 	if has('.') && flag(f.callbackEndpoint) && (loc != LocBody || n <= 2048) {
 		return HTTPBehaviorCallback
 	}

@@ -101,9 +101,12 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 type httpRegionBudget struct {
 	screen, reportFramed, contentDecoded bool
 	activeUpload, uploadMarkup           bool
-	decodeBytes                          int
-	maxFields, maxBytes, used            int
-	block                                [40]float32
+	// Length of the actual final path component and its one-based
+	// field ordinal if the normalizer admitted it as a dynamic value.
+	pathLeaf, pathField       int
+	decodeBytes               int
+	maxFields, maxBytes, used int
+	block                     [40]float32
 }
 
 func (b *httpParamBatch) skipRegion(loc ParamLocation, size int) bool {
@@ -1358,6 +1361,7 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			break
 		}
 
+		before := len(pb.slots)
 		depth++
 		switch {
 		case isAllDigitsBytes(seg):
@@ -1384,6 +1388,12 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 				for i := 0; i < len(seg); i++ {
 					tplBuf = append(tplBuf, asciiLowerLUT[seg[i]])
 				}
+			}
+		}
+		if segEnd == len(rawPath) && pb.regions != nil && pb.regions.screen {
+			pb.regions.pathLeaf = len(seg)
+			if len(pb.slots) > before {
+				pb.regions.pathField = len(pb.slots)
 			}
 		}
 	}

@@ -29,6 +29,9 @@ const (
 	HTTPNestedURLEncoding
 	HTTPActiveUpload
 	HTTPUploadMarkup
+	// HTTPExposureProbe identifies a retrieval of a backup, private
+	// server file or source-control metadata. It does not imply success.
+	HTTPExposureProbe
 )
 
 // HTTPInspection retains the unmodified model prediction. Alert and Review
@@ -71,6 +74,7 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 
 type httpContextState struct {
 	evidence             HTTPBehaviorEvidence
+	retrieve             bool
 	fields, cues         int
 	conflict, page       bool
 	active, form, screen bool
@@ -87,6 +91,13 @@ func (c *httpContextState) reset() { *c = httpContextState{} }
 
 func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 	if c.screen {
+		if n := b.regions.pathLeaf; n > 0 && (fd.Method == "GET" || fd.Method == "HEAD") && fd.RawPath[0] == '/' {
+			if httpPrivateTarget(fd.RawPath, n) {
+				c.flags |= HTTPExposureProbe
+			} else {
+				c.retrieve = true
+			}
+		}
 		if b.regions.activeUpload {
 			c.flags |= HTTPActiveUpload
 		}

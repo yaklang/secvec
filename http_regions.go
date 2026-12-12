@@ -334,6 +334,14 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			w.captureBehavior(index, w.embed.sc, v)
 		}
 		meta := &w.views.fields[index]
+		if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
+			(w.budget.pathField == index+1 || f.name == "_uri_path") {
+			path := w.embed.sc.NormBytes()
+			tail := path[max(0, len(path)-httpPrivateTailBytes):]
+			if httpPrivateTarget(string(tail), len(tail)) {
+				w.context.flags |= HTTPExposureProbe
+			}
+		}
 		if (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
 			w.screenPrimitives(v, w.embed.sc)
 		}

@@ -459,6 +459,12 @@ case result.Resolution != 0:
   number and can be matched against `HTTPRegion.Index`. A field outside
   top-K can still trigger an alert. The record contains no request bytes.
   A zero kind leaves the model and context checks responsible for the decision.
+* `HTTPBehaviorSystemPath` records a sensitive file reference with paired
+  anomalous separators or repeated traversal in one field. The independent
+  `HTTPExposureProbe` signal identifies GET or HEAD requests for private
+  files, backups or source-control metadata at the end of the request path.
+  Account for intentional file hosting when choosing an enforcement policy.
+  Neither signal establishes that the server returned the file.
 * Screening includes unkeyed Cookie fragments. A request target containing
   unescaped spaces is inspected through the final HTTP version delimiter
   and marked incomplete. Keep the upstream HTTP parser responsible for

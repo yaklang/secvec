@@ -133,6 +133,7 @@ type payloadFlagIDs struct {
 	internalSSRFHost    ragel.FlagID
 	oastCanaryHost      ragel.FlagID
 	callbackEndpoint    ragel.FlagID
+	maskedSystemPath    ragel.FlagID
 	shellDelay          ragel.FlagID
 	pipeCommand         ragel.FlagID
 	openRedirHint       ragel.FlagID
@@ -1653,6 +1654,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.internalSSRFHost = b.Flag("internal_ssrf_host")
 	f.oastCanaryHost = b.Flag("oast_canary_host")
 	f.callbackEndpoint = b.Flag("callback_endpoint")
+	registerPrivatePath(b, f)
 	f.pipeCommand = b.Flag("pipe_command")
 	b.RuleFlag(f.pipeCommand, ciLitGroupNoGate(b, "|echo ", "| echo ", "|printf ", "| printf ", "|sleep ", "| sleep "))
 	f.shellDelay = b.Flag("shell_delay")
