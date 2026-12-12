@@ -445,9 +445,10 @@ func extractMultipartBoundary(contentType string, body []byte) []byte {
 				rest = rest[:semi]
 			}
 			if len(rest) > 0 && len(rest) <= 128 {
-				cand := []byte("--" + rest)
-				if bytes.Contains(body[:minInt(len(body), 4096)], cand) {
-					return cand
+				var delim [130]byte
+				cand := append(append(delim[:0], '-', '-'), rest...)
+				if at := bytes.Index(body[:minInt(len(body), 4096)], cand); at >= 0 {
+					return body[at : at+len(cand)]
 				}
 			}
 		}
@@ -622,7 +623,7 @@ func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch,
 			case httpHasPrefixFold(hk, "content-type"):
 				partCT = hv
 				if bytes.IndexAny(hv, "<>'\"`${}();|\\") >= 0 && added < limit {
-					pb.addBytes(LocBody, "multipart@content-type", string(hv[:minInt(len(hv), 256)]), hv)
+					pb.addBytes(LocBody, "multipart@content-type", pb.fieldString(hv[:minInt(len(hv), 256)]), hv)
 					added++
 				}
 			case httpHasPrefixFold(hk, "content-transfer-encoding"):
@@ -630,7 +631,7 @@ func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch,
 			}
 		}
 
-		nameStr := string(fieldName)
+		nameStr := pb.fieldString(fieldName)
 		if nameStr == "" {
 			nameStr = "part_" + strconv.Itoa(partsParsed-1)
 		} else {
@@ -639,7 +640,7 @@ func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch,
 
 		// Always inspect filename for Path Traversal, double extensions (.php.jpg), null bytes, XSS, or CMDi!
 		if len(fileName) > 0 && added < limit {
-			pb.addBytes(LocBody, nameStr+"@filename", string(fileName[:minInt(len(fileName), 256)]), fileName)
+			pb.addBytes(LocBody, nameStr+"@filename", pb.fieldString(fileName[:minInt(len(fileName), 256)]), fileName)
 			added++
 		}
 
@@ -678,7 +679,7 @@ func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch,
 			pb.stats.Incomplete = true
 			sliceForEmbed = sliceForEmbed[:maxDeobfuscatedHTTPBodyBytes]
 		}
-		pb.addBytes(LocBody, nameStr, string(sliceForEmbed[:minInt(len(sliceForEmbed), 512)]), sliceForEmbed)
+		pb.addBytes(LocBody, nameStr, pb.fieldString(sliceForEmbed[:minInt(len(sliceForEmbed), 512)]), sliceForEmbed)
 		added++
 	}
 	if len(rem) > 0 && !bytes.HasPrefix(rem, []byte("--")) {
@@ -739,7 +740,7 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 		if (flag & 0x80) != 0 {
 			// Trailer frame (HTTP-like key: value lines)
 			if bytes.IndexAny(frame, "<>'\"`${}();|\\") >= 0 && added < limit {
-				pb.addBytes(LocBody, "grpc_trailer", string(frame[:minInt(len(frame), 256)]), frame)
+				pb.addBytes(LocBody, "grpc_trailer", pb.fieldString(frame[:minInt(len(frame), 256)]), frame)
 				added++
 			}
 			continue
@@ -840,7 +841,7 @@ func extractProtobufStrings2x(b []byte, depth int, pb *httpParamBatch, limit int
 			}
 			if isPrintableUTF8Payload(seg) {
 				name := "grpc." + strconv.Itoa(fieldNum)
-				pb.addBytes(LocBody, name, string(seg[:minInt(len(seg), 512)]), seg)
+				pb.addBytes(LocBody, name, pb.fieldString(seg[:minInt(len(seg), 512)]), seg)
 				added++
 			} else if depth < 3 && len(seg) >= 3 {
 				added += extractProtobufStrings2x(seg, depth+1, pb, limit-added)
@@ -866,7 +867,7 @@ func extractProtobufStrings2x(b []byte, depth int, pb *httpParamBatch, limit int
 		} else if start >= 0 {
 			if i-start >= 4 {
 				seg := b[start:i]
-				pb.addBytes(LocBody, "grpc_span", string(seg[:minInt(len(seg), 512)]), seg)
+				pb.addBytes(LocBody, "grpc_span", pb.fieldString(seg[:minInt(len(seg), 512)]), seg)
 				added++
 			}
 			start = -1

@@ -65,6 +65,27 @@ func (b *httpParamBatch) allocScratch(n int) []byte {
 	return make([]byte, n)
 }
 
+// Region reports borrow the input and workspace until the next call. Body
+// decoders finish writing before framing starts. Owned dissections must copy
+// even when a field happens to be backed by the original request.
+func (b *httpParamBatch) fieldString(raw []byte) string {
+	if b.regions != nil {
+		return unsafe.String(unsafe.SliceData(raw), len(raw))
+	}
+	return string(raw)
+}
+
+// The header loop reuses its lowercase buffer. Give each borrowed name a
+// disjoint slice in the existing batch arena, with no unbounded interning.
+func (b *httpParamBatch) headerName(low []byte) string {
+	if b.regions != nil && len(low) <= len(b.arena)-b.arenaUsed {
+		dst := b.allocScratch(len(low))
+		copy(dst, low)
+		return b.fieldString(dst)
+	}
+	return string(low)
+}
+
 func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 	dst := b.allocScratch(len(src))
 	for i := 0; i < len(src); i++ {
@@ -540,7 +561,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.90
 				}
 				if pBatch.regions != nil && pBatch.regions.screen && bytes.IndexAny(vBytes, "<>'\"`${}();|\\%@") >= 0 {
-					addHeaderParam(string(kLow), vBytes)
+					addHeaderParam(pBatch.headerName(kLow), vBytes)
 				}
 			case "user-agent":
 				uaBytes = vBytes
@@ -615,7 +636,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			case "x-original-url", "x-rewrite-url", "x-override-url":
 				wafBypassHdr = 0.95
-				addHeaderParam(string(kLow), vBytes)
+				addHeaderParam(pBatch.headerName(kLow), vBytes)
 			case "x-forwarded-for", "x-real-ip", "x-client-ip", "x-custom-ip-authorization", "true-client-ip":
 				if containsMIMEFoldASCII(vBytes, "127.0.0.1") || containsMIMEFoldASCII(vBytes, "localhost") ||
 					containsMIMEFoldASCII(vBytes, "::1") || containsMIMEFoldASCII(vBytes, "0.0.0.0") {
@@ -626,7 +647,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				addHeaderParam(internIPHeaderName(kLow), vBytes)
 			default:
 				if len(vBytes) > 0 && isNonTrivialHeaderBytes(kLow, vBytes) {
-					addHeaderParam(string(kLow), vBytes)
+					addHeaderParam(pBatch.headerName(kLow), vBytes)
 				}
 			}
 		}
@@ -692,6 +713,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if reqBodyDecoded {
 				reqBaseForBody = nil
 				reqStrForBody = ""
+				if pBatch.regions != nil {
+					reqBaseForBody = bodyTrim
+					reqStrForBody = pBatch.fieldString(bodyTrim)
+				}
 			}
 			flags := getRulesEngine().httpWireFlags
 			pBatch.jsonLDKnown = len(bodyTrim) <= 2048
@@ -1684,6 +1709,10 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, pb *h
 }
 
 func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
+	// Multipart and RPC frames can carry their own JSON buffer.
+	if pb.regions != nil && reqBase == nil {
+		reqBase, reqStr = b, pb.fieldString(b)
+	}
 	outer := pb.current
 	pb.current.container = httpJSON
 	slotStart, overflowStart := len(pb.slots), len(pb.overflow)

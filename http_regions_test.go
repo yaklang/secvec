@@ -313,3 +313,67 @@ func BenchmarkHTTPRegions(b *testing.B) {
 		}
 	}
 }
+
+func TestHTTPRegionHeaderNames(t *testing.T) {
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	const headers = "Accept-Charset: utf-8\r\nX-Item: Blue\r\nX-Note: Green\r\nx-item: Red\r\nSec-CH-UA-Platform: \"Linux\"\r\n"
+	raw := []byte("GET /?label=hot+tea HTTP/1.1\r\n" + headers + "\r\n")
+	want := [...]string{"label", "accept-charset", "x-item", "x-note", "x-item", "sec-ch-ua-platform"}
+	run := func() {
+		report, err := SelectHTTPRegionsInto(raw, HTTPRegionConfig{}, &w)
+		if err != nil || report.Stats.Incomplete || len(report.Fields) != len(want) {
+			t.Fatalf("mixed headers: %v fields %d, incomplete=%t", err, len(report.Fields), report.Stats.Incomplete)
+		}
+		for _, f := range report.Fields {
+			if f.Name != want[f.Index] {
+				t.Fatalf("field %d got %q want %q", f.Index, f.Name, want[f.Index])
+			}
+		}
+	}
+	run()
+	if a := testing.AllocsPerRun(50, run); a != 0 {
+		t.Fatalf("warm headers used %g allocations", a)
+	}
+
+	// Force both the batch arena and the lowercase stack buffer to spill.
+	var lines strings.Builder
+	lines.WriteString("GET / HTTP/1.1\r\n")
+	for i := 0; i < 100; i++ {
+		fmt.Fprintf(&lines, "X-%s-%03d: field\r\n", strings.Repeat("Q", i+1), i)
+	}
+	lines.WriteString("\r\n")
+	spill := selectRegions(t, []byte(lines.String()), HTTPRegionConfig{}, &w)
+	if len(spill.Fields) != 100 || spill.Stats.Incomplete {
+		t.Fatalf("large headers: %+v", spill.Stats)
+	}
+	for _, f := range spill.Fields {
+		want := fmt.Sprintf("x-%s-%03d", strings.Repeat("q", f.Index+1), f.Index)
+		if f.Name != want {
+			t.Fatalf("field %d got %q want %q", f.Index, f.Name, want)
+		}
+	}
+	run()
+}
+
+func TestHTTPMultipartFieldOwnership(t *testing.T) {
+	body := "--demo\r\nContent-Disposition: form-data; name=\"label\"\r\n\r\nblue\r\n" +
+		"--demo\r\nContent-Disposition: form-data; name=\"metadata\"\r\nContent-Type: application/json\r\n\r\n{\"city\":\"Shanghai\"}\r\n--demo--\r\n"
+	raw := []byte(fmt.Sprintf("POST / HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=demo\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+	owned := DissectHTTP(raw, nil, FlowMeta{})
+	var w HTTPRegionWorkspace
+	report := selectRegions(t, raw, HTTPRegionConfig{}, &w)
+	if len(report.Fields) != 2 || len(owned.Params) != 2 || report.Stats.Incomplete {
+		t.Fatalf("multipart fields: %+v, owned %d", report.Stats, len(owned.Params))
+	}
+	for _, f := range report.Fields {
+		if f.Name != owned.Params[f.Index].Name || f.Location != LocBody {
+			t.Fatalf("multipart field %d: %q", f.Index, f.Name)
+		}
+	}
+	w.Close()
+	clear(raw)
+	if owned.Params[0].Name != "label" || owned.Params[0].Value != "blue" || owned.Params[1].Name != "city" || owned.Params[1].Value != "Shanghai" {
+		t.Fatal("owned dissection retained a borrowed multipart or JSON field")
+	}
+}
