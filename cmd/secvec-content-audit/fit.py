@@ -5,6 +5,11 @@ Run the exporter for each source/split as described in dataset.py, then
       --sources v1 v2 v3 v4 v5 content-v1 content-v2 --variant compact-bx \
       --exclude /private/training/fit_exclusions_v3.jsonl --verify-v2 --out /private/content_v2.svc
 
+Use --variant normalized-bx with the same v2 inputs and exclusions for
+the supplementary normalized-view classifier. It learns the same content
+labels from byte ratios, symbol presence and lexical observations shared
+by the two tracks. No derived HTTP requests enter this fit.
+
 Use --trees 36 --variant legacy text complexity syntax 32 48 64 96
 or --variant 96 no-text no-complexity no-syntax no-lexical for diagnostics.
 Every classifier fits independent source labels. Request and risk labels
@@ -68,8 +73,38 @@ COMPACT = [
     *range(40, 64),
     *range(72, 92),
 ]
+# Coordinate identities in the raw training matrix. The normalized
+# decoder has byte totals and a bitset, not character or symbol counts.
+NORMALIZED = [
+    0,
+    1,
+    2,
+    3,
+    8,
+    9,
+    *range(48, 64),
+    72,
+    75,
+    81,
+    87,
+    40,
+    41,
+    42,
+    43,
+    44,
+    47,
+    74,
+    76,
+    77,
+    78,
+    79,
+    80,
+    73,
+    19,
+]
 COLUMNS = {
     "compact": COMPACT,
+    "normalized": NORMALIZED,
     "text": [*range(16), *range(64, 72)],
     "complexity": list(range(16, 32)),
     "syntax": list(range(32, 64)),
@@ -79,6 +114,19 @@ for name, columns in list(COLUMNS.items()):
     COLUMNS["no-" + name] = [i for i in range(96) if i not in columns]
 for width in (32, 48, 64, 80, 96):
     COLUMNS[str(width)] = list(range(width))
+
+
+def normalized_features(v):
+    out = v[:, NORMALIZED].copy()
+    # ASCII counts per scalar become counts per byte. In an all-Unicode
+    # string these four ASCII counts are already zero. Invalid UTF-8
+    # already uses bytes as the denominator.
+    scale = np.ones(len(v), dtype="f")
+    use = (v[:, 1] != 0) & (v[:, 4] < 1)
+    scale[use] = (1 - v[use, 81]) / (1 - v[use, 4])
+    out[:, 2:6] *= scale[:, None]
+    out[:, 26:38] = out[:, 26:38] != 0
+    return out
 
 
 def features(data, variant):
@@ -92,7 +140,7 @@ def features(data, variant):
         name, extra = variant, ""
     if name not in COLUMNS or extra not in {"", "b", "x", "bx"}:
         raise ValueError("unsupported variant")
-    base = v[:, COLUMNS[name]]
+    base = normalized_features(v) if name == "normalized" else v[:, COLUMNS[name]]
     transforms = [base]
     if "x" in extra:
         magnitude = np.abs(base)
@@ -178,15 +226,20 @@ def fit(data, variant, trees):
             "labels": len(scores),
             "macro_ap": float(np.mean(scores)) if scores else None,
         }
-    if trees or variant != "compact-bx":
+    if trees or variant not in ("compact-bx", "normalized-bx"):
         return result, None
     if not mask or not np.isfinite(weights).all():
         raise ValueError("invalid coefficients")
     # Per-coordinate triples let a serving worker skip zeros in all heads.
-    header = struct.pack("<8sHHI", b"SVCNT001", len(COMPACT), len(CLASSES), mask)
+    magic, columns = (
+        (b"SVCNM001", NORMALIZED)
+        if variant == "normalized-bx"
+        else (b"SVCNT001", COMPACT)
+    )
+    header = struct.pack("<8sHHI", magic, len(columns), len(CLASSES), mask)
     payload = (
         header
-        + bytes(COMPACT)
+        + bytes(columns)
         + weights[0].tobytes()
         + weights[1:].reshape(3, -1, len(CLASSES)).transpose(1, 0, 2).tobytes()
     )
@@ -214,8 +267,12 @@ def main():
             help="require the released inputs, environment and model for " + version,
         )
     args = p.parse_args()
-    if (args.out or args.verify) and (args.variant != ["compact-bx"] or args.trees):
-        p.error("only the compact-bx linear model supports export")
+    if (args.out or args.verify) and (
+        args.variant not in (["compact-bx"], ["normalized-bx"]) or args.trees
+    ):
+        p.error("only compact-bx and normalized-bx linear models support export")
+    if args.verify == "v1" and args.variant == ["normalized-bx"]:
+        p.error("normalized-bx requires the v2 inputs")
     data, receipt = partitions(
         args.training, args.matrices, args.sources, CLASSES, args.exclude
     )
@@ -237,11 +294,16 @@ def main():
                 Path(__file__).with_name(args.verify + ".json").read_bytes()
             )
             fields = ("partitions", "numpy", "sklearn", "exclusions_sha256")
+            key = (
+                "normalized_model_sha256"
+                if variant == "normalized-bx"
+                else "model_sha256"
+            )
             if (
                 any(expected[key] != out[key] for key in fields)
                 or expected["classes"] != CLASSES
                 or expected["sources"] != args.sources
-                or expected["model_sha256"] != out["results"][variant]["sha256"]
+                or expected[key] != out["results"][variant]["sha256"]
             ):
                 p.error(
                     "inputs, labels, environment or model differ from content "

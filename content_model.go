@@ -126,12 +126,16 @@ func (r ContentRevision) load() (*contentModel, []byte, error) {
 }
 
 func decodeContent(b []byte) (*contentModel, error) {
+	return decodeContentLayout(b, "SVCNT001", compactContent[:])
+}
+
+func decodeContentLayout(b []byte, magic string, layout []uint8) (*contentModel, error) {
 	invalid := errors.New("secvec: invalid content classifier")
-	const n = len(compactContent)
+	n := len(layout)
 	const outputs = int(contentClassCount)
-	const size = 16 + n + 4*outputs*(1+n*3)
+	size := 16 + n + 4*outputs*(1+n*3)
 	le := binary.LittleEndian
-	if len(b) != size+sha256.Size || string(b[:8]) != "SVCNT001" || int(le.Uint16(b[8:])) != n || int(le.Uint16(b[10:])) != outputs || !bytes.Equal(b[16:16+n], compactContent[:]) {
+	if n == 0 || n > len(compactContent) || len(b) != size+sha256.Size || string(b[:8]) != magic || int(le.Uint16(b[8:])) != n || int(le.Uint16(b[10:])) != outputs || !bytes.Equal(b[16:16+n], layout) {
 		return nil, invalid
 	}
 	digest := sha256.Sum256(b[:size])
@@ -155,7 +159,7 @@ func decodeContent(b []byte) (*contentModel, error) {
 	if !read(&m.bias) {
 		return nil, invalid
 	}
-	for i := range m.weights {
+	for i := range layout {
 		for j := range m.weights[i] {
 			if !read(&m.weights[i][j]) {
 				return nil, invalid
@@ -166,11 +170,23 @@ func decodeContent(b []byte) (*contentModel, error) {
 }
 
 func (m *contentModel) scores(v *ContentVector) (out ContentScores) {
+	return m.predict(v[:], compactContent[:])
+}
+
+func (m *contentModel) predict(v []float32, columns []uint8) (out ContentScores) {
 	// Raw strength, saturation and presence all vanish at zero.
 	// Accumulate across heads so a single sparse check serves all classes.
 	out = m.bias
-	for i, d := range compactContent {
-		x := v[d]
+	n := len(columns)
+	if columns == nil {
+		n = len(v)
+	}
+	for i := 0; i < n; i++ {
+		j := i
+		if columns != nil {
+			j = int(columns[i])
+		}
+		x := v[j]
 		if x == 0 {
 			continue
 		}

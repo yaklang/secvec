@@ -10,8 +10,8 @@ import (
 
 type httpContentSlots struct {
 	mode          ContentMode
-	values, names []ContentProfile
-	beforeRefocus ContentProfile
+	values, names []ContentViews
+	beforeRefocus ContentViews
 }
 
 // SetContentMode requests observations for retained HTTP regions on
@@ -32,8 +32,28 @@ func (w *HTTPRegionWorkspace) SetContentMode(mode ContentMode) error {
 // ordinal. Call before reusing the workspace. A fast scalar has no dense
 // content vector. Its shape and the original region remain available.
 func (w *HTTPRegionWorkspace) RegionContent(position int) (ContentProfile, bool) {
-	if w == nil || w.content.mode == ContentOff || uint(position) >= uint(len(w.out)) {
+	p, ok := w.regionContent(position)
+	if !ok {
 		return ContentProfile{}, false
+	}
+	return p.Raw, true
+}
+
+// RegionContentViews uses the same ranked position as RegionContent.
+// Both vectors come from the original lane before optional legacy refocus.
+// No bytes are retained. The bool says the slot was observed, even if
+// normalization did not produce a second view.
+func (w *HTTPRegionWorkspace) RegionContentViews(position int) (ContentViews, bool) {
+	p, ok := w.regionContent(position)
+	if !ok {
+		return ContentViews{}, false
+	}
+	return *p, true
+}
+
+func (w *HTTPRegionWorkspace) regionContent(position int) (*ContentViews, bool) {
+	if w == nil || w.content.mode == ContentOff || uint(position) >= uint(len(w.out)) {
+		return nil, false
 	}
 	ranks := w.top.Finish()
 	slots := w.content.values
@@ -43,9 +63,9 @@ func (w *HTTPRegionWorkspace) RegionContent(position int) (ContentProfile, bool)
 		slots = w.content.names
 	}
 	if uint(position) >= uint(len(ranks)) || uint(ranks[position].Slot) >= uint(len(slots)) {
-		return ContentProfile{}, false
+		return nil, false
 	}
-	return slots[ranks[position].Slot], true
+	return &slots[ranks[position].Slot], true
 }
 
 func (w *HTTPRegionWorkspace) retainContent(slot, index int, v *PVec2x, st *ragel.StreamStats) {
@@ -55,14 +75,27 @@ func (w *HTTPRegionWorkspace) retainContent(slot, index int, v *PVec2x, st *rage
 		slots = &w.content.names
 	}
 	if slot == len(*slots) {
-		*slots = append(*slots, ContentProfile{})
+		*slots = append(*slots, ContentViews{})
 	}
-	w.describeField(&(*slots)[slot], index, v, st)
+	p := &(*slots)[slot]
+	*p = ContentViews{}
+	if st != nil && w.refocus {
+		*p = w.content.beforeRefocus
+		p.Raw.Mixed = meta.component == httpPair
+	} else {
+		w.describeField(&p.Raw, index, v, st)
+		if st != nil {
+			p.captureNormalized(w.engine, w.embed.sc, w.decodeLimit())
+		}
+	}
+	if meta.truncated || meta.overflow || meta.broken || meta.conflict {
+		*p = ContentViews{Raw: p.Raw, Incomplete: true}
+	}
 }
 
 func (w *HTTPRegionWorkspace) describeField(p *ContentProfile, index int, v *PVec2x, st *ragel.StreamStats) {
 	if st != nil && w.refocus {
-		*p = w.content.beforeRefocus
+		*p = w.content.beforeRefocus.Raw
 	} else if st != nil {
 		*p = describeContent(w.engine, w.embed.sc, w.decodeLimit(), w.content.mode)
 	} else {

@@ -57,10 +57,10 @@ type PayloadDetection struct {
 // repeated-run collapse, early exit or second localization pass. Chains
 // cannot span segment boundaries. Empty input is explicitly incomplete.
 func (m *Model) DetectPayload(raw []byte) (PayloadDetection, error) {
-	return m.detectPayload(raw, ContentOff, nil)
+	return m.detectPayload(raw, ContentOff, nil, nil)
 }
 
-func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, ContentProfile)) (PayloadDetection, error) {
+func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews)) (PayloadDetection, error) {
 	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
 		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
 		len(m.FeatureWeights) != m.effectiveDim() {
@@ -78,6 +78,8 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 	for s.next() {
 		if visit != nil {
 			visit(s.offset-len(s.bytes), describeContent(s.engine, s.ws.sc, summaryDecodeBytes, mode))
+		} else if views != nil {
+			views(s.offset-len(s.bytes), describeViews(s.engine, s.ws.sc, summaryDecodeBytes, mode))
 		}
 		p := m.predictWithPayload(s.vector[:], s.bytes, false, true)
 		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)

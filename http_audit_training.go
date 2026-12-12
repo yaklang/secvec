@@ -36,9 +36,10 @@ const (
 )
 
 type httpFeatureAudit struct {
-	emit  func(HTTPFeatureObservation) error
-	err   error
-	sizes []int
+	emit       func(HTTPFeatureObservation) error
+	err        error
+	sizes      []int
+	normalized bool
 }
 
 func (a *httpFeatureAudit) contentMin() int {
@@ -96,7 +97,21 @@ func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *se
 		vec := projectContent(w.engine, w.embed.sc, w.decodeLimit())
 		row.Stage, row.Vector = "content", vec[:]
 		a.err = a.emit(row)
+		if a.normalized && a.err == nil && !f.truncated && !f.overflow && !f.broken && !f.conflict {
+			a.err = auditNormalized(row, w.engine, &w.embed, w.decodeLimit(), a.emit)
+		}
 	}
+}
+
+func auditNormalized(row HTTPFeatureObservation, e *payloadRulesEngine, w *embedWorkspace, limit int, emit func(HTTPFeatureObservation) error) error {
+	st := &w.sc.Stats
+	if !st.HasDecoded || st.NormLen == 0 || st.BytesTotal > limit {
+		return nil
+	}
+	v := projectNormalized(e, w.sc)
+	row.Stage, row.Bytes, row.Vector = "normalized", st.NormLen, v[:]
+	row.Flags |= AuditDecoded
+	return emit(row)
 }
 
 // WalkHTTPFeatures runs the production screening and review stages once.
@@ -106,10 +121,21 @@ func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *se
 // pass. Neither implies that every tree was evaluated. Request labels must
 // never be assigned to the fields in a multi-field request.
 func (d *HTTPDetector) WalkHTTPFeatures(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace, emit func(HTTPFeatureObservation) error) (HTTPDetection, error) {
+	return d.walkHTTPFeatures(raw, cfg, w, emit, false)
+}
+
+// WalkHTTPFeatureViews adds sparse normalized observations to WalkHTTPFeatures.
+// Join on field ordinal. Bytes is the decoded length on this stage only.
+func (d *HTTPDetector) WalkHTTPFeatureViews(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace, emit func(HTTPFeatureObservation) error) (HTTPDetection, error) {
+	return d.walkHTTPFeatures(raw, cfg, w, emit, true)
+}
+
+func (d *HTTPDetector) walkHTTPFeatures(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace, emit func(HTTPFeatureObservation) error, normalized bool) (HTTPDetection, error) {
 	if d == nil || d.filter == nil || w == nil || w.headers != nil || emit == nil || w.audit.emit != nil {
 		return HTTPDetection{}, errors.New("secvec: initialized detector, uncached workspace and audit callback required")
 	}
 	w.audit.emit = emit
+	w.audit.normalized = normalized
 	defer func() { w.audit = httpFeatureAudit{} }()
 	r, candidates, err := d.filter.ReviewCandidatesInto(raw, cfg, nil, w)
 	if err != nil || w.audit.err != nil {
@@ -181,6 +207,16 @@ func (d *HTTPDetector) WalkHTTPFeatures(raw []byte, cfg HTTPMultiConfig, w *HTTP
 // WalkPayloadFeatures uses the same segment boundaries and normalization
 // as DetectPayload. A segment is not assumed to share its document's label.
 func WalkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error) error {
+	return walkPayloadFeatures(raw, emit, false)
+}
+
+// WalkPayloadFeatureViews adds one normalized row per complete, nonempty
+// decoded segment. Field is the same ordinal as the raw content row.
+func WalkPayloadFeatureViews(raw []byte, emit func(HTTPFeatureObservation) error) error {
+	return walkPayloadFeatures(raw, emit, true)
+}
+
+func walkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error, normalized bool) error {
 	if emit == nil {
 		return errors.New("secvec: missing audit output")
 	}
@@ -195,6 +231,11 @@ func WalkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error) er
 		v := projectContent(s.engine, s.ws.sc, summaryDecodeBytes)
 		if err := emit(HTTPFeatureObservation{Stage: "content", Field: i, Bytes: len(s.bytes), Vector: v[:]}); err != nil {
 			return err
+		}
+		if normalized {
+			if err := auditNormalized(HTTPFeatureObservation{Field: i}, s.engine, s.ws, summaryDecodeBytes, emit); err != nil {
+				return err
+			}
 		}
 	}
 	return s.err

@@ -188,5 +188,6 @@
     "identifier",
     "url"
   ],
-  "model_sha256": "6b1651fe0bdcc392383fd93ef40aaa127a4555c9393a89a11f39a8f64951aaaf"
+  "model_sha256": "6b1651fe0bdcc392383fd93ef40aaa127a4555c9393a89a11f39a8f64951aaaf",
+  "normalized_model_sha256": "0f0369deb9628329ef22c4100e9fbe83672cec5f59838b2062897ebf27e61336"
 }

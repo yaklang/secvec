@@ -147,24 +147,25 @@ var reviewNames = [...]struct {
 }
 
 type settings struct {
-	Workers        int     `json:"workers"`
-	Runs           int     `json:"runs"`
-	GOOS           string  `json:"goos"`
-	GOARCH         string  `json:"goarch"`
-	GoVersion      string  `json:"go_version"`
-	Format         string  `json:"format"`
-	ExpandAt       float32 `json:"expand_at"`
-	MaxFields      int     `json:"max_fields"`
-	MaxPayload     int     `json:"max_payload_bytes"`
-	MaxDecode      int     `json:"max_decode_bytes"`
-	StandardBytes  int     `json:"standard_bytes"`
-	ContentDecoded bool    `json:"content_decoded"`
-	MinK           int     `json:"min_k"`
-	MaxK           int     `json:"max_k"`
-	AgentEntries   int     `json:"user_agent_cache_entries"`
-	HeaderEntries  int     `json:"header_cache_entries"`
-	Content        string  `json:"content_mode"`
-	Scores         bool    `json:"content_scores"`
+	Workers          int     `json:"workers"`
+	Runs             int     `json:"runs"`
+	GOOS             string  `json:"goos"`
+	GOARCH           string  `json:"goarch"`
+	GoVersion        string  `json:"go_version"`
+	Format           string  `json:"format"`
+	ExpandAt         float32 `json:"expand_at"`
+	MaxFields        int     `json:"max_fields"`
+	MaxPayload       int     `json:"max_payload_bytes"`
+	MaxDecode        int     `json:"max_decode_bytes"`
+	StandardBytes    int     `json:"standard_bytes"`
+	ContentDecoded   bool    `json:"content_decoded"`
+	MinK             int     `json:"min_k"`
+	MaxK             int     `json:"max_k"`
+	AgentEntries     int     `json:"user_agent_cache_entries"`
+	HeaderEntries    int     `json:"header_cache_entries"`
+	Content          string  `json:"content_mode"`
+	Scores           bool    `json:"content_scores"`
+	NormalizedScores bool    `json:"normalized_scores,omitempty"`
 }
 
 type report struct {
@@ -196,6 +197,7 @@ type report struct {
 	ReviewBits           [len(reviewNames)]string   `json:"review_bits"`
 	IssueBits            [len(coverageNames)]string `json:"issue_bits"`
 	ScoredProfiles       int                        `json:"scored_profiles"`
+	ScoredNormalized     int                        `json:"scored_normalized,omitempty"`
 	Settings             settings                   `json:"settings"`
 	Reasons              map[string]int             `json:"incomplete_reasons"`
 	CompleteQPS          float64                    `json:"complete_requests_per_second"`
@@ -264,24 +266,30 @@ type options struct {
 	standardBytes  int
 	content        string
 	scores         bool
+	normalized     bool
 }
 
-func scoreProfiles(w *secvec.HTTPRegionWorkspace, r *secvec.HTTPDetection) (int, error) {
-	n := 0
+func scoreProfiles(w *secvec.HTTPRegionWorkspace, r *secvec.HTTPDetection, o options) (int, int, error) {
+	n, decoded := 0, 0
 	for i := range r.Regions.Fields {
-		p, ok := w.RegionContent(i)
+		p, ok := w.RegionContentViews(i)
 		if !ok {
-			return 0, errors.New("missing retained content")
+			return 0, 0, errors.New("missing retained content")
 		}
-		if p.Scalar {
-			continue
+		if o.scores && !p.Raw.Scalar {
+			if _, err := p.Raw.Vector.Scores(); err != nil {
+				return 0, 0, err
+			}
+			n++
 		}
-		if _, err := p.Vector.Scores(); err != nil {
-			return 0, err
+		if o.normalized && p.NormalizedBytes > 0 {
+			if _, err := p.Normalized.Scores(); err != nil {
+				return 0, 0, err
+			}
+			decoded++
 		}
-		n++
 	}
-	return n, nil
+	return n, decoded, nil
 }
 
 func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o options) error {
@@ -322,7 +330,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 	if o.headerEntries != 0 {
 		cache, entries = w.SetHeaderCache, o.headerEntries
 	}
-	if mode == secvec.ContentOff && o.scores || mode != secvec.ContentOff && entries != 0 {
+	if mode == secvec.ContentOff && (o.scores || o.normalized) || mode != secvec.ContentOff && entries != 0 {
 		return errors.New("content scores require content observations and observations disable header reuse")
 	}
 	if err := w.SetContentMode(mode); err != nil {
@@ -335,8 +343,8 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 	warm := time.Now()
 	for i := 0; i < warmN; i++ {
 		result, err := d.DetectInto(data[i].Request, cfg, nil, &w)
-		if err == nil && o.scores {
-			_, err = scoreProfiles(&w, &result)
+		if err == nil && (o.scores || o.normalized) {
+			_, _, err = scoreProfiles(&w, &result, o)
 		}
 		if err != nil {
 			return fmt.Errorf("warmup record %d: %w", i+1, err)
@@ -365,7 +373,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes,
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
 				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries, HeaderEntries: o.headerEntries,
-				Content: o.content, Scores: o.scores, StandardBytes: o.standardBytes,
+				Content: o.content, Scores: o.scores, NormalizedScores: o.normalized, StandardBytes: o.standardBytes,
 			},
 		}
 		var a, b runtime.MemStats
@@ -376,10 +384,11 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		for i, ex := range data {
 			t := time.Now()
 			result, err := d.DetectInto(ex.Request, cfg, nil, &w)
-			if err == nil && o.scores {
-				var n int
-				n, err = scoreProfiles(&w, &result)
+			if err == nil && (o.scores || o.normalized) {
+				var n, decoded int
+				n, decoded, err = scoreProfiles(&w, &result, o)
 				r.ScoredProfiles += n
+				r.ScoredNormalized += decoded
 			}
 			ns[i] = time.Since(t).Nanoseconds()
 			if err != nil {
@@ -506,6 +515,7 @@ func main() {
 	standard := flag.Int("standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
 	content := flag.String("content-mode", "off", "collect content profiles: off, compact, detailed")
 	scores := flag.Bool("content-scores", false, "include class scores for every retained non-scalar profile")
+	normalized := flag.Bool("normalized-scores", false, "include class scores for complete retained decoder outputs")
 	start := time.Now()
 	cfg, err := secvec.DefaultHTTPScreenConfig()
 	initNs := time.Since(start).Nanoseconds()
@@ -525,7 +535,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, scores: *scores, standardBytes: *standard})
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, scores: *scores, normalized: *normalized, standardBytes: *standard})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

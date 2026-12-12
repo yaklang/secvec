@@ -40,7 +40,7 @@ func (s *edgeSampling) retain(w *HTTPRegionWorkspace, index int, v *PVec2x, st *
 	dst := &s.slots[len(s.slots)-1]
 	copy(dst.prefix[:], v[:88])
 	if kept {
-		dst.content = w.content.values[slot]
+		dst.content = w.content.values[slot].Raw
 	} else {
 		w.describeField(&dst.content, index, v, st)
 	}

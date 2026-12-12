@@ -449,7 +449,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	if w.refocus && w.content.mode != ContentOff {
 		// Legacy Refocus can overwrite the lane with a window. Observers
 		// requested a profile for the entire original region.
-		w.content.beforeRefocus = describeContent(w.engine, sc, w.decodeLimit(), w.content.mode)
+		w.content.beforeRefocus = describeViews(w.engine, sc, w.decodeLimit(), w.content.mode)
 	}
 	v := evaluatePreScannedSegmentVector(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary)
 	if w.refocus && sc.Stats.BytesTotal < len(raw) {

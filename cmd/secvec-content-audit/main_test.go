@@ -13,6 +13,30 @@ import (
 	"testing"
 )
 
+func TestSparseNormalizedExport(t *testing.T) {
+	for _, mode := range []string{"http", "payload"} {
+		var b bytes.Buffer
+		for i, value := range []string{"without", "two%20terms", "also_clear"} {
+			raw := []byte(value)
+			if mode == "http" {
+				raw = []byte("GET /docs?q=" + value + " HTTP/1.1\r\nHost: example.test\r\n\r\n")
+			}
+			b.Write([]byte{0, 0, 0, 7, byte(i % 2), 0, 0, 0, byte(len(raw))})
+			b.Write(raw)
+		}
+		dir := filepath.Join(t.TempDir(), "views")
+		if err := export(&b, dir, mode, "content,normalized"); err != nil {
+			t.Fatal(err)
+		}
+		row, err := os.ReadFile(filepath.Join(dir, "normalized.bin"))
+		le := binary.LittleEndian
+		if err != nil || len(row) != 24+4*40 || le.Uint32(row) != 1 || le.Uint32(row[4:]) != 7 ||
+			le.Uint32(row[12:]) != uint32(len("two terms")) || row[18] != 255 || le.Uint32(row[24:]) == 0 {
+			t.Fatal(mode, "invalid sparse normalized row", err)
+		}
+	}
+}
+
 func TestExport(t *testing.T) {
 	for _, mode := range []string{"http", "payload"} {
 		var b bytes.Buffer

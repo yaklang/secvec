@@ -113,5 +113,15 @@ func (m *Model) DetectPayloadWithContent(raw []byte, mode ContentMode, visit fun
 	if visit == nil || mode != ContentCompact && mode != ContentDetailed {
 		return PayloadDetection{Incomplete: true, Review: true}, errors.New("secvec: content mode and visitor required")
 	}
-	return m.detectPayload(raw, mode, visit)
+	return m.detectPayload(raw, mode, visit, nil)
+}
+
+// DetectPayloadWithViews reports both interpretations of each contiguous
+// segment in byte order. The callback sees only numeric data, independent
+// of the detector's decision. Compact suffices for both classifiers.
+func (m *Model) DetectPayloadWithViews(raw []byte, mode ContentMode, visit func(offset int, p ContentViews)) (PayloadDetection, error) {
+	if visit == nil || mode != ContentCompact && mode != ContentDetailed {
+		return PayloadDetection{Incomplete: true, Review: true}, errors.New("secvec: content mode and visitor required")
+	}
+	return m.detectPayload(raw, mode, nil, visit)
 }

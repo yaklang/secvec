@@ -19,6 +19,18 @@ type ContentVector [96]float32
 // the full input. The auxiliary normalized view is bounded to 8192 bytes,
 // as in one DetectPayload segment. This is not a detection operation.
 func EmbedContent(raw []byte) (ContentVector, error) {
+	return embedContent(raw, nil)
+}
+
+// EmbedContentViews returns a detailed raw profile and, when available,
+// a second vector for the normalized track of the same scan.
+func EmbedContentViews(raw []byte) (ContentViews, error) {
+	var out ContentViews
+	_, err := embedContent(raw, &out)
+	return out, err
+}
+
+func embedContent(raw []byte, out *ContentViews) (ContentVector, error) {
 	if len(raw) == 0 || len(raw) > math.MaxInt32 {
 		return ContentVector{}, errors.New("secvec: content region length outside 1..2^31-1")
 	}
@@ -29,6 +41,10 @@ func EmbedContent(raw []byte) (ContentVector, error) {
 	opt.ContentMinBytes = 1
 	if _, err := e.prog.ScanStream(raw, 0, opt, w.sc); err != nil {
 		return ContentVector{}, err
+	}
+	if out != nil {
+		*out = describeViews(e, w.sc, summaryDecodeBytes, ContentDetailed)
+		return out.Raw.Vector, nil
 	}
 	return projectContent(e, w.sc, summaryDecodeBytes), nil
 }
@@ -197,15 +213,7 @@ func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (
 	v[47] = float32(f['<']+f['>']) * inv
 
 	// Raw lexical counters are collected before the genre suppressors.
-	const raw = ragel.TrackRaw
-	sl, g := &e.slots, &e.flags
-	for i, id := range [...]ragel.SlotID{sl.jsModuleHdr, sl.jsIdioms, sl.js0xRefs, sl.srcDecls, sl.srcKeywords, sl.mdMarkers, sl.htmlBlocks, sl.proseWords} {
-		x := float32(max(0, sc.TrackSlot(raw, id)))
-		v[48+i] = x / (2 + x)
-	}
-	for i, id := range [...]ragel.FlagID{g.standaloneSQL, g.leadingCode, g.leadingComment, g.leadingMarkup, g.morphOuterJSON, g.xmlCloseTag, g.uriSchemeHTTP, g.morphCleanEmail} {
-		v[56+i] = contentBit(sc.TrackHasFlag(raw, id))
-	}
+	contentLexical((*[16]float32)(v[48:64]), e, sc, ragel.TrackRaw)
 	for i, cnt := range c.WordLengths {
 		v[64+i] = float32(cnt) * words
 	}
@@ -237,4 +245,15 @@ func projectContent(e *payloadRulesEngine, sc *ragel.Scratch, decodeLimit int) (
 		v[95] = float32(n-s.NormLen) * inv
 	}
 	return
+}
+
+func contentLexical(v *[16]float32, e *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKind) {
+	sl, g := &e.slots, &e.flags
+	for i, id := range [...]ragel.SlotID{sl.jsModuleHdr, sl.jsIdioms, sl.js0xRefs, sl.srcDecls, sl.srcKeywords, sl.mdMarkers, sl.htmlBlocks, sl.proseWords} {
+		x := float32(max(0, sc.TrackSlot(tr, id)))
+		v[i] = x / (2 + x)
+	}
+	for i, id := range [...]ragel.FlagID{g.standaloneSQL, g.leadingCode, g.leadingComment, g.leadingMarkup, g.morphOuterJSON, g.xmlCloseTag, g.uriSchemeHTTP, g.morphCleanEmail} {
+		v[8+i] = contentBit(sc.TrackHasFlag(tr, id))
+	}
 }

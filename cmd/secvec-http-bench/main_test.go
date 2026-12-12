@@ -104,7 +104,7 @@ func TestContentCostsAndReviewReasons(t *testing.T) {
 		{0, []byte("GET /docs?q=the%20news%20today HTTP/1.1\r\nHost: example.test\r\n\r\n"), "benign"},
 		{1, []byte("POST /text HTTP/1.1\r\nContent-Encoding: unsupported\r\nContent-Length: 4\r\n\r\ndata"), "benign"},
 	}
-	for _, o := range []options{{scores: true}, {content: "invalid"}, {content: "compact", agentEntries: 4},
+	for _, o := range []options{{scores: true}, {normalized: true}, {content: "invalid"}, {content: "compact", agentEntries: 4},
 		{content: "detailed", headerEntries: 4}, {agentEntries: 4, headerEntries: 4}} {
 		if err := measure(data, 1, cfg, &bytes.Buffer{}, o); err == nil {
 			t.Fatal("accepted incompatible settings")
@@ -113,7 +113,7 @@ func TestContentCostsAndReviewReasons(t *testing.T) {
 	var n int
 	for _, mode := range []string{"compact", "detailed"} {
 		var buf, rows bytes.Buffer
-		if err := measure(data, 1, cfg, &buf, options{scores: true, content: mode, rows: &rows}); err != nil {
+		if err := measure(data, 1, cfg, &buf, options{scores: true, normalized: true, content: mode, rows: &rows}); err != nil {
 			t.Fatal(err)
 		}
 		var r report
@@ -128,6 +128,7 @@ func TestContentCostsAndReviewReasons(t *testing.T) {
 			t.Fatalf("missing reason map for row: %+v", x)
 		}
 		if r.Settings.Content != mode || !r.Settings.Scores || r.ScoredProfiles == 0 || n != 0 && r.ScoredProfiles != n ||
+			!r.Settings.NormalizedScores || r.ScoredNormalized != 1 ||
 			r.ReviewReasons["unsupported_encoding"] != 1 || r.ReviewReasons["coverage_incomplete"] != 1 ||
 			r.Verdicts["benign"].Review != 1 {
 			t.Fatalf("incorrect profile or review accounting: %+v", r)

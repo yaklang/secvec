@@ -35,6 +35,10 @@ func TestRegionContentMatchesRetainedFields(t *testing.T) {
 			}
 			for j, f := range got.Regions.Fields {
 				p, ok := w.RegionContent(j)
+				both, observed := w.RegionContentViews(j)
+				if observed != ok || both.Raw != p {
+					t.Fatal("views selected a different lane")
+				}
 				if ok != (mode != ContentOff) {
 					t.Fatal("content state leak")
 				}
@@ -47,6 +51,9 @@ func TestRegionContentMatchesRetainedFields(t *testing.T) {
 				if f.Name == "id" && (!p.Scalar || p.Shape != ShapeNumber || p.Bytes != 3) {
 					t.Fatal("incorrect scalar")
 				}
+				if p.Scalar && (both.NormalizedBytes != 0 || both.Normalized != (NormalizedContentVector{})) {
+					t.Fatal("scalar inherited another field's decoded vector")
+				}
 				if !p.Scalar {
 					if _, err := p.Vector.Scores(); err != nil {
 						t.Fatal(err)
@@ -55,6 +62,57 @@ func TestRegionContentMatchesRetainedFields(t *testing.T) {
 			}
 			if _, ok := w.RegionContent(len(got.Regions.Fields)); ok {
 				t.Fatal("stale slot")
+			}
+		}
+	}
+}
+
+func TestRetainedContentViews(t *testing.T) {
+	filter, cfg, w := screenWorker(t)
+	const sql = "select%20name%20from%20books%20where%20id%3d1%3b"
+	want, err := EmbedContentViews([]byte(sql))
+	if err != nil || want.NormalizedBytes == 0 {
+		t.Fatal("test record unavailable", err)
+	}
+	for _, mode := range []ContentMode{ContentCompact, ContentDetailed} {
+		if err := w.SetContentMode(mode); err != nil {
+			t.Fatal(err)
+		}
+		for _, header := range []string{
+			"/?q=" + sql + "&i=19 HTTP/1.1\r\nHost: example.test",
+			"/ HTTP/1.1\r\nHost: example.test\r\nCookie: theme=light; q=" + sql,
+		} {
+			raw := []byte("GET " + header + "\r\n\r\n")
+			for _, limit := range []int{4096, 14, 4096} {
+				cfg.MaxDecodeBytes = limit
+				r, err := filter.ScreenInto(raw, cfg, nil, w)
+				if err != nil || r.Incomplete != (limit < len(sql)) {
+					t.Fatal("invalid decode budget accounting", limit, err)
+				}
+				seen := false
+				for j, field := range r.Regions.Fields {
+					if field.Name != "q" {
+						continue
+					}
+					seen = true
+					v, ok := w.RegionContentViews(j)
+					if !ok || v.Incomplete != r.Incomplete || v.Raw.Bytes != len(sql) {
+						t.Fatal("lost coverage", field.Location)
+					}
+					if v.Incomplete {
+						if v.Normalized != (NormalizedContentVector{}) || v.NormalizedBytes != 0 {
+							t.Fatal("partial decode became evidence of content type")
+						}
+					} else if v.Normalized != want.Normalized || v.NormalizedBytes != want.NormalizedBytes {
+						t.Fatal("wrong normalized field", field.Location)
+					}
+				}
+				if !seen {
+					t.Fatal("expected the encoded value in top K")
+				}
+				if _, ok := w.RegionContentViews(len(r.Regions.Fields)); ok {
+					t.Fatal("stale view after workspace reuse")
+				}
 			}
 		}
 	}
