@@ -78,6 +78,7 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 type HTTPRegionWorkspace struct {
 	audit                         httpFeatureAudit
 	content                       httpContentSlots
+	sampling                      edgeSampling
 	agents                        *userAgentCache
 	standardBytes                 int
 	identifiers                   identifierSelection
@@ -173,6 +174,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.visit = w.consume
 	}
 	clear(w.out)
+	if len(w.sampling.out) > 0 {
+		clear(w.sampling.out)
+		w.sampling.out = w.sampling.out[:0]
+	}
 	w.out = w.out[:0]
 	w.prefixes = w.prefixes[:0]
 	w.windows = w.windows[:0]
@@ -300,6 +305,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
 		out.Identifier, out.Window = true, slot.window
 		w.totals.finish(&w.views, i, &p, &w.budget.block, b, &route, count, &out.Vector)
+	}
+	if w.sampling.active > 0 {
+		w.sampling.finish(w, &route, count)
 	}
 	if global {
 		w.global.finish(w, values, count)
@@ -516,7 +524,8 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	if w.context.active {
 		w.context.field(f, &w.views.fields[index], v, score, st)
 	}
-	if slot, ok := w.top.Offer(index, score); ok {
+	slot, ok := w.top.Offer(index, score)
+	if ok {
 		if w.content.mode != ContentOff {
 			w.retainContent(slot, index, v, st)
 		}
@@ -534,6 +543,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 				w.windows[slot] = window
 			}
 		}
+	}
+	if index < w.sampling.active {
+		w.sampling.retain(w, index, v, st, slot, ok)
 	}
 }
 

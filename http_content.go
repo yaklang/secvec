@@ -57,7 +57,10 @@ func (w *HTTPRegionWorkspace) retainContent(slot, index int, v *PVec2x, st *rage
 	if slot == len(*slots) {
 		*slots = append(*slots, ContentProfile{})
 	}
-	p := &(*slots)[slot]
+	w.describeField(&(*slots)[slot], index, v, st)
+}
+
+func (w *HTTPRegionWorkspace) describeField(p *ContentProfile, index int, v *PVec2x, st *ragel.StreamStats) {
 	if st != nil && w.refocus {
 		*p = w.content.beforeRefocus
 	} else if st != nil {
@@ -77,5 +80,5 @@ func (w *HTTPRegionWorkspace) retainContent(slot, index int, v *PVec2x, st *rage
 			p.Shape = ShapeHex
 		}
 	}
-	p.Mixed = meta.component == httpPair
+	p.Mixed = w.views.fields[index].component == httpPair
 }

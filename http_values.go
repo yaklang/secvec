@@ -101,6 +101,8 @@ type HTTPValueReport struct {
 
 type httpValueScratch struct {
 	active, filtering, reviewing, blockPass bool
+	edge                                    bool
+	edgeContent                             []ContentProfile
 	letterIndex                             int // one-based ordinal if the sole anomaly is a lossy JSON projection
 	slots                                   []httpValueSlot
 	out                                     []HTTPValueVector
@@ -191,6 +193,14 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 		}
 		if s.reviewing {
 			dst.captureReviewTracks(sc, e)
+			if s.edge && (v[Dim2xEvasionPackerObfusc] >= minHTTPValueRisk || v[DimPrimXSSEventProto] >= minHTTPValueRisk) {
+				// Retain the optional counters while this lane is still live.
+				// Other slots are never read by the edge gate.
+				for len(s.edgeContent) <= slot {
+					s.edgeContent = append(s.edgeContent, ContentProfile{})
+				}
+				s.edgeContent[slot] = describeContent(e, sc, w.decodeLimit(), ContentCompact)
+			}
 		}
 		if w.context.screen {
 			dst.verified = w.verifyStructure(index, meta, sc, v)

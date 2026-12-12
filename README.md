@@ -659,6 +659,93 @@ go run -tags minirehs_regions ./cmd/secvec-http-review < labelled.jsonl > review
 python3 cmd/secvec-http-review/fit.py review.bin output --ablate
 ```
 
+### Learning from private HTTP feedback
+
+With `-tags minirehs_regions`, create one `HTTPEdge` per trusted virtual
+service. Supply the service ID from the host configuration and a random,
+persistent 32-byte key from local secret storage. Keep a separate
+`HTTPRegionWorkspace` per worker. Use `DefaultHTTPScreenConfig` and the
+same byte budgets for training and serving.
+
+```go
+cfg, err := secvec.DefaultHTTPScreenConfig()
+if err != nil { return err }
+edge, err := secvec.NewHTTPEdge(serviceID, key, cfg)
+if err != nil { return err }
+learner, err := edge.NewLearner(secvec.EdgeLimits{})
+if err != nil { return err }
+
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+if err := w.SetEdgeSampleLimit(4); err != nil { return err }
+
+// On a sampled request, call CaptureInto in place of DetectInto.
+result, sample, err := edge.CaptureInto(request, nil, &w)
+if err != nil { return err }
+handle(result.Base.Alert, result.Review(), result.Base.Incomplete)
+if !sample.Incomplete() && sample.Fields() > 0 {
+    _, err = learner.Observe(sample)
+    if err != nil { return err }
+}
+```
+
+`edge.DetectInto(request, profile, &w)` performs ordinary serving. Check
+errors, alerts, coverage and review independently. `Base` always exposes
+the detector's original decision. Only a complete, single-cue pending
+review with independent permission to pass can be resolved. Alerts,
+credentials, navigation and protected or missing evidence retain their
+original treatment. `ShadowResolved` never affects serving.
+
+The sampled path adds content measurements while a field's scanner is
+live. The optional sample limit covers up to 256 early field ordinals
+without changing ranking, K or prediction. `sample.Position(i)` indexes
+`Base.Regions.Fields` followed by `Sampled`. Both lists borrow input.
+Only the detached `sample` may outlive worker reuse. Its measurements
+and keyed identifiers are still private. For asynchronous collection,
+use a bounded queue and count dropped observations separately.
+
+Use a single owner for each learner. `Observe` and `Distribution` track
+field statistics, drift, new encoding patterns and peer locations.
+They never authorize decisions. `Feedback(sample, EdgeFeedback{...})`
+accepts a verified `EdgeBenign` or `EdgeAttack` verdict, a producer
+`Source` and a `Group` shared by every derivative of an original record.
+Assign both IDs out of band. Never use incoming traffic to assert trust.
+Defaults allow 2,048 entries per field table, 65,536 feedback records
+and 32,768 per source. Start a new window before reaching capacity.
+
+Train in the background with `learner.Train(secvec.EdgeIncremental,
+version, expires)`. `EdgeProfile` provides a range-based comparison.
+Each rule needs at least three distinct measurements from each of two
+independent producers. Their contributions are balanced. An empty
+candidate is a valid cold start. A verified attack on a candidate field
+revokes in-memory releases from that learner even on duplicate feedback.
+
+1. Feed an independently held-out, representative stream to
+   `candidate.NewValidation()` using `Validate(sample, feedback)`.
+   Include attack controls. Overlap, malformed inputs or a new miss
+   invalidate the run. `Approve()` requires a measured reduction for
+   every rule. These minimum checks cannot establish representativeness.
+2. Call `edge.Stage(approval)`, compare shadow and original results,
+   then explicitly call `edge.Promote(version)`. `Status()` exposes
+   active and shadow versions and counters. `Rollback(version)` cancels
+   a shadow or reverts one serving release. Expiry restores base decisions.
+3. Serialize operator changes. `Save(path)` writes an authenticated,
+   encrypted checkpoint with private permissions. Keep its returned
+   high-water mark in independent, trusted monotone storage. Rollback
+   also consumes a version. Persist it before a restart. Use
+   `Load(path, minimum)` on a fresh edge with the same configuration
+   and secret. A restored image has no connection to earlier learners.
+   It contains only serving rules, one predecessor and version metadata.
+   An old file alone cannot prove freshness. Rotate keys before 2³² seals.
+
+`cmd/secvec-edge-bench` measures learning prefixes with framed inputs and
+digest-checked sidecars. Its `-timing` mode rotates cases on the same
+offline requests. The synthetic lifecycle fixture is independent of the
+timed traffic. `sampled` sends about 1% to a bounded observation queue,
+`sample` captures every request, and `shared` and `dedicated` continuously
+train on detached controls with zero or one extra Go execution slot.
+CPU and allocation figures include background work.
+
 ### Measuring single-worker HTTP throughput
 
 ```sh
