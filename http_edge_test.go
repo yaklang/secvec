@@ -25,7 +25,27 @@ func testEdge(t testing.TB, name string) *HTTPEdge {
 	return e
 }
 
-var edgeControl = offline.EdgeControl
+var edgeControl = offline.EdgeListControl
+
+func TestEdgeKnownRecordDoesNotNeedFeedback(t *testing.T) {
+	e := testEdge(t, "prefs")
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	resolved := 0
+	for i := 0; i < 64; i++ {
+		r, o, err := e.CaptureInto(offline.EdgeControl(i), nil, &w)
+		if r.Base.Resolution == HTTPResolvedMetadata {
+			resolved++
+		}
+		if err != nil || r.Base.Incomplete || r.Base.Alert || r.Base.Review || o.Eligible() {
+			t.Fatalf("control %d: alert=%t review=%t incomplete=%t eligible=%t err=%v",
+				i, r.Base.Alert, r.Base.Review, r.Base.Incomplete, o.Eligible(), err)
+		}
+	}
+	if resolved == 0 {
+		t.Fatal("did not exercise the record proof")
+	}
+}
 
 const edgeAlert = "GET /prefs?x=one%00two HTTP/1.1\r\nHost: control.invalid\r\n\r\n"
 

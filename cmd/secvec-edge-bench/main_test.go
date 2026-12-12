@@ -22,7 +22,7 @@ func fixture(t testing.TB, dir, name string, first, n int) {
 	t.Helper()
 	var frames, meta bytes.Buffer
 	for i := 0; i < n; i++ {
-		b := offline.EdgeControl(first + i)
+		b := offline.EdgeListControl(first + i)
 		id := uint32(i)
 		ev := event{ID: &id, Tenant: "test", SHA: fmt.Sprintf("%x", sha256.Sum256(b)), Drift: "stable",
 			Source: fmt.Sprint(i % 2), Group: fmt.Sprint(first + i), Label: "benign", Scope: "offline_synthetic_control"}
@@ -168,6 +168,9 @@ func TestEdgeTiming(t *testing.T) {
 		}
 		if r.Requests != 200 || r.Mbps <= 0 || r.P50 > r.P999 || r.Incomplete != 0 || r.CompleteBytes != r.InputBytes {
 			t.Fatal("timing accounting")
+		}
+		if r.Case != "base" && r.Fixture != "edge-preference-list-v1" {
+			t.Fatal("unversioned training fixture")
 		}
 		switch r.Case {
 		case "sampled":

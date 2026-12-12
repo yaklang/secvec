@@ -54,7 +54,7 @@ func synthetic(cfg s.HTTPMultiConfig) (*perfCase, error) {
 		return nil, err
 	}
 	for i := 0; i < 64; i++ {
-		_, o, err := e.CaptureInto(offline.EdgeControl(i), nil, &w)
+		_, o, err := e.CaptureInto(offline.EdgeListControl(i), nil, &w)
 		if err != nil {
 			return nil, err
 		}
@@ -77,7 +77,7 @@ func synthetic(cfg s.HTTPMultiConfig) (*perfCase, error) {
 	var hit []byte
 	changes := 0
 	for i := 1000; i < 1100; i++ {
-		raw := offline.EdgeControl(i)
+		raw := offline.EdgeListControl(i)
 		_, o, err := e.CaptureInto(raw, nil, &w)
 		if err != nil {
 			return nil, err
@@ -130,7 +130,7 @@ func synthetic(cfg s.HTTPMultiConfig) (*perfCase, error) {
 	// Precompute a separate background job once. Its learner never
 	// references validation, timing labels, the deployed model or input.
 	for i := 0; i < 1024; i++ {
-		_, o, err := e.CaptureInto(offline.EdgeControl(i+20000), nil, &w)
+		_, o, err := e.CaptureInto(offline.EdgeListControl(i+20000), nil, &w)
 		if err != nil {
 			return nil, err
 		}
@@ -190,6 +190,7 @@ type perfCounts struct {
 }
 
 type perfReport struct {
+	Fixture                                                              string
 	Schema, InputSHA256, Case, GoVersion, GOOS, GOARCH                   string
 	Run, Workers, GoMaxProcs, SampleFields, FixtureBytes                 int
 	DurationNS, ProcessCPUTimeNS, PeakRSSBytes, HeapChangeBytes          int64
@@ -214,6 +215,7 @@ func measure(data [][]byte, cfg s.HTTPMultiConfig, p *perfCase, kind string, wor
 	}
 	out = perfReport{Schema: "secvec-edge-timing-v1", Case: kind, Workers: workers, GoMaxProcs: procs, GoVersion: runtime.Version(), GOOS: runtime.GOOS, GOARCH: runtime.GOARCH}
 	if kind != "base" {
+		out.Fixture = "edge-preference-list-v1"
 		out.FixtureBytes = p.imageBytes
 	}
 	if kind == "sample" || kind == "sampled" {
