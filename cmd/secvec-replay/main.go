@@ -1,0 +1,223 @@
+//go:build minirehs_regions
+
+// Command secvec-replay emits deterministic per-record JSON for offline
+// comparison. It accepts binary frames only. No request is transmitted.
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/internal/offline"
+)
+
+type options struct {
+	mode, format, profile      string
+	names, all, digest, closed bool
+	maxBytes                   int64
+	dim                        int
+	cfg                        secvec.HTTPMultiConfig
+}
+
+func parse(args []string, diag io.Writer) (options, error) {
+	c, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		return options{}, err
+	}
+	o := options{cfg: c}
+	flags := flag.NewFlagSet("secvec-replay", flag.ContinueOnError)
+	flags.SetOutput(diag)
+	flags.StringVar(&o.mode, "mode", "http", "http or payload")
+	flags.StringVar(&o.format, "format", "framed", "binary input on stdin (framed)")
+	flags.Int64Var(&o.maxBytes, "max-request-bytes", 128<<20, "maximum bytes per input frame")
+	flags.BoolVar(&o.digest, "input-sha256", false, "include a per-input SHA-256 for local joins")
+	flags.BoolVar(&o.names, "field-names", false, "include potentially sensitive field names in local output")
+	flags.BoolVar(&o.all, "all-fields", false, "include every admitted field, even when not retained")
+	flags.StringVar(&o.profile, "profile", "", "HTTP profile input of trusted benign frames only")
+	flags.BoolVar(&o.closed, "closed", false, "report closed-service violations separately from attack verdicts")
+	flags.IntVar(&o.dim, "dim", 128, "payload model width (64 or 128)")
+	cfg := &o.cfg
+	flags.IntVar(&cfg.Limits.MaxRegions, "max-fields", cfg.Limits.MaxRegions, "maximum admitted HTTP fields")
+	flags.IntVar(&cfg.Limits.MaxBytes, "max-payload-bytes", cfg.Limits.MaxBytes, "maximum admitted field bytes")
+	flags.IntVar(&cfg.MaxDecodeBytes, "max-decode-bytes", cfg.MaxDecodeBytes, "maximum decoded bytes per stage")
+	flags.BoolVar(&cfg.ContentDecoded, "content-decoded", false, "trusted upstream has removed Content-Encoding")
+	flags.IntVar(&cfg.Selection.MinK, "min-k", cfg.Selection.MinK, "minimum retained fields")
+	flags.IntVar(&cfg.Selection.MaxK, "max-k", cfg.Selection.MaxK, "maximum retained fields, zero for no cap")
+	if err := flags.Parse(args); err != nil {
+		return options{}, err
+	}
+	if flags.NArg() != 0 || o.format != "framed" || o.mode != "http" && o.mode != "payload" || o.maxBytes < 1 || o.maxBytes > 1<<32-1 {
+		return options{}, errors.New("expected framed input, a positive u32 record limit and mode http or payload")
+	}
+	if o.mode == "payload" {
+		var incompatible bool
+		flags.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "mode", "format", "dim", "max-request-bytes", "input-sha256":
+			default:
+				incompatible = true
+			}
+		})
+		if incompatible || o.dim != 64 && o.dim != 128 {
+			return options{}, errors.New("payload mode requires 64 or 128 dimensions and no HTTP options")
+		}
+	} else {
+		if o.dim != 128 || o.closed && o.profile == "" || cfg.Limits.MaxRegions <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.MaxDecodeBytes <= 0 {
+			return options{}, errors.New("HTTP replay requires positive budgets and a trusted profile for closed mode")
+		}
+		if cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < c.Selection.MinK {
+			// A single -max-k 1 is a useful ablation. Never silently
+			// override an explicit incompatible pair.
+			explicit := false
+			flags.Visit(func(f *flag.Flag) {
+				if f.Name == "min-k" {
+					explicit = true
+				}
+			})
+			if !explicit {
+				cfg.Selection.MinK = cfg.Selection.MaxK
+			}
+		}
+		k := cfg.Selection
+		if k.MinK < 0 || k.MaxK < 0 || k.MaxK > 0 && k.MinK > k.MaxK {
+			return options{}, errors.New("invalid HTTP selection limits")
+		}
+	}
+	return o, nil
+}
+
+func walk(src io.Reader, limit int64, visit func(offline.Frame) error) error {
+	r := bufio.NewReaderSize(src, 128<<10)
+	var buf []byte
+	for i := 1; ; i++ {
+		frame, err := offline.ReadFrame(r, limit, buf)
+		if err == io.EOF {
+			if i == 1 {
+				return errors.New("empty input")
+			}
+			return nil
+		}
+		if err == nil {
+			err = visit(frame)
+		}
+		if err != nil {
+			return fmt.Errorf("frame %d: %w", i, err)
+		}
+		if n := len(frame.Raw); n > cap(buf) && n <= 1<<20 {
+			buf = frame.Raw
+		}
+	}
+}
+
+func buildProfile(o options) (*secvec.HTTPProfile, error) {
+	if o.profile == "" {
+		return nil, nil
+	}
+	f, err := os.Open(o.profile)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := secvec.NewHTTPProfileBuilder(4096, 65536, 64)
+	if err != nil {
+		return nil, err
+	}
+	var w secvec.HTTPRegionWorkspace
+	defer w.Close()
+	err = walk(f, o.maxBytes, func(r offline.Frame) error {
+		if r.Label != 0 {
+			return errors.New("untrusted profile label")
+		}
+		return b.ObserveTrusted(r.Raw, o.cfg, &w)
+	})
+	if err != nil {
+		return nil, err
+	}
+	p, err := b.Freeze()
+	if err == nil && o.closed {
+		return p.AuditClosedService()
+	}
+	return p, err
+}
+
+func run(o options, src io.Reader, dst io.Writer) error {
+	buf := bufio.NewWriterSize(dst, 128<<10)
+	enc := json.NewEncoder(buf)
+	var visit func(offline.Frame) error
+	if o.mode == "http" {
+		d, err := secvec.DefaultHTTPDetector()
+		if err != nil {
+			return err
+		}
+		p, err := buildProfile(o)
+		if err != nil {
+			return err
+		}
+		s := httpStream{o: o, d: d, profile: p, enc: enc}
+		defer s.w.Close()
+		visit = s.row
+	} else {
+		get := secvec.DefaultPayloadModel
+		if o.dim == 64 {
+			get = secvec.DefaultPayloadModel64
+		}
+		m, err := get()
+		if err != nil {
+			return err
+		}
+		visit = func(f offline.Frame) error {
+			row := payloadRow{record: o.record(f)}
+			r, err := m.DetectPayload(f.Raw)
+			if err != nil {
+				return err
+			}
+			row.Alert, row.Review, row.Incomplete, row.Detected = r.Alert, r.Review, r.Incomplete, r.Prediction.IsAttack
+			if r.Incomplete {
+				row.Issues = 1
+			}
+			row.Segments, row.PayloadBytes = r.Segments, r.ScannedBytes
+			row.Source, row.ClassifierFamily, row.ClassifierScore = r.Source, r.Prediction.Label, r.Prediction.AttackProb
+			row.Family, row.Tier, row.Score, row.Credibility = r.Family, r.Prediction.Tier, r.Risk, r.Prediction.Credibility
+			row.Evidence = []secvec.PayloadMatch{}
+			if r.Evidence.Localized {
+				row.Evidence = append(row.Evidence, r.Evidence)
+			}
+			return enc.Encode(&row)
+		}
+	}
+	if err := walk(src, o.maxBytes, visit); err != nil {
+		return err
+	}
+	return buf.Flush()
+}
+
+func (o options) record(f offline.Frame) record {
+	r := record{Schema: "secvec.replay.v1", Mode: o.mode, ID: f.ID, Y: f.Label, Bytes: len(f.Raw)}
+	if o.digest {
+		hash := sha256.Sum256(f.Raw)
+		r.InputSHA256 = hex.EncodeToString(hash[:])
+	}
+	return r
+}
+
+func main() {
+	o, err := parse(os.Args[1:], os.Stderr)
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+	if err == nil {
+		err = run(o, os.Stdin, os.Stdout)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

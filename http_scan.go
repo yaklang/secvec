@@ -24,6 +24,7 @@ const (
 	HTTPFieldDecodeLimit
 	HTTPSelectionLimit // only returned by HTTPRegionReport.CoverageIssues
 	HTTPMediaLimit
+	HTTPInputMissing // offline record has no request bytes to pass to the detector
 )
 
 // HTTPScanStats describes one dissection. Byte counts are input lengths to

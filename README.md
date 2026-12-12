@@ -171,6 +171,40 @@ func main() {
 }
 ```
 
+### Detecting a payload without HTTP context
+
+Use `DetectPayload` on a 64d or 128d payload model for one decision over
+arbitrary bytes. Existing embedding and prediction APIs remain available.
+
+```go
+model, err := secvec.DefaultPayloadModel()
+if err != nil {
+    return err
+}
+r, err := model.DetectPayload(raw)
+if err != nil {
+    return err
+}
+if r.Alert && r.Evidence.Localized {
+    e := r.Evidence
+    fmt.Println(r.Family, r.Risk, e.ByteStart, e.ByteEnd, e.Decoded)
+}
+```
+
+Check `Incomplete` and `Review` before allowing a non-alert. Empty input
+requires review. `Risk` measures evidence strength on a 0–1 scale.
+`Prediction` describes the winning segment. Use `Alert` and `Family` for
+the document verdict. Offsets refer to the original bytes, start inclusive
+and end exclusive. A span without `Localized` covers the winning segment.
+
+The detector partitions the document at syntax boundaries and runs Ragel
+once per disjoint segment. It accounts for all bytes, including repeated
+and binary content. The legacy lexical classifier can sample up to 96
+positions per segment. Evidence chains do not cross segment boundaries.
+The short-input context model has its own schema and training inputs.
+See [the offline trainer](cmd/secvec-payload-context/fit.py) and
+[its versioned input hashes](cmd/secvec-payload-context/v1.json).
+
 ### Optional HTTP field scoring
 
 The independent HTTP classifier uses the first 120 dimensions of the request-only
@@ -243,8 +277,11 @@ for i := range report.Fields {
   size at ingress. Inspect `Stats.Incomplete` and `Stats.OmittedFields`.
 * The parser frames values before Ragel processes nontrivial payloads in
   independent lanes. Ordinary cookie keys supply context separately from
-  their values. Each accepted field contributes to peer features. Ranking
-  uses local payload evidence. Same-score ties follow field order.
+  their values. Admitted values contribute to peer features. Same-score
+  ties follow field order. The screening path can also collect type-like
+  names as `Identifier` regions. They use remaining field and selection
+  capacity after values. These supplementary regions are excluded from
+  the global value aggregate and the existing value classifiers.
 * K controls how many 128-dimensional vectors to finish and optionally
   classify. A nil model returns just vectors and ranks. Set only `MaxK`
   for fixed K, or leave `Selection` empty to return all fields. The
@@ -492,6 +529,9 @@ case result.Resolution != 0:
   Check the profile against separate trusted traffic after every API
   change. Route templates and field summaries cannot express arbitrary
   business rules or authorization decisions.
+  Use `profile.AuditClosedService()` for an independent policy signal.
+  It returns a copy that records `PolicyViolation` without turning a
+  contract violation into an attack alert.
 
 ### Resolving HTTP reviews inline
 
@@ -521,6 +561,8 @@ for request := range requests {
     switch {
     case result.Alert:
         // With a closed profile, check PolicyViolation separately.
+    case result.Incomplete:
+        // Preserve incomplete coverage even when review is also set.
     case result.Review:
         // Route unresolved requests to further inspection.
     default:
@@ -535,6 +577,16 @@ evidence in the same field. Monitor `Outcome` to separate protected requests,
 model abstentions, releases and promotions. `ReviewFields` and `ReviewTrees`
 measure the extra work. `Regions` borrows the request and worker storage until
 reuse or close. Validate both queues on representative traffic before enforcement.
+
+`Attribution` records the source of an alert and the causal field when
+available. For offline selection audits, call
+`detector.DetectTraceInto(request, cfg, profile, &w, trace)` in place of
+`DetectInto`. It returns the decision, an updated slice of `HTTPFieldTrace`
+and an error. Each trace entry has an input index, field component,
+occurrence and rank. Rank zero means the field was dropped by selection.
+Omissions before ranking are counted separately. Pass the entire returned
+slice to the next call for reuse. Names can contain sensitive information
+and borrow storage until worker reuse or close.
 
 To train a custom detector, partition related requests upstream. Each JSONL
 object carries a base64 `request`, a `label` (`benign` or `attack`) and a
@@ -558,8 +610,8 @@ The offline benchmark accepts one base64 `request` per JSON object, with
 an optional `label` of `benign` or `attack`. For large local replays,
 `-format framed` reads a big-endian uint32 record ID, one label byte
 (0 benign, 1 attack), a big-endian uint32 request size and the raw HTTP
-bytes. The loader rejects requests above 16 MiB and datasets above
-`-max-bytes` (256 MiB of requests by default). It never sends requests.
+bytes. The default `-max-request-bytes` is 16 MiB and `-max-bytes`
+allows 256 MiB of requests per dataset. It never sends requests.
 
 Each output line measures one in-memory pass through a warmed detector
 with one worker and `GOMAXPROCS=1`. The elapsed time excludes loading,
@@ -578,6 +630,41 @@ counts requests by `incomplete_reasons`. Those counts can overlap.
 `payload_Mbit_per_second` measures the admitted field bytes and
 `complete_requests_per_second` excludes incomplete requests from the
 count while retaining their processing time.
+`complete_payload_Mbit_per_second` excludes payloads from incomplete
+requests. The tool also groups latency by size, field count and K.
+Process CPU time and peak RSS are reported on Linux and macOS. The
+worker estimate measures retained Go heap after collection and excludes
+native allocations. Use `-rows NEW_FILE` for private per-input timings.
+
+### Replaying the offline benchmarks
+
+The [benchmark catalog](tools/secvec-bench/benchmarks.json) maps B01–B12
+to inputs, metrics and command options. Python 3.11+ runs the core tools.
+The optional Coraza reference has a separate Go module. Keep datasets,
+profiles, output rows and diffs in a private directory outside the checkout.
+The example below runs the shipped development payload split. The original
+split name is retained for traceability.
+
+```sh
+umask 077
+work=$(mktemp -d)
+bench=tools/secvec-bench
+python3 "$bench/wild.py" examples/datasets/wild_github_benchmark.jsonl "$work/wild"
+go build -tags minirehs_regions -o "$work/replay" ./cmd/secvec-replay
+"$work/replay" -mode payload -input-sha256 < "$work/wild/requests.bin" > "$work/run.jsonl"
+python3 "$bench/score.py" B01 --mode payload --dataset wild-dev \
+    --framed "$work/wild/requests.bin" --labels "$work/wild/labels.jsonl" \
+    --positive-label attack --rows "$work/run.jsonl" --revision "$(git rev-parse HEAD)" \
+    --out "$work/result.json"
+```
+
+For HTTP inputs, use `-mode http`. Enable `-field-names -all-fields` only
+for authorized selection audits. `-profile FILE -closed` uses the independent
+policy signal. Keep mixed anomaly datasets separate from attack labels.
+Report reviews, incomplete inspections and policy violations separately.
+Pair two revisions with `--previous`, `--previous-revision` and `--diff`
+on the same ordered frames. Use `performance.py` for B11. Blind scoring
+requires the frozen revision, settings and corpus manifest.
 
 ### Extending, Clustering & Reproducing
 
