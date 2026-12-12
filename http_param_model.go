@@ -133,18 +133,22 @@ type HTTPParamPrediction struct {
 	HighConfidence bool    `json:"high_confidence"` // strict threshold for new evidence
 }
 
+func httpLeaf(nodes []httpParamNode, v []float32) float64 {
+	node := nodes[0]
+	for node.feature != httpParamLeaf {
+		next := node.right
+		if float64(v[node.feature]) <= node.value {
+			next = node.left
+		}
+		node = nodes[next]
+	}
+	return node.value
+}
+
 func (m *httpForest) margin(v []float32) float64 {
 	score := m.bias
 	for _, nodes := range m.trees {
-		node := nodes[0]
-		for node.feature != httpParamLeaf {
-			next := node.right
-			if float64(v[node.feature]) <= node.value {
-				next = node.left
-			}
-			node = nodes[next]
-		}
-		score += node.value
+		score += httpLeaf(nodes, v)
 	}
 	return score
 }

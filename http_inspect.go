@@ -49,15 +49,19 @@ func (m *HTTPMultiModel) InspectInto(raw []byte, cfg HTTPMultiConfig, profile *H
 	if err != nil {
 		return HTTPInspection{}, err
 	}
-	alert := result.Prediction.IsAttack
+	alert, review := c.disposition(result.Prediction.IsAttack, result.Incomplete)
+	return HTTPInspection{HTTPMultiResult: result, Signals: c.flags, Alert: alert, Review: review}, nil
+}
+
+func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 	if c.flags&(HTTPEncodedNUL|HTTPEncodedPath) != 0 {
 		alert = true
-	} else if alert && !result.Incomplete && c.flags == 0 && c.telemetry.complete() {
+	} else if alert && !incomplete && c.flags == 0 && c.telemetry.complete() {
 		// Never turn an ambiguous proxy report into an unconditional pass.
 		c.flags |= HTTPProxyReport
 		alert = false
 	}
-	return HTTPInspection{HTTPMultiResult: result, Signals: c.flags, Alert: alert, Review: !alert && (c.flags != 0 || result.Incomplete)}, nil
+	return alert, !alert && (c.flags != 0 || incomplete)
 }
 
 type httpContextState struct {

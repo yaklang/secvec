@@ -60,6 +60,7 @@ type HTTPRegionReport struct {
 type HTTPRegionWorkspace struct {
 	frame                         httpFlowScratch
 	context                       httpContextState
+	values                        httpValueScratch
 	collectGlobal, collectWindows bool
 	global                        HTTPGlobalVector
 	windows                       []ragel.SyntaxWindow
@@ -135,6 +136,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.out = w.out[:0]
 	w.prefixes = w.prefixes[:0]
 	w.windows = w.windows[:0]
+	w.values.slots = w.values.slots[:0]
+	w.values.out = w.values.out[:0]
 	w.collectGlobal, w.collectWindows = global, windows
 	if global {
 		w.global = HTTPGlobalVector{}
@@ -304,6 +307,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			w.prefixes = append(w.prefixes, [88]float32{})
 		}
 		copy(w.prefixes[slot][:], v[:88])
+		if w.values.active {
+			w.values.capture(slot, index, w, v, risk, st)
+		}
 		if w.collectWindows {
 			if slot == len(w.windows) {
 				w.windows = append(w.windows, window)

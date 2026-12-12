@@ -360,6 +360,57 @@ their own. Select profiles by trusted service identity and refresh them
 offline when APIs change. Route templates can contain static path segments.
 Protect profiles accordingly. The live path never learns from traffic.
 
+### Tiered HTTP decisions and cookie values
+
+The same `minirehs_regions` build supports an optional verifier. Create the
+filter once and give each worker a reusable `HTTPRegionWorkspace`. The
+default configuration keeps the same request model, field budgets, ranker
+and adaptive K. Existing APIs retain their original decisions.
+
+```go
+filter, err := secvec.DefaultHTTPFilter()
+if err != nil {
+    return err
+}
+cfg, err := secvec.DefaultHTTPMultiConfig()
+if err != nil {
+    return err
+}
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+result, err := filter.FilterInto(request, cfg, nil, &w)
+if err != nil {
+    return err
+}
+fmt.Println(result.BaseAlert, result.Alert, result.Review, result.Incomplete)
+```
+
+* `BaseAlert` preserves the result of `InspectInto` for comparison. A
+  previously alerted request lacking corroboration goes to `Review`.
+  Handle review separately, including incomplete negatives. Dropping the
+  queue loses coverage. An optional trusted profile can replace `nil`.
+* The filter uses bounds on remaining leaves to stop once tree decisions
+  are fixed. It checks structural evidence within a field and scores only
+  selected candidates. `RequestTrees`, `ScoredValues` and `ValueTrees` count
+  this work, excluding the field ranker. Inspection never rescans a winner.
+* For diagnostics, `model.InspectValuesInto(request, cfg, nil, &w)` returns
+  the full request score and `Values[i]` aligned with `Regions.Fields[i]`.
+  Both slices expire on workspace reuse. The separate 160-coordinate
+  value schema includes 88 payload coordinates, eight carrier indicators,
+  32 structure features and 32 differences between the raw and normalized
+  scanner tracks. Ordinary cookie names are excluded. `DimValueMixed`
+  flags a joint key/value scan. A truncated track supplies no decode deltas.
+  Fast scalar paths supply only selected purity indicators.
+* To fit a verifier, use the field-labelled JSONL format above. Partition
+  sites, routes, decoded values and related examples before extraction.
+  Repeated keys require a zero-based `occurrence` in wire order. Use
+  `DecodeHTTPValueModel` and `NewHTTPFilter` to load a custom verifier.
+
+```sh
+GOWORK="$PWD/.cache/regions/go.work" go run -tags minirehs_regions ./cmd/secvec-http-value < fields.jsonl > values.bin
+python3 cmd/secvec-http-value/fit.py values.bin output --ablate
+```
+
 ### Extending, Clustering & Reproducing
 
 ```bash

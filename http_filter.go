@@ -1,0 +1,226 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"errors"
+	"sync"
+)
+
+// HTTPFilter makes a decision without computing a probability. It shares
+// immutable trees and cut bounds across workers. Use InspectValuesInto when
+// the exact request score or all field vectors are needed.
+type HTTPFilter struct {
+	request, highRequest httpTreeCut
+	weak, decision, high httpTreeCut
+}
+
+var defaultHTTPFilter = sync.OnceValues(func() (*HTTPFilter, error) {
+	request, err := DefaultHTTPMultiModel()
+	if err != nil {
+		return nil, err
+	}
+	value, err := DefaultHTTPValueModel()
+	if err != nil {
+		return nil, err
+	}
+	return NewHTTPFilter(request, value)
+})
+
+// DefaultHTTPFilter returns the shared, opt-in, tiered HTTP classifier.
+func DefaultHTTPFilter() (*HTTPFilter, error) { return defaultHTTPFilter() }
+
+// NewHTTPFilter prepares both forests once. Use models calibrated for the
+// same scanner and selection policy.
+func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter, error) {
+	if request == nil || len(request.trees) == 0 || value == nil || len(value.trees) == 0 {
+		return nil, errors.New("secvec: HTTP filter needs both request and value models")
+	}
+	r, v := (*httpForest)(request), (*httpForest)(value)
+	return &HTTPFilter{
+		request: makeHTTPTreeCut(r, r.decision), highRequest: makeHTTPTreeCut(r, r.high),
+		weak: makeHTTPTreeCut(v, v.weak), decision: makeHTTPTreeCut(v, v.decision), high: makeHTTPTreeCut(v, v.high),
+	}, nil
+}
+
+// HTTPFilterResult preserves the InspectInto decision in BaseAlert.
+// Alert and Review are mutually exclusive. Review requires a separate
+// disposition, including all prior alerts lacking local confirmation.
+// Regions borrows workspace and input storage until the next call.
+type HTTPFilterResult struct {
+	Regions                                HTTPRegionReport
+	Signals                                HTTPContextFlags
+	BaseAlert, Alert, Review, Incomplete   bool
+	RequestTrees, ValueTrees, ScoredValues int // excludes the unchanged field ranker
+}
+
+// FilterInto uses one payload pass and a bounded set of retained fields.
+// A value can only corroborate evidence from its own slot. A new alert
+// requires both structural evidence and a positive value decision.
+func (f *HTTPFilter) FilterInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPFilterResult, error) {
+	if f == nil || f.request.forest == nil || w == nil {
+		return HTTPFilterResult{}, errors.New("secvec: initialized HTTP filter and workspace required")
+	}
+	c := &w.context
+	c.active, c.profile = true, profile
+	w.values.active, w.values.filtering = true, true
+	defer func() {
+		c.reset()
+		w.values.active, w.values.filtering = false, false
+	}()
+	r, err := EmbedHTTPMultiInto(raw, cfg, w)
+	if err != nil {
+		return HTTPFilterResult{}, err
+	}
+	out := HTTPFilterResult{Regions: r.Regions, Incomplete: r.Regions.Stats.Incomplete || r.Regions.SelectionCapped}
+	hit, high, trees := f.request.test(r.Vector[:], &f.highRequest)
+	out.RequestTrees = trees
+	out.BaseAlert, out.Review = c.disposition(hit, out.Incomplete)
+	out.Signals, out.Alert = c.flags, out.BaseAlert
+
+	// Preserve incomplete coverage, proxy reports and hard protocol decisions.
+	// The profile itself can only send a negative to review.
+	if out.Incomplete || c.flags&(HTTPEncodedNUL|HTTPEncodedPath|HTTPProxyReport) != 0 {
+		return out, nil
+	}
+	if out.Alert && (c.flags != 0 || r.Vector[117] > 0 || r.Regions.MaxDeselected >= minHTTPValueRank) {
+		return out, nil
+	}
+	candidate := false
+	for i, rank := range w.top.Finish() {
+		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
+		if risk < minHTTPValueRisk {
+			continue
+		}
+		slot := &w.values.slots[rank.Slot]
+		var check *httpTreeCut
+		if out.BaseAlert {
+			if rank.Score < minHTTPValueRank && risk < .5 {
+				continue
+			}
+			candidate = true
+			keep, test := f.confirmation(slot, high)
+			if keep {
+				return out, nil
+			}
+			check = test
+		} else {
+			check = f.recovery(&slot.vector)
+		}
+		if check == nil {
+			continue
+		}
+		ok, _, n := check.test(slot.vector[:], check)
+		out.ScoredValues++
+		out.ValueTrees += n
+		if ok {
+			out.Alert, out.Review = true, false
+			return out, nil
+		}
+	}
+	// An unattributed request alert cannot be vetoed by a benign sibling.
+	if out.BaseAlert && candidate {
+		out.Alert, out.Review = false, true
+	}
+	return out, nil
+}
+
+const (
+	minHTTPValueRisk = .1
+	minHTTPValueRank = .05 // expansion cut used for the default request model
+)
+
+// confirmation returns an unconditional keep or the required value cut.
+// A nil cut without a keep leaves this field unresolved. Always consider
+// the other retained fields before routing the request to review.
+func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, *httpTreeCut) {
+	v := &slot.vector
+	has := func(d int) bool { return v[d] >= minHTTPValueRisk }
+	op, quote, group := has(DimValueNewOperators), has(DimValueNewQuotes), has(DimValueNewBrackets)
+	cmd := has(DimPrimCmdShellMeta) || has(DimPrimCmdBinOS) || has(Dim2xSubCMDiUnix)
+	event := has(DimPrimXSSTagDOM) || has(DimPrimXSSEventProto)
+	sql := has(DimPrimSQLDML) || has(DimPrimSQLFunc) || has(DimPrimTautology) || has(Dim2xSubSQLiTimeError)
+	packer := has(Dim2xEvasionPackerObfusc)
+	authority := has(Dim2xSubURLAuthorityRisk)
+	if has(DimValueMixed) || has(DimPrimPathTraversal) || has(DimPrimSensitivePath) || has(DimPrimXXEEntity) ||
+		has(DimPrimWebShellCode) || has(DimPrimPromptInj) || has(Dim2xSubSQLiUnionStack) ||
+		has(Dim2xSubXSSDOMSink) || has(Dim2xSubCMDiWinPS) || has(Dim2xSubJNDILookup) ||
+		has(Dim2xSubCRLFHeaderSplit) || v[Dim2xSubURLAuthorityRisk] >= .9 || sql && !event {
+		return true, nil
+	}
+	// Resolve corroborated execution and network evidence before the
+	// isolated address and redirect checks below.
+	if highRequest && cmd && (authority || has(Dim2xSubOpenRedirect)) {
+		return true, nil
+	}
+	// Newly introduced syntax has to occur in the same value as its cue.
+	if has(DimValueNewControls) && !packer ||
+		event && (quote && (op || group) || v[DimPrimXSSTagDOM] > 0 && (group || op)) ||
+		cmd && (quote && (op || group) || op && group || has(DimValueNUL)) {
+		return true, nil
+	}
+	// A protocol substring can set the event dimension on its own.
+	// Reserve weak confirmation for an event attribute or a breakout
+	// with independently observed syntax in the decoded track.
+	if has(Dim2xSubXSSBreakout) && (op || quote || group) || slot.eventAttr && event && op && group {
+		return false, &f.weak
+	}
+	// A nested landing URL in metadata can activate the contextual
+	// redirect primitive alone. Look for a separate target or chain.
+	if has(Dim2xSubOpenRedirect) {
+		if slot.canary || slot.bare && slot.obfuscated {
+			return true, nil
+		}
+		if !has(DimValueDecodedEnvelope) && (slot.redirect || slot.bare && has(DimValueNewCategories)) {
+			return false, &f.decision
+		}
+		return false, nil
+	}
+	path := has(DimValueNewPath) || has(DimValueDecodedURL)
+	scheme := has(DimPrimSSRFNetScheme)
+	serialization := has(DimPrimDeserMagic) || has(Dim2xSubDeserJavaJSON) || has(Dim2xSubDeserPHPPy)
+	jwt := has(Dim2xSubAuthJWTTamper)
+	// Common collisions include address-only telemetry, serialized cookie
+	// preferences and structured documents containing a nested URL.
+	if authority && !path && !serialization && !jwt ||
+		has(Dim2xSubDeserPHPPy) && has(DimValueCookie) && !path ||
+		has(Dim2xSubDeserJavaJSON) && has(DimValueDecodedURL) && has(DimValueDecodedEnvelope) && !has(DimValueNewCategories) && !scheme ||
+		packer && !op && !group {
+		return false, nil
+	}
+	cmdPath := cmd && (v[DimValueSlash] > 0 || has(DimValueNewPath))
+	if cmd && !cmdPath && !op && !group && !highRequest {
+		return false, nil
+	}
+	if serialization || authority || cmdPath || jwt && !has(DimValueURLSafe) || slot.template || has(DimPrimNoSQLLDAP) && (quote || group) {
+		return false, &f.decision
+	}
+	return false, &f.high
+}
+
+// recovery admits a narrower set of corroborated cues on a request that
+// never alerted. Do not promote an isolated model score or encoding error.
+func (f *HTTPFilter) recovery(v *HTTPValueVector) *httpTreeCut {
+	has := func(d int) bool { return v[d] >= minHTTPValueRisk }
+	tag := has(DimPrimXSSTagDOM)
+	path := has(DimPrimPathTraversal) && has(DimPrimSensitivePath)
+	quoted := has(DimValueNewQuotes)
+	op := has(DimValueNewOperators)
+	// Limit the quoted comparison signal to short, heavily escaped
+	// scalars. Structured URLs, documents and key/value lists commonly
+	// contain the same fragments. The length coordinate uses log1p(4096).
+	compactScalar := v[DimPayloadLenLog] <= .5 && v[DimURLEncodeDensity] >= .5 &&
+		!has(DimValueDecodedPairs) && !has(DimValueDecodedURL) && !has(DimValueDecodedEnvelope)
+	switch {
+	case v[DimPrimWebShellCode] >= .8, v[DimPrimPromptInj] >= .8, has(Dim2xSubCMDiWinPS), has(Dim2xSubJNDILookup),
+		tag && has(Dim2xSubXSSDOMSink) && op && quoted,
+		has(DimPrimSQLFunc) && has(DimPrimTautology) && has(Dim2xSubSQLiTimeError) && quoted && compactScalar,
+		has(DimPrimCmdShellMeta) && has(Dim2xSubCMDiUnix) && op && quoted && has(DimValueNewBrackets),
+		path && (has(DimValueNewPath) || has(DimValueInvalidUTF8)):
+		return &f.decision
+	case has(DimPrimWebShellCode), has(DimPrimPromptInj), has(DimPrimXXEEntity), tag && has(Dim2xSubXSSBreakout), path:
+		return &f.high
+	default:
+		return nil
+	}
+}
