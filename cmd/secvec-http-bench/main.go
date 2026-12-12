@@ -353,7 +353,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		var a, b runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&a)
-		cpu0, _, have0 := processUsage()
+		cpu0, _, have0 := offline.ProcessUsage()
 		start := time.Now()
 		for i, ex := range data {
 			t := time.Now()
@@ -415,7 +415,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 			}
 		}
 		elapsed := time.Since(start)
-		cpu1, peak, have1 := processUsage()
+		cpu1, peak, have1 := offline.ProcessUsage()
 		runtime.ReadMemStats(&b)
 		r.AgentLookups, r.AgentHits, r.AgentBytes = w.UserAgentCacheStats()
 		if have0 && have1 {

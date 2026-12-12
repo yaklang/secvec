@@ -1,13 +1,14 @@
 //go:build minirehs_regions && (darwin || linux)
 
-package main
+package offline
 
 import (
 	"runtime"
 	"syscall"
 )
 
-func processUsage() (cpuNS int64, peakRSS int64, ok bool) {
+// ProcessUsage reports process CPU time and peak resident size when available.
+func ProcessUsage() (cpuNS int64, peakRSS int64, ok bool) {
 	var usage syscall.Rusage
 	if syscall.Getrusage(syscall.RUSAGE_SELF, &usage) != nil {
 		return 0, 0, false

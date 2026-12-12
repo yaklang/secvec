@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/internal/offline"
 )
 
 func TestReportUnits(t *testing.T) {
@@ -201,7 +202,7 @@ func TestWorkerReportAndRows(t *testing.T) {
 		if r.InputSHA256 != hex.EncodeToString(h[:]) || r.Run != j+1 || r.P50 != a[1] || r.P999 != a[2] || r.WorkerHeap < 0 || r.Settings.Workers != 1 || r.WarmN != 3 || r.ByFields[0].Count != 3 || r.ByK[0].Ns != a[0]+a[1]+a[2] || r.CompletePayloadBytes != r.PayloadBytes {
 			t.Fatal("summary and rows differ")
 		}
-		if _, _, ok := processUsage(); ok && (r.CPUNs == nil || r.PeakRSS == nil) {
+		if _, _, ok := offline.ProcessUsage(); ok && (r.CPUNs == nil || r.PeakRSS == nil) {
 			t.Fatal("missing resource counters")
 		}
 	}
