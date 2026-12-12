@@ -94,3 +94,126 @@ func TestUserAgentCacheNoAdmission(t *testing.T) {
 		t.Fatal(l, h)
 	}
 }
+
+func compareHeaderCache(t *testing.T, d *HTTPDetector, cfg HTTPMultiConfig, ref, cached *HTTPRegionWorkspace, raw []byte) {
+	t.Helper()
+	a, ta, err := d.DetectTraceInto(raw, cfg, nil, ref, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, tb, err := d.DetectTraceInto(raw, cfg, nil, cached, nil)
+	if err != nil || !reflect.DeepEqual(a, b) || !reflect.DeepEqual(ta, tb) || ref.global != cached.global {
+		t.Fatalf("header reuse changed detection or projection (len=%d): %v", len(raw), err)
+	}
+}
+
+func TestHeaderCacheIsolation(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref HTTPRegionWorkspace
+	defer ref.Close()
+	if w.SetHeaderCache(-1) == nil || w.SetHeaderCache(4097) == nil {
+		t.Fatal("invalid capacity")
+	}
+	const agent = "Browser/1.0 (Client)"
+	const charset = "utf-8, unicode-1-1-utf-8;q=0.8"
+	const fields = "User-Agent: " + agent + "\r\nAccept-Charset: " + charset + "\r\n"
+	const sensitive = "Authorization: " + agent + "\r\nCookie: key=" + agent + "\r\nX-Client: " + agent + "\r\nReferer: " + agent + "\r\n"
+	check := func(n, hits, size uint64) {
+		t.Helper()
+		if l, h, b := w.HeaderCacheStats(); l != n || h != hits || b != size {
+			t.Fatalf("got %d/%d/%d, want %d/%d/%d", l, h, b, n, hits, size)
+		}
+	}
+	run := func(s string) {
+		t.Helper()
+		raw := []byte("GET / HTTP/1.1\r\n" + s + "\r\n")
+		compareHeaderCache(t, d, cfg, &ref, w, raw)
+		clear(raw)
+	}
+	for _, entries := range []int{1, 256} {
+		if err := w.SetHeaderCache(entries); err != nil {
+			t.Fatal(err)
+		}
+		check(0, 0, 0)
+		run(fields)
+		run(fields)
+		run(sensitive)
+		if entries == 1 {
+			// One direct-mapped slot. The second lookup cannot overwrite
+			// the first field's pending callback, even on the cold pass.
+			check(2, 1, uint64(len(agent)))
+		} else {
+			check(4, 2, uint64(len(agent)+len(charset)))
+		}
+		for i := 0; i <= 16; i++ {
+			cfg.Selection.MinK, cfg.Selection.MaxK = 1, 1+i%6
+			run(strings.Repeat("X-Example: release.123\r\n", i) + fields + sensitive + fields)
+			run(strings.Repeat(fields, i) + "Cookie: note=check.oastify.com\r\n" + fields)
+		}
+	}
+	if err := w.SetUserAgentCache(2); err != nil {
+		t.Fatal(err)
+	}
+	run(fields)
+	check(0, 0, 0)
+	if err := w.SetHeaderCache(16); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []ContentMode{ContentCompact, ContentDetailed} {
+		if err := w.SetContentMode(mode); err != nil {
+			t.Fatal(err)
+		}
+		run(fields)
+		check(0, 0, 0)
+	}
+	if err := w.SetContentMode(ContentOff); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte("GET / HTTP/1.1\r\n" + fields + "\r\n")
+	if n := testing.AllocsPerRun(50, func() {
+		if _, err := d.DetectInto(raw, cfg, nil, w); err != nil {
+			t.Fatal(err)
+		}
+	}); n != 0 {
+		t.Fatalf("warm header cache allocated %.1f times per request", n)
+	}
+	if err := w.SetHeaderCache(0); err != nil {
+		t.Fatal(err)
+	}
+	run(fields)
+	check(0, 0, 0)
+}
+
+func FuzzHeaderCacheParity(f *testing.F) {
+	f.Add("Client/8.0 (Example)", uint8(1))
+	f.Add("utf-8, unicode-1-1-utf-8;q=0.8", uint8(31))
+	f.Add("check.oastify.com", uint8(3))
+	f.Add("Example/4.0 (%20Encoded)", uint8(5))
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Fuzz(func(t *testing.T, value string, i uint8) {
+		if len(value) > 550 {
+			return
+		}
+		_, cfg, w := screenWorker(t)
+		var ref HTTPRegionWorkspace
+		defer ref.Close()
+		if err := w.SetHeaderCache(1 << (i % 6)); err != nil {
+			t.Fatal(err)
+		}
+		raw := []byte("GET / HTTP/1.1\r\nUser-Agent: " + value + "\r\n\r\n")
+		compareHeaderCache(t, d, cfg, &ref, w, raw)
+		cfg.Selection.MinK, cfg.Selection.MaxK = 1, 1+int(i%6)
+		raw = []byte("GET /?q=one.two HTTP/1.1\r\n" + strings.Repeat("X-Test: version.7\r\n", int(i%11)) +
+			"Accept-Charset: " + value + "\r\nUser-Agent: Browser/1.0 (Client)\r\nUser-Agent: " + value + "\r\n\r\n")
+		for j := 0; j < 2; j++ {
+			compareHeaderCache(t, d, cfg, &ref, w, raw)
+		}
+	})
+}

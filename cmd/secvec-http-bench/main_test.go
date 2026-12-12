@@ -60,6 +60,31 @@ func TestAgentCacheCountsPerRun(t *testing.T) {
 	}
 }
 
+func TestHeaderCacheCountsPerRun(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const ua, charset = "Browser/1.0 (Client)", "utf-8, unicode-1-1-utf-8;q=0.8"
+	raw := []byte("GET / HTTP/1.1\r\nUser-Agent: " + ua + "\r\nAccept-Charset: " + charset + "\r\n\r\n")
+	var out bytes.Buffer
+	if err := measure([]row{{0, raw, "benign"}, {1, raw, "benign"}}, 2, cfg, &out, options{headerEntries: 256}); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(&out)
+	for i := 1; i <= 2; i++ {
+		var r report
+		if err := dec.Decode(&r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Run != i || r.Settings.AgentEntries != 0 || r.Settings.HeaderEntries != 256 ||
+			r.HeaderLookups != 4 || r.HeaderHits != 2 || r.HeaderBytes != uint64(len(ua)+len(charset)) ||
+			r.AgentLookups != 2 || r.AgentHits != 1 || r.AgentBytes != uint64(len(ua)) {
+			t.Fatalf("unexpected header totals on run %d: %+v", i, r)
+		}
+	}
+}
+
 func TestContentCostsAndReviewReasons(t *testing.T) {
 	cfg, err := secvec.DefaultHTTPScreenConfig()
 	if err != nil {
@@ -69,7 +94,8 @@ func TestContentCostsAndReviewReasons(t *testing.T) {
 		{0, []byte("GET /docs?q=the%20news%20today HTTP/1.1\r\nHost: example.test\r\n\r\n"), "benign"},
 		{1, []byte("POST /text HTTP/1.1\r\nContent-Encoding: unsupported\r\nContent-Length: 4\r\n\r\ndata"), "benign"},
 	}
-	for _, o := range []options{{scores: true}, {content: "invalid"}, {content: "compact", agentEntries: 4}} {
+	for _, o := range []options{{scores: true}, {content: "invalid"}, {content: "compact", agentEntries: 4},
+		{content: "detailed", headerEntries: 4}, {agentEntries: 4, headerEntries: 4}} {
 		if err := measure(data, 1, cfg, &bytes.Buffer{}, o); err == nil {
 			t.Fatal("accepted incompatible settings")
 		}

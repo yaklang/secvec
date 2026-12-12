@@ -161,6 +161,7 @@ type settings struct {
 	MinK           int     `json:"min_k"`
 	MaxK           int     `json:"max_k"`
 	AgentEntries   int     `json:"user_agent_cache_entries"`
+	HeaderEntries  int     `json:"header_cache_entries"`
 	Content        string  `json:"content_mode"`
 	Scores         bool    `json:"content_scores"`
 }
@@ -179,6 +180,9 @@ type report struct {
 	AgentLookups         uint64       `json:"user_agent_cache_lookups"`
 	AgentHits            uint64       `json:"user_agent_cache_hits"`
 	AgentBytes           uint64       `json:"user_agent_reused_bytes"`
+	HeaderLookups        uint64       `json:"header_cache_lookups"`
+	HeaderHits           uint64       `json:"header_cache_hits"`
+	HeaderBytes          uint64       `json:"header_reused_bytes"`
 	CompletePayloadBytes int64        `json:"complete_payload_bytes"`
 	CompletePayloadMbit  float64      `json:"complete_payload_Mbit_per_second"`
 	ByFields             distribution `json:"latency_by_fields"`
@@ -250,6 +254,7 @@ type options struct {
 	loadNs, initNs int64
 	rows           io.Writer
 	agentEntries   int
+	headerEntries  int
 	standardBytes  int
 	content        string
 	scores         bool
@@ -304,8 +309,15 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 	default:
 		return errors.New("invalid content mode")
 	}
-	if mode == secvec.ContentOff && o.scores || mode != secvec.ContentOff && o.agentEntries != 0 {
-		return errors.New("content scores require content observations and observations disable the agent cache")
+	if o.agentEntries != 0 && o.headerEntries != 0 {
+		return errors.New("select only one of -user-agent-cache and -header-cache")
+	}
+	cache, entries := w.SetUserAgentCache, o.agentEntries
+	if o.headerEntries != 0 {
+		cache, entries = w.SetHeaderCache, o.headerEntries
+	}
+	if mode == secvec.ContentOff && o.scores || mode != secvec.ContentOff && entries != 0 {
+		return errors.New("content scores require content observations and observations disable header reuse")
 	}
 	if err := w.SetContentMode(mode); err != nil {
 		return err
@@ -330,9 +342,9 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		// Warm detector storage, but never count a hit on a previous
 		// traversal or on the prefix used for setup.
 		initNs := o.initNs
-		if o.agentEntries != 0 {
+		if entries != 0 {
 			now = time.Now()
-			if err := w.SetUserAgentCache(o.agentEntries); err != nil {
+			if err := cache(entries); err != nil {
 				return err
 			}
 			initNs += time.Since(now).Nanoseconds()
@@ -346,7 +358,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				Format: o.format, Workers: 1, Runs: runs, ExpandAt: cfg.Selection.ExpandAt,
 				MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes,
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
-				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries,
+				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries, HeaderEntries: o.headerEntries,
 				Content: o.content, Scores: o.scores, StandardBytes: o.standardBytes,
 			},
 		}
@@ -418,6 +430,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		cpu1, peak, have1 := offline.ProcessUsage()
 		runtime.ReadMemStats(&b)
 		r.AgentLookups, r.AgentHits, r.AgentBytes = w.UserAgentCacheStats()
+		r.HeaderLookups, r.HeaderHits, r.HeaderBytes = w.HeaderCacheStats()
 		if have0 && have1 {
 			cpu := cpu1 - cpu0
 			r.CPUNs, r.PeakRSS = &cpu, &peak
@@ -479,6 +492,7 @@ func main() {
 	maxBytes := flag.Int("max-request-bytes", maxRequest, "maximum bytes in a single request")
 	rows := flag.String("rows", "", "new per-record JSONL output file, written outside timing")
 	agents := flag.Int("user-agent-cache", 0, "worker-local neutral User-Agent entries (0 disables, max 4096)")
+	headers := flag.Int("header-cache", 0, "worker-local neutral browser metadata entries, including User-Agent (0 disables, max 4096)")
 	standard := flag.Int("standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
 	content := flag.String("content-mode", "off", "collect content profiles: off, compact, detailed")
 	scores := flag.Bool("content-scores", false, "include class scores for every retained non-scalar profile")
@@ -497,11 +511,11 @@ func main() {
 	flag.IntVar(&cfg.Selection.MaxK, "max-k", cfg.Selection.MaxK, "maximum retained fields")
 	flag.Parse()
 	runtime.GOMAXPROCS(1)
-	if flag.NArg() != 0 || *runs < 1 || *runs > 10000 || *capBytes < 1 || *agents < 0 || *agents > 4096 || cfg.MaxDecodeBytes <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.Limits.MaxRegions <= 0 {
+	if flag.NArg() != 0 || *runs < 1 || *runs > 10000 || *capBytes < 1 || *agents < 0 || *agents > 4096 || *headers < 0 || *headers > 4096 || cfg.MaxDecodeBytes <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.Limits.MaxRegions <= 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, content: *content, scores: *scores, standardBytes: *standard})
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, scores: *scores, standardBytes: *standard})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

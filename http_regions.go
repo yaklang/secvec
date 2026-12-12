@@ -79,7 +79,7 @@ type HTTPRegionWorkspace struct {
 	audit                         httpFeatureAudit
 	content                       httpContentSlots
 	sampling                      edgeSampling
-	agents                        *userAgentCache
+	headers                       *headerProjectionCache
 	standardBytes                 int
 	identifiers                   identifierSelection
 	frame                         httpFlowScratch
@@ -358,13 +358,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 	if err := w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
 		return err
 	}
-	cache := w.agents
-	if cache != nil {
-		cache.index = -1
-		if w.content.mode != ContentOff || !w.context.screen || !w.values.filtering || !w.collectWindows || w.refocus {
-			cache = nil
-		}
-	}
+	cache := w.headers.begin(w)
 	for i, raw := range b.rawSlices {
 		var v PVec2x
 		switch {
@@ -378,7 +372,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 			v = embedFastCleanAlphaIdent(raw)
 		default:
 			var err error
-			if cache != nil && cache.index < 0 && cache.lookup(w, i, raw) {
+			if cache != nil && cache.lookup(w, i, raw) {
 				// Keep the original batch position. Fast scalars finish
 				// immediately, so observing this field early could change
 				// floating-point sums, peer statistics and heap eviction.
@@ -412,11 +406,12 @@ func (w *HTTPRegionWorkspace) scan() error {
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
+	probe := w.headers.consume(i)
 	if len(raw) == 0 {
 		// Empty scalars never reach the scanner. This slot represents
-		// the one known neutral User-Agent. Recompute all peer features,
+		// a known neutral header. Recompute all peer features,
 		// ranking, pooling and decision logic for the current request.
-		entry := w.agents.entry
+		entry := probe.entry
 		var v PVec2x
 		copy(v[:88], entry.prefix[:])
 		w.observe(i, &v, nil, entry.window)
@@ -460,8 +455,8 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
 	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow)
 	w.audit.field(w, i, &v, &summary)
-	if c := w.agents; c != nil && c.index == i {
-		c.remember(w, &sc.Stats, &v)
+	if probe != nil {
+		probe.remember(w, &sc.Stats, &v)
 	}
 }
 

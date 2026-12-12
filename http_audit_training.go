@@ -106,7 +106,7 @@ func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *se
 // pass. Neither implies that every tree was evaluated. Request labels must
 // never be assigned to the fields in a multi-field request.
 func (d *HTTPDetector) WalkHTTPFeatures(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace, emit func(HTTPFeatureObservation) error) (HTTPDetection, error) {
-	if d == nil || d.filter == nil || w == nil || w.agents != nil || emit == nil || w.audit.emit != nil {
+	if d == nil || d.filter == nil || w == nil || w.headers != nil || emit == nil || w.audit.emit != nil {
 		return HTTPDetection{}, errors.New("secvec: initialized detector, uncached workspace and audit callback required")
 	}
 	w.audit.emit = emit

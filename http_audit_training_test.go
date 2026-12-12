@@ -22,6 +22,15 @@ func TestHTTPAuditServingParity(t *testing.T) {
 	defer w.Close()
 	defer s.Close()
 	stop := errors.New("stop")
+	if err := w.SetHeaderCache(1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.WalkHTTPFeatures(nil, cfg, &w, func(HTTPFeatureObservation) error { return nil }); err == nil {
+		t.Fatal("accepted cached workspace in feature audit")
+	}
+	if err := w.SetHeaderCache(0); err != nil {
+		t.Fatal(err)
+	}
 	for _, raw := range [][]byte{
 		[]byte("GET /search?q=Learn%20Go+and+SQL&t=42 HTTP/1.1\r\nHost: demo.invalid\r\nCookie: a=b; lang=zh\r\n\r\n"),
 		[]byte("POST / HTTP/1.1\r\nHost: demo.invalid\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"x\":1}"),

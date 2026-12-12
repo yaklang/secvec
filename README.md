@@ -805,23 +805,29 @@ Process CPU time and peak RSS are reported on Linux and macOS. The
 worker estimate measures retained Go heap after collection and excludes
 native allocations. Use `-rows NEW_FILE` for private per-input timings.
 
-For services with recurring browser traffic, `w.SetUserAgentCache(256)`
-enables a bounded, worker-local cache. The default is off. A call with
-zero entries clears it. Keep a workspace within a single trust domain.
-It stores salted SHA-256 digests and feature projections for neutral
-User-Agent values of 24–512 bytes. It retains no header text. Like other
-cross-request caches it can introduce timing differences. Keep it off if
-your traffic policy precludes digest-based reuse.
+Services with recurring browser traffic can opt into one of two
+worker-local caches. `w.SetUserAgentCache(256)` considers the first
+eligible User-Agent value of 24–512 bytes. `w.SetHeaderCache(256)`
+considers User-Agent, selected negotiation, caching, client hint and
+fetch metadata values of 8–512 bytes. Both modes skip credentials,
+cookies, referrers and custom headers. Each call replaces the previous
+cache. Zero entries clears it (the default), and the limit is 4096.
 
-The first eligible header still goes through HTTP parsing and consumes
-its usual field and byte budgets. On a digest match the worker reuses
-only the payload prefix and syntax window at the original batch position.
-It recomputes ranking, peer features and the decision. A miss requires a
-digest and a normal scan. Test with and without `-user-agent-cache 256`
-and compare `user_agent_cache_lookups`, `user_agent_cache_hits` and
-`user_agent_reused_bytes` per run. Reused bytes remain in the admitted
-payload count. Each timed pass starts with an empty cache so only
-repetition within that traversal counts toward its hit rate.
+Keep each worker within a single trust domain. It retains salted SHA-256
+digests and feature projections of neutral values without header text.
+Treat both as sensitive. Reuse may be observable through timing.
+Leave it off where those trade-offs are unacceptable.
+
+Every header goes through HTTP parsing and consumes its usual field
+and byte budgets. A hit reuses only the payload prefix and syntax
+window at the original batch position. Ranking, peer features and the
+decision are recomputed. Misses pay for a digest and a normal scan.
+Content observations and refocusing disable reuse.
+
+Compare the default with `-user-agent-cache 256` and `-header-cache 256`
+in separate runs. `header_cache_lookups`, `header_cache_hits` and
+`header_reused_bytes` include the User-Agent subset reported separately
+under `user_agent_*`. Each timed pass starts with an empty cache.
 
 ### Replaying the offline benchmarks
 
