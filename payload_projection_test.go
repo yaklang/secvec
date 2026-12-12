@@ -65,3 +65,67 @@ func TestScalarAndStreamingSketchBits(t *testing.T) {
 		}
 	}
 }
+
+func TestScalarProjectionBits(t *testing.T) {
+	rng := rand.New(rand.NewSource(75))
+	const letters = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
+	for trial := range 4096 {
+		var raw []byte
+		var v PVec2x
+		switch trial % 3 {
+		case 0:
+			raw = make([]byte, 1+rng.Intn(24))
+			for i := range raw {
+				raw[i] = '0' + byte(rng.Intn(10))
+			}
+			if len(raw) > 1 && rng.Intn(3) != 0 {
+				raw[0] = "+-"[rng.Intn(2)]
+			}
+			v = embedFastCleanNumeric(raw)
+		case 1:
+			const hex = "0123456789ABCDEFabcdef"
+			raw = make([]byte, [...]int{32, 36, 40, 64}[rng.Intn(4)])
+			for i := range raw {
+				raw[i] = hex[rng.Intn(len(hex))]
+			}
+			if len(raw) == 36 {
+				raw[8], raw[13], raw[18], raw[23] = '-', '-', '-', '-'
+			}
+			v = embedFastCleanUUIDOrHex(raw)
+		default:
+			raw = make([]byte, 1+rng.Intn(23))
+			for i := range raw {
+				raw[i] = letters[rng.Intn(len(letters))]
+			}
+			v = embedFastCleanAlphaIdent(raw)
+			var freq [128]int
+			for _, c := range raw {
+				freq[c]++
+			}
+			var sum float64
+			for _, count := range freq {
+				if count > 1 {
+					sum += entropyCLog2CLUT[count]
+				}
+			}
+			want := clamp01((entropyLog2LUT[len(raw)] - sum/float64(len(raw))) / 8)
+			if math.Float32bits(want) != math.Float32bits(v[DimShannonEntropy]) {
+				t.Fatalf("trial=%d entropy %g want %g", trial, v[DimShannonEntropy], want)
+			}
+		}
+		if v[DimPayloadLenLog] != clamp01(math.Log1p(float64(len(raw)))/math.Log1p(4096)) {
+			t.Fatalf("trial=%d length", trial)
+		}
+		var counts [36]int
+		for i := 1; i < len(raw); i++ {
+			counts[6*syntaxRoleLUT[raw[i-1]]+syntaxRoleLUT[raw[i]]]++
+		}
+		var want [TransitionDimCount]float32
+		projectSyntaxSpectrum(&counts, len(raw)-1, nil, want[:])
+		for k, x := range want {
+			if math.Float32bits(x) != math.Float32bits(v[TransitionDimStart+k]) {
+				t.Fatalf("trial=%d projection %d", trial, k)
+			}
+		}
+	}
+}

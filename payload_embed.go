@@ -337,17 +337,25 @@ func isStrictCleanUUIDOrHex(raw []byte) bool {
 	}
 }
 
+// The strict scalar gates admit at most 64 bytes. That also bounds each
+// byte lane of their packed transition accumulators to 63.
+var scalarLenLog = func() (a [65]float32) {
+	for i := range a {
+		a[i] = clamp01(math.Log1p(float64(i)) / math.Log1p(4096.0))
+	}
+	return
+}()
+
 func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 	var v2 PVec2x
 	n := len(raw)
 	var freq [104]uint16
 	var headRoles, tailRoles [6]int
-	var trans [36]int
-	digits, alphas, uppers, lowers, hexChars, b64Chars, symbols, vowels := 0, 0, 0, 0, 0, 0, 0, 0
+	var packed uint64
+	digits, alphas, uppers, lowers, symbols, vowels := 0, 0, 0, 0, 0, 0
 	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0, 0, 0
 	prevRole, prevCase := -1, 0
 	half := n / 2
-	var lowBuf [64]byte
 
 	for i := 0; i < n; i++ {
 		b := raw[i]
@@ -359,7 +367,7 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 			tailRoles[role]++
 		}
 		if prevRole >= 0 {
-			trans[prevRole*6+role]++
+			packed += hadamard36Packed[prevRole*6+role]
 			if role != prevRole {
 				tokenSwitches++
 			}
@@ -374,15 +382,10 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 		switch {
 		case b >= '0' && b <= '9':
 			digits++
-			hexChars++
-			b64Chars++
 			prevCase = 0
-			lowBuf[i] = b
 		case b >= 'a' && b <= 'f':
 			alphas++
 			lowers++
-			hexChars++
-			b64Chars++
 			if b == 'a' || b == 'e' {
 				vowels++
 			}
@@ -393,12 +396,9 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 				alphaAdj++
 			}
 			prevCase = 1
-			lowBuf[i] = b
 		case b >= 'A' && b <= 'F':
 			alphas++
 			uppers++
-			hexChars++
-			b64Chars++
 			if b == 'A' || b == 'E' {
 				vowels++
 			}
@@ -409,12 +409,9 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 				alphaAdj++
 			}
 			prevCase = 2
-			lowBuf[i] = b + ('a' - 'A')
 		default: // '-'
 			symbols++
-			b64Chars++
 			prevCase = 0
-			lowBuf[i] = b
 		}
 	}
 
@@ -439,7 +436,7 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 		}
 	}
 	v2[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, alphas, vowels, 0, symbols)
-	v2[DimPayloadLenLog] = clamp01(math.Log1p(fn) / math.Log1p(4096.0))
+	v2[DimPayloadLenLog] = scalarLenLog[n]
 	v2[DimShannonEntropy] = clamp01(shannonEntropyHexUUID(&freq, n) / 8.0)
 	v2[DimEntropyJump] = computeLocalEntropyJump(raw)
 	if symbols > 0 {
@@ -458,8 +455,8 @@ func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 		l1 += math.Abs(float64(headRoles[r])/headN - float64(tailRoles[r])/tailN)
 	}
 	v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
-	projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
-	fillNgramSketch(lowBuf[:n], v2[SketchDimStart:SketchDimStart+SketchDimCount])
+	writePackedSpectrum(packed, n-1, n-1, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
+	fillNgramSketch(raw, v2[SketchDimStart:SketchDimStart+SketchDimCount])
 	return v2
 }
 
@@ -518,31 +515,24 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 	return hasAlpha
 }
 
-var identEntropyAlphabet = [...]byte{
-	'-',
-	'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
-	'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
-	'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
-	'_',
-	'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
-	'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
-}
-
 func embedFastCleanAlphaIdent(raw []byte) PVec2x {
 	var v2 PVec2x
 	n := len(raw)
-	var freq [128]uint16
+	var freq [128]uint8
+	var repeated [2]uint64
 	var headRoles, tailRoles [6]int
-	var trans [36]int
-	digits, alphas, uppers, lowers, hexChars, symbols, distinctSyms, vowels := 0, 0, 0, 0, 0, 0, 0, 0
+	var packed uint64
+	digits, alphas, uppers, lowers, hexChars, symbols, distinctSyms := 0, 0, 0, 0, 0, 0, 0
 	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0, 0, 0
 	prevRole, prevCase := -1, 0
 	half := n / 2
-	var lowBuf [24]byte
 
 	for i := 0; i < n; i++ {
 		b := raw[i]
 		freq[b]++
+		if freq[b] == 2 {
+			repeated[b>>6] |= 1 << (b & 63)
+		}
 		role := int(syntaxRoleLUT[b])
 		if i < half {
 			headRoles[role]++
@@ -550,7 +540,7 @@ func embedFastCleanAlphaIdent(raw []byte) PVec2x {
 			tailRoles[role]++
 		}
 		if prevRole >= 0 {
-			trans[prevRole*6+role]++
+			packed += hadamard36Packed[prevRole*6+role]
 			if role != prevRole {
 				tokenSwitches++
 			}
@@ -569,9 +559,6 @@ func embedFastCleanAlphaIdent(raw []byte) PVec2x {
 			if b <= 'f' {
 				hexChars++
 			}
-			if b == 'a' || b == 'e' || b == 'i' || b == 'o' || b == 'u' {
-				vowels++
-			}
 			if prevCase == 2 {
 				caseFlips++
 			}
@@ -579,15 +566,11 @@ func embedFastCleanAlphaIdent(raw []byte) PVec2x {
 				alphaAdj++
 			}
 			prevCase = 1
-			lowBuf[i] = b
 		case b >= 'A' && b <= 'Z':
 			alphas++
 			uppers++
 			if b <= 'F' {
 				hexChars++
-			}
-			if b == 'A' || b == 'E' || b == 'I' || b == 'O' || b == 'U' {
-				vowels++
 			}
 			if prevCase == 1 {
 				caseFlips++
@@ -596,19 +579,16 @@ func embedFastCleanAlphaIdent(raw []byte) PVec2x {
 				alphaAdj++
 			}
 			prevCase = 2
-			lowBuf[i] = b + ('a' - 'A')
 		case b >= '0' && b <= '9':
 			digits++
 			hexChars++
 			prevCase = 0
-			lowBuf[i] = b
 		default: // '_' or '-'
 			symbols++
 			if freq[b] == 1 {
 				distinctSyms++
 			}
 			prevCase = 0
-			lowBuf[i] = b
 		}
 	}
 
@@ -643,12 +623,16 @@ func embedFastCleanAlphaIdent(raw []byte) PVec2x {
 	if v2[DimB64JWTLike] >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
 		v2[DimAlphaIdentPurity] = 0.28
 	}
-	v2[DimPayloadLenLog] = clamp01(math.Log1p(fn) / math.Log1p(4096.0))
+	v2[DimPayloadLenLog] = scalarLenLog[n]
 	if n > 1 {
+		// Singleton terms are zero. Visit the remainder in ascending
+		// byte order to keep the floating-point reduction bit-identical.
 		var sum float64
-		for _, ch := range identEntropyAlphabet {
-			if c := int(freq[ch]); c > 1 {
-				sum += entropyCLog2CLUT[c]
+		for j, mask := range repeated {
+			for mask != 0 {
+				at := j*64 + bits.TrailingZeros64(mask)
+				sum += entropyCLog2CLUT[freq[at]]
+				mask &= mask - 1
 			}
 		}
 		if h := entropyLog2LUT[n] - sum/fn; h > 0 {
@@ -683,9 +667,9 @@ func embedFastCleanAlphaIdent(raw []byte) PVec2x {
 		v2[Dim2xSuppressCleanStruct] = 0.95
 	}
 	if n > 1 {
-		projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
+		writePackedSpectrum(packed, n-1, n-1, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
 	}
-	fillNgramSketch12(lowBuf[:n], (*[SketchDimCount]float32)(v2[SketchDimStart:SketchDimStart+SketchDimCount]))
+	fillNgramSketch12(raw, (*[SketchDimCount]float32)(v2[SketchDimStart:SketchDimStart+SketchDimCount]))
 	return v2
 }
 
@@ -693,16 +677,19 @@ func embedFastCleanNumeric(raw []byte) PVec2x {
 	var v2 PVec2x
 	n := len(raw)
 	var freq [64]uint16
-	var trans [36]int
+	var packed uint64
 	repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0
 	prevRole := -1
-	digits, symbols := 0, 0
+	symbols := 0
+	if raw[0] == '+' || raw[0] == '-' {
+		symbols = 1
+	}
 	for i := 0; i < n; i++ {
 		b := raw[i]
 		freq[b]++
 		role := int(syntaxRoleLUT[b])
 		if prevRole >= 0 {
-			trans[prevRole*6+role]++
+			packed += hadamard36Packed[prevRole*6+role]
 			if role != prevRole {
 				tokenSwitches++
 			}
@@ -714,15 +701,9 @@ func embedFastCleanNumeric(raw []byte) PVec2x {
 		if i >= 3 && b == raw[i-3] {
 			periodicAdj++
 		}
-		if b >= '0' && b <= '9' {
-			digits++
-		} else {
-			symbols++
-		}
 	}
-	_ = digits
 	v2[DimNumericPurity] = 1.0
-	v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(n)) / math.Log1p(4096.0))
+	v2[DimPayloadLenLog] = scalarLenLog[n]
 	v2[DimShannonEntropy] = clamp01(shannonEntropyNumeric(&freq, n) / 8.0)
 	if symbols > 0 {
 		denom := n
@@ -738,7 +719,7 @@ func embedFastCleanNumeric(raw []byte) PVec2x {
 		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
 	}
 	if n > 1 {
-		projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
+		writePackedSpectrum(packed, n-1, n-1, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
 	}
 	fillNgramSketch(raw, v2[SketchDimStart:SketchDimStart+SketchDimCount])
 	return v2
@@ -1938,6 +1919,17 @@ func init() {
 	}
 }
 
+// Each lane counts the positive transitions in one Hadamard row.
+// The observed sum can differ from the normalization denominator.
+func writePackedSpectrum(packed uint64, sum, total int, dst []float32) {
+	scale := 1.5 / float64(maxInt(total, 1))
+	for k := range TransitionDimCount {
+		v := float64(2*int(byte(packed))-sum) * scale
+		dst[k] = float32(min(1.0, max(-1.0, v)))
+		packed >>= 8
+	}
+}
+
 func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.MaxCategories][ragel.MaxCategories]uint16, dst []float32) {
 	// Every row of hadamard36Masks has exactly 18 +1s and 18 -1s (zero-sum), so the
 	// -1/36 centering constant cancels identically:
@@ -1953,12 +1945,7 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 			sum += trans[i]
 		}
 		if uint(sum) <= 255 {
-			scale := 1.5 / float64(maxInt(totalByteTrans, 1))
-			for k := 0; k < TransitionDimCount; k++ {
-				v := float64(2*int(byte(packed))-sum) * scale
-				dst[k] = float32(min(1.0, max(-1.0, v)))
-				packed >>= 8
-			}
+			writePackedSpectrum(packed, sum, totalByteTrans, dst)
 			return
 		}
 	}
