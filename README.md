@@ -204,16 +204,12 @@ fits six prefix widths, calibrates each on a separate split and supports
 
 ### Experimental HTTP region selection
 
-The `minirehs_regions` build tag enables `SelectHTTPRegionsInto`. It requires
-the sibling `minirehs` checkout with `ragel.RegionScanner`, `ragel.SyntaxWindow`
-and the normalized encoding counters (commit `68a48da`).
-The default build still uses the version in `go.mod`. From the secvec root,
-initialize a local Go workspace once and test both packages.
+The `minirehs_regions` build tag enables `SelectHTTPRegionsInto` and the
+inline HTTP detector. The module pins the compatible scanner. Use the
+same build tag when building an application that calls these APIs.
 
 ```sh
-mkdir -p .cache/regions
-(cd .cache/regions && go work init ../.. ../../../minirehs)
-GOWORK="$PWD/.cache/regions/go.work" go test -tags minirehs_regions ./... ../minirehs/ragel
+go test -tags minirehs_regions ./...
 ```
 
 Use one workspace per worker. Import `github.com/yaklang/minirehs/ragel`
@@ -313,7 +309,7 @@ also fit the ranker from separately labelled field rows. Use the same
 ranker for request extraction and inference.
 
 ```sh
-GOWORK="$PWD/.cache/regions/go.work" go run -tags minirehs_regions ./cmd/secvec-http-multi < requests.jsonl > requests.bin
+go run -tags minirehs_regions ./cmd/secvec-http-multi < requests.jsonl > requests.bin
 python3 cmd/secvec-http-multi/fit.py request requests.bin output --ablate
 ```
 
@@ -407,7 +403,7 @@ fmt.Println(result.BaseAlert, result.Alert, result.Review, result.Incomplete)
   `DecodeHTTPValueModel` and `NewHTTPFilter` to load a custom verifier.
 
 ```sh
-GOWORK="$PWD/.cache/regions/go.work" go run -tags minirehs_regions ./cmd/secvec-http-value < fields.jsonl > values.bin
+go run -tags minirehs_regions ./cmd/secvec-http-value < fields.jsonl > values.bin
 python3 cmd/secvec-http-value/fit.py values.bin output --ablate
 ```
 
@@ -508,9 +504,33 @@ by request and excludes ambiguous multi-field positives from fitting. Load
 `output/review.svhf` with `NewHTTPDetector` and the matching first-stage filter.
 
 ```sh
-GOWORK="$PWD/.cache/regions/go.work" go run -tags minirehs_regions ./cmd/secvec-http-review < labelled.jsonl > review.bin
+go run -tags minirehs_regions ./cmd/secvec-http-review < labelled.jsonl > review.bin
 python3 cmd/secvec-http-review/fit.py review.bin output --ablate
 ```
+
+### Measuring single-worker HTTP throughput
+
+```sh
+go test -tags minirehs_regions -run '^$' -bench '^BenchmarkHTTPInline$' -cpu 1 -benchmem .
+go run -tags minirehs_regions ./cmd/secvec-http-bench -runs 3 < labelled.jsonl
+```
+
+The offline benchmark accepts one base64 `request` per JSON object, with
+an optional `label` of `benign` or `attack`. For large local replays,
+`-format framed` reads a big-endian uint32 record ID, one label byte
+(0 benign, 1 attack), a big-endian uint32 request size and the raw HTTP
+bytes. The loader rejects requests above 16 MiB and datasets above
+`-max-bytes` (256 MiB of requests by default). It never sends requests.
+
+Each output line measures one in-memory pass through a warmed detector
+with one worker and `GOMAXPROCS=1`. The elapsed time excludes loading,
+warmup and sorting. Input MB/s and Mbit/s count raw HTTP bytes including
+headers. Complete-input Mbit/s counts only requests without an
+`Incomplete` flag over the same elapsed time. Protocol and field byte
+counts can overlap. Do not sum them. Compare like-for-like traffic and
+check omitted fields, verdicts per label, Go heap allocations and the
+P50 to P99.9 call latencies in nanoseconds. These rates exclude network
+and TLS work.
 
 ### Extending, Clustering & Reproducing
 

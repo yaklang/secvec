@@ -1,0 +1,53 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// BenchmarkHTTPInline measures a serial worker with ordinary text, JSON
+// fields and percent-encoded values. Bytes include the HTTP framing.
+func BenchmarkHTTPInline(b *testing.B) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		b.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, item := range []struct {
+		name, media, body string
+		fields            int
+	}{
+		{"form256", "application/x-www-form-urlencoded", "message=" + strings.Repeat("find%20the%20nearest%20store%2E", 8), 1},
+		{"json4K", "application/json", `{"items":[` + strings.Repeat(`{"quantity":2,"color":"light blue","sku":"a1b2"},`, 84) + `{}]}`, 252},
+		{"text64K", "text/plain", strings.Repeat("sample line of plain text data. ", 2048), 1},
+	} {
+		b.Run(item.name, func(b *testing.B) {
+			raw := []byte(fmt.Sprintf("POST /v1/items HTTP/1.1\r\nHost: shop.example\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", item.media, len(item.body), item.body))
+			var w HTTPRegionWorkspace
+			defer w.Close()
+			r, e := d.DetectInto(raw, cfg, nil, &w)
+			if e != nil || r.Incomplete || r.Regions.Refocused != 0 || r.Regions.Stats.InputFields != item.fields || r.Regions.Stats.PayloadBytes == 0 {
+				b.Fatal("incomplete fixture", r.Regions.Stats, e)
+			}
+			b.SetBytes(int64(len(raw)))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				result, err := d.DetectInto(raw, cfg, nil, &w)
+				if err != nil || result.Incomplete {
+					b.Fatal(err)
+				}
+			}
+			b.StopTimer()
+			throughput := float64(b.N) / b.Elapsed().Seconds()
+			b.ReportMetric(throughput, "req/s")
+			b.ReportMetric(throughput*8*float64(len(raw))/1e6, "Mbit/s")
+		})
+	}
+}
