@@ -30,6 +30,7 @@ const (
 	HTTPResolvedInertLink
 	HTTPResolvedReportQuery
 	HTTPResolvedMetadata
+	HTTPResolvedTemplate
 )
 
 var (

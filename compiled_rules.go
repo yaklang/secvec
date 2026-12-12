@@ -86,6 +86,7 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
+	foreignDisplay      ragel.FlagID
 	scalarArray         ragel.FlagID
 	versionTag          ragel.FlagID
 	javaSerMagic        ragel.FlagID
@@ -235,6 +236,7 @@ type payloadFlagIDs struct {
 }
 
 type payloadSlotIDs struct {
+	displayBalance  ragel.SlotID
 	jsModuleHdr     ragel.SlotID
 	jsIdioms        ragel.SlotID
 	js0xRefs        ragel.SlotID

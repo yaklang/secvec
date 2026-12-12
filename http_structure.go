@@ -47,6 +47,11 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		arrayHints = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserPHPPy-24)
 		eventHints = 1 << (DimPrimXSSEventProto - 24)
 	)
+	const templateHints = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
+	if v[DimPrimTemplateExpr] >= minHTTPValueRisk && singleFamily(v[:], templateHints) &&
+		displayField(e, sc, m.container == httpJSON) {
+		return HTTPResolvedTemplate
+	}
 	if m.component == httpNameOnly && m.container == httpJSON && f.name == "@type" && singleFamily(v[:], typeHints) && w.frame.batch.localTypeLabel(index, m) {
 		return HTTPResolvedMetadata
 	}
