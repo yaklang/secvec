@@ -28,6 +28,7 @@ const (
 	HTTPResolvedPreference
 	HTTPResolvedTitle
 	HTTPResolvedInertLink
+	HTTPResolvedReportQuery
 )
 
 var (
@@ -264,4 +265,58 @@ func (w *HTTPRegionWorkspace) screenPrimitives(v *PVec2x, sc *ragel.Scratch) {
 		}
 	}
 	v[DimPrimSQLFunc], v[Dim2xSubSQLiTimeError] = 0, 0
+}
+
+// A context exception may inspect a directly URL-escaped scalar. The
+// normalized text on its own is not sufficient: removal of a comment,
+// nested escape or another transformation could hide extra operators.
+func simpleHTTPText(st *ragel.StreamStats) bool {
+	return st.ValidUTF8 && st.Ctrls == 0 && st.NullBytes == 0 && st.B64Len == 0 &&
+		st.CommentHits == 0 && st.EvasionUnicodeHits == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
+		(!st.HasDecoded || st.NormLen > 0 && st.NormValidUTF8 && st.NestedLayers <= 1 &&
+			st.NormByteMask[0]&0xffffffff == 0 && st.NormByteMask[1]>>63 == 0 &&
+			st.BytesTotal-st.NormLen == st.URLEncBytes/3*2)
+}
+
+// Require the grammar to consume the same complete track that fired
+// SELECT/FROM. Never apply a name's interpretation to its value.
+func reportQueryField(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+	const cues = timeHints | 1<<(DimPrimSQLDML-24) | 1<<(DimPrimTautology-24)
+	st := &sc.Stats
+	if m.truncated || m.broken || m.conflict || m.overflow || m.identifier ||
+		!simpleHTTPText(st) || !singleFamily(v[:], cues) {
+		return false
+	}
+	tr := ragel.TrackRaw
+	n := st.BytesTotal
+	if st.HasDecoded {
+		tr = ragel.TrackDecoded
+		n = st.NormLen
+	}
+	// WHERE, ORDER BY and LIMIT can each advance the last step.
+	// Their count is not a statement count.
+	if sc.TrackChainHits(tr, e.ids.sqlSelectFrom) == 0 || sc.HasFlag(e.flags.hardSQLCore) || sc.HasFlag(e.flags.doubleDash) {
+		return false
+	}
+	switch sc.TrackReg(tr, e.regs.reportQuery) {
+	case reportScalar:
+		return !m.filename && m.component == httpValueOnly && st.BytesTotal == len(f.value)
+	case reportFilename:
+		return m.filename && m.container == httpMultipart
+	case reportKey:
+		if m.component != httpPair || (f.loc != LocQuery && m.container != httpForm) || len(f.value) == 0 || len(f.value) > 5 || st.BytesTotal != len(f.name)+1+len(f.value) {
+			return false
+		}
+		start := n - len(f.value) - 1
+		if start <= 0 {
+			return false
+		}
+		if tr == ragel.TrackDecoded {
+			b := sc.NormBytes()
+			a, z := sc.NormRawRange(start, start+1)
+			return a == len(f.name) && z == a+1 && b[start] == '=' && string(b[start+1:]) == f.value
+		}
+		return start == len(f.name)
+	}
+	return false
 }

@@ -274,6 +274,7 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 }
 
 func (m *docContextModule) Register(b *ragel.Builder) {
+	m.reportQueries(b)
 	f := &m.spec.flags
 	subs := &m.spec.subs
 	dfas := &m.spec.dfas

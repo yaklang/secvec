@@ -195,6 +195,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				resolved |= slot.resolution
 				nresolved++
 			}
+			// A standalone query can explain its own SQL chains, but
+			// never another cue, an incomplete scan or a policy signal.
+			if screen && slot.resolution == HTTPResolvedReportQuery && c.cues == 1 && !out.Incomplete && !c.conflict && c.flags == 0 && !w.values.blockPass {
+				continue
+			}
 			keep, test := f.confirmation(slot, high)
 			if screen && slot.passive && c.page {
 				keep, test = false, &f.high

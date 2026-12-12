@@ -254,6 +254,7 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		pb.current.component = httpValueOnly
 		added++
 	}
+	pb.current.filename = true
 	if len(disp.filename) > 0 && added < limit {
 		pb.partValue(pb.partName(name, "@filename"), disp.filename, 256)
 		added++
@@ -266,6 +267,7 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		pb.partValue(pb.partName(name, suffix), disp.extended, 256)
 		added++
 	}
+	pb.current.filename = false
 	if len(body) == 0 {
 		return added
 	}

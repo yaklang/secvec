@@ -26,6 +26,7 @@ type embedRulesSpec struct {
 }
 
 type payloadRegIDs struct {
+	reportQuery                 ragel.RegID
 	javaSerMagicOffset          ragel.RegID
 	obfSSRFRisk                 ragel.RegID
 	obfRedirRisk                ragel.RegID

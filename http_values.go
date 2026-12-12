@@ -192,7 +192,11 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 			dst.captureReviewTracks(sc, e)
 		}
 		if w.context.screen {
-			dst.context(f, meta, sc, e.ids.xssPseudoProto, e.flags.quotedMutation)
+			if x[DimPrimSQLDML] >= minHTTPValueRisk && reportQueryField(f, meta, sc, e, v) {
+				dst.resolution = HTTPResolvedReportQuery
+			} else {
+				dst.context(f, meta, sc, e.ids.xssPseudoProto, e.flags.quotedMutation)
+			}
 		}
 	}
 }
