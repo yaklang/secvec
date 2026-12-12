@@ -86,15 +86,16 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
-	clockMember    ragel.FlagID
-	quantityLabel  ragel.FlagID
-	exportedProps  ragel.FlagID
-	sourceExcerpt  ragel.FlagID
-	qualifiedLabel ragel.FlagID
-	standaloneSQL  ragel.FlagID
-	leadingMarkup  ragel.FlagID
-	leadingComment ragel.FlagID
-	leadingCode    ragel.FlagID
+	clockMember     ragel.FlagID
+	quantityLabel   ragel.FlagID
+	exportedProps   ragel.FlagID
+	inertLinkRecord ragel.FlagID
+	sourceExcerpt   ragel.FlagID
+	qualifiedLabel  ragel.FlagID
+	standaloneSQL   ragel.FlagID
+	leadingMarkup   ragel.FlagID
+	leadingComment  ragel.FlagID
+	leadingCode     ragel.FlagID
 
 	foreignDisplay      ragel.FlagID
 	scalarArray         ragel.FlagID

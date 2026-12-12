@@ -20,6 +20,9 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 			continue
 		}
 		proof := w.values.slots[rank.Slot].verified
+		if proof == HTTPResolvedInertLink && (w.context.cues != 1 || !w.context.page || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
+			return 0
+		}
 		if proof == 0 || w.values.blockPass && (proof != HTTPResolvedMetadata || report.Fields[j].Index+1 != w.values.letterIndex) {
 			return 0
 		}
@@ -44,6 +47,11 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		}
 	}
 	st := &sc.Stats
+	if f.loc == LocCookie && f.name == "s_sq" && m.component == httpValueOnly && !m.filename && !m.noTrack &&
+		st.BytesTotal == len(f.value) && st.BytesTotal <= 2048 && v[DimPrimXSSEventProto] >= minHTTPValueRisk &&
+		sc.TrackHasFlag(ragel.TrackRaw, e.flags.inertLinkRecord) && verifiedClick(m, sc, e, v) {
+		return HTTPResolvedInertLink
+	}
 	if m.escapedLetters && escapedLetterText(f, m, sc, e, v) {
 		return HTTPResolvedMetadata
 	}
@@ -95,6 +103,20 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		return HTTPResolvedMetadata
 	}
 	return 0
+}
+
+func verifiedClick(m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+	const event = 1 << (DimPrimXSSEventProto - 24)
+	const dec = ragel.TrackDecoded
+	st := &sc.Stats
+	if !st.HasDecoded || !st.ValidUTF8 || !st.NormValidUTF8 || st.B64Len != 0 || st.NestedLayers != 3 || m.residual || m.invalidEscapes != 0 ||
+		st.QueryPlusDecoded || st.NullBytes != 0 || st.Ctrls != 0 || st.CommentHits != 0 || st.HTMLEntCount != 0 || st.HexUniEsc != 0 || st.EvasionUnicodeHits != 0 ||
+		!singleFamily(v[:], event) || sc.HasFlag(e.flags.hardXSS) {
+		return false
+	}
+	proto := e.ids.xssPseudoProto
+	return sc.TrackActiveChainMask(ragel.TrackRaw) == 0 && sc.TrackActiveChainMask(dec) == uint64(1)<<proto &&
+		sc.TrackUnfencedHits(dec, proto) == 1 && sc.TrackChainHits(dec, proto) == 1
 }
 
 // A complete JSON string has at least one backslash for every interior
