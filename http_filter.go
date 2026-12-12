@@ -63,31 +63,37 @@ type HTTPFilterResult struct {
 // A value can only corroborate evidence from its own slot. A new alert
 // requires both structural evidence and a positive value decision.
 func (f *HTTPFilter) FilterInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPFilterResult, error) {
-	return f.filter(raw, cfg, profile, w, false)
+	return f.filter(raw, cfg, profile, w, false, nil)
 }
 
 // ScreenInto evaluates the same forests with a larger per-field decode
 // budget and contextual resolution of ambiguous alerts.
 func (f *HTTPFilter) ScreenInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPFilterResult, error) {
-	return f.filter(raw, cfg, profile, w, true)
+	return f.filter(raw, cfg, profile, w, true, nil)
 }
 
-func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, screen bool) (HTTPFilterResult, error) {
+func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, screen bool, review *httpReviewFacts) (HTTPFilterResult, error) {
 	if f == nil || f.request.forest == nil || w == nil {
 		return HTTPFilterResult{}, errors.New("secvec: initialized HTTP filter and workspace required")
 	}
 	c := &w.context
 	c.active, c.profile, c.screen = true, profile, screen
 	w.values.active, w.values.filtering = true, true
+	w.values.reviewing, w.values.blockPass = review != nil, false
 	defer func() {
 		c.reset()
 		w.values.active, w.values.filtering = false, false
+		w.values.reviewing, w.values.blockPass = false, false
 	}()
 	r, err := EmbedHTTPMultiInto(raw, cfg, w)
 	if err != nil {
 		return HTTPFilterResult{}, err
 	}
 	out := HTTPFilterResult{Regions: r.Regions, Incomplete: r.Regions.Stats.Incomplete || r.Regions.SelectionCapped}
+	if review != nil {
+		review.cues, review.blockPass = c.cues, w.values.blockPass
+		review.conflict = c.conflict || r.Vector[117] != 0
+	}
 	hit, high, trees := f.request.test(r.Vector[:], &f.highRequest)
 	out.RequestTrees = trees
 	out.BaseAlert, out.Review = c.disposition(hit, out.Incomplete)

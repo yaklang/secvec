@@ -100,9 +100,9 @@ type HTTPValueReport struct {
 }
 
 type httpValueScratch struct {
-	active, filtering bool
-	slots             []httpValueSlot
-	out               []HTTPValueVector
+	active, filtering, reviewing, blockPass bool
+	slots                                   []httpValueSlot
+	out                                     []HTTPValueVector
 }
 
 // InspectValuesInto runs the original model and captures the additional
@@ -124,6 +124,7 @@ func (m *HTTPMultiModel) InspectValuesInto(raw []byte, cfg HTTPMultiConfig, prof
 }
 
 type httpValueSlot struct {
+	tracks                                                  httpReviewTracks
 	resolution                                              HTTPResolution
 	sqlEvidence, passive                                    bool
 	vector                                                  HTTPValueVector
@@ -186,6 +187,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 		if v[DimPrimTemplateExpr] > 0 || v[Dim2xSubSSTIEngine] > 0 {
 			dst.template = sc.TrackChainHits(ragel.TrackRaw, e.ids.sstiExprGadget) > 0 ||
 				x.decoded() && sc.TrackChainHits(ragel.TrackDecoded, e.ids.sstiExprGadget) > 0
+		}
+		if s.reviewing {
+			dst.captureReviewTracks(sc, e)
 		}
 		if w.context.screen {
 			dst.context(f, meta, sc, e.ids.xssPseudoProto, e.flags.quotedMutation)

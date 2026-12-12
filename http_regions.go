@@ -61,6 +61,7 @@ type HTTPRegionWorkspace struct {
 	frame                         httpFlowScratch
 	context                       httpContextState
 	values                        httpValueScratch
+	review                        []HTTPReviewCandidate
 	collectGlobal, collectWindows bool
 	global                        HTTPGlobalVector
 	windows                       []ragel.SyntaxWindow
@@ -283,6 +284,13 @@ func (w *HTTPRegionWorkspace) scan() error {
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	meta := &w.views.fields[i]
 	meta.capture(sc)
+	// A low-rank field may never own a slot. Preserve anomalous bytes
+	// from every lane before top-K selection can discard their evidence.
+	if w.values.reviewing && !w.values.blockPass {
+		st := &sc.Stats
+		w.values.blockPass = st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
+			(st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0))
+	}
 	if len(raw) > w.decodeLimit() {
 		// The raw track still saw every byte. Decoded tracks are partial.
 		meta.truncated = true

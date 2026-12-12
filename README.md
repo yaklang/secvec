@@ -458,6 +458,60 @@ case result.Resolution != 0:
   change. Route templates and field summaries cannot express arbitrary
   business rules or authorization decisions.
 
+### Resolving HTTP reviews inline
+
+With `minirehs_regions`, initialize the detector and screening configuration
+once per service. Call `DetectInto` directly on each complete request. It runs
+the screen internally and reuses the retained fields for eligible reviews.
+Calling `ScreenInto` first would scan the payload twice.
+
+```go
+detector, err := secvec.DefaultHTTPDetector()
+if err != nil {
+    return err
+}
+cfg, err := secvec.DefaultHTTPScreenConfig()
+if err != nil {
+    return err
+}
+
+// Each worker consumes a channel of complete requests and owns its workspace.
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+for request := range requests {
+    result, err := detector.DetectInto(request, cfg, nil, &w)
+    if err != nil {
+        return err // No valid decision.
+    }
+    switch {
+    case result.Alert:
+        // With a closed profile, check PolicyViolation separately.
+    case result.Review:
+        // Route unresolved requests to further inspection.
+    default:
+        // Pass.
+    }
+}
+```
+
+First-stage alerts and passes are final. Automatic release requires complete
+coverage and agreement on every candidate. Promotion requires corroborating
+evidence in the same field. Monitor `Outcome` to separate protected requests,
+model abstentions, releases and promotions. `ReviewFields` and `ReviewTrees`
+measure the extra work. `Regions` borrows the request and worker storage until
+reuse or close. Validate both queues on representative traffic before enforcement.
+
+To train a custom detector, partition related requests upstream. Each JSONL
+object carries a base64 `request`, a `label` (`benign` or `attack`) and a
+`split` (`train`, `calibration` or `validation`). The trainer groups candidates
+by request and excludes ambiguous multi-field positives from fitting. Load
+`output/review.svhf` with `NewHTTPDetector` and the matching first-stage filter.
+
+```sh
+GOWORK="$PWD/.cache/regions/go.work" go run -tags minirehs_regions ./cmd/secvec-http-review < labelled.jsonl > review.bin
+python3 cmd/secvec-http-review/fit.py review.bin output --ablate
+```
+
 ### Extending, Clustering & Reproducing
 
 ```bash
