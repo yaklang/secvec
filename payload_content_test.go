@@ -37,6 +37,30 @@ func TestOpaquePayloadEvidence(t *testing.T) {
 	}
 }
 
+func TestShortBinaryPayload(t *testing.T) {
+	for _, load := range []func() (*Model, error){DefaultPayloadModel, DefaultPayloadModel64} {
+		m, err := load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range [][]byte{{2, 1, 42}, {2, 2, 1, 0}, {1, 1, 255}, {5, 0}} {
+			for _, mode := range []ContentMode{ContentCompact, ContentDetailed} {
+				r, err := m.DetectPayloadWithContent(raw, mode, func(int, ContentProfile) {})
+				if err != nil || r.Alert || r.Review || r.Incomplete || r.Source != PayloadFromBinary ||
+					r.ScannedBytes != len(raw) || !r.Prediction.IsAttack || r.Prediction.Label != ClassSuspiciousObfusc {
+					t.Fatalf("%x mode %d: %+v %v", raw, mode, r, err)
+				}
+			}
+		}
+		for _, raw := range []string{"\x00", "a\x00b\x00", "\r\n\x00\x00", "\x01\x02%20", "\x01\x02中", "\x01\x02\\n", "\x01\x02abcd"} {
+			r, err := m.DetectPayload([]byte(raw))
+			if err != nil || r.Source == PayloadFromBinary {
+				t.Fatalf("discounted %q: %+v %v", raw, r, err)
+			}
+		}
+	}
+}
+
 func TestOpaquePayloadGuard(t *testing.T) {
 	digest := sha256.Sum256([]byte("opaque format sample 1"))
 	eligible := func(raw []byte, mutate func(*payloadStream)) bool {

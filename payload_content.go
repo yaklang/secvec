@@ -64,8 +64,8 @@ func (r *PayloadDetection) checkContent(s *payloadStream) error {
 	return nil
 }
 
-// In the legacy embedding, malformed UTF-8 can raise BinaryCtrlRatio,
-// which alone can set PackerObfusc to .92 and then raise NestedEncodeDepth
+// Control bytes or malformed UTF-8 can raise the legacy BinaryCtrlRatio.
+// This alone can set PackerObfusc to .92 and then raise NestedEncodeDepth
 // and MultiPrimConfirm. These are dependent votes. Only resolve them on
 // a single, fully scanned region with no partial or complete chain on
 // any track. Keep the original vector and classifier result for callers.
@@ -74,8 +74,14 @@ func (s *payloadStream) binaryHeuristicOnly(p *Prediction) bool {
 	st := &sc.Stats
 	n := st.BytesTotal
 	if !m.zeroChainHits || m.hardExploit || m.inCodeFence || m.dominantChainID >= 0 ||
-		st.ValidUTF8 || n < 20 || n != len(s.raw) || 4*st.HighBytes < n ||
-		s.vector[DimBinaryCtrlRatio] < .45 || s.vector[Dim2xEvasionPackerObfusc] != .92 ||
+		n != len(s.raw) || s.vector[DimBinaryCtrlRatio] < .45 || s.vector[Dim2xEvasionPackerObfusc] != .92 {
+		return false
+	}
+	if n < 20 {
+		if p.Label != ClassSuspiciousObfusc || !shortBinaryScalar(st) {
+			return false
+		}
+	} else if st.ValidUTF8 || 4*st.HighBytes < n ||
 		s.vector[DimShannonEntropy]*8 < .82*float32(min(8., contentLog(n))) ||
 		sc.LongestASCIIRun() >= min(16, (n+1)/2) {
 		return false
@@ -98,6 +104,23 @@ func (s *payloadStream) binaryHeuristicOnly(p *Prediction) bool {
 	}
 	return !corroboratedPayload(e, sc, m, p, ragel.TrackRaw) &&
 		(!st.HasDecoded || !corroboratedPayload(e, sc, m, p, ragel.TrackDecoded))
+}
+
+// Entropy has little power on a short integer or length-prefixed scalar.
+// Require at least two nontext bytes and at most two potential ASCII
+// characters in a single 128-bit word. Preserve both views if there was
+// a rewrite other than raw NUL to space, or any text framing or escape.
+func shortBinaryScalar(st *ragel.StreamStats) bool {
+	n := st.BytesTotal
+	binary := st.Ctrls + st.HighBytes
+	if n > 16 || binary < 2 || n-binary > 2 || st.ValidUTF8 && st.HighBytes != 0 ||
+		st.WeirdSpaces != 0 || st.EvasionUnicodeHits != 0 || st.Freq['%'] != 0 ||
+		st.Backslashes != 0 || int(st.Freq[0]) != st.NullBytes || st.QueryPlusDecoded {
+		return false
+	}
+	// Preserve interleaved text or delimiters separated by NULs.
+	return !st.HasDecoded || st.NullBytes > 0 && n-binary <= 1 &&
+		st.NormLen == n && st.NormSpaces == st.Spaces+st.NullBytes
 }
 
 func referenceDelimiter(before, after byte) bool {
