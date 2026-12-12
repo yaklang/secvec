@@ -38,10 +38,16 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 		return nil, errors.New("secvec: HTTP filter needs both request and value models")
 	}
 	r, v := (*httpForest)(request), (*httpForest)(value)
-	return &HTTPFilter{
+	f := &HTTPFilter{
 		request: makeHTTPTreeCut(r, r.decision), highRequest: makeHTTPTreeCut(r, r.high),
 		weak: makeHTTPTreeCut(v, v.weak), decision: makeHTTPTreeCut(v, v.decision), high: makeHTTPTreeCut(v, v.high),
-	}, nil
+	}
+	// Only prepare these tables for inline filtering. The value cuts
+	// share a single traversal plan regardless of operating point.
+	f.request.levels = compileHTTPTreeBlocks(r.trees)
+	f.weak.levels = compileHTTPTreeBlocks(v.trees)
+	f.decision.levels, f.high.levels = f.weak.levels, f.weak.levels
+	return f, nil
 }
 
 // HTTPAlertSource identifies the decision that established an alert.

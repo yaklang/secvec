@@ -205,7 +205,9 @@ func NewHTTPDetector(f *HTTPFilter, data []byte) (*HTTPDetector, error) {
 	if m.weak >= m.high {
 		return nil, errors.New("secvec: HTTP review requires separate operating points")
 	}
-	return &HTTPDetector{filter: f, low: makeHTTPTreeCut(m, m.weak), high: makeHTTPTreeCut(m, m.high)}, nil
+	d := &HTTPDetector{filter: f, low: makeHTTPTreeCut(m, m.weak), high: makeHTTPTreeCut(m, m.high)}
+	d.low.levels = compileHTTPTreeBlocks(m.trees)
+	return d, nil
 }
 
 // HTTPReviewOutcome records what happened to a first-stage review.

@@ -48,10 +48,11 @@ type httpTreeCut struct {
 	forest *httpForest
 	cut    float64
 	bounds []struct{ lower, upper float64 }
+	levels []httpTreeBlock
 }
 
 func makeHTTPTreeCut(f *httpForest, cut float64) httpTreeCut {
-	c := httpTreeCut{f, cut, make([]struct{ lower, upper float64 }, len(f.trees))}
+	c := httpTreeCut{forest: f, cut: cut, bounds: make([]struct{ lower, upper float64 }, len(f.trees))}
 	lo, hi := cut, cut
 	for i := len(f.trees) - 1; i >= 0; i-- {
 		minLeaf, maxLeaf := math.Inf(1), math.Inf(-1)
@@ -73,19 +74,24 @@ func makeHTTPTreeCut(f *httpForest, cut float64) httpTreeCut {
 // Pass the same cut twice when a single binary decision suffices.
 func (c *httpTreeCut) test(v []float32, high *httpTreeCut) (hit, confident bool, trees int) {
 	sum := c.forest.bias
-	for i, nodes := range c.forest.trees {
-		if i%8 == 0 {
-			if sum < c.bounds[i].lower {
-				return false, false, i
-			}
-			if sum >= high.bounds[i].upper {
-				return true, true, i
-			}
-			if sum >= c.bounds[i].upper && sum < high.bounds[i].lower {
-				return true, false, i
+	f := c.forest
+	for i := 0; i < len(f.trees); i += 8 {
+		if sum < c.bounds[i].lower {
+			return false, false, i
+		}
+		if sum >= high.bounds[i].upper {
+			return true, true, i
+		}
+		if sum >= c.bounds[i].upper && sum < high.bounds[i].lower {
+			return true, false, i
+		}
+		if c.levels != nil && len(v) >= f.width {
+			sum = c.levels[i/8].add(sum, v)
+		} else {
+			for _, nodes := range f.trees[i:min(i+8, len(f.trees))] {
+				sum += httpLeaf(nodes, v)
 			}
 		}
-		sum += httpLeaf(nodes, v)
 	}
 	return sum >= c.cut, sum >= high.cut, len(c.forest.trees)
 }
