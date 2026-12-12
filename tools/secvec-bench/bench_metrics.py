@@ -1,0 +1,501 @@
+"""Decision, coverage and evidence metrics for offline, ordered replay rows."""
+
+from __future__ import annotations
+
+import math
+from collections import Counter, defaultdict
+from itertools import groupby
+
+from corpus import stable
+
+
+def ratio(n, d):
+    return n / d if d else None
+
+
+def estimate(n, d):
+    """Wilson score intervals describe rows. Derived variants are correlated."""
+    result = {"n": n, "denominator": d, "rate": ratio(n, d)}
+    if d:
+        z = 1.959963984540054
+        p = n / d
+        center = (p + z**2 / (2 * d)) / (1 + z**2 / d)
+        delta = z * math.sqrt((p * (1 - p) + z**2 / (4 * d)) / d) / (1 + z**2 / d)
+        result["wilson95"] = [max(0.0, center - delta), min(1.0, center + delta)]
+    return result
+
+
+def validate(row, ordinal):
+    for key in ("alert", "review", "incomplete"):
+        if type(row.get(key)) is not bool:
+            raise ValueError(f"invalid {key} at row {ordinal}")
+    if row["alert"] and row["review"]:
+        raise ValueError(f"simultaneous alert and review at row {ordinal}")
+    for key in (
+        "bytes",
+        "issues",
+        "policy_violation",
+        "payload_bytes",
+        "fields",
+        "k",
+        "scored_values",
+        "request_trees",
+        "value_trees",
+        "review_trees",
+        "review_fields",
+        "omitted",
+    ):
+        if key in row and (type(row[key]) is not int or row[key] < 0):
+            raise ValueError(f"invalid {key} at row {ordinal}")
+    for key in ("score", "credibility", "classifier_score"):
+        if key in row and (type(row[key]) not in (int, float) or not math.isfinite(row[key])):
+            raise ValueError(f"invalid {key} at row {ordinal}")
+    if "fields" in row and row.get("k", 0) > row["fields"]:
+        raise ValueError(f"more retained than input fields at row {ordinal}")
+    if row.get("mode") == "payload":
+        evidence = row.get("evidence", [])
+        if not isinstance(evidence, list) or any(not isinstance(item, dict) for item in evidence):
+            raise ValueError(f"invalid payload evidence at row {ordinal}")
+        for item in evidence:
+            if "localized" in item and type(item["localized"]) is not bool:
+                raise ValueError(f"invalid payload localization flag at row {ordinal}")
+            start, end = item.get("byte_start"), item.get("byte_end")
+            if type(start) is not int or type(end) is not int or not 0 <= start < end <= row["bytes"]:
+                raise ValueError(f"invalid payload evidence span at row {ordinal}")
+    for key in ("interrupted", "base_alert", "protocol_anomaly", "detected"):
+        if key in row and type(row[key]) is not bool:
+            raise ValueError(f"invalid {key} at row {ordinal}")
+
+
+def disposition(row):
+    if row["alert"]:
+        return "alert"
+    if row["review"]:
+        return "review"
+    if row.get("protocol_anomaly") and row.get("interrupted", True):
+        return "protocol_only"
+    if row.get("policy_violation"):
+        return "policy_only"
+    if row.get("interrupted"):
+        return "other_rejection"
+    return "incomplete" if row["incomplete"] else "pass"
+
+
+def signal_counts(row):
+    action = disposition(row)
+    bad = row["incomplete"]
+    coverage = bool(row.get("protocol_anomaly"))
+    policy = bool(row.get("policy_violation"))
+    return {
+        "rows": 1,
+        "complete": int(not bad),
+        "incomplete": int(bad),
+        "alert": int(row["alert"]),
+        "complete_alert": int(row["alert"] and not bad),
+        "review": int(row["review"]),
+        "policy_violation": int(policy),
+        "alert_and_policy": int(row["alert"] and policy),
+        "alert_or_policy": int(row["alert"] or policy),
+        "policy_without_alert": int(policy and not row["alert"]),
+        "protocol_anomaly": int(coverage),
+        "interrupted": int(bool(row.get("interrupted"))),
+        "classifier_detected": int(bool(row.get("detected"))),
+        "classifier_rows": int("detected" in row),
+        "non_pass": int(action != "pass"),
+        "review_or_incomplete_nonalert": int(row["review"] or bad and not row["alert"]),
+        "bytes": row["bytes"],
+        "complete_bytes": row["bytes"] if not bad else 0,
+        "payload_bytes": row.get("payload_bytes", 0),
+        "complete_payload_bytes": 0 if bad else row.get("payload_bytes", 0),
+        "fields": row.get("fields", 0),
+        "retained": row.get("k", 0),
+        "omitted": row.get("omitted", 0),
+        "scored_values": row.get("scored_values", 0),
+        "request_trees": row.get("request_trees", 0),
+        "value_trees": row.get("value_trees", 0),
+        "review_trees": row.get("review_trees", 0),
+        "review_fields": row.get("review_fields", 0),
+    }
+
+
+def selector(field):
+    return field["location"], field["name"], field["occurrence"]
+
+
+def boxes(row, key):
+    fields = row.get(key)
+    if not isinstance(fields, list) or any(not isinstance(r, dict) for r in fields):
+        raise ValueError(f"invalid {key} list")
+    indexed = {}
+    indices = set()
+    for r in fields:
+        if "name" not in r:
+            raise ValueError("field selection requires trusted replays with -field-names")
+        if not {"location", "occurrence", "index", "rank"} <= r.keys():
+            raise ValueError("incomplete field metadata")
+        if r.get("component") not in ("value", "name", "pair"):
+            raise ValueError("field selection needs observed component name, value, or pair")
+        k = (*selector(r), r["component"])
+        if not isinstance(k[0], str) or not isinstance(k[1], str) or type(k[2]) is not int or k[2] < 0:
+            raise ValueError("invalid location/name/occurrence selector")
+        if type(r["rank"]) is not int or r["rank"] < 0 or type(r["index"]) is not int or r["index"] < 0:
+            raise ValueError("invalid field rank or index")
+        for member in ("broken", "truncated"):
+            if member in r and type(r[member]) is not bool:
+                raise ValueError("invalid retained field coverage")
+        if k in indexed or r["index"] in indices:
+            raise ValueError("duplicate field identity")
+        indices.add(r["index"])
+        indexed[k] = r
+    return indexed
+
+
+def match_fields(rec, row, raw):
+    if "retained" not in row:
+        raise ValueError("selection requires retained fields")
+    chosen = boxes(row, "retained")
+    if sorted(f["rank"] for f in chosen.values()) != list(range(1, len(chosen) + 1)):
+        raise ValueError("expected contiguous ranks starting at one")
+    if row.get("k", len(chosen)) != len(chosen):
+        raise ValueError("retained fields disagree with K")
+    all_fields = None
+    if "candidates" in row:
+        all_fields = boxes(row, "candidates")
+        if {k: v for k, v in all_fields.items() if v["rank"]} != chosen:
+            raise ValueError("candidate and retained fields disagree")
+    evidence = row.get("evidence")
+    matches = []
+    for f in rec["field_annotations"]:
+        if "selector" not in f:
+            # Unmapped evidence stays in the request and field denominators.
+            if f["evidence"]:
+                matches.append(
+                    {
+                        "role": f["role"],
+                        "evidence": True,
+                        "unmapped": True,
+                        "rank": 0,
+                        "usable_rank": 0,
+                        "identity": None,
+                        "available": None,
+                        "localized": False,
+                        "partial": False,
+                        "expected_depth": f["encoding_depth"],
+                        "retained_depth": None,
+                    }
+                )
+            continue
+        loc, name, occurrence = selector(f["selector"])
+        if f["role"] == "json_key":
+            # HTTPRegion carries the original JSON key spelling, including escapes.
+            name = raw[f["raw_start"] : f["raw_end"]].decode("utf8")
+        key = (loc, name, occurrence)
+        needed = "name" if f["role"].endswith(("_key", "_name")) else "value"
+        possible = all_fields if all_fields is not None else chosen
+        same = [v for k, v in possible.items() if k[:3] == key]
+        relevant = [v for v in same if v["component"] in ("pair", needed)]
+        ranked = [v for v in relevant if v["rank"]]
+        hit = min(ranked, key=lambda x: x["rank"]) if ranked else None
+        usable = min((v["rank"] for v in ranked if not v.get("truncated") and not v.get("broken")), default=0)
+        localized = bool(
+            row["alert"]
+            and isinstance(evidence, dict)
+            and any(
+                v["index"] == evidence.get("index") and v["location"] == evidence.get("location")
+                for v in relevant
+            )
+        )
+        matches.append(
+            {
+                "role": f["role"],
+                "evidence": f["evidence"],
+                "rank": hit["rank"] if hit else 0,
+                "usable_rank": usable,
+                "identity": bool(same) if all_fields is not None else None,
+                "available": bool(relevant) if all_fields is not None else None,
+                "localized": localized,
+                "partial": bool(hit and (hit.get("truncated") or hit.get("broken"))),
+                "expected_depth": f["encoding_depth"],
+                "retained_depth": hit.get("layers") if hit else None,
+            }
+        )
+    return matches
+
+
+class Selection:
+    def __init__(self, ranks):
+        self.ranks = ranks
+        self.data = defaultdict(Counter)
+
+    def add(self, matches):
+        for is_evidence, items in groupby(
+            sorted(matches, key=lambda x: x["evidence"]), key=lambda x: x["evidence"]
+        ):
+            entries = list(items)
+            # Controls have an annotated focus. Only known evidence contributes to Recall@K.
+            c = self.data["evidence" if is_evidence else "control_focus"]
+            positive = [m for m in entries if m["rank"]]
+            c["requests"] += 1
+            c["found"] += int(bool(positive))
+            c["fields"] += len(entries)
+            c["found_fields"] += len(positive)
+            c["usable_fields"] += sum(bool(m["usable_rank"]) for m in entries)
+            c["usable_requests"] += int(any(m["usable_rank"] for m in entries))
+            c["alert_localized"] += int(any(m["localized"] for m in entries))
+            for m in entries:
+                c["unmapped"] += int(m.get("unmapped", False))
+                if m["available"] is not None:
+                    c["candidate_fields"] += 1
+                    c["identity_extracted"] += int(m["identity"])
+                    c["wrong_component"] += int(m["identity"] and not m["available"])
+                    c["partial_retained"] += int(m["partial"])
+                    c["extracted"] += int(m["available"])
+                    c["ranking_miss"] += int(m["available"] and not m["rank"])
+                if m["retained_depth"] is not None:
+                    c["depth_observed"] += 1
+                    c["depth_equal"] += int(m["retained_depth"] == m["expected_depth"])
+            for k in self.ranks:
+                count = sum(m["rank"] <= k for m in positive)
+                c[f"at_{k}"] += int(count > 0)
+                c[f"fields_at_{k}"] += count
+                usable = sum(0 < m["usable_rank"] <= k for m in entries)
+                c[f"usable_at_{k}"] += int(bool(usable))
+                c[f"usable_fields_at_{k}"] += usable
+
+    def results(self):
+        out = {}
+        for name, c in self.data.items():
+            out[name] = {
+                "counts": dict(c),
+                "selected_request_rate": estimate(c["found"], c["requests"]),
+                "selected_field_rate": estimate(c["found_fields"], c["fields"]),
+                "extracted_rate": estimate(c["extracted"], c["candidate_fields"]),
+                "usable_request_at_k": {
+                    str(k): estimate(c[f"usable_at_{k}"], c["requests"]) for k in self.ranks
+                },
+                "usable_field_at_k": {
+                    str(k): estimate(c[f"usable_fields_at_{k}"], c["fields"]) for k in self.ranks
+                },
+                "request_at_k": {str(k): estimate(c[f"at_{k}"], c["requests"]) for k in self.ranks},
+                "field_at_k": {str(k): estimate(c[f"fields_at_{k}"], c["fields"]) for k in self.ranks},
+            }
+        return out
+
+
+def bucket(n):
+    return "0" if n == 0 else f"{1 << (n.bit_length() - 1)}..{(1 << n.bit_length()) - 1}"
+
+
+def groups(rec, row):
+    for k in ("source_group", "application_group", "expected_coverage", "label_confidence"):
+        yield k, str(rec.get(k, "unspecified"))
+    meta = rec.get("metadata", {})
+    for k in (
+        "genre",
+        "variant",
+        "extra_query_pairs",
+        "family",
+        "origin_kind",
+        "review_type",
+        "rule_family",
+        "paranoia_level",
+        "source_family",
+    ):
+        if k in meta:
+            yield k, str(meta[k])
+    for k in ("bytes", "fields", "k"):
+        if k in row:
+            yield k + "_bucket", bucket(row[k])
+    for role in sorted({f["role"] for f in rec["field_annotations"]}):
+        yield "role", role
+    for depth in sorted({f["encoding_depth"] for f in rec["field_annotations"]}):
+        yield "depth", str(depth)
+
+
+def summarize(count):
+    return {
+        "counts": dict(count),
+        "alert_rate": estimate(count["alert"], count["rows"]),
+        "review_rate": estimate(count["review"], count["rows"]),
+        "complete_rate": estimate(count["complete"], count["rows"]),
+        "complete_bytes_rate": ratio(count["complete_bytes"], count["bytes"]),
+    }
+
+
+class Scores:
+    def __init__(self, ranks, paired=False):
+        self.total = Counter()
+        self.labels = defaultdict(Counter)
+        self.groups = defaultdict(lambda: defaultdict(lambda: defaultdict(Counter)))
+        self.actions = defaultdict(Counter)
+        self.coverage = Counter()
+        self.causes = Counter()
+        self.selection = Selection(ranks)
+        self.rank_role = defaultdict(lambda: Selection(ranks))
+        self.rank_label = defaultdict(lambda: Selection(ranks))
+        self.paired = paired
+        self.pairs = defaultdict(list)
+        self.family = Counter()
+        self.payload = Counter()
+        self.positive_projection = Counter()
+
+    def add(self, rec, row, matches):
+        counts = signal_counts(row)
+        self.total.update(counts)
+        label = rec["reviewed_label"]
+        self.labels[label].update(counts)
+        self.actions[label][disposition(row)] += 1
+        if rec["y"]:
+            self.positive_projection.update(counts)
+        for key, value in groups(rec, row):
+            group = self.groups[key]
+            if len(group) >= 4096 and value not in group:
+                raise ValueError(f"too many groups for {key}")
+            group[value][label].update(counts)
+        expectation = rec.get("expected_coverage")
+        if expectation in ("complete", "trusted_decoded"):
+            self.coverage["complete_expected"] += 1
+            self.coverage["unexpected_gap"] += int(row["incomplete"])
+        elif expectation in ("partial", "input_missing", "decode_limit", "unsupported"):
+            self.coverage["gap_expected"] += 1
+            self.coverage["unreported_gap"] += int(not row["incomplete"])
+        bits = row.get("issues", 0)
+        if bits.bit_length() > 64:
+            raise ValueError("unexpected issue bit mask")
+        while bits:
+            bit = bits & -bits
+            self.causes[str(bit)] += 1
+            bits ^= bit
+        expected = rec.get("metadata", {}).get("family")
+        if label == "attack" and expected is not None and "family" in row:
+            self.family["known"] += 1
+            self.family["alert_correct"] += int(row["alert"] and row["family"] == expected)
+            self.family["detected_correct"] += int(
+                row.get("detected", False) and row.get("classifier_family", row["family"]) == expected
+            )
+        if rec.get("input_type") == "payload":
+            spans = [(f["raw_start"], f["raw_end"]) for f in rec["field_annotations"] if f["evidence"]]
+            if spans:
+                self.payload["requests"] += 1
+                locations = [
+                    (e["byte_start"], e["byte_end"])
+                    for e in row.get("evidence") or ()
+                    if e.get("localized", True)
+                ]
+                matched = sum(any(start < hi and lo < end for start, end in locations) for lo, hi in spans)
+                self.payload["overlapping"] += int(bool(matched))
+                self.payload["alert_overlapping"] += int(bool(matched) and row["alert"])
+                self.payload["spans"] += len(spans)
+                self.payload["matched_spans"] += matched
+        self.selection.add(matches)
+        if matches:
+            self.rank_label[label].add(matches)
+        for role in {m["role"] for m in matches}:
+            self.rank_role[role].add([m for m in matches if m["role"] == role])
+        if self.paired:
+            pair = rec.get("metadata", {}).get("pair_group")
+            for f in rec["field_annotations"]:
+                if pair is not None:
+                    key = (pair, f["normalized_sha256"], label)
+                    self.pairs[key].append(
+                        (f["role"], f["encoding_depth"], disposition(row), row["incomplete"])
+                    )
+
+    def pair_counts(self):
+        counts = Counter()
+        for values in self.pairs.values():
+            if len({v[0] for v in values}) > 1:
+                counts["multiple_roles"] += 1
+                counts["decision_varies_by_role"] += int(len({v[2] for v in values}) > 1)
+                counts["coverage_varies_by_role"] += int(len({v[3] for v in values}) > 1)
+            for _, rows in groupby(sorted(values), key=lambda v: v[0]):
+                variants = list(rows)
+                if len({v[1] for v in variants}) > 1:
+                    counts["multiple_depths_same_role"] += 1
+                    counts["decision_varies_by_depth"] += int(len({v[2] for v in variants}) > 1)
+                    counts["coverage_varies_by_depth"] += int(len({v[3] for v in variants}) > 1)
+        return dict(counts)
+
+    def results(self):
+        a = self.labels.get("attack", Counter())
+        b = self.labels.get("benign", Counter())
+        return {
+            "overall": summarize(self.total),
+            "labels": {k: summarize(v) for k, v in self.labels.items()},
+            "disposition": self.actions,
+            "recall": estimate(a["alert"], a["rows"]),
+            "complete_alert_recall": estimate(a["complete_alert"], a["rows"]),
+            "classifier_detected_recall": estimate(a["classifier_detected"], a["rows"])
+            if self.total["classifier_rows"]
+            else None,
+            "classifier_detected_false_positive_rate": estimate(b["classifier_detected"], b["rows"])
+            if self.total["classifier_rows"]
+            else None,
+            "payload_evidence": {
+                "counts": self.payload,
+                "alert_overlap_rate": estimate(self.payload["alert_overlapping"], self.payload["requests"]),
+            },
+            "false_positive_rate": estimate(b["alert"], b["rows"]),
+            "benign_review_rate": estimate(b["review"], b["rows"]),
+            "benign_non_pass_rate": estimate(b["non_pass"], b["rows"]),
+            "benign_review_or_incomplete_nonalert_rate": estimate(
+                b["review_or_incomplete_nonalert"], b["rows"]
+            ),
+            "precision_known_labels": estimate(a["alert"], a["alert"] + b["alert"]),
+            "raw_positive_projection": summarize(self.positive_projection),
+            "coverage": dict(self.coverage),
+            "issue_masks": dict(self.causes),
+            "family": dict(self.family),
+            "selection": self.selection.results(),
+            "selection_by_role": {k: v.results() for k, v in self.rank_role.items()},
+            "selection_by_label": {k: v.results() for k, v in self.rank_label.items()},
+            "pairs": self.pair_counts(),
+            "groups": self.groups,
+        }
+
+
+def projection(row, matches):
+    """Keep comparisons independent of timings, values, and human-readable field names."""
+    snap = {
+        k: row.get(k)
+        for k in (
+            "alert",
+            "review",
+            "policy_violation",
+            "protocol_anomaly",
+            "interrupted",
+            "incomplete",
+            "issues",
+            "detected",
+            "base_alert",
+            "signals",
+            "family",
+            "classifier_family",
+            "classifier_score",
+            "source",
+            "tier",
+            "score",
+            "credibility",
+            "fields",
+            "k",
+            "scored_values",
+            "omitted",
+            "request_trees",
+            "value_trees",
+            "review_trees",
+            "review_fields",
+            "payload_bytes",
+            "attack_rule",
+            "interrupt_rule",
+            "outcome",
+            "resolution",
+        )
+        if k in row
+    }
+    snap["decision"] = disposition(row)
+    for k in ("evidence", "retained"):
+        if k in row:
+            snap[k + "_sha256"] = stable(row[k])
+    if matches:
+        snap["selection"] = matches
+    return snap

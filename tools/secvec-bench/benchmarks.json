@@ -1,0 +1,40 @@
+{
+  "schema": "secvec.benchmark.catalog.v1",
+  "input": "Big-endian uint32 id, byte y, uint32 length, then raw bytes. A native corpus also has .manifest.json, .jsonl and .normalized files.",
+  "execution": {
+    "replay": "secvec-replay -mode {mode} -format framed -input-sha256 {options} < {base}.bin > {run}.jsonl",
+    "grade": "python3 score.py {benchmark} --corpus {base} --rows {run}.jsonl --revision {revision} --config {settings} --out {run}.json",
+    "legacy_instead_of_corpus": "--framed {base}.bin --mode {mode} --dataset {dataset_version} --positive-label {attack_or_ambiguous} --negative-label {verified_label}",
+    "compare": "--previous {prior}.jsonl --previous-revision {prior_revision} --previous-config {prior_settings} --diff {change}.jsonl",
+    "isolation": "python3 isolation.py check {train} {calibration} {validation} {blind} --threshold 0.9 --windows {observation_windows} --out {audit}.json",
+    "unit_tests": "python3 -B -m unittest -q test_bench"
+  },
+  "requirements": {
+    "python": "3.11+ standard library. Optional Parquet overlap indexing in fingerprints.py requires pyarrow.",
+    "privacy": "Use authorized offline inputs and a private working directory. Field names require explicit opt-in. Keep raw inputs, labels, replays, digests and row differences private.",
+    "provenance": "Record exact engine revision, executable SHA-256, profile SHA-256, limits and settings. Use a new output path for each observation.",
+    "splits": "Use observed_at with explicit offsets for chronological separation. Omit --windows if the source has no observation dates and report time_checked=false.",
+    "labels": "Only reviewed attacks and benign records enter recall and false-positive denominators. REVIEW never contributes to recall. Incomplete inspections remain visible even with an alert. Compare total and complete alert recall.",
+    "confidence": "Wilson intervals apply to rows. Context variants sharing origins or templates are dependent."
+  },
+  "benchmarks": {
+    "B01": {"mode": "payload", "measure": "Attack classification, family and evidence overlap", "source": "Annotated payloads with optional metadata.family and half-open field evidence"},
+    "B02": {"mode": "payload|http", "measure": "Benign false positives, reviews and non-pass rate by genre or application", "source": "Difficult benign controls with known origin"},
+    "B03": {"mode": "http", "measure": "Position-dependent decisions for matched normalized values", "source": "metadata.pair_group with role annotations"},
+    "B04": {"mode": "http", "measure": "Extraction and observed Recall@K by request, field and role", "source": "Annotated evidence with raw position, name, component role and occurrence", "options": "-field-names -all-fields", "grade_options": "--ranks 1,2,3,4,6,8,12,16", "sweep": "Repeat at each -max-fields and -min-k/-max-k budget. Ranks above actual K do not simulate a larger K."},
+    "B05": {"mode": "http", "measure": "Unreported gaps, unexpected gaps, incomplete reasons", "source": "Protocol fixtures with expected_coverage", "options": "Use -content-decoded only on a distinct trusted upstream view."},
+    "B06": {"mode": "http", "measure": "Decisions and coverage by encoding depth for the same role and normalized content", "source": "metadata.pair_group with normalization annotations", "scope": "Reported layer count can be compared with --selection. A matching depth does not prove identical decoded bytes."},
+    "B07": {"mode": "http", "measure": "WCP development recall, false positives, review and coverage", "source": "Unmodified wire projection with separate manifests for any derived views"},
+    "B08": {"mode": "http|payload", "measure": "Generalization by external source, application and confidence", "source": "Provenance-checked corpora. Supply --labels for an ordered development audit."},
+    "B09": {"mode": "http", "measure": "Source anomaly coverage and separate policy-only decisions", "source": "CSIC mixed anomalies use --positive-label ambiguous. Keep profile training separate.", "options": "Compare default to -profile {trusted_frames} -closed. The latter reports contract violations independently. Read alert_and_policy and alert_or_policy counts for overlap and union."},
+    "B10": {"mode": "http", "measure": "Unseen business source false positives, reviews and incomplete coverage", "source": "Blind split only. Report official fixtures and authorized production samples separately.", "grade_options": "--freeze {commitment} --config {settings}", "commitment_keys": ["revision","manifests","config_sha256"], "scope": "Before first evaluation, commit the revision, array of manifest SHA-256 hashes and settings file SHA-256. Include previous_revision and previous_config_sha256 for a frozen pair."},
+    "B11": {"mode": "http", "measure": "Single-worker raw, completed and payload Mbps, QPS, latency, process CPU and Go heap",
+            "execute": "GOMAXPROCS=1 secvec-http-bench -format framed -runs 3 -rows {run}.times < {base}.bin > {run}.timings",
+            "grade": "python3 performance.py --framed {base}.bin --summary {run}.timings --rows {run}.times --revision {revision} --out {run}.json",
+            "compare": "--previous-summary {prior}.timings --previous-rows {prior}.times --previous-revision {prior_revision} --diff {change}.jsonl"},
+    "B12": {"mode": "http", "measure": "Paired engine outcomes with identical input bytes, order and worker count",
+            "baseline": "GOMAXPROCS=1 coraza -runs 3 -paranoia 1 -rows {prior}.jsonl < {base}.bin > {prior}.timings",
+            "grade_options": "--previous {prior}.jsonl --previous-summary {prior}.timings --previous-revision {prior_revision} --diff {change}.jsonl",
+            "scope": "The local Coraza adapter uses net/http. Header canonicalization, protocol handling, body limits and startup costs are recorded separately. Its row timings cover the first traversal."}
+  }
+}
