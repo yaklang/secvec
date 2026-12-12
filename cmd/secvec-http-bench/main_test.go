@@ -9,19 +9,22 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yaklang/secvec"
 )
 
 func TestReportUnits(t *testing.T) {
-	r := report{InputBytes: 5_000_000, CompleteBytes: 3_000_000}
+	r := report{InputBytes: 5_000_000, CompleteBytes: 3_000_000, PayloadBytes: 2_000_000, Incomplete: 400}
 	times := make([]int64, 1000)
 	for i := range times {
 		times[i] = int64(1000 - i)
 	}
 	r.finish(times, 2*time.Second)
-	if r.QPS != 500 || r.InputMBs != 2.5 || r.InputMbit != 20 || r.CompleteMbit != 12 ||
+	if r.QPS != 500 || r.CompleteQPS != 300 || r.PayloadMbit != 8 || r.InputMBs != 2.5 || r.InputMbit != 20 || r.CompleteMbit != 12 ||
 		r.P50 != 500 || r.P95 != 950 || r.P99 != 990 || r.P999 != 999 {
 		t.Fatal(r)
 	}
+	r.Incomplete = 0
 	r.finish([]int64{77}, time.Second)
 	if r.P50 != 77 || r.P999 != 77 {
 		t.Fatal(r)
@@ -29,6 +32,10 @@ func TestReportUnits(t *testing.T) {
 }
 
 func TestReadAndMeasure(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
 	one := []byte("GET /?q=hello HTTP/1.1\r\nHost: example.test\r\n\r\n")
 	two := []byte("POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 5\r\n\r\nX")
 	var f, j bytes.Buffer
@@ -52,7 +59,7 @@ func TestReadAndMeasure(t *testing.T) {
 			t.Fatal(e)
 		}
 		var out bytes.Buffer
-		if e := measure(data, 2, &out); e != nil {
+		if e := measure(data, 2, cfg, &out); e != nil {
 			t.Fatal(e)
 		}
 		if bytes.Contains(out.Bytes(), []byte("example.test")) {
@@ -64,7 +71,7 @@ func TestReadAndMeasure(t *testing.T) {
 			if e := d.Decode(&r); e != nil {
 				t.Fatal(e)
 			}
-			if r.InputBytes != size || r.CompleteBytes != int64(len(one)) || r.Incomplete != 1 || r.Verdicts["benign"].Pass != 1 || r.Verdicts["attack"].Review != 1 || r.QPS <= 0 {
+			if r.InputBytes != size || r.CompleteBytes != int64(len(one)) || r.Incomplete != 1 || r.Reasons["body_length"] != 1 || len(r.Reasons) != 1 || r.Settings.MaxDecode != 128<<10 || r.Settings.ContentDecoded || r.Verdicts["benign"].Pass != 1 || r.Verdicts["attack"].Review != 1 || r.QPS <= 0 {
 				t.Fatal(r)
 			}
 		}

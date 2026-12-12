@@ -53,6 +53,16 @@ type HTTPRegionReport struct {
 	LocationMax [5]float32
 }
 
+// CoverageIssues includes both framing/scanning omissions and top-K
+// saturation. A zero mask means no known gap under the selected policy.
+func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
+	issues := r.Stats.Issues
+	if r.SelectionCapped {
+		issues |= HTTPSelectionLimit
+	}
+	return issues
+}
+
 // HTTPRegionWorkspace is single-owner reusable storage. Keep one per worker.
 // Framing metadata and peer statistics scale with N. The scanner uses at most
 // eight independent lanes and the dense feature buffers scale with K.
@@ -149,7 +159,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.peak = [5]float32{}
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
-	w.budget = httpRegionBudget{screen: w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes}
+	w.budget = httpRegionBudget{
+		screen: w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
+		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
+	}
 	b := &w.frame.batch
 	b.regions, b.views = &w.budget, &w.views
 	defer w.releaseInput()
@@ -230,10 +243,11 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 }
 
 const httpRegionDecodeLimit = 8192
+const defaultHTTPScreenDecodeBytes = 128 << 10
 
 func (w *HTTPRegionWorkspace) decodeLimit() int {
 	if w.context.screen {
-		return 128 << 10
+		return w.budget.decodeBytes
 	}
 	return httpRegionDecodeLimit
 }
@@ -294,7 +308,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	if len(raw) > w.decodeLimit() {
 		// The raw track still saw every byte. Decoded tracks are partial.
 		meta.truncated = true
-		w.frame.batch.stats.Incomplete = true
+		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
 	}
 	w.embed.sc = sc
 	w.embed.gateDocumentLexers = w.context.screen

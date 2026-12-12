@@ -1,0 +1,308 @@
+package secvec
+
+import (
+	"bytes"
+	"compress/flate"
+	"compress/gzip"
+	"compress/zlib"
+	"io"
+	"strconv"
+	"sync"
+)
+
+// decodeChunkedHTTPBody preserves the best-effort legacy prefix API.
+func decodeChunkedHTTPBody(raw []byte, maxBytes int) ([]byte, int, bool) {
+	return readHTTPChunks(raw, maxBytes, nil)
+}
+
+// readHTTPChunks consumes the final zero chunk even at the exact output
+// limit. In screening mode, a prefix can contribute evidence but cannot
+// establish complete coverage. The input contains one HTTP message.
+func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, int, bool) {
+	if maxBytes <= 0 {
+		maxBytes = maxDeobfuscatedHTTPBodyBytes
+	}
+	rem := bytes.TrimLeft(raw, "\r\n \t")
+	if screen != nil && len(rem) != len(raw) {
+		screen.stats.mark(HTTPChunkFraming)
+	}
+	var out []byte
+	micro := 0
+	for len(rem) > 0 {
+		nl := bytes.IndexByte(rem, '\n')
+		if nl < 0 {
+			break
+		}
+		line := rem[:nl]
+		rem = rem[nl+1:]
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		} else if screen != nil {
+			screen.stats.mark(HTTPChunkFraming)
+		}
+		size, ext, hasExt := bytes.Cut(line, []byte(";"))
+		hex := bytes.Trim(size, " \t")
+		if screen != nil {
+			// Optional whitespace may precede an extension delimiter.
+			badSize := len(hex) != len(size) && (!hasExt || size[0] == ' ' || size[0] == '\t')
+			badExt := hasExt && (len(ext) == 0 || bytes.IndexAny(ext, "\r\x00") >= 0)
+			if badSize || badExt {
+				screen.stats.mark(HTTPChunkFraming)
+			}
+		}
+		n, err := strconv.ParseUint(string(hex), 16, 63)
+		if err != nil {
+			break
+		}
+		if n == 0 {
+			if screen != nil {
+				screen.chunkTrailers(rem)
+			}
+			return out, micro, true
+		}
+		if n <= 3 {
+			micro++
+		}
+		take := int(min(n, uint64(len(rem)), uint64(maxBytes-len(out))))
+		if out == nil {
+			out = make([]byte, 0, min(len(rem), maxBytes, max(take, 4096)))
+		}
+		out = append(out, rem[:take]...)
+		if uint64(take) < n {
+			if screen != nil {
+				if uint64(len(rem)) < n {
+					screen.stats.mark(HTTPChunkFraming)
+				}
+				if len(out) == maxBytes {
+					screen.stats.mark(HTTPBodyDecodeLimit)
+				}
+			}
+			return out, micro, true
+		}
+		rem = rem[take:]
+		if bytes.HasPrefix(rem, []byte("\r\n")) {
+			rem = rem[2:]
+		} else {
+			if screen != nil {
+				screen.stats.mark(HTTPChunkFraming)
+			}
+			if len(rem) > 0 && rem[0] == '\r' {
+				rem = rem[1:]
+			}
+			if len(rem) > 0 && rem[0] == '\n' {
+				rem = rem[1:]
+			}
+		}
+	}
+	if screen != nil {
+		screen.stats.mark(HTTPChunkFraming)
+	}
+	return out, micro, len(out) != 0
+}
+
+// Trailer fields are independent header regions. They cannot override the
+// framing and decoding decisions already taken for this request.
+func (pb *httpParamBatch) chunkTrailers(rem []byte) {
+	for len(rem) > 0 {
+		line, rest, ok := bytes.Cut(rem, []byte("\r\n"))
+		if !ok {
+			break
+		}
+		rem = rest
+		if len(line) == 0 {
+			if len(rem) != 0 {
+				pb.stats.mark(HTTPChunkFraming)
+			}
+			return
+		}
+		key, value, found := bytes.Cut(line, []byte(":"))
+		if !found || !httpFieldName(key) {
+			pb.stats.mark(HTTPMalformedHeader)
+			pb.addBytes(LocHeader, "_raw", pb.fieldString(line), line)
+			continue
+		}
+		switch {
+		case httpEqualFold(key, "content-length"), httpEqualFold(key, "transfer-encoding"),
+			httpEqualFold(key, "host"), httpEqualFold(key, "content-type"), httpEqualFold(key, "content-encoding"):
+			pb.stats.mark(HTTPFramingConflict)
+		}
+		value = bytes.Trim(value, " \t")
+		pb.addBytes(LocHeader, pb.fieldString(key), pb.fieldString(value), value)
+	}
+	pb.stats.mark(HTTPChunkFraming)
+}
+
+func httpEqualFold(b []byte, token string) bool {
+	return len(b) == len(token) && httpHasPrefixFold(b, token)
+}
+
+func httpFieldName(key []byte) bool {
+	if len(key) == 0 {
+		return false
+	}
+	for _, b := range key {
+		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' {
+			continue
+		}
+		switch b {
+		case '!', '#', '$', '%', '&', '\'', '*', '+', '.', '^', 0x60, '|', '~':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// Decode status is independent of prefix availability. A partial member
+// remains useful for detection, but a decoder error is never a clean EOF.
+type httpDecoded struct {
+	data  []byte
+	issue HTTPScanIssue
+}
+
+func (d httpDecoded) usable() bool { return len(d.data) > 0 || d.issue == 0 }
+
+func hasGzipHeader(raw []byte) bool {
+	return len(raw) >= 3 && raw[0] == 0x1f && raw[1] == 0x8b && raw[2] == 8
+}
+func hasZlibHeader(raw []byte) bool {
+	return len(raw) >= 2 && raw[0] == 0x78 && (raw[1] == 1 || raw[1] == 0x5e || raw[1] == 0x9c || raw[1] == 0xda)
+}
+
+// decodeContent handles a declared coding, or an undeclared but recognizable
+// stream. Never infer prior decompression from text that looks plausible.
+func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
+	opts := pb.regions
+	if opts.contentDecoded {
+		return raw, false
+	}
+	var result httpDecoded
+	switch {
+	case len(coding) == 0:
+		switch {
+		case hasGzipHeader(raw):
+			result = readHTTPGzip(raw, opts.decodeBytes, true)
+		case hasZlibHeader(raw):
+			result = readHTTPDeflate(raw, opts.decodeBytes)
+		default:
+			return raw, false
+		}
+		// Magic alone does not prove a coding. Preserve ordinary text
+		// that shares two leading bytes with zlib.
+		if !result.usable() && !hasGzipHeader(raw) {
+			return raw, false
+		}
+	case httpEqualFold(coding, "identity"):
+		return raw, false
+	case httpEqualFold(coding, "gzip"), httpEqualFold(coding, "x-gzip"):
+		result = readHTTPGzip(raw, opts.decodeBytes, true)
+	case httpEqualFold(coding, "deflate"):
+		result = readHTTPDeflate(raw, opts.decodeBytes)
+	default:
+		pb.stats.mark(HTTPContentCoding)
+		return raw, false
+	}
+	if result.issue != 0 {
+		pb.stats.mark(result.issue)
+	}
+	if !result.usable() {
+		return raw, false
+	}
+	return result.data, true
+}
+
+// Keep legacy prefix semantics for owned dissections and responses.
+func decompressHTTPBodyBounded(raw, contentEncoding []byte, maxBytes int) ([]byte, bool) {
+	if len(raw) < 2 {
+		return raw, false
+	}
+	if maxBytes <= 0 {
+		maxBytes = maxDeobfuscatedHTTPBodyBytes
+	}
+	if hasGzipHeader(raw) || containsMIMEFoldASCII(contentEncoding, "gzip") {
+		if dec, ok := readGzipBounded(raw, maxBytes); ok {
+			return dec, true
+		}
+	}
+	if hasZlibHeader(raw) || containsMIMEFoldASCII(contentEncoding, "deflate") {
+		if dec, ok := readDeflateBounded(raw, maxBytes); ok {
+			return dec, true
+		}
+	}
+	return raw, false
+}
+
+func readGzipBounded(raw []byte, maxBytes int) ([]byte, bool) {
+	d := readHTTPGzip(raw, maxBytes, false)
+	return d.data, len(d.data) > 0
+}
+func readDeflateBounded(raw []byte, maxBytes int) ([]byte, bool) {
+	d := readHTTPDeflate(raw, maxBytes)
+	return d.data, len(d.data) > 0
+}
+
+type httpGzipReader struct {
+	src bytes.Reader
+	zr  gzip.Reader
+}
+
+var gzipReaderPool = sync.Pool{New: func() any { return new(httpGzipReader) }}
+
+func readHTTPGzip(raw []byte, maxBytes int, multi bool) httpDecoded {
+	g := gzipReaderPool.Get().(*httpGzipReader)
+	g.src.Reset(raw)
+	defer func() {
+		g.src.Reset(nil) // The pooled decoder must not pin the request.
+		gzipReaderPool.Put(g)
+	}()
+	if err := g.zr.Reset(&g.src); err != nil {
+		return httpDecoded{issue: HTTPContentCoding}
+	}
+	g.zr.Multistream(multi)
+	result := readAllBounded(&g.zr, maxBytes)
+	_ = g.zr.Close()
+	return result
+}
+
+func readHTTPDeflate(raw []byte, maxBytes int) httpDecoded {
+	src := bytes.NewReader(raw)
+	var reader io.ReadCloser
+	if len(raw) >= 2 && raw[0]&15 == 8 && ((int(raw[0])<<8)|int(raw[1]))%31 == 0 {
+		reader, _ = zlib.NewReader(src)
+	}
+	if reader == nil {
+		src.Reset(raw)
+		reader = flate.NewReader(src)
+	}
+	result := readAllBounded(reader, maxBytes)
+	_ = reader.Close()
+	if result.issue == 0 && src.Len() != 0 {
+		result.issue = HTTPContentCoding
+	}
+	return result
+}
+
+// Read one byte past the limit to distinguish exact fits from truncated
+// prefixes, and to force the reader to verify its checksum at EOF.
+func readAllBounded(r io.Reader, maxBytes int) httpDecoded {
+	var buf [4096]byte
+	var out []byte
+	for {
+		remaining := maxBytes - len(out)
+		n, err := r.Read(buf[:min(len(buf), remaining+1)])
+		if n > 0 {
+			if out == nil {
+				out = make([]byte, 0, min(maxBytes, max(n*2, 512)))
+			}
+			out = append(out, buf[:min(n, remaining)]...)
+		}
+		switch {
+		case n > remaining:
+			return httpDecoded{out, HTTPBodyDecodeLimit}
+		case err == io.EOF:
+			return httpDecoded{data: out}
+		case err != nil || n == 0:
+			return httpDecoded{out, HTTPContentCoding}
+		}
+	}
+}

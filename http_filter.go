@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"errors"
+	"math"
 	"sync"
 )
 
@@ -79,6 +80,16 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		return HTTPFilterResult{}, errors.New("secvec: initialized HTTP filter and workspace required")
 	}
 	c := &w.context
+	if screen {
+		if cfg.MaxDecodeBytes < 0 || cfg.MaxDecodeBytes > math.MaxInt/2 {
+			return HTTPFilterResult{}, errors.New("secvec: invalid HTTP decoder limit")
+		}
+		c.decodeBytes = cfg.MaxDecodeBytes
+		if c.decodeBytes == 0 {
+			c.decodeBytes = defaultHTTPScreenDecodeBytes
+		}
+		c.contentDecoded = cfg.ContentDecoded
+	}
 	c.active, c.profile, c.screen = true, profile, screen
 	w.values.active, w.values.filtering = true, true
 	w.values.reviewing, w.values.blockPass = review != nil, false
@@ -118,7 +129,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		}
 		return out, nil
 	}
-	if c.flags&(HTTPEncodedNUL|HTTPEncodedPath) != 0 || out.Incomplete && (!screen || !out.BaseAlert) {
+	if c.flags&(HTTPEncodedNUL|HTTPEncodedPath) != 0 || out.Incomplete && !screen {
 		return out, nil
 	}
 	if out.Alert && (c.flags != 0 || r.Vector[117] > 0 || r.Regions.MaxDeselected >= minHTTPValueRank) {
@@ -159,6 +170,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			}
 			check = test
 		} else {
+			// A framing error cannot release the request. It must not
+			// suppress independent evidence in another complete scalar.
+			if out.Incomplete && r.Regions.Fields[i].Vector[DimHTTPParamComplete] == 0 {
+				continue
+			}
 			if screen && slot.sqlEvidence {
 				out.Alert, out.Review = true, false
 				return out, nil

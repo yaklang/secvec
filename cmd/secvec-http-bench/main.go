@@ -106,7 +106,44 @@ type counts struct {
 	Alert  int `json:"alert"`
 }
 
+var coverageNames = [...]struct {
+	bit  secvec.HTTPScanIssue
+	name string
+}{
+	{secvec.HTTPAmbiguousTarget, "ambiguous_target"},
+	{secvec.HTTPMalformedHeader, "malformed_header"},
+	{secvec.HTTPBodyLengthMismatch, "body_length"},
+	{secvec.HTTPFramingConflict, "framing_conflict"},
+	{secvec.HTTPTransferCoding, "transfer_coding"},
+	{secvec.HTTPChunkFraming, "chunk_framing"},
+	{secvec.HTTPContentCoding, "content_coding"},
+	{secvec.HTTPCharsetError, "charset"},
+	{secvec.HTTPMultipartFraming, "multipart"},
+	{secvec.HTTPJSONFraming, "json"},
+	{secvec.HTTPRPCFraming, "rpc"},
+	{secvec.HTTPFieldLimit, "field_limit"},
+	{secvec.HTTPPayloadLimit, "payload_limit"},
+	{secvec.HTTPBodyDecodeLimit, "body_decode_limit"},
+	{secvec.HTTPFieldDecodeLimit, "field_decode_limit"},
+	{secvec.HTTPSelectionLimit, "selection_limit"},
+}
+
+type settings struct {
+	MaxFields      int  `json:"max_fields"`
+	MaxPayload     int  `json:"max_payload_bytes"`
+	MaxDecode      int  `json:"max_decode_bytes"`
+	ContentDecoded bool `json:"content_decoded"`
+	MinK           int  `json:"min_k"`
+	MaxK           int  `json:"max_k"`
+}
+
 type report struct {
+	coverage    [len(coverageNames)]int
+	Settings    settings       `json:"settings"`
+	Reasons     map[string]int `json:"incomplete_reasons"`
+	CompleteQPS float64        `json:"complete_requests_per_second"`
+	PayloadMbit float64        `json:"payload_Mbit_per_second"`
+
 	Requests      int                `json:"requests"`
 	InputBytes    int64              `json:"input_bytes"`
 	CompleteBytes int64              `json:"complete_input_bytes"`
@@ -133,6 +170,14 @@ type report struct {
 func (r *report) finish(ns []int64, dt time.Duration) {
 	r.Requests = len(ns)
 	r.Seconds = dt.Seconds()
+	r.Reasons = make(map[string]int)
+	for i, count := range r.coverage {
+		if count > 0 {
+			r.Reasons[coverageNames[i].name] = count
+		}
+	}
+	r.CompleteQPS = float64(len(ns)-r.Incomplete) / r.Seconds
+	r.PayloadMbit = 8 * float64(r.PayloadBytes) / 1e6 / r.Seconds
 	r.QPS = float64(len(ns)) / r.Seconds
 	r.InputMBs = float64(r.InputBytes) / 1e6 / r.Seconds
 	r.InputMbit = 8 * r.InputMBs
@@ -143,15 +188,11 @@ func (r *report) finish(ns []int64, dt time.Duration) {
 	r.P50, r.P95, r.P99, r.P999 = quantile(500), quantile(950), quantile(990), quantile(999)
 }
 
-func measure(data []row, runs int, out io.Writer) error {
+func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer) error {
 	if len(data) == 0 || runs < 1 {
 		return errors.New("positive run count and nonempty dataset required")
 	}
 	d, err := secvec.DefaultHTTPDetector()
-	if err != nil {
-		return err
-	}
-	cfg, err := secvec.DefaultHTTPScreenConfig()
 	if err != nil {
 		return err
 	}
@@ -166,6 +207,7 @@ func measure(data []row, runs int, out io.Writer) error {
 	}
 	for j := 0; j < runs; j++ {
 		r := report{Verdicts: map[string]*counts{"benign": {}, "attack": {}, "unlabelled": {}}}
+		r.Settings = settings{MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes, MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded, MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK}
 		var a, b runtime.MemStats
 		runtime.GC()
 		runtime.ReadMemStats(&a)
@@ -183,6 +225,12 @@ func measure(data []row, runs int, out io.Writer) error {
 			r.ProtocolBytes += int64(result.Regions.Stats.ProtocolBytes)
 			if result.Incomplete {
 				r.Incomplete++
+				issues := result.Regions.CoverageIssues()
+				for k, reason := range coverageNames {
+					if issues&reason.bit != 0 {
+						r.coverage[k]++
+					}
+				}
 			} else {
 				r.CompleteBytes += n
 			}
@@ -216,15 +264,26 @@ func main() {
 	format := flag.String("format", "jsonl", "input on stdin, jsonl (base64 request and optional benign/attack label) or framed (big-endian ID, byte label, big-endian length, request)")
 	runs := flag.Int("runs", 3, "timed traversals of the input")
 	capBytes := flag.Int64("max-bytes", 256<<20, "maximum sum of request lengths in bytes")
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	flag.IntVar(&cfg.Limits.MaxRegions, "max-fields", cfg.Limits.MaxRegions, "per-request field budget")
+	flag.IntVar(&cfg.Limits.MaxBytes, "max-payload-bytes", cfg.Limits.MaxBytes, "per-request field byte budget")
+	flag.IntVar(&cfg.MaxDecodeBytes, "max-decode-bytes", cfg.MaxDecodeBytes, "decoder output limit per stage")
+	flag.BoolVar(&cfg.ContentDecoded, "content-decoded", false, "input is already content-decoded by a trusted upstream")
+	flag.IntVar(&cfg.Selection.MinK, "min-k", cfg.Selection.MinK, "minimum retained fields")
+	flag.IntVar(&cfg.Selection.MaxK, "max-k", cfg.Selection.MaxK, "maximum retained fields")
 	flag.Parse()
 	runtime.GOMAXPROCS(1)
-	if flag.NArg() != 0 || *runs < 1 || *capBytes < 1 {
+	if flag.NArg() != 0 || *runs < 1 || *capBytes < 1 || cfg.MaxDecodeBytes <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.Limits.MaxRegions <= 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
 	data, err := load(os.Stdin, *format, *capBytes)
 	if err == nil {
-		err = measure(data, *runs, os.Stdout)
+		err = measure(data, *runs, cfg, os.Stdout)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

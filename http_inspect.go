@@ -72,6 +72,8 @@ type httpContextState struct {
 	fields, cues         int
 	conflict, page       bool
 	active, form, screen bool
+	decodeBytes          int
+	contentDecoded       bool
 	flags                HTTPContextFlags
 	profile              *HTTPProfile
 	route                *httpRouteProfile

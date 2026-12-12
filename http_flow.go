@@ -99,17 +99,24 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 }
 
 type httpRegionBudget struct {
-	screen, reportFramed      bool
-	maxFields, maxBytes, used int
-	block                     [40]float32
+	screen, reportFramed, contentDecoded bool
+	decodeBytes                          int
+	maxFields, maxBytes, used            int
+	block                                [40]float32
 }
 
 func (b *httpParamBatch) skipRegion(loc ParamLocation, size int) bool {
 	r := b.regions
-	if (r.maxFields > 0 && len(b.slots) >= r.maxFields) ||
-		(r.maxBytes > 0 && size > r.maxBytes-r.used) {
+	var issue HTTPScanIssue
+	if r.maxFields > 0 && len(b.slots) >= r.maxFields {
+		issue |= HTTPFieldLimit
+	}
+	if r.maxBytes > 0 && size > r.maxBytes-r.used {
+		issue |= HTTPPayloadLimit
+	}
+	if issue != 0 {
 		b.stats.OmittedFields++
-		b.stats.Incomplete = true
+		b.stats.mark(issue)
 		b.budget[locationIndex(loc)].partial = true
 		return true
 	}
@@ -424,7 +431,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		reqLine, remLines := nextHTTPLine(rawReq)
 		m, target, ambiguous := parseRequestLineBytes(reqLine)
 		if ambiguous && sc.batch.regions != nil && sc.batch.regions.screen {
-			sc.batch.stats.Incomplete = true
+			sc.batch.stats.mark(HTTPAmbiguousTarget)
 		}
 		fd.Method = m
 		httpBlock[Dim2xHTTPMethodRisk-88] = encodeMethodRisk(m)
@@ -436,6 +443,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 		pBatch := &sc.batch
 		pBatch.init()
+		var screen *httpParamBatch
+		decodeBytes := maxDeobfuscatedHTTPBodyBytes
+		if pBatch.regions != nil && pBatch.regions.screen {
+			screen = pBatch
+			decodeBytes = pBatch.regions.decodeBytes
+		}
 		sc.endpoint = append(sc.endpoint[:0], m...)
 		sc.endpoint = append(sc.endpoint, ' ')
 		endpoint, depth, dynCount := normalizePathInto(rawPath, rawReq, reqStr, sc.endpoint, pBatch)
@@ -513,13 +526,16 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			colon := bytes.IndexByte(ln, ':')
 			if colon <= 0 {
-				pBatch.stats.Incomplete = true
+				pBatch.stats.mark(HTTPMalformedHeader)
 				if pBatch.regions != nil && pBatch.regions.screen {
 					addHeaderParam("_raw", ln)
 				}
 				continue
 			}
 			hdrCount++
+			if screen != nil && !httpFieldName(ln[:colon]) {
+				pBatch.stats.mark(HTTPMalformedHeader)
+			}
 			kBytes := trimASCIISpaceBytes(ln[:colon])
 			vBytes := trimASCIISpaceBytes(ln[colon+1:])
 			sketch.addPrefixLowerBytes("H:", kBytes)
@@ -536,11 +552,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 			switch string(kLow) {
 			case "host":
+				if screen != nil && (fd.Host != "" || len(vBytes) == 0) {
+					pBatch.stats.mark(HTTPFramingConflict)
+				}
 				fd.Host = reqSliceString(rawReq, reqStr, vBytes)
 				if bytes.IndexAny(vBytes, "'\"${}<>;/\\@") >= 0 {
 					addHeaderParam("host", vBytes)
 				}
 			case "content-type":
+				if screen != nil && (fd.ContentType != "" || len(vBytes) == 0) {
+					pBatch.stats.mark(HTTPFramingConflict)
+				}
 				fd.ContentType = internLowerContentType(vBytes)
 				if strings.Contains(fd.ContentType, "multipart/form-data") || strings.Contains(fd.ContentType, "octet-stream") {
 					isUpload = 0.95
@@ -552,6 +574,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					addHeaderParam("content-type", vBytes)
 				}
 			case "content-encoding":
+				if screen != nil && (reqContentEncoding != nil || len(vBytes) == 0) {
+					pBatch.stats.mark(HTTPContentCoding)
+				}
 				reqContentEncoding = vBytes
 				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
 					addHeaderParam("content-encoding", vBytes)
@@ -598,6 +623,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				extractPairs(vBytes, rawReq, reqStr, LocCookie, pBatch, 24)
 			case "content-length":
+				if screen != nil && len(vBytes) == 0 {
+					pBatch.stats.mark(HTTPBodyLengthMismatch)
+				}
 				hasCL = true
 				clCount++
 				declaredSize = 0
@@ -615,6 +643,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 			case "transfer-encoding":
+				if screen != nil && (hasTE || !httpEqualFold(vBytes, "chunked")) {
+					pBatch.stats.mark(HTTPTransferCoding)
+				}
 				hasTE = true
 				if containsMIMEFoldASCII(vBytes, "chunked") {
 					isChunkedReq = true
@@ -651,40 +682,50 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			}
 		}
+		if screen != nil && body == nil {
+			pBatch.stats.mark(HTTPMalformedHeader)
+		}
 		if (hasCL && hasTE) || clCount > 1 {
+			if screen != nil {
+				pBatch.stats.mark(HTTPFramingConflict)
+			}
 			wafBypassHdr = 1.0 // CL+TE or duplicate CL+CL HTTP Request Smuggling signature
 		}
 
 		if hasCL && !hasTE && declaredSize != len(body) {
-			pBatch.stats.Incomplete = true
+			pBatch.stats.mark(HTTPBodyLengthMismatch)
 		}
 		// Protocol-layer body de-obfuscation (chunked -> gzip/deflate -> UTF-16/UTF-7), zero cost on plain HTTP.
 		isBinaryRPC := isGRPCOrProtobufContentType(fd.ContentType)
 		reqBody := body
 		reqBodyDecoded := false
-		if isChunkedReq && len(reqBody) > 0 {
-			if dec, microChunks, ok := decodeChunkedHTTPBody(reqBody, maxDeobfuscatedHTTPBodyBytes); ok {
+		if isChunkedReq && (screen != nil || len(reqBody) > 0) {
+			if dec, microChunks, ok := readHTTPChunks(reqBody, decodeBytes, screen); ok {
 				reqBody = dec
 				reqBodyDecoded = true
 				if microChunks >= 4 && wafBypassHdr < 0.78 {
 					wafBypassHdr = 0.78
 				}
 			} else {
-				pBatch.stats.Incomplete = true
+				pBatch.stats.mark(HTTPChunkFraming)
 			}
 		}
-		if len(reqBody) >= 2 && (len(reqContentEncoding) > 0 ||
-			(len(reqBody) >= 3 && reqBody[0] == 0x1f && reqBody[1] == 0x8b && reqBody[2] == 0x08) ||
-			(reqBody[0] == 0x78 && (reqBody[1] == 0x01 || reqBody[1] == 0x5e || reqBody[1] == 0x9c || reqBody[1] == 0xda))) {
-			if dec, ok := decompressHTTPBodyBounded(reqBody, reqContentEncoding, maxDeobfuscatedHTTPBodyBytes); ok {
-				reqBody = dec
-				reqBodyDecoded = true
+		if screen != nil {
+			if dec, ok := screen.decodeContent(reqBody, reqContentEncoding); ok {
+				reqBody, reqBodyDecoded = dec, true
+			}
+		} else if len(reqContentEncoding) > 0 || hasGzipHeader(reqBody) || hasZlibHeader(reqBody) {
+			if dec, ok := decompressHTTPBodyBounded(reqBody, reqContentEncoding, decodeBytes); ok {
+				reqBody, reqBodyDecoded = dec, true
 			}
 		}
-		if len(reqBody) >= 4 && !isBinaryRPC {
-			if dec, changed := normalizeBodyCharsetEvasion(reqBody, fd.ContentType, maxDeobfuscatedHTTPBodyBytes); changed {
-				reqBody = dec
-				reqBodyDecoded = true
+		if !isBinaryRPC && (len(reqBody) >= 4 || screen != nil && len(reqBody) > 0) {
+			dec, changed, issue := normalizeBodyCharsetEvasion(reqBody, fd.ContentType, decodeBytes)
+			if screen != nil && issue != 0 {
+				pBatch.stats.mark(issue)
+			}
+			if changed {
+				reqBody, reqBodyDecoded = dec, true
 			}
 		}
 		bodyTrim := trimASCIISpaceBytes(reqBody)
@@ -1942,7 +1983,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		pb.regions.reportFramed = true
 	}
 	if depth != 0 || incomplete || pendingKey != nil {
-		pb.stats.Incomplete = true
+		pb.stats.mark(HTTPJSONFraming)
 		if pb.views != nil {
 			for i := slotStart; i < len(pb.slots); i++ {
 				pb.views.fields[i].broken = true

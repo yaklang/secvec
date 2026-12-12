@@ -14,6 +14,7 @@ import (
 func DefaultHTTPScreenConfig() (HTTPMultiConfig, error) {
 	cfg, err := DefaultHTTPMultiConfig()
 	cfg.Limits.MaxRegions = 4096
+	cfg.MaxDecodeBytes = defaultHTTPScreenDecodeBytes
 	return cfg, err
 }
 

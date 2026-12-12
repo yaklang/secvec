@@ -2,12 +2,37 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// HTTPScanIssue identifies a coverage gap, independently of the verdict.
+// Multiple bits can apply to a single request. No request text is retained.
+type HTTPScanIssue uint32
+
+const (
+	HTTPAmbiguousTarget HTTPScanIssue = 1 << iota
+	HTTPMalformedHeader
+	HTTPBodyLengthMismatch
+	HTTPFramingConflict
+	HTTPTransferCoding
+	HTTPChunkFraming
+	HTTPContentCoding
+	HTTPCharsetError
+	HTTPMultipartFraming
+	HTTPJSONFraming
+	HTTPRPCFraming
+	HTTPFieldLimit
+	HTTPPayloadLimit
+	HTTPBodyDecodeLimit
+	HTTPFieldDecodeLimit
+	HTTPSelectionLimit // only returned by HTTPRegionReport.CoverageIssues
+)
+
 // HTTPScanStats describes one dissection. Byte counts are input lengths to
 // each stage, not CPU memory traffic. Derived bytes and the payload stage
 // are reported separately from the HTTP program.
 type HTTPScanStats struct {
 	// Incomplete records framing errors, truncated bodies and decoder limits.
-	Incomplete               bool
+	Incomplete bool
+	// Issues excludes selection, which happens after scanning.
+	Issues                   HTTPScanIssue
 	InputBytes, DecodedBytes int
 
 	// Calls count ScanStream or ScanStreamBatch submissions. One call can
@@ -24,6 +49,11 @@ type HTTPScanStats struct {
 	// OmittedFields exceed the byte/count budgets, SummarizedFields were
 	// embedded but ranked outside the retained top three per location.
 	FilteredCookies, OverflowFields, SummarizedFields, OmittedFields int
+}
+
+func (s *HTTPScanStats) mark(issue HTTPScanIssue) {
+	s.Issues |= issue
+	s.Incomplete = true
 }
 
 // ScanStats returns a snapshot for the last call using this workspace.

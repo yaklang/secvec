@@ -439,6 +439,20 @@ case result.Resolution != 0:
   The per-field decoder can grow to 128 KiB. Raw protocol framing, decoded
   tracks and bounded token inspection are separate from the single payload
   submission per field. Selected values are never submitted again.
+* `cfg.MaxDecodeBytes` bounds each transfer, content, charset and individual
+  field decoder in `ScreenInto` and `DetectInto`. The default is 128 KiB.
+  Set `cfg.Limits.MaxBytes` independently to bound total admitted field bytes.
+  Bound the raw request at the HTTP server as well.
+* Supply one complete request. The detector checks chunk endings, trailers,
+  gzip members, deflate streams and length conflicts. If a trusted upstream
+  has already decoded Content-Encoding, set `cfg.ContentDecoded = true`
+  only for those requests. Any Content-Length and transfer framing must
+  describe the supplied bytes. Never derive this setting from a client header.
+* `result.Regions.CoverageIssues()` returns a bit mask. For example,
+  `HTTPBodyDecodeLimit` means a partial body decode and `HTTPSelectionLimit`
+  means a qualifying field exceeded the retention limit. Multiple causes
+  can occur together. Incomplete requests stay in review unless evidence
+  warrants an alert. `FilterInto` retains its legacy decoding behavior.
 * `ScreenInto` and `DetectInto` record the first independently confirmed
   behavior in `result.Evidence`. When `Kind` is nonzero, `Location` and
   `Track` identify where the evidence appeared. `Index` is the input field
@@ -541,6 +555,14 @@ counts can overlap. Do not sum them. Compare like-for-like traffic and
 check omitted fields, verdicts per label, Go heap allocations and the
 P50 to P99.9 call latencies in nanoseconds. These rates exclude network
 and TLS work.
+
+Compare coverage and cost by setting `-max-fields`, `-max-payload-bytes`,
+`-max-decode-bytes`, `-min-k` and `-max-k`. Only use `-content-decoded` for
+trusted, already decoded captures. Each line includes the settings and
+counts requests by `incomplete_reasons`. Those counts can overlap.
+`payload_Mbit_per_second` measures the admitted field bytes and
+`complete_requests_per_second` excludes incomplete requests from the
+count while retaining their processing time.
 
 ### Extending, Clustering & Reproducing
 
