@@ -197,6 +197,11 @@ requires review. `Risk` measures evidence strength on a 0–1 scale.
 the document verdict. Offsets refer to the original bytes, start inclusive
 and end exclusive. A span without `Localized` covers the winning segment.
 
+`PayloadFromBinary` indicates that the only supporting primitive came
+from a control-byte heuristic in an opaque region. The original prediction
+is still available. The scan covers the supplied bytes. It does not unpack
+archives, decompress payloads or attest to the safety of their contents.
+
 The detector partitions the document at syntax boundaries and runs Ragel
 once per disjoint segment. It accounts for all bytes, including repeated
 and binary content. The legacy lexical classifier can sample up to 96

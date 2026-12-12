@@ -6,6 +6,11 @@ import "github.com/yaklang/minirehs/ragel"
 // whose placement is consistent with its benign interpretation. Consult
 // neither the content model nor the raw buffer for unrelated families.
 func (r *PayloadDetection) checkContent(s *payloadStream) error {
+	if s.pre.active == 1<<(Dim2xEvasionPackerObfusc-24) && s.binaryHeuristicOnly(&r.Prediction) {
+		r.Alert, r.Review = false, false
+		r.Source = PayloadFromBinary
+		return nil
+	}
 	if r.Family != ClassReconScanner && r.Family != ClassCodeWebShell {
 		return nil
 	}
@@ -57,6 +62,42 @@ func (r *PayloadDetection) checkContent(s *payloadStream) error {
 		r.Source = PayloadFromContext
 	}
 	return nil
+}
+
+// In the legacy embedding, malformed UTF-8 can raise BinaryCtrlRatio,
+// which alone can set PackerObfusc to .92 and then raise NestedEncodeDepth
+// and MultiPrimConfirm. These are dependent votes. Only resolve them on
+// a single, fully scanned region with no partial or complete chain on
+// any track. Keep the original vector and classifier result for callers.
+func (s *payloadStream) binaryHeuristicOnly(p *Prediction) bool {
+	m, sc, e := &s.sum, s.ws.sc, s.engine
+	st := &sc.Stats
+	n := st.BytesTotal
+	if !m.zeroChainHits || m.hardExploit || m.inCodeFence || m.dominantChainID >= 0 ||
+		st.ValidUTF8 || n < 20 || n != len(s.raw) || 4*st.HighBytes < n ||
+		s.vector[DimBinaryCtrlRatio] < .45 || s.vector[Dim2xEvasionPackerObfusc] != .92 ||
+		s.vector[DimShannonEntropy]*8 < .82*float32(min(8., contentLog(n))) ||
+		sc.LongestASCIIRun() >= min(16, (n+1)/2) {
+		return false
+	}
+	// A malformed byte pair can also look like an overlong encoding.
+	// Keep dense or layered rewrites, explicit escapes and other channels.
+	if st.NestedLayers > 1 || st.URLEncBytes != 0 || st.HTMLEntCount != 0 ||
+		st.B64Len != 0 || st.BidiMarkHits != 0 || st.CommentHits != 0 || st.HasFences ||
+		st.HexUniEsc != st.EvasionUnicodeHits || st.EvasionUnicodeHits > 1+n/128 {
+		return false
+	}
+	f := &e.flags
+	if sc.HasFlag(f.highRiskFile) || sc.HasFlag(f.maskedSystemPath) || sc.HasFlag(f.sensFileAnyHit) ||
+		sc.HasFlag(f.javaSerMagic) || sc.HasFlag(f.hardDeserPHPPy) || sc.HasFlag(f.hardJavaSorted) ||
+		sc.HasFlag(f.hardFastjsonPkg) || sc.HasFlag(f.hardCmdUnix) || sc.HasFlag(f.hardCmdWin) ||
+		sc.HasFlag(f.hardUnixShellTok) || sc.HasFlag(f.hardSQLCore) || sc.HasFlag(f.hardXSS) ||
+		sc.HasFlag(f.phpOpenTag) || sc.HasFlag(f.xxeActive) || sc.HasFlag(f.oastCanaryHost) ||
+		sc.HasFlag(f.highRiskSSRF) || sc.HasFlag(f.tmplDelims) || sc.HasFlag(f.promptImperativeTok) {
+		return false
+	}
+	return !corroboratedPayload(e, sc, m, p, ragel.TrackRaw) &&
+		(!st.HasDecoded || !corroboratedPayload(e, sc, m, p, ragel.TrackDecoded))
 }
 
 func referenceDelimiter(before, after byte) bool {

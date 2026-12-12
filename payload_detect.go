@@ -27,6 +27,10 @@ const (
 	PayloadFromModel   PayloadSource = "model"
 	PayloadFromChain   PayloadSource = "chain"
 	PayloadFromContext PayloadSource = "context"
+	// PayloadFromBinary means only an entropy/control-byte heuristic
+	// supported the classification of opaque bytes. No container or
+	// compression format is inferred or unpacked by DetectPayload.
+	PayloadFromBinary PayloadSource = "binary"
 )
 
 // PayloadDetection is a document decision. Prediction is the unchanged

@@ -2,10 +2,87 @@ package secvec
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"reflect"
 	"strings"
 	"testing"
 )
+
+func TestOpaquePayloadEvidence(t *testing.T) {
+	digest := sha256.Sum256([]byte("opaque format sample 1"))
+	for _, model := range []func() (*Model, error){DefaultPayloadModel, DefaultPayloadModel64} {
+		m, err := model()
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := bytes.Clone(digest[:])
+		r, err := m.DetectPayload(raw)
+		if err != nil || r.Incomplete || r.Alert || r.Review || r.Source != PayloadFromBinary ||
+			r.Family != "" || r.Risk != 0 || r.ScannedBytes != len(raw) || r.Evidence.Localized ||
+			!r.Prediction.IsAttack || r.Prediction.Label != ClassSuspiciousObfusc {
+			t.Fatalf("opaque decision or legacy prediction changed: %+v %v", r, err)
+		}
+		for _, mode := range []ContentMode{ContentCompact, ContentDetailed} {
+			seen := 0
+			other, err := m.DetectPayloadWithContent(raw, mode, func(_ int, p ContentProfile) {
+				seen += p.Bytes
+				if p.Shape&ShapeOpaque == 0 {
+					t.Error("missing binary content evidence")
+				}
+			})
+			if err != nil || !reflect.DeepEqual(r, other) || seen != len(raw) || !bytes.Equal(raw, digest[:]) {
+				t.Fatal("observations changed the opaque decision")
+			}
+		}
+	}
+}
+
+func TestOpaquePayloadGuard(t *testing.T) {
+	digest := sha256.Sum256([]byte("opaque format sample 1"))
+	eligible := func(raw []byte, mutate func(*payloadStream)) bool {
+		t.Helper()
+		s := newPayloadStream(raw)
+		defer s.close()
+		if !s.next() || len(s.spans) > 0 {
+			t.Fatal("expected one region")
+		}
+		if mutate != nil {
+			mutate(&s)
+		}
+		p := Prediction{Label: ClassSuspiciousObfusc, IsAttack: true}
+		r := PayloadDetection{Alert: true, Family: p.Label, Prediction: p}
+		if err := r.checkContent(&s); err != nil {
+			t.Fatal(err)
+		}
+		return !r.Alert || r.Review
+	}
+	if !eligible(digest[:], nil) {
+		t.Fatal("control is ineligible")
+	}
+	for _, mutate := range []func(*payloadStream){
+		func(s *payloadStream) { s.sum.zeroChainHits = false },
+		func(s *payloadStream) { s.sum.hardExploit = true },
+		func(s *payloadStream) { s.pre.active |= 1 << (DimPrimTemplateExpr - 24) },
+		func(s *payloadStream) { s.ws.sc.Stats.B64Len = 20 },
+		func(s *payloadStream) { s.ws.sc.Stats.NestedLayers = 2 },
+		func(s *payloadStream) { s.ws.sc.Stats.BidiMarkHits = 1 },
+		func(s *payloadStream) { s.ws.sc.Stats.HexUniEsc += 5 },
+		func(s *payloadStream) { s.ws.sc.Stats.BytesTotal-- },
+	} {
+		if eligible(digest[:], mutate) {
+			t.Fatal("independent signal was discounted")
+		}
+	}
+	for _, raw := range [][]byte{
+		digest[:12], bytes.Repeat([]byte{0xff, 0}, 24),
+		append(digest[:], "ordinary message"...), append(digest[:], "%20"...),
+		append(digest[:], "/etc/passwd"...), append(digest[:], "/etc%2fpasswd"...),
+	} {
+		if eligible(raw, nil) {
+			t.Fatalf("discounted mixed or uninformative region (%d bytes)", len(raw))
+		}
+	}
+}
 
 func TestIndependentContentCues(t *testing.T) {
 	const prose = "The client documentation links to the schema at `/openapi.json` for readers who want to learn about the available fields."
