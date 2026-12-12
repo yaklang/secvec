@@ -205,7 +205,8 @@ fits six prefix widths, calibrates each on a separate split and supports
 ### Experimental HTTP region selection
 
 The `minirehs_regions` build tag enables `SelectHTTPRegionsInto`. It requires
-the sibling `minirehs` checkout with `ragel.RegionScanner` (commit `faba2d5`).
+the sibling `minirehs` checkout with `ragel.RegionScanner` and
+`ragel.SyntaxWindow` (commit `2451520`).
 The default build still uses the version in `go.mod`. From the secvec root,
 initialize a local Go workspace once and test both packages.
 
@@ -260,6 +261,61 @@ for i := range report.Fields {
   scale with K and framing metadata scales with N. Treat `SelectionCapped`
   or incomplete scans as requiring separate review. The shortlist alone
   cannot establish that a request is safe.
+
+### Experimental multi-vector HTTP request model
+
+With the same build tag and workspace, `DefaultHTTPMultiModel` makes one
+request decision. It leaves `AnalyzeHTTP` and the parameter models unchanged.
+Load the model and configuration once, then reuse one workspace per worker.
+
+```go
+model, err := secvec.DefaultHTTPMultiModel()
+if err != nil {
+    return err
+}
+cfg, err := secvec.DefaultHTTPMultiConfig()
+if err != nil {
+    return err
+}
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+result, err := model.AnalyzeInto(request, cfg, &w)
+if err != nil {
+    return err
+}
+fmt.Println(result.Prediction.IsAttack, result.Prediction.HighConfidence,
+    result.Incomplete, len(result.Regions.Fields))
+```
+
+* `EmbedHTTPMultiInto` exposes the same representation without classifying.
+  `Global()` summarizes all admitted values in 128 dimensions, including
+  protocol context, peak and average features, and cross-field evidence.
+  A lightweight ranker selects K local 128-dimensional vectors. The default
+  policy admits up to 1,024 values and 128 KiB of field data and keeps
+  2–32 values when available, expanding at rank 0.05. Changing this policy
+  can affect calibration. Rank is a selection priority.
+* Ragel tracks a 64-byte punctuation window at 32-byte intervals during
+  each payload scan. The request path never asks for a second local scan.
+  The classifier reads 248 features, combining the global view with a
+  weighted mean of the local views. Each weight is `rank² + 0.0001`.
+  Pooling replaces coordinates 48–55 with window statistics and drops the
+  final eight key-sketch coordinates. The returned field vectors stay intact.
+* Treat `Incomplete` as a coverage warning, including framing or decoding
+  gaps, omitted fields and selection saturation. Handle incomplete negatives
+  separately. Read field metadata before reusing the workspace or input.
+  Only the request receives a verdict.
+
+The [request extractor](cmd/secvec-http-multi/main.go) reads JSONL with
+base64 `request`, `label` (`benign` or `attack`) and `split` (`train`,
+`calibration` or `validation`). Keep related sites, routes and campaigns
+together when splitting. The [trainer](cmd/secvec-http-multi/fit.py) can
+also fit the ranker from separately labelled field rows. Use the same
+ranker for request extraction and inference.
+
+```sh
+GOWORK="$PWD/.cache/regions/go.work" go run -tags minirehs_regions ./cmd/secvec-http-multi < requests.jsonl > requests.bin
+python3 cmd/secvec-http-multi/fit.py request requests.bin output --ablate
+```
 
 ### Extending, Clustering & Reproducing
 

@@ -310,6 +310,7 @@ type httpFieldTotals struct {
 	counts        [5]int
 	first, second float32
 	sum           float64
+	typeConflict  bool
 }
 
 func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, name string, v *PVec2x, risk float32) {
@@ -326,6 +327,7 @@ func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, n
 	group := httpGroup{m.scope, name, m.parent, loc}
 	g, seen := w.groups[group]
 	g.conflict = g.conflict || (seen && m.shape != g.shape)
+	t.typeConflict = t.typeConflict || g.conflict
 	g.shape, g.repeated = m.shape, seen
 	w.groups[group] = g
 }

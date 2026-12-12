@@ -42,10 +42,10 @@ def calibrate(y, margin):
     return float(min(weak, decision)), float(decision), float(high)
 
 
-def export(path, model, width, cuts, columns):
+def export(path, model, width, cuts, columns, magic=b"SVHTTP01"):
     # Keep the learned thresholds and leaves in double precision. In
     # particular, adjacent float32 inputs may straddle a histogram split.
-    buf = bytearray(struct.pack("<8sHHdddd", b"SVHTTP01", width, model.n_iter_,
+    buf = bytearray(struct.pack("<8sHHdddd", magic, width, model.n_iter_,
                                 model._baseline_prediction.item(), *cuts))
     for (tree,) in model._predictors:
         buf.extend(struct.pack("<B", len(tree.nodes)))

@@ -13,7 +13,10 @@ import (
 // HTTPParamModel is a binary classifier for the request-only HTTPParamVector
 // schema. It is immutable and can be shared by goroutines. Its trees and
 // operating points are independent of the existing multi-class models.
-type HTTPParamModel struct {
+type HTTPParamModel httpForest
+
+// Shared tree representation. Each use has its own magic and width guard.
+type httpForest struct {
 	width                      int
 	bias, weak, decision, high float64
 	trees                      [][]httpParamNode
@@ -46,10 +49,15 @@ func (m *HTTPParamModel) InputDim() int { return m.width }
 // The body contains a header, then one length-prefixed node array per
 // tree. Branch targets are forward indices within their own array.
 func DecodeHTTPParamModel(data []byte) (*HTTPParamModel, error) {
+	m, err := decodeHTTPForest(data, "SVHTTP01", 88, DimPVec2x)
+	return (*HTTPParamModel)(m), err
+}
+
+func decodeHTTPForest(data []byte, magic string, minWidth, maxWidth int) (*httpForest, error) {
 	const header = 44
 	const nodeSize = 11
 	invalid := errors.New("secvec: invalid HTTP parameter model")
-	if len(data) < header+sha256.Size || len(data) > 4<<20 || string(data[:8]) != "SVHTTP01" {
+	if len(data) < header+sha256.Size || len(data) > 4<<20 || string(data[:8]) != magic {
 		return nil, invalid
 	}
 	body := data[:len(data)-sha256.Size]
@@ -59,12 +67,12 @@ func DecodeHTTPParamModel(data []byte) (*HTTPParamModel, error) {
 	}
 	le := binary.LittleEndian
 	width, n := int(le.Uint16(body[8:])), int(le.Uint16(body[10:]))
-	if width < 88 || width > DimPVec2x || width%8 != 0 || n == 0 || n > 1024 {
+	if width < minWidth || width > maxWidth || width%8 != 0 || n == 0 || n > 1024 {
 		return nil, invalid
 	}
 	number := func(b []byte) float64 { return math.Float64frombits(le.Uint64(b)) }
 	valid := func(v float64) bool { return !math.IsNaN(v) && math.Abs(v) <= 1e6 }
-	m := &HTTPParamModel{
+	m := &httpForest{
 		width: width, bias: number(body[12:]), weak: number(body[20:]),
 		decision: number(body[28:]), high: number(body[36:]),
 		trees: make([][]httpParamNode, n),
@@ -125,7 +133,7 @@ type HTTPParamPrediction struct {
 	HighConfidence bool    `json:"high_confidence"` // strict threshold for new evidence
 }
 
-func (m *HTTPParamModel) margin(v *HTTPParamVector) float64 {
+func (m *httpForest) margin(v []float32) float64 {
 	score := m.bias
 	for _, nodes := range m.trees {
 		node := nodes[0]
@@ -146,7 +154,7 @@ func (m *HTTPParamModel) Predict(v *HTTPParamVector) HTTPParamPrediction {
 	if m == nil || len(m.trees) == 0 || v == nil {
 		return HTTPParamPrediction{}
 	}
-	x := m.margin(v)
+	x := (*httpForest)(m).margin(v[:])
 	return HTTPParamPrediction{
 		Score: sigmoid64(x), SupportsHit: x >= m.weak,
 		IsAttack: x >= m.decision, HighConfidence: x >= m.high,

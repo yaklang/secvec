@@ -19,7 +19,8 @@ type HTTPRegionConfig struct {
 	Refocus   bool
 	Limits    ragel.RegionLimits
 	Selection ragel.RegionSelection
-	Model     *HTTPParamModel // nil requests vectors only
+	Ranker    *HTTPRegionRanker // nil preserves the original evidence ordering
+	Model     *HTTPParamModel   // nil requests vectors only
 }
 
 // HTTPRegion identifies a field by its ordinal among accepted fields, so
@@ -29,6 +30,7 @@ type HTTPRegion struct {
 	Location   ParamLocation
 	Name       string
 	Rank       float32
+	Window     ragel.SyntaxWindow // populated by multi-vector extraction
 	Vector     HTTPParamVector
 	Prediction HTTPParamPrediction
 }
@@ -56,21 +58,25 @@ type HTTPRegionReport struct {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
-	frame     httpFlowScratch
-	refocus   bool
-	refocused int
-	groupPeak int
-	budget    httpRegionBudget
-	views     httpParamViews
-	totals    httpFieldTotals
-	scanner   *ragel.RegionScanner
-	visit     ragel.RegionVisitor
-	engine    *payloadRulesEngine
-	embed     embedWorkspace
-	top       ragel.RegionTopK
-	prefixes  [][88]float32
-	out       []HTTPRegion
-	peak      [5]float32
+	frame                         httpFlowScratch
+	collectGlobal, collectWindows bool
+	global                        HTTPGlobalVector
+	windows                       []ragel.SyntaxWindow
+	ranker                        *HTTPRegionRanker
+	refocus                       bool
+	refocused                     int
+	groupPeak                     int
+	budget                        httpRegionBudget
+	views                         httpParamViews
+	totals                        httpFieldTotals
+	scanner                       *ragel.RegionScanner
+	visit                         ragel.RegionVisitor
+	engine                        *payloadRulesEngine
+	embed                         embedWorkspace
+	top                           ragel.RegionTopK
+	prefixes                      [][88]float32
+	out                           []HTTPRegion
+	peak                          [5]float32
 }
 
 // Close releases scanner resources and drops retained buffer capacity.
@@ -102,6 +108,10 @@ func (w *HTTPRegionWorkspace) Close() error {
 // using the result. The next call or Close invalidates the report.
 // Fields are in descending rank, then ascending Index.
 func SelectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWorkspace) (HTTPRegionReport, error) {
+	return selectHTTPRegionsInto(rawReq, cfg, w, false, false)
+}
+
+func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWorkspace, global, windows bool) (HTTPRegionReport, error) {
 	if w == nil {
 		return HTTPRegionReport{}, errors.New("secvec: HTTP region workspace required")
 	}
@@ -123,9 +133,15 @@ func SelectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	clear(w.out)
 	w.out = w.out[:0]
 	w.prefixes = w.prefixes[:0]
+	w.windows = w.windows[:0]
+	w.collectGlobal, w.collectWindows = global, windows
+	if global {
+		w.global = HTTPGlobalVector{}
+	}
 	w.views.fields = w.views.fields[:0]
 	w.totals = httpFieldTotals{}
 	w.peak = [5]float32{}
+	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
 	w.budget = httpRegionBudget{maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes}
 	b := &w.frame.batch
@@ -163,11 +179,17 @@ func SelectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		p := ParamSlot{Location: f.loc, Name: f.name}
 		copy(p.Vec2x[:88], w.prefixes[r.Slot][:])
 		out := &w.out[j]
+		if windows {
+			out.Window = w.windows[r.Slot]
+		}
 		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
 		w.totals.finish(&w.views, i, &p, &w.budget.block, b, &route, count, &out.Vector)
 		if cfg.Model != nil {
 			out.Prediction = cfg.Model.Predict(&out.Vector)
 		}
+	}
+	if global {
+		w.global.finish(w, n, count)
 	}
 	discarded, highest := w.top.Discarded()
 	return HTTPRegionReport{
@@ -194,6 +216,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 	b := &w.frame.batch
 	e := w.engine
 	opts := ragel.StreamOptions{
+		EnableSyntaxWindow: w.collectWindows,
 		EnableInlineDecode: true, MaxDecodeBytes: httpRegionDecodeLimit, EnableBase64Peek: true,
 		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true,
 		EnableSketch12: true, SkipLegacyMaterialize: true,
@@ -204,20 +227,23 @@ func (w *HTTPRegionWorkspace) scan() error {
 		return err
 	}
 	for i, raw := range b.rawSlices {
+		var v PVec2x
 		switch {
 		case len(raw) == 0:
-			w.observe(i, PVec2x{})
+			// Empty field has a zero payload prefix.
 		case len(raw) <= 24 && isStrictCleanNumericScalar(raw):
-			w.observe(i, embedFastCleanNumeric(raw))
+			v = embedFastCleanNumeric(raw)
 		case len(raw) <= 64 && isStrictCleanUUIDOrHex(raw):
-			w.observe(i, embedFastCleanUUIDOrHex(raw))
+			v = embedFastCleanUUIDOrHex(raw)
 		case len(raw) <= 23 && isStrictCleanAlphaIdent(raw, e):
-			w.observe(i, embedFastCleanAlphaIdent(raw))
+			v = embedFastCleanAlphaIdent(raw)
 		default:
 			if _, err := w.scanner.Push(i, raw); err != nil {
 				return err
 			}
+			continue
 		}
+		w.observe(i, &v, ragel.SyntaxWindow{})
 	}
 	st, err := w.scanner.Finish()
 	b.stats.InputFields = len(b.slots)
@@ -246,14 +272,20 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		w.refocused++
 	}
 	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
-	w.observe(i, v)
+	w.observe(i, &v, sc.Stats.SyntaxWindow)
 }
 
-func (w *HTTPRegionWorkspace) observe(index int, v PVec2x) {
+func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, window ragel.SyntaxWindow) {
 	f := w.frame.batch.slots[index]
-	risk := maxParamSlotAttack(&v)
-	w.totals.observe(&w.views, index, f.loc, f.name, &v, risk)
-	score := httpRegionScore(&v, risk)
+	risk := maxParamSlotAttack(v)
+	w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
+	score := httpRegionScore(v, risk)
+	if w.collectGlobal {
+		w.global.observe(v, f.loc, score, window)
+	}
+	if w.ranker != nil {
+		score = w.ranker.rank(v[:88], score)
+	}
 	loc := locationIndex(f.loc)
 	w.peak[loc] = max(w.peak[loc], score)
 	if slot, ok := w.top.Offer(index, score); ok {
@@ -261,5 +293,12 @@ func (w *HTTPRegionWorkspace) observe(index int, v PVec2x) {
 			w.prefixes = append(w.prefixes, [88]float32{})
 		}
 		copy(w.prefixes[slot][:], v[:88])
+		if w.collectWindows {
+			if slot == len(w.windows) {
+				w.windows = append(w.windows, window)
+			} else {
+				w.windows[slot] = window
+			}
+		}
 	}
 }
