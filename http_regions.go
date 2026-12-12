@@ -76,6 +76,7 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	audit                         httpFeatureAudit
 	agents                        *userAgentCache
 	identifiers                   identifierSelection
 	frame                         httpFlowScratch
@@ -358,6 +359,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 			continue
 		}
 		w.observe(i, &v, nil, ragel.SyntaxWindow{})
+		w.audit.field(w, i, &v, nil)
 	}
 	st, err := w.scanner.Finish()
 	b.stats.InputFields = len(b.slots)
@@ -405,6 +407,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	}
 	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
 	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow)
+	w.audit.field(w, i, &v, &summary)
 	if c := w.agents; c != nil && c.index == i {
 		c.remember(w, &sc.Stats, &v)
 	}
