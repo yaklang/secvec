@@ -47,6 +47,17 @@ func TestPayloadLiteralGuards(t *testing.T) {
 		check(display+" {{other}}", ClassSSTI, false)
 		check(display+" %7B%7B", ClassSSTI, false)
 		check(display, ClassPathTraversal, false)
+		const label = "[%msg:screen::item_24::short-name%]"
+		check(label, ClassSuspiciousObfusc, true)
+		check(label, ClassSSTI, false)
+		for _, raw := range []string{
+			label + "x", label + label, " " + label, label[:len(label)-1],
+			"[%msg:screen%]", "[%msg:screen:::item%]", "[%msg::item%]", "[%msg:a::%]",
+			"[%msg:screen::item%20name%]", "[%msg:screen::item(1)%]", "[%msg:screen::item\x00%]",
+			"[%msg:screen::" + strings.Repeat("a", 65) + "%]",
+		} {
+			check(raw, ClassSuspiciousObfusc, false)
+		}
 	}
 }
 

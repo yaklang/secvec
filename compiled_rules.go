@@ -87,6 +87,7 @@ type payloadChainIDs struct {
 
 type payloadFlagIDs struct {
 	sourceExcerpt  ragel.FlagID
+	qualifiedLabel ragel.FlagID
 	standaloneSQL  ragel.FlagID
 	leadingMarkup  ragel.FlagID
 	leadingComment ragel.FlagID

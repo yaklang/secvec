@@ -22,6 +22,11 @@ var payloadContextModel = sync.OnceValues(func() (*httpForest, error) {
 func (m *docContextModule) contextPrefixes(b *ragel.Builder) {
 	m.sourceExcerpts(b)
 	f := &m.spec.flags
+	f.qualifiedLabel = b.Flag("qualified_label")
+	id := b.RegisterTrackState("qualified_label", false, func() ragel.TrackState {
+		return &qualifiedLabel{flag: f.qualifiedLabel}
+	})
+	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) }, "[%")
 	f.standaloneSQL = b.Flag("leading_sql_statement")
 	f.leadingMarkup = b.Flag("leading_markup")
 	f.leadingComment = b.Flag("leading_comment")
@@ -121,6 +126,8 @@ func payloadLiteral(e *payloadRulesEngine, sc *ragel.Scratch, cues payloadCues, 
 		return false
 	}
 	switch label {
+	case ClassSuspiciousObfusc:
+		return cues.active == 0 && st.URLEncBytes == 0 && sc.TrackHasFlag(ragel.TrackRaw, e.flags.qualifiedLabel)
 	case ClassSSTI:
 		const display = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
 		return cues.active&^display == 0 && displayField(e, sc, false)
