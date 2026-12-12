@@ -63,6 +63,9 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	if has('.') && flag(f.callbackEndpoint) && (loc != LocBody || n <= 2048) {
 		return HTTPBehaviorCallback
 	}
+	if loc == LocPath && has('+') && flag(f.pathProjection) {
+		return HTTPBehaviorSQL
+	}
 	// Weak lexical signals are common in embedded documents. Restrict
 	// syntax combinations to bounded scalar regions.
 	if n > 2048 || !scalar {

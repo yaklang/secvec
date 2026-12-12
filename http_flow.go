@@ -1374,6 +1374,47 @@ func isEmbeddedHostAuthoritySeg(seg []byte) bool {
 	return false
 }
 
+// Collect segment facts in one pass. Repeated pluses can delimit an
+// embedded expression, but a plus in a path is still a literal byte.
+const (
+	pathNonDigit = 1 << iota
+	pathNonHex
+	pathSpecial
+	pathHigh
+	pathPercent
+	pathPlus
+)
+
+var pathClasses = func() (classes [256]byte) {
+	for i := range classes {
+		c := byte(i)
+		if c < '0' || c > '9' {
+			classes[i] |= pathNonDigit
+		}
+		if unhex(c) < 0 {
+			classes[i] |= pathNonHex
+		}
+		if c >= 0x80 {
+			classes[i] |= pathHigh
+		}
+	}
+	for _, c := range []byte("'\"<>()${};|%") {
+		classes[c] |= pathSpecial
+	}
+	classes['%'] |= pathPercent
+	classes['+'] |= pathPlus
+	return
+}()
+
+func pathFacts(seg []byte) (mask byte, plus int) {
+	for _, c := range seg {
+		kind := pathClasses[c]
+		mask |= kind
+		plus += int(kind&pathPlus) / pathPlus
+	}
+	return
+}
+
 func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb *httpParamBatch) (endpoint []byte, depth, dynCount int) {
 	if len(rawPath) == 0 || (len(rawPath) == 1 && rawPath[0] == '/') {
 		return append(tplBuf, '/'), 0, 0
@@ -1424,7 +1465,8 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 
 		// Preserve path-embedded URLs (e.g. /preview/http://169.254.169.254/latest or /proxy/https%3A//...)
 		// as a single intact LocPath parameter instead of shattering scheme and authority across '/' splits!
-		if hasMoreSegs && isEmbeddedURLSchemeSeg(seg) {
+		mask, plus := pathFacts(seg)
+		if hasMoreSegs && (seg[len(seg)-1] == ':' || mask&pathPercent != 0) && isEmbeddedURLSchemeSeg(seg) {
 			emb := rawPath[segStart:]
 			depth++
 			dynCount++
@@ -1436,7 +1478,7 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 		before := len(pb.slots)
 		depth++
 		switch {
-		case isAllDigitsBytes(seg):
+		case mask&pathNonDigit == 0:
 			tplBuf = append(tplBuf, "/{int}"...)
 			dynCount++
 			addPath(curIdx, seg)
@@ -1444,17 +1486,23 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			tplBuf = append(tplBuf, "/{uuid}"...)
 			dynCount++
 			addPath(curIdx, seg)
-		case len(seg) >= 16 && isAllHexBytes(seg):
+		case len(seg) >= 16 && mask&pathNonHex == 0:
 			tplBuf = append(tplBuf, "/{hex}"...)
 			dynCount++
 			addPath(curIdx, seg)
-		case bytes.IndexAny(seg, "'\"<>()${};|%") >= 0 || (len(seg) == 2 && seg[0] == '.' && seg[1] == '.') || isEmbeddedHostAuthoritySeg(seg):
+		case mask&pathSpecial != 0 || (len(seg) == 2 && seg[0] == '.' && seg[1] == '.') || isEmbeddedHostAuthoritySeg(seg):
 			tplBuf = append(tplBuf, "/{suspect}"...)
 			dynCount++
 			addPath(curIdx, seg)
 		default:
+			// Extra screening regions do not change the endpoint template,
+			// dynamic segment count or legacy embedding. Charge the usual
+			// field and byte budgets and preserve the original spelling.
+			if plus >= 2 && len(seg) >= 6 && pb.regions != nil && pb.regions.screen {
+				addPath(curIdx, seg)
+			}
 			tplBuf = append(tplBuf, '/')
-			if hasHighByteSlice(seg) {
+			if mask&pathHigh != 0 {
 				tplBuf = append(tplBuf, strings.ToLower(string(seg))...)
 			} else {
 				for i := 0; i < len(seg); i++ {
@@ -1476,18 +1524,6 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 }
 
 func isAllDigits(s string) bool {
-	if len(s) == 0 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-func isAllDigitsBytes(s []byte) bool {
 	if len(s) == 0 {
 		return false
 	}

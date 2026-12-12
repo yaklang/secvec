@@ -25,3 +25,30 @@ func (m *docContextModule) quotedComparison(b *ragel.Builder) {
 		}
 	})
 }
+
+// A path segment can contain a form-style SQL projection. A plus on
+// its own has no special meaning. Require a boundary, both keywords,
+// a complete list of constant columns and a line comment at the end
+// of this segment. This never rewrites the decoded track.
+func (m *docContextModule) pathProjection(b *ragel.Builder) {
+	const (
+		space = `[+\t ]+`
+		opt   = `[+\t ]*`
+		item  = `(?:null|[0-9]{1,20})`
+		list  = item + `(?:` + opt + `,` + opt + item + `)*`
+		expr  = `(?i:` + opt + `(?:(?:all|distinct)` + space + `)?select` + space +
+			list + opt + `(?:--|#)` + opt + `-?` + opt + `)`
+	)
+	flag := b.Flag("path_projection")
+	m.spec.flags.pathProjection = flag
+	id, err := b.DefineASCIIDFA("path_projection", false, expr, 192, ragel.EffectSetFlag(flag))
+	if err != nil {
+		panic(err)
+	}
+	boundary := ragel.BuildByteSetMask("+\t )'\"")
+	b.OnMatch(b.GuardPrevInSet(boundary, b.AnyLitI("union+", "union ")), func(c *ragel.ActionCtx) {
+		if !c.InCodeFence() {
+			c.RestartDFA(id)
+		}
+	})
+}

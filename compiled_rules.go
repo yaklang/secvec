@@ -144,6 +144,7 @@ type payloadFlagIDs struct {
 	systemdBad          ragel.FlagID
 	computedOutput      ragel.FlagID
 	quotedComparison    ragel.FlagID
+	pathProjection      ragel.FlagID
 	openAPIRef          ragel.FlagID
 	schemaExt           ragel.FlagID
 	openAPIBad          ragel.FlagID
