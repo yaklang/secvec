@@ -119,7 +119,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		return out, nil
 	}
 
-	if c.flags&HTTPRepeatedInvalidEncoding != 0 {
+	if c.flags&(HTTPRepeatedInvalidEncoding|HTTPActiveUpload) != 0 {
 		out.Alert, out.Review = true, false
 		return out, nil
 	}

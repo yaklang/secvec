@@ -23,6 +23,7 @@ const (
 	HTTPBodyDecodeLimit
 	HTTPFieldDecodeLimit
 	HTTPSelectionLimit // only returned by HTTPRegionReport.CoverageIssues
+	HTTPMediaLimit
 )
 
 // HTTPScanStats describes one dissection. Byte counts are input lengths to
@@ -39,6 +40,10 @@ type HTTPScanStats struct {
 	// contain multiple disjoint regions. Additional MIME parts or duplicate
 	// Origin headers may require separate submissions.
 	ProtocolCalls, ProtocolRegions, ProtocolBytes int
+
+	// MediaBytes is the subset of ProtocolBytes inspected for embedded
+	// scripts in recognized media. MediaParts counts such file regions.
+	MediaParts, MediaBytes int
 
 	// InputFields includes fast scalars and overflow candidates. ScalarFields
 	// counts fallbacks to segmented embedding. Their internal scans are not

@@ -6,14 +6,15 @@ import (
 )
 
 type httpWireFlagIDs struct {
-	polyglotMagic               ragel.FlagID
-	hostSSRFOrOAST              ragel.FlagID
-	bodyFormDisp                ragel.FlagID
-	bodyDispHdr                 ragel.FlagID
-	bodyFilename                ragel.FlagID
-	bodyRPCQuery                ragel.FlagID
-	bodyQueryKey                ragel.FlagID
-	jsonLDContext, jsonLDSchema ragel.FlagID
+	polyglotMagic                                         ragel.FlagID
+	mediaActive, mediaMarkup, mediaScript, mediaEndScript ragel.FlagID
+	hostSSRFOrOAST                                        ragel.FlagID
+	bodyFormDisp                                          ragel.FlagID
+	bodyDispHdr                                           ragel.FlagID
+	bodyFilename                                          ragel.FlagID
+	bodyRPCQuery                                          ragel.FlagID
+	bodyQueryKey                                          ragel.FlagID
+	jsonLDContext, jsonLDSchema                           ragel.FlagID
 }
 
 type httpRules struct {
@@ -62,7 +63,17 @@ func (r *httpRules) registerWire(b *ragel.Builder) {
 	b.RuleFlag(f.polyglotMagic, b.Lit("<?"))
 	b.RuleFlag(f.polyglotMagic, b.Lit("<%"))
 	b.RuleFlag(f.polyglotMagic, ciLitGroupNoGate(b, "<script", "<svg", "<!entity", "${jndi:", "__halt_compiler"))
-
+	// Two-byte prefixes collide frequently in compressed data. Require
+	// either a strong marker or corroboration in this exact part.
+	f.mediaActive = b.Flag("hw_media_active")
+	f.mediaMarkup = b.Flag("hw_media_markup")
+	f.mediaScript = b.Flag("hw_media_script")
+	f.mediaEndScript = b.Flag("hw_media_end_script")
+	b.RuleFlag(f.mediaActive, b.GuardNextInSet(ragel.BuildByteSetMask(" \t\r\n"), b.LitI("<?php")))
+	b.RuleFlag(f.mediaActive, ciLitGroupNoGate(b, "${jndi:", "__halt_compiler(", "<%@ page", "<%@page"))
+	b.RuleFlag(f.mediaMarkup, ciLitGroupNoGate(b, "<svg", "<!entity", "<?php", "<%=", "<?="))
+	b.RuleFlag(f.mediaScript, b.GuardNextInSet(ragel.BuildByteSetMask("> /\t\r\n"), b.LitI("<script")))
+	b.RuleFlag(f.mediaEndScript, b.LitI("</script>"))
 }
 
 func (r *httpRules) registerOrigin(b *ragel.Builder) {

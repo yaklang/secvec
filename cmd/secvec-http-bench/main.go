@@ -126,6 +126,7 @@ var coverageNames = [...]struct {
 	{secvec.HTTPBodyDecodeLimit, "body_decode_limit"},
 	{secvec.HTTPFieldDecodeLimit, "field_decode_limit"},
 	{secvec.HTTPSelectionLimit, "selection_limit"},
+	{secvec.HTTPMediaLimit, "media_limit"},
 }
 
 type settings struct {
@@ -148,6 +149,7 @@ type report struct {
 	InputBytes    int64              `json:"input_bytes"`
 	CompleteBytes int64              `json:"complete_input_bytes"`
 	PayloadBytes  int64              `json:"payload_bytes"`
+	MediaBytes    int64              `json:"media_bytes"`
 	ProtocolBytes int64              `json:"protocol_bytes"`
 	Incomplete    int                `json:"incomplete"`
 	OmittedFields int64              `json:"omitted_fields"`
@@ -223,6 +225,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer) er
 			r.InputBytes += n
 			r.PayloadBytes += int64(result.Regions.Stats.PayloadBytes)
 			r.ProtocolBytes += int64(result.Regions.Stats.ProtocolBytes)
+			r.MediaBytes += int64(result.Regions.Stats.MediaBytes)
 			if result.Incomplete {
 				r.Incomplete++
 				issues := result.Regions.CoverageIssues()

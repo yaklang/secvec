@@ -27,6 +27,8 @@ const (
 	HTTPUnexpectedFieldCount
 	HTTPRepeatedInvalidEncoding
 	HTTPNestedURLEncoding
+	HTTPActiveUpload
+	HTTPUploadMarkup
 )
 
 // HTTPInspection retains the unmodified model prediction. Alert and Review
@@ -84,6 +86,14 @@ type httpContextState struct {
 func (c *httpContextState) reset() { *c = httpContextState{} }
 
 func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
+	if c.screen {
+		if b.regions.activeUpload {
+			c.flags |= HTTPActiveUpload
+		}
+		if b.regions.uploadMarkup {
+			c.flags |= HTTPUploadMarkup
+		}
+	}
 	if c.builder != nil {
 		c.builder.endpoint = fd.EndpointTemplate
 		return

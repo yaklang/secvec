@@ -463,6 +463,15 @@ case result.Resolution != 0:
   unescaped spaces is inspected through the final HTTP version delimiter
   and marked incomplete. Keep the upstream HTTP parser responsible for
   rejecting malformed framing.
+* Multipart boundaries keep their original case and must match a line.
+  File names, extended file names and part contents are separate inputs.
+  Oversized files leave room for following fields and require review
+  unless the request already alerts. Recognized PNG, JPEG, GIF and WebP
+  envelopes use a dedicated embedded-script scan. It sees every admitted
+  media byte and shares a `MaxDecodeBytes` budget across the request.
+  `HTTPMediaLimit` indicates partial media inspection. `MediaBytes` is
+  included in `ProtocolBytes`. The scan does not decode image pixels,
+  unpack archives or certify that a file is safe to store or execute.
 * A complete browser proxy report, a metadata link, an inert link, a
   numeric preference array or a page title can explain an unconfirmed
   model signal. Coverage gaps prevent a contextual pass. Weak matches

@@ -73,7 +73,9 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 			return HTTPBehaviorCommand
 		}
 	}
-	if n <= 512 && has('`') && has('\'') && has('"') && has('$') && (has('%') || has('\\')) && has('{') && !has('}') && flag(f.unclosedDoubleBrace) {
+	// Punctuation-only evidence needs a textual scalar. In compressed
+	// binary data these unrelated symbols often co-occur by chance.
+	if n <= 512 && !has(0) && (container != httpMultipart || mask[0]&0xffffffff == 0) && has('`') && has('\'') && has('"') && has('$') && (has('%') || has('\\')) && has('{') && !has('}') && flag(f.unclosedDoubleBrace) {
 		return HTTPBehaviorTemplateProbe
 	}
 	if has('<') && has('>') && quote && flag(f.xxeActive) && flag(f.urlAuthCue) && (has('!') || has(':')) {

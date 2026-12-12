@@ -100,6 +100,7 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 
 type httpRegionBudget struct {
 	screen, reportFramed, contentDecoded bool
+	activeUpload, uploadMarkup           bool
 	decodeBytes                          int
 	maxFields, maxBytes, used            int
 	block                                [40]float32
@@ -134,7 +135,7 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 	b.rawSlices = append(b.rawSlices, embedRaw)
 	if b.views != nil {
 		meta := b.current
-		meta.truncated = loc == LocBody && meta.container != httpForm && meta.container != httpJSON && len(embedRaw) > len(valStr)
+		meta.truncated = meta.truncated || loc == LocBody && meta.container != httpForm && meta.container != httpJSON && len(embedRaw) > len(valStr)
 		b.views.fields = append(b.views.fields, meta)
 	}
 }
@@ -479,7 +480,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		hasAcceptLang, hasSecFetch := false, false
 		hasCL, hasTE := false, false
 		isChunkedReq := false
-		var reqContentEncoding []byte
+		var reqContentEncoding, rawCT []byte
 		clCount := 0
 		declaredSize := -1
 		wafBypassHdr := 0.0
@@ -563,7 +564,15 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if screen != nil && (fd.ContentType != "" || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPFramingConflict)
 				}
-				fd.ContentType = internLowerContentType(vBytes)
+				rawCT = vBytes
+				// The boundary is opaque. Avoid lowercasing its value or
+				// treating its text as a charset or RPC media subtype.
+				const multipart = "multipart/form-data"
+				if screen != nil && httpHasPrefixFold(vBytes, multipart) && (len(vBytes) == len(multipart) || vBytes[len(multipart)] == ';') {
+					fd.ContentType = multipart
+				} else {
+					fd.ContentType = internLowerContentType(vBytes)
+				}
 				if strings.Contains(fd.ContentType, "multipart/form-data") || strings.Contains(fd.ContentType, "octet-stream") {
 					isUpload = 0.95
 				}
@@ -719,7 +728,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				reqBody, reqBodyDecoded = dec, true
 			}
 		}
-		if !isBinaryRPC && (len(reqBody) >= 4 || screen != nil && len(reqBody) > 0) {
+		// A multipart body has independent per-part encodings. Charset
+		// guessing over the envelope can corrupt delimiters and file bytes.
+		multipart := screen != nil && strings.HasPrefix(fd.ContentType, "multipart/")
+		media := screen != nil && len(reqBody) > 0 && (strings.HasPrefix(fd.ContentType, "image/") ||
+			fd.ContentType == "application/octet-stream") && screen.screenMedia(reqBody)
+		if !media && !multipart && !isBinaryRPC && (len(reqBody) >= 4 || screen != nil && len(reqBody) > 0) {
 			dec, changed, issue := normalizeBodyCharsetEvasion(reqBody, fd.ContentType, decodeBytes)
 			if screen != nil && issue != 0 {
 				pBatch.stats.mark(issue)
@@ -732,8 +746,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		if reqBodyDecoded {
 			sc.batch.stats.DecodedBytes += len(reqBody)
 		}
-		if isBinaryRPC {
+		switch {
+		case isBinaryRPC || multipart:
 			bodyTrim = reqBody
+		case media:
+			bodyTrim = nil // the media program has accounted for the body
 		}
 		httpBlock[Dim2xHTTPWAFBypassHdr-88] = float32(wafBypassHdr)
 		pathSc, uaSc, bodySc, originSc := sc.request.scan(rawPath, uaBytes, bodyTrim, originHost, &pBatch.stats)
@@ -766,7 +783,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if pBatch.regions != nil {
 				bodyLimit = math.MaxInt
 			}
-			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, pBatch, &sketch, bodyLimit)
+			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, rawCT, pBatch, &sketch, bodyLimit)
 			scoreBodySemanticSignals2x(bodyTrim, bodySc, &httpBlock)
 		}
 		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
@@ -1708,7 +1725,7 @@ func scoreUserAgent2xBytes(sc *ragel.Scratch, hasAcceptLang, hasSecFetch bool, h
 	}
 }
 
-func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
+func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
 	if len(body) == 0 {
 		return 0, 0
 	}
@@ -1724,7 +1741,7 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, pb *h
 	}
 	if isMultipart {
 		pb.current.container = httpMultipart
-		if cnt, ok := dissectMultipartBody2x(body, contentType, pb, sketch, limit); ok {
+		if cnt, ok := dissectMultipartBody2x(body, rawCT, pb, sketch, limit); ok {
 			return cnt, 2
 		}
 	}
