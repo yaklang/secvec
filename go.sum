@@ -2,7 +2,7 @@ github.com/VillanCh/go-pcre2-lite v0.1.7 h1:9LGBgkwMauKBqLcfVVx8W2WQjhY7LYUrvLx/
 github.com/VillanCh/go-pcre2-lite v0.1.7/go.mod h1:fcKusizuM/3UUfAdqQlK5dX3RfYO/XUq12sCbzThagI=
 github.com/klauspost/compress v1.17.9 h1:6KIumPrER1LHsvBVuDa0r5xaG0Es51mhhB9BQB2qeMA=
 github.com/klauspost/compress v1.17.9/go.mod h1:Di0epgTjJY877eYKx5yC51cX2A2Vl2ibi7bDH9ttBbw=
-github.com/yaklang/minirehs v0.2.3-0.20261212193117-79387a3ada1f h1:KJiW1VgNRY2W4SY/bfg2lAfF1r/g5jr4FIHV0Um5Q7M=
-github.com/yaklang/minirehs v0.2.3-0.20261212193117-79387a3ada1f/go.mod h1:jz4hGjI5TkSCc0dCyw9XhTwdtd8tPVjJKUMLSkhzu6E=
+github.com/yaklang/minirehs v0.2.3-0.20261212211321-92122e17192d h1:PHsC5GBJk2PKAxv2xEx4x90L3kwaRK+4lI1lrjIg374=
+github.com/yaklang/minirehs v0.2.3-0.20261212211321-92122e17192d/go.mod h1:jz4hGjI5TkSCc0dCyw9XhTwdtd8tPVjJKUMLSkhzu6E=
 golang.org/x/sys v0.30.0 h1:QjkSwP/36a20jFYWkSue1YwXzLmsV5Gfq7Eiy72C1uc=
 golang.org/x/sys v0.30.0/go.mod h1:/VUhepiaJMQUp4+oa/7Zr1D23ma6VTLIYjOOTFZPUcA=
