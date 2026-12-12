@@ -428,6 +428,10 @@ func (p Prediction) BriefCN() string {
 			return fmt.Sprintf("[OOD 未知分布 · %s] 未命中已知攻击模型（最近邻相似度 %.1f%%）",
 				TierBenign, p.ProtoSimilarity*100)
 		}
+		// A structural rule can supply an explanation without a model score.
+		if p.Confidence == 0 && p.AttackProb == 0 && p.ExplanationCN != "" {
+			return p.ExplanationCN
+		}
 		base := fmt.Sprintf("[正常 · %s] %.1f%% 概率为 %s（攻击总概率 %.1f%%）",
 			TierBenign, p.Confidence*100, cnName, p.AttackProb*100)
 		if cnDesc != "" {

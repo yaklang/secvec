@@ -812,7 +812,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"${ifs}cat", "${ifs}id", "${ifs}wh", "${ifs}un", "${ifs}cu", "${ifs}wg", "${ifs}ba", "${ifs}sh", "${ifs}/"))
 	opCmdGlued := b.Cat(CatShellMetaBin, ragel.Alt(
 		reAtom(b, `[;|&][ \t]*(?:whoami|hostname|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"-]`),
-		reAtom(b, `[;|&][ \t]*(?:cat|head|tail|more|less|tac|xxd|base64|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"<{=-]`),
+		// An assignment such as ";cat=books" is a key/value pair. The
+		// equals sign does not terminate a shell command word.
+		reAtom(b, `[;|&][ \t]*(?:cat|head|tail|more|less|tac|xxd|base64|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"<{-]`),
 		reAtom(b, `\(\)[ \t]*\{[ \t]*[a-z0-9_:() \t]{1,16};[ \t]*\}[ \t]*;`),
 		reAtom(b, `[;|&][ \t]*printf[ \t]+['"%a-z0-9$\\-]`),
 		reAtom(b, `[;|&][ \t]*(?:echo|touch|expr)[ \t]+[a-z0-9_'"$/.-]`),

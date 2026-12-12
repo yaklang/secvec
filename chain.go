@@ -643,6 +643,29 @@ func (m *Model) httpParamBytes(value string) []byte {
 	return []byte(value)
 }
 
+// A custom projector needs owned input, even in a mixed chain. Leave
+// decisions from custom stages and projectors to the caller's policy.
+func (c *Chain) httpLexicalModel() (model *Model, builtIn bool) {
+	builtIn = true
+	for _, stage := range c.Stages {
+		switch s := stage.(type) {
+		case FastScalarGate, *FastScalarGate:
+		case *ModelStage:
+			if s.Model == nil || s.Model.lexical == nil {
+				builtIn = false
+				continue
+			}
+			model = s.Model
+			if _, ok := model.lexical.(*quantizedLexical); !ok {
+				return model, false
+			}
+		default:
+			builtIn = false
+		}
+	}
+	return model, builtIn
+}
+
 // AnalyzeFullStack runs the complete 3-tier CascadeFunnel across L7 Payload (64d),
 // HTTP Application Context (128d PVec2x), and Transport/TLS/Session/Raw-Protocol (256d PVec4x).
 func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput) FlowAnalysisReport {
@@ -650,15 +673,7 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 	rep := FlowAnalysisReport{Dissection: fd}
 
 	if e.PayloadChain != nil {
-		var lexicalModel *Model
-		for _, stage := range e.PayloadChain.Stages {
-			if ms, ok := stage.(*ModelStage); ok && ms.Model != nil && ms.Model.lexical != nil {
-				lexicalModel = ms.Model
-				if _, builtin := ms.Model.lexical.(*quantizedLexical); !builtin {
-					break
-				}
-			}
-		}
+		lexicalModel, builtIn := e.PayloadChain.httpLexicalModel()
 		paramBytes := func(p *ParamSlot) []byte {
 			if lexicalModel != nil {
 				return lexicalModel.httpParamBytes(p.Value)
@@ -673,6 +688,7 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 		if batch != nil {
 			defer batch.release()
 		}
+		var metadata httpMetadata
 		for idx := range fd.Params {
 			p := &fd.Params[idx]
 			if skipHTTPParam(p) {
@@ -684,6 +700,12 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 				verdict = batch.out[idx]
 			} else {
 				verdict = e.PayloadChain.runSliceFast(p.Vec2x[:], paramBytes(p))
+			}
+			// Resolve typed HTTP values before ranking, so a rejected hit
+			// cannot reappear as the fallback TopPayload on a single field.
+			if verdict.IsAttack && builtIn && metadata.matches(p, verdict.Label, &fd, rawReq) {
+				metadata.found = true
+				continue
 			}
 			if bestEvalIdx < 0 || verdict.Confidence > bestEvalFast.Confidence {
 				bestEvalFast = verdict
@@ -730,6 +752,13 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 			rep.TopPayload = rich(&fd.Params[bestBenignIdx])
 		} else if bestEvalIdx >= 0 {
 			rep.TopPayload = rich(&fd.Params[bestEvalIdx])
+		} else if metadata.found {
+			meta := LookupClassMeta(ClassBenignStructured)
+			rep.TopPayload = Prediction{
+				Label: meta.Name, Meta: meta, CNName: meta.CNName, CNDescription: meta.CNDescription,
+				Tier: TierBenign, EvaluatedDim: DimPVec2x,
+				ExplanationCN: "[正常 · T0_Benign] 已识别的 HTTP 结构化字段",
+			}
 		} else if len(fd.Params) > 0 {
 			meta := LookupClassMeta(ClassBenignAlphaIdent)
 			rep.TopPayload = Prediction{
