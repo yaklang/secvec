@@ -58,6 +58,19 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if m.component != httpValueOnly || m.filename || st.BytesTotal != len(f.value) {
 		return 0
 	}
+	// Only a typed variable declaration in the top-level document of
+	// a GraphQL JSON request can explain this NoSQL operator. Variables
+	// and sibling fields retain their own independent evidence.
+	const graphHint = 1 << (DimPrimNoSQLLDAP - 24)
+	if v[DimPrimNoSQLLDAP] >= minHTTPValueRisk && m.container == httpJSON && m.depth == 1 && f.name == "query" &&
+		!st.HasDecoded && singleFamily(v[:], graphHint) && sc.TrackChainHits(ragel.TrackRaw, e.ids.nosqlOp) == 1 &&
+		sc.TrackChainHits(ragel.TrackRaw, e.ids.nosqlSSJS) == 0 {
+		start, end := sc.TrackUnfencedSpan(ragel.TrackRaw, e.ids.nosqlOp)
+		if start > 0 && start+1 == sc.TrackReg(ragel.TrackRaw, e.regs.graphVariable) &&
+			end > start+2 && int(end) <= len(f.value) && f.value[start] == '$' && f.value[end-1] == ':' {
+			return HTTPResolvedMetadata
+		}
+	}
 	tr := ragel.TrackRaw
 	if st.HasDecoded {
 		tr = ragel.TrackDecoded

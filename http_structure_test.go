@@ -144,3 +144,63 @@ func TestScreenJSONTypeScope(t *testing.T) {
 		}
 	}
 }
+
+func TestGraphVariableContext(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	const wire = "POST /api HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"
+	const value = `query Catalog($where: Filter!) {\n items {\n entries(filter: $where) { id title }\n }\n}\n`
+	run := func(k, v, tail string) HTTPFilterResult {
+		t.Helper()
+		r, err := f.ScreenInto([]byte(wire+`{"`+k+`":"`+v+`"`+tail+"}"), cfg, nil, w)
+		if err != nil || r.Incomplete {
+			t.Fatal("scan", err, r.Signals, v)
+		}
+		return r
+	}
+	r := run("query", value, "")
+	if r.Alert || r.Review || !r.BaseAlert || r.Resolution != HTTPResolvedMetadata {
+		t.Fatalf("declaration not explained: resolution=%v base=%v alert=%v review=%v", r.Resolution, r.BaseAlert, r.Alert, r.Review)
+	}
+	for _, raw := range []string{
+		value + "extra", value[:len(value)-3], value + value,
+		strings.Replace(value, "$where)", "$other)", 1),
+		strings.Replace(value, "Filter!", "", 1),
+		strings.Replace(value, "Filter!", "Filter = 1", 1),
+		strings.Replace(value, "entries", "__type", 1),
+		strings.Replace(value, "title", "title(other: $gt)", 1),
+		strings.Replace(value, "id title", "", 1),
+		strings.Replace(value, "id title }", "id title } { extra }", 1),
+		strings.Replace(value, `\n`, `\u0020`, 1),
+		strings.Replace(value, "Catalog", strings.Repeat("X", 65), 1),
+	} {
+		if a := run("query", raw, ""); a.Resolution != 0 {
+			t.Fatalf("invalid document resolved: %q", raw)
+		}
+	}
+	if a := run("memo", value, ""); a.Resolution != 0 {
+		t.Fatal("used a field from another schema")
+	}
+	if a := run("query", value, `,"variables":{"item":"check.oastify.com"}`); a.Resolution != 0 || !a.Alert {
+		t.Fatal("sibling evidence lost")
+	}
+}
+
+func TestGraphQueryGrammar(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		const sample = `query Catalog($where: Filter!) {\n items {\n entries(filter: $where) { id title }\n }\n}\n`
+		if _, err = p.ScanStream([]byte(sample), 0, ragel.StreamOptions{EnableInlineDecode: true, CollectMorphology: true}, sc); err != nil {
+			t.Fatal(err)
+		}
+		a, z := sc.TrackUnfencedSpan(ragel.TrackRaw, e.ids.nosqlOp)
+		pos := sc.TrackReg(ragel.TrackRaw, e.regs.graphVariable)
+		if pos != int32(strings.Index(sample, "$where")+1) || a+1 != pos {
+			t.Fatal(pos, a, z, sc.Stats.HasDecoded, sc.TrackChainHits(ragel.TrackRaw, e.ids.nosqlOp))
+		}
+	}
+}

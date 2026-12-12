@@ -276,6 +276,7 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 func (m *docContextModule) Register(b *ragel.Builder) {
 	m.contextPrefixes(b)
 	m.reportQueries(b)
+	m.graphQueries(b)
 	m.displayExpressions(b)
 	m.scalarArrays(b)
 	m.spec.flags.versionTag = b.Flag("script_version")
