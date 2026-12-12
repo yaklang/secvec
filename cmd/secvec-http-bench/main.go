@@ -123,6 +123,7 @@ var coverageNames = [...]struct {
 	{secvec.HTTPFieldDecodeLimit, "field_decode_limit"},
 	{secvec.HTTPSelectionLimit, "selection_limit"},
 	{secvec.HTTPMediaLimit, "media_limit"},
+	{secvec.HTTPInputMissing, "input_missing"},
 	{secvec.HTTPUnsupportedCoding, "unsupported_coding"},
 	{secvec.HTTPJSONDepthLimit, "json_depth_limit"},
 }
@@ -169,6 +170,7 @@ type settings struct {
 type report struct {
 	Schema               string       `json:"schema"`
 	InputSHA256          string       `json:"input_sha256"`
+	RowsSHA256           string       `json:"rows_sha256,omitempty"`
 	Run                  int          `json:"run"`
 	InitNs               int64        `json:"initialization_ns"`
 	LoadNs               int64        `json:"load_ns"`
@@ -190,12 +192,14 @@ type report struct {
 	BySize               distribution `json:"latency_by_bytes"`
 	coverage             [len(coverageNames)]int
 	reviews              [len(reviewNames)]int
-	ReviewReasons        map[string]int `json:"review_reasons"`
-	ScoredProfiles       int            `json:"scored_profiles"`
-	Settings             settings       `json:"settings"`
-	Reasons              map[string]int `json:"incomplete_reasons"`
-	CompleteQPS          float64        `json:"complete_requests_per_second"`
-	PayloadMbit          float64        `json:"payload_Mbit_per_second"`
+	ReviewReasons        map[string]int             `json:"review_reasons"`
+	ReviewBits           [len(reviewNames)]string   `json:"review_bits"`
+	IssueBits            [len(coverageNames)]string `json:"issue_bits"`
+	ScoredProfiles       int                        `json:"scored_profiles"`
+	Settings             settings                   `json:"settings"`
+	Reasons              map[string]int             `json:"incomplete_reasons"`
+	CompleteQPS          float64                    `json:"complete_requests_per_second"`
+	PayloadMbit          float64                    `json:"payload_Mbit_per_second"`
 
 	Requests      int                `json:"requests"`
 	InputBytes    int64              `json:"input_bytes"`
@@ -227,11 +231,13 @@ func (r *report) finish(ns []int64, dt time.Duration) {
 	r.Reasons = make(map[string]int)
 	r.ReviewReasons = make(map[string]int)
 	for i, count := range r.reviews {
+		r.ReviewBits[i] = reviewNames[i].name
 		if count > 0 {
 			r.ReviewReasons[reviewNames[i].name] = count
 		}
 	}
 	for i, count := range r.coverage {
+		r.IssueBits[i] = coverageNames[i].name
 		if count > 0 {
 			r.Reasons[coverageNames[i].name] = count
 		}
@@ -383,8 +389,9 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 			r.BySize.add(len(ex.Request), ns[i])
 			r.ByFields.add(result.Regions.Stats.InputFields, ns[i])
 			r.ByK.add(len(result.Regions.Fields), ns[i])
+			why := result.ReviewReasons()
 			if o.rows != nil {
-				x := details(&result)
+				x := details(&result, why)
 				if j != 0 && samples.stats[i] != x {
 					return fmt.Errorf("nondeterministic result at record %d", i+1)
 				}
@@ -416,7 +423,6 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				c.Alert++
 			case result.Review:
 				c.Review++
-				why := result.ReviewReasons()
 				for k, reason := range reviewNames {
 					if why&reason.bit != 0 {
 						r.reviews[k]++
@@ -451,9 +457,13 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		return err
 	}
 	if o.rows != nil {
-		if err := samples.write(o.rows, data, runs); err != nil {
+		// One file contains every traversal in input order. Bind the
+		// serialized bytes (including newlines) outside the timed loop.
+		digest := sha256.New()
+		if err := samples.write(io.MultiWriter(o.rows, digest), data, runs); err != nil {
 			return err
 		}
+		reports[0].RowsSHA256 = hex.EncodeToString(digest.Sum(nil))
 	}
 	enc := json.NewEncoder(out)
 	for i := range reports {

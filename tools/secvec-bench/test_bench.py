@@ -178,7 +178,7 @@ class Metrics(Data):
                 {"review": True},
                 {"incomplete": True},
                 {"alert": True},
-                {"review": True},
+                {"review": True, "review_reasons": 24},
                 {"incomplete": True, "issues": 3},
                 {"policy_violation": 1},
                 {"protocol_anomaly": True, "interrupted": True},
@@ -197,6 +197,9 @@ class Metrics(Data):
         self.assertEqual(counts["policy_without_alert"], 1)
         self.assertEqual(counts["alert_or_policy"], counts["alert"] + 1)
         self.assertEqual(score["false_positive_rate"]["rate"], 1 / 6)
+        self.assertEqual(score["benign_alert_or_review_rate"]["rate"], 2 / 6)
+        self.assertEqual(score["review_reason_combinations"]["benign"], {"24": 1})
+        self.assertEqual(score["review_reason_combinations"]["attack"], {"unrecorded": 1})
         self.assertEqual(score["benign_non_pass_rate"]["rate"], 5 / 6)
         self.assertEqual(score["benign_review_or_incomplete_nonalert_rate"]["rate"], 2 / 6)
         self.assertEqual(score["precision_known_labels"]["rate"], 1 / 2)
@@ -243,6 +246,9 @@ class Metrics(Data):
             {"y": 1},
             {"input_sha256": sha(b"other")},
             {"review": True, "alert": True},
+            {"review_reasons": 1},
+            {"review": True, "review_reasons": True},
+            {"review": True, "review_reasons": 1 << 16},
             {"incomplete": 0},
             {"k": 4, "fields": 3},
         ):

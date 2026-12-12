@@ -86,6 +86,16 @@ func TestHeaderCacheCountsPerRun(t *testing.T) {
 }
 
 func TestContentCostsAndReviewReasons(t *testing.T) {
+	for i, reason := range coverageNames {
+		if reason.bit != 1<<i {
+			t.Fatalf("coverage bit %s out of order", reason.name)
+		}
+	}
+	for i, reason := range reviewNames {
+		if reason.bit != 1<<i {
+			t.Fatalf("review bit %s out of order", reason.name)
+		}
+	}
 	cfg, err := secvec.DefaultHTTPScreenConfig()
 	if err != nil {
 		t.Fatal(err)
@@ -102,13 +112,20 @@ func TestContentCostsAndReviewReasons(t *testing.T) {
 	}
 	var n int
 	for _, mode := range []string{"compact", "detailed"} {
-		var buf bytes.Buffer
-		if err := measure(data, 1, cfg, &buf, options{scores: true, content: mode}); err != nil {
+		var buf, rows bytes.Buffer
+		if err := measure(data, 1, cfg, &buf, options{scores: true, content: mode, rows: &rows}); err != nil {
 			t.Fatal(err)
 		}
 		var r report
 		if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
 			t.Fatal(err)
+		}
+		var x rowStats
+		if err := json.Unmarshal(bytes.Split(rows.Bytes(), []byte{'\n'})[1], &x); err != nil {
+			t.Fatal(err)
+		}
+		if x.ReviewReasons&secvec.ReviewUnsupportedEncoding == 0 || r.ReviewBits[3] != "unsupported_encoding" || x.Issues&secvec.HTTPUnsupportedCoding == 0 || r.IssueBits[18] != "unsupported_coding" {
+			t.Fatalf("missing reason map for row: %+v", x)
 		}
 		if r.Settings.Content != mode || !r.Settings.Scores || r.ScoredProfiles == 0 || n != 0 && r.ScoredProfiles != n ||
 			r.ReviewReasons["unsupported_encoding"] != 1 || r.ReviewReasons["coverage_incomplete"] != 1 ||
@@ -219,12 +236,16 @@ func TestWorkerReportAndRows(t *testing.T) {
 	}
 	reports := json.NewDecoder(&out)
 	h := sha256.Sum256(raw)
+	rowsHash := sha256.Sum256(rows)
 	for j, a := range samples {
 		var r report
 		if err := reports.Decode(&r); err != nil {
 			t.Fatal(err)
 		}
 		slices.Sort(a)
+		if j == 0 && r.RowsSHA256 != hex.EncodeToString(rowsHash[:]) || j > 0 && r.RowsSHA256 != "" {
+			t.Fatalf("run %d does not bind the shared timing series correctly", j+1)
+		}
 		if r.InputSHA256 != hex.EncodeToString(h[:]) || r.Run != j+1 || r.P50 != a[1] || r.P999 != a[2] || r.WorkerHeap < 0 || r.Settings.Workers != 1 || r.WarmN != 3 || r.ByFields[0].Count != 3 || r.ByK[0].Ns != a[0]+a[1]+a[2] || r.CompletePayloadBytes != r.PayloadBytes {
 			t.Fatal("summary and rows differ")
 		}
@@ -234,5 +255,12 @@ func TestWorkerReportAndRows(t *testing.T) {
 	}
 	if err := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 1024, 1, file, options{}); err == nil {
 		t.Fatal("overwrote an existing file")
+	}
+	out.Reset()
+	if err := benchmark(bytes.NewReader(raw), &out, cfg, "framed", int64(len(raw)), 1024, 1, "", options{}); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(out.Bytes(), []byte("rows_sha256")) {
+		t.Fatal("bound a nonexistent row file")
 	}
 }

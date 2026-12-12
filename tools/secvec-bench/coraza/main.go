@@ -205,7 +205,8 @@ func run(cfg options, in io.Reader, out io.Writer) error {
 		per := func(total uint64) float64 { return float64(total) / float64(len(data)) }
 		r := map[string]any{
 			"schema": "secvec.coraza.v1", "versions": versions(), "run": k + 1, "input_sha256": digest,
-			"settings": map[string]any{"workers": runtime.GOMAXPROCS(0), "paranoia": cfg.paranoia, "rule_attribution": cfg.attribution,
+			"settings": map[string]any{"workers": runtime.GOMAXPROCS(0), "runs": cfg.runs, "format": "framed",
+				"paranoia": cfg.paranoia, "rule_attribution": cfg.attribution,
 				"anomaly_threshold": 5, "body_limit": bodyLimit, "body_in_memory_limit": bodyLimit,
 				"adapter": "net/http.ReadRequest, RequestURI, sorted canonical header names, duplicates ordered per name"},
 			"load_ns": loadNS, "initialization_ns": buildNS, "warmup_requests": warm, "warmup_ns": warmNS,

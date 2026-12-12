@@ -45,17 +45,21 @@ func (d distribution) MarshalJSON() ([]byte, error) {
 }
 
 type rowStats struct {
-	PayloadBytes int                  `json:"payload_bytes"`
-	Fields       int                  `json:"fields"`
-	K            int                  `json:"k"`
-	Issues       secvec.HTTPScanIssue `json:"issues"`
-	Incomplete   bool                 `json:"incomplete"`
-	Alert        bool                 `json:"alert"`
-	Review       bool                 `json:"review"`
+	PayloadBytes  int                     `json:"payload_bytes"`
+	Fields        int                     `json:"fields"`
+	K             int                     `json:"k"`
+	Issues        secvec.HTTPScanIssue    `json:"issues"`
+	ReviewReasons secvec.HTTPReviewReason `json:"review_reasons,omitempty"`
+	Incomplete    bool                    `json:"incomplete"`
+	Alert         bool                    `json:"alert"`
+	Review        bool                    `json:"review"`
 }
 
-func details(r *secvec.HTTPDetection) rowStats {
-	return rowStats{r.Regions.Stats.PayloadBytes, r.Regions.Stats.InputFields, len(r.Regions.Fields), r.Regions.CoverageIssues(), r.Incomplete, r.Alert, r.Review}
+func details(r *secvec.HTTPDetection, why secvec.HTTPReviewReason) rowStats {
+	return rowStats{
+		PayloadBytes: r.Regions.Stats.PayloadBytes, Fields: r.Regions.Stats.InputFields, K: len(r.Regions.Fields),
+		Issues: r.Regions.CoverageIssues(), ReviewReasons: why, Incomplete: r.Incomplete, Alert: r.Alert, Review: r.Review,
+	}
 }
 
 type series struct {

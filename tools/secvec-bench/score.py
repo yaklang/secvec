@@ -296,6 +296,21 @@ def evaluate(args, delta=None):
             args.previous, args.previous_revision, args.previous_summary, desc, args.previous_config
         )
         before = Scores(args.ranks, paired)
+    timings = None
+    if args.benchmark == "B12":
+        # A replay is a decision trace. Only benchmark -rows artifacts with
+        # corresponding, validated summaries can support timing comparisons.
+        from performance import Run, paired_conditions, track_completion
+
+        completion = Counter()
+
+        timings = [
+            Run(summary, path, revision, desc["sha256"]) if summary else None
+            for summary, path, revision in (
+                (args.summary, args.rows, args.revision),
+                (args.previous_summary, args.previous, args.previous_revision),
+            )
+        ]
     for n, ((rec, raw), row, *prior) in enumerate(zip(*inputs, strict=True)):
         check_record(rec, row, current, n)
         selection = match_fields(rec, row, raw) if score_ranks else []
@@ -304,6 +319,11 @@ def evaluate(args, delta=None):
             continue
         old = prior[0]
         check_record(rec, old, prev, n)
+        if timings:
+            track_completion(completion, row, old)
+            for run, record in zip(timings, (row, old)):
+                if run is not None:
+                    run.check(record, n, rec["id"], rec["y"], raw)
         old_selection = match_fields(rec, old, raw) if score_ranks and args.benchmark != "B12" else []
         before.add(rec, old, old_selection)
         a, b = projection(old, old_selection), projection(row, selection)
@@ -368,6 +388,20 @@ def evaluate(args, delta=None):
             previous_metrics=before.results(),
             comparison={"changed": dict(changed), "disposition_transitions": transitions},
         )
+    if timings:
+        reports = [run.results() if run is not None else None for run in timings]
+        result["tool_sha256"] = stable(
+            {"grader": result["tool_sha256"], "timing": file_sha(Path(__file__).with_name("performance.py"))}
+        )
+        result["performance_comparison"] = all(timings)
+        if all(timings):
+            result["timing"] = {
+                "conditions": paired_conditions(*timings, completion),
+                "current": reports[0],
+                "previous": reports[1],
+            }
+        else:
+            result["timing"] = {"scope": "decisions_only", "reason": "both benchmark summaries are required"}
     return result
 
 

@@ -31,10 +31,14 @@
     "B11": {"mode": "http", "measure": "Single-worker raw, completed and payload Mbps, QPS, latency, process CPU and Go heap",
             "execute": "GOMAXPROCS=1 secvec-http-bench -format framed -runs 3 -rows {run}.times < {base}.bin > {run}.timings",
             "grade": "python3 performance.py --framed {base}.bin --summary {run}.timings --rows {run}.times --revision {revision} --out {run}.json",
+            "validation": "Every traversal must use one worker, the same framed input and matching row totals. Check row_binding before comparing historical traces. Only the first Coraza traversal has per-row timings.",
             "compare": "--previous-summary {prior}.timings --previous-rows {prior}.times --previous-revision {prior_revision} --diff {change}.jsonl"},
-    "B12": {"mode": "http", "measure": "Paired engine outcomes with identical input bytes, order and worker count",
+    "B12": {"mode": "http", "measure": "Paired engine decisions and separately verified single-worker timing comparisons",
             "baseline": "GOMAXPROCS=1 coraza -runs 3 -paranoia 1 -rows {prior}.jsonl < {base}.bin > {prior}.timings",
             "grade_options": "--previous {prior}.jsonl --previous-summary {prior}.timings --previous-revision {prior_revision} --diff {change}.jsonl",
+            "timed_current": "GOMAXPROCS=1 secvec-http-bench -format framed -runs 3 -rows {run}.times < {base}.bin > {run}.timings",
+            "timed_grade": "python3 score.py B12 --corpus {base} --rows {run}.times --summary {run}.timings --revision {revision} --previous {prior}.jsonl --previous-summary {prior}.timings --previous-revision {prior_revision} --out {run}.json --diff {change}.jsonl",
+            "conditions": "A replay without both benchmark summaries is decisions_only. Time comparisons require the same framed input, order, one worker, traversal count, warm-up size and matching reported platforms. Each engine's completed bytes use the full timed interval. Review platform, versions, policy and body limits before attributing differences.",
             "scope": "The local Coraza adapter uses net/http. Header canonicalization, protocol handling, body limits and startup costs are recorded separately. Its row timings cover the first traversal."}
   }
 }

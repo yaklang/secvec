@@ -34,6 +34,7 @@ def validate(row, ordinal):
     for key in (
         "bytes",
         "issues",
+        "review_reasons",
         "policy_violation",
         "payload_bytes",
         "fields",
@@ -50,6 +51,10 @@ def validate(row, ordinal):
     for key in ("score", "credibility", "classifier_score"):
         if key in row and (type(row[key]) not in (int, float) or not math.isfinite(row[key])):
             raise ValueError(f"invalid {key} at row {ordinal}")
+    if "review_reasons" in row:
+        mask = row["review_reasons"]
+        if mask >= 1 << 16 or bool(mask) != row["review"]:
+            raise ValueError(f"inconsistent review reasons at row {ordinal}")
     if "fields" in row and row.get("k", 0) > row["fields"]:
         raise ValueError(f"more retained than input fields at row {ordinal}")
     if row.get("mode") == "payload":
@@ -93,6 +98,8 @@ def signal_counts(row):
         "alert": int(row["alert"]),
         "complete_alert": int(row["alert"] and not bad),
         "review": int(row["review"]),
+        "alert_or_review": int(row["alert"] or row["review"]),
+        "incomplete_review": int(row["review"] and bad),
         "policy_violation": int(policy),
         "alert_and_policy": int(row["alert"] and policy),
         "alert_or_policy": int(row["alert"] or policy),
@@ -330,6 +337,7 @@ class Scores:
         self.actions = defaultdict(Counter)
         self.coverage = Counter()
         self.causes = Counter()
+        self.review_masks = defaultdict(Counter)
         self.selection = Selection(ranks)
         self.rank_role = defaultdict(lambda: Selection(ranks))
         self.rank_label = defaultdict(lambda: Selection(ranks))
@@ -345,6 +353,10 @@ class Scores:
         label = rec["reviewed_label"]
         self.labels[label].update(counts)
         self.actions[label][disposition(row)] += 1
+        if row["review"]:
+            # Preserve simultaneous reasons as one combination. Older
+            # replays and other engines may not expose a reason mask.
+            self.review_masks[label][str(row.get("review_reasons", "unrecorded"))] += 1
         if rec["y"]:
             self.positive_projection.update(counts)
         for key, value in groups(rec, row):
@@ -437,6 +449,7 @@ class Scores:
             },
             "false_positive_rate": estimate(b["alert"], b["rows"]),
             "benign_review_rate": estimate(b["review"], b["rows"]),
+            "benign_alert_or_review_rate": estimate(b["alert_or_review"], b["rows"]),
             "benign_non_pass_rate": estimate(b["non_pass"], b["rows"]),
             "benign_review_or_incomplete_nonalert_rate": estimate(
                 b["review_or_incomplete_nonalert"], b["rows"]
@@ -445,6 +458,7 @@ class Scores:
             "raw_positive_projection": summarize(self.positive_projection),
             "coverage": dict(self.coverage),
             "issue_masks": dict(self.causes),
+            "review_reason_combinations": self.review_masks,
             "family": dict(self.family),
             "selection": self.selection.results(),
             "selection_by_role": {k: v.results() for k, v in self.rank_role.items()},
@@ -484,6 +498,7 @@ def projection(row, matches):
             "value_trees",
             "review_trees",
             "review_fields",
+            "review_reasons",
             "payload_bytes",
             "attack_rule",
             "interrupt_rule",

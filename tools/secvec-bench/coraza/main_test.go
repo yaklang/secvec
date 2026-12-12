@@ -92,7 +92,7 @@ func TestBenchmarkOutput(t *testing.T) {
 	const msg = "GET /private-fixture-marker HTTP/1.1\r\nHost: fixture.example.test\r\nAccept: */*\r\nUser-Agent: fixture\r\n\r\n"
 	path := filepath.Join(t.TempDir(), "rows.jsonl")
 	f := append(pack(42, 0, msg), pack(14, 1, "missing")...)
-	cfg := options{maxBytes: 2048, maxRequest: 1024, runs: 1, paranoia: 1, rows: path}
+	cfg := options{maxBytes: 2048, maxRequest: 1024, runs: 2, paranoia: 1, rows: path}
 	var out bytes.Buffer
 	if e := run(cfg, bytes.NewReader(f), &out); e != nil {
 		t.Fatal(e)
@@ -101,9 +101,25 @@ func TestBenchmarkOutput(t *testing.T) {
 	if err != nil || bytes.Contains(rows, []byte("private-fixture-marker")) || strings.Contains(out.String(), "private-fixture-marker") {
 		t.Fatal("raw request in report or missing output")
 	}
+	lines := bytes.Split(bytes.TrimSpace(out.Bytes()), []byte{'\n'})
+	if len(lines) != cfg.runs {
+		t.Fatal("missing traversals")
+	}
 	var v map[string]any
-	if err := json.Unmarshal(out.Bytes(), &v); err != nil {
-		t.Fatal(err)
+	for i, line := range lines {
+		var item map[string]any
+		if err := json.Unmarshal(line, &item); err != nil {
+			t.Fatal(err)
+		}
+		settings := item["settings"].(map[string]any)
+		if item["run"] != float64(i+1) || settings["runs"] != float64(cfg.runs) || settings["format"] != "framed" {
+			t.Fatal("missing timing scope")
+		}
+		if i == 0 {
+			v = item
+		} else if _, ok := item["rows_sha256"]; ok {
+			t.Fatal("reference timing rows are from the first traversal only")
+		}
 	}
 	if v["requests"] != float64(2) || v["incomplete"] != float64(1) || v["complete_input_bytes"] != float64(len(msg)) || v["input_bytes"] != float64(len(msg)+7) {
 		t.Fatal("bad coverage")
