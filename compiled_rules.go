@@ -89,6 +89,8 @@ type payloadFlagIDs struct {
 	clockMember     ragel.FlagID
 	quantityLabel   ragel.FlagID
 	exportedProps   ragel.FlagID
+	numberedTitles  ragel.FlagID
+	facetFilter     ragel.FlagID
 	inertLinkRecord ragel.FlagID
 	sourceExcerpt   ragel.FlagID
 	qualifiedLabel  ragel.FlagID

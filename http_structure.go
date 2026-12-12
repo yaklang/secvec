@@ -20,7 +20,8 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 			continue
 		}
 		proof := w.values.slots[rank.Slot].verified
-		if proof == HTTPResolvedInertLink && (w.context.cues != 1 || !w.context.page || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
+		if (proof == HTTPResolvedInertLink || proof == HTTPResolvedTitle) &&
+			(w.context.cues != 1 || !w.context.page || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
 			return 0
 		}
 		if proof == 0 || w.values.blockPass && (proof != HTTPResolvedMetadata || report.Fields[j].Index+1 != w.values.letterIndex) {
@@ -66,6 +67,10 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if !simple {
 		return 0
 	}
+	if (v[DimPrimWebShellCode] >= minHTTPValueRisk || v[DimPrimSQLDML] >= minHTTPValueRisk) &&
+		verifiedCatalogText(f, m, sc, e, v) {
+		return HTTPResolvedTitle
+	}
 	const (
 		typeHints  = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserJavaJSON-24)
 		arrayHints = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserPHPPy-24)
@@ -103,6 +108,36 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		return HTTPResolvedMetadata
 	}
 	return 0
+}
+
+// An inert numbered caption can contain a word that looks like a call,
+// and a field filter can contain OR followed by a group. Require the
+// grammar on the same track and account for every partial chain as well
+// as completed matches. The caller separately checks all sibling fields.
+func verifiedCatalogText(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+	st, id := &sc.Stats, &e.ids
+	if f.loc != LocBody || m.component != httpValueOnly || m.filename || m.literal || m.noTrack ||
+		st.BytesTotal != len(f.value) || st.BytesTotal > 1024 || m.residual || m.invalidEscapes != 0 || isNavigationTarget(f.name) {
+		return false
+	}
+	const raw, dec = ragel.TrackRaw, ragel.TrackDecoded
+	if m.container == httpJSON && !st.HasDecoded && sc.TrackHasFlag(raw, e.flags.facetFilter) {
+		const hints = timeHints | 1<<(DimPrimSQLDML-24) | 1<<(DimPrimTautology-24)
+		possible := uint64(1)<<id.sqlTimeBlind | uint64(1)<<id.sqlQuoteTaut
+		return singleFamily(v[:], hints) && !sc.HasFlag(e.flags.hardSQLCore) &&
+			sc.TrackActiveChainMask(raw)&^possible == 0 && sc.TrackChainHits(raw, id.sqlTimeBlind) == 0 &&
+			sc.TrackChainHits(raw, id.sqlQuoteTaut) == 0
+	}
+	if m.container != httpForm || !st.HasDecoded || !sc.TrackHasFlag(dec, e.flags.numberedTitles) ||
+		!singleFamily(v[:], 1<<(DimPrimWebShellCode-24)) || sc.TrackActiveChainMask(raw) != 0 {
+		return false
+	}
+	bare := id.webshellExecBare
+	possible := uint64(1)<<bare | uint64(1)<<id.webshellExecIn
+	start, end := sc.TrackUnfencedSpan(dec, bare)
+	return sc.TrackActiveChainMask(dec)&^possible == 0 && sc.TrackChainHits(dec, id.webshellExecIn) == 0 &&
+		sc.TrackChainHits(dec, bare) == 1 && start >= 0 && int(end) <= st.NormLen && end-start == 8 &&
+		string(sc.NormBytes()[start:end]) == "system ("
 }
 
 func verifiedClick(m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {

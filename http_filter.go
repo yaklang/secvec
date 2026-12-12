@@ -257,6 +257,16 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		out.ScoredValues++
 		out.ValueTrees += n
 		if ok {
+			// The value model can recover a lone caption even when the
+			// request model did not fire. Keep independent scalar evidence,
+			// pending reviews, and any competing or unscanned field intact.
+			if screen && !out.BaseAlert && slot.verified == HTTPResolvedTitle && c.cues == 1 &&
+				!out.Incomplete && !out.Review && !w.values.blockPass && !c.conflict && c.flags == 0 &&
+				out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank &&
+				w.verifiedResolution(&r.Regions, 1) == HTTPResolvedTitle {
+				out.Resolution = HTTPResolvedTitle
+				return out, nil
+			}
 			if many && slot.ambiguous() {
 				uncertain = true
 				continue
