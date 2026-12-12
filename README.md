@@ -317,6 +317,49 @@ GOWORK="$PWD/.cache/regions/go.work" go run -tags minirehs_regions ./cmd/secvec-
 python3 cmd/secvec-http-multi/fit.py request requests.bin output --ablate
 ```
 
+### Inspecting HTTP context and site anomalies
+
+`model.InspectInto(request, cfg, nil, &w)` adds context checks while each
+Ragel lane is live. It preserves the raw model output in `Prediction`.
+`Signals` records the additional evidence. Encoded NULs and combinations
+of unusual encoding with path syntax can raise `Alert`. A complete proxy
+report with no competing field evidence can move to `Review`. This is a
+shape check on extracted leaves, with no claim of browser authentication.
+Keep a separate queue for `Review`, which also covers incomplete negatives.
+
+For a stable service, build an optional read-only profile offline using
+trusted, complete requests from that service. The example allows up to
+4,096 routes and 65,536 field definitions in total. It requires 64
+observations before judging a field's distribution.
+
+```go
+builder, err := secvec.NewHTTPProfileBuilder(4096, 65536, 64)
+if err != nil {
+    return err
+}
+for _, raw := range trustedRequests {
+    if err := builder.ObserveTrusted(raw, cfg, &w); err != nil {
+        return err
+    }
+}
+profile, err := builder.Freeze()
+if err != nil {
+    return err
+}
+inspection, err := model.InspectInto(request, cfg, profile, &w)
+if err != nil {
+    return err
+}
+fmt.Println(inspection.Alert, inspection.Review, inspection.Signals)
+```
+
+The profile covers method and route template, query keys, form fields and
+JSON leaves from all admitted fields, including those outside K. It tracks
+value type, length range and punctuation. Changes can trigger review on
+their own. Select profiles by trusted service identity and refresh them
+offline when APIs change. Route templates can contain static path segments.
+Protect profiles accordingly. The live path never learns from traffic.
+
 ### Extending, Clustering & Reproducing
 
 ```bash

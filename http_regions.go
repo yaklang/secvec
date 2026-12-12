@@ -59,6 +59,7 @@ type HTTPRegionReport struct {
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
 	frame                         httpFlowScratch
+	context                       httpContextState
 	collectGlobal, collectWindows bool
 	global                        HTTPGlobalVector
 	windows                       []ragel.SyntaxWindow
@@ -153,6 +154,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	// value. Like the returned names, this is only borrowed from the input.
 	rawString := unsafe.String(unsafe.SliceData(rawReq), len(rawReq))
 	dissectHTTP(rawReq, nil, FlowMeta{}, rawString, &fd, &w.frame, nil, true)
+	if w.context.active {
+		w.context.begin(&fd, b)
+	}
 	n := len(b.slots)
 	// Clearing a huge hash table on every subsequent small request is
 	// expensive. Drop this outlier's capacity after a large contraction.
@@ -243,7 +247,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 			}
 			continue
 		}
-		w.observe(i, &v, ragel.SyntaxWindow{})
+		w.observe(i, &v, nil)
 	}
 	st, err := w.scanner.Finish()
 	b.stats.InputFields = len(b.slots)
@@ -272,10 +276,14 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		w.refocused++
 	}
 	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
-	w.observe(i, &v, sc.Stats.SyntaxWindow)
+	w.observe(i, &v, &sc.Stats)
 }
 
-func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, window ragel.SyntaxWindow) {
+func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats) {
+	var window ragel.SyntaxWindow
+	if st != nil {
+		window = st.SyntaxWindow
+	}
 	f := w.frame.batch.slots[index]
 	risk := maxParamSlotAttack(v)
 	w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
@@ -285,6 +293,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, window ragel.SyntaxW
 	}
 	if w.ranker != nil {
 		score = w.ranker.rank(v[:88], score)
+	}
+	if w.context.active {
+		w.context.field(f, &w.views.fields[index], v, score, st)
 	}
 	loc := locationIndex(f.loc)
 	w.peak[loc] = max(w.peak[loc], score)
