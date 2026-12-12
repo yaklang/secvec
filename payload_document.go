@@ -29,7 +29,7 @@ func (d *payloadDocument) finish() PayloadDetection {
 	return r
 }
 
-func (d *payloadDocument) add(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, r *PayloadDetection) {
+func (d *payloadDocument) add(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, r *PayloadDetection, confirmed bool) {
 	js := m.minJSSignal >= .45 && !m.inCodeFence
 	code := js || (m.sourceCodeSignal >= .45 && !m.inCodeFence)
 	if js {
@@ -49,8 +49,8 @@ func (d *payloadDocument) add(e *payloadRulesEngine, sc *ragel.Scratch, m *segme
 	f := &e.flags
 	sensitive := family == ClassPathTraversal && (sc.TrackHasFlag(tr, f.highRiskFile) || sc.TrackHasFlag(tr, f.sensFileAnyHit) || sc.TrackHasFlag(tr, f.maskedSystemPath))
 	whole := r.Alert && !m.inCodeFence && (r.Prediction.Label == ClassPromptInjection && sc.TrackHasFlag(tr, f.promptImperativeTok) || r.Prediction.Label == ClassCodeWebShell && (m.webshellInSignal >= .55 || m.hardExploit))
-	d.plain.consider(e, r, m, family, sensitive, whole, code, d.segments == 0)
-	d.source.consider(e, r, m, family, sensitive, whole, true, d.segments == 0)
+	d.plain.consider(e, r, m, family, sensitive || confirmed, whole, code, d.segments == 0)
+	d.source.consider(e, r, m, family, sensitive || confirmed, whole, true, d.segments == 0)
 	d.segments++
 }
 

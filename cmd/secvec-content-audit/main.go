@@ -26,7 +26,7 @@ import (
 	"github.com/yaklang/secvec/internal/offline"
 )
 
-var widths = map[string]int{"index": 0, "field": 136, "selected": 120, "value": 160, "multi": 248, "review": 192, "payload": 136}
+var widths = map[string]int{"index": 0, "field": 136, "selected": 120, "value": 160, "multi": 248, "review": 192, "payload": 136, "content": len(secvec.ContentVector{})}
 
 type matrix struct {
 	Width int    `json:"width"`
@@ -84,7 +84,7 @@ func export(input io.Reader, dir, mode, stages string) error {
 	if stages == "" {
 		stages = "field,selected,multi,value,review"
 		if mode == "payload" {
-			stages = "payload"
+			stages = "payload,content"
 		}
 	}
 	meta := manifest{Version: 1, Mode: mode, Stages: map[string]*matrix{"index": {}}}
@@ -99,7 +99,7 @@ func export(input io.Reader, dir, mode, stages string) error {
 		}
 	}
 	for _, name := range strings.Split(stages, ",") {
-		if widths[name] == 0 || (mode == "payload") != (name == "payload") || meta.Stages[name] != nil {
+		if widths[name] == 0 || name != "content" && (mode == "payload") != (name == "payload") || meta.Stages[name] != nil {
 			return fmt.Errorf("unexpected stage %q", name)
 		}
 		meta.Stages[name] = &matrix{Width: widths[name]}
@@ -199,7 +199,7 @@ func export(input io.Reader, dir, mode, stages string) error {
 func main() {
 	dir := flag.String("out", "", "new private directory")
 	mode := flag.String("mode", "http", "http or payload")
-	stages := flag.String("stages", "", "comma-separated subset of field,selected,multi,value,review or payload")
+	stages := flag.String("stages", "", "comma-separated subset of field,selected,multi,value,review or payload,content (content excludes HTTP fast scalars)")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()

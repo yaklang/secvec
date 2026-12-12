@@ -205,6 +205,37 @@ The short-input context model has its own schema and training inputs.
 See [the offline trainer](cmd/secvec-payload-context/fit.py) and
 [its versioned input hashes](cmd/secvec-payload-context/v1.json).
 
+### Inspecting content while detecting attacks
+
+`EmbedContent(raw)` returns a 96-coordinate `ContentVector` for a
+nonempty region. To inspect a document during detection, subscribe to
+the segments already scanned by the model.
+
+```go
+r, err := model.DetectPayloadWithContent(raw, secvec.ContentCompact,
+    func(offset int, p secvec.ContentProfile) {
+        scores, err := p.Vector.Scores()
+        if err == nil {
+            fmt.Println(offset, p.Bytes, p.Shape, scores[secvec.ContentSource])
+        }
+    })
+if err != nil {
+    return err
+}
+fmt.Println(r.Alert, r.Review, r.Incomplete)
+```
+
+`ContentCompact` projects existing counters and syntax matches.
+`ContentDetailed` collects additional script, word, punctuation,
+window and decoding statistics. Both modes use the same 63 classifier
+inputs. The independent heads can report overlapping genres. Their
+strengths depend on the training distribution and carry no permission
+to pass. A quoted path in prose and an assertion in code require
+additional structural checks before they can explain a lexical match.
+The legacy embedding, classifier and model formats remain unchanged.
+The [offline training tool](cmd/secvec-content-audit/fit.py) verifies
+input digests, partition boundaries and upstream exclusion records.
+
 ### Optional HTTP field scoring
 
 The independent HTTP classifier uses the first 120 dimensions of the request-only
@@ -578,6 +609,19 @@ model abstentions, releases and promotions. `ReviewFields` and `ReviewTrees`
 measure the extra work. `Regions` borrows the request and worker storage until
 reuse or close. Validate both queues on representative traffic before enforcement.
 
+For unresolved requests, `result.ReviewReasons()` returns a bit set.
+For example, coverage loss and a budget limit can describe the same
+request. Count that request once when estimating operator load. Check
+`Incomplete` on alerts as well. A missing or unsupported coding is
+reported separately from corrupt data in a supported stream.
+
+Call `w.SetContentMode(secvec.ContentCompact)` once per worker to retain
+profiles for selected fields. Use `w.RegionContent(i)` with indices from
+`result.Regions.Fields` before reusing the worker. The returned profile
+contains no input slices. `Scalar` means only a shape was available and
+`Mixed` means that a name and value shared a lane. Collecting profiles
+disables the User-Agent cache. `ContentOff` releases the profile buffers.
+
 `Attribution` records the source of an alert and the causal field when
 available. For offline selection audits, call
 `detector.DetectTraceInto(request, cfg, profile, &w, trace)` in place of
@@ -632,6 +676,10 @@ Compare coverage and cost by setting `-max-fields`, `-max-payload-bytes`,
 `-max-decode-bytes`, `-min-k` and `-max-k`. Only use `-content-decoded` for
 trusted, already decoded captures. Each line includes the settings and
 counts requests by `incomplete_reasons`. Those counts can overlap.
+`review_reasons` follows the same rule for final reviews. Measure
+projection cost with `-content-mode compact` or `-content-mode detailed`.
+Add `-content-scores` to classify every retained non-scalar region during
+the timed call. `scored_profiles` counts those evaluations.
 `payload_Mbit_per_second` measures the admitted field bytes and
 `complete_requests_per_second` excludes incomplete requests from the
 count while retaining their processing time.

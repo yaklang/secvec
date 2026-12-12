@@ -686,6 +686,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			case "transfer-encoding":
 				if screen != nil && (hasTE || !httpEqualFold(vBytes, "chunked")) {
 					pBatch.stats.mark(HTTPTransferCoding)
+					if len(vBytes) > 0 && !httpEqualFold(vBytes, "chunked") {
+						pBatch.stats.mark(HTTPUnsupportedCoding)
+					}
 				}
 				hasTE = true
 				if containsMIMEFoldASCII(vBytes, "chunked") {

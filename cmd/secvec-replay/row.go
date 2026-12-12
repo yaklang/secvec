@@ -66,23 +66,24 @@ type evidence struct {
 
 type httpRow struct {
 	record
-	Policy       secvec.HTTPContextFlags  `json:"policy_violation"`
-	Protocol     bool                     `json:"protocol_anomaly"`
-	Signals      secvec.HTTPContextFlags  `json:"signals"`
-	BaseAlert    bool                     `json:"base_alert"`
-	Fields       int                      `json:"fields"`
-	Omitted      int                      `json:"omitted"`
-	K            int                      `json:"k"`
-	RequestTrees int                      `json:"request_trees"`
-	ValueTrees   int                      `json:"value_trees"`
-	Scored       int                      `json:"scored_values"`
-	ReviewTrees  int                      `json:"review_trees"`
-	ReviewFields int                      `json:"review_fields"`
-	Outcome      secvec.HTTPReviewOutcome `json:"outcome"`
-	Resolution   secvec.HTTPResolution    `json:"resolution"`
-	Evidence     evidence                 `json:"evidence"`
-	Retained     []field                  `json:"retained"`
-	Candidates   *[]field                 `json:"candidates,omitempty"`
+	Policy        secvec.HTTPContextFlags  `json:"policy_violation"`
+	Protocol      bool                     `json:"protocol_anomaly"`
+	Signals       secvec.HTTPContextFlags  `json:"signals"`
+	BaseAlert     bool                     `json:"base_alert"`
+	Fields        int                      `json:"fields"`
+	Omitted       int                      `json:"omitted"`
+	K             int                      `json:"k"`
+	RequestTrees  int                      `json:"request_trees"`
+	ValueTrees    int                      `json:"value_trees"`
+	Scored        int                      `json:"scored_values"`
+	ReviewTrees   int                      `json:"review_trees"`
+	ReviewFields  int                      `json:"review_fields"`
+	Outcome       secvec.HTTPReviewOutcome `json:"outcome"`
+	ReviewReasons secvec.HTTPReviewReason  `json:"review_reasons,omitempty"`
+	Resolution    secvec.HTTPResolution    `json:"resolution"`
+	Evidence      evidence                 `json:"evidence"`
+	Retained      []field                  `json:"retained"`
+	Candidates    *[]field                 `json:"candidates,omitempty"`
 }
 
 type httpStream struct {
@@ -116,6 +117,7 @@ func (s *httpStream) row(f offline.Frame) error {
 	if len(f.Raw) == 0 {
 		out := httpRow{record: s.o.record(f), Retained: []field{}, Outcome: secvec.HTTPReviewProtected}
 		out.Incomplete, out.Review, out.Issues = true, true, uint32(secvec.HTTPInputMissing)
+		out.ReviewReasons = secvec.ReviewCoverageIncomplete | secvec.ReviewInputMissing
 		if s.o.all {
 			out.Candidates = &[]field{}
 		}
@@ -134,7 +136,8 @@ func (s *httpStream) row(f offline.Frame) error {
 		K: k, Fields: stats.InputFields, Omitted: stats.OmittedFields,
 		RequestTrees: r.RequestTrees, ValueTrees: r.ValueTrees, Scored: r.ScoredValues,
 		ReviewTrees: r.ReviewTrees, ReviewFields: r.ReviewFields, Outcome: r.Outcome, Resolution: r.Resolution,
-		Evidence: evidence{r.Attribution.Source, r.Attribution.Index, r.Attribution.Location, e.Kind, uint8(e.Track)},
+		ReviewReasons: r.ReviewReasons(),
+		Evidence:      evidence{r.Attribution.Source, r.Attribution.Index, r.Attribution.Location, e.Kind, uint8(e.Track)},
 	}
 	issues := r.Regions.CoverageIssues()
 	out.Issues = uint32(issues)

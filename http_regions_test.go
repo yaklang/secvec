@@ -214,12 +214,21 @@ func TestHTTPRegionsCoverageAndErrors(t *testing.T) {
 func TestHTTPRegionsRefocusOptIn(t *testing.T) {
 	var w HTTPRegionWorkspace
 	defer w.Close()
+	if err := w.SetContentMode(ContentDetailed); err != nil {
+		t.Fatal(err)
+	}
+	var full ContentProfile
 	raw := []byte("GET /?q=" + strings.Repeat("a", 400) + "%3Cscript%3Ealert(1)%3C%2Fscript%3E" + strings.Repeat("b", 100) + " HTTP/1.1\r\n\r\n")
 	for _, opt := range []bool{false, true, false} {
 		got := selectRegions(t, raw, HTTPRegionConfig{Refocus: opt}, &w)
 		if len(got.Fields) != 1 || got.Stats.BatchedFields != 1 || got.Stats.PayloadBatches != 1 || got.Stats.ScalarFields != 0 || (got.Refocused == 1) != opt {
 			t.Fatalf("refocus=%v: %d %+v", opt, got.Refocused, got.Stats)
 		}
+		profile, ok := w.RegionContent(0)
+		if !ok || profile.Bytes < 500 || full.Bytes != 0 && full != profile {
+			t.Fatal("profile was replaced with the focused window")
+		}
+		full = profile
 	}
 }
 

@@ -6,4 +6,6 @@ package secvec
 // the empty hook in serving builds.
 type httpFeatureAudit struct{}
 
+func (httpFeatureAudit) contentMin() int { return 0 }
+
 func (httpFeatureAudit) field(*HTTPRegionWorkspace, int, *PVec2x, *segmentSummary) {}

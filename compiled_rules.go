@@ -243,6 +243,7 @@ type payloadFlagIDs struct {
 }
 
 type payloadSlotIDs struct {
+	indentedAssert  ragel.SlotID
 	displayBalance  ragel.SlotID
 	jsModuleHdr     ragel.SlotID
 	jsIdioms        ragel.SlotID

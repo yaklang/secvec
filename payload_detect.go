@@ -53,6 +53,10 @@ type PayloadDetection struct {
 // repeated-run collapse, early exit or second localization pass. Chains
 // cannot span segment boundaries. Empty input is explicitly incomplete.
 func (m *Model) DetectPayload(raw []byte) (PayloadDetection, error) {
+	return m.detectPayload(raw, ContentOff, nil)
+}
+
+func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, ContentProfile)) (PayloadDetection, error) {
 	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
 		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
 		len(m.FeatureWeights) != m.effectiveDim() {
@@ -62,20 +66,32 @@ func (m *Model) DetectPayload(raw []byte) (PayloadDetection, error) {
 		return PayloadDetection{Incomplete: true, Review: true}, nil
 	}
 	s := newPayloadStream(raw)
+	if mode == ContentDetailed {
+		s.contentMinBytes = 1
+	}
 	defer s.close()
 	var doc payloadDocument
 	for s.next() {
+		if visit != nil {
+			visit(s.offset-len(s.bytes), describeContent(s.engine, s.ws.sc, summaryDecodeBytes, mode))
+		}
 		p := m.predictWithPayload(s.vector[:], s.bytes, false, true)
 		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)
 		if len(s.bytes) == len(raw) {
 			if err := result.checkContext(s.engine, s.ws.sc, &s.sum, &s.vector, s.pre); err != nil {
 				return doc.incomplete(), err
 			}
+			if result.Alert || result.Review {
+				if err := result.checkContent(&s); err != nil {
+					return doc.incomplete(), err
+				}
+			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
 			result.finalize(s.engine, &s.sum)
 			return result, nil
 		}
-		doc.add(s.engine, s.ws.sc, &s.sum, &result)
+		confirmed := s.documentWitness(&result)
+		doc.add(s.engine, s.ws.sc, &s.sum, &result, confirmed)
 		doc.bytes += len(s.bytes)
 	}
 	if s.err != nil {
@@ -87,17 +103,18 @@ func (m *Model) DetectPayload(raw []byte) (PayloadDetection, error) {
 // Training and inference use the very same dissection, context and
 // morphology. Each call to next invalidates the previous observation.
 type payloadStream struct {
-	engine     *payloadRulesEngine
-	ws         *embedWorkspace
-	raw, bytes []byte
-	spans      []SegmentSpan
-	info       segSplitInfo
-	ctx        ragel.ContextFlag
-	offset     int
-	sum        segmentSummary
-	pre        payloadCues
-	vector     PVec2x
-	err        error
+	engine          *payloadRulesEngine
+	ws              *embedWorkspace
+	raw, bytes      []byte
+	spans           []SegmentSpan
+	info            segSplitInfo
+	ctx             ragel.ContextFlag
+	offset          int
+	contentMinBytes int
+	sum             segmentSummary
+	pre             payloadCues
+	vector          PVec2x
+	err             error
 }
 
 func newPayloadStream(raw []byte) payloadStream {
@@ -143,7 +160,9 @@ func (s *payloadStream) next() bool {
 		s.ctx = 0
 	}
 	e, ws := s.engine, s.ws
-	next, err := e.prog.ScanStream(b, s.ctx, summaryStreamOptions(e, len(b)), ws.sc)
+	opts := summaryStreamOptions(e, len(b))
+	opts.ContentMinBytes = s.contentMinBytes
+	next, err := e.prog.ScanStream(b, s.ctx, opts, ws.sc)
 	if err != nil {
 		s.err = err
 		return false

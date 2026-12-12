@@ -123,6 +123,25 @@ var coverageNames = [...]struct {
 	{secvec.HTTPFieldDecodeLimit, "field_decode_limit"},
 	{secvec.HTTPSelectionLimit, "selection_limit"},
 	{secvec.HTTPMediaLimit, "media_limit"},
+	{secvec.HTTPUnsupportedCoding, "unsupported_coding"},
+}
+
+var reviewNames = [...]struct {
+	bit  secvec.HTTPReviewReason
+	name string
+}{
+	{secvec.ReviewCoverageIncomplete, "coverage_incomplete"},
+	{secvec.ReviewProtocolAmbiguous, "protocol_ambiguous"},
+	{secvec.ReviewBudgetExceeded, "budget_exceeded"},
+	{secvec.ReviewUnsupportedEncoding, "unsupported_encoding"},
+	{secvec.ReviewEvidenceConflict, "evidence_conflict"},
+	{secvec.ReviewFieldSelectionLoss, "field_selection_loss"},
+	{secvec.ReviewUnknownContent, "unknown_content"},
+	{secvec.ReviewBusinessMismatch, "business_mismatch"},
+	{secvec.ReviewModelUncertain, "model_uncertain"},
+	{secvec.ReviewCredentialIntegrity, "credential_integrity"},
+	{secvec.ReviewEncodingAnomaly, "encoding_anomaly"},
+	{secvec.ReviewInputMissing, "input_missing"},
 }
 
 type settings struct {
@@ -140,6 +159,8 @@ type settings struct {
 	MinK           int     `json:"min_k"`
 	MaxK           int     `json:"max_k"`
 	AgentEntries   int     `json:"user_agent_cache_entries"`
+	Content        string  `json:"content_mode"`
+	Scores         bool    `json:"content_scores"`
 }
 
 type report struct {
@@ -162,6 +183,9 @@ type report struct {
 	ByK                  distribution `json:"latency_by_k"`
 	BySize               distribution `json:"latency_by_bytes"`
 	coverage             [len(coverageNames)]int
+	reviews              [len(reviewNames)]int
+	ReviewReasons        map[string]int `json:"review_reasons"`
+	ScoredProfiles       int            `json:"scored_profiles"`
 	Settings             settings       `json:"settings"`
 	Reasons              map[string]int `json:"incomplete_reasons"`
 	CompleteQPS          float64        `json:"complete_requests_per_second"`
@@ -195,6 +219,12 @@ func (r *report) finish(ns []int64, dt time.Duration) {
 	r.Requests = len(ns)
 	r.Seconds = dt.Seconds()
 	r.Reasons = make(map[string]int)
+	r.ReviewReasons = make(map[string]int)
+	for i, count := range r.reviews {
+		if count > 0 {
+			r.ReviewReasons[reviewNames[i].name] = count
+		}
+	}
 	for i, count := range r.coverage {
 		if count > 0 {
 			r.Reasons[coverageNames[i].name] = count
@@ -218,6 +248,26 @@ type options struct {
 	loadNs, initNs int64
 	rows           io.Writer
 	agentEntries   int
+	content        string
+	scores         bool
+}
+
+func scoreProfiles(w *secvec.HTTPRegionWorkspace, r *secvec.HTTPDetection) (int, error) {
+	n := 0
+	for i := range r.Regions.Fields {
+		p, ok := w.RegionContent(i)
+		if !ok {
+			return 0, errors.New("missing retained content")
+		}
+		if p.Scalar {
+			continue
+		}
+		if _, err := p.Vector.Scores(); err != nil {
+			return 0, err
+		}
+		n++
+	}
+	return n, nil
 }
 
 func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o options) error {
@@ -240,10 +290,31 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 	}
 	var w secvec.HTTPRegionWorkspace
 	defer w.Close()
+	var mode secvec.ContentMode
+	switch o.content {
+	case "", "off":
+		o.content = "off"
+	case "compact":
+		mode = secvec.ContentCompact
+	case "detailed":
+		mode = secvec.ContentDetailed
+	default:
+		return errors.New("invalid content mode")
+	}
+	if mode == secvec.ContentOff && o.scores || mode != secvec.ContentOff && o.agentEntries != 0 {
+		return errors.New("content scores require content observations and observations disable the agent cache")
+	}
+	if err := w.SetContentMode(mode); err != nil {
+		return err
+	}
 	warmN := min(512, len(data))
 	warm := time.Now()
 	for i := 0; i < warmN; i++ {
-		if _, err := d.DetectInto(data[i].Request, cfg, nil, &w); err != nil {
+		result, err := d.DetectInto(data[i].Request, cfg, nil, &w)
+		if err == nil && o.scores {
+			_, err = scoreProfiles(&w, &result)
+		}
+		if err != nil {
 			return fmt.Errorf("warmup record %d: %w", i+1, err)
 		}
 	}
@@ -270,6 +341,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes,
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
 				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries,
+				Content: o.content, Scores: o.scores,
 			},
 		}
 		var a, b runtime.MemStats
@@ -280,6 +352,11 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		for i, ex := range data {
 			t := time.Now()
 			result, err := d.DetectInto(ex.Request, cfg, nil, &w)
+			if err == nil && o.scores {
+				var n int
+				n, err = scoreProfiles(&w, &result)
+				r.ScoredProfiles += n
+			}
 			ns[i] = time.Since(t).Nanoseconds()
 			if err != nil {
 				return fmt.Errorf("record %d: %w", i+1, err)
@@ -321,6 +398,12 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				c.Alert++
 			case result.Review:
 				c.Review++
+				why := result.ReviewReasons()
+				for k, reason := range reviewNames {
+					if why&reason.bit != 0 {
+						r.reviews[k]++
+					}
+				}
 			default:
 				c.Pass++
 			}
@@ -390,6 +473,8 @@ func main() {
 	maxBytes := flag.Int("max-request-bytes", maxRequest, "maximum bytes in a single request")
 	rows := flag.String("rows", "", "new per-record JSONL output file, written outside timing")
 	agents := flag.Int("user-agent-cache", 0, "worker-local neutral User-Agent entries (0 disables, max 4096)")
+	content := flag.String("content-mode", "off", "collect content profiles: off, compact, detailed")
+	scores := flag.Bool("content-scores", false, "include class scores for every retained non-scalar profile")
 	start := time.Now()
 	cfg, err := secvec.DefaultHTTPScreenConfig()
 	initNs := time.Since(start).Nanoseconds()
@@ -409,7 +494,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents})
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, content: *content, scores: *scores})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

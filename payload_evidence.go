@@ -1,0 +1,126 @@
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// A segment can contain several records. Genre attenuation is appropriate
+// for a reference in an article, but can also hide an independent piece
+// of evidence in a different record. Consult only bounded offsets already
+// found by the scanner. Never search the winning segment a second time.
+type payloadSpan struct {
+	id       ragel.ChainID
+	from, to int
+}
+
+func unfencedSpan(sc *ragel.Scratch, tr ragel.TrackKind, id ragel.ChainID) (payloadSpan, bool) {
+	if sc.TrackUnfencedHits(tr, id) == 0 {
+		return payloadSpan{}, false
+	}
+	a, b := sc.TrackUnfencedSpan(tr, id)
+	n := sc.Stats.BytesTotal
+	if tr == ragel.TrackDecoded {
+		n = sc.Stats.NormLen
+	}
+	return payloadSpan{id, int(a), int(b)}, a >= 0 && b > a && int(b) <= n
+}
+
+func (a payloadSpan) joins(b payloadSpan, gap int) bool {
+	return max(a.from, b.from)-min(a.to, b.to) <= gap
+}
+
+// Link the target to a relative prefix in the same track. The most
+// recent traversal hit in a long segment may belong to another record.
+func (s *payloadStream) relativeTarget(tr ragel.TrackKind, file payloadSpan) bool {
+	b := s.bytes
+	if tr == ragel.TrackDecoded {
+		b = s.ws.sc.NormBytes()
+	}
+	if b[file.from] == '/' || b[file.from] == '\\' {
+		file.from++
+	}
+	j := file.from
+	return j >= 3 && b[j-3] == '.' && b[j-2] == '.' && (b[j-1] == '/' || b[j-1] == '\\')
+}
+
+// A decoded timer alone can be a programming example. The function
+// name must have changed during decoding. Require either an overlapping
+// statement or a newly active call bound to an expression, in addition
+// to independent SQL syntax on the decoded track.
+func (s *payloadStream) encodedTimer() (payloadSpan, bool) {
+	const dec = ragel.TrackDecoded
+	sc, f, id := s.ws.sc, &s.engine.flags, &s.engine.ids
+	if !sc.Stats.HasDecoded || sc.Stats.URLEncBytes == 0 || !sc.TrackHasFlag(dec, f.hardSQLCore) || !sc.TrackHasFlag(dec, f.doubleDash) {
+		return payloadSpan{}, false
+	}
+	call, ok := unfencedSpan(sc, dec, id.sqlTimeDirect)
+	if !ok {
+		return payloadSpan{}, false
+	}
+	a, b := sc.NormRawRange(call.from, call.to)
+	if b-a <= call.to-call.from {
+		return payloadSpan{}, false
+	}
+	statement, stacked := unfencedSpan(sc, dec, id.sqlStackedDML)
+	if stacked && statement.joins(call, 0) && sc.TrackHasFlag(dec, f.sqlDDLOrWaitfor) {
+		return call, true
+	}
+	return call, call.from > 0 && sc.NormBytes()[call.from-1] == '=' && !sc.TrackHasFlag(dec, f.dotSleep) &&
+		sc.TrackUnfencedHits(ragel.TrackRaw, id.sqlTimeDirect) == 0
+}
+
+// Keep the public classifier and embedding untouched. Only the independent
+// content detector can change the evidence after it has scored a segment.
+func (s *payloadStream) documentWitness(r *PayloadDetection) bool {
+	m, e, sc := &s.sum, s.engine, s.ws.sc
+	if m.inCodeFence || r.Prediction.AllowlistVetoed {
+		return false
+	}
+	id, f := &e.ids, &e.flags
+	var witness payloadSpan
+	tr := ragel.TrackRaw
+	strong := false
+	if m.needleFromDecoded {
+		tr = ragel.TrackDecoded
+	}
+	if m.dominantChainID == int(id.pathDotDotMulti) && m.unfencedAtkScore >= .8 &&
+		(sc.TrackHasFlag(tr, f.highRiskFile) || sc.TrackHasFlag(tr, f.maskedSystemPath)) {
+		// A sensitive filename is more specific than a repeated
+		// relative separator. Never expand the evidence to cover both.
+		if file, ok := unfencedSpan(sc, tr, id.pathSensitiveFile); ok && s.relativeTarget(tr, file) {
+			witness = file
+		}
+	}
+	if call, ok := s.encodedTimer(); ok && (m.unfencedAtkScore < .8 || payloadChainClass(id, m.dominantChainID) == ClassSQLi) {
+		witness, tr, strong = call, ragel.TrackDecoded, true
+	}
+	if r.Alert && r.Prediction.Label == ClassXSS && !strong && m.unfencedAtkScore < .8 {
+		event, eok := unfencedSpan(sc, tr, id.xssEventAttr)
+		call, cok := unfencedSpan(sc, tr, id.xssDirectCall)
+		if eok && cok && event.joins(call, 16) && m.dominantChainID == int(id.xssDangerTagSink) {
+			witness = event
+			witness.from = min(event.from, call.from)
+			witness.to = max(event.to, call.to)
+			strong = true
+		}
+	}
+	if witness.to <= witness.from {
+		return false
+	}
+	if tr == ragel.TrackDecoded {
+		witness.from, witness.to = sc.NormRawRange(witness.from, witness.to)
+	}
+	if witness.from < 0 || witness.to <= witness.from || witness.to > len(s.bytes) {
+		return false
+	}
+	m.dominantChainID = int(witness.id)
+	m.needleRelFrom, m.needleRelTo = int32(witness.from), int32(witness.to)
+	m.needleFromDecoded = tr == ragel.TrackDecoded
+	if strong {
+		m.unfencedAtkScore = 1
+	}
+	ev := &r.Evidence
+	ev.ByteStart = m.span.Start + witness.from
+	ev.ByteEnd = m.span.Start + witness.to
+	ev.Localized, ev.Decoded = true, m.needleFromDecoded
+	ev.DominantChain = e.prog.ChainName(witness.id)
+	return strong
+}

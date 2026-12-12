@@ -69,7 +69,10 @@ def matrix(path, stage, info):
 
 def load(path):
     meta = json.loads((path / "manifest.json").read_bytes())
-    if meta["version"] != 1 or set(meta["stages"]) - MODELS.keys() - {"index"}:
+    if meta["version"] != 1 or set(meta["stages"]) - MODELS.keys() - {
+        "index",
+        "content",
+    }:
         raise ValueError("unknown audit schema")
     a = {k: matrix(path, k, v) for k, v in meta["stages"].items()}
     doc = a["index"]
@@ -276,6 +279,9 @@ def report(path, assets, limit, repeats, seed):
     doc = a["index"]
     for k, r in a.items():
         if k == "index":
+            continue
+        if k == "content":
+            out["stages"][k] = activation(r, list(range(r["x"].shape[1])))
             continue
         rng = np.random.default_rng(seed)
         dims = FOCUS.copy()

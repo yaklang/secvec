@@ -77,6 +77,7 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
 	audit                         httpFeatureAudit
+	content                       httpContentSlots
 	agents                        *userAgentCache
 	identifiers                   identifierSelection
 	frame                         httpFlowScratch
@@ -162,6 +163,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.prefixes = w.prefixes[:0]
 	w.windows = w.windows[:0]
 	w.values.slots = w.values.slots[:0]
+	w.content.values = w.content.values[:0]
+	w.content.names = w.content.names[:0]
 	w.values.out = w.values.out[:0]
 	w.collectGlobal, w.collectWindows = global, windows
 	if global {
@@ -308,6 +311,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 	b := &w.frame.batch
 	e := w.engine
 	opts := ragel.StreamOptions{
+		ContentMinBytes:    w.audit.contentMin(),
 		EnableSyntaxWindow: w.collectWindows,
 		EnableInlineDecode: true, MaxDecodeBytes: w.decodeLimit(), EnableBase64Peek: true,
 		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true,
@@ -315,13 +319,16 @@ func (w *HTTPRegionWorkspace) scan() error {
 		SkipSubMachines: (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog),
 	}
 	// The shared budget was applied during framing, before growing storage.
+	if w.content.mode == ContentDetailed {
+		opts.ContentMinBytes = 1
+	}
 	if err := w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
 		return err
 	}
 	cache := w.agents
 	if cache != nil {
 		cache.index = -1
-		if !w.context.screen || !w.values.filtering || !w.collectWindows || w.refocus {
+		if w.content.mode != ContentOff || !w.context.screen || !w.values.filtering || !w.collectWindows || w.refocus {
 			cache = nil
 		}
 	}
@@ -401,6 +408,11 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 	var summary segmentSummary
 	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
+	if w.refocus && w.content.mode != ContentOff {
+		// Legacy Refocus can overwrite the lane with a window. Observers
+		// requested a profile for the entire original region.
+		w.content.beforeRefocus = describeContent(w.engine, sc, w.decodeLimit(), w.content.mode)
+	}
 	v := evaluatePreScannedSegmentVector(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary)
 	if w.refocus && sc.Stats.BytesTotal < len(raw) {
 		w.refocused++
@@ -464,13 +476,18 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	loc := locationIndex(f.loc)
 	w.peak[loc] = max(w.peak[loc], score)
 	if w.views.fields[index].identifier {
-		w.identifiers.offer(index, score, v, window)
+		if slot := w.identifiers.offer(index, score, v, window); slot >= 0 && w.content.mode != ContentOff {
+			w.retainContent(slot, index, v, st)
+		}
 		return
 	}
 	if w.context.active {
 		w.context.field(f, &w.views.fields[index], v, score, st)
 	}
 	if slot, ok := w.top.Offer(index, score); ok {
+		if w.content.mode != ContentOff {
+			w.retainContent(slot, index, v, st)
+		}
 		if slot == len(w.prefixes) {
 			w.prefixes = append(w.prefixes, [88]float32{})
 		}
@@ -507,14 +524,16 @@ func (s *identifierSelection) reset(c ragel.RegionSelection) {
 	s.fields = s.fields[:0]
 }
 
-func (s *identifierSelection) offer(i int, score float32, v *PVec2x, window ragel.SyntaxWindow) {
+func (s *identifierSelection) offer(i int, score float32, v *PVec2x, window ragel.SyntaxWindow) int {
 	if slot, ok := s.top.Offer(i, score); ok {
 		if slot == len(s.fields) {
 			s.fields = append(s.fields, identifierSlot{})
 		}
 		copy(s.fields[slot].prefix[:], v[:88])
 		s.fields[slot].window = window
+		return slot
 	}
+	return -1
 }
 
 func (s *identifierSelection) finish(n, limit int, discarded *int, highest *float32) []ragel.RegionRank {

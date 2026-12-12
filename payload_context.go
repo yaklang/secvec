@@ -21,6 +21,11 @@ var payloadContextModel = sync.OnceValues(func() (*httpForest, error) {
 
 func (m *docContextModule) contextPrefixes(b *ragel.Builder) {
 	m.sourceExcerpts(b)
+	// A bare execution match may be an ordinary assertion in source.
+	// Count each one separately. This never changes the execution chain.
+	s := b.Slot("indented_assert")
+	m.spec.slots.indentedAssert = s
+	b.RuleCount(s, 1, b.GuardPrevInSet(ragel.BuildByteSetMask(" \t"), b.LitI("assert(")))
 	f := &m.spec.flags
 	f.qualifiedLabel = b.Flag("qualified_label")
 	id := b.RegisterTrackState("qualified_label", false, func() ragel.TrackState {

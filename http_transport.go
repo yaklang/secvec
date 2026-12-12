@@ -199,7 +199,7 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 	case httpEqualFold(coding, "deflate"):
 		result = readHTTPDeflate(raw, opts.decodeBytes)
 	default:
-		pb.stats.mark(HTTPContentCoding)
+		pb.stats.mark(HTTPContentCoding | HTTPUnsupportedCoding)
 		return raw, false
 	}
 	if result.issue != 0 {

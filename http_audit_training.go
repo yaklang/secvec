@@ -41,6 +41,13 @@ type httpFeatureAudit struct {
 	sizes []int
 }
 
+func (a *httpFeatureAudit) contentMin() int {
+	if a.emit != nil {
+		return 1
+	}
+	return 0
+}
+
 func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *segmentSummary) {
 	if a.emit == nil || a.err != nil {
 		return
@@ -80,10 +87,16 @@ func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *se
 		}
 		x = contextInputs(v, st, m)
 	}
-	a.err = a.emit(HTTPFeatureObservation{
+	row := HTTPFeatureObservation{
 		Stage: "field", Field: i, Bytes: len(w.frame.batch.rawSlices[i]),
 		Location: uint8(locationIndex(w.frame.batch.slots[i].loc) + 1), Container: f.container, Flags: flags, Vector: x[:],
-	})
+	}
+	a.err = a.emit(row)
+	if a.err == nil && m != nil {
+		vec := projectContent(w.engine, w.embed.sc, w.decodeLimit())
+		row.Stage, row.Vector = "content", vec[:]
+		a.err = a.emit(row)
+	}
 }
 
 // WalkHTTPFeatures runs the production screening and review stages once.
@@ -172,10 +185,15 @@ func WalkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error) er
 		return errors.New("secvec: missing audit output")
 	}
 	s := newPayloadStream(raw)
+	s.contentMinBytes = 1
 	defer s.close()
 	for i := 0; s.next(); i++ {
 		x := contextInputs(&s.vector, &s.ws.sc.Stats, &s.sum)
 		if err := emit(HTTPFeatureObservation{Stage: "payload", Field: i, Bytes: len(s.bytes), Vector: x[:]}); err != nil {
+			return err
+		}
+		v := projectContent(s.engine, s.ws.sc, summaryDecodeBytes)
+		if err := emit(HTTPFeatureObservation{Stage: "content", Field: i, Bytes: len(s.bytes), Vector: v[:]}); err != nil {
 			return err
 		}
 	}

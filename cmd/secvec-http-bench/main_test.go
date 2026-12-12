@@ -59,6 +59,39 @@ func TestAgentCacheCountsPerRun(t *testing.T) {
 	}
 }
 
+func TestContentCostsAndReviewReasons(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []row{
+		{0, []byte("GET /docs?q=the%20news%20today HTTP/1.1\r\nHost: example.test\r\n\r\n"), "benign"},
+		{1, []byte("POST /text HTTP/1.1\r\nContent-Encoding: unsupported\r\nContent-Length: 4\r\n\r\ndata"), "benign"},
+	}
+	for _, o := range []options{{scores: true}, {content: "invalid"}, {content: "compact", agentEntries: 4}} {
+		if err := measure(data, 1, cfg, &bytes.Buffer{}, o); err == nil {
+			t.Fatal("accepted incompatible settings")
+		}
+	}
+	var n int
+	for _, mode := range []string{"compact", "detailed"} {
+		var buf bytes.Buffer
+		if err := measure(data, 1, cfg, &buf, options{scores: true, content: mode}); err != nil {
+			t.Fatal(err)
+		}
+		var r report
+		if err := json.Unmarshal(buf.Bytes(), &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Settings.Content != mode || !r.Settings.Scores || r.ScoredProfiles == 0 || n != 0 && r.ScoredProfiles != n ||
+			r.ReviewReasons["unsupported_encoding"] != 1 || r.ReviewReasons["coverage_incomplete"] != 1 ||
+			r.Verdicts["benign"].Review != 1 {
+			t.Fatalf("incorrect profile or review accounting: %+v", r)
+		}
+		n = r.ScoredProfiles
+	}
+}
+
 func TestReadAndMeasure(t *testing.T) {
 	cfg, err := secvec.DefaultHTTPScreenConfig()
 	if err != nil {

@@ -41,6 +41,10 @@ func TestHTTPAuditServingParity(t *testing.T) {
 				seen[a.Field] = slices.Clone(a.Vector[:88])
 			case "multi":
 				multi++
+			case "content":
+				if len(a.Vector) != len(ContentVector{}) || seen[a.Field] == nil {
+					t.Fatal("content without a field")
+				}
 			case "selected", "review", "value":
 				if !slices.Equal(a.Vector[:88], seen[a.Field]) {
 					t.Fatal("prefix changed after top K")
