@@ -89,7 +89,8 @@ type HTTPRegionWorkspace struct {
 	refocus                       bool
 	refocused                     int
 	groupPeak                     int
-	smallGroups, largeGroups      map[httpGroup]httpGroupStats
+	smallGroups, mediumGroups     map[httpGroup]httpGroupStats
+	largeGroups                   map[httpGroup]httpGroupStats
 	budget                        httpRegionBudget
 	views                         httpParamViews
 	totals                        httpFieldTotals
@@ -199,22 +200,30 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.trace != nil {
 		w.initTrace(n)
 	}
-	// Reuse one separate map for large structured requests within the
-	// screening preset. Otherwise alternating small and large requests
-	// repeatedly discard and rebuild the large table. The release path
-	// clears the active map before any borrowed input can escape.
-	if w.context.screen && n > 1024 && n <= 4096 {
+	// Clearing a nonempty map also touches its unused buckets. Isolate
+	// the typical few-field request from the high-water mark of a form
+	// or a large document. releaseInput clears the active table.
+	if w.groupPeak > 4096 && n < w.groupPeak/8 {
+		w.largeGroups = nil
+		w.groupPeak = 0
+	}
+	switch {
+	case n <= 32:
+		if w.smallGroups == nil {
+			w.smallGroups = make(map[httpGroup]httpGroupStats, n)
+		}
+		w.views.groups = w.smallGroups
+	case n <= 1024:
+		if w.mediumGroups == nil {
+			w.mediumGroups = make(map[httpGroup]httpGroupStats, n)
+		}
+		w.views.groups = w.mediumGroups
+	default:
 		if w.largeGroups == nil {
 			w.largeGroups = make(map[httpGroup]httpGroupStats, n)
 		}
-		w.views.groups = w.largeGroups
-	} else {
-		if w.smallGroups == nil || (w.groupPeak > 1024 && n < w.groupPeak/8) {
-			w.groupPeak = n
-			w.smallGroups = make(map[httpGroup]httpGroupStats, n)
-		}
 		w.groupPeak = max(w.groupPeak, n)
-		w.views.groups = w.smallGroups
+		w.views.groups = w.largeGroups
 	}
 	if err := w.scan(); err != nil {
 		return HTTPRegionReport{}, err

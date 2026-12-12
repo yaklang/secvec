@@ -253,6 +253,7 @@ func TestScreenGroupStorageAlternatingRequests(t *testing.T) {
 		return []byte("GET /items?" + strings.Repeat("id=123&", n) + "q=one HTTP/1.1\r\nHost: store.example\r\n\r\n")
 	}
 	small := query(1)
+	medium := query(130)
 	for _, n := range []int{1400, 4200, 1400} {
 		a, err := f.ScreenInto(query(n), cfg, nil, w)
 		if err != nil || a.Incomplete != (n > cfg.Limits.MaxRegions) || a.Incomplete && !a.Review && !a.Alert {
@@ -261,8 +262,12 @@ func TestScreenGroupStorageAlternatingRequests(t *testing.T) {
 		if w.largeGroups == nil || len(w.largeGroups) != 0 {
 			t.Fatal("large request storage retained input")
 		}
+		m, err := f.ScreenInto(medium, cfg, nil, w)
+		if err != nil || m.Incomplete || w.mediumGroups == nil || len(w.mediumGroups) != 0 || len(w.largeGroups) != 0 {
+			t.Fatal("stale state in medium request", err)
+		}
 		b, err := f.FilterInto(small, cfg, nil, w)
-		if err != nil || b.Incomplete || b.Review || b.Alert || w.smallGroups == nil || len(w.smallGroups) != 0 || len(w.largeGroups) != 0 {
+		if err != nil || b.Incomplete || b.Review || b.Alert || w.smallGroups == nil || len(w.smallGroups) != 0 || len(w.mediumGroups) != 0 || len(w.largeGroups) != 0 {
 			t.Fatal("stale state in legacy request", err)
 		}
 	}
