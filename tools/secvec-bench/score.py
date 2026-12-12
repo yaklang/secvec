@@ -154,7 +154,9 @@ def attach(records, sidecar):
 
 def dataset(args):
     if args.corpus:
-        m = manifest(args.corpus)
+        # Read the split and enforce the blind freeze before opening
+        # the data files. Verify the full manifest before returning.
+        m = load(f"{args.corpus}.manifest.json")
         desc = {
             "version": m["version"],
             "input_type": m["input_type"],
@@ -165,6 +167,10 @@ def dataset(args):
         }
         data = rows(args.corpus)
     else:
+        # Published inputs carry their own split and provenance. Legacy
+        # framing would silently call them development data.
+        if any(p.with_suffix(".manifest.json").exists() for p in (args.framed, args.framed.resolve())):
+            raise ValueError("use --corpus for manifest-backed inputs")
         if not args.dataset or not args.positive_label:
             raise ValueError("legacy input requires --dataset and --positive-label")
         if args.benchmark == "B09" and args.positive_label == "attack" and not args.labels:
@@ -179,6 +185,8 @@ def dataset(args):
         }
         data = legacy(args)
     if args.labels:
+        if desc["split"] != "development":
+            raise ValueError("audit labels require development data")
         desc["labels_sha256"] = file_sha(args.labels)
         extras = Path(str(args.labels) + ".manifest.json")
         if extras.exists():
@@ -212,6 +220,8 @@ def dataset(args):
         ):
             raise ValueError("unfrozen previous revision or settings")
         desc["freeze_sha256"] = file_sha(args.freeze)
+    if args.corpus and manifest(args.corpus) != m:
+        raise ValueError("corpus manifest changed")
     return desc, data
 
 

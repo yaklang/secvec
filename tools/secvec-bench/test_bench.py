@@ -269,12 +269,14 @@ class Metrics(Data):
 
     def test_csic_raw_positive_does_not_imply_attack(self):
         p = self.make("legacy", [(b"record", "attack")])
+        legacy = self.dir / "unversioned.bin"
+        legacy.write_bytes(FRAME.pack(0, 1, 6) + b"record")
         run = self.results(p, [{"alert": True}])
         args = options().parse_args(
             [
                 "B09",
                 "--framed",
-                str(p.with_suffix(".bin")),
+                str(legacy),
                 "--dataset",
                 "csic.dev",
                 "--positive-label",
@@ -290,6 +292,10 @@ class Metrics(Data):
         self.assertEqual(m["raw_positive_projection"]["alert_rate"]["n"], 1)
         args.positive_label = "attack"
         with self.assertRaisesRegex(ValueError, "mixed CSIC"):
+            evaluate(args)
+        args.positive_label = "ambiguous"
+        args.framed = p.with_suffix(".bin")
+        with self.assertRaisesRegex(ValueError, "--corpus"):
             evaluate(args)
 
     def test_protocol_expectations(self):

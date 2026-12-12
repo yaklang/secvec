@@ -689,6 +689,14 @@ Pair two revisions with `--previous`, `--previous-revision` and `--diff`
 on the same ordered frames. Use `performance.py` for B11. Blind scoring
 requires the frozen revision, settings and corpus manifest.
 
+Use `adjudicate.py sample` for stratified, private review of development
+data. Give independent reviewers only the packet. It contains original
+bytes in base64, omits predictions and labels, and must stay inside the
+authorized environment. `adjudicate.py merge` combines two complete
+ballots into a new `--labels` sidecar for `score.py`. Disagreements remain
+ambiguous. Preserve the original scores and report the reviewed subset
+separately. The command's `--help` describes ballot fields and evidence.
+
 ### Extending, Clustering & Reproducing
 
 ```bash
