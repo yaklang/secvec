@@ -126,7 +126,46 @@ func TestScreenJSONStackBound(t *testing.T) {
 	screenBody(t, cfg, w, h, []byte(deep), HTTPJSONFraming)
 }
 
+func TestJSONLetterProjection(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	const text = `Le caf\u00e9 pr\u00e9f\u00e9r\u00e9 de Ren\u00e9`
+	const hdr = "Host: library.example\r\nAccept: application/json\r\nUser-Agent: Browser\r\nContent-Type: application/json\r\n"
+	check := func(body string) HTTPDetection {
+		return screenBody(t, cfg, w, hdr, []byte(body), 0)
+	}
+	good := `{"title":"` + text + `"}`
+	r := check(good)
+	if r.Alert || r.Review || r.Resolution != HTTPResolvedMetadata {
+		t.Fatalf("not resolved: alert=%t review=%t res=%d", r.Alert, r.Review, r.Resolution)
+	}
+	if len(r.Regions.Fields) == 0 || r.Regions.Fields[0].Name != "title" || r.Regions.Fields[0].Vector[Dim2xEvasionPackerObfusc] != .92 {
+		t.Fatal("raw escape evidence lost")
+	}
+	for _, suffix := range []string{`\u003c`, `\u0022`, `\u010d`, `\n`, `\\`, `\u0000`, `<x>`, `" ,"x":"\u00e9`} {
+		r := check(`{"title":"` + text + suffix + `"}`)
+		if r.Resolution != 0 {
+			t.Errorf("resolved mixed escape %q", suffix)
+		}
+	}
+	for _, body := range []string{
+		`{"title":"` + text + `","title":"a.oastify.com"}`,
+		`{"title":"a.oastify.com","title":"` + text + `"}`,
+	} {
+		r := check(body)
+		if !r.Alert || r.Evidence.Kind != HTTPBehaviorCallback || r.Resolution != 0 {
+			t.Fatal("lost independent evidence", r.Evidence)
+		}
+	}
+	if r := check(`{"token":"` + text + `"}`); r.Resolution != 0 {
+		t.Fatal("unrelated role")
+	}
+	if r := check(good); r.Resolution != HTTPResolvedMetadata {
+		t.Fatal("leaked anomaly into next request")
+	}
+}
+
 func FuzzScreenJSONFraming(f *testing.F) {
+	f.Add([]byte(`{"title":"Le caf\u00e9 pr\u00e9f\u00e9r\u00e9 de Ren\u00e9"}`))
 	f.Add([]byte(strings.Repeat("[", 128) + "0" + strings.Repeat("]", 128)))
 	f.Add([]byte(strings.Repeat("[", 129) + "0" + strings.Repeat("]", 129)))
 	for _, s := range []string{"[1,2]", "[1,e]", "{}x", "true", "[null]", "{\"\":2.5e-4,\"x\":[{\"y\":\"\\u0020\"}]}", "\"\\n\"", "{}{}", "{\"x\":[1,]}", "00"} {

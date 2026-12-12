@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -15,8 +16,9 @@ const (
 // Validate tokens as they are extracted. Parent containers are tracked
 // by the leaf scanner, so no parse tree or second validation pass is needed.
 type jsonGrammar struct {
-	state byte
-	bad   bool
+	state         byte
+	bad           bool
+	letterEscapes int
 }
 
 // Zero means the first value. Other states identify the last token,
@@ -65,6 +67,7 @@ func (g *jsonGrammar) close(c byte) {
 // A bad escape is reported without discarding later, independent fields.
 func (g *jsonGrammar) readString(b []byte, i int) ([]byte, int) {
 	start := i + 1
+	g.letterEscapes = 0
 	for i = start; i < len(b); {
 		c := b[i]
 		switch {
@@ -77,15 +80,31 @@ func (g *jsonGrammar) readString(b []byte, i int) ([]byte, int) {
 			}
 			switch b[i] {
 			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				g.letterEscapes = -1
 				i++
 			case 'u':
 				i++
+				var value rune
 				for j := 0; j < 4; j++ {
-					if i == len(b) || unhex(b[i]) < 0 {
+					if i == len(b) {
 						g.bad = true
 						break
 					}
+					d := unhex(b[i])
+					if d < 0 {
+						g.bad = true
+						break
+					}
+					value = value<<4 | rune(d)
 					i++
+				}
+				// A single-byte low projection of a Unicode letter can
+				// look like invalid UTF-8. Never mark ASCII escapes,
+				// surrogate halves or low bytes that introduce syntax.
+				if g.letterEscapes >= 0 && byte(value) >= 0x80 && unicode.IsLetter(value) {
+					g.letterEscapes++
+				} else {
+					g.letterEscapes = -1
 				}
 			default:
 				g.bad = true

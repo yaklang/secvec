@@ -125,6 +125,30 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 }
 
 var bidiSyntax = ragel.BuildByteSetMask(".%:=<>\x60()\\$|{};#?&")
+var foldedLetterSyntax = ragel.BuildByteSetMask("/\\%:=\"'<>\x60$|{}[];#&@")
+
+// The low-byte decoder deliberately treats U+010A and U+010D as LF and
+// CR. Its canonical track still participates in each detector. Avoid an
+// additional encoding signal only for a complete textual value when every
+// control has that exact origin. Require letter neighbours and forbid CRLF,
+// other controls, header, path and assignment syntax.
+func foldedLetters(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	n := st.LatinFoldHits
+	if n < 2 || n != st.EvasionUnicodeHits || n != st.HexUniEsc || st.LatinInfixHits == 0 ||
+		m.component != httpValueOnly || m.risk != 0 || m.identifier || m.truncated || m.broken || m.conflict ||
+		!st.ValidUTF8 || !st.NormValidUTF8 || st.NullBytes != 0 || st.Ctrls != 0 || st.B64Len > 0 ||
+		st.QueryPlusDecoded || st.NestedLayers > 2 || st.CommentHits != 0 || st.HTMLEntCount != 0 ||
+		st.NormAlphas < 6 || st.NormSpaces-st.NormBlanks != n || st.BytesTotal-st.NormLen != 2*(st.URLEncBytes/3)+n {
+		return false
+	}
+	ctrl := st.NormByteMask[0] & 0xffffffff
+	if ctrl != 1<<'\r' && ctrl != 1<<'\n' || st.NormByteMask[1]>>63 != 0 ||
+		httpValueIntersects(st.NormByteMask, foldedLetterSyntax) {
+		return false
+	}
+	role, _ := fieldRole(&ParamSlot{Name: f.name, Location: f.loc}, m.shape, m.fit)
+	return role == HTTPRoleText && !isNavigationTarget(f.name)
+}
 
 // Use the decoder's final statistics while the Ragel lane is live. Legacy
 // single-byte text is common. Do not alert on a UTF-8 error alone.
@@ -182,6 +206,9 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 		return
 	}
 	if malformed || st.EvasionUnicodeHits >= 2 {
+		if c.screen && f.loc != LocPath && st.LatinFoldHits >= 2 && foldedLetters(f, meta, st) {
+			return
+		}
 		separator := mask[0]&(1<<'/') != 0 || mask[1]&(1<<('\\'-64)) != 0
 		compact := st.NormSpaces == 0 && mask[0]&((1<<'.')|(1<<'%')) != 0
 		// Embedded URLs may mix legacy encodings with UTF-8. Preserve

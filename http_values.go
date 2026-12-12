@@ -101,6 +101,7 @@ type HTTPValueReport struct {
 
 type httpValueScratch struct {
 	active, filtering, reviewing, blockPass bool
+	letterIndex                             int // one-based ordinal if the sole anomaly is a lossy JSON projection
 	slots                                   []httpValueSlot
 	out                                     []HTTPValueVector
 }

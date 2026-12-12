@@ -319,6 +319,38 @@ func TestScreenMixedDirectionText(t *testing.T) {
 	}
 }
 
+func TestScreenLatinLettersAndControlOrigins(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	const words = "Kočka čte večerní noviny"
+	request := func(k, s, tail string) []byte {
+		return []byte("GET /catalog?" + k + "=" + url.QueryEscape(s) + tail + " HTTP/1.1\r\nHost: library.example\r\n\r\n")
+	}
+	legacy, err := f.FilterInto(request("title", words, ""), cfg, nil, w)
+	if err != nil || legacy.Signals&HTTPUnusualEncoding == 0 {
+		t.Fatal("legacy projection changed", err, legacy.Signals)
+	}
+	for _, s := range []string{words, "Kočka čte večerní noviny.", "Kniha o kočkách a kočárech"} {
+		r, err := f.ScreenInto(request("title", s, ""), cfg, nil, w)
+		if err != nil || r.Alert || r.Review || r.Incomplete || r.Signals != 0 {
+			t.Errorf("title %q: %+v %t %t %v", s, r.Signals, r.Alert, r.Review, err)
+		}
+	}
+	for _, item := range []struct{ k, s string }{
+		{"url", words}, {"title", words + "\r"}, {"title", words + "\n"},
+		{"title", words + "Ċ"}, {"title", words + "/a"}, {"title", words + ": abc"},
+		{"title", "č.č."}, {"title", words + "\u200e2\u200f"},
+	} {
+		r, err := f.ScreenInto(request(item.k, item.s, ""), cfg, nil, w)
+		if err != nil || !r.Alert && !r.Review || r.Signals&(HTTPEncodedPath|HTTPUnusualEncoding) == 0 {
+			t.Errorf("lost control evidence %q: %d %v", item.s, r.Signals, err)
+		}
+	}
+	r, err := f.ScreenInto(request("title", words, "&id=%00"), cfg, nil, w)
+	if err != nil || !r.Alert || r.Signals&HTTPEncodedNUL == 0 {
+		t.Fatal("lost evidence on another field", r.Signals, err)
+	}
+}
+
 func TestScreenSQLPartialChain(t *testing.T) {
 	f, cfg, w := screenWorker(t)
 	request := func(v string) []byte {

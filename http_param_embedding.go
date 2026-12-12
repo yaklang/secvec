@@ -131,20 +131,20 @@ const (
 )
 
 type httpFieldMeta struct {
-	identifier, filename, formPlus        bool
-	component                             uint8
-	enclosing                             int
-	literal                               bool
-	scope                                 int
-	parent                                uint64
-	depth                                 int
-	container                             uint8
-	truncated, overflow, broken, conflict bool
-	noTrack, unstable, residual           bool
-	invalidEscapes, agreement             float32
-	layers, shape                         uint8
-	fit, risk                             float32
-	decision                              httpFieldDecision
+	identifier, filename, formPlus, escapedLetters bool
+	component                                      uint8
+	enclosing                                      int
+	literal                                        bool
+	scope                                          int
+	parent                                         uint64
+	depth                                          int
+	container                                      uint8
+	truncated, overflow, broken, conflict          bool
+	noTrack, unstable, residual                    bool
+	invalidEscapes, agreement                      float32
+	layers, shape                                  uint8
+	fit, risk                                      float32
+	decision                                       httpFieldDecision
 }
 
 type httpParamViews struct {

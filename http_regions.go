@@ -418,10 +418,17 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	meta.capture(sc)
 	// A low-rank field may never own a slot. Preserve anomalous bytes
 	// from every lane before top-K selection can discard their evidence.
-	if w.context.screen && !w.values.blockPass {
+	if w.context.screen && (!w.values.blockPass || w.values.letterIndex != 0) {
 		st := &sc.Stats
-		w.values.blockPass = st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
-			(st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0))
+		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
+			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
+			if !w.values.blockPass && meta.escapedLetters && !st.NormValidUTF8 {
+				w.values.letterIndex = i + 1
+			} else {
+				w.values.letterIndex = 0
+			}
+			w.values.blockPass = true
+		}
 	}
 	if len(raw) > w.decodeLimit() {
 		// The raw track still saw every byte. Decoded tracks are partial.

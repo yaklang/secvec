@@ -17,7 +17,7 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 			continue
 		}
 		proof := w.values.slots[rank.Slot].verified
-		if proof == 0 {
+		if proof == 0 || w.values.blockPass && (proof != HTTPResolvedMetadata || report.Fields[j].Index+1 != w.values.letterIndex) {
 			return 0
 		}
 		why |= proof
@@ -39,6 +39,9 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		return HTTPResolvedReportQuery
 	}
 	st := &sc.Stats
+	if m.escapedLetters && escapedLetterText(f, m, sc, e, v) {
+		return HTTPResolvedMetadata
+	}
 	if !simpleHTTPText(st) {
 		return 0
 	}
@@ -84,6 +87,27 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		return HTTPResolvedMetadata
 	}
 	return 0
+}
+
+var escapedTextSyntax = ragel.BuildByteSetMask("/%:=\"'<>\x60$|{}[];#&@")
+
+// Resolve the escape-count heuristic only. Actual packer chains, mixed
+// escapes, control bytes and independent cues remain protected. The JSON
+// parser already checked every escape while walking the string.
+func escapedLetterText(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+	st := &sc.Stats
+	if m.container != httpJSON || m.component != httpValueOnly || m.filename || st.BytesTotal != len(f.value) ||
+		st.BytesTotal > 4096 || st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 || !st.HasDecoded ||
+		st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0 || st.HexUniEsc < 5 ||
+		st.HexUniEsc != int(st.Freq['\\']) || st.NestedLayers > 1 || st.BytesTotal-st.NormLen != 5*st.HexUniEsc ||
+		st.URLEncBytes != 0 || st.HTMLEntCount != 0 || st.EvasionUnicodeHits != 0 || st.CommentHits != 0 ||
+		st.B64Len != 0 || st.NormAlphas < 6 || st.NormBlanks == 0 || httpValueIntersects(st.RawByteMask, escapedTextSyntax) ||
+		v[Dim2xEvasionPackerObfusc] != .92 || !singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) {
+		return false
+	}
+	role, _ := fieldRole(&ParamSlot{Name: f.name, Location: f.loc}, m.shape, m.fit)
+	return role == HTTPRoleText && !isNavigationTarget(f.name) &&
+		sc.TrackChainHits(ragel.TrackRaw, e.ids.packerObfusc) == 0 && sc.TrackChainHits(ragel.TrackDecoded, e.ids.packerObfusc) == 0
 }
 
 func httpVersionKey(k string) bool {

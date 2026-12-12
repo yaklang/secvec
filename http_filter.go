@@ -122,6 +122,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	c.active, c.profile, c.screen = true, profile, screen
 	w.values.active, w.values.filtering = true, true
 	w.values.reviewing, w.values.blockPass = review != nil, false
+	w.values.letterIndex = 0
 	defer func() {
 		c.reset()
 		w.values.active, w.values.filtering = false, false
@@ -185,7 +186,8 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	// All N candidates contribute to the required count. If the default
 	// confirmation would keep a field, a weak title or sibling cannot
 	// excuse it. Only an exact explanation for every cue can do so.
-	if screen && out.Alert && !out.Incomplete && !c.conflict && !w.values.blockPass && c.cues > 0 {
+	if screen && out.Alert && !out.Incomplete && !c.conflict && c.cues > 0 &&
+		(!w.values.blockPass || w.values.letterIndex != 0 && c.cues == 1) {
 		if why := w.verifiedResolution(&r.Regions, c.cues); why != 0 {
 			out.Alert, out.Resolution, out.Attribution = false, why, HTTPAttribution{}
 			return out, nil
