@@ -1621,10 +1621,10 @@ func evaluatePreScannedSegmentVector(
 				if cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, false)) {
+					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, false, morphSrc)) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, true)) {
+					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, true, normView)) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 					}
 				}
@@ -2054,11 +2054,12 @@ var (
 
 // Necessary conditions for the standalone regex and log lexers. A regular
 // URL or a key/value pair often contains '/', ':' and '=' without any
-// possible document syntax. A backslash always admits the escaped lexer.
+// possible document syntax. Keep the escaped lexer unless both tracks
+// have reached an unconditional rejection.
 var (
-	regexSyntax = ragel.BuildByteSetMask("^\\[\r\n")
-	slashSyntax = ragel.BuildByteSetMask("$*+?{|")
-	logSyntax   = ragel.BuildByteSetMask("\r\n\\[")
+	classSyntax = ragel.BuildByteSetMask("*+?{")
+	slashSyntax = ragel.BuildByteSetMask("^[$*+?{|")
+	logSyntax   = ragel.BuildByteSetMask("\n\\")
 )
 
 func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
@@ -2066,52 +2067,85 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 	if decoded {
 		trim, mask = &st.NormTrim, &st.NormByteMask
 	}
-	if st.HasAnyActiveByte(decoded, &regexSyntax) {
+	// A bare regex needs an escape, a (? group, both anchors, or a
+	// character class and a quantifier. A slash delimited expression
+	// can also score with a single operator or anchor.
+	const group = 1<<'(' | 1<<'?'
+	if mask[1]&(1<<('\\'-64)) != 0 || mask[0]&group == group ||
+		trim.FirstByte == '^' && trim.LastByte == '$' ||
+		mask[1]&(1<<('['-64)) != 0 && st.HasAnyActiveByte(decoded, &classSyntax) {
 		return true
 	}
-	switch trim.FirstByte {
+	i := trim.FirstNonWS
+	if uint(i) >= uint(len(data)) {
+		return true
+	}
+	head := data[i:]
+	first := asciiLowerLUT[trim.FirstByte]
+	switch first {
 	case '/':
 		return st.HasAnyActiveByte(decoded, &slashSyntax)
-	case 'm', 'M':
-		if i := trim.FirstNonWS + 1; i > 0 && i < len(data) && data[i] == '/' {
+	case 'm':
+		if len(head) > 1 && head[1] == '/' {
 			return st.HasAnyActiveByte(decoded, &slashSyntax)
 		}
-	case 'r', 'R': // YARA
-		if trim.LastByte == '}' {
+	case 'r':
+		if trim.LastByte == '}' && sliceHasPrefixASCII(head, "rule ") {
 			return true
 		}
-		fallthrough
-	case 'p', 'P', '-': // single-line YAML
-		if mask[0]&(1<<':') != 0 {
-			return true
-		}
-	case 's', 'S': // SecRule or SecAction
-		if mask[0]&(1<<' ') != 0 {
+	case 's':
+		if sliceHasPrefixASCII(head, "secrule ") || sliceHasPrefixASCII(head, "secaction ") {
 			return true
 		}
 	}
-	// Without anchors, escapes, classes or slash delimiters a bare
-	// expression can only score with a (? group. A single-line network
-	// rule needs an option block containing at least one semicolon.
-	return mask[0]&(1<<'(') != 0 && mask[0]&(1<<'?'|1<<';') != 0
-}
-
-func possibleLogDocument(st *ragel.StreamStats, decoded bool) bool {
-	first, mask := st.RawTrim.FirstByte, &st.RawByteMask
-	if decoded {
-		first, mask = st.NormTrim.FirstByte, &st.NormByteMask
-	}
-	if st.HasAnyActiveByte(decoded, &logSyntax) {
+	const block = 1<<'(' | 1<<';'
+	if trim.LastByte == ')' && mask[0]&block == block {
 		return true
 	}
-	switch first {
-	case '1', '2': // ISO timestamp
-		return mask[0]&(1<<'-'|1<<':') == 1<<'-'|1<<':'
-	case 't', 'T', 'l', 'L': // logfmt
-		return mask[0]&(1<<'=') != 0
+	// YAML must contain a key and a standalone expression. Groups,
+	// escapes and quantified classes were already admitted above.
+	const caret = 1 << ('^' - 64)
+	return mask[0]&(1<<':') != 0 && (mask[0]&(1<<'/') != 0 ||
+		mask[1]&caret != 0 && mask[0]&(1<<'$') != 0)
+}
+
+func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	trim, mask, spaces := &st.RawTrim, &st.RawByteMask, st.Spaces
+	if decoded {
+		trim, mask, spaces = &st.NormTrim, &st.NormByteMask, st.NormSpaces
 	}
-	// The remaining single-line form is syslog, with a month and a time.
-	return mask[0]&(1<<' '|1<<':') == 1<<' '|1<<':'
+	// The core lexer terminates on either of these even on the JSON
+	// unescaped track. Long whitespace gaps can imply a newline.
+	if trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
+		return false
+	}
+	if spaces > configPendingSpace || st.HasAnyActiveByte(decoded, &logSyntax) {
+		return true
+	}
+	// Only isStructuredLogLineBounded can score a single line. Inspect
+	// fixed prefix positions and the already collected presence mask.
+	if uint(trim.FirstNonWS) >= uint(len(data)) {
+		return true
+	}
+	line := data[trim.FirstNonWS:]
+	if len(line) < 24 {
+		return false
+	}
+	if mask[1]&(1<<('['-64)) != 0 {
+		const access = 1<<' ' | 1<<'-' | 1<<'/' | 1<<'"'
+		if trim.FirstByte == '[' || mask[0]&access == access {
+			return true
+		}
+	}
+	switch asciiLowerLUT[trim.FirstByte] {
+	case '1', '2':
+		return line[4] == '-' && line[7] == '-' && line[13] == ':' && line[16] == ':'
+	case 't':
+		return sliceHasPrefixASCII(line, "ts=20") || sliceHasPrefixASCII(line, "time=")
+	case 'l':
+		return sliceHasPrefixASCII(line, "level=")
+	}
+	return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
 }
 
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression

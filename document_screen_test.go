@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -13,8 +14,10 @@ func checkScreenDocument(t *testing.T, data []byte) {
 	var log configLogTrackState
 	rx, lg := regex.evalBytes(data), log.evalBytes(data)
 	trim := ragel.TrackTrimStats{FirstNonWS: -1}
+	spaces := 0
 	for i, b := range data {
 		if trimWSLUT[b] {
+			spaces++
 			continue
 		}
 		if trim.FirstNonWS < 0 {
@@ -26,14 +29,14 @@ func checkScreenDocument(t *testing.T, data []byte) {
 	for _, decoded := range []bool{false, true} {
 		var st ragel.StreamStats
 		if decoded {
-			st.HasDecoded, st.NormTrim, st.NormByteMask = true, trim, mask
+			st.HasDecoded, st.NormTrim, st.NormByteMask, st.NormSpaces = true, trim, mask, spaces
 		} else {
-			st.RawTrim, st.RawByteMask = trim, mask
+			st.RawTrim, st.RawByteMask, st.Spaces = trim, mask, spaces
 		}
 		if rx != 0 && st.HasAnyActiveByte(decoded, &maskRegexRuleCand) && !possibleRegexDocument(&st, decoded, data) {
 			t.Fatalf("discarded regex/rule score %d (decoded %t) in %q", rx, decoded, data)
 		}
-		if lg != 0 && st.HasAnyActiveByte(decoded, &maskCfgLogCand) && !possibleLogDocument(&st, decoded) {
+		if lg != 0 && st.HasAnyActiveByte(decoded, &maskCfgLogCand) && !possibleLogDocument(&st, decoded, data) {
 			t.Fatalf("discarded log score %d (decoded %t) in %q", lg, decoded, data)
 		}
 	}
@@ -47,13 +50,37 @@ var screenDocumentSeeds = []string{
 	"2025-01-01T00:00:00Z INFO started", "Jan  1 10:20:30 host app: started",
 	"[debug] event: finished successfully", "[app]\nhost = localhost\nport = 80", `app=true\nport=80\nlang=en`,
 	"Mozilla/5.0 (Example; Browser) Version/5.0",
+	"test - - [1/May/2026] \"GET / HTTP/1.1\" 200 20",
+	"Oct 12 12:23:34 host svc: ready", "time=2026-05-02T12:00:00Z component=main",
+	"regex: '^example.*$'", "name: labels\npattern: /a*/i", "regex: '[0-9]{2}'",
+	"regex: (?i)(?:cat|dog)", "m/^test/", "/[abc]/", "m/[0-9]/", " /[a-z]+/i ",
 	"https://example.test/path?q=blue+sky", "/public/images/image.png",
+	"port=8000" + strings.Repeat(" ", 65) + "host=local" + strings.Repeat(" ", 65) + "active=true",
+	"port=8000" + strings.Repeat("\t", 65) + "host=local" + strings.Repeat("\t", 65) + "active=true",
 }
 
 func TestScreenDocument(t *testing.T) {
 	for _, seed := range screenDocumentSeeds {
 		for _, prefix := range []string{"", " \t\v\f", "\r\n"} {
 			checkScreenDocument(t, []byte(prefix+seed))
+		}
+	}
+}
+
+func TestScreenDocumentPendingWhitespace(t *testing.T) {
+	for _, ws := range []string{" ", "\t", "\v", "\r", "\f"} {
+		for _, count := range []int{configPendingSpace, configPendingSpace + 1} {
+			gap := strings.Repeat(ws, count)
+			data := []byte("port=8000" + gap + "host=local" + gap + "active=true")
+			// Vertical tab and form feed can still invalidate a directive
+			// after a line break. Compare them with the full lexer below.
+			if ws == " " || ws == "\t" || ws == "\r" {
+				var log configLogTrackState
+				if got := log.evalBytes(data); (got > 0) != (count > configPendingSpace) {
+					t.Fatalf("pending %d %q bytes, full lexer score %d", count, ws, got)
+				}
+			}
+			checkScreenDocument(t, data)
 		}
 	}
 }
