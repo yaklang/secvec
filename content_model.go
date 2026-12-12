@@ -54,9 +54,24 @@ func (k ContentClass) String() string {
 // Use a protocol parser for validation and an independent risk decision.
 type ContentScores [contentClassCount]float32
 
+// ContentRevision selects classifier weights. It never changes the
+// ContentVector layout or the public payload embedding.
+type ContentRevision uint8
+
+const (
+	ContentV1              ContentRevision = 1 // Original release
+	ContentV2              ContentRevision = 2 // Additional source and stricter split isolation
+	DefaultContentRevision                 = ContentV2
+)
+
 // Scores classifies a vector without retaining or reading the input.
 // The model uses only coordinates available on the compact scan path.
 func (v *ContentVector) Scores() (ContentScores, error) {
+	return v.ScoresAt(DefaultContentRevision)
+}
+
+// ScoresAt pins the weights for reproducible comparisons or migration.
+func (v *ContentVector) ScoresAt(revision ContentRevision) (ContentScores, error) {
 	if v == nil || !(v[0] > 0) {
 		return ContentScores{}, errors.New("secvec: empty content vector")
 	}
@@ -65,7 +80,7 @@ func (v *ContentVector) Scores() (ContentScores, error) {
 			return ContentScores{}, errors.New("secvec: invalid content coordinate")
 		}
 	}
-	m, err := defaultContent()
+	m, _, err := revision.load()
 	if err != nil {
 		return ContentScores{}, err
 	}
@@ -88,9 +103,27 @@ type contentModel struct {
 }
 
 //go:embed assets/content.svc
+var contentWeightsV1 []byte
+
+//go:embed assets/content_v2.svc
 var contentWeights []byte
 
+var originalContent = sync.OnceValues(func() (*contentModel, error) { return decodeContent(contentWeightsV1) })
 var defaultContent = sync.OnceValues(func() (*contentModel, error) { return decodeContent(contentWeights) })
+
+// Return the exact bytes that identify the model in edge checkpoints.
+func (r ContentRevision) load() (*contentModel, []byte, error) {
+	switch r {
+	case ContentV1:
+		m, err := originalContent()
+		return m, contentWeightsV1, err
+	case ContentV2:
+		m, err := defaultContent()
+		return m, contentWeights, err
+	default:
+		return nil, nil, errors.New("secvec: unknown content model revision")
+	}
+}
 
 func decodeContent(b []byte) (*contentModel, error) {
 	invalid := errors.New("secvec: invalid content classifier")

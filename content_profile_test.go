@@ -5,9 +5,50 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"math"
+	"os"
 	"reflect"
 	"testing"
 )
+
+func TestContentRevisions(t *testing.T) {
+	v, err := EmbedContent([]byte("Read the section on configuration for more information."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := v.Scores()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, revision := range []ContentRevision{ContentV1, ContentV2} {
+		name := []string{"assets/content.svc", "assets/content_v2.svc"}[i]
+		b, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := decodeContent(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := v.ScoresAt(revision)
+		if err != nil || got != m.scores(&v) || (revision == DefaultContentRevision) != (got == current) {
+			t.Fatalf("revision %d: %v", revision, err)
+		}
+	}
+	if _, err := v.ScoresAt(0); err == nil {
+		t.Fatal("accepted unknown revision")
+	}
+	old, err := os.ReadFile("assets/payload_context.svhf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeHTTPForest(old, "SVPCX001", payloadContextDim, payloadContextDim); err != nil {
+		t.Fatal(err)
+	}
+	model, err := payloadContextModel()
+	if err != nil || model == nil || bytes.Equal(old, payloadContextBytes) {
+		t.Fatal("invalid context revision", err)
+	}
+}
 
 func TestContentModelIntegrity(t *testing.T) {
 	model, err := defaultContent()

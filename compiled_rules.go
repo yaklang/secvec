@@ -86,6 +86,9 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
+	clockMember    ragel.FlagID
+	quantityLabel  ragel.FlagID
+	exportedProps  ragel.FlagID
 	sourceExcerpt  ragel.FlagID
 	qualifiedLabel ragel.FlagID
 	standaloneSQL  ragel.FlagID

@@ -12,7 +12,7 @@ import (
 // no HTTP features and no modifications to the legacy model files.
 const payloadContextDim = 136
 
-//go:embed assets/payload_context.svhf
+//go:embed assets/payload_context_v2.svhf
 var payloadContextBytes []byte
 
 var payloadContextModel = sync.OnceValues(func() (*httpForest, error) {
@@ -131,6 +131,26 @@ func payloadLiteral(e *payloadRulesEngine, sc *ragel.Scratch, cues payloadCues, 
 		return false
 	}
 	switch label {
+	case ClassCMDi:
+		// These short display and logging fragments can collide with
+		// command tokens even in the complete absence of a command.
+		return st.BytesTotal <= 256 && cues.active == 0 && sc.TrackActiveChainMask(ragel.TrackRaw) == 0 &&
+			!st.HasFences && st.BidiMarkHits == 0 && st.HexUniEsc == 0 && st.URLEncBytes == 0 &&
+			(sc.TrackHasFlag(ragel.TrackRaw, e.flags.clockMember) || sc.TrackHasFlag(ragel.TrackRaw, e.flags.quantityLabel))
+	case ClassXSS:
+		// Both ends of a single component script can contribute to
+		// markup chains. No other chain may have even partially matched.
+		const tags = 1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24)
+		if cues.active&^tags != 0 || !sc.TrackHasFlag(ragel.TrackRaw, e.flags.exportedProps) ||
+			st.BytesTotal > 1024 || st.HasFences || sc.HasFlag(e.flags.hardXSS) {
+			return false
+		}
+		id := &e.ids
+		allowed := uint64(1)<<id.xssScriptOpen | uint64(1)<<id.xssDangerTagSink | uint64(1)<<id.xssBreakoutTag
+		return sc.TrackActiveChainMask(ragel.TrackRaw)&^allowed == 0 &&
+			sc.TrackChainHits(ragel.TrackRaw, id.xssScriptOpen) == 1 &&
+			sc.TrackChainHits(ragel.TrackRaw, id.xssDangerTagSink) <= 1 &&
+			sc.TrackChainHits(ragel.TrackRaw, id.xssBreakoutTag) == 0
 	case ClassSuspiciousObfusc:
 		return cues.active == 0 && st.URLEncBytes == 0 && sc.TrackHasFlag(ragel.TrackRaw, e.flags.qualifiedLabel)
 	case ClassSSTI:

@@ -284,7 +284,7 @@ def main():
     for k in ["train", "calibration", "validation"]:
         p.add_argument("--" + k, nargs="+", type=Path, required=True)
     p.add_argument("--evaluate", nargs="*", type=Path, default=[])
-    p.add_argument("--content", type=Path, default=HERE / "assets/content.svc")
+    p.add_argument("--content", type=Path, default=HERE / "assets/content_v2.svc")
     args = p.parse_args()
     head, digest = content_head(args.content)
     sources = {}

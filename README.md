@@ -240,6 +240,10 @@ additional structural checks before they can explain a lexical match.
 The legacy embedding, classifier and model formats remain unchanged.
 The [offline training tool](cmd/secvec-content-audit/fit.py) verifies
 input digests, partition boundaries and upstream exclusion records.
+`Scores()` uses `ContentV2`. Use `ScoresAt(secvec.ContentV1)` to reproduce
+the original classifier on the same vector. The [content](cmd/secvec-content-audit/fit.py)
+and [payload context](cmd/secvec-payload-context/fit.py) tools support
+`--verify-v1` and `--verify-v2` with the corresponding private inputs.
 
 ### Optional HTTP field scoring
 
@@ -765,6 +769,12 @@ revokes in-memory releases from that learner even on duplicate feedback.
    and secret. A restored image has no connection to earlier learners.
    It contains only serving rules, one predecessor and version metadata.
    An old file alone cannot prove freshness. Rotate keys before 2³² seals.
+
+Checkpoints are bound to the exact content weights. To keep serving a
+checkpoint from the first classifier, construct the edge with
+`NewHTTPEdgeWithContent(serviceID, key, cfg, secvec.ContentV1)`.
+Moving to `ContentV2` requires new observations, validation and shadow
+deployment. A failed restore never enables an older model automatically.
 
 `cmd/secvec-edge-bench` measures learning prefixes with framed inputs and
 digest-checked sidecars. `-train` selects the control window with a

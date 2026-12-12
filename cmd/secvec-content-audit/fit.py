@@ -2,8 +2,8 @@
 
 Run the exporter for each source/split as described in dataset.py, then
   python3 fit.py --training /private/training --matrices /private/matrices \
-      --sources v1 v2 v3 v4 v5 content-v1 --variant compact-bx \
-      --exclude /private/training/author_split_exclusions_v1.jsonl --out /private/content.svc
+      --sources v1 v2 v3 v4 v5 content-v1 content-v2 --variant compact-bx \
+      --exclude /private/training/fit_exclusions_v3.jsonl --verify-v2 --out /private/content_v2.svc
 
 Use --trees 36 --variant legacy text complexity syntax 32 48 64 96
 or --variant 96 no-text no-complexity no-syntax no-lexical for diagnostics.
@@ -202,17 +202,19 @@ def main():
     p.add_argument("--sources", nargs="+", required=True)
     p.add_argument("--variant", nargs="+", default=["compact-bx"])
     p.add_argument("--trees", type=int, default=0)
-    p.add_argument(
-        "--exclude", type=Path, help="author split exclusion receipt (JSONL)"
-    )
+    p.add_argument("--exclude", type=Path, help="training exclusion receipt (JSONL)")
     p.add_argument("--out", type=Path)
-    p.add_argument(
-        "--verify-v1",
-        action="store_true",
-        help="require the released inputs, environment and model",
-    )
+    verify = p.add_mutually_exclusive_group()
+    for version in ("v1", "v2"):
+        verify.add_argument(
+            "--verify-" + version,
+            dest="verify",
+            action="store_const",
+            const=version,
+            help="require the released inputs, environment and model for " + version,
+        )
     args = p.parse_args()
-    if (args.out or args.verify_v1) and (args.variant != ["compact-bx"] or args.trees):
+    if (args.out or args.verify) and (args.variant != ["compact-bx"] or args.trees):
         p.error("only the compact-bx linear model supports export")
     data, receipt = partitions(
         args.training, args.matrices, args.sources, CLASSES, args.exclude
@@ -230,8 +232,10 @@ def main():
     }
     for variant in args.variant:
         out["results"][variant], encoded = fit(data, variant, args.trees)
-        if args.verify_v1:
-            expected = json.loads(Path(__file__).with_name("v1.json").read_bytes())
+        if args.verify:
+            expected = json.loads(
+                Path(__file__).with_name(args.verify + ".json").read_bytes()
+            )
             fields = ("partitions", "numpy", "sklearn", "exclusions_sha256")
             if (
                 any(expected[key] != out[key] for key in fields)
@@ -239,7 +243,10 @@ def main():
                 or expected["sources"] != args.sources
                 or expected["model_sha256"] != out["results"][variant]["sha256"]
             ):
-                p.error("inputs, labels, environment or model differ from content v1")
+                p.error(
+                    "inputs, labels, environment or model differ from content "
+                    + args.verify
+                )
         if args.out:
             with args.out.open("xb") as file:
                 file.write(encoded)

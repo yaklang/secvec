@@ -5,7 +5,10 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"testing"
+
+	"github.com/yaklang/secvec/internal/offline"
 )
 
 func TestContextExportDoesNotUseLabels(t *testing.T) {
@@ -37,12 +40,63 @@ func TestContextExportDoesNotUseLabels(t *testing.T) {
 }
 
 func TestSeedMembership(t *testing.T) {
-	var out bytes.Buffer
-	if err := builtinSeed(&out, release); err != nil || out.Len() == 0 {
-		t.Fatalf("seed: %v", err)
+	var first seedManifest
+	for i, data := range [][]byte{release, releaseV2} {
+		var out bytes.Buffer
+		if err := builtinSeed(&out, data); err != nil || out.Len() == 0 {
+			t.Fatalf("v%d seed: %v", i+1, err)
+		}
+		out.Reset()
+		if err := builtinSeed(&out, bytes.ReplaceAll(data, []byte("mask_lsb_first"), []byte("missing"))); err == nil || out.Len() != 0 {
+			t.Fatal("missing selection published data")
+		}
+		var v seedManifest
+		if err := json.Unmarshal(data, &v); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			first = v
+			continue
+		}
+		if v.Builtin.SHA256 != first.Builtin.SHA256 || v.Builtin.Rows != first.Builtin.Rows || bytes.Equal(v.Builtin.Mask, first.Builtin.Mask) {
+			t.Fatal("v2 must use a strict subset of the v1 split")
+		}
+		for j, b := range v.Builtin.Mask {
+			if b&^first.Builtin.Mask[j] != 0 {
+				t.Fatal("introduced a training frame outside the original selection")
+			}
+		}
 	}
-	out.Reset()
-	if err := builtinSeed(&out, bytes.ReplaceAll(release, []byte("mask_lsb_first"), []byte("missing"))); err == nil || out.Len() != 0 {
-		t.Fatal("missing selection published data")
+}
+
+func TestFamilyMembership(t *testing.T) {
+	var frames, meta bytes.Buffer
+	if err := builtinSeed(&frames, releaseV2); err != nil {
+		t.Fatal(err)
+	}
+	if err := builtinSelection(&meta, releaseV2, true); err != nil {
+		t.Fatal(err)
+	}
+	var byID map[uint32]string
+	if err := json.Unmarshal(meta.Bytes(), &byID); err != nil || len(byID) == 0 {
+		t.Fatal("missing family labels", err)
+	}
+	for frames.Len() > 0 {
+		f, err := offline.ReadFrame(&frames, 128<<20, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		label, ok := byID[f.ID]
+		if ok != (f.Label == 1) || ok && label == "" {
+			t.Fatalf("wrong family membership for frame %d", f.ID)
+		}
+		delete(byID, f.ID)
+	}
+	if len(byID) != 0 {
+		t.Fatal("family label outside selected membership")
+	}
+	meta.Reset()
+	if err := builtinSelection(&meta, bytes.ReplaceAll(releaseV2, []byte("sha256"), []byte("_ignored")), true); err == nil || meta.Len() != 0 {
+		t.Fatal("published metadata without verifying corpus")
 	}
 }

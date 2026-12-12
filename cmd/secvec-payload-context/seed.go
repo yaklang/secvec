@@ -22,6 +22,9 @@ import (
 //go:embed v1.json
 var release []byte
 
+//go:embed v2.json
+var releaseV2 []byte
+
 type seedManifest struct {
 	Builtin struct {
 		Rows   int    `json:"rows"`
@@ -36,6 +39,12 @@ type seedManifest struct {
 }
 
 func builtinSeed(dst io.Writer, manifest []byte) error {
+	return builtinSelection(dst, manifest, false)
+}
+
+// Weights are training metadata. They never enter the encoder or the
+// detector. Emit family names only after verifying the selected frames.
+func builtinSelection(dst io.Writer, manifest []byte, families bool) error {
 	var v seedManifest
 	if err := json.Unmarshal(manifest, &v); err != nil {
 		return err
@@ -57,6 +66,7 @@ func builtinSeed(dst io.Writer, manifest []byte) error {
 	})
 	digest := sha256.New()
 	var buf bytes.Buffer
+	labels := make(map[int]string)
 	n := 0
 	for _, s := range samples {
 		if len(s.RawPayload) == 0 {
@@ -76,12 +86,18 @@ func builtinSeed(dst io.Writer, manifest []byte) error {
 		if seed.Mask[n/8]&(1<<(n%8)) != 0 {
 			buf.Write(h[:])
 			buf.Write(s.RawPayload)
+			if families && h[4] == 1 {
+				labels[n] = s.Label
+			}
 		}
 		n++
 	}
 	if n != seed.Rows || fmt.Sprintf("%x", digest.Sum(nil)) != seed.SHA256 ||
 		fmt.Sprintf("%x", sha256.Sum256(buf.Bytes())) != v.Receipt.Sources[0].SHA256 {
 		return errors.New("built-in training corpus or selection changed")
+	}
+	if families {
+		return json.NewEncoder(dst).Encode(labels)
 	}
 	_, err := buf.WriteTo(dst)
 	return err

@@ -24,7 +24,7 @@ MODELS = {
     "multi": ("http_multi.svhf", b"SVHREQ01", 248),
     "value": ("http_value.svhf", b"SVHVAL01", 160),
     "review": ("http_review.svhf", b"SVHREV01", 192),
-    "payload": ("payload_context.svhf", b"SVPCX001", 136),
+    "payload": ("payload_context_v2.svhf", b"SVPCX001", 136),
 }
 GROUPS = {
     "natural": [6],

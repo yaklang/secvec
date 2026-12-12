@@ -32,6 +32,54 @@ func publishEdge(t testing.TB, e *HTTPEdge, f edgeFixture) {
 	}
 }
 
+func TestEdgeContentRevision(t *testing.T) {
+	current := testEdge(t, "pin")
+	open := func(r ContentRevision) *HTTPEdge {
+		e, err := NewHTTPEdgeWithContent("pin", [32]byte{7}, current.cfg, r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return e
+	}
+	if _, err := NewHTTPEdgeWithContent("pin", [32]byte{7}, current.cfg, 0); err == nil {
+		t.Fatal("created edge with unknown content weights")
+	}
+	old := open(ContentV1)
+	if open(ContentV2).domain != current.domain || old.domain == current.domain || old.model == current.model {
+		t.Fatal("classifier and checkpoint identity disagree")
+	}
+	// A new shape must not silently repartition the first release.
+	body := "{used} / {max} rows"
+	raw := []byte(fmt.Sprintf("POST /log HTTP/1.1\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	for _, edge := range []*HTTPEdge{old, current} {
+		_, o, err := edge.CaptureInto(raw, nil, &w)
+		if err != nil || o.Fields() == 0 {
+			t.Fatalf("capture: %d %v", o.Fields(), err)
+		}
+		found := false
+		for _, p := range o.fields {
+			found = found || ContentShape(p.branch>>16)&ShapeQuantityLabel != 0
+		}
+		if found != (edge == current) {
+			t.Fatal("shape escaped revision", edge == current, found)
+		}
+	}
+	publishEdge(t, old, prepareEdge(t, old, EdgeProfile, 7))
+	image, mark, err := old.Seal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := current.Restore(image, mark); err == nil || current.Status().Live != 0 {
+		t.Fatal("accepted state from a different classifier")
+	}
+	pinned := open(ContentV1)
+	if err := pinned.Restore(image, mark); err != nil || pinned.Status().Live != 7 {
+		t.Fatal("pinned restore", err)
+	}
+}
+
 func TestEdgeCheckpoint(t *testing.T) {
 	e := testEdge(t, "persist")
 	f := prepareEdge(t, e, EdgeProfile, 7)

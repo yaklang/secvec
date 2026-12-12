@@ -23,6 +23,7 @@ type HTTPEdge struct {
 	detector             *HTTPDetector
 	cfg                  HTTPMultiConfig
 	model                *contentModel
+	contentShapes        ContentShape
 	domain               edgeID
 	indexKey, storageKey [32]byte
 	state                atomic.Pointer[edgeState]
@@ -38,6 +39,13 @@ func (*HTTPEdge) GoString() string { return "secvec.HTTPEdge" }
 // schema, embedded models and finite ranking/coverage configuration. Start
 // with DefaultHTTPScreenConfig. No adaptation is active at construction.
 func NewHTTPEdge(tenant string, secret [32]byte, cfg HTTPMultiConfig) (*HTTPEdge, error) {
+	return NewHTTPEdgeWithContent(tenant, secret, cfg, DefaultContentRevision)
+}
+
+// NewHTTPEdgeWithContent pins the classifier for this edge. Use ContentV1
+// for state created with the original classifier. Changing weights requires
+// fresh observations, independent validation, and a new release.
+func NewHTTPEdgeWithContent(tenant string, secret [32]byte, cfg HTTPMultiConfig, revision ContentRevision) (*HTTPEdge, error) {
 	if len(tenant) == 0 || len(tenant) > 1024 || secret == [32]byte{} {
 		return nil, errors.New("secvec: tenant and random edge secret required")
 	}
@@ -54,13 +62,13 @@ func NewHTTPEdge(tenant string, secret [32]byte, cfg HTTPMultiConfig) (*HTTPEdge
 	if err != nil {
 		return nil, err
 	}
-	model, err := defaultContent()
+	model, weights, err := revision.load()
 	if err != nil {
 		return nil, err
 	}
 	mac := hmac.New(sha256.New, secret[:])
 	mac.Write([]byte("secvec/http-edge/v1"))
-	for _, p := range [][]byte{embeddedHTTPRank, embeddedHTTPMulti, embeddedHTTPValue, embeddedHTTPReview, contentWeights} {
+	for _, p := range [][]byte{embeddedHTTPRank, embeddedHTTPMulti, embeddedHTTPValue, embeddedHTTPReview, weights} {
 		digest := sha256.Sum256(p)
 		mac.Write(digest[:])
 	}
@@ -71,6 +79,13 @@ func NewHTTPEdge(tenant string, secret [32]byte, cfg HTTPMultiConfig) (*HTTPEdge
 	params = binary.LittleEndian.AppendUint32(params, math.Float32bits(cfg.Selection.ExpandAt))
 	params = binary.LittleEndian.AppendUint32(params, math.Float32bits(httpBit(cfg.ContentDecoded)))
 	mac.Write(params)
+	// The original domain includes exactly the shapes through ShapeForm.
+	// New classifiers bind the branch-key schema as well as their weights.
+	shapes := 2*ShapeForm - 1
+	if revision != ContentV1 {
+		shapes = 2*ShapeExportedProperties - 1
+		mac.Write(binary.LittleEndian.AppendUint32(nil, uint32(shapes)))
+	}
 	mac.Write([]byte(tenant))
 	root := mac.Sum(nil)
 	derive := func(name string) [32]byte {
@@ -78,7 +93,7 @@ func NewHTTPEdge(tenant string, secret [32]byte, cfg HTTPMultiConfig) (*HTTPEdge
 		h.Write([]byte(name))
 		return [32]byte(h.Sum(nil))
 	}
-	e := &HTTPEdge{cfg: cfg, detector: detector, model: model, indexKey: derive("index"), storageKey: derive("storage")}
+	e := &HTTPEdge{cfg: cfg, detector: detector, model: model, contentShapes: shapes, indexKey: derive("index"), storageKey: derive("storage")}
 	tag := derive("domain")
 	e.domain = edgeID(tag[:16])
 	e.state.Store(&edgeState{})

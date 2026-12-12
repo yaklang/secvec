@@ -51,11 +51,19 @@ func encode(input io.Reader, output io.Writer) error {
 
 func main() {
 	seed := flag.Bool("builtin-seed", false, "write the isolated v1 seed in the framed input format instead of encoding features")
+	seedV2 := flag.Bool("builtin-seed-v2", false, "write the v2 seed after group exclusions, keeping the original frame IDs")
+	families := flag.Bool("builtin-families-v2", false, "write training families keyed by positive v2 frame ID")
 	flag.Parse()
 	var err error
 	switch {
 	case flag.NArg() != 0:
 		err = fmt.Errorf("unexpected positional arguments")
+	case *seed && *seedV2 || *families && (*seed || *seedV2):
+		err = fmt.Errorf("select one seed export")
+	case *families:
+		err = builtinSelection(os.Stdout, releaseV2, true)
+	case *seedV2:
+		err = builtinSeed(os.Stdout, releaseV2)
 	case *seed:
 		err = builtinSeed(os.Stdout, release)
 	default:

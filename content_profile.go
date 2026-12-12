@@ -38,6 +38,9 @@ const (
 	ShapeBase64
 	ShapeOpaque
 	ShapeForm
+	ShapeTimestampMember
+	ShapeQuantityLabel
+	ShapeExportedProperties
 )
 
 // ContentProfile is a detached, text-free description of one region.
@@ -70,6 +73,15 @@ func describeContent(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode C
 	}
 	if sc.TrackHasFlag(ragel.TrackRaw, f.morphFormKV) {
 		p.Shape |= ShapeForm
+	}
+	if sc.TrackHasFlag(ragel.TrackRaw, f.clockMember) {
+		p.Shape |= ShapeTimestampMember
+	}
+	if sc.Stats.ValidUTF8 && sc.TrackHasFlag(ragel.TrackRaw, f.quantityLabel) {
+		p.Shape |= ShapeQuantityLabel
+	}
+	if sc.TrackHasFlag(ragel.TrackRaw, f.exportedProps) {
+		p.Shape |= ShapeExportedProperties
 	}
 	st := &sc.Stats
 	if st.BytesTotal >= 16 && st.B64Chars == st.BytesTotal && st.Alphas > 0 && (st.Digits > 0 || st.Freq['='] != 0) {

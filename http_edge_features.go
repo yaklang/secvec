@@ -101,7 +101,7 @@ func (e *HTTPEdge) point(w *HTTPRegionWorkspace, route edgeID, i int, kind byte)
 	p.field = e.index('f', scope, typ, f.Name)
 	// Match the observed family, encoding, shape and presence of peer
 	// locations exactly before applying any numerical calibration.
-	p.branch = uint64(kind) | uint64(m.layers)<<8 | uint64(c.Shape)<<16
+	p.branch = uint64(kind) | uint64(m.layers)<<8 | uint64(c.Shape&e.contentShapes)<<16
 	p.encoding = m.layers
 	if m.formPlus {
 		p.encoding |= 8

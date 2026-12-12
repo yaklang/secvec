@@ -9,10 +9,14 @@ indicate an embedded language and are masked from the corresponding loss.
 import hashlib
 import json
 import re
+import sys
 from pathlib import Path
 
 import numpy as np
 from audit import load
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools" / "secvec-bench"))
+from corpus import excluded, read_exclusions
 
 SPLITS = ("train", "calibration", "validation")
 KEYS = (
@@ -23,22 +27,6 @@ KEYS = (
     "template_group",
     "role_group",
 )
-
-
-def read_exclusions(path, sources):
-    rules = {}
-    if path is None:
-        return rules
-    with Path(path).open("rb") as f:
-        for line in f:
-            r = json.loads(line)
-            if r["dataset"] not in sources:
-                continue
-            key = (r["dataset"], r["id"])
-            if key in rules or not r["reason"]:
-                raise ValueError("duplicate or unexplained exclusion")
-            rules[key] = (r["source"], r["sha256"], r["y"])
-    return rules
 
 
 def join(path, sidecar, classes, split, seen, exclusions=None):
@@ -79,7 +67,7 @@ def join(path, sidecar, classes, split, seen, exclusions=None):
     digest = hashlib.sha256()
     y = np.zeros((len(doc), len(classes)), dtype=np.int8)
     project = []
-    excluded = 0
+    omitted = 0
     with sidecar.open("rb") as f:
         for i, line in enumerate(f):
             r = json.loads(line)
@@ -93,13 +81,11 @@ def join(path, sidecar, classes, split, seen, exclusions=None):
                 or r["bytes"] != doc["size"][i]
             ):
                 raise ValueError("annotation mismatch")
-            if exclusions and split == "train":
-                key = (sidecar.parent.name, r["id"])
-                if key in exclusions:
-                    if exclusions.pop(key) != (r["project"], r["sha256"], r["y"]):
-                        raise ValueError("exclusion does not match annotation")
-                    excluded += 1
-                    keep[i] = False
+            if split == "train" and excluded(
+                exclusions, sidecar.parent.name, r, "project"
+            ):
+                omitted += 1
+                keep[i] = False
             for key in KEYS:
                 v = r[key]
                 if v and seen[key].setdefault(v, split) != split:
@@ -119,7 +105,7 @@ def join(path, sidecar, classes, split, seen, exclusions=None):
     return data, {
         "frames": len(doc),
         "used": int(keep.sum()),
-        "excluded": excluded,
+        "excluded": omitted,
         "labels": meta["sha256"],
         "input": receipt["input_sha256"],
         "content": receipt["stages"]["content"]["sha256"],
@@ -153,5 +139,5 @@ def partitions(training, matrices, sources, classes, exclude=None):
         if not datasets[split]:
             raise ValueError("empty partition")
     if exclusions:
-        raise ValueError("unmatched author exclusions")
+        raise ValueError("unmatched training exclusions")
     return datasets, audit

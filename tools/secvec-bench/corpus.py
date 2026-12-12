@@ -29,6 +29,50 @@ def file_sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def read_exclusions(path, sources):
+    """Load only the requested sources from a shared training split audit."""
+    rules = {}
+    if path is None:
+        return rules
+    with Path(path).open("rb") as f:
+        for line in f:
+            r = json.loads(line)
+            if (
+                not isinstance(r, dict)
+                or not all(
+                    isinstance(r.get(k), str) and r[k].strip()
+                    for k in ("dataset", "source", "reason", "sha256")
+                )
+                or type(r.get("id")) is not int
+                or not 0 <= r["id"] < 1 << 32
+                or type(r.get("y")) is not int
+                or r["y"] not in (0, 1)
+                or len(r["sha256"]) != 64
+                or any(c not in "0123456789abcdef" for c in r["sha256"])
+            ):
+                raise ValueError("invalid training exclusion")
+            if r.get("split", "train") != "train" or r.get("partition", "train") != "train":
+                raise ValueError("only training exclusions are allowed")
+            if r["dataset"] not in sources:
+                continue
+            key = (r["dataset"], r["id"])
+            if key in rules:
+                raise ValueError("duplicate exclusion")
+            rules[key] = (r["source"], r["sha256"], r["y"])
+    return rules
+
+
+def excluded(rules, dataset, row, source):
+    """Consume exactly one record and check its provenance before omission."""
+    key = (dataset, row["id"])
+    if not rules or key not in rules:
+        return False
+    if rules[key] != (row[source], row["sha256"], row["y"]):
+        raise ValueError("exclusion does not match annotation")
+    del rules[key]
+    return True
+
+
 def dump(obj):
     return json.dumps(obj, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":")).encode(
         "utf-8"

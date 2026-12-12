@@ -26,6 +26,8 @@ class ContentTests(unittest.TestCase):
             )
             for i, size in enumerate([13, 40, 4])
         ]
+        for row in self.doc:
+            row["sha256"] = hashlib.sha256(str(row["id"]).encode()).hexdigest()
         self.side = self.p / "train.content.jsonl"
         self.meta = self.p / "train.content.meta.json"
         self.write_side()
@@ -98,7 +100,7 @@ class ContentTests(unittest.TestCase):
             "dataset": "example",
             "id": 0,
             "source": "project0",
-            "sha256": "sha2560",
+            "sha256": self.doc[0]["sha256"],
             "y": 0,
             "reason": "upstream_dev",
         }
