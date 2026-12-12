@@ -332,8 +332,8 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	b.ExactTrimFlag(true, f.exactBareIDCmd, "id|", "id;", "\\nid")
 
 	// 2. Declarative Encoded CRLF Header Injection (solStrictTrie + dormant 3-state ParallelDFA)
-	b.OnLinePrefix(false, true, func(ctx *ragel.ActionCtx) {
-		if ctx.Track() == ragel.TrackDecoded && ctx.MatchStart() > 0 {
+	b.OnLinePrefixAfterBreak(true, func(ctx *ragel.ActionCtx) {
+		if ctx.Track() == ragel.TrackDecoded {
 			ctx.SetFlag(f.crlfSynthHeader)
 		}
 	}, "location:", "refresh:", "server:", "status:")
@@ -365,8 +365,8 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		)
 	})
 
-	b.OnLinePrefix(false, true, func(ctx *ragel.ActionCtx) {
-		if ctx.Track() == ragel.TrackDecoded && ctx.MatchStart() > 0 {
+	b.OnLinePrefixAfterBreak(true, func(ctx *ragel.ActionCtx) {
+		if ctx.Track() == ragel.TrackDecoded {
 			dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
 			dc.crlfHdrStart = ctx.MatchStart()
 			ctx.RestartDFA(dfas.crlfDashHdr)
