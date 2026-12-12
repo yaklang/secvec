@@ -42,7 +42,15 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if m.escapedLetters && escapedLetterText(f, m, sc, e, v) {
 		return HTTPResolvedMetadata
 	}
-	if !simpleHTTPText(st) {
+	const templateHints = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
+	simple := simpleHTTPText(st)
+	if v[DimPrimTemplateExpr] >= minHTTPValueRisk && singleFamily(v[:], templateHints) {
+		if simple && displayField(e, sc, m.container == httpJSON) ||
+			quotedJSONDisplay(f, m, sc, e) || w.context.xml && escapedXMLDisplay(f, m, sc, e) {
+			return HTTPResolvedTemplate
+		}
+	}
+	if !simple {
 		return 0
 	}
 	const (
@@ -50,11 +58,6 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		arrayHints = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserPHPPy-24)
 		eventHints = 1 << (DimPrimXSSEventProto - 24)
 	)
-	const templateHints = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
-	if v[DimPrimTemplateExpr] >= minHTTPValueRisk && singleFamily(v[:], templateHints) &&
-		displayField(e, sc, m.container == httpJSON) {
-		return HTTPResolvedTemplate
-	}
 	if m.component == httpNameOnly && m.container == httpJSON && f.name == "@type" && singleFamily(v[:], typeHints) && w.frame.batch.localTypeLabel(index, m) {
 		return HTTPResolvedMetadata
 	}
@@ -87,6 +90,61 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		return HTTPResolvedMetadata
 	}
 	return 0
+}
+
+// A complete JSON string has at least one backslash for every interior
+// double quote. Account separately for layout escapes recorded by the
+// parser. Only quotes may collapse on the normalized lane. The caller
+// requires all other risk-bearing fields to have independent proofs.
+func quotedJSONDisplay(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine) bool {
+	st := &sc.Stats
+	if f.loc != LocBody || m.container != httpJSON || m.literal || m.filename ||
+		st.BytesTotal != len(f.value) || !st.HasDecoded || !cleanHTTPTextTracks(st) ||
+		st.NestedLayers != 1 || st.URLEncBytes != 0 || st.Backslashes < 2 {
+		return false
+	}
+	quotes := st.QuotesDouble
+	switch m.component {
+	case httpValueOnly:
+	case httpNameOnly:
+		// The synthetic key lane includes its two delimiting quotes.
+		if len(f.value) != len(f.name)+3 || f.value[0] != '"' || f.value[len(f.value)-2:] != `":` {
+			return false
+		}
+		quotes -= 2
+	default:
+		return false
+	}
+	return quotes+int(m.layoutEscapes) == st.Backslashes && st.BytesTotal-st.NormLen == quotes &&
+		sameDisplayTracks(sc, e, displayJSON)
+}
+
+// Treat an XML media type as a hint only. Require the same complete
+// display expressions before and after expanding just escaped brackets.
+// This proof makes no assertion about the validity of the XML envelope.
+func escapedXMLDisplay(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine) bool {
+	st := &sc.Stats
+	n := st.HTMLEntCount
+	if f.loc != LocBody || f.name != "_body" || m.container != httpOpaque || m.component != httpValueOnly ||
+		m.filename || !st.HasDecoded || st.BytesTotal != len(f.value) || st.BytesTotal > 4096 ||
+		!st.ValidUTF8 || !st.NormValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 || st.B64Len != 0 ||
+		st.QueryPlusDecoded || st.NestedLayers != 1 || st.URLEncBytes != 0 || st.HexUniEsc != 0 ||
+		st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.Backslashes != 0 ||
+		st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0 ||
+		st.RawTrim.FirstByte != '<' || st.RawTrim.LastByte != '>' || st.Freq['!'] != 0 ||
+		n < 2 || n != int(st.Freq['&']) || st.BytesTotal-st.NormLen != 3*n ||
+		int(sc.TrackSlot(ragel.TrackRaw, e.slots.displayAngles)) != n {
+		return false
+	}
+	return sameDisplayTracks(sc, e, displayLiteral)
+}
+
+func sameDisplayTracks(sc *ragel.Scratch, e *payloadRulesEngine, spelling int32) bool {
+	const raw, decoded = ragel.TrackRaw, ragel.TrackDecoded
+	return sc.TrackReg(raw, e.regs.displayExpression) == spelling &&
+		sc.TrackReg(decoded, e.regs.displayExpression) == displayLiteral &&
+		sc.TrackChainHits(raw, e.ids.sstiExprGadget) == sc.TrackChainHits(decoded, e.ids.sstiExprGadget) &&
+		verifiedDisplay(e, sc, raw) && verifiedDisplay(e, sc, decoded)
 }
 
 var escapedTextSyntax = ragel.BuildByteSetMask("/%:=\"'<>\x60$|{}[];#&@")

@@ -21,6 +21,11 @@ func (m *docContextModule) displayExpressions(b *ragel.Builder) {
 	balance := b.Slot("display_balance")
 	m.spec.slots.displayBalance = balance
 	b.RuleCount(balance, 1, b.Lit("}}"))
+	// A count lets the HTTP layer account for each entity without
+	// visiting the string again. Never infer its spelling from length.
+	angles := b.Slot("display_angles")
+	m.spec.slots.displayAngles = angles
+	b.RuleCount(angles, 1, ragel.Alt(b.Lit("&lt;"), b.Lit("&gt;")))
 	result := b.Reg("display_expression")
 	m.spec.regs.displayExpression = result
 	id := b.RegisterTrackState("display_expression", false, func() ragel.TrackState {
@@ -215,5 +220,10 @@ func verifiedDisplay(e *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKin
 		sc.TrackSlot(tr, e.slots.displayBalance) != 0 || sc.TrackSlot(tr, e.slots.arithProbeScore) != 0 {
 		return false
 	}
-	return true
+	// The display production proves only the expressions. Markup in
+	// the rest of the field can be attenuated by a document feature.
+	// Preserve these witnesses even below the pooled cue threshold.
+	return !sc.TrackHasFlag(tr, f.hardXSS) && !sc.TrackHasFlag(tr, f.xxeActive) &&
+		sc.TrackChainHits(tr, id.xssDangerTagSink) == 0 && sc.TrackChainHits(tr, id.xssScriptOpen) == 0 &&
+		sc.TrackChainHits(tr, id.xssDirectCall) == 0 && sc.TrackChainHits(tr, id.xssPseudoProto) == 0
 }

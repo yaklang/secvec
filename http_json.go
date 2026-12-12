@@ -18,6 +18,7 @@ const (
 type jsonGrammar struct {
 	state         byte
 	bad           bool
+	layoutEscapes uint16
 	letterEscapes int
 }
 
@@ -174,6 +175,7 @@ func policyListPrefix(b []byte, start int) (int, bool) {
 func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy bool) ([]byte, int) {
 	start := i + 1
 	g.letterEscapes = 0
+	g.layoutEscapes = 0
 	i = start
 	if entry != nil && policy {
 		i, entry.policyList = policyListPrefix(b, start)
@@ -191,7 +193,15 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 				break
 			}
 			switch b[i] {
-			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+			case 'n', 'r', 't':
+				// Count actual JSON layout escapes, not a literal
+				// backslash followed by a letter. Undercounting after
+				// saturation cannot explain all backslashes.
+				if g.layoutEscapes < 65535 {
+					g.layoutEscapes++
+				}
+				fallthrough
+			case '"', '\\', '/', 'b', 'f':
 				g.letterEscapes = -1
 				i++
 			case 'u':

@@ -21,9 +21,19 @@ func TestScreenTemplateContext(t *testing.T) {
 	const start = "POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"
 	const call = `{{i18n.tr "menu.checkout"}}`
 	const quote = `{{i18n.tr \"menu.checkout\"}}`
+	const label = `<button class=\"caption\">{{i18n.tr \"menu.checkout\"}}</button>`
+	const xml = "POST / HTTP/1.1\r\nContent-Type: application/xml\r\n\r\n"
+	const caption = `<label>&lt;button class="caption"&gt;{{i18n.tr "menu.checkout"}}&lt;/button&gt;</label>`
 	enc := func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
 	query := func(s string) string { return "GET /?q=" + enc(s) + " HTTP/1.1\r\n\r\n" }
-	for _, wire := range []string{query(call), start + `{"value":"` + quote + `"}`, "GET / HTTP/1.1\r\nCookie: title=" + enc(call) + "\r\n\r\n"} {
+	for _, wire := range []string{
+		query(call), start + `{"value":"` + quote + `"}`,
+		start + `{"value":"` + label + `"}`, start + `{"` + label + `":true}`,
+		start + `{"value":"\n\t` + label + `\r\n"}`,
+		start + `{"` + label + `\t":true}`,
+		xml + caption,
+		"GET / HTTP/1.1\r\nCookie: title=" + enc(call) + "\r\n\r\n",
+	} {
 		r := run(wire)
 		if r.Alert || r.Review || r.Incomplete || !r.BaseAlert || r.Resolution != HTTPResolvedTemplate {
 			t.Errorf("wire %q alert %t base %t review %t incomplete %t resolution %d", wire, r.Alert, r.BaseAlert, r.Review, r.Incomplete, r.Resolution)
@@ -32,6 +42,25 @@ func TestScreenTemplateContext(t *testing.T) {
 	for _, wire := range []string{
 		query(quote), query(enc(call)), query(call + "{{"), query(call + " {{var}}"), query(call + "{{other()}}"), start + `{"q":"` + quote + `"`,
 		start + `{"q":"` + quote + `","q":"{{x()}}"}`,
+		query(label),
+		start + `{"q":"` + label + `\\more"}`,
+		start + `{"q":"` + label + `\\n"}`,
+		start + `{"q":"` + label + `\f"}`,
+		start + `{"q":"` + label + "\t\"}",
+		start + `{"q":"` + label + `\u0022"}`,
+		start + `{"q":"` + label + `%22"}`,
+		start + `{"q":"` + label + `{{other()}}"}`,
+		start + `{"q":"` + label + `<script src=\"//example.invalid/app.js\"></script>"}`,
+		start + `{"q":"` + label + `","address":"example.oastify.com"}`,
+		start + `{"` + label + `":"{{other()}}"}`,
+		strings.Replace(xml, "application/xml", "text/plain", 1) + caption,
+		xml + strings.Replace(caption, "&gt;", "&#62;", 1),
+		xml + strings.Replace(caption, "&lt;", "&amp;lt;", 1),
+		xml + strings.Replace(caption, "caption", "caption%20", 1),
+		xml + strings.Replace(caption, "</label>", "&lt;script src='//example.invalid/app.js'&gt;&lt;/script&gt;</label>", 1),
+		xml + strings.Replace(caption, "</label>", "<xi:include/></label>", 1),
+		xml + strings.Replace(caption, "</label>", "{{other()}}</label>", 1),
+		xml + strings.Replace(caption, "caption", "example.oastify.com", 1),
 	} {
 		if r := run(wire); r.Resolution&HTTPResolvedTemplate != 0 {
 			t.Errorf("invalid resolution for %q", wire)

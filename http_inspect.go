@@ -79,7 +79,7 @@ type httpContextState struct {
 	evidence             HTTPBehaviorEvidence
 	retrieve             bool
 	fields, cues         int
-	conflict, page       bool
+	conflict, page, xml  bool
 	active, form, screen bool
 	decodeBytes          int
 	contentDecoded       bool
@@ -122,6 +122,7 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 	media, _, _ := strings.Cut(fd.ContentType, ";")
 	media = strings.TrimSpace(media)
 	c.form = media == "application/x-www-form-urlencoded"
+	c.xml = media == "application/xml" || media == "text/xml"
 	if fd.Method == "POST" && len(b.slots) > 0 && !b.stats.Incomplete && b.stats.InputBytes <= 16<<10 {
 		c.telemetry.strict = c.screen
 		c.telemetry.active = (!c.screen || b.regions.reportFramed) && media == "application/json" && b.regions.block[Dim2xHTTPWAFBypassHdr-88] == 0

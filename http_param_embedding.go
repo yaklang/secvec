@@ -133,6 +133,7 @@ const (
 type httpFieldMeta struct {
 	identifier, filename, formPlus, escapedLetters bool
 	component                                      uint8
+	layoutEscapes                                  uint16
 	enclosing                                      int
 	literal, querySeparator, policyList            bool
 	scope                                          int
