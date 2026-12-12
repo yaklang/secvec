@@ -206,7 +206,7 @@ fits six prefix widths, calibrates each on a separate split and supports
 
 The `minirehs_regions` build tag enables `SelectHTTPRegionsInto`. It requires
 the sibling `minirehs` checkout with `ragel.RegionScanner`, `ragel.SyntaxWindow`
-and the normalized encoding counters (commit `abd9eb1`).
+and the normalized encoding counters (commit `68a48da`).
 The default build still uses the version in `go.mod`. From the secvec root,
 initialize a local Go workspace once and test both packages.
 

@@ -245,3 +245,24 @@ func TestScreenResolutionRequiresIsolatedCues(t *testing.T) {
 		t.Fatal("ambiguous identifier should require verification")
 	}
 }
+
+func TestScreenGroupStorageAlternatingRequests(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	query := func(n int) []byte {
+		return []byte("GET /items?" + strings.Repeat("id=123&", n) + "q=one HTTP/1.1\r\nHost: store.example\r\n\r\n")
+	}
+	small := query(1)
+	for _, n := range []int{1400, 4200, 1400} {
+		a, err := f.ScreenInto(query(n), cfg, nil, w)
+		if err != nil || a.Incomplete != (n > cfg.Limits.MaxRegions) || a.Incomplete && !a.Review && !a.Alert {
+			t.Fatal(n, a.Incomplete, err)
+		}
+		if w.largeGroups == nil || len(w.largeGroups) != 0 {
+			t.Fatal("large request storage retained input")
+		}
+		b, err := f.FilterInto(small, cfg, nil, w)
+		if err != nil || b.Incomplete || b.Review || b.Alert || w.smallGroups == nil || len(w.smallGroups) != 0 || len(w.largeGroups) != 0 {
+			t.Fatal("stale state in legacy request", err)
+		}
+	}
+}
