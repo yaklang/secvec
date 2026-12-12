@@ -502,8 +502,11 @@ case result.Resolution != 0:
 }
 ```
 
-* Each worker owns one workspace. The preset admits up to 4096 fields and
+* Each worker owns one workspace. The preset admits up to 8192 fields and
   128 KiB of payload per request. It retains the same adaptive 2–32 fields.
+  The screen handles up to 128 nested JSON containers. Deeper inputs
+  report both `HTTPJSONDepthLimit` and `HTTPJSONFraming`. The stack
+  grows only for documents exceeding 32 levels.
   The per-field decoder can grow to 128 KiB. Raw protocol framing, decoded
   tracks and bounded token inspection are separate from the single payload
   submission per field. Selected values are never submitted again.
@@ -511,6 +514,14 @@ case result.Resolution != 0:
   field decoder in `ScreenInto` and `DetectInto`. The default is 128 KiB.
   Set `cfg.Limits.MaxBytes` independently to bound total admitted field bytes.
   Bound the raw request at the HTTP server as well.
+* For a worker handling uploads, one option is to set both limits to
+  `512 << 10` and call `w.SetStandardByteLimit(128 << 10)`. This reserves
+  space above 128 KiB for a plain unstructured body or multipart upload
+  that fits together with the existing fields. It never increases either
+  configured limit or the budgets for compressed data, transfer decoding,
+  RPC, media, or decoding individual MIME parts. Zero restores uniform
+  budgets. Measure tail latency with representative large requests before
+  enabling the reserve. The benchmark accepts `-standard-bytes`.
 * Supply one complete request. The detector checks chunk endings, trailers,
   gzip members, deflate streams and length conflicts. If a trusted upstream
   has already decoded Content-Encoding, set `cfg.ContentDecoded = true`

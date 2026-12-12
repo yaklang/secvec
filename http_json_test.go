@@ -91,7 +91,44 @@ func TestScreenImplicitCharset(t *testing.T) {
 	}
 }
 
+func TestScreenJSONStackBound(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	const h = "Content-Type: application/json\r\n"
+	for _, depth := range []int{32, 33, 64, 128, 129, 512, 4} {
+		data := []byte(`{"cart":` + strings.Repeat("[", depth-1) + `"blue"` + strings.Repeat("]", depth-1) + `,"size":2}`)
+		var issues HTTPScanIssue
+		if depth > screenJSONDepth {
+			issues = HTTPJSONFraming | HTTPJSONDepthLimit
+		}
+		r := screenBody(t, cfg, w, h, data, issues)
+		if r.Regions.Stats.OmittedFields != 0 || r.Regions.Stats.InputFields < 2 {
+			t.Fatalf("lost siblings at depth %d", depth)
+		}
+		if issues != 0 {
+			if !r.Review || r.ReviewReasons()&ReviewBudgetExceeded == 0 {
+				t.Fatalf("missing depth diagnosis at %d", depth)
+			}
+			continue
+		}
+		for _, key := range []string{"cart", "size"} {
+			found := false
+			for _, field := range r.Regions.Fields {
+				if field.Name == key && !field.Identifier {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("missing %q at depth %d", key, depth)
+			}
+		}
+	}
+	deep := strings.Repeat("[", 65) + "0" + strings.Repeat("]", 64) + "}"
+	screenBody(t, cfg, w, h, []byte(deep), HTTPJSONFraming)
+}
+
 func FuzzScreenJSONFraming(f *testing.F) {
+	f.Add([]byte(strings.Repeat("[", 128) + "0" + strings.Repeat("]", 128)))
+	f.Add([]byte(strings.Repeat("[", 129) + "0" + strings.Repeat("]", 129)))
 	for _, s := range []string{"[1,2]", "[1,e]", "{}x", "true", "[null]", "{\"\":2.5e-4,\"x\":[{\"y\":\"\\u0020\"}]}", "\"\\n\"", "{}{}", "{\"x\":[1,]}", "00"} {
 		f.Add([]byte(s))
 	}
@@ -103,7 +140,7 @@ func FuzzScreenJSONFraming(f *testing.F) {
 		pb := httpParamBatch{regions: &httpRegionBudget{screen: true, decodeBytes: 8192}, views: &v}
 		pb.init()
 		_, depth := scanJSONLeaves2x(b, nil, "", &pb, new(httpTokenSketch), math.MaxInt, jsonSingle)
-		want := json.Valid(b) && utf8.Valid(b) && depth <= 32
+		want := json.Valid(b) && utf8.Valid(b) && depth <= screenJSONDepth
 		if got := pb.stats.Issues&HTTPJSONFraming == 0; got != want {
 			t.Fatalf("complete %t expected %t depth %d bytes %d", got, want, depth, len(b))
 		}

@@ -42,7 +42,7 @@ func (r *HTTPDetection) ReviewReasons() (why HTTPReviewReason) {
 	if issues&(HTTPMultipartFraming|HTTPJSONFraming|HTTPRPCFraming) != 0 {
 		why |= ReviewUnknownContent
 	}
-	if issues&(HTTPFieldLimit|HTTPPayloadLimit|HTTPBodyDecodeLimit|HTTPFieldDecodeLimit|HTTPMediaLimit) != 0 {
+	if issues&(HTTPFieldLimit|HTTPPayloadLimit|HTTPBodyDecodeLimit|HTTPFieldDecodeLimit|HTTPMediaLimit|HTTPJSONDepthLimit) != 0 {
 		why |= ReviewBudgetExceeded
 	}
 	if issues&HTTPUnsupportedCoding != 0 {

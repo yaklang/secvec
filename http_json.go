@@ -5,6 +5,13 @@ import (
 	"unicode/utf8"
 )
 
+// Preserve the original dissection limit outside the screening API.
+// A screen only grows the fixed-size stack on the first excess level.
+const (
+	inlineJSONDepth = 32
+	screenJSONDepth = 128
+)
+
 // Validate tokens as they are extracted. Parent containers are tracked
 // by the leaf scanner, so no parse tree or second validation pass is needed.
 type jsonGrammar struct {

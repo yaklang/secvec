@@ -333,6 +333,7 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		// An oversized attachment must not consume the entire remaining
 		// field budget. Keep a bounded prefix and leave room for siblings.
 		r := pb.regions
+		maxBytes = max(maxBytes, r.bulkField)
 		if remaining := r.maxBytes - r.used; r.maxBytes > 0 && len(body) > remaining {
 			maxBytes = min(maxBytes, remaining/2)
 			pb.stats.mark(HTTPPayloadLimit)

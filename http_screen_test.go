@@ -229,6 +229,24 @@ func TestScreenResolutionRequiresIsolatedCues(t *testing.T) {
 	if got := capture(LocBody, "href", "javascript:void(0);", DimPrimXSSEventProto); got.resolution != HTTPResolvedInertLink {
 		t.Fatal("constant link")
 	}
+	const item = `theme=blue&href=javascript%3Avoid%280%29`
+	for _, x := range []struct {
+		value string
+		ok    bool
+	}{
+		{`"` + item + `%3B"`, true},
+		{`"` + item + `"`, true},
+		{`"` + item + `%22`, false},
+		{`"` + item + `%3Bother"`, false},
+		{`"` + item + `%253B"`, false},
+		{`"` + item + `%00"`, false},
+		{`"href=javascript%3Aother&` + item + `"`, false},
+	} {
+		got := capture(LocCookie, "prefs", x.value, DimPrimXSSEventProto, DimValueDecodedPairs)
+		if (got.resolution == HTTPResolvedInertLink) != x.ok {
+			t.Errorf("quoted link %q, got %v", x.value, got.resolution)
+		}
+	}
 	array := []int{DimPrimDeserMagic, Dim2xSubDeserPHPPy}
 	if got := capture(LocCookie, "view", "a%3A1%3A%7Bi%3A0%3Bi%3A5%3B%7D", array...); got.resolution != HTTPResolvedPreference {
 		t.Fatal("numeric array")

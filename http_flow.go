@@ -110,8 +110,21 @@ type httpRegionBudget struct {
 	// field ordinal if the normalizer admitted it as a dynamic value.
 	pathLeaf, pathField       int
 	decodeBytes               int
+	bulkLimit, bulkField      int
 	maxFields, maxBytes, used int
 	block                     [40]float32
+}
+
+// Only borrow the reserve when the whole body plus the previously
+// admitted fields fit. An oversized part must not displace its siblings.
+// The raw lane and its canonical track use the same upper bound.
+func (b *httpParamBatch) admitBulkBody(n int) {
+	r := b.regions
+	if r == nil || r.bulkLimit <= r.maxBytes || n <= r.maxBytes-r.used ||
+		n > r.bulkLimit-r.used || b.stats.Incomplete {
+		return
+	}
+	r.maxBytes, r.bulkField = r.bulkLimit, r.bulkLimit
 }
 
 func (b *httpParamBatch) skipRegion(loc ParamLocation, size int) bool {
@@ -808,6 +821,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		if len(bodyTrim) > 0 {
 			reqBaseForBody := rawReq
 			reqStrForBody := reqStr
+			if screen != nil && (reqBodyDecoded || len(reqContentEncoding) != 0 || hasTE || isBinaryRPC) {
+				pBatch.regions.bulkLimit = 0
+			}
 			if reqBodyDecoded {
 				reqBaseForBody = nil
 				reqStrForBody = ""
@@ -1800,6 +1816,7 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT
 		isMultipart = pb.formHint
 	}
 	if isMultipart {
+		pb.admitBulkBody(len(body))
 		pb.current.container = httpMultipart
 		if cnt, ok := dissectMultipartBody2x(body, rawCT, pb, sketch, limit); ok {
 			return cnt, 2
@@ -1835,7 +1852,15 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT
 		return cnt, 1
 	}
 	pb.current.container = httpOpaque
-	pb.addBytes(LocBody, "_body", reqSliceString(reqBase, reqStr, body[:minInt(len(body), 512)]), body)
+	if pb.regions != nil && pb.regions.screen {
+		pb.admitBulkBody(len(body))
+		// The screen borrows the same bytes submitted to the scanner.
+		// The 512-byte display cap on owned legacy values must not make
+		// a fully scanned opaque field appear to be truncated.
+		pb.addBytes(LocBody, "_body", pb.fieldString(body), body)
+	} else {
+		pb.addBytes(LocBody, "_body", reqSliceString(reqBase, reqStr, body[:minInt(len(body), 512)]), body)
+	}
 	depth := bytes.Count(body[:minInt(len(body), 1024)], []byte("<")) / 2
 	if depth > 6 {
 		depth = 6
@@ -1852,7 +1877,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	pb.current.container = httpJSON
 	slotStart, overflowStart := len(pb.slots), len(pb.overflow)
 	pb.jsonTypes = pb.jsonTypes[:0]
-	var stack [32]jsonScope
+	var local [inlineJSONDepth]jsonScope
+	stack := local[:]
 	jsonLDKnown, jsonLD := pb.jsonLDKnown, pb.jsonLD
 	if outer.container == httpMultipart || outer.container == httpRPC {
 		jsonLDKnown = false
@@ -1862,7 +1888,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
 	var newline bool
-	var arrays [32][]byte
+	var arrayKeys [inlineJSONDepth][]byte
+	arrays := arrayKeys[:]
 	// A possible network report must have one nonempty entries array.
 	// Validate delimiters as the normal leaf scanner advances. This
 	// stricter check never changes extraction for other consumers.
@@ -1919,6 +1946,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		switch c {
 		case '{', '[':
 			if strict {
+				if depth == inlineJSONDepth && len(stack) == inlineJSONDepth {
+					stack = append(stack, make([]jsonScope, screenJSONDepth-inlineJSONDepth)...)
+					arrays = append(arrays, make([][]byte, screenJSONDepth-inlineJSONDepth)...)
+				}
 				grammar.value(c)
 				if c == '[' && depth < len(stack) {
 					arrays[depth] = pendingKey
@@ -1954,6 +1985,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.scope = i + 1
 				}
 			} else {
+				if strict {
+					pb.stats.mark(HTTPJSONDepthLimit)
+				}
 				incomplete = true
 			}
 			pendingKey = nil

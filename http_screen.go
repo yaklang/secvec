@@ -13,7 +13,7 @@ import (
 // ScreenInto honors smaller caller-specified limits too.
 func DefaultHTTPScreenConfig() (HTTPMultiConfig, error) {
 	cfg, err := DefaultHTTPMultiConfig()
-	cfg.Limits.MaxRegions = 4096
+	cfg.Limits.MaxRegions = 8192
 	cfg.MaxDecodeBytes = defaultHTTPScreenDecodeBytes
 	return cfg, err
 }
@@ -37,6 +37,7 @@ var (
 	unsafeURLBytes   = ragel.BuildByteSetMask("<>\\\x60\"'@{}|")
 	activeSyntax     = ragel.BuildByteSetMask("<>()\\\x60$\"{};=/")
 	preferenceSyntax = ragel.BuildByteSetMask("<>()\\\x60$@/|")
+	unsafeLinkBytes  = ragel.BuildByteSetMask("<>\\\x60$'{}|%")
 )
 
 // Use the lane's byte sets even when URL encoding hid punctuation. Never
@@ -85,7 +86,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	// second primitive on this value can veto an alert.
 	var allowed uint64
 	switch {
-	case has(DimPrimXSSEventProto) && (f.loc == LocCookie && has(DimValueDecodedPairs) && inertLink(sc, proto) ||
+	case has(DimPrimXSSEventProto) && (f.loc == LocCookie && has(DimValueDecodedPairs) && inertLink(f.value, sc, proto) ||
 		(f.loc == LocBody || f.loc == LocQuery) && exactInertLink(f, sc)):
 		s.resolution = HTTPResolvedInertLink
 		allowed = 1 << (DimPrimXSSEventProto - 24)
@@ -167,7 +168,7 @@ func exactInertLink(f httpParamRef, sc *ragel.Scratch) bool {
 // Use the match offsets, not a substring search. Accept a single
 // non-executable link in a decoded metadata pair only. A second protocol
 // occurrence, even on a different track, remains unresolved.
-func inertLink(sc *ragel.Scratch, proto ragel.ChainID) bool {
+func inertLink(raw string, sc *ragel.Scratch, proto ragel.ChainID) bool {
 	if sc.TrackChainHits(ragel.TrackRaw, proto) != 0 || sc.TrackChainHits(ragel.TrackDecoded, proto) != 1 || sc.Stats.B64Len != 0 {
 		return false
 	}
@@ -177,6 +178,16 @@ func inertLink(sc *ragel.Scratch, proto ragel.ChainID) bool {
 		return false
 	}
 	tail := b[z:]
+	// In a quoted cookie, only the original closing delimiter can end
+	// the final pair. A quote synthesized by decoding is not a boundary.
+	if len(tail) > 0 && tail[len(tail)-1] == '"' && len(raw) >= 2 &&
+		raw[0] == '"' && raw[len(raw)-1] == '"' && b[0] == '"' &&
+		sc.Stats.Freq['"'] == 2 && simpleHTTPText(&sc.Stats) &&
+		!httpValueIntersects(sc.Stats.NormByteMask, unsafeLinkBytes) &&
+		(string(tail) == `void(0)"` || string(tail) == `void(0);"`) {
+		start, end := sc.NormRawRange(len(b)-1, len(b))
+		return start == len(raw)-1 && end == len(raw)
+	}
 	if len(tail) >= 7 && string(tail[:7]) == "void(0)" {
 		tail = tail[7:]
 	}

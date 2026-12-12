@@ -64,6 +64,51 @@ func TestScreenFramingAndLimits(t *testing.T) {
 	}
 }
 
+func TestScreenStandardByteLimit(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	cfg.Limits.MaxBytes, cfg.MaxDecodeBytes = 2048, 2048
+	if w.SetStandardByteLimit(-1) == nil || (*HTTPRegionWorkspace)(nil).SetStandardByteLimit(0) == nil ||
+		w.SetStandardByteLimit(128) != nil {
+		t.Fatal("invalid standard budget validation")
+	}
+	plain := bytes.Repeat([]byte("a"), 900)
+	const text = "Content-Type: text/plain\r\n"
+	r := screenBody(t, cfg, w, text, plain, 0)
+	if r.Regions.Stats.PayloadBytes != len(plain) || len(r.Regions.Fields) != 1 ||
+		r.Regions.Fields[0].Vector[DimHTTPParamComplete] != 1 {
+		t.Fatal("bulk field borrowed a display prefix")
+	}
+	screenBody(t, cfg, w, text, bytes.Repeat([]byte("a"), 2048), 0)
+	screenBody(t, cfg, w, text, bytes.Repeat([]byte("a"), 2049), HTTPPayloadLimit)
+	screenBody(t, cfg, w, text+"Content-Length: 12\r\n", plain, HTTPBodyLengthMismatch|HTTPPayloadLimit)
+	// Check both the output budget and worker reuse after a bulk request.
+	screenBody(t, cfg, w, text+"Content-Encoding: gzip\r\n", gzipBytesHelper(t, plain), HTTPBodyDecodeLimit)
+	json := append(append([]byte(`{"value":"`), plain...), '"', '}')
+	screenBody(t, cfg, w, "Content-Type: application/json\r\n", json, HTTPPayloadLimit)
+	screenBody(t, cfg, w, text, append([]byte("key="), plain...), HTTPPayloadLimit)
+	a := formBody(formPart("file", "", plain), formPart("ref", "", []byte("a.oastify.com")))
+	r = screenBody(t, cfg, w, formHeader, a, 0)
+	if !r.Alert || r.Evidence.Index != 1 || r.Evidence.Kind != HTTPBehaviorCallback ||
+		r.Regions.Stats.PayloadBytes != len(plain)+len("a.oastify.com") {
+		t.Fatal("bulk upload lost sibling evidence", r.Evidence)
+	}
+	small := cfg
+	small.MaxDecodeBytes = 192
+	screenBody(t, small, w, text, plain, HTTPPayloadLimit)
+	small = cfg
+	small.Limits.MaxBytes = 192
+	screenBody(t, small, w, text, plain, HTTPPayloadLimit)
+	// The extraction-only interface retains its configured limits.
+	req := append([]byte("POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"), json...)
+	if r, err := f.FilterInto(req, cfg, nil, w); err != nil || r.Incomplete {
+		t.Fatal("bulk option leaked into FilterInto", err)
+	}
+	if err := w.SetStandardByteLimit(0); err != nil {
+		t.Fatal(err)
+	}
+	screenBody(t, cfg, w, "Content-Type: application/json\r\n", json, 0)
+}
+
 func TestScreenChunkedCoverage(t *testing.T) {
 	_, cfg, w := screenWorker(t)
 	cfg.MaxDecodeBytes = 6

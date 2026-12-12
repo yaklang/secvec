@@ -202,6 +202,7 @@ func TestMultipartOversizeKeepsSibling(t *testing.T) {
 }
 
 func FuzzHTTPMIMEFraming(f *testing.F) {
+	f.Add([]byte("multipart/form-data; boundary=ExampleX"), formBody(formPart("document", "", bytes.Repeat([]byte("q"), 300))))
 	f.Add([]byte("multipart/form-data; boundary=ExampleX"), formBody(formPart("x", "", []byte("a"))))
 	f.Add([]byte("multipart/form-data; boundary=\"a;b\""), []byte("--a;b\nContent-Disposition: form-data; name=\"k\"\n\nv\n--a;b--"))
 	f.Add([]byte("multipart/form-data"), []byte("--x\r\n"))
@@ -209,6 +210,10 @@ func FuzzHTTPMIMEFraming(f *testing.F) {
 		budget := httpRegionBudget{screen: true, decodeBytes: 128, maxBytes: 150, maxFields: 16}
 		pb := httpParamBatch{regions: &budget, views: &httpParamViews{}}
 		pb.init()
+		if len(body)&1 == 0 {
+			budget.bulkLimit = 512
+			pb.admitBulkBody(len(body))
+		}
 		defer func() {
 			if pb.wire.scratch != nil {
 				pb.wire.scratch.Close()
@@ -216,7 +221,7 @@ func FuzzHTTPMIMEFraming(f *testing.F) {
 		}()
 		var sketch httpTokenSketch
 		dissectMultipartBody2x(body, ct, &pb, &sketch, 16)
-		if budget.used > budget.maxBytes || len(pb.slots) > budget.maxFields ||
+		if budget.used > budget.maxBytes || budget.maxBytes > 512 || budget.decodeBytes != 128 || len(pb.slots) > budget.maxFields ||
 			len(pb.slots) != len(pb.rawSlices) || len(pb.views.fields) != len(pb.slots) ||
 			pb.stats.Incomplete != (pb.stats.Issues != 0) || pb.stats.MediaBytes > budget.decodeBytes {
 			t.Fatal("multipart accounting", pb.stats)

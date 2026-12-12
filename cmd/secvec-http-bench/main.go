@@ -124,6 +124,7 @@ var coverageNames = [...]struct {
 	{secvec.HTTPSelectionLimit, "selection_limit"},
 	{secvec.HTTPMediaLimit, "media_limit"},
 	{secvec.HTTPUnsupportedCoding, "unsupported_coding"},
+	{secvec.HTTPJSONDepthLimit, "json_depth_limit"},
 }
 
 var reviewNames = [...]struct {
@@ -155,6 +156,7 @@ type settings struct {
 	MaxFields      int     `json:"max_fields"`
 	MaxPayload     int     `json:"max_payload_bytes"`
 	MaxDecode      int     `json:"max_decode_bytes"`
+	StandardBytes  int     `json:"standard_bytes"`
 	ContentDecoded bool    `json:"content_decoded"`
 	MinK           int     `json:"min_k"`
 	MaxK           int     `json:"max_k"`
@@ -248,6 +250,7 @@ type options struct {
 	loadNs, initNs int64
 	rows           io.Writer
 	agentEntries   int
+	standardBytes  int
 	content        string
 	scores         bool
 }
@@ -307,6 +310,9 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 	if err := w.SetContentMode(mode); err != nil {
 		return err
 	}
+	if err := w.SetStandardByteLimit(o.standardBytes); err != nil {
+		return err
+	}
 	warmN := min(512, len(data))
 	warm := time.Now()
 	for i := 0; i < warmN; i++ {
@@ -341,7 +347,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes,
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
 				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries,
-				Content: o.content, Scores: o.scores,
+				Content: o.content, Scores: o.scores, StandardBytes: o.standardBytes,
 			},
 		}
 		var a, b runtime.MemStats
@@ -473,6 +479,7 @@ func main() {
 	maxBytes := flag.Int("max-request-bytes", maxRequest, "maximum bytes in a single request")
 	rows := flag.String("rows", "", "new per-record JSONL output file, written outside timing")
 	agents := flag.Int("user-agent-cache", 0, "worker-local neutral User-Agent entries (0 disables, max 4096)")
+	standard := flag.Int("standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
 	content := flag.String("content-mode", "off", "collect content profiles: off, compact, detailed")
 	scores := flag.Bool("content-scores", false, "include class scores for every retained non-scalar profile")
 	start := time.Now()
@@ -494,7 +501,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, content: *content, scores: *scores})
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, content: *content, scores: *scores, standardBytes: *standard})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

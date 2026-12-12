@@ -79,6 +79,7 @@ type HTTPRegionWorkspace struct {
 	audit                         httpFeatureAudit
 	content                       httpContentSlots
 	agents                        *userAgentCache
+	standardBytes                 int
 	identifiers                   identifierSelection
 	frame                         httpFlowScratch
 	context                       httpContextState
@@ -105,6 +106,19 @@ type HTTPRegionWorkspace struct {
 	prefixes                      [][88]float32
 	out                           []HTTPRegion
 	peak                          [5]float32
+}
+
+// SetStandardByteLimit reserves the part of the configured HTTP limits
+// above n for large plain bodies and multipart uploads. The reserve is
+// opt-in and only affects screening. No HTTPMultiConfig limit is raised.
+// Transfer, content, charset and MIME decoders stay within the lower
+// budget. Zero restores uniform limits. Configure once per worker.
+func (w *HTTPRegionWorkspace) SetStandardByteLimit(n int) error {
+	if w == nil || n < 0 {
+		return errors.New("secvec: HTTP workspace and nonnegative standard byte limit required")
+	}
+	w.standardBytes = n
+	return nil
 }
 
 // Close releases scanner resources and drops retained buffer capacity.
@@ -178,6 +192,17 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.budget = httpRegionBudget{
 		screen: w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
+	}
+	if w.context.screen && w.standardBytes > 0 {
+		b := &w.budget
+		b.bulkLimit = b.decodeBytes
+		if b.maxBytes > 0 {
+			b.bulkLimit = min(b.bulkLimit, b.maxBytes)
+			b.maxBytes = min(b.maxBytes, w.standardBytes)
+		} else {
+			b.maxBytes = w.standardBytes
+		}
+		b.decodeBytes = min(b.decodeBytes, w.standardBytes)
 	}
 	b := &w.frame.batch
 	b.regions, b.views = &w.budget, &w.views
@@ -302,7 +327,7 @@ const defaultHTTPScreenDecodeBytes = 128 << 10
 
 func (w *HTTPRegionWorkspace) decodeLimit() int {
 	if w.context.screen {
-		return w.budget.decodeBytes
+		return max(w.budget.decodeBytes, w.budget.bulkField)
 	}
 	return httpRegionDecodeLimit
 }
