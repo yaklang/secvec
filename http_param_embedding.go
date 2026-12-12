@@ -128,7 +128,8 @@ type httpFieldMeta struct {
 	truncated, overflow, broken, conflict bool
 	noTrack, unstable, residual           bool
 	invalidEscapes, agreement             float32
-	layers                                uint8
+	layers, shape                         uint8
+	fit, risk                             float32
 	decision                              httpFieldDecision
 }
 
@@ -303,8 +304,92 @@ func fieldFamilies(v *PVec2x) float32 {
 	return float32(min(4, bits.OnesCount16(mask))) / 4
 }
 
-func (w *httpParamViews) build(fd *FlowDissection, hb *[40]float32, batch *httpParamBatch) {
+// Pool context across all scanned fields, even if only a few vectors
+// survive selection. A field's features must not depend on the requested K.
+type httpFieldTotals struct {
+	counts        [5]int
+	first, second float32
+	sum           float64
+}
+
+func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, name string, v *PVec2x, risk float32) {
+	t.counts[locationIndex(loc)]++
+	t.sum += float64(risk)
+	if risk >= t.first {
+		t.second, t.first = t.first, risk
+	} else if risk > t.second {
+		t.second = risk
+	}
+	m := &w.fields[i]
+	m.shape, m.fit = fieldShape(v)
+	m.risk = risk
+	group := httpGroup{m.scope, name, m.parent, loc}
+	g, seen := w.groups[group]
+	g.conflict = g.conflict || (seen && m.shape != g.shape)
+	g.shape, g.repeated = m.shape, seen
+	w.groups[group] = g
+}
+
+func (t *httpFieldTotals) finish(w *httpParamViews, i int, p *ParamSlot, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
 	stats := &batch.stats
+	v, m := &p.Vec2x, &w.fields[i]
+	copy(out[:88], v[:88])
+	clear(out[88:])
+	loc := locationIndex(p.Location)
+
+	out[DimHTTPParamPresent] = 1
+	out[DimHTTPParamPath+loc] = 1
+	role, confidence := fieldRole(p, m.shape, m.fit)
+	out[DimHTTPParamRole] = float32(role) / float32(HTTPRoleMetadata)
+	out[DimHTTPParamRoleConfidence] = confidence
+	out[DimHTTPParamShapeFit] = m.fit
+	out[DimHTTPParamComplete] = httpBit(!m.truncated && !m.broken)
+	if !m.noTrack {
+		out[DimHTTPParamEncodingFit] = 1 - m.invalidEscapes
+		out[DimHTTPParamTypeStable] = httpBit(!m.unstable)
+		out[DimHTTPParamDecodeDepth] = float32(m.layers) / 4
+		out[DimHTTPParamResidualEscape] = httpBit(m.residual)
+		out[DimHTTPParamTrackAgreement] = m.agreement
+	}
+	out[DimHTTPParamDepth] = float32(min(m.depth, 8)) / 8
+	out[DimHTTPParamRoleFit], out[DimHTTPParamRouteFit], out[DimHTTPParamRoleRisk] = roleEvidence(role, v, hb)
+	out[DimHTTPParamIncomplete] = httpBit(m.truncated || m.overflow || m.noTrack || m.broken || batch.budget[loc].partial || (p.Location == LocCookie && stats.FilteredCookies > 0) || (p.Location == LocBody && stats.Incomplete))
+	risk := m.risk
+	out[DimHTTPParamRisk] = risk
+	out[DimHTTPParamFamilyCount] = fieldFamilies(v)
+	out[DimHTTPParamBoundaryIssue] = max(httpBit(m.broken), v[DimQuoteImbalance], v[Dim2xSubCRLFHeaderSplit])
+	out[DimHTTPParamContainerConflict] = httpBit(m.conflict)
+	out[DimHTTPParamBenignStructure] = max(v[Dim2xSuppressCleanStruct], v[Dim2xSuppressSafeURI], v[Dim2xSuppressProse], v[Dim2xSuppressArticleHTML])
+	out[DimHTTPParamProtocolAnomaly] = hb[Dim2xHTTPWAFBypassHdr-88]
+	sketch := *route
+	sketch.addPrefixStr("K:", p.Name)
+	if m.parent != 0 {
+		sketch.recordHash(m.parent)
+	}
+	sketch.recordHash(0x100 + uint64(loc))
+	sketch.recordHash(0x200 + uint64(role))
+	sketch.recordHash(0x300 + uint64(m.container))
+	sketch.finish(out[DimHTTPParamSketchStart:])
+	n := len(w.fields)
+	out[DimHTTPParamCount] = count
+	out[DimHTTPParamLocationShare] = float32(t.counts[loc]) / float32(n)
+	g := w.groups[httpGroup{m.scope, p.Name, m.parent, p.Location}]
+	out[DimHTTPParamRepeated] = httpBit(g.repeated)
+	out[DimHTTPParamRepeatedTypeConflict] = httpBit(g.conflict)
+	if n > 1 {
+		out[DimHTTPParamRelativeRisk] = clamp01(float64(risk) - (t.sum-float64(risk))/float64(n-1))
+		out[DimHTTPParamPeerRisk] = t.first
+		if risk == t.first {
+			out[DimHTTPParamPeerRisk] = t.second
+		}
+	}
+}
+
+func httpFieldCount(n int) float32 {
+	return clamp01(math.Log1p(float64(n)) / math.Log1p(256))
+}
+
+func (w *httpParamViews) build(fd *FlowDissection, hb *[40]float32, batch *httpParamBatch) {
 	n := len(fd.Params)
 	if n == 0 {
 		return
@@ -317,81 +402,16 @@ func (w *httpParamViews) build(fd *FlowDissection, hb *[40]float32, batch *httpP
 	if w.groups == nil {
 		w.groups = make(map[httpGroup]httpGroupStats, n)
 	}
-	var counts [5]int
-	var first, second float32
-	var sum float64
+	var totals httpFieldTotals
+	for i := range fd.Params {
+		p := &fd.Params[i]
+		totals.observe(w, i, p.Location, p.Name, &p.Vec2x, maxParamSlotAttack(&p.Vec2x))
+	}
 	var route httpTokenSketch
 	route.addPrefixStr("R:", fd.EndpointTemplate)
+	count := httpFieldCount(n)
 	for i := range fd.Params {
-		p, m, out := &fd.Params[i], &w.fields[i], &w.out[i]
-		v := &p.Vec2x
-		copy(out[:88], v[:88])
-		clear(out[88:])
-		loc := locationIndex(p.Location)
-		counts[loc]++
-		out[DimHTTPParamPresent] = 1
-		out[DimHTTPParamPath+loc] = 1
-		shape, fit := fieldShape(v)
-		group := httpGroup{m.scope, p.Name, m.parent, p.Location}
-		g, seen := w.groups[group]
-		g.conflict = g.conflict || (seen && shape != g.shape)
-		g.shape, g.repeated = shape, seen
-		w.groups[group] = g
-		role, confidence := fieldRole(p, shape, fit)
-		out[DimHTTPParamRole] = float32(role) / float32(HTTPRoleMetadata)
-		out[DimHTTPParamRoleConfidence] = confidence
-		out[DimHTTPParamShapeFit] = fit
-		out[DimHTTPParamComplete] = httpBit(!m.truncated && !m.broken)
-		if !m.noTrack {
-			out[DimHTTPParamEncodingFit] = 1 - m.invalidEscapes
-			out[DimHTTPParamTypeStable] = httpBit(!m.unstable)
-			out[DimHTTPParamDecodeDepth] = float32(m.layers) / 4
-			out[DimHTTPParamResidualEscape] = httpBit(m.residual)
-			out[DimHTTPParamTrackAgreement] = m.agreement
-		}
-		out[DimHTTPParamDepth] = float32(min(m.depth, 8)) / 8
-		out[DimHTTPParamRoleFit], out[DimHTTPParamRouteFit], out[DimHTTPParamRoleRisk] = roleEvidence(role, v, hb)
-		out[DimHTTPParamIncomplete] = httpBit(m.truncated || m.overflow || m.noTrack || m.broken || batch.budget[loc].partial || (p.Location == LocCookie && stats.FilteredCookies > 0) || (p.Location == LocBody && stats.Incomplete))
-		risk := maxParamSlotAttack(v)
-		out[DimHTTPParamRisk] = risk
-		sum += float64(risk)
-		if risk >= first {
-			second = first
-			first = risk
-		} else if risk > second {
-			second = risk
-		}
-		out[DimHTTPParamFamilyCount] = fieldFamilies(v)
-		out[DimHTTPParamBoundaryIssue] = max(httpBit(m.broken), v[DimQuoteImbalance], v[Dim2xSubCRLFHeaderSplit])
-		out[DimHTTPParamContainerConflict] = httpBit(m.conflict)
-		out[DimHTTPParamBenignStructure] = max(v[Dim2xSuppressCleanStruct], v[Dim2xSuppressSafeURI], v[Dim2xSuppressProse], v[Dim2xSuppressArticleHTML])
-		out[DimHTTPParamProtocolAnomaly] = hb[Dim2xHTTPWAFBypassHdr-88]
-		sketch := route
-		sketch.addPrefixStr("K:", p.Name)
-		if m.parent != 0 {
-			sketch.recordHash(m.parent)
-		}
-		sketch.recordHash(0x100 + uint64(loc))
-		sketch.recordHash(0x200 + uint64(role))
-		sketch.recordHash(0x300 + uint64(m.container))
-		sketch.finish(out[DimHTTPParamSketchStart:])
-	}
-	count := clamp01(math.Log1p(float64(n)) / math.Log1p(256))
-	for i := range fd.Params {
-		p, out := &fd.Params[i], &w.out[i]
-		out[DimHTTPParamCount] = count
-		out[DimHTTPParamLocationShare] = float32(counts[locationIndex(p.Location)]) / float32(n)
-		g := w.groups[httpGroup{w.fields[i].scope, p.Name, w.fields[i].parent, p.Location}]
-		out[DimHTTPParamRepeated] = httpBit(g.repeated)
-		out[DimHTTPParamRepeatedTypeConflict] = httpBit(g.conflict)
-		risk := out[DimHTTPParamRisk]
-		if n > 1 {
-			out[DimHTTPParamRelativeRisk] = clamp01(float64(risk) - (sum-float64(risk))/float64(n-1))
-			out[DimHTTPParamPeerRisk] = first
-			if risk == first {
-				out[DimHTTPParamPeerRisk] = second
-			}
-		}
+		totals.finish(w, i, &fd.Params[i], hb, batch, &route, count, &w.out[i])
 	}
 	clear(w.groups)
 }

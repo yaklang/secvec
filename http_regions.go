@@ -1,0 +1,265 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"errors"
+	"unsafe"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// HTTPRegionConfig controls request-only field selection. Limits apply
+// to the number and total payload bytes of the framed fields (N). Selection
+// controls how many to materialize and optionally score (K). Zero budgets
+// are unbounded. Supply finite limits when processing untrusted input.
+type HTTPRegionConfig struct {
+	// Refocus enables the legacy second scan of a localized portion of
+	// certain long fields. Leave false for strict one-pass payload scanning.
+	Refocus   bool
+	Limits    ragel.RegionLimits
+	Selection ragel.RegionSelection
+	Model     *HTTPParamModel // nil requests vectors only
+}
+
+// HTTPRegion identifies a field by its ordinal among accepted fields, so
+// duplicate keys do not alias. Rank is a selection score, not a probability.
+type HTTPRegion struct {
+	Index      int
+	Location   ParamLocation
+	Name       string
+	Rank       float32
+	Vector     HTTPParamVector
+	Prediction HTTPParamPrediction
+}
+
+// HTTPRegionReport contains ranked fields. Stats counts framing omissions
+// separately from Deselected. Use a non-nil model for predictions. Handle
+// incomplete coverage separately when deriving a request verdict.
+type HTTPRegionReport struct {
+	// Refocused counts extra, localized scans outside Stats.PayloadBatches.
+	Refocused     int
+	Fields        []HTTPRegion
+	Stats         HTTPScanStats
+	Deselected    int
+	MaxDeselected float32
+	// SelectionCapped means at least one field meeting ExpandAt was lost
+	// to MaxK. With a fixed K this is true whenever a field was dropped.
+	SelectionCapped bool
+	// Maximum selection score across all scanned fields per location,
+	// ordered path, query, body, header, cookie.
+	LocationMax [5]float32
+}
+
+// HTTPRegionWorkspace is single-owner reusable storage. Keep one per worker.
+// Framing metadata and peer statistics scale with N. The scanner uses at most
+// eight independent lanes and the dense feature buffers scale with K.
+// Do not copy a workspace after first use.
+type HTTPRegionWorkspace struct {
+	frame     httpFlowScratch
+	refocus   bool
+	refocused int
+	groupPeak int
+	budget    httpRegionBudget
+	views     httpParamViews
+	totals    httpFieldTotals
+	scanner   *ragel.RegionScanner
+	visit     ragel.RegionVisitor
+	engine    *payloadRulesEngine
+	embed     embedWorkspace
+	top       ragel.RegionTopK
+	prefixes  [][88]float32
+	out       []HTTPRegion
+	peak      [5]float32
+}
+
+// Close releases scanner resources and drops retained buffer capacity.
+func (w *HTTPRegionWorkspace) Close() error {
+	var err error
+	if w.scanner != nil {
+		err = w.scanner.Close()
+	}
+	for _, sc := range w.frame.request.states {
+		if sc != nil {
+			err = errors.Join(err, sc.Close())
+		}
+	}
+	if sc := w.frame.batch.wire.scratch; sc != nil {
+		err = errors.Join(err, sc.Close())
+	}
+	*w = HTTPRegionWorkspace{}
+	return err
+}
+
+// SelectHTTPRegionsInto extracts request fields and ranks them in one
+// payload scan per nontrivial field. The HTTP parser supplies boundaries.
+// Simple scalars take the existing fast paths. Long and fenced fields are
+// scanned as one region. Only Refocus can rescan a local window. Unlike
+// DissectHTTPParamsInto, this path uses caller budgets instead of the
+// legacy per-location overflow heuristics.
+//
+// Results borrow rawReq and workspace storage. Do not change rawReq while
+// using the result. The next call or Close invalidates the report.
+// Fields are in descending rank, then ascending Index.
+func SelectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWorkspace) (HTTPRegionReport, error) {
+	if w == nil {
+		return HTTPRegionReport{}, errors.New("secvec: HTTP region workspace required")
+	}
+	if cfg.Limits.MaxRegions < 0 || cfg.Limits.MaxBytes < 0 {
+		return HTTPRegionReport{}, errors.New("secvec: negative HTTP region limit")
+	}
+	if err := w.top.Reset(cfg.Selection); err != nil {
+		return HTTPRegionReport{}, err
+	}
+	if w.scanner == nil {
+		w.engine = getRulesEngine()
+		scanner, err := w.engine.prog.NewRegionScanner()
+		if err != nil {
+			return HTTPRegionReport{}, err
+		}
+		w.scanner = scanner
+		w.visit = w.consume
+	}
+	clear(w.out)
+	w.out = w.out[:0]
+	w.prefixes = w.prefixes[:0]
+	w.views.fields = w.views.fields[:0]
+	w.totals = httpFieldTotals{}
+	w.peak = [5]float32{}
+	w.refocus, w.refocused = cfg.Refocus, 0
+	w.budget = httpRegionBudget{maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes}
+	b := &w.frame.batch
+	b.regions, b.views = &w.budget, &w.views
+	defer w.releaseInput()
+
+	var fd FlowDissection
+	// A string view keeps large requests from allocating a separate string per
+	// value. Like the returned names, this is only borrowed from the input.
+	rawString := unsafe.String(unsafe.SliceData(rawReq), len(rawReq))
+	dissectHTTP(rawReq, nil, FlowMeta{}, rawString, &fd, &w.frame, nil, true)
+	n := len(b.slots)
+	// Clearing a huge hash table on every subsequent small request is
+	// expensive. Drop this outlier's capacity after a large contraction.
+	if w.views.groups == nil || (w.groupPeak > 1024 && n < w.groupPeak/8) {
+		w.groupPeak = n
+		w.views.groups = make(map[httpGroup]httpGroupStats, n)
+	}
+	w.groupPeak = max(w.groupPeak, n)
+	if err := w.scan(); err != nil {
+		return HTTPRegionReport{}, err
+	}
+	ranks := w.top.Finish()
+	if cap(w.out) < len(ranks) {
+		w.out = make([]HTTPRegion, len(ranks))
+	} else {
+		w.out = w.out[:len(ranks)]
+	}
+	count := httpFieldCount(n)
+	var route httpTokenSketch
+	route.addPrefixStr("R:", fd.EndpointTemplate)
+	for j, r := range ranks {
+		i := r.Index
+		f := b.slots[i]
+		p := ParamSlot{Location: f.loc, Name: f.name}
+		copy(p.Vec2x[:88], w.prefixes[r.Slot][:])
+		out := &w.out[j]
+		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
+		w.totals.finish(&w.views, i, &p, &w.budget.block, b, &route, count, &out.Vector)
+		if cfg.Model != nil {
+			out.Prediction = cfg.Model.Predict(&out.Vector)
+		}
+	}
+	discarded, highest := w.top.Discarded()
+	return HTTPRegionReport{
+		Fields: w.out, Stats: b.stats, Refocused: w.refocused,
+		Deselected: discarded, MaxDeselected: highest, LocationMax: w.peak,
+		SelectionCapped: discarded > 0 && highest >= cfg.Selection.ExpandAt,
+	}, nil
+}
+
+func (w *HTTPRegionWorkspace) releaseInput() {
+	b := &w.frame.batch
+	clear(b.rawSlices)
+	clear(b.sliceStack[:])
+	clear(b.slots)
+	b.slots = b.slots[:0]
+	b.rawSlices = b.rawSlices[:0]
+	clear(w.views.groups)
+	w.embed.sc = nil
+}
+
+const httpRegionDecodeLimit = 8192
+
+func (w *HTTPRegionWorkspace) scan() error {
+	b := &w.frame.batch
+	e := w.engine
+	opts := ragel.StreamOptions{
+		EnableInlineDecode: true, MaxDecodeBytes: httpRegionDecodeLimit, EnableBase64Peek: true,
+		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true,
+		EnableSketch12: true, SkipLegacyMaterialize: true,
+		SkipSubMachines: (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog),
+	}
+	// The shared budget was applied during framing, before growing storage.
+	if err := w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
+		return err
+	}
+	for i, raw := range b.rawSlices {
+		switch {
+		case len(raw) == 0:
+			w.observe(i, PVec2x{})
+		case len(raw) <= 24 && isStrictCleanNumericScalar(raw):
+			w.observe(i, embedFastCleanNumeric(raw))
+		case len(raw) <= 64 && isStrictCleanUUIDOrHex(raw):
+			w.observe(i, embedFastCleanUUIDOrHex(raw))
+		case len(raw) <= 23 && isStrictCleanAlphaIdent(raw, e):
+			w.observe(i, embedFastCleanAlphaIdent(raw))
+		default:
+			if _, err := w.scanner.Push(i, raw); err != nil {
+				return err
+			}
+		}
+	}
+	st, err := w.scanner.Finish()
+	b.stats.InputFields = len(b.slots)
+	b.stats.PayloadBytes = w.budget.used
+	b.stats.BatchedFields = st.Scanned
+	b.stats.PayloadBatches = st.Batches
+	return err
+}
+
+// consume runs before the lane is reused. The temporary payload prefix is
+// projected directly from the existing tracks. Do not rescan the winners.
+func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
+	meta := &w.views.fields[i]
+	meta.capture(sc)
+	if len(raw) > httpRegionDecodeLimit {
+		// The raw track still saw every byte. Decoded tracks are partial.
+		meta.truncated = true
+		w.frame.batch.stats.Incomplete = true
+	}
+	w.embed.sc = sc
+	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
+	var summary segmentSummary
+	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
+	v := evaluatePreScannedSegmentVector(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary)
+	if w.refocus && sc.Stats.BytesTotal < len(raw) {
+		w.refocused++
+	}
+	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
+	w.observe(i, v)
+}
+
+func (w *HTTPRegionWorkspace) observe(index int, v PVec2x) {
+	f := w.frame.batch.slots[index]
+	risk := maxParamSlotAttack(&v)
+	w.totals.observe(&w.views, index, f.loc, f.name, &v, risk)
+	score := httpRegionScore(&v, risk)
+	loc := locationIndex(f.loc)
+	w.peak[loc] = max(w.peak[loc], score)
+	if slot, ok := w.top.Offer(index, score); ok {
+		if slot == len(w.prefixes) {
+			w.prefixes = append(w.prefixes, [88]float32{})
+		}
+		copy(w.prefixes[slot][:], v[:88])
+	}
+}

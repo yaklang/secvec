@@ -71,6 +71,11 @@ func (b *httpParamBatch) prepareOverflow() {
 
 // Select by independent evidence. Break ties in wire order and never
 // transfer evidence from a discarded field to a retained one.
+func httpRegionScore(v *PVec2x, risk float32) float32 {
+	score := max(risk, v[Dim2xShortProbeRisk], v[Dim2xMultiPrimConfirm], v[DimEvasionUnicodeSplit], v[DimReconScannerSignal])
+	return score + 0.1*max(v[DimQuoteImbalance], v[DimWeirdWhitespace], v[DimNestedEncodeDepth])
+}
+
 func (b *httpParamBatch) finishOverflow(vecs []PVec2x) {
 	n := len(b.slots)
 	type candidate struct {
@@ -80,8 +85,7 @@ func (b *httpParamBatch) finishOverflow(vecs []PVec2x) {
 	var top [5][httpOverflowKeep]candidate
 	for i := range b.overflow {
 		v := &vecs[n+i]
-		score := max(maxParamSlotAttack(v), v[Dim2xShortProbeRisk], v[Dim2xMultiPrimConfirm], v[DimEvasionUnicodeSplit], v[DimReconScannerSignal])
-		score += 0.1 * max(v[DimQuoteImbalance], v[DimWeirdWhitespace], v[DimNestedEncodeDepth])
+		score := httpRegionScore(v, maxParamSlotAttack(v))
 		r := candidate{i + 1, score}
 		row := &top[locationIndex(b.overflow[i].loc)]
 		for j := range row {

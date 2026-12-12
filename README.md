@@ -202,6 +202,65 @@ labelled field per JSONL record. The [offline trainer](cmd/secvec-http-param/tra
 fits six prefix widths, calibrates each on a separate split and supports
 `--drop-groups 120` for retraining with one HTTP feature group removed at a time.
 
+### Experimental HTTP region selection
+
+The `minirehs_regions` build tag enables `SelectHTTPRegionsInto`. It requires
+the sibling `minirehs` checkout with `ragel.RegionScanner` (commit `faba2d5`).
+The default build still uses the version in `go.mod`. From the secvec root,
+initialize a local Go workspace once and test both packages.
+
+```sh
+mkdir -p .cache/regions
+(cd .cache/regions && go work init ../.. ../../../minirehs)
+GOWORK="$PWD/.cache/regions/go.work" go test -tags minirehs_regions ./... ../minirehs/ragel
+```
+
+Use one workspace per worker. Import `github.com/yaklang/minirehs/ragel`
+for the two budget types. Here is an example for offline evaluation.
+
+```go
+model, err := secvec.DefaultHTTPParamModel()
+if err != nil {
+    return err
+}
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+cfg := secvec.HTTPRegionConfig{
+    Limits: ragel.RegionLimits{MaxRegions: 1024, MaxBytes: 128 << 10},
+    Selection: ragel.RegionSelection{MinK: 2, MaxK: 32, ExpandAt: 0.05},
+    Model: model,
+}
+report, err := secvec.SelectHTTPRegionsInto(request, cfg, &w)
+if err != nil {
+    return err
+}
+for i := range report.Fields {
+    f := &report.Fields[i]
+    fmt.Println(f.Index, f.Location, f.Rank, f.Prediction.Score)
+}
+```
+
+* N bounds the fields and total field bytes accepted across locations.
+  An oversized field is skipped whole. A zero limit removes that bound.
+  HTTP framing and content decoding have separate limits. Bound request
+  size at ingress. Inspect `Stats.Incomplete` and `Stats.OmittedFields`.
+* The parser frames values before Ragel processes nontrivial payloads in
+  independent lanes. Ordinary cookie keys supply context separately from
+  their values. Each accepted field contributes to peer features. Ranking
+  uses local payload evidence. Same-score ties follow field order.
+* K controls how many 128-dimensional vectors to finish and optionally
+  classify. A nil model returns just vectors and ranks. Set only `MaxK`
+  for fixed K, or leave `Selection` empty to return all fields. The
+  example keeps the best two when available, then expands to at most 32.
+  `ExpandAt` is a rank threshold, independent of prediction probabilities.
+* The default scans each nontrivial field once. Setting `Refocus` allows
+  extra local scans of some long fields, counted in `Refocused`. Long
+  or fenced content can differ from the document-oriented legacy path.
+* Results borrow the input and workspace until reuse. Dense result buffers
+  scale with K and framing metadata scales with N. Treat `SelectionCapped`
+  or incomplete scans as requiring separate review. The shortlist alone
+  cannot establish that a request is safe.
+
 ### Extending, Clustering & Reproducing
 
 ```bash

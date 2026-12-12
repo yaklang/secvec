@@ -1,0 +1,315 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"bytes"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+func regionTestModel(t testing.TB) *HTTPParamModel {
+	t.Helper()
+	model, err := DefaultHTTPParamModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return model
+}
+
+func selectRegions(t testing.TB, input []byte, cfg HTTPRegionConfig, workspace *HTTPRegionWorkspace) HTTPRegionReport {
+	t.Helper()
+	r, err := SelectHTTPRegionsInto(input, cfg, workspace)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestHTTPRegionsSelectionPreservesContext(t *testing.T) {
+	model := regionTestModel(t)
+	var full, limited HTTPRegionWorkspace
+	defer full.Close()
+	defer limited.Close()
+	requests := [][]byte{
+		[]byte("POST /login/123?next=%2Fhome&page=1&page=big HTTP/1.1\r\nUser-Agent: Example/1\r\nCookie: sid=abc\r\nContent-Type: application/json\r\n\r\n" + `{"left":{"id":42},"right":{"id":"ok"},"password":"example"}`),
+		[]byte("POST /?p=one+two&empty=&mode=red HTTP/1.1\r\nCookie: lang=en; mode=a=b; theme=dark\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\np=3&p=blue&lang=zh-CN"),
+		[]byte("GET /?" + strings.Repeat("dupe=120&dupe=blue&x=a%20b&", 9) + "a=end HTTP/1.1\r\nCookie: last=%7B%22u%22%3A1%7D\r\n\r\n"),
+	}
+	for idx, raw := range requests {
+		original := bytes.Clone(raw)
+		fd, legacy := DissectHTTPParamsInto(raw, nil, nil)
+		all := selectRegions(t, raw, HTTPRegionConfig{Model: model}, &full)
+		if len(all.Fields) != len(legacy) || len(legacy) < 6 || all.Stats.InputFields != len(all.Fields) || all.Deselected != 0 || all.Refocused != 0 {
+			t.Fatalf("request %d: %+v", idx, all.Stats)
+		}
+		var peaks [5]float32
+		for j := range all.Fields {
+			f := &all.Fields[j]
+			if f.Name != fd.Params[f.Index].Name || f.Location != fd.Params[f.Index].Location || f.Vector != legacy[f.Index] || f.Prediction != model.Predict(&f.Vector) {
+				t.Fatalf("request %d: changed field %d (%s)", idx, f.Index, f.Name)
+			}
+			loc := locationIndex(f.Location)
+			peaks[loc] = max(peaks[loc], f.Rank)
+			if j > 0 {
+				prev := &all.Fields[j-1]
+				if f.Rank > prev.Rank || f.Rank == prev.Rank && f.Index < prev.Index {
+					t.Fatalf("bad order %d", j)
+				}
+			}
+		}
+		if peaks != all.LocationMax {
+			t.Fatal("lost location evidence")
+		}
+		for _, sel := range []ragel.RegionSelection{
+			{MaxK: 1}, {MaxK: 3}, {MinK: 1, MaxK: 8, ExpandAt: .02}, {MinK: 2, MaxK: 4, ExpandAt: 2}, {MaxK: 10, ExpandAt: 2}, {MaxK: math.MaxInt}, {},
+		} {
+			short := selectRegions(t, raw, HTTPRegionConfig{Model: model, Selection: sel}, &limited)
+			k := len(all.Fields)
+			if sel.MaxK != 0 {
+				k = min(k, sel.MaxK)
+			}
+			for k > sel.MinK && all.Fields[k-1].Rank < sel.ExpandAt {
+				k--
+			}
+			if !slices.Equal(short.Fields, all.Fields[:k]) || short.Deselected != len(all.Fields)-k || short.Stats != all.Stats || short.LocationMax != peaks {
+				t.Fatalf("K changed selection/context for request %d, %+v", idx, sel)
+			}
+			if short.SelectionCapped != (k < len(all.Fields) && all.Fields[k].Rank >= sel.ExpandAt) {
+				t.Fatal("selection saturation differs from sorted reference")
+			}
+			if k < len(all.Fields) && short.MaxDeselected != all.Fields[k].Rank {
+				t.Fatal("missing maximum dropped rank")
+			}
+		}
+		vectors := selectRegions(t, raw, HTTPRegionConfig{}, &limited)
+		for i := range vectors.Fields {
+			if vectors.Fields[i].Prediction != (HTTPParamPrediction{}) || vectors.Fields[i].Vector != all.Fields[i].Vector {
+				t.Fatal("stale prediction or changed vector")
+			}
+		}
+		if !bytes.Equal(raw, original) {
+			t.Fatal("input overwritten")
+		}
+	}
+}
+
+func TestHTTPRegionsWideAndBudgeted(t *testing.T) {
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	// Cross the old cookie count limit and switch from fast scalars to a
+	// partial, batched tail. Equal ranks must be tied by wire order.
+	raw := []byte("GET /shop HTTP/1.1\r\nCookie: " + strings.Repeat("x=1; ", 1024) + strings.Repeat("y=a%20b; ", 16) + "z=%22\r\n\r\n")
+	cfg := HTTPRegionConfig{Selection: ragel.RegionSelection{MaxK: 4}}
+	got := selectRegions(t, raw, cfg, &w)
+	if len(got.Fields) != 4 || got.Deselected != 1037 || got.Stats.InputFields != 1041 || got.Stats.BatchedFields != 17 || got.Stats.PayloadBatches != 3 || got.Stats.OmittedFields != 0 || got.Stats.FilteredCookies != 0 || got.Stats.Incomplete || len(w.prefixes) > 4 {
+		t.Fatalf("unlimited stats %+v, discarded %d", got.Stats, got.Deselected)
+	}
+	cfg.Limits.MaxRegions = 256
+	got = selectRegions(t, raw, cfg, &w)
+	if !got.Stats.Incomplete || got.Stats.InputFields != 256 || got.Stats.OmittedFields != 785 || got.Deselected != 252 || got.Stats.PayloadBytes != 256 {
+		t.Fatalf("N not enforced: %+v", got.Stats)
+	}
+	for j, f := range got.Fields {
+		if f.Index != j || f.Vector[DimHTTPParamIncomplete] != 1 {
+			t.Fatal("lost tie/coverage indicator")
+		}
+	}
+	cfg.Limits = ragel.RegionLimits{MaxBytes: 4, MaxRegions: 2}
+	got = selectRegions(t, []byte("GET /?a=long+value&b=22&c=333&d=44&e= HTTP/1.1\r\n\r\n"), cfg, &w)
+	if !got.Stats.Incomplete || got.Stats.InputFields != 2 || got.Stats.OmittedFields != 3 || got.Stats.PayloadBytes != 4 || got.Deselected != 0 || got.Fields[0].Name != "b" || got.Fields[1].Name != "d" {
+		t.Fatalf("whole field omission: %+v", got.Stats)
+	}
+	got = selectRegions(t, nil, HTTPRegionConfig{}, &w)
+	if got.Stats != (HTTPScanStats{}) || len(got.Fields) != 0 || got.Deselected != 0 || got.LocationMax != ([5]float32{}) {
+		t.Fatal("state leaked to empty input")
+	}
+	if len(w.frame.batch.slots) > 0 || len(w.views.groups) > 0 || w.embed.sc != nil {
+		t.Fatal("borrowed state retained")
+	}
+}
+
+func TestHTTPRegionsDynamicAndLateValue(t *testing.T) {
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	cfg := HTTPRegionConfig{Selection: ragel.RegionSelection{MinK: 2, MaxK: 8, ExpandAt: .01}}
+	raw := []byte("GET / HTTP/1.1\r\nCookie: " + strings.Repeat("id=234; ", 90) + "a=hello\r\n\r\n")
+	plain := selectRegions(t, raw, cfg, &w)
+	if len(plain.Fields) != 2 {
+		t.Fatalf("unexpected base K=%d", len(plain.Fields))
+	}
+	raw = []byte("GET / HTTP/1.1\r\nCookie: " + strings.Repeat("id=234; ", 90) + strings.Repeat("p=ab\"; ", 5) + "a=hello\r\n\r\n")
+	expanded := selectRegions(t, raw, cfg, &w)
+	if expanded.SelectionCapped || len(expanded.Fields) != 5 || expanded.Fields[0].Index != 90 || expanded.LocationMax[locationIndex(LocCookie)] < .01 {
+		t.Fatalf("late values not ranked, K=%d, peak=%v", len(expanded.Fields), expanded.LocationMax)
+	}
+}
+
+func TestHTTPRegionsCookieValueAndSaturation(t *testing.T) {
+	raw := []byte("GET / HTTP/1.1\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8\r\nCookie: theme=abc%20def; session=abc%20def; lang=it\r\n\r\n")
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	got := selectRegions(t, raw, HTTPRegionConfig{}, &w)
+	if len(got.Fields) != 3 {
+		t.Fatalf("expected only cookies, got %d fields", len(got.Fields))
+	}
+	var byIndex [3]*HTTPParamVector
+	for i := range got.Fields {
+		f := &got.Fields[i]
+		if f.Location != LocCookie {
+			t.Fatalf("unexpected location %s", f.Location)
+		}
+		byIndex[f.Index] = &f.Vector
+	}
+	if !slices.Equal(byIndex[0][:88], byIndex[1][:88]) || byIndex[1].Role() != HTTPRoleToken || byIndex[0].Role() == HTTPRoleToken {
+		t.Fatal("cookie keys must affect role separately from value morphology")
+	}
+	cfg := HTTPRegionConfig{Selection: ragel.RegionSelection{MinK: 1, MaxK: 2, ExpandAt: .01}}
+	crowded := []byte("GET / HTTP/1.1\r\nCookie: " + strings.Repeat("a=ab\"; ", 18) + "z=ok\r\n\r\n")
+	got = selectRegions(t, crowded, cfg, &w)
+	if got.Stats.Incomplete || !got.SelectionCapped || got.Deselected != 17 || got.MaxDeselected < cfg.Selection.ExpandAt {
+		t.Fatal("missed candidate saturation")
+	}
+}
+
+func TestHTTPRegionsCoverageAndErrors(t *testing.T) {
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	for _, cfg := range []HTTPRegionConfig{
+		{Limits: ragel.RegionLimits{MaxBytes: -1}},
+		{Limits: ragel.RegionLimits{MaxRegions: -1}},
+		{Selection: ragel.RegionSelection{MinK: 8, MaxK: 4}},
+		{Selection: ragel.RegionSelection{ExpandAt: float32(math.NaN())}},
+	} {
+		if _, err := SelectHTTPRegionsInto(nil, cfg, &w); err == nil {
+			t.Fatalf("accepted invalid config %+v", cfg)
+		}
+	}
+	if _, err := SelectHTTPRegionsInto(nil, HTTPRegionConfig{}, nil); err == nil {
+		t.Fatal("nil workspace")
+	}
+	for _, raw := range [][]byte{
+		[]byte("GET /?q=" + strings.Repeat("a", httpRegionDecodeLimit+1) + " HTTP/1.1\r\n\r\n"),
+		[]byte("POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n" + `{"x":42`),
+	} {
+		x := selectRegions(t, raw, HTTPRegionConfig{}, &w)
+		if len(x.Fields) != 1 || !x.Stats.Incomplete || x.Fields[0].Vector[DimHTTPParamIncomplete] != 1 {
+			t.Fatalf("missing incomplete field: %+v", x.Stats)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := selectRegions(t, []byte("GET /?ok=1 HTTP/1.1\r\n\r\n"), HTTPRegionConfig{}, &w)
+	if got.Stats.Incomplete || len(got.Fields) != 1 || got.Fields[0].Name != "ok" {
+		t.Fatal("reuse after Close")
+	}
+}
+
+func TestHTTPRegionsRefocusOptIn(t *testing.T) {
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	raw := []byte("GET /?q=" + strings.Repeat("a", 400) + "%3Cscript%3Ealert(1)%3C%2Fscript%3E" + strings.Repeat("b", 100) + " HTTP/1.1\r\n\r\n")
+	for _, opt := range []bool{false, true, false} {
+		got := selectRegions(t, raw, HTTPRegionConfig{Refocus: opt}, &w)
+		if len(got.Fields) != 1 || got.Stats.BatchedFields != 1 || got.Stats.PayloadBatches != 1 || got.Stats.ScalarFields != 0 || (got.Refocused == 1) != opt {
+			t.Fatalf("refocus=%v: %d %+v", opt, got.Refocused, got.Stats)
+		}
+	}
+}
+
+func regionCookieRequest(n int) []byte {
+	var b bytes.Buffer
+	b.WriteString("GET /shop HTTP/1.1\r\nHost: app.test\r\nCookie: ")
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		fmt.Fprintf(&b, "v%03d=%%7B%%22id%%22%%3A%%22%08d%%22%%2C%%22tab%%22%%3A2%%7D", i, i)
+	}
+	b.WriteString("\r\n\r\n")
+	return b.Bytes()
+}
+
+func TestHTTPRegionsWorkerReuse(t *testing.T) {
+	raw := regionCookieRequest(5)
+	cfg := HTTPRegionConfig{Model: regionTestModel(t), Selection: ragel.RegionSelection{MaxK: 3}}
+	for i := 0; i < 4; i++ {
+		t.Run(fmt.Sprint(i), func(t *testing.T) {
+			t.Parallel()
+			var w HTTPRegionWorkspace
+			defer w.Close()
+			for j := 0; j < 30; j++ {
+				x := selectRegions(t, raw, cfg, &w)
+				if len(x.Fields) != 3 || x.Stats.InputFields != 5 || x.Stats.BatchedFields != 5 || x.Stats.PayloadBatches != 1 || x.Fields[0].Prediction.Score == 0 {
+					t.Fatalf("unexpected result %+v", x.Stats)
+				}
+			}
+		})
+	}
+}
+
+func TestHTTPRegionsReuseAllocs(t *testing.T) {
+	raw := regionCookieRequest(5)
+	cfg := HTTPRegionConfig{Model: regionTestModel(t), Selection: ragel.RegionSelection{MinK: 2, MaxK: 16, ExpandAt: .05}}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	run := func() {
+		if _, err := SelectHTTPRegionsInto(raw, cfg, &w); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run()
+	if a := testing.AllocsPerRun(50, run); a != 0 {
+		t.Fatalf("warm worker used %g allocations", a)
+	}
+}
+
+var regionBenchmarkHit bool
+
+func BenchmarkHTTPRegions(b *testing.B) {
+	model := regionTestModel(b)
+	for _, n := range []int{5, 24, 64, 128} {
+		raw := regionCookieRequest(n)
+		for _, mode := range []string{"LegacyAll", "All", "Fixed4", "Adaptive"} {
+			b.Run(fmt.Sprintf("N%d/%s", n, mode), func(b *testing.B) {
+				cfg := HTTPRegionConfig{Model: model}
+				switch mode {
+				case "Fixed4":
+					cfg.Selection = ragel.RegionSelection{MaxK: 4}
+				case "Adaptive":
+					cfg.Selection = ragel.RegionSelection{MinK: 2, MaxK: 16, ExpandAt: .05}
+				}
+				var old FlowWorkspace
+				var w HTTPRegionWorkspace
+				defer w.Close()
+				run := func() {
+					if mode == "LegacyAll" {
+						_, vs := DissectHTTPParamsInto(raw, nil, &old)
+						for j := range vs {
+							regionBenchmarkHit = model.Predict(&vs[j]).IsAttack
+						}
+						return
+					}
+					result, err := SelectHTTPRegionsInto(raw, cfg, &w)
+					if err != nil || result.Stats.InputFields != n {
+						b.Fatalf("bench scan: %v %+v", err, result.Stats)
+					}
+					regionBenchmarkHit = result.Fields[0].Prediction.IsAttack
+				}
+				run()
+				b.SetBytes(int64(len(raw)))
+				b.ReportAllocs()
+				b.ResetTimer()
+				for i := 0; i < b.N; i++ {
+					run()
+				}
+			})
+		}
+	}
+}

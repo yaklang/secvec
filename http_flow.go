@@ -19,6 +19,9 @@ type httpParamRef struct {
 }
 
 type httpParamBatch struct {
+	// An optional region consumer takes the framed spans before legacy
+	// overflow selection and pooling. Its own budgets apply across locations.
+	regions             *httpRegionBudget
 	stats               HTTPScanStats
 	cookies             int
 	budget              [5]overflowBudget
@@ -74,7 +77,30 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 	return dst
 }
 
+type httpRegionBudget struct {
+	maxFields, maxBytes, used int
+	block                     [40]float32
+}
+
+func (b *httpParamBatch) skipRegion(loc ParamLocation, size int) bool {
+	r := b.regions
+	if (r.maxFields > 0 && len(b.slots) >= r.maxFields) ||
+		(r.maxBytes > 0 && size > r.maxBytes-r.used) {
+		b.stats.OmittedFields++
+		b.stats.Incomplete = true
+		b.budget[locationIndex(loc)].partial = true
+		return true
+	}
+	return false
+}
+
 func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedRaw []byte) {
+	if b.regions != nil {
+		if b.skipRegion(loc, len(embedRaw)) {
+			return
+		}
+		b.regions.used += len(embedRaw)
+	}
 	b.slots = append(b.slots, httpParamRef{loc, name, valStr})
 	b.rawSlices = append(b.rawSlices, embedRaw)
 	if b.views != nil {
@@ -431,7 +457,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				_, _, _, state = sc.request.scan(nil, nil, nil, originHost, &pBatch.stats)
 			}
 			if state.HasFlag(getRulesEngine().httpWireFlags.hostSSRFOrOAST) {
-				if hdrParamCount < 48 {
+				if pBatch.regions != nil || hdrParamCount < 48 {
 					pBatch.insert(originIndex, LocHeader, "origin", reqSliceString(rawReq, reqStr, origin), origin)
 					hdrParamCount++
 				} else if pBatch.reserveOverflow(LocHeader, len("origin")+len(origin), origin) {
@@ -444,7 +470,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if originHost != nil && hdrParamCount >= 47 {
 				finishOrigin(nil)
 			}
-			if hdrParamCount < 48 {
+			if pBatch.regions != nil || hdrParamCount < 48 {
 				pBatch.addBytes(LocHeader, name, reqSliceString(rawReq, reqStr, valBytes), valBytes)
 				hdrParamCount++
 			} else if pBatch.reserveOverflow(LocHeader, len(name)+len(valBytes), valBytes) {
@@ -660,11 +686,19 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			flags := getRulesEngine().httpWireFlags
 			pBatch.jsonLDKnown = len(bodyTrim) <= 2048
 			pBatch.jsonLD = bodySc.HasFlag(flags.jsonLDContext) && bodySc.HasFlag(flags.jsonLDSchema)
-			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, pBatch, &sketch, 24)
+			bodyLimit := 24
+			if pBatch.regions != nil {
+				bodyLimit = math.MaxInt
+			}
+			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, pBatch, &sketch, bodyLimit)
 			scoreBodySemanticSignals2x(bodyTrim, bodySc, &httpBlock)
 		}
 		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
 			httpBlock[Dim2xHTTPIsUpload-88] = float32(isUpload)
+		}
+		if pBatch.regions != nil {
+			pBatch.regions.block = httpBlock
+			return
 		}
 		if len(pBatch.overflow) > 0 {
 			pBatch.prepareOverflow()
@@ -1093,7 +1127,11 @@ func encodeMethodRisk(m string) float32 {
 }
 
 func (b *httpParamBatch) insert(i int, loc ParamLocation, name, val string, raw []byte) {
+	n := len(b.slots)
 	b.addBytes(loc, name, val, raw)
+	if len(b.slots) == n {
+		return
+	}
 	moveLastTo(b.slots, i)
 	moveLastTo(b.rawSlices, i)
 	if b.views != nil {
@@ -1178,7 +1216,7 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 	prefixLen := len(tplBuf)
 
 	addPath := func(index int, val []byte) {
-		if len(pb.slots) < 48 {
+		if pb.regions != nil || len(pb.slots) < 48 {
 			pb.addBytes(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
 		} else if pb.reserveOverflow(LocPath, len(val), val) {
 			pb.addOverflow(LocPath, pathIndexName(index), reqSliceString(reqBase, reqStr, val), val)
@@ -1495,7 +1533,13 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 		}
 		over := count > limit
-		if cookie {
+		if pb.regions != nil {
+			// Don't allocate a normalized copy of a rejected form value.
+			if plus && pb.skipRegion(loc, len(embed)) {
+				continue
+			}
+			over = false
+		} else if cookie {
 			over = pb.cookies >= limit
 			if over && len(embed) == len(value) && isTrivialSafeCookieValue(value) {
 				pb.stats.FilteredCookies++
