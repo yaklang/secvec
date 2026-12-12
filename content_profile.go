@@ -1,0 +1,93 @@
+package secvec
+
+import (
+	"errors"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// ContentMode controls additional observations. The zero value preserves
+// the serving path. Compact and Detailed produce identical classifier
+// inputs. Only Detailed collects extended word, script, run and byte
+// distribution statistics.
+type ContentMode uint8
+
+const (
+	ContentOff ContentMode = iota
+	ContentCompact
+	ContentDetailed
+)
+
+// ContentShape identifies overlapping syntactic hints on the raw track.
+// For example a token can look like both hexadecimal and an identifier.
+// Shapes are never statements about safety, identity or authorization.
+type ContentShape uint32
+
+const (
+	ShapeNumber ContentShape = 1 << iota
+	ShapeIdentifier
+	ShapeHex
+	ShapeUUID
+	ShapeEmail
+	ShapeTimestamp
+	ShapePath
+	ShapeURL
+	ShapeJSON
+	ShapeToken
+	ShapeUnsignedToken
+	ShapeBase64
+	ShapeOpaque
+	ShapeForm
+)
+
+// ContentProfile is a detached, text-free description of one region.
+// Compact mode omits script runs, word lengths, local moments, character
+// pairs and decoded distributions. Scalar shortcuts only have a shape.
+// A mixed name/value region cannot attest to the value by itself.
+type ContentProfile struct {
+	Vector        ContentVector
+	Shape         ContentShape
+	Bytes         int
+	Mode          ContentMode
+	Scalar, Mixed bool
+}
+
+func describeContent(e *payloadRulesEngine, sc *ragel.Scratch, limit int, mode ContentMode) (p ContentProfile) {
+	p.Mode = mode
+	p.Bytes = sc.Stats.BytesTotal
+	p.Vector = projectContent(e, sc, limit)
+	f := &e.flags
+	for j, id := range [...]ragel.FlagID{
+		f.morphPureInt, f.morphCleanIdent, f.morphPureHex, f.morphStandardUUID, f.morphCleanEmail, f.morphCleanTimestamp,
+		f.cleanSingleSlashPath, f.uriSchemeHTTP, f.morphOuterJSON, f.morphJWTBody, f.morphTrailingDotJWT,
+	} {
+		if sc.TrackHasFlag(ragel.TrackRaw, id) {
+			p.Shape |= 1 << j
+		}
+	}
+	if sc.TrackHasFlag(ragel.TrackRaw, f.morphPureFloat) {
+		p.Shape |= ShapeNumber
+	}
+	if sc.TrackHasFlag(ragel.TrackRaw, f.morphFormKV) {
+		p.Shape |= ShapeForm
+	}
+	st := &sc.Stats
+	if st.BytesTotal >= 16 && st.B64Chars == st.BytesTotal && st.Alphas > 0 && (st.Digits > 0 || st.Freq['='] != 0) {
+		p.Shape |= ShapeBase64
+	}
+	if !st.ValidUTF8 || st.Ctrls > 0 || st.NullBytes > 0 {
+		p.Shape |= ShapeOpaque
+	}
+	return
+}
+
+// DetectPayloadWithContent makes the same decision as DetectPayload.
+// It calls visit on every contiguous segment including the non-winning
+// ones. The offset is a byte offset, not a rune index. The callback runs
+// synchronously and receives a value it can safely retain.
+func (m *Model) DetectPayloadWithContent(raw []byte, mode ContentMode, visit func(offset int, p ContentProfile)) (PayloadDetection, error) {
+	if visit == nil || mode != ContentCompact && mode != ContentDetailed {
+		return PayloadDetection{Incomplete: true, Review: true}, errors.New("secvec: content mode and visitor required")
+	}
+	return m.detectPayload(raw, mode, visit)
+}

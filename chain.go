@@ -2,8 +2,11 @@ package secvec
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"unsafe"
 )
 
 // ChainPolicy controls how stages in a serial Chain short-circuit or cascade across resolutions.
@@ -55,26 +58,26 @@ func (s *ModelStage) Name() string {
 }
 
 func (s *ModelStage) EvaluateSlice(rawVec []float32) (Prediction, bool) {
-	return s.evaluateSliceCore(rawVec, true)
+	return s.evaluateSliceCore(rawVec, nil, true)
 }
 
 func (s *ModelStage) EvaluateSliceFast(rawVec []float32) (Prediction, bool) {
-	return s.evaluateSliceCore(rawVec, false)
+	return s.evaluateSliceCore(rawVec, nil, false)
 }
 
-func (s *ModelStage) evaluateSliceCore(rawVec []float32, withExplain bool) (Prediction, bool) {
+func (s *ModelStage) evaluateSliceCore(rawVec []float32, payload []byte, withExplain bool) (Prediction, bool) {
 	if s.Model == nil {
 		return Prediction{IsOOD: true, Tier: TierBenign}, false
 	}
-	// If this is a higher-tier stage (e.g. 128d or 256d) and rawVec only has 64d, only run if appropriate
-	mDim := s.Model.effectiveDim()
-	var pred Prediction
-	if withExplain {
-		pred = s.Model.PredictSlice(rawVec)
-	} else {
-		pred = s.Model.PredictFastSlice(rawVec)
-	}
+	pred := s.Model.predictWithPayload(rawVec, payload, withExplain, true)
+	return pred, s.fastStop(rawVec, pred)
+}
 
+func (s *ModelStage) fastStop(rawVec []float32, pred Prediction) bool {
+	if s.Model == nil {
+		return false
+	}
+	mDim := s.Model.effectiveDim()
 	scAtk := s.ShortCircuitAtk
 	if scAtk <= 0 {
 		scAtk = 0.90
@@ -89,15 +92,15 @@ func (s *ModelStage) evaluateSliceCore(rawVec []float32, withExplain bool) (Pred
 	hasTier2Suppressor := len(rawVec) >= DimPVec2x && hasAnyTier2Suppressor(rawVec)
 
 	if mDim == DimPVec && hasTier2Suppressor && pred.IsAttack {
-		return pred, false
+		return false
 	}
 	if pred.IsAttack && pred.Confidence >= scAtk {
-		return pred, true
+		return true
 	}
 	if !pred.IsAttack && !pred.IsOOD && pred.Confidence >= scBen && pred.AttackProb < 0.12 {
-		return pred, true
+		return true
 	}
-	return pred, false
+	return false
 }
 
 // hasAnyTier2Suppressor reports whether any Tier-2 benign context suppressor ([76..81]:
@@ -193,7 +196,7 @@ func (c *Chain) RunPayload(raw []byte) (PVec, ChainVerdict) {
 	if len(c.Stages) == 0 {
 		return p1, ChainVerdict{}
 	}
-	return p1, c.RunSlice(p2[:])
+	return p1, c.runSlice(p2[:], raw)
 }
 
 // RunPayloadFast executes single-pass PVec2x embedding and zero-allocation fast cascade verdict,
@@ -204,13 +207,13 @@ func (c *Chain) RunPayloadFast(raw []byte) (PVec, Prediction) {
 	if len(c.Stages) == 0 {
 		return p1, Prediction{IsOOD: true, Tier: TierBenign}
 	}
-	return p1, c.RunSliceFast(p2[:])
+	return p1, c.runSliceFast(p2[:], raw)
 }
 
 // RunPayload2x embeds raw payload bytes into PVec2x and runs the serial Chain.
 func (c *Chain) RunPayload2x(raw []byte) (PVec2x, ChainVerdict) {
 	p2 := EmbedPayload2x(raw)
-	return p2, c.RunSlice(p2[:])
+	return p2, c.runSlice(p2[:], raw)
 }
 
 // RunVec evaluates a 64d PVec serially across stages (v1 compatible).
@@ -235,6 +238,10 @@ func (c *Chain) RunVec4x(rawVec PVec4x) ChainVerdict {
 
 // RunSliceFast runs the serial cascade without allocating StageResult slices, TopK, TopDrivers, or ExplanationCN strings.
 func (c *Chain) RunSliceFast(rawVec []float32) Prediction {
+	return c.runSliceFast(rawVec, nil)
+}
+
+func (c *Chain) runSliceFast(rawVec []float32, payload []byte) Prediction {
 	if len(c.Stages) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}
@@ -246,7 +253,7 @@ func (c *Chain) RunSliceFast(rawVec []float32) Prediction {
 		var wantStop bool
 		switch s := st.(type) {
 		case *ModelStage:
-			pred, wantStop = s.EvaluateSliceFast(rawVec)
+			pred, wantStop = s.evaluateSliceCore(rawVec, payload, false)
 		case FastScalarGate:
 			pred, wantStop = s.EvaluateSliceFast(rawVec)
 		case *FastScalarGate:
@@ -262,16 +269,8 @@ func (c *Chain) RunSliceFast(rawVec []float32) Prediction {
 				hasBest = true
 			}
 		}
-		switch c.Policy {
-		case PolicyStopOnAttack:
-			if pred.IsAttack && (wantStop || pred.Confidence >= 0.52) {
-				return pred
-			}
-		case PolicyCascade:
-			if wantStop {
-				return pred
-			}
-		case PolicyRunAll:
+		if c.stops(pred, wantStop) {
+			return pred
 		}
 	}
 	if hasBest {
@@ -282,6 +281,10 @@ func (c *Chain) RunSliceFast(rawVec []float32) Prediction {
 
 // RunSlice evaluates any 64d/128d/256d vector slice across configured stages serially.
 func (c *Chain) RunSlice(rawVec []float32) ChainVerdict {
+	return c.runSlice(rawVec, nil)
+}
+
+func (c *Chain) runSlice(rawVec []float32, payload []byte) ChainVerdict {
 	var out ChainVerdict
 	if len(c.Stages) == 0 {
 		return out
@@ -290,15 +293,14 @@ func (c *Chain) RunSlice(rawVec []float32) ChainVerdict {
 	hasBest := false
 
 	for _, st := range c.Stages {
-		pred, wantStop := st.EvaluateSlice(rawVec)
-		stopNow := false
-		switch c.Policy {
-		case PolicyStopOnAttack:
-			stopNow = pred.IsAttack && (wantStop || pred.Confidence >= 0.52)
-		case PolicyCascade:
-			stopNow = wantStop
-		case PolicyRunAll:
+		var pred Prediction
+		var wantStop bool
+		if ms, ok := st.(*ModelStage); ok {
+			pred, wantStop = ms.evaluateSliceCore(rawVec, payload, true)
+		} else {
+			pred, wantStop = st.EvaluateSlice(rawVec)
 		}
+		stopNow := c.stops(pred, wantStop)
 		if pred.Label != "" {
 			if stopNow && len(out.Stages) == 0 {
 				out.Stages = []StageResult{{
@@ -329,6 +331,16 @@ func (c *Chain) RunSlice(rawVec []float32) ChainVerdict {
 		out.Final = best
 	}
 	return out
+}
+
+func (c *Chain) stops(pred Prediction, requested bool) bool {
+	switch c.Policy {
+	case PolicyStopOnAttack:
+		return pred.IsAttack && (requested || pred.Confidence >= 0.52)
+	case PolicyCascade:
+		return requested
+	}
+	return false
 }
 
 // selectCascadeWinner prefers custom non-OOD detections and higher-dimensional (128d/256d)
@@ -512,23 +524,200 @@ func (e *Engine) AnalyzeHTTP(rawReq, rawResp []byte, meta FlowMeta) FlowAnalysis
 	return e.AnalyzeFullStack(rawReq, rawResp, meta, nil)
 }
 
+func skipHTTPParam(p *ParamSlot) bool {
+	return p.Location == LocHeader && p.Name == "user-agent" && !strings.ContainsAny(p.Value, "'\"${}<>;|`%\\")
+}
+
+type httpScreenWorkspace struct {
+	out, scores []Prediction
+	active      []int
+	vectors     []PVec2x
+	payload     []byte
+	ends        []uintptr
+}
+
+var httpScreenPool = sync.Pool{New: func() any { return new(httpScreenWorkspace) }}
+
+func (w *httpScreenWorkspace) release() {
+	if cap(w.out) > 256 || cap(w.payload) > 1<<20 {
+		return
+	}
+	clear(w.out)
+	clear(w.scores)
+	httpScreenPool.Put(w)
+}
+
+// Batch only built-in, side-effect-free stages. Custom stages retain their
+// parameter-by-parameter execution order, including rich evaluation of hits.
+func (c *Chain) screenHTTPParams(params []ParamSlot) *httpScreenWorkspace {
+	if len(params) < 2 || len(c.Stages) == 0 {
+		return nil
+	}
+	for _, st := range c.Stages {
+		switch st.(type) {
+		case *ModelStage, FastScalarGate, *FastScalarGate:
+		default:
+			return nil
+		}
+	}
+	w := httpScreenPool.Get().(*httpScreenWorkspace)
+	n := len(params)
+	w.out = slices.Grow(w.out[:0], n)[:n]
+	w.scores = slices.Grow(w.scores[:0], n)[:n]
+	w.active = slices.Grow(w.active[:0], n)
+	w.vectors = slices.Grow(w.vectors[:0], n)
+	out, active, vectors := w.out, w.active, w.vectors
+	for i := range params {
+		if !skipHTTPParam(&params[i]) {
+			active = append(active, i)
+			vectors = append(vectors, params[i].Vec2x)
+		}
+	}
+	scores := w.scores[:len(active)]
+	for _, st := range c.Stages {
+		if len(active) == 0 {
+			break
+		}
+		ms, isModel := st.(*ModelStage)
+		batchModel := isModel
+		if isModel {
+			switch {
+			case ms.Model == nil || ms.Model.lexical == nil:
+				ms.Model.PredictFast2xBatch(vectors, scores)
+			default:
+				_, builtin := ms.Model.lexical.(*quantizedLexical)
+				batchModel = builtin && ms.Model.canFuseFastVerdicts()
+				if batchModel {
+					// Pass disjoint Go strings to C through one pointer-free,
+					// reusable byte arena. Empty slots retain vector calibration.
+					w.payload, w.ends = w.payload[:0], w.ends[:0]
+					for _, i := range active {
+						w.payload = append(w.payload, params[i].Value...)
+						w.ends = append(w.ends, uintptr(len(w.payload)))
+					}
+					ms.Model.predictBatchViaC(vectors, scores, w.payload, w.ends)
+				}
+			}
+		}
+		next := 0
+		for j, i := range active {
+			var v Prediction
+			var stop bool
+			if batchModel {
+				v = scores[j]
+				stop = ms.fastStop(vectors[j][:], v)
+			} else if isModel {
+				v, stop = ms.evaluateSliceCore(vectors[j][:], ms.Model.httpParamBytes(params[i].Value), false)
+			} else {
+				v, stop = (FastScalarGate{}).EvaluateSliceFast(vectors[j][:])
+			}
+			if c.stops(v, stop) {
+				out[i] = v
+				continue
+			}
+			if v.Label != "" && (out[i].Label == "" || selectCascadeWinner(v, out[i])) {
+				out[i] = v
+			}
+			active[next] = i
+			if next != j {
+				vectors[next] = vectors[j]
+			}
+			next++
+		}
+		active, vectors = active[:next], vectors[:next]
+	}
+	for _, i := range active {
+		if out[i].Label == "" {
+			out[i] = Prediction{IsOOD: true, Tier: TierBenign}
+		}
+	}
+	return w
+}
+
+// A custom projector may retain or modify its input. Only pass immutable
+// string storage to the built-in read-only projector.
+func (m *Model) httpParamBytes(value string) []byte {
+	if _, ok := m.lexical.(*quantizedLexical); ok {
+		return unsafe.Slice(unsafe.StringData(value), len(value))
+	}
+	return []byte(value)
+}
+
+// A custom projector needs owned input, even in a mixed chain. Leave
+// decisions from custom stages and projectors to the caller's policy.
+func (c *Chain) httpLexicalModel() (model *Model, builtIn bool) {
+	builtIn = true
+	for _, stage := range c.Stages {
+		switch s := stage.(type) {
+		case FastScalarGate, *FastScalarGate:
+		case *ModelStage:
+			if s.Model == nil || s.Model.lexical == nil {
+				builtIn = false
+				continue
+			}
+			model = s.Model
+			if _, ok := model.lexical.(*quantizedLexical); !ok {
+				return model, false
+			}
+		default:
+			builtIn = false
+		}
+	}
+	return model, builtIn
+}
+
 // AnalyzeFullStack runs the complete 3-tier CascadeFunnel across L7 Payload (64d),
 // HTTP Application Context (128d PVec2x), and Transport/TLS/Session/Raw-Protocol (256d PVec4x).
 func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput) FlowAnalysisReport {
 	fd := DissectHTTP(rawReq, rawResp, meta)
+	return e.analyzeDissection(rawReq, rawResp, meta, wire, fd, nil)
+}
+
+func (e *Engine) analyzeDissection(rawReq, rawResp []byte, meta FlowMeta, wire *WireInput, fd FlowDissection, fields []httpFieldMeta) FlowAnalysisReport {
 	rep := FlowAnalysisReport{Dissection: fd}
 
 	if e.PayloadChain != nil {
+		lexicalModel, builtIn := e.PayloadChain.httpLexicalModel()
+		paramBytes := func(p *ParamSlot) []byte {
+			if lexicalModel != nil {
+				return lexicalModel.httpParamBytes(p.Value)
+			}
+			return nil
+		}
+		rich := func(p *ParamSlot) Prediction { return e.PayloadChain.runSlice(p.Vec2x[:], paramBytes(p)).Final }
 		var bestAtk, bestBenignFast, bestEvalFast Prediction
 		bestBenignIdx, bestEvalIdx := -1, -1
 		hasAtk := false
+		batch := e.PayloadChain.screenHTTPParams(fd.Params)
+		if batch != nil {
+			defer batch.release()
+		}
+		var metadata httpMetadata
+		mark := func(idx int, decision httpFieldDecision) {
+			if fields != nil {
+				fields[idx].decision = decision
+			}
+		}
 		for idx := range fd.Params {
 			p := &fd.Params[idx]
-			if p.Location == LocHeader && p.Name == "user-agent" && !strings.ContainsAny(p.Value, "'\"${}<>;|`%\\") {
+			if skipHTTPParam(p) {
+				mark(idx, fieldExcluded)
 				continue
 			}
 			// Zero-alloc fast screening across parameters; build rich TopK/TopDrivers/ExplanationCN only for hits & winning TopPayload!
-			verdict := e.PayloadChain.RunVec2xFast(p.Vec2x)
+			var verdict Prediction
+			if batch != nil {
+				verdict = batch.out[idx]
+			} else {
+				verdict = e.PayloadChain.runSliceFast(p.Vec2x[:], paramBytes(p))
+			}
+			// Resolve typed HTTP values before ranking, so a rejected hit
+			// cannot reappear as the fallback TopPayload on a single field.
+			if verdict.IsAttack && builtIn && metadata.matches(p, verdict.Label, &fd, rawReq) {
+				metadata.found = true
+				mark(idx, fieldExcluded)
+				continue
+			}
 			if bestEvalIdx < 0 || verdict.Confidence > bestEvalFast.Confidence {
 				bestEvalFast = verdict
 				bestEvalIdx = idx
@@ -548,9 +737,11 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 					!strings.Contains(strings.ToLower(p.Value), "attacker.") &&
 					!strings.Contains(strings.ToLower(p.Value), "interact.sh") &&
 					!strings.Contains(strings.ToLower(p.Value), "oast.") {
+					mark(idx, fieldExcluded)
 					continue
 				}
-				fullVerdict := e.PayloadChain.RunVec2x(p.Vec2x).Final
+				fullVerdict := rich(p)
+				mark(idx, fieldHit)
 				rep.ParamHits = append(rep.ParamHits, ParamHit{
 					Location: p.Location,
 					Name:     p.Name,
@@ -571,9 +762,16 @@ func (e *Engine) AnalyzeFullStack(rawReq, rawResp []byte, meta FlowMeta, wire *W
 		if hasAtk {
 			rep.TopPayload = bestAtk
 		} else if bestBenignIdx >= 0 {
-			rep.TopPayload = e.PayloadChain.RunVec2x(fd.Params[bestBenignIdx].Vec2x).Final
+			rep.TopPayload = rich(&fd.Params[bestBenignIdx])
 		} else if bestEvalIdx >= 0 {
-			rep.TopPayload = e.PayloadChain.RunVec2x(fd.Params[bestEvalIdx].Vec2x).Final
+			rep.TopPayload = rich(&fd.Params[bestEvalIdx])
+		} else if metadata.found {
+			meta := LookupClassMeta(ClassBenignStructured)
+			rep.TopPayload = Prediction{
+				Label: meta.Name, Meta: meta, CNName: meta.CNName, CNDescription: meta.CNDescription,
+				Tier: TierBenign, EvaluatedDim: DimPVec2x,
+				ExplanationCN: "[正常 · T0_Benign] 已识别的 HTTP 结构化字段",
+			}
 		} else if len(fd.Params) > 0 {
 			meta := LookupClassMeta(ClassBenignAlphaIdent)
 			rep.TopPayload = Prediction{

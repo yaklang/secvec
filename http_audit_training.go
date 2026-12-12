@@ -1,0 +1,201 @@
+//go:build minirehs_regions && secvec_training
+
+package secvec
+
+import "errors"
+
+// HTTPFeatureObservation is an ephemeral numeric training view. Field
+// indexes the original admitted region, or -1 for the whole request.
+// No input string, name, host, or decision is used as a feature.
+type HTTPFeatureObservation struct {
+	Stage               string
+	Field, Bytes        int
+	Location, Container uint8
+	Flags               uint32
+	Vector              []float32
+}
+
+// The field flags refer to the actual lane. The last flags describe the
+// decision and permissions at the request and review stages only.
+const (
+	AuditFast uint32 = 1 << iota
+	AuditDecoded
+	AuditNonValue
+	AuditIdentifier
+	AuditBroken
+	AuditHard
+	AuditOuterJSON
+	AuditTruncated
+	AuditMayPass
+	AuditMayAlert
+	AuditIncomplete
+	AuditReview
+	AuditAlert
+	AuditProtected
+	AuditPending
+)
+
+type httpFeatureAudit struct {
+	emit  func(HTTPFeatureObservation) error
+	err   error
+	sizes []int
+}
+
+func (a *httpFeatureAudit) contentMin() int {
+	if a.emit != nil {
+		return 1
+	}
+	return 0
+}
+
+func (a *httpFeatureAudit) field(w *HTTPRegionWorkspace, i int, v *PVec2x, m *segmentSummary) {
+	if a.emit == nil || a.err != nil {
+		return
+	}
+	f := &w.views.fields[i]
+	if a.sizes == nil {
+		a.sizes = make([]int, len(w.frame.batch.slots))
+	}
+	a.sizes[i] = len(w.frame.batch.rawSlices[i])
+	var flags uint32
+	if f.component != httpValueOnly {
+		flags |= AuditNonValue
+	}
+	if f.identifier {
+		flags |= AuditIdentifier
+	}
+	if f.broken || f.conflict {
+		flags |= AuditBroken
+	}
+	if f.truncated {
+		flags |= AuditTruncated
+	}
+	var x [payloadContextDim]float32
+	if m == nil {
+		flags |= AuditFast
+		copy(x[:88], v[:88])
+	} else {
+		st := &w.embed.sc.Stats
+		if st.HasDecoded {
+			flags |= AuditDecoded
+		}
+		if m.hardExploit {
+			flags |= AuditHard
+		}
+		if m.outerJSON {
+			flags |= AuditOuterJSON
+		}
+		x = contextInputs(v, st, m)
+	}
+	row := HTTPFeatureObservation{
+		Stage: "field", Field: i, Bytes: len(w.frame.batch.rawSlices[i]),
+		Location: uint8(locationIndex(w.frame.batch.slots[i].loc) + 1), Container: f.container, Flags: flags, Vector: x[:],
+	}
+	a.err = a.emit(row)
+	if a.err == nil && m != nil {
+		vec := projectContent(w.engine, w.embed.sc, w.decodeLimit())
+		row.Stage, row.Vector = "content", vec[:]
+		a.err = a.emit(row)
+	}
+}
+
+// WalkHTTPFeatures runs the production screening and review stages once.
+// The callback borrows the vector until it returns. A value observation
+// covers a retained primitive with a live value vector. A review observation
+// is an eligible candidate, including those protected from an automatic
+// pass. Neither implies that every tree was evaluated. Request labels must
+// never be assigned to the fields in a multi-field request.
+func (d *HTTPDetector) WalkHTTPFeatures(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace, emit func(HTTPFeatureObservation) error) (HTTPDetection, error) {
+	if d == nil || d.filter == nil || w == nil || w.agents != nil || emit == nil || w.audit.emit != nil {
+		return HTTPDetection{}, errors.New("secvec: initialized detector, uncached workspace and audit callback required")
+	}
+	w.audit.emit = emit
+	defer func() { w.audit = httpFeatureAudit{} }()
+	r, candidates, err := d.filter.ReviewCandidatesInto(raw, cfg, nil, w)
+	if err != nil || w.audit.err != nil {
+		return HTTPDetection{}, errors.Join(err, w.audit.err)
+	}
+	out := HTTPDetection{HTTPFilterResult: r}
+	if r.Review {
+		d.resolve(&out, candidates)
+	}
+	var flags uint32
+	if out.Alert {
+		flags |= AuditAlert
+	}
+	if out.Review {
+		flags |= AuditReview
+	}
+	if out.Incomplete {
+		flags |= AuditIncomplete
+	}
+	if out.Outcome == HTTPReviewProtected {
+		flags |= AuditProtected
+	}
+	if out.Outcome == HTTPReviewPending {
+		flags |= AuditPending
+	}
+	multi := HTTPMultiReport{Regions: r.Regions}
+	copy(multi.Vector[:128], w.global[:])
+	multi.pool()
+	if err := emit(HTTPFeatureObservation{Stage: "multi", Field: -1, Bytes: len(raw), Flags: flags, Vector: multi.Vector[:]}); err != nil {
+		return out, err
+	}
+	record := func(stage string, f *HTTPRegion, v []float32, extra uint32) error {
+		if f.Identifier {
+			extra |= AuditIdentifier
+		}
+		return emit(HTTPFeatureObservation{
+			Stage: stage, Field: f.Index, Bytes: w.audit.sizes[f.Index], Location: uint8(locationIndex(f.Location) + 1),
+			Container: w.views.fields[f.Index].container, Flags: flags | extra, Vector: v,
+		})
+	}
+	ranks := w.top.Finish()
+	for j := range r.Regions.Fields {
+		f := &r.Regions.Fields[j]
+		if err := record("selected", f, f.Vector[:DimHTTPParamSketchStart], 0); err != nil {
+			return out, err
+		}
+		if !f.Identifier && f.Vector[DimHTTPParamRisk] >= minHTTPValueRisk {
+			if err := record("value", f, w.values.slots[ranks[j].Slot].vector[:], 0); err != nil {
+				return out, err
+			}
+		}
+	}
+	for i := range candidates {
+		c := &candidates[i]
+		var perm uint32
+		if c.MayPass {
+			perm |= AuditMayPass
+		}
+		if c.MayAlert {
+			perm |= AuditMayAlert
+		}
+		if err := record("review", &r.Regions.Fields[c.Field], c.Vector[:], perm); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// WalkPayloadFeatures uses the same segment boundaries and normalization
+// as DetectPayload. A segment is not assumed to share its document's label.
+func WalkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error) error {
+	if emit == nil {
+		return errors.New("secvec: missing audit output")
+	}
+	s := newPayloadStream(raw)
+	s.contentMinBytes = 1
+	defer s.close()
+	for i := 0; s.next(); i++ {
+		x := contextInputs(&s.vector, &s.ws.sc.Stats, &s.sum)
+		if err := emit(HTTPFeatureObservation{Stage: "payload", Field: i, Bytes: len(s.bytes), Vector: x[:]}); err != nil {
+			return err
+		}
+		v := projectContent(s.engine, s.ws.sc, summaryDecodeBytes)
+		if err := emit(HTTPFeatureObservation{Stage: "content", Field: i, Bytes: len(s.bytes), Vector: v[:]}); err != nil {
+			return err
+		}
+	}
+	return s.err
+}

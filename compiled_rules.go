@@ -86,10 +86,21 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
+	sourceExcerpt  ragel.FlagID
+	qualifiedLabel ragel.FlagID
+	standaloneSQL  ragel.FlagID
+	leadingMarkup  ragel.FlagID
+	leadingComment ragel.FlagID
+	leadingCode    ragel.FlagID
+
+	foreignDisplay      ragel.FlagID
+	scalarArray         ragel.FlagID
+	versionTag          ragel.FlagID
 	javaSerMagic        ragel.FlagID
 	minJSSQLBlock       ragel.FlagID
 	hasEncNewline       ragel.FlagID
 	sqlCommentDash      ragel.FlagID
+	quotedMutation      ragel.FlagID
 	doubleDash          ragel.FlagID
 	selectStarFrom      ragel.FlagID
 	dotSleep            ragel.FlagID
@@ -131,6 +142,10 @@ type payloadFlagIDs struct {
 	highRiskSSRF        ragel.FlagID
 	internalSSRFHost    ragel.FlagID
 	oastCanaryHost      ragel.FlagID
+	callbackEndpoint    ragel.FlagID
+	maskedSystemPath    ragel.FlagID
+	shellDelay          ragel.FlagID
+	pipeCommand         ragel.FlagID
 	openRedirHint       ragel.FlagID
 	urlAuthCue          ragel.FlagID
 	highRiskFile        ragel.FlagID
@@ -228,6 +243,8 @@ type payloadFlagIDs struct {
 }
 
 type payloadSlotIDs struct {
+	indentedAssert  ragel.SlotID
+	displayBalance  ragel.SlotID
 	jsModuleHdr     ragel.SlotID
 	jsIdioms        ragel.SlotID
 	js0xRefs        ragel.SlotID
@@ -242,6 +259,7 @@ type payloadSlotIDs struct {
 
 type httpPathFlagIDs struct {
 	staticExt    ragel.FlagID
+	sensitive    ragel.FlagID
 	authLogin    ragel.FlagID
 	bulkExport   ragel.FlagID
 	upload       ragel.FlagID
@@ -268,20 +286,9 @@ type payloadRulesEngine struct {
 	regs             payloadRegIDs
 	subs             payloadSubIDs
 	dfas             payloadDFAIDs
-	respProg         *ragel.Program
-	respSlots        [4]ragel.SlotID
-	httpPathProg     *ragel.Program
-	pathFlags        httpPathFlagIDs
-	httpUAProg       *ragel.Program
-	uaFlags          httpUAFlagIDs
-	httpWireProg     *ragel.Program
-	httpWireFlags    httpWireFlagIDs
-	wsPool           sync.Pool
-	batchPool        sync.Pool
-	respPool         sync.Pool
-	pathPool         sync.Pool
-	uaPool           sync.Pool
-	httpWirePool     sync.Pool
+	*httpRules
+	wsPool    sync.Pool
+	batchPool sync.Pool
 }
 
 type embedWorkspace struct {
@@ -291,19 +298,26 @@ type embedWorkspace struct {
 	regexDefEval regexDefTrackState
 	cfgLogEval   configLogTrackState
 	spans        [64]SegmentSpan
+	longSpans    []SegmentSpan
 	segEvals     [64]segmentSummary
 	scores       [64]float32
 	sortedScores [64]float32
+
+	gateDocumentLexers bool
 }
 
 const embedBatchChunk = 8
 
 type embedBatchWorkspace struct {
-	ws     [embedBatchChunk]*embedWorkspace
-	scPtrs [embedBatchChunk]*ragel.Scratch
+	program *ragel.Program
+	ws      [embedBatchChunk]*embedWorkspace
+	scPtrs  [embedBatchChunk]*ragel.Scratch
 }
 
 func (bws *embedBatchWorkspace) ensure(e *payloadRulesEngine, n int) {
+	if bws.program != e.prog {
+		*bws = embedBatchWorkspace{program: e.prog}
+	}
 	if n > embedBatchChunk {
 		n = embedBatchChunk
 	}
@@ -590,6 +604,40 @@ func safeLitGroupOpt(b *ragel.Builder, regIdent bool, lits ...string) ragel.Expr
 	return ragel.Alt(branches...)
 }
 
+// A callback label may start the host or follow a delimiter. Matching
+// "oast." in an ordinary word (for example "coast.example") fabricates
+// both a network target and its corroborating callback flag.
+var callbackBoundary = func() [4]uint64 {
+	m := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+	for i := range m {
+		m[i] = ^m[i]
+	}
+	return m
+}()
+
+func encodedHostBoundary(tail []byte, end [4]uint64) bool {
+	if len(tail) < 3 || tail[0] != '%' {
+		return false
+	}
+	tail = tail[1:]
+	for len(tail) >= 2 && tail[0] == '2' && tail[1] == '5' {
+		tail = tail[2:]
+	}
+	if len(tail) < 2 {
+		return false
+	}
+	hi, lo := unhex(tail[0]), unhex(tail[1])
+	if hi < 0 || lo < 0 {
+		return false
+	}
+	c := byte(hi<<4 | lo)
+	return end[c>>6]&(1<<(c&63)) != 0
+}
+
+func oastLabel(b *ragel.Builder) ragel.Expr {
+	return b.GuardPrevBoundary(callbackBoundary, b.LitI("oast."))
+}
+
 // ciLitGroup compiles case-insensitive literals with >=2B required literal bytes (keeping
 // 2B literals un-factored so NumAlwaysOn == 0 always holds) and registers pure-ident words.
 func ciLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
@@ -808,7 +856,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"${ifs}cat", "${ifs}id", "${ifs}wh", "${ifs}un", "${ifs}cu", "${ifs}wg", "${ifs}ba", "${ifs}sh", "${ifs}/"))
 	opCmdGlued := b.Cat(CatShellMetaBin, ragel.Alt(
 		reAtom(b, `[;|&][ \t]*(?:whoami|hostname|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"-]`),
-		reAtom(b, `[;|&][ \t]*(?:cat|head|tail|more|less|tac|xxd|base64|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"<{=-]`),
+		// An assignment such as ";cat=books" is a key/value pair. The
+		// equals sign does not terminate a shell command word.
+		reAtom(b, `[;|&][ \t]*(?:cat|head|tail|more|less|tac|xxd|base64|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"<{-]`),
 		reAtom(b, `\(\)[ \t]*\{[ \t]*[a-z0-9_:() \t]{1,16};[ \t]*\}[ \t]*;`),
 		reAtom(b, `[;|&][ \t]*printf[ \t]+['"%a-z0-9$\\-]`),
 		reAtom(b, `[;|&][ \t]*(?:echo|touch|expr)[ \t]+[a-z0-9_'"$/.-]`),
@@ -869,15 +919,19 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"wp-config.php", "application.properties", "meta-data/"))
 
 	opSSRFTarget := b.Cat(CatEventProto, ragel.Alt(
+		oastLabel(b),
 		reAtom(b, `://172\.(?:1[6-9]|2[0-9]|3[01])\.`),
 		b.GuardPrevBoundary(nonIPPrevMask, b.GuardNextBoundary(nonIPNextMask, b.Lit("127.0.0.1"))),
+		// Keep the exact loopback token inside an authority. A slash
+		// before an ordinary path component is not an IP boundary.
+		b.GuardPrevInSet(ragel.BuildByteSetMask("/"), b.GuardNextBoundary(nonIPNextMask, b.Lit("/127.0.0.1"))),
 		b.GuardPrevBoundary(nonIPPrevMask, b.GuardNextInSet(digitMask, b.Lit("0.0.0.0:"))),
 		safeLitGroup(b,
 			"169.254.169.254", "metadata.google.internal", "metadata.goog", "100.100.100.200", "169.254.170.2", "fd00:ec2::254",
 			"://127.", "//127.0.0.1", "://localhost", "localhost:", "ip6-loopback", "ip6-localhost", "[::1]", "[::ffff:127.", "://0.0.0.0", "//0.0.0.0", "://0.",
 			"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1", "017700000001",
 			"://10.", "://192.168.", ".svc.cluster.local", ".cluster.local", "://metadata.",
-			"oast.", "interact.sh", ".interactsh", "interactsh-", ".burpcollaborator", "oastify.com", "dnslog.cn", ".dnslog.", "ceye.io"),
+			"interact.sh", ".interactsh", "interactsh-", ".burpcollaborator", "oastify.com", "dnslog.cn", ".dnslog.", "ceye.io"),
 	))
 	opSSRFDangerScheme := b.Cat(CatEventProto, safeLitGroup(b,
 		"gopher://", "dict://", "file:///", "file://localhost", "file:${", "file:$(", "phar://",
@@ -923,15 +977,18 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		")}}", "]}}", "'}}", "\"}}", ") }}", "] }}", "' }}", "\" }}", " %}", " %>"))
 	opSSTIDelimOnlyGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"app.request"))
-	opSSTIGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
+	// These template globals are identifiers. A longer identifier such as
+	// "recycler" or "joiners" is a different token, including inside URLs.
+	templateGlobal := b.GuardPrevBoundary(nonWordMask, b.GuardNextBoundary(nonWordMask, safeLitGroup(b, "cycler", "lipsum", "joiner")))
+	opSSTIGadget := b.Cat(CatTemplateJNDI, ragel.Alt(templateGlobal, safeLitGroup(b,
 		"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
 		"__import__", "_templatereference", ".subclasses(", ".class.", "getclassloader", "{$smarty.",
 		".module.runtime", ".module.cache", ".module.filters", "_with_template", "._mmarker", "_nsattr__", "url_encode(",
 		"self.module.", "self.template.", "self.context.", "self.attr.", "{php}", "{dede:", "getclass().forname", ".forname(",
 		"|join(", "|filter(", "|map(", "config.items", "config.iteritems",
-		".popen(", "os.popen", "lipsum", "cycler", "joiner", "hex_decode(",
+		".popen(", "os.popen", "hex_decode(",
 		"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync(",
-		"{{0}}", "{{1}}", "{{2}}", "{{3}}", "{{4}}", "{{5}}", "{{6}}", "{{7}}", "{{8}}", "{{9}}", "{{ 7 }}", "{{.}}", "{{.x}}", "{{.env}}"))
+		"{{0}}", "{{1}}", "{{2}}", "{{3}}", "{{4}}", "{{5}}", "{{6}}", "{{7}}", "{{8}}", "{{9}}", "{{ 7 }}", "{{.}}", "{{.x}}", "{{.env}}")))
 
 	opDeserJava := b.Cat(CatDeserGadget, safeLitGroup(b,
 		"ro0ab", "\"@type\"", "\\\"@type\\\"", "com.sun.rowset", "com.sun.org.apache", "com.sun.jndi", "com.mchange.v2.c3p0", "com.alibaba.fastjson", "javax.naming.", "javax.management.",
@@ -1263,11 +1320,6 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		panic(fmt.Sprintf("secvec: Teddy-M3 SIMD invariant violated: expected 0 always-on patterns, got %d (ids=%v)", info.NumAlwaysOn, badIDs))
 	}
 
-	respProg, respSlots := compileHTTPRespProgram()
-	httpPathProg, pathFlags := compileHTTPPathProgram()
-	httpUAProg, uaFlags := compileHTTPUAProgram()
-	httpWireProg, httpWireFlags := compileHTTPWireProgram()
-
 	return &payloadRulesEngine{
 		prog:             prog,
 		identReject3Gram: gc.identReject3Gram,
@@ -1277,14 +1329,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		regs:             spec.regs,
 		subs:             spec.subs,
 		dfas:             spec.dfas,
-		respProg:         respProg,
-		respSlots:        respSlots,
-		httpPathProg:     httpPathProg,
-		pathFlags:        pathFlags,
-		httpUAProg:       httpUAProg,
-		uaFlags:          uaFlags,
-		httpWireProg:     httpWireProg,
-		httpWireFlags:    httpWireFlags,
+		httpRules:        compileHTTPRules(),
 	}
 }
 
@@ -1531,6 +1576,11 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.hasEncNewline, ciLitGroupNoGate(b,
 		"%0a", "%0d", "%25%30a", "%25%30d", "%e5%98%8a", "%c4%8a",
 	))
+	// A word alone is common in prose. Record a mutation directly at
+	// a quote boundary for the HTTP screen, without adding a scored chain.
+	f.quotedMutation = b.Flag("quoted_sql_mutation")
+	b.RuleFlag(f.quotedMutation, ciLitGroupNoGate(b, "' delete from ", "' update ", "' insert into ", "' drop table ",
+		"\" delete from ", "\" update ", "\" insert into ", "\" drop table "))
 	b.RuleFlag(f.sqlCommentDash, ciLitGroupNoGate(b, "-- ", "--+"))
 	b.RuleFlag(f.doubleDash, b.Lit("--"))
 	b.RuleFlag(f.selectStarFrom, b.LitI("select * from "))
@@ -1616,14 +1666,22 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.highRiskSSRF = b.Flag("high_risk_ssrf")
 	f.internalSSRFHost = b.Flag("internal_ssrf_host")
 	f.oastCanaryHost = b.Flag("oast_canary_host")
+	f.callbackEndpoint = b.Flag("callback_endpoint")
+	registerPrivatePath(b, f)
+	f.pipeCommand = b.Flag("pipe_command")
+	b.RuleFlag(f.pipeCommand, ciLitGroupNoGate(b, "|echo ", "| echo ", "|printf ", "| printf ", "|sleep ", "| sleep "))
+	f.shellDelay = b.Flag("shell_delay")
+	b.RuleFlag(f.shellDelay, b.GuardNextInSet(ragel.BuildByteSetMask("0123456789"),
+		ciLitGroupNoGate(b, ";sleep ", "|sleep ", "&sleep ", "; sleep ", "| sleep ", "& sleep ")))
 	f.openRedirHint = b.Flag("open_redir_hint")
 	f.urlAuthCue = b.Flag("url_auth_cue")
 	f.highRiskFile = b.Flag("high_risk_file")
 	f.nonFileDangerScheme = b.Flag("non_file_danger_scheme")
 
+	b.RuleFlag(f.highRiskSSRF, oastLabel(b))
 	b.RuleFlag(f.highRiskSSRF, ciLitGroupNoGate(b,
 		"169.254.169.254", "169.254.170.2", "metadata.google", "metadata.goog",
-		"100.100.100.200", "fd00:ec2::254", "oast.", "oastify.com",
+		"100.100.100.200", "fd00:ec2::254", "oastify.com",
 		"interact.sh", "interactsh", "burpcollaborator", "dnslog.cn", ".dnslog.", "ceye.io",
 		"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1",
 	))
@@ -1653,13 +1711,37 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 			ctx.SetFlag(f.internalSSRFHost)
 		}
 	})
+	// A callback endpoint needs a subdomain and an exact DNS suffix.
+	// Keep this independent of broad hints used by the legacy model.
+	labels := ragel.BuildByteSetMask("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	endHost := ragel.BuildByteSetMask(" /\\:?#&;=,|<>{}()[]'\"`\t\n\r")
+	var suffixes, rooted []string
+	for _, domain := range []string{
+		"interact.sh", "burpcollaborator.net", "oastify.com", "dnslog.cn", "ceye.io",
+		"oast.live", "oast.online", "oast.site", "oast.fun", "oast.me", "oast.pro",
+	} {
+		suffixes = append(suffixes, "."+domain)
+		rooted = append(rooted, "."+domain+".")
+	}
+	endpoint := ragel.Alt(ciLitGroupNoGate(b, suffixes...), ciLitGroupNoGate(b, rooted...))
+	b.RuleFlag(f.callbackEndpoint, b.GuardPrevInSet(labels, b.GuardNextBoundary(endHost, endpoint)))
+	// A nested URL may leave a quoted delimiter after the last decoded
+	// layer. Validate only the boundary at this match, with fixed lookahead.
+	// A percent sign or a quoted DNS continuation alone is insufficient.
+	b.OnMatch(b.GuardPrevInSet(labels, b.GuardNextInSet(ragel.BuildByteSetMask("%"), endpoint)), func(ctx *ragel.ActionCtx) {
+		if encodedHostBoundary(ctx.Lookahead(65), endHost) {
+			ctx.SetFlag(f.callbackEndpoint)
+		}
+	})
+	b.RuleFlag(f.oastCanaryHost, oastLabel(b))
 	b.RuleFlag(f.oastCanaryHost, ciLitGroupNoGate(b,
-		"interact.sh", "interactsh", "oast.", "oastify.com", "burpcollaborator",
+		"interact.sh", "interactsh", "oastify.com", "burpcollaborator",
 		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
 	))
+	b.RuleFlag(f.openRedirHint, oastLabel(b))
 	b.RuleFlag(f.openRedirHint, ciLitGroupNoGate(b,
 		"?http://", "?https://", "?//",
-		"interact.sh", "interactsh", "oast.", "oastify.com", "burpcollaborator",
+		"interact.sh", "interactsh", "oastify.com", "burpcollaborator",
 		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
 		"logout", "logoff", "signout", "redirect.", "redir.",
 		"redirecturl=", "redirect_url=", "returnurl=", "return_url=",
@@ -1806,104 +1888,6 @@ func genreCapLimit(tb []byte) int {
 	return 640
 }
 
-func compileHTTPRespProgram() (*ragel.Program, [4]ragel.SlotID) {
-	b := ragel.NewBuilder()
-	var slots [4]ragel.SlotID
-	slots[0] = b.Slot("resp_stack_sql")
-	slots[1] = b.Slot("resp_secret")
-	slots[2] = b.Slot("resp_dir_list")
-	slots[3] = b.Slot("resp_cmd_echo")
-	b.RuleCount(slots[0], 1, b.Re(`(?:sql syntax|mysql_fetch|ora-[0-9]{4,5}|postgresql query failed|sqlstate\[|sqlite3::|unclosed quotation mark|syntax error at or near|traceback \(most recent call last\)|exception in thread|at java\.|at org\.springframework|referenceerror:|typeerror:|syntaxerror:|fatal error:|stack trace:|panic: runtime error)`, minirehs.FlagCaseless))
-	b.RuleCount(slots[1], 1, b.Re(`(?:-----begin (?:rsa |ec |openssh )?private key|akia[0-9a-z]{8,}|aws_secret_access_key|aws_access_key_id|db_password\s*=|database_url\s*=|redis_password|api_secret|jwt_secret|"private_key"\s*:)`, minirehs.FlagCaseless))
-	b.RuleCount(slots[2], 1, b.Re(`(?:index of /|<title>\s*index of|parent directory</a>|directory listing for /)`, minirehs.FlagCaseless))
-	b.RuleCount(slots[3], 1, b.Re(`(?:uid=[0-9]+|gid=[0-9]+|groups=[0-9]+|root:x:0:0:|daemon:x:|/bin/bash|/sbin/nologin|windows ip configuration|volume serial number|directory of c:\\)`, minirehs.FlagCaseless))
-	prog, err := b.Compile(minirehs.WithMinLiteralLen(3))
-	if err != nil {
-		panic("secvec: failed to compile minirehs/ragel HTTP response rules: " + err.Error())
-	}
-	return prog, slots
-}
-
-func compileHTTPPathProgram() (*ragel.Program, httpPathFlagIDs) {
-	b := ragel.NewBuilder()
-	flags := httpPathFlagIDs{
-		staticExt:    b.Flag("path_static_ext"),
-		authLogin:    b.Flag("path_auth_login"),
-		bulkExport:   b.Flag("path_bulk_export"),
-		upload:       b.Flag("path_upload"),
-		webhookRPC:   b.Flag("path_webhook_rpc"),
-		admin:        b.Flag("path_admin"),
-		debugProbe:   b.Flag("path_debug_probe"),
-		debugMetrics: b.Flag("path_debug_metrics"),
-	}
-	b.OnMatch(ciLitGroupNoGate(b,
-		".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map", ".webp",
-	), func(ctx *ragel.ActionCtx) {
-		if len(ctx.Lookahead(1)) == 0 {
-			ctx.SetFlag(flags.staticExt)
-		}
-	})
-	b.RuleFlag(flags.authLogin, ciLitGroupNoGate(b,
-		"/login", "/signin", "/sign-in", "/oauth", "/sso", "/auth/", "/authenticate", "/token", "/mfa", "/2fa", "/session",
-	))
-	b.RuleFlag(flags.bulkExport, ciLitGroupNoGate(b,
-		"/export", "/backup", "/dump", "/download/all", "/batch-download", ".sql", ".csv", ".tar.gz", ".bak",
-	))
-	b.RuleFlag(flags.upload, ciLitGroupNoGate(b,
-		"/upload", "/avatar", "/import", "/attachment", "/media",
-	))
-	b.RuleFlag(flags.webhookRPC, ciLitGroupNoGate(b,
-		"/webhook", "/callback", "/notify", "/rpc", "/jsonrpc", "/graphql", "/mcp", "/grpc",
-	))
-	b.RuleFlag(flags.admin, ciLitGroupNoGate(b,
-		"/admin", "/manage", "/console", "/internal", "/system", "/settings", "/config",
-		"/role", "/permission", ".php", ".jsp", ".asp", ".aspx", "/cgi-bin",
-	))
-	b.RuleFlag(flags.debugProbe, ciLitGroupNoGate(b,
-		"/.env", "/.git", "/actuator", "/swagger", "/openapi", "/api-docs",
-		"/debug", "/phpinfo", "/server-status", "/pprof", "/heapdump", "/trace",
-	))
-	b.RuleFlag(flags.debugMetrics, ciLitGroupNoGate(b,
-		"/metrics", "/.well-known",
-	))
-	prog, err := b.Compile(minirehs.WithMinLiteralLen(3))
-	if err != nil {
-		panic("secvec: failed to compile minirehs/ragel HTTP path rules: " + err.Error())
-	}
-	return prog, flags
-}
-
-func compileHTTPUAProgram() (*ragel.Program, httpUAFlagIDs) {
-	b := ragel.NewBuilder()
-	flags := httpUAFlagIDs{
-		scannerTool:   b.Flag("ua_scanner"),
-		aiOrCLIAgent:  b.Flag("ua_agent"),
-		sdkClient:     b.Flag("ua_sdk"),
-		mozilla5:      b.Flag("ua_mozilla"),
-		browserEngine: b.Flag("ua_browser_eng"),
-	}
-	b.RuleFlag(flags.scannerTool, ciLitGroupNoGate(b,
-		"sqlmap", "nuclei", "nikto", "nmap", "masscan", "zgrab", "gobuster", "dirbuster",
-		"ffuf", "wfuzz", "feroxbuster", "xray", "awvs", "burp", "acunetix", "nessus",
-	))
-	b.RuleFlag(flags.aiOrCLIAgent, ciLitGroupNoGate(b,
-		"claude", "gpt", "agent", "mcp", "langchain", "python-httpx", "python-requests",
-		"aiohttp", "go-http-client", "curl/", "wget/",
-	))
-	b.RuleFlag(flags.sdkClient, ciLitGroupNoGate(b,
-		"okhttp", "axios/", "prometheus/", "kube-probe/",
-	))
-	b.RuleFlag(flags.mozilla5, b.LitI("mozilla/5.0"))
-	b.RuleFlag(flags.browserEngine, ciLitGroupNoGate(b,
-		"applewebkit", "gecko", "chrome/", "firefox/", "safari/", "edg/",
-	))
-	prog, err := b.Compile(minirehs.WithMinLiteralLen(3))
-	if err != nil {
-		panic("secvec: failed to compile minirehs/ragel HTTP UA rules: " + err.Error())
-	}
-	return prog, flags
-}
-
 var (
 	asciiLowerLUT   [256]byte
 	identCharIdxLUT [256]uint8
@@ -1934,32 +1918,6 @@ func init() {
 
 func isHexChar(c byte) bool {
 	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
-// scanHTTPResponseSignals scans an HTTP response body in a single Ragel pass,
-// returning match counts for [stackSQL, secretLeak, dirListing, cmdEcho].
-func scanHTTPResponseSignals(body []byte) (stackHits, secHits, dirHits, echoHits int) {
-	if len(body) == 0 {
-		return 0, 0, 0, 0
-	}
-	eng := getRulesEngine()
-	var sc *ragel.Scratch
-	if v := eng.respPool.Get(); v != nil {
-		sc = v.(*ragel.Scratch)
-	} else {
-		var err error
-		sc, err = eng.respProg.NewScratch()
-		if err != nil {
-			return 0, 0, 0, 0
-		}
-	}
-	_, _ = eng.respProg.ScanStream(body, 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, sc)
-	stackHits = int(sc.Slot(eng.respSlots[0]))
-	secHits = int(sc.Slot(eng.respSlots[1]))
-	dirHits = int(sc.Slot(eng.respSlots[2]))
-	echoHits = int(sc.Slot(eng.respSlots[3]))
-	eng.respPool.Put(sc)
-	return
 }
 
 func hasFoldLitSmall(buf []byte, lowNeedle string) bool {

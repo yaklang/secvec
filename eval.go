@@ -49,7 +49,12 @@ type EvalReport struct {
 }
 
 // Evaluate compares exact family predictions, binary verdicts and final attack probabilities on the same samples.
-func Evaluate(m *Model, evalSet []Sample) EvalReport {
+func Evaluate(m *Model, evalSet []Sample) EvalReport { return evaluateInputs(m, evalSet, true) }
+
+// EvaluateVectors uses the same examples and metrics without the raw lexical channel.
+func EvaluateVectors(m *Model, evalSet []Sample) EvalReport { return evaluateInputs(m, evalSet, false) }
+
+func evaluateInputs(m *Model, evalSet []Sample, withPayload bool) EvalReport {
 	var rep EvalReport
 	if m == nil || len(evalSet) == 0 {
 		return rep
@@ -78,7 +83,11 @@ func Evaluate(m *Model, evalSet []Sample) EvalReport {
 	correct := 0
 	for i := range evalSet {
 		s := &evalSet[i]
-		pred := m.PredictFastSlice(s.inputVector())
+		raw := s.RawPayload
+		if !withPayload {
+			raw = nil
+		}
+		pred := m.predictWithPayload(s.inputVector(), raw, false, true)
 
 		trueAtk := isAtkMap[s.Label]
 		support[s.Label]++

@@ -1,0 +1,446 @@
+package secvec
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"mime/quotedprintable"
+	"strconv"
+	"strings"
+)
+
+// MIME parameter names are insensitive to ASCII case. Boundary values are
+// not. Parse each parameter once and keep quoted semicolons inside the value.
+type mimeParams struct {
+	boundary, name, filename, extended []byte
+	malformed                          bool
+}
+
+func parseMIMEParams(line []byte) mimeParams {
+	var p mimeParams
+	_, rest, _ := bytes.Cut(line, []byte(";"))
+	for len(rest) > 0 {
+		rest = bytes.TrimLeft(rest, " \t")
+		end := bytes.IndexAny(rest, "=;")
+		if end <= 0 || rest[end] != '=' {
+			p.malformed = true
+			if end < 0 {
+				break
+			}
+			rest = rest[end+1:]
+			continue
+		}
+		key := bytes.TrimRight(rest[:end], " \t")
+		rest = bytes.TrimLeft(rest[end+1:], " \t")
+		var val []byte
+		if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
+			q := rest[0]
+			rest = rest[1:]
+			i := 0
+			for i < len(rest) && rest[i] != q {
+				if rest[i] == '\\' && i+1 < len(rest) {
+					i++
+				}
+				i++
+			}
+			val = rest[:i]
+			if i == len(rest) {
+				p.malformed = true
+				rest = nil
+			} else {
+				var extra []byte
+				extra, rest, _ = bytes.Cut(rest[i+1:], []byte(";"))
+				if len(bytes.Trim(extra, " \t")) != 0 {
+					p.malformed = true
+				}
+			}
+		} else {
+			val, rest, _ = bytes.Cut(rest, []byte(";"))
+			val = bytes.TrimRight(val, " \t")
+		}
+		var dest *[]byte
+		switch {
+		case httpEqualFold(key, "boundary"):
+			dest = &p.boundary
+		case httpEqualFold(key, "name"):
+			dest = &p.name
+		case httpEqualFold(key, "filename"):
+			dest = &p.filename
+		case httpEqualFold(key, "filename*"):
+			dest = &p.extended
+		default:
+			continue
+		}
+		if *dest != nil {
+			p.malformed = true
+			continue
+		}
+		*dest = val
+	}
+	return p
+}
+
+// splitMIMEPart accepts a whole boundary line only. A matching string in
+// the middle of a field or at the start of a longer token is part of it.
+func splitMIMEPart(b, delim []byte) (part, rest []byte, closed, found bool) {
+	for from := 0; from < len(b); {
+		offset := bytes.Index(b[from:], delim)
+		if offset < 0 {
+			break
+		}
+		i := from + offset
+		from = i + 1
+		if i != 0 && b[i-1] != '\n' {
+			continue
+		}
+		tail := b[i+len(delim):]
+		last := bytes.HasPrefix(tail, []byte("--"))
+		if last {
+			tail = tail[2:]
+		}
+		tail = bytes.TrimLeft(tail, " \t")
+		switch {
+		case bytes.HasPrefix(tail, []byte("\r\n")):
+			tail = tail[2:]
+		case bytes.HasPrefix(tail, []byte("\n")):
+			tail = tail[1:]
+		case last && len(tail) == 0:
+		default:
+			continue
+		}
+		if i > 0 {
+			i--
+			if i > 0 && b[i-1] == '\r' {
+				i--
+			}
+		}
+		return b[:i], tail, last, true
+	}
+	return b, nil, false, false
+}
+
+func (pb *httpParamBatch) multipartIssue() {
+	if pb.regions != nil && pb.regions.screen {
+		pb.stats.mark(HTTPMultipartFraming)
+	}
+}
+
+func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (int, bool) {
+	params := parseMIMEParams(rawCT)
+	if params.malformed {
+		pb.multipartIssue()
+	}
+	var buf [130]byte
+	var delim, rem []byte
+	var closed, ok bool
+	if len(params.boundary) > 0 && len(params.boundary) <= len(buf)-2 {
+		delim = append(append(buf[:0], '-', '-'), params.boundary...)
+	}
+	// Inspect the opening line before looking for later delimiters. A
+	// malformed opener must not turn the first part into a preamble.
+	first, tail := nextHTTPLine(body[:min(len(body), 512)])
+	first = bytes.TrimRight(first, " \t")
+	if !bytes.Equal(first, delim) && httpHasPrefixFold(tail, "content-disposition:") {
+		switch {
+		case len(delim) > 0 && bytes.HasSuffix(first, delim):
+			pb.multipartIssue()
+			_, rem = nextHTTPLine(body)
+			ok = true
+		case len(first) >= 3 && len(first) <= len(buf) && bytes.HasPrefix(first, []byte("--")):
+			pb.multipartIssue()
+			delim = first
+		}
+	}
+	if !ok && len(delim) > 0 {
+		_, rem, closed, ok = splitMIMEPart(body, delim)
+	}
+	if !ok {
+		pb.multipartIssue()
+		return 0, false
+	}
+	added, parts := 0, 0
+	for !closed && len(rem) > 0 && added < limit && parts < 64 {
+		var part []byte
+		part, rem, closed, ok = splitMIMEPart(rem, delim)
+		parts++
+		if !ok {
+			pb.stats.mark(HTTPMultipartFraming)
+		}
+		if len(part) == 0 {
+			pb.multipartIssue()
+			continue
+		}
+		added += pb.addMIMEPart(part, sketch, parts-1, limit-added)
+	}
+	if !closed {
+		pb.stats.mark(HTTPMultipartFraming)
+	}
+	return added, parts > 0
+}
+
+func (pb *httpParamBatch) partName(name, suffix string) string {
+	if pb.regions == nil || len(name)+len(suffix) > len(pb.arena)-pb.arenaUsed {
+		return name + suffix
+	}
+	dst := pb.allocScratch(len(name) + len(suffix))
+	copy(dst, name)
+	copy(dst[len(name):], suffix)
+	return pb.fieldString(dst)
+}
+
+func (pb *httpParamBatch) partValue(name string, b []byte, legacyLimit int) {
+	value := b
+	if pb.regions == nil || !pb.regions.screen {
+		value = b[:min(len(b), legacyLimit)]
+	}
+	pb.addBytes(LocBody, name, pb.fieldString(value), b)
+}
+
+func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordinal, limit int) int {
+	head, body := splitHTTPHeadBody(part)
+	if body == nil {
+		pb.multipartIssue()
+	}
+	var disp mimeParams
+	var ct, cte []byte
+	var disposition bool
+	added := 0
+	for len(head) > 0 {
+		var ln []byte
+		ln, head = nextHTTPLine(head)
+		key, v, ok := bytes.Cut(ln, []byte(":"))
+		if !ok || !httpFieldName(key) {
+			pb.multipartIssue()
+			continue
+		}
+		v = trimASCIISpaceBytes(v)
+		switch {
+		case httpEqualFold(key, "content-disposition"):
+			if disposition {
+				pb.multipartIssue()
+			}
+			disp = parseMIMEParams(v)
+			if disp.malformed {
+				pb.multipartIssue()
+			}
+			disposition = true
+		case httpEqualFold(key, "content-type"):
+			if ct != nil {
+				pb.multipartIssue()
+			}
+			ct = v
+			if bytes.IndexAny(v, "<>'\"\x60${}();|\\") >= 0 && added < limit {
+				pb.partValue("multipart@content-type", v, 256)
+				added++
+			}
+		case httpEqualFold(key, "content-transfer-encoding"):
+			if cte != nil {
+				pb.multipartIssue()
+			}
+			cte = v
+		}
+	}
+	name := pb.fieldString(disp.name)
+	if name == "" {
+		pb.multipartIssue()
+		name = "part_" + strconv.Itoa(ordinal)
+	} else if pb.regions == nil {
+		sketch.addPrefixLowerBytes("MP:", disp.name)
+	}
+	screen := pb.regions != nil && pb.regions.screen
+	if screen && added < limit && (isSuspiciousParamKeyBytes(disp.name) || bytes.IndexByte(disp.name, '%') >= 0) {
+		pb.current.component = httpNameOnly
+		pb.partValue("multipart@name", disp.name, 256)
+		pb.current.component = httpValueOnly
+		added++
+	}
+	pb.current.filename = true
+	if len(disp.filename) > 0 && added < limit {
+		pb.partValue(pb.partName(name, "@filename"), disp.filename, 256)
+		added++
+	}
+	if len(disp.extended) > 0 && added < limit && (len(disp.filename) == 0 || screen) {
+		suffix := "@filename"
+		if len(disp.filename) > 0 {
+			suffix += "*"
+		}
+		pb.partValue(pb.partName(name, suffix), disp.extended, 256)
+		added++
+	}
+	pb.current.filename = false
+	if len(body) == 0 {
+		return added
+	}
+	if added >= limit {
+		pb.stats.mark(HTTPFieldLimit)
+		return added
+	}
+	maxBytes := maxDeobfuscatedHTTPBodyBytes
+	if screen {
+		maxBytes = pb.regions.decodeBytes
+	}
+	if httpEqualFold(cte, "base64") {
+		body = pb.decodeMIMEBase64(body, maxBytes)
+	} else if screen && httpEqualFold(cte, "quoted-printable") {
+		result := readAllBounded(quotedprintable.NewReader(bytes.NewReader(body)), maxBytes)
+		if result.issue != 0 {
+			pb.stats.mark(result.issue)
+		}
+		if result.usable() {
+			body = result.data
+		}
+	} else if len(cte) > 0 && !httpEqualFold(cte, "binary") && !httpEqualFold(cte, "7bit") && !httpEqualFold(cte, "8bit") {
+		pb.multipartIssue()
+	}
+	if screen && httpHasPrefixFold(ct, "multipart/") {
+		pb.multipartIssue()
+	}
+	if screen && (containsMIMEFoldASCII(ct, "utf-16") || containsMIMEFoldASCII(ct, "utf-7")) {
+		dec, changed, issue := normalizeBodyCharsetEvasion(body, internLowerContentType(ct), maxBytes)
+		if issue != 0 {
+			pb.stats.mark(issue)
+		}
+		if changed {
+			body = dec
+		}
+	}
+	if screen && pb.screenMedia(body) || !screen && pb.isPureBinaryMediaWithoutPolyglot(body) {
+		return added
+	}
+	trim := trimASCIISpaceBytes(body)
+	declaredJSON := containsMIMEFoldASCII(ct, "json")
+	format := jsonSingle
+	if screen {
+		if declaredJSON {
+			media, _, _ := strings.Cut(pb.fieldString(ct), ";")
+			declaredJSON, format = jsonMedia(strings.ToLower(media))
+		}
+		if !declaredJSON {
+			format = jsonInText
+		}
+	}
+	if len(trim) == 0 {
+		if screen && declaredJSON {
+			pb.stats.mark(HTTPJSONFraming)
+		}
+		return added
+	}
+	if declaredJSON || screen && looksLikeJSONContainer(trim) || !screen && (trim[0] == '{' || trim[0] == '[') {
+		c, _ := scanJSONLeaves2x(trim, nil, "", pb, sketch, limit-added, format)
+		return added + c
+	}
+	if screen {
+		// An oversized attachment must not consume the entire remaining
+		// field budget. Keep a bounded prefix and leave room for siblings.
+		r := pb.regions
+		maxBytes = max(maxBytes, r.bulkField)
+		if remaining := r.maxBytes - r.used; r.maxBytes > 0 && len(body) > remaining {
+			maxBytes = min(maxBytes, remaining/2)
+			pb.stats.mark(HTTPPayloadLimit)
+		}
+	}
+	if len(body) > maxBytes {
+		if maxBytes == 0 {
+			pb.stats.OmittedFields++
+			return added
+		}
+		if !screen || len(body) > pb.regions.decodeBytes {
+			pb.stats.mark(HTTPBodyDecodeLimit)
+		}
+		body = body[:maxBytes]
+		pb.current.truncated = true
+	}
+	pb.partValue(name, body, 512)
+	pb.current.truncated = false
+	return added + 1
+}
+
+// Bound output, not the number of input bytes before whitespace removal.
+// A malformed or partial transfer coding cannot silently clear a request.
+func (pb *httpParamBatch) decodeMIMEBase64(b []byte, maxBytes int) []byte {
+	capacity := min(base64.StdEncoding.DecodedLen(len(b)), maxBytes)
+	dec := make([]byte, 0, capacity)
+	var group [4]byte
+	var buf [3]byte
+	j := 0
+	padded := false
+	for _, c := range b {
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			continue
+		}
+		if padded {
+			pb.multipartIssue()
+			return b
+		}
+		group[j] = c
+		j++
+		if j == 4 {
+			n, err := base64.StdEncoding.Decode(buf[:], group[:])
+			if err != nil {
+				pb.multipartIssue()
+				return b
+			}
+			if n > maxBytes-len(dec) {
+				pb.stats.mark(HTTPBodyDecodeLimit)
+				return append(dec, buf[:maxBytes-len(dec)]...)
+			}
+			dec = append(dec, buf[:n]...)
+			j, padded = 0, n < 3
+		}
+	}
+	if j != 0 {
+		pb.multipartIssue()
+		return b
+	}
+	return dec
+}
+
+// Match both ends of the binary envelope. A MIME label or filename is
+// insufficient. Unrecognized files still take the regular payload path.
+// This is a dispatch hint, not image validation or content sanitization.
+func mediaEnvelope(b []byte) bool {
+	if len(b) < 16 {
+		return false
+	}
+	switch b[0] {
+	case 0x89:
+		return len(b) >= 45 && bytes.HasPrefix(b, []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")) &&
+			bytes.HasSuffix(b, []byte("\x00\x00\x00\x00IEND\xaeB\x60\x82"))
+	case 0xff:
+		return b[1] == 0xd8 && b[2] == 0xff && b[len(b)-2] == 0xff && b[len(b)-1] == 0xd9
+	case 'G':
+		return (bytes.HasPrefix(b, []byte("GIF87a")) || bytes.HasPrefix(b, []byte("GIF89a"))) && b[len(b)-1] == ';'
+	case 'R':
+		return bytes.HasPrefix(b, []byte("RIFF")) && uint64(binary.LittleEndian.Uint32(b[4:])) == uint64(len(b)-8) &&
+			bytes.Equal(b[8:12], []byte("WEBP")) && bytes.HasPrefix(b[12:], []byte("VP8"))
+	}
+	return false
+}
+
+// An ordinary image needs no text embedding. Cover every admitted byte in
+// one protocol pass. The media budget is shared by all parts of a request.
+func (pb *httpParamBatch) screenMedia(b []byte) bool {
+	if !mediaEnvelope(b) {
+		return false
+	}
+	r := pb.regions
+	n := min(len(b), r.decodeBytes-pb.stats.MediaBytes)
+	if n < len(b) {
+		pb.stats.mark(HTTPMediaLimit)
+	}
+	pb.stats.MediaParts++
+	if n == 0 {
+		return true
+	}
+	pb.stats.MediaBytes += n
+	e := getRulesEngine()
+	sc := pb.wire.scan(e.httpWireProg, b[:n], &pb.stats)
+	f := &e.httpWireFlags
+	script := sc.HasFlag(f.mediaScript)
+	if sc.HasFlag(f.mediaActive) || script && sc.HasFlag(f.mediaEndScript) {
+		r.activeUpload = true
+	} else if script || sc.HasFlag(f.mediaMarkup) {
+		r.uploadMarkup = true
+	}
+	return true
+}

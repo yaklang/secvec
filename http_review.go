@@ -1,0 +1,285 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	_ "embed"
+	"errors"
+	"sync"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// HTTPReviewVector is local to one retained field. The trained schema is
+// 0..159 value, 160..167 dense syntax window, 168..177 role/shape,
+// 178..183 field evidence and 184..191 origin flags. No field names,
+// route, raw bytes, sibling counts, key sketches or previous scores.
+type HTTPReviewVector [192]float32
+
+// Preserve track identity while the scanner owns each lane. A positive
+// pooled feature can originate in another track or in a heuristic.
+type httpReviewTracks struct {
+	blockPass, command, subshell, binary, expression bool
+}
+
+func (s *httpValueSlot) captureReviewTracks(sc *ragel.Scratch, e *payloadRulesEngine) {
+	v, t := &s.vector, &s.tracks
+	if v.decoded() {
+		if v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0 {
+			t.command = sc.TrackChainHits(ragel.TrackDecoded, e.ids.cmdShellExec) > 0
+			t.subshell = sc.TrackChainHits(ragel.TrackDecoded, e.ids.cmdSubshell) > 0
+			t.binary = sc.TrackChainHits(ragel.TrackDecoded, e.ids.cmdUnixDirect) > 0
+		}
+		if v[DimPrimTemplateExpr] > 0 || v[Dim2xSubSSTIEngine] > 0 {
+			t.expression = sc.TrackChainHits(ragel.TrackDecoded, e.ids.sstiExprGadget) > 0
+		}
+	}
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !v.decoded() {
+			break
+		}
+		if (v[DimPrimXSSEventProto] > 0 || v[DimPrimXSSTagDOM] > 0) &&
+			(sc.TrackChainHits(tr, e.ids.xssPseudoProto) > 0 || sc.TrackChainHits(tr, e.ids.xssDirectCall) > 0) ||
+			v[Dim2xEvasionPackerObfusc] > 0 && sc.TrackChainHits(tr, e.ids.packerObfusc) > 0 {
+			t.blockPass = true
+		}
+	}
+}
+
+// HTTPReviewCandidate is an offline diagnostic and training view. Field
+// indexes Regions.Fields. Permission to resolve is independent of the model.
+type HTTPReviewCandidate struct {
+	Vector            HTTPReviewVector
+	Field             int
+	MayPass, MayAlert bool
+}
+
+type httpReviewFacts struct {
+	cues                int
+	conflict, blockPass bool
+}
+
+// ReviewCandidatesInto runs ScreenInto once and exposes eligible evidence
+// for training or auditing. The slice borrows the workspace. Empty candidates
+// on a REVIEW mean the request must remain unresolved.
+func (f *HTTPFilter) ReviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPFilterResult, []HTTPReviewCandidate, error) {
+	var facts httpReviewFacts
+	r, err := f.filter(raw, cfg, profile, w, true, &facts)
+	if err != nil || !r.Review || r.Alert || r.Incomplete || r.Signals != 0 || facts.conflict ||
+		cfg.DisableWindows || facts.cues == 0 || facts.cues > len(r.Regions.Fields) ||
+		r.Regions.MaxDeselected >= minHTTPValueRank {
+		return r, nil, err
+	}
+	w.review = w.review[:0]
+	for i, rank := range w.top.Finish() {
+		field := &r.Regions.Fields[i]
+		// Below this cut the filter deliberately does not refresh the slot.
+		if field.Vector[DimHTTPParamRisk] < minHTTPValueRisk {
+			continue
+		}
+		s := &w.values.slots[rank.Slot]
+		if s.vector[DimValueMixed] != 0 || field.Vector[DimHTTPParamComplete] == 0 ||
+			field.Vector[DimHTTPParamContainerConflict] != 0 || field.Vector[DimHTTPParamIncomplete] != 0 {
+			return r, nil, nil
+		}
+		w.review = append(w.review, HTTPReviewCandidate{Field: i})
+		a := &w.review[len(w.review)-1]
+		a.capture(s, field)
+		if facts.blockPass {
+			a.MayPass = false
+		}
+	}
+	// Even a low-ranked cue evicted by top-K can change the result.
+	if len(w.review) != facts.cues {
+		return r, nil, nil
+	}
+	return r, w.review, nil
+}
+
+func (a *HTTPReviewCandidate) capture(s *httpValueSlot, r *HTTPRegion) {
+	x := &a.Vector
+	copy(x[:160], s.vector[:])
+	win := windowFeatures(r.Window)
+	copy(x[160:168], win[:])
+	copy(x[168:178], r.Vector[DimHTTPParamRole:DimHTTPParamCount])
+	copy(x[178:184], r.Vector[DimHTTPParamRisk:DimHTTPParamRoleRisk])
+	for j, flag := range [...]bool{s.redirect, s.obfuscated, s.bare, s.canary, s.template, s.eventAttr, s.passive, s.sqlEvidence} {
+		x[184+j] = httpBit(flag)
+	}
+	a.MayPass = s.reviewMayPass(r)
+	a.MayAlert = s.reviewMayAlert()
+}
+
+// An automatic pass is restricted to metadata-like collisions. Do not let
+// the forest dismiss protocol, credential or independent execution evidence.
+func (s *httpValueSlot) reviewMayPass(r *HTTPRegion) bool {
+	v := &s.vector
+	if r.Location == LocPath || s.redirect || s.obfuscated || s.canary || s.template || s.sqlEvidence ||
+		v[DimValueNewControls] != 0 || v[DimValueNUL] != 0 || v[DimValueInvalidUTF8] != 0 ||
+		v[DimValueControls] != 0 || r.Vector.Role() == HTTPRoleCredential || r.Vector.Role() == HTTPRoleToken || isNavigationTarget(r.Name) {
+		return false
+	}
+	if s.tracks.blockPass || s.tracks.command || s.tracks.subshell || s.tracks.expression {
+		return false
+	}
+	if s.bare && (v[DimValueJSON] == 0 || r.Vector[DimHTTPParamDepth] <= .125 || v.decoded() ||
+		v[DimValueBackslash] != 0 || v[DimValueAt] != 0) {
+		return false
+	}
+	const event = 1 << (DimPrimXSSEventProto - 24)
+	const link = 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubOpenRedirect-24)
+	const packed = 1 << (Dim2xEvasionPackerObfusc - 24)
+	if !singleFamily(v[:], event|link|packed) ||
+		max(v[DimPrimXSSEventProto], v[Dim2xSubOpenRedirect], v[Dim2xEvasionPackerObfusc]) < minHTTPValueRisk {
+		return false
+	}
+	if v[DimPrimXSSEventProto] >= minHTTPValueRisk && (v[DimValueNewBrackets] != 0 ||
+		v[DimValueGrouping] != 0 || v[DimValueNewQuotes] != 0) {
+		return false
+	}
+	if v[DimPrimSSRFNetScheme] >= minHTTPValueRisk && v[Dim2xSubOpenRedirect] < minHTTPValueRisk {
+		return false
+	}
+	return true
+}
+
+// A positive score alone cannot create an alert. Require a matching chain
+// and newly exposed syntax in the same value, never in another field.
+func (s *httpValueSlot) reviewMayAlert() bool {
+	v := &s.vector
+	if !v.decoded() {
+		return false
+	}
+	has := func(d int) bool { return v[d] >= minHTTPValueRisk }
+	// A single shell match can raise all three pooled coordinates.
+	// Outside a path segment, require an independent executable or
+	// subshell match. Form data often contains both operators and pairs.
+	op, sep := has(DimValueNewOperators), has(DimValueNewSeparators)
+	syntax := has(DimValueNewBrackets) || has(DimValueNewQuotes)
+	command := has(Dim2xSubCMDiUnix) && has(DimPrimCmdShellMeta) && has(DimPrimCmdBinOS)
+	template := has(Dim2xSubSSTIEngine) && has(DimPrimTemplateExpr)
+	d := s.tracks
+	if template && d.expression && syntax {
+		return true
+	}
+	if !command || (!d.command && !d.subshell) {
+		return false
+	}
+	if has(DimValuePath) {
+		return syntax || op || sep
+	}
+	return (d.binary || d.subshell) && (syntax || op && sep)
+}
+
+// HTTPDetector is immutable. Use one HTTPRegionWorkspace per worker.
+type HTTPDetector struct {
+	filter    *HTTPFilter
+	low, high httpTreeCut
+}
+
+//go:embed assets/http_review.svhf
+var embeddedHTTPReview []byte
+
+var defaultHTTPDetector = sync.OnceValues(func() (*HTTPDetector, error) {
+	f, err := DefaultHTTPFilter()
+	if err != nil {
+		return nil, err
+	}
+	return NewHTTPDetector(f, embeddedHTTPReview)
+})
+
+// DefaultHTTPDetector returns the shared, opt-in inline classifier.
+func DefaultHTTPDetector() (*HTTPDetector, error) { return defaultHTTPDetector() }
+
+// NewHTTPDetector binds a trained SVHREV01 forest to its first-stage filter.
+// Use the same scanner, models and ranking configuration used for training.
+func NewHTTPDetector(f *HTTPFilter, data []byte) (*HTTPDetector, error) {
+	if f == nil || f.request.forest == nil || f.decision.forest == nil {
+		return nil, errors.New("secvec: HTTP detector requires initialized filter")
+	}
+	const width = len(HTTPReviewVector{})
+	m, err := decodeHTTPForest(data, "SVHREV01", width, width)
+	if err != nil {
+		return nil, err
+	}
+	if m.weak >= m.high {
+		return nil, errors.New("secvec: HTTP review requires separate operating points")
+	}
+	return &HTTPDetector{filter: f, low: makeHTTPTreeCut(m, m.weak), high: makeHTTPTreeCut(m, m.high)}, nil
+}
+
+// HTTPReviewOutcome records what happened to a first-stage review.
+type HTTPReviewOutcome uint8
+
+const (
+	HTTPReviewNotNeeded HTTPReviewOutcome = iota
+	HTTPReviewProtected                   // coverage or independent evidence prevented resolution
+	HTTPReviewPending                     // the model abstained
+	HTTPReviewPassed
+	HTTPReviewAlerted
+)
+
+// HTTPDetection embeds the final, mutually exclusive Alert and Review flags.
+// A request passes only when both flags are false and DetectInto returned
+// no error. The counters describe only the additional review work.
+type HTTPDetection struct {
+	HTTPFilterResult
+	Outcome                   HTTPReviewOutcome
+	ReviewFields, ReviewTrees int
+}
+
+// DetectInto is a single-call alternative to ScreenInto. Call it directly,
+// without screening first. It never re-submits a payload to the scanner.
+func (d *HTTPDetector) DetectInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPDetection, error) {
+	if d == nil || d.filter == nil {
+		return HTTPDetection{}, errors.New("secvec: initialized HTTP detector required")
+	}
+	r, candidates, err := d.filter.ReviewCandidatesInto(raw, cfg, profile, w)
+	if err != nil {
+		return HTTPDetection{}, err
+	}
+	out := HTTPDetection{HTTPFilterResult: r}
+	if r.Review {
+		d.resolve(&out, candidates)
+	}
+	return out, nil
+}
+
+func (d *HTTPDetector) resolve(out *HTTPDetection, candidates []HTTPReviewCandidate) {
+	out.Outcome = HTTPReviewProtected
+	if len(candidates) == 0 {
+		return
+	}
+	pass, protected := true, false
+	for i := range candidates {
+		a := &candidates[i]
+		if !a.MayPass {
+			pass = false
+			protected = true
+		}
+		if !pass && !a.MayAlert {
+			continue
+		}
+		above, high, n := d.low.test(a.Vector[:], &d.high)
+		out.ReviewTrees += n
+		out.ReviewFields++
+		if high && a.MayAlert {
+			out.Alert, out.Review = true, false
+			out.Outcome = HTTPReviewAlerted
+			out.Attribution.Source = HTTPAlertReview
+			if uint(a.Field) < uint(len(out.Regions.Fields)) {
+				out.attribute(HTTPAlertReview, &out.Regions.Fields[a.Field])
+			}
+			return
+		}
+		if above {
+			pass = false
+		}
+	}
+	if pass {
+		out.Review = false
+		out.Outcome = HTTPReviewPassed
+	} else if !protected {
+		out.Outcome = HTTPReviewPending
+	}
+}

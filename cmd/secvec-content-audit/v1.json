@@ -1,0 +1,167 @@
+{
+  "partitions": {
+    "content-v1_calibration": {
+      "content": "e204946ac793b995072eed093555608789c70b28323fdfa737fcc45f2cc9daf9",
+      "excluded": 0,
+      "frames": 14469,
+      "input": "006e13e8f3a7f978701a363b9cc82732d0c8a38453bf276f3f6e09ef7a23e08b",
+      "labels": "b7661244cfc9b1793532d9e2e8663657eab4ea73e76c33fc7ece6a5fcfefb459",
+      "used": 14229
+    },
+    "content-v1_train": {
+      "content": "4e9cbf2ff7c9041ee0e261a03dad5deef2aed0f5a91cb5858c9264f569ecebdf",
+      "excluded": 0,
+      "frames": 74308,
+      "input": "edba17bd17f2bf06947e59b81e534576e6347542e3769f97d1100c9d8f51cf06",
+      "labels": "56687c08e901d05aa8c8e33f6f58565104ebab1a8f71f5432759aba617092636",
+      "used": 73098
+    },
+    "content-v1_validation": {
+      "content": "8212fca7fe9daa62c69e93af81d7fcf2f0f22d9cbb6db894bfe28e7191624df7",
+      "excluded": 0,
+      "frames": 39506,
+      "input": "664bb1aa9236295b449e1f90b370d12293972ce70a7d107dfb8b50e7ba82c2d8",
+      "labels": "e213772cd4ae21eb785333a70c93eb1b69f7c9a3e73b12a8a73b090e1b6b0a7f",
+      "used": 39111
+    },
+    "v1_calibration": {
+      "content": "29a3524a6078d09f81d13542c414b49c12d6445d339df6ff218f1c5c8d36759e",
+      "excluded": 0,
+      "frames": 19827,
+      "input": "6576a09a12fc04ede473a60a53b55c16605f16ba58f057745e380606e4f26044",
+      "labels": "2dbcb7c4c0f6a5603a3b5672dc82b1f78792cf8dedbc1bab649246946190bbff",
+      "used": 19740
+    },
+    "v1_train": {
+      "content": "73789b5572b1f7cdef7372996e239cf7ae9dec123c4fdb79590f074a43237cf8",
+      "excluded": 0,
+      "frames": 92873,
+      "input": "bcf196702b41dba3fdf192c70460c832750e5b13d4d8da4d33e6eaf93fdcead2",
+      "labels": "f87140190585a6da6d8a6349687dc5c07b67eceba1a3a99ed4d4c5181c219b08",
+      "used": 92465
+    },
+    "v1_validation": {
+      "content": "3c3ec56d8acaca0a32268984af7feb6ed6c8efc29e15c4bbfffaa3607ef43c97",
+      "excluded": 0,
+      "frames": 23597,
+      "input": "0230ee2efe45e4db0afe4b90e6cc1d285383e7d5d6d846082f0b2450a3e0c4b5",
+      "labels": "bf3dcd5a8fbbf202253521d4492a1247fa325561372cd4927849f35e4bea5293",
+      "used": 23328
+    },
+    "v2_calibration": {
+      "content": "7a9d9eb85b83d35b36cdaddf01c460a05be72c45731f6235d4250b42bf067ef6",
+      "excluded": 0,
+      "frames": 2271,
+      "input": "9eb1c99d29d17e7138711586f254dfaa6149ead0820945393ac44f806d7cb05e",
+      "labels": "5b9be12d123bd780bb2f38e23ce49fc18de3f3a32303a8b027b73b7ab1d8ff73",
+      "used": 2271
+    },
+    "v2_train": {
+      "content": "e013bd1f3bd2a6dfcc12ba863c496446d691a0bf50e26f91f9ec1adc158cb225",
+      "excluded": 0,
+      "frames": 31817,
+      "input": "5ca3a3c6c115a23599fecd8254776df3f29816740ae43124ce6505dd660e299a",
+      "labels": "84dd554951c31a692e9aa30a0c49dc26274baa9bdf70029aaf653cc29048299f",
+      "used": 31817
+    },
+    "v2_validation": {
+      "content": "1b143e1606831103384050eea71ea9ae62fda2bce903a53fc950b5c5df1bf14d",
+      "excluded": 0,
+      "frames": 22021,
+      "input": "b9608df631e06ede8776d2b3595588b616c6708974be679c5874dbcc4f47f1b8",
+      "labels": "cb00de6af77014493e14a650fd607693b39e8a25d012dff2bb31627c1d5cb85e",
+      "used": 22021
+    },
+    "v3_calibration": {
+      "content": "dfc562fb57db486f70b0b624085d7a4ac120b20a8a52d1ff8e85007fadf56794",
+      "excluded": 0,
+      "frames": 5329,
+      "input": "1bc3c04d71c5c90ccc03c17920d489b0ee4e3ec3ce04e9dda1415dd35fb0a73d",
+      "labels": "a54ce6d8283b5d0c77f037fe8e76965261d1e8fe9967975a7b139617411d458b",
+      "used": 5329
+    },
+    "v3_train": {
+      "content": "a38a8e73d32c0f57bf376de378f0bf89d25258f7e5da86637a48c794c1c0b74c",
+      "excluded": 0,
+      "frames": 26865,
+      "input": "8a6439b258f45243585109e49ebe7114ffe447e2fda8931f1b48de8d5d37b4e0",
+      "labels": "aa77ac895c65d919870d6b87299f8ef2f3482a85d0474f9f45be568314901416",
+      "used": 26865
+    },
+    "v3_validation": {
+      "content": "6592e1972e718fbade110e0560cdecac480c7cc3ae4b3c95f33ef342fc5a0341",
+      "excluded": 0,
+      "frames": 9839,
+      "input": "45d97c0f9774705193f67f5ed7af61ef50fc85c17242a2e0208204c56e1ee493",
+      "labels": "c614bf76cd603c1623070bcf12697e18b43bbfa8a1bf5e487afd5fe71175ae97",
+      "used": 9839
+    },
+    "v4_calibration": {
+      "content": "7a31f5df2c9692be7248da40e835ab39156778b1f386f4c3c1eabcd444dc2f17",
+      "excluded": 0,
+      "frames": 511,
+      "input": "56baae276aa01dcf9938fb864b566a8be0d9a370eae75d1cbc9d4b0dc59019f8",
+      "labels": "180211b9d3aaf8d634285c267f94eae774571b993c828b3467795d99707099e8",
+      "used": 511
+    },
+    "v4_train": {
+      "content": "2d9e8ff4e969f7e4a3941c34dbd1642c63b6c8caaeb9c1bd1f05966fac711d78",
+      "excluded": 55,
+      "frames": 8098,
+      "input": "e2ee5b648165666bee23ee416fea8587ac72f6e34ae6e4f8a1e90a7b15d93f30",
+      "labels": "12a3143cbec4f5e7137995cca2b9c41c6e089af506dbec12b59662c6e40e321e",
+      "used": 8043
+    },
+    "v4_validation": {
+      "content": "2490d8a233ef8e5f764bf8a7ea428dc78254a4ae83158bf011b0d33ddfa40363",
+      "excluded": 0,
+      "frames": 388,
+      "input": "f90c7ae2224d318e903d481d202f13993052d3a97b1bcf3d6736e25271e430e6",
+      "labels": "27853c3362045bb6dda9a803430a0d2b600c7777f19fbe7ec162c66349c2032a",
+      "used": 388
+    },
+    "v5_train": {
+      "content": "659c4cece5789b99ea2843eb7ed20a3ab87f0f0baa317f1515cc473500b32f38",
+      "excluded": 0,
+      "frames": 244,
+      "input": "896bb55d4f39b8d39705dc62095d00b933595b84ec22824e9546d68493e645a3",
+      "labels": "7b18099d8faed1390cb0217c73043f5b1ca3864e5ea4abd3a1edf1219283ad91",
+      "used": 244
+    }
+  },
+  "numpy": "2.5.5",
+  "sklearn": "1.9.1",
+  "exclusions_sha256": "6acc3c91cd331a92caf197251b10139089f0d5785315da9e026463b80abf668e",
+  "schema": "SVCNT001",
+  "sources": [
+    "v1",
+    "v2",
+    "v3",
+    "v4",
+    "v5",
+    "content-v1"
+  ],
+  "classes": [
+    "natural",
+    "short_text",
+    "document",
+    "markdown",
+    "source",
+    "javascript",
+    "sql",
+    "template",
+    "html",
+    "config",
+    "log",
+    "yaml",
+    "json",
+    "serialized",
+    "xml",
+    "minified_js",
+    "graphql",
+    "regex",
+    "identifier",
+    "url"
+  ],
+  "model_sha256": "a8876e8ed8e79dead6443e06fed7215bd4191980739825ef7fcbfc364b8adde3"
+}

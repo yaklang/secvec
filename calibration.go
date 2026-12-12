@@ -25,6 +25,10 @@ func calibrationSampleWeight(s *Sample) (float64, error) {
 // and the open-set decision. Supply a separate calibration set with both attack and benign
 // traffic in proportions representative of deployment. Keep final evaluation data separate.
 func (m *Model) CalibrateAttackTemperature(validation []Sample) (*Model, error) {
+	return m.calibrateAttackTemperature(validation, len(validation))
+}
+
+func (m *Model) calibrateAttackTemperature(validation []Sample, independent int) (*Model, error) {
 	if m == nil || (m.DeepV3 == nil && m.MLP == nil) {
 		return nil, errors.New("secvec: temperature calibration requires a neural head")
 	}
@@ -62,28 +66,66 @@ func (m *Model) CalibrateAttackTemperature(validation []Sample) (*Model, error) 
 
 	// The C inference slab captures the temperature. Build a private slab for each
 	// candidate so scoring follows the same path as the returned model.
-	loss := func(model *Model) float64 {
-		var sum float64
+	type temperatureScore struct {
+		loss                              float64
+		benignFP, hardFP, guardFP, missed int
+	}
+	score := func(model *Model) temperatureScore {
+		var st temperatureScore
 		for i := range validation {
-			p := model.PredictFastSlice(validation[i].inputVector())
+			p := model.predictWithPayload(validation[i].inputVector(), validation[i].RawPayload, false, true)
 			residual := float64(p.AttackProb) - targets[i]
-			sum += weights[i] * residual * residual
+			st.loss += weights[i] * residual * residual
+			if model.dampLexical {
+				if targets[i] == 1 && !p.IsAttack {
+					st.missed++
+				}
+				if targets[i] == 0 && p.IsAttack {
+					if i >= independent {
+						st.guardFP++
+					} else {
+						st.benignFP++
+						if validation[i].IsHardNegative {
+							st.hardFP++
+						}
+					}
+				}
+			}
 		}
-		return sum
+		return st
 	}
 	probe := *m
-	bestTemp, bestLoss := m.MLPTemp, loss(m)
+	if m.dampLexical && m.lexical != nil && m.vectorCal == nil {
+		bias := make([]float32, m.DeepV3.OutClasses)
+		if m.TreeV3 != nil {
+			copy(bias, m.TreeV3.ClassBias)
+		}
+		probe.vectorCal = &neuralCalibration{Temp: m.MLPTemp, Bias: bias}
+	}
+	anchor := score(m)
+	bestTemp, bestLoss := m.MLPTemp, anchor.loss
 	if math.IsNaN(bestLoss) || math.IsInf(bestLoss, 0) {
 		return nil, errors.New("secvec: non-finite calibration score")
 	}
+	anchorFP := anchor.benignFP + anchor.hardFP + anchor.guardFP
+	bestFP := anchorFP
 	for _, temp := range [...]float32{0.35, 0.5, 0.65, 0.8, 1.0, 1.25, 1.6, 2.0, 2.5, 3.2, 4.0} {
+		if probe.logitFusion && (temp < 0.60 || (probe.effectiveDim() == DimPVec && temp < 0.65)) {
+			continue
+		}
 		if temp == m.MLPTemp {
 			continue
 		}
 		probe.MLPTemp = temp
 		probe.cFast = buildCFastModel(&probe)
-		if score := loss(&probe); score < bestLoss {
-			bestLoss, bestTemp = score, temp
+		st := score(&probe)
+		stFP := st.benignFP + st.hardFP + st.guardFP
+		if probe.logitFusion && probe.effectiveDim() > DimPVec && len(validation) >= 16 && temp > m.MLPTemp && stFP >= bestFP {
+			continue
+		}
+		if st.benignFP <= anchor.benignFP && st.hardFP <= anchor.hardFP && st.guardFP <= anchor.guardFP &&
+			((stFP < bestFP && st.missed <= anchor.missed+2) || (stFP == bestFP && st.loss < bestLoss && st.missed <= anchor.missed)) {
+			bestFP, bestLoss, bestTemp = stFP, st.loss, temp
 		}
 	}
 	probe.MLPTemp = bestTemp
@@ -100,6 +142,76 @@ func (m *Model) CalibrateAttackTemperature(validation []Sample) (*Model, error) 
 // The calibrated biases are folded directly into the zero-allocation C99 / Pure-Go inference slab
 // so runtime latency and memory footprint have zero added per-call overhead.
 func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error) {
+	return m.calibrateBiases(validation, nil)
+}
+
+// CalibrateBiasesWithHardNegatives fits on independent validation rows, adding
+// misclassified or near-boundary benign training rows as a separate constraint.
+func (m *Model) CalibrateBiasesWithHardNegatives(validation, training []Sample) (*Model, error) {
+	if m == nil || m.lexical == nil || (m.vectorCal != nil && m.vectorCal.Arithmetic) {
+		return m.calibrateBiases(validation, training)
+	}
+	// Fit the vector-only model without introducing payload-calibrated logits
+	// into its predictions. Both fits use the same independent source groups.
+	v := *m
+	if cal := m.vectorCal; cal != nil {
+		var forest obliviousForestV3
+		if v.TreeV3 != nil {
+			forest = *v.TreeV3
+		}
+		forest.OutClasses, forest.ClassBias = len(cal.Bias), cal.Bias
+		v.TreeV3, v.MLPTemp = &forest, cal.Temp
+	}
+	v.lexical, v.vectorCal, v.prefixVectorCal = nil, nil, nil
+	v.prefixTemp, v.prefixBias = 0, nil
+	v.cFast = buildCFastModel(&v)
+	vec, err := v.CalibrateAttackTemperature(validation)
+	if err != nil {
+		return nil, err
+	}
+	vec, err = vec.calibrateBiases(validation, training)
+	if err != nil {
+		return nil, err
+	}
+	out, err := m.calibrateBiases(validation, training)
+	if err != nil {
+		return nil, err
+	}
+	out.vectorCal = &neuralCalibration{Temp: vec.MLPTemp, Bias: vec.TreeV3.ClassBias}
+	if vec.prefixTemp > 0 {
+		out.prefixVectorCal = &neuralCalibration{Temp: vec.prefixTemp, Bias: vec.prefixBias}
+	}
+	out.cFast = buildCFastModel(out)
+	return out, nil
+}
+
+func (m *Model) calibrationWithTrainingNegatives(independent, training []Sample) []Sample {
+	if len(training) == 0 {
+		return independent
+	}
+	classAttack := make(map[string]bool, len(m.Classes))
+	for _, c := range m.Classes {
+		classAttack[c.Meta.Name] = c.Meta.IsAttack
+	}
+	validation := independent[:len(independent):len(independent)]
+	for i := range training {
+		s := &training[i]
+		isAttack, ok := classAttack[s.Label]
+		if s.LexicalOnly || (!s.IsHardNegative && m.effectiveDim() > DimPVec) || !ok || isAttack {
+			continue
+		}
+		pred := m.predictWithPayload(s.inputVector(), s.RawPayload, false, true)
+		if !pred.IsAttack && pred.AttackProb < 0.35 {
+			continue
+		}
+		row := *s
+		row.Weight = 2.5 * s.lossWeight()
+		validation = append(validation, row)
+	}
+	return validation
+}
+
+func (m *Model) calibrateBiases(independent, training []Sample) (*Model, error) {
 	if m == nil || (m.DeepV3 == nil && m.MLP == nil) {
 		return nil, errors.New("secvec: Neyman-Pearson bias calibration requires a neural head")
 	}
@@ -121,6 +233,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 		isAttackCls[i] = class.Meta.IsAttack
 	}
 
+	validation := m.calibrationWithTrainingNegatives(independent, training)
 	N := len(validation)
 	D := m.effectiveDim()
 	trueCls := make([]int, N)
@@ -153,7 +266,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 			positives++
 		}
 	}
-	if positives == 0 || positives == N {
+	if positives == 0 || positives == len(independent) {
 		return nil, errors.New("secvec: calibration needs attack and benign samples")
 	}
 
@@ -176,6 +289,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 	baseBias := append([]float32(nil), out.TreeV3.ClassBias[:mlpOut]...)
 
 	type npMetrics struct {
+		guardFP   int
 		benignFP  int
 		hardNegFP int
 		nearCliff int
@@ -195,38 +309,6 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 	}
 
 	evalModel := func(cand *Model) npMetrics {
-		if nw == 1 {
-			var st npMetrics
-			for i := 0; i < N; i++ {
-				p := cand.PredictFastSlice(vecs[i])
-				w := weights[i]
-				tgt := 0.0
-				if isAtk[i] {
-					tgt = 1.0
-					if p.IsAttack {
-						st.atkTP++
-						st.wAtkTP += w
-					}
-				} else {
-					if p.IsAttack {
-						st.benignFP++
-						if isHardNeg[i] {
-							st.hardNegFP++
-						}
-					}
-					if p.AttackProb >= 0.44 {
-						st.nearCliff++
-					}
-				}
-				if p.Label == m.Classes[trueCls[i]].Meta.Name {
-					st.exactTP++
-					st.wExactTP += w
-				}
-				res := float64(p.AttackProb) - tgt
-				st.brier += w * res * res
-			}
-			return st
-		}
 		partials := make([]npMetrics, nw)
 		var wg sync.WaitGroup
 		wg.Add(nw)
@@ -237,7 +319,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 				defer wg.Done()
 				var st npMetrics
 				for i := a; i < b; i++ {
-					p := cand.PredictFastSlice(vecs[i])
+					p := cand.predictWithPayload(vecs[i], validation[i].RawPayload, false, true)
 					sw := weights[i]
 					tgt := 0.0
 					if isAtk[i] {
@@ -248,12 +330,16 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 						}
 					} else {
 						if p.IsAttack {
-							st.benignFP++
-							if isHardNeg[i] {
+							if i >= len(independent) {
+								st.guardFP++
+							} else {
+								st.benignFP++
+							}
+							if i < len(independent) && isHardNeg[i] {
 								st.hardNegFP++
 							}
 						}
-						if p.AttackProb >= 0.44 {
+						if i < len(independent) && p.AttackProb >= 0.44 {
 							st.nearCliff++
 						}
 					}
@@ -270,6 +356,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 		wg.Wait()
 		var tot npMetrics
 		for w := 0; w < nw; w++ {
+			tot.guardFP += partials[w].guardFP
 			tot.benignFP += partials[w].benignFP
 			tot.hardNegFP += partials[w].hardNegFP
 			tot.nearCliff += partials[w].nearCliff
@@ -285,6 +372,15 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 	out.cFast = buildCFastModel(out)
 	anchor := evalModel(out)
 	bestMetrics := anchor
+	admissible := func(st npMetrics) bool {
+		if st.guardFP > anchor.guardFP || st.benignFP > anchor.benignFP || st.hardNegFP > anchor.hardNegFP || st.nearCliff > anchor.nearCliff {
+			return false
+		}
+		if D == DimPVec && (st.guardFP+st.benignFP+st.hardNegFP) < (anchor.guardFP+anchor.benignFP+anchor.hardNegFP) {
+			return st.atkTP+2 >= anchor.atkTP
+		}
+		return len(training) == 0 || st.atkTP >= anchor.atkTP
+	}
 
 	clsSupport := make([]int, numC)
 	for i := 0; i < N; i++ {
@@ -297,7 +393,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 			d := float64(bias[c] - baseBias[c])
 			l2 += d * d
 		}
-		return -float64(st.benignFP)*500.0 - float64(st.hardNegFP)*500.0 -
+		return -float64(st.guardFP)*500 - float64(st.benignFP)*500.0 - float64(st.hardNegFP)*500.0 -
 			float64(st.nearCliff)*2.0 + st.wAtkTP*2.2 +
 			st.wExactTP*1.5 - st.brier*0.20 - l2*0.45
 	}
@@ -309,7 +405,14 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 	// Step 1: Optional shared benign barrier shift (shifts all benign classes uniformly so relative
 	// intra-benign ordering — e.g. BenignConfigLog vs BenignCrawlerBot vs BenignRegexRule — stays 100% invariant!).
 	bestBenShift := float32(0)
-	for _, d := range deltas {
+	barriers := deltas[:]
+	if len(training) > 0 && (D == DimPVec || anchor.benignFP+anchor.hardNegFP > 0) {
+		barriers = append(append([]float32(nil), barriers...), 0.5, 1, 2, 4)
+	}
+	for _, d := range barriers {
+		if D == DimPVec && d < 0 {
+			continue
+		}
 		for c := 0; c < mlpOut; c++ {
 			if !isAttackCls[c] {
 				out.TreeV3.ClassBias[c] = baseBias[c] + d
@@ -317,7 +420,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 		}
 		out.cFast = buildCFastModel(out)
 		st := evalModel(out)
-		if st.benignFP > anchor.benignFP || st.hardNegFP > anchor.hardNegFP || st.nearCliff > anchor.nearCliff {
+		if !admissible(st) {
 			continue
 		}
 		if st.benignFP > bestMetrics.benignFP || st.hardNegFP > bestMetrics.hardNegFP {
@@ -351,6 +454,9 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 			curB := out.TreeV3.ClassBias[c]
 			bestB := curB
 			for _, d := range deltas {
+				if D == DimPVec && out.logitFusion && d > 0 {
+					continue
+				}
 				candB := curB + d
 				shift := candB - baseBias[c]
 				if shift < -maxAbsDelta || shift > maxAbsDelta {
@@ -359,7 +465,7 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 				out.TreeV3.ClassBias[c] = candB
 				out.cFast = buildCFastModel(out)
 				st := evalModel(out)
-				if st.benignFP > anchor.benignFP || st.hardNegFP > anchor.hardNegFP || st.nearCliff > anchor.nearCliff {
+				if !admissible(st) {
 					continue
 				}
 				if st.benignFP > bestMetrics.benignFP || st.hardNegFP > bestMetrics.hardNegFP || st.atkTP < bestMetrics.atkTP {
@@ -380,6 +486,42 @@ func (m *Model) CalibrateNeymanPearsonBiases(validation []Sample) (*Model, error
 		}
 	}
 
+	// A 64d prefix has fewer trees and a different logit distribution. Fit
+	// its temperature and bias on the same independent calibration sources.
+	if out.logitFusion && D > DimPVec {
+		cleanBase := *m
+		cleanBase.prefixTemp, cleanBase.prefixBias = 0, nil
+		prefix, err := (&cleanBase).Downgrade(DimPVec)
+		if err != nil {
+			return nil, err
+		}
+		if prefix.TreeV3 == nil {
+			prefix.TreeV3 = &obliviousForestV3{OutClasses: mlpOut, ClassBias: make([]float32, mlpOut)}
+		} else if len(prefix.TreeV3.ClassBias) < mlpOut {
+			cb := make([]float32, mlpOut)
+			copy(cb, prefix.TreeV3.ClassBias)
+			prefix.TreeV3.ClassBias = cb
+		}
+		for c := 0; c < mlpOut; c++ {
+			if !isAttackCls[c] {
+				prefix.TreeV3.ClassBias[c] += 0.30
+			}
+		}
+		prefix.cFast = buildCFastModel(prefix)
+		prefix, err = prefix.calibrateAttackTemperature(prefix.calibrationWithTrainingNegatives(independent, training), len(independent))
+		if err != nil {
+			return nil, err
+		}
+		prefix, err = prefix.calibrateBiases(independent, training)
+		if err != nil {
+			return nil, err
+		}
+		out.prefixTemp = prefix.MLPTemp
+		out.prefixBias = append([]float32(nil), prefix.TreeV3.ClassBias...)
+		if prefix.vectorCal != nil {
+			out.prefixVectorCal = prefix.vectorCal.clone()
+		}
+	}
 	return out.Clone(), nil
 }
 
@@ -506,26 +648,26 @@ func BalanceSiteCalibrationWeights(samples []Sample, siteGroupPrefix string, sit
 // TenantCalibrateConfig controls zero-retrain tenant/site calibration on top of an existing
 // trained Model (typically 3,000–5,000 bypass-collected tenant samples mixed with global baseline).
 type TenantCalibrateConfig struct {
-	SiteGroupPrefix    string // GroupKey prefix identifying tenant-local observations (e.g. "tenant_acme:")
-	SiteShare          float32 // Stratified calibration weight mass assigned to tenant samples (default 0.35)
-	RunNeymanPearson   bool    // Tune per-class logit biases under strict zero-added-FPR constraint (default true)
-	AllowlistClass     string  // Optional benign class name when absorbing VerifiedBenignSlices
+	SiteGroupPrefix    string      // GroupKey prefix identifying tenant-local observations (e.g. "tenant_acme:")
+	SiteShare          float32     // Stratified calibration weight mass assigned to tenant samples (default 0.35)
+	RunNeymanPearson   bool        // Tune per-class logit biases under strict zero-added-FPR constraint (default true)
+	AllowlistClass     string      // Optional benign class name when absorbing VerifiedBenignSlices
 	VerifiedBenignVecs [][]float32 // Optional analyst-verified benign vectors to absorb into anti-smuggling Allowlist
 }
 
 // TenantCalibrateReport records before/after calibration metrics on the validation suite.
 type TenantCalibrateReport struct {
-	TotalSamples      int     `json:"total_samples"`
-	TenantSamples     int     `json:"tenant_samples"`
-	OldTemperature    float32 `json:"old_temperature"`
-	NewTemperature    float32 `json:"new_temperature"`
-	BaselineBenignFP  int     `json:"baseline_benign_fp"`
-	CalibratedBenignFP int    `json:"calibrated_benign_fp"`
-	BaselineHardNegFP int     `json:"baseline_hard_neg_fp"`
-	CalibratedHardNegFP int   `json:"calibrated_hard_neg_fp"`
-	BaselineExactTP   int     `json:"baseline_exact_tp"`
-	CalibratedExactTP int     `json:"calibrated_exact_tp"`
-	AllowlistAdded    int     `json:"allowlist_added"`
+	TotalSamples        int     `json:"total_samples"`
+	TenantSamples       int     `json:"tenant_samples"`
+	OldTemperature      float32 `json:"old_temperature"`
+	NewTemperature      float32 `json:"new_temperature"`
+	BaselineBenignFP    int     `json:"baseline_benign_fp"`
+	CalibratedBenignFP  int     `json:"calibrated_benign_fp"`
+	BaselineHardNegFP   int     `json:"baseline_hard_neg_fp"`
+	CalibratedHardNegFP int     `json:"calibrated_hard_neg_fp"`
+	BaselineExactTP     int     `json:"baseline_exact_tp"`
+	CalibratedExactTP   int     `json:"calibrated_exact_tp"`
+	AllowlistAdded      int     `json:"allowlist_added"`
 }
 
 // CalibrateTenant performs sub-second, zero-retrain tenant fine-tuning on an existing Model:
@@ -557,7 +699,7 @@ func (m *Model) CalibrateTenant(validation []Sample, cfg TenantCalibrateConfig) 
 
 	countMetrics := func(mod *Model) (benFP, hnFP, exTP int) {
 		for i := range weighted {
-			p := mod.PredictFastSlice(weighted[i].inputVector())
+			p := mod.predictWithPayload(weighted[i].inputVector(), weighted[i].RawPayload, false, true)
 			meta := LookupClassMeta(weighted[i].Label)
 			if !meta.IsAttack {
 				if p.IsAttack {

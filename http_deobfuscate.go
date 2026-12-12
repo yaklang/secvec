@@ -2,230 +2,45 @@ package secvec
 
 import (
 	"bytes"
-	"compress/flate"
-	"compress/gzip"
-	"compress/zlib"
 	"encoding/base64"
 	"encoding/binary"
-	"io"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
 )
 
 const maxDeobfuscatedHTTPBodyBytes = 64 * 1024
 
-var gzipReaderPool = sync.Pool{
-	New: func() any {
-		return new(gzip.Reader)
-	},
-}
-
-// decodeChunkedHTTPBody strips RFC 9112 Transfer-Encoding: chunked framing (including ";ext=..."
-// chunk extensions), capping output strictly at maxBytes and counting 1..3 byte micro-chunks
-// used in chunk-split WAF evasion.
-func decodeChunkedHTTPBody(raw []byte, maxBytes int) (decoded []byte, microChunks int, ok bool) {
-	if len(raw) == 0 {
-		return nil, 0, false
-	}
-	if maxBytes <= 0 {
-		maxBytes = maxDeobfuscatedHTTPBodyBytes
-	}
-	rem := raw
-	for len(rem) > 0 && (rem[0] == '\r' || rem[0] == '\n' || rem[0] == ' ' || rem[0] == '\t') {
-		rem = rem[1:]
-	}
-	var out []byte
-	chunksParsed := 0
-	for len(rem) > 0 && len(out) < maxBytes {
-		nl := bytes.IndexByte(rem, '\n')
-		var sizeLine []byte
-		if nl < 0 {
-			sizeLine = rem
-			rem = nil
-		} else {
-			sizeLine = rem[:nl]
-			rem = rem[nl+1:]
-		}
-		if len(sizeLine) > 0 && sizeLine[len(sizeLine)-1] == '\r' {
-			sizeLine = sizeLine[:len(sizeLine)-1]
-		}
-		if semi := bytes.IndexByte(sizeLine, ';'); semi >= 0 {
-			sizeLine = sizeLine[:semi]
-		}
-		sizeLine = trimASCIISpaceBytes(sizeLine)
-		if len(sizeLine) == 0 || len(sizeLine) > 8 {
-			break
-		}
-		chunkLen := 0
-		validHex := true
-		for i := 0; i < len(sizeLine); i++ {
-			c := sizeLine[i]
-			var v int
-			switch {
-			case c >= '0' && c <= '9':
-				v = int(c - '0')
-			case c >= 'a' && c <= 'f':
-				v = int(c-'a') + 10
-			case c >= 'A' && c <= 'F':
-				v = int(c-'A') + 10
-			default:
-				validHex = false
-			}
-			if !validHex {
-				break
-			}
-			chunkLen = (chunkLen << 4) | v
-		}
-		if !validHex {
-			break
-		}
-		chunksParsed++
-		if chunkLen == 0 {
-			return out, microChunks, true
-		}
-		if chunkLen >= 1 && chunkLen <= 3 {
-			microChunks++
-		}
-		if out == nil {
-			initCap := chunkLen
-			if initCap > maxBytes {
-				initCap = maxBytes
-			}
-			if initCap < 256 && len(rem) > initCap {
-				initCap = minInt(len(rem), 4096)
-			}
-			out = make([]byte, 0, initCap)
-		}
-		avail := chunkLen
-		if avail > len(rem) {
-			avail = len(rem)
-		}
-		take := avail
-		if len(out)+take > maxBytes {
-			take = maxBytes - len(out)
-		}
-		out = append(out, rem[:take]...)
-		if avail < chunkLen {
-			break
-		}
-		rem = rem[chunkLen:]
-		if len(rem) > 0 && rem[0] == '\r' {
-			rem = rem[1:]
-		}
-		if len(rem) > 0 && rem[0] == '\n' {
-			rem = rem[1:]
-		}
-	}
-	if chunksParsed == 0 {
-		return nil, 0, false
-	}
-	return out, microChunks, true
-}
-
-// decompressHTTPBodyBounded safely decompresses gzip / x-gzip / deflate HTTP bodies with a hard
-// output ceiling (maxBytes, default 64 KB) for strict Zip-Bomb / OOM immunity.
-func decompressHTTPBodyBounded(raw, contentEncoding []byte, maxBytes int) ([]byte, bool) {
-	if len(raw) < 2 {
-		return raw, false
-	}
-	if maxBytes <= 0 {
-		maxBytes = maxDeobfuscatedHTTPBodyBytes
-	}
-	isGzipMagic := len(raw) >= 3 && raw[0] == 0x1f && raw[1] == 0x8b && raw[2] == 0x08
-	isZlibMagic := len(raw) >= 2 && raw[0] == 0x78 && (raw[1] == 0x01 || raw[1] == 0x5e || raw[1] == 0x9c || raw[1] == 0xda)
-	hasCE := len(contentEncoding) > 0
-	if !hasCE && !isGzipMagic && !isZlibMagic {
-		return raw, false
-	}
-	if isGzipMagic || (hasCE && containsMIMEFoldASCII(contentEncoding, "gzip")) {
-		if dec, ok := readGzipBounded(raw, maxBytes); ok {
-			return dec, true
-		}
-	}
-	if isZlibMagic || (hasCE && containsMIMEFoldASCII(contentEncoding, "deflate")) {
-		if dec, ok := readDeflateBounded(raw, maxBytes); ok {
-			return dec, true
-		}
-	}
-	return raw, false
-}
-
-func readGzipBounded(raw []byte, maxBytes int) ([]byte, bool) {
-	zr := gzipReaderPool.Get().(*gzip.Reader)
-	defer gzipReaderPool.Put(zr)
-	if err := zr.Reset(bytes.NewReader(raw)); err != nil {
-		return nil, false
-	}
-	zr.Multistream(false)
-	out, ok := readAllBounded(zr, maxBytes)
-	_ = zr.Close()
-	return out, ok
-}
-
-func readDeflateBounded(raw []byte, maxBytes int) ([]byte, bool) {
-	// RFC 1950 zlib wrapper check (CMF/FLG mod 31 == 0 and CM == 8).
-	if len(raw) >= 2 && (raw[0]&0x0f) == 8 && ((int(raw[0])<<8)|int(raw[1]))%31 == 0 {
-		if zr, err := zlib.NewReader(bytes.NewReader(raw)); err == nil {
-			out, ok := readAllBounded(zr, maxBytes)
-			_ = zr.Close()
-			if ok {
-				return out, true
-			}
-		}
-	}
-	// Fallback to raw RFC 1951 deflate stream.
-	fr := flate.NewReader(bytes.NewReader(raw))
-	out, ok := readAllBounded(fr, maxBytes)
-	_ = fr.Close()
-	return out, ok
-}
-
-func readAllBounded(r io.Reader, maxBytes int) ([]byte, bool) {
-	var buf [4096]byte
-	var out []byte
-	for len(out) < maxBytes {
-		want := len(buf)
-		if rem := maxBytes - len(out); rem < want {
-			want = rem
-		}
-		n, err := r.Read(buf[:want])
-		if n > 0 {
-			if out == nil {
-				out = make([]byte, 0, minInt(maxBytes, maxInt(n*2, 512)))
-			}
-			out = append(out, buf[:n]...)
-		}
-		if err != nil {
-			if err == io.EOF || len(out) > 0 {
-				return out, len(out) > 0
-			}
-			return nil, false
-		}
-	}
-	return out, len(out) > 0
-}
-
 // normalizeBodyCharsetEvasion converts UTF-16LE/BE (with or without BOM) and RFC 2152 UTF-7
 // modified-Base64 evasion payloads into standard UTF-8. Fast-exits in O(1) on normal ASCII/UTF-8.
-func normalizeBodyCharsetEvasion(body []byte, contentType string, maxBytes int) ([]byte, bool) {
-	if len(body) < 4 {
-		return body, false
-	}
-	if maxBytes <= 0 {
-		maxBytes = maxDeobfuscatedHTTPBodyBytes
+func normalizeBodyCharsetEvasion(body []byte, contentType string, maxBytes int) ([]byte, bool, HTTPScanIssue) {
+	return normalizeHTTPCharset(body, contentType, maxBytes, false)
+}
+
+func normalizeHTTPCharset(body []byte, contentType string, maxBytes int, screen bool) ([]byte, bool, HTTPScanIssue) {
+	if len(body) == 0 {
+		return body, false, 0
 	}
 	if mode := detectUTF16Mode(body, contentType); mode != 0 {
-		return decodeUTF16Bounded(body, mode == 2, maxBytes), true
+		if len(body) >= 2 && (body[0] == 0xff && body[1] == 0xfe || body[0] == 0xfe && body[1] == 0xff) {
+			body = body[2:]
+		}
+		out := make([]byte, 0, min(len(body)/2, maxBytes))
+		dec, issue := appendUTF16(out, body, mode == 2, maxBytes)
+		return dec, true, issue
 	}
 	if looksLikeUTF7Evasion(body, contentType) {
-		if dec, changed := decodeUTF7Bounded(body, maxBytes); changed {
-			return dec, true
+		dec, changed, issue := decodeUTF7Bounded(body, maxBytes, screen && !strings.Contains(contentType, "utf-7"))
+		if !strings.Contains(contentType, "utf-7") {
+			issue &^= HTTPCharsetError
 		}
+		if changed {
+			return dec, true, issue
+		}
+		return body, false, issue & HTTPCharsetError
 	}
-	return body, false
+	return body, false, 0
 }
 
 // detectUTF16Mode returns 1 for UTF-16LE, 2 for UTF-16BE, or 0 for non-UTF-16.
@@ -245,7 +60,7 @@ func detectUTF16Mode(b []byte, contentType string) int {
 		return 1
 	}
 	// Fast check on first 32 bytes for BOM-less null-interleaved ASCII (IIS / Java UTF-16 WAF bypass).
-	if b[0] != 0 && b[1] != 0 && (len(b) < 4 || (b[2] != 0 && b[3] != 0)) {
+	if len(b) < 4 || b[0] != 0 && b[1] != 0 && b[2] != 0 && b[3] != 0 {
 		return 0
 	}
 	sampleLen := len(b)
@@ -275,47 +90,40 @@ func detectUTF16Mode(b []byte, contentType string) int {
 	return 0
 }
 
-func decodeUTF16Bounded(b []byte, bigEndian bool, maxBytes int) []byte {
-	if len(b) >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff)) {
-		b = b[2:]
-	}
-	pairs := len(b) / 2
-	if pairs > maxBytes {
-		pairs = maxBytes
-	}
-	out := make([]byte, 0, minInt(pairs, maxBytes))
-	var rBuf [4]byte
-	for i := 0; i < pairs && len(out) < maxBytes; i++ {
-		var u uint16
+// Share a single output budget across all shifted UTF-7 runs. Never cut
+// through a surrogate pair or a multibyte UTF-8 character.
+func appendUTF16(out, b []byte, bigEndian bool, maxBytes int) ([]byte, HTTPScanIssue) {
+	word := func(b []byte) uint16 {
 		if bigEndian {
-			u = uint16(b[2*i])<<8 | uint16(b[2*i+1])
-		} else {
-			u = uint16(b[2*i]) | uint16(b[2*i+1])<<8
+			return binary.BigEndian.Uint16(b)
 		}
-		r := rune(u)
-		if utf16.IsSurrogate(r) && i+1 < pairs {
-			var u2 uint16
-			if bigEndian {
-				u2 = uint16(b[2*(i+1)])<<8 | uint16(b[2*(i+1)+1])
-			} else {
-				u2 = uint16(b[2*(i+1)]) | uint16(b[2*(i+1)+1])<<8
-			}
-			if dec := utf16.DecodeRune(r, rune(u2)); dec != utf8.RuneError {
-				r = dec
-				i++
-			}
-		}
-		if r < 0x80 {
-			out = append(out, byte(r))
-		} else {
-			n := utf8.EncodeRune(rBuf[:], r)
-			if len(out)+n > maxBytes {
-				break
-			}
-			out = append(out, rBuf[:n]...)
-		}
+		return binary.LittleEndian.Uint16(b)
 	}
-	return out
+	var issue HTTPScanIssue
+	for len(b) >= 2 {
+		r := rune(word(b))
+		b = b[2:]
+		if utf16.IsSurrogate(r) {
+			dec := utf8.RuneError
+			if len(b) >= 2 {
+				dec = utf16.DecodeRune(r, rune(word(b)))
+			}
+			if dec != utf8.RuneError {
+				b = b[2:]
+			} else {
+				issue |= HTTPCharsetError
+			}
+			r = dec
+		}
+		if utf8.RuneLen(r) > maxBytes-len(out) {
+			return out, issue | HTTPBodyDecodeLimit
+		}
+		out = utf8.AppendRune(out, r)
+	}
+	if len(b) != 0 {
+		issue |= HTTPCharsetError
+	}
+	return out, issue
 }
 
 func looksLikeUTF7Evasion(b []byte, contentType string) bool {
@@ -339,17 +147,20 @@ func isUTF7Base64Byte(c byte) bool {
 	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'
 }
 
-func decodeUTF7Bounded(b []byte, maxBytes int) ([]byte, bool) {
-	limit := len(b)
-	if limit > maxBytes*2 {
-		limit = maxBytes * 2
-	}
-	out := make([]byte, 0, minInt(len(b), maxBytes))
+func decodeUTF7Bounded(b []byte, maxBytes int, implicit bool) ([]byte, bool, HTTPScanIssue) {
+	limit := min(len(b), maxBytes*2)
+	out := make([]byte, 0, min(len(b), maxBytes))
 	changed := false
-	var rBuf [4]byte
-	for i := 0; i < limit && len(out) < maxBytes; {
+	var issue HTTPScanIssue
+	i := 0
+	for i < limit && len(out) < maxBytes {
 		if b[i] != '+' {
 			out = append(out, b[i])
+			i++
+			continue
+		}
+		if implicit && (limit-i < 5 || b[i+1] != 'A' || b[i+2] < 'C' || b[i+2] > 'H') {
+			out = append(out, '+')
 			i++
 			continue
 		}
@@ -359,163 +170,74 @@ func decodeUTF7Bounded(b []byte, maxBytes int) ([]byte, bool) {
 			changed = true
 			continue
 		}
-		start := i + 1
-		j := start
-		for j < limit && isUTF7Base64Byte(b[j]) {
+		start, j := i+1, i+1
+		for j < limit && (!implicit || j-start <= 64) && isUTF7Base64Byte(b[j]) {
 			j++
 		}
+		if implicit && (j-start > 64 || j == limit || b[j] != '-') {
+			out = append(out, '+')
+			i++
+			continue
+		}
 		span := b[start:j]
-		if len(span) < 2 {
+		var stack [96]byte
+		raw16 := stack[:]
+		if n := base64.RawStdEncoding.DecodedLen(len(span)); n > len(raw16) {
+			raw16 = make([]byte, n)
+		}
+		encoding := base64.RawStdEncoding
+		if implicit {
+			encoding = strictUTF7Encoding
+		}
+		n, err := encoding.Decode(raw16, span)
+		if err != nil || n < 2 || implicit && !implicitUTF7(raw16[:n]) {
+			issue |= HTTPCharsetError
 			out = append(out, '+')
 			i++
 			continue
 		}
-		// Pad modified Base64 to multiple of 4 with '='.
-		padLen := (4 - (len(span) % 4)) % 4
-		var sStack [128]byte
-		var padded []byte
-		if len(span)+padLen <= len(sStack) {
-			padded = sStack[:len(span)+padLen]
-		} else {
-			padded = make([]byte, len(span)+padLen)
-		}
-		copy(padded, span)
-		for p := len(span); p < len(padded); p++ {
-			padded[p] = '='
-		}
-		var dStack [96]byte
-		var raw16 []byte
-		maxDec := base64.StdEncoding.DecodedLen(len(padded))
-		if maxDec <= len(dStack) {
-			raw16 = dStack[:maxDec]
-		} else {
-			raw16 = make([]byte, maxDec)
-		}
-		nDec, err := base64.StdEncoding.Decode(raw16, padded)
-		if err != nil || nDec < 2 {
-			out = append(out, '+')
-			i++
-			continue
-		}
-		raw16 = raw16[:nDec-(nDec%2)]
-		pairs := len(raw16) / 2
-		for k := 0; k < pairs && len(out) < maxBytes; k++ {
-			u := uint16(raw16[2*k])<<8 | uint16(raw16[2*k+1])
-			r := rune(u)
-			if utf16.IsSurrogate(r) && k+1 < pairs {
-				u2 := uint16(raw16[2*(k+1)])<<8 | uint16(raw16[2*(k+1)+1])
-				if dec := utf16.DecodeRune(r, rune(u2)); dec != utf8.RuneError {
-					r = dec
-					k++
-				}
-			}
-			if r < 0x80 {
-				out = append(out, byte(r))
-			} else {
-				nr := utf8.EncodeRune(rBuf[:], r)
-				if len(out)+nr > maxBytes {
-					break
-				}
-				out = append(out, rBuf[:nr]...)
-			}
-		}
+		var bad HTTPScanIssue
+		out, bad = appendUTF16(out, raw16[:n], true, maxBytes)
+		issue |= bad
 		changed = true
+		if bad&HTTPBodyDecodeLimit != 0 {
+			break
+		}
 		if j < limit && b[j] == '-' {
 			j++
 		}
 		i = j
 	}
-	return out, changed
+	if i < len(b) {
+		issue |= HTTPBodyDecodeLimit
+	}
+	return out, changed, issue
+}
+
+var strictUTF7Encoding = base64.RawStdEncoding.Strict()
+
+// Without an explicit charset, a plus in a Base64 string or an ordinary
+// form is not a shift. Require a terminated, canonical encoding of a
+// structural character. Leave unrelated spans in the same body intact.
+func implicitUTF7(tmp []byte) bool {
+	n := len(tmp)
+	// A heuristic must never introduce JSON string delimiters, escapes
+	// or form separators ahead of framing. Explicit UTF-7 is handled
+	// separately and may of course contain them.
+	if n < 2 || n%2 != 0 || tmp[0] != 0 || strings.IndexByte("<>'$()|", tmp[1]) < 0 {
+		return false
+	}
+	for i := 2; i < n; i += 2 {
+		if tmp[i] == 0 && (tmp[i+1] < ' ' || strings.IndexByte("\"\\&=,{}[]", tmp[i+1]) >= 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // ==================== Hardened Multipart/Form-Data Dissector ====================
 
-func extractMultipartBoundary(contentType string, body []byte) []byte {
-	if idx := strings.Index(contentType, "boundary"); idx >= 0 {
-		rest := strings.TrimSpace(contentType[idx+len("boundary"):])
-		if len(rest) > 0 && rest[0] == '=' {
-			rest = strings.TrimSpace(rest[1:])
-			if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
-				q := rest[0]
-				rest = rest[1:]
-				if end := strings.IndexByte(rest, q); end >= 0 {
-					rest = rest[:end]
-				}
-			} else if semi := strings.IndexAny(rest, "; \t\r\n"); semi >= 0 {
-				rest = rest[:semi]
-			}
-			if len(rest) > 0 && len(rest) <= 128 {
-				cand := []byte("--" + rest)
-				if bytes.Contains(body[:minInt(len(body), 4096)], cand) {
-					return cand
-				}
-			}
-		}
-	}
-	// Fallback: detect leading "--<boundary>\r?\n" directly from body when Content-Type boundary is obfuscated.
-	if len(body) > 6 && body[0] == '-' && body[1] == '-' {
-		line, _ := nextHTTPLine(body)
-		line = trimASCIISpaceBytes(line)
-		if bytes.HasSuffix(line, []byte("--")) && len(line) > 6 {
-			return nil
-		}
-		if len(line) >= 4 && len(line) <= 130 {
-			return line
-		}
-	}
-	return nil
-}
-
-func parseMIMEParamValue(hdr []byte, key string) []byte {
-	n := len(hdr)
-	kLen := len(key)
-	for i := 0; i+kLen < n; i++ {
-		if !httpHasPrefixFold(hdr[i:], key) {
-			continue
-		}
-		if i > 0 {
-			prev := hdr[i-1]
-			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '-' || prev == '_' {
-				continue
-			}
-		}
-		j := i + kLen
-		for j < n && (hdr[j] == ' ' || hdr[j] == '\t') {
-			j++
-		}
-		if j >= n || hdr[j] != '=' {
-			continue
-		}
-		j++
-		for j < n && (hdr[j] == ' ' || hdr[j] == '\t') {
-			j++
-		}
-		if j >= n {
-			return nil
-		}
-		if hdr[j] == '"' || hdr[j] == '\'' {
-			q := hdr[j]
-			j++
-			start := j
-			for j < n && hdr[j] != q {
-				if hdr[j] == '\\' && j+1 < n {
-					j += 2
-					continue
-				}
-				j++
-			}
-			return hdr[start:j]
-		}
-		start := j
-		for j < n && hdr[j] != ';' && hdr[j] != '\r' && hdr[j] != '\n' {
-			j++
-		}
-		return trimASCIISpaceBytes(hdr[start:j])
-	}
-	return nil
-}
-
-func isPureBinaryMediaWithoutPolyglot(partBody []byte, partCT []byte) bool {
+func (pb *httpParamBatch) isPureBinaryMediaWithoutPolyglot(partBody []byte) bool {
 	if len(partBody) < 8 {
 		return false
 	}
@@ -524,16 +246,6 @@ func isPureBinaryMediaWithoutPolyglot(partBody []byte, partCT []byte) bool {
 		(len(partBody) >= 6 && (bytes.Equal(partBody[:6], []byte("GIF87a")) || bytes.Equal(partBody[:6], []byte("GIF89a")))) ||
 		(len(partBody) >= 12 && bytes.Equal(partBody[:4], []byte("RIFF")) && bytes.Equal(partBody[8:12], []byte("WEBP")))
 	if !isBinaryMagic {
-		if len(partCT) == 0 {
-			return false
-		}
-		if !containsMIMEFoldASCII(partCT, "image/") && !containsMIMEFoldASCII(partCT, "video/") &&
-			!containsMIMEFoldASCII(partCT, "audio/") && !containsMIMEFoldASCII(partCT, "font/") {
-			return false
-		}
-		if containsMIMEFoldASCII(partCT, "svg") || containsMIMEFoldASCII(partCT, "xml") || containsMIMEFoldASCII(partCT, "html") {
-			return false
-		}
 		return false
 	}
 	// Scan up to first 4 KB + last 512 B for polyglot WebShell / XSS / XXE / JNDI payloads embedded in image comments!
@@ -541,145 +253,21 @@ func isPureBinaryMediaWithoutPolyglot(partBody []byte, partCT []byte) bool {
 	if len(head) > 4096 {
 		head = head[:4096]
 	}
-	if hasPolyglotScriptMarker(head) {
+	if pb.hasPolyglotScriptMarker(head) {
 		return false
 	}
 	if len(partBody) > 4096 {
 		tail := partBody[len(partBody)-minInt(512, len(partBody)-4096):]
-		if hasPolyglotScriptMarker(tail) {
+		if pb.hasPolyglotScriptMarker(tail) {
 			return false
 		}
 	}
 	return true
 }
 
-func hasPolyglotScriptMarker(b []byte) bool {
+func (pb *httpParamBatch) hasPolyglotScriptMarker(b []byte) bool {
 	eng := getRulesEngine()
-	sc := eng.scanHTTPWireFlags(b)
-	hit := sc.HasFlag(eng.httpWireFlags.polyglotMagic)
-	eng.releaseHTTPWireScratch(sc)
-	return hit
-}
-
-func dissectMultipartBody2x(body []byte, contentType string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (int, bool) {
-	delim := extractMultipartBoundary(contentType, body)
-	if len(delim) < 4 {
-		return 0, false
-	}
-	first := bytes.Index(body, delim)
-	if first < 0 {
-		return 0, false
-	}
-	rem := body[first+len(delim):]
-	added := 0
-	partsParsed := 0
-
-	for len(rem) > 0 && added < limit && partsParsed < 64 {
-		if len(rem) >= 2 && rem[0] == '-' && rem[1] == '-' {
-			break // Closing "--boundary--"
-		}
-		if len(rem) > 0 && rem[0] == '\r' {
-			rem = rem[1:]
-		}
-		if len(rem) > 0 && rem[0] == '\n' {
-			rem = rem[1:]
-		}
-		nextIdx := bytes.Index(rem, delim)
-		var part []byte
-		if nextIdx < 0 {
-			part = rem
-			rem = nil
-		} else {
-			part = rem[:nextIdx]
-			rem = rem[nextIdx+len(delim):]
-		}
-		if len(part) >= 2 && part[len(part)-2] == '\r' && part[len(part)-1] == '\n' {
-			part = part[:len(part)-2]
-		} else if len(part) >= 1 && part[len(part)-1] == '\n' {
-			part = part[:len(part)-1]
-		}
-		if len(part) == 0 {
-			continue
-		}
-		partsParsed++
-		pHead, pBody := splitHTTPHeadBody(part)
-		var fieldName, fileName, partCT, partCTE []byte
-		hLines := pHead
-		for len(hLines) > 0 {
-			var ln []byte
-			ln, hLines = nextHTTPLine(hLines)
-			colon := bytes.IndexByte(ln, ':')
-			if colon <= 0 {
-				continue
-			}
-			hk := trimASCIISpaceBytes(ln[:colon])
-			hv := trimASCIISpaceBytes(ln[colon+1:])
-			switch {
-			case httpHasPrefixFold(hk, "content-disposition"):
-				fieldName = parseMIMEParamValue(hv, "name")
-				fileName = parseMIMEParamValue(hv, "filename")
-				if len(fileName) == 0 {
-					fileName = parseMIMEParamValue(hv, "filename*")
-				}
-			case httpHasPrefixFold(hk, "content-type"):
-				partCT = hv
-				if bytes.IndexAny(hv, "<>'\"`${}();|\\") >= 0 && added < limit {
-					pb.addBytes(LocBody, "multipart@content-type", string(hv[:minInt(len(hv), 256)]), hv)
-					added++
-				}
-			case httpHasPrefixFold(hk, "content-transfer-encoding"):
-				partCTE = hv
-			}
-		}
-
-		nameStr := string(fieldName)
-		if nameStr == "" {
-			nameStr = "part_" + strconv.Itoa(partsParsed-1)
-		} else {
-			sketch.addPrefixLowerBytes("MP:", fieldName)
-		}
-
-		// Always inspect filename for Path Traversal, double extensions (.php.jpg), null bytes, XSS, or CMDi!
-		if len(fileName) > 0 && added < limit {
-			pb.addBytes(LocBody, nameStr+"@filename", string(fileName[:minInt(len(fileName), 256)]), fileName)
-			added++
-		}
-
-		if len(pBody) == 0 || added >= limit {
-			continue
-		}
-		if len(partCTE) > 0 && containsMIMEFoldASCII(partCTE, "base64") {
-			trimmedB64 := bytes.Map(func(r rune) rune {
-				if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
-					return -1
-				}
-				return r
-			}, pBody[:minInt(len(pBody), maxDeobfuscatedHTTPBodyBytes)])
-			decBuf := make([]byte, base64.StdEncoding.DecodedLen(len(trimmedB64)))
-			if nDec, err := base64.StdEncoding.Decode(decBuf, trimmedB64); err == nil && nDec > 0 {
-				pBody = decBuf[:nDec]
-			}
-		}
-		if isPureBinaryMediaWithoutPolyglot(pBody, partCT) {
-			continue
-		}
-		pTrim := trimASCIISpaceBytes(pBody)
-		if len(pTrim) == 0 {
-			continue
-		}
-		if (pTrim[0] == '{' || pTrim[0] == '[') || (len(partCT) > 0 && containsMIMEFoldASCII(partCT, "json")) {
-			c, _ := scanJSONLeaves2x(pTrim, nil, "", pb, sketch, limit-added)
-			added += c
-			continue
-		}
-		sliceForEmbed := pBody
-		if len(sliceForEmbed) > maxDeobfuscatedHTTPBodyBytes {
-			sliceForEmbed = sliceForEmbed[:maxDeobfuscatedHTTPBodyBytes]
-		}
-		pb.addBytes(LocBody, nameStr, string(sliceForEmbed[:minInt(len(sliceForEmbed), 512)]), sliceForEmbed)
-		added++
-	}
-	return added, partsParsed > 0
+	return pb.wire.scan(eng.httpWireProg, b, &pb.stats).HasFlag(eng.httpWireFlags.polyglotMagic)
 }
 
 // ==================== gRPC-Web / Connect / Protobuf Frame Dissector ====================
@@ -734,14 +322,14 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 		if (flag & 0x80) != 0 {
 			// Trailer frame (HTTP-like key: value lines)
 			if bytes.IndexAny(frame, "<>'\"`${}();|\\") >= 0 && added < limit {
-				pb.addBytes(LocBody, "grpc_trailer", string(frame[:minInt(len(frame), 256)]), frame)
+				pb.addBytes(LocBody, "grpc_trailer", pb.fieldString(frame[:minInt(len(frame), 256)]), frame)
 				added++
 			}
 			continue
 		}
 		fTrim := trimASCIISpaceBytes(frame)
 		if len(fTrim) > 0 && (fTrim[0] == '{' || fTrim[0] == '[' || strings.Contains(contentType, "+json")) {
-			c, _ := scanJSONLeaves2x(fTrim, nil, "", pb, sketch, limit-added)
+			c, _ := scanJSONLeaves2x(fTrim, nil, "", pb, sketch, limit-added, jsonSingle)
 			added += c
 			continue
 		}
@@ -752,6 +340,9 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 	if frames == 0 && (strings.Contains(contentType, "protobuf") || strings.Contains(contentType, "proto")) {
 		c := extractProtobufStrings2x(raw, 0, pb, limit)
 		return c, c > 0
+	}
+	if frames > 0 && len(rem) > 0 {
+		pb.stats.mark(HTTPRPCFraming)
 	}
 	return added, frames > 0
 }
@@ -832,7 +423,7 @@ func extractProtobufStrings2x(b []byte, depth int, pb *httpParamBatch, limit int
 			}
 			if isPrintableUTF8Payload(seg) {
 				name := "grpc." + strconv.Itoa(fieldNum)
-				pb.addBytes(LocBody, name, string(seg[:minInt(len(seg), 512)]), seg)
+				pb.addBytes(LocBody, name, pb.fieldString(seg[:minInt(len(seg), 512)]), seg)
 				added++
 			} else if depth < 3 && len(seg) >= 3 {
 				added += extractProtobufStrings2x(seg, depth+1, pb, limit-added)
@@ -858,7 +449,7 @@ func extractProtobufStrings2x(b []byte, depth int, pb *httpParamBatch, limit int
 		} else if start >= 0 {
 			if i-start >= 4 {
 				seg := b[start:i]
-				pb.addBytes(LocBody, "grpc_span", string(seg[:minInt(len(seg), 512)]), seg)
+				pb.addBytes(LocBody, "grpc_span", pb.fieldString(seg[:minInt(len(seg), 512)]), seg)
 				added++
 			}
 			start = -1

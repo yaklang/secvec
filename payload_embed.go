@@ -119,6 +119,10 @@ func EmbedPayload2xBatch(inputs [][]byte, out []PVec2x) []PVec2x {
 // amortizing CGO runtime transitions via 8-way ScanStreamBatch while guaranteeing bit-exact identity
 // with EmbedPayloadWithProfile(inputs[i], profile) across all payload sizes and shapes.
 func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile, out []PVec2x) []PVec2x {
+	return embedPayload2xBatch(inputs, profile, out, nil, nil)
+}
+
+func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec2x, owned *embedBatchWorkspace, httpBatch *httpParamBatch) []PVec2x {
 	n := len(inputs)
 	if n == 0 {
 		if out == nil {
@@ -135,7 +139,7 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 
 	var (
 		eng        *payloadRulesEngine
-		bws        *embedBatchWorkspace
+		bws        = owned
 		shortData  [embedBatchChunk][]byte
 		shortItems [embedBatchChunk]batchSegItem
 		shortCnt   int
@@ -144,7 +148,7 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 		midCnt     int
 	)
 	defer func() {
-		if bws != nil {
+		if owned == nil && bws != nil {
 			eng.releaseBatchWorkspace(bws)
 		}
 	}()
@@ -153,6 +157,10 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 		cnt := len(chunkData)
 		if cnt == 0 {
 			return
+		}
+		if httpBatch != nil {
+			httpBatch.stats.PayloadBatches++
+			httpBatch.stats.BatchedFields += cnt
 		}
 		if bws == nil {
 			bws = eng.acquireBatchWorkspace(cnt)
@@ -173,6 +181,9 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 		_ = eng.prog.ScanStreamBatch(chunkData, 0, opts, bws.scPtrs[:cnt])
 		for k := 0; k < cnt; k++ {
 			ws := bws.ws[k]
+			if httpBatch != nil && httpBatch.views != nil {
+				httpBatch.views.fields[chunkItems[k].idx].capture(ws.sc)
+			}
 			raw := chunkData[k]
 			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 			var sum segmentSummary
@@ -189,6 +200,10 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 
 	for i := 0; i < n; i++ {
 		raw := inputs[i]
+		if httpBatch != nil {
+			httpBatch.stats.InputFields++
+			httpBatch.stats.PayloadBytes += len(raw)
+		}
 		if len(raw) == 0 {
 			dst[i] = PVec2x{}
 			continue
@@ -234,6 +249,12 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 					}
 				}
 				continue
+			}
+		}
+		if httpBatch != nil {
+			httpBatch.stats.ScalarFields++
+			if httpBatch.views != nil {
+				httpBatch.views.fields[i].noTrack = true
 			}
 		}
 		dst[i] = EmbedPayloadWithProfile(raw, profile)
@@ -1566,10 +1587,10 @@ func evaluatePreScannedSegmentVector(
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) {
+		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, false, morphSrc)) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
 		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) {
+		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, true, normView)) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
 		}
 		if regexRuleScore >= 0.80 {
@@ -1619,10 +1640,10 @@ func evaluatePreScannedSegmentVector(
 				if cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) {
+					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, false)) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) {
+					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, true)) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 					}
 				}
@@ -1901,6 +1922,7 @@ var hadamard36Masks = [TransitionDimCount]uint64{
 }
 
 var hadamard36ColMask [36]uint8
+var hadamard36Packed [36]uint64
 
 func init() {
 	for t := 0; t < 36; t++ {
@@ -1909,6 +1931,7 @@ func init() {
 		for k := 0; k < TransitionDimCount; k++ {
 			if hadamard36Masks[k]&bit != 0 {
 				m |= uint8(1) << uint(k)
+				hadamard36Packed[t] |= uint64(1) << uint(8*k)
 			}
 		}
 		hadamard36ColMask[t] = m
@@ -1919,6 +1942,26 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 	// Every row of hadamard36Masks has exactly 18 +1s and 18 -1s (zero-sum), so the
 	// -1/36 centering constant cancels identically:
 	//   sum_t s_{k,t} * (trans[t]/T - 1/36) == (2*sum_{t:s=+1} trans[t] - sum_t trans[t]) / T.
+	// Each byte lane sums the positive columns of one row. For short
+	// inputs the total fits in a byte, so lanes cannot carry into one
+	// another. Keep operator projection and large inputs on the full path.
+	if opBigram == nil && totalByteTrans <= 255 {
+		var packed uint64
+		sum := 0
+		for i := range trans {
+			packed += hadamard36Packed[i] * uint64(trans[i])
+			sum += trans[i]
+		}
+		if uint(sum) <= 255 {
+			scale := 1.5 / float64(maxInt(totalByteTrans, 1))
+			for k := 0; k < TransitionDimCount; k++ {
+				v := float64(2*int(byte(packed))-sum) * scale
+				dst[k] = float32(min(1.0, max(-1.0, v)))
+				packed >>= 8
+			}
+			return
+		}
+	}
 	var sumPos [TransitionDimCount]int
 	sumAll := 0
 	for t := 0; t < 36; t++ {
@@ -2021,6 +2064,68 @@ var (
 	maskRegexRuleCand = ragel.BuildByteSetMask("^/\\[(:")
 	maskCfgLogCand    = ragel.BuildByteSetMask("\n\r\\:=[")
 )
+
+// Necessary conditions for the standalone regex and log lexers. A regular
+// URL or a key/value pair often contains '/', ':' and '=' without any
+// possible document syntax. A backslash always admits the escaped lexer.
+var (
+	regexSyntax = ragel.BuildByteSetMask("^\\[\r\n")
+	slashSyntax = ragel.BuildByteSetMask("$*+?{|")
+	logSyntax   = ragel.BuildByteSetMask("\r\n\\[")
+)
+
+func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	trim, mask := &st.RawTrim, &st.RawByteMask
+	if decoded {
+		trim, mask = &st.NormTrim, &st.NormByteMask
+	}
+	if st.HasAnyActiveByte(decoded, &regexSyntax) {
+		return true
+	}
+	switch trim.FirstByte {
+	case '/':
+		return st.HasAnyActiveByte(decoded, &slashSyntax)
+	case 'm', 'M':
+		if i := trim.FirstNonWS + 1; i > 0 && i < len(data) && data[i] == '/' {
+			return st.HasAnyActiveByte(decoded, &slashSyntax)
+		}
+	case 'r', 'R': // YARA
+		if trim.LastByte == '}' {
+			return true
+		}
+		fallthrough
+	case 'p', 'P', '-': // single-line YAML
+		if mask[0]&(1<<':') != 0 {
+			return true
+		}
+	case 's', 'S': // SecRule or SecAction
+		if mask[0]&(1<<' ') != 0 {
+			return true
+		}
+	}
+	// Without anchors, escapes, classes or slash delimiters a bare
+	// expression can only score with a (? group. A single-line network
+	// rule needs an option block containing at least one semicolon.
+	return mask[0]&(1<<'(') != 0 && mask[0]&(1<<'?'|1<<';') != 0
+}
+
+func possibleLogDocument(st *ragel.StreamStats, decoded bool) bool {
+	first, mask := st.RawTrim.FirstByte, &st.RawByteMask
+	if decoded {
+		first, mask = st.NormTrim.FirstByte, &st.NormByteMask
+	}
+	if st.HasAnyActiveByte(decoded, &logSyntax) {
+		return true
+	}
+	switch first {
+	case '1', '2': // ISO timestamp
+		return mask[0]&(1<<'-'|1<<':') == 1<<'-'|1<<':'
+	case 't', 'T', 'l', 'L': // logfmt
+		return mask[0]&(1<<'=') != 0
+	}
+	// The remaining single-line form is syslog, with a month and a time.
+	return mask[0]&(1<<' '|1<<':') == 1<<' '|1<<':'
+}
 
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression
 // pattern (PCRE/RE2/JS/JSON-Schema) or defensive WAF/Suricata/ModSecurity/YARA rule signature.
@@ -2322,6 +2427,11 @@ func fillNgramSketch(buf []byte, dst []float32) {
 	}
 }
 
+// A hash bit selects the sign of a positive gram weight.
+func signedGram(weight float32, bit uint64) float32 {
+	return math.Float32frombits(math.Float32bits(weight) | uint32(bit)<<31)
+}
+
 // fillNgramSketch12 is the bit-identical, zero-DIVQ specialization of fillNgramSketch for
 // SketchDimCount (12): compile-time "% 12" compiles to a 3-cycle magic multiply instead of
 // hardware 64-bit DIVQ, and the rolling 3/4-gram window performs 1 LUT lookup per byte instead of 4.
@@ -2351,20 +2461,12 @@ func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
 		h *= 0x94d049bb133111eb
 		h ^= h >> 31
 		bucket := int(h % SketchDimCount)
-		if (h>>5)&1 == 0 {
-			dst[bucket] += 1.0
-		} else {
-			dst[bucket] -= 1.0
-		}
+		dst[bucket] += signedGram(1, h>>5)
 		g4 := (g3 << 8) | uint64(asciiLowerLUT[buf[i]])
 		h4 := (g4 ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
 		h4 ^= h4 >> 29
 		b4 := int(h4 % SketchDimCount)
-		if (h4>>6)&1 == 0 {
-			dst[b4] += 0.75
-		} else {
-			dst[b4] -= 0.75
-		}
+		dst[b4] += signedGram(.75, h4>>6)
 		g3 = g4 & 0xffffff
 	}
 	h := (g3 ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
@@ -2372,11 +2474,7 @@ func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
 	h *= 0x94d049bb133111eb
 	h ^= h >> 31
 	bucket := int(h % SketchDimCount)
-	if (h>>5)&1 == 0 {
-		dst[bucket] += 1.0
-	} else {
-		dst[bucket] -= 1.0
-	}
+	dst[bucket] += signedGram(1.0, h>>5)
 	var sq float64
 	for i := 0; i < SketchDimCount; i++ {
 		x := dst[i]

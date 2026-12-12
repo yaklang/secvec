@@ -171,6 +171,678 @@ func main() {
 }
 ```
 
+### Detecting a payload without HTTP context
+
+Use `DetectPayload` on a 64d or 128d payload model for one decision over
+arbitrary bytes. Existing embedding and prediction APIs remain available.
+
+```go
+model, err := secvec.DefaultPayloadModel()
+if err != nil {
+    return err
+}
+r, err := model.DetectPayload(raw)
+if err != nil {
+    return err
+}
+if r.Alert && r.Evidence.Localized {
+    e := r.Evidence
+    fmt.Println(r.Family, r.Risk, e.ByteStart, e.ByteEnd, e.Decoded)
+}
+```
+
+Check `Incomplete` and `Review` before allowing a non-alert. Empty input
+requires review. `Risk` measures evidence strength on a 0–1 scale.
+`Prediction` describes the winning segment. Use `Alert` and `Family` for
+the document verdict. Offsets refer to the original bytes, start inclusive
+and end exclusive. A span without `Localized` covers the winning segment.
+
+The detector partitions the document at syntax boundaries and runs Ragel
+once per disjoint segment. It accounts for all bytes, including repeated
+and binary content. The legacy lexical classifier can sample up to 96
+positions per segment. Evidence chains do not cross segment boundaries.
+The short-input context model has its own schema and training inputs.
+See [the offline trainer](cmd/secvec-payload-context/fit.py) and
+[its versioned input hashes](cmd/secvec-payload-context/v1.json).
+
+### Inspecting content while detecting attacks
+
+`EmbedContent(raw)` returns a 96-coordinate `ContentVector` for a
+nonempty region. To inspect a document during detection, subscribe to
+the segments already scanned by the model.
+
+```go
+r, err := model.DetectPayloadWithContent(raw, secvec.ContentCompact,
+    func(offset int, p secvec.ContentProfile) {
+        scores, err := p.Vector.Scores()
+        if err == nil {
+            fmt.Println(offset, p.Bytes, p.Shape, scores[secvec.ContentSource])
+        }
+    })
+if err != nil {
+    return err
+}
+fmt.Println(r.Alert, r.Review, r.Incomplete)
+```
+
+`ContentCompact` projects existing counters and syntax matches.
+`ContentDetailed` collects additional script, word, punctuation,
+window and decoding statistics. Both modes use the same 63 classifier
+inputs. The independent heads can report overlapping genres. Their
+strengths depend on the training distribution and carry no permission
+to pass. A quoted path in prose and an assertion in code require
+additional structural checks before they can explain a lexical match.
+The legacy embedding, classifier and model formats remain unchanged.
+The [offline training tool](cmd/secvec-content-audit/fit.py) verifies
+input digests, partition boundaries and upstream exclusion records.
+
+### Optional HTTP field scoring
+
+The independent HTTP classifier uses the first 120 dimensions of the request-only
+`HTTPParamVector`. Existing payload, request, response, traffic and wire models
+keep their own schemas. `AnalyzeHTTP` and `AnalyzeFullStack` retain their original
+behavior. To opt in, load the field model once and reuse it across goroutines.
+
+```go
+fields, err := secvec.DefaultHTTPParamModel()
+if err != nil {
+    return err
+}
+report := engine.AnalyzeHTTPWithParamModel(request, response, meta, fields)
+for i, prediction := range report.Fields {
+    param := report.Legacy.Dissection.Params[i]
+    fmt.Println(param.Location, param.Name, prediction.Score, prediction.IsAttack)
+}
+```
+
+`Legacy` contains the complete original report. `Alert` preserves request-model
+alerts and T3/T4 hits. Lower tiers without supporting field evidence may move
+to `Review`. Keep the review queue when evaluating recall. A new field alert
+requires a high score and local risk evidence. Scores rank fields and do not
+estimate a site's attack prevalence. For field-only scoring, use
+`DissectHTTPParamsInto` and `fields.Predict(&vectors[i])`.
+
+The [field extractor](cmd/secvec-http-param/main.go) accepts one explicitly
+labelled field per JSONL record. The [offline trainer](cmd/secvec-http-param/train.py)
+fits six prefix widths, calibrates each on a separate split and supports
+`--drop-groups 120` for retraining with one HTTP feature group removed at a time.
+
+### Experimental HTTP region selection
+
+The `minirehs_regions` build tag enables `SelectHTTPRegionsInto` and the
+inline HTTP detector. The module pins the compatible scanner. Use the
+same build tag when building an application that calls these APIs.
+
+```sh
+go test -tags minirehs_regions ./...
+```
+
+Use one workspace per worker. Import `github.com/yaklang/minirehs/ragel`
+for the two budget types. Here is an example for offline evaluation.
+
+```go
+model, err := secvec.DefaultHTTPParamModel()
+if err != nil {
+    return err
+}
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+cfg := secvec.HTTPRegionConfig{
+    Limits: ragel.RegionLimits{MaxRegions: 1024, MaxBytes: 128 << 10},
+    Selection: ragel.RegionSelection{MinK: 2, MaxK: 32, ExpandAt: 0.05},
+    Model: model,
+}
+report, err := secvec.SelectHTTPRegionsInto(request, cfg, &w)
+if err != nil {
+    return err
+}
+for i := range report.Fields {
+    f := &report.Fields[i]
+    fmt.Println(f.Index, f.Location, f.Rank, f.Prediction.Score)
+}
+```
+
+* N bounds the fields and total field bytes accepted across locations.
+  An oversized field is skipped whole. A zero limit removes that bound.
+  HTTP framing and content decoding have separate limits. Bound request
+  size at ingress. Inspect `Stats.Incomplete` and `Stats.OmittedFields`.
+* The parser frames values before Ragel processes nontrivial payloads in
+  independent lanes. Ordinary cookie keys supply context separately from
+  their values. Admitted values contribute to peer features. Same-score
+  ties follow field order. The screening path can also collect type-like
+  names as `Identifier` regions. They use remaining field and selection
+  capacity after values. These supplementary regions are excluded from
+  the global value aggregate and the existing value classifiers.
+* K controls how many 128-dimensional vectors to finish and optionally
+  classify. A nil model returns just vectors and ranks. Set only `MaxK`
+  for fixed K, or leave `Selection` empty to return all fields. The
+  example keeps the best two when available, then expands to at most 32.
+  `ExpandAt` is a rank threshold, independent of prediction probabilities.
+* The default scans each nontrivial field once. Setting `Refocus` allows
+  extra local scans of some long fields, counted in `Refocused`. Long
+  or fenced content can differ from the document-oriented legacy path.
+* Results borrow the input and workspace until reuse. Dense result buffers
+  scale with K and framing metadata scales with N. Treat `SelectionCapped`
+  or incomplete scans as requiring separate review. The shortlist alone
+  cannot establish that a request is safe.
+
+### Experimental multi-vector HTTP request model
+
+With the same build tag and workspace, `DefaultHTTPMultiModel` makes one
+request decision. It leaves `AnalyzeHTTP` and the parameter models unchanged.
+Load the model and configuration once, then reuse one workspace per worker.
+
+```go
+model, err := secvec.DefaultHTTPMultiModel()
+if err != nil {
+    return err
+}
+cfg, err := secvec.DefaultHTTPMultiConfig()
+if err != nil {
+    return err
+}
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+result, err := model.AnalyzeInto(request, cfg, &w)
+if err != nil {
+    return err
+}
+fmt.Println(result.Prediction.IsAttack, result.Prediction.HighConfidence,
+    result.Incomplete, len(result.Regions.Fields))
+```
+
+* `EmbedHTTPMultiInto` exposes the same representation without classifying.
+  `Global()` summarizes all admitted values in 128 dimensions, including
+  protocol context, peak and average features, and cross-field evidence.
+  A lightweight ranker selects K local 128-dimensional vectors. The default
+  policy admits up to 1,024 values and 128 KiB of field data and keeps
+  2–32 values when available, expanding at rank 0.05. Changing this policy
+  can affect calibration. Rank is a selection priority.
+* Ragel tracks a 64-byte punctuation window at 32-byte intervals during
+  each payload scan. The request path never asks for a second local scan.
+  The classifier reads 248 features, combining the global view with a
+  weighted mean of the local views. Each weight is `rank² + 0.0001`.
+  Pooling replaces coordinates 48–55 with window statistics and drops the
+  final eight key-sketch coordinates. The returned field vectors stay intact.
+* Treat `Incomplete` as a coverage warning, including framing or decoding
+  gaps, omitted fields and selection saturation. Handle incomplete negatives
+  separately. Read field metadata before reusing the workspace or input.
+  Only the request receives a verdict.
+
+The [request extractor](cmd/secvec-http-multi/main.go) reads JSONL with
+base64 `request`, `label` (`benign` or `attack`) and `split` (`train`,
+`calibration` or `validation`). Keep related sites, routes and campaigns
+together when splitting. The [trainer](cmd/secvec-http-multi/fit.py) can
+also fit the ranker from separately labelled field rows. Use the same
+ranker for request extraction and inference.
+
+```sh
+go run -tags minirehs_regions ./cmd/secvec-http-multi < requests.jsonl > requests.bin
+python3 cmd/secvec-http-multi/fit.py request requests.bin output --ablate
+```
+
+### Inspecting HTTP context and site anomalies
+
+`model.InspectInto(request, cfg, nil, &w)` adds context checks while each
+Ragel lane is live. It preserves the raw model output in `Prediction`.
+`Signals` records the additional evidence. Encoded NULs and combinations
+of unusual encoding with path syntax can raise `Alert`. A complete proxy
+report with no competing field evidence can move to `Review`. This is a
+shape check on extracted leaves, with no claim of browser authentication.
+Keep a separate queue for `Review`, which also covers incomplete negatives.
+
+For a stable service, build an optional read-only profile offline using
+trusted, complete requests from that service. The example allows up to
+4,096 routes and 65,536 field definitions in total. It requires 64
+observations before judging a field's distribution.
+
+```go
+builder, err := secvec.NewHTTPProfileBuilder(4096, 65536, 64)
+if err != nil {
+    return err
+}
+for _, raw := range trustedRequests {
+    if err := builder.ObserveTrusted(raw, cfg, &w); err != nil {
+        return err
+    }
+}
+profile, err := builder.Freeze()
+if err != nil {
+    return err
+}
+inspection, err := model.InspectInto(request, cfg, profile, &w)
+if err != nil {
+    return err
+}
+fmt.Println(inspection.Alert, inspection.Review, inspection.Signals)
+```
+
+The profile covers method and route template, query keys, form fields and
+JSON leaves from all admitted fields, including those outside K. It tracks
+value type, length range and punctuation. Changes can trigger review on
+their own. Select profiles by trusted service identity and refresh them
+offline when APIs change. Route templates can contain static path segments.
+Protect profiles accordingly. The live path never learns from traffic.
+
+### Tiered HTTP decisions and cookie values
+
+The same `minirehs_regions` build supports an optional verifier. Create the
+filter once and give each worker a reusable `HTTPRegionWorkspace`. The
+default configuration keeps the same request model, field budgets, ranker
+and adaptive K. Existing APIs retain their original decisions.
+
+```go
+filter, err := secvec.DefaultHTTPFilter()
+if err != nil {
+    return err
+}
+cfg, err := secvec.DefaultHTTPMultiConfig()
+if err != nil {
+    return err
+}
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+result, err := filter.FilterInto(request, cfg, nil, &w)
+if err != nil {
+    return err
+}
+fmt.Println(result.BaseAlert, result.Alert, result.Review, result.Incomplete)
+```
+
+* `BaseAlert` preserves the result of `InspectInto` for comparison. A
+  previously alerted request lacking corroboration goes to `Review`.
+  Handle review separately, including incomplete negatives. Dropping the
+  queue loses coverage. An optional trusted profile can replace `nil`.
+* The filter uses bounds on remaining leaves to stop once tree decisions
+  are fixed. It checks structural evidence within a field and scores only
+  selected candidates. `RequestTrees`, `ScoredValues` and `ValueTrees` count
+  this work, excluding the field ranker. Inspection never rescans a winner.
+* For diagnostics, `model.InspectValuesInto(request, cfg, nil, &w)` returns
+  the full request score and `Values[i]` aligned with `Regions.Fields[i]`.
+  Both slices expire on workspace reuse. The separate 160-coordinate
+  value schema includes 88 payload coordinates, eight carrier indicators,
+  32 structure features and 32 differences between the raw and normalized
+  scanner tracks. Ordinary cookie names are excluded. `DimValueMixed`
+  flags a joint key/value scan. A truncated track supplies no decode deltas.
+  Fast scalar paths supply only selected purity indicators.
+* To fit a verifier, use the field-labelled JSONL format above. Partition
+  sites, routes, decoded values and related examples before extraction.
+  Repeated keys require a zero-based `occurrence` in wire order. Use
+  `DecodeHTTPValueModel` and `NewHTTPFilter` to load a custom verifier.
+
+```sh
+go run -tags minirehs_regions ./cmd/secvec-http-value < fields.jsonl > values.bin
+python3 cmd/secvec-http-value/fit.py values.bin output --ablate
+```
+
+### Screening HTTP traffic
+
+Use `ScreenInto` to distinguish direct alerts, unresolved requests and
+contextual passes. It shares the two forests with `FilterInto`. Existing
+callers keep their previous coverage budgets and decisions.
+
+```go
+cfg, err := secvec.DefaultHTTPScreenConfig()
+if err != nil {
+    return err
+}
+result, err := filter.ScreenInto(request, cfg, nil, &w)
+if err != nil {
+    return err
+}
+switch {
+case result.PolicyViolation != 0:
+    // Apply the service's schema policy. The request can also have attack evidence.
+case result.Alert:
+    // Handle an attack alert.
+case result.Review:
+    // Inspect further, including incomplete negatives.
+case result.Resolution != 0:
+    // Contextual pass. Count or sample by reason for drift monitoring.
+}
+```
+
+* Each worker owns one workspace. The preset admits up to 8192 fields and
+  128 KiB of payload per request. It retains the same adaptive 2–32 fields.
+  The screen handles up to 128 nested JSON containers. Deeper inputs
+  report both `HTTPJSONDepthLimit` and `HTTPJSONFraming`. The stack
+  grows only for documents exceeding 32 levels.
+  The per-field decoder can grow to 128 KiB. Raw protocol framing, decoded
+  tracks and bounded token inspection are separate from the single payload
+  submission per field. Selected values are never submitted again.
+* `cfg.MaxDecodeBytes` bounds each transfer, content, charset and individual
+  field decoder in `ScreenInto` and `DetectInto`. The default is 128 KiB.
+  Set `cfg.Limits.MaxBytes` independently to bound total admitted field bytes.
+  Bound the raw request at the HTTP server as well.
+* For a worker handling uploads, one option is to set both limits to
+  `512 << 10` and call `w.SetStandardByteLimit(128 << 10)`. This reserves
+  space above 128 KiB for a plain unstructured body or multipart upload
+  that fits together with the existing fields. It never increases either
+  configured limit or the budgets for compressed data, transfer decoding,
+  RPC, media, or decoding individual MIME parts. Zero restores uniform
+  budgets. Measure tail latency with representative large requests before
+  enabling the reserve. The benchmark accepts `-standard-bytes`.
+* Supply one complete request. The detector checks chunk endings, trailers,
+  gzip members, deflate streams and length conflicts. If a trusted upstream
+  has already decoded Content-Encoding, set `cfg.ContentDecoded = true`
+  only for those requests. Any Content-Length and transfer framing must
+  describe the supplied bytes. Never derive this setting from a client header.
+* `result.Regions.CoverageIssues()` returns a bit mask. For example,
+  `HTTPBodyDecodeLimit` means a partial body decode and `HTTPSelectionLimit`
+  means a qualifying field exceeded the retention limit. Multiple causes
+  can occur together. Incomplete requests stay in review unless evidence
+  warrants an alert. `FilterInto` retains its legacy decoding behavior.
+* `ScreenInto` and `DetectInto` record the first independently confirmed
+  behavior in `result.Evidence`. When `Kind` is nonzero, `Location` and
+  `Track` identify where the evidence appeared. `Index` is the input field
+  number and can be matched against `HTTPRegion.Index`. A field outside
+  top-K can still trigger an alert. The record contains no request bytes.
+  A zero kind leaves the model and context checks responsible for the decision.
+* `HTTPBehaviorSystemPath` records a sensitive file reference with paired
+  anomalous separators or repeated traversal in one field. The independent
+  `HTTPExposureProbe` signal identifies GET or HEAD requests for private
+  files, backups or source-control metadata at the end of the request path.
+  Account for intentional file hosting when choosing an enforcement policy.
+  Neither signal establishes that the server returned the file.
+* Screening includes unkeyed Cookie fragments. A request target containing
+  unescaped spaces is inspected through the final HTTP version delimiter
+  and marked incomplete. Keep the upstream HTTP parser responsible for
+  rejecting malformed framing.
+* Multipart boundaries keep their original case and must match a line.
+  File names, extended file names and part contents are separate inputs.
+  Oversized files leave room for following fields and require review
+  unless the request already alerts. Recognized PNG, JPEG, GIF and WebP
+  envelopes use a dedicated embedded-script scan. It sees every admitted
+  media byte and shares a `MaxDecodeBytes` budget across the request.
+  `HTTPMediaLimit` indicates partial media inspection. `MediaBytes` is
+  included in `ProtocolBytes`. The scan does not decode image pixels,
+  unpack archives or certify that a file is safe to store or execute.
+* A complete browser proxy report, a metadata link, an inert link, a
+  numeric preference array or a page title can explain an unconfirmed
+  model signal. Coverage gaps prevent a contextual pass. Weak matches
+  across many fields may still require review. Monitor both the alert and
+  review queues on local traffic before enforcing any action.
+* The default profile remains advisory. For a single service with a stable,
+  exhaustive contract, call `closed, err := profile.ClosedService()` after
+  freezing the profile, check the error and pass `closed` in place of
+  `nil`. A completed request violating the learned route, field count,
+  field name, type, length or punctuation constraints raises a policy
+  alert. A policy violation alone does not establish malicious intent.
+  Check the profile against separate trusted traffic after every API
+  change. Route templates and field summaries cannot express arbitrary
+  business rules or authorization decisions.
+  Use `profile.AuditClosedService()` for an independent policy signal.
+  It returns a copy that records `PolicyViolation` without turning a
+  contract violation into an attack alert.
+
+### Resolving HTTP reviews inline
+
+With `minirehs_regions`, initialize the detector and screening configuration
+once per service. Call `DetectInto` directly on each complete request. It runs
+the screen internally and reuses the retained fields for eligible reviews.
+Calling `ScreenInto` first would scan the payload twice.
+
+```go
+detector, err := secvec.DefaultHTTPDetector()
+if err != nil {
+    return err
+}
+cfg, err := secvec.DefaultHTTPScreenConfig()
+if err != nil {
+    return err
+}
+
+// Each worker consumes a channel of complete requests and owns its workspace.
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+for request := range requests {
+    result, err := detector.DetectInto(request, cfg, nil, &w)
+    if err != nil {
+        return err // No valid decision.
+    }
+    switch {
+    case result.Alert:
+        // With a closed profile, check PolicyViolation separately.
+    case result.Incomplete:
+        // Preserve incomplete coverage even when review is also set.
+    case result.Review:
+        // Route unresolved requests to further inspection.
+    default:
+        // Pass.
+    }
+}
+```
+
+First-stage alerts and passes are final. Automatic release requires complete
+coverage and agreement on every candidate. Promotion requires corroborating
+evidence in the same field. Monitor `Outcome` to separate protected requests,
+model abstentions, releases and promotions. `ReviewFields` and `ReviewTrees`
+measure the extra work. `Regions` borrows the request and worker storage until
+reuse or close. Validate both queues on representative traffic before enforcement.
+
+For unresolved requests, `result.ReviewReasons()` returns a bit set.
+For example, coverage loss and a budget limit can describe the same
+request. Count that request once when estimating operator load. Check
+`Incomplete` on alerts as well. A missing or unsupported coding is
+reported separately from corrupt data in a supported stream.
+
+Call `w.SetContentMode(secvec.ContentCompact)` once per worker to retain
+profiles for selected fields. Use `w.RegionContent(i)` with indices from
+`result.Regions.Fields` before reusing the worker. The returned profile
+contains no input slices. `Scalar` means only a shape was available and
+`Mixed` means that a name and value shared a lane. Collecting profiles
+disables the User-Agent cache. `ContentOff` releases the profile buffers.
+
+`Attribution` records the source of an alert and the causal field when
+available. For offline selection audits, call
+`detector.DetectTraceInto(request, cfg, profile, &w, trace)` in place of
+`DetectInto`. It returns the decision, an updated slice of `HTTPFieldTrace`
+and an error. Each trace entry has an input index, field component,
+occurrence and rank. Rank zero means the field was dropped by selection.
+`FormPlus` marks an explicit `+` to space conversion in a query or form.
+For paths and cookies the raw track retains the literal character.
+`InferredPlus` marks cases where the decoded track also considered form
+semantics. JSON strings keep literal plus signs even alongside percent
+escapes. `NormalizedBytes` reports the length of the decoded track, if any.
+Omissions before ranking are counted separately. Pass the entire returned
+slice to the next call for reuse. Names can contain sensitive information
+and borrow storage until worker reuse or close.
+
+To train a custom detector, partition related requests upstream. Each JSONL
+object carries a base64 `request`, a `label` (`benign` or `attack`) and a
+`split` (`train`, `calibration` or `validation`). The trainer groups candidates
+by request and excludes ambiguous multi-field positives from fitting. Load
+`output/review.svhf` with `NewHTTPDetector` and the matching first-stage filter.
+
+```sh
+go run -tags minirehs_regions ./cmd/secvec-http-review < labelled.jsonl > review.bin
+python3 cmd/secvec-http-review/fit.py review.bin output --ablate
+```
+
+### Learning from private HTTP feedback
+
+With `-tags minirehs_regions`, create one `HTTPEdge` per trusted virtual
+service. Supply the service ID from the host configuration and a random,
+persistent 32-byte key from local secret storage. Keep a separate
+`HTTPRegionWorkspace` per worker. Use `DefaultHTTPScreenConfig` and the
+same byte budgets for training and serving.
+
+```go
+cfg, err := secvec.DefaultHTTPScreenConfig()
+if err != nil { return err }
+edge, err := secvec.NewHTTPEdge(serviceID, key, cfg)
+if err != nil { return err }
+learner, err := edge.NewLearner(secvec.EdgeLimits{})
+if err != nil { return err }
+
+var w secvec.HTTPRegionWorkspace
+defer w.Close()
+if err := w.SetEdgeSampleLimit(4); err != nil { return err }
+
+// On a sampled request, call CaptureInto in place of DetectInto.
+result, sample, err := edge.CaptureInto(request, nil, &w)
+if err != nil { return err }
+handle(result.Base.Alert, result.Review(), result.Base.Incomplete)
+if !sample.Incomplete() && sample.Fields() > 0 {
+    _, err = learner.Observe(sample)
+    if err != nil { return err }
+}
+```
+
+`edge.DetectInto(request, profile, &w)` performs ordinary serving. Check
+errors, alerts, coverage and review independently. `Base` always exposes
+the detector's original decision. Only a complete, single-cue pending
+review with independent permission to pass can be resolved. Alerts,
+credentials, navigation and protected or missing evidence retain their
+original treatment. `ShadowResolved` never affects serving.
+
+The sampled path adds content measurements while a field's scanner is
+live. The optional sample limit covers up to 256 early field ordinals
+without changing ranking, K or prediction. `sample.Position(i)` indexes
+`Base.Regions.Fields` followed by `Sampled`. Both lists borrow input.
+Only the detached `sample` may outlive worker reuse. Its measurements
+and keyed identifiers are still private. For asynchronous collection,
+use a bounded queue and count dropped observations separately.
+
+Use a single owner for each learner. `Observe` and `Distribution` track
+field statistics, drift, new encoding patterns and peer locations.
+They never authorize decisions. `Feedback(sample, EdgeFeedback{...})`
+accepts a verified `EdgeBenign` or `EdgeAttack` verdict, a producer
+`Source` and a `Group` shared by every derivative of an original record.
+Assign both IDs out of band. Never use incoming traffic to assert trust.
+Defaults allow 2,048 entries per field table, 65,536 feedback records
+and 32,768 per source. Start a new window before reaching capacity.
+
+Train in the background with `learner.Train(secvec.EdgeIncremental,
+version, expires)`. `EdgeProfile` provides a range-based comparison.
+Each rule needs at least three distinct measurements from each of two
+independent producers. Their contributions are balanced. An empty
+candidate is a valid cold start. A verified attack on a candidate field
+revokes in-memory releases from that learner even on duplicate feedback.
+
+1. Feed an independently held-out, representative stream to
+   `candidate.NewValidation()` using `Validate(sample, feedback)`.
+   Include attack controls. Overlap, malformed inputs or a new miss
+   invalidate the run. `Approve()` requires a measured reduction for
+   every rule. These minimum checks cannot establish representativeness.
+2. Call `edge.Stage(approval)`, compare shadow and original results,
+   then explicitly call `edge.Promote(version)`. `Status()` exposes
+   active and shadow versions and counters. `Rollback(version)` cancels
+   a shadow or reverts one serving release. Expiry restores base decisions.
+3. Serialize operator changes. `Save(path)` writes an authenticated,
+   encrypted checkpoint with private permissions. Keep its returned
+   high-water mark in independent, trusted monotone storage. Rollback
+   also consumes a version. Persist it before a restart. Use
+   `Load(path, minimum)` on a fresh edge with the same configuration
+   and secret. A restored image has no connection to earlier learners.
+   It contains only serving rules, one predecessor and version metadata.
+   An old file alone cannot prove freshness. Rotate keys before 2³² seals.
+
+`cmd/secvec-edge-bench` measures learning prefixes with framed inputs and
+digest-checked sidecars. Its `-timing` mode rotates cases on the same
+offline requests. The synthetic lifecycle fixture is independent of the
+timed traffic. `sampled` sends about 1% to a bounded observation queue,
+`sample` captures every request, and `shared` and `dedicated` continuously
+train on detached controls with zero or one extra Go execution slot.
+CPU and allocation figures include background work.
+
+### Measuring single-worker HTTP throughput
+
+```sh
+go test -tags minirehs_regions -run '^$' -bench '^BenchmarkHTTPInline$' -cpu 1 -benchmem .
+go run -tags minirehs_regions ./cmd/secvec-http-bench -runs 3 < labelled.jsonl
+```
+
+The offline benchmark accepts one base64 `request` per JSON object, with
+an optional `label` of `benign` or `attack`. For large local replays,
+`-format framed` reads a big-endian uint32 record ID, one label byte
+(0 benign, 1 attack), a big-endian uint32 request size and the raw HTTP
+bytes. The default `-max-request-bytes` is 16 MiB and `-max-bytes`
+allows 256 MiB of requests per dataset. It never sends requests.
+
+Each output line measures one in-memory pass through a warmed detector
+with one worker and `GOMAXPROCS=1`. The elapsed time excludes loading,
+warmup and sorting. Input MB/s and Mbit/s count raw HTTP bytes including
+headers. Complete-input Mbit/s counts only requests without an
+`Incomplete` flag over the same elapsed time. Protocol and field byte
+counts can overlap. Do not sum them. Compare like-for-like traffic and
+check omitted fields, verdicts per label, Go heap allocations and the
+P50 to P99.9 call latencies in nanoseconds. These rates exclude network
+and TLS work.
+
+Compare coverage and cost by setting `-max-fields`, `-max-payload-bytes`,
+`-max-decode-bytes`, `-min-k` and `-max-k`. Only use `-content-decoded` for
+trusted, already decoded captures. Each line includes the settings and
+counts requests by `incomplete_reasons`. Those counts can overlap.
+`review_reasons` follows the same rule for final reviews. Measure
+projection cost with `-content-mode compact` or `-content-mode detailed`.
+Add `-content-scores` to classify every retained non-scalar region during
+the timed call. `scored_profiles` counts those evaluations.
+`payload_Mbit_per_second` measures the admitted field bytes and
+`complete_requests_per_second` excludes incomplete requests from the
+count while retaining their processing time.
+`complete_payload_Mbit_per_second` excludes payloads from incomplete
+requests. The tool also groups latency by size, field count and K.
+Process CPU time and peak RSS are reported on Linux and macOS. The
+worker estimate measures retained Go heap after collection and excludes
+native allocations. Use `-rows NEW_FILE` for private per-input timings.
+
+For services with recurring browser traffic, `w.SetUserAgentCache(256)`
+enables a bounded, worker-local cache. The default is off. A call with
+zero entries clears it. Keep a workspace within a single trust domain.
+It stores salted SHA-256 digests and feature projections for neutral
+User-Agent values of 24–512 bytes. It retains no header text. Like other
+cross-request caches it can introduce timing differences. Keep it off if
+your traffic policy precludes digest-based reuse.
+
+The first eligible header still goes through HTTP parsing and consumes
+its usual field and byte budgets. On a digest match the worker reuses
+only the payload prefix and syntax window at the original batch position.
+It recomputes ranking, peer features and the decision. A miss requires a
+digest and a normal scan. Test with and without `-user-agent-cache 256`
+and compare `user_agent_cache_lookups`, `user_agent_cache_hits` and
+`user_agent_reused_bytes` per run. Reused bytes remain in the admitted
+payload count. Each timed pass starts with an empty cache so only
+repetition within that traversal counts toward its hit rate.
+
+### Replaying the offline benchmarks
+
+The [benchmark catalog](tools/secvec-bench/benchmarks.json) maps B01–B12
+to inputs, metrics and command options. Python 3.11+ runs the core tools.
+The optional Coraza reference has a separate Go module. Keep datasets,
+profiles, output rows and diffs in a private directory outside the checkout.
+The example below runs the shipped development payload split. The original
+split name is retained for traceability.
+
+```sh
+umask 077
+work=$(mktemp -d)
+bench=tools/secvec-bench
+python3 "$bench/wild.py" examples/datasets/wild_github_benchmark.jsonl "$work/wild"
+go build -tags minirehs_regions -o "$work/replay" ./cmd/secvec-replay
+"$work/replay" -mode payload -input-sha256 < "$work/wild/requests.bin" > "$work/run.jsonl"
+python3 "$bench/score.py" B01 --mode payload --dataset wild-dev \
+    --framed "$work/wild/requests.bin" --labels "$work/wild/labels.jsonl" \
+    --positive-label attack --rows "$work/run.jsonl" --revision "$(git rev-parse HEAD)" \
+    --out "$work/result.json"
+```
+
+For HTTP inputs, use `-mode http`. Enable `-field-names -all-fields` only
+for authorized selection audits. `-profile FILE -closed` uses the independent
+policy signal. Keep mixed anomaly datasets separate from attack labels.
+Report reviews, incomplete inspections and policy violations separately.
+Pair two revisions with `--previous`, `--previous-revision` and `--diff`
+on the same ordered frames. Use `performance.py` for B11. Blind scoring
+requires the frozen revision, settings and corpus manifest.
+
+Use `adjudicate.py sample` for stratified, private review of development
+data. Give independent reviewers only the packet. It contains original
+bytes in base64, omits predictions and labels, and must stay inside the
+authorized environment. `adjudicate.py merge` combines two complete
+ballots into a new `--labels` sidecar for `score.py`. Disagreements remain
+ambiguous. Preserve the original scores and report the reviewed subset
+separately. The command's `--help` describes ballot fields and evidence.
+
 ### Extending, Clustering & Reproducing
 
 ```bash

@@ -222,17 +222,23 @@ func (f *obliviousForestV3) addLogitsPureGo(x []float32, usableD int, logits []f
 //     ArcFace/Cosine Metric Head, or legacy v2 2-layer ReLU MLP) that retains strong accuracy even
 //     when truncated/downgraded to lower protocol tiers.
 type Model struct {
-	Version        string       `json:"version"`
-	Space          SpaceKind    `json:"space"`
-	InputDim       int          `json:"input_dim"` // 64, 128, or 256
-	Classes        []ClassEntry `json:"classes"`
-	FeatureWeights []float32    `json:"feature_weights"` // len == InputDim
-	OODMinSim      float32      `json:"ood_min_sim"`
-	ProtoTemp      float32      `json:"proto_temp"`
-	MLPTemp        float32      `json:"mlp_temp"`
-	MLP            *mlpWeights        `json:"mlp,omitempty"`
-	DeepV3         *deepHeadV3        `json:"deep_v3,omitempty"`
-	TreeV3         *obliviousForestV3 `json:"tree_v3,omitempty"`
+	vectorCal, prefixVectorCal *neuralCalibration
+	dampLexical                bool
+	prefixTemp                 float32
+	prefixBias                 []float32
+	logitFusion                bool
+	lexical                    LexicalResidualProjector
+	Version                    string             `json:"version"`
+	Space                      SpaceKind          `json:"space"`
+	InputDim                   int                `json:"input_dim"` // 64, 128, or 256
+	Classes                    []ClassEntry       `json:"classes"`
+	FeatureWeights             []float32          `json:"feature_weights"` // len == InputDim
+	OODMinSim                  float32            `json:"ood_min_sim"`
+	ProtoTemp                  float32            `json:"proto_temp"`
+	MLPTemp                    float32            `json:"mlp_temp"`
+	MLP                        *mlpWeights        `json:"mlp,omitempty"`
+	DeepV3                     *deepHeadV3        `json:"deep_v3,omitempty"`
+	TreeV3                     *obliviousForestV3 `json:"tree_v3,omitempty"`
 
 	// Analyst-verified benign prototypes for instant online false-positive veto (with anti-smuggling check).
 	Allowlist             []AllowlistEntry `json:"allowlist,omitempty"`
@@ -421,6 +427,10 @@ func (p Prediction) BriefCN() string {
 			}
 			return fmt.Sprintf("[OOD 未知分布 · %s] 未命中已知攻击模型（最近邻相似度 %.1f%%）",
 				TierBenign, p.ProtoSimilarity*100)
+		}
+		// A structural rule can supply an explanation without a model score.
+		if p.Confidence == 0 && p.AttackProb == 0 && p.ExplanationCN != "" {
+			return p.ExplanationCN
 		}
 		base := fmt.Sprintf("[正常 · %s] %.1f%% 概率为 %s（攻击总概率 %.1f%%）",
 			TierBenign, p.Confidence*100, cnName, p.AttackProb*100)
@@ -649,6 +659,8 @@ func (m *Model) Clone() *Model {
 		return nil
 	}
 	cp := *m
+	cp.vectorCal, cp.prefixVectorCal = m.vectorCal.clone(), m.prefixVectorCal.clone()
+	cp.prefixBias = append([]float32(nil), m.prefixBias...)
 	if cp.InputDim == 0 {
 		cp.InputDim = DimPVec
 	}
@@ -736,6 +748,9 @@ func (m *Model) Downgrade(targetDim int) (*Model, error) {
 		ver = "2.0"
 	}
 	out := &Model{
+		dampLexical:    m.dampLexical,
+		lexical:        m.lexical,
+		logitFusion:    m.logitFusion,
 		Version:        ver,
 		Space:          m.Space,
 		InputDim:       targetDim,
@@ -839,6 +854,20 @@ func (m *Model) Downgrade(targetDim int) (*Model, error) {
 			}
 		}
 	}
+	out.vectorCal, out.prefixVectorCal = m.vectorCal.clone(), m.prefixVectorCal.clone()
+	if targetDim == DimPVec {
+		out.vectorCal, out.prefixVectorCal = m.prefixVectorCal.clone(), nil
+	}
+	if targetDim == DimPVec && m.prefixTemp > 0 {
+		if out.TreeV3 == nil {
+			out.TreeV3 = &obliviousForestV3{OutClasses: len(m.prefixBias)}
+		}
+		out.MLPTemp = m.prefixTemp
+		out.TreeV3.ClassBias = append([]float32(nil), m.prefixBias...)
+	} else if targetDim > DimPVec {
+		out.prefixTemp = m.prefixTemp
+		out.prefixBias = append([]float32(nil), m.prefixBias...)
+	}
 	out.refreshProtoNormCache()
 	return out, nil
 }
@@ -871,6 +900,11 @@ func (m *Model) Upgrade(targetDim int) (*Model, error) {
 		ver = "2.0"
 	}
 	out := &Model{
+		vectorCal: m.vectorCal.clone(), prefixVectorCal: m.prefixVectorCal.clone(),
+		prefixTemp: m.prefixTemp, prefixBias: append([]float32(nil), m.prefixBias...),
+		dampLexical:    m.dampLexical,
+		lexical:        m.lexical,
+		logitFusion:    m.logitFusion,
 		Version:        ver,
 		Space:          m.Space,
 		InputDim:       targetDim,
@@ -1350,6 +1384,31 @@ func (m *Model) PredictFast2x(rawVec PVec2x) Prediction {
 	return m.predictSliceCore(rawVec[:], false)
 }
 
+// PredictFast2xBatch classifies vectors in input order with the same verdicts as
+// PredictFast2x. Pass an output slice with sufficient capacity to reuse it.
+func (m *Model) PredictFast2xBatch(vecs []PVec2x, out []Prediction) []Prediction {
+	if cap(out) < len(vecs) {
+		out = make([]Prediction, len(vecs))
+	} else {
+		out = out[:len(vecs)]
+	}
+	if len(vecs) == 0 {
+		return out
+	}
+	if m.canFuseFastVerdicts() {
+		m.predictBatchViaC(vecs, out, nil, nil)
+	} else {
+		for i := range vecs {
+			out[i] = m.PredictFast2x(vecs[i])
+		}
+	}
+	return out
+}
+
+func (m *Model) canFuseFastVerdicts() bool {
+	return hasCFastNN && m != nil && m.cFast != nil && len(m.Classes) > 1 && len(m.Classes) <= 64 && len(m.Allowlist) == 0
+}
+
 // PredictFast4x judges a 256d PVec4x with zero heap allocations (CWE + confidence direct verdict).
 func (m *Model) PredictFast4x(rawVec PVec4x) Prediction {
 	return m.predictSliceCore(rawVec[:], false)
@@ -1371,8 +1430,20 @@ func (m *Model) predictSliceCore(rawIn []float32, withExplain bool) Prediction {
 	return m.predictSliceCoreMode(rawIn, withExplain, true)
 }
 
-func (m *Model) predictFastViaC(rawIn []float32, D int) Prediction {
-	v := m.cFast.runCFusedFastVerdict(rawIn, D)
+// Preserve the original safeguard for legacy models. A lexical model only
+// falls back for document-like inputs when its positive lexical evidence is
+// weak. The permitted attack mass decreases smoothly with primitive strength.
+func (m *Model) preferBenign(logitFusion, doc bool, prim, anomaly float32, noEncoding bool, mass float64, lexicalAttack float32) bool {
+	if logitFusion {
+		return m.dampLexical && doc && prim < 0.12 && lexicalAttack < 0.5 &&
+			mass < 0.55+0.20*(1-float64(prim)/0.12)
+	}
+	return (doc && (mass < 0.55 || (prim < 0.15 && mass < 0.75))) ||
+		(prim < 0.08 && anomaly < 0.35 && noEncoding && mass < 0.78) ||
+		(prim < 0.12 && anomaly < 0.45 && mass < 0.52)
+}
+
+func (m *Model) finishFastVerdict(rawIn []float32, D int, v cFastVerdict, vectorOnly bool) Prediction {
 	numC := len(m.Classes)
 	evalLen := minInt(len(rawIn), D)
 	raw := rawIn[:evalLen]
@@ -1430,9 +1501,7 @@ func (m *Model) predictFastViaC(rawIn []float32, D int) Prediction {
 	fellBackToBenign := false
 	if m.Space == SpacePayload && m.Classes[winIdx].Meta.IsAttack && m.Classes[winIdx].TrainedMLP {
 		noEnc := DimNestedEncodeDepth >= evalLen || raw[DimNestedEncodeDepth] < 0.35
-		if (hasDocOrCodeSupp && (atkMass < 0.55 || (maxPrim < 0.15 && atkMass < 0.75))) ||
-			(maxPrim < 0.08 && structAnom < 0.35 && noEnc && atkMass < 0.78) ||
-			(maxPrim < 0.12 && structAnom < 0.45 && atkMass < 0.52) {
+		if m.preferBenign(m.logitFusion && !(vectorOnly && m.vectorCal != nil && m.vectorCal.Arithmetic), hasDocOrCodeSupp, maxPrim, structAnom, noEnc, atkMass, v.lexicalAttack) {
 			if v.bestBenignIdx >= 0 {
 				winIdx = v.bestBenignIdx
 				winSim = v.bestBenignSim
@@ -1523,14 +1592,49 @@ func (m *Model) predictFastViaC(rawIn []float32, D int) Prediction {
 }
 
 func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bool) Prediction {
+	return m.predictWithPayload(rawIn, nil, withExplain, allowCFast)
+}
+
+// PredictPayload2x uses the optional lexical head when original bytes are available.
+func (m *Model) PredictPayload2x(raw []byte) Prediction {
+	v := EmbedPayload2x(raw)
+	return m.predictWithPayload(v[:], raw, true, true)
+}
+
+// PredictPayloadFast2x applies the same lexical residual without building an explanation.
+func (m *Model) PredictPayloadFast2x(raw []byte) Prediction {
+	v := EmbedPayload2x(raw)
+	return m.predictWithPayload(v[:], raw, false, true)
+}
+
+func (m *Model) predictWithPayload(rawIn []float32, payload []byte, withExplain, allowCFast bool) Prediction {
+	return m.predictPosterior(rawIn, payload, withExplain, allowCFast, nil)
+}
+
+// During residual fitting the caller needs the unmodified posterior before any
+// policy veto, abstention, or label selection.
+func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, allowCFast bool, posterior []float64) Prediction {
 	if m == nil || len(m.Classes) == 0 || len(rawIn) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}
 	D := m.effectiveDim()
 	numC := len(m.Classes)
-	if !withExplain && allowCFast && hasCFastNN && m.cFast != nil && numC > 1 && numC <= 64 && len(m.Allowlist) == 0 {
-		return m.predictFastViaC(rawIn, D)
+	_, builtinLexical := m.lexical.(*quantizedLexical)
+	if posterior == nil && !withExplain && allowCFast && m.canFuseFastVerdicts() && (len(payload) == 0 || m.lexical == nil || builtinLexical) {
+		return m.finishFastVerdict(rawIn, D, m.cFast.runCFusedFastVerdict(rawIn, D, payload), len(payload) == 0)
 	}
+	vectorOnly := len(payload) == 0
+	useLogitFusion := m.logitFusion
+	mlpTemp := m.MLPTemp
+	var vecBias []float32
+	if vectorOnly && m.vectorCal != nil {
+		mlpTemp = m.vectorCal.Temp
+		vecBias = m.vectorCal.Bias
+		if m.vectorCal.Arithmetic {
+			useLogitFusion = false
+		}
+	}
+	var lexicalAttack float32
 	var sRaw [DimPVec4x]float32
 	raw := sRaw[:D]
 	if len(rawIn) >= D {
@@ -1576,31 +1680,36 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 	// Single-CGO-call C99 -O3 fused fast path (0 heap allocations!)
 	if allowCFast && hasCFastNN && m.cFast != nil && numC <= 64 {
 		var sBest32 [64]int32
-		var sPProb32 [64]float32
-		var sMProb32 [64]float32
 		mlpOut := 0
 		if hasV3 {
 			mlpOut = minInt(m.DeepV3.OutClasses, numC)
 		} else if hasV2 {
 			mlpOut = minInt(m.MLP.OutClasses, numC)
 		}
-		var mSlice []float32
-		if mlpOut > 0 {
-			mSlice = sMProb32[:mlpOut]
-		}
+		logarithmic := useLogitFusion && hasV3
 		maxSim, maxProtoClass, metricMaxSim, _ = m.cFast.runCFusedInfer(
-			raw, protoSim, sBest32[:numC], sPProb32[:numC], mSlice,
+			raw, protoSim, sBest32[:numC], protoProb, finalScore[:mlpOut], vectorOnly, logarithmic,
 		)
-		for c := 0; c < numC; c++ {
+		for c := range bestProtoIdx {
 			bestProtoIdx[c] = int(sBest32[c])
-			protoProb[c] = float64(sPProb32[c])
 		}
-		if mlpOut > 0 {
+		if logarithmic {
+			lexicalAttack = m.fuseLogProbabilities(raw, payload, maxSim, protoProb, finalScore, mlpOut)
+			if maxProtoClass >= 0 && maxProtoClass < numC && !(maxProtoClass < mlpOut && m.Classes[maxProtoClass].TrainedMLP) && protoSim[maxProtoClass] >= 0.78 {
+				if inc := float64(protoSim[maxProtoClass]); inc > finalScore[maxProtoClass] {
+					tot := 1.0 + (inc - finalScore[maxProtoClass])
+					finalScore[maxProtoClass] = inc
+					for c := 0; c < numC; c++ {
+						finalScore[c] /= tot
+					}
+				}
+			}
+		} else if mlpOut > 0 {
 			protoW := 1.0 - neuralWeight
 			var total float64
 			for c := 0; c < numC; c++ {
 				if c < mlpOut && m.Classes[c].TrainedMLP {
-					finalScore[c] = neuralWeight*float64(sMProb32[c]) + protoW*protoProb[c]
+					finalScore[c] = neuralWeight*finalScore[c] + protoW*protoProb[c]
 				} else {
 					inc := protoProb[c]
 					if c == maxProtoClass && protoSim[c] >= 0.78 {
@@ -1660,57 +1769,44 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 
 		if m.fastReady && m.totalProtos > 0 && activeMask > 0 && activeMask < 16 && len(m.protoInvNorm[activeMask]) == m.totalProtos {
 			totalP := m.totalProtos
-			var sDots [1024]float32
-			var dots []float32
-			if totalP <= len(sDots) {
-				dots = sDots[:totalP]
-			} else {
-				dots = make([]float32, totalP)
-			}
 			if da >= 1e-12 {
-				for b := 0; b < numBlocks && b < 4; b++ {
-					if !activeBlock[b] {
-						continue
-					}
-					base := b * 64
-					for d := base; d < base+64; d++ {
-						wq := sWQ[d]
-						if wq == 0 {
+				var scratch [1024]float32
+				invDA := float32(1 / math.Sqrt(da))
+				norms := m.protoInvNorm[activeMask]
+				for c := range protoSim {
+					protoSim[c] = -1
+				}
+				for start := 0; start < totalP; start += len(scratch) {
+					end := min(start+len(scratch), totalP)
+					dots := scratch[:end-start]
+					clear(dots)
+					for d, w := range sWQ[:D] {
+						if w == 0 {
 							continue
 						}
-						col := m.protoColT[d*totalP : (d+1)*totalP]
-						p := 0
-						for ; p+3 < totalP; p += 4 {
-							dots[p] += wq * col[p]
-							dots[p+1] += wq * col[p+1]
-							dots[p+2] += wq * col[p+2]
-							dots[p+3] += wq * col[p+3]
+						col := m.protoColT[d*totalP+start : d*totalP+end]
+						for p, v := range col {
+							dots[p] += w * v
 						}
-						for ; p < totalP; p++ {
-							dots[p] += wq * col[p]
+					}
+					for c := range protoSim {
+						base := m.classProtoOff[c]
+						for p := max(start, base); p < min(end, m.classProtoOff[c+1]); p++ {
+							sim := dots[p-start] * invDA * norms[p]
+							if sim > protoSim[c] {
+								protoSim[c] = sim
+								bestProtoIdx[c] = p - base
+							}
 						}
 					}
 				}
-				invDA := float32(1.0 / math.Sqrt(da))
-				invNorms := m.protoInvNorm[activeMask]
-				for c := 0; c < numC; c++ {
-					pStart, pEnd := m.classProtoOff[c], m.classProtoOff[c+1]
-					best := float32(-1.0)
-					bIdx := 0
-					for pFlat := pStart; pFlat < pEnd; pFlat++ {
-						sim := dots[pFlat] * invDA * invNorms[pFlat]
-						if sim > best {
-							best = sim
-							bIdx = pFlat - pStart
-						}
-					}
-					protoSim[c] = best
-					bestProtoIdx[c] = bIdx
-					if best > maxSim {
-						maxSim = best
+				for c, sim := range protoSim {
+					if sim > maxSim {
+						maxSim = sim
 						maxProtoClass = c
 					}
 				}
+
 			} else {
 				for c := 0; c < numC; c++ {
 					protoSim[c] = 0
@@ -1812,9 +1908,18 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 				}
 				m.TreeV3.addLogitsPureGo(x, usableV3D, logits)
 			}
+			if vecBias != nil {
+				for c := 0; c < minInt(mlpOut, len(vecBias)); c++ {
+					var oldB float32
+					if m.TreeV3 != nil && c < len(m.TreeV3.ClassBias) {
+						oldB = m.TreeV3.ClassBias[c]
+					}
+					logits[c] += float64(vecBias[c] - oldB)
+				}
+			}
 			invMTemp := 1.0
-			if m.MLPTemp > 0.05 {
-				invMTemp = 1.0 / float64(m.MLPTemp)
+			if mlpTemp > 0.05 {
+				invMTemp = 1.0 / float64(mlpTemp)
 			}
 			maxLogit := -1e30
 			for c := 0; c < mlpOut; c++ {
@@ -1832,23 +1937,37 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 			for c := 0; c < mlpOut; c++ {
 				mlpProb[c] /= sumExp
 			}
-			protoW := 1.0 - neuralWeight
-			var total float64
-			for c := 0; c < numC; c++ {
-				if c < mlpOut && m.Classes[c].TrainedMLP {
-					finalScore[c] = neuralWeight*mlpProb[c] + protoW*protoProb[c]
-				} else {
-					inc := protoProb[c]
-					if c == maxProtoClass && protoSim[c] >= 0.78 {
-						inc = math.Max(inc, float64(protoSim[c]))
+			if useLogitFusion {
+				copy(finalScore, mlpProb)
+				lexicalAttack = m.fuseLogits(raw, payload, maxSim, protoProb, finalScore, mlpOut)
+				if maxProtoClass >= 0 && maxProtoClass < numC && !(maxProtoClass < mlpOut && m.Classes[maxProtoClass].TrainedMLP) && protoSim[maxProtoClass] >= 0.78 {
+					if inc := float64(protoSim[maxProtoClass]); inc > finalScore[maxProtoClass] {
+						tot := 1.0 + (inc - finalScore[maxProtoClass])
+						finalScore[maxProtoClass] = inc
+						for c := 0; c < numC; c++ {
+							finalScore[c] /= tot
+						}
 					}
-					finalScore[c] = inc
 				}
-				total += finalScore[c]
-			}
-			if total > 0 {
+			} else {
+				protoW := 1.0 - neuralWeight
+				var total float64
 				for c := 0; c < numC; c++ {
-					finalScore[c] /= total
+					if c < mlpOut && m.Classes[c].TrainedMLP {
+						finalScore[c] = neuralWeight*mlpProb[c] + protoW*protoProb[c]
+					} else {
+						inc := protoProb[c]
+						if c == maxProtoClass && protoSim[c] >= 0.78 {
+							inc = math.Max(inc, float64(protoSim[c]))
+						}
+						finalScore[c] = inc
+					}
+					total += finalScore[c]
+				}
+				if total > 0 {
+					for c := 0; c < numC; c++ {
+						finalScore[c] /= total
+					}
 				}
 			}
 		} else if hasV2 {
@@ -1991,6 +2110,10 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 		}
 	}
 
+	if posterior != nil {
+		copy(posterior, finalScore)
+		return Prediction{ProtoSimilarity: maxSim}
+	}
 	var atkMass float64
 	for c := 0; c < numC; c++ {
 		order[c] = c
@@ -2113,9 +2236,7 @@ func (m *Model) predictSliceCoreMode(rawIn []float32, withExplain, allowCFast bo
 	fellBackToBenign := false
 	if m.Space == SpacePayload && numC > 1 && m.Classes[winIdx].Meta.IsAttack && m.Classes[winIdx].TrainedMLP {
 		noEnc := DimNestedEncodeDepth >= len(raw) || raw[DimNestedEncodeDepth] < 0.35
-		if (hasDocOrCodeSupp && (atkMass < 0.55 || (maxPrim < 0.15 && atkMass < 0.75))) ||
-			(maxPrim < 0.08 && structAnom < 0.35 && noEnc && atkMass < 0.78) ||
-			(maxPrim < 0.12 && structAnom < 0.45 && atkMass < 0.52) {
+		if m.preferBenign(useLogitFusion, hasDocOrCodeSupp, maxPrim, structAnom, noEnc, atkMass, lexicalAttack) {
 			for _, idx := range order[1:] {
 				if !m.Classes[idx].Meta.IsAttack {
 					winIdx = idx
@@ -2887,7 +3008,129 @@ func (m *Model) SaveJSON(path string) error {
 	return os.WriteFile(path, b, 0644)
 }
 
+func (c *neuralCalibration) clone() *neuralCalibration {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.Bias = append([]float32(nil), c.Bias...)
+	return &cp
+}
+
+type neuralCalibration struct {
+	Arithmetic bool      `json:"frozen_arithmetic,omitempty"`
+	Temp       float32   `json:"temp"`
+	Bias       []float32 `json:"bias"`
+}
+
+type modelExtensionHeader struct {
+	VectorCal       *neuralCalibration `json:"vector_calibration,omitempty"`
+	PrefixVectorCal *neuralCalibration `json:"downgrade64_vector_calibration,omitempty"`
+	DowngradeTemp   float32            `json:"downgrade64_mlp_temp,omitempty"`
+	DowngradeBias   []float32          `json:"downgrade64_class_bias,omitempty"`
+	DampLexical     bool               `json:"suppressor_gated_lexical,omitempty"`
+	PrefixTemp      float32            `json:"prefix64_temperature,omitempty"`
+	PrefixBias      []float32          `json:"prefix64_bias,omitempty"`
+	LogitFusion     bool               `json:"logit_fusion,omitempty"`
+	LexicalClasses  int                `json:"lexical_classes,omitempty"`
+	LexicalScale    float32            `json:"lexical_scale,omitempty"`
+}
+
+func (m *Model) extensionHeader() (modelExtensionHeader, *quantizedLexical, error) {
+	h := modelExtensionHeader{VectorCal: m.vectorCal, PrefixVectorCal: m.prefixVectorCal, DampLexical: m.dampLexical, PrefixTemp: m.prefixTemp, PrefixBias: m.prefixBias, LogitFusion: m.logitFusion}
+	if m.dampLexical {
+		h.DowngradeTemp, h.DowngradeBias = h.PrefixTemp, h.PrefixBias
+		h.PrefixTemp, h.PrefixBias = 0, nil
+	}
+	if m.lexical == nil {
+		return h, nil, nil
+	}
+	lex, ok := m.lexical.(*quantizedLexical)
+	if !ok {
+		return h, nil, errors.New("secvec: custom lexical projector has no serialized representation")
+	}
+	h.LexicalClasses, h.LexicalScale = lex.classes, lex.scale
+	return h, lex, nil
+}
+
+func (m *Model) applyExtensionHeader(hdr modelExtensionHeader, ver uint16) error {
+	if hdr.DampLexical && !hdr.LogitFusion {
+		return errInvalidModelFile
+	}
+	if hdr.DowngradeTemp != 0 || len(hdr.DowngradeBias) > 0 {
+		if hdr.PrefixTemp != 0 || len(hdr.PrefixBias) > 0 {
+			return errInvalidModelFile
+		}
+		hdr.PrefixTemp, hdr.PrefixBias = hdr.DowngradeTemp, hdr.DowngradeBias
+	}
+	if hdr.PrefixTemp != 0 || len(hdr.PrefixBias) != 0 {
+		if !hdr.LogitFusion || m.DeepV3 == nil || !finiteFloat32(hdr.PrefixTemp) || hdr.PrefixTemp <= 0 || len(hdr.PrefixBias) != m.DeepV3.OutClasses || !finiteFloat32Slice(hdr.PrefixBias) {
+			return errInvalidModelFile
+		}
+	}
+	for _, cal := range []*neuralCalibration{hdr.VectorCal, hdr.PrefixVectorCal} {
+		if cal != nil && (!hdr.LogitFusion || m.DeepV3 == nil || !finiteFloat32(cal.Temp) || cal.Temp <= 0 || len(cal.Bias) != m.DeepV3.OutClasses || !finiteFloat32Slice(cal.Bias)) {
+			return errInvalidModelFile
+		}
+	}
+	m.vectorCal, m.prefixVectorCal = hdr.VectorCal, hdr.PrefixVectorCal
+	m.prefixTemp, m.prefixBias = hdr.PrefixTemp, hdr.PrefixBias
+	m.logitFusion = hdr.LogitFusion
+	m.dampLexical = hdr.DampLexical
+	m.lexical = nil
+	if m.logitFusion && (ver != modelFormatVersionV3 || m.DeepV3 == nil || m.DeepV3.OutClasses > 64 || m.Space != SpacePayload) {
+		return errInvalidModelFile
+	}
+	if hdr.LexicalClasses != 0 {
+		n := hdr.LexicalClasses
+		if !m.logitFusion || n < 1 || n > 64 || n > len(m.Classes) || !finiteFloat32(hdr.LexicalScale) || hdr.LexicalScale <= 0 {
+			return errInvalidModelFile
+		}
+	}
+	return nil
+}
+
+// modelJSONFields exposes the original JSON fields without invoking the codec recursively.
+type modelJSONFields Model
+type extendedModelJSON struct {
+	*modelJSONFields
+	modelExtensionHeader
+	LexicalWeights []int8 `json:"lexical_weights,omitempty"`
+}
+
+func (m Model) MarshalJSON() ([]byte, error) {
+	hdr, lex, err := m.extensionHeader()
+	if err != nil {
+		return nil, err
+	}
+	w := extendedModelJSON{modelJSONFields: (*modelJSONFields)(&m), modelExtensionHeader: hdr}
+	if lex != nil {
+		w.LexicalWeights = lex.weights
+	}
+	return json.Marshal(w)
+}
+
+func (m *Model) UnmarshalJSON(data []byte) error {
+	var tmp Model
+	w := extendedModelJSON{modelJSONFields: (*modelJSONFields)(&tmp)}
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	if err := tmp.applyExtensionHeader(w.modelExtensionHeader, modelFormatVersionV3); err != nil {
+		return err
+	}
+	if len(w.LexicalWeights) != w.LexicalClasses*lexicalBuckets {
+		return errInvalidModelFile
+	}
+	if w.LexicalClasses != 0 {
+		tmp.lexical = &quantizedLexical{classes: w.LexicalClasses, scale: w.LexicalScale, weights: w.LexicalWeights}
+	}
+	*m = tmp
+	return nil
+}
+
 type modelHeaderJSON struct {
+	modelExtensionHeader
 	Version         string          `json:"version"`
 	Space           SpaceKind       `json:"space"`
 	InputDim        int             `json:"input_dim"`
@@ -2945,6 +3188,11 @@ func writeModelPayload(w io.Writer, m *Model, ver uint16) error {
 		MLPTemp:   m.MLPTemp,
 		Classes:   make([]classWire, len(m.Classes)),
 	}
+	ext, lex, err := m.extensionHeader()
+	if err != nil {
+		return err
+	}
+	hdr.modelExtensionHeader = ext
 	if m.MLP != nil && len(m.MLP.W1) > 0 {
 		hdr.HasMLP = true
 		hdr.HiddenDim = m.MLP.HiddenDim
@@ -3138,6 +3386,9 @@ func writeModelPayload(w io.Writer, m *Model, ver uint16) error {
 			}
 		}
 	}
+	if lex != nil {
+		return binary.Write(w, binary.LittleEndian, lex.weights)
+	}
 	return nil
 }
 
@@ -3190,7 +3441,7 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 			return errInvalidModelFile
 		}
 		totalProtos += cw.NumProtos
-		if totalProtos > 16384 {
+		if totalProtos > 32768 {
 			return errInvalidModelFile
 		}
 		ce := ClassEntry{
@@ -3375,6 +3626,16 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 		}
 	} else {
 		m.Allowlist = nil
+	}
+	if err := m.applyExtensionHeader(hdr.modelExtensionHeader, ver); err != nil {
+		return err
+	}
+	if hdr.LexicalClasses != 0 {
+		lex := &quantizedLexical{classes: hdr.LexicalClasses, scale: hdr.LexicalScale, weights: make([]int8, hdr.LexicalClasses*lexicalBuckets)}
+		if err := binary.Read(r, binary.LittleEndian, lex.weights); err != nil {
+			return err
+		}
+		m.lexical = lex
 	}
 	return validateDecodedModel(m)
 }
