@@ -138,8 +138,17 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	}
 	hit, high, trees := f.request.test(r.Vector[:], &f.highRequest)
 	out.RequestTrees = trees
+	separate := screen && profile != nil && profile.separatePolicy
+	if separate {
+		if !out.Incomplete {
+			out.PolicyViolation = c.policy()
+		}
+		// Strip contract-only cues before disposition, confirmation and
+		// review. A partial capture cannot prove a contract violation.
+		c.flags &^= httpProfileFlags
+	}
 	out.BaseAlert, out.Review = c.disposition(hit, out.Incomplete)
-	if !out.Incomplete {
+	if !separate && !out.Incomplete {
 		out.PolicyViolation = c.policy()
 	}
 	out.Signals, out.Alert, out.Evidence = c.flags, out.BaseAlert, c.evidence
@@ -153,7 +162,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		out.Alert, out.Review = true, false
 		return out, nil
 	}
-	if out.PolicyViolation != 0 {
+	if !separate && out.PolicyViolation != 0 {
 		out.Attribution.Source = HTTPAlertPolicy
 		out.Alert, out.Review = true, false
 		return out, nil

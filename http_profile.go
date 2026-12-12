@@ -16,6 +16,7 @@ type HTTPProfile struct {
 	routes             map[string]*httpRouteProfile
 	fields, minSamples int
 	closed             bool
+	separatePolicy     bool
 }
 
 type httpRouteProfile struct {
@@ -164,8 +165,27 @@ func (p *HTTPProfile) ClosedService() (*HTTPProfile, error) {
 	}
 	frozen := *p
 	frozen.closed = true
+	frozen.separatePolicy = false
 	return &frozen, nil
 }
+
+// AuditClosedService applies the same contract checks as ClosedService,
+// without letting policy short-circuit attack detection. In ScreenInto and
+// DetectInto, Alert, Review and Signals then describe the independent
+// attack decision. PolicyViolation reports contract violations separately
+// on complete requests. Callers that also enforce the contract must check
+// both outputs. The original profile remains unchanged.
+func (p *HTTPProfile) AuditClosedService() (*HTTPProfile, error) {
+	frozen, err := p.ClosedService()
+	if err != nil {
+		return nil, err
+	}
+	frozen.separatePolicy = true
+	return frozen, nil
+}
+
+const httpProfileFlags = HTTPUnknownRoute | HTTPUnknownField | HTTPUnexpectedType |
+	HTTPUnexpectedLength | HTTPUnexpectedSymbols | HTTPUnexpectedFieldCount
 
 func (c *httpContextState) policy() HTTPContextFlags {
 	if !c.screen || c.profile == nil || !c.profile.closed {
@@ -174,7 +194,7 @@ func (c *httpContextState) policy() HTTPContextFlags {
 	if r := c.route; r != nil && (c.fields < r.minFields || c.fields > r.maxFields) {
 		c.flags |= HTTPUnexpectedFieldCount
 	}
-	return c.flags & (HTTPUnknownRoute | HTTPUnknownField | HTTPUnexpectedType | HTTPUnexpectedLength | HTTPUnexpectedSymbols | HTTPUnexpectedFieldCount)
+	return c.flags & httpProfileFlags
 }
 
 // Retain only punctuation and control bytes, never the actual text alphabet.
