@@ -43,11 +43,16 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 	}, nil
 }
 
-// HTTPFilterResult preserves the InspectInto decision in BaseAlert.
+// HTTPFilterResult records the request-level decision in BaseAlert.
+// FilterInto matches InspectInto. ScreenInto uses extended decoder coverage.
 // Alert and Review are mutually exclusive. Review requires a separate
-// disposition, including all prior alerts lacking local confirmation.
+// disposition. Resolution records a contextual pass in ScreenInto.
 // Regions borrows workspace and input storage until the next call.
 type HTTPFilterResult struct {
+	Resolution HTTPResolution
+	// PolicyViolation identifies closed-service deviations separately
+	// from a positive attack classification. It is zero without opt-in.
+	PolicyViolation                        HTTPContextFlags
 	Regions                                HTTPRegionReport
 	Signals                                HTTPContextFlags
 	BaseAlert, Alert, Review, Incomplete   bool
@@ -58,11 +63,21 @@ type HTTPFilterResult struct {
 // A value can only corroborate evidence from its own slot. A new alert
 // requires both structural evidence and a positive value decision.
 func (f *HTTPFilter) FilterInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPFilterResult, error) {
+	return f.filter(raw, cfg, profile, w, false)
+}
+
+// ScreenInto evaluates the same forests with a larger per-field decode
+// budget and contextual resolution of ambiguous alerts.
+func (f *HTTPFilter) ScreenInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPFilterResult, error) {
+	return f.filter(raw, cfg, profile, w, true)
+}
+
+func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, screen bool) (HTTPFilterResult, error) {
 	if f == nil || f.request.forest == nil || w == nil {
 		return HTTPFilterResult{}, errors.New("secvec: initialized HTTP filter and workspace required")
 	}
 	c := &w.context
-	c.active, c.profile = true, profile
+	c.active, c.profile, c.screen = true, profile, screen
 	w.values.active, w.values.filtering = true, true
 	defer func() {
 		c.reset()
@@ -76,17 +91,37 @@ func (f *HTTPFilter) FilterInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPPr
 	hit, high, trees := f.request.test(r.Vector[:], &f.highRequest)
 	out.RequestTrees = trees
 	out.BaseAlert, out.Review = c.disposition(hit, out.Incomplete)
+	if !out.Incomplete {
+		out.PolicyViolation = c.policy()
+	}
 	out.Signals, out.Alert = c.flags, out.BaseAlert
+	if out.PolicyViolation != 0 {
+		out.Alert, out.Review = true, false
+		return out, nil
+	}
 
-	// Preserve incomplete coverage, proxy reports and hard protocol decisions.
-	// The profile itself can only send a negative to review.
-	if out.Incomplete || c.flags&(HTTPEncodedNUL|HTTPEncodedPath|HTTPProxyReport) != 0 {
+	if c.flags&HTTPRepeatedInvalidEncoding != 0 {
+		out.Alert, out.Review = true, false
+		return out, nil
+	}
+	if c.flags&HTTPProxyReport != 0 {
+		if screen && !c.conflict && !out.Incomplete {
+			out.Review, out.Resolution = false, HTTPResolvedProxy
+		}
+		return out, nil
+	}
+	if c.flags&(HTTPEncodedNUL|HTTPEncodedPath) != 0 || out.Incomplete && (!screen || !out.BaseAlert) {
 		return out, nil
 	}
 	if out.Alert && (c.flags != 0 || r.Vector[117] > 0 || r.Regions.MaxDeselected >= minHTTPValueRank) {
 		return out, nil
 	}
-	candidate := false
+	// The request model can combine unrelated weak activations
+	// across a large field population. Resolve each candidate separately.
+	many := screen && !high && r.Regions.Stats.InputFields >= 64
+	candidate, uncertain := false, false
+	var resolved HTTPResolution
+	nresolved := 0
 	for i, rank := range w.top.Finish() {
 		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
 		if risk < minHTTPValueRisk {
@@ -99,12 +134,27 @@ func (f *HTTPFilter) FilterInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPPr
 				continue
 			}
 			candidate = true
+			if screen && slot.resolution != 0 {
+				resolved |= slot.resolution
+				nresolved++
+			}
 			keep, test := f.confirmation(slot, high)
+			if screen && slot.passive && c.page {
+				keep, test = false, &f.high
+			}
 			if keep {
+				if many && slot.ambiguous() {
+					uncertain = true
+					continue
+				}
 				return out, nil
 			}
 			check = test
 		} else {
+			if screen && slot.sqlEvidence {
+				out.Alert, out.Review = true, false
+				return out, nil
+			}
 			check = f.recovery(&slot.vector)
 		}
 		if check == nil {
@@ -114,13 +164,25 @@ func (f *HTTPFilter) FilterInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPPr
 		out.ScoredValues++
 		out.ValueTrees += n
 		if ok {
+			if many && slot.ambiguous() {
+				uncertain = true
+				continue
+			}
 			out.Alert, out.Review = true, false
 			return out, nil
 		}
 	}
 	// An unattributed request alert cannot be vetoed by a benign sibling.
-	if out.BaseAlert && candidate {
+	if uncertain {
 		out.Alert, out.Review = false, true
+	} else if out.BaseAlert && candidate {
+		out.Alert, out.Review = false, true
+		// The count covers all N including evicted candidates. A page
+		// title also requires an independent HTTP referrer.
+		if screen && !out.Incomplete && !c.conflict && resolved != 0 && nresolved == c.cues &&
+			(resolved&HTTPResolvedTitle == 0 || c.page) {
+			out.Review, out.Resolution = false, resolved
+		}
 	}
 	return out, nil
 }

@@ -205,8 +205,8 @@ fits six prefix widths, calibrates each on a separate split and supports
 ### Experimental HTTP region selection
 
 The `minirehs_regions` build tag enables `SelectHTTPRegionsInto`. It requires
-the sibling `minirehs` checkout with `ragel.RegionScanner` and
-`ragel.SyntaxWindow` (commit `2451520`).
+the sibling `minirehs` checkout with `ragel.RegionScanner`, `ragel.SyntaxWindow`
+and the normalized encoding counters (commit `abd9eb1`).
 The default build still uses the version in `go.mod`. From the secvec root,
 initialize a local Go workspace once and test both packages.
 
@@ -410,6 +410,53 @@ fmt.Println(result.BaseAlert, result.Alert, result.Review, result.Incomplete)
 GOWORK="$PWD/.cache/regions/go.work" go run -tags minirehs_regions ./cmd/secvec-http-value < fields.jsonl > values.bin
 python3 cmd/secvec-http-value/fit.py values.bin output --ablate
 ```
+
+### Screening HTTP traffic
+
+Use `ScreenInto` to distinguish direct alerts, unresolved requests and
+contextual passes. It shares the two forests with `FilterInto`. Existing
+callers keep their previous coverage budgets and decisions.
+
+```go
+cfg, err := secvec.DefaultHTTPScreenConfig()
+if err != nil {
+    return err
+}
+result, err := filter.ScreenInto(request, cfg, nil, &w)
+if err != nil {
+    return err
+}
+switch {
+case result.PolicyViolation != 0:
+    // Apply the service's schema policy. The request can also have attack evidence.
+case result.Alert:
+    // Handle an attack alert.
+case result.Review:
+    // Inspect further, including incomplete negatives.
+case result.Resolution != 0:
+    // Contextual pass. Count or sample by reason for drift monitoring.
+}
+```
+
+* Each worker owns one workspace. The preset admits up to 4096 fields and
+  128 KiB of payload per request. It retains the same adaptive 2–32 fields.
+  The per-field decoder can grow to 128 KiB. Raw protocol framing, decoded
+  tracks and bounded token inspection are separate from the single payload
+  submission per field. Selected values are never submitted again.
+* A complete browser proxy report, a metadata link, an inert link, a
+  numeric preference array or a page title can explain an unconfirmed
+  model signal. Coverage gaps prevent a contextual pass. Weak matches
+  across many fields may still require review. Monitor both the alert and
+  review queues on local traffic before enforcing any action.
+* The default profile remains advisory. For a single service with a stable,
+  exhaustive contract, call `closed, err := profile.ClosedService()` after
+  freezing the profile, check the error and pass `closed` in place of
+  `nil`. A completed request violating the learned route, field count,
+  field name, type, length or punctuation constraints raises a policy
+  alert. A policy violation alone does not establish malicious intent.
+  Check the profile against separate trusted traffic after every API
+  change. Route templates and field summaries cannot express arbitrary
+  business rules or authorization decisions.
 
 ### Extending, Clustering & Reproducing
 

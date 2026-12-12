@@ -147,7 +147,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.peak = [5]float32{}
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
-	w.budget = httpRegionBudget{maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes}
+	w.budget = httpRegionBudget{checkReport: w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes}
 	b := &w.frame.batch
 	b.regions, b.views = &w.budget, &w.views
 	defer w.releaseInput()
@@ -219,12 +219,19 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 
 const httpRegionDecodeLimit = 8192
 
+func (w *HTTPRegionWorkspace) decodeLimit() int {
+	if w.context.screen {
+		return 128 << 10
+	}
+	return httpRegionDecodeLimit
+}
+
 func (w *HTTPRegionWorkspace) scan() error {
 	b := &w.frame.batch
 	e := w.engine
 	opts := ragel.StreamOptions{
 		EnableSyntaxWindow: w.collectWindows,
-		EnableInlineDecode: true, MaxDecodeBytes: httpRegionDecodeLimit, EnableBase64Peek: true,
+		EnableInlineDecode: true, MaxDecodeBytes: w.decodeLimit(), EnableBase64Peek: true,
 		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true,
 		EnableSketch12: true, SkipLegacyMaterialize: true,
 		SkipSubMachines: (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog),
@@ -265,12 +272,13 @@ func (w *HTTPRegionWorkspace) scan() error {
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	meta := &w.views.fields[i]
 	meta.capture(sc)
-	if len(raw) > httpRegionDecodeLimit {
+	if len(raw) > w.decodeLimit() {
 		// The raw track still saw every byte. Decoded tracks are partial.
 		meta.truncated = true
 		w.frame.batch.stats.Incomplete = true
 	}
 	w.embed.sc = sc
+	w.embed.gateDocumentLexers = w.context.screen
 	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 	var summary segmentSummary
 	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)

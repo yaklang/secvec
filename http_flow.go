@@ -78,6 +78,7 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 }
 
 type httpRegionBudget struct {
+	checkReport, reportFramed bool
 	maxFields, maxBytes, used int
 	block                     [40]float32
 }
@@ -1666,6 +1667,12 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	}
 	var pendingKey []byte
 	var incomplete bool
+	// A possible network report must have one nonempty entries array.
+	// Validate delimiters as the normal leaf scanner advances. This
+	// stricter check never changes extraction for other consumers.
+	report := pb.regions != nil && pb.regions.checkReport && len(b) <= 16<<10
+	var entries bool
+	var last byte
 	depth := 0
 	n := len(b)
 	var lastKeyBytes []byte
@@ -1688,6 +1695,23 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		c := b[i]
 		switch c {
 		case '{', '[':
+			if report {
+				switch depth {
+				case 0:
+					report = last == 0 && c == '{'
+				case 1:
+					report = !entries && c == '[' && last == ':' && string(pendingKey) == "entries"
+					entries = true
+				case 2:
+					report = c == '{' && (last == '[' || last == ',')
+				case 3:
+					report = c == '{' && last == ':' && string(pendingKey) == "failure_data"
+					pb.current.enclosing = pb.current.scope
+				default:
+					report = false
+				}
+				last = c
+			}
 			if depth < len(stack) {
 				scope := &stack[depth]
 				*scope = jsonScope{delimiter: c, offset: i}
@@ -1708,6 +1732,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			expectVal = (c == '[')
 			i++
 		case '}', ']':
+			if report {
+				report = last == 'v'
+			}
 			if depth > 0 {
 				depth--
 				if depth < len(stack) && ((stack[depth].delimiter == '{') != (c == '}')) {
@@ -1731,9 +1758,17 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			expectVal = false
 			i++
 		case ':':
+			if report {
+				report = last == 'k'
+				last = ':'
+			}
 			expectVal = true
 			i++
 		case ',':
+			if report {
+				report = depth > 0 && last == 'v'
+				last = ','
+			}
 			if pendingKey != nil {
 				incomplete = true
 			}
@@ -1749,6 +1784,16 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			j := i
 			for j < n && (b[j] == ' ' || b[j] == '\t' || b[j] == '\r' || b[j] == '\n') {
 				j++
+			}
+			if report {
+				pb.current.literal = false
+				if j < n && b[j] == ':' {
+					report = (last == '{' || last == ',') && len(strBytes) > 0 && depth != 2
+					last = 'k'
+				} else {
+					report = last == ':'
+					last = 'v'
+				}
 			}
 			if j < n && b[j] == ':' {
 				i = j
@@ -1810,6 +1855,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					i++
 				}
 				litBytes := b[start:i]
+				if report {
+					report = last == ':' && c != 'n'
+					pb.current.literal = true
+					last = 'v'
+				}
 				pendingKey = nil
 				if pb.views != nil && depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '[' {
 					pb.current.scope = start + 1
@@ -1825,9 +1875,15 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 				expectVal = false
 			} else {
+				if report && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+					report = false
+				}
 				i++
 			}
 		}
+	}
+	if report && entries {
+		pb.regions.reportFramed = true
 	}
 	if depth != 0 || incomplete || pendingKey != nil {
 		pb.stats.Incomplete = true

@@ -15,11 +15,13 @@ import (
 type HTTPProfile struct {
 	routes             map[string]*httpRouteProfile
 	fields, minSamples int
+	closed             bool
 }
 
 type httpRouteProfile struct {
-	samples int
-	fields  map[httpProfileKey]*httpProfileRange
+	samples              int
+	minFields, maxFields int
+	fields               map[httpProfileKey]*httpProfileRange
 }
 
 type httpProfileKey struct {
@@ -52,7 +54,7 @@ type HTTPProfileBuilder struct {
 }
 
 // NewHTTPProfileBuilder constructs a bounded offline trainer. Choose limits
-// and minimum support before training. Unseen routes are always review-only.
+// and minimum support before training. The default profile only requests review.
 func NewHTTPProfileBuilder(maxRoutes, maxFields, minSamples int) (*HTTPProfileBuilder, error) {
 	if maxRoutes <= 0 || maxFields <= 0 || minSamples <= 0 {
 		return nil, errors.New("secvec: positive HTTP profile limits and support required")
@@ -108,7 +110,10 @@ func (b *HTTPProfileBuilder) ObserveTrusted(raw []byte, cfg HTTPMultiConfig, w *
 	}
 	if r.samples == 0 {
 		p.routes[strings.Clone(b.endpoint)] = r
+		r.minFields = len(b.samples)
 	}
+	r.minFields = min(r.minFields, len(b.samples))
+	r.maxFields = max(r.maxFields, len(b.samples))
 	r.samples++
 	for i := range b.samples {
 		x := &b.samples[i]
@@ -143,6 +148,35 @@ func (b *HTTPProfileBuilder) Freeze() (*HTTPProfile, error) {
 	return p, nil
 }
 
+// ClosedService returns a copy for ScreenInto with schema enforcement
+// enabled. Use this only for a single service with an exhaustive, stable
+// contract. Unknown routes and fields, and deviations on well-supported
+// fields become policy alerts. This does not establish malicious intent.
+// InspectInto and FilterInto always keep the advisory behaviour.
+func (p *HTTPProfile) ClosedService() (*HTTPProfile, error) {
+	if p == nil || len(p.routes) == 0 {
+		return nil, errors.New("secvec: populated HTTP profile required")
+	}
+	for _, route := range p.routes {
+		if route.samples < p.minSamples {
+			return nil, errors.New("secvec: insufficient route support for enforcement")
+		}
+	}
+	frozen := *p
+	frozen.closed = true
+	return &frozen, nil
+}
+
+func (c *httpContextState) policy() HTTPContextFlags {
+	if !c.screen || c.profile == nil || !c.profile.closed {
+		return 0
+	}
+	if r := c.route; r != nil && (c.fields < r.minFields || c.fields > r.maxFields) {
+		c.flags |= HTTPUnexpectedFieldCount
+	}
+	return c.flags & (HTTPUnknownRoute | HTTPUnknownField | HTTPUnexpectedType | HTTPUnexpectedLength | HTTPUnexpectedSymbols | HTTPUnexpectedFieldCount)
+}
+
 // Retain only punctuation and control bytes, never the actual text alphabet.
 var profileSymbols = func() (a [2]uint64) {
 	for i := 0; i < 128; i++ {
@@ -155,6 +189,7 @@ var profileSymbols = func() (a [2]uint64) {
 }()
 
 func (c *httpContextState) shape(f httpParamRef, meta *httpFieldMeta, v *PVec2x, st *ragel.StreamStats) {
+	c.fields++
 	var expected *httpProfileRange
 	key := httpProfileKey{f.name, meta.parent, meta.container, f.loc == LocBody}
 	if c.builder == nil {
@@ -220,7 +255,8 @@ func (c *httpContextState) shape(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 		c.flags |= HTTPUnexpectedType
 	}
 	// Leave headroom for natural variation in lengths.
-	if x.length < expected.min-expected.min/4 || x.length > expected.max+expected.max/4 {
+	fixed := c.screen && c.profile.closed && expected.min == expected.max
+	if x.length < expected.min-expected.min/4 || x.length > expected.max+expected.max/4 || fixed && x.length != expected.min {
 		c.flags |= HTTPUnexpectedLength
 	}
 	if x.symbols[0]&^expected.symbols[0] != 0 || x.symbols[1]&^expected.symbols[1] != 0 {

@@ -121,6 +121,8 @@ func jsonParent(parent uint64, key []byte, kind byte) uint64 {
 }
 
 type httpFieldMeta struct {
+	enclosing                             int
+	literal                               bool
 	scope                                 int
 	parent                                uint64
 	depth                                 int

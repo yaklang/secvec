@@ -124,6 +124,8 @@ func (m *HTTPMultiModel) InspectValuesInto(raw []byte, cfg HTTPMultiConfig, prof
 }
 
 type httpValueSlot struct {
+	resolution                                              HTTPResolution
+	sqlEvidence, passive                                    bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }
@@ -184,6 +186,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 		if v[DimPrimTemplateExpr] > 0 || v[Dim2xSubSSTIEngine] > 0 {
 			dst.template = sc.TrackChainHits(ragel.TrackRaw, e.ids.sstiExprGadget) > 0 ||
 				x.decoded() && sc.TrackChainHits(ragel.TrackDecoded, e.ids.sstiExprGadget) > 0
+		}
+		if w.context.screen {
+			dst.context(f, meta, sc, e.ids.xssPseudoProto, e.flags.quotedMutation)
 		}
 	}
 }

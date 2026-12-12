@@ -1587,10 +1587,10 @@ func evaluatePreScannedSegmentVector(
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) {
+		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, false)) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
 		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) {
+		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, true)) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
 		}
 		if regexRuleScore >= 0.80 {
@@ -1640,10 +1640,10 @@ func evaluatePreScannedSegmentVector(
 				if cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) {
+					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, false)) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) {
+					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, true)) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 					}
 				}
@@ -2042,6 +2042,38 @@ var (
 	maskRegexRuleCand = ragel.BuildByteSetMask("^/\\[(:")
 	maskCfgLogCand    = ragel.BuildByteSetMask("\n\r\\:=[")
 )
+
+// Necessary conditions for the standalone regex and log lexers. A regular
+// URL or a key/value pair often contains '/', ':' and '=' without any
+// possible document syntax. A backslash always admits the escaped lexer.
+var (
+	regexSyntax = ragel.BuildByteSetMask("^\\[(\"{\r\n")
+	logSyntax   = ragel.BuildByteSetMask("\r\n\\[ \t")
+)
+
+func possibleRegexDocument(st *ragel.StreamStats, decoded bool) bool {
+	first := st.RawTrim.FirstByte
+	if decoded {
+		first = st.NormTrim.FirstByte
+	}
+	switch first {
+	case '/', 'm', 'M', 'p', 'P', 'r', 'R', '-': // slash delimiters or single-line YAML
+		return true
+	}
+	return st.HasAnyActiveByte(decoded, &regexSyntax)
+}
+
+func possibleLogDocument(st *ragel.StreamStats, decoded bool) bool {
+	first := st.RawTrim.FirstByte
+	if decoded {
+		first = st.NormTrim.FirstByte
+	}
+	switch first {
+	case '1', '2', 't', 'T': // single-line timestamp or logfmt record
+		return true
+	}
+	return st.HasAnyActiveByte(decoded, &logSyntax)
+}
 
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression
 // pattern (PCRE/RE2/JS/JSON-Schema) or defensive WAF/Suricata/ModSecurity/YARA rule signature.

@@ -90,6 +90,7 @@ type payloadFlagIDs struct {
 	minJSSQLBlock       ragel.FlagID
 	hasEncNewline       ragel.FlagID
 	sqlCommentDash      ragel.FlagID
+	quotedMutation      ragel.FlagID
 	doubleDash          ragel.FlagID
 	selectStarFrom      ragel.FlagID
 	dotSleep            ragel.FlagID
@@ -284,6 +285,8 @@ type embedWorkspace struct {
 	segEvals     [64]segmentSummary
 	scores       [64]float32
 	sortedScores [64]float32
+
+	gateDocumentLexers bool
 }
 
 const embedBatchChunk = 8
@@ -1515,6 +1518,11 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.hasEncNewline, ciLitGroupNoGate(b,
 		"%0a", "%0d", "%25%30a", "%25%30d", "%e5%98%8a", "%c4%8a",
 	))
+	// A word alone is common in prose. Record a mutation directly at
+	// a quote boundary for the HTTP screen, without adding a scored chain.
+	f.quotedMutation = b.Flag("quoted_sql_mutation")
+	b.RuleFlag(f.quotedMutation, ciLitGroupNoGate(b, "' delete from ", "' update ", "' insert into ", "' drop table ",
+		"\" delete from ", "\" update ", "\" insert into ", "\" drop table "))
 	b.RuleFlag(f.sqlCommentDash, ciLitGroupNoGate(b, "-- ", "--+"))
 	b.RuleFlag(f.doubleDash, b.Lit("--"))
 	b.RuleFlag(f.selectStarFrom, b.LitI("select * from "))

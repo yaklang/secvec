@@ -11,7 +11,7 @@ import (
 )
 
 // HTTPContextFlags explains evidence beyond the trained request model.
-// A profile deviation on its own is a reason to review, never a verdict.
+// Profile deviations are advisory unless ScreenInto receives a closed service.
 type HTTPContextFlags uint16
 
 const (
@@ -24,6 +24,9 @@ const (
 	HTTPUnexpectedType
 	HTTPUnexpectedLength
 	HTTPUnexpectedSymbols
+	HTTPUnexpectedFieldCount
+	HTTPRepeatedInvalidEncoding
+	HTTPNestedURLEncoding
 )
 
 // HTTPInspection retains the unmodified model prediction. Alert and Review
@@ -65,12 +68,14 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 }
 
 type httpContextState struct {
-	active, form bool
-	flags        HTTPContextFlags
-	profile      *HTTPProfile
-	route        *httpRouteProfile
-	builder      *HTTPProfileBuilder
-	telemetry    proxyEvidence
+	fields, cues         int
+	conflict, page       bool
+	active, form, screen bool
+	flags                HTTPContextFlags
+	profile              *HTTPProfile
+	route                *httpRouteProfile
+	builder              *HTTPProfileBuilder
+	telemetry            proxyEvidence
 }
 
 func (c *httpContextState) reset() { *c = httpContextState{} }
@@ -90,7 +95,8 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 	media = strings.TrimSpace(media)
 	c.form = media == "application/x-www-form-urlencoded"
 	if fd.Method == "POST" && len(b.slots) > 0 && !b.stats.Incomplete && b.stats.InputBytes <= 16<<10 {
-		c.telemetry.active = media == "application/json" && b.regions.block[Dim2xHTTPWAFBypassHdr-88] == 0
+		c.telemetry.strict = c.screen
+		c.telemetry.active = (!c.screen || b.regions.reportFramed) && media == "application/json" && b.regions.block[Dim2xHTTPWAFBypassHdr-88] == 0
 	}
 }
 
@@ -105,6 +111,22 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 	if c.builder != nil {
 		return
 	}
+	if c.screen {
+		if f.loc == LocHeader && f.name == "referer" && (strings.HasPrefix(f.value, "https://") || strings.HasPrefix(f.value, "http://")) {
+			c.page = true
+		}
+		if meta.risk >= minHTTPValueRisk {
+			c.cues++
+		} else if rank >= minHTTPValueRank {
+			c.conflict = true
+		}
+		if meta.broken || meta.conflict || meta.truncated {
+			c.conflict = true
+		}
+		if c.telemetry.active && !reportLiteral(f, meta, st) {
+			c.conflict = true
+		}
+	}
 	if c.telemetry.active {
 		c.telemetry.field(f, meta, v, rank)
 	}
@@ -118,10 +140,24 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 	// Count malformed sequences only in heavily escaped textual values with
 	// component separators. Keep isolated encoding anomalies for review.
 	malformed := !st.NormValidUTF8 && st.NormHighBytes >= 4 && st.URLEncBytes >= 12
+	// Repeated escaped bytes with an impossible UTF-8 leading byte
+	// are stronger evidence than a single legacy-charset character.
+	if c.screen && !st.NormValidUTF8 && st.NormOverlongLeads >= 2 && st.URLEncBytes >= 6 &&
+		st.NormSpaces == 0 && st.NormAlphas > 0 {
+		c.flags |= HTTPRepeatedInvalidEncoding
+	}
 	if malformed || st.EvasionUnicodeHits >= 2 {
 		separator := mask[0]&(1<<'/') != 0 || mask[1]&(1<<('\\'-64)) != 0
 		compact := st.NormSpaces == 0 && mask[0]&((1<<'.')|(1<<'%')) != 0
-		if separator || compact {
+		// Embedded URLs may mix legacy encodings with UTF-8. Preserve
+		// inspection of these ambiguous fields without asserting a path
+		// attack on a decoding error alone. A stronger sibling still wins.
+		nestedURL := c.screen && st.NestedLayers >= 2 && st.NormSlashes >= 2 && st.NormHighBytes >= 16 &&
+			mask[0]&(1<<':') != 0 && mask[0]&(1<<'=') != 0 && st.NormOverlongLeads == 0 &&
+			meta.risk == 0 && mask[0]&0xffffffff == 0
+		if nestedURL {
+			c.flags |= HTTPNestedURLEncoding
+		} else if separator || compact {
 			c.flags |= HTTPEncodedPath
 		} else {
 			c.flags |= HTTPUnusualEncoding
@@ -131,20 +167,21 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 
 // Narrow evidence for browser network reports. The JSON parser supplies
 // the parent and object offset for each leaf, including out-of-order lanes.
-// Require a matching proxy and timing fields in every entry. A conflicting
+// Require matching proxy and timing fields. ScreenInto also understands
+// interrupted entries with a matching explicit failure record. A conflicting
 // field anywhere in N vetoes demotion, even when it was outside the top K.
 type proxyEvidence struct {
-	active, reporter bool
-	proxy            netip.AddrPort
-	n                int
-	entries          [16]struct {
+	active, reporter, strict bool
+	proxy                    netip.AddrPort
+	n                        int
+	entries                  [16]struct {
 		scope int
-		keys  uint16
+		keys  uint32
 	}
 }
 
 const (
-	reportServer uint16 = 1 << iota
+	reportServer uint32 = 1 << iota
 	reportProxy
 	reportURL
 	reportAge
@@ -155,11 +192,20 @@ const (
 	reportRate
 	reportCode
 	reportQUIC
+	reportNoServer
+	reportNoProxy
+	reportEmptyProtocol
+	reportAborted
+	reportFailure
+	reportInterrupted
+	reportInvalid
 	reportRequired = reportServer | reportProxy | reportURL | reportAge | reportElapsed | reportNetwork | reportProtocol | reportStatus | reportRate
 )
 
 var reportRoot = jsonParent(0, nil, '{')
 var reportEntries = jsonParent(jsonParent(reportRoot, []byte("entries"), '['), nil, '{')
+
+var reportFailureParent = jsonParent(reportEntries, []byte("failure_data"), '{')
 
 func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank float32) {
 	if f.loc != LocBody {
@@ -176,13 +222,31 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 		p.reporter = true
 		return
 	}
-	if m.depth != 3 || m.parent != reportEntries || (f.name != "server_ip" && (rank >= .05 || m.risk > 0 || v[Dim2xMultiPrimConfirm] > 0)) {
+	scope := m.scope
+	failure := p.strict && m.depth == 4 && m.parent == reportFailureParent && f.name == "custom_error"
+	if failure {
+		scope = m.enclosing
+	}
+	if !failure && (m.depth != 3 || m.parent != reportEntries) || f.name != "server_ip" && (rank >= .05 || m.risk > 0 || v[Dim2xMultiPrimConfirm] > 0) {
 		p.active = false
 		return
 	}
-	var bit uint16
+	var bit uint32
 	switch f.name {
+	case "custom_error":
+		if failure {
+			switch f.value {
+			case "net::ERR_ABORTED":
+				bit = reportFailure | reportInterrupted
+			case "net::ERR_INVALID_CHUNKED_ENCODING":
+				bit = reportFailure
+			}
+		}
 	case "server_ip":
+		if p.strict && f.value == "" {
+			bit = reportServer | reportNoServer
+			break
+		}
 		if len(f.value) > 48 || v[DimPrimSSRFNetScheme] == 0 {
 			p.active = false
 			return
@@ -197,6 +261,8 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 	case "was_proxied":
 		if f.value == "true" {
 			bit = reportProxy
+		} else if p.strict && f.value == "false" {
+			bit = reportProxy | reportNoProxy
 		}
 	case "url":
 		if len(f.value) > 8 && strings.HasPrefix(f.value, "https://") {
@@ -212,8 +278,16 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 		}
 	case "protocol":
 		bit = reportProtocol
+		if p.strict && f.value == "" {
+			bit |= reportEmptyProtocol
+		}
 	case "status":
 		bit = reportStatus
+		if p.strict && f.value == "aborted" {
+			bit |= reportAborted
+		} else if p.strict && f.value == "http.response.invalid_chunked_encoding" {
+			bit |= reportInvalid
+		}
 	case "sample_rate":
 		bit = reportRate
 	case "http_response_code":
@@ -224,12 +298,12 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 	if bit&(reportAge|reportElapsed|reportCode) != 0 && (len(f.value) > 20 || v[DimNumericPurity] != 1) {
 		bit = 0
 	}
-	if bit == 0 || f.value == "" {
+	if bit == 0 || f.value == "" && bit&(reportNoServer|reportEmptyProtocol) == 0 {
 		p.active = false
 		return
 	}
 	i := 0
-	for i < p.n && p.entries[i].scope != m.scope {
+	for i < p.n && p.entries[i].scope != scope {
 		i++
 	}
 	if i == p.n {
@@ -237,7 +311,7 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 			p.active = false
 			return
 		}
-		p.entries[i].scope = m.scope
+		p.entries[i].scope = scope
 		p.n++
 	}
 	e := &p.entries[i]
@@ -248,11 +322,20 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 }
 
 func (p *proxyEvidence) complete() bool {
-	if !p.active || !p.reporter || p.n == 0 {
+	if !p.active || !p.reporter || p.n == 0 || !p.proxy.IsValid() {
 		return false
 	}
 	for i := 0; i < p.n; i++ {
-		if p.entries[i].keys&reportRequired != reportRequired {
+		keys := p.entries[i].keys
+		if keys&reportRequired != reportRequired {
+			return false
+		}
+		if keys&(reportNoServer|reportNoProxy|reportEmptyProtocol|reportAborted|reportInterrupted) != 0 {
+			const interrupted = reportFailure | reportAborted | reportNoServer | reportInterrupted
+			if keys&interrupted != interrupted {
+				return false
+			}
+		} else if (keys&reportInvalid != 0) != (keys&reportFailure != 0) {
 			return false
 		}
 	}
