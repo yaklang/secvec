@@ -1922,6 +1922,7 @@ var hadamard36Masks = [TransitionDimCount]uint64{
 }
 
 var hadamard36ColMask [36]uint8
+var hadamard36Packed [36]uint64
 
 func init() {
 	for t := 0; t < 36; t++ {
@@ -1930,6 +1931,7 @@ func init() {
 		for k := 0; k < TransitionDimCount; k++ {
 			if hadamard36Masks[k]&bit != 0 {
 				m |= uint8(1) << uint(k)
+				hadamard36Packed[t] |= uint64(1) << uint(8*k)
 			}
 		}
 		hadamard36ColMask[t] = m
@@ -1940,6 +1942,26 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 	// Every row of hadamard36Masks has exactly 18 +1s and 18 -1s (zero-sum), so the
 	// -1/36 centering constant cancels identically:
 	//   sum_t s_{k,t} * (trans[t]/T - 1/36) == (2*sum_{t:s=+1} trans[t] - sum_t trans[t]) / T.
+	// Each byte lane sums the positive columns of one row. For short
+	// inputs the total fits in a byte, so lanes cannot carry into one
+	// another. Keep operator projection and large inputs on the full path.
+	if opBigram == nil && totalByteTrans <= 255 {
+		var packed uint64
+		sum := 0
+		for i := range trans {
+			packed += hadamard36Packed[i] * uint64(trans[i])
+			sum += trans[i]
+		}
+		if uint(sum) <= 255 {
+			scale := 1.5 / float64(maxInt(totalByteTrans, 1))
+			for k := 0; k < TransitionDimCount; k++ {
+				v := float64(2*int(byte(packed))-sum) * scale
+				dst[k] = float32(min(1.0, max(-1.0, v)))
+				packed >>= 8
+			}
+			return
+		}
+	}
 	var sumPos [TransitionDimCount]int
 	sumAll := 0
 	for t := 0; t < 36; t++ {
@@ -2375,6 +2397,11 @@ func fillNgramSketch(buf []byte, dst []float32) {
 	}
 }
 
+// A hash bit selects the sign of a positive gram weight.
+func signedGram(weight float32, bit uint64) float32 {
+	return math.Float32frombits(math.Float32bits(weight) | uint32(bit)<<31)
+}
+
 // fillNgramSketch12 is the bit-identical, zero-DIVQ specialization of fillNgramSketch for
 // SketchDimCount (12): compile-time "% 12" compiles to a 3-cycle magic multiply instead of
 // hardware 64-bit DIVQ, and the rolling 3/4-gram window performs 1 LUT lookup per byte instead of 4.
@@ -2404,20 +2431,12 @@ func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
 		h *= 0x94d049bb133111eb
 		h ^= h >> 31
 		bucket := int(h % SketchDimCount)
-		if (h>>5)&1 == 0 {
-			dst[bucket] += 1.0
-		} else {
-			dst[bucket] -= 1.0
-		}
+		dst[bucket] += signedGram(1, h>>5)
 		g4 := (g3 << 8) | uint64(asciiLowerLUT[buf[i]])
 		h4 := (g4 ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
 		h4 ^= h4 >> 29
 		b4 := int(h4 % SketchDimCount)
-		if (h4>>6)&1 == 0 {
-			dst[b4] += 0.75
-		} else {
-			dst[b4] -= 0.75
-		}
+		dst[b4] += signedGram(.75, h4>>6)
 		g3 = g4 & 0xffffff
 	}
 	h := (g3 ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
@@ -2425,11 +2444,7 @@ func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
 	h *= 0x94d049bb133111eb
 	h ^= h >> 31
 	bucket := int(h % SketchDimCount)
-	if (h>>5)&1 == 0 {
-		dst[bucket] += 1.0
-	} else {
-		dst[bucket] -= 1.0
-	}
+	dst[bucket] += signedGram(1.0, h>>5)
 	var sq float64
 	for i := 0; i < SketchDimCount; i++ {
 		x := dst[i]
