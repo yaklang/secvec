@@ -2,6 +2,8 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+const readTablePrefix = "select * from "
+
 // A narrow grammar for a standalone report query. The general SQL evidence
 // remains intact. ScreenInto can consult this register on the same track
 // when the only evidence was lexical. No expression, function, quoted
@@ -13,6 +15,11 @@ const (
 )
 
 func (m *docContextModule) reportQueries(b *ragel.Builder) {
+	// Useful only with an operator-provided table catalog. It cannot
+	// satisfy the generic report grammar below.
+	f := b.Flag("read_table_prefix")
+	m.spec.flags.readTablePrefix = f
+	b.PrefixFlag(ragel.PrefixSOI, true, f, readTablePrefix)
 	result := b.Reg("report_query")
 	m.spec.regs.reportQuery = result
 	id := b.RegisterTrackState("report_query", false, func() ragel.TrackState {

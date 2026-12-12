@@ -7,6 +7,9 @@ import "github.com/yaklang/minirehs/ragel"
 // Resolve only a complete set of individually accounted-for cues. Slots
 // are reused, including when a low-risk field evicts a previous winner.
 func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, required int) HTTPResolution {
+	if w.context.readHit && required != 1 {
+		return 0
+	}
 	ranks := w.top.Finish()
 	if required > len(ranks) {
 		return 0
@@ -35,8 +38,10 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if m.truncated || m.broken || m.conflict || m.overflow || m.identifier {
 		return 0
 	}
-	if v[DimPrimSQLDML] >= minHTTPValueRisk && reportQueryField(f, m, sc, e, v) {
-		return HTTPResolvedReportQuery
+	if v[DimPrimSQLDML] >= minHTTPValueRisk {
+		if reportQueryField(f, m, sc, e, v) || w.context.readPath != "" && w.publishedRead(f, m, sc, v) {
+			return HTTPResolvedReportQuery
+		}
 	}
 	st := &sc.Stats
 	if m.escapedLetters && escapedLetterText(f, m, sc, e, v) {

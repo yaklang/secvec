@@ -103,6 +103,7 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 
 type httpRegionBudget struct {
 	screen, reportFramed, policyFramed bool
+	publishedBytes                     int
 	contentDecoded, inlineName         bool
 	activeUpload, uploadMarkup         bool
 	rpc                                rpcFormat
@@ -735,6 +736,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				addHeaderParam(internIPHeaderName(kLow), vBytes)
 			default:
+				if screen != nil && screen.regions.publishedBytes != 0 {
+					switch string(kLow) {
+					case "x-http-method-override", "x-http-method", "x-method-override", "x-forwarded-method", "x-forwarded-uri", "x-original-method":
+						screen.regions.publishedBytes = 0
+					}
+				}
 				if len(vBytes) > 0 && isNonTrivialHeaderBytes(kLow, vBytes) {
 					addHeaderParam(pBatch.headerName(kLow), vBytes)
 				}
@@ -752,6 +759,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 		if hasCL && !hasTE && declaredSize != len(body) {
 			pBatch.stats.mark(HTTPBodyLengthMismatch)
+		}
+		if screen != nil && screen.regions.publishedBytes != 0 {
+			screen.regions.publishedBytes = 0
+			// Only a canonical origin-form GET with no request entity.
+			// Record the whole query length to catch extra parameters,
+			// including empty pairs that do not produce a region.
+			if len(rawQuery) > 0 && bytes.HasPrefix(reqLine, []byte("GET /")) &&
+				len(reqLine) == 4+len(target)+9 && bytes.HasSuffix(reqLine, []byte(" HTTP/1.1")) &&
+				len(body) == 0 && !hasTE && len(reqContentEncoding) == 0 && wafBypassHdr == 0 && fd.Host != "" {
+				screen.regions.publishedBytes = len(rawQuery)
+			}
 		}
 		// Protocol-layer body de-obfuscation (chunked -> gzip/deflate -> UTF-16/UTF-7), zero cost on plain HTTP.
 		isBinaryRPC := pBatch.isRPC(fd.ContentType)

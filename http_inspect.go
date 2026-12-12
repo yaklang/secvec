@@ -77,6 +77,8 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 
 type httpContextState struct {
 	evidence             HTTPBehaviorEvidence
+	readPath             string
+	readHit              bool
 	retrieve             bool
 	fields, cues         int
 	conflict, page, xml  bool
@@ -95,6 +97,9 @@ func (c *httpContextState) reset() { *c = httpContextState{} }
 
 func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 	if c.screen {
+		if b.regions.publishedBytes > 0 {
+			c.readPath = fd.RawPath
+		}
 		if n := b.regions.pathLeaf; n > 0 && (fd.Method == "GET" || fd.Method == "HEAD") && fd.RawPath[0] == '/' {
 			if httpPrivateTarget(fd.RawPath, n) {
 				c.flags |= HTTPExposureProbe

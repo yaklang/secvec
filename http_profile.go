@@ -14,6 +14,7 @@ import (
 // It never retains headers, cookies, request buffers or field values.
 type HTTPProfile struct {
 	routes             map[string]*httpRouteProfile
+	published          map[HTTPPublishedRead]struct{}
 	fields, minSamples int
 	closed             bool
 	separatePolicy     bool

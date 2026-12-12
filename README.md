@@ -429,6 +429,23 @@ their own. Select profiles by trusted service identity and refresh them
 offline when APIs change. Route templates can contain static path segments.
 Protect profiles accordingly. The live path never learns from traffic.
 
+For a read-only data service that intentionally publishes an entire table,
+the host can declare that contract after authentication and routing.
+`profile.WithPublishedReads(secvec.HTTPPublishedRead{Path: "/reports",
+Parameter: "sql", Table: "Books"})` returns a new profile and an error.
+A nil profile is valid. Calling the method again replaces the catalog.
+Use a separate profile per authorized service. The request's Host header
+does not establish service identity.
+
+`ScreenInto` and `DetectInto` can resolve a lexical SQL alert for an exact
+`SELECT * FROM Books` on that path in a single GET query parameter.
+Use HTTP/1.1 origin form, percent-encoded spaces and literal case-sensitive
+path, parameter and table names. Additional parameters, a request body,
+other evidence or incomplete coverage prevent this resolution.
+`BaseAlert` records the original alert and `HTTPResolvedReportQuery`
+identifies the interpretation. The catalog never authorizes execution.
+SQL outside the contract still goes through normal detection.
+
 ### Tiered HTTP decisions and cookie values
 
 The same `minirehs_regions` build supports an optional verifier. Create the

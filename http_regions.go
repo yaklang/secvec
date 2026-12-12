@@ -198,6 +198,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		screen: w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
 	}
+	if w.context.screen && w.context.profile != nil && len(w.context.profile.published) > 0 {
+		w.budget.publishedBytes = -1
+	}
 	if w.context.screen && w.standardBytes > 0 {
 		b := &w.budget
 		b.bulkLimit = b.decodeBytes

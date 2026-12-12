@@ -103,6 +103,7 @@ type payloadFlagIDs struct {
 	quotedMutation      ragel.FlagID
 	doubleDash          ragel.FlagID
 	selectStarFrom      ragel.FlagID
+	readTablePrefix     ragel.FlagID
 	dotSleep            ragel.FlagID
 	sqlSleepCall        ragel.FlagID
 	jsEqOrOps           ragel.FlagID

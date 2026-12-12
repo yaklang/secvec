@@ -149,6 +149,9 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	if separate {
 		if !out.Incomplete {
 			out.PolicyViolation = c.policy()
+			if c.readHit && out.PolicyViolation != 0 {
+				c.conflict = true
+			}
 		}
 		// Strip contract-only cues before disposition, confirmation and
 		// review. A partial capture cannot prove a contract violation.
