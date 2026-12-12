@@ -83,3 +83,62 @@ func TestTraceComponents(t *testing.T) {
 		t.Fatal("wrong component or duplicate ordinal", f)
 	}
 }
+
+func TestScreenNameBudgetAndValueIsolation(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, _ := DefaultHTTPDetector()
+	for _, test := range []struct {
+		wire string
+		loc  ParamLocation
+	}{
+		{"GET /?ProductSKU9=on HTTP/1.1\r\n\r\n", LocQuery},
+		{"GET / HTTP/1.1\r\nCookie: ProductSKU9=on\r\n\r\n", LocCookie},
+		{"POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"ProductSKU9\":\"on\"}", LocBody},
+		{"POST / HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nProductSKU9=on", LocBody},
+	} {
+		r, trace, e := d.DetectTraceInto([]byte(test.wire), cfg, nil, w, nil)
+		if e != nil || r.Incomplete || r.Review || r.Alert || len(trace) != 2 || len(r.Regions.Fields) != 2 || r.Regions.Stats.PayloadBytes != len("ProductSKU9on") {
+			t.Fatal(e, r.Regions.Stats, trace)
+		}
+		value, key := r.Regions.Fields[0], r.Regions.Fields[1]
+		if value.Identifier || !key.Identifier || value.Name != key.Name || key.Location != test.loc || trace[key.Index].Component != "name" || trace[value.Index].Component != "value" {
+			t.Fatal(trace)
+		}
+		c := cfg
+		c.Selection.MinK, c.Selection.MaxK = 1, 1
+		r, e = d.DetectInto([]byte(test.wire), c, nil, w)
+		if e != nil || r.Incomplete || len(r.Regions.Fields) != 1 || r.Regions.Fields[0] != value || r.Regions.Deselected != 1 {
+			t.Fatal("identifier displaced value", e)
+		}
+	}
+	wire := []byte("GET /?x=1&ProductSKU9=on&tail=check.oastify.com HTTP/1.1\r\n\r\n")
+	many := []byte("GET /?ProductSKU9=x&local.first_name=y&AppUserID=3 HTTP/1.1\r\n\r\n")
+	got, err := d.DetectInto(many, cfg, nil, w)
+	if err != nil || len(got.Regions.Fields) != cfg.Selection.MinK+1 || !got.Regions.Fields[2].Identifier || got.Incomplete || got.Regions.Deselected != 3 {
+		t.Fatal("unexpected identifier budget", err, got.Regions.Stats, len(got.Regions.Fields))
+	}
+	c := cfg
+	c.Selection.MinK = 0
+	got, err = d.DetectInto(many, c, nil, w)
+	if err != nil || len(got.Regions.Fields) != 0 || got.Incomplete || got.Regions.Deselected != 6 {
+		t.Fatal("threshold-only selection", err, got.Regions.Stats)
+	}
+	for _, limit := range []string{"bytes", "fields", "both"} {
+		c := cfg
+		if limit != "bytes" {
+			c.Limits.MaxRegions = 3
+		}
+		if limit != "fields" {
+			c.Limits.MaxBytes = len("1oncheck.oastify.com")
+		}
+		r, trace, e := d.DetectTraceInto(wire, c, nil, w, nil)
+		if e != nil || !r.Incomplete || !r.Alert || r.Evidence.Kind != HTTPBehaviorCallback || len(trace) != 3 || trace[r.Evidence.Index].Name != "tail" || r.Regions.Stats.OmittedFields != 1 {
+			t.Fatal("lost value under shared limit", e, r.Regions.Stats, trace)
+		}
+	}
+	cfg.Selection.MinK, cfg.Selection.MaxK, cfg.Selection.ExpandAt = 0, 0, 0
+	r, e := d.DetectInto(wire, cfg, nil, w)
+	if e != nil || r.Incomplete || len(r.Regions.Fields) != 4 || r.Regions.Deselected != 0 {
+		t.Fatal("uncapped selection", e, r.Regions.Stats)
+	}
+}

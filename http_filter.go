@@ -175,7 +175,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	}
 	// The request model can combine unrelated weak activations
 	// across a large field population. Resolve each candidate separately.
-	many := screen && !high && r.Regions.Stats.InputFields >= 64
+	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
 	candidate, uncertain := false, false
 	var resolved HTTPResolution
 	nresolved := 0

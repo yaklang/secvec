@@ -244,7 +244,7 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 	if name == "" {
 		pb.multipartIssue()
 		name = "part_" + strconv.Itoa(ordinal)
-	} else {
+	} else if pb.regions == nil {
 		sketch.addPrefixLowerBytes("MP:", disp.name)
 	}
 	screen := pb.regions != nil && pb.regions.screen

@@ -127,6 +127,7 @@ const (
 )
 
 type httpFieldMeta struct {
+	identifier                            bool
 	component                             uint8
 	enclosing                             int
 	literal                               bool
@@ -316,10 +317,11 @@ func fieldFamilies(v *PVec2x) float32 {
 // Pool context across all scanned fields, even if only a few vectors
 // survive selection. A field's features must not depend on the requested K.
 type httpFieldTotals struct {
-	counts        [5]int
-	first, second float32
-	sum           float64
-	typeConflict  bool
+	identifiers, identifierBytes int
+	counts                       [5]int
+	first, second                float32
+	sum                          float64
+	typeConflict                 bool
 }
 
 func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, name string, v *PVec2x, risk float32) {
@@ -381,7 +383,7 @@ func (t *httpFieldTotals) finish(w *httpParamViews, i int, p *ParamSlot, hb *[40
 	sketch.recordHash(0x200 + uint64(role))
 	sketch.recordHash(0x300 + uint64(m.container))
 	sketch.finish(out[DimHTTPParamSketchStart:])
-	n := len(w.fields)
+	n := max(1, len(w.fields)-t.identifiers)
 	out[DimHTTPParamCount] = count
 	out[DimHTTPParamLocationShare] = float32(t.counts[loc]) / float32(n)
 	g := w.groups[httpGroup{m.scope, p.Name, m.parent, p.Location}]

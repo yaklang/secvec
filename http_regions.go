@@ -26,6 +26,9 @@ type HTTPRegionConfig struct {
 // HTTPRegion identifies a field by its ordinal among accepted fields, so
 // duplicate keys do not alias. Rank is a selection score, not a probability.
 type HTTPRegion struct {
+	// Identifier marks a separately embedded type-like name. Its
+	// primitives are evidence about a key, not its accompanying value.
+	Identifier bool
 	Index      int
 	Location   ParamLocation
 	Name       string
@@ -35,7 +38,12 @@ type HTTPRegion struct {
 	Prediction HTTPParamPrediction
 }
 
-// HTTPRegionReport contains ranked fields. Stats counts framing omissions
+// HTTPRegionReport contains ranked fields. Inline screening ranks the
+// original values first and spends remaining K capacity on supplementary
+// type-like names, ordered by score within each group. Nonzero MinK
+// reserves one representative name within the remaining capacity. All
+// further names must satisfy ExpandAt. MaxK is shared by both groups.
+// Stats counts framing omissions
 // separately from Deselected. Use a non-nil model for predictions. Handle
 // incomplete coverage separately when deriving a request verdict.
 type HTTPRegionReport struct {
@@ -68,6 +76,7 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	identifiers                   identifierSelection
 	frame                         httpFlowScratch
 	context                       httpContextState
 	values                        httpValueScratch
@@ -176,6 +185,16 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.context.active {
 		w.context.begin(&fd, b)
 	}
+	names := len(b.identifiers) > 0
+	if names {
+		// Retain one representative key if the caller requests a
+		// minimum and the primary selection leaves room. Further
+		// names have to qualify for expansion independently.
+		selection := cfg.Selection
+		selection.MinK = min(1, selection.MinK)
+		w.identifiers.reset(selection)
+		b.flushIdentifiers()
+	}
 	n := len(b.slots)
 	if w.trace != nil {
 		w.initTrace(n)
@@ -201,12 +220,19 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		return HTTPRegionReport{}, err
 	}
 	ranks := w.top.Finish()
-	if cap(w.out) < len(ranks) {
-		w.out = make([]HTTPRegion, len(ranks))
-	} else {
-		w.out = w.out[:len(ranks)]
+	discarded, highest := w.top.Discarded()
+	var nameRanks []ragel.RegionRank
+	if names {
+		nameRanks = w.identifiers.finish(len(ranks), cfg.Selection.MaxK, &discarded, &highest)
 	}
-	count := httpFieldCount(n)
+	selected := len(ranks) + len(nameRanks)
+	if cap(w.out) < selected {
+		w.out = make([]HTTPRegion, selected)
+	} else {
+		w.out = w.out[:selected]
+	}
+	values := n - w.totals.identifiers
+	count := httpFieldCount(values)
 	var route httpTokenSketch
 	route.addPrefixStr("R:", fd.EndpointTemplate)
 	for j, r := range ranks {
@@ -218,16 +244,27 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		if windows {
 			out.Window = w.windows[r.Slot]
 		}
+		out.Identifier = w.views.fields[i].identifier
 		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
 		w.totals.finish(&w.views, i, &p, &w.budget.block, b, &route, count, &out.Vector)
 		if cfg.Model != nil {
 			out.Prediction = cfg.Model.Predict(&out.Vector)
 		}
 	}
-	if global {
-		w.global.finish(w, n, count)
+	for j, r := range nameRanks {
+		i := r.Index
+		f := b.slots[i]
+		p := ParamSlot{Location: f.loc, Name: f.name}
+		slot := &w.identifiers.fields[r.Slot]
+		copy(p.Vec2x[:88], slot.prefix[:])
+		out := &w.out[len(ranks)+j]
+		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
+		out.Identifier, out.Window = true, slot.window
+		w.totals.finish(&w.views, i, &p, &w.budget.block, b, &route, count, &out.Vector)
 	}
-	discarded, highest := w.top.Discarded()
+	if global {
+		w.global.finish(w, values, count)
+	}
 	return HTTPRegionReport{
 		Fields: w.out, Stats: b.stats, Refocused: w.refocused,
 		Deselected: discarded, MaxDeselected: highest, LocationMax: w.peak,
@@ -351,22 +388,39 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		}
 	}
 	risk := maxParamSlotAttack(v)
-	w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
-	score := httpRegionScore(v, risk)
-	if w.collectGlobal {
-		w.global.observe(v, f.loc, score, window)
-	}
-	if w.ranker != nil {
-		score = w.ranker.rank(v[:88], score)
+	var score float32
+	if m := &w.views.fields[index]; m.identifier {
+		// Do not count a name as another value, a duplicate parameter
+		// or an independent vote from the value model. Keep its vector
+		// and any direct behavior. A bare type identifier is weaker than
+		// the normal expansion threshold.
+		w.totals.identifiers++
+		w.totals.identifierBytes += len(f.value)
+		m.shape, m.fit = fieldShape(v)
+		m.risk = risk
+		score = .01 + .02*risk
+	} else {
+		w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
+		score = httpRegionScore(v, risk)
+		if w.collectGlobal {
+			w.global.observe(v, f.loc, score, window)
+		}
+		if w.ranker != nil {
+			score = w.ranker.rank(v[:88], score)
+		}
 	}
 	if w.trace != nil {
 		w.traceField(index, score, risk)
 	}
+	loc := locationIndex(f.loc)
+	w.peak[loc] = max(w.peak[loc], score)
+	if w.views.fields[index].identifier {
+		w.identifiers.offer(index, score, v, window)
+		return
+	}
 	if w.context.active {
 		w.context.field(f, &w.views.fields[index], v, score, st)
 	}
-	loc := locationIndex(f.loc)
-	w.peak[loc] = max(w.peak[loc], score)
 	if slot, ok := w.top.Offer(index, score); ok {
 		if slot == len(w.prefixes) {
 			w.prefixes = append(w.prefixes, [88]float32{})
@@ -383,4 +437,46 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			}
 		}
 	}
+}
+
+// Supplemental key slots are scored while their lane is live. They
+// must not evict value vectors from a model trained on value inputs.
+// The two bounded heaps are merged within the same total K limit.
+type identifierSelection struct {
+	top    ragel.RegionTopK
+	fields []identifierSlot
+}
+
+type identifierSlot struct {
+	prefix [88]float32
+	window ragel.SyntaxWindow
+}
+
+func (s *identifierSelection) reset(c ragel.RegionSelection) {
+	// Validated by the value heap before framing.
+	_ = s.top.Reset(c)
+	s.fields = s.fields[:0]
+}
+
+func (s *identifierSelection) offer(i int, score float32, v *PVec2x, window ragel.SyntaxWindow) {
+	if slot, ok := s.top.Offer(i, score); ok {
+		if slot == len(s.fields) {
+			s.fields = append(s.fields, identifierSlot{})
+		}
+		copy(s.fields[slot].prefix[:], v[:88])
+		s.fields[slot].window = window
+	}
+}
+
+func (s *identifierSelection) finish(n, limit int, discarded *int, highest *float32) []ragel.RegionRank {
+	keys := s.top.Finish()
+	d, h := s.top.Discarded()
+	if limit > 0 && n+len(keys) > limit {
+		h = max(h, keys[limit-n].Score)
+		d += n + len(keys) - limit
+		keys = keys[:limit-n]
+	}
+	*discarded += d
+	*highest = max(*highest, h)
+	return keys
 }

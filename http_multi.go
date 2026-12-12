@@ -64,7 +64,7 @@ func EmbedHTTPMultiInto(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace)
 	return report, nil
 }
 
-// The local summary is a weighted mean over all K regions. A positive
+// The local summary is a weighted mean over retained value regions. A positive
 // floor handles all-zero ranks. Window features remain associated with
 // their own payload, including when a higher-ranked field evicts a slot.
 func (r *HTTPMultiReport) pool() {
@@ -72,6 +72,9 @@ func (r *HTTPMultiReport) pool() {
 	var sum float32
 	for i := range r.Regions.Fields {
 		f := &r.Regions.Fields[i]
+		if f.Identifier {
+			continue
+		}
 		weight := f.Rank*f.Rank + .0001
 		sum += weight
 		for j, x := range f.Vector[:48] {
@@ -160,5 +163,5 @@ func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) 
 	g[124] = httpBit(n > len(w.views.groups))
 	g[125] = httpBit(t.typeConflict)
 	g[126] = float32(n-len(w.views.groups)) * inv
-	g[127] = clamp01(math.Log1p(float64(w.budget.used)/float64(n)) / math.Log1p(4096))
+	g[127] = clamp01(math.Log1p(float64(w.budget.used-t.identifierBytes)/float64(n)) / math.Log1p(4096))
 }

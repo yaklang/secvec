@@ -19,6 +19,7 @@ type httpParamRef struct {
 }
 
 type httpParamBatch struct {
+	identifiers []httpIdentifier
 	// An optional region consumer takes the framed spans before legacy
 	// overflow selection and pooling. Its own budgets apply across locations.
 	regions             *httpRegionBudget
@@ -423,6 +424,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 	sc.batch.stats = HTTPScanStats{InputBytes: len(rawReq) + len(rawResp)}
 	var httpBlock [40]float32 // Maps directly onto PVec2x[88..127]
 	var sketch httpTokenSketch
+	// The legacy projection hashes wire tokens into its final block.
+	// Region models consume the protocol coordinates and construct their
+	// own field sketches. No wire sketch is read on that path.
+	wireSketch := sc.batch.regions == nil
 
 	if len(rawReq) > 0 || len(rawResp) > 0 {
 		httpBlock[Dim2xHasHTTPCtx-88] = 1.0
@@ -441,7 +446,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		fd.Method = m
 		httpBlock[Dim2xHTTPMethodRisk-88] = encodeMethodRisk(m)
-		sketch.addPrefixStr("M:", m)
+		if wireSketch {
+			sketch.addPrefixStr("M:", m)
+		}
 
 		rawPath, rawQuery := splitPathQueryBytes(target)
 		rawPathBytes = rawPath
@@ -467,7 +474,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		} else {
 			fd.EndpointTemplate = string(endpoint)
 		}
-		sketch.addPrefixStr("P:", fd.EndpointTemplate[len(m)+1:])
+		if wireSketch {
+			sketch.addPrefixStr("P:", fd.EndpointTemplate[len(m)+1:])
+		}
 
 		if depth > 0 {
 			httpBlock[Dim2xHTTPPathDepth-88] = clamp01(float64(depth) / 8.0)
@@ -544,7 +553,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			kBytes := trimASCIISpaceBytes(ln[:colon])
 			vBytes := trimASCIISpaceBytes(ln[colon+1:])
-			sketch.addPrefixLowerBytes("H:", kBytes)
+			if wireSketch {
+				sketch.addPrefixLowerBytes("H:", kBytes)
+			}
 
 			var kLow []byte
 			if len(kBytes) <= len(kLowStack) {
@@ -1709,6 +1720,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 			pb.addBytes(loc, name, v, embed)
 			pb.current.component = httpValueOnly
+			if pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && key.shape.identifier(len(k)) {
+				pb.addIdentifier(loc, name)
+			}
 		}
 	}
 	return count
@@ -2032,8 +2046,19 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				lastKeyBytes = strBytes
 				pendingKey = strBytes
 				hasLastKeyStr = false
-				sketch.addPrefixLowerBytes("JK:", strBytes)
-				if isSuspiciousParamKeyBytes(strBytes) {
+				var suspicious, identifier bool
+				if strict {
+					suspicious, identifier = screenJSONKey(strBytes)
+				} else {
+					if pb.regions == nil {
+						sketch.addPrefixLowerBytes("JK:", strBytes)
+					}
+					suspicious = isSuspiciousParamKeyBytes(strBytes)
+				}
+				if identifier {
+					pb.addIdentifier(LocBody, resolveLastKey(""))
+					added++
+				} else if suspicious {
 					if added >= limit && len(strBytes) > httpOverflowBytes {
 						pb.reserveOverflow(LocBody, len(strBytes), strBytes)
 						continue

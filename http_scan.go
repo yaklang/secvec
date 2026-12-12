@@ -137,10 +137,95 @@ func (s *requestScan) scan(path, ua, body, originHost []byte, stats *HTTPScanSta
 	return
 }
 
+// Accumulate a few byte classes while framing names. Each lane fits
+// eight bits for names up to 255 bytes. Longer names are ineligible for
+// identifier admission, so carries cannot change the decision.
+type httpNameShape uint32
+
+const (
+	nameUpper httpNameShape = 1
+	nameDot   httpNameShape = 1 << 8
+	nameLower httpNameShape = 1 << 16
+	nameOther httpNameShape = 1 << 24
+)
+
+var httpNameByte = func() (a [256]httpNameShape) {
+	for i := 'a'; i <= 'z'; i++ {
+		a[i] = nameLower
+		a[i-'a'+'A'] = nameUpper
+	}
+	a['.'] = nameDot
+	a['_'] = nameOther
+	for c := '0'; c <= '9'; c++ {
+		a[c] = nameOther
+	}
+	return
+}()
+
+func (s httpNameShape) identifier(n int) bool {
+	// Separate type-like identifiers from ordinary labels and opaque
+	// cookie prefixes. An operator or escape is not an identifier.
+	if n < 6 || n > 255 || (s&0xff00 == 0 && (s&255 < 3 || s&0xff0000 == 0)) {
+		return false
+	}
+	return int(byte(s))+int(byte(s>>8))+int(byte(s>>16))+int(byte(s>>24)) == n
+}
+
+// For short JSON keys, collect the identifier shape during the syntax
+// check. Keep the original sensitive-key behavior even on long keys.
+func screenJSONKey(k []byte) (suspicious, identifier bool) {
+	if len(k) < 6 || len(k) > 255 {
+		return isSuspiciousParamKeyBytes(k), false
+	}
+	if reservedHTTPKey(k) {
+		return true, false
+	}
+	var shape httpNameShape
+	for _, c := range k {
+		switch c {
+		case '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\':
+			return true, false
+		}
+		shape += httpNameByte[c]
+	}
+	return false, shape.identifier(len(k))
+}
+
+type httpIdentifier struct {
+	loc  ParamLocation
+	name string
+	meta httpFieldMeta
+}
+
+// Defer identifier admission so a supplementary key cannot consume the
+// byte or field quota belonging to a later value. No extra byte scan.
+func (b *httpParamBatch) addIdentifier(loc ParamLocation, name string) {
+	if n := b.regions.maxFields; n > 0 && len(b.identifiers) >= n-len(b.slots) {
+		b.stats.OmittedFields++
+		b.stats.mark(HTTPFieldLimit)
+		return
+	}
+	b.identifiers = append(b.identifiers, httpIdentifier{loc, name, b.current})
+}
+
+func (b *httpParamBatch) flushIdentifiers() {
+	saved := b.current
+	for i := range b.identifiers {
+		item := &b.identifiers[i]
+		b.current = item.meta
+		b.current.component, b.current.identifier = httpNameOnly, true
+		b.addString(item.loc, item.name, item.name, item.name)
+	}
+	b.current = saved
+	clear(b.identifiers)
+	b.identifiers = b.identifiers[:0]
+}
+
 // Collect key syntax while finding the first '='. This replaces one complete
 // Ragel invocation per key. Keep a six-byte rolling ASCII window so case
 // folding never allocates and substrings crossing the key boundary cannot hit.
 type httpKeyState struct {
+	shape      httpNameShape
 	window     uint64
 	suspicious bool
 }
@@ -153,6 +238,7 @@ func (k *httpKeyState) step(c byte) {
 	case ' ', '\t', '/', '%', '=', '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\':
 		k.suspicious = true
 	default:
+		k.shape += httpNameByte[c]
 		k.window = k.window<<8 | uint64(asciiLowerLUT[c])
 		k.suspicious = keyWindowHit(k.window)
 	}
