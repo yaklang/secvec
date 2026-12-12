@@ -688,6 +688,7 @@ type exploitChainModule struct {
 func (m *exploitChainModule) Name() string { return "exploit_chains" }
 
 func (m *exploitChainModule) Register(b *ragel.Builder) {
+	b.EnableRunePrefixes()
 	if m.gc != nil {
 		compileGateCollector = m.gc
 		defer func() { compileGateCollector = nil }()

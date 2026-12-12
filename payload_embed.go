@@ -2099,14 +2099,30 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 		}
 	}
 	const block = 1<<'(' | 1<<';'
-	if trim.LastByte == ')' && mask[0]&block == block {
+	if trim.LastByte == ')' && mask[0]&block == block &&
+		(sliceHasPrefixASCII(head, "alert ") || sliceHasPrefixASCII(head, "drop ") ||
+			sliceHasPrefixASCII(head, "pass ") || sliceHasPrefixASCII(head, "reject ")) {
 		return true
 	}
-	// YAML must contain a key and a standalone expression. Groups,
-	// escapes and quantified classes were already admitted above.
+	// The remaining case is a YAML rule containing a standalone
+	// expression. With no escapes, the first significant line has to
+	// start with a known key, a comment or a list item. Use the same
+	// key table as the lexer. A colon and a slash in a URL do not
+	// require walking the entire field through that lexer.
 	const caret = 1 << ('^' - 64)
-	return mask[0]&(1<<':') != 0 && (mask[0]&(1<<'/') != 0 ||
-		mask[1]&caret != 0 && mask[0]&(1<<'$') != 0)
+	if mask[0]&(1<<':') == 0 || mask[0]&(1<<'/') == 0 &&
+		(mask[1]&caret == 0 || mask[0]&(1<<'$') == 0) {
+		return false
+	}
+	if first == '#' || first == '-' {
+		return true
+	}
+	for _, key := range yamlRuleKeyPrefixes {
+		if first == key[0] && sliceHasPrefixASCII(head, key) {
+			return true
+		}
+	}
+	return false
 }
 
 func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
