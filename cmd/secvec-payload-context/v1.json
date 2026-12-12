@@ -1,0 +1,64 @@
+{
+  "schema": "secvec.payload.context.v1",
+  "builtin": {
+    "dataset": "BuildBuiltinPayloadCorpus",
+    "ordering": [
+      "GroupKey",
+      "Label",
+      "RawPayload"
+    ],
+    "rows": 2295,
+    "sha256": "e7c67bb0a7eade823ca06dcf2c108154bffc5dafec952ecd3ef8b25064120d8e",
+    "mask_lsb_first": "mZkzZ+bz/Dyfnz/neA7H8Xx+/qTTeXA8no6Pz9P5PM/xPMfxnGfOGcKc5wQ5wxiK4ziO43gc4vME4nGMMUYYY4wxxhgjGIbD4TDO4TAQDgPiPM/zPJ/HcZ7H+fn5+PP88/z8+HweNzp/Pn9+Ph+K4TiO4ziG4ziGY8N44ucQ4ngWYgGB5/Hz/Pj5+fz5+fj4+Tl4nud5juN4nmN4HMdxHON4jMd4jHHEMcaIY4wxxhhjjDHGGGOMMcYYIYQQQgghhBBCCCEAwDAMwzAAMcYYY4wxHscxHscxHsc4jmMAIAAgAAAAAAAAGGPEGGOMY4wxxhgjxhFCCCGEEEIIIYQQQgghhBBCCCGEEEIIIcx5HMdxnudzHsc5zjnPPHPOeWY=",
+    "selection": "Built-in training split only. Excludes exact, normalized, template and similar evaluation samples and repeated bytes."
+  },
+  "controls": [
+    {
+      "version": "v1",
+      "release_sha256": "3b87175ac8a6ad7bdcd74b48744e678fcdf12366f669917bac370bda456e36bf"
+    },
+    {
+      "version": "v2",
+      "release_sha256": "7cf249326888bbdd372102901320291640fe46a3705035a73f7a2384cfc19f1e"
+    }
+  ],
+  "receipt": {
+    "cuts": [
+      0.01,
+      0.02,
+      0.05
+    ],
+    "model_sha256": "591c59ba58b922014107c32710ba3c2c0d90a6e5c6b459c46e48569ef82ecc51",
+    "numpy": "2.5.5",
+    "schema": "SVPCX001",
+    "sklearn": "1.9.1",
+    "sources": [
+      {
+        "features_sha256": "c7d8de339066f06d1bce6799bed77b26cd6c22f63312671e7945e5cd94a2d130",
+        "frames": 1052,
+        "positives": 767,
+        "segments": 1052,
+        "sha256": "0235690c94e4afa8441ff6ed11296ab9322dc589251506497743d8e012b0a045"
+      },
+      {
+        "features_sha256": "515916b16348aa5c743d9d8e91206a56cd6c659b69f17cf4ae7c99888a395814",
+        "frames": 92873,
+        "group": "genre",
+        "manifest": "ca67be15877e41d3f3af03f23e30a68ecae2da3280f8f74b82018fa3ad44ad75",
+        "positives": 0,
+        "segments": 93292,
+        "sha256": "bcf196702b41dba3fdf192c70460c832750e5b13d4d8da4d33e6eaf93fdcead2"
+      },
+      {
+        "features_sha256": "63b10c5f1b7b108a5256be3ae81d00f6c0c6d6e279a8f984305c362eed693fde",
+        "frames": 31817,
+        "group": "language",
+        "manifest": "baf2155ab852262ca79276fd9b27f20fd0e6322e4dc9e7a14f4fb5f2a7fde6da",
+        "positives": 0,
+        "segments": 31817,
+        "sha256": "5ca3a3c6c115a23599fecd8254776df3f29816740ae43124ce6505dd660e299a"
+      }
+    ],
+    "train_segments": 78491
+  }
+}

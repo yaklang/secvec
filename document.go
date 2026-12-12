@@ -1435,13 +1435,21 @@ func evalStreamedSegment(
 // scanSegmentSummary runs a single-pass Ragel ScanStream on seg with full morphology,
 // window entropy, and 12-d sketch accumulation ready for evaluateSegmentVector.
 func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte, sp SegmentSpan, initCtx ragel.ContextFlag, out *segmentSummary) ragel.ContextFlag {
+	opts := summaryStreamOptions(eng, len(seg))
+	endCtx, _ := scanSegmentWithOpts(eng, ws, seg, sp, initCtx, opts, out)
+	return endCtx
+}
+
+const summaryDecodeBytes = 8192
+
+func summaryStreamOptions(eng *payloadRulesEngine, n int) ragel.StreamOptions {
 	skipSubs := (uint64(1) << eng.subs.regexDef) | (uint64(1) << eng.subs.configLog)
-	if len(seg) > 512 {
+	if n > 512 {
 		skipSubs |= (uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
 	}
-	opts := ragel.StreamOptions{
+	return ragel.StreamOptions{
 		EnableInlineDecode:    true,
-		MaxDecodeBytes:        8192,
+		MaxDecodeBytes:        summaryDecodeBytes,
 		EnableBase64Peek:      true,
 		CollectMorphology:     true,
 		RoleLUT:               &syntaxRoleLUT,
@@ -1450,8 +1458,6 @@ func scanSegmentSummary(eng *payloadRulesEngine, ws *embedWorkspace, seg []byte,
 		SkipSubMachines:       skipSubs,
 		SkipLegacyMaterialize: true,
 	}
-	endCtx, _ := scanSegmentWithOpts(eng, ws, seg, sp, initCtx, opts, out)
-	return endCtx
 }
 
 func applyZeroHitFallbackSignals(

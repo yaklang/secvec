@@ -793,6 +793,24 @@ func TestLongDocumentGenreAndNeedleLocalization(t *testing.T) {
 	needleDoc.Write(cleanBlog[14500:])
 
 	rawNeedleDoc := needleDoc.Bytes()
+	pm64, err := secvec.DefaultPayloadModel64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []*secvec.Model{pm, pm64} {
+		r, err := model.DetectPayload(rawNeedleDoc)
+		if err != nil || r.Incomplete || r.ScannedBytes != len(rawNeedleDoc) ||
+			!r.Alert || r.Review || r.Family != secvec.ClassSQLi ||
+			!r.Evidence.Localized || r.Evidence.ByteStart >= nEnd || r.Evidence.ByteEnd <= nStart {
+			t.Fatalf("lost localized document evidence: %v %s %+v", err, r.Family, r.Evidence)
+		}
+		for _, clean := range [][]byte{minJS, cleanBlog} {
+			r, err := model.DetectPayload(clean)
+			if err != nil || r.Alert || r.Incomplete || r.ScannedBytes != len(clean) {
+				t.Fatalf("clean document: %v %s %+v", err, r.Family, r.Evidence)
+			}
+		}
+	}
 	spans := secvec.SplitSegments(rawNeedleDoc, 2048)
 	if len(spans) < 5 || spans[0].Start != 0 || spans[len(spans)-1].End != len(rawNeedleDoc) {
 		t.Fatalf("SplitSegments failed full coverage on %dB doc: got %d spans", len(rawNeedleDoc), len(spans))

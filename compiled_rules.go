@@ -86,6 +86,12 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
+	sourceExcerpt  ragel.FlagID
+	standaloneSQL  ragel.FlagID
+	leadingMarkup  ragel.FlagID
+	leadingComment ragel.FlagID
+	leadingCode    ragel.FlagID
+
 	foreignDisplay      ragel.FlagID
 	scalarArray         ragel.FlagID
 	versionTag          ragel.FlagID
@@ -290,6 +296,7 @@ type embedWorkspace struct {
 	regexDefEval regexDefTrackState
 	cfgLogEval   configLogTrackState
 	spans        [64]SegmentSpan
+	longSpans    []SegmentSpan
 	segEvals     [64]segmentSummary
 	scores       [64]float32
 	sortedScores [64]float32

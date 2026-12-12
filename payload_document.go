@@ -1,0 +1,173 @@
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// A document can become recognizable as source code only after its best
+// evidence was scanned. Keep the winner under each interpretation. Both
+// paths use the same observations and retain no segment buffers.
+type payloadDocument struct {
+	bytes, segments   int
+	js, code, article int
+	plain, source     payloadCandidate
+}
+
+type payloadCandidate struct {
+	result PayloadDetection
+	rank   float32
+}
+
+func (d *payloadDocument) incomplete() PayloadDetection {
+	return PayloadDetection{Segments: d.segments, ScannedBytes: d.bytes, Incomplete: true, Review: true}
+}
+
+func (d *payloadDocument) finish() PayloadDetection {
+	r := d.plain.result
+	if float64(d.code) >= .18*float64(d.segments) || (d.js >= 2 && d.js > 2*d.article) {
+		r = d.source.result
+	}
+	r.Segments, r.ScannedBytes = d.segments, d.bytes
+	return r
+}
+
+func (d *payloadDocument) add(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, r *PayloadDetection) {
+	js := m.minJSSignal >= .45 && !m.inCodeFence
+	code := js || (m.sourceCodeSignal >= .45 && !m.inCodeFence)
+	if js {
+		d.js++
+	}
+	if code {
+		d.code++
+	}
+	if m.docArticleSignal >= .40 || m.inCodeFence {
+		d.article++
+	}
+	tr := ragel.TrackRaw
+	if m.needleFromDecoded {
+		tr = ragel.TrackDecoded
+	}
+	family := documentChainFamily(e, sc, m, &r.Prediction, tr)
+	f := &e.flags
+	sensitive := family == ClassPathTraversal && (sc.TrackHasFlag(tr, f.highRiskFile) || sc.TrackHasFlag(tr, f.sensFileAnyHit) || sc.TrackHasFlag(tr, f.maskedSystemPath))
+	whole := r.Alert && !m.inCodeFence && (r.Prediction.Label == ClassPromptInjection && sc.TrackHasFlag(tr, f.promptImperativeTok) || r.Prediction.Label == ClassCodeWebShell && (m.webshellInSignal >= .55 || m.hardExploit))
+	d.plain.consider(e, r, m, family, sensitive, whole, code, d.segments == 0)
+	d.source.consider(e, r, m, family, sensitive, whole, true, d.segments == 0)
+	d.segments++
+}
+
+// A weak match in a large document should not grow more important just
+// because the document has many segments. Require a localized, unfenced
+// chain. A verified sensitive path can survive source-code classification
+// even if the surrounding code has very little attack probability.
+func (w *payloadCandidate) consider(e *payloadRulesEngine, r *PayloadDetection, m *segmentSummary, family string, sensitive, whole, code, first bool) {
+	p := &r.Prediction
+	local := family != "" && !m.inCodeFence && r.Evidence.Localized && m.unfencedAtkScore >= .8
+	sourceProof := m.hardExploit || sensitive
+	proof := !p.AllowlistVetoed && local && (!code || sourceProof)
+	rank := m.unfencedAtkScore + .03*m.maxChainDepth + .03*p.Credibility
+	if m.hardExploit {
+		rank += .10
+	}
+	if m.needleFromDecoded {
+		rank += .06
+	}
+	if p.IsAttack {
+		rank += .06
+	}
+	if proof {
+		rank += .30
+	}
+	alert := proof || whole
+	review := !alert && !p.AllowlistVetoed && !m.inCodeFence && p.IsAttack && (!code || m.hardExploit) && m.unfencedAtkScore >= .45
+	if !first && !w.prefer(alert, review, rank) {
+		return
+	}
+	w.result, w.rank = *r, rank
+	if proof {
+		w.result.Alert, w.result.Review = true, false
+		w.result.Source, w.result.Family, w.result.Risk = PayloadFromChain, family, min(float32(1), m.unfencedAtkScore)
+	} else if !whole {
+		w.result.Source = PayloadFromContext
+		w.result.Alert = false
+		w.result.Review = review
+	}
+	w.result.finalize(e, m)
+}
+
+// Disposition takes priority over strength. A high-ranking pass cannot
+// hide a lower-ranking review, even when a later segment changes genre.
+func (w *payloadCandidate) prefer(alert, review bool, rank float32) bool {
+	if alert != w.result.Alert {
+		return alert
+	}
+	if review != w.result.Review {
+		return review
+	}
+	return rank > w.rank
+}
+
+func documentChainFamily(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, p *Prediction, tr ragel.TrackKind) string {
+	id := &e.ids
+	c := ragel.ChainID(m.dominantChainID)
+	if m.dominantChainID < 0 {
+		return ""
+	}
+	switch c {
+	case id.cmdUnixDirect:
+		if !p.IsAttack || p.Label != ClassCMDi {
+			return ""
+		}
+	case id.ssrfInternal:
+		if !sc.TrackHasFlag(tr, e.flags.highRiskSSRF) && !sc.TrackHasFlag(tr, e.flags.oastCanaryHost) {
+			return ""
+		}
+	case id.sqlSelectFrom, id.sqlBareTaut, id.sqlMutateTarget, id.sqlStackedDML, id.sqlOrderBy,
+		id.xssDOMSink, id.xssDirectCall, id.webshellPHP, id.webshellExecBare, id.deserPHPPy, id.nosqlOp,
+		id.pathDotDotSingle, id.ssrfDangerScheme, id.openRedirect, id.promptDirect, id.promptVerbNoun, id.promptNounVerb, id.packerObfusc:
+		if !m.hardExploit || !p.IsAttack || p.Label != payloadChainClass(id, m.dominantChainID) {
+			return ""
+		}
+	}
+	return payloadChainClass(id, m.dominantChainID)
+}
+
+func payloadChainClass(id *payloadChainIDs, index int) string {
+	if index < 0 {
+		return ""
+	}
+	switch ragel.ChainID(index) {
+	case id.sqlUnionCore, id.sqlUnionFrom, id.sqlTimeBlind, id.sqlTimeDirect, id.sqlErrorSys, id.sqlQuoteTaut,
+		id.sqlSelectFrom, id.sqlBareTaut, id.sqlMutateTarget, id.sqlStackedDML, id.sqlOrderBy:
+		return ClassSQLi
+	case id.xssBreakoutTag, id.xssScriptOpen, id.xssDangerTagSink, id.xssEventAttr, id.xssPseudoProto, id.xssDOMSink, id.xssDirectCall:
+		return ClassXSS
+	case id.cmdShellExec, id.cmdSubshell, id.cmdWinPS, id.cmdUnixDirect:
+		return ClassCMDi
+	case id.pathDotDotMulti, id.pathSensitiveFile, id.pathDotDotSingle:
+		return ClassPathTraversal
+	case id.ssrfInternal, id.ssrfDangerScheme:
+		return ClassSSRF
+	case id.openRedirect:
+		return ClassOpenRedirect
+	case id.jndiLookup:
+		return ClassJNDI
+	case id.sstiExprGadget, id.sstiReflect:
+		return ClassSSTI
+	case id.deserJavaJSON, id.deserPHPPy:
+		return ClassDeserialization
+	case id.xxeEntitySys, id.xxePHPFilter:
+		return ClassXXE
+	case id.nosqlOp, id.nosqlSSJS:
+		return ClassNoSQLiLDAPi
+	case id.webshellExecIn, id.webshellPHP, id.webshellExecBare:
+		return ClassCodeWebShell
+	case id.crlfSplit:
+		return ClassCRLF
+	case id.authJWTTamper:
+		return ClassAuthTamper
+	case id.promptDirect, id.promptVerbNoun, id.promptNounVerb:
+		return ClassPromptInjection
+	case id.packerObfusc:
+		return ClassSuspiciousObfusc
+	}
+	return ""
+}
