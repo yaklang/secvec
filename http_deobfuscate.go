@@ -15,6 +15,10 @@ const maxDeobfuscatedHTTPBodyBytes = 64 * 1024
 // normalizeBodyCharsetEvasion converts UTF-16LE/BE (with or without BOM) and RFC 2152 UTF-7
 // modified-Base64 evasion payloads into standard UTF-8. Fast-exits in O(1) on normal ASCII/UTF-8.
 func normalizeBodyCharsetEvasion(body []byte, contentType string, maxBytes int) ([]byte, bool, HTTPScanIssue) {
+	return normalizeHTTPCharset(body, contentType, maxBytes, false)
+}
+
+func normalizeHTTPCharset(body []byte, contentType string, maxBytes int, screen bool) ([]byte, bool, HTTPScanIssue) {
 	if len(body) == 0 {
 		return body, false, 0
 	}
@@ -27,7 +31,7 @@ func normalizeBodyCharsetEvasion(body []byte, contentType string, maxBytes int) 
 		return dec, true, issue
 	}
 	if looksLikeUTF7Evasion(body, contentType) {
-		dec, changed, issue := decodeUTF7Bounded(body, maxBytes)
+		dec, changed, issue := decodeUTF7Bounded(body, maxBytes, screen && !strings.Contains(contentType, "utf-7"))
 		if !strings.Contains(contentType, "utf-7") {
 			issue &^= HTTPCharsetError
 		}
@@ -143,7 +147,7 @@ func isUTF7Base64Byte(c byte) bool {
 	return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'
 }
 
-func decodeUTF7Bounded(b []byte, maxBytes int) ([]byte, bool, HTTPScanIssue) {
+func decodeUTF7Bounded(b []byte, maxBytes int, implicit bool) ([]byte, bool, HTTPScanIssue) {
 	limit := min(len(b), maxBytes*2)
 	out := make([]byte, 0, min(len(b), maxBytes))
 	changed := false
@@ -155,6 +159,11 @@ func decodeUTF7Bounded(b []byte, maxBytes int) ([]byte, bool, HTTPScanIssue) {
 			i++
 			continue
 		}
+		if implicit && (limit-i < 5 || b[i+1] != 'A' || b[i+2] < 'C' || b[i+2] > 'H') {
+			out = append(out, '+')
+			i++
+			continue
+		}
 		if i+1 < limit && b[i+1] == '-' {
 			out = append(out, '+')
 			i += 2
@@ -162,8 +171,13 @@ func decodeUTF7Bounded(b []byte, maxBytes int) ([]byte, bool, HTTPScanIssue) {
 			continue
 		}
 		start, j := i+1, i+1
-		for j < limit && isUTF7Base64Byte(b[j]) {
+		for j < limit && (!implicit || j-start <= 64) && isUTF7Base64Byte(b[j]) {
 			j++
+		}
+		if implicit && (j-start > 64 || j == limit || b[j] != '-') {
+			out = append(out, '+')
+			i++
+			continue
 		}
 		span := b[start:j]
 		var stack [96]byte
@@ -171,8 +185,12 @@ func decodeUTF7Bounded(b []byte, maxBytes int) ([]byte, bool, HTTPScanIssue) {
 		if n := base64.RawStdEncoding.DecodedLen(len(span)); n > len(raw16) {
 			raw16 = make([]byte, n)
 		}
-		n, err := base64.RawStdEncoding.Decode(raw16, span)
-		if err != nil || n < 2 {
+		encoding := base64.RawStdEncoding
+		if implicit {
+			encoding = strictUTF7Encoding
+		}
+		n, err := encoding.Decode(raw16, span)
+		if err != nil || n < 2 || implicit && !implicitUTF7(raw16[:n]) {
 			issue |= HTTPCharsetError
 			out = append(out, '+')
 			i++
@@ -194,6 +212,27 @@ func decodeUTF7Bounded(b []byte, maxBytes int) ([]byte, bool, HTTPScanIssue) {
 		issue |= HTTPBodyDecodeLimit
 	}
 	return out, changed, issue
+}
+
+var strictUTF7Encoding = base64.RawStdEncoding.Strict()
+
+// Without an explicit charset, a plus in a Base64 string or an ordinary
+// form is not a shift. Require a terminated, canonical encoding of a
+// structural character. Leave unrelated spans in the same body intact.
+func implicitUTF7(tmp []byte) bool {
+	n := len(tmp)
+	// A heuristic must never introduce JSON string delimiters, escapes
+	// or form separators ahead of framing. Explicit UTF-7 is handled
+	// separately and may of course contain them.
+	if n < 2 || n%2 != 0 || tmp[0] != 0 || strings.IndexByte("<>'$()|", tmp[1]) < 0 {
+		return false
+	}
+	for i := 2; i < n; i += 2 {
+		if tmp[i] == 0 && (tmp[i+1] < ' ' || strings.IndexByte("\"\\&=,{}[]", tmp[i+1]) >= 0) {
+			return false
+		}
+	}
+	return true
 }
 
 // ==================== Hardened Multipart/Form-Data Dissector ====================
@@ -290,7 +329,7 @@ func dissectGRPCWebBody2x(body []byte, contentType string, pb *httpParamBatch, s
 		}
 		fTrim := trimASCIISpaceBytes(frame)
 		if len(fTrim) > 0 && (fTrim[0] == '{' || fTrim[0] == '[' || strings.Contains(contentType, "+json")) {
-			c, _ := scanJSONLeaves2x(fTrim, nil, "", pb, sketch, limit-added)
+			c, _ := scanJSONLeaves2x(fTrim, nil, "", pb, sketch, limit-added, jsonSingle)
 			added += c
 			continue
 		}

@@ -173,7 +173,7 @@ func hasZlibHeader(raw []byte) bool {
 // stream. Never infer prior decompression from text that looks plausible.
 func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 	opts := pb.regions
-	if opts.contentDecoded {
+	if opts.contentDecoded || (opts.rpc != 0 && len(coding) == 0) {
 		return raw, false
 	}
 	var result httpDecoded

@@ -36,7 +36,9 @@ type HTTPMultiConfig struct {
 	Ranker         *HTTPRegionRanker
 	DisableWindows bool
 	// ScreenInto and DetectInto only. MaxDecodeBytes caps each transfer,
-	// content, charset and field decoding stage. Zero selects 128 KiB.
+	// content, charset and field decoding stage. For RPC the transport
+	// Base64 and the sum of all message inflations each have their own
+	// stage limit. Zero selects 128 KiB.
 	// Limits.MaxBytes still bounds the sum of admitted field lengths.
 	MaxDecodeBytes int
 	// Set only when a trusted upstream already removed Content-Encoding.

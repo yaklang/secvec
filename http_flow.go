@@ -101,6 +101,8 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 type httpRegionBudget struct {
 	screen, reportFramed, contentDecoded bool
 	activeUpload, uploadMarkup           bool
+	rpc                                  rpcFormat
+	grpcCoding, connectCoding            rpcCoding
 	// Length of the actual final path component and its one-based
 	// field ordinal if the normalizer admitted it as a dynamic value.
 	pathLeaf, pathField       int
@@ -579,11 +581,25 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if strings.Contains(fd.ContentType, "multipart/form-data") || strings.Contains(fd.ContentType, "octet-stream") {
 					isUpload = 0.95
 				}
-				if isGRPCOrProtobufContentType(fd.ContentType) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
+				if screen != nil {
+					screen.regions.rpc = rpcMedia(fd.ContentType)
+				}
+				if pBatch.isRPC(fd.ContentType) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.95
 				}
 				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
 					addHeaderParam("content-type", vBytes)
+				}
+			case "grpc-encoding", "connect-content-encoding":
+				if screen != nil {
+					if kLow[0] == 'g' {
+						screen.regions.grpcCoding.set(vBytes)
+					} else {
+						screen.regions.connectCoding.set(vBytes)
+					}
+				}
+				if len(vBytes) > 0 && isNonTrivialHeaderBytes(kLow, vBytes) {
+					addHeaderParam(pBatch.headerName(kLow), vBytes)
 				}
 			case "content-encoding":
 				if screen != nil && (reqContentEncoding != nil || len(vBytes) == 0) {
@@ -708,7 +724,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			pBatch.stats.mark(HTTPBodyLengthMismatch)
 		}
 		// Protocol-layer body de-obfuscation (chunked -> gzip/deflate -> UTF-16/UTF-7), zero cost on plain HTTP.
-		isBinaryRPC := isGRPCOrProtobufContentType(fd.ContentType)
+		isBinaryRPC := pBatch.isRPC(fd.ContentType)
 		reqBody := body
 		reqBodyDecoded := false
 		if isChunkedReq && (screen != nil || len(reqBody) > 0) {
@@ -737,7 +753,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		media := screen != nil && len(reqBody) > 0 && (strings.HasPrefix(fd.ContentType, "image/") ||
 			fd.ContentType == "application/octet-stream") && screen.screenMedia(reqBody)
 		if !media && !multipart && !isBinaryRPC && (len(reqBody) >= 4 || screen != nil && len(reqBody) > 0) {
-			dec, changed, issue := normalizeBodyCharsetEvasion(reqBody, fd.ContentType, decodeBytes)
+			dec, changed, issue := normalizeHTTPCharset(reqBody, fd.ContentType, decodeBytes, screen != nil)
 			if screen != nil && issue != 0 {
 				pBatch.stats.mark(issue)
 			}
@@ -768,6 +784,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		scoreUserAgent2xBytes(uaSc, hasAcceptLang, hasSecFetch, hdrCount, &httpBlock)
 		pBatch.formHint = bodySc != nil && bodySc.HasFlag(getRulesEngine().httpWireFlags.bodyDispHdr)
 		// Request Body
+		if screen != nil && len(bodyTrim) == 0 && len(reqBody) > 0 && !media {
+			if jsonType, _ := jsonMedia(fd.ContentType); jsonType {
+				pBatch.stats.mark(HTTPJSONFraming)
+			}
+		}
 		if len(bodyTrim) > 0 {
 			reqBaseForBody := rawReq
 			reqStrForBody := reqStr
@@ -1739,7 +1760,11 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT
 	if len(body) == 0 {
 		return 0, 0
 	}
-	if isGRPCOrProtobufContentType(contentType) {
+	if pb.regions != nil && pb.regions.screen {
+		if mode := pb.regions.rpc; mode != 0 {
+			return pb.screenRPC(body, mode, sketch), 2
+		}
+	} else if isGRPCOrProtobufContentType(contentType) {
 		pb.current.container = httpRPC
 		if cnt, ok := dissectGRPCWebBody2x(body, contentType, pb, sketch, limit); ok {
 			return cnt, 2
@@ -1757,10 +1782,27 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT
 	}
 	isJSON := body[0] == '{' || body[0] == '['
 	jsonType := strings.Contains(contentType, "json")
+	var records jsonFormat
+	if pb.regions != nil && pb.regions.screen {
+		jsonType, records = jsonMedia(contentType)
+		if isJSON && !jsonType {
+			isJSON = looksLikeJSONContainer(body)
+			records = jsonInText
+		}
+		if jsonType && !isJSON && pb.stats.Issues&HTTPContentCoding != 0 && bytes.IndexByte(body[:min(128, len(body))], 0) >= 0 {
+			// A failed content decoder may leave opaque binary bytes.
+			// Preserve them as one region. Punctuation in compressed
+			// data doesn't establish JSON field boundaries.
+			pb.stats.mark(HTTPJSONFraming)
+			pb.current.container, pb.current.broken = httpOpaque, true
+			pb.addBytes(LocBody, "_body", pb.fieldString(body), body)
+			return 1, 1
+		}
+	}
 	formType := strings.Contains(contentType, "x-www-form-urlencoded")
 	pb.current.conflict = (isJSON && formType) || (jsonType && !isJSON && bytes.IndexByte(body, '=') >= 0)
 	if isJSON || jsonType {
-		return scanJSONLeaves2x(body, reqBase, reqStr, pb, sketch, limit)
+		return scanJSONLeaves2x(body, reqBase, reqStr, pb, sketch, limit, records)
 	}
 	if formType || (bytes.IndexByte(body, '=') >= 0 && bytes.IndexAny(body, "<>\n") < 0) {
 		pb.current.container = httpForm
@@ -1776,7 +1818,7 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT
 	return 1, depth
 }
 
-func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
+func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sketch *httpTokenSketch, limit int, records jsonFormat) (count, maxDepth int) {
 	// Multipart and RPC frames can carry their own JSON buffer.
 	if pb.regions != nil && reqBase == nil {
 		reqBase, reqStr = b, pb.fieldString(b)
@@ -1791,6 +1833,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	}
 	var pendingKey []byte
 	var incomplete bool
+	strict := pb.regions != nil && pb.regions.screen
+	var grammar jsonGrammar
+	var newline bool
+	var arrays [32][]byte
 	// A possible network report must have one nonempty entries array.
 	// Validate delimiters as the normal leaf scanner advances. This
 	// stricter check never changes extraction for other consumers.
@@ -1817,8 +1863,45 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 
 	for i := 0; i < n; {
 		c := b[i]
+		if records != jsonSingle && depth == 0 && grammar.state == 'v' {
+			if c == '\n' || c == '\r' {
+				newline = true
+			} else if c > ' ' && newline {
+				report = false
+				lastKeyBytes, hasLastKeyStr = nil, false
+				newline = false
+				if records == jsonInText && c != '{' && c != '[' {
+					// Text logs may interleave plain lines or prefixes
+					// with JSON records. Keep that text independently.
+					end := bytes.IndexAny(b[i:], "{\r\n")
+					if end < 0 {
+						end = n - i
+					}
+					plain := b[i : i+end]
+					pb.current.container = httpOpaque
+					pb.addBytes(LocBody, "_text", pb.fieldString(plain), plain)
+					pb.current.container = httpJSON
+					count++
+					added++
+					i += end
+					newline = true
+					continue
+				}
+				grammar.state = 0
+			}
+		}
 		switch c {
 		case '{', '[':
+			if strict {
+				grammar.value(c)
+				if c == '[' && depth < len(stack) {
+					arrays[depth] = pendingKey
+					if pendingKey == nil && depth > 0 && stack[depth-1].delimiter == '[' {
+						arrays[depth] = arrays[depth-1]
+					}
+					lastKeyBytes, hasLastKeyStr = arrays[depth], false
+				}
+			}
 			if report {
 				switch depth {
 				case 0:
@@ -1856,6 +1939,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			expectVal = (c == '[')
 			i++
 		case '}', ']':
+			if strict {
+				grammar.close(c)
+			}
 			if report {
 				report = last == 'v'
 			}
@@ -1882,6 +1968,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			expectVal = false
 			i++
 		case ':':
+			if strict {
+				grammar.colon()
+			}
 			if report {
 				report = last == 'k'
 				last = ':'
@@ -1898,9 +1987,21 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			}
 			pendingKey = nil
 			expectVal = depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '['
+			if strict {
+				grammar.comma(depth, expectVal)
+				if expectVal {
+					lastKeyBytes, hasLastKeyStr = arrays[depth-1], false
+				}
+			}
 			i++
 		case '"':
-			strBytes, next := readJSONStringBytes(b, i)
+			var strBytes []byte
+			var next int
+			if strict {
+				strBytes, next = grammar.readString(b, i)
+			} else {
+				strBytes, next = readJSONStringBytes(b, i)
+			}
 			if next-i != len(strBytes)+2 {
 				incomplete = true
 			}
@@ -1920,6 +2021,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 			}
 			if j < n && b[j] == ':' {
+				if strict {
+					grammar.key()
+				}
 				i = j
 				lastKeyBytes = strBytes
 				pendingKey = strBytes
@@ -1958,6 +2062,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					}
 				}
 			} else {
+				if strict {
+					grammar.value('v')
+				}
 				pendingKey = nil
 				if pb.views != nil && depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '[' {
 					pb.current.scope = i + 1
@@ -1973,10 +2080,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				expectVal = false
 			}
 		default:
-			if expectVal && ((c >= '0' && c <= '9') || c == '-' || c == 't' || c == 'f' || c == 'n') {
+			if (expectVal || strict && grammar.state == 0) && ((c >= '0' && c <= '9') || c == '-' || c == 't' || c == 'f' || c == 'n') {
 				start := i
-				for i < n && b[i] != ',' && b[i] != '}' && b[i] != ']' && b[i] > ' ' {
-					i++
+				if strict {
+					i = grammar.readScalar(b, i)
+				} else {
+					for i < n && b[i] != ',' && b[i] != '}' && b[i] != ']' && b[i] > ' ' {
+						i++
+					}
 				}
 				litBytes := b[start:i]
 				if report {
@@ -1999,12 +2110,31 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 				expectVal = false
 			} else {
-				if report && c != ' ' && c != '\t' && c != '\r' && c != '\n' {
+				if c != ' ' && c != '\t' && c != '\r' && c != '\n' {
 					report = false
+					if strict {
+						grammar.bad = true
+						// Preserve otherwise unaccounted bytes once, up to
+						// the next structural token. Never append a second
+						// copy of a previously extracted sibling.
+						end := jsonFragmentEnd(b, i)
+						fragment := b[i:end]
+						broken := pb.current.broken
+						pb.current.broken = true
+						pb.addBytes(LocBody, "_json_fragment", pb.fieldString(fragment), fragment)
+						pb.current.broken = broken
+						added++
+						i = end
+						continue
+					}
 				}
 				i++
 			}
 		}
+	}
+	if strict && (grammar.bad || grammar.state != 'v') {
+		pb.stats.mark(HTTPJSONFraming)
+		report = false
 	}
 	if report && entries {
 		pb.regions.reportFramed = true

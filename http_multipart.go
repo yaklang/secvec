@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"mime/quotedprintable"
 	"strconv"
+	"strings"
 )
 
 // MIME parameter names are insensitive to ASCII case. Boundary values are
@@ -303,11 +304,25 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		return added
 	}
 	trim := trimASCIISpaceBytes(body)
+	declaredJSON := containsMIMEFoldASCII(ct, "json")
+	format := jsonSingle
+	if screen {
+		if declaredJSON {
+			media, _, _ := strings.Cut(pb.fieldString(ct), ";")
+			declaredJSON, format = jsonMedia(strings.ToLower(media))
+		}
+		if !declaredJSON {
+			format = jsonInText
+		}
+	}
 	if len(trim) == 0 {
+		if screen && declaredJSON {
+			pb.stats.mark(HTTPJSONFraming)
+		}
 		return added
 	}
-	if trim[0] == '{' || trim[0] == '[' || containsMIMEFoldASCII(ct, "json") {
-		c, _ := scanJSONLeaves2x(trim, nil, "", pb, sketch, limit-added)
+	if declaredJSON || screen && looksLikeJSONContainer(trim) || !screen && (trim[0] == '{' || trim[0] == '[') {
+		c, _ := scanJSONLeaves2x(trim, nil, "", pb, sketch, limit-added, format)
 		return added + c
 	}
 	if screen {
