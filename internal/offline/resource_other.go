@@ -1,4 +1,4 @@
-//go:build minirehs_regions && !darwin && !linux
+//go:build !darwin && !linux
 
 package offline
 
