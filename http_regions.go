@@ -447,11 +447,11 @@ func (w *HTTPRegionWorkspace) scan() error {
 		case len(raw) == 0:
 			// Empty field has a zero payload prefix.
 		case len(raw) <= 24 && isStrictCleanNumericScalar(raw):
-			v = embedFastCleanNumeric(raw)
+			projectScalar(raw, cleanNumber, &v)
 		case len(raw) <= 64 && isStrictCleanUUIDOrHex(raw):
-			v = embedFastCleanUUIDOrHex(raw)
+			projectScalar(raw, cleanHex, &v)
 		case len(raw) <= 23 && isStrictCleanAlphaIdent(raw, e):
-			v = embedFastCleanAlphaIdent(raw)
+			projectScalar(raw, cleanIdent, &v)
 		default:
 			var err error
 			if cache != nil && cache.lookup(w, i, raw) {

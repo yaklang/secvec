@@ -7,8 +7,8 @@ import "github.com/yaklang/minirehs/ragel"
 // length and ends immediately after the next record's name tag. This
 // is a source-code fragment, never a complete wire message.
 //
-// Only accept a strict subset: an identifier and its declaration, or a
-// message name, followed by a length-delimited record boundary. Reject
+// Accept a strict subset of field, enum value and message declarations
+// followed by a length-delimited record boundary. Reject
 // unknown fields, out-of-order values, arbitrary data and trailing text.
 func (m *docContextModule) descriptorLiterals(b *ragel.Builder) {
 	f := b.Flag("descriptor_literal")
@@ -25,12 +25,13 @@ func (m *docContextModule) descriptorLiterals(b *ragel.Builder) {
 }
 
 type descriptorLiteral struct {
-	flag                        ragel.FlagID
-	phase, escape, high, shift  byte
-	left, used, pos             uint8
-	number                      uint32
-	initialCap, capitalize, dot bool
-	name                        [63]byte
+	flag                               ragel.FlagID
+	phase, escape, high, shift         byte
+	left, used, pos                    uint8
+	number                             uint32
+	initialCap, capitalize, dot        bool
+	optional, second, oneof, enumStyle bool
+	name                               [63]byte
 }
 
 const (
@@ -53,6 +54,13 @@ const (
 	descriptorBoundary
 	descriptorDone
 	descriptorInvalid
+	descriptorOneof
+	descriptorEnumValue
+	descriptorEnumNext
+	descriptorMapLength
+	descriptorMapTag
+	descriptorMapValue
+	descriptorMapNext
 )
 
 func (s *descriptorLiteral) Reset() {
@@ -159,6 +167,10 @@ func (s *descriptorLiteral) accept(c byte) bool {
 				return false
 			}
 			s.initialCap = c >= 'A' && c <= 'Z'
+			s.enumStyle = s.initialCap
+		}
+		if c >= 'a' && c <= 'z' {
+			s.enumStyle = false
 		}
 		if c == '_' {
 			if s.left == 1 || s.capitalize {
@@ -181,6 +193,12 @@ func (s *descriptorLiteral) accept(c byte) bool {
 			return true
 		}
 	case descriptorNumberTag:
+		// EnumValueDescriptorProto has number at field 2. Restrict this
+		// shorter alternative to upper snake case and a small ordinal.
+		if c == 0x10 && s.enumStyle && s.used >= 3 {
+			s.phase = descriptorEnumValue
+			return true
+		}
 		if c == 0x12 && s.initialCap {
 			s.phase = descriptorNextLength
 			return true
@@ -189,12 +207,14 @@ func (s *descriptorLiteral) accept(c byte) bool {
 			return false
 		}
 	case descriptorNumber:
+		s.second = s.shift == 0 && c == 2
 		return s.variable(c, 1<<29-1)
 	case descriptorLabelTag:
 		if c != 0x20 {
 			return false
 		}
 	case descriptorLabel:
+		s.optional = c == 1
 		if c < 1 || c > 3 {
 			return false
 		}
@@ -239,6 +259,13 @@ func (s *descriptorLiteral) accept(c byte) bool {
 			return true
 		}
 	case descriptorJSONTag:
+		// A oneof member has LABEL_OPTIONAL and a single oneof_index
+		// before json_name. Zero is a valid index.
+		if c == 0x48 && s.optional && !s.oneof {
+			s.oneof = true
+			s.phase = descriptorOneof
+			return true
+		}
 		if c != 0x52 {
 			return false
 		}
@@ -256,11 +283,54 @@ func (s *descriptorLiteral) accept(c byte) bool {
 			return true
 		}
 	case descriptorNext:
+		// A generated map entry ends with optional field 2 named
+		// "value", then MessageOptions containing just map_entry=true.
+		// Verify the option length, tag, value and next nested type.
+		if c == 0x3a && s.optional && s.second && !s.oneof && s.used == 5 && string(s.name[:5]) == "value" {
+			s.phase = descriptorMapLength
+			return true
+		}
 		// Field, nested type and extension declarations can each
 		// introduce a new length-delimited name.
 		if c != 0x12 && c != 0x1a && c != 0x3a {
 			return false
 		}
+	case descriptorOneof:
+		if c > 127 {
+			return false
+		}
+		s.phase = descriptorJSONTag
+		return true
+	case descriptorEnumValue:
+		if c > 127 {
+			return false
+		}
+	case descriptorEnumNext:
+		if c != 0x12 {
+			return false
+		}
+		s.phase = descriptorNextLength
+		return true
+	case descriptorMapLength:
+		if c != 2 {
+			// Preserve the existing declaration-length alternative.
+			s.phase = descriptorNextLength
+			return s.variable(c, 1<<14-1)
+		}
+	case descriptorMapTag:
+		if c != 0x38 {
+			return false
+		}
+	case descriptorMapValue:
+		if c != 1 {
+			return false
+		}
+	case descriptorMapNext:
+		if c != 0x1a {
+			return false
+		}
+		s.phase = descriptorNextLength
+		return true
 	case descriptorNextLength:
 		return s.variable(c, 1<<14-1)
 	case descriptorBoundary:

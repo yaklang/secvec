@@ -1,0 +1,265 @@
+package secvec
+
+import (
+	"math"
+	"math/bits"
+)
+
+// The existing gates allow at most 64 ASCII bytes. Summing eight
+// byte-sized counters in one word cannot carry into a neighboring lane.
+type scalarCounts uint64
+
+const (
+	scDigits = 8 * iota
+	scLower
+	scUpper
+	scHex
+	scVowels
+	scFlips
+	scAlphaPairs
+	scSwitches
+)
+
+func (s scalarCounts) get(shift uint) int { return int(byte(s >> shift)) }
+
+type scalarSymbol struct {
+	counts scalarCounts
+	class  uint8
+}
+
+type scalarStep struct {
+	counts   scalarCounts
+	spectrum uint64
+}
+
+var scalarSymbols [128]scalarSymbol
+var scalarSteps [8][8]scalarStep
+
+// Build after hadamard36Packed. Class zero is the start sentinel.
+// Underscore is an alpha for role transitions and a symbol for density.
+func initScalarTables() {
+	const (
+		lower = iota + 1
+		upper
+		digit
+		operator
+		underscore
+	)
+	for i := range scalarSymbols {
+		b := byte(i)
+		var s scalarSymbol
+		switch {
+		case 'a' <= b && b <= 'z':
+			s = scalarSymbol{1 << scLower, lower}
+		case 'A' <= b && b <= 'Z':
+			s = scalarSymbol{1 << scUpper, upper}
+		case '0' <= b && b <= '9':
+			s = scalarSymbol{1 << scDigits, digit}
+		case b == '-' || b == '+':
+			s.class = operator
+		case b == '_':
+			s.class = underscore
+		}
+		if isHexChar(b) {
+			s.counts |= 1 << scHex
+		}
+		if b|32 == 'a' || b|32 == 'e' {
+			s.counts |= 1 << scVowels
+		}
+		scalarSymbols[i] = s
+	}
+	roles := [...]int{lower: synAlpha, upper: synAlpha, digit: synDigit, operator: synOp, underscore: synAlpha}
+	for p := 1; p < len(roles); p++ {
+		for q := 1; q < len(roles); q++ {
+			edge := &scalarSteps[p][q]
+			edge.spectrum = hadamard36Packed[roles[p]*6+roles[q]]
+			if roles[p] != roles[q] {
+				edge.counts |= 1 << scSwitches
+			}
+			if p <= upper && q <= upper {
+				edge.counts |= 1 << scAlphaPairs
+				if p != q {
+					edge.counts |= 1 << scFlips
+				}
+			}
+		}
+	}
+}
+
+func scalarDivergence(length, headDigits, headOps, digits, ops int) float32 {
+	h := length / 2
+	if h < 4 {
+		return 0
+	}
+	t := length - h
+	tailDigits, tailOps := digits-headDigits, ops-headOps
+	// Use the original role order and denominators. Only alpha,
+	// digit and operator roles are possible on the scalar path.
+	l1 := math.Abs(float64(h-headDigits-headOps)/float64(h) - float64(t-tailDigits-tailOps)/float64(t))
+	l1 += math.Abs(float64(headDigits)/float64(h) - float64(tailDigits)/float64(t))
+	l1 += math.Abs(float64(headOps)/float64(h) - float64(tailOps)/float64(t))
+	return clamp01(l1 * .5)
+}
+
+type scalarKind uint8
+
+const (
+	cleanHex scalarKind = iota
+	cleanIdent
+	cleanNumber
+)
+
+// projectScalar receives only prevalidated scalars and a zero destination.
+// Count, project and hash in the same traversal. Initial zero history
+// cannot match the nonzero bytes accepted by any of the three gates.
+func projectScalar(raw []byte, kind scalarKind, v *PVec2x) {
+	n := len(raw)
+	var freq [128]uint8
+	var repeated [2]uint64
+	var count scalarCounts
+	var packed uint64
+	var headDigits, headOps, repeat, periodic int
+	var history, gram uint32
+	var prev uint8
+	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
+	for i, b := range raw {
+		if i == n/2 {
+			headDigits = count.get(scDigits)
+			headOps = int(freq['-'])
+		}
+		freq[b]++
+		if freq[b] == 2 {
+			repeated[b>>6] |= 1 << (b & 63)
+		}
+		a := scalarSymbols[b]
+		// Both indices are private three-bit codes. The table includes
+		// the first-byte sentinel, which contributes no transition.
+		step := scalarSteps[prev&7][a.class&7]
+		prev = a.class
+		count += a.counts + step.counts
+		packed += step.spectrum
+		if byte(history) == b {
+			repeat++
+		}
+		if byte(history>>16) == b {
+			periodic++
+		}
+		history = history<<8 | uint32(b)
+		gram = gram<<8 | uint32(asciiLowerLUT[b])
+		if i >= 2 {
+			if i >= 3 {
+				sketchGram4(uint64(gram), dst)
+			}
+			sketchGram3(uint64(gram&0xffffff), dst)
+		}
+	}
+	if n < 3 {
+		shortGram(gram, n, dst)
+	} else {
+		normalizeGram(dst)
+	}
+	// Singletons make a zero contribution. Preserve summation order
+	// across the three original scalar alphabets.
+	if n > 1 {
+		var sum float64
+		for j, mask := range repeated {
+			for mask != 0 {
+				at := j*64 + bits.TrailingZeros64(mask)
+				sum += entropyCLog2CLUT[freq[at]]
+				mask &= mask - 1
+			}
+		}
+		v[DimShannonEntropy] = clamp01((entropyLog2LUT[n] - sum/float64(n)) / 8)
+		writePackedSpectrum(packed, n-1, n-1, v[TransitionDimStart:TransitionDimStart+TransitionDimCount])
+	}
+	if n > 2 {
+		v[DimRepeatRunRatio] = clamp01(math.Max(float64(repeat)/float64(n-1), .75*float64(periodic)/float64(n-1)))
+		v[DimTokenSwitchRate] = clamp01(float64(count.get(scSwitches)) / float64(n-1) * 1.4)
+	}
+	v[DimPayloadLenLog] = scalarLenLog[n]
+	digits, lower, upper := count.get(scDigits), count.get(scLower), count.get(scUpper)
+	alpha := lower + upper
+	symbols := n - digits - alpha
+	if symbols > 0 {
+		distinct := 1
+		if freq['_'] != 0 && freq['-'] != 0 {
+			distinct++
+		}
+		v[DimSymbolRichness] = clamp01(float64(distinct) / float64(min(20, n)))
+		v[DimSymbolDensity] = clamp01(float64(symbols) / float64(n))
+	}
+	if kind == cleanNumber {
+		v[DimNumericPurity] = 1
+		return
+	}
+	if pairs := count.get(scAlphaPairs); pairs > 0 {
+		v[DimCaseFlipRate] = clamp01(float64(count.get(scFlips)) / float64(pairs) * 1.6)
+	}
+	v[DimHeadTailDiverge] = scalarDivergence(n, headDigits, headOps, digits, int(freq['-']))
+	if kind == cleanHex {
+		if alpha > 0 {
+			v[DimAlphaIdentPurity] = .85
+			if digits*2 >= n {
+				v[DimAlphaIdentPurity] = .35
+			}
+		}
+		if n == 36 {
+			v[DimHashLike] = 1
+		} else if digits > 0 && alpha > 0 {
+			v[DimHashLike] = .98
+		}
+		if upper > 0 && lower > 0 && (digits > 0 || upper >= 4 && lower >= 8 && count.get(scFlips) >= 6) {
+			v[DimB64JWTLike] = .90
+		}
+		v[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, alpha, count.get(scVowels), 0, symbols)
+		// Preserve the original 24-byte entropy windows for the
+		// only admitted width that can contain two of them.
+		if n == 64 {
+			v[DimEntropyJump] = computeLocalEntropyJump(raw)
+		}
+		return
+	}
+	if n == 4 && httpEqualFold(raw, "true") || n == 5 && httpEqualFold(raw, "false") {
+		v[DimNumericPurity] = .8
+	} else {
+		v[DimNumericPurity] = clamp01(.25 * float64(digits) / float64(n))
+	}
+	switch {
+	case alpha == n:
+		v[DimAlphaIdentPurity] = 1
+	case n >= 16 && digits*2 >= n:
+		v[DimAlphaIdentPurity] = .35
+	default:
+		v[DimAlphaIdentPurity] = .85
+	}
+	if n >= 16 && count.get(scHex) == n && digits > 0 && alpha > 0 {
+		if n == 16 {
+			v[DimHashLike] = .98
+		} else if n%2 == 0 {
+			v[DimHashLike] = .80
+		}
+	}
+	if n >= 12 && upper > 0 && lower > 0 && digits > 0 {
+		v[DimB64JWTLike] = .72
+		if n%4 == 0 {
+			v[DimB64JWTLike] = .90
+			v[DimAlphaIdentPurity] = .28
+			v[Dim2xSuppressCleanStruct] = .95
+		}
+	}
+}
+
+func embedFastCleanNumeric(raw []byte) (v PVec2x) {
+	projectScalar(raw, cleanNumber, &v)
+	return
+}
+
+func embedFastCleanAlphaIdent(raw []byte) (v PVec2x) {
+	projectScalar(raw, cleanIdent, &v)
+	return
+}
+
+func embedFastCleanUUIDOrHex(raw []byte) (v PVec2x) {
+	projectScalar(raw, cleanHex, &v)
+	return
+}

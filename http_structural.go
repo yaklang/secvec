@@ -50,6 +50,10 @@ type HTTPStructureOptions struct {
 	MaxFields, MaxBytes int
 	Track               ragel.SyntaxOptions
 	Visit               func(index int, structure StructureProjection)
+	// CookiePercent adds an optional percent-decoded view to simple
+	// cookie values. It keeps '+' literal. The wire cookie remains
+	// authoritative unless the application's encoding is known.
+	CookiePercent bool
 }
 
 // HTTPStructureStats accounts for structure collection before ranking.
@@ -63,10 +67,18 @@ type HTTPStructureStats struct {
 	SharedFields                                        int
 }
 
+// HTTPInnerStats counts fields once regardless of how many tracks or
+// carriers matched. Retained counts matched fields that survived ranking.
+type HTTPInnerStats struct {
+	Observed, WithRegions, Matched, Limited, Retained int
+}
+
 type httpStructures struct {
 	options              HTTPStructureOptions
 	stats                HTTPStructureStats
 	global               StructuralVector
+	inner                InnerVector
+	innerStats           HTTPInnerStats
 	values, names        []StructureProjection
 	current              StructureProjection
 	index, used, enabled int
@@ -121,6 +133,15 @@ func (w *HTTPRegionWorkspace) StructureStats() HTTPStructureStats {
 	return w.structure.stats
 }
 
+// InnerSummary returns peaks before selection and coverage counts.
+// Enable it through HTTPStructureOptions.Track.InnerLanguages.
+func (w *HTTPRegionWorkspace) InnerSummary() (InnerVector, HTTPInnerStats) {
+	if w == nil || w.structure == nil {
+		return InnerVector{}, HTTPInnerStats{}
+	}
+	return w.structure.inner, w.structure.innerStats
+}
+
 // RegionStructure returns a detached projection by ranked position in
 // Regions.Fields, with the same lifetime rules as StructureSummary.
 // The bool is false for a scalar or an unobserved field.
@@ -146,6 +167,7 @@ func (h *httpStructures) begin(n int, ct string) {
 	h.index, h.used, h.enabled = -1, 0, 0
 	h.values, h.names = h.values[:0], h.names[:0]
 	h.global = StructuralVector{}
+	h.inner, h.innerStats = InnerVector{}, HTTPInnerStats{}
 	h.stats = HTTPStructureStats{Admitted: n}
 	media, _, _ := strings.Cut(ct, ";")
 	media = strings.TrimSpace(media)
@@ -242,7 +264,8 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 	}
 	if !m.broken && !m.conflict && !m.identifier && m.component == httpValueOnly {
 		switch {
-		case f.loc == LocPath || argumentEncoding(f.loc, m) == ragel.FieldPercent:
+		case f.loc == LocPath || argumentEncoding(f.loc, m) == ragel.FieldPercent ||
+			cfg.CookiePercent && f.loc == LocCookie && !m.filename && !m.overflow && !m.truncated:
 			// The form parser has already handled '+' exactly once.
 			o.Field = ragel.FieldPercent
 		case f.loc == LocBody && m.container == httpJSON && !m.literal:
@@ -287,8 +310,8 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 	}
 	h.index = i
 	p := &h.current
-	projectStructure(sc, p)
 	f, m := &w.frame.batch.slots[i], &w.views.fields[i]
+	projectTracks(sc, p, f.loc == LocCookie && m.argument == 0 && h.options.CookiePercent)
 	v := &p.Vector
 	v[112+locationIndex(f.loc)] = 1
 	v[117] = contentBit(m.component == httpNameOnly || m.identifier)
@@ -306,6 +329,9 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 	v[127] = contentBit(m.formPlus)
 	for j, x := range v {
 		h.global[j] = max(h.global[j], x)
+	}
+	if p.Inner.Tracks[StructureRaw].Present {
+		h.observeInner(&p.Inner)
 	}
 	a := &h.stats
 	a.Observed++
@@ -330,6 +356,23 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 	}
 }
 
+func (h *httpStructures) observeInner(p *InnerProjection) {
+	a := &h.innerStats
+	a.Observed++
+	if v := p.Tracks[p.Primary]; v.Regions > 0 {
+		a.WithRegions++
+		if v.Matched > 0 {
+			a.Matched++
+		}
+	}
+	if p.Limited() {
+		a.Limited++
+	}
+	for j, x := range p.Vector {
+		h.inner[j] = max(h.inner[j], x)
+	}
+}
+
 func (h *httpStructures) retain(slot, index int, name bool) {
 	pool := &h.values
 	if name {
@@ -349,13 +392,18 @@ func (h *httpStructures) retain(slot, index int, name bool) {
 func (h *httpStructures) finish(values, names []ragel.RegionRank) {
 	h.stats.Scalar = h.stats.Admitted - h.stats.Deferred - h.stats.BudgetSkipped - h.stats.Observed
 	for _, r := range values {
-		if h.values[r.Slot].Tracks[0].Present {
-			h.stats.Retained++
-		}
+		h.countRetained(&h.values[r.Slot])
 	}
 	for _, r := range names {
-		if h.names[r.Slot].Tracks[0].Present {
-			h.stats.Retained++
+		h.countRetained(&h.names[r.Slot])
+	}
+}
+
+func (h *httpStructures) countRetained(p *StructureProjection) {
+	if p.Tracks[StructureRaw].Present {
+		h.stats.Retained++
+		if p.Inner.Retained != 0 {
+			h.innerStats.Retained++
 		}
 	}
 }

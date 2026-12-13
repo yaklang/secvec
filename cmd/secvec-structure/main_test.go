@@ -6,7 +6,10 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"net/url"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 func TestExportJoins(t *testing.T) {
@@ -31,7 +34,7 @@ func TestExportJoins(t *testing.T) {
 			in.Write(header[:])
 			in.WriteString(tc.raw)
 		}
-		if err := run(tc.mode, tc.structure, &in, &out); err != nil {
+		if err := run(tc.mode, tc.structure, 0, &in, &out); err != nil {
 			t.Fatal(err)
 		}
 		magic := string(out.Next(8))
@@ -67,12 +70,57 @@ func TestExportJoins(t *testing.T) {
 		}
 	}
 }
+func TestExportInnerSuffix(t *testing.T) {
+	const data = `{"name":"SELECT title FROM books"}`
+	for _, mode := range []string{"payload", "http"} {
+		raw, magic, width, extra := data, "SVSP0002", 1600, 256
+		if mode == "http" {
+			raw = "GET /?text=" + url.PathEscape(data) + " HTTP/1.1\r\n\r\n"
+			magic, width, extra = "SVSH0002", 2624, 384
+		}
+		var in, base, next bytes.Buffer
+		for i := byte(0); i < 2; i++ {
+			var h [9]byte
+			h[3], h[4] = 17, i
+			binary.BigEndian.PutUint32(h[5:], uint32(len(raw)))
+			in.Write(h[:])
+			in.WriteString(raw)
+		}
+		if err := run(mode, "all", 0, bytes.NewReader(in.Bytes()), &base); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(mode, "all", ragel.SyntaxAll, &in, &next); err != nil {
+			t.Fatal(err)
+		}
+		base.Next(8)
+		if string(next.Next(8)) != magic || next.Len() != 2*(width+extra) {
+			t.Fatal("layout", mode)
+		}
+		var first []byte
+		for i := 0; i < 2; i++ {
+			if !bytes.Equal(base.Next(width), next.Next(width)) {
+				t.Fatal("changed v1 prefix")
+			}
+			x := next.Next(extra)
+			if i == 0 {
+				first = x
+			} else if !bytes.Equal(x, first) {
+				t.Fatal("label-dependent suffix")
+			}
+			for j := 0; j < len(x); j += 128 {
+				if binary.LittleEndian.Uint32(x[j:]) != 0x3f800000 {
+					t.Fatal("missing SQL relation", mode, j)
+				}
+			}
+		}
+	}
+}
 func TestExportErrors(t *testing.T) {
 	var out bytes.Buffer
-	if run("payload", "selected", bytes.NewReader(nil), &out) == nil ||
-		run("http", "invalid", bytes.NewReader(nil), &out) == nil ||
-		run("other", "all", bytes.NewReader(nil), &out) == nil ||
-		run("payload", "all", bytes.NewReader([]byte{0, 1}), &out) == nil {
+	if run("payload", "selected", 0, bytes.NewReader(nil), &out) == nil ||
+		run("http", "invalid", 0, bytes.NewReader(nil), &out) == nil ||
+		run("other", "all", 0, bytes.NewReader(nil), &out) == nil ||
+		run("payload", "all", 0, bytes.NewReader([]byte{0, 1}), &out) == nil {
 		t.Fatal("unrejected input")
 	}
 }

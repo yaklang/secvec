@@ -44,6 +44,15 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			mask, data = &st.NormByteMask, sc.NormBytes()
 		}
 		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, meta)
+		if kind == 0 && mask[0]&(1<<':') != 0 && sc.TrackUnfencedHits(tr, w.engine.ids.xssPseudoProto) != 0 &&
+			(f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
+			meta.component == httpValueOnly && !meta.truncated && !meta.conflict && !meta.broken && !meta.overflow &&
+			!meta.filename && !st.HasFences && linkRole([]byte(f.name)) {
+			p, ok := unfencedSpan(sc, tr, w.engine.ids.xssPseudoProto)
+			if ok && p.from == 0 && p.to < len(data) && linkCallEnd(data, p) == len(data) {
+				kind = HTTPBehaviorActiveMarkup
+			}
+		}
 		if kind != 0 {
 			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
 			return

@@ -79,7 +79,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 		var incompatible bool
 		flags.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence":
+			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages":
 			case "structure":
 				incompatible = incompatible || o.structure != "off" && o.structure != "all"
 			default:
@@ -198,7 +198,7 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		}
 		if mode != secvec.HTTPStructureOff {
 			s.observed = make(map[int]fieldSyntax)
-			if err := s.w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: mode, Track: o.limits.Track(), Visit: s.observe}); err != nil {
+			if err := s.w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: mode, Track: o.limits.Track(), Visit: s.observe, CookiePercent: o.limits.CookiePercent}); err != nil {
 				return err
 			}
 		}

@@ -49,6 +49,7 @@ type segmentSyntax struct {
 	Limited   bool                  `json:"limited"`
 	Requests  []requestSyntax       `json:"requests,omitempty"`
 	Origins   *syntaxOrigins        `json:"origins,omitempty"`
+	Inner     *innerSyntax          `json:"inner,omitempty"`
 }
 
 // Keep the lexical scanner's coordinates separate from both the derived
@@ -127,6 +128,7 @@ func appendRequest(dst []requestSyntax, i int, t secvec.TrackStructure) []reques
 func (r *payloadRow) observe(s secvec.PayloadStructure, withOrigins bool) {
 	p := &s.Structure
 	v := segmentSyntax{Span: [2]int{s.Offset, s.Offset + s.Length}, Primary: p.Primary, Limited: p.Limited()}
+	v.Inner = describeInner(&p.Inner, withOrigins)
 	if withOrigins {
 		v.Origins = origins(p)
 	}
@@ -183,6 +185,7 @@ type evidence struct {
 
 type httpRow struct {
 	Structure *secvec.HTTPStructureStats `json:"structure,omitempty"`
+	Inner     *secvec.HTTPInnerStats     `json:"inner,omitempty"`
 	Source    *bodyMapping               `json:"source_map,omitempty"`
 	record
 	Policy        secvec.HTTPContextFlags  `json:"policy_violation"`
@@ -227,13 +230,16 @@ type fieldSyntax struct {
 	Limited    bool                  `json:"limited"`
 	FieldError bool                  `json:"field_error,omitempty"`
 	LeafCount  uint16                `json:"leaf_count,omitempty"`
+	FieldView  secvec.StructureTrack `json:"field_view,omitempty"`
 	Leaves     [][2]uint32           `json:"leaves,omitempty"`
 	Requests   []requestSyntax       `json:"requests,omitempty"`
 	Origins    *syntaxOrigins        `json:"origins,omitempty"`
+	Inner      *innerSyntax          `json:"inner,omitempty"`
 }
 
 func (s *httpStream) observe(i int, p secvec.StructureProjection) {
-	a := fieldSyntax{Primary: p.Primary, Limited: p.Limited(), FieldError: p.FieldErrorAt >= 0, LeafCount: p.LeafCount}
+	a := fieldSyntax{Primary: p.Primary, Limited: p.Limited(), FieldError: p.FieldErrorAt >= 0, LeafCount: p.LeafCount, FieldView: p.FieldView()}
+	a.Inner = describeInner(&p.Inner, s.o.origins)
 	if s.o.origins {
 		a.Origins = origins(&p)
 	}
@@ -330,6 +336,10 @@ func (s *httpStream) row(f offline.Frame) error {
 	if s.observed != nil {
 		_, a := s.w.StructureSummary()
 		out.Structure = &a
+		if s.o.limits.InnerLanguages != 0 {
+			_, x := s.w.InnerSummary()
+			out.Inner = &x
+		}
 	}
 	out.Issues = uint32(issues)
 	// Describe the observed wire image. A length mismatch can also be a

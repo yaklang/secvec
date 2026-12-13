@@ -97,6 +97,9 @@ type StructureProjection struct {
 	Base64Repeated bool
 	LeafCount      uint16
 	LeafBody       [4][2]uint32
+	// Inner is a separate observer. Its limits never change the
+	// original projection or its coverage accounting.
+	Inner InnerProjection
 }
 
 func (p *StructureProjection) Limited() bool {
@@ -109,6 +112,21 @@ func (p *StructureProjection) Limited() bool {
 		}
 	}
 	return false
+}
+
+// FieldView picks a content coordinate space independently of which
+// track won the syntax score. It accepts at most the configured field
+// transformation and never promotes a second heuristic decoding. In
+// cookies this is an application hypothesis. Consult Limited and the
+// raw view as well. A limited offset map may still cover the text but
+// cannot prove an arbitrary source range.
+func (p *StructureProjection) FieldView() StructureTrack {
+	f := &p.Tracks[StructureField]
+	if f.Present && p.FieldErrorAt < 0 && p.FieldChanges != 0 &&
+		!f.Status.Incomplete() && uint64(f.Processed) == f.Bytes {
+		return StructureField
+	}
+	return StructureRaw
 }
 
 func structureCount[T ~uint16 | ~uint32 | ~uint8](n T) float32 {
@@ -146,7 +164,31 @@ func syntaxQuality(t *ragel.SyntaxSummary) int {
 	return 3
 }
 
+func syntaxSource(sc *ragel.Scratch, field *ragel.FieldSyntax, track StructureTrack, from, to uint32) (uint32, uint32) {
+	if track == StructureField {
+		a, b, ok := field.RawRange(from, to)
+		if ok {
+			return a, b
+		}
+		return 0, 0
+	}
+	kinds := [structureTracks]ragel.TrackKind{
+		StructureRaw: ragel.TrackRaw, StructureNormalized: ragel.TrackDecoded, StructureBase64: ragel.TrackBase64,
+	}
+	a, b, ok := sc.TrackRawRange(kinds[track], int(from), int(to))
+	if !ok {
+		return 0, 0
+	}
+	return uint32(a), uint32(b)
+}
+
 func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
+	projectTracks(sc, out, false)
+}
+
+// An additional cookie hypothesis is visible to FieldView. It must
+// not displace the legacy winning track or change the 128 coordinates.
+func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool) {
 	*out = StructureProjection{FieldErrorAt: -1}
 	raw := sc.TrackSyntax(ragel.TrackRaw)
 	if raw == nil {
@@ -163,11 +205,6 @@ func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
 		offset, repeated := sc.Base64Boundary()
 		out.Base64Boundary, out.Base64Repeated = uint16(offset), repeated
 	}
-	kinds := [structureTracks]ragel.TrackKind{
-		StructureRaw:        ragel.TrackRaw,
-		StructureNormalized: ragel.TrackDecoded,
-		StructureBase64:     ragel.TrackBase64,
-	}
 	best := syntaxQuality(raw)
 	for i, t := range tracks {
 		if t == nil {
@@ -182,18 +219,12 @@ func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
 		for j, event := range t.Evidence[:t.Retained] {
 			a := &dst.Evidence[j]
 			a.Event = event
-			if StructureTrack(i) == StructureField {
-				a.RawFrom, a.RawTo, _ = field.RawRange(event.From, event.To)
-				continue
-			}
-			if start, end, ok := sc.TrackRawRange(kinds[i], int(event.From), int(event.To)); ok {
-				a.RawFrom, a.RawTo = uint32(start), uint32(end)
-			}
+			a.RawFrom, a.RawTo = syntaxSource(sc, field, StructureTrack(i), event.From, event.To)
 		}
 		// Prefer a complete explicit transformation to a heuristic one.
 		// Fall back to raw on invalid field syntax or an uninformative tie.
 		q := syntaxQuality(t)
-		if i == int(StructureField) && field.ErrorAt >= 0 {
+		if i == int(StructureField) && (extraField || field.ErrorAt >= 0) {
 			continue
 		}
 		if q > best || i == int(StructureField) && t != raw && q == best && q > 0 {
@@ -204,7 +235,13 @@ func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
 	v := &out.Vector
 	t := tracks[out.Primary]
 	projectGrammar(v, t)
+	if extraField {
+		tracks[StructureField] = nil
+	}
 	projectTrackDelta(v, &tracks, out)
+	if inner := sc.InnerSyntax(ragel.TrackRaw); inner != nil {
+		out.projectInner(sc, field, inner)
+	}
 }
 
 func projectGrammar(v *StructuralVector, t *ragel.SyntaxSummary) {

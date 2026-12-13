@@ -98,6 +98,21 @@ class Origin(NamedTuple):
     wire: tuple
 
 
+class InnerOrigin(NamedTuple):
+    """A retained region. Languages is a bit mask in the primary view."""
+
+    track: int
+    kind: int
+    languages: int
+    depth: int
+    status: int
+    escapes: int
+    span: tuple
+    raw: tuple
+    entity: tuple
+    wire: tuple
+
+
 def _pair(v, size):
     if not isinstance(v, (list, tuple)) or len(v) != 2:
         raise ValueError("expected a pair of offsets")
@@ -154,13 +169,7 @@ def _events(syntax, n):
         raise ValueError("inconsistent retained event count")
 
 
-def structure_origins(replay, item):
-    """Map observed examples, including partial prefixes. No absence claims.
-
-    Pass one HTTP candidate or one payload segment. The local raw interval
-    never moves between fields. Only an exact coordinate map can supply wire
-    offsets. A payload segment's wire is the enclosing payload document.
-    """
+def _scope(replay, item):
     size = replay["bytes"]
     if type(size) is not int or size < 0:
         raise ValueError("invalid input size")
@@ -185,21 +194,144 @@ def structure_origins(replay, item):
                 raise ValueError("inconsistent field size")
     else:
         raise ValueError("unknown replay mode")
+    return n, syntax, entity, direct
+
+
+def _lift(replay, entity, direct, raw):
+    local = wire = ()
+    if raw:
+        x, y = raw
+        if entity:
+            local = (entity[0] + x, entity[0] + y)
+            wire = wire_ranges(replay, *local)
+        if direct:
+            exact = ((direct[0] + x, direct[0] + y),)
+            if entity and wire != exact:
+                raise ValueError("conflicting wire and entity coordinates")
+            wire = exact
+    return local, wire
+
+
+def structure_origins(replay, item):
+    """Map observed examples, including partial prefixes. No absence claims.
+
+    Pass one HTTP candidate or one payload segment. The local raw interval
+    never moves between fields. Only an exact coordinate map can supply wire
+    offsets. A payload segment's wire is the enclosing payload document.
+    """
+    n, syntax, entity, direct = _scope(replay, item)
     out = []
     for a, k, span, raw in _events(syntax, n):
-        local = wire = ()
-        if raw:
-            x, y = raw
-            if entity:
-                local = (entity[0] + x, entity[0] + y)
-                wire = wire_ranges(replay, *local)
-            if direct:
-                exact = ((direct[0] + x, direct[0] + y),)
-                if entity and wire != exact:
-                    raise ValueError("conflicting wire and entity coordinates")
-                wire = exact
+        local, wire = _lift(replay, entity, direct, raw)
         out.append(
             Origin(k, a["language"], a["role"], a["depth"], span, raw, local, wire)
+        )
+    return out
+
+
+def inner_origins(replay, item):
+    """Validate child observations from -inner-languages and -structure-evidence.
+
+    Each returned interval excludes its enclosing delimiters. Distinct
+    sources in a joined Base64 projection cannot supply a primary region.
+    """
+    n, syntax, entity, direct = _scope(replay, item)
+    child = syntax.get("inner")
+    if not isinstance(child, dict):
+        raise TypeError("missing inner observation")
+    # Validate outer coordinates, including the synthetic Base64 boundary.
+    for _ in _events(syntax, n):
+        pass
+    k, seen = child["primary"], child["observed"]
+    if (
+        type(k) is not int
+        or not 0 <= k < 4
+        or not isinstance(seen, list)
+        or len(seen) != 4
+        or any(type(v) is not bool for v in seen)
+        or not seen[k]
+        or not seen[0]
+    ):
+        raise ValueError("invalid inner primary")
+    for key in (
+        "languages",
+        "alternatives",
+        "regions",
+        "matched",
+        "partial",
+        "unsupported",
+        "status",
+    ):
+        seq = child[key]
+        cap = 127 if key in ("languages", "alternatives") else 65535
+        if (
+            not isinstance(seq, list)
+            or len(seq) != 4
+            or any(
+                type(v) is not int or not 0 <= v <= cap or v and not seen[i]
+                for i, v in enumerate(seq)
+            )
+        ):
+            raise ValueError("invalid inner track counters")
+    for i in range(4):
+        if (
+            child["matched"][i] + child["partial"][i] > child["regions"][i]
+            or child["unsupported"][i] > child["partial"][i]
+            or bool(child["languages"][i]) != bool(child["matched"][i])
+            or child["languages"][i] & child["alternatives"][i]
+        ):
+            raise ValueError("inconsistent inner observation")
+    rows = child.get("anchors", [])
+    if not isinstance(rows, list) or len(rows) != min(4, child["matched"][k]):
+        raise ValueError("missing inner evidence")
+    split = syntax["origins"].get("base64_boundary", 0)
+    excluded = child.get("excluded_base64", False)
+    if (
+        type(excluded) is not bool
+        or excluded
+        and (not split or not seen[3] or child["regions"][3])
+        or k == 3
+        and (excluded or split and not syntax["origins"].get("base64_repeated"))
+    ):
+        raise ValueError("joined Base64 sources")
+    out = []
+    end = 0
+    for a in rows:
+        for key, low, high in (
+            ("languages", 1, 127),
+            ("kind", 1, 5),
+            ("depth", 0, 32),
+            ("escapes", 0, 65535),
+            ("status", 0, 65535),
+        ):
+            if type(a[key]) is not int or not low <= a[key] <= high:
+                raise ValueError("invalid inner span metadata")
+        span = _pair(a["span"], syntax["processed"][k])
+        raw = _pair(a["raw"], n) if "raw" in a else ()
+        if (
+            span[0] < end
+            or a["languages"] & ~child["languages"][k]
+            or k == 0
+            and raw != span
+            or k == 3
+            and (not raw or split and span[1] > split)
+        ):
+            raise ValueError("invalid inner span")
+        end = span[1]
+        local, wire = _lift(replay, entity, direct, raw)
+        out.append(
+            InnerOrigin(
+                k,
+                a["kind"],
+                a["languages"],
+                a["depth"],
+                a["status"],
+                a["escapes"],
+                span,
+                raw,
+                local,
+                wire,
+            )
         )
     return out
 

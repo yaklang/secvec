@@ -21,6 +21,9 @@ func TestScreenFieldBehavior(t *testing.T) {
 		loc   ParamLocation
 		track ragel.TrackKind
 	}{
+		{"GET /?next_url=javascript:confirm(20) HTTP/1.1", HTTPBehaviorActiveMarkup, LocQuery, ragel.TrackRaw},
+		{"GET /?itemUrl=javascript%3Aconfirm%282%29 HTTP/1.1", HTTPBehaviorActiveMarkup, LocQuery, ragel.TrackDecoded},
+		{"GET / HTTP/1.1\r\nCookie: action=javascript:confirm(42)", HTTPBehaviorActiveMarkup, LocCookie, ragel.TrackRaw},
 		{"GET / HTTP/1.1\r\nCookie: mode=day; id=check.oastify.com", HTTPBehaviorCallback, LocCookie, ragel.TrackRaw},
 		{"GET / HTTP/1.1\r\nReferer: https://check.oastify.com./", HTTPBehaviorCallback, LocHeader, ragel.TrackRaw},
 		{"GET / HTTP/1.1\r\nOrigin: https://check.oastify.com", HTTPBehaviorCallback, LocHeader, ragel.TrackRaw},

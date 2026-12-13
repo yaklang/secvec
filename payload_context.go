@@ -131,13 +131,24 @@ func (r *PayloadDetection) checkContext(e *payloadRulesEngine, sc *ragel.Scratch
 // partial chains, and explain the entire primitive set with escaping.
 func descriptorCollision(sc *ragel.Scratch, m *segmentSummary, cues payloadCues, label string) bool {
 	const escaping = 1 << (Dim2xEvasionPackerObfusc - 24)
-	if label != ClassSuspiciousObfusc && label != ClassOpenRedirect || cues.active&^escaping != 0 ||
+	switch label {
+	case ClassSuspiciousObfusc, ClassOpenRedirect, ClassPathTraversal, ClassXSS:
+	default:
+		return false
+	}
+	if cues.active&^escaping != 0 ||
 		m.dominantChainID >= 0 || !m.zeroChainHits || m.inCodeFence {
 		return false
 	}
 	st := &sc.Stats
+	// The completed source grammar accepts an escaped zero only as
+	// an enum value or oneof index. Never discount a raw NUL, a
+	// second zero, a different encoding or a partial descriptor.
+	if st.Freq[0] != 0 || st.NullBytes > 0 && (st.NullBytes != 1 || st.HexUniEsc == 0) {
+		return false
+	}
 	var empty [ragel.DirtyChainWords]uint64
-	return st.HasDecoded && st.ValidUTF8 && st.HighBytes == 0 && st.Ctrls == 0 && st.NullBytes == 0 &&
+	return st.HasDecoded && st.ValidUTF8 && st.HighBytes == 0 && st.Ctrls == 0 &&
 		!st.HasFences && st.B64Len == 0 && st.URLEncBytes == 0 && st.HTMLEntCount == 0 &&
 		sc.TrackActiveChainWords(ragel.TrackRaw) == empty && sc.TrackActiveChainWords(ragel.TrackDecoded) == empty
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/offline"
 )
 
 func frame(id uint32, label byte, raw []byte) []byte {
@@ -25,12 +26,12 @@ func TestSyntaxCommandParity(t *testing.T) {
 	if len(roleNames) != int(ragel.SyntaxRoles) {
 		t.Fatal("roles")
 	}
-	v, err := parseNames("sql,html,javascript,css,xml,json,promql")
+	v, err := offline.ParseLanguages("sql,html,javascript,css,xml,json,promql")
 	if err != nil || v != ragel.SyntaxAll {
 		t.Fatal("languages", v, err)
 	}
 	for _, n := range []string{"sql,", "expr", "sql,sql", ""} {
-		if _, err := parseNames(n); err == nil {
+		if _, err := offline.ParseLanguages(n); err == nil {
 			t.Fatal(n)
 		}
 	}

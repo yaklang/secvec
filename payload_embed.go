@@ -346,120 +346,6 @@ var scalarLenLog = func() (a [65]float32) {
 	return
 }()
 
-func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
-	var v2 PVec2x
-	n := len(raw)
-	var freq [104]uint8 // The scalar gate admits at most 64 bytes.
-	var headRoles, tailRoles [6]int
-	var packed uint64
-	digits, alphas, uppers, lowers, symbols, vowels := 0, 0, 0, 0, 0, 0
-	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0, 0, 0
-	prevRole, prevCase := -1, 0
-	half := n / 2
-
-	for i := 0; i < n; i++ {
-		b := raw[i]
-		freq[b]++
-		role := int(syntaxRoleLUT[b])
-		if i < half {
-			headRoles[role]++
-		} else {
-			tailRoles[role]++
-		}
-		if prevRole >= 0 {
-			packed += hadamard36Packed[prevRole*6+role]
-			if role != prevRole {
-				tokenSwitches++
-			}
-		}
-		prevRole = role
-		if i > 0 && b == raw[i-1] {
-			repeatAdj++
-		}
-		if i >= 3 && b == raw[i-3] {
-			periodicAdj++
-		}
-		switch {
-		case b >= '0' && b <= '9':
-			digits++
-			prevCase = 0
-		case b >= 'a' && b <= 'f':
-			alphas++
-			lowers++
-			if b == 'a' || b == 'e' {
-				vowels++
-			}
-			if prevCase == 2 {
-				caseFlips++
-			}
-			if prevCase != 0 {
-				alphaAdj++
-			}
-			prevCase = 1
-		case b >= 'A' && b <= 'F':
-			alphas++
-			uppers++
-			if b == 'A' || b == 'E' {
-				vowels++
-			}
-			if prevCase == 1 {
-				caseFlips++
-			}
-			if prevCase != 0 {
-				alphaAdj++
-			}
-			prevCase = 2
-		default: // '-'
-			symbols++
-			prevCase = 0
-		}
-	}
-
-	fn := float64(n)
-	if alphas > 0 {
-		if digits*2 >= n {
-			v2[DimAlphaIdentPurity] = 0.35
-		} else {
-			v2[DimAlphaIdentPurity] = 0.85
-		}
-	}
-	if n == 36 {
-		v2[DimHashLike] = 1.0
-	} else if digits > 0 && alphas > 0 {
-		v2[DimHashLike] = 0.98
-	}
-	if uppers > 0 && lowers > 0 {
-		if digits > 0 {
-			v2[DimB64JWTLike] = clamp01(0.72 + 0.18)
-		} else if uppers >= 4 && lowers >= 8 && caseFlips >= 6 {
-			v2[DimB64JWTLike] = 0.90
-		}
-	}
-	v2[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, alphas, vowels, 0, symbols)
-	v2[DimPayloadLenLog] = scalarLenLog[n]
-	v2[DimShannonEntropy] = clamp01(shannonEntropyHexUUID(&freq, n) / 8.0)
-	v2[DimEntropyJump] = computeLocalEntropyJump(raw)
-	if symbols > 0 {
-		v2[DimSymbolRichness] = clamp01(1.0 / 20.0)
-		v2[DimSymbolDensity] = clamp01(float64(symbols) / fn)
-	}
-	if alphaAdj > 0 {
-		v2[DimCaseFlipRate] = clamp01(float64(caseFlips) / float64(alphaAdj) * 1.6)
-	}
-	runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
-	v2[DimRepeatRunRatio] = clamp01(runScore)
-	v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
-	var l1 float64
-	tailN, headN := float64(n-half), float64(half)
-	for r := 0; r < 6; r++ {
-		l1 += math.Abs(float64(headRoles[r])/headN - float64(tailRoles[r])/tailN)
-	}
-	v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
-	writePackedSpectrum(packed, n-1, n-1, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
-	fillNgramSketch(raw, v2[SketchDimStart:SketchDimStart+SketchDimCount])
-	return v2
-}
-
 // isStrictCleanNumericScalar identifies pure decimal integers so fast-path scalars bypass CGO completely.
 func isStrictCleanNumericScalar(raw []byte) bool {
 	if len(raw) == 0 || len(raw) > 24 {
@@ -513,216 +399,6 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 		}
 	}
 	return hasAlpha
-}
-
-func embedFastCleanAlphaIdent(raw []byte) PVec2x {
-	var v2 PVec2x
-	n := len(raw)
-	var freq [128]uint8
-	var repeated [2]uint64
-	var headRoles, tailRoles [6]int
-	var packed uint64
-	digits, alphas, uppers, lowers, hexChars, symbols, distinctSyms := 0, 0, 0, 0, 0, 0, 0
-	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0, 0, 0
-	prevRole, prevCase := -1, 0
-	half := n / 2
-
-	for i := 0; i < n; i++ {
-		b := raw[i]
-		freq[b]++
-		if freq[b] == 2 {
-			repeated[b>>6] |= 1 << (b & 63)
-		}
-		role := int(syntaxRoleLUT[b])
-		if i < half {
-			headRoles[role]++
-		} else {
-			tailRoles[role]++
-		}
-		if prevRole >= 0 {
-			packed += hadamard36Packed[prevRole*6+role]
-			if role != prevRole {
-				tokenSwitches++
-			}
-		}
-		prevRole = role
-		if i > 0 && b == raw[i-1] {
-			repeatAdj++
-		}
-		if i >= 3 && b == raw[i-3] {
-			periodicAdj++
-		}
-		switch {
-		case b >= 'a' && b <= 'z':
-			alphas++
-			lowers++
-			if b <= 'f' {
-				hexChars++
-			}
-			if prevCase == 2 {
-				caseFlips++
-			}
-			if prevCase != 0 {
-				alphaAdj++
-			}
-			prevCase = 1
-		case b >= 'A' && b <= 'Z':
-			alphas++
-			uppers++
-			if b <= 'F' {
-				hexChars++
-			}
-			if prevCase == 1 {
-				caseFlips++
-			}
-			if prevCase != 0 {
-				alphaAdj++
-			}
-			prevCase = 2
-		case b >= '0' && b <= '9':
-			digits++
-			hexChars++
-			prevCase = 0
-		default: // '_' or '-'
-			symbols++
-			if freq[b] == 1 {
-				distinctSyms++
-			}
-			prevCase = 0
-		}
-	}
-
-	fn := float64(n)
-	if (n == 4 && (raw[0]|0x20) == 't' && (raw[1]|0x20) == 'r' && (raw[2]|0x20) == 'u' && (raw[3]|0x20) == 'e') ||
-		(n == 5 && (raw[0]|0x20) == 'f' && (raw[1]|0x20) == 'a' && (raw[2]|0x20) == 'l' && (raw[3]|0x20) == 's' && (raw[4]|0x20) == 'e') {
-		v2[DimNumericPurity] = 0.80
-	} else {
-		v2[DimNumericPurity] = clamp01(0.25 * float64(digits) / fn)
-	}
-	if alphas == n {
-		v2[DimAlphaIdentPurity] = 1.0
-	} else if n >= 16 && digits*2 >= n {
-		v2[DimAlphaIdentPurity] = 0.35
-	} else {
-		v2[DimAlphaIdentPurity] = 0.85
-	}
-	if n >= 16 && hexChars == n && digits > 0 && alphas > 0 {
-		if n == 16 {
-			v2[DimHashLike] = 0.98
-		} else if n%2 == 0 {
-			v2[DimHashLike] = 0.80
-		}
-	}
-	if n >= 12 && uppers > 0 && lowers > 0 && digits > 0 {
-		score := 0.72
-		if n%4 == 0 {
-			score += 0.18
-		}
-		v2[DimB64JWTLike] = clamp01(score)
-	}
-	if v2[DimB64JWTLike] >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
-		v2[DimAlphaIdentPurity] = 0.28
-	}
-	v2[DimPayloadLenLog] = scalarLenLog[n]
-	if n > 1 {
-		// Singleton terms are zero. Visit the remainder in ascending
-		// byte order to keep the floating-point reduction bit-identical.
-		var sum float64
-		for j, mask := range repeated {
-			for mask != 0 {
-				at := j*64 + bits.TrailingZeros64(mask)
-				sum += entropyCLog2CLUT[freq[at]]
-				mask &= mask - 1
-			}
-		}
-		if h := entropyLog2LUT[n] - sum/fn; h > 0 {
-			v2[DimShannonEntropy] = clamp01(h / 8.0)
-		}
-	}
-	if distinctSyms > 0 {
-		denom := n
-		if denom > 20 {
-			denom = 20
-		}
-		v2[DimSymbolRichness] = clamp01(float64(distinctSyms) / float64(denom))
-		v2[DimSymbolDensity] = clamp01(float64(symbols) / fn)
-	}
-	if alphaAdj > 0 {
-		v2[DimCaseFlipRate] = clamp01(float64(caseFlips) / float64(alphaAdj) * 1.6)
-	}
-	if n > 2 {
-		runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
-		v2[DimRepeatRunRatio] = clamp01(runScore)
-		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
-	}
-	if half >= 4 {
-		var l1 float64
-		tailN, headN := float64(n-half), float64(half)
-		for r := 0; r < 6; r++ {
-			l1 += math.Abs(float64(headRoles[r])/headN - float64(tailRoles[r])/tailN)
-		}
-		v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
-	}
-	if v2[DimB64JWTLike] >= 0.85 {
-		v2[Dim2xSuppressCleanStruct] = 0.95
-	}
-	if n > 1 {
-		writePackedSpectrum(packed, n-1, n-1, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
-	}
-	fillNgramSketch12(raw, (*[SketchDimCount]float32)(v2[SketchDimStart:SketchDimStart+SketchDimCount]))
-	return v2
-}
-
-func embedFastCleanNumeric(raw []byte) PVec2x {
-	var v2 PVec2x
-	n := len(raw)
-	var freq [64]uint8 // The scalar gate admits at most 24 bytes.
-	var packed uint64
-	repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0
-	prevRole := -1
-	symbols := 0
-	if raw[0] == '+' || raw[0] == '-' {
-		symbols = 1
-	}
-	for i := 0; i < n; i++ {
-		b := raw[i]
-		freq[b]++
-		role := int(syntaxRoleLUT[b])
-		if prevRole >= 0 {
-			packed += hadamard36Packed[prevRole*6+role]
-			if role != prevRole {
-				tokenSwitches++
-			}
-		}
-		prevRole = role
-		if i > 0 && b == raw[i-1] {
-			repeatAdj++
-		}
-		if i >= 3 && b == raw[i-3] {
-			periodicAdj++
-		}
-	}
-	v2[DimNumericPurity] = 1.0
-	v2[DimPayloadLenLog] = scalarLenLog[n]
-	v2[DimShannonEntropy] = clamp01(shannonEntropyNumeric(&freq, n) / 8.0)
-	if symbols > 0 {
-		denom := n
-		if denom > 20 {
-			denom = 20
-		}
-		v2[DimSymbolRichness] = clamp01(1.0 / float64(denom))
-		v2[DimSymbolDensity] = clamp01(float64(symbols) / float64(n))
-	}
-	if n > 2 {
-		runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
-		v2[DimRepeatRunRatio] = clamp01(runScore)
-		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
-	}
-	if n > 1 {
-		writePackedSpectrum(packed, n-1, n-1, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
-	}
-	fillNgramSketch(raw, v2[SketchDimStart:SketchDimStart+SketchDimCount])
-	return v2
 }
 
 // evaluateSegmentVector runs the single-pass minirehs/ragel compiled program and byte morphology
@@ -1439,6 +1115,7 @@ func init() {
 		}
 		hadamard36ColMask[t] = m
 	}
+	initScalarTables()
 }
 
 // Each lane counts the positive transitions in one Hadamard row.
@@ -1760,46 +1437,6 @@ func init() {
 	}
 }
 
-var (
-	numericAlphabet = [...]byte{'+', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'}
-	hexUUIDAlphabet = [...]byte{
-		'-',
-		'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
-		'A', 'B', 'C', 'D', 'E', 'F',
-		'a', 'b', 'c', 'd', 'e', 'f',
-	}
-)
-
-func shannonEntropyNumeric(freq *[64]uint8, total int) float64 {
-	if total <= 1 {
-		return 0
-	}
-	var sum float64
-	for _, b := range numericAlphabet {
-		sum += entropyCLog2CLUT[freq[b]]
-	}
-	h := entropyLog2LUT[total] - sum/float64(total)
-	if h < 0 {
-		return 0
-	}
-	return h
-}
-
-func shannonEntropyHexUUID(freq *[104]uint8, total int) float64 {
-	if total <= 1 {
-		return 0
-	}
-	var sum float64
-	for _, b := range hexUUIDAlphabet {
-		sum += entropyCLog2CLUT[freq[b]]
-	}
-	h := entropyLog2LUT[total] - sum/float64(total)
-	if h < 0 {
-		return 0
-	}
-	return h
-}
-
 func shannonEntropyMasked(freq *[256]uint16, mask *[4]uint64, total int) float64 {
 	if total <= 1 {
 		return 0
@@ -1999,58 +1636,61 @@ func signedGram(weight float32, bit uint64) float32 {
 	return math.Float32frombits(math.Float32bits(weight) | uint32(bit)<<31)
 }
 
-// fillNgramSketch12 is the bit-identical, zero-DIVQ specialization of fillNgramSketch for
-// SketchDimCount (12): compile-time "% 12" compiles to a 3-cycle magic multiply instead of
-// hardware 64-bit DIVQ, and the rolling 3/4-gram window performs 1 LUT lookup per byte instead of 4.
-func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
-	*dst = [SketchDimCount]float32{}
-	n := len(buf)
-	if n == 0 {
-		return
-	}
-	if n < 3 {
-		h := uint64(0x9e3779b97f4a7c15)
-		for i := 0; i < n; i++ {
-			h = (h ^ uint64(asciiLowerLUT[buf[i]])) * 0xbf58476d1ce4e5b9
-		}
-		b := int(h % SketchDimCount)
-		if (h>>4)&1 == 0 {
-			dst[b] = 1.0
-		} else {
-			dst[b] = -1.0
-		}
-		return
-	}
-	g3 := (uint64(asciiLowerLUT[buf[0]]) << 16) | (uint64(asciiLowerLUT[buf[1]]) << 8) | uint64(asciiLowerLUT[buf[2]])
-	for i := 3; i < n; i++ {
-		h := (g3 ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
-		h ^= h >> 27
-		h *= 0x94d049bb133111eb
-		h ^= h >> 31
-		bucket := int(h % SketchDimCount)
-		dst[bucket] += signedGram(1, h>>5)
-		g4 := (g3 << 8) | uint64(asciiLowerLUT[buf[i]])
-		h4 := (g4 ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
-		h4 ^= h4 >> 29
-		b4 := int(h4 % SketchDimCount)
-		dst[b4] += signedGram(.75, h4>>6)
-		g3 = g4 & 0xffffff
-	}
-	h := (g3 ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
+func sketchGram3(g uint64, dst *[SketchDimCount]float32) {
+	h := (g ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
 	h ^= h >> 27
 	h *= 0x94d049bb133111eb
 	h ^= h >> 31
-	bucket := int(h % SketchDimCount)
-	dst[bucket] += signedGram(1.0, h>>5)
+	dst[int(h%SketchDimCount)] += signedGram(1, h>>5)
+}
+
+func sketchGram4(g uint64, dst *[SketchDimCount]float32) {
+	h := (g ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
+	h ^= h >> 29
+	dst[int(h%SketchDimCount)] += signedGram(.75, h>>6)
+}
+
+func normalizeGram(dst *[SketchDimCount]float32) {
 	var sq float64
-	for i := 0; i < SketchDimCount; i++ {
-		x := dst[i]
+	for _, x := range dst {
 		sq += float64(x * x)
 	}
 	if sq > 1e-12 {
 		inv := float32(1.0 / math.Sqrt(sq))
-		for i := 0; i < SketchDimCount; i++ {
+		for i := range dst {
 			dst[i] *= inv
 		}
+	}
+}
+
+func shortGram(gram uint32, n int, dst *[SketchDimCount]float32) {
+	if n == 0 {
+		return
+	}
+	h := uint64(0x9e3779b97f4a7c15)
+	if n > 1 {
+		h = (h ^ uint64(gram>>8)) * 0xbf58476d1ce4e5b9
+	}
+	h = (h ^ uint64(byte(gram))) * 0xbf58476d1ce4e5b9
+	dst[int(h%SketchDimCount)] = signedGram(1, h>>4)
+}
+
+// Keep the fixed-width 3/4-gram order identical to the scalar path.
+func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
+	*dst = [SketchDimCount]float32{}
+	var gram uint32
+	for i, b := range buf {
+		gram = gram<<8 | uint32(asciiLowerLUT[b])
+		if i >= 2 {
+			if i >= 3 {
+				sketchGram4(uint64(gram), dst)
+			}
+			sketchGram3(uint64(gram&0xffffff), dst)
+		}
+	}
+	if len(buf) < 3 {
+		shortGram(gram, len(buf), dst)
+	} else {
+		normalizeGram(dst)
 	}
 }

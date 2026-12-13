@@ -129,10 +129,8 @@ func (t literalLayout) interruptedCondition() bool {
 func (t literalLayout) evaluatedPair() (int, bool) {
 	i, start := 0, 0
 	if t.at(0).name() {
-		for t.at(i).after == '_' && t.at(i+1).name() {
-			i++
-		}
-		if t.at(i).after != '=' {
+		i = t.identifierEnd(0)
+		if i < 0 || t.at(i).after != '=' {
 			return 0, false
 		}
 		start = int(t.l.Offsets[i]) + 1

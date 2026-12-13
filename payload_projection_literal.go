@@ -33,7 +33,7 @@ func (s *payloadStream) escapedProjection(model *Model) bool {
 	st := &sc.Stats
 	const norm = ragel.TrackDecoded
 	l := sc.TrackLayout(norm)
-	if l == nil || l.Count < 3 || st.BytesTotal != len(s.raw) || st.NestedLayers != 1 ||
+	if l == nil || l.Count < 3 || !indexProjection(s.raw) || st.BytesTotal != len(s.raw) || st.NestedLayers != 1 ||
 		st.QueryPlusDecoded || st.B64Len != 0 || !st.ValidUTF8 || !st.NormValidUTF8 || st.HighBytes+st.NormHighBytes != 0 ||
 		st.HasFences || st.NullBytes+st.Ctrls+st.BidiMarkHits+st.CommentHits+st.EvasionUnicodeHits+st.URLEncBytes != 0 ||
 		!sc.TrackHasFlag(norm, e.flags.standaloneSQL) || sc.HasFlag(e.flags.hardSQLConfirm) || sc.HasFlag(e.flags.hardSQLCore) ||

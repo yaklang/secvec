@@ -14,14 +14,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
+
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/offline"
 )
 
 var roleNames = []string{"unknown", "keyword", "identifier", "literal", "operator", "delimiter", "expression", "clause", "comment", "call", "member", "tag_name", "tag_open", "tag_close", "element", "attribute_name", "attribute_value", "text", "property", "value", "declaration", "selector", "key", "object", "array", "recovery", "reference", "statement", "term", "argument", "arguments", "parameter", "attribute", "quoted_attribute_value", "tag_empty", "pair", "string_content", "escape", "entity", "raw_text", "script_element", "style_element", "content", "block", "rule", "syntax", "cdata", "doctype", "matcher", "duration", "grouping"}
-var names = []string{"sql", "html", "javascript", "css", "xml", "json", "promql"}
 
 type observation struct {
 	ID            uint32               `json:"id"`
@@ -34,26 +34,10 @@ type observation struct {
 	NormalizedSHA string               `json:"normalized_sha256,omitempty"`
 	Base64        *ragel.SyntaxSummary `json:"base64,omitempty"`
 	Base64SHA     string               `json:"base64_sha256,omitempty"`
-}
-
-func parseNames(arg string) (ragel.SyntaxLanguage, error) {
-	if arg == "all" {
-		return ragel.SyntaxAll, nil
-	}
-	var bits ragel.SyntaxLanguage
-	for _, x := range strings.Split(arg, ",") {
-		var bit ragel.SyntaxLanguage
-		for i, n := range names {
-			if x == n {
-				bit = 1 << i
-			}
-		}
-		if bit == 0 || bits&bit != 0 {
-			return 0, fmt.Errorf("invalid language %q", x)
-		}
-		bits |= bit
-	}
-	return bits, nil
+	Inner         *ragel.InnerSummary  `json:"inner,omitempty"`
+	FieldInner    *ragel.InnerSummary  `json:"field_inner,omitempty"`
+	NormInner     *ragel.InnerSummary  `json:"normalized_inner,omitempty"`
+	Base64Inner   *ragel.InnerSummary  `json:"base64_inner,omitempty"`
 }
 
 type config struct {
@@ -121,13 +105,17 @@ func (c config) run(in io.Reader, out io.Writer) error {
 				return fmt.Errorf("event outside frame %d", id)
 			}
 		}
-		if err := enc.Encode(observation{ID: id, SHA: hex.EncodeToString(h.Sum(nil)), Summary: v, Events: tape, Dropped: c.events > 0 && int(v.Events) > len(tape), Field: project(s.FieldSyntax())}); err != nil {
+		record := observation{ID: id, SHA: hex.EncodeToString(h.Sum(nil)), Summary: v, Events: tape,
+			Dropped: c.events > 0 && int(v.Events) > len(tape), Field: project(s.FieldSyntax()),
+			Inner: s.InnerSyntax(), FieldInner: s.FieldInnerSyntax()}
+		if err := enc.Encode(record); err != nil {
 			return err
 		}
 	}
 }
 func run() error {
 	c := config{}
+	offline.BindInnerLanguages(flag.CommandLine, &c.opts.InnerLanguages)
 	field := flag.String("field-decoding", "none", "optional context: none, percent, form, json, percent-base64, double-percent, html-references")
 	flag.StringVar(&c.backend, "backend", "incremental", "incremental, stream or pure (Go stream)")
 	langs := flag.String("languages", "all", "comma-separated grammars")
@@ -163,12 +151,12 @@ func run() error {
 	}
 	if *info {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
-			"schema": "secvec.syntax.projection.v1", "roles": roleNames, "languages": names, "layout": []string{"language_bit", "role", "start", "end", "depth"},
+			"schema": "secvec.syntax.projection.v1", "roles": roleNames, "languages": offline.SyntaxNames(), "layout": []string{"language_bit", "role", "start", "end", "depth"},
 			"state_bytes": unsafe.Sizeof(ragel.SyntaxState{}), "summary_bytes": unsafe.Sizeof(ragel.SyntaxSummary{}), "scratch_bytes": unsafe.Sizeof(ragel.Scratch{}),
 		})
 	}
 	var err error
-	c.opts.Languages, err = parseNames(*langs)
+	c.opts.Languages, err = offline.ParseLanguages(*langs)
 	if err != nil {
 		return err
 	}

@@ -85,6 +85,8 @@ func (c config) stream(in io.Reader, out io.Writer) error {
 		record := observation{
 			ID: f.ID, SHA: digest(f.Raw), Summary: sc.TrackSyntax(ragel.TrackRaw), Field: project(sc.FieldSyntax()),
 			Normalized: sc.TrackSyntax(ragel.TrackDecoded),
+			Inner:      sc.InnerSyntax(ragel.TrackRaw), FieldInner: sc.FieldInnerSyntax(),
+			NormInner: sc.InnerSyntax(ragel.TrackDecoded), Base64Inner: sc.InnerSyntax(ragel.TrackBase64),
 		}
 		if record.Normalized != nil {
 			record.NormalizedSHA = digest(sc.NormBytes())

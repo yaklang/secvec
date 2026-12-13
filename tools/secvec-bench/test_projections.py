@@ -2,7 +2,13 @@ import unittest
 from collections import Counter
 
 import syntax_metrics as sm
-from positions import measure, measure_entity, structure_origins, wire_ranges
+from positions import (
+    inner_origins,
+    measure,
+    measure_entity,
+    structure_origins,
+    wire_ranges,
+)
 
 
 def candidate(index, rank, component, a, b, **kw):
@@ -35,6 +41,65 @@ def target(start, end, role="value"):
 
 
 class TestLocation(unittest.TestCase):
+    def test_inner_scopes(self):
+        event = {
+            "kind": 1,
+            "languages": 1,
+            "status": 1,
+            "depth": 2,
+            "escapes": 0,
+            "span": [1, 3],
+            "raw": [2, 7],
+        }
+        child = {
+            "primary": 1,
+            "observed": [True, True, False, False],
+            "anchors": [event],
+            "languages": [0, 1, 0, 0],
+            "alternatives": [0, 0, 0, 0],
+            "status": [0, 1, 0, 0],
+            "regions": [0, 1, 0, 0],
+            "matched": [0, 1, 0, 0],
+            "partial": [0, 0, 0, 0],
+            "unsupported": [0, 0, 0, 0],
+        }
+        segment = {
+            "span": [10, 18],
+            "processed": [8, 4, 0, 0],
+            "inner": child,
+            "origins": {"events": [0] * 4, "anchors": []},
+        }
+        q = {"mode": "payload", "bytes": 18}
+        (x,) = inner_origins(q, segment)
+        self.assertEqual((x.span, x.raw, x.wire), ((1, 3), (2, 7), ((12, 17),)))
+        for bad in (
+            {"kind": 0},
+            {"kind": 6},
+            {"span": [1, 5]},
+            {"raw": [1, 9]},
+            {"languages": 2},
+            {"depth": 33},
+        ):
+            child["anchors"] = [dict(event, **bad)]
+            with self.assertRaises(ValueError):
+                inner_origins(q, segment)
+        for bad in (
+            {"anchors": []},
+            {"primary": True},
+            {"partial": [0, 1, 0, 0]},
+            {"observed": [True] * 3},
+            {"excluded_base64": True},
+        ):
+            segment["inner"] = dict(child, anchors=[event])
+            segment["inner"].update(bad)
+            with self.assertRaises(ValueError):
+                inner_origins(q, segment)
+        segment["inner"] = dict(
+            child, anchors=[event, event], matched=[0, 2, 0, 0], regions=[0, 2, 0, 0]
+        )
+        with self.assertRaises(ValueError):
+            inner_origins(q, segment)
+
     def test_base64_join(self):
         a = {"track": 3, "language": 32, "role": 23, "depth": 0, "span": [7, 11]}
         segment = {

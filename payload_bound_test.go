@@ -15,6 +15,7 @@ func TestBoundScalarGuards(t *testing.T) {
 		"declare @x varchar(4) set @y = 0x0123", "declare @x varchar(4) set @x = 0x1234ZZ",
 		"declare @x varchar(4) set @x = 0x0123 and more", "or 12 note --'",
 		"note {{ 1 * 3 }}", "{{ 3 * 4 }} more", "{{ 1 * 3 %>", "out={{ 3 * 4 + 2 }}",
+		"out__1={{ 1 * 3 }}", "out_={{ 1 * 3 }}", "1_out={{ 1 * 3 }}",
 		"{{ 3 * 4 }}\x00", strings.Repeat("a_", 16) + "n={{2*3}}",
 	} {
 		s := newPayloadStream([]byte(text))
@@ -36,6 +37,8 @@ func TestBoundScalarWitness(t *testing.T) {
 		{"declare @t varchar(8) set @t = 0x0102 ...", "declare @t varchar(8) set @t = 0x0102", ClassSQLi},
 		{"or 21 --'", "or 21 --'", ClassSQLi},
 		{"sum_val={{ 3 * 4 }}", "{{ 3 * 4 }}", ClassSSTI},
+		{"sum_12=<%= 3 * 4 %>", "<%= 3 * 4 %>", ClassSSTI},
+		{"sum_2_out={{ 3 * 4 }}", "{{ 3 * 4 }}", ClassSSTI},
 		{"<%= 8*2 %>", "<%= 8*2 %>", ClassSSTI},
 	} {
 		s := newPayloadStream([]byte(ex.raw))
@@ -89,7 +92,7 @@ func FuzzBoundScalarLayout(f *testing.F) {
 	const id = `([a-z][a-z0-9]{0,31})`
 	assign := regexp.MustCompile(`(?i)^declare @` + id + ` (?:n?varchar|varbinary) ?\( ?[0-9]{1,5}\) (?:select|set) @` + id + ` ?= ?(0x[0-9a-f]{4,32})(?:;| ?\.\.\.)?$`)
 	const product = ` ?[0-9]+ ?\* ?[0-9]+ ?`
-	template := regexp.MustCompile(`(?i)^(?:[a-z][a-z0-9]*(?:_[a-z][a-z0-9]*)*=)?(\{\{` + product + `\}\}|<%=` + product + `%>)$`)
+	template := regexp.MustCompile(`(?i)^(?:[a-z][a-z0-9]*(?:_[a-z0-9]+)*=)?(\{\{` + product + `\}\}|<%=` + product + `%>)$`)
 	condition := regexp.MustCompile(`(?i)^(?:or|xor|and) [0-9]+ --['"]$`)
 	e := getRulesEngine()
 	sc, err := e.prog.NewScratch()

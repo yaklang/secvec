@@ -175,6 +175,7 @@ type settings struct {
 
 type report struct {
 	Structure            *secvec.HTTPStructureStats `json:"structure,omitempty"`
+	Inner                *secvec.HTTPInnerStats     `json:"inner,omitempty"`
 	Schema               string                     `json:"schema"`
 	InputSHA256          string                     `json:"input_sha256"`
 	RowsSHA256           string                     `json:"rows_sha256,omitempty"`
@@ -362,7 +363,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		if entries != 0 {
 			return errors.New("structure observation requires live lanes, disable header reuse")
 		}
-		if err := w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: sm, Track: o.limits.Track()}); err != nil {
+		if err := w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: sm, Track: o.limits.Track(), CookiePercent: o.limits.CookiePercent}); err != nil {
 			return err
 		}
 	}
@@ -427,6 +428,9 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		if o.structure != "" {
 			r.Structure = new(secvec.HTTPStructureStats)
 			r.Settings.StructureLimits = &o.limits
+			if o.limits.InnerLanguages != 0 {
+				r.Inner = new(secvec.HTTPInnerStats)
+			}
 		}
 		var a, b runtime.MemStats
 		runtime.GC()
@@ -455,6 +459,14 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				s.FieldErrors += x.FieldErrors
 				s.MapLimits += x.MapLimits
 				s.SharedFields += x.SharedFields
+				if a := r.Inner; a != nil {
+					_, fields := w.InnerSummary()
+					a.Observed += fields.Observed
+					a.WithRegions += fields.WithRegions
+					a.Matched += fields.Matched
+					a.Limited += fields.Limited
+					a.Retained += fields.Retained
+				}
 				for j := range x.Bytes {
 					s.Bytes[j] += x.Bytes[j]
 					s.Processed[j] += x.Processed[j]

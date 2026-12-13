@@ -40,7 +40,7 @@ func indexBinding(b []byte) bool {
 func (s *payloadStream) structuredLiteral(label string) bool {
 	sc, f := s.ws.sc, &s.engine.flags
 	l := sc.RawLayout()
-	if l == nil || l.Count < 2 || s.pre.peak != 0 || s.pre.active != 0 {
+	if l == nil || l.Count < 2 || s.pre.peak != 0 || s.pre.active != 0 || !(indexLiteral(s.raw) || indexBinding(s.raw)) {
 		return false
 	}
 	st := &sc.Stats
@@ -57,7 +57,11 @@ func (s *payloadStream) structuredLiteral(label string) bool {
 
 	t := literalLayout{s.bytes, l}
 	h := &st.Freq
-	if label == ClassCMDi && (t.comparison() || t.selector() || t.typedCall()) {
+	if (label == ClassCMDi || label == ClassCRLF) && t.raw[0] == '$' &&
+		sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} && t.memberFilter() {
+		return true
+	}
+	if label == ClassCMDi && (t.comparison() || t.selector() || t.typedCall() || t.columnCall()) {
 		return true
 	}
 	if label == ClassReconScanner && n >= 24 && st.Alphas >= 10 && st.Lowers >= 3 && st.Uppers >= 2 && st.CaseFlips >= 2 && st.Digits >= 4 && h['_'] > 0 && h['-'] > 0 && t.segmentedID() {

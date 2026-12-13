@@ -141,7 +141,7 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 			result.finalize(s.engine, &s.sum)
 			// Prefer a complete, located behavior to a segment label
 			// without a matching span. Preserve other localized alerts.
-			if (!result.Alert || !result.Evidence.Localized) && !s.boundScalar(&result) {
+			if (!result.Alert || !result.Evidence.Localized) && !s.boundScalar(&result) && !s.linkWitness(&result) && !s.argumentWitness(&result) {
 				s.attributeWitness(&result)
 			}
 			return result, nil
@@ -225,6 +225,11 @@ func (s *payloadStream) next() bool {
 	opts.ContentMinBytes = s.contentMinBytes
 	opts.CollectRawLayout = len(b) == len(s.raw) && (indexLiteral(b) || indexBinding(b))
 	opts.CollectDecodedLayout = len(b) == len(s.raw) && indexProjection(b)
+	if len(b) == len(s.raw) && indexArgument(b) {
+		opts.ExtendedLayout = true
+		opts.CollectRawLayout = len(b) <= ragel.MaxLayoutBytes
+		opts.CollectDecodedLayout = true
+	}
 	opts.CollectChainPositions = len(b) == len(s.raw) || s.contentMinBytes > 0
 	next, err := e.prog.ScanStream(b, s.ctx, opts, ws.sc)
 	if err != nil {

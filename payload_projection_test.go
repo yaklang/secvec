@@ -1,6 +1,10 @@
 package secvec
 
 import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"hash"
 	"math"
 	"math/rand"
 	"testing"
@@ -68,6 +72,17 @@ func TestScalarAndStreamingSketchBits(t *testing.T) {
 
 func TestScalarProjectionBits(t *testing.T) {
 	rng := rand.New(rand.NewSource(75))
+	// Pin every float (including the zero coordinates) to the three
+	// independent pre-fusion projections at be5763f. Use little-endian
+	// words so the fixture is independent of host byte order.
+	digest := [...]hash.Hash{sha256.New(), sha256.New(), sha256.New()}
+	add := func(kind int, v PVec2x) {
+		var buf [len(PVec2x{}) * 4]byte
+		for i, x := range v {
+			binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(x))
+		}
+		digest[kind].Write(buf[:])
+	}
 	const letters = "-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_abcdefghijklmnopqrstuvwxyz"
 	for trial := range 4096 {
 		var raw []byte
@@ -113,6 +128,7 @@ func TestScalarProjectionBits(t *testing.T) {
 				t.Fatalf("trial=%d entropy %g want %g", trial, v[DimShannonEntropy], want)
 			}
 		}
+		add(trial%3, v)
 		if v[DimPayloadLenLog] != clamp01(math.Log1p(float64(len(raw)))/math.Log1p(4096)) {
 			t.Fatalf("trial=%d length", trial)
 		}
@@ -126,6 +142,25 @@ func TestScalarProjectionBits(t *testing.T) {
 			if math.Float32bits(x) != math.Float32bits(v[TransitionDimStart+k]) {
 				t.Fatalf("trial=%d projection %d", trial, k)
 			}
+		}
+	}
+	for _, s := range []string{"0", "+1", "-7", "000000000000000000000000"} {
+		add(0, embedFastCleanNumeric([]byte(s)))
+	}
+	for _, s := range []string{"0aAaAaAaAaAaAaAaAaAaAaAaAaAaAaAa", "111111111111111111111111111111110123456789abcdef0123456789ABCDEF"} {
+		add(1, embedFastCleanUUIDOrHex([]byte(s)))
+	}
+	for _, s := range []string{"a", "B_", "TrUe", "fALSe", "abc-___1", "abcD1234EfgH", "aa12121212121212"} {
+		add(2, embedFastCleanAlphaIdent([]byte(s)))
+	}
+	for kind, want := range [...]string{
+		"1b84431e981d284c3d1a33d57e5e27de0606c6d2fb1b70833949e81a83d352d4",
+		"4d221a610137ecd64990d2d7fd1353221a24c511fa0ee60eb63348c2c9e70016",
+		"9b4a38294550c3352846ec9518b53a08688759e42de035f7c938a056398d81a8",
+	} {
+		sum := digest[kind].Sum(nil)
+		if hex.EncodeToString(sum) != want {
+			t.Errorf("scalar path %d produced %x, want %s", kind, sum, want)
 		}
 	}
 }
