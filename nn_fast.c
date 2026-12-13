@@ -300,6 +300,25 @@ static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, 
     }
     float scale = ctx->lexicalScale / (float)sqrt((double)count);
     int cols = ctx->lexicalClasses < ctx->mlpOut ? ctx->lexicalClasses : ctx->mlpOut;
+    // Two fixed-width blocks let the compiler keep the accumulators in
+    // registers. Anchor the second at the end of the row so neither load
+    // crosses it. Overlapping columns receive the same sequence of FP32
+    // operations in both blocks. Store each result, never sum the overlap.
+    if (cols > 16 && cols <= 32) {
+        float left[16] = {0}, right[16] = {0};
+        const int tail = cols - 16;
+        for (int i = 0; i < count; i++) {
+            const int8_t* row = ctx->lexicalWeights + (features[i] & 16383) * ctx->lexicalClasses;
+            float sign = (features[i] & 32768) ? -scale : scale;
+            for (int c = 0; c < 16; c++)
+                left[c] += sign * (float)row[c];
+            for (int c = 0; c < 16; c++)
+                right[c] += sign * (float)row[tail + c];
+        }
+        memcpy(residual, left, sizeof(left));
+        memcpy(residual + tail, right, sizeof(right));
+        return;
+    }
     for (int i = 0; i < count; i++) {
         const int8_t* row = ctx->lexicalWeights + (features[i] & 16383) * ctx->lexicalClasses;
         float sign = (features[i] & 32768) ? -scale : scale;
