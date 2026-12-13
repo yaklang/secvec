@@ -196,6 +196,74 @@ func TestScreenLocalEvidence(t *testing.T) {
 	}
 }
 
+func TestScreenDecodedMarkupPair(t *testing.T) {
+	// Exercise the span and track guards with inert form controls.
+	// Supply the pooled features separately so the test does not depend
+	// on a particular classifier or execute any script.
+	const start = `"></label>`
+	one := url.PathEscape(start + `<input type="text">`)
+	pair := one + strings.Repeat("x", 72) + one
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		for _, tc := range []struct {
+			raw  string
+			loc  ParamLocation
+			meta httpFieldMeta
+			want bool
+		}{
+			{pair, LocQuery, httpFieldMeta{}, true},
+			{one, LocQuery, httpFieldMeta{}, false},
+			{pair, LocBody, httpFieldMeta{container: httpJSON}, true},
+			{pair, LocBody, httpFieldMeta{container: httpForm}, true},
+			{pair, LocBody, httpFieldMeta{}, false},
+			{pair, LocPath, httpFieldMeta{}, false},
+			{pair, LocCookie, httpFieldMeta{}, false},
+			{pair, LocQuery, httpFieldMeta{truncated: true}, false},
+			{pair, LocQuery, httpFieldMeta{identifier: true}, false},
+			{pair, LocQuery, httpFieldMeta{invalidEscapes: 1}, false},
+			{start + `<input type="text">` + pair, LocQuery, httpFieldMeta{}, false},
+		} {
+			opts := summaryStreamOptions(e, len(tc.raw))
+			opts.CollectChainPositions = true
+			if _, err := p.ScanStream([]byte(tc.raw), 0, opts, sc); err != nil {
+				t.Fatal(err)
+			}
+			var v httpValueSlot
+			v.vector.delta(&sc.Stats, sc)
+			for _, d := range []int{DimPrimXSSTagDOM, DimPrimXSSEventProto, Dim2xSubXSSBreakout} {
+				v.vector[d] = 1
+			}
+			field := httpParamRef{loc: tc.loc, value: tc.raw}
+			v.context(field, &tc.meta, sc, e, &PVec2x{})
+			if v.markupPair != tc.want {
+				pos, _ := sc.TrackChainPositions(ragel.TrackDecoded)
+				t.Fatalf("%s %d bytes: pair=%v want %v, positions=%+v", tc.loc, len(tc.raw), v.markupPair, tc.want, pos)
+			}
+			if !tc.want {
+				continue
+			}
+			v.markupPair = false
+			v.context(field, &tc.meta, sc, e, &PVec2x{Dim2xSuppressSourceCode: 1})
+			if v.markupPair {
+				t.Fatal("code treated as a scalar")
+			}
+			opts.CollectChainPositions = false
+			if _, err := p.ScanStream([]byte(tc.raw), 0, opts, sc); err != nil {
+				t.Fatal(err)
+			}
+			v.context(field, &tc.meta, sc, e, &PVec2x{})
+			if v.markupPair {
+				t.Fatal("missing positions treated as disjoint")
+			}
+		}
+	}
+}
+
 func TestScreenResolutionRequiresIsolatedCues(t *testing.T) {
 	// Use the normal lane capture path with controlled primitives to
 	// isolate context policy from changes in the fitted tree thresholds.
@@ -214,7 +282,7 @@ func TestScreenResolutionRequiresIsolatedCues(t *testing.T) {
 		for _, d := range dims {
 			v.vector[d] = 1
 		}
-		v.context(httpParamRef{loc: loc, name: name, value: raw}, &httpFieldMeta{}, sc, eng.ids.xssPseudoProto, eng.flags.quotedMutation)
+		v.context(httpParamRef{loc: loc, name: name, value: raw}, &httpFieldMeta{}, sc, eng, &PVec2x{})
 		return v
 	}
 	const link = "p%3Dhttps%3A%2F%2Fdocs.example%2Fhelp%26lang%3Den"

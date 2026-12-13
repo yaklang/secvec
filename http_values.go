@@ -131,7 +131,7 @@ type httpValueSlot struct {
 	placement                                               labelPlacement
 	tracks                                                  httpReviewTracks
 	resolution, verified                                    HTTPResolution
-	sqlEvidence, passive                                    bool
+	sqlEvidence, markupPair, passive                        bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }
@@ -212,7 +212,7 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.placement = locateOperand(e, sc, w.frame.batch.rawSlices[index], payloadSignals(v).active)
 			}
 			dst.verified = w.verifyStructure(index, meta, sc, v)
-			dst.context(f, meta, sc, e.ids.xssPseudoProto, e.flags.quotedMutation)
+			dst.context(f, meta, sc, e, v)
 		}
 	}
 }

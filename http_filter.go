@@ -258,6 +258,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				return out, nil
 			}
 			check = f.recovery(&slot.vector)
+			// Newly decoded, separate markup spans can corroborate the
+			// ordinary value cut on an otherwise complete, quiet request.
+			if screen && slot.markupPair && check == &f.high && !out.Incomplete && !out.Review && out.PolicyViolation == 0 && out.Signals == 0 {
+				check = &f.decision
+			}
 		}
 		if check == nil {
 			continue

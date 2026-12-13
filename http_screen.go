@@ -43,7 +43,7 @@ var (
 
 // Use the lane's byte sets even when URL encoding hid punctuation. Never
 // infer a benign interpretation from a low model score alone.
-func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, proto ragel.ChainID, mutation ragel.FlagID) {
+func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x) {
 	st := &sc.Stats
 	v := &s.vector
 	if meta.truncated || meta.broken || meta.conflict || v[DimValueMixed] != 0 || st.Ctrls != 0 || st.NullBytes != 0 ||
@@ -63,9 +63,13 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		if st.BytesTotal <= 48 && st.NormLen <= 32 && has(DimPrimSQLFunc) && has(DimPrimTautology) &&
 			has(Dim2xSubSQLiTimeError) && mask[0]&(1<<'=') != 0 {
 			s.sqlEvidence = true
-		} else if has(DimPrimSQLDML) && sc.TrackHasFlag(ragel.TrackDecoded, mutation) {
+		} else if has(DimPrimSQLDML) && sc.TrackHasFlag(ragel.TrackDecoded, e.flags.quotedMutation) {
 			s.sqlEvidence = true
 		}
+	}
+	if has(Dim2xSubXSSBreakout) && has(DimPrimXSSTagDOM) && has(DimPrimXSSEventProto) &&
+		has(DimValueNewQuotes) && has(DimValueNewOperators) && v.decoded() && s.verified == 0 && behaviorScalar(base) {
+		s.markupPair = decodedMarkupPair(sc, e, f, meta)
 	}
 	if s.canary || s.bare || s.redirect || s.obfuscated || s.eventAttr || s.template {
 		return
@@ -87,7 +91,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	// second primitive on this value can veto an alert.
 	var allowed uint64
 	switch {
-	case has(DimPrimXSSEventProto) && (f.loc == LocCookie && has(DimValueDecodedPairs) && inertLink(f.value, sc, proto) ||
+	case has(DimPrimXSSEventProto) && (f.loc == LocCookie && has(DimValueDecodedPairs) && inertLink(f.value, sc, e.ids.xssPseudoProto) ||
 		(f.loc == LocBody || f.loc == LocQuery) && exactInertLink(f, sc)):
 		s.resolution = HTTPResolvedInertLink
 		allowed = 1 << (DimPrimXSSEventProto - 24)
@@ -108,6 +112,37 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	if !singleFamily(v[:], allowed) {
 		s.resolution = 0
 	}
+}
+
+// A single fragment may activate several dimensions, or complete several
+// chains at one offset. Require a second markup cue and spatial separation
+// in both coordinate systems while the field still owns the decode map.
+func decodedMarkupPair(sc *ragel.Scratch, e *payloadRulesEngine, f httpParamRef, m *httpFieldMeta) bool {
+	if (f.loc != LocQuery && !(f.loc == LocBody && (m.container == httpJSON || m.container == httpForm))) ||
+		m.component != httpValueOnly || m.identifier || m.filename || m.noTrack || m.overflow ||
+		m.residual || m.invalidEscapes != 0 {
+		return false
+	}
+	st := &sc.Stats
+	const tr = ragel.TrackDecoded
+	if st.BytesTotal != len(f.value) || st.NormLen <= 0 || st.NormLen > 2048 || st.HasFences ||
+		st.B64Len != 0 || sc.TrackTotalFenceToggles(tr) != 0 {
+		return false
+	}
+	n := sc.TrackUnfencedHits(tr, e.ids.xssBreakoutTag)
+	if n == 0 || n == 1 && sc.TrackUnfencedHits(tr, e.ids.xssEventAttr) == 0 && sc.TrackUnfencedHits(tr, e.ids.xssPseudoProto) == 0 {
+		return false
+	}
+	before, ok := sc.TrackChainPositions(ragel.TrackRaw)
+	after, valid := sc.TrackChainPositions(tr)
+	if !ok || before.Incomplete || before.Count != 0 || !valid || after.Incomplete ||
+		after.Disjoint < 2 || after.FirstTo > after.LastFrom || int(after.LastTo) > st.NormLen {
+		return false
+	}
+	// A decoder can emit several bytes for one wire interval.
+	lo, hi := sc.NormRawRange(int(after.FirstFrom), int(after.FirstTo))
+	a, z := sc.NormRawRange(int(after.LastFrom), int(after.LastTo))
+	return lo >= 0 && lo < hi && hi <= a && a < z && z <= st.BytesTotal
 }
 
 const (
