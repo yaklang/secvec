@@ -1443,6 +1443,32 @@ func (m *Model) preferBenign(logitFusion, doc bool, prim, anomaly float32, noEnc
 		(prim < 0.12 && anomaly < 0.45 && mass < 0.52)
 }
 
+// nearHeadTie mirrors the compact C check for the exhaustive explanation
+// path. Either side of a comparison can move by the 1e-5 backend tolerance.
+// Only the two best benign scores can matter to preferBenign.
+func (m *Model) nearHeadTie(order []int, scores []float64, attackMass float64) bool {
+	const gap = 2e-5
+	if len(order) < 2 {
+		return false
+	}
+	if scores[order[0]]-scores[order[1]] <= gap {
+		return true
+	}
+	if m.Space != SpacePayload || !m.Classes[order[0]].Meta.IsAttack || attackMass > 0.78+gap {
+		return false
+	}
+	first := -1
+	for _, i := range order[1:] {
+		if !m.Classes[i].Meta.IsAttack {
+			if first >= 0 {
+				return scores[first]-scores[i] <= gap
+			}
+			first = i
+		}
+	}
+	return false
+}
+
 func (m *Model) finishFastVerdict(rawIn []float32, D int, v cFastVerdict, vectorOnly bool) Prediction {
 	numC := len(m.Classes)
 	evalLen := minInt(len(rawIn), D)
@@ -1617,13 +1643,28 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 	if m == nil || len(m.Classes) == 0 || len(rawIn) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}
+	var residual [64]float32
+	vectorOnly := len(payload) == 0
+	_, builtinLexical := m.lexical.(*quantizedLexical)
+	if posterior == nil && !withExplain && allowCFast && m.canFuseFastVerdicts() && (vectorOnly || m.lexical == nil || builtinLexical) {
+		d := m.effectiveDim()
+		v, tie := m.cFast.runCFusedFastVerdict(rawIn, d, payload, &residual)
+		if !tie {
+			return m.finishFastVerdict(rawIn, d, v, vectorOnly)
+		}
+		return m.predictHeads(rawIn, &residual, vectorOnly, false, false, nil)
+	}
+	if !vectorOnly && m.logitFusion && m.DeepV3 != nil && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0 {
+		m.projectLexical(payload, &residual, minInt(m.DeepV3.OutClasses, len(m.Classes)))
+	}
+	return m.predictHeads(rawIn, &residual, vectorOnly, withExplain, allowCFast, posterior)
+}
+
+// The reference path never needs the original bytes. Preserve vectorOnly
+// independently of the residual since a nonempty payload can project to zero.
+func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly, withExplain, allowCFast bool, posterior []float64) Prediction {
 	D := m.effectiveDim()
 	numC := len(m.Classes)
-	_, builtinLexical := m.lexical.(*quantizedLexical)
-	if posterior == nil && !withExplain && allowCFast && m.canFuseFastVerdicts() && (len(payload) == 0 || m.lexical == nil || builtinLexical) {
-		return m.finishFastVerdict(rawIn, D, m.cFast.runCFusedFastVerdict(rawIn, D, payload), len(payload) == 0)
-	}
-	vectorOnly := len(payload) == 0
 	useLogitFusion := m.logitFusion
 	mlpTemp := m.MLPTemp
 	var vecBias []float32
@@ -1694,7 +1735,7 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 			bestProtoIdx[c] = int(sBest32[c])
 		}
 		if logarithmic {
-			lexicalAttack = m.fuseLogProbabilities(raw, payload, maxSim, protoProb, finalScore, mlpOut)
+			lexicalAttack = m.fuseLogProbabilities(raw, residual, maxSim, protoProb, finalScore, mlpOut)
 			if maxProtoClass >= 0 && maxProtoClass < numC && !(maxProtoClass < mlpOut && m.Classes[maxProtoClass].TrainedMLP) && protoSim[maxProtoClass] >= 0.78 {
 				if inc := float64(protoSim[maxProtoClass]); inc > finalScore[maxProtoClass] {
 					tot := 1.0 + (inc - finalScore[maxProtoClass])
@@ -1939,7 +1980,7 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 			}
 			if useLogitFusion {
 				copy(finalScore, mlpProb)
-				lexicalAttack = m.fuseLogits(raw, payload, maxSim, protoProb, finalScore, mlpOut)
+				lexicalAttack = m.fuseLogits(raw, residual, maxSim, protoProb, finalScore, mlpOut)
 				if maxProtoClass >= 0 && maxProtoClass < numC && !(maxProtoClass < mlpOut && m.Classes[maxProtoClass].TrainedMLP) && protoSim[maxProtoClass] >= 0.78 {
 					if inc := float64(protoSim[maxProtoClass]); inc > finalScore[maxProtoClass] {
 						tot := 1.0 + (inc - finalScore[maxProtoClass])
@@ -2132,6 +2173,9 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 		order[j+1] = v
 	}
 
+	if allowCFast && hasCFastNN && m.cFast != nil && numC <= 64 && m.nearHeadTie(order, finalScore, atkMass) {
+		return m.predictHeads(rawIn, residual, vectorOnly, withExplain, false, posterior)
+	}
 	winIdx := order[0]
 	allowlistVetoed := false
 	if len(m.Allowlist) > 0 {

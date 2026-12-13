@@ -533,9 +533,9 @@ type cFastVerdict struct {
 	lexicalAttack   float32
 }
 
-// runCFusedFastVerdict executes the fused C99+AVX2/NEON kernel and returns only the
-// compact scalar verdict struct (zero output array copies and zero Go stack zeroing!).
-func (cm *cFastModel) runCFusedFastVerdict(rawIn []float32, D int, payload []byte) cFastVerdict {
+// Only a numerical tie needs the unscaled residual. It must be copied
+// before recycling scratch, since the reference pass never reads payload.
+func (cm *cFastModel) runCFusedFastVerdict(rawIn []float32, D int, payload []byte, residual *[64]float32) (cFastVerdict, bool) {
 	buf := cInferBufPool.Get().(*cInferBuf)
 	sc := buf.sc
 
@@ -553,12 +553,15 @@ func (cm *cFastModel) runCFusedFastVerdict(rawIn []float32, D int, payload []byt
 	if len(payload) == 0 {
 		ctx = cm.vectorCtx
 	}
-	C.sv_predict_verdict_scratch(ctx, sc, (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(payload))), C.size_t(len(payload)))
+	tie := C.sv_predict_checked(ctx, sc, (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(payload))), C.size_t(len(payload))) != 0
+	if tie && len(payload) > 0 {
+		*residual = *(*[64]float32)(unsafe.Pointer(&sc.dots[0]))
+	}
 
 	res := readCFastVerdict(&sc.outMeta)
 	cInferBufPool.Put(buf)
 	runtime.KeepAlive(cm)
-	return res
+	return res, tie
 }
 
 func readCFastVerdict(m *C.sv_infer_out_t) cFastVerdict {
@@ -577,17 +580,42 @@ func readCFastVerdict(m *C.sv_infer_out_t) cFastVerdict {
 	}
 }
 
+func vectorOnlyAt(ends []uintptr, i int) bool {
+	if len(ends) == 0 {
+		return true
+	}
+	if i == 0 {
+		return ends[0] == 0
+	}
+	return ends[i] == ends[i-1]
+}
+
 func (m *Model) predictBatchViaC(vecs []PVec2x, out []Prediction, raw []byte, ends []uintptr) {
 	buf := cInferBufPool.Get().(*cInferBuf)
 	if cap(buf.batch) < len(vecs) {
 		buf.batch = make([]C.sv_infer_out_t, len(vecs))
 	}
 	batch := buf.batch[:len(vecs)]
-	C.sv_predict_2x_batch(m.cFast.ctx, buf.sc, (*C.float)(unsafe.Pointer(&vecs[0][0])), C.size_t(len(vecs)), &batch[0], m.cFast.vectorCtx, (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(raw))), (*C.size_t)(unsafe.Pointer(unsafe.SliceData(ends))))
 	D := m.effectiveDim()
-	for i := range vecs {
-		vectorOnly := len(ends) == 0 || (i == 0 && ends[i] == 0) || (i > 0 && ends[i] == ends[i-1])
-		out[i] = m.finishFastVerdict(vecs[i][:], D, readCFastVerdict(&batch[i]), vectorOnly)
+	// Stop at a tie to consume the borrowed projection before the next
+	// forward pass. A normal batch still crosses the C boundary once.
+	for first := 0; first < len(vecs); {
+		tie := int(C.sv_predict_2x_checked(m.cFast.ctx, buf.sc, (*C.float)(unsafe.Pointer(&vecs[0][0])),
+			C.size_t(first), C.size_t(len(vecs)), &batch[0], m.cFast.vectorCtx,
+			(*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(raw))), (*C.size_t)(unsafe.Pointer(unsafe.SliceData(ends)))))
+		for i := first; i < tie; i++ {
+			out[i] = m.finishFastVerdict(vecs[i][:], D, readCFastVerdict(&batch[i]), vectorOnlyAt(ends, i))
+		}
+		if tie == len(vecs) {
+			break
+		}
+		vectorOnly := vectorOnlyAt(ends, tie)
+		var residual [64]float32
+		if !vectorOnly {
+			residual = *(*[64]float32)(unsafe.Pointer(&buf.sc.dots[0]))
+		}
+		out[tie] = m.predictHeads(vecs[tie][:], &residual, vectorOnly, false, false, nil)
+		first = tie + 1
 	}
 	cInferBufPool.Put(buf)
 	runtime.KeepAlive(m)

@@ -27,8 +27,8 @@ type cFastVerdict struct {
 	lexicalAttack   float32
 }
 
-func (cm *cFastModel) runCFusedFastVerdict(_ []float32, _ int, _ []byte) cFastVerdict {
-	return cFastVerdict{}
+func (cm *cFastModel) runCFusedFastVerdict(_ []float32, _ int, _ []byte, _ *[64]float32) (cFastVerdict, bool) {
+	return cFastVerdict{}, false
 }
 
 func (cm *cFastModel) runCFusedInfer(

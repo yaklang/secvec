@@ -116,7 +116,9 @@ func TestPositiveAttackResidualDamping(t *testing.T) {
 		var raw PVec4x
 		raw[Dim2xSuppressSourceCode] = supp
 		p := [2]float64{0.5, 0.5}
-		m.fuseLogits(raw[:d], []byte("text"), 0.5, []float64{0.5, 0.5}, p[:], 2)
+		var projection [64]float32
+		m.projectLexical([]byte("text"), &projection, 2)
+		m.fuseLogits(raw[:d], &projection, 0.5, []float64{0.5, 0.5}, p[:], 2)
 		return p[0]
 	}
 	if eval(128, 0, 1) <= eval(128, 0.8, 1) || eval(128, 1, 1) != 0.5 || eval(64, 0, 1) <= 0.5 || eval(64, 0, 1) >= eval(128, 0, 1) || eval(64, 0, -1) >= 0.5 {
@@ -230,7 +232,9 @@ func TestLexicalVerdictCalibrationAndBatches(t *testing.T) {
 						peak = max(peak, residual[c]*gain)
 					}
 				}
-				got := view.cFast.runCFusedFastVerdict(v[:], dim, raw).lexicalAttack
+				var saved [64]float32
+				verdict, _ := view.cFast.runCFusedFastVerdict(v[:], dim, raw, &saved)
+				got := verdict.lexicalAttack
 				if math.Abs(float64(peak-got)) >= 1e-5 {
 					t.Fatalf("dim %d slot %d residual delta %g", dim, i, peak-got)
 				}

@@ -337,6 +337,12 @@ SV_ALWAYS_INLINE float sv_positive_gain(const sv_infer_ctx_t* ctx, float prim, f
 }
 
 typedef enum { SV_FULL_VERDICT, SV_FAST_VERDICT, SV_HEADS_ONLY } sv_infer_mode;
+enum { SV_RETRY_FULL, SV_DECIDED, SV_NEAR_TIE };
+
+// Two probabilities may each differ by the 1e-5 backend tolerance.
+// Only compare the best benign classes if a payload veto can select them.
+// Keep in sync with nearHeadTie and Model.preferBenign.
+#define SV_HEAD_GAP 2e-5
 
 SV_ALWAYS_INLINE int sv_finalize_verdict(const float* raw, const sv_infer_ctx_t* __restrict__ ctx,
                                          const float* __restrict__ outProtoSim,
@@ -351,7 +357,7 @@ SV_ALWAYS_INLINE int sv_finalize_verdict(const float* raw, const sv_infer_ctx_t*
     outMeta->metricMaxSim = metricMaxSim;
     outMeta->activeMask = activeMask;
     if (mode == SV_HEADS_ONLY)
-        return 1;
+        return SV_DECIDED;
 
     const int32_t numC = ctx->numC;
     const int32_t mlpOut = (ctx->headMode >= 2 && ctx->mlpOut > 0) ? ctx->mlpOut : 0;
@@ -440,22 +446,28 @@ SV_ALWAYS_INLINE int sv_finalize_verdict(const float* raw, const sv_infer_ctx_t*
     }
 
     int32_t winIdx = 0;
-    double winScore = -1.0;
+    double winScore = -1.0, runner = -2.0;
     int32_t bestBenignIdx = -1;
-    double bestBenignScore = -1.0;
+    double bestBenignScore = -1.0, benignRunner = -2.0;
     double atkMass = 0.0;
     for (int32_t c = 0; c < numC; c++) {
         double sc = finalScore[c];
         if (sc > winScore) {
+            runner = winScore;
             winScore = sc;
             winIdx = c;
+        } else if (sc > runner) {
+            runner = sc;
         }
         if (clsAtk != NULL && clsAtk[c]) {
             atkMass += sc;
         } else {
             if (sc > bestBenignScore) {
+                benignRunner = bestBenignScore;
                 bestBenignScore = sc;
                 bestBenignIdx = c;
+            } else if (sc > benignRunner) {
+                benignRunner = sc;
             }
         }
     }
@@ -467,23 +479,27 @@ SV_ALWAYS_INLINE int sv_finalize_verdict(const float* raw, const sv_infer_ctx_t*
     outMeta->bestBenignSim = bestBenignIdx >= 0 ? outProtoSim[bestBenignIdx] : 0.0f;
     outMeta->atkMass = (float)atkMass;
     if (omitted && uncertainty > 0) {
-        // Certify that omitted tail uncertainty stays strictly below 2e-6 (5x below
-        // the 1e-5 parity contract) and cannot alter winIdx, bestBenignIdx, or IsAttack.
+        // Bound omitted tail uncertainty below the 1e-5 parity contract
+        // and certify the winning indices and attack-mass comparison.
         double e = uncertainty + 1e-12;
         if (e > 7.5e-6)
-            return 0;
+            return SV_RETRY_FULL;
         double atkLo = atkMass / (1.0 + e) - e;
         double atkHi = (atkMass + e) / fmax(1e-9, 1.0 - e) + e;
         if ((atkLo < 0.5 && atkHi >= 0.5) || (atkLo <= 0.5 && atkHi > 0.5))
-            return 0;
+            return SV_RETRY_FULL;
         for (int c = 0; c < numC; c++) {
             double pad = ((omitted >> c) & 1) ? e : 1e-12;
             if ((c != winIdx && finalScore[c] + pad >= winScore - e) ||
                 (clsAtk != NULL && !clsAtk[c] && c != bestBenignIdx && finalScore[c] + pad >= bestBenignScore - e))
-                return 0;
+                return SV_RETRY_FULL;
         }
     }
-    return 1;
+    if (winScore - runner <= SV_HEAD_GAP ||
+        (ctx->spaceKind == 1 && winIdx != bestBenignIdx && atkMass <= 0.78 + SV_HEAD_GAP &&
+         bestBenignScore - benignRunner <= SV_HEAD_GAP))
+        return SV_NEAR_TIE;
+    return SV_DECIDED;
 }
 
 SV_ALWAYS_INLINE void sv_tier_unit(
@@ -1906,7 +1922,7 @@ SV_ALWAYS_INLINE void sv_softmax_proto_scalar(const float* scores, float maxSim,
     }
 }
 
-SV_ALWAYS_INLINE void sv_predict_fused_impl(const sv_infer_ctx_t* __restrict__ ctx,
+SV_ALWAYS_INLINE int sv_predict_fused_impl(const sv_infer_ctx_t* __restrict__ ctx,
                                             const float* __restrict__ rawIn, float* __restrict__ outProtoSim,
                                             int32_t* __restrict__ outBestProto,
                                             float* __restrict__ outProtoProb, float* __restrict__ outMLPProb,
@@ -2078,21 +2094,23 @@ retry_route:
             goto retry_route;
         }
     }
-    if (!sv_finalize_verdict(rawIn, ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass,
-                             metricMaxSim, activeMask, outMeta, residual, omitted,
-                             omitted ? highProb : NULL, mode)) {
+    int verdict = sv_finalize_verdict(rawIn, ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass,
+                                      metricMaxSim, activeMask, outMeta, residual, omitted,
+                                      omitted ? highProb : NULL, mode);
+    if (verdict == SV_RETRY_FULL) {
         mode = SV_FULL_VERDICT;
         goto retry_route;
     }
+    return verdict;
 }
 
-static void sv_predict_fused_scalar(const sv_infer_ctx_t* __restrict__ ctx, const float* __restrict__ rawIn,
+static int sv_predict_fused_scalar(const sv_infer_ctx_t* __restrict__ ctx, const float* __restrict__ rawIn,
                                     float* __restrict__ outProtoSim, int32_t* __restrict__ outBestProto,
                                     float* __restrict__ outProtoProb, float* __restrict__ outMLPProb,
                                     sv_infer_out_t* __restrict__ outMeta, const float* residual,
                                     sv_infer_mode mode) {
-    sv_predict_fused_impl(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta, residual,
-                          mode);
+    return sv_predict_fused_impl(ctx, rawIn, outProtoSim, outBestProto, outProtoProb, outMLPProb, outMeta,
+                                 residual, mode);
 }
 
 #if SV_HAVE_X86_RUNTIME_AVX2
@@ -2604,7 +2622,7 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
     return bestMetricSim;
 }
 
-static __attribute__((target("avx2,fma"))) void
+static __attribute__((target("avx2,fma"))) int
 sv_predict_fused_avx2_work(const sv_infer_ctx_t* __restrict__ ctx, const float* __restrict__ rawIn,
                            float* __restrict__ dots, float* __restrict__ outProtoSim,
                            int32_t* __restrict__ outBestProto, float* __restrict__ outProtoProb,
@@ -2833,12 +2851,14 @@ retry_route:
             goto retry_route;
         }
     }
-    if (!sv_finalize_verdict(rawIn, ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass,
-                             metricMaxSim, activeMask, outMeta, residual, omitted,
-                             omitted ? highProb : NULL, mode)) {
+    int verdict = sv_finalize_verdict(rawIn, ctx, outProtoSim, outProtoProb, outMLPProb, maxSim, maxProtoClass,
+                                      metricMaxSim, activeMask, outMeta, residual, omitted,
+                                      omitted ? highProb : NULL, mode);
+    if (verdict == SV_RETRY_FULL) {
         mode = SV_FULL_VERDICT;
         goto retry_route;
     }
+    return verdict;
 }
 #endif
 
@@ -2863,17 +2883,16 @@ void sv_predict_fused(
                             SV_FULL_VERDICT);
 }
 
-static void sv_forward_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const float* residual,
-                               sv_infer_mode mode) {
+static int sv_forward_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const float* residual,
+                              sv_infer_mode mode) {
 #if SV_HAVE_X86_RUNTIME_AVX2
     if (sv_cpu_has_avx2_fma()) {
-        sv_predict_fused_avx2_work(ctx, sc->rawIn, sc->dots, sc->outProtoSim, sc->outBestProto,
-                                   sc->outProtoProb, sc->outMLPProb, &sc->outMeta, residual, mode);
-        return;
+        return sv_predict_fused_avx2_work(ctx, sc->rawIn, sc->dots, sc->outProtoSim, sc->outBestProto,
+                                          sc->outProtoProb, sc->outMLPProb, &sc->outMeta, residual, mode);
     }
 #endif
-    sv_predict_fused_scalar(ctx, sc->rawIn, sc->outProtoSim, sc->outBestProto, sc->outProtoProb,
-                            sc->outMLPProb, &sc->outMeta, residual, mode);
+    return sv_predict_fused_scalar(ctx, sc->rawIn, sc->outProtoSim, sc->outBestProto, sc->outProtoProb,
+                                   sc->outMLPProb, &sc->outMeta, residual, mode);
 }
 
 void sv_predict_fused_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc) {
@@ -2898,48 +2917,76 @@ void sv_predict_heads_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
 // A zero primitive score alone cannot certify a benign classification. Only
 // reuse a complete verdict for an identical vector under the same model. A
 // scratch is exclusively owned throughout inference, including an entire batch.
-void sv_predict_verdict_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const uint8_t* payload,
-                                size_t length) {
+int sv_predict_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const uint8_t* payload,
+                       size_t length) {
     if (length && ctx->lexicalWeights) {
         float residual[64] = {0};
         sv_lexical_project(ctx, payload, length, residual);
-        sv_forward_scratch(ctx, sc, residual, SV_FAST_VERDICT);
-        return;
+        if (sv_forward_scratch(ctx, sc, residual, SV_FAST_VERDICT) != SV_NEAR_TIE)
+            return 0;
+        // Prototype products are dead after the forward pass.
+        memcpy(sc->dots, residual, sizeof(residual));
+        return 1;
     }
     size_t bytes = (size_t)ctx->D * sizeof(float);
     if (ctx->generation && ctx->generation == sc->benignGeneration &&
         !memcmp(sc->rawIn, sc->benignInput, bytes)) {
         sc->outMeta = sc->benignVerdict;
-        return;
+        return 0;
     }
-    sv_forward_scratch(ctx, sc, NULL, SV_FAST_VERDICT);
+    if (sv_forward_scratch(ctx, sc, NULL, SV_FAST_VERDICT) == SV_NEAR_TIE) {
+        if (length)
+            memset(sc->dots, 0, 64 * sizeof(float));
+        return 1; // Never cache an unresolved tie.
+    }
     int winner = sc->outMeta.winIdx;
     if (ctx->spaceKind != 1 || ctx->classIsAttack[winner])
-        return;
+        return 0;
     static const float zero[24] = {0};
     const float* x = sc->rawIn;
     if (x[7] || x[61] || x[63] || memcmp(x + 16, zero, 24 * sizeof(float)))
-        return;
+        return 0;
     if (ctx->D >= 128 && (memcmp(x + 64, zero, 12 * sizeof(float)) || memcmp(x + 82, zero, 6 * sizeof(float))))
-        return;
+        return 0;
     memcpy(sc->benignInput, x, bytes);
     sc->benignVerdict = sc->outMeta;
     sc->benignGeneration = ctx->generation;
+    return 0;
+}
+
+void sv_predict_verdict_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const uint8_t* payload,
+                                size_t length) {
+    (void)sv_predict_checked(ctx, sc, payload, length);
+}
+
+size_t sv_predict_2x_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
+                             const float* vecs, size_t first, size_t count, sv_infer_out_t* results,
+                             const sv_infer_ctx_t* vectorCtx, const uint8_t* bytes, const size_t* ends) {
+    int width = ctx->D < 128 ? ctx->D : 128;
+    if (ctx->D > width) {
+        memset(sc->rawIn + width, 0, (ctx->D - width) * sizeof(float));
+    }
+    for (size_t i = first; i < count; i++) {
+        memcpy(sc->rawIn, vecs + i * 128, width * sizeof(float));
+        size_t start = i && ends ? ends[i - 1] : 0;
+        size_t length = ends ? ends[i] - start : 0;
+        int tie = sv_predict_checked(length ? ctx : vectorCtx, sc, length ? bytes + start : NULL, length);
+        results[i] = sc->outMeta;
+        if (tie)
+            return i;
+    }
+    return count;
 }
 
 void sv_predict_2x_batch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const float* vecs, size_t count,
                          sv_infer_out_t* results, const sv_infer_ctx_t* vectorCtx, const uint8_t* bytes,
                          const size_t* ends) {
-    int width = ctx->D < 128 ? ctx->D : 128;
-    if (ctx->D > width) {
-        memset(sc->rawIn + width, 0, (ctx->D - width) * sizeof(float));
-    }
-    for (size_t i = 0; i < count; i++) {
-        memcpy(sc->rawIn, vecs + i * 128, width * sizeof(float));
-        size_t start = i && ends ? ends[i - 1] : 0;
-        size_t length = ends ? ends[i] - start : 0;
-        sv_predict_verdict_scratch(length ? ctx : vectorCtx, sc, length ? bytes + start : NULL, length);
-        results[i] = sc->outMeta;
+    size_t first = 0;
+    while (first < count) {
+        size_t tie = sv_predict_2x_checked(ctx, sc, vecs, first, count, results, vectorCtx, bytes, ends);
+        if (tie == count)
+            break;
+        first = tie + 1;
     }
 }
 

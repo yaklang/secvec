@@ -84,21 +84,34 @@ func (q *quantizedLexical) ProjectResidualLogits(raw []byte, logits []float32) {
 	}
 }
 
+// Project once, before applying the head-dependent gate. The same unscaled
+// residual can then be fused with the reference heads on a numerical tie.
+func (m *Model) projectLexical(payload []byte, residual *[64]float32, n int) {
+	if len(payload) == 0 || m.lexical == nil {
+		return
+	}
+	if q, ok := m.lexical.(*quantizedLexical); ok {
+		q.ProjectResidualLogits(payload, residual[:n])
+	} else {
+		addCustomResidual(m.lexical, payload, residual, n)
+	}
+}
+
 // Convert the pure-Go head buffers in place before applying the lexical residual.
-func (m *Model) fuseLogits(raw []float32, payload []byte, maxSim float32, proto, out []float64, neuralClasses int) float32 {
+func (m *Model) fuseLogits(raw []float32, residual *[64]float32, maxSim float32, proto, out []float64, neuralClasses int) float32 {
 	for c, p := range proto {
 		proto[c] = math.Log(math.Max(1e-30, p))
 	}
 	for c, p := range out[:neuralClasses] {
 		out[c] = math.Log(math.Max(1e-30, p))
 	}
-	return m.fuseLogProbabilities(raw, payload, maxSim, proto, out, neuralClasses)
+	return m.fuseLogProbabilities(raw, residual, maxSim, proto, out, neuralClasses)
 }
 
 // The log normalizers of the two heads are class-independent. Interpolating
 // log posterior scores followed by one normalization therefore interpolates
 // the temperature-scaled logits. Untrained incremental classes use prototypes.
-func (m *Model) fuseLogProbabilities(raw []float32, payload []byte, maxSim float32, logProto, out []float64, neuralClasses int) float32 {
+func (m *Model) fuseLogProbabilities(raw []float32, residual *[64]float32, maxSim float32, logProto, out []float64, neuralClasses int) float32 {
 	gate, gain := m.lexicalGate(raw, maxSim)
 	prefixScale := float32(1)
 	if m.dampLexical && len(raw) == DimPVec {
@@ -114,31 +127,18 @@ func (m *Model) fuseLogProbabilities(raw []float32, payload []byte, maxSim float
 			prefixScale = 0.18
 		}
 	}
-	var residual [64]float32
-	if len(payload) > 0 && m.lexical != nil {
-		// Built-in projector is monomorphic and can keep its outputs on stack.
-		if q, ok := m.lexical.(*quantizedLexical); ok {
-			q.ProjectResidualLogits(payload, residual[:neuralClasses])
-		} else {
-			addCustomResidual(m.lexical, payload, &residual, neuralClasses)
-		}
-	}
 	var lexicalAttack float32
-	for c, v := range residual[:neuralClasses] {
-		if !m.Classes[c].TrainedMLP {
-			continue
-		}
-		if v > 0 && m.Classes[c].Meta.IsAttack {
-			residual[c] = v * gain
-			lexicalAttack = max(lexicalAttack, residual[c])
-		} else {
-			residual[c] = v * prefixScale
-		}
-	}
 	high := -math.MaxFloat64
 	for c, v := range logProto {
 		if c < neuralClasses && m.Classes[c].TrainedMLP {
-			v = (1-gate)*v + gate*(out[c]+float64(residual[c]))
+			delta := residual[c]
+			if delta > 0 && m.Classes[c].Meta.IsAttack {
+				delta *= gain
+				lexicalAttack = max(lexicalAttack, delta)
+			} else {
+				delta *= prefixScale
+			}
+			v = (1-gate)*v + gate*(out[c]+float64(delta))
 		}
 		out[c] = v
 		high = math.Max(high, v)

@@ -153,6 +153,16 @@ void sv_predict_2x_batch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
                          const float* vecs, size_t count, sv_infer_out_t* results,
                          const sv_infer_ctx_t* vectorCtx, const uint8_t* bytes, const size_t* ends);
 
+// A nonzero result asks the caller to resolve a numerical tie on the
+// reference heads. For nonempty payloads dots[0:64] then holds the original
+// (ungated) lexical projection, valid until the next use of this scratch.
+int sv_predict_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
+                       const uint8_t* payload, size_t length);
+// Process [first,count) through the first tie, returning its index or count.
+size_t sv_predict_2x_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
+                             const float* vecs, size_t first, size_t count, sv_infer_out_t* results,
+                             const sv_infer_ctx_t* vectorCtx, const uint8_t* bytes, const size_t* ends);
+
 // Forward-only batch logits for fast Teacher ensemble soft-target generation & calibration.
 void sv_v3_forward_batch(
     int32_t N,
