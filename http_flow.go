@@ -60,11 +60,22 @@ func (b *httpParamBatch) allocScratch(n int) []byte {
 		return nil
 	}
 	if b.arenaUsed+n <= len(b.arena) {
-		s := b.arena[b.arenaUsed : b.arenaUsed+n]
+		end := b.arenaUsed + n
+		s := b.arena[b.arenaUsed:end:end]
 		b.arenaUsed += n
 		return s
 	}
 	return make([]byte, n)
+}
+
+// A decoder can borrow the batch arena only for a region report.
+// Reserve disjoint capacity even when it returns a prefix. Appending to
+// one decoded value must never overwrite another field or trailer.
+func (b *httpParamBatch) decodeSpace(n int) []byte {
+	if b != nil && b.regions != nil && n > 0 && n <= len(b.arena)-b.arenaUsed {
+		return b.allocScratch(n)[:0]
+	}
+	return make([]byte, 0, n)
 }
 
 // Region reports borrow the input and workspace until the next call. Body
@@ -86,6 +97,21 @@ func (b *httpParamBatch) headerName(low []byte) string {
 		return b.fieldString(dst)
 	}
 	return string(low)
+}
+
+func (b *httpParamBatch) jsonKeyExpression(k string) string {
+	switch k {
+	case "__proto__", "constructor", "prototype":
+		return `{"` + k + `":{"polluted":1}}`
+	}
+	if b.regions != nil && len(k)+3 <= len(b.arena)-b.arenaUsed {
+		dst := b.allocScratch(len(k) + 3)
+		dst[0] = '"'
+		copy(dst[1:], k)
+		copy(dst[len(k)+1:], `":`)
+		return b.fieldString(dst)
+	}
+	return `"` + k + `":`
 }
 
 func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
@@ -607,7 +633,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if screen != nil && httpHasPrefixFold(vBytes, multipart) && (len(vBytes) == len(multipart) || vBytes[len(multipart)] == ';') {
 					fd.ContentType = multipart
 				} else {
-					fd.ContentType = internLowerContentType(vBytes)
+					fd.ContentType = screen.lowerContentType(vBytes)
 				}
 				if strings.Contains(fd.ContentType, "multipart/form-data") || strings.Contains(fd.ContentType, "octet-stream") {
 					isUpload = 0.95
@@ -813,7 +839,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		media := screen != nil && len(reqBody) > 0 && (strings.HasPrefix(fd.ContentType, "image/") ||
 			fd.ContentType == "application/octet-stream") && screen.screenMedia(reqBody)
 		if !media && !multipart && !isBinaryRPC && (len(reqBody) >= 4 || screen != nil && len(reqBody) > 0) {
-			dec, changed, issue := normalizeHTTPCharset(reqBody, fd.ContentType, decodeBytes, screen != nil)
+			dec, changed, issue := screen.normalizeCharset(reqBody, fd.ContentType, decodeBytes, screen != nil)
 			if screen != nil && issue != 0 {
 				pBatch.stats.mark(issue)
 			}
@@ -1166,6 +1192,10 @@ func internIPHeaderName(kLow []byte) string {
 }
 
 func internLowerContentType(vBytes []byte) string {
+	return (*httpParamBatch)(nil).lowerContentType(vBytes)
+}
+
+func (b *httpParamBatch) lowerContentType(vBytes []byte) string {
 	var lowBuf [64]byte
 	if len(vBytes) <= len(lowBuf) {
 		low := lowBuf[:len(vBytes)]
@@ -1193,6 +1223,9 @@ func internLowerContentType(vBytes []byte) string {
 			return "multipart/form-data"
 		case "application/octet-stream":
 			return "application/octet-stream"
+		}
+		if b != nil {
+			return b.headerName(low)
 		}
 		return string(low)
 	}
@@ -2216,10 +2249,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 							continue
 						}
 					}
-					keyExpr := `"` + keyStr + `":`
-					if keyStr == "__proto__" || keyStr == "constructor" || keyStr == "prototype" {
-						keyExpr = `{"` + keyStr + `":{"polluted":1}}`
-					}
+					keyExpr := pb.jsonKeyExpression(keyStr)
 					if added < limit {
 						pb.current.component = httpNameOnly
 						pb.current.layoutEscapes = grammar.layoutEscapes

@@ -149,9 +149,49 @@ type httpFieldMeta struct {
 }
 
 type httpParamViews struct {
+	short  *httpShortGroups
 	fields []httpFieldMeta
 	out    []HTTPParamVector
 	groups map[httpGroup]httpGroupStats
+}
+
+// Small requests use field indices in place of a general-purpose map.
+// Links are one-based. A bucket only narrows the search, and equality
+// uses the same four components as httpGroup. The cap bounds a collision
+// chain even when every name has the same spelling at its ends.
+const httpShortGroupLimit = 64
+
+type httpShortGroups struct {
+	refs     []httpParamRef
+	groupFor [httpShortGroupLimit]uint8
+	first    [httpShortGroupLimit]uint8
+	entries  [httpShortGroupLimit]shortGroupEntry
+}
+
+type shortGroupEntry struct {
+	next  uint8
+	stats httpGroupStats
+}
+
+func shortGroupBucket(m *httpFieldMeta, name string) uint8 {
+	h := len(name) + m.scope + int(m.parent)
+	if len(name) > 0 {
+		h += int(name[0])*23 + int(name[len(name)-1])
+	}
+	return uint8(h & (httpShortGroupLimit - 1))
+}
+
+func (s *httpShortGroups) entry(w *httpParamViews, i int) uint8 {
+	x, m := &s.refs[i], &w.fields[i]
+	for pos := s.first[shortGroupBucket(m, x.name)]; pos != 0; {
+		j := pos - 1
+		y, n := &s.refs[j], &w.fields[j]
+		if m.scope == n.scope && m.parent == n.parent && x.loc == y.loc && x.name == y.name {
+			return pos
+		}
+		pos = s.entries[j].next
+	}
+	return 0
 }
 
 type httpGroup struct {
@@ -322,6 +362,7 @@ func fieldFamilies(v *PVec2x) float32 {
 // Pool context across all scanned fields, even if only a few vectors
 // survive selection. A field's features must not depend on the requested K.
 type httpFieldTotals struct {
+	groups                       int
 	identifiers, identifierBytes int
 	counts                       [5]int
 	first, second                float32
@@ -340,8 +381,29 @@ func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, n
 	m := &w.fields[i]
 	m.shape, m.fit = fieldShape(v)
 	m.risk = risk
+	if s := w.short; s != nil {
+		slot := s.entry(w, i)
+		if slot == 0 {
+			slot = uint8(i + 1)
+			t.groups++
+			h := shortGroupBucket(m, name)
+			s.entries[i] = shortGroupEntry{s.first[h], httpGroupStats{shape: m.shape}}
+			s.first[h] = slot
+		} else {
+			g := &s.entries[slot-1].stats
+			g.repeated = true
+			g.conflict = g.conflict || g.shape != m.shape
+			g.shape = m.shape
+			t.typeConflict = t.typeConflict || g.conflict
+		}
+		s.groupFor[i] = slot
+		return
+	}
 	group := httpGroup{m.scope, name, m.parent, loc}
 	g, seen := w.groups[group]
+	if !seen {
+		t.groups++
+	}
 	g.conflict = g.conflict || (seen && m.shape != g.shape)
 	t.typeConflict = t.typeConflict || g.conflict
 	g.shape, g.repeated = m.shape, seen
@@ -391,7 +453,20 @@ func (t *httpFieldTotals) finish(w *httpParamViews, i int, p *ParamSlot, hb *[40
 	n := max(1, len(w.fields)-t.identifiers)
 	out[DimHTTPParamCount] = count
 	out[DimHTTPParamLocationShare] = float32(t.counts[loc]) / float32(n)
-	g := w.groups[httpGroup{m.scope, p.Name, m.parent, p.Location}]
+	var g httpGroupStats
+	if s := w.short; s != nil {
+		slot := s.groupFor[i]
+		// Names are never counted as values. Match them against the
+		// completed groups without reading an index from a prior request.
+		if m.identifier {
+			slot = s.entry(w, i)
+		}
+		if slot != 0 {
+			g = s.entries[slot-1].stats
+		}
+	} else {
+		g = w.groups[httpGroup{m.scope, p.Name, m.parent, p.Location}]
+	}
 	out[DimHTTPParamRepeated] = httpBit(g.repeated)
 	out[DimHTTPParamRepeatedTypeConflict] = httpBit(g.conflict)
 	if n > 1 {

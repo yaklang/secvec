@@ -19,6 +19,10 @@ func normalizeBodyCharsetEvasion(body []byte, contentType string, maxBytes int) 
 }
 
 func normalizeHTTPCharset(body []byte, contentType string, maxBytes int, screen bool) ([]byte, bool, HTTPScanIssue) {
+	return (*httpParamBatch)(nil).normalizeCharset(body, contentType, maxBytes, screen)
+}
+
+func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxBytes int, screen bool) ([]byte, bool, HTTPScanIssue) {
 	if len(body) == 0 {
 		return body, false, 0
 	}
@@ -26,7 +30,12 @@ func normalizeHTTPCharset(body []byte, contentType string, maxBytes int, screen 
 		if len(body) >= 2 && (body[0] == 0xff && body[1] == 0xfe || body[0] == 0xfe && body[1] == 0xff) {
 			body = body[2:]
 		}
-		out := make([]byte, 0, min(len(body)/2, maxBytes))
+		n := min(len(body)/2, maxBytes)
+		// UTF-16 may need three UTF-8 bytes per input word.
+		if pb != nil && n <= (len(pb.arena)-pb.arenaUsed)/3 {
+			n = min(n*3, maxBytes)
+		}
+		out := pb.decodeSpace(n)
 		dec, issue := appendUTF16(out, body, mode == 2, maxBytes)
 		return dec, true, issue
 	}

@@ -296,7 +296,7 @@ func TestScreenGroupStorageAlternatingRequests(t *testing.T) {
 			t.Fatal("stale state in medium request", err)
 		}
 		b, err := f.FilterInto(small, cfg, nil, w)
-		if err != nil || b.Incomplete || b.Review || b.Alert || w.smallGroups == nil || len(w.smallGroups) != 0 || len(w.mediumGroups) != 0 || len(w.largeGroups) != 0 {
+		if err != nil || b.Incomplete || b.Review || b.Alert || w.short.refs != nil || w.views.short != nil || w.short.first != [httpShortGroupLimit]uint8{} || len(w.mediumGroups) != 0 || len(w.largeGroups) != 0 {
 			t.Fatal("stale state in legacy request", err)
 		}
 	}

@@ -94,7 +94,8 @@ type HTTPRegionWorkspace struct {
 	refocus                       bool
 	refocused                     int
 	groupPeak                     int
-	smallGroups, mediumGroups     map[httpGroup]httpGroupStats
+	short                         httpShortGroups
+	mediumGroups                  map[httpGroup]httpGroupStats
 	largeGroups                   map[httpGroup]httpGroupStats
 	budget                        httpRegionBudget
 	views                         httpParamViews
@@ -238,31 +239,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.trace != nil {
 		w.initTrace(n)
 	}
-	// Clearing a nonempty map also touches its unused buckets. Isolate
-	// the typical few-field request from the high-water mark of a form
-	// or a large document. releaseInput clears the active table.
-	if w.groupPeak > 4096 && n < w.groupPeak/8 {
-		w.largeGroups = nil
-		w.groupPeak = 0
-	}
-	switch {
-	case n <= 32:
-		if w.smallGroups == nil {
-			w.smallGroups = make(map[httpGroup]httpGroupStats, n)
-		}
-		w.views.groups = w.smallGroups
-	case n <= 1024:
-		if w.mediumGroups == nil {
-			w.mediumGroups = make(map[httpGroup]httpGroupStats, n)
-		}
-		w.views.groups = w.mediumGroups
-	default:
-		if w.largeGroups == nil {
-			w.largeGroups = make(map[httpGroup]httpGroupStats, n)
-		}
-		w.groupPeak = max(w.groupPeak, n)
-		w.views.groups = w.largeGroups
-	}
+	w.prepareGroups(b.slots)
 	if err := w.scan(); err != nil {
 		return HTTPRegionReport{}, err
 	}
@@ -322,6 +299,34 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}, nil
 }
 
+func (w *HTTPRegionWorkspace) prepareGroups(slots []httpParamRef) {
+	n := len(slots)
+	// Clearing a nonempty map also touches its unused buckets. Isolate
+	// the typical few-field request from the high-water mark of a form
+	// or a large document. releaseInput clears the active table.
+	if w.groupPeak > 4096 && n < w.groupPeak/8 {
+		w.largeGroups = nil
+		w.groupPeak = 0
+	}
+	switch {
+	case n <= len(w.short.entries):
+		w.views.short = &w.short
+		w.short.refs = slots
+		w.views.groups = nil
+	case n <= 1024:
+		if w.mediumGroups == nil {
+			w.mediumGroups = make(map[httpGroup]httpGroupStats, n)
+		}
+		w.views.groups = w.mediumGroups
+	default:
+		if w.largeGroups == nil {
+			w.largeGroups = make(map[httpGroup]httpGroupStats, n)
+		}
+		w.groupPeak = max(w.groupPeak, n)
+		w.views.groups = w.largeGroups
+	}
+}
+
 func (w *HTTPRegionWorkspace) releaseInput() {
 	b := &w.frame.batch
 	clear(b.rawSlices)
@@ -329,7 +334,13 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 	clear(b.slots)
 	b.slots = b.slots[:0]
 	b.rawSlices = b.rawSlices[:0]
-	clear(w.views.groups)
+	if w.views.short != nil {
+		w.short.refs = nil
+		clear(w.short.first[:])
+		w.views.short = nil
+	} else {
+		clear(w.views.groups)
+	}
 	w.embed.sc = nil
 }
 

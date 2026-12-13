@@ -22,6 +22,60 @@ func regionTestModel(t testing.TB) *HTTPParamModel {
 	return model
 }
 
+func TestRegionGroupCollisions(t *testing.T) {
+	w := new(HTTPRegionWorkspace)
+	defer w.Close()
+	// Identical bucket, different locations, parents and scopes. Alternate
+	// shapes and observe slots out of order as scalar and batched scans do.
+	for _, n := range []int{64, 1, 63, 65, 1025, 32, 0, 64} {
+		refs := make([]httpParamRef, n)
+		w.frame.batch.slots = refs
+		want := httpParamViews{fields: make([]httpFieldMeta, n), groups: make(map[httpGroup]httpGroupStats)}
+		w.views.fields = make([]httpFieldMeta, n)
+		w.prepareGroups(refs)
+		if (w.views.short != nil) != (n <= httpShortGroupLimit) {
+			t.Fatal("unexpected storage for field count", n)
+		}
+		var observed, reference httpFieldTotals
+		for i := n - 1; i >= 0; i-- {
+			j := i % 32
+			loc := []ParamLocation{LocQuery, LocCookie}[j%2]
+			key := fmt.Sprintf("a%02dz", j/8)
+			m := httpFieldMeta{parent: uint64(j/2%2) << 32, scope: j / 4 % 2 * 64, identifier: i%13 == 0, truncated: i%5 == 0}
+			refs[i] = httpParamRef{loc: loc, name: key}
+			w.views.fields[i], want.fields[i] = m, m
+			if m.identifier {
+				observed.identifiers++
+				reference.identifiers++
+				continue
+			}
+			var v PVec2x
+			v[DimNumericPurity+i/32%2] = 1
+			observed.observe(&w.views, i, loc, key, &v, .25)
+			reference.observe(&want, i, loc, key, &v, .25)
+		}
+		if observed != reference || observed.groups != len(want.groups) {
+			t.Fatalf("n=%d, expected %+v, got %+v", n, reference, observed)
+		}
+		for i, f := range refs {
+			p := ParamSlot{Location: f.loc, Name: f.name}
+			var a, b HTTPParamVector
+			var hb [40]float32
+			var route httpTokenSketch
+			count := httpFieldCount(n - observed.identifiers)
+			observed.finish(&w.views, i, &p, &hb, &w.frame.batch, &route, count, &a)
+			reference.finish(&want, i, &p, &hb, &w.frame.batch, &route, count, &b)
+			if a != b {
+				t.Fatalf("n=%d i=%d, grouping changed field vector", n, i)
+			}
+		}
+		w.releaseInput()
+		if w.views.short != nil || w.short.refs != nil || len(w.views.groups) != 0 {
+			t.Fatal("input retained after release")
+		}
+	}
+}
+
 func selectRegions(t testing.TB, input []byte, cfg HTTPRegionConfig, workspace *HTTPRegionWorkspace) HTTPRegionReport {
 	t.Helper()
 	r, err := SelectHTTPRegionsInto(input, cfg, workspace)

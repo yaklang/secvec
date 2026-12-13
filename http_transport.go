@@ -65,7 +65,7 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 		}
 		take := int(min(n, uint64(len(rem)), uint64(maxBytes-len(out))))
 		if out == nil {
-			out = make([]byte, 0, min(len(rem), maxBytes, max(take, 4096)))
+			out = screen.decodeSpace(min(len(rem), maxBytes, max(take, 4096)))
 		}
 		out = append(out, rem[:take]...)
 		if uint64(take) < n {
@@ -181,9 +181,9 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 	case len(coding) == 0:
 		switch {
 		case hasGzipHeader(raw):
-			result = readHTTPGzip(raw, opts.decodeBytes, true)
+			result = pb.readHTTPGzip(raw, opts.decodeBytes, true)
 		case hasZlibHeader(raw):
-			result = readHTTPDeflate(raw, opts.decodeBytes)
+			result = pb.readHTTPDeflate(raw, opts.decodeBytes)
 		default:
 			return raw, false
 		}
@@ -195,9 +195,9 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 	case httpEqualFold(coding, "identity"):
 		return raw, false
 	case httpEqualFold(coding, "gzip"), httpEqualFold(coding, "x-gzip"):
-		result = readHTTPGzip(raw, opts.decodeBytes, true)
+		result = pb.readHTTPGzip(raw, opts.decodeBytes, true)
 	case httpEqualFold(coding, "deflate"):
-		result = readHTTPDeflate(raw, opts.decodeBytes)
+		result = pb.readHTTPDeflate(raw, opts.decodeBytes)
 	default:
 		pb.stats.mark(HTTPContentCoding | HTTPUnsupportedCoding)
 		return raw, false
@@ -233,22 +233,23 @@ func decompressHTTPBodyBounded(raw, contentEncoding []byte, maxBytes int) ([]byt
 }
 
 func readGzipBounded(raw []byte, maxBytes int) ([]byte, bool) {
-	d := readHTTPGzip(raw, maxBytes, false)
+	d := (*httpParamBatch)(nil).readHTTPGzip(raw, maxBytes, false)
 	return d.data, len(d.data) > 0
 }
 func readDeflateBounded(raw []byte, maxBytes int) ([]byte, bool) {
-	d := readHTTPDeflate(raw, maxBytes)
+	d := (*httpParamBatch)(nil).readHTTPDeflate(raw, maxBytes)
 	return d.data, len(d.data) > 0
 }
 
 type httpGzipReader struct {
 	src bytes.Reader
 	zr  gzip.Reader
+	buf [4096]byte
 }
 
 var gzipReaderPool = sync.Pool{New: func() any { return new(httpGzipReader) }}
 
-func readHTTPGzip(raw []byte, maxBytes int, multi bool) httpDecoded {
+func (pb *httpParamBatch) readHTTPGzip(raw []byte, maxBytes int, multi bool) httpDecoded {
 	g := gzipReaderPool.Get().(*httpGzipReader)
 	g.src.Reset(raw)
 	defer func() {
@@ -259,24 +260,49 @@ func readHTTPGzip(raw []byte, maxBytes int, multi bool) httpDecoded {
 		return httpDecoded{issue: HTTPContentCoding}
 	}
 	g.zr.Multistream(multi)
-	result := readAllBounded(&g.zr, maxBytes)
+	result := pb.readBounded(&g.zr, maxBytes, g.buf[:])
 	_ = g.zr.Close()
 	return result
 }
 
-func readHTTPDeflate(raw []byte, maxBytes int) httpDecoded {
-	src := bytes.NewReader(raw)
+// Readers own the inflater window and a temporary read buffer only.
+// Reset on every checkout. Output must outlive release to the pool.
+type httpDeflateReader struct {
+	src       bytes.Reader
+	zlib, raw io.ReadCloser
+	buf       [4096]byte
+}
+
+var deflateReaderPool = sync.Pool{New: func() any { return new(httpDeflateReader) }}
+
+func (pb *httpParamBatch) readHTTPDeflate(raw []byte, maxBytes int) httpDecoded {
+	d := deflateReaderPool.Get().(*httpDeflateReader)
+	d.src.Reset(raw)
+	defer func() {
+		d.src.Reset(nil)
+		deflateReaderPool.Put(d)
+	}()
 	var reader io.ReadCloser
 	if len(raw) >= 2 && raw[0]&15 == 8 && ((int(raw[0])<<8)|int(raw[1]))%31 == 0 {
-		reader, _ = zlib.NewReader(src)
+		if d.zlib == nil {
+			d.zlib, _ = zlib.NewReader(&d.src)
+			reader = d.zlib
+		} else if d.zlib.(zlib.Resetter).Reset(&d.src, nil) == nil {
+			reader = d.zlib
+		}
 	}
 	if reader == nil {
-		src.Reset(raw)
-		reader = flate.NewReader(src)
+		d.src.Reset(raw)
+		if d.raw == nil {
+			d.raw = flate.NewReader(&d.src)
+		} else if err := d.raw.(flate.Resetter).Reset(&d.src, nil); err != nil {
+			return httpDecoded{issue: HTTPContentCoding}
+		}
+		reader = d.raw
 	}
-	result := readAllBounded(reader, maxBytes)
+	result := pb.readBounded(reader, maxBytes, d.buf[:])
 	_ = reader.Close()
-	if result.issue == 0 && src.Len() != 0 {
+	if result.issue == 0 && d.src.Len() != 0 {
 		result.issue = HTTPContentCoding
 	}
 	return result
@@ -286,13 +312,17 @@ func readHTTPDeflate(raw []byte, maxBytes int) httpDecoded {
 // prefixes, and to force the reader to verify its checksum at EOF.
 func readAllBounded(r io.Reader, maxBytes int) httpDecoded {
 	var buf [4096]byte
+	return (*httpParamBatch)(nil).readBounded(r, maxBytes, buf[:])
+}
+
+func (pb *httpParamBatch) readBounded(r io.Reader, maxBytes int, buf []byte) httpDecoded {
 	var out []byte
 	for {
 		remaining := maxBytes - len(out)
 		n, err := r.Read(buf[:min(len(buf), remaining+1)])
 		if n > 0 {
 			if out == nil {
-				out = make([]byte, 0, min(maxBytes, max(n*2, 512)))
+				out = pb.decodeSpace(min(maxBytes, max(n*2, 512)))
 			}
 			out = append(out, buf[:min(n, remaining)]...)
 		}

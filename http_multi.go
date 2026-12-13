@@ -160,8 +160,8 @@ func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) 
 	}
 	g[120], g[121], g[122] = t.first, t.second, float32(t.sum/float64(n))
 	g[123] = t.first - t.second
-	g[124] = httpBit(n > len(w.views.groups))
+	g[124] = httpBit(n > t.groups)
 	g[125] = httpBit(t.typeConflict)
-	g[126] = float32(n-len(w.views.groups)) * inv
+	g[126] = float32(n-t.groups) * inv
 	g[127] = clamp01(math.Log1p(float64(w.budget.used-t.identifierBytes)/float64(n)) / math.Log1p(4096))
 }

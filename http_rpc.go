@@ -92,7 +92,10 @@ func (c *rpcCoding) set(b []byte) {
 // middle of a frame. Keep earlier decoded frames when a suffix is bad.
 // Return the start of the first undecodable quantum for raw inspection.
 func decodeRPCText(raw []byte, maxBytes int) (httpDecoded, []byte) {
-	out := make([]byte, 0, min(maxBytes, base64.StdEncoding.DecodedLen(len(raw))))
+	return (*httpParamBatch)(nil).decodeRPCText(raw, maxBytes)
+}
+func (pb *httpParamBatch) decodeRPCText(raw []byte, maxBytes int) (httpDecoded, []byte) {
+	out := pb.decodeSpace(min(maxBytes, base64.StdEncoding.DecodedLen(len(raw))))
 	var q [4]byte
 	var triple [3]byte
 	start, n := 0, 0
@@ -140,18 +143,18 @@ func (pb *httpParamBatch) rpcMessage(frame []byte, codec rpcCoding, remaining *i
 	var d httpDecoded
 	switch codec {
 	case rpcGzip:
-		d = readHTTPGzip(frame, *remaining, true)
+		d = pb.readHTTPGzip(frame, *remaining, true)
 	case rpcDeflate:
-		d = readHTTPDeflate(frame, *remaining)
+		d = pb.readHTTPDeflate(frame, *remaining)
 	default:
 		// Keep a recognizable prefix for inspection, but never treat
 		// guessed compression as a verified message boundary.
 		pb.stats.mark(HTTPRPCFraming)
 		switch {
 		case hasGzipHeader(frame):
-			d = readHTTPGzip(frame, *remaining, true)
+			d = pb.readHTTPGzip(frame, *remaining, true)
 		case hasZlibHeader(frame):
-			d = readHTTPDeflate(frame, *remaining)
+			d = pb.readHTTPDeflate(frame, *remaining)
 		default:
 			return nil, false
 		}
@@ -186,7 +189,7 @@ func (pb *httpParamBatch) screenRPC(raw []byte, mode rpcFormat, sketch *httpToke
 	}
 	var tail []byte
 	if mode&rpcText != 0 {
-		d, rem := decodeRPCText(raw, remaining)
+		d, rem := pb.decodeRPCText(raw, remaining)
 		if d.issue != 0 {
 			pb.stats.mark(d.issue)
 		}
