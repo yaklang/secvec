@@ -1426,11 +1426,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"typeof ", "typeof\"", "this.", "token:", "true,", "true}",
 	))
 
-	b.OnMatch(b.LitI("_0x"), func(ctx *ragel.ActionCtx) {
-		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && len(ctx.Lookahead(4)) >= 4 {
-			ctx.AddSlot(s.js0xRefs, 1)
-		}
-	})
+	addGenreSlot(s.js0xRefs, b.GuardMinRemaining(4, b.LitI("_0x")))
 
 	addGenreSlot(s.srcDecls, ciLitGroup(b,
 		" struct {", "font-size:", "flex-direction:",
@@ -1473,21 +1469,9 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	})
 	addGenreSlot(s.srcKeywords, b.Re(`[a-z0-9_)]->[a-z_]`, minirehs.FlagCaseless))
 
-	b.OnMatch(ciLitGroupNoGate(b, "](h", "](/", "](#"), func(ctx *ragel.ActionCtx) {
-		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && len(ctx.Lookahead(3)) >= 3 {
-			ctx.AddSlot(s.mdMarkers, 1)
-		}
-	})
-	b.OnMatch(b.GuardExactLineStart(ragel.Alt(b.Lit("# "), b.Lit("##"))), func(ctx *ragel.ActionCtx) {
-		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && len(ctx.Lookahead(1)) >= 1 {
-			ctx.AddSlot(s.mdMarkers, 1)
-		}
-	})
-	b.OnMatch(ragel.Alt(b.Lit("\n- "), b.Lit("\n* ")), func(ctx *ragel.ActionCtx) {
-		if ctx.MatchStart() < genreCapLimit(ctx.TrackBytes()) && len(ctx.Lookahead(1)) >= 1 {
-			ctx.AddSlot(s.mdMarkers, 1)
-		}
-	})
+	addGenreSlot(s.mdMarkers, b.GuardMinRemaining(3, ciLitGroupNoGate(b, "](h", "](/", "](#")))
+	addGenreSlot(s.mdMarkers, b.GuardMinRemaining(1, b.GuardExactLineStart(ragel.Alt(b.Lit("# "), b.Lit("##")))))
+	addGenreSlot(s.mdMarkers, b.GuardMinRemaining(1, ragel.Alt(b.Lit("\n- "), b.Lit("\n* "))))
 	addGenreSlot(s.mdMarkers, b.Re(`\n[1-9]\. `, 0))
 
 	addGenreSlot(s.htmlBlocks, ciLitGroupNoGate(b,

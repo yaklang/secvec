@@ -42,13 +42,14 @@ func (m *docContextModule) scalarPredicates(b *ragel.Builder) {
 		}
 		return id
 	}
-	install := func(name string, lead ragel.Expr, expr string, alias bool) {
+	install := func(name string, lead ragel.Expr, expr string, limit int32) {
 		id := compile(name, `(?i:`+ws+expr+ws+`)`, 768)
+		lead = b.GuardOffsetBelow(limit, lead)
 		b.OnMatch(b.GuardPrevBoundary(ragel.BuildByteSetMask(" \t\v\f"), lead), func(c *ragel.ActionCtx) {
 			// The connector must be at the start, after one space,
 			// or after an isolated quote or short number and a space.
 			i := c.MatchStart()
-			if i > 3 || alias && i > 1 || c.InCodeFence() {
+			if c.InCodeFence() {
 				return
 			}
 			v := c.TrackBytes()
@@ -66,10 +67,11 @@ func (m *docContextModule) scalarPredicates(b *ragel.Builder) {
 		}
 	}
 	install("bound_comparison", b.AnyLitI(leads...),
-		`(?:`+constants+`|`+probe+`|`+nested+`)`, false)
-	// An alias plus WHERE needs two comparisons and a terminal comment.
+		`(?:`+constants+`|`+probe+`|`+nested+`)`, 4)
+	// An alias may have just one preceding space. It also needs
+	// two comparisons and a terminal comment.
 	install("aliased_comparison", b.LitI("as "),
-		`[a-z_][a-z_0-9]*`+gap+`where`+gap+test+join+test+comment, true)
+		`[a-z_][a-z_0-9]*`+gap+`where`+gap+test+join+test+comment, 2)
 
 	// An interrupted numeric argument, a list of ordinal positions and
 	// a final comment. A literal '+' may occur in the comment suffix.

@@ -12,6 +12,43 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
+func TestGenreSlotGuards(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		for _, tc := range []struct {
+			raw   string
+			slot  ragel.SlotID
+			want  int32
+			track ragel.TrackKind
+		}{
+			{"_0X123", e.slots.js0xRefs, 0, ragel.TrackRaw},
+			{"_0x1234", e.slots.js0xRefs, 1, ragel.TrackRaw},
+			{"[link](ht", e.slots.mdMarkers, 0, ragel.TrackRaw},
+			{"[link](http", e.slots.mdMarkers, 1, ragel.TrackRaw},
+			{"# ", e.slots.mdMarkers, 0, ragel.TrackRaw},
+			{"# title\n- item\n* ", e.slots.mdMarkers, 2, ragel.TrackRaw},
+			{"%5f0x123", e.slots.js0xRefs, 0, ragel.TrackDecoded},
+			{"%5f0x1234", e.slots.js0xRefs, 1, ragel.TrackDecoded},
+			{strings.Repeat("a", 639) + "_0x1234", e.slots.js0xRefs, 1, ragel.TrackRaw},
+			{strings.Repeat("a", 640) + "_0x1234", e.slots.js0xRefs, 0, ragel.TrackRaw},
+			{"<" + strings.Repeat("a", 1498) + "_0x1234", e.slots.js0xRefs, 1, ragel.TrackRaw},
+			{"<" + strings.Repeat("a", 1499) + "_0x1234", e.slots.js0xRefs, 0, ragel.TrackRaw},
+		} {
+			if _, err := p.ScanStream([]byte(tc.raw), 0, summaryStreamOptions(e, len(tc.raw)), sc); err != nil {
+				t.Fatal(err)
+			}
+			if got := sc.TrackSlot(tc.track, tc.slot); got != tc.want {
+				t.Fatalf("track %d len %d tail %q: count %d want %d", tc.track, len(tc.raw), tc.raw[max(0, len(tc.raw)-12):], got, tc.want)
+			}
+		}
+	}
+}
+
 func buildVerificationCorpus() []struct {
 	name string
 	data []byte
