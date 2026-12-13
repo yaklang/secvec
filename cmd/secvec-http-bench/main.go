@@ -148,51 +148,54 @@ var reviewNames = [...]struct {
 }
 
 type settings struct {
-	Workers          int     `json:"workers"`
-	Runs             int     `json:"runs"`
-	GOOS             string  `json:"goos"`
-	GOARCH           string  `json:"goarch"`
-	GoVersion        string  `json:"go_version"`
-	Format           string  `json:"format"`
-	ExpandAt         float32 `json:"expand_at"`
-	MaxFields        int     `json:"max_fields"`
-	MaxPayload       int     `json:"max_payload_bytes"`
-	MaxDecode        int     `json:"max_decode_bytes"`
-	StandardBytes    int     `json:"standard_bytes"`
-	ContentDecoded   bool    `json:"content_decoded"`
-	MinK             int     `json:"min_k"`
-	MaxK             int     `json:"max_k"`
-	AgentEntries     int     `json:"user_agent_cache_entries"`
-	HeaderEntries    int     `json:"header_cache_entries"`
-	Content          string  `json:"content_mode"`
-	Scores           bool    `json:"content_scores"`
-	NormalizedScores bool    `json:"normalized_scores,omitempty"`
-	Profiling        bool    `json:"profiling,omitempty"`
+	Workers          int                      `json:"workers"`
+	Runs             int                      `json:"runs"`
+	GOOS             string                   `json:"goos"`
+	GOARCH           string                   `json:"goarch"`
+	GoVersion        string                   `json:"go_version"`
+	Format           string                   `json:"format"`
+	ExpandAt         float32                  `json:"expand_at"`
+	MaxFields        int                      `json:"max_fields"`
+	MaxPayload       int                      `json:"max_payload_bytes"`
+	MaxDecode        int                      `json:"max_decode_bytes"`
+	StandardBytes    int                      `json:"standard_bytes"`
+	ContentDecoded   bool                     `json:"content_decoded"`
+	MinK             int                      `json:"min_k"`
+	MaxK             int                      `json:"max_k"`
+	AgentEntries     int                      `json:"user_agent_cache_entries"`
+	HeaderEntries    int                      `json:"header_cache_entries"`
+	Content          string                   `json:"content_mode"`
+	Structure        string                   `json:"structure_mode,omitempty"`
+	StructureLimits  *offline.StructureLimits `json:"structure_limits,omitempty"`
+	Scores           bool                     `json:"content_scores"`
+	NormalizedScores bool                     `json:"normalized_scores,omitempty"`
+	Profiling        bool                     `json:"profiling,omitempty"`
 }
 
 type report struct {
-	Schema               string       `json:"schema"`
-	InputSHA256          string       `json:"input_sha256"`
-	RowsSHA256           string       `json:"rows_sha256,omitempty"`
-	Run                  int          `json:"run"`
-	InitNs               int64        `json:"initialization_ns"`
-	LoadNs               int64        `json:"load_ns"`
-	WarmNs               int64        `json:"warmup_ns"`
-	WarmN                int          `json:"warmup_requests"`
-	CPUNs                *int64       `json:"process_cpu_ns"`
-	PeakRSS              *int64       `json:"process_peak_rss_bytes"`
-	WorkerHeap           int64        `json:"worker_go_heap_bytes"`
-	AgentLookups         uint64       `json:"user_agent_cache_lookups"`
-	AgentHits            uint64       `json:"user_agent_cache_hits"`
-	AgentBytes           uint64       `json:"user_agent_reused_bytes"`
-	HeaderLookups        uint64       `json:"header_cache_lookups"`
-	HeaderHits           uint64       `json:"header_cache_hits"`
-	HeaderBytes          uint64       `json:"header_reused_bytes"`
-	CompletePayloadBytes int64        `json:"complete_payload_bytes"`
-	CompletePayloadMbit  float64      `json:"complete_payload_Mbit_per_second"`
-	ByFields             distribution `json:"latency_by_fields"`
-	ByK                  distribution `json:"latency_by_k"`
-	BySize               distribution `json:"latency_by_bytes"`
+	Structure            *secvec.HTTPStructureStats `json:"structure,omitempty"`
+	Schema               string                     `json:"schema"`
+	InputSHA256          string                     `json:"input_sha256"`
+	RowsSHA256           string                     `json:"rows_sha256,omitempty"`
+	Run                  int                        `json:"run"`
+	InitNs               int64                      `json:"initialization_ns"`
+	LoadNs               int64                      `json:"load_ns"`
+	WarmNs               int64                      `json:"warmup_ns"`
+	WarmN                int                        `json:"warmup_requests"`
+	CPUNs                *int64                     `json:"process_cpu_ns"`
+	PeakRSS              *int64                     `json:"process_peak_rss_bytes"`
+	WorkerHeap           int64                      `json:"worker_go_heap_bytes"`
+	AgentLookups         uint64                     `json:"user_agent_cache_lookups"`
+	AgentHits            uint64                     `json:"user_agent_cache_hits"`
+	AgentBytes           uint64                     `json:"user_agent_reused_bytes"`
+	HeaderLookups        uint64                     `json:"header_cache_lookups"`
+	HeaderHits           uint64                     `json:"header_cache_hits"`
+	HeaderBytes          uint64                     `json:"header_reused_bytes"`
+	CompletePayloadBytes int64                      `json:"complete_payload_bytes"`
+	CompletePayloadMbit  float64                    `json:"complete_payload_Mbit_per_second"`
+	ByFields             distribution               `json:"latency_by_fields"`
+	ByK                  distribution               `json:"latency_by_k"`
+	BySize               distribution               `json:"latency_by_bytes"`
 	coverage             [len(coverageNames)]int
 	reviews              [len(reviewNames)]int
 	ReviewReasons        map[string]int             `json:"review_reasons"`
@@ -268,6 +271,8 @@ type options struct {
 	headerEntries  int
 	standardBytes  int
 	content        string
+	structure      string
+	limits         offline.StructureLimits
 	scores         bool
 	normalized     bool
 }
@@ -343,6 +348,23 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 	if err := w.SetContentMode(mode); err != nil {
 		return err
 	}
+	sm, err := secvec.ParseHTTPStructureMode(o.structure)
+	if err != nil {
+		return err
+	}
+	if err := o.limits.Check(sm != secvec.HTTPStructureOff); err != nil {
+		return err
+	}
+	if sm == secvec.HTTPStructureOff {
+		o.structure = ""
+	} else {
+		if entries != 0 {
+			return errors.New("structure observation requires live lanes, disable header reuse")
+		}
+		if err := w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: sm, Track: o.limits.Track()}); err != nil {
+			return err
+		}
+	}
 	if err := w.SetStandardByteLimit(o.standardBytes); err != nil {
 		return err
 	}
@@ -397,8 +419,12 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
 				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries, HeaderEntries: o.headerEntries,
 				Content: o.content, Scores: o.scores, NormalizedScores: o.normalized, StandardBytes: o.standardBytes,
-				Profiling: o.cpuProfile != "" || flushNativeProfile != nil,
+				Profiling: o.cpuProfile != "" || flushNativeProfile != nil, Structure: o.structure,
 			},
+		}
+		if o.structure != "" {
+			r.Structure = new(secvec.HTTPStructureStats)
+			r.Settings.StructureLimits = &o.limits
 		}
 		var a, b runtime.MemStats
 		runtime.GC()
@@ -415,6 +441,23 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				r.ScoredNormalized += decoded
 			}
 			ns[i] = time.Since(t).Nanoseconds()
+			if s := r.Structure; s != nil {
+				x := w.StructureStats()
+				s.Admitted += x.Admitted
+				s.Scalar += x.Scalar
+				s.Deferred += x.Deferred
+				s.BudgetSkipped += x.BudgetSkipped
+				s.Observed += x.Observed
+				s.Retained += x.Retained
+				s.Limited += x.Limited
+				s.FieldErrors += x.FieldErrors
+				s.MapLimits += x.MapLimits
+				s.SharedFields += x.SharedFields
+				for j := range x.Bytes {
+					s.Bytes[j] += x.Bytes[j]
+					s.Processed[j] += x.Processed[j]
+				}
+			}
 			if err != nil {
 				return fmt.Errorf("record %d: %w", i+1, err)
 			}
@@ -552,6 +595,9 @@ func main() {
 	headers := flag.Int("header-cache", 0, "worker-local neutral browser metadata entries, including User-Agent (0 disables, max 4096)")
 	standard := flag.Int("standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
 	content := flag.String("content-mode", "off", "collect content profiles: off, compact, detailed")
+	structure := flag.String("structure", "off", "collect structure projections: off, container, adaptive, selected, all")
+	var limits offline.StructureLimits
+	limits.Bind(flag.CommandLine)
 	scores := flag.Bool("content-scores", false, "include class scores for every retained non-scalar profile")
 	normalized := flag.Bool("normalized-scores", false, "include class scores for complete retained decoder outputs")
 	start := time.Now()
@@ -573,7 +619,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, scores: *scores, normalized: *normalized, standardBytes: *standard, cpuProfile: *profile})
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, structure: *structure, limits: limits, scores: *scores, normalized: *normalized, standardBytes: *standard, cpuProfile: *profile})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

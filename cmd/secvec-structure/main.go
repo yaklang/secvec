@@ -1,0 +1,204 @@
+//go:build secvec_training && minirehs_regions
+
+// Command secvec-structure exports fixed-width training observations from
+// framed stdin. Output starts with SVSP0001 (payload) or SVSH0001 (HTTP).
+// Each row is the little-endian serialization of payloadRow or httpRow below.
+// Keep the output private. Metadata, including the SHA and outcome flags,
+// is for joins and quality checks only. Labels stay in the caller's manifest.
+package main
+
+import (
+	"bufio"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/internal/offline"
+)
+
+type metadata struct {
+	ID, Bytes, Flags, Count, Observed, Limited, Retained, Index uint32
+	SHA256                                                      [32]byte
+}
+
+func meta(f offline.Frame, alert, review, partial bool) metadata {
+	m := metadata{ID: f.ID, Bytes: uint32(len(f.Raw)), SHA256: sha256.Sum256(f.Raw), Index: ^uint32(0)}
+	if alert {
+		m.Flags |= 1
+	}
+	if review {
+		m.Flags |= 2
+	}
+	if partial {
+		m.Flags |= 4
+	}
+	return m
+}
+
+type paired struct {
+	Lexical   secvec.PVec2x
+	Structure secvec.StructuralVector
+}
+type payloadRow struct {
+	Meta   metadata
+	Winner paired
+	Peak   secvec.StructuralVector
+}
+type httpRow struct {
+	Meta      metadata
+	Global    secvec.HTTPGlobalVector
+	First     secvec.StructuralVector
+	Peak      secvec.StructuralVector
+	Local     [128]float32            // existing multi-vector local pool, zero-padded
+	Structure secvec.StructuralVector // rank-weighted mean over observed retained values
+}
+
+type exporter struct {
+	m        *secvec.Model
+	d        *secvec.HTTPDetector
+	w        secvec.HTTPRegionWorkspace
+	cfg      secvec.HTTPMultiConfig
+	segments []paired
+}
+
+func (e *exporter) payload(f offline.Frame, out io.Writer) error {
+	var row payloadRow
+	e.segments = e.segments[:0]
+	var limited uint32
+	r, err := e.m.DetectPayloadWithStructure(f.Raw, ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true}, func(p secvec.PayloadStructure) {
+		if p.Structure.Limited() {
+			limited++
+		}
+		e.segments = append(e.segments, paired{p.Lexical, p.Structure.Vector})
+		for i, x := range p.Structure.Vector {
+			row.Peak[i] = max(row.Peak[i], x)
+		}
+	})
+	if err != nil {
+		return err
+	}
+	if len(e.segments) != r.Segments {
+		return errors.New("segment coverage mismatch")
+	}
+	row.Meta = meta(f, r.Alert, r.Review, r.Incomplete)
+	row.Meta.Count = uint32(len(e.segments))
+	row.Meta.Observed = row.Meta.Count
+	row.Meta.Limited = limited
+	if len(e.segments) != 0 {
+		if uint(r.Evidence.Index) >= uint(len(e.segments)) {
+			return errors.New("invalid evidence index")
+		}
+		row.Meta.Index = uint32(r.Evidence.Index)
+		row.Meta.Retained = 1
+		row.Winner = e.segments[r.Evidence.Index]
+	}
+	return binary.Write(out, binary.LittleEndian, &row)
+}
+func (e *exporter) http(f offline.Frame, out io.Writer) error {
+	r, err := e.d.DetectInto(f.Raw, e.cfg, nil, &e.w)
+	if err != nil {
+		return err
+	}
+	x := e.w.TrainingMultiVector(r.Regions)
+	peak, stats := e.w.StructureSummary()
+	row := httpRow{Peak: peak, Meta: meta(f, r.Alert, r.Review, r.Incomplete)}
+	copy(row.Global[:], x[:128])
+	copy(row.Local[:], x[128:])
+	row.Meta.Count = uint32(stats.Admitted)
+	row.Meta.Observed = uint32(stats.Observed)
+	row.Meta.Limited = uint32(stats.Limited)
+	row.Meta.Retained = uint32(stats.Retained)
+	var sum float32
+	for i := range r.Regions.Fields {
+		v := &r.Regions.Fields[i]
+		p, ok := e.w.RegionStructure(i)
+		if !ok || v.Identifier {
+			continue
+		}
+		if i == 0 {
+			row.Meta.Index = uint32(v.Index)
+			row.First = p.Vector
+		}
+		weight := v.Rank*v.Rank + .0001
+		sum += weight
+		for j, a := range p.Vector {
+			row.Structure[j] += weight * a
+		}
+	}
+	if sum > 0 {
+		for i := range row.Structure {
+			row.Structure[i] /= sum
+		}
+	}
+	return binary.Write(out, binary.LittleEndian, &row)
+}
+func run(mode, structure string, src io.Reader, dst io.Writer) error {
+	var e exporter
+	defer e.w.Close()
+	var err error
+	encode := e.payload
+	magic := "SVSP0001"
+	switch mode {
+	case "payload":
+		if structure != "all" {
+			return errors.New("field selection is HTTP only")
+		}
+		e.m, err = secvec.DefaultPayloadModel()
+	case "http":
+		magic, encode = "SVSH0001", e.http
+		observe, errMode := secvec.ParseHTTPStructureMode(structure)
+		if errMode != nil || observe == secvec.HTTPStructureOff {
+			return errors.New("choose all, container, adaptive or selected")
+		}
+		if e.cfg, err = secvec.DefaultHTTPScreenConfig(); err != nil {
+			return err
+		}
+		if e.d, err = secvec.DefaultHTTPDetector(); err != nil {
+			return err
+		}
+		err = e.w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: observe, Track: ragel.SyntaxOptions{IncludeBase64: true}})
+	default:
+		return errors.New("choose payload or http")
+	}
+	if err != nil {
+		return err
+	}
+	input := bufio.NewReaderSize(src, 128<<10)
+	output := bufio.NewWriterSize(dst, 128<<10)
+	if _, err = output.WriteString(magic); err != nil {
+		return err
+	}
+	var reuse []byte
+	for {
+		f, err := offline.ReadFrame(input, 128<<20, reuse)
+		if err == io.EOF {
+			return output.Flush()
+		}
+		if err != nil {
+			return err
+		}
+		if err = encode(f, output); err != nil {
+			return fmt.Errorf("frame %d: %w", f.ID, err)
+		}
+		reuse = f.Raw
+	}
+}
+func main() {
+	mode := flag.String("mode", "payload", "payload or http")
+	structure := flag.String("structure", "all", "structure collection: all, container, adaptive or selected (HTTP only)")
+	flag.Parse()
+	if flag.NArg() != 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
+	if err := run(*mode, *structure, os.Stdin, os.Stdout); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}

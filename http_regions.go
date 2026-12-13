@@ -87,6 +87,9 @@ type HTTPRegionWorkspace struct {
 	values                        httpValueScratch
 	review                        []HTTPReviewCandidate
 	trace                         []HTTPFieldTrace
+	wireTrace                     *httpWireTrace
+	structure                     *httpStructures
+	proofPlan                     func(int) ragel.SyntaxOptions
 	collectGlobal, collectWindows bool
 	legacyJSONStrings             bool
 	global                        HTTPGlobalVector
@@ -184,6 +187,11 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 		w.scanner = scanner
 		w.visit = w.consume
+		if w.structure != nil {
+			if err := w.scanner.SetSyntaxPlan(w.structurePlan); err != nil {
+				return HTTPRegionReport{}, err
+			}
+		}
 	}
 	clear(w.out)
 	if len(w.sampling.out) > 0 {
@@ -247,6 +255,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		b.flushIdentifiers()
 	}
 	n := len(b.slots)
+	if w.structure != nil {
+		w.structure.begin(n, fd.ContentType)
+	}
 	if w.trace != nil {
 		w.initTrace(n)
 	}
@@ -261,6 +272,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		nameRanks = w.identifiers.finish(len(ranks), cfg.Selection.MaxK, &discarded, &highest)
 	}
 	selected := len(ranks) + len(nameRanks)
+	if w.structure != nil {
+		w.structure.finish(ranks, nameRanks)
+	}
 	if cap(w.out) < selected {
 		w.out = make([]HTTPRegion, selected)
 	} else {
@@ -368,6 +382,15 @@ func (w *HTTPRegionWorkspace) decodeLimit() int {
 func (w *HTTPRegionWorkspace) scan() error {
 	b := &w.frame.batch
 	e := w.engine
+	if w.budget.dotQuote && w.structure == nil {
+		if w.proofPlan == nil {
+			w.proofPlan = w.structurePlan
+		}
+		if err := w.scanner.SetSyntaxPlan(w.proofPlan); err != nil {
+			return err
+		}
+		defer w.scanner.SetSyntaxPlan(nil)
+	}
 	opts := ragel.StreamOptions{
 		ContentMinBytes:       w.audit.contentMin(),
 		CollectChainPositions: w.context.screen,
@@ -491,6 +514,9 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		meta.truncated = true
 		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
 	}
+	if w.structure != nil {
+		w.observeStructure(i, sc)
+	}
 	w.embed.sc = sc
 	w.embed.gateDocumentLexers = w.context.screen
 	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
@@ -571,8 +597,13 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	loc := locationIndex(f.loc)
 	w.peak[loc] = max(w.peak[loc], score)
 	if w.views.fields[index].identifier {
-		if slot := w.identifiers.offer(index, score, v, window); slot >= 0 && w.content.mode != ContentOff {
-			w.retainContent(slot, index, v, st)
+		if slot := w.identifiers.offer(index, score, v, window); slot >= 0 {
+			if w.content.mode != ContentOff {
+				w.retainContent(slot, index, v, st)
+			}
+			if w.structure != nil {
+				w.structure.retain(slot, index, true)
+			}
 		}
 		return
 	}
@@ -588,6 +619,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	}
 	slot, ok := w.top.Offer(index, score)
 	if ok {
+		if w.structure != nil {
+			w.structure.retain(slot, index, false)
+		}
 		if w.content.mode != ContentOff {
 			w.retainContent(slot, index, v, st)
 		}

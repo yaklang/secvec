@@ -12,8 +12,8 @@ import (
 // MIME parameter names are insensitive to ASCII case. Boundary values are
 // not. Parse each parameter once and keep quoted semicolons inside the value.
 type mimeParams struct {
-	boundary, name, filename, extended []byte
-	malformed                          bool
+	boundary, name, filename, extended, charset []byte
+	malformed                                   bool
 }
 
 func parseMIMEParams(line []byte) mimeParams {
@@ -68,6 +68,8 @@ func parseMIMEParams(line []byte) mimeParams {
 			dest = &p.filename
 		case httpEqualFold(key, "filename*"):
 			dest = &p.extended
+		case httpEqualFold(key, "charset"):
+			dest = &p.charset
 		default:
 			continue
 		}
@@ -295,8 +297,16 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 	if screen && httpHasPrefixFold(ct, "multipart/") {
 		pb.multipartIssue()
 	}
-	if screen && (containsMIMEFoldASCII(ct, "utf-16") || containsMIMEFoldASCII(ct, "utf-7")) {
-		dec, changed, issue := normalizeBodyCharsetEvasion(body, internLowerContentType(ct), maxBytes)
+	if screen {
+		var dec []byte
+		var changed bool
+		var issue HTTPScanIssue
+		switch {
+		case containsMIMEFoldASCII(ct, "utf-16") || containsMIMEFoldASCII(ct, "utf-7"):
+			dec, changed, issue = pb.normalizeCharset(body, internLowerContentType(ct), maxBytes, true)
+		case httpHasPrefixFold(ct, "text/") && containsMIMEFoldASCII(ct, "charset"):
+			dec, changed, issue = pb.declaredText(body, internLowerContentType(ct), maxBytes)
+		}
 		if issue != 0 {
 			pb.stats.mark(issue)
 		}

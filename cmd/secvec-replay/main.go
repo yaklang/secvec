@@ -20,8 +20,11 @@ import (
 )
 
 type options struct {
+	structure                  string
+	limits                     offline.StructureLimits
 	mode, format, profile      string
 	names, all, digest, closed bool
+	spans                      bool
 	maxBytes                   int64
 	dim, standardBytes         int
 	cfg                        secvec.HTTPMultiConfig
@@ -40,6 +43,9 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.Int64Var(&o.maxBytes, "max-request-bytes", 128<<20, "maximum bytes per input frame")
 	flags.BoolVar(&o.digest, "input-sha256", false, "include a per-input SHA-256 for local joins")
 	flags.BoolVar(&o.names, "field-names", false, "include potentially sensitive field names in local output")
+	flags.BoolVar(&o.spans, "field-spans", false, "include original half-open request byte ranges for fields when known")
+	flags.StringVar(&o.structure, "structure", "off", "syntax telemetry: off or all, and for HTTP also container, adaptive or selected")
+	o.limits.Bind(flags)
 	flags.BoolVar(&o.all, "all-fields", false, "include every admitted field, even when not retained")
 	flags.StringVar(&o.profile, "profile", "", "HTTP profile input of trusted benign frames only")
 	flags.BoolVar(&o.closed, "closed", false, "report closed-service violations separately from attack verdicts")
@@ -58,11 +64,16 @@ func parse(args []string, diag io.Writer) (options, error) {
 	if flags.NArg() != 0 || o.format != "framed" || o.mode != "http" && o.mode != "payload" || o.maxBytes < 1 || o.maxBytes > 1<<32-1 {
 		return options{}, errors.New("expected framed input, a positive u32 record limit and mode http or payload")
 	}
+	if err := o.limits.Check(o.structure != "off" && o.structure != ""); err != nil {
+		return options{}, err
+	}
 	if o.mode == "payload" {
 		var incompatible bool
 		flags.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "mode", "format", "dim", "max-request-bytes", "input-sha256":
+			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth":
+			case "structure":
+				incompatible = incompatible || o.structure != "off" && o.structure != "all"
 			default:
 				incompatible = true
 			}
@@ -71,6 +82,9 @@ func parse(args []string, diag io.Writer) (options, error) {
 			return options{}, errors.New("payload mode requires 64 or 128 dimensions and no HTTP options")
 		}
 	} else {
+		if _, err := secvec.ParseHTTPStructureMode(o.structure); err != nil {
+			return options{}, err
+		}
 		if o.dim != 128 || o.closed && o.profile == "" || o.standardBytes < 0 || cfg.Limits.MaxRegions <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.MaxDecodeBytes <= 0 {
 			return options{}, errors.New("HTTP replay requires positive budgets and a trusted profile for closed mode")
 		}
@@ -167,6 +181,16 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		}
 		s := httpStream{o: o, d: d, profile: p, enc: enc}
 		defer s.w.Close()
+		mode, err := secvec.ParseHTTPStructureMode(o.structure)
+		if err != nil {
+			return err
+		}
+		if mode != secvec.HTTPStructureOff {
+			s.observed = make(map[int]fieldSyntax)
+			if err := s.w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: mode, Track: o.limits.Track(), Visit: s.observe}); err != nil {
+				return err
+			}
+		}
 		if err := s.w.SetStandardByteLimit(o.standardBytes); err != nil {
 			return err
 		}
@@ -182,7 +206,13 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		}
 		visit = func(f offline.Frame) error {
 			row := payloadRow{record: o.record(f)}
-			r, err := m.DetectPayload(f.Raw)
+			var r secvec.PayloadDetection
+			var err error
+			if o.structure == "all" {
+				r, err = m.DetectPayloadWithStructure(f.Raw, o.limits.Track(), row.observe)
+			} else {
+				r, err = m.DetectPayload(f.Raw)
+			}
 			if err != nil {
 				return err
 			}

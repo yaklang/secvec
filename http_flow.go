@@ -133,6 +133,7 @@ type httpRegionBudget struct {
 	publishedBytes                     int
 	contentDecoded, inlineName         bool
 	activeUpload, uploadMarkup         bool
+	dotQuote                           bool
 	rpc                                rpcFormat
 	grpcCoding, connectCoding          rpcCoding
 	// Length of the actual final path component and its one-based
@@ -2035,7 +2036,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 
 	for i := 0; i < n; {
 		c := b[i]
-		if records != jsonSingle && depth == 0 && grammar.state == 'v' {
+		if records != jsonSingle && depth == 0 && grammar.state.AfterValue() {
 			if c == '\n' || c == '\r' {
 				newline = true
 			} else if c > ' ' && newline {
@@ -2278,11 +2279,15 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				count++
 				if added < limit {
 					k := resolveLastKey("json_item")
+					if strict && !grammar.bad && grammar.dotQuote && pb.regions != nil && pb.regions.screen && len(strBytes) <= 1024 {
+						pb.current.dotQuote, pb.regions.dotQuote = true, true
+					}
 					pb.current.escapedLetters = strict && !grammar.bad && grammar.letterEscapes >= 5
 					pb.current.quotedRecord = strict && !grammar.bad && grammar.quotedRecord
 					pb.current.linkedTypes = grammar.linkedTypes
 					pb.current.layoutEscapes = grammar.layoutEscapes
 					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
+					pb.current.dotQuote = false
 					pb.current.layoutEscapes = 0
 					pb.current.escapedLetters = false
 					pb.current.quotedRecord = false
@@ -2348,7 +2353,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			}
 		}
 	}
-	if strict && (grammar.bad || grammar.state != 'v') {
+	if strict && (grammar.bad || !grammar.state.AfterValue()) {
 		pb.stats.mark(HTTPJSONFraming)
 		report = false
 	}

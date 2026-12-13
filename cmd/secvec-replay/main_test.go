@@ -47,6 +47,69 @@ func TestReplayOutputAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestReplayStructureIntervals(t *testing.T) {
+	for _, args := range [][]string{{"-structure-bytes", "1"}, {"-structure", "all", "-structure-depth", "33"}, {"-mode", "payload", "-structure", "all", "-structure-tokens", "-1"}} {
+		if _, err := parse(args, io.Discard); err == nil {
+			t.Fatal("accepted invalid options", args)
+		}
+	}
+	for _, mode := range []string{"adaptive", "selected", "container", "bad"} {
+		if _, err := parse([]string{"-mode", "payload", "-structure", mode}, io.Discard); err == nil {
+			t.Fatal("accepted HTTP-only mode", mode)
+		}
+	}
+	o, err := parse([]string{"-mode", "payload", "-structure", "all", "-structure-bytes", "64"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(bytes.Repeat([]byte("select name from private_catalog\n"), 1500))
+	var buf bytes.Buffer
+	if err = run(o, bytes.NewReader(framed(1, 0, raw)), &buf); err != nil || bytes.Contains(buf.Bytes(), []byte("private_catalog")) {
+		t.Fatal("payload privacy", err)
+	}
+	var p payloadRow
+	if err = json.Unmarshal(buf.Bytes(), &p); err != nil || len(p.Spans) < 2 || len(p.Spans) != p.Segments {
+		t.Fatal("segment count", err)
+	}
+	end := 0
+	for _, s := range p.Spans {
+		if s.Span[0] != end || s.Span[1] <= end || s.Processed[0] == 0 || int(s.Processed[0]) > s.Span[1]-end || s.Processed[0] > 64 || s.Span[1]-end > 64 && !s.Limited {
+			t.Fatal("segment range", s)
+		}
+		end = s.Span[1]
+	}
+	if end != len(raw) {
+		t.Fatal("document gap")
+	}
+	o, err = parse([]string{"-structure", "container", "-field-spans", "-all-fields"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	buf.Reset()
+	raw = "POST / HTTP/1.1\r\nContent-Type: application/xml\r\n\r\n<title>private_caption</title>"
+	if err = run(o, bytes.NewReader(framed(1, 0, raw)), &buf); err != nil || bytes.Contains(buf.Bytes(), []byte("private_caption")) {
+		t.Fatal("field privacy", err)
+	}
+	var q httpRow
+	if err = json.Unmarshal(buf.Bytes(), &q); err != nil || q.Structure == nil || q.Structure.Observed != 1 || q.Candidates == nil {
+		t.Fatal("field coverage", err)
+	}
+	for _, v := range *q.Candidates {
+		if v.Syntax == nil {
+			continue
+		}
+		if v.Span == nil || len(v.Syntax.Leaves) != 1 || int(v.Syntax.Processed[0]) != v.Bytes {
+			t.Fatal("missing leaf")
+		}
+		leaf := v.Syntax.Leaves[0]
+		if raw[v.Span[0]+int(leaf[0]):v.Span[0]+int(leaf[1])] != "private_caption" {
+			t.Fatal("incorrect interval")
+		}
+		return
+	}
+	t.Fatal("missing field")
+}
+
 func TestReplayBodyReserve(t *testing.T) {
 	for _, args := range [][]string{{"-standard-bytes", "-1"}, {"-mode", "payload", "-standard-bytes", "1"}} {
 		if _, err := parse(args, io.Discard); err == nil {

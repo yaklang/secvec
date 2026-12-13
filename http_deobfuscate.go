@@ -26,6 +26,11 @@ func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxB
 	if len(body) == 0 {
 		return body, false, 0
 	}
+	if screen && strings.HasPrefix(contentType, "text/") && strings.Contains(contentType, "charset") {
+		if b, changed, issue := pb.declaredText(body, contentType, maxBytes); changed || issue != 0 {
+			return b, changed, issue
+		}
+	}
 	if mode := detectUTF16Mode(body, contentType); mode != 0 {
 		if len(body) >= 2 && (body[0] == 0xff && body[1] == 0xfe || body[0] == 0xfe && body[1] == 0xff) {
 			body = body[2:]

@@ -113,7 +113,7 @@ func (m *Model) DetectPayloadWithContent(raw []byte, mode ContentMode, visit fun
 	if visit == nil || mode != ContentCompact && mode != ContentDetailed {
 		return PayloadDetection{Incomplete: true, Review: true}, errors.New("secvec: content mode and visitor required")
 	}
-	return m.detectPayload(raw, mode, visit, nil)
+	return m.detectPayload(raw, mode, visit, nil, nil)
 }
 
 // DetectPayloadWithViews reports both interpretations of each contiguous
@@ -123,5 +123,5 @@ func (m *Model) DetectPayloadWithViews(raw []byte, mode ContentMode, visit func(
 	if visit == nil || mode != ContentCompact && mode != ContentDetailed {
 		return PayloadDetection{Incomplete: true, Review: true}, errors.New("secvec: content mode and visitor required")
 	}
-	return m.detectPayload(raw, mode, nil, visit)
+	return m.detectPayload(raw, mode, nil, visit, nil)
 }

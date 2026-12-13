@@ -2,7 +2,10 @@
 
 package secvec
 
-import "errors"
+import (
+	"errors"
+	"unsafe"
+)
 
 // HTTPFieldTrace describes an admitted field before top-K selection. The
 // position in the result is the zero-based HTTPRegion.Index. Rank is one
@@ -108,6 +111,15 @@ func (w *HTTPRegionWorkspace) endTrace(r *HTTPDetection, err error) []HTTPFieldT
 }
 
 func (w *HTTPRegionWorkspace) initTrace(n int) {
+	if w.wireTrace != nil {
+		t := w.wireTrace
+		if cap(t.spans) < n {
+			t.spans = make([]HTTPFieldSpan, n)
+		} else {
+			t.spans = t.spans[:n]
+			clear(t.spans)
+		}
+	}
 	if cap(w.trace) < n {
 		w.trace = make([]HTTPFieldTrace, n)
 	} else {
@@ -118,6 +130,9 @@ func (w *HTTPRegionWorkspace) initTrace(n int) {
 func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 	b := &w.frame.batch
 	f, m := &b.slots[i], &w.views.fields[i]
+	if t := w.wireTrace; t != nil {
+		t.spans[i] = t.locate(b.rawSlices[i], f, m)
+	}
 	w.trace[i] = HTTPFieldTrace{
 		Component: [...]string{"value", "name", "pair"}[m.component],
 		Name:      f.name, Location: f.loc, Container: traceContainer(f.loc, m.container),
@@ -125,4 +140,56 @@ func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 		Broken: m.broken, Truncated: m.truncated,
 		FormPlus: m.formPlus,
 	}
+}
+
+// HTTPFieldSpan identifies the half-open interval in the original request
+// used for an admitted field, including any inspected name or separator.
+// A zero-length interval means unavailable. No bytes are retained.
+type HTTPFieldSpan struct {
+	Start, End int
+}
+
+type httpWireTrace struct {
+	raw   []byte
+	spans []HTTPFieldSpan
+}
+
+// DetectSpanTraceInto adds field offsets to DetectTraceInto in the same
+// pass. Offsets are indexed by HTTPRegion.Index. Transcoded, inflated and
+// synthesized values may have no exact wire interval. Never locate these
+// values by searching for similar text elsewhere in the request.
+func (d *HTTPDetector) DetectSpanTraceInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, dst []HTTPFieldTrace, spans []HTTPFieldSpan) (HTTPDetection, []HTTPFieldTrace, []HTTPFieldSpan, error) {
+	if w == nil {
+		return HTTPDetection{}, nil, nil, errors.New("secvec: HTTP trace requires a workspace")
+	}
+	t := httpWireTrace{raw: raw, spans: spans[:0]}
+	w.wireTrace = &t
+	defer func() { w.wireTrace = nil }()
+	r, trace, err := d.DetectTraceInto(raw, cfg, profile, w, dst)
+	if err != nil {
+		return r, nil, nil, err
+	}
+	return r, trace, t.spans, nil
+}
+
+func (t *httpWireTrace) locate(scanned []byte, f *httpParamRef, m *httpFieldMeta) HTTPFieldSpan {
+	if len(scanned) == 0 || len(scanned) > len(t.raw) {
+		return HTTPFieldSpan{}
+	}
+	ptr := unsafe.SliceData(scanned)
+	if m.formPlus {
+		// Form '+' replacement changes the address, never the length.
+		// The original value (or the key of a joint span) is borrowed.
+		ptr = unsafe.StringData(f.value)
+		if m.component == httpPair {
+			ptr = unsafe.StringData(f.name)
+		}
+	}
+	// Only use the integer difference as a candidate index. Check actual
+	// pointer identity even when equal-sized copies or duplicates exist.
+	i := uintptr(unsafe.Pointer(ptr)) - uintptr(unsafe.Pointer(unsafe.SliceData(t.raw)))
+	if i > uintptr(len(t.raw)-len(scanned)) || &t.raw[i] != ptr {
+		return HTTPFieldSpan{}
+	}
+	return HTTPFieldSpan{int(i), int(i) + len(scanned)}
 }

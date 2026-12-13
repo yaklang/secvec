@@ -60,16 +60,44 @@ type PayloadDetection struct {
 // repeated-run collapse, early exit or second localization pass. Chains
 // cannot span segment boundaries. Empty input is explicitly incomplete.
 func (m *Model) DetectPayload(raw []byte) (PayloadDetection, error) {
-	return m.detectPayload(raw, ContentOff, nil, nil)
+	return m.detectPayload(raw, ContentOff, nil, nil, nil)
 }
 
-func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews)) (PayloadDetection, error) {
+// PayloadStructure is a detached observation of one contiguous segment.
+// Offset and Length refer to the original document. Each track has its own
+// local coordinates. The legacy embedding is included for paired studies.
+type PayloadStructure struct {
+	Offset, Length int
+	Lexical        PVec2x
+	Structure      StructureProjection
+}
+
+type payloadStructureObserver struct {
+	options ragel.SyntaxOptions
+	visit   func(PayloadStructure)
+}
+
+// DetectPayloadWithStructure adds bounded projections to the same segment
+// scans and leaves the legacy decision unchanged. There is no inference of a
+// document-wide decoder. Set Field only for independently framed values.
+func (m *Model) DetectPayloadWithStructure(raw []byte, options ragel.SyntaxOptions, visit func(PayloadStructure)) (PayloadDetection, error) {
+	if options.Languages == 0 || visit == nil {
+		return PayloadDetection{Review: true, Incomplete: true}, errors.New("secvec: syntax languages and visitor required")
+	}
+	return m.detectPayload(raw, ContentOff, nil, nil, &payloadStructureObserver{options, visit})
+}
+
+func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver) (PayloadDetection, error) {
 	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
 		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
 		len(m.FeatureWeights) != m.effectiveDim() {
 		return PayloadDetection{Incomplete: true, Review: true}, errors.New("secvec: initialized 64d or 128d payload model required")
 	}
 	if len(raw) == 0 {
+		if structure != nil {
+			_, err := ragel.NewSyntaxState(structure.options, nil)
+			return PayloadDetection{Incomplete: true, Review: true}, err
+		}
 		return PayloadDetection{Incomplete: true, Review: true}, nil
 	}
 	s := newPayloadStream(raw)
@@ -77,8 +105,19 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 		s.contentMinBytes = 1
 	}
 	defer s.close()
+	if structure != nil {
+		if err := s.ws.sc.SetSyntax(structure.options); err != nil {
+			return PayloadDetection{Incomplete: true, Review: true}, err
+		}
+		defer s.ws.sc.SetSyntax(ragel.SyntaxOptions{})
+	}
 	var doc payloadDocument
 	for s.next() {
+		if structure != nil {
+			v := PayloadStructure{Offset: s.offset - len(s.bytes), Length: len(s.bytes), Lexical: s.vector}
+			projectStructure(s.ws.sc, &v.Structure)
+			structure.visit(v)
+		}
 		if visit != nil {
 			visit(s.offset-len(s.bytes), describeContent(s.engine, s.ws.sc, summaryDecodeBytes, mode))
 		} else if views != nil {

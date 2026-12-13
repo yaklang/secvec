@@ -172,10 +172,8 @@ func (d *HTTPDetector) walkHTTPFeatures(raw []byte, cfg HTTPMultiConfig, w *HTTP
 	if out.Outcome == HTTPReviewPending {
 		flags |= AuditPending
 	}
-	multi := HTTPMultiReport{Regions: r.Regions}
-	copy(multi.Vector[:128], w.global[:])
-	multi.pool()
-	if err := emit(HTTPFeatureObservation{Stage: "multi", Field: -1, Bytes: len(raw), Flags: flags, Vector: multi.Vector[:]}); err != nil {
+	multi := w.TrainingMultiVector(r.Regions)
+	if err := emit(HTTPFeatureObservation{Stage: "multi", Field: -1, Bytes: len(raw), Flags: flags, Vector: multi[:]}); err != nil {
 		return out, err
 	}
 	record := func(stage string, f *HTTPRegion, v []float32, extra uint32) error {
@@ -261,4 +259,14 @@ func walkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error, no
 		}
 	}
 	return s.err
+}
+
+// TrainingMultiVector reconstructs the exact global and pooled local inputs
+// from the most recent successful DetectInto on w. Supply its borrowed
+// Regions before reuse. No fields are scanned or classified again.
+func (w *HTTPRegionWorkspace) TrainingMultiVector(regions HTTPRegionReport) HTTPMultiVector {
+	multi := HTTPMultiReport{Regions: regions}
+	copy(multi.Vector[:128], w.global[:])
+	multi.pool()
+	return multi.Vector
 }

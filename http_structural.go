@@ -1,0 +1,340 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// HTTPStructureMode selects optional structural observation. Fast scalar
+// lanes keep their existing arithmetic projections in every mode.
+type HTTPStructureMode uint8
+
+const (
+	HTTPStructureOff       HTTPStructureMode = iota
+	HTTPStructureSelected                    // use framing hints and a bounded prefix
+	HTTPStructureAll                         // every nontrivial lane
+	HTTPStructureAdaptive                    // strong opener, only suggested grammars
+	HTTPStructureContainer                   // adaptive hints within structured body containers
+)
+
+// ParseHTTPStructureMode accepts the same modes as the offline exporters.
+func ParseHTTPStructureMode(s string) (HTTPStructureMode, error) {
+	switch s {
+	case "", "off":
+		return HTTPStructureOff, nil
+	case "container":
+		return HTTPStructureContainer, nil
+	case "adaptive":
+		return HTTPStructureAdaptive, nil
+	case "selected":
+		return HTTPStructureSelected, nil
+	case "all":
+		return HTTPStructureAll, nil
+	}
+	return HTTPStructureOff, errors.New("secvec: invalid HTTP structure mode")
+}
+
+// HTTPStructureOptions describes the optional syntax budget. MaxFields
+// and MaxBytes apply only to the observer per request (zero for no
+// additional cap). The per-track limits use minirehs defaults when zero.
+// Visit receives detached values for observed fields, including evictions.
+// It runs synchronously, in scan completion order. Do not reenter w.
+// Adaptive and container modes default to 512 bytes and 128 tokens per track.
+// Deferred and limited observations never indicate that a field is safe.
+type HTTPStructureOptions struct {
+	Mode                HTTPStructureMode
+	MaxFields, MaxBytes int
+	Track               ragel.SyntaxOptions
+	Visit               func(index int, structure StructureProjection)
+}
+
+// HTTPStructureStats accounts for structure collection before ranking.
+// Raw for a field means bytes submitted after HTTP framing, dechunking,
+// MIME decoding and application/x-www-form-urlencoded plus substitution.
+// An unchanged field layer aliases raw. Its counts are logical view lengths.
+type HTTPStructureStats struct {
+	Admitted, Scalar, Deferred, BudgetSkipped, Observed int
+	Limited, FieldErrors, MapLimits, Retained           int
+	Bytes, Processed                                    [structureTracks]uint64
+	SharedFields                                        int
+}
+
+type httpStructures struct {
+	options              HTTPStructureOptions
+	stats                HTTPStructureStats
+	global               StructuralVector
+	values, names        []StructureProjection
+	current              StructureProjection
+	index, used, enabled int
+	xml                  bool
+}
+
+func (w *HTTPRegionWorkspace) SetStructureOptions(o HTTPStructureOptions) error {
+	if w == nil || o.Mode > HTTPStructureContainer || o.MaxFields < 0 || o.MaxBytes < 0 || o.Track.Field != ragel.FieldIdentity {
+		return errors.New("secvec: invalid HTTP structure options (field decoding is selected by HTTP framing)")
+	}
+	if o.Mode == HTTPStructureOff {
+		if w.scanner != nil && w.structure != nil {
+			if err := w.scanner.SetSyntaxPlan(nil); err != nil {
+				return err
+			}
+		}
+		w.structure = nil
+		return nil
+	}
+	if o.Track.Languages == 0 {
+		o.Track.Languages = ragel.SyntaxAll
+	}
+	if _, err := ragel.NewSyntaxState(o.Track, nil); err != nil {
+		return err
+	}
+	if w.scanner != nil {
+		if err := w.scanner.SetSyntaxPlan(w.structurePlan); err != nil {
+			return err
+		}
+	}
+	w.structure = &httpStructures{options: o, index: -1}
+	return nil
+}
+
+// StructureSummary returns the component-wise peaks over all observed
+// fields before selection, plus the coverage of this optional projection.
+// Read results only after a successful detection or selection, and before
+// changing options, reusing or closing the workspace.
+// It has no effect on the detector's global or local classifiers.
+func (w *HTTPRegionWorkspace) StructureSummary() (StructuralVector, HTTPStructureStats) {
+	if w == nil || w.structure == nil {
+		return StructuralVector{}, HTTPStructureStats{}
+	}
+	return w.structure.global, w.structure.stats
+}
+
+// StructureStats returns the same counters without copying the vector.
+func (w *HTTPRegionWorkspace) StructureStats() HTTPStructureStats {
+	if w == nil || w.structure == nil {
+		return HTTPStructureStats{}
+	}
+	return w.structure.stats
+}
+
+// RegionStructure returns a detached projection by ranked position in
+// Regions.Fields, with the same lifetime rules as StructureSummary.
+// The bool is false for a scalar or an unobserved field.
+func (w *HTTPRegionWorkspace) RegionStructure(position int) (StructureProjection, bool) {
+	if w == nil || w.structure == nil || uint(position) >= uint(len(w.out)) {
+		return StructureProjection{}, false
+	}
+	ranks := w.top.Finish()
+	pool := w.structure.values
+	if w.out[position].Identifier {
+		position -= len(ranks)
+		ranks = w.identifiers.top.Finish()
+		pool = w.structure.names
+	}
+	if uint(position) >= uint(len(ranks)) || uint(ranks[position].Slot) >= uint(len(pool)) {
+		return StructureProjection{}, false
+	}
+	p := &pool[ranks[position].Slot]
+	return *p, p.Tracks[StructureRaw].Present
+}
+
+func (h *httpStructures) begin(n int, ct string) {
+	h.index, h.used, h.enabled = -1, 0, 0
+	h.values, h.names = h.values[:0], h.names[:0]
+	h.global = StructuralVector{}
+	h.stats = HTTPStructureStats{Admitted: n}
+	media, _, _ := strings.Cut(ct, ";")
+	media = strings.TrimSpace(media)
+	h.xml = media == "text/xml" || media == "application/xml" || strings.HasSuffix(media, "+xml")
+}
+
+func (w *HTTPRegionWorkspace) structurePlan(i int) ragel.SyntaxOptions {
+	h := w.structure
+	f := &w.frame.batch.slots[i]
+	b := w.frame.batch.rawSlices[i]
+	m := &w.views.fields[i]
+	// A mandatory field proof and an optional observer can share a
+	// lane. If the observer's budget or language mask is incompatible,
+	// collect only the private proof. Observation never changes a vote.
+	var required ragel.SyntaxOptions
+	if m.dotQuote && f.loc == LocBody && m.container == httpJSON && m.component == httpValueOnly && !m.broken && !m.conflict && !m.identifier && !m.literal && len(b) <= 1024 {
+		required = ragel.SyntaxOptions{Languages: ragel.SyntaxPromQL, Field: ragel.FieldJSONString, MaxBytes: 1024}
+		m.privateSyntax = true
+	}
+	if h == nil {
+		return required
+	}
+	cfg := &h.options
+	xml := h.xml && f.loc == LocBody && m.container == httpOpaque
+	if cfg.Mode == HTTPStructureSelected && !xml && !structureCandidate(f, m, b) {
+		h.stats.Deferred++
+		return required
+	}
+	o := cfg.Track
+	if cfg.Mode == HTTPStructureAdaptive || cfg.Mode == HTTPStructureContainer {
+		var hint ragel.SyntaxLanguage
+		switch {
+		case xml:
+			hint = ragel.SyntaxXML
+		case cfg.Mode == HTTPStructureContainer && (f.loc != LocBody || m.container != httpJSON):
+			h.stats.Deferred++
+			return required
+		case m.dotQuote:
+			hint = ragel.SyntaxPromQL
+		case m.quotedRecord:
+			hint = ragel.SyntaxJSON
+		case len(b) >= 6 && !m.literal && !m.filename && !m.identifier:
+			hint = ragel.SyntaxHint(b[:min(12, len(b)-1)])
+		}
+		o.Languages &= hint
+		if o.Languages == 0 {
+			h.stats.Deferred++
+			return required
+		}
+		if o.MaxBytes == 0 {
+			o.MaxBytes = 512
+		}
+		if o.MaxTokens == 0 {
+			o.MaxTokens = 128
+		}
+	}
+	limit := o.MaxBytes
+	if limit == 0 {
+		limit = 8192
+	}
+	size := min(len(b), limit)
+	if cfg.MaxFields > 0 && h.enabled >= cfg.MaxFields || cfg.MaxBytes > 0 && size > cfg.MaxBytes-h.used ||
+		m.privateSyntax && (o.Languages&required.Languages == 0 || size < len(b) ||
+			o.MaxDepth > 0 && o.MaxDepth < 16 || o.MaxTokens > 0 && o.MaxTokens < len(b)) {
+		h.stats.BudgetSkipped++
+		return required
+	}
+	m.privateSyntax = false
+	h.used += size
+	h.enabled++
+	if xml && o.Languages&ragel.SyntaxXML != 0 {
+		o.Languages = ragel.SyntaxXML
+	}
+	if !m.broken && !m.conflict && !m.identifier && m.component == httpValueOnly {
+		switch {
+		case f.loc == LocQuery || f.loc == LocPath || f.loc == LocBody && m.container == httpForm:
+			// The form parser has already handled '+' exactly once.
+			o.Field = ragel.FieldPercent
+		case f.loc == LocBody && m.container == httpJSON && !m.literal:
+			o.Field = ragel.FieldJSONString
+		}
+	}
+	return o
+}
+
+// A small look at the ends avoids starting six grammars for every host,
+// cookie identifier and filename. This affects observation only.
+func structureCandidate(f *httpParamRef, m *httpFieldMeta, b []byte) bool {
+	if m.broken || m.conflict || m.quotedRecord || m.escapedLetters || m.layoutEscapes > 0 || m.component == httpPair {
+		return true
+	}
+	if len(b) < 4 || m.literal || m.filename {
+		return false
+	}
+	if f.loc == LocHeader && recurringHeader(f.name) {
+		return false
+	}
+	if m.formPlus {
+		return true
+	}
+	switch b[len(b)-1] {
+	case '>', ')', '}', ']', ';', '\'', '"':
+		return true
+	}
+	for _, c := range b[:min(8, len(b)/2)] {
+		switch c {
+		case '<', '[', '{', '"', '\'', 96, '\\', '(', '=', '%', ';', '&':
+			return true
+		}
+	}
+	return false
+}
+
+func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
+	h := w.structure
+	if w.views.fields[i].privateSyntax || sc.TrackSyntax(ragel.TrackRaw) == nil {
+		return
+	}
+	h.index = i
+	p := &h.current
+	projectStructure(sc, p)
+	f, m := &w.frame.batch.slots[i], &w.views.fields[i]
+	v := &p.Vector
+	v[112+locationIndex(f.loc)] = 1
+	v[117] = contentBit(m.component == httpNameOnly || m.identifier)
+	v[118] = contentBit(m.component == httpPair)
+	v[119] = contentBit(m.filename)
+	if f.loc == LocBody {
+		v[120] = contentBit(m.container == httpForm)
+		v[121] = contentBit(m.container == httpJSON)
+		v[122] = contentBit(m.container == httpMultipart)
+		v[123] = contentBit(m.container == httpRPC)
+		v[124] = contentBit(m.container == httpOpaque)
+	}
+	v[125] = structureRatio(float32(m.depth), float32(m.depth+2))
+	v[126] = contentBit(m.broken || m.conflict || m.overflow || m.truncated)
+	v[127] = contentBit(m.formPlus)
+	for j, x := range v {
+		h.global[j] = max(h.global[j], x)
+	}
+	a := &h.stats
+	a.Observed++
+	for k := range p.Tracks {
+		a.Bytes[k] += p.Tracks[k].Bytes
+		a.Processed[k] += uint64(p.Tracks[k].Processed)
+	}
+	if p.Limited() {
+		a.Limited++
+	}
+	if p.FieldErrorAt >= 0 {
+		a.FieldErrors++
+	}
+	if p.MapLimited {
+		a.MapLimits++
+	}
+	if field := sc.FieldSyntax(); field != nil && field.Summary == sc.TrackSyntax(ragel.TrackRaw) {
+		a.SharedFields++
+	}
+	if f := h.options.Visit; f != nil {
+		f(i, *p)
+	}
+}
+
+func (h *httpStructures) retain(slot, index int, name bool) {
+	pool := &h.values
+	if name {
+		pool = &h.names
+	}
+	if slot == len(*pool) {
+		*pool = append(*pool, StructureProjection{})
+	}
+	p := &(*pool)[slot]
+	if h.index == index {
+		*p = h.current
+	} else {
+		*p = StructureProjection{}
+	}
+}
+
+func (h *httpStructures) finish(values, names []ragel.RegionRank) {
+	h.stats.Scalar = h.stats.Admitted - h.stats.Deferred - h.stats.BudgetSkipped - h.stats.Observed
+	for _, r := range values {
+		if h.values[r.Slot].Tracks[0].Present {
+			h.stats.Retained++
+		}
+	}
+	for _, r := range names {
+		if h.names[r.Slot].Tracks[0].Present {
+			h.stats.Retained++
+		}
+	}
+}

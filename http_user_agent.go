@@ -95,7 +95,7 @@ func (c *headerProjectionCache) begin(w *HTTPRegionWorkspace) *headerProjectionC
 		return nil
 	}
 	c.seen, c.read, c.write = false, 0, 0
-	if w.content.mode != ContentOff || !w.context.screen || !w.values.filtering || !w.collectWindows || w.refocus || w.audit.contentMin() != 0 {
+	if w.content.mode != ContentOff || w.structure != nil || !w.context.screen || !w.values.filtering || !w.collectWindows || w.refocus || w.audit.contentMin() != 0 {
 		return nil
 	}
 	return c

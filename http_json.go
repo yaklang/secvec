@@ -4,6 +4,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // Preserve the original dissection limit outside the screening API.
@@ -16,55 +18,24 @@ const (
 // Validate tokens as they are extracted. Parent containers are tracked
 // by the leaf scanner, so no parse tree or second validation pass is needed.
 type jsonGrammar struct {
-	state         byte
+	state         ragel.JSONState
 	bad           bool
 	quotedRecord  bool
 	linkedTypes   uint8
 	layoutEscapes uint16
 	letterEscapes int
+	dotQuote      bool
 }
 
-// Zero means the first value. Other states identify the last token,
-// with distinct states for commas in an object and in an array.
-func (g *jsonGrammar) value(next byte) {
-	switch g.state {
-	case 0, '[', ':', 'a':
-	default:
-		g.bad = true
-	}
-	g.state = next
-}
-
-func (g *jsonGrammar) key() {
-	if g.state != '{' && g.state != 'o' {
-		g.bad = true
-	}
-	g.state = 'k'
-}
-
-func (g *jsonGrammar) colon() {
-	if g.state != 'k' {
-		g.bad = true
-	}
-	g.state = ':'
-}
-
+// Token order is shared with the structural observer. Keep evaluating
+// transitions after an error so local recovery sees the correct context.
+func (g *jsonGrammar) value(next byte) { g.bad = !g.state.Value(next) || g.bad }
+func (g *jsonGrammar) key()            { g.bad = !g.state.Key() || g.bad }
+func (g *jsonGrammar) colon()          { g.bad = !g.state.Colon() || g.bad }
 func (g *jsonGrammar) comma(depth int, array bool) {
-	if depth == 0 || g.state != 'v' {
-		g.bad = true
-	}
-	g.state = 'o'
-	if array {
-		g.state = 'a'
-	}
+	g.bad = !g.state.Comma(depth, array) || g.bad
 }
-
-func (g *jsonGrammar) close(c byte) {
-	if g.state != 'v' && !(c == '}' && g.state == '{') && !(c == ']' && g.state == '[') {
-		g.bad = true
-	}
-	g.state = 'v'
-}
+func (g *jsonGrammar) close(c byte) { g.bad = !g.state.Close(c) || g.bad }
 
 // Consume a prefix of a JSON network report's URL during string framing.
 // Stop *before* any nontrivial JSON byte so the caller can validate the
@@ -177,6 +148,7 @@ func policyListPrefix(b []byte, start int) (int, bool) {
 func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy bool) ([]byte, int) {
 	start := i + 1
 	g.letterEscapes = 0
+	g.dotQuote = false
 	g.layoutEscapes = 0
 	g.quotedRecord, g.linkedTypes = false, 0
 	i = start
@@ -199,6 +171,12 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 			i++
 			if i == len(b) {
 				break
+			}
+			// An escaped closing quote immediately after two dots
+			// resembles a path separator on the raw track. Request an
+			// independent field interpretation only for these strings.
+			if b[i] == '"' && i-start >= 3 && b[i-2] == '.' && b[i-3] == '.' {
+				g.dotQuote = true
 			}
 			switch b[i] {
 			case 'n', 'r', 't':
@@ -589,7 +567,7 @@ func (outer *jsonGrammar) readQuotedRecord(b []byte, start int) (int, uint8) {
 			}
 			token := b[beg:i]
 			i += 2
-			if g.state == '{' || g.state == 'o' {
+			if g.state.WantsKey() {
 				g.key()
 				key = jsonMetadataKey(token)
 				s := &stack[depth-1]

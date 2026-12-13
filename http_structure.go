@@ -75,6 +75,10 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 			continue
 		}
 		proof := w.values.slots[rank.Slot].verified
+		if proof == HTTPResolvedReportQuery && w.views.fields[report.Fields[j].Index].dotQuote &&
+			(w.context.cues != 1 || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
+			return 0
+		}
 		// A nested, entity-quoted record only explains a single cue.
 		// A repeated parent can change which value the application uses.
 		if proof == HTTPResolvedMetadata && w.values.slots[rank.Slot].vector[DimValueHTMLEntities] > 0 &&
@@ -102,6 +106,9 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	e := w.engine
 	if m.truncated || m.broken || m.conflict || m.overflow || m.identifier {
 		return 0
+	}
+	if m.dotQuote && verifiedMetricQuery(f, m, sc, v) {
+		return HTTPResolvedReportQuery
 	}
 	if v[DimPrimSQLDML] >= minHTTPValueRisk {
 		if reportQueryField(f, m, sc, e, v) || w.context.readPath != "" && w.publishedRead(f, m, sc, v) {
@@ -326,4 +333,29 @@ func httpVersionKey(k string) bool {
 		return false
 	}
 	return n == 0 || k[n] == 'V' && k[n-1] >= 'a' && k[n-1] <= 'z' || k[n-1] == '_' || k[n-1] == '-'
+}
+
+// In a JSON metric query, a matcher ending in two wildcard dots can
+// create the raw bytes "..\\" at a string boundary. Require a complete
+// selector with a regex and a range or aggregation. Every backslash must
+// be accounted for by a quoted label boundary. The field grammar admits
+// no slash, escape or nested expression inside a matcher. Preserve all
+// other families, repeated-parameter ambiguity and independent cues.
+func verifiedMetricQuery(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v *PVec2x) bool {
+	const path = 1 << (DimPrimPathTraversal - 24)
+	if f.loc != LocBody || m.container != httpJSON || m.component != httpValueOnly ||
+		m.literal || m.filename || m.noTrack || m.invalidEscapes != 0 || m.unstable || m.residual ||
+		v[DimPrimPathTraversal] < minHTTPValueRisk || !singleFamily(v[:], path) {
+		return false
+	}
+	field := sc.FieldSyntax()
+	if field == nil || field.Encoding != ragel.FieldJSONString || field.ErrorAt != -1 || field.MapLimited || field.Summary == nil {
+		return false
+	}
+	st, g := &sc.Stats, &field.Summary.PromQL
+	return g.Status == ragel.SyntaxComplete && g.Depth <= 16 && g.Patterns > 0 && (g.Range || g.Grouped) &&
+		st.BytesTotal == len(f.value) && st.BytesTotal <= 1024 && st.Ctrls == 0 && st.HighBytes == 0 &&
+		st.NullBytes == 0 && st.Freq['/'] == 0 && st.B64Len == 0 && st.URLEncBytes == 0 &&
+		st.Backslashes == 2*int(g.Matchers) && st.Backslashes == int(field.Changes) &&
+		int(field.Mapped)+st.Backslashes == st.BytesTotal && uint64(field.Mapped) == field.Summary.Bytes
 }

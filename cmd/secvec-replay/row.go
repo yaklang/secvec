@@ -34,10 +34,32 @@ type payloadRow struct {
 	Credibility float32               `json:"credibility"`
 	Tier        string                `json:"tier"`
 	Segments    int                   `json:"segments"`
+	Spans       []segmentSyntax       `json:"segment_spans,omitempty"`
 	Evidence    []secvec.PayloadMatch `json:"evidence"`
 }
 
+// Span is the complete interval submitted to the lexical scanner. Processed
+// is the separate, optional grammar budget actually consumed in each view.
+// A raw observer stopped by its token limit may have seen a partial token.
+type segmentSyntax struct {
+	Span      [2]int                `json:"span"`
+	Languages [4]uint8              `json:"languages"`
+	Processed [4]uint32             `json:"processed"`
+	Primary   secvec.StructureTrack `json:"primary"`
+	Limited   bool                  `json:"limited"`
+}
+
+func (r *payloadRow) observe(s secvec.PayloadStructure) {
+	p := &s.Structure
+	v := segmentSyntax{Span: [2]int{s.Offset, s.Offset + s.Length}, Primary: p.Primary, Limited: p.Limited()}
+	for i, t := range p.Tracks {
+		v.Languages[i], v.Processed[i] = uint8(t.Languages), t.Processed
+	}
+	r.Spans = append(r.Spans, v)
+}
+
 type field struct {
+	Syntax          *fieldSyntax         `json:"syntax,omitempty"`
 	Component       string               `json:"component"`
 	Index           int                  `json:"index"`
 	Location        secvec.ParamLocation `json:"location"`
@@ -54,6 +76,7 @@ type field struct {
 	Container       string               `json:"container"`
 	Broken          bool                 `json:"broken"`
 	Truncated       bool                 `json:"truncated"`
+	Span            *[2]int              `json:"wire_span,omitempty"`
 }
 
 type evidence struct {
@@ -65,6 +88,7 @@ type evidence struct {
 }
 
 type httpRow struct {
+	Structure *secvec.HTTPStructureStats `json:"structure,omitempty"`
 	record
 	Policy        secvec.HTTPContextFlags  `json:"policy_violation"`
 	Protocol      bool                     `json:"protocol_anomaly"`
@@ -87,13 +111,37 @@ type httpRow struct {
 }
 
 type httpStream struct {
+	observed  map[int]fieldSyntax
 	o         options
 	d         *secvec.HTTPDetector
 	profile   *secvec.HTTPProfile
 	w         secvec.HTTPRegionWorkspace
 	trace     []secvec.HTTPFieldTrace
+	spans     []secvec.HTTPFieldSpan
 	enc       *json.Encoder
 	kept, all []field
+}
+
+// Leaf ranges are relative to the scanned field. A missing wire span
+// means that they cannot be projected onto a raw HTTP request.
+type fieldSyntax struct {
+	Languages  [4]uint8              `json:"languages"`
+	Processed  [4]uint32             `json:"processed"`
+	Primary    secvec.StructureTrack `json:"primary"`
+	Limited    bool                  `json:"limited"`
+	FieldError bool                  `json:"field_error,omitempty"`
+	LeafCount  uint16                `json:"leaf_count,omitempty"`
+	Leaves     [][2]uint32           `json:"leaves,omitempty"`
+}
+
+func (s *httpStream) observe(i int, p secvec.StructureProjection) {
+	a := fieldSyntax{Primary: p.Primary, Limited: p.Limited(), FieldError: p.FieldErrorAt >= 0, LeafCount: p.LeafCount}
+	for j, t := range p.Tracks {
+		a.Languages[j] = uint8(t.Languages)
+		a.Processed[j] = t.Processed
+	}
+	a.Leaves = append(a.Leaves, p.LeafBody[:min(int(p.LeafCount), len(p.LeafBody))]...)
+	s.observed[i] = a
 }
 
 func (s *httpStream) field(i int) field {
@@ -108,10 +156,19 @@ func (s *httpStream) field(i int) field {
 	if s.o.names {
 		r.Name = &f.Name
 	}
+	if x, ok := s.observed[i]; ok {
+		r.Syntax = &x
+	}
+	if s.o.spans {
+		if b := s.spans[i]; b.End > b.Start {
+			r.Span = &[2]int{b.Start, b.End}
+		}
+	}
 	return r
 }
 
 func (s *httpStream) row(f offline.Frame) error {
+	clear(s.observed)
 	// A complete zero-length frame is a missing observation. Preserve
 	// its position in paired results and never count it as a pass.
 	if len(f.Raw) == 0 {
@@ -123,7 +180,14 @@ func (s *httpStream) row(f offline.Frame) error {
 		}
 		return s.enc.Encode(&out)
 	}
-	r, trace, err := s.d.DetectTraceInto(f.Raw, s.o.cfg, s.profile, &s.w, s.trace)
+	var r secvec.HTTPDetection
+	var trace []secvec.HTTPFieldTrace
+	var err error
+	if s.o.spans {
+		r, trace, s.spans, err = s.d.DetectSpanTraceInto(f.Raw, s.o.cfg, s.profile, &s.w, s.trace, s.spans)
+	} else {
+		r, trace, err = s.d.DetectTraceInto(f.Raw, s.o.cfg, s.profile, &s.w, s.trace)
+	}
 	if err != nil {
 		return err
 	}
@@ -140,6 +204,10 @@ func (s *httpStream) row(f offline.Frame) error {
 		Evidence:      evidence{r.Attribution.Source, r.Attribution.Index, r.Attribution.Location, e.Kind, uint8(e.Track)},
 	}
 	issues := r.Regions.CoverageIssues()
+	if s.observed != nil {
+		_, a := s.w.StructureSummary()
+		out.Structure = &a
+	}
 	out.Issues = uint32(issues)
 	// Describe the observed wire image. A length mismatch can also be a
 	// truncated capture. Unsupported encodings, malformed application data

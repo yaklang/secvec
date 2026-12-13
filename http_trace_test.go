@@ -230,3 +230,50 @@ func TestTracePlusOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestWireSpanTrace(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	cfg.Selection.MinK, cfg.Selection.MaxK = 1, 1
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const raw = "POST /?k=x+y&k=x+y&tag+name=x%2by HTTP/1.1\r\nCookie: k=x+y\r\nContent-Type: application/json\r\n\r\n" + `{"k":"x+y","k":"x+y"}`
+	var spans []HTTPFieldSpan
+	var trace []HTTPFieldTrace
+	var ref HTTPRegionWorkspace
+	defer ref.Close()
+	for _, b := range [][]byte{[]byte(raw), []byte("GET / HTTP/1.1\r\n\r\n"), []byte(raw)} {
+		a, exp, err := d.DetectTraceInto(b, cfg, nil, &ref, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got HTTPDetection
+		got, trace, spans, err = d.DetectSpanTraceInto(b, cfg, nil, w, trace, spans)
+		if err != nil || !reflect.DeepEqual(a, got) || len(trace) != len(exp) || len(spans) != len(trace) || w.wireTrace != nil {
+			t.Fatal("changed trace", err, len(trace), len(spans))
+		}
+		prev := -1
+		for i, f := range trace {
+			s := spans[i]
+			want := "x+y"
+			if i == 2 {
+				want = "tag+name=x%2by"
+			}
+			if f != exp[i] || s.Start <= prev || s.End-s.Start != f.Bytes || s.End > len(b) || string(b[s.Start:s.End]) != want {
+				t.Fatalf("%d %+v %+v", i, f, s)
+			}
+			prev = s.Start
+		}
+	}
+	// The same text occurs in a raw query and after dechunking. Never
+	// attribute the decoded field to the visible copy in the query.
+	const encoded = "POST /?k=blue HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n2\r\nbl\r\n2\r\nue\r\n0\r\n\r\n"
+	_, trace, spans, err = d.DetectSpanTraceInto([]byte(encoded), cfg, nil, w, trace, spans)
+	if err != nil || len(trace) != 2 || len(spans) != 2 || spans[1] != (HTTPFieldSpan{}) || spans[0].End-spans[0].Start != 4 {
+		t.Fatal(err, trace, spans)
+	}
+	if _, _, _, err := d.DetectSpanTraceInto(nil, cfg, nil, nil, nil, nil); err == nil {
+		t.Fatal("nil workspace")
+	}
+}
