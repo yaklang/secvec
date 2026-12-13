@@ -104,6 +104,7 @@ type httpValueScratch struct {
 	edge                                    bool
 	edgeContent                             []ContentProfile
 	letterIndex                             int // one-based ordinal if the sole anomaly is a lossy JSON projection
+	markerIndex                             int // one-based ordinal if the sole anomaly is a terminal body byte
 	slots                                   []httpValueSlot
 	out                                     []HTTPValueVector
 }
@@ -127,6 +128,7 @@ func (m *HTTPMultiModel) InspectValuesInto(raw []byte, cfg HTTPMultiConfig, prof
 }
 
 type httpValueSlot struct {
+	placement                                               labelPlacement
 	tracks                                                  httpReviewTracks
 	resolution, verified                                    HTTPResolution
 	sqlEvidence, passive                                    bool
@@ -203,6 +205,12 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 			}
 		}
 		if w.context.screen {
+			if v[DimPrimCmdShellMeta] >= minHTTPValueRisk && !meta.broken && !meta.conflict &&
+				!meta.overflow && !meta.identifier && !meta.filename && !meta.truncated && !meta.noTrack &&
+				meta.invalidEscapes == 0 && !meta.residual && !meta.literal && meta.component == httpValueOnly &&
+				(f.loc == LocBody || f.loc == LocQuery) && !isNavigationTarget(f.name) && x[DimValueMixed] == 0 {
+				dst.placement = locateOperand(e, sc, w.frame.batch.rawSlices[index], payloadSignals(v).active)
+			}
 			dst.verified = w.verifyStructure(index, meta, sc, v)
 			dst.context(f, meta, sc, e.ids.xssPseudoProto, e.flags.quotedMutation)
 		}

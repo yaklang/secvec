@@ -82,6 +82,7 @@ type httpContextState struct {
 	retrieve             bool
 	fields, cues         int
 	conflict, page, xml  bool
+	unresolvedConflict   bool
 	active, form, screen bool
 	decodeBytes          int
 	contentDecoded       bool
@@ -183,10 +184,10 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 			c.conflict = true
 		}
 		if meta.broken || meta.conflict || meta.truncated {
-			c.conflict = true
+			c.conflict, c.unresolvedConflict = true, true
 		}
 		if c.telemetry.active && !reportLiteral(f, meta, st) {
-			c.conflict = true
+			c.conflict, c.unresolvedConflict = true, true
 		}
 	}
 	if c.telemetry.active {

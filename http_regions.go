@@ -347,9 +347,10 @@ func (w *HTTPRegionWorkspace) scan() error {
 	b := &w.frame.batch
 	e := w.engine
 	opts := ragel.StreamOptions{
-		ContentMinBytes:    w.audit.contentMin(),
-		EnableSyntaxWindow: w.collectWindows,
-		EnableInlineDecode: true, MaxDecodeBytes: w.decodeLimit(), EnableBase64Peek: true,
+		ContentMinBytes:       w.audit.contentMin(),
+		CollectChainPositions: w.context.screen,
+		EnableSyntaxWindow:    w.collectWindows,
+		EnableInlineDecode:    true, MaxDecodeBytes: w.decodeLimit(), EnableBase64Peek: true,
 		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true,
 		EnableSketch12: true, SkipLegacyMaterialize: true,
 		SkipSubMachines: (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog),
@@ -424,10 +425,15 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	meta.capture(sc)
 	// A low-rank field may never own a slot. Preserve anomalous bytes
 	// from every lane before top-K selection can discard their evidence.
-	if w.context.screen && (!w.values.blockPass || w.values.letterIndex != 0) {
+	if w.context.screen && (!w.values.blockPass || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
 		st := &sc.Stats
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
+			if !w.values.blockPass && w.budget.markerBytes != 0 && w.isolatedTerminator(i, sc) {
+				w.values.markerIndex = i + 1
+			} else {
+				w.values.markerIndex = 0
+			}
 			if !w.values.blockPass && meta.escapedLetters && !st.NormValidUTF8 {
 				w.values.letterIndex = i + 1
 			} else {
@@ -520,6 +526,10 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		return
 	}
 	if w.context.active {
+		if w.context.screen && risk < minHTTPValueRisk && score >= minHTTPValueRank &&
+			!neutralRankedField(f, &w.views.fields[index], st, w.embed.sc) {
+			w.context.unresolvedConflict = true
+		}
 		w.context.field(f, &w.views.fields[index], v, score, st)
 		if w.context.securityReport.active {
 			w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)

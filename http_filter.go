@@ -128,7 +128,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	c.active, c.profile, c.screen = true, profile, screen
 	w.values.active, w.values.filtering = true, true
 	w.values.reviewing, w.values.blockPass = review != nil, false
-	w.values.letterIndex = 0
+	w.values.letterIndex, w.values.markerIndex = 0, 0
 	defer func() {
 		c.reset()
 		w.values.active, w.values.filtering = false, false
@@ -150,7 +150,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if !out.Incomplete {
 			out.PolicyViolation = c.policy()
 			if c.readHit && out.PolicyViolation != 0 {
-				c.conflict = true
+				c.conflict, c.unresolvedConflict = true, true
 			}
 		}
 		// Strip contract-only cues before disposition, confirmation and
@@ -192,6 +192,10 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	if out.Alert && (c.flags != 0 || r.Vector[117] > 0 || r.Regions.MaxDeselected >= minHTTPValueRank) {
 		return out, nil
 	}
+	if screen && out.Alert && !out.Incomplete && out.PolicyViolation == 0 && w.placedLabels(&r.Regions) {
+		out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedMetadata, HTTPAttribution{}
+		return out, nil
+	}
 	// All N candidates contribute to the required count. If the default
 	// confirmation would keep a field, a weak title or sibling cannot
 	// excuse it. Only an exact explanation for every cue can do so.
@@ -207,6 +211,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
 	candidate, uncertain := false, false
 	var resolved HTTPResolution
+	var marker bool
 	nresolved := 0
 	for i, rank := range w.top.Finish() {
 		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
@@ -220,6 +225,10 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				continue
 			}
 			candidate = true
+			if screen && w.values.markerIndex == r.Regions.Fields[i].Index+1 &&
+				slot.vector[Dim2xEvasionPackerObfusc] == .92 && singleFamily(slot.vector[:], 1<<(Dim2xEvasionPackerObfusc-24)) {
+				marker = true
+			}
 			if screen && slot.resolution != 0 {
 				resolved |= slot.resolution
 				nresolved++
@@ -257,6 +266,12 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		out.ScoredValues++
 		out.ValueTrees += n
 		if ok {
+			if screen && !out.BaseAlert && slot.placement != noPlacement && !out.Incomplete && !out.Review &&
+				c.flags == 0 && out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank &&
+				w.placedLabels(&r.Regions) {
+				out.Resolution = HTTPResolvedMetadata
+				return out, nil
+			}
 			// The value model can recover a lone caption even when the
 			// request model did not fire. Keep independent scalar evidence,
 			// pending reviews, and any competing or unscanned field intact.
@@ -289,6 +304,12 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if screen && !out.Incomplete && !c.conflict && resolved != 0 && nresolved == c.cues &&
 			(resolved&HTTPResolvedTitle == 0 || c.page) {
 			out.Review, out.Resolution = false, resolved
+		}
+		// This explains only an unconfirmed control-density cue. Never
+		// override confirmation, a competing field, or a coverage gap.
+		if marker && out.Review && !cfg.DisableWindows && !out.Incomplete && c.cues == 1 && !c.conflict &&
+			c.flags == 0 && out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
+			out.Review, out.Resolution = false, HTTPResolvedMetadata
 		}
 		if out.Review && c.securityReport.active && !c.conflict && !w.values.blockPass && c.securityReport.complete() {
 			out.Signals |= HTTPReportedResource

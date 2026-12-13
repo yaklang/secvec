@@ -112,8 +112,8 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 
 const (
 	networkID  uint64 = 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubURLAuthorityRisk-24)
-	titleHints uint64 = 1<<(DimPrimCmdBinOS-24) | 1<<(DimPrimCmdShellMeta-24) | 1<<(Dim2xSubCMDiUnix-24)
-	timeHints  uint64 = 1<<(DimPrimSQLFunc-24) | 1<<(Dim2xSubSQLiTimeError-24)
+	titleHints        = operandHints
+	timeHints         = timerHints
 )
 
 // Only the primitive and sub-primitive coordinates are independent cues.

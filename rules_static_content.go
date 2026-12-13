@@ -27,6 +27,15 @@ func literalSuffix(b *ragel.Builder, name, prefix, expr string) ragel.FlagID {
 // input is allowed to act as a literal, even if a previous match closed.
 func (m *docContextModule) staticContent(b *ragel.Builder) {
 	f := &m.spec.flags
+	f.escapedWord = b.Flag("escaped_word")
+	escaped := b.RegisterTrackState("escaped_word", false, func() ragel.TrackState {
+		return &escapedWord{flag: f.escapedWord}
+	})
+	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) {
+		if c.Track() == ragel.TrackRaw {
+			c.EnterSubMachine(escaped)
+		}
+	}, `\u`)
 	f.clockMember = literalSuffix(b, "clock_member", `"`,
 		`[a-zA-Z][a-zA-Z_0-9]{0,62}":[ \t]*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})",?[ \t\n\r\v\f]*`)
 
@@ -131,5 +140,57 @@ func (x *quantityLabel) consume(b byte) bool {
 func (x *quantityLabel) OnEOF(c *ragel.ActionCtx) {
 	if x.width == 0 && (x.state == quantityText || x.state == quantityTail) {
 		c.SetFlag(x.flag)
+	}
+}
+
+// The generic decoder preserves non-Latin-1 JSON escapes. Repeated
+// backslashes can then look like a redirect. Track the whole spelling
+// from a leading \u through EOF, without changing the decoded stream.
+type escapedWord struct {
+	flag  ragel.FlagID
+	value rune
+	step  int
+}
+
+func (s *escapedWord) Reset() { s.step, s.value = 0, 0 }
+
+func (s *escapedWord) Step(_ *ragel.ActionCtx, b byte) bool {
+	// Entered submachines receive EOF even if they stopped early.
+	if !s.consume(b) {
+		s.step = -1
+		return false
+	}
+	return true
+}
+
+func (s *escapedWord) consume(b byte) bool {
+	switch s.step {
+	case 4:
+		if b != '\\' {
+			return false
+		}
+	case 5:
+		if b != 'u' {
+			return false
+		}
+		s.Reset()
+		return true
+	default:
+		d := unhex(b)
+		if d < 0 {
+			return false
+		}
+		s.value = s.value<<4 | rune(d)
+		if s.step == 3 && (s.value <= 255 || !unicode.IsLetter(s.value)) {
+			return false
+		}
+	}
+	s.step++
+	return true
+}
+
+func (s *escapedWord) OnEOF(c *ragel.ActionCtx) {
+	if s.step == 4 {
+		c.SetFlag(s.flag)
 	}
 }

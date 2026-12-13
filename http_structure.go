@@ -4,6 +4,61 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// A single terminal NUL can dominate the control ratio in a tiny entity.
+// Verify its exact position, both alphabets and the absence of even partial
+// chains on both tracks. The framing check independently bounds the body.
+func (w *HTTPRegionWorkspace) isolatedTerminator(i int, sc *ragel.Scratch) bool {
+	f, m := w.frame.batch.slots[i], &w.views.fields[i]
+	s, n := &sc.Stats, int(w.budget.markerBytes)
+	if f.loc != LocBody || m.container != httpOpaque || m.component != httpValueOnly ||
+		m.truncated || m.conflict || m.broken || m.identifier || m.overflow || m.filename ||
+		n < 2 || n > 5 || len(f.value) != n || f.value[n-1] != 0 || s.BytesTotal != n ||
+		s.Alphas != n-1 || s.NullBytes != 1 || s.Ctrls != 1 || s.B64Len > 0 ||
+		!s.HasDecoded || s.NormLen != n || s.NormAlphas != n-1 || s.NormSpaces != 1 || sc.NormBytes()[n-1] != ' ' {
+		return false
+	}
+	lo, hi := sc.NormRawRange(n-1, n)
+	empty := [ragel.DirtyChainWords]uint64{}
+	return lo == n-1 && hi == n && sc.TrackActiveChainWords(ragel.TrackRaw) == empty &&
+		sc.TrackActiveChainWords(ragel.TrackDecoded) == empty
+}
+
+// A high retrieval rank does not by itself imply another active chain.
+// Require every byte to be a letter or one punctuation mark on a complete
+// scalar. Preserve the original conflict bit for all other resolutions.
+func neutralRankedField(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, sc *ragel.Scratch) bool {
+	return st != nil && sc != nil && sc.TrackActiveChainMask(ragel.TrackRaw) == 0 &&
+		m.risk == 0 && !m.noTrack && !m.overflow && !m.filename &&
+		(f.loc == LocQuery || f.loc == LocBody) && m.component == httpValueOnly &&
+		!st.HasDecoded && st.B64Len == 0 && st.BytesTotal == len(f.value) && st.Alphas > 0 &&
+		st.Alphas+int(st.Freq['.']+st.Freq['_']+st.Freq['-']) == st.BytesTotal && st.BytesTotal-st.Alphas <= 1
+}
+
+func (w *HTTPRegionWorkspace) placedLabels(report *HTTPRegionReport) bool {
+	c := &w.context
+	if c.cues == 0 || !c.page || c.readHit || c.unresolvedConflict || w.values.blockPass {
+		return false
+	}
+	required := c.cues
+	var kind labelPlacement
+	for j, rank := range w.top.Finish() {
+		v := &report.Fields[j].Vector
+		if v[DimHTTPParamRisk] < minHTTPValueRisk {
+			continue
+		}
+		slot := &w.values.slots[rank.Slot]
+		if slot.placement == noPlacement || slot.sqlEvidence || slot.tracks.blockPass ||
+			v[DimHTTPParamRepeated] != 0 || v[DimHTTPParamComplete] == 0 ||
+			v[DimHTTPParamContainerConflict] != 0 || v[DimHTTPParamIncomplete] != 0 ||
+			kind != noPlacement && kind != slot.placement {
+			return false
+		}
+		kind = slot.placement
+		required--
+	}
+	return required == 0 && (!c.conflict || kind == wordList)
+}
+
 // Resolve only a complete set of individually accounted-for cues. Slots
 // are reused, including when a low-risk field evicts a previous winner.
 func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, required int) HTTPResolution {

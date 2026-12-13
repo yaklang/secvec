@@ -103,6 +103,7 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 
 type httpRegionBudget struct {
 	screen, reportFramed, policyFramed bool
+	markerBytes                        uint8
 	publishedBytes                     int
 	contentDecoded, inlineName         bool
 	activeUpload, uploadMarkup         bool
@@ -509,6 +510,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		hdrParamCount := 0
 
 		hasAcceptLang, hasSecFetch := false, false
+		var fetchMode, pingTarget []byte
+		var originSeen, markerConflict bool
 		hasCL, hasTE := false, false
 		isChunkedReq := false
 		var reqContentEncoding, rawCT []byte
@@ -645,6 +648,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					addHeaderParam(pBatch.headerName(kLow), vBytes)
 				}
 			case "user-agent":
+				markerConflict = markerConflict || uaBytes != nil
 				uaBytes = vBytes
 				addHeaderParam("user-agent", vBytes)
 			case "accept-language":
@@ -654,6 +658,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			case "sec-fetch-mode":
 				hasSecFetch = true
+				markerConflict = markerConflict || fetchMode != nil
+				fetchMode = vBytes
 				if bytes.IndexAny(vBytes, "<>'`${}()\\|%@") >= 0 {
 					addHeaderParam("sec-fetch-mode", vBytes)
 				}
@@ -715,6 +721,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			case "referer":
 				addHeaderParam("referer", vBytes)
 			case "origin":
+				markerConflict = markerConflict || originSeen
+				originSeen = true
 				if originHost != nil {
 					finishOrigin(nil)
 				}
@@ -736,6 +744,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				addHeaderParam(internIPHeaderName(kLow), vBytes)
 			default:
+				if screen != nil && string(kLow) == "ping-to" {
+					markerConflict = markerConflict || pingTarget != nil
+					pingTarget = vBytes
+				}
 				if screen != nil && screen.regions.publishedBytes != 0 {
 					switch string(kLow) {
 					case "x-http-method-override", "x-http-method", "x-method-override", "x-forwarded-method", "x-forwarded-uri", "x-original-method":
@@ -820,6 +832,19 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			bodyTrim = nil // the media program has accounted for the body
 		}
 		httpBlock[Dim2xHTTPWAFBypassHdr-88] = float32(wafBypassHdr)
+		// Keep the terminal byte in the scanned value. Bind any possible
+		// terminator to the entire untransformed, explicitly sized entity.
+		if screen != nil && len(body) >= 2 && len(body) <= 5 && body[len(body)-1] == 0 &&
+			m == "POST" && !markerConflict && originHost != nil && len(uaBytes) != 0 && fd.Host != "" &&
+			(string(fetchMode) == "no-cors" || string(fetchMode) == "cors") &&
+			clCount == 1 && declaredSize == len(body) && !hasTE && len(reqContentEncoding) == 0 &&
+			!reqBodyDecoded && len(bodyTrim) == len(body) && !screen.regions.contentDecoded &&
+			(len(body) == 2 && rawCT == nil && pingTarget == nil ||
+				fd.ContentType == "text/ping" && string(fetchMode) == "no-cors" &&
+					(bytes.HasPrefix(pingTarget, []byte("https://")) || bytes.HasPrefix(pingTarget, []byte("http://"))) &&
+					httpEqualFold(body[:len(body)-1], fd.ContentType[len("text/"):])) {
+			screen.regions.markerBytes = uint8(len(body))
+		}
 		pathSc, uaSc, bodySc, originSc := sc.request.scan(rawPath, uaBytes, bodyTrim, originHost, &pBatch.stats)
 		if originSc != nil {
 			finishOrigin(originSc)

@@ -181,6 +181,7 @@ func (s *payloadStream) next() bool {
 	e, ws := s.engine, s.ws
 	opts := summaryStreamOptions(e, len(b))
 	opts.ContentMinBytes = s.contentMinBytes
+	opts.CollectChainPositions = len(b) == len(s.raw) || s.contentMinBytes > 0
 	next, err := e.prog.ScanStream(b, s.ctx, opts, ws.sc)
 	if err != nil {
 		s.err = err

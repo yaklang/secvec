@@ -6,6 +6,21 @@ import "github.com/yaklang/minirehs/ragel"
 // whose placement is consistent with its benign interpretation. Consult
 // neither the content model nor the raw buffer for unrelated families.
 func (r *PayloadDetection) checkContent(s *payloadStream) error {
+	if s.pre.active == 0 && s.encodedWord(r.Family) {
+		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+		return nil
+	}
+	if (r.Family == ClassCMDi || r.Family == ClassSSTI) && !s.sum.hardExploit && !s.sum.inCodeFence &&
+		s.sum.dominantChainID == int(s.engine.ids.cmdShellExec) {
+		where := locateOperand(s.engine, s.ws.sc, s.bytes, s.pre.active)
+		// A quoted record can be assigned to the template family by
+		// the classifier. Require neither template delimiters nor any
+		// partial template chain, as checked on both tracks above.
+		if where != noPlacement && (r.Family == ClassCMDi || where == caption && s.pre.active == operandHints) {
+			r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+			return nil
+		}
+	}
 	if s.pre.active == 1<<(Dim2xEvasionPackerObfusc-24) && s.binaryHeuristicOnly(&r.Prediction) {
 		r.Alert, r.Review = false, false
 		r.Source = PayloadFromBinary

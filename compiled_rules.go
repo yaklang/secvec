@@ -88,6 +88,7 @@ type payloadChainIDs struct {
 type payloadFlagIDs struct {
 	clockMember     ragel.FlagID
 	quantityLabel   ragel.FlagID
+	escapedWord     ragel.FlagID
 	exportedProps   ragel.FlagID
 	numberedTitles  ragel.FlagID
 	facetFilter     ragel.FlagID
@@ -131,6 +132,7 @@ type payloadFlagIDs struct {
 	hardDeserPHPPy      ragel.FlagID
 	hardCmdWin          ragel.FlagID
 	hardCmdUnix         ragel.FlagID
+	commandAction       ragel.FlagID
 	hardSQLUnionNull    ragel.FlagID
 	hardSQLCore         ragel.FlagID
 	hardSQLConfirm      ragel.FlagID
@@ -221,7 +223,6 @@ type payloadFlagIDs struct {
 	morphFormKV          ragel.FlagID
 	morphTrailingDotJWT  ragel.FlagID
 	morphJWTBody         ragel.FlagID
-	morphPostBearerLen12 ragel.FlagID
 	morphCleanEmail      ragel.FlagID
 	morphCleanTimestamp  ragel.FlagID
 	morphApostropheProse ragel.FlagID
@@ -870,8 +871,20 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"nc -e", "bash -i", "bash -c", "sh -c", "chmod +x", "chmod 777", "uname -a", "cat /etc/", "cat /proc/",
 		"{cat,/e", "{cat,/", "cat$ifs", "$ifs/", "$ifs$9", "$ifs$1", "/???/??", "c'a't ", "c\"a\"t ", "'sleep ", "\"sleep ",
 		"${ifs}cat", "${ifs}id", "${ifs}wh", "${ifs}un", "${ifs}cu", "${ifs}wg", "${ifs}ba", "${ifs}sh", "${ifs}/"))
+	// Preserve the provenance of launcher, process, system and network
+	// operations. An independent action cannot be a label separator.
+	action := b.Flag("command_action")
+	m.spec.flags.commandAction = action
+	// A text filter can be the middle of a pipeline. Protect executable
+	// neighbors even if they have no argument or leading operator.
+	stop := ragel.BuildByteSetMask("|;& \t\r\n\"'")
+	b.RuleFlag(action, b.GuardPrevBoundary(stop, b.GuardNextBoundary(stop, ciLitGroupNoGate(b,
+		"bash", "zsh", "pwsh", "powershell", "python", "perl", "ruby", "php", "cmd.exe",
+		"hostname", "whoami", "uname", "netstat", "ifconfig", "ipconfig", "getent", "env", "pwd",
+		"curl", "wget", "ping", "nslookup", "dig", "ncat", "socat", "echo", "printf",
+	))))
 	opCmdGlued := b.Cat(CatShellMetaBin, ragel.Alt(
-		reAtom(b, `[;|&][ \t]*(?:whoami|hostname|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"-]`),
+		b.Mark(action, reAtom(b, `[;|&][ \t]*(?:whoami|hostname|uname|ifconfig|ipconfig|netstat|nslookup|curl|wget|ncat|socat|bash|powershell|pwsh|cmd\.exe|certutil|bitsadmin|chmod|chown|python3?|perl|ruby)[\s;|&`+"`"+`$()/'"-]`)),
 		// An assignment such as ";cat=books" is a key/value pair. The
 		// equals sign does not terminate a shell command word.
 		reAtom(b, `[;|&][ \t]*(?:cat|head|tail|more|less|tac|xxd|base64|ping|dig|zsh|getent|sleep)[\s;|&`+"`"+`$()/'"<{-]`),
@@ -879,7 +892,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		reAtom(b, `[;|&][ \t]*printf[ \t]+['"%a-z0-9$\\-]`),
 		reAtom(b, `[;|&][ \t]*(?:echo|touch|expr)[ \t]+[a-z0-9_'"$/.-]`),
 		reAtom(b, `[;|&][ \t]*php[\s;|&`+"`"+`$()/'"-]`),
-		safeLitGroup(b,
+		b.Mark(action, safeLitGroup(b,
 			";id;", ";id|", ";id&", ";id\n", ";id)", ";id\\n", "|id;", "|id|", "|id&", "|id\n", "|id)", "|id\\n", "|nid", "\\nid\\n",
 			"$(id", "$(wh", "$(un", "$(ca", "$(cu", "$(wg", "$(ba", "$(sh", "$(/b", "$(/u",
 			"$(printf", "$(echo", "$(python", "$(perl", "$(nc",
@@ -896,7 +909,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 			";$'", "|$'", ";{cat,", "|{cat,", ";nl ", "|nl ", ";od ", "|od ", ";tac ", "|tac ",
 			";sh ", "|sh ", ";nc ", "|nc ", "| set /a", "& set /a",
 			";grep ", "|grep ", ";sort ", "|sort ", ";awk ", "|awk ", ";sed ", "|sed ", ";find ", "|find ",
-			";rsync ", "|rsync ", ";curl ", "|curl ", ";wget ", "|wget ", ";sleep ", "|sleep ", ";ping ", "|ping "),
+			";rsync ", "|rsync ", ";curl ", "|curl ", ";wget ", "|wget ", ";sleep ", "|sleep ", ";ping ", "|ping ")),
 	))
 	opCmdWord := b.Cat(CatShellMetaBin, safeLitGroup(b,
 		"whoami", "uname", "ifconfig", "ipconfig", "netstat", "nslookup",
