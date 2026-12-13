@@ -52,7 +52,7 @@ func (m *docContextModule) activeMarkup(b *ragel.Builder) {
 	attribute("script_target", open+token("javascript")+ws+":"+ws+op, "href=", "src=", "action=", "formaction=")
 }
 
-func markupCandidate(v *PVec2x) bool {
+func behaviorScalar(v *PVec2x) bool {
 	return v[Dim2xSuppressSourceCode] == 0 && v[Dim2xSuppressArticleHTML] == 0 && v[Dim2xSuppressMinifiedJS] == 0
 }
 

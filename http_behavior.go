@@ -72,7 +72,16 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	if n > 2048 || !scalar {
 		return 0
 	}
-	if has('=') && has(':') && (has('(') || has('.')) && markupCandidate(v) {
+	if loc == LocPath && (flag(f.pathDelay) || flag(f.pathPredicate)) && !has('/') &&
+		sc.TrackTotalFenceToggles(tr) == 0 && behaviorScalar(v) {
+		if flag(f.pathDelay) {
+			return HTTPBehaviorCommand
+		}
+		if !flag(f.standaloneSQL) && !flag(f.leadingComment) && !hit(id.sqlSelectFrom) && !has('\n') && !has('\r') {
+			return HTTPBehaviorSQL
+		}
+	}
+	if has('=') && has(':') && (has('(') || has('.')) && behaviorScalar(v) {
 		if _, end := activeAttribute(sc, e, tr); end != 0 {
 			return HTTPBehaviorActiveMarkup
 		}
@@ -86,9 +95,12 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		// Resolve repeated pipelines with both quote styles on this track.
 		// A lone separator or a command-shaped metadata key is insufficient.
 		repeated := sc.TrackUnfencedHits(tr, id.cmdShellExec) >= 2
+		// A plus inferred as whitespace in a path needs the stronger
+		// segment proof above. Preserve explicitly encoded command gaps.
+		explicit := tr == ragel.TrackDecoded && loc == LocPath && !sc.Stats.QueryPlusDecoded
 		if has('`') && hit(id.cmdSubshell) ||
 			repeated && flag(f.pipeCommand) && has('|') && has('\'') && has('"') ||
-			flag(f.shellDelay) && (repeated || tr == ragel.TrackDecoded && loc == LocPath) ||
+			flag(f.shellDelay) && (repeated || explicit) ||
 			loc == LocHeader && has('{') && has('}') && has('(') && has(')') && hit(id.cmdUnixDirect) {
 			return HTTPBehaviorCommand
 		}

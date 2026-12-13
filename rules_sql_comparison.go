@@ -2,15 +2,16 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+func comparisonSuffix(gap string) string {
+	const integer = `[0-9]{1,20}`
+	return gap + integer + gap + `(?:=|<>|!=|[<>]=?)` + gap + integer + gap + `(?:--|#)` + gap + `-?` + gap
+}
+
 // Preserve the public chain vocabulary. Comparisons between arbitrary
 // numeric constants need not be tautologies. Keep the entire predicate
 // on the same track, beginning at a quote and ending at a line comment.
 func (m *docContextModule) quotedComparison(b *ragel.Builder) {
-	const (
-		space   = `[ \t]*`
-		integer = `[0-9]{1,20}`
-		expr    = space + integer + space + `(?:=|<>|!=|[<>]=?)` + space + integer + space + `(?:--|#)` + space + `-?` + space
-	)
+	expr := comparisonSuffix(`[ \t]*`)
 	flag := b.Flag("quoted_comparison")
 	m.spec.flags.quotedComparison = flag
 	id, err := b.DefineASCIIDFA("quoted_comparison", false, expr, 96, ragel.EffectSetFlag(flag))
@@ -48,6 +49,25 @@ func (m *docContextModule) pathProjection(b *ragel.Builder) {
 	boundary := ragel.BuildByteSetMask("+\t )'\"")
 	b.OnMatch(b.GuardPrevInSet(boundary, b.AnyLitI("union+", "union ")), func(c *ragel.ActionCtx) {
 		if !c.InCodeFence() {
+			c.RestartDFA(id)
+		}
+	})
+}
+
+// A literal plus is also valid in a path. Require two separators,
+// an attached operand, a full comparison and a terminal line comment.
+// Ordinary formulae and an isolated comparison are insufficient.
+func (m *docContextModule) pathPredicate(b *ragel.Builder) {
+	expr := comparisonSuffix(`[+ \t]*`)
+	flag := b.Flag("path_predicate")
+	m.spec.flags.pathPredicate = flag
+	id, err := b.DefineASCIIDFA("path_predicate", false, expr, 96, ragel.EffectSetFlag(flag))
+	if err != nil {
+		panic(err)
+	}
+	left := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_)'\"")
+	b.OnMatch(b.GuardPrevInSet(left, b.AnyLitI("+and+", "+or+", "+xor+", " and ", " or ", " xor ")), func(c *ragel.ActionCtx) {
+		if (c.CurrentByte() == '+' || c.Track() == ragel.TrackDecoded) && !c.InCodeFence() {
 			c.RestartDFA(id)
 		}
 	})

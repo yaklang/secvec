@@ -6,7 +6,7 @@ import "github.com/yaklang/minirehs/ragel"
 // when the syntax is split by normalization. Both ends were captured by
 // the same attribute automaton on the same track.
 func (s *payloadStream) attributeWitness(r *PayloadDetection) bool {
-	if r.Prediction.AllowlistVetoed || s.sum.inCodeFence || !markupCandidate(&s.vector) {
+	if r.Prediction.AllowlistVetoed || s.sum.inCodeFence || !behaviorScalar(&s.vector) {
 		return false
 	}
 	sc := s.ws.sc
