@@ -501,7 +501,13 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			w.screenPrimitives(v, w.embed.sc)
 		}
 	}
-	risk := maxParamSlotAttack(v)
+	// Only empty fields, clean scalar projections and cached headers
+	// arrive without scan stats. Cache admission requires zero risk.
+	// For scanned fields use the final projection after screening.
+	var risk float32
+	if st != nil {
+		risk = maxParamSlotAttack(v)
+	}
 	var score float32
 	if m := &w.views.fields[index]; m.identifier {
 		// Do not count a name as another value, a duplicate parameter
@@ -517,7 +523,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
 		score = httpRegionScore(v, risk)
 		if w.collectGlobal {
-			w.global.observe(v, f.loc, score, window)
+			w.global.observe(v, f.loc, risk, score, window)
 		}
 		if w.ranker != nil {
 			score = w.ranker.rank(v[:88], score)

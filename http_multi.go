@@ -111,15 +111,29 @@ var globalMeans = [...]int{
 
 // 0..39 and 60..87 retain independent peak activations. 40..47 summarize
 // the densest raw windows. 48..59 describe average field morphology.
-func (g *HTTPGlobalVector) observe(v *PVec2x, loc ParamLocation, evidence float32, window ragel.SyntaxWindow) {
-	for j, x := range v[:40] {
-		g[j] = max(g[j], x)
+// risk is the maximum of [24,40), [64,76) and [84,88) after screening.
+// The peaks start at zero, so a zero maximum cannot change those ranges.
+func (g *HTTPGlobalVector) observe(v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow) {
+	for i := 0; i < 24; i += 4 {
+		g.peak4(v, i)
 	}
-	for j, x := range v[60:88] {
-		g[60+j] = max(g[60+j], x)
+	g.peak4(v, 60)
+	for i := 76; i < 84; i += 4 {
+		g.peak4(v, i)
 	}
-	for j, x := range windowFeatures(window) {
-		g[40+j] = max(g[40+j], x)
+	if risk != 0 {
+		for i := 24; i < 40; i += 4 {
+			g.peak4(v, i)
+		}
+		for i := 64; i < 76; i += 4 {
+			g.peak4(v, i)
+		}
+		g.peak4(v, 84)
+	}
+	if window.End != 0 {
+		for j, x := range windowFeatures(window) {
+			g[40+j] = max(g[40+j], x)
+		}
 	}
 	for j, dim := range globalMeans {
 		g[48+j] += v[dim]
@@ -164,4 +178,12 @@ func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) 
 	g[125] = httpBit(t.typeConflict)
 	g[126] = float32(n-t.groups) * inv
 	g[127] = clamp01(math.Log1p(float64(w.budget.used-t.identifierBytes)/float64(n)) / math.Log1p(4096))
+}
+
+// Four independent peak comparisons per iteration.
+func (g *HTTPGlobalVector) peak4(v *PVec2x, i int) {
+	g[i] = max(g[i], v[i])
+	g[i+1] = max(g[i+1], v[i+1])
+	g[i+2] = max(g[i+2], v[i+2])
+	g[i+3] = max(g[i+3], v[i+3])
 }

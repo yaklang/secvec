@@ -150,6 +150,35 @@ func TestHTTPMultiRegionIdentity(t *testing.T) {
 	}
 }
 
+func TestHTTPGlobalPeaks(t *testing.T) {
+	// Compare every coordinate separately so another positive dimension
+	// cannot conceal an omitted range. Alternate with zero-risk windows.
+	var got, want HTTPGlobalVector
+	for i := 0; i < 88; i++ {
+		var v PVec2x
+		v[i] = float32(i+1) / 100
+		var window ragel.SyntaxWindow
+		if i%2 == 1 {
+			window = ragel.SyntaxWindow{End: 64, Spaces: uint8(i / 2), Quotes: 1, Punctuation: 5}
+		}
+		got.observe(&v, LocPath, maxParamSlotAttack(&v), 0, window)
+		for j, x := range v[:88] {
+			if j < 40 || j >= 60 {
+				want[j] = max(want[j], x)
+			}
+		}
+		for j, x := range windowFeatures(window) {
+			want[40+j] = max(want[40+j], x)
+		}
+		for j, dim := range globalMeans {
+			want[48+j] += v[dim]
+		}
+		if !slices.Equal(got[:88], want[:88]) {
+			t.Fatalf("global projection diverged at input coordinate %d", i)
+		}
+	}
+}
+
 func TestHTTPMultiPooling(t *testing.T) {
 	r := HTTPMultiReport{Regions: HTTPRegionReport{Fields: make([]HTTPRegion, 2)}}
 	r.Regions.Fields[0].Vector[0] = 1
