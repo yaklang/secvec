@@ -80,7 +80,7 @@ type HTTPRegionWorkspace struct {
 	content                       httpContentSlots
 	sampling                      edgeSampling
 	headers                       *headerProjectionCache
-	standardBytes                 int
+	byteBudget                    HTTPByteBudget
 	identifiers                   identifierSelection
 	frame                         httpFlowScratch
 	context                       httpContextState
@@ -123,18 +123,36 @@ func (w *HTTPRegionWorkspace) SetLegacyJSONStrings(legacy bool) {
 	w.legacyJSONStrings = legacy
 }
 
-// SetStandardByteLimit reserves the part of the configured HTTP limits
-// above n for large plain bodies and multipart uploads. The reserve is
-// opt-in and only affects screening. No HTTPMultiConfig limit is raised.
-// Transfer, content, charset and MIME decoders stay within the lower
-// budget. Large admitted bodies use compact evidence offset tables.
-// Zero restores uniform limits. Configure once per worker.
-func (w *HTTPRegionWorkspace) SetStandardByteLimit(n int) error {
-	if w == nil || n < 0 {
+// HTTPByteBudget partitions the configured screening limits. It never
+// increases an HTTPMultiConfig limit. The zero value uses uniform limits.
+type HTTPByteBudget struct {
+	// Reserve the part above StandardBytes for plain bodies and multipart
+	// uploads that fit in their entirety. Transfer, content, charset and
+	// MIME decoders still use the lower budget.
+	StandardBytes int
+	// Allow untransformed JSON and form bodies to share the reserve
+	// across fields. Each field is still limited to StandardBytes.
+	// Requires a positive StandardBytes. Field count and K are unchanged.
+	RecordReserve bool
+}
+
+// SetByteBudget configures screening once per worker. The reservation
+// ceiling is the lesser of MaxDecodeBytes and the aggregate payload cap.
+func (w *HTTPRegionWorkspace) SetByteBudget(b HTTPByteBudget) error {
+	if w == nil || b.StandardBytes < 0 {
 		return errors.New("secvec: HTTP workspace and nonnegative standard byte limit required")
 	}
-	w.standardBytes = n
+	if b.RecordReserve && b.StandardBytes == 0 {
+		return errors.New("secvec: record reserve requires a positive standard byte limit")
+	}
+	w.byteBudget = b
 	return nil
+}
+
+// SetStandardByteLimit reserves bytes above n for plain bodies and uploads
+// only. Zero restores uniform limits.
+func (w *HTTPRegionWorkspace) SetStandardByteLimit(n int) error {
+	return w.SetByteBudget(HTTPByteBudget{StandardBytes: n})
 }
 
 // Close releases scanner resources and drops retained buffer capacity.
@@ -221,19 +239,23 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.context.screen && w.context.profile != nil && len(w.context.profile.published) > 0 {
 		w.budget.publishedBytes = -1
 	}
-	if w.context.screen && w.standardBytes > 0 {
+	if standard := w.byteBudget.StandardBytes; w.context.screen && standard > 0 {
 		b := &w.budget
+		b.recordReserve = w.byteBudget.RecordReserve
 		b.bulkLimit = b.decodeBytes
 		if b.maxBytes > 0 {
 			b.bulkLimit = min(b.bulkLimit, b.maxBytes)
-			b.maxBytes = min(b.maxBytes, w.standardBytes)
+			b.maxBytes = min(b.maxBytes, standard)
 		} else {
-			b.maxBytes = w.standardBytes
+			b.maxBytes = standard
 		}
-		b.decodeBytes = min(b.decodeBytes, w.standardBytes)
+		b.decodeBytes = min(b.decodeBytes, standard)
 	}
 	b := &w.frame.batch
 	b.regions, b.views = &w.budget, &w.views
+	if t := w.wireTrace; t != nil && t.body.HTTPSourceMap != nil {
+		w.budget.source = &t.body
+	}
 	defer w.releaseInput()
 
 	var fd FlowDissection
@@ -353,6 +375,7 @@ func (w *HTTPRegionWorkspace) prepareGroups(slots []httpParamRef) {
 }
 
 func (w *HTTPRegionWorkspace) releaseInput() {
+	w.budget.source = nil
 	b := &w.frame.batch
 	clear(b.rawSlices)
 	clear(b.sliceStack[:])
@@ -386,9 +409,16 @@ func (w *HTTPRegionWorkspace) scan() error {
 		if w.proofPlan == nil {
 			w.proofPlan = w.structurePlan
 		}
-		// Only the field projection can satisfy a private argument
-		// proof. Explicit observers retain all of their requested views.
-		if err := w.scanner.SetFieldTokenPlan(w.proofPlan); err != nil {
+		// Cookies have no universal escape convention. Keep the literal
+		// view even when an encoded candidate produces a separate proof.
+		// Query, form and JSON values require only their declared view.
+		var err error
+		if w.budget.cookieProof {
+			err = w.scanner.SetTokenPlan(w.proofPlan)
+		} else {
+			err = w.scanner.SetFieldTokenPlan(w.proofPlan)
+		}
+		if err != nil {
 			return err
 		}
 		defer w.scanner.SetSyntaxPlan(nil)

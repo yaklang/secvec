@@ -67,9 +67,17 @@ func NewHTTPProfileBuilder(maxRoutes, maxFields, minSamples int) (*HTTPProfileBu
 // ObserveTrusted commits a complete request atomically. The same extraction
 // settings should be used for training and serving. K does not limit the
 // observations. Incomplete training examples are rejected before updating.
+// When a workspace byte reservation is configured, use the same screening
+// limits and transport semantics as DetectInto. Otherwise preserve legacy
+// profile extraction.
 func (b *HTTPProfileBuilder) ObserveTrusted(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace) error {
 	if b == nil || b.profile == nil || w == nil {
 		return errors.New("secvec: active HTTP profile builder and workspace required")
+	}
+	if w.byteBudget.StandardBytes > 0 {
+		if err := w.context.enableScreen(cfg); err != nil {
+			return err
+		}
 	}
 	w.context.active = true
 	w.context.builder = b

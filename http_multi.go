@@ -35,7 +35,8 @@ type HTTPMultiConfig struct {
 	Selection      ragel.RegionSelection
 	Ranker         *HTTPRegionRanker
 	DisableWindows bool
-	// ScreenInto and DetectInto only. MaxDecodeBytes caps each transfer,
+	// Screening and trusted profile observations with a byte reservation.
+	// MaxDecodeBytes caps each transfer,
 	// content, charset and field decoding stage. For RPC the transport
 	// Base64 and the sum of all message inflations each have their own
 	// stage limit. Zero selects 128 KiB.

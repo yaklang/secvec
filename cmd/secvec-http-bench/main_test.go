@@ -39,6 +39,31 @@ func TestReportUnits(t *testing.T) {
 	}
 }
 
+func TestReportRecordReserve(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Limits.MaxBytes, cfg.MaxDecodeBytes = 512, 512
+	part := strings.Repeat("a", 48)
+	raw := "POST /items HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\na=" + part + "&b=" + part
+	buf := binary.BigEndian.AppendUint32(nil, 1)
+	buf = binary.BigEndian.AppendUint32(append(buf, 0), uint32(len(raw)))
+	buf = append(buf, raw...)
+	for _, enabled := range []bool{false, true} {
+		var out bytes.Buffer
+		o := options{budget: secvec.HTTPByteBudget{StandardBytes: 64, RecordReserve: enabled}}
+		if err := benchmark(bytes.NewReader(buf), &out, cfg, "framed", 1024, 1024, 1, "", o); err != nil {
+			t.Fatal(err)
+		}
+		var r report
+		if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.Settings.RecordReserve != enabled || r.Settings.StandardBytes != 64 ||
+			(r.Incomplete == 0) != enabled || (r.CompletePayloadBytes == 96) != enabled {
+			t.Fatal("incorrect budget or coverage", err, r.Settings, r.Incomplete, r.CompletePayloadBytes)
+		}
+	}
+}
+
 func TestCPUProfileIsSeparateFromTiming(t *testing.T) {
 	cfg, err := secvec.DefaultHTTPScreenConfig()
 	if err != nil {

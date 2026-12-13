@@ -128,7 +128,7 @@ func (c config) run(in io.Reader, out io.Writer) error {
 }
 func run() error {
 	c := config{}
-	field := flag.String("field-decoding", "none", "optional context: none, percent, form, json, percent-base64")
+	field := flag.String("field-decoding", "none", "optional context: none, percent, form, json, percent-base64, double-percent, html-references")
 	flag.StringVar(&c.backend, "backend", "incremental", "incremental, stream or pure (Go stream)")
 	langs := flag.String("languages", "all", "comma-separated grammars")
 	info := flag.Bool("schema", false, "print event vocabulary and resident sizes, then exit")
@@ -151,6 +151,10 @@ func run() error {
 		c.opts.Field = ragel.FieldJSONString
 	case "percent-base64":
 		c.opts.Field = ragel.FieldPercentBase64
+	case "double-percent":
+		c.opts.Field = ragel.FieldDoublePercent
+	case "html-references":
+		c.opts.Field = ragel.FieldHTMLReferences
 	default:
 		return fmt.Errorf("unknown field decoder")
 	}

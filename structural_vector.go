@@ -52,6 +52,15 @@ const (
 	structureTracks
 )
 
+// StructureEvidence is one retained syntax event. Event offsets are local
+// to its track. [RawFrom, RawTo) refers to the enclosing payload segment
+// or scanned HTTP field. An empty interval has no proven source, for
+// example when the event crosses two separate Base64 candidates.
+type StructureEvidence struct {
+	Event          ragel.SyntaxEvent
+	RawFrom, RawTo uint32
+}
+
 type TrackStructure struct {
 	Bytes                   uint64
 	Processed               uint32
@@ -63,6 +72,11 @@ type TrackStructure struct {
 	// If the observation contains a complete request-shaped prefix,
 	// retain the head and body claims in this track's coordinates.
 	Request ragel.RequestHint
+	// Only Evidence[:Retained] is populated. Events counts all observed
+	// events. Missing examples cannot establish absence of a role.
+	Events   uint32
+	Retained uint8
+	Evidence [ragel.MaxSyntaxEvidence]StructureEvidence
 }
 
 // StructureProjection contains no input bytes. Leaf intervals refer
@@ -76,8 +90,13 @@ type StructureProjection struct {
 	FieldErrorAt         int // -1 when no error was reported
 	FieldChanges, Mapped uint32
 	MapLimited           bool
-	LeafCount            uint16
-	LeafBody             [4][2]uint32
+	// A nonzero Base64Boundary identifies a synthetic space in the
+	// Base64 track. Base64Repeated marks two views of the same bytes.
+	// A joined track is not a single source for a syntax relation.
+	Base64Boundary uint16
+	Base64Repeated bool
+	LeafCount      uint16
+	LeafBody       [4][2]uint32
 }
 
 func (p *StructureProjection) Limited() bool {
@@ -140,15 +159,36 @@ func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
 		out.FieldEncoding, out.FieldErrorAt, out.FieldChanges, out.Mapped, out.MapLimited = field.Encoding, field.ErrorAt, field.Changes, field.Mapped, field.MapLimited
 	}
 	out.LeafCount, out.LeafBody = raw.Markup.LeafCount, raw.Markup.LeafBody
+	if tracks[StructureBase64] != nil {
+		offset, repeated := sc.Base64Boundary()
+		out.Base64Boundary, out.Base64Repeated = uint16(offset), repeated
+	}
+	kinds := [structureTracks]ragel.TrackKind{
+		StructureRaw:        ragel.TrackRaw,
+		StructureNormalized: ragel.TrackDecoded,
+		StructureBase64:     ragel.TrackBase64,
+	}
 	best := syntaxQuality(raw)
 	for i, t := range tracks {
 		if t == nil {
 			continue
 		}
-		out.Tracks[i] = TrackStructure{
+		dst := &out.Tracks[i]
+		*dst = TrackStructure{
 			Bytes: t.Bytes, Processed: t.Processed, Tokens: t.Tokens, Status: t.Status,
 			Languages: t.Languages, Alternatives: t.Alternatives, Depth: t.Depth, Present: true,
-			Request: t.Request,
+			Request: t.Request, Events: t.Events, Retained: t.Retained,
+		}
+		for j, event := range t.Evidence[:t.Retained] {
+			a := &dst.Evidence[j]
+			a.Event = event
+			if StructureTrack(i) == StructureField {
+				a.RawFrom, a.RawTo, _ = field.RawRange(event.From, event.To)
+				continue
+			}
+			if start, end, ok := sc.TrackRawRange(kinds[i], int(event.From), int(event.To)); ok {
+				a.RawFrom, a.RawTo = uint32(start), uint32(end)
+			}
 		}
 		// Prefer a complete explicit transformation to a heuristic one.
 		// Fall back to raw on invalid field syntax or an uninformative tie.

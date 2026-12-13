@@ -28,8 +28,13 @@ func (e *HTTPEdge) route(w *HTTPRegionWorkspace) (edgeID, bool) {
 	if len(b) < 3 || len(b) > 512 {
 		return edgeID{}, false
 	}
-	// A different raw-body reservation is a distinct coverage policy.
-	return e.index('r', edgeID{}, uint64(w.standardBytes), string(b)), true
+	// A different reservation is a distinct coverage policy. Preserve
+	// existing route keys when the record reserve is disabled.
+	policy := uint64(w.byteBudget.StandardBytes)
+	if w.byteBudget.RecordReserve {
+		policy |= 1 << 63
+	}
+	return e.index('r', edgeID{}, policy, string(b)), true
 }
 
 type edgeVector [32]uint8

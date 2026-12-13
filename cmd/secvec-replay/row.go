@@ -48,6 +48,48 @@ type segmentSyntax struct {
 	Primary   secvec.StructureTrack `json:"primary"`
 	Limited   bool                  `json:"limited"`
 	Requests  []requestSyntax       `json:"requests,omitempty"`
+	Origins   *syntaxOrigins        `json:"origins,omitempty"`
+}
+
+// Keep the lexical scanner's coordinates separate from both the derived
+// track and the original HTTP request. Clients can compose the raw span
+// with a segment's start or the source map returned for a field.
+type syntaxOrigins struct {
+	Base64Boundary uint16    `json:"base64_boundary,omitempty"`
+	Base64Repeated bool      `json:"base64_repeated,omitempty"`
+	Events         [4]uint32 `json:"events"`
+	Anchors        []anchor  `json:"anchors"`
+}
+
+type anchor struct {
+	Track    secvec.StructureTrack `json:"track"`
+	Language uint8                 `json:"language"`
+	Role     uint8                 `json:"role"`
+	Depth    uint8                 `json:"depth"`
+	Span     [2]uint32             `json:"span"`
+	Raw      *[2]uint32            `json:"raw,omitempty"`
+}
+
+func origins(p *secvec.StructureProjection) *syntaxOrigins {
+	o := &syntaxOrigins{Base64Boundary: p.Base64Boundary, Base64Repeated: p.Base64Repeated}
+	n := 0
+	for i := range p.Tracks {
+		o.Events[i] = p.Tracks[i].Events
+		n += int(p.Tracks[i].Retained)
+	}
+	o.Anchors = make([]anchor, 0, n)
+	for i := range p.Tracks {
+		t := &p.Tracks[i]
+		for _, a := range t.Evidence[:t.Retained] {
+			e := a.Event
+			v := anchor{Track: secvec.StructureTrack(i), Role: uint8(e.Role), Language: uint8(e.Language), Depth: e.Depth, Span: [2]uint32{e.From, e.To}}
+			if a.RawFrom < a.RawTo {
+				v.Raw = &[2]uint32{a.RawFrom, a.RawTo}
+			}
+			o.Anchors = append(o.Anchors, v)
+		}
+	}
+	return o
 }
 
 // Offsets are local to Track. Never mix a normalized body offset with
@@ -82,9 +124,12 @@ func appendRequest(dst []requestSyntax, i int, t secvec.TrackStructure) []reques
 	})
 }
 
-func (r *payloadRow) observe(s secvec.PayloadStructure) {
+func (r *payloadRow) observe(s secvec.PayloadStructure, withOrigins bool) {
 	p := &s.Structure
 	v := segmentSyntax{Span: [2]int{s.Offset, s.Offset + s.Length}, Primary: p.Primary, Limited: p.Limited()}
+	if withOrigins {
+		v.Origins = origins(p)
+	}
 	for i, t := range p.Tracks {
 		v.Languages[i], v.Processed[i] = uint8(t.Languages), t.Processed
 		v.Requests = appendRequest(v.Requests, i, t)
@@ -93,24 +138,39 @@ func (r *payloadRow) observe(s secvec.PayloadStructure) {
 }
 
 type field struct {
-	Syntax          *fieldSyntax         `json:"syntax,omitempty"`
-	Component       string               `json:"component"`
-	Index           int                  `json:"index"`
-	Location        secvec.ParamLocation `json:"location"`
-	Name            *string              `json:"name,omitempty"`
-	Occurrence      int                  `json:"occurrence"`
-	Rank            int                  `json:"rank"`
-	RankScore       float32              `json:"rank_score"`
-	Risk            float32              `json:"risk"`
-	Bytes           int                  `json:"bytes"`
-	Layers          uint8                `json:"layers"`
-	FormPlus        bool                 `json:"form_plus,omitempty"`
-	InferredPlus    bool                 `json:"inferred_plus,omitempty"`
-	NormalizedBytes int                  `json:"normalized_bytes,omitempty"`
-	Container       string               `json:"container"`
-	Broken          bool                 `json:"broken"`
-	Truncated       bool                 `json:"truncated"`
-	Span            *[2]int              `json:"wire_span,omitempty"`
+	Syntax           *fieldSyntax         `json:"syntax,omitempty"`
+	ArgumentEncoding uint8                `json:"argument_encoding,omitempty"`
+	ArgumentChanges  uint32               `json:"argument_changes,omitempty"`
+	Component        string               `json:"component"`
+	Index            int                  `json:"index"`
+	Location         secvec.ParamLocation `json:"location"`
+	Name             *string              `json:"name,omitempty"`
+	Occurrence       int                  `json:"occurrence"`
+	Rank             int                  `json:"rank"`
+	RankScore        float32              `json:"rank_score"`
+	Risk             float32              `json:"risk"`
+	Bytes            int                  `json:"bytes"`
+	Layers           uint8                `json:"layers"`
+	FormPlus         bool                 `json:"form_plus,omitempty"`
+	InferredPlus     bool                 `json:"inferred_plus,omitempty"`
+	NormalizedBytes  int                  `json:"normalized_bytes,omitempty"`
+	Container        string               `json:"container"`
+	Broken           bool                 `json:"broken"`
+	Truncated        bool                 `json:"truncated"`
+	Span             *[2]int              `json:"wire_span,omitempty"`
+	EntitySpan       *[2]int              `json:"entity_span,omitempty"`
+}
+
+type bodyMapping struct {
+	BodyStart      int  `json:"body_start"`
+	EntityBytes    int  `json:"entity_bytes"`
+	Dechunked      bool `json:"dechunked,omitempty"`
+	Inflated       bool `json:"inflated,omitempty"`
+	Transcoded     bool `json:"transcoded,omitempty"`
+	TrustedContent bool `json:"trusted_content,omitempty"`
+	Limited        bool `json:"chunk_map_limited,omitempty"`
+	// Each tuple is (request offset, transfer-decoded offset, byte length).
+	Chunks [][3]int `json:"chunks,omitempty"`
 }
 
 type evidence struct {
@@ -123,6 +183,7 @@ type evidence struct {
 
 type httpRow struct {
 	Structure *secvec.HTTPStructureStats `json:"structure,omitempty"`
+	Source    *bodyMapping               `json:"source_map,omitempty"`
 	record
 	Policy        secvec.HTTPContextFlags  `json:"policy_violation"`
 	Protocol      bool                     `json:"protocol_anomaly"`
@@ -152,6 +213,7 @@ type httpStream struct {
 	w         secvec.HTTPRegionWorkspace
 	trace     []secvec.HTTPFieldTrace
 	spans     []secvec.HTTPFieldSpan
+	mapping   secvec.HTTPSourceMap
 	enc       *json.Encoder
 	kept, all []field
 }
@@ -167,10 +229,14 @@ type fieldSyntax struct {
 	LeafCount  uint16                `json:"leaf_count,omitempty"`
 	Leaves     [][2]uint32           `json:"leaves,omitempty"`
 	Requests   []requestSyntax       `json:"requests,omitempty"`
+	Origins    *syntaxOrigins        `json:"origins,omitempty"`
 }
 
 func (s *httpStream) observe(i int, p secvec.StructureProjection) {
 	a := fieldSyntax{Primary: p.Primary, Limited: p.Limited(), FieldError: p.FieldErrorAt >= 0, LeafCount: p.LeafCount}
+	if s.o.origins {
+		a.Origins = origins(&p)
+	}
 	for j, t := range p.Tracks {
 		a.Languages[j] = uint8(t.Languages)
 		a.Processed[j] = t.Processed
@@ -195,10 +261,19 @@ func (s *httpStream) field(i int) field {
 	if x, ok := s.observed[i]; ok {
 		r.Syntax = &x
 	}
-	if s.o.spans {
-		if b := s.spans[i]; b.End > b.Start {
-			r.Span = &[2]int{b.Start, b.End}
+	var wire secvec.HTTPFieldSpan
+	if s.o.sourceMap {
+		x := s.mapping.Fields[i]
+		wire = x.Wire
+		r.ArgumentEncoding, r.ArgumentChanges = uint8(x.ArgumentEncoding), x.ArgumentChanges
+		if b := x.Entity; b.End > b.Start {
+			r.EntitySpan = &[2]int{b.Start, b.End}
 		}
+	} else if s.o.spans {
+		wire = s.spans[i]
+	}
+	if wire.End > wire.Start {
+		r.Span = &[2]int{wire.Start, wire.End}
 	}
 	return r
 }
@@ -219,7 +294,9 @@ func (s *httpStream) row(f offline.Frame) error {
 	var r secvec.HTTPDetection
 	var trace []secvec.HTTPFieldTrace
 	var err error
-	if s.o.spans {
+	if s.o.sourceMap {
+		r, trace, err = s.d.DetectSourceTraceInto(f.Raw, s.o.cfg, s.profile, &s.w, s.trace, &s.mapping)
+	} else if s.o.spans {
 		r, trace, s.spans, err = s.d.DetectSpanTraceInto(f.Raw, s.o.cfg, s.profile, &s.w, s.trace, s.spans)
 	} else {
 		r, trace, err = s.d.DetectTraceInto(f.Raw, s.o.cfg, s.profile, &s.w, s.trace)
@@ -240,6 +317,16 @@ func (s *httpStream) row(f offline.Frame) error {
 		Evidence:      evidence{r.Attribution.Source, r.Attribution.Index, r.Attribution.Location, e.Kind, uint8(e.Track)},
 	}
 	issues := r.Regions.CoverageIssues()
+	if s.o.sourceMap {
+		m := &s.mapping
+		out.Source = &bodyMapping{
+			BodyStart: m.BodyStart, EntityBytes: m.EntityBytes, Dechunked: m.Dechunked,
+			Inflated: m.Inflated, Transcoded: m.Transcoded, TrustedContent: m.TrustedContent, Limited: m.ChunkMapLimited,
+		}
+		for _, c := range m.Chunks {
+			out.Source.Chunks = append(out.Source.Chunks, [3]int{c.WireStart, c.TransferStart, c.Bytes})
+		}
+	}
 	if s.observed != nil {
 		_, a := s.w.StructureSummary()
 		out.Structure = &a

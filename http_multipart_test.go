@@ -212,7 +212,7 @@ func FuzzHTTPMIMEFraming(f *testing.F) {
 		pb.init()
 		if len(body)&1 == 0 {
 			budget.bulkLimit = 512
-			pb.admitBulkBody(len(body))
+			pb.admitBulkBody(len(body), false)
 		}
 		defer func() {
 			if pb.wire.scratch != nil {

@@ -110,6 +110,77 @@ func TestScreenStandardByteLimit(t *testing.T) {
 	screenBody(t, cfg, w, "Content-Type: application/json\r\n", json, 0)
 }
 
+func TestScreenRecordReserve(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	_, _, uniform := screenWorker(t)
+	cfg.Limits.MaxBytes, cfg.MaxDecodeBytes = 512, 512
+	const json = "Content-Type: application/json\r\n"
+	const form = "Content-Type: application/x-www-form-urlencoded\r\n"
+	const text = "Content-Type: text/plain\r\n"
+	record := HTTPByteBudget{StandardBytes: 64, RecordReserve: true}
+	part := string(bytes.Repeat([]byte("v"), 48))
+	body := []byte(`{"first":"` + part + `","second":"` + part + `","last":"example%2Etest"}`)
+	encoded := []byte("first=" + part + "&second=" + part + "&last=example%2Etest")
+	if w.SetStandardByteLimit(64) != nil {
+		t.Fatal("setup")
+	}
+	screenBody(t, cfg, w, json, body, HTTPPayloadLimit)
+	if w.SetByteBudget(record) != nil || w.SetByteBudget(HTTPByteBudget{RecordReserve: true}) == nil ||
+		w.SetByteBudget(HTTPByteBudget{StandardBytes: -1}) == nil {
+		t.Fatal("record budget validation")
+	}
+	// Growing the aggregate budget must not alter offsets, the late
+	// decoded value, its ranking or the evidence available to the model.
+	for _, tc := range []struct {
+		header string
+		b      []byte
+	}{{json, body}, {form, encoded}, {text, body}, {text, encoded}, {text, []byte(part + part)}} {
+		want := screenBody(t, cfg, uniform, tc.header, tc.b, 0)
+		got := screenBody(t, cfg, w, tc.header, tc.b, 0)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatal("aggregate reserve changed the full scan", tc.header)
+		}
+	}
+	// An oversized field is reported, and does not consume the capacity
+	// of a legal field on either side. The operator still sees a gap.
+	for _, tc := range []struct {
+		header string
+		b      []byte
+	}{
+		{json, []byte(`{"left":"` + part + `","large":"` + part + part + `","right":"` + part + `"}`)},
+		{form, []byte("left=" + part + "&large=" + part + "+" + part + "&right=" + part)},
+	} {
+		got := screenBody(t, cfg, w, tc.header, tc.b, HTTPPayloadLimit)
+		s := got.Regions.Stats
+		if s.OmittedFields != 1 || s.InputFields != 2 || s.PayloadBytes != len(part)*2 || len(got.Regions.Fields) != 2 ||
+			got.Regions.Fields[1].Name != "right" {
+			t.Fatal("oversized field displaced a sibling", tc.header, s)
+		}
+	}
+	// The reserve never increases field count, permits a malformed
+	// record, or funds an expansion stage or an incomplete frame.
+	small := cfg
+	small.Limits.MaxRegions = 2
+	screenBody(t, small, w, form, encoded, HTTPFieldLimit)
+	small = cfg
+	small.Limits.MaxBytes = len(body) - 1
+	screenBody(t, small, w, json, body, HTTPPayloadLimit)
+	small = cfg
+	small.MaxDecodeBytes = len(body) - 1
+	screenBody(t, small, w, json, body, HTTPPayloadLimit)
+	screenBody(t, cfg, w, json, body[:len(body)-1], HTTPJSONFraming)
+	screenBody(t, cfg, w, json+"Content-Length: 42\r\n", body, HTTPBodyLengthMismatch|HTTPPayloadLimit)
+	compressed := screenBody(t, cfg, w, text+"Content-Encoding: gzip\r\n", gzipBytesHelper(t, []byte(part+part)), HTTPBodyDecodeLimit)
+	if compressed.Regions.Stats.PayloadBytes > record.StandardBytes {
+		t.Fatal("transport borrowed the reserve")
+	}
+	// The old API restores its original policy on the same worker.
+	if err := w.SetStandardByteLimit(64); err != nil {
+		t.Fatal(err)
+	}
+	screenBody(t, cfg, w, form, encoded, HTTPPayloadLimit)
+}
+
 func TestScreenLargeOffsetReuse(t *testing.T) {
 	_, cfg, w := screenWorker(t)
 	_, _, uniform := screenWorker(t)
@@ -274,6 +345,45 @@ func TestIncompleteSiblingKeepsFieldDecision(t *testing.T) {
 	if !r.Review || r.Regions.Stats.Incomplete {
 		t.Fatal("selection confused with framing")
 	}
+}
+
+func FuzzHTTPRecordReserve(f *testing.F) {
+	f.Add([]byte("first=one+two&second=three&last=four"), uint8(9), true)
+	f.Add([]byte(`{"a":["red","orange","yellow"],"key":"ab%20cd"}`), uint8(8), false)
+	f.Add([]byte(`{"b":"oversized","b":"x","bad":`), uint8(3), false)
+	f.Fuzz(func(t *testing.T, body []byte, size uint8, form bool) {
+		if len(body) == 0 || len(body) > 4096 {
+			return
+		}
+		n := int(size) + 1
+		const upper = 512
+		ct := "application/json"
+		if form {
+			ct = "application/x-www-form-urlencoded"
+		}
+		r := httpRegionBudget{screen: true, recordReserve: true, maxFields: 32, maxBytes: n, decodeBytes: n, bulkLimit: upper}
+		pb := httpParamBatch{regions: &r, views: &httpParamViews{}}
+		pb.init()
+		defer func() {
+			if pb.wire.scratch != nil {
+				pb.wire.scratch.Close()
+			}
+		}()
+		extractBodyParams2x(body, body, string(body), ct, []byte(ct), &pb, new(httpTokenSketch), 8192)
+		pb.flushIdentifiers()
+		var sum int
+		for _, field := range pb.rawSlices {
+			if len(field) > n {
+				t.Fatal("aggregate budget expanded an individual field")
+			}
+			sum += len(field)
+		}
+		if sum != r.used || sum > r.maxBytes || r.maxBytes > upper || len(body) > upper && r.maxBytes != n ||
+			r.decodeBytes != n || len(pb.slots) > r.maxFields || len(pb.rawSlices) != len(pb.slots) ||
+			pb.stats.Incomplete != (pb.stats.Issues != 0) || pb.stats.OmittedFields > 0 && !pb.stats.Incomplete {
+			t.Fatal("record admission accounting", r.used, sum, len(pb.slots), pb.stats)
+		}
+	})
 }
 
 func FuzzHTTPTransportCoverage(f *testing.F) {

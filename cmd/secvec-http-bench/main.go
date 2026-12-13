@@ -159,6 +159,7 @@ type settings struct {
 	MaxPayload       int                      `json:"max_payload_bytes"`
 	MaxDecode        int                      `json:"max_decode_bytes"`
 	StandardBytes    int                      `json:"standard_bytes"`
+	RecordReserve    bool                     `json:"record_reserve,omitempty"`
 	ContentDecoded   bool                     `json:"content_decoded"`
 	MinK             int                      `json:"min_k"`
 	MaxK             int                      `json:"max_k"`
@@ -269,7 +270,7 @@ type options struct {
 	rows           io.Writer
 	agentEntries   int
 	headerEntries  int
-	standardBytes  int
+	budget         secvec.HTTPByteBudget
 	content        string
 	structure      string
 	limits         offline.StructureLimits
@@ -365,7 +366,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 			return err
 		}
 	}
-	if err := w.SetStandardByteLimit(o.standardBytes); err != nil {
+	if err := w.SetByteBudget(o.budget); err != nil {
 		return err
 	}
 	warmN := min(512, len(data))
@@ -418,7 +419,8 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes,
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
 				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries, HeaderEntries: o.headerEntries,
-				Content: o.content, Scores: o.scores, NormalizedScores: o.normalized, StandardBytes: o.standardBytes,
+				Content: o.content, Scores: o.scores, NormalizedScores: o.normalized,
+				StandardBytes: o.budget.StandardBytes, RecordReserve: o.budget.RecordReserve,
 				Profiling: o.cpuProfile != "" || flushNativeProfile != nil, Structure: o.structure,
 			},
 		}
@@ -593,7 +595,9 @@ func main() {
 	profile := flag.String("cpuprofile", "", "write a new Go CPU profile after warmup (training runs only)")
 	agents := flag.Int("user-agent-cache", 0, "worker-local neutral User-Agent entries (0 disables, max 4096)")
 	headers := flag.Int("header-cache", 0, "worker-local neutral browser metadata entries, including User-Agent (0 disables, max 4096)")
-	standard := flag.Int("standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
+	var budget secvec.HTTPByteBudget
+	flag.IntVar(&budget.StandardBytes, "standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
+	flag.BoolVar(&budget.RecordReserve, "record-reserve", false, "share the reserve across JSON and form fields, keeping -standard-bytes per field")
 	content := flag.String("content-mode", "off", "collect content profiles: off, compact, detailed")
 	structure := flag.String("structure", "off", "collect structure projections: off, container, adaptive, selected, all")
 	var limits offline.StructureLimits
@@ -619,7 +623,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, structure: *structure, limits: limits, scores: *scores, normalized: *normalized, standardBytes: *standard, cpuProfile: *profile})
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, structure: *structure, limits: limits, scores: *scores, normalized: *normalized, budget: budget, cpuProfile: *profile})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

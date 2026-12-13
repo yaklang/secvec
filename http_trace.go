@@ -113,7 +113,14 @@ func (w *HTTPRegionWorkspace) endTrace(r *HTTPDetection, err error) []HTTPFieldT
 func (w *HTTPRegionWorkspace) initTrace(n int) {
 	if w.wireTrace != nil {
 		t := w.wireTrace
-		if cap(t.spans) < n {
+		if s := t.body.HTTPSourceMap; s != nil {
+			if cap(s.Fields) < n {
+				s.Fields = make([]HTTPFieldOffsets, n)
+			} else {
+				s.Fields = s.Fields[:n]
+				clear(s.Fields)
+			}
+		} else if cap(t.spans) < n {
 			t.spans = make([]HTTPFieldSpan, n)
 		} else {
 			t.spans = t.spans[:n]
@@ -131,7 +138,16 @@ func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 	b := &w.frame.batch
 	f, m := &b.slots[i], &w.views.fields[i]
 	if t := w.wireTrace; t != nil {
-		t.spans[i] = t.locate(b.rawSlices[i], f, m)
+		raw := b.rawSlices[i]
+		wire := locateField(t.raw, raw, f, m)
+		if s := t.body.HTTPSourceMap; s != nil {
+			s.Fields[i].Wire = wire
+			if f.loc == LocBody {
+				s.Fields[i].Entity = locateField(t.body.entity, raw, f, m)
+			}
+		} else {
+			t.spans[i] = wire
+		}
 	}
 	w.trace[i] = HTTPFieldTrace{
 		Component: [...]string{"value", "name", "pair"}[m.component],
@@ -142,16 +158,28 @@ func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 	}
 }
 
-// HTTPFieldSpan identifies the half-open interval in the original request
-// used for an admitted field, including any inspected name or separator.
-// A zero-length interval means unavailable. No bytes are retained.
-type HTTPFieldSpan struct {
-	Start, End int
-}
-
 type httpWireTrace struct {
 	raw   []byte
 	spans []HTTPFieldSpan
+	body  httpBodySource
+}
+
+// DetectSourceTraceInto also records entity coordinates and the first
+// 256 chunk ranges in the caller's mapping. No payload bytes are copied
+// or retained in the map. As with DetectTraceInto, field names are borrowed.
+func (d *HTTPDetector) DetectSourceTraceInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, dst []HTTPFieldTrace, mapping *HTTPSourceMap) (HTTPDetection, []HTTPFieldTrace, error) {
+	if w == nil || mapping == nil {
+		return HTTPDetection{}, nil, errors.New("secvec: HTTP source trace requires a workspace and map")
+	}
+	*mapping = HTTPSourceMap{Fields: mapping.Fields[:0], Chunks: mapping.Chunks[:0], BodyStart: -1, TrustedContent: cfg.ContentDecoded}
+	t := httpWireTrace{raw: raw, body: httpBodySource{HTTPSourceMap: mapping}}
+	w.wireTrace = &t
+	defer func() { w.wireTrace = nil }()
+	r, fields, err := d.DetectTraceInto(raw, cfg, profile, w, dst)
+	if err != nil {
+		*mapping = HTTPSourceMap{BodyStart: -1}
+	}
+	return r, fields, err
 }
 
 // DetectSpanTraceInto adds field offsets to DetectTraceInto in the same
@@ -172,8 +200,8 @@ func (d *HTTPDetector) DetectSpanTraceInto(raw []byte, cfg HTTPMultiConfig, prof
 	return r, trace, t.spans, nil
 }
 
-func (t *httpWireTrace) locate(scanned []byte, f *httpParamRef, m *httpFieldMeta) HTTPFieldSpan {
-	if len(scanned) == 0 || len(scanned) > len(t.raw) {
+func locateField(source, scanned []byte, f *httpParamRef, m *httpFieldMeta) HTTPFieldSpan {
+	if len(scanned) == 0 || len(scanned) > len(source) {
 		return HTTPFieldSpan{}
 	}
 	ptr := unsafe.SliceData(scanned)
@@ -187,8 +215,8 @@ func (t *httpWireTrace) locate(scanned []byte, f *httpParamRef, m *httpFieldMeta
 	}
 	// Only use the integer difference as a candidate index. Check actual
 	// pointer identity even when equal-sized copies or duplicates exist.
-	i := uintptr(unsafe.Pointer(ptr)) - uintptr(unsafe.Pointer(unsafe.SliceData(t.raw)))
-	if i > uintptr(len(t.raw)-len(scanned)) || &t.raw[i] != ptr {
+	i := uintptr(unsafe.Pointer(ptr)) - uintptr(unsafe.Pointer(unsafe.SliceData(source)))
+	if i > uintptr(len(source)-len(scanned)) || &source[i] != ptr {
 		return HTTPFieldSpan{}
 	}
 	return HTTPFieldSpan{int(i), int(i) + len(scanned)}

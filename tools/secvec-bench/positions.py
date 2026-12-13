@@ -1,12 +1,13 @@
 """Score offline content location independently of a request verdict.
 
-The target is a known half-open interval in the request bytes. A broad
+The target is a known half-open interval in one coordinate system. A broad
 region covering a target earns containment only. A missing map cannot
 earn credit by text, decoder output length or field name. Multiple copies
 within a single input are scored independently.
 """
 
 from collections import Counter
+from typing import NamedTuple
 
 
 def _interval(a, b, n):
@@ -15,8 +16,210 @@ def _interval(a, b, n):
     return (a, b)
 
 
+def _entity_map(replay):
+    size = replay["bytes"]
+    m = replay.get("source_map")
+    if type(size) is not int or size < 0 or not isinstance(m, dict):
+        raise ValueError("missing transport coordinates")
+    n, start = m.get("entity_bytes"), m.get("body_start")
+    if type(n) is not int or n < 0 or type(start) is not int or not 0 <= start <= size:
+        raise ValueError("invalid entity coordinates")
+    for k in (
+        "dechunked",
+        "inflated",
+        "transcoded",
+        "trusted_content",
+        "chunk_map_limited",
+    ):
+        if type(m.get(k, False)) is not bool:
+            raise ValueError("invalid transport flag")
+    chunks = m.get("chunks", [])
+    if not isinstance(chunks, list) or len(chunks) > 256:
+        raise ValueError("invalid chunk map")
+    transfer, last = 0, start
+    for chunk in chunks:
+        if (
+            not isinstance(chunk, list)
+            or len(chunk) != 3
+            or any(type(x) is not int for x in chunk)
+        ):
+            raise ValueError("invalid chunk tuple")
+        a, i, length = chunk
+        if i != transfer or length < 1 or a <= last or a + length > size:
+            raise ValueError("invalid chunk order or length")
+        transfer += length
+        last = a + length
+    if m.get("chunk_map_limited") and len(chunks) != 256:
+        raise ValueError("inconsistent chunk limit")
+    if chunks and not m.get("dechunked"):
+        raise ValueError("chunk map without transfer decoding")
+    if not (m.get("inflated") or m.get("transcoded")):
+        if not m.get("dechunked"):
+            if n != size - start:
+                raise ValueError("inconsistent direct body length")
+        elif transfer > n or (transfer != n and not m.get("chunk_map_limited")):
+            raise ValueError("inconsistent transfer length")
+    return m
+
+
+def wire_ranges(replay, start, end):
+    """Project an entity interval onto supplied byte ranges, or return ().
+
+    Validate the entire bounded map before awarding any credit. Compressed
+    and transcoded intervals must never be compared to raw annotations.
+    """
+    m = _entity_map(replay)
+    _interval(start, end, m["entity_bytes"])
+    if m.get("inflated") or m.get("transcoded"):
+        return ()
+    if not m.get("dechunked"):
+        offset = m["body_start"]
+        return ((offset + start, offset + end),)
+    parts = []
+    for wire, pos, n in m.get("chunks", []):
+        a, b = max(start, pos), min(end, pos + n)
+        if a < b:
+            parts.append((wire + a - pos, wire + b - pos))
+        if pos + n >= end:
+            return tuple(parts)
+    return ()
+
+
+class Origin(NamedTuple):
+    """One retained event with distinct coordinates. Empty means unavailable."""
+
+    track: int
+    language: int
+    role: int
+    depth: int
+    span: tuple
+    raw: tuple
+    entity: tuple
+    wire: tuple
+
+
+def _pair(v, size):
+    if not isinstance(v, (list, tuple)) or len(v) != 2:
+        raise ValueError("expected a pair of offsets")
+    return _interval(*v, size)
+
+
+def _events(syntax, n):
+    origins = syntax.get("origins")
+    if not isinstance(origins, dict):
+        raise TypeError("missing structure evidence")
+    events = origins["events"]
+    processed = syntax["processed"]
+    if (
+        any(
+            not isinstance(v, list)
+            or len(v) != 4
+            or any(type(x) is not int or x < 0 for x in v)
+            for v in (events, processed)
+        )
+        or processed[0] > n
+    ):
+        raise ValueError("invalid track counts")
+    split = origins.get("base64_boundary", 0)
+    repeated = origins.get("base64_repeated", False)
+    if (
+        type(split) is not int
+        or not 0 <= split <= 510
+        or type(repeated) is not bool
+        or (repeated and not split)
+    ):
+        raise ValueError("invalid Base64 join")
+    counts = [0] * 4
+    rows = origins["anchors"]
+    if not isinstance(rows, list) or len(rows) > 32:
+        raise ValueError("invalid retained event count")
+    for a in rows:
+        k = a["track"]
+        if type(k) is not int or not 0 <= k < 4:
+            raise ValueError("unknown structure track")
+        counts[k] += 1
+        span = _pair(a["span"], processed[k])
+        raw = _pair(a["raw"], n) if "raw" in a else ()
+        if k == 0 and raw != span:
+            raise ValueError("raw event changed coordinates")
+        if k == 3 and bool(raw) == bool(split and span[0] <= split < span[1]):
+            raise ValueError("inconsistent Base64 projection")
+        if any(
+            type(a[x]) is not int or not 0 <= a[x] <= 255
+            for x in ("language", "role", "depth")
+        ):
+            raise ValueError("invalid structure event")
+        yield a, k, span, raw
+    if counts != [min(8, v) for v in events]:
+        raise ValueError("inconsistent retained event count")
+
+
+def structure_origins(replay, item):
+    """Map observed examples, including partial prefixes. No absence claims.
+
+    Pass one HTTP candidate or one payload segment. The local raw interval
+    never moves between fields. Only an exact coordinate map can supply wire
+    offsets. A payload segment's wire is the enclosing payload document.
+    """
+    size = replay["bytes"]
+    if type(size) is not int or size < 0:
+        raise ValueError("invalid input size")
+    entity = direct = ()
+    if replay["mode"] == "payload":
+        direct = _pair(item["span"], size)
+        n = direct[1] - direct[0]
+        syntax = item
+    elif replay["mode"] == "http":
+        n = item["bytes"]
+        if type(n) is not int or n < 0:
+            raise ValueError("invalid field size")
+        syntax = item["syntax"]
+        if "wire_span" in item:
+            direct = _pair(item["wire_span"], size)
+        if "entity_span" in item:
+            if item["location"] != "body":
+                raise ValueError("entity offset outside body")
+            entity = _pair(item["entity_span"], _entity_map(replay)["entity_bytes"])
+        for bounds in (direct, entity):
+            if bounds and bounds[1] - bounds[0] != n:
+                raise ValueError("inconsistent field size")
+    else:
+        raise ValueError("unknown replay mode")
+    out = []
+    for a, k, span, raw in _events(syntax, n):
+        local = wire = ()
+        if raw:
+            x, y = raw
+            if entity:
+                local = (entity[0] + x, entity[0] + y)
+                wire = wire_ranges(replay, *local)
+            if direct:
+                exact = ((direct[0] + x, direct[0] + y),)
+                if entity and wire != exact:
+                    raise ValueError("conflicting wire and entity coordinates")
+                wire = exact
+        out.append(
+            Origin(k, a["language"], a["role"], a["depth"], span, raw, local, wire)
+        )
+    return out
+
+
 def measure(targets, replay):
-    n = replay["bytes"]
+    """Score original request offsets only, preserving the wire baseline."""
+    return _measure(targets, replay, replay["bytes"], "wire_span", "raw")
+
+
+def measure_entity(targets, replay):
+    """Score independently annotated, transfer/content/charset decoded bytes.
+
+    Callers must match the original input and decoded entity to their
+    reference first. Names and lengths are insufficient for alignment.
+    """
+    m = _entity_map(replay)
+    return _measure(targets, replay, m["entity_bytes"], "entity_span", "entity")
+
+
+def _measure(targets, replay, n, span, prefix):
     if type(n) is not int or n < 0:
         raise ValueError("invalid input length")
     fields = replay["candidates"]
@@ -29,10 +232,12 @@ def measure(targets, replay):
         if type(f["rank"]) is not int or f["rank"] < 0:
             raise ValueError("invalid field rank")
         seen.add(i)
-        if "wire_span" in f:
-            a, b = _interval(*f["wire_span"], n)
+        if span in f:
+            if span == "entity_span" and f.get("location") != "body":
+                raise ValueError("entity offset outside body")
+            a, b = _interval(*f[span], n)
             if type(f["bytes"]) is not int or b - a != f["bytes"]:
-                raise ValueError("wire mapping must preserve field length")
+                raise ValueError("mapping must preserve field length")
             mapped.append((a, b, f))
     ranks = {f["index"]: f["rank"] for f in fields if f["rank"]}
     if (
@@ -49,7 +254,7 @@ def measure(targets, replay):
         raise ValueError("inconsistent field ordering")
     result = []
     for t in targets:
-        a, b = _interval(t["raw_start"], t["raw_end"], n)
+        a, b = _interval(t.get(prefix + "_start"), t.get(prefix + "_end"), n)
         matches = []
         overlaps = []
         leaves = []

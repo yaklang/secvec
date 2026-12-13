@@ -24,9 +24,11 @@ type options struct {
 	limits                     offline.StructureLimits
 	mode, format, profile      string
 	names, all, digest, closed bool
-	spans                      bool
+	spans, sourceMap           bool
+	origins                    bool
 	maxBytes                   int64
-	dim, standardBytes         int
+	dim                        int
+	budget                     secvec.HTTPByteBudget
 	cfg                        secvec.HTTPMultiConfig
 }
 
@@ -44,7 +46,9 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.BoolVar(&o.digest, "input-sha256", false, "include a per-input SHA-256 for local joins")
 	flags.BoolVar(&o.names, "field-names", false, "include potentially sensitive field names in local output")
 	flags.BoolVar(&o.spans, "field-spans", false, "include original half-open request byte ranges for fields when known")
+	flags.BoolVar(&o.sourceMap, "source-map", false, "include wire and decoded entity offsets and bounded chunk mappings")
 	flags.StringVar(&o.structure, "structure", "off", "syntax telemetry: off or all, and for HTTP also container, adaptive or selected")
+	flags.BoolVar(&o.origins, "structure-evidence", false, "include retained syntax intervals in both track and field or segment coordinates")
 	o.limits.Bind(flags)
 	flags.BoolVar(&o.all, "all-fields", false, "include every admitted field, even when not retained")
 	flags.StringVar(&o.profile, "profile", "", "HTTP profile input of trusted benign frames only")
@@ -54,7 +58,8 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.IntVar(&cfg.Limits.MaxRegions, "max-fields", cfg.Limits.MaxRegions, "maximum admitted HTTP fields")
 	flags.IntVar(&cfg.Limits.MaxBytes, "max-payload-bytes", cfg.Limits.MaxBytes, "maximum admitted field bytes")
 	flags.IntVar(&cfg.MaxDecodeBytes, "max-decode-bytes", cfg.MaxDecodeBytes, "maximum decoded bytes per stage")
-	flags.IntVar(&o.standardBytes, "standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
+	flags.IntVar(&o.budget.StandardBytes, "standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
+	flags.BoolVar(&o.budget.RecordReserve, "record-reserve", false, "share the reserve across JSON and form fields, keeping -standard-bytes per field")
 	flags.BoolVar(&cfg.ContentDecoded, "content-decoded", false, "trusted upstream has removed Content-Encoding")
 	flags.IntVar(&cfg.Selection.MinK, "min-k", cfg.Selection.MinK, "minimum retained fields")
 	flags.IntVar(&cfg.Selection.MaxK, "max-k", cfg.Selection.MaxK, "maximum retained fields, zero for no cap")
@@ -64,6 +69,9 @@ func parse(args []string, diag io.Writer) (options, error) {
 	if flags.NArg() != 0 || o.format != "framed" || o.mode != "http" && o.mode != "payload" || o.maxBytes < 1 || o.maxBytes > 1<<32-1 {
 		return options{}, errors.New("expected framed input, a positive u32 record limit and mode http or payload")
 	}
+	if o.origins && (o.structure == "off" || o.structure == "") {
+		return options{}, errors.New("structure evidence requires syntax telemetry")
+	}
 	if err := o.limits.Check(o.structure != "off" && o.structure != ""); err != nil {
 		return options{}, err
 	}
@@ -71,7 +79,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 		var incompatible bool
 		flags.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth":
+			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence":
 			case "structure":
 				incompatible = incompatible || o.structure != "off" && o.structure != "all"
 			default:
@@ -85,7 +93,10 @@ func parse(args []string, diag io.Writer) (options, error) {
 		if _, err := secvec.ParseHTTPStructureMode(o.structure); err != nil {
 			return options{}, err
 		}
-		if o.dim != 128 || o.closed && o.profile == "" || o.standardBytes < 0 || cfg.Limits.MaxRegions <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.MaxDecodeBytes <= 0 {
+		if o.budget.RecordReserve && o.budget.StandardBytes <= 0 {
+			return options{}, errors.New("-record-reserve requires positive -standard-bytes")
+		}
+		if o.dim != 128 || o.closed && o.profile == "" || o.budget.StandardBytes < 0 || cfg.Limits.MaxRegions <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.MaxDecodeBytes <= 0 {
 			return options{}, errors.New("HTTP replay requires positive budgets and a trusted profile for closed mode")
 		}
 		if cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < c.Selection.MinK {
@@ -147,7 +158,7 @@ func buildProfile(o options) (*secvec.HTTPProfile, error) {
 	}
 	var w secvec.HTTPRegionWorkspace
 	defer w.Close()
-	if err := w.SetStandardByteLimit(o.standardBytes); err != nil {
+	if err := w.SetByteBudget(o.budget); err != nil {
 		return nil, err
 	}
 	err = walk(f, o.maxBytes, func(r offline.Frame) error {
@@ -191,7 +202,7 @@ func run(o options, src io.Reader, dst io.Writer) error {
 				return err
 			}
 		}
-		if err := s.w.SetStandardByteLimit(o.standardBytes); err != nil {
+		if err := s.w.SetByteBudget(o.budget); err != nil {
 			return err
 		}
 		visit = s.row
@@ -209,7 +220,7 @@ func run(o options, src io.Reader, dst io.Writer) error {
 			var r secvec.PayloadDetection
 			var err error
 			if o.structure == "all" {
-				r, err = m.DetectPayloadWithStructure(f.Raw, o.limits.Track(), row.observe)
+				r, err = m.DetectPayloadWithStructure(f.Raw, o.limits.Track(), func(p secvec.PayloadStructure) { row.observe(p, o.origins) })
 			} else {
 				r, err = m.DetectPayload(f.Raw)
 			}

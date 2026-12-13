@@ -124,6 +124,69 @@ func TestArgumentTrackIsolation(t *testing.T) {
 	}
 }
 
+func TestCookieArgumentViews(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	var mapping HTTPSourceMap
+	cfg.Selection = ragel.RegionSelection{MaxK: 1}
+	const listing = "dir%20C%3A%5Cwork"
+	const selectValue = "SELECT%20count%28item%29%20FROM%20catalog"
+	for _, mode := range []HTTPStructureOptions{
+		{}, {Mode: HTTPStructureAll}, {Mode: HTTPStructureSelected}, {Mode: HTTPStructureAdaptive},
+		{Mode: HTTPStructureAll, MaxFields: 1, MaxBytes: 8},
+		{Mode: HTTPStructureAll, Track: ragel.SyntaxOptions{Languages: ragel.SyntaxSQL, MaxTokens: 1}}, {},
+	} {
+		if err := w.SetStructureOptions(mode); err != nil {
+			t.Fatal(err)
+		}
+		for j, tc := range []struct {
+			cookie string
+			want   HTTPBehavior
+		}{
+			{"pref=" + listing, HTTPBehaviorCommand},
+			{"pref=dir C:\\work", HTTPBehaviorCommand},
+			{"pref=dir+C%3A%5Cwork", 0},
+			{"pref=dir%2520C%253A%255Cwork", 0},
+			{"pref=" + listing + "%", 0},
+			{"pref=" + listing + "%00", 0},
+			{"pref=dir%20C%3A; next=%5Cwork", 0},
+			{"pref=dir%20C%; next=3A%5Cwork", 0},
+			{"pref=blue; alt=" + listing + "; other=teal", HTTPBehaviorCommand},
+			{"pref=" + selectValue, 0},
+			{"pref=green", 0},
+		} {
+			raw := []byte("GET / HTTP/1.1\r\nCookie: " + tc.cookie + "\r\n\r\n")
+			r, err := f.ScreenInto(raw, cfg, nil, w)
+			if err != nil || r.Evidence.Kind != tc.want || tc.want != 0 && (!r.Alert || r.Review || r.Evidence.Location != LocCookie || r.Evidence.Track != ragel.TrackRaw) {
+				t.Errorf("mode %d case %d evidence %+v alert %v review %v err %v", mode.Mode, j, r.Evidence, r.Alert, r.Review, err)
+			}
+			if j == 0 || j == 1 {
+				d, err := DefaultHTTPDetector()
+				if err != nil {
+					t.Fatal(err)
+				}
+				traced, _, err := d.DetectSourceTraceInto(raw, cfg, nil, w, nil, &mapping)
+				if err != nil || traced.Evidence != r.Evidence {
+					t.Fatal("traced argument", j, err)
+				}
+				o := mapping.Fields[traced.Evidence.Index]
+				if j == 0 && (o.ArgumentEncoding != ragel.FieldPercent || o.ArgumentChanges != 3) ||
+					j == 1 && (o.ArgumentEncoding != ragel.FieldIdentity || o.ArgumentChanges != 0) {
+					t.Errorf("mode %d case %d encoding %d edits %d", mode.Mode, j, o.ArgumentEncoding, o.ArgumentChanges)
+				}
+			}
+			if mode.Mode == HTTPStructureAll && mode.MaxBytes == 0 && mode.Track.MaxTokens == 0 && tc.cookie == "pref="+selectValue {
+				p, ok := w.RegionStructure(0)
+				const decoded = "SELECT count(item) FROM catalog"
+				if !ok || p.FieldEncoding != ragel.FieldPercent || p.Limited() || p.FieldChanges != 5 ||
+					p.Tracks[StructureRaw].Bytes != uint64(len(selectValue)) || p.Tracks[StructureField].Bytes != uint64(len(decoded)) ||
+					p.Tracks[StructureField].Languages&ragel.SyntaxSQL == 0 {
+					t.Errorf("cookie syntax missing or conflated (%v, %d, %d, %d, %d)", ok, p.FieldEncoding, p.FieldChanges, p.Tracks[StructureRaw].Bytes, p.Tracks[StructureField].Bytes)
+				}
+			}
+		}
+	}
+}
+
 func TestArgumentOperandOrder(t *testing.T) {
 	// Roles only. Moving the reader across an unrelated operand, or
 	// inserting a gap in the path, must break the relation.

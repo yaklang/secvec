@@ -67,6 +67,10 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 		if out == nil {
 			out = screen.decodeSpace(min(len(rem), maxBytes, max(take, 4096)))
 		}
+		if screen != nil && screen.regions != nil && screen.regions.source != nil {
+			t := screen.regions.source
+			t.chunk(t.BodyStart+(len(raw)-len(rem)), len(out), take)
+		}
 		out = append(out, rem[:take]...)
 		if uint64(take) < n {
 			if screen != nil {

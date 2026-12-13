@@ -445,25 +445,56 @@ func (a *argumentState) behavior(v *ragel.SyntaxSummary, lang ragel.SyntaxLangua
 // Project a completed field view into its raw argument. The audit's
 // track is raw because it owns those coordinates. A generic normalized
 // track cannot supply missing tokens or repair invalid field escapes.
-func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) HTTPBehavior {
+func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTPBehavior, *ragel.FieldSyntax) {
 	if m.argument == 0 || m.argument == ragel.SyntaxJSON || m.identifier || m.component != httpValueOnly || m.filename || m.truncated || m.broken || m.conflict || m.overflow || m.noTrack || sc.Stats.BytesTotal != len(f.value) || sc.Stats.HasFences {
-		return 0
+		return 0, nil
 	}
-	summary := sc.TrackSyntax(ragel.TrackRaw)
-	reg := sc.TrackReduction(ragel.TrackRaw)
+	if f.loc == LocCookie {
+		// A percent sign can be literal. Test this reading independently
+		// even if the alternative has a broken escape or a full map.
+		if a := completedArgument(sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw)); a != nil {
+			if kind := a.behavior(sc.TrackSyntax(ragel.TrackRaw), m.argument); kind != 0 {
+				return kind, nil
+			}
+		}
+	}
+	summary, a := fieldArgument(sc, f, m)
+	if a == nil {
+		return 0, nil
+	}
+	kind := a.behavior(summary, m.argument)
+	if kind != 0 {
+		if field := sc.FieldSyntax(); field != nil && field.Summary == summary && field.Changes > 0 {
+			return kind, field
+		}
+	}
+	return kind, nil
+}
+
+func fieldArgument(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *argumentState) {
 	if enc := argumentEncoding(f.loc, m); enc != ragel.FieldIdentity {
 		field := sc.FieldSyntax()
 		if field == nil || field.Encoding != enc || field.ErrorAt != -1 || field.MapLimited || field.Summary == nil {
-			return 0
+			return nil, nil
 		}
-		summary, reg = field.Summary, sc.FieldReduction()
+		summary := field.Summary
+		if f.loc == LocCookie && (field.Changes == 0 || int(field.Changes) != int(sc.Stats.Freq['%']) ||
+			int(summary.Processed)+2*int(field.Changes) != len(f.value)) {
+			return nil, nil
+		}
 		x, y, ok := field.RawRange(0, summary.Processed)
 		if !ok || x != 0 || int(y) != len(f.value) {
-			return 0
+			return nil, nil
 		}
+		return summary, completedArgument(summary, sc.FieldReduction())
 	}
+	summary := sc.TrackSyntax(ragel.TrackRaw)
+	return summary, completedArgument(summary, sc.TrackReduction(ragel.TrackRaw))
+}
+
+func completedArgument(summary *ragel.SyntaxSummary, reg *ragel.TokenRegisters) *argumentState {
 	if summary == nil || reg == nil || uint64(summary.Processed) != summary.Bytes || summary.Newlines != 0 || uint64(summary.Tokens) != reg[argCount] {
-		return 0
+		return nil
 	}
-	return (*argumentState)(reg).behavior(summary, m.argument)
+	return (*argumentState)(reg)
 }

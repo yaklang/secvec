@@ -2,12 +2,87 @@ package secvec
 
 import (
 	"bytes"
+	"encoding/base64"
 	"math"
 	"reflect"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
 )
+
+func TestStructureEvidenceOrigins(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const query = "select title from books"
+	for _, tc := range []struct {
+		raw      string
+		encoding ragel.FieldEncoding
+		track    StructureTrack
+	}{
+		{"%2573elect%2520title%2520from%2520books", ragel.FieldDoublePercent, StructureField},
+		{"&#115;elect&#x20;title from books", ragel.FieldHTMLReferences, StructureField},
+		{"%73elect%20title%20from%20books", ragel.FieldIdentity, StructureNormalized},
+		{base64.StdEncoding.EncodeToString([]byte(query)), ragel.FieldIdentity, StructureBase64},
+	} {
+		raw := []byte(tc.raw)
+		ref, err := m.DetectPayload(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o := ragel.SyntaxOptions{Languages: ragel.SyntaxSQL, Field: tc.encoding, IncludeBase64: true}
+		var result StructureProjection
+		r, err := m.DetectPayloadWithStructure(raw, o, func(x PayloadStructure) { result = x.Structure })
+		if err != nil || !reflect.DeepEqual(ref, r) {
+			t.Fatal(tc.track, "decision changed", err)
+		}
+		track := result.Tracks[tc.track]
+		if !track.Present || track.Processed != uint32(len(query)) || track.Retained == 0 || track.Events < uint32(track.Retained) {
+			t.Fatal(tc.track, track.Processed, track.Events, track.Retained)
+		}
+		expanded := false
+		for _, v := range track.Evidence[:track.Retained] {
+			if v.RawTo <= v.RawFrom || int(v.RawTo) > len(raw) || v.Event.To > track.Processed {
+				t.Fatal(tc.track, v)
+			}
+			if v.RawTo-v.RawFrom > v.Event.To-v.Event.From {
+				expanded = true
+			}
+		}
+		if !expanded {
+			t.Fatal(tc.track, "expected a longer source range")
+		}
+	}
+}
+
+func TestStructureJoinedBase64(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const item = `{"title":"new edition"}`
+	raw := []byte(base64.StdEncoding.EncodeToString([]byte(item)))
+	var got StructureProjection
+	_, err = m.DetectPayloadWithStructure(raw, ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true}, func(p PayloadStructure) { got = p.Structure })
+	if err != nil || int(got.Base64Boundary) != len(item) || !got.Base64Repeated {
+		t.Fatal(err, got.Base64Boundary, got.Base64Repeated)
+	}
+	q := got.Tracks[StructureBase64]
+	if q.Retained == 0 {
+		t.Fatal("missing examples")
+	}
+	for _, a := range q.Evidence[:q.Retained] {
+		joins := a.Event.From <= uint32(got.Base64Boundary) && uint32(got.Base64Boundary) < a.Event.To
+		if joins != (a.RawFrom == a.RawTo) {
+			t.Fatal("misattributed example", a)
+		}
+	}
+	_, err = m.DetectPayloadWithStructure([]byte("plain"), ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true}, func(p PayloadStructure) { got = p.Structure })
+	if err != nil || got.Base64Boundary != 0 || got.Base64Repeated || got.Tracks[StructureBase64].Present {
+		t.Fatal("stale source")
+	}
+}
 
 func TestStructuralVectorCompatibility(t *testing.T) {
 	names := StructuralFeatureNames()

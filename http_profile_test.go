@@ -7,6 +7,33 @@ import (
 	"testing"
 )
 
+func TestProfileObservationUsesByteBudget(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	cfg.Limits.MaxBytes, cfg.MaxDecodeBytes = 512, 512
+	b, err := NewHTTPProfileBuilder(4, 12, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "POST /items HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"
+	const part = "abcdefghijklmnopqrstuvwx"
+	body := []byte(prefix + `{"one":"` + part + `","two":"` + part + `"}`)
+	if err := w.SetStandardByteLimit(32); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ObserveTrusted(body, cfg, w); err == nil || len(b.profile.routes) != 0 {
+		t.Fatal("partial record entered the profile")
+	}
+	if err := w.SetByteBudget(HTTPByteBudget{StandardBytes: 32, RecordReserve: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.ObserveTrusted([]byte(prefix+`{"large":"`+part+part+`"}`), cfg, w); err == nil || len(b.profile.routes) != 0 {
+		t.Fatal("oversized field entered the profile")
+	}
+	if err := b.ObserveTrusted(body, cfg, w); err != nil || b.profile.fields != 2 {
+		t.Fatal("record not observed in full", err, b.profile.fields)
+	}
+}
+
 func TestAuditClosedService(t *testing.T) {
 	if _, err := (*HTTPProfile)(nil).AuditClosedService(); err == nil {
 		t.Fatal("missing trusted profile")

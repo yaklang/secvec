@@ -110,22 +110,30 @@ func (f *HTTPFilter) ScreenInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPPr
 	return f.filter(raw, cfg, profile, w, true, nil)
 }
 
+func (c *httpContextState) enableScreen(cfg HTTPMultiConfig) error {
+	if cfg.MaxDecodeBytes < 0 || cfg.MaxDecodeBytes > math.MaxInt/2 {
+		return errors.New("secvec: invalid HTTP decoder limit")
+	}
+	c.screen = true
+	c.decodeBytes = cfg.MaxDecodeBytes
+	if c.decodeBytes == 0 {
+		c.decodeBytes = defaultHTTPScreenDecodeBytes
+	}
+	c.contentDecoded = cfg.ContentDecoded
+	return nil
+}
+
 func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, screen bool, review *httpReviewFacts) (HTTPFilterResult, error) {
 	if f == nil || f.request.forest == nil || w == nil {
 		return HTTPFilterResult{}, errors.New("secvec: initialized HTTP filter and workspace required")
 	}
 	c := &w.context
 	if screen {
-		if cfg.MaxDecodeBytes < 0 || cfg.MaxDecodeBytes > math.MaxInt/2 {
-			return HTTPFilterResult{}, errors.New("secvec: invalid HTTP decoder limit")
+		if err := c.enableScreen(cfg); err != nil {
+			return HTTPFilterResult{}, err
 		}
-		c.decodeBytes = cfg.MaxDecodeBytes
-		if c.decodeBytes == 0 {
-			c.decodeBytes = defaultHTTPScreenDecodeBytes
-		}
-		c.contentDecoded = cfg.ContentDecoded
 	}
-	c.active, c.profile, c.screen = true, profile, screen
+	c.active, c.profile = true, profile
 	w.values.active, w.values.filtering = true, true
 	w.values.reviewing, w.values.blockPass = review != nil, false
 	w.values.letterIndex, w.values.markerIndex = 0, 0

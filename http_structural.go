@@ -242,7 +242,7 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 	}
 	if !m.broken && !m.conflict && !m.identifier && m.component == httpValueOnly {
 		switch {
-		case f.loc == LocQuery || f.loc == LocPath || f.loc == LocBody && m.container == httpForm || f.loc == LocCookie && m.argument == ragel.SyntaxJSON:
+		case f.loc == LocPath || argumentEncoding(f.loc, m) == ragel.FieldPercent:
 			// The form parser has already handled '+' exactly once.
 			o.Field = ragel.FieldPercent
 		case f.loc == LocBody && m.container == httpJSON && !m.literal:

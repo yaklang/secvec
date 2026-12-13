@@ -2,7 +2,7 @@ import unittest
 from collections import Counter
 
 import syntax_metrics as sm
-from positions import measure
+from positions import measure, measure_entity, structure_origins, wire_ranges
 
 
 def candidate(index, rank, component, a, b, **kw):
@@ -35,6 +35,115 @@ def target(start, end, role="value"):
 
 
 class TestLocation(unittest.TestCase):
+    def test_base64_join(self):
+        a = {"track": 3, "language": 32, "role": 23, "depth": 0, "span": [7, 11]}
+        segment = {
+            "span": [10, 30],
+            "processed": [20, 0, 0, 17],
+            "origins": {
+                "events": [0, 0, 0, 1],
+                "anchors": [a],
+                "base64_boundary": 8,
+                "base64_repeated": True,
+            },
+        }
+        q = {"mode": "payload", "bytes": 30}
+        self.assertEqual(structure_origins(q, segment)[0].wire, ())
+        a["raw"] = [0, 3]
+        with self.assertRaises(ValueError):
+            structure_origins(q, segment)
+        a["span"] = [9, 11]
+        self.assertEqual(structure_origins(q, segment)[0].wire, ((10, 13),))
+        del segment["origins"]["base64_boundary"]
+        with self.assertRaises(ValueError):
+            structure_origins(q, segment)
+
+    def test_composed_syntax_offsets(self):
+        a = {
+            "track": 1,
+            "language": 1,
+            "role": 3,
+            "depth": 0,
+            "span": [0, 1],
+            "raw": [1, 4],
+        }
+        syntax = {
+            "processed": [4, 2, 0, 0],
+            "origins": {"events": [0, 1, 0, 0], "anchors": [a]},
+        }
+        f = {"bytes": 4, "location": "body", "entity_span": [0, 4], "syntax": syntax}
+        q = {
+            "mode": "http",
+            "bytes": 20,
+            "source_map": {
+                "body_start": 3,
+                "entity_bytes": 4,
+                "dechunked": True,
+                "chunks": [[6, 0, 2], [13, 2, 2]],
+            },
+        }
+        (found,) = structure_origins(q, f)
+        self.assertEqual(found.span, (0, 1))
+        self.assertEqual(found.entity, (1, 4))
+        self.assertEqual(found.wire, ((7, 8), (13, 15)))
+        q["source_map"]["inflated"] = True
+        self.assertEqual(structure_origins(q, f)[0].wire, ())
+        f["wire_span"] = [6, 10]
+        with self.assertRaises(ValueError):
+            structure_origins(q, f)
+        syntax["span"] = [11, 15]
+        q = {"mode": "payload", "bytes": 20}
+        self.assertEqual(structure_origins(q, syntax)[0].wire, ((12, 15),))
+        del a["raw"]
+        self.assertEqual(structure_origins(q, syntax)[0].wire, ())
+        for k, v in [
+            ("span", [0, 3]),
+            ("raw", [-1, 0]),
+            ("track", True),
+            ("track", 0),
+            ("track", 4),
+            ("language", -1),
+            ("depth", None),
+        ]:
+            syntax["origins"]["anchors"] = [dict(a, **{k: v})]
+            with self.assertRaises(ValueError):
+                structure_origins(q, syntax)
+        syntax["origins"]["anchors"] = []
+        with self.assertRaises(ValueError):
+            structure_origins(q, syntax)
+
+    def test_entity_and_wire_are_separate(self):
+        f = candidate(0, 1, "value", 1, 5, location="body", entity_span=[0, 4])
+        del f["wire_span"]
+        q = request(f)
+        q["source_map"] = {"body_start": 3, "entity_bytes": 4, "inflated": True}
+        t = {"entity_start": 0, "entity_end": 4, "component": "value"}
+        self.assertEqual(measure_entity([t], q)[0]["any_retained"], 1)
+        self.assertEqual(measure([target(0, 4)], q)[0]["any_retained"], 0)
+        self.assertEqual(wire_ranges(q, 0, 4), ())
+        with self.assertRaises(ValueError):
+            measure_entity([target(0, 4)], q)
+        f["location"] = "query"
+        with self.assertRaises(ValueError):
+            measure_entity([t], q)
+
+    def test_chunk_intervals(self):
+        q = request()
+        m = q["source_map"] = {
+            "body_start": 3,
+            "entity_bytes": 4,
+            "dechunked": True,
+            "chunks": [[6, 0, 2], [13, 2, 2]],
+        }
+        self.assertEqual(wire_ranges(q, 1, 4), ((7, 8), (13, 15)))
+        self.assertEqual(wire_ranges(q, 0, 2), ((6, 8),))
+        for bad in ([13, 3, 2], [7, 2, 2], [19, 2, 2], [13, 2, True], [13, 2, 1]):
+            m["chunks"][1] = bad
+            with self.assertRaises(ValueError):
+                wire_ranges(q, 0, 1)
+        q["source_map"] = {"body_start": 9, "entity_bytes": 11}
+        self.assertEqual(wire_ranges(q, 2, 4), ((11, 13),))
+
     def test_coordinates_and_components(self):
         q = request(
             candidate(0, 0, "value", 3, 5),

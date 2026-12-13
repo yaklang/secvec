@@ -50,8 +50,12 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		}
 	}
 	if meta.argument != 0 {
-		if kind := argumentBehavior(sc, f, meta); kind != 0 {
+		if kind, field := argumentBehavior(sc, f, meta); kind != 0 {
 			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: ragel.TrackRaw, Index: index, Location: f.loc}
+			if field != nil && w.budget.source != nil {
+				o := &w.budget.source.Fields[index]
+				o.ArgumentEncoding, o.ArgumentChanges = field.Encoding, field.Changes
+			}
 		}
 	}
 }

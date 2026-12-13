@@ -27,6 +27,25 @@ func testEdge(t testing.TB, name string) *HTTPEdge {
 
 var edgeControl = offline.EdgeListControl
 
+func TestEdgeRouteIsolatesRecordBudget(t *testing.T) {
+	var w HTTPRegionWorkspace
+	e := testEdge(t, "records")
+	w.frame.endpoint = []byte("POST /items")
+	if err := w.SetStandardByteLimit(128); err != nil {
+		t.Fatal(err)
+	}
+	plain, ok := e.route(&w)
+	if !ok || plain != e.index('r', edgeID{}, 128, "POST /items") {
+		t.Fatal("legacy route key changed")
+	}
+	if err := w.SetByteBudget(HTTPByteBudget{StandardBytes: 128, RecordReserve: true}); err != nil {
+		t.Fatal(err)
+	}
+	if records, ok := e.route(&w); !ok || records == plain {
+		t.Fatal("reservation policies share a route key")
+	}
+}
+
 func TestEdgeKnownRecordDoesNotNeedFeedback(t *testing.T) {
 	e := testEdge(t, "prefs")
 	var w HTTPRegionWorkspace

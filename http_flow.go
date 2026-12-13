@@ -133,7 +133,8 @@ type httpRegionBudget struct {
 	publishedBytes                     int
 	contentDecoded, inlineName         bool
 	activeUpload, uploadMarkup         bool
-	dotQuote, arguments                bool
+	recordReserve                      bool
+	dotQuote, arguments, cookieProof   bool
 	rpc                                rpcFormat
 	grpcCoding, connectCoding          rpcCoding
 	// Length of the actual final path component and its one-based
@@ -142,19 +143,25 @@ type httpRegionBudget struct {
 	decodeBytes               int
 	bulkLimit, bulkField      int
 	maxFields, maxBytes, used int
+	source                    *httpBodySource
 	block                     [40]float32
 }
 
 // Only borrow the reserve when the whole body plus the previously
 // admitted fields fit. An oversized part must not displace its siblings.
 // The raw lane and its canonical track use the same upper bound.
-func (b *httpParamBatch) admitBulkBody(n int) {
+func (b *httpParamBatch) admitBulkBody(n int, records bool) {
 	r := b.regions
-	if r == nil || r.bulkLimit <= r.maxBytes || n <= r.maxBytes-r.used ||
+	if r == nil || records && !r.recordReserve || r.bulkLimit <= r.maxBytes || n <= r.maxBytes-r.used ||
 		n > r.bulkLimit-r.used || b.stats.Incomplete {
 		return
 	}
 	r.maxBytes, r.bulkField = r.bulkLimit, r.bulkLimit
+	if records {
+		// Only grow the aggregate budget. Reject an oversized scalar
+		// before it can displace later fields or consume decoder space.
+		r.bulkField = r.decodeBytes
+	}
 }
 
 func (b *httpParamBatch) skipRegion(loc ParamLocation, size int) bool {
@@ -163,7 +170,7 @@ func (b *httpParamBatch) skipRegion(loc ParamLocation, size int) bool {
 	if r.maxFields > 0 && len(b.slots) >= r.maxFields {
 		issue |= HTTPFieldLimit
 	}
-	if r.maxBytes > 0 && size > r.maxBytes-r.used {
+	if r.maxBytes > 0 && size > r.maxBytes-r.used || r.bulkField > 0 && size > r.bulkField {
 		issue |= HTTPPayloadLimit
 	}
 	if issue != 0 {
@@ -191,6 +198,9 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 			meta.argument = argumentCandidate(loc, &meta, embedRaw)
 			if meta.argument != 0 {
 				b.regions.arguments = true
+				if loc == LocCookie && meta.argument != ragel.SyntaxJSON {
+					b.regions.cookieProof = true
+				}
 			}
 		}
 		b.views.fields = append(b.views.fields, meta)
@@ -820,10 +830,20 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		isBinaryRPC := pBatch.isRPC(fd.ContentType)
 		reqBody := body
 		reqBodyDecoded := false
+		var source *httpBodySource
+		if screen != nil {
+			source = screen.regions.source
+			if source != nil && body != nil {
+				source.BodyStart = len(rawReq) - len(body)
+			}
+		}
 		if isChunkedReq && (screen != nil || len(reqBody) > 0) {
 			if dec, microChunks, ok := readHTTPChunks(reqBody, decodeBytes, screen); ok {
 				reqBody = dec
 				reqBodyDecoded = true
+				if source != nil {
+					source.Dechunked = true
+				}
 				if microChunks >= 4 && wafBypassHdr < 0.78 {
 					wafBypassHdr = 0.78
 				}
@@ -834,6 +854,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		if screen != nil {
 			if dec, ok := screen.decodeContent(reqBody, reqContentEncoding); ok {
 				reqBody, reqBodyDecoded = dec, true
+				if source != nil {
+					source.Inflated = true
+				}
 			}
 		} else if len(reqContentEncoding) > 0 || hasGzipHeader(reqBody) || hasZlibHeader(reqBody) {
 			if dec, ok := decompressHTTPBodyBounded(reqBody, reqContentEncoding, decodeBytes); ok {
@@ -852,7 +875,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			if changed {
 				reqBody, reqBodyDecoded = dec, true
+				if source != nil {
+					source.Transcoded = true
+				}
 			}
+		}
+		if source != nil {
+			source.entity, source.EntityBytes = reqBody, len(reqBody)
 		}
 		bodyTrim := trimASCIISpaceBytes(reqBody)
 		if reqBodyDecoded {
@@ -1942,7 +1971,7 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT
 		isMultipart = pb.formHint
 	}
 	if isMultipart {
-		pb.admitBulkBody(len(body))
+		pb.admitBulkBody(len(body), false)
 		pb.current.container = httpMultipart
 		if cnt, ok := dissectMultipartBody2x(body, rawCT, pb, sketch, limit); ok {
 			return cnt, 2
@@ -1970,16 +1999,18 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT
 	formType := strings.Contains(contentType, "x-www-form-urlencoded")
 	pb.current.conflict = (isJSON && formType) || (jsonType && !isJSON && bytes.IndexByte(body, '=') >= 0)
 	if isJSON || jsonType {
+		pb.admitBulkBody(len(body), true)
 		return scanJSONLeaves2x(body, reqBase, reqStr, pb, sketch, limit, records)
 	}
 	if formType || (bytes.IndexByte(body, '=') >= 0 && bytes.IndexAny(body, "<>\n") < 0) {
+		pb.admitBulkBody(len(body), true)
 		pb.current.container = httpForm
 		cnt := extractPairs(body, reqBase, reqStr, LocBody, pb, limit)
 		return cnt, 1
 	}
 	pb.current.container = httpOpaque
 	if pb.regions != nil && pb.regions.screen {
-		pb.admitBulkBody(len(body))
+		pb.admitBulkBody(len(body), false)
 		// The screen borrows the same bytes submitted to the scanner.
 		// The 512-byte display cap on owned legacy values must not make
 		// a fully scanned opaque field appear to be truncated.

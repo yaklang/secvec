@@ -144,28 +144,121 @@ func TestReplayStructureIntervals(t *testing.T) {
 	t.Fatal("missing field")
 }
 
+func TestReplayStructureEvidence(t *testing.T) {
+	if _, err := parse([]string{"-structure-evidence"}, io.Discard); err == nil {
+		t.Fatal("missing structure observer")
+	}
+	const q = "select%20label%20from%20private_catalog"
+	for _, mode := range []string{"http", "payload"} {
+		args := []string{"-mode", mode, "-structure", "all", "-structure-evidence"}
+		raw := q
+		if mode == "http" {
+			args = append(args, "-all-fields", "-source-map")
+			raw = "GET /?q=" + q + " HTTP/1.1\r\nHost: example.test\r\n\r\n"
+		}
+		o, err := parse(args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err = run(o, bytes.NewReader(framed(7, 0, raw)), &buf); err != nil || bytes.Contains(buf.Bytes(), []byte("private_catalog")) {
+			t.Fatal("output exposed source bytes", err)
+		}
+		var ev *syntaxOrigins
+		if mode == "http" {
+			var row httpRow
+			if err = json.Unmarshal(buf.Bytes(), &row); err != nil || row.Candidates == nil {
+				t.Fatal(err)
+			}
+			for _, item := range *row.Candidates {
+				if item.Location == secvec.LocQuery && item.Syntax != nil && item.Span != nil {
+					if item.Span[0] != len("GET /?q=") {
+						t.Fatal("unexpected field position")
+					}
+					ev = item.Syntax.Origins
+				}
+			}
+		} else {
+			var row payloadRow
+			if err = json.Unmarshal(buf.Bytes(), &row); err != nil || len(row.Spans) != 1 {
+				t.Fatal(err)
+			}
+			ev = row.Spans[0].Origins
+		}
+		if ev == nil || len(ev.Anchors) == 0 || len(ev.Anchors) > 4*ragel.MaxSyntaxEvidence {
+			t.Fatal(mode, "missing or excessive evidence")
+		}
+		hit := false
+		for _, a := range ev.Anchors {
+			if a.Raw == nil || a.Raw[1] <= a.Raw[0] || int(a.Raw[1]) > len(q) {
+				t.Fatal(mode, a)
+			}
+			if a.Track != secvec.StructureRaw && a.Raw[0] > a.Span[0] {
+				hit = true
+			}
+		}
+		if !hit {
+			t.Fatal(mode, "no projection across escape")
+		}
+	}
+}
+
+func TestReplaySourceMap(t *testing.T) {
+	if _, err := parse([]string{"-mode", "payload", "-source-map"}, io.Discard); err == nil {
+		t.Fatal("HTTP coordinates accepted for a standalone payload")
+	}
+	o, err := parse([]string{"-all-fields", "-source-map", "-field-spans"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = "POST /?q=blue HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Type: text/plain\r\n\r\n"
+	var out bytes.Buffer
+	if err := run(o, bytes.NewReader(framed(9, 0, head+"2\r\nbl\r\n2\r\nue\r\n0\r\n\r\n")), &out); err != nil {
+		t.Fatal(err)
+	}
+	var row httpRow
+	if err := json.Unmarshal(out.Bytes(), &row); err != nil || row.Incomplete || row.Source == nil ||
+		row.Candidates == nil || len(*row.Candidates) != 2 || bytes.Contains(out.Bytes(), []byte("blue")) {
+		t.Fatal("invalid or sensitive output", err)
+	}
+	m, fields := row.Source, *row.Candidates
+	if !m.Dechunked || m.EntityBytes != 4 || m.BodyStart != len(head) || len(m.Chunks) != 2 ||
+		m.Chunks[0] != [3]int{len(head) + 3, 0, 2} || m.Chunks[1] != [3]int{len(head) + 10, 2, 2} ||
+		fields[0].Span == nil || fields[0].EntitySpan != nil || fields[1].Span != nil ||
+		fields[1].EntitySpan == nil || *fields[1].EntitySpan != [2]int{0, 4} {
+		t.Fatal("mixed coordinate spaces", *m)
+	}
+}
+
 func TestReplayBodyReserve(t *testing.T) {
-	for _, args := range [][]string{{"-standard-bytes", "-1"}, {"-mode", "payload", "-standard-bytes", "1"}} {
+	for _, args := range [][]string{{"-standard-bytes", "-1"}, {"-record-reserve"}, {"-mode", "payload", "-standard-bytes", "1"}, {"-mode", "payload", "-record-reserve"}} {
 		if _, err := parse(args, io.Discard); err == nil {
 			t.Fatal("invalid reserve", args)
 		}
 	}
-	o, err := parse([]string{"-standard-bytes", "32", "-max-payload-bytes", "128", "-max-decode-bytes", "128"}, io.Discard)
+	o, err := parse([]string{"-standard-bytes", "32", "-max-payload-bytes", "128", "-max-decode-bytes", "128", "-record-reserve"}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
 	value := string(bytes.Repeat([]byte("a"), 64))
-	for i, req := range []string{
-		"POST / HTTP/1.1\r\nContent-Type: text/plain\r\n\r\n" + value,
-		"GET /?data=" + value + " HTTP/1.1\r\n\r\n",
-		"POST / HTTP/1.1\r\nContent-Type: text/plain\r\n\r\n" + value + value + value,
+	const text = "POST / HTTP/1.1\r\nContent-Type: text/plain\r\n\r\n"
+	const record = "POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"
+	for i, tc := range []struct {
+		req        string
+		incomplete bool
+	}{
+		{text + value, false},
+		{"GET /?data=" + value + " HTTP/1.1\r\n\r\n", true},
+		{text + value + value + value, true},
+		{record + `{"large":"` + value + `"}`, true},
+		{record + `{"one":"` + value[:24] + `","two":"` + value[:24] + `"}`, false},
 	} {
 		var out bytes.Buffer
-		if err := run(o, bytes.NewReader(framed(1, 0, req)), &out); err != nil {
+		if err := run(o, bytes.NewReader(framed(1, 0, tc.req)), &out); err != nil {
 			t.Fatal(err)
 		}
 		var r httpRow
-		if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.Incomplete != (i != 0) {
+		if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.Incomplete != tc.incomplete {
 			t.Fatal(i, err, r.Incomplete)
 		}
 	}

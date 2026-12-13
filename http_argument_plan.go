@@ -8,7 +8,7 @@ const maxArgumentBytes = 1024
 const maxPathArgumentBytes = 4096
 
 func argumentEncoding(loc ParamLocation, m *httpFieldMeta) ragel.FieldEncoding {
-	if loc == LocQuery || loc == LocBody && m.container == httpForm || loc == LocCookie && m.argument == ragel.SyntaxJSON {
+	if loc == LocQuery || loc == LocBody && m.container == httpForm || loc == LocCookie && m.argument != 0 {
 		return ragel.FieldPercent
 	}
 	if loc == LocBody && m.container == httpJSON {
@@ -43,7 +43,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 			return ragel.SyntaxJSON
 		}
 	}
-	if c == '%' && (loc == LocQuery || m.container == httpForm) {
+	if c == '%' && (loc == LocQuery || loc == LocCookie || m.container == httpForm) {
 		h, l := unhex(b[1]), unhex(b[2])
 		if h < 0 || l < 0 || len(b) == 3 {
 			return 0
@@ -76,7 +76,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	case '/':
 		if len(b) <= 384 && (tail[0] == '*' ||
-			(loc == LocQuery || m.container == httpForm) && httpHasPrefixFold(tail, "%2a")) {
+			(loc == LocQuery || loc == LocCookie || m.container == httpForm) && httpHasPrefixFold(tail, "%2a")) {
 			return argumentWeb
 		}
 		fallthrough
@@ -108,7 +108,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 	// A fragment may end at a markup boundary without an opening tag.
 	// Gate the script grammar on both ends, including encoded closers.
 	if len(b) >= 12 && len(b) <= 256 && isASCIIAlphaByte(c) &&
-		(b[len(b)-1] == '>' || (loc == LocQuery || m.container == httpForm) && httpHasPrefixFold(b[len(b)-3:], "%3e")) {
+		(b[len(b)-1] == '>' || (loc == LocQuery || loc == LocCookie || m.container == httpForm) && httpHasPrefixFold(b[len(b)-3:], "%3e")) {
 		return ragel.SyntaxJavaScript
 	}
 	switch c | 32 {
