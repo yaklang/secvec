@@ -114,7 +114,8 @@ type HTTPRegionWorkspace struct {
 // above n for large plain bodies and multipart uploads. The reserve is
 // opt-in and only affects screening. No HTTPMultiConfig limit is raised.
 // Transfer, content, charset and MIME decoders stay within the lower
-// budget. Zero restores uniform limits. Configure once per worker.
+// budget. Large admitted bodies use compact evidence offset tables.
+// Zero restores uniform limits. Configure once per worker.
 func (w *HTTPRegionWorkspace) SetStandardByteLimit(n int) error {
 	if w == nil || n < 0 {
 		return errors.New("secvec: HTTP workspace and nonnegative standard byte limit required")
@@ -360,6 +361,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 	opts := ragel.StreamOptions{
 		ContentMinBytes:       w.audit.contentMin(),
 		CollectChainPositions: w.context.screen,
+		CompactLargeOffsets:   w.budget.bulkField > 0,
 		EnableSyntaxWindow:    w.collectWindows,
 		EnableInlineDecode:    true, MaxDecodeBytes: w.decodeLimit(), EnableBase64Peek: true,
 		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true,

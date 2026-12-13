@@ -8,6 +8,7 @@ import (
 	"compress/zlib"
 	"encoding/binary"
 	"io"
+	"reflect"
 	"testing"
 	"unicode/utf16"
 )
@@ -107,6 +108,31 @@ func TestScreenStandardByteLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	screenBody(t, cfg, w, "Content-Type: application/json\r\n", json, 0)
+}
+
+func TestScreenLargeOffsetReuse(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	_, _, uniform := screenWorker(t)
+	cfg.MaxDecodeBytes, cfg.Limits.MaxBytes = 1<<20, 1<<20
+	if err := w.SetStandardByteLimit(128 << 10); err != nil {
+		t.Fatal(err)
+	}
+	// A late decode in a large multipart part must agree with the uniform
+	// budget on all vectors, decisions and the separate evidence field.
+	large := append(bytes.Repeat([]byte("row serial\n"), 16000), []byte("%2520end")...)
+	ref := formPart("ref", "", []byte("check%252eoastify%252ecom"))
+	for _, part := range [][]byte{large, []byte("short%20row"), large} {
+		body := formBody(formPart("file", "", part), ref)
+		want := screenBody(t, cfg, uniform, formHeader, body, 0)
+		got := screenBody(t, cfg, w, formHeader, body, 0)
+		if !got.Alert || got.Evidence.Kind != HTTPBehaviorCallback || got.Evidence.Index != 1 ||
+			!reflect.DeepEqual(got, want) {
+			t.Fatalf("size %d: evidence %+v vs %+v", len(part), got.Evidence, want.Evidence)
+		}
+	}
+	// A previous large lane must not extend the standard structured limit.
+	body := append(append([]byte(`{"item":"`), bytes.Repeat([]byte("v"), len(large))...), '"', '}')
+	screenBody(t, cfg, w, "Content-Type: application/json\r\n", body, HTTPPayloadLimit)
 }
 
 func TestScreenChunkedCoverage(t *testing.T) {
