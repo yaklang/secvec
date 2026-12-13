@@ -101,6 +101,8 @@ def check_summary(r, digest):
     settings = r.get("settings")
     if not isinstance(settings, dict) or integer(settings.get("workers"), "workers") != 1:
         raise ValueError("expected one worker")
+    if settings.get("profiling", False) is not False:
+        raise ValueError("profiling runs cannot be used for timing comparisons")
     if r.get("input_sha256") != digest or settings.get("format", "framed") != "framed":
         raise ValueError("expected exact framed input")
     n = integer(r.get("requests"), "requests")

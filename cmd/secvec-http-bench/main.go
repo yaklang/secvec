@@ -15,6 +15,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"runtime/pprof"
 	"slices"
 	"time"
 
@@ -166,6 +167,7 @@ type settings struct {
 	Content          string  `json:"content_mode"`
 	Scores           bool    `json:"content_scores"`
 	NormalizedScores bool    `json:"normalized_scores,omitempty"`
+	Profiling        bool    `json:"profiling,omitempty"`
 }
 
 type report struct {
@@ -259,6 +261,7 @@ func (r *report) finish(ns []int64, dt time.Duration) {
 
 type options struct {
 	sha, format    string
+	cpuProfile     string
 	loadNs, initNs int64
 	rows           io.Writer
 	agentEntries   int
@@ -291,6 +294,10 @@ func scoreProfiles(w *secvec.HTTPRegionWorkspace, r *secvec.HTTPDetection, o opt
 	}
 	return n, decoded, nil
 }
+
+// A build with secvec_clang_profile also has a native profile to flush.
+// Go exits without invoking the C runtime's atexit handlers.
+var flushNativeProfile func() error
 
 func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o options) error {
 	if len(data) == 0 || runs < 1 {
@@ -352,6 +359,22 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 	}
 	warmNs := time.Since(warm).Nanoseconds()
 	reports := make([]report, 0, runs)
+	var profile *os.File
+	if o.cpuProfile != "" {
+		profile, err = os.OpenFile(o.cpuProfile, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		if err := pprof.StartCPUProfile(profile); err != nil {
+			return errors.Join(err, profile.Close())
+		}
+		defer func() {
+			if profile != nil { // early return during a traversal
+				pprof.StopCPUProfile()
+				profile.Close()
+			}
+		}()
+	}
 	for j := 0; j < runs; j++ {
 		// Warm detector storage, but never count a hit on a previous
 		// traversal or on the prefix used for setup.
@@ -374,6 +397,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
 				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries, HeaderEntries: o.headerEntries,
 				Content: o.content, Scores: o.scores, NormalizedScores: o.normalized, StandardBytes: o.standardBytes,
+				Profiling: o.cpuProfile != "" || flushNativeProfile != nil,
 			},
 		}
 		var a, b runtime.MemStats
@@ -458,6 +482,19 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		r.finish(ns, elapsed)
 		reports = append(reports, r)
 	}
+	if profile != nil {
+		pprof.StopCPUProfile()
+		err = profile.Close()
+		profile = nil
+		if err != nil {
+			return err
+		}
+	}
+	if flushNativeProfile != nil {
+		if err := flushNativeProfile(); err != nil {
+			return err
+		}
+	}
 	live, err := retainedHeap(&w)
 	runtime.KeepAlive(data)
 	runtime.KeepAlive(ns)
@@ -510,6 +547,7 @@ func main() {
 	capBytes := flag.Int64("max-bytes", 256<<20, "maximum sum of request lengths in bytes")
 	maxBytes := flag.Int("max-request-bytes", maxRequest, "maximum bytes in a single request")
 	rows := flag.String("rows", "", "new per-record JSONL output file, written outside timing")
+	profile := flag.String("cpuprofile", "", "write a new Go CPU profile after warmup (training runs only)")
 	agents := flag.Int("user-agent-cache", 0, "worker-local neutral User-Agent entries (0 disables, max 4096)")
 	headers := flag.Int("header-cache", 0, "worker-local neutral browser metadata entries, including User-Agent (0 disables, max 4096)")
 	standard := flag.Int("standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
@@ -535,7 +573,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, scores: *scores, normalized: *normalized, standardBytes: *standard})
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, scores: *scores, normalized: *normalized, standardBytes: *standard, cpuProfile: *profile})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

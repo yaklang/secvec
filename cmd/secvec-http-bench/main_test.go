@@ -4,10 +4,12 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -34,6 +36,39 @@ func TestReportUnits(t *testing.T) {
 	r.finish([]int64{77}, time.Second)
 	if r.P50 != 77 || r.P999 != 77 {
 		t.Fatal(r)
+	}
+}
+
+func TestCPUProfileIsSeparateFromTiming(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []row{{0, []byte("GET / HTTP/1.1\r\nHost: docs.test\r\n\r\n"), "benign"}}
+	path := filepath.Join(t.TempDir(), "train.pprof")
+	var out bytes.Buffer
+	opts := options{cpuProfile: path}
+	if err := measure(data, 1, cfg, &out, opts); err != nil {
+		t.Fatal(err)
+	}
+	var result report
+	if err := json.Unmarshal(out.Bytes(), &result); err != nil || !result.Settings.Profiling {
+		t.Fatal("missing profiling indicator", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	if n, err := io.Copy(io.Discard, z); n == 0 || err != nil {
+		t.Fatal("invalid pprof stream", n, err)
+	}
+	if err := measure(data, 1, cfg, io.Discard, opts); !os.IsExist(err) {
+		t.Fatal("must not overwrite a profile", err)
 	}
 }
 

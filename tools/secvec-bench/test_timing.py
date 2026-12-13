@@ -103,6 +103,14 @@ class Timing(Data):
         args.summary = None if replay else summary
         return args
 
+    def test_reject_profiling_runs(self):
+        _, path = self.series("profile")
+        report = next(iter(read_jsonl(path)))
+        for value in (True, "false", None):
+            report["settings"]["profiling"] = value
+            with self.assertRaisesRegex(ValueError, "profiling"):
+                check_summary(report, self.digest)
+
     def test_decision_replay_cannot_be_a_timing_comparison(self):
         args = self.paired(replay=True)
         for baseline in (args.previous_summary, None):
