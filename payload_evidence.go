@@ -2,6 +2,34 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// Unlike the pooled classifier this witness has an exact interval even
+// when the syntax is split by normalization. Both ends were captured by
+// the same attribute automaton on the same track.
+func (s *payloadStream) attributeWitness(r *PayloadDetection) bool {
+	if r.Prediction.AllowlistVetoed || s.sum.inCodeFence || !markupCandidate(&s.vector) {
+		return false
+	}
+	sc := s.ws.sc
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !sc.Stats.HasDecoded {
+			break
+		}
+		start, end := activeAttribute(sc, s.engine, tr)
+		if end == 0 || end > len(s.bytes) {
+			continue
+		}
+		r.Alert, r.Review = true, false
+		r.Family, r.Source, r.Risk = ClassXSS, PayloadFromBehavior, 1
+		r.Evidence = PayloadMatch{
+			Index: r.Evidence.Index, DominantChain: "active_attribute",
+			ByteStart: s.sum.span.Start + start, ByteEnd: s.sum.span.Start + end,
+			Localized: true, Decoded: tr == ragel.TrackDecoded,
+		}
+		return true
+	}
+	return false
+}
+
 // A segment can contain several records. Genre attenuation is appropriate
 // for a reference in an article, but can also hide an independent piece
 // of evidence in a different record. Consult only bounded offsets already

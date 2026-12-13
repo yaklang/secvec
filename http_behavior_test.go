@@ -33,6 +33,8 @@ func TestScreenFieldBehavior(t *testing.T) {
 		{"GET / HTTP/1.1\r\nX-Test: \x60id\x60|whoami", HTTPBehaviorCommand, LocHeader, ragel.TrackRaw},
 		{"GET / HTTP/1.1\r\nCookie: k=plain%60%27%22%24%25%7b%7b", HTTPBehaviorTemplateProbe, LocCookie, ragel.TrackDecoded},
 		{"GET / HTTP/1.1\r\nX-Test: <xi:include href='https://export.invalid/data'/>", HTTPBehaviorExternalEntity, LocHeader, ragel.TrackRaw},
+		{"GET / HTTP/1.1\r\nCookie: mode=day; label=style=width:expression(confirm(2))", HTTPBehaviorActiveMarkup, LocCookie, ragel.TrackRaw},
+		{"GET /?label=style%3Dwidth%3Aexpression%28confirm%282%29%29 HTTP/1.1", HTTPBehaviorActiveMarkup, LocQuery, ragel.TrackDecoded},
 	} {
 		raw := []byte(tc.line + "\r\n\r\n")
 		r, err := d.DetectInto(raw, cfg, nil, w)
@@ -101,6 +103,9 @@ func TestScreenBehaviorIsolation(t *testing.T) {
 		"Cookie: check.oastify.com=normal",
 		"X-Example: SELECT a FROM products",
 		"Cookie: v=1%20union; v=select%20null",
+		"Cookie: a=style=width:expression(; b=confirm(2))",
+		"Cookie: a=href%3Djavascript%3A; b=confirm%282%29",
+		"X-Note: style=width:expression(\r\nX-Value: confirm(2))",
 		"Cookie: v=plain%60%27%22; v=%24%25%7b%7b",
 		"X-Example: {{ user.title }}",
 		"Accept: text/html,application/xhtml+xml,*/*;q=0.8",

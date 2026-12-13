@@ -15,6 +15,7 @@ const (
 	HTTPBehaviorSQL
 	HTTPBehaviorExternalEntity
 	HTTPBehaviorSystemPath
+	HTTPBehaviorActiveMarkup
 )
 
 // HTTPBehaviorEvidence is a copyable audit record. Index is the zero-based
@@ -70,6 +71,11 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	// syntax combinations to bounded scalar regions.
 	if n > 2048 || !scalar {
 		return 0
+	}
+	if has('=') && has(':') && (has('(') || has('.')) && markupCandidate(v) {
+		if _, end := activeAttribute(sc, e, tr); end != 0 {
+			return HTTPBehaviorActiveMarkup
+		}
 	}
 	quote := has('\'') || has('"')
 	if flag(f.computedOutput) && v[Dim2xSuppressSourceCode] == 0 &&

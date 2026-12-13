@@ -27,6 +27,9 @@ const (
 	PayloadFromModel   PayloadSource = "model"
 	PayloadFromChain   PayloadSource = "chain"
 	PayloadFromContext PayloadSource = "context"
+	// PayloadFromBehavior identifies an ordered syntax witness independent
+	// of the winning segment's classifier label.
+	PayloadFromBehavior PayloadSource = "behavior"
 	// PayloadFromBinary means only an entropy/control-byte heuristic
 	// supported the classification of opaque bytes. No container or
 	// compression format is inferred or unpacked by DetectPayload.
@@ -94,10 +97,20 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
 			result.finalize(s.engine, &s.sum)
+			// Prefer a complete, located behavior to a segment label
+			// without a matching span. Preserve other localized alerts.
+			if !result.Alert || !result.Evidence.Localized {
+				s.attributeWitness(&result)
+			}
 			return result, nil
 		}
 		confirmed := s.documentWitness(&result)
 		doc.add(s.engine, s.ws.sc, &s.sum, &result, confirmed)
+		if !doc.plain.result.Alert && s.attributeWitness(&result) {
+			// Document-level source classification still wins. This
+			// fallback is only evidence for the ordinary text view.
+			doc.plain = payloadCandidate{result: result, rank: result.Risk}
+		}
 		doc.bytes += len(s.bytes)
 	}
 	if s.err != nil {

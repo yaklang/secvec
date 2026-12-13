@@ -26,6 +26,8 @@ type embedRulesSpec struct {
 }
 
 type payloadRegIDs struct {
+	attributeStart              ragel.RegID
+	attributeEnd                ragel.RegID
 	displayExpression           ragel.RegID
 	reportQuery                 ragel.RegID
 	graphVariable               ragel.RegID
