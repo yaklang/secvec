@@ -3,7 +3,9 @@
 package secvec
 
 import (
+	"net/url"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -14,6 +16,7 @@ func TestPlacedLabels(t *testing.T) {
 	const field = "collection=" + val
 	const other = "pair=" + val
 	const param = "description=%7B%22title%22%3A%22Beautiful%20Garden%20Ideas%20%26%20More%20%7C%20Weekly%22%7D"
+	serial := "subject=" + url.QueryEscape(`{"section":"Painting, Photography, Theater, & More | Arts\n"}`)
 	run := func(ref, body string) HTTPFilterResult {
 		t.Helper()
 		req := "POST /topics HTTP/1.1\r\nHost: example.test\r\n" + ref + "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " + strconv.Itoa(len(body)) + "\r\n\r\n" + body
@@ -23,7 +26,7 @@ func TestPlacedLabels(t *testing.T) {
 		}
 		return r
 	}
-	for _, s := range []string{field, field + "&" + other, "p=Q.&" + other + "&" + field + "&p=.W", param} {
+	for _, s := range []string{field, field + "&" + other, "p=Q.&" + other + "&" + field + "&p=.W", param, serial, strings.ReplaceAll(serial, "+", "%20")} {
 		r := run(page, s)
 		if r.Alert || r.Review || r.Incomplete || r.Resolution != HTTPResolvedMetadata || r.Attribution != (HTTPAttribution{}) {
 			t.Errorf("body=%s result base=%v alerts=%v review=%v incomplete=%v resolution=%v", s, r.BaseAlert, r.Alert, r.Review, r.Incomplete, r.Resolution)
@@ -41,7 +44,7 @@ func TestPlacedLabels(t *testing.T) {
 			t.Errorf("case %d incorrectly resolved %v", i, r.Resolution)
 		}
 	}
-	for _, body := range []string{field + "&x=%00", field + "&x=%3Bhostname%3B"} {
+	for _, body := range []string{field + "&x=%00", field + "&x=%3Bhostname%3B", serial + "&x=%00"} {
 		if r := run(page, body); !r.Alert || r.Resolution != 0 {
 			t.Errorf("lost independent evidence %q", body)
 		}

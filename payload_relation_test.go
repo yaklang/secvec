@@ -49,6 +49,8 @@ func TestOperandPlacement(t *testing.T) {
 		check(`{"area":"classes;sleep;cycles;night"}`, tagList)
 		check("Waterside Travel & More | Weekend", caption)
 		check(`{"heading":"Restaurants, Parks, Books & More"}`, caption)
+		check(`{"subject":"Tea, Coffee, Cocoa, & More | Local Picks\n"}`, caption)
+		check(url.QueryEscape(`{"section":"Painting, Photography, Theater, & More | Arts\n"}`), caption)
 		check(url.QueryEscape(`{"detail":"Restaurants, Parks, Books & More"}`), caption)
 		for _, bad := range []string{
 			"science|head|", "science|head||arts", "science|head|arts||evening", "science|head;letters",
@@ -62,6 +64,10 @@ func TestOperandPlacement(t *testing.T) {
 			`{"label":"Marine Science & More","x":"{{test}}"}`, `{"area":"classes;sleep;cycles;"}`,
 			`{"label":"Marine Science & More","x":"data|tail|path"}`, "weekly report & sleep 3",
 			"weekly report & hostname | Revenue", "library|head|report\x00", "many labels & more example",
+			`{"title":"Summer Events, & More | Weekly"}`, `{"title":"Art, Drama, & More | Weekly\nnext"}`,
+			`{"title":"Art, Drama, & More | Weekly\\n"}`, `{"title":"Art, Drama, & More | Weekly\n" + "extra"}`,
+			`{"title":"Art, Drama, & More | Weekly\n","other":"{{test}}"}`,
+			"Art, Drama, & More | Weekly\n", "Art, Drama, & More | Weekly\\n",
 		} {
 			check(bad, noPlacement)
 		}

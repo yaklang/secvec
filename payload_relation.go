@@ -225,6 +225,12 @@ func tagNeighbors(b []byte, a, z int, sep byte) bool {
 // Two adjacent words, with ordinary word spacing or a list comma.
 // The separator immediately preceding the match is outside this span.
 func captionPrefix(b []byte, end int) bool {
+	// A comma before the conjunction requires another comma between
+	// the two preceding words, with the same single-space separator.
+	serial := end > 0 && b[end-1] == ','
+	if serial {
+		end--
+	}
 	for k := 0; k < 2; k++ {
 		start := end
 		for start > 0 && end-start < 32 && isASCIIAlphaByte(b[start-1]) {
@@ -242,6 +248,8 @@ func captionPrefix(b []byte, end int) bool {
 		end = start - 1
 		if end > 0 && b[end-1] == ',' {
 			end--
+		} else if serial {
+			return false
 		}
 	}
 	return false
@@ -257,8 +265,13 @@ func captionSuffix(b []byte, start int, quoted bool) bool {
 			run++
 		case x == ' ' && run >= 2:
 			run = 0
-		case x == '"' && quoted && run >= 2:
-			return i+1 < len(b) && (b[i+1] == ',' || b[i+1] == '}')
+		case quoted && run >= 2:
+			// A single JSON newline escape may terminate the label.
+			// Never skip a literal line break or text after the escape.
+			if x == '\\' && i+1 < len(b) && b[i+1] == 'n' {
+				i += 2
+			}
+			return i+1 < len(b) && b[i] == '"' && (b[i+1] == ',' || b[i+1] == '}')
 		default:
 			return false
 		}

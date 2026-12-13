@@ -288,6 +288,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.scalarListings(b)
 	m.activeMarkup(b)
 	m.staticContent(b)
+	m.indexedReferences(b)
 	m.catalogText(b)
 	m.entityRecords(b)
 	m.linkRecords(b)

@@ -6,6 +6,13 @@ import "github.com/yaklang/minirehs/ragel"
 // whose placement is consistent with its benign interpretation. Consult
 // neither the content model nor the raw buffer for unrelated families.
 func (r *PayloadDetection) checkContent(s *payloadStream) error {
+	const typeHints = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserJavaJSON-24)
+	if r.Family == ClassDeserialization && s.pre.active == typeHints &&
+		!s.sum.hardExploit && !s.sum.inCodeFence && len(s.raw) == len(s.bytes) &&
+		indexedReferences(s.ws.sc, s.engine) {
+		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+		return nil
+	}
 	if s.pre.active == 0 && (s.encodedWord(r.Family) || s.structuredLiteral(r.Family)) {
 		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
 		return nil

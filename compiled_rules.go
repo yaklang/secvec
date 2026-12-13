@@ -88,6 +88,8 @@ type payloadChainIDs struct {
 type payloadFlagIDs struct {
 	clockMember     ragel.FlagID
 	quantityLabel   ragel.FlagID
+	indexedRef      ragel.FlagID
+	indexedList     ragel.FlagID
 	escapedWord     ragel.FlagID
 	exportedProps   ragel.FlagID
 	numberedTitles  ragel.FlagID
@@ -273,6 +275,7 @@ type payloadSlotIDs struct {
 	proseWords      ragel.SlotID
 	semiCommaExtra  ragel.SlotID
 	arithProbeScore ragel.SlotID
+	linkedOrdinal   ragel.SlotID
 }
 
 type httpPathFlagIDs struct {
