@@ -28,8 +28,10 @@ func (m *docContextModule) displayExpressions(b *ragel.Builder) {
 	b.RuleCount(angles, 1, ragel.Alt(b.Lit("&lt;"), b.Lit("&gt;")))
 	result := b.Reg("display_expression")
 	m.spec.regs.displayExpression = result
+	icon := b.Flag("sized_icon")
+	m.spec.flags.sizedIcon = icon
 	id := b.RegisterTrackState("display_expression", false, func() ragel.TrackState {
-		return &displayExpression{result: result}
+		return &displayExpression{result: result, sized: icon}
 	})
 	b.OnMatch(b.Lit("{{"), func(c *ragel.ActionCtx) {
 		c.AddSlot(balance, -1)
@@ -56,11 +58,14 @@ const (
 	displayKey
 	displayEndQuote
 	displayAfterKey
+	displayIconSize
+	displayBeforeClass
 	displayClose
 )
 
 type displayExpression struct {
 	result    ragel.RegID
+	sized     ragel.FlagID
 	previous  int32
 	phase     displayPhase
 	n         int
@@ -68,10 +73,13 @@ type displayExpression struct {
 	keyLen    int
 	separator bool
 	escaped   bool
+	icon      bool
+	size      int
 }
 
 func (d *displayExpression) Reset() {
 	d.phase, d.n, d.keyLen, d.previous, d.separator, d.escaped = displayStart, 0, 0, 0, false, false
+	d.icon, d.size = false, 0
 }
 func (d *displayExpression) OnEOF(*ragel.ActionCtx) {}
 
@@ -102,6 +110,7 @@ func (d *displayExpression) Step(c *ragel.ActionCtx, b byte) bool {
 			if !space {
 				return false
 			}
+			d.icon = string(d.word[:d.n]) == "svg"
 			d.phase = displayArgument
 			return true
 		case "else", "end":
@@ -149,7 +158,7 @@ func (d *displayExpression) Step(c *ragel.ActionCtx, b byte) bool {
 		}
 		if isASCIIAlphaByte(b) || jsonDigit(b) {
 			d.separator = false
-		} else if (b == '_' || b == '.' || b == '-') && d.keyLen > 0 && !d.separator {
+		} else if (b == '_' || b == '-' || b == '.' && d.size == 0 || b == ' ' && d.size != 0) && d.keyLen > 0 && !d.separator {
 			d.separator = true
 		} else {
 			return false
@@ -162,12 +171,49 @@ func (d *displayExpression) Step(c *ragel.ActionCtx, b byte) bool {
 		d.phase = displayAfterKey
 	case displayAfterKey:
 		if space {
+			if d.icon {
+				d.phase = displayIconSize
+			}
 			return true
 		}
 		if b != '}' {
 			return false
 		}
 		d.phase = displayClose
+	case displayIconSize:
+		// Only a literal pixel size, optionally followed by quoted CSS
+		// class names. Never accept a second helper, variable or pipe.
+		if jsonDigit(b) {
+			d.size = d.size*10 + int(b-'0')
+			return d.size > 0 && d.size <= 256
+		}
+		if space {
+			if d.size != 0 {
+				d.phase = displayBeforeClass
+			}
+			return true
+		}
+		if b != '}' {
+			return false
+		}
+		d.phase = displayClose
+	case displayBeforeClass:
+		if space {
+			return true
+		}
+		if b == '}' {
+			d.phase = displayClose
+			return true
+		}
+		// Reuse the literal parser. Both strings must use the same
+		// quote spelling. There is at most one list of classes.
+		d.icon, d.keyLen = false, 0
+		if d.escaped {
+			d.phase = displayQuote
+			return b == '\\'
+		}
+		d.phase = displayKey
+		return b == '"'
 	case displayClose:
 		if b == '}' {
 			value := displayReference
@@ -179,6 +225,9 @@ func (d *displayExpression) Step(c *ragel.ActionCtx, b byte) bool {
 				if d.previous >= displayLiteral && value != d.previous {
 					return false
 				}
+			}
+			if d.size > 0 {
+				c.SetFlag(d.sized)
 			}
 			c.SetReg(d.result, max(d.previous, value))
 		}
@@ -209,7 +258,32 @@ func displayField(e *payloadRulesEngine, sc *ragel.Scratch, jsonString bool) boo
 	if !jsonString && sc.TrackReg(tr, e.regs.displayExpression) != displayLiteral {
 		return false
 	}
-	return verifiedDisplay(e, sc, tr)
+	return verifiedDisplay(e, sc, tr) && corroborateIcon(e, sc, tr)
+}
+
+// A size introduces a multi-argument helper. In addition to the closed
+// grammar require the content model to recognize a template on the same
+// lane. An encoded field must be classified by its decoded statistics.
+// The model cannot authorize an expression the grammar rejected.
+func corroborateIcon(e *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKind) bool {
+	if !sc.TrackHasFlag(tr, e.flags.sizedIcon) {
+		return true
+	}
+	st := &sc.Stats
+	if st.BytesTotal > 4096 || st.HasFences || sc.TrackChainHits(tr, e.ids.xssEventAttr) != 0 {
+		return false
+	}
+	if tr == ragel.TrackDecoded {
+		if !st.HasDecoded || st.NormLen == 0 {
+			return false
+		}
+		v := projectNormalized(e, sc)
+		p, err := v.Scores()
+		return err == nil && p[ContentTemplate] >= .9
+	}
+	v := projectContent(e, sc, summaryDecodeBytes)
+	p, err := v.ScoresAt(ContentV2)
+	return err == nil && p[ContentTemplate] >= .9
 }
 
 func verifiedDisplay(e *payloadRulesEngine, sc *ragel.Scratch, tr ragel.TrackKind) bool {

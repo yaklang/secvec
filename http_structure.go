@@ -68,6 +68,10 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	const templateHints = 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24)
 	simple := simpleHTTPText(st)
 	if v[DimPrimTemplateExpr] >= minHTTPValueRisk && singleFamily(v[:], templateHints) {
+		if sc.HasFlag(e.flags.sizedIcon) && (m.component != httpValueOnly || m.filename || f.loc == LocPath ||
+			f.loc == LocHeader || len(f.value) != st.BytesTotal || isNavigationTarget(f.name)) {
+			return 0
+		}
 		if simple && displayField(e, sc, m.container == httpJSON) ||
 			quotedJSONDisplay(f, m, sc, e) || w.context.xml && escapedXMLDisplay(f, m, sc, e) {
 			return HTTPResolvedTemplate
@@ -215,7 +219,9 @@ func sameDisplayTracks(sc *ragel.Scratch, e *payloadRulesEngine, spelling int32)
 	return sc.TrackReg(raw, e.regs.displayExpression) == spelling &&
 		sc.TrackReg(decoded, e.regs.displayExpression) == displayLiteral &&
 		sc.TrackChainHits(raw, e.ids.sstiExprGadget) == sc.TrackChainHits(decoded, e.ids.sstiExprGadget) &&
-		verifiedDisplay(e, sc, raw) && verifiedDisplay(e, sc, decoded)
+		verifiedDisplay(e, sc, raw) && verifiedDisplay(e, sc, decoded) &&
+		sc.TrackHasFlag(raw, e.flags.sizedIcon) == sc.TrackHasFlag(decoded, e.flags.sizedIcon) &&
+		corroborateIcon(e, sc, decoded)
 }
 
 var escapedTextSyntax = ragel.BuildByteSetMask("/%:=\"'<>\x60$|{}[];#&@")

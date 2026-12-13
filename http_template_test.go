@@ -20,6 +20,7 @@ func TestScreenTemplateContext(t *testing.T) {
 	}
 	const start = "POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"
 	const call = `{{i18n.tr "menu.checkout"}}`
+	const icon = `{{svg "icon-save" 16 "small mt-2"}}`
 	const quote = `{{i18n.tr \"menu.checkout\"}}`
 	const label = `<button class=\"caption\">{{i18n.tr \"menu.checkout\"}}</button>`
 	const xml = "POST / HTTP/1.1\r\nContent-Type: application/xml\r\n\r\n"
@@ -28,6 +29,8 @@ func TestScreenTemplateContext(t *testing.T) {
 	query := func(s string) string { return "GET /?q=" + enc(s) + " HTTP/1.1\r\n\r\n" }
 	for _, wire := range []string{
 		query(call), start + `{"value":"` + quote + `"}`,
+		query(icon), start + `{"value":"{{svg \"icon-save\" 16 \"small mt-2\"}}"}`,
+		"GET / HTTP/1.1\r\nCookie: label=" + enc(icon) + "\r\n\r\n",
 		start + `{"value":"` + label + `"}`, start + `{"` + label + `":true}`,
 		start + `{"value":"\n\t` + label + `\r\n"}`,
 		start + `{"` + label + `\t":true}`,
@@ -43,6 +46,12 @@ func TestScreenTemplateContext(t *testing.T) {
 		query(quote), query(enc(call)), query(call + "{{"), query(call + " {{var}}"), query(call + "{{other()}}"), start + `{"q":"` + quote + `"`,
 		start + `{"q":"` + quote + `","q":"{{x()}}"}`,
 		query(label),
+		query(icon + "{{other()}}"), query(icon + "<script>run()</script>"),
+		query(enc(icon)), query(icon + "%00"), start + `{"value":"{{svg \"icon-save\" 16 .Class}}"}`,
+		"GET /?redirect=" + enc(icon) + " HTTP/1.1\r\n\r\n",
+		"GET /?" + enc(icon) + "=1 HTTP/1.1\r\n\r\n",
+		"GET / HTTP/1.1\r\nX-Label: " + icon + "\r\n\r\n",
+		"GET /?label=" + enc(icon) + "&address=example.oastify.com HTTP/1.1\r\n\r\n",
 		start + `{"q":"` + label + `\\more"}`,
 		start + `{"q":"` + label + `\\n"}`,
 		start + `{"q":"` + label + `\f"}`,

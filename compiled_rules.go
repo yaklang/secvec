@@ -101,6 +101,7 @@ type payloadFlagIDs struct {
 	leadingCode     ragel.FlagID
 
 	foreignDisplay      ragel.FlagID
+	sizedIcon           ragel.FlagID
 	scalarArray         ragel.FlagID
 	versionTag          ragel.FlagID
 	javaSerMagic        ragel.FlagID

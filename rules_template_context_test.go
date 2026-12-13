@@ -41,6 +41,11 @@ func TestLiteralDisplayGrammar(t *testing.T) {
 		check(`<p>`+ok+` {{.Name}}</p>`, displayLiteral)
 		check(ok+" "+ok, displayLiteral)
 		check(`{{ translate "account.settings" }}`, displayLiteral)
+		// A size alone lacks the quoted suffix that raised the cue.
+		// Include a caption so the entire expression set must be valid.
+		check(ok+` {{svg "icon-save" 1}}`, displayLiteral)
+		check(`{{svg "icon-save" 256 "left small-2"}}`, displayLiteral)
+		check(`{{svg "icon-save" 16}} {{.Title}} `+ok, displayLiteral)
 		for _, text := range []string{
 			ok[:len(ok)-1], ok + "{{", "{{" + ok, ok + "}", ok + " ; }}", "}} + " + ok, ok + `{{input}}`, ok + `{{.Name.Other}}`,
 			`{{t "unclosed}}` + ok, `{{t "a%"}}`, `{{t "a..b"}}`, `{{t "a/"}}`, `{{t "x" .Arg}}`,
@@ -49,6 +54,16 @@ func TestLiteralDisplayGrammar(t *testing.T) {
 			"{{.Title}}", "{{end}}", "", strings.Repeat("{", 128) + ok,
 		} {
 			check(text, 0)
+		}
+		for _, text := range []string{
+			`{{svg "icon" 0}}`, `{{svg "icon" 004}}`, `{{svg "icon" 257}}`,
+			`{{svg "icon" -1}}`, `{{svg "icon"8}}`, `{{svg "icon" 16"x"}}`, `{{svg "icon" 1 2}}`,
+			`{{svg "icon" 12 "x" "y"}}`, `{{svg "icon" 12 ".class"}}`, `{{svg "icon" 12 ""}}`,
+			`{{svg "icon" 12 \"class\"}}`, `{{svg "icon" 12 "x;"}}`, `{{svg "icon" 12 "a--b"}}`,
+			`{{svg "icon" 16 | filter}}`, `{{svg "icon" .Size}}`, `{{svg "icon" 16 (fn)}}`,
+			`{{t "icon" 16}}`, `{{svg "icon" 16}} {{t "label" 18}}`,
+		} {
+			check(ok+" "+text, 0)
 		}
 		// A failed match and a previously populated decoded lane must not
 		// influence a later, unrelated input in this scratch.
