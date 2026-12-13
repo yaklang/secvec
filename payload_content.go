@@ -6,7 +6,7 @@ import "github.com/yaklang/minirehs/ragel"
 // whose placement is consistent with its benign interpretation. Consult
 // neither the content model nor the raw buffer for unrelated families.
 func (r *PayloadDetection) checkContent(s *payloadStream) error {
-	if s.pre.active == 0 && s.encodedWord(r.Family) {
+	if s.pre.active == 0 && (s.encodedWord(r.Family) || s.structuredLiteral(r.Family)) {
 		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
 		return nil
 	}
