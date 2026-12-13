@@ -56,6 +56,45 @@ func behaviorScalar(v *PVec2x) bool {
 	return v[Dim2xSuppressSourceCode] == 0 && v[Dim2xSuppressArticleHTML] == 0 && v[Dim2xSuppressMinifiedJS] == 0
 }
 
+// A compact markup fragment can have the same statistics as minified
+// source. Only corroborate it with a call spanning the exact operation
+// boundary. Attribute registers are raw offsets even on the decoded track.
+func attributeCall(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind) bool {
+	a, z := activeAttribute(sc, e, tr)
+	if z == 0 {
+		return false
+	}
+	call, ok := unfencedSpan(sc, tr, e.ids.xssDirectCall)
+	if !ok {
+		return false
+	}
+	i, j := call.from, call.to
+	if tr == ragel.TrackDecoded {
+		i, j = sc.NormRawRange(i, j)
+	}
+	return a < i && i < z && z <= j
+}
+
+// Link an obfuscation witness to one enclosing script element. The
+// opener and closer also feed several correlated lexical dimensions.
+func packedScript(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, data []byte) bool {
+	const closeTag = "</script>"
+	n := len(data)
+	if n < len(closeTag) || sc.TrackUnfencedHits(tr, e.ids.xssScriptOpen) != 1 {
+		return false
+	}
+	open, ok := unfencedSpan(sc, tr, e.ids.xssScriptOpen)
+	if !ok || open.from != 0 || open.to > n || data[open.to-1] != '>' {
+		return false
+	}
+	end, ok := unfencedSpan(sc, tr, e.ids.xssDangerTagSink)
+	if !ok || end.from != 0 || end.to != n || !httpEqualFold(data[n-len(closeTag):], closeTag) {
+		return false
+	}
+	inner, ok := unfencedSpan(sc, tr, e.ids.packerObfusc)
+	return ok && inner.from >= open.to && inner.to <= n-len(closeTag)
+}
+
 func activeAttribute(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind) (start, end int) {
 	end = int(sc.TrackReg(tr, e.regs.attributeEnd))
 	if end == 0 {

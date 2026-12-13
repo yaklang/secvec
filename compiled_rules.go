@@ -150,6 +150,8 @@ type payloadFlagIDs struct {
 	pathProjection      ragel.FlagID
 	pathPredicate       ragel.FlagID
 	pathDelay           ragel.FlagID
+	boundComparison     ragel.FlagID
+	boundListing        ragel.FlagID
 	openAPIRef          ragel.FlagID
 	schemaExt           ragel.FlagID
 	openAPIBad          ragel.FlagID

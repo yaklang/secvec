@@ -42,7 +42,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			}
 			mask, data = &st.NormByteMask, sc.NormBytes()
 		}
-		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, meta.container)
+		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, meta)
 		if kind != 0 {
 			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
 			return
@@ -50,8 +50,9 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 	}
 }
 
-func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, container uint8) HTTPBehavior {
+func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, meta *httpFieldMeta) HTTPBehavior {
 	n := len(data)
+	container := meta.container
 	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
 	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
 	has := func(b byte) bool { return mask[b>>6]&(1<<(b&63)) != 0 }
@@ -71,6 +72,25 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	// syntax combinations to bounded scalar regions.
 	if n > 2048 || !scalar {
 		return 0
+	}
+	// These relations need a whole argument. Never infer its start and end
+	// from different fields or from different decoding tracks.
+	if (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON) &&
+		meta.component == httpValueOnly && !meta.truncated && !meta.broken && !meta.overflow && !meta.filename &&
+		sc.TrackTotalFenceToggles(tr) == 0 {
+		if (flag(f.boundComparison) || flag(f.pathProjection) && has('+')) && behaviorScalar(v) && !flag(f.leadingComment) {
+			return HTTPBehaviorSQL
+		}
+		if flag(f.boundListing) {
+			return HTTPBehaviorCommand
+		}
+		if has('<') && (has('[') && packedScript(sc, e, tr, data) ||
+			n <= 256 && has('>') && hit(id.xssDirectCall) && attributeCall(sc, e, tr)) {
+			return HTTPBehaviorActiveMarkup
+		}
+		if flag(f.highRiskFile) && boundPathTarget(sc, e, tr, n) {
+			return HTTPBehaviorSystemPath
+		}
 	}
 	if loc == LocPath && (flag(f.pathDelay) || flag(f.pathPredicate)) && !has('/') &&
 		sc.TrackTotalFenceToggles(tr) == 0 && behaviorScalar(v) {
@@ -143,6 +163,23 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		return HTTPBehaviorSQL
 	}
 	return 0
+}
+
+// Require the path chain to reach the sensitive target at the very end
+// of this argument. A traversal on an unrelated path cannot corroborate it.
+func boundPathTarget(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, n int) bool {
+	file, ok := unfencedSpan(sc, tr, e.ids.pathSensitiveFile)
+	if !ok || file.to != n {
+		return false
+	}
+	span, ok := unfencedSpan(sc, tr, e.ids.pathDotDotMulti)
+	if !ok || span.from >= file.from || span.to != file.to {
+		return false
+	}
+	hop, ok := unfencedSpan(sc, tr, e.ids.pathDotDotSingle)
+	// The last separator can be part of either token or both. Do not
+	// inherit the wider chain gap here, even for a one-byte space.
+	return ok && hop.from == span.from && (hop.to == file.from || hop.to == file.from+1)
 }
 
 // The compatibility dictionary includes three-byte equalities. A match

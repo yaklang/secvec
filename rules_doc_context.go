@@ -284,6 +284,8 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.pathProjection(b)
 	m.pathPredicate(b)
 	m.pathOperation(b)
+	m.scalarPredicates(b)
+	m.scalarListings(b)
 	m.activeMarkup(b)
 	m.staticContent(b)
 	m.catalogText(b)
