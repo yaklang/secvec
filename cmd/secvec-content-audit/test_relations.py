@@ -1,7 +1,6 @@
 import unittest
 
 import numpy as np
-
 from relations import horizontal, locate, numeric, project, retained, summarize
 
 
@@ -35,6 +34,24 @@ class RelationsTest(unittest.TestCase):
         self.assertTrue(np.isnan(z["cv"][0]))
         with self.assertRaises(ValueError):
             numeric([[1, -1]])
+
+    def test_distance_support(self):
+        x = np.zeros((8, 32))
+        x[1:4, 0] = [0.05, 0.25, 0.5]
+        x[4:6, :2] = 0.25
+        x[6] = 0.25
+        x[7, :3] = [0.25, 0.25, 0.05]
+        q = summarize({"mode": "payload", "input_sha256": "x"}, rows(8), numeric(x))
+        self.assertEqual(q["active_rows"], 6)
+        a, b, c, d = q["active_gmd_by_support"]
+        self.assertEqual([u["nonzero"] for u in (a, b, c, d)], [1, 2, 3, 32])
+        self.assertEqual(a["rows"], 2)
+        self.assertAlmostEqual(a["mean_gmd_over_twice_mean"], 1)
+        self.assertAlmostEqual(a["pearson"], 1)
+        self.assertAlmostEqual(b["mean_gmd_over_twice_mean"], 30 / 31)
+        self.assertIsNone(b["pearson"])
+        self.assertAlmostEqual(d["mean_gmd_over_twice_mean"], 0)
+        self.assertIsNone(d["pearson"])
 
     def test_leave_one_out(self):
         f = rows(6)

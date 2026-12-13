@@ -14,7 +14,6 @@ import json
 from pathlib import Path
 
 import numpy as np
-
 from audit import load
 
 # http_multi.go globalMeans, in order. The other global prefix columns
@@ -212,24 +211,54 @@ def project(mode, a):
     return rows, z
 
 
+def distance_support(features):
+    """Separate magnitude from dispersion at a fixed number of nonzero sites.
+
+    For one nonzero coordinate, GMD is exactly twice the mean. With k
+    equal nonzero coordinates the ratio GMD / (2 * mean) is (d-k)/(d-1).
+    Count every positive term contributing to GMD, including weak signals
+    below the threshold used to select rows. Sites need not be independent.
+    """
+    use = features["maximum"] >= 0.1
+    g, m = features["gmd"][use], features["mean"][use]
+    support = np.rint((1 - features["sparsity"][use]) * len(SIGNALS)).astype(int)
+
+    def pearson(x, y):
+        if len(x) < 2 or not np.ptp(x) or not np.ptp(y):
+            return None
+        return float(np.corrcoef(x, y)[0, 1])
+
+    buckets = []
+    for count in np.unique(support):
+        mask = support == count
+        x, y = g[mask], m[mask]
+        buckets.append(
+            {
+                "nonzero": int(count),
+                "rows": len(x),
+                "mean_gmd_over_twice_mean": float((x / (2 * y)).mean()),
+                "pearson": pearson(x, y),
+            }
+        )
+    return {
+        "active_rows": len(g),
+        "active_gmd_mean_pearson": pearson(g, m),
+        "active_gmd_by_support": buckets,
+    }
+
+
 def summarize(meta, rows, features):
     columns = {}
     for k, v in features.items():
         x = v[np.isfinite(v)]
         columns[k] = {"observed": len(x), "mean": float(x.mean()) if len(x) else None}
-    use = features["maximum"] >= 0.1
-    g, m = features["gmd"][use], features["mean"][use]
-    corr = (
-        float(np.corrcoef(g, m)[0, 1]) if len(g) > 1 and g.std() and m.std() else None
-    )
     return {
         "version": 1,
         "mode": meta["mode"],
         "input_sha256": meta["input_sha256"],
         "revision": meta.get("revision"),
         "rows": len(rows),
-        "active_rows": len(g),
-        "active_gmd_mean_pearson": corr,
+        **distance_support(features),
         "columns": columns,
     }
 
