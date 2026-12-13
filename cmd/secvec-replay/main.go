@@ -23,7 +23,7 @@ type options struct {
 	mode, format, profile      string
 	names, all, digest, closed bool
 	maxBytes                   int64
-	dim                        int
+	dim, standardBytes         int
 	cfg                        secvec.HTTPMultiConfig
 }
 
@@ -48,6 +48,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.IntVar(&cfg.Limits.MaxRegions, "max-fields", cfg.Limits.MaxRegions, "maximum admitted HTTP fields")
 	flags.IntVar(&cfg.Limits.MaxBytes, "max-payload-bytes", cfg.Limits.MaxBytes, "maximum admitted field bytes")
 	flags.IntVar(&cfg.MaxDecodeBytes, "max-decode-bytes", cfg.MaxDecodeBytes, "maximum decoded bytes per stage")
+	flags.IntVar(&o.standardBytes, "standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
 	flags.BoolVar(&cfg.ContentDecoded, "content-decoded", false, "trusted upstream has removed Content-Encoding")
 	flags.IntVar(&cfg.Selection.MinK, "min-k", cfg.Selection.MinK, "minimum retained fields")
 	flags.IntVar(&cfg.Selection.MaxK, "max-k", cfg.Selection.MaxK, "maximum retained fields, zero for no cap")
@@ -70,7 +71,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 			return options{}, errors.New("payload mode requires 64 or 128 dimensions and no HTTP options")
 		}
 	} else {
-		if o.dim != 128 || o.closed && o.profile == "" || cfg.Limits.MaxRegions <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.MaxDecodeBytes <= 0 {
+		if o.dim != 128 || o.closed && o.profile == "" || o.standardBytes < 0 || cfg.Limits.MaxRegions <= 0 || cfg.Limits.MaxBytes <= 0 || cfg.MaxDecodeBytes <= 0 {
 			return options{}, errors.New("HTTP replay requires positive budgets and a trusted profile for closed mode")
 		}
 		if cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < c.Selection.MinK {
@@ -132,6 +133,9 @@ func buildProfile(o options) (*secvec.HTTPProfile, error) {
 	}
 	var w secvec.HTTPRegionWorkspace
 	defer w.Close()
+	if err := w.SetStandardByteLimit(o.standardBytes); err != nil {
+		return nil, err
+	}
 	err = walk(f, o.maxBytes, func(r offline.Frame) error {
 		if r.Label != 0 {
 			return errors.New("untrusted profile label")
@@ -163,6 +167,9 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		}
 		s := httpStream{o: o, d: d, profile: p, enc: enc}
 		defer s.w.Close()
+		if err := s.w.SetStandardByteLimit(o.standardBytes); err != nil {
+			return err
+		}
 		visit = s.row
 	} else {
 		get := secvec.DefaultPayloadModel

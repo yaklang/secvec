@@ -47,6 +47,33 @@ func TestReplayOutputAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestReplayBodyReserve(t *testing.T) {
+	for _, args := range [][]string{{"-standard-bytes", "-1"}, {"-mode", "payload", "-standard-bytes", "1"}} {
+		if _, err := parse(args, io.Discard); err == nil {
+			t.Fatal("invalid reserve", args)
+		}
+	}
+	o, err := parse([]string{"-standard-bytes", "32", "-max-payload-bytes", "128", "-max-decode-bytes", "128"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := string(bytes.Repeat([]byte("a"), 64))
+	for i, req := range []string{
+		"POST / HTTP/1.1\r\nContent-Type: text/plain\r\n\r\n" + value,
+		"GET /?data=" + value + " HTTP/1.1\r\n\r\n",
+		"POST / HTTP/1.1\r\nContent-Type: text/plain\r\n\r\n" + value + value + value,
+	} {
+		var out bytes.Buffer
+		if err := run(o, bytes.NewReader(framed(1, 0, req)), &out); err != nil {
+			t.Fatal(err)
+		}
+		var r httpRow
+		if err := json.Unmarshal(out.Bytes(), &r); err != nil || r.Incomplete != (i != 0) {
+			t.Fatal(i, err, r.Incomplete)
+		}
+	}
+}
+
 func TestReplayErrorsAndPayload(t *testing.T) {
 	for _, args := range [][]string{{"-mode", "ftp"}, {"-mode", "payload", "-closed"}, {"-mode", "payload", "-dim", "32"}, {"-mode", "payload", "-max-fields", "1"}, {"-closed"}, {"-min-k", "3", "-max-k", "2"}, {"-format", "jsonl"}} {
 		if _, e := parse(args, io.Discard); e == nil {

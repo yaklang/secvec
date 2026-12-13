@@ -25,7 +25,7 @@ func TestSparseNormalizedExport(t *testing.T) {
 			b.Write(raw)
 		}
 		dir := filepath.Join(t.TempDir(), "views")
-		if err := export(&b, dir, mode, "content,normalized"); err != nil {
+		if err := export(&b, dir, mode, "content,normalized,position"); err != nil {
 			t.Fatal(err)
 		}
 		row, err := os.ReadFile(filepath.Join(dir, "normalized.bin"))
@@ -33,6 +33,26 @@ func TestSparseNormalizedExport(t *testing.T) {
 		if err != nil || len(row) != 24+4*40 || le.Uint32(row) != 1 || le.Uint32(row[4:]) != 7 ||
 			le.Uint32(row[12:]) != uint32(len("two terms")) || row[18] != 255 || le.Uint32(row[24:]) == 0 {
 			t.Fatal(mode, "invalid sparse normalized row", err)
+		}
+		layout, err := os.ReadFile(filepath.Join(dir, "position.bin"))
+		const stride = 24 + 4*24
+		if err != nil || len(layout)%stride != 0 {
+			t.Fatal(mode, "malformed positions", err)
+		}
+		matched := 0
+		for ; len(layout) != 0; layout = layout[stride:] {
+			if layout[18] != 255 || le.Uint32(layout[4:]) != 7 {
+				t.Fatal("field leaked label or lost source ID")
+			}
+			if le.Uint32(layout) == 1 && le.Uint32(layout[8:]) == le.Uint32(row[8:]) {
+				if le.Uint32(layout[12:]) != uint32(len("two%20terms")) || le.Uint32(layout[24+16*4:]) == 0 {
+					t.Fatal("sparse position join lost the raw length or normalized track")
+				}
+				matched++
+			}
+		}
+		if matched != 1 {
+			t.Fatal("position join cardinality", matched)
 		}
 	}
 }

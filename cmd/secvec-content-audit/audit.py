@@ -72,6 +72,8 @@ def load(path):
     if meta["version"] != 1 or set(meta["stages"]) - MODELS.keys() - {
         "index",
         "content",
+        "normalized",
+        "position",
     }:
         raise ValueError("unknown audit schema")
     a = {k: matrix(path, k, v) for k, v in meta["stages"].items()}
@@ -280,7 +282,7 @@ def report(path, assets, limit, repeats, seed):
     for k, r in a.items():
         if k == "index":
             continue
-        if k == "content":
+        if k in {"content", "normalized", "position"}:
             out["stages"][k] = activation(r, list(range(r["x"].shape[1])))
             continue
         rng = np.random.default_rng(seed)

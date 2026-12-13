@@ -28,7 +28,7 @@ import (
 
 var widths = map[string]int{
 	"index": 0, "field": 136, "selected": 120, "value": 160, "multi": 248, "review": 192, "payload": 136,
-	"content": len(secvec.ContentVector{}), "normalized": len(secvec.NormalizedContentVector{}),
+	"content": len(secvec.ContentVector{}), "normalized": len(secvec.NormalizedContentVector{}), "position": secvec.AuditPositionDim,
 }
 
 type matrix struct {
@@ -102,7 +102,7 @@ func export(input io.Reader, dir, mode, stages string) error {
 		}
 	}
 	for _, name := range strings.Split(stages, ",") {
-		shared := name == "content" || name == "normalized"
+		shared := name == "content" || name == "normalized" || name == "position"
 		if widths[name] == 0 || !shared && (mode == "payload") != (name == "payload") || meta.Stages[name] != nil {
 			return fmt.Errorf("unexpected stage %q", name)
 		}
@@ -169,10 +169,14 @@ func export(input io.Reader, dir, mode, stages string) error {
 		}
 		flags = 0
 		switch {
+		case mode == "http" && meta.Stages["position"] != nil:
+			_, err = d.WalkHTTPRelations(f.Raw, cfg, &w, emit)
 		case mode == "http" && meta.Stages["normalized"] != nil:
 			_, err = d.WalkHTTPFeatureViews(f.Raw, cfg, &w, emit)
 		case mode == "http":
 			_, err = d.WalkHTTPFeatures(f.Raw, cfg, &w, emit)
+		case meta.Stages["position"] != nil:
+			err = secvec.WalkPayloadRelations(f.Raw, emit)
 		case meta.Stages["normalized"] != nil:
 			err = secvec.WalkPayloadFeatureViews(f.Raw, emit)
 		default:
@@ -208,7 +212,7 @@ func export(input io.Reader, dir, mode, stages string) error {
 func main() {
 	dir := flag.String("out", "", "new private directory")
 	mode := flag.String("mode", "http", "http or payload")
-	stages := flag.String("stages", "", "field,selected,multi,value,review or payload. Both modes accept content and normalized (complete decodes only)")
+	stages := flag.String("stages", "", "field,selected,multi,value,review or payload. Both modes accept content, normalized and position (sparse observations)")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
