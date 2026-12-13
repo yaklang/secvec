@@ -299,6 +299,7 @@ type httpUAFlagIDs struct {
 }
 
 type payloadRulesEngine struct {
+	primitiveFlags   [ragel.FlagWords]uint64
 	prog             *ragel.Program
 	identReject3Gram [864]uint64 // Exact 3-gram reject bitset over [a-z0-9_-] for clean identifier shortcut
 	ids              payloadChainIDs
@@ -1355,6 +1356,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	}
 
 	return &payloadRulesEngine{
+		primitiveFlags:   primitiveFlagMask(&spec.flags),
 		prog:             prog,
 		identReject3Gram: gc.identReject3Gram,
 		ids:              spec.ids,

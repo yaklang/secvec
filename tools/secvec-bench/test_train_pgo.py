@@ -52,4 +52,3 @@ class Training(unittest.TestCase):
                 train(args)
             self.assertFalse(args.output.exists())
             run.assert_not_called()
-

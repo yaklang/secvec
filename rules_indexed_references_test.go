@@ -1,9 +1,9 @@
 package secvec
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -138,7 +138,7 @@ func FuzzIndexedReference(f *testing.F) {
 			t.Fatal(err)
 		}
 		reencoded, err := json.Marshal(rows)
-		if err != nil || !bytes.Equal(reencoded, b) || len(rows) == 0 || len(rows) > maxLinkedItems || isList != (len(rows) > 1) {
+		if err != nil || !slices.Equal(reencoded, b) || len(rows) == 0 || len(rows) > maxLinkedItems || isList != (len(rows) > 1) {
 			t.Fatal("incomplete or repeated member")
 		}
 		for i, m := range rows {
