@@ -5,17 +5,32 @@ import "github.com/yaklang/minirehs/ragel"
 // Select the optional observation before scanning. Only whole records with
 // viable endpoints qualify. The endpoints alone never affect a decision.
 func indexLiteral(b []byte) bool {
-	if len(b) < 8 || len(b) > ragel.MaxLayoutBytes {
+	if len(b) < 5 || len(b) > ragel.MaxLayoutBytes {
 		return false
 	}
 	z := b[len(b)-1]
 	if b[0] == '$' {
-		return b[1] == '[' && b[2] == '?' && z == ']'
+		return (b[1] == '[' || b[1] == '.') && z == ']'
 	}
-	if !isASCIIAlphaByte(b[0]) {
+	if len(b) < 8 || !isASCIIAlphaByte(b[0]) {
 		return false
 	}
-	return isASCIIAlphaByte(z) || jsonDigit(z) || z == ')'
+	return isASCIIAlphaByte(z) || jsonDigit(z) || z == ')' || z == ';' && b[len(b)-2] == ')'
+}
+
+func indexBinding(b []byte) bool {
+	if len(b) < 7 || len(b) > ragel.MaxLayoutBytes {
+		return false
+	}
+	switch b[len(b)-1] {
+	case '>', '}':
+		return (b[0] == '<' || b[0] == '{' || isASCIIAlphaByte(b[0])) && (httpHasSuffixFold(b, "%>") || httpHasSuffixFold(b, "}}"))
+	case '"', '\'':
+		return httpHasSuffixFold(b, "--'") || httpHasSuffixFold(b, "--\"")
+	case '.', ';':
+		return httpHasPrefixFold(b, "declare ")
+	}
+	return false
 }
 
 // Resolve a classifier-only collision. Require the entire punctuation
@@ -42,7 +57,7 @@ func (s *payloadStream) structuredLiteral(label string) bool {
 
 	t := literalLayout{s.bytes, l}
 	h := &st.Freq
-	if label == ClassCMDi && t.comparison() {
+	if label == ClassCMDi && (t.comparison() || t.selector() || t.typedCall()) {
 		return true
 	}
 	if label == ClassReconScanner && n >= 24 && st.Alphas >= 10 && st.Lowers >= 3 && st.Uppers >= 2 && st.CaseFlips >= 2 && st.Digits >= 4 && h['_'] > 0 && h['-'] > 0 && t.segmentedID() {
@@ -77,8 +92,23 @@ type literalRun struct {
 func (r literalRun) number() bool { return r.digits > 0 && r.digits == len(r.text) }
 func (r literalRun) name() bool   { return len(r.text) > 0 && isASCIIAlphaByte(r.text[0]) }
 
+// identifierEnd consumes an ASCII identifier starting with a letter.
+// Every underscore must separate non-empty alphanumeric components.
+func (t literalLayout) identifierEnd(i int) int {
+	if !t.at(i).name() {
+		return -1
+	}
+	for t.at(i).after == '_' {
+		i++
+		if len(t.at(i).text) == 0 {
+			return -1
+		}
+	}
+	return i
+}
+
 func (t literalLayout) at(i int) literalRun {
-	if i > int(t.l.Count) {
+	if uint(i) > uint(t.l.Count) {
 		return literalRun{}
 	}
 	a, n := 0, 0

@@ -133,7 +133,7 @@ type httpRegionBudget struct {
 	publishedBytes                     int
 	contentDecoded, inlineName         bool
 	activeUpload, uploadMarkup         bool
-	dotQuote                           bool
+	dotQuote, arguments                bool
 	rpc                                rpcFormat
 	grpcCoding, connectCoding          rpcCoding
 	// Length of the actual final path component and its one-based
@@ -187,6 +187,12 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 	if b.views != nil {
 		meta := b.current
 		meta.truncated = meta.truncated || loc == LocBody && meta.container != httpForm && meta.container != httpJSON && len(embedRaw) > len(valStr)
+		if b.regions != nil && b.regions.screen {
+			meta.argument = argumentCandidate(loc, &meta, embedRaw)
+			if meta.argument != 0 {
+				b.regions.arguments = true
+			}
+		}
 		b.views.fields = append(b.views.fields, meta)
 	}
 }

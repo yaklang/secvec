@@ -129,3 +129,22 @@ func TestScalarProjectionBits(t *testing.T) {
 		}
 	}
 }
+
+func TestEntropyMaskedAtCountBoundaries(t *testing.T) {
+	rng := rand.New(rand.NewSource(91))
+	for _, n := range []int{0, 1, 2, 24, 64, 255, 256, 4094, 4095, 4096, 4097, 65535} {
+		for _, width := range []int{1, 2, 8, 256} {
+			var freq [256]uint16
+			var mask [4]uint64
+			for i := 0; i < n; i++ {
+				b := uint8(255 - rng.Intn(width)*193)
+				freq[b]++
+				mask[b>>6] |= 1 << (b & 63)
+			}
+			got, want := shannonEntropyMasked(&freq, &mask, n), shannonEntropy(&freq, n)
+			if math.Float64bits(got) != math.Float64bits(want) {
+				t.Fatalf("total=%d alphabet=%d entropy %g want %g", n, width, got, want)
+			}
+		}
+	}
+}

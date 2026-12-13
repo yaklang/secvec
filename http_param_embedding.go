@@ -133,8 +133,10 @@ const (
 type httpFieldMeta struct {
 	identifier, filename, formPlus, escapedLetters bool
 	dotQuote, privateSyntax                        bool
+	argument                                       ragel.SyntaxLanguage
 	component                                      uint8
 	layoutEscapes                                  uint16
+	encodedLabels                                  bool
 	enclosing                                      int
 	quotedRecord                                   bool
 	linkedTypes                                    uint8

@@ -51,6 +51,47 @@ func TestScalarArrayEvidence(t *testing.T) {
 	}
 }
 
+func TestEmbeddedFileWord(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	run := func(body string) HTTPFilterResult {
+		r, err := f.ScreenInto([]byte("POST /catalog HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"+body), cfg, nil, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	const path = "/docs/assets/manual_web.configuration"
+	for _, body := range []string{
+		`{"page":"` + path + `"}`,
+		`{"items":[{"src":"` + path + `"},{"src":"` + path + `"}]}`,
+	} {
+		r := run(body)
+		if !r.BaseAlert || r.Alert || r.Review || r.Incomplete || r.Resolution != HTTPResolvedMetadata {
+			t.Fatalf("embedded word: base=%t alert=%t review=%t resolution=%d", r.BaseAlert, r.Alert, r.Review, r.Resolution)
+		}
+	}
+	for _, body := range []string{
+		`{"page":"/docs/assets/web.config"}`,
+		`{"page":"/docs/assets/web.config.bak"}`,
+		`{"page":"/docs/assets/manual_web.config"}`,
+		`{"page":"/docs/assets/web.configuration"}`,
+		`{"page":"/docs/assets/manual_web.config-archive"}`,
+		`{"page":"/docs/assets/manual_web.config.old"}`,
+		`{"page":"/docs/assets/manual_web.configured/web.config"}`,
+		`{"page":"/docs/assets/manual_web%2econfiguration"}`,
+		`{"page":"` + path + `","other":"/web.config"}`,
+		`{"page":"` + path + `","page":"plain"}`,
+		`{"page":"` + path + `"`,
+	} {
+		if r := run(body); r.Resolution != 0 {
+			t.Fatalf("ambiguous path resolved: %q", body)
+		}
+	}
+	if r, err := f.ScreenInto([]byte("GET "+path+" HTTP/1.1\r\nHost: example.test\r\n\r\n"), cfg, nil, w); err != nil || r.Alert || r.Review || r.Resolution != HTTPResolvedMetadata {
+		t.Fatalf("path resolution=%d alert=%t review=%t err=%v", r.Resolution, r.Alert, r.Review, err)
+	}
+}
+
 func TestScreenMetadataProof(t *testing.T) {
 	f, cfg, w := screenWorker(t)
 	const document = "POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"

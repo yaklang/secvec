@@ -86,22 +86,23 @@ type payloadChainIDs struct {
 }
 
 type payloadFlagIDs struct {
-	clockMember     ragel.FlagID
-	quantityLabel   ragel.FlagID
-	indexedRef      ragel.FlagID
-	indexedList     ragel.FlagID
-	escapedWord     ragel.FlagID
-	exportedProps   ragel.FlagID
-	numberedTitles  ragel.FlagID
-	facetFilter     ragel.FlagID
-	entityRecord    ragel.FlagID
-	inertLinkRecord ragel.FlagID
-	sourceExcerpt   ragel.FlagID
-	qualifiedLabel  ragel.FlagID
-	standaloneSQL   ragel.FlagID
-	leadingMarkup   ragel.FlagID
-	leadingComment  ragel.FlagID
-	leadingCode     ragel.FlagID
+	clockMember       ragel.FlagID
+	quantityLabel     ragel.FlagID
+	indexedRef        ragel.FlagID
+	indexedList       ragel.FlagID
+	escapedWord       ragel.FlagID
+	exportedProps     ragel.FlagID
+	numberedTitles    ragel.FlagID
+	facetFilter       ragel.FlagID
+	entityRecord      ragel.FlagID
+	inertLinkRecord   ragel.FlagID
+	sourceExcerpt     ragel.FlagID
+	qualifiedLabel    ragel.FlagID
+	descriptorLiteral ragel.FlagID
+	standaloneSQL     ragel.FlagID
+	leadingMarkup     ragel.FlagID
+	leadingComment    ragel.FlagID
+	leadingCode       ragel.FlagID
 
 	foreignDisplay      ragel.FlagID
 	sizedIcon           ragel.FlagID

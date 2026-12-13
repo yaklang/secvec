@@ -21,6 +21,7 @@ var payloadContextModel = sync.OnceValues(func() (*httpForest, error) {
 
 func (m *docContextModule) contextPrefixes(b *ragel.Builder) {
 	m.sourceExcerpts(b)
+	m.descriptorLiterals(b)
 	// A bare execution match may be an ordinary assertion in source.
 	// Count each one separately. This never changes the execution chain.
 	s := b.Slot("indented_assert")
@@ -98,7 +99,8 @@ func (r *PayloadDetection) checkContext(e *payloadRulesEngine, sc *ragel.Scratch
 	if !p.IsAttack || p.AllowlistVetoed {
 		return nil
 	}
-	if !m.hardExploit && payloadLiteral(e, sc, pre, p.Label) {
+	if !m.hardExploit && (payloadLiteral(e, sc, pre, p.Label) ||
+		sc.TrackHasFlag(ragel.TrackRaw, e.flags.descriptorLiteral) && descriptorCollision(sc, m, pre, p.Label)) {
 		r.Alert, r.Review = false, false
 		r.Source = PayloadFromContext
 		return nil
@@ -122,6 +124,22 @@ func (r *PayloadDetection) checkContext(e *payloadRulesEngine, sc *ragel.Scratch
 		r.Risk = max(r.Risk, p.AttackProb)
 	}
 	return nil
+}
+
+// The literal has a separate, strict source grammar. Generic decoding
+// may expose binary tag bytes. Require both tracks to be free of even
+// partial chains, and explain the entire primitive set with escaping.
+func descriptorCollision(sc *ragel.Scratch, m *segmentSummary, cues payloadCues, label string) bool {
+	const escaping = 1 << (Dim2xEvasionPackerObfusc - 24)
+	if label != ClassSuspiciousObfusc && label != ClassOpenRedirect || cues.active&^escaping != 0 ||
+		m.dominantChainID >= 0 || !m.zeroChainHits || m.inCodeFence {
+		return false
+	}
+	st := &sc.Stats
+	var empty [ragel.DirtyChainWords]uint64
+	return st.HasDecoded && st.ValidUTF8 && st.HighBytes == 0 && st.Ctrls == 0 && st.NullBytes == 0 &&
+		!st.HasFences && st.B64Len == 0 && st.URLEncBytes == 0 && st.HTMLEntCount == 0 &&
+		sc.TrackActiveChainWords(ragel.TrackRaw) == empty && sc.TrackActiveChainWords(ragel.TrackDecoded) == empty
 }
 
 // Require a complete literal interpretation and a single family.

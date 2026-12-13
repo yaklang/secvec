@@ -167,6 +167,12 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		out.Alert, out.Review = true, false
 		return out, nil
 	}
+	if screen && c.labelPath && c.flags == HTTPEncodedPath && !out.Incomplete && out.PolicyViolation == 0 &&
+		!w.values.blockPass && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank &&
+		w.isolatedLabelList(&r.Regions, hit) {
+		out.Alert, out.Resolution = false, HTTPResolvedMetadata
+		return out, nil
+	}
 	if c.flags&(HTTPRepeatedInvalidEncoding|HTTPActiveUpload|HTTPExposureProbe|HTTPEncodedNUL|HTTPEncodedPath) != 0 {
 		out.Attribution.Source = HTTPAlertSignal
 		out.Alert, out.Review = true, false

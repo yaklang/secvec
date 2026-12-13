@@ -60,6 +60,9 @@ type TrackStructure struct {
 	Languages, Alternatives ragel.SyntaxLanguage
 	Depth                   uint8
 	Present                 bool
+	// If the observation contains a complete request-shaped prefix,
+	// retain the head and body claims in this track's coordinates.
+	Request ragel.RequestHint
 }
 
 // StructureProjection contains no input bytes. Leaf intervals refer
@@ -142,7 +145,11 @@ func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
 		if t == nil {
 			continue
 		}
-		out.Tracks[i] = TrackStructure{t.Bytes, t.Processed, t.Tokens, t.Status, t.Languages, t.Alternatives, t.Depth, true}
+		out.Tracks[i] = TrackStructure{
+			Bytes: t.Bytes, Processed: t.Processed, Tokens: t.Tokens, Status: t.Status,
+			Languages: t.Languages, Alternatives: t.Alternatives, Depth: t.Depth, Present: true,
+			Request: t.Request,
+		}
 		// Prefer a complete explicit transformation to a heuristic one.
 		// Fall back to raw on invalid field syntax or an uninformative tie.
 		q := syntaxQuality(t)

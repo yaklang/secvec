@@ -89,7 +89,7 @@ type HTTPRegionWorkspace struct {
 	trace                         []HTTPFieldTrace
 	wireTrace                     *httpWireTrace
 	structure                     *httpStructures
-	proofPlan                     func(int) ragel.SyntaxOptions
+	proofPlan                     func(int) (ragel.SyntaxOptions, ragel.TokenReducer)
 	collectGlobal, collectWindows bool
 	legacyJSONStrings             bool
 	global                        HTTPGlobalVector
@@ -188,7 +188,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.scanner = scanner
 		w.visit = w.consume
 		if w.structure != nil {
-			if err := w.scanner.SetSyntaxPlan(w.structurePlan); err != nil {
+			if err := w.scanner.SetTokenPlan(w.structurePlan); err != nil {
 				return HTTPRegionReport{}, err
 			}
 		}
@@ -382,11 +382,13 @@ func (w *HTTPRegionWorkspace) decodeLimit() int {
 func (w *HTTPRegionWorkspace) scan() error {
 	b := &w.frame.batch
 	e := w.engine
-	if w.budget.dotQuote && w.structure == nil {
+	if (w.budget.dotQuote || w.budget.arguments) && w.structure == nil {
 		if w.proofPlan == nil {
 			w.proofPlan = w.structurePlan
 		}
-		if err := w.scanner.SetSyntaxPlan(w.proofPlan); err != nil {
+		// Only the field projection can satisfy a private argument
+		// proof. Explicit observers retain all of their requested views.
+		if err := w.scanner.SetFieldTokenPlan(w.proofPlan); err != nil {
 			return err
 		}
 		defer w.scanner.SetSyntaxPlan(nil)
@@ -501,7 +503,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			} else {
 				w.values.markerIndex = 0
 			}
-			if !w.values.blockPass && meta.escapedLetters && !st.NormValidUTF8 {
+			if !w.values.blockPass && !st.NormValidUTF8 && (meta.escapedLetters || meta.argument == ragel.SyntaxJSON) {
 				w.values.letterIndex = i + 1
 			} else {
 				w.values.letterIndex = 0
@@ -547,6 +549,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			w.captureBehavior(index, w.embed.sc, v)
 		}
 		meta := &w.views.fields[index]
+		if meta.argument == ragel.SyntaxJSON {
+			meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
+		}
 		if f.loc == LocPath && w.context.retrieve && st.HasDecoded && !meta.truncated && st.URLEncBytes > 0 &&
 			(w.budget.pathField == index+1 || f.name == "_uri_path") {
 			path := w.embed.sc.NormBytes()

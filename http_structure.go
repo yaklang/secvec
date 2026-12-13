@@ -2,7 +2,35 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// A file stem and extension can both occur strictly inside a longer
+// identifier in an asset path. Require both boundaries to be absent
+// around the same dotted match. Real extensions, backups, directory
+// matches, encoded paths and mixed content keep their original vote.
+func embeddedFileWord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine) bool {
+	s, b := &sc.Stats, f.value
+	if (f.loc != LocPath && !(f.loc == LocBody && m.container == httpJSON)) ||
+		m.component != httpValueOnly || m.identifier || m.literal || m.filename || m.noTrack || m.truncated ||
+		m.broken || m.conflict || m.overflow || s.BytesTotal != len(b) || len(b) < 8 || len(b) > maxArgumentBytes ||
+		b[0] != '/' || b[1] == '/' || s.HasDecoded || s.B64Len != 0 || s.HighBytes != 0 || s.Freq['.'] != 1 ||
+		s.Alphas+s.Digits+int(s.Freq['_']+s.Freq['-']+s.Freq['/'])+1 != len(b) ||
+		sc.TrackChainHits(ragel.TrackRaw, e.ids.pathSensitiveFile) != 1 {
+		return false
+	}
+	h, ok := unfencedSpan(sc, ragel.TrackRaw, e.ids.pathSensitiveFile)
+	if !ok || h.from < 2 || h.to+3 > len(b) || h.to-h.from > 32 || !isASCIIAlphaByte(b[h.from]) ||
+		!isASCIIAlphaByte(b[h.to-1]) || b[h.from-1] != '_' && !isASCIIAlphaByte(b[h.from-1]) ||
+		!isASCIIAlphaByte(b[h.to]) || !isASCIIAlphaByte(b[h.to+1]) || !isASCIIAlphaByte(b[h.to+2]) {
+		return false
+	}
+	match := b[h.from:h.to]
+	return strings.IndexByte(match, '.') > 0 && strings.IndexByte(match, '/') < 0
+}
 
 // A single terminal NUL can dominate the control ratio in a tiny entity.
 // Verify its exact position, both alphabets and the absence of even partial
@@ -75,6 +103,13 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 			continue
 		}
 		proof := w.values.slots[rank.Slot].verified
+		if proof == HTTPResolvedMetadata && report.Fields[j].Vector[DimPrimSensitivePath] >= minHTTPValueRisk &&
+			report.Fields[j].Vector[DimHTTPParamRepeated] != 0 {
+			return 0
+		}
+		if w.views.fields[report.Fields[j].Index].encodedLabels && (w.context.cues != 1 || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
+			return 0
+		}
 		if proof == HTTPResolvedReportQuery && w.views.fields[report.Fields[j].Index].dotQuote &&
 			(w.context.cues != 1 || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
 			return 0
@@ -109,6 +144,9 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	}
 	if m.dotQuote && verifiedMetricQuery(f, m, sc, v) {
 		return HTTPResolvedReportQuery
+	}
+	if m.encodedLabels && f.loc == LocCookie {
+		return HTTPResolvedMetadata
 	}
 	if v[DimPrimSQLDML] >= minHTTPValueRisk {
 		if reportQueryField(f, m, sc, e, v) || w.context.readPath != "" && w.publishedRead(f, m, sc, v) {
@@ -156,6 +194,9 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	}
 	if m.component != httpValueOnly || m.filename || st.BytesTotal != len(f.value) {
 		return 0
+	}
+	if v[DimPrimSensitivePath] >= minHTTPValueRisk && singleFamily(v[:], 1<<(DimPrimSensitivePath-24)) && embeddedFileWord(f, m, sc, e) {
+		return HTTPResolvedMetadata
 	}
 	// Only a typed variable declaration in the top-level document of
 	// a GraphQL JSON request can explain this NoSQL operator. Variables

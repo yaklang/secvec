@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec"
 )
 
@@ -18,6 +19,39 @@ func framed(id uint32, y byte, b string) []byte {
 	r := binary.BigEndian.AppendUint32(nil, id)
 	r = binary.BigEndian.AppendUint32(append(r, y), uint32(len(b)))
 	return append(r, b...)
+}
+
+func TestSyntaxRequestScopes(t *testing.T) {
+	line := "POST /?p=new&note=first%20item HTTP/1.1\r\n"
+	head := line + "X-Label: internal-name\r\nX-Label: next\r\n\r\n"
+	raw := head + "{\"result\":[1,2,3]}"
+	o, err := parse([]string{"-mode", "payload", "-structure", "all"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err = run(o, bytes.NewReader(framed(1, 0, raw)), &b); err != nil || bytes.Contains(b.Bytes(), []byte("internal-name")) {
+		t.Fatal("request replay", err)
+	}
+	var row payloadRow
+	if err = json.Unmarshal(b.Bytes(), &row); err != nil || len(row.Spans) != 1 || row.Incomplete {
+		t.Fatal("span", err)
+	}
+	seen := false
+	for _, r := range row.Spans[0].Requests {
+		if r.HeadTokens == 0 || r.Fields != 2 || r.Body.Languages&uint8(ragel.SyntaxJSON) == 0 {
+			t.Fatalf("scopes: %+v", r)
+		}
+		if r.Track == secvec.StructureRaw {
+			seen = true
+			if int(r.LineEnd) != len(line) || int(r.HeadEnd) != len(head) {
+				t.Fatalf("raw coordinates: %+v", r)
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("missing raw head")
+	}
 }
 
 func TestReplayOutputAndPrivacy(t *testing.T) {

@@ -65,6 +65,43 @@ func TestStructuralVectorCompatibility(t *testing.T) {
 		}
 	}
 }
+
+func TestRequestProjectionTracks(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the whitespace changes within a header value. The two body
+	// spans have different origins even when the body itself is identical.
+	line := "POST /?format=new&kind=page HTTP/1.1\r\n"
+	head := line + "X-Label: two%20words\r\n\r\n"
+	raw := []byte(head + "{\"result\":[1,2,3]}")
+	want, err := m.DetectPayload(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	got, err := m.DetectPayloadWithStructure(raw, ragel.SyntaxOptions{Languages: ragel.SyntaxAll}, func(a PayloadStructure) {
+		n++
+		for _, tr := range []StructureTrack{StructureRaw, StructureNormalized} {
+			q := a.Structure.Tracks[tr]
+			size := len(head)
+			if tr == StructureNormalized {
+				size -= 2
+			}
+			if !q.Present || int(q.Request.LineEnd) != len(line) || int(q.Request.HeadEnd) != size || q.Request.Body.Languages&ragel.SyntaxJSON == 0 ||
+				q.Languages&ragel.SyntaxJSON == 0 || q.Languages&ragel.SyntaxJavaScript != 0 || q.Alternatives&ragel.SyntaxJavaScript == 0 {
+				t.Errorf("track %d: %+v", tr, q)
+			}
+		}
+		if a.Structure.Vector[5] != 1 || a.Structure.Vector[45] == 0 {
+			t.Error("body grammar omitted from projection")
+		}
+	})
+	if err != nil || n != 1 || !reflect.DeepEqual(got, want) {
+		t.Fatal("observation changed request decision", err)
+	}
+}
 func TestPayloadStructureStages(t *testing.T) {
 	m, err := DefaultPayloadModel()
 	if err != nil {

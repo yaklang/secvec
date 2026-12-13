@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"bytes"
+	"unsafe"
 
 	"golang.org/x/text/encoding"
 	"golang.org/x/text/encoding/japanese"
@@ -14,7 +15,9 @@ import (
 // encodings can itself look like punctuation. Never guess a charset
 // from high bytes, filenames, or text in an unrelated MIME parameter.
 func (pb *httpParamBatch) declaredText(body []byte, ct string, budget int) ([]byte, bool, HTTPScanIssue) {
-	p := parseMIMEParams([]byte(ct))
+	// parseMIMEParams only reads the input. Its subslices stay local to
+	// this call, even for a header too long for a temporary stack buffer.
+	p := parseMIMEParams(unsafe.Slice(unsafe.StringData(ct), len(ct)))
 	var enc encoding.Encoding
 	switch string(p.charset) {
 	case "gb18030":

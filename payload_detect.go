@@ -133,12 +133,15 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 				if err := result.checkContent(&s); err != nil {
 					return doc.incomplete(), err
 				}
+				if result.Alert && result.Family == ClassSuspiciousObfusc && s.escapedProjection(m) {
+					result.Alert, result.Source = false, PayloadFromContext
+				}
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
 			result.finalize(s.engine, &s.sum)
 			// Prefer a complete, located behavior to a segment label
 			// without a matching span. Preserve other localized alerts.
-			if !result.Alert || !result.Evidence.Localized {
+			if (!result.Alert || !result.Evidence.Localized) && !s.boundScalar(&result) {
 				s.attributeWitness(&result)
 			}
 			return result, nil
@@ -220,7 +223,8 @@ func (s *payloadStream) next() bool {
 	e, ws := s.engine, s.ws
 	opts := summaryStreamOptions(e, len(b))
 	opts.ContentMinBytes = s.contentMinBytes
-	opts.CollectRawLayout = len(b) == len(s.raw) && indexLiteral(b)
+	opts.CollectRawLayout = len(b) == len(s.raw) && (indexLiteral(b) || indexBinding(b))
+	opts.CollectDecodedLayout = len(b) == len(s.raw) && indexProjection(b)
 	opts.CollectChainPositions = len(b) == len(s.raw) || s.contentMinBytes > 0
 	next, err := e.prog.ScanStream(b, s.ctx, opts, ws.sc)
 	if err != nil {

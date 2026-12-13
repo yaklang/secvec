@@ -47,6 +47,39 @@ type segmentSyntax struct {
 	Processed [4]uint32             `json:"processed"`
 	Primary   secvec.StructureTrack `json:"primary"`
 	Limited   bool                  `json:"limited"`
+	Requests  []requestSyntax       `json:"requests,omitempty"`
+}
+
+// Offsets are local to Track. Never mix a normalized body offset with
+// a raw wire position, even if both views recognized a request head.
+type requestSyntax struct {
+	Track      secvec.StructureTrack `json:"track"`
+	LineEnd    uint32                `json:"line_end"`
+	HeadEnd    uint32                `json:"head_end"`
+	Fields     uint16                `json:"fields"`
+	HeadTokens uint16                `json:"head_tokens"`
+	HeadEvents uint32                `json:"head_events"`
+	Head       scopeSyntax           `json:"head"`
+	Body       scopeSyntax           `json:"body"`
+}
+
+type scopeSyntax struct {
+	Languages    uint8  `json:"languages"`
+	Alternatives uint8  `json:"alternatives"`
+	Status       uint16 `json:"status"`
+	Depth        uint8  `json:"depth"`
+}
+
+func appendRequest(dst []requestSyntax, i int, t secvec.TrackStructure) []requestSyntax {
+	h := t.Request
+	if h.HeadEnd == 0 {
+		return dst
+	}
+	return append(dst, requestSyntax{
+		Track: secvec.StructureTrack(i), LineEnd: h.LineEnd, HeadEnd: h.HeadEnd, Fields: h.Fields, HeadTokens: h.HeadTokens, HeadEvents: h.HeadEvents,
+		Head: scopeSyntax{uint8(h.Head.Languages), uint8(h.Head.Alternatives), uint16(h.Head.Status), h.Head.Depth},
+		Body: scopeSyntax{uint8(h.Body.Languages), uint8(h.Body.Alternatives), uint16(h.Body.Status), h.Body.Depth},
+	})
 }
 
 func (r *payloadRow) observe(s secvec.PayloadStructure) {
@@ -54,6 +87,7 @@ func (r *payloadRow) observe(s secvec.PayloadStructure) {
 	v := segmentSyntax{Span: [2]int{s.Offset, s.Offset + s.Length}, Primary: p.Primary, Limited: p.Limited()}
 	for i, t := range p.Tracks {
 		v.Languages[i], v.Processed[i] = uint8(t.Languages), t.Processed
+		v.Requests = appendRequest(v.Requests, i, t)
 	}
 	r.Spans = append(r.Spans, v)
 }
@@ -132,6 +166,7 @@ type fieldSyntax struct {
 	FieldError bool                  `json:"field_error,omitempty"`
 	LeafCount  uint16                `json:"leaf_count,omitempty"`
 	Leaves     [][2]uint32           `json:"leaves,omitempty"`
+	Requests   []requestSyntax       `json:"requests,omitempty"`
 }
 
 func (s *httpStream) observe(i int, p secvec.StructureProjection) {
@@ -139,6 +174,7 @@ func (s *httpStream) observe(i int, p secvec.StructureProjection) {
 	for j, t := range p.Tracks {
 		a.Languages[j] = uint8(t.Languages)
 		a.Processed[j] = t.Processed
+		a.Requests = appendRequest(a.Requests, j, t)
 	}
 	a.Leaves = append(a.Leaves, p.LeafBody[:min(int(p.LeafCount), len(p.LeafBody))]...)
 	s.observed[i] = a

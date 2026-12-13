@@ -349,7 +349,7 @@ var scalarLenLog = func() (a [65]float32) {
 func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
 	var v2 PVec2x
 	n := len(raw)
-	var freq [104]uint16
+	var freq [104]uint8 // The scalar gate admits at most 64 bytes.
 	var headRoles, tailRoles [6]int
 	var packed uint64
 	digits, alphas, uppers, lowers, symbols, vowels := 0, 0, 0, 0, 0, 0
@@ -676,7 +676,7 @@ func embedFastCleanAlphaIdent(raw []byte) PVec2x {
 func embedFastCleanNumeric(raw []byte) PVec2x {
 	var v2 PVec2x
 	n := len(raw)
-	var freq [64]uint16
+	var freq [64]uint8 // The scalar gate admits at most 24 bytes.
 	var packed uint64
 	repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0
 	prevRole := -1
@@ -1770,15 +1770,13 @@ var (
 	}
 )
 
-func shannonEntropyNumeric(freq *[64]uint16, total int) float64 {
+func shannonEntropyNumeric(freq *[64]uint8, total int) float64 {
 	if total <= 1 {
 		return 0
 	}
 	var sum float64
 	for _, b := range numericAlphabet {
-		if c := int(freq[b]); c > 1 {
-			sum += entropyCLog2CLUT[c]
-		}
+		sum += entropyCLog2CLUT[freq[b]]
 	}
 	h := entropyLog2LUT[total] - sum/float64(total)
 	if h < 0 {
@@ -1787,15 +1785,13 @@ func shannonEntropyNumeric(freq *[64]uint16, total int) float64 {
 	return h
 }
 
-func shannonEntropyHexUUID(freq *[104]uint16, total int) float64 {
+func shannonEntropyHexUUID(freq *[104]uint8, total int) float64 {
 	if total <= 1 {
 		return 0
 	}
 	var sum float64
 	for _, b := range hexUUIDAlphabet {
-		if c := int(freq[b]); c > 1 {
-			sum += entropyCLog2CLUT[c]
-		}
+		sum += entropyCLog2CLUT[freq[b]]
 	}
 	h := entropyLog2LUT[total] - sum/float64(total)
 	if h < 0 {
@@ -1809,6 +1805,18 @@ func shannonEntropyMasked(freq *[256]uint16, mask *[4]uint64, total int) float64
 		return 0
 	}
 	var sum float64
+	// Every count is bounded by total. Keep the same byte order as the
+	// long-field loop, using the zero entries for counts 0 and 1.
+	const short = len(entropyCLog2CLUT) - 1 // 4096
+	if total < short {
+		for w, m := range mask {
+			for ; m != 0; m &= m - 1 {
+				c := freq[uint8(w<<6|bits.TrailingZeros64(m))]
+				sum += entropyCLog2CLUT[int(c)&(short-1)]
+			}
+		}
+		return max(0, entropyLog2LUT[total]-sum/float64(total))
+	}
 	for w := 0; w < 4; w++ {
 		base := w << 6
 		for m := mask[w]; m != 0; {

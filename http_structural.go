@@ -93,7 +93,7 @@ func (w *HTTPRegionWorkspace) SetStructureOptions(o HTTPStructureOptions) error 
 		return err
 	}
 	if w.scanner != nil {
-		if err := w.scanner.SetSyntaxPlan(w.structurePlan); err != nil {
+		if err := w.scanner.SetTokenPlan(w.structurePlan); err != nil {
 			return err
 		}
 	}
@@ -152,7 +152,7 @@ func (h *httpStructures) begin(n int, ct string) {
 	h.xml = media == "text/xml" || media == "application/xml" || strings.HasSuffix(media, "+xml")
 }
 
-func (w *HTTPRegionWorkspace) structurePlan(i int) ragel.SyntaxOptions {
+func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.TokenReducer) {
 	h := w.structure
 	f := &w.frame.batch.slots[i]
 	b := w.frame.batch.rawSlices[i]
@@ -161,18 +161,35 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) ragel.SyntaxOptions {
 	// lane. If the observer's budget or language mask is incompatible,
 	// collect only the private proof. Observation never changes a vote.
 	var required ragel.SyntaxOptions
+	var reduce ragel.TokenReducer
 	if m.dotQuote && f.loc == LocBody && m.container == httpJSON && m.component == httpValueOnly && !m.broken && !m.conflict && !m.identifier && !m.literal && len(b) <= 1024 {
 		required = ragel.SyntaxOptions{Languages: ragel.SyntaxPromQL, Field: ragel.FieldJSONString, MaxBytes: 1024}
 		m.privateSyntax = true
 	}
+	if m.argument != 0 && !m.privateSyntax {
+		n := max(maxArgumentBytes, len(b))
+		required = ragel.SyntaxOptions{Languages: m.argument, Field: argumentEncoding(f.loc, m), MaxBytes: n, MaxTokens: n}
+		m.privateSyntax = true
+		reduce = reduceArgument
+		if m.argument == ragel.SyntaxJSON {
+			reduce = reduceLabels
+		} else if m.argument == ragel.SyntaxSQL {
+			reduce = reduceSQLArgument
+		} else if m.argument == ragel.SyntaxJavaScript {
+			// Give markup precedence over standalone text in every mode.
+			// Extra HTML observation must not change which calls bind.
+			required.Languages = argumentWeb
+			reduce = reduceScriptFragment
+		}
+	}
 	if h == nil {
-		return required
+		return required, reduce
 	}
 	cfg := &h.options
 	xml := h.xml && f.loc == LocBody && m.container == httpOpaque
 	if cfg.Mode == HTTPStructureSelected && !xml && !structureCandidate(f, m, b) {
 		h.stats.Deferred++
-		return required
+		return required, reduce
 	}
 	o := cfg.Track
 	if cfg.Mode == HTTPStructureAdaptive || cfg.Mode == HTTPStructureContainer {
@@ -182,10 +199,10 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) ragel.SyntaxOptions {
 			hint = ragel.SyntaxXML
 		case cfg.Mode == HTTPStructureContainer && (f.loc != LocBody || m.container != httpJSON):
 			h.stats.Deferred++
-			return required
+			return required, reduce
 		case m.dotQuote:
 			hint = ragel.SyntaxPromQL
-		case m.quotedRecord:
+		case m.quotedRecord || m.argument == ragel.SyntaxJSON:
 			hint = ragel.SyntaxJSON
 		case len(b) >= 6 && !m.literal && !m.filename && !m.identifier:
 			hint = ragel.SyntaxHint(b[:min(12, len(b)-1)])
@@ -193,7 +210,7 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) ragel.SyntaxOptions {
 		o.Languages &= hint
 		if o.Languages == 0 {
 			h.stats.Deferred++
-			return required
+			return required, reduce
 		}
 		if o.MaxBytes == 0 {
 			o.MaxBytes = 512
@@ -207,11 +224,15 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) ragel.SyntaxOptions {
 		limit = 8192
 	}
 	size := min(len(b), limit)
+	tokens := o.MaxTokens
+	if tokens == 0 {
+		tokens = 1024
+	}
 	if cfg.MaxFields > 0 && h.enabled >= cfg.MaxFields || cfg.MaxBytes > 0 && size > cfg.MaxBytes-h.used ||
-		m.privateSyntax && (o.Languages&required.Languages == 0 || size < len(b) ||
-			o.MaxDepth > 0 && o.MaxDepth < 16 || o.MaxTokens > 0 && o.MaxTokens < len(b)) {
+		m.privateSyntax && (size < len(b) || tokens < len(b) ||
+			required.Languages != ragel.SyntaxTokens && (o.Languages&required.Languages != required.Languages || o.MaxDepth > 0 && o.MaxDepth != 16)) {
 		h.stats.BudgetSkipped++
-		return required
+		return required, reduce
 	}
 	m.privateSyntax = false
 	h.used += size
@@ -221,14 +242,14 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) ragel.SyntaxOptions {
 	}
 	if !m.broken && !m.conflict && !m.identifier && m.component == httpValueOnly {
 		switch {
-		case f.loc == LocQuery || f.loc == LocPath || f.loc == LocBody && m.container == httpForm:
+		case f.loc == LocQuery || f.loc == LocPath || f.loc == LocBody && m.container == httpForm || f.loc == LocCookie && m.argument == ragel.SyntaxJSON:
 			// The form parser has already handled '+' exactly once.
 			o.Field = ragel.FieldPercent
 		case f.loc == LocBody && m.container == httpJSON && !m.literal:
 			o.Field = ragel.FieldJSONString
 		}
 	}
-	return o
+	return o, reduce
 }
 
 // A small look at the ends avoids starting six grammars for every host,

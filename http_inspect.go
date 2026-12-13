@@ -83,6 +83,7 @@ type httpContextState struct {
 	fields, cues         int
 	conflict, page, xml  bool
 	unresolvedConflict   bool
+	labelPath            bool // only one encoded-path signal, from a verified list
 	active, form, screen bool
 	decodeBytes          int
 	contentDecoded       bool
@@ -233,6 +234,7 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 		if nestedURL {
 			c.flags |= HTTPNestedURLEncoding
 		} else if separator || compact {
+			c.labelPath = c.flags&HTTPEncodedPath == 0 && meta.encodedLabels
 			c.flags |= HTTPEncodedPath
 		} else {
 			c.flags |= HTTPUnusualEncoding

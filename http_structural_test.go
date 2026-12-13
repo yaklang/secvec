@@ -222,6 +222,9 @@ func FuzzStructureIsolation(f *testing.F) {
 		"POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n" + `{"text":"color: red","user":"a\u0020b"}`,
 		"POST / HTTP/1.1\r\nContent-Type: application/xml\r\n\r\n<item>新</item>",
 		"GET /?a=red+green&b=blue%20sky HTTP/1.1\r\nCookie: pref=zh; alt=green\r\n\r\n",
+		"GET /?columns=" + labelWire(testQuotedList) + " HTTP/1.1\r\nCookie: recent=" + labelWire(testLabelRecord) + "\r\n\r\n",
+		"GET /?value=%3Cbutton%20onclick%3D%22paint%28color%281%29%29%22%3E HTTP/1.1\r\n\r\n",
+		"GET /?src=" + strings.Repeat(".%2F", 550) + "catalog/rows&q=dir+docs HTTP/1.1\r\n\r\n",
 	} {
 		f.Add([]byte(sample), uint8(i))
 	}

@@ -16,6 +16,7 @@ const (
 	HTTPBehaviorExternalEntity
 	HTTPBehaviorSystemPath
 	HTTPBehaviorActiveMarkup
+	HTTPBehaviorServerScript
 )
 
 // HTTPBehaviorEvidence is a copyable audit record. Index is the zero-based
@@ -38,7 +39,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		mask, data := &st.RawByteMask, w.frame.batch.rawSlices[index]
 		if tr == ragel.TrackDecoded {
 			if !st.HasDecoded || meta.truncated || st.NormLen == 0 {
-				return
+				break
 			}
 			mask, data = &st.NormByteMask, sc.NormBytes()
 		}
@@ -46,6 +47,11 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		if kind != 0 {
 			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
 			return
+		}
+	}
+	if meta.argument != 0 {
+		if kind := argumentBehavior(sc, f, meta); kind != 0 {
+			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: ragel.TrackRaw, Index: index, Location: f.loc}
 		}
 	}
 }

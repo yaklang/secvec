@@ -4,8 +4,28 @@ package secvec
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
+
+func TestBorrowDeclaredMIMECharset(t *testing.T) {
+	// Longer than the compiler's temporary []byte conversion buffer.
+	ct := "text/plain; note=" + strings.Repeat("a", 80) + "; charset=utf-8"
+	body := []byte("plain")
+	var batch httpParamBatch
+	if n := testing.AllocsPerRun(100, func() {
+		b, changed, issue := batch.declaredText(body, ct, 1024)
+		if changed || issue != 0 || len(b) != len(body) || &b[0] != &body[0] {
+			t.Fatal("unexpected conversion")
+		}
+	}); n != 0 {
+		t.Fatalf("ordinary MIME parsing allocated %g times", n)
+	}
+	p := parseMIMEParams([]byte(`text/plain; name=""; name=b; charset=gbk; charset=utf-8`))
+	if !p.malformed || p.name == nil || len(p.name) != 0 || string(p.charset) != "gbk" {
+		t.Fatal("first parameter must be retained even when empty")
+	}
+}
 
 func TestDeclaredTextCharset(t *testing.T) {
 	for _, v := range []struct {
