@@ -18,6 +18,8 @@ const (
 type jsonGrammar struct {
 	state         byte
 	bad           bool
+	quotedRecord  bool
+	linkedTypes   uint8
 	layoutEscapes uint16
 	letterEscapes int
 }
@@ -64,8 +66,6 @@ func (g *jsonGrammar) close(c byte) {
 	g.state = 'v'
 }
 
-// readString keeps the original escaped bytes for the inline decoder.
-// A bad escape is reported without discarding later, independent fields.
 // Consume a prefix of a JSON network report's URL during string framing.
 // Stop *before* any nontrivial JSON byte so the caller can validate the
 // rest normally. An encoded vertical bar can be a list separator inside
@@ -172,15 +172,23 @@ func policyListPrefix(b []byte, start int) (int, bool) {
 	return len(b), false
 }
 
+// readString keeps the original escaped bytes for the inline decoder.
+// A bad escape is reported without discarding later, independent fields.
 func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy bool) ([]byte, int) {
 	start := i + 1
 	g.letterEscapes = 0
 	g.layoutEscapes = 0
+	g.quotedRecord, g.linkedTypes = false, 0
 	i = start
 	if entry != nil && policy {
 		i, entry.policyList = policyListPrefix(b, start)
 	} else if entry != nil {
 		i, entry.querySeparator = reportURLPrefix(b, start)
+	} else if start < len(b) && (b[start] == '{' || b[start] == '[') {
+		i, g.linkedTypes = g.readQuotedRecord(b, start)
+		if i != start {
+			g.letterEscapes = -1
+		}
 	}
 	for i < len(b) {
 		c := b[i]
@@ -251,20 +259,25 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 
 func jsonDigit(c byte) bool { return '0' <= c && c <= '9' }
 
+// Leave an unrecognized token untouched. The enclosing grammar owns
+// recovery: a backslash in a quoted record can start an outer escape.
+func jsonLiteralEnd(b []byte, i int) int {
+	switch {
+	case len(b)-i >= 4 && (string(b[i:i+4]) == "null" || string(b[i:i+4]) == "true"):
+		return i + 4
+	case len(b)-i >= 5 && string(b[i:i+5]) == "false":
+		return i + 5
+	}
+	return i
+}
+
 // readScalar consumes exactly one number or literal. A misplaced digit
 // or trailing token is diagnosed by the next grammar transition.
 func (g *jsonGrammar) readScalar(b []byte, i int) int {
 	g.value('v')
 	if b[i] == 't' || b[i] == 'f' || b[i] == 'n' {
-		word := "true"
-		switch b[i] {
-		case 'f':
-			word = "false"
-		case 'n':
-			word = "null"
-		}
-		if len(b)-i >= len(word) && string(b[i:i+len(word)]) == word {
-			return i + len(word)
+		if end := jsonLiteralEnd(b, i); end != i {
+			return end
 		}
 		g.bad = true
 		return jsonFragmentEnd(b, i)
@@ -373,16 +386,18 @@ const (
 	jsonKeyRepeated
 )
 
-func (s *jsonScope) metadataKey(k []byte) {
-	var mask uint8
+func jsonMetadataKey(k []byte) uint8 {
 	switch string(k) {
 	case "@type":
-		mask = jsonTypeKey
+		return jsonTypeKey
 	case "@context":
-		mask = jsonContextKey
-	default:
-		return
+		return jsonContextKey
 	}
+	return 0
+}
+
+func (s *jsonScope) metadataKey(k []byte) {
+	mask := jsonMetadataKey(k)
 	if s.linkedKeys&mask != 0 {
 		s.linkedKeys |= jsonKeyRepeated
 	}
@@ -484,7 +499,140 @@ func (b *httpParamBatch) localTypeLabel(index int, m *httpFieldMeta) bool {
 		next.depth != m.depth || next.conflict || next.truncated || next.broken || field.name != "@type" {
 		return false
 	}
-	name := field.value
+	return simpleJSONType(field.value)
+}
+
+// readQuotedRecord reuses the field grammar while consuming the containing
+// string. An opening member selects the decoder even if later syntax is
+// incomplete. Only a complete record can establish scoped type labels.
+// Unsupported escapes or excessive depth return the first unconsumed
+// outer byte to readString without skipping or restarting the field.
+func (outer *jsonGrammar) readQuotedRecord(b []byte, start int) (int, uint8) {
+	i := start
+	if b[i] == '[' {
+		i++
+	}
+	if len(b)-i < 3 || string(b[i:i+3]) != `{\"` {
+		return start, 0
+	}
+	var g jsonGrammar
+	type scope struct {
+		open, keys, pending byte
+	}
+	var stack [inlineJSONDepth]scope
+	var n, unresolved, key byte
+	depth := 0
+	i = start
+	for i < len(b) && !g.bad {
+		c := b[i]
+		switch c {
+		case ' ':
+			i++
+		case ':':
+			g.colon()
+			if !g.bad {
+				outer.quotedRecord = true
+			}
+			i++
+		case ',':
+			g.comma(depth, stack[depth-1].open == '[')
+			i++
+		case '{', '[':
+			if depth == len(stack) || key != 0 {
+				return i, 0
+			}
+			g.value(c)
+			stack[depth] = scope{open: c, pending: unresolved}
+			depth++
+			i++
+		case '}', ']':
+			s := stack[depth-1]
+			if c == '}' && s.open != '{' || c == ']' && s.open != '[' || key != 0 {
+				return i, 0
+			}
+			g.close(c)
+			// A context can occur after a label. Resolve only labels
+			// introduced in this object or its descendants, never siblings.
+			if s.keys&jsonContextKey != 0 {
+				unresolved = s.pending
+			}
+			i++
+			depth--
+			if depth == 0 {
+				if g.bad || i == len(b) || b[i] != '"' || unresolved != 0 {
+					return i, 0
+				}
+				return i, n
+			}
+		case '\\':
+			if i+1 == len(b) || b[i+1] != '"' {
+				return i, 0
+			}
+			i += 2
+			beg := i
+			for i < len(b) && b[i] != '\\' && b[i] != '"' {
+				if b[i] < ' ' {
+					return i, 0
+				}
+				if b[i] >= utf8.RuneSelf {
+					_, width := utf8.DecodeRune(b[i:])
+					if width == 1 {
+						return i, 0
+					}
+					i += width
+				} else {
+					i++
+				}
+			}
+			if i+1 >= len(b) || b[i] != '\\' || b[i+1] != '"' {
+				return i, 0
+			}
+			token := b[beg:i]
+			i += 2
+			if g.state == '{' || g.state == 'o' {
+				g.key()
+				key = jsonMetadataKey(token)
+				s := &stack[depth-1]
+				if s.keys&key != 0 {
+					return i, 0
+				}
+				s.keys |= key
+			} else {
+				g.value('v')
+				switch key {
+				case jsonContextKey:
+					if !simpleJSONContext(token) {
+						return i, 0
+					}
+				case jsonTypeKey:
+					if n == 255 || len(token) > 63 || !simpleJSONType(string(token)) {
+						return i, 0
+					}
+					n++
+					unresolved++
+				}
+				key = 0
+			}
+		default:
+			if key != 0 {
+				return i, 0
+			}
+			if c == '-' || jsonDigit(c) {
+				i = g.readScalar(b, i)
+				continue
+			}
+			end := jsonLiteralEnd(b, i)
+			if end == i {
+				return i, 0
+			}
+			i = end
+			g.value('v')
+		}
+	}
+	return i, 0
+}
+
+func simpleJSONType(name string) bool {
 	if len(name) < 2 || len(name) > 63 || !isASCIIAlphaByte(name[0]) {
 		return false
 	}

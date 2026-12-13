@@ -211,7 +211,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
 	candidate, uncertain := false, false
 	var resolved HTTPResolution
-	var marker bool
+	var marker, isolatedLink bool
 	nresolved := 0
 	for i, rank := range w.top.Finish() {
 		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
@@ -232,6 +232,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			if screen && slot.resolution != 0 {
 				resolved |= slot.resolution
 				nresolved++
+				isolatedLink = slot.isolatedLink && r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0
 			}
 			keep, test := f.confirmation(slot, high)
 			if screen && slot.passive && c.page {
@@ -309,6 +310,13 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if screen && !out.Incomplete && !c.conflict && resolved != 0 && nresolved == c.cues &&
 			(resolved&HTTPResolvedTitle == 0 || c.page) {
 			out.Review, out.Resolution = false, resolved
+		}
+		// Only an unconfirmed request score can reach this branch.
+		// All other high-ranked fields must be complete plain words.
+		if isolatedLink && out.Review && nresolved == 1 && c.cues == 1 && c.page && c.conflict && !c.unresolvedConflict &&
+			!c.readHit && !out.Incomplete && !cfg.DisableWindows && !w.values.blockPass && c.flags == 0 &&
+			out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
+			out.Review, out.Resolution = false, HTTPResolvedInertLink
 		}
 		// This explains only an unconfirmed control-density cue. Never
 		// override confirmation, a competing field, or a coverage gap.

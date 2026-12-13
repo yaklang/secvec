@@ -111,6 +111,17 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	}
 	if !singleFamily(v[:], allowed) {
 		s.resolution = 0
+	} else if s.resolution == HTTPResolvedInertLink && (f.loc == LocQuery || f.loc == LocBody && meta.container == httpForm) &&
+		meta.component == httpValueOnly && !meta.filename && !meta.overflow && !meta.identifier && !meta.literal &&
+		!meta.noTrack && !meta.residual && meta.invalidEscapes == 0 && !isNavigationTarget(f.name) &&
+		st.HasDecoded && st.BytesTotal == len(f.value) && simpleHTTPText(st) && st.URLEncBytes == int(st.Freq['%'])*3 {
+		// A constant expression is only evidence for its own field. A
+		// second chain, even a partial one, rules out the isolated case.
+		id := e.ids.xssPseudoProto
+		var only [ragel.DirtyChainWords]uint64
+		only[id>>6] = 1 << (id & 63)
+		s.isolatedLink = sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} &&
+			sc.TrackActiveChainWords(ragel.TrackDecoded) == only && sc.TrackChainHits(ragel.TrackDecoded, id) == 1
 	}
 }
 

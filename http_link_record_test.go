@@ -106,6 +106,41 @@ func TestScreenInertLinkRecord(t *testing.T) {
 	}
 }
 
+func TestIsolatedConstantAndRankedScalar(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	const lead = "label=w.&v=blue&a=1&color=yellow&v2=375&"
+	const ref = "Referer: https://example.test/page\r\n"
+	const link = "href=javascript%3A%3B"
+	run := func(q, page string) HTTPFilterResult {
+		t.Helper()
+		wire := "GET /feed?" + q + " HTTP/1.1\r\nHost: example.test\r\n" + page + "\r\n"
+		r, err := f.ScreenInto([]byte(wire), cfg, nil, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	got := run(lead+link, ref)
+	if !got.BaseAlert || got.Alert || got.Review || got.Incomplete || got.Resolution != HTTPResolvedInertLink ||
+		got.Attribution != (HTTPAttribution{}) {
+		t.Fatal("unconfirmed request with one isolated constant", got)
+	}
+	for _, tc := range []struct{ params, page string }{
+		{lead + link, ""},
+		{lead + "next=javascript%3A%3B", ref},
+		{lead + link + "&href=two", ref},
+		{lead + link + "&x=javascript%3A%3B", ref},
+		{lead + link + "change()", ref},
+		{lead + "href=javascript%253A%253B", ref},
+		{lead + link + "&x=data%00more", ref},
+	} {
+		r := run(tc.params, tc.page)
+		if r.Resolution&HTTPResolvedInertLink != 0 || r.BaseAlert && !r.Alert && !r.Review {
+			t.Errorf("independent or incomplete cue resolved %q: %+v", tc.params, r)
+		}
+	}
+}
+
 func FuzzInertLinkRecord(f *testing.F) {
 	const action = "functiononclick(event){javascript:void(0);}"
 	for _, a := range []string{action, "javascript:;", "javascript:void(0)", "javascript:next()"} {

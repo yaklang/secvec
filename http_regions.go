@@ -88,6 +88,7 @@ type HTTPRegionWorkspace struct {
 	review                        []HTTPReviewCandidate
 	trace                         []HTTPFieldTrace
 	collectGlobal, collectWindows bool
+	legacyJSONStrings             bool
 	global                        HTTPGlobalVector
 	windows                       []ragel.SyntaxWindow
 	ranker                        *HTTPRegionRanker
@@ -108,6 +109,15 @@ type HTTPRegionWorkspace struct {
 	prefixes                      [][88]float32
 	out                           []HTTPRegion
 	peak                          [5]float32
+}
+
+// SetLegacyJSONStrings reproduces the earlier screening projections in
+// which escaped quotes inside a stringified object did not start inline
+// decoding. Use it to compare a frozen model to its original inputs.
+// By default ScreenInto and DetectInto decode these records from their
+// first quote. Standalone embedding APIs never depend on this setting.
+func (w *HTTPRegionWorkspace) SetLegacyJSONStrings(legacy bool) {
+	w.legacyJSONStrings = legacy
 }
 
 // SetStandardByteLimit reserves the part of the configured HTTP limits
@@ -400,7 +410,14 @@ func (w *HTTPRegionWorkspace) scan() error {
 			// themselves carry serialized form data. Keep the raw view
 			// and record any inferred conversion on the decoded view.
 			if w.context.screen && b.slots[i].loc != LocPath && b.slots[i].loc != LocCookie {
-				_, err = w.scanner.PushLiteralPlus(i, raw)
+				m := &w.views.fields[i]
+				if m.quotedRecord && !w.legacyJSONStrings && b.slots[i].loc == LocBody && m.container == httpJSON &&
+					m.component == httpValueOnly && !m.filename && !m.literal && !m.broken && !m.conflict &&
+					!m.overflow && !m.truncated && !m.noTrack && !m.identifier && len(raw) == len(b.slots[i].value) {
+					_, err = w.scanner.PushJSONString(i, raw)
+				} else {
+					_, err = w.scanner.PushLiteralPlus(i, raw)
+				}
 			} else {
 				_, err = w.scanner.Push(i, raw)
 			}
@@ -418,6 +435,20 @@ func (w *HTTPRegionWorkspace) scan() error {
 	b.stats.BatchedFields = st.Scanned
 	b.stats.PayloadBatches = st.Batches
 	return err
+}
+
+// Only apply the lexical linked-data adjustment if every raw and
+// decoded hit names a scoped type label in the enclosing string.
+func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine) bool {
+	n := uint16(m.linkedTypes)
+	if n == 0 || m.truncated || m.broken || m.conflict || m.residual || m.invalidEscapes != 0 {
+		return false
+	}
+	id := e.ids.deserJavaJSON
+	s := &sc.Stats
+	return s.HasDecoded && cleanHTTPTextTracks(s) && s.URLEncBytes == 0 &&
+		s.Backslashes == s.QuotesDouble && s.BytesTotal-s.NormLen == s.Backslashes &&
+		sc.TrackChainHits(ragel.TrackRaw, id) == n && sc.TrackChainHits(ragel.TrackDecoded, id) == n
 }
 
 // consume runs before the lane is reused. The temporary payload prefix is
@@ -462,6 +493,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	}
 	w.embed.sc = sc
 	w.embed.gateDocumentLexers = w.context.screen
+	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
 	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 	var summary segmentSummary
 	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)

@@ -396,7 +396,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 		dJava = 0.94
 	}
 	// JSON-LD FP guard: Schema.org / W3C linked-data blocks use "@context" + "@type" without Java/Fastjson/modern gadgets.
-	if dJava > 0 && flagJSONLDContext && flagJSONLDSchemaOrg && !flagJavaSerMagic && !flagHardJavaSorted && !flagHardFastjsonPkg {
+	if dJava > 0 && flagJSONLDContext && flagJSONLDSchemaOrg && !ws.keepTypeEvidence && !flagJavaSerMagic && !flagHardJavaSorted && !flagHardFastjsonPkg {
 		dJava = 0
 	}
 	if dJava > 0 && v2[Dim2xSubSSTIEngine] >= 0.85 &&

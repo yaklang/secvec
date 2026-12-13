@@ -135,6 +135,8 @@ type httpFieldMeta struct {
 	component                                      uint8
 	layoutEscapes                                  uint16
 	enclosing                                      int
+	quotedRecord                                   bool
+	linkedTypes                                    uint8
 	literal, querySeparator, policyList            bool
 	scope                                          int
 	parent                                         uint64

@@ -131,7 +131,7 @@ type httpValueSlot struct {
 	placement                                               labelPlacement
 	tracks                                                  httpReviewTracks
 	resolution, verified                                    HTTPResolution
-	sqlEvidence, markupPair, passive                        bool
+	sqlEvidence, markupPair, passive, isolatedLink          bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }

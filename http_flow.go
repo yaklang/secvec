@@ -2279,10 +2279,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				if added < limit {
 					k := resolveLastKey("json_item")
 					pb.current.escapedLetters = strict && !grammar.bad && grammar.letterEscapes >= 5
+					pb.current.quotedRecord = strict && !grammar.bad && grammar.quotedRecord
+					pb.current.linkedTypes = grammar.linkedTypes
 					pb.current.layoutEscapes = grammar.layoutEscapes
 					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
 					pb.current.layoutEscapes = 0
 					pb.current.escapedLetters = false
+					pb.current.quotedRecord = false
+					pb.current.linkedTypes = 0
 					pb.current.querySeparator = false
 					pb.current.policyList = false
 					added++
