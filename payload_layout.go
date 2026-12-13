@@ -5,10 +5,16 @@ import "github.com/yaklang/minirehs/ragel"
 // Select the optional observation before scanning. Only whole records with
 // viable endpoints qualify. The endpoints alone never affect a decision.
 func indexLiteral(b []byte) bool {
-	if len(b) < 8 || len(b) > ragel.MaxLayoutBytes || !isASCIIAlphaByte(b[0]) {
+	if len(b) < 8 || len(b) > ragel.MaxLayoutBytes {
 		return false
 	}
 	z := b[len(b)-1]
+	if b[0] == '$' {
+		return b[1] == '[' && b[2] == '?' && z == ']'
+	}
+	if !isASCIIAlphaByte(b[0]) {
+		return false
+	}
 	return isASCIIAlphaByte(z) || jsonDigit(z) || z == ')'
 }
 
@@ -36,6 +42,9 @@ func (s *payloadStream) structuredLiteral(label string) bool {
 
 	t := literalLayout{s.bytes, l}
 	h := &st.Freq
+	if label == ClassCMDi && t.comparison() {
+		return true
+	}
 	if label == ClassReconScanner && n >= 24 && st.Alphas >= 10 && st.Lowers >= 3 && st.Uppers >= 2 && st.CaseFlips >= 2 && st.Digits >= 4 && h['_'] > 0 && h['-'] > 0 && t.segmentedID() {
 		return true
 	}
@@ -82,6 +91,111 @@ func (t literalLayout) at(i int) literalRun {
 	}
 	b := int(t.l.Offsets[i])
 	return literalRun{t.raw[a:b], int(t.l.DigitsBefore[i]) - n, t.raw[b]}
+}
+
+// Account for both operands and the complete comparison operator. Only
+// accept a single member filter or a call with one numeric argument and a
+// numeric comparator. The latter needs a fractional or unsigned literal.
+// No free argument, nested evaluation or extra statement is permitted.
+func (t literalLayout) comparison() bool {
+	var i int
+	var typed bool
+	filter := t.raw[0] == '$'
+	if filter {
+		const member = "$[?@."
+		if len(t.raw) < len(member)+4 || string(t.raw[:len(member)]) != member {
+			return false
+		}
+		i = len(member) // Each byte of the prefix is a separator.
+		if !t.at(i).name() {
+			return false
+		}
+	} else {
+		if !t.at(0).name() || t.at(0).after != '(' {
+			return false
+		}
+		i, typed = t.numericEnd(1)
+		if i < 0 || t.at(i).after != ')' || len(t.at(i+1).text) != 0 {
+			return false
+		}
+		i++
+	}
+	i = t.comparatorEnd(i)
+	if i < 0 {
+		return false
+	}
+	a := t.at(i)
+	switch {
+	case filter && len(a.text) == 0 && (a.after == '\'' || a.after == '"'):
+		if a.after != t.at(i+1).after || len(t.at(i+2).text) != 0 {
+			return false
+		}
+		i += 2
+	case filter && (string(a.text) == "true" || string(a.text) == "false" || string(a.text) == "null"):
+	default:
+		z, kind := t.numericEnd(i)
+		if z < 0 || filter && !t.at(z).number() {
+			return false
+		}
+		i, typed = z, typed || kind
+	}
+	if filter {
+		return t.at(i).after == ']' && i+1 == int(t.l.Count) && len(t.at(i+1).text) == 0
+	}
+	return typed && i == int(t.l.Count)
+}
+
+// Return the first run of the right operand, allowing one space on
+// either side. Equality requires a second sign to exclude assignments.
+func (t literalLayout) comparatorEnd(i int) int {
+	if t.at(i).after == ' ' {
+		i++
+		if len(t.at(i).text) != 0 {
+			return -1
+		}
+	}
+	next := t.at(i + 1)
+	pair := len(next.text) == 0 && next.after == '='
+	switch t.at(i).after {
+	case '=', '!':
+		if !pair {
+			return -1
+		}
+	case '<', '>':
+	default:
+		return -1
+	}
+	i++
+	if pair {
+		i++
+	}
+	if v := t.at(i); len(v.text) == 0 && v.after == ' ' {
+		i++
+	}
+	return i
+}
+
+// Return the last run of a number and whether it has a type marker.
+func (t literalLayout) numericEnd(i int) (int, bool) {
+	a := t.at(i)
+	negative := len(a.text) == 0 && a.after == '-'
+	if negative {
+		i++
+		a = t.at(i)
+	}
+	if !a.number() {
+		if !negative && a.digits > 0 && len(a.text) == a.digits+1 && a.text[a.digits]|32 == 'u' {
+			return i, true
+		}
+		return -1, false
+	}
+	if a.after == '.' {
+		if !t.at(i + 1).number() {
+			return -1, false
+		}
+		return i + 1, true
+	}
+	return i, false
 }
 
 // Distinguish a long interior numeric component from digits scattered

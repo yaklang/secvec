@@ -13,6 +13,10 @@ var layoutExamples = []struct{ label, text, permuted string }{
 	{ClassSuspiciousObfusc, "filters[2]=Sports9&series[]=Summer", "filters2[]=Sports9&series[]=Summer"},
 	{ClassCMDi, "total(rate(server_bytes[1h]))", "total(rate(server_bytes[h1]))"},
 	{ClassCMDi, `extract(sensors_last{rack="west"}[30s])`, `extract(sensors_last{rack="west"}[3s0])`},
+	{ClassCMDi, `$[?@.a=='red']`, `$[?@.a='red'=]`},
+	{ClassCMDi, `$[?@.box==12]`, `$[?@.box=1=2]`},
+	{ClassCMDi, `module(4.25)>=6u`, `module(4.25)>=u6`},
+	{ClassCMDi, `box(31U)==-12.0`, `box(3U1)==-12.0`},
 }
 
 func TestStructuredLiteralGuards(t *testing.T) {
@@ -88,6 +92,21 @@ func TestStructuredLiteralDetection(t *testing.T) {
 	}
 }
 
+func TestComparisonRequiresTypedOperands(t *testing.T) {
+	for _, text := range []string{
+		`total(1)==2`, `total(1.5)=2`, `total(-1u)==3.5`, `total(1.2)==count`,
+		`total(1.5)>=2 extra`, `total(size(1.5))==2`, `total(1.0)==2==3`,
+		`$[?@.name=='one"]`, `$[?@.name==other]`, `$[?@.size>=42u]`,
+		`$[?@.id>2||@.id<9]`, `$[?@.id==7]tail`, `$[?@.size=="a.b"]`,
+	} {
+		s := newPayloadStream([]byte(text))
+		if !s.next() || s.structuredLiteral(ClassCMDi) {
+			t.Errorf("accepted ambiguous layout %q", text)
+		}
+		s.close()
+	}
+}
+
 func FuzzLiteralLayout(f *testing.F) {
 	for _, tc := range layoutExamples {
 		f.Add([]byte(tc.text))
@@ -103,6 +122,12 @@ func FuzzLiteralLayout(f *testing.F) {
 	const arg = id + `\[[0-9]*\]=[A-Za-z0-9]{4,}`
 	form := regexp.MustCompile(`^` + arg + `(?:&` + arg + `)+$`)
 	ident := regexp.MustCompile(`^[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)+(?:\.[0-9]+)?$`)
+	const op = ` ?(?:==|!=|[<>]=?) ?`
+	const decimal = `-?[0-9]+(?:\.[0-9]+)?`
+	const number = `(?:` + decimal + `|[0-9]+[uU])`
+	filter := regexp.MustCompile(`^\$\[\?@\.` + id + op + `(?:` + decimal + `|true|false|null|"[a-zA-Z0-9]*"|'[a-zA-Z0-9]*')\]$`)
+	compare := regexp.MustCompile(`^` + id + `\(` + number + `\)` + op + number + `$`)
+	untyped := regexp.MustCompile(`^` + id + `\(-?[0-9]+\)` + op + `-?[0-9]+$`)
 	e := getRulesEngine()
 	sc, err := e.prog.NewScratch()
 	if err != nil {
@@ -121,7 +146,8 @@ func FuzzLiteralLayout(f *testing.F) {
 		if l := sc.RawLayout(); l != nil {
 			x := literalLayout{b, l}
 			if x.rangeCall() && (!call.Match(b) || bytes.Count(b, []byte{'('}) != bytes.Count(b, []byte{')'})) ||
-				x.typedRecord() && !record.Match(b) || x.arrayPairs() && !form.Match(b) || x.segmentedID() && !ident.Match(b) {
+				x.typedRecord() && !record.Match(b) || x.arrayPairs() && !form.Match(b) || x.segmentedID() && !ident.Match(b) ||
+				x.comparison() != (filter.Match(b) || compare.Match(b) && !untyped.Match(b)) {
 				t.Fatalf("unaccounted punctuation in %q", b)
 			}
 		}
