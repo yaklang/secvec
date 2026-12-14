@@ -20,6 +20,7 @@ type StructureLimits struct {
 	XMLAttributes  bool                 `json:"xml_attributes,omitempty"`
 	XMLContent     bool                 `json:"xml_content,omitempty"`
 	SQLRelations   bool                 `json:"sql_relations,omitempty"`
+	HTMLAttributes bool                 `json:"html_attributes,omitempty"`
 }
 
 func (s *StructureLimits) Bind(f *flag.FlagSet) {
@@ -31,11 +32,13 @@ func (s *StructureLimits) Bind(f *flag.FlagSet) {
 	f.BoolVar(&s.XMLAttributes, "xml-attributes", false, "observe quoted attributes inside explicit HTTP XML bodies with -inner-languages")
 	f.BoolVar(&s.XMLContent, "xml-content", false, "observe named text leaves and CDATA inside explicit HTTP XML bodies")
 	f.BoolVar(&s.SQLRelations, "sql-relations", false, "observe SQL operand, operator and connector ranges on the field view")
+	f.BoolVar(&s.HTMLAttributes, "html-attributes", false, "link valued HTML attributes, opening tags and embedded calls on the field view")
 }
 
 func (s StructureLimits) Track() ragel.SyntaxOptions {
 	return ragel.SyntaxOptions{Languages: ragel.SyntaxAll, InnerLanguages: s.InnerLanguages, XMLAttributes: s.XMLAttributes,
-		XMLContent: s.XMLContent, SQLRelations: s.SQLRelations, IncludeBase64: true, MaxBytes: s.Bytes, MaxTokens: s.Tokens, MaxDepth: s.Depth}
+		XMLContent: s.XMLContent, SQLRelations: s.SQLRelations, HTMLAttributes: s.HTMLAttributes,
+		IncludeBase64: true, MaxBytes: s.Bytes, MaxTokens: s.Tokens, MaxDepth: s.Depth}
 }
 
 func (s StructureLimits) Check(enabled bool) error {

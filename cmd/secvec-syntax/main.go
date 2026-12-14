@@ -42,6 +42,10 @@ type observation struct {
 	FieldSQL      *sqlProjection       `json:"field_sql_relations,omitempty"`
 	NormSQL       *sqlProjection       `json:"normalized_sql_relations,omitempty"`
 	Base64SQL     *sqlProjection       `json:"base64_sql_relations,omitempty"`
+	HTML          *htmlProjection      `json:"html_attributes,omitempty"`
+	FieldHTML     *htmlProjection      `json:"field_html_attributes,omitempty"`
+	NormHTML      *htmlProjection      `json:"normalized_html_attributes,omitempty"`
+	Base64HTML    *htmlProjection      `json:"base64_html_attributes,omitempty"`
 }
 
 type config struct {
@@ -112,6 +116,7 @@ func (c config) run(in io.Reader, out io.Writer) error {
 		record := observation{ID: id, SHA: hex.EncodeToString(h.Sum(nil)), Summary: v, Events: tape,
 			Dropped: c.events > 0 && int(v.Events) > len(tape), Field: project(s.FieldSyntax()),
 			Inner: s.InnerSyntax(), FieldInner: s.FieldInnerSyntax(),
+			HTML: projectHTML(s.HTMLAttributes(), nil), FieldHTML: projectFieldHTML(s.FieldHTMLAttributes(), s.FieldSyntax()),
 			SQL: projectSQL(s.SQLRelations(), nil), FieldSQL: projectFieldSQL(s.FieldSQLRelations(), s.FieldSyntax())}
 		if err := enc.Encode(record); err != nil {
 			return err
@@ -122,6 +127,7 @@ func run() error {
 	c := config{}
 	offline.BindInnerLanguages(flag.CommandLine, &c.opts.InnerLanguages)
 	flag.BoolVar(&c.opts.SQLRelations, "sql-relations", false, "collect direct SQL comparisons and local scope coordinates")
+	flag.BoolVar(&c.opts.HTMLAttributes, "html-attributes", false, "link HTML start tags, attribute values and embedded calls")
 	field := flag.String("field-decoding", "none", "optional context: none, percent, form, json, percent-base64, double-percent, html-references")
 	flag.StringVar(&c.backend, "backend", "incremental", "incremental, stream or pure (Go stream)")
 	langs := flag.String("languages", "all", "comma-separated grammars")
@@ -160,7 +166,9 @@ func run() error {
 			"schema": "secvec.syntax.projection.v1", "roles": roleNames, "languages": offline.SyntaxNames(), "layout": []string{"language_bit", "role", "start", "end", "depth"},
 			"state_bytes": unsafe.Sizeof(ragel.SyntaxState{}), "summary_bytes": unsafe.Sizeof(ragel.SyntaxSummary{}), "scratch_bytes": unsafe.Sizeof(ragel.Scratch{}),
 			"sql_comparators": sqlComparators, "sql_scope_kinds": sqlScopeKinds, "sql_relation_bytes": unsafe.Sizeof(ragel.SQLRelations{}),
-			"sql_raw_layout": []string{"left_start", "left_end", "operator_start", "operator_end", "right_start", "right_end"},
+			"sql_raw_layout":       []string{"left_start", "left_end", "operator_start", "operator_end", "right_start", "right_end"},
+			"html_attribute_kinds": htmlKinds, "html_attribute_bytes": unsafe.Sizeof(ragel.HTMLAttributeSet{}),
+			"html_raw_layout": []string{"tag_start", "tag_end", "name_start", "name_end", "value_start", "value_end", "call_start", "call_end"},
 		})
 	}
 	var err error

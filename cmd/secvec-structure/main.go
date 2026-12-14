@@ -5,6 +5,9 @@
 // Each row is the little-endian serialization of payloadRow or httpRow below.
 // With -inner-languages, the magic ends in 0002. Each original row
 // then has a payloadInner or httpInner suffix. The prefix is unchanged.
+// With -sequence, the magic ends in 0003 (without inner) or 0004
+// (with inner). A payloadSequence or httpSequence follows each row,
+// after the optional inner suffix.
 // Keep the output private. Metadata, including the SHA and outcome flags,
 // is for joins and quality checks only. Labels stay in the caller's manifest.
 package main
@@ -68,21 +71,33 @@ type httpInner struct {
 	First, Peak, Local secvec.InnerVector
 }
 
+type payloadSequence struct {
+	Winner, Peak secvec.SequenceVector
+}
+
+type httpSequence struct {
+	First, Peak, Local secvec.SequenceVector
+}
+
 type exporter struct {
-	m        *secvec.Model
-	d        *secvec.HTTPDetector
-	w        secvec.HTTPRegionWorkspace
-	cfg      secvec.HTTPMultiConfig
-	segments []paired
-	track    ragel.SyntaxOptions
-	inner    []secvec.InnerVector
+	m         *secvec.Model
+	d         *secvec.HTTPDetector
+	w         secvec.HTTPRegionWorkspace
+	cfg       secvec.HTTPMultiConfig
+	segments  []paired
+	track     ragel.SyntaxOptions
+	inner     []secvec.InnerVector
+	sequences []secvec.SequenceVector
+	peak      secvec.SequenceVector
 }
 
 func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 	var row payloadRow
 	var extra payloadInner
+	var seq payloadSequence
 	e.segments = e.segments[:0]
 	e.inner = e.inner[:0]
+	e.sequences = e.sequences[:0]
 	var limited uint32
 	r, err := e.m.DetectPayloadWithStructure(f.Raw, e.track, func(p secvec.PayloadStructure) {
 		if p.Structure.Limited() {
@@ -91,6 +106,12 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 		e.segments = append(e.segments, paired{p.Lexical, p.Structure.Vector})
 		for i, x := range p.Structure.Vector {
 			row.Peak[i] = max(row.Peak[i], x)
+		}
+		if e.track.Sequence {
+			e.sequences = append(e.sequences, p.Structure.Sequence)
+			for i, x := range p.Structure.Sequence {
+				seq.Peak[i] = max(seq.Peak[i], x)
+			}
 		}
 		if e.track.InnerLanguages != 0 {
 			e.inner = append(e.inner, p.Structure.Inner.Vector)
@@ -116,16 +137,28 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 		row.Meta.Index = uint32(r.Evidence.Index)
 		row.Meta.Retained = 1
 		row.Winner = e.segments[r.Evidence.Index]
+		if len(e.sequences) != 0 {
+			seq.Winner = e.sequences[r.Evidence.Index]
+		}
 		if len(e.inner) != 0 {
 			extra.Winner = e.inner[r.Evidence.Index]
 		}
 	}
-	if err := binary.Write(out, binary.LittleEndian, &row); err != nil || e.track.InnerLanguages == 0 {
+	if err := binary.Write(out, binary.LittleEndian, &row); err != nil {
 		return err
 	}
-	return binary.Write(out, binary.LittleEndian, &extra)
+	if e.track.InnerLanguages != 0 {
+		if err := binary.Write(out, binary.LittleEndian, &extra); err != nil {
+			return err
+		}
+	}
+	if e.track.Sequence {
+		return binary.Write(out, binary.LittleEndian, &seq)
+	}
+	return nil
 }
 func (e *exporter) http(f offline.Frame, out io.Writer) error {
+	e.peak = secvec.SequenceVector{}
 	r, err := e.d.DetectInto(f.Raw, e.cfg, nil, &e.w)
 	if err != nil {
 		return err
@@ -134,6 +167,7 @@ func (e *exporter) http(f offline.Frame, out io.Writer) error {
 	peak, stats := e.w.StructureSummary()
 	row := httpRow{Peak: peak, Meta: meta(f, r.Alert, r.Review, r.Incomplete)}
 	var extra httpInner
+	var seq httpSequence
 	copy(row.Global[:], x[:128])
 	copy(row.Local[:], x[128:])
 	row.Meta.Count = uint32(stats.Admitted)
@@ -151,11 +185,17 @@ func (e *exporter) http(f offline.Frame, out io.Writer) error {
 			row.Meta.Index = uint32(v.Index)
 			row.First = p.Vector
 			extra.First = p.Inner.Vector
+			seq.First = p.Sequence
 		}
 		weight := v.Rank*v.Rank + .0001
 		sum += weight
 		for j, a := range p.Vector {
 			row.Structure[j] += weight * a
+		}
+		if e.track.Sequence {
+			for j, a := range p.Sequence {
+				seq.Local[j] += weight * a
+			}
 		}
 		if e.track.InnerLanguages != 0 {
 			for j, a := range p.Inner.Vector {
@@ -168,20 +208,34 @@ func (e *exporter) http(f offline.Frame, out io.Writer) error {
 			row.Structure[i] /= sum
 		}
 	}
-	if err := binary.Write(out, binary.LittleEndian, &row); err != nil || e.track.InnerLanguages == 0 {
+	if err := binary.Write(out, binary.LittleEndian, &row); err != nil {
 		return err
 	}
-	extra.Peak, _ = e.w.InnerSummary()
-	if sum > 0 {
-		for i := range extra.Local {
-			extra.Local[i] /= sum
+	if e.track.InnerLanguages != 0 {
+		extra.Peak, _ = e.w.InnerSummary()
+		if sum > 0 {
+			for i := range extra.Local {
+				extra.Local[i] /= sum
+			}
+		}
+		if err := binary.Write(out, binary.LittleEndian, &extra); err != nil {
+			return err
 		}
 	}
-	return binary.Write(out, binary.LittleEndian, &extra)
+	if e.track.Sequence {
+		seq.Peak = e.peak
+		if sum > 0 {
+			for i := range seq.Local {
+				seq.Local[i] /= sum
+			}
+		}
+		return binary.Write(out, binary.LittleEndian, &seq)
+	}
+	return nil
 }
-func run(mode, structure string, inner ragel.SyntaxLanguage, src io.Reader, dst io.Writer) error {
+func export(mode, structure string, inner ragel.SyntaxLanguage, sequence bool, src io.Reader, dst io.Writer) error {
 	var e exporter
-	e.track = ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, InnerLanguages: inner}
+	e.track = ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, InnerLanguages: inner, Sequence: sequence}
 	defer e.w.Close()
 	var err error
 	encode := e.payload
@@ -204,7 +258,15 @@ func run(mode, structure string, inner ragel.SyntaxLanguage, src io.Reader, dst 
 		if e.d, err = secvec.DefaultHTTPDetector(); err != nil {
 			return err
 		}
-		err = e.w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: observe, Track: e.track})
+		opts := secvec.HTTPStructureOptions{Mode: observe, Track: e.track}
+		if sequence {
+			opts.Visit = func(_ int, p secvec.StructureProjection) {
+				for i, x := range p.Sequence {
+					e.peak[i] = max(e.peak[i], x)
+				}
+			}
+		}
+		err = e.w.SetStructureOptions(opts)
 	default:
 		return errors.New("choose payload or http")
 	}
@@ -215,6 +277,13 @@ func run(mode, structure string, inner ragel.SyntaxLanguage, src io.Reader, dst 
 	output := bufio.NewWriterSize(dst, 128<<10)
 	if inner != 0 {
 		magic = magic[:4] + "0002"
+	}
+	if sequence {
+		if inner == 0 {
+			magic = magic[:4] + "0003"
+		} else {
+			magic = magic[:4] + "0004"
+		}
 	}
 	if _, err = output.WriteString(magic); err != nil {
 		return err
@@ -238,13 +307,14 @@ func main() {
 	mode := flag.String("mode", "payload", "payload or http")
 	structure := flag.String("structure", "all", "structure collection: all, container, adaptive or selected (HTTP only)")
 	var inner ragel.SyntaxLanguage
+	sequence := flag.Bool("sequence", false, "append token and grammar transition vectors")
 	offline.BindInnerLanguages(flag.CommandLine, &inner)
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(*mode, *structure, inner, os.Stdin, os.Stdout); err != nil {
+	if err := export(*mode, *structure, inner, *sequence, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

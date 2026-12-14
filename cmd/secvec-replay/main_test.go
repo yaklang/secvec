@@ -180,6 +180,54 @@ func TestReplayStructureIntervals(t *testing.T) {
 	t.Fatal("missing field")
 }
 
+func TestReplayHTMLAttributeEvidence(t *testing.T) {
+	if _, err := parse([]string{"-html-attributes"}, io.Discard); err == nil {
+		t.Fatal("missing structure mode")
+	}
+	const body = `<a href="/docs" data-private-title="private_note" onclick="privateCall()">docs</a>`
+	for _, mode := range []string{"http", "payload"} {
+		args := []string{"-mode", mode, "-structure", "all", "-html-attributes"}
+		raw := body
+		if mode == "http" {
+			args = append(args, "-all-fields", "-source-map")
+			raw = "POST / HTTP/1.1\r\nContent-Type: text/plain\r\n\r\n" + body
+		}
+		o, err := parse(args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err = run(o, bytes.NewReader(framed(42, 0, raw)), &buf); err != nil || bytes.Contains(buf.Bytes(), []byte("private")) {
+			t.Fatal("invalid observation or leaked source", mode, err)
+		}
+		var got *secvec.HTMLAttributeProjection
+		if mode == "http" {
+			var row httpRow
+			if err = json.Unmarshal(buf.Bytes(), &row); err != nil || row.Candidates == nil {
+				t.Fatal(mode, err)
+			}
+			for _, f := range *row.Candidates {
+				if f.Syntax != nil && f.Syntax.HTML != nil {
+					got = f.Syntax.HTML
+				}
+			}
+		} else {
+			var row payloadRow
+			if err = json.Unmarshal(buf.Bytes(), &row); err != nil || len(row.Spans) != 1 {
+				t.Fatal(mode, err)
+			}
+			got = row.Spans[0].HTML
+		}
+		if got == nil || got.View != secvec.StructureRaw || got.Retained != 2 || got.Omitted != 1 || got.Unfinished != 0 {
+			t.Fatal(mode, got)
+		}
+		c := got.Evidence[1].RawCall
+		if body[c[0]:c[1]] != "privateCall()" {
+			t.Fatal(mode, c)
+		}
+	}
+}
+
 func TestReplayXMLAttributeEvidence(t *testing.T) {
 	if _, err := parse([]string{"-structure", "all", "-xml-attributes"}, io.Discard); err == nil {
 		t.Fatal("accepted missing inner-language mode")

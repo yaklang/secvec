@@ -693,6 +693,28 @@ optional 32-coordinate projections `SQLFlow()` and `SQLComparisons()`
 describe source relationships and operand pairs independently of the
 embedded models. Check syntax limits separately from detector coverage.
 
+Set `Track.HTMLAttributes` to link valued HTML attributes to opening
+tags and embedded calls. The equivalent payload option is
+`ragel.SyntaxOptions{Languages: ragel.SyntaxAll, HTMLAttributes: true}`.
+`StructureProjection.HTMLAttributes` keeps up to two spans on `FieldView()`.
+`Omitted` counts committed attributes lost at either retention limit.
+`Unfinished` counts values begun in abandoned or unfinished tags.
+Check the raw ranges before mapping to the wire. A recovered tag, a
+handler name or a child call alone cannot establish execution or intent.
+Offline, use `-structure all -html-attributes` in `secvec-replay` or
+`-html-attributes` in `secvec-syntax` for the larger per-track sample.
+
+With `Track.Sequence`, `StructureProjection.Sequence` exposes 96 optional
+coordinates in `SequenceFeatureNames()` order. The raw and primary blocks
+measure token and role distributions, conditional entropy and local
+relationships. The last block compares the field and normalization views
+to raw. A missing view is marked separately. These features have no effect
+on the embedded models. For offline training, `secvec-structure -sequence`
+appends the winner and peak vectors for Payload or the first, peak and
+rank-weighted local vectors for HTTP. The stream version is `0003` or
+`0004` when `-inner-languages` is also enabled. Existing rows remain the
+prefix of each extended row.
+
 Keep `HTTPFramingOptions` at zero unless the upstream representation
 is known. `WireMessage` requests a single length-framed HTTP/1 message.
 `UnfoldHeaders` permits restricted folding of ordinary headers.
@@ -1082,6 +1104,15 @@ binomial bounds assume independent trials. Repeated templates, tuning
 panels and unreviewed traffic cannot certify a production false-block rate.
 Measure the early-exit path with `secvec-http-bench -shadow` on complete
 offline frames. It reports action counts alongside detector results.
+
+`score_ranking` in the payload and shadow reports measures the individual
+scores on reviewed binary labels. It groups tied scores, reports missing
+values separately and retains available scores on incomplete or reviewed
+inputs. The HTTP request forest precedes field confirmation and final
+decisions. The sweep measures discrimination on that panel. Fit thresholds
+separately before testing a fixed operating point. The empirical false
+positive resolution and the one-sided zero-event bound help assess sample
+size. Score values alone carry no guarantee of probability calibration.
 
 For HTTP replay, `-selection-probe wire` mirrors the value selector.
 `length` and `window` change only which tied candidates enter this second

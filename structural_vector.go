@@ -99,10 +99,14 @@ type StructureProjection struct {
 	LeafCount      uint16
 	LeafBody       [4][2]uint32
 	// XMLContent has field-relative coordinates on the raw track.
-	// SQLRelations samples direct comparisons on FieldView only.
-	// Both are optional and are independent of the legacy vector.
-	XMLContent   ragel.XMLContentSet
-	SQLRelations SQLRelationProjection
+	// SQLRelations and HTMLAttributes sample evidence on FieldView only.
+	// These observers are independent of the legacy vector.
+	XMLContent     ragel.XMLContentSet
+	SQLRelations   SQLRelationProjection
+	HTMLAttributes HTMLAttributeProjection
+	// Sequence is independent of the v1 coordinates. It is zero
+	// unless the caller enables SyntaxOptions.Sequence.
+	Sequence SequenceVector
 	// Inner is a separate observer. Its limits never change the
 	// original projection or its coverage accounting.
 	Inner InnerProjection
@@ -243,6 +247,9 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 		}
 	}
 	v := &out.Vector
+	if rawSequence := sc.TrackSequence(ragel.TrackRaw); rawSequence != nil {
+		out.projectSequence(sc, &tracks, rawSequence)
+	}
 	t := tracks[out.Primary]
 	projectGrammar(v, t)
 	if extraField {
@@ -251,6 +258,9 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 	projectTrackDelta(v, &tracks, out)
 	if a := sc.SQLRelations(ragel.TrackRaw); a != nil {
 		out.projectSQLRelations(sc, field, a)
+	}
+	if a := sc.HTMLAttributes(ragel.TrackRaw); a != nil {
+		out.projectHTMLAttributes(sc, field, a)
 	}
 	if inner := sc.InnerSyntax(ragel.TrackRaw); inner != nil {
 		out.projectInner(sc, field, inner)

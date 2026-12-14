@@ -101,6 +101,51 @@ func TestHTTPPositionRoles(t *testing.T) {
 	}
 }
 
+func TestHTTPAttributeWireCoordinates(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	var m HTTPSourceMap
+	var got HTMLAttributeProjection
+	id := -1
+	o := HTTPStructureOptions{Mode: HTTPStructureAll, Track: ragel.SyntaxOptions{HTMLAttributes: true}, Visit: func(i int, p StructureProjection) {
+		if p.HTMLAttributes.Retained != 0 {
+			id, got = i, p.HTMLAttributes
+		}
+	}}
+	if err := w.SetStructureOptions(o); err != nil {
+		t.Fatal(err)
+	}
+	const note = `{"note":"<button onclick=\"return ui.show\u0028\u0029\">more</button>"}`
+	const head = "POST / HTTP/1.1\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+	split := strings.Index(note, "show") + 2
+	raw := head + fmt.Sprintf("%x\r\n%s\r\n%x\r\n%s\r\n0\r\n\r\n", split, note[:split], len(note)-split, note[split:])
+	sourceCheck(t, cfg, w, []byte(raw), &m)
+	if id < 0 || got.View != StructureField || got.Retained != 1 || got.Unfinished != 0 || got.Omitted != 0 {
+		t.Fatal("field view", got)
+	}
+	x := got.Evidence[0]
+	for _, tc := range []struct {
+		pair  [2]uint32
+		want  string
+		parts int
+	}{
+		{x.RawName, "onclick", 1}, {x.RawCall, `ui.show\u0028\u0029`, 2}, {x.RawValue, `return ui.show\u0028\u0029`, 2},
+	} {
+		parts, ok := m.WireRangesInto(id, HTTPFieldSpan{int(tc.pair[0]), int(tc.pair[1])}, nil)
+		var joined string
+		for _, a := range parts {
+			joined += raw[a.Start:a.End]
+		}
+		if !ok || len(parts) != tc.parts || joined != tc.want {
+			t.Fatalf("raw projection %v %v %q, want %q", ok, parts, joined, tc.want)
+		}
+	}
+	id = -1
+	sourceCheck(t, cfg, w, []byte("POST / HTTP/1.1\r\nContent-Type: application/xml\r\n\r\n<doc title=\"hello\"/>"), &m)
+	if id != -1 {
+		t.Fatal("HTML role in explicit XML")
+	}
+}
+
 func TestHTTPNamedXMLContent(t *testing.T) {
 	_, cfg, w := screenWorker(t)
 	var m HTTPSourceMap

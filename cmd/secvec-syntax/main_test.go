@@ -86,6 +86,44 @@ func TestSyntaxRejectedFrames(t *testing.T) {
 	}
 }
 
+func TestHTMLProjectionCoordinates(t *testing.T) {
+	const raw = `<a onclick="privateCall%28%29" title="">read</a>`
+	var ref *htmlProjection
+	for _, backend := range []string{"incremental", "stream", "pure"} {
+		c := config{backend: backend, opts: ragel.SyntaxOptions{Languages: ragel.SyntaxAll, Field: ragel.FieldPercent, HTMLAttributes: true}, chunk: 1}
+		var out bytes.Buffer
+		input := append(frame(1, 0, []byte(raw)), frame(2, 0, nil)...)
+		if err := c.run(bytes.NewReader(input), &out); err != nil || bytes.Contains(out.Bytes(), []byte("privateCall")) {
+			t.Fatal("invalid or exposed content", err)
+		}
+		var a, empty observation
+		dec := json.NewDecoder(&out)
+		if dec.Decode(&a) != nil || dec.Decode(&empty) != nil || a.HTML == nil || a.FieldHTML == nil ||
+			len(a.HTML.Spans) != 2 || len(a.FieldHTML.Raw) != 2 || a.HTML.Spans[0].Calls != 0 ||
+			empty.HTML == nil || empty.HTML.Seen != 0 || len(empty.HTML.Spans) != 0 {
+			t.Fatal("stale or missing ranges")
+		}
+		x, y := a.FieldHTML.Raw[0], a.FieldHTML.Raw[1]
+		if x == nil || y == nil || raw[x[0]:x[1]] != raw[:len(raw)-8] || raw[x[2]:x[3]] != "onclick" ||
+			raw[x[4]:x[5]] != "privateCall%28%29" || x[4] != x[6] || x[5] != x[7] || y[4]|y[5]|y[6]|y[7] != 0 {
+			t.Fatal("wrong coordinates", x, y)
+		}
+		if ref != nil && !reflect.DeepEqual(ref, a.FieldHTML) {
+			t.Fatal("backend drift", backend)
+		}
+		ref = a.FieldHTML
+		if backend != "incremental" && (a.NormHTML == nil || len(a.NormHTML.Raw) != 2 || a.NormHTML.Raw[0] == nil || *a.NormHTML.Raw[0] != *x) {
+			t.Fatal("normalized", backend)
+		}
+	}
+	a := &ragel.HTMLAttributeSet{Seen: 1, Count: 1}
+	a.Spans[0] = ragel.HTMLAttributeSpan{TagFrom: 1, TagTo: 10, NameFrom: 2, NameTo: 4, From: 5, To: 8}
+	p := projectHTML(a, func(i, j uint32) (uint32, uint32, bool) { return i, j, i != 1 })
+	if len(p.Raw) != 1 || p.Raw[0] != nil {
+		t.Fatal("split origin")
+	}
+}
+
 func TestSQLProjectionCoordinates(t *testing.T) {
 	const raw = "SELECT a=1 FROM t WHERE privatecolumn%3D2 AND c IS NOT NULL"
 	var reference *sqlProjection

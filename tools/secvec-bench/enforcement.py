@@ -15,7 +15,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 import score
-from bench_metrics import estimate, ratio
+from bench_metrics import ScoreRanking, estimate, ratio
 from corpus import LABELS, dump, file_sha, stable
 
 SCHEMA = "secvec.shadow.v1"
@@ -382,6 +382,7 @@ class Assessment:
         self.flags = Counter()
         self.actions = Counter()
         self.calibration = Calibration()
+        self.ranking = ScoreRanking("raw_request_forest")
         self.confidence = Counter()
         self.identities = {}
         self.captures = Counter()
@@ -437,6 +438,7 @@ class Assessment:
                 self.abstentions[name] += 1
         if label in ("attack", "benign"):
             self.calibration.add(label == "attack", s)
+            self.ranking.add(label == "attack", s["request_score"] if s["scored"] else None)
             if s["action"] in ("WOULD_BLOCK", "ALLOW"):
                 c["decided_labeled"] += 1
                 c["wrong"] += block != (label == "attack")
@@ -516,6 +518,7 @@ class Assessment:
                 c["completed_bytes"], c["input_bytes"]
             ),
             "calibration": self.calibration.report(labeled),
+            "score_ranking": self.ranking.report(),
             "independence": {
                 "unique_sha256": unique,
                 "repeat_ratio": (n - unique) / n,
