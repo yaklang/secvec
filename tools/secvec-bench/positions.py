@@ -229,6 +229,46 @@ def structure_origins(replay, item):
     return out
 
 
+def _attribute_values(syntax, size):
+    """Validate sampled, raw, quoted XML fields, including empty values."""
+    child = syntax.get("inner", {})
+    count = child.get("xml_attribute_count", 0)
+    rows = child.get("xml_attributes", [])
+    if type(count) is not int or not 0 <= count <= 65535:
+        raise ValueError("invalid XML attribute count")
+    if not isinstance(rows, list) or len(rows) != min(4, count):
+        raise ValueError("missing XML attribute evidence")
+    if not count:
+        return []
+    n = syntax["processed"][0]
+    if type(n) is not int or not 0 <= n <= size or count > child["regions"][0]:
+        raise ValueError("inconsistent XML attribute coverage")
+    values = []
+    previous_tag, end = -1, 0
+    for a in rows:
+        tag, depth = a["tag"], a["depth"]
+        lo, hi = _pair(a["name_span"], n)
+        value = a["value_span"]
+        if (
+            type(tag) is not int
+            or not 0 <= tag < lo
+            or tag < previous_tag
+            or tag != previous_tag
+            and tag < end
+            or type(depth) is not int
+            or not 1 <= depth <= 33
+            or lo < end
+            or not isinstance(value, (list, tuple))
+            or len(value) != 2
+            or any(type(x) is not int for x in value)
+            or not hi + 2 <= value[0] <= value[1] < n
+        ):
+            raise ValueError("invalid XML attribute span")
+        previous_tag, end = tag, value[1] + 1
+        values.append(tuple(value))
+    return values
+
+
 def inner_origins(replay, item):
     """Validate child observations from -inner-languages and -structure-evidence.
 
@@ -281,6 +321,7 @@ def inner_origins(replay, item):
             or child["languages"][i] & child["alternatives"][i]
         ):
             raise ValueError("inconsistent inner observation")
+    attributes = _attribute_values(syntax, n)
     rows = child.get("anchors", [])
     if not isinstance(rows, list) or len(rows) != min(4, child["matched"][k]):
         raise ValueError("missing inner evidence")
@@ -299,7 +340,7 @@ def inner_origins(replay, item):
     for a in rows:
         for key, low, high in (
             ("languages", 1, 127),
-            ("kind", 1, 5),
+            ("kind", 1, 6),
             ("depth", 0, 32),
             ("escapes", 0, 65535),
             ("status", 0, 65535),
@@ -308,6 +349,17 @@ def inner_origins(replay, item):
                 raise ValueError("invalid inner span metadata")
         span = _pair(a["span"], syntax["processed"][k])
         raw = _pair(a["raw"], n) if "raw" in a else ()
+        # The attribute and the grammar samples have independent caps.
+        # A retained match can belong to an evicted attribute. Only raw
+        # primary anchors share coordinates with the attribute sample.
+        if a["kind"] == 6 and (
+            replay["mode"] != "http"
+            or item["location"] != "body"
+            or k == 0
+            and child.get("xml_attribute_count", 0) <= 4
+            and span not in attributes
+        ):
+            raise ValueError("misplaced XML attribute evidence")
         if (
             span[0] < end
             or a["languages"] & ~child["languages"][k]
@@ -402,6 +454,13 @@ def _measure(targets, replay, n, span, prefix):
                         _interval(lo, hi, y - x)
                         if (lo + x, hi + x) == (a, b):
                             leaves.append(f)
+                if (
+                    t.get("role") == "xml_attribute_value"
+                    and f.get("location") == "body"
+                    and "xml_attributes" in f.get("syntax", {}).get("inner", {})
+                    and (a - x, b - x) in _attribute_values(f["syntax"], y - x)
+                ):
+                    leaves.append(f)
         # Pair regions can carry value evidence, but are not exact localizations.
         for x, y, f in mapped:
             if (

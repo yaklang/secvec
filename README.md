@@ -674,6 +674,33 @@ Omissions before ranking are counted separately. Pass the entire returned
 slice to the next call for reuse. Names can contain sensitive information
 and borrow storage until worker reuse or close.
 
+To compare value selection without changing a detector, configure
+`w.SetSelectionProbe(&secvec.HTTPSelectionProbe{Selection: cfg.Selection,
+Order: secvec.HTTPSelectionWindow, Visit: collect})`. The callback receives
+a `secvec.HTTPSelectionSample` with its own pooled vector and value slots
+from the same scan. It can use a different bounded K (maximum 256).
+Copy any fields needed beyond the callback. Supplemental identifiers
+stay outside both value pools. Pass `nil` to disable the probe. Use the
+primary result for classification, attribution and coverage.
+
+`w.SetStructureOptions` enables a separate syntax observer. With
+`HTTPStructureAll`, set `Track.InnerLanguages` to `ragel.SyntaxAll` and
+`Track.XMLAttributes` to true for quoted XML attributes. The observer
+uses the declared XML media type. `StructureProjection.LeafBody` and
+`Inner.RawXMLAttributes` refer to the raw field. Map a nonempty range
+to the supplied request using `HTTPSourceMap.WireRangesInto`. The two
+optional 32-coordinate projections `SQLFlow()` and `SQLComparisons()`
+describe source relationships and operand pairs independently of the
+embedded models. Check syntax limits separately from detector coverage.
+
+Keep `HTTPFramingOptions` at zero unless the upstream representation
+is known. `WireMessage` requests a single length-framed HTTP/1 message.
+`UnfoldHeaders` permits restricted folding of ordinary headers.
+`JSONContainers`, `Base64JSON`, `JSONSingleQuotes` and `JSONBareKeys`
+describe distinct endpoint contracts for JSON media types. Each extension
+remains observable as a protocol anomaly. None authorizes trusting an
+upstream content decoder.
+
 The screen separates an exact `select` query or form key from a nonempty
 projection value. Both are inspected. Compound and escaped keys keep
 their joint view. `HTTPReportedResource` marks a narrowly framed browser
@@ -886,6 +913,15 @@ Pair two revisions with `--previous`, `--previous-revision` and `--diff`
 on the same ordered frames. Use `performance.py` for B11. Blind scoring
 requires the frozen revision, settings and corpus manifest.
 
+For HTTP replay, `-selection-probe wire` mirrors the value selector.
+`length` and `window` change only which tied candidates enter this second
+pool. `-probe-k 4` gives it a fixed cap. The optional `selection_probe`
+object reports field indices and the request forest result before any
+confirmation or review. Only the main verdict counts toward detection.
+Use `-structure all -inner-languages all -structure-evidence -xml-attributes`
+to record XML attribute positions. A localized child of a retained
+field does not count as an independently selected field.
+
 Use `adjudicate.py sample` for stratified, private review of development
 data. Give independent reviewers only the packet. It contains original
 bytes in base64, omits predictions and labels, and must stay inside the
@@ -893,6 +929,30 @@ authorized environment. `adjudicate.py merge` combines two complete
 ballots into a new `--labels` sidecar for `score.py`. Disagreements remain
 ambiguous. Preserve the original scores and report the reviewed subset
 separately. The command's `--help` describes ballot fields and evidence.
+
+For a shadow deployment, reproduce each symptom with an authorized, scrubbed
+or synthetic development fixture. Keep the original label and independent
+review separate from the engine's observation. For example, pass
+`metadata={"observed": {"decision": "review", "incomplete": True, "issues": 4}}`
+to `corpus.Writer.add` when the observed request was sent to review with a
+body length mismatch. Use an independent private corpus per input mode and
+configuration. Keep credentials, personal data and raw production traffic
+out of fixtures. Run only trusted local binaries.
+
+```sh
+python3 "$bench/feedback.py" pin --corpus "$work/cases" --baseline "$work/release" \
+    --out "$work/lock.json"
+python3 "$bench/feedback.py" check --corpus "$work/cases" --baseline "$work/release" \
+    --candidate "$work/replay" --lock "$work/lock.json" --out "$work/changes.json"
+```
+
+Use `pin --settings FILE` for nondefault limits, for example
+`{"dim":64}` for Payload. The pin must reproduce every observation.
+Checking replays the release first and verifies the complete trace. Inspect
+the private JSON diff even when the exit status is zero. A nonzero status
+indicates a failed replay, changed inputs or flagged transitions such as
+lost attack alerts, new benign reviews and reduced coverage. Regression
+fixtures cannot estimate the frequency of these events in traffic.
 
 ### Extending, Clustering & Reproducing
 

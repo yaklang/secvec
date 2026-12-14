@@ -144,11 +144,57 @@ func TestReplayStructureIntervals(t *testing.T) {
 	t.Fatal("missing field")
 }
 
+func TestReplayXMLAttributeEvidence(t *testing.T) {
+	if _, err := parse([]string{"-structure", "all", "-xml-attributes"}, io.Discard); err == nil {
+		t.Fatal("accepted missing inner-language mode")
+	}
+	const data = "SELECT total FROM costs"
+	const doc = "POST / HTTP/1.1\r\nContent-Type: text/xml\r\n\r\n<r private_label='kept' expr=\"" + data + "\"/>"
+	for _, show := range []bool{false, true} {
+		args := []string{"-structure", "container", "-inner-languages", "all", "-xml-attributes", "-source-map", "-all-fields"}
+		if show {
+			args = append(args, "-structure-evidence")
+		}
+		o, err := parse(args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err = run(o, bytes.NewReader(framed(1, 0, doc)), &buf); err != nil || bytes.Contains(buf.Bytes(), []byte(data)) || bytes.Contains(buf.Bytes(), []byte("private_label")) {
+			t.Fatal("leaked attribute content or name", err)
+		}
+		var row httpRow
+		if err = json.Unmarshal(buf.Bytes(), &row); err != nil || row.Candidates == nil || len(*row.Candidates) != 1 {
+			t.Fatal("missing candidates", err)
+		}
+		v := (*row.Candidates)[0]
+		if v.Span == nil || v.Syntax == nil || v.Syntax.Inner == nil || v.Syntax.Inner.AttributeCount != 2 {
+			t.Fatal("missing XML structure")
+		}
+		x := v.Syntax.Inner
+		if !show {
+			if len(x.Attributes) != 0 || len(x.Anchors) != 0 {
+				t.Fatal("unexpected ranges")
+			}
+			continue
+		}
+		if len(x.Attributes) != 2 || len(x.Anchors) != 1 || x.Anchors[0].Kind != uint8(ragel.InnerXMLAttribute) {
+			t.Fatal("missing attribute association")
+		}
+		a := x.Attributes[1]
+		p := doc[v.Span[0]:v.Span[1]]
+		if p[a.Tag] != '<' || p[a.Name[0]:a.Name[1]] != "expr" || p[a.Value[0]:a.Value[1]] != data || a.Depth != 1 ||
+			x.Anchors[0].Raw == nil || *x.Anchors[0].Raw != a.Value {
+			t.Fatal("wrong name or value offsets")
+		}
+	}
+}
+
 func TestReplayStructureEvidence(t *testing.T) {
 	if _, err := parse([]string{"-structure-evidence"}, io.Discard); err == nil {
 		t.Fatal("missing structure observer")
 	}
-	const q = "select%20label%20from%20private_catalog"
+	const q = "select%20avg%28label%29%20from%20private_catalog%20where%20region%3D2%20and%20id%3D%3F"
 	for _, mode := range []string{"http", "payload"} {
 		args := []string{"-mode", mode, "-structure", "all", "-structure-evidence"}
 		raw := q
@@ -187,6 +233,30 @@ func TestReplayStructureEvidence(t *testing.T) {
 		}
 		if ev == nil || len(ev.Anchors) == 0 || len(ev.Anchors) > 4*ragel.MaxSyntaxEvidence {
 			t.Fatal(mode, "missing or excessive evidence")
+		}
+		if ev.Flow == nil || ev.Flow.Schema != secvec.SQLFlowVersion || len(ev.Flow.Tracks) == 0 || len(ev.Flow.Tracks) > 4 {
+			t.Fatal(mode, "missing SQL observation")
+		}
+		report := false
+		for _, q := range ev.Flow.Tracks {
+			if q.Track != secvec.StructureRaw && q.SourcedComputations == 1 && q.ColumnArguments == 1 && q.Calls == 1 {
+				report = true
+			}
+		}
+		if !report {
+			t.Fatal(mode, "missing computed column", ev.Flow.Tracks)
+		}
+		if ev.Comparisons == nil || ev.Comparisons.Schema != secvec.SQLComparisonVersion || len(ev.Comparisons.Tracks) > 4 {
+			t.Fatal(mode, "missing operand pairs")
+		}
+		pairs := false
+		for _, c := range ev.Comparisons.Tracks {
+			if c.Track != secvec.StructureRaw && c.ColumnValues == 1 && c.ColumnParameters == 1 && c.Scoped == 2 && c.Linked == 1 {
+				pairs = true
+			}
+		}
+		if !pairs {
+			t.Fatal(mode, "missing linked comparisons", ev.Comparisons.Tracks)
 		}
 		hit := false
 		for _, a := range ev.Anchors {
@@ -304,6 +374,51 @@ func TestReplayErrorsAndPayload(t *testing.T) {
 	}
 }
 
+func TestReplaySelectionProbe(t *testing.T) {
+	for _, args := range [][]string{{"-probe-k", "3"}, {"-selection-probe", "bad"}, {"-selection-probe", "window", "-probe-k", "-1"},
+		{"-selection-probe", "wire", "-probe-k", "257"}, {"-selection-probe", "length", "-max-k", "0"}, {"-mode", "payload", "-selection-probe", "wire"}} {
+		if _, err := parse(args, io.Discard); err == nil {
+			t.Fatal("invalid options accepted", args)
+		}
+	}
+	raw := "GET /?first=private_value&next=example&another=hello HTTP/1.1\r\n\r\n"
+	data := append(framed(11, 0, raw), framed(12, 0, "")...)
+	data = append(data, framed(13, 0, "GET / HTTP/1.1\r\n\r\n")...)
+	for _, order := range []string{"wire", "length", "window"} {
+		o, err := parse([]string{"-selection-probe", order, "-probe-k", "1"}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := run(o, bytes.NewReader(data), &buf); err != nil || bytes.Contains(buf.Bytes(), []byte("private_value")) {
+			t.Fatal(err)
+		}
+		dec := json.NewDecoder(&buf)
+		for i := 0; i < 3; i++ {
+			var row httpRow
+			if err := dec.Decode(&row); err != nil {
+				t.Fatal(err)
+			}
+			p := row.Probe
+			if i == 1 {
+				if p != nil || !row.Incomplete {
+					t.Fatal("stale probe on missing input")
+				}
+				continue
+			}
+			if p == nil || p.Order != order || p.Min != 1 || p.Max != 1 || p.Expand != 0 || p.Values == nil || p.Score < 0 || p.Score > 1 {
+				t.Fatalf("missing probe %+v", p)
+			}
+			if i == 0 && (len(p.Values) != 1 || !p.Capped || p.Discarded != 2 || row.Incomplete || row.K < 2) {
+				t.Fatalf("incorrect independent budget %+v", p)
+			}
+			if i == 2 && (len(p.Values) != 0 || p.Capped || p.Discarded != 0) {
+				t.Fatal("stale values")
+			}
+		}
+	}
+}
+
 func TestMissingRequestKeepsRow(t *testing.T) {
 	o, e := parse([]string{"-all-fields", "-input-sha256"}, io.Discard)
 	if e != nil {
@@ -328,6 +443,53 @@ func TestMissingRequestKeepsRow(t *testing.T) {
 		missing.Fields != 0 || missing.K != 0 || missing.Candidates == nil || len(*missing.Candidates) != 0 || len(missing.InputSHA256) != 64 {
 		t.Fatal(first, missing, last)
 	}
+}
+
+func TestReplayFraming(t *testing.T) {
+	for _, flag := range []string{"-wire-framing", "-unfold-headers", "-json-containers", "-base64-json", "-json-single-quotes", "-json-bare-keys"} {
+		if _, err := parse([]string{"-mode", "payload", flag}, io.Discard); err == nil {
+			t.Fatal("payload accepted HTTP framing")
+		}
+	}
+	o, err := parse([]string{"-wire-framing", "-unfold-headers", "-json-containers", "-base64-json", "-json-single-quotes", "-json-bare-keys", "-source-map", "-all-fields"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const text = "one\r\n\ttwo"
+	const h = "GET / HTTP/1.1\r\nX-Label: " + text + "\r\n\r\n"
+	var in, out bytes.Buffer
+	in.Write(framed(1, 0, h))
+	in.Write(framed(2, 0, "POST / HTTP/1.1\r\n\r\nextra"))
+	in.Write(framed(3, 0, "POST / HTTP/1.1\r\nContent-Length: 4\r\nContent-Type: application/json\r\n\r\n{}[]"))
+	in.Write(framed(4, 0, "POST / HTTP/1.1\r\nContent-Length: 8\r\nContent-Type: application/json\r\n\r\ne31bXXt9"))
+	in.Write(framed(5, 0, "POST / HTTP/1.1\r\nContent-Length: 9\r\nContent-Type: application/json\r\n\r\n{a:'abc'}"))
+	if err := run(o, &in, &out); err != nil {
+		t.Fatal(err)
+	}
+	dec := json.NewDecoder(&out)
+	var a, b httpRow
+	if dec.Decode(&a) != nil || dec.Decode(&b) != nil || !a.Protocol || !b.Protocol || a.Incomplete || !b.Incomplete || a.UnfoldedHeaders != 1 || a.UnfoldedBytes != len(text)+1 || b.UnfoldedHeaders != 0 || a.Candidates == nil {
+		t.Fatal("unexpected framing result")
+	}
+	var c httpRow
+	if dec.Decode(&c) != nil || !c.Protocol || c.Incomplete || c.JSONRecordBreaks != 1 || c.UnfoldedHeaders != 0 {
+		t.Fatal("record stream not reported")
+	}
+	var d httpRow
+	if dec.Decode(&d) != nil || !d.Protocol || d.Incomplete || d.JSONRecordBreaks != 2 || d.Base64JSONBytes != 8 ||
+		d.Source == nil || d.Source.Base64JSONBytes != 8 || d.Source.EntityBytes != 6 {
+		t.Fatal("missing envelope coordinates")
+	}
+	var e httpRow
+	if dec.Decode(&e) != nil || !e.Protocol || e.Incomplete || e.JSONSingleQuoted != 1 || e.JSONBareKeys != 1 || e.Base64JSONBytes != 0 {
+		t.Fatal("missing JSON dialect observation")
+	}
+	for _, f := range *a.Candidates {
+		if f.Unfolded && f.Span != nil && h[f.Span[0]:f.Span[1]] == text {
+			return
+		}
+	}
+	t.Fatal("no source for unfolded value")
 }
 
 func TestProtocolSignalIsIndependentOfCoverage(t *testing.T) {

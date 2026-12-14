@@ -69,6 +69,7 @@ type TrackStructure struct {
 	Languages, Alternatives ragel.SyntaxLanguage
 	Depth                   uint8
 	Present                 bool
+	SQL                     SQLTrack
 	// If the observation contains a complete request-shaped prefix,
 	// retain the head and body claims in this track's coordinates.
 	Request ragel.RequestHint
@@ -215,6 +216,7 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 			Bytes: t.Bytes, Processed: t.Processed, Tokens: t.Tokens, Status: t.Status,
 			Languages: t.Languages, Alternatives: t.Alternatives, Depth: t.Depth, Present: true,
 			Request: t.Request, Events: t.Events, Retained: t.Retained,
+			SQL: SQLTrack{Flow: t.SQL.Flow, Pairs: t.SQL.Pairs, Calls: t.SQL.Calls, Arguments: t.SQL.Arguments, Status: t.SQL.Status},
 		}
 		for j, event := range t.Evidence[:t.Retained] {
 			a := &dst.Evidence[j]

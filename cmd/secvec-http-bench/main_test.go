@@ -39,6 +39,32 @@ func TestReportUnits(t *testing.T) {
 	}
 }
 
+func TestReportFraming(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "POST / HTTP/1.1\r\nX-Label: one\r\n\ttwo\r\nContent-Length: 8\r\nContent-Type: application/json\r\n\r\ne31bXXt9"
+	buf := binary.BigEndian.AppendUint32(nil, 1)
+	buf = binary.BigEndian.AppendUint32(append(buf, 0), uint32(len(raw)))
+	buf = append(buf, raw...)
+	var out bytes.Buffer
+	o := options{framing: secvec.HTTPFramingOptions{WireMessage: true, UnfoldHeaders: true, JSONContainers: true, Base64JSON: true, JSONSingleQuotes: true, JSONBareKeys: true}}
+	if err := benchmark(bytes.NewReader(buf), &out, cfg, "framed", 1024, 1024, 1, "", o); err != nil {
+		t.Fatal(err)
+	}
+	var r report
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil || !r.Settings.WireMessage || !r.Settings.UnfoldHeaders || r.ProtocolAnomalies != 1 || r.Incomplete != 0 || r.UnfoldedHeaders != 1 || r.UnfoldedBytes != 10 {
+		t.Fatal("framing not reported", err)
+	}
+	if !r.Settings.JSONContainers || r.JSONRecordBreaks != 2 || !r.Settings.Base64JSON || r.Base64JSONBytes != 8 {
+		t.Fatal("missing record stream")
+	}
+	if !r.Settings.JSONSingleQuotes || !r.Settings.JSONBareKeys || r.JSONSingleQuoted != 0 || r.JSONBareKeys != 0 {
+		t.Fatal("JSON configuration confused with observed syntax")
+	}
+}
+
 func TestReportRecordReserve(t *testing.T) {
 	cfg, err := secvec.DefaultHTTPScreenConfig()
 	if err != nil {

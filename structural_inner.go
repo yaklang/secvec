@@ -22,6 +22,7 @@ func InnerFeatureNames() [32]string {
 // identical bytes. Summing these would double-count the same example.
 type InnerTrack struct {
 	Languages, Alternatives                ragel.SyntaxLanguage
+	Carriers                               uint8
 	Status                                 ragel.SyntaxStatus
 	Regions, Matched, Partial, Unsupported uint16
 	Present                                bool
@@ -46,6 +47,10 @@ type InnerProjection struct {
 	Primary  StructureTrack
 	Retained uint8
 	Evidence [ragel.MaxInnerEvidence]InnerEvidence
+	// RawXMLAttributes keeps local name/value ranges even for ordinary
+	// scalar attributes. These always use the raw field coordinates,
+	// independently of Primary. Enable via SyntaxOptions.XMLAttributes.
+	RawXMLAttributes ragel.XMLAttributeSet
 }
 
 // Limited reports any loss of child coverage caused by the syntax
@@ -95,6 +100,7 @@ func (p *StructureProjection) projectInner(sc *ragel.Scratch, field *ragel.Field
 		StructureNormalized: sc.InnerSyntax(ragel.TrackDecoded), StructureBase64: sc.InnerSyntax(ragel.TrackBase64),
 	}
 	out := &p.Inner
+	out.RawXMLAttributes = raw.Attributes
 	if b := views[StructureBase64]; b != nil && p.Base64Boundary != 0 {
 		folded := *b
 		if p.foldInner(&folded) {
@@ -110,7 +116,7 @@ func (p *StructureProjection) projectInner(sc *ragel.Scratch, field *ragel.Field
 			continue
 		}
 		out.Tracks[i] = InnerTrack{
-			Languages: t.Languages, Alternatives: t.Alternatives, Status: t.Status, Present: true,
+			Languages: t.Languages, Alternatives: t.Alternatives, Status: t.Status, Present: true, Carriers: t.Carriers,
 			Regions: t.Regions, Matched: t.Matched, Partial: t.Partial, Unsupported: t.Unsupported,
 		}
 		stage := StructureTrack(i)

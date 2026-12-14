@@ -40,7 +40,7 @@ func indexBinding(b []byte) bool {
 func (s *payloadStream) structuredLiteral(label string) bool {
 	sc, f := s.ws.sc, &s.engine.flags
 	l := sc.RawLayout()
-	if l == nil || l.Count < 2 || s.pre.peak != 0 || s.pre.active != 0 || !(indexLiteral(s.raw) || indexBinding(s.raw)) {
+	if s.pre.peak != 0 || s.pre.active != 0 || !(indexLiteral(s.raw) || indexBinding(s.raw)) {
 		return false
 	}
 	st := &sc.Stats
@@ -55,6 +55,14 @@ func (s *payloadStream) structuredLiteral(label string) bool {
 		return false
 	}
 
+	if label == ClassCMDi && s.bytes[n-1] == ';' && st.Freq[';'] == 1 &&
+		sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} &&
+		(argumentLayout{s.bytes, sc.TrackRuns(ragel.TrackRaw)}).closedDataCall() {
+		return true
+	}
+	if l == nil || l.Count < 2 {
+		return false
+	}
 	t := literalLayout{s.bytes, l}
 	h := &st.Freq
 	if (label == ClassCMDi || label == ClassCRLF) && t.raw[0] == '$' &&

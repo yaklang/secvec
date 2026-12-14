@@ -45,7 +45,7 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 		if screen != nil {
 			// Optional whitespace may precede an extension delimiter.
 			badSize := len(hex) != len(size) && (!hasExt || size[0] == ' ' || size[0] == '\t')
-			badExt := hasExt && (len(ext) == 0 || bytes.IndexAny(ext, "\r\x00") >= 0)
+			badExt := hasExt && !validChunkExtensions(ext)
 			if badSize || badExt {
 				screen.stats.mark(HTTPChunkFraming)
 			}
@@ -141,20 +141,89 @@ func httpEqualFold(b []byte, token string) bool {
 }
 
 func httpFieldName(key []byte) bool {
-	if len(key) == 0 {
-		return false
-	}
-	for _, b := range key {
+	return len(key) != 0 && httpTokenLength(key) == len(key)
+}
+
+func httpTokenLength(key []byte) int {
+	for i, b := range key {
 		if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '_' {
 			continue
 		}
 		switch b {
 		case '!', '#', '$', '%', '&', '\'', '*', '+', '.', '^', 0x60, '|', '~':
 		default:
-			return false
+			return i
 		}
 	}
-	return true
+	return len(key)
+}
+
+// validChunkExtensions starts after the first semicolon. RFC 9112
+// section 7.1.1 permits token or quoted values. A quoted semicolon
+// belongs to the value. Never expand or retain the value.
+func validChunkExtensions(ext []byte) bool {
+	for {
+		ext = skipHTTPWhitespace(ext)
+		n := httpTokenLength(ext)
+		if n == 0 {
+			return false
+		}
+		ext = ext[n:]
+		if len(ext) == 0 {
+			return true
+		}
+		ext = skipHTTPWhitespace(ext)
+		if len(ext) != 0 && ext[0] == '=' {
+			ext = skipHTTPWhitespace(ext[1:])
+			if len(ext) == 0 {
+				return false
+			}
+			if ext[0] == '"' {
+				n = httpQuotedLength(ext)
+			} else {
+				n = httpTokenLength(ext)
+			}
+			if n == 0 {
+				return false
+			}
+			ext = ext[n:]
+			if len(ext) == 0 {
+				return true
+			}
+			ext = skipHTTPWhitespace(ext)
+		}
+		if len(ext) == 0 || ext[0] != ';' {
+			return false
+		}
+		ext = ext[1:]
+	}
+}
+
+func skipHTTPWhitespace(s []byte) []byte {
+	for len(s) > 0 && (s[0] == ' ' || s[0] == '\t') {
+		s = s[1:]
+	}
+	return s
+}
+
+// The opening quote is known. Both quoted-pair and plain text allow
+// horizontal tabs and obs-text (RFC 9110 section 5.6.4).
+func httpQuotedLength(b []byte) int {
+	for i := 1; i < len(b); i++ {
+		switch b[i] {
+		case '"':
+			return i + 1
+		case '\\':
+			i++
+			if i == len(b) {
+				return 0
+			}
+		}
+		if b[i] < 32 && b[i] != '\t' || b[i] == 127 {
+			return 0
+		}
+	}
+	return 0
 }
 
 // Decode status is independent of prefix availability. A partial member

@@ -45,6 +45,10 @@ const (
 	argBackup
 	argDatabase
 	argGrant
+	argInterpreter
+	argShellVar
+	argOutput
+	argSystemQuery
 )
 
 var argumentClasses = func() ragel.TokenClasses {
@@ -70,6 +74,11 @@ var argumentClasses = func() ragel.TokenClasses {
 		"update": argMutation, "insert": argMutation, "delete": argMutation, "drop": argMutation, "alter": argMutation,
 		"backup": argBackup, "restore": argBackup,
 		"grant": argGrant, "revoke": argGrant, "deny": argGrant,
+		"sh": argInterpreter, "bash": argInterpreter, "dash": argInterpreter, "ksh": argInterpreter, "zsh": argInterpreter,
+		"shell": argShellVar, "echo": argOutput, "printf": argOutput,
+		// Ambiguous identifiers, meaningful only under an interpreter
+		// or beyond a separately terminated function body.
+		"id": argSystemQuery, "groups": argSystemQuery, "hostname": argSystemQuery,
 	})
 	if err != nil {
 		panic(err)
@@ -109,7 +118,17 @@ func (a *argumentState) ends(x, y, z byte) bool {
 }
 
 func reduceArgument(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
-	(*argumentState)(reg).accept(t, argumentClass(t))
+	(*argumentState)(reg).reduce(t, argumentClass(t))
+}
+
+func (a *argumentState) reduce(t ragel.SyntaxToken, c byte) {
+	if c == argDrive && a.tail(0) == '-' && t.EqualFold("c") && a[argCount] < 16 {
+		a[argFacts] |= 1 << (argumentOptionShift + a[argCount])
+	}
+	if byte(a[argHead]) == '(' {
+		a.commandBoundary(c, uint64(t.Start()) > a[argEnd])
+	}
+	a.accept(t, c)
 }
 
 func argumentClass(t ragel.SyntaxToken) byte {
@@ -249,6 +268,10 @@ func (a *argumentState) command() bool {
 		return true
 	}
 	switch first {
+	case '(':
+		return a.postFunctionCommand()
+	case argInterpreter:
+		return a.commandString(1)
 	case ';', '|', '&':
 		i := 1
 		if first != ';' && a.at(1) == first && !a.gap(1) {
@@ -261,6 +284,12 @@ func (a *argumentState) command() bool {
 			return true
 		}
 	case '$':
+		if a.at(1) == argShellVar && !a.gap(1) {
+			return a.commandString(2)
+		}
+		if a.at(1) == '{' && a.at(2) == argShellVar && a.at(3) == '}' && a[argGaps]&14 == 0 {
+			return a.commandString(4)
+		}
 		return n == 4 && a.at(1) == '(' && !a.gap(1) && (a.at(2) == argStatus || a.at(2) == argList) && a.at(3) == ')' ||
 			n == 6 && a.at(1) == '(' && !a.gap(1) && a.at(2) == 96 && (a.at(3) == argStatus || a.at(3) == argList) && a.at(4) == 96 && a.at(5) == ')'
 	case 96:
@@ -394,8 +423,11 @@ func (a *argumentState) serverScript() bool {
 		return false
 	}
 	n := int(a[argCount])
-	if a.tail(0) != '>' || a.tail(1) != '?' || n > 16 || a.gap(n-1) {
+	if a.tail(0) != '>' || a.tail(1) != '?' || a.gap(n-1) {
 		return false
+	}
+	if n > 16 {
+		return a.serverImport(n)
 	}
 	if a.at(2) == '=' {
 		if a.at(3) != '$' || !argumentName(a.at(4)) || a.gap(4) || a.at(5) != '[' || a.tail(2) != ']' {

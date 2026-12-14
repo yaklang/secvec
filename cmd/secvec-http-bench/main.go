@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/cmd/internal/benchflag"
 	"github.com/yaklang/secvec/internal/offline"
 )
 
@@ -161,6 +162,12 @@ type settings struct {
 	StandardBytes    int                      `json:"standard_bytes"`
 	RecordReserve    bool                     `json:"record_reserve,omitempty"`
 	ContentDecoded   bool                     `json:"content_decoded"`
+	WireMessage      bool                     `json:"wire_framing,omitempty"`
+	UnfoldHeaders    bool                     `json:"unfold_headers,omitempty"`
+	JSONContainers   bool                     `json:"json_containers,omitempty"`
+	Base64JSON       bool                     `json:"base64_json,omitempty"`
+	JSONSingleQuotes bool                     `json:"json_single_quotes,omitempty"`
+	JSONBareKeys     bool                     `json:"json_bare_keys,omitempty"`
 	MinK             int                      `json:"min_k"`
 	MaxK             int                      `json:"max_k"`
 	AgentEntries     int                      `json:"user_agent_cache_entries"`
@@ -210,27 +217,34 @@ type report struct {
 	CompleteQPS          float64                    `json:"complete_requests_per_second"`
 	PayloadMbit          float64                    `json:"payload_Mbit_per_second"`
 
-	Requests      int                `json:"requests"`
-	InputBytes    int64              `json:"input_bytes"`
-	CompleteBytes int64              `json:"complete_input_bytes"`
-	PayloadBytes  int64              `json:"payload_bytes"`
-	MediaBytes    int64              `json:"media_bytes"`
-	ProtocolBytes int64              `json:"protocol_bytes"`
-	Incomplete    int                `json:"incomplete"`
-	OmittedFields int64              `json:"omitted_fields"`
-	ScoredReviews int                `json:"scored_reviews"`
-	Seconds       float64            `json:"seconds"`
-	QPS           float64            `json:"requests_per_second"`
-	InputMBs      float64            `json:"input_MB_per_second"`
-	InputMbit     float64            `json:"input_Mbit_per_second"`
-	CompleteMbit  float64            `json:"complete_input_Mbit_per_second"`
-	P50           int64              `json:"p50_ns"`
-	P95           int64              `json:"p95_ns"`
-	P99           int64              `json:"p99_ns"`
-	P999          int64              `json:"p999_ns"`
-	Allocs        float64            `json:"go_allocs_per_request"`
-	GoBytes       float64            `json:"go_bytes_per_request"`
-	Verdicts      map[string]*counts `json:"by_label"`
+	Requests          int                `json:"requests"`
+	InputBytes        int64              `json:"input_bytes"`
+	CompleteBytes     int64              `json:"complete_input_bytes"`
+	PayloadBytes      int64              `json:"payload_bytes"`
+	MediaBytes        int64              `json:"media_bytes"`
+	ProtocolBytes     int64              `json:"protocol_bytes"`
+	UnfoldedHeaders   int64              `json:"unfolded_headers,omitempty"`
+	JSONRecordBreaks  int64              `json:"json_record_breaks,omitempty"`
+	Base64JSONBytes   int64              `json:"base64_json_bytes,omitempty"`
+	JSONSingleQuoted  int64              `json:"json_single_quoted,omitempty"`
+	JSONBareKeys      int64              `json:"json_bare_keys,omitempty"`
+	ProtocolAnomalies int                `json:"protocol_anomalies,omitempty"`
+	UnfoldedBytes     int64              `json:"unfolded_bytes,omitempty"`
+	Incomplete        int                `json:"incomplete"`
+	OmittedFields     int64              `json:"omitted_fields"`
+	ScoredReviews     int                `json:"scored_reviews"`
+	Seconds           float64            `json:"seconds"`
+	QPS               float64            `json:"requests_per_second"`
+	InputMBs          float64            `json:"input_MB_per_second"`
+	InputMbit         float64            `json:"input_Mbit_per_second"`
+	CompleteMbit      float64            `json:"complete_input_Mbit_per_second"`
+	P50               int64              `json:"p50_ns"`
+	P95               int64              `json:"p95_ns"`
+	P99               int64              `json:"p99_ns"`
+	P999              int64              `json:"p999_ns"`
+	Allocs            float64            `json:"go_allocs_per_request"`
+	GoBytes           float64            `json:"go_bytes_per_request"`
+	Verdicts          map[string]*counts `json:"by_label"`
 }
 
 // Rates include the whole measured interval, even when coverage is incomplete.
@@ -272,6 +286,7 @@ type options struct {
 	agentEntries   int
 	headerEntries  int
 	budget         secvec.HTTPByteBudget
+	framing        secvec.HTTPFramingOptions
 	content        string
 	structure      string
 	limits         offline.StructureLimits
@@ -367,6 +382,7 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 			return err
 		}
 	}
+	w.SetFramingOptions(o.framing)
 	if err := w.SetByteBudget(o.budget); err != nil {
 		return err
 	}
@@ -419,6 +435,9 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				Format: o.format, Workers: 1, Runs: runs, ExpandAt: cfg.Selection.ExpandAt,
 				MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes,
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
+				WireMessage: o.framing.WireMessage, UnfoldHeaders: o.framing.UnfoldHeaders,
+				JSONContainers: o.framing.JSONContainers, Base64JSON: o.framing.Base64JSON,
+				JSONSingleQuotes: o.framing.JSONSingleQuotes, JSONBareKeys: o.framing.JSONBareKeys,
 				MinK: cfg.Selection.MinK, MaxK: cfg.Selection.MaxK, AgentEntries: o.agentEntries, HeaderEntries: o.headerEntries,
 				Content: o.content, Scores: o.scores, NormalizedScores: o.normalized,
 				StandardBytes: o.budget.StandardBytes, RecordReserve: o.budget.RecordReserve,
@@ -490,6 +509,15 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 			r.InputBytes += n
 			r.PayloadBytes += int64(result.Regions.Stats.PayloadBytes)
 			r.ProtocolBytes += int64(result.Regions.Stats.ProtocolBytes)
+			r.UnfoldedHeaders += int64(result.Regions.Stats.UnfoldedHeaders)
+			r.JSONRecordBreaks += int64(result.Regions.Stats.JSONRecordBreaks)
+			r.Base64JSONBytes += int64(result.Regions.Stats.Base64JSONBytes)
+			r.JSONSingleQuoted += int64(result.Regions.Stats.JSONSingleQuoted)
+			r.JSONBareKeys += int64(result.Regions.Stats.JSONBareKeys)
+			r.UnfoldedBytes += int64(result.Regions.Stats.UnfoldedBytes)
+			if result.Regions.Stats.ProtocolAnomaly() {
+				r.ProtocolAnomalies++
+			}
 			r.MediaBytes += int64(result.Regions.Stats.MediaBytes)
 			if result.Incomplete {
 				r.Incomplete++
@@ -608,6 +636,8 @@ func main() {
 	agents := flag.Int("user-agent-cache", 0, "worker-local neutral User-Agent entries (0 disables, max 4096)")
 	headers := flag.Int("header-cache", 0, "worker-local neutral browser metadata entries, including User-Agent (0 disables, max 4096)")
 	var budget secvec.HTTPByteBudget
+	var framing secvec.HTTPFramingOptions
+	benchflag.BindFraming(flag.CommandLine, &framing)
 	flag.IntVar(&budget.StandardBytes, "standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
 	flag.BoolVar(&budget.RecordReserve, "record-reserve", false, "share the reserve across JSON and form fields, keeping -standard-bytes per field")
 	content := flag.String("content-mode", "off", "collect content profiles: off, compact, detailed")
@@ -635,7 +665,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, structure: *structure, limits: limits, scores: *scores, normalized: *normalized, budget: budget, cpuProfile: *profile})
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, structure: *structure, limits: limits, scores: *scores, normalized: *normalized, budget: budget, framing: framing, cpuProfile: *profile})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

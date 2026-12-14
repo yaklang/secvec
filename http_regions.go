@@ -81,6 +81,7 @@ type HTTPRegionWorkspace struct {
 	sampling                      edgeSampling
 	headers                       *headerProjectionCache
 	byteBudget                    HTTPByteBudget
+	framing                       HTTPFramingOptions
 	identifiers                   identifierSelection
 	frame                         httpFlowScratch
 	context                       httpContextState
@@ -89,6 +90,7 @@ type HTTPRegionWorkspace struct {
 	trace                         []HTTPFieldTrace
 	wireTrace                     *httpWireTrace
 	structure                     *httpStructures
+	probe                         *httpSelectionProbe
 	proofPlan                     func(int) (ragel.SyntaxOptions, ragel.TokenReducer)
 	collectGlobal, collectWindows bool
 	legacyJSONStrings             bool
@@ -121,6 +123,13 @@ type HTTPRegionWorkspace struct {
 // first quote. Standalone embedding APIs never depend on this setting.
 func (w *HTTPRegionWorkspace) SetLegacyJSONStrings(legacy bool) {
 	w.legacyJSONStrings = legacy
+}
+
+// SetFramingOptions selects the HTTP/1 input contract for screening
+// on this worker. Set it consistently during profiling and detection.
+// It does not change the legacy embedding or standalone payload APIs.
+func (w *HTTPRegionWorkspace) SetFramingOptions(o HTTPFramingOptions) {
+	w.framing = o
 }
 
 // HTTPByteBudget partitions the configured screening limits. It never
@@ -197,6 +206,11 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if err := w.top.Reset(cfg.Selection); err != nil {
 		return HTTPRegionReport{}, err
 	}
+	if global && w.probe != nil {
+		if err := w.probe.begin(windows); err != nil {
+			return HTTPRegionReport{}, err
+		}
+	}
 	if w.scanner == nil {
 		w.engine = getRulesEngine()
 		scanner, err := w.engine.prog.NewRegionScanner()
@@ -233,7 +247,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
 	w.budget = httpRegionBudget{
-		screen: w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
+		framing: w.framing,
+		screen:  w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
 	}
 	if w.context.screen && w.context.profile != nil && len(w.context.profile.published) > 0 {
@@ -338,6 +353,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	if global {
 		w.global.finish(w, values, count)
+		if w.probe != nil {
+			w.probe.finish(w, &route, count)
+		}
 	}
 	return HTTPRegionReport{
 		Fields: w.out, Stats: b.stats, Refocused: w.refocused,
@@ -651,6 +669,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		if w.context.securityReport.active {
 			w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
 		}
+	}
+	if w.probe != nil && w.collectGlobal {
+		w.probe.offer(index, score, risk, len(f.value), &w.views.fields[index], v, window)
 	}
 	slot, ok := w.top.Offer(index, score)
 	if ok {

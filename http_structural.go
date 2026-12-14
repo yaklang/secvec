@@ -214,6 +214,8 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 		return required, reduce
 	}
 	o := cfg.Track
+	// A prefix hint alone cannot establish the XML attribute dialect.
+	o.XMLAttributes = o.XMLAttributes && xml
 	if cfg.Mode == HTTPStructureAdaptive || cfg.Mode == HTTPStructureContainer {
 		var hint ragel.SyntaxLanguage
 		switch {

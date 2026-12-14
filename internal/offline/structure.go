@@ -17,6 +17,7 @@ type StructureLimits struct {
 	Depth          int                  `json:"max_depth"`
 	InnerLanguages ragel.SyntaxLanguage `json:"inner_languages,omitempty"`
 	CookiePercent  bool                 `json:"cookie_percent,omitempty"`
+	XMLAttributes  bool                 `json:"xml_attributes,omitempty"`
 }
 
 func (s *StructureLimits) Bind(f *flag.FlagSet) {
@@ -25,10 +26,11 @@ func (s *StructureLimits) Bind(f *flag.FlagSet) {
 	f.IntVar(&s.Depth, "structure-depth", 0, "optional syntax nesting budget per track")
 	BindInnerLanguages(f, &s.InnerLanguages)
 	f.BoolVar(&s.CookiePercent, "cookie-percent", false, "observe one optional percent decoding of HTTP cookie values (literal plus)")
+	f.BoolVar(&s.XMLAttributes, "xml-attributes", false, "observe quoted attributes inside explicit HTTP XML bodies with -inner-languages")
 }
 
 func (s StructureLimits) Track() ragel.SyntaxOptions {
-	return ragel.SyntaxOptions{Languages: ragel.SyntaxAll, InnerLanguages: s.InnerLanguages, IncludeBase64: true, MaxBytes: s.Bytes, MaxTokens: s.Tokens, MaxDepth: s.Depth}
+	return ragel.SyntaxOptions{Languages: ragel.SyntaxAll, InnerLanguages: s.InnerLanguages, XMLAttributes: s.XMLAttributes, IncludeBase64: true, MaxBytes: s.Bytes, MaxTokens: s.Tokens, MaxDepth: s.Depth}
 }
 
 func (s StructureLimits) Check(enabled bool) error {
@@ -37,6 +39,9 @@ func (s StructureLimits) Check(enabled bool) error {
 	}
 	if !enabled {
 		return errors.New("syntax limits require an active structure mode")
+	}
+	if s.XMLAttributes && s.InnerLanguages == 0 {
+		return errors.New("XML attributes require inner language observation")
 	}
 	_, err := ragel.NewSyntaxState(s.Track(), nil)
 	return err

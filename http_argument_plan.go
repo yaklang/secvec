@@ -86,8 +86,12 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	case '|', ';', '&', 96:
 		return ragel.SyntaxTokens
+	case '(':
+		if len(b) >= 12 && (tail[0] == ')' || httpHasPrefixFold(tail, "%29")) {
+			return ragel.SyntaxTokens
+		}
 	case '$':
-		if tail[0] == '(' || tail[0] == '%' || len(b) >= 12 && isASCIIAlphaByte(tail[0]) {
+		if tail[0] == '(' || tail[0] == '%' || len(b) >= 12 && (isASCIIAlphaByte(tail[0]) || tail[0] == '{') {
 			return ragel.SyntaxTokens
 		}
 	case ' ', '\t', '\'':
@@ -120,6 +124,9 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		if argumentLead(b, "backup") {
 			return ragel.SyntaxSQL
 		}
+		if argumentLead(b, "bash") {
+			return ragel.SyntaxTokens
+		}
 	case 'i':
 		if argumentLead(b, "if") {
 			return ragel.SyntaxSQL
@@ -129,7 +136,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 			return ragel.SyntaxSQL
 		}
 	case 'd':
-		if argumentLead(b, "dir") {
+		if argumentLead(b, "dir") || argumentLead(b, "dash") {
 			return ragel.SyntaxTokens
 		}
 	case 'e':
@@ -138,6 +145,10 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	case 'l':
 		if argumentLead(b, "ls") {
+			return ragel.SyntaxTokens
+		}
+	case 'k', 'z':
+		if argumentLead(b, "ksh") || argumentLead(b, "zsh") {
 			return ragel.SyntaxTokens
 		}
 	case 'o':
@@ -152,7 +163,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		if argumentLead(b, "select") {
 			return ragel.SyntaxSQL
 		}
-		if argumentLead(b, "system") {
+		if argumentLead(b, "system") || argumentLead(b, "sh") {
 			return ragel.SyntaxTokens
 		}
 	case 'w':

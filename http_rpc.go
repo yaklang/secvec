@@ -112,7 +112,7 @@ func (pb *httpParamBatch) decodeRPCText(raw []byte, maxBytes int) (httpDecoded, 
 			continue
 		}
 		n = 0
-		m, err := strictRPCBase64.Decode(triple[:], q[:])
+		m, err := strictHTTPBase64.Decode(triple[:], q[:])
 		if err != nil {
 			return httpDecoded{out, HTTPRPCFraming}, raw[start:]
 		}
@@ -127,7 +127,7 @@ func (pb *httpParamBatch) decodeRPCText(raw []byte, maxBytes int) (httpDecoded, 
 	return httpDecoded{data: out}, nil
 }
 
-var strictRPCBase64 = base64.StdEncoding.Strict()
+var strictHTTPBase64 = base64.StdEncoding.Strict()
 
 func (pb *httpParamBatch) rpcFragment(b []byte) {
 	pb.stats.mark(HTTPRPCFraming)

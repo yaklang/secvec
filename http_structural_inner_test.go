@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"fmt"
 	"net/url"
 	"reflect"
 	"strings"
@@ -106,6 +107,73 @@ func TestHTTPStructureInnerXML(t *testing.T) {
 		}
 		if !seen {
 			t.Fatal("missing body")
+		}
+	}
+}
+
+func TestHTTPStructureXMLAttributeSources(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	const head = "POST / HTTP/1.1\r\nContent-Type: application/report+xml\r\n"
+	const query = "SELECT amount FROM sales WHERE cost&lt;12"
+	const body = `<report><row name="units" calc="` + query + `">` + query + `</row></report>`
+	const split = 45
+	chunks := fmt.Sprintf("%x\r\n%s\r\n%x\r\n%s\r\n0\r\n\r\n", split, body[:split], len(body)-split, body[split:])
+	zip := compressedFixture(t, []byte(body), true)
+	var mapping HTTPSourceMap
+	for _, tc := range []struct {
+		encoding, body string
+		ranges         int
+	}{
+		{"", body, 1},
+		{"Transfer-Encoding: chunked\r\n", chunks, 2},
+		{"Content-Encoding: deflate\r\n", string(zip), 0},
+	} {
+		raw := []byte(head + tc.encoding + "\r\n" + tc.body)
+		for _, enabled := range []bool{false, true, false} {
+			opts := HTTPStructureOptions{Mode: HTTPStructureContainer, Track: ragel.SyntaxOptions{InnerLanguages: ragel.SyntaxAll, XMLAttributes: enabled}}
+			if err := w.SetStructureOptions(opts); err != nil {
+				t.Fatal(err)
+			}
+			got, _ := sourceCheck(t, cfg, w, raw, &mapping)
+			if got.Incomplete || len(got.Regions.Fields) != 1 {
+				t.Fatal("body coverage", tc.encoding, got.Regions.CoverageIssues())
+			}
+			p, ok := w.RegionStructure(0)
+			attr := p.Inner.RawXMLAttributes
+			if !ok || p.LeafCount != 1 || body[p.LeafBody[0][0]:p.LeafBody[0][1]] != query {
+				t.Fatal("lost element text")
+			}
+			if !enabled {
+				if attr.Count != 0 || p.Inner.Retained != 1 {
+					t.Fatal("unexpected XML attribute")
+				}
+				continue
+			}
+			a := attr.Spans[1]
+			e := p.Inner.Evidence[0]
+			if attr.Count != 2 || a.Depth != 2 || body[a.NameFrom:a.NameTo] != "calc" || body[a.From:a.To] != query ||
+				p.Inner.Retained != 2 || e.Span.Kind != ragel.InnerXMLAttribute || e.Span.Languages&ragel.SyntaxSQL == 0 ||
+				e.RawFrom != a.From || e.RawTo != a.To || p.Inner.Tracks[StructureRaw].Carriers&(1<<ragel.InnerXMLAttribute) == 0 {
+				t.Fatalf("attribute or grammar mismatch %+v %+v", a, e)
+			}
+			i := got.Regions.Fields[0].Index
+			f := mapping.Fields[i]
+			if body[f.Entity.Start+int(a.From):f.Entity.Start+int(a.To)] != query {
+				t.Fatal("entity mismatch")
+			}
+			ranges, ok := mapping.WireRangesInto(i, HTTPFieldSpan{int(a.From), int(a.To)}, nil)
+			if len(ranges) != tc.ranges || ok != (tc.ranges != 0) {
+				t.Fatal("wire ranges", tc.encoding, ranges)
+			}
+			if ok {
+				var text strings.Builder
+				for _, r := range ranges {
+					text.Write(raw[r.Start:r.End])
+				}
+				if text.String() != query {
+					t.Fatal("wire mismatch")
+				}
+			}
 		}
 	}
 }

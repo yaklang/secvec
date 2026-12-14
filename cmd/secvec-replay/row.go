@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec"
 	"github.com/yaklang/secvec/internal/offline"
 )
@@ -56,10 +57,53 @@ type segmentSyntax struct {
 // track and the original HTTP request. Clients can compose the raw span
 // with a segment's start or the source map returned for a field.
 type syntaxOrigins struct {
-	Base64Boundary uint16    `json:"base64_boundary,omitempty"`
-	Base64Repeated bool      `json:"base64_repeated,omitempty"`
-	Events         [4]uint32 `json:"events"`
-	Anchors        []anchor  `json:"anchors"`
+	Base64Boundary uint16          `json:"base64_boundary,omitempty"`
+	Base64Repeated bool            `json:"base64_repeated,omitempty"`
+	Events         [4]uint32       `json:"events"`
+	Anchors        []anchor        `json:"anchors"`
+	Flow           *sqlFlow        `json:"sql_flow,omitempty"`
+	Comparisons    *sqlComparisons `json:"sql_comparisons,omitempty"`
+}
+
+type sqlComparisons struct {
+	Schema string                     `json:"schema"`
+	View   secvec.StructureTrack      `json:"view"`
+	Vector secvec.SQLComparisonVector `json:"vector"`
+	Tracks []sqlPairCounts            `json:"tracks"`
+}
+
+type sqlPairCounts struct {
+	Track            secvec.StructureTrack `json:"track"`
+	Status           uint16                `json:"status"`
+	ColumnValues     uint16                `json:"column_values"`
+	ColumnPairs      uint16                `json:"column_pairs"`
+	ColumnParameters uint16                `json:"column_parameters"`
+	ColumnCalls      uint16                `json:"column_calls"`
+	CallValues       uint16                `json:"call_values"`
+	LiteralPairs     uint16                `json:"literal_pairs"`
+	Scoped           uint16                `json:"scoped"`
+	Linked           uint16                `json:"linked"`
+}
+
+// SQL observations are per-track totals. No examples are synthesized
+// when a token interval has fallen outside the retained anchors.
+type sqlFlow struct {
+	Schema string                `json:"schema"`
+	View   secvec.StructureTrack `json:"view"`
+	Vector secvec.SQLFlowVector  `json:"vector"`
+	Tracks []sqlCalls            `json:"tracks"`
+}
+
+type sqlCalls struct {
+	Track               secvec.StructureTrack `json:"track"`
+	Status              uint16                `json:"status"`
+	Calls               uint16                `json:"calls"`
+	Arguments           uint16                `json:"arguments"`
+	ColumnArguments     uint16                `json:"column_arguments"`
+	ColumnCalls         uint16                `json:"column_calls"`
+	ProjectedCalls      uint16                `json:"projected_calls"`
+	Computations        uint16                `json:"computations"`
+	SourcedComputations uint16                `json:"sourced_computations"`
 }
 
 type anchor struct {
@@ -81,6 +125,27 @@ func origins(p *secvec.StructureProjection) *syntaxOrigins {
 	o.Anchors = make([]anchor, 0, n)
 	for i := range p.Tracks {
 		t := &p.Tracks[i]
+		if q := &t.SQL; q.Calls != 0 {
+			if o.Flow == nil {
+				o.Flow = &sqlFlow{Schema: secvec.SQLFlowVersion, View: p.FieldView(), Vector: p.SQLFlow()}
+			}
+			o.Flow.Tracks = append(o.Flow.Tracks, sqlCalls{
+				Track: secvec.StructureTrack(i), Status: uint16(q.Status), Calls: q.Calls, Arguments: q.Arguments,
+				ColumnArguments: q.Flow.ColumnArguments, ColumnCalls: q.Flow.ColumnCalls, ProjectedCalls: q.Flow.ProjectedCalls,
+				Computations: q.Flow.Computations, SourcedComputations: q.Flow.SourcedComputations,
+			})
+		}
+		if c := t.SQL.Pairs; c != (ragel.SQLComparisonFlow{}) {
+			if o.Comparisons == nil {
+				o.Comparisons = &sqlComparisons{Schema: secvec.SQLComparisonVersion, View: p.FieldView(), Vector: p.SQLComparisons()}
+			}
+			o.Comparisons.Tracks = append(o.Comparisons.Tracks, sqlPairCounts{
+				Track: secvec.StructureTrack(i), Status: uint16(t.SQL.Status),
+				ColumnValues: c.ColumnValues, ColumnPairs: c.ColumnPairs, ColumnParameters: c.ColumnParameters,
+				ColumnCalls: c.ColumnCalls, CallValues: c.CallValues, LiteralPairs: c.LiteralPairs,
+				Scoped: c.Scoped, Linked: c.Linked,
+			})
+		}
 		for _, a := range t.Evidence[:t.Retained] {
 			e := a.Event
 			v := anchor{Track: secvec.StructureTrack(i), Role: uint8(e.Role), Language: uint8(e.Language), Depth: e.Depth, Span: [2]uint32{e.From, e.To}}
@@ -154,6 +219,7 @@ type field struct {
 	Bytes            int                  `json:"bytes"`
 	Layers           uint8                `json:"layers"`
 	FormPlus         bool                 `json:"form_plus,omitempty"`
+	Unfolded         bool                 `json:"unfolded,omitempty"`
 	InferredPlus     bool                 `json:"inferred_plus,omitempty"`
 	NormalizedBytes  int                  `json:"normalized_bytes,omitempty"`
 	Container        string               `json:"container"`
@@ -164,13 +230,14 @@ type field struct {
 }
 
 type bodyMapping struct {
-	BodyStart      int  `json:"body_start"`
-	EntityBytes    int  `json:"entity_bytes"`
-	Dechunked      bool `json:"dechunked,omitempty"`
-	Inflated       bool `json:"inflated,omitempty"`
-	Transcoded     bool `json:"transcoded,omitempty"`
-	TrustedContent bool `json:"trusted_content,omitempty"`
-	Limited        bool `json:"chunk_map_limited,omitempty"`
+	BodyStart       int  `json:"body_start"`
+	EntityBytes     int  `json:"entity_bytes"`
+	Dechunked       bool `json:"dechunked,omitempty"`
+	Inflated        bool `json:"inflated,omitempty"`
+	Transcoded      bool `json:"transcoded,omitempty"`
+	Base64JSONBytes int  `json:"base64_json_bytes,omitempty"`
+	TrustedContent  bool `json:"trusted_content,omitempty"`
+	Limited         bool `json:"chunk_map_limited,omitempty"`
 	// Each tuple is (request offset, transfer-decoded offset, byte length).
 	Chunks [][3]int `json:"chunks,omitempty"`
 }
@@ -184,41 +251,50 @@ type evidence struct {
 }
 
 type httpRow struct {
+	Probe     *probeRow                  `json:"selection_probe,omitempty"`
 	Structure *secvec.HTTPStructureStats `json:"structure,omitempty"`
 	Inner     *secvec.HTTPInnerStats     `json:"inner,omitempty"`
 	Source    *bodyMapping               `json:"source_map,omitempty"`
 	record
-	Policy        secvec.HTTPContextFlags  `json:"policy_violation"`
-	Protocol      bool                     `json:"protocol_anomaly"`
-	Signals       secvec.HTTPContextFlags  `json:"signals"`
-	BaseAlert     bool                     `json:"base_alert"`
-	Fields        int                      `json:"fields"`
-	Omitted       int                      `json:"omitted"`
-	K             int                      `json:"k"`
-	RequestTrees  int                      `json:"request_trees"`
-	ValueTrees    int                      `json:"value_trees"`
-	Scored        int                      `json:"scored_values"`
-	ReviewTrees   int                      `json:"review_trees"`
-	ReviewFields  int                      `json:"review_fields"`
-	Outcome       secvec.HTTPReviewOutcome `json:"outcome"`
-	ReviewReasons secvec.HTTPReviewReason  `json:"review_reasons,omitempty"`
-	Resolution    secvec.HTTPResolution    `json:"resolution"`
-	Evidence      evidence                 `json:"evidence"`
-	Retained      []field                  `json:"retained"`
-	Candidates    *[]field                 `json:"candidates,omitempty"`
+	Policy           secvec.HTTPContextFlags  `json:"policy_violation"`
+	Protocol         bool                     `json:"protocol_anomaly"`
+	UnfoldedHeaders  int                      `json:"unfolded_headers,omitempty"`
+	JSONRecordBreaks int                      `json:"json_record_breaks,omitempty"`
+	JSONSingleQuoted int                      `json:"json_single_quoted,omitempty"`
+	JSONBareKeys     int                      `json:"json_bare_keys,omitempty"`
+	Base64JSONBytes  int                      `json:"base64_json_bytes,omitempty"`
+	UnfoldedBytes    int                      `json:"unfolded_bytes,omitempty"`
+	Signals          secvec.HTTPContextFlags  `json:"signals"`
+	BaseAlert        bool                     `json:"base_alert"`
+	Fields           int                      `json:"fields"`
+	Omitted          int                      `json:"omitted"`
+	K                int                      `json:"k"`
+	RequestTrees     int                      `json:"request_trees"`
+	ValueTrees       int                      `json:"value_trees"`
+	Scored           int                      `json:"scored_values"`
+	ReviewTrees      int                      `json:"review_trees"`
+	ReviewFields     int                      `json:"review_fields"`
+	Outcome          secvec.HTTPReviewOutcome `json:"outcome"`
+	ReviewReasons    secvec.HTTPReviewReason  `json:"review_reasons,omitempty"`
+	Resolution       secvec.HTTPResolution    `json:"resolution"`
+	Evidence         evidence                 `json:"evidence"`
+	Retained         []field                  `json:"retained"`
+	Candidates       *[]field                 `json:"candidates,omitempty"`
 }
 
 type httpStream struct {
-	observed  map[int]fieldSyntax
-	o         options
-	d         *secvec.HTTPDetector
-	profile   *secvec.HTTPProfile
-	w         secvec.HTTPRegionWorkspace
-	trace     []secvec.HTTPFieldTrace
-	spans     []secvec.HTTPFieldSpan
-	mapping   secvec.HTTPSourceMap
-	enc       *json.Encoder
-	kept, all []field
+	probeModel *secvec.HTTPMultiModel
+	probe      probeRow
+	observed   map[int]fieldSyntax
+	o          options
+	d          *secvec.HTTPDetector
+	profile    *secvec.HTTPProfile
+	w          secvec.HTTPRegionWorkspace
+	trace      []secvec.HTTPFieldTrace
+	spans      []secvec.HTTPFieldSpan
+	mapping    secvec.HTTPSourceMap
+	enc        *json.Encoder
+	kept, all  []field
 }
 
 // Leaf ranges are relative to the scanned field. A missing wire span
@@ -258,7 +334,7 @@ func (s *httpStream) field(i int) field {
 		Component: f.Component, Index: i, Location: f.Location, Occurrence: f.Occurrence,
 		Rank: f.Rank, RankScore: f.RankScore, Risk: f.Risk,
 		Bytes: f.Bytes, Layers: f.Layers, Container: f.Container,
-		FormPlus: f.FormPlus, InferredPlus: f.InferredPlus, NormalizedBytes: f.NormalizedBytes,
+		FormPlus: f.FormPlus, Unfolded: f.Unfolded, InferredPlus: f.InferredPlus, NormalizedBytes: f.NormalizedBytes,
 		Broken: f.Broken, Truncated: f.Truncated,
 	}
 	if s.o.names {
@@ -323,11 +399,15 @@ func (s *httpStream) row(f offline.Frame) error {
 		Evidence:      evidence{r.Attribution.Source, r.Attribution.Index, r.Attribution.Location, e.Kind, uint8(e.Track)},
 	}
 	issues := r.Regions.CoverageIssues()
+	if s.probeModel != nil {
+		out.Probe = &s.probe
+	}
 	if s.o.sourceMap {
 		m := &s.mapping
 		out.Source = &bodyMapping{
 			BodyStart: m.BodyStart, EntityBytes: m.EntityBytes, Dechunked: m.Dechunked,
 			Inflated: m.Inflated, Transcoded: m.Transcoded, TrustedContent: m.TrustedContent, Limited: m.ChunkMapLimited,
+			Base64JSONBytes: m.Base64JSONBytes,
 		}
 		for _, c := range m.Chunks {
 			out.Source.Chunks = append(out.Source.Chunks, [3]int{c.WireStart, c.TransferStart, c.Bytes})
@@ -342,12 +422,11 @@ func (s *httpStream) row(f offline.Frame) error {
 		}
 	}
 	out.Issues = uint32(issues)
-	// Describe the observed wire image. A length mismatch can also be a
-	// truncated capture. Unsupported encodings, malformed application data
-	// and local resource limits alone do not establish an HTTP violation.
-	const wire = secvec.HTTPMalformedHeader | secvec.HTTPFramingConflict |
-		secvec.HTTPBodyLengthMismatch | secvec.HTTPChunkFraming
-	out.Protocol = issues&wire != 0
+	out.UnfoldedHeaders, out.UnfoldedBytes = stats.UnfoldedHeaders, stats.UnfoldedBytes
+	out.JSONRecordBreaks = stats.JSONRecordBreaks
+	out.JSONSingleQuoted, out.JSONBareKeys = stats.JSONSingleQuoted, stats.JSONBareKeys
+	out.Base64JSONBytes = stats.Base64JSONBytes
+	out.Protocol = stats.ProtocolAnomaly()
 	out.Incomplete, out.Review, out.PayloadBytes = r.Incomplete, r.Review, stats.PayloadBytes
 	// Closed-service replay runs the full attack path in the same pass.
 	out.Alert = r.Alert

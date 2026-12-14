@@ -16,10 +16,13 @@ import (
 	"os"
 
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/cmd/internal/benchflag"
 	"github.com/yaklang/secvec/internal/offline"
 )
 
 type options struct {
+	probeOrder                 string
+	probeK                     int
 	structure                  string
 	limits                     offline.StructureLimits
 	mode, format, profile      string
@@ -29,6 +32,7 @@ type options struct {
 	maxBytes                   int64
 	dim                        int
 	budget                     secvec.HTTPByteBudget
+	framing                    secvec.HTTPFramingOptions
 	cfg                        secvec.HTTPMultiConfig
 }
 
@@ -61,8 +65,11 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.IntVar(&o.budget.StandardBytes, "standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
 	flags.BoolVar(&o.budget.RecordReserve, "record-reserve", false, "share the reserve across JSON and form fields, keeping -standard-bytes per field")
 	flags.BoolVar(&cfg.ContentDecoded, "content-decoded", false, "trusted upstream has removed Content-Encoding")
+	benchflag.BindFraming(flags, &o.framing)
 	flags.IntVar(&cfg.Selection.MinK, "min-k", cfg.Selection.MinK, "minimum retained fields")
 	flags.IntVar(&cfg.Selection.MaxK, "max-k", cfg.Selection.MaxK, "maximum retained fields, zero for no cap")
+	flags.StringVar(&o.probeOrder, "selection-probe", "", "observe a second value selection (wire, length or window) without changing detection")
+	flags.IntVar(&o.probeK, "probe-k", 0, "fixed probe K in 1..256 (zero mirrors bounded primary selection)")
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
 	}
@@ -116,6 +123,9 @@ func parse(args []string, diag io.Writer) (options, error) {
 		if k.MinK < 0 || k.MaxK < 0 || k.MaxK > 0 && k.MinK > k.MaxK {
 			return options{}, errors.New("invalid HTTP selection limits")
 		}
+		if _, err := o.probeConfig(); err != nil {
+			return options{}, err
+		}
 	}
 	return o, nil
 }
@@ -158,6 +168,7 @@ func buildProfile(o options) (*secvec.HTTPProfile, error) {
 	}
 	var w secvec.HTTPRegionWorkspace
 	defer w.Close()
+	w.SetFramingOptions(o.framing)
 	if err := w.SetByteBudget(o.budget); err != nil {
 		return nil, err
 	}
@@ -192,6 +203,10 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		}
 		s := httpStream{o: o, d: d, profile: p, enc: enc}
 		defer s.w.Close()
+		s.w.SetFramingOptions(o.framing)
+		if err := s.enableProbe(); err != nil {
+			return err
+		}
 		mode, err := secvec.ParseHTTPStructureMode(o.structure)
 		if err != nil {
 			return err
