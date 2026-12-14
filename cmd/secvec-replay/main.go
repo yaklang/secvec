@@ -21,6 +21,7 @@ import (
 )
 
 type options struct {
+	payloadRank                string
 	shadow                     string
 	probeOrder                 string
 	probeK                     int
@@ -46,6 +47,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags := flag.NewFlagSet("secvec-replay", flag.ContinueOnError)
 	flags.SetOutput(diag)
 	flags.StringVar(&o.mode, "mode", "http", "http or payload")
+	flags.StringVar(&o.payloadRank, "payload-rank", "", "local SVPRNK01 forest for auxiliary payload ranking (fixed syntax options)")
 	flags.StringVar(&o.shadow, "shadow", "", "compact HTTP enforcement audit with exact scores (complete, partial or unknown input)")
 	flags.StringVar(&o.format, "format", "framed", "binary input on stdin (framed)")
 	flags.Int64Var(&o.maxBytes, "max-request-bytes", 128<<20, "maximum bytes per input frame")
@@ -88,7 +90,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 		var incompatible bool
 		flags.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages", "sql-relations", "html-attributes":
+			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages", "sql-relations", "html-attributes", "payload-rank":
 			case "structure":
 				incompatible = incompatible || o.structure != "off" && o.structure != "all"
 			default:
@@ -98,7 +100,13 @@ func parse(args []string, diag io.Writer) (options, error) {
 		if incompatible || o.dim != 64 && o.dim != 128 {
 			return options{}, errors.New("payload mode requires 64 or 128 dimensions and no HTTP options")
 		}
+		if o.payloadRank != "" && o.structure != "off" {
+			return options{}, errors.New("payload ranking has its own fixed syntax profile")
+		}
 	} else {
+		if o.payloadRank != "" {
+			return options{}, errors.New("payload ranking requires payload mode")
+		}
 		if o.shadow != "" {
 			if o.shadow != "complete" && o.shadow != "partial" && o.shadow != "unknown" {
 				return options{}, errors.New("shadow expects complete, partial or unknown input")
@@ -243,11 +251,31 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		if err != nil {
 			return err
 		}
+		var ranker *secvec.PayloadRankModel
+		if o.payloadRank != "" {
+			f, err := os.Open(o.payloadRank)
+			if err != nil {
+				return err
+			}
+			data, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
+			f.Close()
+			if err != nil {
+				return err
+			}
+			ranker, err = secvec.DecodePayloadRankModel(data)
+			if err != nil {
+				return err
+			}
+		}
 		visit = func(f offline.Frame) error {
 			row := payloadRow{record: o.record(f)}
 			var r secvec.PayloadDetection
 			var err error
-			if o.structure == "all" {
+			if ranker != nil {
+				var aux secvec.PayloadRank
+				r, aux, err = m.DetectPayloadWithRank(f.Raw, ranker)
+				row.Rank = &aux
+			} else if o.structure == "all" {
 				r, err = m.DetectPayloadWithStructure(f.Raw, o.limits.Track(), func(p secvec.PayloadStructure) { row.observe(p, o.origins) })
 			} else {
 				r, err = m.DetectPayload(f.Raw)

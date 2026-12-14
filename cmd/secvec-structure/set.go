@@ -16,11 +16,13 @@ import (
 // Each prefix is the original HTTP record (including optional suffixes).
 // Only the first Written slots are valid. The remaining slots are all zero.
 // With setFootprint, each fieldSlot is followed by a FootprintVector,
-// including the zero padding. The optional suffix counts toward SlotBytes.
+// including the zero padding. With setFieldProfile a fieldProfile follows
+// any footprint. Both optional suffixes count toward SlotBytes.
 // No label, field name or key sketch is exported in a slot.
 type setOptions struct {
 	size             int
 	fixed, footprint bool
+	fieldProfile     bool
 }
 
 type setHeader struct {
@@ -32,7 +34,16 @@ const (
 	setSequence
 	setFixed
 	setFootprint
+	setFieldProfile
 )
+
+// Encoding identifies the declared field decoder. A nonzero encoding
+// on a Cookie (Location 5) is an application hypothesis. If the observer
+// is absent, all coordinates (including the presence indicator) are zero.
+type fieldProfile struct {
+	Encoding uint32
+	Vector   secvec.FieldVector
+}
 
 // Selected counts the whole adaptive selection, including identifiers.
 // Selected-Written counts observation truncation only. Deselected and
@@ -103,6 +114,10 @@ func (e *exporter) writeHeader(out io.Writer) error {
 		h.Options |= setFootprint
 		h.SlotBytes += uint32(binary.Size(secvec.FootprintVector{}))
 	}
+	if e.set.fieldProfile {
+		h.Options |= setFieldProfile
+		h.SlotBytes += uint32(binary.Size(fieldProfile{}))
+	}
 	if _, err := io.WriteString(out, "SVSK0001"); err != nil {
 		return err
 	}
@@ -153,7 +168,7 @@ func contextCodes(t *secvec.HTTPFieldTrace) (loc, container, component, position
 	return
 }
 
-func (e *exporter) fill(s *fieldSlot, spatial *secvec.FootprintVector, j int, v *secvec.HTTPRegion) error {
+func (e *exporter) fill(s *fieldSlot, spatial *secvec.FootprintVector, profile *fieldProfile, j int, v *secvec.HTTPRegion) error {
 	if uint(v.Index) >= uint(len(e.trace)) {
 		return errors.New("field outside trace")
 	}
@@ -206,6 +221,9 @@ func (e *exporter) fill(s *fieldSlot, spatial *secvec.FootprintVector, j int, v 
 		if e.set.footprint {
 			*spatial = p.Footprint
 		}
+		if e.set.fieldProfile {
+			profile.Encoding, profile.Vector = uint32(p.FieldEncoding), p.Field
+		}
 	}
 	return nil
 }
@@ -223,8 +241,9 @@ func (e *exporter) writeSet(out io.Writer, r secvec.HTTPRegionReport) error {
 	for j := 0; j < e.set.size; j++ {
 		var s fieldSlot
 		var spatial secvec.FootprintVector
+		var profile fieldProfile
 		if j < n {
-			if err := e.fill(&s, &spatial, j, &r.Fields[j]); err != nil {
+			if err := e.fill(&s, &spatial, &profile, j, &r.Fields[j]); err != nil {
 				return err
 			}
 		}
@@ -233,6 +252,11 @@ func (e *exporter) writeSet(out io.Writer, r secvec.HTTPRegionReport) error {
 		}
 		if e.set.footprint {
 			if err := binary.Write(out, binary.LittleEndian, &spatial); err != nil {
+				return err
+			}
+		}
+		if e.set.fieldProfile {
+			if err := binary.Write(out, binary.LittleEndian, &profile); err != nil {
 				return err
 			}
 		}

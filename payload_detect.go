@@ -75,6 +75,7 @@ type PayloadStructure struct {
 type payloadStructureObserver struct {
 	options ragel.SyntaxOptions
 	visit   func(PayloadStructure)
+	rank    *payloadRankCandidates
 }
 
 // DetectPayloadWithStructure adds bounded projections to the same segment
@@ -84,7 +85,7 @@ func (m *Model) DetectPayloadWithStructure(raw []byte, options ragel.SyntaxOptio
 	if options.Languages == 0 || visit == nil {
 		return PayloadDetection{Review: true, Incomplete: true}, errors.New("secvec: syntax languages and visitor required")
 	}
-	return m.detectPayload(raw, ContentOff, nil, nil, &payloadStructureObserver{options, visit})
+	return m.detectPayload(raw, ContentOff, nil, nil, &payloadStructureObserver{options: options, visit: visit})
 }
 
 func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver) (PayloadDetection, error) {
@@ -116,7 +117,11 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 		if structure != nil {
 			v := PayloadStructure{Offset: s.offset - len(s.bytes), Length: len(s.bytes), Lexical: s.vector}
 			projectStructure(s.ws.sc, &v.Structure)
-			structure.visit(v)
+			if structure.rank != nil {
+				structure.rank.observe(doc.segments, &v)
+			} else {
+				structure.visit(v)
+			}
 		}
 		if visit != nil {
 			visit(s.offset-len(s.bytes), describeContent(s.engine, s.ws.sc, summaryDecodeBytes, mode))
@@ -152,6 +157,9 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 			// Document-level source classification still wins. This
 			// fallback is only evidence for the ordinary text view.
 			doc.plain = payloadCandidate{result: result, rank: result.Risk}
+		}
+		if structure != nil && structure.rank != nil {
+			structure.rank.retain(&doc)
 		}
 		doc.bytes += len(s.bytes)
 	}

@@ -50,9 +50,10 @@ type HTTPStructureOptions struct {
 	MaxFields, MaxBytes int
 	Track               ragel.SyntaxOptions
 	Visit               func(index int, structure StructureProjection)
-	// CookiePercent adds an optional percent-decoded view to simple
-	// cookie values. It keeps '+' literal. The wire cookie remains
-	// authoritative unless the application's encoding is known.
+	// CookiePercent extends percent observation to simple cookie
+	// values outside the existing argument plans. Both keep '+' literal.
+	// The wire cookie remains authoritative unless the application's
+	// encoding is known. See StructureProjection.FieldIsHypothesis.
 	CookiePercent bool
 }
 

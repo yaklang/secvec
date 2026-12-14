@@ -161,10 +161,59 @@ func TestRejectInvalidSets(t *testing.T) {
 		{"payload", setOptions{size: 1}}, {"http", setOptions{size: -1}},
 		{"http", setOptions{fixed: true}}, {"http", setOptions{size: 1 << 30}},
 		{"http", setOptions{footprint: true}},
+		{"http", setOptions{fieldProfile: true}}, {"payload", setOptions{fieldProfile: true}},
 	} {
 		var out bytes.Buffer
 		if err := exportSet(tc.mode, "all", 0, false, tc.option, framed(), &out); err == nil || out.Len() != 0 {
 			t.Fatal("invalid input accepted", tc)
+		}
+	}
+}
+
+func TestFieldProfileSuffix(t *testing.T) {
+	const raw = "GET /?q=select%20title%20from%20books HTTP/1.1\r\n\r\n"
+	for _, spatial := range []bool{false, true} {
+		for _, seq := range []bool{false, true} {
+			var src, dst bytes.Buffer
+			o := setOptions{size: 3, footprint: spatial}
+			if err := exportSet("http", "all", 0, seq, o, framed(raw), &src); err != nil {
+				t.Fatal(err)
+			}
+			o.fieldProfile = true
+			if err := exportSet("http", "all", 0, seq, o, framed(raw), &dst); err != nil {
+				t.Fatal(err)
+			}
+			if string(src.Next(8)) != "SVSK0001" || string(dst.Next(8)) != "SVSK0001" {
+				t.Fatal("changed set format")
+			}
+			var prev, next setHeader
+			readSet(t, &src, &prev)
+			readSet(t, &dst, &next)
+			want := prev
+			want.SlotBytes += 388
+			want.Options |= 16
+			n := int(prev.PrefixBytes) + 24
+			if next != want || !bytes.Equal(src.Next(n), dst.Next(n)) {
+				t.Fatal("changed prefix or invalid header", prev, next)
+			}
+			for i := 0; i < o.size; i++ {
+				n := int(prev.SlotBytes)
+				if !bytes.Equal(src.Next(n), dst.Next(n)) {
+					t.Fatal("slot drift", i)
+				}
+				var p fieldProfile
+				readSet(t, &dst, &p)
+				if i == 0 {
+					if p.Encoding != uint32(ragel.FieldPercent) || !p.Vector.Complete() || p.Vector.HasSequence() != seq || p.Vector[80] != 1 || p.Vector[14] != 0 || p.Vector[6] != 3.0/23 {
+						t.Fatal("profile", p)
+					}
+				} else if p != (fieldProfile{}) {
+					t.Fatal("nonzero padding", i)
+				}
+			}
+			if src.Len()+dst.Len() != 0 {
+				t.Fatal("wrong length")
+			}
 		}
 	}
 }

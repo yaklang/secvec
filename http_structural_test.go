@@ -142,6 +142,87 @@ func TestHTTPStructureSlots(t *testing.T) {
 		}
 	}
 }
+func TestHTTPFieldProjectionRoles(t *testing.T) {
+	d, cfg, w := screenWorker(t)
+	cfg.Selection = ragel.RegionSelection{MinK: 4, MaxK: 4}
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Query and JSON each have one declared encoding layer. A Cookie
+	// has no mandatory decoding, and '+' is literal in either cookie view.
+	const cookie = "color%20blue+green"
+	raw := []byte("POST /?q=color%20blue%2Bgreen HTTP/1.1\r\nCookie: tag=" + cookie + "\r\nContent-Type: application/json\r\n\r\n" + `{"label":"color\u0020blue+green"}`)
+	o := ragel.SyntaxOptions{Languages: ragel.SyntaxAll, Sequence: true, FieldProfile: true}
+	plain := func(b string) FieldVector {
+		var v FieldVector
+		if _, err := m.DetectPayloadWithStructure([]byte(b), o, func(p PayloadStructure) { v = p.Structure.Field }); err != nil || !v.Complete() {
+			t.Fatal("missing reference", err)
+		}
+		return v
+	}
+	value, wire := plain("color blue+green"), plain(cookie)
+	if value == wire {
+		t.Fatal("bad reference")
+	}
+	for _, use := range []bool{false, true, false} {
+		if err := w.SetStructureOptions(HTTPStructureOptions{Mode: HTTPStructureAll, CookiePercent: use, Track: o}); err != nil {
+			t.Fatal(err)
+		}
+		r, err := d.ScreenInto(raw, cfg, nil, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := 0
+		for i, f := range r.Regions.Fields {
+			if f.Identifier {
+				continue
+			}
+			expect, bit := value, 0
+			switch f.Location {
+			case LocQuery:
+				bit = 1
+			case LocBody:
+				bit = 2
+			case LocCookie:
+				bit = 4
+				if !use {
+					expect = wire
+				}
+			default:
+				continue
+			}
+			p, ok := w.RegionStructure(i)
+			if !ok || p.Field != expect || p.FieldIsHypothesis() != (use && f.Location == LocCookie) {
+				t.Fatalf("location %v percent=%v observed=%v", f.Location, use, ok)
+			}
+			seen |= bit
+		}
+		if seen != 7 {
+			t.Fatal("missing positions", seen)
+		}
+	}
+	// A private syntax plan can also request a percent interpretation.
+	// The observer must disclose this without needing CookiePercent.
+	if err := w.SetStructureOptions(HTTPStructureOptions{Mode: HTTPStructureAll, Track: o}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.ScreenInto([]byte("GET / HTTP/1.1\r\nCookie: note=%3Cb%3Eblue%3C%2Fb%3E\r\n\r\n"), cfg, nil, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range r.Regions.Fields {
+		if f.Location == LocCookie && !f.Identifier {
+			p, ok := w.RegionStructure(i)
+			if !ok || !p.FieldIsHypothesis() || p.Field != plain("<b>blue</b>") {
+				t.Fatal("missing cookie hypothesis")
+			}
+			return
+		}
+	}
+	t.Fatal("missing cookie")
+}
+
 func TestStructureConfiguration(t *testing.T) {
 	var w *HTTPRegionWorkspace
 	if w.SetStructureOptions(HTTPStructureOptions{}) == nil {

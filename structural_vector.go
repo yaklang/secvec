@@ -107,12 +107,26 @@ type StructureProjection struct {
 	// Sequence is independent of the v1 coordinates. It is zero
 	// unless the caller enables SyntaxOptions.Sequence.
 	Sequence SequenceVector
+	// Field is the declared interpretation, even when an error caused
+	// FieldView to fall back to raw. Enable SyntaxOptions.FieldProfile.
+	// Check FieldIsHypothesis before treating it as protocol content.
+	Field FieldVector
 	// Footprint keeps the field and normalized observations separate,
 	// even when the primary grammar is shared. Opt in with Footprint.
 	Footprint FootprintVector
 	// Inner is a separate observer. Its limits never change the
 	// original projection or its coverage accounting.
 	Inner InnerProjection
+}
+
+// FieldIsHypothesis identifies optional transformations selected by
+// HTTP framing without an application contract. A Cookie value may be
+// examined as percent-encoded either by a private argument observer or
+// by explicit request. Both cases remain hypotheses, even on successful
+// decoding. An explicit standalone Payload decoder is caller-specified.
+func (p *StructureProjection) FieldIsHypothesis() bool {
+	// The v1 location suffix spans path, query, body, header, cookie.
+	return p != nil && p.Vector[116] != 0 && p.FieldEncoding != ragel.FieldIdentity
 }
 
 func (p *StructureProjection) Limited() bool {
@@ -250,6 +264,9 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 		}
 	}
 	v := &out.Vector
+	if p := sc.FieldProfile(); p != nil {
+		out.Field.project(sc, p, raw, field)
+	}
 	if sc.TrackFootprint(ragel.TrackRaw) != nil {
 		out.Footprint.project(sc)
 	}
@@ -273,8 +290,7 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 	}
 }
 
-func projectGrammar(v *StructuralVector, t *ragel.SyntaxSummary) {
-	q, j, m, c, g := &t.SQL, &t.JavaScript, &t.Markup, &t.CSS, &t.JSON
+func grammarPrefix(v []float32, t *ragel.SyntaxSummary) {
 	p, r := &t.Positions, &t.Relations
 	n, tokens := float32(t.Processed), float32(t.Tokens)
 	for i := 0; i < 6; i++ {
@@ -290,6 +306,13 @@ func projectGrammar(v *StructuralVector, t *ragel.SyntaxSummary) {
 	v[13] = structureRatio(float32(r.Nodes), tokens)
 	v[14] = structureRatio(float32(r.Parents), float32(r.Nodes))
 	v[15] = structureRatio(float32(r.RoleChanges), float32(r.Nodes))
+}
+
+func projectGrammar(v *StructuralVector, t *ragel.SyntaxSummary) {
+	grammarPrefix(v[:16], t)
+	q, j, m, c, g := &t.SQL, &t.JavaScript, &t.Markup, &t.CSS, &t.JSON
+	p, r := &t.Positions, &t.Relations
+	n, tokens := float32(t.Processed), float32(t.Tokens)
 	values := [32]uint16{q.Keywords, q.Projections, q.Clauses, q.LinkedClauses, q.Comparisons, q.BooleanLinks, q.QualifiedNames, q.Calls,
 		q.Comments, q.Literals, q.Recoveries, j.Calls, j.Members, j.Statements, j.Assignments, j.Templates,
 		m.Tags.Count, m.Elements, m.Attributes, m.Quoted, m.Entities, m.ScriptAttrs, m.Scripts, 0,

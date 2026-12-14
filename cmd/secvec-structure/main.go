@@ -285,6 +285,10 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 	}
 	e.track = ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, InnerLanguages: inner, Sequence: sequence}
 	e.track.Footprint = set.footprint
+	if set.fieldProfile && (mode != "http" || set.size == 0) {
+		return errors.New("field-profile requires HTTP ranked field export")
+	}
+	e.track.FieldProfile = set.fieldProfile
 	defer e.w.Close()
 	var err error
 	encode := e.payload
@@ -369,6 +373,7 @@ func main() {
 	sequence := flag.Bool("sequence", false, "append token and grammar transition vectors")
 	var set setOptions
 	flag.BoolVar(&set.footprint, "footprint", false, "append per-track spatial coverage (HTTP requires -set-size)")
+	flag.BoolVar(&set.fieldProfile, "field-profile", false, "append aligned field byte and syntax features (HTTP -set-size, add -sequence for transitions)")
 	flag.IntVar(&set.size, "set-size", 0, "HTTP export width in ranked fields, with zero padding (0 for the legacy format)")
 	flag.BoolVar(&set.fixed, "fixed-k", false, "also set the detector's selection budget to the export width (otherwise preserve adaptive selection)")
 	offline.BindInnerLanguages(flag.CommandLine, &inner)

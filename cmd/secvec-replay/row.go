@@ -25,6 +25,7 @@ type record struct {
 }
 
 type payloadRow struct {
+	Rank             *secvec.PayloadRank  `json:"payload_rank,omitempty"`
 	Source           secvec.PayloadSource `json:"source,omitempty"`
 	ClassifierFamily string               `json:"classifier_family,omitempty"`
 	ClassifierScore  float32              `json:"classifier_score"`
