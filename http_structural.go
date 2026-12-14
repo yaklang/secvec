@@ -276,6 +276,7 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 	o.XMLContent = o.XMLContent && xml
 	o.SQLRelations = o.SQLRelations && o.Languages&ragel.SyntaxSQL != 0
 	o.HTMLAttributes = o.HTMLAttributes && o.Languages&ragel.SyntaxHTML != 0
+	o.ResourceRelations = o.ResourceRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxCSS) != 0
 	o.MarkupRelations = o.MarkupRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxXML) != 0
 	o.JavaScriptRelations = o.JavaScriptRelations && o.Languages&ragel.SyntaxJavaScript != 0
 	if !m.broken && !m.conflict && !m.identifier && m.component == httpValueOnly {

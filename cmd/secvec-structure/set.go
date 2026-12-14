@@ -18,7 +18,8 @@ import (
 // With setFootprint, each fieldSlot is followed by a FootprintVector,
 // including the zero padding. With setFieldProfile a fieldProfile follows
 // any footprint. With setMarkup a MarkupVector follows. With setSQLRoles
-// an SQLRoleVector follows. With setScript, ScriptVector comes last.
+// an SQLRoleVector follows. With setScript a ScriptVector follows.
+// With setResource a ResourceVector follows all other suffixes.
 // All suffixes count toward SlotBytes.
 // No label, field name or key sketch is exported in a slot.
 type setOptions struct {
@@ -28,6 +29,7 @@ type setOptions struct {
 	markup           bool
 	sqlRoles         bool
 	script           bool
+	resource         bool
 }
 
 type setHeader struct {
@@ -43,6 +45,7 @@ const (
 	setMarkup
 	setSQLRoles
 	setScript
+	setResource
 )
 
 // Encoding identifies the declared field decoder. A nonzero encoding
@@ -59,6 +62,7 @@ type fieldSuffix struct {
 	markup   secvec.MarkupVector
 	sqlRoles secvec.SQLRoleVector
 	script   secvec.ScriptVector
+	resource secvec.ResourceVector
 }
 
 // Selected counts the whole adaptive selection, including identifiers.
@@ -145,6 +149,10 @@ func (e *exporter) writeHeader(out io.Writer) error {
 	if e.set.script {
 		h.Options |= setScript
 		h.SlotBytes += uint32(binary.Size(secvec.ScriptVector{}))
+	}
+	if e.set.resource {
+		h.Options |= setResource
+		h.SlotBytes += uint32(binary.Size(secvec.ResourceVector{}))
 	}
 	if _, err := io.WriteString(out, "SVSK0001"); err != nil {
 		return err
@@ -261,6 +269,9 @@ func (e *exporter) fill(s *fieldSlot, extra *fieldSuffix, j int, v *secvec.HTTPR
 		if e.set.script {
 			extra.script = p.Script
 		}
+		if e.set.resource {
+			extra.resource = p.Resources
+		}
 	}
 	return nil
 }
@@ -308,6 +319,11 @@ func (e *exporter) writeSet(out io.Writer, r secvec.HTTPRegionReport) error {
 		}
 		if e.set.script {
 			if err := binary.Write(out, binary.LittleEndian, &extra.script); err != nil {
+				return err
+			}
+		}
+		if e.set.resource {
+			if err := binary.Write(out, binary.LittleEndian, &extra.resource); err != nil {
 				return err
 			}
 		}

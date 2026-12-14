@@ -46,6 +46,7 @@ type payloadRow struct {
 type segmentSyntax struct {
 	Relations *secvec.SQLRelationProjection   `json:"sql_relations,omitempty"`
 	HTML      *secvec.HTMLAttributeProjection `json:"html_attributes,omitempty"`
+	Resources *secvec.ResourceProjection      `json:"resources,omitempty"`
 	Span      [2]int                          `json:"span"`
 	Languages [4]uint8                        `json:"languages"`
 	Processed [4]uint32                       `json:"processed"`
@@ -200,6 +201,9 @@ func (r *payloadRow) observe(s secvec.PayloadStructure, withOrigins bool) {
 	if h := p.HTMLAttributes; h.Retained != 0 || h.Unfinished != 0 {
 		v.HTML = &h
 	}
+	if u := p.ResourceLinks; u.Retained != 0 || u.Unfinished != 0 {
+		v.Resources = &u
+	}
 	if p.SQLRelations.Retained > 0 || p.SQLRelations.Omitted != 0 {
 		q := p.SQLRelations
 		v.Relations = &q
@@ -316,6 +320,7 @@ type httpStream struct {
 type fieldSyntax struct {
 	Relations  *secvec.SQLRelationProjection   `json:"sql_relations,omitempty"`
 	HTML       *secvec.HTMLAttributeProjection `json:"html_attributes,omitempty"`
+	Resources  *secvec.ResourceProjection      `json:"resources,omitempty"`
 	XMLContent *ragel.XMLContentSet            `json:"xml_content,omitempty"`
 	Languages  [4]uint8                        `json:"languages"`
 	Processed  [4]uint32                       `json:"processed"`
@@ -335,6 +340,9 @@ func (s *httpStream) observe(i int, p secvec.StructureProjection) {
 	a.Inner = describeInner(&p.Inner, s.o.origins)
 	if h := p.HTMLAttributes; h.Retained != 0 || h.Unfinished != 0 {
 		a.HTML = &h
+	}
+	if u := p.ResourceLinks; u.Retained != 0 || u.Unfinished != 0 {
+		a.Resources = &u
 	}
 	if p.SQLRelations.Retained > 0 || p.SQLRelations.Omitted != 0 {
 		q := p.SQLRelations

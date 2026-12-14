@@ -104,6 +104,10 @@ type StructureProjection struct {
 	XMLContent     ragel.XMLContentSet
 	SQLRelations   SQLRelationProjection
 	HTMLAttributes HTMLAttributeProjection
+	// ResourceLinks samples the FieldView. Resources keeps separate
+	// per-track statistics. Enable with SyntaxOptions.ResourceRelations.
+	ResourceLinks ResourceProjection
+	Resources     ResourceVector
 	// Sequence is independent of the v1 coordinates. It is zero
 	// unless the caller enables SyntaxOptions.Sequence.
 	Sequence SequenceVector
@@ -288,6 +292,9 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 	}
 	if a := sc.MarkupRelations(ragel.TrackRaw); a != nil {
 		out.Markup.project(sc, &tracks, a)
+	}
+	if a := sc.ResourceRelations(ragel.TrackRaw); a != nil {
+		out.projectResources(sc, field, &tracks, a)
 	}
 	if a := sc.JavaScriptRelations(ragel.TrackRaw); a != nil {
 		out.Script.project(sc, &tracks, a)

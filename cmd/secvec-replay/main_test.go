@@ -228,6 +228,55 @@ func TestReplayHTMLAttributeEvidence(t *testing.T) {
 	}
 }
 
+func TestReplayResourceEvidence(t *testing.T) {
+	if _, err := parse([]string{"-resource-relations"}, io.Discard); err == nil {
+		t.Fatal("missing structure mode")
+	}
+	const body = `<p style="background:url('/private_note.svg')">text</p>`
+	for _, mode := range []string{"http", "payload"} {
+		raw := body
+		args := []string{"-mode", mode, "-structure", "all", "-resource-relations"}
+		if mode == "http" {
+			args = append(args, "-all-fields", "-source-map")
+			raw = "POST / HTTP/1.1\r\nContent-Type: text/plain\r\n\r\n" + body
+		}
+		o, err := parse(args, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err = run(o, bytes.NewReader(framed(13, 0, raw)), &out); err != nil || bytes.Contains(out.Bytes(), []byte("private")) {
+			t.Fatal("invalid or non-private", mode, err)
+		}
+		var got *secvec.ResourceProjection
+		if mode == "http" {
+			var row httpRow
+			if err = json.Unmarshal(out.Bytes(), &row); err != nil || row.Candidates == nil {
+				t.Fatal(mode, err)
+			}
+			for _, f := range *row.Candidates {
+				if f.Syntax != nil && f.Syntax.Resources != nil {
+					got = f.Syntax.Resources
+				}
+			}
+		} else {
+			var row payloadRow
+			if err = json.Unmarshal(out.Bytes(), &row); err != nil || len(row.Spans) != 1 {
+				t.Fatal(mode, err)
+			}
+			got = row.Spans[0].Resources
+		}
+		if got == nil || !got.Enabled || got.View != secvec.StructureRaw || got.Retained != 1 || got.Unfinished != 0 || got.Omitted != 0 {
+			t.Fatal(mode, got)
+		}
+		e := got.Evidence[0]
+		a, b := e.RawProperty, e.RawValue
+		if body[a[0]:a[1]] != "background" || body[b[0]:b[1]] != "/private_note.svg" || e.Span.Site != ragel.ResourceInlineCSS {
+			t.Fatal(mode, e)
+		}
+	}
+}
+
 func TestReplayXMLAttributeEvidence(t *testing.T) {
 	if _, err := parse([]string{"-structure", "all", "-xml-attributes"}, io.Discard); err == nil {
 		t.Fatal("accepted missing inner-language mode")

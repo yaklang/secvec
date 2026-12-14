@@ -12,7 +12,8 @@
 // a payloadFootprint. -markup-relations adds eight to the payload
 // schema version and appends a payloadMarkup. -sql-roles adds sixteen
 // and appends a payloadSQL. -script-relations adds thirty-two and
-// appends a payloadScript after the other optional suffixes.
+// appends a payloadScript. -resource-relations adds sixty-four and
+// appends a payloadResources after the other optional suffixes.
 // HTTP -set-size selects SVSK0001 with a header and ranked field
 // observations. See set.go for the exact layout and missing-view flags.
 // -mode interpretations uses a separate SVSI0001 layout. See interpretations.go.
@@ -99,6 +100,10 @@ type payloadScript struct {
 	Winner, Peak secvec.ScriptVector
 }
 
+type payloadResources struct {
+	Winner, Peak secvec.ResourceVector
+}
+
 type httpSequence struct {
 	First, Peak, Local secvec.SequenceVector
 }
@@ -118,6 +123,7 @@ type exporter struct {
 	markup     []secvec.MarkupVector
 	sqlRoles   []secvec.SQLRoleVector
 	scripts    []secvec.ScriptVector
+	resources  []secvec.ResourceVector
 	peak       secvec.SequenceVector
 }
 
@@ -129,6 +135,8 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 	var links payloadMarkup
 	var sql payloadSQL
 	var script payloadScript
+	var resources payloadResources
+	e.resources = e.resources[:0]
 	e.scripts = e.scripts[:0]
 	e.sqlRoles = e.sqlRoles[:0]
 	e.markup = e.markup[:0]
@@ -142,6 +150,12 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 			limited++
 		}
 		e.segments = append(e.segments, paired{p.Lexical, p.Structure.Vector})
+		if e.track.ResourceRelations {
+			e.resources = append(e.resources, p.Structure.Resources)
+			for i, x := range p.Structure.Resources {
+				resources.Peak[i] = max(resources.Peak[i], x)
+			}
+		}
 		if e.track.JavaScriptRelations {
 			e.scripts = append(e.scripts, p.Structure.Script)
 			for i, x := range p.Structure.Script {
@@ -199,6 +213,9 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 		row.Meta.Index = uint32(r.Evidence.Index)
 		row.Meta.Retained = 1
 		row.Winner = e.segments[r.Evidence.Index]
+		if e.track.ResourceRelations {
+			resources.Winner = e.resources[r.Evidence.Index]
+		}
 		if e.track.JavaScriptRelations {
 			script.Winner = e.scripts[r.Evidence.Index]
 		}
@@ -247,7 +264,12 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 		}
 	}
 	if e.track.JavaScriptRelations {
-		return binary.Write(out, binary.LittleEndian, &script)
+		if err := binary.Write(out, binary.LittleEndian, &script); err != nil {
+			return err
+		}
+	}
+	if e.track.ResourceRelations {
+		return binary.Write(out, binary.LittleEndian, &resources)
 	}
 	return nil
 }
@@ -364,6 +386,10 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 		return errors.New("HTTP script relations require a positive set-size")
 	}
 	e.track.JavaScriptRelations = set.script
+	if set.resource && mode == "http" && set.size == 0 {
+		return errors.New("HTTP resource relations require a positive set-size")
+	}
+	e.track.ResourceRelations = set.resource
 	if set.fieldProfile && (mode != "http" || set.size == 0) {
 		return errors.New("field-profile requires HTTP ranked field export")
 	}
@@ -440,6 +466,9 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 		if set.script {
 			version += 32
 		}
+		if set.resource {
+			version += 64
+		}
 		_, err = fmt.Fprintf(output, "%s%04d", magic, version)
 	}
 	if err != nil {
@@ -470,6 +499,7 @@ func main() {
 	flag.BoolVar(&set.markup, "markup-relations", false, "append HTML/XML ownership and distance features (HTTP requires -set-size)")
 	flag.BoolVar(&set.sqlRoles, "sql-roles", false, "append SQL role and predicate features (HTTP requires -set-size)")
 	flag.BoolVar(&set.script, "script-relations", false, "append script call and argument relations (HTTP requires -set-size)")
+	flag.BoolVar(&set.resource, "resource-relations", false, "append HTML and CSS resource relations (HTTP requires -set-size)")
 	flag.BoolVar(&set.fieldProfile, "field-profile", false, "append aligned field byte and syntax features (HTTP -set-size, add -sequence for transitions)")
 	flag.IntVar(&set.size, "set-size", 0, "HTTP export width in ranked fields, with zero padding (0 for the legacy format)")
 	flag.BoolVar(&set.fixed, "fixed-k", false, "also set the detector's selection budget to the export width (otherwise preserve adaptive selection)")
