@@ -38,6 +38,33 @@ func TestRankOrderedKeys(t *testing.T) {
 	}
 }
 
+func TestRankExpressionBlocks(t *testing.T) {
+	m := &httpForest{width: len(rankKeys{})}
+	for i := 0; i < 8; i++ {
+		tree := make([]httpParamNode, 13)
+		for k := range tree {
+			tree[k] = httpParamNode{feature: httpParamLeaf, value: float64(k + i)}
+			if k < 6 {
+				tree[k] = httpParamNode{feature: 1023, left: uint8(2*k + 1), right: uint8(2*k + 2)}
+			}
+		}
+		m.trees = append(m.trees, tree)
+	}
+	f := compileRankForest(m)
+	if len(f.blocks) != 1 {
+		t.Fatal("expected a compiled block for shallow trees")
+	}
+	v := make([]float32, m.width)
+	var keys rankKeys
+	for _, x := range []float32{-1, math.Float32frombits(1 << 31), 0, 1, math.Float32frombits(0xff800001)} {
+		v[1023] = x
+		keys.encode(v)
+		if f.score(v, &keys) != m.margin(v) {
+			t.Fatalf("changed high-column split at %08x", math.Float32bits(x))
+		}
+	}
+}
+
 func TestRankTreeBlocks(t *testing.T) {
 	r := rand.New(rand.NewSource(401))
 	m := &httpForest{bias: 1.0 / 3, width: viewRankWidth}

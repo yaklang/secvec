@@ -1912,6 +1912,7 @@ func genreCapLimit(tb []byte) int {
 
 var (
 	asciiLowerLUT   [256]byte
+	lexicalByte     [256]byte
 	identCharIdxLUT [256]uint8
 )
 
@@ -1936,6 +1937,8 @@ func init() {
 			identCharIdxLUT[i] = 38
 		}
 	}
+	lexicalByte = asciiLowerLUT
+	lexicalByte['\r'], lexicalByte['\n'], lexicalByte['\t'] = ' ', ' ', ' '
 }
 
 func isHexChar(c byte) bool {

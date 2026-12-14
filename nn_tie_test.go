@@ -182,20 +182,34 @@ func TestLexicalProjectionWidths(t *testing.T) {
 		for i := range buf {
 			buf[i] = byte(i*29 + i/31)
 		}
-		for _, size := range []int{1, 2, 3, 4, 5, 6, 17, 93, 97, 98, 99, 100, 129, 191, 192, 321, 2051} {
-			raw := buf[:size:size]
+		check := func(raw []byte) {
+			t.Helper()
 			var got, want [64]float32
 			_, tie := m.cFast.runCFusedFastVerdict(v[:], 128, raw, &got)
 			if !tie {
-				t.Fatalf("expected tie at width %d length %d", width, size)
+				t.Fatalf("expected tie at width %d length %d", width, len(raw))
 			}
 			q.ProjectResidualLogits(raw, want[:m.DeepV3.OutClasses])
 			for c, x := range got {
 				// C may fuse the multiply-add where Go rounds twice.
 				if math.IsNaN(float64(x)) || math.Abs(float64(x-want[c])) >= 1e-5 {
-					t.Fatalf("width=%d length=%d class=%d got=%g want=%g", width, size, c, x, want[c])
+					t.Fatalf("width=%d length=%d class=%d got=%g want=%g", width, len(raw), c, x, want[c])
 				}
 			}
+		}
+		// Cover the whole byte table in three short, densely sampled
+		// inputs. A long buffer alone only visits a subset of offsets.
+		if width == 29 {
+			for block := 0; block < 3; block++ {
+				var raw [96]byte
+				for i := range raw {
+					raw[i] = byte(block*len(raw) + i)
+				}
+				check(raw[:])
+			}
+		}
+		for _, size := range []int{1, 2, 3, 4, 5, 6, 17, 93, 97, 98, 99, 100, 129, 191, 192, 321, 2051} {
+			check(buf[:size:size])
 		}
 	}
 }

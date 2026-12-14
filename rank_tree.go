@@ -24,10 +24,12 @@ type rankTree struct {
 	values [32]float64
 }
 
-type rankNode struct {
-	threshold uint32
-	feature   uint16
-	children  uint16
+// Read the threshold, feature and both children with one aligned load.
+// This is an in-memory layout only. No floating point bits are dropped.
+type rankNode uint64
+
+func rankBranch(threshold uint32, feature uint16, left, right uint8) rankNode {
+	return rankNode(uint64(threshold)<<32 | uint64(feature)<<16 | uint64(right)<<8 | uint64(left))
 }
 
 type rankKeys [1024]uint32
@@ -68,7 +70,9 @@ func compileRankForest(m *httpForest) *rankForest {
 		}
 		total += len(nodes)
 	}
-	if total < 16*len(m.trees) {
+	// Include the shallow expression heads. Keep very small trees in
+	// their compact form instead of padding them to a full block.
+	if total < 12*len(m.trees) {
 		return f
 	}
 	blocks := make([]rankTreeBlock, len(m.trees)/8)
@@ -99,13 +103,10 @@ func compileRankForest(m *httpForest) *rankForest {
 		for j, n := range nodes {
 			p := at[j]
 			if n.feature == httpParamLeaf {
-				tree.nodes[p].children = uint16(p) * 257
+				tree.nodes[p] = rankBranch(0, 0, p, p)
 				continue
 			}
-			tree.nodes[p] = rankNode{
-				threshold: rankKey(httpSplitFloor(n.value)), feature: n.feature,
-				children: uint16(at[n.left]) | uint16(at[n.right])<<8,
-			}
+			tree.nodes[p] = rankBranch(rankKey(httpSplitFloor(n.value)), n.feature, at[n.left], at[n.right])
 		}
 	}
 	f.fallback = nil
@@ -114,11 +115,11 @@ func compileRankForest(m *httpForest) *rankForest {
 }
 
 func (t *rankTree) next(v *rankKeys, i uint8) uint8 {
-	n := t.nodes[i&63]
-	// Subtraction wraps only for the right child. The operands are
-	// uint32, so the high bit of the difference is exactly the borrow.
-	right := (uint64(n.threshold) - uint64(v[n.feature&1023])) >> 63
-	return uint8(n.children >> (right << 3))
+	n := uint64(t.nodes[i&63])
+	// Both keys are uint32. A borrow sets bit 63 exactly when the
+	// right child wins. Move it to bit 3 to select byte zero or one.
+	diff := (n >> 32) - uint64(v[(n>>16)&1023])
+	return uint8(n >> ((diff >> 60) & 8))
 }
 
 func (f *rankForest) score(v []float32, k *rankKeys) float64 {

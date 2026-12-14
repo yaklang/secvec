@@ -259,26 +259,60 @@ static uint64_t sv_lexical_hash(uint64_t x) {
     return x ^ (x >> 31);
 }
 
+// Same byte folding as lexicalByte in Go. Keeping the full byte range
+// avoids locale-dependent case conversion, including for non-ASCII data.
+static const uint8_t sv_lexical_bytes[256] = {
+      0,   1,   2,   3,   4,   5,   6,   7,   8,  32,  32,  11,  12,  32,  14,  15,
+     16,  17,  18,  19,  20,  21,  22,  23,  24,  25,  26,  27,  28,  29,  30,  31,
+     32,  33,  34,  35,  36,  37,  38,  39,  40,  41,  42,  43,  44,  45,  46,  47,
+     48,  49,  50,  51,  52,  53,  54,  55,  56,  57,  58,  59,  60,  61,  62,  63,
+     64,  97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+    112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122,  91,  92,  93,  94,  95,
+     96,  97,  98,  99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111,
+    112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127,
+    128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143,
+    144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159,
+    160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175,
+    176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191,
+    192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207,
+    208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223,
+    224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234, 235, 236, 237, 238, 239,
+    240, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 251, 252, 253, 254, 255,
+};
+
+SV_ALWAYS_INLINE uint16_t sv_lexical_key(uint64_t x) {
+    uint64_t h = sv_lexical_hash(x);
+    return (uint16_t)((h & 16383) | ((h >> 63) << 15));
+}
+
+SV_ALWAYS_INLINE void sv_lexical_pair(uint64_t gram, uint16_t* out) {
+    out[0] = sv_lexical_key(gram + UINT64_C(0x9e3779b97f4a7c15));
+    out[1] = sv_lexical_key(gram + UINT64_C(0xd6e8feb86659fd93));
+}
+
 // Each sampled position yields at most six features. Keep the accumulation
 // order and FP32 rounding of quantizedLexical.ProjectResidualLogits.
 SV_ALWAYS_INLINE void sv_lexical_add_pos(const uint8_t* bytes, size_t length, size_t i,
                                          uint16_t* features, int* count) {
-    uint64_t gram = 1;
-    for (size_t j = 0; j < 5 && j < length - i; j++) {
-        uint8_t b = bytes[i + j];
-        if (b >= 'A' && b <= 'Z')
-            b += 'a' - 'A';
-        if (b == 9 || b == 10 || b == 13)
-            b = ' ';
-        gram = (gram << 8) | b;
-        if (j < 2)
-            continue;
-        const uint64_t salts[2] = {UINT64_C(0x9e3779b97f4a7c15), UINT64_C(0xd6e8feb86659fd93)};
-        for (int k = 0; k < 2; k++) {
-            uint64_t h = sv_lexical_hash(gram + salts[k]);
-            features[(*count)++] = (uint16_t)((h & 16383) | ((h >> 63) << 15));
-        }
+    // The last sampled position is length - 3.
+    const uint8_t* src = bytes + i;
+    uint16_t* out = features + *count;
+    uint64_t gram = (UINT64_C(1) << 24) | ((uint64_t)sv_lexical_bytes[src[0]] << 16) |
+                    ((uint64_t)sv_lexical_bytes[src[1]] << 8) | sv_lexical_bytes[src[2]];
+    sv_lexical_pair(gram, out);
+    if (length - i == 3) {
+        *count += 2;
+        return;
     }
+    gram = (gram << 8) | sv_lexical_bytes[src[3]];
+    sv_lexical_pair(gram, out + 2);
+    if (length - i == 4) {
+        *count += 4;
+        return;
+    }
+    gram = (gram << 8) | sv_lexical_bytes[src[4]];
+    sv_lexical_pair(gram, out + 4);
+    *count += 6;
 }
 
 static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, size_t length,
@@ -656,6 +690,54 @@ SV_ALWAYS_INLINE void sv_tree_v3_add_logits(
     }
 }
 
+// Specialize common ARM64 widths at the call sites. Constant loop
+// bounds keep the sparse accumulators in registers and let the dot
+// products unroll without changing the sequence of additions.
+SV_ALWAYS_INLINE void sv_v3_cross_columns(
+    float* __restrict__ zc, const float* __restrict__ crossVT, int32_t R, int32_t RPad,
+    const int32_t* nzIdx, const float* nzVal, int32_t nz
+) {
+    memset(zc, 0, (size_t)R * sizeof(float));
+    for (int32_t k = 0; k < nz; k++) {
+        float xk = nzVal[k];
+        const float* __restrict__ col = crossVT + (size_t)nzIdx[k] * (size_t)RPad;
+        for (int32_t r = 0; r < R; r++) {
+            zc[r] += xk * col[r];
+        }
+    }
+}
+
+SV_ALWAYS_INLINE float sv_v3_logits(
+    int32_t H2, int32_t H2Pad, int32_t C, int32_t SubK, float cosAlpha,
+    float linW, float cosW, const float* W3, const float* B3, const float* subUnit,
+    const float* h2, const float* ehat, float* outLogits
+) {
+    float bestMetricSim = -1.0f;
+
+    for (int32_t c = 0; c < C; c++) {
+        const float* __restrict__ wRow = W3 + (size_t)c * (size_t)H2Pad;
+        float lin = B3[c] + sv_dot_f32(wRow, h2, H2);
+        float bestCos = -1.0f;
+        if (SubK > 0 && subUnit != NULL && cosAlpha > 0.0f) {
+            const float* __restrict__ subBase = subUnit + (size_t)c * (size_t)SubK * (size_t)H2Pad;
+            for (int32_t k = 0; k < SubK; k++) {
+                const float* __restrict__ sk = subBase + (size_t)k * (size_t)H2Pad;
+                float dot = sv_dot_f32(sk, ehat, H2);
+                if (dot > bestCos) {
+                    bestCos = dot;
+                }
+            }
+            if (bestCos > bestMetricSim) {
+                bestMetricSim = bestCos;
+            }
+            outLogits[c] = linW * lin + cosW * bestCos;
+        } else {
+            outLogits[c] = lin;
+        }
+    }
+    return bestMetricSim;
+}
+
 SV_ALWAYS_INLINE float sv_v3_forward_single(
     const float* __restrict__ x,
     int32_t D,
@@ -702,13 +784,13 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
     if (R > 0 && crossU != NULL && crossB != NULL && (crossVT != NULL || crossV != NULL)) {
         float zc[32];
         if (crossVT != NULL) {
-            memset(zc, 0, (size_t)R * sizeof(float));
-            for (int32_t k = 0; k < nz; k++) {
-                float xk = nzVal[k];
-                const float* __restrict__ col = crossVT + (size_t)nzIdx[k] * (size_t)RPad;
-                for (int32_t r = 0; r < R; r++) {
-                    zc[r] += xk * col[r];
-                }
+#if defined(__aarch64__)
+            if (R == 16 && RPad == 16) {
+                sv_v3_cross_columns(zc, crossVT, 16, 16, nzIdx, nzVal, nz);
+            } else
+#endif
+            {
+                sv_v3_cross_columns(zc, crossVT, R, RPad, nzIdx, nzVal, nz);
             }
         } else {
             for (int32_t r = 0; r < R; r++) {
@@ -723,7 +805,11 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
         for (int32_t k = 0; k < nz; k++) {
             int32_t d = nzIdx[k];
             const float* __restrict__ ud = crossU + (size_t)d * (size_t)RPad;
+#if defined(__aarch64__)
+            float u = crossB[d] + (R == 16 ? sv_dot_f32(ud, zc, 16) : sv_dot_f32(ud, zc, R));
+#else
             float u = crossB[d] + sv_dot_f32(ud, zc, R);
+#endif
             xcNZ[k] = nzVal[k] * (1.0f + u);
         }
     } else {
@@ -735,9 +821,26 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
     // 2. Layer 1: SiLU(W1 * x_cross + B1)
     float h1[192];
     if (W1T != NULL) {
-        memcpy(h1, B1, (size_t)H1 * sizeof(float));
-        for (int32_t k = 0; k < nz; k++) {
-            sv_axpy_f32(h1, xcNZ[k], W1T + (size_t)nzIdx[k] * (size_t)H1Pad, H1);
+#if defined(__aarch64__)
+        // Two 48-output tiles keep the partial sums live across sparse
+        // input rows. Use the same FMA order as sv_axpy_f32.
+        if (H1 == 96 && H1Pad == 96) {
+            for (int tile = 0; tile < 96; tile += 48) {
+                float32x4_t acc[12];
+                for (int v = 0; v < 12; v++) acc[v] = vld1q_f32(B1 + tile + 4*v);
+                for (int k = 0; k < nz; k++) {
+                    const float* row = W1T + nzIdx[k] * 96 + tile;
+                    for (int v = 0; v < 12; v++) acc[v] = vfmaq_n_f32(acc[v], vld1q_f32(row + 4*v), xcNZ[k]);
+                }
+                for (int v = 0; v < 12; v++) vst1q_f32(h1 + tile + 4*v, acc[v]);
+            }
+        } else
+#endif
+        {
+            memcpy(h1, B1, (size_t)H1 * sizeof(float));
+            for (int32_t k = 0; k < nz; k++) {
+                sv_axpy_f32(h1, xcNZ[k], W1T + (size_t)nzIdx[k] * (size_t)H1Pad, H1);
+            }
         }
         int32_t h = 0;
 #if defined(__aarch64__)
@@ -821,30 +924,12 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
 
     float linW = 1.0f - cosAlpha;
     float cosW = cosAlpha * cosScale;
-    float bestMetricSim = -1.0f;
-
-    for (int32_t c = 0; c < C; c++) {
-        const float* __restrict__ wRow = W3 + (size_t)c * (size_t)H2Pad;
-        float lin = B3[c] + sv_dot_f32(wRow, h2, H2);
-        float bestCos = -1.0f;
-        if (SubK > 0 && subUnit != NULL && cosAlpha > 0.0f) {
-            const float* __restrict__ subBase = subUnit + (size_t)c * (size_t)SubK * (size_t)H2Pad;
-            for (int32_t k = 0; k < SubK; k++) {
-                const float* __restrict__ sk = subBase + (size_t)k * (size_t)H2Pad;
-                float dot = sv_dot_f32(sk, ehat, H2);
-                if (dot > bestCos) {
-                    bestCos = dot;
-                }
-            }
-            if (bestCos > bestMetricSim) {
-                bestMetricSim = bestCos;
-            }
-            outLogits[c] = linW * lin + cosW * bestCos;
-        } else {
-            outLogits[c] = lin;
-        }
+#if defined(__aarch64__)
+    if (H2 == 64 && H2Pad == 64 && SubK == 3) {
+        return sv_v3_logits(64, 64, C, 3, cosAlpha, linW, cosW, W3, B3, subUnit, h2, ehat, outLogits);
     }
-    return bestMetricSim;
+#endif
+    return sv_v3_logits(H2, H2Pad, C, SubK, cosAlpha, linW, cosW, W3, B3, subUnit, h2, ehat, outLogits);
 }
 
 // All dimensions are multiples of 64. Accumulate signed products in int32

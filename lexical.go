@@ -19,42 +19,48 @@ func lexicalHash(x uint64) uint64 {
 	return x ^ (x >> 31)
 }
 
+func lexicalKey(x uint64) uint16 {
+	h := lexicalHash(x)
+	return uint16(h&(lexicalBuckets-1)) | uint16(h>>63)<<15
+}
+
+// Every sampled offset has at least three bytes. The last two offsets
+// may produce fewer than six keys. Preserve gram and salt order exactly.
+func (f *lexicalFeatures) addPosition(raw []byte) {
+	const a, b = 0x9e3779b97f4a7c15, 0xd6e8feb86659fd93
+	keys := f.index[f.n : f.n+6]
+	gram := uint64(1)<<24 | uint64(lexicalByte[raw[0]])<<16 | uint64(lexicalByte[raw[1]])<<8 | uint64(lexicalByte[raw[2]])
+	keys[0], keys[1] = lexicalKey(gram+a), lexicalKey(gram+b)
+	if len(raw) == 3 {
+		f.n += 2
+		return
+	}
+	gram = gram<<8 | uint64(lexicalByte[raw[3]])
+	keys[2], keys[3] = lexicalKey(gram+a), lexicalKey(gram+b)
+	if len(raw) == 4 {
+		f.n += 4
+		return
+	}
+	gram = gram<<8 | uint64(lexicalByte[raw[4]])
+	keys[4], keys[5] = lexicalKey(gram+a), lexicalKey(gram+b)
+	f.n += 6
+}
+
 func (f *lexicalFeatures) collect(raw []byte) {
 	f.n = 0
-	if len(raw) < 3 {
-		return
-	}
 	last := len(raw) - 3
-	addPos := func(i int) {
-		gram := uint64(1)
-		for n := 0; n < 5 && n < len(raw)-i; n++ {
-			b := asciiLowerLUT[raw[i+n]]
-			if b == '\r' || b == '\n' || b == '\t' {
-				b = ' '
-			}
-			gram = gram<<8 | uint64(b)
-			if n < 2 {
-				continue
-			}
-			for _, salt := range [...]uint64{0x9e3779b97f4a7c15, 0xd6e8feb86659fd93} {
-				h := lexicalHash(gram + salt)
-				f.index[f.n] = uint16(h&(lexicalBuckets-1)) | uint16(h>>63)<<15
-				f.n++
-			}
-		}
-	}
 	if last < 96 {
 		for i := 0; i <= last; i++ {
-			addPos(i)
+			f.addPosition(raw[i:])
 		}
 		return
 	}
-	for k := 0; k < 32; k++ {
-		addPos(k * 2)
+	for i := 0; i < 64; i += 2 {
+		f.addPosition(raw[i:])
 	}
 	stride := 1 + (last-64)/64
 	for i, k := 64, 0; i <= last && k < 64; i, k = i+stride, k+1 {
-		addPos(i)
+		f.addPosition(raw[i:])
 	}
 }
 
@@ -62,6 +68,63 @@ type quantizedLexical struct {
 	classes int
 	scale   float32
 	weights []int8
+	sparse  *lexicalRows
+}
+
+type lexicalEntry struct {
+	column uint8
+	value  int8
+}
+
+type lexicalRows struct {
+	offset  [lexicalBuckets + 1]uint32
+	entries []lexicalEntry
+}
+
+// Build a read-only index after fitting or decoding. The original weights
+// remain the source for serialization, native inference and partial widths.
+// Skip narrow or dense tables to bound the extra per-model memory.
+func (q *quantizedLexical) indexRows() {
+	if q.classes < 16 || q.classes > 64 || !(q.scale > 0 && q.scale < math.MaxFloat32/(128*24)) {
+		return
+	}
+	count := 0
+	for _, v := range q.weights {
+		if v != 0 {
+			count++
+		}
+	}
+	if count > len(q.weights)/8 {
+		return
+	}
+	s := &lexicalRows{entries: make([]lexicalEntry, 0, count)}
+	for i := 0; i < lexicalBuckets; i++ {
+		for c, v := range q.weights[i*q.classes : (i+1)*q.classes] {
+			if v != 0 {
+				s.entries = append(s.entries, lexicalEntry{uint8(c), v})
+			}
+		}
+		s.offset[i+1] = uint32(len(s.entries))
+	}
+	q.sparse = s
+}
+
+// The built-in head starts with a zero residual. Skip only zero weights,
+// preserving the order of every signed feature, including repeated buckets.
+func (s *lexicalRows) project(raw []byte, scale float32, out *[64]float32) {
+	var f lexicalFeatures
+	f.collect(raw)
+	if f.n == 0 {
+		return
+	}
+	scale /= float32(math.Sqrt(float64(f.n)))
+	for _, k := range f.index[:f.n] {
+		i := int(k & (lexicalBuckets - 1))
+		w := math.Float32frombits(math.Float32bits(scale) ^ uint32(k&0x8000)<<16)
+		for _, e := range s.entries[s.offset[i]:s.offset[i+1]] {
+			out[e.column&63] += w * float32(e.value)
+		}
+	}
 }
 
 func (q *quantizedLexical) ProjectResidualLogits(raw []byte, logits []float32) {
@@ -91,6 +154,10 @@ func (m *Model) projectLexical(payload []byte, residual *[64]float32, n int) {
 		return
 	}
 	if q, ok := m.lexical.(*quantizedLexical); ok {
+		if q.sparse != nil && n >= q.classes {
+			q.sparse.project(payload, q.scale, residual)
+			return
+		}
 		q.ProjectResidualLogits(payload, residual[:n])
 	} else {
 		addCustomResidual(m.lexical, payload, residual, n)
