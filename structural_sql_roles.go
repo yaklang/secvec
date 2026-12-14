@@ -30,10 +30,14 @@ func SQLRoleFeatureNames() [SQLRoleWidth]string {
 }
 
 func (m *SQLRoleVector) observe(track StructureTrack, t *ragel.SyntaxSummary, r *ragel.SQLRelations) {
+	v := m[int(track)*SQLRoleWidth:][:SQLRoleWidth]
+	sqlRoleBlock(v, t, r)
+}
+
+func sqlRoleBlock(v []float32, t *ragel.SyntaxSummary, r *ragel.SQLRelations) {
 	if t == nil || r == nil {
 		return
 	}
-	v := m[int(track)*SQLRoleWidth:][:SQLRoleWidth]
 	q := &t.SQL
 	b, f, p, g := &q.Bindings, &q.Flow, &q.Pairs, &r.Geometry
 	// Each direct pair consumes at least one distinct token.

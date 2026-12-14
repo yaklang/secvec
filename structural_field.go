@@ -66,6 +66,51 @@ func grammarCovered(p *ragel.FieldProfile, t *ragel.SyntaxSummary) bool {
 	return !t.Status.Incomplete() && uint64(t.Processed) == t.Bytes && t.Bytes == uint64(p.Bytes)
 }
 
+// Density features have different classes than the transition spectrum.
+// For example, '_' contributes to symbol density and transitions as a letter.
+type fieldByteRole struct{ class, vowel, symbol uint8 }
+
+var fieldByteRoles = func() (a [256]fieldByteRole) {
+	const (
+		letter = iota
+		digit
+		space
+		control
+		high
+		symbol
+	)
+	for i := range a {
+		b := byte(i)
+		switch {
+		case (b|32)-'a' < 26:
+			a[i].class = letter
+			switch b | 32 {
+			case 'a', 'e', 'i', 'o', 'u':
+				a[i].vowel = 1
+			}
+		case b >= '0' && b <= '9':
+			a[i].class = digit
+		case b == ' ' || b == '\t' || b == '\n' || b == '\r':
+			a[i].class = space
+		case b < 32 || b == 127:
+			a[i].class = control
+		case b >= 128:
+			a[i].class = high
+		default:
+			a[i].class = symbol
+			a[i].symbol = 1
+		}
+	}
+	return
+}()
+
+func fieldLog(n uint32) float64 {
+	if n < uint32(len(entropyLog2LUT)) {
+		return entropyLog2LUT[n]
+	}
+	return math.Log2(float64(n))
+}
+
 func (v *FieldVector) projectProfile(p *ragel.FieldProfile, t *ragel.SyntaxSummary, q *ragel.SyntaxSequence) {
 	if t == nil {
 		return
@@ -82,39 +127,39 @@ func (v *FieldVector) projectProfile(p *ragel.FieldProfile, t *ragel.SyntaxSumma
 		return
 	}
 	n := int(p.Bytes)
-	var letters, digits, blanks, controls, high, symbols, distinct, unique, vowels, peak int
-	var classes [6]int
-	for i, c := range p.Frequency {
-		if c == 0 {
+	var distinct, unique, vowels, peak int
+	var freq, classes [6]int
+	var sum float64
+	// Short fields leave most bins empty. Skip zero blocks without
+	// changing the summation order used by FieldProfile.Entropy.
+	for k := 0; k < len(p.Frequency); k += 8 {
+		block := (*[8]uint32)(p.Frequency[k : k+8])
+		if block[0]|block[1]|block[2]|block[3]|block[4]|block[5]|block[6]|block[7] == 0 {
 			continue
 		}
-		b := byte(i)
-		count := int(c)
-		classes[syntaxRole(b)] += count
-		peak = max(peak, count)
-		distinct++
-		switch {
-		case (b|32)-'a' < 26:
-			letters += count
-			switch b | 32 {
-			case 'a', 'e', 'i', 'o', 'u':
-				vowels += count
+		for m, c := range block {
+			if c == 0 {
+				continue
 			}
-		case b >= '0' && b <= '9':
-			digits += count
-		case b == ' ' || b == '\t' || b == '\n' || b == '\r':
-			blanks += count
-		case b < 32 || b == 127:
-			controls += count
-		case b >= 128:
-			high += count
-		default:
-			symbols += count
-			unique++
+			b := byte(k + m)
+			count := int(c)
+			if c > 1 {
+				// Cache only the log. Precomputing the product would
+				// change rounding on architectures with fused multiply-add.
+				sum += float64(c) * fieldLog(c)
+			}
+			classes[syntaxRole(b)] += count
+			peak = max(peak, count)
+			distinct++
+			role := fieldByteRoles[b]
+			freq[role.class] += count
+			unique += int(role.symbol)
+			vowels += int(role.vowel) * count
 		}
 	}
+	letters, digits, blanks, controls, high, symbols := freq[0], freq[1], freq[2], freq[3], freq[4], freq[5]
 	v[0] = clamp01(math.Log1p(float64(n)) / math.Log1p(4096))
-	v[1] = clamp01(p.Entropy() / 8)
+	v[1] = clamp01((fieldLog(p.Bytes) - sum/float64(n)) / 8)
 	v[2] = structureRatio(float32(distinct), float32(n))
 	v[3] = structureRatio(float32(unique), float32(min(n, 20)))
 	for j, c := range [...]int{letters, digits, blanks, controls, high, symbols, classes[synQuote], classes[synBracket], int(p.Frequency['/']), int(p.Frequency['\\']), int(p.Frequency['%']), int(p.Frequency['+'])} {
@@ -122,7 +167,7 @@ func (v *FieldVector) projectProfile(p *ragel.FieldProfile, t *ragel.SyntaxSumma
 	}
 	var trans [36]int
 	switches := 0
-	for a, row := range p.Transitions {
+	for a, row := range &p.Transitions {
 		for b, count := range row {
 			trans[a*6+b] = int(count)
 			if a != b {

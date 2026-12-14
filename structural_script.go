@@ -87,10 +87,14 @@ func scriptView(v []float32, t *ragel.SyntaxSummary, s ragel.SyntaxStatus, r *ra
 }
 
 func (m *ScriptVector) observe(track StructureTrack, t *ragel.SyntaxSummary, r *ragel.JavaScriptRelationSet, alt ragel.StandaloneJavaScript) {
+	v := m[int(track)*ScriptWidth:][:ScriptWidth]
+	scriptBlock(v, t, r, alt)
+}
+
+func scriptBlock(v []float32, t *ragel.SyntaxSummary, r *ragel.JavaScriptRelationSet, alt ragel.StandaloneJavaScript) {
 	if t == nil || r == nil {
 		return
 	}
-	v := m[int(track)*ScriptWidth:][:ScriptWidth]
 	scriptView(v[:ScriptViewWidth], t, t.JavaScript.Status, r)
 	scriptView(v[ScriptViewWidth:], t, alt.Status, alt.Relations)
 }

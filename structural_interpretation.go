@@ -139,21 +139,14 @@ func textBytes(p *ragel.FieldProfile) bool {
 func (x *InterpretationVector) project(view *ragel.FieldView) {
 	t, p := view.Summary, view.Profile
 	(*FieldVector)(x[:96]).projectProfile(p, t, view.Sequence)
-	var g StructuralVector
-	projectGrammar(&g, t)
-	copy(x[96:176], g[16:96])
+	// FieldVector and the structural grammar share coordinates 80..95.
+	grammarBody((*[96]float32)(x[80:176]), t)
 	for i := range interpretationSymbols {
 		x[176+i] = structureRatio(float32(p.Frequency[interpretationSymbols[i]]), float32(p.Bytes))
 	}
-	var m MarkupVector
-	m.observe(StructureRaw, t, view.MarkupRelations)
-	copy(x[192:228], m[:MarkupWidth])
-	var q SQLRoleVector
-	q.observe(StructureRaw, t, view.SQLRelations)
-	copy(x[228:272], q[:SQLRoleWidth])
-	var j ScriptVector
-	j.observe(StructureRaw, t, view.JavaScriptRelations, view.StandaloneJavaScript)
-	copy(x[272:352], j[:ScriptWidth])
+	markupBlock(x[192:228], t, view.MarkupRelations)
+	sqlRoleBlock(x[228:272], t, view.SQLRelations)
+	scriptBlock(x[272:352], t, view.JavaScriptRelations, view.StandaloneJavaScript)
 	footprintBlock(x[352:], view.Footprint)
 }
 

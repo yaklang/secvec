@@ -45,10 +45,14 @@ func markupDistance(v []float32, d *ragel.MarkupDistance, n uint32) {
 }
 
 func (m *MarkupVector) observe(track StructureTrack, t *ragel.SyntaxSummary, r *ragel.MarkupRelationSet) {
+	v := m[int(track)*MarkupWidth:][:MarkupWidth]
+	markupBlock(v, t, r)
+}
+
+func markupBlock(v []float32, t *ragel.SyntaxSummary, r *ragel.MarkupRelationSet) {
 	if t == nil || r == nil {
 		return
 	}
-	v := m[int(track)*MarkupWidth:][:MarkupWidth]
 	v[0], v[1] = 1, contentBit(t.Status.Incomplete())
 	v[2], v[3] = contentBit(t.Markup.Language == ragel.SyntaxHTML), contentBit(t.Markup.Language == ragel.SyntaxXML)
 	if r.Count == 0 {

@@ -354,6 +354,12 @@ func grammarPrefix(v []float32, t *ragel.SyntaxSummary) {
 
 func projectGrammar(v *StructuralVector, t *ragel.SyntaxSummary) {
 	grammarPrefix(v[:16], t)
+	grammarBody((*[96]float32)(v[:]), t)
+}
+
+// grammarBody fills coordinates 16..95. The field vector already
+// contains the same 16-coordinate prefix in its last block.
+func grammarBody(v *[96]float32, t *ragel.SyntaxSummary) {
 	q, j, m, c, g := &t.SQL, &t.JavaScript, &t.Markup, &t.CSS, &t.JSON
 	p, r := &t.Positions, &t.Relations
 	n, tokens := float32(t.Processed), float32(t.Tokens)
