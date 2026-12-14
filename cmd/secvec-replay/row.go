@@ -299,20 +299,22 @@ type httpRow struct {
 }
 
 type httpStream struct {
-	ranker     *secvec.HTTPFieldRankModel
-	joint      *secvec.HTTPJointRankModel
-	probeModel *secvec.HTTPMultiModel
-	probe      probeRow
-	observed   map[int]fieldSyntax
-	o          options
-	d          *secvec.HTTPDetector
-	profile    *secvec.HTTPProfile
-	w          secvec.HTTPRegionWorkspace
-	trace      []secvec.HTTPFieldTrace
-	spans      []secvec.HTTPFieldSpan
-	mapping    secvec.HTTPSourceMap
-	enc        *json.Encoder
-	kept, all  []field
+	ranker       *secvec.HTTPFieldRankModel
+	joint        *secvec.HTTPJointRankModel
+	semantic     *secvec.HTTPSemanticRankModel
+	semanticWork *secvec.HTTPSemanticWorkspace
+	probeModel   *secvec.HTTPMultiModel
+	probe        probeRow
+	observed     map[int]fieldSyntax
+	o            options
+	d            *secvec.HTTPDetector
+	profile      *secvec.HTTPProfile
+	w            secvec.HTTPRegionWorkspace
+	trace        []secvec.HTTPFieldTrace
+	spans        []secvec.HTTPFieldSpan
+	mapping      secvec.HTTPSourceMap
+	enc          *json.Encoder
+	kept, all    []field
 }
 
 // Leaf ranges are relative to the scanned field. A missing wire span

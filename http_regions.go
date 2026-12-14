@@ -76,6 +76,7 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	semantic                      *httpSemanticState
 	audit                         httpFeatureAudit
 	content                       httpContentSlots
 	sampling                      edgeSampling
@@ -312,7 +313,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		nameRanks = w.identifiers.finish(len(ranks), cfg.Selection.MaxK, &discarded, &highest)
 	}
 	selected := len(ranks) + len(nameRanks)
-	if w.structure != nil {
+	if w.structure != nil && w.semantic == nil {
 		w.structure.finish(ranks, nameRanks)
 	}
 	if cap(w.out) < selected {
@@ -572,7 +573,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		meta.truncated = true
 		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
 	}
-	if w.structure != nil {
+	if w.structure != nil && w.semantic == nil {
 		w.observeStructure(i, sc)
 	}
 	w.embed.sc = sc
@@ -662,7 +663,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			if w.content.mode != ContentOff {
 				w.retainContent(slot, index, v, st)
 			}
-			if w.structure != nil {
+			if w.semantic != nil {
+				w.semantic.captureName(w, slot, index, st != nil)
+			} else if w.structure != nil {
 				w.structure.retain(slot, index, true)
 			}
 		}
@@ -683,7 +686,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	}
 	slot, ok := w.top.Offer(index, score)
 	if ok {
-		if w.structure != nil {
+		if w.semantic != nil {
+			w.semantic.capture(w, slot, index, st != nil)
+		} else if w.structure != nil {
 			w.structure.retain(slot, index, false)
 		}
 		if w.content.mode != ContentOff {

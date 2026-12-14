@@ -18,6 +18,8 @@
 // observations. See set.go for the exact layout and missing-view flags.
 // -mode interpretations uses a separate SVSI0001 layout. See interpretations.go.
 // -mode grams appends one sketch per interpretation in SVSG0001.
+// -mode http-semantic exports SVHS0001 features for a single held-out
+// fold with -teacher. Supply complete, independently framed requests.
 // Keep the output private. Metadata, including the SHA and outcome flags,
 // is for joins and quality checks only. Labels stay in the caller's manifest.
 package main
@@ -366,6 +368,12 @@ func export(mode, structure string, inner ragel.SyntaxLanguage, sequence bool, s
 }
 
 func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool, set setOptions, src io.Reader, dst io.Writer) error {
+	if mode == "http-semantic" || set.teacher != "" {
+		if mode != "http-semantic" || set.teacher == "" || structure != "all" || inner != 0 || sequence || set != (setOptions{teacher: set.teacher}) {
+			return errors.New("http-semantic requires -teacher and a fixed observation profile")
+		}
+		return exportSemanticHTTP(set.teacher, src, dst)
+	}
 	if set.size < 0 || set.fixed && set.size == 0 || set.size != 0 && mode != "http" {
 		return errors.New("set-size is HTTP only and fixed-k requires a positive set-size")
 	}
@@ -441,7 +449,7 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 		}
 		err = e.w.SetStructureOptions(opts)
 	default:
-		return errors.New("choose payload, interpretations, grams or http")
+		return errors.New("choose payload, interpretations, grams, http or http-semantic")
 	}
 	if err != nil {
 		return err
@@ -494,11 +502,12 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 	}
 }
 func main() {
-	mode := flag.String("mode", "payload", "payload, interpretations, grams or http")
+	mode := flag.String("mode", "payload", "payload, interpretations, grams, http or http-semantic")
 	structure := flag.String("structure", "all", "structure collection: all, container, adaptive or selected (HTTP only)")
 	var inner ragel.SyntaxLanguage
 	sequence := flag.Bool("sequence", false, "append token and grammar transition vectors")
 	var set setOptions
+	flag.StringVar(&set.teacher, "teacher", "", "out-of-fold SVSEMR01 model for http-semantic only")
 	flag.BoolVar(&set.footprint, "footprint", false, "append per-track spatial coverage (HTTP requires -set-size)")
 	flag.BoolVar(&set.markup, "markup-relations", false, "append HTML/XML ownership and distance features (HTTP requires -set-size)")
 	flag.BoolVar(&set.sqlRoles, "sql-roles", false, "append SQL role and predicate features (HTTP requires -set-size)")

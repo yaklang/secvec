@@ -115,7 +115,9 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 			if bound && !v.Identifier && r.Evidence.Kind == HTTPBehaviorSystemPath && v.Vector[DimPrimPathTraversal] >= minHTTPValueRisk {
 				out.Family = ClassPathTraversal
 			}
-			if p, ok := w.RegionStructure(j); ok {
+			if w.semantic != nil {
+				out.Syntax = w.semantic.syntax(w, j)
+			} else if p, ok := w.RegionStructure(j); ok {
 				ctx := detectionSyntax(&p)
 				out.Syntax = &ctx
 			}

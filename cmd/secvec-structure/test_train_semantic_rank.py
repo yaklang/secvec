@@ -92,6 +92,39 @@ class SemanticTraining(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sketch"):
             self.read()
 
+    def test_balanced_parents(self):
+        for i, r in enumerate(self.labels[:240]):
+            if i and r["y"]:
+                r["family"] = "second"
+        self.read()
+        parents = []
+        data, _ = S.read_inputs(self.path, self.manifest, parents=parents)
+        self.assertEqual(len(parents), 240)
+        indices = np.array([0, 1, 2, 3, 6])
+        w = S.fold_weights(parents, indices, "family", 0, 0.2)
+        np.testing.assert_allclose(w, [0.5, 2, 2, 0.25, 0.25])
+        # Changing the mix in the excluded fold cannot change the weights.
+        parents[9]["family"] = "test"
+        np.testing.assert_array_equal(
+            w, S.fold_weights(parents, indices, "family", 0, 0.2)
+        )
+        with threadpool_limits(limits=1):
+            model, stats = S.train(
+                data, [12, 71, 86], parents=parents, balance="source"
+            )
+        self.assertEqual(stats["balance"], "source")
+        self.assertEqual(model[:8], S.MAGIC)
+        for kw in (
+            {"balance": "family"},
+            {"balance": "invalid"},
+            {"power": np.nan},
+            {"parents": parents[1:]},
+            {"parents": [parents[1], parents[0], *parents[2:]]},
+            {"parents": parents + self.labels[240:241]},
+        ):
+            with self.subTest(keys=list(kw)), self.assertRaises(ValueError):
+                S.train(data, [12, 71, 86], **kw)
+
     def test_training(self):
         self.assertEqual(V.GRAM_ROW.itemsize, 11480 + 7 * 512)
         data, counts = self.read()

@@ -15,6 +15,7 @@ type resultRecord struct {
 	Result       secvec.DetectionResult         `json:"result"`
 	FieldRank    *secvec.HTTPFieldRanking       `json:"field_rank,omitempty"`
 	JointRank    *secvec.HTTPJointRanking       `json:"joint_rank,omitempty"`
+	HTTPSemantic *secvec.HTTPSemanticRanking    `json:"http_semantic_rank,omitempty"`
 	ViewRank     *secvec.PayloadViewRanking     `json:"view_rank,omitempty"`
 	SemanticRank *secvec.PayloadSemanticRanking `json:"semantic_rank,omitempty"`
 }
@@ -38,7 +39,11 @@ func (s *httpStream) resultRow(f offline.Frame) error {
 	var r secvec.DetectionResult
 	var err error
 	var rank *secvec.HTTPJointRanking
-	if s.joint != nil {
+	var semantic *secvec.HTTPSemanticRanking
+	if s.semantic != nil {
+		semantic = new(secvec.HTTPSemanticRanking)
+		r, *semantic, err = s.d.DetectSemanticResultInto(f.Raw, s.o.cfg, s.profile, s.semanticWork, input, s.semantic)
+	} else if s.joint != nil {
 		rank = new(secvec.HTTPJointRanking)
 		r, *rank, err = s.d.DetectRankedResultInto(f.Raw, s.o.cfg, s.profile, &s.w, input, s.joint)
 	} else {
@@ -49,6 +54,7 @@ func (s *httpStream) resultRow(f offline.Frame) error {
 	}
 	out := s.o.resultRecord(f, r)
 	out.JointRank = rank
+	out.HTTPSemantic = semantic
 	if s.ranker != nil {
 		var ranking secvec.HTTPFieldRanking
 		if err == nil {

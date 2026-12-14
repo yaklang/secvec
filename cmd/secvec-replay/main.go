@@ -28,6 +28,7 @@ type options struct {
 	semanticRank               string
 	fieldRank                  string
 	jointRank                  string
+	httpSemantic               string
 	shadow                     string
 	probeOrder                 string
 	probeK                     int
@@ -57,9 +58,10 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.StringVar(&o.capture, "capture", "", "trusted HTTP capture state for -result (unknown, partial or complete, default unknown)")
 	flags.StringVar(&o.payloadRank, "payload-rank", "", "local SVPRNK01 forest or SVPRNK02 ensemble for auxiliary payload ranking (fixed syntax options)")
 	flags.StringVar(&o.viewRank, "view-rank", "", "local SVVRNK01 ensemble for whole-value ranking (-mode payload -dim 128 -result)")
-	flags.StringVar(&o.semanticRank, "semantic-rank", "", "local SVSEMR01 ensemble for semantic ranking (-mode payload -dim 128 -result)")
+	flags.StringVar(&o.semanticRank, "semantic-rank", "", "local SVSEMR01 with 128d payload -result or as the teacher for -http-semantic-rank")
 	flags.StringVar(&o.fieldRank, "field-rank", "", "local SVFRNK01 ensemble for auxiliary HTTP value ranking (fixed syntax options)")
 	flags.StringVar(&o.jointRank, "joint-rank", "", "local SVJRNK01 content ensemble for HTTP -result (fixed syntax options)")
+	flags.StringVar(&o.httpSemantic, "http-semantic-rank", "", "local SVHSRM01 for HTTP -result, with its SVSEMR01 teacher in -semantic-rank")
 	flags.StringVar(&o.shadow, "shadow", "", "compact HTTP enforcement audit with exact scores (complete, partial or unknown input)")
 	flags.StringVar(&o.format, "format", "framed", "binary input on stdin (framed)")
 	flags.Int64Var(&o.maxBytes, "max-request-bytes", 128<<20, "maximum bytes per input frame")
@@ -131,8 +133,11 @@ func parse(args []string, diag io.Writer) (options, error) {
 			return options{}, errors.New("semantic ranking requires 128d payload results without another ranker or syntax options")
 		}
 	} else {
-		if o.payloadRank != "" || o.viewRank != "" || o.semanticRank != "" {
+		if o.payloadRank != "" || o.viewRank != "" || o.semanticRank != "" && o.httpSemantic == "" {
 			return options{}, errors.New("payload ranking requires payload mode")
+		}
+		if o.httpSemantic != "" && (!o.result || o.semanticRank == "" || o.fieldRank != "" || o.jointRank != "" || o.structure != "off") {
+			return options{}, errors.New("HTTP semantic ranking requires -result and -semantic-rank without other field or syntax options")
 		}
 		if o.fieldRank != "" && o.structure != "off" {
 			return options{}, errors.New("field ranking has its own fixed syntax profile")
@@ -262,7 +267,29 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if o.jointRank != "" {
+		if o.httpSemantic != "" {
+			b, err := offline.ReadRanker(o.semanticRank)
+			if err != nil {
+				return err
+			}
+			teacher, err := secvec.DecodePayloadSemanticRankModel(b)
+			if err != nil {
+				return err
+			}
+			b, err = offline.ReadRanker(o.httpSemantic)
+			if err != nil {
+				return err
+			}
+			if s.semantic, err = secvec.DecodeHTTPSemanticRankModel(b, teacher); err != nil {
+				return err
+			}
+			s.semanticWork = new(secvec.HTTPSemanticWorkspace)
+			defer s.semanticWork.Close()
+			s.semanticWork.SetFramingOptions(o.framing)
+			if err = s.semanticWork.SetByteBudget(o.budget); err != nil {
+				return err
+			}
+		} else if o.jointRank != "" {
 			b, err := offline.ReadRanker(o.jointRank)
 			if err != nil {
 				return err

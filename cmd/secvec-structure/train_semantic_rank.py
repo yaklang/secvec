@@ -17,7 +17,9 @@ export. Matching observations are an extra check, not a proof of equivalence.
 The model combines three independent structure fits with a sparse lexical
 projection and a tree using train-fold-only bit selection. Only originals
 train the models. Variants inform the maximum per calibration parent, never
-the mass of a training parent. Standardized margins are ranking features.
+the mass of a training parent. Optional family and source balancing changes
+the losses inside each fit fold. Bit selection, held-out scaling and cuts
+use the original parent distribution. Standardized margins are ranking features.
 They do not estimate deployment probabilities. Requires NumPy, LightGBM,
 SciPy and scikit-learn. All exports and fitted artifacts are private.
 """
@@ -46,7 +48,7 @@ GRAMS = 4096
 LANG = view.LANGUAGE
 
 
-def read_inputs(path, manifest):
+def read_inputs(path, manifest, *, parents=None):
     records = []
     rows, parent, y, fold, _, _ = view.read_rows(
         path, manifest, grams=True, records=records
@@ -98,6 +100,8 @@ def read_inputs(path, manifest):
     k = np.r_[np.zeros(len(train), int), modes]
     x = rows["views"]["x"][i[:, None], k[:, None], LANG]
     bits = rows["grams"][i, k]
+    if parents is not None:
+        parents.extend(records[j] for j in train)
     return (
         np.ascontiguousarray(x),
         bits,
@@ -194,7 +198,16 @@ def floor(positive, loss_percent):
     return float(np.sort(positive)[len(positive) * loss_percent // 100])
 
 
-def train(data, seeds):
+def fold_weights(parents, indices, balance, power, mass):
+    # No parent counts from the held fold may influence the fit. Only
+    # originals are scored, including for the smaller expression contrast.
+    w, _ = cohorts.plan(
+        (parents[i] for i in indices), balance=balance, power=power, attack_mass=mass
+    )
+    return np.asarray(w, dtype="f8")
+
+
+def train(data, seeds, *, parents=None, balance="parent", power=0.5):
     if (
         len(seeds) != 3
         or len(set(seeds)) != 3
@@ -203,6 +216,21 @@ def train(data, seeds):
         raise ValueError("supply three distinct nonnegative int32 seeds")
     x, bits, y, expression, fold, ref = data
     n = len(y)
+    if balance not in cohorts.BALANCE or not 0 <= power <= 1:
+        raise ValueError("invalid weighting")
+    if balance != "parent" and parents is None:
+        raise ValueError("balancing requires training parents")
+    if parents is not None:
+        _, audit = cohorts.plan(parents, balance=balance, power=power)
+        if (
+            len(parents) != n
+            or audit["parents"] != n
+            or any(
+                r["fold"] != fold[i] or (r["label"] == "attack") != bool(y[i])
+                for i, r in enumerate(parents)
+            )
+        ):
+            raise ValueError("inconsistent training parents")
     if len(x) != n + len(ref) or not len(ref) or bits.shape != (len(x), GRAMS // 8):
         raise ValueError("inconsistent observation count")
     raw = np.full((len(x), 5), np.nan)
@@ -211,10 +239,15 @@ def train(data, seeds):
     for held in [*np.unique(fold), -1]:
         fit = np.flatnonzero(fold != held)
         test = np.flatnonzero(fold == held)
-        w = weights(y[fit], 0.2)
         group = fit[expression[fit] | (y[fit] != 0)]
         labels = expression[group]
-        contrast = weights(labels, 0.25)
+        if balance == "parent":
+            w = weights(y[fit], 0.2)
+            contrast = weights(labels, 0.25)
+        else:
+            w = fold_weights(parents, fit, balance, power, 0.2)
+            # Expression positives are benign. Keep their share at 25%.
+            contrast = fold_weights(parents, group, balance, power, 0.75)
         heads = [tree(x[fit], y[fit], w, s) for s in seeds]
         rules = [tree(x[group], labels, contrast, s, small=True) for s in seeds]
         columns = select_bits(bits[fit], y[fit])
@@ -280,6 +313,8 @@ def train(data, seeds):
         "reference_parents": len(background),
         "calibration_readings": len(ref),
         "folds": len(np.unique(fold)),
+        "balance": balance,
+        "power": power,
         "seeds": seeds,
         "cuts": cuts,
         "order": "structure replicas, joint tree, linear sketch",
@@ -294,10 +329,20 @@ def main(argv=None):
     p.add_argument("manifest", type=Path)
     p.add_argument("output", type=Path)
     p.add_argument("--seeds", type=int, nargs=3, default=[86, 12, 464])
+    p.add_argument("--balance", choices=cohorts.BALANCE, default="parent")
+    p.add_argument(
+        "--power",
+        type=float,
+        default=0.5,
+        help="0 equal groups, 1 natural parent frequencies",
+    )
     args = p.parse_args(argv)
     with threadpool_limits(limits=1):
-        data, counts = read_inputs(args.observations, args.manifest)
-        model, stats = train(data, args.seeds)
+        parents = []
+        data, counts = read_inputs(args.observations, args.manifest, parents=parents)
+        model, stats = train(
+            data, args.seeds, parents=parents, balance=args.balance, power=args.power
+        )
     with args.output.open("xb") as out:
         out.write(model)
     print(

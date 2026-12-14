@@ -23,6 +23,7 @@ import (
 // All suffixes count toward SlotBytes.
 // No label, field name or key sketch is exported in a slot.
 type setOptions struct {
+	teacher          string
 	size             int
 	fixed, footprint bool
 	fieldProfile     bool
