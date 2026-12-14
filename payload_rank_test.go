@@ -50,7 +50,7 @@ func TestPayloadRankFormat(t *testing.T) {
 		var p payloadRankCandidates
 		p.current.length = 1
 		p.current.x[88+92] = 1
-		r, err := p.score(0, m.forest)
+		r, err := p.score(0, m)
 		if err != nil || !r.Available || r.Margin != 1.25 || r.Band != 3 || r.Score != sigmoid64(1.25) {
 			t.Fatalf("damaged model after clearing input: %+v %v", r, err)
 		}
@@ -59,12 +59,12 @@ func TestPayloadRankFormat(t *testing.T) {
 			t.Fatal(err)
 		}
 		p.current.x[183] = v
-		r, err = p.score(0, m2.forest)
+		r, err = p.score(0, m2)
 		if err != nil || v == .5 && (r.Margin != -.75 || r.Band != 1) || v > .5 && (r.Margin != 1.25 || r.Band != 3) {
 			t.Fatalf("wrong split or boundary: %+v %v", r, err)
 		}
 		p.current.x[88+92] = 0
-		if _, err = p.score(0, m2.forest); err == nil {
+		if _, err = p.score(0, m2); err == nil {
 			t.Fatal("accepted absent observation")
 		}
 	}
@@ -155,12 +155,12 @@ func TestPayloadRankRetainedWinners(t *testing.T) {
 		p.retain(&d)
 	}
 	for _, j := range []int{1, 4} {
-		r, err := p.score(j, m.forest)
+		r, err := p.score(j, m)
 		if err != nil || r.Offset != j*3 || (r.Margin > 0) != (j == 1) {
 			t.Fatalf("candidate %d: %+v %v", j, r, err)
 		}
 	}
-	if _, err := p.score(5, m.forest); err == nil {
+	if _, err := p.score(5, m); err == nil {
 		t.Fatal("scored unrelated segment")
 	}
 }

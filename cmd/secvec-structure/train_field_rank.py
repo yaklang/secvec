@@ -211,27 +211,36 @@ def emit_node(nodes, node):
     return i
 
 
-def encode_wire(model, cuts):
+def encode_booster(model, cuts, magic, width, columns):
     """Use <= on finite numeric features, with the bias in the first tree."""
     dump = model.dump_model()
     if (
         dump["num_class"] != 1
         or dump["num_tree_per_iteration"] != 1
         or dump["average_output"]
-        or dump["max_feature_idx"] != 127
+        or dump["max_feature_idx"] != len(columns) - 1
+        or len(set(columns)) != len(columns)
+        or any(not 0 <= i < width for i in columns)
         or not 0 < len(dump["tree_info"]) <= 1024
     ):
-        raise ValueError("expected a single numeric field forest")
+        raise ValueError("expected a single numeric forest with valid columns")
     body = bytearray(
-        struct.pack("<8sHHdddd", b"SVFWIR01", 128, len(dump["tree_info"]), 0, *cuts)
+        struct.pack("<8sHHdddd", magic, width, len(dump["tree_info"]), 0, *cuts)
     )
     for tree in dump["tree_info"]:
         nodes = []
         emit_node(nodes, tree["tree_structure"])
+        if len(nodes) > 255:
+            raise ValueError("tree exceeds the binary node limit")
         body.extend(struct.pack("<B", len(nodes)))
-        for node in nodes:
-            body.extend(struct.pack("<BBBd", *node))
+        for col, left, right, value in nodes:
+            feature = 255 if col == 255 else columns[col]
+            body.extend(struct.pack("<BBBd", feature, left, right, value))
     return seal(body)
+
+
+def encode_wire(model, cuts):
+    return encode_booster(model, cuts, b"SVFWIR01", 128, range(128))
 
 
 def encode_reference(model, cuts):

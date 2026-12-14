@@ -111,6 +111,12 @@ type StructureProjection struct {
 	// FieldView to fall back to raw. Enable SyntaxOptions.FieldProfile.
 	// Check FieldIsHypothesis before treating it as protocol content.
 	Field FieldVector
+	// Markup preserves container and sibling relations per track when
+	// MarkupRelations is enabled. It does not affect track selection.
+	Markup MarkupVector
+	// SQLRoles uses the same opt-in observer as SQLRelations. It
+	// projects each track separately before any evidence sampling.
+	SQLRoles SQLRoleVector
 	// Footprint keeps the field and normalized observations separate,
 	// even when the primary grammar is shared. Opt in with Footprint.
 	Footprint FootprintVector
@@ -273,15 +279,19 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 	if rawSequence := sc.TrackSequence(ragel.TrackRaw); rawSequence != nil {
 		out.projectSequence(sc, &tracks, rawSequence)
 	}
+	if a := sc.MarkupRelations(ragel.TrackRaw); a != nil {
+		out.Markup.project(sc, &tracks, a)
+	}
+	if a := sc.SQLRelations(ragel.TrackRaw); a != nil {
+		out.SQLRoles.project(sc, &tracks, a)
+		out.projectSQLRelations(sc, field, a)
+	}
 	t := tracks[out.Primary]
 	projectGrammar(v, t)
 	if extraField {
 		tracks[StructureField] = nil
 	}
 	projectTrackDelta(v, &tracks, out)
-	if a := sc.SQLRelations(ragel.TrackRaw); a != nil {
-		out.projectSQLRelations(sc, field, a)
-	}
 	if a := sc.HTMLAttributes(ragel.TrackRaw); a != nil {
 		out.projectHTMLAttributes(sc, field, a)
 	}

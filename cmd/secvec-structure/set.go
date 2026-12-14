@@ -17,12 +17,15 @@ import (
 // Only the first Written slots are valid. The remaining slots are all zero.
 // With setFootprint, each fieldSlot is followed by a FootprintVector,
 // including the zero padding. With setFieldProfile a fieldProfile follows
-// any footprint. Both optional suffixes count toward SlotBytes.
+// any footprint. With setMarkup a MarkupVector follows. With setSQLRoles
+// an SQLRoleVector comes last. All suffixes count toward SlotBytes.
 // No label, field name or key sketch is exported in a slot.
 type setOptions struct {
 	size             int
 	fixed, footprint bool
 	fieldProfile     bool
+	markup           bool
+	sqlRoles         bool
 }
 
 type setHeader struct {
@@ -35,6 +38,8 @@ const (
 	setFixed
 	setFootprint
 	setFieldProfile
+	setMarkup
+	setSQLRoles
 )
 
 // Encoding identifies the declared field decoder. A nonzero encoding
@@ -43,6 +48,13 @@ const (
 type fieldProfile struct {
 	Encoding uint32
 	Vector   secvec.FieldVector
+}
+
+type fieldSuffix struct {
+	spatial  secvec.FootprintVector
+	profile  fieldProfile
+	markup   secvec.MarkupVector
+	sqlRoles secvec.SQLRoleVector
 }
 
 // Selected counts the whole adaptive selection, including identifiers.
@@ -118,6 +130,14 @@ func (e *exporter) writeHeader(out io.Writer) error {
 		h.Options |= setFieldProfile
 		h.SlotBytes += uint32(binary.Size(fieldProfile{}))
 	}
+	if e.set.markup {
+		h.Options |= setMarkup
+		h.SlotBytes += uint32(binary.Size(secvec.MarkupVector{}))
+	}
+	if e.set.sqlRoles {
+		h.Options |= setSQLRoles
+		h.SlotBytes += uint32(binary.Size(secvec.SQLRoleVector{}))
+	}
 	if _, err := io.WriteString(out, "SVSK0001"); err != nil {
 		return err
 	}
@@ -168,7 +188,7 @@ func contextCodes(t *secvec.HTTPFieldTrace) (loc, container, component, position
 	return
 }
 
-func (e *exporter) fill(s *fieldSlot, spatial *secvec.FootprintVector, profile *fieldProfile, j int, v *secvec.HTTPRegion) error {
+func (e *exporter) fill(s *fieldSlot, extra *fieldSuffix, j int, v *secvec.HTTPRegion) error {
 	if uint(v.Index) >= uint(len(e.trace)) {
 		return errors.New("field outside trace")
 	}
@@ -219,10 +239,16 @@ func (e *exporter) fill(s *fieldSlot, spatial *secvec.FootprintVector, profile *
 		}
 		s.Structure, s.Inner, s.Sequence = p.Vector, p.Inner.Vector, p.Sequence
 		if e.set.footprint {
-			*spatial = p.Footprint
+			extra.spatial = p.Footprint
 		}
 		if e.set.fieldProfile {
-			profile.Encoding, profile.Vector = uint32(p.FieldEncoding), p.Field
+			extra.profile.Encoding, extra.profile.Vector = uint32(p.FieldEncoding), p.Field
+		}
+		if e.set.markup {
+			extra.markup = p.Markup
+		}
+		if e.set.sqlRoles {
+			extra.sqlRoles = p.SQLRoles
 		}
 	}
 	return nil
@@ -240,10 +266,9 @@ func (e *exporter) writeSet(out io.Writer, r secvec.HTTPRegionReport) error {
 	}
 	for j := 0; j < e.set.size; j++ {
 		var s fieldSlot
-		var spatial secvec.FootprintVector
-		var profile fieldProfile
+		var extra fieldSuffix
 		if j < n {
-			if err := e.fill(&s, &spatial, &profile, j, &r.Fields[j]); err != nil {
+			if err := e.fill(&s, &extra, j, &r.Fields[j]); err != nil {
 				return err
 			}
 		}
@@ -251,12 +276,22 @@ func (e *exporter) writeSet(out io.Writer, r secvec.HTTPRegionReport) error {
 			return err
 		}
 		if e.set.footprint {
-			if err := binary.Write(out, binary.LittleEndian, &spatial); err != nil {
+			if err := binary.Write(out, binary.LittleEndian, &extra.spatial); err != nil {
 				return err
 			}
 		}
 		if e.set.fieldProfile {
-			if err := binary.Write(out, binary.LittleEndian, &profile); err != nil {
+			if err := binary.Write(out, binary.LittleEndian, &extra.profile); err != nil {
+				return err
+			}
+		}
+		if e.set.markup {
+			if err := binary.Write(out, binary.LittleEndian, &extra.markup); err != nil {
+				return err
+			}
+		}
+		if e.set.sqlRoles {
+			if err := binary.Write(out, binary.LittleEndian, &extra.sqlRoles); err != nil {
 				return err
 			}
 		}

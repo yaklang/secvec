@@ -52,7 +52,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.StringVar(&o.mode, "mode", "http", "http or payload")
 	flags.BoolVar(&o.result, "result", false, "emit unified detection results without a decision policy")
 	flags.StringVar(&o.capture, "capture", "", "trusted HTTP capture state for -result (unknown, partial or complete, default unknown)")
-	flags.StringVar(&o.payloadRank, "payload-rank", "", "local SVPRNK01 forest for auxiliary payload ranking (fixed syntax options)")
+	flags.StringVar(&o.payloadRank, "payload-rank", "", "local SVPRNK01 forest or SVPRNK02 ensemble for auxiliary payload ranking (fixed syntax options)")
 	flags.StringVar(&o.fieldRank, "field-rank", "", "local SVFRNK01 ensemble for auxiliary HTTP value ranking (fixed syntax options)")
 	flags.StringVar(&o.shadow, "shadow", "", "compact HTTP enforcement audit with exact scores (complete, partial or unknown input)")
 	flags.StringVar(&o.format, "format", "framed", "binary input on stdin (framed)")

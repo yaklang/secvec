@@ -3,16 +3,11 @@
 package secvec
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/binary"
 	"errors"
 	"slices"
 
 	"github.com/yaklang/minirehs/ragel"
 )
-
-const maxFieldRankPairs = 5
 
 // HTTPFieldRankModel is a parallel content ranker for retained values.
 // Each pair has a field model and a lexical reference. Their inputs
@@ -32,42 +27,17 @@ type fieldRankPair struct {
 // This detects damage. Authenticity must be established by the caller.
 func DecodeHTTPFieldRankModel(data []byte) (*HTTPFieldRankModel, error) {
 	invalid := errors.New("secvec: invalid HTTP field rank model")
-	if len(data) < 12+sha256.Size || len(data) > 4<<20 || string(data[:8]) != "SVFRNK01" {
+	b, n := rankHeader(data, "SVFRNK01")
+	if n == 0 {
 		return nil, invalid
-	}
-	b := data[:len(data)-sha256.Size]
-	h := sha256.Sum256(b)
-	if !bytes.Equal(data[len(b):], h[:]) {
-		return nil, invalid
-	}
-	n := binary.LittleEndian.Uint32(b[8:])
-	if n == 0 || n > maxFieldRankPairs || n%2 == 0 {
-		return nil, invalid
-	}
-	b = b[12:]
-	read := func(magic string, width int) *httpForest {
-		if len(b) < 4 {
-			return nil
-		}
-		size := binary.LittleEndian.Uint32(b)
-		b = b[4:]
-		if size > uint32(len(b)) {
-			return nil
-		}
-		f, err := decodeHTTPForest(b[:size], magic, width, width)
-		if err != nil {
-			return nil
-		}
-		b = b[size:]
-		return f
 	}
 	m := &HTTPFieldRankModel{pairs: make([]fieldRankPair, n)}
 	for i := range m.pairs {
-		a := read("SVFWIR01", 128)
+		a := b.next("SVFWIR01", 128)
 		if a == nil {
 			return nil, invalid
 		}
-		c := read("SVFLEX01", 88)
+		c := b.next("SVFLEX01", 88)
 		if c == nil {
 			return nil, invalid
 		}
@@ -172,7 +142,7 @@ func (m *HTTPFieldRankModel) score(v *HTTPRegion, p *StructureProjection) (r HTT
 		return r
 	}
 	wire, profile := fieldRankVectors(&v.Vector, p)
-	var a, b, alt [maxFieldRankPairs]float64
+	var a, b, alt [maxRankReplicas]float64
 	for j, f := range m.pairs {
 		a[j] = f.wire.margin(wire[:]) - f.wire.weak
 		b[j] = f.profile.margin(profile[:]) - f.profile.decision

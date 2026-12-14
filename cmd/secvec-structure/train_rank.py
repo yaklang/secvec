@@ -32,6 +32,7 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 from threadpoolctl import threadpool_limits
 
 WIDTH = 88 + 96
+ROLE_WIDTH = WIDTH + 32 + 32
 LEX = tuple(range(88))
 RAW = tuple(range(88 + 16, 88 + 32))
 PRIMARY = tuple(range(88 + 48, 88 + 64))
@@ -49,20 +50,24 @@ PRESETS = {
 }
 
 
-def read_rows(path, manifest, *, with_digests=False):
-    """Only lexical and sequence coordinates of the same winner enter X."""
-    dtype = np.dtype(
-        [
-            ("meta", "<u4", 8),
-            ("digest", "V32"),
-            ("lex", "<f4", 128),
-            ("grammar", "<f4", (2, 128)),
-            ("seq", "<f4", (2, 96)),
-        ]
-    )
+def read_rows(path, manifest, *, with_digests=False, roles=False):
+    """Read one explicit schema. Every coordinate comes from the same winner."""
+    magic = b"SVSP0028" if roles else b"SVSP0003"
+    layout = [
+        ("meta", "<u4", 8),
+        ("digest", "V32"),
+        ("lex", "<f4", 128),
+        ("grammar", "<f4", (2, 128)),
+    ]
+    if roles:
+        layout.append(("inner", "<f4", (2, 32)))
+    layout.append(("seq", "<f4", (2, 96)))
+    if roles:
+        layout.extend([("markup", "<f4", (2, 144)), ("sql", "<f4", (2, 176))])
+    dtype = np.dtype(layout)
     with path.open("rb") as stream:
-        if stream.read(8) != b"SVSP0003" or (path.stat().st_size - 8) % dtype.itemsize:
-            raise ValueError("expected whole SVSP0003 records")
+        if stream.read(8) != magic or (path.stat().st_size - 8) % dtype.itemsize:
+            raise ValueError(f"expected whole {magic.decode()} records")
         rows = np.fromfile(stream, dtype)
     folds, labels, strata = [], [], []
     seen, groups = set(), {}
@@ -116,6 +121,12 @@ def read_rows(path, manifest, *, with_digests=False):
             labels.append(y)
             strata.append(stratum)
     x = np.column_stack((rows["lex"][:, :88], rows["seq"][:, 0]))
+    if roles:
+        if not (
+            np.all(rows["markup"][:, 0, 0] == 1) and np.all(rows["sql"][:, 0, 32] == 1)
+        ):
+            raise ValueError("missing raw role observation")
+        x = np.column_stack((x, rows["markup"][:, 0, 4:36], rows["sql"][:, 0, :32]))
     if not len(rows) or not np.isfinite(x).all():
         raise ValueError("expected finite, nonempty training observations")
     data = x, np.asarray(labels), np.asarray(folds), np.asarray(strata)

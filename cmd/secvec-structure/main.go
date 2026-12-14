@@ -9,7 +9,9 @@
 // (with inner). A payloadSequence or httpSequence follows each row,
 // after the optional inner suffix.
 // For payloads -footprint adds four to the schema version and appends
-// a payloadFootprint after any other suffixes.
+// a payloadFootprint. -markup-relations adds eight to the payload
+// schema version and appends a payloadMarkup. -sql-roles adds sixteen
+// and appends a payloadSQL after the other optional suffixes.
 // HTTP -set-size selects SVSK0001 with a header and ranked field
 // observations. See set.go for the exact layout and missing-view flags.
 // Keep the output private. Metadata, including the SHA and outcome flags,
@@ -83,6 +85,14 @@ type payloadFootprint struct {
 	Winner, Peak secvec.FootprintVector
 }
 
+type payloadMarkup struct {
+	Winner, Peak secvec.MarkupVector
+}
+
+type payloadSQL struct {
+	Winner, Peak secvec.SQLRoleVector
+}
+
 type httpSequence struct {
 	First, Peak, Local secvec.SequenceVector
 }
@@ -99,6 +109,8 @@ type exporter struct {
 	inner      []secvec.InnerVector
 	sequences  []secvec.SequenceVector
 	footprints []secvec.FootprintVector
+	markup     []secvec.MarkupVector
+	sqlRoles   []secvec.SQLRoleVector
 	peak       secvec.SequenceVector
 }
 
@@ -107,6 +119,10 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 	var extra payloadInner
 	var seq payloadSequence
 	var spatial payloadFootprint
+	var links payloadMarkup
+	var sql payloadSQL
+	e.sqlRoles = e.sqlRoles[:0]
+	e.markup = e.markup[:0]
 	e.footprints = e.footprints[:0]
 	e.segments = e.segments[:0]
 	e.inner = e.inner[:0]
@@ -117,6 +133,18 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 			limited++
 		}
 		e.segments = append(e.segments, paired{p.Lexical, p.Structure.Vector})
+		if e.track.SQLRelations {
+			e.sqlRoles = append(e.sqlRoles, p.Structure.SQLRoles)
+			for i, x := range p.Structure.SQLRoles {
+				sql.Peak[i] = max(sql.Peak[i], x)
+			}
+		}
+		if e.track.MarkupRelations {
+			e.markup = append(e.markup, p.Structure.Markup)
+			for i, x := range p.Structure.Markup {
+				links.Peak[i] = max(links.Peak[i], x)
+			}
+		}
 		if e.track.Footprint {
 			e.footprints = append(e.footprints, p.Structure.Footprint)
 			for i, x := range p.Structure.Footprint {
@@ -156,6 +184,12 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 		row.Meta.Index = uint32(r.Evidence.Index)
 		row.Meta.Retained = 1
 		row.Winner = e.segments[r.Evidence.Index]
+		if e.track.SQLRelations {
+			sql.Winner = e.sqlRoles[r.Evidence.Index]
+		}
+		if e.track.MarkupRelations {
+			links.Winner = e.markup[r.Evidence.Index]
+		}
 		if e.track.Footprint {
 			spatial.Winner = e.footprints[r.Evidence.Index]
 		}
@@ -180,7 +214,17 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 		}
 	}
 	if e.track.Footprint {
-		return binary.Write(out, binary.LittleEndian, &spatial)
+		if err := binary.Write(out, binary.LittleEndian, &spatial); err != nil {
+			return err
+		}
+	}
+	if e.track.MarkupRelations {
+		if err := binary.Write(out, binary.LittleEndian, &links); err != nil {
+			return err
+		}
+	}
+	if e.track.SQLRelations {
+		return binary.Write(out, binary.LittleEndian, &sql)
 	}
 	return nil
 }
@@ -285,6 +329,14 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 	}
 	e.track = ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, InnerLanguages: inner, Sequence: sequence}
 	e.track.Footprint = set.footprint
+	if set.markup && mode == "http" && set.size == 0 {
+		return errors.New("HTTP markup relations require a positive set-size")
+	}
+	e.track.MarkupRelations = set.markup
+	if set.sqlRoles && mode == "http" && set.size == 0 {
+		return errors.New("HTTP SQL roles require a positive set-size")
+	}
+	e.track.SQLRelations = set.sqlRoles
 	if set.fieldProfile && (mode != "http" || set.size == 0) {
 		return errors.New("field-profile requires HTTP ranked field export")
 	}
@@ -346,6 +398,12 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 		if set.footprint {
 			version += 4
 		}
+		if set.markup {
+			version += 8
+		}
+		if set.sqlRoles {
+			version += 16
+		}
 		_, err = fmt.Fprintf(output, "%s%04d", magic, version)
 	}
 	if err != nil {
@@ -373,6 +431,8 @@ func main() {
 	sequence := flag.Bool("sequence", false, "append token and grammar transition vectors")
 	var set setOptions
 	flag.BoolVar(&set.footprint, "footprint", false, "append per-track spatial coverage (HTTP requires -set-size)")
+	flag.BoolVar(&set.markup, "markup-relations", false, "append HTML/XML ownership and distance features (HTTP requires -set-size)")
+	flag.BoolVar(&set.sqlRoles, "sql-roles", false, "append SQL role and predicate features (HTTP requires -set-size)")
 	flag.BoolVar(&set.fieldProfile, "field-profile", false, "append aligned field byte and syntax features (HTTP -set-size, add -sequence for transitions)")
 	flag.IntVar(&set.size, "set-size", 0, "HTTP export width in ranked fields, with zero padding (0 for the legacy format)")
 	flag.BoolVar(&set.fixed, "fixed-k", false, "also set the detector's selection budget to the export width (otherwise preserve adaptive selection)")

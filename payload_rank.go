@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"errors"
+	"slices"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -11,28 +12,56 @@ import (
 // subset without changing legacy vector coordinates or the wire schema.
 const payloadRankWidth = 88 + len(SequenceVector{})
 
+// SVPRNK02 retains the entire previous coordinate space and appends
+// raw element relations (Markup[4:36]) and SQL roles (SQLRoles[:32]).
+// Availability markers stay out of the classifier.
+const payloadRoleWidth = payloadRankWidth + 32 + 32
+
 // PayloadRankModel is an immutable, optional binary ranking forest.
 // Train on the winning segment of each document with the same base
 // classifier used for inference. Changing that classifier can change
 // segment selection, even when the vector dimensions are the same.
-type PayloadRankModel struct{ forest *httpForest }
+type PayloadRankModel struct{ forests []*httpForest }
 
-// DecodePayloadRankModel loads a separately trained SVPRNK01 forest.
+// DecodePayloadRankModel loads a separately trained SVPRNK01 forest or
+// an SVPRNK02 ensemble. The latter contains a little-endian uint32 count
+// (1, 3 or 5), that many uint32 length-prefixed SVPROL01 forests and
+// a SHA-256 of the preceding bytes. All replicas score the same winner.
 // The checksum verifies integrity. Only load artifacts from trusted
 // sources. There is no default ranker or implicit decision override.
 func DecodePayloadRankModel(data []byte) (*PayloadRankModel, error) {
+	invalid := errors.New("secvec: invalid payload ranking model")
+	if len(data) >= 8 && string(data[:8]) == "SVPRNK02" {
+		b, n := rankHeader(data, "SVPRNK02")
+		if n == 0 {
+			return nil, invalid
+		}
+		m := &PayloadRankModel{forests: make([]*httpForest, n)}
+		for i := range m.forests {
+			m.forests[i] = b.next("SVPROL01", payloadRoleWidth)
+			if m.forests[i] == nil {
+				return nil, invalid
+			}
+		}
+		if len(b) != 0 {
+			return nil, invalid
+		}
+		return m, nil
+	}
 	f, err := decodeHTTPForest(data, "SVPRNK01", payloadRankWidth, payloadRankWidth)
 	if err != nil {
-		return nil, errors.New("secvec: invalid payload ranking model")
+		return nil, invalid
 	}
-	return &PayloadRankModel{forest: f}, nil
+	return &PayloadRankModel{forests: []*httpForest{f}}, nil
 }
 
 // PayloadRank reports auxiliary evidence for the segment selected by
 // PayloadDetection. Offset and Length describe its full raw extent.
-// Margin is the sum of the bias and tree leaves. Score is its sigmoid,
+// Margin is the median of each forest's bias plus its tree leaves.
+// Score is the sigmoid of that margin,
 // a ranking statistic without an assumed deployment prevalence.
-// Band counts the model's three ordered cuts met or exceeded by Margin.
+// Band counts the three ordered cuts met by a majority of forests.
+// Each forest compares its own margin to its own cuts before voting.
 // Check Available before interpreting any score. Limited counts segments
 // with incomplete optional syntax, including non-winning segments.
 type PayloadRank struct {
@@ -52,27 +81,27 @@ type PayloadRank struct {
 // limited ranking may describe a prefix. It cannot establish the absence
 // of risk. Empty input is incomplete and has no auxiliary score.
 func (m *Model) DetectPayloadWithRank(raw []byte, ranker *PayloadRankModel) (PayloadDetection, PayloadRank, error) {
-	if ranker == nil || ranker.forest == nil {
+	if ranker == nil || len(ranker.forests) == 0 {
 		return PayloadDetection{Review: true, Incomplete: true}, PayloadRank{}, errors.New("secvec: payload ranking model required")
 	}
 	var candidates payloadRankCandidates
 	o := payloadStructureObserver{
-		options: payloadRankOptions(),
+		options: ranker.options(),
 		rank:    &candidates,
 	}
 	r, err := m.detectPayload(raw, ContentOff, nil, nil, &o)
 	if err != nil || r.Incomplete || r.Segments == 0 {
 		return r, PayloadRank{}, err
 	}
-	aux, err := candidates.score(r.Evidence.Index, ranker.forest)
+	aux, err := candidates.score(r.Evidence.Index, ranker)
 	return r, aux, err
 }
 
 type payloadRankSegment struct {
 	index, offset, length int
-	limited               bool
+	limited, roles        bool
 	syntax                DetectionSyntax
-	x                     [payloadRankWidth]float32
+	x                     [payloadRoleWidth]float32
 }
 
 // The document's interpretation can change after the current segment.
@@ -88,12 +117,18 @@ func (p *payloadRankCandidates) observe(index int, s *PayloadStructure) {
 	q := &p.current
 	q.index, q.offset, q.length = index, s.Offset, s.Length
 	q.syntax = detectionSyntax(&s.Structure)
+	q.roles = s.Structure.Markup[0] == 1 && s.Structure.SQLRoles[32] == 1
+	if q.roles {
+		copy(q.x[payloadRankWidth:], s.Structure.Markup[4:MarkupWidth])
+		copy(q.x[payloadRankWidth+32:], s.Structure.SQLRoles[:32])
+		q.syntax.Limited = q.syntax.Limited || s.Structure.Markup[1] != 0 || s.Structure.SQLRoles[33] != 0
+	}
 	q.limited = q.syntax.Limited
 	if q.limited {
 		p.limited++
 	}
 	copy(q.x[:88], s.Lexical[:88])
-	copy(q.x[88:], s.Structure.Sequence[:])
+	copy(q.x[88:payloadRankWidth], s.Structure.Sequence[:])
 }
 
 func (p *payloadRankCandidates) retain(doc *payloadDocument) {
@@ -107,6 +142,15 @@ func (p *payloadRankCandidates) retain(doc *payloadDocument) {
 
 func payloadRankOptions() ragel.SyntaxOptions {
 	return ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, Sequence: true}
+}
+
+func (m *PayloadRankModel) options() ragel.SyntaxOptions {
+	o := payloadRankOptions()
+	if m.forests[0].width == payloadRoleWidth {
+		o.InnerLanguages = ragel.SyntaxAll
+		o.MarkupRelations, o.SQLRelations = true, true
+	}
+	return o
 }
 
 func (p *payloadRankCandidates) winner(winner int) *payloadRankSegment {
@@ -123,17 +167,25 @@ func (p *payloadRankCandidates) winner(winner int) *payloadRankSegment {
 	return q
 }
 
-func (p *payloadRankCandidates) score(winner int, forest *httpForest) (PayloadRank, error) {
+func (p *payloadRankCandidates) score(winner int, model *PayloadRankModel) (PayloadRank, error) {
 	q := p.winner(winner)
-	if q == nil || q.x[88+92] != 1 {
+	if q == nil || q.x[88+92] != 1 || model.forests[0].width == payloadRoleWidth && !q.roles {
 		return PayloadRank{}, errors.New("secvec: missing payload rank observation")
 	}
-	x := forest.margin(q.x[:])
-	r := PayloadRank{Available: true, Index: winner, Offset: q.offset, Length: q.length, Limited: p.limited, WinnerLimited: q.limited, Margin: x, Score: sigmoid64(x)}
-	for _, limit := range [...]float64{forest.weak, forest.decision, forest.high} {
-		if x >= limit {
-			r.Band++
+	var margins [maxRankReplicas]float64
+	var bands [maxRankReplicas]uint8
+	for i, f := range model.forests {
+		margins[i] = f.margin(q.x[:f.width])
+		for _, limit := range [...]float64{f.weak, f.decision, f.high} {
+			if margins[i] >= limit {
+				bands[i]++
+			}
 		}
 	}
+	n := len(model.forests)
+	slices.Sort(margins[:n])
+	slices.Sort(bands[:n])
+	x := margins[n/2]
+	r := PayloadRank{Available: true, Index: winner, Offset: q.offset, Length: q.length, Limited: p.limited, WinnerLimited: q.limited, Margin: x, Score: sigmoid64(x), Band: bands[n/2]}
 	return r, nil
 }

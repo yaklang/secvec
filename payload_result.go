@@ -26,12 +26,12 @@ func (m *Model) DetectPayloadResult(raw []byte, options PayloadResultOptions) (D
 	var observer *payloadStructureObserver
 	opts := options.Syntax
 	if options.Ranker != nil {
-		if options.Ranker.forest == nil || opts != (ragel.SyntaxOptions{}) {
+		if len(options.Ranker.forests) == 0 || opts != (ragel.SyntaxOptions{}) {
 			out.Review = true
 			out.summarize()
 			return out, errors.New("secvec: payload ranking needs an initialized model and its fixed syntax options")
 		}
-		opts = payloadRankOptions()
+		opts = options.Ranker.options()
 	}
 	if opts != (ragel.SyntaxOptions{}) {
 		if opts.Languages == 0 {
@@ -66,7 +66,7 @@ func (m *Model) DetectPayloadResult(raw []byte, options PayloadResultOptions) (D
 		}
 	}
 	if options.Ranker != nil {
-		rank, e := candidates.score(a.Index, options.Ranker.forest)
+		rank, e := candidates.score(a.Index, options.Ranker)
 		if e != nil {
 			out.RiskSource, out.RiskScore = "", 0
 			out.summarize()
