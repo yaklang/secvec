@@ -50,8 +50,10 @@ PRESETS = {
 }
 
 
-def read_rows(path, manifest, *, with_digests=False, roles=False):
+def read_rows(path, manifest, *, with_digests=False, roles=False, joint=False):
     """Read one explicit schema. Every coordinate comes from the same winner."""
+    if joint:
+        roles = True
     magic = b"SVSP0028" if roles else b"SVSP0003"
     layout = [
         ("meta", "<u4", 8),
@@ -127,6 +129,10 @@ def read_rows(path, manifest, *, with_digests=False, roles=False):
         ):
             raise ValueError("missing raw role observation")
         x = np.column_stack((x, rows["markup"][:, 0, 4:36], rows["sql"][:, 0, :32]))
+    if joint:
+        import joint_features
+
+        x = joint_features.documents(rows)
     if not len(rows) or not np.isfinite(x).all():
         raise ValueError("expected finite, nonempty training observations")
     data = x, np.asarray(labels), np.asarray(folds), np.asarray(strata)

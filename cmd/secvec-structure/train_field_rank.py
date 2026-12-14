@@ -49,7 +49,13 @@ SLOT = np.dtype(
 )
 
 
-def read_fields(path, manifest, digests, folds):
+def read_fields(path, manifest, digests, folds, *, joint=False):
+    if joint:
+        import joint_features
+
+        dtype, required = joint_features.SLOT, 115
+    else:
+        dtype, required = SLOT, 19
     owners = dict(zip(digests, range(len(digests)), strict=True))
     seen = set()
     with path.open("rb") as f, manifest.open(encoding="utf-8") as lines:
@@ -60,13 +66,13 @@ def read_fields(path, manifest, digests, folds):
         if (
             magic != b"SVSK0001"
             or not 1 <= n <= 256
-            or (options, prefix, size) != (19, 4160, SLOT.itemsize)
+            or (options, prefix, size) != (required, 4160, dtype.itemsize)
         ):
             raise ValueError("expected the adaptive field profile schema")
         rows, rest = divmod(path.stat().st_size - 24, prefix + 24 + n * size)
         if rest or not rows:
             raise ValueError("expected whole field observations")
-        x = np.empty((rows, 128), "f4")
+        chosen = np.empty(rows, dtype=[(k, dtype.fields[k][0]) for k in dtype.names])
         parents = np.empty(rows, np.int64)
         for j, line in zip(range(rows), lines, strict=True):
             item = json.loads(line)
@@ -110,22 +116,27 @@ def read_fields(path, manifest, digests, folds):
                     or owners.setdefault(key, p) != p
                 ):
                     raise ValueError("conflicting or invalid view digest")
-            slots = np.frombuffer(f.read(n * size), SLOT, count=n)[:written]
+            slots = np.frombuffer(f.read(n * size), dtype, count=n)[:written]
             match = slots[slots["index"] == field]
             if len(match) != 1:
                 raise ValueError("missing or repeated target")
             s = match[0]
-            # A scalar has zero transition features. Limited projections
-            # remain in training and are flagged separately at inference.
+            # SVFRNK01 keeps scalars and limited projections. The joint
+            # projection filters them after every binding is checked.
             if (s["flags"] & (1 | 2 | 16 | 128 | 256 | 2048)) != 1 or s[
                 "component"
             ] != 1:
                 raise ValueError("expected the complete annotated value")
-            x[j, :88] = s["param"]
-            x[j, 88:104] = s["seq"][16:32]
-            x[j, 104:120] = s["seq"][48:64]
-            x[j, 120:128] = s["seq"][80:88]
+            chosen[j] = s
             parents[j] = p
+    if joint:
+        x, use = joint_features.fields(chosen)
+        parents = parents[use]
+    else:
+        seq = chosen["seq"]
+        x = np.column_stack(
+            (chosen["param"], seq[:, 16:32], seq[:, 48:64], seq[:, 80:88])
+        )
     if not np.isfinite(x).all():
         raise ValueError("nonfinite field features")
     return x, parents
@@ -200,7 +211,7 @@ def seal(body):
 def emit_node(nodes, node):
     i = len(nodes)
     if "leaf_value" in node:
-        nodes.append((255, 0, 0, node["leaf_value"]))
+        nodes.append((None, 0, 0, node["leaf_value"]))
     else:
         if node["decision_type"] != "<=" or node["missing_type"] == "Zero":
             raise ValueError("unrepresentable field split")
@@ -224,6 +235,9 @@ def encode_booster(model, cuts, magic, width, columns):
         or not 0 < len(dump["tree_info"]) <= 1024
     ):
         raise ValueError("expected a single numeric forest with valid columns")
+    wide = width > 255
+    record = struct.Struct("<HBBd" if wide else "<BBBd")
+    leaf = 65535 if wide else 255
     body = bytearray(
         struct.pack("<8sHHdddd", magic, width, len(dump["tree_info"]), 0, *cuts)
     )
@@ -234,8 +248,8 @@ def encode_booster(model, cuts, magic, width, columns):
             raise ValueError("tree exceeds the binary node limit")
         body.extend(struct.pack("<B", len(nodes)))
         for col, left, right, value in nodes:
-            feature = 255 if col == 255 else columns[col]
-            body.extend(struct.pack("<BBBd", feature, left, right, value))
+            feature = leaf if col is None else columns[col]
+            body.extend(record.pack(feature, left, right, value))
     return seal(body)
 
 

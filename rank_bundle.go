@@ -39,7 +39,7 @@ func (b *rankBundle) next(magic string, width int) *httpForest {
 	if size > uint32(len(data)) {
 		return nil
 	}
-	f, err := decodeHTTPForest(data[:size], magic, width, width)
+	f, err := decodeForest(data[:size], magic, width, width, width > 255)
 	if err != nil {
 		return nil
 	}

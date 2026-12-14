@@ -15,6 +15,7 @@ const (
 	PayloadEvidenceRisk RiskSource = "payload_evidence" // final document evidence strength
 	PayloadRankingRisk  RiskSource = "payload_ranking"  // optional winner forest, sigmoid of its margin
 	HTTPRequestRisk     RiskSource = "http_request"     // pooled request forest before contextual resolution
+	HTTPJointRisk       RiskSource = "http_joint"       // native ordering with conditional field support
 )
 
 // DetectionCoverage refers to the captured input and the main detector.
@@ -166,7 +167,7 @@ func (p DetectionPolicy) Validate() error {
 	if p == (DetectionPolicy{}) {
 		return nil
 	}
-	valid := p.Source == PayloadEvidenceRisk || p.Source == PayloadRankingRisk || p.Source == HTTPRequestRisk
+	valid := p.Source == PayloadEvidenceRisk || p.Source == PayloadRankingRisk || p.Source == HTTPRequestRisk || p.Source == HTTPJointRisk
 	if !valid || !(p.AlertAt > 0 && p.AlertAt <= 1 && p.ReviewAt >= 0 && p.ReviewAt <= p.AlertAt &&
 		(p.BlockAt == 0 || p.BlockAt >= p.AlertAt && p.BlockAt <= 1)) {
 		return errors.New("secvec: invalid risk source or threshold order")

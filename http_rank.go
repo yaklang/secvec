@@ -113,7 +113,8 @@ func compileRankBands(m *httpForest) []httpRankBand {
 				}
 				bound := httpSplitFloor(n.value)
 				if index := at[n.feature]; index == 0 {
-					b.guards = append(b.guards, httpRankGuard{bound, n.feature})
+					// The region ranker schema has exactly 88 features.
+					b.guards = append(b.guards, httpRankGuard{bound, uint8(n.feature)})
 					at[n.feature] = uint8(len(b.guards))
 				} else {
 					g := &b.guards[index-1]

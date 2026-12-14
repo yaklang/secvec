@@ -23,11 +23,12 @@ type httpForest struct {
 }
 
 type httpParamNode struct {
-	value                float64
-	feature, left, right uint8
+	value       float64
+	feature     uint16
+	left, right uint8
 }
 
-const httpParamLeaf = 255
+const httpParamLeaf = math.MaxUint16
 
 //go:embed assets/http_param.svhp
 var embeddedHTTPParam []byte
@@ -54,8 +55,18 @@ func DecodeHTTPParamModel(data []byte) (*HTTPParamModel, error) {
 }
 
 func decodeHTTPForest(data []byte, magic string, minWidth, maxWidth int) (*httpForest, error) {
+	return decodeForest(data, magic, minWidth, maxWidth, false)
+}
+
+// The caller fixes the wire layout before looking at the submitted
+// header. Legacy files reserve byte 255 for a leaf. A wide forest can
+// split on coordinate 255 and instead reserves uint16(65535).
+func decodeForest(data []byte, magic string, minWidth, maxWidth int, wide bool) (*httpForest, error) {
 	const header = 44
-	const nodeSize = 11
+	nodeSize := 11
+	if wide {
+		nodeSize++
+	}
 	invalid := errors.New("secvec: invalid HTTP parameter model")
 	if len(data) < header+sha256.Size || len(data) > 4<<20 || string(data[:8]) != magic {
 		return nil, invalid
@@ -94,7 +105,14 @@ func decodeHTTPForest(data []byte, magic string, minWidth, maxWidth int) (*httpF
 		var reached [256]bool
 		reached[0] = true
 		for j := range nodes {
-			node := httpParamNode{feature: body[0], left: body[1], right: body[2], value: number(body[3:])}
+			feature := uint16(body[0])
+			if wide {
+				feature = le.Uint16(body)
+			} else if feature == math.MaxUint8 {
+				feature = httpParamLeaf
+			}
+			tail := body[nodeSize-10:]
+			node := httpParamNode{feature: feature, left: tail[0], right: tail[1], value: number(tail[2:])}
 			body = body[nodeSize:]
 			if !reached[j] || !valid(node.value) {
 				return nil, invalid

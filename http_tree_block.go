@@ -37,7 +37,10 @@ func compileHTTPTreeBlocks(trees [][]httpParamNode) []httpTreeBlock {
 				at[2*j], at[2*j+1] = at[j], at[j]
 				continue
 			}
-			t.feature[j] = n.feature
+			if n.feature > 255 {
+				return nil
+			}
+			t.feature[j] = uint8(n.feature)
 			t.threshold[j] = httpSplitFloor(n.value)
 			at[2*j], at[2*j+1] = n.left, n.right
 		}

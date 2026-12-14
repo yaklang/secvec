@@ -25,6 +25,7 @@ type options struct {
 	capture                    string
 	payloadRank                string
 	fieldRank                  string
+	jointRank                  string
 	shadow                     string
 	probeOrder                 string
 	probeK                     int
@@ -54,6 +55,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.StringVar(&o.capture, "capture", "", "trusted HTTP capture state for -result (unknown, partial or complete, default unknown)")
 	flags.StringVar(&o.payloadRank, "payload-rank", "", "local SVPRNK01 forest or SVPRNK02 ensemble for auxiliary payload ranking (fixed syntax options)")
 	flags.StringVar(&o.fieldRank, "field-rank", "", "local SVFRNK01 ensemble for auxiliary HTTP value ranking (fixed syntax options)")
+	flags.StringVar(&o.jointRank, "joint-rank", "", "local SVJRNK01 content ensemble for HTTP -result (fixed syntax options)")
 	flags.StringVar(&o.shadow, "shadow", "", "compact HTTP enforcement audit with exact scores (complete, partial or unknown input)")
 	flags.StringVar(&o.format, "format", "framed", "binary input on stdin (framed)")
 	flags.Int64Var(&o.maxBytes, "max-request-bytes", 128<<20, "maximum bytes per input frame")
@@ -124,6 +126,9 @@ func parse(args []string, diag io.Writer) (options, error) {
 		}
 		if o.fieldRank != "" && o.structure != "off" {
 			return options{}, errors.New("field ranking has its own fixed syntax profile")
+		}
+		if o.jointRank != "" && (!o.result || o.fieldRank != "" || o.structure != "off") {
+			return options{}, errors.New("joint ranking requires HTTP -result without other field or syntax options")
 		}
 		if o.shadow != "" {
 			if o.shadow != "complete" && o.shadow != "partial" && o.shadow != "unknown" {
@@ -256,7 +261,18 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if o.fieldRank != "" {
+		if o.jointRank != "" {
+			b, err := readRanker(o.jointRank)
+			if err != nil {
+				return err
+			}
+			if s.joint, err = secvec.DecodeHTTPJointRankModel(b); err != nil {
+				return err
+			}
+			if err = s.w.SetStructureOptions(secvec.JointRankStructure()); err != nil {
+				return err
+			}
+		} else if o.fieldRank != "" {
 			b, err := readRanker(o.fieldRank)
 			if err != nil {
 				return err

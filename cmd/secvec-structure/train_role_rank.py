@@ -40,9 +40,8 @@ PRESETS = {
 }
 
 
-def fit(x, y, fold, strata, seed, large):
-    """Fit each block without its own examples or calibration references."""
-    params = {
+def parameters(seed, large):
+    return {
         "objective": "cross_entropy",
         "num_leaves": 31 if large else 13,
         "max_depth": 7 if large else 5,
@@ -57,6 +56,11 @@ def fit(x, y, fold, strata, seed, large):
         "seed": seed,
         "verbosity": -1,
     }
+
+
+def fit(x, y, fold, strata, seed, large):
+    """Fit each block without its own examples or calibration references."""
+    params = parameters(seed, large)
     train = fold >= 0
     blocks = np.unique(fold[train])
     if len(blocks) < 2 or train.all() or y[~train].any():

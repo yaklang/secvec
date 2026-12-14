@@ -14,6 +14,7 @@ type resultRecord struct {
 	Input     string                   `json:"input,omitempty"`
 	Result    secvec.DetectionResult   `json:"result"`
 	FieldRank *secvec.HTTPFieldRanking `json:"field_rank,omitempty"`
+	JointRank *secvec.HTTPJointRanking `json:"joint_rank,omitempty"`
 }
 
 func (o options) resultRecord(f offline.Frame, r secvec.DetectionResult) resultRecord {
@@ -32,11 +33,20 @@ func (s *httpStream) resultRow(f offline.Frame) error {
 	case "partial":
 		input = secvec.HTTPInputPartial
 	}
-	r, err := s.d.DetectResultInto(f.Raw, s.o.cfg, s.profile, &s.w, input)
+	var r secvec.DetectionResult
+	var err error
+	var rank *secvec.HTTPJointRanking
+	if s.joint != nil {
+		rank = new(secvec.HTTPJointRanking)
+		r, *rank, err = s.d.DetectRankedResultInto(f.Raw, s.o.cfg, s.profile, &s.w, input, s.joint)
+	} else {
+		r, err = s.d.DetectResultInto(f.Raw, s.o.cfg, s.profile, &s.w, input)
+	}
 	if err != nil && len(f.Raw) > 0 {
 		return err
 	}
 	out := s.o.resultRecord(f, r)
+	out.JointRank = rank
 	if s.ranker != nil {
 		var ranking secvec.HTTPFieldRanking
 		if err == nil {

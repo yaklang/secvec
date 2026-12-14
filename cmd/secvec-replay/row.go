@@ -296,6 +296,7 @@ type httpRow struct {
 
 type httpStream struct {
 	ranker     *secvec.HTTPFieldRankModel
+	joint      *secvec.HTTPJointRankModel
 	probeModel *secvec.HTTPMultiModel
 	probe      probeRow
 	observed   map[int]fieldSyntax

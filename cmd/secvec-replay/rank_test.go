@@ -93,6 +93,69 @@ func TestFieldRankReplay(t *testing.T) {
 	}
 }
 
+func TestJointRankReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tiny.svjr")
+	for _, other := range [][]string{nil, {"-result", "-mode", "payload"}, {"-result", "-shadow", "complete"}, {"-result", "-structure", "all"}, {"-result", "-field-rank", path}, {"-result", "-structure-bytes", "80"}} {
+		if _, err := parse(append([]string{"-joint-rank", path}, other...), io.Discard); err == nil {
+			t.Fatal("accepted incompatible options", other)
+		}
+	}
+	data := append(framed(1, 0, "GET /?q=private%20item HTTP/1.1\r\nHost: test.invalid\r\n\r\n"), framed(2, 0, "")...)
+	args := []string{"-result", "-joint-rank", path}
+	o, err := parse(args, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]byte{nil, []byte("invalid")} {
+		if bad != nil {
+			if err = os.WriteFile(path, bad, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = run(o, bytes.NewReader(data), io.Discard); err == nil {
+			t.Fatal("invalid model")
+		}
+	}
+	le := binary.LittleEndian
+	f := le.AppendUint16([]byte("SVJROL01"), 336)
+	f = le.AppendUint16(f, 1)
+	f = append(f, make([]byte, 32)...)
+	f = append(f, 1, 255, 255, 0, 0)
+	f = le.AppendUint64(f, 0)
+	h := sha256.Sum256(f)
+	b := le.AppendUint32([]byte("SVJRNK01"), 1)
+	b = le.AppendUint32(b, uint32(len(f)+len(h)))
+	b = append(b, f...)
+	b = append(b, h[:]...)
+	h = sha256.Sum256(b)
+	if err = os.WriteFile(path, append(b, h[:]...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, capture := range []string{"complete", "unknown", "partial"} {
+		opt, err := parse(append(args, "-capture", capture), io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dst bytes.Buffer
+		if err = run(opt, bytes.NewReader(data), &dst); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(dst.Bytes(), []byte("private")) {
+			t.Fatal("retained value")
+		}
+		dec := json.NewDecoder(&dst)
+		for i := 0; i < 2; i++ {
+			var row resultRecord
+			if err = dec.Decode(&row); err != nil {
+				t.Fatal(err)
+			}
+			if row.FieldRank != nil || row.JointRank == nil || row.JointRank.Scored != 1-i || row.JointRank.Best.Available != (i == 0) || row.Result.Coverage.Complete != (i == 0 && capture == "complete") || (row.Result.RiskSource == "http_joint") != (i == 0) {
+				t.Fatal("missing or stale observation", capture, i, row)
+			}
+		}
+	}
+}
+
 func TestPayloadRankReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tiny.svpr")
 	for _, flags := range [][]string{
