@@ -767,6 +767,99 @@ it returns, even when a caller times out. Account separately for timeouts,
 queue drops, configuration failures and consumed budgets. Never turn those
 observations into detector passes. `Close` the workspace at worker shutdown.
 
+### Bounded shadow workers
+
+With `-tags minirehs_regions`, use one `HTTPWorker` per lane and trust domain
+when the adapter needs admission control, version changes or results that
+outlive scratch reuse. The zero worker is ready. Build a plan once from a
+verified deployment manifest.
+
+```go
+cfg, err := secvec.DefaultHTTPScreenConfig()
+if err != nil { return err }
+detector, err := secvec.DefaultHTTPDetector()
+if err != nil { return err }
+plan, err := secvec.NewHTTPPlan(secvec.HTTPWorkerConfig{
+    Version: 1, Detector: detector, Multi: cfg,
+    Representation: secvec.HTTPWire1,
+    MaxRequestBytes: 4 << 20, RecycleBytes: 512 << 10,
+})
+if err != nil { return err }
+var worker secvec.HTTPWorker
+defer worker.Close()
+// Repeat inside the lane. Input state comes from the trusted adapter.
+obs, err := worker.Inspect(ctx, plan, request, secvec.HTTPShadowOptions{Input: captureState})
+recordObservation(obs, err)
+if err != nil { return err }
+```
+
+The example limits admission to 4 MiB and drops scratch after a request or
+decoded total above 512 KiB. These are independent of the default 128 KiB
+payload and per-stage decode limits. `RecycleFields` adds a field-count
+high-water mark. Wire mode forces wire checks. Use `HTTPRecord1`,
+`HTTPConverted2` or `HTTPConverted3` only for trusted records as described
+above. The plan does no conversion. Keep its detector, profile and ranker
+immutable. Publish a replacement with `atomic.Pointer[secvec.HTTPPlan]`,
+load once per request and keep the previous pointer for rollback. Switching
+plans clears that lane's scratch and optional header cache before reuse.
+
+The worker refuses concurrent use immediately. Busy, closed, oversize and
+pre-canceled calls have `Ran == false`. Expiration detected after a scan
+preserves findings and returns an error with incomplete `REVIEW` advice.
+`Advice.Status` includes capture and selection gaps beyond `Stats`. Bound
+queues upstream. Drain active calls before closing a worker.
+
+### Private aggregate telemetry and offline load tests
+
+`github.com/yaklang/secvec/telemetry` records counters only. Use `NewScope`
+with a secret random 32-byte key and configured service and route group
+names. Never derive those names from request data. `New` takes SHA-256
+digests for the engine, model bundle and effective settings plus the scope,
+worker ID and a nonzero interval shared by workers. `EmbeddedHTTPModelHashes`
+returns the four individual default asset digests in bundle order. The
+load tool hashes their concatenated binary digests. Authenticate model
+files separately and use a distinct manifest for external assets.
+
+Use a separate `*telemetry.Window` per lane, scope, version and interval.
+Call `RecordObservation` with input length, coarse media enum, elapsed
+time, observation and error, including rejected calls. `Record` accepts
+the borrowed `ShadowInto` result and a pointer to its advice. Pass nil for
+missing advice. A false return counts an instrumentation error once.
+Rotate at a request boundary and encode the finished pointer with
+`json.Encoder` to a private file. The collector retains at most 128
+intervention groups. Groups under five observations and overflow have
+separate totals. This suppression offers no formal privacy guarantee.
+Protect the reports and keep keys separate.
+
+```sh
+go build -tags minirehs_regions -o "$private/soak" ./cmd/secvec-http-soak
+"$private/soak" -workers 4 -passes 12 -gc-every 4 \
+  -reload-every 4 -review assets/http_review.svhf -windows "$private/windows.jsonl" \
+  < "$private/requests.bin" > "$private/passes.jsonl"
+python3 tools/secvec-bench/telemetry.py "$private/windows.jsonl" --out "$private/summary.json"
+```
+
+Use a private directory and the framed benchmark format. The tool reads
+stdin without opening sockets. Capture defaults to unknown, so certified
+throughput is zero unless the input contract justifies `-capture complete`.
+The default requires wire framing. `-wire=false` selects delimited records.
+Every admitted result is checked against an uncached serial shadow scan.
+Reload verifies the exact embedded review asset, then alternates equivalent
+plans. The input digest includes framing and labels. Wall throughput includes
+work distribution, optional counters and comparison. Latency measures
+`Inspect` alone. Input loading, serial checks during setup, sorting, export
+and explicit collections are outside timed passes. RSS is a process high
+water mark including the resident dataset and oracle. Compare
+`post_gc_heap_bytes` across collections to study retention.
+
+Use `--previous` with a separate earlier window file to measure changes
+in rates and histogram distributions. Each file covers one scope and
+version with unique worker/interval pairs. Keep worker and interval
+coverage consistent across collections. The reports contain no labels or
+request identities. Rate changes alone cannot establish false positives,
+per-request regressions or a causal model effect. Use authorized reviewed
+cases for those comparisons. There is no automatic update or enforcement.
+
 ### Learning from private HTTP feedback
 
 With `-tags minirehs_regions`, create one `HTTPEdge` per trusted virtual

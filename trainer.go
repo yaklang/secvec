@@ -2099,7 +2099,7 @@ func trainDeepV3(samples []Sample, labels []string, labelToID map[string]int, is
 		tProbs := make([]float32, N*numC)
 		invT := float32(1.0 / float64(cfg.DistillTeachers))
 		for t := 0; t < cfg.DistillTeachers; t++ {
-			teacher := trainSingle(cfg.Seed^uint64((t+1)*0x9e3779b9), tEpochs, nil)
+			teacher := trainSingle(cfg.Seed^uint64(t+1)*0x9e3779b9, tEpochs, nil)
 			var fwg sync.WaitGroup
 			nw := numWorkers
 			if N < 1024 {
