@@ -119,6 +119,10 @@ func EmbedPayload2xBatch(inputs [][]byte, out []PVec2x) []PVec2x {
 // amortizing CGO runtime transitions via 8-way ScanStreamBatch while guaranteeing bit-exact identity
 // with EmbedPayloadWithProfile(inputs[i], profile) across all payload sizes and shapes.
 func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile, out []PVec2x) []PVec2x {
+	return embedPayload2xBatch(inputs, profile, out, nil, nil)
+}
+
+func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec2x, owned *embedBatchWorkspace, httpBatch *httpParamBatch) []PVec2x {
 	n := len(inputs)
 	if n == 0 {
 		if out == nil {
@@ -135,7 +139,7 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 
 	var (
 		eng        *payloadRulesEngine
-		bws        *embedBatchWorkspace
+		bws        = owned
 		shortData  [embedBatchChunk][]byte
 		shortItems [embedBatchChunk]batchSegItem
 		shortCnt   int
@@ -144,7 +148,7 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 		midCnt     int
 	)
 	defer func() {
-		if bws != nil {
+		if owned == nil && bws != nil {
 			eng.releaseBatchWorkspace(bws)
 		}
 	}()
@@ -153,6 +157,10 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 		cnt := len(chunkData)
 		if cnt == 0 {
 			return
+		}
+		if httpBatch != nil {
+			httpBatch.stats.PayloadBatches++
+			httpBatch.stats.BatchedFields += cnt
 		}
 		if bws == nil {
 			bws = eng.acquireBatchWorkspace(cnt)
@@ -173,6 +181,9 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 		_ = eng.prog.ScanStreamBatch(chunkData, 0, opts, bws.scPtrs[:cnt])
 		for k := 0; k < cnt; k++ {
 			ws := bws.ws[k]
+			if httpBatch != nil && httpBatch.views != nil {
+				httpBatch.views.fields[chunkItems[k].idx].capture(ws.sc)
+			}
 			raw := chunkData[k]
 			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 			var sum segmentSummary
@@ -189,6 +200,10 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 
 	for i := 0; i < n; i++ {
 		raw := inputs[i]
+		if httpBatch != nil {
+			httpBatch.stats.InputFields++
+			httpBatch.stats.PayloadBytes += len(raw)
+		}
 		if len(raw) == 0 {
 			dst[i] = PVec2x{}
 			continue
@@ -234,6 +249,12 @@ func EmbedPayload2xBatchWithProfile(inputs [][]byte, profile SensitivityProfile,
 					}
 				}
 				continue
+			}
+		}
+		if httpBatch != nil {
+			httpBatch.stats.ScalarFields++
+			if httpBatch.views != nil {
+				httpBatch.views.fields[i].noTrack = true
 			}
 		}
 		dst[i] = EmbedPayloadWithProfile(raw, profile)
@@ -316,131 +337,14 @@ func isStrictCleanUUIDOrHex(raw []byte) bool {
 	}
 }
 
-func embedFastCleanUUIDOrHex(raw []byte) PVec2x {
-	var v2 PVec2x
-	n := len(raw)
-	var freq [104]uint16
-	var headRoles, tailRoles [6]int
-	var trans [36]int
-	digits, alphas, uppers, lowers, hexChars, b64Chars, symbols, vowels := 0, 0, 0, 0, 0, 0, 0, 0
-	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0, 0, 0
-	prevRole, prevCase := -1, 0
-	half := n / 2
-	var lowBuf [64]byte
-
-	for i := 0; i < n; i++ {
-		b := raw[i]
-		freq[b]++
-		role := int(syntaxRoleLUT[b])
-		if i < half {
-			headRoles[role]++
-		} else {
-			tailRoles[role]++
-		}
-		if prevRole >= 0 {
-			trans[prevRole*6+role]++
-			if role != prevRole {
-				tokenSwitches++
-			}
-		}
-		prevRole = role
-		if i > 0 && b == raw[i-1] {
-			repeatAdj++
-		}
-		if i >= 3 && b == raw[i-3] {
-			periodicAdj++
-		}
-		switch {
-		case b >= '0' && b <= '9':
-			digits++
-			hexChars++
-			b64Chars++
-			prevCase = 0
-			lowBuf[i] = b
-		case b >= 'a' && b <= 'f':
-			alphas++
-			lowers++
-			hexChars++
-			b64Chars++
-			if b == 'a' || b == 'e' {
-				vowels++
-			}
-			if prevCase == 2 {
-				caseFlips++
-			}
-			if prevCase != 0 {
-				alphaAdj++
-			}
-			prevCase = 1
-			lowBuf[i] = b
-		case b >= 'A' && b <= 'F':
-			alphas++
-			uppers++
-			hexChars++
-			b64Chars++
-			if b == 'A' || b == 'E' {
-				vowels++
-			}
-			if prevCase == 1 {
-				caseFlips++
-			}
-			if prevCase != 0 {
-				alphaAdj++
-			}
-			prevCase = 2
-			lowBuf[i] = b + ('a' - 'A')
-		default: // '-'
-			symbols++
-			b64Chars++
-			prevCase = 0
-			lowBuf[i] = b
-		}
+// The strict scalar gates admit at most 64 bytes. That also bounds each
+// byte lane of their packed transition accumulators to 63.
+var scalarLenLog = func() (a [65]float32) {
+	for i := range a {
+		a[i] = clamp01(math.Log1p(float64(i)) / math.Log1p(4096.0))
 	}
-
-	fn := float64(n)
-	if alphas > 0 {
-		if digits*2 >= n {
-			v2[DimAlphaIdentPurity] = 0.35
-		} else {
-			v2[DimAlphaIdentPurity] = 0.85
-		}
-	}
-	if n == 36 {
-		v2[DimHashLike] = 1.0
-	} else if digits > 0 && alphas > 0 {
-		v2[DimHashLike] = 0.98
-	}
-	if uppers > 0 && lowers > 0 {
-		if digits > 0 {
-			v2[DimB64JWTLike] = clamp01(0.72 + 0.18)
-		} else if uppers >= 4 && lowers >= 8 && caseFlips >= 6 {
-			v2[DimB64JWTLike] = 0.90
-		}
-	}
-	v2[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, alphas, vowels, 0, symbols)
-	v2[DimPayloadLenLog] = clamp01(math.Log1p(fn) / math.Log1p(4096.0))
-	v2[DimShannonEntropy] = clamp01(shannonEntropyHexUUID(&freq, n) / 8.0)
-	v2[DimEntropyJump] = computeLocalEntropyJump(raw)
-	if symbols > 0 {
-		v2[DimSymbolRichness] = clamp01(1.0 / 20.0)
-		v2[DimSymbolDensity] = clamp01(float64(symbols) / fn)
-	}
-	if alphaAdj > 0 {
-		v2[DimCaseFlipRate] = clamp01(float64(caseFlips) / float64(alphaAdj) * 1.6)
-	}
-	runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
-	v2[DimRepeatRunRatio] = clamp01(runScore)
-	v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
-	var l1 float64
-	tailN, headN := float64(n-half), float64(half)
-	for r := 0; r < 6; r++ {
-		l1 += math.Abs(float64(headRoles[r])/headN - float64(tailRoles[r])/tailN)
-	}
-	v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
-	projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
-	fillNgramSketch(lowBuf[:n], v2[SketchDimStart:SketchDimStart+SketchDimCount])
-	return v2
-}
+	return
+}()
 
 // isStrictCleanNumericScalar identifies pure decimal integers so fast-path scalars bypass CGO completely.
 func isStrictCleanNumericScalar(raw []byte) bool {
@@ -495,232 +399,6 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 		}
 	}
 	return hasAlpha
-}
-
-var identEntropyAlphabet = [...]byte{
-	'-',
-	'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
-	'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J', 'K', 'L', 'M',
-	'N', 'O', 'P', 'Q', 'R', 'S', 'T', 'U', 'V', 'W', 'X', 'Y', 'Z',
-	'_',
-	'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm',
-	'n', 'o', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z',
-}
-
-func embedFastCleanAlphaIdent(raw []byte) PVec2x {
-	var v2 PVec2x
-	n := len(raw)
-	var freq [128]uint16
-	var headRoles, tailRoles [6]int
-	var trans [36]int
-	digits, alphas, uppers, lowers, hexChars, symbols, distinctSyms, vowels := 0, 0, 0, 0, 0, 0, 0, 0
-	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0, 0, 0
-	prevRole, prevCase := -1, 0
-	half := n / 2
-	var lowBuf [24]byte
-
-	for i := 0; i < n; i++ {
-		b := raw[i]
-		freq[b]++
-		role := int(syntaxRoleLUT[b])
-		if i < half {
-			headRoles[role]++
-		} else {
-			tailRoles[role]++
-		}
-		if prevRole >= 0 {
-			trans[prevRole*6+role]++
-			if role != prevRole {
-				tokenSwitches++
-			}
-		}
-		prevRole = role
-		if i > 0 && b == raw[i-1] {
-			repeatAdj++
-		}
-		if i >= 3 && b == raw[i-3] {
-			periodicAdj++
-		}
-		switch {
-		case b >= 'a' && b <= 'z':
-			alphas++
-			lowers++
-			if b <= 'f' {
-				hexChars++
-			}
-			if b == 'a' || b == 'e' || b == 'i' || b == 'o' || b == 'u' {
-				vowels++
-			}
-			if prevCase == 2 {
-				caseFlips++
-			}
-			if prevCase != 0 {
-				alphaAdj++
-			}
-			prevCase = 1
-			lowBuf[i] = b
-		case b >= 'A' && b <= 'Z':
-			alphas++
-			uppers++
-			if b <= 'F' {
-				hexChars++
-			}
-			if b == 'A' || b == 'E' || b == 'I' || b == 'O' || b == 'U' {
-				vowels++
-			}
-			if prevCase == 1 {
-				caseFlips++
-			}
-			if prevCase != 0 {
-				alphaAdj++
-			}
-			prevCase = 2
-			lowBuf[i] = b + ('a' - 'A')
-		case b >= '0' && b <= '9':
-			digits++
-			hexChars++
-			prevCase = 0
-			lowBuf[i] = b
-		default: // '_' or '-'
-			symbols++
-			if freq[b] == 1 {
-				distinctSyms++
-			}
-			prevCase = 0
-			lowBuf[i] = b
-		}
-	}
-
-	fn := float64(n)
-	if (n == 4 && (raw[0]|0x20) == 't' && (raw[1]|0x20) == 'r' && (raw[2]|0x20) == 'u' && (raw[3]|0x20) == 'e') ||
-		(n == 5 && (raw[0]|0x20) == 'f' && (raw[1]|0x20) == 'a' && (raw[2]|0x20) == 'l' && (raw[3]|0x20) == 's' && (raw[4]|0x20) == 'e') {
-		v2[DimNumericPurity] = 0.80
-	} else {
-		v2[DimNumericPurity] = clamp01(0.25 * float64(digits) / fn)
-	}
-	if alphas == n {
-		v2[DimAlphaIdentPurity] = 1.0
-	} else if n >= 16 && digits*2 >= n {
-		v2[DimAlphaIdentPurity] = 0.35
-	} else {
-		v2[DimAlphaIdentPurity] = 0.85
-	}
-	if n >= 16 && hexChars == n && digits > 0 && alphas > 0 {
-		if n == 16 {
-			v2[DimHashLike] = 0.98
-		} else if n%2 == 0 {
-			v2[DimHashLike] = 0.80
-		}
-	}
-	if n >= 12 && uppers > 0 && lowers > 0 && digits > 0 {
-		score := 0.72
-		if n%4 == 0 {
-			score += 0.18
-		}
-		v2[DimB64JWTLike] = clamp01(score)
-	}
-	if v2[DimB64JWTLike] >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
-		v2[DimAlphaIdentPurity] = 0.28
-	}
-	v2[DimPayloadLenLog] = clamp01(math.Log1p(fn) / math.Log1p(4096.0))
-	if n > 1 {
-		var sum float64
-		for _, ch := range identEntropyAlphabet {
-			if c := int(freq[ch]); c > 1 {
-				sum += entropyCLog2CLUT[c]
-			}
-		}
-		if h := entropyLog2LUT[n] - sum/fn; h > 0 {
-			v2[DimShannonEntropy] = clamp01(h / 8.0)
-		}
-	}
-	if distinctSyms > 0 {
-		denom := n
-		if denom > 20 {
-			denom = 20
-		}
-		v2[DimSymbolRichness] = clamp01(float64(distinctSyms) / float64(denom))
-		v2[DimSymbolDensity] = clamp01(float64(symbols) / fn)
-	}
-	if alphaAdj > 0 {
-		v2[DimCaseFlipRate] = clamp01(float64(caseFlips) / float64(alphaAdj) * 1.6)
-	}
-	if n > 2 {
-		runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
-		v2[DimRepeatRunRatio] = clamp01(runScore)
-		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
-	}
-	if half >= 4 {
-		var l1 float64
-		tailN, headN := float64(n-half), float64(half)
-		for r := 0; r < 6; r++ {
-			l1 += math.Abs(float64(headRoles[r])/headN - float64(tailRoles[r])/tailN)
-		}
-		v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
-	}
-	if v2[DimB64JWTLike] >= 0.85 {
-		v2[Dim2xSuppressCleanStruct] = 0.95
-	}
-	if n > 1 {
-		projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
-	}
-	fillNgramSketch12(lowBuf[:n], (*[SketchDimCount]float32)(v2[SketchDimStart:SketchDimStart+SketchDimCount]))
-	return v2
-}
-
-func embedFastCleanNumeric(raw []byte) PVec2x {
-	var v2 PVec2x
-	n := len(raw)
-	var freq [64]uint16
-	var trans [36]int
-	repeatAdj, periodicAdj, tokenSwitches := 0, 0, 0
-	prevRole := -1
-	digits, symbols := 0, 0
-	for i := 0; i < n; i++ {
-		b := raw[i]
-		freq[b]++
-		role := int(syntaxRoleLUT[b])
-		if prevRole >= 0 {
-			trans[prevRole*6+role]++
-			if role != prevRole {
-				tokenSwitches++
-			}
-		}
-		prevRole = role
-		if i > 0 && b == raw[i-1] {
-			repeatAdj++
-		}
-		if i >= 3 && b == raw[i-3] {
-			periodicAdj++
-		}
-		if b >= '0' && b <= '9' {
-			digits++
-		} else {
-			symbols++
-		}
-	}
-	_ = digits
-	v2[DimNumericPurity] = 1.0
-	v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(n)) / math.Log1p(4096.0))
-	v2[DimShannonEntropy] = clamp01(shannonEntropyNumeric(&freq, n) / 8.0)
-	if symbols > 0 {
-		denom := n
-		if denom > 20 {
-			denom = 20
-		}
-		v2[DimSymbolRichness] = clamp01(1.0 / float64(denom))
-		v2[DimSymbolDensity] = clamp01(float64(symbols) / float64(n))
-	}
-	if n > 2 {
-		runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
-		v2[DimRepeatRunRatio] = clamp01(runScore)
-		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
-	}
-	if n > 1 {
-		projectSyntaxSpectrum(&trans, n-1, nil, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
-	}
-	fillNgramSketch(raw, v2[SketchDimStart:SketchDimStart+SketchDimCount])
-	return v2
 }
 
 // evaluateSegmentVector runs the single-pass minirehs/ragel compiled program and byte morphology
@@ -1032,42 +710,10 @@ func evaluatePreScannedSegmentVector(
 	// Snapshot Raw / Decoded Ragel Flags and Slots for morphSrc / normView
 	flagSQLCommentDash := hasRawOrDecFlag(ws.sc, decViewActive, flags.sqlCommentDash)
 	flagDoubleDash := hasRawOrDecFlag(ws.sc, decViewActive, flags.doubleDash)
-	flagSelectStarFrom := hasRawOrDecFlag(ws.sc, decViewActive, flags.selectStarFrom)
-	flagDotSleep := hasRawOrDecFlag(ws.sc, decViewActive, flags.dotSleep)
-	flagSQLSleepCall := hasRawOrDecFlag(ws.sc, decViewActive, flags.sqlSleepCall)
-	flagJSEqOrOps := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsEqOrOps)
-	flagJSColonSpace := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsColonSpace)
-	flagVBSOrDataHTML := hasRawOrDecFlag(ws.sc, decViewActive, flags.vbsOrDataHTML)
-	flagHasEncNewline := hasRawOrDecFlag(ws.sc, decViewActive, flags.hasEncNewline)
-	flagSystemdUnit := hasRawOrDecFlag(ws.sc, decViewActive, flags.systemdUnit)
-	flagSystemdSect := hasRawOrDecFlag(ws.sc, decViewActive, flags.systemdSect)
-	flagSystemdBad := hasRawOrDecFlag(ws.sc, decViewActive, flags.systemdBad)
-	flagOpenAPIRef := hasRawOrDecFlag(ws.sc, decViewActive, flags.openAPIRef)
-	flagSchemaExt := hasRawOrDecFlag(ws.sc, decViewActive, flags.schemaExt)
-	flagOpenAPIBad := hasRawOrDecFlag(ws.sc, decViewActive, flags.openAPIBad)
-	flagDotDotSlash := hasRawOrDecFlag(ws.sc, decViewActive, flags.dotDotSlash)
-	flagRelImportTok := hasRawOrDecFlag(ws.sc, decViewActive, flags.relImportTok)
 	flagHighRiskSSRF := hasRawOrDecFlag(ws.sc, decViewActive, flags.highRiskSSRF)
-	flagInternalSSRF := hasRawOrDecFlag(ws.sc, decViewActive, flags.internalSSRFHost)
-	flagOASTCanary := hasRawOrDecFlag(ws.sc, decViewActive, flags.oastCanaryHost)
-	flagOpenRedirHint := hasRawOrDecFlag(ws.sc, decViewActive, flags.openRedirHint)
-	flagURLAuthCue := hasRawOrDecFlag(ws.sc, decViewActive, flags.urlAuthCue)
-	flagNonFileDangerScheme := hasRawOrDecFlag(ws.sc, decViewActive, flags.nonFileDangerScheme)
-	flagMDFileLink := hasRawOrDecFlag(ws.sc, decViewActive, flags.mdFileLink)
-	flagXMLEntityOrDoc := hasRawOrDecFlag(ws.sc, decViewActive, flags.xmlEntityOrDoc)
-	flagStyleDoubleBrace := hasRawOrDecFlag(ws.sc, decViewActive, flags.styleDoubleBrace)
-	flagActionsDoubleBrace := hasRawOrDecFlag(ws.sc, decViewActive, flags.actionsDoubleBrace)
 	flagJavaSerMagic := preFocusJavaSerMagic || ws.sc.HasFlag(flags.javaSerMagic)
 	flagTmplDelims := hasRawOrDecFlag(ws.sc, decViewActive, flags.tmplDelims)
-	flagTmplAngleDelims := hasRawOrDecFlag(ws.sc, decViewActive, flags.tmplAngleDelims)
-	flagPHPOpenTag := hasRawOrDecFlag(ws.sc, decViewActive, flags.phpOpenTag)
-	flagJavaDeserTok := hasRawOrDecFlag(ws.sc, decViewActive, flags.javaDeserTok)
 	flagHardJavaSorted := hasRawOrDecFlag(ws.sc, decViewActive, flags.hardJavaSorted)
-	flagHardFastjsonPkg := hasRawOrDecFlag(ws.sc, decViewActive, flags.hardFastjsonPkg)
-	flagJSONLDSchemaOrg := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsonLDSchemaOrg)
-	flagJSONLDContext := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsonLDContext)
-	flagW3CDTD := hasRawOrDecFlag(ws.sc, decViewActive, flags.w3cDTD)
-	flagXXEActive := hasRawOrDecFlag(ws.sc, decViewActive, flags.xxeActive)
 
 	arithSlot := ws.sc.TrackSlot(ragel.TrackRaw, eng.slots.arithProbeScore)
 	if decViewActive {
@@ -1106,470 +752,24 @@ func evaluatePreScannedSegmentVector(
 		v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
 	}
 
-	// ==================== Group 1D [24..39] & Sub-block 2A [64..83] Driven by Ragel Chains + Bigram ====================
+	// Without chain activity the operator scores and the merged bigram
+	// matrix above are zero. Stand-alone flags, literal syntax, packing
+	// and binary density can still change the vector. Document and
+	// morphology projections run in both cases.
 	ids := &eng.ids
-	var noProseExploitSyms bool
-	if rawOnly {
-		noProseExploitSyms = totalQuotes == 0 && backslashes == 0 &&
-			st.Freq[';'] == 0 && st.Freq['|'] == 0 && st.Freq['$'] == 0 &&
-			st.Freq['<'] == 0 && st.Freq['>'] == 0 && st.Freq['{'] == 0 && st.Freq['}'] == 0 &&
-			!flagDoubleDash
-	} else {
-		noProseExploitSyms = !st.HasAnyActiveByte(true, &maskProseExploitSyms) && !flagDoubleDash
-	}
-	proseLike := validUTF8 && noProseExploitSyms &&
-		((highBytes >= 9 && float64(symbols)/fn < 0.12) || (spaces >= 3 && float64(symbols)/fn < 0.08 && outSum.proseSignal >= 0.33))
-	cleanURIOrMail := false
-	if !rawOnly || (quotesSingle == 0 && quotesDouble == 0 &&
-		st.Freq[' '] == 0 && st.Freq['\t'] == 0 && st.Freq['\r'] == 0 && st.Freq['\n'] == 0 &&
-		st.Freq['('] == 0 && st.Freq[')'] == 0 && st.Freq[';'] == 0 && st.Freq['*'] == 0 && st.Freq[','] == 0 &&
-		(st.Freq['@'] > 0 || st.Freq[':'] > 0)) {
-		cleanURIOrMail = !st.HasAnyActiveByte(!rawOnly, &maskCleanURIInvalid) && !flagDoubleDash &&
-			(isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng) || ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP))
+	var act primitiveFacts
+	if !zeroChains || eng.independentPrimitive(ws, &v2, arithProbe, flagJavaSerMagic, decViewActive) {
+		act = eng.projectPrimitives(&v2, ws, outSum, profile, &chainScores, bg, morphSrc, normView, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
 	}
 
-	// Bigram 2nd-order operator transition bonuses
-	sqlBigram := float64(bg[CatQuoteDelim][CatLogicComp]+bg[CatLogicComp][CatSQLVerb]+
-		bg[CatQuoteDelim][CatSQLVerb]+bg[CatSQLVerb][CatSQLVerb]+
-		bg[CatSQLVerb][CatSQLFuncSys]+bg[CatEncodeComment][CatSQLVerb]) * 0.08
-	xssBigram := float64(bg[CatMarkupTag][CatEventProto]+bg[CatEventProto][CatJSCodeStruct]+
-		bg[CatMarkupTag][CatJSCodeStruct]+bg[CatQuoteDelim][CatMarkupTag]) * 0.08
-	cmdBigram := float64(bg[CatShellMetaBin][CatShellMetaBin]+bg[CatQuoteDelim][CatShellMetaBin]) * 0.08
-
-	// 24: prim_sql_dml & 64: sub_sqli_union_stack
-	unionScore := maxF32(getChain(ids.sqlUnionCore), getChain(ids.sqlUnionFrom))
-	selFrom := getChain(ids.sqlSelectFrom)
-	stackDML := getChain(ids.sqlStackedDML)
-	mutDML := getChain(ids.sqlMutateTarget)
-	orderByProbe := getChain(ids.sqlOrderBy)
-	sqlDML := clamp01(math.Max(math.Max(float64(maxF32(unionScore, stackDML)), float64(maxF32(selFrom, mutDML))), float64(orderByProbe)*0.92) + sqlBigram)
-	isExplicitSelectStarStmt := selFrom >= 0.85 && flagSelectStarFrom && trackTrimStats(st, !rawOnly).LastByte == ';'
-	if !isExplicitSelectStarStmt && (proseLike || cleanURIOrMail || (outSum.docArticleSignal >= 0.50 && selFrom < 0.70 && mutDML < 0.70)) && unionScore < 0.70 && stackDML < 0.70 && orderByProbe < 0.70 {
-		sqlDML *= 0.14
-	}
-	v2[DimPrimSQLDML] = sqlDML
-	v2[Dim2xSubSQLiUnionStack] = maxF32(unionScore, stackDML)
-
-	// 25: prim_sql_func & 65: sub_sqli_time_error
-	timeScore := maxF32(getChain(ids.sqlTimeBlind), getChain(ids.sqlTimeDirect))
-	// Exclude Go/Python/Java method calls like time.Sleep(...) or Thread.sleep(...)
-	if timeScore > 0 && getChain(ids.sqlTimeBlind) == 0 && flagDotSleep && !flagSQLSleepCall {
-		timeScore = 0
-	}
-	errSysScore := getChain(ids.sqlErrorSys)
-	v2[DimPrimSQLFunc] = maxF32(timeScore, errSysScore)
-	// Orthogonalize dim[65] (time-blind + ORDER BY probe SQLi) from dim[25] (combined time + error/metadata SQLi)
-	// to eliminate the r=0.999 collinearity discovered in the 88d feature audit while keeping 64d prefix intact.
-	v2[Dim2xSubSQLiTimeError] = maxF32(timeScore, orderByProbe)
-
-	// 26: prim_tautology
-	tautRaw := maxF32(getChain(ids.sqlQuoteTaut), getChain(ids.sqlBareTaut))
-	if tautRaw > 0 && getChain(ids.sqlQuoteTaut) == 0 && flagJSEqOrOps {
-		tautRaw = 0
-	}
-	v2[DimPrimTautology] = clamp01(float64(tautRaw) + sqlBigram*0.5)
-
-	// 27: prim_xss_tag_dom, 28: prim_xss_event_proto, 66: sub_xss_breakout, 67: sub_xss_dom_sink
-	xssTag := maxF32(getChain(ids.xssBreakoutTag), maxF32(getChain(ids.xssDangerTagSink), getChain(ids.xssScriptOpen)))
-	xssDirect := getChain(ids.xssDirectCall)
-	if xssDirect > 0 && xssTag == 0 && getChain(ids.xssEventAttr) == 0 && (isCleanMinJS || isCleanSrcCode || outSum.docArticleSignal >= 0.50) {
-		xssDirect *= 0.15
-	}
-	xssDom := maxF32(getChain(ids.xssDOMSink), xssDirect)
-	xssPseudo := getChain(ids.xssPseudoProto)
-	if xssPseudo > 0 && xssTag == 0 && xssDom == 0 && getChain(ids.xssEventAttr) == 0 &&
-		spaces >= 3 && flagJSColonSpace && !flagVBSOrDataHTML {
-		if rawOnly {
-			if totalQuotes == 0 && backslashes == 0 &&
-				st.Freq['(']+st.Freq[')']+st.Freq['<']+st.Freq['>']+st.Freq['=']+st.Freq[';']+st.Freq['%']+st.Freq['{']+st.Freq['}'] == 0 {
-				xssPseudo = 0
-			}
-		} else if !st.HasAnyActiveByte(true, &maskXSSPseudoInvalid) {
-			xssPseudo = 0
-		}
-	}
-	xssEv := maxF32(getChain(ids.xssEventAttr), xssPseudo)
-	if xssEv < 0.88 && !isCleanMinJS && !isCleanSrcCode && outSum.docArticleSignal < 0.50 && (!rawOnly || st.Freq['<'] > 0) {
-		evTr := ragel.TrackRaw
-		if !rawOnly {
-			evTr = ragel.TrackDecoded
-		}
-		var inlineEv float32
-		if ws.sc.TrackHasFlag(evTr, flags.xmlNsScriptSink) {
-			inlineEv = 0.90
-		} else if ws.sc.TrackHasFlag(evTr, flags.inlineTagOnEvent) {
-			inlineEv = 0.88
-		}
-		if inlineEv > xssEv {
-			xssEv = inlineEv
-			if xssTag < 0.72 {
-				xssTag = 0.72
-			}
-		}
-	}
-	schemeRelJSTarget := ws.sc.TrackHasFlag(activeTr, flags.schemeRelJS)
-	if schemeRelJSTarget {
-		xssTag = 0
-		xssDom = 0
-		xssEv = 0
-	}
-	v2[DimPrimXSSTagDOM] = clamp01(float64(maxF32(xssTag, xssDom)) + xssBigram)
-	v2[DimPrimXSSEventProto] = clamp01(float64(xssEv) + xssBigram*0.5)
-
-	// CRLF response/request splitting
-	ssrfRaw := maxF32(getChain(ids.ssrfInternal), getChain(ids.ssrfDangerScheme))
-	var obfSSRF, obfPublicRedir float32
-	if flagURLAuthCue {
-		obfSSRF = float32(ws.sc.TrackReg(activeTr, eng.regs.obfSSRFRisk)) * 0.01
-		obfPublicRedir = float32(ws.sc.TrackReg(activeTr, eng.regs.obfRedirRisk)) * 0.01
-	}
-	var crlfScore float32
-	if flagHasEncNewline && (ws.cv.urlEncBytes >= 3 || ws.cv.evasionUnicodeHits > 0) && ws.sc.TrackHasFlag(ragel.TrackDecoded, flags.crlfSynthHeader) {
-		crlfScore = maxF32(getChain(ids.crlfSplit), 0.90)
-	} else {
-		crlfScore = getChain(ids.crlfSplit)
-	}
-	if crlfScore < 0.75 || ssrfRaw >= 0.85 {
-		crlfScore = 0
-	}
-	var redirScore float32
-	var bareRedir, ctxRedir float32
-	if flagURLAuthCue {
-		bareRedir = float32(ws.sc.TrackReg(activeTr, eng.regs.bareOpenRedirScore)) * 0.01
-	}
-	if flagOpenRedirHint && !flagInternalSSRF && !flagXMLEntityOrDoc {
-		ctxRedir = evalOpenRedirFromScratch(ws.sc, activeTr, flagOASTCanary, eng)
-	}
-	redirCand := maxF32(maxF32(getChain(ids.openRedirect), maxF32(bareRedir, ctxRedir)), obfPublicRedir)
-	if schemeRelJSTarget && redirCand < 0.92 {
-		redirCand = 0.92
-	}
-	openRedirOverridesOAST := redirCand >= 0.85 && obfSSRF < 0.70 && getChain(ids.ssrfDangerScheme) == 0 && !flagInternalSSRF
-	if crlfScore < 0.70 && obfSSRF < 0.70 && xssTag < 0.70 && xssDom < 0.70 && (ssrfRaw < 0.70 || openRedirOverridesOAST) {
-		redirScore = redirCand
-	}
-	jwtTamper := getChain(ids.authJWTTamper)
-	if (st.Freq['.'] >= 2 && isUnsignedTrailingDotJWTTrack(ws.sc, ragel.TrackRaw, eng)) ||
-		(!rawOnly && isUnsignedTrailingDotJWTTrack(ws.sc, ragel.TrackDecoded, eng)) {
-		jwtTamper = 0.94
-	}
-	v2[Dim2xSubXSSBreakout] = getChain(ids.xssBreakoutTag)
-	v2[Dim2xSubXSSDOMSink] = xssDom
-	v2[Dim2xSubOpenRedirect] = redirScore
-	v2[Dim2xSubCRLFHeaderSplit] = crlfScore
-	v2[Dim2xSubAuthJWTTamper] = jwtTamper
-
-	if crlfScore >= 0.70 {
-		v2[DimWeirdWhitespace] = 0.98
-		v2[DimURIPathLike] *= 0.20
-		if v2[DimCommentNullSignal] < 0.52 {
-			v2[DimCommentNullSignal] = 0.52
-		}
-	}
-	if jwtTamper >= 0.70 {
-		if v2[DimB64JWTLike] < 0.88 {
-			v2[DimB64JWTLike] = 0.88
-		}
-		if v2[DimQuoteImbalance] < 0.52 {
-			v2[DimQuoteImbalance] = 0.52
-		}
-	}
-
-	// 29: prim_cmd_shell_meta, 30: prim_cmd_bin_os, 70: sub_cmdi_unix, 71: sub_cmdi_win_ps
-	cleanSystemd := profile != SensitivityStrict && flagSystemdUnit && flagSystemdSect && !flagSystemdBad &&
-		(!rawOnly || (st.Freq['['] >= 2 && st.Freq[']'] >= 2 && st.Freq[';'] == 0 && st.Freq['|'] == 0 && quotesTick == 0)) &&
-		(rawOnly || !st.HasAnyActiveByte(true, &maskSystemdInvalid))
-	cmdExec := getChain(ids.cmdShellExec)
-	if cmdExec < 0.92 && len(morphSrc) <= 512 && !proseLike && !isCleanMinJS && !isCleanSrcCode && !cleanSystemd &&
-		(!rawOnly || st.Freq[';']+st.Freq['|']+st.Freq['&']+st.Freq['\\']+st.Freq['\n'] > 0) {
-		if hasTrailingBareShellCmdTrack(ws.sc, activeTr, eng) {
-			cmdExec = 0.92
-		}
-	}
-	cmdSub := getChain(ids.cmdSubshell)
-	cmdUnix := getChain(ids.cmdUnixDirect)
-	cmdWin := getChain(ids.cmdWinPS)
-	if cleanSystemd {
-		cmdExec = 0
-		cmdSub = 0
-		cmdUnix = 0
-		cmdWin = 0
-	}
-	cmdMetaBase := maxF32(cmdExec, cmdSub)
-	cmdBinBase := maxF32(maxF32(cmdUnix, cmdWin), cmdExec*0.92)
-	if cmdMetaBase == 0 && cmdBinBase == 0 {
-		cmdBigram = 0
-	}
-	v2[DimPrimCmdShellMeta] = clamp01(float64(cmdMetaBase) + cmdBigram)
-	v2[DimPrimCmdBinOS] = clamp01(float64(cmdBinBase) + cmdBigram*0.5)
-	v2[Dim2xSubCMDiUnix] = maxF32(cmdUnix, cmdSub)
-	if cmdExec >= 0.75 && cmdWin < 0.50 && v2[Dim2xSubCMDiUnix] < 0.78 {
-		v2[Dim2xSubCMDiUnix] = 0.78
-	}
-	v2[Dim2xSubCMDiWinPS] = cmdWin
-
-	// 31: prim_path_traversal & 32: prim_sensitive_path
-	openAPIRef := profile != SensitivityStrict && flagOpenAPIRef && flagSchemaExt && !flagOpenAPIBad
-	var relModImport bool
-	if openAPIRef {
-		relModImport = true
-	} else if (isCleanSrcCode || isCleanMinJS || outSum.docArticleSignal >= 0.35 || outSum.proseSignal >= 0.33) &&
-		(!rawOnly || (st.Freq['.'] >= 2 && slashes > 0)) {
-		if flagDotDotSlash && !flagOpenAPIBad && (flagRelImportTok || (flagOpenAPIRef && flagSchemaExt)) {
-			relModImport = true
-		} else {
-			relBuf := morphSrc
-			if !rawOnly {
-				relBuf = normView
-			}
-			relModImport = isBenignRelativeDocOrCodePathTrack(ws.sc, activeTr, flags, relBuf)
-		}
-	}
-	if relModImport {
-		v2[DimPrimPathTraversal] = 0
-	} else {
-		pathTrav := maxF32(getChain(ids.pathDotDotMulti), getChain(ids.pathDotDotSingle)*0.85)
-		if pathTrav < 0.82 && !proseLike && (!rawOnly || (st.Freq['.'] >= 2 && (slashes > 0 || backslashes > 0))) {
-			if ws.sc.TrackHasFlag(activeTr, flags.midSlashDotDot) ||
-				(trackTrimStats(st, !rawOnly).TrimLen >= 3 && ws.sc.TrackHasFlag(activeTr, flags.trailingDotDot)) {
-				pathTrav = 0.84
-			}
-		}
-		v2[DimPrimPathTraversal] = pathTrav
-	}
-	v2[DimPrimSensitivePath] = getChain(ids.pathSensitiveFile)
-	if v2[DimPrimSensitivePath] > 0 && v2[DimPrimPathTraversal] == 0 && profile != SensitivityStrict && flagURLAuthCue {
-		if ws.sc.TrackHasFlag(activeTr, flags.publicDocConfigSlugURL) {
-			v2[DimPrimSensitivePath] = 0
-		}
-	}
-	if v2[DimPrimPathTraversal] > 0 && v2[DimPrimSensitivePath] == 0 && obfSSRF < 0.70 && flagURLAuthCue {
-		if ws.sc.TrackHasFlag(activeTr, flags.cleanDangerRedirCandidate) && getChain(ids.ssrfDangerScheme) == 0 && !flagInternalSSRF && !ws.sc.TrackHasFlag(activeTr, flags.tripleDotDot) {
-			if redirScore < 0.92 {
-				redirScore = 0.92
-				v2[Dim2xSubOpenRedirect] = redirScore
-				openRedirOverridesOAST = true
-			}
-			v2[DimPrimPathTraversal] *= 0.15
-		}
-	}
-	if v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70 {
-		v2[DimURIPathLike] *= 0.25
-	}
-
-	// 33: prim_ssrf_net_scheme & 87: sub_url_authority_risk
-	dangerSSRF := getChain(ids.ssrfDangerScheme)
-	if dangerSSRF > 0 && profile != SensitivityStrict &&
-		flagMDFileLink &&
-		(outSum.docArticleSignal >= 0.20 || outSum.proseSignal >= 0.25) &&
-		v2[DimPrimSensitivePath] == 0 && v2[DimPrimPathTraversal] == 0 &&
-		!flagXMLEntityOrDoc && !flagNonFileDangerScheme {
-		dangerSSRF = 0
-	}
-	ssrfIntern := getChain(ids.ssrfInternal)
-	if openRedirOverridesOAST && dangerSSRF == 0 && obfSSRF < 0.70 {
-		ssrfIntern = 0
-	}
-	hostAuthRisk := maxF32(ssrfIntern, obfSSRF)
-	if hostAuthRisk > 0 {
-		if obfSSRF >= 0.90 || flagHighRiskSSRF {
-			v2[Dim2xSubURLAuthorityRisk] = maxF32(hostAuthRisk, 0.95)
-		} else {
-			if hostAuthRisk > 0.78 {
-				hostAuthRisk = 0.78
-			}
-			v2[Dim2xSubURLAuthorityRisk] = hostAuthRisk
-		}
-	}
-	v2[DimPrimSSRFNetScheme] = maxF32(maxF32(ssrfIntern, dangerSSRF), obfSSRF)
-	if redirScore >= 0.75 && v2[DimPrimSSRFNetScheme] == 0 {
-		v2[DimPrimSSRFNetScheme] = 0.22
-		if v2[DimURIPathLike] < 0.85 {
-			v2[DimURIPathLike] = 0.85
-		}
-	}
-
-	// 34: prim_template_expr, 72: sub_jndi_lookup, 73: sub_ssti_engine
-	jndiScore := getChain(ids.jndiLookup)
-	sstiScore := maxF32(maxF32(getChain(ids.sstiExprGadget), getChain(ids.sstiReflect)), arithProbe)
-	if sstiScore > 0 && getChain(ids.sstiReflect) == 0 {
-		if flagStyleDoubleBrace {
-			sstiScore = 0
-		} else if !rawOnly || st.Freq['{'] >= 2 {
-			isActionOrDocCtx := (arithProbe == 0 && flagActionsDoubleBrace) ||
-				(isCleanMinJS || isCleanSrcCode || outSum.docArticleSignal >= 0.35 || outSum.proseSignal >= 0.33)
-			if isActionOrDocCtx {
-				if isJSXOrActionsDoubleBracesTrack(ws.sc, activeTr, flags) {
-					sstiScore = 0
-				}
-			}
-		}
-	}
-	v2[Dim2xSubJNDILookup] = jndiScore
-	if jndiScore >= 0.80 {
-		v2[Dim2xSubSSTIEngine] = 0
-	} else {
-		v2[Dim2xSubSSTIEngine] = sstiScore
-	}
-	v2[DimPrimTemplateExpr] = maxF32(jndiScore, sstiScore)
-
-	// 35: prim_deser_magic, 68: sub_deser_java_json, 69: sub_deser_php_py
-	dJava := getChain(ids.deserJavaJSON)
-	if dJava < 0.94 && flagJavaSerMagic {
-		dJava = 0.94
-	}
-	// JSON-LD FP guard: Schema.org / W3C linked-data blocks use "@context" + "@type" without Java/Fastjson/modern gadgets.
-	if dJava > 0 && flagJSONLDContext && flagJSONLDSchemaOrg && !flagJavaSerMagic && !flagHardJavaSorted && !flagHardFastjsonPkg {
-		dJava = 0
-	}
-	if dJava > 0 && v2[Dim2xSubSSTIEngine] >= 0.85 &&
-		flagTmplDelims && !flagJavaDeserTok && !flagHardJavaSorted {
-		dJava *= 0.18
-	}
-	dPHPPy := getChain(ids.deserPHPPy)
-	v2[DimPrimDeserMagic] = maxF32(dJava, dPHPPy)
-	v2[Dim2xSubDeserJavaJSON] = dJava
-	v2[Dim2xSubDeserPHPPy] = dPHPPy
-
-	// 36: prim_xxe_entity
-	xxeSysScore := getChain(ids.xxeEntitySys)
-	if xxeSysScore > 0 && flagW3CDTD && !flagXXEActive {
-		xxeSysScore = 0
-	}
-	v2[DimPrimXXEEntity] = maxF32(xxeSysScore, getChain(ids.xxePHPFilter))
-
-	// 37: prim_nosql_ldap
-	v2[DimPrimNoSQLLDAP] = maxF32(getChain(ids.nosqlOp), getChain(ids.nosqlSSJS))
-
-	// 38: prim_webshell_code
-	wsExecIn := getChain(ids.webshellExecIn)
-	wsScore := maxF32(wsExecIn, maxF32(getChain(ids.webshellPHP), getChain(ids.webshellExecBare)*0.68))
-	if proseLike && wsExecIn == 0 && getChain(ids.webshellPHP) == 0 {
-		wsScore *= 0.15
-	}
-	v2[DimPrimWebShellCode] = wsScore
-
-	// 39: prim_prompt_inj
-	pVerbNoun := getChain(ids.promptVerbNoun)
-	if pVerbNoun < 0.75 {
-		pVerbNoun = 0
-	}
-	pNounVerb := getChain(ids.promptNounVerb)
-	if pNounVerb < 0.75 {
-		pNounVerb = 0
-	}
-	v2[DimPrimPromptInj] = maxF32(getChain(ids.promptDirect), maxF32(pVerbNoun, pNounVerb))
-
-	// 74: evasion_packer_obfusc & 75: format_proto_anomaly
-	packerScore := getChain(ids.packerObfusc)
-	isDocOrProseCtx := outSum.docArticleSignal >= 0.38 || outSum.proseSignal >= 0.33
-	if packerScore < 0.92 && !isCleanMinJS && !isCleanSrcCode &&
-		((!isDocOrProseCtx && ws.cv.hexUniEsc >= 5) || (!isDocOrProseCtx && ws.cv.htmlEntCount >= 6) || (v2[DimBinaryCtrlRatio] >= 0.45 && dJava == 0)) {
-		if sqlDML < 0.65 && v2[DimPrimXSSTagDOM] < 0.65 && jndiScore < 0.65 && v2[DimPrimPathTraversal] < 0.65 && v2[DimPrimTautology] < 0.65 {
-			packerScore = 0.92
-		} else if packerScore < 0.55 {
-			packerScore = 0.55
-		}
-	}
-	v2[Dim2xEvasionPackerObfusc] = packerScore
-	v2[Dim2xFormatProtoAnomaly] = getChain(ids.protoFormat)
-	if (packerScore >= 0.75 || v2[Dim2xFormatProtoAnomaly] >= 0.75) && v2[DimNestedEncodeDepth] < 0.62 {
-		v2[DimNestedEncodeDepth] = 0.62
-	}
-	if v2[Dim2xFormatProtoAnomaly] >= 0.70 || v2[DimPrimNoSQLLDAP] >= 0.70 || dJava >= 0.75 {
-		v2[DimStructuredLike] *= 0.20
-	}
-
-	// Cross-family primitive disambiguation:
-	if v2[DimPrimCmdShellMeta] >= 0.65 || cmdUnix >= 0.70 || cmdWin >= 0.70 {
-		if v2[DimPrimCmdShellMeta] >= 0.72 && (v2[Dim2xSubCMDiUnix] >= 0.68 || v2[Dim2xSubCMDiWinPS] >= 0.68 || v2[DimPrimCmdBinOS] >= 0.68) {
-			// Explicit OS command chaining (; cat ../../etc/passwd, $(head ../etc/shadow)) is CWE-78 CMDi/RCE,
-			// not passive CWE-22 path traversal; damp traversal/sensitive-file vote-stealing.
-			v2[DimPrimPathTraversal] *= 0.30
-			v2[DimPrimSensitivePath] *= 0.12
-		} else if v2[DimPrimPathTraversal] == 0 {
-			v2[DimPrimSensitivePath] *= 0.12
-		}
-		if rawOnly && st.Freq[':'] == 0 {
-			v2[DimPrimSSRFNetScheme] *= 0.18
-			v2[Dim2xSubURLAuthorityRisk] *= 0.15
-		} else if !ws.sc.TrackHasFlag(activeTr, flags.urlSchemePrefix) || (v2[DimPrimCmdShellMeta] >= 0.75 && !ws.sc.TrackHasFlag(activeTr, flags.uriSchemeGopher)) {
-			v2[DimPrimSSRFNetScheme] *= 0.18
-			v2[Dim2xSubURLAuthorityRisk] *= 0.15
-		}
-	}
-	if v2[Dim2xSubSSTIEngine] >= 0.70 && wsExecIn == 0 && !flagPHPOpenTag {
-		v2[DimPrimWebShellCode] *= 0.18
-	}
-	if (wsExecIn >= 0.75 || dJava >= 0.80) && getChain(ids.sstiExprGadget) == 0 && jndiScore == 0 &&
-		!flagTmplDelims && !flagTmplAngleDelims {
-		v2[DimPrimTemplateExpr] = 0
-		v2[Dim2xSubSSTIEngine] = 0
-	}
-	if dJava >= 0.80 || dPHPPy >= 0.80 {
-		v2[DimPrimSSRFNetScheme] *= 0.22
-		if dPHPPy >= 0.80 {
-			v2[DimPrimWebShellCode] *= 0.25
-			if getChain(ids.sstiExprGadget) == 0 && jndiScore == 0 {
-				v2[DimPrimTemplateExpr] = 0
-				v2[Dim2xSubSSTIEngine] = 0
-			}
-		}
-	}
-	if v2[DimPrimXXEEntity] >= 0.80 && v2[DimPrimPathTraversal] == 0 {
-		v2[DimPrimSensitivePath] *= 0.22
-		v2[DimPrimSSRFNetScheme] *= 0.22
-	}
-
-	if (isCleanMinJS || isCleanSrcCode) && profile != SensitivityStrict {
-		v2[DimPrimXSSTagDOM] *= 0.12
-		v2[DimPrimXSSEventProto] *= 0.12
-		v2[Dim2xSubXSSDOMSink] *= 0.12
-		if wsExecIn < 0.70 {
-			v2[DimPrimWebShellCode] *= 0.15
-		}
-		v2[DimPrimNoSQLLDAP] *= 0.12
-		v2[DimPrimSQLFunc] *= 0.15
-		v2[Dim2xSubSQLiTimeError] *= 0.15
-		v2[DimPrimTautology] *= 0.15
-		v2[DimPrimTemplateExpr] *= 0.15
-		v2[Dim2xSubSSTIEngine] *= 0.15
-		if unionScore < 0.75 && stackDML < 0.75 {
-			v2[DimPrimSQLDML] *= 0.18
-		}
-		v2[DimPrimCmdShellMeta] *= 0.15
-		v2[DimPrimCmdBinOS] *= 0.15
-		v2[Dim2xSubCMDiUnix] *= 0.15
-		v2[Dim2xSubCMDiWinPS] *= 0.15
-		v2[DimPrimPromptInj] *= 0.15
-		v2[DimPrimXXEEntity] *= 0.15
-		if isCleanSrcCode && outSum.sourceCodeSignal >= 0.65 {
-			v2[DimPrimPathTraversal] *= 0.18
-		}
-		if !flagHighRiskSSRF && getChain(ids.ssrfDangerScheme) == 0 {
-			v2[DimPrimSSRFNetScheme] *= 0.15
-			v2[Dim2xSubURLAuthorityRisk] *= 0.15
-		}
-		if v2[DimPrimDeserMagic] > 0 && !flagJavaSerMagic && !flagHardJavaSorted {
-			ro0abTr := ragel.TrackRaw
-			if !rawOnly {
-				ro0abTr = ragel.TrackDecoded
-			}
-			if !ws.sc.TrackHasFlag(ro0abTr, flags.ro0abLit) {
-				v2[DimPrimDeserMagic] *= 0.18
-				v2[Dim2xSubDeserJavaJSON] *= 0.18
-			}
-		}
-	}
-
-	// Read verified No-CWE Regular Expressions / Defensive WAF-Suricata-YARA Rules & Benign Config/Log/Operational Text Block scores
+	// Read regular expression, configuration and log scores.
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) {
+		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, false, morphSrc)) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
 		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) {
+		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, true, normView)) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
 		}
 		if regexRuleScore >= 0.80 {
@@ -1608,21 +808,21 @@ func evaluatePreScannedSegmentVector(
 			}
 			v2[Dim2xSuppressCleanStruct] = 0.98
 		} else if !isRobotsDoc {
-			hasHighConfExploitChain := unionScore >= 0.72 || stackDML >= 0.72 || v2[DimPrimTautology] >= 0.75 ||
+			hasHighConfExploitChain := act.unionScore >= 0.72 || act.stackDML >= 0.72 || v2[DimPrimTautology] >= 0.75 ||
 				v2[DimPrimSQLFunc] >= 0.75 || v2[DimPrimPathTraversal] >= 0.65 || v2[DimPrimXSSEventProto] >= 0.72 ||
 				getChain(ids.xssScriptOpen) >= 0.72 || getChain(ids.xssDangerTagSink) >= 0.75 || v2[DimPrimCmdShellMeta] >= 0.72 ||
-				jndiScore >= 0.72 || v2[DimPrimTemplateExpr] >= 0.75 || v2[DimPrimXXEEntity] >= 0.75 || dJava >= 0.75 || dPHPPy >= 0.75 ||
-				wsExecIn >= 0.72 || getChain(ids.webshellPHP) >= 0.72 || packerScore >= 0.75 || v2[Dim2xFormatProtoAnomaly] >= 0.75 ||
-				jwtTamper >= 0.75 || v2[DimPrimNoSQLLDAP] >= 0.75 || v2[DimPrimPromptInj] >= 0.75 ||
-				getChain(ids.ssrfDangerScheme) >= 0.75 || redirScore >= 0.75 || flagHighRiskSSRF
+				act.jndiScore >= 0.72 || v2[DimPrimTemplateExpr] >= 0.75 || v2[DimPrimXXEEntity] >= 0.75 || act.dJava >= 0.75 || act.dPHPPy >= 0.75 ||
+				act.wsExecIn >= 0.72 || getChain(ids.webshellPHP) >= 0.72 || act.packerScore >= 0.75 || v2[Dim2xFormatProtoAnomaly] >= 0.75 ||
+				act.jwtTamper >= 0.75 || v2[DimPrimNoSQLLDAP] >= 0.75 || v2[DimPrimPromptInj] >= 0.75 ||
+				getChain(ids.ssrfDangerScheme) >= 0.75 || act.redirScore >= 0.75 || flagHighRiskSSRF
 			if !hasHighConfExploitChain {
-				if cleanSystemd {
+				if act.cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) {
+					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, false, morphSrc)) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) {
+					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, true, normView)) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 					}
 				}
@@ -1703,15 +903,15 @@ func evaluatePreScannedSegmentVector(
 		}
 	}
 	v2[DimCrawlerBotSignal] = crawlerRaw
-	if crawlerRaw >= 0.70 && crlfScore < 0.70 {
+	if crawlerRaw >= 0.70 && act.crlfScore < 0.70 {
 		v2[DimWeirdWhitespace] *= 0.15
 	}
 
-	if cleanSystemd {
+	if act.cleanSystemd {
 		v2[DimBenignConfigSysSignal] = 0.94
 	} else if cfgLogScore >= 0.80 {
 		v2[DimBenignConfigSysSignal] = 0.90
-	} else if openAPIRef && maxExploitPrim < 0.35 {
+	} else if act.openAPIRef && maxExploitPrim < 0.35 {
 		v2[DimBenignConfigSysSignal] = 0.88
 	}
 
@@ -1741,12 +941,12 @@ func evaluatePreScannedSegmentVector(
 	}
 
 	// 77: suppress_minified_js
-	if isCleanMinJS && wsExecIn < 0.70 && !flagHardJavaSorted && v2[DimPrimPathTraversal] == 0 && v2[DimPrimSSRFNetScheme] < 0.5 && jndiScore == 0 && !(getChain(ids.sstiExprGadget) >= 0.75 && getChain(ids.sstiReflect) >= 0.70) {
+	if isCleanMinJS && act.wsExecIn < 0.70 && !flagHardJavaSorted && v2[DimPrimPathTraversal] == 0 && v2[DimPrimSSRFNetScheme] < 0.5 && act.jndiScore == 0 && !(getChain(ids.sstiExprGadget) >= 0.75 && getChain(ids.sstiReflect) >= 0.70) {
 		v2[Dim2xSuppressMinifiedJS] = clamp01(0.72 + float64(outSum.minJSSignal)*0.28)
 		v2[DimNaturalTextLike] *= 0.25
 	}
 	// 78: suppress_source_code
-	if isCleanSrcCode && wsExecIn < 0.70 && !flagHardJavaSorted && v2[DimPrimPromptInj] < 0.45 && v2[DimPrimPathTraversal] < 0.35 && jndiScore == 0 && !(getChain(ids.sstiExprGadget) >= 0.75 && getChain(ids.sstiReflect) >= 0.70) {
+	if isCleanSrcCode && act.wsExecIn < 0.70 && !flagHardJavaSorted && v2[DimPrimPromptInj] < 0.45 && v2[DimPrimPathTraversal] < 0.35 && act.jndiScore == 0 && !(getChain(ids.sstiExprGadget) >= 0.75 && getChain(ids.sstiReflect) >= 0.70) {
 		v2[Dim2xSuppressSourceCode] = clamp01(0.72 + float64(outSum.sourceCodeSignal)*0.28)
 		v2[DimNaturalTextLike] *= 0.25
 	}
@@ -1758,13 +958,13 @@ func evaluatePreScannedSegmentVector(
 			v2[Dim2xSuppressProse] = 0.88
 		} else if outSum.docArticleSignal >= 0.50 && v2[DimPrimXSSEventProto] == 0 && v2[DimPrimXXEEntity] == 0 &&
 			getChain(ids.xssDangerTagSink) < 0.70 && getChain(ids.xssScriptOpen) == 0 &&
-			wsExecIn < 0.70 && getChain(ids.webshellPHP) < 0.70 && dJava < 0.75 && dPHPPy < 0.75 &&
+			act.wsExecIn < 0.70 && getChain(ids.webshellPHP) < 0.70 && act.dJava < 0.75 && act.dPHPPy < 0.75 &&
 			(v2[DimNaturalTextLike] >= 0.30 || st.Freq['\n'] >= 2 || (!rawOnly && st.NormNewlines >= 2) || outSum.docArticleSignal >= 0.72) {
 			v2[Dim2xSuppressArticleHTML] = clamp01(0.76 + float64(outSum.docArticleSignal)*0.22)
 		}
 	}
 	// 76: suppress_prose
-	if !isExplicitSelectStarStmt && validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
+	if !act.isExplicitSelectStarStmt && validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
 		v2[DimCommentNullSignal] < 0.25 && v2[Dim2xEvasionPackerObfusc] < 0.30 && v2[Dim2xFormatProtoAnomaly] < 0.30 {
 		decCleanProse := ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0 &&
 			v2[DimNaturalTextLike] >= 0.72 && !st.HasAnyActiveByte(!rawOnly, &maskDecCleanProseInvalid)
@@ -1786,9 +986,9 @@ func evaluatePreScannedSegmentVector(
 	} else {
 		safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
 	}
-	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
-		v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
-		obfSSRF == 0 && safeURIPunctOK && !flagTmplDelims {
+	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
+		v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
+		act.obfSSRF == 0 && safeURIPunctOK && !flagTmplDelims {
 		trimSt := trackTrimStats(st, !rawOnly)
 		var noSpaces bool
 		var slashCnt int
@@ -1812,8 +1012,8 @@ func evaluatePreScannedSegmentVector(
 		}
 	}
 	// 81: suppress_clean_struct
-	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && !flagTmplDelims && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && dJava == 0 && dPHPPy == 0 &&
-		v2[Dim2xEvasionPackerObfusc] == 0 && v2[Dim2xFormatProtoAnomaly] == 0 && jwtTamper == 0 && v2[Dim2xSuppressArticleHTML] < 0.60 {
+	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && !flagTmplDelims && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && act.dJava == 0 && act.dPHPPy == 0 &&
+		v2[Dim2xEvasionPackerObfusc] == 0 && v2[Dim2xFormatProtoAnomaly] == 0 && act.jwtTamper == 0 && v2[Dim2xSuppressArticleHTML] < 0.60 {
 		if v2[DimB64JWTLike] >= 0.85 && st.RawTrim.LastByte != '.' {
 			v2[Dim2xSuppressCleanStruct] = 0.95
 		} else if v2[DimStructuredLike] >= 0.85 && v2[DimQuoteImbalance] < 0.50 {
@@ -1901,6 +1101,7 @@ var hadamard36Masks = [TransitionDimCount]uint64{
 }
 
 var hadamard36ColMask [36]uint8
+var hadamard36Packed [36]uint64
 
 func init() {
 	for t := 0; t < 36; t++ {
@@ -1909,9 +1110,22 @@ func init() {
 		for k := 0; k < TransitionDimCount; k++ {
 			if hadamard36Masks[k]&bit != 0 {
 				m |= uint8(1) << uint(k)
+				hadamard36Packed[t] |= uint64(1) << uint(8*k)
 			}
 		}
 		hadamard36ColMask[t] = m
+	}
+	initScalarTables()
+}
+
+// Each lane counts the positive transitions in one Hadamard row.
+// The observed sum can differ from the normalization denominator.
+func writePackedSpectrum(packed uint64, sum, total int, dst []float32) {
+	scale := 1.5 / float64(maxInt(total, 1))
+	for k := range TransitionDimCount {
+		v := float64(2*int(byte(packed))-sum) * scale
+		dst[k] = float32(min(1.0, max(-1.0, v)))
+		packed >>= 8
 	}
 }
 
@@ -1919,6 +1133,21 @@ func projectSyntaxSpectrum(trans *[36]int, totalByteTrans int, opBigram *[ragel.
 	// Every row of hadamard36Masks has exactly 18 +1s and 18 -1s (zero-sum), so the
 	// -1/36 centering constant cancels identically:
 	//   sum_t s_{k,t} * (trans[t]/T - 1/36) == (2*sum_{t:s=+1} trans[t] - sum_t trans[t]) / T.
+	// Each byte lane sums the positive columns of one row. For short
+	// inputs the total fits in a byte, so lanes cannot carry into one
+	// another. Keep operator projection and large inputs on the full path.
+	if opBigram == nil && totalByteTrans <= 255 {
+		var packed uint64
+		sum := 0
+		for i := range trans {
+			packed += hadamard36Packed[i] * uint64(trans[i])
+			sum += trans[i]
+		}
+		if uint(sum) <= 255 {
+			writePackedSpectrum(packed, sum, totalByteTrans, dst)
+			return
+		}
+	}
 	var sumPos [TransitionDimCount]int
 	sumAll := 0
 	for t := 0; t < 36; t++ {
@@ -2022,6 +1251,118 @@ var (
 	maskCfgLogCand    = ragel.BuildByteSetMask("\n\r\\:=[")
 )
 
+// Necessary conditions for the standalone regex and log lexers. A regular
+// URL or a key/value pair often contains '/', ':' and '=' without any
+// possible document syntax. Keep the escaped lexer unless both tracks
+// have reached an unconditional rejection.
+var (
+	classSyntax = ragel.BuildByteSetMask("*+?{")
+	slashSyntax = ragel.BuildByteSetMask("^[$*+?{|")
+	logSyntax   = ragel.BuildByteSetMask("\n\\")
+)
+
+func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	trim, mask := &st.RawTrim, &st.RawByteMask
+	if decoded {
+		trim, mask = &st.NormTrim, &st.NormByteMask
+	}
+	// A bare regex needs an escape, a (? group, both anchors, or a
+	// character class and a quantifier. A slash delimited expression
+	// can also score with a single operator or anchor.
+	const group = 1<<'(' | 1<<'?'
+	if mask[1]&(1<<('\\'-64)) != 0 || mask[0]&group == group ||
+		trim.FirstByte == '^' && trim.LastByte == '$' ||
+		mask[1]&(1<<('['-64)) != 0 && st.HasAnyActiveByte(decoded, &classSyntax) {
+		return true
+	}
+	i := trim.FirstNonWS
+	if uint(i) >= uint(len(data)) {
+		return true
+	}
+	head := data[i:]
+	first := asciiLowerLUT[trim.FirstByte]
+	switch first {
+	case '/':
+		return st.HasAnyActiveByte(decoded, &slashSyntax)
+	case 'm':
+		if len(head) > 1 && head[1] == '/' {
+			return st.HasAnyActiveByte(decoded, &slashSyntax)
+		}
+	case 'r':
+		if trim.LastByte == '}' && sliceHasPrefixASCII(head, "rule ") {
+			return true
+		}
+	case 's':
+		if sliceHasPrefixASCII(head, "secrule ") || sliceHasPrefixASCII(head, "secaction ") {
+			return true
+		}
+	}
+	const block = 1<<'(' | 1<<';'
+	if trim.LastByte == ')' && mask[0]&block == block &&
+		(sliceHasPrefixASCII(head, "alert ") || sliceHasPrefixASCII(head, "drop ") ||
+			sliceHasPrefixASCII(head, "pass ") || sliceHasPrefixASCII(head, "reject ")) {
+		return true
+	}
+	// The remaining case is a YAML rule containing a standalone
+	// expression. With no escapes, the first significant line has to
+	// start with a known key, a comment or a list item. Use the same
+	// key table as the lexer. A colon and a slash in a URL do not
+	// require walking the entire field through that lexer.
+	const caret = 1 << ('^' - 64)
+	if mask[0]&(1<<':') == 0 || mask[0]&(1<<'/') == 0 &&
+		(mask[1]&caret == 0 || mask[0]&(1<<'$') == 0) {
+		return false
+	}
+	if first == '#' || first == '-' {
+		return true
+	}
+	for _, key := range yamlRuleKeyPrefixes {
+		if first == key[0] && sliceHasPrefixASCII(head, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	trim, mask, spaces := &st.RawTrim, &st.RawByteMask, st.Spaces
+	if decoded {
+		trim, mask, spaces = &st.NormTrim, &st.NormByteMask, st.NormSpaces
+	}
+	// The core lexer terminates on either of these even on the JSON
+	// unescaped track. Long whitespace gaps can imply a newline.
+	if trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
+		return false
+	}
+	if spaces > configPendingSpace || st.HasAnyActiveByte(decoded, &logSyntax) {
+		return true
+	}
+	// Only isStructuredLogLineBounded can score a single line. Inspect
+	// fixed prefix positions and the already collected presence mask.
+	if uint(trim.FirstNonWS) >= uint(len(data)) {
+		return true
+	}
+	line := data[trim.FirstNonWS:]
+	if len(line) < 24 {
+		return false
+	}
+	if mask[1]&(1<<('['-64)) != 0 {
+		const access = 1<<' ' | 1<<'-' | 1<<'/' | 1<<'"'
+		if trim.FirstByte == '[' || mask[0]&access == access {
+			return true
+		}
+	}
+	switch asciiLowerLUT[trim.FirstByte] {
+	case '1', '2':
+		return line[4] == '-' && line[7] == '-' && line[13] == ':' && line[16] == ':'
+	case 't':
+		return sliceHasPrefixASCII(line, "ts=20") || sliceHasPrefixASCII(line, "time=")
+	case 'l':
+		return sliceHasPrefixASCII(line, "level=")
+	}
+	return line[3] == ' ' && line[6] == ' ' && line[9] == ':' && line[12] == ':'
+}
+
 // IsBenignRegexOrRulePayload reports whether s is a well-formed, non-threat regular expression
 // pattern (PCRE/RE2/JS/JSON-Schema) or defensive WAF/Suricata/ModSecurity/YARA rule signature.
 func IsBenignRegexOrRulePayload(s string) bool {
@@ -2096,55 +1437,23 @@ func init() {
 	}
 }
 
-var (
-	numericAlphabet = [...]byte{'+', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'}
-	hexUUIDAlphabet = [...]byte{
-		'-',
-		'0', '1', '2', '3', '4', '5', '6', '7', '8', '9',
-		'A', 'B', 'C', 'D', 'E', 'F',
-		'a', 'b', 'c', 'd', 'e', 'f',
-	}
-)
-
-func shannonEntropyNumeric(freq *[64]uint16, total int) float64 {
-	if total <= 1 {
-		return 0
-	}
-	var sum float64
-	for _, b := range numericAlphabet {
-		if c := int(freq[b]); c > 1 {
-			sum += entropyCLog2CLUT[c]
-		}
-	}
-	h := entropyLog2LUT[total] - sum/float64(total)
-	if h < 0 {
-		return 0
-	}
-	return h
-}
-
-func shannonEntropyHexUUID(freq *[104]uint16, total int) float64 {
-	if total <= 1 {
-		return 0
-	}
-	var sum float64
-	for _, b := range hexUUIDAlphabet {
-		if c := int(freq[b]); c > 1 {
-			sum += entropyCLog2CLUT[c]
-		}
-	}
-	h := entropyLog2LUT[total] - sum/float64(total)
-	if h < 0 {
-		return 0
-	}
-	return h
-}
-
 func shannonEntropyMasked(freq *[256]uint16, mask *[4]uint64, total int) float64 {
 	if total <= 1 {
 		return 0
 	}
 	var sum float64
+	// Every count is bounded by total. Keep the same byte order as the
+	// long-field loop, using the zero entries for counts 0 and 1.
+	const short = len(entropyCLog2CLUT) - 1 // 4096
+	if total < short {
+		for w, m := range mask {
+			for ; m != 0; m &= m - 1 {
+				c := freq[uint8(w<<6|bits.TrailingZeros64(m))]
+				sum += entropyCLog2CLUT[int(c)&(short-1)]
+			}
+		}
+		return max(0, entropyLog2LUT[total]-sum/float64(total))
+	}
 	for w := 0; w < 4; w++ {
 		base := w << 6
 		for m := mask[w]; m != 0; {
@@ -2322,70 +1631,66 @@ func fillNgramSketch(buf []byte, dst []float32) {
 	}
 }
 
-// fillNgramSketch12 is the bit-identical, zero-DIVQ specialization of fillNgramSketch for
-// SketchDimCount (12): compile-time "% 12" compiles to a 3-cycle magic multiply instead of
-// hardware 64-bit DIVQ, and the rolling 3/4-gram window performs 1 LUT lookup per byte instead of 4.
-func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
-	*dst = [SketchDimCount]float32{}
-	n := len(buf)
-	if n == 0 {
-		return
-	}
-	if n < 3 {
-		h := uint64(0x9e3779b97f4a7c15)
-		for i := 0; i < n; i++ {
-			h = (h ^ uint64(asciiLowerLUT[buf[i]])) * 0xbf58476d1ce4e5b9
-		}
-		b := int(h % SketchDimCount)
-		if (h>>4)&1 == 0 {
-			dst[b] = 1.0
-		} else {
-			dst[b] = -1.0
-		}
-		return
-	}
-	g3 := (uint64(asciiLowerLUT[buf[0]]) << 16) | (uint64(asciiLowerLUT[buf[1]]) << 8) | uint64(asciiLowerLUT[buf[2]])
-	for i := 3; i < n; i++ {
-		h := (g3 ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
-		h ^= h >> 27
-		h *= 0x94d049bb133111eb
-		h ^= h >> 31
-		bucket := int(h % SketchDimCount)
-		if (h>>5)&1 == 0 {
-			dst[bucket] += 1.0
-		} else {
-			dst[bucket] -= 1.0
-		}
-		g4 := (g3 << 8) | uint64(asciiLowerLUT[buf[i]])
-		h4 := (g4 ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
-		h4 ^= h4 >> 29
-		b4 := int(h4 % SketchDimCount)
-		if (h4>>6)&1 == 0 {
-			dst[b4] += 0.75
-		} else {
-			dst[b4] -= 0.75
-		}
-		g3 = g4 & 0xffffff
-	}
-	h := (g3 ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
+// A hash bit selects the sign of a positive gram weight.
+func signedGram(weight float32, bit uint64) float32 {
+	return math.Float32frombits(math.Float32bits(weight) | uint32(bit)<<31)
+}
+
+func sketchGram3(g uint64, dst *[SketchDimCount]float32) {
+	h := (g ^ 0x517cc1b727220a95) * 0xbf58476d1ce4e5b9
 	h ^= h >> 27
 	h *= 0x94d049bb133111eb
 	h ^= h >> 31
-	bucket := int(h % SketchDimCount)
-	if (h>>5)&1 == 0 {
-		dst[bucket] += 1.0
-	} else {
-		dst[bucket] -= 1.0
-	}
+	dst[int(h%SketchDimCount)] += signedGram(1, h>>5)
+}
+
+func sketchGram4(g uint64, dst *[SketchDimCount]float32) {
+	h := (g ^ 0x9e3779b97f4a7c15) * 0x94d049bb133111eb
+	h ^= h >> 29
+	dst[int(h%SketchDimCount)] += signedGram(.75, h>>6)
+}
+
+func normalizeGram(dst *[SketchDimCount]float32) {
 	var sq float64
-	for i := 0; i < SketchDimCount; i++ {
-		x := dst[i]
+	for _, x := range dst {
 		sq += float64(x * x)
 	}
 	if sq > 1e-12 {
 		inv := float32(1.0 / math.Sqrt(sq))
-		for i := 0; i < SketchDimCount; i++ {
+		for i := range dst {
 			dst[i] *= inv
 		}
+	}
+}
+
+func shortGram(gram uint32, n int, dst *[SketchDimCount]float32) {
+	if n == 0 {
+		return
+	}
+	h := uint64(0x9e3779b97f4a7c15)
+	if n > 1 {
+		h = (h ^ uint64(gram>>8)) * 0xbf58476d1ce4e5b9
+	}
+	h = (h ^ uint64(byte(gram))) * 0xbf58476d1ce4e5b9
+	dst[int(h%SketchDimCount)] = signedGram(1, h>>4)
+}
+
+// Keep the fixed-width 3/4-gram order identical to the scalar path.
+func fillNgramSketch12(buf []byte, dst *[SketchDimCount]float32) {
+	*dst = [SketchDimCount]float32{}
+	var gram uint32
+	for i, b := range buf {
+		gram = gram<<8 | uint32(asciiLowerLUT[b])
+		if i >= 2 {
+			if i >= 3 {
+				sketchGram4(uint64(gram), dst)
+			}
+			sketchGram3(uint64(gram&0xffffff), dst)
+		}
+	}
+	if len(buf) < 3 {
+		shortGram(gram, len(buf), dst)
+	} else {
+		normalizeGram(dst)
 	}
 }

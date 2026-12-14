@@ -1,0 +1,219 @@
+//go:build minirehs_regions
+
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// HTTPBehavior identifies a combination of syntax on a single field and
+// track. A zero value means that no independent behavior was confirmed.
+type HTTPBehavior uint8
+
+const (
+	HTTPBehaviorCallback HTTPBehavior = iota + 1
+	HTTPBehaviorCommand
+	HTTPBehaviorTemplateProbe
+	HTTPBehaviorSQL
+	HTTPBehaviorExternalEntity
+	HTTPBehaviorSystemPath
+	HTTPBehaviorActiveMarkup
+	HTTPBehaviorServerScript
+)
+
+// HTTPBehaviorEvidence is a copyable audit record. Index is the zero-based
+// input field index, like HTTPRegion.Index. Its field may be outside top-K.
+// No user-supplied names, values or pointers are retained.
+type HTTPBehaviorEvidence struct {
+	Kind     HTTPBehavior
+	Track    ragel.TrackKind
+	Index    int
+	Location ParamLocation
+}
+
+// captureBehavior runs before top-K admission and before the scanner reuses
+// its lane. A decoded operator must not corroborate a raw-only chain.
+func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
+	st := &sc.Stats
+	f := w.frame.batch.slots[index]
+	meta := &w.views.fields[index]
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		mask, data := &st.RawByteMask, w.frame.batch.rawSlices[index]
+		if tr == ragel.TrackDecoded {
+			if !st.HasDecoded || meta.truncated || st.NormLen == 0 {
+				break
+			}
+			mask, data = &st.NormByteMask, sc.NormBytes()
+		}
+		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, meta)
+		if kind == 0 && mask[0]&(1<<':') != 0 && sc.TrackUnfencedHits(tr, w.engine.ids.xssPseudoProto) != 0 &&
+			(f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
+			meta.component == httpValueOnly && !meta.truncated && !meta.conflict && !meta.broken && !meta.overflow &&
+			!meta.filename && !st.HasFences && linkRole([]byte(f.name)) {
+			p, ok := unfencedSpan(sc, tr, w.engine.ids.xssPseudoProto)
+			if ok && p.from == 0 && p.to < len(data) && linkCallEnd(data, p) == len(data) {
+				kind = HTTPBehaviorActiveMarkup
+			}
+		}
+		if kind != 0 {
+			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
+			return
+		}
+	}
+	if meta.argument != 0 {
+		if kind, field := argumentBehavior(sc, f, meta); kind != 0 {
+			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: ragel.TrackRaw, Index: index, Location: f.loc}
+			if field != nil && w.budget.source != nil {
+				o := &w.budget.source.Fields[index]
+				o.ArgumentEncoding, o.ArgumentChanges = field.Encoding, field.Changes
+			}
+		}
+	}
+}
+
+func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, meta *httpFieldMeta) HTTPBehavior {
+	n := len(data)
+	container := meta.container
+	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
+	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
+	has := func(b byte) bool { return mask[b>>6]&(1<<(b&63)) != 0 }
+	f, id := &e.flags, &e.ids
+	scalar := loc != LocBody || container == httpJSON || container == httpForm || container == httpMultipart ||
+		(container == httpRPC && mask[0]&0xffffffff == 0)
+	if scalar && flag(f.maskedSystemPath) {
+		return HTTPBehaviorSystemPath
+	}
+	if has('.') && flag(f.callbackEndpoint) && (loc != LocBody || n <= 2048) {
+		return HTTPBehaviorCallback
+	}
+	if loc == LocPath && has('+') && flag(f.pathProjection) {
+		return HTTPBehaviorSQL
+	}
+	// Weak lexical signals are common in embedded documents. Restrict
+	// syntax combinations to bounded scalar regions.
+	if n > 2048 || !scalar {
+		return 0
+	}
+	// These relations need a whole argument. Never infer its start and end
+	// from different fields or from different decoding tracks.
+	if (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON) &&
+		meta.component == httpValueOnly && !meta.truncated && !meta.broken && !meta.overflow && !meta.filename &&
+		sc.TrackTotalFenceToggles(tr) == 0 {
+		if (flag(f.boundComparison) || flag(f.pathProjection) && has('+')) && behaviorScalar(v) && !flag(f.leadingComment) {
+			return HTTPBehaviorSQL
+		}
+		if flag(f.boundListing) {
+			return HTTPBehaviorCommand
+		}
+		if has('<') && (has('[') && packedScript(sc, e, tr, data) ||
+			n <= 256 && has('>') && hit(id.xssDirectCall) && attributeCall(sc, e, tr)) {
+			return HTTPBehaviorActiveMarkup
+		}
+		if flag(f.highRiskFile) && boundPathTarget(sc, e, tr, n) {
+			return HTTPBehaviorSystemPath
+		}
+	}
+	if loc == LocPath && (flag(f.pathDelay) || flag(f.pathPredicate)) && !has('/') &&
+		sc.TrackTotalFenceToggles(tr) == 0 && behaviorScalar(v) {
+		if flag(f.pathDelay) {
+			return HTTPBehaviorCommand
+		}
+		if !flag(f.standaloneSQL) && !flag(f.leadingComment) && !hit(id.sqlSelectFrom) && !has('\n') && !has('\r') {
+			return HTTPBehaviorSQL
+		}
+	}
+	if has('=') && has(':') && (has('(') || has('.')) && behaviorScalar(v) {
+		if _, end := activeAttribute(sc, e, tr); end != 0 {
+			return HTTPBehaviorActiveMarkup
+		}
+	}
+	quote := has('\'') || has('"')
+	if flag(f.computedOutput) && v[Dim2xSuppressSourceCode] == 0 &&
+		v[Dim2xSuppressMinifiedJS] == 0 && v[Dim2xSuppressArticleHTML] == 0 {
+		return HTTPBehaviorCommand
+	}
+	if (has('|') || has('&') || has(';')) && hit(id.cmdShellExec) {
+		// Resolve repeated pipelines with both quote styles on this track.
+		// A lone separator or a command-shaped metadata key is insufficient.
+		repeated := sc.TrackUnfencedHits(tr, id.cmdShellExec) >= 2
+		// A plus inferred as whitespace in a path needs the stronger
+		// segment proof above. Preserve explicitly encoded command gaps.
+		explicit := tr == ragel.TrackDecoded && loc == LocPath && !sc.Stats.QueryPlusDecoded
+		if has('`') && hit(id.cmdSubshell) ||
+			repeated && flag(f.pipeCommand) && has('|') && has('\'') && has('"') ||
+			flag(f.shellDelay) && (repeated || explicit) ||
+			loc == LocHeader && has('{') && has('}') && has('(') && has(')') && hit(id.cmdUnixDirect) {
+			return HTTPBehaviorCommand
+		}
+	}
+	// Punctuation-only evidence needs a textual scalar. In compressed
+	// binary data these unrelated symbols often co-occur by chance.
+	if n <= 512 && !has(0) && (container != httpMultipart || mask[0]&0xffffffff == 0) && has('`') && has('\'') && has('"') && has('$') && (has('%') || has('\\')) && has('{') && !has('}') && flag(f.unclosedDoubleBrace) {
+		return HTTPBehaviorTemplateProbe
+	}
+	if has('<') && has('>') && quote && flag(f.xxeActive) && flag(f.urlAuthCue) && (has('!') || has(':')) {
+		return HTTPBehaviorExternalEntity
+	}
+	// An interrupted scalar followed by a complete predicate and a
+	// comment is independently useful even if the numeric constants
+	// do not occur in the legacy tautology dictionary.
+	if quote && flag(f.quotedComparison) && !flag(f.standaloneSQL) && !flag(f.leadingComment) &&
+		!hit(id.sqlSelectFrom) && !has('\n') && !has('\r') && sc.TrackTotalFenceToggles(tr) == 0 &&
+		v[Dim2xSuppressSourceCode] == 0 && v[Dim2xSuppressArticleHTML] == 0 && v[Dim2xSuppressMinifiedJS] == 0 {
+		return HTTPBehaviorSQL
+	}
+	// Document and source-code suppressors run during the same payload
+	// pass. Do not restore a lexical SQL match they have discounted.
+	if max(v[DimPrimSQLDML], v[DimPrimSQLFunc], v[DimPrimTautology]) < minHTTPValueRisk {
+		return 0
+	}
+	if hit(id.sqlUnionCore) && (hit(id.sqlUnionFrom) || flag(f.hardSQLUnionNull) || flag(f.doubleDash) || quote && has(',')) {
+		return HTTPBehaviorSQL
+	}
+	// A comment and a logical keyword can occur together in a pasted
+	// migration, template or HTML comment. Only use this fallback for a
+	// single-line comparison without statement or markup delimiters.
+	compact := has(' ') && !has('\n') && !has('\r') && !has(';') && !has('<') && !has('>') && sc.TrackTotalFenceToggles(tr) == 0
+	if quote && has('=') && (comparisonBoundary(sc, tr, id.sqlQuoteTaut, data) || comparisonBoundary(sc, tr, id.sqlBareTaut, data) ||
+		compact && !flag(f.leadingComment) && flag(f.sqlCommentDash) && flag(f.sqlBoolOrSelectSpace)) {
+		return HTTPBehaviorSQL
+	}
+	if (flag(f.hardSQLCore) || flag(f.hardSQLUnionNull)) &&
+		(hit(id.sqlErrorSys) || hit(id.sqlTimeBlind) || hit(id.sqlSelectFrom)) &&
+		(has(',') || has('=') || flag(f.doubleDash)) {
+		return HTTPBehaviorSQL
+	}
+	return 0
+}
+
+// Require the path chain to reach the sensitive target at the very end
+// of this argument. A traversal on an unrelated path cannot corroborate it.
+func boundPathTarget(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind, n int) bool {
+	file, ok := unfencedSpan(sc, tr, e.ids.pathSensitiveFile)
+	if !ok || file.to != n {
+		return false
+	}
+	span, ok := unfencedSpan(sc, tr, e.ids.pathDotDotMulti)
+	if !ok || span.from >= file.from || span.to != file.to {
+		return false
+	}
+	hop, ok := unfencedSpan(sc, tr, e.ids.pathDotDotSingle)
+	// The last separator can be part of either token or both. Do not
+	// inherit the wider chain gap here, even for a one-byte space.
+	return ok && hop.from == span.from && (hop.to == file.from || hop.to == file.from+1)
+}
+
+// The compatibility dictionary includes three-byte equalities. A match
+// such as 3=3 inside 173=325 is not a token-level comparison. Inspect only
+// the reported end and the two neighboring bytes, never the field again.
+func comparisonBoundary(sc *ragel.Scratch, tr ragel.TrackKind, id ragel.ChainID, data []byte) bool {
+	switch sc.TrackUnfencedHits(tr, id) {
+	case 0:
+		return false
+	case 1:
+		_, end := sc.TrackUnfencedSpan(tr, id)
+		i := int(end)
+		if i >= 3 && i <= len(data) && data[i-2] == '=' && jsonDigit(data[i-3]) && jsonDigit(data[i-1]) {
+			return (i == 3 || !jsonDigit(data[i-4])) && (i == len(data) || !jsonDigit(data[i]))
+		}
+	}
+	return true
+}

@@ -274,6 +274,26 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 }
 
 func (m *docContextModule) Register(b *ragel.Builder) {
+	m.contextPrefixes(b)
+	m.reportQueries(b)
+	m.graphQueries(b)
+	m.displayExpressions(b)
+	m.scalarArrays(b)
+	m.computedOutput(b)
+	m.quotedComparison(b)
+	m.pathProjection(b)
+	m.pathPredicate(b)
+	m.pathOperation(b)
+	m.scalarPredicates(b)
+	m.scalarListings(b)
+	m.activeMarkup(b)
+	m.staticContent(b)
+	m.indexedReferences(b)
+	m.catalogText(b)
+	m.entityRecords(b)
+	m.linkRecords(b)
+	m.spec.flags.versionTag = b.Flag("script_version")
+	b.RuleFlag(m.spec.flags.versionTag, reAtom(b, `javascript:[0-9]{1,6}(?:\.[0-9]{1,6}){2,3}$`))
 	f := &m.spec.flags
 	subs := &m.spec.subs
 	dfas := &m.spec.dfas
@@ -326,8 +346,8 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	b.ExactTrimFlag(true, f.exactBareIDCmd, "id|", "id;", "\\nid")
 
 	// 2. Declarative Encoded CRLF Header Injection (solStrictTrie + dormant 3-state ParallelDFA)
-	b.OnLinePrefix(false, true, func(ctx *ragel.ActionCtx) {
-		if ctx.Track() == ragel.TrackDecoded && ctx.MatchStart() > 0 {
+	b.OnLinePrefixAfterBreak(true, func(ctx *ragel.ActionCtx) {
+		if ctx.Track() == ragel.TrackDecoded {
 			ctx.SetFlag(f.crlfSynthHeader)
 		}
 	}, "location:", "refresh:", "server:", "status:")
@@ -359,8 +379,8 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		)
 	})
 
-	b.OnLinePrefix(false, true, func(ctx *ragel.ActionCtx) {
-		if ctx.Track() == ragel.TrackDecoded && ctx.MatchStart() > 0 {
+	b.OnLinePrefixAfterBreak(true, func(ctx *ragel.ActionCtx) {
+		if ctx.Track() == ragel.TrackDecoded {
 			dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
 			dc.crlfHdrStart = ctx.MatchStart()
 			ctx.RestartDFA(dfas.crlfDashHdr)

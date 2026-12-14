@@ -639,13 +639,17 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 			seen[vStr] = true
 			// Full 256d PVec4x slice (prefix [:64]==PVec, [:128]==PVec2x, [192:256]==WideSketch!)
 			p4 := EmbedPayload4xString(vStr)
-			out = append(out, NewSampleSlice(cls, p4[:], false))
+			sample := NewSampleSlice(cls, p4[:], false)
+			sample.RawPayload = []byte(vStr)
+			out = append(out, sample)
 		}
 		// Additional prefix/suffix & POST-body / Query HTTP-contextualized views (kept in same seed split!)
 		wrappedPrefix := fmt.Sprintf("val_%d_%s", seedIdx+1, seed)
 		if !seen[wrappedPrefix] && cls != ClassAuthTamper && cls != ClassOpenRedirect {
 			p4 := EmbedPayload4xString(wrappedPrefix)
-			out = append(out, NewSampleSlice(cls, p4[:], false))
+			sample := NewSampleSlice(cls, p4[:], false)
+			sample.RawPayload = []byte(wrappedPrefix)
+			out = append(out, sample)
 		}
 
 		// HTTP Query view (has_http_ctx = 1, param_loc = query)
@@ -654,7 +658,9 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 		fd := DissectHTTP([]byte(rawReq), nil, FlowMeta{})
 		if len(fd.Params) > 0 {
 			p4 := Upgrade2xWithWire(fd.Params[0].Vec2x, nil, []byte(seed))
-			out = append(out, NewSampleSlice(cls, p4[:], false))
+			sample := NewSampleSlice(cls, p4[:], false)
+			sample.RawPayload = []byte(seed)
+			out = append(out, sample)
 		}
 		// HTTP Form/Body view with 500/403 response context (has_http_ctx = 1, has_resp_ctx = 1)
 		rawPost := fmt.Sprintf("POST /api/v2/action HTTP/1.1\r\nHost: app.example.com\r\nUser-Agent: curl/8.4.0\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\npayload=%s",
@@ -664,7 +670,9 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 		for _, p := range fdPost.Params {
 			if p.Location == LocBody {
 				p4 := Upgrade2xWithWire(p.Vec2x, nil, []byte(seed))
-				out = append(out, NewSampleSlice(cls, p4[:], false))
+				sample := NewSampleSlice(cls, p4[:], false)
+				sample.RawPayload = []byte(seed)
+				out = append(out, sample)
 				break
 			}
 		}
@@ -706,7 +714,9 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 		var out []Sample
 		for _, vStr := range variants {
 			p4 := EmbedPayload4xString(vStr)
-			out = append(out, NewSampleSlice(cls, p4[:], bs.hardNeg))
+			sample := NewSampleSlice(cls, p4[:], bs.hardNeg)
+			sample.RawPayload = []byte(vStr)
+			out = append(out, sample)
 		}
 		// HTTP JSON body parameter view from real browser (has_http_ctx=1, has_resp_ctx=1)
 		jsonRepl := strings.NewReplacer("\\", "\\\\", "\"", "\\\"", "\n", "\\n", "\r", "\\r", "\t", "\\t")
@@ -717,7 +727,9 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 		for _, p := range fd.Params {
 			if p.Location == LocBody && p.Name == "content" {
 				p4 := Upgrade2xWithWire(p.Vec2x, nil, []byte(bs.val))
-				out = append(out, NewSampleSlice(cls, p4[:], bs.hardNeg))
+				sample := NewSampleSlice(cls, p4[:], bs.hardNeg)
+				sample.RawPayload = []byte(bs.val)
+				out = append(out, sample)
 				break
 			}
 		}
@@ -727,7 +739,9 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 		for _, p := range fdGet.Params {
 			if p.Location == LocQuery && p.Name == "q" {
 				p4 := Upgrade2xWithWire(p.Vec2x, nil, []byte(bs.val))
-				out = append(out, NewSampleSlice(cls, p4[:], bs.hardNeg))
+				sample := NewSampleSlice(cls, p4[:], bs.hardNeg)
+				sample.RawPayload = []byte(bs.val)
+				out = append(out, sample)
 				break
 			}
 		}
@@ -739,7 +753,9 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 		for _, p := range fdCLI.Params {
 			if p.Location == LocBody && p.Name == "q" {
 				p4 := Upgrade2xWithWire(p.Vec2x, nil, []byte(bs.val))
-				out = append(out, NewSampleSlice(cls, p4[:], bs.hardNeg))
+				sample := NewSampleSlice(cls, p4[:], bs.hardNeg)
+				sample.RawPayload = []byte(bs.val)
+				out = append(out, sample)
 				break
 			}
 		}
@@ -747,6 +763,13 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 	}
 
 	// Deterministic sorted order across classes; every 4th seed template (idx%4 == 3) goes strictly to Holdout!
+	appendTrainingSeed := func(rows []Sample, cls string, idx int) {
+		key := fmt.Sprintf("builtin:%s:%d", cls, idx)
+		for i := range rows {
+			rows[i].GroupKey = key
+		}
+		trainSet = append(trainSet, rows...)
+	}
 	atkClasses := AllAttackPayloadClasses()
 	for _, cls := range atkClasses {
 		seeds := attackSeeds[cls]
@@ -755,7 +778,7 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 			if idx%4 == 3 {
 				holdoutSet = append(holdoutSet, expanded...)
 			} else {
-				trainSet = append(trainSet, expanded...)
+				appendTrainingSeed(expanded, cls, idx)
 			}
 		}
 	}
@@ -768,7 +791,7 @@ func BuildPayloadBenchmarkDataset() (trainSet, holdoutSet []Sample) {
 			if idx%4 == 3 {
 				holdoutSet = append(holdoutSet, expanded...)
 			} else {
-				trainSet = append(trainSet, expanded...)
+				appendTrainingSeed(expanded, cls, idx)
 			}
 		}
 	}

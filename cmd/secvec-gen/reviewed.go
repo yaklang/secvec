@@ -82,6 +82,9 @@ func loadReviewedCorpus(path string, references []string, train, holdout []secve
 	vectors := make(map[secvec.PVec2x]reviewLabel)
 	var reviewed, calibration []secvec.Sample
 	err := scanCorpus(path, func(row externalOODTrainEntry) error {
+		if row.IsNeedle {
+			return nil
+		}
 		source := sourceGroup(row.Source)
 		if source == "" || strings.TrimSpace(row.Payload) == "" || !labels[row.Label] {
 			return fmt.Errorf("expected a source, payload and known payload family, got label %q", row.Label)
@@ -106,6 +109,7 @@ func loadReviewedCorpus(path string, references []string, train, holdout []secve
 			return nil
 		}
 		sample := secvec.NewSampleSlice(row.Label, vector[:], row.IsHardNegative)
+		sample.RawPayload = []byte(row.Payload)
 		sample.GroupKey = source
 		if row.Split == "train" {
 			reviewed = append(reviewed, sample)

@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -792,6 +793,24 @@ func TestLongDocumentGenreAndNeedleLocalization(t *testing.T) {
 	needleDoc.Write(cleanBlog[14500:])
 
 	rawNeedleDoc := needleDoc.Bytes()
+	pm64, err := secvec.DefaultPayloadModel64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range []*secvec.Model{pm, pm64} {
+		r, err := model.DetectPayload(rawNeedleDoc)
+		if err != nil || r.Incomplete || r.ScannedBytes != len(rawNeedleDoc) ||
+			!r.Alert || r.Review || r.Family != secvec.ClassSQLi ||
+			!r.Evidence.Localized || r.Evidence.ByteStart >= nEnd || r.Evidence.ByteEnd <= nStart {
+			t.Fatalf("lost localized document evidence: %v %s %+v", err, r.Family, r.Evidence)
+		}
+		for _, clean := range [][]byte{minJS, cleanBlog} {
+			r, err := model.DetectPayload(clean)
+			if err != nil || r.Alert || r.Incomplete || r.ScannedBytes != len(clean) {
+				t.Fatalf("clean document: %v %s %+v", err, r.Family, r.Evidence)
+			}
+		}
+	}
 	spans := secvec.SplitSegments(rawNeedleDoc, 2048)
 	if len(spans) < 5 || spans[0].Start != 0 || spans[len(spans)-1].End != len(rawNeedleDoc) {
 		t.Fatalf("SplitSegments failed full coverage on %dB doc: got %d spans", len(rawNeedleDoc), len(spans))
@@ -888,9 +907,61 @@ func BenchmarkEmbedPayload2xBatch8(b *testing.B) {
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(benchHTTPParamBatch8)), "ns/item")
 }
 
-func BenchmarkDissectHTTPFlow2x128(b *testing.B) {
+func benchmarkHTTPFlow() ([]byte, []byte) {
 	req := []byte("POST /api/v1/orders/search?page=1&size=20 HTTP/1.1\r\nHost: api.example.com\r\nUser-Agent: Mozilla/5.0 Chrome/131.0\r\nContent-Type: application/json\r\n\r\n{\"status\":\"paid\",\"keyword\":\"laptop\"}")
 	resp := []byte("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"code\":0,\"data\":{\"total\":2,\"items\":[{\"id\":101,\"title\":\"Pro 16\"}]}}")
+	return req, resp
+}
+
+func BenchmarkDissectHTTPFlow2x128ZeroAlloc(b *testing.B) {
+	req, resp := benchmarkHTTPFlow()
+	ws := &secvec.FlowWorkspace{Meta: secvec.FlowMeta{LatencyMs: 15}}
+	secvec.DissectHTTPInto(req, resp, ws)
+	b.SetBytes(int64(len(req) + len(resp)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		secvec.DissectHTTPInto(req, resp, ws)
+	}
+}
+
+func BenchmarkDissectHTTPParamsInto(b *testing.B) {
+	req, resp := benchmarkHTTPFlow()
+	ws := new(secvec.FlowWorkspace)
+	secvec.DissectHTTPParamsInto(req, resp, ws)
+	b.SetBytes(int64(len(req) + len(resp)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		secvec.DissectHTTPParamsInto(req, resp, ws)
+	}
+	b.StopTimer()
+	st := ws.ScanStats()
+	b.ReportMetric(float64(st.ProtocolCalls), "protocol-calls/op")
+	b.ReportMetric(float64(st.ProtocolBytes), "protocol-bytes/op")
+	b.ReportMetric(float64(st.PayloadBatches), "payload-batches/op")
+	b.ReportMetric(float64(st.PayloadBytes), "payload-bytes/op")
+}
+
+func TestHTTPWorkspaceReuse(t *testing.T) {
+	req, resp := benchmarkHTTPFlow()
+	ws := &secvec.FlowWorkspace{Meta: secvec.FlowMeta{LatencyMs: 1500}}
+	for _, pair := range [][2][]byte{{req, resp}, {nil, resp}, {nil, nil}, {req, nil}} {
+		want := secvec.DissectHTTP(pair[0], pair[1], ws.Meta)
+		got := secvec.DissectHTTPInto(pair[0], pair[1], ws)
+		if !reflect.DeepEqual(want, *got) {
+			t.Fatal("reused workspace disagrees with owned dissection")
+		}
+	}
+	saved := secvec.DissectHTTPInto(req, resp, ws)
+	clear(req)
+	if saved.Host != "api.example.com" {
+		t.Fatal("dissection aliases caller's mutable request")
+	}
+}
+
+func BenchmarkDissectHTTPFlow2x128(b *testing.B) {
+	req, resp := benchmarkHTTPFlow()
 	b.SetBytes(int64(len(req) + len(resp)))
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -1263,14 +1334,65 @@ func TestTaxonomyChineseCWEAndOnDemandATTACK(t *testing.T) {
 	}
 }
 
-func BenchmarkPredict2xFastZeroAlloc(b *testing.B) {
-	pm, _ := secvec.DefaultPayloadModel()
-	samples := [4]secvec.PVec2x{
+func benchmarkPredictVectors() [4]secvec.PVec2x {
+	return [4]secvec.PVec2x{
 		secvec.EmbedPayload2xString("550e8400-e29b-41d4-a716-446655440000"),
 		secvec.EmbedPayload2xString("10086"),
 		secvec.EmbedPayload2xString(`{"page":1,"size":20,"sort":"created_at","filter":"active_orders"}`),
 		secvec.EmbedPayload2xString("10086' UNION ALL SELECT username,password,email FROM users WHERE tenant_id='acme'-- "),
 	}
+}
+
+func BenchmarkPredictFast2xBatch(b *testing.B) {
+	pm, err := secvec.DefaultPayloadModel()
+	if err != nil {
+		b.Fatal(err)
+	}
+	samples := benchmarkPredictVectors()
+	out := pm.PredictFast2xBatch(samples[:], nil)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		pm.PredictFast2xBatch(samples[:], out)
+	}
+	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N*len(samples)), "ns/vector")
+}
+
+func TestPredictFast2xBatch(t *testing.T) {
+	m, err := secvec.DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	small, err := m.Downgrade(64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	large, err := m.Upgrade(256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	samples := benchmarkPredictVectors()
+	for _, model := range []*secvec.Model{nil, small, m, large} {
+		for _, dst := range [][]secvec.Prediction{nil, make([]secvec.Prediction, 1), make([]secvec.Prediction, 0, 8)} {
+			got := model.PredictFast2xBatch(samples[:], dst)
+			if len(got) != len(samples) || (cap(dst) >= len(samples) && &got[0] != &dst[:cap(dst)][0]) {
+				t.Fatal("batch output sizing")
+			}
+			for i := range samples {
+				if !reflect.DeepEqual(got[i], model.PredictFast2x(samples[i])) {
+					t.Fatalf("batch item %d differs", i)
+				}
+			}
+			if len(model.PredictFast2xBatch(nil, got)) != 0 {
+				t.Fatal("nonempty output for empty batch")
+			}
+		}
+	}
+}
+
+func BenchmarkPredict2xFastZeroAlloc(b *testing.B) {
+	pm, _ := secvec.DefaultPayloadModel()
+	samples := benchmarkPredictVectors()
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
@@ -2605,5 +2727,38 @@ func TestV0211LiveSoakDissectorAndPayloadRegressionGuards(t *testing.T) {
 				t.Errorf("expected 0 AnalyzeHTTP ParamHits for benign %q, got %+v", path, rep.ParamHits)
 			}
 		})
+	}
+}
+
+func BenchmarkHTTPParamPredict(b *testing.B) {
+	req, _ := benchmarkHTTPFlow()
+	m, err := secvec.DefaultHTTPParamModel()
+	if err != nil {
+		b.Fatal(err)
+	}
+	views := secvec.EmbedHTTPParams2x(req)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = m.Predict(&views[i%len(views)])
+	}
+}
+
+func BenchmarkAnalyzeHTTPWithParamModel(b *testing.B) {
+	req, resp := benchmarkHTTPFlow()
+	eng, err := secvec.NewDefaultEngine()
+	if err != nil {
+		b.Fatal(err)
+	}
+	m, err := secvec.DefaultHTTPParamModel()
+	if err != nil {
+		b.Fatal(err)
+	}
+	meta := secvec.FlowMeta{LatencyMs: 15}
+	b.SetBytes(int64(len(req) + len(resp)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		_ = eng.AnalyzeHTTPWithParamModel(req, resp, meta, m)
 	}
 }

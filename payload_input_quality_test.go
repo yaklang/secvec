@@ -159,5 +159,49 @@ func TestHTTPDissectPathEmbeddedURLAndPooling(t *testing.T) {
 	}
 }
 
+func TestHTTPAcceptNegotiation(t *testing.T) {
+	engine, err := NewDefaultEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const images = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
+	const video = "video/mp4;codecs='av01',video/mp4;codecs='vp09.00.50.08',"
+	for _, accept := range []string{
+		images,
+		video + images,
+		"text/html, application/xhtml+xml, application/signed-exchange;v=b3;q=0.7",
+		"IMAGE/WEBP,\timage/* ; Q=1.000, */*;q=0",
+		`video/mp4; codecs="avc1.4d002a, mp4a.40.2";q=0.95, audio/*`,
+	} {
+		req := []byte("GET / HTTP/1.1\r\nHost: bench.example.test\r\nUser-Agent: Mozilla/5.0\r\naCcEpT: " + accept + "\r\n\r\n")
+		report := engine.AnalyzeHTTP(req, nil, FlowMeta{})
+		if report.TopPayload.IsAttack || report.RequestVerdict.IsAttack || len(report.ParamHits) != 0 {
+			t.Errorf("normal Accept %q produced %s (%s), %d parameter hits", accept, report.TopPayload.Label, report.TopPayload.TriageTier(), len(report.ParamHits))
+		}
+		for _, param := range report.Dissection.Params {
+			if param.Location == LocHeader && param.Name == "accept" {
+				t.Errorf("media preferences entered payload scoring: %q", accept)
+			}
+		}
+	}
 
-
+	// Each field is inspected independently, including a second Accept line.
+	for _, value := range []string{
+		"image/webp;q=1.001", "text/plain;q=0.1234", "text/plain;q=0.8;note=review",
+		"image/webp;q=0.8, */json", "text/plain;q=0.8,",
+		"video/mp4;codecs='av01", `video/mp4;codecs="av01, unlisted/value"`,
+	} {
+		req := []byte("GET /?accept=receipt HTTP/1.1\r\nAccept: " + images + "\r\nAccept: " + value + "\r\n\r\n")
+		dissection := DissectHTTP(req, nil, FlowMeta{})
+		var gotHeader, gotQuery bool
+		for _, param := range dissection.Params {
+			if param.Name == "accept" {
+				gotHeader = gotHeader || (param.Location == LocHeader && param.Value == value)
+				gotQuery = gotQuery || (param.Location == LocQuery && param.Value == "receipt")
+			}
+		}
+		if !gotHeader || !gotQuery {
+			t.Errorf("Accept %q: inspected header=%t, query parameter=%t", value, gotHeader, gotQuery)
+		}
+	}
+}

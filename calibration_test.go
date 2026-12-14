@@ -73,7 +73,7 @@ func TestBinaryEvaluationCountsWrongFamilyAsDetected(t *testing.T) {
 	}
 	train, _ := BuildPayloadBenchmarkDataset()
 	for _, sample := range train {
-		p := model.PredictFastSlice(sample.inputVector())
+		p := model.predictWithPayload(sample.inputVector(), sample.RawPayload, false, true)
 		if !p.IsAttack || p.Label == ClassSQLi {
 			continue
 		}

@@ -247,7 +247,7 @@ type configLogCoreLexer struct {
 	lastByte   byte
 	dead       bool
 
-	pendWS       [64]byte
+	pendWS       [configPendingSpace]byte
 	pendWSCnt    int
 	pendOverflow bool
 
@@ -354,6 +354,10 @@ func (l *configLogCoreLexer) reset(maxLen int) {
 func (l *configLogCoreLexer) trimLen() int {
 	return l.n
 }
+
+// The document screen must account for the synthetic newline emitted
+// on overflow even when the input contains no literal line terminators.
+const configPendingSpace = 64
 
 func (l *configLogCoreLexer) step(b byte) {
 	if l.dead {

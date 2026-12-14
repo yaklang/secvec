@@ -17,6 +17,7 @@ import (
 func TestZeroImperativeStringRescans(t *testing.T) {
 	files := []string{
 		"payload_embed.go",
+		"payload_primitives.go",
 		"document.go",
 		"segmenter.go",
 		"canonical.go",

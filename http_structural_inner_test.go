@@ -1,0 +1,189 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"net/url"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+func TestHTTPStructureCookieView(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		value   string
+		view    StructureTrack
+		size    int
+		invalid bool
+	}{
+		{"abc+def", StructureRaw, 7, false},
+		{"abc%20def+ghi", StructureField, 11, false},
+		{"abc%2520def", StructureField, 9, false},
+		{"abc%20def%2", StructureRaw, 11, true},
+		{"alpha%20beta%3Fv%3D1", StructureField, 14, false},
+	} {
+		raw := []byte("GET / HTTP/1.1\r\nCookie: prefs=" + tc.value + "\r\n\r\n")
+		var ref HTTPDetection
+		var first StructureProjection
+		for j, enabled := range []bool{false, true, false} {
+			if err := w.SetStructureOptions(HTTPStructureOptions{Mode: HTTPStructureAll, CookiePercent: enabled}); err != nil {
+				t.Fatal(err)
+			}
+			r, err := d.DetectInto(raw, cfg, nil, w)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if j == 0 {
+				ref = r
+			} else if !reflect.DeepEqual(r, ref) {
+				t.Fatal("changed request")
+			}
+			found := false
+			for i, f := range r.Regions.Fields {
+				if f.Location != LocCookie || f.Identifier {
+					continue
+				}
+				p, ok := w.RegionStructure(i)
+				if !ok {
+					t.Fatal("missing cookie")
+				}
+				found = true
+				if j == 0 {
+					first = p
+				} else if p.Primary != first.Primary || p.Vector != first.Vector || p.Tracks[StructureRaw] != first.Tracks[StructureRaw] {
+					t.Fatal("changed primary")
+				}
+				if !enabled {
+					if p != first {
+						t.Fatal("leaked view")
+					}
+					continue
+				}
+				h := p.FieldView()
+				if h != tc.view || p.Tracks[h].Bytes != uint64(tc.size) || p.FieldEncoding != ragel.FieldPercent || (p.FieldErrorAt >= 0) != tc.invalid {
+					t.Fatalf("%q: view %d bytes %d decoder %d at %d", tc.value, h, p.Tracks[h].Bytes, p.FieldEncoding, p.FieldErrorAt)
+				}
+				if h == StructureField && p.Tracks[h].Status.Incomplete() {
+					t.Fatal("limited view")
+				}
+			}
+			if !found {
+				t.Fatal("cookie not ranked")
+			}
+		}
+	}
+}
+
+func TestHTTPStructureInnerXML(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	const text = " SELECT price FROM items WHERE active&lt;2 "
+	body := "<doc><value>" + text + "</value></doc>"
+	for _, mode := range []HTTPStructureMode{HTTPStructureContainer, HTTPStructureAdaptive, HTTPStructureAll} {
+		o := HTTPStructureOptions{Mode: mode, Track: ragel.SyntaxOptions{InnerLanguages: ragel.SyntaxAll}}
+		if err := w.SetStructureOptions(o); err != nil {
+			t.Fatal(err)
+		}
+		r := screenBody(t, cfg, w, "Content-Type: application/data+xml\r\n", []byte(body), 0)
+		seen := false
+		for i, f := range r.Regions.Fields {
+			if f.Location != LocBody {
+				continue
+			}
+			p, ok := w.RegionStructure(i)
+			a := p.Inner.Evidence[0]
+			if !ok || p.Inner.Retained != 1 || p.Inner.Vector[9] != 1 || p.Inner.Vector[0] != 1 || a.Span.Kind != ragel.InnerXMLText ||
+				body[a.RawFrom:a.RawTo] != text || p.LeafBody[0] != [2]uint32{a.RawFrom, a.RawTo} {
+				t.Fatalf("XML %+v", a)
+			}
+			seen = true
+		}
+		if !seen {
+			t.Fatal("missing body")
+		}
+	}
+}
+
+func TestHTTPStructureInnerSlots(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ref HTTPRegionWorkspace
+	defer ref.Close()
+	cfg.Selection = ragel.RegionSelection{MinK: 1, MaxK: 1}
+	const item = `{"v":"SELECT unit FROM store"}`
+	const query = "SELECT unit FROM store"
+	value := url.PathEscape(item)
+	raw := []byte("GET /?" + strings.Repeat("item="+value+"&", 11) + "item=" + value + " HTTP/1.1\r\n\r\n")
+	const short = "GET /?z=42 HTTP/1.1\r\n\r\n"
+	var visits map[int]StructureProjection
+	for _, enabled := range []bool{true, false, true} {
+		var track ragel.SyntaxOptions
+		if enabled {
+			track.InnerLanguages = ragel.SyntaxAll
+		}
+		o := HTTPStructureOptions{Mode: HTTPStructureAll, Track: track, Visit: func(i int, p StructureProjection) { visits[i] = p }}
+		if err := w.SetStructureOptions(o); err != nil {
+			t.Fatal(err)
+		}
+		for _, b := range [][]byte{raw, []byte(short), raw} {
+			visits = map[int]StructureProjection{}
+			want, e1 := d.DetectInto(b, cfg, nil, &ref)
+			got, e2 := d.DetectInto(b, cfg, nil, w)
+			if e1 != nil || e2 != nil || !reflect.DeepEqual(got, want) {
+				t.Fatal("changed request decision", e1, e2)
+			}
+			v, a := w.InnerSummary()
+			if !enabled {
+				if a != (HTTPInnerStats{}) || v != (InnerVector{}) {
+					t.Fatal("stale inner summary")
+				}
+				for _, p := range visits {
+					if p.Inner != (InnerProjection{}) {
+						t.Fatal("leak")
+					}
+				}
+				continue
+			}
+			if a.Observed != len(visits) {
+				t.Fatal("visit accounting")
+			}
+			if len(b) == len(short) {
+				if a.Matched != 0 || v[0] != 0 {
+					t.Fatal("stale query")
+				}
+				continue
+			}
+			if a.Matched != 12 || a.Retained != 1 || v[0] != 1 || v[28] != 1 {
+				t.Fatal(a, v)
+			}
+			n := 0
+			for i, f := range got.Regions.Fields {
+				p, ok := w.RegionStructure(i)
+				if !ok || p.Inner.Retained == 0 {
+					continue
+				}
+				checkInnerProjection(t, &p)
+				if visits[f.Index] != p {
+					t.Fatal("wrong ranked field")
+				}
+				e := p.Inner.Evidence[0]
+				if p.Inner.Primary != StructureField || int(e.RawTo) > len(value) || value[e.RawFrom:e.RawTo] != url.PathEscape(query) {
+					t.Fatal("field coordinates", e)
+				}
+				n++
+			}
+			if n != 1 {
+				t.Fatal(n)
+			}
+		}
+	}
+}

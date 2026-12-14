@@ -63,6 +63,11 @@ func FuzzDissectHTTP(f *testing.F) {
 			return
 		}
 		fd := DissectHTTP(rawReq, rawResp, FlowMeta{LatencyMs: 15})
+		ws := FlowWorkspace{Meta: FlowMeta{LatencyMs: 15}}
+		withFields, fields := DissectHTTPParamsInto(rawReq, rawResp, &ws)
+		if withFields.Vec2x != fd.Vec2x || len(fields) != len(fd.Params) || len(withFields.Params) != len(fd.Params) {
+			t.Fatal("HTTP parameter view changed the flow or field count")
+		}
 		for i, x := range fd.Vec2x {
 			if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
 				t.Fatalf("non-finite FlowDissection.Vec2x[%d] = %v", i, x)
@@ -73,6 +78,14 @@ func FuzzDissectHTTP(f *testing.F) {
 		}
 		for pi := range fd.Params {
 			p := &fd.Params[pi]
+			if withFields.Params[pi] != *p || [88]float32(fields[pi][:88]) != [88]float32(p.Vec2x[:88]) {
+				t.Fatalf("HTTP field %d changed ordering or payload prefix", pi)
+			}
+			for j, x := range fields[pi][88:] {
+				if math.IsNaN(float64(x)) || x < -1 || x > 1 {
+					t.Fatalf("invalid HTTP parameter feature [%d][%d] = %v", pi, j+88, x)
+				}
+			}
 			if p.Vec2x.ToPVec() != p.Vec {
 				t.Fatalf("ParamSlot[%d] Vec2x.ToPVec() != Vec", pi)
 			}

@@ -44,7 +44,7 @@ func buildConfusionPenaltyMatrix(labels []string, isAttackClass []bool, space Sp
 		setPair(ClassOpenRedirect, ClassXSS, 1.15)
 
 		// 2. CMDi <-> PathTraversal / CodeWebShell / SSRF / SQLi disambiguation
-		setPair(ClassCMDi, ClassPathTraversal, 1.50)
+		setPair(ClassCMDi, ClassPathTraversal, 2.35)
 		setPair(ClassPathTraversal, ClassCMDi, 1.15)
 		setPair(ClassCMDi, ClassCodeWebShell, 1.35)
 		setPair(ClassCMDi, ClassSSRF, 1.45)
@@ -100,8 +100,8 @@ func buildConfusionPenaltyMatrix(labels []string, isAttackClass []bool, space Sp
 }
 
 // computeAdaptiveMaxPrototypes scales per-class quality center capacity elastically for large corpora
-// (e.g. 100k-1M samples) while strictly respecting the C99 fast-slab 1024-prototype ceiling.
-func computeAdaptiveMaxPrototypes(classCount, totalSamples, numClasses int, cfg TrainConfig) int {
+// while keeping a minimum number of training examples per center.
+func computeAdaptiveMaxPrototypes(classCount, totalSamples int, cfg TrainConfig) int {
 	baseMax := cfg.PrototypesPerClass
 	if baseMax <= 0 {
 		if cfg.Space == SpacePayload {
@@ -125,15 +125,8 @@ func computeAdaptiveMaxPrototypes(classCount, totalSamples, numClasses int, cfg 
 			}
 		}
 	}
-	// Guarantee totalProtos across all classes never exceeds the 1024-prototype C99 stack slab
-	if numClasses > 0 {
-		hardCeil := 1000 / numClasses
-		if hardCeil < 1 {
-			hardCeil = 1
-		}
-		if maxK > hardCeil {
-			maxK = hardCeil
-		}
+	if cfg.ServerHighCapacity && totalSamples >= 80000 {
+		maxK = max(maxK, min(128, classCount/256))
 	}
 	if classCount < maxK*3 {
 		maxK = classCount / 3
@@ -144,7 +137,7 @@ func computeAdaptiveMaxPrototypes(classCount, totalSamples, numClasses int, cfg 
 	return maxK
 }
 
-const maxTreeBins = 31
+const maxTreeThresholds = 63 - 1 // Up to 63 histogram bins in the server profile.
 
 // trainObliviousForestV3 fits a Matryoshka-partitioned ensemble of symmetric (oblivious) decision trees
 // via 2nd-order Newton gradient boosting on top of DeepV3 raw logits.
@@ -155,6 +148,22 @@ func trainObliviousForestV3(
 	allX []float32,
 	allTargets []int32,
 	allHardNeg []uint8,
+	sampleWeights []float32,
+	classW []float32,
+	isAttackU8 []uint8,
+	N, D, numC int,
+	cfg TrainConfig,
+) *obliviousForestV3 {
+	return trainObliviousForestV3WithBase(v3, nil, allX, allTargets, allHardNeg, sampleWeights, classW, isAttackU8, N, D, numC, cfg)
+}
+
+func trainObliviousForestV3WithBase(
+	v3 *deepHeadV3,
+	baseForest *obliviousForestV3,
+	allX []float32,
+	allTargets []int32,
+	allHardNeg []uint8,
+	sampleWeights []float32,
 	classW []float32,
 	isAttackU8 []uint8,
 	N, D, numC int,
@@ -224,12 +233,30 @@ func trainObliviousForestV3(
 		}(s0, s1)
 	}
 	fwg.Wait()
+	if baseForest != nil {
+		var tmp64 [64]float64
+		for i := 0; i < N; i++ {
+			lg := logits[i*numC : (i+1)*numC]
+			for c := 0; c < numC; c++ {
+				tmp64[c] = float64(lg[c])
+			}
+			baseForest.addLogitsPureGo(allX[i*D:(i+1)*D], D, tmp64[:numC])
+			for c := 0; c < numC; c++ {
+				lg[c] = float32(tmp64[c])
+			}
+		}
+	}
 
-	// 2. Build quantile candidate thresholds (up to 15 per active feature) & uint8 bin matrix [D][N]
-	var thrTable [DimPVec4x][maxTreeBins]float32
+	// Build per-feature quantile thresholds. The standard profile keeps 31 candidates.
+	bins := 31
+	if cfg.ServerHighCapacity {
+		bins = maxTreeThresholds
+	}
+	var thrTable [DimPVec4x][maxTreeThresholds]float32
 	var numThr [DimPVec4x]int
 	binCols := make([][]uint8, D)
 	activeFeats64 := make([]int, 0, DimPVec)
+	activeFeatsHi := make([]int, 0, D)
 	activeFeatsAll := make([]int, 0, D)
 
 	minNNZ := 12
@@ -259,15 +286,15 @@ func trainObliviousForestV3(
 		}
 		sort.Slice(valBuf, func(i, j int) bool { return valBuf[i] < valBuf[j] })
 
-		var cands [maxTreeBins]float32
+		var cands [maxTreeThresholds]float32
 		nC := 0
 		// Always include 0.0 threshold if feature is non-negative sparse
 		if valBuf[0] > 0.001 {
 			cands[nC] = 0.0005
 			nC++
 		}
-		for q := 1; q <= maxTreeBins && nC < maxTreeBins; q++ {
-			pos := (q * len(valBuf)) / (maxTreeBins + 1)
+		for q := 1; q <= bins && nC < bins; q++ {
+			pos := (q * len(valBuf)) / (bins + 1)
 			if pos >= len(valBuf) {
 				pos = len(valBuf) - 1
 			}
@@ -295,6 +322,8 @@ func trainObliviousForestV3(
 		binCols[d] = col
 		if d < DimPVec {
 			activeFeats64 = append(activeFeats64, d)
+		} else {
+			activeFeatsHi = append(activeFeatsHi, d)
 		}
 		activeFeatsAll = append(activeFeatsAll, d)
 	}
@@ -341,7 +370,7 @@ func trainObliviousForestV3(
 	baseSampleW := make([]float32, N)
 	for i := 0; i < N; i++ {
 		y := allTargets[i]
-		w := balClassW[y]
+		w := balClassW[y] * sampleWeights[i]
 		if isAttackU8[y] == 0 && allHardNeg[i] != 0 {
 			w *= 1.25
 		}
@@ -364,14 +393,21 @@ func trainObliviousForestV3(
 	subNode := make([]uint8, maxGOSS)
 
 	type workerHistBuf struct {
-		histG   [32][maxTreeBins + 1][cStride]float32
-		histH   [32][maxTreeBins + 1][cStride]float32
-		histCnt [32][maxTreeBins + 1]int32
+		histG   [][cStride]float32
+		histH   [][cStride]float32
+		histCnt []int32
 		bestD   int
 		bestQ   int
 		bestVal float64
 	}
 	wBufs := make([]workerHistBuf, nw)
+	stride := bins + 1
+	for i := range wBufs {
+		rows := (1 << (depth - 1)) * stride
+		wBufs[i].histG = make([][cStride]float32, rows)
+		wBufs[i].histH = make([][cStride]float32, rows)
+		wBufs[i].histCnt = make([]int32, rows)
+	}
 
 	minLeafCnt := int32(10)
 	if N < 1024 {
@@ -504,13 +540,14 @@ func trainObliviousForestV3(
 			subNode[m] = 0
 		}
 
-		candFeats := activeFeatsAll
+		baseCandFeats := activeFeatsAll
 		if t < matPrefixTrees {
-			candFeats = activeFeats64
+			baseCandFeats = activeFeats64
 		}
 
 		// 3c. Fit Depth symmetric levels
 		for l := 0; l < depth; l++ {
+			candFeats := baseCandFeats
 			numNodes := 1 << uint(l)
 			for nd := 0; nd < numNodes; nd++ {
 				nodeTotCnt[nd] = 0
@@ -567,18 +604,18 @@ func trainObliviousForestV3(
 						nBins := nQ + 1
 						for nd := 0; nd < numNodes; nd++ {
 							for bn := 0; bn < nBins; bn++ {
-								wb.histCnt[nd][bn] = 0
-								clear(wb.histG[nd][bn][:numC])
-								clear(wb.histH[nd][bn][:numC])
+								wb.histCnt[nd*stride+bn] = 0
+								clear(wb.histG[nd*stride+bn][:numC])
+								clear(wb.histH[nd*stride+bn][:numC])
 							}
 						}
 						bCol := binCols[d]
 						for m := 0; m < M; m++ {
-							nd := subNode[m]
-							bn := bCol[subIdx[m]]
-							wb.histCnt[nd][bn]++
-							hg := wb.histG[nd][bn][:numC]
-							hh := wb.histH[nd][bn][:numC]
+							nd := int(subNode[m])
+							bn := int(bCol[subIdx[m]])
+							wb.histCnt[nd*stride+bn]++
+							hg := wb.histG[nd*stride+bn][:numC]
+							hh := wb.histH[nd*stride+bn][:numC]
 							sg := subG[m*cStride : m*cStride+numC]
 							sh := subH[m*cStride : m*cStride+numC]
 							for c := 0; c < numC; c++ {
@@ -588,8 +625,8 @@ func trainObliviousForestV3(
 						}
 
 						// Prefix-sum across thresholds q in [0..nQ-1] per node
-						var gainByQ [maxTreeBins]float64
-						var validByQ [maxTreeBins]bool
+						var gainByQ [maxTreeThresholds]float64
+						var validByQ [maxTreeThresholds]bool
 						for nd := 0; nd < numNodes; nd++ {
 							totCnt := nodeTotCnt[nd]
 							if totCnt < minLeafCnt*2 {
@@ -603,10 +640,10 @@ func trainObliviousForestV3(
 							totH := nodeTotH[nd][:numC]
 
 							for q := 0; q < nQ; q++ {
-								lCnt += wb.histCnt[nd][q]
+								lCnt += wb.histCnt[nd*stride+q]
 								rCnt := totCnt - lCnt
-								hg := wb.histG[nd][q][:numC]
-								hh := wb.histH[nd][q][:numC]
+								hg := wb.histG[nd*stride+q][:numC]
+								hh := wb.histH[nd*stride+q][:numC]
 								for c := 0; c < numC; c++ {
 									leftG[c] += float64(hg[c])
 									leftH[c] += float64(hh[c])
@@ -840,4 +877,104 @@ func calibrateTemperatureV3WithTrees(v3 *deepHeadV3, forest *obliviousForestV3, 
 		}
 	}
 	return float32(bestT)
+}
+
+// RefineResidualTrees freezes DeepV3, existing oblivious trees, and any attached lexical head,
+// appends extraTrees Newton-boosted symmetric residual trees fitted on samples, and merges any
+// novel guard prototypes (cosine < 0.945) without disturbing existing decision boundaries.
+func (base *Model) RefineResidualTrees(samples []Sample, extraTrees int, shrinkage float32) *Model {
+	if base == nil || base.DeepV3 == nil || base.TreeV3 == nil || extraTrees <= 0 || len(samples) < 96 {
+		return base.Clone()
+	}
+	m := base.Clone()
+	D := m.effectiveDim()
+	numC := len(m.Classes)
+	clsIdx := make(map[string]int, numC)
+	labels := make([]string, numC)
+	isAtkBool := make([]bool, numC)
+	isAtkU8 := make([]uint8, numC)
+	classW := make([]float32, numC)
+	for i, c := range m.Classes {
+		clsIdx[c.Meta.Name] = i
+		labels[i] = c.Meta.Name
+		isAtkBool[i] = c.Meta.IsAttack
+		if c.Meta.IsAttack {
+			isAtkU8[i] = 1
+		}
+		classW[i] = 1.0
+	}
+	var allX []float32
+	var allY []int32
+	var allHN []uint8
+	var sW []float32
+	var uBuf, xBuf [DimPVec4x]float32
+	for i := range samples {
+		if samples[i].LexicalOnly {
+			continue
+		}
+		ci, ok := clsIdx[samples[i].Label]
+		if !ok {
+			continue
+		}
+		rv := samples[i].inputVector()
+		var raw [DimPVec4x]float32
+		copy(raw[:D], rv[:minInt(len(rv), D)])
+		TierUnitInto(uBuf[:D], raw[:D])
+		prepareMLPInputInto(xBuf[:D], raw[:D], uBuf[:D], m.Space)
+		allX = append(allX, xBuf[:D]...)
+		allY = append(allY, int32(ci))
+		var hn uint8
+		if samples[i].IsHardNegative {
+			hn = 1
+		}
+		allHN = append(allHN, hn)
+		w := samples[i].Weight
+		if w <= 0 {
+			w = 1.0
+		}
+		sW = append(sW, w)
+		if samples[i].GroupKey == "synthetic:live_soak_morphology"  {
+			uc := make([]float32, D)
+			copy(uc, uBuf[:D])
+			rm := make([]float32, D)
+			copy(rm, raw[:D])
+			bestCos := float32(-1)
+			for pi := range m.Classes[ci].Prototypes {
+				cSim := protoBlockCosine(m.Classes[ci].Prototypes[pi].UnitCenter, uc, m.FeatureWeights, D)
+				if cSim > bestCos {
+					bestCos = cSim
+				}
+			}
+			if bestCos < 0.965 && len(m.Classes[ci].Prototypes) < 16 {
+				m.Classes[ci].Prototypes = append(m.Classes[ci].Prototypes, Prototype{
+					UnitCenter: uc,
+					RawMean:    rm,
+					RadiusP95:  0.08,
+					Count:      8,
+				})
+			}
+		}
+	}
+	N := len(allY)
+	cfg := DefaultTrainConfig(m.Space)
+	cfg.InputDim = D
+	cfg.TreeCount = extraTrees
+	cfg.TreeDepth = m.TreeV3.Depth
+	cfg.TreeShrinkage = shrinkage
+	cfg.TreeL2Reg = 12.0
+	cfg.HardNegBoost = 3.2
+	cfg.ConfusionRepulsion = 0.35
+	extra := trainObliviousForestV3WithBase(m.DeepV3, m.TreeV3, allX, allY, allHN, sW, classW, isAtkU8, N, D, numC, cfg)
+	if extra != nil && extra.NumTrees > 0 {
+		m.TreeV3.NumTrees += extra.NumTrees
+		m.TreeV3.FeatIdx = append(append([]uint16(nil), m.TreeV3.FeatIdx...), extra.FeatIdx...)
+		m.TreeV3.Thresholds = append(append([]float32(nil), m.TreeV3.Thresholds...), extra.Thresholds...)
+		m.TreeV3.LeafValues = append(append([]float32(nil), m.TreeV3.LeafValues...), extra.LeafValues...)
+		if m.vectorCal != nil && !m.vectorCal.Arithmetic {
+			m.vectorCal.Temp = m.MLPTemp
+			m.vectorCal.Bias = append([]float32(nil), m.TreeV3.ClassBias...)
+		}
+	}
+	m.refreshProtoNormCache()
+	return m
 }

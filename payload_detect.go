@@ -1,0 +1,277 @@
+package secvec
+
+import (
+	"errors"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// PayloadMatch uses half-open byte offsets in the original input, including
+// when the winning chain was decoded. Only a chain in the decision's
+// family is localized. All other spans cover the winning segment. No
+// input bytes are retained.
+type PayloadMatch struct {
+	Index         int    `json:"index"`
+	ByteStart     int    `json:"byte_start"`
+	ByteEnd       int    `json:"byte_end"`
+	DominantChain string `json:"dominant_chain,omitempty"`
+	Localized     bool   `json:"localized"`
+	Decoded       bool   `json:"decoded"`
+	InCodeFence   bool   `json:"in_code_fence"`
+}
+
+// PayloadSource identifies what decided the verdict.
+type PayloadSource string
+
+const (
+	PayloadFromModel   PayloadSource = "model"
+	PayloadFromChain   PayloadSource = "chain"
+	PayloadFromContext PayloadSource = "context"
+	// PayloadFromBehavior identifies an ordered syntax witness independent
+	// of the winning segment's classifier label.
+	PayloadFromBehavior PayloadSource = "behavior"
+	// PayloadFromBinary means only an entropy/control-byte heuristic
+	// supported the classification of opaque bytes. No container or
+	// compression format is inferred or unpacked by DetectPayload.
+	PayloadFromBinary PayloadSource = "binary"
+)
+
+// PayloadDetection is a document decision. Prediction is the unchanged
+// classifier output for the winning segment. Its IsAttack and Tier describe
+// that segment, not the entire document. Use Alert and Family for detections.
+// Risk is evidence strength in [0,1], not a calibrated probability.
+type PayloadDetection struct {
+	Alert        bool          `json:"alert"`
+	Review       bool          `json:"review"`
+	Incomplete   bool          `json:"incomplete"`
+	Source       PayloadSource `json:"source,omitempty"`
+	Family       string        `json:"family,omitempty"`
+	Risk         float32       `json:"risk"`
+	Evidence     PayloadMatch  `json:"evidence"`
+	Segments     int           `json:"segments"`
+	ScannedBytes int           `json:"scanned_bytes"`
+	Prediction   Prediction    `json:"prediction"`
+}
+
+// DetectPayload accepts arbitrary bytes and a 64d or 128d payload model.
+// It partitions the input on syntax boundaries, then runs a single Ragel
+// scan over each disjoint segment. The legacy classifier can also sample
+// up to 96 lexical positions per segment. There is no document sampling,
+// repeated-run collapse, early exit or second localization pass. Chains
+// cannot span segment boundaries. Empty input is explicitly incomplete.
+func (m *Model) DetectPayload(raw []byte) (PayloadDetection, error) {
+	return m.detectPayload(raw, ContentOff, nil, nil, nil)
+}
+
+// PayloadStructure is a detached observation of one contiguous segment.
+// Offset and Length refer to the original document. Each track has its own
+// local coordinates. The legacy embedding is included for paired studies.
+type PayloadStructure struct {
+	Offset, Length int
+	Lexical        PVec2x
+	Structure      StructureProjection
+}
+
+type payloadStructureObserver struct {
+	options ragel.SyntaxOptions
+	visit   func(PayloadStructure)
+}
+
+// DetectPayloadWithStructure adds bounded projections to the same segment
+// scans and leaves the legacy decision unchanged. There is no inference of a
+// document-wide decoder. Set Field only for independently framed values.
+func (m *Model) DetectPayloadWithStructure(raw []byte, options ragel.SyntaxOptions, visit func(PayloadStructure)) (PayloadDetection, error) {
+	if options.Languages == 0 || visit == nil {
+		return PayloadDetection{Review: true, Incomplete: true}, errors.New("secvec: syntax languages and visitor required")
+	}
+	return m.detectPayload(raw, ContentOff, nil, nil, &payloadStructureObserver{options, visit})
+}
+
+func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver) (PayloadDetection, error) {
+	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
+		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
+		len(m.FeatureWeights) != m.effectiveDim() {
+		return PayloadDetection{Incomplete: true, Review: true}, errors.New("secvec: initialized 64d or 128d payload model required")
+	}
+	if len(raw) == 0 {
+		if structure != nil {
+			_, err := ragel.NewSyntaxState(structure.options, nil)
+			return PayloadDetection{Incomplete: true, Review: true}, err
+		}
+		return PayloadDetection{Incomplete: true, Review: true}, nil
+	}
+	s := newPayloadStream(raw)
+	if mode == ContentDetailed {
+		s.contentMinBytes = 1
+	}
+	defer s.close()
+	if structure != nil {
+		if err := s.ws.sc.SetSyntax(structure.options); err != nil {
+			return PayloadDetection{Incomplete: true, Review: true}, err
+		}
+		defer s.ws.sc.SetSyntax(ragel.SyntaxOptions{})
+	}
+	var doc payloadDocument
+	for s.next() {
+		if structure != nil {
+			v := PayloadStructure{Offset: s.offset - len(s.bytes), Length: len(s.bytes), Lexical: s.vector}
+			projectStructure(s.ws.sc, &v.Structure)
+			structure.visit(v)
+		}
+		if visit != nil {
+			visit(s.offset-len(s.bytes), describeContent(s.engine, s.ws.sc, summaryDecodeBytes, mode))
+		} else if views != nil {
+			views(s.offset-len(s.bytes), describeViews(s.engine, s.ws.sc, summaryDecodeBytes, mode))
+		}
+		p := m.predictWithPayload(s.vector[:], s.bytes, false, true)
+		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)
+		if len(s.bytes) == len(raw) {
+			if err := result.checkContext(s.engine, s.ws.sc, &s.sum, &s.vector, s.pre); err != nil {
+				return doc.incomplete(), err
+			}
+			if result.Alert || result.Review {
+				if err := result.checkContent(&s); err != nil {
+					return doc.incomplete(), err
+				}
+				if result.Alert && result.Family == ClassSuspiciousObfusc && s.escapedProjection(m) {
+					result.Alert, result.Source = false, PayloadFromContext
+				}
+			}
+			result.Segments, result.ScannedBytes = 1, len(raw)
+			result.finalize(s.engine, &s.sum)
+			// Prefer a complete, located behavior to a segment label
+			// without a matching span. Preserve other localized alerts.
+			if (!result.Alert || !result.Evidence.Localized) && !s.boundScalar(&result) && !s.linkWitness(&result) && !s.argumentWitness(&result) {
+				s.attributeWitness(&result)
+			}
+			return result, nil
+		}
+		confirmed := s.documentWitness(&result)
+		doc.add(s.engine, s.ws.sc, &s.sum, &result, confirmed)
+		if !doc.plain.result.Alert && s.attributeWitness(&result) {
+			// Document-level source classification still wins. This
+			// fallback is only evidence for the ordinary text view.
+			doc.plain = payloadCandidate{result: result, rank: result.Risk}
+		}
+		doc.bytes += len(s.bytes)
+	}
+	if s.err != nil {
+		return doc.incomplete(), s.err
+	}
+	return doc.finish(), nil
+}
+
+// Training and inference use the very same dissection, context and
+// morphology. Each call to next invalidates the previous observation.
+type payloadStream struct {
+	engine          *payloadRulesEngine
+	ws              *embedWorkspace
+	raw, bytes      []byte
+	spans           []SegmentSpan
+	info            segSplitInfo
+	ctx             ragel.ContextFlag
+	offset          int
+	contentMinBytes int
+	sum             segmentSummary
+	pre             payloadCues
+	vector          PVec2x
+	err             error
+}
+
+func newPayloadStream(raw []byte) payloadStream {
+	e := getRulesEngine()
+	ws := e.acquireWorkspace()
+	dst := ws.spans[:0]
+	if cap(ws.longSpans) > 0 {
+		dst = ws.longSpans
+	}
+	spans, info := splitSegmentsInto(raw, defaultTargetSegmentBytes, dst)
+	// Cache only small arrays of offsets. A large document must not
+	// permanently inflate every pooled worker.
+	if cap(spans) > len(ws.spans) && cap(spans) <= 512 {
+		ws.longSpans = spans[:0]
+	}
+	ws.docOuterJSON = info.docOuterJSON
+	return payloadStream{engine: e, ws: ws, raw: raw, spans: spans, info: info}
+}
+
+func (s *payloadStream) close() { s.engine.releaseWorkspace(s.ws) }
+
+func (s *payloadStream) next() bool {
+	if len(s.spans) == 0 {
+		if s.offset != len(s.raw) {
+			s.err = errors.New("secvec: partial payload")
+		}
+		return false
+	}
+	part := s.spans[0]
+	if part.Start != s.offset || part.End <= part.Start || part.End > len(s.raw) {
+		s.err = errors.New("secvec: non-contiguous segment span")
+		return false
+	}
+	// A long unsplittable token still has to fit the inline decoder.
+	if part.End-part.Start > summaryDecodeBytes {
+		part.End = part.Start + summaryDecodeBytes
+		s.spans[0].Start = part.End
+	} else {
+		s.spans = s.spans[1:]
+	}
+	b := s.raw[part.Start:part.End:part.End]
+	if !part.StartsFence && part.Kind != SegKindHTMLCodeBlock && part.Kind != SegKindMarkdownFence {
+		s.ctx = 0
+	}
+	e, ws := s.engine, s.ws
+	opts := summaryStreamOptions(e, len(b))
+	opts.ContentMinBytes = s.contentMinBytes
+	opts.CollectRawLayout = len(b) == len(s.raw) && (indexLiteral(b) || indexBinding(b))
+	opts.CollectDecodedLayout = len(b) == len(s.raw) && indexProjection(b)
+	if len(b) == len(s.raw) && indexArgument(b) {
+		opts.ExtendedLayout = true
+		opts.CollectRawLayout = len(b) <= ragel.MaxLayoutBytes
+		opts.CollectDecodedLayout = true
+	}
+	opts.CollectChainPositions = len(b) == len(s.raw) || s.contentMinBytes > 0
+	next, err := e.prog.ScanStream(b, s.ctx, opts, ws.sc)
+	if err != nil {
+		s.err = err
+		return false
+	}
+	if ws.sc.Stats.BytesTotal != len(b) {
+		s.err = errors.New("secvec: segment scan incomplete")
+		return false
+	}
+	summarizePreScannedSegment(e, ws, b, part, s.ctx, &s.sum)
+	s.vector = evaluatePreScannedSegmentVector(e, ws, s.raw, b, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum)
+	if len(b) == len(s.raw) {
+		s.pre = payloadSignals(&s.vector)
+	}
+	finalizeSingleSegmentGenre(&s.vector, &s.sum, SensitivityBalanced)
+	s.bytes, s.offset, s.ctx = b, part.End, next
+	return true
+}
+
+func segmentDecision(e *payloadRulesEngine, sum *segmentSummary, sp SegmentSpan, index int, p *Prediction) PayloadDetection {
+	ev := PayloadMatch{Index: index, ByteStart: sp.Start, ByteEnd: sp.End, InCodeFence: sum.inCodeFence}
+	if sum.dominantChainID >= 0 {
+		ev.DominantChain = e.prog.ChainName(ragel.ChainID(sum.dominantChainID))
+	}
+	if sum.needleRelFrom >= 0 && sum.needleRelTo > sum.needleRelFrom && int(sum.needleRelTo) <= sp.End-sp.Start {
+		ev.ByteStart += int(sum.needleRelFrom)
+		ev.ByteEnd = sp.Start + int(sum.needleRelTo)
+		ev.Localized, ev.Decoded = true, sum.needleFromDecoded
+	}
+	alert := p.IsAttack && !p.AllowlistVetoed && (p.Tier == TierHigh || p.Tier == TierCritical)
+	return PayloadDetection{Prediction: *p, Evidence: ev, Source: PayloadFromModel, Family: p.Label, Risk: p.Credibility, Alert: alert, Review: !alert && p.IsAttack && !p.AllowlistVetoed}
+}
+
+// Do not attach a nearby, unrelated chain to a classifier decision.
+// In particular, a model-level alert can lack a matching span.
+func (r *PayloadDetection) finalize(e *payloadRulesEngine, m *segmentSummary) {
+	if !r.Alert && !r.Review {
+		r.Risk, r.Family = 0, ""
+	}
+	ev := &r.Evidence
+	if r.Family == "" || r.Family != payloadChainClass(&e.ids, m.dominantChainID) {
+		*ev = PayloadMatch{Index: ev.Index, ByteStart: m.span.Start, ByteEnd: m.span.End, InCodeFence: m.inCodeFence}
+	}
+}

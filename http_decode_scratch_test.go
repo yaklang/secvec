@@ -1,0 +1,139 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"bytes"
+	"compress/flate"
+	"compress/zlib"
+	"io"
+	"testing"
+)
+
+// These values can be queued together until the region scan starts. Neither
+// the next decoder nor a synthetic key may edit any already borrowed byte.
+func TestHTTPBorrowedDecodeSpace(t *testing.T) {
+	b := &httpParamBatch{regions: &httpRegionBudget{screen: true, maxBytes: 4096, decodeBytes: 4096}}
+	b.init()
+	header := b.lowerContentType([]byte("Application/Vnd.Example+JSON"))
+	first, _, ok := readHTTPChunks([]byte("3\r\none\r\n0\r\n\r\n"), 64, b)
+	if !ok || b.stats.Incomplete {
+		t.Fatal("chunk framing")
+	}
+	key := b.jsonKeyExpression("$key")
+	dec, changed, issue := b.normalizeCharset([]byte{0xfe, 0xff, 0, 'A', 0x4e, 0x16}, "text/plain", 32, true)
+	if !changed || issue != 0 {
+		t.Fatal("UTF-16")
+	}
+	text, left := b.decodeRPCText([]byte("dHdv"), 32)
+	if text.issue != 0 || len(left) > 0 {
+		t.Fatal("RPC text")
+	}
+	gz := b.readHTTPGzip(gzipBytesHelper(t, []byte("three")), 32, true)
+	if gz.issue != 0 {
+		t.Fatal("gzip", gz.issue)
+	}
+	if b.arenaUsed == 0 || b.arenaUsed >= len(b.arena) {
+		t.Fatal("unexpected arena use", b.arenaUsed)
+	}
+	for _, raw := range [][]byte{first, dec, text.data, gz.data} {
+		if cap(raw) > b.arenaUsed {
+			t.Fatal("decoder left a writable tail")
+		}
+	}
+	full := b.decodeSpace(len(b.arena) - b.arenaUsed)
+	fill := func(dst []byte) {
+		for i := range dst {
+			dst[i] = 0x55
+		}
+	}
+	fill(full[:cap(full)])
+	large := b.decodeSpace(8192)
+	fill(large[:cap(large)])
+	if header != "application/vnd.example+json" || key != `"$key":` || string(first) != "one" || string(dec) != "A世" || string(text.data) != "two" || string(gz.data) != "three" {
+		t.Fatal("decoded values alias each other")
+	}
+	// A full arena must force growth on append, even for a tiny chunk.
+	extra := b.decodeSpace(3)
+	if cap(extra) != 3 || cap(first) > len("one\r\n0\r\n\r\n") {
+		t.Fatal("unexpected scratch capacity")
+	}
+	fill(append(first[:cap(first)], 0))
+	if key != `"$key":` || string(dec) != "A世" {
+		t.Fatal("append corrupted adjacent field")
+	}
+	b.init()
+	if b.arenaUsed != 0 {
+		t.Fatal("batch not reset")
+	}
+}
+
+func compressedFixture(t testing.TB, input []byte, wrapped bool) []byte {
+	t.Helper()
+	var out bytes.Buffer
+	var w io.WriteCloser
+	if wrapped {
+		w = zlib.NewWriter(&out)
+	} else {
+		var err error
+		w, err = flate.NewWriter(&out, flate.DefaultCompression)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := w.Write(input); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return out.Bytes()
+}
+
+// Keep the fresh-reader behavior as an independent reference for reusing
+// both inflater types after a truncated prefix or a failed header.
+func decodeFreshDeflate(raw []byte, limit int) httpDecoded {
+	src := bytes.NewReader(raw)
+	var reader io.ReadCloser
+	if len(raw) >= 2 && raw[0]&15 == 8 && ((int(raw[0])<<8)|int(raw[1]))%31 == 0 {
+		reader, _ = zlib.NewReader(src)
+	}
+	if reader == nil {
+		src.Reset(raw)
+		reader = flate.NewReader(src)
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(io.LimitReader(reader, int64(limit)+1))
+	if len(data) > limit {
+		return httpDecoded{data[:limit], HTTPBodyDecodeLimit}
+	}
+	if err != nil || src.Len() != 0 {
+		return httpDecoded{data, HTTPContentCoding}
+	}
+	return httpDecoded{data: data}
+}
+
+func FuzzHTTPDeflateReuse(f *testing.F) {
+	good := compressedFixture(f, []byte("second stream"), true)
+	raw := compressedFixture(f, bytes.Repeat([]byte("abc"), 2048), false)
+	for _, v := range [][]byte{nil, good, raw, good[:len(good)-1], append(bytes.Clone(good), 0), {0x78, 0x9c}, {0x78, 0x20, 0, 0, 0, 0}} {
+		f.Add(v, uint16(13))
+	}
+	f.Fuzz(func(t *testing.T, data []byte, n uint16) {
+		if len(data) > 1<<15 {
+			return
+		}
+		b := &httpParamBatch{regions: &httpRegionBudget{screen: true}}
+		b.init()
+		want := decodeFreshDeflate(data, int(n))
+		got := b.readHTTPDeflate(data, int(n))
+		a := b.readHTTPDeflate(raw, 5)
+		z := b.readHTTPDeflate(good, 13)
+		if a.issue != HTTPBodyDecodeLimit || string(a.data) != "abcab" || z.issue != 0 || string(z.data) != "second stream" {
+			t.Fatal("state leak after reset")
+		}
+		if got.issue != want.issue || !bytes.Equal(got.data, want.data) {
+			t.Fatalf("decoded %d bytes, issue %d, expected %d bytes and %d", len(got.data), got.issue, len(want.data), want.issue)
+		}
+	})
+}

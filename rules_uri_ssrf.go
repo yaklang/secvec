@@ -37,6 +37,7 @@ const (
 	redirBitAmbigKey
 	redirBitRootInteract
 	redirBitOAST
+	redirBitCallbackLabel
 )
 
 func init() {
@@ -84,11 +85,12 @@ func init() {
 		redirPats = append(redirPats, miniMaskACPat{redirBitRootInteract, kw})
 	}
 	for _, kw := range []string{
-		"interact.sh", "interactsh", "oast.", "oastify.com", "burpcollaborator",
+		"interact.sh", "interactsh", "oastify.com", "burpcollaborator",
 		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
 	} {
 		redirPats = append(redirPats, miniMaskACPat{redirBitOAST, kw})
 	}
+	redirPats = append(redirPats, miniMaskACPat{redirBitCallbackLabel, "oast."})
 	uriRedirAC = newMiniMaskAC(redirPats)
 }
 
@@ -505,6 +507,21 @@ func (u *uriRedirTrackState) Reset() {
 	u.pendRoot = false
 }
 
+// Apply the same label boundary as the Ragel target and callback flags.
+func redirHasCallback(bits uint64, seen []byte) bool {
+	if bits&(1<<redirBitOAST) != 0 {
+		return true
+	}
+	if bits&(1<<redirBitCallbackLabel) == 0 {
+		return false
+	}
+	if len(seen) <= len("oast.") {
+		return true
+	}
+	prev := seen[len(seen)-len("oast.")-1]
+	return callbackBoundary[prev>>6]&(1<<(prev&63)) != 0
+}
+
 func (u *uriRedirTrackState) pushTrimmedByte(lb byte) bool {
 	if u.n >= 512 {
 		u.dead = true
@@ -561,7 +578,7 @@ func (u *uriRedirTrackState) pushTrimmedByte(lb byte) bool {
 	var o0 uint64
 	u.acState, o0, _ = uriRedirAC.step(u.acState, lb)
 	if o0 != 0 {
-		if (o0 & (1 << redirBitOAST)) != 0 {
+		if redirHasCallback(o0, u.buf[:idx+1]) {
 			u.hasOAST = true
 			if u.firstOAST < 0 {
 				u.firstOAST = idx
@@ -1000,10 +1017,10 @@ func (u *uriRedirTrackState) evalBareOpenRedir(ctx *ragel.ActionCtx, orig []byte
 			}
 			if ctx.Flag(u.spec.flags.oastCanaryHost) {
 				st := uint16(0)
-				for _, c := range rest {
+				for idx, c := range rest {
 					var o0 uint64
 					st, o0, _ = uriRedirAC.step(st, c)
-					if (o0 & (1 << redirBitOAST)) != 0 {
+					if redirHasCallback(o0, rest[:idx+1]) {
 						return 92
 					}
 				}

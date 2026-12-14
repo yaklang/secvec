@@ -1,0 +1,74 @@
+{
+  "schema": "secvec.payload.context.v2",
+  "builtin": {
+    "dataset": "BuildBuiltinPayloadCorpus",
+    "ordering": [
+      "GroupKey",
+      "Label",
+      "RawPayload"
+    ],
+    "rows": 2295,
+    "sha256": "e7c67bb0a7eade823ca06dcf2c108154bffc5dafec952ecd3ef8b25064120d8e",
+    "mask_lsb_first": "EREjRkQwfByPjAFgGADHcDwCHgTCcUAgAAgMj4EhAADgCIDhGCcEEcIYQQAAQgiKoiAIggAYwGEAwCCIMUYYY4wxxhgjAIbDADAG4QAQDgNgMI7jOB6CYBgC4PAR8PHIcTg4GBwAFDgbOGYEHBiKYRiO4ziCYRiGYMIAAgAQAAAQAAAAYPAAIABgIGR4IBgAGCA4AABgCMFwGGB4DMcwHGM4hEd4DGHEMUIIIYQxxhgjjDHGGGOMMcYYAAAQQggAgBAAAAAAQAAEQBAAIYQQQgghHIYhDIIhHIIQCEMAAAAAAAAAAAAAACGEGEOII4QAQgAABhBCCCGEEEIAIYQQQgghhBBCACGEEEIIIIAgGIZhHMUgCIIQhCEEEAAAYQY=",
+    "selection": "Subset of the v1 training split after additional canonical, template, and near-duplicate group exclusions. IDs retain their original positions.",
+    "exclusions_sha256": "00973b241e341c750984aacfe3cd9aa7d8580ff55481cf5ddd20e3d174762ab1"
+  },
+  "controls": [
+    {
+      "version": "v1",
+      "release_sha256": "3b87175ac8a6ad7bdcd74b48744e678fcdf12366f669917bac370bda456e36bf"
+    },
+    {
+      "version": "v2",
+      "release_sha256": "7cf249326888bbdd372102901320291640fe46a3705035a73f7a2384cfc19f1e"
+    }
+  ],
+  "receipt": {
+    "cuts": [
+      0.01,
+      0.02,
+      0.05
+    ],
+    "exclusions_sha256": "b8464de9df41a9509950e0204b4591e80cdb5758f357ed63cc2ddd673b95f34f",
+    "model_sha256": "a8990cdac510929f22816fed99e40f40849b2d2a8b4c9dc48b4e9951947f3b87",
+    "numpy": "2.5.5",
+    "positive_weights": "family-inverse-sqrt-clipped-v1",
+    "schema": "SVPCX001",
+    "sklearn": "1.9.1",
+    "sources": [
+      {
+        "family_sha256": "9c4df9c441c22480ede428eb24dbb4a9d97bdc9bd8e296a0db9e29d278d38a8b",
+        "features_sha256": "791370cb8fb029ea847b487e8065fad9cdababbd7f59a293be623a1258cca1c7",
+        "frames": 557,
+        "positives": 365,
+        "segments": 557,
+        "sha256": "ca7b242d93eaa8cc467cea43badbaa94aabacb6120e28a737f7dcadcb3433535"
+      },
+      {
+        "excluded": 336,
+        "features_sha256": "515916b16348aa5c743d9d8e91206a56cd6c659b69f17cf4ae7c99888a395814",
+        "frames": 92873,
+        "group": "genre",
+        "kept_segments": 92956,
+        "kept_sha256": "5333390b68172560fc914b679ec634aefab50924d5d200505c897326d78669db",
+        "manifest": "ca67be15877e41d3f3af03f23e30a68ecae2da3280f8f74b82018fa3ad44ad75",
+        "positives": 0,
+        "segments": 93292,
+        "sha256": "bcf196702b41dba3fdf192c70460c832750e5b13d4d8da4d33e6eaf93fdcead2"
+      },
+      {
+        "excluded": 1442,
+        "features_sha256": "63b10c5f1b7b108a5256be3ae81d00f6c0c6d6e279a8f984305c362eed693fde",
+        "frames": 31817,
+        "group": "language",
+        "kept_segments": 30375,
+        "kept_sha256": "dd1a965ba5b792c9a87553327ead4ce1c361dd0fd39415b464891f60ce8c295a",
+        "manifest": "baf2155ab852262ca79276fd9b27f20fd0e6322e4dc9e7a14f4fb5f2a7fde6da",
+        "positives": 0,
+        "segments": 31817,
+        "sha256": "5ca3a3c6c115a23599fecd8254776df3f29816740ae43124ce6505dd660e299a"
+      }
+    ],
+    "train_segments": 76526
+  }
+}

@@ -156,3 +156,26 @@ func TestCFastPureGoParity(t *testing.T) {
 		t.Fatalf("Upgrade(256) lost oblivious trees: got %d want %d", up256.ObliviousTreeCount(), reloaded.ObliviousTreeCount())
 	}
 }
+
+// Dense signed queries exercise SQ8 screening and FP32 refinement.
+func TestDensePrototypeBounds(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.cFast == nil {
+		t.Skip("requires C inference")
+	}
+	rng := splitMix64{state: 91}
+	for i := 0; i < 128; i++ {
+		var v PVec2x
+		for d := range v {
+			v[d] = float32(rng.float64()*2 - 1)
+		}
+		fast := m.predictSliceCoreMode(v[:], false, true)
+		ref := m.predictSliceCoreMode(v[:], false, false)
+		if fast.Label != ref.Label || math.Abs(float64(fast.Confidence-ref.Confidence)) >= 1e-4 || math.Abs(float64(fast.ProtoSimilarity-ref.ProtoSimilarity)) >= 1e-4 {
+			t.Fatalf("dense query %d differs from reference", i)
+		}
+	}
+}

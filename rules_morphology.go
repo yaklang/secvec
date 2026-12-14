@@ -33,7 +33,6 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 	f.morphFormKV = b.Flag("morph_form_kv")
 	f.morphTrailingDotJWT = b.Flag("morph_trailing_dot_jwt")
 	f.morphJWTBody = b.Flag("morph_jwt_body")
-	f.morphPostBearerLen12 = b.Flag("morph_post_bearer_len12")
 	f.morphCleanEmail = b.Flag("morph_clean_email")
 	f.morphCleanTimestamp = b.Flag("morph_clean_timestamp")
 	f.morphApostropheProse = b.Flag("morph_apostrophe_prose")
@@ -371,7 +370,7 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 		d.OnEOFState(sTrail, ragel.EffectSetFlag(f.cleanSingleSlashPath))
 	})
 
-	// 9. bearer_and_jwt + post-bearer length >= 12 recognizer.
+	// 9. Recognize the entire JWT, including an optional Bearer prefix.
 	b.DefineParallelDFA("morph_bearer_and_jwt", true, func(d *ragel.ParallelDFABuilder) {
 		sLead := d.Start()
 		b1 := d.NewState("b1")
@@ -433,68 +432,6 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 		d.OnEOFState(sDot2Trail, ragel.EffectSetFlag(f.morphTrailingDotJWT))
 		d.OnEOFState(sSeg2, ragel.EffectSetFlag(f.morphJWTBody))
 		d.OnEOFState(sSeg2Trail, ragel.EffectSetFlag(f.morphJWTBody))
-	})
-
-	b.DefineParallelDFA("morph_post_bearer_len12", true, func(d *ragel.ParallelDFABuilder) {
-		sLead := d.Start()
-		b1 := d.NewState("b1")
-		b2 := d.NewState("b2")
-		b3 := d.NewState("b3")
-		b4 := d.NewState("b4")
-		b5 := d.NewState("b5")
-		b6 := d.NewState("b6")
-		sPostBearer := d.NewState("post_bearer")
-
-		var lenStates [13]ragel.DFAState
-		for i := 1; i <= 12; i++ {
-			lenStates[i] = d.NewState("len")
-		}
-		// Non-'b' starting token immediately counts byte 1; 'b' counts along bearer prefix or falls back into lenStates!
-		d.OnSet(sLead, morphWS, sLead)
-		d.OnDefault(sLead, lenStates[1])
-		d.OnCaseless(sLead, 'b', b1)
-
-		// Any mismatch on "bearer " falls into the corresponding length counter (whitespace terminates <12-byte tokens)!
-		d.OnDefault(b1, lenStates[2])
-		d.OnSet(b1, morphWS, ragel.DeadDFAState)
-		d.OnCaseless(b1, 'e', b2)
-
-		d.OnDefault(b2, lenStates[3])
-		d.OnSet(b2, morphWS, ragel.DeadDFAState)
-		d.OnCaseless(b2, 'a', b3)
-
-		d.OnDefault(b3, lenStates[4])
-		d.OnSet(b3, morphWS, ragel.DeadDFAState)
-		d.OnCaseless(b3, 'r', b4)
-
-		d.OnDefault(b4, lenStates[5])
-		d.OnSet(b4, morphWS, ragel.DeadDFAState)
-		d.OnCaseless(b4, 'e', b5)
-
-		d.OnDefault(b5, lenStates[6])
-		d.OnSet(b5, morphWS, ragel.DeadDFAState)
-		d.OnCaseless(b5, 'r', b6)
-
-		d.OnDefault(b6, lenStates[7])
-		d.OnSet(b6, morphWS, ragel.DeadDFAState)
-		d.OnByte(b6, ' ', sPostBearer)
-
-		d.OnSet(sPostBearer, morphWS, sPostBearer)
-		d.OnDefault(sPostBearer, lenStates[1])
-
-		for k := 1; k < 12; k++ {
-			d.OnDefault(lenStates[k], lenStates[k+1])
-			d.OnSet(lenStates[k], morphWS, ragel.DeadDFAState)
-		}
-		// Once trailing whitespace begins after >=12 bytes, keep track cleanly
-		sTrail12 := d.NewState("trail12")
-		d.OnDefault(lenStates[12], lenStates[12])
-		d.OnSet(lenStates[12], morphWS, sTrail12)
-		d.OnDefault(sTrail12, ragel.DeadDFAState)
-		d.OnSet(sTrail12, morphWS, sTrail12)
-
-		d.OnEOFState(lenStates[12], ragel.EffectSetFlag(f.morphPostBearerLen12))
-		d.OnEOFState(sTrail12, ragel.EffectSetFlag(f.morphPostBearerLen12))
 	})
 
 	// 10. clean_email: single '@', domain length >= 4, '.' at dom pos >= 1, zero maskEmailTSInvalid/' '.
@@ -709,31 +646,38 @@ func computeHashUUIDLikeTrack(sc *ragel.Scratch, eng *payloadRulesEngine, digits
 
 func computeB64JWTLikeTrack(sc *ragel.Scratch, eng *payloadRulesEngine, origLen, b64Chars, uppers, lowers, digits, caseFlips, decodedB64Len int) float32 {
 	trim := &sc.Stats.RawTrim
-	if !sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphPostBearerLen12) {
-		return 0
-	}
 	if sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphTrailingDotJWT) || sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphJWTBody) {
-		return 1.0
+		// The accepting states admit whitespace only outside the token.
+		// Spaces counts all six bytes in morphWS, even for long runs.
+		// A bare token begins with 'e', so the first non-space byte
+		// disambiguates the case-insensitive prefix without a length DFA.
+		tokenLen := origLen - sc.Stats.Spaces
+		if trim.FirstByte|0x20 == 'b' {
+			tokenLen -= len("Bearer")
+		}
+		if tokenLen >= 12 {
+			return 1.0
+		}
+		return 0
 	}
 	n := trim.TrimLen
-	if n < 12 {
+	// A whole-input Base64 match has no whitespace or Bearer prefix.
+	if n < 12 || b64Chars != origLen || uppers == 0 || lowers == 0 {
 		return 0
 	}
-	if b64Chars == origLen && uppers > 0 && lowers > 0 {
-		hasEqSuf := trim.LastByte == '='
-		if digits > 0 || hasEqSuf {
-			score := 0.72
-			if n%4 == 0 {
-				score += 0.18
-			}
-			if hasEqSuf {
-				score += 0.10
-			}
-			return clamp01(score)
+	hasEqSuf := trim.LastByte == '='
+	if digits > 0 || hasEqSuf {
+		score := 0.72
+		if n%4 == 0 {
+			score += 0.18
 		}
-		if n >= 24 && n%4 == 0 && uppers >= 4 && lowers >= 8 && (decodedB64Len >= 12 || caseFlips >= 6) {
-			return 0.90
+		if hasEqSuf {
+			score += 0.10
 		}
+		return clamp01(score)
+	}
+	if n >= 24 && n%4 == 0 && uppers >= 4 && lowers >= 8 && (decodedB64Len >= 12 || caseFlips >= 6) {
+		return 0.90
 	}
 	return 0
 }

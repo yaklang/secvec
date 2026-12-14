@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/yaklang/secvec"
@@ -219,14 +220,14 @@ func TestFlowCorpusRouteGroupIsolation(t *testing.T) {
 	rows := []externalFlowEntry{
 		{
 			ID: "f1", RouteGroup: "rg_train_1", Split: "train",
-			RawReq: "GET /api/v1/orders?page=1 HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
-			RawResp: "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}",
+			RawReq:    "GET /api/v1/orders?page=1 HTTP/1.1\r\nHost: api.example.com\r\n\r\n",
+			RawResp:   "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"ok\":true}",
 			LatencyMs: 12, ReqClass: secvec.ReqDataQuery, RespClass: secvec.RespNormalAPI, TfcClass: secvec.TfcNormalAPIClient,
 		},
 		{
 			ID: "f2", RouteGroup: "rg_hold_1", Split: "holdout",
-			RawReq: "GET /.env HTTP/1.1\r\nHost: target.example.com\r\nUser-Agent: nuclei/3.2\r\n\r\n",
-			RawResp: "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nNot Found",
+			RawReq:    "GET /.env HTTP/1.1\r\nHost: target.example.com\r\nUser-Agent: nuclei/3.2\r\n\r\n",
+			RawResp:   "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\n\r\nNot Found",
 			LatencyMs: 4, ReqClass: secvec.ReqDebugMetadata, RespClass: secvec.RespBizError, TfcClass: secvec.TfcReconScan,
 		},
 	}
@@ -350,5 +351,35 @@ func TestEchoChamberZeroPrimBypassAndWireIsolation(t *testing.T) {
 	_ = lwf.Close()
 	if _, _, err := loadWireCorpusParallel(leakWPath); err == nil {
 		t.Fatal("expected error on session_group leakage across train and holdout")
+	}
+}
+
+func TestBuiltinSeedCalibrationCoverage(t *testing.T) {
+	rows := secvec.BuildBuiltinPayloadCorpus()
+	for _, s := range rows {
+		if !strings.HasPrefix(s.GroupKey, "builtin:") {
+			t.Fatal("missing training seed group")
+		}
+	}
+	for _, reviewed := range [][]secvec.Sample{nil, {{GroupKey: "reviewed:independent"}}} {
+		train, cal := splitTrainingCalibration(rows, reviewed)
+		groups := map[string]bool{}
+		vectors := map[secvec.PVec2x]bool{}
+		for _, s := range train {
+			groups[s.GroupKey] = true
+			vectors[input128(s)] = true
+		}
+		hard := 0
+		for _, s := range cal {
+			if groups[s.GroupKey] || vectors[input128(s)] {
+				t.Fatal("calibration overlaps training")
+			}
+			if strings.HasPrefix(s.GroupKey, "builtin:") && s.IsHardNegative {
+				hard++
+			}
+		}
+		if hard == 0 {
+			t.Fatal("no built-in hard negatives in calibration")
+		}
 	}
 }
