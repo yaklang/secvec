@@ -152,6 +152,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		review.conflict = c.conflict || r.Vector[117] != 0
 	}
 	hit, high, trees := f.request.test(r.Vector[:], &f.highRequest)
+	w.values.requestHit, w.values.requestHigh = hit, high
 	out.RequestTrees = trees
 	separate := screen && profile != nil && profile.separatePolicy
 	if separate {

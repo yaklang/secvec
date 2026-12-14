@@ -259,12 +259,16 @@ func (a *argumentState) activeMarkup(m *ragel.MarkupSyntax) bool {
 
 func argumentName(b byte) bool { return b >= argName && b != argNumber }
 
+func (a *argumentState) commandReadTarget(first byte) bool {
+	return a[argFacts]&argReadTarget != 0 && (first == '$' || first == ';' || first == '|' || first == '&')
+}
+
 func (a *argumentState) command() bool {
 	// Require a command boundary in addition to an operation. A bare
 	// word or a single punctuation mark in ordinary prose cannot qualify.
 	n := int(a[argCount])
 	first := a.at(0)
-	if a[argFacts]&argReadTarget != 0 && (first == '$' || first == ';' || first == '|' || first == '&') {
+	if a.commandReadTarget(first) {
 		return true
 	}
 	switch first {
@@ -477,30 +481,30 @@ func (a *argumentState) behavior(v *ragel.SyntaxSummary, lang ragel.SyntaxLangua
 // Project a completed field view into its raw argument. The audit's
 // track is raw because it owns those coordinates. A generic normalized
 // track cannot supply missing tokens or repair invalid field escapes.
-func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTPBehavior, *ragel.FieldSyntax) {
+func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTPBehavior, *ragel.FieldSyntax, *argumentState) {
 	if m.argument == 0 || m.argument == ragel.SyntaxJSON || m.identifier || m.component != httpValueOnly || m.filename || m.truncated || m.broken || m.conflict || m.overflow || m.noTrack || sc.Stats.BytesTotal != len(f.value) || sc.Stats.HasFences {
-		return 0, nil
+		return 0, nil, nil
 	}
 	if f.loc == LocCookie {
 		// A percent sign can be literal. Test this reading independently
 		// even if the alternative has a broken escape or a full map.
 		if a := completedArgument(sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw)); a != nil {
 			if kind := a.behavior(sc.TrackSyntax(ragel.TrackRaw), m.argument); kind != 0 {
-				return kind, nil
+				return kind, nil, a
 			}
 		}
 	}
 	summary, a := fieldArgument(sc, f, m)
 	if a == nil {
-		return 0, nil
+		return 0, nil, nil
 	}
 	kind := a.behavior(summary, m.argument)
 	if kind != 0 {
 		if field := sc.FieldSyntax(); field != nil && field.Summary == summary && field.Changes > 0 {
-			return kind, field
+			return kind, field, a
 		}
 	}
-	return kind, nil
+	return kind, nil, a
 }
 
 func fieldArgument(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *argumentState) {

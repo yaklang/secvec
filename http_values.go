@@ -101,6 +101,9 @@ type HTTPValueReport struct {
 
 type httpValueScratch struct {
 	active, filtering, reviewing, blockPass bool
+	requestHit, requestHigh                 bool // before protocol, profile and behavior overrides
+	shadowing                               bool
+	basis                                   HTTPBehaviorBasis
 	edge                                    bool
 	edgeContent                             []ContentProfile
 	letterIndex                             int // one-based ordinal if the sole anomaly is a lossy JSON projection

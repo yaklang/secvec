@@ -247,8 +247,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
 	w.budget = httpRegionBudget{
-		framing: w.framing,
-		screen:  w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
+		framing:       w.framing,
+		checkEnvelope: w.values.shadowing,
+		screen:        w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
 	}
 	if w.context.screen && w.context.profile != nil && len(w.context.profile.published) > 0 {

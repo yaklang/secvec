@@ -129,6 +129,7 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 
 type httpRegionBudget struct {
 	framing                            HTTPFramingOptions
+	checkEnvelope, unsupportedLine     bool
 	unfoldFailed                       bool
 	screen, reportFramed, policyFramed bool
 	markerBytes                        uint8
@@ -524,6 +525,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		if pBatch.regions != nil && pBatch.regions.screen {
 			screen = pBatch
 			decodeBytes = pBatch.regions.decodeBytes
+			if r := pBatch.regions; r.checkEnvelope {
+				r.unsupportedLine = ambiguous || !supportedRequestLine(reqLine, target, rawReq, r.framing.WireMessage)
+			}
 		}
 		sc.endpoint = append(sc.endpoint[:0], m...)
 		sc.endpoint = append(sc.endpoint, ' ')
@@ -1303,6 +1307,21 @@ func splitHTTPHeadBody(raw []byte) (head, body []byte) {
 		return raw[:idx], raw[idx+2:]
 	}
 	return raw, nil
+}
+
+// The detector also accepts partial records from log importers. A shadow
+// decision needs a single, unambiguous HTTP/1.x envelope. Check only the
+// boundaries and a bounded method, while the parser owns the target.
+func supportedRequestLine(line, target, raw []byte, wire bool) bool {
+	n := len(line)
+	m := n - len(target) - len("  HTTP/1.1")
+	if m <= 0 || m > 32 || len(target) == 0 || line[m] != ' ' || !httpFieldName(line[:m]) {
+		return false
+	}
+	if v := string(line[n-9:]); v != " HTTP/1.0" && v != " HTTP/1.1" {
+		return false
+	}
+	return len(raw) > n && (!wire && raw[n] == '\n' || len(raw) > n+1 && raw[n] == '\r' && raw[n+1] == '\n')
 }
 
 func parseRequestLineBytes(line []byte) (method string, target []byte, ambiguous bool) {

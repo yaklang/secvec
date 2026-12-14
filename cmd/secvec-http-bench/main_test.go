@@ -21,6 +21,26 @@ import (
 	"github.com/yaklang/secvec/internal/offline"
 )
 
+func TestShadowAccounting(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []row{
+		{Request: []byte("GET / HTTP/1.1\r\nHost: shop.invalid\r\n\r\n"), Label: "benign"},
+		{Request: []byte("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\n"), Label: "benign"},
+	}
+	var out bytes.Buffer
+	if err = measure(data, 1, cfg, &out, options{shadow: true}); err != nil {
+		t.Fatal(err)
+	}
+	var r report
+	if err = json.Unmarshal(out.Bytes(), &r); err != nil || !r.Settings.Shadow || r.ShadowActions[secvec.HTTPAllow] != 1 ||
+		r.ShadowActions[secvec.HTTPReview] != 1 || r.Incomplete != 1 || len(r.ShadowActions) != 2 {
+		t.Fatal(err, r.ShadowActions, r.Incomplete)
+	}
+}
+
 func TestReportUnits(t *testing.T) {
 	r := report{InputBytes: 5_000_000, CompleteBytes: 3_000_000, PayloadBytes: 2_000_000, Incomplete: 400}
 	times := make([]int64, 1000)

@@ -21,6 +21,42 @@ func framed(id uint32, y byte, b string) []byte {
 	return append(r, b...)
 }
 
+func TestShadowAudit(t *testing.T) {
+	for _, flags := range [][]string{
+		{"-shadow", "live"}, {"-shadow", "complete", "-mode", "payload"},
+		{"-shadow", "complete", "-field-names"}, {"-shadow", "complete", "-selection-probe", "wire"},
+		{"-shadow", "unknown", "-source-map"}, {"-shadow", "partial", "-structure", "all"},
+	} {
+		if _, err := parse(flags, io.Discard); err == nil {
+			t.Fatal("accepted", flags)
+		}
+	}
+	for _, input := range []string{"unknown", "complete", "partial"} {
+		o, err := parse([]string{"-shadow", input}, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := "GET /?private_key=private_test_value HTTP/1.1\r\nHost: private.invalid\r\n\r\n"
+		var dst bytes.Buffer
+		if err = run(o, bytes.NewReader(append(framed(0, 0, raw), framed(1, 0, "")...)), &dst); err != nil {
+			t.Fatal(err)
+		}
+		for _, token := range []string{"private", "input_sha256", "retained", "candidates"} {
+			if bytes.Contains(dst.Bytes(), []byte(token)) {
+				t.Fatalf("leaked %q", token)
+			}
+		}
+		dec := json.NewDecoder(&dst)
+		var a, b shadowRow
+		if dec.Decode(&a) != nil || dec.Decode(&b) != nil || a.Schema != "secvec.shadow.v1" || !a.Shadow.Scored ||
+			a.Input != input || a.Shadow.WouldBlock() || a.Incomplete || a.Alert || a.Review ||
+			(a.Shadow.Action == secvec.HTTPAllow) != (input == "complete") || !b.Incomplete || !b.Review ||
+			b.Shadow.Status&secvec.HTTPStatusIncomplete == 0 || b.Shadow.Scored || b.Shadow.Issues != secvec.HTTPInputMissing {
+			t.Fatalf("inconsistent replay %+v %+v", a, b)
+		}
+	}
+}
+
 func TestSyntaxRequestScopes(t *testing.T) {
 	line := "POST /?p=new&note=first%20item HTTP/1.1\r\n"
 	head := line + "X-Label: internal-name\r\nX-Label: next\r\n\r\n"

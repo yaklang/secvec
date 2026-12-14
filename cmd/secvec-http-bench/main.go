@@ -149,6 +149,7 @@ var reviewNames = [...]struct {
 }
 
 type settings struct {
+	Shadow           bool                     `json:"shadow,omitempty"`
 	Workers          int                      `json:"workers"`
 	Runs             int                      `json:"runs"`
 	GOOS             string                   `json:"goos"`
@@ -181,6 +182,7 @@ type settings struct {
 }
 
 type report struct {
+	ShadowActions        map[secvec.HTTPAction]int  `json:"shadow_actions,omitempty"`
 	Structure            *secvec.HTTPStructureStats `json:"structure,omitempty"`
 	Inner                *secvec.HTTPInnerStats     `json:"inner,omitempty"`
 	Schema               string                     `json:"schema"`
@@ -279,6 +281,7 @@ func (r *report) finish(ns []int64, dt time.Duration) {
 }
 
 type options struct {
+	shadow         bool
 	sha, format    string
 	cpuProfile     string
 	loadNs, initNs int64
@@ -387,9 +390,16 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		return err
 	}
 	warmN := min(512, len(data))
+	shadow := secvec.HTTPShadowOptions{Input: secvec.HTTPInputComplete}
 	warm := time.Now()
 	for i := 0; i < warmN; i++ {
-		result, err := d.DetectInto(data[i].Request, cfg, nil, &w)
+		var result secvec.HTTPDetection
+		var err error
+		if o.shadow {
+			result, _, err = d.ShadowInto(data[i].Request, cfg, nil, &w, shadow)
+		} else {
+			result, err = d.DetectInto(data[i].Request, cfg, nil, &w)
+		}
 		if err == nil && (o.scores || o.normalized) {
 			_, _, err = scoreProfiles(&w, &result, o)
 		}
@@ -431,7 +441,8 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 			InitNs: initNs, LoadNs: o.loadNs, WarmNs: warmNs, WarmN: warmN,
 			Verdicts: map[string]*counts{"benign": {}, "attack": {}, "unlabelled": {}},
 			Settings: settings{
-				GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(),
+				Shadow: o.shadow,
+				GOOS:   runtime.GOOS, GOARCH: runtime.GOARCH, GoVersion: runtime.Version(),
 				Format: o.format, Workers: 1, Runs: runs, ExpandAt: cfg.Selection.ExpandAt,
 				MaxFields: cfg.Limits.MaxRegions, MaxPayload: cfg.Limits.MaxBytes,
 				MaxDecode: cfg.MaxDecodeBytes, ContentDecoded: cfg.ContentDecoded,
@@ -443,6 +454,9 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				StandardBytes: o.budget.StandardBytes, RecordReserve: o.budget.RecordReserve,
 				Profiling: o.cpuProfile != "" || flushNativeProfile != nil, Structure: o.structure,
 			},
+		}
+		if o.shadow {
+			r.ShadowActions = make(map[secvec.HTTPAction]int, 4)
 		}
 		if o.structure != "" {
 			r.Structure = new(secvec.HTTPStructureStats)
@@ -458,7 +472,14 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 		start := time.Now()
 		for i, ex := range data {
 			t := time.Now()
-			result, err := d.DetectInto(ex.Request, cfg, nil, &w)
+			var result secvec.HTTPDetection
+			var err error
+			var advice secvec.HTTPShadowDecision
+			if o.shadow {
+				result, advice, err = d.ShadowInto(ex.Request, cfg, nil, &w, shadow)
+			} else {
+				result, err = d.DetectInto(ex.Request, cfg, nil, &w)
+			}
 			if err == nil && (o.scores || o.normalized) {
 				var n, decoded int
 				n, decoded, err = scoreProfiles(&w, &result, o)
@@ -466,6 +487,9 @@ func measure(data []row, runs int, cfg secvec.HTTPMultiConfig, out io.Writer, o 
 				r.ScoredNormalized += decoded
 			}
 			ns[i] = time.Since(t).Nanoseconds()
+			if o.shadow {
+				r.ShadowActions[advice.Action]++
+			}
 			if s := r.Structure; s != nil {
 				x := w.StructureStats()
 				s.Admitted += x.Admitted
@@ -645,6 +669,7 @@ func main() {
 	var limits offline.StructureLimits
 	limits.Bind(flag.CommandLine)
 	scores := flag.Bool("content-scores", false, "include class scores for every retained non-scalar profile")
+	shadow := flag.Bool("shadow", false, "measure advisory enforcement assuming complete input records")
 	normalized := flag.Bool("normalized-scores", false, "include class scores for complete retained decoder outputs")
 	start := time.Now()
 	cfg, err := secvec.DefaultHTTPScreenConfig()
@@ -665,7 +690,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, structure: *structure, limits: limits, scores: *scores, normalized: *normalized, budget: budget, framing: framing, cpuProfile: *profile})
+	err = benchmark(os.Stdin, os.Stdout, cfg, *format, *capBytes, *maxBytes, *runs, *rows, options{shadow: *shadow, initNs: initNs, agentEntries: *agents, headerEntries: *headers, content: *content, structure: *structure, limits: limits, scores: *scores, normalized: *normalized, budget: budget, framing: framing, cpuProfile: *profile})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)

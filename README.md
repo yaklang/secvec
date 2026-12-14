@@ -718,6 +718,55 @@ go run -tags minirehs_regions ./cmd/secvec-http-review < labelled.jsonl > review
 python3 cmd/secvec-http-review/fit.py review.bin output --ablate
 ```
 
+### Evaluating a shadow policy
+
+The experimental `ShadowInto` API requires `minirehs_regions`. Call it once
+per request using the same detector, config and per-worker workspace as
+`DetectInto`. The first return value keeps the detector's original decision
+and borrowed lifetime. The second is a copy without field names or values.
+The library never enforces an action or returns `BLOCK`.
+
+```go
+opts := secvec.HTTPShadowOptions{} // unknown capture quality
+if completeMessage { // established by the adapter
+    opts.Input = secvec.HTTPInputComplete
+} else if knownTruncated {
+    opts.Input = secvec.HTTPInputPartial
+}
+detected, advice, err := detector.ShadowInto(request, cfg, nil, &w, opts)
+if err != nil {
+    recordFailure(advice.Status)
+    return err
+}
+recordOutcome(detected.Alert, detected.Review, advice.Action, advice.Status, advice.Reasons)
+```
+
+`ALLOW` means a complete detector pass within the declared contract.
+`OBSERVE` keeps alerts lacking corroboration and context uncertainty visible.
+`REVIEW` includes unresolved reviews and incomplete inspections, even when
+`Alert` is also true. `WOULD_BLOCK` requires an alert, both high forest
+decisions, a supported relation on the attributed field and a retained,
+complete, unambiguous scalar. The forests share features. Agreement does
+not establish statistical independence. Inspect `Issues`, `Status` and
+`Reasons` separately. A missing reason can mean a check was never reached.
+Use `Scores: true` for offline audits of the request forest and eligible
+attributed values. Check `Scored` and `ValueTested` before using the scores.
+These estimates require calibration on the intended population.
+
+| Adapter supplies | Inspection contract |
+| --- | --- |
+| Independently delimited record | One HTTP/1.0 or 1.1 envelope. The default accepts a separately delimited body. A declaration of complete capture comes from the trusted adapter. |
+| HTTP/1 wire message | Set `WireMessage`. Delimit one message upstream and preserve ordered duplicate headers. Provide the complete transfer framing, including chunks when present. Connection parsing and request routing belong to the adapter. |
+| HTTP/2 or HTTP/3 | Decode frames and header compression upstream. Convert each stream to one unambiguous HTTP/1.x envelope with consistent authority, target, lengths and duplicate field semantics. Mark any lossy or uncertain conversion as partial or unknown. |
+| Already inflated content | Set `ContentDecoded` only when the trusted upstream removed the content coding. Lengths and transfer framing still describe the bytes supplied. Unsupported encodings and exhausted budgets remain observable gaps. |
+| Partial capture or missing bytes | Supply `HTTPInputPartial` when known. Leave the input state unknown otherwise. An empty record is an error. Neither state qualifies for automatic disposition. |
+
+Bound wire bytes and queue time upstream. The synchronous call has no
+mid-request cancellation. Keep the input and worker exclusively owned until
+it returns, even when a caller times out. Account separately for timeouts,
+queue drops, configuration failures and consumed budgets. Never turn those
+observations into detector passes. `Close` the workspace at worker shutdown.
+
 ### Learning from private HTTP feedback
 
 With `-tags minirehs_regions`, create one `HTTPEdge` per trusted virtual
@@ -912,6 +961,34 @@ Report reviews, incomplete inspections and policy violations separately.
 Pair two revisions with `--previous`, `--previous-revision` and `--diff`
 on the same ordered frames. Use `performance.py` for B11. Blind scoring
 requires the frozen revision, settings and corpus manifest.
+
+For a paired enforcement audit use two replay executables on identical
+ordered frames. Use `-shadow complete` only with a confirmed capture
+contract. Use `unknown` or `partial` for the other input states. The
+candidate records exact scores in `secvec.shadow.v1`. Keep both configs,
+digests and pairs private. The configuration files record the actual
+model, flags, limits and input assumptions for the two runs.
+
+```sh
+umask 077
+"$baseline" -mode http -input-sha256 < "$frames" > "$work/old.jsonl"
+"$work/replay" -mode http -input-sha256 -shadow complete < "$frames" > "$work/new.jsonl"
+python3 "$bench/enforcement.py" B07 --dataset wcp-dev --framed "$frames" \
+    --positive-label attack --previous "$work/old.jsonl" --rows "$work/new.jsonl" \
+    --previous-revision "$baseline_sha" --revision "$(git rev-parse HEAD)" \
+    --previous-config "$work/old-config.json" --config "$work/new-config.json" \
+    --pairs "$work/private-pairs.jsonl" --out "$work/assessment.json"
+```
+
+`enforcement.py` checks ordered identities and requires explicit label
+semantics. Supply `--labels` to retain independent reviews. A previous
+shadow replay also yields action transitions. The report separates
+detector alerts, hypothetical blocks, automatic coverage, abstentions,
+unscored labels, byte coverage and request-score calibration. One-sided
+binomial bounds assume independent trials. Repeated templates, tuning
+panels and unreviewed traffic cannot certify a production false-block rate.
+Measure the early-exit path with `secvec-http-bench -shadow` on complete
+offline frames. It reports action counts alongside detector results.
 
 For HTTP replay, `-selection-probe wire` mirrors the value selector.
 `length` and `window` change only which tied candidates enter this second

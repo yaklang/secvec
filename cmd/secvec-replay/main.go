@@ -21,6 +21,7 @@ import (
 )
 
 type options struct {
+	shadow                     string
 	probeOrder                 string
 	probeK                     int
 	structure                  string
@@ -45,6 +46,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags := flag.NewFlagSet("secvec-replay", flag.ContinueOnError)
 	flags.SetOutput(diag)
 	flags.StringVar(&o.mode, "mode", "http", "http or payload")
+	flags.StringVar(&o.shadow, "shadow", "", "compact HTTP enforcement audit with exact scores (complete, partial or unknown input)")
 	flags.StringVar(&o.format, "format", "framed", "binary input on stdin (framed)")
 	flags.Int64Var(&o.maxBytes, "max-request-bytes", 128<<20, "maximum bytes per input frame")
 	flags.BoolVar(&o.digest, "input-sha256", false, "include a per-input SHA-256 for local joins")
@@ -97,6 +99,14 @@ func parse(args []string, diag io.Writer) (options, error) {
 			return options{}, errors.New("payload mode requires 64 or 128 dimensions and no HTTP options")
 		}
 	} else {
+		if o.shadow != "" {
+			if o.shadow != "complete" && o.shadow != "partial" && o.shadow != "unknown" {
+				return options{}, errors.New("shadow expects complete, partial or unknown input")
+			}
+			if o.names || o.all || o.spans || o.sourceMap || o.probeOrder != "" || o.structure != "off" {
+				return options{}, errors.New("compact shadow audit excludes field traces, structure and probes")
+			}
+		}
 		if _, err := secvec.ParseHTTPStructureMode(o.structure); err != nil {
 			return options{}, err
 		}
@@ -221,6 +231,9 @@ func run(o options, src io.Reader, dst io.Writer) error {
 			return err
 		}
 		visit = s.row
+		if o.shadow != "" {
+			visit = s.shadowRow
+		}
 	} else {
 		get := secvec.DefaultPayloadModel
 		if o.dim == 64 {
