@@ -18,7 +18,8 @@ import (
 // With setFootprint, each fieldSlot is followed by a FootprintVector,
 // including the zero padding. With setFieldProfile a fieldProfile follows
 // any footprint. With setMarkup a MarkupVector follows. With setSQLRoles
-// an SQLRoleVector comes last. All suffixes count toward SlotBytes.
+// an SQLRoleVector follows. With setScript, ScriptVector comes last.
+// All suffixes count toward SlotBytes.
 // No label, field name or key sketch is exported in a slot.
 type setOptions struct {
 	size             int
@@ -26,6 +27,7 @@ type setOptions struct {
 	fieldProfile     bool
 	markup           bool
 	sqlRoles         bool
+	script           bool
 }
 
 type setHeader struct {
@@ -40,6 +42,7 @@ const (
 	setFieldProfile
 	setMarkup
 	setSQLRoles
+	setScript
 )
 
 // Encoding identifies the declared field decoder. A nonzero encoding
@@ -55,6 +58,7 @@ type fieldSuffix struct {
 	profile  fieldProfile
 	markup   secvec.MarkupVector
 	sqlRoles secvec.SQLRoleVector
+	script   secvec.ScriptVector
 }
 
 // Selected counts the whole adaptive selection, including identifiers.
@@ -137,6 +141,10 @@ func (e *exporter) writeHeader(out io.Writer) error {
 	if e.set.sqlRoles {
 		h.Options |= setSQLRoles
 		h.SlotBytes += uint32(binary.Size(secvec.SQLRoleVector{}))
+	}
+	if e.set.script {
+		h.Options |= setScript
+		h.SlotBytes += uint32(binary.Size(secvec.ScriptVector{}))
 	}
 	if _, err := io.WriteString(out, "SVSK0001"); err != nil {
 		return err
@@ -250,6 +258,9 @@ func (e *exporter) fill(s *fieldSlot, extra *fieldSuffix, j int, v *secvec.HTTPR
 		if e.set.sqlRoles {
 			extra.sqlRoles = p.SQLRoles
 		}
+		if e.set.script {
+			extra.script = p.Script
+		}
 	}
 	return nil
 }
@@ -292,6 +303,11 @@ func (e *exporter) writeSet(out io.Writer, r secvec.HTTPRegionReport) error {
 		}
 		if e.set.sqlRoles {
 			if err := binary.Write(out, binary.LittleEndian, &extra.sqlRoles); err != nil {
+				return err
+			}
+		}
+		if e.set.script {
+			if err := binary.Write(out, binary.LittleEndian, &extra.script); err != nil {
 				return err
 			}
 		}

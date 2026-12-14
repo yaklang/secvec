@@ -114,6 +114,9 @@ type StructureProjection struct {
 	// Markup preserves container and sibling relations per track when
 	// MarkupRelations is enabled. It does not affect track selection.
 	Markup MarkupVector
+	// Script separates primary and possible standalone call structure
+	// per track. Enable with SyntaxOptions.JavaScriptRelations.
+	Script ScriptVector
 	// SQLRoles uses the same opt-in observer as SQLRelations. It
 	// projects each track separately before any evidence sampling.
 	SQLRoles SQLRoleVector
@@ -281,6 +284,9 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 	}
 	if a := sc.MarkupRelations(ragel.TrackRaw); a != nil {
 		out.Markup.project(sc, &tracks, a)
+	}
+	if a := sc.JavaScriptRelations(ragel.TrackRaw); a != nil {
+		out.Script.project(sc, &tracks, a)
 	}
 	if a := sc.SQLRelations(ragel.TrackRaw); a != nil {
 		out.SQLRoles.project(sc, &tracks, a)
