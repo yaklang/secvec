@@ -156,6 +156,60 @@ func TestJointRankReplay(t *testing.T) {
 	}
 }
 
+func TestViewRankReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tiny.svvr")
+	o, err := parse([]string{"-mode", "payload", "-result", "-view-rank", path}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := append(framed(7, 0, "private%20name"), framed(8, 0, "plain")...)
+	data = append(data, framed(9, 0, "")...)
+	for _, invalid := range [][]byte{nil, []byte("not a view model")} {
+		if invalid != nil {
+			if err = os.WriteFile(path, invalid, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err = run(o, bytes.NewReader(data), io.Discard); err == nil {
+			t.Fatal("invalid model")
+		}
+	}
+	le := binary.LittleEndian
+	f := le.AppendUint16([]byte("SVVROL01"), 856)
+	f = le.AppendUint16(f, 1)
+	f = append(f, make([]byte, 32)...)
+	f = append(f, 1, 255, 255, 0, 0)
+	f = le.AppendUint64(f, 0)
+	h := sha256.Sum256(f)
+	b := le.AppendUint32([]byte("SVVRNK01"), 1)
+	b = le.AppendUint32(b, uint32(len(f)+len(h)))
+	b = append(b, f...)
+	b = append(b, h[:]...)
+	h = sha256.Sum256(b)
+	if err = os.WriteFile(path, append(b, h[:]...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var dst bytes.Buffer
+	if err = run(o, bytes.NewReader(data), &dst); err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(dst.Bytes(), []byte("private")) {
+		t.Fatal("retained value")
+	}
+	dec := json.NewDecoder(&dst)
+	for i := 0; i < 3; i++ {
+		var row resultRecord
+		if err = dec.Decode(&row); err != nil {
+			t.Fatal(err)
+		}
+		if row.ViewRank == nil || row.JointRank != nil || row.FieldRank != nil ||
+			row.ViewRank.Available != (i == 0) || (row.ViewRank.Terminal == 2) != (i == 0) ||
+			(row.Result.RiskSource == "payload_views") != (i < 2) || row.Result.Coverage.Complete != (i < 2) {
+			t.Fatal("missing or stale view", i, row)
+		}
+	}
+}
+
 func TestPayloadRankReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "tiny.svpr")
 	for _, flags := range [][]string{

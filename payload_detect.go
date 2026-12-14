@@ -73,9 +73,10 @@ type PayloadStructure struct {
 }
 
 type payloadStructureObserver struct {
-	options ragel.SyntaxOptions
-	visit   func(PayloadStructure)
-	rank    *payloadRankCandidates
+	options         ragel.SyntaxOptions
+	visit           func(PayloadStructure)
+	rank            *payloadRankCandidates
+	interpretations func(PayloadInterpretation)
 }
 
 // DetectPayloadWithStructure adds bounded projections to the same segment
@@ -114,7 +115,14 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 	}
 	var doc payloadDocument
 	for s.next() {
-		if structure != nil {
+		if structure != nil && structure.interpretations != nil {
+			visitInterpretations(s.ws.sc, structure.options.Field, false, func(v Interpretation) {
+				structure.interpretations(PayloadInterpretation{
+					Offset: s.offset - len(s.bytes), Length: len(s.bytes),
+					Lexical: s.vector, Interpretation: v,
+				})
+			})
+		} else if structure != nil {
 			v := PayloadStructure{Offset: s.offset - len(s.bytes), Length: len(s.bytes), Lexical: s.vector}
 			projectStructure(s.ws.sc, &v.Structure)
 			if structure.rank != nil {

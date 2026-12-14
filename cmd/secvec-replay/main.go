@@ -24,6 +24,7 @@ type options struct {
 	result                     bool
 	capture                    string
 	payloadRank                string
+	viewRank                   string
 	fieldRank                  string
 	jointRank                  string
 	shadow                     string
@@ -54,6 +55,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.BoolVar(&o.result, "result", false, "emit unified detection results without a decision policy")
 	flags.StringVar(&o.capture, "capture", "", "trusted HTTP capture state for -result (unknown, partial or complete, default unknown)")
 	flags.StringVar(&o.payloadRank, "payload-rank", "", "local SVPRNK01 forest or SVPRNK02 ensemble for auxiliary payload ranking (fixed syntax options)")
+	flags.StringVar(&o.viewRank, "view-rank", "", "local SVVRNK01 ensemble for whole-value ranking (-mode payload -dim 128 -result)")
 	flags.StringVar(&o.fieldRank, "field-rank", "", "local SVFRNK01 ensemble for auxiliary HTTP value ranking (fixed syntax options)")
 	flags.StringVar(&o.jointRank, "joint-rank", "", "local SVJRNK01 content ensemble for HTTP -result (fixed syntax options)")
 	flags.StringVar(&o.shadow, "shadow", "", "compact HTTP enforcement audit with exact scores (complete, partial or unknown input)")
@@ -107,7 +109,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 		var incompatible bool
 		flags.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages", "sql-relations", "html-attributes", "payload-rank", "result":
+			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages", "sql-relations", "html-attributes", "payload-rank", "view-rank", "result":
 			case "structure":
 				incompatible = incompatible || o.structure != "off" && o.structure != "all"
 			default:
@@ -120,8 +122,11 @@ func parse(args []string, diag io.Writer) (options, error) {
 		if o.payloadRank != "" && o.structure != "off" {
 			return options{}, errors.New("payload ranking has its own fixed syntax profile")
 		}
+		if o.viewRank != "" && (!o.result || o.dim != 128 || o.payloadRank != "" || o.structure != "off") {
+			return options{}, errors.New("view ranking requires 128d payload results without another ranker or syntax options")
+		}
 	} else {
-		if o.payloadRank != "" {
+		if o.payloadRank != "" || o.viewRank != "" {
 			return options{}, errors.New("payload ranking requires payload mode")
 		}
 		if o.fieldRank != "" && o.structure != "off" {
@@ -312,6 +317,17 @@ func run(o options, src io.Reader, dst io.Writer) error {
 			return err
 		}
 		var ranker *secvec.PayloadRankModel
+		var views *secvec.PayloadViewRankModel
+		if o.viewRank != "" {
+			data, err := readRanker(o.viewRank)
+			if err != nil {
+				return err
+			}
+			views, err = secvec.DecodePayloadViewRankModel(data)
+			if err != nil {
+				return err
+			}
+		}
 		if o.payloadRank != "" {
 			data, err := readRanker(o.payloadRank)
 			if err != nil {
@@ -323,6 +339,15 @@ func run(o options, src io.Reader, dst io.Writer) error {
 			}
 		}
 		visit = func(f offline.Frame) error {
+			if views != nil {
+				r, aux, err := m.DetectPayloadViewResult(f.Raw, views)
+				if err != nil {
+					return err
+				}
+				row := o.resultRecord(f, r)
+				row.ViewRank = &aux
+				return enc.Encode(row)
+			}
 			if o.result {
 				opt := secvec.PayloadResultOptions{Ranker: ranker}
 				if o.structure == "all" {

@@ -42,20 +42,12 @@ func (m *Model) DetectPayloadResult(raw []byte, options PayloadResultOptions) (D
 		observer = &payloadStructureObserver{options: opts, rank: &candidates}
 	}
 	r, err := m.detectPayload(raw, ContentOff, nil, nil, observer)
-	out.Alert, out.Review = r.Alert, r.Review || err != nil
-	out.Coverage.PayloadBytes, out.Coverage.Segments = r.ScannedBytes, r.Segments
-	out.Coverage.Complete = err == nil && !r.Incomplete && len(raw) > 0 && r.ScannedBytes == len(raw)
+	out.setPayload(r, err)
 	if err != nil || !out.Coverage.Complete {
 		out.summarize()
 		return out, err
 	}
-	out.RiskSource, out.RiskScore = PayloadEvidenceRisk, float64(r.Risk)
-	out.Family, out.Attribution = r.Family, string(r.Source)
 	a := r.Evidence
-	out.Evidence = DetectionEvidence{Start: a.ByteStart, End: a.ByteEnd, Localized: a.Localized, Decoded: a.Decoded, Chain: a.DominantChain, Segment: a.Index}
-	if r.Prediction.Label != "" {
-		out.Confidence = &ClassConfidence{Label: r.Prediction.Label, Score: r.Prediction.Confidence}
-	}
 	if observer != nil {
 		if q := candidates.winner(a.Index); q != nil {
 			syntax := q.syntax
@@ -76,4 +68,21 @@ func (m *Model) DetectPayloadResult(raw []byte, options PayloadResultOptions) (D
 	}
 	out.summarize()
 	return out, nil
+}
+
+func (out *DetectionResult) setPayload(r PayloadDetection, err error) {
+	out.Alert, out.Review = r.Alert, r.Review || err != nil
+	out.Coverage.PayloadBytes, out.Coverage.Segments = r.ScannedBytes, r.Segments
+	n := out.Coverage.InputBytes
+	out.Coverage.Complete = err == nil && !r.Incomplete && n > 0 && r.ScannedBytes == n
+	if !out.Coverage.Complete {
+		return
+	}
+	out.RiskSource, out.RiskScore = PayloadEvidenceRisk, float64(r.Risk)
+	out.Family, out.Attribution = r.Family, string(r.Source)
+	a := r.Evidence
+	out.Evidence = DetectionEvidence{Start: a.ByteStart, End: a.ByteEnd, Localized: a.Localized, Decoded: a.Decoded, Chain: a.DominantChain, Segment: a.Index}
+	if r.Prediction.Label != "" {
+		out.Confidence = &ClassConfidence{Label: r.Prediction.Label, Score: r.Prediction.Confidence}
+	}
 }

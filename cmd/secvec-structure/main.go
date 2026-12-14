@@ -15,6 +15,7 @@
 // appends a payloadScript after the other optional suffixes.
 // HTTP -set-size selects SVSK0001 with a header and ranked field
 // observations. See set.go for the exact layout and missing-view flags.
+// -mode interpretations uses a separate SVSI0001 layout. See interpretations.go.
 // Keep the output private. Metadata, including the SHA and outcome flags,
 // is for joins and quality checks only. Labels stay in the caller's manifest.
 package main
@@ -372,6 +373,12 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 	encode := e.payload
 	magic := "SVSP"
 	switch mode {
+	case "interpretations":
+		if structure != "all" || inner != 0 || sequence || set != (setOptions{}) {
+			return errors.New("interpretations requires the fixed whole-value observation profile")
+		}
+		magic, encode = "SVSI", e.interpretations
+		e.m, err = secvec.DefaultPayloadModel()
 	case "payload":
 		if structure != "all" {
 			return errors.New("field selection is HTTP only")
@@ -404,7 +411,7 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 		}
 		err = e.w.SetStructureOptions(opts)
 	default:
-		return errors.New("choose payload or http")
+		return errors.New("choose payload, interpretations or http")
 	}
 	if err != nil {
 		return err
@@ -454,7 +461,7 @@ func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool
 	}
 }
 func main() {
-	mode := flag.String("mode", "payload", "payload or http")
+	mode := flag.String("mode", "payload", "payload, interpretations or http")
 	structure := flag.String("structure", "all", "structure collection: all, container, adaptive or selected (HTTP only)")
 	var inner ragel.SyntaxLanguage
 	sequence := flag.Bool("sequence", false, "append token and grammar transition vectors")

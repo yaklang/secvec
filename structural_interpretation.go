@@ -1,0 +1,185 @@
+package secvec
+
+import (
+	"errors"
+	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// InterpretationVector describes a single byte stream. Identity and
+// decoded views have the same schema. No coordinate selects a winning
+// decoder or combines observations from different streams.
+//
+// The first 96 coordinates have the FieldVector schema. Next come 80
+// grammar features, 16 punctuation densities, markup, SQL, two script
+// blocks and a 32-coordinate occupancy grid. As in FieldVector, the
+// transition spectrum and byte sketch are signed.
+type InterpretationVector [384]float32
+
+const InterpretationVersion = "secvec.interpretation.v1"
+
+const interpretationSymbols = ".:,;=-_&|!?@#$<>"
+
+// InterpretationFeatureNames returns a detached ordered schema.
+func InterpretationFeatureNames() (out [len(InterpretationVector{})]string) {
+	fill := func(start int, prefix string, names []string) {
+		for j, name := range names {
+			out[start+j] = prefix + name
+		}
+	}
+	f, g := FieldFeatureNames(), StructuralFeatureNames()
+	fill(0, "field_", f[:])
+	fill(96, "grammar_", g[16:96])
+	fill(176, "byte_", []string{
+		"dot", "colon", "comma", "semicolon", "equal", "minus", "underscore", "ampersand",
+		"pipe", "bang", "question", "at", "hash", "dollar", "less", "greater",
+	})
+	m, q, j := MarkupFeatureNames(), SQLRoleFeatureNames(), ScriptFeatureNames()
+	fill(192, "markup_", m[:])
+	fill(228, "sql_", q[:])
+	fill(272, "script_", j[:])
+	fill(312, "standalone_", j[:])
+	p := FootprintFeatureNames()
+	for k, name := range p[:32] {
+		out[352+k] = "grid_" + strings.TrimPrefix(name, "raw_")
+	}
+	return
+}
+
+// Interpretation is a detached observation of one raw or decoded field.
+// Raw means the segment or HTTP field submitted to the scanner. Evidence
+// offsets are relative to that input, after any HTTP framing operations.
+// A Hypothesis is an optional interpretation without a declared contract.
+// ErrorAt is -1 in the absence of a decoder error. Mapped is the length
+// of the prefix with known source coordinates in the interpreted stream.
+// Changes counts source substitutions before any Base64 step.
+type Interpretation struct {
+	Encoding        ragel.FieldEncoding
+	Hypothesis      bool
+	ErrorAt         int
+	Changes, Mapped uint32
+	MapLimited      bool
+	// ComponentAlphabet permits ASCII letters, digits, unreserved
+	// punctuation and the two escape markers '%' and '+'. TextBytes
+	// requires valid UTF-8 without C0 controls except TAB, CR and LF.
+	// Both properties concern the observed prefix only.
+	ComponentAlphabet, TextBytes bool
+	Track                        TrackStructure
+	Vector                       InterpretationVector
+}
+
+// Complete describes byte, syntax budget and source-map coverage of this
+// view only. It does not establish syntactic validity, completeness of
+// the enclosing document or availability of every optional observer.
+func (v *Interpretation) Complete() bool {
+	return v != nil && v.Track.Present && v.ErrorAt < 0 && !v.MapLimited &&
+		uint64(v.Mapped) == v.Track.Bytes && (*FieldVector)(v.Vector[:96]).Complete()
+}
+
+// ProjectInterpretation takes a snapshot of a completed minirehs FieldView
+// with FieldProfile enabled. Non-identity values are treated as hypotheses
+// here. The Payload and HTTP visitors supply the framing information.
+func ProjectInterpretation(view ragel.FieldView) (v Interpretation, ok bool) {
+	t, p, f := view.Summary, view.Profile, view.Mapping
+	if t == nil || p == nil || int(t.Retained) > len(t.Evidence) {
+		return v, false
+	}
+	if f == nil {
+		if p.Encoding != ragel.FieldIdentity {
+			return v, false
+		}
+		v.ErrorAt, v.Mapped = -1, p.Bytes
+	} else {
+		if f.Summary != t || p.Encoding != f.Encoding || f.Encoding == ragel.FieldIdentity {
+			return v, false
+		}
+		v.Encoding, v.Hypothesis = f.Encoding, true
+		v.ErrorAt, v.Changes, v.Mapped, v.MapLimited = f.ErrorAt, f.Changes, f.Mapped, f.MapLimited
+	}
+	v.Track.observe(t)
+	v.ComponentAlphabet, v.TextBytes = true, p.ValidUTF8
+	for i, n := range p.Frequency {
+		if n == 0 {
+			continue
+		}
+		b := byte(i)
+		if (b|32)-'a' >= 26 && b-'0' >= 10 && b != '_' && b != '.' && b != '-' && b != '~' && b != '%' && b != '+' {
+			v.ComponentAlphabet = false
+		}
+		if b < 32 && b != '\t' && b != '\r' && b != '\n' {
+			v.TextBytes = false
+		}
+	}
+	for i, event := range t.Evidence[:t.Retained] {
+		a := &v.Track.Evidence[i]
+		a.Event = event
+		if f != nil {
+			a.RawFrom, a.RawTo, _ = f.RawRange(event.From, event.To)
+		} else if event.From < event.To && event.To <= p.Bytes {
+			a.RawFrom, a.RawTo = event.From, event.To
+		}
+	}
+	x := &v.Vector
+	(*FieldVector)(x[:96]).projectProfile(p, t, view.Sequence)
+	var g StructuralVector
+	projectGrammar(&g, t)
+	copy(x[96:176], g[16:96])
+	for i := range interpretationSymbols {
+		x[176+i] = structureRatio(float32(p.Frequency[interpretationSymbols[i]]), float32(p.Bytes))
+	}
+	var m MarkupVector
+	m.observe(StructureRaw, t, view.MarkupRelations)
+	copy(x[192:228], m[:MarkupWidth])
+	var q SQLRoleVector
+	q.observe(StructureRaw, t, view.SQLRelations)
+	copy(x[228:272], q[:SQLRoleWidth])
+	var j ScriptVector
+	j.observe(StructureRaw, t, view.JavaScriptRelations, view.StandaloneJavaScript)
+	copy(x[272:352], j[:ScriptWidth])
+	footprintBlock(x[352:], view.Footprint)
+	return v, true
+}
+
+func visitInterpretations(sc *ragel.Scratch, declared ragel.FieldEncoding, hypothesis bool, visit func(Interpretation)) {
+	for mode := ragel.FieldIdentity; mode <= ragel.FieldHTMLReferences; mode++ {
+		view, ok := sc.FieldView(mode)
+		if !ok {
+			continue
+		}
+		if v, ok := ProjectInterpretation(view); ok {
+			if mode == declared && !hypothesis {
+				v.Hypothesis = false
+			}
+			visit(v)
+		}
+	}
+}
+
+// PayloadInterpretation links a field interpretation to its segment in
+// the original input. Lexical is always the original segment embedding.
+// It is shared by every interpretation of that segment.
+type PayloadInterpretation struct {
+	Offset, Length int
+	Lexical        PVec2x
+	Interpretation
+}
+
+// DetectPayloadWithInterpretations observes the raw, declared and requested
+// alternative views of each disjoint segment during the original scan.
+// It enables FieldProfile and leaves the detection unchanged. The visitor
+// receives raw first, followed by one value per requested encoding in
+// FieldEncoding order, including failed and partial decodes. Do not infer
+// a document-wide encoding from a transformed segment.
+func (m *Model) DetectPayloadWithInterpretations(raw []byte, o ragel.SyntaxOptions, visit func(PayloadInterpretation)) (PayloadDetection, error) {
+	if o.Languages == 0 || visit == nil {
+		return PayloadDetection{Review: true, Incomplete: true}, errors.New("secvec: syntax languages and interpretation visitor required")
+	}
+	o.FieldProfile = true
+	if o.Field != ragel.FieldIdentity {
+		// Also retain the identity profile when the declared view is
+		// the only decoder. minirehs deduplicates the declared bit.
+		o.FieldAlternatives |= 1 << o.Field
+	}
+	return m.detectPayload(raw, ContentOff, nil, nil, &payloadStructureObserver{options: o, interpretations: visit})
+}

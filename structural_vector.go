@@ -218,6 +218,15 @@ func syntaxSource(sc *ragel.Scratch, field *ragel.FieldSyntax, track StructureTr
 	return uint32(a), uint32(b)
 }
 
+func (dst *TrackStructure) observe(t *ragel.SyntaxSummary) {
+	*dst = TrackStructure{
+		Bytes: t.Bytes, Processed: t.Processed, Tokens: t.Tokens, Status: t.Status,
+		Languages: t.Languages, Alternatives: t.Alternatives, Depth: t.Depth, Present: true,
+		Request: t.Request, Events: t.Events, Retained: t.Retained,
+		SQL: SQLTrack{Flow: t.SQL.Flow, Pairs: t.SQL.Pairs, Calls: t.SQL.Calls, Arguments: t.SQL.Arguments, Status: t.SQL.Status},
+	}
+}
+
 func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
 	projectTracks(sc, out, false)
 }
@@ -250,12 +259,7 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 			continue
 		}
 		dst := &out.Tracks[i]
-		*dst = TrackStructure{
-			Bytes: t.Bytes, Processed: t.Processed, Tokens: t.Tokens, Status: t.Status,
-			Languages: t.Languages, Alternatives: t.Alternatives, Depth: t.Depth, Present: true,
-			Request: t.Request, Events: t.Events, Retained: t.Retained,
-			SQL: SQLTrack{Flow: t.SQL.Flow, Pairs: t.SQL.Pairs, Calls: t.SQL.Calls, Arguments: t.SQL.Arguments, Status: t.SQL.Status},
-		}
+		dst.observe(t)
 		for j, event := range t.Evidence[:t.Retained] {
 			a := &dst.Evidence[j]
 			a.Event = event

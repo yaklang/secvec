@@ -59,6 +59,10 @@ func (v *FieldVector) project(sc *ragel.Scratch, p *ragel.FieldProfile, raw *rag
 	if field != nil {
 		t, q = field.Summary, sc.FieldSequence()
 	}
+	v.projectProfile(p, t, q)
+}
+
+func (v *FieldVector) projectProfile(p *ragel.FieldProfile, t *ragel.SyntaxSummary, q *ragel.SyntaxSequence) {
 	if t == nil {
 		return
 	}

@@ -17,6 +17,11 @@ func TestResultReplay(t *testing.T) {
 		{"-mode", "payload", "-result", "-capture", "unknown"}, {"-result", "-field-spans"},
 		{"-result", "-selection-probe", "wire"}, {"-result", "-field-names"},
 		{"-mode", "payload", "-structure", "all", "-result", "-structure-evidence"},
+		{"-mode", "http", "-result", "-view-rank", "views"},
+		{"-mode", "payload", "-view-rank", "views"},
+		{"-mode", "payload", "-view-rank", "views", "-result", "-dim", "64"},
+		{"-mode", "payload", "-view-rank", "views", "-result", "-payload-rank", "other"},
+		{"-mode", "payload", "-view-rank", "views", "-result", "-structure", "all"},
 	} {
 		if _, err := parse(args, io.Discard); err == nil {
 			t.Fatal("accepted", args)

@@ -50,6 +50,11 @@ type HTTPStructureOptions struct {
 	MaxFields, MaxBytes int
 	Track               ragel.SyntaxOptions
 	Visit               func(index int, structure StructureProjection)
+	// VisitInterpretation receives raw first, then the declared and
+	// requested alternative readings once in FieldEncoding order for
+	// each observed field. It enables FieldProfile. The index, timing
+	// and coordinate system are the same as for Visit.
+	VisitInterpretation func(index int, view Interpretation)
 	// CookiePercent extends percent observation to simple cookie
 	// values outside the existing argument plans. Both keep '+' literal.
 	// The wire cookie remains authoritative unless the application's
@@ -101,6 +106,9 @@ func (w *HTTPRegionWorkspace) SetStructureOptions(o HTTPStructureOptions) error 
 	}
 	if o.Track.Languages == 0 {
 		o.Track.Languages = ragel.SyntaxAll
+	}
+	if o.VisitInterpretation != nil {
+		o.Track.FieldProfile = true
 	}
 	if _, err := ragel.NewSyntaxState(o.Track, nil); err != nil {
 		return err
@@ -280,6 +288,9 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 			o.Field = ragel.FieldJSONString
 		}
 	}
+	if cfg.VisitInterpretation != nil && o.Field != ragel.FieldIdentity {
+		o.FieldAlternatives |= 1 << o.Field
+	}
 	return o, reduce
 }
 
@@ -361,6 +372,9 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 	}
 	if f := h.options.Visit; f != nil {
 		f(i, *p)
+	}
+	if f := h.options.VisitInterpretation; f != nil {
+		visitInterpretations(sc, p.FieldEncoding, p.FieldIsHypothesis(), func(v Interpretation) { f(i, v) })
 	}
 }
 
