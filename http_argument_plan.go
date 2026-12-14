@@ -136,11 +136,11 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 			return ragel.SyntaxSQL
 		}
 	case 'd':
-		if argumentLead(b, "dir") || argumentLead(b, "dash") {
+		if argumentLead(b, "dir") || argumentLead(b, "dash") || argumentLead(b, "doas") {
 			return ragel.SyntaxTokens
 		}
 	case 'e':
-		if argumentLead(b, "exec") {
+		if argumentLead(b, "exec") || argumentLead(b, "env") {
 			return ragel.SyntaxTokens
 		}
 	case 'l':
@@ -149,6 +149,10 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	case 'k', 'z':
 		if argumentLead(b, "ksh") || argumentLead(b, "zsh") {
+			return ragel.SyntaxTokens
+		}
+	case 'n':
+		if argumentLead(b, "nice") || argumentLead(b, "nohup") {
 			return ragel.SyntaxTokens
 		}
 	case 'o':
@@ -163,7 +167,11 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		if argumentLead(b, "select") {
 			return ragel.SyntaxSQL
 		}
-		if argumentLead(b, "system") || argumentLead(b, "sh") {
+		if argumentLead(b, "system") || argumentLead(b, "sh") || argumentLead(b, "sudo") || argumentLead(b, "setsid") {
+			return ragel.SyntaxTokens
+		}
+	case 't':
+		if argumentLead(b, "time") {
 			return ragel.SyntaxTokens
 		}
 	case 'w':

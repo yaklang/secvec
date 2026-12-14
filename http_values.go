@@ -135,7 +135,7 @@ type httpValueSlot struct {
 	tracks                                                  httpReviewTracks
 	resolution, verified                                    HTTPResolution
 	sqlEvidence, markupPair, passive, isolatedLink          bool
-	computed                                                bool
+	computed, launch                                        bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }
@@ -209,6 +209,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 			}
 		}
 		if w.context.screen {
+			if v[Dim2xSubCMDiUnix] >= minHTTPValueRisk && x[DimValueMixed] == 0 {
+				dst.launch = completeLaunch(sc, f, meta)
+			}
 			if v[DimPrimCmdShellMeta] >= minHTTPValueRisk && !meta.broken && !meta.conflict &&
 				!meta.overflow && !meta.identifier && !meta.filename && !meta.truncated && !meta.noTrack &&
 				meta.invalidEscapes == 0 && !meta.residual && !meta.literal && meta.component == httpValueOnly &&

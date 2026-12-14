@@ -85,6 +85,49 @@ func TestSyntaxRejectedFrames(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLProjectionCoordinates(t *testing.T) {
+	const raw = "SELECT a=1 FROM t WHERE privatecolumn%3D2 AND c IS NOT NULL"
+	var reference *sqlProjection
+	for _, backend := range []string{"incremental", "stream", "pure"} {
+		c := config{backend: backend, opts: ragel.SyntaxOptions{Languages: ragel.SyntaxSQL, Field: ragel.FieldPercent, SQLRelations: true}, chunk: 1}
+		var out bytes.Buffer
+		input := append(frame(1, 0, []byte(raw)), frame(2, 1, nil)...)
+		if err := c.run(bytes.NewReader(input), &out); err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(out.Bytes(), []byte("privatecolumn")) {
+			t.Fatal("source escaped")
+		}
+		dec := json.NewDecoder(&out)
+		var a, empty observation
+		if dec.Decode(&a) != nil || dec.Decode(&empty) != nil || a.SQL == nil || a.FieldSQL == nil || len(a.SQL.Comparisons) != 2 ||
+			len(a.FieldSQL.Comparisons) != 3 || len(a.FieldSQL.Raw) != 3 || a.FieldSQL.Raw[1] == nil || empty.SQL == nil || len(empty.SQL.Scopes) != 0 || len(empty.SQL.Comparisons) != 0 {
+			t.Fatalf("%s: missing or stale relation view", backend)
+		}
+		p := a.FieldSQL.Raw[1]
+		if raw[p[0]:p[1]] != "privatecolumn" || raw[p[2]:p[3]] != "%3D" || raw[p[4]:p[5]] != "2" {
+			t.Fatalf("bad raw mapping %v", p)
+		}
+		if reference == nil {
+			reference = a.FieldSQL
+		} else if !reflect.DeepEqual(reference, a.FieldSQL) {
+			t.Fatal("relation parity")
+		}
+		if backend != "incremental" && (a.NormSQL == nil || len(a.NormSQL.Raw) != 3 || a.NormSQL.Raw[1] == nil || *a.NormSQL.Raw[1] != *p) {
+			t.Fatal("normalized coordinates", backend)
+		}
+	}
+}
+
+func TestSQLProjectionRequiresSingleSource(t *testing.T) {
+	v := &ragel.SQLRelations{ComparisonCount: 1}
+	v.Comparisons[0] = ragel.SQLComparison{LeftStart: 1, LeftEnd: 2, OperatorStart: 3, OperatorEnd: 4, RightStart: 5, RightEnd: 6}
+	p := projectSQL(v, func(i, j uint32) (uint32, uint32, bool) { return i, j, j <= 2 || i >= 3 })
+	if len(p.Raw) != 1 || p.Raw[0] != nil {
+		t.Fatal("joined two independent sources")
+	}
+}
 func TestSyntaxEventLimit(t *testing.T) {
 	c := config{backend: "incremental", opts: ragel.SyntaxOptions{Languages: ragel.SyntaxSQL}, chunk: 3, events: 2}
 	var out bytes.Buffer

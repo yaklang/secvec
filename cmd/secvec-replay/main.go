@@ -88,7 +88,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 		var incompatible bool
 		flags.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages":
+			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages", "sql-relations":
 			case "structure":
 				incompatible = incompatible || o.structure != "off" && o.structure != "all"
 			default:

@@ -124,6 +124,12 @@ func reduceArgument(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
 func (a *argumentState) reduce(t ragel.SyntaxToken, c byte) {
 	if c == argDrive && a.tail(0) == '-' && t.EqualFold("c") && a[argCount] < 16 {
 		a[argFacts] |= 1 << (argumentOptionShift + a[argCount])
+		if t.UpperIdentifier() {
+			a[argFacts] |= upperLaunchOption
+		}
+	}
+	if a[argCount] == 0 && (c == argName || c == argExecute) && launchPrefix(t) {
+		a[argFacts] |= hasLaunchPrefix
 	}
 	if byte(a[argHead]) == '(' {
 		a.commandBoundary(c, uint64(t.Start()) > a[argEnd])
@@ -508,6 +514,13 @@ func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTP
 }
 
 func fieldArgument(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *argumentState) {
+	summary, reg := argumentTrack(sc, f, m)
+	return summary, completedArgument(summary, reg)
+}
+
+// Verify a complete mapping before any consumer inspects the registers.
+// Whether a terminal newline is permitted depends on the grammar.
+func argumentTrack(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *ragel.TokenRegisters) {
 	if enc := argumentEncoding(f.loc, m); enc != ragel.FieldIdentity {
 		field := sc.FieldSyntax()
 		if field == nil || field.Encoding != enc || field.ErrorAt != -1 || field.MapLimited || field.Summary == nil {
@@ -522,10 +535,9 @@ func fieldArgument(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.
 		if !ok || x != 0 || int(y) != len(f.value) {
 			return nil, nil
 		}
-		return summary, completedArgument(summary, sc.FieldReduction())
+		return summary, sc.FieldReduction()
 	}
-	summary := sc.TrackSyntax(ragel.TrackRaw)
-	return summary, completedArgument(summary, sc.TrackReduction(ragel.TrackRaw))
+	return sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw)
 }
 
 func completedArgument(summary *ragel.SyntaxSummary, reg *ragel.TokenRegisters) *argumentState {

@@ -2,6 +2,8 @@
 
 package secvec
 
+import "github.com/yaklang/minirehs/ragel"
+
 // These high bits are private to reduceArgument. SQL and standalone
 // script fragments use different reducers. No additional per-track space
 // is needed for an interpreter option or a function boundary.
@@ -9,7 +11,59 @@ const (
 	argumentOptionShift  = 16
 	commandBoundaryShift = 32
 	commandBlock         = 1 << 40
+	upperLaunchOption    = 1 << 41
+	hasLaunchPrefix      = 1 << 42
 )
+
+func launchPrefix(t ragel.SyntaxToken) bool {
+	return t.EqualFold("time") || t.EqualFold("nice") || t.EqualFold("env") ||
+		t.EqualFold("exec") || t.EqualFold("nohup") || t.EqualFold("setsid") ||
+		t.EqualFold("sudo") || t.EqualFold("doas")
+}
+
+// A complete, short launch can corroborate a positive request decision.
+// Only a terminal LF or CRLF may follow the last argument. No additional
+// line, process options, quoted text or unrecognized wrapper is admitted.
+func (a *argumentState) launch() bool {
+	n := int(a[argCount])
+	if n < 4 || n > 7 || a.gap(0) || a[argFacts]&upperLaunchOption != 0 {
+		return false
+	}
+	if a.at(n-1) == '\n' {
+		n--
+		if a.at(n-1) == '\r' && !a.gap(n) {
+			n--
+		}
+	}
+	i := 0
+	if a[argFacts]&hasLaunchPrefix != 0 && a.gap(1) {
+		i++
+	}
+	if n != i+4 || a.at(i) != argInterpreter || a.at(i+1) != '-' ||
+		!a.gap(i+1) || a.gap(i+2) || !a.gap(i+3) ||
+		a[argFacts]&(1<<(argumentOptionShift+i+2)) == 0 {
+		return false
+	}
+	switch a.at(i + 3) {
+	case argStatus, argList, argSystemQuery:
+		return true
+	}
+	return false
+}
+
+func completeLaunch(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) bool {
+	if m.argument != ragel.SyntaxTokens || len(f.value) > 128 || sc.Stats.BytesTotal != len(f.value) || sc.Stats.HasFences ||
+		m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.truncated || m.noTrack ||
+		m.invalidEscapes != 0 || m.residual || m.literal || m.component != httpValueOnly ||
+		!(f.loc == LocQuery || f.loc == LocBody && (m.container == httpForm || m.container == httpJSON)) {
+		return false
+	}
+	summary, reg := argumentTrack(sc, f, m)
+	if summary == nil || reg == nil || summary.Bytes != uint64(summary.Processed) || uint64(summary.Tokens) != reg[argCount] {
+		return false
+	}
+	return (*argumentState)(reg).launch()
+}
 
 // The interpreter, command option, quoting pair and operation must
 // belong to one argument. Ignore arbitrary variable names and prose.

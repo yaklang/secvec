@@ -98,6 +98,11 @@ type StructureProjection struct {
 	Base64Repeated bool
 	LeafCount      uint16
 	LeafBody       [4][2]uint32
+	// XMLContent has field-relative coordinates on the raw track.
+	// SQLRelations samples direct comparisons on FieldView only.
+	// Both are optional and are independent of the legacy vector.
+	XMLContent   ragel.XMLContentSet
+	SQLRelations SQLRelationProjection
 	// Inner is a separate observer. Its limits never change the
 	// original projection or its coverage accounting.
 	Inner InnerProjection
@@ -202,6 +207,9 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 		out.FieldEncoding, out.FieldErrorAt, out.FieldChanges, out.Mapped, out.MapLimited = field.Encoding, field.ErrorAt, field.Changes, field.Mapped, field.MapLimited
 	}
 	out.LeafCount, out.LeafBody = raw.Markup.LeafCount, raw.Markup.LeafBody
+	if x := sc.XMLContent(ragel.TrackRaw); x != nil {
+		out.XMLContent = *x
+	}
 	if tracks[StructureBase64] != nil {
 		offset, repeated := sc.Base64Boundary()
 		out.Base64Boundary, out.Base64Repeated = uint16(offset), repeated
@@ -241,6 +249,9 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 		tracks[StructureField] = nil
 	}
 	projectTrackDelta(v, &tracks, out)
+	if a := sc.SQLRelations(ragel.TrackRaw); a != nil {
+		out.projectSQLRelations(sc, field, a)
+	}
 	if inner := sc.InnerSyntax(ragel.TrackRaw); inner != nil {
 		out.projectInner(sc, field, inner)
 	}

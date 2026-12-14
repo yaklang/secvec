@@ -18,6 +18,8 @@ type StructureLimits struct {
 	InnerLanguages ragel.SyntaxLanguage `json:"inner_languages,omitempty"`
 	CookiePercent  bool                 `json:"cookie_percent,omitempty"`
 	XMLAttributes  bool                 `json:"xml_attributes,omitempty"`
+	XMLContent     bool                 `json:"xml_content,omitempty"`
+	SQLRelations   bool                 `json:"sql_relations,omitempty"`
 }
 
 func (s *StructureLimits) Bind(f *flag.FlagSet) {
@@ -27,10 +29,13 @@ func (s *StructureLimits) Bind(f *flag.FlagSet) {
 	BindInnerLanguages(f, &s.InnerLanguages)
 	f.BoolVar(&s.CookiePercent, "cookie-percent", false, "observe one optional percent decoding of HTTP cookie values (literal plus)")
 	f.BoolVar(&s.XMLAttributes, "xml-attributes", false, "observe quoted attributes inside explicit HTTP XML bodies with -inner-languages")
+	f.BoolVar(&s.XMLContent, "xml-content", false, "observe named text leaves and CDATA inside explicit HTTP XML bodies")
+	f.BoolVar(&s.SQLRelations, "sql-relations", false, "observe SQL operand, operator and connector ranges on the field view")
 }
 
 func (s StructureLimits) Track() ragel.SyntaxOptions {
-	return ragel.SyntaxOptions{Languages: ragel.SyntaxAll, InnerLanguages: s.InnerLanguages, XMLAttributes: s.XMLAttributes, IncludeBase64: true, MaxBytes: s.Bytes, MaxTokens: s.Tokens, MaxDepth: s.Depth}
+	return ragel.SyntaxOptions{Languages: ragel.SyntaxAll, InnerLanguages: s.InnerLanguages, XMLAttributes: s.XMLAttributes,
+		XMLContent: s.XMLContent, SQLRelations: s.SQLRelations, IncludeBase64: true, MaxBytes: s.Bytes, MaxTokens: s.Tokens, MaxDepth: s.Depth}
 }
 
 func (s StructureLimits) Check(enabled bool) error {

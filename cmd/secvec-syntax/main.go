@@ -38,6 +38,10 @@ type observation struct {
 	FieldInner    *ragel.InnerSummary  `json:"field_inner,omitempty"`
 	NormInner     *ragel.InnerSummary  `json:"normalized_inner,omitempty"`
 	Base64Inner   *ragel.InnerSummary  `json:"base64_inner,omitempty"`
+	SQL           *sqlProjection       `json:"sql_relations,omitempty"`
+	FieldSQL      *sqlProjection       `json:"field_sql_relations,omitempty"`
+	NormSQL       *sqlProjection       `json:"normalized_sql_relations,omitempty"`
+	Base64SQL     *sqlProjection       `json:"base64_sql_relations,omitempty"`
 }
 
 type config struct {
@@ -107,7 +111,8 @@ func (c config) run(in io.Reader, out io.Writer) error {
 		}
 		record := observation{ID: id, SHA: hex.EncodeToString(h.Sum(nil)), Summary: v, Events: tape,
 			Dropped: c.events > 0 && int(v.Events) > len(tape), Field: project(s.FieldSyntax()),
-			Inner: s.InnerSyntax(), FieldInner: s.FieldInnerSyntax()}
+			Inner: s.InnerSyntax(), FieldInner: s.FieldInnerSyntax(),
+			SQL: projectSQL(s.SQLRelations(), nil), FieldSQL: projectFieldSQL(s.FieldSQLRelations(), s.FieldSyntax())}
 		if err := enc.Encode(record); err != nil {
 			return err
 		}
@@ -116,6 +121,7 @@ func (c config) run(in io.Reader, out io.Writer) error {
 func run() error {
 	c := config{}
 	offline.BindInnerLanguages(flag.CommandLine, &c.opts.InnerLanguages)
+	flag.BoolVar(&c.opts.SQLRelations, "sql-relations", false, "collect direct SQL comparisons and local scope coordinates")
 	field := flag.String("field-decoding", "none", "optional context: none, percent, form, json, percent-base64, double-percent, html-references")
 	flag.StringVar(&c.backend, "backend", "incremental", "incremental, stream or pure (Go stream)")
 	langs := flag.String("languages", "all", "comma-separated grammars")
@@ -153,6 +159,8 @@ func run() error {
 		return json.NewEncoder(os.Stdout).Encode(map[string]any{
 			"schema": "secvec.syntax.projection.v1", "roles": roleNames, "languages": offline.SyntaxNames(), "layout": []string{"language_bit", "role", "start", "end", "depth"},
 			"state_bytes": unsafe.Sizeof(ragel.SyntaxState{}), "summary_bytes": unsafe.Sizeof(ragel.SyntaxSummary{}), "scratch_bytes": unsafe.Sizeof(ragel.Scratch{}),
+			"sql_comparators": sqlComparators, "sql_scope_kinds": sqlScopeKinds, "sql_relation_bytes": unsafe.Sizeof(ragel.SQLRelations{}),
+			"sql_raw_layout": []string{"left_start", "left_end", "operator_start", "operator_end", "right_start", "right_end"},
 		})
 	}
 	var err error

@@ -43,14 +43,15 @@ type payloadRow struct {
 // is the separate, optional grammar budget actually consumed in each view.
 // A raw observer stopped by its token limit may have seen a partial token.
 type segmentSyntax struct {
-	Span      [2]int                `json:"span"`
-	Languages [4]uint8              `json:"languages"`
-	Processed [4]uint32             `json:"processed"`
-	Primary   secvec.StructureTrack `json:"primary"`
-	Limited   bool                  `json:"limited"`
-	Requests  []requestSyntax       `json:"requests,omitempty"`
-	Origins   *syntaxOrigins        `json:"origins,omitempty"`
-	Inner     *innerSyntax          `json:"inner,omitempty"`
+	Relations *secvec.SQLRelationProjection `json:"sql_relations,omitempty"`
+	Span      [2]int                        `json:"span"`
+	Languages [4]uint8                      `json:"languages"`
+	Processed [4]uint32                     `json:"processed"`
+	Primary   secvec.StructureTrack         `json:"primary"`
+	Limited   bool                          `json:"limited"`
+	Requests  []requestSyntax               `json:"requests,omitempty"`
+	Origins   *syntaxOrigins                `json:"origins,omitempty"`
+	Inner     *innerSyntax                  `json:"inner,omitempty"`
 }
 
 // Keep the lexical scanner's coordinates separate from both the derived
@@ -194,6 +195,10 @@ func (r *payloadRow) observe(s secvec.PayloadStructure, withOrigins bool) {
 	p := &s.Structure
 	v := segmentSyntax{Span: [2]int{s.Offset, s.Offset + s.Length}, Primary: p.Primary, Limited: p.Limited()}
 	v.Inner = describeInner(&p.Inner, withOrigins)
+	if p.SQLRelations.Retained > 0 || p.SQLRelations.Omitted != 0 {
+		q := p.SQLRelations
+		v.Relations = &q
+	}
 	if withOrigins {
 		v.Origins = origins(p)
 	}
@@ -223,6 +228,7 @@ type field struct {
 	InferredPlus     bool                 `json:"inferred_plus,omitempty"`
 	NormalizedBytes  int                  `json:"normalized_bytes,omitempty"`
 	Container        string               `json:"container"`
+	PositionRole     string               `json:"position_role,omitempty"`
 	Broken           bool                 `json:"broken"`
 	Truncated        bool                 `json:"truncated"`
 	Span             *[2]int              `json:"wire_span,omitempty"`
@@ -300,22 +306,32 @@ type httpStream struct {
 // Leaf ranges are relative to the scanned field. A missing wire span
 // means that they cannot be projected onto a raw HTTP request.
 type fieldSyntax struct {
-	Languages  [4]uint8              `json:"languages"`
-	Processed  [4]uint32             `json:"processed"`
-	Primary    secvec.StructureTrack `json:"primary"`
-	Limited    bool                  `json:"limited"`
-	FieldError bool                  `json:"field_error,omitempty"`
-	LeafCount  uint16                `json:"leaf_count,omitempty"`
-	FieldView  secvec.StructureTrack `json:"field_view,omitempty"`
-	Leaves     [][2]uint32           `json:"leaves,omitempty"`
-	Requests   []requestSyntax       `json:"requests,omitempty"`
-	Origins    *syntaxOrigins        `json:"origins,omitempty"`
-	Inner      *innerSyntax          `json:"inner,omitempty"`
+	Relations  *secvec.SQLRelationProjection `json:"sql_relations,omitempty"`
+	XMLContent *ragel.XMLContentSet          `json:"xml_content,omitempty"`
+	Languages  [4]uint8                      `json:"languages"`
+	Processed  [4]uint32                     `json:"processed"`
+	Primary    secvec.StructureTrack         `json:"primary"`
+	Limited    bool                          `json:"limited"`
+	FieldError bool                          `json:"field_error,omitempty"`
+	LeafCount  uint16                        `json:"leaf_count,omitempty"`
+	FieldView  secvec.StructureTrack         `json:"field_view,omitempty"`
+	Leaves     [][2]uint32                   `json:"leaves,omitempty"`
+	Requests   []requestSyntax               `json:"requests,omitempty"`
+	Origins    *syntaxOrigins                `json:"origins,omitempty"`
+	Inner      *innerSyntax                  `json:"inner,omitempty"`
 }
 
 func (s *httpStream) observe(i int, p secvec.StructureProjection) {
 	a := fieldSyntax{Primary: p.Primary, Limited: p.Limited(), FieldError: p.FieldErrorAt >= 0, LeafCount: p.LeafCount, FieldView: p.FieldView()}
 	a.Inner = describeInner(&p.Inner, s.o.origins)
+	if p.SQLRelations.Retained > 0 || p.SQLRelations.Omitted != 0 {
+		q := p.SQLRelations
+		a.Relations = &q
+	}
+	if p.XMLContent.Count != 0 {
+		x := p.XMLContent
+		a.XMLContent = &x
+	}
 	if s.o.origins {
 		a.Origins = origins(&p)
 	}
@@ -333,7 +349,7 @@ func (s *httpStream) field(i int) field {
 	r := field{
 		Component: f.Component, Index: i, Location: f.Location, Occurrence: f.Occurrence,
 		Rank: f.Rank, RankScore: f.RankScore, Risk: f.Risk,
-		Bytes: f.Bytes, Layers: f.Layers, Container: f.Container,
+		Bytes: f.Bytes, Layers: f.Layers, Container: f.Container, PositionRole: f.PositionRole,
 		FormPlus: f.FormPlus, Unfolded: f.Unfolded, InferredPlus: f.InferredPlus, NormalizedBytes: f.NormalizedBytes,
 		Broken: f.Broken, Truncated: f.Truncated,
 	}

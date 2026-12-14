@@ -360,7 +360,9 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		body = body[:maxBytes]
 		pb.current.truncated = true
 	}
+	pb.current.fileContent = len(disp.filename) > 0 || len(disp.extended) > 0
 	pb.partValue(name, body, 512)
+	pb.current.fileContent = false
 	pb.current.truncated = false
 	return added + 1
 }

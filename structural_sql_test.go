@@ -10,6 +10,46 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
+func TestSQLRelationProjection(t *testing.T) {
+	const text = "SELECT x=1 FROM records WHERE id=? AND city='green' OR flag=2"
+	for _, load := range []func() (*Model, error){DefaultPayloadModel, DefaultPayloadModel64} {
+		m, err := load()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, enc := range []ragel.FieldEncoding{ragel.FieldIdentity, ragel.FieldPercent} {
+			raw := text
+			want := StructureRaw
+			if enc == ragel.FieldPercent {
+				raw = strings.ReplaceAll(url.PathEscape(raw), "=", "%3D")
+				want = StructureField
+			}
+			base, err := m.DetectPayload([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var p StructureProjection
+			got, err := m.DetectPayloadWithStructure([]byte(raw), ragel.SyntaxOptions{Languages: ragel.SyntaxSQL, Field: enc, SQLRelations: true}, func(v PayloadStructure) { p = v.Structure })
+			if err != nil || !reflect.DeepEqual(base, got) {
+				t.Fatal("verdict drift", err)
+			}
+			v := p.SQLRelations
+			if !v.Enabled || v.View != want || v.Retained != 2 || v.Omitted != 2 {
+				t.Fatalf("accounting %+v", v)
+			}
+			a, b := v.Evidence[0], v.Evidence[1]
+			cut := func(span [2]uint32) string { return raw[span[0]:span[1]] }
+			op := "="
+			if enc == ragel.FieldPercent {
+				op = "%3D"
+			}
+			if int(b.Comparison.Previous) != int(a.Index) || cut(a.RawLeft) != "id" || cut(b.RawLink) != "AND" || cut(b.RawOperator) != op || cut(b.RawLeft) != "city" {
+				t.Fatalf("incorrect relation %+v", v)
+			}
+		}
+	}
+}
+
 func TestSQLFlowProjection(t *testing.T) {
 	names := SQLFlowFeatureNames()
 	seen := make(map[string]bool)

@@ -27,6 +27,54 @@ type jsonGrammar struct {
 	dotQuote      bool
 }
 
+// jsonRPCShape observes only root members of a conservative JSON-RPC 2.0
+// request shape. It is used for field provenance, never to validate method
+// permissions or suppress a finding. Unknown extensions, escaped member
+// names, batches and duplicate envelope members retain their JSON role.
+type jsonRPCShape struct {
+	active bool
+	seen   uint8
+}
+
+const (
+	rpcVersion uint8 = 1 << iota
+	rpcMethod
+	rpcParams
+	rpcID
+)
+
+func (p *jsonRPCShape) member(key []byte, kind byte, value []byte) {
+	var bit uint8
+	switch string(key) {
+	case "jsonrpc":
+		if kind == '"' && string(value) == "2.0" {
+			bit = rpcVersion
+		}
+	case "method":
+		if kind == '"' && len(value) > 0 {
+			bit = rpcMethod
+		}
+	case "params":
+		if kind == '[' || kind == '{' {
+			bit = rpcParams
+		}
+	case "id":
+		if kind == '"' || kind == 'n' || kind == '-' || jsonDigit(kind) {
+			bit = rpcID
+		}
+	}
+	if bit == 0 || p.seen&bit != 0 {
+		p.active = false
+		return
+	}
+	p.seen |= bit
+}
+
+func (p jsonRPCShape) complete() bool {
+	const required = rpcVersion | rpcMethod | rpcParams
+	return p.active && p.seen&required == required
+}
+
 // Token order is shared with the structural observer. Keep evaluating
 // transitions after an error so local recovery sees the correct context.
 func (g *jsonGrammar) value(next byte) { g.bad = !g.state.Value(next) || g.bad }

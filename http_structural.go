@@ -264,6 +264,8 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 	if xml && o.Languages&ragel.SyntaxXML != 0 {
 		o.Languages = ragel.SyntaxXML
 	}
+	o.XMLContent = o.XMLContent && xml
+	o.SQLRelations = o.SQLRelations && o.Languages&ragel.SyntaxSQL != 0
 	if !m.broken && !m.conflict && !m.identifier && m.component == httpValueOnly {
 		switch {
 		case f.loc == LocPath || argumentEncoding(f.loc, m) == ragel.FieldPercent ||

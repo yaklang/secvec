@@ -138,6 +138,7 @@ type httpRegionBudget struct {
 	activeUpload, uploadMarkup         bool
 	recordReserve                      bool
 	dotQuote, arguments, cookieProof   bool
+	positions, jsonRoot, jsonRPC       bool
 	rpc                                rpcFormat
 	grpcCoding, connectCoding          rpcCoding
 	// Length of the actual final path component and its one-based
@@ -924,6 +925,15 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		case media:
 			bodyTrim = nil // the media program has accounted for the body
 		}
+		// Edge whitespace in a form belongs to its first key or last value.
+		// Keep the trimmed view for sniffing conflicting structured bodies.
+		bodyData := bodyTrim
+		if screen != nil && !media && len(bodyTrim) != len(reqBody) {
+			mediaType, _, _ := strings.Cut(fd.ContentType, ";")
+			if strings.Trim(mediaType, " \t") == "application/x-www-form-urlencoded" {
+				bodyData = reqBody
+			}
+		}
 		httpBlock[Dim2xHTTPWAFBypassHdr-88] = float32(wafBypassHdr)
 		// Keep the terminal byte in the scanned value. Bind any possible
 		// terminator to the entire untransformed, explicitly sized entity.
@@ -938,7 +948,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					httpEqualFold(body[:len(body)-1], fd.ContentType[len("text/"):])) {
 			screen.regions.markerBytes = uint8(len(body))
 		}
-		pathSc, uaSc, bodySc, originSc := sc.request.scan(rawPath, uaBytes, bodyTrim, originHost, &pBatch.stats)
+		pathSc, uaSc, bodySc, originSc := sc.request.scan(rawPath, uaBytes, bodyData, originHost, &pBatch.stats)
 		if originSc != nil {
 			finishOrigin(originSc)
 		}
@@ -955,7 +965,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.stats.mark(HTTPJSONFraming)
 			}
 		}
-		if len(bodyTrim) > 0 {
+		if len(bodyData) > 0 {
 			reqBaseForBody := rawReq
 			reqStrForBody := reqStr
 			if screen != nil && (reqBodyDecoded || len(reqContentEncoding) != 0 || hasTE || isBinaryRPC) {
@@ -965,8 +975,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				reqBaseForBody = nil
 				reqStrForBody = ""
 				if pBatch.regions != nil {
-					reqBaseForBody = bodyTrim
-					reqStrForBody = pBatch.fieldString(bodyTrim)
+					reqBaseForBody = bodyData
+					reqStrForBody = pBatch.fieldString(bodyData)
 				}
 			}
 			flags := getRulesEngine().httpWireFlags
@@ -976,8 +986,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if pBatch.regions != nil {
 				bodyLimit = math.MaxInt
 			}
-			extractBodyParams2x(bodyTrim, reqBaseForBody, reqStrForBody, fd.ContentType, rawCT, pBatch, &sketch, bodyLimit)
-			scoreBodySemanticSignals2x(bodyTrim, bodySc, &httpBlock)
+			extractBodyParams2x(bodyTrim, bodyData, reqBaseForBody, reqStrForBody, fd.ContentType, rawCT, pBatch, &sketch, bodyLimit)
+			scoreBodySemanticSignals2x(bodyData, bodySc, &httpBlock)
 		}
 		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
 			httpBlock[Dim2xHTTPIsUpload-88] = float32(isUpload)
@@ -1998,7 +2008,10 @@ func scoreUserAgent2xBytes(sc *ragel.Scratch, hasAcceptLang, hasSecFetch bool, h
 	}
 }
 
-func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
+func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string, rawCT []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (count, maxDepth int) {
+	if len(body) == 0 {
+		body = form
+	}
 	if len(body) == 0 {
 		return 0, 0
 	}
@@ -2049,12 +2062,15 @@ func extractBodyParams2x(body, reqBase []byte, reqStr, contentType string, rawCT
 	pb.current.conflict = (isJSON && formType) || (jsonType && !isJSON && bytes.IndexByte(body, '=') >= 0)
 	if isJSON || jsonType {
 		pb.admitBulkBody(len(body), true)
+		if r := pb.regions; r != nil && r.positions {
+			r.jsonRoot = jsonType && records == jsonSingle && plainJSONMedia(contentType)
+		}
 		return scanJSONLeaves2x(body, reqBase, reqStr, pb, sketch, limit, records)
 	}
 	if formType || (bytes.IndexByte(body, '=') >= 0 && bytes.IndexAny(body, "<>\n") < 0) {
-		pb.admitBulkBody(len(body), true)
+		pb.admitBulkBody(len(form), true)
 		pb.current.container = httpForm
-		cnt := extractPairs(body, reqBase, reqStr, LocBody, pb, limit)
+		cnt := extractPairs(form, reqBase, reqStr, LocBody, pb, limit)
 		return cnt, 1
 	}
 	pb.current.container = httpOpaque
@@ -2093,6 +2109,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	var incomplete bool
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
+	// Only a single, explicitly framed root can assign an RPC role.
+	// The method and version may follow params on the wire.
+	rpc := jsonRPCShape{active: strict && pb.regions.jsonRoot && outer.container == httpOpaque && !outer.conflict && len(b) > 0 && b[0] == '{'}
 	extensions := records & (jsonSingleQuotes | jsonBareKeys)
 	records &^= extensions
 	var newline bool
@@ -2178,6 +2197,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					arrays = append(arrays, make([][]byte, screenJSONDepth-inlineJSONDepth)...)
 				}
 				grammar.value(c)
+				if rpc.active && depth == 1 {
+					rpc.member(pendingKey, c, nil)
+				}
 				if c == '[' && depth < len(stack) {
 					arrays[depth] = pendingKey
 					if pendingKey == nil && depth > 0 && stack[depth-1].delimiter == '[' {
@@ -2377,6 +2399,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			} else {
 				if strict {
 					grammar.value('v')
+					if rpc.active && depth == 1 {
+						rpc.member(pendingKey, '"', strBytes)
+					}
 					if depth > 0 && depth <= len(stack) && len(pendingKey) > 0 && pendingKey[0] == '@' && pb.views != nil {
 						stack[depth-1].metadataValue(pb, pendingKey, strBytes)
 					}
@@ -2420,6 +2445,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					}
 				}
 				litBytes := b[start:i]
+				if rpc.active && depth == 1 {
+					rpc.member(pendingKey, c, litBytes)
+				}
 				if report {
 					report = last == ':' && c != 'n'
 					pb.current.literal = true
@@ -2465,6 +2493,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	if strict && (grammar.bad || !grammar.state.AfterValue()) {
 		pb.stats.mark(HTTPJSONFraming)
 		report = false
+	} else if rpc.complete() && depth == 0 && !incomplete && pendingKey == nil {
+		pb.regions.jsonRPC = true
 	}
 	if report && entries {
 		if policy {

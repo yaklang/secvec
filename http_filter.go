@@ -370,7 +370,7 @@ func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, 
 	sql := has(DimPrimSQLDML) || has(DimPrimSQLFunc) || has(DimPrimTautology) || has(Dim2xSubSQLiTimeError)
 	packer := has(Dim2xEvasionPackerObfusc)
 	authority := has(Dim2xSubURLAuthorityRisk)
-	if has(DimValueMixed) || has(DimPrimPathTraversal) || has(DimPrimSensitivePath) || has(DimPrimXXEEntity) ||
+	if slot.launch || has(DimValueMixed) || has(DimPrimPathTraversal) || has(DimPrimSensitivePath) || has(DimPrimXXEEntity) ||
 		has(DimPrimWebShellCode) || has(DimPrimPromptInj) || has(Dim2xSubSQLiUnionStack) ||
 		has(Dim2xSubXSSDOMSink) || has(Dim2xSubCMDiWinPS) || has(Dim2xSubJNDILookup) ||
 		has(Dim2xSubCRLFHeaderSplit) || v[Dim2xSubURLAuthorityRisk] >= .9 || sql && !event {

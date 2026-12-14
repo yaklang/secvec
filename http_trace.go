@@ -15,10 +15,14 @@ import (
 // have their own occurrence counter. A name may itself be sensitive.
 type HTTPFieldTrace struct {
 	// Component is "name", "value" or "pair" for the bytes inspected.
-	Component               string
-	Name                    string
-	Location                ParamLocation
-	Container               string
+	Component string
+	Name      string
+	Location  ParamLocation
+	Container string
+	// PositionRole refines the physical container only when explicitly
+	// observed. An RPC parameter still belongs to its JSON container.
+	// A filename and its attachment are independent fields.
+	PositionRole            string
 	Occurrence, Rank, Bytes int
 	RankScore, Risk         float32
 	Layers                  uint8
@@ -158,6 +162,17 @@ func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 		Bytes: len(b.rawSlices[i]), RankScore: score, Risk: risk, Layers: m.layers,
 		Broken: m.broken, Truncated: m.truncated,
 		FormPlus: m.formPlus, Unfolded: m.unfolded,
+	}
+	if f.loc == LocBody && m.component == httpValueOnly && !m.identifier {
+		switch {
+		case m.container == httpMultipart && m.filename:
+			w.trace[i].PositionRole = "filename"
+		case m.container == httpMultipart && m.fileContent:
+			w.trace[i].PositionRole = "file_content"
+		case m.container == httpJSON && w.budget.jsonRPC && m.depth == 2 && !m.broken && !m.conflict:
+			// Only params can have children in a verified envelope.
+			w.trace[i].PositionRole = "rpc_field"
+		}
 	}
 }
 

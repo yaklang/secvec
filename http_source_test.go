@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 func sourceCheck(t *testing.T, cfg HTTPMultiConfig, w *HTTPRegionWorkspace, raw []byte, m *HTTPSourceMap) (HTTPDetection, []HTTPFieldTrace) {
@@ -38,6 +40,99 @@ func sourceCheck(t *testing.T, cfg HTTPMultiConfig, w *HTTPRegionWorkspace, raw 
 		}
 	}
 	return got, mapped
+}
+
+func TestHTTPPositionRoles(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	var m HTTPSourceMap
+	const head = "POST /v1 HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"
+	for _, q := range []struct {
+		body string
+		want int
+	}{
+		{`{"params":{"color":"navy","n":123,"nested":{"text":"note"}},"method":"save","id":3,"jsonrpc":"2.0"}`, 2},
+		{`{"jsonrpc":"2.0","method":"add","params":[15,"book",{"title":"red"}]}`, 2},
+		{`{"method":"save","params":{"color":"navy"}}`, 0},
+		{`{"jsonrpc":"1.0","method":"add","params":[1]}`, 0},
+		{`{"jsonrpc":"2.0","method":"add","params":["abc"],"id":true}`, 0},
+		{`{"jsonrpc":"2.0","method":"add","params":["abc"],"extension":{"k":9}}`, 0},
+		{`{"jsonrpc":"2.0","method":"add","params":[1],"params":[2]}`, 0},
+		{`{"jsonrpc":"2.0","method":"add","params":[1],"method":"diff"}`, 0},
+		{`{"jsonrpc":"2.0","method":"add","params":[1]`, 0},
+		{`{"jsonrpc":"2.0","method":"add","params":[1]}{}`, 0},
+		{`[{"jsonrpc":"2.0","method":"add","params":[1]}]`, 0},
+		{`{"jsonrpc":"2.0","method":"add","params":["note"]}`, 1},
+	} {
+		raw := []byte(head + q.body)
+		_, fields := sourceCheck(t, cfg, w, raw, &m)
+		n := 0
+		for i, x := range fields {
+			if x.PositionRole == "" {
+				continue
+			}
+			pos := m.Fields[i].Wire
+			if x.PositionRole != "rpc_field" || x.Container != "json" || x.Component != "value" || pos.Start < len(head) || pos.End <= pos.Start {
+				t.Fatalf("bad logical role: %+v", x)
+			}
+			n++
+		}
+		if n != q.want {
+			t.Fatalf("%q got %d, want %d", q.body, n, q.want)
+		}
+	}
+	const file = "POST /upload HTTP/1.1\r\nContent-Type: multipart/form-data; boundary=t\r\n\r\n" +
+		"--t\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"index.txt\"\r\n\r\nfile sample\r\n" +
+		"--t\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nordinary\r\n--t--\r\n"
+	_, fields := sourceCheck(t, cfg, w, []byte(file), &m)
+	want := map[string]string{"index.txt": "filename", "file sample": "file_content", "ordinary": ""}
+	for i, x := range fields {
+		if x.Container != "multipart" {
+			continue
+		}
+		p := m.Fields[i].Wire
+		value := file[p.Start:p.End]
+		if role, ok := want[value]; !ok || x.PositionRole != role {
+			t.Fatalf("mixed fields %+v", x)
+		}
+		delete(want, value)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing parts: %v", want)
+	}
+}
+
+func TestHTTPNamedXMLContent(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	var m HTTPSourceMap
+	const head = "POST /v HTTP/1.1\r\nContent-Type: application/note+xml\r\n\r\n"
+	const body = "<note><a>blue &amp; red</a><b><![CDATA[example]]></b><c>mixed<y/>text</c></note>"
+	raw := head + body
+	var got ragel.XMLContentSet
+	id := -1
+	o := HTTPStructureOptions{Mode: HTTPStructureContainer, Track: ragel.SyntaxOptions{XMLContent: true, SQLRelations: true}, Visit: func(i int, p StructureProjection) {
+		if p.XMLContent.Count > 0 {
+			id, got = i, p.XMLContent
+		}
+	}}
+	if err := w.SetStructureOptions(o); err != nil {
+		t.Fatal(err)
+	}
+	_, fields := sourceCheck(t, cfg, w, []byte(raw), &m)
+	if got.Count != 2 || id < 0 || fields[id].Container != "opaque" {
+		t.Fatal("missed body", id, got)
+	}
+	for i, want := range []string{"blue &amp; red", "example"} {
+		a := got.Spans[i]
+		wire, ok := m.WireRangesInto(id, HTTPFieldSpan{int(a.From), int(a.To)}, nil)
+		if !ok || len(wire) != 1 || raw[wire[0].Start:wire[0].End] != want || i == 1 && a.Kind != ragel.InnerCDATA {
+			t.Errorf("bad projection %d %+v", i, a)
+		}
+	}
+	id = -1
+	sourceCheck(t, cfg, w, []byte(strings.Replace(raw, "application/note+xml", "text/plain", 1)), &m)
+	if id != -1 {
+		t.Fatal("inferred a field role from markup in plain text")
+	}
 }
 
 func TestHTTPSourceCoordinates(t *testing.T) {
@@ -103,6 +198,50 @@ func TestHTTPSourceCoordinates(t *testing.T) {
 	sourceCheck(t, cfg, w, []byte("GET / HTTP/1.1\r\n\r\n"), &m)
 	if m.EntityBytes != 0 || len(m.Fields) != 0 || m.Transcoded || m.Inflated || m.Dechunked || len(m.Chunks) != 0 {
 		t.Fatal("stale state", m)
+	}
+}
+
+func TestHTTPSourceFormEdges(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	var m HTTPSourceMap
+	const headers = "POST / HTTP/1.1\r\nContent-Type: Application/X-Www-Form-Urlencoded ; charset=UTF-8\r\n"
+	for _, body := range []string{"v=blue ", "v=blue\r\n", "v=a+b\t", "v= \n", "v=\t", "v=%20  "} {
+		plain := fmt.Sprintf("%sContent-Length: %d\r\n\r\n", headers, len(body))
+		split := fmt.Sprintf("%sTransfer-Encoding: chunked\r\n\r\n%x\r\n%s\r\n1\r\n%s\r\n0\r\n\r\n", headers, len(body)-1, body[:len(body)-1], body[len(body)-1:])
+		gzip := append([]byte(headers+"Content-Encoding: gzip\r\n\r\n"), gzipBytesHelper(t, []byte(body))...)
+		for i, raw := range [][]byte{[]byte(plain + body), []byte(split), gzip} {
+			r, f := sourceCheck(t, cfg, w, raw, &m)
+			if r.Incomplete || len(f) != 1 || f[0].Container != "form" || f[0].Bytes != len(body)-2 ||
+				r.Regions.Stats.PayloadBytes != len(body)-2 || m.Fields[0].Entity != (HTTPFieldSpan{2, len(body)}) {
+				t.Fatalf("encoding %d, body %q: fields=%+v offsets=%+v stats=%+v", i, body, f, m.Fields, r.Regions.Stats)
+			}
+			spans, ok := m.WireRangesInto(0, HTTPFieldSpan{0, len(body) - 2}, nil)
+			if ok != (i != 2) {
+				t.Fatalf("inverse %d: %+v", i, spans)
+			}
+			if ok {
+				var joined []byte
+				for _, p := range spans {
+					joined = append(joined, raw[p.Start:p.End]...)
+				}
+				if string(joined) != body[2:] {
+					t.Fatalf("inverse %q", joined)
+				}
+			}
+		}
+	}
+	r, f := sourceCheck(t, cfg, w, []byte(headers+"\r\n q=blue&v=red \n"), &m)
+	if r.Incomplete || len(f) != 2 || f[0].Name != " q" || f[1].Bytes != 5 {
+		t.Fatal("key or final value trimmed", f)
+	}
+	r, f = sourceCheck(t, cfg, w, []byte(headers+"\r\n  {\"a\":\"blue\"}\t"), &m)
+	if len(f) != 1 || f[0].Container != "json" || f[0].Bytes != 4 {
+		t.Fatal("lost conflicting structured content", f, r.Regions.Stats)
+	}
+	cfg.Limits.MaxBytes = 4
+	r, _ = sourceCheck(t, cfg, w, []byte(headers+"\r\nv=blue\n"), &m)
+	if !r.Incomplete || r.Regions.CoverageIssues()&HTTPPayloadLimit == 0 {
+		t.Fatal("ignored final byte", r.Regions.Stats)
 	}
 }
 
