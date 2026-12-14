@@ -107,6 +107,9 @@ type StructureProjection struct {
 	// Sequence is independent of the v1 coordinates. It is zero
 	// unless the caller enables SyntaxOptions.Sequence.
 	Sequence SequenceVector
+	// Footprint keeps the field and normalized observations separate,
+	// even when the primary grammar is shared. Opt in with Footprint.
+	Footprint FootprintVector
 	// Inner is a separate observer. Its limits never change the
 	// original projection or its coverage accounting.
 	Inner InnerProjection
@@ -247,6 +250,9 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 		}
 	}
 	v := &out.Vector
+	if sc.TrackFootprint(ragel.TrackRaw) != nil {
+		out.Footprint.project(sc)
+	}
 	if rawSequence := sc.TrackSequence(ragel.TrackRaw); rawSequence != nil {
 		out.projectSequence(sc, &tracks, rawSequence)
 	}

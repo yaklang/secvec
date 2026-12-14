@@ -8,6 +8,10 @@
 // With -sequence, the magic ends in 0003 (without inner) or 0004
 // (with inner). A payloadSequence or httpSequence follows each row,
 // after the optional inner suffix.
+// For payloads -footprint adds four to the schema version and appends
+// a payloadFootprint after any other suffixes.
+// HTTP -set-size selects SVSK0001 with a header and ranked field
+// observations. See set.go for the exact layout and missing-view flags.
 // Keep the output private. Metadata, including the SHA and outcome flags,
 // is for joins and quality checks only. Labels stay in the caller's manifest.
 package main
@@ -75,26 +79,35 @@ type payloadSequence struct {
 	Winner, Peak secvec.SequenceVector
 }
 
+type payloadFootprint struct {
+	Winner, Peak secvec.FootprintVector
+}
+
 type httpSequence struct {
 	First, Peak, Local secvec.SequenceVector
 }
 
 type exporter struct {
-	m         *secvec.Model
-	d         *secvec.HTTPDetector
-	w         secvec.HTTPRegionWorkspace
-	cfg       secvec.HTTPMultiConfig
-	segments  []paired
-	track     ragel.SyntaxOptions
-	inner     []secvec.InnerVector
-	sequences []secvec.SequenceVector
-	peak      secvec.SequenceVector
+	set        setOptions
+	trace      []secvec.HTTPFieldTrace
+	m          *secvec.Model
+	d          *secvec.HTTPDetector
+	w          secvec.HTTPRegionWorkspace
+	cfg        secvec.HTTPMultiConfig
+	segments   []paired
+	track      ragel.SyntaxOptions
+	inner      []secvec.InnerVector
+	sequences  []secvec.SequenceVector
+	footprints []secvec.FootprintVector
+	peak       secvec.SequenceVector
 }
 
 func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 	var row payloadRow
 	var extra payloadInner
 	var seq payloadSequence
+	var spatial payloadFootprint
+	e.footprints = e.footprints[:0]
 	e.segments = e.segments[:0]
 	e.inner = e.inner[:0]
 	e.sequences = e.sequences[:0]
@@ -104,6 +117,12 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 			limited++
 		}
 		e.segments = append(e.segments, paired{p.Lexical, p.Structure.Vector})
+		if e.track.Footprint {
+			e.footprints = append(e.footprints, p.Structure.Footprint)
+			for i, x := range p.Structure.Footprint {
+				spatial.Peak[i] = max(spatial.Peak[i], x)
+			}
+		}
 		for i, x := range p.Structure.Vector {
 			row.Peak[i] = max(row.Peak[i], x)
 		}
@@ -137,6 +156,9 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 		row.Meta.Index = uint32(r.Evidence.Index)
 		row.Meta.Retained = 1
 		row.Winner = e.segments[r.Evidence.Index]
+		if e.track.Footprint {
+			spatial.Winner = e.footprints[r.Evidence.Index]
+		}
 		if len(e.sequences) != 0 {
 			seq.Winner = e.sequences[r.Evidence.Index]
 		}
@@ -153,13 +175,24 @@ func (e *exporter) payload(f offline.Frame, out io.Writer) error {
 		}
 	}
 	if e.track.Sequence {
-		return binary.Write(out, binary.LittleEndian, &seq)
+		if err := binary.Write(out, binary.LittleEndian, &seq); err != nil {
+			return err
+		}
+	}
+	if e.track.Footprint {
+		return binary.Write(out, binary.LittleEndian, &spatial)
 	}
 	return nil
 }
 func (e *exporter) http(f offline.Frame, out io.Writer) error {
 	e.peak = secvec.SequenceVector{}
-	r, err := e.d.DetectInto(f.Raw, e.cfg, nil, &e.w)
+	var r secvec.HTTPDetection
+	var err error
+	if e.set.size > 0 {
+		r, e.trace, err = e.d.DetectTraceInto(f.Raw, e.cfg, nil, &e.w, e.trace)
+	} else {
+		r, err = e.d.DetectInto(f.Raw, e.cfg, nil, &e.w)
+	}
 	if err != nil {
 		return err
 	}
@@ -229,17 +262,33 @@ func (e *exporter) http(f offline.Frame, out io.Writer) error {
 				seq.Local[i] /= sum
 			}
 		}
-		return binary.Write(out, binary.LittleEndian, &seq)
+		if err := binary.Write(out, binary.LittleEndian, &seq); err != nil {
+			return err
+		}
+	}
+	if e.set.size > 0 {
+		return e.writeSet(out, r.Regions)
 	}
 	return nil
 }
 func export(mode, structure string, inner ragel.SyntaxLanguage, sequence bool, src io.Reader, dst io.Writer) error {
-	var e exporter
+	return exportSet(mode, structure, inner, sequence, setOptions{}, src, dst)
+}
+
+func exportSet(mode, structure string, inner ragel.SyntaxLanguage, sequence bool, set setOptions, src io.Reader, dst io.Writer) error {
+	if set.size < 0 || set.fixed && set.size == 0 || set.size != 0 && mode != "http" {
+		return errors.New("set-size is HTTP only and fixed-k requires a positive set-size")
+	}
+	e := exporter{set: set}
+	if set.footprint && mode == "http" && set.size == 0 {
+		return errors.New("HTTP footprints require a positive set-size")
+	}
 	e.track = ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, InnerLanguages: inner, Sequence: sequence}
+	e.track.Footprint = set.footprint
 	defer e.w.Close()
 	var err error
 	encode := e.payload
-	magic := "SVSP0001"
+	magic := "SVSP"
 	switch mode {
 	case "payload":
 		if structure != "all" {
@@ -247,13 +296,18 @@ func export(mode, structure string, inner ragel.SyntaxLanguage, sequence bool, s
 		}
 		e.m, err = secvec.DefaultPayloadModel()
 	case "http":
-		magic, encode = "SVSH0001", e.http
+		magic, encode = "SVSH", e.http
 		observe, errMode := secvec.ParseHTTPStructureMode(structure)
 		if errMode != nil || observe == secvec.HTTPStructureOff {
 			return errors.New("choose all, container, adaptive or selected")
 		}
 		if e.cfg, err = secvec.DefaultHTTPScreenConfig(); err != nil {
 			return err
+		}
+		if set.size > 0 {
+			if err = e.prepareSet(); err != nil {
+				return err
+			}
 		}
 		if e.d, err = secvec.DefaultHTTPDetector(); err != nil {
 			return err
@@ -275,17 +329,22 @@ func export(mode, structure string, inner ragel.SyntaxLanguage, sequence bool, s
 	}
 	input := bufio.NewReaderSize(src, 128<<10)
 	output := bufio.NewWriterSize(dst, 128<<10)
-	if inner != 0 {
-		magic = magic[:4] + "0002"
-	}
-	if sequence {
-		if inner == 0 {
-			magic = magic[:4] + "0003"
-		} else {
-			magic = magic[:4] + "0004"
+	if set.size > 0 {
+		err = e.writeHeader(output)
+	} else {
+		version := 1
+		if inner != 0 {
+			version++
 		}
+		if sequence {
+			version += 2
+		}
+		if set.footprint {
+			version += 4
+		}
+		_, err = fmt.Fprintf(output, "%s%04d", magic, version)
 	}
-	if _, err = output.WriteString(magic); err != nil {
+	if err != nil {
 		return err
 	}
 	var reuse []byte
@@ -308,13 +367,17 @@ func main() {
 	structure := flag.String("structure", "all", "structure collection: all, container, adaptive or selected (HTTP only)")
 	var inner ragel.SyntaxLanguage
 	sequence := flag.Bool("sequence", false, "append token and grammar transition vectors")
+	var set setOptions
+	flag.BoolVar(&set.footprint, "footprint", false, "append per-track spatial coverage (HTTP requires -set-size)")
+	flag.IntVar(&set.size, "set-size", 0, "HTTP export width in ranked fields, with zero padding (0 for the legacy format)")
+	flag.BoolVar(&set.fixed, "fixed-k", false, "also set the detector's selection budget to the export width (otherwise preserve adaptive selection)")
 	offline.BindInnerLanguages(flag.CommandLine, &inner)
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := export(*mode, *structure, inner, *sequence, os.Stdin, os.Stdout); err != nil {
+	if err := exportSet(*mode, *structure, inner, *sequence, set, os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
