@@ -62,12 +62,16 @@ func (v *FieldVector) project(sc *ragel.Scratch, p *ragel.FieldProfile, raw *rag
 	v.projectProfile(p, t, q)
 }
 
+func grammarCovered(p *ragel.FieldProfile, t *ragel.SyntaxSummary) bool {
+	return !t.Status.Incomplete() && uint64(t.Processed) == t.Bytes && t.Bytes == uint64(p.Bytes)
+}
+
 func (v *FieldVector) projectProfile(p *ragel.FieldProfile, t *ragel.SyntaxSummary, q *ragel.SyntaxSequence) {
 	if t == nil {
 		return
 	}
 	v[44], v[45] = 1, contentBit(p.Complete)
-	v[46] = contentBit(!t.Status.Incomplete() && uint64(t.Processed) == t.Bytes && t.Bytes == uint64(p.Bytes))
+	v[46] = contentBit(grammarCovered(p, t))
 	if q != nil {
 		v[47] = 1
 		sequenceBlock(v[48:80], t, q)

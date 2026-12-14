@@ -31,27 +31,17 @@ type PayloadSemanticRanking struct {
 	Expression      float64             `json:"expression"`
 }
 
-type semanticViews struct {
-	wire  PVec2x
-	view  PayloadInterpretations
-	grams [len(PayloadInterpretations{})]ragel.FieldGrams
-}
-
-func (m *PayloadSemanticRankModel) observe(data *semanticViews, q *PayloadSemanticRanking) {
-	q.Candidates, q.Terminal = data.view.Alternatives()
-	for i := range data.view {
-		if (i == 0 || q.Candidates&(1<<i) != 0) && !data.view[i].Complete() {
-			q.Limited |= 1 << i
-		}
-	}
+func (m *PayloadSemanticRankModel) observe(views *payloadReadings, q *PayloadSemanticRanking) {
+	q.Candidates, q.Terminal, q.Limited = views.selectViews()
 	if q.Limited != 0 {
 		return
 	}
 	if q.Candidates == 0 {
-		x := &data.view[0].Vector
-		s, _ := m.semantics(x)
+		var x semanticInput
+		x.project(&views[0])
+		s, _ := m.semantics(&x)
 		q.Support, q.Confirmation = s-m.rawSupport, s-m.rawConfirmation
-		q.Expression = m.expressionMargin(x)
+		q.Expression = m.expressionMargin(&x)
 		q.Available = true
 		return
 	}
@@ -63,9 +53,11 @@ func (m *PayloadSemanticRankModel) observe(data *semanticViews, q *PayloadSemant
 		if q.Terminal&(1<<mode) == 0 {
 			continue
 		}
-		x := &data.view[mode].Vector
-		structure, first := m.semantics(x)
-		lo := m.support(x, &data.grams[mode], first) - m.viewSupport
+		v := &views[mode]
+		var x semanticInput
+		x.project(v)
+		structure, first := m.semantics(&x)
+		lo := m.support(&x, v.Grams, first) - m.viewSupport
 		hi := structure - m.viewConfirmation
 		if !q.Available || lo > q.Support {
 			q.Strongest, q.Support = mode, lo
@@ -74,8 +66,8 @@ func (m *PayloadSemanticRankModel) observe(data *semanticViews, q *PayloadSemant
 			q.Weakest, q.Confirmation = mode, hi
 		}
 		// Preserve compact expressions that lack independent text context.
-		q.AllStructured = q.AllStructured && data.view[mode].Track.Languages&ragel.SyntaxAll != 0 &&
-			x[4] > 0 && x[6] > 0 // letters and whitespace
+		q.AllStructured = q.AllStructured && v.Summary.Languages&ragel.SyntaxAll != 0 &&
+			x.values[4] > 0 && x.values[6] > 0 // letters and whitespace
 		q.Available = true
 	}
 }
@@ -170,6 +162,10 @@ func (q *PayloadSemanticRanking) combine(out *DetectionResult, r *PayloadDetecti
 // policy always retains the native decision. A partial or multi-segment
 // interpretation cannot move the native decision across the midpoint.
 func (m *Model) DetectPayloadSemanticResult(raw []byte, ranker *PayloadSemanticRankModel) (DetectionResult, PayloadSemanticRanking, error) {
+	return m.payloadSemanticResult(raw, ranker, nil)
+}
+
+func (m *Model) payloadSemanticResult(raw []byte, ranker *PayloadSemanticRankModel, ws *embedWorkspace) (DetectionResult, PayloadSemanticRanking, error) {
 	var out DetectionResult
 	var q PayloadSemanticRanking
 	out.Coverage.InputBytes = len(raw)
@@ -178,22 +174,19 @@ func (m *Model) DetectPayloadSemanticResult(raw []byte, ranker *PayloadSemanticR
 		out.summarize()
 		return out, q, errors.New("secvec: semantic ranking requires a 128d payload model and a semantic ranker")
 	}
-	var data semanticViews
-	r, err := m.DetectPayloadWithGrams(raw, func(o PayloadInterpretation, g ragel.FieldGrams) {
-		if o.Length == len(raw) {
-			if o.Encoding == ragel.FieldIdentity {
-				data.wire = o.Lexical
-			}
-			data.view[o.Encoding], data.grams[o.Encoding] = o.Interpretation, g
-		}
-	})
+	data := wholePayloadRank{semantic: ranker}
+	o := rankInterpretationOptions(ranker.grid)
+	o.FieldGrams = true
+	r, err := m.detectPayloadUsing(raw, ContentOff, nil, nil, &payloadStructureObserver{options: o, whole: &data}, ws)
+	if data.missingGrams && err == nil {
+		err = errors.New("secvec: missing field gram observation")
+	}
 	out.setPayload(r, err)
 	if out.Coverage.Complete {
 		if r.Segments == 1 {
-			ranker.observe(&data, &q)
-			v := &data.view[0]
-			t := &v.Track
-			out.Syntax = &DetectionSyntax{Track: StructureRaw, Languages: t.Languages, Alternatives: t.Alternatives, Status: t.Status, Bytes: t.Bytes, Processed: t.Processed, Limited: !v.Complete()}
+			q = data.semanticRank
+			syntax := data.syntax
+			out.Syntax = &syntax
 		}
 		q.combine(&out, &r, data.wire)
 		out.RiskScore = ranker.order(out.RiskScore, &q)

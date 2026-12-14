@@ -21,7 +21,7 @@ const payloadRoleWidth = payloadRankWidth + 32 + 32
 // Train on the winning segment of each document with the same base
 // classifier used for inference. Changing that classifier can change
 // segment selection, even when the vector dimensions are the same.
-type PayloadRankModel struct{ forests []*httpForest }
+type PayloadRankModel struct{ forests []*rankForest }
 
 // DecodePayloadRankModel loads a separately trained SVPRNK01 forest or
 // an SVPRNK02 ensemble. The latter contains a little-endian uint32 count
@@ -36,12 +36,13 @@ func DecodePayloadRankModel(data []byte) (*PayloadRankModel, error) {
 		if n == 0 {
 			return nil, invalid
 		}
-		m := &PayloadRankModel{forests: make([]*httpForest, n)}
+		m := &PayloadRankModel{forests: make([]*rankForest, n)}
 		for i := range m.forests {
-			m.forests[i] = b.next("SVPROL01", payloadRoleWidth)
-			if m.forests[i] == nil {
+			f := b.next("SVPROL01", payloadRoleWidth)
+			if f == nil {
 				return nil, invalid
 			}
+			m.forests[i] = compileRankForest(f)
 		}
 		if len(b) != 0 {
 			return nil, invalid
@@ -52,7 +53,7 @@ func DecodePayloadRankModel(data []byte) (*PayloadRankModel, error) {
 	if err != nil {
 		return nil, invalid
 	}
-	return &PayloadRankModel{forests: []*httpForest{f}}, nil
+	return &PayloadRankModel{forests: []*rankForest{compileRankForest(f)}}, nil
 }
 
 // PayloadRank reports auxiliary evidence for the segment selected by
@@ -174,8 +175,10 @@ func (p *payloadRankCandidates) score(winner int, model *PayloadRankModel) (Payl
 	}
 	var margins [maxRankReplicas]float64
 	var bands [maxRankReplicas]uint8
+	var k rankKeys
+	k.encode(q.x[:])
 	for i, f := range model.forests {
-		margins[i] = f.margin(q.x[:f.width])
+		margins[i] = f.score(q.x[:f.width], &k)
 		for _, limit := range [...]float64{f.weak, f.decision, f.high} {
 			if margins[i] >= limit {
 				bands[i]++

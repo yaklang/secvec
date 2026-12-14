@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -21,15 +22,17 @@ const (
 // by default. The fixed layout uses secvec.interpretation.v1 and
 // ragel.field-grams.v1. The original payload classifier stays independent.
 type PayloadSemanticRankModel struct {
+	digest                        [sha256.Size]byte
 	rawSupport, rawConfirmation   float64
 	viewSupport, viewConfirmation float64
 	expression                    float64
 	affine                        [semanticReplicas + 2][2]float64
-	structure, rules              [semanticReplicas]*httpForest
+	structure, rules              [semanticReplicas]*rankForest
 	columns                       [semanticSelect]uint16
-	joint                         *httpForest
+	joint                         *rankForest
 	bias                          float64
 	weights                       [semanticBits]float64
+	grid                          bool
 }
 
 // DecodePayloadSemanticRankModel checks the SVSEMR01 envelope and each
@@ -64,14 +67,22 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 			return nil, invalid
 		}
 	}
+	next := func(magic string, width int) *rankForest {
+		f := b.next(magic, width)
+		if f == nil {
+			return nil
+		}
+		m.grid = m.grid || usesGrid(f, 0)
+		return compileRankForest(f)
+	}
 	for i := range m.structure {
-		m.structure[i] = b.next("SVSEST01", semanticWidth)
+		m.structure[i] = next("SVSEST01", semanticWidth)
 		if m.structure[i] == nil {
 			return nil, invalid
 		}
 	}
 	for i := range m.rules {
-		m.rules[i] = b.next("SVSEXP01", semanticWidth)
+		m.rules[i] = next("SVSEXP01", semanticWidth)
 		if m.rules[i] == nil {
 			return nil, invalid
 		}
@@ -87,7 +98,7 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 		m.columns[i] = k
 		b = b[2:]
 	}
-	m.joint = b.next("SVSEMIX1", semanticWidth+semanticSelect)
+	m.joint = next("SVSEMIX1", semanticWidth+semanticSelect)
 	if m.joint == nil || !read(&m.bias) || len(b) != 8*len(m.weights) {
 		return nil, invalid
 	}
@@ -96,6 +107,7 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 			return nil, invalid
 		}
 	}
+	m.digest = sha256.Sum256(data)
 	return m, nil
 }
 
@@ -121,9 +133,21 @@ func (m *PayloadSemanticRankModel) lexical(g *ragel.FieldGrams) float64 {
 	return m.bias + 5*sum/math.Sqrt(float64(count))
 }
 
-func (m *PayloadSemanticRankModel) semantics(x *InterpretationVector) (mean, first float64) {
+// Project directly into the common prefix of the two input schemas. All
+// heads share its keys. Only decoded views need the lexical extension.
+type semanticInput struct {
+	values [semanticWidth + semanticSelect]float32
+	keys   rankKeys
+}
+
+func (d *semanticInput) project(view *ragel.FieldView) {
+	(*InterpretationVector)(d.values[:semanticWidth]).project(view)
+	d.keys.encode(d.values[:semanticWidth])
+}
+
+func (m *PayloadSemanticRankModel) semantics(x *semanticInput) (mean, first float64) {
 	for i, f := range m.structure {
-		s := m.standardize(i, f.margin(x[:]))
+		s := m.standardize(i, f.score(x.values[:semanticWidth], &x.keys))
 		if i == 0 {
 			first = s
 		}
@@ -132,21 +156,21 @@ func (m *PayloadSemanticRankModel) semantics(x *InterpretationVector) (mean, fir
 	return mean / semanticReplicas, first
 }
 
-func (m *PayloadSemanticRankModel) support(x *InterpretationVector, g *ragel.FieldGrams, first float64) float64 {
-	var mixed [semanticWidth + semanticSelect]float32
-	copy(mixed[:], x[:])
+func (m *PayloadSemanticRankModel) support(x *semanticInput, g *ragel.FieldGrams, first float64) float64 {
 	for j, bit := range m.columns {
-		mixed[semanticWidth+j] = float32(g[bit>>6] >> (bit & 63) & 1)
+		value := float32(g[bit>>6] >> (bit & 63) & 1)
+		x.values[semanticWidth+j] = value
+		x.keys[semanticWidth+j] = rankKey(value)
 	}
-	tree := m.standardize(semanticReplicas, m.joint.margin(mixed[:]))
+	tree := m.standardize(semanticReplicas, m.joint.score(x.values[:], &x.keys))
 	linear := m.standardize(semanticReplicas+1, m.lexical(g))
 	return (tree + first + linear) / 3
 }
 
-func (m *PayloadSemanticRankModel) expressionMargin(x *InterpretationVector) float64 {
+func (m *PayloadSemanticRankModel) expressionMargin(x *semanticInput) float64 {
 	var sum float64
 	for _, f := range m.rules {
-		sum += f.margin(x[:])
+		sum += f.score(x.values[:semanticWidth], &x.keys)
 	}
 	return sum/semanticReplicas - m.expression
 }

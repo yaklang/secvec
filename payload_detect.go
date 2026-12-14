@@ -77,6 +77,9 @@ type payloadStructureObserver struct {
 	visit           func(PayloadStructure)
 	rank            *payloadRankCandidates
 	interpretations func(PayloadInterpretation, *ragel.FieldGrams)
+	// whole borrows the workspace before the native classifier can reuse it.
+	// It is meaningful only when one scan covers the complete document.
+	whole *wholePayloadRank
 }
 
 // DetectPayloadWithStructure adds bounded projections to the same segment
@@ -90,6 +93,10 @@ func (m *Model) DetectPayloadWithStructure(raw []byte, options ragel.SyntaxOptio
 }
 
 func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver) (PayloadDetection, error) {
+	return m.detectPayloadUsing(raw, mode, visit, views, structure, nil)
+}
+
+func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace) (PayloadDetection, error) {
 	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
 		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
 		len(m.FeatureWeights) != m.effectiveDim() {
@@ -102,20 +109,34 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 		}
 		return PayloadDetection{Incomplete: true, Review: true}, nil
 	}
-	s := newPayloadStream(raw)
+	s := payloadStreamUsing(raw, ws)
+	// next also divides oversized, otherwise unsplittable spans. Whole-value
+	// rankers cannot use per-segment readings in either case. Leave the
+	// document scan, witnesses and per-segment export observers untouched.
+	if structure != nil && structure.whole != nil && (len(s.spans) != 1 || len(raw) > summaryDecodeBytes) {
+		structure = nil
+	}
 	if mode == ContentDetailed {
 		s.contentMinBytes = 1
 	}
 	defer s.close()
 	if structure != nil {
-		if err := s.ws.sc.SetSyntax(structure.options); err != nil {
+		var err error
+		if structure.whole != nil {
+			err = s.ws.sc.SetRawSyntax(structure.options)
+		} else {
+			err = s.ws.sc.SetSyntax(structure.options)
+		}
+		if err != nil {
 			return PayloadDetection{Incomplete: true, Review: true}, err
 		}
 		defer s.ws.sc.SetSyntax(ragel.SyntaxOptions{})
 	}
 	var doc payloadDocument
 	for s.next() {
-		if structure != nil && structure.interpretations != nil {
+		if structure != nil && structure.whole != nil {
+			structure.whole.observe(s.ws.sc, &s.vector)
+		} else if structure != nil && structure.interpretations != nil {
 			visitInterpretations(s.ws.sc, structure.options.Field, false, func(v Interpretation, grams *ragel.FieldGrams) {
 				structure.interpretations(PayloadInterpretation{
 					Offset: s.offset - len(s.bytes), Length: len(s.bytes),
@@ -182,6 +203,7 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 type payloadStream struct {
 	engine          *payloadRulesEngine
 	ws              *embedWorkspace
+	pooled          bool
 	raw, bytes      []byte
 	spans           []SegmentSpan
 	info            segSplitInfo
@@ -195,8 +217,15 @@ type payloadStream struct {
 }
 
 func newPayloadStream(raw []byte) payloadStream {
+	return payloadStreamUsing(raw, nil)
+}
+
+func payloadStreamUsing(raw []byte, ws *embedWorkspace) payloadStream {
 	e := getRulesEngine()
-	ws := e.acquireWorkspace()
+	pooled := ws == nil
+	if pooled {
+		ws = e.acquireWorkspace()
+	}
 	dst := ws.spans[:0]
 	if cap(ws.longSpans) > 0 {
 		dst = ws.longSpans
@@ -208,10 +237,14 @@ func newPayloadStream(raw []byte) payloadStream {
 		ws.longSpans = spans[:0]
 	}
 	ws.docOuterJSON = info.docOuterJSON
-	return payloadStream{engine: e, ws: ws, raw: raw, spans: spans, info: info}
+	return payloadStream{engine: e, ws: ws, pooled: pooled, raw: raw, spans: spans, info: info}
 }
 
-func (s *payloadStream) close() { s.engine.releaseWorkspace(s.ws) }
+func (s *payloadStream) close() {
+	if s.pooled {
+		s.engine.releaseWorkspace(s.ws)
+	}
+}
 
 func (s *payloadStream) next() bool {
 	if len(s.spans) == 0 {

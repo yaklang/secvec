@@ -235,18 +235,46 @@ func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
 	projectTracks(sc, out, false)
 }
 
-// An additional cookie hypothesis is visible to FieldView. It must
-// not displace the legacy winning track or change the 128 coordinates.
-func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool) {
-	*out = StructureProjection{FieldErrorAt: -1}
+// Select the same principal track for compact inference diagnostics
+// and detached exports. The returned summaries are borrowed.
+func structureSummaries(sc *ragel.Scratch, extraField bool) (tracks [structureTracks]*ragel.SyntaxSummary, field *ragel.FieldSyntax, primary StructureTrack) {
 	raw := sc.TrackSyntax(ragel.TrackRaw)
 	if raw == nil {
 		return
 	}
-	field := sc.FieldSyntax()
-	tracks := [structureTracks]*ragel.SyntaxSummary{StructureRaw: raw, StructureNormalized: sc.TrackSyntax(ragel.TrackDecoded), StructureBase64: sc.TrackSyntax(ragel.TrackBase64)}
+	tracks[StructureRaw] = raw
+	tracks[StructureNormalized] = sc.TrackSyntax(ragel.TrackDecoded)
+	tracks[StructureBase64] = sc.TrackSyntax(ragel.TrackBase64)
+	field = sc.FieldSyntax()
 	if field != nil {
 		tracks[StructureField] = field.Summary
+	}
+	best := syntaxQuality(raw)
+	for i := StructureField; i < structureTracks; i++ {
+		t := tracks[i]
+		if t == nil || i == StructureField && (extraField || field.ErrorAt >= 0) {
+			continue
+		}
+		// A useful explicit transformation wins a tie. A supplemental
+		// cookie interpretation must never displace a native winner.
+		if q := syntaxQuality(t); q > best || i == StructureField && t != raw && q == best && q > 0 {
+			primary, best = i, q
+		}
+	}
+	return
+}
+
+// An additional cookie hypothesis is visible to FieldView. It must
+// not displace the legacy winning track or change the 128 coordinates.
+func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool) {
+	*out = StructureProjection{FieldErrorAt: -1}
+	tracks, field, primary := structureSummaries(sc, extraField)
+	raw := tracks[StructureRaw]
+	if raw == nil {
+		return
+	}
+	out.Primary = primary
+	if field != nil {
 		out.FieldEncoding, out.FieldErrorAt, out.FieldChanges, out.Mapped, out.MapLimited = field.Encoding, field.ErrorAt, field.Changes, field.Mapped, field.MapLimited
 	}
 	out.LeafCount, out.LeafBody = raw.Markup.LeafCount, raw.Markup.LeafBody
@@ -257,7 +285,6 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 		offset, repeated := sc.Base64Boundary()
 		out.Base64Boundary, out.Base64Repeated = uint16(offset), repeated
 	}
-	best := syntaxQuality(raw)
 	for i, t := range tracks {
 		if t == nil {
 			continue
@@ -268,16 +295,6 @@ func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool)
 			a := &dst.Evidence[j]
 			a.Event = event
 			a.RawFrom, a.RawTo = syntaxSource(sc, field, StructureTrack(i), event.From, event.To)
-		}
-		// Prefer a complete explicit transformation to a heuristic one.
-		// Fall back to raw on invalid field syntax or an uninformative tie.
-		q := syntaxQuality(t)
-		if i == int(StructureField) && (extraField || field.ErrorAt >= 0) {
-			continue
-		}
-		if q > best || i == int(StructureField) && t != raw && q == best && q > 0 {
-			out.Primary = StructureTrack(i)
-			best = q
 		}
 	}
 	v := &out.Vector

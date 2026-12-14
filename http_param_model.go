@@ -30,6 +30,16 @@ type httpParamNode struct {
 
 const httpParamLeaf = math.MaxUint16
 
+// For float32 inputs the greatest float32 <= threshold preserves even
+// non-representable float64 cuts and their inclusive equality convention.
+func httpSplitFloor(threshold float64) float32 {
+	x := float32(threshold)
+	if float64(x) > threshold {
+		return math.Nextafter32(x, float32(math.Inf(-1)))
+	}
+	return x
+}
+
 //go:embed assets/http_param.svhp
 var embeddedHTTPParam []byte
 

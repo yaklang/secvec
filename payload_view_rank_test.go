@@ -164,14 +164,16 @@ func TestPayloadViewDisagreement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var views PayloadInterpretations
+	var views payloadReadings
 	var wire PVec2x
-	_, err = m.DetectPayloadWithInterpretations([]byte("++++%20"), PayloadInterpretationOptions(), func(p PayloadInterpretation) {
-		wire = p.Lexical
-		views[p.Encoding] = p.Interpretation
-	})
+	s, err := ragel.NewSyntaxState(PayloadInterpretationOptions(), nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	s.Push([]byte("++++%20"))
+	s.Finish()
+	for i := range views {
+		views[i], _ = s.FieldView(ragel.FieldEncoding(i))
 	}
 	var q PayloadViewRanking
 	f.observe(&wire, &views, &q)
@@ -179,7 +181,14 @@ func TestPayloadViewDisagreement(t *testing.T) {
 		q.Strongest != ragel.FieldPercent || q.WeakestTerminal != ragel.FieldForm {
 		t.Fatalf("expected competing interpretations, got %+v", q)
 	}
-	views[ragel.FieldForm].Mapped--
+	_, actual, err := m.DetectPayloadViewResult([]byte("++++%20"), f)
+	if err != nil || actual.Candidates != q.Candidates || actual.Terminal != q.Terminal ||
+		actual.Support != q.Support || actual.Confirmation != q.Confirmation {
+		t.Fatal("ranker disagrees with borrowed views", err)
+	}
+	mapping := *views[ragel.FieldForm].Mapping
+	mapping.Mapped--
+	views[ragel.FieldForm].Mapping = &mapping
 	q = PayloadViewRanking{}
 	f.observe(&wire, &views, &q)
 	if q.Available || q.Limited != 1<<ragel.FieldForm || q.Terminal != 6 {

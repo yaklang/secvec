@@ -14,6 +14,32 @@ func PayloadInterpretationOptions() ragel.SyntaxOptions {
 	}
 }
 
+// The vectors only read outer grammar, relations, sequence and the
+// optional occupancy grid. Inner and attribute span collections belong
+// to the diagnostics interface. The raw and alternative parsers still
+// see all bytes, including embedded languages and HTML attributes.
+func rankInterpretationOptions(grid bool) ragel.SyntaxOptions {
+	o := PayloadInterpretationOptions()
+	o.InnerLanguages = 0
+	o.HTMLAttributes = false
+	o.Footprint = grid
+	return o
+}
+
+// A model may split on any coordinate supported by its format. Inspect
+// every tree at decode time, independently of the current training preset.
+func usesGrid(f *httpForest, offset int) bool {
+	for _, tree := range f.trees {
+		for _, node := range tree {
+			j := int(node.feature) - offset
+			if j >= 352 && j < len(InterpretationVector{}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // PayloadInterpretations holds one raw segment and all supported field
 // readings in FieldEncoding order. It is suitable for a short, separately
 // framed input. A document with multiple segments is never a single value.
@@ -28,46 +54,134 @@ func (p *PayloadInterpretations) Alternatives() (all, terminal ragel.FieldSet) {
 	if p == nil {
 		return 0, 0
 	}
-	raw := &p[ragel.FieldIdentity]
-	if !raw.Complete() {
+	var state interpretationState
+	for i := range p {
+		v := &p[i]
+		state[i] = readingState{
+			bytes: v.Track.Bytes, complete: v.Complete(), changed: v.Changes != 0,
+			decoded: v.Encoding == ragel.FieldEncoding(i) && v.ErrorAt < 0 && v.Vector[45] != 0,
+			percent: v.ComponentAlphabet && v.Vector[14] != 0, plus: v.Vector[15] != 0,
+			utf8: v.Vector[19] != 0, text: v.TextBytes,
+		}
+	}
+	return state.alternatives()
+}
+
+// A decoded prefix can still have incomplete grammar or source coordinates.
+// Use the same selection rules for exported vectors and borrowed views.
+type readingState struct {
+	bytes                      uint64
+	complete, decoded, changed bool
+	percent, plus, utf8, text  bool
+}
+
+type interpretationState [len(PayloadInterpretations{})]readingState
+
+func (p *interpretationState) alternatives() (all, terminal ragel.FieldSet) {
+	raw, pct := &p[ragel.FieldIdentity], &p[ragel.FieldPercent]
+	if !raw.complete {
 		return 0, 0
 	}
-	for mode := ragel.FieldPercent; mode <= ragel.FieldHTMLReferences; mode++ {
-		v := &p[mode]
-		if v.Encoding != mode || v.ErrorAt >= 0 || v.Vector[45] == 0 {
-			continue
+	if raw.percent && pct.decoded {
+		all |= 1 << ragel.FieldPercent
+		if raw.plus && p[ragel.FieldForm].decoded {
+			all |= 1 << ragel.FieldForm
 		}
-		switch mode {
-		case ragel.FieldPercent:
-			if !raw.ComponentAlphabet || raw.Vector[14] == 0 {
-				continue
-			}
-		case ragel.FieldForm:
-			if all&(1<<ragel.FieldPercent) == 0 || raw.Vector[15] == 0 {
-				continue
-			}
-		case ragel.FieldJSONString:
-			if v.Changes == 0 || v.Vector[19] == 0 {
-				continue
-			}
-		case ragel.FieldPercentBase64:
-			if !v.TextBytes || p[ragel.FieldPercent].Track.Bytes < 8 {
-				continue
-			}
-		case ragel.FieldDoublePercent:
-			if all&(1<<ragel.FieldPercent) == 0 || v.Track.Bytes >= p[ragel.FieldPercent].Track.Bytes {
-				continue
-			}
-		case ragel.FieldHTMLReferences:
-			if v.Changes == 0 {
-				continue
-			}
+		if v := p[ragel.FieldDoublePercent]; v.decoded && v.bytes < pct.bytes {
+			all |= 1 << ragel.FieldDoublePercent
 		}
-		all |= 1 << mode
+	}
+	if v := p[ragel.FieldJSONString]; v.decoded && v.changed && v.utf8 {
+		all |= 1 << ragel.FieldJSONString
+	}
+	if v := p[ragel.FieldPercentBase64]; v.decoded && v.text && pct.bytes >= 8 {
+		all |= 1 << ragel.FieldPercentBase64
+	}
+	if v := p[ragel.FieldHTMLReferences]; v.decoded && v.changed {
+		all |= 1 << ragel.FieldHTMLReferences
 	}
 	terminal = all
 	if all&(1<<ragel.FieldPercentBase64|1<<ragel.FieldDoublePercent) != 0 {
 		terminal &^= 1 << ragel.FieldPercent
 	}
 	return all, terminal
+}
+
+type payloadReadings [len(PayloadInterpretations{})]ragel.FieldView
+
+// Inspect successful decoding, coverage and the few byte predicates needed
+// for selection. No grammar projection or sketch copy is needed here.
+func (views *payloadReadings) inspect() (state interpretationState) {
+	for i := range views {
+		v := &views[i]
+		t, p, f := v.Summary, v.Profile, v.Mapping
+		if t == nil || p == nil || int(t.Retained) > len(t.Evidence) || p.Encoding != ragel.FieldEncoding(i) {
+			continue
+		}
+		s := &state[i]
+		s.bytes = t.Bytes
+		if i == 0 {
+			s.complete = f == nil && p.Complete && grammarCovered(p, t)
+			s.percent = p.Frequency['%'] != 0 && componentAlphabet(p)
+			s.plus = p.Frequency['+'] != 0
+			continue
+		}
+		if f == nil || f.Summary != t || f.Encoding != p.Encoding {
+			continue
+		}
+		s.decoded = f.ErrorAt < 0 && p.Complete
+		s.complete = s.decoded && !f.MapLimited && uint64(f.Mapped) == t.Bytes && grammarCovered(p, t)
+		s.changed, s.utf8 = f.Changes != 0, p.ValidUTF8
+		s.text = p.Encoding == ragel.FieldPercentBase64 && s.decoded && textBytes(p)
+	}
+	return state
+}
+
+func (views *payloadReadings) selectViews() (all, terminal, limited ragel.FieldSet) {
+	state := views.inspect()
+	all, terminal = state.alternatives()
+	for i := range state {
+		if (i == 0 || all&(1<<i) != 0) && !state[i].complete {
+			limited |= 1 << i
+		}
+	}
+	return
+}
+
+// wholePayloadRank retains only the inputs to document-level fusion.
+// No borrowed views survive the current scan.
+type wholePayloadRank struct {
+	wire         PVec2x
+	syntax       DetectionSyntax
+	semantic     *PayloadSemanticRankModel
+	view         *PayloadViewRankModel
+	semanticRank PayloadSemanticRanking
+	viewRank     PayloadViewRanking
+	missingGrams bool
+}
+
+func (w *wholePayloadRank) observe(sc *ragel.Scratch, wire *PVec2x) {
+	w.wire = *wire
+	var views payloadReadings
+	for i := range views {
+		v, ok := sc.FieldView(ragel.FieldEncoding(i))
+		if !ok {
+			continue
+		}
+		if w.semantic != nil && v.Grams == nil {
+			w.missingGrams = true
+			return
+		}
+		views[i] = v
+	}
+	if t := views[0].Summary; t != nil {
+		w.syntax = DetectionSyntax{Track: StructureRaw, Languages: t.Languages, Alternatives: t.Alternatives, Status: t.Status, Bytes: t.Bytes, Processed: t.Processed}
+	}
+	if w.semantic != nil {
+		w.semantic.observe(&views, &w.semanticRank)
+		w.syntax.Limited = w.semanticRank.Limited&1 != 0
+	} else {
+		w.view.observe(wire, &views, &w.viewRank)
+		w.syntax.Limited = w.viewRank.Limited&1 != 0
+	}
 }

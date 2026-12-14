@@ -98,19 +98,7 @@ func ProjectInterpretation(view ragel.FieldView) (v Interpretation, ok bool) {
 		v.ErrorAt, v.Changes, v.Mapped, v.MapLimited = f.ErrorAt, f.Changes, f.Mapped, f.MapLimited
 	}
 	v.Track.observe(t)
-	v.ComponentAlphabet, v.TextBytes = true, p.ValidUTF8
-	for i, n := range p.Frequency {
-		if n == 0 {
-			continue
-		}
-		b := byte(i)
-		if (b|32)-'a' >= 26 && b-'0' >= 10 && b != '_' && b != '.' && b != '-' && b != '~' && b != '%' && b != '+' {
-			v.ComponentAlphabet = false
-		}
-		if b < 32 && b != '\t' && b != '\r' && b != '\n' {
-			v.TextBytes = false
-		}
-	}
+	v.ComponentAlphabet, v.TextBytes = componentAlphabet(p), textBytes(p)
 	for i, event := range t.Evidence[:t.Retained] {
 		a := &v.Track.Evidence[i]
 		a.Event = event
@@ -120,7 +108,36 @@ func ProjectInterpretation(view ragel.FieldView) (v Interpretation, ok bool) {
 			a.RawFrom, a.RawTo = event.From, event.To
 		}
 	}
-	x := &v.Vector
+	v.Vector.project(&view)
+	return v, true
+}
+
+func componentAlphabet(p *ragel.FieldProfile) bool {
+	for i := range p.Frequency {
+		b := byte(i)
+		if p.Frequency[i] != 0 && (b|32)-'a' >= 26 && b-'0' >= 10 && b != '_' && b != '.' && b != '-' && b != '~' && b != '%' && b != '+' {
+			return false
+		}
+	}
+	return true
+}
+
+func textBytes(p *ragel.FieldProfile) bool {
+	if !p.ValidUTF8 {
+		return false
+	}
+	for i := 0; i < 32; i++ {
+		if p.Frequency[i] != 0 && i != '\t' && i != '\r' && i != '\n' {
+			return false
+		}
+	}
+	return true
+}
+
+// project writes a zeroed vector directly in the consumer's feature space.
+// Evidence ranges and detached track metadata are only needed by exporters.
+func (x *InterpretationVector) project(view *ragel.FieldView) {
+	t, p := view.Summary, view.Profile
 	(*FieldVector)(x[:96]).projectProfile(p, t, view.Sequence)
 	var g StructuralVector
 	projectGrammar(&g, t)
@@ -138,7 +155,6 @@ func ProjectInterpretation(view ragel.FieldView) (v Interpretation, ok bool) {
 	j.observe(StructureRaw, t, view.JavaScriptRelations, view.StandaloneJavaScript)
 	copy(x[272:352], j[:ScriptWidth])
 	footprintBlock(x[352:], view.Footprint)
-	return v, true
 }
 
 func visitInterpretations(sc *ragel.Scratch, declared ragel.FieldEncoding, hypothesis bool, visit func(Interpretation, *ragel.FieldGrams)) {

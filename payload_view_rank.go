@@ -15,7 +15,10 @@ const viewRankWidth = 88 + 2*len(InterpretationVector{})
 
 // PayloadViewRankModel is an immutable binary ensemble for whole values.
 // Train it separately with train_view_rank.py. No model is loaded by default.
-type PayloadViewRankModel struct{ forests []*httpForest }
+type PayloadViewRankModel struct {
+	forests []*rankForest
+	grid    bool
+}
 
 // DecodePayloadViewRankModel checks an SVVRNK01 envelope with 1, 3 or 5
 // length-prefixed SVVROL01 wide forests. Checksums detect corruption.
@@ -26,12 +29,14 @@ func DecodePayloadViewRankModel(data []byte) (*PayloadViewRankModel, error) {
 	if n == 0 {
 		return nil, invalid
 	}
-	m := &PayloadViewRankModel{forests: make([]*httpForest, n)}
+	m := &PayloadViewRankModel{forests: make([]*rankForest, n)}
 	for i := range m.forests {
-		m.forests[i] = b.next("SVVROL01", viewRankWidth)
-		if m.forests[i] == nil {
+		f := b.next("SVVROL01", viewRankWidth)
+		if f == nil {
 			return nil, invalid
 		}
+		m.grid = m.grid || usesGrid(f, 88) || usesGrid(f, 88+len(InterpretationVector{}))
+		m.forests[i] = compileRankForest(f)
 	}
 	if len(b) != 0 {
 		return nil, invalid
@@ -64,9 +69,11 @@ type PayloadViewRanking struct {
 
 func (m *PayloadViewRankModel) margins(x *[viewRankWidth]float32) (support, confirm float64) {
 	var low, high [maxRankReplicas]float64
+	var k rankKeys
+	k.encode(x[:])
 	n := len(m.forests)
 	for j, f := range m.forests {
-		margin := f.margin(x[:])
+		margin := f.score(x[:], &k)
 		low[j], high[j] = margin-f.weak, margin-f.high
 	}
 	slices.Sort(low[:n])
@@ -74,24 +81,21 @@ func (m *PayloadViewRankModel) margins(x *[viewRankWidth]float32) (support, conf
 	return low[n/2], high[n/2]
 }
 
-func (m *PayloadViewRankModel) observe(wire *PVec2x, views *PayloadInterpretations, q *PayloadViewRanking) {
-	q.Candidates, q.Terminal = views.Alternatives()
-	for i := range views {
-		if (i == 0 || q.Candidates&(1<<i) != 0) && !views[i].Complete() {
-			q.Limited |= 1 << i
-		}
-	}
+func (m *PayloadViewRankModel) observe(wire *PVec2x, views *payloadReadings, q *PayloadViewRanking) {
+	q.Candidates, q.Terminal, q.Limited = views.selectViews()
 	if q.Limited != 0 || q.Terminal == 0 {
 		return
 	}
 	var x [viewRankWidth]float32
 	copy(x[:88], wire[:88])
-	copy(x[88+len(InterpretationVector{}):], views[0].Vector[:])
+	const rawStart = 88 + len(InterpretationVector{})
+	(*InterpretationVector)(x[rawStart:]).project(&views[0])
 	for mode := ragel.FieldPercent; mode <= ragel.FieldHTMLReferences; mode++ {
 		if q.Candidates&(1<<mode) == 0 {
 			continue
 		}
-		copy(x[88:], views[mode].Vector[:])
+		clear(x[88:rawStart])
+		(*InterpretationVector)(x[88:rawStart]).project(&views[mode])
 		lo, hi := m.margins(&x)
 		if q.Strongest == 0 || lo > q.Support {
 			q.Strongest, q.Support = mode, lo
@@ -170,25 +174,19 @@ func (m *Model) DetectPayloadViewResult(raw []byte, ranker *PayloadViewRankModel
 		out.summarize()
 		return out, q, errors.New("secvec: whole-value ranking requires a 128d payload model and a view ranker")
 	}
-	var views PayloadInterpretations
-	var wire PVec2x
-	r, err := m.DetectPayloadWithInterpretations(raw, PayloadInterpretationOptions(), func(o PayloadInterpretation) {
-		if o.Length != len(raw) {
-			return
-		}
-		if o.Encoding == 0 {
-			wire = o.Lexical
-		}
-		views[o.Encoding] = o.Interpretation
+	data := wholePayloadRank{view: ranker}
+	r, err := m.detectPayload(raw, ContentOff, nil, nil, &payloadStructureObserver{
+		options: rankInterpretationOptions(ranker.grid),
+		whole:   &data,
 	})
 	out.setPayload(r, err)
 	if out.Coverage.Complete {
 		if r.Segments == 1 {
-			ranker.observe(&wire, &views, &q)
-			t := &views[0].Track
-			out.Syntax = &DetectionSyntax{Track: StructureRaw, Languages: t.Languages, Alternatives: t.Alternatives, Status: t.Status, Bytes: t.Bytes, Processed: t.Processed, Limited: !views[0].Complete()}
+			q = data.viewRank
+			syntax := data.syntax
+			out.Syntax = &syntax
 		}
-		q.combine(&out, &r, wire)
+		q.combine(&out, &r, data.wire)
 	}
 	out.summarize()
 	return out, q, err

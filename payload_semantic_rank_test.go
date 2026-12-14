@@ -65,12 +65,14 @@ func TestSemanticRankFormat(t *testing.T) {
 	}
 	clear(raw)
 	var g ragel.FieldGrams
-	if m.lexical(&g) != -1 || m.support(&InterpretationVector{}, &g, -1) != -1 {
+	var in semanticInput
+	in.keys.encode(in.values[:semanticWidth])
+	if m.lexical(&g) != -1 || m.support(&in, &g, -1) != -1 {
 		t.Fatal("empty sketch")
 	}
 	g[1], g[63] = 1, 1<<63
 	if s := m.lexical(&g); math.Abs(s-(-1+20/math.Sqrt(2))) > 1e-12 ||
-		math.Abs(m.support(&InterpretationVector{}, &g, 1)-(s+2)/3) > 1e-12 {
+		math.Abs(m.support(&in, &g, 1)-(s+2)/3) > 1e-12 {
 		t.Fatal("bit selection, normalization or ownership")
 	}
 	bad := func(data []byte) {

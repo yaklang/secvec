@@ -60,16 +60,6 @@ type httpRankGuard struct {
 	feature uint8
 }
 
-// For float32 inputs the greatest float32 <= threshold preserves even
-// non-representable float64 cuts and their inclusive equality convention.
-func httpSplitFloor(threshold float64) float32 {
-	x := float32(threshold)
-	if float64(x) > threshold {
-		return math.Nextafter32(x, float32(math.Inf(-1)))
-	}
-	return x
-}
-
 func compileRankBands(m *httpForest) []httpRankBand {
 	// Bound initialization for user-supplied models. Complex forests
 	// without a compact path use ordinary traversal.
