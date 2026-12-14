@@ -262,6 +262,7 @@ type evidence struct {
 }
 
 type httpRow struct {
+	FieldRank *secvec.HTTPFieldRanking   `json:"field_rank,omitempty"`
 	Probe     *probeRow                  `json:"selection_probe,omitempty"`
 	Structure *secvec.HTTPStructureStats `json:"structure,omitempty"`
 	Inner     *secvec.HTTPInnerStats     `json:"inner,omitempty"`
@@ -294,6 +295,7 @@ type httpRow struct {
 }
 
 type httpStream struct {
+	ranker     *secvec.HTTPFieldRankModel
 	probeModel *secvec.HTTPMultiModel
 	probe      probeRow
 	observed   map[int]fieldSyntax
@@ -392,6 +394,9 @@ func (s *httpStream) row(f offline.Frame) error {
 	if len(f.Raw) == 0 {
 		out := httpRow{record: s.o.record(f), Retained: []field{}, Outcome: secvec.HTTPReviewProtected}
 		out.Incomplete, out.Review, out.Issues = true, true, uint32(secvec.HTTPInputMissing)
+		if s.ranker != nil {
+			out.FieldRank = &secvec.HTTPFieldRanking{}
+		}
 		out.ReviewReasons = secvec.ReviewCoverageIncomplete | secvec.ReviewInputMissing
 		if s.o.all {
 			out.Candidates = &[]field{}
@@ -424,6 +429,13 @@ func (s *httpStream) row(f offline.Frame) error {
 		Evidence:      evidence{r.Attribution.Source, r.Attribution.Index, r.Attribution.Location, e.Kind, uint8(e.Track)},
 	}
 	issues := r.Regions.CoverageIssues()
+	if s.ranker != nil {
+		ranking, err := s.ranker.RankSelected(&s.w, nil)
+		if err != nil {
+			return err
+		}
+		out.FieldRank = &ranking
+	}
 	if s.probeModel != nil {
 		out.Probe = &s.probe
 	}

@@ -134,6 +134,9 @@ func (w *HTTPRegionWorkspace) initTrace(n int) {
 			clear(t.spans)
 		}
 	}
+	if w.trace == nil {
+		return // byte coordinates only
+	}
 	if cap(w.trace) < n {
 		w.trace = make([]HTTPFieldTrace, n)
 	} else {
@@ -156,30 +159,39 @@ func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 			t.spans[i] = wire
 		}
 	}
+	if w.trace == nil {
+		return
+	}
 	w.trace[i] = HTTPFieldTrace{
 		Component: [...]string{"value", "name", "pair"}[m.component],
 		Name:      f.name, Location: f.loc, Container: traceContainer(f.loc, m.container),
 		Bytes: len(b.rawSlices[i]), RankScore: score, Risk: risk, Layers: m.layers,
 		Broken: m.broken, Truncated: m.truncated,
 		FormPlus: m.formPlus, Unfolded: m.unfolded,
-	}
-	if f.loc == LocBody && m.component == httpValueOnly && !m.identifier {
-		switch {
-		case m.container == httpMultipart && m.filename:
-			w.trace[i].PositionRole = "filename"
-		case m.container == httpMultipart && m.fileContent:
-			w.trace[i].PositionRole = "file_content"
-		case m.container == httpJSON && w.budget.jsonRPC && m.depth == 2 && !m.broken && !m.conflict:
-			// Only params can have children in a verified envelope.
-			w.trace[i].PositionRole = "rpc_field"
-		}
+		PositionRole: w.positionRole(f.loc, m),
 	}
 }
 
+func (w *HTTPRegionWorkspace) positionRole(loc ParamLocation, m *httpFieldMeta) string {
+	if loc == LocBody && m.component == httpValueOnly && !m.identifier {
+		switch {
+		case m.container == httpMultipart && m.filename:
+			return "filename"
+		case m.container == httpMultipart && m.fileContent:
+			return "file_content"
+		case m.container == httpJSON && w.budget.jsonRPC && m.depth == 2 && !m.broken && !m.conflict:
+			// Only params can have children in a verified envelope.
+			return "rpc_field"
+		}
+	}
+	return ""
+}
+
 type httpWireTrace struct {
-	raw   []byte
-	spans []HTTPFieldSpan
-	body  httpBodySource
+	raw           []byte
+	spans         []HTTPFieldSpan
+	body          httpBodySource
+	checkEnvelope bool
 }
 
 // DetectSourceTraceInto also records entity coordinates and the first

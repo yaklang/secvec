@@ -49,7 +49,7 @@ PRESETS = {
 }
 
 
-def read_rows(path, manifest):
+def read_rows(path, manifest, *, with_digests=False):
     """Only lexical and sequence coordinates of the same winner enter X."""
     dtype = np.dtype(
         [
@@ -118,7 +118,10 @@ def read_rows(path, manifest):
     x = np.column_stack((rows["lex"][:, :88], rows["seq"][:, 0]))
     if not len(rows) or not np.isfinite(x).all():
         raise ValueError("expected finite, nonempty training observations")
-    return x, np.asarray(labels), np.asarray(folds), np.asarray(strata)
+    data = x, np.asarray(labels), np.asarray(folds), np.asarray(strata)
+    if with_digests:
+        return (*data, [k.tobytes().hex() for k in rows["digest"]])
+    return data
 
 
 def balance(y, strata):
@@ -137,11 +140,31 @@ def balance(y, strata):
     return wt / wt.mean()
 
 
-def fit(x, y, fold, strata, preset, seed):
+def project(x, preset):
     columns = PRESETS[preset]
-    a = np.column_stack(
+    return np.column_stack(
         [x[:, j] if j is not None else np.zeros(len(x), "f4") for j in columns]
     )
+
+
+def learn(x, y, strata, seed):
+    weights = balance(y, strata)
+    return HistGradientBoostingClassifier(
+        max_iter=64,
+        l2_regularization=0.8,
+        max_leaf_nodes=13,
+        max_depth=5,
+        min_samples_leaf=7,
+        learning_rate=0.115,
+        early_stopping=False,
+        random_state=seed,
+        max_features=0.9,
+        max_bins=96,
+    ).fit(x, y, sample_weight=weights)
+
+
+def fit(x, y, fold, strata, preset, seed):
+    a = project(x, preset)
     train = fold >= 0
     held = ~train
     blocks = np.unique(fold[train])
@@ -151,19 +174,7 @@ def fit(x, y, fold, strata, preset, seed):
     for block in [*blocks, -1]:
         select = train & (fold != block)
         test = fold == block
-        weights = balance(y[select], strata[select])
-        model = HistGradientBoostingClassifier(
-            max_iter=64,
-            l2_regularization=0.8,
-            max_leaf_nodes=13,
-            max_depth=5,
-            min_samples_leaf=7,
-            learning_rate=0.115,
-            early_stopping=False,
-            random_state=seed,
-            max_features=0.9,
-            max_bins=96,
-        ).fit(a[select], y[select], sample_weight=weights)
+        model = learn(a[select], y[select], strata[select], seed)
         margin[test] = model.decision_function(a[test])
     if not np.isfinite(margin).all():
         raise ValueError("nonfinite margin")
@@ -182,13 +193,13 @@ def fit(x, y, fold, strata, preset, seed):
     return model, cuts, margin
 
 
-def encode(model, columns, cuts):
-    """Map the selected subspace back to stable SVPRNK01 columns."""
+def encode(model, columns, cuts, *, magic=b"SVPRNK01", width=WIDTH):
+    """Map a selected subspace back to the consuming forest's columns."""
     data = bytearray(
         struct.pack(
             "<8sHHdddd",
-            b"SVPRNK01",
-            WIDTH,
+            magic,
+            width,
             model.n_iter_,
             model._baseline_prediction.item(),
             *cuts,
@@ -203,8 +214,8 @@ def encode(model, columns, cuts):
                 values = 255, 0, 0, node["value"]
             else:
                 index = columns[node["feature_idx"]]
-                if index is None:
-                    raise ValueError("split on padding")
+                if index is None or not 0 <= index < width:
+                    raise ValueError("split outside target schema")
                 values = index, node["left"], node["right"], node["num_threshold"]
             data.extend(struct.pack("<BBBd", *values))
     return bytes(data) + hashlib.sha256(data).digest()

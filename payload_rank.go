@@ -57,7 +57,7 @@ func (m *Model) DetectPayloadWithRank(raw []byte, ranker *PayloadRankModel) (Pay
 	}
 	var candidates payloadRankCandidates
 	o := payloadStructureObserver{
-		options: ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, Sequence: true},
+		options: payloadRankOptions(),
 		rank:    &candidates,
 	}
 	r, err := m.detectPayload(raw, ContentOff, nil, nil, &o)
@@ -71,6 +71,7 @@ func (m *Model) DetectPayloadWithRank(raw []byte, ranker *PayloadRankModel) (Pay
 type payloadRankSegment struct {
 	index, offset, length int
 	limited               bool
+	syntax                DetectionSyntax
 	x                     [payloadRankWidth]float32
 }
 
@@ -86,7 +87,8 @@ type payloadRankCandidates struct {
 func (p *payloadRankCandidates) observe(index int, s *PayloadStructure) {
 	q := &p.current
 	q.index, q.offset, q.length = index, s.Offset, s.Length
-	q.limited = s.Structure.Limited()
+	q.syntax = detectionSyntax(&s.Structure)
+	q.limited = q.syntax.Limited
 	if q.limited {
 		p.limited++
 	}
@@ -103,7 +105,11 @@ func (p *payloadRankCandidates) retain(doc *payloadDocument) {
 	}
 }
 
-func (p *payloadRankCandidates) score(winner int, forest *httpForest) (PayloadRank, error) {
+func payloadRankOptions() ragel.SyntaxOptions {
+	return ragel.SyntaxOptions{Languages: ragel.SyntaxAll, IncludeBase64: true, Sequence: true}
+}
+
+func (p *payloadRankCandidates) winner(winner int) *payloadRankSegment {
 	q := &p.current
 	if q.index != winner {
 		q = &p.plain
@@ -111,7 +117,15 @@ func (p *payloadRankCandidates) score(winner int, forest *httpForest) (PayloadRa
 			q = &p.source
 		}
 	}
-	if q.index != winner || q.length <= 0 || q.x[88+92] != 1 {
+	if q.index != winner || q.length <= 0 {
+		return nil
+	}
+	return q
+}
+
+func (p *payloadRankCandidates) score(winner int, forest *httpForest) (PayloadRank, error) {
+	q := p.winner(winner)
+	if q == nil || q.x[88+92] != 1 {
 		return PayloadRank{}, errors.New("secvec: missing payload rank observation")
 	}
 	x := forest.margin(q.x[:])

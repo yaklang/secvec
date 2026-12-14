@@ -89,6 +89,7 @@ type HTTPRegionWorkspace struct {
 	review                        []HTTPReviewCandidate
 	trace                         []HTTPFieldTrace
 	wireTrace                     *httpWireTrace
+	resultSpans                   []HTTPFieldSpan
 	structure                     *httpStructures
 	probe                         *httpSelectionProbe
 	proofPlan                     func(int) (ragel.SyntaxOptions, ragel.TokenReducer)
@@ -248,8 +249,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.refocus, w.refocused = cfg.Refocus, 0
 	w.budget = httpRegionBudget{
 		framing:       w.framing,
-		positions:     w.trace != nil,
-		checkEnvelope: w.values.shadowing,
+		positions:     w.trace != nil || w.wireTrace != nil,
+		checkEnvelope: w.values.shadowing || w.wireTrace != nil && w.wireTrace.checkEnvelope,
 		screen:        w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
 	}
@@ -297,7 +298,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.structure != nil {
 		w.structure.begin(n, fd.ContentType)
 	}
-	if w.trace != nil {
+	if w.trace != nil || w.wireTrace != nil {
 		w.initTrace(n)
 	}
 	w.prepareGroups(b.slots)
@@ -501,6 +502,11 @@ func (w *HTTPRegionWorkspace) scan() error {
 			}
 			continue
 		}
+		// Distinguish a completed scalar projection from an observation
+		// omitted by a syntax budget. A cache hit goes through consume.
+		if w.structure != nil {
+			w.views.fields[i].fastScalar = true
+		}
 		w.observe(i, &v, nil, ragel.SyntaxWindow{})
 		w.audit.field(w, i, &v, nil)
 	}
@@ -642,9 +648,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			score = w.ranker.rank(v[:88], score)
 		}
 	}
-	if w.trace != nil {
+	if w.trace != nil || w.wireTrace != nil {
 		w.traceField(index, score, risk)
-		if st != nil {
+		if st != nil && w.trace != nil {
 			w.trace[index].InferredPlus = st.QueryPlusDecoded
 			w.trace[index].NormalizedBytes = st.NormLen
 		}

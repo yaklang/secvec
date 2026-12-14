@@ -10,6 +10,7 @@ import (
 // Deliberately separate from field-level diagnostics. A row contains no
 // names, data or input digest unless the latter is explicitly requested.
 type shadowRow struct {
+	FieldRank *secvec.HTTPFieldRanking `json:"field_rank,omitempty"`
 	record
 	Input         string                    `json:"input"`
 	Policy        secvec.HTTPContextFlags   `json:"policy_violation"`
@@ -50,6 +51,16 @@ func (s *httpStream) shadowRow(f offline.Frame) error {
 		Outcome: r.Outcome, Shadow: a,
 	}
 	o.Schema = "secvec.shadow.v1"
+	if s.ranker != nil {
+		var ranking secvec.HTTPFieldRanking
+		if err == nil {
+			ranking, err = s.ranker.RankSelected(&s.w, nil)
+			if err != nil {
+				return err
+			}
+		}
+		o.FieldRank = &ranking
+	}
 	o.Alert, o.Review, o.Incomplete = r.Alert, r.Review, r.Incomplete
 	o.Issues, o.PayloadBytes = uint32(r.Regions.CoverageIssues()), stats.PayloadBytes
 	return s.enc.Encode(o)

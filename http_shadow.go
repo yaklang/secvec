@@ -157,12 +157,7 @@ func (d *HTTPDetector) ShadowInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 		s.Reasons |= HTTPUnsupportedRequestLine | HTTPProtocolDiscrepancy | HTTPUnclearCoverage
 	}
 	if opts.Scores {
-		// Reuse exactly the pooled representation consumed by the first
-		// stage. No scan or re-ranking, even when a review was resolved.
-		v := HTTPMultiReport{Regions: r.Regions}
-		copy(v.Vector[:128], w.global[:])
-		v.pool()
-		s.RequestScore = sigmoid64(d.filter.request.forest.margin(v.Vector[:]))
+		s.RequestScore = d.requestScore(&r, w)
 		s.Scored = true
 	}
 	if r.Alert {
@@ -189,8 +184,6 @@ func (d *HTTPDetector) ShadowInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 }
 
 func (s *HTTPShadowDecision) coverage(r *HTTPDetection, input HTTPInputState) {
-	const wire = HTTPAmbiguousTarget | HTTPMalformedHeader | HTTPBodyLengthMismatch |
-		HTTPFramingConflict | HTTPTransferCoding | HTTPChunkFraming
 	const decode = HTTPContentCoding | HTTPCharsetError | HTTPUnsupportedCoding |
 		HTTPJSONFraming | HTTPMultipartFraming | HTTPRPCFraming
 	const limits = HTTPFieldLimit | HTTPPayloadLimit | HTTPBodyDecodeLimit |
@@ -203,7 +196,7 @@ func (s *HTTPShadowDecision) coverage(r *HTTPDetection, input HTTPInputState) {
 		s.Status |= HTTPStatusIncomplete
 		s.Reasons |= HTTPUnclearCoverage
 	}
-	if s.Issues&wire != 0 || r.Regions.Stats.ProtocolAnomaly() {
+	if r.wireAnomaly(s.Issues) {
 		s.Status |= HTTPStatusProtocolError
 		s.Reasons |= HTTPProtocolDiscrepancy
 	}
@@ -234,27 +227,9 @@ func (s *HTTPShadowDecision) corroborate(r *HTTPDetection, w *HTTPRegionWorkspac
 		s.Reasons |= HTTPNoBoundRelation
 		s.Status |= HTTPStatusUnknownContext
 	}
-	switch s.Behavior {
-	case HTTPBehaviorCommand:
-		s.Family = ClassCMDi
-	case HTTPBehaviorSQL:
-		s.Family = ClassSQLi
-	case HTTPBehaviorExternalEntity:
-		s.Family = ClassXXE
-	case HTTPBehaviorSystemPath:
-		s.Family = ClassReconScanner
-	case HTTPBehaviorActiveMarkup:
-		s.Family = ClassXSS
-	case HTTPBehaviorServerScript:
-		s.Family = ClassCodeWebShell
-	case HTTPBehaviorTemplateProbe:
-		s.Family = ClassSSTI
+	s.Family = s.Behavior.family()
+	if s.Behavior == HTTPBehaviorTemplateProbe || s.Behavior != 0 && s.Family == "" {
 		s.Reasons |= HTTPUnsupportedBehavior
-	default:
-		// Callback addresses alone cannot establish an attack family.
-		if s.Behavior != 0 {
-			s.Reasons |= HTTPUnsupportedBehavior
-		}
 	}
 	if s.Location == "" || uint(s.Index) >= uint(len(w.views.fields)) {
 		s.Reasons |= HTTPNoAttribution

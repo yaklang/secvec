@@ -133,7 +133,7 @@ const (
 type httpFieldMeta struct {
 	identifier, filename, formPlus, escapedLetters bool
 	dotQuote, privateSyntax, unfolded              bool
-	fileContent                                    bool
+	fileContent, fastScalar                        bool
 	argument                                       ragel.SyntaxLanguage
 	component                                      uint8
 	layoutEscapes                                  uint16

@@ -21,7 +21,10 @@ import (
 )
 
 type options struct {
+	result                     bool
+	capture                    string
 	payloadRank                string
+	fieldRank                  string
 	shadow                     string
 	probeOrder                 string
 	probeK                     int
@@ -47,7 +50,10 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags := flag.NewFlagSet("secvec-replay", flag.ContinueOnError)
 	flags.SetOutput(diag)
 	flags.StringVar(&o.mode, "mode", "http", "http or payload")
+	flags.BoolVar(&o.result, "result", false, "emit unified detection results without a decision policy")
+	flags.StringVar(&o.capture, "capture", "", "trusted HTTP capture state for -result (unknown, partial or complete, default unknown)")
 	flags.StringVar(&o.payloadRank, "payload-rank", "", "local SVPRNK01 forest for auxiliary payload ranking (fixed syntax options)")
+	flags.StringVar(&o.fieldRank, "field-rank", "", "local SVFRNK01 ensemble for auxiliary HTTP value ranking (fixed syntax options)")
 	flags.StringVar(&o.shadow, "shadow", "", "compact HTTP enforcement audit with exact scores (complete, partial or unknown input)")
 	flags.StringVar(&o.format, "format", "framed", "binary input on stdin (framed)")
 	flags.Int64Var(&o.maxBytes, "max-request-bytes", 128<<20, "maximum bytes per input frame")
@@ -83,6 +89,15 @@ func parse(args []string, diag io.Writer) (options, error) {
 	if o.origins && (o.structure == "off" || o.structure == "") {
 		return options{}, errors.New("structure evidence requires syntax telemetry")
 	}
+	if o.result && (o.origins || o.names || o.spans || o.all || o.sourceMap || o.shadow != "" || o.probeOrder != "") {
+		return options{}, errors.New("unified results exclude field traces, shadow decisions and probes")
+	}
+	if o.capture != "" && (!o.result || o.mode != "http" || o.capture != "complete" && o.capture != "partial" && o.capture != "unknown") {
+		return options{}, errors.New("capture requires HTTP results and a complete, partial or unknown state")
+	}
+	if o.result && o.mode == "http" && o.capture == "" {
+		o.capture = "unknown"
+	}
 	if err := o.limits.Check(o.structure != "off" && o.structure != ""); err != nil {
 		return options{}, err
 	}
@@ -90,7 +105,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 		var incompatible bool
 		flags.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages", "sql-relations", "html-attributes", "payload-rank":
+			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages", "sql-relations", "html-attributes", "payload-rank", "result":
 			case "structure":
 				incompatible = incompatible || o.structure != "off" && o.structure != "all"
 			default:
@@ -106,6 +121,9 @@ func parse(args []string, diag io.Writer) (options, error) {
 	} else {
 		if o.payloadRank != "" {
 			return options{}, errors.New("payload ranking requires payload mode")
+		}
+		if o.fieldRank != "" && o.structure != "off" {
+			return options{}, errors.New("field ranking has its own fixed syntax profile")
 		}
 		if o.shadow != "" {
 			if o.shadow != "complete" && o.shadow != "partial" && o.shadow != "unknown" {
@@ -206,6 +224,15 @@ func buildProfile(o options) (*secvec.HTTPProfile, error) {
 	return p, err
 }
 
+func readRanker(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, (4<<20)+1))
+}
+
 func run(o options, src io.Reader, dst io.Writer) error {
 	buf := bufio.NewWriterSize(dst, 128<<10)
 	enc := json.NewEncoder(buf)
@@ -229,9 +256,24 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if mode != secvec.HTTPStructureOff {
-			s.observed = make(map[int]fieldSyntax)
-			if err := s.w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: mode, Track: o.limits.Track(), Visit: s.observe, CookiePercent: o.limits.CookiePercent}); err != nil {
+		if o.fieldRank != "" {
+			b, err := readRanker(o.fieldRank)
+			if err != nil {
+				return err
+			}
+			if s.ranker, err = secvec.DecodeHTTPFieldRankModel(b); err != nil {
+				return err
+			}
+			if err = s.w.SetStructureOptions(secvec.FieldRankStructure()); err != nil {
+				return err
+			}
+		} else if mode != secvec.HTTPStructureOff {
+			options := secvec.HTTPStructureOptions{Mode: mode, Track: o.limits.Track(), CookiePercent: o.limits.CookiePercent}
+			if !o.result {
+				s.observed = make(map[int]fieldSyntax)
+				options.Visit = s.observe
+			}
+			if err := s.w.SetStructureOptions(options); err != nil {
 				return err
 			}
 		}
@@ -239,7 +281,9 @@ func run(o options, src io.Reader, dst io.Writer) error {
 			return err
 		}
 		visit = s.row
-		if o.shadow != "" {
+		if o.result {
+			visit = s.resultRow
+		} else if o.shadow != "" {
 			visit = s.shadowRow
 		}
 	} else {
@@ -253,12 +297,7 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		}
 		var ranker *secvec.PayloadRankModel
 		if o.payloadRank != "" {
-			f, err := os.Open(o.payloadRank)
-			if err != nil {
-				return err
-			}
-			data, err := io.ReadAll(io.LimitReader(f, (4<<20)+1))
-			f.Close()
+			data, err := readRanker(o.payloadRank)
 			if err != nil {
 				return err
 			}
@@ -268,6 +307,17 @@ func run(o options, src io.Reader, dst io.Writer) error {
 			}
 		}
 		visit = func(f offline.Frame) error {
+			if o.result {
+				opt := secvec.PayloadResultOptions{Ranker: ranker}
+				if o.structure == "all" {
+					opt.Syntax = o.limits.Track()
+				}
+				r, err := m.DetectPayloadResult(f.Raw, opt)
+				if err != nil {
+					return err
+				}
+				return enc.Encode(o.resultRecord(f, r))
+			}
 			row := payloadRow{record: o.record(f)}
 			var r secvec.PayloadDetection
 			var err error
