@@ -16,6 +16,14 @@ A hash or a matching interval alone does not establish supervision rights.
 
     python3 train_http_semantic_rank.py plan.json final.svsr out.svhs
 
+To measure attribution under competing fields, set --ranking-weight to add
+a within-request loss on positive carriers. --benign-pooling controls the
+share of benign loss assigned to the smooth maximum. --view can exclude
+request context when testing how location influences evidence selection.
+The context and context-sequence views keep request and field information
+without teacher scores. Only context-sequence includes raw transitions.
+All variants validate the complete export and bind the original teacher.
+
 This command fits a final model. Nested evaluation
 requires excluding the outer fold from every teacher and from this fit.
 Keep observations, manifests, teachers and the resulting ranking private.
@@ -38,6 +46,15 @@ import training_cohorts as cohorts
 from training_cohorts import require
 
 WIDTH = 393
+# SVHSRF01 feature offsets in http_semantic_features.go. A reduced fit
+# still uses the original column numbers in the deployed forest.
+VIEWS = {
+    "full": tuple(range(WIDTH)),
+    "local": (*range(104), *range(161, 191)),
+    "wire": tuple(range(88)),
+    "context": (*range(88), *range(104, 161), *range(191, 358)),
+    "context-sequence": (*range(161), *range(191, 358)),
+}
 HEADER = struct.Struct("<8sI32s")
 REQUEST = struct.Struct("<9I32s")
 VALUE = np.dtype(
@@ -212,9 +229,12 @@ def read_inputs(plan_path):
     return tuple(np.concatenate(items) for items in zip(*blocks, strict=True)), spec
 
 
-def loss(anchor, counts, owners, y):
+def loss(anchor, counts, owners, y, *, ranking_weight=0.0, benign_pooling=0.6):
     """Positive carriers supervise the exact field. Benign carriers also
     penalize a smooth maximum. All variants split their parent's mass."""
+    require(
+        0 <= ranking_weight <= 1 and 0 <= benign_pooling <= 1, "invalid loss weight"
+    )
     unique, first, back, size = np.unique(
         owners, return_index=True, return_inverse=True, return_counts=True
     )
@@ -229,7 +249,8 @@ def loss(anchor, counts, owners, y):
     start = np.cumsum(np.r_[0, counts[:-1]])
     require(np.all(np.add.reduceat(anchor, start) == 1), "expected one target per bag")
     labels = y[i].astype("i4")
-    mix = np.where(labels == 0, 0.6, 0.0)
+    mix = np.where(labels == 0, benign_pooling, 0.0)
+    rank = np.where(labels != 0, ranking_weight, 0.0) if ranking_weight else None
 
     def objective(pred, _dataset):
         p = expit(pred)
@@ -246,14 +267,26 @@ def loss(anchor, counts, owners, y):
             attention**2 * prob * (1 - prob)
             + temperature * prob * attention * (1 - attention)
         )
+        if rank is not None:
+            # -log(attention[target]) / temperature. The peer fields
+            # compete for attribution without inheriting a binary label.
+            grad += rank * (attention - anchor)
+            hess += rank * temperature * attention * (1 - attention)
         return grad * weights[i], hess * weights[i]
 
     return objective, anchor & (labels != 0)
 
 
-def train(data, seed):
+def train(data, seed, *, ranking_weight=0.0, benign_pooling=0.6):
     x, anchor, counts, owners, y = data
-    objective, label = loss(anchor, counts, owners, y)
+    objective, label = loss(
+        anchor,
+        counts,
+        owners,
+        y,
+        ranking_weight=ranking_weight,
+        benign_pooling=benign_pooling,
+    )
     params = {
         "objective": objective,
         "metric": "None",
@@ -277,7 +310,7 @@ def train(data, seed):
     )
 
 
-def bundle(teacher, models):
+def bundle(teacher, models, *, view="full"):
     require(
         44 <= len(teacher) <= 4 << 20
         and teacher[:12] == struct.pack("<8sI", b"SVSEMR01", 3)
@@ -287,7 +320,7 @@ def bundle(teacher, models):
     require(len(models) in (1, 3, 5), "expected one, three or five forests")
     data = bytearray(struct.pack("<8sI", b"SVHSRM01", len(models))) + digest(teacher)
     for m in models:
-        blob = encoder.encode_booster(m, (0, 0, 0), b"SVHSRF01", 400, range(WIDTH))
+        blob = encoder.encode_booster(m, (0, 0, 0), b"SVHSRF01", 400, VIEWS[view])
         data += struct.pack("<I", len(blob)) + blob
     require(len(data) + 32 <= 4 << 20, "model exceeds byte limit")
     return encoder.seal(data)
@@ -299,6 +332,9 @@ def main(argv=None):
     parser.add_argument("teacher", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--seeds", type=int, nargs="+", default=[86])
+    parser.add_argument("--view", choices=VIEWS, default="full")
+    parser.add_argument("--ranking-weight", type=float, default=0.0)
+    parser.add_argument("--benign-pooling", type=float, default=0.6)
     args = parser.parse_args(argv)
     require(
         len(args.seeds) in (1, 3, 5)
@@ -310,7 +346,18 @@ def main(argv=None):
         data, spec = read_inputs(args.plan)
         teacher = args.teacher.read_bytes()
         require(digest(teacher).hex() == spec["teacher_sha256"], "wrong final teacher")
-        out = bundle(teacher, [train(data, seed) for seed in args.seeds])
+        if args.view != "full":
+            data = (np.ascontiguousarray(data[0][:, VIEWS[args.view]]), *data[1:])
+        models = [
+            train(
+                data,
+                seed,
+                ranking_weight=args.ranking_weight,
+                benign_pooling=args.benign_pooling,
+            )
+            for seed in args.seeds
+        ]
+        out = bundle(teacher, models, view=args.view)
     with args.output.open("xb") as f:
         f.write(out)
     print(
@@ -318,6 +365,9 @@ def main(argv=None):
             {
                 "schema": "SVHSRM01",
                 "seeds": args.seeds,
+                "view": args.view,
+                "ranking_weight": args.ranking_weight,
+                "benign_pooling": args.benign_pooling,
                 "carriers": len(data[2]),
                 "parents": len(np.unique(data[3])),
                 "sha256": digest(out).hex(),

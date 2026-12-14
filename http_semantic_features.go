@@ -19,9 +19,17 @@ type httpSemanticVector [400]float32
 func (s *httpSemanticSlot) project(w *HTTPRegionWorkspace, v *HTTPRegion, m *PayloadSemanticRankModel) {
 	x := &s.vector
 	copy(x[:88], v.Vector[:88])
-	// FieldVector 48:80 contains the raw sequence block. Reading its
-	// second half saves a second statistics pass over the same field.
-	copy(x[88:104], s.parts[0].x[64:80])
+	projection := w.semantic.projection
+	hypothesis := s.syntax.value.FieldHypothesis
+	if projection&httpNeedsTeacher != 0 {
+		// FieldVector 48:80 contains the raw sequence block. Reading its
+		// second half saves a second statistics pass over the same field.
+		copy(x[88:104], s.parts[0].x[64:80])
+		s.contrasts(x[161:191], m, hypothesis)
+	}
+	if projection&httpNeedsContext == 0 {
+		return
+	}
 	copy(x[104:136], v.Vector[88:120])
 	a := &w.views.fields[v.Index]
 	clear(x[136:161])
@@ -35,11 +43,9 @@ func (s *httpSemanticSlot) project(w *HTTPRegionWorkspace, v *HTTPRegion, m *Pay
 	for k, label := range [...]string{"filename", "file_content", "rpc_field"} {
 		x[149+k] = httpBit(role == label)
 	}
-	hypothesis := s.syntax.value.FieldHypothesis
 	for k, b := range [...]bool{a.unstable, a.residual, a.invalidEscapes != 0, a.fastScalar, a.identifier, a.formPlus, a.filename, a.component != httpValueOnly, hypothesis} {
 		x[152+k] = httpBit(b)
 	}
-	s.contrasts(x[161:191], m, hypothesis)
 	copy(x[191:319], w.global[:])
 	for i := 0; i < 39; i++ {
 		j := i + 24

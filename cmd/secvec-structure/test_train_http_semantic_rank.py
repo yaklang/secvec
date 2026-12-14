@@ -36,7 +36,15 @@ class HTTPTraining(unittest.TestCase):
         spec[key + "_sha256"] = H.digest(data).hex()
 
     def sample(
-        self, *, change=None, teacher=None, parent=None, slot=None, partial=0, n=2
+        self,
+        *,
+        change=None,
+        teacher=None,
+        parent=None,
+        slot=None,
+        partial=0,
+        n=2,
+        feature=392,
     ):
         spec = {
             "folds": [],
@@ -108,7 +116,7 @@ class HTTPTraining(unittest.TestCase):
                 ]
                 slots["x"][:, [140, 146, 359]] = 1
                 slots["x"][:, 358] = 2
-                slots["x"][1, 392] = i % 2
+                slots["x"][1, feature] = i % 2
                 if p == 1 and slot:
                     slot(slots)
                 blob.extend(slots.tobytes())
@@ -228,6 +236,62 @@ class HTTPTraining(unittest.TestCase):
             self.assertAlmostEqual(
                 h[i], (f(z + d, None)[0][i] - f(z - d, None)[0][i]) / 2e-5
             )
+
+    def test_attribution_loss(self):
+        args = (
+            np.array([False, True, True, False, True]),
+            np.array([2, 2, 1]),
+            np.array([0, 1, 2]),
+            np.array([True, False, True]),
+        )
+        f, labels = H.loss(*args, ranking_weight=0.22, benign_pooling=0.9)
+        self.assertEqual(labels.tolist(), [False, True, False, False, True])
+        z = np.array([1.3, -0.5, 0.2, 0.4, 1.7])
+        g, h = f(z, None)
+
+        def objective(z):
+            margin = np.logaddexp(0, (z[0] - z[1]) * 1.6) / 1.6
+            pooled = (np.logaddexp(z[2] * 1.6, z[3] * 1.6) - np.log(2)) / 1.6
+            return 0.3 * (
+                np.logaddexp(0, -z[1]) + 0.22 * margin + np.logaddexp(0, -z[4])
+            ) + 2.4 * (0.1 * np.logaddexp(0, z[2]) + 0.9 * np.logaddexp(0, pooled))
+
+        for i, d in enumerate(np.eye(len(z)) * 1e-5):
+            self.assertAlmostEqual(g[i], (objective(z + d) - objective(z - d)) / 2e-5)
+            self.assertAlmostEqual(
+                h[i], (f(z + d, None)[0][i] - f(z - d, None)[0][i]) / 2e-5
+            )
+        for value in (-0.1, 1.1, np.nan, np.inf):
+            with self.assertRaisesRegex(ValueError, "weight"):
+                H.loss(*args, ranking_weight=value)
+            with self.assertRaisesRegex(ValueError, "weight"):
+                H.loss(*args, benign_pooling=value)
+
+    def test_feature_remapping(self):
+        # The only separating column in each input is the last column
+        # of the reduced fit. Decode the root split in the full schema.
+        for view, feature in [
+            ("local", 190),
+            ("wire", 87),
+            ("context", 357),
+            ("context-sequence", 357),
+        ]:
+            self.sample(n=64, feature=feature)
+            output = self.path.with_suffix("." + view)
+            args = list(map(str, (self.path, self.teacher, output)))
+            args.extend(
+                ["--view", view, "--ranking-weight", "0.22", "--benign-pooling", "0.9"]
+            )
+            report = io.StringIO()
+            with redirect_stdout(report):
+                H.main(args)
+            summary = json.loads(report.getvalue())
+            self.assertEqual(summary["view"], view)
+            self.assertEqual(summary["ranking_weight"], 0.22)
+            self.assertEqual(summary["benign_pooling"], 0.9)
+            blob = output.read_bytes()
+            first_node = 48 + struct.calcsize("<8sHHdddd") + 1
+            self.assertEqual(struct.unpack_from("<H", blob, first_node)[0], feature)
 
     def test_training(self):
         self.sample(n=40)

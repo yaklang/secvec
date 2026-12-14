@@ -21,7 +21,13 @@ func TestSemanticObservationParity(t *testing.T) {
 	}
 	cfg.Selection = ragel.RegionSelection{MaxK: 32}
 	teacher := semanticTeacher(t)
-	rank, err := DecodeHTTPSemanticRankModel(semanticHTTPBundle(teacher, semanticHTTPMember(140, 0, 0)), teacher)
+	// A peer split requires the entire projection. Poison the spare
+	// coordinates between export and inference to rule out stale data.
+	rank, err := DecodeHTTPSemanticRankModel(semanticHTTPBundle(teacher, semanticHTTPMember(392, 0, 0)), teacher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := DecodeHTTPSemanticRankModel(semanticHTTPBundle(teacher, semanticHTTPMember(87, 0, 0)), teacher)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,12 +59,21 @@ func TestSemanticObservationParity(t *testing.T) {
 			rows = append(rows, value{v.Rank, v.Index, [HTTPSemanticWidth]float32(v.Vector)})
 			return nil
 		}
+		_, weak, err := d.DetectSemanticResultInto(raw, cfg, nil, &w, state, wire)
+		if err != nil || !weak.Best.Available {
+			t.Fatal("wire inference", err)
+		}
 		r, q, err := d.ObserveSemanticInto(raw, cfg, nil, &w, state, teacher, visit)
 		if err != nil || len(rows) != q.Scored || q.Best.Available || q.Bound.Available || q.Unavailable == 0 {
 			t.Fatal(err, q)
 		}
 		if seen[LocCookie].End == 0 || seen[LocQuery].End == 0 || seen[LocCookie] == seen[LocQuery] {
 			t.Fatal("repeated value", seen)
+		}
+		for _, slot := range w.state.slots {
+			for i := range slot.vector[:HTTPSemanticWidth] {
+				slot.vector[i] = -101
+			}
 		}
 		want, b, err := d.DetectSemanticResultInto(raw, cfg, nil, &w, state, rank)
 		if err != nil || !reflect.DeepEqual(r, want) || !b.Best.Available {

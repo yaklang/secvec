@@ -31,7 +31,7 @@ func (d *HTTPDetector) ObserveSemanticInto(raw []byte, cfg HTTPMultiConfig, prof
 		r.summarize()
 		return r, HTTPSemanticRanking{}, errors.New("secvec: HTTP semantic export requires a workspace, teacher and visitor")
 	}
-	r, err := w.observe(d, raw, cfg, profile, input, teacher)
+	r, err := w.observe(d, raw, cfg, profile, input, teacher, httpProjectionFull)
 	if err != nil {
 		return r, HTTPSemanticRanking{}, err
 	}

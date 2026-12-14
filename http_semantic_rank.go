@@ -15,8 +15,40 @@ import (
 // forests trained on out-of-fold field observations. Its output ranks
 // evidence only. No model is embedded or loaded by default.
 type HTTPSemanticRankModel struct {
-	payload *PayloadSemanticRankModel
-	forests []*rankForest
+	payload    *PayloadSemanticRankModel
+	forests    []*rankForest
+	projection httpSemanticProjection
+}
+
+// Derive the projection from every reachable split, including all replicas.
+// These are execution choices only. Eligibility, decoding and evidence are
+// independent of the coordinates used by the forest.
+type httpSemanticProjection uint8
+
+const (
+	httpNeedsSequence httpSemanticProjection = 1 << iota
+	httpNeedsTeacher
+	httpNeedsContext
+	httpNeedsPeers
+
+	httpProjectionWire  httpSemanticProjection = 0
+	httpProjectionLocal                        = httpNeedsSequence | httpNeedsTeacher
+	httpProjectionFull                         = httpProjectionLocal | httpNeedsContext | httpNeedsPeers
+)
+
+func httpProjectionFor(feature uint16) httpSemanticProjection {
+	switch {
+	case feature < 88:
+		return httpProjectionWire
+	case feature < 104:
+		return httpNeedsSequence
+	case feature >= 161 && feature < 191:
+		return httpProjectionLocal
+	case feature < 358:
+		return httpNeedsContext
+	default:
+		return httpProjectionFull
+	}
 }
 
 // DecodeHTTPSemanticRankModel accepts an SVHSRM01 bundle. The little-endian
@@ -30,7 +62,7 @@ func DecodeHTTPSemanticRankModel(data []byte, payload *PayloadSemanticRankModel)
 		return nil, invalid
 	}
 	b = b[sha256.Size:]
-	m := &HTTPSemanticRankModel{payload: payload, forests: make([]*rankForest, n)}
+	m := &HTTPSemanticRankModel{payload: payload, forests: make([]*rankForest, n), projection: httpProjectionWire}
 	for i := range m.forests {
 		f := b.next("SVHSRF01", len(httpSemanticVector{}))
 		if f == nil || f.weak != 0 || f.decision != 0 || f.high != 0 {
@@ -38,9 +70,13 @@ func DecodeHTTPSemanticRankModel(data []byte, payload *PayloadSemanticRankModel)
 		}
 		for _, tree := range f.trees {
 			for _, node := range tree {
-				if node.feature >= httpSemanticFeatures && node.feature != httpParamLeaf {
+				if node.feature == httpParamLeaf {
+					continue
+				}
+				if node.feature >= httpSemanticFeatures {
 					return nil, invalid
 				}
+				m.projection |= httpProjectionFor(node.feature)
 			}
 		}
 		m.forests[i] = compileRankForest(f)
@@ -109,9 +145,11 @@ func (w *HTTPSemanticWorkspace) Close() error {
 	return err
 }
 
-// DetectSemanticResultInto uses one request dissection. The teacher
-// scores only retained values with complete raw, declared and competing
-// interpretations. The auxiliary ranking does not change native decisions,
+// DetectSemanticResultInto uses one request dissection. Only retained
+// values with complete raw, declared and competing interpretations can
+// be ranked. The teacher runs only for forests using interpretation
+// scores or their peer aggregates.
+// The auxiliary ranking does not change native decisions,
 // scores, evidence, policy or coverage. No value is scanned a second time.
 func (d *HTTPDetector) DetectSemanticResultInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPSemanticWorkspace, input HTTPInputState, m *HTTPSemanticRankModel) (DetectionResult, HTTPSemanticRanking, error) {
 	var empty HTTPSemanticRanking
@@ -121,17 +159,27 @@ func (d *HTTPDetector) DetectSemanticResultInto(raw []byte, cfg HTTPMultiConfig,
 		out.summarize()
 		return out, empty, errors.New("secvec: HTTP semantic workspace and model required")
 	}
-	r, err := w.observe(d, raw, cfg, profile, input, m.payload)
+	r, err := w.observe(d, raw, cfg, profile, input, m.payload, m.projection)
 	if err != nil {
 		return r, empty, err
 	}
 	return r, m.rank(&w.work, &r), nil
 }
 
-func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, input HTTPInputState, teacher *PayloadSemanticRankModel) (DetectionResult, error) {
-	if w.teacher != teacher {
+func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, input HTTPInputState, teacher *PayloadSemanticRankModel, projection httpSemanticProjection) (DetectionResult, error) {
+	// Only these dependencies change the scanning options. Field metadata,
+	// global features and local differences use the native observations.
+	if w.teacher != teacher || (projection^w.state.projection)&httpProjectionLocal != 0 {
 		o := rankInterpretationOptions(teacher.grid)
-		o.FieldGrams = true
+		o.FieldGrams = projection&httpNeedsTeacher != 0
+		if !o.FieldGrams {
+			// Still parse every configured interpretation. The syntax,
+			// mappings, profiles and all coverage limits decide whether
+			// the wire value can be ranked. A request model can also
+			// consume raw transitions independently of the teacher.
+			o.Sequence, o.Footprint = projection&httpNeedsSequence != 0, false
+			o.SQLRelations, o.MarkupRelations, o.JavaScriptRelations = false, false, false
+		}
 		if err := w.work.SetStructureOptions(HTTPStructureOptions{Mode: HTTPStructureAll, CookiePercent: true, Track: o}); err != nil {
 			out := DetectionResult{Review: true}
 			out.Coverage.InputBytes = len(raw)
@@ -141,12 +189,16 @@ func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMul
 		w.teacher = teacher
 		w.work.semantic = &w.state
 	}
+	// One workspace may alternate between models bound to the same
+	// teacher and full training exports.
+	w.state.projection = projection
 	return d.DetectResultInto(raw, cfg, profile, &w.work, input)
 }
 
 type httpSemanticState struct {
-	slots []*httpSemanticSlot
-	names []semanticSyntax
+	slots      []*httpSemanticSlot
+	names      []semanticSyntax
+	projection httpSemanticProjection
 }
 
 type httpSemanticSlot struct {
@@ -251,12 +303,29 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 	dst.shared = 0
 	dst.candidates, dst.terminal = state.alternatives()
 	mask := dst.mask()
+	// An unusable declared or competing view makes the entire value
+	// unavailable. Check all of them before materializing even the raw one.
+	for i := range v {
+		if mask&(1<<i) != 0 && (!state[i].complete || (s.projection&httpNeedsTeacher != 0 && v[i].Grams == nil)) {
+			return
+		}
+	}
+	dst.available = true
+	if s.projection&httpNeedsTeacher == 0 {
+		if s.projection&httpNeedsSequence != 0 {
+			// The sequence is borrowed. Capture the suffix before the
+			// scanner moves to the next field, even after an eviction.
+			var block [32]float32
+			if v[0].Sequence != nil {
+				sequenceBlock(block[:], v[0].Summary, v[0].Sequence)
+			}
+			copy(dst.vector[88:104], block[16:])
+		}
+		return
+	}
 	for i := range v {
 		if mask&(1<<i) == 0 {
 			continue
-		}
-		if !state[i].complete || v[i].Grams == nil {
-			return
 		}
 		if i != 0 && v[i].Summary == v[0].Summary && !state[i].changed {
 			// An unforked decoder observed precisely the raw bytes.
@@ -276,7 +345,6 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 			p.changes = f.Changes
 		}
 	}
-	dst.available = true
 }
 
 func (s *httpSemanticSlot) mask() ragel.FieldSet { return 1 | 1<<s.declared | s.candidates }
@@ -289,11 +357,15 @@ func (s *httpSemanticSlot) part(i ragel.FieldEncoding) *httpSemanticPart {
 }
 
 func (m *HTTPSemanticRankModel) score(x *httpSemanticVector) float64 {
+	return m.scoreFeatures(x[:])
+}
+
+func (m *HTTPSemanticRankModel) scoreFeatures(x []float32) float64 {
 	var v [maxRankReplicas]float64
 	var k rankKeys
-	k.encode(x[:])
+	k.encode(x)
 	for j, f := range m.forests {
-		v[j] = f.score(x[:], &k)
+		v[j] = f.score(x, &k)
 	}
 	n := len(m.forests)
 	slices.Sort(v[:n])
@@ -320,8 +392,12 @@ func projectHTTPValues(w *HTTPRegionWorkspace, teacher *PayloadSemanticRankModel
 			}
 			continue
 		}
-		s.project(w, v, teacher)
-		peers.add(&s.vector)
+		if w.semantic.projection != httpProjectionWire {
+			s.project(w, v, teacher)
+			if w.semantic.projection&httpNeedsPeers != 0 {
+				peers.add(&s.vector)
+			}
+		}
 		q.Scored++
 	}
 	return
@@ -339,9 +415,22 @@ func (m *HTTPSemanticRankModel) rank(w *HTTPRegionWorkspace, r *DetectionResult)
 		if !s.available {
 			continue
 		}
-		peers.finish(&s.vector, q.Scored, len(w.out))
+		var margin float64
+		switch m.projection {
+		case httpProjectionWire:
+			margin = m.scoreFeatures(v.Vector[:88])
+		case httpNeedsSequence:
+			margin = m.scoreFeatures(s.vector[:104])
+		case httpProjectionLocal:
+			margin = m.scoreFeatures(s.vector[:191])
+		case httpProjectionFull:
+			peers.finish(&s.vector, q.Scored, len(w.out))
+			margin = m.score(&s.vector)
+		default:
+			margin = m.scoreFeatures(s.vector[:358])
+		}
 		f := HTTPSemanticField{Available: true, Index: v.Index, Rank: j + 1, Location: v.Location,
-			Margin: m.score(&s.vector), Declared: s.declared, Hypothesis: v.Location == LocCookie && s.declared != ragel.FieldIdentity, Candidates: s.candidates, Terminal: s.terminal}
+			Margin: margin, Declared: s.declared, Hypothesis: v.Location == LocCookie && s.declared != ragel.FieldIdentity, Candidates: s.candidates, Terminal: s.terminal}
 		if !q.Best.Available || f.Margin > q.Best.Margin {
 			q.Best = f
 		}
