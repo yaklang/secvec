@@ -141,7 +141,7 @@ func ProjectInterpretation(view ragel.FieldView) (v Interpretation, ok bool) {
 	return v, true
 }
 
-func visitInterpretations(sc *ragel.Scratch, declared ragel.FieldEncoding, hypothesis bool, visit func(Interpretation)) {
+func visitInterpretations(sc *ragel.Scratch, declared ragel.FieldEncoding, hypothesis bool, visit func(Interpretation, *ragel.FieldGrams)) {
 	for mode := ragel.FieldIdentity; mode <= ragel.FieldHTMLReferences; mode++ {
 		view, ok := sc.FieldView(mode)
 		if !ok {
@@ -151,7 +151,7 @@ func visitInterpretations(sc *ragel.Scratch, declared ragel.FieldEncoding, hypot
 			if mode == declared && !hypothesis {
 				v.Hypothesis = false
 			}
-			visit(v)
+			visit(v, view.Grams)
 		}
 	}
 }
@@ -181,5 +181,36 @@ func (m *Model) DetectPayloadWithInterpretations(raw []byte, o ragel.SyntaxOptio
 		// the only decoder. minirehs deduplicates the declared bit.
 		o.FieldAlternatives |= 1 << o.Field
 	}
-	return m.detectPayload(raw, ContentOff, nil, nil, &payloadStructureObserver{options: o, interpretations: visit})
+	return m.detectPayload(raw, ContentOff, nil, nil, &payloadStructureObserver{
+		options:         o,
+		interpretations: func(v PayloadInterpretation, _ *ragel.FieldGrams) { visit(v) },
+	})
+}
+
+// DetectPayloadWithGrams collects the fixed whole-value interpretations
+// and one detached presence sketch per interpretation in the same scan.
+// A sketch always covers the bytes of its own view, including a partial
+// prefix on a decoder error. Check Complete before scoring. The sketches
+// can disclose content and should receive the same protection as raw.
+func (m *Model) DetectPayloadWithGrams(raw []byte, visit func(PayloadInterpretation, ragel.FieldGrams)) (PayloadDetection, error) {
+	if visit == nil {
+		return PayloadDetection{Review: true, Incomplete: true}, errors.New("secvec: gram visitor required")
+	}
+	o := PayloadInterpretationOptions()
+	o.FieldGrams = true
+	missing := false
+	r, err := m.detectPayload(raw, ContentOff, nil, nil, &payloadStructureObserver{
+		options: o,
+		interpretations: func(v PayloadInterpretation, grams *ragel.FieldGrams) {
+			if grams == nil {
+				missing = true
+				return
+			}
+			visit(v, *grams)
+		},
+	})
+	if missing && err == nil {
+		return PayloadDetection{Review: true, Incomplete: true}, errors.New("secvec: missing field gram observation")
+	}
+	return r, err
 }

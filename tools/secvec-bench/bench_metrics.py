@@ -56,17 +56,31 @@ class ScoreRanking:
         total = neg + pos
         rc = (0.90, 0.95, 0.99)
         # Integer budgets prevent rounding up a small fractional allowance.
-        limits = (100, 1000, 10000, 100000)
+        limits = (100, 1000, 2000, 10000, 100000)
         by_fp = {d: (0, 0, None) for d in limits}
+        areas = {d: 0.0 for d in limits}
         by_tp = {}
         fixed = (0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 0.999)
         cuts = {x: (0, 0, x) for x in fixed}
         quantiles = [{}, {}]
         bins = [[0, 0, 0.0] for _ in range(10)]
         tp = fp = twice_auc = 0
+        tied_mass = largest = 0
         ap = loss = 0.0
         for score in sorted(self.counts, reverse=True):
             n, p = self.counts[score]
+            tied_mass += (n + p) ** 2
+            largest = max(largest, n + p)
+            # Integrate the ROC segment in counts. Only area uses linear
+            # interpolation within ties. The integer operating points below
+            # never select part of a tie or round a fractional budget up.
+            if n:
+                for d in limits:
+                    left = neg - fp * d
+                    if left <= 0:
+                        break
+                    width = min(n, left / d)
+                    areas[d] += width * (tp + 0.5 * p * width / n)
             # Each positive wins against all lower negatives and half of ties.
             twice_auc += p * (2 * (neg - fp) - n)
             tp += p
@@ -99,6 +113,18 @@ class ScoreRanking:
                 "precision": estimate(hits, hits + false),
             }
 
+        def partial(d):
+            # McClish standardization maps random ranking to 0.5.
+            cap = 1 / d
+            value = areas[d] / (pos * neg)
+            chance = 0.5 * cap**2
+            return {
+                "max_fpr": cap,
+                "max_fp": neg // d,
+                "area": value,
+                "standardized": 0.5 * (1 + (value - chance) / (cap - chance)),
+            }
+
         return {
             "score": self.name,
             "scope": "scored binary labels, including available review and incomplete scores",
@@ -110,8 +136,20 @@ class ScoreRanking:
             "scored": {"benign": neg, "attack": pos},
             "missing": {"benign": self.missing[0], "attack": self.missing[1]},
             "distinct_scores": len(self.counts),
+            "largest_tie": largest,
+            "effective_score_levels": ratio(total * total, tied_mass),
+            "endpoint_counts": {
+                "zero": sum(self.counts.get(0, ())),
+                "one": sum(self.counts.get(1, ())),
+            },
             "roc_auc": ratio(twice_auc, 2 * pos * neg),
+            "partial_roc_auc": [partial(d) for d in limits] if neg and pos else [],
             "pr_auc_average_precision": ratio(ap, pos) if neg else None,
+            "score_interpretation": (
+                "Brier and ECE are diagnostics on the supplied scores. "
+                "They do not establish calibrated attack probabilities. "
+                "Partial ROC areas interpolate within ties, operating points do not."
+            ),
             "brier": ratio(loss, total),
             "ece10": ratio(sum(abs(p - s) for _, p, s in bins), total),
             "percentiles": {"benign": quantiles[0], "attack": quantiles[1]},

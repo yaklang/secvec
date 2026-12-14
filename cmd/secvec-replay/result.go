@@ -11,11 +11,12 @@ import (
 // is incomplete even when every byte submitted to the detector was used.
 type resultRecord struct {
 	record
-	Input     string                     `json:"input,omitempty"`
-	Result    secvec.DetectionResult     `json:"result"`
-	FieldRank *secvec.HTTPFieldRanking   `json:"field_rank,omitempty"`
-	JointRank *secvec.HTTPJointRanking   `json:"joint_rank,omitempty"`
-	ViewRank  *secvec.PayloadViewRanking `json:"view_rank,omitempty"`
+	Input        string                         `json:"input,omitempty"`
+	Result       secvec.DetectionResult         `json:"result"`
+	FieldRank    *secvec.HTTPFieldRanking       `json:"field_rank,omitempty"`
+	JointRank    *secvec.HTTPJointRanking       `json:"joint_rank,omitempty"`
+	ViewRank     *secvec.PayloadViewRanking     `json:"view_rank,omitempty"`
+	SemanticRank *secvec.PayloadSemanticRanking `json:"semantic_rank,omitempty"`
 }
 
 func (o options) resultRecord(f offline.Frame, r secvec.DetectionResult) resultRecord {

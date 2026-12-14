@@ -30,6 +30,7 @@ from threadpoolctl import threadpool_limits
 import train_field_rank as field
 import train_joint_rank as joint
 import train_role_rank as role
+import training_cohorts as cohorts
 
 VIEW = np.dtype(
     [
@@ -52,6 +53,7 @@ ROW = np.dtype(
         ("views", VIEW, 7),
     ]
 )
+GRAM_ROW = np.dtype(ROW.descr + [("grams", "u1", (7, 512))])
 WIDTH = 88 + 2 * 384
 PROFILE = np.r_[0:44, 48:96]
 BLOCK = np.r_[0:24, 48:96]
@@ -105,18 +107,21 @@ def check_observations(rows):
             raise ValueError("invalid or inconsistent view coverage")
 
 
-def read_rows(path, manifest):
+def read_rows(path, manifest, *, grams=False, records=None):
+    dtype = GRAM_ROW if grams else ROW
+    magic = b"SVSG0001" if grams else b"SVSI0001"
     with path.open("rb") as f:
         size = path.stat().st_size - 8
-        if f.read(8) != b"SVSI0001" or size <= 0 or size % ROW.itemsize:
-            raise ValueError("expected a nonempty SVSI0001 export")
-    rows = np.memmap(path, dtype=ROW, offset=8, mode="r")
+        if f.read(8) != magic or size <= 0 or size % dtype.itemsize:
+            raise ValueError(f"expected a nonempty {magic.decode()} export")
+    rows = np.memmap(path, dtype=dtype, offset=8, mode="r")
     check_observations(rows)
     ids = set()
     digests, groups, originals, assignments = {}, {}, {}, []
     with manifest.open(encoding="utf-8") as stream:
         for i, (row, line) in enumerate(zip(rows, stream, strict=True)):
-            item = json.loads(line)
+            item = json.loads(line, object_pairs_hook=cohorts._unique)
+            cohorts.require(isinstance(item, dict), "invalid manifest record")
             h = row["digest"].tobytes().hex()
             rid, n, flags, count, observed, limited, retained, index = map(
                 int, row["meta"]
@@ -193,6 +198,8 @@ def read_rows(path, manifest):
             elif enc is not None or not mask or mask & ~complete or flags & 2:
                 raise ValueError("invalid calibration rendering")
             assignments.append((parent, y, fold, stratum, group, enc))
+            if records is not None:
+                records.append(item)
     owners, labels, blocks, strata, modes = [], [], [], [], []
     for i, (parent, y, fold, stratum, group, enc) in enumerate(assignments):
         pid = originals.get(parent)
@@ -203,6 +210,10 @@ def read_rows(path, manifest):
             ref = rows["views"][pid, 0]
             if view["bytes"] != ref["bytes"] or not np.array_equal(view["x"], ref["x"]):
                 raise ValueError("decoded view differs from parent")
+            if grams and not np.array_equal(
+                rows["grams"][i, enc], rows["grams"][pid, 0]
+            ):
+                raise ValueError("decoded sketch differs from parent")
         owners.append(pid)
         labels.append(y)
         blocks.append(fold)

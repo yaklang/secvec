@@ -1,6 +1,8 @@
 // Command secvec-payload-bench measures DetectPayload on an offline framed
 // corpus. Each frame is one document. Use secvec-replay -mode payload on the
 // same input for per-document decisions. Neither labels nor IDs reach the model.
+// -result measures the unified result API. -rank-model adds optional
+// ranking to that measurement. Counts always refer to native decisions.
 package main
 
 import (
@@ -24,11 +26,15 @@ import (
 type options struct {
 	dim, runs, records int
 	budget, limit      int64
+	result             bool
+	rankModel          string
 }
 
 func main() {
 	var o options
 	flag.IntVar(&o.dim, "dim", 128, "payload model dimension (64 or 128)")
+	flag.BoolVar(&o.result, "result", false, "measure the unified result API")
+	flag.StringVar(&o.rankModel, "rank-model", "", "optional local payload, view or semantic ranker (implies -result)")
 	flag.IntVar(&o.runs, "runs", 1, "complete traversals of the same ordered corpus")
 	flag.IntVar(&o.records, "max-records", 2_000_000, "maximum frame count")
 	flag.Int64Var(&o.budget, "max-bytes", 1<<30, "maximum sum of framed payload lengths")
@@ -91,35 +97,37 @@ func byLength(data [][]byte, ns []int64) []latency {
 }
 
 type report struct {
-	Schema      string    `json:"schema"`
-	SHA256      string    `json:"input_sha256"`
-	GOOS        string    `json:"goos"`
-	GOARCH      string    `json:"goarch"`
-	GoVersion   string    `json:"go_version"`
-	Dim         int       `json:"dim"`
-	Run         int       `json:"run"`
-	Warm        int       `json:"warmup_records"`
-	Records     int       `json:"records"`
-	Input       int64     `json:"input_bytes"`
-	Complete    int64     `json:"complete_bytes"`
-	Segments    int64     `json:"segments"`
-	Alert       int       `json:"alert"`
-	Review      int       `json:"review"`
-	Pass        int       `json:"pass"`
-	Incomplete  int       `json:"incomplete"`
-	Elapsed     int64     `json:"elapsed_ns"`
-	CPU         *int64    `json:"process_cpu_ns"`
-	PeakRSS     *int64    `json:"process_peak_rss_bytes"`
-	PoolBytes   int64     `json:"pool_heap_estimate_bytes"`
-	QPS         float64   `json:"records_per_second"`
-	Mbit        float64   `json:"input_Mbit_per_second"`
-	FullMbit    float64   `json:"complete_Mbit_per_second"`
-	NsPerRecord float64   `json:"ns_per_record"`
-	NsPerByte   *float64  `json:"ns_per_byte"`
-	Allocs      float64   `json:"go_allocs_per_record"`
-	Bytes       float64   `json:"go_bytes_per_record"`
-	Overall     latency   `json:"latency"`
-	Sizes       []latency `json:"latency_by_bytes"`
+	Schema      string            `json:"schema"`
+	SHA256      string            `json:"input_sha256"`
+	GOOS        string            `json:"goos"`
+	GOARCH      string            `json:"goarch"`
+	GoVersion   string            `json:"go_version"`
+	Dim         int               `json:"dim"`
+	Source      secvec.RiskSource `json:"risk_source,omitempty"`
+	ModelSHA    string            `json:"rank_model_sha256,omitempty"`
+	Run         int               `json:"run"`
+	Warm        int               `json:"warmup_records"`
+	Records     int               `json:"records"`
+	Input       int64             `json:"input_bytes"`
+	Complete    int64             `json:"complete_bytes"`
+	Segments    int64             `json:"segments"`
+	Alert       int               `json:"alert"`
+	Review      int               `json:"review"`
+	Pass        int               `json:"pass"`
+	Incomplete  int               `json:"incomplete"`
+	Elapsed     int64             `json:"elapsed_ns"`
+	CPU         *int64            `json:"process_cpu_ns"`
+	PeakRSS     *int64            `json:"process_peak_rss_bytes"`
+	PoolBytes   int64             `json:"pool_heap_estimate_bytes"`
+	QPS         float64           `json:"records_per_second"`
+	Mbit        float64           `json:"input_Mbit_per_second"`
+	FullMbit    float64           `json:"complete_Mbit_per_second"`
+	NsPerRecord float64           `json:"ns_per_record"`
+	NsPerByte   *float64          `json:"ns_per_byte"`
+	Allocs      float64           `json:"go_allocs_per_record"`
+	Bytes       float64           `json:"go_bytes_per_record"`
+	Overall     latency           `json:"latency"`
+	Sizes       []latency         `json:"latency_by_bytes"`
 }
 
 type verdict struct {
@@ -127,7 +135,7 @@ type verdict struct {
 	source                    secvec.PayloadSource
 	evidence                  secvec.PayloadMatch
 	segments                  int
-	risk                      float32
+	risk                      float64
 	alert, review, incomplete bool
 }
 
@@ -166,6 +174,10 @@ func benchmark(o options, src io.Reader, dst io.Writer) error {
 	if err != nil {
 		return err
 	}
+	detector, err := newDetector(m, o)
+	if err != nil {
+		return err
+	}
 	n := len(data)
 	warm := min(n, 512)
 	signature := hex.EncodeToString(h.Sum(nil))
@@ -174,7 +186,7 @@ func benchmark(o options, src io.Reader, dst io.Writer) error {
 	ref := make([]verdict, n)
 	for run := 0; run < o.runs; run++ {
 		for i, b := range data[:warm] {
-			if _, err := m.DetectPayload(b); err != nil {
+			if _, _, err := detector.detect(b); err != nil {
 				return fmt.Errorf("warmup %d: %w", i+1, err)
 			}
 		}
@@ -182,6 +194,7 @@ func benchmark(o options, src io.Reader, dst io.Writer) error {
 			Schema: "secvec.payload.bench.v1", SHA256: signature, GOOS: runtime.GOOS,
 			GOARCH: runtime.GOARCH, GoVersion: runtime.Version(), Dim: o.dim,
 			Run: run + 1, Warm: warm, Records: n, Input: size,
+			Source: detector.source, ModelSHA: detector.digest,
 		}
 		var a, b runtime.MemStats
 		runtime.GC()
@@ -190,29 +203,28 @@ func benchmark(o options, src io.Reader, dst io.Writer) error {
 		start := time.Now()
 		for i, raw := range data {
 			now := time.Now()
-			d, err := m.DetectPayload(raw)
+			v, scanned, err := detector.detect(raw)
 			times[i] = time.Since(now).Nanoseconds()
 			if err != nil {
 				return fmt.Errorf("record %d: %w", i+1, err)
 			}
-			if d.Alert && d.Review || !d.Incomplete && d.ScannedBytes != len(raw) || d.Incomplete && !d.Alert && !d.Review {
+			if v.alert && v.review || !v.incomplete && scanned != len(raw) || v.incomplete && !v.alert && !v.review {
 				return fmt.Errorf("invalid coverage at record %d", i+1)
 			}
-			v := verdict{d.Family, d.Source, d.Evidence, d.Segments, d.Risk, d.Alert, d.Review, d.Incomplete}
 			if run != 0 && ref[i] != v {
 				return fmt.Errorf("decision changed at record %d", i+1)
 			}
 			ref[i] = v
-			r.Segments += int64(d.Segments)
-			if d.Incomplete {
+			r.Segments += int64(v.segments)
+			if v.incomplete {
 				r.Incomplete++
 			} else {
 				r.Complete += int64(len(raw))
 			}
 			switch {
-			case d.Alert:
+			case v.alert:
 				r.Alert++
-			case d.Review:
+			case v.review:
 				r.Review++
 			default:
 				r.Pass++
@@ -244,7 +256,7 @@ func benchmark(o options, src io.Reader, dst io.Writer) error {
 		runtime.ReadMemStats(&b)
 		r.PoolBytes = max(0, int64(a.HeapAlloc)-int64(b.HeapAlloc))
 		runtime.KeepAlive(ref)
-		runtime.KeepAlive(m)
+		runtime.KeepAlive(detector)
 		r.Sizes = byLength(data, times)
 		r.Overall = summarize(times, 0, maxLen)
 		if err := enc.Encode(r); err != nil {

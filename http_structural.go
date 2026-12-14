@@ -375,7 +375,7 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 		f(i, *p)
 	}
 	if f := h.options.VisitInterpretation; f != nil {
-		visitInterpretations(sc, p.FieldEncoding, p.FieldIsHypothesis(), func(v Interpretation) { f(i, v) })
+		visitInterpretations(sc, p.FieldEncoding, p.FieldIsHypothesis(), func(v Interpretation, _ *ragel.FieldGrams) { f(i, v) })
 	}
 }
 

@@ -64,3 +64,50 @@ func TestInterpretationExport(t *testing.T) {
 		}
 	}
 }
+
+func TestGramExport(t *testing.T) {
+	raw := []string{"large%20box", "large box", "large+box", "", strings.Repeat("one line.\n\n", 3000)}
+	var prefix, out bytes.Buffer
+	if err := export("interpretations", "all", 0, false, framed(raw...), &prefix); err != nil {
+		t.Fatal(err)
+	}
+	if err := export("grams", "all", 0, false, framed(raw...), &out); err != nil {
+		t.Fatal(err)
+	}
+	if string(prefix.Next(8)) != "SVSI0001" || string(out.Next(8)) != "SVSG0001" || binary.Size(gramSuffix{}) != 3584 {
+		t.Fatal("off-line schema")
+	}
+	var reference ragel.FieldGrams
+	for i := range raw {
+		var row, old interpretationRow
+		var grams gramSuffix
+		readSet(t, &prefix, &old)
+		readSet(t, &out, &row)
+		readSet(t, &out, &grams)
+		if old != row {
+			t.Fatal("legacy prefix changed", i)
+		}
+		switch i {
+		case 0:
+			reference = grams[ragel.FieldPercent]
+			if reference == (ragel.FieldGrams{}) || reference == grams[0] {
+				t.Fatal("missing or pooled interpretations")
+			}
+		case 1:
+			if grams[0] != reference {
+				t.Fatal("direct export")
+			}
+		case 2:
+			if grams[ragel.FieldForm] != reference || grams[ragel.FieldPercent] == reference {
+				t.Fatal("form export")
+			}
+		default:
+			if grams != (gramSuffix{}) {
+				t.Fatal("sketch on unavailable segment")
+			}
+		}
+	}
+	if out.Len()+prefix.Len() != 0 {
+		t.Fatal("unexpected suffix")
+	}
+}

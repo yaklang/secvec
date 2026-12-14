@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec"
 	"github.com/yaklang/secvec/internal/offline"
 )
@@ -30,9 +31,21 @@ type interpretationView struct {
 }
 
 func (e *exporter) interpretations(f offline.Frame, out io.Writer) error {
+	return e.writeViews(f, out, nil)
+}
+
+// Each SVSG0001 row is an SVSI0001 row followed by 7 little-endian
+// 4096-bit sketches in the same order. Unretained rows have zero sketches.
+type gramSuffix [len(secvec.PayloadInterpretations{})]ragel.FieldGrams
+
+func (e *exporter) grams(f offline.Frame, out io.Writer) error {
+	return e.writeViews(f, out, new(gramSuffix))
+}
+
+func (e *exporter) writeViews(f offline.Frame, out io.Writer, grams *gramSuffix) error {
 	var row interpretationRow
 	var views secvec.PayloadInterpretations
-	r, err := e.m.DetectPayloadWithInterpretations(f.Raw, secvec.PayloadInterpretationOptions(), func(p secvec.PayloadInterpretation) {
+	save := func(p secvec.PayloadInterpretation) {
 		if p.Length != len(f.Raw) {
 			return
 		}
@@ -40,7 +53,19 @@ func (e *exporter) interpretations(f offline.Frame, out io.Writer) error {
 			row.Lexical = p.Lexical
 		}
 		views[p.Encoding] = p.Interpretation
-	})
+	}
+	var r secvec.PayloadDetection
+	var err error
+	if grams == nil {
+		r, err = e.m.DetectPayloadWithInterpretations(f.Raw, secvec.PayloadInterpretationOptions(), save)
+	} else {
+		r, err = e.m.DetectPayloadWithGrams(f.Raw, func(p secvec.PayloadInterpretation, g ragel.FieldGrams) {
+			if p.Length == len(f.Raw) {
+				grams[p.Encoding] = g
+				save(p)
+			}
+		})
+	}
 	if err != nil {
 		return err
 	}
@@ -64,5 +89,8 @@ func (e *exporter) interpretations(f offline.Frame, out io.Writer) error {
 				Changes: v.Changes, Mapped: v.Mapped, ErrorAt: int32(v.ErrorAt), Vector: v.Vector}
 		}
 	}
-	return binary.Write(out, binary.LittleEndian, &row)
+	if err := binary.Write(out, binary.LittleEndian, &row); err != nil || grams == nil {
+		return err
+	}
+	return binary.Write(out, binary.LittleEndian, grams)
 }
