@@ -275,6 +275,7 @@ type Model struct {
 	Allowlist             []AllowlistEntry `json:"allowlist,omitempty"`
 	AllowlistCosThreshold float32          `json:"allowlist_cos_threshold,omitempty"`
 
+	goSphere      *goSpherePlan
 	goRows        [3]*ordered.Rows
 	totalProtos   int
 	protoColT     []float32     // Column-major [InputDim * totalProtos] for sparse SAXPY dot products
@@ -1231,6 +1232,10 @@ func (m *Model) refreshProtoNormCache() {
 		}
 	}
 
+	m.goSphere = nil
+	if !hasCFastNN {
+		m.goSphere = m.planGoSpheres()
+	}
 	m.goRows = [3]*ordered.Rows{}
 	if h := m.DeepV3; !hasCFastNN && h != nil && h.OutClasses > 0 && h.OutClasses <= 64 {
 		m.goRows[0] = ordered.Pack(h.W2, h.Hidden2, h.Hidden1)
@@ -1945,18 +1950,20 @@ func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vec
 				for c := range protoSim {
 					protoSim[c] = -1
 				}
-				for start := 0; start < totalP; start += len(scratch) {
-					end := min(start+len(scratch), totalP)
-					dots := scratch[:end-start]
-					clear(dots)
-					addPrototypeColumns(dots, sWQ[:D], m.protoColT, totalP, start)
-					for c := range protoSim {
-						base := m.classProtoOff[c]
-						for p := max(start, base); p < min(end, m.classProtoOff[c+1]); p++ {
-							sim := dots[p-start] * invDA * norms[p]
-							if sim > protoSim[c] {
-								protoSim[c] = sim
-								bestProtoIdx[c] = p - base
+				if m.goSphere == nil || !m.routedGoScores(sWQ[:D], activeMask, invDA, protoSim, bestProtoIdx) {
+					for start := 0; start < totalP; start += len(scratch) {
+						end := min(start+len(scratch), totalP)
+						dots := scratch[:end-start]
+						clear(dots)
+						addPrototypeColumns(dots, sWQ[:D], m.protoColT, totalP, start)
+						for c := range protoSim {
+							base := m.classProtoOff[c]
+							for p := max(start, base); p < min(end, m.classProtoOff[c+1]); p++ {
+								sim := dots[p-start] * invDA * norms[p]
+								if sim > protoSim[c] {
+									protoSim[c] = sim
+									bestProtoIdx[c] = p - base
+								}
 							}
 						}
 					}
