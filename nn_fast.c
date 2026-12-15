@@ -295,29 +295,71 @@ SV_ALWAYS_INLINE void sv_lexical_pair(uint64_t gram, uint16_t* out) {
     out[1] = sv_lexical_key(gram + UINT64_C(0xd6e8feb86659fd93));
 }
 
-// Each sampled position yields at most six features. Keep the accumulation
-// order and FP32 rounding of quantizedLexical.ProjectResidualLogits.
-SV_ALWAYS_INLINE void sv_lexical_add_pos(const uint8_t* bytes, size_t length, size_t i,
-                                         uint16_t* features, int* count) {
-    // The last sampled position is length - 3.
-    const uint8_t* src = bytes + i;
-    uint16_t* out = features + *count;
-    uint64_t gram = (UINT64_C(1) << 24) | ((uint64_t)sv_lexical_bytes[src[0]] << 16) |
-                    ((uint64_t)sv_lexical_bytes[src[1]] << 8) | sv_lexical_bytes[src[2]];
-    sv_lexical_pair(gram, out);
-    if (length - i == 3) {
-        *count += 2;
-        return;
+// Slide a five-byte window over the dense prefix and retain the exact
+// marker, byte order and signed hashes of the shorter grams.
+SV_ALWAYS_INLINE uint64_t sv_lexical_prefix(const uint8_t* p) {
+    return ((uint64_t)sv_lexical_bytes[p[0]] << 16) |
+           ((uint64_t)sv_lexical_bytes[p[1]] << 8) | sv_lexical_bytes[p[2]];
+}
+
+SV_ALWAYS_INLINE void sv_lexical_window(uint64_t window, uint16_t* out) {
+    uint64_t x = (UINT64_C(1) << 40) | (window & UINT64_C(0xffffffffff));
+    sv_lexical_pair(x >> 16, out);
+    sv_lexical_pair(x >> 8, out + 2);
+    sv_lexical_pair(x, out + 4);
+}
+
+SV_ALWAYS_INLINE int sv_lexical_collect(const uint8_t* p, size_t length, uint16_t* features) {
+    if (length < 3)
+        return 0;
+    uint64_t window = sv_lexical_prefix(p);
+    uint16_t* out = features;
+    if (length >= 99) {
+        for (size_t i = 3; i < 67; i += 2) {
+            window = (window << 16) | ((uint64_t)sv_lexical_bytes[p[i]] << 8) |
+                     sv_lexical_bytes[p[i + 1]];
+            sv_lexical_window(window, out);
+            out += 6;
+        }
+        p += 64;
+        length -= 64;
+        size_t step = 1 + (length - 3) / 64;
+        if (step > 1) {
+            // step * 64 > length - 3, so there are at most 64 more samples.
+            for (size_t i = 0; i <= length - 3; i += step) {
+                if (i)
+                    window = sv_lexical_prefix(p + i);
+                if (length - i < 5) {
+                    uint64_t gram = (UINT64_C(1) << 24) | (window & 0xffffff);
+                    sv_lexical_pair(gram, out);
+                    out += 2;
+                    if (length - i == 4) {
+                        sv_lexical_pair((gram << 8) | sv_lexical_bytes[p[i + 3]], out);
+                        out += 2;
+                    }
+                    break;
+                }
+                sv_lexical_window((window << 16) | ((uint64_t)sv_lexical_bytes[p[i + 3]] << 8) |
+                                  sv_lexical_bytes[p[i + 4]], out);
+                out += 6;
+            }
+            return (int)(out - features);
+        }
     }
-    gram = (gram << 8) | sv_lexical_bytes[src[3]];
-    sv_lexical_pair(gram, out + 2);
-    if (length - i == 4) {
-        *count += 4;
-        return;
+    if (length > 3) {
+        window = (window << 8) | sv_lexical_bytes[p[3]];
+        for (size_t i = 4; i < length; ++i) {
+            window = (window << 8) | sv_lexical_bytes[p[i]];
+            sv_lexical_window(window, out);
+            out += 6;
+        }
+        uint64_t gram = (UINT64_C(1) << 32) | (window & UINT64_C(0xffffffff));
+        sv_lexical_pair(gram >> 8, out);
+        sv_lexical_pair(gram, out + 2);
+        out += 4;
     }
-    gram = (gram << 8) | sv_lexical_bytes[src[4]];
-    sv_lexical_pair(gram, out + 4);
-    *count += 6;
+    sv_lexical_pair((UINT64_C(1) << 24) | (window & 0xffffff), out);
+    return (int)(out - features) + 2;
 }
 
 static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, size_t length,
@@ -325,18 +367,7 @@ static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, 
     if (length < 3 || !ctx->lexicalWeights)
         return;
     uint16_t features[96 * 6];
-    int count = 0;
-    size_t last = length - 3;
-    if (last < 96) {
-        for (size_t i = 0; i <= last; i++)
-            sv_lexical_add_pos(bytes, length, i, features, &count);
-    } else {
-        for (size_t k = 0; k < 32; k++)
-            sv_lexical_add_pos(bytes, length, k * 2, features, &count);
-        size_t stride = 1 + (last - 64) / 64;
-        for (size_t i = 64, k = 0; i <= last && k < 64; i += stride, k++)
-            sv_lexical_add_pos(bytes, length, i, features, &count);
-    }
+    int count = sv_lexical_collect(bytes, length, features);
     float scale = ctx->lexicalScale / (float)sqrt((double)count);
     // Normalize with the full feature count. Empty buckets add zero to
     // every class. Compact in order, preserving signs and multiplicities.
