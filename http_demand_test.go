@@ -171,3 +171,94 @@ func TestHTTPFieldSteps(t *testing.T) {
 		}
 	}
 }
+
+// The predecessor is the largest sum that can satisfy sum < lower.
+// The upper boundary itself is the smallest sum that can satisfy >=.
+// Rounded addition of a finite leaf is monotone, so checking these two
+// endpoints for every leaf proves each step of the backward induction.
+func TestHTTPExitIntervals(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := d.filter
+	for _, c := range []*httpTreeCut{&f.request, &f.highRequest, &f.weak, &f.decision, &f.high, &d.low, &d.high} {
+		lo, hi := c.cut, c.cut
+		for i := len(c.forest.trees) - 1; i >= 0; i-- {
+			b := c.bounds[i]
+			prev := math.Nextafter(b.lower, math.Inf(-1))
+			for _, n := range c.forest.trees[i] {
+				if n.feature != httpParamLeaf {
+					continue
+				}
+				if !(prev+n.value < lo && b.upper+n.value >= hi) {
+					t.Fatalf("width=%d cut=%g tree=%d invalid exit for leaf=%g", c.forest.width, c.cut, i, n.value)
+				}
+			}
+			lo, hi = b.lower, b.upper
+		}
+	}
+}
+
+// Verify every branch, including those not visited by the sample inputs.
+// Use the sparse request plan even if a dense fold was cheaper at startup.
+func TestHTTPProjectionReadiness(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := d.filter
+	for _, c := range []*httpTreeCut{&f.request, &f.weak, &f.decision, &f.high, &d.low} {
+		w := c.forest.width
+		ready := make([]bool, w)
+		steps := c.fields
+		if c == &f.request {
+			p := featureplan.Compile(w, c.forest.trees, splitFeature)
+			steps = poolSteps(p, c.firstPossibleExit(&f.highRequest))
+			for i := range ready[:128] {
+				ready[i] = true
+			}
+		} else if c != &d.low {
+			for i := range ready {
+				ready[i] = i < DimValueDigits || i >= DimValueSlash
+			}
+		}
+		for i, tree := range c.forest.trees {
+			if i%8 == 0 && len(steps) != 0 && steps[0].before == i {
+				s := steps[0]
+				steps = steps[1:]
+				if s.window {
+					for j := 176; j < 184; j++ {
+						ready[j] = true
+					}
+				}
+				if s.review != 0 {
+					for j := range ready {
+						if s.review&reviewGroup(uint16(j)) != 0 {
+							// A value copy invalidates any postponed ratios.
+							ready[j] = j < DimValueDigits || j >= DimValueSlash
+						}
+					}
+				}
+				for _, dim := range s.dims {
+					j := int(dim)
+					if c == &f.request {
+						j += 128
+					}
+					if ready[j] {
+						t.Fatalf("width=%d tree=%d duplicate projection of %d", w, i, j)
+					}
+					ready[j] = true
+				}
+			}
+			for _, n := range tree {
+				if n.feature != httpParamLeaf && !ready[n.feature] {
+					t.Fatalf("width=%d tree=%d read before projection of %d", w, i, n.feature)
+				}
+			}
+		}
+		if len(steps) != 0 {
+			t.Fatalf("width=%d unused steps=%d", w, len(steps))
+		}
+	}
+}
