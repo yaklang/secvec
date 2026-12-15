@@ -19,7 +19,7 @@ func (m *configStructuredLogModule) Register(b *ragel.Builder) {
 	subs := &m.spec.subs
 	r.cfgLogScore = b.Reg("cfg_log_score")
 	subs.configLog = b.RegisterTrackState("config_log_lex", true, func() ragel.TrackState {
-		return &configLogTrackState{spec: m.spec}
+		return configLogEOF(r.cfgLogScore)
 	})
 }
 
@@ -84,8 +84,21 @@ func init() {
 	cfgLogAC = newMiniMaskAC(pats)
 }
 
+// This observer has no per-byte state. Keep its large lexer buffers
+// local to EOF so disabled tracks and dormant lanes need no storage.
+type configLogEOF ragel.RegID
+
+func (configLogEOF) Reset()                           {}
+func (configLogEOF) Step(*ragel.ActionCtx, byte) bool { return false }
+func (configLogEOF) EOFOnly() bool                    { return true }
+func (id configLogEOF) OnEOF(ctx *ragel.ActionCtx) {
+	var evaluator configLogTrackState
+	if score := evaluator.evalBytes(ctx.TrackBytes()); score > 0 {
+		ctx.SetRegMax(ragel.RegID(id), score)
+	}
+}
+
 type configLogTrackState struct {
-	spec *embedRulesSpec
 	dead bool
 
 	rawN      int
@@ -109,12 +122,6 @@ func (c *configLogTrackState) Reset() {
 	c.escPend = false
 	c.hasJSONEsc = false
 }
-
-func (c *configLogTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
-	return false
-}
-
-func (c *configLogTrackState) EOFOnly() bool { return true }
 
 func (c *configLogTrackState) stepByte(b byte) bool {
 	if c.dead {
@@ -231,12 +238,6 @@ func (c *configLogTrackState) evalString(s string) int32 {
 		}
 	}
 	return c.finishScore()
-}
-
-func (c *configLogTrackState) OnEOF(ctx *ragel.ActionCtx) {
-	if sc := c.evalBytes(ctx.TrackBytes()); sc > 0 {
-		ctx.SetRegMax(c.spec.regs.cfgLogScore, sc)
-	}
 }
 
 type configLogCoreLexer struct {

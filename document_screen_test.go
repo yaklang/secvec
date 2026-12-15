@@ -103,7 +103,8 @@ func FuzzScreenDocument(f *testing.F) {
 // Use actual scan metadata, including the trim and whitespace counters
 // on a decoded track. A negative gate must imply a zero full lexer score.
 func TestDocumentGatesOnScanTracks(t *testing.T) {
-	p := getRulesEngine().prog
+	e := getRulesEngine()
+	p := e.prog
 	sc, err := p.NewScratch()
 	if err != nil {
 		t.Fatal(err)
@@ -126,6 +127,16 @@ func TestDocumentGatesOnScanTracks(t *testing.T) {
 						continue
 					}
 					data = sc.NormBytes()
+				}
+				track := ragel.TrackRaw
+				if decoded {
+					track = ragel.TrackDecoded
+				}
+				if got, want := sc.TrackReg(track, e.regs.regexRuleScore), rx.evalBytes(data); got != want {
+					t.Fatalf("regex EOF score %d, want %d, decoded=%v", got, want, decoded)
+				}
+				if got, want := sc.TrackReg(track, e.regs.cfgLogScore), log.evalBytes(data); got != want {
+					t.Fatalf("log EOF score %d, want %d, decoded=%v", got, want, decoded)
 				}
 				if st.HasAnyActiveByte(decoded, &maskRegexRuleCand) && !possibleRegexDocument(st, decoded, data) && rx.evalBytes(data) != 0 {
 					t.Fatalf("discarded regex score for %q, decoded=%v", input, decoded)
