@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/yaklang/secvec/internal/ordered"
@@ -431,6 +432,23 @@ func severityLabelCN(sev uint8, isAttack bool) string {
 // BriefCN returns a direct Chinese interpretation focused on CWE + probability percentage + attack method,
 // e.g. "[CWE-89] 94.8% 概率为 SQL 注入（校准可信度 94.8% · T4_Critical 极高可信）：SQL 数据库注入..."
 func (p Prediction) BriefCN() string {
+	if !p.IsAttack && !p.IsOOD && p.Confidence == 0 && p.AttackProb == 0 && p.ExplanationCN != "" {
+		return p.ExplanationCN
+	}
+	var b strings.Builder
+	b.Grow(112 + len(p.CNName) + len(p.CNDescription))
+	p.writeBriefCN(&b)
+	return b.String()
+}
+
+// Match fmt's fixed-point formatting of float32 operands. In particular
+// percentage multiplication is rounded to float32 before conversion.
+func writePredictionNumber(b *strings.Builder, x float32, digits int) {
+	var buf [48]byte
+	b.Write(strconv.AppendFloat(buf[:0], float64(x), 'f', digits, 32))
+}
+
+func (p *Prediction) writeBriefCN(b *strings.Builder) {
 	cnName := p.CNName
 	cnDesc := p.CNDescription
 	if cnName == "" || cnDesc == "" {
@@ -450,48 +468,63 @@ func (p Prediction) BriefCN() string {
 	if cnName == "" {
 		cnName = p.Label
 	}
-	if !p.IsAttack {
-		if p.IsOOD {
-			if cnName != "" {
-				return fmt.Sprintf("[OOD 未知分布 · %s] 未命中已知攻击模型（最近邻相似度 %.1f%%，最接近：%s）",
-					TierBenign, p.ProtoSimilarity*100, cnName)
-			}
-			return fmt.Sprintf("[OOD 未知分布 · %s] 未命中已知攻击模型（最近邻相似度 %.1f%%）",
-				TierBenign, p.ProtoSimilarity*100)
+	switch {
+	case !p.IsAttack && p.IsOOD:
+		b.WriteString("[OOD 未知分布 · " + TierBenign + "] 未命中已知攻击模型（最近邻相似度 ")
+		writePredictionNumber(b, p.ProtoSimilarity*100, 1)
+		b.WriteByte('%')
+		if cnName != "" {
+			b.WriteString("，最接近：")
+			b.WriteString(cnName)
 		}
-		// A structural rule can supply an explanation without a model score.
+		b.WriteString("）")
+		return
+	case !p.IsAttack:
 		if p.Confidence == 0 && p.AttackProb == 0 && p.ExplanationCN != "" {
-			return p.ExplanationCN
+			b.WriteString(p.ExplanationCN)
+			return
 		}
-		base := fmt.Sprintf("[正常 · %s] %.1f%% 概率为 %s（攻击总概率 %.1f%%）",
-			TierBenign, p.Confidence*100, cnName, p.AttackProb*100)
-		if cnDesc != "" {
-			base += "：" + cnDesc
+		b.WriteString("[正常 · " + TierBenign + "] ")
+		writePredictionNumber(b, p.Confidence*100, 1)
+		b.WriteString("% 概率为 ")
+		b.WriteString(cnName)
+		b.WriteString("（攻击总概率 ")
+		writePredictionNumber(b, p.AttackProb*100, 1)
+		b.WriteString("%）")
+	default:
+		tag := p.CWE
+		if tag == "" {
+			tag = p.Meta.CWE
 		}
-		return base
+		if tag == "" {
+			tag = p.Label
+		}
+		cred := p.Credibility
+		if cred == 0 {
+			cred = p.AlertCredibility()
+		}
+		tier := p.Tier
+		if tier == "" {
+			tier = p.TriageTier()
+		}
+		b.WriteByte('[')
+		b.WriteString(tag)
+		b.WriteString("] ")
+		writePredictionNumber(b, p.Confidence*100, 1)
+		b.WriteString("% 概率为 ")
+		b.WriteString(cnName)
+		b.WriteString("（校准可信度 ")
+		writePredictionNumber(b, cred*100, 1)
+		b.WriteString("% · ")
+		b.WriteString(tier)
+		b.WriteByte(' ')
+		b.WriteString(tierLabelCN(tier))
+		b.WriteString("）")
 	}
-	cwe := p.CWE
-	if cwe == "" {
-		cwe = p.Meta.CWE
-	}
-	tag := "[" + p.Label + "] "
-	if cwe != "" {
-		tag = "[" + cwe + "] "
-	}
-	cred := p.Credibility
-	if cred == 0 {
-		cred = p.AlertCredibility()
-	}
-	tier := p.Tier
-	if tier == "" {
-		tier = p.TriageTier()
-	}
-	out := fmt.Sprintf("%s%.1f%% 概率为 %s（校准可信度 %.1f%% · %s %s）",
-		tag, p.Confidence*100, cnName, cred*100, tier, tierLabelCN(tier))
 	if cnDesc != "" {
-		out += "：" + cnDesc
+		b.WriteString("：")
+		b.WriteString(cnDesc)
 	}
-	return out
 }
 
 // ExplainCN returns the cached Chinese white-box explanation if present, or synthesizes one on demand.
@@ -504,8 +537,15 @@ func (p Prediction) ExplainCN() string {
 
 func (p Prediction) buildExplanationCN() string {
 	var b strings.Builder
-	b.Grow(256)
-	b.WriteString(p.BriefCN())
+	size := 232 + len(p.CNName) + len(p.CNDescription) + len(p.CWE)
+	if p.IsAttack {
+		size += 96
+	}
+	for i := 0; i < min(3, len(p.TopDrivers)); i++ {
+		size += max(len(p.TopDrivers[i].CNName), len(p.TopDrivers[i].Name)) + 12
+	}
+	b.Grow(size)
+	p.writeBriefCN(&b)
 	if len(p.TopDrivers) > 0 {
 		b.WriteString("；白盒触发依据：")
 		maxD := len(p.TopDrivers)
@@ -521,30 +561,41 @@ func (p Prediction) buildExplanationCN() string {
 			if name == "" {
 				name = d.Name
 			}
-			fmt.Fprintf(&b, "%s(%.2f)", name, d.Value)
+			b.WriteString(name)
+			b.WriteByte('(')
+			writePredictionNumber(&b, d.Value, 2)
+			b.WriteByte(')')
 		}
 	}
 	if p.IsAttack {
+		b.WriteString("；原型相似度 ")
+		writePredictionNumber(&b, p.ProtoSimilarity*100, 1)
 		tier := p.Tier
 		if tier == "" {
 			tier = p.TriageTier()
 		}
 		switch tier {
 		case TierCritical:
-			fmt.Fprintf(&b, "；原型相似度 %.1f%%，攻击意图明确且误报率极低，可直接用于高优告警或联动规则阻断。", p.ProtoSimilarity*100)
+			b.WriteString("%，攻击意图明确且误报率极低，可直接用于高优告警或联动规则阻断。")
 		case TierHigh:
-			fmt.Fprintf(&b, "；原型相似度 %.1f%%，位于高可信区间（外部 OOD 精确率约 97.1%%），建议优先核验或告警阻断。", p.ProtoSimilarity*100)
+			b.WriteString("%，位于高可信区间（外部 OOD 精确率约 97.1%），建议优先核验或告警阻断。")
 		case TierReview:
-			fmt.Fprintf(&b, "；原型相似度 %.1f%%，位于待复核灰度区，可能与正常语法存在重叠，建议人工复核或结合精确规则判定。", p.ProtoSimilarity*100)
+			b.WriteString("%，位于待复核灰度区，可能与正常语法存在重叠，建议人工复核或结合精确规则判定。")
 		default:
-			fmt.Fprintf(&b, "；原型相似度 %.1f%%、攻击总概率 %.1f%%，存在类间投票分散或碰撞弱信号，仅建议审计落盘或聚类去重。", p.ProtoSimilarity*100, p.AttackProb*100)
+			b.WriteString("%、攻击总概率 ")
+			writePredictionNumber(&b, p.AttackProb*100, 1)
+			b.WriteString("%，存在类间投票分散或碰撞弱信号，仅建议审计落盘或聚类去重。")
 		}
 	} else if p.IsOOD {
 		b.WriteString("；输入偏离已训练分布范围，按非阻断未知分布拒识处理。")
 	} else if p.AttackProb >= 0.15 {
-		fmt.Fprintf(&b, "；白盒上下文/形态抑制生效（原型相似度 %.1f%%），已消除误报风险。", p.ProtoSimilarity*100)
+		b.WriteString("；白盒上下文/形态抑制生效（原型相似度 ")
+		writePredictionNumber(&b, p.ProtoSimilarity*100, 1)
+		b.WriteString("%），已消除误报风险。")
 	} else {
-		fmt.Fprintf(&b, "；原型相似度 %.1f%%，特征与正常样本基线高度吻合。", p.ProtoSimilarity*100)
+		b.WriteString("；原型相似度 ")
+		writePredictionNumber(&b, p.ProtoSimilarity*100, 1)
+		b.WriteString("%，特征与正常样本基线高度吻合。")
 	}
 	return b.String()
 }
@@ -2479,7 +2530,13 @@ func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vec
 	if numC < topN {
 		topN = numC
 	}
-	topK := make([]ClassScore, topN)
+	// The two returned slices are independently writable. Cap each at
+	// its visible length to preserve append behavior and caller ownership.
+	detail := new(struct {
+		scores  [3]ClassScore
+		drivers [5]DimExplanation
+	})
+	topK := detail.scores[:topN:topN]
 	for i := 0; i < topN; i++ {
 		ci := order[i]
 		topK[i] = ClassScore{
@@ -2493,7 +2550,7 @@ func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vec
 	var drivers []DimExplanation
 	if len(winEntry.Prototypes) > 0 && bestProtoIdx[winIdx] >= 0 && bestProtoIdx[winIdx] < len(winEntry.Prototypes) {
 		p := winEntry.Prototypes[bestProtoIdx[winIdx]]
-		drivers = explainDriversSlice(raw, p.RawMean, m.FeatureWeights, 5)
+		drivers = explainDriversInto(raw, p.RawMean, m.FeatureWeights, &detail.drivers)
 	}
 
 	pred.TopK = topK
@@ -2502,16 +2559,9 @@ func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vec
 	return pred
 }
 
-func explainDriversSlice(rawVec, protoMean, fw []float32, topK int) []DimExplanation {
-	if topK <= 0 {
-		topK = 5
-	}
-	const maxStackTop = 8
-	if topK > maxStackTop {
-		topK = maxStackTop
-	}
+func explainDriversInto(rawVec, protoMean, fw []float32, top *[5]DimExplanation) []DimExplanation {
+	const topK = 5
 	n := minInt(len(rawVec), minInt(len(protoMean), minInt(len(fw), DimPVec4x)))
-	var top [maxStackTop]DimExplanation
 	cnt := 0
 	for i := 0; i < n; i++ {
 		sp := allDimSpecs[i]
@@ -2551,9 +2601,7 @@ func explainDriversSlice(rawVec, protoMean, fw []float32, topK int) []DimExplana
 	if cnt == 0 {
 		return nil
 	}
-	out := make([]DimExplanation, cnt)
-	copy(out, top[:cnt])
-	return out
+	return top[:cnt:cnt]
 }
 
 // LearnIncremental adds a new class or appends prototypes using 64d PVecs (v1 compatible).
