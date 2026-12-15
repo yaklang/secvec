@@ -226,3 +226,49 @@ func TestBusinessContentDialog(t *testing.T) {
 		t.Fatal("scope of unpaired role")
 	}
 }
+
+func TestBusinessContentRequiresSpeakerSupport(t *testing.T) {
+	f := func(body string) HTTPBusinessObservation { return businessExample(t, businessRequest(body)) }
+	user := f(`{"messages":[{"role":"user","content":"book club"}]}`)
+	neutral := f(`{"role":"writer","content":"reading list"}`)
+	detached := f(`{"messages":[{"role":"user","content":"book club"},{"content":"same day"}]}`)
+	duplicate := f(`{"messages":[{"role":"user","content":"book club","role":null}]}`)
+	for _, allow := range []bool{false, true} {
+		var examples []HTTPBusinessExample
+		for _, group := range []string{"a", "b", "c"} {
+			examples = append(examples, HTTPBusinessExample{"notes", group, user})
+			if allow || group == "a" {
+				examples = append(examples, HTTPBusinessExample{"notes", group, neutral})
+			}
+		}
+		m, err := FitHTTPBusinessContent(examples, HTTPBusinessOptions{MaxCenters: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := m.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err = ParseHTTPBusinessModel(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Classify(&user).Label != "notes" || (m.Classify(&neutral).Label != "") != allow {
+			t.Fatal("speaker support must come from independent groups")
+		}
+		if x := m.Classify(&detached); x.Mismatch&HTTPBusinessMessage == 0 || x.Label != "" {
+			t.Fatalf("borrowed the nearest speaker %+v", x)
+		}
+		if !allow && m.Classify(&duplicate).Label != "" {
+			t.Fatal("lost a required binding")
+		}
+		// A valid checksum cannot add an unsupported reply to this center.
+		pos := businessHeader + 1 + int(b[businessHeader]) + 8 + 2*len(businessValues{}) + 2*speakerPair
+		b[pos+1] |= 1 << 2
+		body := b[:len(b)-sha256.Size]
+		sum := sha256.Sum256(body)
+		if _, err = ParseHTTPBusinessModel(append(body, sum[:]...)); err == nil {
+			t.Fatal("accepted reply support without a reply coordinate")
+		}
+	}
+}

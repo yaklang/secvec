@@ -56,14 +56,28 @@ func main() {
 	// Synthetic examples from three imaginary contracts per workload.
 	// Keep derivatives of a template together in real training and testing.
 	var examples []sv.HTTPBusinessExample
-	for _, x := range []struct{ label, group, body string }{
+	type example struct{ label, group, body string }
+	samples := []example{
 		{"catalog", "books", `{"q":"birds","page":1}`},
 		{"catalog", "music", `{"search":"jazz","limit":5}`},
 		{"catalog", "films", `{"keyword":"drama","offset":3}`},
 		{"orders", "parts", `{"sku":"wheel","qty":2}`},
 		{"orders", "plants", `{"product_id":73,"quantity":1}`},
 		{"orders", "paper", `{"item_id":"card","units":10}`},
-	} {
+	}
+	if *content {
+		// The two workloads use the same keys. What matters is who
+		// supplies the document and who supplies the plain text.
+		samples = append(samples,
+			example{"render", "news", `{"messages":[{"role":"user","content":"Format the news"},{"role":"assistant","content":"<p>News</p>"}]}`},
+			example{"render", "calendar", `{"messages":[{"role":"user","content":"Make a calendar"},{"role":"assistant","content":"<b>Friday</b>"}]}`},
+			example{"render", "index", `{"messages":[{"role":"user","content":"List the items"},{"role":"assistant","content":"<li>List</li>"}]}`},
+			example{"summarize", "trips", `{"messages":[{"role":"user","content":"<p>Tours</p>"},{"role":"assistant","content":"Visit the park"}]}`},
+			example{"summarize", "sports", `{"messages":[{"role":"user","content":"<b>Match</b>"},{"role":"assistant","content":"Even score"}]}`},
+			example{"summarize", "museum", `{"messages":[{"role":"user","content":"<li>Art</li>"},{"role":"assistant","content":"New exhibition"}]}`},
+		)
+	}
+	for _, x := range samples {
 		_, obs, err := worker.InspectBusiness(ctx, plan, request(x.body), opts)
 		must(err)
 		examples = append(examples, sv.HTTPBusinessExample{Label: x.label, Group: x.group, Observation: obs})
@@ -95,11 +109,19 @@ func main() {
 			fmt.Printf("center=%d label=%q support=%d cohesion=%.3f\n", i, center.Label, center.Support, center.Cohesion)
 		}
 	}
-	for _, body := range []string{
+	bodies := []string{
 		`{"term":"history","page_size":5}`,
 		`{"articleRef":"journal","copies":2}`,
 		`[{"articleRef":"journal"},{"copies":2}]`,
-	} {
+	}
+	if *content {
+		bodies = append(bodies,
+			`{"messages":[{"role":"user","content":[{"type":"input_text","text":"Weekly note"}]},{"role":"assistant","content":[{"type":"output_text","text":"<p>Plans</p>"}]}]}`,
+			`{"messages":[{"role":"user","content":"<p>Plans</p>"},{"role":"assistant","content":"Weekly note"}]}`,
+			`{"messages":[{"role":"user"},{"content":"Weekly note"},{"role":"assistant","content":"<p>Plans</p>"}]}`,
+		)
+	}
+	for _, body := range bodies {
 		result, obs, err := worker.InspectBusiness(ctx, plan, request(body), opts)
 		must(err)
 		match := model.Classify(&obs)

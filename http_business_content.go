@@ -22,6 +22,7 @@ const (
 	messagePair    = 3
 	speakerPair    = 8
 	contentTail    = bizRelation + 13 // replaces upload and RPC
+	messageKeys    = 3 << (2 * messagePair)
 )
 
 // A verified speaker owns the typed text parts of its own message.
@@ -30,7 +31,7 @@ const (
 func (m *HTTPBusinessModel) observedValues(o *HTTPBusinessObservation) businessValues {
 	v := o.values
 	if m.content && o.typedParts {
-		v[businessScalarValue] |= 3 << (2 * messagePair)
+		v[businessScalarValue] |= messageKeys
 	}
 	return v
 }
@@ -43,6 +44,45 @@ type businessShapes [contentKeys + int(HTTPRoleMetadata) + 1]uint16
 // classes for each pair, independently in each enclosing object. The
 // final mask records which of the two speakers owns each kind of text.
 type businessPairs [speakerPair + 1]uint16
+
+// The low byte captures the kinds of text owned by each speaker. Learn
+// the speaker set separately in the high byte. Without this second
+// check, a missing or ambiguous role could only make a mismatch vanish.
+// A dangling role or text in another scope is a different configuration.
+func (o *HTTPBusinessObservation) observedPairs() businessPairs {
+	p := o.ordered
+	if p[messagePair] == 0 {
+		return p
+	}
+	var state uint
+	if p[speakerPair]&15 != 0 {
+		state |= 1
+	}
+	if p[speakerPair]&240 != 0 {
+		state |= 2
+	}
+	if o.unpaired&messageKeys != 0 {
+		state |= 4
+	}
+	p[speakerPair] |= 1 << (8 + state)
+	return p
+}
+
+// A frequent speaker set need not have a frequent text kind. Check its
+// supporting coordinates independently of the ordered kind mask.
+func (c *businessCenter) supportedSpeakers(mask uint16) bool {
+	state := mask >> 8
+	var present uint16
+	for j, v := range c.vector[bizMorph:bizUnpaired] {
+		if v > 0 {
+			present |= 1 << j
+		}
+	}
+	return mask&255&^present == 0 &&
+		(state&0xaa == 0 || present&15 != 0) &&
+		(state&0xcc == 0 || present&240 != 0) &&
+		(state&0xf0 == 0 || c.vector[bizUnpaired+2*messagePair] > 0 || c.vector[bizUnpaired+2*messagePair+1] > 0)
+}
 
 const (
 	shapeOpaque uint16 = 1 << iota

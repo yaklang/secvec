@@ -179,13 +179,8 @@ func ParseHTTPBusinessModel(data []byte) (*HTTPBusinessModel, error) {
 		}
 		for pair, mask := range c.ordered {
 			if pair == speakerPair {
-				if mask > 255 {
+				if mask != 0 && !c.supportedSpeakers(mask) {
 					return nil, errBusinessData
-				}
-				for j := 0; j < 8; j++ {
-					if mask&(1<<j) != 0 && c.vector[bizMorph+j] == 0 {
-						return nil, errBusinessData
-					}
 				}
 				pair = messagePair
 			}

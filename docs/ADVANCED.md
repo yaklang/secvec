@@ -446,6 +446,12 @@ case result.Resolution != 0:
   number and can be matched against `HTTPRegion.Index`. A field outside
   top-K can still trigger an alert. The record contains no request bytes.
   A zero kind leaves the model and context checks responsible for the decision.
+* `HTTPBehaviorPromptDirective` records a scoped instruction in an explicit
+  input field or the user's content in a JSON `messages` array. The scanner
+  binds the action and its object on one track. The role may follow the
+  content on the wire. Separate elements cannot provide a missing role.
+  This behavior is observational in shadow mode and cannot authorize
+  `WouldBlock`. Other security checks still cover all fields.
 * `HTTPBehaviorSystemPath` records a sensitive file reference with paired
   anomalous separators or repeated traversal in one field. The independent
   `HTTPExposureProbe` signal identifies GET or HEAD requests for private
@@ -775,6 +781,31 @@ both keys alone is a weaker signal.
    Only 32 distinct objects containing recognized keys are tracked. Overflow
    prevents classification without shortening the security scan. A request
    with just a path and headers provides insufficient business data.
+
+If an operation moves between query, form and JSON, try
+`FitHTTPBusinessContent(examples, options)` with the same observations.
+This alternative groups requests by roles, value shapes and ordered pairs
+within the same object. A change of carrier alone contributes no weight.
+For example, a metric name accompanied by a sentence differs from a
+sentence accompanied by a short reading. Each observed combination needs
+support from `MinGroups` independent groups in the nearest center.
+
+For a JSON `messages` array the content model also recognizes text parts
+inside their owning message. It binds user and assistant text separately.
+A message containing exactly `role` and `content` can carry a string or a
+list of parts. A supported part contains `type` and `text`. The types
+`input_text` and `output_text` must agree with the speaker, while `text`
+works for either. The model learns which speakers occur together and
+whether unmatched keys are present. Missing support can set
+`Mismatch & HTTPBusinessMessage` and withhold the label. The transport
+projection and `summary.Signals()` retain the original object boundaries.
+Run `go run -tags minirehs_regions ./examples/12_business -content` to
+compare identical content assigned to different speakers.
+
+Choose the fitting mode offline. The serialized model records its
+projection, so the application uses `Classify` in both cases. Existing
+business artifacts keep their previous behavior. Deploy the reader with
+content support before sending a new artifact to a worker.
 
 For deployment, `bound, err := model.BindVocabulary(profile)` pins a copy
 to a specific alias mapping. Nil pins the built-in vocabulary. The original

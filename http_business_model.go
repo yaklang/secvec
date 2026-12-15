@@ -244,7 +244,7 @@ func (m *HTTPBusinessModel) Classify(o *HTTPBusinessObservation) HTTPBusinessMat
 	out := HTTPBusinessMatch{Similarity: best, Margin: best - second, Support: c.groups, Cohesion: c.cohesion}
 	out.Mismatch = c.values.mismatch(m.observedValues(o))
 	if m.content {
-		out.Mismatch |= c.ordered.mismatch(o.ordered)
+		out.Mismatch |= c.ordered.mismatch(o.observedPairs())
 	}
 	switch {
 	case best < m.options.MinSimilarity:
@@ -370,7 +370,7 @@ func fitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions, co
 				v := vectors[order[0]]
 				values.add(m.observedValues(&e.Observation))
 				if content {
-					for i, mask := range e.Observation.ordered {
+					for i, mask := range e.Observation.observedPairs() {
 						ordered[i] |= mask
 					}
 				}
