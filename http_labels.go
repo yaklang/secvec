@@ -204,7 +204,7 @@ func verifiedLabels(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v *PVec
 		return false
 	}
 	field, r := sc.FieldSyntax(), sc.FieldReduction()
-	if field == nil || field.Encoding != ragel.FieldPercent || field.ErrorAt != -1 || field.MapLimited || field.Summary == nil || r == nil {
+	if !nativeFieldMapped(field, ragel.FieldPercent) || r == nil {
 		return false
 	}
 	p := field.Summary

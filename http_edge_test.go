@@ -44,6 +44,19 @@ func TestEdgeRouteIsolatesRecordBudget(t *testing.T) {
 	if records, ok := e.route(&w); !ok || records == plain {
 		t.Fatal("reservation policies share a route key")
 	}
+	seen := make(map[edgeID]bool)
+	for i := 0; i < 64; i++ {
+		w.SetFramingOptions(HTTPFramingOptions{
+			WireMessage: i&1 != 0, UnfoldHeaders: i&2 != 0,
+			JSONContainers: i&4 != 0, Base64JSON: i&8 != 0,
+			JSONSingleQuotes: i&16 != 0, JSONBareKeys: i&32 != 0,
+		})
+		id, ok := e.route(&w)
+		if !ok || seen[id] || id == plain {
+			t.Fatal("framing policies share a route key")
+		}
+		seen[id] = true
+	}
 }
 
 func TestEdgeKnownRecordDoesNotNeedFeedback(t *testing.T) {

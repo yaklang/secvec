@@ -16,10 +16,22 @@ import (
 	"os"
 
 	"github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/cmd/internal/benchflag"
 	"github.com/yaklang/secvec/internal/offline"
 )
 
 type options struct {
+	result                     bool
+	capture                    string
+	payloadRank                string
+	viewRank                   string
+	semanticRank               string
+	fieldRank                  string
+	jointRank                  string
+	httpSemantic               string
+	shadow                     string
+	probeOrder                 string
+	probeK                     int
 	structure                  string
 	limits                     offline.StructureLimits
 	mode, format, profile      string
@@ -29,6 +41,7 @@ type options struct {
 	maxBytes                   int64
 	dim                        int
 	budget                     secvec.HTTPByteBudget
+	framing                    secvec.HTTPFramingOptions
 	cfg                        secvec.HTTPMultiConfig
 }
 
@@ -41,6 +54,15 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags := flag.NewFlagSet("secvec-replay", flag.ContinueOnError)
 	flags.SetOutput(diag)
 	flags.StringVar(&o.mode, "mode", "http", "http or payload")
+	flags.BoolVar(&o.result, "result", false, "emit unified detection results without a decision policy")
+	flags.StringVar(&o.capture, "capture", "", "trusted HTTP capture state for -result (unknown, partial or complete, default unknown)")
+	flags.StringVar(&o.payloadRank, "payload-rank", "", "local SVPRNK01 forest or SVPRNK02 ensemble for auxiliary payload ranking (fixed syntax options)")
+	flags.StringVar(&o.viewRank, "view-rank", "", "local SVVRNK01 ensemble for whole-value ranking (-mode payload -dim 128 -result)")
+	flags.StringVar(&o.semanticRank, "semantic-rank", "", "local SVSEMR01 with 128d payload -result or as the teacher for -http-semantic-rank")
+	flags.StringVar(&o.fieldRank, "field-rank", "", "local SVFRNK01 ensemble for auxiliary HTTP value ranking (fixed syntax options)")
+	flags.StringVar(&o.jointRank, "joint-rank", "", "local SVJRNK01 content ensemble for HTTP -result (fixed syntax options)")
+	flags.StringVar(&o.httpSemantic, "http-semantic-rank", "", "local SVHSRM01 for HTTP -result, with its SVSEMR01 teacher in -semantic-rank")
+	flags.StringVar(&o.shadow, "shadow", "", "compact HTTP enforcement audit with exact scores (complete, partial or unknown input)")
 	flags.StringVar(&o.format, "format", "framed", "binary input on stdin (framed)")
 	flags.Int64Var(&o.maxBytes, "max-request-bytes", 128<<20, "maximum bytes per input frame")
 	flags.BoolVar(&o.digest, "input-sha256", false, "include a per-input SHA-256 for local joins")
@@ -61,8 +83,11 @@ func parse(args []string, diag io.Writer) (options, error) {
 	flags.IntVar(&o.budget.StandardBytes, "standard-bytes", 0, "reserve upper payload and field limits for plain bodies and uploads (zero for uniform limits)")
 	flags.BoolVar(&o.budget.RecordReserve, "record-reserve", false, "share the reserve across JSON and form fields, keeping -standard-bytes per field")
 	flags.BoolVar(&cfg.ContentDecoded, "content-decoded", false, "trusted upstream has removed Content-Encoding")
+	benchflag.BindFraming(flags, &o.framing)
 	flags.IntVar(&cfg.Selection.MinK, "min-k", cfg.Selection.MinK, "minimum retained fields")
 	flags.IntVar(&cfg.Selection.MaxK, "max-k", cfg.Selection.MaxK, "maximum retained fields, zero for no cap")
+	flags.StringVar(&o.probeOrder, "selection-probe", "", "observe a second value selection (wire, length or window) without changing detection")
+	flags.IntVar(&o.probeK, "probe-k", 0, "fixed probe K in 1..256 (zero mirrors bounded primary selection)")
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
 	}
@@ -72,6 +97,15 @@ func parse(args []string, diag io.Writer) (options, error) {
 	if o.origins && (o.structure == "off" || o.structure == "") {
 		return options{}, errors.New("structure evidence requires syntax telemetry")
 	}
+	if o.result && (o.origins || o.names || o.spans || o.all || o.sourceMap || o.shadow != "" || o.probeOrder != "") {
+		return options{}, errors.New("unified results exclude field traces, shadow decisions and probes")
+	}
+	if o.capture != "" && (!o.result || o.mode != "http" || o.capture != "complete" && o.capture != "partial" && o.capture != "unknown") {
+		return options{}, errors.New("capture requires HTTP results and a complete, partial or unknown state")
+	}
+	if o.result && o.mode == "http" && o.capture == "" {
+		o.capture = "unknown"
+	}
 	if err := o.limits.Check(o.structure != "off" && o.structure != ""); err != nil {
 		return options{}, err
 	}
@@ -79,7 +113,7 @@ func parse(args []string, diag io.Writer) (options, error) {
 		var incompatible bool
 		flags.Visit(func(f *flag.Flag) {
 			switch f.Name {
-			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages":
+			case "mode", "format", "dim", "max-request-bytes", "input-sha256", "structure-bytes", "structure-tokens", "structure-depth", "structure-evidence", "inner-languages", "sql-relations", "html-attributes", "resource-relations", "payload-rank", "view-rank", "semantic-rank", "result":
 			case "structure":
 				incompatible = incompatible || o.structure != "off" && o.structure != "all"
 			default:
@@ -89,7 +123,36 @@ func parse(args []string, diag io.Writer) (options, error) {
 		if incompatible || o.dim != 64 && o.dim != 128 {
 			return options{}, errors.New("payload mode requires 64 or 128 dimensions and no HTTP options")
 		}
+		if o.payloadRank != "" && o.structure != "off" {
+			return options{}, errors.New("payload ranking has its own fixed syntax profile")
+		}
+		if o.viewRank != "" && (!o.result || o.dim != 128 || o.payloadRank != "" || o.structure != "off") {
+			return options{}, errors.New("view ranking requires 128d payload results without another ranker or syntax options")
+		}
+		if o.semanticRank != "" && (!o.result || o.dim != 128 || o.payloadRank != "" || o.viewRank != "" || o.structure != "off") {
+			return options{}, errors.New("semantic ranking requires 128d payload results without another ranker or syntax options")
+		}
 	} else {
+		if o.payloadRank != "" || o.viewRank != "" || o.semanticRank != "" && o.httpSemantic == "" {
+			return options{}, errors.New("payload ranking requires payload mode")
+		}
+		if o.httpSemantic != "" && (!o.result || o.semanticRank == "" || o.fieldRank != "" || o.jointRank != "" || o.structure != "off") {
+			return options{}, errors.New("HTTP semantic ranking requires -result and -semantic-rank without other field or syntax options")
+		}
+		if o.fieldRank != "" && o.structure != "off" {
+			return options{}, errors.New("field ranking has its own fixed syntax profile")
+		}
+		if o.jointRank != "" && (!o.result || o.fieldRank != "" || o.structure != "off") {
+			return options{}, errors.New("joint ranking requires HTTP -result without other field or syntax options")
+		}
+		if o.shadow != "" {
+			if o.shadow != "complete" && o.shadow != "partial" && o.shadow != "unknown" {
+				return options{}, errors.New("shadow expects complete, partial or unknown input")
+			}
+			if o.names || o.all || o.spans || o.sourceMap || o.probeOrder != "" || o.structure != "off" {
+				return options{}, errors.New("compact shadow audit excludes field traces, structure and probes")
+			}
+		}
 		if _, err := secvec.ParseHTTPStructureMode(o.structure); err != nil {
 			return options{}, err
 		}
@@ -115,6 +178,9 @@ func parse(args []string, diag io.Writer) (options, error) {
 		k := cfg.Selection
 		if k.MinK < 0 || k.MaxK < 0 || k.MaxK > 0 && k.MinK > k.MaxK {
 			return options{}, errors.New("invalid HTTP selection limits")
+		}
+		if _, err := o.probeConfig(); err != nil {
+			return options{}, err
 		}
 	}
 	return o, nil
@@ -158,6 +224,7 @@ func buildProfile(o options) (*secvec.HTTPProfile, error) {
 	}
 	var w secvec.HTTPRegionWorkspace
 	defer w.Close()
+	w.SetFramingOptions(o.framing)
 	if err := w.SetByteBudget(o.budget); err != nil {
 		return nil, err
 	}
@@ -192,13 +259,65 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		}
 		s := httpStream{o: o, d: d, profile: p, enc: enc}
 		defer s.w.Close()
+		s.w.SetFramingOptions(o.framing)
+		if err := s.enableProbe(); err != nil {
+			return err
+		}
 		mode, err := secvec.ParseHTTPStructureMode(o.structure)
 		if err != nil {
 			return err
 		}
-		if mode != secvec.HTTPStructureOff {
-			s.observed = make(map[int]fieldSyntax)
-			if err := s.w.SetStructureOptions(secvec.HTTPStructureOptions{Mode: mode, Track: o.limits.Track(), Visit: s.observe, CookiePercent: o.limits.CookiePercent}); err != nil {
+		if o.httpSemantic != "" {
+			b, err := offline.ReadRanker(o.semanticRank)
+			if err != nil {
+				return err
+			}
+			teacher, err := secvec.DecodePayloadSemanticRankModel(b)
+			if err != nil {
+				return err
+			}
+			b, err = offline.ReadRanker(o.httpSemantic)
+			if err != nil {
+				return err
+			}
+			if s.semantic, err = secvec.DecodeHTTPSemanticRankModel(b, teacher); err != nil {
+				return err
+			}
+			s.semanticWork = new(secvec.HTTPSemanticWorkspace)
+			defer s.semanticWork.Close()
+			s.semanticWork.SetFramingOptions(o.framing)
+			if err = s.semanticWork.SetByteBudget(o.budget); err != nil {
+				return err
+			}
+		} else if o.jointRank != "" {
+			b, err := offline.ReadRanker(o.jointRank)
+			if err != nil {
+				return err
+			}
+			if s.joint, err = secvec.DecodeHTTPJointRankModel(b); err != nil {
+				return err
+			}
+			if err = s.w.SetStructureOptions(secvec.JointRankStructure()); err != nil {
+				return err
+			}
+		} else if o.fieldRank != "" {
+			b, err := offline.ReadRanker(o.fieldRank)
+			if err != nil {
+				return err
+			}
+			if s.ranker, err = secvec.DecodeHTTPFieldRankModel(b); err != nil {
+				return err
+			}
+			if err = s.w.SetStructureOptions(secvec.FieldRankStructure()); err != nil {
+				return err
+			}
+		} else if mode != secvec.HTTPStructureOff {
+			options := secvec.HTTPStructureOptions{Mode: mode, Track: o.limits.Track(), CookiePercent: o.limits.CookiePercent}
+			if !o.result {
+				s.observed = make(map[int]fieldSyntax)
+				options.Visit = s.observe
+			}
+			if err := s.w.SetStructureOptions(options); err != nil {
 				return err
 			}
 		}
@@ -206,6 +325,11 @@ func run(o options, src io.Reader, dst io.Writer) error {
 			return err
 		}
 		visit = s.row
+		if o.result {
+			visit = s.resultRow
+		} else if o.shadow != "" {
+			visit = s.shadowRow
+		}
 	} else {
 		get := secvec.DefaultPayloadModel
 		if o.dim == 64 {
@@ -215,11 +339,77 @@ func run(o options, src io.Reader, dst io.Writer) error {
 		if err != nil {
 			return err
 		}
+		var ranker *secvec.PayloadRankModel
+		var views *secvec.PayloadViewRankModel
+		var semantic *secvec.PayloadSemanticRankModel
+		if o.semanticRank != "" {
+			data, err := offline.ReadRanker(o.semanticRank)
+			if err != nil {
+				return err
+			}
+			semantic, err = secvec.DecodePayloadSemanticRankModel(data)
+			if err != nil {
+				return err
+			}
+		}
+		if o.viewRank != "" {
+			data, err := offline.ReadRanker(o.viewRank)
+			if err != nil {
+				return err
+			}
+			views, err = secvec.DecodePayloadViewRankModel(data)
+			if err != nil {
+				return err
+			}
+		}
+		if o.payloadRank != "" {
+			data, err := offline.ReadRanker(o.payloadRank)
+			if err != nil {
+				return err
+			}
+			ranker, err = secvec.DecodePayloadRankModel(data)
+			if err != nil {
+				return err
+			}
+		}
 		visit = func(f offline.Frame) error {
+			if semantic != nil {
+				r, aux, err := m.DetectPayloadSemanticResult(f.Raw, semantic)
+				if err != nil {
+					return err
+				}
+				row := o.resultRecord(f, r)
+				row.SemanticRank = &aux
+				return enc.Encode(row)
+			}
+			if views != nil {
+				r, aux, err := m.DetectPayloadViewResult(f.Raw, views)
+				if err != nil {
+					return err
+				}
+				row := o.resultRecord(f, r)
+				row.ViewRank = &aux
+				return enc.Encode(row)
+			}
+			if o.result {
+				opt := secvec.PayloadResultOptions{Ranker: ranker}
+				if o.structure == "all" {
+					opt.Syntax = o.limits.Track()
+				}
+				r, err := m.DetectPayloadResult(f.Raw, opt)
+				if err != nil {
+					return err
+				}
+				return enc.Encode(o.resultRecord(f, r))
+			}
 			row := payloadRow{record: o.record(f)}
 			var r secvec.PayloadDetection
 			var err error
-			if o.structure == "all" {
+			if ranker != nil {
+				var aux secvec.PayloadRank
+				r, aux, err = m.DetectPayloadWithRank(f.Raw, ranker)
+				row.Rank = &aux
+			} else if o.structure == "all" {
 				r, err = m.DetectPayloadWithStructure(f.Raw, o.limits.Track(), func(p secvec.PayloadStructure) { row.observe(p, o.origins) })
 			} else {
 				r, err = m.DetectPayload(f.Raw)

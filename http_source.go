@@ -14,8 +14,8 @@ type HTTPFieldSpan struct {
 
 // HTTPFieldOffsets locates a field without looking up its text. Wire
 // refers to the supplied request. Entity refers to the body after transfer,
-// content and charset decoding, before trimming or field parsing. Offsets
-// survive positional '+' substitution. A generated value or a further
+// content, charset and JSON envelope decoding, before trimming or field
+// parsing. Offsets survive positional '+' substitution. A generated value or a further
 // transformation inside a MIME part or RPC message may have neither.
 type HTTPFieldOffsets struct {
 	Wire, Entity HTTPFieldSpan
@@ -44,6 +44,9 @@ type HTTPSourceMap struct {
 	// describe a decoded prefix when an input or work limit was reached.
 	BodyStart, EntityBytes          int
 	Dechunked, Inflated, Transcoded bool
+	// Base64JSONBytes counts bytes before decoding a Base64 JSON
+	// envelope. Entity offsets point into the decoded document.
+	Base64JSONBytes int
 	// TrustedContent records the caller's assertion about upstream
 	// decoding. The wire coordinate system always starts at the bytes
 	// actually supplied to the detector.
@@ -76,6 +79,8 @@ func (t *httpBodySource) chunk(wire, transfer, n int) {
 // relative to the scanned field. A field can cross chunk boundaries.
 // On failure dst is returned unchanged. Inflated and transcoded bodies
 // have no bytewise inverse here. Use the entity offsets in that case.
+// For Base64 JSON, ranges cover the sextets contributing to these bytes.
+// Adjacent ranges can share a sextet and exclude terminal padding.
 func (m *HTTPSourceMap) WireRangesInto(index int, within HTTPFieldSpan, dst []HTTPFieldSpan) ([]HTTPFieldSpan, bool) {
 	if m == nil || uint(index) >= uint(len(m.Fields)) || within.Start < 0 || within.End <= within.Start {
 		return dst, false
@@ -85,10 +90,25 @@ func (m *HTTPSourceMap) WireRangesInto(index int, within HTTPFieldSpan, dst []HT
 		return append(dst, HTTPFieldSpan{s.Start + within.Start, s.Start + within.End}), true
 	}
 	s := f.Entity
-	if !m.Dechunked || m.Inflated || m.Transcoded || s.Start < 0 || s.End > m.EntityBytes || within.End > s.End-s.Start {
+	if m.Inflated || m.Transcoded || s.Start < 0 || s.End <= s.Start || s.End > m.EntityBytes || within.End > s.End-s.Start {
 		return dst, false
 	}
 	start, end := s.Start+within.Start, s.Start+within.End
+	if n := m.Base64JSONBytes; n != 0 {
+		if n < 4 || n%4 != 0 || m.EntityBytes > n/4*3 || m.EntityBytes <= n/4*3-3 {
+			return dst, false
+		}
+		// floor(8*start/6), ceil(8*end/6) without overflowing int.
+		start, end = start+start/3, end+(end+2)/3
+		if !m.Dechunked {
+			if m.BodyStart < 0 || m.BodyStart > int(^uint(0)>>1)-n {
+				return dst, false
+			}
+			return append(dst, HTTPFieldSpan{m.BodyStart + start, m.BodyStart + end}), true
+		}
+	} else if !m.Dechunked {
+		return dst, false
+	}
 	chunks := m.Chunks
 	if len(chunks) == 0 {
 		return dst, false

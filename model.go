@@ -1228,21 +1228,14 @@ func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
 
 	var xcBuf [DimPVec4x]float64
 	xc := xcBuf[:usableD]
+	for d, v := range x[:usableD] {
+		xc[d] = float64(v)
+	}
 	if R > 0 && len(v3.CrossV) >= R*D && len(v3.CrossU) >= D*R && len(v3.CrossB) >= D {
 		var zcBuf [32]float64
 		zc := zcBuf[:R]
-		for r := 0; r < R; r++ {
-			vr := v3.CrossV[r*D : r*D+usableD]
-			var acc float64
-			for d := 0; d < usableD; d++ {
-				if x[d] != 0 {
-					acc += float64(vr[d]) * float64(x[d])
-				}
-			}
-			zc[r] = acc
-		}
-		for d := 0; d < usableD; d++ {
-			xd := float64(x[d])
+		addSparseRows(zc, v3.CrossV, D, xc)
+		for d, xd := range xc {
 			if xd == 0 {
 				xc[d] = 0
 				continue
@@ -1254,40 +1247,40 @@ func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
 			}
 			xc[d] = xd * (1.0 + u)
 		}
-	} else {
-		for d := 0; d < usableD; d++ {
-			xc[d] = float64(x[d])
-		}
 	}
 
 	var h1Buf [192]float64
 	h1 := h1Buf[:H1]
-	for h := 0; h < H1; h++ {
-		acc := float64(v3.B1[h])
-		row := v3.W1[h*D : h*D+usableD]
-		for d := 0; d < usableD; d++ {
-			if xc[d] != 0 {
-				acc += float64(row[d]) * xc[d]
-			}
-		}
+	for h, v := range v3.B1[:H1] {
+		h1[h] = float64(v)
+	}
+	addSparseRows(h1, v3.W1, D, xc)
+	for h, acc := range h1 {
 		h1[h] = silu64(acc)
 	}
 
 	var h2Buf [128]float64
 	h2 := h2Buf[:H2]
+	for j, v := range v3.B2[:H2] {
+		h2[j] = float64(v)
+	}
+	addDenseRows(h2, v3.W2, h1)
 	normSq := 1e-8
-	for j := 0; j < H2; j++ {
-		acc := float64(v3.B2[j])
-		row := v3.W2[j*H1 : (j+1)*H1]
-		for h := 0; h < H1; h++ {
-			acc += float64(row[h]) * h1[h]
-		}
+	for j, acc := range h2 {
 		val := silu64(acc)
 		if j < H1 {
 			val += h1[j]
 		}
 		h2[j] = val
 		normSq += val * val
+	}
+
+	for c, v := range v3.B3[:C] {
+		outLogits[c] = float64(v)
+	}
+	addDenseRows(outLogits[:C], v3.W3, h2)
+	if v3.SubCenters <= 0 || len(v3.SubUnit) < C*v3.SubCenters*H2 || !(v3.CosAlpha > 0) {
+		return -1
 	}
 
 	invNorm := 1.0 / math.Sqrt(normSq)
@@ -1297,36 +1290,32 @@ func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
 		ehat[j] = h2[j] * invNorm
 	}
 
-	useCos := v3.SubCenters > 0 && len(v3.SubUnit) >= C*v3.SubCenters*H2 && v3.CosAlpha > 0
 	linW := 1.0 - float64(v3.CosAlpha)
 	cosW := float64(v3.CosAlpha) * float64(v3.CosScale)
 	bestMetricSim := float32(-1.0)
 
-	for c := 0; c < C; c++ {
-		lin := float64(v3.B3[c])
-		row := v3.W3[c*H2 : (c+1)*H2]
-		for j := 0; j < H2; j++ {
-			lin += float64(row[j]) * h2[j]
-		}
-		if useCos {
-			bestCos := -1.0
-			for k := 0; k < v3.SubCenters; k++ {
-				off := (c*v3.SubCenters + k) * H2
-				sRow := v3.SubUnit[off : off+H2]
-				var dot float64
-				for j := 0; j < H2; j++ {
-					dot += float64(sRow[j]) * ehat[j]
-				}
-				if dot > bestCos {
-					bestCos = dot
-				}
+	// Work in bounded blocks even for models with many sub-centers.
+	// A class can span a block boundary.
+	var block [48]float64
+	c, k, bestCos := 0, 0, -1.0
+	for i, n := 0, C*v3.SubCenters; i < n; i += len(block) {
+		sims := block[:min(n-i, len(block))]
+		clear(sims)
+		addDenseRows(sims, v3.SubUnit[i*H2:], ehat)
+		for _, dot := range sims {
+			if dot > bestCos {
+				bestCos = dot
+			}
+			k++
+			if k < v3.SubCenters {
+				continue
 			}
 			if float32(bestCos) > bestMetricSim {
 				bestMetricSim = float32(bestCos)
 			}
-			outLogits[c] = linW*lin + cosW*bestCos
-		} else {
-			outLogits[c] = lin
+			outLogits[c] = linW*outLogits[c] + cosW*bestCos
+			c++
+			k, bestCos = 0, -1.0
 		}
 	}
 	return bestMetricSim
@@ -1821,15 +1810,7 @@ func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly,
 					end := min(start+len(scratch), totalP)
 					dots := scratch[:end-start]
 					clear(dots)
-					for d, w := range sWQ[:D] {
-						if w == 0 {
-							continue
-						}
-						col := m.protoColT[d*totalP+start : d*totalP+end]
-						for p, v := range col {
-							dots[p] += w * v
-						}
-					}
+					addPrototypeColumns(dots, sWQ[:D], m.protoColT, totalP, start)
 					for c := range protoSim {
 						base := m.classProtoOff[c]
 						for p := max(start, base); p < min(end, m.classProtoOff[c+1]); p++ {
@@ -3167,7 +3148,9 @@ func (m *Model) UnmarshalJSON(data []byte) error {
 		return errInvalidModelFile
 	}
 	if w.LexicalClasses != 0 {
-		tmp.lexical = &quantizedLexical{classes: w.LexicalClasses, scale: w.LexicalScale, weights: w.LexicalWeights}
+		lex := &quantizedLexical{classes: w.LexicalClasses, scale: w.LexicalScale, weights: w.LexicalWeights}
+		lex.indexRows()
+		tmp.lexical = lex
 	}
 	*m = tmp
 	return nil
@@ -3679,6 +3662,7 @@ func readModelPayloadCompat(r io.Reader, m *Model, ver uint16) error {
 		if err := binary.Read(r, binary.LittleEndian, lex.weights); err != nil {
 			return err
 		}
+		lex.indexRows()
 		m.lexical = lex
 	}
 	return validateDecodedModel(m)

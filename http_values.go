@@ -101,6 +101,9 @@ type HTTPValueReport struct {
 
 type httpValueScratch struct {
 	active, filtering, reviewing, blockPass bool
+	requestHit, requestHigh                 bool // before protocol, profile and behavior overrides
+	shadowing                               bool
+	basis                                   HTTPBehaviorBasis
 	edge                                    bool
 	edgeContent                             []ContentProfile
 	letterIndex                             int // one-based ordinal if the sole anomaly is a lossy JSON projection
@@ -132,6 +135,7 @@ type httpValueSlot struct {
 	tracks                                                  httpReviewTracks
 	resolution, verified                                    HTTPResolution
 	sqlEvidence, markupPair, passive, isolatedLink          bool
+	computed, launch                                        bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }
@@ -205,6 +209,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 			}
 		}
 		if w.context.screen {
+			if v[Dim2xSubCMDiUnix] >= minHTTPValueRisk && x[DimValueMixed] == 0 {
+				dst.launch = completeLaunch(sc, f, meta)
+			}
 			if v[DimPrimCmdShellMeta] >= minHTTPValueRisk && !meta.broken && !meta.conflict &&
 				!meta.overflow && !meta.identifier && !meta.filename && !meta.truncated && !meta.noTrack &&
 				meta.invalidEscapes == 0 && !meta.residual && !meta.literal && meta.component == httpValueOnly &&
@@ -212,6 +219,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.placement = locateOperand(e, sc, w.frame.batch.rawSlices[index], payloadSignals(v).active)
 			}
 			dst.verified = w.verifyStructure(index, meta, sc, v)
+			if meta.argument == ragel.SyntaxSQL && dst.verified == 0 {
+				dst.computed = w.computedList(f, meta, sc, v) && w.uniqueReportKey(index)
+			}
 			dst.context(f, meta, sc, e, v)
 		}
 	}

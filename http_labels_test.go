@@ -20,12 +20,33 @@ func labelWire(s string) string {
 	return strings.ReplaceAll(url.QueryEscape(s), "+", "%20")
 }
 
+func TestNativeFieldMappingLimit(t *testing.T) {
+	// Alternate gaps to create exactly one run per repetition.
+	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{
+		Languages: ragel.SyntaxJSON, Field: ragel.FieldPercent, MaxFieldEdits: 2 * ragel.MaxSyntaxEdits,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{ragel.MaxSyntaxEdits, ragel.MaxSyntaxEdits + 1} {
+		s.Reset()
+		s.Push([]byte(strings.Repeat("%61x%62yz", n)))
+		s.Finish()
+		m := s.FieldSyntax()
+		if m.MapLimited || m.EditRuns() != n || nativeFieldMapped(m, ragel.FieldPercent) != (n <= ragel.MaxSyntaxEdits) {
+			t.Fatalf("native proof followed the optional mapping budget at %d runs", n)
+		}
+	}
+}
+
 func TestEncodedLabels(t *testing.T) {
 	f, cfg, w := screenWorker(t)
 	list := labelWire(testQuotedList)
 	record := labelWire(testLabelRecord)
 	for _, mode := range []HTTPStructureOptions{{}, {Mode: HTTPStructureSelected}, {Mode: HTTPStructureAdaptive},
 		{Mode: HTTPStructureAll}, {Mode: HTTPStructureAll, MaxFields: 1, MaxBytes: 10},
+		{Mode: HTTPStructureAll, Track: ragel.SyntaxOptions{Languages: ragel.SyntaxJSON, MaxFieldEdits: 1}},
+		{Mode: HTTPStructureAll, Track: ragel.SyntaxOptions{Languages: ragel.SyntaxAll, MaxFieldEdits: 512}},
 		{Mode: HTTPStructureAll, Track: ragel.SyntaxOptions{Languages: ragel.SyntaxSQL, MaxTokens: 2}}, {}} {
 		if err := w.SetStructureOptions(mode); err != nil {
 			t.Fatal(err)

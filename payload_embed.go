@@ -226,7 +226,7 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 			continue
 		}
 		if len(raw) <= singleSegmentFastThreshold {
-			hasFences, unclosedQ, bImb := fastInspectShortSegment(raw)
+			hasFences, unclosedQ, bImb, _ := fastInspectShortSegment(raw)
 			if !hasFences {
 				if len(raw) <= 512 {
 					shortData[shortCnt] = raw

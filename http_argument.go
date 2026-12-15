@@ -45,6 +45,10 @@ const (
 	argBackup
 	argDatabase
 	argGrant
+	argInterpreter
+	argShellVar
+	argOutput
+	argSystemQuery
 )
 
 var argumentClasses = func() ragel.TokenClasses {
@@ -70,6 +74,11 @@ var argumentClasses = func() ragel.TokenClasses {
 		"update": argMutation, "insert": argMutation, "delete": argMutation, "drop": argMutation, "alter": argMutation,
 		"backup": argBackup, "restore": argBackup,
 		"grant": argGrant, "revoke": argGrant, "deny": argGrant,
+		"sh": argInterpreter, "bash": argInterpreter, "dash": argInterpreter, "ksh": argInterpreter, "zsh": argInterpreter,
+		"shell": argShellVar, "echo": argOutput, "printf": argOutput,
+		// Ambiguous identifiers, meaningful only under an interpreter
+		// or beyond a separately terminated function body.
+		"id": argSystemQuery, "groups": argSystemQuery, "hostname": argSystemQuery,
 	})
 	if err != nil {
 		panic(err)
@@ -109,7 +118,23 @@ func (a *argumentState) ends(x, y, z byte) bool {
 }
 
 func reduceArgument(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
-	(*argumentState)(reg).accept(t, argumentClass(t))
+	(*argumentState)(reg).reduce(t, argumentClass(t))
+}
+
+func (a *argumentState) reduce(t ragel.SyntaxToken, c byte) {
+	if c == argDrive && a.tail(0) == '-' && t.EqualFold("c") && a[argCount] < 16 {
+		a[argFacts] |= 1 << (argumentOptionShift + a[argCount])
+		if t.UpperIdentifier() {
+			a[argFacts] |= upperLaunchOption
+		}
+	}
+	if a[argCount] == 0 && (c == argName || c == argExecute) && launchPrefix(t) {
+		a[argFacts] |= hasLaunchPrefix
+	}
+	if byte(a[argHead]) == '(' {
+		a.commandBoundary(c, uint64(t.Start()) > a[argEnd])
+	}
+	a.accept(t, c)
 }
 
 func argumentClass(t ragel.SyntaxToken) byte {
@@ -240,15 +265,23 @@ func (a *argumentState) activeMarkup(m *ragel.MarkupSyntax) bool {
 
 func argumentName(b byte) bool { return b >= argName && b != argNumber }
 
+func (a *argumentState) commandReadTarget(first byte) bool {
+	return a[argFacts]&argReadTarget != 0 && (first == '$' || first == ';' || first == '|' || first == '&')
+}
+
 func (a *argumentState) command() bool {
 	// Require a command boundary in addition to an operation. A bare
 	// word or a single punctuation mark in ordinary prose cannot qualify.
 	n := int(a[argCount])
 	first := a.at(0)
-	if a[argFacts]&argReadTarget != 0 && (first == '$' || first == ';' || first == '|' || first == '&') {
+	if a.commandReadTarget(first) {
 		return true
 	}
 	switch first {
+	case '(':
+		return a.postFunctionCommand()
+	case argInterpreter:
+		return a.commandString(1)
 	case ';', '|', '&':
 		i := 1
 		if first != ';' && a.at(1) == first && !a.gap(1) {
@@ -261,6 +294,12 @@ func (a *argumentState) command() bool {
 			return true
 		}
 	case '$':
+		if a.at(1) == argShellVar && !a.gap(1) {
+			return a.commandString(2)
+		}
+		if a.at(1) == '{' && a.at(2) == argShellVar && a.at(3) == '}' && a[argGaps]&14 == 0 {
+			return a.commandString(4)
+		}
 		return n == 4 && a.at(1) == '(' && !a.gap(1) && (a.at(2) == argStatus || a.at(2) == argList) && a.at(3) == ')' ||
 			n == 6 && a.at(1) == '(' && !a.gap(1) && a.at(2) == 96 && (a.at(3) == argStatus || a.at(3) == argList) && a.at(4) == 96 && a.at(5) == ')'
 	case 96:
@@ -394,8 +433,11 @@ func (a *argumentState) serverScript() bool {
 		return false
 	}
 	n := int(a[argCount])
-	if a.tail(0) != '>' || a.tail(1) != '?' || n > 16 || a.gap(n-1) {
+	if a.tail(0) != '>' || a.tail(1) != '?' || a.gap(n-1) {
 		return false
+	}
+	if n > 16 {
+		return a.serverImport(n)
 	}
 	if a.at(2) == '=' {
 		if a.at(3) != '$' || !argumentName(a.at(4)) || a.gap(4) || a.at(5) != '[' || a.tail(2) != ']' {
@@ -445,36 +487,43 @@ func (a *argumentState) behavior(v *ragel.SyntaxSummary, lang ragel.SyntaxLangua
 // Project a completed field view into its raw argument. The audit's
 // track is raw because it owns those coordinates. A generic normalized
 // track cannot supply missing tokens or repair invalid field escapes.
-func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTPBehavior, *ragel.FieldSyntax) {
+func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTPBehavior, *ragel.FieldSyntax, *argumentState) {
 	if m.argument == 0 || m.argument == ragel.SyntaxJSON || m.identifier || m.component != httpValueOnly || m.filename || m.truncated || m.broken || m.conflict || m.overflow || m.noTrack || sc.Stats.BytesTotal != len(f.value) || sc.Stats.HasFences {
-		return 0, nil
+		return 0, nil, nil
 	}
 	if f.loc == LocCookie {
 		// A percent sign can be literal. Test this reading independently
 		// even if the alternative has a broken escape or a full map.
 		if a := completedArgument(sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw)); a != nil {
 			if kind := a.behavior(sc.TrackSyntax(ragel.TrackRaw), m.argument); kind != 0 {
-				return kind, nil
+				return kind, nil, a
 			}
 		}
 	}
 	summary, a := fieldArgument(sc, f, m)
 	if a == nil {
-		return 0, nil
+		return 0, nil, nil
 	}
 	kind := a.behavior(summary, m.argument)
 	if kind != 0 {
 		if field := sc.FieldSyntax(); field != nil && field.Summary == summary && field.Changes > 0 {
-			return kind, field
+			return kind, field, a
 		}
 	}
-	return kind, nil
+	return kind, nil, a
 }
 
 func fieldArgument(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *argumentState) {
+	summary, reg := argumentTrack(sc, f, m)
+	return summary, completedArgument(summary, reg)
+}
+
+// Verify a complete mapping before any consumer inspects the registers.
+// Whether a terminal newline is permitted depends on the grammar.
+func argumentTrack(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *ragel.TokenRegisters) {
 	if enc := argumentEncoding(f.loc, m); enc != ragel.FieldIdentity {
 		field := sc.FieldSyntax()
-		if field == nil || field.Encoding != enc || field.ErrorAt != -1 || field.MapLimited || field.Summary == nil {
+		if !nativeFieldMapped(field, enc) {
 			return nil, nil
 		}
 		summary := field.Summary
@@ -486,10 +535,9 @@ func fieldArgument(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.
 		if !ok || x != 0 || int(y) != len(f.value) {
 			return nil, nil
 		}
-		return summary, completedArgument(summary, sc.FieldReduction())
+		return summary, sc.FieldReduction()
 	}
-	summary := sc.TrackSyntax(ragel.TrackRaw)
-	return summary, completedArgument(summary, sc.TrackReduction(ragel.TrackRaw))
+	return sc.TrackSyntax(ragel.TrackRaw), sc.TrackReduction(ragel.TrackRaw)
 }
 
 func completedArgument(summary *ragel.SyntaxSummary, reg *ragel.TokenRegisters) *argumentState {

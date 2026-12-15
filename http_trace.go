@@ -15,10 +15,14 @@ import (
 // have their own occurrence counter. A name may itself be sensitive.
 type HTTPFieldTrace struct {
 	// Component is "name", "value" or "pair" for the bytes inspected.
-	Component               string
-	Name                    string
-	Location                ParamLocation
-	Container               string
+	Component string
+	Name      string
+	Location  ParamLocation
+	Container string
+	// PositionRole refines the physical container only when explicitly
+	// observed. An RPC parameter still belongs to its JSON container.
+	// A filename and its attachment are independent fields.
+	PositionRole            string
 	Occurrence, Rank, Bytes int
 	RankScore, Risk         float32
 	Layers                  uint8
@@ -27,7 +31,10 @@ type HTTPFieldTrace struct {
 	// framing the query or form. InferredPlus indicates that only the
 	// decoder interpreted a literal plus as a potential space.
 	FormPlus, InferredPlus bool
-	NormalizedBytes        int // Decoded length, zero when there is no decoded track.
+	// Unfolded preserves a one-to-one wire offset for every byte,
+	// including whitespace introduced in place of line folding.
+	Unfolded        bool
+	NormalizedBytes int // Decoded length, zero when there is no decoded track.
 }
 
 func traceContainer(loc ParamLocation, kind uint8) string {
@@ -127,6 +134,9 @@ func (w *HTTPRegionWorkspace) initTrace(n int) {
 			clear(t.spans)
 		}
 	}
+	if w.trace == nil {
+		return // byte coordinates only
+	}
 	if cap(w.trace) < n {
 		w.trace = make([]HTTPFieldTrace, n)
 	} else {
@@ -149,19 +159,39 @@ func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 			t.spans[i] = wire
 		}
 	}
+	if w.trace == nil {
+		return
+	}
 	w.trace[i] = HTTPFieldTrace{
 		Component: [...]string{"value", "name", "pair"}[m.component],
 		Name:      f.name, Location: f.loc, Container: traceContainer(f.loc, m.container),
 		Bytes: len(b.rawSlices[i]), RankScore: score, Risk: risk, Layers: m.layers,
 		Broken: m.broken, Truncated: m.truncated,
-		FormPlus: m.formPlus,
+		FormPlus: m.formPlus, Unfolded: m.unfolded,
+		PositionRole: w.positionRole(f.loc, m),
 	}
 }
 
+func (w *HTTPRegionWorkspace) positionRole(loc ParamLocation, m *httpFieldMeta) string {
+	if loc == LocBody && m.component == httpValueOnly && !m.identifier {
+		switch {
+		case m.container == httpMultipart && m.filename:
+			return "filename"
+		case m.container == httpMultipart && m.fileContent:
+			return "file_content"
+		case m.container == httpJSON && w.budget.jsonRPC && m.depth == 2 && !m.broken && !m.conflict:
+			// Only params can have children in a verified envelope.
+			return "rpc_field"
+		}
+	}
+	return ""
+}
+
 type httpWireTrace struct {
-	raw   []byte
-	spans []HTTPFieldSpan
-	body  httpBodySource
+	raw           []byte
+	spans         []HTTPFieldSpan
+	body          httpBodySource
+	checkEnvelope bool
 }
 
 // DetectSourceTraceInto also records entity coordinates and the first
@@ -205,8 +235,8 @@ func locateField(source, scanned []byte, f *httpParamRef, m *httpFieldMeta) HTTP
 		return HTTPFieldSpan{}
 	}
 	ptr := unsafe.SliceData(scanned)
-	if m.formPlus {
-		// Form '+' replacement changes the address, never the length.
+	if m.formPlus || m.unfolded {
+		// A plus substitution or unfolding changes only the address.
 		// The original value (or the key of a joint span) is borrowed.
 		ptr = unsafe.StringData(f.value)
 		if m.component == httpPair {

@@ -76,11 +76,13 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	semantic                      *httpSemanticState
 	audit                         httpFeatureAudit
 	content                       httpContentSlots
 	sampling                      edgeSampling
 	headers                       *headerProjectionCache
 	byteBudget                    HTTPByteBudget
+	framing                       HTTPFramingOptions
 	identifiers                   identifierSelection
 	frame                         httpFlowScratch
 	context                       httpContextState
@@ -88,7 +90,9 @@ type HTTPRegionWorkspace struct {
 	review                        []HTTPReviewCandidate
 	trace                         []HTTPFieldTrace
 	wireTrace                     *httpWireTrace
+	resultSpans                   []HTTPFieldSpan
 	structure                     *httpStructures
+	probe                         *httpSelectionProbe
 	proofPlan                     func(int) (ragel.SyntaxOptions, ragel.TokenReducer)
 	collectGlobal, collectWindows bool
 	legacyJSONStrings             bool
@@ -121,6 +125,13 @@ type HTTPRegionWorkspace struct {
 // first quote. Standalone embedding APIs never depend on this setting.
 func (w *HTTPRegionWorkspace) SetLegacyJSONStrings(legacy bool) {
 	w.legacyJSONStrings = legacy
+}
+
+// SetFramingOptions selects the HTTP/1 input contract for screening
+// on this worker. Set it consistently during profiling and detection.
+// It does not change the legacy embedding or standalone payload APIs.
+func (w *HTTPRegionWorkspace) SetFramingOptions(o HTTPFramingOptions) {
+	w.framing = o
 }
 
 // HTTPByteBudget partitions the configured screening limits. It never
@@ -197,6 +208,11 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if err := w.top.Reset(cfg.Selection); err != nil {
 		return HTTPRegionReport{}, err
 	}
+	if global && w.probe != nil {
+		if err := w.probe.begin(windows); err != nil {
+			return HTTPRegionReport{}, err
+		}
+	}
 	if w.scanner == nil {
 		w.engine = getRulesEngine()
 		scanner, err := w.engine.prog.NewRegionScanner()
@@ -233,7 +249,10 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
 	w.budget = httpRegionBudget{
-		screen: w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
+		framing:       w.framing,
+		positions:     w.trace != nil || w.wireTrace != nil,
+		checkEnvelope: w.values.shadowing || w.wireTrace != nil && w.wireTrace.checkEnvelope,
+		screen:        w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
 	}
 	if w.context.screen && w.context.profile != nil && len(w.context.profile.published) > 0 {
@@ -280,7 +299,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.structure != nil {
 		w.structure.begin(n, fd.ContentType)
 	}
-	if w.trace != nil {
+	if w.trace != nil || w.wireTrace != nil {
 		w.initTrace(n)
 	}
 	w.prepareGroups(b.slots)
@@ -294,7 +313,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		nameRanks = w.identifiers.finish(len(ranks), cfg.Selection.MaxK, &discarded, &highest)
 	}
 	selected := len(ranks) + len(nameRanks)
-	if w.structure != nil {
+	if w.structure != nil && w.semantic == nil {
 		w.structure.finish(ranks, nameRanks)
 	}
 	if cap(w.out) < selected {
@@ -338,6 +357,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	if global {
 		w.global.finish(w, values, count)
+		if w.probe != nil {
+			w.probe.finish(w, &route, count)
+		}
 	}
 	return HTTPRegionReport{
 		Fields: w.out, Stats: b.stats, Refocused: w.refocused,
@@ -481,6 +503,11 @@ func (w *HTTPRegionWorkspace) scan() error {
 			}
 			continue
 		}
+		// Distinguish a completed scalar projection from an observation
+		// omitted by a syntax budget. A cache hit goes through consume.
+		if w.structure != nil {
+			w.views.fields[i].fastScalar = true
+		}
 		w.observe(i, &v, nil, ragel.SyntaxWindow{})
 		w.audit.field(w, i, &v, nil)
 	}
@@ -546,7 +573,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		meta.truncated = true
 		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
 	}
-	if w.structure != nil {
+	if w.structure != nil && w.semantic == nil {
 		w.observeStructure(i, sc)
 	}
 	w.embed.sc = sc
@@ -622,9 +649,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			score = w.ranker.rank(v[:88], score)
 		}
 	}
-	if w.trace != nil {
+	if w.trace != nil || w.wireTrace != nil {
 		w.traceField(index, score, risk)
-		if st != nil {
+		if st != nil && w.trace != nil {
 			w.trace[index].InferredPlus = st.QueryPlusDecoded
 			w.trace[index].NormalizedBytes = st.NormLen
 		}
@@ -636,7 +663,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			if w.content.mode != ContentOff {
 				w.retainContent(slot, index, v, st)
 			}
-			if w.structure != nil {
+			if w.semantic != nil {
+				w.semantic.captureName(w, slot, index, st != nil)
+			} else if w.structure != nil {
 				w.structure.retain(slot, index, true)
 			}
 		}
@@ -652,9 +681,24 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
 		}
 	}
+	if w.probe != nil && w.collectGlobal {
+		w.probe.offer(index, score, risk, len(f.value), &w.views.fields[index], v, window)
+	}
 	slot, ok := w.top.Offer(index, score)
+	if w.semantic != nil && w.semantic.values != nil {
+		if ok {
+			w.semantic.values.replace(w.semantic, slot)
+		} else if st != nil {
+			w.semantic.values.keep(w, -1, index, score)
+		}
+	}
 	if ok {
-		if w.structure != nil {
+		if w.semantic != nil {
+			w.semantic.capture(w, slot, index, st != nil)
+			if st != nil && w.semantic.values != nil {
+				w.semantic.values.keep(w, slot, index, score)
+			}
+		} else if w.structure != nil {
 			w.structure.retain(slot, index, false)
 		}
 		if w.content.mode != ContentOff {

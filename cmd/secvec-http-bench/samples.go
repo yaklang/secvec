@@ -51,12 +51,14 @@ type rowStats struct {
 	Issues        secvec.HTTPScanIssue    `json:"issues"`
 	ReviewReasons secvec.HTTPReviewReason `json:"review_reasons,omitempty"`
 	Incomplete    bool                    `json:"incomplete"`
+	Protocol      bool                    `json:"protocol_anomaly,omitempty"`
 	Alert         bool                    `json:"alert"`
 	Review        bool                    `json:"review"`
 }
 
 func details(r *secvec.HTTPDetection, why secvec.HTTPReviewReason) rowStats {
 	return rowStats{
+		Protocol:     r.Regions.Stats.ProtocolAnomaly(),
 		PayloadBytes: r.Regions.Stats.PayloadBytes, Fields: r.Regions.Stats.InputFields, K: len(r.Regions.Fields),
 		Issues: r.Regions.CoverageIssues(), ReviewReasons: why, Incomplete: r.Incomplete, Alert: r.Alert, Review: r.Review,
 	}

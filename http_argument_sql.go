@@ -29,7 +29,12 @@ func reduceSQLArgument(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
 	if n == 0 {
 		if c == argNumber {
 			a[argFacts] |= uint64(sqlSetStart) << 48
+		} else if c == argSelect && !gap {
+			a[argFacts] |= uint64(computeFunction) << computationShift
 		}
+	} else if state := byte(a[argFacts] >> computationShift); state != 0 {
+		next := computationStep(state, c, t, gap)
+		a[argFacts] = a[argFacts]&^(255<<computationShift) | uint64(next)<<computationShift
 	} else if state := byte(a[argFacts] >> 48); state != sqlNoJoin {
 		part := byte(a[argFacts] >> 56)
 		state, part = splitQueryStep(state, part, c, t, gap)

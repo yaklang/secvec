@@ -261,6 +261,12 @@ func walkPayloadFeatures(raw []byte, emit func(HTTPFeatureObservation) error, no
 	return s.err
 }
 
+// TrainingWindow returns the independent window coordinates substituted
+// for columns 48..55 during pooling. It does not read the field name.
+func (r *HTTPRegion) TrainingWindow() [8]float32 {
+	return windowFeatures(r.Window)
+}
+
 // TrainingMultiVector reconstructs the exact global and pooled local inputs
 // from the most recent successful DetectInto on w. Supply its borrowed
 // Regions before reuse. No fields are scanned or classified again.

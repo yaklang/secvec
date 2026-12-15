@@ -142,6 +142,169 @@ func TestHTTPStructureSlots(t *testing.T) {
 		}
 	}
 }
+func TestHTTPFieldProjectionRoles(t *testing.T) {
+	d, cfg, w := screenWorker(t)
+	cfg.Selection = ragel.RegionSelection{MinK: 4, MaxK: 4}
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Query and JSON each have one declared encoding layer. A Cookie
+	// has no mandatory decoding, and '+' is literal in either cookie view.
+	const cookie = "color%20blue+green"
+	raw := []byte("POST /?q=color%20blue%2Bgreen HTTP/1.1\r\nCookie: tag=" + cookie + "\r\nContent-Type: application/json\r\n\r\n" + `{"label":"color\u0020blue+green"}`)
+	o := ragel.SyntaxOptions{Languages: ragel.SyntaxAll, Sequence: true, FieldProfile: true}
+	plain := func(b string) FieldVector {
+		var v FieldVector
+		if _, err := m.DetectPayloadWithStructure([]byte(b), o, func(p PayloadStructure) { v = p.Structure.Field }); err != nil || !v.Complete() {
+			t.Fatal("missing reference", err)
+		}
+		return v
+	}
+	value, wire := plain("color blue+green"), plain(cookie)
+	if value == wire {
+		t.Fatal("bad reference")
+	}
+	for _, use := range []bool{false, true, false} {
+		if err := w.SetStructureOptions(HTTPStructureOptions{Mode: HTTPStructureAll, CookiePercent: use, Track: o}); err != nil {
+			t.Fatal(err)
+		}
+		r, err := d.ScreenInto(raw, cfg, nil, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := 0
+		for i, f := range r.Regions.Fields {
+			if f.Identifier {
+				continue
+			}
+			expect, bit := value, 0
+			switch f.Location {
+			case LocQuery:
+				bit = 1
+			case LocBody:
+				bit = 2
+			case LocCookie:
+				bit = 4
+				if !use {
+					expect = wire
+				}
+			default:
+				continue
+			}
+			p, ok := w.RegionStructure(i)
+			if !ok || p.Field != expect || p.FieldIsHypothesis() != (use && f.Location == LocCookie) {
+				t.Fatalf("location %v percent=%v observed=%v", f.Location, use, ok)
+			}
+			seen |= bit
+		}
+		if seen != 7 {
+			t.Fatal("missing positions", seen)
+		}
+	}
+	// A private syntax plan can also request a percent interpretation.
+	// The observer must disclose this without needing CookiePercent.
+	if err := w.SetStructureOptions(HTTPStructureOptions{Mode: HTTPStructureAll, Track: o}); err != nil {
+		t.Fatal(err)
+	}
+	r, err := d.ScreenInto([]byte("GET / HTTP/1.1\r\nCookie: note=%3Cb%3Eblue%3C%2Fb%3E\r\n\r\n"), cfg, nil, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, f := range r.Regions.Fields {
+		if f.Location == LocCookie && !f.Identifier {
+			p, ok := w.RegionStructure(i)
+			if !ok || !p.FieldIsHypothesis() || p.Field != plain("<b>blue</b>") {
+				t.Fatal("missing cookie hypothesis")
+			}
+			return
+		}
+	}
+	t.Fatal("missing cookie")
+}
+
+func TestHTTPInterpretations(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain HTTPRegionWorkspace
+	defer plain.Close()
+	raw := []byte("POST /?q=color%20blue%2Bgreen HTTP/1.1\r\nCookie: tag=color%20blue+green\r\nContent-Type: application/json\r\n\r\n" + `{"label":"color\u0020blue+green"}`)
+	expected, err := d.DetectInto(raw, cfg, nil, &plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded := referenceInterpretation(t, "color blue+green").Vector
+	form := referenceInterpretation(t, "color blue green").Vector
+	for _, mask := range []ragel.FieldSet{0, ragel.AllFieldEncodings, 1 << ragel.FieldForm, 0} {
+		observed := map[int]StructureProjection{}
+		views := map[int][]Interpretation{}
+		o := interpretationTestOptions()
+		o.FieldAlternatives = mask
+		err := w.SetStructureOptions(HTTPStructureOptions{Mode: HTTPStructureAll, CookiePercent: true, Track: o,
+			Visit:               func(i int, p StructureProjection) { observed[i] = p },
+			VisitInterpretation: func(i int, v Interpretation) { views[i] = append(views[i], v) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := d.DetectInto(raw, cfg, nil, w)
+		if err != nil || !reflect.DeepEqual(expected, got) {
+			t.Fatal("changed request decision", err)
+		}
+		if len(observed) != len(views) || len(views) != w.StructureStats().Observed {
+			t.Fatal("observer counts")
+		}
+		seen := 0
+		for i, p := range observed {
+			all := views[i]
+			if len(all) == 0 || all[0].Encoding != ragel.FieldIdentity || all[0].Hypothesis || all[0].Track != p.Tracks[StructureRaw] {
+				t.Fatal("missing raw interpretation")
+			}
+			var modes ragel.FieldSet
+			for j, v := range all {
+				if j != 0 {
+					if all[j-1].Encoding >= v.Encoding {
+						t.Fatal("duplicate or unordered interpretation")
+					}
+					modes |= 1 << v.Encoding
+				}
+				if v.Encoding != p.FieldEncoding {
+					if j != 0 && !v.Hypothesis {
+						t.Fatal("alternative missing hypothesis flag")
+					}
+					if v.Encoding == ragel.FieldForm && p.Vector[116] != 0 && v.Vector != form {
+						t.Fatal("cookie plus")
+					}
+					continue
+				}
+				if v.Hypothesis != p.FieldIsHypothesis() || *(*FieldVector)(v.Vector[:96]) != p.Field {
+					t.Fatal("wrong primary")
+				}
+				if v.Vector != decoded || !v.Complete() {
+					continue
+				}
+				switch {
+				case p.Vector[113] != 0:
+					seen |= 1
+				case p.Vector[114] != 0:
+					seen |= 2
+				case p.Vector[116] != 0:
+					seen |= 4
+				}
+			}
+			if modes != (mask|1<<p.FieldEncoding)&^1 {
+				t.Fatal("requested encodings", mask, modes, p.FieldEncoding)
+			}
+		}
+		if seen != 7 {
+			t.Fatal("missing field locations", seen)
+		}
+	}
+}
+
 func TestStructureConfiguration(t *testing.T) {
 	var w *HTTPRegionWorkspace
 	if w.SetStructureOptions(HTTPStructureOptions{}) == nil {
@@ -239,6 +402,14 @@ func FuzzStructureIsolation(f *testing.F) {
 		}
 		opt := HTTPStructureOptions{Mode: HTTPStructureMode(1 + choice%4), MaxFields: int(choice >> 4), Track: ragel.SyntaxOptions{MaxTokens: int(choice), IncludeBase64: true}}
 		opt.CookiePercent = choice&8 != 0
+		if choice&2 != 0 {
+			opt.Track.FieldAlternatives = ragel.FieldSet(choice) & ragel.AllFieldEncodings
+			opt.VisitInterpretation = func(_ int, v Interpretation) {
+				if !v.Track.Present || v.Complete() && (v.MapLimited || v.Track.Status.Incomplete()) {
+					t.Fatal("inconsistent interpretation coverage")
+				}
+			}
+		}
 		if choice&4 == 0 {
 			opt.Track.InnerLanguages = ragel.SyntaxAll
 		}

@@ -6,11 +6,87 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"io"
 	"net/url"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
 )
+
+func run(mode, structure string, inner ragel.SyntaxLanguage, src io.Reader, dst io.Writer) error {
+	return export(mode, structure, inner, false, src, dst)
+}
+
+func TestExportSequenceSuffix(t *testing.T) {
+	const text = "select name from books where year = 2021"
+	for _, mode := range []string{"payload", "http"} {
+		for _, inner := range []ragel.SyntaxLanguage{0, ragel.SyntaxAll} {
+			raw, magic, width, blocks := text, "SVSP0003", 1600, 2
+			if mode == "http" {
+				raw = "GET /?text=" + url.QueryEscape(text) + " HTTP/1.1\r\n\r\n"
+				magic, width, blocks = "SVSH0003", 2624, 3
+			}
+			if inner != 0 {
+				width += blocks * 128
+				magic = magic[:4] + "0004"
+			}
+			var in, old, next bytes.Buffer
+			empty := ""
+			if mode == "http" {
+				empty = "GET / HTTP/1.1\r\n\r\n"
+			}
+			for _, s := range []string{raw, raw, empty} {
+				var h [9]byte
+				if in.Len() != 0 {
+					h[4] = 1
+				}
+				binary.BigEndian.PutUint32(h[5:], uint32(len(s)))
+				in.Write(h[:])
+				in.WriteString(s)
+			}
+			if err := export(mode, "all", inner, false, bytes.NewReader(in.Bytes()), &old); err != nil {
+				t.Fatal(err)
+			}
+			if err := export(mode, "all", inner, true, &in, &next); err != nil {
+				t.Fatal(err)
+			}
+			old.Next(8)
+			if string(next.Next(8)) != magic {
+				t.Fatal("schema", mode, inner)
+			}
+			var first []byte
+			for i := 0; i < 3; i++ {
+				if !bytes.Equal(old.Next(width), next.Next(width)) {
+					t.Fatal("legacy prefix", mode, inner, i)
+				}
+				b := next.Next(blocks * 384)
+				if len(b) != blocks*384 {
+					t.Fatal("short sequence")
+				}
+				switch i {
+				case 0:
+					first = b
+					for j := 0; j < blocks; j++ {
+						if binary.LittleEndian.Uint32(b[j*384+92*4:]) != 0x3f800000 {
+							t.Fatal("missing observation", mode, inner, j)
+						}
+					}
+				case 1:
+					if !bytes.Equal(first, b) {
+						t.Fatal("label leakage")
+					}
+				case 2:
+					if !bytes.Equal(b, make([]byte, len(b))) {
+						t.Fatal("stale observation")
+					}
+				}
+			}
+			if next.Len()+old.Len() != 0 {
+				t.Fatal("extra row")
+			}
+		}
+	}
+}
 
 func TestExportJoins(t *testing.T) {
 	if binary.Size(payloadRow{}) != 1600 || binary.Size(httpRow{}) != 2624 {

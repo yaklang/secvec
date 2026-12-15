@@ -1,28 +1,39 @@
-// Package secvec provides high-speed, human-explainable Matryoshka security
-// vectorization (PVec 64d ⊂ PVec2x 128d ⊂ PVec4x 256d), CWE / MITRE ATT&CK
-// risk scoring, syntax-aware long-document segmentation, WAF + NDR telemetry
-// enrichment / attacker attribution, and supervised & unsupervised learning.
+// Package secvec turns byte sequences and HTTP requests into security
+// features, classifications and evidence for offline or shadow analysis.
+// The built-in models run locally on the CPU. Both CGO_ENABLED=0 and
+// CGO_ENABLED=1 are supported.
 //
-// Positioning & applicability (v0.2.3):
-//   - Designed as a **non-blocking** explainable vectorization, continuous risk-
-//     scoring, alert triage / prioritization, similarity search, unsupervised
-//     clustering (ClusterAndTag), and sideband Edge WAF anti-DDoS IP quarantine
-//     engine (EdgeGuard), rather than a standalone single-threshold inline
-//     hard-blocking WAF/IPS. Downstream policy engines should combine confidence,
-//     OOD flags, per-parameter ParamHits, Top-N Findings, HighDensityBomb flags,
-//     and wire telemetry with exact rule/syntax verification before enforcement.
+// # Payloads
 //
-// Build & runtime notes (v2+):
-//   - Requires CGO_ENABLED=1: backed by github.com/yaklang/minirehs (Teddy SIMD
-//     SSSE3/NEON literal prefilter + C99 Glushkov bit-parallel MVS + PCRE2) and
-//     its Go-native Ragel-style operator chain compiler (minirehs/ragel).
-//   - Unified 3-tier Matryoshka spaces with strict bit-level prefix identity:
-//     1. PVec   ( 64d): [0..63]  L7 Core Payload Layer (40 white-box + 8 Paley/Walsh-Hadamard syntax transitions + 16 N-gram sketch).
-//     2. PVec2x (128d): [0..127] PVec + [64..87] Extended Sub-Primitives & Code/JS/Article Suppressors + [88..127] HTTP WAF Interaction.
-//     3. PVec4x (256d): [0..255] PVec2x + [128..191] L4/TLS/Session/High-Freq NDR Attacker Attribution + [192..255] 64d Wide Sketch.
-//   - Single-pass L1d streaming + Top-N saturation (AnalyzeDocumentTopN): pairs
-//     an existence-only bit-parallel gateDB with syntax-aware segmentation to
-//     process clean and adversarial 64KB payloads at 740-1180+ Mbps (2 vCPUs),
-//     self-detecting HighDensityBomb floods on first sight while performing
-//     bounded multi-window (4x16KB fence-preserving) sampling on >64KB blobs.
+// Load [DefaultPayloadModel] once. Use [Model.DetectPayload] for the native
+// document decision or [Model.DetectPayloadResult] with [PayloadResultOptions]
+// for a detached [DetectionResult]. Evidence uses half-open byte offsets into
+// the input. [AnalyzeDocument] describes the surrounding content. To inspect
+// features directly, [EmbedPayload2x] returns a 128-dimensional [PVec2x].
+// The 64, 128 and 256 dimensional spaces share prefixes. Choose the model
+// for the input space and dimension.
+//
+// # HTTP requests
+//
+// Build with -tags minirehs_regions for DefaultHTTPDetector and
+// DefaultHTTPScreenConfig. Supply one independently delimited HTTP/1
+// representation per call. A trusted adapter must convert HTTP/2 and HTTP/3
+// upstream and report capture completeness. Set HTTPFramingOptions.WireMessage
+// for wire input. DetectResultInto returns owned data. DetectInto borrows
+// region storage until the next scan or Close. ShadowInto also returns
+// detached policy advice. Keep one workspace per processing lane, close it
+// after use and share only immutable plans and models.
+//
+// # Interpretation
+//
+// Check errors, coverage and review flags before acting. RiskScore is
+// meaningful within a risk source and model version. It carries no deployment
+// prior. [DetectionResult.Recommend] applies a caller's [DetectionPolicy].
+// Neither a recommendation nor a shadow decision changes traffic.
+//
+// The secvec_training build tag exposes additional offline feature and
+// training tools. Optional rankers require separate model files. See the
+// [integration examples] for both entry points and worker lifetimes.
+//
+// [integration examples]: https://github.com/yaklang/secvec/tree/v0.3.0/examples
 package secvec

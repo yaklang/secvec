@@ -87,6 +87,10 @@ func (c config) stream(in io.Reader, out io.Writer) error {
 			Normalized: sc.TrackSyntax(ragel.TrackDecoded),
 			Inner:      sc.InnerSyntax(ragel.TrackRaw), FieldInner: sc.FieldInnerSyntax(),
 			NormInner: sc.InnerSyntax(ragel.TrackDecoded), Base64Inner: sc.InnerSyntax(ragel.TrackBase64),
+			SQL: projectSQL(sc.SQLRelations(ragel.TrackRaw), nil), FieldSQL: projectFieldSQL(sc.FieldSQLRelations(), sc.FieldSyntax()),
+			NormSQL: projectTrackSQL(sc, ragel.TrackDecoded), Base64SQL: projectTrackSQL(sc, ragel.TrackBase64),
+			HTML: projectHTML(sc.HTMLAttributes(ragel.TrackRaw), nil), FieldHTML: projectFieldHTML(sc.FieldHTMLAttributes(), sc.FieldSyntax()),
+			NormHTML: projectTrackHTML(sc, ragel.TrackDecoded), Base64HTML: projectTrackHTML(sc, ragel.TrackBase64),
 		}
 		if record.Normalized != nil {
 			record.NormalizedSHA = digest(sc.NormBytes())

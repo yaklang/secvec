@@ -34,7 +34,28 @@ func (e *HTTPEdge) route(w *HTTPRegionWorkspace) (edgeID, bool) {
 	if w.byteBudget.RecordReserve {
 		policy |= 1 << 63
 	}
-	return e.index('r', edgeID{}, policy, string(b)), true
+	// Trusted observations cannot cross parser contracts. The empty
+	// prefix preserves existing route IDs for the default contract.
+	var framing edgeID
+	if w.framing.WireMessage {
+		framing[0] |= 1
+	}
+	if w.framing.UnfoldHeaders {
+		framing[0] |= 2
+	}
+	if w.framing.JSONContainers {
+		framing[0] |= 4
+	}
+	if w.framing.Base64JSON {
+		framing[0] |= 8
+	}
+	if w.framing.JSONSingleQuotes {
+		framing[0] |= 16
+	}
+	if w.framing.JSONBareKeys {
+		framing[0] |= 32
+	}
+	return e.index('r', framing, policy, string(b)), true
 }
 
 type edgeVector [32]uint8

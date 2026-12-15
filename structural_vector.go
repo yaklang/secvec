@@ -69,6 +69,7 @@ type TrackStructure struct {
 	Languages, Alternatives ragel.SyntaxLanguage
 	Depth                   uint8
 	Present                 bool
+	SQL                     SQLTrack
 	// If the observation contains a complete request-shaped prefix,
 	// retain the head and body claims in this track's coordinates.
 	Request ragel.RequestHint
@@ -97,9 +98,48 @@ type StructureProjection struct {
 	Base64Repeated bool
 	LeafCount      uint16
 	LeafBody       [4][2]uint32
+	// XMLContent has field-relative coordinates on the raw track.
+	// SQLRelations and HTMLAttributes sample evidence on FieldView only.
+	// These observers are independent of the legacy vector.
+	XMLContent     ragel.XMLContentSet
+	SQLRelations   SQLRelationProjection
+	HTMLAttributes HTMLAttributeProjection
+	// ResourceLinks samples the FieldView. Resources keeps separate
+	// per-track statistics. Enable with SyntaxOptions.ResourceRelations.
+	ResourceLinks ResourceProjection
+	Resources     ResourceVector
+	// Sequence is independent of the v1 coordinates. It is zero
+	// unless the caller enables SyntaxOptions.Sequence.
+	Sequence SequenceVector
+	// Field is the declared interpretation, even when an error caused
+	// FieldView to fall back to raw. Enable SyntaxOptions.FieldProfile.
+	// Check FieldIsHypothesis before treating it as protocol content.
+	Field FieldVector
+	// Markup preserves container and sibling relations per track when
+	// MarkupRelations is enabled. It does not affect track selection.
+	Markup MarkupVector
+	// Script separates primary and possible standalone call structure
+	// per track. Enable with SyntaxOptions.JavaScriptRelations.
+	Script ScriptVector
+	// SQLRoles uses the same opt-in observer as SQLRelations. It
+	// projects each track separately before any evidence sampling.
+	SQLRoles SQLRoleVector
+	// Footprint keeps the field and normalized observations separate,
+	// even when the primary grammar is shared. Opt in with Footprint.
+	Footprint FootprintVector
 	// Inner is a separate observer. Its limits never change the
 	// original projection or its coverage accounting.
 	Inner InnerProjection
+}
+
+// FieldIsHypothesis identifies optional transformations selected by
+// HTTP framing without an application contract. A Cookie value may be
+// examined as percent-encoded either by a private argument observer or
+// by explicit request. Both cases remain hypotheses, even on successful
+// decoding. An explicit standalone Payload decoder is caller-specified.
+func (p *StructureProjection) FieldIsHypothesis() bool {
+	// The v1 location suffix spans path, query, body, header, cookie.
+	return p != nil && p.Vector[116] != 0 && p.FieldEncoding != ragel.FieldIdentity
 }
 
 func (p *StructureProjection) Limited() bool {
@@ -182,70 +222,119 @@ func syntaxSource(sc *ragel.Scratch, field *ragel.FieldSyntax, track StructureTr
 	return uint32(a), uint32(b)
 }
 
+func (dst *TrackStructure) observe(t *ragel.SyntaxSummary) {
+	*dst = TrackStructure{
+		Bytes: t.Bytes, Processed: t.Processed, Tokens: t.Tokens, Status: t.Status,
+		Languages: t.Languages, Alternatives: t.Alternatives, Depth: t.Depth, Present: true,
+		Request: t.Request, Events: t.Events, Retained: t.Retained,
+		SQL: SQLTrack{Flow: t.SQL.Flow, Pairs: t.SQL.Pairs, Calls: t.SQL.Calls, Arguments: t.SQL.Arguments, Status: t.SQL.Status},
+	}
+}
+
 func projectStructure(sc *ragel.Scratch, out *StructureProjection) {
 	projectTracks(sc, out, false)
+}
+
+// Select the same principal track for compact inference diagnostics
+// and detached exports. The returned summaries are borrowed.
+func structureSummaries(sc *ragel.Scratch, extraField bool) (tracks [structureTracks]*ragel.SyntaxSummary, field *ragel.FieldSyntax, primary StructureTrack) {
+	raw := sc.TrackSyntax(ragel.TrackRaw)
+	if raw == nil {
+		return
+	}
+	tracks[StructureRaw] = raw
+	tracks[StructureNormalized] = sc.TrackSyntax(ragel.TrackDecoded)
+	tracks[StructureBase64] = sc.TrackSyntax(ragel.TrackBase64)
+	field = sc.FieldSyntax()
+	if field != nil {
+		tracks[StructureField] = field.Summary
+	}
+	best := syntaxQuality(raw)
+	for i := StructureField; i < structureTracks; i++ {
+		t := tracks[i]
+		if t == nil || i == StructureField && (extraField || field.ErrorAt >= 0) {
+			continue
+		}
+		// A useful explicit transformation wins a tie. A supplemental
+		// cookie interpretation must never displace a native winner.
+		if q := syntaxQuality(t); q > best || i == StructureField && t != raw && q == best && q > 0 {
+			primary, best = i, q
+		}
+	}
+	return
 }
 
 // An additional cookie hypothesis is visible to FieldView. It must
 // not displace the legacy winning track or change the 128 coordinates.
 func projectTracks(sc *ragel.Scratch, out *StructureProjection, extraField bool) {
 	*out = StructureProjection{FieldErrorAt: -1}
-	raw := sc.TrackSyntax(ragel.TrackRaw)
+	tracks, field, primary := structureSummaries(sc, extraField)
+	raw := tracks[StructureRaw]
 	if raw == nil {
 		return
 	}
-	field := sc.FieldSyntax()
-	tracks := [structureTracks]*ragel.SyntaxSummary{StructureRaw: raw, StructureNormalized: sc.TrackSyntax(ragel.TrackDecoded), StructureBase64: sc.TrackSyntax(ragel.TrackBase64)}
+	out.Primary = primary
 	if field != nil {
-		tracks[StructureField] = field.Summary
 		out.FieldEncoding, out.FieldErrorAt, out.FieldChanges, out.Mapped, out.MapLimited = field.Encoding, field.ErrorAt, field.Changes, field.Mapped, field.MapLimited
 	}
 	out.LeafCount, out.LeafBody = raw.Markup.LeafCount, raw.Markup.LeafBody
+	if x := sc.XMLContent(ragel.TrackRaw); x != nil {
+		out.XMLContent = *x
+	}
 	if tracks[StructureBase64] != nil {
 		offset, repeated := sc.Base64Boundary()
 		out.Base64Boundary, out.Base64Repeated = uint16(offset), repeated
 	}
-	best := syntaxQuality(raw)
 	for i, t := range tracks {
 		if t == nil {
 			continue
 		}
 		dst := &out.Tracks[i]
-		*dst = TrackStructure{
-			Bytes: t.Bytes, Processed: t.Processed, Tokens: t.Tokens, Status: t.Status,
-			Languages: t.Languages, Alternatives: t.Alternatives, Depth: t.Depth, Present: true,
-			Request: t.Request, Events: t.Events, Retained: t.Retained,
-		}
+		dst.observe(t)
 		for j, event := range t.Evidence[:t.Retained] {
 			a := &dst.Evidence[j]
 			a.Event = event
 			a.RawFrom, a.RawTo = syntaxSource(sc, field, StructureTrack(i), event.From, event.To)
 		}
-		// Prefer a complete explicit transformation to a heuristic one.
-		// Fall back to raw on invalid field syntax or an uninformative tie.
-		q := syntaxQuality(t)
-		if i == int(StructureField) && (extraField || field.ErrorAt >= 0) {
-			continue
-		}
-		if q > best || i == int(StructureField) && t != raw && q == best && q > 0 {
-			out.Primary = StructureTrack(i)
-			best = q
-		}
 	}
 	v := &out.Vector
+	if p := sc.FieldProfile(); p != nil {
+		out.Field.project(sc, p, raw, field)
+	}
+	if sc.TrackFootprint(ragel.TrackRaw) != nil {
+		out.Footprint.project(sc)
+	}
+	if rawSequence := sc.TrackSequence(ragel.TrackRaw); rawSequence != nil {
+		out.projectSequence(sc, &tracks, rawSequence)
+	}
+	if a := sc.MarkupRelations(ragel.TrackRaw); a != nil {
+		out.Markup.project(sc, &tracks, a)
+	}
+	if a := sc.ResourceRelations(ragel.TrackRaw); a != nil {
+		out.projectResources(sc, field, &tracks, a)
+	}
+	if a := sc.JavaScriptRelations(ragel.TrackRaw); a != nil {
+		out.Script.project(sc, &tracks, a)
+	}
+	if a := sc.SQLRelations(ragel.TrackRaw); a != nil {
+		out.SQLRoles.project(sc, &tracks, a)
+		out.projectSQLRelations(sc, field, a)
+	}
 	t := tracks[out.Primary]
 	projectGrammar(v, t)
 	if extraField {
 		tracks[StructureField] = nil
 	}
 	projectTrackDelta(v, &tracks, out)
+	if a := sc.HTMLAttributes(ragel.TrackRaw); a != nil {
+		out.projectHTMLAttributes(sc, field, a)
+	}
 	if inner := sc.InnerSyntax(ragel.TrackRaw); inner != nil {
 		out.projectInner(sc, field, inner)
 	}
 }
 
-func projectGrammar(v *StructuralVector, t *ragel.SyntaxSummary) {
-	q, j, m, c, g := &t.SQL, &t.JavaScript, &t.Markup, &t.CSS, &t.JSON
+func grammarPrefix(v []float32, t *ragel.SyntaxSummary) {
 	p, r := &t.Positions, &t.Relations
 	n, tokens := float32(t.Processed), float32(t.Tokens)
 	for i := 0; i < 6; i++ {
@@ -261,6 +350,19 @@ func projectGrammar(v *StructuralVector, t *ragel.SyntaxSummary) {
 	v[13] = structureRatio(float32(r.Nodes), tokens)
 	v[14] = structureRatio(float32(r.Parents), float32(r.Nodes))
 	v[15] = structureRatio(float32(r.RoleChanges), float32(r.Nodes))
+}
+
+func projectGrammar(v *StructuralVector, t *ragel.SyntaxSummary) {
+	grammarPrefix(v[:16], t)
+	grammarBody((*[96]float32)(v[:]), t)
+}
+
+// grammarBody fills coordinates 16..95. The field vector already
+// contains the same 16-coordinate prefix in its last block.
+func grammarBody(v *[96]float32, t *ragel.SyntaxSummary) {
+	q, j, m, c, g := &t.SQL, &t.JavaScript, &t.Markup, &t.CSS, &t.JSON
+	p, r := &t.Positions, &t.Relations
+	n, tokens := float32(t.Processed), float32(t.Tokens)
 	values := [32]uint16{q.Keywords, q.Projections, q.Clauses, q.LinkedClauses, q.Comparisons, q.BooleanLinks, q.QualifiedNames, q.Calls,
 		q.Comments, q.Literals, q.Recoveries, j.Calls, j.Members, j.Statements, j.Assignments, j.Templates,
 		m.Tags.Count, m.Elements, m.Attributes, m.Quoted, m.Entities, m.ScriptAttrs, m.Scripts, 0,

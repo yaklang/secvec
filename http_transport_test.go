@@ -369,7 +369,7 @@ func FuzzHTTPRecordReserve(f *testing.F) {
 				pb.wire.scratch.Close()
 			}
 		}()
-		extractBodyParams2x(body, body, string(body), ct, []byte(ct), &pb, new(httpTokenSketch), 8192)
+		extractBodyParams2x(body, body, body, string(body), ct, []byte(ct), &pb, new(httpTokenSketch), 8192)
 		pb.flushIdentifiers()
 		var sum int
 		for _, field := range pb.rawSlices {

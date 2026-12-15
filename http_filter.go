@@ -152,6 +152,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		review.conflict = c.conflict || r.Vector[117] != 0
 	}
 	hit, high, trees := f.request.test(r.Vector[:], &f.highRequest)
+	w.values.requestHit, w.values.requestHigh = hit, high
 	out.RequestTrees = trees
 	separate := screen && profile != nil && profile.separatePolicy
 	if separate {
@@ -253,6 +254,12 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				keep, test = false, &f.high
 			}
 			if keep {
+				if screen && slot.computed && !out.Incomplete && !out.Review && out.PolicyViolation == 0 &&
+					!c.conflict && c.cues == 1 && !w.values.blockPass && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
+					f.checkComputation(slot, &out) {
+					out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedReportQuery, HTTPAttribution{}
+					return out, nil
+				}
 				if many && slot.ambiguous() {
 					uncertain = true
 					continue
@@ -363,7 +370,7 @@ func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, 
 	sql := has(DimPrimSQLDML) || has(DimPrimSQLFunc) || has(DimPrimTautology) || has(Dim2xSubSQLiTimeError)
 	packer := has(Dim2xEvasionPackerObfusc)
 	authority := has(Dim2xSubURLAuthorityRisk)
-	if has(DimValueMixed) || has(DimPrimPathTraversal) || has(DimPrimSensitivePath) || has(DimPrimXXEEntity) ||
+	if slot.launch || has(DimValueMixed) || has(DimPrimPathTraversal) || has(DimPrimSensitivePath) || has(DimPrimXXEEntity) ||
 		has(DimPrimWebShellCode) || has(DimPrimPromptInj) || has(Dim2xSubSQLiUnionStack) ||
 		has(Dim2xSubXSSDOMSink) || has(Dim2xSubCMDiWinPS) || has(Dim2xSubJNDILookup) ||
 		has(Dim2xSubCRLFHeaderSplit) || v[Dim2xSubURLAuthorityRisk] >= .9 || sql && !event {

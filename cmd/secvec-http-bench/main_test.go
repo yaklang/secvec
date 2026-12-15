@@ -21,6 +21,26 @@ import (
 	"github.com/yaklang/secvec/internal/offline"
 )
 
+func TestShadowAccounting(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := []row{
+		{Request: []byte("GET / HTTP/1.1\r\nHost: shop.invalid\r\n\r\n"), Label: "benign"},
+		{Request: []byte("POST / HTTP/1.1\r\nContent-Length: 10\r\n\r\n"), Label: "benign"},
+	}
+	var out bytes.Buffer
+	if err = measure(data, 1, cfg, &out, options{shadow: true}); err != nil {
+		t.Fatal(err)
+	}
+	var r report
+	if err = json.Unmarshal(out.Bytes(), &r); err != nil || !r.Settings.Shadow || r.ShadowActions[secvec.HTTPAllow] != 1 ||
+		r.ShadowActions[secvec.HTTPReview] != 1 || r.Incomplete != 1 || len(r.ShadowActions) != 2 {
+		t.Fatal(err, r.ShadowActions, r.Incomplete)
+	}
+}
+
 func TestReportUnits(t *testing.T) {
 	r := report{InputBytes: 5_000_000, CompleteBytes: 3_000_000, PayloadBytes: 2_000_000, Incomplete: 400}
 	times := make([]int64, 1000)
@@ -36,6 +56,32 @@ func TestReportUnits(t *testing.T) {
 	r.finish([]int64{77}, time.Second)
 	if r.P50 != 77 || r.P999 != 77 {
 		t.Fatal(r)
+	}
+}
+
+func TestReportFraming(t *testing.T) {
+	cfg, err := secvec.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := "POST / HTTP/1.1\r\nX-Label: one\r\n\ttwo\r\nContent-Length: 8\r\nContent-Type: application/json\r\n\r\ne31bXXt9"
+	buf := binary.BigEndian.AppendUint32(nil, 1)
+	buf = binary.BigEndian.AppendUint32(append(buf, 0), uint32(len(raw)))
+	buf = append(buf, raw...)
+	var out bytes.Buffer
+	o := options{framing: secvec.HTTPFramingOptions{WireMessage: true, UnfoldHeaders: true, JSONContainers: true, Base64JSON: true, JSONSingleQuotes: true, JSONBareKeys: true}}
+	if err := benchmark(bytes.NewReader(buf), &out, cfg, "framed", 1024, 1024, 1, "", o); err != nil {
+		t.Fatal(err)
+	}
+	var r report
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil || !r.Settings.WireMessage || !r.Settings.UnfoldHeaders || r.ProtocolAnomalies != 1 || r.Incomplete != 0 || r.UnfoldedHeaders != 1 || r.UnfoldedBytes != 10 {
+		t.Fatal("framing not reported", err)
+	}
+	if !r.Settings.JSONContainers || r.JSONRecordBreaks != 2 || !r.Settings.Base64JSON || r.Base64JSONBytes != 8 {
+		t.Fatal("missing record stream")
+	}
+	if !r.Settings.JSONSingleQuotes || !r.Settings.JSONBareKeys || r.JSONSingleQuoted != 0 || r.JSONBareKeys != 0 {
+		t.Fatal("JSON configuration confused with observed syntax")
 	}
 }
 

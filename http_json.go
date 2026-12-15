@@ -27,6 +27,54 @@ type jsonGrammar struct {
 	dotQuote      bool
 }
 
+// jsonRPCShape observes only root members of a conservative JSON-RPC 2.0
+// request shape. It is used for field provenance, never to validate method
+// permissions or suppress a finding. Unknown extensions, escaped member
+// names, batches and duplicate envelope members retain their JSON role.
+type jsonRPCShape struct {
+	active bool
+	seen   uint8
+}
+
+const (
+	rpcVersion uint8 = 1 << iota
+	rpcMethod
+	rpcParams
+	rpcID
+)
+
+func (p *jsonRPCShape) member(key []byte, kind byte, value []byte) {
+	var bit uint8
+	switch string(key) {
+	case "jsonrpc":
+		if kind == '"' && string(value) == "2.0" {
+			bit = rpcVersion
+		}
+	case "method":
+		if kind == '"' && len(value) > 0 {
+			bit = rpcMethod
+		}
+	case "params":
+		if kind == '[' || kind == '{' {
+			bit = rpcParams
+		}
+	case "id":
+		if kind == '"' || kind == 'n' || kind == '-' || jsonDigit(kind) {
+			bit = rpcID
+		}
+	}
+	if bit == 0 || p.seen&bit != 0 {
+		p.active = false
+		return
+	}
+	p.seen |= bit
+}
+
+func (p jsonRPCShape) complete() bool {
+	const required = rpcVersion | rpcMethod | rpcParams
+	return p.active && p.seen&required == required
+}
+
 // Token order is shared with the structural observer. Keep evaluating
 // transitions after an error so local recovery sees the correct context.
 func (g *jsonGrammar) value(next byte) { g.bad = !g.state.Value(next) || g.bad }
@@ -331,7 +379,69 @@ const (
 	jsonSingle jsonFormat = iota
 	jsonLines
 	jsonInText
+	jsonContainers
+
+	// Applied only at dispatch of a declared outer JSON container.
+	jsonSingleQuotes jsonFormat = 1 << 4
+	jsonBareKeys     jsonFormat = 1 << 5
 )
+
+func (f HTTPFramingOptions) containerFormat(media string) jsonFormat {
+	if !(f.JSONContainers || f.JSONSingleQuotes || f.JSONBareKeys) || !plainJSONMedia(media) {
+		return jsonSingle
+	}
+	var mode jsonFormat
+	if f.JSONContainers {
+		mode = jsonContainers
+	}
+	if f.JSONSingleQuotes {
+		mode |= jsonSingleQuotes
+	}
+	if f.JSONBareKeys {
+		mode |= jsonBareKeys
+	}
+	return mode
+}
+
+func jsonKeyStart(c byte) bool { return isASCIIAlphaByte(c) || c == '_' || c == '$' }
+
+// A literal is borrowed directly from the entity. The same key/value
+// machine still checks commas, colons, nested scopes and EOF. No rewriting
+// of the enclosing document or second validation pass is necessary.
+func (g *jsonGrammar) readExtendedToken(b []byte, i int, s *HTTPScanStats) ([]byte, int) {
+	*g = jsonGrammar{state: g.state, bad: g.bad}
+	if b[i] != '\'' {
+		s.JSONBareKeys++
+		start := i
+		i++
+		for i < len(b) && (jsonKeyStart(b[i]) || jsonDigit(b[i])) {
+			i++
+		}
+		return b[start:i], i
+	}
+	s.JSONSingleQuoted++
+	start := i + 1
+	for i = start; i < len(b); {
+		c := b[i]
+		switch {
+		case c == '\'':
+			return b[start:i], i + 1
+		case c == '\\' || c < 0x20:
+			// No escape dialect is implied. Preserve the bytes and gap.
+			g.bad = true
+		case c >= utf8.RuneSelf:
+			r, n := utf8.DecodeRune(b[i:])
+			if n == 1 || r == '\u2028' || r == '\u2029' {
+				g.bad = true
+			}
+			i += n
+			continue
+		}
+		i++
+	}
+	g.bad = true
+	return b[start:], len(b)
+}
 
 func jsonMedia(media string) (bool, jsonFormat) {
 	media, _, _ = strings.Cut(media, ";")
@@ -343,6 +453,40 @@ func jsonMedia(media string) (bool, jsonFormat) {
 		return true, jsonSingle
 	}
 	return strings.HasSuffix(media, "+json"), jsonSingle
+}
+
+func plainJSONMedia(media string) bool {
+	media, _, _ = strings.Cut(media, ";")
+	media = strings.TrimSpace(media)
+	return media == "application/json" || media == "text/json"
+}
+
+// A container starts with '{' or '['. Check the leading sextet before
+// reserving space. Decode at most once and leave the full original body
+// for normal inspection if a quantum is invalid. The strict decoder
+// checks tail bits but skips CR/LF. The exact decoded length for this
+// many quanta rules out those skipped bytes and keeps offsets invertible.
+func (pb *httpParamBatch) decodeBase64JSON(raw []byte, media string) []byte {
+	if len(raw) < 4 || len(raw)%4 != 0 || raw[0] != 'e' && raw[0] != 'W' || !plainJSONMedia(media) {
+		return nil
+	}
+	n := len(raw) / 4 * 3
+	if raw[len(raw)-1] == '=' {
+		n--
+		if raw[len(raw)-2] == '=' {
+			n--
+		}
+	}
+	if n > pb.regions.decodeBytes {
+		pb.stats.mark(HTTPBodyDecodeLimit)
+		return nil
+	}
+	dst := pb.decodeSpace(n)[:n]
+	if m, err := strictHTTPBase64.Decode(dst, raw); err != nil || m != n || dst[0] != '{' && dst[0] != '[' {
+		return nil
+	}
+	pb.stats.Base64JSONBytes = len(raw)
+	return dst
 }
 
 func jsonFragmentEnd(b []byte, start int) int {

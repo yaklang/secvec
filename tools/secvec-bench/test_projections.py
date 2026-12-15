@@ -41,6 +41,69 @@ def target(start, end, role="value"):
 
 
 class TestLocation(unittest.TestCase):
+    def test_xml_attribute_offsets(self):
+        # A quoted value is a subrange of the ranked body, never a
+        # separately ranked field. The second value is empty.
+        event = {
+            "kind": 6,
+            "languages": 1,
+            "status": 1,
+            "depth": 1,
+            "escapes": 0,
+            "span": [6, 8],
+            "raw": [6, 8],
+        }
+        first = {"tag": 0, "depth": 1, "name_span": [3, 4], "value_span": [6, 8]}
+        second = {"tag": 0, "depth": 1, "name_span": [10, 11], "value_span": [13, 13]}
+        child = {
+            "primary": 0,
+            "observed": [True, False, False, False],
+            "anchors": [event],
+            "languages": [1, 0, 0, 0],
+            "alternatives": [0] * 4,
+            "status": [1, 0, 0, 0],
+            "regions": [2, 0, 0, 0],
+            "matched": [1, 0, 0, 0],
+            "partial": [0] * 4,
+            "unsupported": [0] * 4,
+            "xml_attributes": [first, second],
+            "xml_attribute_count": 2,
+        }
+        syntax = {
+            "inner": child,
+            "processed": [16, 0, 0, 0],
+            "origins": {"events": [0] * 4, "anchors": []},
+        }
+        item = candidate(0, 1, "value", 4, 20, location="body", syntax=syntax)
+        q = dict(request(item), mode="http")
+        (a,) = inner_origins(q, item)
+        self.assertEqual(a.wire, ((10, 12),))
+        for role, exact in [
+            ("xml_attribute_value", 1),
+            ("xml_element_text", 0),
+            ("value", 0),
+        ]:
+            _, (c,) = measure([target(10, 12, role)], q)
+            self.assertEqual(
+                (c["localized"], c["localized_retained"], c["retained"]),
+                (exact, exact, 0),
+            )
+        for invalid in [
+            {"value_span": [6, 7]},
+            {"value_span": [4, 7]},
+            {"value_span": [6, 16]},
+            {"value_span": [True, 7]},
+            {"depth": 0},
+            {"name_span": [7, 9]},
+            {"tag": 3},
+        ]:
+            child["xml_attributes"] = [dict(first, **invalid), second]
+            with self.assertRaises(ValueError):
+                inner_origins(q, item)
+        child["xml_attributes"] = [first]
+        with self.assertRaises(ValueError):
+            inner_origins(q, item)
+
     def test_inner_scopes(self):
         event = {
             "kind": 1,

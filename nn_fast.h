@@ -20,6 +20,7 @@ typedef struct {
     float mlpTemp;
     int32_t logitFusion;
     const int8_t* lexicalWeights; // [16384 * lexicalClasses], bucket-major
+    const uint8_t* lexicalUsed;  // optional per-bucket 0/1 mask
     int32_t lexicalClasses;
     float lexicalScale;
     int32_t dampLexical;

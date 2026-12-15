@@ -38,6 +38,19 @@ type HTTPScanStats struct {
 	// Issues excludes selection, which happens after scanning.
 	Issues                   HTTPScanIssue
 	InputBytes, DecodedBytes int
+	// UnfoldedHeaders counts recovered field values. This is still
+	// a protocol anomaly. UnfoldedBytes is included in DecodedBytes.
+	UnfoldedHeaders, UnfoldedBytes int
+	// JSONRecordBreaks counts additional root containers started under
+	// the explicit JSONContainers contract. It does not certify their
+	// completeness. Consult Issues even when a boundary was recognized.
+	JSONRecordBreaks int
+	// Base64JSONBytes counts the encoded body bytes of a recognized
+	// envelope. Its output contributes to DecodedBytes.
+	Base64JSONBytes int
+	// Nonstandard tokens seen under the configured outer JSON contract.
+	// These counters do not imply a valid or fully scanned document.
+	JSONSingleQuoted, JSONBareKeys int
 
 	// Calls count ScanStream or ScanStreamBatch submissions. One call can
 	// contain multiple disjoint regions. Additional MIME parts or duplicate
@@ -62,6 +75,17 @@ type HTTPScanStats struct {
 func (s *HTTPScanStats) mark(issue HTTPScanIssue) {
 	s.Issues |= issue
 	s.Incomplete = true
+}
+
+// ProtocolAnomaly reports observed HTTP framing discrepancies separately
+// from attack intent and scan completeness. A short capture can explain
+// a length mismatch. Recovered folds, extra JSON documents and Base64
+// envelopes remain observable after successful field scanning. Apply
+// the service's protocol policy independently of the attack decision.
+func (s *HTTPScanStats) ProtocolAnomaly() bool {
+	const wire = HTTPMalformedHeader | HTTPFramingConflict | HTTPBodyLengthMismatch | HTTPChunkFraming
+	return s.Issues&wire != 0 || s.UnfoldedHeaders != 0 || s.JSONRecordBreaks != 0 || s.Base64JSONBytes != 0 ||
+		s.JSONSingleQuoted != 0 || s.JSONBareKeys != 0
 }
 
 // ScanStats returns a snapshot for the last call using this workspace.

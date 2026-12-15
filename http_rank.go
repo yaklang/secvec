@@ -60,16 +60,6 @@ type httpRankGuard struct {
 	feature uint8
 }
 
-// For float32 inputs the greatest float32 <= threshold preserves even
-// non-representable float64 cuts and their inclusive equality convention.
-func httpSplitFloor(threshold float64) float32 {
-	x := float32(threshold)
-	if float64(x) > threshold {
-		return math.Nextafter32(x, float32(math.Inf(-1)))
-	}
-	return x
-}
-
 func compileRankBands(m *httpForest) []httpRankBand {
 	// Bound initialization for user-supplied models. Complex forests
 	// without a compact path use ordinary traversal.
@@ -113,7 +103,8 @@ func compileRankBands(m *httpForest) []httpRankBand {
 				}
 				bound := httpSplitFloor(n.value)
 				if index := at[n.feature]; index == 0 {
-					b.guards = append(b.guards, httpRankGuard{bound, n.feature})
+					// The region ranker schema has exactly 88 features.
+					b.guards = append(b.guards, httpRankGuard{bound, uint8(n.feature)})
 					at[n.feature] = uint8(len(b.guards))
 				} else {
 					g := &b.guards[index-1]

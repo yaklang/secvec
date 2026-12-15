@@ -50,9 +50,15 @@ type HTTPStructureOptions struct {
 	MaxFields, MaxBytes int
 	Track               ragel.SyntaxOptions
 	Visit               func(index int, structure StructureProjection)
-	// CookiePercent adds an optional percent-decoded view to simple
-	// cookie values. It keeps '+' literal. The wire cookie remains
-	// authoritative unless the application's encoding is known.
+	// VisitInterpretation receives raw first, then the declared and
+	// requested alternative readings once in FieldEncoding order for
+	// each observed field. It enables FieldProfile. The index, timing
+	// and coordinate system are the same as for Visit.
+	VisitInterpretation func(index int, view Interpretation)
+	// CookiePercent extends percent observation to simple cookie
+	// values outside the existing argument plans. Both keep '+' literal.
+	// The wire cookie remains authoritative unless the application's
+	// encoding is known. See StructureProjection.FieldIsHypothesis.
 	CookiePercent bool
 }
 
@@ -86,7 +92,7 @@ type httpStructures struct {
 }
 
 func (w *HTTPRegionWorkspace) SetStructureOptions(o HTTPStructureOptions) error {
-	if w == nil || o.Mode > HTTPStructureContainer || o.MaxFields < 0 || o.MaxBytes < 0 || o.Track.Field != ragel.FieldIdentity {
+	if w == nil || o.Mode > HTTPStructureContainer || o.MaxFields < 0 || o.MaxBytes < 0 || o.Track.Field != ragel.FieldIdentity || o.Track.SuffixStart != 0 {
 		return errors.New("secvec: invalid HTTP structure options (field decoding is selected by HTTP framing)")
 	}
 	if o.Mode == HTTPStructureOff {
@@ -100,6 +106,9 @@ func (w *HTTPRegionWorkspace) SetStructureOptions(o HTTPStructureOptions) error 
 	}
 	if o.Track.Languages == 0 {
 		o.Track.Languages = ragel.SyntaxAll
+	}
+	if o.VisitInterpretation != nil {
+		o.Track.FieldProfile = true
 	}
 	if _, err := ragel.NewSyntaxState(o.Track, nil); err != nil {
 		return err
@@ -214,6 +223,8 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 		return required, reduce
 	}
 	o := cfg.Track
+	// A prefix hint alone cannot establish the XML attribute dialect.
+	o.XMLAttributes = o.XMLAttributes && xml
 	if cfg.Mode == HTTPStructureAdaptive || cfg.Mode == HTTPStructureContainer {
 		var hint ragel.SyntaxLanguage
 		switch {
@@ -250,8 +261,13 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 	if tokens == 0 {
 		tokens = 1024
 	}
+	// A smaller optional mapping must never truncate a required field
+	// proof. With larger budgets nativeFieldMapped enforces the original
+	// proof limit while still exposing the extended map to the observer.
+	shortMap := required.Field != ragel.FieldIdentity && o.MaxFieldEdits > 0 && o.MaxFieldEdits < ragel.MaxSyntaxEdits &&
+		len(b)/2 > o.MaxFieldEdits // every JSON or percent escape consumes at least two bytes
 	if cfg.MaxFields > 0 && h.enabled >= cfg.MaxFields || cfg.MaxBytes > 0 && size > cfg.MaxBytes-h.used ||
-		m.privateSyntax && (size < len(b) || tokens < len(b) ||
+		m.privateSyntax && (shortMap || size < len(b) || tokens < len(b) ||
 			required.Languages != ragel.SyntaxTokens && (o.Languages&required.Languages != required.Languages || o.MaxDepth > 0 && o.MaxDepth != 16)) {
 		h.stats.BudgetSkipped++
 		return required, reduce
@@ -262,6 +278,12 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 	if xml && o.Languages&ragel.SyntaxXML != 0 {
 		o.Languages = ragel.SyntaxXML
 	}
+	o.XMLContent = o.XMLContent && xml
+	o.SQLRelations = o.SQLRelations && o.Languages&ragel.SyntaxSQL != 0
+	o.HTMLAttributes = o.HTMLAttributes && o.Languages&ragel.SyntaxHTML != 0
+	o.ResourceRelations = o.ResourceRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxCSS) != 0
+	o.MarkupRelations = o.MarkupRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxXML) != 0
+	o.JavaScriptRelations = o.JavaScriptRelations && o.Languages&ragel.SyntaxJavaScript != 0
 	if !m.broken && !m.conflict && !m.identifier && m.component == httpValueOnly {
 		switch {
 		case f.loc == LocPath || argumentEncoding(f.loc, m) == ragel.FieldPercent ||
@@ -272,7 +294,25 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 			o.Field = ragel.FieldJSONString
 		}
 	}
+	// A paired field keeps its original native evidence and ranking.
+	// Only observe an independent suffix for an exact name=value split.
+	if w.semantic != nil && w.semantic.values != nil && o.FieldAlternatives != 0 &&
+		m.component == httpPair && !m.broken && !m.conflict && !m.overflow && !m.truncated && !m.unfolded && !m.noTrack && !m.identifier && !m.filename && !m.literal &&
+		(f.loc == LocQuery || f.loc == LocBody && m.container == httpForm || f.loc == LocCookie) &&
+		len(f.value) > 0 && len(f.name)+1+len(f.value) == len(b) && len(f.name)+1 < limit && b[len(f.name)] == '=' {
+		o.SuffixStart = len(f.name) + 1
+	}
+	if cfg.VisitInterpretation != nil && o.Field != ragel.FieldIdentity {
+		o.FieldAlternatives |= 1 << o.Field
+	}
 	return o, reduce
+}
+
+// An optional observer can retain more source coordinates than the
+// native detector. Extending its budget cannot authorize a new proof.
+func nativeFieldMapped(field *ragel.FieldSyntax, enc ragel.FieldEncoding) bool {
+	return field != nil && field.Encoding == enc && field.ErrorAt == -1 && !field.MapLimited &&
+		field.EditRuns() <= ragel.MaxSyntaxEdits && field.Summary != nil
 }
 
 // A small look at the ends avoids starting six grammars for every host,
@@ -353,6 +393,9 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 	}
 	if f := h.options.Visit; f != nil {
 		f(i, *p)
+	}
+	if f := h.options.VisitInterpretation; f != nil {
+		visitInterpretations(sc, p.FieldEncoding, p.FieldIsHypothesis(), func(v Interpretation, _ *ragel.FieldGrams) { f(i, v) })
 	}
 }
 

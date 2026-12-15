@@ -25,6 +25,147 @@ def estimate(n, d):
     return result
 
 
+class ScoreRanking:
+    """Empirical ranking of a named [0,1] score. Equal scores move together.
+
+    Include available scores even for reviews and incomplete inputs. A score
+    crossing a cut does not count as a detector alert. The sweep describes
+    this panel only. Choose deployment thresholds on separate calibration
+    data and validate them on independent traffic.
+    """
+
+    def __init__(self, name):
+        self.name = name
+        self.counts = defaultdict(lambda: [0, 0])
+        self.missing = [0, 0]
+        self.n = [0, 0]
+
+    def add(self, y, score):
+        if type(y) not in (int, bool) or y not in (0, 1):
+            raise ValueError("binary label required")
+        if score is None:
+            self.missing[y] += 1
+            return
+        if type(score) not in (int, float) or not 0 <= score <= 1:
+            raise ValueError("expected a finite score in [0, 1]")
+        self.counts[score][y] += 1
+        self.n[y] += 1
+
+    def report(self):
+        neg, pos = self.n
+        total = neg + pos
+        rc = (0.90, 0.95, 0.99)
+        # Integer budgets prevent rounding up a small fractional allowance.
+        limits = (100, 1000, 2000, 10000, 100000)
+        by_fp = {d: (0, 0, None) for d in limits}
+        areas = {d: 0.0 for d in limits}
+        by_tp = {}
+        fixed = (0.1, 0.25, 0.5, 0.75, 0.9, 0.95, 0.99, 0.999)
+        cuts = {x: (0, 0, x) for x in fixed}
+        quantiles = [{}, {}]
+        bins = [[0, 0, 0.0] for _ in range(10)]
+        tp = fp = twice_auc = 0
+        tied_mass = largest = 0
+        ap = loss = 0.0
+        for score in sorted(self.counts, reverse=True):
+            n, p = self.counts[score]
+            tied_mass += (n + p) ** 2
+            largest = max(largest, n + p)
+            # Integrate the ROC segment in counts. Only area uses linear
+            # interpolation within ties. The integer operating points below
+            # never select part of a tie or round a fractional budget up.
+            if n:
+                for d in limits:
+                    left = neg - fp * d
+                    if left <= 0:
+                        break
+                    width = min(n, left / d)
+                    areas[d] += width * (tp + 0.5 * p * width / n)
+            # Each positive wins against all lower negatives and half of ties.
+            twice_auc += p * (2 * (neg - fp) - n)
+            tp += p
+            fp += n
+            ap += p * (tp / (tp + fp))
+            loss += p * (1 - score) ** 2 + n * score**2
+            b = bins[min(9, int(10 * score))]
+            b[0] += p + n
+            b[1] += p
+            b[2] += (p + n) * score
+            for i, count in enumerate((fp, tp)):
+                for q in (1, 10, 50, 90, 99):
+                    if str(q) not in quantiles[i] and count * 100 > (100 - q) * self.n[i]:
+                        quantiles[i][str(q)] = score
+            for x in fixed:
+                if score >= x:
+                    cuts[x] = (tp, fp, x)
+            for d in limits:
+                if fp * d <= neg and tp > by_fp[d][0]:
+                    by_fp[d] = (tp, fp, score)
+            for c in rc:
+                if tp * 100 >= round(c * 100) * pos and c not in by_tp:
+                    by_tp[c] = (tp, fp, score)
+
+        def point(hits, false, threshold):
+            return {
+                "threshold": threshold,
+                "recall": estimate(hits, pos),
+                "fpr": estimate(false, neg),
+                "precision": estimate(hits, hits + false),
+            }
+
+        def partial(d):
+            # McClish standardization maps random ranking to 0.5.
+            cap = 1 / d
+            value = areas[d] / (pos * neg)
+            chance = 0.5 * cap**2
+            return {
+                "max_fpr": cap,
+                "max_fp": neg // d,
+                "area": value,
+                "standardized": 0.5 * (1 + (value - chance) / (cap - chance)),
+            }
+
+        return {
+            "score": self.name,
+            "scope": "scored binary labels, including available review and incomplete scores",
+            "rule": "score >= threshold, null threshold selects nothing",
+            "uncertainty": (
+                "Row Wilson intervals describe counts only. Swept thresholds are selected on "
+                "this panel. Duplicates and related variants are not independent trials."
+            ),
+            "scored": {"benign": neg, "attack": pos},
+            "missing": {"benign": self.missing[0], "attack": self.missing[1]},
+            "distinct_scores": len(self.counts),
+            "largest_tie": largest,
+            "effective_score_levels": ratio(total * total, tied_mass),
+            "endpoint_counts": {
+                "zero": sum(self.counts.get(0, ())),
+                "one": sum(self.counts.get(1, ())),
+            },
+            "roc_auc": ratio(twice_auc, 2 * pos * neg),
+            "partial_roc_auc": [partial(d) for d in limits] if neg and pos else [],
+            "pr_auc_average_precision": ratio(ap, pos) if neg else None,
+            "score_interpretation": (
+                "Brier and ECE are diagnostics on the supplied scores. "
+                "They do not establish calibrated attack probabilities. "
+                "Partial ROC areas interpolate within ties, operating points do not."
+            ),
+            "brier": ratio(loss, total),
+            "ece10": ratio(sum(abs(p - s) for _, p, s in bins), total),
+            "percentiles": {"benign": quantiles[0], "attack": quantiles[1]},
+            "fpr_resolution": ratio(1, neg),
+            "iid_zero_fp_upper95_if_fixed": -math.expm1(math.log(0.05) / neg) if neg else None,
+            "fixed_cuts": [point(*v) for v in cuts.values()],
+            "empirical_recall_at_fpr": [
+                {"target": 1 / d, "max_fp": neg // d, **point(*by_fp[d])}
+                for d in limits
+            ] if neg and pos else [],
+            "empirical_fpr_at_recall": [
+                {"target": c, **point(*by_tp[c])} for c in rc
+            ] if neg and pos else [],
+        }
+
+
 def validate(row, ordinal):
     for key in ("alert", "review", "incomplete"):
         if type(row.get(key)) is not bool:
@@ -346,12 +487,19 @@ class Scores:
         self.family = Counter()
         self.payload = Counter()
         self.positive_projection = Counter()
+        self.rankings = {
+            "score": ScoreRanking("payload_risk"),
+            "classifier_score": ScoreRanking("payload_classifier"),
+        }
 
     def add(self, rec, row, matches):
         counts = signal_counts(row)
         self.total.update(counts)
         label = rec["reviewed_label"]
         self.labels[label].update(counts)
+        if row.get("mode") == "payload" and label in ("attack", "benign"):
+            for key, ranking in self.rankings.items():
+                ranking.add(label == "attack", row.get(key) if row.get("segments", 1) else None)
         self.actions[label][disposition(row)] += 1
         if row["review"]:
             # Preserve simultaneous reasons as one combination. Older
@@ -460,6 +608,9 @@ class Scores:
             "issue_masks": dict(self.causes),
             "review_reason_combinations": self.review_masks,
             "family": dict(self.family),
+            "score_ranking": {
+                key: r.report() for key, r in self.rankings.items() if any(r.n) or any(r.missing)
+            },
             "selection": self.selection.results(),
             "selection_by_role": {k: v.results() for k, v in self.rank_role.items()},
             "selection_by_label": {k: v.results() for k, v in self.rank_label.items()},

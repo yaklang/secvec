@@ -1,87 +1,45 @@
-# `secvec` 真实数据集与实战处理教程（`examples/`）
+# SecVec v0.3.0 接入示例
 
-本目录收录了从 [`yaklang/hack-skills`](https://github.com/yaklang/hack-skills)、[`swisskyrepo/PayloadsAllTheThings`](https://github.com/swisskyrepo/PayloadsAllTheThings)、`SecLists`、`OWASP CRS`、`nuclei-templates` 以及真实生产 `.min.js` 前端包、多语言工程源码、安全技术博客抽取并结构化标注的大规模数据集，配套 5 个**单协程确定性串行执行（`CGO_ENABLED=1` 链接 [`github.com/yaklang/minirehs`](https://github.com/yaklang/minirehs) SIMD/MVS 自动机引擎）**的完整可运行教程程序。
+示例使用本地输入和内置模型，不向外部发送流量。在仓库根目录使用 Go 1.22.12 或更新版本运行。`CGO_ENABLED=0` 和 `CGO_ENABLED=1` 都能运行下列六个程序。启用 CGO 时需要 C 编译器。
 
----
+## 从一条输入开始
 
-## 1. 数据集说明（`examples/datasets/`）
+| 目的 | 运行命令 | 重点看什么 |
+| --- | --- | --- |
+| [检测任意字节](06_payload/main.go) | `go run ./examples/06_payload` | `DetectPayload` 返回整份输入的告警、复核、覆盖缺口和证据范围 |
+| [检查完整 HTTP 请求](07_http/main.go) | `go run -tags minirehs_regions ./examples/07_http` | 启用 HTTP/1 线格式校验，独立声明采集状态 |
+| [解释统一结果](08_result/main.go) | `go run ./examples/08_result` | 区分风险来源、段分类置信度、证据与不确定性 |
+| [记录旁路建议](09_shadow/main.go) | `go run -tags minirehs_regions ./examples/09_shadow` | 分别输入完整、完整性未知和截断的请求 |
+| [并发复用工作区](10_workers/main.go) | `go run -tags minirehs_regions ./examples/10_workers` | 4 个 Worker 共享只读计划，处理 100 条请求，分别关闭工作区 |
+| [配置业务策略](11_policy/main.go) | `go run ./examples/11_policy` | 比较零值策略和指定来源的分数策略，示例阈值没有经过业务校准 |
 
-### 1.1 [`datasets/payloads_hackskills_patt.jsonl`](./datasets/payloads_hackskills_patt.jsonl)
-包含 **110+ 条**带溯源出处的真实攻防样本，严格按 `train` 与 `holdout` 隔离切分：
-- **15 类真实攻击载荷**：覆盖 `hack-skills` 与 `PayloadsAllTheThings` 中的典型原语及 WAF 绕过变种，包括 MySQL 版本内联注释 `/*!50000UNION*/`、PostgreSQL `pg_sleep`、XSS 多上下文逃逸、Unix `${IFS}` / PowerShell `-enc` 命令注入、双重 URL 编码目录穿越、`gopher://` / IPv6 映射云元数据 SSRF、Jinja2/FreeMarker/SpEL 模板反射链、Log4Shell `${${lower:j}ndi:...}` 嵌套混淆、Java `rO0AB`/Fastjson `@type`/PHP/Pickle 反序列化、XXE OOB/`php://filter`、MongoDB `$ne`/`$where`/LDAP 注入、PHP/JSP 一句话 WebShell、CRLF 响应拆分、开放重定向权威欺骗、JWT `alg:none` 篡改以及中英文 LLM Prompt Injection。
-- **高迷惑业务难负例（`is_hard_negative: true`）**：专门收录包含 `select ... from`、`union`、`update`、`script`、`admin` 等敏感词的中英文客服工单、技术博客语句、GraphQL 查询、带有效签名的标准 JWT 与复杂业务 URL，用于检验 `PVec2x (128d)` 抑制器的零误报能力。
+`minirehs_regions` 启用结构化 HTTP 请求检测。它与是否开启 CGO 相互独立。`secvec_training` 只在使用额外的离线特征导出和训练接口时需要。旁路示例无需外部排序模型。
 
-### 1.2 [`datasets/http_flows.jsonl`](./datasets/http_flows.jsonl)
-包含 **15 个端到端真实网络攻防场景**，覆盖：
-1. 正常浏览器商品页访问（含 TLS GREASE / `h2` 现代浏览器指纹）
-2. **上下文消误报典型案例**：正常工单 JSON 评论中出现 `select ... from ... update ... script`，验证 `128d` 上下文抑制器不误报
-3. 企业微服务 `MCP / JSON-RPC` 认证调用
-4. `nuclei` 漏洞扫描器高频探测 `/.env`（伴随高 4xx 会话统计）
-5. 自动化脚本登录口令爆破（`401 Unauthorized`）
-6. `sqlmap` 发起 `UNION SELECT` 注入被 WAF `403` 拦截（`TfcExploitBlocked`）
-7. 报错 SQL 注入打穿后端并触发 `500` 数据库异常堆栈泄露（`TfcExploitSucceeded`）
-8. OS 命令注入成功执行并在响应体回显 `uid=0(root)` 与 `/etc/passwd`（`RespCmdEcho` + `TfcExploitSucceeded`）
-9. 调试接口未授权访问泄露 `AWS_SECRET_ACCESS_KEY` 与 RSA 私钥（`RespSecretConfigLeak`）
-10. 后台全量客户 CSV 批量脱库下载（`ReqBulkExport` + `RespAbnormalDump`）
-11. **AI 黑客 Agent 会话**：无静态资源请求、每次响应后停顿 `1.9s ~ 3.1s` 进行大模型推理并精准追击 `/.well-known/edge-diag/openapi.json`（`TfcAIAgentProbe` + `WireAIAgentSession`）
-12. TCP `<16B` 微小分片 + HTTP `1-byte` Chunked 拆分绕过 WAF（`WireFragmentBypass`）
-13. 5 秒受控抖动周期 C2 心跳 + DGA 随机域名 + 自签名证书（`WireC2Beacon`）
-14. UDP 53 超长高熵子域名 DNS `TXT` 隐蔽外带隧道（`WireDNSTunnel`）
-30. Redis `6379` 端口未授权 RESP 协议写定时任务原始 TCP 字节流（`WireRawProtoExploit`）
+## 生产旁路接入
 
-### 1.3 [`datasets/wild_github_benchmark.jsonl`](./datasets/wild_github_benchmark.jsonl)
-汇聚 GitHub 公共安全仓库（`danielmiessler/SecLists`、`swisskyrepo/PayloadsAllTheThings`、`coreruleset/coreruleset` OWASP CRS 回归集、`toramanemre/log4j-rce-detect-waf-bypass`）、`projectdiscovery/nuclei-templates` 真实历史 CVE 模板，以及真实生产 `.min.js` 前端打包产物（`256B ~ 64KB`）、Go/TS/Python/Java/C99/SQL-DDL/YAML 多语言工程源码、含代码块的安全研究 Markdown/HTML 长文、OpenAPI/GraphQL 结构化流量与 **`5KB ~ 48KB` 长文/大 JSON 中后段非围栏夹带攻击（Needle-in-a-Haystack）** 的 **11,033 条大规模评测集**（严格按源文件哈希隔离切分为 `wild_train` 与完全未参与训练的 `wild_holdout` 盲测集）。
+1. 从网关或代理取得一份边界明确的请求。HTTP/2 和 HTTP/3 要先由可信上游转换，保留重复字段及顺序。只有适配器确认完整采集时才传 `HTTPInputComplete`。输入完整性未知时用 `HTTPInputUnknown`，已知截断时用 `HTTPInputPartial`。
+2. 原始 HTTP/1.x 请求使用 `WireMessage: true`。分块正文要带完整分块边界。已解压或重建的记录按实际字节调整长度和传输标记。解析失败、编码不支持、缺失及超预算要单独计数。
+3. 每个处理协程复用一个工作区，保持输入在调用期间不变。`DetectInto` 和 `ShadowInto` 的检测明细借用工作区。复用前消费完毕。`DetectionResult` 和旁路建议可以独立持有。停止接收任务并等待扫描结束后调用 `Close`。
+4. `RiskScore` 要结合 `RiskSource` 和模型版本理解。内置适配器的 `AttackProbability` 为空。证据坐标是原始输入中的字节半开区间 `[Start, End)`。`Localized=false` 时范围可能覆盖整个字段或段落。
+5. 先保留原生 `Alert`、`Review`、覆盖状态和错误，再统计建议。`ALLOW` 表示当前策略无干预建议，`OBSERVE` 表示仅观察，`REVIEW` 表示需要复核，`WOULD_BLOCK` 用于统计可能阻断的请求。`ShouldBlock` 和 `WouldBlock` 都不会修改流量。日志避免包含请求正文、Cookie、凭据和完整 URL。
 
----
+详见[输入契约与策略](../README.md#shadow-deployment)、[接入与离线评估指南](../docs/ADVANCED.md)及[向量维度](../docs/DIMENSIONS.md)。
 
-## 2. 五步实战教程与运行方式
+## 向量、训练和流量分析
 
-在仓库根目录直接通过 `CGO_ENABLED=1 go run` 运行：
+| 示例 | 运行命令 | 用途 |
+| --- | --- | --- |
+| [01](01_explain_tiers) | `go run ./examples/01_explain_tiers` | 观察 64、128、256 维向量的共同前缀、白盒特征与解释 |
+| [02](02_train_and_eval) | `go run ./examples/02_train_and_eval` | 本地训练、评估、降维、增量学习和模型序列化 |
+| [03](03_http_and_wire_pipeline) | `go run ./examples/03_http_and_wire_pipeline` | 双向 HTTP 流、传输层特征、级联分类和聚类 |
+| [04](04_wild_github_audit) | `go run ./examples/04_wild_github_audit -split=wild_holdout -show=0` | 按家族评估 `PredictPayload2x`，与文档级 `DetectPayload` 分开计数 |
+| [05](05_long_doc_and_waf_ndr) | `go run ./examples/05_long_doc_and_waf_ndr` | 长文分段、代码围栏、证据定位和会话分析 |
 
-### 教程 01：三层套娃向量拆解与可解释性检视
-```bash
-go run ./examples/01_explain_tiers
-```
-**核心讲解点**：
-- 展示 `PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256)` 中白盒直读（`whitebox`）、灰盒频谱（`greybox`）与机器指纹（`opaque`）的精确比例（详见 [`docs/DIMENSIONS.md`](../docs/DIMENSIONS.md)）。
-- 现场验证 `p4x.To2x() == p2x`、`p2x.ToPVec() == pvec` 比特级前缀恒等，以及零填充正交升级 `Upgrade4x()` 对未采集协议掩码位自动置 `0`。
-- 对嵌套混淆 Log4Shell + HTTP `500` + TCP 微小分片样本调用 `p4x.ExplainWhiteBox(12)`，同时跨 L7、HTTP、L4 三层打印高激活白盒指标；并对比含敏感词的英文正常句子如何激活 `[T2]suppress_prose=0.92`。
+## 数据集与使用范围
 
-### 教程 02：模型从零训练、Holdout 评测、动态升降级与免重训增量学习
-```bash
-go run ./examples/02_train_and_eval
-```
-**核心讲解点**：
-1. **特征嵌入与样本构造**：调用 `secvec.NewPayloadSample2x(label, payload, isHardNeg)` 将 JSONL 训练集与 Holdout 集转为 `128d` 样本。
-2. **套娃双头 + 难负例 Focal 训练**：通过 `secvec.Train(trainSamples, cfg)` 在百毫秒内完成类内多原型球面 K-Means++、层内独立 Fisher 权重、Hard-Negative Focal MLP 与温度校准训练，并用 `secvec.Evaluate` 输出 Holdout 准确率、攻击 Macro-F1 与难负例误报率。
-3. **动态升降级互操作**：调用 `model.Downgrade(64)` 免重训裁剪出极速 64 维边缘初筛模型（自动保留仅分裂 `[0..63]` 核心维的套娃对称决策树残差集，`0.00%` 误报），调用 `model.Upgrade(256)` 零填充扩展至 256 维全栈空间。
-4. **免重训增量吸收新型漏洞与模型持久化**：调用 `LearnIncrementalSlice` 吸收一条自定义新型利用载荷，经 `MarshalBinary()` / `DecodeModel()` 二进制 `.svmodel v3`（含 `DeepV3` + `ObliviousForestV3` + `Neyman-Pearson` 偏置）序列化重载后立即识别其同族变种。
+- [Payload 示例](datasets/payloads_hackskills_patt.jsonl)包含按家族整理的测试内容与正常业务文本。仅用于离线分析。
+- [HTTP 与传输层示例](datasets/http_flows.jsonl)包含 15 个场景，演示请求、响应与会话特征。不能用这组小样本估计生产误报率。
+- [公开回归集](datasets/wild_github_benchmark.jsonl)共 11,033 条，包括开源测试数据、代码、技术文档、前端产物和长文夹带样本。`wild_train` 与 `wild_holdout` 分开维护。3,554 条 `wild_holdout` 已多次参与开发评测，需要另留独立来源验证泛化。
+- [客户端标识样本](datasets/crawler_identity_holdout.jsonl)按发布者分组，见[许可](datasets/crawler_identity.LICENSE)。User-Agent 字符串本身无法证明客户端身份。
 
-### 教程 03：HTTP 报文解剖、串行级联漏斗与传输层全栈流水线
-```bash
-go run ./examples/03_http_and_wire_pipeline
-```
-**核心讲解点**：
-1. **单遍零依赖 HTTP 解剖（`DissectHTTP`）**：自动拆解 Path 动态段、Query、Header、Cookie 与 JSON/Form 叶子参数，同时构造“单参数 + 所属 HTTP 上下文 `PVec2x`”与“整包 Max-Margin 聚合 `PVec2x`”。
-2. **多分辨率串行级联（`CascadeFunnel`）**：`FastScalarGate` 秒放干净数字/UUID → `64d` 初筛 → 命中疑似敏感词时自动级联至 `128d` 结合 `suppress_prose` 与浏览器/200 上下文消除误报 → 存在 `WireInput` 时输出 `256d WireClass` 传输层定性。
-3. **无监督流量聚类打标（`ClusterAndTag2x`）**：无需任何标签，直接将多条 `128d` 流量向量按业务与攻击形态自动聚簇并生成可读 `AutoTag`。
-
-### 教程 04：万级真实代码/文章/CVE 盲测与漏报根因审计
-```bash
-CGO_ENABLED=1 go run ./examples/04_wild_github_audit -split=wild_holdout -show=0
-```
-**核心讲解点**：
-- 对完全未参与训练的 `wild_holdout` 盲测集（`3,554` 条）执行逐类威胁检出率（`v0.2.6` 达 **`95.20%`**）、精确 CWE 家族命中率（**`88.59%`**）、真实 `.min.js`（**`0.37%`**）/ 多语言源码（**`0.00%`**）/ 自然散文（**`0.00%`**）/ 结构化数据（**`0.00%`**）/ 含代码块安全技术文章分体裁误报率（总体误报率 **`0.22%`**），以及 `5KB ~ 48KB` 长文非围栏夹带攻击召回率（**`98.00%`**）与异常段落字节定位准确率评测；
-- 自动对未报出样本（False Negatives）进行白盒维度诊断归因。
-- 如需接入百万级自有网关灰区数据执行零泄漏清洗与重训，请参阅 [`docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md`](../docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md)。
-
-### 教程 05：超长文档零截断分段定位 + WAF/NDR 实时高频攻击源识别
-```bash
-CGO_ENABLED=1 go run ./examples/05_long_doc_and_waf_ndr
-```
-**核心讲解点**：
-- 使用同一套 `DefaultEngine` 端到端对比验证四大核心能力：
-  1. **30KB 生产级 `.min.js` 前端打包产物**（内含 SQL 语句、HTML 模板与 `localhost` 常量）→ `DominantGenre="minified_js"`，**零误报放行**；
-  2. **20KB 含 ```` ``` ```` 漏洞复现代码块的安全技术博客** → `SensitivityBalanced` 下 `FencedAttackRatio=1.00`，**零误报放行**（对比 `SensitivityStrict` 高敏告警）；
-  3. **20KB 长文第 12 段夹带真实非围栏注入** → `AnalyzeDocument` 精确定位异常段落 `[ByteStart, ByteEnd)` 字节区间与触发规则链 `DominantChain` 并拦截；
-  4. **60 RPS 正常 SPA 浏览器并发会话 vs 60 RPS 伪造浏览器 UA 的高频参数 Fuzz 扫描器** → `FlowAnalysisReport.Attacker` 精准区分正常高并发流量与 `WireHighFreqFuzzer` 攻击源。
+接入自有数据前确认来源、许可和脱敏范围。把父样本、字段、编码衍生和近重复分配到同一分区。不要用模型预测替代审核标签。参阅[数据准备指南](../docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md)。

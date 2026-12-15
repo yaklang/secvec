@@ -147,6 +147,7 @@ func fitLexicalResidual(m *Model, samples []Sample, ids map[string]int) (*quanti
 			q.weights[i] = int8(math.Round(w / float64(q.scale)))
 		}
 	}
+	q.indexRows()
 	return q, nil
 }
 

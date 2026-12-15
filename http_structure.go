@@ -390,7 +390,7 @@ func verifiedMetricQuery(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v 
 		return false
 	}
 	field := sc.FieldSyntax()
-	if field == nil || field.Encoding != ragel.FieldJSONString || field.ErrorAt != -1 || field.MapLimited || field.Summary == nil {
+	if !nativeFieldMapped(field, ragel.FieldJSONString) {
 		return false
 	}
 	st, g := &sc.Stats, &field.Summary.PromQL

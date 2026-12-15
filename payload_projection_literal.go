@@ -24,9 +24,9 @@ func indexProjection(b []byte) bool {
 func (s *payloadStream) escapedProjection(model *Model) bool {
 	const hints = 1<<(DimPrimSQLDML-24) | 1<<(DimPrimSQLFunc-24) |
 		1<<(Dim2xSubSQLiTimeError-24) | 1<<(Dim2xEvasionPackerObfusc-24)
-	if model.effectiveDim() != DimPVec2x || s.pre.active&^hints != 0 || s.vector[Dim2xEvasionPackerObfusc] != .92 ||
+	if model.effectiveDim() != DimPVec2x || s.pre.active&^hints != 0 ||
 		max(s.vector[DimPrimSQLDML], s.vector[DimPrimSQLFunc], s.vector[Dim2xSubSQLiTimeError]) >= .35 ||
-		s.vector[Dim2xMultiPrimConfirm] == 0 || s.sum.inCodeFence || s.sum.hardExploit || len(s.raw) != len(s.bytes) {
+		s.vector[Dim2xMultiPrimConfirm] == 0 || s.sum.inCodeFence || len(s.raw) != len(s.bytes) {
 		return false
 	}
 	sc, e := s.ws.sc, s.engine
@@ -53,8 +53,25 @@ func (s *payloadStream) escapedProjection(model *Model) bool {
 	if a != 0 || b != len(s.raw) {
 		return false
 	}
+	// The raw packer chain also fires on a run of six \u00HH escapes.
+	// Only attribute that chain to the representation if the *whole*
+	// source consists of printable ASCII escapes, one for each result
+	// byte. Recheck all other hard evidence without that chain.
+	full := st.JSONASCIIEscapes >= 6 && st.JSONASCIIEscapes == st.NormLen &&
+		st.BytesTotal == 6*st.NormLen && sc.TrackChainHits(ragel.TrackRaw, e.ids.packerObfusc) > 0
+	if full {
+		if s.vector[Dim2xEvasionPackerObfusc] != 1 || hasHardExploitInCode(e, sc, 0, s.sum.span, true, false, 0) {
+			return false
+		}
+	} else if s.sum.hardExploit || s.vector[Dim2xEvasionPackerObfusc] != .92 {
+		return false
+	}
 	for tr := ragel.TrackRaw; tr <= norm; tr++ {
 		m := sc.TrackActiveChainWords(tr)
+		if full && tr == ragel.TrackRaw {
+			id := e.ids.packerObfusc
+			m[id/64] &^= 1 << (id % 64)
+		}
 		for _, id := range [...]ragel.ChainID{e.ids.sqlTimeBlind, e.ids.sqlSelectFrom} {
 			if sc.TrackChainHits(tr, id) != 0 {
 				return false
@@ -65,8 +82,12 @@ func (s *payloadStream) escapedProjection(model *Model) bool {
 			return false
 		}
 	}
-	if !(literalLayout{sc.NormBytes(), l}).scalarProjection() {
-		return false
+	// The stronger raw signal requires the typed grammar even for
+	// single calls. Retain the flat grammar for heuristic-only cues.
+	if full || !(literalLayout{sc.NormBytes(), l}).scalarProjection() {
+		if !(argumentLayout{sc.NormBytes(), sc.TrackRuns(norm)}).computedProjection() {
+			return false
+		}
 	}
 	// Use the same vector-only head for both sides. Otherwise dropping
 	// the byte-level residual alone might account for the change.
