@@ -669,7 +669,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			if decimal {
 				w.global.observeDecimal(v)
 			} else {
-				w.global.observe(v, f.loc, risk, score, window)
+				w.global.observeSelected(v, f.loc, risk, score, window, w.values.globalPeaks)
 			}
 		}
 		if r := w.ranker; r != nil && len(r.trees) != 0 {

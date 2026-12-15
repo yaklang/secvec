@@ -45,7 +45,7 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 	}
 	// Only prepare these tables for inline filtering. The value cuts
 	// share a single traversal plan regardless of operating point.
-	f.pool = planHTTPPool(r.trees)
+	f.pool = planHTTPPool(&f.request, &f.highRequest)
 	f.request.levels = compileHTTPTreeBlocks(r.trees)
 	f.weak.levels = compileHTTPTreeBlocks(v.trees)
 	f.decision.levels, f.high.levels = f.weak.levels, f.weak.levels
@@ -139,8 +139,14 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	w.values.active, w.values.filtering = true, true
 	w.values.reviewing, w.values.blockPass = review != nil, false
 	w.values.letterIndex, w.values.markerIndex = 0, 0
+	// Semantic projections, selection probes and audits consume the
+	// complete global vector independently of the request classifier.
+	if w.semantic == nil && w.probe == nil && w.audit.contentMin() == 0 && w.sampling.active == 0 {
+		w.values.globalPeaks = f.pool.peaks
+	}
 	defer func() {
 		c.reset()
+		w.values.globalPeaks = nil
 		w.values.active, w.values.filtering = false, false
 		w.values.reviewing, w.values.blockPass = false, false
 	}()
@@ -155,14 +161,12 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	}
 	// A complete score always consumes the suffix. Pool once for those
 	// callers and keep deferred projection for decision-only requests.
-	suffix := &f.pool.suffix
-	if review != nil && review.requestScore != nil {
+	steps := f.pool.steps
+	if f.pool.dense || review != nil && review.requestScore != nil {
 		r.pool()
-		suffix = nil
-	} else {
-		f.pool.prefix.apply(&r)
+		steps = nil
 	}
-	hit, high, trees, sum := f.request.testPooledPrefix(r.Vector[:], &f.highRequest, &r, suffix)
+	hit, high, trees, sum := f.request.testPooledPrefix(r.Vector[:], &f.highRequest, &r, steps)
 	if review != nil && review.requestScore != nil {
 		*review.requestScore = sigmoid64(f.request.completeMargin(r.Vector[:], trees, sum))
 	}

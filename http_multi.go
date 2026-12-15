@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 	"github.com/yaklang/secvec/internal/fieldpool"
 )
 
@@ -113,21 +114,36 @@ var globalMeans = [...]int{
 // risk is the maximum of [24,40), [64,76) and [84,88) after screening.
 // The peaks start at zero, so a zero maximum cannot change those ranges.
 func (g *HTTPGlobalVector) observe(v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow) {
+	g.observeSelected(v, loc, risk, evidence, window, nil)
+}
+
+func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
 	for i := 0; i < 24; i += 4 {
 		g.peak4(v, i)
 	}
-	g.peak4(v, 60)
-	for i := 76; i < 84; i += 4 {
-		g.peak4(v, i)
+	if peaks == nil {
+		g.peak4(v, 60)
+		g.peak4(v, 76)
+		g.peak4(v, 80)
+	} else {
+		n := peaks.always
+		if risk != 0 {
+			n = peaks.total
+		}
+		for _, j := range peaks.dims[:n] {
+			g[j] = max(g[j], v[j])
+		}
 	}
 	if risk != 0 {
 		for i := 24; i < 40; i += 4 {
 			g.peak4(v, i)
 		}
-		for i := 64; i < 76; i += 4 {
-			g.peak4(v, i)
+		if peaks == nil {
+			for i := 64; i < 76; i += 4 {
+				g.peak4(v, i)
+			}
+			g.peak4(v, 84)
 		}
-		g.peak4(v, 84)
 	}
 	if window.End != 0 {
 		for j, x := range windowFeatures(window) {
@@ -187,41 +203,93 @@ func (g *HTTPGlobalVector) peak4(v *PVec2x, i int) {
 	g[i+3] = max(g[i+3], v[i+3])
 }
 
-// Build from the actual request forest, including custom models. Only the
-// filter owns this plan. Public embeddings always use the full pool.
-const httpPoolBoundary = 16
+// Compile against the actual forest. A small set of selected higher
+// peaks is cheaper than the unrolled full update. Global means, field
+// maxima and policy observations have other readers and stay independent.
+type httpPeakPlan struct {
+	dims          [8]uint8
+	always, total int
+}
 
-type httpPoolPlan struct{ prefix, suffix httpPoolMask }
+type httpPoolPlan struct {
+	peaks *httpPeakPlan
+	steps []httpPoolMask
+	dense bool
+}
 
 type httpPoolMask struct {
+	before int
 	dims   []uint8
 	window bool
 }
 
-func planHTTPPool(trees [][]httpParamNode) (plan httpPoolPlan) {
-	var seen [DimHTTPParamSketchStart]bool
-	for i, tree := range trees {
-		mask := &plan.prefix
-		if i >= httpPoolBoundary {
-			mask = &plan.suffix
-		}
-		for _, node := range tree {
-			j := int(node.feature) - 128
-			if uint(j) >= uint(len(seen)) || seen[j] {
-				continue
-			}
-			if j >= 48 && j < 56 {
-				mask.window = true
-				for k := 48; k < 56; k++ {
-					seen[k] = true
-				}
-				continue
-			}
-			mask.dims = append(mask.dims, uint8(j))
-			seen[j] = true
-		}
+func planHTTPPool(low, high *httpTreeCut) (plan httpPoolPlan) {
+	if featureplan.Eager {
+		return httpPoolPlan{dense: true}
+	}
+	p := featureplan.Compile(len(HTTPMultiVector{}), low.forest.trees, splitFeature)
+	plan.peaks = planHTTPPeaks(p.Mask)
+	plan.steps = poolSteps(p, low.firstPossibleExit(high))
+	// Gathering dozens of columns in multiple passes loses to one
+	// contiguous vector fold, even if a few columns are unreferenced.
+	if len(plan.steps) > 0 && plan.steps[0].before == 0 && len(plan.steps[0].dims) >= 24 {
+		plan.dense = true
+		plan.steps = nil
 	}
 	return plan
+}
+
+func planHTTPPeaks(mask featureplan.FeatureMask) *httpPeakPlan {
+	var p httpPeakPlan
+	for _, span := range [][2]int{{60, 64}, {76, 84}, {64, 76}, {84, 88}} {
+		for j := span[0]; j < span[1]; j++ {
+			if mask.Has(j) {
+				if p.total == len(p.dims) {
+					return nil
+				}
+				p.dims[p.total] = uint8(j)
+				p.total++
+			}
+		}
+		if span[0] == 76 {
+			p.always = p.total
+		}
+	}
+	return &p
+}
+
+func poolSteps(p featureplan.Plan, stop int) (steps []httpPoolMask) {
+	// Coalesce the prefix for which the bounds preclude any return.
+	// After that, compute each new coordinate immediately before the
+	// first reachable block that can use it. Window outputs are a unit.
+	window := false
+	for b, group := range p.First {
+		at := b * featureplan.BlockSize
+		if at < stop {
+			at = 0
+		}
+		for _, col := range group {
+			j := int(col) - 128
+			if j < 0 {
+				continue
+			}
+			isWindow := j >= 48 && j < 56
+			if isWindow && window {
+				continue
+			}
+			if len(steps) == 0 || steps[len(steps)-1].before != at {
+				steps = append(steps, httpPoolMask{before: at})
+			}
+			step := &steps[len(steps)-1]
+			if isWindow {
+				step.window = true
+				window = true
+			} else {
+				step.dims = append(step.dims, uint8(j))
+			}
+		}
+	}
+	return steps
 }
 
 // Features have independent accumulators. Preserve field order and

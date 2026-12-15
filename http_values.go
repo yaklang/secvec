@@ -100,6 +100,7 @@ type HTTPValueReport struct {
 }
 
 type httpValueScratch struct {
+	globalPeaks                             *httpPeakPlan
 	active, filtering, reviewing, blockPass bool
 	requestHit, requestHigh                 bool // before protocol, profile and behavior overrides
 	shadowing                               bool

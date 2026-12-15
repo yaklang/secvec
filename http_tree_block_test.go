@@ -7,6 +7,8 @@ import (
 	"math"
 	"math/rand"
 	"testing"
+
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 func TestHTTPLevelTrees(t *testing.T) {
@@ -153,6 +155,8 @@ func TestHTTPPoolPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	p := featureplan.Compile(len(HTTPMultiVector{}), f.request.forest.trees, splitFeature)
+	steps := poolSteps(p, f.request.firstPossibleExit(&f.highRequest))
 	rng := rand.New(rand.NewSource(71))
 	for n := 0; n <= 64; n++ {
 		var r HTTPMultiReport
@@ -171,14 +175,18 @@ func TestHTTPPoolPlan(t *testing.T) {
 		}
 		ref := r
 		ref.pool()
-		f.pool.prefix.apply(&r)
-		h, c, count, s := f.request.testPooledPrefix(r.Vector[:], &f.highRequest, &r, &f.pool.suffix)
+		h, c, count, s := f.request.testPooledPrefix(r.Vector[:], &f.highRequest, &r, steps)
 		wh, wc, wn, ws := f.request.testPrefix(ref.Vector[:], &f.highRequest)
 		if h != wh || c != wc || count != wn || s != ws {
 			t.Fatalf("prefix mismatch on %d fields", n)
 		}
-		if count <= httpPoolBoundary {
-			f.pool.suffix.apply(&r)
+		for i := range steps {
+			if steps[i].before >= count {
+				steps[i].apply(&r)
+			}
+		}
+		if got := f.request.completeMargin(r.Vector[:], count, s); math.Float64bits(got) != math.Float64bits(f.request.forest.margin(ref.Vector[:])) {
+			t.Fatal("pooled resumption changed exact score")
 		}
 		for _, tree := range f.request.forest.trees {
 			for _, node := range tree {
@@ -196,6 +204,8 @@ func BenchmarkRequestPoolPlan(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
+	p := featureplan.Compile(len(HTTPMultiVector{}), f.request.forest.trees, splitFeature)
+	steps := poolSteps(p, f.request.firstPossibleExit(&f.highRequest))
 	for _, n := range []int{4, 32} {
 		var r HTTPMultiReport
 		r.Regions.Fields = make([]HTTPRegion, n)
@@ -206,9 +216,11 @@ func BenchmarkRequestPoolPlan(b *testing.B) {
 					if method == "full" {
 						r.pool()
 					} else {
-						f.pool.prefix.apply(&r)
+						steps[0].apply(&r)
 						if method == "both" {
-							f.pool.suffix.apply(&r)
+							for k := 1; k < len(steps); k++ {
+								steps[k].apply(&r)
+							}
 						}
 					}
 				}

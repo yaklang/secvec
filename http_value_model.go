@@ -70,6 +70,33 @@ func makeHTTPTreeCut(f *httpForest, cut float64) httpTreeCut {
 	return c
 }
 
+// Addition of finite numbers is monotone, including rounded addition.
+// Accumulate the minimum and maximum leaf of each tree in the very same
+// order as inference. Prior to the first possible intersection with any
+// return band, every input must continue. Do not assume independent splits
+// are jointly achievable. An overestimate only starts lazy work earlier.
+func (c *httpTreeCut) firstPossibleExit(high *httpTreeCut) int {
+	lo, hi := c.forest.bias, c.forest.bias
+	for i, tree := range c.forest.trees {
+		if i%8 == 0 {
+			l, h := c.bounds[i], high.bounds[i]
+			if lo < l.lower || hi >= h.upper || l.upper < h.lower && hi >= l.upper && lo < h.lower {
+				return i
+			}
+		}
+		a, b := math.Inf(1), math.Inf(-1)
+		for _, n := range tree {
+			if n.feature == httpParamLeaf {
+				a = min(a, n.value)
+				b = max(b, n.value)
+			}
+		}
+		lo += a
+		hi += b
+	}
+	return len(c.forest.trees)
+}
+
 // test classifies at both thresholds without exposing a partial score.
 // Pass the same cut twice when a single binary decision suffices.
 func (c *httpTreeCut) test(v []float32, high *httpTreeCut) (hit, confident bool, trees int) {
@@ -83,7 +110,7 @@ func (c *httpTreeCut) testPrefix(v []float32, high *httpTreeCut) (hit, confident
 	return c.testPooledPrefix(v, high, nil, nil)
 }
 
-func (c *httpTreeCut) testPooledPrefix(v []float32, high *httpTreeCut, report *HTTPMultiReport, suffix *httpPoolMask) (hit, confident bool, trees int, sum float64) {
+func (c *httpTreeCut) testPooledPrefix(v []float32, high *httpTreeCut, report *HTTPMultiReport, steps []httpPoolMask) (hit, confident bool, trees int, sum float64) {
 	sum = c.forest.bias
 	f := c.forest
 	for i := 0; i < len(f.trees); i += 8 {
@@ -96,8 +123,9 @@ func (c *httpTreeCut) testPooledPrefix(v []float32, high *httpTreeCut, report *H
 		if sum >= c.bounds[i].upper && sum < high.bounds[i].lower {
 			return true, false, i, sum
 		}
-		if i == httpPoolBoundary && suffix != nil {
-			suffix.apply(report)
+		if len(steps) != 0 && steps[0].before == i {
+			steps[0].apply(report)
+			steps = steps[1:]
 		}
 		if c.levels != nil && len(v) >= f.width {
 			sum = c.levels[i/8].add(sum, v)
