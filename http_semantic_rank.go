@@ -18,6 +18,7 @@ type HTTPSemanticRankModel struct {
 	payload    *PayloadSemanticRankModel
 	forests    []*rankForest
 	projection httpSemanticProjection
+	needsKeys  bool
 }
 
 // Derive the projection from every reachable split, including all replicas.
@@ -80,6 +81,7 @@ func DecodeHTTPSemanticRankModel(data []byte, payload *PayloadSemanticRankModel)
 			}
 		}
 		m.forests[i] = compileRankForest(f)
+		m.needsKeys = m.needsKeys || m.forests[i].fallback == nil
 	}
 	if len(b) != 0 {
 		return nil, invalid
@@ -409,7 +411,9 @@ func (m *HTTPSemanticRankModel) score(x *httpSemanticVector) float64 {
 func (m *HTTPSemanticRankModel) scoreFeatures(x []float32) float64 {
 	var v [maxRankReplicas]float64
 	var k rankKeys
-	k.encode(x)
+	if m.needsKeys {
+		k.encode(x)
+	}
 	for j, f := range m.forests {
 		v[j] = f.score(x, &k)
 	}

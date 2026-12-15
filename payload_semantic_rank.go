@@ -38,7 +38,7 @@ func (m *PayloadSemanticRankModel) observe(views *payloadReadings, q *PayloadSem
 	}
 	if q.Candidates == 0 {
 		var x semanticInput
-		x.project(&views[0])
+		x.project(&views[0], m)
 		s, _ := m.semantics(&x)
 		q.Support, q.Confirmation = s-m.rawSupport, s-m.rawConfirmation
 		q.Expression = m.expressionMargin(&x)
@@ -55,7 +55,7 @@ func (m *PayloadSemanticRankModel) observe(views *payloadReadings, q *PayloadSem
 		}
 		v := &views[mode]
 		var x semanticInput
-		x.project(v)
+		x.project(v, m)
 		structure, first := m.semantics(&x)
 		lo := m.support(&x, v.Grams, first) - m.viewSupport
 		hi := structure - m.viewConfirmation

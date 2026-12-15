@@ -29,6 +29,8 @@ type PayloadSemanticRankModel struct {
 	affine                        [semanticReplicas + 2][2]float64
 	structure, rules              [semanticReplicas]*rankForest
 	columns                       [semanticSelect]uint16
+	usedColumns                   []uint8
+	needsKeys                     bool
 	joint                         *rankForest
 	bias                          float64
 	weights                       [semanticBits]float64
@@ -73,7 +75,26 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 			return nil
 		}
 		m.grid = m.grid || usesGrid(f, 0)
-		return compileRankForest(f)
+		// Only compiled blocks read ordered keys. Fallback trees
+		// compare the original floats directly.
+		r := compileRankForest(f)
+		m.needsKeys = m.needsKeys || r.fallback == nil
+		if width > semanticWidth {
+			var used [semanticSelect]bool
+			for _, tree := range f.trees {
+				for _, node := range tree {
+					if node.feature != httpParamLeaf && int(node.feature) >= semanticWidth {
+						used[int(node.feature)-semanticWidth] = true
+					}
+				}
+			}
+			for i, ok := range used {
+				if ok {
+					m.usedColumns = append(m.usedColumns, uint8(i))
+				}
+			}
+		}
+		return r
 	}
 	for i := range m.structure {
 		m.structure[i] = next("SVSEST01", semanticWidth)
@@ -140,9 +161,11 @@ type semanticInput struct {
 	keys   rankKeys
 }
 
-func (d *semanticInput) project(view *ragel.FieldView) {
+func (d *semanticInput) project(view *ragel.FieldView, m *PayloadSemanticRankModel) {
 	(*InterpretationVector)(d.values[:semanticWidth]).project(view)
-	d.keys.encode(d.values[:semanticWidth])
+	if m.needsKeys {
+		d.keys.encode(d.values[:semanticWidth])
+	}
 }
 
 func (m *PayloadSemanticRankModel) semantics(x *semanticInput) (mean, first float64) {
@@ -157,10 +180,14 @@ func (m *PayloadSemanticRankModel) semantics(x *semanticInput) (mean, first floa
 }
 
 func (m *PayloadSemanticRankModel) support(x *semanticInput, g *ragel.FieldGrams, first float64) float64 {
-	for j, bit := range m.columns {
+	// Every split in the joint forest was inspected at load time.
+	// The independent linear head still uses all 4096 bits in order.
+	for _, col := range m.usedColumns {
+		j := int(col)
+		bit := m.columns[j]
 		value := float32(g[bit>>6] >> (bit & 63) & 1)
 		x.values[semanticWidth+j] = value
-		x.keys[semanticWidth+j] = rankKey(value)
+		x.keys[semanticWidth+j] = math.Float32bits(value) | 1<<31 // value is 0 or 1
 	}
 	tree := m.standardize(semanticReplicas, m.joint.score(x.values[:], &x.keys))
 	linear := m.standardize(semanticReplicas+1, m.lexical(g))

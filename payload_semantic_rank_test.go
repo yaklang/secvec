@@ -221,3 +221,62 @@ func TestSemanticGuards(t *testing.T) {
 		}
 	}
 }
+
+// A mixed bundle must still encode keys for the compiled head even when
+// every other replica uses direct float comparisons. Exercise both ends
+// of the lexical suffix and an interior split below the root.
+func TestSemanticJointProjection(t *testing.T) {
+	body, offset := semanticFixture()
+	start := offset + 2*semanticSelect
+	le := binary.LittleEndian
+	end := start + 4 + int(le.Uint32(body[start:]))
+	joint := bytes.Clone(body[start+4 : start+4+44])
+	le.PutUint16(joint[10:], 8)
+	for i := 0; i < 8; i++ {
+		joint = append(joint, 13)
+		for j := 0; j < 13; j++ {
+			if j < 6 {
+				feature := []int{19, semanticWidth, semanticWidth + 71, semanticWidth + semanticSelect - 1}[(i+j)%4]
+				joint = le.AppendUint16(joint, uint16(feature))
+				joint = le.AppendUint64(append(joint, byte(2*j+1), byte(2*j+2)), math.Float64bits(.5))
+			} else {
+				joint = le.AppendUint16(joint, httpParamLeaf)
+				joint = le.AppendUint64(append(joint, 0, 0), math.Float64bits(float64(j-9)/13))
+			}
+		}
+	}
+	joint = rankSeal(joint)
+	raw := le.AppendUint32(bytes.Clone(body[:start]), uint32(len(joint)))
+	raw = append(append(raw, joint...), body[end:]...)
+	m, err := DecodePayloadSemanticRankModel(rankSeal(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := decodeForest(joint, "SVSEMIX1", semanticWidth+semanticSelect, semanticWidth+semanticSelect, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !m.needsKeys || m.joint.fallback != nil || len(m.usedColumns) != 3 {
+		t.Fatal("missing compiled splits")
+	}
+	var x semanticInput
+	for i := 0; i < 16; i++ {
+		var g ragel.FieldGrams
+		for k, col := range []int{0, 71, semanticSelect - 1} {
+			if i&(1<<k) != 0 {
+				bit := m.columns[col]
+				g[bit/64] |= 1 << (bit % 64)
+			}
+		}
+		x.values[19] = float32(i >> 3)
+		x.keys.encode(x.values[:semanticWidth])
+		full := x.values
+		for j, bit := range m.columns {
+			full[semanticWidth+j] = float32(g[bit/64] >> (bit % 64) & 1)
+		}
+		want := (m.standardize(semanticReplicas, ref.margin(full[:])) + .25 + m.standardize(semanticReplicas+1, m.lexical(&g))) / 3
+		if got := m.support(&x, &g, .25); math.Float64bits(got) != math.Float64bits(want) {
+			t.Fatalf("case %d got %v want %v", i, got, want)
+		}
+	}
+}
