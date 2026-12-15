@@ -14,7 +14,8 @@ import (
 // Ranking priority is separate from the final request decision.
 type HTTPRegionRanker struct {
 	httpForest
-	bands []httpRankBand
+	bands   []httpRankBand
+	shallow []httpTreeBlock
 }
 
 //go:embed assets/http_rank.svhf
@@ -33,7 +34,7 @@ func DecodeHTTPRegionRanker(data []byte) (*HTTPRegionRanker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &HTTPRegionRanker{httpForest: *m, bands: compileRankBands(m)}, nil
+	return &HTTPRegionRanker{httpForest: *m, bands: compileRankBands(m), shallow: compileHTTPBlocks(m.trees, 3)}, nil
 }
 
 func (m *HTTPRegionRanker) rank(prefix []float32, evidence float32) float32 {
@@ -125,11 +126,24 @@ func (m *HTTPRegionRanker) probability(prefix []float32) float32 {
 		if prefix[DimSymbolDensity] <= b.through {
 			for _, g := range b.guards {
 				if !(prefix[g.feature] <= g.upper) {
-					return float32(sigmoid64(m.margin(prefix)))
+					return m.fullProbability(prefix)
 				}
 			}
 			return b.probability
 		}
 	}
-	return float32(sigmoid64(m.margin(prefix)))
+	return m.fullProbability(prefix)
+}
+
+// A band miss can depend on any of the 88 coordinates. Use complete
+// prefixes and walk all trees, falling back for deeper custom forests.
+func (m *HTTPRegionRanker) fullProbability(prefix []float32) float32 {
+	if m.shallow == nil {
+		return float32(sigmoid64(m.margin(prefix)))
+	}
+	sum := m.bias
+	for i := range m.shallow {
+		sum = m.shallow[i].addRank(sum, prefix)
+	}
+	return float32(sigmoid64(sum))
 }

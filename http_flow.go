@@ -38,6 +38,7 @@ type httpParamBatch struct {
 	sliceStack          [32][]byte
 	arena               [2048]byte
 	arenaUsed           int
+	spill               []byte
 }
 
 func (b *httpParamBatch) init() {
@@ -53,26 +54,43 @@ func (b *httpParamBatch) init() {
 	}
 	b.rawSlices = b.rawSlices[:0]
 	b.arenaUsed = 0
+	b.spill = b.spill[:0]
 }
 
 func (b *httpParamBatch) allocScratch(n int) []byte {
 	if n <= 0 {
 		return nil
 	}
-	if b.arenaUsed+n <= len(b.arena) {
+	if n <= len(b.arena)-b.arenaUsed {
 		end := b.arenaUsed + n
 		s := b.arena[b.arenaUsed:end:end]
 		b.arenaUsed += n
 		return s
 	}
+	// Only region results borrow workspace memory. Keep a bounded
+	// overflow buffer for larger decoded bodies and form values. Never
+	// grow it after handing out a slice in the current batch.
+	if b.regions != nil && n <= maxHTTPSpill {
+		start := len(b.spill)
+		end := start + n
+		if start == 0 && n > cap(b.spill) {
+			b.spill = make([]byte, 0, min(maxHTTPSpill, max(4096, n*2)))
+		}
+		if end <= cap(b.spill) {
+			b.spill = b.spill[:end]
+			return b.spill[start:end:end]
+		}
+	}
 	return make([]byte, n)
 }
+
+const maxHTTPSpill = 64 << 10
 
 // A decoder can borrow the batch arena only for a region report.
 // Reserve disjoint capacity even when it returns a prefix. Appending to
 // one decoded value must never overwrite another field or trailer.
 func (b *httpParamBatch) decodeSpace(n int) []byte {
-	if b != nil && b.regions != nil && n > 0 && n <= len(b.arena)-b.arenaUsed {
+	if b != nil && b.regions != nil && n > 0 {
 		return b.allocScratch(n)[:0]
 	}
 	return make([]byte, 0, n)

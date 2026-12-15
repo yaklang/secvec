@@ -137,3 +137,38 @@ func FuzzHTTPDeflateReuse(f *testing.F) {
 		}
 	})
 }
+
+func TestHTTPRegionSpillReuse(t *testing.T) {
+	b := &httpParamBatch{regions: &httpRegionBudget{}}
+	b.init()
+	first := b.allocScratch(4096)
+	second := b.decodeSpace(4096)
+	second = second[:cap(second)]
+	first[0], second[0] = 'A', 'B'
+	third := b.allocScratch(4096)
+	third[0] = 'C'
+	if cap(first) != 4096 || len(second) != 4096 || first[0] != 'A' || second[0] != 'B' || cap(b.spill) > maxHTTPSpill {
+		t.Fatal("overlapping or unbounded spill")
+	}
+	if allocs := testing.AllocsPerRun(100, func() {
+		b.init()
+		_ = b.allocScratch(4096)
+		_ = b.decodeSpace(4096)
+	}); allocs != 0 {
+		t.Fatalf("warmed batch allocated %v times", allocs)
+	}
+	b.init()
+	_ = b.decodeSpace(maxHTTPSpill + 1)
+	if len(b.spill) != 0 || cap(b.spill) > maxHTTPSpill {
+		t.Fatal("oversize body retained")
+	}
+	b.regions = nil
+	owned := b.allocScratch(4096)
+	owned[0] = 'X'
+	b.regions = &httpRegionBudget{}
+	b.init()
+	b.allocScratch(4096)[0] = 'Y'
+	if owned[0] != 'X' {
+		t.Fatal("owned value overwritten by next region")
+	}
+}
