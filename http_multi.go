@@ -90,10 +90,7 @@ func (r *HTTPMultiReport) pool() {
 		fieldpool.Add((*[120]float32)(v), (*[128]float32)(&f.Vector), &window, weight)
 	}
 	if sum > 0 {
-		inv := 1 / sum
-		for j := range v {
-			v[j] *= inv
-		}
+		fieldpool.Scale((*[120]float32)(v), 1/sum)
 	}
 }
 

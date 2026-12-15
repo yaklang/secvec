@@ -69,3 +69,25 @@ func BenchmarkAdd(b *testing.B) {
 		}
 	})
 }
+
+func TestScaleBits(t *testing.T) {
+	r := rand.New(rand.NewSource(128))
+	for i := 0; i < 4096; i++ {
+		var want [128]float32
+		for j := range want {
+			want[j] = math.Float32frombits(r.Uint32())
+		}
+		got := want
+		off := i % 9
+		inv := 1 / (0.0001 + r.Float32()*128)
+		Scale((*[120]float32)(got[off:]), inv)
+		for j := off; j < off+120; j++ {
+			want[j] *= inv
+		}
+		for j := range got {
+			if math.Float32bits(got[j]) != math.Float32bits(want[j]) {
+				t.Fatalf("trial=%d slot=%d got=%x want=%x", i, j, math.Float32bits(got[j]), math.Float32bits(want[j]))
+			}
+		}
+	}
+}

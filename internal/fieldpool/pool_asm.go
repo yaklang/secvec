@@ -7,3 +7,8 @@ package fieldpool
 //
 //go:noescape
 func Add(dst *[120]float32, field *[128]float32, window *[8]float32, weight float32)
+
+// Scale normalizes all 120 coordinates after folding the last field.
+//
+//go:noescape
+func Scale(dst *[120]float32, inv float32)
