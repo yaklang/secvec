@@ -180,3 +180,46 @@ func TestHTTPResultThenBorrowedVectors(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPDetailDetached(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cfg, w := screenWorker(t)
+	if err = w.SetStructureOptions(FieldRankStructure()); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(shadowExample)
+	run := func() DetectionResult {
+		out, err := d.DetectResultInto(raw, cfg, nil, w, HTTPInputComplete)
+		if err != nil || out.Syntax == nil || out.Evidence.Field == nil {
+			t.Fatalf("missing detail %v", err)
+		}
+		return out
+	}
+	first := run()
+	f, s := *first.Evidence.Field, *first.Syntax
+	var next DetectionResult
+	if n := testing.AllocsPerRun(50, func() { next = run() }); n > 1 {
+		t.Fatalf("detached detail allocations=%g", n)
+	}
+	if !reflect.DeepEqual(first, next) {
+		t.Fatal("changed on reuse")
+	}
+	*next.Evidence.Field = DetectionField{}
+	*next.Syntax = DetectionSyntax{}
+	if *first.Evidence.Field != f || *first.Syntax != s {
+		t.Fatal("aliased earlier result")
+	}
+	position := f.Rank - 1
+	v, ok := w.RegionStructure(position)
+	if !ok || detectionSyntax(&v) != s {
+		t.Fatal("missing projection")
+	}
+	v.Tracks[v.Primary].Present = false
+	other, ok := w.RegionStructure(position)
+	if !ok || !other.Tracks[other.Primary].Present {
+		t.Fatal("public projection was borrowed")
+	}
+}

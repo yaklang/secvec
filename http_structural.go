@@ -155,8 +155,18 @@ func (w *HTTPRegionWorkspace) InnerSummary() (InnerVector, HTTPInnerStats) {
 // Regions.Fields, with the same lifetime rules as StructureSummary.
 // The bool is false for a scalar or an unobserved field.
 func (w *HTTPRegionWorkspace) RegionStructure(position int) (StructureProjection, bool) {
-	if w == nil || w.structure == nil || uint(position) >= uint(len(w.out)) {
+	p, ok := w.borrowRegionStructure(position)
+	if p == nil {
 		return StructureProjection{}, false
+	}
+	return *p, ok
+}
+
+// Internal scoring only reads the current slot. Public callers still
+// receive their own value, and no pointer survives a workspace reset.
+func (w *HTTPRegionWorkspace) borrowRegionStructure(position int) (*StructureProjection, bool) {
+	if w == nil || w.structure == nil || uint(position) >= uint(len(w.out)) {
+		return nil, false
 	}
 	ranks := w.top.Finish()
 	pool := w.structure.values
@@ -166,13 +176,13 @@ func (w *HTTPRegionWorkspace) RegionStructure(position int) (StructureProjection
 		pool = w.structure.names
 	}
 	if uint(position) >= uint(len(ranks)) || uint(ranks[position].Slot) >= uint(len(pool)) {
-		return StructureProjection{}, false
+		return nil, false
 	}
 	p := pool[ranks[position].Slot]
 	if p == nil {
-		return StructureProjection{}, false
+		return nil, false
 	}
-	return *p, p.Tracks[StructureRaw].Present
+	return p, p.Tracks[StructureRaw].Present
 }
 
 func (h *httpStructures) begin(n int, ct string) {

@@ -306,18 +306,12 @@ func (s *httpSemanticState) captureName(w *HTTPRegionWorkspace, slot, index int,
 	s.names[slot], _ = semanticFieldSyntax(w, index, scanned)
 }
 
-func (s *httpSemanticState) syntax(w *HTTPRegionWorkspace, rank int) *DetectionSyntax {
+func (s *httpSemanticState) syntax(w *HTTPRegionWorkspace, rank int) semanticSyntax {
 	ranks := w.top.Finish()
-	var h semanticSyntax
 	if w.out[rank].Identifier {
-		h = s.names[w.identifiers.top.Finish()[rank-len(ranks)].Slot]
-	} else {
-		h = s.slots[ranks[rank].Slot].syntax
+		return s.names[w.identifiers.top.Finish()[rank-len(ranks)].Slot]
 	}
-	if !h.present {
-		return nil
-	}
-	return &h.value
+	return s.slots[ranks[rank].Slot].syntax
 }
 
 // Capture before lane reuse, after the bounded heap has accepted the

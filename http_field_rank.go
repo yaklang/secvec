@@ -196,8 +196,8 @@ func (m *HTTPFieldRankModel) RankSelected(w *HTTPRegionWorkspace, visit func(HTT
 		} else if a.fastScalar {
 			out.Scalars++
 			r.Scalar = true
-		} else if p, ok := w.RegionStructure(j); ok {
-			r = m.score(v, &p)
+		} else if p, ok := w.borrowRegionStructure(j); ok {
+			r = m.score(v, p)
 		}
 		if r.Hypothesis {
 			out.Hypotheses++

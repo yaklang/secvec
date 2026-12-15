@@ -99,10 +99,10 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 		a := &w.views.fields[attr.Index]
 		span := w.resultSpans[attr.Index]
 		out.Evidence.Start, out.Evidence.End = span.Start, span.End
-		field := &DetectionField{Index: attr.Index, Location: attr.Location, Layers: a.layers,
+		field := DetectionField{Index: attr.Index, Location: attr.Location, Layers: a.layers,
 			Component: [...]string{"value", "name", "pair"}[a.component],
 			Position:  w.positionRole(attr.Location, a), Container: traceContainer(attr.Location, a.container)}
-		out.Evidence.Field = field
+		var syntax semanticSyntax
 		for j := range r.Regions.Fields {
 			v := &r.Regions.Fields[j]
 			if v.Index != attr.Index || v.Location != attr.Location {
@@ -113,12 +113,23 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 				out.Family = ClassPathTraversal
 			}
 			if w.semantic != nil {
-				out.Syntax = w.semantic.syntax(w, j)
-			} else if p, ok := w.RegionStructure(j); ok {
-				ctx := detectionSyntax(&p)
-				out.Syntax = &ctx
+				syntax = w.semantic.syntax(w, j)
+			} else if p, ok := w.borrowRegionStructure(j); ok {
+				syntax = semanticSyntax{value: detectionSyntax(p), present: true}
 			}
 			break
+		}
+		// Both optional records belong to the result. Neither points
+		// into a scanner slot or another caller's writable observation.
+		if syntax.present {
+			detail := &struct {
+				field  DetectionField
+				syntax DetectionSyntax
+			}{field, syntax.value}
+			out.Evidence.Field, out.Syntax = &detail.field, &detail.syntax
+		} else {
+			out.Evidence.Field = new(DetectionField)
+			*out.Evidence.Field = field
 		}
 		if field.Rank == 0 || a.unstable || a.conflict || a.residual || a.invalidEscapes != 0 ||
 			attr.Location == LocCookie && (a.layers != 0 || out.Evidence.Decoded) {
