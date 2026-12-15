@@ -251,10 +251,7 @@ type proxyEvidence struct {
 	active, reporter, strict bool
 	proxy                    netip.AddrPort
 	n                        int
-	entries                  [16]struct {
-		scope int
-		keys  uint32
-	}
+	entries                  [64]uint32
 }
 
 const (
@@ -299,11 +296,7 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 		p.reporter = true
 		return
 	}
-	scope := m.scope
 	failure := p.strict && m.depth == 4 && m.parent == reportFailureParent && f.name == "custom_error"
-	if failure {
-		scope = m.enclosing
-	}
 	if !failure && (m.depth != 3 || m.parent != reportEntries) || f.name != "server_ip" && (rank >= .05 || m.risk > 0 || v[Dim2xMultiPrimConfirm] > 0) {
 		p.active = false
 		return
@@ -379,23 +372,15 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 		p.active = false
 		return
 	}
-	i := 0
-	for i < p.n && p.entries[i].scope != scope {
-		i++
-	}
-	if i == p.n {
-		if i == len(p.entries) {
-			p.active = false
-			return
-		}
-		p.entries[i].scope = scope
-		p.n++
-	}
-	e := &p.entries[i]
-	if e.keys&bit != 0 {
+	// A direct ordinal uses the old 256-byte budget for 64 masks.
+	// Keep the advisory API's historical cap and reject every duplicate.
+	i := m.reportEntry - 1
+	if uint(i) >= uint(len(p.entries)) || !p.strict && i >= 16 || p.entries[i]&bit != 0 {
 		p.active = false
+		return
 	}
-	e.keys |= bit
+	p.n = max(p.n, i+1)
+	p.entries[i] |= bit
 }
 
 func (p *proxyEvidence) complete() bool {
@@ -403,7 +388,7 @@ func (p *proxyEvidence) complete() bool {
 		return false
 	}
 	for i := 0; i < p.n; i++ {
-		keys := p.entries[i].keys
+		keys := p.entries[i]
 		if keys&reportRequired != reportRequired {
 			return false
 		}

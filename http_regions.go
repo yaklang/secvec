@@ -77,6 +77,7 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
 	semantic                      *httpSemanticState
+	business                      *httpBusinessCapture
 	audit                         httpFeatureAudit
 	content                       httpContentSlots
 	sampling                      edgeSampling
@@ -255,6 +256,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		screen:        w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
 	}
+	if w.business != nil && w.business.active {
+		w.budget.business = &w.business.variables
+	}
 	if w.context.screen && w.context.profile != nil && len(w.context.profile.published) > 0 {
 		w.budget.publishedBytes = -1
 	}
@@ -284,6 +288,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	dissectHTTP(rawReq, nil, FlowMeta{}, rawString, &fd, &w.frame, nil, true)
 	if w.context.active {
 		w.context.begin(&fd, b)
+	}
+	if w.budget.business != nil {
+		w.business.method(fd.Method)
 	}
 	names := len(b.identifiers) > 0 || w.budget.inlineName
 	if names {
@@ -641,6 +648,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		score = .01 + .02*risk
 	} else {
 		w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
+		if w.budget.business != nil {
+			w.business.field(w, index, v, st)
+		}
 		score = httpRegionScore(v, risk)
 		if w.collectGlobal {
 			w.global.observe(v, f.loc, risk, score, window)

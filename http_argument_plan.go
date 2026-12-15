@@ -7,6 +7,37 @@ import "github.com/yaklang/minirehs/ragel"
 const maxArgumentBytes = 1024
 const maxPathArgumentBytes = 4096
 
+// The raw value retains a form '+' for evidence even though the token
+// stream sees a space. Only admit that separator when the framer converted it.
+func selectionPrefix(s string, m *httpFieldMeta) bool {
+	if len(s) < 10 || len(s) > maxArgumentBytes {
+		return false
+	}
+	for _, op := range [...]string{"query", "mutation", "subscription"} {
+		if len(s) <= len(op) || s[:len(op)] != op {
+			continue
+		}
+		rest := s[len(op):]
+		switch rest[0] {
+		case ' ', '\t':
+			return true
+		case '+':
+			return m.formPlus
+		case '\\':
+			return m.container == httpJSON && len(rest) >= 2 && (rest[1] == 'n' || rest[1] == 'r' || rest[1] == 't')
+		case '%':
+			if m.container != httpJSON && len(rest) >= 3 {
+				switch rest[1:3] {
+				case "20", "09", "0A", "0a", "0D", "0d":
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return false
+}
+
 func argumentEncoding(loc ParamLocation, m *httpFieldMeta) ragel.FieldEncoding {
 	if loc == LocQuery || loc == LocBody && m.container == httpForm || loc == LocCookie && m.argument != 0 {
 		return ragel.FieldPercent
@@ -18,6 +49,7 @@ func argumentEncoding(loc ParamLocation, m *httpFieldMeta) ragel.FieldEncoding {
 }
 
 const argumentWeb = ragel.SyntaxHTML | ragel.SyntaxXML | ragel.SyntaxJavaScript | ragel.SyntaxCSS
+const argumentLookup = ragel.SyntaxHTML | ragel.SyntaxJavaScript
 
 func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.SyntaxLanguage {
 	if len(b) < 3 || len(b) > maxPathArgumentBytes || (loc != LocQuery && loc != LocCookie && !(loc == LocBody && (m.container == httpForm || m.container == httpJSON))) ||
@@ -105,9 +137,26 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		if len(b) >= 6 && (tail[0] == ' ' || tail[0] == '%' || tail[0] == '|') {
 			return ragel.SyntaxSQL
 		}
+		// A numeric operand can end at an application quote or a
+		// closing group. Only schedule the longer comparison grammar.
+		if len(b) >= 48 {
+			for i := 0; i < min(15, len(tail)); i++ {
+				if tail[i]-'0' <= 9 {
+					continue
+				}
+				switch tail[i] {
+				case '\'', '"', ')', ' ', '%', '\\':
+					return ragel.SyntaxSQL
+				}
+				break
+			}
+		}
 	}
 	if len(b) < 5 {
 		return 0
+	}
+	if len(b) >= 20 && len(b) <= 256 && isASCIIAlphaByte(b[0]) && elementAssignment(b) {
+		return argumentLookup
 	}
 	if isASCIIAlphaByte(c) && len(b) <= 128 && sqlEndMarker(b) {
 		return ragel.SyntaxSQL
@@ -183,6 +232,26 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	}
 	return 0
+}
+
+// Only a short identifier immediately followed by an assignment and
+// an opening element warrants the cross-language observer.
+func elementAssignment(b []byte) bool {
+	for i := 1; i <= 10 && i < len(b); i++ {
+		if isASCIIAlphaByte(b[i]) {
+			continue
+		}
+		switch {
+		case b[i] == '=':
+			b = b[i+1:]
+		case httpHasPrefixFold(b[i:], "%3d"):
+			b = b[i+3:]
+		default:
+			return false
+		}
+		return len(b) != 0 && (b[0] == '<' || httpHasPrefixFold(b, "%3c"))
+	}
+	return false
 }
 
 // Locate the wire separator and a possible quoted event assignment in

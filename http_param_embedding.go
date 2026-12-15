@@ -110,10 +110,71 @@ type jsonScope struct {
 	typeStart  int
 	linkedKeys uint8
 	schema     bool
+	binding    uint8 // one-based index of an optional variables object
+	operations uint8 // query/operation name presence, even for nulls
 	typeSlot   int
 	delimiter  byte
 	parent     uint64
 	offset     int
+}
+
+type businessAliasKey struct {
+	location ParamLocation
+	name     string
+}
+
+// Only the optional business observer requests this index. The framer
+// records coordinates, even for nulls and duplicate keys which need not
+// produce slots. Validation happens after all siblings are available.
+type httpVariableIndex struct {
+	sets      [32]httpVariableSet
+	n         int
+	limited   bool
+	duplicate bool
+	aliases   map[businessAliasKey]string
+}
+
+type httpVariableSet struct {
+	owner, object, first int
+	document             uint32
+	members              uint8
+}
+
+func (v *httpVariableIndex) key(scope *jsonScope, name []byte, current *httpFieldMeta) {
+	if scope.binding != 0 {
+		s := &v.sets[scope.binding-1]
+		if s.members < 255 {
+			s.members++
+		}
+	}
+	// A later null or empty object can shadow an earlier binding
+	// without emitting a value slot. Check each object independently.
+	role := name
+	if len(v.aliases) != 0 && len(name) <= 128 {
+		if alias := v.aliases[businessAliasKey{LocBody, string(name)}]; alias != "" {
+			role = []byte(alias)
+		}
+	}
+	var bit uint8
+	switch {
+	case httpEqualFold(role, "query"):
+		bit = 1
+	case httpEqualFold(role, "operationName"), httpEqualFold(role, "operation_name"):
+		bit = 2
+	}
+	if scope.operations&bit != 0 {
+		v.duplicate = true
+	}
+	scope.operations |= bit
+	if string(name) != "variables" {
+		return
+	}
+	if v.n == len(v.sets) {
+		v.limited = true
+		return
+	}
+	v.sets[v.n] = httpVariableSet{owner: current.scope, document: current.document}
+	v.n++
 }
 
 func jsonParent(parent uint64, key []byte, kind byte) uint64 {
@@ -135,13 +196,16 @@ type httpFieldMeta struct {
 	dotQuote, privateSyntax, unfolded              bool
 	fileContent, fastScalar                        bool
 	argument                                       ragel.SyntaxLanguage
-	component                                      uint8
+	component, envelope                            uint8
 	layoutEscapes                                  uint16
-	encodedLabels, eventCandidate                  bool
-	enclosing                                      int
+	document                                       uint32 // first slot of this JSON frame or part
+	reportEntry                                    int    // one-based entry ordinal, shared by nested failure data
 	quotedRecord                                   bool
 	linkedTypes                                    uint8
 	literal, querySeparator, policyList            bool
+	versionEscapes                                 uint8
+	encodedLabels, eventCandidate                  bool
+	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
 	scope                                          int
 	parent                                         uint64
 	depth                                          int
@@ -278,12 +342,16 @@ func fieldShape(v *PVec2x) (uint8, float32) {
 }
 
 func fieldRole(p *ParamSlot, shape uint8, fit float32) (HTTPParamRole, float32) {
+	return httpFieldRole(p.Name, p.Location, shape, fit)
+}
+
+func httpFieldRole(name string, loc ParamLocation, shape uint8, fit float32) (HTTPParamRole, float32) {
 	var key [40]byte
-	if len(p.Name) <= len(key) {
-		for i := 0; i < len(p.Name); i++ {
-			key[i] = asciiLowerLUT[p.Name[i]]
+	if len(name) <= len(key) {
+		for i := 0; i < len(name); i++ {
+			key[i] = asciiLowerLUT[name[i]]
 		}
-		switch string(key[:len(p.Name)]) {
+		switch string(key[:len(name)]) {
 		case "id", "user_id", "userid", "order_id", "uuid", "sku", "account", "username":
 			return HTTPRoleIdentifier, 1
 		case "page", "limit", "page_size", "offset", "size", "count", "qty", "rows", "price", "amount", "timestamp":
@@ -302,13 +370,13 @@ func fieldRole(p *ParamSlot, shape uint8, fit float32) (HTTPParamRole, float32) 
 			return HTTPRoleFile, 1
 		}
 	}
-	if p.Location == LocHeader {
+	if loc == LocHeader {
 		return HTTPRoleMetadata, 0.8
 	}
-	if p.Location == LocCookie {
+	if loc == LocCookie {
 		return HTTPRoleMetadata, 0.6
 	}
-	if p.Location == LocPath {
+	if loc == LocPath {
 		return HTTPRoleIdentifier, 0.75
 	}
 	if fit < 0.65 {

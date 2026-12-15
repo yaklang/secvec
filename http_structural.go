@@ -184,6 +184,18 @@ func (h *httpStructures) begin(n int, ct string) {
 }
 
 func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.TokenReducer) {
+	o, reduce := w.fieldPlan(i)
+	if w.budget.business != nil && reduce == nil && w.namedSelection(i) {
+		if o.Languages == 0 {
+			w.views.fields[i].privateSyntax = true
+			o = ragel.SyntaxOptions{Languages: ragel.SyntaxTokens, Field: argumentEncoding(w.frame.batch.slots[i].loc, &w.views.fields[i]), MaxBytes: maxArgumentBytes, MaxTokens: maxArgumentBytes}
+		}
+		reduce = reduceNamedSelection
+	}
+	return o, reduce
+}
+
+func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.TokenReducer) {
 	h := w.structure
 	f := &w.frame.batch.slots[i]
 	b := w.frame.batch.rawSlices[i]
@@ -202,7 +214,12 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 		required = ragel.SyntaxOptions{Languages: m.argument, Field: argumentEncoding(f.loc, m), MaxBytes: n, MaxTokens: n}
 		m.privateSyntax = true
 		reduce = reduceArgument
-		if m.argument == ragel.SyntaxJSON {
+		if m.argument == argumentWeb {
+			reduce = reduceWebArgument
+			required.ResourceRelations = true
+		} else if m.argument == argumentLookup {
+			reduce = reduceElementLookup
+		} else if m.argument == ragel.SyntaxJSON {
 			reduce = reduceLabels
 		} else if m.argument == ragel.SyntaxSQL {
 			reduce = reduceSQLArgument
@@ -281,7 +298,7 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 	o.XMLContent = o.XMLContent && xml
 	o.SQLRelations = o.SQLRelations && o.Languages&ragel.SyntaxSQL != 0
 	o.HTMLAttributes = o.HTMLAttributes && o.Languages&ragel.SyntaxHTML != 0
-	o.ResourceRelations = o.ResourceRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxCSS) != 0
+	o.ResourceRelations = required.ResourceRelations || o.ResourceRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxCSS) != 0
 	o.MarkupRelations = o.MarkupRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxXML) != 0
 	o.JavaScriptRelations = o.JavaScriptRelations && o.Languages&ragel.SyntaxJavaScript != 0
 	if !m.broken && !m.conflict && !m.identifier && m.component == httpValueOnly {

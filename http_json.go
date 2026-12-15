@@ -25,6 +25,7 @@ type jsonGrammar struct {
 	layoutEscapes uint16
 	letterEscapes int
 	dotQuote      bool
+	realNumber    bool
 }
 
 // jsonRPCShape observes only root members of a conservative JSON-RPC 2.0
@@ -90,11 +91,15 @@ func (g *jsonGrammar) close(c byte) { g.bad = !g.state.Close(c) || g.bad }
 // rest normally. An encoded vertical bar can be a list separator inside
 // a query value. The authority, path and parameter names never qualify.
 // This is provisional until the whole report and all tracks are checked.
-func reportURLPrefix(b []byte, start int) (int, bool) {
+func reportURLPrefix(b []byte, start int) (int, bool, uint8) {
 	if len(b)-start < 8 || string(b[start:start+8]) != "https://" {
-		return start, false
+		return start, false, 0
 	}
 	var query, value, separator bool
+	var versions reportVersions
+	var extra, expected uint8
+	escapes := 0
+	isolated := true
 	key := 0
 	i := start + 8
 	// Restrict this interpretation to absolute DNS URLs with a literal
@@ -110,39 +115,58 @@ func reportURLPrefix(b []byte, start int) (int, bool) {
 			dot, letter = true, false
 		case c == '-' || jsonDigit(c):
 		default:
-			return i, false
+			return i, false, 0
 		}
 	}
 	if !dot || !letter {
-		return i, false
+		return i, false, 0
 	}
 	for ; i < len(b); i++ {
 		c := b[i]
 		switch {
 		case c == '"':
-			return i, separator
+			versions.finish(&extra, &expected)
+			if !isolated || escapes != int(expected) {
+				extra = 0
+			}
+			return i, separator, extra
 		case c <= ' ' || c >= 0x7f || c == '\\' || c == '#' || c == '|':
-			return i, false
+			return i, false, 0
 		case c == '?' && !query:
 			query, key = true, i+1
 		case c == '&' && query:
+			versions.finish(&extra, &expected)
+			versions = reportVersions{}
 			value, key = false, i+1
 		case c == '=' && query && !value:
 			if i == key {
-				return i, false
+				return i, false, 0
 			}
 			value = true
 		case c == '%':
 			if !value || i+2 >= len(b) || !isHexChar(b[i+1]) || !isHexChar(b[i+2]) {
-				return i, false
+				return i, false, 0
 			}
-			if b[i+1] == '7' && (b[i+2] == 'C' || b[i+2] == 'c') {
-				separator = true
-			}
+			code := byte(unhex(b[i+1])<<4 | unhex(b[i+2]))
+			escapes++
+			separator = separator || code == '|'
 			i += 2
+			if code == '%' && i+2 < len(b) && isHexChar(b[i+1]) && isHexChar(b[i+2]) {
+				versions.nested(byte(unhex(b[i+1])<<4 | unhex(b[i+2])))
+				i += 2
+			} else {
+				versions.escape(code)
+			}
+		default:
+			if c == ':' || query && (c == '?' || c == '/' || c == '=') {
+				isolated = false
+			}
+			if value {
+				versions.plain(c)
+			}
 		}
 	}
-	return i, false
+	return i, false, 0
 }
 
 // Track a conservative subset of serialized CSP directives. Only a list
@@ -203,7 +227,7 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 	if entry != nil && policy {
 		i, entry.policyList = policyListPrefix(b, start)
 	} else if entry != nil {
-		i, entry.querySeparator = reportURLPrefix(b, start)
+		i, entry.querySeparator, entry.versionEscapes = reportURLPrefix(b, start)
 	} else if start < len(b) && (b[start] == '{' || b[start] == '[') {
 		i, g.linkedTypes = g.readQuotedRecord(b, start)
 		if i != start {
@@ -301,6 +325,7 @@ func jsonLiteralEnd(b []byte, i int) int {
 // or trailing token is diagnosed by the next grammar transition.
 func (g *jsonGrammar) readScalar(b []byte, i int) int {
 	g.value('v')
+	g.realNumber = false
 	if b[i] == 't' || b[i] == 'f' || b[i] == 'n' {
 		if end := jsonLiteralEnd(b, i); end != i {
 			return end
@@ -323,6 +348,7 @@ func (g *jsonGrammar) readScalar(b []byte, i int) int {
 		}
 	}
 	if i < len(b) && b[i] == '.' {
+		g.realNumber = true
 		i++
 		if i == len(b) || !jsonDigit(b[i]) {
 			g.bad = true
@@ -332,6 +358,7 @@ func (g *jsonGrammar) readScalar(b []byte, i int) int {
 		}
 	}
 	if i < len(b) && (b[i] == 'e' || b[i] == 'E') {
+		g.realNumber = true
 		i++
 		if i < len(b) && (b[i] == '+' || b[i] == '-') {
 			i++

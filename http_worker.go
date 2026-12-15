@@ -186,6 +186,22 @@ func (o HTTPObservation) stop(err error, status HTTPStatus, why HTTPAbstention) 
 // Use resource limits for the in-flight cost. A timeout, overload, partial
 // input or detector error never returns ALLOW or WOULD_BLOCK.
 func (w *HTTPWorker) Inspect(ctx context.Context, p *HTTPPlan, raw []byte, opts HTTPShadowOptions) (HTTPObservation, error) {
+	return w.inspect(ctx, p, raw, opts, nil)
+}
+
+// InspectBusiness adds a detached business observation under the same
+// worker admission, cancellation and recycle rules as Inspect. A failed
+// inspection never yields a classifiable observation.
+func (w *HTTPWorker) InspectBusiness(ctx context.Context, p *HTTPPlan, raw []byte, opts HTTPShadowOptions) (HTTPObservation, HTTPBusinessObservation, error) {
+	var b HTTPBusinessObservation
+	out, err := w.inspect(ctx, p, raw, opts, &b)
+	if err != nil {
+		return out, HTTPBusinessObservation{}, err
+	}
+	return out, b, nil
+}
+
+func (w *HTTPWorker) inspect(ctx context.Context, p *HTTPPlan, raw []byte, opts HTTPShadowOptions, business *HTTPBusinessObservation) (HTTPObservation, error) {
 	var out HTTPObservation
 	if w == nil || ctx == nil || p == nil || p.config.Version == 0 || opts.Input > HTTPInputPartial {
 		return out.stop(ErrHTTPWorkerConfig, HTTPStatusConfigurationError, HTTPInvalidConfiguration)
@@ -211,8 +227,13 @@ func (w *HTTPWorker) Inspect(ctx context.Context, p *HTTPPlan, raw []byte, opts 
 	if err := ctx.Err(); err != nil {
 		return out.stop(err, HTTPStatusBudgetExceeded, 0)
 	}
-	r, s, err := c.Detector.ShadowInto(raw, c.Multi, c.Profile, &w.workspace, opts)
-	out.Advice = s
+	var r HTTPDetection
+	var err error
+	if business == nil {
+		r, out.Advice, err = c.Detector.ShadowInto(raw, c.Multi, c.Profile, &w.workspace, opts)
+	} else {
+		r, out.Advice, *business, err = c.Detector.ShadowBusinessInto(raw, c.Multi, c.Profile, &w.workspace, opts)
+	}
 	out.Ran = err == nil
 	out.Stats = r.Regions.Stats
 	out.Kept = len(r.Regions.Fields)

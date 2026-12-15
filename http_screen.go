@@ -280,9 +280,21 @@ func reportLiteral(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 		if !st.HasDecoded || st.NormByteMask[0]&0xffffffff == 0 && !httpValueIntersects(st.NormByteMask, unsafeURLBytes) {
 			return true
 		}
-		return m.querySeparator && simpleHTTPText(st) && !httpValueIntersects(st.NormByteMask, unsafeQueryBytes)
+		return m.querySeparator && !httpValueIntersects(st.NormByteMask, unsafeQueryBytes) &&
+			(simpleHTTPText(st) || versionListText(m, st))
 	}
 	return true
+}
+
+// Account for both passes independently. A second encoded field,
+// residual escape, nested URL or other unaccounted edit cannot borrow
+// the version list's exception.
+func versionListText(m *httpFieldMeta, st *ragel.StreamStats) bool {
+	return m.versionEscapes != 0 && st.NestedLayers == 2 && !m.residual &&
+		st.URLEncBytes == 3*int(st.Freq['%']) && st.BytesTotal-st.NormLen == 2*(st.URLEncBytes/3+int(m.versionEscapes)) &&
+		st.ValidUTF8 && st.NormValidUTF8 && st.B64Len == 0 && !st.QueryPlusDecoded &&
+		st.CommentHits == 0 && st.EvasionUnicodeHits == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
+		st.NormByteMask[0]&0xffffffff == 0 && st.NormByteMask[1]>>63 == 0
 }
 
 // Multiple comparisons on a large structured document produce many more

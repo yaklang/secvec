@@ -3,10 +3,88 @@
 package secvec
 
 import (
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
 )
+
+// These are formatting expressions over character codes. Neither a
+// left-hand expression by itself nor a projection in a report qualifies.
+func TestConstructedOperandBinding(t *testing.T) {
+	const left = "chr(65) || char(66) || nchar(67)"
+	const right = "label(reverse(chr(65)),null)"
+	const prefix = "12 and " + left + " = "
+	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: ragel.SyntaxSQL}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetTokenReducer(reduceSQLArgument)
+	for _, tc := range []struct {
+		expr string
+		want bool
+	}{
+		{prefix + right, true},
+		{prefix + "label(trim(chr(65)||char(66)),7)", true},
+		{"select " + left + " = " + right + " from report", false},
+		{"order 12 and " + left + " = " + right, false},
+		{left + " = " + right, false},
+		{"12 and char(65)||char(66) = " + right, false},
+		{strings.Replace(prefix, "||", "| |", 1) + right, false},
+		{strings.Replace(prefix, "(66)", "(title)", 1) + right, false},
+		{prefix + "label(chr(65))", false},
+		{prefix + "label(1||chr(65))", false},
+		{prefix + "label(reverse(1),chr(65))", false},
+		{prefix + "label(reverse(1)),chr(65)", false},
+		{prefix + "label(reverse(chr(65)),)", false},
+		{prefix + "label(reverse(chr(65))", false},
+		{prefix + "label(reverse(chr(65)),null) text", false},
+		{prefix + strings.Repeat("f(", 9) + "chr(65)" + strings.Repeat(")", 9), false},
+	} {
+		b := []byte(tc.expr)
+		for cut := 0; cut <= len(b); cut++ {
+			s.Reset()
+			s.Push(b[:cut])
+			s.Push(b[cut:])
+			v := s.Finish()
+			a := completedArgument(v, s.Reduction())
+			if a == nil || a.constructedComparison(v) != tc.want {
+				t.Fatalf("cut=%d expression=%q expected=%t", cut, tc.expr, tc.want)
+			}
+			if tc.want {
+				v.SQL.Status |= ragel.SyntaxTokenLimit
+				if a.constructedComparison(v) {
+					t.Fatal("accepted a partial comparison")
+				}
+			}
+		}
+	}
+}
+
+func TestConstructedOperandSource(t *testing.T) {
+	const left = "12 and chr(65) || chr(66) || chr(67) = "
+	const right = "label(reverse(chr(65)),null)"
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	arg := url.QueryEscape(left + right)
+	for _, opt := range []HTTPStructureOptions{{}, {Mode: HTTPStructureAll}, {Mode: HTTPStructureAdaptive, MaxBytes: 16}, {}} {
+		if err := w.SetStructureOptions(opt); err != nil {
+			t.Fatal(err)
+		}
+		for i, q := range []string{arg, url.QueryEscape(left) + "&value=" + url.QueryEscape(right), url.QueryEscape(arg), arg + "%"} {
+			raw := []byte("GET /report?label=" + q + " HTTP/1.1\r\nHost: example.test\r\n\r\n")
+			r, advice, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete})
+			if err != nil || (r.Evidence.Kind == HTTPBehaviorSQL) != (i == 0) ||
+				i == 0 && (!r.Alert || r.Incomplete || r.Evidence.Location != LocQuery || advice.Basis != HTTPBasisUnknown) {
+				t.Fatalf("mode=%d case=%d evidence=%+v basis=%d err=%v", opt.Mode, i, r.Evidence, advice.Basis, err)
+			}
+		}
+	}
+}
 
 // Test the grammar over synthetic roles. Values, routes and identifiers
 // do not participate in this fixture.

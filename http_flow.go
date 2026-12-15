@@ -137,6 +137,7 @@ type httpRegionBudget struct {
 	contentDecoded, inlineName         bool
 	activeUpload, uploadMarkup         bool
 	recordReserve                      bool
+	business                           *httpVariableIndex
 	dotQuote, arguments, cookieProof   bool
 	positions, jsonRoot, jsonRPC       bool
 	rpc                                rpcFormat
@@ -205,6 +206,10 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 				if loc == LocCookie && meta.argument != ragel.SyntaxJSON {
 					b.regions.cookieProof = true
 				}
+			} else if b.regions.business != nil && (loc == LocBody || loc == LocQuery) && selectionPrefix(valStr, &meta) {
+				// Select the token plan only for requests with a possible
+				// named operation. A configured alias may supply the key.
+				b.regions.arguments = true
 			}
 		}
 		b.views.fields = append(b.views.fields, meta)
@@ -2116,6 +2121,12 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	jsonLDKnown, jsonLD := pb.jsonLDKnown, pb.jsonLD
 	if outer.container == httpMultipart || outer.container == httpRPC {
 		jsonLDKnown = false
+		// Offsets start over in each frame. Two documents containing
+		// any admitted fields necessarily have distinct first slots.
+		if pb.regions != nil && pb.regions.business != nil {
+			pb.current.envelope = outer.container
+			pb.current.document = uint32(min(uint64(slotStart), uint64(math.MaxUint32)))
+		}
 	}
 	var pendingKey []byte
 	var incomplete bool
@@ -2234,7 +2245,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					report = !policy && c == '{' && (last == '[' || last == ',')
 				case 3:
 					report = c == '{' && last == ':' && string(pendingKey) == "failure_data"
-					pb.current.enclosing = pb.current.scope
 				default:
 					report = false
 				}
@@ -2244,6 +2254,19 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				scope := &stack[depth]
 				*scope = jsonScope{delimiter: c, offset: i, typeStart: len(pb.jsonTypes)}
 				if pb.views != nil {
+					if strict && pb.regions.business != nil && c == '{' && string(pendingKey) == "variables" {
+						if v := pb.regions.business; v.n > 0 && !v.limited {
+							scope.binding = uint8(v.n)
+							set := &v.sets[v.n-1]
+							set.object, set.first = i+1, len(pb.slots)
+						}
+					}
+					// A network report has exactly one array at depth two.
+					// Number its objects before any lane can finish out of
+					// order. The report grammar checks the complete shape.
+					if depth == 2 && c == '{' {
+						pb.current.reportEntry++
+					}
 					scope.parent = jsonParent(pb.current.parent, pendingKey, c)
 					pb.current.parent = scope.parent
 					pb.current.scope = i + 1
@@ -2357,6 +2380,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			if j < n && b[j] == ':' {
 				if strict {
 					grammar.key()
+					if pb.regions.business != nil && depth > 0 && depth <= len(stack) {
+						pb.regions.business.key(&stack[depth-1], strBytes, &pb.current)
+					}
 					if depth > 0 && depth <= len(stack) && len(strBytes) > 0 && strBytes[0] == '@' {
 						stack[depth-1].metadataKey(strBytes)
 					}
@@ -2441,6 +2467,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.quotedRecord = false
 					pb.current.linkedTypes = 0
 					pb.current.querySeparator = false
+					pb.current.versionEscapes = 0
 					pb.current.policyList = false
 					added++
 				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(strBytes), strBytes) {
@@ -2474,7 +2501,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				count++
 				if !(len(litBytes) == 4 && litBytes[0] == 'n' && litBytes[1] == 'u' && litBytes[2] == 'l' && litBytes[3] == 'l') {
 					if added < limit {
+						if pb.regions != nil && pb.regions.business != nil {
+							pb.current.businessScalar = c
+							if grammar.realNumber {
+								pb.current.businessScalar = '.'
+							}
+						}
 						pb.addBytes(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
+						pb.current.businessScalar = 0
 						added++
 					} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(litBytes), litBytes) {
 						pb.addOverflow(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)

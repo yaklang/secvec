@@ -65,6 +65,33 @@ func TestScreenCoverageAndReuse(t *testing.T) {
 	}
 }
 
+func TestScreenProxyEntryBinding(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	const header = "POST /reports HTTP/1.1\r\nHost: collector.example.test\r\nContent-Type: application/json\r\n\r\n"
+	const ok = `{"http_response_code":200,"network_changed":false,"protocol":"HTTPS","request_age_ms":1,"request_elapsed_ms":2,"sample_rate":1,"server_ip":"127.0.0.1:8080","status":"ok","url":"https://a.example.test/","was_proxied":true}`
+	const aborted = `{"network_changed":false,"protocol":"","request_age_ms":1,"request_elapsed_ms":2,"sample_rate":1,"server_ip":"","status":"aborted","url":"https://a.example.test/","was_proxied":false,"failure_data":{"custom_error":"net::ERR_ABORTED"}}`
+	check := func(entries string, accept bool) {
+		t.Helper()
+		raw := []byte(header + `{"entries":[` + entries + `],"reporter":"chrome"}`)
+		if len(raw) > 16<<10 {
+			t.Fatal("fixture exceeded the body budget")
+		}
+		r, e := f.ScreenInto(raw, cfg, nil, w)
+		if e != nil || r.Incomplete || (r.Resolution == HTTPResolvedProxy) != accept || accept && (r.Signals != HTTPProxyReport || r.Alert || r.Review) {
+			t.Fatalf("entries=%d accept=%t flags=%#x resolution=%d incomplete=%t err=%v", strings.Count(entries, `"status"`), accept, r.Signals, r.Resolution, r.Incomplete, e)
+		}
+	}
+	for _, n := range []int{16, 17, 32, 64, 65, 1} {
+		check(strings.Repeat(aborted+",", n-1)+ok, n <= 64)
+	}
+	// An entry cannot supply its neighbor's missing field or error.
+	base := strings.Repeat(aborted+",", 17)
+	check(base+strings.Replace(aborted, `"status":"aborted",`, "", 1)+","+ok, false)
+	check(base+strings.Replace(aborted, `"failure_data":`, `"failure_data":{"custom_error":"net::ERR_ABORTED"},"failure_data":`, 1)+","+ok, false)
+	check(base+ok+","+strings.Replace(ok, ":8080", ":8181", 1), false)
+	check(base+ok, true)
+}
+
 func TestScreenProxyRequiresCompleteReport(t *testing.T) {
 	f, cfg, w := screenWorker(t)
 	const header = "POST /reports HTTP/1.1\r\nHost: collector.example.org\r\nContent-Type: application/json\r\n\r\n"
@@ -74,7 +101,8 @@ func TestScreenProxyRequiresCompleteReport(t *testing.T) {
 	const mixed = `{"entries":[` + failure + "," + entry + `],"reporter":"chrome"}`
 	const host = "shop.example.org/"
 	const list = host + "metrics?categories=a%7Cb%7cc&rank=5"
-	for _, report := range []string{single, mixed, strings.Replace(single, host, list, 1)} {
+	const versions = host + "metrics?rank=5&apps=Red%252FBlue%3B2.1%7cWeb%2520View%3B12.4.0.1&lang=en"
+	for _, report := range []string{single, mixed, strings.Replace(single, host, list, 1), strings.Replace(single, host, versions, 1)} {
 		a, e := f.ScreenInto([]byte(header+report), cfg, nil, w)
 		if e != nil || a.Alert || a.Review || a.Resolution != HTTPResolvedProxy || a.Signals != HTTPProxyReport {
 			t.Fatalf("expected complete report: %v %v %d %d %v", a.Alert, a.Review, a.Resolution, a.Signals, e)
@@ -94,6 +122,14 @@ func TestScreenProxyRequiresCompleteReport(t *testing.T) {
 		strings.Replace(single, host, host+"a?key=x%7Cy%0a", 1),
 		strings.Replace(single, host, host+"a?key=x|y", 1),
 		strings.Replace(single, host, list+"#fragment", 1),
+		strings.Replace(single, host, strings.Replace(versions, ".0.1", "..1", 1), 1),
+		strings.Replace(single, host, strings.Replace(versions, "%252F", "%252F%252F", 1), 1),
+		strings.Replace(single, host, strings.Replace(versions, "%2520", "%253C", 1), 1),
+		strings.Replace(single, host, strings.Replace(versions, "%2520", "%252520", 1), 1),
+		strings.Replace(single, host, strings.Replace(versions, "%7c", "%257c", 1), 1),
+		strings.Replace(single, host, versions+"&extra=%2520", 1),
+		strings.Replace(single, host, versions+"&other=https://b.example.org/", 1),
+		strings.Replace(single, host, versions+"&other=%2F%2Fexample.org", 1),
 		strings.Replace(single, `"reporter":`, `"extra":null,"reporter":`, 1),
 		strings.Replace(single, `"entries":`, `"entries":[],"entries":`, 1),
 		single + "garbage",
