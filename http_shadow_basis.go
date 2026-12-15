@@ -19,6 +19,7 @@ const (
 	HTTPBasisEntityReference
 	HTTPBasisArgument
 	HTTPBasisLinkedCall
+	HTTPBasisScopedDirective
 )
 
 // Consume existing events while the lane is live. Never search another

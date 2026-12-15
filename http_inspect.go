@@ -77,6 +77,9 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 
 type httpContextState struct {
 	evidence             HTTPBehaviorEvidence
+	directive            HTTPBehaviorEvidence
+	mentionIndex         int // one-based, zero means no complete reference
+	jsonBody             bool
 	readPath             string
 	readHit              bool
 	retrieve             bool
@@ -129,6 +132,7 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 	media, _, _ := strings.Cut(fd.ContentType, ";")
 	media = strings.TrimSpace(media)
 	c.form = media == "application/x-www-form-urlencoded"
+	c.jsonBody = media == "application/json"
 	c.xml = media == "application/xml" || media == "text/xml"
 	if fd.Method == "POST" && len(b.slots) > 0 && !b.stats.Incomplete && b.stats.InputBytes <= 16<<10 {
 		c.telemetry.strict = c.screen

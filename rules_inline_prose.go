@@ -8,8 +8,20 @@ import "github.com/yaklang/minirehs/ragel"
 const inlineLimit = 1024
 
 type inlineProse struct {
-	path, end    uint16
+	bounds       [2][2]uint16
 	paths, links uint8
+}
+
+func (p *inlineProse) contains(a, z int32) bool {
+	if int(p.paths)+int(p.links) > len(p.bounds) {
+		return false
+	}
+	for _, b := range p.bounds {
+		if int32(b[0]) <= a && z <= int32(b[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 type inlineReference struct {
@@ -73,9 +85,14 @@ func (x *inlineReference) Step(c *ragel.ActionCtx, b byte) bool {
 		x.part++
 	case x.part > 0 && (b == '-' || b == '.' || b == '/'):
 		x.part = 0
-	case x.part > 0 && (x.link && b == ')' || !x.link && b == 96):
+	case x.link && b == ')' && (x.part > 0 || i > x.start+1 && c.PrevByte() == '/'),
+		!x.link && b == 96 && x.part > 0:
+		// Only a link can end in a directory separator. The preceding
+		// state has already rejected empty and relative components.
 		d := &c.TrackState(x.doc).(*docContextTrackState).inline
-		d.path, d.end = uint16(x.start), uint16(i)
+		if n := int(d.paths) + int(d.links); n < len(d.bounds) {
+			d.bounds[n] = [2]uint16{uint16(x.start), uint16(i)}
+		}
 		if x.link {
 			d.links++
 		} else {

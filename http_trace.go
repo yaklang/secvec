@@ -190,6 +190,7 @@ func (w *HTTPRegionWorkspace) positionRole(loc ParamLocation, m *httpFieldMeta) 
 type httpWireTrace struct {
 	raw           []byte
 	spans         []HTTPFieldSpan
+	directive     directiveSpan
 	body          httpBodySource
 	checkEnvelope bool
 }

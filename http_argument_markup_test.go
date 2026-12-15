@@ -83,3 +83,50 @@ func TestExternalStyleOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedAccessBinding(t *testing.T) {
+	d, cfg := businessWorker(t)
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	const src = `src="https://cdn.example.test/viewer"`
+	const permission = `allowScriptAccess="always"`
+	const asset = `<embed ` + src + ` ` + permission + `>`
+	for _, opt := range []HTTPStructureOptions{{}, {Mode: HTTPStructureAll}, {Mode: HTTPStructureAdaptive}, {Mode: HTTPStructureAll, Track: ragel.SyntaxOptions{Languages: argumentWeb, HTMLAttributes: true}}, {Mode: HTTPStructureAll, Track: ragel.SyntaxOptions{Languages: ragel.SyntaxHTML, MaxTokens: 4}}, {}} {
+		if err := w.SetStructureOptions(opt); err != nil {
+			t.Fatal(err)
+		}
+		for i, row := range []struct {
+			v        string
+			expected bool
+		}{
+			{asset, true},
+			{`<EMBED ` + permission + " " + src + `>`, true},
+			{`<embed src="https://cdn.example.test/document.pdf">`, false},
+			{`<embed src="viewer" ` + permission + `>`, false},
+			{`<embed src="https://" ` + permission + `>`, false},
+			{`<embed src="https:///viewer" ` + permission + `>`, false},
+			{`<embed ` + src + " " + src + " " + permission + `>`, false},
+			{`<embed ` + src + `><embed ` + permission + `>`, false},
+			{`<embed ` + src + ` ` + permission, false},
+			{`<embed ` + src + ` ` + permission + ` ` + permission + `>`, false},
+			{strings.Replace(asset, "always", "sameDomain", 1), false},
+			{strings.Replace(asset, "always", "alwaysLater", 1), false},
+			{strings.Replace(asset, "allowScriptAccess", "title", 1), false},
+			{strings.Replace(asset, "allowScriptAccess", "xllowScriptAccess", 1), false},
+			{strings.Replace(asset, "embed", "video", 1), false},
+		} {
+			raw := businessQuery("preview=" + url.QueryEscape(row.v))
+			r, s, e := d.ShadowInto(raw, cfg, nil, &w, HTTPShadowOptions{Input: HTTPInputComplete})
+			if e != nil || (r.Evidence.Kind == HTTPBehaviorActiveMarkup) != row.expected || row.expected && (!r.Alert || r.Incomplete || s.WouldBlock() || s.Basis != HTTPBasisUnknown) {
+				t.Errorf("mode %d row %d: %v %v %v %v", opt.Mode, i, r.Evidence, r.Alert, s.Basis, e)
+			}
+			if !opt.Track.HTMLAttributes {
+				for i := range r.Regions.Fields {
+					if proj, yes := w.RegionStructure(i); yes && proj.HTMLAttributes != (HTMLAttributeProjection{}) {
+						t.Fatal("leaked private binding")
+					}
+				}
+			}
+		}
+	}
+}

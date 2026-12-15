@@ -112,6 +112,8 @@ type jsonScope struct {
 	schema     bool
 	binding    uint8 // one-based index of an optional variables object
 	operations uint8 // query/operation name presence, even for nulls
+	message    uint8 // exact root messages path, independent of route hashes
+	keys       uint8 // saturating direct key count for a message or text part
 	typeSlot   int
 	delimiter  byte
 	parent     uint64
@@ -205,6 +207,8 @@ type httpFieldMeta struct {
 	literal, querySeparator, policyList            bool
 	versionEscapes                                 uint8
 	encodedLabels, eventCandidate                  bool
+	boundEvent                                     bool
+	inputRole                                      uint8
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
 	scope                                          int
 	parent                                         uint64

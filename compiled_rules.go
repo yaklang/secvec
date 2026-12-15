@@ -96,6 +96,7 @@ type payloadFlagIDs struct {
 	facetFilter       ragel.FlagID
 	entityRecord      ragel.FlagID
 	inertLinkRecord   ragel.FlagID
+	captionRecord     ragel.FlagID
 	sourceExcerpt     ragel.FlagID
 	qualifiedLabel    ragel.FlagID
 	descriptorLiteral ragel.FlagID

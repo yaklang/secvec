@@ -17,6 +17,9 @@ const (
 	HTTPBehaviorSystemPath
 	HTTPBehaviorActiveMarkup
 	HTTPBehaviorServerScript
+	// HTTPBehaviorPromptDirective identifies an instruction scoped to
+	// an explicit prompt field or user message. It is observation-only.
+	HTTPBehaviorPromptDirective
 )
 
 // HTTPBehaviorEvidence is a copyable audit record. Index is the zero-based
@@ -72,6 +75,10 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 				o.ArgumentEncoding, o.ArgumentChanges = field.Encoding, field.Changes
 			}
 		}
+	}
+	if st.BytesTotal >= 16 && (f.loc == LocQuery || f.loc == LocBody) &&
+		meta.component == httpValueOnly && !meta.filename && !meta.identifier {
+		w.captureDirective(index, f, meta, sc)
 	}
 }
 

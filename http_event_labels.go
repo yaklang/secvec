@@ -114,8 +114,8 @@ func (w *HTTPRegionWorkspace) eventLabels(index int, sc *ragel.Scratch, v *PVec2
 	st, id := &sc.Stats, w.engine.ids.xssEventAttr
 	if m.argument != ragel.SyntaxJSON || m.broken || m.conflict || m.truncated || m.residual || m.invalidEscapes != 0 ||
 		m.component != httpValueOnly || m.identifier || m.filename || m.literal || m.noTrack || m.overflow || isNavigationTarget(f.name) ||
-		!st.HasDecoded || st.HasFences || !simpleHTTPText(st) || st.BidiMarkHits != 0 || st.BytesTotal != len(f.value) || st.Freq['+'] != 0 ||
-		st.URLEncBytes != int(st.Freq['%'])*3 || !singleFamily(v[:], 1<<(DimPrimXSSEventProto-24)) {
+		!st.HasDecoded || st.HasFences || st.BidiMarkHits != 0 || st.BytesTotal != len(f.value) || st.Freq['+'] != 0 ||
+		!singleFamily(v[:], 1<<(DimPrimXSSEventProto-24)) {
 		return false
 	}
 	const tr = ragel.TrackDecoded
@@ -131,6 +131,12 @@ func (w *HTTPRegionWorkspace) eventLabels(index int, sc *ragel.Scratch, v *PVec2
 	}
 	field := sc.FieldSyntax()
 	s, r := argumentTrack(sc, f, m)
+	if m.boundEvent {
+		return boundEventLabel(sc, f, p, s) && w.uniqueReportKey(index)
+	}
+	if !simpleHTTPText(st) || st.URLEncBytes != int(st.Freq['%'])*3 {
+		return false
+	}
 	if field == nil || s == nil || field.Summary != s || r == nil || r[labelPhase] != eventDone || r[eventMatch] != uint64(p.from)<<32|uint64(p.to) ||
 		r[labelCount] < 2 || r[labelEnd] != s.Bytes || int(s.Processed) != st.NormLen || s.Bytes != uint64(s.Processed) ||
 		s.Status.Incomplete() || s.Tabs != 0 || s.Newlines != 0 || int(field.Changes) != int(st.Freq['%']) {

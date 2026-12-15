@@ -174,10 +174,15 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
 			result.finalize(s.engine, &s.sum)
+			if result.Alert && result.Family == ClassPromptInjection {
+				s.refinePrompt(&result)
+			}
 			// Prefer a complete, located behavior to a segment label
 			// without a matching span. Preserve other localized alerts.
-			if (!result.Alert || !result.Evidence.Localized) && !s.boundScalar(&result) && !s.linkWitness(&result) && !s.argumentWitness(&result) {
-				s.attributeWitness(&result)
+			if (!result.Alert || !result.Evidence.Localized) &&
+				!s.boundScalar(&result) && !s.linkWitness(&result) &&
+				!s.argumentWitness(&result) && !s.attributeWitness(&result) {
+				s.directiveWitness(&result)
 			}
 			return result, nil
 		}

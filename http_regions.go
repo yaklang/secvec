@@ -438,11 +438,10 @@ func (w *HTTPRegionWorkspace) scan() error {
 		if w.proofPlan == nil {
 			w.proofPlan = w.structurePlan
 		}
-		// Cookies have no universal escape convention. Keep the literal
-		// view even when an encoded candidate produces a separate proof.
-		// Query, form and JSON values require only their declared view.
+		// Keep the literal cookie view. A nested event record also
+		// needs the canonical track alongside its declared field view.
 		var err error
-		if w.budget.cookieProof {
+		if w.budget.fullTrackProof {
 			err = w.scanner.SetTokenPlan(w.proofPlan)
 		} else {
 			err = w.scanner.SetFieldTokenPlan(w.proofPlan)

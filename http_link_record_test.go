@@ -213,3 +213,48 @@ func FuzzInertLinkRecord(f *testing.F) {
 		}
 	})
 }
+
+func TestScreenClickCaption(t *testing.T) {
+	filter, cfg, w := screenWorker(t)
+	const prefix = "GET /catalog HTTP/1.1\r\nHost: example.test\r\n"
+	const page = "Referer: https://example.test/help\r\n"
+	const title = "Select a color"
+	const cookie = "Cookie: s_sq="
+	build := func(title, repeated, link, action string) string {
+		q := "&c.&a.&activitymap.&page=" + escapeRecord(title) + "&link=" + escapeRecord(link) + "&region=actions&pageidtype=1&.activitymap&.a&.c&pid=" +
+			escapeRecord(repeated) + "&pidt=1&oid=" + escapeRecord(action) + "&ot=A"
+		return escapeRecord("suite=" + escapeRecord(q))
+	}
+	const action = "javascript:void(0);"
+	value := build(title, title, "Next page", action)
+	wire := func(h string) []byte { return []byte(prefix + h + "\r\n\r\n") }
+	for _, v := range []string{value, build("Help", "Help", "Check terms and conditions", action)} {
+		raw := wire(page + cookie + v)
+		got, err := filter.ScreenInto(raw, cfg, nil, w)
+		if err != nil || got.Alert || got.Review || got.Incomplete || !got.BaseAlert || got.Resolution != HTTPResolvedInertLink || got.Attribution != (HTTPAttribution{}) {
+			t.Errorf("caption alert=%t base=%t review=%t resolution=%d err=%v", got.Alert, got.BaseAlert, got.Review, got.Resolution, err)
+		}
+		if legacy, err := filter.FilterInto(raw, cfg, nil, w); err != nil || legacy.Resolution != 0 || !legacy.BaseAlert {
+			t.Error("legacy filter changed", err)
+		}
+	}
+	for n, h := range []string{
+		cookie + value, page + "Cookie: next=" + value, page + cookie + value + "; s_sq=copy",
+		page + cookie + build(title, "Select a Color", "Next page", action),
+		page + cookie + build(title, title+" page", "Next page", action),
+		page + cookie + build("Select color from products", "Select color from products", "Next page", action),
+		page + cookie + build(title, title, "Next page", "javascript:next()"),
+		page + cookie + build(title, title, "Next page", "functiononclick(event){javascript:void(0);}"),
+		page + cookie + value + "%00", page + cookie + value + "; other=" + value,
+		page + cookie + strings.Replace(value, "%2526", "%26", 1),
+	} {
+		got, err := filter.ScreenInto(wire(h), cfg, nil, w)
+		if err != nil || got.Resolution&HTTPResolvedInertLink != 0 || got.BaseAlert && !got.Alert && !got.Review {
+			t.Errorf("unbound click %d base=%t alert=%t review=%t resolution=%d err=%v", n, got.BaseAlert, got.Alert, got.Review, got.Resolution, err)
+		}
+	}
+	cfg.Limits.MaxBytes = len(prefix+page+cookie) + 32
+	if got, err := filter.ScreenInto(wire(page+cookie+value), cfg, nil, w); err != nil || !got.Incomplete || got.Resolution != 0 {
+		t.Error("partial click record", err)
+	}
+}

@@ -527,14 +527,14 @@ func argumentVote(sc *ragel.Scratch, raw string, lang ragel.SyntaxLanguage, s *r
 		(*argumentState)(reg).boundServerCall(raw, field) {
 		return HTTPBehaviorServerScript, nil
 	}
-	if a != nil && lang == argumentWeb && s.CSS.Functions != 0 {
+	if a != nil && lang == argumentWeb && (s.CSS.Functions != 0 || s.Markup.Attributes >= 2 && embeddedArgument(raw)) {
 		var resources *ragel.ResourceRelationSet
 		if field == nil {
 			resources = sc.ResourceRelations(ragel.TrackRaw)
 		} else {
 			resources = sc.FieldResourceRelations()
 		}
-		if externalStyleBinding(s, resources, field, raw) {
+		if externalStyleBinding(s, resources, field, raw) || embeddedAccess(sc, s, resources, field, raw) {
 			// A legacy resource or indirect lookup is detection-only.
 			// Neither is a direct invocation for shadow enforcement.
 			return HTTPBehaviorActiveMarkup, nil

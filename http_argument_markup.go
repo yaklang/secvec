@@ -4,10 +4,76 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// Only plan additional attribute spans for a direct embed argument.
+// The prefix is not evidence. The parser must bind the actual element.
+func embeddedArgument(raw string) bool {
+	if len(raw) < 32 {
+		return false
+	}
+	return httpHasPrefixFold([]byte(raw[:6]), "<embed") || httpHasPrefixFold([]byte(raw[:8]), "%3cembed")
+}
+
+// A resource by itself can be an ordinary document. Require an explicit
+// unrestricted script permission on the same completed element. The
+// permission and its source must have unique, unambiguous owners.
+func embeddedAccess(sc *ragel.Scratch, s *ragel.SyntaxSummary, resources *ragel.ResourceRelationSet, field *ragel.FieldSyntax, raw string) bool {
+	if !embeddedArgument(raw) || resources == nil || resources.Seen != 1 || resources.Count != 1 || s.Status.Incomplete() ||
+		s.Markup.Status != ragel.SyntaxComplete || s.Markup.Elements != 1 || s.Markup.Recoveries != 0 {
+		return false
+	}
+	r := &resources.Spans[0]
+	if r.Use != ragel.ResourceEmbed || r.Kind != ragel.ResourceHTTP || !r.Authority || r.Recovered || r.Ambiguous ||
+		r.SchemeTo == 0 || r.SchemeTo >= r.To || r.To-r.SchemeTo <= 2 ||
+		r.TagFrom != 0 || r.TagTo != s.Processed || !httpEqualFold([]byte(sourceWord(raw, field, r.NameFrom, r.NameTo)), "src") {
+		return false
+	}
+	// The resource parser records the two slashes even if the host is empty.
+	host := sourceWord(raw, field, r.SchemeTo+2, r.SchemeTo+3)
+	if len(host) != 1 || !(host[0] >= '0' && host[0] <= '9' || asciiLowerLUT[host[0]] >= 'a' && asciiLowerLUT[host[0]] <= 'z' || host[0] == '[') {
+		return false
+	}
+	attrs := sc.HTMLAttributes(ragel.TrackRaw)
+	if field != nil {
+		attrs = sc.FieldHTMLAttributes()
+	}
+	if attrs == nil || attrs.Seen != attrs.Count || attrs.Count != s.Markup.Attributes || attrs.Count > ragel.MaxHTMLAttributes {
+		return false
+	}
+	granted := false
+	for i := range attrs.Spans[:attrs.Count] {
+		p := &attrs.Spans[i]
+		if p.Recovered || p.TagFrom != r.TagFrom || p.TagTo != r.TagTo {
+			return false
+		}
+		const permit = "allowscriptaccess"
+		if p.NameTo-p.NameFrom != uint32(len(permit)) {
+			continue
+		}
+		// A hash is insufficient for a long attribute name. Check the
+		// entire delimited identifier before accepting its value.
+		name := sourceSpan(raw, field, p.NameFrom, p.NameTo, uint32(len(permit)))
+		if name == "" {
+			return false
+		}
+		if !httpEqualFold([]byte(name), permit) {
+			continue
+		}
+		if granted || !httpEqualFold([]byte(sourceWord(raw, field, p.From, p.To)), "always") {
+			return false
+		}
+		granted = true
+	}
+	return granted
+}
+
 // Only compare an already-delimited short token with a contiguous,
 // unchanged source spelling. An edit elsewhere in the field is fine.
 func sourceWord(raw string, f *ragel.FieldSyntax, start, end uint32) string {
-	if start >= end || end-start > 16 {
+	return sourceSpan(raw, f, start, end, 16)
+}
+
+func sourceSpan(raw string, f *ragel.FieldSyntax, start, end, limit uint32) string {
+	if start >= end || end-start > limit {
 		return ""
 	}
 	n := end - start

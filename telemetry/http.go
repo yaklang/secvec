@@ -59,6 +59,8 @@ func family(v string) uint8 {
 		return 7
 	case sv.ClassSSTI:
 		return 8
+	case sv.ClassPromptInjection:
+		return 9
 	}
 	return 0
 }
@@ -160,7 +162,7 @@ func (w *Window) record(n int, media Media, elapsed time.Duration, d *sv.HTTPDet
 		unknown = s.Status&sv.HTTPStatusUnknownContext != 0
 		k.Behavior, k.Basis, k.Family = uint8(s.Behavior), uint8(s.Basis), family(s.Family)
 		k.Location = location(s.Location)
-		invalid = invalid || k.Action == 0 || s.Role > sv.HTTPRoleMetadata || s.Behavior > sv.HTTPBehaviorServerScript || s.Basis > sv.HTTPBasisLinkedCall ||
+		invalid = invalid || k.Action == 0 || s.Role > sv.HTTPRoleMetadata || s.Behavior > sv.HTTPBehaviorPromptDirective || s.Basis > sv.HTTPBasisScopedDirective ||
 			s.Location != "" && k.Location == 0 || s.Family != "" && k.Family == 0
 		if k.Location != 0 {
 			k.Role = uint8(s.Role)
@@ -196,7 +198,7 @@ func (w *Window) record(n int, media Media, elapsed time.Duration, d *sv.HTTPDet
 	} else {
 		k.Location = location(d.Attribution.Location)
 		k.Behavior = uint8(d.Evidence.Kind)
-		invalid = invalid || k.Behavior > uint8(sv.HTTPBehaviorServerScript)
+		invalid = invalid || k.Behavior > uint8(sv.HTTPBehaviorPromptDirective)
 	}
 	incomplete = incomplete || k.Issues != 0
 	// Keep the schema closed even if a newer detector supplies flags

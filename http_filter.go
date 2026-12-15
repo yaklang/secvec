@@ -226,7 +226,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
 	candidate, uncertain := false, false
 	var resolved HTTPResolution
-	var marker, isolatedLink bool
+	var marker, isolatedLink, clickCaption bool
 	nresolved := 0
 	for i, rank := range w.top.Finish() {
 		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
@@ -240,6 +240,9 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				continue
 			}
 			candidate = true
+			if screen && slot.clickCaption && r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 {
+				clickCaption = true
+			}
 			if screen && w.values.markerIndex == r.Regions.Fields[i].Index+1 &&
 				slot.vector[Dim2xEvasionPackerObfusc] == .92 && singleFamily(slot.vector[:], 1<<(Dim2xEvasionPackerObfusc-24)) {
 				marker = true
@@ -272,6 +275,21 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 					continue
 				}
 				out.attribute(HTTPAlertConfirmation, &r.Regions.Fields[i])
+				// The sole confirming prompt cue and the syntax witness
+				// must refer to the same value. Preserve independent alerts.
+				if screen && c.cues == 1 && (c.directive.Kind != 0 || c.mentionIndex != 0) &&
+					!out.Incomplete && !out.Review && out.PolicyViolation == 0 && !c.conflict &&
+					!w.values.blockPass && !w.budget.unsupportedLine && slot.vector[DimPrimPromptInj] >= minHTTPValueRisk &&
+					singleFamily(slot.vector[:], promptOnlyMask) {
+					if c.directive.Kind != 0 {
+						if out.Attribution.Index == c.directive.Index {
+							w.bindDirective(&out)
+						}
+					} else if c.mentionIndex == out.Attribution.Index+1 && !cfg.DisableWindows &&
+						r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 {
+						out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedMetadata, HTTPAttribution{}
+					}
+				}
 				return out, nil
 			}
 			check = test
@@ -339,6 +357,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			(resolved&HTTPResolvedTitle == 0 || c.page) {
 			out.Review, out.Resolution = false, resolved
 		}
+		if clickCaption && out.Review && c.cues == 1 && c.page && !c.conflict && !c.readHit && !out.Incomplete &&
+			!cfg.DisableWindows && !w.values.blockPass && c.flags == 0 && out.PolicyViolation == 0 &&
+			r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
+			out.Review, out.Resolution = false, HTTPResolvedInertLink
+		}
 		// Only an unconfirmed request score can reach this branch.
 		// All other high-ranked fields must be complete plain words.
 		if isolatedLink && out.Review && nresolved == 1 && c.cues == 1 && c.page && c.conflict && !c.unresolvedConflict &&
@@ -356,6 +379,12 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			out.Signals |= HTTPReportedResource
 			out.Review, out.Resolution = false, HTTPResolvedMetadata
 		}
+	}
+	// Use conversational evidence only after all fields (including
+	// evicted siblings) are accounted for. Never replace stronger evidence.
+	if c.directive.Kind != 0 && !out.Alert && !out.Review && !out.Incomplete && out.Resolution == 0 &&
+		out.Signals == 0 && out.PolicyViolation == 0 && !w.budget.unsupportedLine {
+		w.bindDirective(&out)
 	}
 	return out, nil
 }

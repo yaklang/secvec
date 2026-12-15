@@ -217,10 +217,14 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 		if m.argument == argumentWeb {
 			reduce = reduceWebArgument
 			required.ResourceRelations = true
+			required.HTMLAttributes = embeddedArgument(f.value)
 		} else if m.argument == argumentLookup {
 			reduce = reduceElementLookup
 		} else if m.argument == ragel.SyntaxJSON {
 			reduce = reduceLabels
+			if m.boundEvent {
+				reduce = reduceBoundEvent
+			}
 		} else if m.argument == ragel.SyntaxSQL {
 			reduce = reduceSQLArgument
 		} else if m.argument == ragel.SyntaxJavaScript {
@@ -297,7 +301,7 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 	}
 	o.XMLContent = o.XMLContent && xml
 	o.SQLRelations = o.SQLRelations && o.Languages&ragel.SyntaxSQL != 0
-	o.HTMLAttributes = o.HTMLAttributes && o.Languages&ragel.SyntaxHTML != 0
+	o.HTMLAttributes = required.HTMLAttributes || o.HTMLAttributes && o.Languages&ragel.SyntaxHTML != 0
 	o.ResourceRelations = required.ResourceRelations || o.ResourceRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxCSS) != 0
 	o.MarkupRelations = o.MarkupRelations && o.Languages&(ragel.SyntaxHTML|ragel.SyntaxXML) != 0
 	o.JavaScriptRelations = o.JavaScriptRelations && o.Languages&ragel.SyntaxJavaScript != 0
@@ -369,6 +373,10 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 	p := &h.current
 	f, m := &w.frame.batch.slots[i], &w.views.fields[i]
 	projectTracks(sc, p, f.loc == LocCookie && m.argument == 0 && h.options.CookiePercent)
+	if !h.options.Track.HTMLAttributes {
+		// Mandatory attribute bindings are private to the detector.
+		p.HTMLAttributes = HTMLAttributeProjection{}
+	}
 	v := &p.Vector
 	v[112+locationIndex(f.loc)] = 1
 	v[117] = contentBit(m.component == httpNameOnly || m.identifier)

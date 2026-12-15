@@ -37,6 +37,8 @@ func (b HTTPBehavior) family() string {
 		return ClassXSS
 	case HTTPBehaviorServerScript:
 		return ClassCodeWebShell
+	case HTTPBehaviorPromptDirective:
+		return ClassPromptInjection
 	case HTTPBehaviorTemplateProbe:
 		return ClassSSTI
 	default:
@@ -102,6 +104,12 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 		a := &w.views.fields[attr.Index]
 		span := t.spans[attr.Index]
 		out.Evidence.Start, out.Evidence.End = span.Start, span.End
+		// Refine only the detached evidence. Source maps and field
+		// traces continue to describe the complete input value.
+		if p := t.directive; bound && r.Evidence.Kind == HTTPBehaviorPromptDirective &&
+			span.Start >= 0 && p.start >= 0 && p.start < p.end && p.end <= span.End-span.Start {
+			out.Evidence.Start, out.Evidence.End = span.Start+p.start, span.Start+p.end
+		}
 		field := &DetectionField{Index: attr.Index, Location: attr.Location, Layers: a.layers,
 			Component: [...]string{"value", "name", "pair"}[a.component],
 			Position:  w.positionRole(attr.Location, a), Container: traceContainer(attr.Location, a.container)}

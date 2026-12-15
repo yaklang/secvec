@@ -68,6 +68,9 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	}
 	if c == '%' && len(b) >= 24 {
+		if m.boundEvent && httpHasSuffixFold(b, "%257d") {
+			return ragel.SyntaxJSON
+		}
 		// Only a complete encoded envelope warrants a typed string check.
 		if m.eventCandidate && httpHasPrefixFold(b[len(b)-3:], "%7d") {
 			return ragel.SyntaxJSON
@@ -252,6 +255,35 @@ func elementAssignment(b []byte) bool {
 		return len(b) != 0 && (b[0] == '<' || httpHasPrefixFold(b, "%3c"))
 	}
 	return false
+}
+
+// Require a uniform second percent layer during framing. No mixed
+// depth, literal plus, third escape or speculative decoding.
+func repeatedObjectEnd(b []byte, sep byte) (end int, plus, candidate bool) {
+	valid, assignment := true, false
+	for ; end < len(b) && b[end] != sep; end++ {
+		c := b[end]
+		plus = plus || c == '+'
+		if !valid || end >= maxArgumentBytes || c != '%' {
+			continue
+		}
+		if len(b)-end < 5 || b[end+1] != '2' || b[end+2] != '5' {
+			valid = false
+			continue
+		}
+		a, z := unhex(b[end+3]), unhex(b[end+4])
+		if a < 0 || z < 0 {
+			valid = false
+			continue
+		}
+		switch byte(a<<4 | z) {
+		case '%', '+', '(', ')', '<', '>', '\\', ';':
+			valid = false
+		case '=':
+			assignment = true
+		}
+	}
+	return end, plus, valid && assignment && !plus && end <= maxArgumentBytes
 }
 
 // Locate the wire separator and a possible quoted event assignment in

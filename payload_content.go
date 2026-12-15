@@ -7,13 +7,15 @@ import "github.com/yaklang/minirehs/ragel"
 // neither the content model nor the raw buffer for unrelated families.
 func (r *PayloadDetection) checkContent(s *payloadStream) error {
 	variable := r.Family == ClassNoSQLiLDAPi && s.templateVariable()
-	if variable || (r.Family == ClassCMDi || r.Family == ClassReconScanner) && s.inlineReference(r.Family) {
+	display := r.Family == ClassSSTI && s.templateDisplay()
+	if variable || display || (r.Family == ClassCMDi || r.Family == ClassReconScanner || r.Family == ClassSSRF) && s.inlineReference(r.Family) {
 		c := projectContent(s.engine, s.ws.sc, summaryDecodeBytes)
 		scores, err := c.Scores()
 		if err != nil {
 			return err
 		}
-		if variable && scores[ContentTemplate] >= .8 || !variable && max(scores[ContentNatural], scores[ContentMarkdown]) >= .9 {
+		if variable && scores[ContentTemplate] >= .8 || display && scores[ContentTemplate] >= .9 ||
+			!variable && !display && max(scores[ContentNatural], scores[ContentMarkdown]) >= .9 {
 			r.Alert, r.Review, r.Source = false, false, PayloadFromContext
 			return nil
 		}

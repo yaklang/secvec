@@ -228,7 +228,7 @@ func (s *HTTPShadowDecision) corroborate(r *HTTPDetection, w *HTTPRegionWorkspac
 		s.Status |= HTTPStatusUnknownContext
 	}
 	s.Family = s.Behavior.family()
-	if s.Behavior == HTTPBehaviorTemplateProbe || s.Behavior != 0 && s.Family == "" {
+	if s.Behavior == HTTPBehaviorTemplateProbe || s.Behavior == HTTPBehaviorPromptDirective || s.Behavior != 0 && s.Family == "" {
 		s.Reasons |= HTTPUnsupportedBehavior
 	}
 	if s.Location == "" || uint(s.Index) >= uint(len(w.views.fields)) {
