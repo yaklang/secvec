@@ -12,6 +12,7 @@ import (
 // immutable trees and cut bounds across workers. Use InspectValuesInto when
 // the exact request score or all field vectors are needed.
 type HTTPFilter struct {
+	pool                 httpPoolPlan
 	request, highRequest httpTreeCut
 	weak, decision, high httpTreeCut
 }
@@ -44,6 +45,7 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 	}
 	// Only prepare these tables for inline filtering. The value cuts
 	// share a single traversal plan regardless of operating point.
+	f.pool = planHTTPPool(r.trees)
 	f.request.levels = compileHTTPTreeBlocks(r.trees)
 	f.weak.levels = compileHTTPTreeBlocks(v.trees)
 	f.decision.levels, f.high.levels = f.weak.levels, f.weak.levels
@@ -142,7 +144,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		w.values.active, w.values.filtering = false, false
 		w.values.reviewing, w.values.blockPass = false, false
 	}()
-	r, err := EmbedHTTPMultiInto(raw, cfg, w)
+	r, err := prepareHTTPMulti(raw, cfg, w)
 	if err != nil {
 		return HTTPFilterResult{}, err
 	}
@@ -151,8 +153,13 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		review.cues, review.blockPass = c.cues, w.values.blockPass
 		review.conflict = c.conflict || r.Vector[117] != 0
 	}
-	hit, high, trees, sum := f.request.testPrefix(r.Vector[:], &f.highRequest)
+	f.pool.prefix.apply(&r)
+	hit, high, trees, sum := f.request.testPooledPrefix(r.Vector[:], &f.highRequest, &r, &f.pool.suffix)
 	if review != nil && review.requestScore != nil {
+		if trees <= httpPoolBoundary {
+			// The decision stopped before any suffix feature was used.
+			f.pool.suffix.apply(&r)
+		}
 		*review.requestScore = sigmoid64(f.request.completeMargin(r.Vector[:], trees, sum))
 	}
 	w.values.requestHit, w.values.requestHigh = hit, high

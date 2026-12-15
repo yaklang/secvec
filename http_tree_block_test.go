@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"testing"
@@ -144,5 +145,74 @@ func BenchmarkHTTPThresholdTraversal(b *testing.B) {
 				c.test(data[i&255][:], &h)
 			}
 		})
+	}
+}
+
+func TestHTTPPoolPlan(t *testing.T) {
+	f, err := DefaultHTTPFilter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rng := rand.New(rand.NewSource(71))
+	for n := 0; n <= 64; n++ {
+		var r HTTPMultiReport
+		r.Regions.Fields = make([]HTTPRegion, n)
+		for j := range r.Regions.Fields {
+			field := &r.Regions.Fields[j]
+			field.Identifier = j%7 == 0
+			field.Rank = rng.Float32()
+			field.Window.Quotes = 4
+			for k := range field.Vector {
+				field.Vector[k] = rng.Float32()*2 - 1
+			}
+			if n%5 == 0 {
+				field.Vector[(j*7)%120] = float32(math.NaN())
+			}
+		}
+		ref := r
+		ref.pool()
+		f.pool.prefix.apply(&r)
+		h, c, count, s := f.request.testPooledPrefix(r.Vector[:], &f.highRequest, &r, &f.pool.suffix)
+		wh, wc, wn, ws := f.request.testPrefix(ref.Vector[:], &f.highRequest)
+		if h != wh || c != wc || count != wn || s != ws {
+			t.Fatalf("prefix mismatch on %d fields", n)
+		}
+		if count <= httpPoolBoundary {
+			f.pool.suffix.apply(&r)
+		}
+		for _, tree := range f.request.forest.trees {
+			for _, node := range tree {
+				k := node.feature
+				if k != httpParamLeaf && math.Float32bits(r.Vector[k]) != math.Float32bits(ref.Vector[k]) {
+					t.Fatalf("fields=%d coordinate=%d", n, k)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkRequestPoolPlan(b *testing.B) {
+	f, err := DefaultHTTPFilter()
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, n := range []int{4, 32} {
+		var r HTTPMultiReport
+		r.Regions.Fields = make([]HTTPRegion, n)
+		for _, method := range []string{"full", "prefix", "both"} {
+			b.Run(fmt.Sprintf("%d/%s", n, method), func(b *testing.B) {
+				for i := 0; i < b.N; i++ {
+					clear(r.Vector[128:])
+					if method == "full" {
+						r.pool()
+					} else {
+						f.pool.prefix.apply(&r)
+						if method == "both" {
+							f.pool.suffix.apply(&r)
+						}
+					}
+				}
+			})
+		}
 	}
 }

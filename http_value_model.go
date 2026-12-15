@@ -80,6 +80,10 @@ func (c *httpTreeCut) test(v []float32, high *httpTreeCut) (hit, confident bool,
 // testPrefix stops at the original decision boundary even when a caller
 // also needs the score. Its last two outputs are a resumable prefix.
 func (c *httpTreeCut) testPrefix(v []float32, high *httpTreeCut) (hit, confident bool, trees int, sum float64) {
+	return c.testPooledPrefix(v, high, nil, nil)
+}
+
+func (c *httpTreeCut) testPooledPrefix(v []float32, high *httpTreeCut, report *HTTPMultiReport, suffix *httpPoolMask) (hit, confident bool, trees int, sum float64) {
 	sum = c.forest.bias
 	f := c.forest
 	for i := 0; i < len(f.trees); i += 8 {
@@ -91,6 +95,9 @@ func (c *httpTreeCut) testPrefix(v []float32, high *httpTreeCut) (hit, confident
 		}
 		if sum >= c.bounds[i].upper && sum < high.bounds[i].lower {
 			return true, false, i, sum
+		}
+		if i == httpPoolBoundary && suffix != nil {
+			suffix.apply(report)
 		}
 		if c.levels != nil && len(v) >= f.width {
 			sum = c.levels[i/8].add(sum, v)

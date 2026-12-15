@@ -50,6 +50,14 @@ type HTTPMultiConfig struct {
 // EmbedHTTPMultiInto visits each nontrivial payload once. No response,
 // document refocus or per-field decision model participates in this path.
 func EmbedHTTPMultiInto(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace) (HTTPMultiReport, error) {
+	r, err := prepareHTTPMulti(raw, cfg, w)
+	if err == nil {
+		r.pool()
+	}
+	return r, err
+}
+
+func prepareHTTPMulti(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace) (HTTPMultiReport, error) {
 	if len(raw) == 0 {
 		return HTTPMultiReport{}, errors.New("secvec: empty HTTP request")
 	}
@@ -61,7 +69,6 @@ func EmbedHTTPMultiInto(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace)
 	}
 	report := HTTPMultiReport{Regions: fields}
 	copy(report.Vector[:128], w.global[:])
-	report.pool()
 	return report, nil
 }
 
@@ -187,4 +194,78 @@ func (g *HTTPGlobalVector) peak4(v *PVec2x, i int) {
 	g[i+1] = max(g[i+1], v[i+1])
 	g[i+2] = max(g[i+2], v[i+2])
 	g[i+3] = max(g[i+3], v[i+3])
+}
+
+// Build from the actual request forest, including custom models. Only the
+// filter owns this plan. Public embeddings always use the full pool.
+const httpPoolBoundary = 16
+
+type httpPoolPlan struct{ prefix, suffix httpPoolMask }
+
+type httpPoolMask struct {
+	dims   []uint8
+	window bool
+}
+
+func planHTTPPool(trees [][]httpParamNode) (plan httpPoolPlan) {
+	var seen [DimHTTPParamSketchStart]bool
+	for i, tree := range trees {
+		mask := &plan.prefix
+		if i >= httpPoolBoundary {
+			mask = &plan.suffix
+		}
+		for _, node := range tree {
+			j := int(node.feature) - 128
+			if uint(j) >= uint(len(seen)) || seen[j] {
+				continue
+			}
+			if j >= 48 && j < 56 {
+				mask.window = true
+				for k := 48; k < 56; k++ {
+					seen[k] = true
+				}
+				continue
+			}
+			mask.dims = append(mask.dims, uint8(j))
+			seen[j] = true
+		}
+	}
+	return plan
+}
+
+// Features have independent accumulators. Preserve field order and
+// normalize each coordinate once, including the substituted window.
+func (m *httpPoolMask) apply(r *HTTPMultiReport) {
+	if len(m.dims) == 0 && !m.window {
+		return
+	}
+	v := r.Vector[128:]
+	var sum float32
+	for i := range r.Regions.Fields {
+		f := &r.Regions.Fields[i]
+		if f.Identifier {
+			continue
+		}
+		weight := f.Rank*f.Rank + .0001
+		sum += weight
+		for _, j := range m.dims {
+			v[j] += weight * f.Vector[j]
+		}
+		if m.window {
+			for j, x := range windowFeatures(f.Window) {
+				v[48+j] += weight * x
+			}
+		}
+	}
+	if sum > 0 {
+		inv := 1 / sum
+		for _, j := range m.dims {
+			v[j] *= inv
+		}
+		if m.window {
+			for j := 48; j < 56; j++ {
+				v[j] *= inv
+			}
+		}
+	}
 }
