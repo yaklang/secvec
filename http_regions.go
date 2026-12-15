@@ -84,6 +84,7 @@ type HTTPRegionWorkspace struct {
 	sampling                      edgeSampling
 	headers                       *headerProjectionCache
 	repeats                       *httpRepeatCache
+	neutral                       *valueMemo
 	byteBudget                    HTTPByteBudget
 	framing                       HTTPFramingOptions
 	identifiers                   identifierSelection
@@ -505,6 +506,19 @@ func (w *HTTPRegionWorkspace) scan() error {
 	reuse := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
 		!w.budget.arguments && !w.budget.dotQuote && w.audit.contentMin() == 0 &&
 		w.content.mode == ContentOff && w.sampling.active == 0 && w.probe == nil
+	// Only one value cache is active. The two-scratch variant takes
+	// precedence when built with both tags. A profile or a specialized
+	// report may inspect decoder state even for zero-risk values.
+	var memo *valueMemo
+	if reuseNeutralValues && reuse && !reuseHTTPValues && w.context.screen && w.values.filtering && w.collectWindows &&
+		w.context.profile == nil && w.context.builder == nil && !w.context.telemetry.active && !w.context.securityReport.active &&
+		len(b.rawSlices) >= 48 {
+		if w.neutral == nil {
+			w.neutral = new(valueMemo)
+		}
+		memo = w.neutral
+		defer memo.reset()
+	}
 	var repeats httpRepeatPlan
 	probeValues := reuseHTTPValues && reuse && len(b.rawSlices) >= 48
 	if probeValues {
@@ -562,6 +576,16 @@ func (w *HTTPRegionWorkspace) scan() error {
 				continue
 			}
 			first, prior = i, raw
+			if reuseNeutralValues && memo != nil {
+				if reserve, hit := memo.lookup(w, i, raw); reserve {
+					// A pin requires its own callback. Exclude this lane
+					// from adjacent runs, including on an admission scan.
+					prior = nil
+					if hit {
+						raw = nil
+					}
+				}
+			}
 			if probeValues && repeats.admit(w, i, raw, &opts) {
 				// The callback owns the original position in this batch.
 				raw = nil
@@ -706,6 +730,17 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			return
 		}
 	}
+	slot := -1
+	if reuseNeutralValues {
+		var hit bool
+		if slot, hit = w.neutral.consume(i); hit {
+			entry := w.neutral.prefix(slot)
+			var v PVec2x
+			copy(v[:88], entry.prefix[:])
+			w.observe(i, &v, nil, entry.window, nil, false)
+			return
+		}
+	}
 	probe := w.headers.consume(i)
 	if len(raw) == 0 {
 		// Empty scalars never reach the scanner. This slot represents
@@ -763,8 +798,16 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		meta.copies = 0
 		return
 	}
+	// Check before and after screening. Some contextual exceptions
+	// remove an otherwise active coordinate.
+	if reuseNeutralValues && slot >= 0 && maxParamSlotAttack(&v) != 0 {
+		slot = -1
+	}
 	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow, pending, false)
 	w.audit.field(w, i, &v, &summary)
+	if reuseNeutralValues && slot >= 0 {
+		w.neutral.remember(w, i, slot, &sc.Stats, &v, pending)
+	}
 	if probe != nil {
 		probe.remember(w, &sc.Stats, &v)
 	}
@@ -843,7 +886,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			w.screenPrimitives(v, w.embed.sc)
 		}
 	}
-	// Only empty fields, clean scalar projections and cached headers
+	// Only empty fields, clean scalars and cached projections
 	// arrive without scan stats. Cache admission requires zero risk.
 	// For scanned fields use the final projection after screening.
 	var risk float32
