@@ -123,11 +123,9 @@ func (p *httpSelectionProbe) offer(i int, score, risk float32, n int, m *httpFie
 func (p *httpSelectionProbe) finish(w *HTTPRegionWorkspace, route *httpTokenSketch, count float32) {
 	b := &w.frame.batch
 	for _, r := range p.top.Finish() {
-		f, slot := b.slots[r.Index], &p.slots[r.Slot]
-		a := ParamSlot{Location: f.loc, Name: f.name}
-		copy(a.Vec2x[:88], slot.prefix[:])
+		f, slot := &b.slots[r.Index], &p.slots[r.Slot]
 		p.fields = append(p.fields, HTTPRegion{Index: r.Index, Location: f.loc, Rank: r.Score, Window: slot.window})
-		w.totals.finish(&w.views, r.Index, &a, &w.budget.block, b, route, count, &p.fields[len(p.fields)-1].Vector)
+		w.totals.finishPrefix(&w.views, r.Index, f, &slot.prefix, &w.budget.block, b, route, count, &p.fields[len(p.fields)-1].Vector)
 	}
 	// Use the production pooling arithmetic on isolated storage. The
 	// observer cannot mutate the prediction's fields or global vector.

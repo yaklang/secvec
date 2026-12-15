@@ -169,6 +169,7 @@ func (w *HTTPWorker) bind(p *HTTPPlan) error {
 	if err := w.workspace.SetHeaderCache(c.HeaderCache); err != nil {
 		return err
 	}
+	w.workspace.omitKeySketch = true // Inspect never exposes borrowed vectors.
 	w.plan = p
 	return nil
 }

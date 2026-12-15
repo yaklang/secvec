@@ -61,8 +61,10 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 	// the call, never the borrowed request or its body mapping.
 	w.resultTrace = httpWireTrace{raw: raw, spans: w.resultSpans[:0], checkEnvelope: true}
 	w.wireTrace = &w.resultTrace
+	w.omitKeySketch = true
 	var score float64
 	r, err := d.detectInto(raw, cfg, profile, w, &score)
+	w.omitKeySketch = false
 	w.wireTrace = nil
 	w.resultSpans = w.resultTrace.spans
 	w.resultTrace = httpWireTrace{}

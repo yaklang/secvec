@@ -151,3 +151,32 @@ func TestHTTPResultScoreAndTraceReuse(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPResultThenBorrowedVectors(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cfg, w := screenWorker(t)
+	raw := []byte("GET /shop?item=coat&size=34 HTTP/1.1\r\nHost: example.test\r\n\r\n")
+	ref, err := d.DetectInto(raw, cfg, nil, w)
+	if err != nil || len(ref.Regions.Fields) == 0 {
+		t.Fatalf("missing reference fields, err=%v", err)
+	}
+	want := ref.Regions.Fields[0].Vector
+	if [8]float32(want[DimHTTPParamSketchStart:]) == [8]float32{} {
+		t.Fatal("empty reference sketch")
+	}
+	for _, input := range [][]byte{nil, raw} {
+		_, err = d.DetectResultInto(input, cfg, nil, w, HTTPInputComplete)
+		if (err != nil) != (input == nil) || w.omitKeySketch {
+			t.Fatalf("workspace state after detached result, err=%v", err)
+		}
+		for _, scores := range []bool{true, false} {
+			got, _, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete, Scores: scores})
+			if err != nil || len(got.Regions.Fields) == 0 || got.Regions.Fields[0].Vector != want {
+				t.Fatalf("borrowed field changed, scores=%t err=%v", scores, err)
+			}
+		}
+	}
+}

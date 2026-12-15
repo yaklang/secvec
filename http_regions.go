@@ -96,6 +96,7 @@ type HTTPRegionWorkspace struct {
 	probe                         *httpSelectionProbe
 	proofPlan                     func(int) (ragel.SyntaxOptions, ragel.TokenReducer)
 	collectGlobal, collectWindows bool
+	omitKeySketch                 bool
 	legacyJSONStrings             bool
 	global                        HTTPGlobalVector
 	windows                       []ragel.SyntaxWindow
@@ -324,42 +325,45 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	values := n - w.totals.identifiers
 	count := httpFieldCount(values)
-	var route httpTokenSketch
-	route.addPrefixStr("R:", fd.EndpointTemplate)
+	// The pooled schema stops at 120. Only detached observations can
+	// omit the final eight coordinates. All APIs exposing region vectors
+	// (including scored shadow calls) must materialize the entire sketch.
+	var sketch httpTokenSketch
+	var route *httpTokenSketch
+	if !w.omitKeySketch || cfg.Model != nil || w.sampling.active > 0 || w.probe != nil {
+		route = &sketch
+		route.addPrefixStr("R:", fd.EndpointTemplate)
+	}
 	for j, r := range ranks {
 		i := r.Index
-		f := b.slots[i]
-		p := ParamSlot{Location: f.loc, Name: f.name}
-		copy(p.Vec2x[:88], w.prefixes[r.Slot][:])
+		f := &b.slots[i]
 		out := &w.out[j]
 		if windows {
 			out.Window = w.windows[r.Slot]
 		}
 		out.Identifier = w.views.fields[i].identifier
 		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
-		w.totals.finish(&w.views, i, &p, &w.budget.block, b, &route, count, &out.Vector)
+		w.totals.finishPrefix(&w.views, i, f, &w.prefixes[r.Slot], &w.budget.block, b, route, count, &out.Vector)
 		if cfg.Model != nil {
 			out.Prediction = cfg.Model.Predict(&out.Vector)
 		}
 	}
 	for j, r := range nameRanks {
 		i := r.Index
-		f := b.slots[i]
-		p := ParamSlot{Location: f.loc, Name: f.name}
+		f := &b.slots[i]
 		slot := &w.identifiers.fields[r.Slot]
-		copy(p.Vec2x[:88], slot.prefix[:])
 		out := &w.out[len(ranks)+j]
 		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
 		out.Identifier, out.Window = true, slot.window
-		w.totals.finish(&w.views, i, &p, &w.budget.block, b, &route, count, &out.Vector)
+		w.totals.finishPrefix(&w.views, i, f, &slot.prefix, &w.budget.block, b, route, count, &out.Vector)
 	}
 	if w.sampling.active > 0 {
-		w.sampling.finish(w, &route, count)
+		w.sampling.finish(w, route, count)
 	}
 	if global {
 		w.global.finish(w, values, count)
 		if w.probe != nil {
-			w.probe.finish(w, &route, count)
+			w.probe.finish(w, route, count)
 		}
 	}
 	return HTTPRegionReport{
