@@ -135,7 +135,7 @@ type httpValueSlot struct {
 	tracks                                                  httpReviewTracks
 	resolution, verified                                    HTTPResolution
 	sqlEvidence, markupPair, passive, isolatedLink          bool
-	computed, launch                                        bool
+	computed, launch, eventLabel                            bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }
@@ -219,6 +219,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.placement = locateOperand(e, sc, w.frame.batch.rawSlices[index], payloadSignals(v).active)
 			}
 			dst.verified = w.verifyStructure(index, meta, sc, v)
+			if dst.eventAttr && meta.argument == ragel.SyntaxJSON {
+				dst.eventLabel = w.eventLabels(index, sc, v)
+			}
 			if meta.argument == ragel.SyntaxSQL && dst.verified == 0 {
 				dst.computed = w.computedList(f, meta, sc, v) && w.uniqueReportKey(index)
 			}

@@ -137,7 +137,7 @@ type httpFieldMeta struct {
 	argument                                       ragel.SyntaxLanguage
 	component                                      uint8
 	layoutEscapes                                  uint16
-	encodedLabels                                  bool
+	encodedLabels, eventCandidate                  bool
 	enclosing                                      int
 	quotedRecord                                   bool
 	linkedTypes                                    uint8

@@ -1869,8 +1869,15 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		}
 		hasValue := eq < len(raw) && raw[eq] == '='
 		end := eq
+		var eventCandidate bool
 		if hasValue {
-			if cookie || plus {
+			value := raw[eq+1:]
+			if len(value) >= 24 && value[0] == '%' && pb.regions != nil && pb.regions.screen && httpHasPrefixFold(value, "%7b%22") {
+				n, valuePlus, candidate := encodedObjectEnd(value, sep)
+				end = eq + 1 + n
+				eventCandidate = candidate
+				plus = plus || !cookie && valuePlus
+			} else if cookie || plus {
 				end = len(raw)
 				if j := bytes.IndexByte(raw[eq+1:], sep); j >= 0 {
 					end = eq + 1 + j
@@ -1951,7 +1958,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			if hasValue && len(embed) > len(value) {
 				pb.current.component = httpPair
 			}
+			pb.current.eventCandidate = eventCandidate
 			pb.addBytes(loc, name, v, embed)
+			pb.current.eventCandidate = false
 			pb.current.formPlus = false
 			pb.current.component = httpValueOnly
 			if projection || pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && key.shape.identifier(len(k)) {

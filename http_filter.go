@@ -254,11 +254,18 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				keep, test = false, &f.high
 			}
 			if keep {
-				if screen && slot.computed && !out.Incomplete && !out.Review && out.PolicyViolation == 0 &&
-					!c.conflict && c.cues == 1 && !w.values.blockPass && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
-					f.checkComputation(slot, &out) {
-					out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedReportQuery, HTTPAttribution{}
-					return out, nil
+				if screen && (slot.computed || slot.eventLabel) && !out.Incomplete && !out.Review && out.PolicyViolation == 0 &&
+					!c.conflict && c.cues == 1 && !w.values.blockPass && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 {
+					switch {
+					case slot.computed && f.checkComputation(slot, &out):
+						out.Resolution = HTTPResolvedReportQuery
+					case slot.eventLabel && !high && !cfg.DisableWindows && !c.readHit && f.checkEventLabel(slot, &r.Regions.Fields[i], &out):
+						out.Resolution = HTTPResolvedMetadata
+					}
+					if out.Resolution != 0 {
+						out.Alert, out.Attribution = false, HTTPAttribution{}
+						return out, nil
+					}
 				}
 				if many && slot.ambiguous() {
 					uncertain = true

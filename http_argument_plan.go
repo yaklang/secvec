@@ -37,6 +37,9 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 	}
 	if c == '%' && len(b) >= 24 {
 		// Only a complete encoded envelope warrants a typed string check.
+		if m.eventCandidate && httpHasPrefixFold(b[len(b)-3:], "%7d") {
+			return ragel.SyntaxJSON
+		}
 		// No general URL decoding assumption is made for cookies.
 		if loc == LocCookie && httpHasPrefixFold(b, "%5b%7b") && httpHasPrefixFold(b[len(b)-6:], "%7d%5d") ||
 			(loc == LocQuery || m.container == httpForm) && httpHasPrefixFold(b, "%22%5b") && httpHasPrefixFold(b[len(b)-6:], "%5d%22") {
@@ -180,6 +183,32 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	}
 	return 0
+}
+
+// Locate the wire separator and a possible quoted event assignment in
+// the same walk. The hint schedules a grammar, never a decision. Leave
+// ambiguous spellings and calls to the normal detector.
+func encodedObjectEnd(b []byte, sep byte) (end int, plus, candidate bool) {
+	var name, call bool
+	for end < len(b) && b[end] != sep {
+		c := b[end]
+		if c == '+' {
+			plus = true
+		}
+		if !call && end < maxArgumentBytes {
+			switch {
+			case c == '(' || c == '%' && httpHasPrefixFold(b[end:], "%28"):
+				call = true
+			case name && !isASCIIAlphaByte(c):
+				candidate = c == '=' || c == '%' && httpHasPrefixFold(b[end:], "%3d")
+				name = false
+			case !candidate && !name && c|32 == 'o' && end+1 < len(b) && b[end+1]|32 == 'n':
+				name = end > 0 && b[end-1] == '"' || end >= 3 && string(b[end-3:end]) == "%22"
+			}
+		}
+		end++
+	}
+	return end, plus, candidate && !call && !plus && end <= maxArgumentBytes
 }
 
 func sqlEndMarker(b []byte) bool {

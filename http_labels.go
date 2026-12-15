@@ -98,6 +98,10 @@ func reduceLabels(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
 		r[labelSpaces] += gap
 	}
 	c, _ := t.Symbol()
+	if state >= eventKeyQuote {
+		reduceEventLabel(r, t, state, c)
+		return
+	}
 	switch state {
 	case labelStart:
 		switch c {
@@ -105,6 +109,8 @@ func reduceLabels(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
 			r[labelPhase] = listStart
 		case '[':
 			r[labelPhase] = recordStart
+		case '{':
+			r[labelPhase] = eventKeyQuote
 		}
 		return
 	case listStart:
@@ -137,18 +143,9 @@ func reduceLabels(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
 			return
 		}
 	case recordKey:
-		id := t.WordID()
-		last := labelKeys + r[labelCount]
-		if id == 0 || last >= uint64(len(r)) {
+		if !acceptLabelKey(r, t, labelKeys) {
 			return
 		}
-		for _, old := range r[labelKeys:last] {
-			if old == id {
-				return
-			}
-		}
-		r[last] = id
-		r[labelCount]++
 	case recordColon:
 		if c != ':' {
 			return
@@ -189,6 +186,24 @@ func reduceLabels(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
 		return
 	}
 	r[labelPhase] = state + 1
+}
+
+// WordID is exact for short ASCII words and folds case. Unknown or
+// duplicate keys prevent a proof, including when the register bank is full.
+func acceptLabelKey(r *ragel.TokenRegisters, t ragel.SyntaxToken, first uint64) bool {
+	id := t.WordID()
+	last := first + r[labelCount]
+	if id == 0 || last >= uint64(len(r)) {
+		return false
+	}
+	for _, old := range r[first:last] {
+		if old == id {
+			return false
+		}
+	}
+	r[last] = id
+	r[labelCount]++
+	return true
 }
 
 func verifiedLabels(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v *PVec2x) bool {
