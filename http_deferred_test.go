@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 func TestPendingScalarSpectrum(t *testing.T) {
@@ -76,7 +77,7 @@ func TestDeferredRegionRanker(t *testing.T) {
 			cfg.Selection = ragel.RegionSelection{MinK: k, MaxK: k}
 			for _, raw := range requests {
 				a, err := EmbedHTTPMultiInto(raw, cfg, &lazy)
-				if err != nil || !lazy.delaySpectrum {
+				if err != nil || lazy.delaySpectrum == featureplan.Eager {
 					t.Fatal("lazy path", err)
 				}
 				b, err := EmbedHTTPMultiInto(raw, cfg, &eager)

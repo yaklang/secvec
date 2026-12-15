@@ -125,6 +125,7 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 	var headDigits, headOps, repeat, periodic int
 	var history, gram uint32
 	var prev uint8
+	delayGrams := pending != nil && pending.grams != nil
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
 	for i, b := range raw {
 		if i == n/2 {
@@ -151,10 +152,14 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 		history = history<<8 | uint32(b)
 		gram = gram<<8 | uint32(asciiLowerLUT[b])
 		if i >= 2 {
-			if i >= 3 {
-				sketchGram4(uint64(gram), dst)
+			if delayGrams {
+				pending.grams[i-2] = gram
+			} else {
+				if i >= 3 {
+					sketchGram4(uint64(gram), dst)
+				}
+				sketchGram3(uint64(gram&0xffffff), dst)
 			}
-			sketchGram3(uint64(gram&0xffffff), dst)
 		}
 	}
 	if n < 3 {

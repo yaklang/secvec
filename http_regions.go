@@ -7,6 +7,7 @@ import (
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 // HTTPRegionConfig controls request-only field selection. Limits apply
@@ -102,6 +103,7 @@ type HTTPRegionWorkspace struct {
 	windows                       []ragel.SyntaxWindow
 	ranker                        *HTTPRegionRanker
 	refocus, delaySpectrum        bool
+	delayKeys                     bool
 	refocused                     int
 	groupPeak                     int
 	short                         httpShortGroups
@@ -116,6 +118,7 @@ type HTTPRegionWorkspace struct {
 	embed                         embedWorkspace
 	top                           ragel.RegionTopK
 	prefixes                      [][88]float32
+	late                          []retainedSpectrum
 	out                           []HTTPRegion
 	peak                          [5]float32
 }
@@ -234,6 +237,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.out = w.out[:0]
 	w.prefixes = w.prefixes[:0]
+	w.late = w.late[:0]
 	w.windows = w.windows[:0]
 	w.values.slots = w.values.slots[:0]
 	w.content.values = w.content.values[:0]
@@ -306,10 +310,15 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	// The global vector uses independent window and mean statistics in
 	// these coordinates. Audits, independent heaps and sampling can
 	// retain rejected candidates, so they always receive a full prefix.
-	w.delaySpectrum = n > cfg.Selection.MinK && !w.refocus && w.probe == nil &&
+	w.delaySpectrum = !featureplan.Eager && n > cfg.Selection.MinK && !w.refocus && w.probe == nil &&
 		w.audit.contentMin() == 0 && w.sampling.active == 0 &&
 		(w.semantic == nil || w.semantic.values == nil)
+	// Keys are useful only when enough fields can be dropped. This
+	// controls extra work and storage, never heap capacity or eligibility.
+	w.delayKeys = w.delaySpectrum && n >= 16 && cfg.Selection.MinK < n/2 &&
+		(cfg.Selection.ExpandAt > 0 || cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < n)
 	if err := w.scan(); err != nil {
+		clear(w.late)
 		return HTTPRegionReport{}, err
 	}
 	ranks := w.top.Finish()
@@ -347,6 +356,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 		out.Identifier = w.views.fields[i].identifier
 		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
+		if r.Slot < len(w.late) && w.late[r.Slot].n != 0 {
+			w.late[r.Slot].finish(&w.prefixes[r.Slot])
+		}
 		w.totals.finishPrefix(&w.views, i, f, &w.prefixes[r.Slot], &w.budget.block, b, route, count, &out.Vector)
 		if cfg.Model != nil {
 			out.Prediction = cfg.Model.Predict(&out.Vector)
@@ -472,18 +484,24 @@ func (w *HTTPRegionWorkspace) scan() error {
 		return err
 	}
 	cache := w.headers.begin(w)
+	var keys scalarGramKeys
 	for i, raw := range b.rawSlices {
 		var v PVec2x
 		var projection pendingSpectrum
 		var pending *pendingSpectrum
 		if w.delaySpectrum && !w.views.fields[i].identifier {
 			pending = &projection
+			if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingScalar {
+				projection.grams = &keys
+			}
 		}
 		decimal := false
 		switch {
 		case len(raw) == 0:
 			// Empty field has a zero payload prefix.
 		case len(raw) <= 4 && projectDecimal(raw, &v):
+			decimal = true
+		case projection.grams != nil && raw[0]-'0' <= 9 && collectDecimalKeys(raw, &v, pending):
 			decimal = true
 		case len(raw) <= 24 && isStrictCleanNumericScalar(raw):
 			decimal = raw[0] >= '0' && raw[0] <= '9'
@@ -727,8 +745,14 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		}
 	}
 	if ok {
+		if slot < len(w.late) && w.late[slot].n != 0 {
+			w.late[slot] = retainedSpectrum{}
+		}
 		if pending != nil && pending.n != 0 {
-			pending.finish(v, st)
+			if !w.delayKeys || w.values.active && (!w.values.filtering || risk >= minHTTPValueRisk) ||
+				!w.saveSpectrum(slot, v, st, pending) {
+				pending.finish(v, st)
+			}
 		}
 		if w.semantic != nil {
 			w.semantic.capture(w, slot, index, st != nil)

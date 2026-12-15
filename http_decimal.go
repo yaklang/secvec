@@ -2,7 +2,10 @@
 
 package secvec
 
-import "sync"
+import (
+	"math"
+	"sync"
+)
 
 // Enumerate the bounded set of one to four decimal digits, including
 // leading zeroes. A four-byte scalar has at most two trigrams and one
@@ -83,4 +86,44 @@ func (g *HTTPGlobalVector) observeDecimal(v *PVec2x) {
 	g[48] += v[DimNumericPurity]
 	g[54] += v[DimPayloadLenLog]
 	g[55] += v[DimShannonEntropy]
+}
+
+// A run of unsigned digits has one kind of role transition. Produce
+// counts and rolling keys together, without rereading the scalar or
+// changing the destination if validation fails. Accumulate entropy in
+// ascending byte order, including leading zeroes.
+func collectDecimalKeys(raw []byte, v *PVec2x, p *pendingSpectrum) bool {
+	n := len(raw)
+	if n < 5 || n > maxPendingScalar || p == nil || p.grams == nil {
+		return false
+	}
+	var freq [10]byte
+	var history uint32
+	var repeat, periodic int
+	for i, b := range raw {
+		x := b - '0'
+		if x > 9 {
+			return false
+		}
+		freq[x]++
+		if byte(history) == b {
+			repeat++
+		}
+		if byte(history>>16) == b {
+			periodic++
+		}
+		history = history<<8 | uint32(b)
+		if i >= 2 {
+			p.grams[i-2] = history
+		}
+	}
+	var sum float64
+	for _, count := range freq {
+		sum += entropyCLog2CLUT[count]
+	}
+	p.packed, p.n = hadamard36Packed[synDigit*6+synDigit]*uint64(n-1), n
+	v[DimNumericPurity], v[DimPayloadLenLog] = 1, scalarLenLog[n]
+	v[DimShannonEntropy] = clamp01((entropyLog2LUT[n] - sum/float64(n)) / 8)
+	v[DimRepeatRunRatio] = clamp01(math.Max(float64(repeat)/float64(n-1), .75*float64(periodic)/float64(n-1)))
+	return true
 }

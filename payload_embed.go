@@ -1140,27 +1140,48 @@ func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCate
 	projectViewSketch(v, st, normalized, base64)
 }
 
-// pendingSpectrum lives only until the region heap's Offer. Byte and
-// gram observations are accumulated during the original scan. No input
-// bytes or scratch pointers are retained.
+// Most clean scalars are at most 24 bytes. Save the exact rolling
+// gram keys while counting. The first key is a trigram and each
+// subsequent key also contains the three-byte suffix. Neither the
+// ranker nor the winners need to read the input a second time.
+const maxPendingScalar = 24
+
+type scalarGramKeys [maxPendingScalar - 2]uint32
+
 type pendingSpectrum struct {
 	packed            uint64
 	n                 int
 	normalized, merge bool
+	grams             *scalarGramKeys
+}
+
+func (p *pendingSpectrum) finishScalar(v []float32) {
+	n := p.n
+	if n > 1 {
+		writePackedSpectrum(p.packed, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+	}
+	if n < 3 {
+		return
+	}
+	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
+	if p.grams != nil {
+		sketchGram3(uint64(p.grams[0]), dst)
+		for _, key := range p.grams[1 : n-2] {
+			sketchGram4(uint64(key), dst)
+			sketchGram3(uint64(key&0xffffff), dst)
+		}
+	}
+	normalizeGram(dst)
 }
 
 func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
 	n := p.n
-	p.n = 0
 	if st == nil {
-		if n > 1 {
-			writePackedSpectrum(p.packed, n-1, n-1, v[TransitionDimStart:SketchDimStart])
-		}
-		if n >= 3 {
-			normalizeGram((*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount]))
-		}
+		p.finishScalar(v[:])
+		p.n = 0
 		return
 	}
+	p.n = 0
 	if n > 1 {
 		projectSyntaxSpectrum(&st.Trans, n-1, nil, v[TransitionDimStart:SketchDimStart])
 	}
