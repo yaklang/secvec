@@ -68,10 +68,18 @@ func TestBusinessReplay(t *testing.T) {
 		return r
 	}
 	base := replay("-capture-complete")
-	if base.BusinessStatuses != nil || base.BusinessReference != "" || base.BusinessGaps != nil {
+	if base.BusinessStatuses != nil || base.BusinessReference != "" || base.BusinessGaps != nil ||
+		base.BusinessRelations != nil || base.RelationReference != "" {
 		t.Fatal("unexpected classification")
 	}
 	a := replay("-capture-complete", "-business-model", file)
+	obsOnly := replay("-capture-complete", "-business-observe")
+	if obsOnly.Reference != base.Reference || len(obsOnly.RelationReference) != 64 ||
+		obsOnly.RelationReference != a.RelationReference || obsOnly.BusinessStatuses["observed"] != 2 ||
+		obsOnly.BusinessStatuses["incomplete"] != 1 || obsOnly.BusinessRelations["any"].Records != 2 ||
+		obsOnly.BusinessRelations["search"].Matched != 0 || a.BusinessRelations["search"].Matched != 2 {
+		t.Fatalf("observed %v, classified %v", obsOnly.BusinessRelations, a.BusinessRelations)
+	}
 	b := replay("-capture-complete", "-business-model", file, "-shuffle", "2", "-workers", "1")
 	if a.Reference != base.Reference || len(a.Models["business"]) != 64 || len(a.BusinessReference) != 64 ||
 		a.BusinessReference != b.BusinessReference || a.BusinessStatuses["matched"] != 2 || a.BusinessStatuses["incomplete"] != 1 {
@@ -97,6 +105,132 @@ func TestBusinessReplay(t *testing.T) {
 		unknown.BusinessGaps["unverified"] != 3 ||
 		unknown.Groups["business/incomplete"].Records != 3 || unknown.Groups[center].Records != 0 {
 		t.Fatal("classified unknown capture")
+	}
+	aliasFile := filepath.Join(t.TempDir(), "private-demo-aliases")
+	data := []byte(`[{"location":"query","name":"private-demo-term","as":"q"}]`)
+	profile, err := businessProfile(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := model.BindVocabulary(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err = bound.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, wire, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := cli(t, "-mode", "shadow", "-business-model", file)
+	if _, err := configure(s); err == nil {
+		t.Fatal("accepted missing vocabulary")
+	}
+	s.aliases = aliasFile
+	if err := os.WriteFile(aliasFile, []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := configure(s); err == nil {
+		t.Fatal("accepted wrong vocabulary")
+	}
+	if err := os.WriteFile(aliasFile, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw = strings.Replace(raw, "?q=", "?private-demo-term=", 1)
+	plain := replay("-capture-complete")
+	unbound := replay("-capture-complete", "-business-observe")
+	withAlias := replay("-capture-complete", "-business-observe", "-business-aliases", aliasFile)
+	boundRun := replay("-capture-complete", "-business-model", file, "-business-aliases", aliasFile)
+	if unbound.BusinessRelations["none"].Records != 2 || withAlias.BusinessRelations["search"].Records != 2 ||
+		unbound.RelationReference == withAlias.RelationReference || withAlias.RelationReference != boundRun.RelationReference ||
+		withAlias.Reference != plain.Reference {
+		t.Fatalf("unmapped %v mapped %v", unbound.BusinessRelations, withAlias.BusinessRelations)
+	}
+	if boundRun.BusinessStatuses["matched"] != 2 || len(boundRun.Models["business_aliases"]) != 64 ||
+		boundRun.Reference != plain.Reference || boundRun.BusinessReference != a.BusinessReference {
+		t.Fatalf("alias coverage %v", boundRun.BusinessStatuses)
+	}
+}
+
+func TestBusinessAliasInput(t *testing.T) {
+	for _, s := range []string{
+		"[]\r\n",
+		`[{"As":"sku","Name":"articleRef","Location":"body"}]`,
+		`[{"name":"\u6570\u91cf","location":"body","as":"quantity"}]`,
+		`[{"name":"\ud83d\udce6","as":"product","location":"query"}]`,
+	} {
+		if _, err := businessProfile([]byte(s)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := parse([]string{"-mode", "http", "-business-observe"}, io.Discard); err == nil {
+		t.Fatal("observed outside shadow")
+	}
+	if _, err := parse([]string{"-mode", "shadow", "-business-aliases", "unused"}, io.Discard); err == nil {
+		t.Fatal("ignored alias file")
+	}
+	for _, s := range []string{
+		"null", "[] []", "[] trailing", "[{}]", "[\"\xff\"]",
+		"[] null", "[] 1", "[", "[null]", "[{},]", "[[]]",
+		`[{"location":"body","name":"articleRef","as":"sku","as":"qty"}]`,
+		`[{"Location":"body","Name":"copies","As":"sku","as":"qty"}]`,
+		`[{"location":"body","name":"a","\u006eame":"b","as":"sku"}]`,
+		`[{"location":"body","name":"a","Name":"b"}]`,
+		`[{"location":"body","name":null,"as":"sku"}]`,
+		`[{"Location":"body","Name":"\ud800","As":"sku"}]`,
+		`[{"Location":"body","Name":"\ufffd","As":"sku"}]`,
+		`[{"Location":"body","Name":"copies","As":"qty"},]`,
+		`[{"Location":"body","Name":"copies","As":"qty"}`,
+		`[{"Location":"query","Name":"term1","As":"q","Other":true}]`,
+		`[{"location":"query","name":"a","as":"q"},{"location":"query","name":"a","as":"text"}]`,
+	} {
+		if _, err := businessProfile([]byte(s)); err == nil {
+			t.Fatalf("invalid vocabulary accepted %q", s)
+		}
+	}
+}
+
+func FuzzBusinessAliases(f *testing.F) {
+	f.Add(`[{"location":"body","name":"itemRef","as":"sku"}]`)
+	f.Add(`[{"location":"body","name":"itemRef","Name":"other","as":"sku"}]`)
+	f.Add(`[] null`)
+	f.Fuzz(func(t *testing.T, text string) {
+		if len(text) > 16384 {
+			return
+		}
+		data := []byte(text)
+		if _, err := businessProfile(data); err != nil {
+			return
+		}
+		var aliases []sv.HTTPBusinessAlias
+		if json.Unmarshal(data, &aliases) != nil || aliases == nil {
+			t.Fatal("accepted an invalid alias array")
+		}
+		if _, err := (*sv.HTTPProfile)(nil).WithBusinessAliases(aliases...); err != nil {
+			t.Fatal("alias validation mismatch", err)
+		}
+	})
+}
+
+func TestBusinessRelations(t *testing.T) {
+	signals := uint32(sv.HTTPBusinessEvent | sv.HTTPBusinessMetric)
+	row := func(o observation) input {
+		o.businessStatus = "observed"
+		return input{want: o}
+	}
+	x, err := summarizeBusiness([]input{
+		row(observation{businessSignals: signals, Alert: true}),
+		row(observation{businessSignals: signals, Review: true}),
+		row(observation{businessSignals: signals, businessGaps: uint16(sv.HTTPBusinessFieldGap)}),
+		row(observation{businessSignals: signals, businessConflict: true}),
+		row(observation{}),
+	})
+	want := relationCounts{Records: 2, Alerts: 1, Reviews: 1}
+	if err != nil || x.BusinessRelations["any"] != want || x.BusinessRelations["event"] != want ||
+		x.BusinessRelations["metric"] != want || x.BusinessRelations["none"].Records != 1 ||
+		x.BusinessRelations["conflict"].Records != 1 || x.BusinessGaps["field"] != 1 {
+		t.Fatal(x, err)
 	}
 }
 

@@ -140,6 +140,219 @@ func TestBusinessStorage(t *testing.T) {
 	}
 }
 
+// Repair the checksum after mutations to exercise the format checks.
+func FuzzBusinessModel(f *testing.F) {
+	o := businessExample(f, businessRequest(`{"metric":"load","value":7}`))
+	m, err := FitHTTPBusiness([]HTTPBusinessExample{{"load", "a", o}, {"load", "b", o}, {"load", "c", o}}, HTTPBusinessOptions{})
+	if err != nil {
+		f.Fatal(err)
+	}
+	for _, old := range []bool{false, true} {
+		seed := *m
+		seed.legacy = old
+		bound, err := seed.BindVocabulary(nil)
+		if err != nil {
+			f.Fatal(err)
+		}
+		for _, model := range []*HTTPBusinessModel{&seed, bound} {
+			data, err := model.MarshalBinary()
+			if err != nil {
+				f.Fatal(err)
+			}
+			f.Add(data[:len(data)-sha256.Size])
+		}
+	}
+	f.Fuzz(func(t *testing.T, content []byte) {
+		if len(content) > 64<<10 {
+			return
+		}
+		hash := sha256.Sum256(content)
+		data := append(bytes.Clone(content), hash[:]...)
+		parsed, err := ParseHTTPBusinessModel(data)
+		if err != nil {
+			return
+		}
+		again, err := parsed.MarshalBinary()
+		if err != nil || !bytes.Equal(again, data) {
+			t.Fatal("accepted a noncanonical model", err)
+		}
+	})
+}
+
+func TestBusinessVocabularyBinding(t *testing.T) {
+	d, cfg := businessWorker(t)
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	raw := businessRequest(`{"articleRef":"journal","copies":2}`)
+	observe := func(p *HTTPProfile) HTTPBusinessObservation {
+		t.Helper()
+		_, o, err := d.DetectBusinessInto(raw, cfg, p, &w)
+		if err != nil || !o.Complete() {
+			t.Fatal("observe", err)
+		}
+		return o
+	}
+	aliases := []HTTPBusinessAlias{{LocBody, "articleRef", "sku"}, {LocBody, "copies", "quantity"}}
+	profile, err := (*HTTPProfile)(nil).WithBusinessAliases(aliases...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Reverse(aliases)
+	same, err := profile.WithBusinessAliases(aliases...)
+	if err != nil || aliases[0].Name != "copies" {
+		t.Fatal("changed alias order", err)
+	}
+	input := observe(profile)
+	ex := []HTTPBusinessExample{{"orders", "a", input}, {"orders", "b", input}, {"orders", "c", input}}
+	source, err := FitHTTPBusiness(ex, HTTPBusinessOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	portable, _ := source.MarshalBinary()
+	model, err := source.BindVocabulary(profile)
+	if err != nil || !model.AcceptsVocabulary(same) || model.AcceptsVocabulary(nil) {
+		t.Fatal("bad vocabulary", err)
+	}
+	checkBusinessStorage(t, model)
+	data, err := model.MarshalBinary()
+	if err != nil || bytes.Contains(data, []byte("articleRef")) {
+		t.Fatal("stored source key", err)
+	}
+	// Even a valid checksum cannot make a truncated fingerprint valid.
+	short := bytes.Clone(data[:businessHeader+sha256.Size-1])
+	sum := sha256.Sum256(short)
+	if _, err = ParseHTTPBusinessModel(append(short, sum[:]...)); err == nil {
+		t.Fatal("truncated vocabulary")
+	}
+	model, err = ParseHTTPBusinessModel(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(data)
+	for _, alias := range []HTTPBusinessAlias{
+		{LocBody, "copies", "value"}, {LocQuery, "copies", "quantity"}, {LocBody, "Copies", "quantity"}, {},
+	} {
+		var other []HTTPBusinessAlias
+		if alias.Name != "" {
+			other = []HTTPBusinessAlias{alias, aliases[1]}
+		}
+		p, err := profile.WithBusinessAliases(other...)
+		if err != nil || model.AcceptsVocabulary(p) || !source.AcceptsVocabulary(p) {
+			t.Fatal("unexpected vocabulary compatibility", err)
+		}
+		if _, err := model.BindVocabulary(p); err == nil {
+			t.Fatal("rebound a deployed model")
+		}
+		o := observe(p)
+		if r := model.Classify(&o); r.Status != HTTPBusinessVocabularyMismatch || r.Label != "" || r.Center != 0 {
+			t.Fatalf("wrong service %+v", r)
+		}
+		o = observe(same)
+		if r := model.Classify(&o); r.Label != "orders" {
+			t.Fatalf("workspace reuse %+v", r)
+		}
+	}
+	builtin, err := source.BindVocabulary(nil)
+	if err != nil || builtin.AcceptsVocabulary(profile) || !builtin.AcceptsVocabulary(nil) {
+		t.Fatal("built-in vocabulary", err)
+	}
+	checkBusinessStorage(t, builtin)
+	if r := model.Classify(&HTTPBusinessObservation{}); r.Status != HTTPBusinessIncomplete {
+		t.Fatal("masked missing input", r)
+	}
+	if again, _ := source.MarshalBinary(); !bytes.Equal(again, portable) {
+		t.Fatal("modified portable model")
+	}
+	if n := testing.AllocsPerRun(100, func() { model.Classify(&input) }); n != 0 {
+		t.Fatalf("bound classify allocs=%g", n)
+	}
+}
+
+func TestBusinessIncidentalDocument(t *testing.T) {
+	f := func(body string) HTTPBusinessObservation { return businessExample(t, businessRequest(body)) }
+	ex := []HTTPBusinessExample{
+		{"metrics", "a", f(`{"metric":"visits","value":7}`)},
+		{"metrics", "b", f(`{"measurement":"cpu","reading":42}`)},
+		{"metrics", "c", f(`{"series":"load","value":5}`)},
+	}
+	m, err := FitHTTPBusiness(ex, HTTPBusinessOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o := f(`{"metric":"requests","value":12,"preferences":"{\"unit\":\"km\",\"color\":\"green\"}"}`)
+	if o.Signals() != HTTPBusinessMetric|HTTPBusinessDocument {
+		t.Fatalf("missing document or pair %#x", o.Signals())
+	}
+	original := o
+	if got := m.Classify(&o); got.Label != "metrics" || got.Center == 0 {
+		t.Fatalf("incidental setting obscured measurement %+v", got)
+	}
+	// A weak shape cannot make up for missing roles or an unsupported type.
+	for _, body := range []string{
+		`{"preferences":"{\"color\":\"green\"}"}`,
+		`{"metric":"visits","preferences":"{\"color\":\"green\"}"}`,
+		`{"metric":"visits","value":true,"preferences":"{\"color\":\"green\"}"}`,
+		`[{"metric":"visits"},{"value":12,"preferences":"{\"color\":\"green\"}"}]`,
+	} {
+		b := f(body)
+		if got := m.Classify(&b); got.Center != 0 || got.Label != "" {
+			t.Fatalf("unsupported binding %+v", got)
+		}
+	}
+	if n := testing.AllocsPerRun(50, func() { m.Classify(&o) }); n != 0 {
+		t.Fatalf("document classification allocated %.1f", n)
+	}
+	// The fit and query paths must normalize the same way. Input summaries
+	// are immutable and may also be used with an earlier model.
+	for i := range ex {
+		ex[i].Observation = o
+	}
+	trained, err := FitHTTPBusiness(ex, HTTPBusinessOptions{MinSimilarity: 1})
+	if err != nil || trained.Classify(&o).Label != "metrics" || ex[1].Observation != original || o != original {
+		t.Fatal("document example changed during fitting or classification", err)
+	}
+	checkBusinessStorage(t, trained)
+}
+
+func TestBusinessLegacyProjection(t *testing.T) {
+	o := businessExample(t, businessRequest(`{"sku":"item","qty":2,"document":"{\"lang\":\"es\",\"theme\":1}"}`))
+	if o.Signals() != HTTPBusinessOrder|HTTPBusinessDocument || 1<<(bizDocument-bizRelation) != HTTPBusinessDocument {
+		t.Fatalf("unexpected document roles %#x", o.Signals())
+	}
+	var old, current businessVector
+	o.project(&old, true)
+	o.project(&current, false)
+	const order = bizRelation + 6
+	if old[order] != old[bizDocument] || old[order] == 0 || current[order] != 4*current[bizDocument] {
+		t.Fatal("role and document weights")
+	}
+	legacy := &HTTPBusinessModel{
+		legacy: true, options: HTTPBusinessOptions{MaxCenters: 1, MinGroups: 3, MinSimilarity: 1, MinMargin: .1},
+		centers: []businessCenter{{label: "orders", groups: 3, cohesion: 1, vector: old, values: o.values}},
+	}
+	for _, magic := range []string{legacyBusinessMagic, legacyBoundMagic} {
+		if magic == legacyBoundMagic {
+			var err error
+			legacy, err = legacy.BindVocabulary(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		data, err := legacy.MarshalBinary()
+		if err != nil || !bytes.HasPrefix(data, []byte(magic)) {
+			t.Fatal("legacy model format", err)
+		}
+		m, err := ParseHTTPBusinessModel(data)
+		if err != nil || m.Classify(&o).Label != "orders" {
+			t.Fatal("legacy document weighting lost", err)
+		}
+		again, err := m.MarshalBinary()
+		if err != nil || !bytes.Equal(again, data) {
+			t.Fatal("legacy model rewritten", err)
+		}
+	}
+}
+
 func TestBusinessGroupBalance(t *testing.T) {
 	search := businessExample(t, businessQuery("q=tea&page=2"))
 	find := businessExample(t, businessQuery("search=tools&offset=11"))
@@ -278,6 +491,42 @@ func TestBusinessValueSupport(t *testing.T) {
 	}
 }
 
+func TestBusinessSupportPerPairedKind(t *testing.T) {
+	// Four independent templates suffice for the center but neither
+	// scalar kind has the required three independent templates.
+	text := businessExample(t, businessRequest(`{"metric":"phase","value":"ready"}`))
+	flag := businessExample(t, businessRequest(`{"metric":"active","value":true}`))
+	ex := []HTTPBusinessExample{
+		{"meter", "a", text}, {"meter", "b", text},
+		{"meter", "c", flag}, {"meter", "d", flag},
+		{"meter", "a", text}, {"meter", "c", flag},
+	}
+	fit := func() *HTTPBusinessModel {
+		t.Helper()
+		m, err := FitHTTPBusiness(ex, HTTPBusinessOptions{MaxCenters: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkBusinessStorage(t, m)
+		return m
+	}
+	m := fit()
+	for _, o := range []HTTPBusinessObservation{text, flag} {
+		r := m.Classify(&o)
+		if r.Status != HTTPBusinessAmbiguous || r.Label != "" || r.Support != 4 || r.Mismatch != HTTPBusinessMetric {
+			t.Fatalf("insufficient per-kind support %+v", r)
+		}
+	}
+	ex = append(ex, HTTPBusinessExample{"meter", "e", text})
+	m = fit()
+	if r := m.Classify(&text); r.Label != "meter" || r.Mismatch != 0 {
+		t.Fatalf("supported reading %+v", r)
+	}
+	if r := m.Classify(&flag); r.Label != "" || r.Mismatch != HTTPBusinessMetric {
+		t.Fatalf("unsupported reading %+v", r)
+	}
+}
+
 func TestBusinessTypedCenters(t *testing.T) {
 	field := func(content string) HTTPBusinessObservation {
 		return businessExample(t, businessRequest(content))
@@ -325,34 +574,41 @@ func TestBusinessProduct(t *testing.T) {
 		scaleBusiness(c.vector[:], 1)
 		m.centers = append(m.centers, c)
 	}
-	for _, n := range []int{1, 9, bizSize / 2, bizSize/2 + 1, bizSize} {
-		clear(o.vector[:])
-		for i := 0; i < n; i++ {
-			o.vector[bizSize-1-i] = float32(i%7 + 1)
-		}
-		scaleBusiness(o.vector[:], 1)
-		best, second, at := float32(-1), float32(0), 0
-		for i := range m.centers {
-			if s := businessCosine(DotSlice(o.vector[:], m.centers[i].vector[:])); s > best {
-				best, at = s, i
+	// Check all remainders, including a winning center at the tail.
+	centers := m.centers
+	for count := 1; count <= len(centers); count++ {
+		m.centers = centers[:count]
+		for _, n := range []int{1, 9, bizSize / 2, bizSize/2 + 1, bizSize} {
+			clear(o.vector[:])
+			for i := 0; i < n; i++ {
+				o.vector[bizSize-1-i] = float32(i%7 + 1)
 			}
-		}
-		for i := range m.centers {
-			if m.centers[i].label != m.centers[at].label {
-				second = max(second, businessCosine(DotSlice(o.vector[:], m.centers[i].vector[:])))
+			scaleBusiness(o.vector[:], 1)
+			best, second, at := float32(-1), float32(0), 0
+			for i := range m.centers {
+				if s := businessCosine(DotSlice(o.vector[:], m.centers[i].vector[:])); s > best {
+					best, at = s, i
+				}
 			}
-		}
-		got := m.Classify(&o)
-		if got.Similarity != best || got.Margin != best-second || got.Support != at+2 {
-			t.Fatalf("n=%d got %+v want similarity=%g margin=%g index=%d", n, got, best, best-second, at)
+			for i := range m.centers {
+				if m.centers[i].label != m.centers[at].label {
+					second = max(second, businessCosine(DotSlice(o.vector[:], m.centers[i].vector[:])))
+				}
+			}
+			got := m.Classify(&o)
+			if got.Similarity != best || got.Margin != best-second || got.Support != at+2 {
+				t.Fatalf("centers=%d n=%d got %+v want similarity=%g margin=%g index=%d", count, n, got, best, best-second, at)
+			}
 		}
 	}
 	o = businessExample(t, businessQuery("q=tea&offset=7"))
 	m.centers[0].vector, m.centers[1].vector = o.vector, o.vector
+	m.centers[0].values, m.centers[1].values = o.values, o.values
 	if r := m.Classify(&o); r.Status != HTTPBusinessMatched || r.Center != 1 {
 		t.Fatal(r)
 	}
 	m.centers[4].vector = o.vector
+	m.centers[4].values = o.values
 	if r := m.Classify(&o); r.Status != HTTPBusinessAmbiguous || r.Margin != 0 || r.Label != "" || r.Center != 0 {
 		t.Fatal(r)
 	}

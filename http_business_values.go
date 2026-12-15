@@ -89,13 +89,14 @@ func (x *businessValues) learn(groups []businessValues, assign []uint8, mode, mi
 }
 
 func (x businessValues) mismatch(observed businessValues) HTTPBusinessSignals {
-	known := x[0] | x[1] | x[2]
+	// Observations include only paired keys. No learned kind for a key
+	// means that none reached MinGroups, even in a well-supported center.
 	var extra uint16
 	for i, v := range observed {
 		extra |= v &^ x[i]
 	}
 	var pairs HTTPBusinessSignals
-	for mask := extra & known; mask != 0; mask &= mask - 1 {
+	for mask := extra; mask != 0; mask &= mask - 1 {
 		pairs |= 1 << (bits.TrailingZeros16(mask) / 2)
 	}
 	return pairs

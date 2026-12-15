@@ -16,6 +16,7 @@ type HTTPProfile struct {
 	routes             map[string]*httpRouteProfile
 	published          map[HTTPPublishedRead]struct{}
 	businessAliases    map[businessAliasKey]string
+	businessVocabulary [32]byte
 	fields, minSamples int
 	closed             bool
 	separatePolicy     bool

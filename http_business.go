@@ -3,9 +3,11 @@
 package secvec
 
 import (
+	"crypto/sha256"
 	"errors"
 	"math"
 	"math/bits"
+	"slices"
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -29,6 +31,7 @@ func (p *HTTPProfile) WithBusinessAliases(aliases ...HTTPBusinessAlias) (*HTTPPr
 		profile = *p
 	}
 	profile.businessAliases = nil
+	profile.businessVocabulary = [32]byte{}
 	if len(aliases) == 0 {
 		return &profile, nil
 	}
@@ -47,7 +50,33 @@ func (p *HTTPProfile) WithBusinessAliases(aliases ...HTTPBusinessAlias) (*HTTPPr
 		}
 		profile.businessAliases[key] = strings.Clone(a.As)
 	}
+	// Compute once, off the request path. Sort a copy to make the
+	// fingerprint independent of configuration order. Validated names
+	// and locations are at most 128 bytes, so a byte delimits each part.
+	ordered := slices.Clone(aliases)
+	slices.SortFunc(ordered, func(a, b HTTPBusinessAlias) int {
+		if a.Location != b.Location {
+			return strings.Compare(string(a.Location), string(b.Location))
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
+	buf := []byte("secvec-business-aliases-v1")
+	for _, a := range ordered {
+		for _, field := range [...]string{string(a.Location), a.Name, a.As} {
+			buf = append(buf, byte(len(field)))
+			buf = append(buf, field...)
+		}
+	}
+	profile.businessVocabulary = sha256.Sum256(buf)
 	return &profile, nil
+}
+
+// An absent profile and a profile with no aliases are equivalent.
+func (p *HTTPProfile) vocabulary() [32]byte {
+	if p == nil {
+		return [32]byte{}
+	}
+	return p.businessVocabulary
 }
 
 func (p *HTTPProfile) businessName(f httpParamRef) string {
@@ -103,15 +132,16 @@ const (
 // It contains no strings, raw values, token IDs or model predictions.
 // Its zero value is incomplete.
 type HTTPBusinessObservation struct {
-	signals  HTTPBusinessSignals
-	values   businessValues
-	fields   int
-	gaps     HTTPBusinessGap
-	complete bool
-	conflict bool
-	hasData  bool
-	dangling [8]uint16
-	vector   businessVector
+	signals    HTTPBusinessSignals
+	values     businessValues
+	fields     int
+	gaps       HTTPBusinessGap
+	complete   bool
+	conflict   bool
+	hasData    bool
+	dangling   [8]uint16
+	vocabulary [32]byte
+	vector     businessVector
 }
 
 // Signals returns the observed relations, including those outside Top-K.
@@ -172,6 +202,7 @@ const (
 	bizShape     = 26
 	bizContext   = 34
 	bizRelation  = 40
+	bizDocument  = bizRelation + 15 // HTTPBusinessDocument
 	bizKey       = bizRelation + 17
 	bizMorph     = bizKey + 16
 	bizUnpaired  = bizMorph + 8
@@ -210,6 +241,7 @@ func (w *HTTPRegionWorkspace) beginBusiness(profile *HTTPProfile) *httpBusinessC
 	*w.business = httpBusinessCapture{active: true}
 	if profile != nil {
 		w.business.variables.aliases = profile.businessAliases
+		w.business.vocabulary = profile.businessVocabulary
 	}
 	return w.business
 }
@@ -439,15 +471,39 @@ func (b *httpBusinessCapture) finish(w *HTTPRegionWorkspace, err error, input HT
 	}
 	scaleBusiness(v[:bizRole], .5)
 	scaleBusiness(v[bizRole:bizRelation], 1)
-	scaleBusiness(v[bizRelation:bizKey], 2)
 	scaleBusiness(v[bizKey:bizMorph], 1)
 	scaleBusiness(v[bizMorph:bizUnpaired], .5)
 	scaleBusiness(v[bizUnpaired:bizTyped], .25)
 	b.values.project(v)
 	scaleBusiness(v[bizTyped:bizJoined], 1)
 	scaleBusiness(v[bizJoined:], 2)
-	scaleBusiness(v[:], 1)
+	// Only document observations need model-specific normalization.
+	// Keep their raw relation bits so old models use the original
+	// floating point operations without a second extraction.
+	if b.signals&HTTPBusinessDocument == 0 {
+		scaleBusiness(v[bizRelation:bizKey], 2)
+		scaleBusiness(v[:], 1)
+	}
 	return b.HTTPBusinessObservation
+}
+
+// A document describes a field's shape. An unrelated structured setting
+// should neither dilute the paired roles nor count as another binding.
+// Normalize it independently with the same weight as value morphology.
+func (o *HTTPBusinessObservation) project(dst *businessVector, legacy bool) *businessVector {
+	if o.signals&HTTPBusinessDocument == 0 {
+		return &o.vector
+	}
+	*dst = o.vector
+	if !legacy {
+		dst[bizDocument] = 0
+	}
+	scaleBusiness(dst[bizRelation:bizKey], 2)
+	if !legacy {
+		dst[bizDocument] = .5
+	}
+	scaleBusiness(dst[:], 1)
+	return dst
 }
 
 // Upper triangle, excluding the diagonal. Each adjacent pair of key

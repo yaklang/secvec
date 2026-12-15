@@ -745,8 +745,9 @@ both keys alone is a weaker signal.
    names. For example, map `copies` to `quantity` at `LocBody`. Names and
    locations match exactly. Built-in roles include `sku` and `quantity`,
    `q` and `page`, `role` and `content`, and `metric` and `value`. The
-   immutable vocabulary belongs to the service profile. Keep it with the
-   deployment configuration when distributing a model.
+   immutable vocabulary belongs to the service profile. Select it from
+   trusted service configuration. An identical request can have different
+   meanings in different applications.
 3. `FitHTTPBusiness` deduplicates identical vectors within each group, gives
    each group one vote, and fits up to three spherical centers per label
    by default. A center learns value kinds for paired roles. For example,
@@ -754,8 +755,12 @@ both keys alone is a weaker signal.
    each occurs in enough independent groups. An unrelated `value` in
    another object contributes no support. The 134-dimensional projection
    distinguishes time, reading and quantity roles, including text, numbers
-   and JSON booleans. `MarshalBinary` exports the centers, labels, aggregate
-   support and options. Verify the source of the artifact before calling
+   and JSON booleans. The shape of a document has a separate weight from
+   the bound roles. For example, attaching a structured preferences field
+   to a metric leaves the metric and reading relationship intact. A lone
+   document does not supply a missing value or link different objects.
+   `MarshalBinary` exports the centers, labels, aggregate support and
+   options. Verify the source of the artifact before calling
    `ParseHTTPBusinessModel`. The embedded SHA-256 checks for corruption.
    A frozen model can be shared by concurrent workers.
 4. Use `model.Classify(&summary)`. A match requires sufficient group support,
@@ -764,10 +769,27 @@ both keys alone is a weaker signal.
    Every abstention has an empty label. Inspect `Status` to distinguish
    unknown input, incomplete capture, sparse support, distance and ambiguity.
    `Mismatch` identifies paired roles whose observed value kind lacks
-   support in the nearest center. It contains no raw values.
+   support in the nearest center. A center may have many groups with no
+   single value kind supported by enough of them. In that case the model
+   withholds the label. The result contains no raw values.
    Only 32 distinct objects containing recognized keys are tracked. Overflow
    prevents classification without shortening the security scan. A request
    with just a path and headers provides insufficient business data.
+
+For deployment, `bound, err := model.BindVocabulary(profile)` pins a copy
+to a specific alias mapping. Nil pins the built-in vocabulary. The original
+model stays portable. Marshal the bound copy to persist the fingerprint.
+It includes the locations, names and targets, independent of entry order.
+The model does not store the alias strings. At startup check
+`bound.AcceptsVocabulary(profile)`. A complete observation made under a
+different vocabulary yields `HTTPBusinessVocabularyMismatch` and no label.
+This check cannot detect a wrong service choice if both the model and
+vocabulary belong to that other service. Authenticate both artifacts.
+
+The first preview stored document shape and bound roles in one block.
+Loading or re-encoding those business models preserves their original
+weighting. To adopt separate weights, refit the centers using approved
+examples and validate the new artifact before switching traffic.
 
 Check `summary.Gaps()` when `summary.Complete()` is false. Both direct and
 shadow detection with a confirmed complete capture reject unreliable
@@ -776,9 +798,24 @@ still have complete coverage. Keep the security result and exclude the
 observation from fitting. The scope and variable limits apply only to
 this classifier. An unverified or missing capture cannot yield a label.
 
-For a paired offline load test, add `-business-model path/to/model` to
-`secvec-scale-bench -mode shadow` with identical frames, worker count and
-capture options. The benchmark uses the built-in vocabulary. It records
+To measure relation coverage before fitting a model, use
+`secvec-scale-bench -mode shadow -business-observe` on complete frames.
+`business_relations` gives record, alert, review and matched counts.
+Each complete observation contributes to one of `any`, `none` or `conflict`.
+The individual relations within `any` can overlap. An event and a metric
+can both be present in one request. These counts measure field relationships.
+Verifying the business categories requires labels. `business_relation_sha256` covers the
+ordered signal masks, gaps and conflicts, independently of the model.
+
+For a paired offline load test, use `-business-model path/to/model`
+with identical frames, worker count and capture options.
+Both modes accept `-business-aliases path/to/aliases.json` with an array
+of `HTTPBusinessAlias` objects, for example
+`[{"location":"body","name":"copies","as":"quantity"}]`. Supply each
+key once in lowercase or with its initial capitalized. Files must be
+UTF-8 without replacement characters. The benchmark checks bound
+vocabularies before replay. It records the alias file hash
+alongside the model hashes. File hashes include formatting. The report keeps
 `business_statuses` and `business_reference_sha256` separately from the
 security `reference_sha256`. Compare the latter with a run that omits
 the business model. The serial reference and each worker must agree on

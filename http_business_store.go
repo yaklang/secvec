@@ -13,10 +13,13 @@ import (
 // This format is independent of the payload, HTTP security and profile
 // formats. Bump the version when changing the projection or semantics.
 const (
-	businessMagic        = "SVBC\x03"
+	legacyBusinessMagic  = "SVBC\x03"
+	legacyBoundMagic     = "SVBC\x04"
+	businessMagic        = "SVBC\x05"
+	boundBusinessMagic   = "SVBC\x06" // 32-byte vocabulary fingerprint before the centers
 	businessHeader       = len(businessMagic) + 7*4
 	businessRecord       = 1 + 2*4 + 2*len(businessValues{}) + 4*bizSize
-	maxBusinessModelSize = businessHeader + (businessRecord+maxBusinessLabelBytes)*maxBusinessCenters*maxBusinessLabels + sha256.Size
+	maxBusinessModelSize = businessHeader + (businessRecord+maxBusinessLabelBytes)*maxBusinessCenters*maxBusinessLabels + 2*sha256.Size
 )
 
 var errBusinessData = errors.New("secvec: invalid business model")
@@ -29,7 +32,14 @@ func (m *HTTPBusinessModel) MarshalBinary() ([]byte, error) {
 		return nil, errBusinessData
 	}
 	out := make([]byte, 0, businessHeader+businessRecord*len(m.centers)+sha256.Size)
-	out = append(out, businessMagic...)
+	magic, bound := businessMagic, boundBusinessMagic
+	if m.legacy {
+		magic, bound = legacyBusinessMagic, legacyBoundMagic
+	}
+	if m.vocabulary != nil {
+		magic = bound
+	}
+	out = append(out, magic...)
 	word := func(v uint32) { out = binary.LittleEndian.AppendUint32(out, v) }
 	word(uint32(bizSize))
 	word(uint32(m.options.MaxCenters))
@@ -38,6 +48,9 @@ func (m *HTTPBusinessModel) MarshalBinary() ([]byte, error) {
 	word(math.Float32bits(m.options.MinMargin))
 	word(m.joined)
 	word(uint32(len(m.centers)))
+	if m.vocabulary != nil {
+		out = append(out, m.vocabulary[:]...)
+	}
 	for i := range m.centers {
 		c := &m.centers[i]
 		out = append(out, byte(len(c.label)))
@@ -58,7 +71,12 @@ func (m *HTTPBusinessModel) MarshalBinary() ([]byte, error) {
 // ParseHTTPBusinessModel restores a detached, shareable model. Verify
 // provenance separately. The embedded checksum only detects corruption.
 func ParseHTTPBusinessModel(data []byte) (*HTTPBusinessModel, error) {
-	if len(data) < businessHeader+sha256.Size || len(data) > maxBusinessModelSize || string(data[:len(businessMagic)]) != businessMagic {
+	if len(data) < businessHeader+sha256.Size || len(data) > maxBusinessModelSize {
+		return nil, errBusinessData
+	}
+	magic := string(data[:len(businessMagic)])
+	legacy := magic == legacyBusinessMagic || magic == legacyBoundMagic
+	if !legacy && magic != businessMagic && magic != boundBusinessMagic {
 		return nil, errBusinessData
 	}
 	last := len(data) - sha256.Size
@@ -75,13 +93,21 @@ func ParseHTTPBusinessModel(data []byte) (*HTTPBusinessModel, error) {
 	if word() != uint32(bizSize) {
 		return nil, errBusinessData
 	}
-	m := &HTTPBusinessModel{}
+	m := &HTTPBusinessModel{legacy: legacy}
 	m.options = HTTPBusinessOptions{
 		MaxCenters: int(word()), MinGroups: int(word()),
 		MinSimilarity: math.Float32frombits(word()), MinMargin: math.Float32frombits(word()),
 	}
 	m.joined = word()
 	n := int(word())
+	if magic == boundBusinessMagic || magic == legacyBoundMagic {
+		if len(b) < sha256.Size {
+			return nil, errBusinessData
+		}
+		v := [sha256.Size]byte(b)
+		m.vocabulary = &v
+		b = b[sha256.Size:]
+	}
 	if !m.options.valid() || n <= 0 || n > m.options.MaxCenters*maxBusinessLabels || len(b) < n*(businessRecord+1) {
 		return nil, errBusinessData
 	}

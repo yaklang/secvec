@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
@@ -28,17 +29,18 @@ func request(body string) []byte {
 }
 
 func main() {
-	dir := flag.String("demo-dir", "", "create a new directory with the example model and four synthetic replay frames")
+	dir := flag.String("demo-dir", "", "create a directory with portable and bound models, aliases and five synthetic frames")
 	flag.Parse()
 	d, err := sv.DefaultHTTPDetector()
 	must(err)
 	cfg, err := sv.DefaultHTTPScreenConfig()
 	must(err)
 	var base *sv.HTTPProfile
-	profile, err := base.WithBusinessAliases(
-		sv.HTTPBusinessAlias{Location: sv.LocBody, Name: "articleRef", As: "sku"},
-		sv.HTTPBusinessAlias{Location: sv.LocBody, Name: "copies", As: "quantity"},
-	)
+	aliases := []sv.HTTPBusinessAlias{
+		{Location: sv.LocBody, Name: "articleRef", As: "sku"},
+		{Location: sv.LocBody, Name: "copies", As: "quantity"},
+	}
+	profile, err := base.WithBusinessAliases(aliases...)
 	must(err)
 	plan, err := sv.NewHTTPPlan(sv.HTTPWorkerConfig{
 		Version: 1, Detector: d, Multi: cfg, Profile: profile, Representation: sv.HTTPWire1,
@@ -67,14 +69,22 @@ func main() {
 	}
 	fit, err := sv.FitHTTPBusiness(examples, sv.HTTPBusinessOptions{})
 	must(err)
-	frozen, err := fit.MarshalBinary()
+	// Select the service profile from trusted configuration. Binding
+	// detects a missing or swapped alias file when deploying this copy.
+	bound, err := fit.BindVocabulary(profile)
+	must(err)
+	frozen, err := bound.MarshalBinary()
 	must(err)
 	// Verify provenance before loading an artifact from another process.
 	model, err := sv.ParseHTTPBusinessModel(frozen)
 	must(err)
 	fmt.Println("centers", model.CenterCount())
 	if *dir != "" {
-		writeDemo(*dir, frozen)
+		portable, err := fit.MarshalBinary()
+		must(err)
+		names, err := json.Marshal(aliases)
+		must(err)
+		writeDemo(*dir, portable, frozen, names)
 		for i := 1; i <= model.CenterCount(); i++ {
 			center, _ := model.Center(i)
 			fmt.Printf("center=%d label=%q support=%d cohesion=%.3f\n", i, center.Label, center.Support, center.Cohesion)
@@ -94,16 +104,16 @@ func main() {
 	}
 }
 
-// The replay tool uses the built-in vocabulary. Keep service-specific
-// aliases out of these frames. The fourth request has conflicting media
-// declarations so it can demonstrate missing classification context.
-func writeDemo(dir string, frozen []byte) {
+// The fourth request has conflicting media declarations. Only the
+// fifth needs the service-specific vocabulary.
+func writeDemo(dir string, portable, bound, names []byte) {
 	var frames []byte
 	for i, wire := range [][]byte{
 		request(`{"term":"history","page_size":5}`),
 		request(`{"sku":"journal","quantity":2}`),
 		request(`[{"sku":"journal"},{"quantity":2}]`),
 		bytes.Replace(request(`{"q":"books","page":2}`), []byte("application/json"), []byte("application/x-www-form-urlencoded"), 1),
+		request(`{"articleRef":"journal","copies":2}`),
 	} {
 		frames = binary.BigEndian.AppendUint32(frames, uint32(i+1))
 		frames = append(frames, 0) // unused by the timing tool
@@ -111,6 +121,8 @@ func writeDemo(dir string, frozen []byte) {
 		frames = append(frames, wire...)
 	}
 	must(os.Mkdir(dir, 0700))
-	must(os.WriteFile(filepath.Join(dir, "model.bin"), frozen, 0600))
+	must(os.WriteFile(filepath.Join(dir, "model.bin"), portable, 0600))
+	must(os.WriteFile(filepath.Join(dir, "bound.bin"), bound, 0600))
+	must(os.WriteFile(filepath.Join(dir, "aliases.json"), names, 0600))
 	must(os.WriteFile(filepath.Join(dir, "frames.bin"), frames, 0600))
 }

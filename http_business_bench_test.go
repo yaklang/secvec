@@ -12,7 +12,7 @@ var benchmarkBusinessMatch HTTPBusinessMatch
 
 func BenchmarkHTTPBusinessClassify(b *testing.B) {
 	o := businessExample(b, businessRequest(`{"metric":"visits","value":23,"event":"batch","timestamp":345}`))
-	for _, n := range []int{1, 4, 12, 64, 256} {
+	for _, n := range []int{1, 4, 10, 12, 64, 127, 256} {
 		b.Run(strconv.Itoa(n), func(b *testing.B) {
 			m := &HTTPBusinessModel{centers: make([]businessCenter, n)}
 			for j := range m.centers {

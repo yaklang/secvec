@@ -50,9 +50,33 @@ func validBusinessLabel(label string) bool {
 // HTTPBusinessModel holds read-only, source-balanced spherical centers
 // for at most 256 labels. It is safe to share between workers.
 type HTTPBusinessModel struct {
-	options HTTPBusinessOptions
-	centers []businessCenter
-	joined  uint32
+	options    HTTPBusinessOptions
+	centers    []businessCenter
+	joined     uint32
+	legacy     bool      // document shape shared the relation block in the first preview
+	vocabulary *[32]byte // nil for a portable model
+}
+
+// BindVocabulary returns a read-only deployment copy that classifies
+// observations only under this exact set of business aliases. Nil binds
+// the built-in vocabulary. The copy shares immutable centers and retains
+// only a fingerprint, not the profile or field names. A binding cannot
+// be replaced. Bind the original portable model for each trusted service.
+// This checks configuration consistency, not service identity.
+func (m *HTTPBusinessModel) BindVocabulary(profile *HTTPProfile) (*HTTPBusinessModel, error) {
+	if !m.AcceptsVocabulary(profile) {
+		return nil, errors.New("secvec: empty business model or incompatible vocabulary")
+	}
+	v := profile.vocabulary()
+	out := *m
+	out.vocabulary = &v
+	return &out, nil
+}
+
+// AcceptsVocabulary checks a deployment before replay or serving.
+// Unbound models accept all vocabularies.
+func (m *HTTPBusinessModel) AcceptsVocabulary(profile *HTTPProfile) bool {
+	return m.CenterCount() > 0 && (m.vocabulary == nil || *m.vocabulary == profile.vocabulary())
 }
 
 type businessCenter struct {
@@ -100,6 +124,7 @@ const (
 	HTTPBusinessSparse
 	HTTPBusinessDistant
 	HTTPBusinessAmbiguous
+	HTTPBusinessVocabularyMismatch
 )
 
 func (s HTTPBusinessStatus) String() string {
@@ -114,6 +139,8 @@ func (s HTTPBusinessStatus) String() string {
 		return "distant"
 	case HTTPBusinessAmbiguous:
 		return "ambiguous"
+	case HTTPBusinessVocabularyMismatch:
+		return "vocabulary_mismatch"
 	default:
 		return "unknown"
 	}
@@ -145,34 +172,57 @@ func (m *HTTPBusinessModel) Classify(o *HTTPBusinessObservation) HTTPBusinessMat
 	if o == nil || !o.complete {
 		return HTTPBusinessMatch{Status: HTTPBusinessIncomplete}
 	}
+	if m != nil && m.vocabulary != nil && *m.vocabulary != o.vocabulary {
+		return HTTPBusinessMatch{Status: HTTPBusinessVocabularyMismatch}
+	}
 	if o.conflict {
 		return HTTPBusinessMatch{Status: HTTPBusinessAmbiguous}
 	}
 	if !o.hasData || m.CenterCount() == 0 {
 		return HTTPBusinessMatch{}
 	}
+	var scratch businessVector
+	input := o.project(&scratch, m.legacy)
 	// Most requests occupy only a small fraction of the projection.
 	// Amortize indexing over several centers. Visit nonzero dimensions
 	// in exactly the same order as the dense inner product.
 	var active [bizSize]uint8
 	n := 0
 	if len(m.centers) >= 4 {
-		for i, x := range o.vector[:] {
+		for i, x := range input[:] {
+			active[n] = uint8(i)
 			if x != 0 {
-				active[n] = uint8(i)
 				n++
 			}
 		}
 	}
+	// Share each input load across four independent dot products.
+	// Preserve both coordinate order and center order for exact ties.
+	var scores [4]float32
+	end := len(m.centers) &^ 3
 	best, second, at := float32(-1), float32(0), 0
 	for i := range m.centers {
 		c := &m.centers[i]
 		var s float32
 		if n == 0 || n > bizSize/2 {
-			s = DotSlice(o.vector[:], c.vector[:])
+			s = DotSlice(input[:], c.vector[:])
+		} else if i < end {
+			if i%4 == 0 {
+				block := m.centers[i : i+4]
+				var s0, s1, s2, s3 float32
+				for _, j := range active[:n] {
+					x := input[j]
+					s0 += x * block[0].vector[j]
+					s1 += x * block[1].vector[j]
+					s2 += x * block[2].vector[j]
+					s3 += x * block[3].vector[j]
+				}
+				scores = [4]float32{s0, s1, s2, s3}
+			}
+			s = scores[i%4]
 		} else {
 			for _, j := range active[:n] {
-				s += o.vector[j] * c.vector[j]
+				s += input[j] * c.vector[j]
 			}
 		}
 		s = businessCosine(s)
@@ -241,12 +291,17 @@ func FitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*
 		return nil, errors.New("secvec: invalid business options or empty sample set")
 	}
 	order := make([]int, len(examples))
+	vectors := make([]*businessVector, len(examples))
 	for i := range examples {
 		e := &examples[i]
 		if !e.Observation.complete || !e.Observation.hasData || e.Observation.conflict || !validBusinessLabel(e.Label) || strings.TrimSpace(e.Group) == "" {
 			return nil, errors.New("secvec: incomplete or conflicting business data, invalid label or missing group")
 		}
 		order[i] = i
+		vectors[i] = &e.Observation.vector
+		if e.Observation.signals&HTTPBusinessDocument != 0 {
+			vectors[i] = e.Observation.project(new(businessVector), false)
+		}
 	}
 	slices.SortFunc(order, func(i, j int) int {
 		a, b := &examples[i], &examples[j]
@@ -256,7 +311,7 @@ func FitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*
 		if a.Group != b.Group {
 			return strings.Compare(a.Group, b.Group)
 		}
-		return slices.Compare(a.Observation.vector[:], b.Observation.vector[:])
+		return slices.Compare(vectors[i][:], vectors[j][:])
 	})
 	m := &HTTPBusinessModel{options: opt}
 	var groups []businessVector
@@ -278,7 +333,7 @@ func FitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*
 				if e.Label != label || e.Group != group {
 					break
 				}
-				v := &e.Observation.vector
+				v := vectors[order[0]]
 				values.add(e.Observation.values)
 				if prev == nil || *prev != *v {
 					sum.add(v)

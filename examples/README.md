@@ -16,7 +16,7 @@
 
 示例 12 需要包含 `InspectBusiness` 的开发版本。业务分类只供观察和分组统计，不参与告警、放行或复核决策。接入时使用经授权的离线业务标签，在独立来源上核对各类准确率和未知比例。请勿把同一模板换值后的副本当成多个独立来源。
 
-要用四条合成请求检查从拟合、保存到旁路统计的流程，可以在仓库根目录运行以下命令。`-demo-dir` 只创建新目录，遇到已有目录会退出。
+要用五条合成请求检查从拟合、保存到旁路统计的流程，可以在仓库根目录运行以下命令。`-demo-dir` 只创建新目录，遇到已有目录会退出。
 
 ```sh
 work=$(mktemp -d)
@@ -26,9 +26,17 @@ go build -tags minirehs_regions -o "$work/scale" ./cmd/secvec-scale-bench
     < "$work/demo/frames.bin" > "$work/plain.json"
 "$work/scale" -mode shadow -wire -capture-complete -workers 2 -runs 1 \
     -business-model "$work/demo/model.bin" < "$work/demo/frames.bin" > "$work/business.json"
+"$work/scale" -mode shadow -wire -capture-complete -workers 2 -runs 1 \
+    -business-observe -business-aliases "$work/demo/aliases.json" \
+    < "$work/demo/frames.bin" > "$work/relations.json"
+"$work/scale" -mode shadow -wire -capture-complete -workers 2 -runs 1 \
+    -business-model "$work/demo/bound.bin" -business-aliases "$work/demo/aliases.json" \
+    < "$work/demo/frames.bin" > "$work/bound.json"
 ```
 
-两个文件的 `reference_sha256` 应一致。`business_statuses` 中有两条 `matched`、一条 `distant` 和一条 `incomplete`。第三条请求把订单字段放在不同数组元素里，第四条请求的正文与声明的类型冲突，在 `business_gaps.container_conflict` 中计数。示例仅检查接入流程，吞吐和精度请用独立的大样本评估。
+四份结果的 `reference_sha256` 应一致。默认词表下有两条 `matched`。第五条请求使用业务别名，绑定词表后增加到三条。第三条把订单字段放在不同数组元素里，保留 `distant`。第四条正文与声明的类型冲突，在 `business_gaps.container_conflict` 中计数。
+
+没有业务标签时先看 `relations.json` 的 `business_relations`。同一请求可以有多种关系。`relations.json` 和 `bound.json` 使用相同词表，`business_relation_sha256` 应一致。绑定模型遇到缺失或不匹配的词表会在回放前报错。请按可信服务配置选择模型和词表。示例仅检查接入流程，吞吐和精度请用独立的大样本评估。
 
 `minirehs_regions` 启用结构化 HTTP 请求检测。它与是否开启 CGO 相互独立。`secvec_training` 只在使用额外的离线特征导出和训练接口时需要。旁路示例无需外部排序模型。
 

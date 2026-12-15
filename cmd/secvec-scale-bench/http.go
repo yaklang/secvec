@@ -24,6 +24,7 @@ type httpLane struct {
 type shadowLane struct {
 	plan     *sv.HTTPPlan
 	business *sv.HTTPBusinessModel
+	observe  bool
 	input    sv.HTTPInputState
 	worker   sv.HTTPWorker
 }
@@ -57,6 +58,15 @@ func configureHTTP(s settings, hashes map[string]string, rank *sv.PayloadSemanti
 		cfg.Representation = sv.HTTPWire1
 		cfg.Framing.WireMessage = true
 	}
+	var business *sv.HTTPBusinessModel
+	var summary func([]input) (businessReport, error)
+	if s.Observe || s.business != "" {
+		cfg.Profile, business, err = configureBusiness(s, hashes)
+		if err != nil {
+			return setup{}, err
+		}
+		summary = summarizeBusiness
+	}
 	plan, err := sv.NewHTTPPlan(cfg)
 	if err != nil {
 		return setup{}, err
@@ -68,32 +78,9 @@ func configureHTTP(s settings, hashes map[string]string, rank *sv.PayloadSemanti
 	if rank != nil {
 		return configureJoint(s, cfg, input, hashes, rank)
 	}
-	var business *sv.HTTPBusinessModel
-	var gaps map[uint16]string
-	if s.business != "" {
-		data, digest, err := modelFile(s.business)
-		if err != nil {
-			return setup{}, err
-		}
-		business, err = sv.ParseHTTPBusinessModel(data)
-		if err != nil {
-			return setup{}, err
-		}
-		hashes["business"] = digest
-		gaps = map[uint16]string{
-			uint16(sv.HTTPBusinessUnverified):        "unverified",
-			uint16(sv.HTTPBusinessScanGap):           "scan",
-			uint16(sv.HTTPBusinessProtocolGap):       "protocol",
-			uint16(sv.HTTPBusinessDecodeGap):         "decode",
-			uint16(sv.HTTPBusinessFieldGap):          "field",
-			uint16(sv.HTTPBusinessContainerConflict): "container_conflict",
-			uint16(sv.HTTPBusinessScopeLimit):        "scope_limit",
-			uint16(sv.HTTPBusinessVariableLimit):     "variable_limit",
-		}
-	}
-	return setup{hashes: hashes, gaps: gaps, makeLane: func() (lane, error) {
+	return setup{hashes: hashes, business: summary, makeLane: func() (lane, error) {
 		if s.Mode == "shadow" {
-			return &shadowLane{plan: plan, input: input, business: business}, nil
+			return &shadowLane{plan: plan, input: input, business: business, observe: summary != nil}, nil
 		}
 		w := &httpLane{cfg: cfg, input: input}
 		w.work.SetFramingOptions(cfg.Framing)
@@ -110,7 +97,7 @@ func (w *shadowLane) close() error { return w.worker.Close() }
 func (w *shadowLane) detect(b []byte) (observation, error) {
 	if len(b) == 0 {
 		o := missingHTTP()
-		if w.business != nil {
+		if w.observe {
 			o.businessStatus = sv.HTTPBusinessIncomplete.String()
 			o.businessGaps = uint16(sv.HTTPBusinessUnverified)
 		}
@@ -120,12 +107,14 @@ func (w *shadowLane) detect(b []byte) (observation, error) {
 	var err error
 	var match sv.HTTPBusinessMatch
 	var gaps sv.HTTPBusinessGap
+	var signals sv.HTTPBusinessSignals
+	var conflict bool
 	opts := sv.HTTPShadowOptions{Input: w.input}
-	if w.business != nil {
+	if w.observe {
 		var summary sv.HTTPBusinessObservation
 		r, summary, err = w.worker.InspectBusiness(context.Background(), w.plan, b, opts)
 		match = w.business.Classify(&summary)
-		gaps = summary.Gaps()
+		gaps, signals, conflict = summary.Gaps(), summary.Signals(), summary.Conflict()
 	} else {
 		r, err = w.worker.Inspect(context.Background(), w.plan, b, opts)
 	}
@@ -135,9 +124,12 @@ func (w *shadowLane) detect(b []byte) (observation, error) {
 		Payload:  r.Stats.PayloadBytes, Fields: r.Stats.InputFields, Selected: r.Kept, Issues: uint32(a.Issues),
 		Policy: uint16(r.PolicyViolation), WouldBlock: a.WouldBlock(), AdviceReview: a.Action == sv.HTTPReview,
 		Source: string(a.Source), Family: a.Family, Index: a.Index, Flags: uint64(a.Status) | uint64(a.Reasons)<<16}
-	if w.business != nil {
+	if w.observe {
 		out.businessStatus, out.businessCenter = match.Status.String(), uint16(match.Center)
-		out.businessGaps = uint16(gaps)
+		out.businessGaps, out.businessSignals, out.businessConflict = uint16(gaps), uint32(signals), conflict
+		if w.business == nil && match.Status == sv.HTTPBusinessUnknown {
+			out.businessStatus = "observed"
+		}
 	}
 	return out, err
 }
