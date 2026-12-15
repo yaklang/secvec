@@ -6,6 +6,18 @@ import "github.com/yaklang/minirehs/ragel"
 // whose placement is consistent with its benign interpretation. Consult
 // neither the content model nor the raw buffer for unrelated families.
 func (r *PayloadDetection) checkContent(s *payloadStream) error {
+	variable := r.Family == ClassNoSQLiLDAPi && s.templateVariable()
+	if variable || (r.Family == ClassCMDi || r.Family == ClassReconScanner) && s.inlineReference(r.Family) {
+		c := projectContent(s.engine, s.ws.sc, summaryDecodeBytes)
+		scores, err := c.Scores()
+		if err != nil {
+			return err
+		}
+		if variable && scores[ContentTemplate] >= .8 || !variable && max(scores[ContentNatural], scores[ContentMarkdown]) >= .9 {
+			r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+			return nil
+		}
+	}
 	const typeHints = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserJavaJSON-24)
 	if r.Family == ClassDeserialization && s.pre.active == typeHints &&
 		!s.sum.hardExploit && !s.sum.inCodeFence && len(s.raw) == len(s.bytes) &&

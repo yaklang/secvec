@@ -33,12 +33,23 @@ func TestPayloadLiteralGuards(t *testing.T) {
 			check(raw, ClassPathTraversal, true)
 		}
 		for _, raw := range []string{
+			"{* ../../lib/items.py ln[1:6] hl[2, 4:5] *}",
+			"<!-- ../ui/file.ts lines[3, 5] highlight[5] -->",
+			"/* ../types.go ln[2:4] */",
+		} {
+			check(raw, ClassPathTraversal, true)
+		}
+		for _, label := range []string{"ln[1:]", "hl[1, ]", "hl[1,  2]", "ln[1] ln[1]", "hl[1] hl[2]", "ln[2] hl[3] hl[4]", "ln[1:3] hl[2] extra", "hl[4] ln[2:4]", "ln[4] hl[3:1:2]"} {
+			check("/* ../src/file.go "+label+" */", ClassPathTraversal, false)
+		}
+		for _, raw := range []string{
 			ref + "x", ref + ref, ref[:len(ref)-1], ref + " %20", ref + "\\", ref + "\x00",
 			strings.Replace(ref, "1:3", "1:3:7", 1), strings.Replace(ref, "3,5", "3,", 1),
 			strings.Replace(ref, "1:3,5", "", 1), strings.Replace(ref, "lines", "invoke", 1),
 			strings.Replace(ref, "app.go", "../next.go", 1), strings.Replace(ref, "app.go", "app", 1),
 			strings.Replace(ref, "app.go", "app%2ego", 1), strings.Replace(ref, "src/", strings.Repeat("a/", 260), 1),
 			"../src/app.go", "/* ../src/app.go */", "{* ../src/app.go hl[5] */", "/* ../../../app.go lines[bad] */",
+			"/* ../src/app.go lines[1] *hl[2] /",
 		} {
 			check(raw, ClassPathTraversal, false)
 		}

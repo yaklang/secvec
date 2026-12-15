@@ -279,6 +279,8 @@ func (s *payloadStream) next() bool {
 		opts.ExtendedLayout = true
 		opts.CollectRawLayout = len(b) <= ragel.MaxLayoutBytes
 		opts.CollectDecodedLayout = true
+	} else if opts.CollectRawLayout && b[0] == '{' && b[1] == '{' {
+		opts.ExtendedLayout = true
 	}
 	opts.CollectChainPositions = len(b) == len(s.raw) || s.contentMinBytes > 0
 	next, err := e.prog.ScanStream(b, s.ctx, opts, ws.sc)
