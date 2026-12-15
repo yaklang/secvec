@@ -213,14 +213,8 @@ type httpPeakPlan struct {
 
 type httpPoolPlan struct {
 	peaks *httpPeakPlan
-	steps []httpPoolMask
+	steps []httpFeatureStep
 	dense bool
-}
-
-type httpPoolMask struct {
-	before int
-	dims   []uint8
-	window bool
 }
 
 func planHTTPPool(low, high *httpTreeCut) (plan httpPoolPlan) {
@@ -258,7 +252,7 @@ func planHTTPPeaks(mask featureplan.FeatureMask) *httpPeakPlan {
 	return &p
 }
 
-func poolSteps(p featureplan.Plan, stop int) (steps []httpPoolMask) {
+func poolSteps(p featureplan.Plan, stop int) (steps []httpFeatureStep) {
 	// Coalesce the prefix for which the bounds preclude any return.
 	// After that, compute each new coordinate immediately before the
 	// first reachable block that can use it. Window outputs are a unit.
@@ -278,7 +272,7 @@ func poolSteps(p featureplan.Plan, stop int) (steps []httpPoolMask) {
 				continue
 			}
 			if len(steps) == 0 || steps[len(steps)-1].before != at {
-				steps = append(steps, httpPoolMask{before: at})
+				steps = append(steps, httpFeatureStep{before: at})
 			}
 			step := &steps[len(steps)-1]
 			if isWindow {
@@ -294,7 +288,7 @@ func poolSteps(p featureplan.Plan, stop int) (steps []httpPoolMask) {
 
 // Features have independent accumulators. Preserve field order and
 // normalize each coordinate once, including the substituted window.
-func (m *httpPoolMask) apply(r *HTTPMultiReport) {
+func (m *httpFeatureStep) apply(r *HTTPMultiReport) {
 	if len(m.dims) == 0 && !m.window {
 		return
 	}

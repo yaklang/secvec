@@ -49,6 +49,7 @@ type httpTreeCut struct {
 	cut    float64
 	bounds []struct{ lower, upper float64 }
 	levels []httpTreeBlock
+	fields []httpFeatureStep
 }
 
 func makeHTTPTreeCut(f *httpForest, cut float64) httpTreeCut {
@@ -110,7 +111,35 @@ func (c *httpTreeCut) testPrefix(v []float32, high *httpTreeCut) (hit, confident
 	return c.testPooledPrefix(v, high, nil, nil)
 }
 
-func (c *httpTreeCut) testPooledPrefix(v []float32, high *httpTreeCut, report *HTTPMultiReport, steps []httpPoolMask) (hit, confident bool, trees int, sum float64) {
+type httpFeatureStep struct {
+	before int
+	dims   []uint8
+	window bool
+	review httpReviewGroups
+}
+
+type httpFeatureSource struct {
+	report *HTTPMultiReport
+	slot   *httpValueSlot
+	region *HTTPRegion
+}
+
+func (s *httpFeatureStep) project(v []float32, from httpFeatureSource) {
+	if from.report != nil {
+		s.apply(from.report)
+		return
+	}
+	if s.review != 0 {
+		s.review.put(v, from.slot, from.region)
+	}
+	from.slot.counts.put(v, s.dims)
+}
+
+func (c *httpTreeCut) testPooledPrefix(v []float32, high *httpTreeCut, report *HTTPMultiReport, steps []httpFeatureStep) (hit, confident bool, trees int, sum float64) {
+	return c.testProjectedPrefix(v, high, steps, httpFeatureSource{report: report})
+}
+
+func (c *httpTreeCut) testProjectedPrefix(v []float32, high *httpTreeCut, steps []httpFeatureStep, from httpFeatureSource) (hit, confident bool, trees int, sum float64) {
 	sum = c.forest.bias
 	f := c.forest
 	for i := 0; i < len(f.trees); i += 8 {
@@ -124,7 +153,7 @@ func (c *httpTreeCut) testPooledPrefix(v []float32, high *httpTreeCut, report *H
 			return true, false, i, sum
 		}
 		if len(steps) != 0 && steps[0].before == i {
-			steps[0].apply(report)
+			steps[0].project(v, from)
 			steps = steps[1:]
 		}
 		if c.levels != nil && len(v) >= f.width {

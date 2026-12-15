@@ -49,6 +49,9 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 	f.request.levels = compileHTTPTreeBlocks(r.trees)
 	f.weak.levels = compileHTTPTreeBlocks(v.trees)
 	f.decision.levels, f.high.levels = f.weak.levels, f.weak.levels
+	for _, cut := range []*httpTreeCut{&f.weak, &f.decision, &f.high} {
+		cut.fields = planHTTPField(cut, cut)
+	}
 	return f, nil
 }
 
@@ -139,6 +142,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	w.values.active, w.values.filtering = true, true
 	w.values.reviewing, w.values.blockPass = review != nil, false
 	w.values.letterIndex, w.values.markerIndex = 0, 0
+	w.values.lazyRatios = review != nil && review.inline
 	// Semantic projections, selection probes and audits consume the
 	// complete global vector independently of the request classifier.
 	if w.semantic == nil && w.probe == nil && w.audit.contentMin() == 0 && w.sampling.active == 0 {
@@ -147,6 +151,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	defer func() {
 		c.reset()
 		w.values.globalPeaks = nil
+		w.values.lazyRatios = false
 		w.values.active, w.values.filtering = false, false
 		w.values.reviewing, w.values.blockPass = false, false
 	}()
@@ -307,7 +312,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if check == nil {
 			continue
 		}
-		ok, _, n := check.test(slot.vector[:], check)
+		ok, _, n := check.testField(slot.vector[:], check, slot, nil)
 		out.ScoredValues++
 		out.ValueTrees += n
 		if ok {

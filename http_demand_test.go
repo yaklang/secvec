@@ -104,3 +104,70 @@ func TestHTTPDecisionStart(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPFieldSteps(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := d.filter
+	r := rand.New(rand.NewSource(306))
+	for trial := 0; trial < 512; trial++ {
+		var st ragel.StreamStats
+		st.BytesTotal = 1 + r.Intn(1<<25)
+		st.Digits, st.Alphas = r.Intn(st.BytesTotal), r.Intn(st.BytesTotal)
+		st.HexChars, st.B64Chars = r.Intn(st.BytesTotal), r.Intn(st.BytesTotal)
+		st.Uppers, st.Lowers = r.Intn(st.BytesTotal), r.Intn(st.BytesTotal)
+		st.Spaces, st.HighBytes = r.Intn(st.BytesTotal), r.Intn(st.BytesTotal)
+		for i := range st.Freq {
+			st.Freq[i] = uint16(r.Uint32())
+		}
+		var slot httpValueSlot
+		slot.redirect, slot.bare, slot.sqlEvidence = trial%3 == 0, trial%4 == 0, trial%7 == 0
+		for j := range slot.vector {
+			slot.vector[j] = math.Float32frombits(r.Uint32())
+		}
+		var field HTTPRegion
+		for j := range field.Vector {
+			field.Vector[j] = math.Float32frombits(r.Uint32())
+		}
+		field.Window.Quotes, field.Window.Controls = 7, 2
+		ref := slot
+		ref.vector.structure(&st, nil)
+		slot.vector.structure(&st, &slot.counts)
+		for j := DimValueDigits; j < DimValueSlash; j++ {
+			slot.vector[j] = math.Float32frombits(0x7fc12345)
+		}
+		st = ragel.StreamStats{} // simulate a reused scanner lane
+		var full HTTPReviewVector
+		reviewAll.put(full[:], &ref, &field)
+		for _, pair := range [][2]*httpTreeCut{{&f.weak, &f.weak}, {&f.decision, &f.decision}, {&f.high, &f.high}, {&d.low, &d.high}} {
+			c, h := pair[0], pair[1]
+			var x HTTPReviewVector
+			from := httpFeatureSource{slot: &slot}
+			if c == &d.low {
+				from.region = &field
+			} else {
+				copy(x[:], slot.vector[:])
+			}
+			want, wh, wn, ws := c.testPrefix(full[:], h)
+			got, gh, gn, gs := c.testProjectedPrefix(x[:], h, c.fields, from)
+			if got != want || gh != wh || gn != wn || math.Float64bits(gs) != math.Float64bits(ws) {
+				t.Fatalf("trial=%d width=%d prefix mismatch after %d vs %d", trial, c.forest.width, gn, wn)
+			}
+			for i := range c.fields {
+				step := &c.fields[i]
+				if step.before >= gn {
+					step.project(x[:], from)
+				}
+			}
+			for _, tree := range c.forest.trees {
+				for _, node := range tree {
+					if j := node.feature; j != httpParamLeaf && math.Float32bits(x[j]) != math.Float32bits(full[j]) {
+						t.Fatalf("trial=%d width=%d j=%d got=%x want=%x", trial, c.forest.width, j, math.Float32bits(x[j]), math.Float32bits(full[j]))
+					}
+				}
+			}
+		}
+	}
+}

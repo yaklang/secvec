@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 // HTTPReviewVector is local to one retained field. The trained schema is
@@ -55,6 +56,7 @@ type HTTPReviewCandidate struct {
 }
 
 type httpReviewFacts struct {
+	inline              bool
 	requestScore        *float64
 	cues                int
 	conflict, blockPass bool
@@ -64,11 +66,11 @@ type httpReviewFacts struct {
 // for training or auditing. The slice borrows the workspace. Empty candidates
 // on a REVIEW mean the request must remain unresolved.
 func (f *HTTPFilter) ReviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPFilterResult, []HTTPReviewCandidate, error) {
-	return f.reviewCandidatesInto(raw, cfg, profile, w, nil)
+	return f.reviewCandidatesInto(raw, cfg, profile, w, nil, false)
 }
 
-func (f *HTTPFilter) reviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, score *float64) (HTTPFilterResult, []HTTPReviewCandidate, error) {
-	facts := httpReviewFacts{requestScore: score}
+func (f *HTTPFilter) reviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, score *float64, inline bool) (HTTPFilterResult, []HTTPReviewCandidate, error) {
+	facts := httpReviewFacts{requestScore: score, inline: inline}
 	r, err := f.filter(raw, cfg, profile, w, true, &facts)
 	if err != nil || !r.Review || r.Alert || r.Incomplete || r.Signals != 0 || facts.conflict ||
 		cfg.DisableWindows || facts.cues == 0 || facts.cues > len(r.Regions.Fields) ||
@@ -89,7 +91,12 @@ func (f *HTTPFilter) reviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profi
 		}
 		w.review = append(w.review, HTTPReviewCandidate{Field: i})
 		a := &w.review[len(w.review)-1]
-		a.capture(s, field)
+		if inline {
+			a.MayPass = s.reviewMayPass(field)
+			a.MayAlert = s.reviewMayAlert()
+		} else {
+			a.capture(s, field)
+		}
 		if facts.blockPass {
 			a.MayPass = false
 		}
@@ -102,15 +109,7 @@ func (f *HTTPFilter) reviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profi
 }
 
 func (a *HTTPReviewCandidate) capture(s *httpValueSlot, r *HTTPRegion) {
-	x := &a.Vector
-	copy(x[:160], s.vector[:])
-	win := windowFeatures(r.Window)
-	copy(x[160:168], win[:])
-	copy(x[168:178], r.Vector[DimHTTPParamRole:DimHTTPParamCount])
-	copy(x[178:184], r.Vector[DimHTTPParamRisk:DimHTTPParamRoleRisk])
-	for j, flag := range [...]bool{s.redirect, s.obfuscated, s.bare, s.canary, s.template, s.eventAttr, s.passive, s.sqlEvidence} {
-		x[184+j] = httpBit(flag)
-	}
+	reviewAll.put(a.Vector[:], s, r)
 	a.MayPass = s.reviewMayPass(r)
 	a.MayAlert = s.reviewMayAlert()
 }
@@ -212,6 +211,7 @@ func NewHTTPDetector(f *HTTPFilter, data []byte) (*HTTPDetector, error) {
 	}
 	d := &HTTPDetector{filter: f, low: makeHTTPTreeCut(m, m.weak), high: makeHTTPTreeCut(m, m.high)}
 	d.low.levels = compileHTTPTreeBlocks(m.trees)
+	d.low.fields = planHTTPField(&d.low, &d.high)
 	return d, nil
 }
 
@@ -245,18 +245,29 @@ func (d *HTTPDetector) detectInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 	if d == nil || d.filter == nil {
 		return HTTPDetection{}, errors.New("secvec: initialized HTTP detector required")
 	}
-	r, candidates, err := d.filter.reviewCandidatesInto(raw, cfg, profile, w, score)
+	// Keep complete vectors for downstream observers and public captures.
+	inline := !featureplan.Eager && w != nil && w.semantic == nil && w.structure == nil && w.probe == nil &&
+		w.audit.contentMin() == 0 && !w.values.shadowing && !w.values.edge && w.sampling.active == 0 && w.content.mode == ContentOff
+	r, candidates, err := d.filter.reviewCandidatesInto(raw, cfg, profile, w, score, inline)
 	if err != nil {
 		return HTTPDetection{}, err
 	}
 	out := HTTPDetection{HTTPFilterResult: r}
 	if r.Review {
-		d.resolve(&out, candidates)
+		if inline {
+			d.resolveFrom(&out, candidates, w)
+		} else {
+			d.resolve(&out, candidates)
+		}
 	}
 	return out, nil
 }
 
 func (d *HTTPDetector) resolve(out *HTTPDetection, candidates []HTTPReviewCandidate) {
+	d.resolveFrom(out, candidates, nil)
+}
+
+func (d *HTTPDetector) resolveFrom(out *HTTPDetection, candidates []HTTPReviewCandidate, w *HTTPRegionWorkspace) {
 	out.Outcome = HTTPReviewProtected
 	if len(candidates) == 0 {
 		return
@@ -271,7 +282,13 @@ func (d *HTTPDetector) resolve(out *HTTPDetection, candidates []HTTPReviewCandid
 		if !pass && !a.MayAlert {
 			continue
 		}
-		above, high, n := d.low.test(a.Vector[:], &d.high)
+		var slot *httpValueSlot
+		var region *HTTPRegion
+		if w != nil {
+			slot = &w.values.slots[w.top.Finish()[a.Field].Slot]
+			region = &out.Regions.Fields[a.Field]
+		}
+		above, high, n := d.low.testField(a.Vector[:], &d.high, slot, region)
 		out.ReviewTrees += n
 		out.ReviewFields++
 		if high && a.MayAlert {

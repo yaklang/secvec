@@ -100,6 +100,7 @@ type HTTPValueReport struct {
 }
 
 type httpValueScratch struct {
+	lazyRatios                              bool
 	globalPeaks                             *httpPeakPlan
 	active, filtering, reviewing, blockPass bool
 	requestHit, requestHigh                 bool // before protocol, profile and behavior overrides
@@ -132,6 +133,7 @@ func (m *HTTPMultiModel) InspectValuesInto(raw []byte, cfg HTTPMultiConfig, prof
 }
 
 type httpValueSlot struct {
+	counts                                                  httpValueCounts
 	placement                                               labelPlacement
 	tracks                                                  httpReviewTracks
 	resolution, verified                                    HTTPResolution
@@ -170,7 +172,11 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 		x[DimValueLetters] = httpBit(v[DimAlphaIdentPurity] == 1)
 		x[DimValueURLSafe] = httpBit(len(f.value) > 0)
 	} else if st.BytesTotal > 0 {
-		x.structure(st)
+		var counts *httpValueCounts
+		if s.lazyRatios {
+			counts = &dst.counts
+		}
+		x.structure(st, counts)
 		if st.HasDecoded && st.NormLen > 0 && !meta.truncated {
 			x.delta(st, w.embed.sc)
 		}
@@ -239,19 +245,26 @@ func httpValueByteCount(m [4]uint64) int {
 	return bits.OnesCount64(m[0]) + bits.OnesCount64(m[1]) + bits.OnesCount64(m[2]) + bits.OnesCount64(m[3])
 }
 
-func (x *HTTPValueVector) structure(s *ragel.StreamStats) {
+func (x *HTTPValueVector) structure(s *ragel.StreamStats, counts *httpValueCounts) {
 	inv := 1 / float32(s.BytesTotal)
-	x[DimValueDigits] = float32(s.Digits) * inv
-	x[DimValueLetters] = float32(s.Alphas) * inv
-	x[DimValueHex] = float32(s.HexChars) * inv
-	x[DimValueBase64] = float32(s.B64Chars) * inv
-	x[DimValueUpper] = float32(s.Uppers) * inv
-	x[DimValueLower] = float32(s.Lowers) * inv
-	x[DimValueSpace] = float32(s.Spaces) * inv
-	x[DimValueNonASCII] = float32(s.HighBytes) * inv
 	f := &s.Freq
-	for i, b := range [...]byte{'.', '=', '|', ':', '$', '&', ',', '~', '-', '_', '/', '\\', '%', '+', '@'} {
-		x[DimValueDot+i] = float32(f[b]) * inv
+	if counts != nil {
+		counts.capture(s, inv)
+	} else {
+		x[DimValueDigits] = float32(s.Digits) * inv
+		x[DimValueLetters] = float32(s.Alphas) * inv
+		x[DimValueHex] = float32(s.HexChars) * inv
+		x[DimValueBase64] = float32(s.B64Chars) * inv
+		x[DimValueUpper] = float32(s.Uppers) * inv
+		x[DimValueLower] = float32(s.Lowers) * inv
+		x[DimValueSpace] = float32(s.Spaces) * inv
+		x[DimValueNonASCII] = float32(s.HighBytes) * inv
+		for j := 0; j < len(valuePunctuation); j++ {
+			x[DimValueDot+j] = float32(f[valuePunctuation[j]]) * inv
+		}
+	}
+	for i, b := range [...]byte{'/', 0x5c, '%', '+', '@'} {
+		x[DimValueSlash+i] = float32(f[b]) * inv
 	}
 	x[DimValueQuotes] = float32(s.QuotesSingle+s.QuotesDouble+s.QuotesTick) * inv
 	x[DimValueControls] = float32(s.Ctrls) * inv
