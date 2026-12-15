@@ -44,6 +44,7 @@ type settings struct {
 	Framing         *framingOptions `json:"framing,omitempty"`
 	Capture         bool            `json:"capture_complete"`
 	semantic, joint string
+	business        string
 }
 
 func parse(args []string, diag io.Writer) (s settings, err error) {
@@ -73,6 +74,7 @@ func parse(args []string, diag io.Writer) (s settings, err error) {
 	f.BoolVar(&s.Capture, "capture-complete", false, "trusted adapter asserts complete HTTP capture")
 	f.StringVar(&s.semantic, "semantic-model", "", "private SVSEMR01 path for semantic modes")
 	f.StringVar(&s.joint, "joint-model", "", "private request-level model for http-semantic")
+	f.StringVar(&s.business, "business-model", "", "private business center model for shadow mode")
 	if err = f.Parse(args); err != nil {
 		return
 	}
@@ -107,6 +109,9 @@ func parse(args []string, diag io.Writer) (s settings, err error) {
 	if (s.Mode == "semantic" || s.Mode == "http-semantic") != (s.semantic != "") || (s.Mode == "http-semantic") != (s.joint != "") {
 		return s, errors.New("supply exactly the models required for the selected mode")
 	}
+	if s.business != "" && s.Mode != "shadow" {
+		return s, errors.New("-business-model requires shadow mode")
+	}
 	if s.Rate > 0 {
 		s.Batch = 1
 	}
@@ -129,6 +134,11 @@ type observation struct {
 	Bound                                               bool
 	Terminals                                           int
 	Available                                           bool
+	// Keep optional classification out of the security reference hash.
+	// These fields participate in serial vs parallel equality checks.
+	businessStatus string
+	businessCenter uint16
+	businessGaps   uint16
 }
 
 type lane interface {
@@ -138,6 +148,7 @@ type lane interface {
 type setup struct {
 	makeLane func() (lane, error)
 	hashes   map[string]string
+	gaps     map[uint16]string
 }
 
 type input struct {
@@ -239,6 +250,29 @@ func run(s settings, src io.Reader, dst io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
+	var businessRef string
+	var statuses, gaps map[string]int
+	if s.business != "" {
+		h := sha256.New()
+		statuses = make(map[string]int)
+		gaps = make(map[string]int)
+		for i := range rows {
+			v := &rows[i].want
+			if v.businessStatus == "" {
+				return errors.New("missing business result")
+			}
+			statuses[v.businessStatus]++
+			for mask := v.businessGaps; mask != 0; mask &= mask - 1 {
+				name := f.gaps[mask&-mask]
+				if name == "" {
+					return errors.New("unknown business coverage gap")
+				}
+				gaps[name]++
+			}
+			fmt.Fprintf(h, "%s/%d/%d\n", v.businessStatus, v.businessCenter, v.businessGaps)
+		}
+		businessRef = hex.EncodeToString(h.Sum(nil))
+	}
 	// A source-ordered corpus can put all long uploads at the end of
 	// a pass. Keep each frame with its reference when permuting arrivals.
 	if s.Shuffle != 0 {
@@ -279,6 +313,8 @@ func run(s settings, src io.Reader, dst io.Writer) (err error) {
 	for i := 0; i < s.Runs; i++ {
 		r := report{Schema: "secvec.scale.v1", Settings: s, Run: i + 1, Go: runtime.Version(), OS: runtime.GOOS, Arch: runtime.GOARCH, CGO: cgo,
 			Processors: runtime.GOMAXPROCS(0), Input: pin, Reference: ref, Engine: engine, Models: f.hashes}
+		r.BusinessReference, r.BusinessStatuses = businessRef, statuses
+		r.BusinessGaps = gaps
 		if err = measure(&r, rows, lanes, samples, before.HeapAlloc); err != nil {
 			return err
 		}

@@ -7,11 +7,98 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	sv "github.com/yaklang/secvec"
 )
+
+func TestBusinessReplay(t *testing.T) {
+	if _, err := parse([]string{"-business-model", "unused"}, io.Discard); err == nil {
+		t.Fatal("ignored model")
+	}
+	d, err := sv.DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := sv.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w sv.HTTPRegionWorkspace
+	defer w.Close()
+	raw := "GET /?q=tea&page=2 HTTP/1.1\r\nHost: test.invalid\r\n\r\n"
+	_, obs, err := d.DetectBusinessInto([]byte(raw), cfg, nil, &w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const label = "private-demo-category"
+	var examples []sv.HTTPBusinessExample
+	for _, key := range []string{"books", "clothes", "coffee"} {
+		examples = append(examples, sv.HTTPBusinessExample{Label: label, Group: key, Observation: obs})
+	}
+	model, err := sv.FitHTTPBusiness(examples, sv.HTTPBusinessOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := model.MarshalBinary()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "private-demo-model")
+	if err = os.WriteFile(file, wire, 0600); err != nil {
+		t.Fatal(err)
+	}
+	replay := func(args ...string) report {
+		t.Helper()
+		s := cli(t, append([]string{"-mode", "shadow", "-runs", "1", "-workers", "2", "-wire"}, args...)...)
+		var dst bytes.Buffer
+		if err := run(s, bytes.NewReader(frames(raw, "", raw)), &dst); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(dst.String(), "private-demo-") {
+			t.Fatal("exposed model path or label")
+		}
+		var r report
+		if err := json.Unmarshal(dst.Bytes(), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	base := replay("-capture-complete")
+	if base.BusinessStatuses != nil || base.BusinessReference != "" || base.BusinessGaps != nil {
+		t.Fatal("unexpected classification")
+	}
+	a := replay("-capture-complete", "-business-model", file)
+	b := replay("-capture-complete", "-business-model", file, "-shuffle", "2", "-workers", "1")
+	if a.Reference != base.Reference || len(a.Models["business"]) != 64 || len(a.BusinessReference) != 64 ||
+		a.BusinessReference != b.BusinessReference || a.BusinessStatuses["matched"] != 2 || a.BusinessStatuses["incomplete"] != 1 {
+		t.Fatal("business replay", a.BusinessStatuses)
+	}
+	const center = "business/center/1"
+	for _, r := range []report{a, b} {
+		if r.BusinessGaps["unverified"] != 1 || len(r.BusinessGaps) != 1 {
+			t.Fatal("incomplete business observation without its cause", r.BusinessGaps)
+		}
+		g := r.Groups[center]
+		missing := r.Groups["business/incomplete"]
+		if g.Records != 2 || g.Complete != 2 || g.Bytes != r.InputBytes || g.PayloadBytes != r.PayloadBytes ||
+			g.Alerts+missing.Alerts != r.Alerts || g.Reviews+missing.Reviews != r.Reviews ||
+			missing.Records != 1 || missing.Complete != 0 || missing.Records+g.Records != r.Records {
+			t.Fatal("lost or double-counted anonymous business groups", g, missing)
+		}
+	}
+	if base.Groups[center].Records != 0 || base.Groups["business/incomplete"].Records != 0 {
+		t.Fatal("unexpected business groups without a model")
+	}
+	if unknown := replay("-business-model", file); unknown.BusinessStatuses["incomplete"] != 3 ||
+		unknown.BusinessGaps["unverified"] != 3 ||
+		unknown.Groups["business/incomplete"].Records != 3 || unknown.Groups[center].Records != 0 {
+		t.Fatal("classified unknown capture")
+	}
+}
 
 func TestJointLimitsCheckedBeforeInput(t *testing.T) {
 	for _, s := range []settings{{FieldEdits: 1025}, {SyntaxTokens: 65536}} {

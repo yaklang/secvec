@@ -2,13 +2,14 @@
 
 [Quick start and upgrade guide](../README.md) · [Examples](../examples/README.md) · [Feature index](DIMENSIONS.md)
 
-These notes cover the lower-level entry points in v0.3.0. Run shell commands from the repository root. Go fragments use the package name `secvec`. The [standalone examples](../examples) include imports, initialization and cleanup.
+These notes cover the lower-level entry points in this checkout. Run shell commands from the repository root. Go fragments use the package name `secvec`. The [standalone examples](../examples) include imports, initialization and cleanup.
 
 | Task | Start here |
 | --- | --- |
 | Inspect documents and context | [Payloads](#detecting-a-payload-without-http-context) |
 | Choose K from bounded candidates | [HTTP regions](#http-region-selection) |
 | Apply a frozen site profile | [Context and anomalies](#inspecting-http-context-and-site-anomalies) |
+| Classify application workloads | [Business types](#classifying-business-types) |
 | Distinguish a name from a value | [Field roles](#tiered-http-decisions-and-cookie-values) |
 | Check coverage and resolve reviews | [Screening](#screening-http-traffic) · [Review](#resolving-http-reviews-inline) |
 | Integrate with a gateway | [Shadow advice](#evaluating-a-shadow-policy) · [Workers](#bounded-shadow-workers) |
@@ -83,6 +84,13 @@ positions per segment. Evidence chains do not cross segment boundaries.
 The short-input context model has its own schema and training inputs.
 See [the offline trainer](../cmd/secvec-payload-context/fit.py) and
 [its versioned input hashes](../cmd/secvec-payload-context/v1.json).
+
+For short, single-segment text the detector can associate a lexical
+match with its role in a source excerpt, a reference inside prose or
+a local variable inside a template. These checks use the scanned
+coordinates and require the matching delimiters. The original
+`Prediction` stays available on a contextual pass. Partial matches
+and independent evidence still go through the ordinary detector.
 
 ### Inspecting content while detecting attacks
 
@@ -706,6 +714,84 @@ pre-canceled calls have `Ran == false`. Expiration detected after a scan
 preserves findings and returns an error with incomplete `REVIEW` advice.
 `Advice.Status` includes capture and selection gaps beyond `Stats`. Bound
 queues upstream. Drain active calls before closing a worker.
+
+### Classifying business types
+
+The [business example](../examples/12_business/main.go) requires a build
+with `minirehs_regions` and the optional business APIs added after v0.3.0.
+Use it to break down false positives, coverage gaps and review rates by
+workload. Keep unknown requests in the denominator. Labels have no effect
+on security decisions, admission, ranking or enforcement.
+
+`HTTPWorker.InspectBusiness` returns the usual observation and a separate
+copyable summary. `ShadowBusinessInto` accepts the same capture options as
+`ShadowInto`. Reserve `DetectBusinessInto` for a complete input. Classification
+uses scalar and scanned fields before Top-K selection. A field in a separate
+object, array item, RPC frame or embedded multipart JSON document cannot
+supply a missing partner. Cookie and query roles also stay separate. A named
+GraphQL selection can bind to the exact `operationName` in that object.
+For JSON requests, the observer also links up to three declared variables,
+eight uses and the corresponding scalar members of `variables`. It checks
+the shapes of `ID`, `String`, `Boolean`, `Int` and `Float`. This covers
+a subset of GraphQL. It does not validate the schema. The presence of
+both keys alone is a weaker signal.
+
+1. Assign approved labels and independent source or template groups offline.
+   Put each original and its derivatives in the same data split and group.
+   Fit only complete records. Use a separate calibration split and measure
+   transfer on unseen applications. Never learn from unauthenticated traffic
+   or use the classifier's output as a security label.
+2. Use `HTTPProfile.WithBusinessAliases` for trusted service-specific key
+   names. For example, map `copies` to `quantity` at `LocBody`. Names and
+   locations match exactly. Built-in roles include `sku` and `quantity`,
+   `q` and `page`, `role` and `content`, and `metric` and `value`. The
+   immutable vocabulary belongs to the service profile. Keep it with the
+   deployment configuration when distributing a model.
+3. `FitHTTPBusiness` deduplicates identical vectors within each group, gives
+   each group one vote, and fits up to three spherical centers per label
+   by default. A center learns value kinds for paired roles. For example,
+   a numeric reading and a JSON boolean reading can both be valid when
+   each occurs in enough independent groups. An unrelated `value` in
+   another object contributes no support. The 134-dimensional projection
+   distinguishes time, reading and quantity roles, including text, numbers
+   and JSON booleans. `MarshalBinary` exports the centers, labels, aggregate
+   support and options. Verify the source of the artifact before calling
+   `ParseHTTPBusinessModel`. The embedded SHA-256 checks for corruption.
+   A frozen model can be shared by concurrent workers.
+4. Use `model.Classify(&summary)`. A match requires sufficient group support,
+   cohesion, similarity and margin over other labels. The scores are
+   cosines. `Center` indexes the frozen artifact only.
+   Every abstention has an empty label. Inspect `Status` to distinguish
+   unknown input, incomplete capture, sparse support, distance and ambiguity.
+   `Mismatch` identifies paired roles whose observed value kind lacks
+   support in the nearest center. It contains no raw values.
+   Only 32 distinct objects containing recognized keys are tracked. Overflow
+   prevents classification without shortening the security scan. A request
+   with just a path and headers provides insufficient business data.
+
+Check `summary.Gaps()` when `summary.Complete()` is false. Both direct and
+shadow detection with a confirmed complete capture reject unreliable
+observations, including repeated invalid encodings. A security alert may
+still have complete coverage. Keep the security result and exclude the
+observation from fitting. The scope and variable limits apply only to
+this classifier. An unverified or missing capture cannot yield a label.
+
+For a paired offline load test, add `-business-model path/to/model` to
+`secvec-scale-bench -mode shadow` with identical frames, worker count and
+capture options. The benchmark uses the built-in vocabulary. It records
+`business_statuses` and `business_reference_sha256` separately from the
+security `reference_sha256`. Compare the latter with a run that omits
+the business model. The serial reference and each worker must agree on
+every status, matched center and gap mask. The `business_gaps` counters
+count each cause once per request. Multiple causes can overlap, so use
+`business_statuses.incomplete` to count distinct incomplete observations.
+No class names are written to the report.
+Each frame contributes to one `business/` group. Matched requests use
+`business/center/<index>`. Look up `model.Center(index)` with the model
+identified by the report's hash. Other groups use the abstention status.
+The groups include timings, alerts, reviews and complete detection counts.
+An alert count alone cannot measure the false positive rate. Compare
+against independently reviewed labels for the same population.
 
 ### Private aggregate telemetry and offline load tests
 

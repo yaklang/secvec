@@ -1,0 +1,116 @@
+//go:build minirehs_regions
+
+// Command 12_business fits a small caller-defined workload classifier
+// offline, then shares the frozen model with a shadow worker.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+
+	sv "github.com/yaklang/secvec"
+)
+
+func must(err error) {
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+func request(body string) []byte {
+	return []byte(fmt.Sprintf("POST /api HTTP/1.1\r\nHost: shop.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+}
+
+func main() {
+	dir := flag.String("demo-dir", "", "create a new directory with the example model and four synthetic replay frames")
+	flag.Parse()
+	d, err := sv.DefaultHTTPDetector()
+	must(err)
+	cfg, err := sv.DefaultHTTPScreenConfig()
+	must(err)
+	var base *sv.HTTPProfile
+	profile, err := base.WithBusinessAliases(
+		sv.HTTPBusinessAlias{Location: sv.LocBody, Name: "articleRef", As: "sku"},
+		sv.HTTPBusinessAlias{Location: sv.LocBody, Name: "copies", As: "quantity"},
+	)
+	must(err)
+	plan, err := sv.NewHTTPPlan(sv.HTTPWorkerConfig{
+		Version: 1, Detector: d, Multi: cfg, Profile: profile, Representation: sv.HTTPWire1,
+		MaxRequestBytes: 1 << 20, RecycleBytes: 256 << 10, RecycleFields: 256,
+	})
+	must(err)
+	var worker sv.HTTPWorker
+	defer worker.Close()
+	ctx := context.Background()
+	opts := sv.HTTPShadowOptions{Input: sv.HTTPInputComplete}
+
+	// Synthetic examples from three imaginary contracts per workload.
+	// Keep derivatives of a template together in real training and testing.
+	var examples []sv.HTTPBusinessExample
+	for _, x := range []struct{ label, group, body string }{
+		{"catalog", "books", `{"q":"birds","page":1}`},
+		{"catalog", "music", `{"search":"jazz","limit":5}`},
+		{"catalog", "films", `{"keyword":"drama","offset":3}`},
+		{"orders", "parts", `{"sku":"wheel","qty":2}`},
+		{"orders", "plants", `{"product_id":73,"quantity":1}`},
+		{"orders", "paper", `{"item_id":"card","units":10}`},
+	} {
+		_, obs, err := worker.InspectBusiness(ctx, plan, request(x.body), opts)
+		must(err)
+		examples = append(examples, sv.HTTPBusinessExample{Label: x.label, Group: x.group, Observation: obs})
+	}
+	fit, err := sv.FitHTTPBusiness(examples, sv.HTTPBusinessOptions{})
+	must(err)
+	frozen, err := fit.MarshalBinary()
+	must(err)
+	// Verify provenance before loading an artifact from another process.
+	model, err := sv.ParseHTTPBusinessModel(frozen)
+	must(err)
+	fmt.Println("centers", model.CenterCount())
+	if *dir != "" {
+		writeDemo(*dir, frozen)
+		for i := 1; i <= model.CenterCount(); i++ {
+			center, _ := model.Center(i)
+			fmt.Printf("center=%d label=%q support=%d cohesion=%.3f\n", i, center.Label, center.Support, center.Cohesion)
+		}
+	}
+	for _, body := range []string{
+		`{"term":"history","page_size":5}`,
+		`{"articleRef":"journal","copies":2}`,
+		`[{"articleRef":"journal"},{"copies":2}]`,
+	} {
+		result, obs, err := worker.InspectBusiness(ctx, plan, request(body), opts)
+		must(err)
+		match := model.Classify(&obs)
+		// The security decision remains independent of the business label.
+		fmt.Printf("alert=%t review=%t action=%v class=%q status=%v groups=%d\n",
+			result.Alert, result.Review, result.Advice.Action, match.Label, match.Status, match.Support)
+	}
+}
+
+// The replay tool uses the built-in vocabulary. Keep service-specific
+// aliases out of these frames. The fourth request has conflicting media
+// declarations so it can demonstrate missing classification context.
+func writeDemo(dir string, frozen []byte) {
+	var frames []byte
+	for i, wire := range [][]byte{
+		request(`{"term":"history","page_size":5}`),
+		request(`{"sku":"journal","quantity":2}`),
+		request(`[{"sku":"journal"},{"quantity":2}]`),
+		bytes.Replace(request(`{"q":"books","page":2}`), []byte("application/json"), []byte("application/x-www-form-urlencoded"), 1),
+	} {
+		frames = binary.BigEndian.AppendUint32(frames, uint32(i+1))
+		frames = append(frames, 0) // unused by the timing tool
+		frames = binary.BigEndian.AppendUint32(frames, uint32(len(wire)))
+		frames = append(frames, wire...)
+	}
+	must(os.Mkdir(dir, 0700))
+	must(os.WriteFile(filepath.Join(dir, "model.bin"), frozen, 0600))
+	must(os.WriteFile(filepath.Join(dir, "frames.bin"), frames, 0600))
+}
