@@ -164,7 +164,7 @@ The payload detector combines local evidence with document features such as code
 
 ## Detection quality
 
-The [frozen engine](https://github.com/yaklang/secvec/commit/f227e8f674521b9c2fa27c318eb626aa99144b55) uses the embedded models. The HTTP comparisons use `DetectInto` with `DefaultHTTPScreenConfig`, the default record representation and no profile. Counts are paired against v0.2.12. CGO and Pure Go agreed on these decisions.
+The [frozen engine](https://github.com/yaklang/secvec/commit/0dc38e265d5a738a3c605892c8fa80cbf1bb51d4) uses the embedded models. The HTTP comparisons use `DetectInto` with `DefaultHTTPScreenConfig`, the default record representation and no profile. Counts are paired against v0.2.12. CGO and Pure Go agreed on these decisions.
 
 | Input and API | Positive / negative | Hits (rate) | Misses | False alerts (rate) | Review | Incomplete |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -190,22 +190,22 @@ These are **end-to-end detector calls** on a shared Apple M1 Ultra (20 CPU cores
 
 | One worker | Complete input / payload Mbps | Complete QPS | Mean / P95 / P99 µs | Go B/op / allocs/op |
 | --- | ---: | ---: | ---: | ---: |
-| Payload · CGO | 165.6 / 165.6 | 5,708 | 175.0 / 839.8 / 2142.2 | 0.08 / 0.00197 |
-| HTTP · CGO | 240.1 / 195.4 | 44,490 | 22.3 / 60.3 / 233.4 | 96.00 / 1.00003 |
-| HTTP shadow · CGO | 258.5 / 210.4 | 47,907 | 20.8 / 59.0 / 231.8 | 0.00 / 0.00003 |
-| Payload · Pure Go | 105.0 / 105.0 | 3,621 | 276.1 / 1530.5 / 3096.1 | 0.05 / 0.00141 |
-| HTTP · Pure Go | 206.0 / 167.7 | 38,176 | 26.1 / 101.5 / 257.2 | 96.00 / 1.00003 |
-| HTTP shadow · Pure Go | 228.4 / 185.9 | 42,324 | 23.5 / 100.0 / 255.2 | 0.00 / 0.00003 |
+| Payload · CGO | 201.3 / 201.3 | 6,939 | 144.0 / 759.6 / 1693.2 | 0.08 / 0.00197 |
+| HTTP · CGO | 271.2 / 220.8 | 50,262 | 19.8 / 60.5 / 233.5 | 96.00 / 1.00003 |
+| HTTP shadow · CGO | 295.2 / 240.3 | 54,709 | 18.2 / 59.0 / 231.1 | 0.00 / 0.00003 |
+| Payload · Pure Go | 108.1 / 108.1 | 3,726 | 268.2 / 1477.9 / 3038.6 | 0.05 / 0.00141 |
+| HTTP · Pure Go | 218.9 / 178.1 | 40,558 | 24.6 / 101.7 / 256.3 | 96.00 / 1.00003 |
+| HTTP shadow · Pure Go | 232.2 / 189.0 | 43,023 | 23.2 / 100.3 / 254.8 | 0.00 / 0.00003 |
 
 `PayloadWorker.Detect` processed the 3,554 bundled wild documents. `DetectResultInto` and `HTTPWorker.Inspect` processed 65,536 synthetic HTTP/1.1 wire requests, including repeated query fields, cookies, forms, JSON and multipart uploads. Both fixtures had complete native coverage. Throughput counts complete bytes only. Go allocation figures exclude native memory.
 
-At 16 workers, CGO HTTP reached **2,249 Mbps** and shadow reached **2,435 Mbps**. The two processes used a median of 8.8 and 8.8 CPU cores respectively. Other workloads were active. These are fixture results, and production request sizes, encodings and field counts can change the cost substantially.
+At 16 workers, CGO HTTP reached **2,960 Mbps** and shadow reached **3,404 Mbps**. The two processes used a median of 12.1 and 12.1 CPU cores respectively. Other workloads were active. These are fixture results, and production request sizes, encodings and field counts can change the cost substantially.
 
 [Reproduce the inputs and timings](docs/ADVANCED.md#public-timing-workloads) · [JSON with size buckets, CPU, memory and 1–20 workers](site/assets/data/benchmarks.json) · [Interactive chart](https://yaklang.io/secvec/#benchmarks)
 
 ## Upgrading from v0.2.12
 
-Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.0` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.4-0.20261215060019-b6644dbaf458` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
+Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.0` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.4` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
 
 | Surface | Upgrade notes |
 | --- | --- |

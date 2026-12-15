@@ -954,11 +954,11 @@ The [release data](../site/assets/data/benchmarks.json) includes complete input 
 
 | Input size | Documents | Payload mean / P99 µs | HTTP requests | HTTP mean / P99 µs | Shadow mean / P99 µs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1-128 B | 1,483 | 20.2 / 110.6 | 16,384 | 3.8 / 9.7 | 2.3 / 5.2 |
-| 129-512 B | 537 | 27.4 / 104.5 | 32,768 | 10.1 / 29.6 | 8.2 / 19.2 |
-| 513-2048 B | 478 | 54.0 / 228.3 | 10,240 | 22.9 / 65.2 | 20.2 / 39.4 |
-| 2049-8192 B | 607 | 212.3 / 1296.4 | 4,096 | 71.3 / 221.5 | 68.0 / 207.1 |
-| 8193+ B | 449 | 952.2 / 5606.3 | 2,048 | 267.0 / 1102.6 | 266.3 / 878.7 |
+| 1-128 B | 1,483 | 16.6 / 38.4 | 16,384 | 3.6 / 9.1 | 2.1 / 4.8 |
+| 129-512 B | 537 | 24.2 / 73.8 | 32,768 | 9.3 / 20.5 | 7.5 / 14.6 |
+| 513-2048 B | 478 | 47.8 / 153.6 | 10,240 | 19.9 / 41.4 | 18.4 / 35.1 |
+| 2049-8192 B | 607 | 177.9 / 496.1 | 4,096 | 61.7 / 122.0 | 59.8 / 112.7 |
+| 8193+ B | 449 | 778.0 / 2548.9 | 2,048 | 235.1 / 329.1 | 234.1 / 320.8 |
 
 The table uses one CGO worker on a shared M1 Ultra. Measure your own distribution before sizing a service. The benchmark also supports fixed arrival rates with `-rate`. Queue time is measured from scheduled arrival to service start. A busy machine can change both the service distribution and the sustained arrival rate.
 
