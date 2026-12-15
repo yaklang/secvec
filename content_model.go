@@ -1,13 +1,11 @@
 package secvec
 
 import (
-	"bytes"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/binary"
 	"errors"
-	"math"
 	"sync"
+
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 // ContentClass indexes an independent head. Classes can co-occur. A
@@ -89,12 +87,7 @@ func (v *ContentVector) ScoresAt(revision ContentRevision) (ContentScores, error
 
 // These coordinates are identical with and without ContentMinBytes.
 // Their order and the feature transforms below are part of SVCNT001.
-var compactContent = [...]uint8{
-	0, 1, 2, 3, 4, 8, 9, 16, 17, 18, 19, 20, 21, 22, 23, 24, 26, 29, 30,
-	40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
-	56, 57, 58, 59, 60, 61, 62, 63, 72, 73, 74, 75, 76, 77, 78, 79,
-	80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91,
-}
+var compactContent = featureplan.CompactColumns
 
 type contentModel struct {
 	active  uint32
@@ -130,42 +123,12 @@ func decodeContent(b []byte) (*contentModel, error) {
 }
 
 func decodeContentLayout(b []byte, magic string, layout []uint8) (*contentModel, error) {
-	invalid := errors.New("secvec: invalid content classifier")
-	n := len(layout)
-	const outputs = int(contentClassCount)
-	size := 16 + n + 4*outputs*(1+n*3)
-	le := binary.LittleEndian
-	if n == 0 || n > len(compactContent) || len(b) != size+sha256.Size || string(b[:8]) != magic || int(le.Uint16(b[8:])) != n || int(le.Uint16(b[10:])) != outputs || !bytes.Equal(b[16:16+n], layout) {
-		return nil, invalid
+	m := new(contentModel)
+	mask, err := featureplan.DecodeContent(b, magic, layout, &m.bias, &m.weights)
+	if err != nil {
+		return nil, err
 	}
-	digest := sha256.Sum256(b[:size])
-	mask := le.Uint32(b[12:])
-	if !bytes.Equal(digest[:], b[size:]) || mask == 0 || mask>>outputs != 0 {
-		return nil, invalid
-	}
-	m := &contentModel{active: mask}
-	b = b[16+n : size]
-	read := func(v *ContentScores) bool {
-		for j := range v {
-			x := math.Float32frombits(le.Uint32(b))
-			if !(x >= -1e6 && x <= 1e6) {
-				return false
-			}
-			v[j] = x
-			b = b[4:]
-		}
-		return true
-	}
-	if !read(&m.bias) {
-		return nil, invalid
-	}
-	for i := range layout {
-		for j := range m.weights[i] {
-			if !read(&m.weights[i][j]) {
-				return nil, invalid
-			}
-		}
-	}
+	m.active = mask
 	return m, nil
 }
 
