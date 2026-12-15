@@ -1,5 +1,7 @@
 package secvec
 
+import "github.com/yaklang/secvec/internal/ordered"
+
 // The reference head also resolves close calls from the native kernel.
 // Work across independent rows so each accumulator sees the original
 // input order, including its initial bias. Splitting a dot product into
@@ -99,15 +101,10 @@ func addPrototypeColumns(dst, query, table []float32, stride, start int) {
 		a, b, c, d := offset[0], offset[1], offset[2], offset[3]
 		p, q := table[a:a+width], table[b:b+width]
 		r, s := table[c:c+width], table[d:d+width]
-		w0, w1, w2, w3 := weight[0], weight[1], weight[2], weight[3]
-		for i, v := range dst {
-			dst[i] = v + w0*p[i] + w1*q[i] + w2*r[i] + w3*s[i]
-		}
+		ordered.Add4(dst, p, q, r, s, &weight)
 	}
 	for j, w := range weight[:n] {
 		off := offset[j]
-		for i, v := range table[off : off+width] {
-			dst[i] += w * v
-		}
+		ordered.Add1(dst, table[off:off+width], w)
 	}
 }
