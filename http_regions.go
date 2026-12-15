@@ -504,8 +504,17 @@ func (w *HTTPRegionWorkspace) scan() error {
 	}
 	var keys scalarGramKeys
 	var prior []byte
-	var first int
+	var first, queued int
 	for i, raw := range b.rawSlices {
+		// A whole run may already have been visited with the scratch
+		// from its first field. Keep each lane, batch and callback position.
+		if i < w.batchStart {
+			queued++
+			if _, err := w.scanner.Push(-1, nil); err != nil {
+				return err
+			}
+			continue
+		}
 		var v PVec2x
 		var projection pendingSpectrum
 		var pending *pendingSpectrum
@@ -532,9 +541,13 @@ func (w *HTTPRegionWorkspace) scan() error {
 			projectScalarCandidate(raw, cleanIdent, &v, pending)
 		default:
 			var err error
+			queued++
 			if reuse && len(raw) == len(prior) && len(raw) >= 8 && len(raw) <= 64 && bytes.Equal(prior, raw) && w.shareLane(first, i) {
 				// Preserve the visitor sequence and eight-lane batch
 				// boundaries, including the final partial batch.
+				if queued%httpScanLanes == 0 {
+					w.extendRun(first, i, raw)
+				}
 				if _, err = w.scanner.Push(-1, nil); err != nil {
 					return err
 				}
@@ -604,16 +617,29 @@ func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine)
 		sc.TrackChainHits(ragel.TrackRaw, id) == n && sc.TrackChainHits(ragel.TrackDecoded, id) == n
 }
 
-// Compare only bounded, adjacent values in a single scan batch.
+// RegionScanner commits on every eighth Push. Count enqueued lanes,
+// including placeholders. Fast scalar observations do not consume lanes.
+const httpScanLanes = 8
+
+// Form a run only while its first lane is still pending.
 // They must use the same plus and string-decoding mode. There is no
 // retained input, hash collision risk or reuse between requests.
 func (w *HTTPRegionWorkspace) shareLane(head, i int) bool {
 	if head < w.batchStart {
 		return false
 	}
+	h := &w.views.fields[head]
+	if head+1+int(h.copies) != i || h.copies >= httpScanLanes-1 || !w.sameValueMode(head, i) {
+		return false
+	}
+	h.copies++
+	return true
+}
+
+func (w *HTTPRegionWorkspace) sameValueMode(head, i int) bool {
 	b := &w.frame.batch
 	h, m := &w.views.fields[head], &w.views.fields[i]
-	if head+1+int(h.copies) != i || h.copies >= 7 || h.container != m.container ||
+	if h.container != m.container ||
 		m.identifier || h.identifier || m.quotedRecord || h.quotedRecord || m.argument != 0 || h.argument != 0 ||
 		m.component != httpValueOnly || h.component != httpValueOnly {
 		return false
@@ -622,8 +648,25 @@ func (w *HTTPRegionWorkspace) shareLane(head, i int) bool {
 	if b.slots[head].loc != loc || (loc != LocQuery && (loc != LocBody || m.container != httpForm && m.container != httpJSON)) {
 		return false
 	}
-	h.copies++
 	return true
+}
+
+// Called at the last occupied lane of the current batch. Future blocks
+// can be folded only if every field is identical, contiguous and would
+// enqueue a lane. An incomplete block may be followed by an immediate
+// scalar observation, so use one only at the very end of the frame.
+func (w *HTTPRegionWorkspace) extendRun(head, i int, raw []byte) {
+	data := w.frame.batch.rawSlices
+	// copies is a uint8. A longer run starts a new group.
+	stop := i + 1
+	for stop < len(data) && stop-head <= 255 && bytes.Equal(raw, data[stop]) && w.sameValueMode(head, stop) {
+		stop++
+	}
+	n := stop - i - 1
+	if stop != len(data) {
+		n -= n % httpScanLanes
+	}
+	w.views.fields[head].copies += uint8(n)
 }
 
 // consume runs before the lane is reused. The temporary payload prefix is

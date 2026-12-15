@@ -68,7 +68,7 @@ func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 	if err = independent.SetSelectionProbe(&HTTPSelectionProbe{Selection: ragel.RegionSelection{MaxK: 8}, Visit: func(HTTPSelectionSample) {}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, n := range []int{2, 7, 8, 9, 15, 16, 17, 32, 35} {
+	for _, n := range []int{2, 7, 8, 9, 15, 16, 17, 32, 35, 47, 128, 255, 256, 257, 265, 513} {
 		for _, s := range []string{"red%20blue%20green", "abc%2520def%2526a", "daily%00calendar", "day%80%81week%82%83", "Z3JlZW4gYmFza2V0IGxpc3Q=", strings.Repeat("z", 63) + "."} {
 			var b strings.Builder
 			b.WriteString("GET /shop?")
@@ -76,7 +76,7 @@ func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 				if j > 0 {
 					b.WriteByte('&')
 				}
-				if j%9 == 7 {
+				if n <= 35 && j%9 == 7 || n == 47 && j == 29 || n == 265 && j == 258 {
 					b.WriteString("page=34&")
 				}
 				fmt.Fprintf(&b, "k%d=%s", j%5, s)
@@ -105,5 +105,56 @@ func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A scalar following a partial batch runs before its pending visitors.
+// Keep such a batch independent, even if all its values are equal.
+func TestHTTPRunAtCommitBoundary(t *testing.T) {
+	var w HTTPRegionWorkspace
+	const n = 300
+	w.views.fields = make([]httpFieldMeta, n)
+	b := &w.frame.batch
+	b.slots = make([]httpParamRef, n)
+	b.rawSlices = make([][]byte, n)
+	raw := []byte("display%20settings")
+	for i := range b.slots {
+		b.slots[i].loc = LocQuery
+		b.rawSlices[i] = raw
+	}
+	for head := 0; head < 7; head++ {
+		for _, test := range []struct {
+			stop  int
+			end   int
+			final bool
+		}{
+			{8, 8, false}, {9, 8, false}, {15, 8, false}, {16, 16, false}, {19, 16, false},
+			{31, 24, false}, {32, 32, false}, {63, 56, false}, {113, 112, false},
+			{9, 9, true}, {15, 15, true}, {17, 17, true}, {255, 255, true}, {256, 256, true},
+			{265, 256, false}, {289, 256, true},
+		} {
+			b.rawSlices = b.rawSlices[:n]
+			if test.final {
+				b.rawSlices = b.rawSlices[:test.stop]
+			} else {
+				b.rawSlices[test.stop] = []byte("1")
+			}
+			m := &w.views.fields[head]
+			m.copies = uint8(7 - head)
+			w.extendRun(head, 7, raw)
+			if end := head + int(m.copies) + 1; end != test.end {
+				t.Fatalf("head=%d stop=%d final=%v: end=%d want %d", head, test.stop, test.final, end, test.end)
+			}
+			if !test.final {
+				b.rawSlices[test.stop] = raw
+			}
+		}
+	}
+	b.rawSlices = b.rawSlices[:n]
+	w.views.fields[19].quotedRecord = true
+	w.views.fields[0].copies = 7
+	w.extendRun(0, 7, raw)
+	if w.views.fields[0].copies != 15 {
+		t.Fatal("run included an incompatible field")
 	}
 }
