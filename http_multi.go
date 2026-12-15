@@ -7,6 +7,7 @@ import (
 	"math"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/fieldpool"
 )
 
 // HTTPGlobalVector is the request-wide view of all admitted regions, including
@@ -85,15 +86,8 @@ func (r *HTTPMultiReport) pool() {
 		}
 		weight := f.Rank*f.Rank + .0001
 		sum += weight
-		for j, x := range f.Vector[:48] {
-			v[j] += weight * x
-		}
-		for j, x := range windowFeatures(f.Window) {
-			v[48+j] += weight * x
-		}
-		for j, x := range f.Vector[56:DimHTTPParamSketchStart] {
-			v[56+j] += weight * x
-		}
+		window := windowFeatures(f.Window)
+		fieldpool.Add((*[120]float32)(v), (*[128]float32)(&f.Vector), &window, weight)
 	}
 	if sum > 0 {
 		inv := 1 / sum
