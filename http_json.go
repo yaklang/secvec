@@ -219,6 +219,14 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 		observed = segmentInspected
 	}
 	for i < len(b) {
+		if len(b)-i >= 48 && b[i] >= 32 && b[i] < 128 && b[i] != '"' && b[i] != '\\' {
+			n, seen := jsonSpan.Scan(b[i:])
+			observed |= segmentFlags(seen)
+			i += n
+			if i == len(b) {
+				break
+			}
+		}
 		c := b[i]
 		if c == '"' {
 			g.observed = observed

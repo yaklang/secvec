@@ -141,6 +141,16 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 
 		// Handle active line comment
 		if inLineComm {
+			if n-i >= 48 && b != '\n' {
+				k, seen := lineCommentSpan.Scan(raw[i:])
+				observed |= segmentFlags(seen)
+				i += k
+				if i == n {
+					break
+				}
+				b = raw[i]
+				observed |= segmentByte[b]
+			}
 			if b == '\n' {
 				inLineComm = false
 				atLineStart = true
@@ -155,6 +165,16 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 
 		// Handle active /* ... */ block comment
 		if inBlockComm {
+			if n-i >= 48 && b != '\n' && b != '*' {
+				k, seen := blockCommentSpan.Scan(raw[i:])
+				observed |= segmentFlags(seen)
+				i += k
+				if i == n {
+					break
+				}
+				b = raw[i]
+				observed |= segmentByte[b]
+			}
 			if b == '*' && i+1 < n && raw[i+1] == '/' {
 				inBlockComm = false
 				observed |= segmentByte['/']
@@ -341,6 +361,28 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 			}
 			b = raw[i]
 			observed |= segmentByte[b]
+		} else if !atLineStart && i-segStart >= target && n-i >= 32 && segmentByte[b]&segmentLongPlainStop == 0 && b != ';' && b != ',' {
+			// Between the target and hard cut only syntax, statement
+			// delimiters and (at depth zero) relaxed spaces can split.
+			lim := min(n, segStart+hardMax-1)
+			table := statementSpan
+			if braceDepth+bracketDepth+parenDepth == 0 {
+				relax := segStart + target + (target*2)/5 - 1
+				if i < relax {
+					lim = min(lim, relax)
+				} else {
+					table = relaxedSpan
+				}
+			}
+			if lim-i >= 16 {
+				k, seen := table.Scan(raw[i:lim])
+				if k > 0 {
+					observed |= segmentFlags(seen)
+					i += k
+					// Re-enter fence recognition before consuming the delimiter.
+					continue
+				}
+			}
 		}
 
 		// Outside quotes: update atLineStart, comments, quotes, and bracket depth
@@ -663,6 +705,7 @@ var segmentByte = func() (table [256]segmentFlags) {
 // Inspect four ordinary bytes at a time. Keep the delimiter itself in the
 // caller, which has the quote and comment state and can consume two bytes.
 func skipSegmentBytes(raw []byte, i int, stop, flags segmentFlags) (int, segmentFlags) {
+	start := i
 	for i+4 <= len(raw) {
 		f := segmentByte[raw[i]] | segmentByte[raw[i+1]] | segmentByte[raw[i+2]] | segmentByte[raw[i+3]]
 		if f&stop != 0 {
@@ -670,6 +713,9 @@ func skipSegmentBytes(raw []byte, i int, stop, flags segmentFlags) (int, segment
 		}
 		flags |= f
 		i += 4
+		if i-start == 16 && len(raw)-i >= 32 {
+			return scanSegmentSpan(raw, i, stop, flags)
+		}
 	}
 	for i < len(raw) {
 		f := segmentByte[raw[i]]

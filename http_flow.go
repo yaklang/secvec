@@ -667,7 +667,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.stats.mark(HTTPFramingConflict)
 				}
 				fd.Host = reqSliceString(rawReq, reqStr, vBytes)
-				if bytes.IndexAny(vBytes, "'\"${}<>;/\\@") >= 0 {
+				if hostDelimiters.Contains(vBytes) {
 					addHeaderParam("host", vBytes)
 				}
 			case "content-type":
@@ -692,7 +692,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if pBatch.isRPC(fd.ContentType) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.95
 				}
-				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
+				if headerValueDelimiters.Contains(vBytes) {
 					addHeaderParam("content-type", vBytes)
 				}
 			case "grpc-encoding", "connect-content-encoding":
@@ -711,14 +711,14 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.stats.mark(HTTPContentCoding)
 				}
 				reqContentEncoding = vBytes
-				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
+				if headerValueDelimiters.Contains(vBytes) {
 					addHeaderParam("content-encoding", vBytes)
 				}
 			case "x-signature", "x-hub-signature", "x-hub-signature-256", "x-stripe-signature", "x-webhook-token", "x-slack-signature":
 				if httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.90 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.90
 				}
-				if pBatch.regions != nil && pBatch.regions.screen && bytes.IndexAny(vBytes, "<>'\"`${}();|\\%@") >= 0 {
+				if pBatch.regions != nil && pBatch.regions.screen && headerStatementDelimiters.Contains(vBytes) {
 					addHeaderParam(pBatch.headerName(kLow), vBytes)
 				}
 			case "user-agent":
@@ -727,19 +727,19 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				addHeaderParam("user-agent", vBytes)
 			case "accept-language":
 				hasAcceptLang = true
-				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
+				if headerValueDelimiters.Contains(vBytes) {
 					addHeaderParam("accept-language", vBytes)
 				}
 			case "sec-fetch-mode":
 				hasSecFetch = true
 				markerConflict = markerConflict || fetchMode != nil
 				fetchMode = vBytes
-				if bytes.IndexAny(vBytes, "<>'`${}()\\|%@") >= 0 {
+				if headerQuotedDelimiters.Contains(vBytes) {
 					addHeaderParam("sec-fetch-mode", vBytes)
 				}
 			case "sec-ch-ua":
 				hasSecFetch = true
-				if bytes.IndexAny(vBytes, "<>'`${}()\\|%@") >= 0 {
+				if headerQuotedDelimiters.Contains(vBytes) {
 					addHeaderParam("sec-ch-ua", vBytes)
 				}
 			case "authorization", "x-api-key", "x-auth-token":
@@ -789,7 +789,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if containsMIMEFoldASCII(vBytes, "chunked") {
 					isChunkedReq = true
 				}
-				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
+				if headerValueDelimiters.Contains(vBytes) {
 					addHeaderParam("transfer-encoding", vBytes)
 				}
 			case "referer":
@@ -1404,7 +1404,7 @@ func browserOriginHost(val []byte) ([]byte, bool) {
 	if len(s) == 0 || (len(s) == 4 && httpHasPrefixFold(s, "null")) {
 		return nil, true
 	}
-	if len(s) > 160 || bytes.IndexAny(s, " \t\r\n'\"<>`${};|\\@%?#") >= 0 {
+	if len(s) > 160 || authorityDelimiters.Contains(s) {
 		return nil, false
 	}
 	var hostPort []byte
@@ -1785,7 +1785,7 @@ func scoreBodySemanticSignals2x(sample []byte, tsc *httpProtocolFlags, hb *[40]f
 }
 
 func isNonTrivialHeaderBytes(kLow, val []byte) bool {
-	if bytes.IndexAny(val, "<>'\"`${}();|\\=%@") >= 0 {
+	if headerParameterDelimiters.Contains(val) {
 		return string(kLow) != "accept" || !isAcceptNegotiation(val)
 	}
 	if len(kLow) >= 2 && kLow[0] == 'x' && kLow[1] == '-' {
@@ -1850,7 +1850,7 @@ func isSuspiciousParamKeyBytes(k []byte) bool {
 	if reservedHTTPKey(k) {
 		return true
 	}
-	return bytes.IndexAny(k, "<>'\"`${}();|\\") >= 0
+	return keyDelimiters.Contains(k)
 }
 
 func hasSuspiciousOverflowBytes(b []byte) bool {
@@ -1904,14 +1904,21 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				// used by semantic ranking, in the existing boundary walk.
 				observed = segmentInspected
 				end = eq + 1
-				for end < len(raw) && raw[end] != sep {
-					c := raw[end]
-					if c == '+' {
-						plus = true
-						c = ' '
+				if len(raw)-end >= 48 && raw[end] != '&' && raw[end+1] != '&' && raw[end+2] != '&' && raw[end+3] != '&' {
+					n, seen := querySpan.Scan(raw[end:])
+					end += n
+					plus = segmentFlags(seen)&segmentPlus != 0
+					observed |= segmentFlags(seen) &^ segmentPlus
+				} else {
+					for end < len(raw) && raw[end] != sep {
+						c := raw[end]
+						if c == '+' {
+							plus = true
+							c = ' '
+						}
+						observed |= segmentByte[c]
+						end++
 					}
-					observed |= segmentByte[c]
-					end++
 				}
 			}
 		}

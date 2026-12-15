@@ -1,0 +1,96 @@
+//go:build !purego && !race
+
+#include "textflag.h"
+
+// The two 64-entry lookups for each half are disjoint. For bytes >= 128
+// use the NUL entry, which is also the non-ASCII class.
+TEXT ·scanBlocks(SB), NOSPLIT, $0-42
+ MOVD t+0(FP), R0
+ MOVD data_base+8(FP), R1
+ MOVD data_len+16(FP), R2
+ MOVD $0, R3
+ VLD1.P 64(R0), [V0.B16,V1.B16,V2.B16,V3.B16]
+ VLD1.P 64(R0), [V4.B16,V5.B16,V6.B16,V7.B16]
+ VLD1.P 64(R0), [V8.B16,V9.B16,V10.B16,V11.B16]
+ VLD1 (R0), [V12.B16,V13.B16,V14.B16,V15.B16]
+ VMOVI $64, V17.B16
+ VMOVI $0, V18.B16
+ VMOVI $0, V19.B16
+ VMOVI $0, V20.B16
+loop:
+ CMP $16, R2
+ BLT reduce
+ VLD1.P 16(R1), [V21.B16]
+ VUSHR $7,V21.B16,V22.B16
+ VCMEQ V22.B16,V18.B16,V22.B16
+ VAND V21.B16,V22.B16,V22.B16
+ VSUB V17.B16,V22.B16,V23.B16
+ VTBL V22.B16,[V0.B16,V1.B16,V2.B16,V3.B16],V24.B16
+ VTBL V22.B16,[V8.B16,V9.B16,V10.B16,V11.B16],V25.B16
+ VTBX V23.B16,[V4.B16,V5.B16,V6.B16,V7.B16],V24.B16
+ VTBX V23.B16,[V12.B16,V13.B16,V14.B16,V15.B16],V25.B16
+ VMOV V25.D[0],R4
+ VMOV V25.D[1],R5
+ ORR R4,R5,R6
+ TST $0x8080808080808080,R6
+ BNE stop
+ VORR V24.B16,V19.B16,V19.B16
+ VORR V25.B16,V20.B16,V20.B16
+ ADD $16,R3
+ SUB $16,R2
+ B loop
+stop:
+ // Select the first eight-byte half with a Stop bit. Keep only the
+ // bytes strictly before that bit when reducing both flag halves.
+ ANDS $0x8080808080808080,R4,R6
+ BNE low
+ AND $0x8080808080808080,R5,R6
+ ADD $8,R3
+ VMOV V24.D[0],R7
+ VMOV V24.D[1],R8
+ VMOV V25.D[0],R9
+ VMOV V25.D[1],R10
+ B trim
+low:
+ MOVD $0,R7
+ MOVD $0,R9
+ VMOV V24.D[0],R8
+ VMOV V25.D[0],R10
+trim:
+ RBIT R6,R6
+ CLZ R6,R6
+ LSR $3,R6,R6
+ ADD R6,R3
+ LSL $3,R6,R6
+ MOVD $1,R11
+ LSL R6,R11,R11
+ SUB $1,R11
+ AND R11,R8,R8
+ AND R11,R10,R10
+ ORR R8,R7,R7
+ ORR R10,R9,R9
+ VMOV V19.D[0],R8
+ VMOV V20.D[0],R10
+ ORR R8,R7,R7
+ ORR R10,R9,R9
+ B upper
+reduce:
+ // OR the lanes of all complete blocks, then pack the two bytes.
+ VMOV V19.D[0],R7
+ VMOV V20.D[0],R9
+upper:
+ VMOV V19.D[1],R8
+ VMOV V20.D[1],R10
+ ORR R8,R7,R7
+ ORR R10,R9,R9
+ ORR R7>>32,R7,R7
+ ORR R9>>32,R9,R9
+ ORR R7>>16,R7,R7
+ ORR R9>>16,R9,R9
+ ORR R7>>8,R7,R7
+ ORR R9>>8,R9,R9
+ AND $255,R7,R7
+ ORR R9<<8,R7,R7
+ MOVD R3,n+32(FP)
+ MOVH R7,flags+40(FP)
+ RET
