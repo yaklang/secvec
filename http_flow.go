@@ -32,7 +32,7 @@ type httpParamBatch struct {
 	views               *httpParamViews
 	formHint            bool
 	jsonLDKnown, jsonLD bool
-	wire                httpScanScratch
+	wire                requestScan
 	slots               []httpParamRef
 	rawSlices           [][]byte
 	sliceStack          [32][]byte
@@ -598,7 +598,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		// and body. Resolve it early only on duplicates or at the quota edge.
 		var origin, originHost []byte
 		originIndex := 0
-		finishOrigin := func(state *ragel.Scratch) {
+		finishOrigin := func(state *httpProtocolFlags) {
 			if state == nil {
 				_, _, _, state = sc.request.scan(nil, nil, nil, originHost, &pBatch.stats)
 			}
@@ -1732,7 +1732,7 @@ func isUUIDSegBytes(s []byte) bool {
 	return true
 }
 
-func scorePathSignals2x(sc *ragel.Scratch, method string, hb *[40]float32) {
+func scorePathSignals2x(sc *httpProtocolFlags, method string, hb *[40]float32) {
 	if sc == nil {
 		return
 	}
@@ -1770,7 +1770,7 @@ func scorePathSignals2x(sc *ragel.Scratch, method string, hb *[40]float32) {
 	}
 }
 
-func scoreBodySemanticSignals2x(sample []byte, tsc *ragel.Scratch, hb *[40]float32) {
+func scoreBodySemanticSignals2x(sample []byte, tsc *httpProtocolFlags, hb *[40]float32) {
 	eng := getRulesEngine()
 	isUpload := tsc.HasFlag(eng.httpWireFlags.bodyFormDisp) && tsc.HasFlag(eng.httpWireFlags.bodyFilename)
 	isRPC := tsc.HasFlag(eng.httpWireFlags.bodyRPCQuery) || (len(sample) > 2 && sample[0] == '[' && tsc.HasFlag(eng.httpWireFlags.bodyQueryKey))
@@ -2016,7 +2016,7 @@ func isTrivialSafeCookieValue(v []byte) bool {
 	return true
 }
 
-func scoreUserAgent2xBytes(sc *ragel.Scratch, hasAcceptLang, hasSecFetch bool, hdrCount int, hb *[40]float32) {
+func scoreUserAgent2xBytes(sc *httpProtocolFlags, hasAcceptLang, hasSecFetch bool, hdrCount int, hb *[40]float32) {
 	if sc == nil {
 		hb[Dim2xHTTPScannerUA-88] = 0.70
 		return

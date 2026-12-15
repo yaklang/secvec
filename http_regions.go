@@ -174,10 +174,8 @@ func (w *HTTPRegionWorkspace) Close() error {
 	if w.scanner != nil {
 		err = w.scanner.Close()
 	}
-	for _, sc := range w.frame.request.states {
-		if sc != nil {
-			err = errors.Join(err, sc.Close())
-		}
+	if sc := w.frame.request.scratch; sc != nil {
+		err = errors.Join(err, sc.Close())
 	}
 	if sc := w.frame.batch.wire.scratch; sc != nil {
 		err = errors.Join(err, sc.Close())
