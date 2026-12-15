@@ -212,6 +212,7 @@ type httpPeakPlan struct {
 }
 
 type httpPoolPlan struct {
+	first int // earliest possible exit for the paired request cuts
 	peaks *httpPeakPlan
 	steps []httpFeatureStep
 	dense bool
@@ -223,7 +224,8 @@ func planHTTPPool(low, high *httpTreeCut) (plan httpPoolPlan) {
 	}
 	p := featureplan.Compile(len(HTTPMultiVector{}), low.forest.trees, splitFeature)
 	plan.peaks = planHTTPPeaks(p.Mask)
-	plan.steps = poolSteps(p, low.firstPossibleExit(high))
+	plan.first = low.firstPossibleExit(high)
+	plan.steps = poolSteps(p, plan.first)
 	// Gathering dozens of columns in multiple passes loses to one
 	// contiguous vector fold, even if a few columns are unreferenced.
 	if len(plan.steps) > 0 && plan.steps[0].before == 0 && len(plan.steps[0].dims) >= 24 {

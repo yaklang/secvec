@@ -6,6 +6,8 @@ import (
 	_ "embed"
 	"math"
 	"sync"
+
+	"github.com/yaklang/secvec/internal/httpwalk"
 )
 
 // HTTPValueModel scores a single value independently of the request model,
@@ -140,9 +142,21 @@ func (c *httpTreeCut) testPooledPrefix(v []float32, high *httpTreeCut, report *H
 }
 
 func (c *httpTreeCut) testProjectedPrefix(v []float32, high *httpTreeCut, steps []httpFeatureStep, from httpFeatureSource) (hit, confident bool, trees int, sum float64) {
-	sum = c.forest.bias
+	return c.testBlocks(v, high, steps, from, 0)
+}
+
+// first is the earliest possible exit for this specific pair of cuts.
+// Advance the guaranteed prefix in one call only on an already projected
+// vector. With pending projections the step boundaries still apply.
+func (c *httpTreeCut) testBlocks(v []float32, high *httpTreeCut, steps []httpFeatureStep, from httpFeatureSource, first int) (hit, confident bool, trees int, sum float64) {
 	f := c.forest
-	for i := 0; i < len(f.trees); i += 8 {
+	sum = f.bias
+	start := 0
+	if first > 0 && len(steps) == 0 && c.levels != nil && len(v) >= f.width {
+		start = first
+		sum = httpwalk.Sum5(c.levels[:start/8], sum, v)
+	}
+	for i := start; i < len(f.trees); i += 8 {
 		if sum < c.bounds[i].lower {
 			return false, false, i, sum
 		}
@@ -157,7 +171,7 @@ func (c *httpTreeCut) testProjectedPrefix(v []float32, high *httpTreeCut, steps 
 			steps = steps[1:]
 		}
 		if c.levels != nil && len(v) >= f.width {
-			sum = c.levels[i/8].add(sum, v)
+			sum = c.levels[i/8].Add5(sum, v)
 		} else {
 			for _, nodes := range f.trees[i:min(i+8, len(f.trees))] {
 				sum += httpLeaf(nodes, v)
@@ -171,9 +185,7 @@ func (c *httpTreeCut) testProjectedPrefix(v []float32, high *httpTreeCut, steps 
 // Summing the suffix separately would round differently.
 func (c *httpTreeCut) completeMargin(v []float32, trees int, sum float64) float64 {
 	if c.levels != nil && len(v) >= c.forest.width {
-		for i := trees / 8; i < len(c.levels); i++ {
-			sum = c.levels[i].add(sum, v)
-		}
+		sum = httpwalk.Sum5(c.levels[trees/8:], sum, v)
 	} else {
 		for _, nodes := range c.forest.trees[trees:] {
 			sum += httpLeaf(nodes, v)

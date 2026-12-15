@@ -7,6 +7,8 @@ import (
 	"math"
 	"slices"
 	"sync"
+
+	"github.com/yaklang/secvec/internal/httpwalk"
 )
 
 // HTTPRegionRanker is a compact classifier trained on individually labelled
@@ -162,8 +164,6 @@ func (m *HTTPRegionRanker) fullProbability(prefix []float32) float32 {
 		return float32(sigmoid64(m.margin(prefix)))
 	}
 	sum := m.bias
-	for i := range m.shallow {
-		sum = m.shallow[i].addRank(sum, prefix)
-	}
+	sum = httpwalk.Sum3(m.shallow, sum, prefix)
 	return float32(sigmoid64(sum))
 }

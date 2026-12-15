@@ -61,12 +61,20 @@ func TestHTTPLevelTrees(t *testing.T) {
 				for _, tree := range m.trees[8*j : 8*(j+1)] {
 					ref += httpLeaf(tree, v)
 				}
-				sum = blocks[j].add(sum, v)
+				sum = blocks[j].Add5(sum, v)
 				if math.Float64bits(sum) != math.Float64bits(ref) {
 					t.Fatalf("block %d case %d changed margin", j, n)
 				}
 			}
 			got, confident, count, prefix := c.testPrefix(v, h)
+			if c == &f.request {
+				var r HTTPMultiReport
+				copy(r.Vector[:], v)
+				hit, high, stopped, margin := f.testRequest(&r, nil)
+				if hit != got || high != confident || stopped != count || math.Float64bits(margin) != math.Float64bits(prefix) {
+					t.Fatalf("first possible exit %d changed request prefix for case %d", f.pool.first, n)
+				}
+			}
 			if full := c.completeMargin(v, count, prefix); math.Float64bits(full) != math.Float64bits(sum) {
 				t.Fatalf("resuming at tree %d changed margin for case %d", count, n)
 			}

@@ -80,5 +80,5 @@ func (f *HTTPFilter) testRequest(r *HTTPMultiReport, steps []httpFeatureStep) (b
 	if p := f.prefix; p != nil && len(steps) == 0 && p.matches(&r.Vector) {
 		return p.hit, p.high, p.trees, p.sum
 	}
-	return f.request.testPooledPrefix(r.Vector[:], &f.highRequest, r, steps)
+	return f.request.testBlocks(r.Vector[:], &f.highRequest, steps, httpFeatureSource{report: r}, f.pool.first)
 }
