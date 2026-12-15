@@ -4,10 +4,16 @@ package main
 
 import (
 	"context"
+	"flag"
 	"fmt"
 
 	sv "github.com/yaklang/secvec"
+	"github.com/yaklang/secvec/cmd/internal/benchflag"
 )
+
+type framingOptions = sv.HTTPFramingOptions
+
+func bindFraming(f *flag.FlagSet, o *framingOptions) { benchflag.BindFraming(f, o) }
 
 type httpLane struct {
 	cfg   sv.HTTPWorkerConfig
@@ -39,6 +45,10 @@ func configureHTTP(s settings, hashes map[string]string, rank *sv.PayloadSemanti
 	m.Limits.MaxRegions = s.MaxFields
 	m.Limits.MaxBytes, m.MaxDecodeBytes = s.StageBytes, s.StageBytes
 	cfg := sv.HTTPWorkerConfig{Detector: d, Multi: m, Version: 1, MaxRequestBytes: int(s.Frame), Representation: sv.HTTPRecord1}
+	cfg.Budget = sv.HTTPByteBudget{StandardBytes: s.StandardBytes, RecordReserve: s.RecordReserve}
+	if s.Framing != nil {
+		cfg.Framing = *s.Framing
+	}
 	if s.Wire {
 		cfg.Representation = sv.HTTPWire1
 		cfg.Framing.WireMessage = true
@@ -54,13 +64,16 @@ func configureHTTP(s settings, hashes map[string]string, rank *sv.PayloadSemanti
 	if rank != nil {
 		return configureJoint(s, cfg, input, hashes, rank)
 	}
-	return setup{hashes: hashes, makeLane: func() lane {
+	return setup{hashes: hashes, makeLane: func() (lane, error) {
 		if s.Mode == "shadow" {
-			return &shadowLane{plan: plan, input: input}
+			return &shadowLane{plan: plan, input: input}, nil
 		}
 		w := &httpLane{cfg: cfg, input: input}
 		w.work.SetFramingOptions(cfg.Framing)
-		return w
+		if err := w.work.SetByteBudget(cfg.Budget); err != nil {
+			return nil, err
+		}
+		return w, nil
 	}}, nil
 }
 

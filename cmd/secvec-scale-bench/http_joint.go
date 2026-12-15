@@ -21,10 +21,13 @@ func configureJoint(s settings, cfg sv.HTTPWorkerConfig, input sv.HTTPInputState
 		return setup{}, err
 	}
 	hashes["joint"] = h
-	return setup{hashes: hashes, makeLane: func() lane {
+	return setup{hashes: hashes, makeLane: func() (lane, error) {
 		w := &jointLane{cfg: cfg, input: input, rank: m}
 		w.work.SetFramingOptions(cfg.Framing)
-		return w
+		if err := w.work.SetByteBudget(cfg.Budget); err != nil {
+			return nil, err
+		}
+		return w, nil
 	}}, nil
 }
 

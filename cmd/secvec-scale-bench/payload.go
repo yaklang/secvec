@@ -52,7 +52,9 @@ func configure(s settings) (setup, error) {
 		if err != nil {
 			return setup{}, err
 		}
-		return setup{makeLane: func() lane { return &payloadLane{m: m, rank: rank, pooled: s.Mode == "payload-pooled"} }, hashes: hashes}, nil
+		return setup{makeLane: func() (lane, error) {
+			return &payloadLane{m: m, rank: rank, pooled: s.Mode == "payload-pooled"}, nil
+		}, hashes: hashes}, nil
 	case "http", "shadow", "http-semantic":
 		return configureHTTP(s, hashes, rank)
 	default:

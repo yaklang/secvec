@@ -15,11 +15,19 @@ type percentiles struct {
 	Mean float64 `json:"mean_ns"`
 }
 type group struct {
-	Records  int         `json:"records"`
-	Bytes    int64       `json:"bytes"`
-	Fields   int64       `json:"fields"`
-	Complete int         `json:"complete"`
-	Service  percentiles `json:"service"`
+	Records         int          `json:"records"`
+	Bytes           int64        `json:"bytes"`
+	Fields          int64        `json:"fields"`
+	Selected        int64        `json:"selected"`
+	PayloadBytes    int64        `json:"payload_bytes"`
+	Alerts          int          `json:"alerts"`
+	Reviews         int          `json:"reviews"`
+	Complete        int          `json:"complete"`
+	CompleteBytes   int64        `json:"complete_input_bytes"`
+	CompletePayload int64        `json:"complete_payload_bytes"`
+	Service         percentiles  `json:"service"`
+	Queue           *percentiles `json:"queue,omitempty"`
+	EndToEnd        *percentiles `json:"end_to_end,omitempty"`
 }
 type report struct {
 	Schema          string            `json:"schema"`
@@ -82,11 +90,18 @@ type report struct {
 	Service         percentiles       `json:"service"`
 	Queue           *percentiles      `json:"queue,omitempty"`
 	QueueDepth      *float64          `json:"average_queue_depth,omitempty"`
+	PeakQueueDepth  *int              `json:"peak_queue_depth,omitempty"`
 	EndToEnd        percentiles       `json:"end_to_end"`
 	FirstLag        *percentiles      `json:"first_quarter_queue,omitempty"`
 	LastLag         *percentiles      `json:"last_quarter_queue,omitempty"`
 	Drain           int64             `json:"after_last_arrival_ns,omitempty"`
 	Groups          map[string]group  `json:"groups"`
+
+	// Mutually exclusive within Incomplete. The first two are also
+	// included in the corresponding overall verdict counts.
+	IncompleteAlerts  int `json:"incomplete_alerts"`
+	IncompleteReviews int `json:"incomplete_reviews"`
+	IncompleteOnly    int `json:"incomplete_only"`
 }
 
 func distribution(v []int64) percentiles {
@@ -201,6 +216,52 @@ func mediaGroup(raw []byte) string {
 	}
 }
 
+// Count scheduled but unstarted requests immediately after each arrival.
+// A worker starting at that instant removes its request immediately. The
+// peak must occur at an arrival, even if workers start out of order.
+func peakQueue(times []sample, rate int64, starts []int64) int {
+	clear(starts)
+	last := int64(due(len(times)-1, rate))
+	for i, t := range times {
+		at := int64(due(i, rate))
+		wait := max(0, t.queue)
+		if wait > last-at {
+			continue // unstarted through the final arrival
+		}
+		// First arrival at or after start. Bounding start by last
+		// caps the product at (len(times)-1)*1e9.
+		j := ((at+wait)*rate + 999999999) / 1e9
+		starts[j]++
+	}
+	var peak, waiting int
+	for _, count := range starts {
+		waiting += 1 - int(count)
+		peak = max(peak, waiting)
+	}
+	return peak
+}
+
+// Reuse one scratch slice for all group histograms. Compute end-to-end
+// latency for each request before sorting since quantiles do not add.
+func (g *group) summarize(indices []int, times []sample, scratch []int64, scheduled bool) {
+	buf := scratch[:len(indices)]
+	for j, i := range indices {
+		buf[j] = times[i].service
+	}
+	g.Service = distribution(buf)
+	if scheduled {
+		for j, i := range indices {
+			buf[j] = times[i].queue
+		}
+		queue := distribution(buf)
+		for j, i := range indices {
+			buf[j] = times[i].service + times[i].queue
+		}
+		total := distribution(buf)
+		g.Queue, g.EndToEnd = &queue, &total
+	}
+}
+
 // Reporting is outside the timer. Incomplete findings can overlap
 // alerts and reviews. They never enter the complete pass counter.
 func (r *report) finish(rows []input, times []sample) {
@@ -208,7 +269,7 @@ func (r *report) finish(rows []input, times []sample) {
 	r.Records = n
 	r.Issues = make(map[uint32]int)
 	r.Groups = make(map[string]group)
-	groups := make(map[string][]int64)
+	groups := make(map[string][]int)
 	service := make([]int64, n)
 	for i, row := range rows {
 		v := row.want
@@ -240,9 +301,19 @@ func (r *report) finish(rows []input, times []sample) {
 		if v.Policy != 0 {
 			r.Violations++
 		}
+		coverage := "coverage/complete"
 		if v.Incomplete {
+			coverage = "coverage/incomplete"
 			r.Incomplete++
 			r.Issues[v.Issues]++
+			switch {
+			case v.Alert:
+				r.IncompleteAlerts++
+			case v.Review:
+				r.IncompleteReviews++
+			default:
+				r.IncompleteOnly++
+			}
 		} else {
 			r.CompleteBytes += size
 			r.CompletePayload += int64(v.Payload)
@@ -256,10 +327,10 @@ func (r *report) finish(rows []input, times []sample) {
 			r.Passes++
 		}
 		service[i] = times[i].service
-		keys := []string{lengthGroup(int(size)), workGroup(r.Settings.Mode, v)}
+		keys := [4]string{lengthGroup(int(size)), workGroup(r.Settings.Mode, v), coverage}
 		switch r.Settings.Mode {
 		case "http", "shadow", "http-semantic":
-			keys = append(keys, mediaGroup(row.raw))
+			keys[3] = mediaGroup(row.raw)
 		case "semantic":
 			k := "terminal/zero"
 			if v.Terminals == 1 {
@@ -267,29 +338,44 @@ func (r *report) finish(rows []input, times []sample) {
 			} else if v.Terminals > 1 {
 				k = "terminal/multiple"
 			}
-			keys = append(keys, k)
+			keys[3] = k
 		}
 		for _, key := range keys {
+			if key == "" {
+				continue
+			}
 			g := r.Groups[key]
 			g.Records++
 			g.Bytes += size
 			g.Fields += int64(v.Fields)
+			g.Selected += int64(v.Selected)
+			g.PayloadBytes += int64(v.Payload)
+			if v.Alert {
+				g.Alerts++
+			}
+			if v.Review {
+				g.Reviews++
+			}
 			if !v.Incomplete {
 				g.Complete++
+				g.CompleteBytes += size
+				g.CompletePayload += int64(v.Payload)
 			}
 			r.Groups[key] = g
-			groups[key] = append(groups[key], service[i])
+			groups[key] = append(groups[key], i)
 		}
 	}
+	r.Service = distribution(service)
 	for name, seq := range groups {
 		g := r.Groups[name]
-		g.Service = distribution(seq)
+		g.summarize(seq, times, service, r.Settings.Rate > 0)
 		r.Groups[name] = g
 	}
-	r.Service = distribution(service)
 	r.EndToEnd = r.Service
 	if r.Settings.Rate > 0 {
 		lag := make([]int64, n)
+		peak := peakQueue(times, r.Settings.Rate, lag)
+		r.PeakQueueDepth = &peak
 		for i, s := range times {
 			lag[i] = s.queue
 			service[i] = s.service + s.queue

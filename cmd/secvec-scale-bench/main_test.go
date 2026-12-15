@@ -65,6 +65,86 @@ func TestInputIntegrity(t *testing.T) {
 	}
 }
 
+func TestReserveFlags(t *testing.T) {
+	for _, args := range []string{
+		"-standard-bytes 1",
+		"-mode shadow -record-reserve",
+		"-mode http -standard-bytes -1",
+		"-mode http-semantic -semantic-model a -joint-model b -stage-bytes 64 -standard-bytes 65",
+	} {
+		if _, err := parse(strings.Fields(args), io.Discard); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+	s := cli(t, "-mode", "http-semantic", "-semantic-model", "a", "-joint-model", "b", "-stage-bytes", "512", "-standard-bytes", "128", "-record-reserve")
+	if !s.RecordReserve || s.StandardBytes != 128 || s.StageBytes != 512 {
+		t.Fatal(s)
+	}
+}
+
+func TestPeakQueue(t *testing.T) {
+	// Compare to a direct enumeration at every arrival. Include starts
+	// on an arrival boundary, tiny rates and out-of-order workers.
+	for _, rate := range []int64{1, 3, 17, 65537, 999999999, 1e9} {
+		times := make([]sample, 61)
+		scratch := make([]int64, len(times))
+		if peak := peakQueue(times, rate, scratch); peak != 0 {
+			t.Fatal("idle", rate, peak)
+		}
+		for i := range times {
+			times[i].queue = int64(due(i+(i*7)%11, rate)-due(i, rate)) + int64(i%2)
+		}
+		times[0].queue = 1<<63 - 1
+		var want int
+		for i := range times {
+			n := 0
+			for j := 0; j <= i; j++ {
+				if times[j].queue > int64(due(i, rate)-due(j, rate)) {
+					n++
+				}
+			}
+			want = max(want, n)
+		}
+		if got := peakQueue(times, rate, scratch); got != want {
+			t.Fatalf("rate %d: peak %d, want %d", rate, got, want)
+		}
+	}
+}
+
+func TestCoverageGroups(t *testing.T) {
+	rows := []input{
+		{raw: []byte{1, 2}, want: observation{Payload: 1, Selected: 1, Review: true, Incomplete: true}},
+		{raw: []byte{2, 3, 4}, want: observation{Payload: 2, Alert: true, Incomplete: true}},
+		{raw: []byte{3}, want: observation{Incomplete: true}},
+		{raw: []byte{4, 5}, want: observation{Payload: 2, Selected: 2}},
+	}
+	times := []sample{{90, 1}, {80, 4}, {1, 500}, {10, 2}}
+	for _, rate := range []int64{0, 1e9} {
+		r := report{Settings: settings{Workers: 2, Rate: rate}, Elapsed: 1e6}
+		r.finish(rows, times)
+		if r.Incomplete != 3 || r.IncompleteOnly != 1 || r.IncompleteAlerts != 1 || r.IncompleteReviews != 1 ||
+			r.Passes != 1 || r.CompleteBytes != 2 || r.CompletePayload != 2 {
+			t.Fatal(r)
+		}
+		g := r.Groups["coverage/incomplete"]
+		if g.Records != 3 || g.Alerts != 1 || g.Reviews != 1 || g.Bytes != 6 || g.PayloadBytes != 3 || g.Selected != 1 ||
+			g.CompleteBytes != 0 || g.Complete != 0 || g.CompletePayload != 0 || g.Service.P50 != 80 {
+			t.Fatal(g)
+		}
+		if full := r.Groups["coverage/complete"]; full.Records != 1 || full.Complete != 1 || full.CompletePayload != 2 || full.CompleteBytes != 2 {
+			t.Fatal(full)
+		}
+		if rate == 0 {
+			if g.EndToEnd != nil || g.Queue != nil || r.PeakQueueDepth != nil {
+				t.Fatal("scheduled fields in saturation results")
+			}
+		} else if g.EndToEnd == nil || g.Queue == nil || g.Queue.P50 != 4 || g.EndToEnd.P50 != 91 ||
+			r.PeakQueueDepth == nil || *r.PeakQueueDepth != 3 {
+			t.Fatal(g, r.PeakQueueDepth)
+		}
+	}
+}
+
 type fake struct {
 	calls atomic.Int64
 	drift bool

@@ -22,21 +22,24 @@ import (
 )
 
 type settings struct {
-	Mode            string `json:"mode"`
-	Workers         int    `json:"workers"`
-	Runs            int    `json:"runs"`
-	Rate            int64  `json:"arrival_per_second"`
-	Shuffle         int64  `json:"shuffle_seed"`
-	Batch           int    `json:"batch"`
-	Warm            int    `json:"warm_per_worker"`
-	MaxFields       int    `json:"max_fields"`
-	MaxK            int    `json:"max_k"`
-	StageBytes      int    `json:"stage_bytes"`
-	Frame           int64  `json:"max_frame_bytes"`
-	Records         int    `json:"max_records"`
-	Budget          int64  `json:"input_limit"`
-	Wire            bool   `json:"wire"`
-	Capture         bool   `json:"capture_complete"`
+	Mode            string          `json:"mode"`
+	Workers         int             `json:"workers"`
+	Runs            int             `json:"runs"`
+	Rate            int64           `json:"arrival_per_second"`
+	Shuffle         int64           `json:"shuffle_seed"`
+	Batch           int             `json:"batch"`
+	Warm            int             `json:"warm_per_worker"`
+	MaxFields       int             `json:"max_fields"`
+	MaxK            int             `json:"max_k"`
+	StageBytes      int             `json:"stage_bytes"`
+	StandardBytes   int             `json:"standard_bytes,omitempty"`
+	RecordReserve   bool            `json:"record_reserve,omitempty"`
+	Frame           int64           `json:"max_frame_bytes"`
+	Records         int             `json:"max_records"`
+	Budget          int64           `json:"input_limit"`
+	Wire            bool            `json:"wire"`
+	Framing         *framingOptions `json:"framing,omitempty"`
+	Capture         bool            `json:"capture_complete"`
 	semantic, joint string
 }
 
@@ -53,25 +56,37 @@ func parse(args []string, diag io.Writer) (s settings, err error) {
 	f.IntVar(&s.MaxFields, "max-fields", 8192, "HTTP field cap")
 	f.IntVar(&s.MaxK, "max-k", 32, "HTTP local vector cap")
 	f.IntVar(&s.StageBytes, "stage-bytes", 128<<10, "HTTP field payload and decoder limits")
+	f.IntVar(&s.StandardBytes, "standard-bytes", 0, "HTTP standard byte limit, reserving the rest of -stage-bytes for whole plain bodies and uploads")
+	f.BoolVar(&s.RecordReserve, "record-reserve", false, "share the reserve across untransformed JSON and form fields, keeping -standard-bytes per field")
 	f.Int64Var(&s.Frame, "max-frame-bytes", 16<<20, "maximum bytes in a frame")
 	f.IntVar(&s.Records, "max-records", 2_000_000, "maximum input records")
 	f.Int64Var(&s.Budget, "max-bytes", 1<<30, "maximum input including framing")
-	f.BoolVar(&s.Wire, "wire", false, "require HTTP/1 wire framing for independently delimited messages")
+	var framing framingOptions
+	bindFraming(f, &framing)
+	f.BoolVar(&framing.WireMessage, "wire", false, "require HTTP/1 wire framing for independently delimited messages")
 	f.BoolVar(&s.Capture, "capture-complete", false, "trusted adapter asserts complete HTTP capture")
 	f.StringVar(&s.semantic, "semantic-model", "", "private SVSEMR01 path for semantic modes")
 	f.StringVar(&s.joint, "joint-model", "", "private request-level model for http-semantic")
 	if err = f.Parse(args); err != nil {
 		return
 	}
+	// Preserve the original settings for wire-only and default replays.
+	s.Wire = framing.WireMessage
+	if framing != (framingOptions{WireMessage: s.Wire}) {
+		s.Framing = &framing
+	}
 	if f.NArg() != 0 || s.Workers < 1 || s.Workers > 256 || s.Runs < 1 || s.Rate < 0 || s.Rate > 1e9 || s.Batch <= 0 || s.Batch > 1<<20 ||
 		s.Warm < 0 || s.Frame < 1 || int64(int(s.Frame)) != s.Frame || s.Budget < 9 || s.Records < 1 || s.Records > 100_000_000 ||
-		s.MaxFields <= 0 || s.MaxK <= 0 || s.StageBytes <= 0 {
+		s.MaxFields <= 0 || s.MaxK <= 0 || s.StageBytes <= 0 || s.StandardBytes < 0 || s.StandardBytes > s.StageBytes {
 		return s, errors.New("invalid benchmark configuration")
+	}
+	if s.RecordReserve && s.StandardBytes == 0 {
+		return s, errors.New("-record-reserve requires positive -standard-bytes")
 	}
 	switch s.Mode {
 	case "payload", "payload-pooled", "semantic":
-		if s.Capture || s.Wire {
-			return s, errors.New("capture and wire options require HTTP input")
+		if s.Capture || s.Wire || s.Framing != nil || s.StandardBytes != 0 {
+			return s, errors.New("capture, framing and reserve options require HTTP input")
 		}
 	case "http", "shadow", "http-semantic":
 	default:
@@ -109,7 +124,7 @@ type lane interface {
 	close() error
 }
 type setup struct {
-	makeLane func() lane
+	makeLane func() (lane, error)
 	hashes   map[string]string
 }
 
@@ -204,7 +219,11 @@ func run(s settings, src io.Reader, dst io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
-	ref, err := reference(rows, f.makeLane())
+	serial, err := f.makeLane()
+	if err != nil {
+		return err
+	}
+	ref, err := reference(rows, serial)
 	if err != nil {
 		return err
 	}
@@ -224,7 +243,10 @@ func run(s settings, src io.Reader, dst io.Writer) (err error) {
 	runtime.ReadMemStats(&before)
 	s.Warm = min(s.Warm, len(rows))
 	for j := range lanes {
-		w := f.makeLane()
+		w, e := f.makeLane()
+		if e != nil {
+			return fmt.Errorf("initialize lane %d: %w", j, e)
+		}
 		lanes[j] = w
 		defer func() { err = errors.Join(err, w.close()) }()
 	}

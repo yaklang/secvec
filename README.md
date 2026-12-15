@@ -1047,6 +1047,79 @@ in separate runs. `header_cache_lookups`, `header_cache_hits` and
 `header_reused_bytes` include the User-Agent subset reported separately
 under `user_agent_*`. Each timed pass starts with an empty cache.
 
+### Worker scaling and fixed arrivals
+
+Build `cmd/secvec-scale-bench` for a separate multi-worker replay. It reads
+the same private binary frames as `secvec-replay`. Each worker owns its
+scratch and shares the read-only models. The command sets `GOMAXPROCS` to
+the worker count. An ordered serial pass computes the reference digest.
+Warm-up and timed passes check each observation against its own reference.
+Input limits reject an oversized corpus as a whole.
+
+| Mode | Path | Additional inputs |
+| --- | --- | --- |
+| `payload` | Reusable `PayloadWorker` | |
+| `payload-pooled` | Default `DetectPayload` | |
+| `semantic` | Payload with experimental ranking | `-semantic-model` |
+| `http` | `DetectResultInto` | |
+| `shadow` | `HTTPWorker.Inspect` | |
+| `http-semantic` | HTTP with experimental ranking | `-semantic-model` and its matching `-joint-model` |
+
+Use a fresh private output directory for each configuration. This example
+uses complete HTTP records. Only set `-capture-complete` when the capture
+guarantees it. Use `-wire` for framed HTTP/1 wire messages. HTTP modes
+require the `minirehs_regions` build tag.
+
+```sh
+go build -tags minirehs_regions -o "$work/scale" ./cmd/secvec-scale-bench
+series=$(mktemp -d "$work/http.XXXXXXXX")
+for workers in 1 2 4 8 12 16 20; do
+    for rate in 0 20000; do
+        "$work/scale" -mode http -capture-complete -workers "$workers" \
+            -runs 3 -shuffle 2601 -batch 1 -rate "$rate" \
+            < "$frames" > "$series/$workers-$rate.jsonl" || exit 1
+    done
+done
+python3 tools/secvec-bench/scale.py --out "$series/summary.json" "$series"/*.jsonl
+```
+
+With `-rate 0` workers run at saturation. A positive rate schedules a
+fixed number of arrivals per second across all workers. Each arrival is
+timed from its intended start, including scheduler delay and any backlog.
+The benchmark drains the entire queue. `service` covers detector time,
+`queue` covers time to first execution and `end_to_end` includes both.
+The peak counts arrivals still waiting to start. Compare first and last
+quarter delays and the drain time to identify persistent overload. Sweep
+rates around each measured capacity. Keep `-batch 1` for comparable
+saturation and scheduled measurements.
+
+The summary checks input, build, model and serial result digests and
+compares only matching settings. It reports medians and ranges across
+passes, including each pass's latency percentiles. Parallel efficiency
+uses complete input throughput relative to one worker at saturation.
+Complete byte rates count only fully covered records and charge the
+entire elapsed time. Payload bytes count work on payloads inside those
+records. Incomplete results can also have alerts or reviews. Check
+`incomplete_only` for the remainder. Group timing by byte size, field
+count, media type or semantic reading to distinguish workload changes.
+Go allocation rate and estimated retained heap per worker exclude C
+allocations. Process peak RSS includes setup and the reference pass.
+
+To evaluate more capacity for plain bodies and uploads, set a higher
+`-stage-bytes` and retain a lower `-standard-bytes`. Adding
+`-record-reserve` lets eligible JSON and form values share the reserve
+while preserving the per-field limit. Compare coverage and decisions on
+the same input before adopting a different budget.
+
+For HTTP workloads, `-wire` and `-wire-framing` both require HTTP/1 wire
+framing. Use `-unfold-headers`, `-json-containers`, `-base64-json`,
+`-json-single-quotes` or `-json-bare-keys` only for workloads with the
+corresponding upstream contract. These options apply to the detector,
+the shadow worker and the joint ranker. The report records the contract
+in `settings.framing` when any extension is active. A fully scanned
+request can still have a protocol anomaly. `-capture-complete` describes
+the input capture independently of these parser settings.
+
 ### Replaying the offline benchmarks
 
 The [benchmark catalog](tools/secvec-bench/benchmarks.json) maps B01–B12

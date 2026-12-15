@@ -5,8 +5,60 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
+	"strings"
 	"testing"
 )
+
+func TestHTTPFraming(t *testing.T) {
+	message := func(body string) string {
+		return fmt.Sprintf("POST /events HTTP/1.1\r\nHost: test.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	}
+	good := []string{message("{}[]"), message("e30="), message("{key:'text'}")}
+	data := frames(append(good, message("{}["))...)
+	flags := []string{"-json-containers", "-base64-json", "-json-bare-keys", "-json-single-quotes", "-unfold-headers"}
+	for _, opt := range flags {
+		if _, err := parse([]string{"-mode", "payload", opt}, io.Discard); err == nil {
+			t.Fatal("accepted HTTP contract for payload", opt)
+		}
+	}
+	for _, mode := range []string{"http", "shadow"} {
+		for _, enabled := range []bool{false, true} {
+			args := []string{"-mode", mode, "-runs", "1", "-workers", "2", "-capture-complete"}
+			if enabled {
+				args = append(args, "-wire-framing")
+				args = append(args, flags...)
+			} else {
+				args = append(args, "-wire")
+			}
+			var dst bytes.Buffer
+			if err := run(cli(t, args...), bytes.NewReader(data), &dst); err != nil {
+				t.Fatal(err)
+			}
+			var r report
+			if err := json.Unmarshal(dst.Bytes(), &r); err != nil {
+				t.Fatal(err)
+			}
+			o := r.Settings.Framing
+			if !r.Settings.Wire || (o != nil) != enabled {
+				t.Fatalf("%s framing settings lost", mode)
+			}
+			if !enabled {
+				if r.Incomplete != len(good)+1 {
+					t.Fatalf("%s strict parsing omitted gaps, got %d", mode, r.Incomplete)
+				}
+				continue
+			}
+			if !o.WireMessage || !o.JSONContainers || !o.Base64JSON || !o.JSONBareKeys || !o.JSONSingleQuotes || !o.UnfoldHeaders {
+				t.Fatalf("%s options changed in report, got %+v", mode, o)
+			}
+			if r.Incomplete != 1 || r.Protocol < len(good) {
+				t.Fatalf("%s gaps=%d protocol observations=%d", mode, r.Incomplete, r.Protocol)
+			}
+		}
+	}
+}
 
 func TestHTTPEnvelope(t *testing.T) {
 	const sample = "GET /demo?q=happy%20day HTTP/1.1\r\nHost: test.invalid\r\n\r\n"
@@ -32,6 +84,39 @@ func TestHTTPEnvelope(t *testing.T) {
 				}
 			} else if r.CompleteBytes != 0 || r.Incomplete != 3 || r.Passes != 0 || r.CompletePayload != 0 {
 				t.Fatal(r)
+			}
+		}
+	}
+}
+
+func TestHTTPRecordReserve(t *testing.T) {
+	request := func(body string) string {
+		return fmt.Sprintf("POST /form HTTP/1.1\r\nHost: test.invalid\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	}
+	value := strings.Repeat("a", 96)
+	pair := request(fmt.Sprintf(`{"left":"%s","right":"%s"}`, value, value))
+	large := request(fmt.Sprintf(`{"single":"%s"}`, value+value))
+	for _, mode := range []string{"http", "shadow"} {
+		for _, share := range []bool{false, true} {
+			args := []string{"-mode", mode, "-runs", "1", "-workers", "2", "-capture-complete", "-standard-bytes", "128", "-stage-bytes", "512"}
+			if share {
+				args = append(args, "-record-reserve")
+			}
+			s := cli(t, args...)
+			var dst bytes.Buffer
+			if err := run(s, bytes.NewReader(frames(pair, large)), &dst); err != nil {
+				t.Fatal(err)
+			}
+			var r report
+			if err := json.Unmarshal(dst.Bytes(), &r); err != nil {
+				t.Fatal(err)
+			}
+			want := int64(0)
+			if share {
+				want = int64(len(pair))
+			}
+			if r.CompleteBytes != want || r.Settings.StandardBytes != 128 || r.Settings.RecordReserve != share {
+				t.Fatalf("%s share=%v: completed %d bytes, want %d; issues %v", mode, share, r.CompleteBytes, want, r.Issues)
 			}
 		}
 	}
