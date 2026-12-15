@@ -462,9 +462,27 @@ func evaluatePreScannedSegmentVector(
 	reuseCleanSummary bool,
 	outSum *segmentSummary,
 ) PVec2x {
-	var v2 PVec2x
+	var v PVec2x
+	projectScannedSegment(eng, ws, fullDoc, seg, sp, profile, docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum, &v, nil)
+	return v
+}
+
+func projectScannedSegment(
+	eng *payloadRulesEngine,
+	ws *embedWorkspace,
+	fullDoc []byte,
+	seg []byte,
+	sp SegmentSpan,
+	profile SensitivityProfile,
+	docUnclosedQuote bool,
+	docBracketImb int,
+	allowNeedleFocus bool,
+	reuseCleanSummary bool,
+	outSum *segmentSummary,
+	v2 *PVec2x, pending *pendingSpectrum,
+) {
 	if len(seg) == 0 {
-		return v2
+		return
 	}
 	outSum.inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
 		(outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore < 0.45)
@@ -758,8 +776,8 @@ func evaluatePreScannedSegmentVector(
 	// morphology projections run in both cases.
 	ids := &eng.ids
 	var act primitiveFacts
-	if !zeroChains || eng.independentPrimitive(ws, &v2, arithProbe, flagJavaSerMagic, decViewActive) {
-		act = eng.projectPrimitives(&v2, ws, outSum, profile, &chainScores, bg, morphSrc, normView, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
+	if !zeroChains || eng.independentPrimitive(ws, v2, arithProbe, flagJavaSerMagic, decViewActive) {
+		act = eng.projectPrimitives(v2, ws, outSum, profile, &chainScores, bg, morphSrc, normView, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
 	}
 
 	// Read regular expression, configuration and log scores.
@@ -953,7 +971,7 @@ func evaluatePreScannedSegmentVector(
 	// 79: suppress_article_html
 	if validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && v2[DimPrimPromptInj] < 0.28 && v2[Dim2xEvasionPackerObfusc] < 0.30 {
 		if authenticFencedDoc {
-			dampBenignDocumentPrimitives(&v2)
+			dampBenignDocumentPrimitives(v2)
 			v2[Dim2xSuppressArticleHTML] = 0.95
 			v2[Dim2xSuppressProse] = 0.88
 		} else if outSum.docArticleSignal >= 0.50 && v2[DimPrimXSSEventProto] == 0 && v2[DimPrimXXEEntity] == 0 &&
@@ -1057,6 +1075,13 @@ func evaluatePreScannedSegmentVector(
 	}
 
 	// ==================== Grey-Box Spectrum [40..47] & Opaque Sketch [48..59] ====================
+	// The HTTP selector can reject a candidate using the other
+	// coordinates. Never let the local merged bigram array escape.
+	if pending != nil && zeroChains && len(morphSrc) == len(seg) {
+		pending.n, pending.normalized = n, decViewActive
+		pending.merge = ws.cv.b64Len >= 6
+		return
+	}
 	if n > 1 {
 		var bgPtr *[ragel.MaxCategories][ragel.MaxCategories]uint16
 		if !zeroChains {
@@ -1065,16 +1090,51 @@ func evaluatePreScannedSegmentVector(
 		projectSyntaxSpectrum(&st.Trans, n-1, bgPtr, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
 	}
 
+	var base64 *[SketchDimCount]float32
+	if ws.cv.b64Len >= 6 {
+		base64 = &preFocusB64Sketch
+	}
+	projectViewSketch(v2, st, decViewActive, base64)
+}
+
+// pendingSpectrum lives only until the region heap's Offer. Byte and
+// gram observations are accumulated during the original scan. No input
+// bytes or scratch pointers are retained.
+type pendingSpectrum struct {
+	packed            uint64
+	n                 int
+	normalized, merge bool
+}
+
+func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
+	n := p.n
+	p.n = 0
+	if st == nil {
+		if n > 1 {
+			writePackedSpectrum(p.packed, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+		}
+		if n >= 3 {
+			normalizeGram((*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount]))
+		}
+		return
+	}
+	if n > 1 {
+		projectSyntaxSpectrum(&st.Trans, n-1, nil, v[TransitionDimStart:SketchDimStart])
+	}
+	var base64 *[SketchDimCount]float32
+	if p.merge {
+		base64 = &st.B64Sketch12
+	}
+	projectViewSketch(v, st, p.normalized, base64)
+}
+
+func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32) {
 	if decViewActive {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.NormSketch12[:])
 	} else {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.RawSketch12[:])
 	}
-	if ws.cv.b64Len >= 6 {
-		b64Sk := st.B64Sketch12
-		if len(morphSrc) < len(seg) {
-			b64Sk = preFocusB64Sketch
-		}
+	if b64Sk != nil {
 		var normSq float64
 		for i := 0; i < SketchDimCount; i++ {
 			merged := v2[SketchDimStart+i] + 0.6*b64Sk[i]
@@ -1088,8 +1148,6 @@ func evaluatePreScannedSegmentVector(
 			}
 		}
 	}
-
-	return v2
 }
 
 // projectSyntaxSpectrum projects the 6x6 byte-role Markov transitions together with the

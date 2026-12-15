@@ -113,6 +113,10 @@ const (
 // Count, project and hash in the same traversal. Initial zero history
 // cannot match the nonzero bytes accepted by any of the three gates.
 func projectScalar(raw []byte, kind scalarKind, v *PVec2x) {
+	projectScalarCandidate(raw, kind, v, nil)
+}
+
+func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pendingSpectrum) {
 	n := len(raw)
 	var freq [128]uint8
 	var repeated [2]uint64
@@ -155,7 +159,7 @@ func projectScalar(raw []byte, kind scalarKind, v *PVec2x) {
 	}
 	if n < 3 {
 		shortGram(gram, n, dst)
-	} else {
+	} else if pending == nil {
 		normalizeGram(dst)
 	}
 	// Singletons make a zero contribution. Preserve summation order
@@ -170,7 +174,11 @@ func projectScalar(raw []byte, kind scalarKind, v *PVec2x) {
 			}
 		}
 		v[DimShannonEntropy] = clamp01((entropyLog2LUT[n] - sum/float64(n)) / 8)
-		writePackedSpectrum(packed, n-1, n-1, v[TransitionDimStart:TransitionDimStart+TransitionDimCount])
+		if pending != nil {
+			pending.packed, pending.n = packed, n
+		} else {
+			writePackedSpectrum(packed, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+		}
 	}
 	if n > 2 {
 		v[DimRepeatRunRatio] = clamp01(math.Max(float64(repeat)/float64(n-1), .75*float64(periodic)/float64(n-1)))

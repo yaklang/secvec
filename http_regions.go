@@ -101,7 +101,7 @@ type HTTPRegionWorkspace struct {
 	global                        HTTPGlobalVector
 	windows                       []ragel.SyntaxWindow
 	ranker                        *HTTPRegionRanker
-	refocus                       bool
+	refocus, delaySpectrum        bool
 	refocused                     int
 	groupPeak                     int
 	short                         httpShortGroups
@@ -305,6 +305,12 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.initTrace(n)
 	}
 	w.prepareGroups(b.slots)
+	// The global vector uses independent window and mean statistics in
+	// these coordinates. Audits, independent heaps and sampling can
+	// retain rejected candidates, so they always receive a full prefix.
+	w.delaySpectrum = n > cfg.Selection.MinK && !w.refocus && w.probe == nil &&
+		w.audit.contentMin() == 0 && w.sampling.active == 0 &&
+		(w.semantic == nil || w.semantic.values == nil)
 	if err := w.scan(); err != nil {
 		return HTTPRegionReport{}, err
 	}
@@ -470,15 +476,20 @@ func (w *HTTPRegionWorkspace) scan() error {
 	cache := w.headers.begin(w)
 	for i, raw := range b.rawSlices {
 		var v PVec2x
+		var projection pendingSpectrum
+		var pending *pendingSpectrum
+		if w.delaySpectrum && !w.views.fields[i].identifier {
+			pending = &projection
+		}
 		switch {
 		case len(raw) == 0:
 			// Empty field has a zero payload prefix.
 		case len(raw) <= 24 && isStrictCleanNumericScalar(raw):
-			projectScalar(raw, cleanNumber, &v)
+			projectScalarCandidate(raw, cleanNumber, &v, pending)
 		case len(raw) <= 64 && isStrictCleanUUIDOrHex(raw):
-			projectScalar(raw, cleanHex, &v)
+			projectScalarCandidate(raw, cleanHex, &v, pending)
 		case len(raw) <= 23 && isStrictCleanAlphaIdent(raw, e):
-			projectScalar(raw, cleanIdent, &v)
+			projectScalarCandidate(raw, cleanIdent, &v, pending)
 		default:
 			var err error
 			if cache != nil && cache.lookup(w, i, raw) {
@@ -513,7 +524,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 		if w.structure != nil {
 			w.views.fields[i].fastScalar = true
 		}
-		w.observe(i, &v, nil, ragel.SyntaxWindow{})
+		w.observe(i, &v, nil, ragel.SyntaxWindow{}, pending)
 		w.audit.field(w, i, &v, nil)
 	}
 	st, err := w.scanner.Finish()
@@ -549,7 +560,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		entry := probe.entry
 		var v PVec2x
 		copy(v[:88], entry.prefix[:])
-		w.observe(i, &v, nil, entry.window)
+		w.observe(i, &v, nil, entry.window, nil)
 		return
 	}
 	meta := &w.views.fields[i]
@@ -591,19 +602,25 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		// requested a profile for the entire original region.
 		w.content.beforeRefocus = describeViews(w.engine, sc, w.decodeLimit(), w.content.mode)
 	}
-	v := evaluatePreScannedSegmentVector(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary)
+	var v PVec2x
+	var projection pendingSpectrum
+	var pending *pendingSpectrum
+	if w.delaySpectrum && probe == nil && !meta.identifier {
+		pending = &projection
+	}
+	projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
 	if w.refocus && sc.Stats.BytesTotal < len(raw) {
 		w.refocused++
 	}
 	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
-	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow)
+	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow, pending)
 	w.audit.field(w, i, &v, &summary)
 	if probe != nil {
 		probe.remember(w, &sc.Stats, &v)
 	}
 }
 
-func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow) {
+func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum) {
 	f := w.frame.batch.slots[index]
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
 		if w.context.evidence.Kind == 0 {
@@ -649,8 +666,15 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		if w.collectGlobal {
 			w.global.observe(v, f.loc, risk, score, window)
 		}
-		if w.ranker != nil {
-			score = w.ranker.rank(v[:88], score)
+		if r := w.ranker; r != nil && len(r.trees) != 0 {
+			if pending == nil || pending.n == 0 {
+				score = r.rank(v[:88], score)
+			} else if p, ok := r.tryBandRank(v[:88], true); ok {
+				score = regionPriority(p, score)
+			} else {
+				pending.finish(v, st)
+				score = regionPriority(r.fullProbability(v[:88]), score)
+			}
 		}
 	}
 	if w.trace != nil || w.wireTrace != nil {
@@ -697,6 +721,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		}
 	}
 	if ok {
+		if pending != nil && pending.n != 0 {
+			pending.finish(v, st)
+		}
 		if w.semantic != nil {
 			w.semantic.capture(w, slot, index, st != nil)
 			if st != nil && w.semantic.values != nil {
