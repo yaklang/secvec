@@ -172,3 +172,60 @@ func TestHTTPRegionSpillReuse(t *testing.T) {
 		t.Fatal("owned value overwritten by next region")
 	}
 }
+
+func TestBorrowedNameSpillGrowth(t *testing.T) {
+	b := &httpParamBatch{regions: &httpRegionBudget{}}
+	name := bytes.Repeat([]byte("x"), 90)
+	keys := make([]string, 320)
+	run := func() {
+		b.init()
+		for i := range keys {
+			name[0], name[1] = byte(i>>8), byte(i)
+			if i%2 == 0 {
+				keys[i] = b.headerName(name)
+			} else {
+				keys[i] = b.jsonKeyExpression(string(name))
+			}
+		}
+	}
+	run()
+	check := func() {
+		t.Helper()
+		for i, v := range keys {
+			if i%2 != 0 {
+				if len(v) != len(name)+3 || v[0] != '"' || v[len(v)-2:] != `":` {
+					t.Fatal("key framing", i)
+				}
+				v = v[1 : len(v)-2]
+			}
+			if len(v) != len(name) || v[0] != byte(i>>8) || v[1] != byte(i) || v[len(v)-1] != 'x' {
+				t.Fatal("overlap", i)
+			}
+		}
+	}
+	check()
+	// Converting caller bytes to strings is outside the batch. Count
+	// only the workspace operations with an already framed key.
+	key := string(name)
+	if a := testing.AllocsPerRun(25, func() {
+		b.init()
+		for i := range keys {
+			if i%2 == 0 {
+				keys[i] = b.headerName(name)
+			} else {
+				keys[i] = b.jsonKeyExpression(key)
+			}
+		}
+	}); a != 0 || cap(b.spill) > maxHTTPSpill {
+		t.Fatalf("warmed allocations %g capacity %d", a, cap(b.spill))
+	}
+	b.regions = nil
+	owned := b.headerName(name)
+	name[1]++
+	b.regions = &httpRegionBudget{}
+	run()
+	check()
+	if owned != key {
+		t.Fatal("mutated owned header")
+	}
+}

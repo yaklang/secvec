@@ -67,16 +67,17 @@ func (b *httpParamBatch) allocScratch(n int) []byte {
 		b.arenaUsed += n
 		return s
 	}
-	// Only region results borrow workspace memory. Keep a bounded
-	// overflow buffer for larger decoded bodies and form values. Never
-	// grow it after handing out a slice in the current batch.
+	// Already published slices stay on their old backing arrays.
+	// Start a fresh chunk on growth and retain only the largest one
+	// across batches. Owned dissections must never borrow the spill.
 	if b.regions != nil && n <= maxHTTPSpill {
 		start := len(b.spill)
-		end := start + n
-		if start == 0 && n > cap(b.spill) {
-			b.spill = make([]byte, 0, min(maxHTTPSpill, max(4096, n*2)))
+		if start+n > cap(b.spill) && cap(b.spill) < maxHTTPSpill {
+			size := max(4096, 2*n, 2*cap(b.spill))
+			b.spill = make([]byte, 0, min(size, maxHTTPSpill))
+			start = 0
 		}
-		if end <= cap(b.spill) {
+		if end := start + n; end <= cap(b.spill) {
 			b.spill = b.spill[:end]
 			return b.spill[start:end:end]
 		}
@@ -109,7 +110,7 @@ func (b *httpParamBatch) fieldString(raw []byte) string {
 // The header loop reuses its lowercase buffer. Give each borrowed name a
 // disjoint slice in the existing batch arena, with no unbounded interning.
 func (b *httpParamBatch) headerName(low []byte) string {
-	if b.regions != nil && len(low) <= len(b.arena)-b.arenaUsed {
+	if b.regions != nil {
 		dst := b.allocScratch(len(low))
 		copy(dst, low)
 		return b.fieldString(dst)
@@ -119,10 +120,14 @@ func (b *httpParamBatch) headerName(low []byte) string {
 
 func (b *httpParamBatch) jsonKeyExpression(k string) string {
 	switch k {
-	case "__proto__", "constructor", "prototype":
-		return `{"` + k + `":{"polluted":1}}`
+	case "__proto__":
+		return `{"__proto__":{"polluted":1}}`
+	case "constructor":
+		return `{"constructor":{"polluted":1}}`
+	case "prototype":
+		return `{"prototype":{"polluted":1}}`
 	}
-	if b.regions != nil && len(k)+3 <= len(b.arena)-b.arenaUsed {
+	if b.regions != nil {
 		dst := b.allocScratch(len(k) + 3)
 		dst[0] = '"'
 		copy(dst[1:], k)
