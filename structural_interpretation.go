@@ -141,16 +141,22 @@ func (x *InterpretationVector) project(view *ragel.FieldView) {
 }
 
 func (x *InterpretationVector) projectSelected(view *ragel.FieldView, plan interpretationPlan) {
+	x.projectGroups(view, plan|projectDirect)
+}
+
+func (x *InterpretationVector) projectGroups(view *ragel.FieldView, plan interpretationPlan) {
 	t, p := view.Summary, view.Profile
 	if plan&projectHistogram != 0 {
 		(*FieldVector)(x[:96]).projectProfile(p, t, view.Sequence)
 	} else {
-		x[19] = contentBit(p.ValidUTF8)
-		x[44], x[45], x[46] = 1, contentBit(p.Complete), contentBit(grammarCovered(p, t))
-		for i, b := range [...]byte{'/', '\\', '%', '+'} {
-			x[12+i] = structureRatio(float32(p.Frequency[b]), float32(p.Bytes))
+		if plan&projectDirect != 0 {
+			x[19] = contentBit(p.ValidUTF8)
+			x[44], x[45], x[46] = 1, contentBit(p.Complete), contentBit(grammarCovered(p, t))
+			for i, b := range [...]byte{'/', '\\', '%', '+'} {
+				x[12+i] = structureRatio(float32(p.Frequency[b]), float32(p.Bytes))
+			}
+			copy(x[32:44], p.Sketch[:])
 		}
-		copy(x[32:44], p.Sketch[:])
 		if plan&projectSequence != 0 && view.Sequence != nil {
 			x[47] = 1
 			sequenceBlock(x[48:80], t, view.Sequence)

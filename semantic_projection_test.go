@@ -99,3 +99,82 @@ func TestSemanticResultDetached(t *testing.T) {
 		t.Fatal("observations alias a later result")
 	}
 }
+
+// Use all seven consumers and interleave compact and compiled forests.
+// Each score must match a fresh full projection, including keys first
+// encountered in a scalar tree and used later in a compiled replica.
+func TestSemanticBlockDemand(t *testing.T) {
+	o := rankInterpretationOptions(true)
+	o.FieldGrams = true
+	sc, err := ragel.NewSyntaxState(o, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{"", "sky%20blue+book", "a%252Fb", "(item, count)", "SELECT title FROM library WHERE id=4", strings.Repeat("世界 &amp; shop ", 75)} {
+		sc.Reset()
+		sc.Push([]byte(raw))
+		sc.Finish()
+		for mode := ragel.FieldIdentity; mode <= ragel.FieldHTMLReferences; mode++ {
+			v, ok := sc.FieldView(mode)
+			if !ok {
+				t.Fatal(raw, mode)
+			}
+			var full [semanticWidth + semanticSelect]float32
+			(*InterpretationVector)(full[:semanticWidth]).project(&v)
+			var m PayloadSemanticRankModel
+			for j := range m.columns {
+				bit := uint16(84 + 21*j)
+				m.columns[j] = bit
+				full[semanticWidth+j] = float32(v.Grams[bit>>6] >> (bit & 63) & 1)
+			}
+			var prefix, seen semanticSeen
+			x := semanticInput{view: &v}
+			x.eager()
+			var saved semanticInput
+			for h, n := range []int{1, 8, 24, 9, 32, 8, 40} {
+				if h == 3 {
+					prefix = seen
+					saved = x
+				}
+				f := &httpForest{width: semanticWidth, bias: 1.0 / 7}
+				var grams *ragel.FieldGrams
+				if h == 6 {
+					f.width += semanticSelect
+					seen = prefix
+					x = saved
+					grams = v.Grams
+				}
+				for i := 0; i < n; i++ {
+					tree := make([]httpParamNode, 31)
+					for j := range tree {
+						if j < 15 {
+							col := (h*109 + i*15 + j) % f.width
+							if i < 2 && j == 0 {
+								col = 19
+							}
+							tree[j] = httpParamNode{feature: uint16(col), left: uint8(2*j + 1), right: uint8(2*j + 2), value: float64((i+j)%5) / 16}
+						} else {
+							tree[j] = httpParamNode{feature: httpParamLeaf, value: float64(j-22+i) / 17}
+						}
+					}
+					f.trees = append(f.trees, tree)
+				}
+				head := m.compile(f, &seen)
+				if got, want := head.margin(&x, &m, grams), f.margin(full[:]); math.Float64bits(got) != math.Float64bits(want) {
+					t.Fatalf("mode %d replica %d trees %d score=%g want %g", mode, h, n, got, want)
+				}
+				for _, tree := range f.trees {
+					for _, node := range tree {
+						j := node.feature
+						if j == httpParamLeaf {
+							continue
+						}
+						if math.Float32bits(x.values[j]) != math.Float32bits(full[j]) || head.fallback == nil && x.keys[j] != rankKey(full[j]) {
+							t.Fatalf("mode %d replica %d feature %d got %g want %g", mode, h, j, x.values[j], full[j])
+						}
+					}
+				}
+			}
+		}
+	}
+}

@@ -232,7 +232,7 @@ func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMul
 	w.state.projection = projection
 	// The request prefix also consumes the raw sequence independently
 	// of the teacher. Value observers need the complete public schema.
-	w.state.plan = teacher.plan | projectSequence
+	w.state.plan = teacher.terminal | projectSequence
 	if w.state.values != nil {
 		w.state.plan = projectAll
 	}

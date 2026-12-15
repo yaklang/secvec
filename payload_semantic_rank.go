@@ -37,8 +37,8 @@ func (m *PayloadSemanticRankModel) observe(views *payloadReadings, q *PayloadSem
 		return
 	}
 	if q.Candidates == 0 {
-		var x semanticInput
-		x.project(&views[0], m)
+		x := semanticInput{view: &views[0]}
+		x.eager()
 		s, _ := m.semantics(&x)
 		q.Support, q.Confirmation = s-m.rawSupport, s-m.rawConfirmation
 		q.Expression = m.expressionMargin(&x)
@@ -54,8 +54,8 @@ func (m *PayloadSemanticRankModel) observe(views *payloadReadings, q *PayloadSem
 			continue
 		}
 		v := &views[mode]
-		var x semanticInput
-		x.project(v, m)
+		x := semanticInput{view: v}
+		x.eager()
 		structure, first := m.semantics(&x)
 		lo := m.support(&x, v.Grams, first) - m.viewSupport
 		hi := structure - m.viewConfirmation
@@ -67,7 +67,7 @@ func (m *PayloadSemanticRankModel) observe(views *payloadReadings, q *PayloadSem
 		}
 		// Preserve compact expressions that lack independent text context.
 		q.AllStructured = q.AllStructured && v.Summary.Languages&ragel.SyntaxAll != 0 &&
-			m.plan.separated(&x, v.Profile)
+			m.terminal.separated(&x, v.Profile)
 		q.Available = true
 	}
 }

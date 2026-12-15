@@ -82,9 +82,6 @@ func (s *httpSemanticSlot) contrasts(dst []float32, m *PayloadSemanticRankModel,
 			continue
 		}
 		copy(input.values[:semanticWidth], p.x[:])
-		if m.needsKeys {
-			input.keys.encode(p.x[:])
-		}
 		structure, first := m.semantics(&input)
 		joint := m.support(&input, &p.grams, first)
 		score[j] = [2]float32{float32(structure), float32(joint)}

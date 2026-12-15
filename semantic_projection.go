@@ -18,6 +18,7 @@ const (
 	projectSQL
 	projectScript
 	projectGrid
+	projectDirect
 
 	projectAll = projectHistogram | projectSequence | projectGrammarPrefix |
 		projectGrammarBody | projectSymbols | projectMarkup | projectSQL | projectScript | projectGrid
