@@ -314,39 +314,48 @@ func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
 	return dst
 }
 
-// isStrictCleanUUIDOrHex identifies canonical 36-byte UUIDs (8-4-4-4-12) and pure 32/40/64-byte
-// hex digests (MD5 / SHA-1 / SHA-256) so FastScalarGate scalars bypass CGO completely.
-func isStrictCleanUUIDOrHex(raw []byte) bool {
-	n := len(raw)
-	switch n {
-	case 36:
-		if raw[8] != '-' || raw[13] != '-' || raw[18] != '-' || raw[23] != '-' {
-			return false
+// Invalid bytes have bit 7 set. Bit zero records the presence
+// of a digit independently from case. Check each group before continuing.
+var hexClasses = func() (a [256]byte) {
+	for i := range a {
+		b := byte(i)
+		switch {
+		case b-'0' < 10:
+			a[i] = 1
+		case (b|32)-'a' >= 6:
+			a[i] = 128
 		}
-		for i := 0; i < 36; i++ {
-			if i == 8 || i == 13 || i == 18 || i == 23 {
-				continue
-			}
-			c := raw[i]
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-				return false
-			}
-		}
-		return true
-	case 32, 40, 64:
-		hasDigit := false
-		for i := 0; i < n; i++ {
-			c := raw[i]
-			if c >= '0' && c <= '9' {
-				hasDigit = true
-			} else if !((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-				return false
-			}
-		}
-		return hasDigit
-	default:
-		return false
 	}
+	return
+}()
+
+// Each UUID group and each supported digest is a multiple of four bytes.
+func hexClass(raw []byte) byte {
+	var v byte
+	for len(raw) >= 4 {
+		v |= hexClasses[raw[0]] | hexClasses[raw[1]] | hexClasses[raw[2]] | hexClasses[raw[3]]
+		if v >= 128 {
+			return v
+		}
+		raw = raw[4:]
+	}
+	if len(raw) != 0 {
+		return 128
+	}
+	return v
+}
+
+// A canonical UUID may consist entirely of letters. The 32, 40 and
+// 64 byte digest gates also require at least one decimal digit.
+func isStrictCleanUUIDOrHex(raw []byte) bool {
+	switch len(raw) {
+	case 36:
+		return raw[8] == '-' && raw[13] == '-' && raw[18] == '-' && raw[23] == '-' &&
+			hexClass(raw[:8])|hexClass(raw[9:13])|hexClass(raw[14:18])|hexClass(raw[19:23])|hexClass(raw[24:]) < 128
+	case 32, 40, 64:
+		return hexClass(raw) == 1
+	}
+	return false
 }
 
 // The strict scalar gates admit at most 64 bytes. That also bounds each
@@ -1671,23 +1680,20 @@ func computeLocalEntropyJump(src []byte) float32 {
 	var touched [win]byte
 	for start := 0; start+win <= len(src); start += step {
 		nt := 0
-		seg := src[start : start+win]
-		for j := 0; j < win; j++ {
-			b := seg[j]
-			if f[b] == 0 {
-				touched[nt] = b
-				nt++
-			}
-			f[b]++
+		// Before each append nt <= the current index. Counts fit in
+		// seven bits, so only zero wraps to a set high bit. Repeats
+		// overwrite the unused slot without changing first-seen order.
+		for _, b := range src[start : start+win] {
+			c := f[b]
+			touched[nt] = b
+			nt += int((c - 1) >> 7)
+			f[b] = c + 1
 		}
 		var sum float64
-		for k := 0; k < nt; k++ {
-			b := touched[k]
-			c := int(f[b])
+		// The table contribution for a singleton is exactly zero.
+		for _, b := range touched[:nt] {
+			sum += entropyCLog2CLUT[f[b]]
 			f[b] = 0
-			if c > 1 {
-				sum += entropyCLog2CLUT[c]
-			}
 		}
 		h := log2Win - sum*invWin
 		if h < 0 {
