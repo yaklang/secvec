@@ -481,10 +481,14 @@ func (w *HTTPRegionWorkspace) scan() error {
 		if w.delaySpectrum && !w.views.fields[i].identifier {
 			pending = &projection
 		}
+		decimal := false
 		switch {
 		case len(raw) == 0:
 			// Empty field has a zero payload prefix.
+		case len(raw) <= 4 && projectDecimal(raw, &v):
+			decimal = true
 		case len(raw) <= 24 && isStrictCleanNumericScalar(raw):
+			decimal = raw[0] >= '0' && raw[0] <= '9'
 			projectScalarCandidate(raw, cleanNumber, &v, pending)
 		case len(raw) <= 64 && isStrictCleanUUIDOrHex(raw):
 			projectScalarCandidate(raw, cleanHex, &v, pending)
@@ -524,7 +528,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 		if w.structure != nil {
 			w.views.fields[i].fastScalar = true
 		}
-		w.observe(i, &v, nil, ragel.SyntaxWindow{}, pending)
+		w.observe(i, &v, nil, ragel.SyntaxWindow{}, pending, decimal)
 		w.audit.field(w, i, &v, nil)
 	}
 	st, err := w.scanner.Finish()
@@ -560,7 +564,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		entry := probe.entry
 		var v PVec2x
 		copy(v[:88], entry.prefix[:])
-		w.observe(i, &v, nil, entry.window, nil)
+		w.observe(i, &v, nil, entry.window, nil, false)
 		return
 	}
 	meta := &w.views.fields[i]
@@ -613,14 +617,14 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		w.refocused++
 	}
 	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
-	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow, pending)
+	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow, pending, false)
 	w.audit.field(w, i, &v, &summary)
 	if probe != nil {
 		probe.remember(w, &sc.Stats, &v)
 	}
 }
 
-func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum) {
+func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal bool) {
 	f := w.frame.batch.slots[index]
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
 		if w.context.evidence.Kind == 0 {
@@ -664,7 +668,11 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
 		score = httpRegionScore(v, risk)
 		if w.collectGlobal {
-			w.global.observe(v, f.loc, risk, score, window)
+			if decimal {
+				w.global.observeDecimal(v)
+			} else {
+				w.global.observe(v, f.loc, risk, score, window)
+			}
 		}
 		if r := w.ranker; r != nil && len(r.trees) != 0 {
 			if pending == nil || pending.n == 0 {

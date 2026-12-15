@@ -92,3 +92,39 @@ func TestDeferredRegionRanker(t *testing.T) {
 		}
 	}
 }
+
+func TestShortDecimalCompleteDomain(t *testing.T) {
+	var global, wantGlobal HTTPGlobalVector
+	for _, raw := range []string{"", "-", "-1", "+1", "1e3", "0.01", "12345", " 12", "1\x00", "1\xff"} {
+		var v PVec2x
+		if projectDecimal([]byte(raw), &v) || v != (PVec2x{}) {
+			t.Fatalf("admitted %q", raw)
+		}
+	}
+	var digits [4]byte
+	for width, limit := 1, 10; width <= 4; width, limit = width+1, limit*10 {
+		for value := range limit {
+			q := value
+			for i := width - 1; i >= 0; i-- {
+				digits[i] = '0' + byte(q%10)
+				q /= 10
+			}
+			raw := digits[:width]
+			var got, want PVec2x
+			if !projectDecimal(raw, &got) {
+				t.Fatalf("rejected %q", raw)
+			}
+			projectScalar(raw, cleanNumber, &want)
+			for i := range got {
+				if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+					t.Fatalf("changed %q feature %d", raw, i)
+				}
+			}
+			global.observeDecimal(&got)
+			wantGlobal.observe(&want, LocQuery, 0, 0, ragel.SyntaxWindow{})
+			if global != wantGlobal {
+				t.Fatalf("changed running sums for %q", raw)
+			}
+		}
+	}
+}
