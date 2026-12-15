@@ -362,15 +362,43 @@ SV_ALWAYS_INLINE int sv_lexical_collect(const uint8_t* p, size_t length, uint16_
     return (int)(out - features) + 2;
 }
 
+static inline int sv_has_lexical(const sv_infer_ctx_t* ctx) {
+#if SV_LEXICAL_HALF
+    if (ctx->lexicalIndex) return 1;
+#endif
+    return ctx->lexicalWeights != NULL;
+}
+
 static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, size_t length,
                                float* residual) {
-    if (length < 3 || !ctx->lexicalWeights)
+    if (length < 3 || !sv_has_lexical(ctx))
         return;
     uint16_t features[96 * 6];
     int count = sv_lexical_collect(bytes, length, features);
     float scale = ctx->lexicalScale / (float)sqrt((double)count);
     // Normalize with the full feature count. Empty buckets add zero to
     // every class. Compact in order, preserving signs and multiplicities.
+#if SV_LEXICAL_HALF
+    if (ctx->lexicalIndex) {
+        int kept = 0;
+        for (int i = 0; i < count; ++i) {
+            uint16_t key = features[i], row = ctx->lexicalIndex[key & 16383];
+            features[kept] = row | (key & 32768);
+            kept += row != 0;
+        }
+        const __fp16* slots = (const __fp16*)ctx->lexicalPacked;
+        float acc[32] = {0};
+        for (int i = 0; i < kept; ++i) {
+            uint16_t key = features[i];
+            const __fp16* row = slots + ((key & 32767) - 1) * 32;
+            float sign = (key & 32768) ? -scale : scale;
+            for (int j = 0; j < 32; ++j)
+                acc[j] += sign * (float)row[j];
+        }
+        memcpy(residual, acc, (size_t)ctx->lexicalClasses * sizeof(float));
+        return;
+    }
+#endif
     if (ctx->lexicalUsed) {
         int kept = 0;
         for (int i = 0; i < count; i++) {
@@ -3154,7 +3182,7 @@ void sv_predict_heads_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
 // scratch is exclusively owned throughout inference, including an entire batch.
 int sv_predict_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const uint8_t* payload,
                        size_t length) {
-    if (length && ctx->lexicalWeights) {
+    if (length && sv_has_lexical(ctx)) {
         float residual[64] = {0};
         sv_lexical_project(ctx, payload, length, residual);
         if (sv_forward_scratch(ctx, sc, residual, SV_FAST_VERDICT) != SV_NEAR_TIE)

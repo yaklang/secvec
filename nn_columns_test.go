@@ -57,3 +57,48 @@ func TestNativeTreeColumnBounds(t *testing.T) {
 		}
 	}
 }
+
+// A native tie exposes the pre-calibration residual. Compare the actual
+// projections against an unindexed slab, including all signed int8 values
+// and lengths on both sides of the sampling boundary.
+func TestNativePackedLexicalBits(t *testing.T) {
+	m, v, _ := headTieFixture(t, 128)
+	m.TreeV3.ClassBias[0] = 1e-6
+	width := len(m.Classes)
+	q := &quantizedLexical{classes: width, scale: .00137, weights: make([]int8, lexicalBuckets*width)}
+	for k := 0; k < lexicalBuckets; k += 2 {
+		q.weights[k*width+2+(k/2)%(width-2)] = int8(k / 2)
+	}
+	m.lexical = q
+	dense := buildCFastModel(m)
+	q.indexRows()
+	indexed := buildCFastModel(m)
+	if indexed == nil || dense == nil || q.sparse == nil || q.sparse.used == nil {
+		t.Fatal("missing native lexical projection")
+	}
+	if indexed.vectorCtx.lexicalWeights != nil || indexed.vectorCtx.lexicalIndex != nil || indexed.vectorCtx.lexicalPacked != nil {
+		t.Fatal("vector calibration retained lexical head")
+	}
+	if indexed.ctx.lexicalIndex != nil && (indexed.ctx.lexicalWeights != nil || indexed.ctx.lexicalPacked == nil) {
+		t.Fatal("inconsistent packed table")
+	}
+	var buf [4096]byte
+	for i := range buf {
+		buf[i] = byte(i*37 + i/13)
+	}
+	for _, n := range []int{1, 2, 3, 4, 5, 63, 95, 96, 97, 98, 99, 100, 129, 191, 192, 193, 513, 2048, 4096} {
+		var got, want [64]float32
+		raw := buf[:n:n]
+		if _, tie := dense.runCFusedFastVerdict(v[:], 128, raw, &want); !tie {
+			t.Fatalf("length %d: missing reference tie", n)
+		}
+		if _, tie := indexed.runCFusedFastVerdict(v[:], 128, raw, &got); !tie {
+			t.Fatalf("length %d: missing tie", n)
+		}
+		for i, x := range got {
+			if math.Float32bits(x) != math.Float32bits(want[i]) {
+				t.Fatalf("length %d class %d: got %08x want %08x", n, i, math.Float32bits(x), math.Float32bits(want[i]))
+			}
+		}
+	}
+}
