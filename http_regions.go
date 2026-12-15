@@ -83,6 +83,7 @@ type HTTPRegionWorkspace struct {
 	content                       httpContentSlots
 	sampling                      edgeSampling
 	headers                       *headerProjectionCache
+	repeats                       *httpRepeatCache
 	byteBudget                    HTTPByteBudget
 	framing                       HTTPFramingOptions
 	identifiers                   identifierSelection
@@ -184,6 +185,13 @@ func (w *HTTPRegionWorkspace) Close() error {
 	}
 	if sc := w.frame.batch.wire.scratch; sc != nil {
 		err = errors.Join(err, sc.Close())
+	}
+	if reuseHTTPValues && w.repeats != nil {
+		for i := range w.repeats.slots {
+			if sc := w.repeats.slots[i].sc; sc != nil {
+				err = errors.Join(err, sc.Close())
+			}
+		}
 	}
 	*w = HTTPRegionWorkspace{}
 	return err
@@ -490,6 +498,11 @@ func (w *HTTPRegionWorkspace) scan() error {
 	reuse := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
 		!w.budget.arguments && !w.budget.dotQuote && w.audit.contentMin() == 0 &&
 		w.content.mode == ContentOff && w.sampling.active == 0 && w.probe == nil
+	var repeats httpRepeatPlan
+	probeValues := reuseHTTPValues && reuse && len(b.rawSlices) >= 48
+	if probeValues {
+		defer w.clearHTTPRepeats()
+	}
 	var keys scalarGramKeys
 	var prior []byte
 	var first int
@@ -529,7 +542,10 @@ func (w *HTTPRegionWorkspace) scan() error {
 				continue
 			}
 			first, prior = i, raw
-			if cache != nil && cache.lookup(w, i, raw) {
+			if probeValues && repeats.admit(w, i, raw, &opts) {
+				// The callback owns the original position in this batch.
+				raw = nil
+			} else if cache != nil && cache.lookup(w, i, raw) {
 				// Keep the original batch position. Fast scalars finish
 				// immediately, so observing this field early could change
 				// floating-point sums, peer statistics and heap eviction.
@@ -565,6 +581,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 		w.audit.field(w, i, &v, nil)
 	}
 	st, err := w.scanner.Finish()
+	if reuseHTTPValues && w.repeats != nil && w.repeats.err != nil {
+		return w.repeats.err
+	}
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
 	b.stats.BatchedFields = st.Scanned
@@ -615,6 +634,28 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		return
 	}
 	w.batchStart = i + 1 + int(w.views.fields[i].copies)
+	var repeated *httpRepeatedValue
+	if reuseHTTPValues && w.views.fields[i].repeatSlot != 0 {
+		raw = w.frame.batch.rawSlices[i]
+		var hit bool
+		repeated, hit = w.repeats.get(w, i, raw)
+		if repeated == nil {
+			return
+		}
+		sc = repeated.sc
+		if hit {
+			w.captureLane(i, len(raw), sc)
+			w.embed.sc, w.embed.keepTypeEvidence = sc, false
+			meta := &w.views.fields[i]
+			var pending *pendingSpectrum
+			if w.delaySpectrum {
+				pending = &repeated.spectrum
+			}
+			w.observeRun(i, meta.copies, sc, &repeated.prefix, pending)
+			meta.copies = 0
+			return
+		}
+	}
 	probe := w.headers.consume(i)
 	if len(raw) == 0 {
 		// Empty scalars never reach the scanner. This slot represents
@@ -649,6 +690,11 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		w.refocused++
 	}
 	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
+	if reuseHTTPValues && repeated != nil {
+		// Save the input to screening. Every field still has its own
+		// metadata, context, peers, rank, evidence and admission.
+		repeated.prefix, repeated.spectrum = v, projection
+	}
 	if meta.copies != 0 {
 		w.observeRun(i, meta.copies, sc, &v, pending)
 		meta.copies = 0
