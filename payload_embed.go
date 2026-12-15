@@ -1146,22 +1146,26 @@ func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCate
 	if n > 1 {
 		projectSyntaxSpectrum(&st.Trans, n-1, bg, v[TransitionDimStart:SketchDimStart])
 	}
-	projectViewSketch(v, st, normalized, base64)
+	projectViewSketch(v, st, normalized, base64, pending)
 }
 
 // Most clean scalars are at most 24 bytes. Save the exact rolling
 // gram keys while counting. The first key is a trigram and each
 // subsequent key also contains the three-byte suffix. Neither the
 // ranker nor the winners need to read the input a second time.
-const maxPendingScalar = 24
+const (
+	maxPendingScalar = 24
+	maxPendingRaw    = 128
+)
 
-type scalarGramKeys [maxPendingScalar - 2]uint32
+type rollingGramKeys [maxPendingRaw - 2]uint32
 
 type pendingSpectrum struct {
 	packed            uint64
 	n                 int
 	normalized, merge bool
-	grams             *scalarGramKeys
+	grams             *rollingGramKeys
+	rawCount          uint8
 }
 
 func (p *pendingSpectrum) finishScalar(v []float32) {
@@ -1174,13 +1178,10 @@ func (p *pendingSpectrum) finishScalar(v []float32) {
 	}
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
 	if p.grams != nil {
-		sketchGram3(uint64(p.grams[0]), dst)
-		for _, key := range p.grams[1 : n-2] {
-			sketchGram4(uint64(key), dst)
-			sketchGram3(uint64(key&0xffffff), dst)
-		}
+		projectGramKeys(dst, p.grams[:n-2])
+	} else {
+		normalizeGram(dst)
 	}
-	normalizeGram(dst)
 }
 
 func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
@@ -1198,12 +1199,26 @@ func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
 	if p.merge {
 		base64 = &st.B64Sketch12
 	}
-	projectViewSketch(v, st, p.normalized, base64)
+	projectViewSketch(v, st, p.normalized, base64, p)
 }
 
-func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32) {
+// Match the streaming additions in order, including the final trigram.
+// All callers have at least three bytes and own a complete key prefix.
+func projectGramKeys(dst *[SketchDimCount]float32, keys []uint32) {
+	clear(dst[:])
+	sketchGram3(uint64(keys[0]), dst)
+	for _, key := range keys[1:] {
+		sketchGram4(uint64(key), dst)
+		sketchGram3(uint64(key&0xffffff), dst)
+	}
+	normalizeGram(dst)
+}
+
+func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum) {
 	if decViewActive {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.NormSketch12[:])
+	} else if pending != nil && pending.rawCount != 0 {
+		projectGramKeys((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams[:pending.rawCount])
 	} else {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.RawSketch12[:])
 	}

@@ -17,7 +17,7 @@ import (
 func TestRetainedScalarGramKeys(t *testing.T) {
 	rng := rand.New(rand.NewSource(146))
 	var w HTTPRegionWorkspace
-	var keys scalarGramKeys
+	var keys rollingGramKeys
 	for n := 5; n <= maxPendingScalar; n++ {
 		for trial := 0; trial < 256; trial++ {
 			digits := []byte("0123456789")
@@ -77,6 +77,63 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 	}
 }
 
+func TestRetainedStreamGramKeys(t *testing.T) {
+	// The ordinary scanner is the reference. Force every size, including
+	// the 64-byte Go batch and the final four-gram at the upper bound.
+	prog := getRulesEngine().prog
+	sc, err := prog.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	var w HTTPRegionWorkspace
+	var receiver regionSketchKeys
+	rng := rand.New(rand.NewSource(1023))
+	for n := 4; n <= maxPendingRaw+1; n++ {
+		receiver.Reset()
+		keys := receiver.DeferRegionRawSketch12(n)
+		if n < 5 || n > maxPendingRaw {
+			if keys != nil || receiver.n != 0 {
+				t.Fatal("accepted out-of-range transfer")
+			}
+			continue
+		}
+		raw := make([]byte, n)
+		for j := 0; j < 16; j++ {
+			rng.Read(raw)
+			if _, err := prog.ScanStream(raw, 0, ragel.StreamOptions{EnableSketch12: true}, sc); err != nil {
+				t.Fatal(err)
+			}
+			var key uint32
+			for i, c := range raw {
+				key = key<<8 | uint32(asciiLowerLUT[c])
+				if i >= 2 {
+					keys[i-2] = key
+				}
+			}
+			p := pendingSpectrum{n: n, grams: receiver.keys, rawCount: receiver.n}
+			var v PVec2x
+			var st ragel.StreamStats
+			st.Trans[1] = n - 1
+			if !w.saveSpectrum(0, &v, &st, &p) {
+				t.Fatal("rejected transfer")
+			}
+			var out [88]float32
+			copy(out[:], v[:])
+			clear(keys)
+			w.late[0].finish(&out)
+			if w.late[0] != (retainedSpectrum{}) {
+				t.Fatal("stale slot")
+			}
+			for i, x := range sc.Stats.RawSketch12 {
+				if math.Float32bits(x) != math.Float32bits(out[SketchDimStart+i]) {
+					t.Fatalf("length %d trial %d sketch %d changed", n, j, i)
+				}
+			}
+		}
+	}
+}
+
 func TestRetainedProjectionSlotReuse(t *testing.T) {
 	m, cfg := multiDefaults(t)
 	var lazy, eager HTTPRegionWorkspace
@@ -101,6 +158,16 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 		[]byte("GET /?x=1" + end),
 		[]byte(base + "&z=" + strings.Repeat("A", 255) + "&u=" + strings.Repeat("B", 256) + "&w=" + strings.Repeat("c", 257) + end),
 	}
+	b.Reset()
+	b.WriteString("GET /?")
+	for i := 0; i < 104; i++ {
+		if i != 0 {
+			b.WriteByte('&')
+		}
+		size := []int{5, 17, 24, 63, 64, 65, 95, 96, 127, 128, 129, 132, 22}[i%13]
+		fmt.Fprintf(&b, "key%d=%s", i, strings.Repeat(fmt.Sprintf("Note.%02d-", i), size/8+1)[:size])
+	}
+	cases = append(cases, []byte(b.String()+strings.Repeat("&extra=blue%20please&x=Z3JlZW4gYmFza2V0IGxpc3Q=", 8)+end))
 	shared := cfg.Ranker
 	for _, ranker := range []*HTTPRegionRanker{nil, shared} {
 		cfg.Ranker = ranker

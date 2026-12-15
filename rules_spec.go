@@ -48,6 +48,7 @@ type payloadSubIDs struct {
 	configLog      ragel.SubMachineID
 	shortShellTail ragel.SubMachineID
 	docCtx         ragel.SubMachineID
+	regionGrams    ragel.SubMachineID
 }
 
 type payloadDFAIDs struct {

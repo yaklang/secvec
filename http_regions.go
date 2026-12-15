@@ -106,6 +106,7 @@ type HTTPRegionWorkspace struct {
 	ranker                        *HTTPRegionRanker
 	refocus, delaySpectrum        bool
 	delayKeys                     bool
+	deferRawSketch                bool
 	batchStart                    int // first field that may still be pending in a scanner lane
 	refocused                     int
 	groupPeak                     int
@@ -489,6 +490,13 @@ func (w *HTTPRegionWorkspace) scan() error {
 	if w.content.mode == ContentDetailed {
 		opts.ContentMinBytes = 1
 	}
+	// A cache or an independent observer can retain the full vector
+	// before the ranker chooses its winners. Leave their inputs eager.
+	w.deferRawSketch = w.delayKeys && w.headers == nil && w.semantic == nil && w.structure == nil &&
+		w.content.mode == ContentOff && !reuseHTTPValues
+	if !w.deferRawSketch {
+		opts.SkipSubMachines |= uint64(1) << e.subs.regionGrams
+	}
 	if err := w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
 		return err
 	}
@@ -502,7 +510,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 	if probeValues {
 		defer w.clearHTTPRepeats()
 	}
-	var keys scalarGramKeys
+	var keys rollingGramKeys
 	var prior []byte
 	var first, queued int
 	for i, raw := range b.rawSlices {
@@ -726,6 +734,19 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	var pending *pendingSpectrum
 	if w.delaySpectrum && probe == nil && !meta.identifier {
 		pending = &projection
+	}
+	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPendingRaw {
+		r := sc.TrackSubState(ragel.TrackRaw, w.engine.subs.regionGrams).(*regionSketchKeys)
+		if r.n > 0 {
+			if pending != nil && meta.copies == 0 {
+				pending.grams = r.keys
+				pending.rawCount = r.n
+			} else {
+				// Identifiers need a complete prefix. A run can share one
+				// completed sketch across all of its logical fields.
+				projectGramKeys(&sc.Stats.RawSketch12, r.keys[:r.n])
+			}
+		}
 	}
 	fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
 	if w.refocus && sc.Stats.BytesTotal < len(raw) {
