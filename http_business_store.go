@@ -17,9 +17,12 @@ const (
 	legacyBoundMagic     = "SVBC\x04"
 	businessMagic        = "SVBC\x05"
 	boundBusinessMagic   = "SVBC\x06" // 32-byte vocabulary fingerprint before the centers
+	contentMagic         = "SVBC\x07"
+	boundContentMagic    = "SVBC\x08"
 	businessHeader       = len(businessMagic) + 7*4
 	businessRecord       = 1 + 2*4 + 2*len(businessValues{}) + 4*bizSize
-	maxBusinessModelSize = businessHeader + (businessRecord+maxBusinessLabelBytes)*maxBusinessCenters*maxBusinessLabels + 2*sha256.Size
+	contentRecord        = businessRecord + 2*len(businessPairs{})
+	maxBusinessModelSize = businessHeader + (contentRecord+maxBusinessLabelBytes)*maxBusinessCenters*maxBusinessLabels + 2*sha256.Size
 )
 
 var errBusinessData = errors.New("secvec: invalid business model")
@@ -31,11 +34,15 @@ func (m *HTTPBusinessModel) MarshalBinary() ([]byte, error) {
 	if m.CenterCount() == 0 {
 		return nil, errBusinessData
 	}
-	out := make([]byte, 0, businessHeader+businessRecord*len(m.centers)+sha256.Size)
+	record := businessRecord
 	magic, bound := businessMagic, boundBusinessMagic
 	if m.legacy {
 		magic, bound = legacyBusinessMagic, legacyBoundMagic
+	} else if m.content {
+		magic, bound = contentMagic, boundContentMagic
+		record = contentRecord
 	}
+	out := make([]byte, 0, businessHeader+record*len(m.centers)+sha256.Size)
 	if m.vocabulary != nil {
 		magic = bound
 	}
@@ -60,6 +67,11 @@ func (m *HTTPBusinessModel) MarshalBinary() ([]byte, error) {
 		for _, mask := range c.values {
 			out = binary.LittleEndian.AppendUint16(out, mask)
 		}
+		if m.content {
+			for _, mask := range c.ordered {
+				out = binary.LittleEndian.AppendUint16(out, mask)
+			}
+		}
 		for _, v := range c.vector {
 			word(math.Float32bits(v))
 		}
@@ -76,7 +88,8 @@ func ParseHTTPBusinessModel(data []byte) (*HTTPBusinessModel, error) {
 	}
 	magic := string(data[:len(businessMagic)])
 	legacy := magic == legacyBusinessMagic || magic == legacyBoundMagic
-	if !legacy && magic != businessMagic && magic != boundBusinessMagic {
+	content := magic == contentMagic || magic == boundContentMagic
+	if !legacy && !content && magic != businessMagic && magic != boundBusinessMagic {
 		return nil, errBusinessData
 	}
 	last := len(data) - sha256.Size
@@ -93,14 +106,14 @@ func ParseHTTPBusinessModel(data []byte) (*HTTPBusinessModel, error) {
 	if word() != uint32(bizSize) {
 		return nil, errBusinessData
 	}
-	m := &HTTPBusinessModel{legacy: legacy}
+	m := &HTTPBusinessModel{legacy: legacy, content: content}
 	m.options = HTTPBusinessOptions{
 		MaxCenters: int(word()), MinGroups: int(word()),
 		MinSimilarity: math.Float32frombits(word()), MinMargin: math.Float32frombits(word()),
 	}
 	m.joined = word()
 	n := int(word())
-	if magic == boundBusinessMagic || magic == legacyBoundMagic {
+	if magic == boundBusinessMagic || magic == legacyBoundMagic || magic == boundContentMagic {
 		if len(b) < sha256.Size {
 			return nil, errBusinessData
 		}
@@ -108,7 +121,11 @@ func ParseHTTPBusinessModel(data []byte) (*HTTPBusinessModel, error) {
 		m.vocabulary = &v
 		b = b[sha256.Size:]
 	}
-	if !m.options.valid() || n <= 0 || n > m.options.MaxCenters*maxBusinessLabels || len(b) < n*(businessRecord+1) {
+	record := businessRecord
+	if content {
+		record = contentRecord
+	}
+	if !m.options.valid() || n <= 0 || n > m.options.MaxCenters*maxBusinessLabels || len(b) < n*(record+1) {
 		return nil, errBusinessData
 	}
 	m.centers = make([]businessCenter, n)
@@ -116,7 +133,7 @@ func ParseHTTPBusinessModel(data []byte) (*HTTPBusinessModel, error) {
 	var prev string
 	var joined uint32
 	for i := range m.centers {
-		if len(b) < businessRecord || len(b) < businessRecord+int(b[0]) {
+		if len(b) < record || len(b) < record+int(b[0]) {
 			return nil, errBusinessData
 		}
 		c := &m.centers[i]
@@ -139,6 +156,12 @@ func ParseHTTPBusinessModel(data []byte) (*HTTPBusinessModel, error) {
 			c.values[j] = binary.LittleEndian.Uint16(b)
 			b = b[2:]
 		}
+		if content {
+			for j := range c.ordered {
+				c.ordered[j] = binary.LittleEndian.Uint16(b)
+				b = b[2:]
+			}
+		}
 		var norm float64
 		for j := range c.vector {
 			x := math.Float32frombits(word())
@@ -153,6 +176,23 @@ func ParseHTTPBusinessModel(data []byte) (*HTTPBusinessModel, error) {
 		}
 		if math.Abs(norm-1) > 1e-5 {
 			return nil, errBusinessData
+		}
+		for pair, mask := range c.ordered {
+			if pair == speakerPair {
+				if mask > 255 {
+					return nil, errBusinessData
+				}
+				for j := 0; j < 8; j++ {
+					if mask&(1<<j) != 0 && c.vector[bizMorph+j] == 0 {
+						return nil, errBusinessData
+					}
+				}
+				pair = messagePair
+			}
+			if mask != 0 && (c.groups < m.options.MinGroups || c.cohesion < m.options.MinSimilarity ||
+				c.vector[bizRelation+pair] == 0 || c.vector[bizKey+2*pair] == 0 || c.vector[bizKey+2*pair+1] == 0) {
+				return nil, errBusinessData
+			}
 		}
 		for key := 0; key < 16; key++ {
 			if (c.values[0]|c.values[1]|c.values[2])&(1<<key) != 0 &&

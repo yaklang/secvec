@@ -30,6 +30,7 @@ func request(body string) []byte {
 
 func main() {
 	dir := flag.String("demo-dir", "", "create a directory with portable and bound models, aliases and five synthetic frames")
+	content := flag.Bool("content", false, "fit cross-transport centers using field roles and value shapes")
 	flag.Parse()
 	d, err := sv.DefaultHTTPDetector()
 	must(err)
@@ -67,7 +68,11 @@ func main() {
 		must(err)
 		examples = append(examples, sv.HTTPBusinessExample{Label: x.label, Group: x.group, Observation: obs})
 	}
-	fit, err := sv.FitHTTPBusiness(examples, sv.HTTPBusinessOptions{})
+	train := sv.FitHTTPBusiness
+	if *content {
+		train = sv.FitHTTPBusinessContent
+	}
+	fit, err := train(examples, sv.HTTPBusinessOptions{})
 	must(err)
 	// Select the service profile from trusted configuration. Binding
 	// detects a missing or swapped alias file when deploying this copy.

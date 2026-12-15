@@ -54,6 +54,7 @@ type HTTPBusinessModel struct {
 	centers    []businessCenter
 	joined     uint32
 	legacy     bool      // document shape shared the relation block in the first preview
+	content    bool      // center on role and value combinations across carriers
 	vocabulary *[32]byte // nil for a portable model
 }
 
@@ -83,6 +84,7 @@ type businessCenter struct {
 	label    string
 	vector   businessVector
 	values   businessValues
+	ordered  businessPairs
 	groups   int
 	cohesion float32
 }
@@ -162,7 +164,7 @@ type HTTPBusinessMatch struct {
 	Status                       HTTPBusinessStatus
 	Center                       int // one-based matched mode within this frozen model, zero on abstention
 	Support                      int
-	Mismatch                     HTTPBusinessSignals // paired roles with unsupported value kinds in the nearest mode
+	Mismatch                     HTTPBusinessSignals // unsupported value kinds or ordered role pairs in the nearest mode
 	Similarity, Margin, Cohesion float32
 }
 
@@ -175,14 +177,17 @@ func (m *HTTPBusinessModel) Classify(o *HTTPBusinessObservation) HTTPBusinessMat
 	if m != nil && m.vocabulary != nil && *m.vocabulary != o.vocabulary {
 		return HTTPBusinessMatch{Status: HTTPBusinessVocabularyMismatch}
 	}
-	if o.conflict {
+	if o.conflict || m != nil && m.content && o.mixedPair {
 		return HTTPBusinessMatch{Status: HTTPBusinessAmbiguous}
 	}
 	if !o.hasData || m.CenterCount() == 0 {
 		return HTTPBusinessMatch{}
 	}
 	var scratch businessVector
-	input := o.project(&scratch, m.legacy)
+	input := m.project(o, &scratch)
+	if input == nil {
+		return HTTPBusinessMatch{}
+	}
 	// Most requests occupy only a small fraction of the projection.
 	// Amortize indexing over several centers. Visit nonzero dimensions
 	// in exactly the same order as the dense inner product.
@@ -237,7 +242,10 @@ func (m *HTTPBusinessModel) Classify(o *HTTPBusinessObservation) HTTPBusinessMat
 	}
 	c := &m.centers[at]
 	out := HTTPBusinessMatch{Similarity: best, Margin: best - second, Support: c.groups, Cohesion: c.cohesion}
-	out.Mismatch = c.values.mismatch(o.values)
+	out.Mismatch = c.values.mismatch(m.observedValues(o))
+	if m.content {
+		out.Mismatch |= c.ordered.mismatch(o.ordered)
+	}
 	switch {
 	case best < m.options.MinSimilarity:
 		out.Status = HTTPBusinessDistant
@@ -275,6 +283,25 @@ func (m *HTTPBusinessModel) unresolved(o *HTTPBusinessObservation, c *businessCe
 // limits on separate calibration data.
 // Duplicates within a group do not change its weight or direction.
 func FitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*HTTPBusinessModel, error) {
+	return fitHTTPBusiness(examples, opt, false)
+}
+
+// FitHTTPBusinessContent groups operations by field roles, value shapes
+// and local relationships across transports. Use it when the same
+// application accepts multiple wire formats. It shares the support and
+// abstention rules of FitHTTPBusiness. No security decision uses the label.
+func FitHTTPBusinessContent(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*HTTPBusinessModel, error) {
+	return fitHTTPBusiness(examples, opt, true)
+}
+
+func (m *HTTPBusinessModel) project(o *HTTPBusinessObservation, dst *businessVector) *businessVector {
+	if m.content {
+		return o.projectContent(dst)
+	}
+	return o.project(dst, m.legacy)
+}
+
+func fitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions, content bool) (*HTTPBusinessModel, error) {
 	if opt.MaxCenters == 0 {
 		opt.MaxCenters = 3
 	}
@@ -291,16 +318,21 @@ func FitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*
 		return nil, errors.New("secvec: invalid business options or empty sample set")
 	}
 	order := make([]int, len(examples))
+	m := &HTTPBusinessModel{options: opt, content: content}
 	vectors := make([]*businessVector, len(examples))
 	for i := range examples {
 		e := &examples[i]
-		if !e.Observation.complete || !e.Observation.hasData || e.Observation.conflict || !validBusinessLabel(e.Label) || strings.TrimSpace(e.Group) == "" {
+		if !e.Observation.complete || !e.Observation.hasData || e.Observation.conflict || content && e.Observation.mixedPair ||
+			!validBusinessLabel(e.Label) || strings.TrimSpace(e.Group) == "" {
 			return nil, errors.New("secvec: incomplete or conflicting business data, invalid label or missing group")
 		}
 		order[i] = i
 		vectors[i] = &e.Observation.vector
-		if e.Observation.signals&HTTPBusinessDocument != 0 {
-			vectors[i] = e.Observation.project(new(businessVector), false)
+		if content || e.Observation.signals&HTTPBusinessDocument != 0 {
+			vectors[i] = m.project(&e.Observation, new(businessVector))
+			if vectors[i] == nil {
+				return nil, errors.New("secvec: missing business content")
+			}
 		}
 	}
 	slices.SortFunc(order, func(i, j int) int {
@@ -313,9 +345,9 @@ func FitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*
 		}
 		return slices.Compare(vectors[i][:], vectors[j][:])
 	})
-	m := &HTTPBusinessModel{options: opt}
 	var groups []businessVector
 	var kinds []businessValues
+	var patterns []businessPairs
 	for labels := 0; len(order) > 0; labels++ {
 		if labels >= maxBusinessLabels {
 			return nil, errors.New("secvec: too many business labels")
@@ -323,10 +355,12 @@ func FitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*
 		label := examples[order[0]].Label
 		groups = groups[:0]
 		kinds = kinds[:0]
+		patterns = patterns[:0]
 		for len(order) > 0 && examples[order[0]].Label == label {
 			group := examples[order[0]].Group
 			var sum businessVector
 			var values businessValues
+			var ordered businessPairs
 			var prev *businessVector
 			for len(order) > 0 {
 				e := &examples[order[0]]
@@ -334,7 +368,12 @@ func FitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*
 					break
 				}
 				v := vectors[order[0]]
-				values.add(e.Observation.values)
+				values.add(m.observedValues(&e.Observation))
+				if content {
+					for i, mask := range e.Observation.ordered {
+						ordered[i] |= mask
+					}
+				}
 				if prev == nil || *prev != *v {
 					sum.add(v)
 					prev = v
@@ -344,8 +383,11 @@ func FitHTTPBusiness(examples []HTTPBusinessExample, opt HTTPBusinessOptions) (*
 			scaleBusiness(sum[:], 1)
 			groups = append(groups, sum)
 			kinds = append(kinds, values)
+			if content {
+				patterns = append(patterns, ordered)
+			}
 		}
-		m.fitLabel(strings.Clone(label), groups, kinds)
+		m.fitLabel(strings.Clone(label), groups, kinds, patterns)
 	}
 	return m, nil
 }
@@ -369,7 +411,7 @@ func nearestBusiness(x *businessVector, centers []businessVector) (int, float32)
 // Start at the group nearest the class mean. A group outside every
 // existing radius can seed another mode. Use deterministic ties and
 // bounded spherical Lloyd iterations. Each group casts exactly one vote.
-func (m *HTTPBusinessModel) fitLabel(label string, groups []businessVector, kinds []businessValues) {
+func (m *HTTPBusinessModel) fitLabel(label string, groups []businessVector, kinds []businessValues, patterns []businessPairs) {
 	var mean businessVector
 	for i := range groups {
 		mean.add(&groups[i])
@@ -426,6 +468,9 @@ func (m *HTTPBusinessModel) fitLabel(label string, groups []businessVector, kind
 			continue
 		}
 		m.centers[len(m.centers)-1].values.learn(kinds, assign, j, m.options.MinGroups)
+		if m.content {
+			m.centers[len(m.centers)-1].ordered.learn(patterns, assign, j, m.options.MinGroups)
+		}
 		var seen [bizSize - bizJoined]int
 		for i := range groups {
 			if int(assign[i]) != j {

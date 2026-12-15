@@ -132,6 +132,12 @@ const (
 // It contains no strings, raw values, token IDs or model predictions.
 // Its zero value is incomplete.
 type HTTPBusinessObservation struct {
+	shapes     businessShapes
+	partners   uint16
+	ordered    businessPairs
+	unpaired   uint16
+	typedParts bool
+	mixedPair  bool
 	signals    HTTPBusinessSignals
 	values     businessValues
 	fields     int
@@ -222,10 +228,12 @@ type httpBusinessCapture struct {
 }
 
 type businessScope struct {
+	shapes           [16]uint16
 	scope            int
 	document         uint32
 	place, container uint8
 	keys             uint16
+	linked           uint16
 	values           businessValues
 	operation        int // one-based index in the current frame
 	from, to         uint16
@@ -367,7 +375,7 @@ func (b *httpBusinessCapture) field(w *HTTPRegionWorkspace, index int, v *PVec2x
 	b.data++
 	b.hasData = b.hasData || len(f.value) != 0
 	name := w.context.profile.businessName(f)
-	role, _ := httpFieldRole(name, f.loc, m.shape, m.fit)
+	role, fit := httpFieldRole(name, f.loc, m.shape, m.fit)
 	b.vector[bizRole+int(role)]++
 	b.vector[bizShape+int(m.shape)]++
 	b.vector[bizContext] += httpBit(m.layers > 0)
@@ -381,11 +389,46 @@ func (b *httpBusinessCapture) field(w *HTTPRegionWorkspace, index int, v *PVec2x
 	if role == HTTPRoleDocument && v[DimStructuredLike] > 0 {
 		b.signals |= HTTPBusinessDocument
 	}
-	if len(f.value) > 0 && m.component == httpValueOnly && !m.filename && !m.fileContent && !m.broken && !m.truncated && !m.conflict {
-		if k := businessKey(name); k >= 0 {
+	if m.component == httpValueOnly && !m.broken && !m.truncated && !m.conflict {
+		// Only schema roles are stable across locations. An inferred
+		// role would count transport and value shape a second time.
+		if fit != 1 {
+			role = HTTPRoleUnknown
+		}
+		shape := businessShape(f, role, m, v, st)
+		k := businessKey(name)
+		chat := m.inputRole != 0 && w.context.jsonBody && !w.budget.ambiguousPrompt
+		// Account and product identifiers can be represented as
+		// numbers or as strings by different clients. Their wire
+		// representation is not a distinct business interaction.
+		if (k == 0 || k == 12) && shape&(shapeNumber|shapeAlphanumeric|shapeIdentifier|shapeMailbox) != 0 {
+			shape = shapeWord
+		}
+		if k < 0 {
+			if !chat || m.inputRole != textType {
+				b.shapes[contentKeys+int(role)] |= shape
+			}
+		} else {
+			b.shapes[k] |= shape
+		}
+		if k >= 0 && len(f.value) > 0 && !m.filename && !m.fileContent {
 			s := b.bind(k, locationIndex(f.loc), m)
 			if s != nil {
+				s.shapes[k] |= shape
 				s.values[w.businessValue(k, m, v, st)] |= 1 << k
+				if chat && m.businessScalar == 0 {
+					switch {
+					case m.inputRole == partsRole:
+						s.linked |= 1 << k
+					case m.inputRole == userInput, m.inputRole == assistantText:
+						b.ordered[speakerPair] |= contentKinds(shape) << (4 * (m.inputRole - userInput))
+						if f.name == "text" {
+							s.linked |= 1 << k
+							b.typedParts = true
+							b.bindShapes(messagePair, shapeWord, shape)
+						}
+					}
+				}
 				if k >= 14 {
 					b.operation(s, w, index, k, st)
 				}
@@ -523,11 +566,13 @@ func (o *HTTPBusinessObservation) join(s *businessScope) {
 		o.values[kind] |= mask & bound
 	}
 	other := keys &^ bound
+	o.unpaired |= other &^ s.linked
 	for mask := other; mask != 0; mask &= mask - 1 {
 		o.vector[bizUnpaired+bits.TrailingZeros16(mask)] = 1
 	}
 	for pairs != 0 {
 		i := bits.TrailingZeros16(pairs) / 2
+		o.bindShapes(i, s.shapes[2*i], s.shapes[2*i+1])
 		o.dangling[i] |= other
 		pairs &= pairs - 1
 		for mask := pairs; mask != 0; mask &= mask - 1 {
