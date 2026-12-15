@@ -104,11 +104,6 @@ func windowFeatures(w ragel.SyntaxWindow) [8]float32 {
 	}
 }
 
-var globalMeans = [...]int{
-	DimNumericPurity, DimAlphaIdentPurity, DimHashLike, DimB64JWTLike, DimStructuredLike, DimNaturalTextLike,
-	DimPayloadLenLog, DimShannonEntropy, DimSymbolDensity, DimURLEncodeDensity, DimQuoteImbalance, DimBracketNesting,
-}
-
 // 0..39 and 60..87 retain independent peak activations. 40..47 summarize
 // the densest raw windows. 48..59 describe average field morphology.
 // risk is the maximum of [24,40), [64,76) and [84,88) after screening.
@@ -118,9 +113,26 @@ func (g *HTTPGlobalVector) observe(v *PVec2x, loc ParamLocation, risk, evidence 
 }
 
 func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
-	for i := 0; i < 24; i += 4 {
-		g.peak4(v, i)
-	}
+	// Fixed indices keep independent field peaks and means in registers.
+	// The 12 sums still accumulate one field at a time in visitor order.
+	g.peak4(v, 0)
+	g.peak4(v, 4)
+	g.peak4(v, 8)
+	g.peak4(v, 12)
+	g.peak4(v, 16)
+	g.peak4(v, 20)
+	g[48] += v[DimNumericPurity]
+	g[49] += v[DimAlphaIdentPurity]
+	g[50] += v[DimHashLike]
+	g[51] += v[DimB64JWTLike]
+	g[52] += v[DimStructuredLike]
+	g[53] += v[DimNaturalTextLike]
+	g[54] += v[DimPayloadLenLog]
+	g[55] += v[DimShannonEntropy]
+	g[56] += v[DimSymbolDensity]
+	g[57] += v[DimURLEncodeDensity]
+	g[58] += v[DimQuoteImbalance]
+	g[59] += v[DimBracketNesting]
 	if peaks == nil {
 		g.peak4(v, 60)
 		g.peak4(v, 76)
@@ -150,9 +162,7 @@ func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, e
 			g[40+j] = max(g[40+j], x)
 		}
 	}
-	for j, dim := range globalMeans {
-		g[48+j] += v[dim]
-	}
+
 	i := locationIndex(loc)
 	g[109+i] = max(g[109+i], evidence)
 	if evidence >= .05 {

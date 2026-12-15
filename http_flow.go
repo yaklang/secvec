@@ -1236,24 +1236,28 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 }
 
-func maxParamSlotAttack(v2 *PVec2x) float32 {
-	var pAtk float32
-	for d := 24; d < 40; d++ {
-		if v2[d] > pAtk {
-			pAtk = v2[d]
-		}
+// Return the peak of four non-negative activations. Comparisons with
+// NaN never win and the initial value keeps zero positive.
+func attack4(v *PVec2x, j int) float32 {
+	var peak float32
+	if v[j] > peak {
+		peak = v[j]
 	}
-	for d := 64; d < 76; d++ {
-		if v2[d] > pAtk {
-			pAtk = v2[d]
-		}
+	if v[j+1] > peak {
+		peak = v[j+1]
 	}
-	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-		if v2[d] > pAtk {
-			pAtk = v2[d]
-		}
+	if v[j+2] > peak {
+		peak = v[j+2]
 	}
-	return pAtk
+	if v[j+3] > peak {
+		peak = v[j+3]
+	}
+	return peak
+}
+
+func maxParamSlotAttack(v *PVec2x) float32 {
+	return max(attack4(v, 24), attack4(v, 28), attack4(v, 32), attack4(v, 36),
+		attack4(v, 64), attack4(v, 68), attack4(v, 72), attack4(v, Dim2xSubOpenRedirect))
 }
 
 func hasDynamicScriptExt(rawPath []byte) bool {
