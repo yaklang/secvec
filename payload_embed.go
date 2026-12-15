@@ -480,9 +480,9 @@ func projectScannedSegment(
 	reuseCleanSummary bool,
 	outSum *segmentSummary,
 	v2 *PVec2x, pending *pendingSpectrum,
-) {
+) (primitives bool) {
 	if len(seg) == 0 {
-		return
+		return false
 	}
 	outSum.inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
 		(outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore < 0.45)
@@ -639,7 +639,11 @@ func projectScannedSegment(
 	v2[DimBinaryCtrlRatio] = clamp01(rawBin * 2.5)
 
 	// Group 1B [8..15]
-	v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
+	if origLen < len(scalarLenLog) {
+		v2[DimPayloadLenLog] = scalarLenLog[origLen]
+	} else {
+		v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
+	}
 	v2[DimShannonEntropy] = clamp01(shannonEntropyMasked(&st.Freq, &st.RawByteMask, n) / 8.0)
 	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
 		v2[DimEntropyJump] = clamp01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
@@ -777,7 +781,22 @@ func projectScannedSegment(
 	ids := &eng.ids
 	var act primitiveFacts
 	if !zeroChains || eng.independentPrimitive(ws, v2, arithProbe, flagJavaSerMagic, decViewActive) {
+		primitives = true
 		act = eng.projectPrimitives(v2, ws, outSum, profile, &chainScores, bg, morphSrc, normView, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
+	} else if n <= 64 && len(seg) == len(fullDoc) && n == len(seg) && !hasDec && !hasB64 &&
+		!isCleanSrcCode && !isCleanMinJS && !authenticFencedDoc && outSum.docArticleSignal < .50 &&
+		!flagTmplDelims && ws.cv.evasionUnicodeHits == 0 && v2[DimNaturalTextLike] < .68 &&
+		v2[DimURIPathLike] < .85 && v2[DimStructuredLike] < .85 && !st.HasAnyRawByte(&nonScalarBytes) &&
+		!ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP) &&
+		(st.Freq['-'] < 2 || !isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng)) {
+		// Keep the scan's actual purity, divergence, hash and comment
+		// signals. This alphabet has no regex/config lead or whitespace,
+		// and the independent primitives and document gates are closed.
+		if v2[DimB64JWTLike] >= .85 {
+			v2[Dim2xSuppressCleanStruct] = .95
+		}
+		projectSpectrum(v2, st, n, nil, false, nil, pending)
+		return false
 	}
 
 	// Read regular expression, configuration and log scores.
@@ -887,20 +906,23 @@ func projectScannedSegment(
 	}
 
 	// ==================== Group 1E [60..63]: Traffic Context, System Config & Unicode Evasion ====================
-	var maxExploitPrim float32
-	for d := 24; d <= 39; d++ {
-		if v2[d] > maxExploitPrim {
-			maxExploitPrim = v2[d]
+	var maxCorePrim, maxExploitPrim float32
+	if primitives {
+		// Only the two endpoints of the first group are absent from
+		// the core score. The later groups are identical.
+		for _, span := range [...][2]int{{25, 39}, {64, 76}, {Dim2xSubOpenRedirect, Dim2xSubURLAuthorityRisk + 1}} {
+			for d := span[0]; d < span[1]; d++ {
+				if v2[d] > maxCorePrim {
+					maxCorePrim = v2[d]
+				}
+			}
 		}
-	}
-	for d := 64; d <= 75; d++ {
-		if v2[d] > maxExploitPrim {
-			maxExploitPrim = v2[d]
+		maxExploitPrim = maxCorePrim
+		if v2[24] > maxExploitPrim {
+			maxExploitPrim = v2[24]
 		}
-	}
-	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-		if v2[d] > maxExploitPrim {
-			maxExploitPrim = v2[d]
+		if v2[39] > maxExploitPrim {
+			maxExploitPrim = v2[39]
 		}
 	}
 
@@ -938,22 +960,6 @@ func projectScannedSegment(
 	}
 
 	// ==================== Benign Genre Suppressors [76..81] ====================
-	var maxCorePrim float32
-	for d := 25; d <= 38; d++ {
-		if v2[d] > maxCorePrim {
-			maxCorePrim = v2[d]
-		}
-	}
-	for d := 64; d <= 75; d++ {
-		if v2[d] > maxCorePrim {
-			maxCorePrim = v2[d]
-		}
-	}
-	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-		if v2[d] > maxCorePrim {
-			maxCorePrim = v2[d]
-		}
-	}
 	if reconScore > maxCorePrim {
 		maxCorePrim = reconScore
 	}
@@ -1044,57 +1050,72 @@ func projectScannedSegment(
 	}
 
 	// 82: multi_prim_confirm & 83: short_probe_risk
-	var maxSupp float32
-	for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
-		if v2[d] > maxSupp {
-			maxSupp = v2[d]
+	if maxAtk := maxF32(maxExploitPrim, reconScore); maxAtk >= .35 {
+		var maxSupp float32
+		for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
+			if v2[d] > maxSupp {
+				maxSupp = v2[d]
+			}
+		}
+		if v2[DimCrawlerBotSignal] > maxSupp {
+			maxSupp = v2[DimCrawlerBotSignal]
+		}
+		if v2[DimBenignConfigSysSignal] > maxSupp {
+			maxSupp = v2[DimBenignConfigSysSignal]
+		}
+		breakout := math.Max(
+			math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
+			math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
+		)
+		if maxSupp < 0.35 {
+			v2[Dim2xMultiPrimConfirm] = clamp01(math.Sqrt(float64(maxAtk)*math.Max(breakout, 0.45)) * (1.0 - float64(maxSupp)))
+			if (v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70) && v2[Dim2xMultiPrimConfirm] < 0.76 {
+				v2[Dim2xMultiPrimConfirm] = 0.76
+			}
+			if maxAtk >= 0.70 {
+				v2[DimAlphaIdentPurity] *= 0.15
+			}
+		}
+		if len(morphSrc) <= 20 && maxAtk >= 0.65 && maxSupp < 0.30 {
+			v2[Dim2xShortProbeRisk] = 0.90
 		}
 	}
-	if v2[DimCrawlerBotSignal] > maxSupp {
-		maxSupp = v2[DimCrawlerBotSignal]
-	}
-	if v2[DimBenignConfigSysSignal] > maxSupp {
-		maxSupp = v2[DimBenignConfigSysSignal]
-	}
-	maxAtk := maxF32(maxExploitPrim, reconScore)
-	breakout := math.Max(
-		math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
-		math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
-	)
-	if maxSupp < 0.35 && maxAtk >= 0.35 {
-		v2[Dim2xMultiPrimConfirm] = clamp01(math.Sqrt(float64(maxAtk)*math.Max(breakout, 0.45)) * (1.0 - float64(maxSupp)))
-		if (v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70) && v2[Dim2xMultiPrimConfirm] < 0.76 {
-			v2[Dim2xMultiPrimConfirm] = 0.76
-		}
-		if maxAtk >= 0.70 {
-			v2[DimAlphaIdentPurity] *= 0.15
-		}
-	}
-	if len(morphSrc) <= 20 && maxAtk >= 0.65 && maxSupp < 0.30 {
-		v2[Dim2xShortProbeRisk] = 0.90
-	}
-
 	// ==================== Grey-Box Spectrum [40..47] & Opaque Sketch [48..59] ====================
-	// The HTTP selector can reject a candidate using the other
-	// coordinates. Never let the local merged bigram array escape.
-	if pending != nil && zeroChains && len(morphSrc) == len(seg) {
-		pending.n, pending.normalized = n, decViewActive
-		pending.merge = ws.cv.b64Len >= 6
-		return
+	if zeroChains {
+		bg = nil
 	}
-	if n > 1 {
-		var bgPtr *[ragel.MaxCategories][ragel.MaxCategories]uint16
-		if !zeroChains {
-			bgPtr = bg
-		}
-		projectSyntaxSpectrum(&st.Trans, n-1, bgPtr, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
-	}
-
 	var base64 *[SketchDimCount]float32
 	if ws.cv.b64Len >= 6 {
 		base64 = &preFocusB64Sketch
 	}
-	projectViewSketch(v2, st, decViewActive, base64)
+	// The scanner state may now describe only a localized subspan.
+	if len(morphSrc) != len(seg) {
+		pending = nil
+	}
+	projectSpectrum(v2, st, n, bg, decViewActive, base64, pending)
+	return primitives
+}
+
+var nonScalarBytes = func() [4]uint64 {
+	m := ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-")
+	for i := range m {
+		m[i] = ^m[i]
+	}
+	return m
+}()
+
+func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCategories][ragel.MaxCategories]uint16,
+	normalized bool, base64 *[SketchDimCount]float32, pending *pendingSpectrum) {
+	// The HTTP selector can reject a candidate using the other
+	// coordinates. Never let the local merged bigram array escape.
+	if pending != nil && bg == nil {
+		pending.n, pending.normalized, pending.merge = n, normalized, base64 != nil
+		return
+	}
+	if n > 1 {
+		projectSyntaxSpectrum(&st.Trans, n-1, bg, v[TransitionDimStart:SketchDimStart])
+	}
+	projectViewSketch(v, st, normalized, base64)
 }
 
 // pendingSpectrum lives only until the region heap's Offer. Byte and
