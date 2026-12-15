@@ -712,6 +712,51 @@ SV_ALWAYS_INLINE void sv_tree_v3_add_logits(
     const float* __restrict__ thrBase = ctx->treeThresholds;
     const float* __restrict__ leafBase = ctx->treeLeafValues;
 
+#if defined(__aarch64__)
+    if (outC > 24 && outC <= 32 && stride >= outC && depth == 5 && numTrees % 4 == 0 &&
+        usableD > 0 && usableD <= UINT16_MAX) {
+        // Two possibly overlapping blocks stay entirely within outC. In
+        // particular, a narrower tree must not clobber the extra MLP logits.
+        int tail = outC - 16;
+        float32x4_t lo[4], hi[4];
+        for (int j = 0; j < 4; ++j) {
+            lo[j] = vld1q_f32(logits + 4*j);
+            hi[j] = vld1q_f32(logits + tail + 4*j);
+        }
+        for (int t = 0; t < numTrees; t += 4) {
+            uint32x4_t leaf = vdupq_n_u32(0);
+            for (int l = 0; l < 5; ++l) {
+                size_t k = (size_t)t * 5 + 4*l;
+                uint16x4_t f = vld1_u16(featBase + k);
+                uint16x4_t valid = vclt_u16(f, vdup_n_u16((uint16_t)usableD));
+                // Missing features must go left even for negative thresholds.
+                uint16x4_t safe = vand_u16(f, valid);
+                float32x4_t values = {x[vget_lane_u16(safe, 0)], x[vget_lane_u16(safe, 1)],
+                                      x[vget_lane_u16(safe, 2)], x[vget_lane_u16(safe, 3)]};
+                uint32x4_t mask = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(valid)));
+                uint32x4_t gt = vandq_u32(mask, vcgtq_f32(values, vld1q_f32(thrBase + k)));
+                // True comparison lanes are all ones, so subtract to append a one.
+                leaf = vsubq_u32(vshlq_n_u32(leaf, 1), gt);
+            }
+            uint32_t route[4];
+            vst1q_u32(route, leaf);
+            // Keep additions in tree order, including for overlapping lanes.
+            for (int lane = 0; lane < 4; ++lane) {
+                const float* r = leafBase + ((size_t)(t + lane) * 32 + route[lane]) * stride;
+                for (int j = 0; j < 4; ++j) {
+                    lo[j] = vaddq_f32(lo[j], vld1q_f32(r + 4*j));
+                    hi[j] = vaddq_f32(hi[j], vld1q_f32(r + tail + 4*j));
+                }
+            }
+        }
+        for (int j = 0; j < 4; ++j) {
+            vst1q_f32(logits + 4*j, lo[j]);
+            vst1q_f32(logits + tail + 4*j, hi[j]);
+        }
+        return;
+    }
+#endif
+
     int32_t t = 0;
     for (; t + 3 < numTrees; t += 4) {
         uint32_t leaf[4] = {0};
@@ -922,15 +967,13 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
         // Keep the dense 64-output projection in registers through the input loop.
 #if defined(__aarch64__)
         if (H2 == 64 && H2Pad == 64) {
-            for (int tile = 0; tile < 64; tile += 32) {
-                float32x4_t acc[8];
-                for (int v = 0; v < 8; v++) acc[v] = vld1q_f32(B2 + tile + 4*v);
-                for (int h = 0; h < H1; h++) {
-                    const float* row = W2T + h * 64 + tile;
-                    for (int v = 0; v < 8; v++) acc[v] = vfmaq_n_f32(acc[v], vld1q_f32(row + 4*v), h1[h]);
-                }
-                for (int v = 0; v < 8; v++) vst1q_f32(h2 + tile + 4*v, acc[v]);
+            float32x4_t acc[16];
+            for (int v = 0; v < 16; v++) acc[v] = vld1q_f32(B2 + 4*v);
+            for (int h = 0; h < H1; h++) {
+                const float* row = W2T + h * 64;
+                for (int v = 0; v < 16; v++) acc[v] = vfmaq_n_f32(acc[v], vld1q_f32(row + 4*v), h1[h]);
             }
+            for (int v = 0; v < 16; v++) vst1q_f32(h2 + 4*v, acc[v]);
         } else
 #endif
         {
@@ -2080,6 +2123,36 @@ SV_ALWAYS_INLINE void sv_softmax_proto_scalar(const float* scores, float maxSim,
     }
 }
 
+static inline void sv_proto_columns(float* dst, const float* mat, int stride, int count,
+                                    const int32_t* idx, const float* val, int nz) {
+    int end = 0;
+#if defined(__aarch64__)
+    // Accumulate one group of prototypes in registers in original feature
+    // order. Anchor the last group to the last full vector, recomputing
+    // overlapping columns from zero. Leave the scalar tail to sv_axpy_f32.
+    enum { columns = 48 };
+    if (count >= columns) {
+        end = count & ~3;
+        for (int i = 0; i < end; i += columns) {
+            int off = end - i < columns ? end - columns : i;
+            float32x4_t acc[columns / 4];
+            for (int j = 0; j < columns / 4; ++j) acc[j] = vdupq_n_f32(0);
+            for (int k = 0; k < nz; ++k) {
+                const float* row = mat + (size_t)idx[k] * stride + off;
+                for (int j = 0; j < columns / 4; ++j)
+                    acc[j] = vfmaq_f32(acc[j], vdupq_n_f32(val[k]), vld1q_f32(row + 4*j));
+            }
+            for (int j = 0; j < columns / 4; ++j) vst1q_f32(dst + off + 4*j, acc[j]);
+        }
+    }
+#endif
+    if (end < count) {
+        memset(dst + end, 0, (size_t)(count - end) * sizeof(float));
+        for (int k = 0; k < nz; ++k)
+            sv_axpy_f32(dst + end, val[k], mat + (size_t)idx[k] * stride + end, count - end);
+    }
+}
+
 SV_ALWAYS_INLINE int sv_predict_fused_impl(const sv_infer_ctx_t* __restrict__ ctx,
                                             const float* __restrict__ rawIn, float* __restrict__ outProtoSim,
                                             int32_t* __restrict__ outBestProto,
@@ -2196,11 +2269,7 @@ retry_route:
                         &maxSim, &maxProtoClass, rawIn, mode == SV_FAST_VERDICT && ctx->mlpOut == ctx->numC ? outMLPProb : NULL,
                         residual, &omitted, tailUpper);
     } else if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
-        memset(dots, 0, (size_t)totalP * sizeof(float));
-        const float* __restrict__ pColT = ctx->protoColT;
-        for (int k = 0; k < nz; k++) {
-            sv_axpy_f32(dots, nzVal[k], pColT + (size_t)nzIdx[k] * pStride, totalP);
-        }
+        sv_proto_columns(dots, ctx->protoColT, pStride, totalP, nzIdx, nzVal, nz);
         float invDA = (float)(1.0 / sqrt(da));
         const float* __restrict__ invNorms = ctx->protoInvNorm + (size_t)activeMask * (size_t)totalP;
         const int32_t* __restrict__ cOff = ctx->classProtoOff;
