@@ -110,8 +110,8 @@ type HTTPRegionWorkspace struct {
 	refocused                     int
 	groupPeak                     int
 	short                         httpShortGroups
-	mediumGroups                  map[httpGroup]httpGroupStats
-	largeGroups                   map[httpGroup]httpGroupStats
+	mediumGroups                  []httpGroupRow
+	largeGroups                   []httpGroupRow
 	budget                        httpRegionBudget
 	views                         httpParamViews
 	totals                        httpFieldTotals
@@ -401,29 +401,26 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 
 func (w *HTTPRegionWorkspace) prepareGroups(slots []httpParamRef) {
 	n := len(slots)
-	// Clearing a nonempty map also touches its unused buckets. Isolate
-	// the typical few-field request from the high-water mark of a form
-	// or a large document. releaseInput clears the active table.
+	// Avoid keeping peak storage for a subsequent sequence of small requests.
 	if w.groupPeak > 4096 && n < w.groupPeak/8 {
 		w.largeGroups = nil
+		w.views.groups = nil
 		w.groupPeak = 0
 	}
 	switch {
 	case n <= len(w.short.entries):
 		w.views.short = &w.short
 		w.short.refs = slots
-		w.views.groups = nil
 	case n <= 1024:
-		if w.mediumGroups == nil {
-			w.mediumGroups = make(map[httpGroup]httpGroupStats, n)
-		}
-		w.views.groups = w.mediumGroups
-	default:
-		if w.largeGroups == nil {
-			w.largeGroups = make(map[httpGroup]httpGroupStats, n)
-		}
+		w.views.index.begin(slots, &w.mediumGroups)
+	case uint64(n) <= 1<<32-1:
 		w.groupPeak = max(w.groupPeak, n)
-		w.views.groups = w.largeGroups
+		w.views.index.begin(slots, &w.largeGroups)
+	default:
+		// Preserve unlimited region counts beyond the compact index.
+		if w.views.groups == nil {
+			w.views.groups = make(map[httpGroup]httpGroupStats)
+		}
 	}
 }
 
@@ -440,6 +437,8 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 		clear(w.short.first[:])
 		w.views.short = nil
 	} else {
+		clear(w.views.index.rows)
+		w.views.index.refs, w.views.index.rows = nil, nil
 		clear(w.views.groups)
 	}
 	w.embed.sc = nil

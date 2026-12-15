@@ -156,6 +156,7 @@ type httpFieldMeta struct {
 }
 
 type httpParamViews struct {
+	index  httpGroupIndex
 	short  *httpShortGroups
 	fields []httpFieldMeta
 	out    []HTTPParamVector
@@ -406,6 +407,23 @@ func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, n
 		s.groupFor[i] = slot
 		return
 	}
+	if s := &w.index; s.rows != nil {
+		slot, seen := s.find(w, i, true)
+		s.rows[i].owner = slot
+		if slot != 0 {
+			g := &s.rows[slot-1].stats
+			if !seen {
+				t.groups++
+			}
+			g.conflict = g.conflict || seen && g.shape != m.shape
+			t.typeConflict = t.typeConflict || g.conflict
+			g.shape, g.repeated = m.shape, seen
+			return
+		}
+		if w.groups == nil {
+			w.groups = make(map[httpGroup]httpGroupStats)
+		}
+	}
 	group := httpGroup{m.scope, name, m.parent, loc}
 	g, seen := w.groups[group]
 	if !seen {
@@ -481,7 +499,18 @@ func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef
 			g = s.entries[slot-1].stats
 		}
 	} else {
-		g = w.groups[httpGroup{m.scope, f.name, m.parent, f.loc}]
+		var slot uint32
+		if s := &w.index; s.rows != nil {
+			slot = s.rows[i].owner
+			if m.identifier {
+				slot, _ = s.find(w, i, false)
+			}
+		}
+		if slot != 0 {
+			g = w.index.rows[slot-1].stats
+		} else {
+			g = w.groups[httpGroup{m.scope, f.name, m.parent, f.loc}]
+		}
 	}
 	out[DimHTTPParamRepeated] = httpBit(g.repeated)
 	out[DimHTTPParamRepeatedTypeConflict] = httpBit(g.conflict)
