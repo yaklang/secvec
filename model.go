@@ -196,16 +196,36 @@ func (f *obliviousForestV3) addLogitsPureGo(x []float32, usableD int, logits []f
 		return
 	}
 	limD := minInt(usableD, len(x))
-	for t := 0; t < f.NumTrees; t++ {
+	// Interleave independent paths but accumulate the selected leaves in
+	// tree order. Reassociation changes the result for mixed magnitudes.
+	t := 0
+	for ; t+4 <= f.NumTrees; t += 4 {
+		var a, b, c, d int
+		for l := 0; l < f.Depth; l++ {
+			k := t*f.Depth + l
+			a = a<<1 | f.splitBit(x, limD, k)
+			b = b<<1 | f.splitBit(x, limD, k+f.Depth)
+			c = c<<1 | f.splitBit(x, limD, k+2*f.Depth)
+			d = d<<1 | f.splitBit(x, limD, k+3*f.Depth)
+		}
+		a = t*leafStride + a*f.OutClasses
+		b = (t+1)*leafStride + b*f.OutClasses
+		c = (t+2)*leafStride + c*f.OutClasses
+		d = (t+3)*leafStride + d*f.OutClasses
+		la, lb := f.LeafValues[a:a+outC], f.LeafValues[b:b+outC]
+		lc, ld := f.LeafValues[c:c+outC], f.LeafValues[d:d+outC]
+		for j := 0; j < outC; j++ {
+			v := logits[j] + float64(la[j])
+			v += float64(lb[j])
+			v += float64(lc[j])
+			logits[j] = v + float64(ld[j])
+		}
+	}
+	for ; t < f.NumTrees; t++ {
 		leaf := 0
 		base := t * f.Depth
 		for l := 0; l < f.Depth; l++ {
-			fi := int(f.FeatIdx[base+l])
-			bit := 0
-			if fi < limD && x[fi] > f.Thresholds[base+l] {
-				bit = 1
-			}
-			leaf = (leaf << 1) | bit
+			leaf = (leaf << 1) | f.splitBit(x, limD, base+l)
 		}
 		lvOff := t*leafStride + leaf*f.OutClasses
 		lv := f.LeafValues[lvOff : lvOff+outC]
@@ -213,6 +233,14 @@ func (f *obliviousForestV3) addLogitsPureGo(x []float32, usableD int, logits []f
 			logits[c] += float64(lv[c])
 		}
 	}
+}
+
+func (f *obliviousForestV3) splitBit(x []float32, limD, k int) int {
+	fi := int(f.FeatIdx[k])
+	if fi < limD && x[fi] > f.Thresholds[k] {
+		return 1
+	}
+	return 0
 }
 
 // Model is a dynamic-dimension (64 / 128 / 256), serializable security vector classifier combining:
