@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"bytes"
 	"errors"
 	"unsafe"
 
@@ -104,6 +105,7 @@ type HTTPRegionWorkspace struct {
 	ranker                        *HTTPRegionRanker
 	refocus, delaySpectrum        bool
 	delayKeys                     bool
+	batchStart                    int // first field that may still be pending in a scanner lane
 	refocused                     int
 	groupPeak                     int
 	short                         httpShortGroups
@@ -484,7 +486,13 @@ func (w *HTTPRegionWorkspace) scan() error {
 		return err
 	}
 	cache := w.headers.begin(w)
+	w.batchStart = 0
+	reuse := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
+		!w.budget.arguments && !w.budget.dotQuote && w.audit.contentMin() == 0 &&
+		w.content.mode == ContentOff && w.sampling.active == 0 && w.probe == nil
 	var keys scalarGramKeys
+	var prior []byte
+	var first int
 	for i, raw := range b.rawSlices {
 		var v PVec2x
 		var projection pendingSpectrum
@@ -512,6 +520,15 @@ func (w *HTTPRegionWorkspace) scan() error {
 			projectScalarCandidate(raw, cleanIdent, &v, pending)
 		default:
 			var err error
+			if reuse && len(raw) == len(prior) && len(raw) >= 8 && len(raw) <= 64 && bytes.Equal(prior, raw) && w.shareLane(first, i) {
+				// Preserve the visitor sequence and eight-lane batch
+				// boundaries, including the final partial batch.
+				if _, err = w.scanner.Push(-1, nil); err != nil {
+					return err
+				}
+				continue
+			}
+			first, prior = i, raw
 			if cache != nil && cache.lookup(w, i, raw) {
 				// Keep the original batch position. Fast scalars finish
 				// immediately, so observing this field early could change
@@ -569,9 +586,35 @@ func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine)
 		sc.TrackChainHits(ragel.TrackRaw, id) == n && sc.TrackChainHits(ragel.TrackDecoded, id) == n
 }
 
+// Compare only bounded, adjacent values in a single scan batch.
+// They must use the same plus and string-decoding mode. There is no
+// retained input, hash collision risk or reuse between requests.
+func (w *HTTPRegionWorkspace) shareLane(head, i int) bool {
+	if head < w.batchStart {
+		return false
+	}
+	b := &w.frame.batch
+	h, m := &w.views.fields[head], &w.views.fields[i]
+	if head+1+int(h.copies) != i || h.copies >= 7 || h.container != m.container ||
+		m.identifier || h.identifier || m.quotedRecord || h.quotedRecord || m.argument != 0 || h.argument != 0 ||
+		m.component != httpValueOnly || h.component != httpValueOnly {
+		return false
+	}
+	loc := b.slots[i].loc
+	if b.slots[head].loc != loc || (loc != LocQuery && (loc != LocBody || m.container != httpForm && m.container != httpJSON)) {
+		return false
+	}
+	h.copies++
+	return true
+}
+
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
+	if i < 0 { // Already visited in the preceding run.
+		return
+	}
+	w.batchStart = i + 1 + int(w.views.fields[i].copies)
 	probe := w.headers.consume(i)
 	if len(raw) == 0 {
 		// Empty scalars never reach the scanner. This slot represents
@@ -583,35 +626,8 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		w.observe(i, &v, nil, entry.window, nil, false)
 		return
 	}
+	w.captureLane(i, len(raw), sc)
 	meta := &w.views.fields[i]
-	meta.capture(sc)
-	// A low-rank field may never own a slot. Preserve anomalous bytes
-	// from every lane before top-K selection can discard their evidence.
-	if w.context.screen && (!w.values.blockPass || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
-		st := &sc.Stats
-		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
-			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
-			if !w.values.blockPass && w.budget.markerBytes != 0 && w.isolatedTerminator(i, sc) {
-				w.values.markerIndex = i + 1
-			} else {
-				w.values.markerIndex = 0
-			}
-			if !w.values.blockPass && !st.NormValidUTF8 && (meta.escapedLetters || meta.argument == ragel.SyntaxJSON) {
-				w.values.letterIndex = i + 1
-			} else {
-				w.values.letterIndex = 0
-			}
-			w.values.blockPass = true
-		}
-	}
-	if len(raw) > w.decodeLimit() {
-		// The raw track still saw every byte. Decoded tracks are partial.
-		meta.truncated = true
-		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
-	}
-	if w.structure != nil && w.semantic == nil {
-		w.observeStructure(i, sc)
-	}
 	w.embed.sc = sc
 	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
 	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
@@ -633,10 +649,66 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		w.refocused++
 	}
 	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
+	if meta.copies != 0 {
+		w.observeRun(i, meta.copies, sc, &v, pending)
+		meta.copies = 0
+		return
+	}
 	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow, pending, false)
 	w.audit.field(w, i, &v, &summary)
 	if probe != nil {
 		probe.remember(w, &sc.Stats, &v)
+	}
+}
+
+// Run once for each logical field, even when its scan is shared.
+func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
+	meta := &w.views.fields[i]
+	meta.capture(sc)
+	// A low-rank field may never own a slot. Preserve anomalous bytes
+	// from every lane before top-K selection can discard their evidence.
+	if w.context.screen && (!w.values.blockPass || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
+		st := &sc.Stats
+		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
+			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
+			if !w.values.blockPass && w.budget.markerBytes != 0 && w.isolatedTerminator(i, sc) {
+				w.values.markerIndex = i + 1
+			} else {
+				w.values.markerIndex = 0
+			}
+			if !w.values.blockPass && !st.NormValidUTF8 && (meta.escapedLetters || meta.argument == ragel.SyntaxJSON) {
+				w.values.letterIndex = i + 1
+			} else {
+				w.values.letterIndex = 0
+			}
+			w.values.blockPass = true
+		}
+	}
+	if n > w.decodeLimit() {
+		// The raw track still saw every byte. Decoded tracks are partial.
+		meta.truncated = true
+		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
+	}
+	if w.structure != nil && w.semantic == nil {
+		w.observeStructure(i, sc)
+	}
+}
+
+// The pre-screening vector depends only on the value and decoder.
+// Keep all field-specific evidence, screening, ranking, budgets and
+// floating-point updates in the original order, in the same callback.
+func (w *HTTPRegionWorkspace) observeRun(first int, copies uint8, sc *ragel.Scratch, prefix *PVec2x, pending *pendingSpectrum) {
+	for i := first; i <= first+int(copies); i++ {
+		if i != first {
+			w.captureLane(i, len(w.frame.batch.rawSlices[i]), sc)
+		}
+		v := *prefix
+		var plan *pendingSpectrum
+		if pending != nil {
+			p := *pending
+			plan = &p
+		}
+		w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow, plan, false)
 	}
 }
 

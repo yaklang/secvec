@@ -150,7 +150,7 @@ type httpFieldMeta struct {
 	truncated, overflow, broken, conflict          bool
 	noTrack, unstable, residual                    bool
 	invalidEscapes, agreement                      float32
-	layers, shape                                  uint8
+	layers, shape, copies                          uint8
 	fit, risk                                      float32
 	decision                                       httpFieldDecision
 }
