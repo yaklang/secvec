@@ -226,6 +226,8 @@ func TestSemanticGuards(t *testing.T) {
 // every other replica uses direct float comparisons. Exercise both ends
 // of the lexical suffix and an interior split below the root.
 func TestSemanticJointProjection(t *testing.T) {
+	// Preserve comparability of the public model type.
+	var _ map[PayloadSemanticRankModel]struct{}
 	body, offset := semanticFixture()
 	start := offset + 2*semanticSelect
 	le := binary.LittleEndian
@@ -256,7 +258,7 @@ func TestSemanticJointProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !m.needsKeys || m.joint.fallback != nil || len(m.usedColumns) != 3 {
+	if !m.needsKeys || m.joint.fallback != nil || m.usedCount != 3 {
 		t.Fatal("missing compiled splits")
 	}
 	var x semanticInput

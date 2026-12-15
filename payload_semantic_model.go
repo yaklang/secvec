@@ -29,7 +29,8 @@ type PayloadSemanticRankModel struct {
 	affine                        [semanticReplicas + 2][2]float64
 	structure, rules              [semanticReplicas]*rankForest
 	columns                       [semanticSelect]uint16
-	usedColumns                   []uint8
+	usedColumns                   [semanticSelect]uint8
+	usedCount                     uint8
 	needsKeys                     bool
 	joint                         *rankForest
 	bias                          float64
@@ -90,7 +91,8 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 			}
 			for i, ok := range used {
 				if ok {
-					m.usedColumns = append(m.usedColumns, uint8(i))
+					m.usedColumns[m.usedCount] = uint8(i)
+					m.usedCount++
 				}
 			}
 		}
@@ -182,7 +184,7 @@ func (m *PayloadSemanticRankModel) semantics(x *semanticInput) (mean, first floa
 func (m *PayloadSemanticRankModel) support(x *semanticInput, g *ragel.FieldGrams, first float64) float64 {
 	// Every split in the joint forest was inspected at load time.
 	// The independent linear head still uses all 4096 bits in order.
-	for _, col := range m.usedColumns {
+	for _, col := range m.usedColumns[:m.usedCount] {
 		j := int(col)
 		bit := m.columns[j]
 		value := float32(g[bit>>6] >> (bit & 63) & 1)
