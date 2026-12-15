@@ -369,3 +369,64 @@ func FuzzHTTPSourceChunks(f *testing.F) {
 		}
 	})
 }
+
+func TestRPCPositionUsesObservedJSON(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	detector, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const rpc = `{"params":{"note":"blue"},"jsonrpc":"2.0","method":"save"}`
+	const json = "application/json"
+	const stream = "application/x-ndjson"
+	const head = "POST /call HTTP/1.1\r\nContent-Type: "
+	var m HTTPSourceMap
+	var reference []HTTPFieldTrace
+	for _, q := range []struct {
+		media, body string
+		roles       int
+		extended    bool
+	}{
+		{json, rpc, 1, false},
+		{json, rpc + `{}`, 0, true},
+		{json, `{"jsonrpc":"2.0","method":"save"}{"params":{"note":"blue"}}`, 0, true},
+		{json, `{"params":{"note":'blue'},"jsonrpc":"2.0","method":"save"}`, 0, true},
+		{json, `{"jsonrpc":"2.0","method":"save","params":{note:"blue"}}`, 0, true},
+		{json, "[" + rpc + "]", 0, false},
+		{json, `{"jsonrpc":"2.0","method":"save","params":{"note":"blue"},"other":1}`, 0, false},
+		{stream, rpc, 0, false},
+		{"application/example+json", rpc, 0, false},
+		{json, rpc, 1, false},
+	} {
+		w.SetFramingOptions(HTTPFramingOptions{JSONContainers: true, JSONSingleQuotes: true, JSONBareKeys: true})
+		raw := []byte(head + q.media + "\r\n\r\n" + q.body)
+		r, v, err := detector.DetectSourceTraceInto(raw, cfg, nil, w, nil, &m)
+		if err != nil || r.Regions.Stats.Issues != 0 || r.Regions.Stats.ProtocolAnomaly() != q.extended {
+			t.Fatalf("framing %q: %v %+v", q.body, err, r.Regions.Stats)
+		}
+		n := 0
+		for i, x := range v {
+			if x.PositionRole != "rpc_field" {
+				continue
+			}
+			p := m.Fields[i].Wire
+			if p.End <= p.Start || string(raw[p.Start:p.End]) != "blue" {
+				t.Fatal("misbound RPC value", x, p)
+			}
+			n++
+		}
+		if n != q.roles {
+			t.Fatalf("RPC fields in %s %s: got %d, want %d", q.media, q.body, n, q.roles)
+		}
+		if q.roles != 0 {
+			if reference == nil {
+				var plain HTTPRegionWorkspace
+				defer plain.Close()
+				_, reference = sourceCheck(t, cfg, &plain, raw, &HTTPSourceMap{})
+			}
+			if !slices.Equal(reference, v) {
+				t.Fatal("enabled formats changed strict JSON fields")
+			}
+		}
+	}
+}

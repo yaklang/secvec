@@ -2063,7 +2063,10 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 	if isJSON || jsonType {
 		pb.admitBulkBody(len(body), true)
 		if r := pb.regions; r != nil && r.positions {
-			r.jsonRoot = jsonType && records == jsonSingle && plainJSONMedia(contentType)
+			// Classify the actual document. An enabled extension need not
+			// have been used. Revoke RPC eligibility on the first extended
+			// token or additional root while scanning the body.
+			r.jsonRoot = jsonType && plainJSONMedia(contentType)
 		}
 		return scanJSONLeaves2x(body, reqBase, reqStr, pb, sketch, limit, records)
 	}
@@ -2146,7 +2149,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		if extensions != 0 && depth > 0 && !grammar.bad && !incomplete &&
 			(c == '\'' && extensions&jsonSingleQuotes != 0 ||
 				extensions&jsonBareKeys != 0 && grammar.state.WantsKey() && jsonKeyStart(c)) {
-			// Extended literals never validate a standard network report.
+			// An extended literal invalidates both standard envelopes.
+			rpc.active = false
 			report = false
 			c = '"'
 		}
@@ -2186,6 +2190,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				// trailing scalar, or combine network reports across roots.
 				if records == jsonContainers && depth == 0 && grammar.state.AfterValue() && !grammar.bad && !incomplete {
 					pb.stats.JSONRecordBreaks++
+					rpc.active = false
 					report = false
 					pb.current = outer
 					pb.current.container = httpJSON
