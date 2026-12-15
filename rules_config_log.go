@@ -1,8 +1,6 @@
 package secvec
 
 import (
-	"bytes"
-
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -725,12 +723,12 @@ func isStructuredLogLineBounded(ln []byte) bool {
 	}
 	// Bracketed levels and syslog need only a prefix and a colon.
 	if ln[0] == '[' && (sliceHasPrefixASCII(ln, "[info] ") || sliceHasPrefixASCII(ln, "[warn] ") || sliceHasPrefixASCII(ln, "[error] ") ||
-		sliceHasPrefixASCII(ln, "[debug] ") || sliceHasPrefixASCII(ln, "[audit] ")) && bytes.IndexByte(ln, ':') > 0 {
+		sliceHasPrefixASCII(ln, "[debug] ") || sliceHasPrefixASCII(ln, "[audit] ")) && findByte(ln, ':') > 0 {
 		return true
 	}
 	if len(ln) >= 24 && ln[3] == ' ' && ln[6] == ' ' && ln[9] == ':' && ln[12] == ':' {
 		for _, mon := range [...]string{"jan ", "feb ", "mar ", "apr ", "may ", "jun ", "jul ", "aug ", "sep ", "oct ", "nov ", "dec "} {
-			if sliceHasPrefixASCII(ln, mon) && bytes.IndexByte(ln[15:], ':') > 0 {
+			if sliceHasPrefixASCII(ln, mon) && findByte(ln[15:], ':') > 0 {
 				return true
 			}
 		}
@@ -743,7 +741,7 @@ func isStructuredLogLineBounded(ln []byte) bool {
 		sliceHasPrefixASCII(ln, "level=warning ") || sliceHasPrefixASCII(ln, "level=error ") || sliceHasPrefixASCII(ln, "level=debug ") ||
 		sliceHasPrefixASCII(ln, "ts=20") || sliceHasPrefixASCII(ln, "time=\"20") || sliceHasPrefixASCII(ln, "time=20"))
 	bracketDate := len(ln) >= 28 && ln[0] == '[' && ln[1] == '2' && ln[2] == '0' && ln[5] == '-' && ln[8] == '-'
-	access := bytes.IndexByte(ln, '[') > 0
+	access := findByte(ln, '[') > 0
 
 	// Only the ISO level is confined to the first 64 bytes. A timestamp
 	// can also lead an access log whose bracket or HTTP version comes later.

@@ -1328,6 +1328,11 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 // starting at a multiple of 62, even when the run begins just after a
 // probe. A hit only enables the full lexer, which resolves the actual gap.
 func possibleSpaceOverflow(data []byte) bool {
+	// Keep lookahead bounded by the raw lexer budget. Oversize
+	// documents may still contain a short block after trimming.
+	if len(data) > 16384+configPendingSpace {
+		return true
+	}
 	const stride = configPendingSpace + 1 - 3
 	for i := 0; i <= len(data)-4; i += stride {
 		if trimWSLUT[data[i]] && trimWSLUT[data[i+1]] && trimWSLUT[data[i+2]] && trimWSLUT[data[i+3]] {
