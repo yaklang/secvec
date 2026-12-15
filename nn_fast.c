@@ -14,16 +14,17 @@
 #define SV_AVX2_INLINE static inline __attribute__((always_inline, target("avx2,fma")))
 static int sv_g_has_avx2_fma = -1;
 void sv_nn_init_cpu(void) {
-    if (sv_g_has_avx2_fma < 0) {
+    if (__atomic_load_n(&sv_g_has_avx2_fma, __ATOMIC_RELAXED) < 0) {
         __builtin_cpu_init();
-        sv_g_has_avx2_fma = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
+        int ok = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+        __atomic_store_n(&sv_g_has_avx2_fma, ok, __ATOMIC_RELAXED);
     }
 }
 static inline int sv_cpu_has_avx2_fma(void) {
-    if (sv_g_has_avx2_fma < 0) {
-        sv_nn_init_cpu();
-    }
-    return sv_g_has_avx2_fma;
+    int ok = __atomic_load_n(&sv_g_has_avx2_fma, __ATOMIC_RELAXED);
+    if (ok >= 0) return ok;
+    sv_nn_init_cpu();
+    return __atomic_load_n(&sv_g_has_avx2_fma, __ATOMIC_RELAXED);
 }
 #else
 #define SV_HAVE_X86_RUNTIME_AVX2 0
@@ -218,6 +219,10 @@ SV_AVX2_INLINE __m256 sv_fast_silu_avx2(__m256 x) {
     return _mm256_div_ps(x, _mm256_add_ps(_mm256_set1_ps(1.0f), e));
 }
 
+#if defined(SV_ENABLE_AVX2_TILES)
+#include "nn_tiles_amd64.h"
+#endif
+
 SV_AVX2_INLINE float sv_dot_f32_avx2(const float* __restrict__ a, const float* __restrict__ b, int32_t n) {
     __m256 acc0 = _mm256_setzero_ps();
     __m256 acc1 = _mm256_setzero_ps();
@@ -350,6 +355,13 @@ static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, 
     // crosses it. Overlapping columns receive the same sequence of FP32
     // operations in both blocks. Store each result, never sum the overlap.
     if (cols > 16 && cols <= 32) {
+#if SV_HAVE_X86_RUNTIME_AVX2 && defined(SV_ENABLE_AVX2_TILES)
+        if (sv_cpu_has_avx2_fma()) {
+            sv_lexical_tile(residual, ctx->lexicalWeights, ctx->lexicalClasses,
+                            features, count, scale, cols);
+            return;
+        }
+#endif
         float left[16] = {0}, right[16] = {0};
         const int tail = cols - 16;
         for (int i = 0; i < count; i++) {
@@ -2527,6 +2539,10 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
     float h1[192];
     if (W1T != NULL) {
         int32_t h0 = 0;
+#if defined(SV_ENABLE_AVX2_TILES)
+        if (H1Pad == 96 || H1Pad == 192)
+            h0 = sv_wide_prefix(h1, W1T, H1Pad, B1, nzIdx, xcNZ, nz);
+#endif
         for (; h0 + 63 < H1Pad; h0 += 64) {
             __m256 a0 = _mm256_loadu_ps(B1 + h0 + 0);
             __m256 a1 = _mm256_loadu_ps(B1 + h0 + 8);
@@ -2846,6 +2862,10 @@ retry_route:
     } else if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
         const float* __restrict__ pColT = ctx->protoColT;
         int32_t p0 = 0;
+#if defined(SV_ENABLE_AVX2_TILES)
+        if (pStride >= totalP && pStride <= 1024)
+            p0 = sv_wide_prefix(dots, pColT, pStride, NULL, nzIdx, nzVal, nz);
+#endif
         for (; p0 + 63 < pStride; p0 += 64) {
             __m256 a0 = _mm256_setzero_ps();
             __m256 a1 = _mm256_setzero_ps();
