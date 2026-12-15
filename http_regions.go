@@ -578,7 +578,6 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		w.observeStructure(i, sc)
 	}
 	w.embed.sc = sc
-	w.embed.gateDocumentLexers = w.context.screen
 	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
 	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 	var summary segmentSummary

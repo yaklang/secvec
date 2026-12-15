@@ -1,13 +1,14 @@
 package secvec
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
 )
 
-// A cheap HTTP screen may admit non-documents. It must never discard a
+// The document prefilter may admit non-documents. It must never discard a
 // nonzero lexer result, even if only the decoded track has the syntax.
 func checkScreenDocument(t *testing.T, data []byte) {
 	var regex regexDefTrackState
@@ -97,4 +98,42 @@ func FuzzScreenDocument(f *testing.F) {
 			checkScreenDocument(t, data)
 		}
 	})
+}
+
+// Use actual scan metadata, including the trim and whitespace counters
+// on a decoded track. A negative gate must imply a zero full lexer score.
+func TestDocumentGatesOnScanTracks(t *testing.T) {
+	p := getRulesEngine().prog
+	sc, err := p.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, SkipLegacyMaterialize: true}
+	var rx regexDefTrackState
+	var log configLogTrackState
+	for _, seed := range screenDocumentSeeds {
+		text := "\t " + seed + " \r\n"
+		for _, input := range []string{text, url.PathEscape(text)} {
+			data := []byte(input)
+			if _, err := p.ScanStream(data, 0, opts, sc); err != nil {
+				t.Fatal(err)
+			}
+			st := &sc.Stats
+			for _, decoded := range []bool{false, true} {
+				if decoded {
+					if !st.HasDecoded {
+						continue
+					}
+					data = sc.NormBytes()
+				}
+				if st.HasAnyActiveByte(decoded, &maskRegexRuleCand) && !possibleRegexDocument(st, decoded, data) && rx.evalBytes(data) != 0 {
+					t.Fatalf("discarded regex score for %q, decoded=%v", input, decoded)
+				}
+				if st.HasAnyActiveByte(decoded, &maskCfgLogCand) && !possibleLogDocument(st, decoded, data) && log.evalBytes(data) != 0 {
+					t.Fatalf("discarded log score for %q, decoded=%v", input, decoded)
+				}
+			}
+		}
+	}
 }
