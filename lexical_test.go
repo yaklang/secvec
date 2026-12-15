@@ -172,6 +172,42 @@ func TestLexicalSparseProjection(t *testing.T) {
 	}
 }
 
+func TestLexicalRowPacking(t *testing.T) {
+	// Mix empty buckets, every inline length, and tails whose offsets
+	// need more than sixteen bits. Include the last class and both
+	// extremes of the signed weight range.
+	const width = 64
+	q := quantizedLexical{classes: width, scale: .0013, weights: make([]int8, lexicalBuckets*width)}
+	raw := []byte(strings.Repeat("abcxyzABC+\x00\xff_ab12345\r\n", 24))
+	var f lexicalFeatures
+	f.collect(raw)
+	for i := 0; i < lexicalBuckets; i++ {
+		for j := 0; j < i%16; j++ {
+			q.weights[i*width+63-j] = int8(127 + j)
+		}
+	}
+	// A full row in a repeated feature must still contribute in the
+	// original order each time it is visited.
+	start := int(f.index[0]&(lexicalBuckets-1)) * width
+	for j := 0; j < width; j++ {
+		q.weights[start+j] = int8(-128 + j)
+	}
+	q.indexRows()
+	if q.sparse == nil || len(q.sparse.tail) <= 1<<16 {
+		t.Fatal("expected a large sparse index")
+	}
+	for i := 0; i < 32; i++ {
+		var got, want [64]float32
+		q.sparse.project(raw[i:], q.scale, &got)
+		q.ProjectResidualLogits(raw[i:], want[:])
+		for j := range got {
+			if math.Float32bits(got[j]) != math.Float32bits(want[j]) {
+				t.Fatalf("start=%d class=%d got %g want %g", i, j, got[j], want[j])
+			}
+		}
+	}
+}
+
 type singleResidual struct{ v float32 }
 
 func (r singleResidual) ProjectResidualLogits(_ []byte, out []float32) { out[0] += r.v }

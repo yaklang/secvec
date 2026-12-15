@@ -78,3 +78,36 @@ func addDenseRows(dst []float64, weights []float32, x []float64) {
 		dst[i] = a
 	}
 }
+
+// addPrototypeColumns applies a sparse query to one block of prototype
+// scores. Combine four nonzero columns per pass over dst, keeping the
+// original dimension order for every score, including in the tail.
+func addPrototypeColumns(dst, query, table []float32, stride, start int) {
+	var offset [4]int
+	var weight [4]float32
+	n, width := 0, len(dst)
+	for dim, w := range query {
+		if w == 0 {
+			continue
+		}
+		offset[n], weight[n] = dim*stride+start, w
+		n++
+		if n < len(offset) {
+			continue
+		}
+		n = 0
+		a, b, c, d := offset[0], offset[1], offset[2], offset[3]
+		p, q := table[a:a+width], table[b:b+width]
+		r, s := table[c:c+width], table[d:d+width]
+		w0, w1, w2, w3 := weight[0], weight[1], weight[2], weight[3]
+		for i, v := range dst {
+			dst[i] = v + w0*p[i] + w1*q[i] + w2*r[i] + w3*s[i]
+		}
+	}
+	for j, w := range weight[:n] {
+		off := offset[j]
+		for i, v := range table[off : off+width] {
+			dst[i] += w * v
+		}
+	}
+}

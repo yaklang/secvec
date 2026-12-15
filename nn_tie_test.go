@@ -211,5 +211,20 @@ func TestLexicalProjectionWidths(t *testing.T) {
 		for _, size := range []int{1, 2, 3, 4, 5, 6, 17, 93, 97, 98, 99, 100, 129, 191, 192, 321, 2051} {
 			check(buf[:size:size])
 		}
+		// The same width with many empty buckets exercises compaction
+		// in both native kernels. Include an entirely empty index.
+		for _, step := range []int{3, 0} {
+			clear(q.weights)
+			if step > 0 {
+				for i := 0; i < lexicalBuckets; i += step {
+					q.weights[i*width+2] = int8(i%37 - 18)
+				}
+			}
+			q.indexRows()
+			m.cFast = buildCFastModel(m)
+			for _, size := range []int{3, 4, 5, 17, 98, 99, 129, 2051} {
+				check(buf[:size:size])
+			}
+		}
 	}
 }

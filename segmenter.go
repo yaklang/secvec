@@ -26,6 +26,7 @@ type SegmentSpan struct {
 }
 
 type segSplitInfo struct {
+	observed        segmentFlags
 	unclosedQ       bool
 	bracketImb      int
 	docOuterJSON    bool
@@ -77,8 +78,9 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 		fastCap = maxSegBytes
 	}
 	if n <= fastCap {
-		hasFences, unclosedQ, bImb := fastInspectShortSegment(raw)
+		hasFences, unclosedQ, bImb, flags := fastInspectShortSegment(raw)
 		if !hasFences {
+			info.observed = flags
 			info.unclosedQ = unclosedQ
 			info.bracketImb = bImb
 			return append(dst, SegmentSpan{
@@ -571,12 +573,8 @@ func findSafeHardCut(raw []byte, segStart, pos, totalLen int) int {
 }
 
 var (
-	segQuoteSkipLUT      [256]bool
-	segPlainSkipLUT      [256]bool
-	segFastInspectLUT    [256]bool
-	segFastQuoteSkipLUT  [256]bool
-	segFastLineCSkipLUT  [256]bool
-	segFastBlockCSkipLUT [256]bool
+	segQuoteSkipLUT [256]bool
+	segPlainSkipLUT [256]bool
 )
 
 func init() {
@@ -591,27 +589,97 @@ func init() {
 		default:
 			segPlainSkipLUT[i] = true
 		}
-		switch c {
-		case '\'', '"', '`', '~', '<', '/', '(', ')', '[', ']', '{', '}':
-			segFastInspectLUT[i] = false
-		default:
-			segFastInspectLUT[i] = true
-		}
-		if c != '\\' && c != '\'' && c != '"' && c != '`' && c != '~' && c != '<' {
-			segFastQuoteSkipLUT[i] = true
-		}
-		if c != '\n' && c != '`' && c != '~' && c != '<' {
-			segFastLineCSkipLUT[i] = true
-		}
-		if c != '*' && c != '`' && c != '~' && c != '<' {
-			segFastBlockCSkipLUT[i] = true
-		}
 	}
 }
 
-// fastInspectShortSegment fuses Markdown/HTML fence detection ("```", "~~~", "<pre") and
-// string/comment-aware quote & bracket balance into a single LUT-accelerated pass for short inputs.
-func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, bracketImb int) {
+// The short segment pass visits every byte, including comment and quote
+// contents. Record which whole-value decoders could still apply without
+// another pass over the input. An early fence exit leaves no such proof.
+type segmentFlags uint16
+
+const (
+	segmentPlainStop segmentFlags = 1 << iota
+	segmentQuoteStop
+	segmentLineStop
+	segmentBlockStop
+	segmentPercent
+	segmentEscape
+	segmentReference
+	segmentOtherBase64
+	segmentOtherComponent
+	segmentPlus
+	segmentInspected
+)
+
+var segmentByte = func() (table [256]segmentFlags) {
+	for i := range table {
+		c := byte(i)
+		var f segmentFlags
+		switch c {
+		case '\'', '"', '`', '~', '<', '/', '(', ')', '[', ']', '{', '}':
+			f |= segmentPlainStop
+		}
+		switch c {
+		case '\\', '\'', '"', '`', '~', '<':
+			f |= segmentQuoteStop
+		}
+		switch c {
+		case '\n', '`', '~', '<':
+			f |= segmentLineStop
+		}
+		switch c {
+		case '*', '`', '~', '<':
+			f |= segmentBlockStop
+		}
+		switch c {
+		case '%':
+			f |= segmentPercent
+		case '\\':
+			f |= segmentEscape
+		case '&':
+			f |= segmentReference
+		case '+':
+			f |= segmentPlus
+		}
+		if !isASCIIAlpha(c) && c-'0' > 9 && c != '%' && c != '+' {
+			// Percent escapes can contribute bytes to either alphabet.
+			if c != '/' && c != '=' {
+				f |= segmentOtherBase64
+			}
+			if c != '_' && c != '.' && c != '-' && c != '~' {
+				f |= segmentOtherComponent
+			}
+		}
+		table[i] = f
+	}
+	return
+}()
+
+// Inspect four ordinary bytes at a time. Keep the delimiter itself in the
+// caller, which has the quote and comment state and can consume two bytes.
+func skipSegmentBytes(raw []byte, i int, stop, flags segmentFlags) (int, segmentFlags) {
+	for i+4 <= len(raw) {
+		f := segmentByte[raw[i]] | segmentByte[raw[i+1]] | segmentByte[raw[i+2]] | segmentByte[raw[i+3]]
+		if f&stop != 0 {
+			break
+		}
+		flags |= f
+		i += 4
+	}
+	for i < len(raw) {
+		f := segmentByte[raw[i]]
+		if f&stop != 0 {
+			break
+		}
+		flags |= f
+		i++
+	}
+	return i, flags
+}
+
+// fastInspectShortSegment checks fences, quote and bracket balance and
+// the whole-value alphabet together. Only balance ignores comment bodies.
+func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, bracketImb int, flags segmentFlags) {
 	n := len(raw)
 	inS, inD, inBT, esc := false, false, false, false
 	inLineC, inBlockC := false, false
@@ -619,46 +687,24 @@ func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, br
 
 	for i := 0; i < n; {
 		if !inLineC && !inBlockC && !inS && !inD && !inBT {
-			for i+4 <= n && segFastInspectLUT[raw[i]] && segFastInspectLUT[raw[i+1]] && segFastInspectLUT[raw[i+2]] && segFastInspectLUT[raw[i+3]] {
-				i += 4
-			}
-			for i < n && segFastInspectLUT[raw[i]] {
-				i++
-			}
-			if i >= n {
-				break
-			}
+			i, flags = skipSegmentBytes(raw, i, segmentPlainStop, flags)
 		} else if (inS || inD || inBT) && !esc {
-			for i+4 <= n && segFastQuoteSkipLUT[raw[i]] && segFastQuoteSkipLUT[raw[i+1]] && segFastQuoteSkipLUT[raw[i+2]] && segFastQuoteSkipLUT[raw[i+3]] {
-				i += 4
-			}
-			for i < n && segFastQuoteSkipLUT[raw[i]] {
-				i++
-			}
-			if i >= n {
-				break
-			}
+			i, flags = skipSegmentBytes(raw, i, segmentQuoteStop, flags)
 		} else if inLineC {
-			for i < n && segFastLineCSkipLUT[raw[i]] {
-				i++
-			}
-			if i >= n {
-				break
-			}
+			i, flags = skipSegmentBytes(raw, i, segmentLineStop, flags)
 		} else if inBlockC {
-			for i < n && segFastBlockCSkipLUT[raw[i]] {
-				i++
-			}
-			if i >= n {
-				break
-			}
+			i, flags = skipSegmentBytes(raw, i, segmentBlockStop, flags)
+		}
+		if i == n {
+			break
 		}
 		b := raw[i]
+		flags |= segmentByte[b]
 		if (b == '`' || b == '~') && i+2 < n && raw[i+1] == b && raw[i+2] == b {
-			return true, false, 0
+			return true, false, 0, 0
 		}
 		if b == '<' && n >= 6 && i+4 < n && (raw[i+1]|0x20) == 'p' && (raw[i+2]|0x20) == 'r' && (raw[i+3]|0x20) == 'e' {
-			return true, false, 0
+			return true, false, 0, 0
 		}
 		if inLineC {
 			if b == '\n' {
@@ -670,9 +716,7 @@ func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, br
 		if inBlockC {
 			if b == '*' && i+1 < n && raw[i+1] == '/' {
 				inBlockC = false
-				if i+3 < n && raw[i+2] == '/' && raw[i+3] == '/' {
-					// normal continuation on next iteration
-				}
+				flags |= segmentByte[raw[i+1]]
 				i += 2
 				continue
 			}
@@ -704,11 +748,13 @@ func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, br
 			nx := raw[i+1]
 			if nx == '/' && (i == 0 || raw[i-1] != ':') {
 				inLineC = true
+				flags |= segmentByte[raw[i+1]]
 				i += 2
 				continue
 			}
 			if nx == '*' {
 				inBlockC = true
+				flags |= segmentByte[raw[i+1]]
 				i += 2
 				continue
 			}
@@ -749,5 +795,5 @@ func fastInspectShortSegment(raw []byte) (hasFences bool, unclosedQuote bool, br
 		}
 		i++
 	}
-	return false, inS || inD || inBT, imb + rD + sD + cD
+	return false, inS || inD || inBT, imb + rD + sD + cD, flags | segmentInspected
 }

@@ -333,6 +333,17 @@ static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, 
             sv_lexical_add_pos(bytes, length, i, features, &count);
     }
     float scale = ctx->lexicalScale / (float)sqrt((double)count);
+    // Normalize with the full feature count. Empty buckets add zero to
+    // every class. Compact in order, preserving signs and multiplicities.
+    if (ctx->lexicalUsed) {
+        int kept = 0;
+        for (int i = 0; i < count; i++) {
+            uint16_t key = features[i];
+            features[kept] = key;
+            kept += ctx->lexicalUsed[key & 16383];
+        }
+        count = kept;
+    }
     int cols = ctx->lexicalClasses < ctx->mlpOut ? ctx->lexicalClasses : ctx->mlpOut;
     // Two fixed-width blocks let the compiler keep the accumulators in
     // registers. Anchor the second at the end of the row so neither load

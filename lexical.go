@@ -76,35 +76,68 @@ type lexicalEntry struct {
 	value  int8
 }
 
+// A bucket holds four (column, signed weight) pairs. Longer rows keep
+// two pairs and replace the upper word with a 24-bit offset and an
+// 8-bit length. Even the full table has only 16384 * 64 elements.
+type lexicalRow uint64
+
+const lexicalTail lexicalRow = 1 << 6 // above the first six-bit class index
+
 type lexicalRows struct {
-	offset  [lexicalBuckets + 1]uint32
-	entries []lexicalEntry
+	rows [lexicalBuckets]lexicalRow
+	tail []lexicalEntry
 }
 
 // Build a read-only index after fitting or decoding. The original weights
 // remain the source for serialization, native inference and partial widths.
 // Skip narrow or dense tables to bound the extra per-model memory.
 func (q *quantizedLexical) indexRows() {
+	q.sparse = nil
 	if q.classes < 16 || q.classes > 64 || !(q.scale > 0 && q.scale < math.MaxFloat32/(128*24)) {
 		return
 	}
-	count := 0
-	for _, v := range q.weights {
-		if v != 0 {
-			count++
+	count, overflow := 0, 0
+	for i := 0; i < len(q.weights); i += q.classes {
+		n := 0
+		for _, v := range q.weights[i : i+q.classes] {
+			if v != 0 {
+				n++
+			}
+		}
+		count += n
+		if n > 4 {
+			overflow += n - 2
 		}
 	}
 	if count > len(q.weights)/8 {
 		return
 	}
-	s := &lexicalRows{entries: make([]lexicalEntry, 0, count)}
-	for i := 0; i < lexicalBuckets; i++ {
+
+	s := &lexicalRows{tail: make([]lexicalEntry, 0, overflow)}
+	var entries [64]lexicalEntry
+	for i := range s.rows {
+		n := 0
 		for c, v := range q.weights[i*q.classes : (i+1)*q.classes] {
 			if v != 0 {
-				s.entries = append(s.entries, lexicalEntry{uint8(c), v})
+				entries[n] = lexicalEntry{uint8(c), v}
+				n++
 			}
 		}
-		s.offset[i+1] = uint32(len(s.entries))
+		var row lexicalRow
+		if n > 4 {
+			row = lexicalTail | lexicalRow(len(s.tail))<<32 | lexicalRow(n-2)<<56
+			s.tail = append(s.tail, entries[2:n]...)
+			n = 2
+		} else {
+			// Spread the zero padding across independent accumulators.
+			for j := n; j < 4; j++ {
+				row |= lexicalRow(j) << (16 * j)
+			}
+		}
+		for j, e := range entries[:n] {
+			row |= (lexicalRow(e.column) | lexicalRow(uint8(e.value))<<8) << (16 * j)
+		}
+		s.rows[i] = row
 	}
 	q.sparse = s
 }
@@ -121,9 +154,20 @@ func (s *lexicalRows) project(raw []byte, scale float32, out *[64]float32) {
 	for _, k := range f.index[:f.n] {
 		i := int(k & (lexicalBuckets - 1))
 		w := math.Float32frombits(math.Float32bits(scale) ^ uint32(k&0x8000)<<16)
-		for _, e := range s.entries[s.offset[i]:s.offset[i+1]] {
-			out[e.column&63] += w * float32(e.value)
+
+		row := s.rows[i]
+		out[row&63] += w * float32(int8(row>>8))
+		out[row>>16&63] += w * float32(int8(row>>24))
+		if row&lexicalTail == 0 {
+			out[row>>32&63] += w * float32(int8(row>>40))
+			out[row>>48&63] += w * float32(int8(row>>56))
+		} else {
+			start := int(row >> 32 & 0xffffff)
+			for _, e := range s.tail[start : start+int(row>>56)] {
+				out[e.column&63] += w * float32(e.value)
+			}
 		}
+
 	}
 }
 

@@ -1810,15 +1810,7 @@ func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly,
 					end := min(start+len(scratch), totalP)
 					dots := scratch[:end-start]
 					clear(dots)
-					for d, w := range sWQ[:D] {
-						if w == 0 {
-							continue
-						}
-						col := m.protoColT[d*totalP+start : d*totalP+end]
-						for p, v := range col {
-							dots[p] += w * v
-						}
-					}
+					addPrototypeColumns(dots, sWQ[:D], m.protoColT, totalP, start)
 					for c := range protoSim {
 						base := m.classProtoOff[c]
 						for p := max(start, base); p < min(end, m.classProtoOff[c+1]); p++ {

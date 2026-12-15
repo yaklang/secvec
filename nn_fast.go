@@ -207,10 +207,13 @@ func buildCFastModel(m *Model) *cFastModel {
 		}
 	}
 
-	var offLex, offVector, offVectorBias uintptr
+	var offLex, offLexUsed, offVector, offVectorBias uintptr
 	lex, _ := m.lexical.(*quantizedLexical)
 	if lex != nil {
 		offLex = alloc(uintptr(len(lex.weights)))
+		if lex.sparse != nil {
+			offLexUsed = alloc(lexicalBuckets)
+		}
 	}
 	if m.vectorCal != nil {
 		offVector = alloc(unsafe.Sizeof(C.sv_infer_ctx_t{}))
@@ -491,6 +494,25 @@ func buildCFastModel(m *Model) *cFastModel {
 		ctx.lexicalWeights = (*C.int8_t)(ptrAt(offLex))
 		ctx.lexicalClasses = C.int32_t(lex.classes)
 		ctx.lexicalScale = C.float(lex.scale)
+		if lex.sparse != nil {
+			used := unsafe.Slice((*uint8)(ptrAt(offLexUsed)), lexicalBuckets)
+			empty := 0
+			for i := range used {
+				for _, w := range lex.weights[i*lex.classes : (i+1)*lex.classes] {
+					if w != 0 {
+						used[i] = 1
+						break
+					}
+				}
+				if used[i] == 0 {
+					empty++
+				}
+			}
+			// Compaction pays for itself only with enough empty rows.
+			if empty >= lexicalBuckets/4 {
+				ctx.lexicalUsed = (*C.uint8_t)(ptrAt(offLexUsed))
+			}
+		}
 	}
 	if m.dampLexical {
 		ctx.dampLexical = 1

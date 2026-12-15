@@ -123,7 +123,8 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 	if structure != nil {
 		var err error
 		if structure.whole != nil {
-			err = s.ws.sc.SetRawSyntax(structure.options)
+			o := s.info.observed.rankOptions(structure.options, len(raw))
+			err = s.ws.sc.SetRawSyntax(o)
 		} else {
 			err = s.ws.sc.SetSyntax(structure.options)
 		}
