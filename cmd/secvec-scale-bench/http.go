@@ -42,6 +42,9 @@ func configureHTTP(s settings, hashes map[string]string, rank *sv.PayloadSemanti
 	}
 	m.Selection.MaxK = s.MaxK
 	m.Selection.MinK = min(m.Selection.MinK, s.MaxK)
+	if s.MinK != 0 {
+		m.Selection.MinK = s.MinK
+	}
 	m.Limits.MaxRegions = s.MaxFields
 	m.Limits.MaxBytes, m.MaxDecodeBytes = s.StageBytes, s.StageBytes
 	cfg := sv.HTTPWorkerConfig{Detector: d, Multi: m, Version: 1, MaxRequestBytes: int(s.Frame), Representation: sv.HTTPRecord1}

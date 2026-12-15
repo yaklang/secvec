@@ -523,7 +523,7 @@ func fieldArgument(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.
 func argumentTrack(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (*ragel.SyntaxSummary, *ragel.TokenRegisters) {
 	if enc := argumentEncoding(f.loc, m); enc != ragel.FieldIdentity {
 		field := sc.FieldSyntax()
-		if field == nil || field.Encoding != enc || field.ErrorAt != -1 || field.MapLimited || field.Summary == nil {
+		if !nativeFieldMapped(field, enc) {
 			return nil, nil
 		}
 		summary := field.Summary

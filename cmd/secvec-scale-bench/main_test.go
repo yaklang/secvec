@@ -65,6 +65,26 @@ func TestInputIntegrity(t *testing.T) {
 	}
 }
 
+func TestInterpretationFlags(t *testing.T) {
+	for _, args := range []string{
+		"-min-k 3",
+		"-mode http -min-k 4 -max-k 3",
+		"-mode shadow -min-k -2",
+		"-mode http -field-edits 65",
+		"-mode shadow -syntax-tokens 32",
+		"-mode http-semantic -semantic-model a -joint-model b -syntax-tokens -1",
+		"-mode http-semantic -semantic-model a -joint-model b -field-edits -1",
+	} {
+		if _, err := parse(strings.Fields(args), io.Discard); err == nil {
+			t.Errorf("accepted %q", args)
+		}
+	}
+	s := cli(t, "-mode", "http-semantic", "-semantic-model", "a", "-joint-model", "b", "-min-k", "3", "-field-edits", "512", "-syntax-tokens", "4096")
+	if s.MinK != 3 || s.FieldEdits != 512 || s.SyntaxTokens != 4096 {
+		t.Fatal(s)
+	}
+}
+
 func TestReserveFlags(t *testing.T) {
 	for _, args := range []string{
 		"-standard-bytes 1",

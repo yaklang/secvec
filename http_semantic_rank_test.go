@@ -309,3 +309,77 @@ func TestHTTPSemanticProjectionParity(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPInterpretationLimits(t *testing.T) {
+	teacher := semanticTeacher(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPSemanticWorkspace
+	defer w.Close()
+	var nilWork *HTTPSemanticWorkspace
+	if nilWork.SetInterpretationLimits(HTTPInterpretationLimits{}) == nil {
+		t.Fatal("nil workspace accepted limits")
+	}
+	wire := []byte("GET /?q=" + strings.Repeat("%61x%62yz", 76) + " HTTP/1.1\r\n\r\n")
+	for _, feature := range []uint16{14, 102, 161, 358} {
+		member := semanticHTTPMember(feature, 0, 0)
+		model, e := DecodeHTTPSemanticRankModel(semanticHTTPBundle(teacher, member), teacher)
+		if e != nil {
+			t.Fatal(e)
+		}
+		read := func() (DetectionResult, HTTPSemanticRanking) {
+			t.Helper()
+			r, q, e := d.DetectSemanticResultInto(wire, cfg, nil, &w, HTTPInputComplete, model)
+			if e != nil || !r.Coverage.Complete {
+				t.Fatal(r.Coverage, e)
+			}
+			return r, q
+		}
+		baseline, before := read()
+		if before.Unavailable != 1 {
+			t.Fatalf("feature %d: expected one incomplete mapping, got %+v", feature, before)
+		}
+		limits := HTTPInterpretationLimits{MaxFieldEdits: 128, MaxTokens: 4096}
+		if e = w.SetInterpretationLimits(limits); e != nil {
+			t.Fatal(e)
+		}
+		after, q := read()
+		if q.Scored != before.Scored+1 || q.Unavailable != 0 || !q.Best.Available {
+			t.Fatal(feature, q)
+		}
+		if !reflect.DeepEqual(baseline, after) {
+			t.Fatal("native result changed for a neutral value")
+		}
+		for _, bad := range []HTTPInterpretationLimits{
+			{MaxTokens: -1}, {MaxTokens: ragel.MaxSyntaxTokens + 1},
+			{MaxFieldEdits: -1}, {MaxFieldEdits: ragel.MaxFieldEditRuns + 1},
+		} {
+			if w.SetInterpretationLimits(bad) == nil {
+				t.Fatal("invalid limits accepted", bad)
+			}
+			r, q2 := read()
+			if !reflect.DeepEqual(r, after) || q2 != q {
+				t.Fatal("failed update changed later observations")
+			}
+		}
+		if e = w.SetInterpretationLimits(HTTPInterpretationLimits{MaxFieldEdits: 128, MaxTokens: 1}); e != nil {
+			t.Fatal(e)
+		}
+		if _, short := read(); short.Unavailable == 0 {
+			t.Fatal("token exhaustion left a partly scanned field available")
+		}
+		if e = w.SetInterpretationLimits(HTTPInterpretationLimits{}); e != nil {
+			t.Fatal(e)
+		}
+		r, q2 := read()
+		if !reflect.DeepEqual(r, baseline) || q2 != before {
+			t.Fatal("default limits were not restored")
+		}
+	}
+}

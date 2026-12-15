@@ -123,6 +123,35 @@ type HTTPSemanticWorkspace struct {
 	work    HTTPRegionWorkspace
 	state   httpSemanticState
 	teacher *PayloadSemanticRankModel
+	limits  HTTPInterpretationLimits
+}
+
+// HTTPInterpretationLimits bounds the syntax and source mapping work
+// for each field interpretation. Zero values retain the scanner defaults.
+// These limits apply before selection. They do not raise the HTTP byte,
+// field or Top-K budgets.
+type HTTPInterpretationLimits struct {
+	// MaxFieldEdits counts runs of substitutions, up to ragel.MaxFieldEditRuns.
+	MaxFieldEdits int
+	// MaxTokens counts tokens per track, up to ragel.MaxSyntaxTokens.
+	MaxTokens int
+}
+
+// SetInterpretationLimits applies to subsequent observations on this
+// workspace. More complete mappings or longer token tracks can change
+// syntax coverage, which fields can be scored and their semantic ranking.
+// Keep the same limits when comparing model scores or training exports.
+// An invalid setting leaves the previous configuration in effect.
+func (w *HTTPSemanticWorkspace) SetInterpretationLimits(limits HTTPInterpretationLimits) error {
+	if w == nil || limits.MaxFieldEdits < 0 || limits.MaxFieldEdits > ragel.MaxFieldEditRuns ||
+		limits.MaxTokens < 0 || limits.MaxTokens > ragel.MaxSyntaxTokens {
+		return errors.New("secvec: invalid HTTP interpretation limits")
+	}
+	if w.limits != limits {
+		w.limits = limits
+		w.teacher = nil // reconfigure the observer even when reusing the same model
+	}
+	return nil
 }
 
 // SetFramingOptions configures the same HTTP framing contract as DetectInto.
@@ -171,6 +200,7 @@ func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMul
 	// global features and local differences use the native observations.
 	if w.teacher != teacher || (projection^w.state.projection)&httpProjectionLocal != 0 {
 		o := rankInterpretationOptions(teacher.grid)
+		o.MaxFieldEdits, o.MaxTokens = w.limits.MaxFieldEdits, w.limits.MaxTokens
 		o.FieldGrams = projection&httpNeedsTeacher != 0
 		if !o.FieldGrams {
 			// Still parse every configured interpretation. The syntax,

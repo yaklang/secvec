@@ -261,8 +261,13 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 	if tokens == 0 {
 		tokens = 1024
 	}
+	// A smaller optional mapping must never truncate a required field
+	// proof. With larger budgets nativeFieldMapped enforces the original
+	// proof limit while still exposing the extended map to the observer.
+	shortMap := required.Field != ragel.FieldIdentity && o.MaxFieldEdits > 0 && o.MaxFieldEdits < ragel.MaxSyntaxEdits &&
+		len(b)/2 > o.MaxFieldEdits // every JSON or percent escape consumes at least two bytes
 	if cfg.MaxFields > 0 && h.enabled >= cfg.MaxFields || cfg.MaxBytes > 0 && size > cfg.MaxBytes-h.used ||
-		m.privateSyntax && (size < len(b) || tokens < len(b) ||
+		m.privateSyntax && (shortMap || size < len(b) || tokens < len(b) ||
 			required.Languages != ragel.SyntaxTokens && (o.Languages&required.Languages != required.Languages || o.MaxDepth > 0 && o.MaxDepth != 16)) {
 		h.stats.BudgetSkipped++
 		return required, reduce
@@ -293,6 +298,13 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 		o.FieldAlternatives |= 1 << o.Field
 	}
 	return o, reduce
+}
+
+// An optional observer can retain more source coordinates than the
+// native detector. Extending its budget cannot authorize a new proof.
+func nativeFieldMapped(field *ragel.FieldSyntax, enc ragel.FieldEncoding) bool {
+	return field != nil && field.Encoding == enc && field.ErrorAt == -1 && !field.MapLimited &&
+		field.EditRuns() <= ragel.MaxSyntaxEdits && field.Summary != nil
 }
 
 // A small look at the ends avoids starting six grammars for every host,

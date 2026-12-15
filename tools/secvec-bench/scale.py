@@ -198,6 +198,17 @@ def check_http_settings(settings):
         if key in settings and type(settings[key]) is not bool:
             raise ValueError(f"invalid {key} flag")
     standard = integer(settings.get("standard_bytes", 0), "standard_bytes")
+    minimum = integer(settings.get("min_k", 0), "min_k")
+    if minimum > integer(settings.get("max_k", 0), "max_k"):
+        raise ValueError("HTTP selection floor exceeds its cap")
+    edits = integer(settings.get("field_edits", 0), "field_edits")
+    tokens = integer(settings.get("syntax_tokens", 0), "syntax_tokens")
+    if (
+        edits > 1024
+        or tokens > 65535
+        or ((edits or tokens) and settings["mode"] != "http-semantic")
+    ):
+        raise ValueError("invalid HTTP interpretation limits")
     if standard > integer(settings.get("stage_bytes", 0), "stage_bytes") or (
         settings.get("record_reserve") and not standard
     ):
@@ -207,6 +218,7 @@ def check_http_settings(settings):
         or settings.get("wire")
         or "framing" in settings
         or standard
+        or minimum
     ):
         raise ValueError("HTTP options on payload input")
     if "framing" in settings:

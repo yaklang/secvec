@@ -12,6 +12,12 @@ type jointLane struct {
 }
 
 func configureJoint(s settings, cfg sv.HTTPWorkerConfig, input sv.HTTPInputState, hashes map[string]string, rank *sv.PayloadSemanticRankModel) (setup, error) {
+	// Validate before opening the joint model or buffering the corpus.
+	limits := sv.HTTPInterpretationLimits{MaxFieldEdits: s.FieldEdits, MaxTokens: s.SyntaxTokens}
+	var check sv.HTTPSemanticWorkspace
+	if err := check.SetInterpretationLimits(limits); err != nil {
+		return setup{}, err
+	}
 	b, h, err := modelFile(s.joint)
 	if err != nil {
 		return setup{}, err
@@ -25,6 +31,9 @@ func configureJoint(s settings, cfg sv.HTTPWorkerConfig, input sv.HTTPInputState
 		w := &jointLane{cfg: cfg, input: input, rank: m}
 		w.work.SetFramingOptions(cfg.Framing)
 		if err := w.work.SetByteBudget(cfg.Budget); err != nil {
+			return nil, err
+		}
+		if err := w.work.SetInterpretationLimits(limits); err != nil {
 			return nil, err
 		}
 		return w, nil

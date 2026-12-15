@@ -30,7 +30,10 @@ type settings struct {
 	Batch           int             `json:"batch"`
 	Warm            int             `json:"warm_per_worker"`
 	MaxFields       int             `json:"max_fields"`
+	MinK            int             `json:"min_k,omitempty"`
 	MaxK            int             `json:"max_k"`
+	FieldEdits      int             `json:"field_edits,omitempty"`
+	SyntaxTokens    int             `json:"syntax_tokens,omitempty"`
 	StageBytes      int             `json:"stage_bytes"`
 	StandardBytes   int             `json:"standard_bytes,omitempty"`
 	RecordReserve   bool            `json:"record_reserve,omitempty"`
@@ -54,7 +57,10 @@ func parse(args []string, diag io.Writer) (s settings, err error) {
 	f.IntVar(&s.Batch, "batch", 16, "closed-loop records per claim, forced to one with -rate")
 	f.IntVar(&s.Warm, "warm", 512, "warm-up frames per lane")
 	f.IntVar(&s.MaxFields, "max-fields", 8192, "HTTP field cap")
+	f.IntVar(&s.MinK, "min-k", 0, "HTTP local vector floor (zero keeps the detector default)")
 	f.IntVar(&s.MaxK, "max-k", 32, "HTTP local vector cap")
+	f.IntVar(&s.FieldEdits, "field-edits", 0, "http-semantic mapping runs per decoder (zero keeps the default)")
+	f.IntVar(&s.SyntaxTokens, "syntax-tokens", 0, "http-semantic token limit per track (zero keeps the default)")
 	f.IntVar(&s.StageBytes, "stage-bytes", 128<<10, "HTTP field payload and decoder limits")
 	f.IntVar(&s.StandardBytes, "standard-bytes", 0, "HTTP standard byte limit, reserving the rest of -stage-bytes for whole plain bodies and uploads")
 	f.BoolVar(&s.RecordReserve, "record-reserve", false, "share the reserve across untransformed JSON and form fields, keeping -standard-bytes per field")
@@ -80,13 +86,19 @@ func parse(args []string, diag io.Writer) (s settings, err error) {
 		s.MaxFields <= 0 || s.MaxK <= 0 || s.StageBytes <= 0 || s.StandardBytes < 0 || s.StandardBytes > s.StageBytes {
 		return s, errors.New("invalid benchmark configuration")
 	}
+	if s.MinK < 0 || s.MinK > s.MaxK {
+		return s, errors.New("-min-k must lie between zero and -max-k")
+	}
+	if s.FieldEdits < 0 || s.SyntaxTokens < 0 || (s.FieldEdits != 0 || s.SyntaxTokens != 0) && s.Mode != "http-semantic" {
+		return s, errors.New("interpretation limits require non-negative values in http-semantic mode")
+	}
 	if s.RecordReserve && s.StandardBytes == 0 {
 		return s, errors.New("-record-reserve requires positive -standard-bytes")
 	}
 	switch s.Mode {
 	case "payload", "payload-pooled", "semantic":
-		if s.Capture || s.Wire || s.Framing != nil || s.StandardBytes != 0 {
-			return s, errors.New("capture, framing and reserve options require HTTP input")
+		if s.Capture || s.Wire || s.Framing != nil || s.StandardBytes != 0 || s.MinK != 0 {
+			return s, errors.New("capture, framing, selection and reserve options require HTTP input")
 		}
 	case "http", "shadow", "http-semantic":
 	default:

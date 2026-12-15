@@ -196,6 +196,29 @@ class Scale(unittest.TestCase):
             with self.subTest(edits=edits), self.assertRaises(ValueError):
                 check_http_settings(settings | edits)
 
+    def test_interpretation_limits(self):
+        settings = {
+            "mode": "http-semantic",
+            "min_k": 3,
+            "max_k": 32,
+            "field_edits": 512,
+            "syntax_tokens": 4096,
+        }
+        check_http_settings(settings)
+        check_http_settings({"mode": "http", "min_k": 2, "max_k": 2})
+        for edits in (
+            {"min_k": 33},
+            {"min_k": True},
+            {"mode": "shadow"},
+            {"mode": "semantic", "field_edits": 0, "syntax_tokens": 0},
+            {"field_edits": -1},
+            {"field_edits": 1025},
+            {"syntax_tokens": 65536},
+            {"syntax_tokens": 20.5},
+        ):
+            with self.subTest(edits=edits), self.assertRaises(ValueError):
+                check_http_settings(settings | edits)
+
     def test_optional_usage(self):
         row = report()
         row.update(

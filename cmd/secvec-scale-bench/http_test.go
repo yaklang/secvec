@@ -9,7 +9,18 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	sv "github.com/yaklang/secvec"
 )
+
+func TestJointLimitsCheckedBeforeInput(t *testing.T) {
+	for _, s := range []settings{{FieldEdits: 1025}, {SyntaxTokens: 65536}} {
+		_, err := configureJoint(s, sv.HTTPWorkerConfig{}, sv.HTTPInputComplete, nil, nil)
+		if err == nil || !strings.Contains(err.Error(), "interpretation limits") {
+			t.Fatalf("invalid budgets reached model loading: %v", err)
+		}
+	}
+}
 
 func TestHTTPFraming(t *testing.T) {
 	message := func(body string) string {
@@ -117,6 +128,27 @@ func TestHTTPRecordReserve(t *testing.T) {
 			}
 			if r.CompleteBytes != want || r.Settings.StandardBytes != 128 || r.Settings.RecordReserve != share {
 				t.Fatalf("%s share=%v: completed %d bytes, want %d; issues %v", mode, share, r.CompleteBytes, want, r.Issues)
+			}
+		}
+	}
+}
+
+// Exercise actual selection instead of only the configuration parser.
+func TestLocalVectorFloor(t *testing.T) {
+	for _, mode := range []string{"http", "shadow"} {
+		const raw = "GET /?a=1&b=2&c=3&d=4 HTTP/1.1\r\nHost: svc.invalid\r\n\r\n"
+		for _, k := range []string{"1", "3", "4"} {
+			s := cli(t, "-mode", mode, "-runs", "1", "-workers", "2", "-capture-complete", "-min-k", k, "-max-k", k)
+			var dst bytes.Buffer
+			if err := run(s, bytes.NewReader(frames(raw, raw)), &dst); err != nil {
+				t.Fatal(err)
+			}
+			var r report
+			if err := json.Unmarshal(dst.Bytes(), &r); err != nil {
+				t.Fatal(err)
+			}
+			if r.Settings.MinK != s.MinK || r.Selected != 2*int64(s.MinK) {
+				t.Fatalf("%s K=%s selected %d", mode, k, r.Selected)
 			}
 		}
 	}
