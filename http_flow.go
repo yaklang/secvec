@@ -1867,6 +1867,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			key.step(c)
 			eq++
 		}
+		var observed segmentFlags
 		hasValue := eq < len(raw) && raw[eq] == '='
 		end := eq
 		if hasValue {
@@ -1876,11 +1877,17 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 					end = eq + 1 + j
 				}
 			} else {
+				// Fold the URL-form plus substitution into the alphabet
+				// used by semantic ranking, in the existing boundary walk.
+				observed = segmentInspected
 				end = eq + 1
 				for end < len(raw) && raw[end] != sep {
-					if raw[end] == '+' {
+					c := raw[end]
+					if c == '+' {
 						plus = true
+						c = ' '
 					}
+					observed |= segmentByte[c]
 					end++
 				}
 			}
@@ -1951,7 +1958,11 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			if hasValue && len(embed) > len(value) {
 				pb.current.component = httpPair
 			}
+			if len(embed) == len(value) {
+				pb.current.observed = observed
+			}
 			pb.addBytes(loc, name, v, embed)
+			pb.current.observed = 0
 			pb.current.formPlus = false
 			pb.current.component = httpValueOnly
 			if projection || pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && key.shape.identifier(len(k)) {
@@ -2316,6 +2327,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			var strBytes []byte
 			var next int
 			if b[i] != '"' {
+				grammar.observed = 0
 				strBytes, next = grammar.readExtendedToken(b, i, &pb.stats)
 			} else if strict {
 				var entry *httpFieldMeta
@@ -2425,7 +2437,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.quotedRecord = strict && !grammar.bad && grammar.quotedRecord
 					pb.current.linkedTypes = grammar.linkedTypes
 					pb.current.layoutEscapes = grammar.layoutEscapes
+					if strict && !grammar.bad {
+						pb.current.observed = grammar.observed
+					}
 					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
+					pb.current.observed = 0
 					pb.current.dotQuote = false
 					pb.current.layoutEscapes = 0
 					pb.current.escapedLetters = false

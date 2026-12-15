@@ -129,10 +129,15 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 		}
 	}
 
+	// Accumulate the same whole-value conditions during long segmentation.
+	// A skipped fence header is never evidence for narrowing a decoder.
+	var observed segmentFlags
+	complete := true
 	atLineStart := true
 	i := 0
 	for i < n {
 		b := raw[i]
+		observed |= segmentByte[b]
 
 		// Handle active line comment
 		if inLineComm {
@@ -152,6 +157,7 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 		if inBlockComm {
 			if b == '*' && i+1 < n && raw[i+1] == '/' {
 				inBlockComm = false
+				observed |= segmentByte['/']
 				i += 2
 				continue
 			}
@@ -199,6 +205,7 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 					mdFenceChar = fch
 					mdFenceLen = runLen
 					inSingle, inDouble, inBacktick, escaped = false, false, false, false
+					complete = false
 					i = lineEnd
 					atLineStart = true
 					continue
@@ -209,6 +216,7 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 					mdFenceChar = 0
 					mdFenceLen = 0
 					inSingle, inDouble, inBacktick, escaped = false, false, false, false
+					complete = false
 					i = lineEnd
 					atLineStart = true
 					continue
@@ -227,6 +235,7 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 				endPre := i + 6
 				emit(endPre, SegKindHTMLCodeBlock, true)
 				inHTMLPre = false
+				complete = false
 				i = endPre
 				continue
 			}
@@ -247,8 +256,8 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 			if maxQuoteEnd > n {
 				maxQuoteEnd = n
 			}
-			for i < maxQuoteEnd && segQuoteSkipLUT[raw[i]] {
-				i++
+			if i < maxQuoteEnd {
+				i, observed = skipSegmentBytes(raw[:maxQuoteEnd], i, segmentLongQuoteStop, observed)
 			}
 			if i >= maxQuoteEnd && (i-segStart) >= hardMax {
 				cut := findSafeHardCut(raw, segStart, i, n)
@@ -265,6 +274,7 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 				break
 			}
 			b = raw[i]
+			observed |= segmentByte[b]
 			if b == '\\' {
 				escaped = true
 				i++
@@ -323,13 +333,14 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 			if lim > n {
 				lim = n
 			}
-			for i < lim && segPlainSkipLUT[raw[i]] {
-				i++
+			if i < lim {
+				i, observed = skipSegmentBytes(raw[:lim], i, segmentLongPlainStop, observed)
 			}
 			if i >= n {
 				break
 			}
 			b = raw[i]
+			observed |= segmentByte[b]
 		}
 
 		// Outside quotes: update atLineStart, comments, quotes, and bracket depth
@@ -348,6 +359,7 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 			}
 			if raw[i+1] == '*' {
 				inBlockComm = true
+				observed |= segmentByte['*']
 				i += 2
 				continue
 			}
@@ -479,6 +491,9 @@ func splitSegmentsInto(raw []byte, maxSegBytes int, dst []SegmentSpan) ([]Segmen
 		}
 		emit(n, kind, inMDFence || inHTMLPre)
 	}
+	if complete && len(dst) == 1 {
+		info.observed = observed | segmentInspected
+	}
 	info.unclosedQ = !inMDFence && !inHTMLPre && (inSingle || inDouble || inBacktick)
 	info.bracketImb = bracketImb + braceDepth + bracketDepth + parenDepth
 	return dst, info
@@ -572,27 +587,7 @@ func findSafeHardCut(raw []byte, segStart, pos, totalLen int) int {
 	return pos
 }
 
-var (
-	segQuoteSkipLUT [256]bool
-	segPlainSkipLUT [256]bool
-)
-
-func init() {
-	for i := 0; i < 256; i++ {
-		c := byte(i)
-		if c != '\\' && c != '\'' && c != '"' && c != '`' && c != '\n' {
-			segQuoteSkipLUT[i] = true
-		}
-		switch c {
-		case '\n', '\r', '/', '\'', '"', '`', '{', '}', '[', ']', '(', ')', '<':
-			segPlainSkipLUT[i] = false
-		default:
-			segPlainSkipLUT[i] = true
-		}
-	}
-}
-
-// The short segment pass visits every byte, including comment and quote
+// Segment inspection visits every byte, including comment and quote
 // contents. Record which whole-value decoders could still apply without
 // another pass over the input. An early fence exit leaves no such proof.
 type segmentFlags uint16
@@ -609,12 +604,22 @@ const (
 	segmentOtherComponent
 	segmentPlus
 	segmentInspected
+	segmentLongPlainStop
+	segmentLongQuoteStop
 )
 
 var segmentByte = func() (table [256]segmentFlags) {
 	for i := range table {
 		c := byte(i)
 		var f segmentFlags
+		switch c {
+		case '\n', '\r', '/', '\'', '"', '`', '{', '}', '[', ']', '(', ')', '<':
+			f |= segmentLongPlainStop
+		}
+		switch c {
+		case '\\', '\'', '"', '`', '\n':
+			f |= segmentLongQuoteStop
+		}
 		switch c {
 		case '\'', '"', '`', '~', '<', '/', '(', ')', '[', ']', '{', '}':
 			f |= segmentPlainStop

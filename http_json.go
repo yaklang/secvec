@@ -18,6 +18,7 @@ const (
 // Validate tokens as they are extracted. Parent containers are tracked
 // by the leaf scanner, so no parse tree or second validation pass is needed.
 type jsonGrammar struct {
+	observed      segmentFlags
 	state         ragel.JSONState
 	bad           bool
 	quotedRecord  bool
@@ -210,12 +211,23 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 			g.letterEscapes = -1
 		}
 	}
+	// Prefix parsers and escapes can consume bytes outside this loop.
+	// Use the full candidate set unless the entire string was observed.
+	g.observed = 0
+	var observed segmentFlags
+	if i == start {
+		observed = segmentInspected
+	}
 	for i < len(b) {
 		c := b[i]
-		switch {
-		case c == '"':
+		if c == '"' {
+			g.observed = observed
 			return b[start:i], i + 1
+		}
+		observed |= segmentByte[c]
+		switch {
 		case c == '\\':
+			observed &^= segmentInspected
 			i++
 			if i == len(b) {
 				break
