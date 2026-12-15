@@ -49,42 +49,11 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	backslashes, slashes, spaces, highBytes, symbols := st.Backslashes, st.Slashes, st.Spaces, st.HighBytes, st.Symbols
 	validUTF8 := highBytes == 0 || st.ValidUTF8
 	fn := float64(len(morphSrc))
-	flagDoubleDash := hasRawOrDecFlag(ws.sc, decViewActive, flags.doubleDash)
-	flagSelectStarFrom := hasRawOrDecFlag(ws.sc, decViewActive, flags.selectStarFrom)
-	flagDotSleep := hasRawOrDecFlag(ws.sc, decViewActive, flags.dotSleep)
-	flagSQLSleepCall := hasRawOrDecFlag(ws.sc, decViewActive, flags.sqlSleepCall)
-	flagJSEqOrOps := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsEqOrOps)
-	flagJSColonSpace := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsColonSpace)
-	flagVBSOrDataHTML := hasRawOrDecFlag(ws.sc, decViewActive, flags.vbsOrDataHTML)
-	flagHasEncNewline := hasRawOrDecFlag(ws.sc, decViewActive, flags.hasEncNewline)
-	flagSystemdUnit := hasRawOrDecFlag(ws.sc, decViewActive, flags.systemdUnit)
-	flagSystemdSect := hasRawOrDecFlag(ws.sc, decViewActive, flags.systemdSect)
-	flagSystemdBad := hasRawOrDecFlag(ws.sc, decViewActive, flags.systemdBad)
-	flagOpenAPIRef := hasRawOrDecFlag(ws.sc, decViewActive, flags.openAPIRef)
-	flagSchemaExt := hasRawOrDecFlag(ws.sc, decViewActive, flags.schemaExt)
-	flagOpenAPIBad := hasRawOrDecFlag(ws.sc, decViewActive, flags.openAPIBad)
-	flagDotDotSlash := hasRawOrDecFlag(ws.sc, decViewActive, flags.dotDotSlash)
-	flagRelImportTok := hasRawOrDecFlag(ws.sc, decViewActive, flags.relImportTok)
-	flagHighRiskSSRF := hasRawOrDecFlag(ws.sc, decViewActive, flags.highRiskSSRF)
-	flagInternalSSRF := hasRawOrDecFlag(ws.sc, decViewActive, flags.internalSSRFHost)
-	flagOASTCanary := hasRawOrDecFlag(ws.sc, decViewActive, flags.oastCanaryHost)
-	flagOpenRedirHint := hasRawOrDecFlag(ws.sc, decViewActive, flags.openRedirHint)
-	flagURLAuthCue := hasRawOrDecFlag(ws.sc, decViewActive, flags.urlAuthCue)
-	flagNonFileDangerScheme := hasRawOrDecFlag(ws.sc, decViewActive, flags.nonFileDangerScheme)
-	flagMDFileLink := hasRawOrDecFlag(ws.sc, decViewActive, flags.mdFileLink)
-	flagXMLEntityOrDoc := hasRawOrDecFlag(ws.sc, decViewActive, flags.xmlEntityOrDoc)
-	flagStyleDoubleBrace := hasRawOrDecFlag(ws.sc, decViewActive, flags.styleDoubleBrace)
-	flagActionsDoubleBrace := hasRawOrDecFlag(ws.sc, decViewActive, flags.actionsDoubleBrace)
-	flagTmplDelims := hasRawOrDecFlag(ws.sc, decViewActive, flags.tmplDelims)
-	flagTmplAngleDelims := hasRawOrDecFlag(ws.sc, decViewActive, flags.tmplAngleDelims)
-	flagPHPOpenTag := hasRawOrDecFlag(ws.sc, decViewActive, flags.phpOpenTag)
-	flagJavaDeserTok := hasRawOrDecFlag(ws.sc, decViewActive, flags.javaDeserTok)
-	flagHardJavaSorted := hasRawOrDecFlag(ws.sc, decViewActive, flags.hardJavaSorted)
-	flagHardFastjsonPkg := hasRawOrDecFlag(ws.sc, decViewActive, flags.hardFastjsonPkg)
-	flagJSONLDSchemaOrg := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsonLDSchemaOrg)
-	flagJSONLDContext := hasRawOrDecFlag(ws.sc, decViewActive, flags.jsonLDContext)
-	flagW3CDTD := hasRawOrDecFlag(ws.sc, decViewActive, flags.w3cDTD)
-	flagXXEActive := hasRawOrDecFlag(ws.sc, decViewActive, flags.xxeActive)
+	// The finished tracks are read-only. Query flags after their chain
+	// and profile guards so unrelated rules need no lookups.
+	has := func(f ragel.FlagID) bool { return hasRawOrDecFlag(ws.sc, decViewActive, f) }
+	flagDoubleDash := has(flags.doubleDash)
+	flagURLAuthCue := has(flags.urlAuthCue)
 	var noProseExploitSyms bool
 	if rawOnly {
 		noProseExploitSyms = totalQuotes == 0 && backslashes == 0 &&
@@ -120,7 +89,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	mutDML := getChain(ids.sqlMutateTarget)
 	orderByProbe := getChain(ids.sqlOrderBy)
 	sqlDML := clamp01(math.Max(math.Max(float64(maxF32(unionScore, stackDML)), float64(maxF32(selFrom, mutDML))), float64(orderByProbe)*0.92) + sqlBigram)
-	isExplicitSelectStarStmt := selFrom >= 0.85 && flagSelectStarFrom && trackTrimStats(st, !rawOnly).LastByte == ';'
+	isExplicitSelectStarStmt := selFrom >= 0.85 && has(flags.selectStarFrom) && trackTrimStats(st, !rawOnly).LastByte == ';'
 	if !isExplicitSelectStarStmt && (proseLike || cleanURIOrMail || (outSum.docArticleSignal >= 0.50 && selFrom < 0.70 && mutDML < 0.70)) && unionScore < 0.70 && stackDML < 0.70 && orderByProbe < 0.70 {
 		sqlDML *= 0.14
 	}
@@ -130,7 +99,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	// 25: prim_sql_func & 65: sub_sqli_time_error
 	timeScore := maxF32(getChain(ids.sqlTimeBlind), getChain(ids.sqlTimeDirect))
 	// Exclude Go/Python/Java method calls like time.Sleep(...) or Thread.sleep(...)
-	if timeScore > 0 && getChain(ids.sqlTimeBlind) == 0 && flagDotSleep && !flagSQLSleepCall {
+	if timeScore > 0 && getChain(ids.sqlTimeBlind) == 0 && has(flags.dotSleep) && !has(flags.sqlSleepCall) {
 		timeScore = 0
 	}
 	errSysScore := getChain(ids.sqlErrorSys)
@@ -141,7 +110,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 
 	// 26: prim_tautology
 	tautRaw := maxF32(getChain(ids.sqlQuoteTaut), getChain(ids.sqlBareTaut))
-	if tautRaw > 0 && getChain(ids.sqlQuoteTaut) == 0 && flagJSEqOrOps {
+	if tautRaw > 0 && getChain(ids.sqlQuoteTaut) == 0 && has(flags.jsEqOrOps) {
 		tautRaw = 0
 	}
 	v2[DimPrimTautology] = clamp01(float64(tautRaw) + sqlBigram*0.5)
@@ -155,7 +124,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	xssDom := maxF32(getChain(ids.xssDOMSink), xssDirect)
 	xssPseudo := getChain(ids.xssPseudoProto)
 	if xssPseudo > 0 && xssTag == 0 && xssDom == 0 && getChain(ids.xssEventAttr) == 0 &&
-		spaces >= 3 && flagJSColonSpace && !flagVBSOrDataHTML {
+		spaces >= 3 && has(flags.jsColonSpace) && !has(flags.vbsOrDataHTML) {
 		if rawOnly {
 			if totalQuotes == 0 && backslashes == 0 &&
 				st.Freq['(']+st.Freq[')']+st.Freq['<']+st.Freq['>']+st.Freq['=']+st.Freq[';']+st.Freq['%']+st.Freq['{']+st.Freq['}'] == 0 {
@@ -201,7 +170,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 		obfPublicRedir = float32(ws.sc.TrackReg(activeTr, eng.regs.obfRedirRisk)) * 0.01
 	}
 	var crlfScore float32
-	if flagHasEncNewline && (ws.cv.urlEncBytes >= 3 || ws.cv.evasionUnicodeHits > 0) && ws.sc.TrackHasFlag(ragel.TrackDecoded, flags.crlfSynthHeader) {
+	if (ws.cv.urlEncBytes >= 3 || ws.cv.evasionUnicodeHits > 0) && has(flags.hasEncNewline) && ws.sc.TrackHasFlag(ragel.TrackDecoded, flags.crlfSynthHeader) {
 		crlfScore = maxF32(getChain(ids.crlfSplit), 0.90)
 	} else {
 		crlfScore = getChain(ids.crlfSplit)
@@ -214,14 +183,14 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	if flagURLAuthCue {
 		bareRedir = float32(ws.sc.TrackReg(activeTr, eng.regs.bareOpenRedirScore)) * 0.01
 	}
-	if flagOpenRedirHint && !flagInternalSSRF && !flagXMLEntityOrDoc {
-		ctxRedir = evalOpenRedirFromScratch(ws.sc, activeTr, flagOASTCanary, eng)
+	if has(flags.openRedirHint) && !has(flags.internalSSRFHost) && !has(flags.xmlEntityOrDoc) {
+		ctxRedir = evalOpenRedirFromScratch(ws.sc, activeTr, has(flags.oastCanaryHost), eng)
 	}
 	redirCand := maxF32(maxF32(getChain(ids.openRedirect), maxF32(bareRedir, ctxRedir)), obfPublicRedir)
 	if schemeRelJSTarget && redirCand < 0.92 {
 		redirCand = 0.92
 	}
-	openRedirOverridesOAST := redirCand >= 0.85 && obfSSRF < 0.70 && getChain(ids.ssrfDangerScheme) == 0 && !flagInternalSSRF
+	openRedirOverridesOAST := redirCand >= 0.85 && obfSSRF < 0.70 && getChain(ids.ssrfDangerScheme) == 0 && !has(flags.internalSSRFHost)
 	if crlfScore < 0.70 && obfSSRF < 0.70 && xssTag < 0.70 && xssDom < 0.70 && (ssrfRaw < 0.70 || openRedirOverridesOAST) {
 		redirScore = redirCand
 	}
@@ -253,7 +222,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	}
 
 	// 29: prim_cmd_shell_meta, 30: prim_cmd_bin_os, 70: sub_cmdi_unix, 71: sub_cmdi_win_ps
-	cleanSystemd := profile != SensitivityStrict && flagSystemdUnit && flagSystemdSect && !flagSystemdBad &&
+	cleanSystemd := profile != SensitivityStrict && has(flags.systemdUnit) && has(flags.systemdSect) && !has(flags.systemdBad) &&
 		(!rawOnly || (st.Freq['['] >= 2 && st.Freq[']'] >= 2 && st.Freq[';'] == 0 && st.Freq['|'] == 0 && quotesTick == 0)) &&
 		(rawOnly || !st.HasAnyActiveByte(true, &maskSystemdInvalid))
 	cmdExec := getChain(ids.cmdShellExec)
@@ -286,13 +255,13 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	v2[Dim2xSubCMDiWinPS] = cmdWin
 
 	// 31: prim_path_traversal & 32: prim_sensitive_path
-	openAPIRef := profile != SensitivityStrict && flagOpenAPIRef && flagSchemaExt && !flagOpenAPIBad
+	openAPIRef := profile != SensitivityStrict && has(flags.openAPIRef) && has(flags.schemaExt) && !has(flags.openAPIBad)
 	var relModImport bool
 	if openAPIRef {
 		relModImport = true
 	} else if (isCleanSrcCode || isCleanMinJS || outSum.docArticleSignal >= 0.35 || outSum.proseSignal >= 0.33) &&
 		(!rawOnly || (st.Freq['.'] >= 2 && slashes > 0)) {
-		if flagDotDotSlash && !flagOpenAPIBad && (flagRelImportTok || (flagOpenAPIRef && flagSchemaExt)) {
+		if has(flags.dotDotSlash) && !has(flags.openAPIBad) && (has(flags.relImportTok) || (has(flags.openAPIRef) && has(flags.schemaExt))) {
 			relModImport = true
 		} else {
 			relBuf := morphSrc
@@ -321,7 +290,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 		}
 	}
 	if v2[DimPrimPathTraversal] > 0 && v2[DimPrimSensitivePath] == 0 && obfSSRF < 0.70 && flagURLAuthCue {
-		if ws.sc.TrackHasFlag(activeTr, flags.cleanDangerRedirCandidate) && getChain(ids.ssrfDangerScheme) == 0 && !flagInternalSSRF && !ws.sc.TrackHasFlag(activeTr, flags.tripleDotDot) {
+		if ws.sc.TrackHasFlag(activeTr, flags.cleanDangerRedirCandidate) && getChain(ids.ssrfDangerScheme) == 0 && !has(flags.internalSSRFHost) && !ws.sc.TrackHasFlag(activeTr, flags.tripleDotDot) {
 			if redirScore < 0.92 {
 				redirScore = 0.92
 				v2[Dim2xSubOpenRedirect] = redirScore
@@ -337,10 +306,10 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	// 33: prim_ssrf_net_scheme & 87: sub_url_authority_risk
 	dangerSSRF := getChain(ids.ssrfDangerScheme)
 	if dangerSSRF > 0 && profile != SensitivityStrict &&
-		flagMDFileLink &&
+		has(flags.mdFileLink) &&
 		(outSum.docArticleSignal >= 0.20 || outSum.proseSignal >= 0.25) &&
 		v2[DimPrimSensitivePath] == 0 && v2[DimPrimPathTraversal] == 0 &&
-		!flagXMLEntityOrDoc && !flagNonFileDangerScheme {
+		!has(flags.xmlEntityOrDoc) && !has(flags.nonFileDangerScheme) {
 		dangerSSRF = 0
 	}
 	ssrfIntern := getChain(ids.ssrfInternal)
@@ -349,7 +318,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	}
 	hostAuthRisk := maxF32(ssrfIntern, obfSSRF)
 	if hostAuthRisk > 0 {
-		if obfSSRF >= 0.90 || flagHighRiskSSRF {
+		if obfSSRF >= 0.90 || has(flags.highRiskSSRF) {
 			v2[Dim2xSubURLAuthorityRisk] = maxF32(hostAuthRisk, 0.95)
 		} else {
 			if hostAuthRisk > 0.78 {
@@ -370,10 +339,10 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	jndiScore := getChain(ids.jndiLookup)
 	sstiScore := maxF32(maxF32(getChain(ids.sstiExprGadget), getChain(ids.sstiReflect)), arithProbe)
 	if sstiScore > 0 && getChain(ids.sstiReflect) == 0 {
-		if flagStyleDoubleBrace {
+		if has(flags.styleDoubleBrace) {
 			sstiScore = 0
 		} else if !rawOnly || st.Freq['{'] >= 2 {
-			isActionOrDocCtx := (arithProbe == 0 && flagActionsDoubleBrace) ||
+			isActionOrDocCtx := (arithProbe == 0 && has(flags.actionsDoubleBrace)) ||
 				(isCleanMinJS || isCleanSrcCode || outSum.docArticleSignal >= 0.35 || outSum.proseSignal >= 0.33)
 			if isActionOrDocCtx {
 				if isJSXOrActionsDoubleBracesTrack(ws.sc, activeTr, flags) {
@@ -396,11 +365,11 @@ func (eng *payloadRulesEngine) projectPrimitives(
 		dJava = 0.94
 	}
 	// JSON-LD FP guard: Schema.org / W3C linked-data blocks use "@context" + "@type" without Java/Fastjson/modern gadgets.
-	if dJava > 0 && flagJSONLDContext && flagJSONLDSchemaOrg && !ws.keepTypeEvidence && !flagJavaSerMagic && !flagHardJavaSorted && !flagHardFastjsonPkg {
+	if dJava > 0 && has(flags.jsonLDContext) && has(flags.jsonLDSchemaOrg) && !ws.keepTypeEvidence && !flagJavaSerMagic && !has(flags.hardJavaSorted) && !has(flags.hardFastjsonPkg) {
 		dJava = 0
 	}
 	if dJava > 0 && v2[Dim2xSubSSTIEngine] >= 0.85 &&
-		flagTmplDelims && !flagJavaDeserTok && !flagHardJavaSorted {
+		has(flags.tmplDelims) && !has(flags.javaDeserTok) && !has(flags.hardJavaSorted) {
 		dJava *= 0.18
 	}
 	dPHPPy := getChain(ids.deserPHPPy)
@@ -410,7 +379,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 
 	// 36: prim_xxe_entity
 	xxeSysScore := getChain(ids.xxeEntitySys)
-	if xxeSysScore > 0 && flagW3CDTD && !flagXXEActive {
+	if xxeSysScore > 0 && has(flags.w3cDTD) && !has(flags.xxeActive) {
 		xxeSysScore = 0
 	}
 	v2[DimPrimXXEEntity] = maxF32(xxeSysScore, getChain(ids.xxePHPFilter))
@@ -475,11 +444,11 @@ func (eng *payloadRulesEngine) projectPrimitives(
 			v2[Dim2xSubURLAuthorityRisk] *= 0.15
 		}
 	}
-	if v2[Dim2xSubSSTIEngine] >= 0.70 && wsExecIn == 0 && !flagPHPOpenTag {
+	if v2[Dim2xSubSSTIEngine] >= 0.70 && wsExecIn == 0 && !has(flags.phpOpenTag) {
 		v2[DimPrimWebShellCode] *= 0.18
 	}
 	if (wsExecIn >= 0.75 || dJava >= 0.80) && getChain(ids.sstiExprGadget) == 0 && jndiScore == 0 &&
-		!flagTmplDelims && !flagTmplAngleDelims {
+		!has(flags.tmplDelims) && !has(flags.tmplAngleDelims) {
 		v2[DimPrimTemplateExpr] = 0
 		v2[Dim2xSubSSTIEngine] = 0
 	}
@@ -523,11 +492,11 @@ func (eng *payloadRulesEngine) projectPrimitives(
 		if isCleanSrcCode && outSum.sourceCodeSignal >= 0.65 {
 			v2[DimPrimPathTraversal] *= 0.18
 		}
-		if !flagHighRiskSSRF && getChain(ids.ssrfDangerScheme) == 0 {
+		if !has(flags.highRiskSSRF) && getChain(ids.ssrfDangerScheme) == 0 {
 			v2[DimPrimSSRFNetScheme] *= 0.15
 			v2[Dim2xSubURLAuthorityRisk] *= 0.15
 		}
-		if v2[DimPrimDeserMagic] > 0 && !flagJavaSerMagic && !flagHardJavaSorted {
+		if v2[DimPrimDeserMagic] > 0 && !flagJavaSerMagic && !has(flags.hardJavaSorted) {
 			ro0abTr := ragel.TrackRaw
 			if !rawOnly {
 				ro0abTr = ragel.TrackDecoded
