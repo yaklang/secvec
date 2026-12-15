@@ -12,6 +12,7 @@ import (
 // immutable trees and cut bounds across workers. Use InspectValuesInto when
 // the exact request score or all field vectors are needed.
 type HTTPFilter struct {
+	prefix               *httpRequestPrefix
 	pool                 httpPoolPlan
 	request, highRequest httpTreeCut
 	weak, decision, high httpTreeCut
@@ -47,6 +48,7 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 	// share a single traversal plan regardless of operating point.
 	f.pool = planHTTPPool(&f.request, &f.highRequest)
 	f.request.levels = compileHTTPTreeBlocks(r.trees)
+	f.prefix = f.compileRequestPrefix()
 	f.weak.levels = compileHTTPTreeBlocks(v.trees)
 	f.decision.levels, f.high.levels = f.weak.levels, f.weak.levels
 	for _, cut := range []*httpTreeCut{&f.weak, &f.decision, &f.high} {
@@ -171,7 +173,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		r.pool()
 		steps = nil
 	}
-	hit, high, trees, sum := f.request.testPooledPrefix(r.Vector[:], &f.highRequest, &r, steps)
+	hit, high, trees, sum := f.testRequest(&r, steps)
 	if review != nil && review.requestScore != nil {
 		*review.requestScore = sigmoid64(f.request.completeMargin(r.Vector[:], trees, sum))
 	}
