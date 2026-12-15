@@ -86,10 +86,20 @@ func EmbedPayload4xString(s string) PVec4x {
 	return EmbedPayload4x([]byte(s))
 }
 
+// The 64-dimensional projection still needs the sub-primitives and
+// suppressors that feed genre, identity purity and the low coordinates.
+// Carry the choice on the call, never in a pooled scanner.
+type payloadProjection uint8
+
+const (
+	fullProjection payloadProjection = iota
+	prefixProjection
+)
+
 // EmbedPayload computes the 64-dimensional explainable PVec for raw bytes.
 // Guaranteed bit-identical to EmbedPayload2x(raw).ToPVec() across all payload sizes.
 func EmbedPayload(raw []byte) PVec {
-	return EmbedPayloadWithProfile(raw, SensitivityBalanced).ToPVec()
+	return prefixProjection.embed(raw, SensitivityBalanced).ToPVec()
 }
 
 // EmbedPayload2x computes the 128-dimensional PVec2x for a standalone payload
@@ -137,6 +147,19 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 		dst = make([]PVec2x, n)
 	}
 
+	fullProjection.batch(inputs, profile, dst, nil, owned, httpBatch)
+	return dst
+}
+
+func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityProfile, dst []PVec2x, prefix []PVec, owned *embedBatchWorkspace, httpBatch *httpParamBatch) {
+	store := func(i int, v PVec2x) {
+		if projection == prefixProjection {
+			copy(prefix[i][:], v[:DimPVec])
+		} else {
+			dst[i] = v
+		}
+	}
+	n := len(inputs)
 	var (
 		eng        *payloadRulesEngine
 		bws        = owned
@@ -188,13 +211,13 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 			var sum segmentSummary
 			_ = summarizePreScannedSegment(eng, ws, raw, sp, 0, &sum)
-			v2 := evaluatePreScannedSegmentVector(
+			v2 := projection.evaluatePreScannedSegmentVector(
 				eng, ws, raw, raw, sp, profile,
 				chunkItems[k].unclosedQ, chunkItems[k].bracketImb,
 				true, false, &sum,
 			)
 			finalizeSingleSegmentGenre(&v2, &sum, profile)
-			dst[chunkItems[k].idx] = v2
+			store(chunkItems[k].idx, v2)
 		}
 	}
 
@@ -205,16 +228,16 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 			httpBatch.stats.PayloadBytes += len(raw)
 		}
 		if len(raw) == 0 {
-			dst[i] = PVec2x{}
+			store(i, PVec2x{})
 			continue
 		}
 		if len(raw) <= 64 {
 			if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
-				dst[i] = embedFastCleanNumeric(raw)
+				store(i, embedFastCleanNumeric(raw))
 				continue
 			}
 			if isStrictCleanUUIDOrHex(raw) {
-				dst[i] = embedFastCleanUUIDOrHex(raw)
+				store(i, embedFastCleanUUIDOrHex(raw))
 				continue
 			}
 		}
@@ -222,7 +245,7 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 			eng = getRulesEngine()
 		}
 		if len(raw) <= 23 && isStrictCleanAlphaIdent(raw, eng) {
-			dst[i] = embedFastCleanAlphaIdent(raw)
+			store(i, embedFastCleanAlphaIdent(raw))
 			continue
 		}
 		if len(raw) <= singleSegmentFastThreshold {
@@ -257,7 +280,7 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 				httpBatch.views.fields[i].noTrack = true
 			}
 		}
-		dst[i] = EmbedPayloadWithProfile(raw, profile)
+		store(i, projection.embed(raw, profile))
 	}
 
 	if shortCnt > 0 {
@@ -269,7 +292,6 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 			(uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
 		flushChunk(midData[:midCnt], midItems[:midCnt], skipMid)
 	}
-	return dst
 }
 
 // EmbedPayloadBatch computes 64-dimensional PVec vectors for a batch of standalone payloads,
@@ -288,17 +310,7 @@ func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
 	} else {
 		dst = make([]PVec, n)
 	}
-	var buf2x [embedBatchChunk]PVec2x
-	for off := 0; off < n; off += embedBatchChunk {
-		end := off + embedBatchChunk
-		if end > n {
-			end = n
-		}
-		chunk := EmbedPayload2xBatch(inputs[off:end], buf2x[:end-off])
-		for k := 0; k < len(chunk); k++ {
-			dst[off+k] = chunk[k].ToPVec()
-		}
-	}
+	prefixProjection.batch(inputs, SensitivityBalanced, nil, dst, nil, nil)
 	return dst
 }
 
@@ -410,7 +422,7 @@ func hasRawOrDecFlag(sc *ragel.Scratch, hasDec bool, f ragel.FlagID) bool {
 	return hasDec && sc.TrackHasFlag(ragel.TrackDecoded, f)
 }
 
-func evaluateSegmentVector(
+func (projection payloadProjection) evaluateSegmentVector(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
 	fullDoc []byte,
@@ -443,13 +455,13 @@ func evaluateSegmentVector(
 	} else {
 		_ = scanSegmentSummary(eng, ws, seg, sp, initCtx, outSum)
 	}
-	return evaluatePreScannedSegmentVector(
+	return projection.evaluatePreScannedSegmentVector(
 		eng, ws, fullDoc, seg, sp, profile,
 		docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum,
 	)
 }
 
-func evaluatePreScannedSegmentVector(
+func (projection payloadProjection) evaluatePreScannedSegmentVector(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
 	fullDoc []byte,
@@ -463,11 +475,11 @@ func evaluatePreScannedSegmentVector(
 	outSum *segmentSummary,
 ) PVec2x {
 	var v PVec2x
-	projectScannedSegment(eng, ws, fullDoc, seg, sp, profile, docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum, &v, nil)
+	projection.projectScannedSegment(eng, ws, fullDoc, seg, sp, profile, docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum, &v, nil)
 	return v
 }
 
-func projectScannedSegment(
+func (projection payloadProjection) projectScannedSegment(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
 	fullDoc []byte,
@@ -1003,36 +1015,43 @@ func projectScannedSegment(
 			}
 		}
 	}
-	// 80: suppress_safe_uri
-	var safeURIPunctOK bool
-	if rawOnly {
-		safeURIPunctOK = quotesSingle == 0 && quotesTick == 0 && st.Freq['<']+st.Freq['>']+st.Freq['|'] == 0
-	} else {
-		safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
-	}
-	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
-		v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
-		act.obfSSRF == 0 && safeURIPunctOK && !flagTmplDelims {
-		trimSt := trackTrimStats(st, !rawOnly)
-		var noSpaces bool
-		var slashCnt int
-		var checkEmailOrTS bool
+	// URI suppression can change the prefix only via the high-score
+	// identity-purity adjustment below. It never selects a damping
+	// genre, and the attack and prose damping thresholds are disjoint.
+	maxAtk := maxF32(maxExploitPrim, reconScore)
+	needPurity := maxAtk >= 0.70 && v2[DimAlphaIdentPurity] != 0
+	if projection == fullProjection || needPurity {
+		// 80: suppress_safe_uri
+		var safeURIPunctOK bool
 		if rawOnly {
-			noSpaces = st.Freq[' '] == 0 || trimSt.TrimSpaces == 0
-			slashCnt = slashes
-			checkEmailOrTS = st.Freq['@'] > 0 || st.Freq[':'] > 0 || st.Freq['-'] >= 2 || slashes >= 2
+			safeURIPunctOK = quotesSingle == 0 && quotesTick == 0 && st.Freq['<']+st.Freq['>']+st.Freq['|'] == 0
 		} else {
-			noSpaces = st.NormBlanks == 0 || trimSt.TrimSpaces == 0
-			slashCnt = st.NormSlashes
-			checkEmailOrTS = true
+			safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
 		}
-		normIsHTTP := noSpaces && ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP)
-		normIsCleanPath := trimSt.TrimLen >= 4 && ws.sc.TrackHasFlag(activeTr, flags.cleanSingleSlashPath) &&
-			slashCnt >= 2 && noSpaces && v2[DimPrimSensitivePath] == 0
-		if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !ws.sc.TrackHasFlag(activeTr, flags.trimPfxDoubleSlash) {
-			v2[Dim2xSuppressSafeURI] = 0.92
-		} else if checkEmailOrTS && isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng) {
-			v2[Dim2xSuppressSafeURI] = 0.95
+		if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
+			v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
+			act.obfSSRF == 0 && safeURIPunctOK && !flagTmplDelims {
+			trimSt := trackTrimStats(st, !rawOnly)
+			var noSpaces bool
+			var slashCnt int
+			var checkEmailOrTS bool
+			if rawOnly {
+				noSpaces = st.Freq[' '] == 0 || trimSt.TrimSpaces == 0
+				slashCnt = slashes
+				checkEmailOrTS = st.Freq['@'] > 0 || st.Freq[':'] > 0 || st.Freq['-'] >= 2 || slashes >= 2
+			} else {
+				noSpaces = st.NormBlanks == 0 || trimSt.TrimSpaces == 0
+				slashCnt = st.NormSlashes
+				checkEmailOrTS = true
+			}
+			normIsHTTP := noSpaces && ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP)
+			normIsCleanPath := trimSt.TrimLen >= 4 && ws.sc.TrackHasFlag(activeTr, flags.cleanSingleSlashPath) &&
+				slashCnt >= 2 && noSpaces && v2[DimPrimSensitivePath] == 0
+			if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !ws.sc.TrackHasFlag(activeTr, flags.trimPfxDoubleSlash) {
+				v2[Dim2xSuppressSafeURI] = 0.92
+			} else if checkEmailOrTS && isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng) {
+				v2[Dim2xSuppressSafeURI] = 0.95
+			}
 		}
 	}
 	// 81: suppress_clean_struct
@@ -1050,7 +1069,7 @@ func projectScannedSegment(
 	}
 
 	// 82: multi_prim_confirm & 83: short_probe_risk
-	if maxAtk := maxF32(maxExploitPrim, reconScore); maxAtk >= .35 {
+	if (projection == fullProjection && maxAtk >= .35) || needPurity {
 		var maxSupp float32
 		for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
 			if v2[d] > maxSupp {
@@ -1063,20 +1082,23 @@ func projectScannedSegment(
 		if v2[DimBenignConfigSysSignal] > maxSupp {
 			maxSupp = v2[DimBenignConfigSysSignal]
 		}
-		breakout := math.Max(
-			math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
-			math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
-		)
-		if maxSupp < 0.35 {
-			v2[Dim2xMultiPrimConfirm] = clamp01(math.Sqrt(float64(maxAtk)*math.Max(breakout, 0.45)) * (1.0 - float64(maxSupp)))
-			if (v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70) && v2[Dim2xMultiPrimConfirm] < 0.76 {
-				v2[Dim2xMultiPrimConfirm] = 0.76
+		if maxSupp < .35 {
+			if projection == fullProjection {
+				breakout := math.Max(
+					math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
+					math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
+				)
+
+				v2[Dim2xMultiPrimConfirm] = clamp01(math.Sqrt(float64(maxAtk)*math.Max(breakout, 0.45)) * (1.0 - float64(maxSupp)))
+				if (v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70) && v2[Dim2xMultiPrimConfirm] < 0.76 {
+					v2[Dim2xMultiPrimConfirm] = 0.76
+				}
 			}
 			if maxAtk >= 0.70 {
 				v2[DimAlphaIdentPurity] *= 0.15
 			}
 		}
-		if len(morphSrc) <= 20 && maxAtk >= 0.65 && maxSupp < 0.30 {
+		if projection == fullProjection && len(morphSrc) <= 20 && maxAtk >= 0.65 && maxSupp < 0.30 {
 			v2[Dim2xShortProbeRisk] = 0.90
 		}
 	}

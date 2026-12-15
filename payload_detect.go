@@ -292,7 +292,7 @@ func (s *payloadStream) next() bool {
 	}
 	summarizePreScannedSegment(e, ws, b, part, s.ctx, &s.sum)
 	s.vector = PVec2x{}
-	primitives := projectScannedSegment(e, ws, s.raw, b, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil)
+	primitives := fullProjection.projectScannedSegment(e, ws, s.raw, b, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil)
 	s.pre = payloadCues{}
 	if primitives && len(b) == len(s.raw) {
 		s.pre = payloadSignals(&s.vector)

@@ -610,7 +610,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	if w.delaySpectrum && probe == nil && !meta.identifier {
 		pending = &projection
 	}
-	projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
+	fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
 	if w.refocus && sc.Stats.BytesTotal < len(raw) {
 		w.refocused++
 	}
