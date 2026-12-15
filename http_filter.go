@@ -153,13 +153,17 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		review.cues, review.blockPass = c.cues, w.values.blockPass
 		review.conflict = c.conflict || r.Vector[117] != 0
 	}
-	f.pool.prefix.apply(&r)
-	hit, high, trees, sum := f.request.testPooledPrefix(r.Vector[:], &f.highRequest, &r, &f.pool.suffix)
+	// A complete score always consumes the suffix. Pool once for those
+	// callers and keep deferred projection for decision-only requests.
+	suffix := &f.pool.suffix
 	if review != nil && review.requestScore != nil {
-		if trees <= httpPoolBoundary {
-			// The decision stopped before any suffix feature was used.
-			f.pool.suffix.apply(&r)
-		}
+		r.pool()
+		suffix = nil
+	} else {
+		f.pool.prefix.apply(&r)
+	}
+	hit, high, trees, sum := f.request.testPooledPrefix(r.Vector[:], &f.highRequest, &r, suffix)
+	if review != nil && review.requestScore != nil {
 		*review.requestScore = sigmoid64(f.request.completeMargin(r.Vector[:], trees, sum))
 	}
 	w.values.requestHit, w.values.requestHigh = hit, high
