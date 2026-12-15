@@ -1,182 +1,115 @@
-/* =============================================================================
-   effects.js — theme controller (archival paper default), copy, tabs, TOC spy
-   ============================================================================= */
-(function () {
+(() => {
   "use strict";
-
-  const THEME_KEY = "secvec:theme";
   const root = document.documentElement;
+  const byId = id => document.getElementById(id);
+  const dark = window.matchMedia("(prefers-color-scheme: dark)");
+  const mobile = window.matchMedia("(max-width: 860px)");
+  const translated = (en, zh) => root.lang === "zh" ? zh : en;
+  const original = document.title;
+  const description = document.querySelector('meta[name="description"]');
+  const english = description.content;
+  const pref = (key, value) => {
+    try { localStorage.setItem("secvec:" + key, value); } catch {}
+  };
 
-  function getSystem() {
-    return (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches)
-      ? "dark"
-      : "light";
+  function applyTheme() {
+    const value = root.dataset.themePref;
+    const resolved = value === "system" ? (dark.matches ? "dark" : "light") : value;
+    root.dataset.theme = resolved;
+    const names = {light: "浅色", dark: "深色", system: "跟随系统"};
+    const title = translated("Theme (" + value + "). Change theme", "切换外观，当前" + names[value]);
+    byId("theme").title = title;
+    byId("theme").setAttribute("aria-label", title);
+    document.querySelector('meta[name="theme-color"]').content = resolved === "dark" ? "#171d1d" : "#f8f7f2";
   }
-
-  function applyTheme(pref) {
-    const effective = pref === "system" ? getSystem() : pref;
-    root.setAttribute("data-theme", effective);
-    root.setAttribute("data-theme-pref", pref);
-    const btn = document.getElementById("theme-toggle");
-    if (btn) {
-      const labels = {
-        light: "Theme: archival paper (light)",
-        dark: "Theme: archival obsidian (dark)",
-        system: "Theme: follow system"
-      };
-      btn.title = labels[pref] || labels.light;
-      btn.setAttribute("aria-label", labels[pref] || labels.light);
-    }
-  }
-
-  function getStored() {
-    try {
-      return localStorage.getItem(THEME_KEY) || "light";
-    } catch (e) {
-      return "light";
-    }
-  }
-
-  function setStored(v) {
-    try { localStorage.setItem(THEME_KEY, v); } catch (e) {}
-  }
-
-  function cycle() {
-    const cur = getStored();
-    const next = cur === "light" ? "dark" : cur === "dark" ? "system" : "light";
-    setStored(next);
-    applyTheme(next);
-    showToast("theme: " + next);
-    return next;
-  }
-
-  let toastTimer = null;
-  function showToast(msg) {
-    const t = document.getElementById("toast");
-    if (!t) return;
-    t.textContent = msg;
-    t.classList.add("toast-show");
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(function () { t.classList.remove("toast-show"); }, 1500);
-  }
-
-  function copyText(text) {
-    if (!text) return Promise.resolve(false);
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      return navigator.clipboard.writeText(text).then(function () { return true; }).catch(function () { return fallbackCopy(text); });
-    }
-    return Promise.resolve(fallbackCopy(text));
-  }
-
-  function fallbackCopy(text) {
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.setAttribute("readonly", "");
-      ta.style.position = "absolute";
-      ta.style.left = "-9999px";
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand("copy");
-      document.body.removeChild(ta);
-      return ok;
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function bindGlobalCopy() {
-    document.addEventListener("click", function (e) {
-      const btn = e.target.closest("[data-copy-target], [data-copy-text]");
-      if (!btn) return;
-      e.preventDefault();
-      let text = btn.dataset.copyText;
-      if (!text) {
-        const sel = btn.dataset.copyTarget;
-        const node = sel ? document.querySelector(sel) : null;
-        if (node) text = node.innerText || node.textContent || "";
-      }
-      if (!text) return;
-      copyText(text.trim()).then(function (ok) {
-        if (ok) {
-          btn.setAttribute("data-copied", "1");
-          setTimeout(function () { btn.removeAttribute("data-copied"); }, 1200);
-          showToast(document.documentElement.getAttribute("data-lang") === "zh" ? "已复制到剪贴板" : "Copied to clipboard");
-        } else {
-          showToast("copy failed");
-        }
-      });
+  byId("theme").addEventListener("click", () => {
+    // The first click from System always produces a visible change.
+    const current = root.dataset.themePref;
+    const next = current === "system" ? (dark.matches ? "light" : "dark") :
+      (current === (dark.matches ? "dark" : "light") ? "system" : (dark.matches ? "dark" : "light"));
+    root.dataset.themePref = next;
+    pref("theme", next);
+    applyTheme();
+    notice(byId("theme").title);
+  });
+  dark.addEventListener("change", applyTheme);
+  function localize() {
+    document.title = translated(original, "SecVec v0.3.0 — 具备业务上下文理解能力的安全检测与 HTTP 流量分析引擎");
+    description.content = translated(english, "在 Go 中检查字符串与完整 HTTP 请求，定位字段证据，查看旁路接入示例和 SecVec v0.3.0 的检测质量、单核及多核性能。");
+    byId("lang").setAttribute("aria-label", translated("切换到中文", "Switch to English"));
+    byId("menu").setAttribute("aria-label", translated("Navigation", "导航"));
+    document.querySelectorAll("[data-copy]").forEach(el => {
+      const code = el.dataset.copy.startsWith("src-");
+      const label = code ? translated("Copy Go program", "复制 Go 程序") : translated("Copy install command", "复制安装命令");
+      el.setAttribute("aria-label", label);
+      el.title = label;
     });
+    applyTheme();
   }
+  byId("lang").addEventListener("click", () => {
+    root.lang = translated("zh", "en");
+    pref("lang", root.lang);
+    localize();
+    byId("notice").textContent = "";
+  });
+  localize();
 
-  function bindTabs() {
-    document.querySelectorAll("[data-tab-group]").forEach(function (group) {
-      const tabs = group.querySelectorAll("[role='tab']");
-      const panels = group.querySelectorAll("[role='tabpanel']");
-      tabs.forEach(function (tab) {
-        tab.addEventListener("click", function () {
-          const target = tab.getAttribute("data-tab");
-          tabs.forEach(function (t) { t.setAttribute("aria-selected", String(t === tab)); });
-          panels.forEach(function (p) {
-            if (p.getAttribute("data-panel") === target) p.removeAttribute("hidden");
-            else p.setAttribute("hidden", "");
-          });
-        });
-      });
-    });
+  const menu = byId("menu");
+  function showMenu(on) {
+    menu.setAttribute("aria-expanded", String(on));
+    byId("links").classList.toggle("open", on);
   }
-
-  function bindTocSpy() {
-    const links = Array.from(document.querySelectorAll(".toc-list a[href^='#']"));
-    if (!links.length) return;
-    const sections = links.map(function (a) {
-      const id = a.getAttribute("href").slice(1);
-      return { link: a, el: document.getElementById(id) };
-    }).filter(function (x) { return Boolean(x.el); });
-
-    function update() {
-      const y = window.scrollY + 120;
-      let current = sections[0];
-      for (const s of sections) {
-        if (s.el.offsetTop <= y) current = s;
-      }
-      links.forEach(function (a) { a.classList.remove("active"); });
-      if (current) current.link.classList.add("active");
+  menu.addEventListener("click", () => showMenu(menu.getAttribute("aria-expanded") !== "true"));
+  mobile.addEventListener("change", () => showMenu(false));
+  document.addEventListener("click", e => {
+    if (!menu.contains(e.target)) showMenu(false);
+  });
+  document.addEventListener("keydown", e => {
+    if (e.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+      showMenu(false);
+      menu.focus();
     }
-
-    window.addEventListener("scroll", update, { passive: true });
-    update();
-  }
-
-  applyTheme(getStored());
-
-  if (window.matchMedia) {
-    const mql = window.matchMedia("(prefers-color-scheme: dark)");
-    const onChange = function () {
-      if (getStored() === "system") applyTheme("system");
-    };
-    if (mql.addEventListener) mql.addEventListener("change", onChange);
-    else if (mql.addListener) mql.addListener(onChange);
-  }
-
-  document.addEventListener("DOMContentLoaded", function () {
-    const btn = document.getElementById("theme-toggle");
-    if (btn) btn.addEventListener("click", cycle);
-    bindGlobalCopy();
-    bindTabs();
-    bindTocSpy();
-    const y = document.getElementById("foot-year");
-    if (y) y.textContent = String(new Date().getFullYear());
   });
 
-  window.SecVecFx = {
-    showToast: showToast,
-    copyText: copyText,
-    cycleTheme: cycle,
-    getTheme: getStored,
-    applyTheme: function (pref) {
-      setStored(pref);
-      applyTheme(pref);
-    }
-  };
+  document.querySelectorAll("[data-switch]").forEach(group => {
+    const buttons = [...group.querySelectorAll("button[aria-controls]")];
+    buttons.forEach((button, i) => {
+      button.addEventListener("click", () => {
+        buttons.forEach(el => {
+          el.setAttribute("aria-pressed", String(el === button));
+          byId(el.getAttribute("aria-controls")).hidden = el !== button;
+        });
+      });
+      button.addEventListener("keydown", e => {
+        if (!["ArrowLeft", "ArrowRight"].includes(e.key)) return;
+        e.preventDefault();
+        const next = buttons[(i + (e.key === "ArrowRight" ? 1 : -1) + buttons.length) % buttons.length];
+        next.focus();
+        next.click();
+      });
+    });
+  });
+
+  let reset;
+  function notice(message) {
+    clearTimeout(reset);
+    byId("notice").textContent = message;
+    reset = setTimeout(() => { byId("notice").textContent = ""; }, 2600);
+  }
+  document.querySelectorAll("[data-copy]").forEach(el => {
+    el.addEventListener("click", async () => {
+      const target = byId(el.dataset.copy);
+      try {
+        await navigator.clipboard.writeText(target.textContent);
+        notice(translated("Copied", "已复制"));
+      } catch {
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        const range = document.createRange();
+        range.selectNodeContents(target);
+        selection.addRange(range);
+        notice(translated("Selected. Use your device’s Copy command.", "已选中，请使用设备的复制功能。"));
+      }
+    });
+  });
 })();

@@ -1,106 +1,97 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 336" width="920" height="336">
-  <rect width="920" height="336" fill="#fcfbf8"/>
-  <rect x="0" y="0" width="920" height="4" fill="#a8241c"/>
-  <rect x="0.5" y="4" width="919" height="331.5" fill="none" stroke="#e5dfd4" stroke-width="1"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="360" viewBox="0 0 1200 360" color="#252625">
+  <title>SecVec v0.3.0 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence</title>
+  <defs><pattern id="dot" width="18" height="18" patternUnits="userSpaceOnUse"><circle r=".9" cx="1" cy="1" fill="#b3b1a6"/></pattern></defs>
+  <rect width="1200" height="360" rx="12" fill="#faf9f5"/>
+  <rect width="1200" height="360" rx="12" fill="url(#dot)" opacity=".5"/>
+  <path d="M58 68H673M58 295H673" stroke="#bcbab0"/>
+  <g transform="translate(56 23) scale(.86)">  <!-- SecVec Academic Colophon Emblem: Nested Matryoshka Subspaces (64 ⊂ 128 ⊂ 256) + Vector Projection -->
+  <rect x="2" y="2" width="36" height="36" rx="5" fill="#151514"/>
+  <rect x="4.5" y="4.5" width="31" height="31" rx="3" fill="none" stroke="#fcfbf8" stroke-opacity="0.18" stroke-width="0.9"/>
 
-  <!-- Top Editorial Masthead Strip -->
-  <g transform="translate(32, 22)">
-    <!-- Colophon Seal -->
-    <rect x="0" y="0" width="28" height="28" rx="4" fill="#151514"/>
-    <rect x="2" y="2" width="24" height="24" rx="2.2" fill="none" stroke="#fcfbf8" stroke-opacity="0.18" stroke-width="0.8"/>
-    <rect x="6" y="7.5" width="14.5" height="14.5" rx="1.8" fill="none" stroke="#fcfbf8" stroke-opacity="0.45" stroke-width="1.1"/>
-    <rect x="6" y="12" width="10" height="10" rx="1.4" fill="none" stroke="#fcfbf8" stroke-opacity="0.75" stroke-width="1.2"/>
-    <rect x="6" y="16.2" width="5.8" height="5.8" rx="1" fill="none" stroke="#fcfbf8" stroke-width="1.5"/>
-    <path d="M7.8 20.5 L20.8 7.5" fill="none" stroke="#fcfbf8" stroke-width="1.6" stroke-linecap="round"/>
-    <polygon points="20.8,5 23.3,7.5 20.8,10 18.3,7.5" fill="#d4352a"/>
-    <circle cx="7.8" cy="20.5" r="1.5" fill="#fcfbf8"/>
+  <!-- Outer PVec4x (256d) & Mid PVec2x (128d) nested orthogonal subspace frames -->
+  <rect x="8.5" y="10.5" width="21" height="21" rx="2.5" fill="none" stroke="#fcfbf8" stroke-opacity="0.42" stroke-width="1.35"/>
+  <rect x="8.5" y="16.5" width="15" height="15" rx="2" fill="none" stroke="#fcfbf8" stroke-opacity="0.72" stroke-width="1.55"/>
+  <!-- Core PVec (64d) prefix-identical subspace -->
+  <rect x="8.5" y="22.5" width="9" height="9" rx="1.5" fill="none" stroke="#fcfbf8" stroke-width="2.0"/>
 
-    <text x="38" y="20" fill="#151514" font-family="Georgia, 'Times New Roman', serif" font-size="20" font-weight="700" letter-spacing="-0.4">SecVec</text>
-    <rect x="108" y="5" width="46" height="18" rx="2" fill="#f6f3ec" stroke="#e5dfd4"/>
-    <text x="131" y="17.5" text-anchor="middle" fill="#525049" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5" font-weight="600">v0.2.8</text>
+  <!-- Vector projection ray from core 64d origin through 128d/256d to decision hyperplane -->
+  <path d="M11 29 L29.5 10.5" fill="none" stroke="#fcfbf8" stroke-width="2.1" stroke-linecap="round"/>
 
-    <text x="856" y="18" text-anchor="end" fill="#a8241c" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="10.5" font-weight="700" letter-spacing="1.1">SYSTEMS MONOGRAPH · TEDDY SIMD + GLUSHKOV MVS · HYBRID V3 + OBLIVIOUS GBDT</text>
+  <!-- Crimson triage decision diamond at outer hyperplane -->
+  <polygon points="29.5,7.1 32.9,10.5 29.5,13.9 26.1,10.5" fill="#d4352a" stroke="#151514" stroke-width="1.0"/>
+  <!-- Origin anchor node -->
+  <circle cx="11" cy="29" r="2.1" fill="#fcfbf8"/>
   </g>
-
-  <line x1="32" y1="62" x2="888" y2="62" stroke="#e5dfd4" stroke-width="1"/>
-
-  <!-- Left Monograph Title & Abstract -->
-  <g transform="translate(32, 86)">
-    <text x="0" y="24" fill="#151514" font-family="Georgia, 'Times New Roman', serif" font-size="32" font-weight="600" letter-spacing="-0.6">SecVec</text>
-    <text x="0" y="52" fill="#2b2a27" font-family="Georgia, 'Times New Roman', serif" font-size="17.5" font-weight="400">Wire-Speed Explainable Matryoshka Security Vectors,</text>
-    <text x="0" y="75" fill="#2b2a27" font-family="Georgia, 'Times New Roman', serif" font-size="17.5" font-weight="400">Non-Blocking Triage &amp; Trainable Anti-DDoS Engine</text>
-
-    <text x="0" y="104" fill="#525049" font-family="Georgia, 'Times New Roman', serif" font-size="13" font-style="italic">Zero-GPU, zero-ONNX single-binary Go security embedding engine encoding L7 payloads,</text>
-    <text x="0" y="122" fill="#525049" font-family="Georgia, 'Times New Roman', serif" font-size="13" font-style="italic">64KB+ code/prose documents, HTTP dialogs, and L4/TLS telemetry into prefix-identical</text>
-    <text x="0" y="140" fill="#525049" font-family="Georgia, 'Times New Roman', serif" font-size="13" font-style="italic">PVec(64) ⊂ PVec2x(128) ⊂ PVec4x(256) (78.1% white-box) · V3 + 56×D5 GBDT (585.3 KB).</text>
+  <g font-family="monospace" font-size="17" letter-spacing="1.8" fill="#252625">
+   <text x="104" y="47">YAKLANG / GO</text><text x="671" y="47" text-anchor="end" fill="#b3361f">v0.3.0</text>
+   <text x="58" y="330" letter-spacing="1.2">PAYLOAD   /   HTTP   /   SHADOW</text>
   </g>
-
-  <!-- Right PLATE 0 Graphical Abstract Card -->
-  <g transform="translate(524, 76)">
-    <rect x="0" y="0" width="364" height="156" fill="#ffffff" stroke="#e5dfd4" stroke-width="1"/>
-    <line x1="0" y1="0" x2="364" y2="0" stroke="#1c1b19" stroke-width="2"/>
-    <line x1="0" y1="156" x2="364" y2="156" stroke="#1c1b19" stroke-width="1.5"/>
-    <rect x="1" y="2" width="362" height="24" fill="#f6f3ec"/>
-    <line x1="0" y1="26" x2="364" y2="26" stroke="#e5dfd4" stroke-width="1"/>
-    <text x="12" y="17" fill="#a8241c" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1">PLATE 0</text>
-    <text x="64" y="17" fill="#525049" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="700" letter-spacing="1">GRAPHICAL ABSTRACT · MATRYOSHKA V3</text>
-
-    <!-- Flow boxes -->
-    <rect x="12" y="34" width="154" height="38" rx="2" fill="#f6f3ec" stroke="#e5dfd4"/>
-    <text x="20" y="48" fill="#525049" font-family="-apple-system, sans-serif" font-size="9" font-weight="700" letter-spacing="0.6">TRAFFIC &amp; DOCS IN</text>
-    <text x="20" y="62" fill="#151514" font-family="ui-monospace, Menlo, monospace" font-size="9.8">Payload · 64KB+ · HTTP/L4</text>
-
-    <text x="176" y="57" text-anchor="middle" fill="#767268" font-family="ui-monospace, monospace" font-size="12">→</text>
-
-    <rect x="188" y="34" width="164" height="38" rx="2" fill="#f9efee" stroke="#e0b5b1"/>
-    <text x="196" y="48" fill="#a8241c" font-family="-apple-system, sans-serif" font-size="9" font-weight="700" letter-spacing="0.6">TEDDY + MVS + V3+GBDT</text>
-    <text x="196" y="62" fill="#151514" font-family="ui-monospace, Menlo, monospace" font-size="9.8">64⊂128⊂256d · 0 allocs</text>
-
-    <!-- 3 progress bars -->
-    <text x="12" y="90" fill="#525049" font-family="-apple-system, sans-serif" font-size="10" font-weight="500">Holdout &amp; Ext Flows 0.00% FPR · Wild Specificity (0.22% FPR)</text>
-    <text x="352" y="90" text-anchor="end" fill="#176b5c" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">99.78%</text>
-    <rect x="12" y="94" width="340" height="4.5" fill="#f0ece3"/><rect x="12" y="94" width="339.2" height="4.5" fill="#176b5c"/>
-
-    <text x="12" y="114" fill="#525049" font-family="-apple-system, sans-serif" font-size="10" font-weight="500">Wild Recall 95.20% (Exact CWE 88.59%) · Needles 98.0%</text>
-    <text x="352" y="114" text-anchor="end" fill="#a8241c" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">95.20%</text>
-    <rect x="12" y="118" width="340" height="4.5" fill="#f0ece3"/><rect x="12" y="118" width="323.7" height="4.5" fill="#a8241c"/>
-
-    <text x="12" y="138" fill="#525049" font-family="-apple-system, sans-serif" font-size="10" font-weight="500">3.52 µs AVX2 Infer · 10.67 µs DissectHTTP (2.7×) · 0 B/op</text>
-    <text x="352" y="138" text-anchor="end" fill="#1b4d7e" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="700">1.35M · 21.8G</text>
-    <rect x="12" y="142" width="340" height="4.5" fill="#f0ece3"/><rect x="12" y="142" width="340" height="4.5" fill="#1b4d7e"/>
+  <text x="53" y="184" font-size="125" font-family="Georgia,serif" font-weight="bold" letter-spacing="-6" fill="#202523">SecVec<tspan fill="#c13d24">.</tspan></text>
+  <text x="58" y="233" font-size="32" font-family="Georgia,serif" fill="#232625">Context-Aware Security Detection</text>
+  <text x="58" y="270" font-size="32" font-family="Georgia,serif" font-style="italic" fill="#b3361f">&amp; HTTP Traffic Intelligence</text>
+  <g fill="none" transform="translate(729 9) scale(.72)">
+  <defs>
+    <pattern id="fine-grid" width="14" height="14" patternUnits="userSpaceOnUse">
+      <path d="M0 14V0H14" stroke="currentColor" stroke-width=".9"/>
+    </pattern>
+    <pattern id="hatch" width="5" height="5" patternUnits="userSpaceOnUse">
+      <path d="M0 5L5 0" stroke="currentColor" stroke-width=".8"/>
+    </pattern>
+    <pattern id="bits" width="7" height="7" patternUnits="userSpaceOnUse">
+      <rect x="1.2" y="1.2" width="4.6" height="4.6" fill="currentColor" rx=".5"/>
+    </pattern>
+    <path id="plane" d="M288 0l224 112-224 112L64 112Z"/>
+    <g id="axis"><path d="M0 -6V6M-6 0H6" stroke="currentColor" stroke-width="1.1"/></g>
+  </defs>
+  <g stroke="currentColor" opacity=".27" stroke-dasharray="3 5">
+    <path d="M288 9V481M21 139l516 258M22 403l538-269M64 145v229M512 145v230M288 40v225"/>
   </g>
-
-  <!-- Bottom 4-Column Booktabs KPI Strip -->
-  <g transform="translate(32, 248)">
-    <rect x="0" y="0" width="856" height="68" fill="#ffffff" stroke="#e5dfd4" stroke-width="1"/>
-    <line x1="0" y1="0" x2="856" y2="0" stroke="#1c1b19" stroke-width="1.5"/>
-    <line x1="0" y1="68" x2="856" y2="68" stroke="#c4bdb0" stroke-width="1"/>
-    <line x1="214" y1="0" x2="214" y2="68" stroke="#e5dfd4" stroke-width="1"/>
-    <line x1="428" y1="0" x2="428" y2="68" stroke="#e5dfd4" stroke-width="1"/>
-    <line x1="642" y1="0" x2="642" y2="68" stroke="#e5dfd4" stroke-width="1"/>
-
-    <g transform="translate(14, 17)">
-      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">HOLDOUT / FLOW / WILD FPR</text>
-      <text x="0" y="25" fill="#176b5c" font-family="Georgia, serif" font-size="22" font-weight="700">0.00% / 0.22%</text>
-      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">0/285 hold · 0/4.7K flow · 4/1,845 wild</text>
-    </g>
-
-    <g transform="translate(228, 17)">
-      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">WILD RECALL &amp; EXACT CWE</text>
-      <text x="0" y="25" fill="#a8241c" font-family="Georgia, serif" font-size="22" font-weight="700">95.20% · 88.6%</text>
-      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">FNs cut 26.8% · 98.0% 5–48KB needles</text>
-    </g>
-
-    <g transform="translate(442, 17)">
-      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">C99 V3+GBDT &amp; DISSECTHTTP</text>
-      <text x="0" y="25" fill="#1b4d7e" font-family="Georgia, serif" font-size="22" font-weight="700">3.52 µs · 2.7×</text>
-      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">10.67 µs HTTP dissect · 0 B/op, 0 allocs</text>
-    </g>
-
-    <g transform="translate(656, 17)">
-      <text x="0" y="0" fill="#767268" font-family="-apple-system, sans-serif" font-size="9.5" font-weight="700" letter-spacing="0.8">HYBRID V3+GBDT &amp; CUTOFF</text>
-      <text x="0" y="25" fill="#151514" font-family="Georgia, serif" font-size="22" font-weight="700">21.85 Gbps</text>
-      <text x="0" y="42" fill="#525049" font-family="-apple-system, sans-serif" font-size="10.5">42.7 ns cutoff · 63+1 cls · 585.3 KB</text>
-    </g>
+  <g color="currentColor" opacity=".55">
+    <use href="#axis" x="49" y="65"/><use href="#axis" x="533" y="65"/>
+    <use href="#axis" x="49" y="424"/><use href="#axis" x="533" y="424"/>
+  </g>
+  <use href="#plane" y="244" fill="url(#hatch)" opacity=".28"/>
+  <use href="#plane" y="226" fill="#faf9f5" stroke="currentColor" stroke-width="1.3"/>
+  <g transform="matrix(1 .5 -1 .5 288 226)">
+    <rect width="224" height="224" fill="url(#fine-grid)" opacity=".55"/>
+    <path d="M0 112H224M112 0V224" stroke="currentColor" stroke-width="1.7"/>
+    <path d="M14 168H84V210H14Z M154 14H210V42H154Z M14 14H70V42H14Z M84 84H140V140H84Z" fill="url(#bits)" opacity=".84"/>
+    <path d="M70 154h28v28H70zM112 182h42v28h-42zM154 126h28v28h-28z" fill="#c13d24"/>
+    <path d="M154 168h56v42h-56zM14 112h28v28H14z" fill="url(#hatch)"/>
+  </g>
+  <path d="M64 337v8l224 112 224-112v-8L288 449Z" fill="currentColor"/>
+  <use href="#plane" y="133" fill="#faf9f5" fill-opacity=".94" stroke="currentColor" stroke-width="1.5"/>
+  <g transform="matrix(1 .5 -1 .5 288 133)">
+    <rect width="224" height="224" fill="url(#fine-grid)" opacity=".42"/>
+    <path d="M0 28H224M0 56H224M0 84H224M0 112H224M0 140H224M0 168H224M0 196H224" stroke="currentColor"/>
+    <path d="M0 0H224V28H0ZM0 84H224V112H0ZM0 168H224V196H0Z" fill="url(#hatch)" opacity=".52"/>
+    <path d="M0 140H224V168H0Z" fill="#c13d24"/>
+    <path d="M14 14H70V28H14ZM98 28H196V56H98ZM14 112H126V126H14ZM14 182H154V196H14ZM168 196H210V210H168Z" fill="currentColor"/>
+    <path d="M14 42H70V56H14ZM98 70H168V84H98ZM14 196H98V210H14Z" fill="#c13d24"/>
+    <path d="M42 140V168M84 140V168M112 140V168M196 140V168" stroke="#faf9f5" stroke-width="2"/>
+  </g>
+  <path d="M64 245v6l224 112 224-112v-6L288 357Z" fill="currentColor"/>
+  <g stroke="#c13d24" stroke-width="1.4" stroke-dasharray="3 4">
+    <path d="M134 260V152M218 302V194M302 344V236M358 204V96"/>
+  </g>
+  <use href="#plane" y="37" fill="#202725" stroke="#202725" stroke-width="2"/>
+  <g transform="matrix(1 .5 -1 .5 288 37)">
+    <rect width="224" height="224" color="#faf9f5" fill="url(#fine-grid)" opacity=".33"/>
+    <path d="M14 14H210V210H14Z M42 42H182V182H42Z M70 70H154V154H70Z M98 98H126V126H98Z" stroke="#edece5" stroke-width="1.35"/>
+    <path d="M28 28H56V56H28Z M56 56H84V84H56Z M84 84H112V112H84Z M112 112H140V140H112Z M140 140H168V168H140Z M168 168H196V196H168Z" fill="#f45a35"/>
+    <path d="M28 84h14v14H28ZM56 112h14v14H56ZM98 182h14v14H98ZM154 70h14v14H154ZM182 98h14v14H182ZM168 14h14v14H168Z" fill="#faf9f5"/>
+    <path d="M0 112H224M112 0V224" stroke="#faf9f5" stroke-width="1.5" stroke-dasharray="3 3"/>
+  </g>
+  <path d="M64 149v8l224 112 224-112v-8L288 261Z" fill="#202725" stroke="#faf9f5" stroke-width="1"/>
+  <path d="M162 197L302 127V53M302 53L398 5" stroke="#f45a35" stroke-width="2"/>
+  <circle cx="302" cy="127" r="5" fill="#f45a35" stroke="#fff" stroke-width="1.5"/>
+  <circle cx="398" cy="5" r="3" fill="#f45a35"/>
+  <g stroke="currentColor" stroke-width="1.05">
+    <path d="M451 184l41-20h68M451 281l41-20h68M451 374l41-20h68"/>
+  </g>
+  <g fill="#c13d24"><circle cx="451" cy="184" r="4"/><circle cx="451" cy="281" r="4"/><circle cx="451" cy="374" r="4"/></g>
+  <g font-size="15" letter-spacing="1.1" fill="currentColor" font-family="ui-monospace,Menlo,monospace">
+    <text x="532" y="157">K</text><text x="532" y="254">N</text><text x="532" y="347">01</text>
+  </g>
   </g>
 </svg>
