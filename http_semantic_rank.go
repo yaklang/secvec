@@ -192,16 +192,22 @@ func (d *HTTPDetector) DetectSemanticResultInto(raw []byte, cfg HTTPMultiConfig,
 	if err != nil {
 		return r, empty, err
 	}
-	return r, m.rank(&w.work, &r), nil
+	rank := m.rank(&w.work, &r)
+	return r, rank, w.state.values.visit(&w.work, raw)
 }
 
 func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, input HTTPInputState, teacher *PayloadSemanticRankModel, projection httpSemanticProjection) (DetectionResult, error) {
+	if w.state.values != nil {
+		w.state.values.reset()
+	}
 	// Only these dependencies change the scanning options. Field metadata,
 	// global features and local differences use the native observations.
 	if w.teacher != teacher || (projection^w.state.projection)&httpProjectionLocal != 0 {
-		o := rankInterpretationOptions(teacher.grid)
+		o := rankInterpretationOptions(teacher.grid || w.state.values != nil)
 		o.MaxFieldEdits, o.MaxTokens = w.limits.MaxFieldEdits, w.limits.MaxTokens
-		o.FieldGrams = projection&httpNeedsTeacher != 0
+		// Detached readings need all 384 coordinates and sketches. They do
+		// not change which teachers or request features need evaluation.
+		o.FieldGrams = projection&httpNeedsTeacher != 0 || w.state.values != nil
 		if !o.FieldGrams {
 			// Still parse every configured interpretation. The syntax,
 			// mappings, profiles and all coverage limits decide whether
@@ -226,6 +232,7 @@ func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMul
 }
 
 type httpSemanticState struct {
+	values     *httpObservedValues
 	slots      []*httpSemanticSlot
 	names      []semanticSyntax
 	projection httpSemanticProjection
@@ -238,7 +245,7 @@ type httpSemanticSlot struct {
 	declared             ragel.FieldEncoding
 	candidates, terminal ragel.FieldSet
 	shared               ragel.FieldSet
-	parts                [len(payloadReadings{})]*httpSemanticPart
+	parts                httpValueParts
 	vector               httpSemanticVector
 }
 
@@ -333,15 +340,23 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 	dst.shared = 0
 	dst.candidates, dst.terminal = state.alternatives()
 	mask := dst.mask()
+	needParts := s.projection&httpNeedsTeacher != 0 || s.values != nil
 	// An unusable declared or competing view makes the entire value
 	// unavailable. Check all of them before materializing even the raw one.
 	for i := range v {
-		if mask&(1<<i) != 0 && (!state[i].complete || (s.projection&httpNeedsTeacher != 0 && v[i].Grams == nil)) {
+		if mask&(1<<i) == 0 {
+			continue
+		}
+		if !state[i].complete || needParts && v[i].Grams == nil {
 			return
+		}
+		if needParts && i != 0 && v[i].Summary == v[0].Summary && !state[i].changed {
+			// An unforked decoder observed precisely the raw bytes.
+			dst.shared |= 1 << i
 		}
 	}
 	dst.available = true
-	if s.projection&httpNeedsTeacher == 0 {
+	if !needParts {
 		if s.projection&httpNeedsSequence != 0 {
 			// The sequence is borrowed. Capture the suffix before the
 			// scanner moves to the next field, even after an eviction.
@@ -353,19 +368,20 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 		}
 		return
 	}
+	captureHTTPParts(&dst.parts, &v, mask&^dst.shared)
+}
+
+// Each part is detached from the lane before reuse. Slots only own
+// readings selected by their current mask.
+func captureHTTPParts(parts *httpValueParts, v *payloadReadings, mask ragel.FieldSet) {
 	for i := range v {
 		if mask&(1<<i) == 0 {
 			continue
 		}
-		if i != 0 && v[i].Summary == v[0].Summary && !state[i].changed {
-			// An unforked decoder observed precisely the raw bytes.
-			dst.shared |= 1 << i
-			continue
+		if parts[i] == nil {
+			parts[i] = new(httpSemanticPart)
 		}
-		if dst.parts[i] == nil {
-			dst.parts[i] = new(httpSemanticPart)
-		}
-		p := dst.parts[i]
+		p := parts[i]
 		p.x = InterpretationVector{}
 		p.x.project(&v[i])
 		p.grams = *v[i].Grams

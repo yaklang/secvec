@@ -92,3 +92,50 @@ func TestSemanticObservationParity(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPSemanticValueExport(t *testing.T) {
+	d, cfg, rank := valueObserverFixture(t, 358)
+	cfg.Selection = ragel.RegionSelection{MaxK: 4}
+	raw := []byte(observedRequest)
+	var w HTTPSemanticWorkspace
+	defer w.Close()
+	type row struct {
+		index, rank int
+		vector      [HTTPSemanticWidth]float32
+	}
+	var rows []row
+	export := func(v HTTPSemanticObservation) error {
+		rows = append(rows, row{v.Index, v.Rank, [HTTPSemanticWidth]float32(v.Vector)})
+		return nil
+	}
+	run := func(visit func(HTTPSemanticObservation) error) (DetectionResult, HTTPSemanticRanking, error) {
+		return d.ObserveSemanticInto(raw, cfg, nil, &w, HTTPInputComplete, rank.payload, visit)
+	}
+	want, orig, err := run(export)
+	if err != nil || len(rows) == 0 || orig.Scored != len(rows) {
+		t.Fatal("invalid control", err, orig)
+	}
+	ref := rows
+	rows = nil
+	stop := errors.New("stop on extra")
+	extra := 0
+	if err := w.SetValueObserver(HTTPSemanticValueOptions{Reserve: 2, KeepRawCookies: true, Visit: func(v HTTPSemanticValue) error {
+		if len(rows) != len(ref) {
+			t.Fatal("values emitted before primary export")
+		}
+		if v.ReserveRank > 0 {
+			extra++
+			return stop
+		}
+		return nil
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := run(func(HTTPSemanticObservation) error { return stop }); !errors.Is(err, stop) || extra != 0 {
+		t.Fatal("ignored primary error")
+	}
+	got, q, err := run(export)
+	if !errors.Is(err, stop) || extra != 1 || !reflect.DeepEqual(ref, rows) || !reflect.DeepEqual(want, got) || orig != q {
+		t.Fatal("primary export changed", err, q)
+	}
+}

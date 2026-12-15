@@ -685,9 +685,19 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		w.probe.offer(index, score, risk, len(f.value), &w.views.fields[index], v, window)
 	}
 	slot, ok := w.top.Offer(index, score)
+	if w.semantic != nil && w.semantic.values != nil {
+		if ok {
+			w.semantic.values.replace(w.semantic, slot)
+		} else if st != nil {
+			w.semantic.values.keep(w, -1, index, score)
+		}
+	}
 	if ok {
 		if w.semantic != nil {
 			w.semantic.capture(w, slot, index, st != nil)
+			if st != nil && w.semantic.values != nil {
+				w.semantic.values.keep(w, slot, index, score)
+			}
 		} else if w.structure != nil {
 			w.structure.retain(slot, index, false)
 		}

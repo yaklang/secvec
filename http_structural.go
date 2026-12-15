@@ -92,7 +92,7 @@ type httpStructures struct {
 }
 
 func (w *HTTPRegionWorkspace) SetStructureOptions(o HTTPStructureOptions) error {
-	if w == nil || o.Mode > HTTPStructureContainer || o.MaxFields < 0 || o.MaxBytes < 0 || o.Track.Field != ragel.FieldIdentity {
+	if w == nil || o.Mode > HTTPStructureContainer || o.MaxFields < 0 || o.MaxBytes < 0 || o.Track.Field != ragel.FieldIdentity || o.Track.SuffixStart != 0 {
 		return errors.New("secvec: invalid HTTP structure options (field decoding is selected by HTTP framing)")
 	}
 	if o.Mode == HTTPStructureOff {
@@ -293,6 +293,14 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 		case f.loc == LocBody && m.container == httpJSON && !m.literal:
 			o.Field = ragel.FieldJSONString
 		}
+	}
+	// A paired field keeps its original native evidence and ranking.
+	// Only observe an independent suffix for an exact name=value split.
+	if w.semantic != nil && w.semantic.values != nil && o.FieldAlternatives != 0 &&
+		m.component == httpPair && !m.broken && !m.conflict && !m.overflow && !m.truncated && !m.unfolded && !m.noTrack && !m.identifier && !m.filename && !m.literal &&
+		(f.loc == LocQuery || f.loc == LocBody && m.container == httpForm || f.loc == LocCookie) &&
+		len(f.value) > 0 && len(f.name)+1+len(f.value) == len(b) && len(f.name)+1 < limit && b[len(f.name)] == '=' {
+		o.SuffixStart = len(f.name) + 1
 	}
 	if cfg.VisitInterpretation != nil && o.Field != ragel.FieldIdentity {
 		o.FieldAlternatives |= 1 << o.Field

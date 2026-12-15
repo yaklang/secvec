@@ -21,10 +21,12 @@ func (s *httpSemanticSlot) project(w *HTTPRegionWorkspace, v *HTTPRegion, m *Pay
 	copy(x[:88], v.Vector[:88])
 	projection := w.semantic.projection
 	hypothesis := s.syntax.value.FieldHypothesis
-	if projection&httpNeedsTeacher != 0 {
+	if projection&httpNeedsTeacher != 0 || projection&httpNeedsSequence != 0 && w.semantic.values != nil {
 		// FieldVector 48:80 contains the raw sequence block. Reading its
 		// second half saves a second statistics pass over the same field.
 		copy(x[88:104], s.parts[0].x[64:80])
+	}
+	if projection&httpNeedsTeacher != 0 {
 		s.contrasts(x[161:191], m, hypothesis)
 	}
 	if projection&httpNeedsContext == 0 {

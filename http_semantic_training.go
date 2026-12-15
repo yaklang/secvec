@@ -54,5 +54,5 @@ func (d *HTTPDetector) ObserveSemanticInto(raw []byte, cfg HTTPMultiConfig, prof
 			return r, q, err
 		}
 	}
-	return r, q, nil
+	return r, q, w.state.values.visit(x, raw)
 }
