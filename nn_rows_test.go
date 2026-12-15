@@ -3,6 +3,7 @@ package secvec
 import (
 	"math"
 	"math/rand"
+	"reflect"
 	"testing"
 )
 
@@ -108,6 +109,43 @@ func TestSubCenterBlocks(t *testing.T) {
 			}
 			if got != best || out[n] != 123 {
 				t.Fatalf("centers=%d outputs=%d best=%g want=%g tail=%g", k, n, got, best, out[n])
+			}
+		}
+	}
+}
+
+func TestBatchRowsAndRepeatedVectorsAreLocal(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := [9]PVec2x{}
+	items[0] = EmbedPayload2xString("catalogue for the autumn sale")
+	items[1], items[2], items[4], items[8] = items[0], items[0], items[0], items[0]
+	items[2][79] = math.Float32frombits(1 << 31)
+	items[3] = EmbedPayload2xString("order 11882")
+	items[6][19] = 1
+	var zero PVec2x
+	negativeZero := zero
+	negativeZero[127] = math.Float32frombits(1 << 31)
+	if identicalVector(&zero, &negativeZero) {
+		t.Fatal("signed zero collapsed")
+	}
+	out := make([]Prediction, len(items))
+	for i := 0; i < 4; i++ {
+		switch i {
+		case 1:
+			m.DeepV3.W2[0] += 8
+		case 2:
+			m.DeepV3.W3[10] -= 3
+		case 3:
+			m.DeepV3.SubUnit[31] += 4
+		}
+		m.predictGoBatch(items[:], out)
+		for j := range items {
+			want := m.predictSliceCoreMode(items[j][:], false, false)
+			if !reflect.DeepEqual(out[j], want) {
+				t.Fatalf("change %d vector %d", i, j)
 			}
 		}
 	}

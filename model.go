@@ -12,6 +12,8 @@ import (
 	"math"
 	"os"
 	"strings"
+
+	"github.com/yaklang/secvec/internal/ordered"
 )
 
 var (
@@ -272,6 +274,7 @@ type Model struct {
 	Allowlist             []AllowlistEntry `json:"allowlist,omitempty"`
 	AllowlistCosThreshold float32          `json:"allowlist_cos_threshold,omitempty"`
 
+	goRows        [3]*ordered.Rows
 	totalProtos   int
 	protoColT     []float32     // Column-major [InputDim * totalProtos] for sparse SAXPY dot products
 	protoInvNorm  [16][]float32 // Cached 1/sqrt(db) per 4-bit activeBlock mask
@@ -1177,6 +1180,14 @@ func (m *Model) refreshProtoNormCache() {
 		}
 	}
 
+	m.goRows = [3]*ordered.Rows{}
+	if h := m.DeepV3; !hasCFastNN && h != nil && h.OutClasses > 0 && h.OutClasses <= 64 {
+		m.goRows[0] = ordered.Pack(h.W2, h.Hidden2, h.Hidden1)
+		m.goRows[1] = ordered.Pack(h.W3, h.OutClasses, h.Hidden2)
+		if h.SubCenters > 0 && h.SubCenters <= 256 {
+			m.goRows[2] = ordered.Pack(h.SubUnit, h.OutClasses*h.SubCenters, h.Hidden2)
+		}
+	}
 	m.cFast = buildCFastModel(m)
 }
 
@@ -1247,6 +1258,19 @@ func silu64(x float64) float64 {
 
 // forwardPureGo computes exact pure-Go DeepV3 logits and max sub-center cosine similarity (reference parity for C99 kernel).
 func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
+	return v3.forwardRows(x, outLogits, headRows{})
+}
+
+type headRows [3]ordered.VerifiedRows
+
+func addPackedRows(plan ordered.VerifiedRows, dst []float64, weights []float32, base int, x []float64) {
+	taken := plan.Dense(dst, base, x)
+	if taken < len(dst) {
+		addDenseRows(dst[taken:], weights[taken*len(x):], x)
+	}
+}
+
+func (v3 *deepHeadV3) forwardRows(x []float32, outLogits []float64, rows headRows) float32 {
 	D := v3.InputDim
 	usableD := minInt(len(x), D)
 	R := v3.CrossRank
@@ -1292,7 +1316,7 @@ func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
 	for j, v := range v3.B2[:H2] {
 		h2[j] = float64(v)
 	}
-	addDenseRows(h2, v3.W2, h1)
+	addPackedRows(rows[0], h2, v3.W2, 0, h1)
 	normSq := 1e-8
 	for j, acc := range h2 {
 		val := silu64(acc)
@@ -1306,7 +1330,7 @@ func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
 	for c, v := range v3.B3[:C] {
 		outLogits[c] = float64(v)
 	}
-	addDenseRows(outLogits[:C], v3.W3, h2)
+	addPackedRows(rows[1], outLogits[:C], v3.W3, 0, h2)
 	if v3.SubCenters <= 0 || len(v3.SubUnit) < C*v3.SubCenters*H2 || !(v3.CosAlpha > 0) {
 		return -1
 	}
@@ -1329,7 +1353,7 @@ func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
 	for i, n := 0, C*v3.SubCenters; i < n; i += len(block) {
 		sims := block[:min(n-i, len(block))]
 		clear(sims)
-		addDenseRows(sims, v3.SubUnit[i*H2:], ehat)
+		addPackedRows(rows[2], sims, v3.SubUnit[i*H2:], i, ehat)
 		for _, dot := range sims {
 			if dot > bestCos {
 				bestCos = dot
@@ -1414,12 +1438,44 @@ func (m *Model) PredictFast2xBatch(vecs []PVec2x, out []Prediction) []Prediction
 	}
 	if m.canFuseFastVerdicts() {
 		m.predictBatchViaC(vecs, out, nil, nil)
+	} else if !hasCFastNN && m != nil && len(m.Classes) > 0 && len(vecs) > 1 {
+		m.predictGoBatch(vecs, out)
 	} else {
 		for i := range vecs {
 			out[i] = m.PredictFast2x(vecs[i])
 		}
 	}
 	return out
+}
+
+// Keep the cache local to this call. Even if a custom model changes
+// between batches, no verdict or unchecked weight tile can outlive it.
+func (m *Model) predictGoBatch(vecs []PVec2x, out []Prediction) {
+	var rows headRows
+	if h := m.DeepV3; h != nil && len(vecs) >= 4 {
+		rows = headRows{m.goRows[0].Verify(h.W2), m.goRows[1].Verify(h.W3), m.goRows[2].Verify(h.SubUnit)}
+	}
+	var residual [64]float32
+	last := -1
+	for i := range vecs {
+		if last >= 0 && identicalVector(&vecs[last], &vecs[i]) {
+			out[i] = out[last]
+			continue
+		}
+		out[i] = m.predictHeadsWithRows(vecs[i][:], &residual, true, false, false, nil, rows)
+		if !out[i].IsAttack && !out[i].IsOOD {
+			last = i
+		}
+	}
+}
+
+func identicalVector(a, b *PVec2x) bool {
+	for i, x := range a {
+		if math.Float32bits(x) != math.Float32bits(b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Model) canFuseFastVerdicts() bool {
@@ -1680,6 +1736,10 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 // The reference path never needs the original bytes. Preserve vectorOnly
 // independently of the residual since a nonempty payload can project to zero.
 func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly, withExplain, allowCFast bool, posterior []float64) Prediction {
+	return m.predictHeadsWithRows(rawIn, residual, vectorOnly, withExplain, allowCFast, posterior, headRows{})
+}
+
+func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vectorOnly, withExplain, allowCFast bool, posterior []float64, rows headRows) Prediction {
 	D := m.effectiveDim()
 	numC := len(m.Classes)
 	useLogitFusion := m.logitFusion
@@ -1950,7 +2010,7 @@ func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly,
 				logits = make([]float64, mlpOut)
 				mlpProb = make([]float64, mlpOut)
 			}
-			metricMaxSim = m.DeepV3.forwardPureGo(x, logits)
+			metricMaxSim = m.DeepV3.forwardRows(x, logits, rows)
 			if m.TreeV3 != nil {
 				usableV3D := m.DeepV3.InputDim
 				if usableV3D <= 0 || usableV3D > D {
