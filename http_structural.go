@@ -226,6 +226,9 @@ func (w *HTTPRegionWorkspace) structurePlan(i int) (ragel.SyntaxOptions, ragel.T
 		return required, reduce
 	}
 	o := cfg.Track
+	if w.semantic != nil && w.semantic.values == nil && w.semantic.projection&httpNeedsTeacher != 0 {
+		w.semantic.plan.observers(&o)
+	}
 	// A prefix hint alone cannot establish the XML attribute dialect.
 	o.XMLAttributes = o.XMLAttributes && xml
 	if cfg.Mode == HTTPStructureAdaptive || cfg.Mode == HTTPStructureContainer {

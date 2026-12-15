@@ -230,6 +230,12 @@ func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMul
 	// One workspace may alternate between models bound to the same
 	// teacher and full training exports.
 	w.state.projection = projection
+	// The request prefix also consumes the raw sequence independently
+	// of the teacher. Value observers need the complete public schema.
+	w.state.plan = teacher.plan | projectSequence
+	if w.state.values != nil {
+		w.state.plan = projectAll
+	}
 	return d.DetectResultInto(raw, cfg, profile, &w.work, input)
 }
 
@@ -238,6 +244,7 @@ type httpSemanticState struct {
 	slots      []*httpSemanticSlot
 	names      []semanticSyntax
 	projection httpSemanticProjection
+	plan       interpretationPlan
 }
 
 type httpSemanticSlot struct {
@@ -370,12 +377,12 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 		}
 		return
 	}
-	captureHTTPParts(&dst.parts, &v, mask&^dst.shared)
+	captureHTTPParts(&dst.parts, &v, mask&^dst.shared, s.plan)
 }
 
 // Each part is detached from the lane before reuse. Slots only own
 // readings selected by their current mask.
-func captureHTTPParts(parts *httpValueParts, v *payloadReadings, mask ragel.FieldSet) {
+func captureHTTPParts(parts *httpValueParts, v *payloadReadings, mask ragel.FieldSet, plan interpretationPlan) {
 	for i := range v {
 		if mask&(1<<i) == 0 {
 			continue
@@ -385,7 +392,7 @@ func captureHTTPParts(parts *httpValueParts, v *payloadReadings, mask ragel.Fiel
 		}
 		p := parts[i]
 		p.x = InterpretationVector{}
-		p.x.project(&v[i])
+		p.x.projectSelected(&v[i], plan)
 		p.grams = *v[i].Grams
 		p.language, p.bytes = v[i].Summary.Languages, v[i].Profile.Bytes
 		p.changes = 0

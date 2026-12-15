@@ -36,6 +36,7 @@ type PayloadSemanticRankModel struct {
 	bias                          float64
 	weights                       [semanticBits]float64
 	grid                          bool
+	plan                          interpretationPlan
 }
 
 // DecodePayloadSemanticRankModel checks the SVSEMR01 envelope and each
@@ -75,20 +76,22 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 		if f == nil {
 			return nil
 		}
-		m.grid = m.grid || usesGrid(f, 0)
+		var used [semanticSelect]bool
+		for _, tree := range f.trees {
+			for _, node := range tree {
+				if int(node.feature) < semanticWidth {
+					m.plan |= interpretationDemand(node.feature)
+				} else if node.feature != httpParamLeaf {
+					used[int(node.feature)-semanticWidth] = true
+				}
+			}
+		}
+		m.grid = m.plan&projectGrid != 0
 		// Only compiled blocks read ordered keys. Fallback trees
 		// compare the original floats directly.
 		r := compileRankForest(f)
 		m.needsKeys = m.needsKeys || r.fallback == nil
 		if width > semanticWidth {
-			var used [semanticSelect]bool
-			for _, tree := range f.trees {
-				for _, node := range tree {
-					if node.feature != httpParamLeaf && int(node.feature) >= semanticWidth {
-						used[int(node.feature)-semanticWidth] = true
-					}
-				}
-			}
 			for i, ok := range used {
 				if ok {
 					m.usedColumns[m.usedCount] = uint8(i)
@@ -164,7 +167,7 @@ type semanticInput struct {
 }
 
 func (d *semanticInput) project(view *ragel.FieldView, m *PayloadSemanticRankModel) {
-	(*InterpretationVector)(d.values[:semanticWidth]).project(view)
+	(*InterpretationVector)(d.values[:semanticWidth]).projectSelected(view, m.plan)
 	if m.needsKeys {
 		d.keys.encode(d.values[:semanticWidth])
 	}

@@ -243,7 +243,7 @@ func (o *httpObservedValues) keep(w *HTTPRegionWorkspace, slot, index int, score
 			return
 		}
 	}
-	captureHTTPParts(parts, &v, k.modes&^k.shared)
+	captureHTTPParts(parts, &v, k.modes&^k.shared, projectAll)
 }
 
 func (k *httpValueKey) setOrder(n uint32, changed bool) {

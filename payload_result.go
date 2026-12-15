@@ -42,20 +42,20 @@ func (m *Model) DetectPayloadResult(raw []byte, options PayloadResultOptions) (D
 		observer = &payloadStructureObserver{options: opts, rank: &candidates}
 	}
 	r, err := m.detectPayload(raw, ContentOff, nil, nil, observer)
-	out.setPayload(r, err)
+	var syntax *DetectionSyntax
+	if observer != nil {
+		if q := candidates.winner(r.Evidence.Index); q != nil {
+			syntax = &q.syntax
+		}
+	}
+	out.setPayload(r, err, syntax)
 	if err != nil || !out.Coverage.Complete {
 		out.summarize()
 		return out, err
 	}
 	a := r.Evidence
-	if observer != nil {
-		if q := candidates.winner(a.Index); q != nil {
-			syntax := q.syntax
-			out.Syntax = &syntax
-		}
-		if candidates.limited != 0 {
-			out.Uncertainty |= LimitedSyntax
-		}
+	if candidates.limited != 0 {
+		out.Uncertainty |= LimitedSyntax
 	}
 	if options.Ranker != nil {
 		rank, e := candidates.score(a.Index, options.Ranker)
@@ -70,7 +70,7 @@ func (m *Model) DetectPayloadResult(raw []byte, options PayloadResultOptions) (D
 	return out, nil
 }
 
-func (out *DetectionResult) setPayload(r PayloadDetection, err error) {
+func (out *DetectionResult) setPayload(r PayloadDetection, err error, syntax *DetectionSyntax) {
 	out.Alert, out.Review = r.Alert, r.Review || err != nil
 	out.Coverage.PayloadBytes, out.Coverage.Segments = r.ScannedBytes, r.Segments
 	n := out.Coverage.InputBytes
@@ -82,7 +82,20 @@ func (out *DetectionResult) setPayload(r PayloadDetection, err error) {
 	out.Family, out.Attribution = r.Family, string(r.Source)
 	a := r.Evidence
 	out.Evidence = DetectionEvidence{Start: a.ByteStart, End: a.ByteEnd, Localized: a.Localized, Decoded: a.Decoded, Chain: a.DominantChain, Segment: a.Index}
-	if r.Prediction.Label != "" {
-		out.Confidence = &ClassConfidence{Label: r.Prediction.Label, Score: r.Prediction.Confidence}
+	// Copy optional observations together. Neither pointer may keep the
+	// worker's candidates alive or borrow storage from a later request.
+	c := ClassConfidence{Label: r.Prediction.Label, Score: r.Prediction.Confidence}
+	if syntax != nil {
+		extra := &struct {
+			syntax     DetectionSyntax
+			confidence ClassConfidence
+		}{*syntax, c}
+		out.Syntax = &extra.syntax
+		if c.Label != "" {
+			out.Confidence = &extra.confidence
+		}
+	} else if c.Label != "" {
+		confidence := c
+		out.Confidence = &confidence
 	}
 }
