@@ -100,7 +100,7 @@ func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 				t.Fatalf("fields=%d value=%q embedding changed: %v", n, s, err)
 			}
 			for j, m := range shared.views.fields {
-				if m.copies != 0 {
+				if m.copies != 0 || m.extraCopies != 0 {
 					t.Fatalf("field %d still pending", j)
 				}
 			}
@@ -142,7 +142,10 @@ func TestHTTPRunAtCommitBoundary(t *testing.T) {
 			m := &w.views.fields[head]
 			m.copies = uint8(7 - head)
 			w.extendRun(head, 7, raw)
-			if end := head + int(m.copies) + 1; end != test.end {
+			if int(m.copies) != 7-head || int(m.extraCopies) != test.end-8 {
+				t.Fatalf("head=%d stop=%d: first=%d extra=%d", head, test.stop, m.copies, m.extraCopies)
+			}
+			if end := head + int(m.copies) + int(m.extraCopies) + 1; end != test.end {
 				t.Fatalf("head=%d stop=%d final=%v: end=%d want %d", head, test.stop, test.final, end, test.end)
 			}
 			if !test.final {
@@ -154,7 +157,7 @@ func TestHTTPRunAtCommitBoundary(t *testing.T) {
 	w.views.fields[19].quotedRecord = true
 	w.views.fields[0].copies = 7
 	w.extendRun(0, 7, raw)
-	if w.views.fields[0].copies != 15 {
+	if w.views.fields[0].copies != 7 || w.views.fields[0].extraCopies != 8 {
 		t.Fatal("run included an incompatible field")
 	}
 }

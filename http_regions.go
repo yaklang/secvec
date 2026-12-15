@@ -527,16 +527,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 	var keys rollingGramKeys
 	var prior []byte
 	var first, queued int
-	for i, raw := range b.rawSlices {
-		// A whole run may already have been visited with the scratch
-		// from its first field. Keep each lane, batch and callback position.
-		if i < w.batchStart {
-			queued++
-			if _, err := w.scanner.Push(-1, nil); err != nil {
-				return err
-			}
-			continue
-		}
+	b.stats.BatchedFields, b.stats.PayloadBatches = 0, 0
+	for i := 0; i < len(b.rawSlices); i++ {
+		raw := b.rawSlices[i]
 		var v PVec2x
 		var projection pendingSpectrum
 		var pending *pendingSpectrum
@@ -572,6 +565,12 @@ func (w *HTTPRegionWorkspace) scan() error {
 				}
 				if _, err = w.scanner.Push(-1, nil); err != nil {
 					return err
+				}
+				// A run ending this batch may also have completed
+				// one or more subsequent batches in its callback.
+				// Only the final batch of the message may be partial.
+				if i+1 < w.batchStart {
+					i = w.batchStart - 1
 				}
 				continue
 			}
@@ -630,8 +629,8 @@ func (w *HTTPRegionWorkspace) scan() error {
 	}
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
-	b.stats.BatchedFields = st.Scanned
-	b.stats.PayloadBatches = st.Batches
+	b.stats.BatchedFields += st.Scanned
+	b.stats.PayloadBatches += st.Batches
 	return err
 }
 
@@ -698,7 +697,7 @@ func (w *HTTPRegionWorkspace) extendRun(head, i int, raw []byte) {
 	if stop != len(data) {
 		n -= n % httpScanLanes
 	}
-	w.views.fields[head].copies += uint8(n)
+	w.views.fields[head].extraCopies = uint8(n)
 }
 
 // consume runs before the lane is reused. The temporary payload prefix is
@@ -707,7 +706,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	if i < 0 { // Already visited in the preceding run.
 		return
 	}
-	w.batchStart = i + 1 + int(w.views.fields[i].copies)
+	w.batchStart = i + 1 + int(w.views.fields[i].copies) + int(w.views.fields[i].extraCopies)
 	var repeated *httpRepeatedValue
 	if reuseHTTPValues && w.views.fields[i].repeatSlot != 0 {
 		raw = w.frame.batch.rawSlices[i]
@@ -850,8 +849,26 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 // Keep all field-specific evidence, screening, ranking, budgets and
 // floating-point updates in the original order, in the same callback.
 func (w *HTTPRegionWorkspace) observeRun(first int, copies uint8, sc *ragel.Scratch, prefix *PVec2x, pending *pendingSpectrum) {
-	for i := first; i <= first+int(copies); i++ {
-		if i != first {
+	m := &w.views.fields[first]
+	end := first + int(copies) + 1
+	w.observeSharedBatch(first, end, true, sc, prefix, pending)
+	// Subsequent batches share a completed scan, but each value
+	// retains its own location, metadata, trace, rank and admission.
+	// Count each completed payload batch here instead of submitting
+	// a batch of empty inputs to RegionScanner.
+	for stop := end + int(m.extraCopies); end < stop; {
+		next := min(stop, end+httpScanLanes)
+		w.observeSharedBatch(end, next, false, sc, prefix, pending)
+		w.frame.batch.stats.BatchedFields += next - end
+		w.frame.batch.stats.PayloadBatches++
+		end = next
+	}
+	m.extraCopies = 0
+}
+
+func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, sc *ragel.Scratch, prefix *PVec2x, pending *pendingSpectrum) {
+	for i := start; i < end; i++ {
+		if !captured || i != start {
 			w.captureLane(i, len(w.frame.batch.rawSlices[i]), sc)
 		}
 		v := *prefix

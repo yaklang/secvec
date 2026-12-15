@@ -141,7 +141,7 @@ type httpFieldMeta struct {
 	encodedLabels                                  bool
 	enclosing                                      int
 	quotedRecord                                   bool
-	linkedTypes                                    uint8
+	linkedTypes, extraCopies                       uint8
 	literal, querySeparator, policyList            bool
 	scope                                          int
 	parent                                         uint64

@@ -63,7 +63,9 @@ type HTTPScanStats struct {
 
 	// InputFields includes fast scalars and overflow candidates. ScalarFields
 	// counts fallbacks to segmented embedding. Their internal scans are not
-	// part of PayloadBatches.
+	// part of PayloadBatches. BatchedFields and PayloadBatches include
+	// fields evaluated in batches using a shared projection for
+	// identical values.
 	InputFields, PayloadBatches, BatchedFields, ScalarFields, PayloadBytes int
 
 	// Trivial cookie filtering precedes overflow. Of the overflow candidates,
