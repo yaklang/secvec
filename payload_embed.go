@@ -1324,6 +1324,19 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 	return false
 }
 
+// A run of 65 whitespace bytes contains a complete four-byte probe
+// starting at a multiple of 62, even when the run begins just after a
+// probe. A hit only enables the full lexer, which resolves the actual gap.
+func possibleSpaceOverflow(data []byte) bool {
+	const stride = configPendingSpace + 1 - 3
+	for i := 0; i <= len(data)-4; i += stride {
+		if trimWSLUT[data[i]] && trimWSLUT[data[i+1]] && trimWSLUT[data[i+2]] && trimWSLUT[data[i+3]] {
+			return true
+		}
+	}
+	return false
+}
+
 func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
 	trim, mask, spaces := &st.RawTrim, &st.RawByteMask, st.Spaces
 	if decoded {
@@ -1334,7 +1347,7 @@ func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool 
 	if trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
 		return false
 	}
-	if spaces > configPendingSpace || st.HasAnyActiveByte(decoded, &logSyntax) {
+	if st.HasAnyActiveByte(decoded, &logSyntax) || spaces > configPendingSpace && possibleSpaceOverflow(data) {
 		return true
 	}
 	// Only isStructuredLogLineBounded can score a single line. Inspect

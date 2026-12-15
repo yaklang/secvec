@@ -137,3 +137,38 @@ func TestDocumentGatesOnScanTracks(t *testing.T) {
 		}
 	}
 }
+
+func TestStructuredLogLineWindows(t *testing.T) {
+	const stamp = "2026-01-02T03:04:05Z"
+	pad := strings.Repeat("x", 180)
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{
+		{stamp + strings.Repeat("x", 64-len(stamp)-5) + " INFO ready", true},
+		{stamp + strings.Repeat("x", 65-len(stamp)-5) + " INFO ready", false},
+		{stamp + pad + " - [date] \"GET / HTTP/1.1\" 200", true},
+		{stamp + " - [date] " + pad + " HTTP/2\" 200", true},
+		{"Ts=2026 " + pad + " MSG=ready", true},
+		{"[2026-01-02 " + pad + " HTTP/2", true},
+		{"[2026-01-02 " + pad + "Z] ready", false},
+		{"[info] " + pad + ": ok", true},
+		{"Jan  1 10:20:30 " + pad + ": ok", true},
+	} {
+		checkScreenDocument(t, []byte(tc.line))
+		if got := isStructuredLogLineBounded([]byte(tc.line)); got != tc.want {
+			t.Errorf("match %t for %q", got, tc.line)
+		}
+	}
+}
+
+func TestDocumentSpaceOverflowAlignment(t *testing.T) {
+	for offset := 0; offset < 2*configPendingSpace; offset++ {
+		for _, ws := range []string{" ", "\t", "\r", "\v", "\f"} {
+			line := strings.Repeat("a", offset) + strings.Repeat(ws, configPendingSpace+1)
+			if !possibleSpaceOverflow([]byte(line)) {
+				t.Fatalf("missed %q gap at %d", ws, offset)
+			}
+		}
+	}
+}

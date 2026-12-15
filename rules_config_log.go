@@ -1,6 +1,8 @@
 package secvec
 
 import (
+	"bytes"
+
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -721,11 +723,39 @@ func isStructuredLogLineBounded(ln []byte) bool {
 	if len(ln) < 18 {
 		return false
 	}
-	// Run cfgLogAC once over the single bounded line collecting head-64, head-48, and full-line masks!
+	// Bracketed levels and syslog need only a prefix and a colon.
+	if ln[0] == '[' && (sliceHasPrefixASCII(ln, "[info] ") || sliceHasPrefixASCII(ln, "[warn] ") || sliceHasPrefixASCII(ln, "[error] ") ||
+		sliceHasPrefixASCII(ln, "[debug] ") || sliceHasPrefixASCII(ln, "[audit] ")) && bytes.IndexByte(ln, ':') > 0 {
+		return true
+	}
+	if len(ln) >= 24 && ln[3] == ' ' && ln[6] == ' ' && ln[9] == ':' && ln[12] == ':' {
+		for _, mon := range [...]string{"jan ", "feb ", "mar ", "apr ", "may ", "jun ", "jul ", "aug ", "sep ", "oct ", "nov ", "dec "} {
+			if sliceHasPrefixASCII(ln, mon) && bytes.IndexByte(ln[15:], ':') > 0 {
+				return true
+			}
+		}
+	}
+
+	iso := len(ln) >= 24 && ln[0] >= '1' && ln[0] <= '2' && ln[1] >= '0' && ln[1] <= '9' &&
+		ln[4] == '-' && ln[7] == '-' && (ln[10] == 'T' || ln[10] == 't' || ln[10] == ' ') && ln[13] == ':' && ln[16] == ':'
+	c0 := asciiLowerLUT[ln[0]]
+	logfmt := (c0 == 'l' || c0 == 't') && (sliceHasPrefixASCII(ln, "level=info ") || sliceHasPrefixASCII(ln, "level=warn ") ||
+		sliceHasPrefixASCII(ln, "level=warning ") || sliceHasPrefixASCII(ln, "level=error ") || sliceHasPrefixASCII(ln, "level=debug ") ||
+		sliceHasPrefixASCII(ln, "ts=20") || sliceHasPrefixASCII(ln, "time=\"20") || sliceHasPrefixASCII(ln, "time=20"))
+	bracketDate := len(ln) >= 28 && ln[0] == '[' && ln[1] == '2' && ln[2] == '0' && ln[5] == '-' && ln[8] == '-'
+	access := bytes.IndexByte(ln, '[') > 0
+
+	// Only the ISO level is confined to the first 64 bytes. A timestamp
+	// can also lead an access log whose bracket or HTTP version comes later.
+	if !logfmt && !bracketDate && !access {
+		if !iso {
+			return false
+		}
+		ln = ln[:min(len(ln), 64)]
+	}
 	var maskAll, mask64, mask48 uint64
 	st := uint16(0)
-	lim := len(ln)
-	for i := 0; i < lim; i++ {
+	for i := 0; i < len(ln); i++ {
 		var o0 uint64
 		st, o0, _ = cfgLogAC.step(st, ln[i])
 		maskAll |= o0
@@ -736,46 +766,17 @@ func isStructuredLogLineBounded(ln []byte) bool {
 			mask48 |= o0
 		}
 	}
-
-	// 1. ISO-8601 timestamp
-	if len(ln) >= 24 && ln[4] == '-' && ln[7] == '-' && (ln[10] == 'T' || ln[10] == 't' || ln[10] == ' ') && ln[13] == ':' && ln[16] == ':' {
-		if ln[0] >= '1' && ln[0] <= '2' && ln[1] >= '0' && ln[1] <= '9' {
-			if (mask64 & (1 << clBitLogLevelHead)) != 0 {
-				return true
-			}
-		}
-	}
-	// 2. Logfmt / Logrus
-	if sliceHasPrefixASCII(ln, "level=info ") || sliceHasPrefixASCII(ln, "level=warn ") || sliceHasPrefixASCII(ln, "level=warning ") ||
-		sliceHasPrefixASCII(ln, "level=error ") || sliceHasPrefixASCII(ln, "level=debug ") || sliceHasPrefixASCII(ln, "ts=20") ||
-		sliceHasPrefixASCII(ln, "time=\"20") || sliceHasPrefixASCII(ln, "time=20") {
-		if (maskAll & (1 << clBitLogFmtKey)) != 0 {
-			return true
-		}
-	}
-	// 3. Bracket-led log line
-	if (sliceHasPrefixASCII(ln, "[info] ") || sliceHasPrefixASCII(ln, "[warn] ") || sliceHasPrefixASCII(ln, "[error] ") ||
-		sliceHasPrefixASCII(ln, "[debug] ") || sliceHasPrefixASCII(ln, "[audit] ")) && findByte(ln, ':') > 0 {
+	if iso && (mask64&(1<<clBitLogLevelHead)) != 0 {
 		return true
 	}
-	if len(ln) >= 28 && ln[0] == '[' && ln[1] == '2' && ln[2] == '0' && ln[5] == '-' && ln[8] == '-' {
-		if (maskAll&(1<<clBitLogHTTPVer)) != 0 || (mask48&(1<<clBitLogZBracket)) != 0 {
-			return true
-		}
+	if logfmt && (maskAll&(1<<clBitLogFmtKey)) != 0 {
+		return true
 	}
-	// 4. Syslog format
-	if len(ln) >= 24 && ln[3] == ' ' && ln[6] == ' ' && ln[9] == ':' && ln[12] == ':' {
-		for _, mon := range []string{"jan ", "feb ", "mar ", "apr ", "may ", "jun ", "jul ", "aug ", "sep ", "oct ", "nov ", "dec "} {
-			if sliceHasPrefixASCII(ln, mon) && findByte(ln[15:], ':') > 0 {
-				return true
-			}
-		}
+	if bracketDate && ((maskAll&(1<<clBitLogHTTPVer)) != 0 || (mask48&(1<<clBitLogZBracket)) != 0) {
+		return true
 	}
-	// 5. Common/Combined HTTP access log
-	if findByte(ln, '[') > 0 {
-		if (maskAll&(1<<clBitLogSpaceBracket)) != 0 && (maskAll&(1<<clBitLogSpaceDash)) != 0 && (maskAll&(1<<clBitLogAccessVer)) != 0 {
-			return true
-		}
+	if access && (maskAll&(1<<clBitLogSpaceBracket)) != 0 && (maskAll&(1<<clBitLogSpaceDash)) != 0 && (maskAll&(1<<clBitLogAccessVer)) != 0 {
+		return true
 	}
 	return false
 }
