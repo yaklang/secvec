@@ -8,15 +8,6 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
-// Compute the full first-stage margin from the same retained vectors,
-// even if the native detector short-circuited the forest.
-func (d *HTTPDetector) requestScore(r *HTTPDetection, w *HTTPRegionWorkspace) float64 {
-	v := HTTPMultiReport{Regions: r.Regions}
-	copy(v.Vector[:128], w.global[:])
-	v.pool()
-	return sigmoid64(d.filter.request.forest.margin(v.Vector[:]))
-}
-
 func (r *HTTPDetection) wireAnomaly(issues HTTPScanIssue) bool {
 	const wire = HTTPAmbiguousTarget | HTTPMalformedHeader | HTTPBodyLengthMismatch |
 		HTTPFramingConflict | HTTPTransferCoding | HTTPChunkFraming
@@ -54,7 +45,7 @@ func (b HTTPBehavior) family() string {
 // Input completeness must be supplied by a trusted adapter. Optional
 // syntax is taken only from the actual attributed field when available.
 // Field byte offsets require a contiguous mapping into raw. The method
-// calls DetectInto once, independently of the optional shadow policy.
+// runs a single detection, independently of the optional shadow policy.
 func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, input HTTPInputState) (DetectionResult, error) {
 	var out DetectionResult
 	out.Coverage.InputBytes = len(raw)
@@ -66,11 +57,15 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 		out.summarize()
 		return out, errors.New("secvec: HTTP result requires a workspace and valid input state")
 	}
-	t := httpWireTrace{raw: raw, spans: w.resultSpans[:0], checkEnvelope: true}
-	w.wireTrace = &t
-	r, err := d.DetectInto(raw, cfg, profile, w)
+	// Keep the trace header in the workspace. Only span storage survives
+	// the call, never the borrowed request or its body mapping.
+	w.resultTrace = httpWireTrace{raw: raw, spans: w.resultSpans[:0], checkEnvelope: true}
+	w.wireTrace = &w.resultTrace
+	var score float64
+	r, err := d.detectInto(raw, cfg, profile, w, &score)
 	w.wireTrace = nil
-	w.resultSpans = t.spans
+	w.resultSpans = w.resultTrace.spans
+	w.resultTrace = httpWireTrace{}
 	if err != nil {
 		if len(raw) == 0 {
 			out.Coverage.Issues = HTTPInputMissing
@@ -90,7 +85,7 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 	out.Alert, out.Review = r.Alert, r.Review
 	out.ProtocolAnomaly = w.budget.unsupportedLine || r.wireAnomaly(issues)
 	out.PolicyViolation = uint16(r.PolicyViolation)
-	out.RiskSource, out.RiskScore = HTTPRequestRisk, d.requestScore(&r, w)
+	out.RiskSource, out.RiskScore = HTTPRequestRisk, score
 	attr := r.Attribution
 	out.Attribution = string(attr.Source)
 	bound := attr.Source == HTTPAlertBehavior && attr.Index == r.Evidence.Index && attr.Location == r.Evidence.Location
@@ -98,9 +93,9 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 		out.Family = r.Evidence.Kind.family()
 		out.Evidence.Decoded = r.Evidence.Track == ragel.TrackDecoded
 	}
-	if attr.Location != "" && uint(attr.Index) < uint(len(t.spans)) && attr.Index < len(w.views.fields) {
+	if attr.Location != "" && uint(attr.Index) < uint(len(w.resultSpans)) && attr.Index < len(w.views.fields) {
 		a := &w.views.fields[attr.Index]
-		span := t.spans[attr.Index]
+		span := w.resultSpans[attr.Index]
 		out.Evidence.Start, out.Evidence.End = span.Start, span.End
 		field := &DetectionField{Index: attr.Index, Location: attr.Location, Layers: a.layers,
 			Component: [...]string{"value", "name", "pair"}[a.component],

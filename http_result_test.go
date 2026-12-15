@@ -115,3 +115,39 @@ func TestHTTPResultCoverage(t *testing.T) {
 		t.Fatalf("budget %+v %v", r, err)
 	}
 }
+
+func TestHTTPResultScoreAndTraceReuse(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cfg, w := screenWorker(t)
+	for _, raw := range [][]byte{regionCookieRequest(48), nil, []byte(shadowExample), regionCookieRequest(2)} {
+		result, err := d.DetectResultInto(raw, cfg, nil, w, HTTPInputComplete)
+		if w.wireTrace != nil || !reflect.DeepEqual(w.resultTrace, httpWireTrace{}) {
+			t.Fatal("borrowed trace survived detection")
+		}
+		if len(raw) == 0 {
+			if err == nil || !result.Review {
+				t.Fatal("empty input")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Independent reference using the original full forest.
+		native, err := d.DetectInto(raw, cfg, nil, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := HTTPMultiReport{Regions: native.Regions}
+		copy(report.Vector[:128], w.global[:])
+		report.pool()
+		want := sigmoid64(d.filter.request.forest.margin(report.Vector[:]))
+		scored, shadow, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Scores: true, Input: HTTPInputComplete})
+		if err != nil || scored.RequestTrees != native.RequestTrees || !shadow.Scored || shadow.RequestScore != want || result.RiskScore != want {
+			t.Fatalf("request score or decision changed at %d trees", native.RequestTrees)
+		}
+	}
+}

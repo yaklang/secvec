@@ -55,6 +55,7 @@ type HTTPReviewCandidate struct {
 }
 
 type httpReviewFacts struct {
+	requestScore        *float64
 	cues                int
 	conflict, blockPass bool
 }
@@ -63,7 +64,11 @@ type httpReviewFacts struct {
 // for training or auditing. The slice borrows the workspace. Empty candidates
 // on a REVIEW mean the request must remain unresolved.
 func (f *HTTPFilter) ReviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPFilterResult, []HTTPReviewCandidate, error) {
-	var facts httpReviewFacts
+	return f.reviewCandidatesInto(raw, cfg, profile, w, nil)
+}
+
+func (f *HTTPFilter) reviewCandidatesInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, score *float64) (HTTPFilterResult, []HTTPReviewCandidate, error) {
+	facts := httpReviewFacts{requestScore: score}
 	r, err := f.filter(raw, cfg, profile, w, true, &facts)
 	if err != nil || !r.Review || r.Alert || r.Incomplete || r.Signals != 0 || facts.conflict ||
 		cfg.DisableWindows || facts.cues == 0 || facts.cues > len(r.Regions.Fields) ||
@@ -233,10 +238,14 @@ type HTTPDetection struct {
 // DetectInto is a single-call alternative to ScreenInto. Call it directly,
 // without screening first. It never re-submits a payload to the scanner.
 func (d *HTTPDetector) DetectInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace) (HTTPDetection, error) {
+	return d.detectInto(raw, cfg, profile, w, nil)
+}
+
+func (d *HTTPDetector) detectInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, score *float64) (HTTPDetection, error) {
 	if d == nil || d.filter == nil {
 		return HTTPDetection{}, errors.New("secvec: initialized HTTP detector required")
 	}
-	r, candidates, err := d.filter.ReviewCandidatesInto(raw, cfg, profile, w)
+	r, candidates, err := d.filter.reviewCandidatesInto(raw, cfg, profile, w, score)
 	if err != nil {
 		return HTTPDetection{}, err
 	}

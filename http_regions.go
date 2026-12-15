@@ -90,6 +90,7 @@ type HTTPRegionWorkspace struct {
 	review                        []HTTPReviewCandidate
 	trace                         []HTTPFieldTrace
 	wireTrace                     *httpWireTrace
+	resultTrace                   httpWireTrace
 	resultSpans                   []HTTPFieldSpan
 	structure                     *httpStructures
 	probe                         *httpSelectionProbe

@@ -151,7 +151,10 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		review.cues, review.blockPass = c.cues, w.values.blockPass
 		review.conflict = c.conflict || r.Vector[117] != 0
 	}
-	hit, high, trees := f.request.test(r.Vector[:], &f.highRequest)
+	hit, high, trees, sum := f.request.testPrefix(r.Vector[:], &f.highRequest)
+	if review != nil && review.requestScore != nil {
+		*review.requestScore = sigmoid64(f.request.completeMargin(r.Vector[:], trees, sum))
+	}
 	w.values.requestHit, w.values.requestHigh = hit, high
 	out.RequestTrees = trees
 	separate := screen && profile != nil && profile.separatePolicy

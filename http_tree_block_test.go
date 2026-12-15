@@ -63,7 +63,10 @@ func TestHTTPLevelTrees(t *testing.T) {
 					t.Fatalf("block %d case %d changed margin", j, n)
 				}
 			}
-			got, confident, count := c.test(v, h)
+			got, confident, count, prefix := c.testPrefix(v, h)
+			if full := c.completeMargin(v, count, prefix); math.Float64bits(full) != math.Float64bits(sum) {
+				t.Fatalf("resuming at tree %d changed margin for case %d", count, n)
+			}
 			if want, hi, trees := a.test(v, &b); got != want || confident != hi || count != trees {
 				t.Fatalf("exit changed for case %d at %d vs %d", n, count, trees)
 			}
@@ -97,6 +100,22 @@ func TestHTTPLevelTreeCustomDepth(t *testing.T) {
 	cut.levels = compileHTTPTreeBlocks(trees)
 	if got, hi, _ := cut.test(nil, &cut); !got || !hi {
 		t.Fatal("constant tree should not read a missing vector")
+	}
+}
+
+func TestHTTPResumeCustomForest(t *testing.T) {
+	// Nine trees force the general path. Reassociating the suffix with
+	// the prefix would lose the last leaf at the zero-tree exit.
+	m := &httpForest{width: 1, bias: 1 << 54}
+	for _, x := range []float64{0, 0, 0, 0, 0, 0, 0, -1 << 54, 1} {
+		m.trees = append(m.trees, []httpParamNode{{feature: httpParamLeaf, value: x}})
+	}
+	for _, threshold := range []float64{-100, 0, 1, 2, 100} {
+		c := makeHTTPTreeCut(m, threshold)
+		hit, high, n, sum := c.testPrefix(nil, &c)
+		if hit != (threshold <= 1) || high != hit || c.completeMargin(nil, n, sum) != m.margin(nil) {
+			t.Fatalf("cut %g, stopped after %d", threshold, n)
+		}
 	}
 }
 

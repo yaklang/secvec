@@ -73,17 +73,24 @@ func makeHTTPTreeCut(f *httpForest, cut float64) httpTreeCut {
 // test classifies at both thresholds without exposing a partial score.
 // Pass the same cut twice when a single binary decision suffices.
 func (c *httpTreeCut) test(v []float32, high *httpTreeCut) (hit, confident bool, trees int) {
-	sum := c.forest.bias
+	hit, confident, trees, _ = c.testPrefix(v, high)
+	return
+}
+
+// testPrefix stops at the original decision boundary even when a caller
+// also needs the score. Its last two outputs are a resumable prefix.
+func (c *httpTreeCut) testPrefix(v []float32, high *httpTreeCut) (hit, confident bool, trees int, sum float64) {
+	sum = c.forest.bias
 	f := c.forest
 	for i := 0; i < len(f.trees); i += 8 {
 		if sum < c.bounds[i].lower {
-			return false, false, i
+			return false, false, i, sum
 		}
 		if sum >= high.bounds[i].upper {
-			return true, true, i
+			return true, true, i, sum
 		}
 		if sum >= c.bounds[i].upper && sum < high.bounds[i].lower {
-			return true, false, i
+			return true, false, i, sum
 		}
 		if c.levels != nil && len(v) >= f.width {
 			sum = c.levels[i/8].add(sum, v)
@@ -93,5 +100,20 @@ func (c *httpTreeCut) test(v []float32, high *httpTreeCut) (hit, confident bool,
 			}
 		}
 	}
-	return sum >= c.cut, sum >= high.cut, len(c.forest.trees)
+	return sum >= c.cut, sum >= high.cut, len(c.forest.trees), sum
+}
+
+// Add the remaining leaves directly to the prefix in forest order.
+// Summing the suffix separately would round differently.
+func (c *httpTreeCut) completeMargin(v []float32, trees int, sum float64) float64 {
+	if c.levels != nil && len(v) >= c.forest.width {
+		for i := trees / 8; i < len(c.levels); i++ {
+			sum = c.levels[i].add(sum, v)
+		}
+	} else {
+		for _, nodes := range c.forest.trees[trees:] {
+			sum += httpLeaf(nodes, v)
+		}
+	}
+	return sum
 }
