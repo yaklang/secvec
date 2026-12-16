@@ -250,6 +250,9 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		sketch.addPrefixLowerBytes("MP:", disp.name)
 	}
 	screen := pb.regions != nil && pb.regions.screen
+	if screen && (disp.filename != nil || disp.extended != nil || cte != nil) {
+		pb.regions.timingHost = nil
+	}
 	if screen && added < limit && (isSuspiciousParamKeyBytes(disp.name) || bytes.IndexByte(disp.name, '%') >= 0) {
 		pb.current.component = httpNameOnly
 		pb.partValue("multipart@name", disp.name, 256)
@@ -312,6 +315,7 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		}
 		if changed {
 			body = dec
+			pb.regions.timingHost = nil
 		}
 	}
 	if screen && pb.screenMedia(body) || !screen && pb.isPureBinaryMediaWithoutPolyglot(body) {

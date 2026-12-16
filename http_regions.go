@@ -446,6 +446,7 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 		r.bulkHeld = false
 	}
 	w.budget.source = nil
+	w.budget.timingHost = nil
 	b := &w.frame.batch
 	clear(b.rawSlices)
 	clear(b.sliceStack[:])

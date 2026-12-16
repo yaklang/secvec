@@ -476,6 +476,12 @@ case result.Resolution != 0:
   model signal. Coverage gaps prevent a contextual pass. Weak matches
   across many fields may still require review. Monitor both the alert and
   review queues on local traffic before enforcing any action.
+* A browser timing report can copy a cookie into a JSON `cp.RT` value
+  with HTML-escaped separators. Screening can return `HTTPResolvedMetadata`
+  for the resulting entity count alone. This requires one complete timing
+  record, a page domain matching both Origin and Referer, and no competing
+  evidence. The headers supply context only. The detector still evaluates
+  the original Cookie header and all sibling fields independently.
 * The default profile remains advisory. For a single service with a stable,
   exhaustive contract, call `closed, err := profile.ClosedService()` after
   freezing the profile, check the error and pass `closed` in place of

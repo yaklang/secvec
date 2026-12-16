@@ -1,0 +1,116 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"bytes"
+	"strings"
+
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// A browser report may copy a round-trip timing cookie into JSON with
+// HTML-quoted delimiters. Verify the single entity-count cue while both
+// scanner tracks belong to this field. The original cookie, the URL and
+// every other field still go through their normal decisions.
+func timingCookie(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, origin []byte) bool {
+	s := &sc.Stats
+	if f.loc != LocBody || m.container != httpJSON || m.depth != 2 || f.name != "cp.RT" ||
+		m.component != httpValueOnly || m.literal || m.filename || m.identifier || m.truncated || m.overflow ||
+		m.noTrack || m.broken || m.conflict || m.residual || m.invalidEscapes != 0 ||
+		s.BytesTotal != len(f.value) || s.BytesTotal > 512 || !s.HasDecoded || !s.ValidUTF8 || !s.NormValidUTF8 ||
+		s.B64Len != 0 || s.QueryPlusDecoded || s.Ctrls != 0 || s.NullBytes != 0 || s.EvasionUnicodeHits != 0 ||
+		s.CommentHits != 0 || s.HexUniEsc != 0 || s.NormByteMask[0]&0xffffffff != 0 || s.NormByteMask[1]>>63 != 0 ||
+		s.HighBytes != 0 || s.Backslashes != 0 || s.Freq['%'] != 0 || s.NestedLayers != 1 ||
+		s.HTMLEntCount != int(s.Freq['&']) || s.HTMLEntCount < 8 || s.HTMLEntCount > 12 ||
+		s.BytesTotal-s.NormLen != 4*s.HTMLEntCount+2 || sc.HasFlag(e.flags.oastCanaryHost) ||
+		!singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) {
+		return false
+	}
+	var empty [ragel.DirtyChainWords]uint64
+	return sc.TrackActiveChainWords(ragel.TrackRaw) == empty && sc.TrackActiveChainWords(ragel.TrackDecoded) == empty &&
+		timingRecord(sc.NormBytes(), f.value, origin)
+}
+
+// The two quotes account for six bytes each on the wire. Each remaining
+// entity has to supply exactly one ampersand between complete pairs.
+// Accept one version, a DNS page domain matching both browser headers,
+// a session UUID, counters and a root-only beacon address. No nested
+// parameters, credentials, ports, IP literals or executable text.
+func timingRecord(b []byte, raw string, origin []byte) bool {
+	const (
+		version uint16 = 1 << iota
+		domain
+		session
+		beacon
+		firstCounter
+		// ss, sl and tt are required. Later counters are optional.
+		required = version | domain | session | beacon | firstCounter | firstCounter<<1 | firstCounter<<2
+	)
+	if len(b) < 2 || b[0] != '"' || b[len(b)-1] != '"' ||
+		!strings.HasPrefix(raw, "&quot;") || !strings.HasSuffix(raw, "&quot;") {
+		return false
+	}
+	b = b[1 : len(b)-1]
+	wire := len("&quot;")
+	var seen uint16
+	for {
+		pair, rest, more := bytes.Cut(b, []byte("&"))
+		k, value, ok := bytes.Cut(pair, []byte("="))
+		if !ok || len(value) == 0 {
+			return false
+		}
+		var bit uint16
+		switch string(k) {
+		case "z":
+			if string(value) != "1" || seen != 0 {
+				return false
+			}
+			bit = version
+		case "dm":
+			if !bytes.Equal(value, origin) || !simpleDNSName(value) {
+				return false
+			}
+			bit = domain
+		case "si":
+			if !isUUIDSegBytes(value) {
+				return false
+			}
+			bit = session
+		case "bcn":
+			if len(value) < 7 || value[0] != '/' || value[1] != '/' || value[len(value)-1] != '/' ||
+				!simpleDNSName(value[2:len(value)-1]) {
+				return false
+			}
+			bit = beacon
+		default:
+			for i, key := range [...]string{"ss", "sl", "tt", "obo", "ld", "nu", "cl"} {
+				if string(k) == key {
+					bit = firstCounter << i
+					break
+				}
+			}
+			if bit == 0 || len(value) > 13 {
+				return false
+			}
+			for _, c := range value {
+				if !jsonDigit(c) && (c < 'a' || c > 'z') {
+					return false
+				}
+			}
+		}
+		if seen&bit != 0 {
+			return false
+		}
+		seen |= bit
+		wire += len(pair)
+		if !more {
+			return wire == len(raw)-len("&quot;") && seen&required == required
+		}
+		if wire > len(raw) || !strings.HasPrefix(raw[wire:], "&amp;") {
+			return false
+		}
+		wire += len("&amp;")
+		b = rest
+	}
+}
