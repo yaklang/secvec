@@ -251,7 +251,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
 	candidate, uncertain := false, false
 	var resolved HTTPResolution
-	var marker, isolatedLink, clickCaption bool
+	var marker, isolatedLink, clickCaption, timing bool
 	nresolved, recorded := 0, 0
 	for i, rank := range w.top.Finish() {
 		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
@@ -265,10 +265,14 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				continue
 			}
 			candidate = true
-			if field := &r.Regions.Fields[i]; slot.history && slot.vector[DimValueMixed] == 0 && field.Vector[DimHTTPParamRepeated] == 0 && field.Vector[DimHTTPParamComplete] != 0 &&
+			if field := &r.Regions.Fields[i]; (slot.history || slot.timing) && slot.vector[DimValueMixed] == 0 &&
+				field.Vector[DimHTTPParamRepeated] == 0 && field.Vector[DimHTTPParamComplete] != 0 &&
 				field.Vector[DimHTTPParamIncomplete] == 0 && field.Vector[DimHTTPParamContainerConflict] == 0 &&
 				slot.reviewMayPass(field) && !slot.reviewMayAlert() {
-				recorded++
+				if slot.history {
+					recorded++
+				}
+				timing = timing || slot.timing
 			}
 			if screen && slot.clickCaption && r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 {
 				clickCaption = true
@@ -399,9 +403,10 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
 			out.Review, out.Resolution = false, HTTPResolvedInertLink
 		}
-		// This explains only an unconfirmed control-density cue. Never
-		// override confirmation, a competing field, or a coverage gap.
-		if marker && out.Review && !cfg.DisableWindows && !out.Incomplete && c.cues == 1 && !c.conflict &&
+		// A control marker or a corroborated timing record can explain
+		// only an unconfirmed count heuristic. A second cue vetoes both.
+		timing = timing && !high && c.page && !c.readHit && !w.values.blockPass && !w.budget.unsupportedLine
+		if (marker || timing) && out.Review && !cfg.DisableWindows && !out.Incomplete && c.cues == 1 && !c.conflict &&
 			c.flags == 0 && out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
 			out.Review, out.Resolution = false, HTTPResolvedMetadata
 		}

@@ -139,6 +139,7 @@ type httpValueSlot struct {
 	resolution, verified                                    HTTPResolution
 	sqlEvidence, markupPair, passive, isolatedLink          bool
 	computed, launch, eventLabel, clickCaption, history     bool
+	timing                                                  bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }
@@ -226,6 +227,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.placement = locateOperand(e, sc, w.frame.batch.rawSlices[index], payloadSignals(v).active)
 			}
 			dst.verified = w.verifyStructure(index, meta, sc, v)
+			if w.budget.timingSeen && w.budget.timingHost != nil && v[Dim2xEvasionPackerObfusc] == .92 {
+				dst.timing = timingCookie(f, meta, sc, w.engine, v, w.budget.timingHost)
+			}
 			if meta.historyURL && dst.bare && !dst.obfuscated && !dst.redirect {
 				dst.history = recordedURL(sc, f, meta, v)
 			}

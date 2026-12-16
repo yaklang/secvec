@@ -592,6 +592,10 @@ func simpleJSONContext(v []byte) bool {
 	if v[len(v)-1] == '/' {
 		v = v[:len(v)-1]
 	}
+	return simpleDNSName(v)
+}
+
+func simpleDNSName(v []byte) bool {
 	if len(v) > 253 {
 		return false
 	}

@@ -476,6 +476,12 @@ case result.Resolution != 0:
   model signal. Coverage gaps prevent a contextual pass. Weak matches
   across many fields may still require review. Monitor both the alert and
   review queues on local traffic before enforcing any action.
+* A browser timing report can copy a cookie into a JSON `cp.RT` value
+  with HTML-escaped separators. Screening can return `HTTPResolvedMetadata`
+  for the resulting entity count alone. This requires one complete timing
+  record, a page domain matching both Origin and Referer, and no competing
+  evidence. The headers supply context only. The detector still evaluates
+  the original Cookie header and all sibling fields independently.
 * The default profile remains advisory. For a single service with a stable,
   exhaustive contract, call `closed, err := profile.ClosedService()` after
   freezing the profile, check the error and pass `closed` in place of
@@ -720,6 +726,36 @@ pre-canceled calls have `Ran == false`. Expiration detected after a scan
 preserves findings and returns an error with incomplete `REVIEW` advice.
 `Advice.Status` includes capture and selection gaps beyond `Stats`. Bound
 queues upstream. Drain active calls before closing a worker.
+
+For mixed traffic, share one plan across the workers in a trust domain.
+The following example permits two concurrent payload scans to borrow space
+above 128 KiB. Keep the number of slots below the number of workers.
+
+```go
+cfg.Limits.MaxBytes, cfg.MaxDecodeBytes = 512 << 10, 512 << 10
+plan, err := secvec.NewHTTPPlanWithBulkLimit(secvec.HTTPWorkerConfig{
+    Version: 2, Detector: detector, Multi: cfg,
+    Representation: secvec.HTTPWire1,
+    MaxRequestBytes: 4 << 20, RecycleBytes: 512 << 10,
+    Budget: secvec.HTTPByteBudget{StandardBytes: 128 << 10, RecordReserve: true},
+}, 2)
+if err != nil { return err }
+```
+
+The body and previously admitted fields must fit together. Plain bodies
+and multipart uploads can borrow the reserve. `RecordReserve` also lets
+untransformed JSON and form fields share it, with each scalar still capped
+at 128 KiB. Transfer, content, charset and MIME decoding retain the smaller
+limit. The worker tries to acquire a slot during parsing. If none is
+available it continues with the standard budget in the same scan. Check
+`obs.Advice.Issues & secvec.HTTPBulkBusy` for contention accompanied by a
+payload gap. The worker ran and its advice is `REVIEW`. An ordinary scan
+that covered every field incurs no gap from contention alone.
+
+Plan rotation gives the new plan its own slots. Account for overlap during
+draining. This limit controls concurrent reserve use. Size worker memory,
+request admission and deadlines separately, and measure large-body latency
+on the target service before enabling the reserve.
 
 ### Classifying business types
 

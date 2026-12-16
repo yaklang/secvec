@@ -62,7 +62,10 @@ type HTTPWorkerConfig struct {
 // pointer at each request boundary, e.g. from an atomic.Pointer[HTTPPlan].
 // Rollback selects the previous pointer. A plan switch drops all worker
 // scratch and cache entries before the next detector runs.
-type HTTPPlan struct{ config HTTPWorkerConfig }
+type HTTPPlan struct {
+	config    HTTPWorkerConfig
+	bulkSlots chan struct{}
+}
 
 // NewHTTPPlan validates limits before publishing a plan. Input length,
 // field count, aggregate payload, decoder and Top-K all require finite
@@ -93,6 +96,28 @@ func NewHTTPPlan(c HTTPWorkerConfig) (*HTTPPlan, error) {
 		return nil, err
 	}
 	return &HTTPPlan{config: c}, nil
+}
+
+// NewHTTPPlanWithBulkLimit bounds concurrent use of the byte reserve across
+// workers sharing this plan. Set Budget.StandardBytes below both byte limits
+// in Multi. Keep maxConcurrent below the number of workers to leave capacity
+// for ordinary scans. The limit is per plan, including during plan rotation.
+//
+// Only an eligible body competes for a slot. When all slots are in use the
+// same scan continues at StandardBytes, without queuing or rescanning. A
+// resulting payload gap carries HTTPBulkBusy as well as HTTPPayloadLimit.
+// This bounds concurrent extra work, not retained memory or scan duration.
+func NewHTTPPlanWithBulkLimit(c HTTPWorkerConfig, maxConcurrent int) (*HTTPPlan, error) {
+	p, err := NewHTTPPlan(c)
+	if err != nil {
+		return nil, err
+	}
+	standard := c.Budget.StandardBytes
+	if maxConcurrent <= 0 || standard <= 0 || standard >= min(c.Multi.Limits.MaxBytes, c.Multi.MaxDecodeBytes) {
+		return nil, errors.New("secvec: bulk scans require a positive concurrency limit and byte reserve")
+	}
+	p.bulkSlots = make(chan struct{}, maxConcurrent)
+	return p, nil
 }
 
 var (
@@ -170,6 +195,7 @@ func (w *HTTPWorker) bind(p *HTTPPlan) error {
 		return err
 	}
 	w.workspace.omitKeySketch = true // Inspect never exposes borrowed vectors.
+	w.workspace.bulkSlots = p.bulkSlots
 	w.plan = p
 	return nil
 }

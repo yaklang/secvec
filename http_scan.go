@@ -27,6 +27,7 @@ const (
 	HTTPInputMissing      // offline record has no request bytes to pass to the detector
 	HTTPUnsupportedCoding // coding unavailable, distinct from a corrupt supported stream
 	HTTPJSONDepthLimit    // JSON stack exhausted, also sets HTTPJSONFraming
+	HTTPBulkBusy          // reserve busy during a scan with HTTPPayloadLimit
 )
 
 // HTTPScanStats describes one dissection. Byte counts are input lengths to

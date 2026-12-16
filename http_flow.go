@@ -156,10 +156,14 @@ type httpRegionBudget struct {
 	unfoldFailed                        bool
 	screen, reportFramed, policyFramed  bool
 	markerBytes                         uint8
+	timingHost                          []byte
+	timingSeen                          bool
 	publishedBytes                      int
 	contentDecoded, inlineName          bool
 	activeUpload, uploadMarkup          bool
 	recordReserve                       bool
+	bulkSlots                           chan struct{}
+	bulkHeld, bulkBusy                  bool
 	business                            *httpVariableIndex
 	dotQuote, arguments, fullTrackProof bool
 	ambiguousPrompt, historyReport      bool
@@ -181,9 +185,19 @@ type httpRegionBudget struct {
 // The raw lane and its canonical track use the same upper bound.
 func (b *httpParamBatch) admitBulkBody(n int, records bool) {
 	r := b.regions
-	if r == nil || records && !r.recordReserve || r.bulkLimit <= r.maxBytes || n <= r.maxBytes-r.used ||
+	if r == nil || records && !r.recordReserve || r.bulkBusy || r.bulkLimit <= r.maxBytes || n <= r.maxBytes-r.used ||
 		n > r.bulkLimit-r.used || b.stats.Incomplete {
 		return
+	}
+	if r.bulkSlots != nil {
+		select {
+		case r.bulkSlots <- struct{}{}:
+			// releaseInput returns the slot after the payload scan.
+			r.bulkHeld = true
+		default:
+			r.bulkBusy = true
+			return
+		}
 	}
 	r.maxBytes, r.bulkField = r.bulkLimit, r.bulkLimit
 	if records {
@@ -603,6 +617,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		// Defer one candidate Origin to the same Ragel batch as URI, UA
 		// and body. Resolve it early only on duplicates or at the quota edge.
 		var origin, originHost []byte
+		var referer []byte
+		var repeatedReferer bool
 		originIndex := 0
 		finishOrigin := func(state *httpProtocolFlags) {
 			if state == nil {
@@ -799,6 +815,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					addHeaderParam("transfer-encoding", vBytes)
 				}
 			case "referer":
+				repeatedReferer = repeatedReferer || referer != nil
+				referer = vBytes
 				addHeaderParam("referer", vBytes)
 			case "origin":
 				markerConflict = markerConflict || originSeen
@@ -979,6 +997,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		pathSc, uaSc, bodySc, originSc := sc.request.scan(rawPath, uaBytes, bodyData, originHost, &pBatch.stats)
 		if originSc != nil {
+			// Corroborate a page domain before considering timing metadata.
+			// Neither header establishes a trusted caller.
+			if screen != nil && m == "POST" && !markerConflict && !repeatedReferer && fd.Host != "" &&
+				len(uaBytes) > 0 && string(fetchMode) == "cors" && wafBypassHdr == 0 &&
+				clCount == 1 && declaredSize == len(body) && !hasTE && reqContentEncoding == nil &&
+				!reqBodyDecoded && !screen.regions.contentDecoded && !originSc.HasFlag(getRulesEngine().httpWireFlags.hostSSRFOrOAST) &&
+				(fd.ContentType == "multipart/form-data" || fd.ContentType == "application/json") &&
+				bytes.HasPrefix(origin, []byte("https://")) && len(referer) == len(origin)+1 &&
+				bytes.HasPrefix(referer, origin) && referer[len(origin)] == '/' {
+				screen.regions.timingHost = originHost
+			}
 			finishOrigin(originSc)
 		}
 		scorePathSignals2x(pathSc, m, &httpBlock)
@@ -2457,6 +2486,16 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			if j < n && b[j] == ':' {
 				if strict {
 					grammar.key()
+					if r := pb.regions; r.timingHost != nil {
+						if grammar.keyEscape {
+							r.timingHost = nil
+						} else if httpEqualFold(strBytes, "cp.RT") {
+							if r.timingSeen || depth != 2 || stack[0].delimiter != '{' || stack[1].delimiter != '{' {
+								r.timingHost = nil
+							}
+							r.timingSeen = true
+						}
+					}
 					if history.active && grammar.keyEscape {
 						history.active = false
 					}
