@@ -3824,6 +3824,44 @@ func finiteFloat32Slice(xs []float32) bool {
 	return true
 }
 
+// A file containing only finite values can still overflow the float32
+// prototype dot before either inverse norm is applied. Each query block has
+// unit norm or zero, so Cauchy-Schwarz bounds its contribution by ||w*p||.
+// Check once at load time, using float64 even for the largest float32 inputs.
+func validDecodedPrototype(p *Prototype, weights []float32) bool {
+	if len(p.UnitCenter) != len(weights) || len(p.RawMean) != len(weights) ||
+		!finiteFloat32(p.RadiusP95) || !finiteFloat32Slice(p.RawMean) {
+		return false
+	}
+	// Leave room for block normalization, products and at most 256 additions
+	// on either the fused or the unfused scoring path.
+	const limit = math.MaxFloat32 * (1 - 4*DimPVec4x*0x1p-23)
+	var dotBound, blockSq, normSq float64
+	signed := false
+	for i, x := range p.UnitCenter {
+		w, v := float64(weights[i]), float64(x)
+		if !finiteFloat32(x) || math.Abs(w) > limit {
+			return false
+		}
+		signed = signed || w < 0
+		term := w * v
+		blockSq += term * term
+		normSq += w * v * v
+		if (i+1)%DimPVec == 0 {
+			dotBound += math.Sqrt(blockSq)
+			blockSq = 0
+		}
+	}
+	if signed {
+		// Signed weights need not define a norm. Both inverse factors are
+		// capped at 1e6 by the 1e-12 cutoff in the prediction paths.
+		return dotBound <= limit/1e12
+	}
+	// Dividing by the weighted query norm bounds the intermediate by the
+	// weighted prototype norm. The final normalized cosine is at most one.
+	return dotBound <= limit && normSq <= limit*limit
+}
+
 func validateDecodedModel(m *Model) error {
 	if m == nil {
 		return errInvalidModelFile
@@ -3852,16 +3890,14 @@ func validateDecodedModel(m *Model) error {
 		}
 		for pi := range m.Classes[i].Prototypes {
 			p := &m.Classes[i].Prototypes[pi]
-			if len(p.UnitCenter) != D || len(p.RawMean) != D || !finiteFloat32(p.RadiusP95) ||
-				!finiteFloat32Slice(p.UnitCenter) || !finiteFloat32Slice(p.RawMean) {
+			if !validDecodedPrototype(p, m.FeatureWeights) {
 				return errInvalidModelFile
 			}
 		}
 	}
 	for i := range m.Allowlist {
 		p := &m.Allowlist[i].Prototype
-		if len(p.UnitCenter) != D || len(p.RawMean) != D || !finiteFloat32(p.RadiusP95) ||
-			!finiteFloat32Slice(p.UnitCenter) || !finiteFloat32Slice(p.RawMean) {
+		if !validDecodedPrototype(p, m.FeatureWeights) {
 			return errInvalidModelFile
 		}
 	}
