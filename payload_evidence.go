@@ -28,19 +28,121 @@ func (s *payloadStream) attributeWitness(r *PayloadDetection) bool {
 			break
 		}
 		start, end := activeAttribute(sc, s.engine, tr)
+		chain := "active_attribute"
+		if end == 0 && tr == ragel.TrackRaw && len(s.bytes) >= 12 && len(s.bytes) <= 256 &&
+			s.bytes[0] == '<' && sc.Stats.QuotesDouble+sc.Stats.QuotesSingle >= 2 &&
+			sc.Stats.Freq['>'] >= 1 && sc.Stats.Freq['='] >= 2 {
+			start, end = quotedBracketEventTag(s.bytes)
+			chain = "quoted_tag_event_attribute"
+		}
 		if end == 0 || end > len(s.bytes) {
 			continue
 		}
 		r.Alert, r.Review = true, false
 		r.Family, r.Source, r.Risk = ClassXSS, PayloadFromBehavior, 1
 		r.Evidence = PayloadMatch{
-			Index: r.Evidence.Index, DominantChain: "active_attribute",
+			Index: r.Evidence.Index, DominantChain: chain,
 			ByteStart: s.sum.span.Start + start, ByteEnd: s.sum.span.Start + end,
 			Localized: true, Decoded: tr == ragel.TrackDecoded,
 		}
 		return true
 	}
 	return false
+}
+
+// quotedBracketEventTag recognizes an HTML start tag whose quoted attribute
+// value embeds '>' (bypassing naive [^>]* tag scanners) followed on the same
+// tag by an inline on<event>=<value> handler attribute.
+func quotedBracketEventTag(b []byte) (int, int) {
+	n := len(b)
+	if n < 12 || n > 256 || b[0] != '<' || !isASCIIAlphaByte(b[1]) {
+		return 0, 0
+	}
+	i := 2
+	for i < n && (isASCIIAlphaByte(b[i]) || jsonDigit(b[i]) || b[i] == '-' || b[i] == ':') {
+		i++
+	}
+	if i >= n || b[i] != ' ' && b[i] != '\t' {
+		return 0, 0
+	}
+	sawQuotedGT, eventEnd := false, 0
+	for i < n {
+		for i < n && (b[i] == ' ' || b[i] == '\t') {
+			i++
+		}
+		if i >= n || b[i] == '>' || b[i] == '/' && i+1 < n && b[i+1] == '>' {
+			break
+		}
+		nameStart := i
+		for i < n && (isASCIIAlphaByte(b[i]) || jsonDigit(b[i]) || b[i] == '_' || b[i] == '-' || b[i] == ':') {
+			i++
+		}
+		if i == nameStart {
+			return 0, 0
+		}
+		attrName := b[nameStart:i]
+		isEvent := len(attrName) >= 5 && len(attrName) <= 22 && httpHasPrefixFold(attrName, "on")
+		if isEvent {
+			for _, c := range attrName[2:] {
+				if !isASCIIAlphaByte(c) {
+					isEvent = false
+					break
+				}
+			}
+		}
+		for i < n && (b[i] == ' ' || b[i] == '\t') {
+			i++
+		}
+		if i >= n || b[i] != '=' {
+			if isEvent {
+				return 0, 0
+			}
+			continue
+		}
+		i++
+		for i < n && (b[i] == ' ' || b[i] == '\t') {
+			i++
+		}
+		if i >= n {
+			return 0, 0
+		}
+		valStart := i
+		if q := b[i]; q == '"' || q == '\'' {
+			i++
+			innerStart := i
+			hasGT := false
+			for i < n && b[i] != q {
+				if b[i] < 0x20 && b[i] != '\t' {
+					return 0, 0
+				}
+				if b[i] == '>' {
+					hasGT = true
+				}
+				i++
+			}
+			if i >= n || isEvent && i == innerStart {
+				return 0, 0
+			}
+			i++
+			if hasGT {
+				sawQuotedGT = true
+			}
+		} else {
+			for i < n && b[i] != ' ' && b[i] != '\t' && b[i] != '>' && b[i] >= 0x21 {
+				i++
+			}
+			if i == valStart {
+				return 0, 0
+			}
+		}
+		if isEvent {
+			eventEnd = i
+		}
+	}
+	if sawQuotedGT && eventEnd > 0 {
+		return 0, eventEnd
+	}
+	return 0, 0
 }
 
 // A segment can contain several records. Genre attenuation is appropriate
