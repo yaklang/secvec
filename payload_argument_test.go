@@ -21,6 +21,25 @@ func TestArgumentAssignment(t *testing.T) {
 		{"a=1&arg=", enc, "&page=1", ClassCMDi, true},
 		{"/tools/total?calc=", out, "", ClassCodeWebShell, true},
 		{"/ui?q=blue&color-name=", out, "&limit=2", ClassCodeWebShell, true},
+		{"/net/check?host=", "|pwd", "", ClassCMDi, false},
+		{"/test?Host=", "|uname", "", ClassCMDi, false},
+		{"/test?ip_address=", "|pwd", "", ClassCMDi, false},
+		{"/net?x=3&HostName=", "%7Cuname", "&k=3", ClassCMDi, true},
+		{"/check?ip=", "|dir", "&next=1", ClassCMDi, false},
+		{"/net/check?host=", "pwd", "", "", false},
+		{"/net/check?host=", "|blue", "", "", false},
+		{"/net/check?host=", "test|pwd", "", "", false},
+		{"/net/check?host=", "|pwd2", "", "", false},
+		{"/net/check?host=", "|pwd", ".test", "", false},
+		{"/net/check?search=", "|pwd", "", "", false},
+		{"/net/check?user-host=", "|pwd", "", "", false},
+		{"host=", "%7Cwhoami", "", "", false},
+		{"/net/check#?host=", "|pwd", "", "", false},
+		{"/net/check?url=?host=", "|pwd", "", "", false},
+		{"/net/check%3Fhost=", "%7Cpwd", "", "", false},
+		{"/net/check?txt=x%26host=", "%7Cpwd", "", "", false},
+		{"/net/check?host%3D", "%7Cpwd", "", "", false},
+		{"/net/check?host=", "%7Cpwd", "%26note=1", "", false},
 		{"", cmd, "", "", false},
 		{"", cmd, ".", "", false},
 		{"", cmd, " followed by prose", "", false},
@@ -77,6 +96,7 @@ func TestArgumentAssignment(t *testing.T) {
 }
 
 func FuzzArgumentWitness(f *testing.F) {
+	f.Add([]byte("/network?host=%7Cpwd&tab=1"))
 	for _, b := range []string{"value=`ruby -e 'puts(1)'`", "a=0&arg=%60python%20-c%20%27print%281%29%27%60", "/render?x=print%20count%28%22blue-2%22%29%3B&k=0", "show `ruby -e 'puts(2)'`"} {
 		f.Add([]byte(b))
 	}
@@ -107,6 +127,13 @@ func FuzzArgumentWitness(f *testing.F) {
 		}
 		switch d.Family {
 		case ClassCMDi:
+			if a.DominantChain == "address_pipeline" {
+				if a.ByteStart < 2 || b[a.ByteStart-1] != '=' || b[0] != '/' ||
+					len(text) < 3 || text[0] != '|' || a.ByteEnd < len(b) && b[a.ByteEnd] != '&' {
+					t.Fatal("unbound address field")
+				}
+				return
+			}
 			if len(text) < 2 || text[0] != '`' || text[len(text)-1] != '`' || bytes.Count(text, []byte("`")) != 2 {
 				t.Fatal("unbound command")
 			}
