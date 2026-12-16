@@ -181,7 +181,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			// without a matching span. Preserve other localized alerts.
 			if (!result.Alert || !result.Evidence.Localized) &&
 				!s.boundScalar(&result) && !s.linkWitness(&result) &&
-				!s.argumentWitness(&result) && !s.attributeWitness(&result) {
+				!s.argumentWitness(&result) && !s.attributeWitness(&result) && !s.binaryWitness(&result) {
 				s.directiveWitness(&result)
 			}
 			return result, nil

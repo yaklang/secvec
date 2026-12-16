@@ -295,6 +295,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.scalarPredicates(b)
 	m.scalarListings(b)
 	m.activeMarkup(b)
+	m.binaryBindings(b)
 	m.staticContent(b)
 	m.indexedReferences(b)
 	m.catalogText(b)
