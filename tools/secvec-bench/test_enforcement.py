@@ -275,3 +275,34 @@ class TestEnforcement(unittest.TestCase):
             (p / "old").write_text("")
             with self.assertRaises(ValueError):
                 e.assess(args)
+
+    def test_prompt_directive_and_bulk_busy_metadata(self):
+        _, _, directive = fixture(y=1, alert=True, block=False)
+        directive["shadow"].update(
+            action="OBSERVE",
+            reasons=1 << 15,
+            source="behavior",
+            behavior=9,
+            basis=8,
+            family="AtkPromptInjection",
+            location="body",
+            container="json",
+            rank=1,
+            role=3,
+            field_risk=0.84,
+        )
+        e.validate(directive)
+
+        _, _, busy = fixture(y=0, alert=False, block=False)
+        issues = (1 << 12) | (1 << 20)
+        busy.update(incomplete=True, review=True, issues=issues)
+        busy["shadow"].update(
+            action="REVIEW",
+            status=1 | 8,
+            issues=issues,
+            reasons=1 | 2 | 8,
+        )
+        e.validate(busy)
+        busy["issues"] = busy["shadow"]["issues"] = 1 << 21
+        with self.assertRaisesRegex(ValueError, "unknown evidence metadata"):
+            e.validate(busy)

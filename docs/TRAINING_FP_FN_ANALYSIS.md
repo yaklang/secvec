@@ -1,6 +1,6 @@
 # `secvec` 误报/漏报根因剖析、无 CWE 正则与无威胁文本块分类、训练材料扩充与重训评测报告
 
-> 本文是早期训练的历史分析。文中各表保留当时的模型与样本口径。`wild_holdout` 此后已用于开发回归，v0.3.0 数据见 [当前评测说明](../README.md#detection-quality)。
+> 本文是早期训练的历史分析。文中各表保留当时的模型与样本口径。`wild_holdout` 此后已用于开发回归，v0.3.1 数据见 [当前评测说明](../README.md#detection-quality)。
 
 > **基线版本**：基于历史版本 `v0.2.3`（[`9904bcc`](../edge_guard.go)，含单遍 L1d 流式 `gateDB`、`AnalyzeDocumentTopN` 与 `EdgeGuard` 防 DDoS IP 隔离器）构建并完成全量 5 个内置 `.svmodel` 模型确定性重训练。
 

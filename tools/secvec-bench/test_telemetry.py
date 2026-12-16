@@ -136,3 +136,35 @@ class TestTelemetry(unittest.TestCase):
         bogus["clusters"][0].update(action=4, basis=1, behavior=1, location=1)
         with self.assertRaises(ValueError):
             m.validate(bogus)
+
+    def test_prompt_directive_and_bulk_busy_bounds(self):
+        directive = sample(20, alerts=6)
+        directive["clusters"][0].update(
+            family=9, behavior=9, basis=8, location=5, role=3
+        )
+        m.validate(directive)
+        bad_basis = sample(20, alerts=6)
+        bad_basis["clusters"][0].update(family=9, behavior=9, basis=9)
+        with self.assertRaises(ValueError):
+            m.validate(bad_basis)
+
+        busy = sample(20)
+        busy.update(intervention=6, incomplete=6)
+        busy["hist"]["decision"] = [14, 0, 6, 0, 0]
+        busy["hist"]["action"] = [0, 14, 0, 6, 0]
+        cell = dict.fromkeys(m.LIMITS, 0)
+        cell.update(
+            decision=2,
+            action=3,
+            status=9,
+            review=5,
+            issues=(1 << 12) | (1 << 20),
+            reasons=10,
+            count=6,
+        )
+        busy["clusters"].append(cell)
+        m.validate(busy)
+        bad_issue = json.loads(json.dumps(busy))
+        bad_issue["clusters"][0]["issues"] = 1 << 21
+        with self.assertRaises(ValueError):
+            m.validate(bad_issue)

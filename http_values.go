@@ -140,6 +140,7 @@ type httpValueSlot struct {
 	sqlEvidence, markupPair, passive, isolatedLink          bool
 	computed, launch, eventLabel, clickCaption, history     bool
 	timing                                                  bool
+	uncorroborated, codeOrDocSuppressed                     bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }
@@ -243,6 +244,7 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.computed = w.computedList(f, meta, sc, v) && w.uniqueReportKey(index)
 			}
 			dst.context(f, meta, sc, e, v)
+			dst.captureProvenance(w.frame.batch.rawSlices[index], f, meta, sc, e, v)
 		}
 	}
 }

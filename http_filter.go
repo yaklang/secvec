@@ -290,6 +290,20 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			if screen && slot.passive && c.page {
 				keep, test = false, &f.high
 			}
+			if screen && c.evidence.Kind == 0 {
+				if slot.codeOrDocSuppressed && !high {
+					keep, test = false, nil
+				} else if slot.codeOrDocSuppressed {
+					keep, test = false, &f.high
+				} else if keep && slot.uncorroborated &&
+					slot.vector[DimValueNewOperators] < minHTTPValueRisk &&
+					slot.vector[DimValueNewQuotes] < minHTTPValueRisk &&
+					slot.vector[DimValueNewBrackets] < minHTTPValueRisk &&
+					slot.vector[DimValueNewControls] < minHTTPValueRisk &&
+					slot.vector[DimValueNUL] < minHTTPValueRisk {
+					keep, test = false, &f.decision
+				}
+			}
 			if keep {
 				if screen && (slot.computed || slot.eventLabel) && !out.Incomplete && !out.Review && out.PolicyViolation == 0 &&
 					!c.conflict && c.cues == 1 && !w.values.blockPass && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 {
@@ -339,6 +353,9 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				return out, nil
 			}
 			check = f.recovery(&slot.vector)
+			if screen && c.evidence.Kind == 0 && slot.codeOrDocSuppressed && !slot.markupPair {
+				check = nil
+			}
 			// Newly decoded, separate markup spans can corroborate the
 			// ordinary value cut on an otherwise complete, quiet request.
 			if screen && slot.markupPair && check == &f.high && !out.Incomplete && !out.Review && out.PolicyViolation == 0 && out.Signals == 0 {

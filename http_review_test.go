@@ -239,6 +239,42 @@ func TestHTTPReviewProfilesAndWorkers(t *testing.T) {
 	}
 }
 
+func TestOperationalReviewAndIssueBucketing(t *testing.T) {
+	for _, tc := range []struct {
+		issue          HTTPScanIssue
+		wantProtocol   bool
+		wantBudgetCode bool
+	}{
+		{HTTPContentCoding, true, false},
+		{HTTPContentCoding | HTTPUnsupportedCoding, false, true},
+		{HTTPMultipartFraming, true, false},
+		{HTTPRPCFraming, true, false},
+		{HTTPJSONFraming, true, false},
+		{HTTPJSONFraming | HTTPJSONDepthLimit, false, true},
+		{HTTPJSONFraming | HTTPPayloadLimit, true, true},
+		{HTTPPayloadLimit | HTTPBulkBusy, false, true},
+	} {
+		if got := tc.issue.ProtocolOrContainerGap(); got != tc.wantProtocol {
+			t.Fatalf("issue %#x ProtocolOrContainerGap=%v, want %v", tc.issue, got, tc.wantProtocol)
+		}
+		if got := tc.issue.BudgetOrCodingLimit(); got != tc.wantBudgetCode {
+			t.Fatalf("issue %#x BudgetOrCodingLimit=%v, want %v", tc.issue, got, tc.wantBudgetCode)
+		}
+	}
+
+	var complete HTTPDetection
+	complete.Review = true
+	if !complete.CompleteReview() {
+		t.Fatal("expected complete review when no incomplete flag or scan issue exists")
+	}
+	var incomplete HTTPDetection
+	incomplete.Review, incomplete.Incomplete = true, true
+	incomplete.Regions.Stats.Issues = HTTPPayloadLimit | HTTPBulkBusy
+	if incomplete.CompleteReview() || incomplete.ReviewReasons()&ReviewBudgetExceeded == 0 {
+		t.Fatalf("expected incomplete budget review, reasons=%#x", incomplete.ReviewReasons())
+	}
+}
+
 func BenchmarkHTTPReview(b *testing.B) {
 	cfg, err := DefaultHTTPScreenConfig()
 	if err != nil {

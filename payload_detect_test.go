@@ -42,6 +42,35 @@ func TestDetectPayloadAccounting(t *testing.T) {
 	}
 }
 
+func TestQuotedBracketEventTagWitness(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, atk := range []string{
+		`<x 1=">" onxxx=1`,
+		`<z k='>' onpointermove=1>`,
+		`<img alt="a > b" onerror="alert(1)">`,
+	} {
+		got, err := m.DetectPayload([]byte(atk))
+		if err != nil || !got.Alert || got.Review || got.Family != ClassXSS || !got.Evidence.Localized ||
+			got.Evidence.ByteStart < 0 || got.Evidence.ByteStart >= got.Evidence.ByteEnd || got.Evidence.ByteEnd > len(atk) {
+			t.Fatalf("expected localized XSS alert for %q, got %+v err=%v", atk, got, err)
+		}
+	}
+	for _, benign := range []string{
+		`<div title="a > b" class="card">Hello</div>`,
+		`<p data-on="1" title="a>b">text</p>`,
+		`<button one="1" title=">">ok</button>`,
+		`<span title=">">onxxx=1</span>`,
+	} {
+		got, err := m.DetectPayload([]byte(benign))
+		if err != nil || got.Alert || got.Review {
+			t.Fatalf("expected benign pass for %q, got %+v err=%v", benign, got, err)
+		}
+	}
+}
+
 func FuzzDetectPayloadAccounting(f *testing.F) {
 	m, err := DefaultPayloadModel()
 	if err != nil {

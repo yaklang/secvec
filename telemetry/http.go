@@ -203,7 +203,7 @@ func (w *Window) record(n int, media Media, elapsed time.Duration, d *sv.HTTPDet
 	incomplete = incomplete || k.Issues != 0
 	// Keep the schema closed even if a newer detector supplies flags
 	// the receiver has not learned yet.
-	invalid = invalid || k.Status >= 1<<8 || k.Issues >= 1<<20 || k.Reasons >= 1<<19 || k.Review >= 1<<12
+	invalid = invalid || k.Status >= 1<<8 || k.Issues >= 1<<21 || k.Reasons >= 1<<19 || k.Review >= 1<<12
 	if invalid {
 		z.Invalid++
 		h.Failure[8]++
