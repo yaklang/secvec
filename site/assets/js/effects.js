@@ -34,8 +34,8 @@
   });
   dark.addEventListener("change", applyTheme);
   function localize() {
-    document.title = translated(original, "SecVec v0.3.0 — 具备业务上下文理解能力的安全检测与 HTTP 流量分析引擎");
-    description.content = translated(english, "在 Go 中检查字符串与完整 HTTP 请求，定位字段证据，查看旁路接入示例和 SecVec v0.3.0 的检测质量、单核及多核性能。");
+    document.title = translated(original, "SecVec v0.3.1 — 具备业务上下文理解能力的安全检测与 HTTP 流量分析引擎");
+    description.content = translated(english, "在 Go 中检查字符串与完整 HTTP 请求，定位字段证据，查看旁路接入示例和 SecVec v0.3.1 的检测质量、单核及多核性能。");
     byId("lang").setAttribute("aria-label", translated("切换到中文", "Switch to English"));
     byId("menu").setAttribute("aria-label", translated("Navigation", "导航"));
     document.querySelectorAll("[data-copy]").forEach(el => {

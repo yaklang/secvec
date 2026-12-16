@@ -542,9 +542,13 @@ reuse or close. Validate both queues on representative traffic before enforcemen
 
 For unresolved requests, `result.ReviewReasons()` returns a bit set.
 For example, coverage loss and a budget limit can describe the same
-request. Count that request once when estimating operator load. Check
-`Incomplete` on alerts as well. A missing or unsupported coding is
-reported separately from corrupt data in a supported stream.
+request. Count that request once when estimating operator load. Use
+`result.CompleteReview()` to separate full-coverage detector abstentions
+from incomplete scans, and `issues.ProtocolOrContainerGap()` versus
+`issues.BudgetOrCodingLimit()` to separate framing/coding defects from
+configured resource limits or unavailable codecs. Check `Incomplete` on
+alerts as well. A missing or unsupported coding is reported separately
+from corrupt data in a supported stream.
 
 Call `w.SetContentMode(secvec.ContentCompact)` once per worker to retain
 profiles for selected fields. Use `w.RegionContent(i)` with indices from
@@ -760,7 +764,7 @@ on the target service before enabling the reserve.
 ### Classifying business types
 
 The [business example](../examples/12_business/main.go) requires a build
-with `minirehs_regions` and the optional business APIs added after v0.3.0.
+with `minirehs_regions` and the optional business APIs included in v0.3.1.
 Use it to break down false positives, coverage gaps and review rates by
 workload. Keep unknown requests in the denominator. Labels have no effect
 on security decisions, admission, ranking or enforcement.
