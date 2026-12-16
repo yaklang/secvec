@@ -8,6 +8,8 @@ import "github.com/yaklang/minirehs/ragel"
 // each key and the byte lengths of that key and its scalar. The four
 // 16-bit slots in each register fit the private 1 KiB field budget.
 // A list has no scalar length. A binding records its RHS length.
+// A fifth key reuses the offset register in the plain label grammar.
+// Only records with at most four keys may use the binding proof.
 const (
 	eventOffsets = eventSeen + 4
 	eventWidths  = eventOffsets + 1
@@ -21,23 +23,25 @@ func reduceBoundEvent(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
 	count, n := r[labelCount], uint64(t.End()-t.Start())
 	switch phase {
 	case eventKeyName:
-		if count >= 4 || t.Start() > maxArgumentBytes || n > 10 {
-			r[labelPhase] = labelInvalid
-			return
+		if count < 4 && t.Start() <= maxArgumentBytes && n <= 10 {
+			r[eventOffsets] |= uint64(t.Start()) << (16 * count)
+			r[eventWidths] |= n << (16 * count)
 		}
-		r[eventOffsets] |= uint64(t.Start()) << (16 * count)
-		r[eventWidths] |= n << (16 * count)
 	case eventLabel, eventAssignment:
-		if count > 0 && r[eventList] == 0 && n <= 10 {
+		if count > 0 && count <= 4 && r[eventList]&eventInList == 0 && n <= 10 {
 			shift := 16*(count-1) + 8
 			r[eventWidths] = r[eventWidths]&^(0xff<<shift) | n<<shift
 		}
 	}
 	reduceLabels(r, t)
+	if phase == eventLabel && r[labelPhase] == eventAfterLabel && r[eventList] == 0 &&
+		(t.EqualFold("http") || t.EqualFold("https")) {
+		r[labelPhase] = eventScheme
+	}
 }
 
-// The normalized track runs its own reducer. The public field view
-// still uses a single percent decoding. Require both full spans and
+// A twice-encoded record needs the normalized track's reducer. The public
+// field view uses a single percent decoding. Require both full spans and
 // the exact activation of a single event in the normalized grammar.
 func boundEventLabel(sc *ragel.Scratch, f httpParamRef, p payloadSpan, first *ragel.SyntaxSummary) bool {
 	st := &sc.Stats
@@ -59,6 +63,17 @@ func boundEventLabel(sc *ragel.Scratch, f httpParamRef, p payloadSpan, first *ra
 		return false
 	}
 
+	return matchingEvent(sc, f, r, p)
+}
+
+// Bind the label and the echoed scalar on the same accepted track.
+// A companion reference must have a third, independent owner. Never
+// interpret a credential or destination parameter as inert metadata.
+func matchingEvent(sc *ragel.Scratch, f httpParamRef, r *ragel.TokenRegisters, p payloadSpan) bool {
+	if r[labelCount] > 4 {
+		return false
+	}
+	st := &sc.Stats
 	// Matching folded token IDs alone would conflate distinct keys.
 	// Both the name and its value must be literal wire bytes.
 	rawSpan := func(a, b int) string {
@@ -81,9 +96,19 @@ func boundEventLabel(sc *ragel.Scratch, f httpParamRef, p payloadSpan, first *ra
 		widths := r[eventWidths] >> (16 * i)
 		end, n := start+int(uint8(widths)), int(uint8(widths>>8))
 		a := end + 3 // closing quote, colon, opening quote
+		field := rawSpan(start, end)
+		if link := r[eventList] >> 1; link != 0 {
+			role, _ := httpFieldRole(field, LocQuery, 0, 0)
+			if field == "" || isNavigationTarget(field) || role == HTTPRoleCredential || role == HTTPRoleToken || r[labelCount] < 3 {
+				return false
+			}
+			if i+1 == link {
+				continue
+			}
+		}
 		if a == p.from {
 			repeated = rawSpan(p.to, p.to+n)
-		} else if rawSpan(start, end) == key {
+		} else if field == key {
 			value = rawSpan(a, a+n)
 		}
 	}

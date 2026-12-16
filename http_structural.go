@@ -222,7 +222,7 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 			reduce = reduceElementLookup
 		} else if m.argument == ragel.SyntaxJSON {
 			reduce = reduceLabels
-			if m.boundEvent {
+			if m.boundEvent || m.eventCandidate {
 				reduce = reduceBoundEvent
 			}
 		} else if m.argument == ragel.SyntaxSQL {

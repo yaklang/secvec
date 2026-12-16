@@ -30,9 +30,23 @@ const (
 )
 
 // Accept one compact object containing strings and flat string lists.
-// No escapes, free-form expressions, calls, dotted names, empty items or
-// duplicate keys. The independent JSON parser must also reach EOF.
+// A page reference requires the additional binding in matchingEvent.
+// No escapes, expressions, calls, empty items or duplicate keys.
+// The independent JSON parser must also reach EOF.
 func reduceEventLabel(r *ragel.TokenRegisters, t ragel.SyntaxToken, phase uint64, c byte) {
+	if phase == eventScheme {
+		if c == ':' {
+			if r[eventList] == 0 && r[labelCount] <= 4 {
+				r[eventList] = r[labelCount] << 1
+				r[labelPhase] = eventSlash
+			}
+			return
+		}
+		phase = eventAfterLabel
+	} else if phase > eventScheme {
+		r[labelPhase] = referenceStep(t, phase, c)
+		return
+	}
 	switch phase {
 	case eventKeyQuote:
 		if c != '"' {
@@ -52,7 +66,7 @@ func reduceEventLabel(r *ragel.TokenRegisters, t ragel.SyntaxToken, phase uint64
 		}
 	case eventValue, eventNextItem:
 		if c == '[' && phase == eventValue {
-			r[eventList] = 1
+			r[eventList] |= eventInList
 			r[labelPhase] = eventNextItem
 			return
 		}
@@ -73,7 +87,7 @@ func reduceEventLabel(r *ragel.TokenRegisters, t ragel.SyntaxToken, phase uint64
 			r[labelPhase] = eventMore
 			return
 		}
-		if c != '=' || r[eventStart] == 0 || r[eventMatch] != 0 || r[eventList] != 0 {
+		if c != '=' || r[eventStart] == 0 || r[eventMatch] != 0 || r[eventList]&eventInList != 0 {
 			return
 		}
 		r[eventMatch] = r[eventStart]<<32 | uint64(t.End())
@@ -86,10 +100,10 @@ func reduceEventLabel(r *ragel.TokenRegisters, t ragel.SyntaxToken, phase uint64
 			return
 		}
 	case eventMore:
-		if r[eventList] != 0 {
+		if r[eventList]&eventInList != 0 {
 			switch c {
 			case ']':
-				r[eventList] = 0
+				r[eventList] &^= eventInList
 				r[labelPhase] = eventMore
 			case ',':
 				r[labelPhase] = eventNextItem
@@ -146,6 +160,9 @@ func (w *HTTPRegionWorkspace) eventLabels(index int, sc *ragel.Scratch, v *PVec2
 	a, b, ok := field.RawRange(uint32(p.from), uint32(p.to))
 	lo, hi := sc.NormRawRange(p.from, p.to)
 	if !ok || lo < 0 || lo >= hi || int(a) != lo || int(b) != hi {
+		return false
+	}
+	if r[eventList]>>1 != 0 && !matchingEvent(sc, f, r, p) {
 		return false
 	}
 	q := &s.JSON
