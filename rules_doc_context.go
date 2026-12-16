@@ -123,6 +123,7 @@ type relSensWin struct {
 
 type docContextTrackState struct {
 	inline    inlineProse
+	citations documentCitations
 	click     clickSpans
 	directive directiveSpan
 	mention   directiveMention
@@ -150,6 +151,7 @@ type docContextTrackState struct {
 
 func (d *docContextTrackState) Reset() {
 	d.inline = inlineProse{}
+	d.citations = documentCitations{}
 	d.click = clickSpans{}
 	d.directive = directiveSpan{}
 	d.mention = directiveMention{}
@@ -322,6 +324,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		return &docContextTrackState{spec: m.spec}
 	})
 	m.inlineReferences(b)
+	m.documentCitations(b)
 	m.directives(b)
 	subs.shortShellTail = b.RegisterTrackState("short_shell_tail", true, func() ragel.TrackState {
 		return &shortShellTailTrackState{spec: m.spec}

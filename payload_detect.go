@@ -185,7 +185,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			return result, nil
 		}
 		confirmed := s.documentWitness(&result)
-		doc.add(s.engine, s.ws.sc, &s.sum, &result, confirmed)
+		doc.add(&s, &result, confirmed)
 		if !doc.plain.result.Alert && s.attributeWitness(&result) {
 			// Document-level source classification still wins. This
 			// fallback is only evidence for the ordinary text view.

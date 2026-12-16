@@ -122,8 +122,9 @@ func (s *payloadStream) documentWitness(r *PayloadDetection) bool {
 	if m.needleFromDecoded {
 		tr = ragel.TrackDecoded
 	}
-	if m.dominantChainID == int(id.pathDotDotMulti) && m.unfencedAtkScore >= .8 &&
-		(sc.TrackHasFlag(tr, f.highRiskFile) || sc.TrackHasFlag(tr, f.maskedSystemPath)) {
+	if m.unfencedAtkScore >= .8 && (sc.TrackHasFlag(tr, f.highRiskFile) || sc.TrackHasFlag(tr, f.maskedSystemPath)) &&
+		(m.dominantChainID == int(id.pathDotDotMulti) || sc.TrackUnfencedHits(tr, id.pathDotDotMulti) > 0 &&
+			s.documentReference(&r.Prediction, 1<<id.pathDotDotMulti|1<<id.pathDotDotSingle|1<<id.pathSensitiveFile)) {
 		// A sensitive filename is more specific than a repeated
 		// relative separator. Never expand the evidence to cover both.
 		if file, ok := unfencedSpan(sc, tr, id.pathSensitiveFile); ok && s.relativeTarget(tr, file) {
