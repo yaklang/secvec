@@ -181,7 +181,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			// without a matching span. Preserve other localized alerts.
 			if (!result.Alert || !result.Evidence.Localized) &&
 				!s.boundScalar(&result) && !s.linkWitness(&result) &&
-				!s.argumentWitness(&result) && !s.attributeWitness(&result) && !s.binaryWitness(&result) {
+				!s.argumentWitness(&result) && !s.attributeWitness(&result) && !s.binaryWitness(&result) && !s.resultWitness(&result) {
 				s.directiveWitness(&result)
 			}
 			return result, nil
@@ -280,7 +280,7 @@ func (s *payloadStream) next() bool {
 	opts.ContentMinBytes = s.contentMinBytes
 	opts.CollectRawLayout = len(b) == len(s.raw) && (indexLiteral(b) || indexBinding(b))
 	opts.CollectDecodedLayout = len(b) == len(s.raw) && indexProjection(b)
-	if len(b) == len(s.raw) && indexArgument(b) {
+	if len(b) == len(s.raw) && (indexArgument(b) || indexResult(b)) {
 		opts.ExtendedLayout = true
 		opts.CollectRawLayout = len(b) <= ragel.MaxLayoutBytes
 		opts.CollectDecodedLayout = true

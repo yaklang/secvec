@@ -43,6 +43,10 @@ func (t argumentLayout) key(i int) (int, bool) {
 	if i < 0 || t.at(i).after != '=' {
 		return 0, false
 	}
+	return t.keyStart(i)
+}
+
+func (t argumentLayout) keyStart(i int) (int, bool) {
 	for len(t.at(i).text) > 0 {
 		if i == 0 || t.at(i-1).after == '&' || t.at(i-1).after == '?' {
 			a, _, _, ok := t.runs.Run(i)
@@ -60,8 +64,12 @@ func (t argumentLayout) key(i int) (int, bool) {
 // the projection. A decoded separator can't introduce a second field.
 func (t argumentLayout) boundKey(sc *ragel.Scratch, tr ragel.TrackKind, raw []byte, eq int) bool {
 	key, ok := t.key(eq)
+	return ok && t.boundName(sc, tr, raw, key, eq)
+}
+
+func (t argumentLayout) boundName(sc *ragel.Scratch, tr ragel.TrackKind, raw []byte, key, eq int) bool {
 	stop := t.mark(eq)
-	if !ok || stop-key > 40 {
+	if stop <= key || stop-key > 40 {
 		return false
 	}
 	lo, hi, ok := sc.TrackRawRange(tr, key, stop+1)
