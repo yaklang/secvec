@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"strings"
 )
 
 // SerializedContentFlags identifies format-verified serialized object or archive
@@ -91,7 +92,7 @@ func isPolymorphicTypeKeyName(keyName string) (isJavaKey, isDollarKey bool) {
 		return false, false
 	}
 	k := keyName
-	if dot := bytes.LastIndexByte([]byte(keyName), '.'); dot >= 0 {
+	if dot := strings.LastIndexByte(keyName, '.'); dot >= 0 {
 		k = keyName[dot+1:]
 	}
 	switch k {
@@ -157,14 +158,19 @@ func inspectMaskedClassical(raw []byte, mask [4]uint64, n int, allowSSRF bool) (
 	if n >= 12 && (has('%') || mask[1]&0x7fffffe != 0 && possibleEncodedPrefix(mask)) {
 		plan |= checkEncoded
 	}
-	if has('<') || has('!') || has('\\') || has('[') || has('"') || has('@') || has('$') ||
-		has(':') && (has('O') || has('C') || has('o') || has('c') || has('.')) || has('{') && has('.') {
+	// PHP class headers and JSON discriminators require a quote. Java
+	// factory references require a dot and a structural delimiter. Escaped
+	// forms still take the full path, even with no visible punctuation.
+	if has('<') || has('!') || has('\\') ||
+		has('"') && (has(':') || has('[') || has('c') && has('p')) ||
+		has('.') && (has('"') || has(':') || has('{')) && (has('f') || has('F')) {
 		plan |= checkStructure
 	}
 	if has('{') && (has('\\') || has('+') || has('~')) {
 		plan |= checkExpression
 	}
-	if has('<') || has(')') && has('(') && has('=') || has('J') && has('e') && has('y') && has('.') {
+	if has('<') && (has(':') || has('!')) || has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) ||
+		has('J') && has('e') && has('y') && has('.') {
 		plan |= checkMarkupAuth
 	}
 	if allowSSRF && (has(':') && has('/') || has('%') && has('3') && has('2')) {
@@ -224,7 +230,7 @@ func inspectClassicalPlan(raw []byte, keyName string, allowSSRF bool, plan class
 	}
 
 	// 0. Check key name itself for deep bracket/dot prototype pollution
-	if len(keyName) >= 9 && hasPrototypePollutionPath([]byte(keyName)) {
+	if len(keyName) >= 9 && hasPrototypePollutionPath(keyName) {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
 			chain: "prototype_pollution_path", isThreat: true,
@@ -363,14 +369,17 @@ func runtimeFactoryRef(s []byte) bool {
 	return false
 }
 
-func hasPrototypePollutionPath(b []byte) bool {
-	if containsMIMEFoldASCII(b, "__proto__") {
-		return bytes.IndexAny(b, "[].:\"'%") >= 0 || len(b) == 9
+func hasPrototypePollutionPath(key string) bool {
+	// Most keys can be ruled out by length and punctuation without
+	// materialising a mutable copy in the HTTP field loop.
+	if len(key) < 9 {
+		return false
 	}
-	if containsMIMEFoldASCII(b, "constructor") && containsMIMEFoldASCII(b, "prototype") {
-		return true
+	if strings.IndexByte(key, '_') >= 0 && containsScalarFold(key, "__proto__") {
+		return len(key) == 9 || strings.IndexAny(key, "[].:\"'%") >= 0
 	}
-	return false
+	return len(key) >= len("constructorprototype") &&
+		containsScalarFold(key, "constructor") && containsScalarFold(key, "prototype")
 }
 
 // hasPharPolyglotArchive detects PHP Phar polyglot files (e.g. valid PNG/JPEG/GIF containing
@@ -848,24 +857,30 @@ func peelEncodedCompressedDeser(sample []byte) (SerializedContentFlags, string, 
 func peelURLDecodedDeser(s []byte) (SerializedContentFlags, string, bool) {
 	var urlBuf [5464]byte
 	n := 0
-	for i := 0; i < len(s) && n < len(urlBuf); i++ {
-		if s[i] == '%' && i+2 < len(s) {
-			hi, ok1 := hexNibble(s[i+1])
-			lo, ok2 := hexNibble(s[i+2])
+	// Preserve literal plus bytes. Copy contiguous spans only once, even
+	// for long form fields with just a few percent escapes.
+	for len(s) > 0 && n < len(urlBuf) {
+		span := min(len(s), len(urlBuf)-n)
+		i := bytes.IndexByte(s[:span], '%')
+		if i < 0 {
+			n += copy(urlBuf[n:], s[:span])
+			break
+		}
+		n += copy(urlBuf[n:], s[:i])
+		s = s[i:]
+		if len(s) >= 3 {
+			hi, ok1 := hexNibble(s[1])
+			lo, ok2 := hexNibble(s[2])
 			if ok1 && ok2 {
-				urlBuf[n] = (hi << 4) | lo
+				urlBuf[n] = hi<<4 | lo
 				n++
-				i += 2
+				s = s[3:]
 				continue
 			}
-		} else if s[i] == '+' {
-			// Preserve Base64 '+' when surrounded by Base64 chars; URL-form '+' is handled in Base64 alphabet
-			urlBuf[n] = '+'
-			n++
-			continue
 		}
-		urlBuf[n] = s[i]
+		urlBuf[n] = '%'
 		n++
+		s = s[1:]
 	}
 	dec := urlBuf[:n]
 	var accSer SerializedContentFlags
@@ -885,15 +900,13 @@ func peelURLDecodedDeser(s []byte) (SerializedContentFlags, string, bool) {
 		}
 	}
 	// Also scan past key= prefix inside form-urlencoded wire fields (e.g., payload=%AC%ED%00%05...) with zero allocations
-	for idx := 1; idx+5 < len(dec); idx++ {
-		if dec[idx] == 0xac && dec[idx+1] == 0xed && dec[idx+2] == 0x00 && dec[idx+3] == 0x05 {
-			if ser, chain, threat := matchUncompressedBinaryDeser(dec[idx:]); ser != 0 || threat {
-				accSer |= ser
-				if threat {
-					return accSer, "url_" + chain, true
-				}
+	if len(dec) >= 7 {
+		if rel := bytes.Index(dec[1:len(dec)-2], []byte{0xac, 0xed, 0, 5}); rel >= 0 {
+			ser, chain, threat := matchUncompressedBinaryDeser(dec[rel+1:])
+			accSer |= ser
+			if threat {
+				return accSer, "url_" + chain, true
 			}
-			break
 		}
 	}
 	ser2, chain2, threat2 := peelCleanBase64Deser(dec)
@@ -1009,10 +1022,19 @@ var b64ByFirst = func() (out [256][][]byte) {
 	return
 }()
 
+// Index possible prefix pairs once. A first-byte test alone has a high
+// collision rate on large ASCII tokens and encoded request bodies.
+var b64Second = func() (pairs [256]uint64) {
+	for _, p := range encodedPrefixes {
+		pairs[p[0]] |= 1 << (p[1] & 63)
+	}
+	return
+}()
+
 func findBase64DeserCandidateIdx(s []byte) int {
 	for i := 0; i <= len(s)-12; i++ {
 		c := s[i]
-		if i > 0 && isBase64AlphaNum(s[i-1]) {
+		if b64Second[c]&(1<<(s[i+1]&63)) == 0 || i > 0 && isBase64AlphaNum(s[i-1]) {
 			continue
 		}
 		if i <= 4096 {
@@ -1168,8 +1190,8 @@ func matchTextualDeserializationView(s []byte) (SerializedContentFlags, string, 
 	if bytes.Contains(s, []byte(`"constructor"`)) && bytes.Contains(s, []byte(`"prototype"`)) {
 		return ser, "js_prototype_pollution", true
 	}
-	if containsAnyFold(s, "runtime.invokertransformer", "functors.invokertransformer", "functors.instantiatefactory") &&
-		bytes.IndexAny(s, `"{:<`) >= 0 {
+	if bytes.IndexByte(s, '.') >= 0 && bytes.IndexAny(s, `"{:<`) >= 0 &&
+		containsAnyFold(s, "runtime.invokertransformer", "functors.invokertransformer", "functors.instantiatefactory") {
 		return ser | SerializedJavaJSONPoly, "java_invokertransformer_gadget", true
 	}
 
@@ -1194,7 +1216,16 @@ func isLikelyJavaGadgetFQCN(s []byte) bool {
 // verifying exact byte length of <ClassName>, and separates benign value objects (stdClass, DateTime)
 // from POP/framework/magic-method/execution chains.
 func classifyPHPSerializedObject(b []byte) (found bool, dangerous bool) {
+	if bytes.IndexByte(b, '"') < 0 {
+		return false, false
+	}
 	for i := 0; i+8 < len(b); i++ {
+		// Seek the mandatory colon using the platform byte search.
+		next := bytes.IndexByte(b[i+1:], ':')
+		if next < 0 || next >= len(b)-i-8 {
+			break
+		}
+		i += next
 		if (b[i] != 'O' && b[i] != 'o' && b[i] != 'C' && b[i] != 'c') || b[i+1] != ':' {
 			continue
 		}
@@ -1255,9 +1286,11 @@ func isValidPHPClassName(cls []byte) bool {
 
 func extractJacksonPolymorphicArrayFQCN(b []byte) ([]byte, bool) {
 	for i := 0; i+12 < len(b); i++ {
-		if b[i] != '[' {
-			continue
+		next := bytes.IndexByte(b[i:], '[')
+		if next < 0 || next >= len(b)-i-12 {
+			break
 		}
+		i += next
 		j := i + 1
 		for j < len(b) && b[j] <= ' ' {
 			j++
@@ -1499,7 +1532,12 @@ func classifyXMLAndYAMLDeserialization(b []byte) (SerializedContentFlags, string
 	var serializedJavaXMLFlag bool
 	scan := b[:min(len(b), 4096)]
 	for i := 0; i+10 < len(scan); i++ {
-		if scan[i] != '<' || scan[i+1] == '/' || scan[i+1] == '?' || scan[i+1] == '!' {
+		next := bytes.IndexByte(scan[i:], '<')
+		if next < 0 || next >= len(scan)-i-10 {
+			break
+		}
+		i += next
+		if scan[i+1] == '/' || scan[i+1] == '?' || scan[i+1] == '!' {
 			continue
 		}
 		end := i + 1

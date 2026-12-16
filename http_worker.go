@@ -58,6 +58,41 @@ type HTTPWorkerConfig struct {
 	RecycleBytes, RecycleFields int
 }
 
+// ReconstructedHTTPConfig prepares a bounded screen for a trusted record
+// export. The caller must confirm the framing contract. The default wire
+// detector never guesses that a proxy removed a coding or a MIME envelope.
+// This preset accepts exported Latin-1 binary data, extracted protobuf
+// parts, plaintext behind stale coding headers, and extended JSON records.
+// Disable any extensions not supported by the source before creating a plan.
+// Use NewHTTPPlanWithBulkLimit to bound concurrent use of the large-body
+// reserve. The transport and per-record scalar limits remain 128 KiB.
+func ReconstructedHTTPConfig(version uint64, maxRequestBytes int) (HTTPWorkerConfig, error) {
+	if version == 0 || maxRequestBytes <= 0 {
+		return HTTPWorkerConfig{}, errors.New("secvec: record screening requires a version and a request size limit")
+	}
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		return HTTPWorkerConfig{}, err
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		return HTTPWorkerConfig{}, err
+	}
+	const bulk = 2 << 20
+	cfg.Limits.MaxBytes, cfg.MaxDecodeBytes = bulk, bulk
+	cfg.Limits.MaxRegions = 16384
+	cfg.Selection.MaxK = 256
+	return HTTPWorkerConfig{
+		Version: version, Detector: d, Representation: HTTPRecord1, Multi: cfg,
+		Framing: HTTPFramingOptions{
+			RestoreLatin1Binary: true, ProtobufPart: true, RecoverPlaintextCoding: true,
+			JSONContainers: true, Base64JSON: true, JSONSingleQuotes: true, JSONBareKeys: true,
+		},
+		Budget:          HTTPByteBudget{StandardBytes: defaultHTTPScreenDecodeBytes, RecordReserve: true},
+		MaxRequestBytes: maxRequestBytes,
+	}, nil
+}
+
 // HTTPPlan is immutable. It may be shared by many workers. Select one
 // pointer at each request boundary, e.g. from an atomic.Pointer[HTTPPlan].
 // Rollback selects the previous pointer. A plan switch drops all worker
@@ -86,6 +121,10 @@ func NewHTTPPlan(c HTTPWorkerConfig) (*HTTPPlan, error) {
 	}
 	if c.Representation == HTTPWire1 {
 		c.Framing.WireMessage = true
+	}
+	if (c.Framing.RestoreLatin1Binary || c.Framing.ProtobufPart) &&
+		(c.Framing.WireMessage || c.Representation != HTTPRecord1) {
+		return nil, errors.New("secvec: binary export recovery requires record framing")
 	}
 	var top ragel.RegionTopK
 	if err := top.Reset(m.Selection); err != nil {

@@ -186,9 +186,11 @@ func hasMixedBareLFHeaders(raw []byte, afterReqLine int) bool {
 	sawBareLF := false
 	limit := min(len(raw), 16384)
 	for i := afterReqLine; i < limit; i++ {
-		if raw[i] != '\n' {
-			continue
+		next := bytes.IndexByte(raw[i:limit], '\n')
+		if next < 0 {
+			break
 		}
+		i += next
 		isCRLF := i > 0 && raw[i-1] == '\r'
 		// Check for end-of-headers blank line
 		lineStart := i

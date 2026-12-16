@@ -1076,6 +1076,15 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			}
 		}
+		if screen != nil && !reqBodyDecoded && !hasTE && len(reqContentEncoding) == 0 &&
+			(isBinaryRPC && screen.regions.framing.RestoreLatin1Binary || multipart && screen.regions.framing.ProtobufPart && httpEqualFold(rawCT, "multipart/form-data")) {
+			if dec := screen.recordProto(reqBody); dec != nil {
+				reqBody, reqBodyDecoded = dec, true
+				if source != nil {
+					source.Transcoded = true
+				}
+			}
+		}
 		if screen != nil && screen.regions.framing.Base64JSON &&
 			screen.stats.Issues&(HTTPTransferCoding|HTTPChunkFraming|HTTPContentCoding|HTTPCharsetError|HTTPBodyDecodeLimit) == 0 {
 			if dec := screen.decodeBase64JSON(reqBody, fd.ContentType); dec != nil {

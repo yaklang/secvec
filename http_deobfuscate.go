@@ -477,6 +477,32 @@ func containsMIMEFoldASCII(buf []byte, sub string) bool {
 	if m == 0 || len(buf) < m {
 		return false
 	}
+	// Test eight possible starts at once on long inputs. Ignoring the
+	// case bit can admit extra candidates (including punctuation), so
+	// every possible match still requires the exact scalar comparison.
+	if len(buf) >= 64 {
+		const ones uint64 = 0x0101010101010101
+		const high = ones * 0x80
+		const lower = ones * 0x20
+		key := uint64(sub[0]|0x20) * ones
+		for len(buf) >= m+7 {
+			x := (binary.LittleEndian.Uint64(buf) | lower) ^ key
+			if (x-ones)&^x&high != 0 && containsScalarFold(buf[:m+7], sub) {
+				return true
+			}
+			buf = buf[8:]
+		}
+	}
+	return containsScalarFold(buf, sub)
+}
+
+// sub is an ASCII literal with letters already in lower case. Accept
+// immutable keys directly to avoid copying long field names into []byte.
+func containsScalarFold[T ~string | ~[]byte](buf T, sub string) bool {
+	m := len(sub)
+	if m == 0 {
+		return false
+	}
 	c0 := sub[0]
 	for i := 0; i <= len(buf)-m; i++ {
 		if toLowerASCII(buf[i]) != c0 {

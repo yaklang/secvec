@@ -55,6 +55,18 @@ func (e *HTTPEdge) route(w *HTTPRegionWorkspace) (edgeID, bool) {
 	if w.framing.JSONBareKeys {
 		framing[0] |= 32
 	}
+	if w.framing.UntrustedClientIPHeaders {
+		framing[0] |= 64
+	}
+	if w.framing.RecoverPlaintextCoding {
+		framing[0] |= 128
+	}
+	if w.framing.RestoreLatin1Binary {
+		framing[1] |= 1
+	}
+	if w.framing.ProtobufPart {
+		framing[1] |= 2
+	}
 	return e.index('r', framing, policy, string(b)), true
 }
 

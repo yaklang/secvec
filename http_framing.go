@@ -41,6 +41,16 @@ type HTTPFramingOptions struct {
 	// (JSON/Form/XML/Multipart) to record DeclaredCodingMismatch without marking
 	// the request Incomplete. Leave false on direct wire traffic.
 	RecoverPlaintextCoding bool
+	// RestoreLatin1Binary is for record exporters that mapped each byte
+	// of a protobuf or gzip entity to the same Unicode code point and
+	// emitted UTF-8. Requires a lossless inverse and a valid envelope.
+	// Never inferred from headers. WireMessage disables this option.
+	RestoreLatin1Binary bool
+	// ProtobufPart accepts a complete, independently delimited protobuf
+	// part when an exporter preserved only the bare multipart/form-data
+	// media type. Requires an explicit upstream contract. A wire request
+	// or any declared boundary always uses the normal multipart parser.
+	ProtobufPart bool
 }
 
 const maxHeaderUnfoldBytes = 8192

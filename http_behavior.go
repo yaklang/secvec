@@ -156,7 +156,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		rawSlice := w.frame.batch.rawSlices[index]
 		allowSSRF := !w.context.securityReport.active && !w.context.telemetry.active && !meta.filename
 		java, dollar := isPolymorphicTypeKeyName(f.name)
-		reuse := cache.ready && !java && !dollar && (len(f.name) < 9 || !hasPrototypePollutionPath([]byte(f.name)))
+		reuse := cache.ready && !java && !dollar && (len(f.name) < 9 || !hasPrototypePollutionPath(f.name))
 		cm, ok := cache.raw, cache.rawOK
 		if !reuse || (!allowSSRF && cm.family == ClassSSRF) {
 			cm, ok = inspectDeserializationAndClassical(rawSlice, f.name, allowSSRF)

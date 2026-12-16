@@ -553,6 +553,18 @@ type segmentWitness struct {
 	raw, decoded                                   classicalInspectMatch
 }
 
+// Only a positive witness needs to check for an existing primitive.
+func hasStrongPrimitive(v2 *PVec2x) bool {
+	for _, bounds := range [...][2]int{{24, 39}, {64, 75}, {Dim2xSubOpenRedirect, Dim2xSubURLAuthorityRisk}} {
+		for i := bounds[0]; i <= bounds[1]; i++ {
+			if v2[i] >= 0.55 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // projectGhostBitsAndClassicalVector projects zero-prim GhostBits narrowing witnesses and
 // compressed/differential classical CWE witnesses into PVec2x [0..127] when Ragel has not already
 // activated an attack primitive, preserving bit-exact legacy embeddings while closing blind spots.
@@ -562,23 +574,6 @@ func projectGhostBitsAndClassicalVector(
 ) (activated bool) {
 	outSum.serializedContent = 0
 	outSum.benignSerialized = false
-
-	var maxExisting float32
-	for d := 24; d <= 39; d++ {
-		if v2[d] > maxExisting {
-			maxExisting = v2[d]
-		}
-	}
-	for d := 64; d <= 75; d++ {
-		if v2[d] > maxExisting {
-			maxExisting = v2[d]
-		}
-	}
-	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-		if v2[d] > maxExisting {
-			maxExisting = v2[d]
-		}
-	}
 
 	raise := func(dim int, val float32) {
 		if v2[dim] < val {
@@ -590,12 +585,20 @@ func projectGhostBitsAndClassicalVector(
 	var gm ghostBitsMatch
 	var ghostOK bool
 	m := ws.sc.Stats.RawByteMask
-	if ws.sc.Stats.BytesTotal != len(morphSrc) || m[2]|m[3] != 0 || m[0]&(1<<'%'|1<<'&') != 0 || m[1]&(1<<('\\'-64)) != 0 {
+	// In plain ASCII a narrowed unit must start with an entity,
+	// a Unicode escape or a percent-encoded high byte (C2 and up).
+	const unicodeMarker = 1<<('u'-64) | 1<<('U'-64)
+	const highNibble = 0xf<<('c'-64) | 0xf<<('C'-64)
+	if ws.sc.Stats.BytesTotal != len(morphSrc) || m[2]|m[3] != 0 ||
+		m[0]&(1<<'%') != 0 && m[1]&(unicodeMarker|highNibble) != 0 ||
+		m[0]&(1<<'&'|1<<'#') == (1<<'&'|1<<'#') ||
+		m[1]&(1<<('\\'-64)) != 0 && m[1]&unicodeMarker != 0 {
 		gm, ghostOK = inspectGhostBits(morphSrc, false, true)
 	}
 	w.ghost, w.ghostOK = gm, ghostOK
 	outSum.serializedContent |= gm.serialized
-	if ghostOK && maxExisting < 0.55 {
+	strong := ghostOK && hasStrongPrimitive(v2)
+	if ghostOK && !strong {
 		activated = true
 		raise(DimEvasionUnicodeSplit, 0.94)
 		raise(Dim2xEvasionPackerObfusc, 0.94)
@@ -656,7 +659,10 @@ func projectGhostBitsAndClassicalVector(
 		}
 	}
 
-	if clsOK && cm.isThreat && maxExisting < 0.55 {
+	if !ghostOK && clsOK && cm.isThreat {
+		strong = hasStrongPrimitive(v2)
+	}
+	if clsOK && cm.isThreat && !strong {
 		activated = true
 		switch cm.family {
 		case ClassDeserialization:

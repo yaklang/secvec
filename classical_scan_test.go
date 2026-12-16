@@ -52,6 +52,9 @@ func TestClassicalPlanParity(t *testing.T) {
 		[]byte("plain note"), []byte("x=red+blue%20sky"), []byte("https://www.example.test/"),
 		[]byte("localhost:8080"), []byte(`{"name":"Elena","note":"a:b"}`),
 		[]byte("runtime.InvokerTransformer"), []byte("!!example.Data"),
+		[]byte(`["org.example.Record",{}]`), []byte(`{"@type":"org.example.Record"}`),
+		[]byte(`"constructor" "prototype"`), []byte(`{"note":"Example"}`),
+		[]byte(`{"object":{"$type":"org.example.Record"}}`), []byte(`<org.example.Record/>`),
 		[]byte{0x80, 4, '}', 0x94, '(', '.'}, []byte{4, 8, '{', 6, '0', '0'},
 		[]byte("a=alpha&b=" + strings.Repeat("abc", 8000)),
 	}
@@ -67,6 +70,29 @@ func TestClassicalPlanParity(t *testing.T) {
 		want, found := inspectDeserializationAndClassical(b, "", true)
 		if ok != found || got != want {
 			t.Errorf("lane %d: got %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestClassicalFoldParity(t *testing.T) {
+	for _, lit := range []string{"a", "class=", "a.b", "$type", "[]", "\x00", "\xfe", "UPPER", "__proto__"} {
+		for offset := 0; offset <= 80; offset++ {
+			var buf [96]byte
+			for i := range buf {
+				buf[i] = byte(i*7 + offset)
+			}
+			copy(buf[offset:], strings.ToUpper(lit))
+			for _, n := range []int{63, 64, 65, offset + len(lit), len(buf)} {
+				if containsMIMEFoldASCII(buf[:n], lit) != containsScalarFold(buf[:n], lit) {
+					t.Fatalf("offset %d, length %d, literal %q", offset, n, lit)
+				}
+			}
+		}
+	}
+	// A long immutable key must have the same semantics as a short one.
+	for _, key := range []string{"args[__Proto__]", "constructor.prototype", "Constructor[Prototype]"} {
+		if !hasPrototypePollutionPath(strings.Repeat("group.", 30) + key) {
+			t.Fatal(key)
 		}
 	}
 }

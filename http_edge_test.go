@@ -45,11 +45,13 @@ func TestEdgeRouteIsolatesRecordBudget(t *testing.T) {
 		t.Fatal("reservation policies share a route key")
 	}
 	seen := make(map[edgeID]bool)
-	for i := 0; i < 64; i++ {
+	for i := 0; i < 1024; i++ {
 		w.SetFramingOptions(HTTPFramingOptions{
 			WireMessage: i&1 != 0, UnfoldHeaders: i&2 != 0,
 			JSONContainers: i&4 != 0, Base64JSON: i&8 != 0,
 			JSONSingleQuotes: i&16 != 0, JSONBareKeys: i&32 != 0,
+			UntrustedClientIPHeaders: i&64 != 0, RecoverPlaintextCoding: i&128 != 0,
+			RestoreLatin1Binary: i&256 != 0, ProtobufPart: i&512 != 0,
 		})
 		id, ok := e.route(&w)
 		if !ok || seen[id] || id == plain {

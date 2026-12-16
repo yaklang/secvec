@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"bytes"
+	"math/bits"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -658,7 +659,7 @@ func popcount8(x uint8) int {
 // 0.00% false positives across natural multilingual prose, structured forms, and code.
 func hasGhostProximityCluster(win *ghostCastWindow) (string, uint8, bool) {
 	n := win.n
-	if n < 6 || win.ghostCount < 3 {
+	if n < 6 || win.ghostCount < 3 || win.opGhost+win.nullGhost < 2 {
 		return "", 0, false
 	}
 	b := win.buf[:n]
@@ -676,6 +677,17 @@ func hasGhostProximityCluster(win *ghostCastWindow) (string, uint8, bool) {
 		end := min(n, start+span)
 		if end-start < 6 {
 			break
+		}
+		// Every cluster requires at least three narrowed units and two
+		// cast delimiters. Count the existing bitset before walking a
+		// sparse window. A window crosses at most one word boundary.
+		word, bit := start>>6, uint(start&63)
+		mask := win.ghostMask[word] >> bit
+		if bit+span > 64 && word+1 < len(win.ghostMask) {
+			mask |= win.ghostMask[word+1] << (64 - bit)
+		}
+		if bits.OnesCount64(mask&((1<<span)-1)) < 3 {
+			continue
 		}
 		ghosts := 0
 		nonLatinEmojiGhosts := 0

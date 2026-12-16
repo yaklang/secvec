@@ -747,6 +747,33 @@ preserves findings and returns an error with incomplete `REVIEW` advice.
 `Advice.Status` includes capture and selection gaps beyond `Stats`. Bound
 queues upstream. Drain active calls before closing a worker.
 
+For independently delimited exports, `ReconstructedHTTPConfig` builds an
+opt-in `HTTPRecord1` configuration. Use it only when the trusted exporter
+documents the transformations. Disable every unsupported option in
+`cfg.Framing` before creating the plan. Keep the standard `HTTPWire1`
+plan for direct traffic.
+
+```go
+cfg, err := secvec.ReconstructedHTTPConfig(3, 4<<20)
+if err != nil { return err }
+plan, err := secvec.NewHTTPPlanWithBulkLimit(cfg, 1)
+if err != nil { return err }
+```
+
+This preset permits extended JSON, plaintext behind stale content coding,
+and a complete protobuf part exported with only the bare multipart media
+type. A declared MIME boundary still requires multipart framing. The
+binary option reverses a byte-to-Unicode mapping only for a structurally
+valid protobuf message or a verified gzip stream. `RestoredBinaryBytes`
+counts input bytes. Use decoded entity offsets after restoration.
+`ProtobufPart` and binary restoration remain visible as protocol anomalies.
+Supply capture completeness separately on each call.
+
+The preset admits up to 16,384 regions with dynamic selection capped at
+256. The aggregate reserve is 2 MiB. Scalar and transport decoding keep
+the 128 KiB standard budget. Reserve contention, invalid records and
+truncation still require checking the returned coverage and advice.
+
 For mixed traffic, share one plan across the workers in a trust domain.
 The following example permits two concurrent payload scans to borrow space
 above 128 KiB. Keep the number of slots below the number of workers.

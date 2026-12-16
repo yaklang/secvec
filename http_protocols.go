@@ -1014,75 +1014,90 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 // Returning false on pure printable UTF-8 text ensures strings like "\nhello" or "check.oastify.com"
 // stay whole scalar strings, while real nested messages are walked to isolate UTF-8 fields from binary/varints.
 func isValidProtoSubmessage(b []byte) bool {
-	if len(b) < 2 || len(b) > 65536 {
-		return false
+	// Follow a single opaque child iteratively. Its structure only
+	// matters if there is no second field corroborating the envelope.
+	// The field walk keeps its own independent depth limit.
+	for {
+		ok, child := protoShape(b, true)
+		if !ok || len(child) == 0 || utf8.Valid(child) {
+			return ok
+		}
+		b = child
 	}
-	// If the entire slice is valid printable UTF-8 text (no ASCII control bytes other than \t \r \n),
-	// treat it as a string scalar, never as coincidental wire tags!
-	if isPrintableUTF8Text(b) {
-		return false
+}
+
+// A declared top-level message only requires valid framing. The heuristic
+// for a nested message also rejects printable scalars and uncommon tags.
+// A lone length-delimited child needs one further check by the caller.
+func protoShape(b []byte, nested bool) (bool, []byte) {
+	if len(b) < 2 || nested && (len(b) > 65536 || isPrintableUTF8Text(b)) {
+		return false, nil
 	}
 	var groups [16]uint32
 	depth := 0
 	fields := 0
-	hasStructuredChild := false
+	var child []byte
 	rem := b
 	for len(rem) > 0 {
 		tag, n := readWireVarint(rem)
 		num := tag >> 3
 		// Real nested Protobuf schemas use practical tag numbers (1..65535); random binary blobs hit huge/0 tags.
-		if n == 0 || num == 0 || num > 65535 {
-			return false
+		if n == 0 || num == 0 || num > 1<<29-1 || nested && num > 65535 {
+			return false, nil
 		}
 		rem = rem[n:]
 		switch tag & 7 {
 		case 0: // VARINT
 			_, vn := readWireVarint(rem)
 			if vn == 0 {
-				return false
+				return false, nil
 			}
 			rem = rem[vn:]
 			fields++
 		case 1: // I64
 			if len(rem) < 8 {
-				return false
+				return false, nil
 			}
 			rem = rem[8:]
 			fields++
 		case 2: // LEN
 			size, cn := readWireVarint(rem)
 			if cn == 0 || size > uint64(len(rem)-cn) {
-				return false
+				return false, nil
 			}
 			rem = rem[cn:]
 			sub := rem[:int(size)]
 			rem = rem[int(size):]
 			fields++
-			if len(sub) > 0 && (utf8.Valid(sub) || isValidProtoSubmessage(sub)) {
-				hasStructuredChild = true
-			}
+			child = sub
 		case 3: // SGROUP
 			if depth == len(groups) {
-				return false
+				return false, nil
 			}
 			groups[depth] = uint32(num)
 			depth++
 		case 4: // EGROUP
 			if depth == 0 || groups[depth-1] != uint32(num) {
-				return false
+				return false, nil
 			}
 			depth--
 		case 5: // I32
 			if len(rem) < 4 {
-				return false
+				return false, nil
 			}
 			rem = rem[4:]
 			fields++
 		default:
-			return false
+			return false, nil
 		}
 	}
-	return depth == 0 && fields >= 1 && (fields >= 2 || hasStructuredChild)
+	if depth != 0 || fields == 0 {
+		return false, nil
+	}
+	if nested && fields == 1 {
+		return len(child) > 0, child
+	}
+	return true, nil
 }
 
 func isPrintableUTF8Text(b []byte) bool {

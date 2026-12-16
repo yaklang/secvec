@@ -292,6 +292,23 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 			pb.stats.DeclaredCodingMismatches++
 			return raw, false
 		}
+		// A record exporter can transcode the gzip header and payload
+		// together. Validate the entire stream, including CRC and size,
+		// through the same bounded inflater as the original wire path.
+		if opts.framing.RestoreLatin1Binary && !opts.framing.WireMessage && pb.stats.Issues == 0 &&
+			len(raw) >= 4 && len(raw) <= opts.decodeBytes && raw[0] == 0x1f && raw[1] == 0xc2 && raw[2] == 0x8b && raw[3] == 8 {
+			if restored := pb.restoreLatin1(raw); restored != nil {
+				result = pb.readHTTPGzip(restored, opts.decodeBytes, true)
+				if result.issue != 0 {
+					// This is a speculative record interpretation. Without a
+					// verified trailer the original bytes remain authoritative.
+					pb.stats.mark(HTTPContentCoding | result.issue)
+					return raw, false
+				}
+				pb.stats.RestoredBinaryBytes = len(raw)
+				break
+			}
+		}
 		result = pb.readHTTPGzip(raw, opts.decodeBytes, true)
 	case httpEqualFold(coding, "deflate"), httpEqualFold(coding, "x-deflate"),
 		httpEqualFold(coding, "identity, deflate"), httpEqualFold(coding, "deflate, identity"):

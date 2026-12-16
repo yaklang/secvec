@@ -72,6 +72,11 @@ type HTTPScanStats struct {
 	// Base64JSONBytes counts the encoded body bytes of a recognized
 	// envelope. Its output contributes to DecodedBytes.
 	Base64JSONBytes int
+	// RestoredBinaryBytes counts the supplied UTF-8 bytes before the
+	// lossless inverse of Latin-1 record export. Entity offsets are decoded.
+	RestoredBinaryBytes int
+	// ProtobufPart marks a verified part in a reconstructed record.
+	ProtobufPart bool
 	// Nonstandard tokens seen under the configured outer JSON contract.
 	// These counters do not imply a valid or fully scanned document.
 	JSONSingleQuoted, JSONBareKeys int
@@ -130,7 +135,7 @@ func (s *HTTPScanStats) mark(issue HTTPScanIssue) {
 func (s *HTTPScanStats) ProtocolAnomaly() bool {
 	const wire = HTTPMalformedHeader | HTTPFramingConflict | HTTPBodyLengthMismatch | HTTPChunkFraming
 	return s.Issues&wire != 0 || s.Smuggling != 0 || s.DeclaredCodingMismatches != 0 || s.UnfoldedHeaders != 0 || s.JSONRecordBreaks != 0 || s.Base64JSONBytes != 0 ||
-		s.JSONSingleQuoted != 0 || s.JSONBareKeys != 0
+		s.JSONSingleQuoted != 0 || s.JSONBareKeys != 0 || s.RestoredBinaryBytes != 0 || s.ProtobufPart
 }
 
 // VerifiedBusinessRead reports scan coverage before Top-K selection.
