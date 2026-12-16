@@ -9,6 +9,46 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
+func TestReturnedPredicate(t *testing.T) {
+	const check = "return 'blue' == 'blue' && '' == '"
+	for _, tc := range []struct {
+		input string
+		want  bool
+	}{
+		{"';" + check, true},
+		{`"; return "role_a"==="role_a"||""==="`, true},
+		{"';return 'team'=='team'&&''=='", true},
+		{check, false},
+		{"';" + check + "'", false},
+		{"';" + strings.Replace(check, "blue", "Blue", 1), false},
+		{"';" + strings.Replace(check, "==", "=", 1), false},
+		{"';" + strings.Replace(check, "&&", "&", 1), false},
+		{"';" + strings.Replace(check, "''", "'open'", 1), false},
+		{"';" + strings.Replace(check, "return", "example", 1), false},
+		{"\";" + check, false},
+		{"';" + check + "note", false},
+		{"';" + check + " other='", false},
+		{"';" + strings.Replace(check, "blue", "blue\\", 1), false},
+		{"function ready() { return 'blue' == 'blue' && '' == ''; }", false},
+	} {
+		s := newPayloadStream([]byte(tc.input))
+		if !s.next() {
+			t.Fatal(s.err)
+		}
+		var d PayloadDetection
+		ok := s.boundScalar(&d)
+		if ok != tc.want || ok && (!d.Alert || d.Review || d.Family != ClassNoSQLiLDAPi ||
+			d.Source != PayloadFromBehavior || d.Evidence.DominantChain != "returned_predicate" ||
+			!d.Evidence.Localized || d.Evidence.Decoded || d.Evidence.ByteStart != 0 || d.Evidence.ByteEnd != len(tc.input)) {
+			t.Errorf("predicate match=%v on %q", ok, tc.input)
+		}
+		if s.boundScalar(&PayloadDetection{Prediction: Prediction{AllowlistVetoed: true}}) || s.boundScalar(&PayloadDetection{Alert: true}) {
+			t.Error("overrode a prior decision")
+		}
+		s.close()
+	}
+}
+
 func TestBoundScalarGuards(t *testing.T) {
 	for _, text := range []string{
 		"select @@counter", "print @@counter", "or 2 between 1 and 5", "and 6 between 2 and 8",

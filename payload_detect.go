@@ -284,7 +284,7 @@ func (s *payloadStream) next() bool {
 		opts.CollectDecodedLayout = true
 	} else if len(b) == len(s.raw) && indexRecipient(b) {
 		opts.CollectDecodedLayout, opts.ExtendedLayout = true, true
-	} else if len(b) == len(s.raw) && len(b) > 0 && b[0] == ' ' && displayMethod(b) != 0 {
+	} else if len(b) == len(s.raw) && (indexPredicate(b) || len(b) > 0 && b[0] == ' ' && displayMethod(b) != 0) {
 		opts.CollectRawLayout, opts.ExtendedLayout = true, true
 	} else if opts.CollectRawLayout && b[0] == '{' && b[1] == '{' {
 		opts.ExtendedLayout = true

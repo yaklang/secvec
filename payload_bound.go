@@ -12,7 +12,7 @@ import (
 // never establishes this witness.
 func (s *payloadStream) boundScalar(r *PayloadDetection) bool {
 	p := &r.Prediction
-	if r.Alert || !p.IsAttack || p.AllowlistVetoed || s.sum.inCodeFence || len(s.raw) != len(s.bytes) {
+	if r.Alert || !p.IsAttack && !indexPredicate(s.raw) || p.AllowlistVetoed || s.sum.inCodeFence || len(s.raw) != len(s.bytes) {
 		return false
 	}
 	sc := s.ws.sc
@@ -25,6 +25,11 @@ func (s *payloadStream) boundScalar(r *PayloadDetection) bool {
 	var family, role string
 	start, end := 0, len(s.raw)
 	switch {
+	case indexPredicate(s.raw) && !st.HasDecoded &&
+		(argumentLayout{s.raw, sc.TrackRuns(ragel.TrackRaw)}).returnedPredicate():
+		family, role = ClassNoSQLiLDAPi, "returned_predicate"
+	case !p.IsAttack:
+		return false
 	case r.Review && p.Label == ClassSSTI && !st.HasDecoded && sc.TrackUnfencedHits(ragel.TrackRaw, s.engine.ids.sstiExprGadget) > 0 &&
 		executionCallback(argumentLayout{s.raw, sc.TrackRuns(ragel.TrackRaw)}.requestFilter()):
 		// The option map generally exceeds the small layout's limit.
@@ -54,6 +59,48 @@ func (s *payloadStream) boundScalar(r *PayloadDetection) bool {
 	r.Family, r.Source, r.Risk = family, PayloadFromBehavior, 1
 	r.Evidence = PayloadMatch{ByteStart: start, ByteEnd: end, Localized: true, DominantChain: role}
 	return true
+}
+
+func indexPredicate(b []byte) bool {
+	return len(b) >= 24 && len(b) <= ragel.MaxLayoutBytes && (b[0] == '\'' || b[0] == '"') &&
+		b[1] == ';' && b[len(b)-1] == b[0]
+}
+
+func (p *valueCursor) equality() bool {
+	p.take(' ')
+	if !p.take('=') || !p.take('=') {
+		return false
+	}
+	p.take('=')
+	p.take(' ')
+	return true
+}
+
+// A complete return statement or a constant comparison by itself is
+// ordinary code. Require a split string on both sides of the returned
+// predicate. The inner equality binds two identical, case-sensitive
+// literals. The outer comparison must leave the original quote open.
+func (t argumentLayout) returnedPredicate() bool {
+	p := valueCursor{argumentLayout: t}
+	q := t.b[0]
+	if !p.take(q) || !p.take(';') {
+		return false
+	}
+	p.take(' ')
+	if string(p.ident()) != "return" || !p.take(' ') {
+		return false
+	}
+	left := p.quotedName()
+	if len(left) == 0 || !p.equality() || !bytes.Equal(left, p.quotedName()) {
+		return false
+	}
+	p.take(' ')
+	op := t.at(p.i).after
+	if op != '&' && op != '|' || !p.take(op) || !p.take(op) {
+		return false
+	}
+	p.take(' ')
+	return p.take(q) && p.take(q) && p.equality() && p.take(q) && p.i+1 == t.runs.Len() && p.take(0)
 }
 
 // Consume a delimiter, allowing a single space on either side. The
