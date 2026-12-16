@@ -896,6 +896,13 @@ stdin without opening sockets. Capture defaults to unknown, so certified
 throughput is zero unless the input contract justifies `-capture complete`.
 The default requires wire framing. `-wire=false` selects delimited records.
 Every admitted result is checked against an uncached serial shadow scan.
+Both paths use the same byte budget across reloads. For example,
+`-stage-bytes 524288 -standard-bytes 131072 -record-reserve` reserves
+space for larger plain bodies, multipart uploads and untransformed JSON
+or form records. Each structured field and each transport, content, charset
+or MIME decoder keeps the 128 KiB limit. The request admission cap is
+independent. Omitting both reserve flags keeps uniform stage limits.
+
 Reload verifies the exact embedded review asset, then alternates equivalent
 plans. The input digest includes framing and labels. Wall throughput includes
 work distribution, optional counters and comparison. Latency measures
