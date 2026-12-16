@@ -59,7 +59,7 @@ go build -tags minirehs_regions -o "$work/scale" ./cmd/secvec-scale-bench
 | [01](01_explain_tiers) | `go run ./examples/01_explain_tiers` | 观察 64、128、256 维向量的共同前缀、白盒特征与解释 |
 | [02](02_train_and_eval) | `go run ./examples/02_train_and_eval` | 本地训练、评估、降维、增量学习和模型序列化 |
 | [03](03_http_and_wire_pipeline) | `go run ./examples/03_http_and_wire_pipeline` | 双向 HTTP 流、传输层特征、级联分类和聚类 |
-| [04](04_wild_github_audit) | `go run ./examples/04_wild_github_audit -split=wild_holdout -show=0` | 按家族评估 `PredictPayload2x`，与文档级 `DetectPayload` 分开计数 |
+| [04](04_wild_github_audit) | `go run ./examples/04_wild_github_audit -split=wild_holdout -decisions-json` | 分别统计 `PredictPayload2x` 和 `DetectPayload`，列出复核、覆盖与证据区间命中。将 `-decisions-json` 换成 `-show=0` 可查看分类器的家族明细 |
 | [05](05_long_doc_and_waf_ndr) | `go run ./examples/05_long_doc_and_waf_ndr` | 长文分段、代码围栏、证据定位和会话分析 |
 
 ## 数据集与使用范围
