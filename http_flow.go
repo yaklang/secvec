@@ -2819,13 +2819,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						gqlAdded := pb.dissectGraphQLDocument(strBytes, true, limit-added)
 						added += gqlAdded
 						count += gqlAdded
-					} else if strict && (pb.regions == nil || pb.regions.business == nil) && added < limit &&
-						(bytes.Contains(strBytes, []byte(`\u`)) || bytes.Contains(strBytes, []byte(`\U`)) || bytes.Contains(strBytes, []byte(`\x`))) {
-						if unescVal, metaEsc := unescapeJSONRawSlice(strBytes, pb, 4096); metaEsc && len(unescVal) > 0 {
-							pb.addBytes(LocBody, pb.partName("json_unesc@", k), pb.fieldString(unescVal), unescVal)
-							added++
-							count++
-						}
 					}
 				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(strBytes), strBytes) {
 					pb.addOverflow(LocBody, resolveLastKey("json_item"), reqSliceString(reqBase, reqStr, strBytes), strBytes)

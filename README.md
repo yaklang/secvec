@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="site/assets/img/hero-banner.svg" alt="SecVec v0.3.1 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
+  <img src="site/assets/img/hero-banner.svg" alt="SecVec v0.3.5 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
 </p>
 
 # SecVec
 
 [![CI](https://github.com/yaklang/secvec/actions/workflows/ci.yml/badge.svg)](https://github.com/yaklang/secvec/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.3.1)
-[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.3.1)
+[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.3.5)
+[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.3.5)
 [![License](https://img.shields.io/badge/license-MIT-177669.svg)](LICENSE)
 
 **Context-Aware Security Detection & HTTP Traffic Intelligence**
@@ -15,9 +15,9 @@
 
 SecVec is a Go library for examining **arbitrary bytes** or **one HTTP request**. It runs locally on the CPU and ships with its own classifiers. A gateway, WAF, NDR sensor or proxy can use the result to triage alerts, inspect an API parameter or locate evidence in a long document.
 
-**v0.3.1** refines HTTP chain-completion provenance, genre-consistent field screening, bounded bulk-reserve workers, business workload classification, operational review/incomplete bucketing and telemetry/enforcement validation on `minirehs v0.2.5`, while keeping the unified result, coverage contract and all 15 embedded models unchanged. Start with a mirrored copy of traffic. The caller owns enforcement. Optional semantic ranking needs separate models.
+**v0.3.5** adds Ghost Bits (`(byte) ch` / `ch & 0xFF` narrowing-cast) defense across payload and HTTP inputs, dual-view HTTP smuggling & 20+ XFF/Real-IP/routing trust-header poisoning checks with all-base IPv4/IPv6 canonicalization, structured XML/SOAP, GraphQL, recursive Protobuf Wire-AST, Multipart/HPP differential and anti-padding sentinel completeness (`VerifiedBusinessRead`), multi-format deserialization (Java `ACED0005`/Hessian/XStream/Fastjson/Jackson, PHP POP/Phar polyglot, Python Pickle `v0–v5`, .NET, Ruby Marshal, prototype pollution) plus SSRF/EL differentials, and a 12-class business parameter domain lattice with dynamic route folding and request-response exchange context (`AnalyzeExchangeInto`), while preserving the unified result, coverage contract and all 15 embedded models on `minirehs v0.2.5`. Start with a mirrored copy of traffic. The caller owns enforcement. Optional semantic ranking needs separate models.
 
-[Website / 中文](https://yaklang.io/secvec/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.1)
+[Website / 中文](https://yaklang.io/secvec/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.5)
 
 **For maintainers · 算法维护**　SecVec 基础攻击检测进入长尾维护阶段。遇到大面积漏报、误报或覆盖下降时，优先解决共同根因。参见[长尾排查与主要矛盾处理方法](CONTRIBUTING.md)。
 
@@ -28,7 +28,7 @@ Use Go **1.22.12** or later. In an existing module, run just the last command.
 ```sh
 mkdir secvec-demo && cd secvec-demo
 go mod init example.org/secvec-demo
-go get github.com/yaklang/secvec@v0.3.1
+go get github.com/yaklang/secvec@v0.3.5
 ```
 
 Both `CGO_ENABLED=0` and `CGO_ENABLED=1` work. The latter requires a C compiler. The `minirehs_regions` tag enables the structured HTTP detector with either backend. The two programs below are independent. Save one at a time as `main.go`.
@@ -183,8 +183,8 @@ The [frozen engine](https://github.com/yaklang/secvec/commit/0dc38e265d5a738a3c6
 
 - **WCP** — The project's seven-panel replay added 3 detections and lost none. False alerts and reviews were unchanged. All 3,333 reviews were on negatives (0.4386%). Of 2,340 incomplete requests, 45 alerted and 2,295 needed review. Complete requests accounted for 72.74% of input bytes. The 20,000-row subset is included once. Attack and benign traffic have different field-count distributions.
 - **CSIC HTTP 2010** — The positive column is the dataset's anomaly label, including business deviations. Interpret 7,887 as alerts on anomalies. Neither a schema violation nor a missing business constraint establishes an attack.
-- **Payloads** — In **v0.3.1**, `DetectPayload` on the bundled `wild_holdout` split reaches **1,641 / 1,709 (96.02%)** hits at 128d (**1,562** exact families, **0 / 1,845** false alerts, **1** review, **0** incomplete, **198 / 200** localized long-document needles) and **1,623 / 1,709 (94.97%)** hits at 64d (**1,543** exact families, **0 / 1,845** false alerts, **3** reviews, **197 / 200** needles), with bit-identical CGO and Pure Go decisions; the table above retains the frozen v0.3.0 (`0dc38e26`) multi-corpus baseline for like-for-like offline comparison. The older `PredictPayload2x` classifier reports 1,646 hits and 1,564 exact families on the same positives, 4 false alerts and 196 needle hits. The separate generated 735-sample holdout gave 99.32% and 98.37% class accuracy at 128d and 64d, with 0 false alerts on its 285 negatives.
-- **Difficult contexts** — On 20,600 constructed field-position controls, alerts fell from 2,556 to 2,542 in the v0.3.0 baseline. In v0.3.1, coherent minified-JS, source-code and fenced technical-article fields preserve their genre suppression across HTTP query, form and cookie percent-encoding when no unfenced hard exploit chain is present. [Additional comparisons and limits](https://github.com/yaklang/secvec/releases/tag/v0.3.1) include external and protocol diagnostics.
+- **Payloads** — In **v0.3.5**, `DetectPayload` on the bundled `wild_holdout` split reaches **1,641 / 1,709 (96.02%)** hits at 128d (**1,562** exact families, **0 / 1,845** false alerts, **1** review, **0** incomplete, **198 / 200** localized long-document needles) and **1,623 / 1,709 (94.97%)** hits at 64d (**1,543** exact families, **0 / 1,845** false alerts, **3** reviews, **197 / 200** needles), with bit-identical CGO and Pure Go decisions; the table above retains the frozen v0.3.0 (`0dc38e26`) multi-corpus baseline for like-for-like offline comparison. The older `PredictPayload2x` classifier reports 1,646 hits and 1,564 exact families on the same positives, 4 false alerts and 196 needle hits. The separate generated 735-sample holdout gave 99.32% and 98.37% class accuracy at 128d and 64d, with 0 false alerts on its 285 negatives.
+- **Difficult contexts** — On 20,600 constructed field-position controls, alerts fell from 2,556 to 2,542 in the v0.3.0 baseline. In v0.3.1–v0.3.5, coherent minified-JS, source-code and fenced technical-article fields preserve their genre suppression across HTTP query, form and cookie percent-encoding when no unfenced hard exploit chain is present, and `HTTPProfile.WithDomainIntelligence()` resolves domain-coherent `RichMarkup` and `CodeQueryDSL` reviews while elevating strict scalar (`IntID`, `UUID`, `Enum`, `Float`) domain violations. [Additional comparisons and limits](https://github.com/yaklang/secvec/releases/tag/v0.3.5) include external and protocol diagnostics.
 
 ## Performance
 
@@ -207,7 +207,7 @@ At 16 workers, CGO HTTP reached **2,960 Mbps** and shadow reached **3,404 Mbps**
 
 ## Upgrading from v0.2.12
 
-Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.1` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.5` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
+Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.5` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.5` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
 
 | Surface | Upgrade notes |
 | --- | --- |

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
-	"strings"
 )
 
 // classicalInspectMatch represents a format-verified deserialization, Phar archive,
@@ -221,6 +220,12 @@ func verifyRubyMarshalStream(b []byte) bool {
 	return false
 }
 
+var b64DeserPrefixes = [...][]byte{
+	[]byte("H4sIA"), []byte("rO0AB"), []byte("rO0ABX"), []byte("AAEAAAD"), []byte("/wEP"),
+	[]byte("gAJ"), []byte("gAN"), []byte("gAS"), []byte("gAW"), []byte("BAhv"), []byte("BAhU"), []byte("BAhC"),
+	[]byte("eJw"), []byte("eNo"), []byte("eNp"), []byte("eJx"),
+}
+
 func peelEncodedCompressedDeser(sample []byte) (string, bool) {
 	s := trimASCIISpaceBytes(sample)
 	if len(s) < 16 {
@@ -230,33 +235,38 @@ func peelEncodedCompressedDeser(sample []byte) (string, bool) {
 	if len(s) >= 18 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
 		s = s[1 : len(s)-1]
 	}
-	var urlBuf [1536]byte
 	if bytes.IndexByte(s[:min(len(s), 128)], '%') >= 0 {
-		n := 0
-		for i := 0; i < len(s) && n < len(urlBuf); i++ {
-			if s[i] == '%' && i+2 < len(s) {
-				hi, ok1 := hexNibble(s[i+1])
-				lo, ok2 := hexNibble(s[i+2])
-				if ok1 && ok2 {
-					urlBuf[n] = (hi << 4) | lo
-					n++
-					i += 2
-					continue
-				}
-			} else if s[i] == '+' {
-				// Keep '+' if part of standard Base64; %2B already decoded to '+' above
-			}
-			urlBuf[n] = s[i]
-			n++
-		}
-		s = urlBuf[:n]
+		return peelURLDecodedDeser(s)
 	}
+	return peelCleanBase64Deser(s)
+}
 
-	// Candidate Base64 slice: either whole value or embedded Base64 token with well-known binary serialization/compression prefix
-	cand := findBase64DeserCandidate(s)
-	if len(cand) < 16 {
+func peelURLDecodedDeser(s []byte) (string, bool) {
+	var urlBuf [1536]byte
+	n := 0
+	for i := 0; i < len(s) && n < len(urlBuf); i++ {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, ok1 := hexNibble(s[i+1])
+			lo, ok2 := hexNibble(s[i+2])
+			if ok1 && ok2 {
+				urlBuf[n] = (hi << 4) | lo
+				n++
+				i += 2
+				continue
+			}
+		}
+		urlBuf[n] = s[i]
+		n++
+	}
+	return peelCleanBase64Deser(urlBuf[:n])
+}
+
+func peelCleanBase64Deser(s []byte) (string, bool) {
+	off := findBase64DeserCandidateIdx(s)
+	if off < 0 || len(s)-off < 16 {
 		return "", false
 	}
+	cand := s[off:]
 
 	// Clean whitespace/newlines and normalize URL-safe Base64 ('-' -> '+', '_' -> '/')
 	var b64Clean [1536]byte
@@ -295,23 +305,15 @@ func peelEncodedCompressedDeser(sample []byte) (string, bool) {
 	return "", false
 }
 
-func findBase64DeserCandidate(s []byte) []byte {
-	// Well-known Base64 prefixes for Gzip (H4sIA), Zlib (eJw, eNo, eNp, eJx), Java Ser (rO0AB),
-	// Pickle v1..v5 (gAE, gAJ, gAN, gAS, gAW), Ruby Marshal (BAhv, BAhU, BAhd, BAhB),
-	// .NET BinaryFormatter (AAEAAAD/////), .NET ViewState (/wEP, +wEP)
-	prefixes := [...]string{
-		"H4sIA", "rO0AB", "rO0ABX", "AAEAAAD", "/wEP",
-		"gAJ", "gAN", "gAS", "gAW", "BAhv", "BAhU", "BAhC",
-		"eJw", "eNo", "eNp", "eJx",
-	}
-	for _, p := range prefixes {
-		if idx := bytes.Index(s, []byte(p)); idx >= 0 {
+func findBase64DeserCandidateIdx(s []byte) int {
+	for _, p := range b64DeserPrefixes {
+		if idx := bytes.Index(s, p); idx >= 0 {
 			if idx == 0 || !isBase64AlphaNum(s[idx-1]) {
-				return s[idx:]
+				return idx
 			}
 		}
 	}
-	return nil
+	return -1
 }
 
 func isBase64AlphaNum(c byte) bool {
@@ -319,13 +321,79 @@ func isBase64AlphaNum(c byte) bool {
 }
 
 func matchTextualDeserialization(sample []byte) (string, bool) {
-	// Unescape JSON \uXXXX / \xXX on a stack/temp buffer if needed so escaped "@type", "$type", or class names are transparent
-	s := sample
-	if bytes.IndexByte(s, '\\') >= 0 {
-		if unesc, _ := unescapeJSONRawSlice(s, nil, 8192); len(unesc) > 0 {
-			s = unesc
-		}
+	if chain, ok := matchTextualDeserializationView(sample); ok {
+		return chain, true
 	}
+	if bytes.IndexByte(sample, '\\') >= 0 &&
+		(containsMIMEFoldASCII(sample, `\u`) || containsMIMEFoldASCII(sample, `\x`) || bytes.Contains(sample, []byte(`\"`))) {
+		return matchTextualDeserializationEscaped(sample)
+	}
+	return "", false
+}
+
+func matchTextualDeserializationEscaped(sample []byte) (string, bool) {
+	var buf [4096]byte
+	n := unescapeJSONIntoStackBuf(sample, buf[:])
+	if n == 0 {
+		return "", false
+	}
+	return matchTextualDeserializationView(buf[:n])
+}
+
+func unescapeJSONIntoStackBuf(src, dst []byte) int {
+	n := 0
+	for i := 0; i < len(src) && n < len(dst); i++ {
+		if src[i] == '\\' && i+1 < len(src) {
+			switch src[i+1] {
+			case '"', '\\', '/':
+				dst[n] = src[i+1]
+				n++
+				i++
+				continue
+			case 'n':
+				dst[n] = '\n'
+				n++
+				i++
+				continue
+			case 'r':
+				dst[n] = '\r'
+				n++
+				i++
+				continue
+			case 't':
+				dst[n] = '\t'
+				n++
+				i++
+				continue
+			case 'x', 'X':
+				if i+3 < len(src) {
+					hi, ok1 := hexNibble(src[i+2])
+					lo, ok2 := hexNibble(src[i+3])
+					if ok1 && ok2 {
+						dst[n] = (hi << 4) | lo
+						n++
+						i += 3
+						continue
+					}
+				}
+			case 'u', 'U':
+				if i+5 < len(src) {
+					if u, ok := parseHex16Bytes(src[i+2 : i+6]); ok && u < 0x80 {
+						dst[n] = byte(u)
+						n++
+						i += 5
+						continue
+					}
+				}
+			}
+		}
+		dst[n] = src[i]
+		n++
+	}
+	return n
+}
+
+func matchTextualDeserializationView(s []byte) (string, bool) {
 
 	// 1. PHP Arbitrary-Length Serialized Object / Custom Serializable: O:+?<len>:"<ClassName>":<props>:{ or C:+?<len>:"<ClassName>":<len>:{
 	if matchPHPSerializedObject(s) {
@@ -642,29 +710,48 @@ func matchEscapedExpressionInjection(b []byte) (string, bool) {
 // matchSSRFDifferential detects multi-parser URL authority differentials (RFC 3986 vs WHATWG vs Java URL vs curl)
 // and obfuscated/rebinding internal SSRF targets without disturbing plain open-redirect backslash URLs.
 func matchSSRFDifferential(sample []byte) (string, bool) {
-	// Decode one layer of URL percent-encoding if needed, ONLY if `://` is present
-	s := sample
-	var decBuf [1024]byte
-	if !bytes.Contains(s, []byte("://")) && (containsMIMEFoldASCII(s, "%3a%2f%2f") || containsMIMEFoldASCII(s, "://")) {
-		n := 0
-		for i := 0; i < len(s) && n < len(decBuf); i++ {
-			if s[i] == '%' && i+2 < len(s) {
-				hi, ok1 := hexNibble(s[i+1])
-				lo, ok2 := hexNibble(s[i+2])
-				if ok1 && ok2 {
-					decBuf[n] = (hi << 4) | lo
-					n++
-					i += 2
-					continue
-				}
-			}
-			decBuf[n] = s[i]
-			n++
-		}
-		s = decBuf[:n]
+	if idx := bytes.Index(sample, []byte("://")); idx >= 0 {
+		return matchSSRFDifferentialAt(sample, idx)
 	}
+	if containsMIMEFoldASCII(sample, "%3a%2f%2f") {
+		return matchSSRFDifferentialPercentEncoded(sample)
+	}
+	return "", false
+}
 
+func matchSSRFDifferentialPercentEncoded(sample []byte) (string, bool) {
+	var decBuf [1024]byte
+	n := 0
+	for i := 0; i < len(sample) && n < len(decBuf); i++ {
+		if sample[i] == '%' && i+2 < len(sample) {
+			hi, ok1 := hexNibble(sample[i+1])
+			lo, ok2 := hexNibble(sample[i+2])
+			if ok1 && ok2 {
+				decBuf[n] = (hi << 4) | lo
+				n++
+				i += 2
+				continue
+			}
+		}
+		decBuf[n] = sample[i]
+		n++
+	}
+	s := decBuf[:n]
 	idx := bytes.Index(s, []byte("://"))
+	if idx < 0 {
+		return "", false
+	}
+	return matchSSRFDifferentialAt(s, idx)
+}
+
+func isAllowedSSRFScheme(sc []byte) bool {
+	return eqFoldASCII(sc, "http") || eqFoldASCII(sc, "https") ||
+		eqFoldASCII(sc, "gopher") || eqFoldASCII(sc, "dict") ||
+		eqFoldASCII(sc, "ldap") || eqFoldASCII(sc, "ldaps") ||
+		eqFoldASCII(sc, "rmi") || eqFoldASCII(sc, "tftp") || eqFoldASCII(sc, "netdoc")
+}
+
+func matchSSRFDifferentialAt(s []byte, idx int) (string, bool) {
 	if idx <= 0 || idx > 32 {
 		return "", false
 	}
@@ -677,10 +764,7 @@ func matchSSRFDifferential(sample []byte) (string, bool) {
 	if scStart > 0 && s[scStart-1] == '`' {
 		return "", false
 	}
-	scheme := string(bytes.ToLower(s[scStart:idx]))
-	switch scheme {
-	case "http", "https", "gopher", "dict", "ldap", "ldaps", "rmi", "tftp", "netdoc":
-	default:
+	if !isAllowedSSRFScheme(s[scStart:idx]) {
 		return "", false
 	}
 
@@ -712,8 +796,8 @@ func matchSSRFDifferential(sample []byte) (string, bool) {
 
 	// Differential 2: Backslash \@ or \ authority confusion (`http://safe.example.com\@127.0.0.1:8080`)
 	if bs := bytes.IndexByte(rawAuth, '\\'); bs > 0 {
-		rightHost := strings.TrimLeft(string(rawAuth[bs+1:]), "@")
-		if isInternalOrObfuscatedSSRFHost([]byte(rightHost)) || isInternalOrObfuscatedSSRFHost(rawAuth[:bs]) {
+		rightHost := bytes.TrimLeft(rawAuth[bs+1:], "@")
+		if isInternalOrObfuscatedSSRFHost(rightHost) || isInternalOrObfuscatedSSRFHost(rawAuth[:bs]) {
 			return "ssrf_backslash_authority_differential", true
 		}
 	}
@@ -758,29 +842,89 @@ func isInternalOrObfuscatedSSRFHost(hostPort []byte) bool {
 	return isSSRFRebindingOrInternalServiceHost(hostPort)
 }
 
+func parseHex16Bytes(b []byte) (uint16, bool) {
+	if len(b) < 4 {
+		return 0, false
+	}
+	var out uint16
+	for i := 0; i < 4; i++ {
+		nib, ok := hexNibble(b[i])
+		if !ok {
+			return 0, false
+		}
+		out = (out << 4) | uint16(nib)
+	}
+	return out, true
+}
+
+func eqFoldASCII(b []byte, s string) bool {
+	if len(b) != len(s) {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		cb := b[i]
+		if cb >= 'A' && cb <= 'Z' {
+			cb += 'a' - 'A'
+		}
+		cs := s[i]
+		if cs >= 'A' && cs <= 'Z' {
+			cs += 'a' - 'A'
+		}
+		if cb != cs {
+			return false
+		}
+	}
+	return true
+}
+
+func hasSuffixFoldASCII(b []byte, suffix string) bool {
+	return len(b) >= len(suffix) && eqFoldASCII(b[len(b)-len(suffix):], suffix)
+}
+
+func hasPrefixFoldASCII(b []byte, prefix string) bool {
+	return len(b) >= len(prefix) && eqFoldASCII(b[:len(prefix)], prefix)
+}
+
 func isSSRFRebindingOrInternalServiceHost(hostPort []byte) bool {
 	h := hostPort
 	if c := bytes.LastIndexByte(h, ':'); c > 0 && bytes.IndexByte(h, ']') < 0 {
 		h = h[:c]
 	}
-	low := strings.ToLower(string(h))
 	switch {
-	case low == "localtest.me" || strings.HasSuffix(low, ".localtest.me"),
-		low == "lvh.me" || strings.HasSuffix(low, ".lvh.me"),
-		low == "vcap.me" || strings.HasSuffix(low, ".vcap.me"),
-		low == "kubernetes.default.svc" || strings.HasPrefix(low, "kubernetes.default.svc."),
-		low == "metadata.google.internal" || low == "instance-data":
+	case eqFoldASCII(h, "localtest.me") || hasSuffixFoldASCII(h, ".localtest.me"),
+		eqFoldASCII(h, "lvh.me") || hasSuffixFoldASCII(h, ".lvh.me"),
+		eqFoldASCII(h, "vcap.me") || hasSuffixFoldASCII(h, ".vcap.me"),
+		eqFoldASCII(h, "kubernetes.default.svc") || hasPrefixFoldASCII(h, "kubernetes.default.svc."),
+		eqFoldASCII(h, "metadata.google.internal") || eqFoldASCII(h, "instance-data"):
 		return true
-	case strings.HasSuffix(low, ".nip.io"), strings.HasSuffix(low, ".xip.io"), strings.HasSuffix(low, ".sslip.io"):
-		// Extract embedded IP prefix before .nip.io / .xip.io / .sslip.io
+	case hasSuffixFoldASCII(h, ".nip.io") || hasSuffixFoldASCII(h, ".xip.io") || hasSuffixFoldASCII(h, ".sslip.io"):
 		for _, sfx := range [...]string{".nip.io", ".xip.io", ".sslip.io"} {
-			if strings.HasSuffix(low, sfx) {
-				prefix := strings.ReplaceAll(low[:len(low)-len(sfx)], "-", ".")
-				// Check trailing 4 octets of prefix
-				parts := strings.Split(prefix, ".")
-				if len(parts) >= 4 {
-					ipCandidate := strings.Join(parts[len(parts)-4:], ".")
-					p := parseTrustIPToken([]byte(ipCandidate), false, false)
+			if hasSuffixFoldASCII(h, sfx) {
+				var ipBuf [64]byte
+				base := h[:len(h)-len(sfx)]
+				if len(base) > len(ipBuf) {
+					break
+				}
+				n := copy(ipBuf[:], base)
+				for i := 0; i < n; i++ {
+					if ipBuf[i] == '-' {
+						ipBuf[i] = '.'
+					}
+				}
+				// Find start of last 4 dot-separated labels in ipBuf[:n]
+				dots := 0
+				start := 0
+				for i := n - 1; i >= 0; i-- {
+					if ipBuf[i] == '.' {
+						dots++
+						if dots == 4 {
+							start = i + 1
+							break
+						}
+					}
+				}
+				if dots >= 3 {
+					p := parseTrustIPToken(ipBuf[start:n], false, false)
 					if p.valid && (p.scope == ipScopeLoopback || p.scope == ipScopePrivate || p.scope == ipScopeMetadata) {
 						return true
 					}

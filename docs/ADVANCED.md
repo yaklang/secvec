@@ -29,9 +29,10 @@ For clustering and explanations, start with [vector tiers](../examples/01_explai
 
 Use keyed fields when constructing these public values. The compiler can then apply zero defaults to observations introduced after v0.2.12. Revisit fixed-width encodings of Go memory and golden snapshots. The model serialization format is separate.
 
-| Type | Additional v0.3.0 fields |
+| Type | Additional v0.3.0–v0.3.5 fields |
 | --- | --- |
-| `HTTPScanStats` | `UnfoldedHeaders`, `UnfoldedBytes`, `JSONRecordBreaks`, `Base64JSONBytes`, `JSONSingleQuoted`, `JSONBareKeys` |
+| `HTTPScanStats` | `UnfoldedHeaders`, `UnfoldedBytes`, `JSONRecordBreaks`, `Base64JSONBytes`, `JSONSingleQuoted`, `JSONBareKeys`, `Smuggling`, `TrustHeaders`, `TrustHeaderCount`, `SmuggledRequests`, `GraphQLFlags`, `XMLFlags`, `GhostBits`, `DeclaredCodingMismatches`, `HPPMergedGroups`, `ProtoSkippedBinaryBlobs`, `OmittedSentinelBytes`, `PaddingBypassHits`, `SentinelCapped` |
+| `HTTPFramingOptions` (regions) | `UntrustedClientIPHeaders`, `RecoverPlaintextCoding` |
 | `HTTPSourceMap` | `Base64JSONBytes` |
 | `InnerProjection` | `RawXMLAttributes` |
 | `InnerTrack` | `Carriers` |
@@ -309,11 +310,25 @@ fmt.Println(inspection.Alert, inspection.Review, inspection.Signals)
 ```
 
 The profile covers method and route template, query keys, form fields and
-JSON leaves from all admitted fields, including those outside K. It tracks
-value type, length range and punctuation. Changes can trigger review on
-their own. Select profiles by trusted service identity and refresh them
-offline when APIs change. Route templates can contain static path segments.
-Protect profiles accordingly. The live path never learns from traffic.
+JSON leaves from all admitted fields, including those outside K. Dynamic
+REST route segments (integers, UUIDs, ULIDs, hex digests and prefixed
+identifier tokens) fold automatically into canonical route templates, and
+each observed field tracks a 12-class semantic domain lattice (`IntID`,
+`Float`, `UUID`, `HashToken`, `Timestamp`, `Enum`, `Contact`, `URLPath`,
+`NaturalText`, `JSONSubdoc`, `RichMarkup`, `CodeQueryDSL`) discoverable via
+`profile.FieldDomain(method, path, loc, key)`. Calling
+`profile.WithDomainIntelligence()` activates domain-aware screening:
+strict scalar domains (`IntID`, `Float`, `UUID`, `Enum`, `Timestamp`,
+`HashToken`) raise `HTTPBehaviorDomainViolation` on syntax-breaking
+injection probes, whereas mature `RichMarkup` and `CodeQueryDSL` domains
+resolve domain-coherent reviews (`HTTPResolvedBusinessDomain`) without
+suppressing cross-domain exploit chains. For full request-response
+correlation, `HTTPDetector.AnalyzeExchangeInto` pairs request intent with
+response status, headers and body signals (`analyzeResponseBody2x`) into an
+owned `HTTPExchangeAssessment`. Select profiles by trusted service identity
+and refresh them offline when APIs change. Route templates can contain
+static path segments. Protect profiles accordingly. The live path never
+learns from traffic.
 
 For a read-only data service that intentionally publishes an entire table,
 the host can declare that contract after authentication and routing.
@@ -764,7 +779,7 @@ on the target service before enabling the reserve.
 ### Classifying business types
 
 The [business example](../examples/12_business/main.go) requires a build
-with `minirehs_regions` and the optional business APIs included in v0.3.1.
+with `minirehs_regions` and the optional business APIs included in v0.3.5.
 Use it to break down false positives, coverage gaps and review rates by
 workload. Keep unknown requests in the denominator. Labels have no effect
 on security decisions, admission, ranking or enforcement.

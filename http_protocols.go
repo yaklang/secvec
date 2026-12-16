@@ -294,21 +294,28 @@ func (pb *httpParamBatch) emitHPPJoinedViews(loc ParamLocation, slotStart int) {
 			continue
 		}
 		occurrences := 1
+		hasDistinct := false
 		totalLen := len(pb.rawSlices[i])
-		opFragments := hasHPPSplitOperator(pb.rawSlices[i])
+		opFragments := 0
+		if hasHPPSplitOperator(pb.rawSlices[i]) {
+			opFragments++
+		}
 		for j := i + 1; j < scanEnd; j++ {
 			if pb.slots[j].loc == loc && pb.slots[j].name == key {
 				visited[j-slotStart] = true
 				occurrences++
+				if !bytes.Equal(pb.rawSlices[j], pb.rawSlices[i]) {
+					hasDistinct = true
+				}
 				if occurrences <= 16 {
 					totalLen += 1 + len(pb.rawSlices[j])
 					if hasHPPSplitOperator(pb.rawSlices[j]) {
-						opFragments = true
+						opFragments++
 					}
 				}
 			}
 		}
-		if occurrences < 2 || !opFragments || totalLen > 4096 {
+		if occurrences < 2 || !hasDistinct || opFragments < 2 || totalLen > 4096 {
 			continue
 		}
 		pb.stats.HPPMergedGroups++
@@ -329,8 +336,17 @@ func (pb *httpParamBatch) emitHPPJoinedViews(loc ParamLocation, slotStart int) {
 
 func hasHPPSplitOperator(b []byte) bool {
 	for i := 0; i < len(b); i++ {
-		switch b[i] {
-		case '\'', '"', '`', '<', '>', '*', '/', '-', ';', '|', '$', '{', '}', '(', ')', '%', '\\', '=':
+		c := b[i]
+		if c == '%' && i+2 < len(b) {
+			hi, ok1 := hexNibble(b[i+1])
+			lo, ok2 := hexNibble(b[i+2])
+			if ok1 && ok2 {
+				c = (hi << 4) | lo
+				i += 2
+			}
+		}
+		switch c {
+		case '\'', '"', '`', '<', '>', '*', '/', ';', '|', '$', '{', '}', '(', ')', '\\':
 			return true
 		}
 	}
