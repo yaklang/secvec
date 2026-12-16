@@ -147,3 +147,55 @@ func (a *argumentState) elementLookup(s *ragel.SyntaxSummary, f *ragel.FieldSynt
 	name := sourceWord(raw, f, uint32(left>>32), uint32(left))
 	return name != "" && name == sourceWord(raw, f, uint32(right>>32), uint32(right))
 }
+
+// A repeated closing element may interrupt both halves of the same
+// tag. The ordinary markup recognizer can recover at the inner end
+// without linking either half to the call. Keep a folded short-word ID
+// for the repeated element. Its prefix cannot also start the server
+// grammar. No text is removed, copied or rescanned.
+const (
+	// Bit 19 is above every server-binding state. The counter indexes
+	// token roles and never stores an offset into a transient buffer.
+	wrappedStart  uint64 = 1 << 19
+	wrappedOwner  byte   = 0xfe
+	wrappedScript byte   = 0xff
+)
+
+var wrappedRoles = [...]byte{
+	'>', wrappedScript, '<', '/', wrappedOwner, '>', '>',
+	argDialog, '(', argNumber, ')', ';',
+	'<', '<', '/', wrappedOwner, '>', '/', wrappedScript, '<', '/', wrappedOwner, '>', '>',
+}
+
+const wrappedDone = wrappedStart + uint64(len(wrappedRoles))
+
+// Require the same interrupted name on both sides of a complete,
+// standalone invocation. Only the number and terminator are optional.
+func wrappedStep(state uint64, c byte, gap, same, script bool) uint64 {
+	if gap || state < wrappedStart || state >= wrappedDone {
+		return 0
+	}
+	want := wrappedRoles[state-wrappedStart]
+	switch want {
+	case wrappedOwner:
+		if !same {
+			return 0
+		}
+	case wrappedScript:
+		if !script {
+			return 0
+		}
+	default:
+		if want == argNumber && c == ')' || want == ';' && c == '<' {
+			return state + 2
+		}
+		if c != want {
+			return 0
+		}
+	}
+	return state + 1
+}
+
+func (a *argumentState) wrappedCallBound(s *ragel.SyntaxSummary) bool {
+	return a[argFacts]>>bindingShift == wrappedDone && a[argFirstCall] != 0 && a[argEnd] == uint64(s.Processed) && !s.Status.Incomplete() && !s.Markup.Status.Incomplete()
+}

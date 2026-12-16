@@ -535,6 +535,9 @@ func argumentVote(sc *ragel.Scratch, raw string, lang ragel.SyntaxLanguage, s *r
 		if kind := a.behavior(s, lang); kind != 0 {
 			return kind, a
 		}
+		if lang == argumentWeb && a.wrappedCallBound(s) {
+			return HTTPBehaviorActiveMarkup, nil
+		}
 		if lang == ragel.SyntaxSQL && a.xmlProjectionBound(s, field, raw) {
 			return HTTPBehaviorSQL, nil
 		}

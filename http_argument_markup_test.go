@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"bytes"
 	"net/url"
 	"strings"
 	"testing"
@@ -126,6 +127,85 @@ func TestEmbeddedAccessBinding(t *testing.T) {
 						t.Fatal("leaked private binding")
 					}
 				}
+			}
+		}
+	}
+}
+
+// Test token ownership without constructing an active document.
+func TestWrappedMarkupRoles(t *testing.T) {
+	seq := []byte{'>', wrappedScript, '<', '/', wrappedOwner, '>', '>',
+		argDialog, '(', argNumber, ')', ';', '<', '<', '/', wrappedOwner, '>',
+		'/', wrappedScript, '<', '/', wrappedOwner, '>', '>'}
+	check := func(roles []byte, gap int) bool {
+		st := wrappedStart
+		for i, r := range roles {
+			st = wrappedStep(st, r, gap == i, r == wrappedOwner, r == wrappedScript)
+		}
+		return st == wrappedDone
+	}
+	for _, skip := range [][]byte{nil, {argNumber}, {';'}, {argNumber, ';'}} {
+		var roles []byte
+		for _, c := range seq {
+			if bytes.IndexByte(skip, c) < 0 {
+				roles = append(roles, c)
+			}
+		}
+		if !check(roles, -1) || check(append(roles, ';'), -1) {
+			t.Fatal("call boundary changed")
+		}
+		for j, c := range roles {
+			if check(roles, j) || check(roles[:j], -1) {
+				t.Fatalf("accepted gap or truncation at %d", j)
+			}
+			roles[j] = argName
+			if check(roles, -1) {
+				t.Fatalf("accepted unrelated token at %d", j)
+			}
+			roles[j] = c
+		}
+	}
+	s := &ragel.SyntaxSummary{Processed: 53, Bytes: 53}
+	a := argumentState{argFacts: wrappedDone << bindingShift, argFirstCall: 1, argEnd: 53}
+	if !a.wrappedCallBound(s) {
+		t.Fatal("lost complete invocation")
+	}
+	s.Processed++
+	if a.wrappedCallBound(s) {
+		t.Fatal("accepted trailing bytes")
+	}
+	s.Processed--
+	s.Markup.Status = ragel.SyntaxTruncated
+	if a.wrappedCallBound(s) {
+		t.Fatal("accepted truncated markup")
+	}
+}
+
+// The short-name ID must survive the field decoder's first fork.
+// A harmless label can never provide the executable tag or the call.
+func TestWrappedMarkupIdentity(t *testing.T) {
+	s, err := ragel.NewSyntaxState(ragel.SyntaxOptions{Languages: argumentWeb, Field: ragel.FieldPercent}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.SetTokenReducer(reduceWebArgument)
+	for _, tc := range []struct {
+		v     string
+		owner bool
+	}{
+		{"<</Label%3E", true}, {"%3C%3C%2FTiLe%3e", true},
+		{"<</tag2>", false}, {"<</longerthantheshortid>", false}, {" <</tile>", false},
+		{"<</tile >", false}, {"<</tile>label", false}, {"<</tile>label</tile>>paint()", false},
+	} {
+		b := []byte(tc.v)
+		for i := 0; i <= len(b); i++ {
+			s.Reset()
+			s.Push(b[:i])
+			s.Push(b[i:])
+			s.Finish()
+			a := (*argumentState)(s.FieldReduction())
+			if a == nil || a.wrappedCallBound(s.FieldSyntax().Summary) || (a[argFacts]>>bindingShift == wrappedStart+1) != tc.owner || (a[argParent] != 0) != tc.owner {
+				t.Fatalf("wrong owner state at %d for %q", i, tc.v)
 			}
 		}
 	}

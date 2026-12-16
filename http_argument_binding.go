@@ -49,11 +49,26 @@ func reduceWebArgument(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
 	state := a[argFacts] >> bindingShift
 	if state == 0 {
 		a.reduce(t, c)
-		if a[argCount] != 4 || a.at(0) != '<' || a.at(1) != '?' || a.at(2) != argServer ||
-			a[argGaps]&7 != 0 || !(gap && (c == '$' || c == '@') || c == '\r' || c == '\n') {
+		if a[argCount] != 4 || a.at(0) != '<' || a[argGaps]&7 != 0 {
+			return
+		}
+		if a.at(1) == '<' && a.at(2) == '/' && !gap && t.WordID() != 0 && !t.EqualFold("script") {
+			a[argParent] = t.WordID()
+			a[argFacts] |= wrappedStart << bindingShift
+			return
+		}
+		if a.at(1) != '?' || a.at(2) != argServer || !(gap && (c == '$' || c == '@') || c == '\r' || c == '\n') {
 			return
 		}
 		state = bindStart
+	} else if state >= wrappedStart {
+		a.reduce(t, c)
+		next := wrappedStep(state, c, gap, t.WordID() == a[argParent], t.EqualFold("script"))
+		if next == 0 || next == wrappedDone {
+			a[argParent] = 0
+		}
+		a[argFacts] = a[argFacts]&((1<<bindingShift)-1) | next<<bindingShift
+		return
 	} else {
 		names, words, gaps := a[argParent], a[argHead+1], a[argGaps]
 		a.reduce(t, c)
