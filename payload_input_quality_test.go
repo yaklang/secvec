@@ -32,6 +32,30 @@ func TestCleanIdentifiersHaveNoURLOrAuthEvidence(t *testing.T) {
 	}
 }
 
+func TestDecimalDNSLabelKeepsRedirectEvidence(t *testing.T) {
+	// Changing digits inside an opaque DNS label should not turn a
+	// redirect into evidence for an internal address.
+	for _, prefix := range []string{"https:\\\\", "http%3A%5C%5C"} {
+		control := EmbedPayload2xString(prefix + "3214677542.catalog.example/report")
+		if control[Dim2xSubOpenRedirect] < .9 || control[Dim2xSubURLAuthorityRisk] != 0 {
+			t.Fatalf("unexpected redirect control for %q", prefix)
+		}
+		for _, host := range []string{"3210177542.catalog.example", "80177.SHOP.example", "9901770177.orders.api.example"} {
+			v := EmbedPayload2xString(prefix + host + "/report")
+			for _, dim := range []int{DimPrimSSRFNetScheme, Dim2xSubURLAuthorityRisk, Dim2xSubOpenRedirect} {
+				if v[dim] != control[dim] {
+					t.Errorf("%s%s dimension %d = %g, want %g", prefix, host, dim, v[dim], control[dim])
+				}
+			}
+		}
+		for _, host := range []string{"localhost", "0177.0.0.1", "3210177542.catalog.internal", "3210177542.localhost.example", "3210177542.catalog.example@localhost"} {
+			if v := EmbedPayload2xString(prefix + host + "/report"); v[Dim2xSubURLAuthorityRisk] < .9 {
+				t.Errorf("%s%s lost internal authority evidence: %g", prefix, host, v[Dim2xSubURLAuthorityRisk])
+			}
+		}
+	}
+}
+
 func TestIPv6AuthorityUsesAddressScope(t *testing.T) {
 	model, err := DefaultPayloadModel()
 	if err != nil {

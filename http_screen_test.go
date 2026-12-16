@@ -25,6 +25,23 @@ func screenWorker(t *testing.T) (*HTTPFilter, HTTPMultiConfig, *HTTPRegionWorksp
 	return f, cfg, w
 }
 
+func TestScreenDNSLabelPreservesRedirect(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"/archive/", "/?next="} {
+		for _, host := range []string{"assets.catalog.example", "3210177542.catalog.example", "localhost"} {
+			raw := []byte("GET " + prefix + "https%3A%5C%5C" + host + "/file.png HTTP/1.1\r\nHost: app.example\r\n\r\n")
+			a, err := d.DetectInto(raw, cfg, nil, w)
+			if err != nil || !a.Alert || a.Incomplete || a.Review || a.Resolution != 0 || a.Attribution.Source != HTTPAlertConfirmation {
+				t.Fatalf("%s%s alert=%v review=%v incomplete=%v source=%s err=%v", prefix, host, a.Alert, a.Review, a.Incomplete, a.Attribution.Source, err)
+			}
+		}
+	}
+}
+
 func TestScreenCoverageAndReuse(t *testing.T) {
 	f, cfg, w := screenWorker(t)
 	request := func(value string) []byte {
