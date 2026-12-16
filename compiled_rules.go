@@ -319,6 +319,7 @@ type payloadRulesEngine struct {
 }
 
 type embedWorkspace struct {
+	witness      segmentWitness
 	sc           *ragel.Scratch
 	cv           canonicalView
 	docOuterJSON bool

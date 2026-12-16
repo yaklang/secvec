@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 )
 
 // SerializedContentFlags identifies format-verified serialized object or archive
@@ -12,15 +13,15 @@ import (
 type SerializedContentFlags uint16
 
 const (
-	SerializedJavaNative    SerializedContentFlags = 1 << iota // Java ObjectInputStream 0xACED0005 (raw/Base64/Gzip/Zlib)
-	SerializedJavaHessian                                      // Caucho Hessian / Hessian2 RPC object stream
-	SerializedJavaJSONPoly                                     // Fastjson @type or Jackson @class / DefaultTyping polymorphic JSON
-	SerializedJavaXML                                          // Java XMLDecoder / XStream / SnakeYAML polymorphic object graph
-	SerializedPHPObject                                        // PHP O:N:"Class": / C:N:"Class": serialized object
-	SerializedPharArchive                                      // PHP Phar polyglot archive (__HALT_COMPILER / GBMB manifest)
-	SerializedPythonPickle                                     // Python Pickle protocol 0..5 opcode stream
-	SerializedDotNet                                           // .NET BinaryFormatter / LosFormatter ViewState / Json.NET $type
-	SerializedRubyMarshal                                      // Ruby Marshal 4.8 (0x04 0x08) object stream
+	SerializedJavaNative   SerializedContentFlags = 1 << iota // Java ObjectInputStream 0xACED0005 (raw/Base64/Gzip/Zlib)
+	SerializedJavaHessian                                     // Caucho Hessian / Hessian2 RPC object stream
+	SerializedJavaJSONPoly                                    // Fastjson @type or Jackson @class / DefaultTyping polymorphic JSON
+	SerializedJavaXML                                         // Java XMLDecoder / XStream / SnakeYAML polymorphic object graph
+	SerializedPHPObject                                       // PHP O:N:"Class": / C:N:"Class": serialized object
+	SerializedPharArchive                                     // PHP Phar polyglot archive (__HALT_COMPILER / GBMB manifest)
+	SerializedPythonPickle                                    // Python Pickle protocol 0..5 opcode stream
+	SerializedDotNet                                          // .NET BinaryFormatter / LosFormatter ViewState / Json.NET $type
+	SerializedRubyMarshal                                     // Ruby Marshal 4.8 (0x04 0x08) object stream
 )
 
 // HasSerializedContent reports whether any format-verified serialized content was observed.
@@ -82,7 +83,7 @@ const (
 	clsBehXXE        = 5
 	clsBehDeser      = 10
 	clsBehSSRF       = 11
-	clsBehAuthTamper = 12
+	clsBehAuthTamper = 15 // HTTPBehaviorAuthTamper, distinct from wire trust violations.
 )
 
 func isPolymorphicTypeKeyName(keyName string) (isJavaKey, isDollarKey bool) {
@@ -102,38 +103,104 @@ func isPolymorphicTypeKeyName(keyName string) (isJavaKey, isDollarKey bool) {
 	return false, false
 }
 
-// mayHaveClassicalOrSerializedCandidate performs a fast single-pass precheck so clean
-// everyday scalars ("12345", "red+blue%20sky", "en-US") exit in nanoseconds with 0 allocations.
-func mayHaveClassicalOrSerializedCandidate(raw []byte, keyName string) bool {
-	if isJ, isD := isPolymorphicTypeKeyName(keyName); isJ || isD {
-		return true
+// JWTObservations retains token properties independently of exploit evidence.
+// A detector cannot establish an application's issuer or signing policy.
+type JWTObservations uint8
+
+const (
+	JWTUnsigned JWTObservations = 1 << iota
+	JWTRemoteKey
+	JWTUnsafeKey
+)
+
+func (m classicalInspectMatch) jwtObservation() JWTObservations {
+	switch m.chain {
+	case "jwt_alg_none_bypass":
+		return JWTUnsigned
+	case "jwt_key_reference":
+		return JWTRemoteKey
+	case "jwt_remote_key_url_injection":
+		return JWTRemoteKey | JWTUnsafeKey
+	case "jwt_kid_header_injection":
+		return JWTUnsafeKey
 	}
-	if len(keyName) >= 9 && (keyName[0] == '_' || bytes.IndexAny([]byte(keyName), "[._") >= 0) {
-		return true
+	return 0
+}
+
+// Gate expensive recognizers using the scanner's exact byte sets. The
+// mask is a negative filter only. It cannot establish a threat.
+type classicalPlan uint8
+
+const (
+	checkBinary classicalPlan = 1 << iota
+	checkEncoded
+	checkStructure
+	checkExpression
+	checkMarkupAuth
+	checkAuthority
+	checkAll = checkBinary | checkEncoded | checkStructure | checkExpression | checkMarkupAuth | checkAuthority
+)
+
+func inspectMaskedClassical(raw []byte, mask [4]uint64, n int, allowSSRF bool) (classicalInspectMatch, bool) {
+	if len(raw) != n {
+		return inspectDeserializationAndClassical(raw, "", allowSSRF)
 	}
-	n := len(raw)
 	if n < 6 {
-		return false
+		return classicalInspectMatch{}, false
 	}
-	b0 := raw[0]
-	if b0 == 0xac || b0 == 0x80 || b0 == 0x04 || b0 == 0x1f || b0 == 0x78 || b0 == 0x00 || b0 == 0xff ||
-		b0 == 'H' || b0 == 'c' || b0 == '(' || b0 == '<' || b0 == '{' || b0 == '[' || b0 == '!' {
-		return true
+	has := func(c byte) bool { return mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
+	var plan classicalPlan
+	if has(0) || has(0x80) || has(0xac) || has(0xff) || has(4) || has(0x1f) || hasRFC1950ZlibHeader(raw) ||
+		has('\n') && (raw[0] == 'c' || raw[0] == '(' || raw[0] == 'i') || n >= 28 && (has('_') || has('G') && has('B') && has('M')) {
+		plan |= checkBinary
 	}
-	// Unpadded alphanumeric Base64 serialized tokens (rO0AB..., H4sI..., BAh..., gAS..., eJw..., AAEAAAD..., Y29z..., KGRw...)
-	if n >= 12 && findBase64DeserCandidateIdx(raw[:min(n, 256)]) >= 0 {
-		return true
+	if n >= 12 && (has('%') || mask[1]&0x7fffffe != 0 && possibleEncodedPrefix(mask)) {
+		plan |= checkEncoded
 	}
-	limit := min(n, 4096)
-	for i := 0; i < limit; i++ {
-		switch raw[i] {
-		case '{', '[', '<', ':', '@', '$', '!', '*', '(', '%', '\\', '+', '/', '=', '_':
-			return true
-		case 0xac, 0x80, 0x1f, 0x78:
+	if has('<') || has('!') || has('\\') || has('[') || has('"') || has('@') || has('$') ||
+		has(':') && (has('O') || has('C') || has('o') || has('c') || has('.')) || has('{') && has('.') {
+		plan |= checkStructure
+	}
+	if has('{') && (has('\\') || has('+') || has('~')) {
+		plan |= checkExpression
+	}
+	if has('<') || has(')') && has('(') && has('=') || has('J') && has('e') && has('y') && has('.') {
+		plan |= checkMarkupAuth
+	}
+	if allowSSRF && (has(':') && has('/') || has('%') && has('3') && has('2')) {
+		plan |= checkAuthority
+	}
+	if plan == 0 && !(n >= 16 && n <= 128 && has('.') && (has('R') || has('r'))) {
+		return classicalInspectMatch{}, false
+	}
+	return inspectClassicalPlan(raw, "", allowSSRF, plan)
+}
+
+// Prefix pairs are derived from the same table as the byte matcher.
+var encodedPrefixes = func() (pairs [][2]byte) {
+	for _, p := range b64FixedPrefixes {
+		pair := [2]byte{p[0], p[1]}
+		seen := false
+		for _, a := range pairs {
+			if pair == a {
+				seen = true
+				break
+			}
+		}
+		if !seen {
+			pairs = append(pairs, pair)
+		}
+	}
+	return append(pairs, [2]byte{'g', 'A'}, [2]byte{'B', 'A'}, [2]byte{'e', 'A'}, [2]byte{'e', 'F'}, [2]byte{'e', 'J'}, [2]byte{'e', 'N'})
+}()
+
+func possibleEncodedPrefix(mask [4]uint64) bool {
+	for _, pair := range encodedPrefixes {
+		if mask[pair[0]>>6]&(uint64(1)<<(pair[0]&63)) != 0 && mask[pair[1]>>6]&(uint64(1)<<(pair[1]&63)) != 0 {
 			return true
 		}
 	}
-	return n >= 28 && bytes.HasSuffix(raw, []byte("GBMB"))
+	return false
 }
 
 // inspectDeserializationAndClassical runs fast zero-false-positive structural state machines:
@@ -148,7 +215,11 @@ func mayHaveClassicalOrSerializedCandidate(raw []byte, keyName string) bool {
 //     JWT header tampering (alg:none / jku / x5u / traversal kid), LDAP filter breakouts (*)(...);
 //   - SSRF multi-parser URL authority differentials (@, #@, \@, all-base obfuscated IP, nip.io/k8s).
 func inspectDeserializationAndClassical(raw []byte, keyName string, allowSSRF bool) (classicalInspectMatch, bool) {
-	if len(raw) == 0 || !mayHaveClassicalOrSerializedCandidate(raw, keyName) {
+	return inspectClassicalPlan(raw, keyName, allowSSRF, checkAll)
+}
+
+func inspectClassicalPlan(raw []byte, keyName string, allowSSRF bool, plan classicalPlan) (classicalInspectMatch, bool) {
+	if len(raw) == 0 {
 		return classicalInspectMatch{}, false
 	}
 
@@ -192,56 +263,74 @@ func inspectDeserializationAndClassical(raw []byte, keyName string, allowSSRF bo
 		}
 	}
 
+	// A qualified transformer or factory used as a complete scalar
+	// is different from a package name occurring in source or a log.
+	if len(sample) >= 16 && len(sample) <= 128 && bytes.IndexByte(sample, '.') > 0 && runtimeFactoryRef(sample) {
+		return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "runtime_factory_reference", isThreat: true}, true
+	}
 	// 1. Direct binary, compressed binary/text, & Phar polyglot deserialization check
-	if ser, chain, threat := matchBinaryOrArchiveDeser(sample, raw); ser != 0 || threat {
-		accSer |= ser
-		if threat {
-			return classicalInspectMatch{
-				family: ClassDeserialization, behavior: clsBehDeser,
-				chain: chain, serialized: accSer, isThreat: true,
-			}, true
+	if plan&checkBinary != 0 {
+		if ser, chain, threat := matchBinaryOrArchiveDeser(sample, raw); ser != 0 || threat {
+			accSer |= ser
+			if threat {
+				return classicalInspectMatch{
+					family: ClassDeserialization, behavior: clsBehDeser,
+					chain: chain, serialized: accSer, isThreat: true,
+				}, true
+			}
 		}
-	}
 
+	}
 	// 2. Peel URL -> Base64/URL-Base64 -> Gzip/Zlib head (Shiro/ViewState/Spring/Celery/Rails)
-	if ser, chain, threat := peelEncodedCompressedDeser(sample); ser != 0 || threat {
-		accSer |= ser
-		if threat {
-			return classicalInspectMatch{
-				family: ClassDeserialization, behavior: clsBehDeser,
-				chain: chain, serialized: accSer, isThreat: true,
-			}, true
+	if plan&checkEncoded != 0 {
+		if ser, chain, threat := peelEncodedCompressedDeser(sample); ser != 0 || threat {
+			accSer |= ser
+			if threat {
+				return classicalInspectMatch{
+					family: ClassDeserialization, behavior: clsBehDeser,
+					chain: chain, serialized: accSer, isThreat: true,
+				}, true
+			}
 		}
-	}
 
+	}
 	// 3. Text/Structured Deserialization: PHP POP, Jackson @class / 2-tuple, Fastjson @type,
 	//    .NET $type, XMLDecoder / XStream / SnakeYAML, Prototype Pollution
-	if ser, chain, threat := matchTextualDeserialization(sample); ser != 0 || threat {
-		accSer |= ser
-		if threat {
+	if plan&checkStructure != 0 && bytes.IndexAny(sample, `{[<:"!\@$`) >= 0 {
+		if ser, chain, threat := matchTextualDeserialization(sample); ser != 0 || threat {
+			accSer |= ser
+			if threat {
+				return classicalInspectMatch{
+					family: ClassDeserialization, behavior: clsBehDeser,
+					chain: chain, serialized: accSer, isThreat: true,
+				}, true
+			}
+		}
+
+	}
+	// 4. Escaped & Quote-Concatenated SSTI / EL / OGNL / SpEL / Jinja2 / Twig expressions
+	if plan&checkExpression != 0 && bytes.IndexByte(sample, '{') >= 0 {
+		if chain, ok := matchEscapedExpressionInjection(sample); ok {
 			return classicalInspectMatch{
-				family: ClassDeserialization, behavior: clsBehDeser,
+				family: ClassSSTI, behavior: clsBehTemplate,
 				chain: chain, serialized: accSer, isThreat: true,
 			}, true
 		}
-	}
 
-	// 4. Escaped & Quote-Concatenated SSTI / EL / OGNL / SpEL / Jinja2 / Twig expressions
-	if chain, ok := matchEscapedExpressionInjection(sample); ok {
-		return classicalInspectMatch{
-			family: ClassSSTI, behavior: clsBehTemplate,
-			chain: chain, serialized: accSer, isThreat: true,
-		}, true
 	}
-
 	// 5. Classical XML/Markup/Auth/Directory Gaps: XInclude XXE, SSI, XSLT, JWT tamper, LDAPi
-	if m, ok := matchFoundationalClassicalGaps(sample, allowSSRF); ok {
-		m.serialized |= accSer
-		return m, true
-	}
+	var m classicalInspectMatch
+	if plan&checkMarkupAuth != 0 {
+		var ok bool
+		m, ok = matchFoundationalClassicalGaps(sample, allowSSRF)
+		if ok {
+			m.serialized |= accSer
+			return m, true
+		}
 
+	}
 	// 6. SSRF Multi-Parser URL Authority Differential
-	if allowSSRF {
+	if allowSSRF && plan&checkAuthority != 0 {
 		if chain, ok := matchSSRFDifferential(sample); ok {
 			return classicalInspectMatch{
 				family: ClassSSRF, behavior: clsBehSSRF,
@@ -250,10 +339,28 @@ func inspectDeserializationAndClassical(raw []byte, keyName string, allowSSRF bo
 		}
 	}
 
-	if accSer != 0 {
-		return classicalInspectMatch{serialized: accSer, isThreat: false}, false
+	m.serialized = accSer
+	return m, false
+}
+
+func runtimeFactoryRef(s []byte) bool {
+	s = trimASCIISpaceBytes(s)
+	if !hasPrefixFoldASCII(s, "runtime.") && !hasPrefixFoldASCII(s, "org.apache.commons.collections.functors.") && !hasPrefixFoldASCII(s, "org.apache.commons.collections4.functors.") {
+		return false
 	}
-	return classicalInspectMatch{}, false
+	_, cls, ok := bytes.Cut(s, []byte("."))
+	if !ok {
+		return false
+	}
+	if !hasPrefixFoldASCII(s, "runtime.") {
+		cls = s[bytes.LastIndexByte(s, '.')+1:]
+	}
+	for _, name := range [...]string{"invokertransformer", "instantiatetransformer", "clonetransformer", "prototypetransformer", "prototypeclonefactory", "prototypeserializationfactory", "instantiatefactory", "chainedtransformer", "constanttransformer"} {
+		if eqFoldASCII(cls, name) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasPrototypePollutionPath(b []byte) bool {
@@ -282,12 +389,12 @@ func hasPharPolyglotArchive(full []byte) bool {
 		}
 	}
 	head := full[:min(len(full), 16384)]
-	if containsMIMEFoldASCII(head, "__halt_compiler") && hasAnyPHPSerializedObject(full[:min(len(full), 32768)]) {
+	if bytes.IndexByte(head, '_') >= 0 && containsMIMEFoldASCII(head, "__halt_compiler") && hasAnyPHPSerializedObject(full[:min(len(full), 32768)]) {
 		return true
 	}
 	if len(full) > 16384 {
 		tail := full[len(full)-16384:]
-		if containsMIMEFoldASCII(tail, "__halt_compiler") && hasAnyPHPSerializedObject(tail) {
+		if bytes.IndexByte(tail, '_') >= 0 && containsMIMEFoldASCII(tail, "__halt_compiler") && hasAnyPHPSerializedObject(tail) {
 			return true
 		}
 	}
@@ -304,6 +411,20 @@ func hasRFC1950ZlibHeader(b []byte) bool {
 	// RFC 1950 CMF/FLG: CM == 8 (deflate), CINFO <= 7 (<=32K window), (CMF*256 + FLG) % 31 == 0
 	cmf, flg := b[0], b[1]
 	return (cmf&0x0f) == 8 && (cmf>>4) <= 7 && cmf >= 0x28 && ((uint16(cmf)<<8)|uint16(flg))%31 == 0
+}
+
+// The pooled decompressor may retain its input until Reset. Keep the
+// decode scratch on the stack for uncompressed candidates.
+func matchDecodedBinaryDeser(decoded []byte) (SerializedContentFlags, string, bool) {
+	if hasGzipHeader(decoded) || hasRFC1950ZlibHeader(decoded) {
+		cp := append([]byte(nil), decoded...)
+		return matchBinaryOrArchiveDeser(cp, cp)
+	}
+	ser, chain, threat := matchUncompressedBinaryDeser(decoded)
+	if !threat && hasPharPolyglotArchive(decoded) {
+		return ser | SerializedPharArchive | SerializedPHPObject, "php_phar_polyglot", true
+	}
+	return ser, chain, threat
 }
 
 func matchBinaryOrArchiveDeser(sample, full []byte) (SerializedContentFlags, string, bool) {
@@ -480,6 +601,45 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 
 	for i := 0; i < len(ops); i++ {
 		switch ops[i] {
+		// Do not interpret bytes inside length-delimited values, frame
+		// headers or numeric operands as opcodes. The view can end in
+		// a truncated frame, so check sizes before advancing.
+		case 0x95, 'G': // FRAME header or BINFLOAT
+			if len(ops)-i < 9 {
+				return false, false
+			}
+			i += 8
+		case 'J', 'j', 'r', 0x84:
+			i += 4
+		case 'M', 0x83:
+			i += 2
+		case 'K', 'q', 'h', 0x82:
+			i++
+		case 'U', 'C', 0x8c, 0x8a, 'X', 'T', 'B', 0x8b, 0x8d, 0x8e, 0x96:
+			rest := ops[i+1:]
+			var size uint64
+			var width int
+			switch ops[i] {
+			case 'U', 'C', 0x8c, 0x8a:
+				if len(rest) < 1 {
+					return false, false
+				}
+				width, size = 1, uint64(rest[0])
+			case 0x8d, 0x8e, 0x96:
+				if len(rest) < 8 {
+					return false, false
+				}
+				width, size = 8, binary.LittleEndian.Uint64(rest)
+			default:
+				if len(rest) < 4 {
+					return false, false
+				}
+				width, size = 4, uint64(binary.LittleEndian.Uint32(rest))
+			}
+			if size > uint64(len(rest)-width) {
+				return false, false
+			}
+			i += width + int(size)
 		case 'c', 'i': // GLOBAL / INST: "<module>\n<attr>\n"
 			if isProto0 && i > 0 && ops[i] == 'i' && ops[i-1] != '(' {
 				continue
@@ -527,7 +687,7 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 			if sawCallable {
 				sawInvoke = true
 			}
-		case '}', ']', ')', 0x94, 0x95, 0x85, 0x86, 0x87:
+		case '}', ']', ')', 0x94, 0x85, 0x86, 0x87:
 			sawStructOp = true
 		case '.': // STOP
 			if sawCallable && sawInvoke {
@@ -644,14 +804,29 @@ func classifyRubyMarshalStream(b []byte) (valid bool, dangerous bool) {
 	if !hasSymOrObj {
 		return false, false
 	}
+	// Symbols in a session hash can contain arbitrary framework names.
+	// Require an object/class binding for broad namespace indicators.
 	if containsAnyFold(b,
 		"gem::installer", "gem::specfetcher", "gem::requirement", "gem::package",
 		"gem::stubspecification", "gem::source", "deprecatedinstancevariableproxy",
 		"activesupport::deprecation", "activesupport::broadcastlogger",
 		"net::writeadapter", "net::bufferedio", "net::protocol",
-		"erb", "webrick", "drb::", "open3", "kernel", "tempfile",
-		"rack::", "sprockets::", "actiondispatch::", " nokogiri") {
+		"webrick", "drb::", "open3", "kernel", "tempfile") {
 		return true, true
+	}
+	for i := 0; i+4 < len(b); i++ {
+		if b[i+1] != ':' || (b[i] != 'o' && b[i] != 'u' && b[i] != 'U' && b[i] != 'C' && b[i] != 'e') {
+			continue
+		}
+		n := int(int8(b[i+2])) - 5
+		if n < 1 || n > len(b)-i-3 {
+			continue
+		}
+		cls := b[i+3 : i+3+n]
+		if bytes.Equal(cls, []byte("ERB")) ||
+			(bytes.HasPrefix(cls, []byte("Rack::")) || bytes.HasPrefix(cls, []byte("Sprockets::")) || bytes.HasPrefix(cls, []byte("ActionDispatch::")) || bytes.HasPrefix(cls, []byte("Nokogiri::"))) && containsAnyFold(b, "@command", "@method_id", "@delegate_dc_obj", "@socket", "@src") {
+			return true, true
+		}
 	}
 	return true, false
 }
@@ -773,13 +948,15 @@ func peelCleanBase64Deser(s []byte) (SerializedContentFlags, string, bool) {
 		if qLen < 12 {
 			continue
 		}
-		var rawDec [4096]byte
+		// Decode may write three bytes for every quartet, including the
+		// last quartet of a bounded prefix without trailing padding.
+		var rawDec [len(b64Clean) / 4 * 3]byte
 		dn, err := base64.StdEncoding.Decode(rawDec[:], b64Clean[:qLen])
 		if dn < 6 && err != nil {
 			continue
 		}
 		decoded := rawDec[:dn]
-		if ser, chain, threat := matchBinaryOrArchiveDeser(decoded, decoded); ser != 0 || threat {
+		if ser, chain, threat := matchDecodedBinaryDeser(decoded); ser != 0 || threat {
 			accSer |= ser
 			if threat {
 				return accSer, "b64_" + chain, true
@@ -822,43 +999,37 @@ var b64FixedPrefixes = [...][]byte{
 	[]byte("aW52b2tlcnRyYW5zZm9ybWVy"),
 }
 
-func findBase64DeserCandidateIdx(s []byte) int {
-	best := -1
-	consider := func(idx int) {
-		if idx >= 0 && (idx == 0 || !isBase64AlphaNum(s[idx-1])) {
-			if best < 0 || idx < best {
-				best = idx
-			}
-		}
-	}
+// Index the fixed signatures once. Only inspect token boundaries and
+// compare prefixes with the same first byte. Keep the dynamic families'
+// original 4 KiB search budget and the full fixed-prefix search range.
+var b64ByFirst = func() (out [256][][]byte) {
 	for _, p := range b64FixedPrefixes {
-		if idx := bytes.Index(s, p); idx >= 0 {
-			consider(idx)
-		}
+		out[p[0]] = append(out[p[0]], p)
 	}
-	// O(N) scan for dynamic 3-char families:
-	// - Python Pickle v1..v5: 0x80 0x01..0x05 -> "gAE".."gAX"
-	// - Ruby Marshal 4.8: 0x04 0x08 -> "BAg".."BAj"
-	// - RFC 1950 Zlib 0x78 (0x01/0x5E/0x9C/0xDA/FDICT): "eA", "eF", "eJ", "eN"
-	limit := min(len(s)-12, 4096)
-	for i := 0; i <= limit; i++ {
-		if best >= 0 && i >= best {
-			break
-		}
+	return
+}()
+
+func findBase64DeserCandidateIdx(s []byte) int {
+	for i := 0; i <= len(s)-12; i++ {
+		c := s[i]
 		if i > 0 && isBase64AlphaNum(s[i-1]) {
 			continue
 		}
-		c0, c1, c2 := s[i], s[i+1], s[i+2]
-		switch {
-		case c0 == 'g' && c1 == 'A' && c2 >= 'E' && c2 <= 'X':
-			consider(i)
-		case c0 == 'B' && c1 == 'A' && c2 >= 'g' && c2 <= 'j':
-			consider(i)
-		case c0 == 'e' && (c1 == 'A' || c1 == 'F' || c1 == 'J' || c1 == 'N') && isBase64AlphaNum(c2):
-			consider(i)
+		if i <= 4096 {
+			b, d := s[i+1], s[i+2]
+			switch {
+			case c == 'g' && b == 'A' && d >= 'E' && d <= 'X', c == 'B' && b == 'A' && d >= 'g' && d <= 'j',
+				c == 'e' && (b == 'A' || b == 'F' || b == 'J' || b == 'N') && isBase64AlphaNum(d):
+				return i
+			}
+		}
+		for _, p := range b64ByFirst[c] {
+			if bytes.HasPrefix(s[i:], p) {
+				return i
+			}
 		}
 	}
-	return best
+	return -1
 }
 
 func isBase64AlphaNum(c byte) bool {
@@ -1462,6 +1633,7 @@ func foldEscapedExpressionIntoStack(b []byte) (string, bool) {
 // 4. JWT header tampering (alg:none / jku / x5u / path-traversal kid);
 // 5. LDAP filter breakouts (*)(uid=*, *)(&(...), )(|(password=*).
 func matchFoundationalClassicalGaps(sample []byte, allowSSRF bool) (classicalInspectMatch, bool) {
+	var observed classicalInspectMatch
 	if bytes.IndexByte(sample, '<') >= 0 {
 		// 1. XInclude XXE
 		if containsMIMEFoldASCII(sample, "xi:include") && containsMIMEFoldASCII(sample, "href=") &&
@@ -1500,10 +1672,10 @@ func matchFoundationalClassicalGaps(sample []byte, allowSSRF bool) (classicalIns
 	// 5. JWT Header Tampering: eyJ<b64url>.<b64url>.[sig] with alg:none / jku / x5u / traversal kid
 	if idx := bytes.Index(sample, []byte("eyJ")); idx >= 0 && (idx == 0 || !isBase64AlphaNum(sample[idx-1])) {
 		if chain, ok := inspectJWTHdrTamperCold(sample[idx:]); ok {
-			return classicalInspectMatch{
-				family: ClassAuthTamper, behavior: clsBehAuthTamper,
-				chain: chain, isThreat: true,
-			}, true
+			return classicalInspectMatch{family: ClassAuthTamper, behavior: clsBehAuthTamper,
+				chain: chain, isThreat: true}, true
+		} else if chain != "" {
+			observed.chain = chain
 		}
 	}
 
@@ -1517,7 +1689,46 @@ func matchFoundationalClassicalGaps(sample []byte, allowSSRF bool) (classicalIns
 		}, true
 	}
 
-	return classicalInspectMatch{}, false
+	return observed, false
+}
+
+// joseStrings borrows unescaped top-level strings from the validated
+// header. Nested values, numbers and escapes take the full JSON path.
+type joseStrings struct{ alg, kid, jku, x5u []byte }
+
+func simpleJOSE(b []byte) (joseStrings, bool) {
+	var h joseStrings
+	if !json.Valid(b) || b[0] != '{' || bytes.IndexByte(b, '\\') >= 0 {
+		return h, false
+	}
+	b = trimASCIISpaceBytes(b[1:])
+	for len(b) > 0 && b[0] == '"' {
+		k, n := readJSONStringBytes(b, 0)
+		b = trimASCIISpaceBytes(b[n:])
+		if len(b) < 2 || b[0] != ':' {
+			return h, false
+		}
+		b = trimASCIISpaceBytes(b[1:])
+		if len(b) == 0 || b[0] != '"' {
+			return h, false
+		}
+		value, end := readJSONStringBytes(b, 0)
+		switch string(k) {
+		case "alg":
+			h.alg = value
+		case "kid":
+			h.kid = value
+		case "jku":
+			h.jku = value
+		case "x5u":
+			h.x5u = value
+		}
+		b = trimASCIISpaceBytes(b[end:])
+		if len(b) > 0 && b[0] == ',' {
+			b = trimASCIISpaceBytes(b[1:])
+		}
+	}
+	return h, len(b) == 1 && b[0] == '}'
 }
 
 func inspectJWTHdrTamperCold(tok []byte) (string, bool) {
@@ -1541,18 +1752,35 @@ func inspectJWTHdrTamperCold(tok []byte) (string, bool) {
 	if err != nil || dn < 10 || hdrDec[0] != '{' {
 		return "", false
 	}
-	hdr := hdrDec[:dn]
-	if containsMIMEFoldASCII(hdr, `"alg"`) &&
-		(containsMIMEFoldASCII(hdr, `"none"`) && (dot1+1+dot2Rel+1 == len(tok) || tok[dot1+1+dot2Rel+1] <= ' ' || tok[dot1+1+dot2Rel+1] == '"' || tok[dot1+1+dot2Rel+1] == '&')) {
+	// Only bind top-level JOSE parameters. A URL elsewhere in the
+	// header or an unrelated string "none" proves nothing about the key.
+	h, flat := simpleJOSE(hdrDec[:dn])
+	if !flat {
+		var v struct{ Alg, Kid, Jku, X5u string }
+		if json.Unmarshal(append([]byte(nil), hdrDec[:dn]...), &v) != nil {
+			return "", false
+		}
+		h = joseStrings{[]byte(v.Alg), []byte(v.Kid), []byte(v.Jku), []byte(v.X5u)}
+	}
+	if len(h.kid) != 0 && containsAnyFold(h.kid, "../", `..\`, "/dev/null", "/proc/", "/etc/", "' union ", "\" union ", "|", ";") {
+		return "jwt_kid_header_injection", true
+	}
+	remote := false
+	for _, u := range [...][]byte{h.jku, h.x5u} {
+		if !hasPrefixFoldASCII(u, "https://") && !hasPrefixFoldASCII(u, "http://") {
+			continue
+		}
+		remote = true
+		if _, bad := matchSSRFDifferential(u); bad {
+			return "jwt_remote_key_url_injection", true
+		}
+	}
+	sig := tok[dot1+1+dot2Rel+1:]
+	if eqFoldASCII(h.alg, "none") && (len(sig) == 0 || sig[0] <= ' ' || sig[0] == '"' || sig[0] == '&') {
 		return "jwt_alg_none_bypass", true
 	}
-	if (containsMIMEFoldASCII(hdr, `"jku"`) || containsMIMEFoldASCII(hdr, `"x5u"`)) &&
-		containsAnyFold(hdr, "http://", "https://") {
-		return "jwt_remote_key_url_injection", true
-	}
-	if containsMIMEFoldASCII(hdr, `"kid"`) &&
-		containsAnyFold(hdr, "../", "..\\", "/dev/null", "/proc/", "/etc/", "' union ", "\" union ", "|", ";") {
-		return "jwt_kid_header_injection", true
+	if remote {
+		return "jwt_key_reference", false
 	}
 	return "", false
 }
@@ -1565,7 +1793,7 @@ func matchSSRFDifferential(sample []byte) (string, bool) {
 			return chain, true
 		}
 	}
-	if containsMIMEFoldASCII(sample, "%3a%2f%2f") {
+	if bytes.IndexByte(sample, '%') >= 0 && containsMIMEFoldASCII(sample, "%3a%2f%2f") {
 		return matchSSRFDifferentialPercentEncoded(sample)
 	}
 	return "", false
@@ -1682,7 +1910,7 @@ func matchSSRFDifferentialAt(s []byte, idx int) (string, bool) {
 		if p.scope == ipScopeMetadata {
 			return "ssrf_cloud_metadata_target", true
 		}
-		if p.obfuscated && (p.scope == ipScopeLoopback || p.scope == ipScopePrivate || p.scope == ipScopeMetadata) {
+		if p.obfuscated && !p.literalLoopback && (p.scope == ipScopeLoopback || p.scope == ipScopePrivate || p.scope == ipScopeMetadata) {
 			return "ssrf_obfuscated_ip_authority", true
 		}
 	}

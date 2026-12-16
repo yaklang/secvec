@@ -35,8 +35,10 @@ const (
 	// HTTPBehaviorDomainViolation identifies high-certainty violation of a route
 	// parameter's learned business semantic domain lattice.
 	HTTPBehaviorDomainViolation
+	// HTTPBehaviorAuthTamper identifies corroborated token tampering.
+	HTTPBehaviorAuthTamper
 
-	httpBehaviorMax = HTTPBehaviorDomainViolation
+	httpBehaviorMax = HTTPBehaviorAuthTamper
 )
 
 // MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
@@ -52,18 +54,41 @@ type HTTPBehaviorEvidence struct {
 	Location ParamLocation
 }
 
+// Auth headers carry a credential contract. An unsigned object in an
+// arbitrary application field has no such contract. Preserve the observation
+// and let independent evidence, including the request model, decide.
+func (s *HTTPScanStats) tokenThreat(m classicalInspectMatch, f httpParamRef) bool {
+	if m.chain == "" {
+		return m.isThreat
+	}
+	obs := m.jwtObservation()
+	s.JWT |= obs
+	if obs == JWTUnsigned {
+		switch f.name {
+		case "authorization", "proxy-authorization", "x-auth-token", "access_token", "id_token", "refresh_token":
+			return true
+		}
+		return false
+	}
+	return m.isThreat
+}
+
 // captureBehavior runs before top-K admission and before the scanner reuses
 // its lane. A decoded operator must not corroborate a raw-only chain.
 func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
 	st := &sc.Stats
 	f := w.frame.batch.slots[index]
 	meta := &w.views.fields[index]
+	cache := &w.embed.witness
 	var pendingGhost ghostBitsMatch
 	var hasPendingGhost bool
 	if w.context.screen && !st.HasFences {
 		rawSlice := w.frame.batch.rawSlices[index]
 		allowCRLF := f.loc == LocHeader || f.loc == LocQuery || f.loc == LocCookie || f.loc == LocPath
-		gm, ok := inspectGhostBits(rawSlice, meta.filename, allowCRLF)
+		gm, ok := cache.ghost, cache.ghostOK
+		if !cache.ready || meta.filename || (!allowCRLF && gm.flags&HTTPGhostBitsHeaderCRLF != 0) {
+			gm, ok = inspectGhostBits(rawSlice, meta.filename, allowCRLF)
+		}
 		w.frame.batch.stats.SerializedContent |= gm.serialized
 		if ok {
 			w.frame.batch.stats.GhostBits |= gm.flags
@@ -130,13 +155,18 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		}
 		rawSlice := w.frame.batch.rawSlices[index]
 		allowSSRF := !w.context.securityReport.active && !w.context.telemetry.active && !meta.filename
-		cm, ok := inspectDeserializationAndClassical(rawSlice, f.name, allowSSRF)
+		java, dollar := isPolymorphicTypeKeyName(f.name)
+		reuse := cache.ready && !java && !dollar && (len(f.name) < 9 || !hasPrototypePollutionPath([]byte(f.name)))
+		cm, ok := cache.raw, cache.rawOK
+		if !reuse || (!allowSSRF && cm.family == ClassSSRF) {
+			cm, ok = inspectDeserializationAndClassical(rawSlice, f.name, allowSSRF)
+		}
 		serFlags := cm.serialized
-		threat := ok && cm.isThreat
-		if ok && cm.isThreat && cm.behavior != 0 && w.context.evidence.Kind == 0 {
+		threat := w.frame.batch.stats.tokenThreat(cm, f)
+		if ok && threat && cm.behavior != 0 && w.context.evidence.Kind == 0 {
 			w.context.evidence = HTTPBehaviorEvidence{
 				Kind:     HTTPBehavior(cm.behavior),
-				Track:    ragel.TrackDecoded,
+				Track:    ragel.TrackRaw,
 				Index:    index,
 				Location: f.loc,
 			}
@@ -144,12 +174,16 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			return
 		}
 		if st.HasDecoded && st.NormLen > 0 && !meta.truncated {
-			cmDec, okDec := inspectDeserializationAndClassical(sc.NormBytes(), f.name, allowSSRF)
+			cmDec, okDec := cache.decoded, cache.decodedOK
+			if !reuse || !cache.decodedReady || (!allowSSRF && cmDec.family == ClassSSRF) {
+				cmDec, okDec = inspectDeserializationAndClassical(sc.NormBytes(), f.name, allowSSRF)
+			}
 			serFlags |= cmDec.serialized
-			if okDec && cmDec.isThreat {
+			decThreat := w.frame.batch.stats.tokenThreat(cmDec, f)
+			if okDec && decThreat {
 				threat = true
 			}
-			if okDec && cmDec.isThreat && cmDec.behavior != 0 && w.context.evidence.Kind == 0 {
+			if okDec && decThreat && cmDec.behavior != 0 && w.context.evidence.Kind == 0 {
 				w.context.evidence = HTTPBehaviorEvidence{
 					Kind:     HTTPBehavior(cmDec.behavior),
 					Track:    ragel.TrackDecoded,

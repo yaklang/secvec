@@ -73,6 +73,12 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 	return issues
 }
 
+// VerifiedBusinessRead requires complete scan coverage and enough capacity
+// for every eligible field under the configured selection policy.
+func (r *HTTPRegionReport) VerifiedBusinessRead() bool {
+	return !r.SelectionCapped && r.Stats.VerifiedBusinessRead()
+}
+
 // HTTPRegionWorkspace is single-owner reusable storage. Keep one per worker.
 // Framing metadata and peer statistics scale with N. The scanner uses at most
 // eight independent lanes and the dense feature buffers scale with K.
@@ -737,6 +743,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		if hit {
 			w.captureLane(i, len(raw), sc)
 			w.embed.sc, w.embed.keepTypeEvidence = sc, false
+			w.embed.witness.ready = false
 			meta := &w.views.fields[i]
 			var pending *pendingSpectrum
 			if w.delaySpectrum {

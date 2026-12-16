@@ -66,7 +66,7 @@ LIMITS = {
     "location": 5,
     "role": 9,
     "family": 14,
-    "behavior": 14,
+    "behavior": 15,
     "basis": 8,
     "depth": 4,
     "status": 255,

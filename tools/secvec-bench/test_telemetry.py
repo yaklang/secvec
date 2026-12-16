@@ -143,14 +143,14 @@ class TestTelemetry(unittest.TestCase):
             family=9, behavior=9, basis=8, location=5, role=3
         )
         m.validate(directive)
-        for fam, beh in ((10, 10), (11, 11), (12, 12), (13, 13), (0, 14)):
+        for fam, beh in ((10, 10), (11, 11), (12, 12), (13, 13), (0, 14), (12, 15)):
             v035 = sample(20, alerts=6)
             v035["clusters"][0].update(
                 family=fam, behavior=beh, basis=0, location=3, role=3
             )
             m.validate(v035)
         bad_beh = sample(20, alerts=6)
-        bad_beh["clusters"][0].update(family=10, behavior=15, basis=0)
+        bad_beh["clusters"][0].update(family=10, behavior=16, basis=0)
         with self.assertRaises(ValueError):
             m.validate(bad_beh)
         bad_basis = sample(20, alerts=6)

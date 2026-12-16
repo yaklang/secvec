@@ -241,8 +241,8 @@ func TestProtobufWireASTAndPlaintextCodingRecoveryAndAntiPadding(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if dBen.Alert || dBen.Regions.Stats.OmittedFields == 0 || !dBen.Regions.Stats.VerifiedBusinessRead() {
-			t.Fatalf("expected 160KB clean padded request to have VerifiedBusinessRead=true Alert=false: alert=%v omitted=%d verified=%v",
+		if dBen.Alert || dBen.Regions.Stats.OmittedFields == 0 || !dBen.Incomplete || !dBen.Regions.Stats.SentinelSwept() || dBen.Regions.Stats.VerifiedBusinessRead() {
+			t.Fatalf("expected 160KB clean padded request to have sentinel-only coverage, VerifiedBusinessRead=false Alert=false: alert=%v omitted=%d verified=%v",
 				dBen.Alert, dBen.Regions.Stats.OmittedFields, dBen.Regions.Stats.VerifiedBusinessRead())
 		}
 

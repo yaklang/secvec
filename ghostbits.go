@@ -481,8 +481,10 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 
 	// Step A: Fold Ghost-Bit Hex Table Lookups (Jackson charToHex[ch & 0xFF] / URL %XX / \xXX)
 	var foldedBuf [1024]byte
-	if folded, hexGhost := foldGhostHexLookups(win, foldedBuf[:0]); hexGhost {
-		cast = folded
+	var foldedMask [16]uint64
+	mask := &win.ghostMask
+	if folded, hexGhost := foldGhostHexLookups(win, foldedBuf[:0], &foldedMask); hexGhost {
+		cast, mask = folded, &foldedMask
 		extraFlags |= HTTPGhostBitsHexLookup
 	}
 
@@ -558,7 +560,9 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_jndi_lookup",
 			}, true
 		}
-		if hasGhostSQLi(cast) && (!hasGhostSQLi(orig) || win.opGhost > 0 || extraFlags != 0) {
+		if hasGhostSQLi(cast) && (!hasGhostSQLi(orig) || extraFlags != 0 ||
+			bytes.Count(cast, []byte("'")) > bytes.Count(orig, []byte("'")) ||
+			bytes.Count(cast, []byte(`"`)) > bytes.Count(orig, []byte(`"`))) {
 			return ghostBitsMatch{
 				family: ClassSQLi, behavior: behSQL,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
@@ -572,7 +576,7 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_xss",
 			}, true
 		}
-		if hasGhostCMDi(cast) && (!hasGhostCMDi(orig) || win.opGhost > 0 || extraFlags != 0) {
+		if hasGhostCMDi(cast, mask) {
 			return ghostBitsMatch{
 				family: ClassCMDi, behavior: behCommand,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
@@ -776,7 +780,8 @@ func hasGhostProximityCluster(win *ghostCastWindow) (string, uint8, bool) {
 			matched = true
 		case nonLatinEmojiGhosts >= 3 && nonLatinScripts >= 2 && nonLatinHardOps >= 2 && plainAlnum >= 3 && adjPlainToGhostOp && hasPairedSyntax:
 			matched = true
-		case nonLatinEmojiGhosts >= 8 && nonLatinScripts >= 2 && nonLatinHardOps >= 3 && castLetters >= 4 && hasPairedSyntax:
+		case nonLatinEmojiGhosts >= 8 && nonLatinScripts >= 2 && nonLatinHardOps >= 3 && castLetters >= 4 && hasPairedSyntax &&
+			(plainAlnum != 0 || !sawAngle || hasCastTagName(b[start:end])):
 			matched = true
 		}
 		if matched {
@@ -795,6 +800,28 @@ func hasGhostProximityCluster(win *ghostCastWindow) (string, uint8, bool) {
 		}
 	}
 	return "", 0, false
+}
+
+// In a fully non-ASCII run, angle brackets can arise accidentally
+// from the low bytes of letters. Require a contiguous element name.
+func hasCastTagName(b []byte) bool {
+	for i, c := range b {
+		if c != '<' {
+			continue
+		}
+		j := i + 1
+		if j < len(b) && b[j] == '/' {
+			j++
+		}
+		start := j
+		for j < len(b) && (b[j] >= 'A' && b[j] <= 'Z' || b[j] >= 'a' && b[j] <= 'z') {
+			j++
+		}
+		if j-start >= 2 && j < len(b) && (b[j] == '>' || b[j] == ' ' || b[j] == '/') {
+			return true
+		}
+	}
+	return false
 }
 
 func isPlainASCIIAlnum(c byte) bool {
@@ -823,7 +850,7 @@ func hasGhostNullTruncation(win *ghostCastWindow, cast []byte) (string, uint8, b
 	return "", 0, false
 }
 
-func foldGhostHexLookups(win *ghostCastWindow, dst []byte) ([]byte, bool) {
+func foldGhostHexLookups(win *ghostCastWindow, dst []byte, mask *[16]uint64) ([]byte, bool) {
 	b := win.buf[:win.n]
 	triggered := false
 	for i := 0; i < len(b); i++ {
@@ -839,12 +866,16 @@ func foldGhostHexLookups(win *ghostCastWindow, dst []byte) ([]byte, bool) {
 			if ok1 && ok2 && win.hasGhostInRange(i, i+step) {
 				dec := (hi << 4) | lo
 				if isCastPrintableASCII(dec) {
+					mask[len(dst)>>6] |= 1 << uint(len(dst)&63)
 					dst = append(dst, dec)
 					triggered = true
 					i += step - 1
 					continue
 				}
 			}
+		}
+		if win.isGhostAt(i) {
+			mask[len(dst)>>6] |= 1 << uint(len(dst)&63)
 		}
 		dst = append(dst, b[i])
 	}
@@ -886,9 +917,12 @@ func hasGhostPathTraversal(cast, orig []byte) bool {
 	if !(multiTrav || sensTarget) {
 		return false
 	}
-	origTrav := (bytes.Contains(orig, []byte("../../")) || bytes.Contains(orig, []byte("..\\..\\"))) &&
-		containsAnyFold(orig, "web-inf/", "meta-inf/", "/etc/passwd", "/etc/shadow", "win.ini")
-	return !origTrav
+	// A non-ASCII character elsewhere cannot turn an existing relative
+	// link into a narrowing witness. Require a newly formed traversal
+	// boundary or a newly exposed sensitive target.
+	originalMulti := bytes.Contains(orig, []byte("../../")) || bytes.Contains(orig, []byte("..\\..\\"))
+	originalSingle := bytes.Contains(orig, []byte("../")) || bytes.Contains(orig, []byte("..\\"))
+	return multiTrav && !originalMulti || sensTarget && (!originalSingle || !containsAnyFold(orig, "web-inf/", "meta-inf/", "/etc/passwd", "/etc/shadow", "win.ini", "/proc/self/", ".env", ".jsp", ".php"))
 }
 
 // classifyGhostDeserialization applies the exact two-tier serialization rule to GhostBits-cast
@@ -964,10 +998,36 @@ func hasGhostXSS(b []byte) bool {
 	return false
 }
 
-func hasGhostCMDi(b []byte) bool {
-	if (bytes.IndexAny(b, ";|`$&") >= 0) &&
-		containsAnyFold(b, "/bin/sh", "/bin/bash", "/etc/passwd", "whoami", "curl ", "wget ", "nc -e", "powershell", "cmd.exe /c", "id;", "cat /etc/") {
-		return true
+// A cast must contribute to the command marker or its separator. Ordinary
+// shell documentation often contains both alongside unrelated Unicode.
+func hasGhostCMDi(b []byte, mask *[16]uint64) bool {
+	const separators = ";|`$&"
+	first := bytes.IndexAny(b, separators)
+	if first < 0 {
+		return false
+	}
+	changed := func(i int) bool { return mask[i>>6]&(1<<uint(i&63)) != 0 }
+	changedSep := false
+	for i := first; i < len(b); i++ {
+		if changed(i) && bytes.IndexByte([]byte(separators), b[i]) >= 0 {
+			changedSep = true
+			break
+		}
+	}
+	for _, token := range [...]string{"/bin/sh", "/bin/bash", "/etc/passwd", "whoami", "curl ", "wget ", "nc -e", "powershell", "cmd.exe /c", "id;", "cat /etc/"} {
+		for i := 0; i <= len(b)-len(token); i++ {
+			if toLowerASCII(b[i]) != token[0] || !httpEqualFold(b[i:i+len(token)], token) {
+				continue
+			}
+			if changedSep {
+				return true
+			}
+			for j := i; j < i+len(token); j++ {
+				if changed(j) {
+					return true
+				}
+			}
+		}
 	}
 	return false
 }

@@ -502,6 +502,7 @@ func (projection payloadProjection) projectScannedSegment(
 	outSum *segmentSummary,
 	v2 *PVec2x, pending *pendingSpectrum,
 ) (primitives bool) {
+	ws.witness.ready = false
 	if len(seg) == 0 {
 		return false
 	}
@@ -823,9 +824,10 @@ func (projection payloadProjection) projectScannedSegment(
 	// Project zero-prim v0.3.5 GhostBits, compressed/multi-format deserialization, and classical CWE
 	// state-machine witnesses into [0..127] without perturbing already-scored Ragel primitives.
 	if !outSum.inCodeFence && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 {
-		if projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive) {
+		if projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive, ws) {
 			primitives = true
 		}
+		ws.witness.ready = len(morphSrc) == len(seg) && st.BytesTotal == len(seg)
 	}
 
 	// Read regular expression, configuration and log scores.

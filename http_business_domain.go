@@ -585,12 +585,12 @@ const (
 
 // HTTPExchangeAnalysis combines request-side deep detection with response-side impact confirmation.
 type HTTPExchangeAnalysis struct {
-	Request         DetectionResult       `json:"request"`
-	StatusCode      int                   `json:"status_code"`
-	Outcome         HTTPExchangeOutcome   `json:"outcome"`
-	ResponseLeaks   HTTPResponseLeakFlags `json:"response_leaks,omitempty"`
-	TrafficClass    string                `json:"traffic_class"`
-	VerifiedRead    bool                  `json:"verified_business_read"`
+	Request       DetectionResult       `json:"request"`
+	StatusCode    int                   `json:"status_code"`
+	Outcome       HTTPExchangeOutcome   `json:"outcome"`
+	ResponseLeaks HTTPResponseLeakFlags `json:"response_leaks,omitempty"`
+	TrafficClass  string                `json:"traffic_class"`
+	VerifiedRead  bool                  `json:"verified_business_read"`
 }
 
 // AnalyzeExchangeInto evaluates a paired HTTP request and response in a closed loop,
@@ -602,7 +602,7 @@ func (d *HTTPDetector) AnalyzeExchangeInto(rawReq, rawResp []byte, cfg HTTPMulti
 	}
 	out := HTTPExchangeAnalysis{
 		Request:      reqRes,
-		VerifiedRead: w.frame.batch.stats.VerifiedBusinessRead(),
+		VerifiedRead: reqRes.Coverage.Complete && w.frame.batch.stats.VerifiedBusinessRead(),
 	}
 	if len(rawResp) > 0 {
 		statusLine, remResp := nextHTTPLine(rawResp)

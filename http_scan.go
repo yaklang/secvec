@@ -86,11 +86,13 @@ type HTTPScanStats struct {
 	XMLFlags                 HTTPXMLFlags
 	GhostBits                uint16
 	SerializedContent        SerializedContentFlags
+	JWT                      JWTObservations
 	DeclaredCodingMismatches int
 	HPPMergedGroups          int
 	ProtoSkippedBinaryBlobs  int
 	OmittedSentinelBytes     int
 	PaddingBypassHits        int
+	SentinelDecodes          int
 	SentinelCapped           bool
 
 	// Calls count ScanStream or ScanStreamBatch submissions. One call can
@@ -131,17 +133,17 @@ func (s *HTTPScanStats) ProtocolAnomaly() bool {
 		s.JSONSingleQuoted != 0 || s.JSONBareKeys != 0
 }
 
-// VerifiedBusinessRead reports whether every extracted business field was either
-// deeply scanned within the configured region budget or swept without truncation by
-// the anti-padding tail sentinel with zero framing/container corruption and zero hits.
+// VerifiedBusinessRead reports scan coverage before Top-K selection.
+// A tail sentinel cannot recover missing semantic coverage. Use
+// HTTPRegionReport.VerifiedBusinessRead for the result after selection.
 func (s *HTTPScanStats) VerifiedBusinessRead() bool {
-	if s.Issues.ProtocolOrContainerGap() || s.Issues&(HTTPBodyDecodeLimit|HTTPFieldDecodeLimit|HTTPUnsupportedCoding|HTTPJSONDepthLimit) != 0 {
-		return false
-	}
-	if s.OmittedFields > 0 {
-		return !s.SentinelCapped && s.PaddingBypassHits == 0 && s.OmittedSentinelBytes > 0
-	}
-	return !s.Incomplete
+	return !s.Incomplete && s.Issues == 0 && s.OmittedFields == 0 && !s.SentinelCapped
+}
+
+// SentinelSwept reports completion of the bounded check over omitted
+// values. This is independent of the decision and of full coverage.
+func (s *HTTPScanStats) SentinelSwept() bool {
+	return s.OmittedFields > 0 && s.OmittedSentinelBytes > 0 && !s.SentinelCapped
 }
 
 // ScanStats returns a snapshot for the last call using this workspace.

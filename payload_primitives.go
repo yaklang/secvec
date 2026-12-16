@@ -545,12 +545,20 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	}
 }
 
+// segmentWitness is valid only for the current, unfocused scan lane.
+// Stores decisions, not borrowed input buffers or HTTP field metadata.
+type segmentWitness struct {
+	ready, ghostOK, rawOK, decodedOK, decodedReady bool
+	ghost                                          ghostBitsMatch
+	raw, decoded                                   classicalInspectMatch
+}
+
 // projectGhostBitsAndClassicalVector projects zero-prim GhostBits narrowing witnesses and
 // compressed/differential classical CWE witnesses into PVec2x [0..127] when Ragel has not already
 // activated an attack primitive, preserving bit-exact legacy embeddings while closing blind spots.
 func projectGhostBitsAndClassicalVector(
 	v2 *PVec2x, act *primitiveFacts, outSum *segmentSummary,
-	morphSrc, normView []byte, decViewActive bool,
+	morphSrc, normView []byte, decViewActive bool, ws *embedWorkspace,
 ) (activated bool) {
 	outSum.serializedContent = 0
 	outSum.benignSerialized = false
@@ -578,7 +586,14 @@ func projectGhostBitsAndClassicalVector(
 		}
 	}
 
-	gm, ghostOK := inspectGhostBits(morphSrc, false, true)
+	w := &ws.witness
+	var gm ghostBitsMatch
+	var ghostOK bool
+	m := ws.sc.Stats.RawByteMask
+	if ws.sc.Stats.BytesTotal != len(morphSrc) || m[2]|m[3] != 0 || m[0]&(1<<'%'|1<<'&') != 0 || m[1]&(1<<('\\'-64)) != 0 {
+		gm, ghostOK = inspectGhostBits(morphSrc, false, true)
+	}
+	w.ghost, w.ghostOK = gm, ghostOK
 	outSum.serializedContent |= gm.serialized
 	if ghostOK && maxExisting < 0.55 {
 		activated = true
@@ -629,10 +644,12 @@ func projectGhostBitsAndClassicalVector(
 		}
 	}
 
-	cm, clsOK := inspectDeserializationAndClassical(morphSrc, "", true)
+	cm, clsOK := inspectMaskedClassical(morphSrc, m, ws.sc.Stats.BytesTotal, true)
+	w.raw, w.rawOK, w.decodedReady = cm, clsOK, false
 	outSum.serializedContent |= cm.serialized
 	if !clsOK && decViewActive && len(normView) > 0 {
-		cmDec, okDec := inspectDeserializationAndClassical(normView, "", true)
+		cmDec, okDec := inspectMaskedClassical(normView, ws.sc.Stats.NormByteMask, ws.sc.Stats.NormLen, true)
+		w.decoded, w.decodedOK, w.decodedReady = cmDec, okDec, true
 		outSum.serializedContent |= cmDec.serialized
 		if okDec {
 			cm, clsOK = cmDec, true

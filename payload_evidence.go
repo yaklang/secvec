@@ -17,7 +17,11 @@ func (s *payloadStream) resolveWitness(r *PayloadDetection) {
 }
 
 func (s *payloadStream) ghostBitsWitness(r *PayloadDetection) bool {
-	gm, ok := inspectGhostBits(s.bytes, false, true)
+	w := &s.ws.witness
+	gm, ok := w.ghost, w.ghostOK
+	if !w.ready {
+		gm, ok = inspectGhostBits(s.bytes, false, true)
+	}
 	r.SerializedContent |= gm.serialized
 	if !ok || r.Prediction.AllowlistVetoed || s.sum.inCodeFence || s.sum.minJSSignal >= .45 ||
 		s.sum.sourceCodeSignal >= .45 || s.sum.docArticleSignal >= .45 ||
@@ -38,10 +42,17 @@ func (s *payloadStream) ghostBitsWitness(r *PayloadDetection) bool {
 }
 
 func (s *payloadStream) deserAndClassicalWitness(r *PayloadDetection) bool {
-	cm, ok := inspectDeserializationAndClassical(s.bytes, "", true)
+	w := &s.ws.witness
+	cm, ok := w.raw, w.rawOK
+	if !w.ready {
+		cm, ok = inspectDeserializationAndClassical(s.bytes, "", true)
+	}
 	r.SerializedContent |= cm.serialized
 	if !ok && s.ws.sc.Stats.HasDecoded && s.ws.sc.Stats.NormLen > 0 {
-		cmDec, okDec := inspectDeserializationAndClassical(s.ws.sc.NormBytes(), "", true)
+		cmDec, okDec := w.decoded, w.decodedOK
+		if !w.ready || !w.decodedReady {
+			cmDec, okDec = inspectDeserializationAndClassical(s.ws.sc.NormBytes(), "", true)
+		}
 		r.SerializedContent |= cmDec.serialized
 		if okDec {
 			cm, ok = cmDec, true

@@ -19,6 +19,7 @@ const (
 	HTTPGraphQLAliasAmplification                              // excessive aliased field batching in one operation
 	HTTPGraphQLDirectiveOverload                               // directive chaining bomb (@a @a @a...)
 	HTTPGraphQLDepthExcess                                     // selection set nesting depth > 15
+	HTTPGraphQLManyAliases                                     // many aliases, without requiring repeated execution
 )
 
 // HTTPXMLFlags records XML/SOAP structural evasion and entity expansion hazards.
@@ -138,7 +139,7 @@ func decodeRFC2047Word(src []byte, pb *httpParamBatch) ([]byte, bool) {
 }
 
 // decodeRFC2231Value strips charset'lang' prefix and percent-decodes RFC 2231 extended parameter values
-// (e.g. UTF-8''..%2F..%2Fshell.jsp) when percent escapes are present.
+// (e.g. UTF-8”..%2F..%2Fshell.jsp) when percent escapes are present.
 func decodeRFC2231Value(src []byte, pb *httpParamBatch) ([]byte, bool) {
 	val := src
 	if q1 := bytes.IndexByte(val, '\''); q1 >= 0 {
@@ -825,6 +826,15 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 	depth, maxDepth := 0, 0
 	parenDepth := 0
 	aliases := 0
+	// Count repeated calls to the same resolver in one selection set.
+	// Independent fields from a large UI query are not amplification.
+	var calls [16]struct {
+		field []byte
+		count int
+		scope int
+	}
+	var scopes [16]int
+	aliasTarget := false
 	directives := 0
 	added := 0
 
@@ -851,6 +861,9 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 		switch c {
 		case '{':
 			depth++
+			if depth < len(scopes) {
+				scopes[depth] = i + 1
+			}
 			if depth > maxDepth {
 				maxDepth = depth
 			}
@@ -858,6 +871,13 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 			i++
 		case '}':
 			if depth > 0 {
+				if depth < len(scopes) && aliases != 0 {
+					for k := range calls {
+						if calls[k].scope == scopes[depth] {
+							calls[k].scope, calls[k].count = 0, 0
+						}
+					}
+				}
 				depth--
 			}
 			afterColon = false
@@ -880,6 +900,7 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 			} else if depth > 0 && len(lastIdent) > 0 {
 				// Selection-set alias: `aliasName: fieldName`
 				aliases++
+				aliasTarget = true
 			}
 			i++
 		case '@':
@@ -944,6 +965,27 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 					j++
 				}
 				ident := src[i:j]
+				if aliasTarget && depth > 0 && depth < len(scopes) {
+					k := j
+					for k < n && src[k] <= ' ' {
+						k++
+					}
+					if k < n && src[k] == '(' {
+						for idx := range calls {
+							entry := &calls[idx]
+							if entry.scope != 0 && (entry.scope != scopes[depth] || !bytes.Equal(ident, entry.field)) {
+								continue
+							}
+							entry.field, entry.scope = ident, scopes[depth]
+							entry.count++
+							if entry.count >= 15 {
+								flags |= HTTPGraphQLAliasAmplification
+							}
+							break
+						}
+					}
+				}
+				aliasTarget = false
 				lastIdent = ident
 				if bytes.Equal(ident, []byte("__schema")) || bytes.Equal(ident, []byte("__type")) {
 					flags |= HTTPGraphQLIntrospection
@@ -955,7 +997,7 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 		}
 	}
 	if aliases >= 15 {
-		flags |= HTTPGraphQLAliasAmplification
+		flags |= HTTPGraphQLManyAliases
 	}
 	if directives >= 20 {
 		flags |= HTTPGraphQLDirectiveOverload
@@ -1078,11 +1120,11 @@ func isInertBinaryProtoBlob(b []byte) bool {
 	if len(b) > 64 {
 		return false
 	}
-	return !hasSentinelAttackAnchor(b)
+	return !hasSentinelAttackAnchor(b, nil)
 }
 
 // sweepOmittedSentinel performs a zero-allocation fast sweep over fields rejected by MaxBytes/MaxRegions
-// to defeat large-body padding/field-flooding WAF bypasses and certify BusinessReadComplete.
+// to screen the otherwise unexamined tail without claiming full semantic coverage.
 func (b *httpParamBatch) sweepOmittedSentinel(raw []byte) {
 	remBudget := maxAntiPaddingSentinelBytes - b.stats.OmittedSentinelBytes
 	if remBudget <= 0 {
@@ -1094,14 +1136,16 @@ func (b *httpParamBatch) sweepOmittedSentinel(raw []byte) {
 		raw = raw[:remBudget]
 	}
 	b.stats.OmittedSentinelBytes += len(raw)
-	if hasSentinelAttackAnchor(raw) {
+	if hasSentinelAttackAnchor(raw, &b.stats) {
 		b.stats.PaddingBypassHits++
 	}
 }
 
-// hasSentinelAttackAnchor checks for high-specificity multi-byte exploit or deserialization anchors
-// in O(N) with zero heap allocations. Clean numeric arrays, UUID lists, prose, and static padding pass in 0 hits.
-func hasSentinelAttackAnchor(raw []byte) bool {
+// hasSentinelAttackAnchor checks local syntax around candidate markers.
+// An opaque binary field is retained on any candidate. Promoting an
+// omitted value to an attack requires a local, actionable combination.
+func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
+	confirm := stats != nil
 	if len(raw) < 4 {
 		return false
 	}
@@ -1118,11 +1162,19 @@ func hasSentinelAttackAnchor(raw []byte) bool {
 		switch raw[i] {
 		case '<':
 			rem := raw[i:]
-			if httpHasPrefixFold(rem, "<script") || httpHasPrefixFold(rem, "<svg") ||
-				httpHasPrefixFold(rem, "<img") || httpHasPrefixFold(rem, "<iframe") ||
-				httpHasPrefixFold(rem, "<!entity") || httpHasPrefixFold(rem, "<!doctype") ||
-				httpHasPrefixFold(rem, "<?php") || httpHasPrefixFold(rem, "<%=") {
+			if httpHasPrefixFold(rem, "<?php") || httpHasPrefixFold(rem, "<%=") {
 				return true
+			}
+			if httpHasPrefixFold(rem, "<!entity") || httpHasPrefixFold(rem, "<!doctype") {
+				if !confirm || containsAnyFold(rem[:min(len(rem), 256)], " system ", " public ", "<!entity %") {
+					return true
+				}
+			}
+			if httpHasPrefixFold(rem, "<script") || httpHasPrefixFold(rem, "<svg") || httpHasPrefixFold(rem, "<img") || httpHasPrefixFold(rem, "<iframe") {
+				win := rem[:min(len(rem), 256)]
+				if !confirm || activeTailTag(win) {
+					return true
+				}
 			}
 		case '$':
 			rem := raw[i:]
@@ -1145,11 +1197,17 @@ func hasSentinelAttackAnchor(raw []byte) bool {
 			rem := raw[i:]
 			if httpHasPrefixFold(rem, "\"@type\"") || httpHasPrefixFold(rem, "\"$type\"") ||
 				httpHasPrefixFold(rem, "\"$where\"") || httpHasPrefixFold(rem, "\"__proto__\"") {
-				return true
+				if !confirm || httpHasPrefixFold(rem, "\"$where\"") || httpHasPrefixFold(rem, "\"__proto__\"") {
+					return true
+				}
+				if _, _, dangerous := matchTextualDeserializationView(rem[:min(len(rem), 512)]); dangerous {
+					return true
+				}
 			}
 		case '\'':
 			win := raw[i:min(len(raw), i+64)]
-			if containsAnyFold(win, " union ", " select ", " or 1=1", " and 1=1", "sleep(", "waitfor ", "benchmark(", "extractvalue(") {
+			if containsAnyFold(win, " union select ", " union all select ", " or 1=1", " and 1=1", "sleep(", "waitfor ", "benchmark(", "extractvalue(") ||
+				(!confirm && containsAnyFold(win, " union ", " select ")) {
 				return true
 			}
 		case ';', '|', '`':
@@ -1163,11 +1221,14 @@ func hasSentinelAttackAnchor(raw []byte) bool {
 				return true
 			}
 		case 'j', 'J':
-			if httpHasPrefixFold(raw[i:], "javascript:") {
+			if httpHasPrefixFold(raw[i:], "javascript:") && (!confirm || containsAnyFold(raw[i:min(len(raw), i+96)], "alert(", "eval(", "document.", "fetch(", "prompt(", "confirm(")) {
 				return true
 			}
 		case 'g':
-			if bytes.HasPrefix(raw[i:], []byte("gASV")) || httpHasPrefixFold(raw[i:], "gopher://") {
+			if httpHasPrefixFold(raw[i:], "gopher://") {
+				return true
+			}
+			if bytes.HasPrefix(raw[i:], []byte("gASV")) && (!confirm || tailSerializedThreat(raw[i:], stats)) {
 				return true
 			}
 		case 'r':
@@ -1176,7 +1237,7 @@ func hasSentinelAttackAnchor(raw []byte) bool {
 			}
 		case 'H':
 			// Base64 of gzip (1f 8b 08 00 -> H4sIA)
-			if bytes.HasPrefix(raw[i:], []byte("H4sIA")) {
+			if bytes.HasPrefix(raw[i:], []byte("H4sIA")) && (!confirm || tailSerializedThreat(raw[i:], stats)) {
 				return true
 			}
 		case 'O':
@@ -1202,6 +1263,32 @@ func hasSentinelAttackAnchor(raw []byte) bool {
 		}
 	}
 	return false
+}
+
+// A tag, a standalone event name, or JS text later in a full
+// document is not an executable attribute on the tag being inspected.
+func activeTailTag(win []byte) bool {
+	tag, body, closed := bytes.Cut(win, []byte(">"))
+	if containsAnyFold(tag, "onerror=", "onload=", "onfocus=", "javascript:", "srcdoc=") &&
+		containsAnyFold(tag, "alert(", "document.", "eval(", "fetch(", "prompt(", "confirm(", "location=", "window.", "srcdoc=") {
+		return true
+	}
+	if closed && httpHasPrefixFold(tag, "<script") {
+		code, _, _ := bytes.Cut(body, []byte("<"))
+		return containsAnyFold(code, "alert(", "document.cookie", "eval(", "fetch(", "prompt(", "confirm(")
+	}
+	return false
+}
+
+func tailSerializedThreat(raw []byte, stats *HTTPScanStats) bool {
+	// Bound attempted decodes per request, including across omitted fields.
+	if stats.SentinelDecodes >= 32 {
+		stats.SentinelCapped = true
+		return false
+	}
+	stats.SentinelDecodes++
+	_, _, threat := peelCleanBase64Deser(raw[:min(len(raw), 5464)])
+	return threat
 }
 
 func containsAnyFold(haystack []byte, needles ...string) bool {

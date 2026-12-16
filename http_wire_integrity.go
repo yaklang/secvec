@@ -289,6 +289,7 @@ type parsedTrustIP struct {
 	valid           bool
 	placeholder     bool
 	obfuscated      bool
+	literalLoopback bool
 	syntaxInjection bool
 }
 
@@ -381,6 +382,7 @@ func parseTrustIPToken(raw []byte, allowBracketV4, allowPlaceholder bool) parsed
 			res := parseTrustIPToken(dec, allowBracketV4, false)
 			if res.valid {
 				res.obfuscated = true
+				res.literalLoopback = false
 				return res
 			}
 		}
@@ -437,7 +439,7 @@ func parseTrustIPToken(raw []byte, allowBracketV4, allowPlaceholder bool) parsed
 
 	// Well-known literal loopback / metadata hostnames inside IP headers
 	if httpEqualFold(host, "localhost") || httpHasPrefixFold(host, "localhost.") {
-		return parsedTrustIP{valid: true, scope: ipScopeLoopback, obfuscated: true}
+		return parsedTrustIP{valid: true, scope: ipScopeLoopback, obfuscated: true, literalLoopback: true}
 	}
 	if httpEqualFold(host, "metadata.google.internal") || httpEqualFold(host, "metadata") || httpEqualFold(host, "instance-data") {
 		return parsedTrustIP{valid: true, scope: ipScopeMetadata, obfuscated: true}
@@ -445,8 +447,9 @@ func parseTrustIPToken(raw []byte, allowBracketV4, allowPlaceholder bool) parsed
 
 	// IPv6 path (>= 2 colons)
 	if bytes.IndexByte(host, ':') >= 0 {
-		s := unsafe.String(unsafe.SliceData(host), len(host))
-		addr, err := netip.ParseAddr(s)
+		// ParseAddr may retain its string in an error or zone. Copy only
+		// IPv6 candidates, never force the outer decode scratch to escape.
+		addr, err := netip.ParseAddr(string(host))
 		if err != nil || !addr.Is6() {
 			return parsedTrustIP{syntaxInjection: true}
 		}
@@ -815,7 +818,7 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind trustHeaderKind, vBytes
 		score, poisoned = s.inspectRFC7239Forwarded(vBytes, untrustedEdge)
 
 	case trustHeaderForwardedHost:
-		score, poisoned = s.inspectForwardedHost(vBytes)
+		score, poisoned = s.inspectAuthority(vBytes, true)
 
 	case trustHeaderRouteOverride:
 		score = 0.95
@@ -995,7 +998,7 @@ func (s *httpWireIntegrityState) inspectRFC7239Forwarded(vBytes []byte, untruste
 				}
 			case httpEqualFold(k, "host"):
 				unq := stripBalancedQuotes(v)
-				hScore, hPoison := s.inspectForwardedHost(unq)
+				hScore, hPoison := s.inspectAuthority(unq, true)
 				if hScore > score {
 					score = hScore
 				}
@@ -1016,7 +1019,7 @@ func (s *httpWireIntegrityState) inspectRFC7239Forwarded(vBytes []byte, untruste
 	return score, poisoned
 }
 
-func (s *httpWireIntegrityState) inspectForwardedHost(vBytes []byte) (float64, bool) {
+func (s *httpWireIntegrityState) inspectAuthority(vBytes []byte, forwarded bool) (float64, bool) {
 	v := trimASCIISpaceBytes(vBytes)
 	if len(v) == 0 {
 		s.trust |= HTTPTrustHostAuthorityConflict
@@ -1044,14 +1047,17 @@ func (s *httpWireIntegrityState) inspectForwardedHost(vBytes []byte) (float64, b
 			return 0.98, true
 		}
 	}
-	// Check if Forwarded-Host points to cloud metadata or obfuscated IP!
+	// A literal loopback name is a valid request destination. It is not
+	// evidence of a disguised IP unless presented as a proxy override.
+	// Conflicts with the request target and duplicate hosts are checked
+	// independently by inspectHostHeader.
 	p := parseTrustIPToken(v, false, false)
 	if p.valid {
 		if p.scope == ipScopeMetadata {
 			s.trust |= HTTPTrustMetadataTarget | HTTPTrustHostAuthorityConflict
 			return 0.99, true
 		}
-		if p.obfuscated {
+		if p.obfuscated && (forwarded || !p.literalLoopback) {
 			s.trust |= HTTPTrustObfuscatedIP | HTTPTrustHostAuthorityConflict
 			return 0.96, true
 		}
@@ -1077,7 +1083,7 @@ func (s *httpWireIntegrityState) inspectHostHeader(vBytes []byte, badName bool) 
 		s.trust |= HTTPTrustHostAuthorityConflict
 		poisoned = true
 	}
-	if _, hPoison := s.inspectForwardedHost(vBytes); hPoison {
+	if _, hPoison := s.inspectAuthority(vBytes, false); hPoison {
 		poisoned = true
 	}
 	return poisoned

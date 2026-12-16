@@ -5,6 +5,7 @@ package secvec
 import (
 	"math/bits"
 	"strconv"
+	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -43,6 +44,64 @@ var (
 	unsafeLinkBytes  = ragel.BuildByteSetMask("<>\\\x60$'{}|%")
 )
 
+// A protobuf resource name uses //service.domain/collection/id. Only the
+// fully parsed RPC scalar is eligible. Exclude IPs, credentials, ports,
+// control bytes, encoded delimiters, dot segments and query fragments.
+func rpcResourceName(s string) bool {
+	if len(s) < 8 || len(s) > 1024 || !strings.HasPrefix(s, "//") {
+		return false
+	}
+	host, path, _ := strings.Cut(s[2:], "/")
+	if len(host) > 253 || !strings.Contains(host, ".") || strings.Contains(host, "..") || isInternalOrObfuscatedSSRFHost([]byte(host)) {
+		return false
+	}
+	labels := 0
+	for {
+		part, next, more := strings.Cut(host, ".")
+		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			if c < 'a' || c > 'z' {
+				if !more || (c < '0' || c > '9') && c != '-' {
+					return false
+				}
+			}
+		}
+		labels++
+		if !more {
+			if len(part) < 2 {
+				return false
+			}
+			break
+		}
+		host = next
+	}
+	if labels < 2 {
+		return false
+	}
+	if path == "" {
+		return true
+	}
+	for {
+		part, next, more := strings.Cut(path, "/")
+		if len(part) == 0 || part == "." || part == ".." {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			if !isBase64AlphaNum(c) && c != '-' && c != '_' && c != '.' {
+				return false
+			}
+		}
+		if !more {
+			return true
+		}
+		path = next
+	}
+}
+
 // Use the lane's byte sets even when URL encoding hid punctuation. Never
 // infer a benign interpretation from a low model score alone.
 func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x) {
@@ -72,6 +131,13 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	if has(Dim2xSubXSSBreakout) && has(DimPrimXSSTagDOM) && has(DimPrimXSSEventProto) &&
 		has(DimValueNewQuotes) && has(DimValueNewOperators) && v.decoded() && s.verified == 0 && behaviorScalar(base) {
 		s.markupPair = decodedMarkupPair(sc, e, f, meta)
+	}
+	if f.loc == LocBody && meta.container == httpRPC && strings.HasPrefix(f.name, "grpc.") &&
+		has(Dim2xSubOpenRedirect) && has(DimPrimSSRFNetScheme) && !st.HasDecoded && !meta.overflow &&
+		!s.redirect && !s.obfuscated && !s.canary && !s.eventAttr && !s.template && !s.tracks.blockPass &&
+		singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) && rpcResourceName(f.value) {
+		s.resolution = HTTPResolvedMetadataURL
+		return
 	}
 	if s.canary || s.bare || s.redirect || s.obfuscated || s.eventAttr || s.template {
 		return
