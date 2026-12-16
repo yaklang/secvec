@@ -24,8 +24,9 @@ func onlyDocumentHits(sc *ragel.Scratch, tr ragel.TrackKind, allowed uint64) boo
 // Capture only relevant literal positions on the raw track. Losing even
 // one position (including a ninth occurrence) disables disambiguation.
 type documentCitations struct {
-	at [8]uint16
-	n  uint8
+	at      [8]uint16
+	n       uint8
+	formats uint16
 }
 
 func (m *docContextModule) documentCitations(b *ragel.Builder) {
@@ -45,6 +46,35 @@ func (m *docContextModule) documentCitations(b *ragel.Builder) {
 	}
 	b.OnMatch(b.Lit("$(which "), record)
 	b.OnMatch(b.LitI("case when "), record)
+	b.OnMatch(b.Lit("}}}\""), func(c *ragel.ActionCtx) {
+		if c.Track() != ragel.TrackRaw || c.InCodeFence() || !formatArgument(c.Lookbehind(40)) {
+			return
+		}
+		d := &c.TrackState(doc).(*docContextTrackState).citations
+		if d.formats < 65535 {
+			d.formats++
+		}
+	})
+}
+
+// Formatting tables often emit a TeX command or a sub/superscript
+// followed by a braced positional argument. Check the complete quoted
+// atom ending in the observed three closing braces and closing quote.
+func formatArgument(prefix []byte) bool {
+	prefix = bytes.TrimSuffix(prefix, []byte("}"))
+	n := len(prefix)
+	if n < 6 || !jsonDigit(prefix[n-1]) || string(prefix[n-4:n-1]) != "{{{" {
+		return false
+	}
+	head := prefix[:n-4]
+	if head[len(head)-2] == '"' && (head[len(head)-1] == '_' || head[len(head)-1] == '^') {
+		return true
+	}
+	i := len(head)
+	for i > 0 && isASCIIAlphaByte(head[i-1]) {
+		i--
+	}
+	return i < len(head) && i >= 3 && string(head[i-3:i]) == `"\\`
 }
 
 func (s *payloadStream) documentReference(p *Prediction, other uint64) bool {
@@ -56,6 +86,19 @@ func (s *payloadStream) documentReference(p *Prediction, other uint64) bool {
 	}
 	const raw = ragel.TrackRaw
 	switch ragel.ChainID(m.dominantChainID) {
+	case id.sstiExprGadget, id.sstiReflect:
+		if st.HasDecoded || st.Freq[':']+st.Freq['='] == 0 ||
+			sc.TrackHasFlag(raw, s.engine.flags.templateOperand) || sc.TrackSlot(raw, s.engine.slots.arithProbeScore) > 0 {
+			return false
+		}
+		ctx, _ := sc.TrackSubState(raw, s.engine.subs.docCtx).(*docContextTrackState)
+		if ctx == nil {
+			return false
+		}
+		n := int(ctx.citations.formats)
+		return n >= 2 && st.QuotesDouble >= n*2 && n == int(sc.TrackUnfencedHits(raw, id.sstiReflect)) &&
+			int(sc.TrackUnfencedHits(raw, id.sstiExprGadget)) <= n &&
+			onlyDocumentHits(sc, raw, other|1<<id.sstiExprGadget|1<<id.sstiReflect)
 	case id.cmdShellExec, id.sqlErrorSys, id.sqlSelectFrom:
 		if st.HasDecoded || m.hardExploit || p.IsAttack && p.Label != ClassSQLi && p.Label != ClassCMDi {
 			return false

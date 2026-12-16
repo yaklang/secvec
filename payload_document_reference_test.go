@@ -77,3 +77,36 @@ func TestDocumentReferencePreservesSeparateEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestDocumentFormatArguments(t *testing.T) {
+	const row = `    "symbol": "\\mathbb{{{0}}}",` + "\n"
+	const sub = `lower = "_{{{2}}}"` + "\n"
+	for _, tc := range []struct {
+		src string
+		ref bool
+	}{
+		{row + sub, true},
+		{strings.Repeat(row, 17), true},
+		{row + `upper = "^{{{7}}}"`, true},
+		{row, false},
+		{row + `text = "{{{0}}}"`, false},
+		{row + sub + `value = "{{1}}"`, false},
+		{row + sub + `{{ 7*7 }}`, false},
+		{row + sub + `{{ request }}`, false},
+		{row + sub + `{{ app.request }}`, false},
+		{row + sub + `{{ config.items() }}`, false},
+		{row + sub + "item=../../../../etc/passwd", false},
+		{row + strings.Replace(sub, "2", "x", 1), false},
+		{strings.Repeat(`value = "\\mathbb{{{0}}}extra"`+"\n", 3), false},
+	} {
+		s := newPayloadStream([]byte(tc.src))
+		if !s.next() {
+			t.Fatal(s.err)
+		}
+		p := Prediction{IsAttack: true, Label: ClassSSTI}
+		if got := s.documentReference(&p, 0); got != tc.ref {
+			t.Errorf("format=%v for %q", got, tc.src)
+		}
+		s.close()
+	}
+}
