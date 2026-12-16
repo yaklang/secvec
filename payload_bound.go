@@ -18,13 +18,20 @@ func (s *payloadStream) boundScalar(r *PayloadDetection) bool {
 	sc := s.ws.sc
 	st := &sc.Stats
 	l := sc.RawLayout()
-	if l == nil || l.Count < 2 || st.BytesTotal != len(s.raw) || st.HasFences || st.HighBytes != 0 || st.Ctrls != 0 || st.NullBytes != 0 || st.B64Len > 0 {
+	if st.BytesTotal != len(s.raw) || st.HasFences || st.HighBytes != 0 || st.Ctrls != 0 || st.NullBytes != 0 || st.B64Len > 0 {
 		return false
 	}
 	t := literalLayout{s.raw, l}
 	var family, role string
 	start, end := 0, len(s.raw)
 	switch {
+	case r.Review && p.Label == ClassSSTI && !st.HasDecoded && sc.TrackUnfencedHits(ragel.TrackRaw, s.engine.ids.sstiExprGadget) > 0 &&
+		executionCallback(argumentLayout{s.raw, sc.TrackRuns(ragel.TrackRaw)}.requestFilter()):
+		// The option map generally exceeds the small layout's limit.
+		// TrackRuns is the extended index from the same scan.
+		family, role = ClassSSTI, "template_request_callback"
+	case l == nil || l.Count < 2:
+		return false
 	case p.Label == ClassSQLi && sc.TrackUnfencedHits(ragel.TrackRaw, s.engine.ids.sqlErrorSys) > 0:
 		end = t.boundAssignment()
 		if end == 0 {
