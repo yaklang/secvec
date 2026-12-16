@@ -204,7 +204,7 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 			meta.argument = argumentCandidate(loc, &meta, embedRaw)
 			if meta.argument != 0 {
 				b.regions.arguments = true
-				if loc == LocCookie && meta.argument != ragel.SyntaxJSON || meta.boundEvent {
+				if loc == LocHeader || loc == LocCookie && meta.argument != ragel.SyntaxJSON || meta.boundEvent {
 					b.regions.fullTrackProof = true
 				}
 			} else if b.regions.business != nil && (loc == LocBody || loc == LocQuery) && selectionPrefix(valStr, &meta) {

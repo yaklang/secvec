@@ -503,6 +503,19 @@ func argumentBehavior(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta) (HTTP
 	if field != nil && field.Summary != summary {
 		field = nil
 	}
+	if f.loc == LocPath || f.loc == LocHeader {
+		// Transfer only the two fully bound numeric predicates. Do
+		// not promote generic query fragments in a path or header.
+		a := completedArgument(summary, reg)
+		if a != nil && m.argument == ragel.SyntaxSQL && !m.unfolded && !m.residual && m.invalidEscapes == 0 &&
+			a[argFacts]&argControl == 0 && (a.constructedComparison(summary) || a.xmlProjectionBound(summary, field, f.value)) {
+			if field != nil && field.Changes == 0 {
+				field = nil
+			}
+			return HTTPBehaviorSQL, field, nil
+		}
+		return 0, nil, nil
+	}
 	kind, a := argumentVote(sc, f.value, m.argument, summary, reg, field)
 	if kind == 0 || field != nil && field.Changes == 0 {
 		field = nil
@@ -521,6 +534,9 @@ func argumentVote(sc *ragel.Scratch, raw string, lang ragel.SyntaxLanguage, s *r
 	if a != nil {
 		if kind := a.behavior(s, lang); kind != 0 {
 			return kind, a
+		}
+		if lang == ragel.SyntaxSQL && a.xmlProjectionBound(s, field, raw) {
+			return HTTPBehaviorSQL, nil
 		}
 	}
 	if lang == argumentWeb && s != nil && reg != nil && !s.Status.Incomplete() && uint64(s.Processed) == s.Bytes && uint64(s.Tokens) == reg[argCount] &&

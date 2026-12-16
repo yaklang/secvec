@@ -64,6 +64,8 @@ func (a *argumentState) bindConstructedOperand(t ragel.SyntaxToken, c byte, gap 
 	phase, count, depth := byte(bits), byte(bits>>8), byte(bits>>16)
 	next := byte(0)
 	switch phase {
+	default:
+		next, count, depth = a.xmlStep(t, c, gap, phase, count, depth)
 	case 0:
 		if gap && a.numericBoundary() {
 			next = codeName
@@ -71,6 +73,8 @@ func (a *argumentState) bindConstructedOperand(t ragel.SyntaxToken, c byte, gap 
 	case codeName:
 		if codeConstructor(t) && (depth == 0 || depth >= 2) {
 			next = codeOpen
+		} else if depth == 0 && count == 0 && gap {
+			next, count = a.xmlOwner(t)
 		}
 	case codeOpen:
 		if c == '(' {
@@ -144,7 +148,7 @@ func (a *argumentState) bindConstructedOperand(t ragel.SyntaxToken, c byte, gap 
 		if c == '-' && !gap {
 			next = codeTerminal
 		}
-	case codeTerminal:
+	case codeTerminal, xmlTerminal:
 		return
 	}
 	a[argFacts] &^= sqlConstructMask

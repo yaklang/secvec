@@ -39,7 +39,7 @@ func selectionPrefix(s string, m *httpFieldMeta) bool {
 }
 
 func argumentEncoding(loc ParamLocation, m *httpFieldMeta) ragel.FieldEncoding {
-	if loc == LocQuery || loc == LocBody && m.container == httpForm || loc == LocCookie && m.argument != 0 {
+	if loc == LocQuery || loc == LocBody && m.container == httpForm || loc == LocCookie && m.argument != 0 || loc == LocPath && m.argument == ragel.SyntaxSQL {
 		return ragel.FieldPercent
 	}
 	if loc == LocBody && m.container == httpJSON {
@@ -52,8 +52,25 @@ const argumentWeb = ragel.SyntaxHTML | ragel.SyntaxXML | ragel.SyntaxJavaScript 
 const argumentLookup = ragel.SyntaxHTML | ragel.SyntaxJavaScript
 
 func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.SyntaxLanguage {
-	if len(b) < 3 || len(b) > maxPathArgumentBytes || (loc != LocQuery && loc != LocCookie && !(loc == LocBody && (m.container == httpForm || m.container == httpJSON))) ||
+	if len(b) < 3 || len(b) > maxPathArgumentBytes || (loc != LocQuery && loc != LocCookie && loc != LocPath && loc != LocHeader && !(loc == LocBody && (m.container == httpForm || m.container == httpJSON))) ||
 		m.component != httpValueOnly || m.identifier || m.literal || m.filename || m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.dotQuote {
+		return 0
+	}
+	// A header is literal. A path can supply only its own declared
+	// percent interpretation. Neither inherits form '+' semantics.
+	if loc == LocHeader || loc == LocPath {
+		if m.unfolded || len(b) < 32 || len(b) > maxArgumentBytes || !jsonDigit(b[0]) {
+			return 0
+		}
+		for _, c := range b[1:min(len(b), 16)] {
+			if jsonDigit(c) {
+				continue
+			}
+			if c == ' ' || c == '\t' || c == '\'' || c == '"' || c == ')' || loc == LocPath && c == '%' {
+				return ragel.SyntaxSQL
+			}
+			break
+		}
 		return 0
 	}
 	// An encoded first separator is sufficient to choose the grammar.
