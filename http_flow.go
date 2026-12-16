@@ -139,7 +139,7 @@ type httpRegionBudget struct {
 	recordReserve                       bool
 	business                            *httpVariableIndex
 	dotQuote, arguments, fullTrackProof bool
-	ambiguousPrompt                     bool
+	ambiguousPrompt, historyReport      bool
 	positions, jsonRoot, jsonRPC        bool
 	rpc                                 rpcFormat
 	grpcCoding, connectCoding           rpcCoding
@@ -2140,6 +2140,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	var incomplete bool
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
+	history := jsonHistory{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict && (records == jsonInText || records == jsonLines) && len(b) > 0 && b[0] == '{'}
 	// Only a single, explicitly framed root can assign an RPC role.
 	// The method and version may follow params on the wire.
 	rpc := jsonRPCShape{active: strict && pb.regions.jsonRoot && outer.container == httpOpaque && !outer.conflict && len(b) > 0 && b[0] == '{'}
@@ -2196,6 +2197,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				lastKeyBytes, hasLastKeyStr = nil, false
 				newline = false
 				if records == jsonInText && c != '{' && c != '[' {
+					history.active = false
 					// Text logs may interleave plain lines or prefixes
 					// with JSON records. Keep that text independently.
 					end := bytes.IndexAny(b[i:], "{\r\n")
@@ -2239,6 +2241,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					arrays = append(arrays, make([][]byte, screenJSONDepth-inlineJSONDepth)...)
 				}
 				grammar.value(c)
+				if history.active {
+					history.member(depth, pendingKey, c, nil, len(pb.slots))
+				}
 				if rpc.active && depth == 1 {
 					rpc.member(pendingKey, c, nil)
 				}
@@ -2308,6 +2313,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		case '}', ']':
 			if strict {
 				grammar.close(c)
+				if history.active {
+					history.close(depth, pb)
+				}
 				if chat.active && (depth == 3 || depth == 5) && !grammar.bad {
 					chat.finish(&stack[depth-1], pb)
 				}
@@ -2403,6 +2411,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			if j < n && b[j] == ':' {
 				if strict {
 					grammar.key()
+					if history.active && grammar.keyEscape {
+						history.active = false
+					}
 					if chat.active && (depth == 1 || depth == 3 || depth == 5) {
 						chat.key(&stack[depth-1], depth, strBytes, pb.regions)
 					}
@@ -2465,6 +2476,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			} else {
 				if strict {
 					grammar.value('v')
+					if history.active {
+						history.member(depth, pendingKey, '"', strBytes, len(pb.slots))
+					}
 					if rpc.active && depth == 1 {
 						rpc.member(pendingKey, '"', strBytes)
 					}
@@ -2512,6 +2526,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					}
 				}
 				litBytes := b[start:i]
+				if history.active {
+					history.member(depth, pendingKey, c, litBytes, len(pb.slots))
+				}
 				if rpc.active && depth == 1 {
 					rpc.member(pendingKey, c, litBytes)
 				}
@@ -2569,6 +2586,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		report = false
 	} else if rpc.complete() && depth == 0 && !incomplete && pendingKey == nil {
 		pb.regions.jsonRPC = true
+	}
+	if history.active && history.root == 3 && history.lists&historyTransaction != 0 && history.lists&(historySpan|historyCrumb) != 0 && !grammar.bad && !incomplete && depth == 0 {
+		pb.regions.historyReport = true
 	}
 	if report && entries {
 		if policy {

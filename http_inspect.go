@@ -131,6 +131,7 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 	}
 	media, _, _ := strings.Cut(fd.ContentType, ";")
 	media = strings.TrimSpace(media)
+	b.regions.historyReport = b.regions.historyReport && c.screen && fd.Method == "POST" && (media == "text/plain" || media == "application/x-ndjson") && b.regions.block[Dim2xHTTPWAFBypassHdr-88] == 0
 	c.form = media == "application/x-www-form-urlencoded"
 	c.jsonBody = media == "application/json"
 	c.xml = media == "application/xml" || media == "text/xml"

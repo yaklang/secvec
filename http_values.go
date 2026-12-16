@@ -135,7 +135,7 @@ type httpValueSlot struct {
 	tracks                                                  httpReviewTracks
 	resolution, verified                                    HTTPResolution
 	sqlEvidence, markupPair, passive, isolatedLink          bool
-	computed, launch, eventLabel, clickCaption              bool
+	computed, launch, eventLabel, clickCaption, history     bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }
@@ -219,6 +219,9 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.placement = locateOperand(e, sc, w.frame.batch.rawSlices[index], payloadSignals(v).active)
 			}
 			dst.verified = w.verifyStructure(index, meta, sc, v)
+			if meta.historyURL && dst.bare && !dst.obfuscated && !dst.redirect {
+				dst.history = recordedURL(sc, f, meta, v)
+			}
 			if dst.verified == 0 && f.loc == LocCookie && v[DimPrimSQLFunc] >= minHTTPValueRisk {
 				dst.clickCaption = clickCaption(f, meta, sc, e, v)
 			}

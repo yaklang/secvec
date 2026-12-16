@@ -99,3 +99,60 @@ func referenceStep(t ragel.SyntaxToken, phase uint64, c byte) uint64 {
 	}
 	return next
 }
+
+// The ordinary path reducer retains every token. Use one otherwise
+// unused byte of its facts register for the scheme-relative reference.
+// A complete JSON value ends in place of the closing quote.
+const historyShift = 56
+const historyQuerySlash = eventFragmentEnd + 1
+
+func reduceHistoryURL(r *ragel.TokenRegisters, t ragel.SyntaxToken) {
+	phase := r[argFacts] >> historyShift
+	if phase != labelInvalid {
+		if phase == labelStart {
+			phase = eventSlash
+		}
+		c, _ := t.Symbol()
+		if uint64(t.Start()) != r[argEnd] {
+			phase = labelInvalid
+		} else {
+			// Historical request targets also include lists of labels
+			// and relative segments. Reject a second slash, empty items
+			// and dot segments. A slash may terminate a relative path.
+			switch {
+			case phase == eventQueryEnd && c == ',':
+				phase = eventQueryValue
+			case phase == eventQueryEnd && c == '/':
+				phase = historyQuerySlash
+			case phase == historyQuerySlash:
+				if t.ASCIIIdentifier() {
+					phase = eventQueryEnd
+				} else {
+					phase = labelInvalid
+				}
+			default:
+				phase = referenceStep(t, phase, c)
+			}
+		}
+		r[argFacts] = r[argFacts]&((1<<historyShift)-1) | phase<<historyShift
+	}
+	reduceArgument(r, t)
+}
+
+func recordedURL(sc *ragel.Scratch, f httpParamRef, m *httpFieldMeta, v *PVec2x) bool {
+	st := &sc.Stats
+	if f.loc != LocBody || m.container != httpJSON || m.broken || m.truncated || m.overflow || m.conflict || m.invalidEscapes != 0 || m.identifier || m.residual || m.noTrack ||
+		st.BytesTotal != len(f.value) || st.HasDecoded || st.HasFences || !simpleHTTPText(st) || st.HighBytes != 0 ||
+		!singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) {
+		return false
+	}
+	s, r := argumentTrack(sc, f, m)
+	if s == nil || r == nil || s.Status.Incomplete() || s.Bytes != uint64(len(f.value)) || uint64(s.Processed) != s.Bytes || r[argEnd] != s.Bytes || r[argCount] != uint64(s.Tokens) {
+		return false
+	}
+	switch r[argFacts] >> historyShift {
+	case eventSegment, eventPathEnd, eventQueryEnd, eventFragmentEnd, historyQuerySlash:
+		return true
+	}
+	return false
+}

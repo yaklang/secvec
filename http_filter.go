@@ -227,7 +227,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	candidate, uncertain := false, false
 	var resolved HTTPResolution
 	var marker, isolatedLink, clickCaption bool
-	nresolved := 0
+	nresolved, recorded := 0, 0
 	for i, rank := range w.top.Finish() {
 		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
 		if risk < minHTTPValueRisk {
@@ -240,6 +240,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				continue
 			}
 			candidate = true
+			if field := &r.Regions.Fields[i]; slot.history && slot.vector[DimValueMixed] == 0 && field.Vector[DimHTTPParamRepeated] == 0 && field.Vector[DimHTTPParamComplete] != 0 &&
+				field.Vector[DimHTTPParamIncomplete] == 0 && field.Vector[DimHTTPParamContainerConflict] == 0 &&
+				slot.reviewMayPass(field) && !slot.reviewMayAlert() {
+				recorded++
+			}
 			if screen && slot.clickCaption && r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 {
 				clickCaption = true
 			}
@@ -373,6 +378,13 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		// override confirmation, a competing field, or a coverage gap.
 		if marker && out.Review && !cfg.DisableWindows && !out.Incomplete && c.cues == 1 && !c.conflict &&
 			c.flags == 0 && out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
+			out.Review, out.Resolution = false, HTTPResolvedMetadata
+		}
+		// History can explain only an unconfirmed score. Every cue before
+		// selection must have its own complete, observed HTTP operation.
+		if screen && out.Review && !high && !cfg.DisableWindows && w.budget.historyReport &&
+			recorded > 0 && recorded == c.cues && c.page && !c.conflict && !c.readHit && !w.values.blockPass &&
+			!out.Incomplete && c.flags == 0 && out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
 			out.Review, out.Resolution = false, HTTPResolvedMetadata
 		}
 		if out.Review && c.securityReport.active && !c.conflict && !w.values.blockPass && c.securityReport.complete() {

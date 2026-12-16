@@ -214,7 +214,9 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 		required = ragel.SyntaxOptions{Languages: m.argument, Field: argumentEncoding(f.loc, m), MaxBytes: n, MaxTokens: n}
 		m.privateSyntax = true
 		reduce = reduceArgument
-		if m.argument == argumentWeb {
+		if m.historyURL && m.argument == ragel.SyntaxTokens {
+			reduce = reduceHistoryURL
+		} else if m.argument == argumentWeb {
 			reduce = reduceWebArgument
 			required.ResourceRelations = true
 			required.HTMLAttributes = embeddedArgument(f.value)

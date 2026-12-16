@@ -18,14 +18,14 @@ const (
 // Validate tokens as they are extracted. Parent containers are tracked
 // by the leaf scanner, so no parse tree or second validation pass is needed.
 type jsonGrammar struct {
-	state         ragel.JSONState
-	bad           bool
-	quotedRecord  bool
-	linkedTypes   uint8
-	layoutEscapes uint16
-	letterEscapes int
-	dotQuote      bool
-	realNumber    bool
+	state               ragel.JSONState
+	bad                 bool
+	quotedRecord        bool
+	linkedTypes         uint8
+	layoutEscapes       uint16
+	letterEscapes       int
+	dotQuote, keyEscape bool
+	realNumber          bool
 }
 
 // jsonRPCShape observes only root members of a conservative JSON-RPC 2.0
@@ -220,7 +220,7 @@ func policyListPrefix(b []byte, start int) (int, bool) {
 func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy bool) ([]byte, int) {
 	start := i + 1
 	g.letterEscapes = 0
-	g.dotQuote = false
+	g.dotQuote, g.keyEscape = false, false
 	g.layoutEscapes = 0
 	g.quotedRecord, g.linkedTypes = false, 0
 	i = start
@@ -240,6 +240,7 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 		case c == '"':
 			return b[start:i], i + 1
 		case c == '\\':
+			g.keyEscape = true
 			i++
 			if i == len(b) {
 				break
