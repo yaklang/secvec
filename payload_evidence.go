@@ -9,7 +9,7 @@ func (s *payloadStream) resolveWitness(r *PayloadDetection) {
 	if s.boundScalar(r) || s.linkWitness(r) || s.argumentWitness(r) || s.attributeWitness(r) || r.Alert {
 		return
 	}
-	if s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) {
+	if s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) || s.callbackWitness(r) {
 		return
 	}
 	s.directiveWitness(r)
