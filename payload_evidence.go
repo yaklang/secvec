@@ -6,13 +6,58 @@ import "github.com/yaklang/minirehs/ragel"
 // existing alert. Once a witness is accepted, never merge its evidence
 // with that of a competing family.
 func (s *payloadStream) resolveWitness(r *PayloadDetection) {
-	if s.boundScalar(r) || s.linkWitness(r) || s.argumentWitness(r) || s.attributeWitness(r) || r.Alert {
+	if s.boundScalar(r) || s.linkWitness(r) || s.argumentWitness(r) || s.attributeWitness(r) ||
+		s.ghostBitsWitness(r) || s.deserAndClassicalWitness(r) || r.Alert {
 		return
 	}
 	if s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) || s.callbackWitness(r) {
 		return
 	}
 	s.directiveWitness(r)
+}
+
+func (s *payloadStream) ghostBitsWitness(r *PayloadDetection) bool {
+	if r.Prediction.AllowlistVetoed || s.sum.inCodeFence || s.sum.minJSSignal >= .45 ||
+		s.sum.sourceCodeSignal >= .45 || s.sum.docArticleSignal >= .45 {
+		return false
+	}
+	gm, ok := inspectGhostBits(s.bytes, false, true)
+	if !ok || gm.end <= gm.start || gm.end > len(s.bytes) {
+		return false
+	}
+	r.Alert, r.Review = true, false
+	r.Family, r.Source, r.Risk = gm.family, PayloadFromBehavior, 1
+	r.Evidence = PayloadMatch{
+		Index:         r.Evidence.Index,
+		DominantChain: gm.chain,
+		ByteStart:     s.sum.span.Start + gm.start,
+		ByteEnd:       s.sum.span.Start + gm.end,
+		Localized:     true,
+		Decoded:       true,
+	}
+	return true
+}
+
+func (s *payloadStream) deserAndClassicalWitness(r *PayloadDetection) bool {
+	if r.Prediction.AllowlistVetoed || s.sum.inCodeFence || s.sum.minJSSignal >= .45 ||
+		s.sum.sourceCodeSignal >= .45 || s.sum.docArticleSignal >= .45 {
+		return false
+	}
+	cm, ok := inspectDeserializationAndClassical(s.bytes, "", true)
+	if !ok {
+		return false
+	}
+	r.Alert, r.Review = true, false
+	r.Family, r.Source, r.Risk = cm.family, PayloadFromBehavior, 1
+	r.Evidence = PayloadMatch{
+		Index:         r.Evidence.Index,
+		DominantChain: cm.chain,
+		ByteStart:     s.sum.span.Start,
+		ByteEnd:       s.sum.span.End,
+		Localized:     true,
+		Decoded:       true,
+	}
+	return true
 }
 
 // Unlike the pooled classifier this witness has an exact interval even

@@ -58,6 +58,16 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 	st := &sc.Stats
 	f := w.frame.batch.slots[index]
 	meta := &w.views.fields[index]
+	var pendingGhost ghostBitsMatch
+	var hasPendingGhost bool
+	if w.context.screen && !st.HasFences {
+		rawSlice := w.frame.batch.rawSlices[index]
+		allowCRLF := f.loc == LocHeader || f.loc == LocQuery || f.loc == LocCookie || f.loc == LocPath
+		if gm, ok := inspectGhostBits(rawSlice, meta.filename, allowCRLF); ok {
+			w.frame.batch.stats.GhostBits |= gm.flags
+			pendingGhost, hasPendingGhost = gm, gm.behavior != 0
+		}
+	}
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 		mask, data := &st.RawByteMask, w.frame.batch.rawSlices[index]
 		if tr == ragel.TrackDecoded {
@@ -105,6 +115,39 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 	if st.BytesTotal >= 16 && (f.loc == LocQuery || f.loc == LocBody) &&
 		meta.component == httpValueOnly && !meta.filename && !meta.identifier {
 		w.captureDirective(index, f, meta, sc)
+	}
+	if w.context.screen && w.context.evidence.Kind == 0 && !st.HasFences {
+		if hasPendingGhost {
+			w.context.evidence = HTTPBehaviorEvidence{
+				Kind:     HTTPBehavior(pendingGhost.behavior),
+				Track:    ragel.TrackDecoded,
+				Index:    index,
+				Location: f.loc,
+			}
+			return
+		}
+		rawSlice := w.frame.batch.rawSlices[index]
+		allowSSRF := !w.context.securityReport.active && !w.context.telemetry.active && !meta.filename
+		if cm, ok := inspectDeserializationAndClassical(rawSlice, f.name, allowSSRF); ok && cm.behavior != 0 {
+			w.context.evidence = HTTPBehaviorEvidence{
+				Kind:     HTTPBehavior(cm.behavior),
+				Track:    ragel.TrackDecoded,
+				Index:    index,
+				Location: f.loc,
+			}
+			return
+		}
+		if st.HasDecoded && st.NormLen > 0 && !meta.truncated {
+			if cm, ok := inspectDeserializationAndClassical(sc.NormBytes(), f.name, allowSSRF); ok && cm.behavior != 0 {
+				w.context.evidence = HTTPBehaviorEvidence{
+					Kind:     HTTPBehavior(cm.behavior),
+					Track:    ragel.TrackDecoded,
+					Index:    index,
+					Location: f.loc,
+				}
+				return
+			}
+		}
 	}
 }
 

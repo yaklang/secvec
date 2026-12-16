@@ -2667,6 +2667,40 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				if bytes.IndexByte(strBytes, '\\') >= 0 {
 					unescKey, _ = unescapeJSONRawSlice(strBytes, pb, 256)
 					if len(unescKey) > 0 {
+						// Also check Ghost-Bit JSON key cast (e.g. "\u4e40type" -> "@type", "\u4e24type" -> "$type")
+						if hasGhostBitsCandidate(strBytes) {
+							var castKey [64]byte
+							cn := 0
+							ghosted := false
+							for _, r := range string(unescKey) {
+								if cn >= len(castKey) {
+									cn = 0
+									break
+								}
+								if r >= 0x0100 && r <= 0xffff {
+									low := byte(r & 0xff)
+									if !isCastPrintableASCII(low) {
+										cn = 0
+										break
+									}
+									castKey[cn] = low
+									cn++
+									ghosted = true
+								} else if r < 0x80 {
+									castKey[cn] = byte(r)
+									cn++
+								} else {
+									cn = 0
+									break
+								}
+							}
+							if ghosted && (string(castKey[:cn]) == "@type" || string(castKey[:cn]) == "$type" || string(castKey[:cn]) == "__proto__") {
+								pb.stats.GhostBits |= HTTPGhostBitsBCELDeser
+								dst := pb.allocScratch(cn)
+								copy(dst, castKey[:cn])
+								unescKey = dst
+							}
+						}
 						keyForCheck = unescKey
 					}
 				}
@@ -2764,6 +2798,23 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.policyList = false
 					added++
 					// Unpack GraphQL inline literal arguments & amplification flags when not inside business-variable index tracking
+					if strict && (pb.regions == nil || pb.regions.business == nil) && depth > 0 && depth <= len(stack) &&
+						stack[depth-1].delimiter == '[' && j < n && b[j] == ',' && added < limit && isLikelyJavaGadgetFQCN(strBytes) {
+						// Check if next element in Jackson polymorphic 2-tuple ["pkg.Class", { ... }] is an object or array
+						kNext := j + 1
+						for kNext < n && (b[kNext] == ' ' || b[kNext] == '\t' || b[kNext] == '\r' || b[kNext] == '\n') {
+							kNext++
+						}
+						if kNext < n && (b[kNext] == '{' || b[kNext] == '[') {
+							tuple := pb.decodeSpace(len(strBytes) + 8)
+							tuple = append(tuple, `["`...)
+							tuple = append(tuple, strBytes...)
+							tuple = append(tuple, `",{}`...)
+							pb.addBytes(LocBody, "jackson@type", pb.fieldString(tuple), tuple)
+							added++
+							count++
+						}
+					}
 					if strict && (pb.regions == nil || pb.regions.business == nil) && k == "query" && depth <= 2 && added < limit && looksLikeGraphQLQuery(strBytes) {
 						gqlAdded := pb.dissectGraphQLDocument(strBytes, true, limit-added)
 						added += gqlAdded

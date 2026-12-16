@@ -480,7 +480,7 @@ func (pb *httpParamBatch) screenMedia(b []byte) bool {
 	sc := pb.wire.scanWire(e.httpWireProg, b[:n], &pb.stats)
 	f := &e.httpWireFlags
 	script := sc.HasFlag(f.mediaScript)
-	if sc.HasFlag(f.mediaActive) || script && sc.HasFlag(f.mediaEndScript) {
+	if sc.HasFlag(f.mediaActive) || script && sc.HasFlag(f.mediaEndScript) || hasPharPolyglotArchive(b[:n]) {
 		r.activeUpload = true
 	} else if script || sc.HasFlag(f.mediaMarkup) {
 		r.uploadMarkup = true
