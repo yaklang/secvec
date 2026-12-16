@@ -196,10 +196,12 @@ func (s *payloadStream) argumentWitness(r *PayloadDetection) bool {
 	}
 	sc := s.ws.sc
 	st := &sc.Stats
-	target := s.raw[0] == '/' && st.Freq['?'] == 1 && st.Freq['#'] == 0 && st.Freq[' '] == 0 &&
-		(st.Freq['|'] != 0 || st.HasDecoded && st.NormByteMask[1]&(1<<('|'&63)) != 0)
+	pipe := st.Freq['|'] != 0 || st.HasDecoded && st.NormByteMask[1]&(1<<('|'&63)) != 0
+	target := pipe && s.raw[0] == '/' && st.Freq['?'] == 1 && st.Freq['#'] == 0 && st.Freq[' '] == 0
+	form := pipe && isASCIIAlphaByte(s.raw[0]) && st.Freq['='] >= 2 && st.Freq['&'] > 0 &&
+		st.Freq['.'] >= 2 && st.Freq['?']+st.Freq['#']+st.Freq[' '] == 0
 	if st.BytesTotal != len(s.raw) || st.HasFences || st.NullBytes+st.HighBytes+st.Ctrls+st.B64Len != 0 ||
-		st.Freq['`'] < 2 && st.URLEncBytes == 0 && !target {
+		st.Freq['`'] < 2 && st.URLEncBytes == 0 && !target && !form {
 		return false
 	}
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
@@ -215,6 +217,8 @@ func (s *payloadStream) argumentWitness(r *PayloadDetection) bool {
 			continue
 		}
 		eq := -1
+		var file fileTransition
+		paired := form
 		path, query := false, false
 		for i := 0; i < t.runs.Len(); i++ {
 			a := t.at(i)
@@ -223,6 +227,9 @@ func (s *payloadStream) argumentWitness(r *PayloadDetection) bool {
 			switch a.after {
 			case '=':
 				eq = i
+				if paired {
+					paired = file.observe(t, sc, tr, s.raw, i)
+				}
 				if !query {
 					continue
 				}
@@ -282,6 +289,12 @@ func (s *payloadStream) argumentWitness(r *PayloadDetection) bool {
 			r.Alert, r.Review = true, false
 			r.Family, r.Source, r.Risk = family, PayloadFromBehavior, 1
 			r.Evidence = PayloadMatch{ByteStart: lo, ByteEnd: hi, Localized: true, Decoded: tr == ragel.TrackDecoded, DominantChain: role}
+			return true
+		}
+		if paired && file.action && file.source {
+			r.Alert, r.Review = true, false
+			r.Family, r.Source, r.Risk = ClassCodeWebShell, PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{ByteStart: file.start, ByteEnd: file.end, Localized: true, Decoded: tr == ragel.TrackDecoded, DominantChain: "file_type_transition"}
 			return true
 		}
 	}

@@ -95,8 +95,54 @@ func TestArgumentAssignment(t *testing.T) {
 	}
 }
 
+func TestFileTransition(t *testing.T) {
+	const from = "assetFileSource=blue.webp"
+	const action = "assetFileOperation=rename%7Cblue.jsp"
+	for _, tc := range []struct {
+		fields         string
+		match, decoded bool
+	}{
+		{from + "&" + action, true, true},
+		{action + "&lang=en&" + from, true, true},
+		{"banner_file_original=hero.jpg&banner_file_action=rename|hero.aspx", true, false},
+		{"fileOld=24.gif&fileAction=rename%7c24.php", true, true},
+		{from + "&" + strings.Replace(action, "blue", "Blue", 1), false, false},
+		{from + "&" + strings.Replace(action, "asset", "avatar", 1), false, false},
+		{from + "&" + strings.Replace(action, ".jsp", ".txt", 1), false, false},
+		{from + "&" + strings.Replace(action, "rename", "preview", 1), false, false},
+		{strings.Replace(from, ".webp", ".jsp", 1) + "&" + action, false, false},
+		{"profileOld=24.jpg&profileAction=rename|24.php", false, false},
+		{"old=24.jpg&action=rename|24.php", false, false},
+		{from + "%26" + action, false, false},
+		{from + "&" + action + "%26x=2", false, false},
+		{from + "&" + action + ".txt", false, false},
+		{from + "&" + strings.Replace(action, "%7C", "%257C", 1), false, false},
+		{from + "&" + action + "&" + from, false, false},
+		{from + "&" + action + "&assetFileOperation=cancel", false, false},
+		{from + "&" + action + "&assetFileSource=blue.jpg", false, false},
+		{"note=" + from + "&" + action, false, false},
+		{"prose " + from + "&" + action, false, false},
+	} {
+		const prefix, tail = "id=3&", "&theme=dark"
+		s := newPayloadStream([]byte(prefix + tc.fields + tail))
+		if !s.next() {
+			t.Fatal(s.err)
+		}
+		var d PayloadDetection
+		ok := s.argumentWitness(&d)
+		s.close()
+		ev := d.Evidence
+		if ok != tc.match || ok && (!d.Alert || d.Review || d.Family != ClassCodeWebShell ||
+			!ev.Localized || ev.DominantChain != "file_type_transition" || ev.Decoded != tc.decoded ||
+			ev.ByteStart != len(prefix) || ev.ByteEnd != len(prefix)+len(tc.fields)) {
+			t.Errorf("match=%v evidence=%v on %q", ok, ev, tc.fields)
+		}
+	}
+}
+
 func FuzzArgumentWitness(f *testing.F) {
 	f.Add([]byte("/network?host=%7Cpwd&tab=1"))
+	f.Add([]byte("assetFileOld=A.gif&assetFileAction=rename%7CA.aspx"))
 	for _, b := range []string{"value=`ruby -e 'puts(1)'`", "a=0&arg=%60python%20-c%20%27print%281%29%27%60", "/render?x=print%20count%28%22blue-2%22%29%3B&k=0", "show `ruby -e 'puts(2)'`"} {
 		f.Add([]byte(b))
 	}
@@ -138,6 +184,12 @@ func FuzzArgumentWitness(f *testing.F) {
 				t.Fatal("unbound command")
 			}
 		case ClassCodeWebShell:
+			if a.DominantChain == "file_type_transition" {
+				if !bytes.Contains(text, []byte("&")) || bytes.Count(text, []byte("=")) < 2 || !bytes.Contains(text, []byte("|")) {
+					t.Fatal("unbound file transition")
+				}
+				return
+			}
 			if !a.Decoded || !bytes.HasSuffix(text, []byte(");")) || !bytes.Contains(text, []byte("(")) {
 				t.Fatal("unbound call")
 			}
