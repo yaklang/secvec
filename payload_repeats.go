@@ -1,0 +1,86 @@
+package secvec
+
+import (
+	"bytes"
+
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
+)
+
+func (d *payloadDocument) observe(s *payloadStream, result *PayloadDetection) {
+	confirmed := s.documentWitness(result)
+	d.add(s, result, confirmed)
+	if !d.plain.result.Alert && s.attributeWitness(result) {
+		// Document-level source classification still wins. This fallback
+		// is only evidence for the ordinary text view.
+		d.plain = payloadCandidate{result: *result, rank: result.Risk}
+	}
+	d.bytes += len(s.bytes)
+}
+
+func (m *Model) canReuseDocumentPredictions() bool {
+	_, builtin := m.lexical.(*quantizedLexical)
+	return !featureplan.Eager && (m.lexical == nil || builtin)
+}
+
+// The document flags, full length and model are constant for this call.
+// Projection and classification depend on the exact segment bytes, its
+// fence context and kind. Only the span is absolute. The needle offsets
+// in the summary are relative, so segmentDecision can rebase them.
+type segmentPrediction struct {
+	initial ragel.ContextFlag
+	sum     segmentSummary
+	vector  PVec2x
+	verdict Prediction
+}
+
+type segmentPredictions struct {
+	entries [8]segmentPrediction
+	next    int
+}
+
+func (c *segmentPredictions) predict(m *Model, s *payloadStream, part SegmentSpan, initial ragel.ContextFlag) Prediction {
+	// Bound equality checks even on documents with many common prefixes.
+	short := len(s.bytes) <= 96
+	if short {
+		for i := range c.entries {
+			e := &c.entries[i]
+			prev := e.sum.span
+			if prev.End-prev.Start == len(s.bytes) && e.initial == initial &&
+				prev.Kind == part.Kind && prev.StartsFence == part.StartsFence &&
+				bytes.Equal(s.raw[prev.Start:prev.End], s.bytes) {
+				s.sum, s.vector = e.sum, e.vector
+				s.sum.span = part
+				return e.verdict
+			}
+		}
+	}
+	s.projectSegment(part, initial)
+	p := m.predictWithPayload(s.vector[:], s.bytes, false, true)
+	if short {
+		e := &c.entries[c.next]
+		e.initial, e.sum, e.vector, e.verdict = initial, s.sum, s.vector, p
+		c.next = (c.next + 1) % len(c.entries)
+	}
+	return p
+}
+
+// Still scan every segment exactly once. Recompute all witnesses in
+// the current track and compare the candidates in their original order.
+func (m *Model) detectDocument(s *payloadStream) (PayloadDetection, error) {
+	var doc payloadDocument
+	var cache segmentPredictions
+	for {
+		part, initial, ok := s.scanSegment()
+		if !ok {
+			break
+		}
+		p := cache.predict(m, s, part, initial)
+		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)
+		doc.observe(s, &result)
+	}
+	if s.err != nil {
+		return doc.incomplete(), s.err
+	}
+	return doc.finish(), nil
+}

@@ -12,6 +12,8 @@ import (
 // immutable trees and cut bounds across workers. Use InspectValuesInto when
 // the exact request score or all field vectors are needed.
 type HTTPFilter struct {
+	prefix               *httpRequestPrefix
+	pool                 httpPoolPlan
 	request, highRequest httpTreeCut
 	weak, decision, high httpTreeCut
 }
@@ -44,9 +46,14 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 	}
 	// Only prepare these tables for inline filtering. The value cuts
 	// share a single traversal plan regardless of operating point.
+	f.pool = planHTTPPool(&f.request, &f.highRequest)
 	f.request.levels = compileHTTPTreeBlocks(r.trees)
+	f.prefix = f.compileRequestPrefix()
 	f.weak.levels = compileHTTPTreeBlocks(v.trees)
 	f.decision.levels, f.high.levels = f.weak.levels, f.weak.levels
+	for _, cut := range []*httpTreeCut{&f.weak, &f.decision, &f.high} {
+		cut.fields = planHTTPField(cut, cut)
+	}
 	return f, nil
 }
 
@@ -137,12 +144,20 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	w.values.active, w.values.filtering = true, true
 	w.values.reviewing, w.values.blockPass = review != nil, false
 	w.values.letterIndex, w.values.markerIndex = 0, 0
+	w.values.lazyRatios = review != nil && review.inline
+	// Semantic projections, selection probes and audits consume the
+	// complete global vector independently of the request classifier.
+	if w.semantic == nil && w.probe == nil && w.audit.contentMin() == 0 && w.sampling.active == 0 {
+		w.values.globalPeaks = f.pool.peaks
+	}
 	defer func() {
 		c.reset()
+		w.values.globalPeaks = nil
+		w.values.lazyRatios = false
 		w.values.active, w.values.filtering = false, false
 		w.values.reviewing, w.values.blockPass = false, false
 	}()
-	r, err := EmbedHTTPMultiInto(raw, cfg, w)
+	r, err := prepareHTTPMulti(raw, cfg, w)
 	if err != nil {
 		return HTTPFilterResult{}, err
 	}
@@ -151,7 +166,17 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		review.cues, review.blockPass = c.cues, w.values.blockPass
 		review.conflict = c.conflict || r.Vector[117] != 0
 	}
-	hit, high, trees := f.request.test(r.Vector[:], &f.highRequest)
+	// A complete score always consumes the suffix. Pool once for those
+	// callers and keep deferred projection for decision-only requests.
+	steps := f.pool.steps
+	if f.pool.dense || review != nil && review.requestScore != nil {
+		r.pool()
+		steps = nil
+	}
+	hit, high, trees, sum := f.testRequest(&r, steps)
+	if review != nil && review.requestScore != nil {
+		*review.requestScore = sigmoid64(f.request.completeMargin(r.Vector[:], trees, sum))
+	}
 	w.values.requestHit, w.values.requestHigh = hit, high
 	out.RequestTrees = trees
 	separate := screen && profile != nil && profile.separatePolicy
@@ -319,7 +344,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if check == nil {
 			continue
 		}
-		ok, _, n := check.test(slot.vector[:], check)
+		ok, _, n := check.testField(slot.vector[:], check, slot, nil)
 		out.ScoredValues++
 		out.ValueTrees += n
 		if ok {

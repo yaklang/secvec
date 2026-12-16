@@ -209,9 +209,24 @@ func buildCFastModel(m *Model) *cFastModel {
 
 	var offLex, offLexUsed, offVector, offVectorBias uintptr
 	lex, _ := m.lexical.(*quantizedLexical)
-	if lex != nil {
+	packedRows := 0
+	if C.SV_LEXICAL_HALF != 0 && lex != nil && lex.sparse != nil && lex.sparse.used != nil &&
+		lex.classes == mlpOut && mlpOut > 16 && mlpOut <= 32 {
+		for _, used := range lex.sparse.used {
+			packedRows += int(used)
+		}
+		// Cap growth at half the existing native table. Dense and narrow
+		// custom heads can otherwise spend more on padding than on weights.
+		if packedRows*64+lexicalBuckets*2 > (len(lex.weights)+lexicalBuckets)*3/2 {
+			packedRows = 0
+		}
+	}
+	if packedRows > 0 {
+		offLex = alloc(uintptr(packedRows * 64))
+		offLexUsed = alloc(lexicalBuckets * 2)
+	} else if lex != nil {
 		offLex = alloc(uintptr(len(lex.weights)))
-		if lex.sparse != nil {
+		if lex.sparse != nil && lex.sparse.used != nil {
 			offLexUsed = alloc(lexicalBuckets)
 		}
 	}
@@ -490,26 +505,18 @@ func buildCFastModel(m *Model) *cFastModel {
 	}
 
 	if lex != nil {
-		copy(unsafe.Slice((*int8)(ptrAt(offLex)), len(lex.weights)), lex.weights)
-		ctx.lexicalWeights = (*C.int8_t)(ptrAt(offLex))
 		ctx.lexicalClasses = C.int32_t(lex.classes)
 		ctx.lexicalScale = C.float(lex.scale)
-		if lex.sparse != nil {
-			used := unsafe.Slice((*uint8)(ptrAt(offLexUsed)), lexicalBuckets)
-			empty := 0
-			for i := range used {
-				for _, w := range lex.weights[i*lex.classes : (i+1)*lex.classes] {
-					if w != 0 {
-						used[i] = 1
-						break
-					}
-				}
-				if used[i] == 0 {
-					empty++
-				}
-			}
-			// Compaction pays for itself only with enough empty rows.
-			if empty >= lexicalBuckets/4 {
+		if packedRows > 0 {
+			ctx.lexicalIndex = (*C.uint16_t)(ptrAt(offLexUsed))
+			ctx.lexicalPacked = ptrAt(offLex)
+			C.sv_pack_lexical(ctx.lexicalPacked, ctx.lexicalIndex, (*C.int8_t)(&lex.weights[0]),
+				(*C.uint8_t)(&lex.sparse.used[0]), ctx.lexicalClasses)
+		} else {
+			copy(unsafe.Slice((*int8)(ptrAt(offLex)), len(lex.weights)), lex.weights)
+			ctx.lexicalWeights = (*C.int8_t)(ptrAt(offLex))
+			if lex.sparse != nil && lex.sparse.used != nil {
+				copy(unsafe.Slice((*uint8)(ptrAt(offLexUsed)), lexicalBuckets), lex.sparse.used[:])
 				ctx.lexicalUsed = (*C.uint8_t)(ptrAt(offLexUsed))
 			}
 		}
@@ -525,6 +532,8 @@ func buildCFastModel(m *Model) *cFastModel {
 		vectorCtx.mlpTemp = C.float(m.vectorCal.Temp)
 		vectorCtx.classBias = copyF32(offVectorBias, m.vectorCal.Bias, mlpOut)
 		vectorCtx.lexicalWeights = nil
+		vectorCtx.lexicalIndex = nil
+		vectorCtx.lexicalPacked = nil
 		if m.vectorCal.Arithmetic {
 			vectorCtx.logitFusion, vectorCtx.dampLexical = 0, 0
 		}

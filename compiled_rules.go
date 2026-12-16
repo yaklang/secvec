@@ -329,8 +329,7 @@ type embedWorkspace struct {
 	scores       [64]float32
 	sortedScores [64]float32
 
-	gateDocumentLexers bool
-	keepTypeEvidence   bool
+	keepTypeEvidence bool
 }
 
 const embedBatchChunk = 8

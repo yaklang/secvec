@@ -27,7 +27,7 @@ func TestRegionGroupCollisions(t *testing.T) {
 	defer w.Close()
 	// Identical bucket, different locations, parents and scopes. Alternate
 	// shapes and observe slots out of order as scalar and batched scans do.
-	for _, n := range []int{64, 1, 63, 65, 1025, 32, 0, 64} {
+	for _, n := range []int{64, 1, 63, 65, 1024, 1025, 8192, 65, 32, 0, 64} {
 		refs := make([]httpParamRef, n)
 		w.frame.batch.slots = refs
 		want := httpParamViews{fields: make([]httpFieldMeta, n), groups: make(map[httpGroup]httpGroupStats)}
@@ -70,8 +70,66 @@ func TestRegionGroupCollisions(t *testing.T) {
 			}
 		}
 		w.releaseInput()
-		if w.views.short != nil || w.short.refs != nil || len(w.views.groups) != 0 {
+		if w.views.short != nil || w.short.refs != nil || len(w.views.groups) != 0 ||
+			w.views.index.refs != nil || w.views.index.rows != nil {
 			t.Fatal("input retained after release")
+		}
+	}
+}
+
+func TestRegionGroupIndexSpill(t *testing.T) {
+	const keys = 2 * httpGroupChainLimit
+	const n = 3 * keys
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	refs := make([]httpParamRef, n)
+	w.views.fields = make([]httpFieldMeta, n)
+	for pass := 0; pass < 3; pass++ {
+		w.frame.batch.slots = refs
+		w.prepareGroups(refs)
+		ref := httpParamViews{fields: make([]httpFieldMeta, n), groups: make(map[httpGroup]httpGroupStats)}
+		var got, want httpFieldTotals
+		for k := 0; k < n; k++ {
+			// Use the same name and equal scope and parent to force
+			// one bucket. The three visits to each group are a name
+			// followed by two values of different types.
+			i := (k*5 + pass) % n
+			id := k%keys + 1
+			m := httpFieldMeta{scope: id, parent: uint64(id), identifier: k < keys}
+			f := httpParamRef{name: "shared", loc: []ParamLocation{LocQuery, LocCookie}[id%2]}
+			refs[i], w.views.fields[i], ref.fields[i] = f, m, m
+			if m.identifier {
+				got.identifiers++
+				want.identifiers++
+				continue
+			}
+			var v PVec2x
+			v[DimNumericPurity+k/keys-1] = 1
+			got.observe(&w.views, i, f.loc, f.name, &v, .25)
+			want.observe(&ref, i, f.loc, f.name, &v, .25)
+		}
+		if got != want || got.groups != keys || !got.typeConflict || len(w.views.groups) != keys-httpGroupChainLimit {
+			t.Fatalf("pass %d totals %+v, reference %+v, spilled %d", pass, got, want, len(w.views.groups))
+		}
+		for i, f := range refs {
+			var a, b HTTPParamVector
+			var hb [40]float32
+			var route httpTokenSketch
+			slot := ParamSlot{Location: f.loc, Name: f.name}
+			got.finish(&w.views, i, &slot, &hb, &w.frame.batch, &route, .5, &a)
+			want.finish(&ref, i, &slot, &hb, &w.frame.batch, &route, .5, &b)
+			if a != b || a[DimHTTPParamRepeatedTypeConflict] != 1 {
+				t.Fatalf("pass %d field %d changed peer features", pass, i)
+			}
+		}
+		w.releaseInput()
+		if len(w.views.groups) != 0 || w.views.index.refs != nil || w.views.index.rows != nil {
+			t.Fatal("group references retained")
+		}
+		for _, row := range w.mediumGroups[:n] {
+			if row != (httpGroupRow{}) {
+				t.Fatal("stale group index")
+			}
 		}
 	}
 }

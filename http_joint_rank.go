@@ -187,8 +187,8 @@ func (m *HTTPJointRankModel) rank(w *HTTPRegionWorkspace, r *DetectionResult) HT
 			continue
 		}
 		var item HTTPJointField
-		if p, ok := w.RegionStructure(i); ok {
-			item = m.score(v, i+1, &p)
+		if p, ok := w.borrowRegionStructure(i); ok {
+			item = m.score(v, i+1, p)
 		}
 		if !item.Available {
 			out.Unavailable++

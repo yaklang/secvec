@@ -110,7 +110,7 @@ func TestLexicalKeyOrder(t *testing.T) {
 	for i := range buf {
 		buf[i] = byte(43*i + i/17)
 	}
-	for _, size := range []int{0, 1, 2, 3, 4, 5, 96, 97, 98, 99, 100, 130, 131, 132, 193, 4099} {
+	for size := 0; size <= len(buf); size++ {
 		raw := buf[:size:size]
 		var got, want lexicalFeatures
 		got.collect(raw)
@@ -165,6 +165,36 @@ func TestLexicalSparseProjection(t *testing.T) {
 				for c := range want {
 					if math.Float32bits(want[c]) != math.Float32bits(got[c]) {
 						t.Fatalf("width=%d n=%d size=%d class=%d got=%g want=%g", width, n, size, c, got[c], want[c])
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestLexicalEmptyRowsPreserveNormalization(t *testing.T) {
+	const width = 29
+	q := quantizedLexical{classes: width, weights: make([]int8, lexicalBuckets*width)}
+	raw := []byte(strings.Repeat("ABCd %%12, 	xyz 1234-5678", 24))
+	for _, empty := range []int{lexicalBuckets/4 - 1, lexicalBuckets / 4, lexicalBuckets * 3 / 4, lexicalBuckets} {
+		clear(q.weights)
+		for row := empty; row < lexicalBuckets; row++ {
+			q.weights[row*width+row%width] = int8(row%127 + 1)
+			q.weights[row*width+(row+1)%width] = -128
+		}
+		for _, scale := range []float32{math.SmallestNonzeroFloat32, 0.0013, math.MaxFloat32 / 4096} {
+			q.scale = scale
+			q.indexRows()
+			if q.sparse == nil || (q.sparse.used != nil) != (empty >= lexicalBuckets/4) {
+				t.Fatalf("unexpected index for %d empty buckets", empty)
+			}
+			for _, n := range []int{3, 4, 5, 6, 17, 97, 98, 99, 130, 131, 132, 191, 196, 258, 259, len(raw)} {
+				var got, want [64]float32
+				q.sparse.project(raw[:n], scale, &got)
+				q.ProjectResidualLogits(raw[:n], want[:])
+				for j := range want {
+					if math.Float32bits(got[j]) != math.Float32bits(want[j]) {
+						t.Fatalf("empty=%d scale=%g n=%d class=%d got=%x want=%x", empty, scale, n, j, math.Float32bits(got[j]), math.Float32bits(want[j]))
 					}
 				}
 			}

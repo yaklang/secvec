@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 // HTTPStructureMode selects optional structural observation. Fast scalar
@@ -85,8 +86,8 @@ type httpStructures struct {
 	global               StructuralVector
 	inner                InnerVector
 	innerStats           HTTPInnerStats
-	values, names        []StructureProjection
-	current              StructureProjection
+	values, names        []*StructureProjection
+	current              *StructureProjection
 	index, used, enabled int
 	xml                  bool
 }
@@ -155,8 +156,18 @@ func (w *HTTPRegionWorkspace) InnerSummary() (InnerVector, HTTPInnerStats) {
 // Regions.Fields, with the same lifetime rules as StructureSummary.
 // The bool is false for a scalar or an unobserved field.
 func (w *HTTPRegionWorkspace) RegionStructure(position int) (StructureProjection, bool) {
-	if w == nil || w.structure == nil || uint(position) >= uint(len(w.out)) {
+	p, ok := w.borrowRegionStructure(position)
+	if p == nil {
 		return StructureProjection{}, false
+	}
+	return *p, ok
+}
+
+// Internal scoring only reads the current slot. Public callers still
+// receive their own value, and no pointer survives a workspace reset.
+func (w *HTTPRegionWorkspace) borrowRegionStructure(position int) (*StructureProjection, bool) {
+	if w == nil || w.structure == nil || uint(position) >= uint(len(w.out)) {
+		return nil, false
 	}
 	ranks := w.top.Finish()
 	pool := w.structure.values
@@ -166,10 +177,13 @@ func (w *HTTPRegionWorkspace) RegionStructure(position int) (StructureProjection
 		pool = w.structure.names
 	}
 	if uint(position) >= uint(len(ranks)) || uint(ranks[position].Slot) >= uint(len(pool)) {
-		return StructureProjection{}, false
+		return nil, false
 	}
-	p := &pool[ranks[position].Slot]
-	return *p, p.Tracks[StructureRaw].Present
+	p := pool[ranks[position].Slot]
+	if p == nil {
+		return nil, false
+	}
+	return p, p.Tracks[StructureRaw].Present
 }
 
 func (h *httpStructures) begin(n int, ct string) {
@@ -246,6 +260,9 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 		return required, reduce
 	}
 	o := cfg.Track
+	if w.semantic != nil && w.semantic.values == nil && w.semantic.projection&httpNeedsTeacher != 0 {
+		w.semantic.plan.observers(&o)
+	}
 	// A prefix hint alone cannot establish the XML attribute dialect.
 	o.XMLAttributes = o.XMLAttributes && xml
 	if cfg.Mode == HTTPStructureAdaptive || cfg.Mode == HTTPStructureContainer {
@@ -317,6 +334,25 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 			o.Field = ragel.FieldJSONString
 		}
 	}
+	// Narrow only private whole-field ranking. Public observations and
+	// suffix exports expose failed and unchanged readings too. A nonzero
+	// declared bit keeps the independent raw profile when it is the only
+	// remaining interpretation. The declared view is always validated.
+	if w.semantic != nil && w.semantic.values == nil && cfg.VisitInterpretation == nil && o.SuffixStart == 0 {
+		if !m.semanticValue() {
+			if !featureplan.Eager {
+				// Preserve all language tracks, declared decoding, source
+				// mappings and reducers used by the native detector.
+				o.FieldAlternatives, o.FieldProfile, o.FieldGrams = 0, false, false
+			}
+		} else if m.observed&segmentInspected != 0 && len(b) == len(f.value) && size == len(b) {
+			o.FieldAlternatives &= m.observed.wholeReadings(len(b))
+			if o.Field != ragel.FieldIdentity {
+				o.FieldAlternatives |= 1 << o.Field
+			}
+			o.FieldProfile = true
+		}
+	}
 	// A paired field keeps its original native evidence and ranking.
 	// Only observe an independent suffix for an exact name=value split.
 	if w.semantic != nil && w.semantic.values != nil && o.FieldAlternatives != 0 &&
@@ -372,7 +408,10 @@ func (w *HTTPRegionWorkspace) observeStructure(i int, sc *ragel.Scratch) {
 		return
 	}
 	h.index = i
-	p := &h.current
+	if h.current == nil {
+		h.current = new(StructureProjection)
+	}
+	p := h.current
 	f, m := &w.frame.batch.slots[i], &w.views.fields[i]
 	projectTracks(sc, p, f.loc == LocCookie && m.argument == 0 && h.options.CookiePercent)
 	if !h.options.Track.HTMLAttributes {
@@ -448,13 +487,19 @@ func (h *httpStructures) retain(slot, index int, name bool) {
 	if name {
 		pool = &h.names
 	}
+	// Restore the slot pointer from the previous request when possible.
+	// projectTracks clears the entire projection before filling it. Swapping
+	// ownership on eviction avoids copying both the vector and the evidence.
 	if slot == len(*pool) {
-		*pool = append(*pool, StructureProjection{})
+		if slot < cap(*pool) {
+			*pool = (*pool)[:slot+1]
+		} else {
+			*pool = append(*pool, nil)
+		}
 	}
-	p := &(*pool)[slot]
 	if h.index == index {
-		*p = h.current
-	} else {
+		(*pool)[slot], h.current = h.current, (*pool)[slot]
+	} else if p := (*pool)[slot]; p != nil && p.Tracks[StructureRaw].Present {
 		*p = StructureProjection{}
 	}
 }
@@ -462,15 +507,15 @@ func (h *httpStructures) retain(slot, index int, name bool) {
 func (h *httpStructures) finish(values, names []ragel.RegionRank) {
 	h.stats.Scalar = h.stats.Admitted - h.stats.Deferred - h.stats.BudgetSkipped - h.stats.Observed
 	for _, r := range values {
-		h.countRetained(&h.values[r.Slot])
+		h.countRetained(h.values[r.Slot])
 	}
 	for _, r := range names {
-		h.countRetained(&h.names[r.Slot])
+		h.countRetained(h.names[r.Slot])
 	}
 }
 
 func (h *httpStructures) countRetained(p *StructureProjection) {
-	if p.Tracks[StructureRaw].Present {
+	if p != nil && p.Tracks[StructureRaw].Present {
 		h.stats.Retained++
 		if p.Inner.Retained != 0 {
 			h.innerStats.Retained++

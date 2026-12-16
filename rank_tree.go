@@ -128,27 +128,31 @@ func (f *rankForest) score(v []float32, k *rankKeys) float64 {
 	}
 	sum := f.bias
 	for i := range f.blocks {
-		b := &f.blocks[i]
-		t := &b.tree
-		var a0, a1, a2, a3, a4, a5, a6, a7 uint8
-		for j := 0; j < b.depth; j++ {
-			a0 = t[0].next(k, a0)
-			a1 = t[1].next(k, a1)
-			a2 = t[2].next(k, a2)
-			a3 = t[3].next(k, a3)
-			a4 = t[4].next(k, a4)
-			a5 = t[5].next(k, a5)
-			a6 = t[6].next(k, a6)
-			a7 = t[7].next(k, a7)
-		}
-		sum += t[0].values[a0&31]
-		sum += t[1].values[a1&31]
-		sum += t[2].values[a2&31]
-		sum += t[3].values[a3&31]
-		sum += t[4].values[a4&31]
-		sum += t[5].values[a5&31]
-		sum += t[6].values[a6&31]
-		sum += t[7].values[a7&31]
+		sum = f.blocks[i].add(sum, k)
 	}
+	return sum
+}
+
+func (b *rankTreeBlock) add(sum float64, k *rankKeys) float64 {
+	t := &b.tree
+	var a0, a1, a2, a3, a4, a5, a6, a7 uint8
+	for j := 0; j < b.depth; j++ {
+		a0 = t[0].next(k, a0)
+		a1 = t[1].next(k, a1)
+		a2 = t[2].next(k, a2)
+		a3 = t[3].next(k, a3)
+		a4 = t[4].next(k, a4)
+		a5 = t[5].next(k, a5)
+		a6 = t[6].next(k, a6)
+		a7 = t[7].next(k, a7)
+	}
+	sum += t[0].values[a0&31]
+	sum += t[1].values[a1&31]
+	sum += t[2].values[a2&31]
+	sum += t[3].values[a3&31]
+	sum += t[4].values[a4&31]
+	sum += t[5].values[a5&31]
+	sum += t[6].values[a6&31]
+	sum += t[7].values[a7&31]
 	return sum
 }

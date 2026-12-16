@@ -202,8 +202,9 @@ type httpFieldMeta struct {
 	layoutEscapes                                  uint16
 	document                                       uint32 // first slot of this JSON frame or part
 	reportEntry                                    int    // one-based entry ordinal, shared by nested failure data
+	observed                                       segmentFlags
 	quotedRecord                                   bool
-	linkedTypes                                    uint8
+	linkedTypes, extraCopies                       uint8
 	literal, querySeparator, policyList            bool
 	versionEscapes                                 uint8
 	encodedLabels, eventCandidate                  bool
@@ -217,12 +218,13 @@ type httpFieldMeta struct {
 	truncated, overflow, broken, conflict          bool
 	noTrack, unstable, residual                    bool
 	invalidEscapes, agreement                      float32
-	layers, shape                                  uint8
+	layers, shape, copies, repeatSlot              uint8
 	fit, risk                                      float32
 	decision                                       httpFieldDecision
 }
 
 type httpParamViews struct {
+	index  httpGroupIndex
 	short  *httpShortGroups
 	fields []httpFieldMeta
 	out    []HTTPParamVector
@@ -345,10 +347,6 @@ func fieldShape(v *PVec2x) (uint8, float32) {
 	return shape, fit
 }
 
-func fieldRole(p *ParamSlot, shape uint8, fit float32) (HTTPParamRole, float32) {
-	return httpFieldRole(p.Name, p.Location, shape, fit)
-}
-
 func httpFieldRole(name string, loc ParamLocation, shape uint8, fit float32) (HTTPParamRole, float32) {
 	var key [40]byte
 	if len(name) <= len(key) {
@@ -390,7 +388,7 @@ func httpFieldRole(name string, loc ParamLocation, shape uint8, fit float32) (HT
 	return roles[shape], fit * 0.5
 }
 
-func roleEvidence(role HTTPParamRole, v *PVec2x, hb *[40]float32) (fit, route, risk float32) {
+func roleEvidence(role HTTPParamRole, v *[88]float32, hb *[40]float32) (fit, route, risk float32) {
 	switch role {
 	case HTTPRoleCredential, HTTPRoleToken:
 		fit = max(v[DimHashLike], v[DimB64JWTLike], v[DimAlphaIdentPurity], v[DimNumericPurity])
@@ -426,7 +424,7 @@ func roleEvidence(role HTTPParamRole, v *PVec2x, hb *[40]float32) (fit, route, r
 }
 
 // Count distinct families, grouping related primary primitives together.
-func fieldFamilies(v *PVec2x) float32 {
+func fieldFamilies(v *[88]float32) float32 {
 	families := [16]uint8{0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 6, 7, 8, 9, 10}
 	var mask uint16
 	for i, f := range families {
@@ -477,6 +475,23 @@ func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, n
 		s.groupFor[i] = slot
 		return
 	}
+	if s := &w.index; s.rows != nil {
+		slot, seen := s.find(w, i, true)
+		s.rows[i].owner = slot
+		if slot != 0 {
+			g := &s.rows[slot-1].stats
+			if !seen {
+				t.groups++
+			}
+			g.conflict = g.conflict || seen && g.shape != m.shape
+			t.typeConflict = t.typeConflict || g.conflict
+			g.shape, g.repeated = m.shape, seen
+			return
+		}
+		if w.groups == nil {
+			w.groups = make(map[httpGroup]httpGroupStats)
+		}
+	}
 	group := httpGroup{m.scope, name, m.parent, loc}
 	g, seen := w.groups[group]
 	if !seen {
@@ -489,15 +504,22 @@ func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, n
 }
 
 func (t *httpFieldTotals) finish(w *httpParamViews, i int, p *ParamSlot, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
+	f := httpParamRef{loc: p.Location, name: p.Name}
+	t.finishPrefix(w, i, &f, (*[88]float32)(p.Vec2x[:88]), hb, batch, route, count, out)
+}
+
+// Both legacy slots and retained regions already own the same 88
+// payload coordinates. Materialize them directly into the final vector.
+func (t *httpFieldTotals) finishPrefix(w *httpParamViews, i int, f *httpParamRef, v *[88]float32, hb *[40]float32, batch *httpParamBatch, route *httpTokenSketch, count float32, out *HTTPParamVector) {
 	stats := &batch.stats
-	v, m := &p.Vec2x, &w.fields[i]
+	m := &w.fields[i]
 	copy(out[:88], v[:88])
 	clear(out[88:])
-	loc := locationIndex(p.Location)
+	loc := locationIndex(f.loc)
 
 	out[DimHTTPParamPresent] = 1
 	out[DimHTTPParamPath+loc] = 1
-	role, confidence := fieldRole(p, m.shape, m.fit)
+	role, confidence := httpFieldRole(f.name, f.loc, m.shape, m.fit)
 	out[DimHTTPParamRole] = float32(role) / float32(HTTPRoleMetadata)
 	out[DimHTTPParamRoleConfidence] = confidence
 	out[DimHTTPParamShapeFit] = m.fit
@@ -511,7 +533,7 @@ func (t *httpFieldTotals) finish(w *httpParamViews, i int, p *ParamSlot, hb *[40
 	}
 	out[DimHTTPParamDepth] = float32(min(m.depth, 8)) / 8
 	out[DimHTTPParamRoleFit], out[DimHTTPParamRouteFit], out[DimHTTPParamRoleRisk] = roleEvidence(role, v, hb)
-	out[DimHTTPParamIncomplete] = httpBit(m.truncated || m.overflow || m.noTrack || m.broken || batch.budget[loc].partial || (p.Location == LocCookie && stats.FilteredCookies > 0) || (p.Location == LocBody && stats.Incomplete))
+	out[DimHTTPParamIncomplete] = httpBit(m.truncated || m.overflow || m.noTrack || m.broken || batch.budget[loc].partial || (f.loc == LocCookie && stats.FilteredCookies > 0) || (f.loc == LocBody && stats.Incomplete))
 	risk := m.risk
 	out[DimHTTPParamRisk] = risk
 	out[DimHTTPParamFamilyCount] = fieldFamilies(v)
@@ -519,15 +541,17 @@ func (t *httpFieldTotals) finish(w *httpParamViews, i int, p *ParamSlot, hb *[40
 	out[DimHTTPParamContainerConflict] = httpBit(m.conflict)
 	out[DimHTTPParamBenignStructure] = max(v[Dim2xSuppressCleanStruct], v[Dim2xSuppressSafeURI], v[Dim2xSuppressProse], v[Dim2xSuppressArticleHTML])
 	out[DimHTTPParamProtocolAnomaly] = hb[Dim2xHTTPWAFBypassHdr-88]
-	sketch := *route
-	sketch.addPrefixStr("K:", p.Name)
-	if m.parent != 0 {
-		sketch.recordHash(m.parent)
+	if route != nil {
+		sketch := *route
+		sketch.addPrefixStr("K:", f.name)
+		if m.parent != 0 {
+			sketch.recordHash(m.parent)
+		}
+		sketch.recordHash(0x100 + uint64(loc))
+		sketch.recordHash(0x200 + uint64(role))
+		sketch.recordHash(0x300 + uint64(m.container))
+		sketch.finish(out[DimHTTPParamSketchStart:])
 	}
-	sketch.recordHash(0x100 + uint64(loc))
-	sketch.recordHash(0x200 + uint64(role))
-	sketch.recordHash(0x300 + uint64(m.container))
-	sketch.finish(out[DimHTTPParamSketchStart:])
 	n := max(1, len(w.fields)-t.identifiers)
 	out[DimHTTPParamCount] = count
 	out[DimHTTPParamLocationShare] = float32(t.counts[loc]) / float32(n)
@@ -543,7 +567,18 @@ func (t *httpFieldTotals) finish(w *httpParamViews, i int, p *ParamSlot, hb *[40
 			g = s.entries[slot-1].stats
 		}
 	} else {
-		g = w.groups[httpGroup{m.scope, p.Name, m.parent, p.Location}]
+		var slot uint32
+		if s := &w.index; s.rows != nil {
+			slot = s.rows[i].owner
+			if m.identifier {
+				slot, _ = s.find(w, i, false)
+			}
+		}
+		if slot != 0 {
+			g = w.index.rows[slot-1].stats
+		} else {
+			g = w.groups[httpGroup{m.scope, f.name, m.parent, f.loc}]
+		}
 	}
 	out[DimHTTPParamRepeated] = httpBit(g.repeated)
 	out[DimHTTPParamRepeatedTypeConflict] = httpBit(g.conflict)

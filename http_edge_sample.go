@@ -62,12 +62,10 @@ func (s *edgeSampling) finish(w *HTTPRegionWorkspace, route *httpTokenSketch, co
 		if used[i] {
 			continue
 		}
-		f := b.slots[i]
-		p := ParamSlot{Location: f.loc, Name: f.name}
-		copy(p.Vec2x[:88], src.prefix[:])
+		f := &b.slots[i]
 		n := len(s.out)
 		s.out = append(s.out, HTTPRegion{Index: i, Location: f.loc, Name: f.name})
-		w.totals.finish(&w.views, i, &p, &w.budget.block, b, route, count, &s.out[n].Vector)
+		w.totals.finishPrefix(&w.views, i, f, &src.prefix, &w.budget.block, b, route, count, &s.out[n].Vector)
 		// Compact in place. Every read precedes the overwriting write.
 		if n < j {
 			s.slots[n].content = src.content

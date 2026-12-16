@@ -687,3 +687,53 @@ func TestEmbedRagelBatchBitExactParityAndHTTPParams(t *testing.T) {
 		}
 	})
 }
+
+func TestPrefixProjectionReusesSplitAndKeepsPurity(t *testing.T) {
+	const begin, end = "intro\n<pre>\n", "\n</pre>\ntail\n"
+	cases := []string{
+		"", "0079", "sampleAlpha", "12f6caf6-21a5-4e70-979d-a8ab58a2abdc",
+		"https://docs.example.test/a/b", "viewer@example.test", "2026-03-20T19:05:17Z",
+		"short%20value%2F1", "名字和文字", "term='note'\n#chapter", "/one/two/three",
+		strings.Repeat("heading\n~~~go\nx = 123\n~~~\n", 12),
+		strings.Repeat(begin+"2.4.6"+end, 17),
+		strings.Repeat("article 42.\n", 320),
+		begin + strings.Repeat("x", 2048-len(begin)-len(end)) + end,
+	}
+	xs := make([][]byte, 63)
+	for i := range xs {
+		xs[i] = []byte(cases[i%len(cases)])
+	}
+	var slots [64]PVec
+	for _, n := range []int{17, 63} {
+		slots[n] = PVec{0: 39, DimPVec - 1: 77}
+		out := EmbedPayloadBatch(xs[:n], slots[:0:n])
+		if len(out) != n || &out[0] != &slots[0] || slots[n] != (PVec{0: 39, DimPVec - 1: 77}) {
+			t.Fatalf("caller output buffer corrupted at %d", n)
+		}
+		for i, x := range xs[:n] {
+			want := EmbedPayload2x(x)
+			one := EmbedPayload(x)
+			for d := range one {
+				if math.Float32bits(one[d]) != math.Float32bits(want[d]) || math.Float32bits(out[i][d]) != math.Float32bits(want[d]) {
+					t.Fatalf("batch=%d item=%d dim=%d", n, i, d)
+				}
+			}
+		}
+	}
+	for i, x := range xs[:len(cases)] {
+		for _, profile := range []SensitivityProfile{SensitivityBalanced, SensitivityCodeAndDocSafe, SensitivityStrict} {
+			got, want := prefixProjection.embed(x, profile), EmbedPayloadWithProfile(x, profile)
+			for d := range got[:DimPVec] {
+				if math.Float32bits(got[d]) != math.Float32bits(want[d]) {
+					t.Fatalf("profile=%d item=%d dim=%d", profile, i, d)
+				}
+			}
+			if i >= 11 {
+				doc := analyzeDocumentInternal(x, profile, false, DefaultTopNFindings)
+				if doc.AggregatedVec != want {
+					t.Fatalf("document mismatch for profile=%d item=%d", profile, i)
+				}
+			}
+		}
+	}
+}

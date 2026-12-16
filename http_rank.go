@@ -7,6 +7,8 @@ import (
 	"math"
 	"slices"
 	"sync"
+
+	"github.com/yaklang/secvec/internal/httpwalk"
 )
 
 // HTTPRegionRanker is a compact classifier trained on individually labelled
@@ -14,7 +16,8 @@ import (
 // Ranking priority is separate from the final request decision.
 type HTTPRegionRanker struct {
 	httpForest
-	bands []httpRankBand
+	bands   []httpRankBand
+	shallow []httpTreeBlock
 }
 
 //go:embed assets/http_rank.svhf
@@ -33,14 +36,17 @@ func DecodeHTTPRegionRanker(data []byte) (*HTTPRegionRanker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &HTTPRegionRanker{httpForest: *m, bands: compileRankBands(m)}, nil
+	return &HTTPRegionRanker{httpForest: *m, bands: compileRankBands(m), shallow: compileHTTPBlocks(m.trees, 3)}, nil
 }
 
 func (m *HTTPRegionRanker) rank(prefix []float32, evidence float32) float32 {
 	if len(m.trees) == 0 {
 		return evidence
 	}
-	p := m.probability(prefix)
+	return regionPriority(m.probability(prefix), evidence)
+}
+
+func regionPriority(p, evidence float32) float32 {
 	// Compress the low end to avoid spending K on low-confidence fields.
 	// Strong primitive evidence can independently exceed the expansion cut.
 	return p*p + .125*evidence
@@ -51,9 +57,10 @@ func (m *HTTPRegionRanker) rank(prefix []float32, evidence float32) float32 {
 // intersection of its branch conditions guarantees exactly the same leaves,
 // so no approximation, sample statistics or per-request cache is necessary.
 type httpRankBand struct {
-	through     float32
-	probability float32
-	guards      []httpRankGuard
+	through       float32
+	probability   float32
+	guards        []httpRankGuard
+	needsSpectrum bool
 }
 type httpRankGuard struct {
 	upper   float32
@@ -101,6 +108,9 @@ func compileRankBands(m *httpForest) []httpRankBand {
 				if n.value < 0 {
 					return nil
 				}
+				if n.feature >= TransitionDimStart && n.feature < SketchDimStart+SketchDimCount {
+					b.needsSpectrum = true
+				}
 				bound := httpSplitFloor(n.value)
 				if index := at[n.feature]; index == 0 {
 					// The region ranker schema has exactly 88 features.
@@ -120,16 +130,40 @@ func compileRankBands(m *httpForest) []httpRankBand {
 }
 
 func (m *HTTPRegionRanker) probability(prefix []float32) float32 {
+	if p, ok := m.tryBandRank(prefix, false); ok {
+		return p
+	}
+	return m.fullProbability(prefix)
+}
+
+// A match certifies a path through every tree. A missing coordinate
+// may not participate in any comparison, even when its current value
+// would take the common branch.
+func (m *HTTPRegionRanker) tryBandRank(prefix []float32, pending bool) (float32, bool) {
 	for i := range m.bands {
 		b := &m.bands[i]
 		if prefix[DimSymbolDensity] <= b.through {
+			if pending && b.needsSpectrum {
+				return 0, false
+			}
 			for _, g := range b.guards {
 				if !(prefix[g.feature] <= g.upper) {
-					return float32(sigmoid64(m.margin(prefix)))
+					return 0, false
 				}
 			}
-			return b.probability
+			return b.probability, true
 		}
 	}
-	return float32(sigmoid64(m.margin(prefix)))
+	return 0, false
+}
+
+// A band miss can depend on any of the 88 coordinates. Use complete
+// prefixes and walk all trees, falling back for deeper custom forests.
+func (m *HTTPRegionRanker) fullProbability(prefix []float32) float32 {
+	if m.shallow == nil {
+		return float32(sigmoid64(m.margin(prefix)))
+	}
+	sum := m.bias
+	sum = httpwalk.Sum3(m.shallow, sum, prefix)
+	return float32(sigmoid64(sum))
 }

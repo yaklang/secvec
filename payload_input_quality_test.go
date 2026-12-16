@@ -87,7 +87,7 @@ func TestCleanSegmentResetsReusedEncodingCounters(t *testing.T) {
 		ws.cv.evasionUnicodeHits = 3
 		ws.cv.normLen = 9
 		var summary segmentSummary
-		vec := evaluateSegmentVector(eng, ws, clean, clean, span, 0, SensitivityBalanced, false, 0, false, reuse, &summary)
+		vec := fullProjection.evaluateSegmentVector(eng, ws, clean, clean, span, 0, SensitivityBalanced, false, 0, false, reuse, &summary)
 		if vec[DimEvasionUnicodeSplit] != 0 || ws.cv.evasionUnicodeHits != 0 || ws.cv.normLen != 0 {
 			t.Fatalf("clean input inherited encoding counters, reuse=%t", reuse)
 		}
@@ -121,7 +121,7 @@ func TestFastCleanAlphaIdentBitIdentity(t *testing.T) {
 		raw := []byte(s)
 		got := EmbedPayload2x(raw)
 		var summary segmentSummary
-		want := evaluateSegmentVector(eng, ws, raw, raw, SegmentSpan{End: len(raw)}, 0, SensitivityBalanced, false, 0, true, false, &summary)
+		want := fullProjection.evaluateSegmentVector(eng, ws, raw, raw, SegmentSpan{End: len(raw)}, 0, SensitivityBalanced, false, 0, true, false, &summary)
 		if got != want {
 			for d := 0; d < DimPVec2x; d++ {
 				if got[d] != want[d] {

@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 // ContentViews describes a single region. Raw keeps its original vector
@@ -29,10 +30,7 @@ type NormalizedContentVector [40]float32
 
 // These are source column identities for training. Ratios use bytes,
 // and columns 26..37 carry presence, not frequency.
-var normalizedColumns = [...]uint8{
-	0, 1, 2, 3, 8, 9, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
-	72, 75, 81, 87, 40, 41, 42, 43, 44, 47, 74, 76, 77, 78, 79, 80, 73, 19,
-}
+var normalizedColumns = featureplan.NormalizedColumns
 
 //go:embed assets/content_normalized.svc
 var normalizedWeights []byte

@@ -18,6 +18,7 @@ type HTTPSemanticRankModel struct {
 	payload    *PayloadSemanticRankModel
 	forests    []*rankForest
 	projection httpSemanticProjection
+	needsKeys  bool
 }
 
 // Derive the projection from every reachable split, including all replicas.
@@ -80,6 +81,7 @@ func DecodeHTTPSemanticRankModel(data []byte, payload *PayloadSemanticRankModel)
 			}
 		}
 		m.forests[i] = compileRankForest(f)
+		m.needsKeys = m.needsKeys || m.forests[i].fallback == nil
 	}
 	if len(b) != 0 {
 		return nil, invalid
@@ -228,6 +230,12 @@ func (w *HTTPSemanticWorkspace) observe(d *HTTPDetector, raw []byte, cfg HTTPMul
 	// One workspace may alternate between models bound to the same
 	// teacher and full training exports.
 	w.state.projection = projection
+	// The request prefix also consumes the raw sequence independently
+	// of the teacher. Value observers need the complete public schema.
+	w.state.plan = teacher.terminal | projectSequence
+	if w.state.values != nil {
+		w.state.plan = projectAll
+	}
 	return d.DetectResultInto(raw, cfg, profile, &w.work, input)
 }
 
@@ -236,6 +244,7 @@ type httpSemanticState struct {
 	slots      []*httpSemanticSlot
 	names      []semanticSyntax
 	projection httpSemanticProjection
+	plan       interpretationPlan
 }
 
 type httpSemanticSlot struct {
@@ -297,18 +306,20 @@ func (s *httpSemanticState) captureName(w *HTTPRegionWorkspace, slot, index int,
 	s.names[slot], _ = semanticFieldSyntax(w, index, scanned)
 }
 
-func (s *httpSemanticState) syntax(w *HTTPRegionWorkspace, rank int) *DetectionSyntax {
+func (s *httpSemanticState) syntax(w *HTTPRegionWorkspace, rank int) semanticSyntax {
 	ranks := w.top.Finish()
-	var h semanticSyntax
 	if w.out[rank].Identifier {
-		h = s.names[w.identifiers.top.Finish()[rank-len(ranks)].Slot]
-	} else {
-		h = s.slots[ranks[rank].Slot].syntax
+		return s.names[w.identifiers.top.Finish()[rank-len(ranks)].Slot]
 	}
-	if !h.present {
-		return nil
-	}
-	return &h.value
+	return s.slots[ranks[rank].Slot].syntax
+}
+
+// Keep the scan plan and capture in sync. Only intact value fields can
+// enter the semantic model. Native syntax evidence still applies to every
+// retained field, including identifiers and combined name=value spans.
+func (a *httpFieldMeta) semanticValue() bool {
+	return a.component == httpValueOnly && !a.identifier && !a.broken && !a.conflict &&
+		!a.overflow && !a.truncated && !a.unfolded && !a.noTrack
 }
 
 // Capture before lane reuse, after the bounded heap has accepted the
@@ -323,7 +334,7 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 	dst.available, dst.scalar = false, false
 	dst.syntax, dst.declared = semanticFieldSyntax(w, index, scanned)
 	a := &w.views.fields[index]
-	if a.broken || a.conflict || a.overflow || a.truncated || a.unfolded || a.noTrack || a.component != httpValueOnly {
+	if !a.semanticValue() {
 		return
 	}
 	// Broken or conflicting scalar fields are gaps too. Count only
@@ -368,12 +379,12 @@ func (s *httpSemanticState) capture(w *HTTPRegionWorkspace, slot, index int, sca
 		}
 		return
 	}
-	captureHTTPParts(&dst.parts, &v, mask&^dst.shared)
+	captureHTTPParts(&dst.parts, &v, mask&^dst.shared, s.plan)
 }
 
 // Each part is detached from the lane before reuse. Slots only own
 // readings selected by their current mask.
-func captureHTTPParts(parts *httpValueParts, v *payloadReadings, mask ragel.FieldSet) {
+func captureHTTPParts(parts *httpValueParts, v *payloadReadings, mask ragel.FieldSet, plan interpretationPlan) {
 	for i := range v {
 		if mask&(1<<i) == 0 {
 			continue
@@ -383,7 +394,7 @@ func captureHTTPParts(parts *httpValueParts, v *payloadReadings, mask ragel.Fiel
 		}
 		p := parts[i]
 		p.x = InterpretationVector{}
-		p.x.project(&v[i])
+		p.x.projectSelected(&v[i], plan)
 		p.grams = *v[i].Grams
 		p.language, p.bytes = v[i].Summary.Languages, v[i].Profile.Bytes
 		p.changes = 0
@@ -409,7 +420,9 @@ func (m *HTTPSemanticRankModel) score(x *httpSemanticVector) float64 {
 func (m *HTTPSemanticRankModel) scoreFeatures(x []float32) float64 {
 	var v [maxRankReplicas]float64
 	var k rankKeys
-	k.encode(x)
+	if m.needsKeys {
+		k.encode(x)
+	}
 	for j, f := range m.forests {
 		v[j] = f.score(x, &k)
 	}

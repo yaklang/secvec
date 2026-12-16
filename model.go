@@ -11,7 +11,10 @@ import (
 	"io"
 	"math"
 	"os"
+	"strconv"
 	"strings"
+
+	"github.com/yaklang/secvec/internal/ordered"
 )
 
 var (
@@ -196,16 +199,36 @@ func (f *obliviousForestV3) addLogitsPureGo(x []float32, usableD int, logits []f
 		return
 	}
 	limD := minInt(usableD, len(x))
-	for t := 0; t < f.NumTrees; t++ {
+	// Interleave independent paths but accumulate the selected leaves in
+	// tree order. Reassociation changes the result for mixed magnitudes.
+	t := 0
+	for ; t+4 <= f.NumTrees; t += 4 {
+		var a, b, c, d int
+		for l := 0; l < f.Depth; l++ {
+			k := t*f.Depth + l
+			a = a<<1 | f.splitBit(x, limD, k)
+			b = b<<1 | f.splitBit(x, limD, k+f.Depth)
+			c = c<<1 | f.splitBit(x, limD, k+2*f.Depth)
+			d = d<<1 | f.splitBit(x, limD, k+3*f.Depth)
+		}
+		a = t*leafStride + a*f.OutClasses
+		b = (t+1)*leafStride + b*f.OutClasses
+		c = (t+2)*leafStride + c*f.OutClasses
+		d = (t+3)*leafStride + d*f.OutClasses
+		la, lb := f.LeafValues[a:a+outC], f.LeafValues[b:b+outC]
+		lc, ld := f.LeafValues[c:c+outC], f.LeafValues[d:d+outC]
+		for j := 0; j < outC; j++ {
+			v := logits[j] + float64(la[j])
+			v += float64(lb[j])
+			v += float64(lc[j])
+			logits[j] = v + float64(ld[j])
+		}
+	}
+	for ; t < f.NumTrees; t++ {
 		leaf := 0
 		base := t * f.Depth
 		for l := 0; l < f.Depth; l++ {
-			fi := int(f.FeatIdx[base+l])
-			bit := 0
-			if fi < limD && x[fi] > f.Thresholds[base+l] {
-				bit = 1
-			}
-			leaf = (leaf << 1) | bit
+			leaf = (leaf << 1) | f.splitBit(x, limD, base+l)
 		}
 		lvOff := t*leafStride + leaf*f.OutClasses
 		lv := f.LeafValues[lvOff : lvOff+outC]
@@ -213,6 +236,14 @@ func (f *obliviousForestV3) addLogitsPureGo(x []float32, usableD int, logits []f
 			logits[c] += float64(lv[c])
 		}
 	}
+}
+
+func (f *obliviousForestV3) splitBit(x []float32, limD, k int) int {
+	fi := int(f.FeatIdx[k])
+	if fi < limD && x[fi] > f.Thresholds[k] {
+		return 1
+	}
+	return 0
 }
 
 // Model is a dynamic-dimension (64 / 128 / 256), serializable security vector classifier combining:
@@ -244,6 +275,8 @@ type Model struct {
 	Allowlist             []AllowlistEntry `json:"allowlist,omitempty"`
 	AllowlistCosThreshold float32          `json:"allowlist_cos_threshold,omitempty"`
 
+	goSphere      *goSpherePlan
+	goRows        [3]*ordered.Rows
 	totalProtos   int
 	protoColT     []float32     // Column-major [InputDim * totalProtos] for sparse SAXPY dot products
 	protoInvNorm  [16][]float32 // Cached 1/sqrt(db) per 4-bit activeBlock mask
@@ -400,6 +433,23 @@ func severityLabelCN(sev uint8, isAttack bool) string {
 // BriefCN returns a direct Chinese interpretation focused on CWE + probability percentage + attack method,
 // e.g. "[CWE-89] 94.8% 概率为 SQL 注入（校准可信度 94.8% · T4_Critical 极高可信）：SQL 数据库注入..."
 func (p Prediction) BriefCN() string {
+	if !p.IsAttack && !p.IsOOD && p.Confidence == 0 && p.AttackProb == 0 && p.ExplanationCN != "" {
+		return p.ExplanationCN
+	}
+	var b strings.Builder
+	b.Grow(112 + len(p.CNName) + len(p.CNDescription))
+	p.writeBriefCN(&b)
+	return b.String()
+}
+
+// Match fmt's fixed-point formatting of float32 operands. In particular
+// percentage multiplication is rounded to float32 before conversion.
+func writePredictionNumber(b *strings.Builder, x float32, digits int) {
+	var buf [48]byte
+	b.Write(strconv.AppendFloat(buf[:0], float64(x), 'f', digits, 32))
+}
+
+func (p *Prediction) writeBriefCN(b *strings.Builder) {
 	cnName := p.CNName
 	cnDesc := p.CNDescription
 	if cnName == "" || cnDesc == "" {
@@ -419,48 +469,63 @@ func (p Prediction) BriefCN() string {
 	if cnName == "" {
 		cnName = p.Label
 	}
-	if !p.IsAttack {
-		if p.IsOOD {
-			if cnName != "" {
-				return fmt.Sprintf("[OOD 未知分布 · %s] 未命中已知攻击模型（最近邻相似度 %.1f%%，最接近：%s）",
-					TierBenign, p.ProtoSimilarity*100, cnName)
-			}
-			return fmt.Sprintf("[OOD 未知分布 · %s] 未命中已知攻击模型（最近邻相似度 %.1f%%）",
-				TierBenign, p.ProtoSimilarity*100)
+	switch {
+	case !p.IsAttack && p.IsOOD:
+		b.WriteString("[OOD 未知分布 · " + TierBenign + "] 未命中已知攻击模型（最近邻相似度 ")
+		writePredictionNumber(b, p.ProtoSimilarity*100, 1)
+		b.WriteByte('%')
+		if cnName != "" {
+			b.WriteString("，最接近：")
+			b.WriteString(cnName)
 		}
-		// A structural rule can supply an explanation without a model score.
+		b.WriteString("）")
+		return
+	case !p.IsAttack:
 		if p.Confidence == 0 && p.AttackProb == 0 && p.ExplanationCN != "" {
-			return p.ExplanationCN
+			b.WriteString(p.ExplanationCN)
+			return
 		}
-		base := fmt.Sprintf("[正常 · %s] %.1f%% 概率为 %s（攻击总概率 %.1f%%）",
-			TierBenign, p.Confidence*100, cnName, p.AttackProb*100)
-		if cnDesc != "" {
-			base += "：" + cnDesc
+		b.WriteString("[正常 · " + TierBenign + "] ")
+		writePredictionNumber(b, p.Confidence*100, 1)
+		b.WriteString("% 概率为 ")
+		b.WriteString(cnName)
+		b.WriteString("（攻击总概率 ")
+		writePredictionNumber(b, p.AttackProb*100, 1)
+		b.WriteString("%）")
+	default:
+		tag := p.CWE
+		if tag == "" {
+			tag = p.Meta.CWE
 		}
-		return base
+		if tag == "" {
+			tag = p.Label
+		}
+		cred := p.Credibility
+		if cred == 0 {
+			cred = p.AlertCredibility()
+		}
+		tier := p.Tier
+		if tier == "" {
+			tier = p.TriageTier()
+		}
+		b.WriteByte('[')
+		b.WriteString(tag)
+		b.WriteString("] ")
+		writePredictionNumber(b, p.Confidence*100, 1)
+		b.WriteString("% 概率为 ")
+		b.WriteString(cnName)
+		b.WriteString("（校准可信度 ")
+		writePredictionNumber(b, cred*100, 1)
+		b.WriteString("% · ")
+		b.WriteString(tier)
+		b.WriteByte(' ')
+		b.WriteString(tierLabelCN(tier))
+		b.WriteString("）")
 	}
-	cwe := p.CWE
-	if cwe == "" {
-		cwe = p.Meta.CWE
-	}
-	tag := "[" + p.Label + "] "
-	if cwe != "" {
-		tag = "[" + cwe + "] "
-	}
-	cred := p.Credibility
-	if cred == 0 {
-		cred = p.AlertCredibility()
-	}
-	tier := p.Tier
-	if tier == "" {
-		tier = p.TriageTier()
-	}
-	out := fmt.Sprintf("%s%.1f%% 概率为 %s（校准可信度 %.1f%% · %s %s）",
-		tag, p.Confidence*100, cnName, cred*100, tier, tierLabelCN(tier))
 	if cnDesc != "" {
-		out += "：" + cnDesc
+		b.WriteString("：")
+		b.WriteString(cnDesc)
 	}
-	return out
 }
 
 // ExplainCN returns the cached Chinese white-box explanation if present, or synthesizes one on demand.
@@ -473,8 +538,15 @@ func (p Prediction) ExplainCN() string {
 
 func (p Prediction) buildExplanationCN() string {
 	var b strings.Builder
-	b.Grow(256)
-	b.WriteString(p.BriefCN())
+	size := 232 + len(p.CNName) + len(p.CNDescription) + len(p.CWE)
+	if p.IsAttack {
+		size += 96
+	}
+	for i := 0; i < min(3, len(p.TopDrivers)); i++ {
+		size += max(len(p.TopDrivers[i].CNName), len(p.TopDrivers[i].Name)) + 12
+	}
+	b.Grow(size)
+	p.writeBriefCN(&b)
 	if len(p.TopDrivers) > 0 {
 		b.WriteString("；白盒触发依据：")
 		maxD := len(p.TopDrivers)
@@ -490,30 +562,41 @@ func (p Prediction) buildExplanationCN() string {
 			if name == "" {
 				name = d.Name
 			}
-			fmt.Fprintf(&b, "%s(%.2f)", name, d.Value)
+			b.WriteString(name)
+			b.WriteByte('(')
+			writePredictionNumber(&b, d.Value, 2)
+			b.WriteByte(')')
 		}
 	}
 	if p.IsAttack {
+		b.WriteString("；原型相似度 ")
+		writePredictionNumber(&b, p.ProtoSimilarity*100, 1)
 		tier := p.Tier
 		if tier == "" {
 			tier = p.TriageTier()
 		}
 		switch tier {
 		case TierCritical:
-			fmt.Fprintf(&b, "；原型相似度 %.1f%%，攻击意图明确且误报率极低，可直接用于高优告警或联动规则阻断。", p.ProtoSimilarity*100)
+			b.WriteString("%，攻击意图明确且误报率极低，可直接用于高优告警或联动规则阻断。")
 		case TierHigh:
-			fmt.Fprintf(&b, "；原型相似度 %.1f%%，位于高可信区间（外部 OOD 精确率约 97.1%%），建议优先核验或告警阻断。", p.ProtoSimilarity*100)
+			b.WriteString("%，位于高可信区间（外部 OOD 精确率约 97.1%），建议优先核验或告警阻断。")
 		case TierReview:
-			fmt.Fprintf(&b, "；原型相似度 %.1f%%，位于待复核灰度区，可能与正常语法存在重叠，建议人工复核或结合精确规则判定。", p.ProtoSimilarity*100)
+			b.WriteString("%，位于待复核灰度区，可能与正常语法存在重叠，建议人工复核或结合精确规则判定。")
 		default:
-			fmt.Fprintf(&b, "；原型相似度 %.1f%%、攻击总概率 %.1f%%，存在类间投票分散或碰撞弱信号，仅建议审计落盘或聚类去重。", p.ProtoSimilarity*100, p.AttackProb*100)
+			b.WriteString("%、攻击总概率 ")
+			writePredictionNumber(&b, p.AttackProb*100, 1)
+			b.WriteString("%，存在类间投票分散或碰撞弱信号，仅建议审计落盘或聚类去重。")
 		}
 	} else if p.IsOOD {
 		b.WriteString("；输入偏离已训练分布范围，按非阻断未知分布拒识处理。")
 	} else if p.AttackProb >= 0.15 {
-		fmt.Fprintf(&b, "；白盒上下文/形态抑制生效（原型相似度 %.1f%%），已消除误报风险。", p.ProtoSimilarity*100)
+		b.WriteString("；白盒上下文/形态抑制生效（原型相似度 ")
+		writePredictionNumber(&b, p.ProtoSimilarity*100, 1)
+		b.WriteString("%），已消除误报风险。")
 	} else {
-		fmt.Fprintf(&b, "；原型相似度 %.1f%%，特征与正常样本基线高度吻合。", p.ProtoSimilarity*100)
+		b.WriteString("；原型相似度 ")
+		writePredictionNumber(&b, p.ProtoSimilarity*100, 1)
+		b.WriteString("%，特征与正常样本基线高度吻合。")
 	}
 	return b.String()
 }
@@ -1149,6 +1232,18 @@ func (m *Model) refreshProtoNormCache() {
 		}
 	}
 
+	m.goSphere = nil
+	if !hasCFastNN {
+		m.goSphere = m.planGoSpheres()
+	}
+	m.goRows = [3]*ordered.Rows{}
+	if h := m.DeepV3; !hasCFastNN && h != nil && h.OutClasses > 0 && h.OutClasses <= 64 {
+		m.goRows[0] = ordered.Pack(h.W2, h.Hidden2, h.Hidden1)
+		m.goRows[1] = ordered.Pack(h.W3, h.OutClasses, h.Hidden2)
+		if h.SubCenters > 0 && h.SubCenters <= 256 {
+			m.goRows[2] = ordered.Pack(h.SubUnit, h.OutClasses*h.SubCenters, h.Hidden2)
+		}
+	}
 	m.cFast = buildCFastModel(m)
 }
 
@@ -1219,6 +1314,19 @@ func silu64(x float64) float64 {
 
 // forwardPureGo computes exact pure-Go DeepV3 logits and max sub-center cosine similarity (reference parity for C99 kernel).
 func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
+	return v3.forwardRows(x, outLogits, headRows{})
+}
+
+type headRows [3]ordered.VerifiedRows
+
+func addPackedRows(plan ordered.VerifiedRows, dst []float64, weights []float32, base int, x []float64) {
+	taken := plan.Dense(dst, base, x)
+	if taken < len(dst) {
+		addDenseRows(dst[taken:], weights[taken*len(x):], x)
+	}
+}
+
+func (v3 *deepHeadV3) forwardRows(x []float32, outLogits []float64, rows headRows) float32 {
 	D := v3.InputDim
 	usableD := minInt(len(x), D)
 	R := v3.CrossRank
@@ -1264,7 +1372,7 @@ func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
 	for j, v := range v3.B2[:H2] {
 		h2[j] = float64(v)
 	}
-	addDenseRows(h2, v3.W2, h1)
+	addPackedRows(rows[0], h2, v3.W2, 0, h1)
 	normSq := 1e-8
 	for j, acc := range h2 {
 		val := silu64(acc)
@@ -1278,7 +1386,7 @@ func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
 	for c, v := range v3.B3[:C] {
 		outLogits[c] = float64(v)
 	}
-	addDenseRows(outLogits[:C], v3.W3, h2)
+	addPackedRows(rows[1], outLogits[:C], v3.W3, 0, h2)
 	if v3.SubCenters <= 0 || len(v3.SubUnit) < C*v3.SubCenters*H2 || !(v3.CosAlpha > 0) {
 		return -1
 	}
@@ -1301,7 +1409,7 @@ func (v3 *deepHeadV3) forwardPureGo(x []float32, outLogits []float64) float32 {
 	for i, n := 0, C*v3.SubCenters; i < n; i += len(block) {
 		sims := block[:min(n-i, len(block))]
 		clear(sims)
-		addDenseRows(sims, v3.SubUnit[i*H2:], ehat)
+		addPackedRows(rows[2], sims, v3.SubUnit[i*H2:], i, ehat)
 		for _, dot := range sims {
 			if dot > bestCos {
 				bestCos = dot
@@ -1386,12 +1494,44 @@ func (m *Model) PredictFast2xBatch(vecs []PVec2x, out []Prediction) []Prediction
 	}
 	if m.canFuseFastVerdicts() {
 		m.predictBatchViaC(vecs, out, nil, nil)
+	} else if !hasCFastNN && m != nil && len(m.Classes) > 0 && len(vecs) > 1 {
+		m.predictGoBatch(vecs, out)
 	} else {
 		for i := range vecs {
 			out[i] = m.PredictFast2x(vecs[i])
 		}
 	}
 	return out
+}
+
+// Keep the cache local to this call. Even if a custom model changes
+// between batches, no verdict or unchecked weight tile can outlive it.
+func (m *Model) predictGoBatch(vecs []PVec2x, out []Prediction) {
+	var rows headRows
+	if h := m.DeepV3; h != nil && len(vecs) >= 4 {
+		rows = headRows{m.goRows[0].Verify(h.W2), m.goRows[1].Verify(h.W3), m.goRows[2].Verify(h.SubUnit)}
+	}
+	var residual [64]float32
+	last := -1
+	for i := range vecs {
+		if last >= 0 && identicalVector(&vecs[last], &vecs[i]) {
+			out[i] = out[last]
+			continue
+		}
+		out[i] = m.predictHeadsWithRows(vecs[i][:], &residual, true, false, false, nil, rows)
+		if !out[i].IsAttack && !out[i].IsOOD {
+			last = i
+		}
+	}
+}
+
+func identicalVector(a, b *PVec2x) bool {
+	for i, x := range a {
+		if math.Float32bits(x) != math.Float32bits(b[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 func (m *Model) canFuseFastVerdicts() bool {
@@ -1652,6 +1792,10 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 // The reference path never needs the original bytes. Preserve vectorOnly
 // independently of the residual since a nonempty payload can project to zero.
 func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly, withExplain, allowCFast bool, posterior []float64) Prediction {
+	return m.predictHeadsWithRows(rawIn, residual, vectorOnly, withExplain, allowCFast, posterior, headRows{})
+}
+
+func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vectorOnly, withExplain, allowCFast bool, posterior []float64, rows headRows) Prediction {
 	D := m.effectiveDim()
 	numC := len(m.Classes)
 	useLogitFusion := m.logitFusion
@@ -1806,18 +1950,20 @@ func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly,
 				for c := range protoSim {
 					protoSim[c] = -1
 				}
-				for start := 0; start < totalP; start += len(scratch) {
-					end := min(start+len(scratch), totalP)
-					dots := scratch[:end-start]
-					clear(dots)
-					addPrototypeColumns(dots, sWQ[:D], m.protoColT, totalP, start)
-					for c := range protoSim {
-						base := m.classProtoOff[c]
-						for p := max(start, base); p < min(end, m.classProtoOff[c+1]); p++ {
-							sim := dots[p-start] * invDA * norms[p]
-							if sim > protoSim[c] {
-								protoSim[c] = sim
-								bestProtoIdx[c] = p - base
+				if m.goSphere == nil || !m.routedGoScores(sWQ[:D], activeMask, invDA, protoSim, bestProtoIdx) {
+					for start := 0; start < totalP; start += len(scratch) {
+						end := min(start+len(scratch), totalP)
+						dots := scratch[:end-start]
+						clear(dots)
+						addPrototypeColumns(dots, sWQ[:D], m.protoColT, totalP, start)
+						for c := range protoSim {
+							base := m.classProtoOff[c]
+							for p := max(start, base); p < min(end, m.classProtoOff[c+1]); p++ {
+								sim := dots[p-start] * invDA * norms[p]
+								if sim > protoSim[c] {
+									protoSim[c] = sim
+									bestProtoIdx[c] = p - base
+								}
 							}
 						}
 					}
@@ -1922,7 +2068,7 @@ func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly,
 				logits = make([]float64, mlpOut)
 				mlpProb = make([]float64, mlpOut)
 			}
-			metricMaxSim = m.DeepV3.forwardPureGo(x, logits)
+			metricMaxSim = m.DeepV3.forwardRows(x, logits, rows)
 			if m.TreeV3 != nil {
 				usableV3D := m.DeepV3.InputDim
 				if usableV3D <= 0 || usableV3D > D {
@@ -2391,7 +2537,13 @@ func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly,
 	if numC < topN {
 		topN = numC
 	}
-	topK := make([]ClassScore, topN)
+	// The two returned slices are independently writable. Cap each at
+	// its visible length to preserve append behavior and caller ownership.
+	detail := new(struct {
+		scores  [3]ClassScore
+		drivers [5]DimExplanation
+	})
+	topK := detail.scores[:topN:topN]
 	for i := 0; i < topN; i++ {
 		ci := order[i]
 		topK[i] = ClassScore{
@@ -2405,7 +2557,7 @@ func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly,
 	var drivers []DimExplanation
 	if len(winEntry.Prototypes) > 0 && bestProtoIdx[winIdx] >= 0 && bestProtoIdx[winIdx] < len(winEntry.Prototypes) {
 		p := winEntry.Prototypes[bestProtoIdx[winIdx]]
-		drivers = explainDriversSlice(raw, p.RawMean, m.FeatureWeights, 5)
+		drivers = explainDriversInto(raw, p.RawMean, m.FeatureWeights, &detail.drivers)
 	}
 
 	pred.TopK = topK
@@ -2414,16 +2566,9 @@ func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly,
 	return pred
 }
 
-func explainDriversSlice(rawVec, protoMean, fw []float32, topK int) []DimExplanation {
-	if topK <= 0 {
-		topK = 5
-	}
-	const maxStackTop = 8
-	if topK > maxStackTop {
-		topK = maxStackTop
-	}
+func explainDriversInto(rawVec, protoMean, fw []float32, top *[5]DimExplanation) []DimExplanation {
+	const topK = 5
 	n := minInt(len(rawVec), minInt(len(protoMean), minInt(len(fw), DimPVec4x)))
-	var top [maxStackTop]DimExplanation
 	cnt := 0
 	for i := 0; i < n; i++ {
 		sp := allDimSpecs[i]
@@ -2463,9 +2608,7 @@ func explainDriversSlice(rawVec, protoMean, fw []float32, topK int) []DimExplana
 	if cnt == 0 {
 		return nil
 	}
-	out := make([]DimExplanation, cnt)
-	copy(out, top[:cnt])
-	return out
+	return top[:cnt:cnt]
 }
 
 // LearnIncremental adds a new class or appends prototypes using 64d PVecs (v1 compatible).
@@ -3681,6 +3824,44 @@ func finiteFloat32Slice(xs []float32) bool {
 	return true
 }
 
+// A file containing only finite values can still overflow the float32
+// prototype dot before either inverse norm is applied. Each query block has
+// unit norm or zero, so Cauchy-Schwarz bounds its contribution by ||w*p||.
+// Check once at load time, using float64 even for the largest float32 inputs.
+func validDecodedPrototype(p *Prototype, weights []float32) bool {
+	if len(p.UnitCenter) != len(weights) || len(p.RawMean) != len(weights) ||
+		!finiteFloat32(p.RadiusP95) || !finiteFloat32Slice(p.RawMean) {
+		return false
+	}
+	// Leave room for block normalization, products and at most 256 additions
+	// on either the fused or the unfused scoring path.
+	const limit = math.MaxFloat32 * (1 - 4*DimPVec4x*0x1p-23)
+	var dotBound, blockSq, normSq float64
+	signed := false
+	for i, x := range p.UnitCenter {
+		w, v := float64(weights[i]), float64(x)
+		if !finiteFloat32(x) || math.Abs(w) > limit {
+			return false
+		}
+		signed = signed || w < 0
+		term := w * v
+		blockSq += term * term
+		normSq += w * v * v
+		if (i+1)%DimPVec == 0 {
+			dotBound += math.Sqrt(blockSq)
+			blockSq = 0
+		}
+	}
+	if signed {
+		// Signed weights need not define a norm. Both inverse factors are
+		// capped at 1e6 by the 1e-12 cutoff in the prediction paths.
+		return dotBound <= limit/1e12
+	}
+	// Dividing by the weighted query norm bounds the intermediate by the
+	// weighted prototype norm. The final normalized cosine is at most one.
+	return dotBound <= limit && normSq <= limit*limit
+}
+
 func validateDecodedModel(m *Model) error {
 	if m == nil {
 		return errInvalidModelFile
@@ -3709,16 +3890,14 @@ func validateDecodedModel(m *Model) error {
 		}
 		for pi := range m.Classes[i].Prototypes {
 			p := &m.Classes[i].Prototypes[pi]
-			if len(p.UnitCenter) != D || len(p.RawMean) != D || !finiteFloat32(p.RadiusP95) ||
-				!finiteFloat32Slice(p.UnitCenter) || !finiteFloat32Slice(p.RawMean) {
+			if !validDecodedPrototype(p, m.FeatureWeights) {
 				return errInvalidModelFile
 			}
 		}
 	}
 	for i := range m.Allowlist {
 		p := &m.Allowlist[i].Prototype
-		if len(p.UnitCenter) != D || len(p.RawMean) != D || !finiteFloat32(p.RadiusP95) ||
-			!finiteFloat32Slice(p.UnitCenter) || !finiteFloat32Slice(p.RawMean) {
+		if !validDecodedPrototype(p, m.FeatureWeights) {
 			return errInvalidModelFile
 		}
 	}

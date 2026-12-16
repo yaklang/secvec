@@ -148,14 +148,19 @@ func FuzzDecodeModel(f *testing.F) {
 			if err != nil || m == nil {
 				return
 			}
-			pFast := m.PredictFast2x(probeVec)
-			if math.IsNaN(float64(pFast.Confidence)) || math.IsInf(float64(pFast.Confidence), 0) ||
-				math.IsNaN(float64(pFast.AttackProb)) || math.IsInf(float64(pFast.AttackProb), 0) {
-				t.Fatalf("non-finite fast prediction from decoded model: %+v", pFast)
+			finitePrediction := func(p Prediction) bool {
+				for _, x := range [...]float32{p.Confidence, p.AttackProb, p.ProtoSimilarity} {
+					if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+						return false
+					}
+				}
+				return true
 			}
-			pRich := m.Predict2x(probeVec)
-			if math.IsNaN(float64(pRich.Confidence)) || math.IsInf(float64(pRich.Confidence), 0) {
-				t.Fatalf("non-finite rich prediction from decoded model: %+v", pRich)
+			if p := m.PredictFast2x(probeVec); !finitePrediction(p) {
+				t.Fatalf("non-finite fast prediction from decoded model: %+v", p)
+			}
+			if p := m.Predict2x(probeVec); !finitePrediction(p) {
+				t.Fatalf("non-finite rich prediction from decoded model: %+v", p)
 			}
 		}
 

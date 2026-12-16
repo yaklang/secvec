@@ -104,6 +104,28 @@ func TestShortSegmentByteCoverage(t *testing.T) {
 	}
 }
 
+func TestLongSegmentByteCoverage(t *testing.T) {
+	fill := strings.Repeat("a", singleSegmentFastThreshold+1)
+	for _, prefix := range []string{"", "/*", "//", "'abc", "\"abc\\", "`abc", "/*x*/"} {
+		for c := 0; c < 256; c++ {
+			b := append([]byte(fill+prefix), byte(c))
+			b = append(b, "0123*/\n"...)
+			spans, info := splitSegmentsInto(b, 0, nil)
+			want := segmentInspected
+			for _, x := range b {
+				want |= segmentByte[x]
+			}
+			if len(spans) != 1 || info.observed.wholeReadings(len(b)) != want.wholeReadings(len(b)) {
+				t.Fatalf("prefix %q byte %d: got %x want %x", prefix, c, info.observed, want)
+			}
+		}
+	}
+	_, info := splitSegmentsInto([]byte("~~~%20\n"+fill), 0, nil)
+	if info.observed != 0 {
+		t.Fatal("partial fence inspection restricted candidates")
+	}
+}
+
 func TestWholePayloadSelectionParity(t *testing.T) {
 	body, _ := semanticFixture()
 	m, err := DecodePayloadSemanticRankModel(rankSeal(body))
@@ -134,6 +156,7 @@ func TestWholePayloadSelectionParity(t *testing.T) {
 		"YWJjZA==", "YWJjZA%3D%3D", "%59WJjZA==", "YWJjZA=-", "YWJj",
 		`red\u0020blue`, "x&amp;y", "/*&lt;*/", "//&lt;\n", "é\x00\xff",
 		"~~~\nexample\n~~~", strings.Repeat("a", singleSegmentFastThreshold) + "%20",
+		strings.Repeat("a", 1550) + " xx", strings.Repeat("YWJj", 400),
 	} {
 		b := []byte(text)
 		_, info := splitSegmentsInto(b, 0, nil)

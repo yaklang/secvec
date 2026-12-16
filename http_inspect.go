@@ -165,7 +165,7 @@ func foldedLetters(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 		httpValueIntersects(st.NormByteMask, foldedLetterSyntax) {
 		return false
 	}
-	role, _ := fieldRole(&ParamSlot{Name: f.name, Location: f.loc}, m.shape, m.fit)
+	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
 	return role == HTTPRoleText && !isNavigationTarget(f.name)
 }
 

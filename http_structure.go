@@ -379,7 +379,7 @@ func entityRecord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloa
 		!singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) || sc.TrackActiveChainMask(raw)|sc.TrackActiveChainMask(dec) != 0 {
 		return false
 	}
-	role, _ := fieldRole(&ParamSlot{Name: f.name, Location: f.loc}, m.shape, m.fit)
+	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
 	return role == HTTPRoleDocument && !isNavigationTarget(f.name)
 }
 
@@ -397,7 +397,7 @@ func escapedLetterText(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *p
 		v[Dim2xEvasionPackerObfusc] != .92 || !singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) {
 		return false
 	}
-	role, _ := fieldRole(&ParamSlot{Name: f.name, Location: f.loc}, m.shape, m.fit)
+	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
 	return role == HTTPRoleText && !isNavigationTarget(f.name) &&
 		sc.TrackChainHits(ragel.TrackRaw, e.ids.packerObfusc) == 0 && sc.TrackChainHits(ragel.TrackDecoded, e.ids.packerObfusc) == 0
 }

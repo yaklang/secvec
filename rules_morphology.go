@@ -17,6 +17,7 @@ func newMorphologyModule(spec *embedRulesSpec) ragel.Module {
 func (m *morphologyModule) Name() string { return "morphology" }
 
 func (m *morphologyModule) Register(b *ragel.Builder) {
+	registerRegionSketch(b, m.spec)
 	f := &m.spec.flags
 
 	f.morphBoolLit = b.Flag("morph_bool_lit")

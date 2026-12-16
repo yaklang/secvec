@@ -142,6 +142,11 @@ func TestHTTPSemanticValueParity(t *testing.T) {
 	defer plain.Close()
 	defer watch.Close()
 	controls := []string{observedRequest,
+		"GET /?red%20name=x&items%5B0%5D=blue%20sky&%3Cspan%3E=lit HTTP/1.1\r\nCookie: a%2Bb=green+yellow; d=80%\r\n\r\n",
+		"POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n" + `{"a\u0020b":"red","nest":{"k":"hello world"},"colors":[true,false,null]}`,
+		"GET /?word=YWJjZA%3D%3D&b=red+blue%20sky&k=other+word HTTP/1.1\r\n\r\n",
+		"POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n" + `{"a":"hello &amp; world","b":"YWJjZA==","c":"a+b%20c","d":"a\\b"}`,
+		"POST / HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nname=some+words&abc=YWJjZA==&item=%2520",
 		"GET /?" + strings.Repeat("note=sky%20blue&", 22) + "q=rain%2520snow HTTP/1.1\r\n\r\n",
 		"POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n{\"city\":\"New\\u0020York\",\"n\":7}",
 		"GET /?n=3 HTTP/1.1\r\n\r\n", "", observedRequest}

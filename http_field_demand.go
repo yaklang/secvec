@@ -1,0 +1,130 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
+)
+
+// These 18 ratios (96..113) have no policy readers during inline
+// detection. Keep the sufficient statistics by value because the current
+// scanner lane can be overwritten before either forest is evaluated.
+// In particular, never retain the scanner or a borrowed histogram.
+type httpValueCounts struct {
+	inv   float32
+	rates [DimValueDot - DimValueDigits]float32
+	freq  [DimValueSlash - DimValueDot]uint16
+}
+
+const valuePunctuation = ".=|:$&,~-_"
+
+func (p *httpValueCounts) capture(s *ragel.StreamStats, inv float32) {
+	p.inv = inv
+	p.rates = [...]float32{float32(s.Digits), float32(s.Alphas), float32(s.HexChars), float32(s.B64Chars),
+		float32(s.Uppers), float32(s.Lowers), float32(s.Spaces), float32(s.HighBytes)}
+	for j := range p.freq {
+		p.freq[j] = s.Freq[valuePunctuation[j]]
+	}
+}
+
+func (p *httpValueCounts) put(v []float32, dims []uint8) {
+	if p.inv == 0 {
+		return
+	}
+	for _, d := range dims {
+		if d < DimValueDot {
+			v[d] = p.rates[d-DimValueDigits] * p.inv
+		} else {
+			v[d] = float32(p.freq[d-DimValueDot]) * p.inv
+		}
+	}
+}
+
+type httpReviewGroups uint8
+
+const (
+	reviewValue httpReviewGroups = 1 << iota
+	reviewWindow
+	reviewRole
+	reviewRisk
+	reviewFlags
+	reviewAll = reviewValue | reviewWindow | reviewRole | reviewRisk | reviewFlags
+)
+
+func (g httpReviewGroups) put(v []float32, s *httpValueSlot, r *HTTPRegion) {
+	if g&reviewValue != 0 {
+		copy(v[:160], s.vector[:])
+	}
+	if g&reviewWindow != 0 {
+		win := windowFeatures(r.Window)
+		copy(v[160:168], win[:])
+	}
+	if g&reviewRole != 0 {
+		copy(v[168:178], r.Vector[DimHTTPParamRole:DimHTTPParamCount])
+	}
+	if g&reviewRisk != 0 {
+		copy(v[178:184], r.Vector[DimHTTPParamRisk:DimHTTPParamRoleRisk])
+	}
+	if g&reviewFlags != 0 {
+		for j, flag := range [...]bool{s.redirect, s.obfuscated, s.bare, s.canary, s.template, s.eventAttr, s.passive, s.sqlEvidence} {
+			v[184+j] = httpBit(flag)
+		}
+	}
+}
+
+func reviewGroup(j uint16) httpReviewGroups {
+	switch {
+	case j < 160:
+		return reviewValue
+	case j < 168:
+		return reviewWindow
+	case j < 178:
+		return reviewRole
+	case j < 184:
+		return reviewRisk
+	default:
+		return reviewFlags
+	}
+}
+
+func planHTTPField(c, high *httpTreeCut) []httpFeatureStep {
+	p := featureplan.Compile(c.forest.width, c.forest.trees, splitFeature)
+	stop := c.firstPossibleExit(high)
+	var seen httpReviewGroups
+	var steps []httpFeatureStep
+	for b, cols := range p.First {
+		at := b * featureplan.BlockSize
+		if at < stop {
+			at = 0
+		}
+		for _, j := range cols {
+			var add httpReviewGroups
+			if p.Width == len(HTTPReviewVector{}) {
+				add = reviewGroup(j) &^ seen
+				seen |= add
+			}
+			ratio := j >= DimValueDigits && j < DimValueSlash
+			if !ratio && add == 0 {
+				continue
+			}
+			if len(steps) == 0 || steps[len(steps)-1].before != at {
+				steps = append(steps, httpFeatureStep{before: at})
+			}
+			s := &steps[len(steps)-1]
+			s.review |= add
+			if ratio {
+				s.dims = append(s.dims, uint8(j))
+			}
+		}
+	}
+	return steps
+}
+
+func (c *httpTreeCut) testField(v []float32, high *httpTreeCut, slot *httpValueSlot, region *HTTPRegion) (bool, bool, int) {
+	if slot == nil || region == nil && slot.counts.inv == 0 {
+		return c.test(v, high)
+	}
+	hit, confident, n, _ := c.testProjectedPrefix(v, high, c.fields, httpFeatureSource{slot: slot, region: region})
+	return hit, confident, n
+}

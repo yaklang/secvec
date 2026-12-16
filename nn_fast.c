@@ -14,16 +14,17 @@
 #define SV_AVX2_INLINE static inline __attribute__((always_inline, target("avx2,fma")))
 static int sv_g_has_avx2_fma = -1;
 void sv_nn_init_cpu(void) {
-    if (sv_g_has_avx2_fma < 0) {
+    if (__atomic_load_n(&sv_g_has_avx2_fma, __ATOMIC_RELAXED) < 0) {
         __builtin_cpu_init();
-        sv_g_has_avx2_fma = (__builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma")) ? 1 : 0;
+        int ok = __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
+        __atomic_store_n(&sv_g_has_avx2_fma, ok, __ATOMIC_RELAXED);
     }
 }
 static inline int sv_cpu_has_avx2_fma(void) {
-    if (sv_g_has_avx2_fma < 0) {
-        sv_nn_init_cpu();
-    }
-    return sv_g_has_avx2_fma;
+    int ok = __atomic_load_n(&sv_g_has_avx2_fma, __ATOMIC_RELAXED);
+    if (ok >= 0) return ok;
+    sv_nn_init_cpu();
+    return __atomic_load_n(&sv_g_has_avx2_fma, __ATOMIC_RELAXED);
 }
 #else
 #define SV_HAVE_X86_RUNTIME_AVX2 0
@@ -218,6 +219,10 @@ SV_AVX2_INLINE __m256 sv_fast_silu_avx2(__m256 x) {
     return _mm256_div_ps(x, _mm256_add_ps(_mm256_set1_ps(1.0f), e));
 }
 
+#if defined(SV_ENABLE_AVX2_TILES)
+#include "nn_tiles_amd64.h"
+#endif
+
 SV_AVX2_INLINE float sv_dot_f32_avx2(const float* __restrict__ a, const float* __restrict__ b, int32_t n) {
     __m256 acc0 = _mm256_setzero_ps();
     __m256 acc1 = _mm256_setzero_ps();
@@ -290,51 +295,110 @@ SV_ALWAYS_INLINE void sv_lexical_pair(uint64_t gram, uint16_t* out) {
     out[1] = sv_lexical_key(gram + UINT64_C(0xd6e8feb86659fd93));
 }
 
-// Each sampled position yields at most six features. Keep the accumulation
-// order and FP32 rounding of quantizedLexical.ProjectResidualLogits.
-SV_ALWAYS_INLINE void sv_lexical_add_pos(const uint8_t* bytes, size_t length, size_t i,
-                                         uint16_t* features, int* count) {
-    // The last sampled position is length - 3.
-    const uint8_t* src = bytes + i;
-    uint16_t* out = features + *count;
-    uint64_t gram = (UINT64_C(1) << 24) | ((uint64_t)sv_lexical_bytes[src[0]] << 16) |
-                    ((uint64_t)sv_lexical_bytes[src[1]] << 8) | sv_lexical_bytes[src[2]];
-    sv_lexical_pair(gram, out);
-    if (length - i == 3) {
-        *count += 2;
-        return;
+// Slide a five-byte window over the dense prefix and retain the exact
+// marker, byte order and signed hashes of the shorter grams.
+SV_ALWAYS_INLINE uint64_t sv_lexical_prefix(const uint8_t* p) {
+    return ((uint64_t)sv_lexical_bytes[p[0]] << 16) |
+           ((uint64_t)sv_lexical_bytes[p[1]] << 8) | sv_lexical_bytes[p[2]];
+}
+
+SV_ALWAYS_INLINE void sv_lexical_window(uint64_t window, uint16_t* out) {
+    uint64_t x = (UINT64_C(1) << 40) | (window & UINT64_C(0xffffffffff));
+    sv_lexical_pair(x >> 16, out);
+    sv_lexical_pair(x >> 8, out + 2);
+    sv_lexical_pair(x, out + 4);
+}
+
+SV_ALWAYS_INLINE int sv_lexical_collect(const uint8_t* p, size_t length, uint16_t* features) {
+    if (length < 3)
+        return 0;
+    uint64_t window = sv_lexical_prefix(p);
+    uint16_t* out = features;
+    if (length >= 99) {
+        for (size_t i = 3; i < 67; i += 2) {
+            window = (window << 16) | ((uint64_t)sv_lexical_bytes[p[i]] << 8) |
+                     sv_lexical_bytes[p[i + 1]];
+            sv_lexical_window(window, out);
+            out += 6;
+        }
+        p += 64;
+        length -= 64;
+        size_t step = 1 + (length - 3) / 64;
+        if (step > 1) {
+            // step * 64 > length - 3, so there are at most 64 more samples.
+            for (size_t i = 0; i <= length - 3; i += step) {
+                if (i)
+                    window = sv_lexical_prefix(p + i);
+                if (length - i < 5) {
+                    uint64_t gram = (UINT64_C(1) << 24) | (window & 0xffffff);
+                    sv_lexical_pair(gram, out);
+                    out += 2;
+                    if (length - i == 4) {
+                        sv_lexical_pair((gram << 8) | sv_lexical_bytes[p[i + 3]], out);
+                        out += 2;
+                    }
+                    break;
+                }
+                sv_lexical_window((window << 16) | ((uint64_t)sv_lexical_bytes[p[i + 3]] << 8) |
+                                  sv_lexical_bytes[p[i + 4]], out);
+                out += 6;
+            }
+            return (int)(out - features);
+        }
     }
-    gram = (gram << 8) | sv_lexical_bytes[src[3]];
-    sv_lexical_pair(gram, out + 2);
-    if (length - i == 4) {
-        *count += 4;
-        return;
+    if (length > 3) {
+        window = (window << 8) | sv_lexical_bytes[p[3]];
+        for (size_t i = 4; i < length; ++i) {
+            window = (window << 8) | sv_lexical_bytes[p[i]];
+            sv_lexical_window(window, out);
+            out += 6;
+        }
+        uint64_t gram = (UINT64_C(1) << 32) | (window & UINT64_C(0xffffffff));
+        sv_lexical_pair(gram >> 8, out);
+        sv_lexical_pair(gram, out + 2);
+        out += 4;
     }
-    gram = (gram << 8) | sv_lexical_bytes[src[4]];
-    sv_lexical_pair(gram, out + 4);
-    *count += 6;
+    sv_lexical_pair((UINT64_C(1) << 24) | (window & 0xffffff), out);
+    return (int)(out - features) + 2;
+}
+
+static inline int sv_has_lexical(const sv_infer_ctx_t* ctx) {
+#if SV_LEXICAL_HALF
+    if (ctx->lexicalIndex) return 1;
+#endif
+    return ctx->lexicalWeights != NULL;
 }
 
 static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, size_t length,
                                float* residual) {
-    if (length < 3 || !ctx->lexicalWeights)
+    if (length < 3 || !sv_has_lexical(ctx))
         return;
     uint16_t features[96 * 6];
-    int count = 0;
-    size_t last = length - 3;
-    if (last < 96) {
-        for (size_t i = 0; i <= last; i++)
-            sv_lexical_add_pos(bytes, length, i, features, &count);
-    } else {
-        for (size_t k = 0; k < 32; k++)
-            sv_lexical_add_pos(bytes, length, k * 2, features, &count);
-        size_t stride = 1 + (last - 64) / 64;
-        for (size_t i = 64, k = 0; i <= last && k < 64; i += stride, k++)
-            sv_lexical_add_pos(bytes, length, i, features, &count);
-    }
+    int count = sv_lexical_collect(bytes, length, features);
     float scale = ctx->lexicalScale / (float)sqrt((double)count);
     // Normalize with the full feature count. Empty buckets add zero to
     // every class. Compact in order, preserving signs and multiplicities.
+#if SV_LEXICAL_HALF
+    if (ctx->lexicalIndex) {
+        int kept = 0;
+        for (int i = 0; i < count; ++i) {
+            uint16_t key = features[i], row = ctx->lexicalIndex[key & 16383];
+            features[kept] = row | (key & 32768);
+            kept += row != 0;
+        }
+        const __fp16* slots = (const __fp16*)ctx->lexicalPacked;
+        float acc[32] = {0};
+        for (int i = 0; i < kept; ++i) {
+            uint16_t key = features[i];
+            const __fp16* row = slots + ((key & 32767) - 1) * 32;
+            float sign = (key & 32768) ? -scale : scale;
+            for (int j = 0; j < 32; ++j)
+                acc[j] += sign * (float)row[j];
+        }
+        memcpy(residual, acc, (size_t)ctx->lexicalClasses * sizeof(float));
+        return;
+    }
+#endif
     if (ctx->lexicalUsed) {
         int kept = 0;
         for (int i = 0; i < count; i++) {
@@ -350,6 +414,13 @@ static void sv_lexical_project(const sv_infer_ctx_t* ctx, const uint8_t* bytes, 
     // crosses it. Overlapping columns receive the same sequence of FP32
     // operations in both blocks. Store each result, never sum the overlap.
     if (cols > 16 && cols <= 32) {
+#if SV_HAVE_X86_RUNTIME_AVX2 && defined(SV_ENABLE_AVX2_TILES)
+        if (sv_cpu_has_avx2_fma()) {
+            sv_lexical_tile(residual, ctx->lexicalWeights, ctx->lexicalClasses,
+                            features, count, scale, cols);
+            return;
+        }
+#endif
         float left[16] = {0}, right[16] = {0};
         const int tail = cols - 16;
         for (int i = 0; i < count; i++) {
@@ -669,6 +740,51 @@ SV_ALWAYS_INLINE void sv_tree_v3_add_logits(
     const float* __restrict__ thrBase = ctx->treeThresholds;
     const float* __restrict__ leafBase = ctx->treeLeafValues;
 
+#if defined(__aarch64__)
+    if (outC > 24 && outC <= 32 && stride >= outC && depth == 5 && numTrees % 4 == 0 &&
+        usableD > 0 && usableD <= UINT16_MAX) {
+        // Two possibly overlapping blocks stay entirely within outC. In
+        // particular, a narrower tree must not clobber the extra MLP logits.
+        int tail = outC - 16;
+        float32x4_t lo[4], hi[4];
+        for (int j = 0; j < 4; ++j) {
+            lo[j] = vld1q_f32(logits + 4*j);
+            hi[j] = vld1q_f32(logits + tail + 4*j);
+        }
+        for (int t = 0; t < numTrees; t += 4) {
+            uint32x4_t leaf = vdupq_n_u32(0);
+            for (int l = 0; l < 5; ++l) {
+                size_t k = (size_t)t * 5 + 4*l;
+                uint16x4_t f = vld1_u16(featBase + k);
+                uint16x4_t valid = vclt_u16(f, vdup_n_u16((uint16_t)usableD));
+                // Missing features must go left even for negative thresholds.
+                uint16x4_t safe = vand_u16(f, valid);
+                float32x4_t values = {x[vget_lane_u16(safe, 0)], x[vget_lane_u16(safe, 1)],
+                                      x[vget_lane_u16(safe, 2)], x[vget_lane_u16(safe, 3)]};
+                uint32x4_t mask = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(valid)));
+                uint32x4_t gt = vandq_u32(mask, vcgtq_f32(values, vld1q_f32(thrBase + k)));
+                // True comparison lanes are all ones, so subtract to append a one.
+                leaf = vsubq_u32(vshlq_n_u32(leaf, 1), gt);
+            }
+            uint32_t route[4];
+            vst1q_u32(route, leaf);
+            // Keep additions in tree order, including for overlapping lanes.
+            for (int lane = 0; lane < 4; ++lane) {
+                const float* r = leafBase + ((size_t)(t + lane) * 32 + route[lane]) * stride;
+                for (int j = 0; j < 4; ++j) {
+                    lo[j] = vaddq_f32(lo[j], vld1q_f32(r + 4*j));
+                    hi[j] = vaddq_f32(hi[j], vld1q_f32(r + tail + 4*j));
+                }
+            }
+        }
+        for (int j = 0; j < 4; ++j) {
+            vst1q_f32(logits + 4*j, lo[j]);
+            vst1q_f32(logits + tail + 4*j, hi[j]);
+        }
+        return;
+    }
+#endif
+
     int32_t t = 0;
     for (; t + 3 < numTrees; t += 4) {
         uint32_t leaf[4] = {0};
@@ -879,15 +995,13 @@ SV_ALWAYS_INLINE float sv_v3_forward_single(
         // Keep the dense 64-output projection in registers through the input loop.
 #if defined(__aarch64__)
         if (H2 == 64 && H2Pad == 64) {
-            for (int tile = 0; tile < 64; tile += 32) {
-                float32x4_t acc[8];
-                for (int v = 0; v < 8; v++) acc[v] = vld1q_f32(B2 + tile + 4*v);
-                for (int h = 0; h < H1; h++) {
-                    const float* row = W2T + h * 64 + tile;
-                    for (int v = 0; v < 8; v++) acc[v] = vfmaq_n_f32(acc[v], vld1q_f32(row + 4*v), h1[h]);
-                }
-                for (int v = 0; v < 8; v++) vst1q_f32(h2 + tile + 4*v, acc[v]);
+            float32x4_t acc[16];
+            for (int v = 0; v < 16; v++) acc[v] = vld1q_f32(B2 + 4*v);
+            for (int h = 0; h < H1; h++) {
+                const float* row = W2T + h * 64;
+                for (int v = 0; v < 16; v++) acc[v] = vfmaq_n_f32(acc[v], vld1q_f32(row + 4*v), h1[h]);
             }
+            for (int v = 0; v < 16; v++) vst1q_f32(h2 + 4*v, acc[v]);
         } else
 #endif
         {
@@ -2037,6 +2151,36 @@ SV_ALWAYS_INLINE void sv_softmax_proto_scalar(const float* scores, float maxSim,
     }
 }
 
+static inline void sv_proto_columns(float* dst, const float* mat, int stride, int count,
+                                    const int32_t* idx, const float* val, int nz) {
+    int end = 0;
+#if defined(__aarch64__)
+    // Accumulate one group of prototypes in registers in original feature
+    // order. Anchor the last group to the last full vector, recomputing
+    // overlapping columns from zero. Leave the scalar tail to sv_axpy_f32.
+    enum { columns = 48 };
+    if (count >= columns) {
+        end = count & ~3;
+        for (int i = 0; i < end; i += columns) {
+            int off = end - i < columns ? end - columns : i;
+            float32x4_t acc[columns / 4];
+            for (int j = 0; j < columns / 4; ++j) acc[j] = vdupq_n_f32(0);
+            for (int k = 0; k < nz; ++k) {
+                const float* row = mat + (size_t)idx[k] * stride + off;
+                for (int j = 0; j < columns / 4; ++j)
+                    acc[j] = vfmaq_f32(acc[j], vdupq_n_f32(val[k]), vld1q_f32(row + 4*j));
+            }
+            for (int j = 0; j < columns / 4; ++j) vst1q_f32(dst + off + 4*j, acc[j]);
+        }
+    }
+#endif
+    if (end < count) {
+        memset(dst + end, 0, (size_t)(count - end) * sizeof(float));
+        for (int k = 0; k < nz; ++k)
+            sv_axpy_f32(dst + end, val[k], mat + (size_t)idx[k] * stride + end, count - end);
+    }
+}
+
 SV_ALWAYS_INLINE int sv_predict_fused_impl(const sv_infer_ctx_t* __restrict__ ctx,
                                             const float* __restrict__ rawIn, float* __restrict__ outProtoSim,
                                             int32_t* __restrict__ outBestProto,
@@ -2153,11 +2297,7 @@ retry_route:
                         &maxSim, &maxProtoClass, rawIn, mode == SV_FAST_VERDICT && ctx->mlpOut == ctx->numC ? outMLPProb : NULL,
                         residual, &omitted, tailUpper);
     } else if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
-        memset(dots, 0, (size_t)totalP * sizeof(float));
-        const float* __restrict__ pColT = ctx->protoColT;
-        for (int k = 0; k < nz; k++) {
-            sv_axpy_f32(dots, nzVal[k], pColT + (size_t)nzIdx[k] * pStride, totalP);
-        }
+        sv_proto_columns(dots, ctx->protoColT, pStride, totalP, nzIdx, nzVal, nz);
         float invDA = (float)(1.0 / sqrt(da));
         const float* __restrict__ invNorms = ctx->protoInvNorm + (size_t)activeMask * (size_t)totalP;
         const int32_t* __restrict__ cOff = ctx->classProtoOff;
@@ -2527,6 +2667,10 @@ SV_AVX2_INLINE float sv_v3_forward_single_avx2(
     float h1[192];
     if (W1T != NULL) {
         int32_t h0 = 0;
+#if defined(SV_ENABLE_AVX2_TILES)
+        if (H1Pad == 96 || H1Pad == 192)
+            h0 = sv_wide_prefix(h1, W1T, H1Pad, B1, nzIdx, xcNZ, nz);
+#endif
         for (; h0 + 63 < H1Pad; h0 += 64) {
             __m256 a0 = _mm256_loadu_ps(B1 + h0 + 0);
             __m256 a1 = _mm256_loadu_ps(B1 + h0 + 8);
@@ -2846,6 +2990,10 @@ retry_route:
     } else if (totalP > 0 && totalP <= 1024 && activeMask > 0 && da >= 1e-12) {
         const float* __restrict__ pColT = ctx->protoColT;
         int32_t p0 = 0;
+#if defined(SV_ENABLE_AVX2_TILES)
+        if (pStride >= totalP && pStride <= 1024)
+            p0 = sv_wide_prefix(dots, pColT, pStride, NULL, nzIdx, nzVal, nz);
+#endif
         for (; p0 + 63 < pStride; p0 += 64) {
             __m256 a0 = _mm256_setzero_ps();
             __m256 a1 = _mm256_setzero_ps();
@@ -3034,7 +3182,7 @@ void sv_predict_heads_scratch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
 // scratch is exclusively owned throughout inference, including an entire batch.
 int sv_predict_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc, const uint8_t* payload,
                        size_t length) {
-    if (length && ctx->lexicalWeights) {
+    if (length && sv_has_lexical(ctx)) {
         float residual[64] = {0};
         sv_lexical_project(ctx, payload, length, residual);
         if (sv_forward_scratch(ctx, sc, residual, SV_FAST_VERDICT) != SV_NEAR_TIE)

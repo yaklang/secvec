@@ -115,3 +115,111 @@ func TestHTTPResultCoverage(t *testing.T) {
 		t.Fatalf("budget %+v %v", r, err)
 	}
 }
+
+func TestHTTPResultScoreAndTraceReuse(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cfg, w := screenWorker(t)
+	for _, raw := range [][]byte{regionCookieRequest(48), nil, []byte(shadowExample), regionCookieRequest(2)} {
+		result, err := d.DetectResultInto(raw, cfg, nil, w, HTTPInputComplete)
+		if w.wireTrace != nil || !reflect.DeepEqual(w.resultTrace, httpWireTrace{}) {
+			t.Fatal("borrowed trace survived detection")
+		}
+		if len(raw) == 0 {
+			if err == nil || !result.Review {
+				t.Fatal("empty input")
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Independent reference using the original full forest.
+		native, err := d.DetectInto(raw, cfg, nil, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := HTTPMultiReport{Regions: native.Regions}
+		copy(report.Vector[:128], w.global[:])
+		report.pool()
+		want := sigmoid64(d.filter.request.forest.margin(report.Vector[:]))
+		scored, shadow, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Scores: true, Input: HTTPInputComplete})
+		if err != nil || scored.RequestTrees != native.RequestTrees || !shadow.Scored || shadow.RequestScore != want || result.RiskScore != want {
+			t.Fatalf("request score or decision changed at %d trees", native.RequestTrees)
+		}
+	}
+}
+
+func TestHTTPResultThenBorrowedVectors(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cfg, w := screenWorker(t)
+	raw := []byte("GET /shop?item=coat&size=34 HTTP/1.1\r\nHost: example.test\r\n\r\n")
+	ref, err := d.DetectInto(raw, cfg, nil, w)
+	if err != nil || len(ref.Regions.Fields) == 0 {
+		t.Fatalf("missing reference fields, err=%v", err)
+	}
+	want := ref.Regions.Fields[0].Vector
+	if [8]float32(want[DimHTTPParamSketchStart:]) == [8]float32{} {
+		t.Fatal("empty reference sketch")
+	}
+	for _, input := range [][]byte{nil, raw} {
+		_, err = d.DetectResultInto(input, cfg, nil, w, HTTPInputComplete)
+		if (err != nil) != (input == nil) || w.omitKeySketch {
+			t.Fatalf("workspace state after detached result, err=%v", err)
+		}
+		for _, scores := range []bool{true, false} {
+			got, _, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete, Scores: scores})
+			if err != nil || len(got.Regions.Fields) == 0 || got.Regions.Fields[0].Vector != want {
+				t.Fatalf("borrowed field changed, scores=%t err=%v", scores, err)
+			}
+		}
+	}
+}
+
+func TestHTTPDetailDetached(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cfg, w := screenWorker(t)
+	if err = w.SetStructureOptions(FieldRankStructure()); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(shadowExample)
+	run := func() DetectionResult {
+		out, err := d.DetectResultInto(raw, cfg, nil, w, HTTPInputComplete)
+		if err != nil || out.Syntax == nil || out.Evidence.Field == nil {
+			t.Fatalf("missing detail %v", err)
+		}
+		return out
+	}
+	first := run()
+	f, s := *first.Evidence.Field, *first.Syntax
+	var next DetectionResult
+	if n := testing.AllocsPerRun(50, func() { next = run() }); n > 1 {
+		t.Fatalf("detached detail allocations=%g", n)
+	}
+	if !reflect.DeepEqual(first, next) {
+		t.Fatal("changed on reuse")
+	}
+	*next.Evidence.Field = DetectionField{}
+	*next.Syntax = DetectionSyntax{}
+	if *first.Evidence.Field != f || *first.Syntax != s {
+		t.Fatal("aliased earlier result")
+	}
+	position := f.Rank - 1
+	v, ok := w.RegionStructure(position)
+	if !ok || detectionSyntax(&v) != s {
+		t.Fatal("missing projection")
+	}
+	v.Tracks[v.Primary].Present = false
+	other, ok := w.RegionStructure(position)
+	if !ok || !other.Tracks[other.Primary].Present {
+		t.Fatal("public projection was borrowed")
+	}
+}

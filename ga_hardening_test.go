@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"compress/zlib"
 	"encoding/binary"
+	"encoding/json"
 	"math"
 	"strings"
 	"testing"
@@ -424,5 +425,73 @@ func TestDecodeModelCorruptedInputsRejected(t *testing.T) {
 		if _, err := DecodeModel([]byte(js)); err == nil {
 			t.Fatalf("case %d: expected DecodeModel to reject malformed JSON model %s", i, js)
 		}
+	}
+}
+
+func TestDecodeModelPrototypeRange(t *testing.T) {
+	// Finite coordinates can overflow a weighted dot before normalization.
+	// Keep accepted models bit-identical, including sparse and padded tiers.
+	for _, tc := range []struct {
+		name           string
+		weight, center float32
+		dims, active   int
+		reject         bool
+	}{
+		{"ordinary", 1, 1, 64, 1, false},
+		{"large-safe", 1e30, 1, 128, 1, false},
+		{"zero-weight", 0, math.MaxFloat32, 64, 1, false},
+		{"product-overflow", 1e28, -1e20, 64, 1, true},
+		{"sum-overflow", 2e38, 1, 256, 4, true},
+		{"normalization-overflow", 0.01, 3e38, 256, 256, true},
+		{"small-signed", -0.25, 0.9, 64, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, allow := range []bool{false, true} {
+				m := NewEmptyModelWithDim(SpacePayload, tc.dims)
+				meta := LookupClassMeta(ClassBenignNaturalText)
+				m.Classes = []ClassEntry{{Meta: meta}}
+				p := Prototype{UnitCenter: make([]float32, tc.dims), RawMean: make([]float32, tc.dims), Count: 1}
+				for i := 0; i < tc.active; i++ {
+					// Spread the first coordinates across the independent tiers.
+					j := (i%(tc.dims/DimPVec))*DimPVec + i/(tc.dims/DimPVec)
+					m.FeatureWeights[j] = tc.weight
+					p.UnitCenter[j] = tc.center
+				}
+				if allow {
+					m.Allowlist = []AllowlistEntry{{ClassName: meta.Name, Prototype: p}}
+				} else {
+					m.Classes[0].Prototypes = []Prototype{p}
+				}
+				binary, err := m.MarshalBinary()
+				if err != nil {
+					t.Fatal(err)
+				}
+				js, err := json.Marshal(m)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, blob := range [][]byte{binary, js} {
+					got, err := DecodeModel(blob)
+					if tc.reject {
+						if err == nil || got != nil {
+							t.Errorf("accepted unsafe prototype (allowlist=%v, json=%v)", allow, blob[0] == '{')
+						}
+						continue
+					}
+					if err != nil {
+						t.Fatalf("safe model rejected: %v", err)
+					}
+					var proto *Prototype
+					if allow {
+						proto = &got.Allowlist[0].Prototype
+					} else {
+						proto = &got.Classes[0].Prototypes[0]
+					}
+					if got.FeatureWeights[0] != tc.weight || proto.UnitCenter[0] != tc.center {
+						t.Fatal("decoder changed model parameters")
+					}
+				}
+			}
+		})
 	}
 }

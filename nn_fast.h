@@ -8,6 +8,29 @@
 extern "C" {
 #endif
 
+#if defined(__aarch64__) && defined(__ARM_FP16_FORMAT_IEEE)
+#define SV_LEXICAL_HALF 1
+#else
+#define SV_LEXICAL_HALF 0
+#endif
+
+// The caller supplies zeroed slab storage. All int8 values (including
+// -128) are exactly representable in binary16. Only storage changes.
+static inline void sv_pack_lexical(void* rows, uint16_t* index, const int8_t* src,
+                                   const uint8_t* used, int classes) {
+#if SV_LEXICAL_HALF
+    __fp16* dst = (__fp16*)rows;
+    int n = 0;
+    for (int i = 0; i < 16384; ++i) {
+        if (!used[i]) continue;
+        index[i] = (uint16_t)(++n);
+        for (int j = 0; j < classes; ++j)
+            dst[j] = (__fp16)src[i * classes + j];
+        dst += 32;
+    }
+#endif
+}
+
 // Inference configuration & parameter pointers for fused single-CGO-call prediction.
 typedef struct {
     uint64_t generation;    // Unique immutable slab identity for pooled verdict reuse
@@ -21,6 +44,8 @@ typedef struct {
     int32_t logitFusion;
     const int8_t* lexicalWeights; // [16384 * lexicalClasses], bucket-major
     const uint8_t* lexicalUsed;  // optional per-bucket 0/1 mask
+    const uint16_t* lexicalIndex; // packed row number + 1, or zero if empty
+    const void* lexicalPacked;    // [nonempty rows * 32], binary16 storage
     int32_t lexicalClasses;
     float lexicalScale;
     int32_t dampLexical;
