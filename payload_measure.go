@@ -151,6 +151,20 @@ func (p *valueCursor) call(id []byte, depth int) bool {
 // Every nested call, including the root operation, is checked.
 func dataOperation(b []byte) bool { return dataReduction(b) || dataTransform(b) }
 
+// A standalone measure can look like a call to an interpreter. Account
+// for the whole value using the recorded runs. Without a statement
+// boundary require exactly one unqualified column, never a free string,
+// a second call, a nullary operation or an arbitrary function name.
+func (t literalLayout) columnTransform() bool {
+	op := t.identifierEnd(0)
+	if op < 0 || t.at(op).after != '(' {
+		return false
+	}
+	arg := t.identifierEnd(op + 1)
+	return arg >= 0 && t.at(arg).after == ')' && arg+1 == int(t.l.Count) &&
+		len(t.at(arg+1).text) == 0 && dataOperation(t.raw[:t.l.Offsets[op]])
+}
+
 func dataReduction(b []byte) bool {
 	for _, op := range [...]string{"array_agg", "quantile", "percentile", "approx_quantile", "approx_percentile", "count", "min", "max", "sum", "avg"} {
 		if httpEqualFold(b, op) {
