@@ -30,6 +30,29 @@ const (
 	HTTPBulkBusy          // reserve busy during a scan with HTTPPayloadLimit
 )
 
+// BudgetOrCodingLimit reports whether a coverage gap reflects a configured
+// scan/decode limit, reserve contention, or an unavailable content coding
+// rather than corrupt wire or container syntax.
+func (i HTTPScanIssue) BudgetOrCodingLimit() bool {
+	const budget = HTTPFieldLimit | HTTPPayloadLimit | HTTPBodyDecodeLimit |
+		HTTPFieldDecodeLimit | HTTPSelectionLimit | HTTPMediaLimit |
+		HTTPUnsupportedCoding | HTTPJSONDepthLimit | HTTPBulkBusy
+	return i&budget != 0
+}
+
+// ProtocolOrContainerGap reports whether a coverage gap reflects wire framing,
+// corrupt supported content coding, malformed container syntax, or missing
+// capture bytes. Pure unsupported-coding and pure JSON depth-cap markers do
+// not count as corrupt syntax unless paired with another framing defect.
+func (i HTTPScanIssue) ProtocolOrContainerGap() bool {
+	const framing = HTTPAmbiguousTarget | HTTPMalformedHeader | HTTPBodyLengthMismatch |
+		HTTPFramingConflict | HTTPTransferCoding | HTTPChunkFraming |
+		HTTPCharsetError | HTTPMultipartFraming | HTTPRPCFraming | HTTPInputMissing
+	corruptCoding := i&HTTPContentCoding != 0 && i&HTTPUnsupportedCoding == 0
+	malformedJSON := i&HTTPJSONFraming != 0 && i&HTTPJSONDepthLimit == 0
+	return i&framing != 0 || corruptCoding || malformedJSON
+}
+
 // HTTPScanStats describes one dissection. Byte counts are input lengths to
 // each stage, not CPU memory traffic. Derived bytes and the payload stage
 // are reported separately from the HTTP program.

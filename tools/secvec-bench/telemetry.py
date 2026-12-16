@@ -65,13 +65,13 @@ LIMITS = {
     "media": 8,
     "location": 5,
     "role": 9,
-    "family": 8,
-    "behavior": 8,
-    "basis": 7,
+    "family": 9,
+    "behavior": 9,
+    "basis": 8,
     "depth": 4,
     "status": 255,
     "review": 4095,
-    "issues": (1 << 20) - 1,
+    "issues": (1 << 21) - 1,
     "reasons": (1 << 19) - 1,
 }
 KEYS = set(DIGESTS + SCOPE + COUNTS) | {

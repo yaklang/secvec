@@ -110,6 +110,7 @@ EVIDENCE = {
     6: (("ReconScannerProbe", "AtkPathTraversal"), (3, 6)),
     7: (("AtkXSS",), (4, 6)),
     8: (("AtkCodeWebShell",), (6,)),
+    9: (("AtkPromptInjection",), (8,)),
 }
 
 
@@ -210,7 +211,7 @@ def validate(row):
         or s["role"] > 9
         or s["encoding_depth"] > 255
         or s["track"] > 1
-        or s["issues"] >> 20
+        or s["issues"] >> 21
     ):
         raise ValueError("unknown evidence metadata")
     families, bases = EVIDENCE[s["behavior"]]

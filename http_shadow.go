@@ -192,7 +192,7 @@ func (s *HTTPShadowDecision) coverage(r *HTTPDetection, input HTTPInputState) {
 	const decode = HTTPContentCoding | HTTPCharsetError | HTTPUnsupportedCoding |
 		HTTPJSONFraming | HTTPMultipartFraming | HTTPRPCFraming
 	const limits = HTTPFieldLimit | HTTPPayloadLimit | HTTPBodyDecodeLimit |
-		HTTPFieldDecodeLimit | HTTPSelectionLimit | HTTPMediaLimit | HTTPJSONDepthLimit
+		HTTPFieldDecodeLimit | HTTPSelectionLimit | HTTPMediaLimit | HTTPJSONDepthLimit | HTTPBulkBusy
 	if input != HTTPInputComplete || s.Issues&HTTPInputMissing != 0 {
 		s.Status |= HTTPStatusUnknownContext
 		s.Reasons |= HTTPUnverifiedInput

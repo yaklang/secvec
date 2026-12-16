@@ -22,6 +22,12 @@ const (
 	ReviewInputMissing
 )
 
+// CompleteReview reports a final detector REVIEW whose input was completely
+// scanned without any protocol, container, coding, or budget coverage gap.
+func (r *HTTPDetection) CompleteReview() bool {
+	return r.Review && !r.Incomplete && r.Regions.CoverageIssues() == 0
+}
+
 // ReviewReasons derives an explanation while the detection still owns
 // its borrowed fields. A zero mask only means no review is pending. An
 // alert may itself have incomplete coverage. Check Incomplete separately.
@@ -42,7 +48,7 @@ func (r *HTTPDetection) ReviewReasons() (why HTTPReviewReason) {
 	if issues&(HTTPMultipartFraming|HTTPJSONFraming|HTTPRPCFraming) != 0 {
 		why |= ReviewUnknownContent
 	}
-	if issues&(HTTPFieldLimit|HTTPPayloadLimit|HTTPBodyDecodeLimit|HTTPFieldDecodeLimit|HTTPMediaLimit|HTTPJSONDepthLimit) != 0 {
+	if issues&(HTTPFieldLimit|HTTPPayloadLimit|HTTPBodyDecodeLimit|HTTPFieldDecodeLimit|HTTPMediaLimit|HTTPJSONDepthLimit|HTTPBulkBusy) != 0 {
 		why |= ReviewBudgetExceeded
 	}
 	if issues&HTTPUnsupportedCoding != 0 {

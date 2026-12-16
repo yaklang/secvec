@@ -290,3 +290,31 @@ func TestDirectiveTelemetry(t *testing.T) {
 		t.Fatal("accepted unknown directive basis")
 	}
 }
+
+func TestBulkBusyTelemetry(t *testing.T) {
+	w := newWindow(t)
+	var d sv.HTTPDetection
+	d.Review = true
+	d.Incomplete = true
+	d.Regions.Stats.Incomplete = true
+	d.Regions.Stats.Issues = sv.HTTPPayloadLimit | sv.HTTPBulkBusy
+	s := sv.HTTPShadowDecision{
+		Action:  sv.HTTPReview,
+		Status:  sv.HTTPStatusIncomplete | sv.HTTPStatusBudgetExceeded,
+		Issues:  d.Regions.Stats.Issues,
+		Reasons: sv.HTTPPendingReview | sv.HTTPUnclearCoverage,
+	}
+	for i := 0; i < minClusterCount; i++ {
+		if !w.Record(131073, Form, 15, d, &s, nil) {
+			t.Fatal("bulk reserve busy issue rejected")
+		}
+	}
+	r := unpack(t, w)
+	if r.Invalid != 0 || r.Incomplete != minClusterCount || len(r.Clusters) != 1 || r.Clusters[0].Issues != uint32(sv.HTTPPayloadLimit|sv.HTTPBulkBusy) {
+		t.Fatalf("unexpected bulk busy cluster: %+v", r)
+	}
+	s.Issues = 1 << 21
+	if w.Record(131073, Form, 15, d, &s, nil) {
+		t.Fatal("accepted unknown issue bit")
+	}
+}

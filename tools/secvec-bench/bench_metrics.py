@@ -8,6 +8,40 @@ from itertools import groupby
 
 from corpus import stable
 
+BUDGET_OR_CODING_ISSUES = (
+    (1 << 11)
+    | (1 << 12)
+    | (1 << 13)
+    | (1 << 14)
+    | (1 << 15)
+    | (1 << 16)
+    | (1 << 18)
+    | (1 << 19)
+    | (1 << 20)
+)
+FRAMING_OR_CAPTURE_ISSUES = (
+    (1 << 0)
+    | (1 << 1)
+    | (1 << 2)
+    | (1 << 3)
+    | (1 << 4)
+    | (1 << 5)
+    | (1 << 7)
+    | (1 << 8)
+    | (1 << 10)
+    | (1 << 17)
+)
+
+
+def budget_or_coding_issue(issues):
+    return bool(issues & BUDGET_OR_CODING_ISSUES)
+
+
+def protocol_or_container_issue(issues):
+    corrupt_coding = bool(issues & (1 << 6)) and not bool(issues & (1 << 18))
+    malformed_json = bool(issues & (1 << 9)) and not bool(issues & (1 << 19))
+    return bool(issues & FRAMING_OR_CAPTURE_ISSUES) or corrupt_coding or malformed_json
+
 
 def ratio(n, d):
     return n / d if d else None
@@ -230,15 +264,21 @@ def disposition(row):
 def signal_counts(row):
     action = disposition(row)
     bad = row["incomplete"]
+    issues = row.get("issues", 0)
     coverage = bool(row.get("protocol_anomaly"))
     policy = bool(row.get("policy_violation"))
     return {
         "rows": 1,
         "complete": int(not bad),
         "incomplete": int(bad),
+        "protocol_or_container_incomplete": int(
+            bad and (coverage or protocol_or_container_issue(issues))
+        ),
+        "budget_or_coding_incomplete": int(bad and budget_or_coding_issue(issues)),
         "alert": int(row["alert"]),
         "complete_alert": int(row["alert"] and not bad),
         "review": int(row["review"]),
+        "complete_review": int(row["review"] and not bad),
         "alert_or_review": int(row["alert"] or row["review"]),
         "incomplete_review": int(row["review"] and bad),
         "policy_violation": int(policy),
@@ -597,6 +637,8 @@ class Scores:
             },
             "false_positive_rate": estimate(b["alert"], b["rows"]),
             "benign_review_rate": estimate(b["review"], b["rows"]),
+            "benign_complete_review_rate": estimate(b["complete_review"], b["rows"]),
+            "benign_incomplete_review_rate": estimate(b["incomplete_review"], b["rows"]),
             "benign_alert_or_review_rate": estimate(b["alert_or_review"], b["rows"]),
             "benign_non_pass_rate": estimate(b["non_pass"], b["rows"]),
             "benign_review_or_incomplete_nonalert_rate": estimate(
