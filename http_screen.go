@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"math/bits"
 	"strconv"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -399,6 +400,226 @@ func reportQueryField(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *pa
 			return a == len(f.name) && z == a+1 && b[start] == '=' && string(b[start+1:]) == f.value
 		}
 		return start == len(f.name)
+	}
+	return false
+}
+
+func hasCompletedAttackChain(sc *ragel.Scratch, e *payloadRulesEngine, tr ragel.TrackKind) bool {
+	limit := int(e.ids.numAttackChains)
+	words := sc.TrackActiveChainWords(tr)
+	for wi := 0; wi < len(words) && wi*64 < limit; wi++ {
+		for m := words[wi]; m != 0; m &= m - 1 {
+			cid := wi*64 + bits.TrailingZeros64(m)
+			if cid >= limit {
+				break
+			}
+			if sc.TrackChainHits(tr, ragel.ChainID(cid)) > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasAnyGenreSlotOrFence(sc *ragel.Scratch, e *payloadRulesEngine, hasDec bool) bool {
+	sl := &e.slots
+	check := func(tr ragel.TrackKind) bool {
+		return sc.TrackSlot(tr, sl.jsModuleHdr) > 0 || sc.TrackSlot(tr, sl.jsIdioms) > 0 ||
+			sc.TrackSlot(tr, sl.js0xRefs) > 0 || sc.TrackSlot(tr, sl.srcDecls) > 0 ||
+			sc.TrackSlot(tr, sl.srcKeywords) > 0 || sc.TrackSlot(tr, sl.mdMarkers) > 0 ||
+			sc.TrackSlot(tr, sl.htmlBlocks) > 0 || sc.TrackTotalFenceToggles(tr) >= 2
+	}
+	return check(ragel.TrackRaw) || hasDec && check(ragel.TrackDecoded)
+}
+
+func populateHTTPFieldGenre(e *payloadRulesEngine, sc *ragel.Scratch, raw []byte, out *segmentSummary) {
+	populateGenreSignalsFromScratch(e, sc, raw, out)
+	if sc.Stats.HasDecoded && sc.Stats.URLEncBytes < 3 {
+		norm := sc.NormBytes()
+		if len(norm) > 0 {
+			lim := min(genreCapLimit(norm), len(norm))
+			var dSemis, dSemiComma, dSpaces, dHigh int
+			for i := 0; i < lim; i++ {
+				switch norm[i] {
+				case ';':
+					dSemis++
+					dSemiComma++
+				case ',', '{':
+					dSemiComma++
+				case ' ':
+					dSpaces++
+				default:
+					if norm[i] >= 0x80 {
+						dHigh++
+					}
+				}
+			}
+			var decSum segmentSummary
+			evalTrackGenre(e, sc, ragel.TrackDecoded, norm, dSemis, dSemiComma, dSpaces, dHigh, dHigh == 0 || sc.Stats.NormValidUTF8, &decSum)
+			out.outerJSON = out.outerJSON || isCleanOuterJSONTrack(sc, ragel.TrackDecoded, e)
+			out.minJSSignal = max(out.minJSSignal, decSum.minJSSignal)
+			out.sourceCodeSignal = max(out.sourceCodeSignal, decSum.sourceCodeSignal)
+			out.docArticleSignal = max(out.docArticleSignal, decSum.docArticleSignal)
+			out.proseSignal = max(out.proseSignal, decSum.proseSignal)
+			out.unfencedProseByte = max(out.unfencedProseByte, decSum.unfencedProseByte)
+		}
+	} else if sc.Stats.HasDecoded {
+		out.outerJSON = out.outerJSON || isCleanOuterJSONTrack(sc, ragel.TrackDecoded, e)
+	}
+}
+
+func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, base *PVec2x) {
+	st := &sc.Stats
+	v := &s.vector
+	if f.loc == LocPath || meta.component != httpValueOnly || v[DimValueMixed] != 0 ||
+		meta.truncated || meta.broken || meta.conflict || meta.overflow ||
+		st.BytesTotal != len(f.value) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
+		st.HasDecoded && (st.NormLen <= 0 || !st.NormValidUTF8) ||
+		reservedHTTPKey([]byte(f.name)) || isNavigationTarget(f.name) ||
+		s.launch || s.canary || s.obfuscated || s.redirect || s.sqlEvidence || s.markupPair {
+		return
+	}
+	hasDec := st.HasDecoded
+	hasB64 := st.B64Len > 0
+	if meta.invalidEscapes == 0 && !meta.residual && !s.template && !s.eventAttr &&
+		v[Dim2xSubURLAuthorityRisk] < .70 && v[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk &&
+		v[Dim2xSubAuthJWTTamper] < .70 && v[Dim2xEvasionPackerObfusc] < .70 &&
+		!hasCompletedAttackChain(sc, e, ragel.TrackRaw) &&
+		(!hasDec || !hasCompletedAttackChain(sc, e, ragel.TrackDecoded)) &&
+		(!hasB64 || !hasCompletedAttackChain(sc, e, ragel.TrackBase64)) &&
+		!sc.TrackHasAnyFlag(ragel.TrackRaw, &e.corroboratedFlags) &&
+		(!hasDec || !sc.TrackHasAnyFlag(ragel.TrackDecoded, &e.corroboratedFlags)) &&
+		sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore) == 0 &&
+		(!hasDec || sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) == 0) {
+		s.uncorroborated = true
+	}
+
+	// Preserve coherent code, minified-JS, and fenced/technical-article
+	// genre suppression across HTTP wire percent-encoding and JSON literal
+	// '%' signs when no unfenced hard exploit chain or control byte exists.
+	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
+	if meta.filename || meta.identifier || st.BytesTotal < 64 || st.EvasionUnicodeHits != 0 ||
+		meta.container != httpJSON && meta.invalidEscapes > .05 ||
+		hasB64 && hasCompletedAttackChain(sc, e, ragel.TrackBase64) ||
+		hasDec && (st.NormLen < 64 || st.NestedLayers > 2 || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
+			sc.TrackHasFlag(ragel.TrackDecoded, e.flags.startsMarkupEsc)) ||
+		sc.TrackHasFlag(ragel.TrackRaw, e.flags.startsMarkupEsc) ||
+		!hasAnyGenreSlotOrFence(sc, e, hasDec) {
+		return
+	}
+	normLen := st.BytesTotal
+	if hasDec {
+		if st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}' {
+			return
+		}
+		normLen = st.NormLen
+	}
+	hasNewline := st.Freq['\n'] > 0 || hasDec && st.NormByteMask[0]&(1<<'\n') != 0
+	var sum segmentSummary
+	populateHTTPFieldGenre(e, sc, raw, &sum)
+	isMinJS := !sum.outerJSON && (base[Dim2xSuppressMinifiedJS] >= .50 || sum.minJSSignal >= .52) &&
+		normLen >= 70 && !hasRawOrDecFlag(sc, hasDec, e.flags.minJSSQLBlock)
+	isSrcCode := hasNewline && !sum.outerJSON && (base[Dim2xSuppressSourceCode] >= .50 || sum.sourceCodeSignal >= .52) &&
+		normLen >= 64
+	isTechDoc := hasNewline && !sum.outerJSON && (base[Dim2xSuppressArticleHTML] >= .50 || sum.docArticleSignal >= .48) &&
+		normLen >= 128 && (sum.unfencedProseByte >= 48 || sum.proseSignal >= .33)
+	if !isMinJS && !isSrcCode && !isTechDoc {
+		return
+	}
+	packer := chainActivationScore(sc, hasDec, hasB64, e.ids.packerObfusc, false)
+	wsIn := chainActivationScore(sc, hasDec, hasB64, e.ids.webshellExecIn, true)
+	if packer >= .45 || wsIn >= .55 || hasHardExploitInCode(e, sc, 0, SegmentSpan{End: len(raw)}, hasDec, hasB64, packer) {
+		return
+	}
+	// When an HTTP query/form/cookie/JSON field escaped newlines and Markdown
+	// code fences, evaluate unfenced hits on TrackDecoded where fences exist.
+	decodedFenced := (f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
+		hasDec && sc.TrackTotalFenceToggles(ragel.TrackRaw) == 0 && sc.TrackTotalFenceToggles(ragel.TrackDecoded) >= 2
+	unfHit := func(cid ragel.ChainID) bool {
+		if decodedFenced {
+			return sc.TrackUnfencedHits(ragel.TrackDecoded, cid) > 0
+		}
+		return sc.TrackUnfencedHits(ragel.TrackRaw, cid) > 0 || hasDec && sc.TrackUnfencedHits(ragel.TrackDecoded, cid) > 0
+	}
+	unfFlag := func(fid ragel.FlagID) bool {
+		if decodedFenced {
+			return sc.TrackHasUnfencedFlag(ragel.TrackDecoded, fid)
+		}
+		return hasUnfencedRawOrDecFlag(sc, hasDec, fid)
+	}
+	id, fl := &e.ids, &e.flags
+	if unfHit(id.sqlUnionCore) || unfHit(id.sqlQuoteTaut) || unfHit(id.sqlBareTaut) ||
+		unfHit(id.sqlTimeBlind) || unfHit(id.sqlErrorSys) && (!isSrcCode || unfFlag(fl.hardSQLCore) || unfFlag(fl.doubleDash)) ||
+		unfHit(id.xssScriptOpen) || unfHit(id.xssEventAttr) || unfHit(id.xssDangerTagSink) ||
+		!isTechDoc && unfHit(id.xssBreakoutTag) || unfHit(id.xssDirectCall) && unfHit(id.xssDOMSink) ||
+		unfHit(id.jndiLookup) || unfHit(id.xxeEntitySys) || unfHit(id.xxePHPFilter) ||
+		unfHit(id.webshellPHP) || unfHit(id.webshellExecIn) ||
+		unfHit(id.crlfSplit) || unfHit(id.authJWTTamper) ||
+		unfFlag(fl.xmlNsScriptSink) || unfFlag(fl.inlineTagOnEvent) || unfFlag(fl.hardXSS) ||
+		unfFlag(fl.hardCmdUnix) || unfFlag(fl.hardCmdWin) || unfFlag(fl.quotedMutation) ||
+		unfFlag(fl.oastCanaryHost) || unfFlag(fl.sstiDoubleBraceGadget) ||
+		sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore) > 0 ||
+		hasDec && sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) > 0 ||
+		unfHit(id.pathSensitiveFile) && unfFlag(fl.highRiskFile) ||
+		unfHit(id.ssrfDangerScheme) && unfFlag(fl.nonFileDangerScheme) ||
+		unfHit(id.ssrfInternal) && unfFlag(fl.highRiskSSRF) {
+		return
+	}
+	if unfHit(id.pathDotDotMulti) {
+		relOK := sc.TrackUnfencedHits(ragel.TrackRaw, id.pathDotDotMulti) == 0 ||
+			isBenignRelativeDocOrCodePathTrack(sc, ragel.TrackRaw, fl, raw)
+		if hasDec && sc.TrackUnfencedHits(ragel.TrackDecoded, id.pathDotDotMulti) > 0 {
+			relOK = (decodedFenced || relOK) && isBenignRelativeDocOrCodePathTrack(sc, ragel.TrackDecoded, fl, sc.NormBytes())
+		}
+		if !relOK {
+			return
+		}
+	}
+	if isTechDoc && !isMinJS && !isSrcCode {
+		docBytes, docTr := raw, ragel.TrackRaw
+		if decodedFenced {
+			docBytes, docTr = sc.NormBytes(), ragel.TrackDecoded
+		}
+		for _, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML} {
+			if sc.TrackUnfencedHits(docTr, cid) > 0 && !isChainInInlineDocCode(docBytes, sc, &e.subs, cid, hasDec && !decodedFenced) {
+				if cid == id.sqlStackedDML && !unfFlag(fl.sqlDDLOrWaitfor) ||
+					cid == id.deserJavaJSON && !unfFlag(fl.hardJavaSorted) && !unfFlag(fl.hardFastjsonType) && !unfFlag(fl.escapedFastjsonType) {
+					continue
+				}
+				return
+			}
+		}
+	}
+	s.codeOrDocSuppressed = true
+	if s.resolution == 0 {
+		s.resolution = HTTPResolvedMetadata
+	}
+}
+
+func singlePartialFamily(v []float32) bool {
+	for _, interval := range [...][2]int{{24, 40}, {64, 76}, {84, 88}} {
+		for d := interval[0]; d < interval[1]; d++ {
+			if v[d] >= .50 {
+				return false
+			}
+		}
+	}
+	const (
+		famSQL    = 1<<(DimPrimSQLDML-24) | 1<<(DimPrimSQLFunc-24) | 1<<(DimPrimTautology-24) | 1<<(Dim2xSubSQLiUnionStack-24) | 1<<(Dim2xSubSQLiTimeError-24)
+		famXSS    = 1<<(DimPrimXSSTagDOM-24) | 1<<(DimPrimXSSEventProto-24) | 1<<(Dim2xSubXSSBreakout-24) | 1<<(Dim2xSubXSSDOMSink-24)
+		famCmd    = 1<<(DimPrimCmdShellMeta-24) | 1<<(DimPrimCmdBinOS-24) | 1<<(Dim2xSubCMDiUnix-24) | 1<<(Dim2xSubCMDiWinPS-24)
+		famPath   = 1<<(DimPrimPathTraversal-24) | 1<<(DimPrimSensitivePath-24)
+		famNet    = 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubOpenRedirect-24) | 1<<(Dim2xSubURLAuthorityRisk-24)
+		famDeser  = 1<<(DimPrimDeserMagic-24) | 1<<(Dim2xSubDeserJavaJSON-24) | 1<<(Dim2xSubDeserPHPPy-24)
+		famCode   = 1 << (DimPrimWebShellCode - 24)
+		famPrompt = 1 << (DimPrimPromptInj - 24)
+		famNoSQL  = 1 << (DimPrimNoSQLLDAP - 24)
+		famPacker = 1 << (Dim2xEvasionPackerObfusc - 24)
+	)
+	for _, mask := range [...]uint64{famSQL, famXSS, famCmd, famPath, famNet, famDeser, famCode, famPrompt, famNoSQL, famPacker} {
+		if singleFamily(v, mask) {
+			return true
+		}
 	}
 	return false
 }

@@ -19,6 +19,25 @@ func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	)
 }
 
+// corroboratedFlagMask identifies non-chain syntax or magic witnesses that
+// corroborate an HTTP scalar primitive even when no attack chain completed.
+func corroboratedFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
+	return ragel.BuildFlagMask(
+		f.xmlNsScriptSink, f.inlineTagOnEvent, f.hardXSS, f.vbsOrDataHTML,
+		f.schemeRelJS, f.hasEncNewline, f.crlfSynthHeader, f.morphTrailingDotJWT,
+		f.midSlashDotDot, f.trailingDotDot, f.dotDotSlash, f.hasDotDotSlash, f.tripleDotDot,
+		f.maskedSystemPath, f.highRiskFile, f.sensFileAnyHit, f.encDotOrFileScheme,
+		f.highRiskSSRF, f.internalSSRFHost, f.oastCanaryHost, f.uriSchemeGopher, f.nonFileDangerScheme,
+		f.trailingBareShellCmd, f.trailingBareShellSuf, f.trailingNewlineShellSuf,
+		f.exactBareIDCmd, f.trailingAmpID, f.trailingEscShellSuf, f.winNetstatLit,
+		f.hardCmdUnix, f.hardCmdWin, f.hardUnixShellTok, f.boundListing, f.computedOutput, f.pathDelay, f.shellDelay, f.pipeCommand,
+		f.hardSQLUnionNull, f.hardSQLCore, f.hardSQLConfirm, f.quotedMutation, f.sqlSleepCall, f.numericSleepCall,
+		f.sqlDDLOrWaitfor, f.sqlSemiUpdateTick, f.quotedComparison, f.boundComparison, f.pathProjection, f.pathPredicate,
+		f.javaSerMagic, f.ro0abLit, f.hardJavaSorted, f.hardFastjsonType, f.hardFastjsonPkg, f.escapedFastjsonType, f.hardDeserPHPPy,
+		f.xxeActive, f.hardXXE, f.phpOpenTag, f.erbOpenTag, f.sstiDoubleBraceGadget, f.htmlEscJNDILit, f.nosqlActivePunct,
+	)
+}
+
 func (eng *payloadRulesEngine) independentPrimitive(ws *embedWorkspace, v *PVec2x, arithmetic float32, magic, decoded bool) bool {
 	return arithmetic != 0 || magic || ws.cv.hexUniEsc >= 5 || ws.cv.htmlEntCount >= 6 || v[DimBinaryCtrlRatio] >= 0.45 ||
 		ws.sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.primitiveFlags) || decoded && ws.sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.primitiveFlags)
