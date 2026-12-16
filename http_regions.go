@@ -87,6 +87,7 @@ type HTTPRegionWorkspace struct {
 	repeats                       *httpRepeatCache
 	neutral                       *valueMemo
 	byteBudget                    HTTPByteBudget
+	bulkSlots                     chan struct{}
 	framing                       HTTPFramingOptions
 	identifiers                   identifierSelection
 	frame                         httpFlowScratch
@@ -281,6 +282,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if standard := w.byteBudget.StandardBytes; w.context.screen && standard > 0 {
 		b := &w.budget
 		b.recordReserve = w.byteBudget.RecordReserve
+		b.bulkSlots = w.bulkSlots
 		b.bulkLimit = b.decodeBytes
 		if b.maxBytes > 0 {
 			b.bulkLimit = min(b.bulkLimit, b.maxBytes)
@@ -317,6 +319,11 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		selection.MinK = min(1, selection.MinK)
 		w.identifiers.reset(selection)
 		b.flushIdentifiers()
+	}
+	// A large envelope can contain only small values. Count contention
+	// as a coverage gap only if the standard scan actually omitted bytes.
+	if w.budget.bulkBusy && b.stats.Issues&HTTPPayloadLimit != 0 {
+		b.stats.mark(HTTPBulkBusy)
 	}
 	n := len(b.slots)
 	if w.structure != nil {
@@ -434,6 +441,10 @@ func (w *HTTPRegionWorkspace) prepareGroups(slots []httpParamRef) {
 }
 
 func (w *HTTPRegionWorkspace) releaseInput() {
+	if r := &w.budget; r.bulkHeld {
+		<-r.bulkSlots
+		r.bulkHeld = false
+	}
 	w.budget.source = nil
 	b := &w.frame.batch
 	clear(b.rawSlices)

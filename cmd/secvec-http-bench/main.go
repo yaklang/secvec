@@ -128,6 +128,7 @@ var coverageNames = [...]struct {
 	{secvec.HTTPInputMissing, "input_missing"},
 	{secvec.HTTPUnsupportedCoding, "unsupported_coding"},
 	{secvec.HTTPJSONDepthLimit, "json_depth_limit"},
+	{secvec.HTTPBulkBusy, "bulk_busy"},
 }
 
 var reviewNames = [...]struct {

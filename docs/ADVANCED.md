@@ -721,6 +721,36 @@ preserves findings and returns an error with incomplete `REVIEW` advice.
 `Advice.Status` includes capture and selection gaps beyond `Stats`. Bound
 queues upstream. Drain active calls before closing a worker.
 
+For mixed traffic, share one plan across the workers in a trust domain.
+The following example permits two concurrent payload scans to borrow space
+above 128 KiB. Keep the number of slots below the number of workers.
+
+```go
+cfg.Limits.MaxBytes, cfg.MaxDecodeBytes = 512 << 10, 512 << 10
+plan, err := secvec.NewHTTPPlanWithBulkLimit(secvec.HTTPWorkerConfig{
+    Version: 2, Detector: detector, Multi: cfg,
+    Representation: secvec.HTTPWire1,
+    MaxRequestBytes: 4 << 20, RecycleBytes: 512 << 10,
+    Budget: secvec.HTTPByteBudget{StandardBytes: 128 << 10, RecordReserve: true},
+}, 2)
+if err != nil { return err }
+```
+
+The body and previously admitted fields must fit together. Plain bodies
+and multipart uploads can borrow the reserve. `RecordReserve` also lets
+untransformed JSON and form fields share it, with each scalar still capped
+at 128 KiB. Transfer, content, charset and MIME decoding retain the smaller
+limit. The worker tries to acquire a slot during parsing. If none is
+available it continues with the standard budget in the same scan. Check
+`obs.Advice.Issues & secvec.HTTPBulkBusy` for contention accompanied by a
+payload gap. The worker ran and its advice is `REVIEW`. An ordinary scan
+that covered every field incurs no gap from contention alone.
+
+Plan rotation gives the new plan its own slots. Account for overlap during
+draining. This limit controls concurrent reserve use. Size worker memory,
+request admission and deadlines separately, and measure large-body latency
+on the target service before enabling the reserve.
+
 ### Classifying business types
 
 The [business example](../examples/12_business/main.go) requires a build

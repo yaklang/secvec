@@ -160,6 +160,8 @@ type httpRegionBudget struct {
 	contentDecoded, inlineName          bool
 	activeUpload, uploadMarkup          bool
 	recordReserve                       bool
+	bulkSlots                           chan struct{}
+	bulkHeld, bulkBusy                  bool
 	business                            *httpVariableIndex
 	dotQuote, arguments, fullTrackProof bool
 	ambiguousPrompt, historyReport      bool
@@ -181,9 +183,19 @@ type httpRegionBudget struct {
 // The raw lane and its canonical track use the same upper bound.
 func (b *httpParamBatch) admitBulkBody(n int, records bool) {
 	r := b.regions
-	if r == nil || records && !r.recordReserve || r.bulkLimit <= r.maxBytes || n <= r.maxBytes-r.used ||
+	if r == nil || records && !r.recordReserve || r.bulkBusy || r.bulkLimit <= r.maxBytes || n <= r.maxBytes-r.used ||
 		n > r.bulkLimit-r.used || b.stats.Incomplete {
 		return
+	}
+	if r.bulkSlots != nil {
+		select {
+		case r.bulkSlots <- struct{}{}:
+			// releaseInput returns the slot after the payload scan.
+			r.bulkHeld = true
+		default:
+			r.bulkBusy = true
+			return
+		}
 	}
 	r.maxBytes, r.bulkField = r.bulkLimit, r.bulkLimit
 	if records {
