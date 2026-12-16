@@ -170,6 +170,7 @@ type httpRegionBudget struct {
 	dotQuote, arguments, fullTrackProof bool
 	ambiguousPrompt, historyReport      bool
 	positions, jsonRoot, jsonRPC        bool
+	declaredCT                          string
 	rpc                                 rpcFormat
 	grpcCoding, connectCoding           rpcCoding
 	// Length of the actual final path component and its one-based
@@ -230,6 +231,7 @@ func (b *httpParamBatch) skipRegion(loc ParamLocation, size int) bool {
 func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedRaw []byte) {
 	if b.regions != nil {
 		if b.skipRegion(loc, len(embedRaw)) {
+			b.sweepOmittedSentinel(embedRaw)
 			return
 		}
 		b.regions.used += len(embedRaw)
@@ -600,7 +602,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 
 		if len(rawQuery) > 0 {
+			qStart := len(pBatch.slots)
 			_ = extractPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48)
+			if screen != nil {
+				pBatch.emitHPPJoinedViews(LocQuery, qStart)
+			}
 		}
 
 		// Request Headers
@@ -716,16 +722,19 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				rawCT = vBytes
 				// The boundary is opaque. Avoid lowercasing its value or
 				// treating its text as a charset or RPC media subtype.
+				// Also recognize comma-prefixed Content-Type parser differentials
+				// (e.g., "application/x-www-form-urlencoded, multipart/form-data; boundary=...").
 				const multipart = "multipart/form-data"
 				if screen != nil && httpHasPrefixFold(vBytes, multipart) && (len(vBytes) == len(multipart) || vBytes[len(multipart)] == ';') {
 					fd.ContentType = multipart
 				} else {
 					fd.ContentType = screen.lowerContentType(vBytes)
 				}
-				if strings.Contains(fd.ContentType, "multipart/form-data") || strings.Contains(fd.ContentType, "octet-stream") {
+				if strings.Contains(fd.ContentType, "multipart/") || strings.Contains(fd.ContentType, "octet-stream") {
 					isUpload = 0.95
 				}
 				if screen != nil {
+					screen.regions.declaredCT = fd.ContentType
 					screen.regions.rpc = rpcMedia(fd.ContentType)
 				}
 				if pBatch.isRPC(fd.ContentType) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
@@ -2240,7 +2249,10 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 			return cnt, 2
 		}
 	}
-	isMultipart := strings.Contains(contentType, "multipart/form-data")
+	isMultipart := strings.Contains(contentType, "multipart/form-data") ||
+		strings.Contains(contentType, "multipart/mixed") ||
+		strings.Contains(contentType, "multipart/related") ||
+		strings.Contains(contentType, "multipart/alternative")
 	if !isMultipart && len(body) > 16 && body[0] == '-' && body[1] == '-' {
 		isMultipart = pb.formHint
 	}
@@ -2250,6 +2262,13 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 		if cnt, ok := dissectMultipartBody2x(body, rawCT, pb, sketch, limit); ok {
 			return cnt, 2
 		}
+	}
+	if strings.Contains(contentType, "application/graphql") && !strings.Contains(contentType, "json") {
+		pb.admitBulkBody(len(body), false)
+		pb.current.container = httpOpaque
+		pb.addBytes(LocBody, "_body", pb.fieldString(body), body)
+		extra := pb.dissectGraphQLDocument(body, false, max(0, limit-1))
+		return 1 + extra, 2
 	}
 	isJSON := body[0] == '{' || body[0] == '['
 	jsonType := strings.Contains(contentType, "json")
@@ -2288,7 +2307,13 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 	if formType || (bytes.IndexByte(body, '=') >= 0 && bytes.IndexAny(body, "<>\n") < 0) {
 		pb.admitBulkBody(len(form), true)
 		pb.current.container = httpForm
+		fStart := len(pb.slots)
 		cnt := extractPairs(form, reqBase, reqStr, LocBody, pb, limit)
+		if pb.regions != nil && pb.regions.screen {
+			before := len(pb.slots)
+			pb.emitHPPJoinedViews(LocBody, fStart)
+			cnt += len(pb.slots) - before
+		}
 		return cnt, 1
 	}
 	pb.current.container = httpOpaque
@@ -2301,11 +2326,16 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 	} else {
 		pb.addBytes(LocBody, "_body", reqSliceString(reqBase, reqStr, body[:minInt(len(body), 512)]), body)
 	}
+	extraXML := 0
+	if (pb.regions != nil && pb.regions.screen || strings.Contains(contentType, "xml")) &&
+		(strings.Contains(contentType, "xml") || bytes.HasPrefix(body, []byte("<?xml")) || bytes.HasPrefix(body, []byte("<!DOCTYPE")) || bytes.HasPrefix(body, []byte("<soap"))) {
+		extraXML = pb.inspectXMLAndSOAPSupplementary(body, max(0, limit-1))
+	}
 	depth := bytes.Count(body[:minInt(len(body), 1024)], []byte("<")) / 2
 	if depth > 6 {
 		depth = 6
 	}
-	return 1, depth
+	return 1 + extraXML, depth
 }
 
 func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sketch *httpTokenSketch, limit int, records jsonFormat) (count, maxDepth int) {
@@ -2632,24 +2662,39 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				lastKeyBytes = strBytes
 				pendingKey = strBytes
 				hasLastKeyStr = false
+				keyForCheck := strBytes
+				var unescKey []byte
+				if bytes.IndexByte(strBytes, '\\') >= 0 {
+					unescKey, _ = unescapeJSONRawSlice(strBytes, pb, 256)
+					if len(unescKey) > 0 {
+						keyForCheck = unescKey
+					}
+				}
 				var suspicious, identifier bool
 				if strict {
-					suspicious, identifier = screenJSONKey(strBytes)
+					suspicious, identifier = screenJSONKey(keyForCheck)
 				} else {
 					if pb.regions == nil {
-						sketch.addPrefixLowerBytes("JK:", strBytes)
+						sketch.addPrefixLowerBytes("JK:", keyForCheck)
 					}
-					suspicious = isSuspiciousParamKeyBytes(strBytes)
+					suspicious = isSuspiciousParamKeyBytes(keyForCheck)
 				}
 				if identifier {
-					pb.addIdentifier(LocBody, resolveLastKey(""))
+					kName := resolveLastKey("")
+					if len(unescKey) > 0 {
+						kName = pb.fieldString(unescKey)
+					}
+					pb.addIdentifier(LocBody, kName)
 					added++
 				} else if suspicious {
-					if added >= limit && len(strBytes) > httpOverflowBytes {
-						pb.reserveOverflow(LocBody, len(strBytes), strBytes)
+					if added >= limit && len(keyForCheck) > httpOverflowBytes {
+						pb.reserveOverflow(LocBody, len(keyForCheck), keyForCheck)
 						continue
 					}
 					keyStr := resolveLastKey("")
+					if len(unescKey) > 0 {
+						keyStr = pb.fieldString(unescKey)
+					}
 					if !strict && keyStr == "@type" {
 						// In JSON-LD (@context + schema.org/w3.org), "@type":"Product"/"WebSite" is benign;
 						// only emit "@type": as a standalone gadget cue when it is not a JSON-LD object
@@ -2718,6 +2763,19 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.versionEscapes = 0
 					pb.current.policyList = false
 					added++
+					// Unpack GraphQL inline literal arguments & amplification flags when not inside business-variable index tracking
+					if strict && (pb.regions == nil || pb.regions.business == nil) && k == "query" && depth <= 2 && added < limit && looksLikeGraphQLQuery(strBytes) {
+						gqlAdded := pb.dissectGraphQLDocument(strBytes, true, limit-added)
+						added += gqlAdded
+						count += gqlAdded
+					} else if strict && (pb.regions == nil || pb.regions.business == nil) && added < limit &&
+						(bytes.Contains(strBytes, []byte(`\u`)) || bytes.Contains(strBytes, []byte(`\U`)) || bytes.Contains(strBytes, []byte(`\x`))) {
+						if unescVal, metaEsc := unescapeJSONRawSlice(strBytes, pb, 4096); metaEsc && len(unescVal) > 0 {
+							pb.addBytes(LocBody, pb.partName("json_unesc@", k), pb.fieldString(unescVal), unescVal)
+							added++
+							count++
+						}
+					}
 				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(strBytes), strBytes) {
 					pb.addOverflow(LocBody, resolveLastKey("json_item"), reqSliceString(reqBase, reqStr, strBytes), strBytes)
 				}

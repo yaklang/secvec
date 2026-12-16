@@ -1,0 +1,1305 @@
+package secvec
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"math"
+	"strconv"
+	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+// HTTPGraphQLFlags records GraphQL protocol-level abuse and amplification patterns.
+type HTTPGraphQLFlags uint8
+
+const (
+	HTTPGraphQLIntrospection      HTTPGraphQLFlags = 1 << iota // __schema / __type deep introspection
+	HTTPGraphQLAliasAmplification                              // excessive aliased field batching in one operation
+	HTTPGraphQLDirectiveOverload                               // directive chaining bomb (@a @a @a...)
+	HTTPGraphQLDepthExcess                                     // selection set nesting depth > 15
+)
+
+// HTTPXMLFlags records XML/SOAP structural evasion and entity expansion hazards.
+type HTTPXMLFlags uint8
+
+const (
+	HTTPXMLExternalEntity  HTTPXMLFlags = 1 << iota // DOCTYPE/ENTITY with SYSTEM/PUBLIC or parameter entity %
+	HTTPXMLBillionLaughs                            // nested entity-to-entity expansion chain
+	HTTPXMLCDATASplit                               // adjacent/split <![CDATA[...]]> blocks inside one element
+	HTTPXMLCharEntityObfus                          // numeric &#...; / &#x...; character-reference obfuscation
+)
+
+const maxAntiPaddingSentinelBytes = 4 << 20 // 4 MiB bounded tail sentinel sweep budget
+
+// isMIMEPartHeaderStart recognizes valid opening headers of a multipart part
+// even when Content-Type or Content-ID precedes Content-Disposition (multipart/related, batch RPC, etc.).
+func isMIMEPartHeaderStart(tail []byte) bool {
+	return httpHasPrefixFold(tail, "content-disposition:") ||
+		httpHasPrefixFold(tail, "content-type:") ||
+		httpHasPrefixFold(tail, "content-transfer-encoding:") ||
+		httpHasPrefixFold(tail, "content-id:") ||
+		httpHasPrefixFold(tail, "content-length:")
+}
+
+// isRecognizablePlaintextContainer checks whether a body claiming compressed Content-Encoding
+// is actually an already-inflated UTF-8 JSON, Form, XML, or Multipart payload with no NUL bytes.
+func isRecognizablePlaintextContainer(raw []byte, contentType string) bool {
+	trim := trimASCIISpaceBytes(raw)
+	if len(trim) < 2 {
+		return false
+	}
+	sample := trim[:min(len(trim), 512)]
+	if bytes.IndexByte(sample, 0) >= 0 || !utf8.Valid(sample) {
+		return false
+	}
+	switch {
+	case (trim[0] == '{' && trim[len(trim)-1] == '}') || (trim[0] == '[' && trim[len(trim)-1] == ']'):
+		return true
+	case bytes.HasPrefix(trim, []byte("<?xml")) || bytes.HasPrefix(trim, []byte("<soap")) || bytes.HasPrefix(trim, []byte("<Envelope")):
+		return true
+	case len(trim) > 8 && trim[0] == '-' && trim[1] == '-' && strings.Contains(contentType, "multipart/"):
+		return true
+	case strings.Contains(contentType, "x-www-form-urlencoded") && bytes.IndexByte(sample, '=') > 0:
+		return true
+	default:
+		return false
+	}
+}
+
+// decodeRFC2047Word decodes MIME encoded-word tokens (=?charset?B?...?= or =?charset?Q?...?=)
+// used to smuggle filenames/parameters past naive header/multipart filters.
+func decodeRFC2047Word(src []byte, pb *httpParamBatch) ([]byte, bool) {
+	idx := bytes.Index(src, []byte("=?"))
+	if idx < 0 {
+		return nil, false
+	}
+	out := pb.decodeSpace(min(len(src)*2, 512))
+	changed := false
+	rem := src
+	for len(rem) > 0 {
+		start := bytes.Index(rem, []byte("=?"))
+		if start < 0 {
+			out = append(out, rem...)
+			break
+		}
+		out = append(out, rem[:start]...)
+		rest := rem[start+2:]
+		q1 := bytes.IndexByte(rest, '?')
+		if q1 <= 0 || q1+3 >= len(rest) || rest[q1+2] != '?' {
+			out = append(out, rem[start:start+2]...)
+			rem = rest
+			continue
+		}
+		enc := asciiLowerLUT[rest[q1+1]]
+		payloadAndEnd := rest[q1+3:]
+		end := bytes.Index(payloadAndEnd, []byte("?="))
+		if end < 0 {
+			out = append(out, rem[start:]...)
+			break
+		}
+		encoded := payloadAndEnd[:end]
+		switch enc {
+		case 'b':
+			var decBuf [384]byte
+			if base64.StdEncoding.DecodedLen(len(encoded)) <= len(decBuf) {
+				if n, err := base64.StdEncoding.Decode(decBuf[:], encoded); err == nil && n > 0 {
+					out = append(out, decBuf[:n]...)
+					changed = true
+				} else {
+					out = append(out, rem[start:start+2+q1+3+end+2]...)
+				}
+			}
+		case 'q':
+			for i := 0; i < len(encoded); i++ {
+				if encoded[i] == '_' {
+					out = append(out, ' ')
+				} else if encoded[i] == '=' && i+2 < len(encoded) {
+					hi, ok1 := hexNibble(encoded[i+1])
+					lo, ok2 := hexNibble(encoded[i+2])
+					if ok1 && ok2 {
+						out = append(out, (hi<<4)|lo)
+						i += 2
+						continue
+					}
+					out = append(out, encoded[i])
+				} else {
+					out = append(out, encoded[i])
+				}
+			}
+			changed = true
+		default:
+			out = append(out, rem[start:start+2+q1+3+end+2]...)
+		}
+		rem = payloadAndEnd[end+2:]
+	}
+	return out, changed
+}
+
+// decodeRFC2231Value strips charset'lang' prefix and percent-decodes RFC 2231 extended parameter values
+// (e.g. UTF-8''..%2F..%2Fshell.jsp) when percent escapes are present.
+func decodeRFC2231Value(src []byte, pb *httpParamBatch) ([]byte, bool) {
+	val := src
+	if q1 := bytes.IndexByte(val, '\''); q1 >= 0 {
+		if q2 := bytes.IndexByte(val[q1+1:], '\''); q2 >= 0 {
+			val = val[q1+1+q2+1:]
+		}
+	}
+	if bytes.IndexByte(val, '%') < 0 {
+		return nil, false
+	}
+	out := pb.decodeSpace(len(val))
+	changed := false
+	for i := 0; i < len(val); i++ {
+		if val[i] == '%' && i+2 < len(val) {
+			hi, ok1 := hexNibble(val[i+1])
+			lo, ok2 := hexNibble(val[i+2])
+			if ok1 && ok2 {
+				out = append(out, (hi<<4)|lo)
+				i += 2
+				changed = true
+				continue
+			}
+		}
+		out = append(out, val[i])
+	}
+	return out, changed
+}
+
+// unescapeJSONRawSlice unescapes JSON backslash escapes (\n, \", \\, \uXXXX including UTF-16 surrogate pairs).
+// Returns (decoded, hasMetacharEscape) only when at least one escape was decoded.
+func unescapeJSONRawSlice(src []byte, pb *httpParamBatch, maxOut int) ([]byte, bool) {
+	if bytes.IndexByte(src, '\\') < 0 {
+		return nil, false
+	}
+	capHint := min(len(src), maxOut)
+	out := pb.decodeSpace(capHint)
+	changed := false
+	metaEscaped := false
+	for i := 0; i < len(src) && len(out) < maxOut; i++ {
+		if src[i] != '\\' || i+1 >= len(src) {
+			out = append(out, src[i])
+			continue
+		}
+		i++
+		changed = true
+		switch src[i] {
+		case '"', '\\', '/':
+			out = append(out, src[i])
+			metaEscaped = true
+		case 'b':
+			out = append(out, '\b')
+		case 'f':
+			out = append(out, '\f')
+		case 'n':
+			out = append(out, '\n')
+		case 'r':
+			out = append(out, '\r')
+		case 't':
+			out = append(out, '\t')
+		case 'u':
+			if i+4 < len(src) {
+				if r1, ok := parseHexUint16(src[i+1 : i+5]); ok {
+					i += 4
+					r := rune(r1)
+					if utf16.IsSurrogate(r) && i+6 < len(src) && src[i+1] == '\\' && src[i+2] == 'u' {
+						if r2, ok2 := parseHexUint16(src[i+3 : i+7]); ok2 {
+							if dec := utf16.DecodeRune(r, rune(r2)); dec != utf8.RuneError {
+								r = dec
+								i += 6
+							}
+						}
+					}
+					if r < 0x80 && isExploitMetaByte(byte(r)) {
+						metaEscaped = true
+					}
+					var u8 [4]byte
+					n := utf8.EncodeRune(u8[:], r)
+					if len(out)+n <= maxOut {
+						out = append(out, u8[:n]...)
+					}
+					continue
+				}
+			}
+			out = append(out, 'u')
+		case 'x':
+			// Non-standard \xXX hex escape used in Fastjson evasion
+			if i+2 < len(src) {
+				hi, ok1 := hexNibble(src[i+1])
+				lo, ok2 := hexNibble(src[i+2])
+				if ok1 && ok2 {
+					b := (hi << 4) | lo
+					if isExploitMetaByte(b) {
+						metaEscaped = true
+					}
+					out = append(out, b)
+					i += 2
+					continue
+				}
+			}
+			out = append(out, 'x')
+		default:
+			out = append(out, src[i])
+		}
+	}
+	if !changed {
+		return nil, false
+	}
+	return out, metaEscaped
+}
+
+func parseHexUint16(b []byte) (uint16, bool) {
+	if len(b) != 4 {
+		return 0, false
+	}
+	var v uint16
+	for i := 0; i < 4; i++ {
+		n, ok := hexNibble(b[i])
+		if !ok {
+			return 0, false
+		}
+		v = (v << 4) | uint16(n)
+	}
+	return v, true
+}
+
+func isExploitMetaByte(b byte) bool {
+	switch b {
+	case '@', '$', '_', '<', '>', '\'', '"', '`', ';', '|', '(', ')', '{', '}', '[', ']', '/', '\\', ':', '%', '=', '&', '!':
+		return true
+	default:
+		return b < 0x20
+	}
+}
+
+// emitHPPJoinedViews synthesizes comma-concatenated parameter views (ASP.NET / Express / legacy CGI
+// HTTP Parameter Pollution behavior) ONLY when 2..16 repeated parameters share the exact same key
+// in [slotStart, len(pb.slots)) and carry operator or comment delimiters across fragments.
+func (pb *httpParamBatch) emitHPPJoinedViews(loc ParamLocation, slotStart int) {
+	end := len(pb.slots)
+	n := end - slotStart
+	if n < 2 {
+		return
+	}
+	// Bounded scan over up to first 64 parameters in this container
+	scanEnd := min(end, slotStart+64)
+	var visited [64]bool
+	for i := slotStart; i < scanEnd; i++ {
+		if visited[i-slotStart] {
+			continue
+		}
+		key := pb.slots[i].name
+		if len(key) == 0 || key == "_raw" || strings.HasPrefix(key, "hpp@") {
+			continue
+		}
+		occurrences := 1
+		totalLen := len(pb.rawSlices[i])
+		opFragments := hasHPPSplitOperator(pb.rawSlices[i])
+		for j := i + 1; j < scanEnd; j++ {
+			if pb.slots[j].loc == loc && pb.slots[j].name == key {
+				visited[j-slotStart] = true
+				occurrences++
+				if occurrences <= 16 {
+					totalLen += 1 + len(pb.rawSlices[j])
+					if hasHPPSplitOperator(pb.rawSlices[j]) {
+						opFragments = true
+					}
+				}
+			}
+		}
+		if occurrences < 2 || !opFragments || totalLen > 4096 {
+			continue
+		}
+		pb.stats.HPPMergedGroups++
+		joined := pb.decodeSpace(totalLen)
+		joined = append(joined, pb.rawSlices[i]...)
+		added := 1
+		for j := i + 1; j < scanEnd && added < 16; j++ {
+			if pb.slots[j].loc == loc && pb.slots[j].name == key {
+				joined = append(joined, ',')
+				joined = append(joined, pb.rawSlices[j]...)
+				added++
+			}
+		}
+		hppName := pb.partName("hpp@", key)
+		pb.addBytes(loc, hppName, pb.fieldString(joined), joined)
+	}
+}
+
+func hasHPPSplitOperator(b []byte) bool {
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '\'', '"', '`', '<', '>', '*', '/', '-', ';', '|', '$', '{', '}', '(', ')', '%', '\\', '=':
+			return true
+		}
+	}
+	return false
+}
+
+type xmlEntityDef struct {
+	name, val []byte
+}
+
+// inspectXMLAndSOAPSupplementary extracts obfuscated XML/SOAP constructs (CDATA-split payloads,
+// numeric/custom entity expansions, DOCTYPE external/Billion-Laughs entities, and non-trivial leaves
+// inside large SOAP/XML envelopes) while keeping the primary _body XML region intact.
+func (pb *httpParamBatch) inspectXMLAndSOAPSupplementary(body []byte, limit int) int {
+	if len(body) < 8 || bytes.IndexByte(body, '<') < 0 {
+		return 0
+	}
+	var entities [16]xmlEntityDef
+	numEntities := 0
+	var xmlFlags HTTPXMLFlags
+	largeEnvelope := len(body) >= 768 || containsMIMEFoldASCII(body[:min(len(body), 512)], ":envelope") ||
+		containsMIMEFoldASCII(body[:min(len(body), 512)], "<java")
+
+	added := 0
+	maxOut := maxDeobfuscatedHTTPBodyBytes
+	if pb.regions != nil && pb.regions.screen && pb.regions.decodeBytes > 0 {
+		maxOut = pb.regions.decodeBytes
+	}
+
+	// Pass 1: Scan <!DOCTYPE / <!ENTITY declarations if present
+	if dIdx := bytes.Index(body[:min(len(body), 8192)], []byte("<!")); dIdx >= 0 {
+		scan := body[dIdx:min(len(body), dIdx+16384)]
+		pos := 0
+		for pos < len(scan) {
+			eIdx := bytes.Index(scan[pos:], []byte("<!ENTITY"))
+			if eIdx < 0 {
+				eIdx = bytes.Index(scan[pos:], []byte("<!entity"))
+			}
+			if eIdx < 0 {
+				break
+			}
+			rest := scan[pos+eIdx+8:]
+			gt := bytes.IndexByte(rest, '>')
+			if gt < 0 {
+				break
+			}
+			decl := trimASCIISpaceBytes(rest[:gt])
+			pos += eIdx + 8 + gt + 1
+
+			isParam := false
+			if len(decl) > 0 && decl[0] == '%' {
+				isParam = true
+				xmlFlags |= HTTPXMLExternalEntity
+				decl = trimASCIISpaceBytes(decl[1:])
+			}
+			sp := bytes.IndexAny(decl, " \t\r\n")
+			if sp <= 0 {
+				continue
+			}
+			eName := decl[:sp]
+			eRem := trimASCIISpaceBytes(decl[sp+1:])
+			if httpHasPrefixFold(eRem, "SYSTEM") || httpHasPrefixFold(eRem, "PUBLIC") {
+				xmlFlags |= HTTPXMLExternalEntity
+				if qIdx := bytes.IndexAny(eRem, "\"'"); qIdx >= 0 {
+					q := eRem[qIdx]
+					after := eRem[qIdx+1:]
+					if qEnd := bytes.IndexByte(after, q); qEnd > 0 && added < limit {
+						uri := after[:qEnd]
+						pb.addBytes(LocBody, "xml@entity_uri", pb.fieldString(uri), uri)
+						added++
+					}
+				}
+				continue
+			}
+			if !isParam && len(eRem) >= 2 && (eRem[0] == '"' || eRem[0] == '\'') {
+				q := eRem[0]
+				if qEnd := bytes.IndexByte(eRem[1:], q); qEnd >= 0 {
+					val := eRem[1 : 1+qEnd]
+					// Check if entity value expands other entities (&other;) -> Billion Laughs / chained entity obfuscation
+					if bytes.Count(val, []byte("&")) >= 2 {
+						xmlFlags |= HTTPXMLBillionLaughs
+					} else if amp := bytes.IndexByte(val, '&'); amp >= 0 {
+						for k := 0; k < numEntities; k++ {
+							if bytes.Contains(val[amp:], entities[k].name) {
+								xmlFlags |= HTTPXMLBillionLaughs
+								break
+							}
+						}
+					}
+					if numEntities < len(entities) && len(eName) <= 32 && len(val) <= 256 {
+						entities[numEntities] = xmlEntityDef{name: eName, val: val}
+						numEntities++
+					}
+				}
+			}
+		}
+	}
+
+	// Pass 2: Walk elements, attributes, and leaf text/CDATA content
+	var curTag []byte
+	i := 0
+	n := min(len(body), maxOut)
+	for i < n && added < limit {
+		lt := bytes.IndexByte(body[i:n], '<')
+		if lt < 0 {
+			break
+		}
+		i += lt
+		if i+9 <= n && bytes.HasPrefix(body[i:n], []byte("<![CDATA[")) {
+			i += 9
+			endCD := bytes.Index(body[i:n], []byte("]]>"))
+			if endCD < 0 {
+				break
+			}
+			i += endCD + 3
+			continue
+		}
+		if i+4 <= n && bytes.HasPrefix(body[i:n], []byte("<!--")) {
+			endC := bytes.Index(body[i+4:n], []byte("-->"))
+			if endC < 0 {
+				break
+			}
+			i += 4 + endC + 3
+			continue
+		}
+		if i+2 <= n && (body[i+1] == '?' || body[i+1] == '!') {
+			gt := bytes.IndexByte(body[i+2:n], '>')
+			if gt < 0 {
+				break
+			}
+			i += 2 + gt + 1
+			continue
+		}
+		if i+2 <= n && body[i+1] == '/' {
+			gt := bytes.IndexByte(body[i+2:n], '>')
+			if gt < 0 {
+				break
+			}
+			i += 2 + gt + 1
+			curTag = nil
+			continue
+		}
+		// Start tag: <tag attr="val"...>
+		gt := findXMLTagEnd(body[i+1 : n])
+		if gt < 0 {
+			break
+		}
+		tagContent := body[i+1 : i+1+gt]
+		selfClosing := len(tagContent) > 0 && tagContent[len(tagContent)-1] == '/'
+		if selfClosing {
+			tagContent = tagContent[:len(tagContent)-1]
+		}
+		sp := bytes.IndexAny(tagContent, " \t\r\n")
+		var attrs []byte
+		if sp >= 0 {
+			curTag = stripXMLNamespace(tagContent[:sp])
+			attrs = tagContent[sp+1:]
+		} else {
+			curTag = stripXMLNamespace(tagContent)
+		}
+		// Inspect security-relevant attributes (class/method in XMLDecoder, href/src/schemaLocation, or entity-escaped attributes)
+		if len(attrs) > 0 && added < limit {
+			added += pb.extractInterestingXMLAttrs(curTag, attrs, entities[:numEntities], &xmlFlags, limit-added)
+		}
+		i += 1 + gt + 1
+		if selfClosing {
+			curTag = nil
+			continue
+		}
+
+		// Collect contiguous leaf text + CDATA + comment-interleaved segments up to next child open or closing tag
+		leafStart := i
+		cdataCount := 0
+		hasCharOrCustomEntity := false
+		pos := i
+		isLeaf := false
+		for pos < n {
+			if body[pos] == '<' {
+				if pos+9 <= n && bytes.HasPrefix(body[pos:n], []byte("<![CDATA[")) {
+					endCD := bytes.Index(body[pos+9:n], []byte("]]>"))
+					if endCD < 0 {
+						break
+					}
+					cdataCount++
+					pos += 9 + endCD + 3
+					continue
+				}
+				if pos+4 <= n && bytes.HasPrefix(body[pos:n], []byte("<!--")) {
+					endC := bytes.Index(body[pos+4:n], []byte("-->"))
+					if endC < 0 {
+						break
+					}
+					pos += 4 + endC + 3
+					continue
+				}
+				if pos+2 <= n && body[pos+1] == '/' {
+					isLeaf = true
+				}
+				break
+			}
+			if body[pos] == '&' {
+				if pos+2 < n && body[pos+1] == '#' {
+					hasCharOrCustomEntity = true
+				} else if numEntities > 0 {
+					for k := 0; k < numEntities; k++ {
+						if bytes.HasPrefix(body[pos+1:n], entities[k].name) &&
+							pos+1+len(entities[k].name) < n && body[pos+1+len(entities[k].name)] == ';' {
+							hasCharOrCustomEntity = true
+							break
+						}
+					}
+				}
+			}
+			pos++
+		}
+		if !isLeaf || pos <= leafStart {
+			continue
+		}
+		rawLeaf := body[leafStart:pos]
+		i = pos
+		if cdataCount >= 2 {
+			xmlFlags |= HTTPXMLCDATASplit
+		}
+		if hasCharOrCustomEntity {
+			xmlFlags |= HTTPXMLCharEntityObfus
+		}
+
+		needsReassembly := cdataCount >= 2 || (cdataCount == 1 && len(rawLeaf) > cdataCount*12 && !bytes.HasPrefix(trimASCIISpaceBytes(rawLeaf), []byte("<![CDATA["))) || hasCharOrCustomEntity
+		if needsReassembly && len(rawLeaf) <= 8192 && added < limit {
+			dec := pb.reassembleXMLLeaf(rawLeaf, entities[:numEntities], 4096)
+			if len(dec) > 0 {
+				slotName := "xml@leaf"
+				if len(curTag) > 0 && len(curTag) <= 32 {
+					slotName = pb.partName("xml@", pb.fieldString(curTag))
+				}
+				pb.addBytes(LocBody, slotName, pb.fieldString(dec), dec)
+				added++
+			}
+		} else if largeEnvelope && added < limit {
+			val := trimASCIISpaceBytes(rawLeaf)
+			if cdataCount == 1 && bytes.HasPrefix(val, []byte("<![CDATA[")) && bytes.HasSuffix(val, []byte("]]>")) {
+				val = val[9 : len(val)-3]
+			}
+			if len(val) >= 4 && len(val) <= 4096 && hasInterestingXMLLeafBytes(val) {
+				slotName := "xml@leaf"
+				if len(curTag) > 0 && len(curTag) <= 32 {
+					slotName = pb.partName("xml@", pb.fieldString(curTag))
+				}
+				pb.addBytes(LocBody, slotName, pb.fieldString(val), val)
+				added++
+			}
+		}
+	}
+	pb.stats.XMLFlags |= xmlFlags
+	return added
+}
+
+func findXMLTagEnd(b []byte) int {
+	var quote byte
+	for i := 0; i < len(b); i++ {
+		if quote != 0 {
+			if b[i] == quote {
+				quote = 0
+			}
+			continue
+		}
+		if b[i] == '"' || b[i] == '\'' {
+			quote = b[i]
+		} else if b[i] == '>' {
+			return i
+		}
+	}
+	return -1
+}
+
+func stripXMLNamespace(tag []byte) []byte {
+	if c := bytes.IndexByte(tag, ':'); c >= 0 && c+1 < len(tag) {
+		return tag[c+1:]
+	}
+	return tag
+}
+
+func hasInterestingXMLLeafBytes(b []byte) bool {
+	for i := 0; i < len(b); i++ {
+		switch b[i] {
+		case '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '<', '>', '%', '\\':
+			return true
+		}
+	}
+	return bytes.Contains(b, []byte("..")) || bytes.Contains(b, []byte("://")) ||
+		bytes.Contains(b, []byte("rO0AB")) || bytes.Contains(b, []byte("H4sIA")) || bytes.Contains(b, []byte("gASV"))
+}
+
+func (pb *httpParamBatch) extractInterestingXMLAttrs(tag, attrs []byte, entities []xmlEntityDef, xmlFlags *HTTPXMLFlags, limit int) int {
+	added := 0
+	rem := attrs
+	for len(rem) > 0 && added < limit {
+		rem = trimASCIISpaceBytes(rem)
+		eq := bytes.IndexByte(rem, '=')
+		if eq <= 0 {
+			break
+		}
+		aName := stripXMLNamespace(trimASCIISpaceBytes(rem[:eq]))
+		rem = trimASCIISpaceBytes(rem[eq+1:])
+		if len(rem) == 0 || (rem[0] != '"' && rem[0] != '\'') {
+			break
+		}
+		q := rem[0]
+		qEnd := bytes.IndexByte(rem[1:], q)
+		if qEnd < 0 {
+			break
+		}
+		aVal := rem[1 : 1+qEnd]
+		rem = rem[1+qEnd+1:]
+		hasNumEnt := bytes.Contains(aVal, []byte("&#"))
+		interestingAttr := hasNumEnt || httpEqualFold(aName, "href") || httpEqualFold(aName, "src") ||
+			httpEqualFold(aName, "schemalocation") || httpEqualFold(aName, "class") ||
+			(httpEqualFold(tag, "void") && httpEqualFold(aName, "method")) ||
+			(len(aName) > 2 && httpHasPrefixFold(aName, "on"))
+		if !interestingAttr || len(aVal) == 0 || len(aVal) > 2048 {
+			continue
+		}
+		if hasNumEnt {
+			*xmlFlags |= HTTPXMLCharEntityObfus
+			dec := pb.decodeXMLEntities(aVal, entities, 2048)
+			aVal = dec
+		}
+		pb.addBytes(LocBody, pb.partName("xml@", pb.fieldString(aName)), pb.fieldString(aVal), aVal)
+		added++
+	}
+	return added
+}
+
+func (pb *httpParamBatch) reassembleXMLLeaf(raw []byte, entities []xmlEntityDef, maxOut int) []byte {
+	buf := pb.decodeSpace(min(len(raw)+64, maxOut))
+	i := 0
+	for i < len(raw) && len(buf) < maxOut {
+		if i+9 <= len(raw) && bytes.HasPrefix(raw[i:], []byte("<![CDATA[")) {
+			endCD := bytes.Index(raw[i+9:], []byte("]]>"))
+			if endCD < 0 {
+				break
+			}
+			take := min(endCD, maxOut-len(buf))
+			buf = append(buf, raw[i+9:i+9+take]...)
+			i += 9 + endCD + 3
+			continue
+		}
+		if i+4 <= len(raw) && bytes.HasPrefix(raw[i:], []byte("<!--")) {
+			endC := bytes.Index(raw[i+4:], []byte("-->"))
+			if endC < 0 {
+				break
+			}
+			i += 4 + endC + 3
+			continue
+		}
+		if raw[i] == '&' {
+			semi := bytes.IndexByte(raw[i+1:min(len(raw), i+40)], ';')
+			if semi > 0 {
+				ref := raw[i+1 : i+1+semi]
+				if r, ok := resolveXMLEntityRune(ref); ok {
+					var u8 [4]byte
+					n := utf8.EncodeRune(u8[:], r)
+					if len(buf)+n <= maxOut {
+						buf = append(buf, u8[:n]...)
+					}
+					i += 1 + semi + 1
+					continue
+				}
+				matchedCustom := false
+				for _, ent := range entities {
+					if bytes.Equal(ref, ent.name) {
+						take := min(len(ent.val), maxOut-len(buf))
+						buf = append(buf, ent.val[:take]...)
+						i += 1 + semi + 1
+						matchedCustom = true
+						break
+					}
+				}
+				if matchedCustom {
+					continue
+				}
+			}
+		}
+		buf = append(buf, raw[i])
+		i++
+	}
+	return buf
+}
+
+func (pb *httpParamBatch) decodeXMLEntities(raw []byte, entities []xmlEntityDef, maxOut int) []byte {
+	return pb.reassembleXMLLeaf(raw, entities, maxOut)
+}
+
+func resolveXMLEntityRune(ref []byte) (rune, bool) {
+	switch string(ref) {
+	case "lt":
+		return '<', true
+	case "gt":
+		return '>', true
+	case "amp":
+		return '&', true
+	case "quot":
+		return '"', true
+	case "apos":
+		return '\'', true
+	}
+	if len(ref) >= 2 && ref[0] == '#' {
+		var val uint64
+		if ref[1] == 'x' || ref[1] == 'X' {
+			if len(ref) < 3 || len(ref) > 8 {
+				return 0, false
+			}
+			for i := 2; i < len(ref); i++ {
+				nib, ok := hexNibble(ref[i])
+				if !ok {
+					return 0, false
+				}
+				val = (val << 4) | uint64(nib)
+			}
+		} else {
+			if len(ref) > 9 {
+				return 0, false
+			}
+			for i := 1; i < len(ref); i++ {
+				if ref[i] < '0' || ref[i] > '9' {
+					return 0, false
+				}
+				val = val*10 + uint64(ref[i]-'0')
+			}
+		}
+		if val > 0 && val <= utf8.MaxRune && !utf16.IsSurrogate(rune(val)) {
+			return rune(val), true
+		}
+	}
+	return 0, false
+}
+
+// looksLikeGraphQLQuery identifies a GraphQL operation document (either raw application/graphql
+// or the string value of a "query" key in a GraphQL JSON envelope).
+func looksLikeGraphQLQuery(doc []byte) bool {
+	s := trimASCIISpaceBytes(doc)
+	if len(s) < 5 {
+		return false
+	}
+	if s[0] == '{' && bytes.IndexByte(s, ':') != 1 && bytes.IndexByte(s, '"') != 1 {
+		// Short-hand GraphQL query "{ user(id: ...) { name } }" (not JSON `{"key":...}`)
+		j := 1
+		for j < len(s) && s[j] <= ' ' {
+			j++
+		}
+		if j < len(s) && ((s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || s[j] == '_') {
+			return true
+		}
+	}
+	for _, kw := range [...]string{"query", "mutation", "subscription", "fragment"} {
+		if httpHasPrefixFold(s, kw) && len(s) > len(kw) {
+			next := s[len(kw)]
+			if next <= ' ' || next == '{' || next == '(' || next == '@' {
+				return bytes.IndexByte(s, '{') > 0
+			}
+		}
+	}
+	return false
+}
+
+// dissectGraphQLDocument tokenizes a GraphQL document, extracting inline string/block-string
+// argument literals as isolated scalar regions and recording GraphQL protocol abuse flags.
+func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool, limit int) int {
+	src := doc
+	if isJSONEscaped && bytes.IndexByte(doc, '\\') >= 0 {
+		if unesc, _ := unescapeJSONRawSlice(doc, pb, 32768); len(unesc) > 0 {
+			src = unesc
+		}
+	}
+	var flags HTTPGraphQLFlags
+	depth, maxDepth := 0, 0
+	parenDepth := 0
+	aliases := 0
+	directives := 0
+	added := 0
+
+	var lastIdent []byte
+	var argName []byte
+	afterColon := false
+
+	i := 0
+	n := len(src)
+	for i < n {
+		c := src[i]
+		if c <= ' ' || c == ',' {
+			i++
+			continue
+		}
+		if c == '#' {
+			nl := bytes.IndexByte(src[i:], '\n')
+			if nl < 0 {
+				break
+			}
+			i += nl + 1
+			continue
+		}
+		switch c {
+		case '{':
+			depth++
+			if depth > maxDepth {
+				maxDepth = depth
+			}
+			afterColon = false
+			i++
+		case '}':
+			if depth > 0 {
+				depth--
+			}
+			afterColon = false
+			i++
+		case '(':
+			parenDepth++
+			afterColon = false
+			i++
+		case ')':
+			if parenDepth > 0 {
+				parenDepth--
+			}
+			argName = nil
+			afterColon = false
+			i++
+		case ':':
+			if parenDepth > 0 {
+				argName = lastIdent
+				afterColon = true
+			} else if depth > 0 && len(lastIdent) > 0 {
+				// Selection-set alias: `aliasName: fieldName`
+				aliases++
+			}
+			i++
+		case '@':
+			directives++
+			i++
+		case '"':
+			// Block string """...""" or regular string "..."
+			if i+6 <= n && src[i+1] == '"' && src[i+2] == '"' {
+				endB := bytes.Index(src[i+3:], []byte(`"""`))
+				var lit []byte
+				if endB < 0 {
+					lit = src[i+3:]
+					i = n
+				} else {
+					lit = src[i+3 : i+3+endB]
+					i += 3 + endB + 3
+				}
+				if len(lit) > 0 && added < limit {
+					name := "gql@arg"
+					if len(argName) > 0 && len(argName) <= 32 {
+						name = pb.partName("gql@", pb.fieldString(argName))
+					}
+					pb.addBytes(LocBody, name, pb.fieldString(lit), lit)
+					added++
+				}
+			} else {
+				j := i + 1
+				hasEsc := false
+				for j < n && src[j] != '"' {
+					if src[j] == '\\' && j+1 < n {
+						hasEsc = true
+						j += 2
+						continue
+					}
+					j++
+				}
+				lit := src[i+1 : j]
+				if j < n {
+					i = j + 1
+				} else {
+					i = n
+				}
+				if hasEsc {
+					if unesc, _ := unescapeJSONRawSlice(lit, pb, 4096); len(unesc) > 0 {
+						lit = unesc
+					}
+				}
+				if len(lit) > 0 && added < limit && (afterColon || parenDepth > 0) {
+					name := "gql@arg"
+					if len(argName) > 0 && len(argName) <= 32 {
+						name = pb.partName("gql@", pb.fieldString(argName))
+					}
+					pb.addBytes(LocBody, name, pb.fieldString(lit), lit)
+					added++
+				}
+			}
+			afterColon = false
+		default:
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' {
+				j := i + 1
+				for j < n && ((src[j] >= 'a' && src[j] <= 'z') || (src[j] >= 'A' && src[j] <= 'Z') || (src[j] >= '0' && src[j] <= '9') || src[j] == '_') {
+					j++
+				}
+				ident := src[i:j]
+				lastIdent = ident
+				if bytes.Equal(ident, []byte("__schema")) || bytes.Equal(ident, []byte("__type")) {
+					flags |= HTTPGraphQLIntrospection
+				}
+				i = j
+			} else {
+				i++
+			}
+		}
+	}
+	if aliases >= 15 {
+		flags |= HTTPGraphQLAliasAmplification
+	}
+	if directives >= 20 {
+		flags |= HTTPGraphQLDirectiveOverload
+	}
+	if maxDepth > 15 {
+		flags |= HTTPGraphQLDepthExcess
+	}
+	pb.stats.GraphQLFlags |= flags
+	return added
+}
+
+// isValidProtoSubmessage checks whether a length-delimited Protobuf payload is a
+// genuine nested submessage (rather than a UTF-8 text string or arbitrary opaque binary blob).
+// Returning false on pure printable UTF-8 text ensures strings like "\nhello" or "check.oastify.com"
+// stay whole scalar strings, while real nested messages are walked to isolate UTF-8 fields from binary/varints.
+func isValidProtoSubmessage(b []byte) bool {
+	if len(b) < 2 || len(b) > 65536 {
+		return false
+	}
+	// If the entire slice is valid printable UTF-8 text (no ASCII control bytes other than \t \r \n),
+	// treat it as a string scalar, never as coincidental wire tags!
+	if isPrintableUTF8Text(b) {
+		return false
+	}
+	var groups [16]uint32
+	depth := 0
+	fields := 0
+	hasStructuredChild := false
+	rem := b
+	for len(rem) > 0 {
+		tag, n := readWireVarint(rem)
+		num := tag >> 3
+		// Real nested Protobuf schemas use practical tag numbers (1..65535); random binary blobs hit huge/0 tags.
+		if n == 0 || num == 0 || num > 65535 {
+			return false
+		}
+		rem = rem[n:]
+		switch tag & 7 {
+		case 0: // VARINT
+			_, vn := readWireVarint(rem)
+			if vn == 0 {
+				return false
+			}
+			rem = rem[vn:]
+			fields++
+		case 1: // I64
+			if len(rem) < 8 {
+				return false
+			}
+			rem = rem[8:]
+			fields++
+		case 2: // LEN
+			size, cn := readWireVarint(rem)
+			if cn == 0 || size > uint64(len(rem)-cn) {
+				return false
+			}
+			rem = rem[cn:]
+			sub := rem[:int(size)]
+			rem = rem[int(size):]
+			fields++
+			if len(sub) > 0 && (utf8.Valid(sub) || isValidProtoSubmessage(sub)) {
+				hasStructuredChild = true
+			}
+		case 3: // SGROUP
+			if depth == len(groups) {
+				return false
+			}
+			groups[depth] = uint32(num)
+			depth++
+		case 4: // EGROUP
+			if depth == 0 || groups[depth-1] != uint32(num) {
+				return false
+			}
+			depth--
+		case 5: // I32
+			if len(rem) < 4 {
+				return false
+			}
+			rem = rem[4:]
+			fields++
+		default:
+			return false
+		}
+	}
+	return depth == 0 && fields >= 1 && (fields >= 2 || hasStructuredChild)
+}
+
+func isPrintableUTF8Text(b []byte) bool {
+	if !utf8.Valid(b) {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c < 0x20 && c != '\t' && c != '\n' && c != '\r' || c == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// isInertBinaryProtoBlob identifies non-UTF8 opaque binary blobs in nested Protobuf messages
+// (e.g., 16-byte binary UUIDs, 32-byte SHA-256 digests, cryptographic nonces) that contain
+// zero ASCII exploit syntax or serialization magic headers, preventing binary control-byte false REVIEWs.
+func isInertBinaryProtoBlob(b []byte) bool {
+	if len(b) == 0 || utf8.Valid(b) {
+		return false
+	}
+	// Never skip Java Serialization magic (0xAC 0xED 0x00 0x05), Gzip (0x1F 0x8B), Zlib (0x78),
+	// Pickle v1-v5 (0x80 0x01..0x05), Ruby Marshal (0x04 0x08), or Phar/PHP tags!
+	if len(b) >= 4 && b[0] == 0xac && b[1] == 0xed && b[2] == 0x00 && b[3] == 0x05 {
+		return false
+	}
+	if hasGzipHeader(b) || hasZlibHeader(b) {
+		return false
+	}
+	if len(b) >= 2 && ((b[0] == 0x80 && b[1] >= 1 && b[1] <= 5) || (b[0] == 0x04 && b[1] == 0x08)) {
+		return false
+	}
+	// Only treat compact binary blobs (<= 64 bytes, e.g. UUID/hash/key) without ASCII exploit sequences as inert.
+	if len(b) > 64 {
+		return false
+	}
+	return !hasSentinelAttackAnchor(b)
+}
+
+// sweepOmittedSentinel performs a zero-allocation fast sweep over fields rejected by MaxBytes/MaxRegions
+// to defeat large-body padding/field-flooding WAF bypasses and certify BusinessReadComplete.
+func (b *httpParamBatch) sweepOmittedSentinel(raw []byte) {
+	remBudget := maxAntiPaddingSentinelBytes - b.stats.OmittedSentinelBytes
+	if remBudget <= 0 {
+		b.stats.SentinelCapped = true
+		return
+	}
+	if len(raw) > remBudget {
+		b.stats.SentinelCapped = true
+		raw = raw[:remBudget]
+	}
+	b.stats.OmittedSentinelBytes += len(raw)
+	if hasSentinelAttackAnchor(raw) {
+		b.stats.PaddingBypassHits++
+	}
+}
+
+// hasSentinelAttackAnchor checks for high-specificity multi-byte exploit or deserialization anchors
+// in O(N) with zero heap allocations. Clean numeric arrays, UUID lists, prose, and static padding pass in 0 hits.
+func hasSentinelAttackAnchor(raw []byte) bool {
+	if len(raw) < 4 {
+		return false
+	}
+	// Check binary deserialization magic first
+	if raw[0] == 0xac && raw[1] == 0xed && raw[2] == 0x00 && raw[3] == 0x05 {
+		return true
+	}
+	if raw[0] == 0x80 && raw[1] >= 1 && raw[1] <= 5 && (bytes.IndexByte(raw, 'R') > 0 || bytes.IndexByte(raw, 0x93) > 0 || bytes.IndexByte(raw, 0x81) > 0) {
+		return true
+	}
+
+	// Fast single-pass scan anchored on rare trigger bytes ('<', '$', '@', '\'', '"', ';', '|', '`', '%', 'r', 'g', 'H', 'O', '1')
+	for i := 0; i < len(raw)-3; i++ {
+		switch raw[i] {
+		case '<':
+			rem := raw[i:]
+			if httpHasPrefixFold(rem, "<script") || httpHasPrefixFold(rem, "<svg") ||
+				httpHasPrefixFold(rem, "<img") || httpHasPrefixFold(rem, "<iframe") ||
+				httpHasPrefixFold(rem, "<!entity") || httpHasPrefixFold(rem, "<!doctype") ||
+				httpHasPrefixFold(rem, "<?php") || httpHasPrefixFold(rem, "<%=") {
+				return true
+			}
+		case '$':
+			rem := raw[i:]
+			if bytes.HasPrefix(rem, []byte("${jndi:")) || bytes.HasPrefix(rem, []byte("${")) ||
+				bytes.HasPrefix(rem, []byte("$(")) || bytes.HasPrefix(rem, []byte("\"$type\"")) {
+				if bytes.HasPrefix(rem, []byte("${jndi:")) ||
+					(bytes.HasPrefix(rem, []byte("${")) && containsAnyFold(rem[:min(len(rem), 96)], "runtime", "processbuilder", "jndi:", "ifs")) ||
+					(bytes.HasPrefix(rem, []byte("$(")) && containsAnyFold(rem[:min(len(rem), 64)], "whoami", "curl ", "wget ", "/bin/", "cat ")) {
+					return true
+				}
+			}
+		case '{':
+			if i+1 < len(raw) && raw[i+1] == '{' {
+				win := raw[i:min(len(raw), i+96)]
+				if containsAnyFold(win, "__class__", "__globals__", "__builtins__", "cycler", "lipsum", "freemarker", "getruntime") {
+					return true
+				}
+			}
+		case '"':
+			rem := raw[i:]
+			if httpHasPrefixFold(rem, "\"@type\"") || httpHasPrefixFold(rem, "\"$type\"") ||
+				httpHasPrefixFold(rem, "\"$where\"") || httpHasPrefixFold(rem, "\"__proto__\"") {
+				return true
+			}
+		case '\'':
+			win := raw[i:min(len(raw), i+64)]
+			if containsAnyFold(win, " union ", " select ", " or 1=1", " and 1=1", "sleep(", "waitfor ", "benchmark(", "extractvalue(") {
+				return true
+			}
+		case ';', '|', '`':
+			win := raw[i:min(len(raw), i+48)]
+			if containsAnyFold(win, "/etc/passwd", "/bin/sh", "/bin/bash", "whoami", "cmd.exe", "powershell", "xp_cmdshell") {
+				return true
+			}
+		case 'u', 'U':
+			rem := raw[i:]
+			if httpHasPrefixFold(rem, "union select ") || httpHasPrefixFold(rem, "union all select ") || httpHasPrefixFold(rem, "union/*") {
+				return true
+			}
+		case 'j', 'J':
+			if httpHasPrefixFold(raw[i:], "javascript:") {
+				return true
+			}
+		case 'g':
+			if bytes.HasPrefix(raw[i:], []byte("gASV")) || httpHasPrefixFold(raw[i:], "gopher://") {
+				return true
+			}
+		case 'r':
+			if bytes.HasPrefix(raw[i:], []byte("rO0AB")) {
+				return true
+			}
+		case 'H':
+			// Base64 of gzip (1f 8b 08 00 -> H4sIA)
+			if bytes.HasPrefix(raw[i:], []byte("H4sIA")) {
+				return true
+			}
+		case 'O':
+			// PHP serialized object O:N:"ClassName":
+			if i+8 < len(raw) && raw[i+1] == ':' && (raw[i+2] >= '1' && raw[i+2] <= '9' || raw[i+2] == '+') {
+				if q := bytes.IndexByte(raw[i+2:min(len(raw), i+8)], ':'); q > 0 && i+2+q+1 < len(raw) && raw[i+2+q+1] == '"' {
+					return true
+				}
+			}
+		case '1':
+			if bytes.HasPrefix(raw[i:], []byte("169.254.169.254")) {
+				return true
+			}
+		case '.':
+			if bytes.HasPrefix(raw[i:], []byte("../../")) || bytes.HasPrefix(raw[i:], []byte("..\\..\\")) {
+				return true
+			}
+		case '%':
+			rem := raw[i:min(len(raw), i+64)]
+			if containsAnyFold(rem, "%27%20union", "%27+union", "%3cscript", "%2e%2e%2f%2e%2e%2f", "%00") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func containsAnyFold(haystack []byte, needles ...string) bool {
+	for _, needle := range needles {
+		if containsMIMEFoldASCII(haystack, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+// nestedProtoWalker walks nested Protobuf submessages emitting dotted field paths (grpc.1.2).
+func (pb *httpParamBatch) scanProtoSubtree(b []byte, prefix []byte, treeDepth int) {
+	var groups [32]uint32
+	groupDepth := 0
+	for len(b) > 0 {
+		field := b
+		tag, n := readWireVarint(b)
+		num := tag >> 3
+		if n == 0 || num == 0 || num > 1<<29-1 {
+			pb.rpcFragment(field)
+			return
+		}
+		b = b[n:]
+		switch tag & 7 {
+		case 0:
+			_, n = readWireVarint(b)
+			if n == 0 {
+				pb.rpcFragment(field)
+				return
+			}
+		case 1:
+			n = 8
+		case 2:
+			size, count := readWireVarint(b)
+			if count == 0 || size > math.MaxInt32 || size > uint64(len(b)-count) {
+				pb.rpcFragment(field)
+				return
+			}
+			b = b[count:]
+			n = int(size)
+			if n > 0 {
+				sub := b[:n]
+				if treeDepth < 8 && isValidProtoSubmessage(sub) {
+					var nextPrefix [48]byte
+					p := append(nextPrefix[:0], prefix...)
+					p = append(p, '.')
+					p = strconv.AppendUint(p, num, 10)
+					pb.scanProtoSubtree(sub, p, treeDepth+1)
+				} else if treeDepth > 0 && isInertBinaryProtoBlob(sub) {
+					// Inside a verified submessage, skip pure non-UTF8 compact binary blobs
+					// (e.g., 16B UUID / 32B hash with no attack/magic bytes) so binary control
+					// bytes don't pollute sibling text fields into false REVIEW.
+					pb.stats.ProtoSkippedBinaryBlobs++
+				} else if !pb.skipRegion(LocBody, n) {
+					nameBuf := pb.allocScratch(len(prefix) + 12)[:0]
+					nameBuf = append(nameBuf, prefix...)
+					nameBuf = append(nameBuf, '.')
+					nameBuf = strconv.AppendUint(nameBuf, num, 10)
+					pb.addBytes(LocBody, pb.fieldString(nameBuf), pb.fieldString(sub), sub)
+				} else {
+					pb.sweepOmittedSentinel(sub)
+				}
+			}
+		case 3:
+			if groupDepth == len(groups) {
+				pb.rpcFragment(field)
+				return
+			}
+			groups[groupDepth] = uint32(num)
+			groupDepth++
+			continue
+		case 4:
+			if groupDepth == 0 || groups[groupDepth-1] != uint32(num) {
+				pb.rpcFragment(field)
+				return
+			}
+			groupDepth--
+			continue
+		case 5:
+			n = 4
+		default:
+			pb.rpcFragment(field)
+			return
+		}
+		if n > len(b) {
+			pb.rpcFragment(field)
+			return
+		}
+		b = b[n:]
+	}
+	if groupDepth != 0 {
+		pb.stats.mark(HTTPRPCFraming)
+	}
+}
+
+// tryUnwrapFramedInRawProto detects a 5-byte gRPC envelope (0x00 + uint32 BigEndian length)
+// accidentally transmitted under unframed application/protobuf or application/x-protobuf.
+// Marks HTTPRPCFraming to preserve strict framing honesty while extracting inner Protobuf fields!
+func (pb *httpParamBatch) tryUnwrapFramedInRawProto(b []byte) bool {
+	if len(b) < 7 || b[0] != 0 {
+		return false
+	}
+	size := binary.BigEndian.Uint32(b[1:5])
+	if size < 2 || uint64(size) != uint64(len(b)-5) {
+		return false
+	}
+	inner := b[5:]
+	// Verify first tag of inner message is valid before unwrapping
+	tag, n := readWireVarint(inner)
+	if n == 0 || tag>>3 == 0 || tag>>3 > 65535 {
+		return false
+	}
+	pb.stats.mark(HTTPRPCFraming)
+	pb.scanProtoSubtree(inner, []byte("grpc"), 0)
+	return true
+}

@@ -207,7 +207,10 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		out.Alert, out.Resolution = false, HTTPResolvedMetadata
 		return out, nil
 	}
-	if c.flags&(HTTPRepeatedInvalidEncoding|HTTPActiveUpload|HTTPExposureProbe|HTTPEncodedNUL|HTTPEncodedPath) != 0 {
+	if c.flags&(HTTPRepeatedInvalidEncoding|HTTPActiveUpload|HTTPExposureProbe|HTTPEncodedNUL|HTTPEncodedPath) != 0 ||
+		(screen && (r.Regions.Stats.PaddingBypassHits > 0 ||
+			r.Regions.Stats.XMLFlags&HTTPXMLBillionLaughs != 0 ||
+			r.Regions.Stats.GraphQLFlags&(HTTPGraphQLAliasAmplification|HTTPGraphQLDirectiveOverload|HTTPGraphQLDepthExcess) != 0)) {
 		out.Attribution.Source = HTTPAlertSignal
 		out.Alert, out.Review = true, false
 		return out, nil

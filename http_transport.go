@@ -286,11 +286,26 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 		}
 	case httpEqualFold(coding, "identity"):
 		return raw, false
-	case httpEqualFold(coding, "gzip"), httpEqualFold(coding, "x-gzip"):
+	case httpEqualFold(coding, "gzip"), httpEqualFold(coding, "x-gzip"),
+		httpEqualFold(coding, "identity, gzip"), httpEqualFold(coding, "gzip, identity"):
+		if opts.framing.RecoverPlaintextCoding && !hasGzipHeader(raw) && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+			pb.stats.DeclaredCodingMismatches++
+			return raw, false
+		}
 		result = pb.readHTTPGzip(raw, opts.decodeBytes, true)
-	case httpEqualFold(coding, "deflate"):
+	case httpEqualFold(coding, "deflate"), httpEqualFold(coding, "x-deflate"),
+		httpEqualFold(coding, "identity, deflate"), httpEqualFold(coding, "deflate, identity"):
+		if opts.framing.RecoverPlaintextCoding && !hasZlibHeader(raw) && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+			pb.stats.DeclaredCodingMismatches++
+			return raw, false
+		}
 		result = pb.readHTTPDeflate(raw, opts.decodeBytes)
 	default:
+		if opts.framing.RecoverPlaintextCoding && (httpEqualFold(coding, "br") || httpEqualFold(coding, "zstd")) &&
+			isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+			pb.stats.DeclaredCodingMismatches++
+			return raw, false
+		}
 		pb.stats.mark(HTTPContentCoding | HTTPUnsupportedCoding)
 		return raw, false
 	}

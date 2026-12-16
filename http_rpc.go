@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"math"
-	"strconv"
 	"strings"
 )
 
@@ -244,70 +243,10 @@ func (pb *httpParamBatch) screenRPC(raw []byte, mode rpcFormat, sketch *httpToke
 // single region, even when it contains NUL or invalid UTF-8. Validate
 // the outer wire format, including deprecated, paired group tags.
 func (pb *httpParamBatch) scanProto(b []byte) {
-	var groups [32]uint32
-	depth := 0
-	for len(b) > 0 {
-		field := b
-		tag, n := readWireVarint(b)
-		num := tag >> 3
-		if n == 0 || num == 0 || num > 1<<29-1 {
-			pb.rpcFragment(field)
-			return
-		}
-		b = b[n:]
-		switch tag & 7 {
-		case 0:
-			_, n = readWireVarint(b)
-			if n == 0 {
-				pb.rpcFragment(field)
-				return
-			}
-		case 1:
-			n = 8
-		case 2:
-			size, count := readWireVarint(b)
-			if count == 0 || size > math.MaxInt32 || size > uint64(len(b)-count) {
-				pb.rpcFragment(field)
-				return
-			}
-			b = b[count:]
-			n = int(size)
-			if n > 0 && !pb.skipRegion(LocBody, n) {
-				name := pb.allocScratch(15)[:0]
-				name = append(name, "grpc."...)
-				name = strconv.AppendUint(name, num, 10)
-				pb.addBytes(LocBody, pb.fieldString(name), pb.fieldString(b[:n]), b[:n])
-			}
-		case 3:
-			if depth == len(groups) {
-				pb.rpcFragment(field)
-				return
-			}
-			groups[depth] = uint32(num)
-			depth++
-			continue
-		case 4:
-			if depth == 0 || groups[depth-1] != uint32(num) {
-				pb.rpcFragment(field)
-				return
-			}
-			depth--
-			continue
-		case 5:
-			n = 4
-		default:
-			pb.rpcFragment(field)
-			return
-		}
-		if n > len(b) {
-			pb.rpcFragment(field)
-			return
-		}
-		b = b[n:]
+	if pb.tryUnwrapFramedInRawProto(b) {
+		return
 	}
-	if depth != 0 {
-		pb.stats.mark(HTTPRPCFraming)
-	}
+	pb.scanProtoSubtree(b, []byte("grpc"), 0)
 }
 
 func readWireVarint(b []byte) (uint64, int) {

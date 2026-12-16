@@ -81,6 +81,17 @@ type HTTPScanStats struct {
 	Smuggling    HTTPSmugglingFlags
 	TrustHeaders HTTPTrustHeaderFlags
 
+	// Protocol-specific structural observations and anti-padding completeness metrics.
+	GraphQLFlags             HTTPGraphQLFlags
+	XMLFlags                 HTTPXMLFlags
+	GhostBits                uint16
+	DeclaredCodingMismatches int
+	HPPMergedGroups          int
+	ProtoSkippedBinaryBlobs  int
+	OmittedSentinelBytes     int
+	PaddingBypassHits        int
+	SentinelCapped           bool
+
 	// Calls count ScanStream or ScanStreamBatch submissions. One call can
 	// contain multiple disjoint regions. Additional MIME parts or duplicate
 	// Origin headers may require separate submissions.
@@ -115,8 +126,21 @@ func (s *HTTPScanStats) mark(issue HTTPScanIssue) {
 // the service's protocol policy independently of the attack decision.
 func (s *HTTPScanStats) ProtocolAnomaly() bool {
 	const wire = HTTPMalformedHeader | HTTPFramingConflict | HTTPBodyLengthMismatch | HTTPChunkFraming
-	return s.Issues&wire != 0 || s.Smuggling != 0 || s.UnfoldedHeaders != 0 || s.JSONRecordBreaks != 0 || s.Base64JSONBytes != 0 ||
+	return s.Issues&wire != 0 || s.Smuggling != 0 || s.DeclaredCodingMismatches != 0 || s.UnfoldedHeaders != 0 || s.JSONRecordBreaks != 0 || s.Base64JSONBytes != 0 ||
 		s.JSONSingleQuoted != 0 || s.JSONBareKeys != 0
+}
+
+// VerifiedBusinessRead reports whether every extracted business field was either
+// deeply scanned within the configured region budget or swept without truncation by
+// the anti-padding tail sentinel with zero framing/container corruption and zero hits.
+func (s *HTTPScanStats) VerifiedBusinessRead() bool {
+	if s.Issues.ProtocolOrContainerGap() || s.Issues&(HTTPBodyDecodeLimit|HTTPFieldDecodeLimit|HTTPUnsupportedCoding|HTTPJSONDepthLimit) != 0 {
+		return false
+	}
+	if s.OmittedFields > 0 {
+		return !s.SentinelCapped && s.PaddingBypassHits == 0 && s.OmittedSentinelBytes > 0
+	}
+	return !s.Incomplete
 }
 
 // ScanStats returns a snapshot for the last call using this workspace.
