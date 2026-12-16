@@ -136,7 +136,7 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 		return
 	}
 	if c.profile != nil && len(c.profile.routes) > 0 {
-		c.route = c.profile.routes[fd.EndpointTemplate]
+		c.route = c.profile.resolveRoute(fd.EndpointTemplate, c.profile.domainIntel)
 		if c.route == nil {
 			c.flags |= HTTPUnknownRoute
 		}
@@ -184,9 +184,14 @@ func foldedLetters(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 // Use the decoder's final statistics while the Ragel lane is live. Legacy
 // single-byte text is common. Do not alert on a UTF-8 error alone.
 func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x, rank float32, st *ragel.StreamStats) {
+	c.fieldAt(-1, f, meta, v, rank, st)
+}
+
+func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMeta, v *PVec2x, rank float32, st *ragel.StreamStats) {
 	if c.builder != nil || c.route != nil {
-		if f.loc == LocQuery || f.loc == LocBody && (meta.container == httpForm || meta.container == httpJSON) {
-			c.shape(f, meta, v, st)
+		if f.loc == LocQuery || f.loc == LocPath || f.loc == LocCookie ||
+			(f.loc == LocBody && (meta.container == httpForm || meta.container == httpJSON || meta.container == httpMultipart || meta.container == httpRPC)) {
+			c.shape(index, f, meta, v, st)
 		}
 	}
 	if c.builder != nil {

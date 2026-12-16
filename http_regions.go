@@ -990,7 +990,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			!neutralRankedField(f, &w.views.fields[index], st, w.embed.sc) {
 			w.context.unresolvedConflict = true
 		}
-		w.context.field(f, &w.views.fields[index], v, score, st)
+		w.context.fieldAt(index, f, &w.views.fields[index], v, score, st)
 		if w.context.securityReport.active {
 			w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
 		}

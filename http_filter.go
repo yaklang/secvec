@@ -294,7 +294,12 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				keep, test = false, &f.high
 			}
 			if screen && c.evidence.Kind == 0 {
-				if slot.codeOrDocSuppressed && !high {
+				domainCoherent := !out.Incomplete && r.Regions.Stats.Smuggling == 0 &&
+					r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
+					w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot)
+				if domainCoherent {
+					keep, test = false, nil
+				} else if slot.codeOrDocSuppressed && !high {
 					keep, test = false, nil
 				} else if slot.codeOrDocSuppressed {
 					keep, test = false, &f.high
@@ -356,7 +361,10 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				return out, nil
 			}
 			check = f.recovery(&slot.vector)
-			if screen && c.evidence.Kind == 0 && slot.codeOrDocSuppressed && !slot.markupPair {
+			if screen && c.evidence.Kind == 0 &&
+				((slot.codeOrDocSuppressed && !slot.markupPair) ||
+					(!out.Incomplete && r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 &&
+						r.Regions.Stats.GhostBits == 0 && w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))) {
 				check = nil
 			}
 			// Newly decoded, separate markup spans can corroborate the
@@ -440,6 +448,27 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if out.Review && c.securityReport.active && !c.conflict && !w.values.blockPass && c.securityReport.complete() {
 			out.Signals |= HTTPReportedResource
 			out.Review, out.Resolution = false, HTTPResolvedMetadata
+		}
+		if screen && out.Review && profile != nil && profile.domainIntel && !out.Incomplete &&
+			out.PolicyViolation == 0 && c.evidence.Kind == 0 &&
+			r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
+			r.Regions.MaxDeselected < minHTTPValueRank {
+			coherentCues := 0
+			allCoherent := true
+			for idx, rank := range w.top.Finish() {
+				if r.Regions.Fields[idx].Vector[DimHTTPParamRisk] < minHTTPValueRisk {
+					continue
+				}
+				if w.isLearnedDomainCoherent(c, &r.Regions.Fields[idx], &w.values.slots[rank.Slot]) {
+					coherentCues++
+				} else {
+					allCoherent = false
+					break
+				}
+			}
+			if allCoherent && coherentCues > 0 && coherentCues == c.cues {
+				out.Review, out.Resolution = false, HTTPResolvedBusinessDomain
+			}
 		}
 	}
 	// Use conversational evidence only after all fields (including

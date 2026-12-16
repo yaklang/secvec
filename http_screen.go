@@ -21,7 +21,7 @@ func DefaultHTTPScreenConfig() (HTTPMultiConfig, error) {
 
 // HTTPResolution records why an otherwise ambiguous request was passed.
 // A zero value means no contextual exception was used.
-type HTTPResolution uint8
+type HTTPResolution uint16
 
 const (
 	HTTPResolvedProxy HTTPResolution = 1 << iota
@@ -32,6 +32,7 @@ const (
 	HTTPResolvedReportQuery
 	HTTPResolvedMetadata
 	HTTPResolvedTemplate
+	HTTPResolvedBusinessDomain
 )
 
 var (

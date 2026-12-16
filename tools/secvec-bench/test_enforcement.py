@@ -292,6 +292,29 @@ class TestEnforcement(unittest.TestCase):
             field_risk=0.84,
         )
         e.validate(directive)
+        for beh, fam in (
+            (10, "AtkDeserialization"),
+            (11, "AtkSSRF"),
+            (12, "AtkAuthTamper"),
+            (13, "AtkCRLF"),
+            (14, ""),
+        ):
+            _, _, row_v035 = fixture(y=1, alert=True, block=False)
+            row_v035["shadow"].update(
+                action="OBSERVE",
+                reasons=(1 << 15) | (1 << 16),
+                status=1 << 6,
+                source="behavior",
+                behavior=beh,
+                basis=0,
+                family=fam,
+                location="header",
+                container="header",
+                rank=1,
+                role=3,
+                field_risk=0.91,
+            )
+            e.validate(row_v035)
 
         _, _, busy = fixture(y=0, alert=False, block=False)
         issues = (1 << 12) | (1 << 20)
