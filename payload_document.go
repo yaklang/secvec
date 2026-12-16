@@ -29,7 +29,8 @@ func (d *payloadDocument) finish() PayloadDetection {
 	return r
 }
 
-func (d *payloadDocument) add(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, r *PayloadDetection, confirmed bool) {
+func (d *payloadDocument) add(s *payloadStream, r *PayloadDetection, confirmed bool) {
+	e, sc, m := s.engine, s.ws.sc, &s.sum
 	js := m.minJSSignal >= .45 && !m.inCodeFence
 	code := js || (m.sourceCodeSignal >= .45 && !m.inCodeFence)
 	if js {
@@ -49,6 +50,19 @@ func (d *payloadDocument) add(e *payloadRulesEngine, sc *ragel.Scratch, m *segme
 	f := &e.flags
 	sensitive := family == ClassPathTraversal && (sc.TrackHasFlag(tr, f.highRiskFile) || sc.TrackHasFlag(tr, f.sensFileAnyHit) || sc.TrackHasFlag(tr, f.maskedSystemPath))
 	whole := r.Alert && !m.inCodeFence && (r.Prediction.Label == ClassPromptInjection && sc.TrackHasFlag(tr, f.promptImperativeTok) || r.Prediction.Label == ClassCodeWebShell && (m.webshellInSignal >= .55 || m.hardExploit))
+	// A citation accounts for this segment's evidence only. Retain its
+	// classifier output as a fallback and let any independent candidate
+	// win. Do not turn a proven reference into a review.
+	if !confirmed && !whole && !sensitive && r.Evidence.Localized && s.documentReference(&r.Prediction, 0) {
+		if d.segments == 0 {
+			ref := *r
+			ref.Alert, ref.Review, ref.Source = false, false, PayloadFromContext
+			ref.finalize(e, m)
+			d.plain.result, d.source.result = ref, ref
+		}
+		d.segments++
+		return
+	}
 	d.plain.consider(e, r, m, family, sensitive || confirmed, whole, code, d.segments == 0)
 	d.source.consider(e, r, m, family, sensitive || confirmed, whole, true, d.segments == 0)
 	d.segments++

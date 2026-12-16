@@ -154,9 +154,8 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		}
 	}
 	st := &sc.Stats
-	if f.loc == LocCookie && f.name == "s_sq" && m.component == httpValueOnly && !m.filename && !m.noTrack &&
-		st.BytesTotal == len(f.value) && st.BytesTotal <= 2048 && v[DimPrimXSSEventProto] >= minHTTPValueRisk &&
-		sc.TrackHasFlag(ragel.TrackRaw, e.flags.inertLinkRecord) && verifiedClick(m, sc, e, v) {
+	if f.loc == LocCookie && f.name == "s_sq" && v[DimPrimXSSEventProto] >= minHTTPValueRisk &&
+		clickEnvelope(f, m, sc, e) && verifiedClick(sc, e, v) {
 		return HTTPResolvedInertLink
 	}
 	if m.escapedLetters && escapedLetterText(f, m, sc, e, v) {
@@ -256,18 +255,53 @@ func verifiedCatalogText(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e 
 		string(sc.NormBytes()[start:end]) == "system ("
 }
 
-func verifiedClick(m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	const event = 1 << (DimPrimXSSEventProto - 24)
-	const dec = ragel.TrackDecoded
+func clickEnvelope(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine) bool {
 	st := &sc.Stats
-	if !st.HasDecoded || !st.ValidUTF8 || !st.NormValidUTF8 || st.B64Len != 0 || st.NestedLayers != 3 || m.residual || m.invalidEscapes != 0 ||
-		st.QueryPlusDecoded || st.NullBytes != 0 || st.Ctrls != 0 || st.CommentHits != 0 || st.HTMLEntCount != 0 || st.HexUniEsc != 0 || st.EvasionUnicodeHits != 0 ||
-		!singleFamily(v[:], event) || sc.HasFlag(e.flags.hardXSS) {
+	return m.component == httpValueOnly && !m.filename && !m.noTrack && st.BytesTotal == len(f.value) && st.BytesTotal <= clickLimit &&
+		sc.TrackHasFlag(ragel.TrackRaw, e.flags.inertLinkRecord) && st.HasDecoded && st.ValidUTF8 && st.NormValidUTF8 &&
+		st.B64Len == 0 && st.NestedLayers == 3 && !m.residual && m.invalidEscapes == 0 && !st.QueryPlusDecoded && st.NullBytes == 0 &&
+		st.Ctrls == 0 && st.CommentHits == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 && !sc.HasFlag(e.flags.hardXSS)
+}
+
+func verifiedClick(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+	const dec = ragel.TrackDecoded
+	if !singleFamily(v[:], 1<<(DimPrimXSSEventProto-24)) {
 		return false
 	}
 	proto := e.ids.xssPseudoProto
 	return sc.TrackActiveChainMask(ragel.TrackRaw) == 0 && sc.TrackActiveChainMask(dec) == uint64(1)<<proto &&
 		sc.TrackUnfencedHits(dec, proto) == 1 && sc.TrackChainHits(dec, proto) == 1
+}
+
+// A title can begin with a SQL verb or contain a conjunction. This
+// weaker interpretation applies only to an otherwise unconfirmed
+// request. Never use it for the early, confirmed-click exception.
+func clickCaption(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
+	const raw, dec = ragel.TrackRaw, ragel.TrackDecoded
+	const hints = timeHints | 1<<(DimPrimXSSEventProto-24) | 1<<(DimPrimSQLDML-24)
+	if f.loc != LocCookie || f.name != "s_sq" || m.truncated || m.broken || m.conflict || m.overflow || m.identifier ||
+		v[DimPrimXSSEventProto] < minHTTPValueRisk || !sc.TrackHasFlag(raw, e.flags.captionRecord) ||
+		!clickEnvelope(f, m, sc, e) || !singleFamily(v[:], hints) || sc.HasFlag(e.flags.hardSQLCore) ||
+		sc.HasFlag(e.flags.hardSQLConfirm) || sc.HasFlag(e.flags.doubleDash) || sc.TrackActiveChainWords(raw) != [ragel.DirtyChainWords]uint64{} {
+		return false
+	}
+	p := sc.TrackSubState(raw, e.subs.docCtx).(*docContextTrackState).click
+	a, z, i := int(p.page), int(p.link), int(p.pid)
+	end := i + z - a
+	if a == 0 || a >= z || z >= i || end > len(f.value) || z-a > 256 || f.value[a:z] != f.value[i:end] ||
+		!httpHasPrefixFold([]byte(f.value[end:]), "%2526") {
+		return false
+	}
+	words := sc.TrackActiveChainWords(dec)
+	id := e.ids.xssPseudoProto
+	if sc.TrackChainHits(dec, id) != 1 || sc.TrackUnfencedHits(dec, id) != 1 ||
+		sc.TrackChainDepth(dec, e.ids.sqlSelectFrom) > 1.0/3 || sc.TrackChainHits(dec, e.ids.sqlTimeBlind) != 0 {
+		return false
+	}
+	for _, k := range [...]ragel.ChainID{id, e.ids.sqlSelectFrom, e.ids.sqlTimeBlind} {
+		words[k/64] &^= 1 << (k % 64)
+	}
+	return words == [ragel.DirtyChainWords]uint64{}
 }
 
 // A complete JSON string has at least one backslash for every interior
@@ -345,7 +379,7 @@ func entityRecord(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloa
 		!singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) || sc.TrackActiveChainMask(raw)|sc.TrackActiveChainMask(dec) != 0 {
 		return false
 	}
-	role, _ := fieldRole(&ParamSlot{Name: f.name, Location: f.loc}, m.shape, m.fit)
+	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
 	return role == HTTPRoleDocument && !isNavigationTarget(f.name)
 }
 
@@ -363,7 +397,7 @@ func escapedLetterText(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *p
 		v[Dim2xEvasionPackerObfusc] != .92 || !singleFamily(v[:], 1<<(Dim2xEvasionPackerObfusc-24)) {
 		return false
 	}
-	role, _ := fieldRole(&ParamSlot{Name: f.name, Location: f.loc}, m.shape, m.fit)
+	role, _ := httpFieldRole(f.name, f.loc, m.shape, m.fit)
 	return role == HTTPRoleText && !isNavigationTarget(f.name) &&
 		sc.TrackChainHits(ragel.TrackRaw, e.ids.packerObfusc) == 0 && sc.TrackChainHits(ragel.TrackDecoded, e.ids.packerObfusc) == 0
 }

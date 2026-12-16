@@ -87,6 +87,47 @@ func TestEscapedMeasurementEvidence(t *testing.T) {
 	}
 }
 
+func TestColumnTransform(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ text, family string }{
+		{"length(name)", ClassCMDi},
+		{"lower(name)", ClassCodeWebShell},
+		{"upper(shipping_address)", ClassOpenRedirect},
+	} {
+		b := []byte(tc.text)
+		d, err := m.DetectPayload(b)
+		if err != nil || d.Alert || d.Review || d.Incomplete || d.Family != "" || d.Risk != 0 ||
+			d.Evidence.Localized || d.ScannedBytes != len(b) || d.Source != PayloadFromContext ||
+			!d.Prediction.IsAttack || d.Prediction.Label != tc.family {
+			t.Errorf("%s: %+v, %v", tc.text, d, err)
+		}
+		s := newPayloadStream(b)
+		if !s.next() || !s.structuredLiteral(tc.family) || s.structuredLiteral(ClassSQLi) {
+			t.Errorf("wrong family for %s", tc.text)
+		}
+		s.pre.peak = .01
+		if s.structuredLiteral(tc.family) {
+			t.Errorf("ignored independent primitive in %s", tc.text)
+		}
+		s.close()
+	}
+	for _, text := range []string{
+		"unknown(name)", "length()", "length(100)", "length($item)", "length('name')",
+		"length(name)end", "length(name);", "length(name,other)", "length(lower(name))",
+		"length(user.name)", "item.length(name)", "length(name/**/)", "length(name_)",
+		"length(name__x)", "length(na+me)", "length(na\x00me)", "length%28name%29",
+	} {
+		s := newPayloadStream([]byte(text))
+		if !s.next() || s.structuredLiteral(ClassCodeWebShell) || s.structuredLiteral(ClassOpenRedirect) {
+			t.Errorf("accepted unrelated syntax %q", text)
+		}
+		s.close()
+	}
+}
+
 func TestClosedDataCall(t *testing.T) {
 	for _, text := range []string{
 		"avg(values.cost);", "ARRAY(1, -2, 3.5);", "coalesce(array(), array(1));",

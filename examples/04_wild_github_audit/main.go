@@ -7,6 +7,7 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -113,6 +114,7 @@ func classifyMissReason(trueLabel, payload string, vec secvec.PVec2x) string {
 func main() {
 	splitFlag := flag.String("split", "all", "Filter split: all | wild_train | wild_holdout")
 	maxShow := flag.Int("show", 3, "Max missed examples to display per category")
+	decisions := flag.Bool("decisions-json", false, "Report classifier and document decisions separately as JSON, without payloads")
 	modelPath := flag.String("model", "", "Payload .svmodel to audit (default: embedded model)")
 	dataPath := flag.String("dataset", locateDataset("wild_github_benchmark.jsonl"), "Labeled payload JSONL to evaluate")
 	flag.Parse()
@@ -154,6 +156,8 @@ func main() {
 	}
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	var audit decisionAudit
+	digest := sha256.New()
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(line) == 0 {
@@ -171,7 +175,20 @@ func main() {
 		if !ok || strings.TrimSpace(rec.Payload) == "" {
 			panic(fmt.Sprintf("invalid payload or label %q in %s (record %s)", rec.Label, *dataPath, rec.ID))
 		}
-		pred := pm.PredictPayload2x([]byte(rec.Payload))
+		raw := []byte(rec.Payload)
+		pred := pm.PredictPayload2x(raw)
+		if *decisions {
+			doc, err := pm.DetectPayload(raw)
+			if err != nil {
+				panic(err)
+			}
+			if err := audit.observe(rec, meta.IsAttack, pred, doc); err != nil {
+				panic(err)
+			}
+			digest.Write(line)
+			digest.Write([]byte{'\n'})
+			continue
+		}
 
 		if !meta.IsAttack {
 			totalBen++
@@ -217,7 +234,7 @@ func main() {
 			docRep := secvec.AnalyzeDocument([]byte(rec.Payload), secvec.SensitivityBalanced)
 			for _, fd := range docRep.Findings {
 				// Overlap between localized segment/window [fd.ByteStart, fd.ByteEnd) and ground-truth [NeedleStart, NeedleEnd)
-				if fd.ByteEnd >= rec.NeedleStart && fd.ByteStart <= rec.NeedleEnd {
+				if overlapsNeedle(rec, fd.ByteStart, fd.ByteEnd) {
 					needleLocalized++
 					break
 				}
@@ -255,6 +272,17 @@ func main() {
 	}
 	if err := sc.Err(); err != nil {
 		panic(err)
+	}
+	if *decisions {
+		if audit.Attacks+audit.Benign == 0 {
+			panic("no samples selected for decision audit")
+		}
+		audit.Split = *splitFlag
+		audit.SHA256 = fmt.Sprintf("%x", digest.Sum(nil))
+		if err := json.NewEncoder(os.Stdout).Encode(audit); err != nil {
+			panic(err)
+		}
+		return
 	}
 
 	labels := make([]string, 0, len(byClass))

@@ -19,6 +19,7 @@ const (
 	HTTPBasisEntityReference
 	HTTPBasisArgument
 	HTTPBasisLinkedCall
+	HTTPBasisScopedDirective
 )
 
 // Consume existing events while the lane is live. Never search another
@@ -141,6 +142,11 @@ func argumentBasis(a *argumentState, field *ragel.FieldSyntax, kind HTTPBehavior
 				return HTTPBasisUnknown
 			}
 		} else {
+			if a.constructedOperandBound() {
+				// The outer expression may be an interrupted statement.
+				// Keep this new local proof detection-only.
+				return HTTPBasisUnknown
+			}
 			switch a.at(0) {
 			case 0, argSelect, argFilter, argList, argBackup, argAs:
 				return HTTPBasisUnknown

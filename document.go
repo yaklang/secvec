@@ -264,6 +264,10 @@ func AnalyzeDocumentTopN(raw []byte, profile SensitivityProfile, topN int) Docum
 // EmbedPayload2x(raw) is identical to EmbedPayloadWithProfile(raw, SensitivityBalanced),
 // and EmbedPayload(raw) is bit-identical to EmbedPayload2x(raw).ToPVec().
 func EmbedPayloadWithProfile(raw []byte, profile SensitivityProfile) PVec2x {
+	return fullProjection.embed(raw, profile)
+}
+
+func (projection payloadProjection) embed(raw []byte, profile SensitivityProfile) PVec2x {
 	if len(raw) == 0 {
 		return PVec2x{}
 	}
@@ -285,14 +289,22 @@ func EmbedPayloadWithProfile(raw []byte, profile SensitivityProfile) PVec2x {
 		if len(spans) == 1 {
 			ws.docOuterJSON = splitInfo.docOuterJSON
 			var sum segmentSummary
-			v2 := evaluateSegmentVector(eng, ws, raw, raw, spans[0], 0, profile, splitInfo.unclosedQ, splitInfo.bracketImb, true, false, &sum)
+			v2 := projection.evaluateSegmentVector(eng, ws, raw, raw, spans[0], 0, profile, splitInfo.unclosedQ, splitInfo.bracketImb, true, false, &sum)
 			eng.releaseWorkspace(ws)
 			finalizeSingleSegmentGenre(&v2, &sum, profile)
 			return v2
 		}
+		// A multi-segment short value already has its complete split.
+		// At exactly 2048 bytes the document path can still collapse a
+		// repeated run, which would invalidate those offsets.
+		if len(raw) < 2048 || !hasLongIdenticalByteRun(raw, 1024) {
+			rep := projection.analyzeSegments(eng, ws, raw, profile, false, DefaultTopNFindings, spans, splitInfo)
+			eng.releaseWorkspace(ws)
+			return rep.AggregatedVec
+		}
 		eng.releaseWorkspace(ws)
 	}
-	rep := analyzeDocumentInternal(raw, profile, false, DefaultTopNFindings)
+	rep := projection.analyzeDocument(raw, profile, false, DefaultTopNFindings)
 	return rep.AggregatedVec
 }
 
@@ -456,6 +468,10 @@ func collapseIdenticalByteRuns(raw []byte, keepRun int) ([]byte, func(int) int) 
 }
 
 func analyzeDocumentInternal(raw []byte, profile SensitivityProfile, buildFindings bool, topN int) DocumentReport {
+	return fullProjection.analyzeDocument(raw, profile, buildFindings, topN)
+}
+
+func (projection payloadProjection) analyzeDocument(raw []byte, profile SensitivityProfile, buildFindings bool, topN int) DocumentReport {
 	if topN <= 0 {
 		topN = DefaultTopNFindings
 	}
@@ -481,7 +497,7 @@ func analyzeDocumentInternal(raw []byte, profile SensitivityProfile, buildFindin
 			}
 		}
 	}
-	rep := analyzeDocumentCore(scanRaw, profile, buildFindings, topN)
+	rep := projection.analyzeDocumentCore(scanRaw, profile, buildFindings, topN)
 	if collapsedBomb && rep.DominantGenre == "attack" {
 		rep.HighDensityBomb = true
 	}
@@ -497,7 +513,7 @@ func analyzeDocumentInternal(raw []byte, profile SensitivityProfile, buildFindin
 	return rep
 }
 
-func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings bool, topN int) DocumentReport {
+func (projection payloadProjection) analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings bool, topN int) DocumentReport {
 	var rep DocumentReport
 	if len(raw) == 0 {
 		rep.DominantGenre = "prose"
@@ -547,6 +563,11 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 		targetSeg = 3584
 	}
 	spans, splitInfo := splitSegmentsInto(raw, targetSeg, ws.spans[:0])
+	return projection.analyzeSegments(eng, ws, raw, profile, buildFindings, topN, spans, splitInfo)
+}
+
+func (projection payloadProjection) analyzeSegments(eng *payloadRulesEngine, ws *embedWorkspace, raw []byte, profile SensitivityProfile, buildFindings bool, topN int, spans []SegmentSpan, splitInfo segSplitInfo) DocumentReport {
+	var rep DocumentReport
 	ws.docOuterJSON = splitInfo.docOuterJSON
 	unclosedDocQ := splitInfo.unclosedQ
 	docBracketImb := splitInfo.bracketImb
@@ -557,7 +578,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 	// Fast single-segment path (len(raw) <= 1536B)
 	if numSegs == 1 {
 		var sum segmentSummary
-		v2 := evaluateSegmentVector(eng, ws, raw, raw, spans[0], 0, profile, unclosedDocQ, docBracketImb, true, false, &sum)
+		v2 := projection.evaluateSegmentVector(eng, ws, raw, raw, spans[0], 0, profile, unclosedDocQ, docBracketImb, true, false, &sum)
 		rep.AggregatedVec = v2
 		rep.MinifiedJSCoherence = v2[Dim2xSuppressMinifiedJS]
 		rep.SourceCodeCoherence = v2[Dim2xSuppressSourceCode]
@@ -959,9 +980,9 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 			}
 		}
 		var dummy segmentSummary
-		winVec := evaluateSegmentVector(eng, ws, focusBytes, focusBytes, SegmentSpan{Start: 0, End: len(focusBytes)}, 0, SensitivityStrict, true, 1, false, false, &dummy)
+		winVec := projection.evaluateSegmentVector(eng, ws, focusBytes, focusBytes, SegmentSpan{Start: 0, End: len(focusBytes)}, 0, SensitivityStrict, true, 1, false, false, &dummy)
 		if maxVecPrimitive(&winVec) < 0.25 && len(focusBytes) < len(winBytes) {
-			winVec = evaluateSegmentVector(eng, ws, winBytes, winBytes, SegmentSpan{Start: 0, End: len(winBytes)}, 0, SensitivityStrict, true, 1, false, false, &dummy)
+			winVec = projection.evaluateSegmentVector(eng, ws, winBytes, winBytes, SegmentSpan{Start: 0, End: len(winBytes)}, 0, SensitivityStrict, true, 1, false, false, &dummy)
 		}
 		// Clear benign suppressors & surrounding carrier morphology on confirmed unfenced outlier injection
 		for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
@@ -1034,7 +1055,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 							sb = segRaw[fLo:fHi]
 						}
 					}
-					segVec = evaluateSegmentVector(eng, ws, sb, sb, SegmentSpan{Start: 0, End: len(sb)}, 0, SensitivityStrict, true, 1, false, false, &dummy)
+					segVec = projection.evaluateSegmentVector(eng, ws, sb, sb, SegmentSpan{Start: 0, End: len(sb)}, 0, SensitivityStrict, true, 1, false, false, &dummy)
 				}
 				rep.Findings = append(rep.Findings, SegmentFinding{
 					Index:         i,
@@ -1091,7 +1112,7 @@ func analyzeDocumentCore(raw []byte, profile SensitivityProfile, buildFindings b
 			repSpan.End = repSpan.Start + cut
 		}
 	}
-	baseVec := evaluateSegmentVector(eng, ws, raw, repSeg, repSpan, 0, profile, unclosedDocQ, docBracketImb, false, reuseClean, &repSum)
+	baseVec := projection.evaluateSegmentVector(eng, ws, raw, repSeg, repSpan, 0, profile, unclosedDocQ, docBracketImb, false, reuseClean, &repSum)
 
 	switch {
 	case rep.MinifiedJSCoherence >= 0.45 && rep.MinifiedJSCoherence >= rep.SourceCodeCoherence:

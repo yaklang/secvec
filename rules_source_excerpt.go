@@ -29,19 +29,22 @@ const (
 	excerptExtension
 	excerptLabel
 	excerptRange
+	excerptAfterComma
 	excerptSpace
+	excerptAnnotation
 	excerptClose
 	excerptEnd
 )
 
 type sourceExcerpt struct {
-	flag    ragel.FlagID
-	close   string
-	phase   excerptPhase
-	label   [9]byte
-	inRange bool
-	n       int
-	rooted  bool
+	flag             ragel.FlagID
+	close            string
+	phase            excerptPhase
+	label            [9]byte
+	inRange          bool
+	lines, highlight bool
+	n                int
+	rooted           bool
 }
 
 func (x *sourceExcerpt) Reset() {
@@ -97,11 +100,21 @@ func (x *sourceExcerpt) advance(b byte) bool {
 	case excerptLabel: // a line annotation, such as lines[1:4,6]
 		if b == '[' {
 			switch string(x.label[:x.n]) {
-			case "hl", "line", "lines", "highlight":
+			case "hl", "highlight":
+				if x.highlight {
+					return false
+				}
+				x.highlight = true
+			case "ln", "line", "lines":
+				if x.lines || x.highlight {
+					return false
+				}
+				x.lines = true
 			default:
 				return false
 			}
 			x.phase = excerptRange
+			x.inRange = false
 			x.n = 0
 			return true
 		}
@@ -110,6 +123,12 @@ func (x *sourceExcerpt) advance(b byte) bool {
 		}
 		x.label[x.n] = b
 		x.n++
+	case excerptAfterComma:
+		x.phase = excerptRange
+		if b == ' ' {
+			return true
+		}
+		fallthrough
 	case excerptRange:
 		if jsonDigit(b) && x.n < 8 {
 			x.n++
@@ -126,12 +145,24 @@ func (x *sourceExcerpt) advance(b byte) bool {
 			return false
 		}
 		x.inRange = b == ':'
+		if b == ',' {
+			x.phase = excerptAfterComma
+		}
 		x.n = 0
 	case excerptSpace:
 		if b != ' ' {
 			return false
 		}
+		x.phase = excerptAnnotation
+	case excerptAnnotation:
+		// A selection may be followed by one highlight. Keep the
+		// original closing delimiter and require both ranges in full.
+		if b == 'h' && x.lines && !x.highlight {
+			x.phase, x.label[0], x.n = excerptLabel, 'h', 1
+			return true
+		}
 		x.phase = excerptClose
+		fallthrough
 	case excerptClose:
 		if len(x.close) == 0 || x.close[0] != b {
 			return false

@@ -40,6 +40,9 @@ func reduceSQLArgument(reg *ragel.TokenRegisters, t ragel.SyntaxToken) {
 		state, part = splitQueryStep(state, part, c, t, gap)
 		a[argFacts] = a[argFacts]&((1<<48)-1) | uint64(state)<<48 | uint64(part)<<56
 	}
+	if a[argFacts]&sqlConstructMask != 0 || c == argBool && n < 16 && byte(a[argHead]) == argNumber {
+		a.bindConstructedOperand(t, c, gap)
+	}
 	a.accept(t, c)
 }
 

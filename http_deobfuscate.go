@@ -281,7 +281,7 @@ func (pb *httpParamBatch) isPureBinaryMediaWithoutPolyglot(partBody []byte) bool
 
 func (pb *httpParamBatch) hasPolyglotScriptMarker(b []byte) bool {
 	eng := getRulesEngine()
-	return pb.wire.scan(eng.httpWireProg, b, &pb.stats).HasFlag(eng.httpWireFlags.polyglotMagic)
+	return pb.wire.scanWire(eng.httpWireProg, b, &pb.stats).HasFlag(eng.httpWireFlags.polyglotMagic)
 }
 
 // ==================== gRPC-Web / Connect / Protobuf Frame Dissector ====================

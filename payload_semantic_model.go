@@ -8,6 +8,7 @@ import (
 	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 const (
@@ -27,12 +28,15 @@ type PayloadSemanticRankModel struct {
 	viewSupport, viewConfirmation float64
 	expression                    float64
 	affine                        [semanticReplicas + 2][2]float64
-	structure, rules              [semanticReplicas]*rankForest
+	structure, rules              [semanticReplicas]*semanticForest
 	columns                       [semanticSelect]uint16
-	joint                         *rankForest
+	usedCount                     uint8
+	needsKeys                     bool
+	joint                         *semanticForest
 	bias                          float64
 	weights                       [semanticBits]float64
 	grid                          bool
+	plan, terminal                interpretationPlan
 }
 
 // DecodePayloadSemanticRankModel checks the SVSEMR01 envelope and each
@@ -67,13 +71,13 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 			return nil, invalid
 		}
 	}
-	next := func(magic string, width int) *rankForest {
+	var seen semanticSeen
+	next := func(magic string, width int) *semanticForest {
 		f := b.next(magic, width)
 		if f == nil {
 			return nil
 		}
-		m.grid = m.grid || usesGrid(f, 0)
-		return compileRankForest(f)
+		return m.compile(f, &seen)
 	}
 	for i := range m.structure {
 		m.structure[i] = next("SVSEST01", semanticWidth)
@@ -81,6 +85,7 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 			return nil, invalid
 		}
 	}
+	structure := seen
 	for i := range m.rules {
 		m.rules[i] = next("SVSEXP01", semanticWidth)
 		if m.rules[i] == nil {
@@ -98,6 +103,7 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 		m.columns[i] = k
 		b = b[2:]
 	}
+	seen = structure
 	m.joint = next("SVSEMIX1", semanticWidth+semanticSelect)
 	if m.joint == nil || !read(&m.bias) || len(b) != 8*len(m.weights) {
 		return nil, invalid
@@ -107,6 +113,8 @@ func DecodePayloadSemanticRankModel(data []byte) (*PayloadSemanticRankModel, err
 			return nil, invalid
 		}
 	}
+	m.terminal = seen.groups
+	m.grid = m.plan&projectGrid != 0
 	m.digest = sha256.Sum256(data)
 	return m, nil
 }
@@ -136,18 +144,20 @@ func (m *PayloadSemanticRankModel) lexical(g *ragel.FieldGrams) float64 {
 // Project directly into the common prefix of the two input schemas. All
 // heads share its keys. Only decoded views need the lexical extension.
 type semanticInput struct {
+	view   *ragel.FieldView
 	values [semanticWidth + semanticSelect]float32
 	keys   rankKeys
 }
 
-func (d *semanticInput) project(view *ragel.FieldView) {
-	(*InterpretationVector)(d.values[:semanticWidth]).project(view)
-	d.keys.encode(d.values[:semanticWidth])
+func (d *semanticInput) eager() {
+	if featureplan.Eager {
+		(*InterpretationVector)(d.values[:semanticWidth]).projectSelected(d.view, projectAll)
+	}
 }
 
 func (m *PayloadSemanticRankModel) semantics(x *semanticInput) (mean, first float64) {
 	for i, f := range m.structure {
-		s := m.standardize(i, f.score(x.values[:semanticWidth], &x.keys))
+		s := m.standardize(i, f.margin(x, m, nil))
 		if i == 0 {
 			first = s
 		}
@@ -157,12 +167,8 @@ func (m *PayloadSemanticRankModel) semantics(x *semanticInput) (mean, first floa
 }
 
 func (m *PayloadSemanticRankModel) support(x *semanticInput, g *ragel.FieldGrams, first float64) float64 {
-	for j, bit := range m.columns {
-		value := float32(g[bit>>6] >> (bit & 63) & 1)
-		x.values[semanticWidth+j] = value
-		x.keys[semanticWidth+j] = rankKey(value)
-	}
-	tree := m.standardize(semanticReplicas, m.joint.score(x.values[:], &x.keys))
+	tree := m.standardize(semanticReplicas, m.joint.margin(x, m, g))
+	// Normalization still requires every gram bit in the linear head.
 	linear := m.standardize(semanticReplicas+1, m.lexical(g))
 	return (tree + first + linear) / 3
 }
@@ -170,7 +176,7 @@ func (m *PayloadSemanticRankModel) support(x *semanticInput, g *ragel.FieldGrams
 func (m *PayloadSemanticRankModel) expressionMargin(x *semanticInput) float64 {
 	var sum float64
 	for _, f := range m.rules {
-		sum += f.score(x.values[:semanticWidth], &x.keys)
+		sum += f.margin(x, m, nil)
 	}
 	return sum/semanticReplicas - m.expression
 }

@@ -26,6 +26,7 @@ type embedRulesSpec struct {
 }
 
 type payloadRegIDs struct {
+	classHeader, streamHeader   bindingRegisters
 	attributeStart              ragel.RegID
 	attributeEnd                ragel.RegID
 	displayExpression           ragel.RegID
@@ -48,6 +49,7 @@ type payloadSubIDs struct {
 	configLog      ragel.SubMachineID
 	shortShellTail ragel.SubMachineID
 	docCtx         ragel.SubMachineID
+	regionGrams    ragel.SubMachineID
 }
 
 type payloadDFAIDs struct {

@@ -86,10 +86,20 @@ func EmbedPayload4xString(s string) PVec4x {
 	return EmbedPayload4x([]byte(s))
 }
 
+// The 64-dimensional projection still needs the sub-primitives and
+// suppressors that feed genre, identity purity and the low coordinates.
+// Carry the choice on the call, never in a pooled scanner.
+type payloadProjection uint8
+
+const (
+	fullProjection payloadProjection = iota
+	prefixProjection
+)
+
 // EmbedPayload computes the 64-dimensional explainable PVec for raw bytes.
 // Guaranteed bit-identical to EmbedPayload2x(raw).ToPVec() across all payload sizes.
 func EmbedPayload(raw []byte) PVec {
-	return EmbedPayloadWithProfile(raw, SensitivityBalanced).ToPVec()
+	return prefixProjection.embed(raw, SensitivityBalanced).ToPVec()
 }
 
 // EmbedPayload2x computes the 128-dimensional PVec2x for a standalone payload
@@ -137,6 +147,19 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 		dst = make([]PVec2x, n)
 	}
 
+	fullProjection.batch(inputs, profile, dst, nil, owned, httpBatch)
+	return dst
+}
+
+func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityProfile, dst []PVec2x, prefix []PVec, owned *embedBatchWorkspace, httpBatch *httpParamBatch) {
+	store := func(i int, v PVec2x) {
+		if projection == prefixProjection {
+			copy(prefix[i][:], v[:DimPVec])
+		} else {
+			dst[i] = v
+		}
+	}
+	n := len(inputs)
 	var (
 		eng        *payloadRulesEngine
 		bws        = owned
@@ -188,13 +211,13 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 			sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 			var sum segmentSummary
 			_ = summarizePreScannedSegment(eng, ws, raw, sp, 0, &sum)
-			v2 := evaluatePreScannedSegmentVector(
+			v2 := projection.evaluatePreScannedSegmentVector(
 				eng, ws, raw, raw, sp, profile,
 				chunkItems[k].unclosedQ, chunkItems[k].bracketImb,
 				true, false, &sum,
 			)
 			finalizeSingleSegmentGenre(&v2, &sum, profile)
-			dst[chunkItems[k].idx] = v2
+			store(chunkItems[k].idx, v2)
 		}
 	}
 
@@ -205,16 +228,16 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 			httpBatch.stats.PayloadBytes += len(raw)
 		}
 		if len(raw) == 0 {
-			dst[i] = PVec2x{}
+			store(i, PVec2x{})
 			continue
 		}
 		if len(raw) <= 64 {
 			if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
-				dst[i] = embedFastCleanNumeric(raw)
+				store(i, embedFastCleanNumeric(raw))
 				continue
 			}
 			if isStrictCleanUUIDOrHex(raw) {
-				dst[i] = embedFastCleanUUIDOrHex(raw)
+				store(i, embedFastCleanUUIDOrHex(raw))
 				continue
 			}
 		}
@@ -222,7 +245,7 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 			eng = getRulesEngine()
 		}
 		if len(raw) <= 23 && isStrictCleanAlphaIdent(raw, eng) {
-			dst[i] = embedFastCleanAlphaIdent(raw)
+			store(i, embedFastCleanAlphaIdent(raw))
 			continue
 		}
 		if len(raw) <= singleSegmentFastThreshold {
@@ -257,7 +280,7 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 				httpBatch.views.fields[i].noTrack = true
 			}
 		}
-		dst[i] = EmbedPayloadWithProfile(raw, profile)
+		store(i, projection.embed(raw, profile))
 	}
 
 	if shortCnt > 0 {
@@ -269,7 +292,6 @@ func embedPayload2xBatch(inputs [][]byte, profile SensitivityProfile, out []PVec
 			(uint64(1) << eng.subs.uriRedir) | (uint64(1) << eng.subs.shortShellTail)
 		flushChunk(midData[:midCnt], midItems[:midCnt], skipMid)
 	}
-	return dst
 }
 
 // EmbedPayloadBatch computes 64-dimensional PVec vectors for a batch of standalone payloads,
@@ -288,53 +310,52 @@ func EmbedPayloadBatch(inputs [][]byte, out []PVec) []PVec {
 	} else {
 		dst = make([]PVec, n)
 	}
-	var buf2x [embedBatchChunk]PVec2x
-	for off := 0; off < n; off += embedBatchChunk {
-		end := off + embedBatchChunk
-		if end > n {
-			end = n
-		}
-		chunk := EmbedPayload2xBatch(inputs[off:end], buf2x[:end-off])
-		for k := 0; k < len(chunk); k++ {
-			dst[off+k] = chunk[k].ToPVec()
-		}
-	}
+	prefixProjection.batch(inputs, SensitivityBalanced, nil, dst, nil, nil)
 	return dst
 }
 
-// isStrictCleanUUIDOrHex identifies canonical 36-byte UUIDs (8-4-4-4-12) and pure 32/40/64-byte
-// hex digests (MD5 / SHA-1 / SHA-256) so FastScalarGate scalars bypass CGO completely.
-func isStrictCleanUUIDOrHex(raw []byte) bool {
-	n := len(raw)
-	switch n {
-	case 36:
-		if raw[8] != '-' || raw[13] != '-' || raw[18] != '-' || raw[23] != '-' {
-			return false
+// Invalid bytes have bit 7 set. Bit zero records the presence
+// of a digit independently from case. Check each group before continuing.
+var hexClasses = func() (a [256]byte) {
+	for i := range a {
+		b := byte(i)
+		switch {
+		case b-'0' < 10:
+			a[i] = 1
+		case (b|32)-'a' >= 6:
+			a[i] = 128
 		}
-		for i := 0; i < 36; i++ {
-			if i == 8 || i == 13 || i == 18 || i == 23 {
-				continue
-			}
-			c := raw[i]
-			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-				return false
-			}
-		}
-		return true
-	case 32, 40, 64:
-		hasDigit := false
-		for i := 0; i < n; i++ {
-			c := raw[i]
-			if c >= '0' && c <= '9' {
-				hasDigit = true
-			} else if !((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
-				return false
-			}
-		}
-		return hasDigit
-	default:
-		return false
 	}
+	return
+}()
+
+// Each UUID group and each supported digest is a multiple of four bytes.
+func hexClass(raw []byte) byte {
+	var v byte
+	for len(raw) >= 4 {
+		v |= hexClasses[raw[0]] | hexClasses[raw[1]] | hexClasses[raw[2]] | hexClasses[raw[3]]
+		if v >= 128 {
+			return v
+		}
+		raw = raw[4:]
+	}
+	if len(raw) != 0 {
+		return 128
+	}
+	return v
+}
+
+// A canonical UUID may consist entirely of letters. The 32, 40 and
+// 64 byte digest gates also require at least one decimal digit.
+func isStrictCleanUUIDOrHex(raw []byte) bool {
+	switch len(raw) {
+	case 36:
+		return raw[8] == '-' && raw[13] == '-' && raw[18] == '-' && raw[23] == '-' &&
+			hexClass(raw[:8])|hexClass(raw[9:13])|hexClass(raw[14:18])|hexClass(raw[19:23])|hexClass(raw[24:]) < 128
+	case 32, 40, 64:
+		return hexClass(raw) == 1
+	}
+	return false
 }
 
 // The strict scalar gates admit at most 64 bytes. That also bounds each
@@ -410,7 +431,7 @@ func hasRawOrDecFlag(sc *ragel.Scratch, hasDec bool, f ragel.FlagID) bool {
 	return hasDec && sc.TrackHasFlag(ragel.TrackDecoded, f)
 }
 
-func evaluateSegmentVector(
+func (projection payloadProjection) evaluateSegmentVector(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
 	fullDoc []byte,
@@ -443,13 +464,13 @@ func evaluateSegmentVector(
 	} else {
 		_ = scanSegmentSummary(eng, ws, seg, sp, initCtx, outSum)
 	}
-	return evaluatePreScannedSegmentVector(
+	return projection.evaluatePreScannedSegmentVector(
 		eng, ws, fullDoc, seg, sp, profile,
 		docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum,
 	)
 }
 
-func evaluatePreScannedSegmentVector(
+func (projection payloadProjection) evaluatePreScannedSegmentVector(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
 	fullDoc []byte,
@@ -462,9 +483,27 @@ func evaluatePreScannedSegmentVector(
 	reuseCleanSummary bool,
 	outSum *segmentSummary,
 ) PVec2x {
-	var v2 PVec2x
+	var v PVec2x
+	projection.projectScannedSegment(eng, ws, fullDoc, seg, sp, profile, docUnclosedQuote, docBracketImb, allowNeedleFocus, reuseCleanSummary, outSum, &v, nil)
+	return v
+}
+
+func (projection payloadProjection) projectScannedSegment(
+	eng *payloadRulesEngine,
+	ws *embedWorkspace,
+	fullDoc []byte,
+	seg []byte,
+	sp SegmentSpan,
+	profile SensitivityProfile,
+	docUnclosedQuote bool,
+	docBracketImb int,
+	allowNeedleFocus bool,
+	reuseCleanSummary bool,
+	outSum *segmentSummary,
+	v2 *PVec2x, pending *pendingSpectrum,
+) (primitives bool) {
 	if len(seg) == 0 {
-		return v2
+		return false
 	}
 	outSum.inCodeFence = sp.StartsFence || sp.Kind == SegKindMarkdownFence || sp.Kind == SegKindHTMLCodeBlock ||
 		(outSum.fencedAtkScore > 0 && outSum.unfencedAtkScore < 0.45)
@@ -621,7 +660,11 @@ func evaluatePreScannedSegmentVector(
 	v2[DimBinaryCtrlRatio] = clamp01(rawBin * 2.5)
 
 	// Group 1B [8..15]
-	v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
+	if origLen < len(scalarLenLog) {
+		v2[DimPayloadLenLog] = scalarLenLog[origLen]
+	} else {
+		v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
+	}
 	v2[DimShannonEntropy] = clamp01(shannonEntropyMasked(&st.Freq, &st.RawByteMask, n) / 8.0)
 	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
 		v2[DimEntropyJump] = clamp01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
@@ -758,18 +801,33 @@ func evaluatePreScannedSegmentVector(
 	// morphology projections run in both cases.
 	ids := &eng.ids
 	var act primitiveFacts
-	if !zeroChains || eng.independentPrimitive(ws, &v2, arithProbe, flagJavaSerMagic, decViewActive) {
-		act = eng.projectPrimitives(&v2, ws, outSum, profile, &chainScores, bg, morphSrc, normView, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
+	if !zeroChains || eng.independentPrimitive(ws, v2, arithProbe, flagJavaSerMagic, decViewActive) {
+		primitives = true
+		act = eng.projectPrimitives(v2, ws, outSum, profile, &chainScores, bg, morphSrc, normView, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
+	} else if n <= 64 && len(seg) == len(fullDoc) && n == len(seg) && !hasDec && !hasB64 &&
+		!isCleanSrcCode && !isCleanMinJS && !authenticFencedDoc && outSum.docArticleSignal < .50 &&
+		!flagTmplDelims && ws.cv.evasionUnicodeHits == 0 && v2[DimNaturalTextLike] < .68 &&
+		v2[DimURIPathLike] < .85 && v2[DimStructuredLike] < .85 && !st.HasAnyRawByte(&nonScalarBytes) &&
+		!ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP) &&
+		(st.Freq['-'] < 2 || !isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng)) {
+		// Keep the scan's actual purity, divergence, hash and comment
+		// signals. This alphabet has no regex/config lead or whitespace,
+		// and the independent primitives and document gates are closed.
+		if v2[DimB64JWTLike] >= .85 {
+			v2[Dim2xSuppressCleanStruct] = .95
+		}
+		projectSpectrum(v2, st, n, nil, false, nil, pending)
+		return false
 	}
 
 	// Read regular expression, configuration and log scores.
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75
 	if validUTF8 && !outerJSON && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 && profile != SensitivityStrict {
-		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, false, morphSrc)) {
+		if st.Freq[0] == 0 && n >= 4 && st.HasAnyRawByte(&maskRegexRuleCand) && possibleRegexDocument(st, false, morphSrc) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(morphSrc)) * 0.01
 		}
-		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && (!ws.gateDocumentLexers || possibleRegexDocument(st, true, normView)) {
+		if regexRuleScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 4 && st.HasAnyActiveByte(true, &maskRegexRuleCand) && possibleRegexDocument(st, true, normView) {
 			regexRuleScore = float32(ws.regexDefEval.evalBytes(normView)) * 0.01
 		}
 		if regexRuleScore >= 0.80 {
@@ -819,10 +877,10 @@ func evaluatePreScannedSegmentVector(
 				if act.cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, false, morphSrc)) {
+					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && possibleLogDocument(st, false, morphSrc) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && (!ws.gateDocumentLexers || possibleLogDocument(st, true, normView)) {
+					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && possibleLogDocument(st, true, normView) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 					}
 				}
@@ -869,20 +927,23 @@ func evaluatePreScannedSegmentVector(
 	}
 
 	// ==================== Group 1E [60..63]: Traffic Context, System Config & Unicode Evasion ====================
-	var maxExploitPrim float32
-	for d := 24; d <= 39; d++ {
-		if v2[d] > maxExploitPrim {
-			maxExploitPrim = v2[d]
+	var maxCorePrim, maxExploitPrim float32
+	if primitives {
+		// Only the two endpoints of the first group are absent from
+		// the core score. The later groups are identical.
+		for _, span := range [...][2]int{{25, 39}, {64, 76}, {Dim2xSubOpenRedirect, Dim2xSubURLAuthorityRisk + 1}} {
+			for d := span[0]; d < span[1]; d++ {
+				if v2[d] > maxCorePrim {
+					maxCorePrim = v2[d]
+				}
+			}
 		}
-	}
-	for d := 64; d <= 75; d++ {
-		if v2[d] > maxExploitPrim {
-			maxExploitPrim = v2[d]
+		maxExploitPrim = maxCorePrim
+		if v2[24] > maxExploitPrim {
+			maxExploitPrim = v2[24]
 		}
-	}
-	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-		if v2[d] > maxExploitPrim {
-			maxExploitPrim = v2[d]
+		if v2[39] > maxExploitPrim {
+			maxExploitPrim = v2[39]
 		}
 	}
 
@@ -920,22 +981,6 @@ func evaluatePreScannedSegmentVector(
 	}
 
 	// ==================== Benign Genre Suppressors [76..81] ====================
-	var maxCorePrim float32
-	for d := 25; d <= 38; d++ {
-		if v2[d] > maxCorePrim {
-			maxCorePrim = v2[d]
-		}
-	}
-	for d := 64; d <= 75; d++ {
-		if v2[d] > maxCorePrim {
-			maxCorePrim = v2[d]
-		}
-	}
-	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-		if v2[d] > maxCorePrim {
-			maxCorePrim = v2[d]
-		}
-	}
 	if reconScore > maxCorePrim {
 		maxCorePrim = reconScore
 	}
@@ -953,7 +998,7 @@ func evaluatePreScannedSegmentVector(
 	// 79: suppress_article_html
 	if validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && v2[DimPrimPromptInj] < 0.28 && v2[Dim2xEvasionPackerObfusc] < 0.30 {
 		if authenticFencedDoc {
-			dampBenignDocumentPrimitives(&v2)
+			dampBenignDocumentPrimitives(v2)
 			v2[Dim2xSuppressArticleHTML] = 0.95
 			v2[Dim2xSuppressProse] = 0.88
 		} else if outSum.docArticleSignal >= 0.50 && v2[DimPrimXSSEventProto] == 0 && v2[DimPrimXXEEntity] == 0 &&
@@ -979,36 +1024,43 @@ func evaluatePreScannedSegmentVector(
 			}
 		}
 	}
-	// 80: suppress_safe_uri
-	var safeURIPunctOK bool
-	if rawOnly {
-		safeURIPunctOK = quotesSingle == 0 && quotesTick == 0 && st.Freq['<']+st.Freq['>']+st.Freq['|'] == 0
-	} else {
-		safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
-	}
-	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
-		v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
-		act.obfSSRF == 0 && safeURIPunctOK && !flagTmplDelims {
-		trimSt := trackTrimStats(st, !rawOnly)
-		var noSpaces bool
-		var slashCnt int
-		var checkEmailOrTS bool
+	// URI suppression can change the prefix only via the high-score
+	// identity-purity adjustment below. It never selects a damping
+	// genre, and the attack and prose damping thresholds are disjoint.
+	maxAtk := maxF32(maxExploitPrim, reconScore)
+	needPurity := maxAtk >= 0.70 && v2[DimAlphaIdentPurity] != 0
+	if projection == fullProjection || needPurity {
+		// 80: suppress_safe_uri
+		var safeURIPunctOK bool
 		if rawOnly {
-			noSpaces = st.Freq[' '] == 0 || trimSt.TrimSpaces == 0
-			slashCnt = slashes
-			checkEmailOrTS = st.Freq['@'] > 0 || st.Freq[':'] > 0 || st.Freq['-'] >= 2 || slashes >= 2
+			safeURIPunctOK = quotesSingle == 0 && quotesTick == 0 && st.Freq['<']+st.Freq['>']+st.Freq['|'] == 0
 		} else {
-			noSpaces = st.NormBlanks == 0 || trimSt.TrimSpaces == 0
-			slashCnt = st.NormSlashes
-			checkEmailOrTS = true
+			safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
 		}
-		normIsHTTP := noSpaces && ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP)
-		normIsCleanPath := trimSt.TrimLen >= 4 && ws.sc.TrackHasFlag(activeTr, flags.cleanSingleSlashPath) &&
-			slashCnt >= 2 && noSpaces && v2[DimPrimSensitivePath] == 0
-		if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !ws.sc.TrackHasFlag(activeTr, flags.trimPfxDoubleSlash) {
-			v2[Dim2xSuppressSafeURI] = 0.92
-		} else if checkEmailOrTS && isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng) {
-			v2[Dim2xSuppressSafeURI] = 0.95
+		if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
+			v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
+			act.obfSSRF == 0 && safeURIPunctOK && !flagTmplDelims {
+			trimSt := trackTrimStats(st, !rawOnly)
+			var noSpaces bool
+			var slashCnt int
+			var checkEmailOrTS bool
+			if rawOnly {
+				noSpaces = st.Freq[' '] == 0 || trimSt.TrimSpaces == 0
+				slashCnt = slashes
+				checkEmailOrTS = st.Freq['@'] > 0 || st.Freq[':'] > 0 || st.Freq['-'] >= 2 || slashes >= 2
+			} else {
+				noSpaces = st.NormBlanks == 0 || trimSt.TrimSpaces == 0
+				slashCnt = st.NormSlashes
+				checkEmailOrTS = true
+			}
+			normIsHTTP := noSpaces && ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP)
+			normIsCleanPath := trimSt.TrimLen >= 4 && ws.sc.TrackHasFlag(activeTr, flags.cleanSingleSlashPath) &&
+				slashCnt >= 2 && noSpaces && v2[DimPrimSensitivePath] == 0
+			if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !ws.sc.TrackHasFlag(activeTr, flags.trimPfxDoubleSlash) {
+				v2[Dim2xSuppressSafeURI] = 0.92
+			} else if checkEmailOrTS && isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng) {
+				v2[Dim2xSuppressSafeURI] = 0.95
+			}
 		}
 	}
 	// 81: suppress_clean_struct
@@ -1026,55 +1078,151 @@ func evaluatePreScannedSegmentVector(
 	}
 
 	// 82: multi_prim_confirm & 83: short_probe_risk
-	var maxSupp float32
-	for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
-		if v2[d] > maxSupp {
-			maxSupp = v2[d]
+	if (projection == fullProjection && maxAtk >= .35) || needPurity {
+		var maxSupp float32
+		for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {
+			if v2[d] > maxSupp {
+				maxSupp = v2[d]
+			}
 		}
-	}
-	if v2[DimCrawlerBotSignal] > maxSupp {
-		maxSupp = v2[DimCrawlerBotSignal]
-	}
-	if v2[DimBenignConfigSysSignal] > maxSupp {
-		maxSupp = v2[DimBenignConfigSysSignal]
-	}
-	maxAtk := maxF32(maxExploitPrim, reconScore)
-	breakout := math.Max(
-		math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
-		math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
-	)
-	if maxSupp < 0.35 && maxAtk >= 0.35 {
-		v2[Dim2xMultiPrimConfirm] = clamp01(math.Sqrt(float64(maxAtk)*math.Max(breakout, 0.45)) * (1.0 - float64(maxSupp)))
-		if (v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70) && v2[Dim2xMultiPrimConfirm] < 0.76 {
-			v2[Dim2xMultiPrimConfirm] = 0.76
+		if v2[DimCrawlerBotSignal] > maxSupp {
+			maxSupp = v2[DimCrawlerBotSignal]
 		}
-		if maxAtk >= 0.70 {
-			v2[DimAlphaIdentPurity] *= 0.15
+		if v2[DimBenignConfigSysSignal] > maxSupp {
+			maxSupp = v2[DimBenignConfigSysSignal]
 		}
-	}
-	if len(morphSrc) <= 20 && maxAtk >= 0.65 && maxSupp < 0.30 {
-		v2[Dim2xShortProbeRisk] = 0.90
-	}
+		if maxSupp < .35 {
+			if projection == fullProjection {
+				breakout := math.Max(
+					math.Max(float64(v2[DimQuoteImbalance]), float64(v2[DimNestedEncodeDepth])),
+					math.Max(float64(v2[DimWeirdWhitespace]), float64(v2[DimCommentNullSignal])),
+				)
 
+				v2[Dim2xMultiPrimConfirm] = clamp01(math.Sqrt(float64(maxAtk)*math.Max(breakout, 0.45)) * (1.0 - float64(maxSupp)))
+				if (v2[DimPrimSensitivePath] >= 0.80 || v2[DimPrimPathTraversal] >= 0.70) && v2[Dim2xMultiPrimConfirm] < 0.76 {
+					v2[Dim2xMultiPrimConfirm] = 0.76
+				}
+			}
+			if maxAtk >= 0.70 {
+				v2[DimAlphaIdentPurity] *= 0.15
+			}
+		}
+		if projection == fullProjection && len(morphSrc) <= 20 && maxAtk >= 0.65 && maxSupp < 0.30 {
+			v2[Dim2xShortProbeRisk] = 0.90
+		}
+	}
 	// ==================== Grey-Box Spectrum [40..47] & Opaque Sketch [48..59] ====================
-	if n > 1 {
-		var bgPtr *[ragel.MaxCategories][ragel.MaxCategories]uint16
-		if !zeroChains {
-			bgPtr = bg
-		}
-		projectSyntaxSpectrum(&st.Trans, n-1, bgPtr, v2[TransitionDimStart:TransitionDimStart+TransitionDimCount])
+	if zeroChains {
+		bg = nil
 	}
+	var base64 *[SketchDimCount]float32
+	if ws.cv.b64Len >= 6 {
+		base64 = &preFocusB64Sketch
+	}
+	// The scanner state may now describe only a localized subspan.
+	if len(morphSrc) != len(seg) {
+		pending = nil
+	}
+	projectSpectrum(v2, st, n, bg, decViewActive, base64, pending)
+	return primitives
+}
 
+var nonScalarBytes = func() [4]uint64 {
+	m := ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-")
+	for i := range m {
+		m[i] = ^m[i]
+	}
+	return m
+}()
+
+func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCategories][ragel.MaxCategories]uint16,
+	normalized bool, base64 *[SketchDimCount]float32, pending *pendingSpectrum) {
+	// The HTTP selector can reject a candidate using the other
+	// coordinates. Never let the local merged bigram array escape.
+	if pending != nil && bg == nil {
+		pending.n, pending.normalized, pending.merge = n, normalized, base64 != nil
+		return
+	}
+	if n > 1 {
+		projectSyntaxSpectrum(&st.Trans, n-1, bg, v[TransitionDimStart:SketchDimStart])
+	}
+	projectViewSketch(v, st, normalized, base64, pending)
+}
+
+// Most clean scalars are at most 24 bytes. Save the exact rolling
+// gram keys while counting. The first key is a trigram and each
+// subsequent key also contains the three-byte suffix. Neither the
+// ranker nor the winners need to read the input a second time.
+const (
+	maxPendingScalar = 24
+	maxPendingRaw    = 128
+)
+
+type rollingGramKeys [maxPendingRaw - 2]uint32
+
+type pendingSpectrum struct {
+	packed            uint64
+	n                 int
+	normalized, merge bool
+	grams             *rollingGramKeys
+	rawCount          uint8
+}
+
+func (p *pendingSpectrum) finishScalar(v []float32) {
+	n := p.n
+	if n > 1 {
+		writePackedSpectrum(p.packed, n-1, n-1, v[TransitionDimStart:SketchDimStart])
+	}
+	if n < 3 {
+		return
+	}
+	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
+	if p.grams != nil {
+		projectGramKeys(dst, p.grams[:n-2])
+	} else {
+		normalizeGram(dst)
+	}
+}
+
+func (p *pendingSpectrum) finish(v *PVec2x, st *ragel.StreamStats) {
+	n := p.n
+	if st == nil {
+		p.finishScalar(v[:])
+		p.n = 0
+		return
+	}
+	p.n = 0
+	if n > 1 {
+		projectSyntaxSpectrum(&st.Trans, n-1, nil, v[TransitionDimStart:SketchDimStart])
+	}
+	var base64 *[SketchDimCount]float32
+	if p.merge {
+		base64 = &st.B64Sketch12
+	}
+	projectViewSketch(v, st, p.normalized, base64, p)
+}
+
+// Match the streaming additions in order, including the final trigram.
+// All callers have at least three bytes and own a complete key prefix.
+func projectGramKeys(dst *[SketchDimCount]float32, keys []uint32) {
+	clear(dst[:])
+	sketchGram3(uint64(keys[0]), dst)
+	for _, key := range keys[1:] {
+		sketchGram4(uint64(key), dst)
+		sketchGram3(uint64(key&0xffffff), dst)
+	}
+	normalizeGram(dst)
+}
+
+func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum) {
 	if decViewActive {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.NormSketch12[:])
+	} else if pending != nil && pending.rawCount != 0 {
+		projectGramKeys((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams[:pending.rawCount])
 	} else {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.RawSketch12[:])
 	}
-	if ws.cv.b64Len >= 6 {
-		b64Sk := st.B64Sketch12
-		if len(morphSrc) < len(seg) {
-			b64Sk = preFocusB64Sketch
-		}
+	if b64Sk != nil {
 		var normSq float64
 		for i := 0; i < SketchDimCount; i++ {
 			merged := v2[SketchDimStart+i] + 0.6*b64Sk[i]
@@ -1088,8 +1236,6 @@ func evaluatePreScannedSegmentVector(
 			}
 		}
 	}
-
-	return v2
 }
 
 // projectSyntaxSpectrum projects the 6x6 byte-role Markov transitions together with the
@@ -1324,6 +1470,24 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 	return false
 }
 
+// A run of 65 whitespace bytes contains a complete four-byte probe
+// starting at a multiple of 62, even when the run begins just after a
+// probe. A hit only enables the full lexer, which resolves the actual gap.
+func possibleSpaceOverflow(data []byte) bool {
+	// Keep lookahead bounded by the raw lexer budget. Oversize
+	// documents may still contain a short block after trimming.
+	if len(data) > 16384+configPendingSpace {
+		return true
+	}
+	const stride = configPendingSpace + 1 - 3
+	for i := 0; i <= len(data)-4; i += stride {
+		if trimWSLUT[data[i]] && trimWSLUT[data[i+1]] && trimWSLUT[data[i+2]] && trimWSLUT[data[i+3]] {
+			return true
+		}
+	}
+	return false
+}
+
 func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
 	trim, mask, spaces := &st.RawTrim, &st.RawByteMask, st.Spaces
 	if decoded {
@@ -1334,7 +1498,7 @@ func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool 
 	if trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
 		return false
 	}
-	if spaces > configPendingSpace || st.HasAnyActiveByte(decoded, &logSyntax) {
+	if st.HasAnyActiveByte(decoded, &logSyntax) || spaces > configPendingSpace && possibleSpaceOverflow(data) {
 		return true
 	}
 	// Only isStructuredLogLineBounded can score a single line. Inspect
@@ -1531,23 +1695,20 @@ func computeLocalEntropyJump(src []byte) float32 {
 	var touched [win]byte
 	for start := 0; start+win <= len(src); start += step {
 		nt := 0
-		seg := src[start : start+win]
-		for j := 0; j < win; j++ {
-			b := seg[j]
-			if f[b] == 0 {
-				touched[nt] = b
-				nt++
-			}
-			f[b]++
+		// Before each append nt <= the current index. Counts fit in
+		// seven bits, so only zero wraps to a set high bit. Repeats
+		// overwrite the unused slot without changing first-seen order.
+		for _, b := range src[start : start+win] {
+			c := f[b]
+			touched[nt] = b
+			nt += int((c - 1) >> 7)
+			f[b] = c + 1
 		}
 		var sum float64
-		for k := 0; k < nt; k++ {
-			b := touched[k]
-			c := int(f[b])
+		// The table contribution for a singleton is exactly zero.
+		for _, b := range touched[:nt] {
+			sum += entropyCLog2CLUT[f[b]]
 			f[b] = 0
-			if c > 1 {
-				sum += entropyCLog2CLUT[c]
-			}
 		}
 		h := log2Win - sum*invWin
 		if h < 0 {

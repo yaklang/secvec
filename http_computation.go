@@ -180,7 +180,7 @@ func (f *HTTPFilter) checkComputation(s *httpValueSlot, r *HTTPFilterResult) boo
 	}
 	v := s.vector
 	v[Dim2xMultiPrimConfirm] = 0
-	keep, _, n := f.decision.test(v[:], &f.decision)
+	keep, _, n := f.decision.testField(v[:], &f.decision, s, nil)
 	r.ScoredValues++
 	r.ValueTrees += n
 	return !keep

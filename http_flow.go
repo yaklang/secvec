@@ -32,12 +32,13 @@ type httpParamBatch struct {
 	views               *httpParamViews
 	formHint            bool
 	jsonLDKnown, jsonLD bool
-	wire                httpScanScratch
+	wire                requestScan
 	slots               []httpParamRef
 	rawSlices           [][]byte
 	sliceStack          [32][]byte
 	arena               [2048]byte
 	arenaUsed           int
+	spill               []byte
 }
 
 func (b *httpParamBatch) init() {
@@ -53,26 +54,44 @@ func (b *httpParamBatch) init() {
 	}
 	b.rawSlices = b.rawSlices[:0]
 	b.arenaUsed = 0
+	b.spill = b.spill[:0]
 }
 
 func (b *httpParamBatch) allocScratch(n int) []byte {
 	if n <= 0 {
 		return nil
 	}
-	if b.arenaUsed+n <= len(b.arena) {
+	if n <= len(b.arena)-b.arenaUsed {
 		end := b.arenaUsed + n
 		s := b.arena[b.arenaUsed:end:end]
 		b.arenaUsed += n
 		return s
 	}
+	// Already published slices stay on their old backing arrays.
+	// Start a fresh chunk on growth and retain only the largest one
+	// across batches. Owned dissections must never borrow the spill.
+	if b.regions != nil && n <= maxHTTPSpill {
+		start := len(b.spill)
+		if start+n > cap(b.spill) && cap(b.spill) < maxHTTPSpill {
+			size := max(4096, 2*n, 2*cap(b.spill))
+			b.spill = make([]byte, 0, min(size, maxHTTPSpill))
+			start = 0
+		}
+		if end := start + n; end <= cap(b.spill) {
+			b.spill = b.spill[:end]
+			return b.spill[start:end:end]
+		}
+	}
 	return make([]byte, n)
 }
+
+const maxHTTPSpill = 64 << 10
 
 // A decoder can borrow the batch arena only for a region report.
 // Reserve disjoint capacity even when it returns a prefix. Appending to
 // one decoded value must never overwrite another field or trailer.
 func (b *httpParamBatch) decodeSpace(n int) []byte {
-	if b != nil && b.regions != nil && n > 0 && n <= len(b.arena)-b.arenaUsed {
+	if b != nil && b.regions != nil && n > 0 {
 		return b.allocScratch(n)[:0]
 	}
 	return make([]byte, 0, n)
@@ -91,7 +110,7 @@ func (b *httpParamBatch) fieldString(raw []byte) string {
 // The header loop reuses its lowercase buffer. Give each borrowed name a
 // disjoint slice in the existing batch arena, with no unbounded interning.
 func (b *httpParamBatch) headerName(low []byte) string {
-	if b.regions != nil && len(low) <= len(b.arena)-b.arenaUsed {
+	if b.regions != nil {
 		dst := b.allocScratch(len(low))
 		copy(dst, low)
 		return b.fieldString(dst)
@@ -101,10 +120,14 @@ func (b *httpParamBatch) headerName(low []byte) string {
 
 func (b *httpParamBatch) jsonKeyExpression(k string) string {
 	switch k {
-	case "__proto__", "constructor", "prototype":
-		return `{"` + k + `":{"polluted":1}}`
+	case "__proto__":
+		return `{"__proto__":{"polluted":1}}`
+	case "constructor":
+		return `{"constructor":{"polluted":1}}`
+	case "prototype":
+		return `{"prototype":{"polluted":1}}`
 	}
-	if b.regions != nil && len(k)+3 <= len(b.arena)-b.arenaUsed {
+	if b.regions != nil {
 		dst := b.allocScratch(len(k) + 3)
 		dst[0] = '"'
 		copy(dst[1:], k)
@@ -128,19 +151,21 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 }
 
 type httpRegionBudget struct {
-	framing                            HTTPFramingOptions
-	checkEnvelope, unsupportedLine     bool
-	unfoldFailed                       bool
-	screen, reportFramed, policyFramed bool
-	markerBytes                        uint8
-	publishedBytes                     int
-	contentDecoded, inlineName         bool
-	activeUpload, uploadMarkup         bool
-	recordReserve                      bool
-	dotQuote, arguments, cookieProof   bool
-	positions, jsonRoot, jsonRPC       bool
-	rpc                                rpcFormat
-	grpcCoding, connectCoding          rpcCoding
+	framing                             HTTPFramingOptions
+	checkEnvelope, unsupportedLine      bool
+	unfoldFailed                        bool
+	screen, reportFramed, policyFramed  bool
+	markerBytes                         uint8
+	publishedBytes                      int
+	contentDecoded, inlineName          bool
+	activeUpload, uploadMarkup          bool
+	recordReserve                       bool
+	business                            *httpVariableIndex
+	dotQuote, arguments, fullTrackProof bool
+	ambiguousPrompt, historyReport      bool
+	positions, jsonRoot, jsonRPC        bool
+	rpc                                 rpcFormat
+	grpcCoding, connectCoding           rpcCoding
 	// Length of the actual final path component and its one-based
 	// field ordinal if the normalizer admitted it as a dynamic value.
 	pathLeaf, pathField       int
@@ -202,9 +227,13 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 			meta.argument = argumentCandidate(loc, &meta, embedRaw)
 			if meta.argument != 0 {
 				b.regions.arguments = true
-				if loc == LocCookie && meta.argument != ragel.SyntaxJSON {
-					b.regions.cookieProof = true
+				if loc == LocHeader || loc == LocCookie && meta.argument != ragel.SyntaxJSON || meta.boundEvent {
+					b.regions.fullTrackProof = true
 				}
+			} else if b.regions.business != nil && (loc == LocBody || loc == LocQuery) && selectionPrefix(valStr, &meta) {
+				// Select the token plan only for requests with a possible
+				// named operation. A configured alias may supply the key.
+				b.regions.arguments = true
 			}
 		}
 		b.views.fields = append(b.views.fields, meta)
@@ -575,7 +604,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		// and body. Resolve it early only on duplicates or at the quota edge.
 		var origin, originHost []byte
 		originIndex := 0
-		finishOrigin := func(state *ragel.Scratch) {
+		finishOrigin := func(state *httpProtocolFlags) {
 			if state == nil {
 				_, _, _, state = sc.request.scan(nil, nil, nil, originHost, &pBatch.stats)
 			}
@@ -644,7 +673,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.stats.mark(HTTPFramingConflict)
 				}
 				fd.Host = reqSliceString(rawReq, reqStr, vBytes)
-				if bytes.IndexAny(vBytes, "'\"${}<>;/\\@") >= 0 {
+				if hostDelimiters.Contains(vBytes) {
 					addHeaderParam("host", vBytes)
 				}
 			case "content-type":
@@ -669,7 +698,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if pBatch.isRPC(fd.ContentType) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.95
 				}
-				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
+				if headerValueDelimiters.Contains(vBytes) {
 					addHeaderParam("content-type", vBytes)
 				}
 			case "grpc-encoding", "connect-content-encoding":
@@ -688,14 +717,14 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.stats.mark(HTTPContentCoding)
 				}
 				reqContentEncoding = vBytes
-				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
+				if headerValueDelimiters.Contains(vBytes) {
 					addHeaderParam("content-encoding", vBytes)
 				}
 			case "x-signature", "x-hub-signature", "x-hub-signature-256", "x-stripe-signature", "x-webhook-token", "x-slack-signature":
 				if httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.90 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.90
 				}
-				if pBatch.regions != nil && pBatch.regions.screen && bytes.IndexAny(vBytes, "<>'\"`${}();|\\%@") >= 0 {
+				if pBatch.regions != nil && pBatch.regions.screen && headerStatementDelimiters.Contains(vBytes) {
 					addHeaderParam(pBatch.headerName(kLow), vBytes)
 				}
 			case "user-agent":
@@ -704,19 +733,19 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				addHeaderParam("user-agent", vBytes)
 			case "accept-language":
 				hasAcceptLang = true
-				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
+				if headerValueDelimiters.Contains(vBytes) {
 					addHeaderParam("accept-language", vBytes)
 				}
 			case "sec-fetch-mode":
 				hasSecFetch = true
 				markerConflict = markerConflict || fetchMode != nil
 				fetchMode = vBytes
-				if bytes.IndexAny(vBytes, "<>'`${}()\\|%@") >= 0 {
+				if headerQuotedDelimiters.Contains(vBytes) {
 					addHeaderParam("sec-fetch-mode", vBytes)
 				}
 			case "sec-ch-ua":
 				hasSecFetch = true
-				if bytes.IndexAny(vBytes, "<>'`${}()\\|%@") >= 0 {
+				if headerQuotedDelimiters.Contains(vBytes) {
 					addHeaderParam("sec-ch-ua", vBytes)
 				}
 			case "authorization", "x-api-key", "x-auth-token":
@@ -766,7 +795,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if containsMIMEFoldASCII(vBytes, "chunked") {
 					isChunkedReq = true
 				}
-				if bytes.IndexAny(vBytes, "<>'\"`${}()\\|%@") >= 0 {
+				if headerValueDelimiters.Contains(vBytes) {
 					addHeaderParam("transfer-encoding", vBytes)
 				}
 			case "referer":
@@ -1213,24 +1242,28 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 }
 
-func maxParamSlotAttack(v2 *PVec2x) float32 {
-	var pAtk float32
-	for d := 24; d < 40; d++ {
-		if v2[d] > pAtk {
-			pAtk = v2[d]
-		}
+// Return the peak of four non-negative activations. Comparisons with
+// NaN never win and the initial value keeps zero positive.
+func attack4(v *PVec2x, j int) float32 {
+	var peak float32
+	if v[j] > peak {
+		peak = v[j]
 	}
-	for d := 64; d < 76; d++ {
-		if v2[d] > pAtk {
-			pAtk = v2[d]
-		}
+	if v[j+1] > peak {
+		peak = v[j+1]
 	}
-	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
-		if v2[d] > pAtk {
-			pAtk = v2[d]
-		}
+	if v[j+2] > peak {
+		peak = v[j+2]
 	}
-	return pAtk
+	if v[j+3] > peak {
+		peak = v[j+3]
+	}
+	return peak
+}
+
+func maxParamSlotAttack(v *PVec2x) float32 {
+	return max(attack4(v, 24), attack4(v, 28), attack4(v, 32), attack4(v, 36),
+		attack4(v, 64), attack4(v, 68), attack4(v, 72), attack4(v, Dim2xSubOpenRedirect))
 }
 
 func hasDynamicScriptExt(rawPath []byte) bool {
@@ -1381,7 +1414,7 @@ func browserOriginHost(val []byte) ([]byte, bool) {
 	if len(s) == 0 || (len(s) == 4 && httpHasPrefixFold(s, "null")) {
 		return nil, true
 	}
-	if len(s) > 160 || bytes.IndexAny(s, " \t\r\n'\"<>`${};|\\@%?#") >= 0 {
+	if len(s) > 160 || authorityDelimiters.Contains(s) {
 		return nil, false
 	}
 	var hostPort []byte
@@ -1709,7 +1742,7 @@ func isUUIDSegBytes(s []byte) bool {
 	return true
 }
 
-func scorePathSignals2x(sc *ragel.Scratch, method string, hb *[40]float32) {
+func scorePathSignals2x(sc *httpProtocolFlags, method string, hb *[40]float32) {
 	if sc == nil {
 		return
 	}
@@ -1747,7 +1780,7 @@ func scorePathSignals2x(sc *ragel.Scratch, method string, hb *[40]float32) {
 	}
 }
 
-func scoreBodySemanticSignals2x(sample []byte, tsc *ragel.Scratch, hb *[40]float32) {
+func scoreBodySemanticSignals2x(sample []byte, tsc *httpProtocolFlags, hb *[40]float32) {
 	eng := getRulesEngine()
 	isUpload := tsc.HasFlag(eng.httpWireFlags.bodyFormDisp) && tsc.HasFlag(eng.httpWireFlags.bodyFilename)
 	isRPC := tsc.HasFlag(eng.httpWireFlags.bodyRPCQuery) || (len(sample) > 2 && sample[0] == '[' && tsc.HasFlag(eng.httpWireFlags.bodyQueryKey))
@@ -1762,7 +1795,7 @@ func scoreBodySemanticSignals2x(sample []byte, tsc *ragel.Scratch, hb *[40]float
 }
 
 func isNonTrivialHeaderBytes(kLow, val []byte) bool {
-	if bytes.IndexAny(val, "<>'\"`${}();|\\=%@") >= 0 {
+	if headerParameterDelimiters.Contains(val) {
 		return string(kLow) != "accept" || !isAcceptNegotiation(val)
 	}
 	if len(kLow) >= 2 && kLow[0] == 'x' && kLow[1] == '-' {
@@ -1827,7 +1860,7 @@ func isSuspiciousParamKeyBytes(k []byte) bool {
 	if reservedHTTPKey(k) {
 		return true
 	}
-	return bytes.IndexAny(k, "<>'\"`${}();|\\") >= 0
+	return keyDelimiters.Contains(k)
 }
 
 func hasSuspiciousOverflowBytes(b []byte) bool {
@@ -1867,21 +1900,47 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			key.step(c)
 			eq++
 		}
+		var observed segmentFlags
 		hasValue := eq < len(raw) && raw[eq] == '='
 		end := eq
+		var eventCandidate, boundEvent bool
 		if hasValue {
-			if cookie || plus {
+			value := raw[eq+1:]
+			if len(value) >= 24 && value[0] == '%' && pb.regions != nil && pb.regions.screen && httpHasPrefixFold(value, "%7b%22") {
+				n, valuePlus, candidate := encodedObjectEnd(value, sep)
+				end = eq + 1 + n
+				eventCandidate = candidate
+				plus = plus || !cookie && valuePlus
+			} else if len(value) >= 40 && value[0] == '%' && pb.regions != nil && pb.regions.screen && httpHasPrefixFold(value, "%257b%2522") {
+				n, valuePlus, candidate := repeatedObjectEnd(value, sep)
+				end = eq + 1 + n
+				boundEvent = candidate
+				plus = plus || !cookie && valuePlus
+			} else if cookie || plus {
 				end = len(raw)
 				if j := bytes.IndexByte(raw[eq+1:], sep); j >= 0 {
 					end = eq + 1 + j
 				}
 			} else {
+				// Fold the URL-form plus substitution into the alphabet
+				// used by semantic ranking, in the existing boundary walk.
+				observed = segmentInspected
 				end = eq + 1
-				for end < len(raw) && raw[end] != sep {
-					if raw[end] == '+' {
-						plus = true
+				if len(raw)-end >= 48 && raw[end] != '&' && raw[end+1] != '&' && raw[end+2] != '&' && raw[end+3] != '&' {
+					n, seen := querySpan.Scan(raw[end:])
+					end += n
+					plus = segmentFlags(seen)&segmentPlus != 0
+					observed |= segmentFlags(seen) &^ segmentPlus
+				} else {
+					for end < len(raw) && raw[end] != sep {
+						c := raw[end]
+						if c == '+' {
+							plus = true
+							c = ' '
+						}
+						observed |= segmentByte[c]
+						end++
 					}
-					end++
 				}
 			}
 		}
@@ -1951,7 +2010,15 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			if hasValue && len(embed) > len(value) {
 				pb.current.component = httpPair
 			}
+			pb.current.eventCandidate = eventCandidate
+			pb.current.boundEvent = boundEvent
+			if len(embed) == len(value) {
+				pb.current.observed = observed
+			}
 			pb.addBytes(loc, name, v, embed)
+			pb.current.observed = 0
+			pb.current.eventCandidate = false
+			pb.current.boundEvent = false
 			pb.current.formPlus = false
 			pb.current.component = httpValueOnly
 			if projection || pb.regions != nil && pb.regions.screen && hasValue && len(embed) == len(value) && key.shape.identifier(len(k)) {
@@ -1982,7 +2049,7 @@ func isTrivialSafeCookieValue(v []byte) bool {
 	return true
 }
 
-func scoreUserAgent2xBytes(sc *ragel.Scratch, hasAcceptLang, hasSecFetch bool, hdrCount int, hb *[40]float32) {
+func scoreUserAgent2xBytes(sc *httpProtocolFlags, hasAcceptLang, hasSecFetch bool, hdrCount int, hb *[40]float32) {
 	if sc == nil {
 		hb[Dim2xHTTPScannerUA-88] = 0.70
 		return
@@ -2107,14 +2174,24 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	jsonLDKnown, jsonLD := pb.jsonLDKnown, pb.jsonLD
 	if outer.container == httpMultipart || outer.container == httpRPC {
 		jsonLDKnown = false
+		// Offsets start over in each frame. Two documents containing
+		// any admitted fields necessarily have distinct first slots.
+		if pb.regions != nil && pb.regions.business != nil {
+			pb.current.envelope = outer.container
+			pb.current.document = uint32(min(uint64(slotStart), uint64(math.MaxUint32)))
+		}
 	}
 	var pendingKey []byte
 	var incomplete bool
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
+	history := jsonHistory{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict && (records == jsonInText || records == jsonLines) && len(b) > 0 && b[0] == '{'}
 	// Only a single, explicitly framed root can assign an RPC role.
 	// The method and version may follow params on the wire.
 	rpc := jsonRPCShape{active: strict && pb.regions.jsonRoot && outer.container == httpOpaque && !outer.conflict && len(b) > 0 && b[0] == '{'}
+	// Binding must be identical with and without wire tracing. Media
+	// type is checked by the consumer of the input role.
+	chat := jsonMessages{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict}
 	extensions := records & (jsonSingleQuotes | jsonBareKeys)
 	records &^= extensions
 	var newline bool
@@ -2149,8 +2226,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		if extensions != 0 && depth > 0 && !grammar.bad && !incomplete &&
 			(c == '\'' && extensions&jsonSingleQuotes != 0 ||
 				extensions&jsonBareKeys != 0 && grammar.state.WantsKey() && jsonKeyStart(c)) {
-			// An extended literal invalidates both standard envelopes.
+			// An extended literal invalidates standard envelopes.
 			rpc.active = false
+			if chat.active {
+				pb.regions.ambiguousPrompt = true
+			}
 			report = false
 			c = '"'
 		}
@@ -2162,6 +2242,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				lastKeyBytes, hasLastKeyStr = nil, false
 				newline = false
 				if records == jsonInText && c != '{' && c != '[' {
+					history.active = false
 					// Text logs may interleave plain lines or prefixes
 					// with JSON records. Keep that text independently.
 					end := bytes.IndexAny(b[i:], "{\r\n")
@@ -2191,6 +2272,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				if records == jsonContainers && depth == 0 && grammar.state.AfterValue() && !grammar.bad && !incomplete {
 					pb.stats.JSONRecordBreaks++
 					rpc.active = false
+					if chat.active {
+						pb.regions.ambiguousPrompt = true
+					}
 					report = false
 					pb.current = outer
 					pb.current.container = httpJSON
@@ -2202,6 +2286,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					arrays = append(arrays, make([][]byte, screenJSONDepth-inlineJSONDepth)...)
 				}
 				grammar.value(c)
+				if history.active {
+					history.member(depth, pendingKey, c, nil, len(pb.slots))
+				}
 				if rpc.active && depth == 1 {
 					rpc.member(pendingKey, c, nil)
 				}
@@ -2225,7 +2312,6 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					report = !policy && c == '{' && (last == '[' || last == ',')
 				case 3:
 					report = c == '{' && last == ':' && string(pendingKey) == "failure_data"
-					pb.current.enclosing = pb.current.scope
 				default:
 					report = false
 				}
@@ -2235,6 +2321,22 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				scope := &stack[depth]
 				*scope = jsonScope{delimiter: c, offset: i, typeStart: len(pb.jsonTypes)}
 				if pb.views != nil {
+					if chat.active && depth > 0 && depth < 5 {
+						chat.enter(scope, &stack[depth-1], depth, pendingKey, len(pb.slots))
+					}
+					if strict && pb.regions.business != nil && c == '{' && string(pendingKey) == "variables" {
+						if v := pb.regions.business; v.n > 0 && !v.limited {
+							scope.binding = uint8(v.n)
+							set := &v.sets[v.n-1]
+							set.object, set.first = i+1, len(pb.slots)
+						}
+					}
+					// A network report has exactly one array at depth two.
+					// Number its objects before any lane can finish out of
+					// order. The report grammar checks the complete shape.
+					if depth == 2 && c == '{' {
+						pb.current.reportEntry++
+					}
 					scope.parent = jsonParent(pb.current.parent, pendingKey, c)
 					pb.current.parent = scope.parent
 					pb.current.scope = i + 1
@@ -2256,6 +2358,12 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		case '}', ']':
 			if strict {
 				grammar.close(c)
+				if history.active {
+					history.close(depth, pb)
+				}
+				if chat.active && (depth == 3 || depth == 5) && !grammar.bad {
+					chat.finish(&stack[depth-1], pb)
+				}
 				if depth > 0 && depth <= len(stack) && !grammar.bad && (stack[depth-1].linkedKeys != 0 || depth == 1) {
 					stack[depth-1].finishMetadata(pb, depth == 1)
 				}
@@ -2316,6 +2424,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			var strBytes []byte
 			var next int
 			if b[i] != '"' {
+				grammar.observed = 0
 				strBytes, next = grammar.readExtendedToken(b, i, &pb.stats)
 			} else if strict {
 				var entry *httpFieldMeta
@@ -2348,6 +2457,15 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			if j < n && b[j] == ':' {
 				if strict {
 					grammar.key()
+					if history.active && grammar.keyEscape {
+						history.active = false
+					}
+					if chat.active && (depth == 1 || depth == 3 || depth == 5) {
+						chat.key(&stack[depth-1], depth, strBytes, pb.regions)
+					}
+					if pb.regions.business != nil && depth > 0 && depth <= len(stack) {
+						pb.regions.business.key(&stack[depth-1], strBytes, &pb.current)
+					}
 					if depth > 0 && depth <= len(stack) && len(strBytes) > 0 && strBytes[0] == '@' {
 						stack[depth-1].metadataKey(strBytes)
 					}
@@ -2404,6 +2522,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			} else {
 				if strict {
 					grammar.value('v')
+					if history.active {
+						history.member(depth, pendingKey, '"', strBytes, len(pb.slots))
+					}
 					if rpc.active && depth == 1 {
 						rpc.member(pendingKey, '"', strBytes)
 					}
@@ -2425,13 +2546,18 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					pb.current.quotedRecord = strict && !grammar.bad && grammar.quotedRecord
 					pb.current.linkedTypes = grammar.linkedTypes
 					pb.current.layoutEscapes = grammar.layoutEscapes
+					if strict && !grammar.bad {
+						pb.current.observed = grammar.observed
+					}
 					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
+					pb.current.observed = 0
 					pb.current.dotQuote = false
 					pb.current.layoutEscapes = 0
 					pb.current.escapedLetters = false
 					pb.current.quotedRecord = false
 					pb.current.linkedTypes = 0
 					pb.current.querySeparator = false
+					pb.current.versionEscapes = 0
 					pb.current.policyList = false
 					added++
 				} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(strBytes), strBytes) {
@@ -2450,6 +2576,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					}
 				}
 				litBytes := b[start:i]
+				if history.active {
+					history.member(depth, pendingKey, c, litBytes, len(pb.slots))
+				}
 				if rpc.active && depth == 1 {
 					rpc.member(pendingKey, c, litBytes)
 				}
@@ -2465,7 +2594,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				count++
 				if !(len(litBytes) == 4 && litBytes[0] == 'n' && litBytes[1] == 'u' && litBytes[2] == 'l' && litBytes[3] == 'l') {
 					if added < limit {
+						if pb.regions != nil && pb.regions.business != nil {
+							pb.current.businessScalar = c
+							if grammar.realNumber {
+								pb.current.businessScalar = '.'
+							}
+						}
 						pb.addBytes(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
+						pb.current.businessScalar = 0
 						added++
 					} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(litBytes), litBytes) {
 						pb.addOverflow(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
@@ -2500,6 +2636,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		report = false
 	} else if rpc.complete() && depth == 0 && !incomplete && pendingKey == nil {
 		pb.regions.jsonRPC = true
+	}
+	if history.active && history.root == 3 && history.lists&historyTransaction != 0 && history.lists&(historySpan|historyCrumb) != 0 && !grammar.bad && !incomplete && depth == 0 {
+		pb.regions.historyReport = true
 	}
 	if report && entries {
 		if policy {

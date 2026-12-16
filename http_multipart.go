@@ -446,7 +446,7 @@ func (pb *httpParamBatch) screenMedia(b []byte) bool {
 	}
 	pb.stats.MediaBytes += n
 	e := getRulesEngine()
-	sc := pb.wire.scan(e.httpWireProg, b[:n], &pb.stats)
+	sc := pb.wire.scanWire(e.httpWireProg, b[:n], &pb.stats)
 	f := &e.httpWireFlags
 	script := sc.HasFlag(f.mediaScript)
 	if sc.HasFlag(f.mediaActive) || script && sc.HasFlag(f.mediaEndScript) {

@@ -1,13 +1,14 @@
 package secvec
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
 )
 
-// A cheap HTTP screen may admit non-documents. It must never discard a
+// The document prefilter may admit non-documents. It must never discard a
 // nonzero lexer result, even if only the decoded track has the syntax.
 func checkScreenDocument(t *testing.T, data []byte) {
 	var regex regexDefTrackState
@@ -97,4 +98,88 @@ func FuzzScreenDocument(f *testing.F) {
 			checkScreenDocument(t, data)
 		}
 	})
+}
+
+// Use actual scan metadata, including the trim and whitespace counters
+// on a decoded track. A negative gate must imply a zero full lexer score.
+func TestDocumentGatesOnScanTracks(t *testing.T) {
+	e := getRulesEngine()
+	p := e.prog
+	sc, err := p.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, SkipLegacyMaterialize: true}
+	var rx regexDefTrackState
+	var log configLogTrackState
+	for _, seed := range screenDocumentSeeds {
+		text := "\t " + seed + " \r\n"
+		for _, input := range []string{text, url.PathEscape(text)} {
+			data := []byte(input)
+			if _, err := p.ScanStream(data, 0, opts, sc); err != nil {
+				t.Fatal(err)
+			}
+			st := &sc.Stats
+			for _, decoded := range []bool{false, true} {
+				if decoded {
+					if !st.HasDecoded {
+						continue
+					}
+					data = sc.NormBytes()
+				}
+				track := ragel.TrackRaw
+				if decoded {
+					track = ragel.TrackDecoded
+				}
+				if got, want := sc.TrackReg(track, e.regs.regexRuleScore), rx.evalBytes(data); got != want {
+					t.Fatalf("regex EOF score %d, want %d, decoded=%v", got, want, decoded)
+				}
+				if got, want := sc.TrackReg(track, e.regs.cfgLogScore), log.evalBytes(data); got != want {
+					t.Fatalf("log EOF score %d, want %d, decoded=%v", got, want, decoded)
+				}
+				if st.HasAnyActiveByte(decoded, &maskRegexRuleCand) && !possibleRegexDocument(st, decoded, data) && rx.evalBytes(data) != 0 {
+					t.Fatalf("discarded regex score for %q, decoded=%v", input, decoded)
+				}
+				if st.HasAnyActiveByte(decoded, &maskCfgLogCand) && !possibleLogDocument(st, decoded, data) && log.evalBytes(data) != 0 {
+					t.Fatalf("discarded log score for %q, decoded=%v", input, decoded)
+				}
+			}
+		}
+	}
+}
+
+func TestStructuredLogLineWindows(t *testing.T) {
+	const stamp = "2026-01-02T03:04:05Z"
+	pad := strings.Repeat("x", 180)
+	for _, tc := range []struct {
+		line string
+		want bool
+	}{
+		{stamp + strings.Repeat("x", 64-len(stamp)-5) + " INFO ready", true},
+		{stamp + strings.Repeat("x", 65-len(stamp)-5) + " INFO ready", false},
+		{stamp + pad + " - [date] \"GET / HTTP/1.1\" 200", true},
+		{stamp + " - [date] " + pad + " HTTP/2\" 200", true},
+		{"Ts=2026 " + pad + " MSG=ready", true},
+		{"[2026-01-02 " + pad + " HTTP/2", true},
+		{"[2026-01-02 " + pad + "Z] ready", false},
+		{"[info] " + pad + ": ok", true},
+		{"Jan  1 10:20:30 " + pad + ": ok", true},
+	} {
+		checkScreenDocument(t, []byte(tc.line))
+		if got := isStructuredLogLineBounded([]byte(tc.line)); got != tc.want {
+			t.Errorf("match %t for %q", got, tc.line)
+		}
+	}
+}
+
+func TestDocumentSpaceOverflowAlignment(t *testing.T) {
+	for offset := 0; offset < 2*configPendingSpace; offset++ {
+		for _, ws := range []string{" ", "\t", "\r", "\v", "\f"} {
+			line := strings.Repeat("a", offset) + strings.Repeat(ws, configPendingSpace+1)
+			if !possibleSpaceOverflow([]byte(line)) {
+				t.Fatalf("missed %q gap at %d", ws, offset)
+			}
+		}
+	}
 }

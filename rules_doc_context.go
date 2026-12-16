@@ -122,7 +122,12 @@ type relSensWin struct {
 }
 
 type docContextTrackState struct {
-	spec *embedRulesSpec
+	inline    inlineProse
+	citations documentCitations
+	click     clickSpans
+	directive directiveSpan
+	mention   directiveMention
+	spec      *embedRulesSpec
 
 	// Encoded CRLF header synthesis start position on TrackDecoded
 	crlfHdrStart int
@@ -145,6 +150,11 @@ type docContextTrackState struct {
 }
 
 func (d *docContextTrackState) Reset() {
+	d.inline = inlineProse{}
+	d.citations = documentCitations{}
+	d.click = clickSpans{}
+	d.directive = directiveSpan{}
+	d.mention = directiveMention{}
 	d.crlfHdrStart = -1
 	d.xmlScriptWinCnt = 0
 	d.hasDoubleBrace = false
@@ -287,6 +297,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.scalarPredicates(b)
 	m.scalarListings(b)
 	m.activeMarkup(b)
+	m.binaryBindings(b)
 	m.staticContent(b)
 	m.indexedReferences(b)
 	m.catalogText(b)
@@ -312,6 +323,10 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	subs.docCtx = b.RegisterTrackState("doc_context_state", true, func() ragel.TrackState {
 		return &docContextTrackState{spec: m.spec}
 	})
+	m.inlineReferences(b)
+	m.documentCitations(b)
+	m.annotatedLiterals(b)
+	m.directives(b)
 	subs.shortShellTail = b.RegisterTrackState("short_shell_tail", true, func() ragel.TrackState {
 		return &shortShellTailTrackState{spec: m.spec}
 	})

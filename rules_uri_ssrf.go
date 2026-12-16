@@ -26,7 +26,7 @@ var (
 
 const (
 	uriACBitInternal = iota
-	uriACBitOAST
+	uriACBitOctal
 )
 
 const (
@@ -51,7 +51,7 @@ func init() {
 		{uriACBitInternal, "0.0.0.0"},
 		{uriACBitInternal, "metadata."},
 		{uriACBitInternal, "0x7f"},
-		{uriACBitInternal, "0177"},
+		{uriACBitOctal, "0177"},
 		{uriACBitInternal, "[::"},
 	})
 
@@ -180,8 +180,6 @@ type uriAuthTrackState struct {
 	seededBS     bool
 	n            int
 	authBuf      [256]byte
-	acState      uint16
-	hasInternal  bool
 	hasBackslash bool
 	inBr         bool
 	brOverflow   bool
@@ -195,8 +193,6 @@ func (u *uriAuthTrackState) Reset() {
 	u.sawProtoSep = false
 	u.seededBS = false
 	u.n = 0
-	u.acState = 0
-	u.hasInternal = false
 	u.hasBackslash = false
 	u.inBr = false
 	u.brOverflow = false
@@ -262,11 +258,6 @@ func (u *uriAuthTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
 			u.firstAngle = u.n
 		}
 	}
-	var o0 uint64
-	u.acState, o0, _ = uriAuthAC.step(u.acState, lb)
-	if (o0 & (1 << uriACBitInternal)) != 0 {
-		u.hasInternal = true
-	}
 	if u.n < len(u.authBuf) {
 		u.authBuf[u.n] = lb
 		u.n++
@@ -278,6 +269,35 @@ func (u *uriAuthTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	if u.active {
 		u.finish(ctx)
 	}
+}
+
+// An octal prefix inside a non-zero decimal label is not an address.
+// Accept only a complete subdomain followed by alphabetic DNS labels.
+// Numeric addresses, userinfo, escaped bytes and ambiguous hosts stay
+// on the conservative path. The caller still checks the destination.
+func decimalDNSSubdomain(host []byte) bool {
+	if len(host) == 0 || host[0] < '1' || host[0] > '9' {
+		return false
+	}
+	i := 1
+	for i < len(host) && host[i] >= '0' && host[i] <= '9' {
+		i++
+	}
+	if i > 63 || i == len(host) || host[i] != '.' {
+		return false
+	}
+	labels, size := 0, 0
+	for _, c := range host[i+1:] {
+		if c == '.' && size > 0 {
+			labels++
+			size = 0
+		} else if c >= 'a' && c <= 'z' && size < 63 {
+			size++
+		} else {
+			return false
+		}
+	}
+	return labels > 0 && size >= 2
 }
 
 func (u *uriAuthTrackState) finish(ctx *ragel.ActionCtx) {
@@ -294,30 +314,28 @@ func (u *uriAuthTrackState) finish(ctx *ragel.ActionCtx) {
 	var bestSSRF, bestRedir float32
 
 	if u.hasBackslash {
+		// Match only the bounded authority retained above. An earlier
+		// angle bracket can have excluded bytes seen by Step.
+		var hits uint64
+		var st uint16
 		sawBackslash := false
 		for _, c := range auth {
-			if c == '\\' {
-				sawBackslash = true
-				break
-			}
+			sawBackslash = sawBackslash || c == '\\'
+			var mask uint64
+			st, mask, _ = uriAuthAC.step(st, c)
+			hits |= mask
 		}
 		if sawBackslash {
-			hasInt := false
-			st := uint16(0)
-			for _, c := range auth {
-				var o0 uint64
-				st, o0, _ = uriAuthAC.step(st, c)
-				if (o0 & (1 << uriACBitInternal)) != 0 {
-					hasInt = true
-					break
-				}
-			}
 			k := 0
 			for k < len(auth) && auth[k] == '\\' {
 				k++
 			}
 			stripped := auth[k:]
-			if hasInt {
+			if hits&(1<<uriACBitOctal) != 0 && u.seededBS && k == 2 && u.firstAngle < 0 &&
+				u.n < len(u.authBuf) && decimalDNSSubdomain(stripped) {
+				hits &^= 1 << uriACBitOctal
+			}
+			if hits != 0 {
 				bestSSRF = 0.92
 			} else if len(stripped) >= 3 && stripped[0] != '*' && hasHostDotOrIdeographicStop(stripped) {
 				// Require a real dot-qualified host after stripping leading backslashes,

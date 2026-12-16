@@ -96,6 +96,7 @@ type payloadFlagIDs struct {
 	facetFilter       ragel.FlagID
 	entityRecord      ragel.FlagID
 	inertLinkRecord   ragel.FlagID
+	captionRecord     ragel.FlagID
 	sourceExcerpt     ragel.FlagID
 	qualifiedLabel    ragel.FlagID
 	descriptorLiteral ragel.FlagID
@@ -198,6 +199,8 @@ type payloadFlagIDs struct {
 	promptImperativeTok   ragel.FlagID
 	winNetstatLit         ragel.FlagID
 	sstiDoubleBraceGadget ragel.FlagID
+	templateOperand       ragel.FlagID
+	annotatedLiterals     ragel.FlagID
 	redirPathAuthCue      ragel.FlagID
 	xmlNsScriptSink       ragel.FlagID
 	inlineTagOnEvent      ragel.FlagID
@@ -326,8 +329,7 @@ type embedWorkspace struct {
 	scores       [64]float32
 	sortedScores [64]float32
 
-	gateDocumentLexers bool
-	keepTypeEvidence   bool
+	keepTypeEvidence bool
 }
 
 const embedBatchChunk = 8
@@ -1014,6 +1016,11 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		")}}", "]}}", "'}}", "\"}}", ") }}", "] }}", "' }}", "\" }}", " %}", " %>"))
 	opSSTIDelimOnlyGadget := b.Cat(CatTemplateJNDI, safeLitGroup(b,
 		"app.request"))
+	// A format placeholder can account for an SSTI gadget hit, but
+	// never for either of the other two terminals of the same chain.
+	m.spec.flags.templateOperand = b.Flag("template_non_gadget_operand")
+	opSSTIClose = b.Mark(m.spec.flags.templateOperand, opSSTIClose)
+	opSSTIDelimOnlyGadget = b.Mark(m.spec.flags.templateOperand, opSSTIDelimOnlyGadget)
 	// These template globals are identifiers. A longer identifier such as
 	// "recycler" or "joiners" is a different token, including inside URLs.
 	templateGlobal := b.GuardPrevBoundary(nonWordMask, b.GuardNextBoundary(nonWordMask, safeLitGroup(b, "cycler", "lipsum", "joiner")))

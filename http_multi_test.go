@@ -150,6 +150,43 @@ func TestHTTPMultiRegionIdentity(t *testing.T) {
 	}
 }
 
+var globalMeans = [...]int{
+	DimNumericPurity, DimAlphaIdentPurity, DimHashLike, DimB64JWTLike, DimStructuredLike, DimNaturalTextLike,
+	DimPayloadLenLog, DimShannonEntropy, DimSymbolDensity, DimURLEncodeDensity, DimQuoteImbalance, DimBracketNesting,
+}
+
+func TestParamSlotAttack(t *testing.T) {
+	check := func(v *PVec2x) {
+		t.Helper()
+		var want float32
+		for d, x := range v {
+			if (24 <= d && d < 40 || 64 <= d && d < 76 ||
+				Dim2xSubOpenRedirect <= d && d <= Dim2xSubURLAuthorityRisk) && x > want {
+				want = x
+			}
+		}
+		if got := maxParamSlotAttack(v); math.Float32bits(got) != math.Float32bits(want) {
+			t.Fatalf("risk=%08x, want %08x, input=%v", math.Float32bits(got), math.Float32bits(want), v)
+		}
+	}
+	var v PVec2x
+	for j := range v {
+		for _, b := range []uint32{0, 1, 0x80000000, 0x3f800000, 0x7f800000, 0xff800000, 0x7fc00000, 0x7fa00001} {
+			v[j] = math.Float32frombits(b)
+			check(&v)
+		}
+		v[j] = 0
+	}
+	seed := uint32(1)
+	for n := 0; n < 4096; n++ {
+		for j := range v {
+			seed = seed*1664525 + 1013904223
+			v[j] = math.Float32frombits(seed)
+		}
+		check(&v)
+	}
+}
+
 func TestHTTPGlobalPeaks(t *testing.T) {
 	// Compare every coordinate separately so another positive dimension
 	// cannot conceal an omitted range. Alternate with zero-risk windows.

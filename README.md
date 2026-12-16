@@ -19,6 +19,8 @@ SecVec is a Go library for examining **arbitrary bytes** or **one HTTP request**
 
 [Website / 中文](https://yaklang.io/secvec/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.0)
 
+**For maintainers · 算法维护**　SecVec 基础攻击检测进入长尾维护阶段。遇到大面积漏报、误报或覆盖下降时，优先解决共同根因。参见[长尾排查与主要矛盾处理方法](CONTRIBUTING.md)。
+
 ## Quick start
 
 Use Go **1.22.12** or later. In an existing module, run just the last command.

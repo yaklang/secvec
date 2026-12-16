@@ -2,6 +2,19 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// Keep existing precedence. Only the attribute witness can localize an
+// existing alert. Once a witness is accepted, never merge its evidence
+// with that of a competing family.
+func (s *payloadStream) resolveWitness(r *PayloadDetection) {
+	if s.boundScalar(r) || s.linkWitness(r) || s.argumentWitness(r) || s.attributeWitness(r) || r.Alert {
+		return
+	}
+	if s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) || s.callbackWitness(r) {
+		return
+	}
+	s.directiveWitness(r)
+}
+
 // Unlike the pooled classifier this witness has an exact interval even
 // when the syntax is split by normalization. Both ends were captured by
 // the same attribute automaton on the same track.
@@ -109,8 +122,9 @@ func (s *payloadStream) documentWitness(r *PayloadDetection) bool {
 	if m.needleFromDecoded {
 		tr = ragel.TrackDecoded
 	}
-	if m.dominantChainID == int(id.pathDotDotMulti) && m.unfencedAtkScore >= .8 &&
-		(sc.TrackHasFlag(tr, f.highRiskFile) || sc.TrackHasFlag(tr, f.maskedSystemPath)) {
+	if m.unfencedAtkScore >= .8 && (sc.TrackHasFlag(tr, f.highRiskFile) || sc.TrackHasFlag(tr, f.maskedSystemPath)) &&
+		(m.dominantChainID == int(id.pathDotDotMulti) || sc.TrackUnfencedHits(tr, id.pathDotDotMulti) > 0 &&
+			s.documentReference(&r.Prediction, 1<<id.pathDotDotMulti|1<<id.pathDotDotSingle|1<<id.pathSensitiveFile)) {
 		// A sensitive filename is more specific than a repeated
 		// relative separator. Never expand the evidence to cover both.
 		if file, ok := unfencedSpan(sc, tr, id.pathSensitiveFile); ok && s.relativeTarget(tr, file) {

@@ -37,8 +37,8 @@ func (m *PayloadSemanticRankModel) observe(views *payloadReadings, q *PayloadSem
 		return
 	}
 	if q.Candidates == 0 {
-		var x semanticInput
-		x.project(&views[0])
+		x := semanticInput{view: &views[0]}
+		x.eager()
 		s, _ := m.semantics(&x)
 		q.Support, q.Confirmation = s-m.rawSupport, s-m.rawConfirmation
 		q.Expression = m.expressionMargin(&x)
@@ -54,8 +54,8 @@ func (m *PayloadSemanticRankModel) observe(views *payloadReadings, q *PayloadSem
 			continue
 		}
 		v := &views[mode]
-		var x semanticInput
-		x.project(v)
+		x := semanticInput{view: v}
+		x.eager()
 		structure, first := m.semantics(&x)
 		lo := m.support(&x, v.Grams, first) - m.viewSupport
 		hi := structure - m.viewConfirmation
@@ -67,7 +67,7 @@ func (m *PayloadSemanticRankModel) observe(views *payloadReadings, q *PayloadSem
 		}
 		// Preserve compact expressions that lack independent text context.
 		q.AllStructured = q.AllStructured && v.Summary.Languages&ragel.SyntaxAll != 0 &&
-			x.values[4] > 0 && x.values[6] > 0 // letters and whitespace
+			m.terminal.separated(&x, v.Profile)
 		q.Available = true
 	}
 }
@@ -176,17 +176,20 @@ func (m *Model) payloadSemanticResult(raw []byte, ranker *PayloadSemanticRankMod
 	}
 	data := wholePayloadRank{semantic: ranker}
 	o := rankInterpretationOptions(ranker.grid)
+	ranker.plan.observers(&o)
 	o.FieldGrams = true
 	r, err := m.detectPayloadUsing(raw, ContentOff, nil, nil, &payloadStructureObserver{options: o, whole: &data}, ws)
 	if data.missingGrams && err == nil {
 		err = errors.New("secvec: missing field gram observation")
 	}
-	out.setPayload(r, err)
+	var syntax *DetectionSyntax
+	if r.Segments == 1 {
+		syntax = &data.syntax
+	}
+	out.setPayload(r, err, syntax)
 	if out.Coverage.Complete {
 		if r.Segments == 1 {
 			q = data.semanticRank
-			syntax := data.syntax
-			out.Syntax = &syntax
 		}
 		q.combine(&out, &r, data.wire)
 		out.RiskScore = ranker.order(out.RiskScore, &q)

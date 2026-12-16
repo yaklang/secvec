@@ -124,3 +124,43 @@ func BenchmarkHTTPRank(b *testing.B) {
 		})
 	}
 }
+
+func TestShallowRankMiddleFeatures(t *testing.T) {
+	m := &HTTPRegionRanker{httpForest: httpForest{width: 88, bias: 1.0 / 7}}
+	leaf := func(v float64) httpParamNode { return httpParamNode{feature: httpParamLeaf, value: v} }
+	for i := 0; i < 8; i++ {
+		m.trees = append(m.trees, []httpParamNode{
+			{feature: uint16(TransitionDimStart + i), left: 1, right: 2, value: math.Nextafter(.25, 0)},
+			leaf(float64(i) / 31),
+			{feature: uint16(SketchDimStart + i), left: 3, right: 4, value: -.5},
+			leaf(-.31), leaf(.49),
+		})
+	}
+	m.shallow = compileHTTPBlocks(m.trees, 3)
+	if len(m.shallow) != 1 {
+		t.Fatal("shallow ranker not compiled")
+	}
+	var v [88]float32
+	for i := range m.trees {
+		for _, x := range []float32{.25, math.Nextafter32(.25, 0), float32(math.NaN())} {
+			for _, y := range []float32{-.5, math.Nextafter32(-.5, 0), float32(math.Inf(-1))} {
+				v[TransitionDimStart+i], v[SketchDimStart+i] = x, y
+				want := float32(sigmoid64(m.margin(v[:])))
+				if got := m.probability(v[:]); math.Float32bits(got) != math.Float32bits(want) {
+					t.Fatalf("got %g want %g", got, want)
+				}
+			}
+		}
+	}
+	// One deeper tree disqualifies the whole block.
+	nodes := m.trees[7]
+	for range 2 {
+		j := len(nodes)
+		nodes[j-1] = httpParamNode{feature: 59, left: uint8(j), right: uint8(j + 1)}
+		nodes = append(nodes, leaf(.75), leaf(-.75))
+	}
+	m.trees[7] = nodes
+	if compileHTTPBlocks(m.trees, 3) != nil {
+		t.Fatal("depth-four split lost")
+	}
+}

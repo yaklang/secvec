@@ -24,44 +24,75 @@ func lexicalKey(x uint64) uint16 {
 	return uint16(h&(lexicalBuckets-1)) | uint16(h>>63)<<15
 }
 
-// Every sampled offset has at least three bytes. The last two offsets
-// may produce fewer than six keys. Preserve gram and salt order exactly.
-func (f *lexicalFeatures) addPosition(raw []byte) {
+// If all five bytes are present, shifting the leading marker along with
+// the window yields the same prefixes as appending one byte at a time.
+func (f *lexicalFeatures) addWindow(window uint64) {
 	const a, b = 0x9e3779b97f4a7c15, 0xd6e8feb86659fd93
+	x := uint64(1)<<40 | window&((1<<40)-1)
 	keys := f.index[f.n : f.n+6]
-	gram := uint64(1)<<24 | uint64(lexicalByte[raw[0]])<<16 | uint64(lexicalByte[raw[1]])<<8 | uint64(lexicalByte[raw[2]])
-	keys[0], keys[1] = lexicalKey(gram+a), lexicalKey(gram+b)
-	if len(raw) == 3 {
-		f.n += 2
-		return
-	}
-	gram = gram<<8 | uint64(lexicalByte[raw[3]])
-	keys[2], keys[3] = lexicalKey(gram+a), lexicalKey(gram+b)
-	if len(raw) == 4 {
-		f.n += 4
-		return
-	}
-	gram = gram<<8 | uint64(lexicalByte[raw[4]])
-	keys[4], keys[5] = lexicalKey(gram+a), lexicalKey(gram+b)
+	keys[0], keys[1] = lexicalKey((x>>16)+a), lexicalKey((x>>16)+b)
+	keys[2], keys[3] = lexicalKey((x>>8)+a), lexicalKey((x>>8)+b)
+	keys[4], keys[5] = lexicalKey(x+a), lexicalKey(x+b)
 	f.n += 6
+}
+
+func (f *lexicalFeatures) addPair(gram uint64) {
+	const a, b = 0x9e3779b97f4a7c15, 0xd6e8feb86659fd93
+	f.index[f.n], f.index[f.n+1] = lexicalKey(gram+a), lexicalKey(gram+b)
+	f.n += 2
+}
+
+func lexicalPrefix(raw []byte) uint64 {
+	_ = raw[2]
+	return uint64(lexicalByte[raw[0]])<<16 | uint64(lexicalByte[raw[1]])<<8 | uint64(lexicalByte[raw[2]])
 }
 
 func (f *lexicalFeatures) collect(raw []byte) {
 	f.n = 0
-	last := len(raw) - 3
-	if last < 96 {
-		for i := 0; i <= last; i++ {
-			f.addPosition(raw[i:])
-		}
+	if len(raw) < 3 {
 		return
 	}
-	for i := 0; i < 64; i += 2 {
-		f.addPosition(raw[i:])
+	window := lexicalPrefix(raw)
+	if len(raw) >= 99 {
+		// Positions 0,2,...,62. After position 62, the low three bytes
+		// are already the prefix of the next sample at position 64.
+		for i := 3; i < 67; i += 2 {
+			window = window<<16 | uint64(lexicalByte[raw[i]])<<8 | uint64(lexicalByte[raw[i+1]])
+			f.addWindow(window)
+		}
+		raw = raw[64:]
+		if stride := 1 + (len(raw)-3)/64; stride > 1 {
+			// Wide strides can skip bytes entirely. Read only sampled positions.
+			// 64*stride > len(raw)-3 bounds this loop to 64 samples.
+			for i := 0; i <= len(raw)-3; i += stride {
+				if i != 0 {
+					window = lexicalPrefix(raw[i:])
+				}
+				if i+4 >= len(raw) {
+					x := uint64(1)<<24 | window&0xffffff
+					f.addPair(x)
+					if len(raw)-i == 4 {
+						f.addPair(x<<8 | uint64(lexicalByte[raw[i+3]]))
+					}
+					break
+				}
+				f.addWindow(window<<16 | uint64(lexicalByte[raw[i+3]])<<8 | uint64(lexicalByte[raw[i+4]]))
+			}
+			return
+		}
 	}
-	stride := 1 + (last-64)/64
-	for i, k := 64, 0; i <= last && k < 64; i, k = i+stride, k+1 {
-		f.addPosition(raw[i:])
+	// Dense positions use each folded byte once, including the short tails.
+	if len(raw) > 3 {
+		window = window<<8 | uint64(lexicalByte[raw[3]])
+		for _, b := range raw[4:] {
+			window = window<<8 | uint64(lexicalByte[b])
+			f.addWindow(window)
+		}
+		x := uint64(1)<<32 | window&0xffffffff
+		f.addPair(x >> 8)
+		f.addPair(x)
 	}
+	f.addPair(uint64(1)<<24 | window&0xffffff)
 }
 
 type quantizedLexical struct {
@@ -85,6 +116,7 @@ const lexicalTail lexicalRow = 1 << 6 // above the first six-bit class index
 
 type lexicalRows struct {
 	rows [lexicalBuckets]lexicalRow
+	used *[lexicalBuckets]uint8
 	tail []lexicalEntry
 }
 
@@ -96,7 +128,7 @@ func (q *quantizedLexical) indexRows() {
 	if q.classes < 16 || q.classes > 64 || !(q.scale > 0 && q.scale < math.MaxFloat32/(128*24)) {
 		return
 	}
-	count, overflow := 0, 0
+	count, overflow, empty := 0, 0, 0
 	for i := 0; i < len(q.weights); i += q.classes {
 		n := 0
 		for _, v := range q.weights[i : i+q.classes] {
@@ -105,6 +137,9 @@ func (q *quantizedLexical) indexRows() {
 			}
 		}
 		count += n
+		if n == 0 {
+			empty++
+		}
 		if n > 4 {
 			overflow += n - 2
 		}
@@ -114,6 +149,9 @@ func (q *quantizedLexical) indexRows() {
 	}
 
 	s := &lexicalRows{tail: make([]lexicalEntry, 0, overflow)}
+	if empty >= lexicalBuckets/4 {
+		s.used = new([lexicalBuckets]uint8)
+	}
 	var entries [64]lexicalEntry
 	for i := range s.rows {
 		n := 0
@@ -138,6 +176,9 @@ func (q *quantizedLexical) indexRows() {
 			row |= (lexicalRow(e.column) | lexicalRow(uint8(e.value))<<8) << (16 * j)
 		}
 		s.rows[i] = row
+		if s.used != nil && n != 0 {
+			s.used[i] = 1
+		}
 	}
 	q.sparse = s
 }
@@ -151,7 +192,18 @@ func (s *lexicalRows) project(raw []byte, scale float32, out *[64]float32) {
 		return
 	}
 	scale /= float32(math.Sqrt(float64(f.n)))
-	for _, k := range f.index[:f.n] {
+	// Scale by every feature, then compact the nonempty rows stably.
+	// The built-in head starts at +0 and the model admits only finite,
+	// bounded scales. Empty rows therefore contribute exactly zero.
+	kept := f.n
+	if used := s.used; used != nil && kept >= 12 {
+		kept = 0
+		for _, k := range f.index[:f.n] {
+			f.index[kept] = k
+			kept += int(used[k&(lexicalBuckets-1)])
+		}
+	}
+	for _, k := range f.index[:kept] {
 		i := int(k & (lexicalBuckets - 1))
 		w := math.Float32frombits(math.Float32bits(scale) ^ uint32(k&0x8000)<<16)
 

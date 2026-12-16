@@ -21,7 +21,7 @@ func (m *regexDefensiveModule) Register(b *ragel.Builder) {
 	subs := &m.spec.subs
 	r.regexRuleScore = b.Reg("regex_rule_score")
 	subs.regexDef = b.RegisterTrackState("regex_def_lex", true, func() ragel.TrackState {
-		return &regexDefTrackState{spec: m.spec}
+		return regexDefEOF(r.regexRuleScore)
 	})
 }
 
@@ -138,8 +138,21 @@ func isRegexFlagByte(b byte) bool {
 	}
 }
 
+// This observer has no per-byte state. Keep its large lexer buffers
+// local to EOF so disabled tracks and dormant lanes need no storage.
+type regexDefEOF ragel.RegID
+
+func (regexDefEOF) Reset()                           {}
+func (regexDefEOF) Step(*ragel.ActionCtx, byte) bool { return false }
+func (regexDefEOF) EOFOnly() bool                    { return true }
+func (id regexDefEOF) OnEOF(ctx *ragel.ActionCtx) {
+	var evaluator regexDefTrackState
+	if score := evaluator.evalBytes(ctx.TrackBytes()); score > 0 {
+		ctx.SetRegMax(ragel.RegID(id), score)
+	}
+}
+
 type regexDefTrackState struct {
-	spec *embedRulesSpec
 	dead bool
 
 	rawN      int
@@ -163,12 +176,6 @@ func (rs *regexDefTrackState) Reset() {
 	rs.escPend = false
 	rs.hasJSONEsc = false
 }
-
-func (rs *regexDefTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
-	return false
-}
-
-func (rs *regexDefTrackState) EOFOnly() bool { return true }
 
 func (rs *regexDefTrackState) stepByte(b byte) bool {
 	if rs.dead {
@@ -278,12 +285,6 @@ func (rs *regexDefTrackState) evalString(s string) int32 {
 		}
 	}
 	return rs.finishScore()
-}
-
-func (rs *regexDefTrackState) OnEOF(ctx *ragel.ActionCtx) {
-	if sc := rs.evalBytes(ctx.TrackBytes()); sc > 0 {
-		ctx.SetRegMax(rs.spec.regs.regexRuleScore, sc)
-	}
 }
 
 func stepUTF8StateRune(state, b byte) byte {

@@ -1,13 +1,11 @@
 package secvec
 
 import (
-	"bytes"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/binary"
-	"errors"
 	"math"
 	"sync"
+
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 // HTTPParamModel is a binary classifier for the request-only HTTPParamVector
@@ -28,7 +26,7 @@ type httpParamNode struct {
 	left, right uint8
 }
 
-const httpParamLeaf = math.MaxUint16
+const httpParamLeaf = featureplan.Leaf
 
 // For float32 inputs the greatest float32 <= threshold preserves even
 // non-representable float64 cuts and their inclusive equality convention.
@@ -68,89 +66,17 @@ func decodeHTTPForest(data []byte, magic string, minWidth, maxWidth int) (*httpF
 	return decodeForest(data, magic, minWidth, maxWidth, false)
 }
 
-// The caller fixes the wire layout before looking at the submitted
-// header. Legacy files reserve byte 255 for a leaf. A wide forest can
-// split on coordinate 255 and instead reserves uint16(65535).
 func decodeForest(data []byte, magic string, minWidth, maxWidth int, wide bool) (*httpForest, error) {
-	const header = 44
-	nodeSize := 11
-	if wide {
-		nodeSize++
+	f, err := featureplan.Decode(data, magic, minWidth, maxWidth, wide, func(j uint16, l, r uint8, x float64) httpParamNode {
+		return httpParamNode{feature: j, left: l, right: r, value: x}
+	})
+	if err != nil {
+		return nil, err
 	}
-	invalid := errors.New("secvec: invalid HTTP parameter model")
-	if len(data) < header+sha256.Size || len(data) > 4<<20 || string(data[:8]) != magic {
-		return nil, invalid
-	}
-	body := data[:len(data)-sha256.Size]
-	hash := sha256.Sum256(body)
-	if !bytes.Equal(hash[:], data[len(body):]) {
-		return nil, invalid
-	}
-	le := binary.LittleEndian
-	width, n := int(le.Uint16(body[8:])), int(le.Uint16(body[10:]))
-	if width < minWidth || width > maxWidth || width%8 != 0 || n == 0 || n > 1024 {
-		return nil, invalid
-	}
-	number := func(b []byte) float64 { return math.Float64frombits(le.Uint64(b)) }
-	valid := func(v float64) bool { return !math.IsNaN(v) && math.Abs(v) <= 1e6 }
-	m := &httpForest{
-		width: width, bias: number(body[12:]), weak: number(body[20:]),
-		decision: number(body[28:]), high: number(body[36:]),
-		trees: make([][]httpParamNode, n),
-	}
-	if !valid(m.bias) || !valid(m.weak) || !valid(m.decision) || !valid(m.high) || m.weak > m.decision || m.decision > m.high {
-		return nil, invalid
-	}
-	body = body[header:]
-	for i := range m.trees {
-		if len(body) == 0 {
-			return nil, invalid
-		}
-		count := int(body[0])
-		body = body[1:]
-		if count == 0 || len(body) < nodeSize*count {
-			return nil, invalid
-		}
-		nodes := make([]httpParamNode, count)
-		var reached [256]bool
-		reached[0] = true
-		for j := range nodes {
-			feature := uint16(body[0])
-			if wide {
-				feature = le.Uint16(body)
-			} else if feature == math.MaxUint8 {
-				feature = httpParamLeaf
-			}
-			tail := body[nodeSize-10:]
-			node := httpParamNode{feature: feature, left: tail[0], right: tail[1], value: number(tail[2:])}
-			body = body[nodeSize:]
-			if !reached[j] || !valid(node.value) {
-				return nil, invalid
-			}
-			if node.feature == httpParamLeaf {
-				if node.left != 0 || node.right != 0 {
-					return nil, invalid
-				}
-			} else {
-				if int(node.feature) >= width {
-					return nil, invalid
-				}
-				for _, child := range [2]uint8{node.left, node.right} {
-					if int(child) <= j || int(child) >= count || reached[child] {
-						return nil, invalid
-					}
-					reached[child] = true
-				}
-			}
-			nodes[j] = node
-		}
-		m.trees[i] = nodes
-	}
-	if len(body) != 0 {
-		return nil, invalid
-	}
-	return m, nil
+	return &httpForest{width: f.Width, bias: f.Bias, weak: f.Weak, decision: f.Decision, high: f.High, trees: f.Trees}, nil
 }
+
+func splitFeature(n httpParamNode) uint16 { return n.feature }
 
 // HTTPParamPrediction exposes three operating points fitted on disjoint
 // calibration fields. Score ranks evidence and is not a deployment prior.

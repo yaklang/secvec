@@ -3,10 +3,12 @@
 package secvec
 
 import (
+	"bytes"
 	"errors"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 // HTTPRegionConfig controls request-only field selection. Limits apply
@@ -77,10 +79,13 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
 	semantic                      *httpSemanticState
+	business                      *httpBusinessCapture
 	audit                         httpFeatureAudit
 	content                       httpContentSlots
 	sampling                      edgeSampling
 	headers                       *headerProjectionCache
+	repeats                       *httpRepeatCache
+	neutral                       *valueMemo
 	byteBudget                    HTTPByteBudget
 	framing                       HTTPFramingOptions
 	identifiers                   identifierSelection
@@ -90,21 +95,26 @@ type HTTPRegionWorkspace struct {
 	review                        []HTTPReviewCandidate
 	trace                         []HTTPFieldTrace
 	wireTrace                     *httpWireTrace
+	resultTrace                   httpWireTrace
 	resultSpans                   []HTTPFieldSpan
 	structure                     *httpStructures
 	probe                         *httpSelectionProbe
 	proofPlan                     func(int) (ragel.SyntaxOptions, ragel.TokenReducer)
 	collectGlobal, collectWindows bool
+	omitKeySketch                 bool
 	legacyJSONStrings             bool
 	global                        HTTPGlobalVector
 	windows                       []ragel.SyntaxWindow
 	ranker                        *HTTPRegionRanker
-	refocus                       bool
+	refocus, delaySpectrum        bool
+	delayKeys                     bool
+	deferRawSketch                bool
+	batchStart                    int // first field that may still be pending in a scanner lane
 	refocused                     int
 	groupPeak                     int
 	short                         httpShortGroups
-	mediumGroups                  map[httpGroup]httpGroupStats
-	largeGroups                   map[httpGroup]httpGroupStats
+	mediumGroups                  []httpGroupRow
+	largeGroups                   []httpGroupRow
 	budget                        httpRegionBudget
 	views                         httpParamViews
 	totals                        httpFieldTotals
@@ -114,6 +124,7 @@ type HTTPRegionWorkspace struct {
 	embed                         embedWorkspace
 	top                           ragel.RegionTopK
 	prefixes                      [][88]float32
+	late                          []retainedSpectrum
 	out                           []HTTPRegion
 	peak                          [5]float32
 }
@@ -172,13 +183,18 @@ func (w *HTTPRegionWorkspace) Close() error {
 	if w.scanner != nil {
 		err = w.scanner.Close()
 	}
-	for _, sc := range w.frame.request.states {
-		if sc != nil {
-			err = errors.Join(err, sc.Close())
-		}
+	if sc := w.frame.request.scratch; sc != nil {
+		err = errors.Join(err, sc.Close())
 	}
 	if sc := w.frame.batch.wire.scratch; sc != nil {
 		err = errors.Join(err, sc.Close())
+	}
+	if reuseHTTPValues && w.repeats != nil {
+		for i := range w.repeats.slots {
+			if sc := w.repeats.slots[i].sc; sc != nil {
+				err = errors.Join(err, sc.Close())
+			}
+		}
 	}
 	*w = HTTPRegionWorkspace{}
 	return err
@@ -234,6 +250,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.out = w.out[:0]
 	w.prefixes = w.prefixes[:0]
+	w.late = w.late[:0]
 	w.windows = w.windows[:0]
 	w.values.slots = w.values.slots[:0]
 	w.content.values = w.content.values[:0]
@@ -254,6 +271,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		checkEnvelope: w.values.shadowing || w.wireTrace != nil && w.wireTrace.checkEnvelope,
 		screen:        w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
+	}
+	if w.business != nil && w.business.active {
+		w.budget.business = &w.business.variables
 	}
 	if w.context.screen && w.context.profile != nil && len(w.context.profile.published) > 0 {
 		w.budget.publishedBytes = -1
@@ -285,6 +305,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if w.context.active {
 		w.context.begin(&fd, b)
 	}
+	if w.budget.business != nil {
+		w.business.method(fd.Method)
+	}
 	names := len(b.identifiers) > 0 || w.budget.inlineName
 	if names {
 		// Retain one representative key if the caller requests a
@@ -303,7 +326,18 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		w.initTrace(n)
 	}
 	w.prepareGroups(b.slots)
+	// The global vector uses independent window and mean statistics in
+	// these coordinates. Audits, independent heaps and sampling can
+	// retain rejected candidates, so they always receive a full prefix.
+	w.delaySpectrum = !featureplan.Eager && n > cfg.Selection.MinK && !w.refocus && w.probe == nil &&
+		w.audit.contentMin() == 0 && w.sampling.active == 0 &&
+		(w.semantic == nil || w.semantic.values == nil)
+	// Keys are useful only when enough fields can be dropped. This
+	// controls extra work and storage, never heap capacity or eligibility.
+	w.delayKeys = w.delaySpectrum && n >= 16 && cfg.Selection.MinK < n/2 &&
+		(cfg.Selection.ExpandAt > 0 || cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < n)
 	if err := w.scan(); err != nil {
+		clear(w.late)
 		return HTTPRegionReport{}, err
 	}
 	ranks := w.top.Finish()
@@ -323,42 +357,48 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	values := n - w.totals.identifiers
 	count := httpFieldCount(values)
-	var route httpTokenSketch
-	route.addPrefixStr("R:", fd.EndpointTemplate)
+	// The pooled schema stops at 120. Only detached observations can
+	// omit the final eight coordinates. All APIs exposing region vectors
+	// (including scored shadow calls) must materialize the entire sketch.
+	var sketch httpTokenSketch
+	var route *httpTokenSketch
+	if !w.omitKeySketch || cfg.Model != nil || w.sampling.active > 0 || w.probe != nil {
+		route = &sketch
+		route.addPrefixStr("R:", fd.EndpointTemplate)
+	}
 	for j, r := range ranks {
 		i := r.Index
-		f := b.slots[i]
-		p := ParamSlot{Location: f.loc, Name: f.name}
-		copy(p.Vec2x[:88], w.prefixes[r.Slot][:])
+		f := &b.slots[i]
 		out := &w.out[j]
 		if windows {
 			out.Window = w.windows[r.Slot]
 		}
 		out.Identifier = w.views.fields[i].identifier
 		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
-		w.totals.finish(&w.views, i, &p, &w.budget.block, b, &route, count, &out.Vector)
+		if r.Slot < len(w.late) && w.late[r.Slot].n != 0 {
+			w.late[r.Slot].finish(&w.prefixes[r.Slot])
+		}
+		w.totals.finishPrefix(&w.views, i, f, &w.prefixes[r.Slot], &w.budget.block, b, route, count, &out.Vector)
 		if cfg.Model != nil {
 			out.Prediction = cfg.Model.Predict(&out.Vector)
 		}
 	}
 	for j, r := range nameRanks {
 		i := r.Index
-		f := b.slots[i]
-		p := ParamSlot{Location: f.loc, Name: f.name}
+		f := &b.slots[i]
 		slot := &w.identifiers.fields[r.Slot]
-		copy(p.Vec2x[:88], slot.prefix[:])
 		out := &w.out[len(ranks)+j]
 		out.Index, out.Name, out.Location, out.Rank = i, f.name, f.loc, r.Score
 		out.Identifier, out.Window = true, slot.window
-		w.totals.finish(&w.views, i, &p, &w.budget.block, b, &route, count, &out.Vector)
+		w.totals.finishPrefix(&w.views, i, f, &slot.prefix, &w.budget.block, b, route, count, &out.Vector)
 	}
 	if w.sampling.active > 0 {
-		w.sampling.finish(w, &route, count)
+		w.sampling.finish(w, route, count)
 	}
 	if global {
 		w.global.finish(w, values, count)
 		if w.probe != nil {
-			w.probe.finish(w, &route, count)
+			w.probe.finish(w, route, count)
 		}
 	}
 	return HTTPRegionReport{
@@ -370,29 +410,26 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 
 func (w *HTTPRegionWorkspace) prepareGroups(slots []httpParamRef) {
 	n := len(slots)
-	// Clearing a nonempty map also touches its unused buckets. Isolate
-	// the typical few-field request from the high-water mark of a form
-	// or a large document. releaseInput clears the active table.
+	// Avoid keeping peak storage for a subsequent sequence of small requests.
 	if w.groupPeak > 4096 && n < w.groupPeak/8 {
 		w.largeGroups = nil
+		w.views.groups = nil
 		w.groupPeak = 0
 	}
 	switch {
 	case n <= len(w.short.entries):
 		w.views.short = &w.short
 		w.short.refs = slots
-		w.views.groups = nil
 	case n <= 1024:
-		if w.mediumGroups == nil {
-			w.mediumGroups = make(map[httpGroup]httpGroupStats, n)
-		}
-		w.views.groups = w.mediumGroups
-	default:
-		if w.largeGroups == nil {
-			w.largeGroups = make(map[httpGroup]httpGroupStats, n)
-		}
+		w.views.index.begin(slots, &w.mediumGroups)
+	case uint64(n) <= 1<<32-1:
 		w.groupPeak = max(w.groupPeak, n)
-		w.views.groups = w.largeGroups
+		w.views.index.begin(slots, &w.largeGroups)
+	default:
+		// Preserve unlimited region counts beyond the compact index.
+		if w.views.groups == nil {
+			w.views.groups = make(map[httpGroup]httpGroupStats)
+		}
 	}
 }
 
@@ -409,6 +446,8 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 		clear(w.short.first[:])
 		w.views.short = nil
 	} else {
+		clear(w.views.index.rows)
+		w.views.index.refs, w.views.index.rows = nil, nil
 		clear(w.views.groups)
 	}
 	w.embed.sc = nil
@@ -431,11 +470,10 @@ func (w *HTTPRegionWorkspace) scan() error {
 		if w.proofPlan == nil {
 			w.proofPlan = w.structurePlan
 		}
-		// Cookies have no universal escape convention. Keep the literal
-		// view even when an encoded candidate produces a separate proof.
-		// Query, form and JSON values require only their declared view.
+		// Keep the literal cookie view. A nested event record also
+		// needs the canonical track alongside its declared field view.
 		var err error
-		if w.budget.cookieProof {
+		if w.budget.fullTrackProof {
 			err = w.scanner.SetTokenPlan(w.proofPlan)
 		} else {
 			err = w.scanner.SetFieldTokenPlan(w.proofPlan)
@@ -459,24 +497,104 @@ func (w *HTTPRegionWorkspace) scan() error {
 	if w.content.mode == ContentDetailed {
 		opts.ContentMinBytes = 1
 	}
+	// A cache or an independent observer can retain the full vector
+	// before the ranker chooses its winners. Leave their inputs eager.
+	w.deferRawSketch = w.delayKeys && w.headers == nil && w.semantic == nil && w.structure == nil &&
+		w.content.mode == ContentOff && !reuseHTTPValues
+	if !w.deferRawSketch {
+		opts.SkipSubMachines |= uint64(1) << e.subs.regionGrams
+	}
 	if err := w.scanner.Begin(0, opts, ragel.RegionLimits{}, w.visit); err != nil {
 		return err
 	}
 	cache := w.headers.begin(w)
-	for i, raw := range b.rawSlices {
+	w.batchStart = 0
+	reuse := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
+		!w.budget.arguments && !w.budget.dotQuote && w.audit.contentMin() == 0 &&
+		w.content.mode == ContentOff && w.sampling.active == 0 && w.probe == nil
+	// Only one value cache is active. The two-scratch variant takes
+	// precedence when built with both tags. A profile or a specialized
+	// report may inspect decoder state even for zero-risk values.
+	var memo *valueMemo
+	if reuseNeutralValues && reuse && !reuseHTTPValues && w.context.screen && w.values.filtering && w.collectWindows &&
+		w.context.profile == nil && w.context.builder == nil && !w.context.telemetry.active && !w.context.securityReport.active &&
+		len(b.rawSlices) >= 48 {
+		if w.neutral == nil {
+			w.neutral = new(valueMemo)
+		}
+		memo = w.neutral
+		defer memo.reset()
+	}
+	var repeats httpRepeatPlan
+	probeValues := reuseHTTPValues && reuse && len(b.rawSlices) >= 48
+	if probeValues {
+		defer w.clearHTTPRepeats()
+	}
+	var keys rollingGramKeys
+	var prior []byte
+	var first, queued int
+	b.stats.BatchedFields, b.stats.PayloadBatches = 0, 0
+	for i := 0; i < len(b.rawSlices); i++ {
+		raw := b.rawSlices[i]
 		var v PVec2x
+		var projection pendingSpectrum
+		var pending *pendingSpectrum
+		if w.delaySpectrum && !w.views.fields[i].identifier {
+			pending = &projection
+			if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingScalar {
+				projection.grams = &keys
+			}
+		}
+		decimal := false
 		switch {
 		case len(raw) == 0:
 			// Empty field has a zero payload prefix.
+		case len(raw) <= 4 && projectDecimal(raw, &v):
+			decimal = true
+		case projection.grams != nil && raw[0]-'0' <= 9 && collectDecimalKeys(raw, &v, pending):
+			decimal = true
 		case len(raw) <= 24 && isStrictCleanNumericScalar(raw):
-			projectScalar(raw, cleanNumber, &v)
+			decimal = raw[0] >= '0' && raw[0] <= '9'
+			projectScalarCandidate(raw, cleanNumber, &v, pending)
 		case len(raw) <= 64 && isStrictCleanUUIDOrHex(raw):
-			projectScalar(raw, cleanHex, &v)
+			projectScalarCandidate(raw, cleanHex, &v, pending)
 		case len(raw) <= 23 && isStrictCleanAlphaIdent(raw, e):
-			projectScalar(raw, cleanIdent, &v)
+			projectScalarCandidate(raw, cleanIdent, &v, pending)
 		default:
 			var err error
-			if cache != nil && cache.lookup(w, i, raw) {
+			queued++
+			if reuse && len(raw) == len(prior) && len(raw) >= 8 && len(raw) <= 64 && bytes.Equal(prior, raw) && w.shareLane(first, i) {
+				// Preserve the visitor sequence and eight-lane batch
+				// boundaries, including the final partial batch.
+				if queued%httpScanLanes == 0 {
+					w.extendRun(first, i, raw)
+				}
+				if _, err = w.scanner.Push(-1, nil); err != nil {
+					return err
+				}
+				// A run ending this batch may also have completed
+				// one or more subsequent batches in its callback.
+				// Only the final batch of the message may be partial.
+				if i+1 < w.batchStart {
+					i = w.batchStart - 1
+				}
+				continue
+			}
+			first, prior = i, raw
+			if reuseNeutralValues && memo != nil {
+				if reserve, hit := memo.lookup(w, i, raw); reserve {
+					// A pin requires its own callback. Exclude this lane
+					// from adjacent runs, including on an admission scan.
+					prior = nil
+					if hit {
+						raw = nil
+					}
+				}
+			}
+			if probeValues && repeats.admit(w, i, raw, &opts) {
+				// The callback owns the original position in this batch.
+				raw = nil
+			} else if cache != nil && cache.lookup(w, i, raw) {
 				// Keep the original batch position. Fast scalars finish
 				// immediately, so observing this field early could change
 				// floating-point sums, peer statistics and heap eviction.
@@ -508,14 +626,17 @@ func (w *HTTPRegionWorkspace) scan() error {
 		if w.structure != nil {
 			w.views.fields[i].fastScalar = true
 		}
-		w.observe(i, &v, nil, ragel.SyntaxWindow{})
+		w.observe(i, &v, nil, ragel.SyntaxWindow{}, pending, decimal)
 		w.audit.field(w, i, &v, nil)
 	}
 	st, err := w.scanner.Finish()
+	if reuseHTTPValues && w.repeats != nil && w.repeats.err != nil {
+		return w.repeats.err
+	}
 	b.stats.InputFields = len(b.slots)
 	b.stats.PayloadBytes = w.budget.used
-	b.stats.BatchedFields = st.Scanned
-	b.stats.PayloadBatches = st.Batches
+	b.stats.BatchedFields += st.Scanned
+	b.stats.PayloadBatches += st.Batches
 	return err
 }
 
@@ -533,9 +654,98 @@ func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine)
 		sc.TrackChainHits(ragel.TrackRaw, id) == n && sc.TrackChainHits(ragel.TrackDecoded, id) == n
 }
 
+// RegionScanner commits on every eighth Push. Count enqueued lanes,
+// including placeholders. Fast scalar observations do not consume lanes.
+const httpScanLanes = 8
+
+// Form a run only while its first lane is still pending.
+// They must use the same plus and string-decoding mode. There is no
+// retained input, hash collision risk or reuse between requests.
+func (w *HTTPRegionWorkspace) shareLane(head, i int) bool {
+	if head < w.batchStart {
+		return false
+	}
+	h := &w.views.fields[head]
+	if head+1+int(h.copies) != i || h.copies >= httpScanLanes-1 || !w.sameValueMode(head, i) {
+		return false
+	}
+	h.copies++
+	return true
+}
+
+func (w *HTTPRegionWorkspace) sameValueMode(head, i int) bool {
+	b := &w.frame.batch
+	h, m := &w.views.fields[head], &w.views.fields[i]
+	if h.container != m.container ||
+		m.identifier || h.identifier || m.quotedRecord || h.quotedRecord || m.argument != 0 || h.argument != 0 ||
+		m.component != httpValueOnly || h.component != httpValueOnly {
+		return false
+	}
+	loc := b.slots[i].loc
+	if b.slots[head].loc != loc || (loc != LocQuery && (loc != LocBody || m.container != httpForm && m.container != httpJSON)) {
+		return false
+	}
+	return true
+}
+
+// Called at the last occupied lane of the current batch. Future blocks
+// can be folded only if every field is identical, contiguous and would
+// enqueue a lane. An incomplete block may be followed by an immediate
+// scalar observation, so use one only at the very end of the frame.
+func (w *HTTPRegionWorkspace) extendRun(head, i int, raw []byte) {
+	data := w.frame.batch.rawSlices
+	// copies is a uint8. A longer run starts a new group.
+	stop := i + 1
+	for stop < len(data) && stop-head <= 255 && bytes.Equal(raw, data[stop]) && w.sameValueMode(head, stop) {
+		stop++
+	}
+	n := stop - i - 1
+	if stop != len(data) {
+		n -= n % httpScanLanes
+	}
+	w.views.fields[head].extraCopies = uint8(n)
+}
+
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
+	if i < 0 { // Already visited in the preceding run.
+		return
+	}
+	w.batchStart = i + 1 + int(w.views.fields[i].copies) + int(w.views.fields[i].extraCopies)
+	var repeated *httpRepeatedValue
+	if reuseHTTPValues && w.views.fields[i].repeatSlot != 0 {
+		raw = w.frame.batch.rawSlices[i]
+		var hit bool
+		repeated, hit = w.repeats.get(w, i, raw)
+		if repeated == nil {
+			return
+		}
+		sc = repeated.sc
+		if hit {
+			w.captureLane(i, len(raw), sc)
+			w.embed.sc, w.embed.keepTypeEvidence = sc, false
+			meta := &w.views.fields[i]
+			var pending *pendingSpectrum
+			if w.delaySpectrum {
+				pending = &repeated.spectrum
+			}
+			w.observeRun(i, meta.copies, sc, &repeated.prefix, pending)
+			meta.copies = 0
+			return
+		}
+	}
+	slot := -1
+	if reuseNeutralValues {
+		var hit bool
+		if slot, hit = w.neutral.consume(i); hit {
+			entry := w.neutral.prefix(slot)
+			var v PVec2x
+			copy(v[:88], entry.prefix[:])
+			w.observe(i, &v, nil, entry.window, nil, false)
+			return
+		}
+	}
 	probe := w.headers.consume(i)
 	if len(raw) == 0 {
 		// Empty scalars never reach the scanner. This slot represents
@@ -544,9 +754,72 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		entry := probe.entry
 		var v PVec2x
 		copy(v[:88], entry.prefix[:])
-		w.observe(i, &v, nil, entry.window)
+		w.observe(i, &v, nil, entry.window, nil, false)
 		return
 	}
+	w.captureLane(i, len(raw), sc)
+	meta := &w.views.fields[i]
+	w.embed.sc = sc
+	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
+	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
+	var summary segmentSummary
+	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
+	if w.refocus && w.content.mode != ContentOff {
+		// Legacy Refocus can overwrite the lane with a window. Observers
+		// requested a profile for the entire original region.
+		w.content.beforeRefocus = describeViews(w.engine, sc, w.decodeLimit(), w.content.mode)
+	}
+	var v PVec2x
+	var projection pendingSpectrum
+	var pending *pendingSpectrum
+	if w.delaySpectrum && probe == nil && !meta.identifier {
+		pending = &projection
+	}
+	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPendingRaw {
+		r := sc.TrackSubState(ragel.TrackRaw, w.engine.subs.regionGrams).(*regionSketchKeys)
+		if r.n > 0 {
+			if pending != nil && meta.copies == 0 {
+				pending.grams = r.keys
+				pending.rawCount = r.n
+			} else {
+				// Identifiers need a complete prefix. A run can share one
+				// completed sketch across all of its logical fields.
+				projectGramKeys(&sc.Stats.RawSketch12, r.keys[:r.n])
+			}
+		}
+	}
+	fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
+	if w.refocus && sc.Stats.BytesTotal < len(raw) {
+		w.refocused++
+	}
+	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
+	if reuseHTTPValues && repeated != nil {
+		// Save the input to screening. Every field still has its own
+		// metadata, context, peers, rank, evidence and admission.
+		repeated.prefix, repeated.spectrum = v, projection
+	}
+	if meta.copies != 0 {
+		w.observeRun(i, meta.copies, sc, &v, pending)
+		meta.copies = 0
+		return
+	}
+	// Check before and after screening. Some contextual exceptions
+	// remove an otherwise active coordinate.
+	if reuseNeutralValues && slot >= 0 && maxParamSlotAttack(&v) != 0 {
+		slot = -1
+	}
+	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow, pending, false)
+	w.audit.field(w, i, &v, &summary)
+	if reuseNeutralValues && slot >= 0 {
+		w.neutral.remember(w, i, slot, &sc.Stats, &v, pending)
+	}
+	if probe != nil {
+		probe.remember(w, &sc.Stats, &v)
+	}
+}
+
+// Run once for each logical field, even when its scan is shared.
+func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 	meta := &w.views.fields[i]
 	meta.capture(sc)
 	// A low-rank field may never own a slot. Preserve anomalous bytes
@@ -568,7 +841,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			w.values.blockPass = true
 		}
 	}
-	if len(raw) > w.decodeLimit() {
+	if n > w.decodeLimit() {
 		// The raw track still saw every byte. Decoded tracks are partial.
 		meta.truncated = true
 		w.frame.batch.stats.mark(HTTPFieldDecodeLimit)
@@ -576,30 +849,45 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	if w.structure != nil && w.semantic == nil {
 		w.observeStructure(i, sc)
 	}
-	w.embed.sc = sc
-	w.embed.gateDocumentLexers = w.context.screen
-	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
-	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
-	var summary segmentSummary
-	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
-	if w.refocus && w.content.mode != ContentOff {
-		// Legacy Refocus can overwrite the lane with a window. Observers
-		// requested a profile for the entire original region.
-		w.content.beforeRefocus = describeViews(w.engine, sc, w.decodeLimit(), w.content.mode)
+}
+
+// The pre-screening vector depends only on the value and decoder.
+// Keep all field-specific evidence, screening, ranking, budgets and
+// floating-point updates in the original order, in the same callback.
+func (w *HTTPRegionWorkspace) observeRun(first int, copies uint8, sc *ragel.Scratch, prefix *PVec2x, pending *pendingSpectrum) {
+	m := &w.views.fields[first]
+	end := first + int(copies) + 1
+	w.observeSharedBatch(first, end, true, sc, prefix, pending)
+	// Subsequent batches share a completed scan, but each value
+	// retains its own location, metadata, trace, rank and admission.
+	// Count each completed payload batch here instead of submitting
+	// a batch of empty inputs to RegionScanner.
+	for stop := end + int(m.extraCopies); end < stop; {
+		next := min(stop, end+httpScanLanes)
+		w.observeSharedBatch(end, next, false, sc, prefix, pending)
+		w.frame.batch.stats.BatchedFields += next - end
+		w.frame.batch.stats.PayloadBatches++
+		end = next
 	}
-	v := evaluatePreScannedSegmentVector(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary)
-	if w.refocus && sc.Stats.BytesTotal < len(raw) {
-		w.refocused++
-	}
-	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
-	w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow)
-	w.audit.field(w, i, &v, &summary)
-	if probe != nil {
-		probe.remember(w, &sc.Stats, &v)
+	m.extraCopies = 0
+}
+
+func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, sc *ragel.Scratch, prefix *PVec2x, pending *pendingSpectrum) {
+	for i := start; i < end; i++ {
+		if !captured || i != start {
+			w.captureLane(i, len(w.frame.batch.rawSlices[i]), sc)
+		}
+		v := *prefix
+		var plan *pendingSpectrum
+		if pending != nil {
+			p := *pending
+			plan = &p
+		}
+		w.observe(i, &v, &sc.Stats, sc.Stats.SyntaxWindow, plan, false)
 	}
 }
 
-func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow) {
+func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal bool) {
 	f := w.frame.batch.slots[index]
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
 		if w.context.evidence.Kind == 0 {
@@ -621,7 +909,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			w.screenPrimitives(v, w.embed.sc)
 		}
 	}
-	// Only empty fields, clean scalar projections and cached headers
+	// Only empty fields, clean scalars and cached projections
 	// arrive without scan stats. Cache admission requires zero risk.
 	// For scanned fields use the final projection after screening.
 	var risk float32
@@ -641,12 +929,26 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		score = .01 + .02*risk
 	} else {
 		w.totals.observe(&w.views, index, f.loc, f.name, v, risk)
+		if w.budget.business != nil {
+			w.business.field(w, index, v, st)
+		}
 		score = httpRegionScore(v, risk)
 		if w.collectGlobal {
-			w.global.observe(v, f.loc, risk, score, window)
+			if decimal {
+				w.global.observeDecimal(v)
+			} else {
+				w.global.observeSelected(v, f.loc, risk, score, window, w.values.globalPeaks)
+			}
 		}
-		if w.ranker != nil {
-			score = w.ranker.rank(v[:88], score)
+		if r := w.ranker; r != nil && len(r.trees) != 0 {
+			if pending == nil || pending.n == 0 {
+				score = r.rank(v[:88], score)
+			} else if p, ok := r.tryBandRank(v[:88], true); ok {
+				score = regionPriority(p, score)
+			} else {
+				pending.finish(v, st)
+				score = regionPriority(r.fullProbability(v[:88]), score)
+			}
 		}
 	}
 	if w.trace != nil || w.wireTrace != nil {
@@ -693,6 +995,15 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		}
 	}
 	if ok {
+		if slot < len(w.late) && w.late[slot].n != 0 {
+			w.late[slot] = retainedSpectrum{}
+		}
+		if pending != nil && pending.n != 0 {
+			if !w.delayKeys || w.values.active && (!w.values.filtering || risk >= minHTTPValueRisk) ||
+				!w.saveSpectrum(slot, v, st, pending) {
+				pending.finish(v, st)
+			}
+		}
 		if w.semantic != nil {
 			w.semantic.capture(w, slot, index, st != nil)
 			if st != nil && w.semantic.values != nil {

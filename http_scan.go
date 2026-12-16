@@ -63,7 +63,9 @@ type HTTPScanStats struct {
 
 	// InputFields includes fast scalars and overflow candidates. ScalarFields
 	// counts fallbacks to segmented embedding. Their internal scans are not
-	// part of PayloadBatches.
+	// part of PayloadBatches. BatchedFields and PayloadBatches include
+	// fields evaluated in batches using a shared projection for
+	// identical values.
 	InputFields, PayloadBatches, BatchedFields, ScalarFields, PayloadBytes int
 
 	// Trivial cookie filtering precedes overflow. Of the overflow candidates,
@@ -114,54 +116,86 @@ func (s *httpScanScratch) scan(prog *ragel.Program, data []byte, stats *HTTPScan
 	return s.scratch
 }
 
-// Each distinct HTTP region is submitted once. Ragel gives every region
-// separate state, coalescing eligible regions into one C call. Do not join
-// slices with a sentinel. Every possible byte can occur in a request.
-type requestScan struct {
-	program *ragel.Program
-	states  [4]*ragel.Scratch
+// Protocol scans only need boolean observations. Keep the flags, never
+// the scratch borrowed from a region visitor. Each region is independent
+// and there is no sentinel that could match across a boundary.
+type httpProtocolFlags [ragel.FlagWords]uint64
+
+func (f *httpProtocolFlags) HasFlag(id ragel.FlagID) bool {
+	return id < ragel.MaxFlags && f[id>>6]&(1<<(id&63)) != 0
 }
 
-func (s *requestScan) scan(path, ua, body, originHost []byte, stats *HTTPScanStats) (pathState, uaState, bodyState, originState *ragel.Scratch) {
-	p := getRulesEngine().requestProg
-	if s.program != p {
-		*s = requestScan{program: p}
-	}
-	var inputs [4][]byte
-	n := 0
-	for i, part := range [4][]byte{path, ua, body[:min(len(body), 2048)], originHost} {
-		if len(part) == 0 {
-			continue
-		}
-		if s.states[n] == nil {
-			sc, err := p.NewScratch()
-			if err != nil {
-				panic(err)
+type requestScan struct {
+	program *ragel.Program
+	scratch *ragel.RegionScanner
+	visit   ragel.RegionVisitor
+	flags   [4]httpProtocolFlags
+}
+
+func (s *requestScan) consume(i int, _ []byte, sc *ragel.Scratch) {
+	dst := &s.flags[i]
+	n := s.program.NumFlags()
+	for base := 0; base < n; base += 64 {
+		var word uint64
+		for j := base; j < min(n, base+64); j++ {
+			if sc.HasFlag(ragel.FlagID(j)) {
+				word |= 1 << uint(j&63)
 			}
-			s.states[n] = sc
 		}
-		switch i {
-		case 0:
-			pathState = s.states[n]
-		case 1:
-			uaState = s.states[n]
-		case 2:
-			bodyState = s.states[n]
-		case 3:
-			originState = s.states[n]
-		}
-		inputs[n] = part
-		n++
-		stats.ProtocolBytes += len(part)
+		dst[base>>6] = word
 	}
-	if n > 0 {
-		if err := p.ScanStreamBatch(inputs[:n], 0, ragel.StreamOptions{SkipLegacyMaterialize: true}, s.states[:n]); err != nil {
+}
+
+func (s *requestScan) begin(p *ragel.Program) {
+	if s.program != p {
+		scanner, err := p.NewRegionScanner()
+		if err != nil {
 			panic(err)
 		}
-		stats.ProtocolCalls++
-		stats.ProtocolRegions += n
+		if s.scratch != nil {
+			s.scratch.Close()
+		}
+		*s = requestScan{program: p, scratch: scanner, visit: s.consume}
 	}
-	return
+	if err := s.scratch.Begin(0, ragel.StreamOptions{SkipLegacyMaterialize: true}, ragel.RegionLimits{}, s.visit); err != nil {
+		panic(err)
+	}
+}
+
+func (s *requestScan) submit(i int, part []byte) {
+	if _, err := s.scratch.Push(i, part); err != nil {
+		panic(err)
+	}
+}
+
+func (s *requestScan) finish(stats *HTTPScanStats) {
+	covered, err := s.scratch.Finish()
+	if err != nil {
+		panic(err)
+	}
+	stats.ProtocolCalls += covered.Batches
+	stats.ProtocolRegions += covered.Scanned
+	stats.ProtocolBytes += covered.Bytes
+}
+
+func (s *requestScan) scanWire(p *ragel.Program, data []byte, stats *HTTPScanStats) *httpProtocolFlags {
+	s.begin(p)
+	s.submit(0, data)
+	s.finish(stats)
+	return &s.flags[0]
+}
+
+func (s *requestScan) scan(path, ua, body, originHost []byte, stats *HTTPScanStats) (pathState, uaState, bodyState, originState *httpProtocolFlags) {
+	s.begin(getRulesEngine().requestProg)
+	var out [4]*httpProtocolFlags
+	for i, part := range [4][]byte{path, ua, body[:min(len(body), 2048)], originHost} {
+		if len(part) > 0 {
+			s.submit(i, part)
+			out[i] = &s.flags[i]
+		}
+	}
+	s.finish(stats)
+	return out[0], out[1], out[2], out[3]
 }
 
 // Accumulate a few byte classes while framing names. Each lane fits

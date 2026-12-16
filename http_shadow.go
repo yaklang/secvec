@@ -123,7 +123,12 @@ func (d *HTTPDetector) ShadowInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 	if w != nil {
 		w.values.shadowing, w.values.basis = true, HTTPBasisUnknown
 	}
-	r, err := d.DetectInto(raw, cfg, profile, w)
+	var score float64
+	var dst *float64
+	if opts.Scores {
+		dst = &score
+	}
+	r, err := d.detectInto(raw, cfg, profile, w, dst)
 	if w != nil {
 		w.values.shadowing = false
 	}
@@ -157,7 +162,7 @@ func (d *HTTPDetector) ShadowInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 		s.Reasons |= HTTPUnsupportedRequestLine | HTTPProtocolDiscrepancy | HTTPUnclearCoverage
 	}
 	if opts.Scores {
-		s.RequestScore = d.requestScore(&r, w)
+		s.RequestScore = score
 		s.Scored = true
 	}
 	if r.Alert {
@@ -228,7 +233,7 @@ func (s *HTTPShadowDecision) corroborate(r *HTTPDetection, w *HTTPRegionWorkspac
 		s.Status |= HTTPStatusUnknownContext
 	}
 	s.Family = s.Behavior.family()
-	if s.Behavior == HTTPBehaviorTemplateProbe || s.Behavior != 0 && s.Family == "" {
+	if s.Behavior == HTTPBehaviorTemplateProbe || s.Behavior == HTTPBehaviorPromptDirective || s.Behavior != 0 && s.Family == "" {
 		s.Reasons |= HTTPUnsupportedBehavior
 	}
 	if s.Location == "" || uint(s.Index) >= uint(len(w.views.fields)) {

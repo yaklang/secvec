@@ -2,13 +2,14 @@
 
 [Quick start and upgrade guide](../README.md) · [Examples](../examples/README.md) · [Feature index](DIMENSIONS.md)
 
-These notes cover the lower-level entry points in v0.3.0. Run shell commands from the repository root. Go fragments use the package name `secvec`. The [standalone examples](../examples) include imports, initialization and cleanup.
+These notes cover the lower-level entry points in this checkout. Run shell commands from the repository root. Go fragments use the package name `secvec`. The [standalone examples](../examples) include imports, initialization and cleanup.
 
 | Task | Start here |
 | --- | --- |
 | Inspect documents and context | [Payloads](#detecting-a-payload-without-http-context) |
 | Choose K from bounded candidates | [HTTP regions](#http-region-selection) |
 | Apply a frozen site profile | [Context and anomalies](#inspecting-http-context-and-site-anomalies) |
+| Classify application workloads | [Business types](#classifying-business-types) |
 | Distinguish a name from a value | [Field roles](#tiered-http-decisions-and-cookie-values) |
 | Check coverage and resolve reviews | [Screening](#screening-http-traffic) · [Review](#resolving-http-reviews-inline) |
 | Integrate with a gateway | [Shadow advice](#evaluating-a-shadow-policy) · [Workers](#bounded-shadow-workers) |
@@ -83,6 +84,13 @@ positions per segment. Evidence chains do not cross segment boundaries.
 The short-input context model has its own schema and training inputs.
 See [the offline trainer](../cmd/secvec-payload-context/fit.py) and
 [its versioned input hashes](../cmd/secvec-payload-context/v1.json).
+
+For short, single-segment text the detector can associate a lexical
+match with its role in a source excerpt, a reference inside prose or
+a local variable inside a template. These checks use the scanned
+coordinates and require the matching delimiters. The original
+`Prediction` stays available on a contextual pass. Partial matches
+and independent evidence still go through the ordinary detector.
 
 ### Inspecting content while detecting attacks
 
@@ -438,6 +446,12 @@ case result.Resolution != 0:
   number and can be matched against `HTTPRegion.Index`. A field outside
   top-K can still trigger an alert. The record contains no request bytes.
   A zero kind leaves the model and context checks responsible for the decision.
+* `HTTPBehaviorPromptDirective` records a scoped instruction in an explicit
+  input field or the user's content in a JSON `messages` array. The scanner
+  binds the action and its object on one track. The role may follow the
+  content on the wire. Separate elements cannot provide a missing role.
+  This behavior is observational in shadow mode and cannot authorize
+  `WouldBlock`. Other security checks still cover all fields.
 * `HTTPBehaviorSystemPath` records a sensitive file reference with paired
   anomalous separators or repeated traversal in one field. The independent
   `HTTPExposureProbe` signal identifies GET or HEAD requests for private
@@ -707,6 +721,146 @@ preserves findings and returns an error with incomplete `REVIEW` advice.
 `Advice.Status` includes capture and selection gaps beyond `Stats`. Bound
 queues upstream. Drain active calls before closing a worker.
 
+### Classifying business types
+
+The [business example](../examples/12_business/main.go) requires a build
+with `minirehs_regions` and the optional business APIs added after v0.3.0.
+Use it to break down false positives, coverage gaps and review rates by
+workload. Keep unknown requests in the denominator. Labels have no effect
+on security decisions, admission, ranking or enforcement.
+
+`HTTPWorker.InspectBusiness` returns the usual observation and a separate
+copyable summary. `ShadowBusinessInto` accepts the same capture options as
+`ShadowInto`. Reserve `DetectBusinessInto` for a complete input. Classification
+uses scalar and scanned fields before Top-K selection. A field in a separate
+object, array item, RPC frame or embedded multipart JSON document cannot
+supply a missing partner. Cookie and query roles also stay separate. A named
+GraphQL selection can bind to the exact `operationName` in that object.
+For JSON requests, the observer also links up to three declared variables,
+eight uses and the corresponding scalar members of `variables`. It checks
+the shapes of `ID`, `String`, `Boolean`, `Int` and `Float`. This covers
+a subset of GraphQL. It does not validate the schema. The presence of
+both keys alone is a weaker signal.
+
+1. Assign approved labels and independent source or template groups offline.
+   Put each original and its derivatives in the same data split and group.
+   Fit only complete records. Use a separate calibration split and measure
+   transfer on unseen applications. Never learn from unauthenticated traffic
+   or use the classifier's output as a security label.
+2. Use `HTTPProfile.WithBusinessAliases` for trusted service-specific key
+   names. For example, map `copies` to `quantity` at `LocBody`. Names and
+   locations match exactly. Built-in roles include `sku` and `quantity`,
+   `q` and `page`, `role` and `content`, and `metric` and `value`. The
+   immutable vocabulary belongs to the service profile. Select it from
+   trusted service configuration. An identical request can have different
+   meanings in different applications.
+3. `FitHTTPBusiness` deduplicates identical vectors within each group, gives
+   each group one vote, and fits up to three spherical centers per label
+   by default. A center learns value kinds for paired roles. For example,
+   a numeric reading and a JSON boolean reading can both be valid when
+   each occurs in enough independent groups. An unrelated `value` in
+   another object contributes no support. The 134-dimensional projection
+   distinguishes time, reading and quantity roles, including text, numbers
+   and JSON booleans. The shape of a document has a separate weight from
+   the bound roles. For example, attaching a structured preferences field
+   to a metric leaves the metric and reading relationship intact. A lone
+   document does not supply a missing value or link different objects.
+   `MarshalBinary` exports the centers, labels, aggregate support and
+   options. Verify the source of the artifact before calling
+   `ParseHTTPBusinessModel`. The embedded SHA-256 checks for corruption.
+   A frozen model can be shared by concurrent workers.
+4. Use `model.Classify(&summary)`. A match requires sufficient group support,
+   cohesion, similarity and margin over other labels. The scores are
+   cosines. `Center` indexes the frozen artifact only.
+   Every abstention has an empty label. Inspect `Status` to distinguish
+   unknown input, incomplete capture, sparse support, distance and ambiguity.
+   `Mismatch` identifies paired roles whose observed value kind lacks
+   support in the nearest center. A center may have many groups with no
+   single value kind supported by enough of them. In that case the model
+   withholds the label. The result contains no raw values.
+   Only 32 distinct objects containing recognized keys are tracked. Overflow
+   prevents classification without shortening the security scan. A request
+   with just a path and headers provides insufficient business data.
+
+If an operation moves between query, form and JSON, try
+`FitHTTPBusinessContent(examples, options)` with the same observations.
+This alternative groups requests by roles, value shapes and ordered pairs
+within the same object. A change of carrier alone contributes no weight.
+For example, a metric name accompanied by a sentence differs from a
+sentence accompanied by a short reading. Each observed combination needs
+support from `MinGroups` independent groups in the nearest center.
+
+For a JSON `messages` array the content model also recognizes text parts
+inside their owning message. It binds user and assistant text separately.
+A message containing exactly `role` and `content` can carry a string or a
+list of parts. A supported part contains `type` and `text`. The types
+`input_text` and `output_text` must agree with the speaker, while `text`
+works for either. The model learns which speakers occur together and
+whether unmatched keys are present. Missing support can set
+`Mismatch & HTTPBusinessMessage` and withhold the label. The transport
+projection and `summary.Signals()` retain the original object boundaries.
+Run `go run -tags minirehs_regions ./examples/12_business -content` to
+compare identical content assigned to different speakers.
+
+Choose the fitting mode offline. The serialized model records its
+projection, so the application uses `Classify` in both cases. Existing
+business artifacts keep their previous behavior. Deploy the reader with
+content support before sending a new artifact to a worker.
+
+For deployment, `bound, err := model.BindVocabulary(profile)` pins a copy
+to a specific alias mapping. Nil pins the built-in vocabulary. The original
+model stays portable. Marshal the bound copy to persist the fingerprint.
+It includes the locations, names and targets, independent of entry order.
+The model does not store the alias strings. At startup check
+`bound.AcceptsVocabulary(profile)`. A complete observation made under a
+different vocabulary yields `HTTPBusinessVocabularyMismatch` and no label.
+This check cannot detect a wrong service choice if both the model and
+vocabulary belong to that other service. Authenticate both artifacts.
+
+The first preview stored document shape and bound roles in one block.
+Loading or re-encoding those business models preserves their original
+weighting. To adopt separate weights, refit the centers using approved
+examples and validate the new artifact before switching traffic.
+
+Check `summary.Gaps()` when `summary.Complete()` is false. Both direct and
+shadow detection with a confirmed complete capture reject unreliable
+observations, including repeated invalid encodings. A security alert may
+still have complete coverage. Keep the security result and exclude the
+observation from fitting. The scope and variable limits apply only to
+this classifier. An unverified or missing capture cannot yield a label.
+
+To measure relation coverage before fitting a model, use
+`secvec-scale-bench -mode shadow -business-observe` on complete frames.
+`business_relations` gives record, alert, review and matched counts.
+Each complete observation contributes to one of `any`, `none` or `conflict`.
+The individual relations within `any` can overlap. An event and a metric
+can both be present in one request. These counts measure field relationships.
+Verifying the business categories requires labels. `business_relation_sha256` covers the
+ordered signal masks, gaps and conflicts, independently of the model.
+
+For a paired offline load test, use `-business-model path/to/model`
+with identical frames, worker count and capture options.
+Both modes accept `-business-aliases path/to/aliases.json` with an array
+of `HTTPBusinessAlias` objects, for example
+`[{"location":"body","name":"copies","as":"quantity"}]`. Supply each
+key once in lowercase or with its initial capitalized. Files must be
+UTF-8 without replacement characters. The benchmark checks bound
+vocabularies before replay. It records the alias file hash
+alongside the model hashes. File hashes include formatting. The report keeps
+`business_statuses` and `business_reference_sha256` separately from the
+security `reference_sha256`. Compare the latter with a run that omits
+the business model. The serial reference and each worker must agree on
+every status, matched center and gap mask. The `business_gaps` counters
+count each cause once per request. Multiple causes can overlap, so use
+`business_statuses.incomplete` to count distinct incomplete observations.
+No class names are written to the report.
+Each frame contributes to one `business/` group. Matched requests use
+`business/center/<index>`. Look up `model.Center(index)` with the model
+identified by the report's hash. Other groups use the abstention status.
+The groups include timings, alerts, reviews and complete detection counts.
+An alert count alone cannot measure the false positive rate. Compare
+against independently reviewed labels for the same population.
+
 ### Private aggregate telemetry and offline load tests
 
 `github.com/yaklang/secvec/telemetry` records counters only. Use `NewScope`
@@ -742,6 +896,13 @@ stdin without opening sockets. Capture defaults to unknown, so certified
 throughput is zero unless the input contract justifies `-capture complete`.
 The default requires wire framing. `-wire=false` selects delimited records.
 Every admitted result is checked against an uncached serial shadow scan.
+Both paths use the same byte budget across reloads. For example,
+`-stage-bytes 524288 -standard-bytes 131072 -record-reserve` reserves
+space for larger plain bodies, multipart uploads and untransformed JSON
+or form records. Each structured field and each transport, content, charset
+or MIME decoder keeps the 128 KiB limit. The request admission cap is
+independent. Omitting both reserve flags keeps uniform stage limits.
+
 Reload verifies the exact embedded review asset, then alternates equivalent
 plans. The input digest includes framing and labels. Wall throughput includes
 work distribution, optional counters and comparison. Latency measures
@@ -1064,6 +1225,32 @@ Report reviews, incomplete inspections and policy violations separately.
 Pair two revisions with `--previous`, `--previous-revision` and `--diff`
 on the same ordered frames. Use `performance.py` for B11. Blind scoring
 requires the frozen revision, settings and corpus manifest.
+
+**Checking a WCP archive for binary body changes**
+
+Some B07 development frames were made by re-encoding every JSON `data`
+string as UTF-8 and replacing Content-Length. A string representing one
+octet per character can then produce a longer, invalid binary message
+whose rewritten length still matches. To measure this on a separate
+copy, supply the original WCP objects as UTF-8 JSONL, one per line,
+preserving header order, original lengths and values. Supply matching
+rows from both classes. Keep the source and both frame sets private.
+
+```sh
+python3 "$bench/wcp_octets.py" --projection protobuf --framed "$frames" \
+    --archive "$work/wcp-archive.jsonl" --out "$work/protobuf-view"
+```
+
+Run `--projection gzip` with its own output directory to check compressed
+entities separately. The tool requires an exact digest match to the legacy
+request, a reversible one-byte mapping and a matching archived length.
+Protobuf requires an unencoded `application/x-protobuf` record. Gzip also
+requires one complete member with a valid checksum and at most 4 MiB of
+output. Ambiguous or unmatched records stay byte-identical. Each copy
+retains all frame IDs, labels and order in `requests.bin`. The manifest
+records the input and output digests. `changes.jsonl` links each changed
+ordinal to its parent. Report each view separately. Keep the original
+scores and never infer an upstream decoding contract from this check.
 
 For a paired enforcement audit use two replay executables on identical
 ordered frames. Use `-shadow complete` only with a confirmed capture

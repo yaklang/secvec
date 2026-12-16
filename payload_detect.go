@@ -133,6 +133,12 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 		}
 		defer s.ws.sc.SetSyntax(ragel.SyntaxOptions{})
 	}
+	// Only a closed, multi-segment call can reuse a prediction.
+	// A visitor or a custom lexical projector can observe or change
+	// state between predictions. Keep their per-segment calls intact.
+	if len(s.spans) >= 4 && structure == nil && visit == nil && views == nil && mode == ContentOff && m.canReuseDocumentPredictions() {
+		return m.detectDocument(&s)
+	}
 	var doc payloadDocument
 	for s.next() {
 		if structure != nil && structure.whole != nil {
@@ -174,24 +180,20 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
 			result.finalize(s.engine, &s.sum)
+			if result.Alert && result.Family == ClassPromptInjection {
+				s.refinePrompt(&result)
+			}
 			// Prefer a complete, located behavior to a segment label
 			// without a matching span. Preserve other localized alerts.
-			if (!result.Alert || !result.Evidence.Localized) && !s.boundScalar(&result) && !s.linkWitness(&result) && !s.argumentWitness(&result) {
-				s.attributeWitness(&result)
+			if !result.Alert || !result.Evidence.Localized {
+				s.resolveWitness(&result)
 			}
 			return result, nil
 		}
-		confirmed := s.documentWitness(&result)
-		doc.add(s.engine, s.ws.sc, &s.sum, &result, confirmed)
-		if !doc.plain.result.Alert && s.attributeWitness(&result) {
-			// Document-level source classification still wins. This
-			// fallback is only evidence for the ordinary text view.
-			doc.plain = payloadCandidate{result: result, rank: result.Risk}
-		}
+		doc.observe(&s, &result)
 		if structure != nil && structure.rank != nil {
 			structure.rank.retain(&doc)
 		}
-		doc.bytes += len(s.bytes)
 	}
 	if s.err != nil {
 		return doc.incomplete(), s.err
@@ -248,16 +250,24 @@ func (s *payloadStream) close() {
 }
 
 func (s *payloadStream) next() bool {
+	part, initial, ok := s.scanSegment()
+	if ok {
+		s.projectSegment(part, initial)
+	}
+	return ok
+}
+
+func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFlag, ok bool) {
 	if len(s.spans) == 0 {
 		if s.offset != len(s.raw) {
 			s.err = errors.New("secvec: partial payload")
 		}
-		return false
+		return part, 0, false
 	}
-	part := s.spans[0]
+	part = s.spans[0]
 	if part.Start != s.offset || part.End <= part.Start || part.End > len(s.raw) {
 		s.err = errors.New("secvec: non-contiguous segment span")
-		return false
+		return part, 0, false
 	}
 	// A long unsplittable token still has to fit the inline decoder.
 	if part.End-part.Start > summaryDecodeBytes {
@@ -275,29 +285,42 @@ func (s *payloadStream) next() bool {
 	opts.ContentMinBytes = s.contentMinBytes
 	opts.CollectRawLayout = len(b) == len(s.raw) && (indexLiteral(b) || indexBinding(b))
 	opts.CollectDecodedLayout = len(b) == len(s.raw) && indexProjection(b)
-	if len(b) == len(s.raw) && indexArgument(b) {
+	if len(b) == len(s.raw) && (indexArgument(b) || indexResult(b)) {
 		opts.ExtendedLayout = true
 		opts.CollectRawLayout = len(b) <= ragel.MaxLayoutBytes
 		opts.CollectDecodedLayout = true
+	} else if len(b) == len(s.raw) && indexRecipient(b) {
+		opts.CollectDecodedLayout, opts.ExtendedLayout = true, true
+	} else if len(b) == len(s.raw) && (indexPredicate(b) || len(b) > 0 && b[0] == ' ' && displayMethod(b) != 0) {
+		opts.CollectRawLayout, opts.ExtendedLayout = true, true
+	} else if opts.CollectRawLayout && b[0] == '{' && b[1] == '{' {
+		opts.ExtendedLayout = true
 	}
 	opts.CollectChainPositions = len(b) == len(s.raw) || s.contentMinBytes > 0
 	next, err := e.prog.ScanStream(b, s.ctx, opts, ws.sc)
 	if err != nil {
 		s.err = err
-		return false
+		return part, 0, false
 	}
 	if ws.sc.Stats.BytesTotal != len(b) {
 		s.err = errors.New("secvec: segment scan incomplete")
-		return false
+		return part, 0, false
 	}
-	summarizePreScannedSegment(e, ws, b, part, s.ctx, &s.sum)
-	s.vector = evaluatePreScannedSegmentVector(e, ws, s.raw, b, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum)
-	if len(b) == len(s.raw) {
+	initial = s.ctx
+	s.bytes, s.offset, s.ctx = b, part.End, next
+	return part, initial, true
+}
+
+func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFlag) {
+	e, ws, b := s.engine, s.ws, s.bytes
+	summarizePreScannedSegment(e, ws, b, part, initial, &s.sum)
+	s.vector = PVec2x{}
+	primitives := fullProjection.projectScannedSegment(e, ws, s.raw, b, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil)
+	s.pre = payloadCues{}
+	if primitives && len(b) == len(s.raw) {
 		s.pre = payloadSignals(&s.vector)
 	}
 	finalizeSingleSegmentGenre(&s.vector, &s.sum, SensitivityBalanced)
-	s.bytes, s.offset, s.ctx = b, part.End, next
-	return true
 }
 
 func segmentDecision(e *payloadRulesEngine, sum *segmentSummary, sp SegmentSpan, index int, p *Prediction) PayloadDetection {

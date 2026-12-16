@@ -43,6 +43,10 @@ func (t argumentLayout) key(i int) (int, bool) {
 	if i < 0 || t.at(i).after != '=' {
 		return 0, false
 	}
+	return t.keyStart(i)
+}
+
+func (t argumentLayout) keyStart(i int) (int, bool) {
 	for len(t.at(i).text) > 0 {
 		if i == 0 || t.at(i-1).after == '&' || t.at(i-1).after == '?' {
 			a, _, _, ok := t.runs.Run(i)
@@ -60,8 +64,12 @@ func (t argumentLayout) key(i int) (int, bool) {
 // the projection. A decoded separator can't introduce a second field.
 func (t argumentLayout) boundKey(sc *ragel.Scratch, tr ragel.TrackKind, raw []byte, eq int) bool {
 	key, ok := t.key(eq)
+	return ok && t.boundName(sc, tr, raw, key, eq)
+}
+
+func (t argumentLayout) boundName(sc *ragel.Scratch, tr ragel.TrackKind, raw []byte, key, eq int) bool {
 	stop := t.mark(eq)
-	if !ok || stop-key > 40 {
+	if stop <= key || stop-key > 40 {
 		return false
 	}
 	lo, hi, ok := sc.TrackRawRange(tr, key, stop+1)
@@ -158,14 +166,42 @@ func (t argumentLayout) outputCall(i int) int {
 	return 0
 }
 
+// A bare utility name is also a valid host label. Require the same
+// pipeline and argument-free command roles as the HTTP token grammar,
+// occupying an entire address field in a request target.
+func (t argumentLayout) addressPipeline(eq int) int {
+	pipe, cmd := t.at(eq+1), t.at(eq+2)
+	if pipe.after != '|' || len(pipe.text) != 0 || cmd.after != 0 && cmd.after != '&' {
+		return 0
+	}
+	start, ok := t.key(eq)
+	if !ok {
+		return 0
+	}
+	name := t.b[start:t.mark(eq)]
+	if !httpEqualFold(name, "host") && !httpEqualFold(name, "hostname") && !httpEqualFold(name, "ip") &&
+		!httpEqualFold(name, "ip_address") && !httpEqualFold(name, "ipaddress") && !httpEqualFold(name, "domain") {
+		return 0
+	}
+	switch string(cmd.text) {
+	case "ls", "dir", "whoami", "pwd", "uname", "netstat", "ifconfig", "ipconfig":
+		return t.mark(eq + 2)
+	}
+	return 0
+}
+
 func (s *payloadStream) argumentWitness(r *PayloadDetection) bool {
 	if r.Alert || r.Prediction.AllowlistVetoed || s.sum.inCodeFence || len(s.raw) != len(s.bytes) || !indexArgument(s.raw) {
 		return false
 	}
 	sc := s.ws.sc
 	st := &sc.Stats
+	pipe := st.Freq['|'] != 0 || st.HasDecoded && st.NormByteMask[1]&(1<<('|'&63)) != 0
+	target := pipe && s.raw[0] == '/' && st.Freq['?'] == 1 && st.Freq['#'] == 0 && st.Freq[' '] == 0
+	form := pipe && isASCIIAlphaByte(s.raw[0]) && st.Freq['='] >= 2 && st.Freq['&'] > 0 &&
+		st.Freq['.'] >= 2 && st.Freq['?']+st.Freq['#']+st.Freq[' '] == 0
 	if st.BytesTotal != len(s.raw) || st.HasFences || st.NullBytes+st.HighBytes+st.Ctrls+st.B64Len != 0 ||
-		st.Freq['`'] < 2 && st.URLEncBytes == 0 {
+		st.Freq['`'] < 2 && st.URLEncBytes == 0 && !target && !form {
 		return false
 	}
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
@@ -177,10 +213,12 @@ func (s *payloadStream) argumentWitness(r *PayloadDetection) bool {
 			data = sc.NormBytes()
 		}
 		t := argumentLayout{data, sc.TrackRuns(tr)}
-		if t.runs.Len() < 7 || sc.TrackTotalFenceToggles(tr) != 0 {
+		if t.runs.Len() < 5 || t.runs.Len() < 7 && !target || sc.TrackTotalFenceToggles(tr) != 0 {
 			continue
 		}
 		eq := -1
+		var file fileTransition
+		paired := form
 		path, query := false, false
 		for i := 0; i < t.runs.Len(); i++ {
 			a := t.at(i)
@@ -189,12 +227,20 @@ func (s *payloadStream) argumentWitness(r *PayloadDetection) bool {
 			switch a.after {
 			case '=':
 				eq = i
-				if tr != ragel.TrackDecoded || !query {
+				if paired {
+					paired = file.observe(t, sc, tr, s.raw, i)
+				}
+				if !query {
 					continue
 				}
-				end = t.outputCall(i + 1)
 				begin = t.mark(i) + 1
-				family, role = ClassCodeWebShell, "bound_output_call"
+				if target && begin < len(data) && data[begin] == '|' {
+					end = t.addressPipeline(i)
+					family, role = ClassCMDi, "address_pipeline"
+				} else if tr == ragel.TrackDecoded {
+					end = t.outputCall(i + 1)
+					family, role = ClassCodeWebShell, "bound_output_call"
+				}
 			case '`':
 				if eq < 0 && i != 0 {
 					continue
@@ -230,12 +276,25 @@ func (s *payloadStream) argumentWitness(r *PayloadDetection) bool {
 				continue
 			}
 			lo, hi, ok := sc.TrackRawRange(tr, begin, end)
-			if !ok || role == "bound_output_call" && (hi-lo <= end-begin || end < len(data) && (hi >= len(s.raw) || s.raw[hi] != '&')) {
+			if !ok || role == "bound_output_call" && hi-lo <= end-begin {
+				continue
+			}
+			if role != "interpreter_substitution" && end < len(data) && (hi >= len(s.raw) || s.raw[hi] != '&') {
+				continue
+			}
+			if role == "address_pipeline" && tr == ragel.TrackDecoded &&
+				(hi-lo != end-begin+2 || !httpHasPrefixFold(s.raw[lo:hi], "%7c")) {
 				continue
 			}
 			r.Alert, r.Review = true, false
 			r.Family, r.Source, r.Risk = family, PayloadFromBehavior, 1
 			r.Evidence = PayloadMatch{ByteStart: lo, ByteEnd: hi, Localized: true, Decoded: tr == ragel.TrackDecoded, DominantChain: role}
+			return true
+		}
+		if paired && file.action && file.source {
+			r.Alert, r.Review = true, false
+			r.Family, r.Source, r.Risk = ClassCodeWebShell, PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{ByteStart: file.start, ByteEnd: file.end, Localized: true, Decoded: tr == ragel.TrackDecoded, DominantChain: "file_type_transition"}
 			return true
 		}
 	}

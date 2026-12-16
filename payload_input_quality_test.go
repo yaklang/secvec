@@ -32,6 +32,30 @@ func TestCleanIdentifiersHaveNoURLOrAuthEvidence(t *testing.T) {
 	}
 }
 
+func TestDecimalDNSLabelKeepsRedirectEvidence(t *testing.T) {
+	// Changing digits inside an opaque DNS label should not turn a
+	// redirect into evidence for an internal address.
+	for _, prefix := range []string{"https:\\\\", "http%3A%5C%5C"} {
+		control := EmbedPayload2xString(prefix + "3214677542.catalog.example/report")
+		if control[Dim2xSubOpenRedirect] < .9 || control[Dim2xSubURLAuthorityRisk] != 0 {
+			t.Fatalf("unexpected redirect control for %q", prefix)
+		}
+		for _, host := range []string{"3210177542.catalog.example", "80177.SHOP.example", "9901770177.orders.api.example"} {
+			v := EmbedPayload2xString(prefix + host + "/report")
+			for _, dim := range []int{DimPrimSSRFNetScheme, Dim2xSubURLAuthorityRisk, Dim2xSubOpenRedirect} {
+				if v[dim] != control[dim] {
+					t.Errorf("%s%s dimension %d = %g, want %g", prefix, host, dim, v[dim], control[dim])
+				}
+			}
+		}
+		for _, host := range []string{"localhost", "0177.0.0.1", "3210177542.catalog.internal", "3210177542.localhost.example", "3210177542.catalog.example@localhost"} {
+			if v := EmbedPayload2xString(prefix + host + "/report"); v[Dim2xSubURLAuthorityRisk] < .9 {
+				t.Errorf("%s%s lost internal authority evidence: %g", prefix, host, v[Dim2xSubURLAuthorityRisk])
+			}
+		}
+	}
+}
+
 func TestIPv6AuthorityUsesAddressScope(t *testing.T) {
 	model, err := DefaultPayloadModel()
 	if err != nil {
@@ -63,7 +87,7 @@ func TestCleanSegmentResetsReusedEncodingCounters(t *testing.T) {
 		ws.cv.evasionUnicodeHits = 3
 		ws.cv.normLen = 9
 		var summary segmentSummary
-		vec := evaluateSegmentVector(eng, ws, clean, clean, span, 0, SensitivityBalanced, false, 0, false, reuse, &summary)
+		vec := fullProjection.evaluateSegmentVector(eng, ws, clean, clean, span, 0, SensitivityBalanced, false, 0, false, reuse, &summary)
 		if vec[DimEvasionUnicodeSplit] != 0 || ws.cv.evasionUnicodeHits != 0 || ws.cv.normLen != 0 {
 			t.Fatalf("clean input inherited encoding counters, reuse=%t", reuse)
 		}
@@ -97,7 +121,7 @@ func TestFastCleanAlphaIdentBitIdentity(t *testing.T) {
 		raw := []byte(s)
 		got := EmbedPayload2x(raw)
 		var summary segmentSummary
-		want := evaluateSegmentVector(eng, ws, raw, raw, SegmentSpan{End: len(raw)}, 0, SensitivityBalanced, false, 0, true, false, &summary)
+		want := fullProjection.evaluateSegmentVector(eng, ws, raw, raw, SegmentSpan{End: len(raw)}, 0, SensitivityBalanced, false, 0, true, false, &summary)
 		if got != want {
 			for d := 0; d < DimPVec2x; d++ {
 				if got[d] != want[d] {

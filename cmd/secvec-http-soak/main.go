@@ -41,6 +41,8 @@ type settings struct {
 	Fields        int    `json:"max_fields"`
 	K             int    `json:"max_k"`
 	Limit         int    `json:"stage_bytes"`
+	StandardBytes int    `json:"standard_bytes,omitempty"`
+	RecordReserve bool   `json:"record_reserve,omitempty"`
 	Capture       string `json:"capture"`
 	Wire          bool   `json:"wire"`
 	Windows       bool   `json:"telemetry"`
@@ -70,6 +72,8 @@ func parse(args []string, diag io.Writer) (o options, err error) {
 	f.IntVar(&o.K, "max-k", 32, "local vector cap")
 	f.IntVar(&o.Fields, "max-fields", 8192, "field cap")
 	f.IntVar(&o.Limit, "stage-bytes", 128<<10, "payload and decoder budgets")
+	f.IntVar(&o.StandardBytes, "standard-bytes", 0, "lower decoder budget, reserving the excess for plain bodies and uploads (0 for uniform limits)")
+	f.BoolVar(&o.RecordReserve, "record-reserve", false, "allow untransformed JSON and form records to share the reserve across bounded fields")
 	f.IntVar(&o.maxFrame, "max-frame-bytes", 16<<20, "reject input file for larger frames")
 	f.IntVar(&o.maxRecords, "max-records", 1_000_000, "reject longer input streams")
 	f.Int64Var(&o.size, "max-bytes", 256<<20, "input file byte cap including frame headers")
@@ -79,6 +83,9 @@ func parse(args []string, diag io.Writer) (o options, err error) {
 	f.BoolVar(&o.Scores, "scores", false, "measure full request and eligible field scores instead of early exits")
 	if err = f.Parse(args); err != nil {
 		return o, err
+	}
+	if o.StandardBytes < 0 || o.StandardBytes > o.Limit || o.RecordReserve && o.StandardBytes == 0 {
+		return o, errors.New("standard-bytes must be between zero and stage-bytes and positive with record-reserve")
 	}
 	o.Windows = o.windows != ""
 	if f.NArg() != 0 || o.Workers < 1 || o.Workers > 256 || o.Passes < 1 || o.Chunk <= 0 || o.Chunk > 1<<20 || o.Collect < 0 || o.Switch < 0 || o.size < 10 || o.maxFrame <= 0 ||
@@ -145,6 +152,7 @@ func configure(o options) (a runConfig, err error) {
 	c.Multi.Selection.MinK = min(c.Multi.Selection.MinK, o.K)
 	c.Multi.Limits.MaxRegions = o.Fields
 	c.Multi.Limits.MaxBytes, c.Multi.MaxDecodeBytes = o.Limit, o.Limit
+	c.Budget = sv.HTTPByteBudget{StandardBytes: o.StandardBytes, RecordReserve: o.RecordReserve}
 	if !o.Wire {
 		c.Representation = sv.HTTPRecord1
 	}
@@ -204,6 +212,9 @@ func oracle(data []input, a *runConfig) error {
 	var w sv.HTTPRegionWorkspace
 	defer w.Close()
 	w.SetFramingOptions(a.cfg.Framing)
+	if err := w.SetByteBudget(a.cfg.Budget); err != nil {
+		return err
+	}
 	for j := range data {
 		q := &data[j]
 		if len(q.raw) > a.Admission {

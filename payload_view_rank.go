@@ -179,12 +179,14 @@ func (m *Model) DetectPayloadViewResult(raw []byte, ranker *PayloadViewRankModel
 		options: rankInterpretationOptions(ranker.grid),
 		whole:   &data,
 	})
-	out.setPayload(r, err)
+	var syntax *DetectionSyntax
+	if r.Segments == 1 {
+		syntax = &data.syntax
+	}
+	out.setPayload(r, err, syntax)
 	if out.Coverage.Complete {
 		if r.Segments == 1 {
 			q = data.viewRank
-			syntax := data.syntax
-			out.Syntax = &syntax
 		}
 		q.combine(&out, &r, data.wire)
 	}

@@ -7,6 +7,8 @@ import (
 	"math"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
+	"github.com/yaklang/secvec/internal/fieldpool"
 )
 
 // HTTPGlobalVector is the request-wide view of all admitted regions, including
@@ -50,6 +52,14 @@ type HTTPMultiConfig struct {
 // EmbedHTTPMultiInto visits each nontrivial payload once. No response,
 // document refocus or per-field decision model participates in this path.
 func EmbedHTTPMultiInto(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace) (HTTPMultiReport, error) {
+	r, err := prepareHTTPMulti(raw, cfg, w)
+	if err == nil {
+		r.pool()
+	}
+	return r, err
+}
+
+func prepareHTTPMulti(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace) (HTTPMultiReport, error) {
 	if len(raw) == 0 {
 		return HTTPMultiReport{}, errors.New("secvec: empty HTTP request")
 	}
@@ -61,7 +71,6 @@ func EmbedHTTPMultiInto(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace)
 	}
 	report := HTTPMultiReport{Regions: fields}
 	copy(report.Vector[:128], w.global[:])
-	report.pool()
 	return report, nil
 }
 
@@ -78,21 +87,11 @@ func (r *HTTPMultiReport) pool() {
 		}
 		weight := f.Rank*f.Rank + .0001
 		sum += weight
-		for j, x := range f.Vector[:48] {
-			v[j] += weight * x
-		}
-		for j, x := range windowFeatures(f.Window) {
-			v[48+j] += weight * x
-		}
-		for j, x := range f.Vector[56:DimHTTPParamSketchStart] {
-			v[56+j] += weight * x
-		}
+		window := windowFeatures(f.Window)
+		fieldpool.Add((*[120]float32)(v), (*[128]float32)(&f.Vector), &window, weight)
 	}
 	if sum > 0 {
-		inv := 1 / sum
-		for j := range v {
-			v[j] *= inv
-		}
+		fieldpool.Scale((*[120]float32)(v), 1/sum)
 	}
 }
 
@@ -105,40 +104,65 @@ func windowFeatures(w ragel.SyntaxWindow) [8]float32 {
 	}
 }
 
-var globalMeans = [...]int{
-	DimNumericPurity, DimAlphaIdentPurity, DimHashLike, DimB64JWTLike, DimStructuredLike, DimNaturalTextLike,
-	DimPayloadLenLog, DimShannonEntropy, DimSymbolDensity, DimURLEncodeDensity, DimQuoteImbalance, DimBracketNesting,
-}
-
 // 0..39 and 60..87 retain independent peak activations. 40..47 summarize
 // the densest raw windows. 48..59 describe average field morphology.
 // risk is the maximum of [24,40), [64,76) and [84,88) after screening.
 // The peaks start at zero, so a zero maximum cannot change those ranges.
 func (g *HTTPGlobalVector) observe(v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow) {
-	for i := 0; i < 24; i += 4 {
-		g.peak4(v, i)
-	}
-	g.peak4(v, 60)
-	for i := 76; i < 84; i += 4 {
-		g.peak4(v, i)
+	g.observeSelected(v, loc, risk, evidence, window, nil)
+}
+
+func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, evidence float32, window ragel.SyntaxWindow, peaks *httpPeakPlan) {
+	// Fixed indices keep independent field peaks and means in registers.
+	// The 12 sums still accumulate one field at a time in visitor order.
+	g.peak4(v, 0)
+	g.peak4(v, 4)
+	g.peak4(v, 8)
+	g.peak4(v, 12)
+	g.peak4(v, 16)
+	g.peak4(v, 20)
+	g[48] += v[DimNumericPurity]
+	g[49] += v[DimAlphaIdentPurity]
+	g[50] += v[DimHashLike]
+	g[51] += v[DimB64JWTLike]
+	g[52] += v[DimStructuredLike]
+	g[53] += v[DimNaturalTextLike]
+	g[54] += v[DimPayloadLenLog]
+	g[55] += v[DimShannonEntropy]
+	g[56] += v[DimSymbolDensity]
+	g[57] += v[DimURLEncodeDensity]
+	g[58] += v[DimQuoteImbalance]
+	g[59] += v[DimBracketNesting]
+	if peaks == nil {
+		g.peak4(v, 60)
+		g.peak4(v, 76)
+		g.peak4(v, 80)
+	} else {
+		n := peaks.always
+		if risk != 0 {
+			n = peaks.total
+		}
+		for _, j := range peaks.dims[:n] {
+			g[j] = max(g[j], v[j])
+		}
 	}
 	if risk != 0 {
 		for i := 24; i < 40; i += 4 {
 			g.peak4(v, i)
 		}
-		for i := 64; i < 76; i += 4 {
-			g.peak4(v, i)
+		if peaks == nil {
+			for i := 64; i < 76; i += 4 {
+				g.peak4(v, i)
+			}
+			g.peak4(v, 84)
 		}
-		g.peak4(v, 84)
 	}
 	if window.End != 0 {
 		for j, x := range windowFeatures(window) {
 			g[40+j] = max(g[40+j], x)
 		}
 	}
-	for j, dim := range globalMeans {
-		g[48+j] += v[dim]
-	}
+
 	i := locationIndex(loc)
 	g[109+i] = max(g[109+i], evidence)
 	if evidence >= .05 {
@@ -187,4 +211,126 @@ func (g *HTTPGlobalVector) peak4(v *PVec2x, i int) {
 	g[i+1] = max(g[i+1], v[i+1])
 	g[i+2] = max(g[i+2], v[i+2])
 	g[i+3] = max(g[i+3], v[i+3])
+}
+
+// Compile against the actual forest. A small set of selected higher
+// peaks is cheaper than the unrolled full update. Global means, field
+// maxima and policy observations have other readers and stay independent.
+type httpPeakPlan struct {
+	dims          [8]uint8
+	always, total int
+}
+
+type httpPoolPlan struct {
+	first int // earliest possible exit for the paired request cuts
+	peaks *httpPeakPlan
+	steps []httpFeatureStep
+	dense bool
+}
+
+func planHTTPPool(low, high *httpTreeCut) (plan httpPoolPlan) {
+	if featureplan.Eager {
+		return httpPoolPlan{dense: true}
+	}
+	p := featureplan.Compile(len(HTTPMultiVector{}), low.forest.trees, splitFeature)
+	plan.peaks = planHTTPPeaks(p.Mask)
+	plan.first = low.firstPossibleExit(high)
+	plan.steps = poolSteps(p, plan.first)
+	// Gathering dozens of columns in multiple passes loses to one
+	// contiguous vector fold, even if a few columns are unreferenced.
+	if len(plan.steps) > 0 && plan.steps[0].before == 0 && len(plan.steps[0].dims) >= 24 {
+		plan.dense = true
+		plan.steps = nil
+	}
+	return plan
+}
+
+func planHTTPPeaks(mask featureplan.FeatureMask) *httpPeakPlan {
+	var p httpPeakPlan
+	for _, span := range [][2]int{{60, 64}, {76, 84}, {64, 76}, {84, 88}} {
+		for j := span[0]; j < span[1]; j++ {
+			if mask.Has(j) {
+				if p.total == len(p.dims) {
+					return nil
+				}
+				p.dims[p.total] = uint8(j)
+				p.total++
+			}
+		}
+		if span[0] == 76 {
+			p.always = p.total
+		}
+	}
+	return &p
+}
+
+func poolSteps(p featureplan.Plan, stop int) (steps []httpFeatureStep) {
+	// Coalesce the prefix for which the bounds preclude any return.
+	// After that, compute each new coordinate immediately before the
+	// first reachable block that can use it. Window outputs are a unit.
+	window := false
+	for b, group := range p.First {
+		at := b * featureplan.BlockSize
+		if at < stop {
+			at = 0
+		}
+		for _, col := range group {
+			j := int(col) - 128
+			if j < 0 {
+				continue
+			}
+			isWindow := j >= 48 && j < 56
+			if isWindow && window {
+				continue
+			}
+			if len(steps) == 0 || steps[len(steps)-1].before != at {
+				steps = append(steps, httpFeatureStep{before: at})
+			}
+			step := &steps[len(steps)-1]
+			if isWindow {
+				step.window = true
+				window = true
+			} else {
+				step.dims = append(step.dims, uint8(j))
+			}
+		}
+	}
+	return steps
+}
+
+// Features have independent accumulators. Preserve field order and
+// normalize each coordinate once, including the substituted window.
+func (m *httpFeatureStep) apply(r *HTTPMultiReport) {
+	if len(m.dims) == 0 && !m.window {
+		return
+	}
+	v := r.Vector[128:]
+	var sum float32
+	for i := range r.Regions.Fields {
+		f := &r.Regions.Fields[i]
+		if f.Identifier {
+			continue
+		}
+		weight := f.Rank*f.Rank + .0001
+		sum += weight
+		for _, j := range m.dims {
+			v[j] += weight * f.Vector[j]
+		}
+		if m.window {
+			for j, x := range windowFeatures(f.Window) {
+				v[48+j] += weight * x
+			}
+		}
+	}
+	if sum > 0 {
+		inv := 1 / sum
+		for _, j := range m.dims {
+			v[j] *= inv
+		}
+		if m.window {
+			for j := 48; j < 56; j++ {
+				v[j] *= inv
+			}
+		}
+	}
 }

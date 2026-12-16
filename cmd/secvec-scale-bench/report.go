@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"math"
 	"slices"
+	"strconv"
 )
 
 type percentiles struct {
@@ -102,6 +103,21 @@ type report struct {
 	IncompleteAlerts  int `json:"incomplete_alerts"`
 	IncompleteReviews int `json:"incomplete_reviews"`
 	IncompleteOnly    int `json:"incomplete_only"`
+
+	businessReport
+}
+type relationCounts struct {
+	Records int `json:"records"`
+	Matched int `json:"matched"`
+	Alerts  int `json:"alerts"`
+	Reviews int `json:"reviews"`
+}
+type businessReport struct {
+	RelationReference string                    `json:"business_relation_sha256,omitempty"`
+	BusinessRelations map[string]relationCounts `json:"business_relations,omitempty"`
+	BusinessReference string                    `json:"business_reference_sha256,omitempty"`
+	BusinessStatuses  map[string]int            `json:"business_statuses,omitempty"`
+	BusinessGaps      map[string]int            `json:"business_gaps,omitempty"`
 }
 
 func distribution(v []int64) percentiles {
@@ -327,7 +343,14 @@ func (r *report) finish(rows []input, times []sample) {
 			r.Passes++
 		}
 		service[i] = times[i].service
-		keys := [4]string{lengthGroup(int(size)), workGroup(r.Settings.Mode, v), coverage}
+		keys := [5]string{lengthGroup(int(size)), workGroup(r.Settings.Mode, v), coverage}
+		// One anonymous bucket per frame. Include every abstention,
+		// even when security coverage and business coverage differ.
+		if v.businessCenter != 0 {
+			keys[4] = "business/center/" + strconv.Itoa(int(v.businessCenter))
+		} else if v.businessStatus != "" {
+			keys[4] = "business/" + v.businessStatus
+		}
 		switch r.Settings.Mode {
 		case "http", "shadow", "http-semantic":
 			keys[3] = mediaGroup(row.raw)

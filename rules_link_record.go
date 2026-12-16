@@ -2,6 +2,12 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// Offsets only, within the raw cookie. The original and repeated title
+// must have the same bytes, even when normalization would fold them.
+type clickSpans struct{ page, link, pid uint16 }
+
+const clickLimit = 2048
+
 // A click record embeds a percent-encoded query in a cookie pair. The
 // inner values are escaped one more time. Validate the original syntax
 // (including the depth of each separator), not just the final string.
@@ -34,10 +40,19 @@ func (m *docContextModule) linkRecords(b *ragel.Builder) {
 		empty  = "(?-i:functiononclick)" + open + "(?-i:event)" + close + esc + "7b" + target + esc + "7d"
 		link   = amp + "oid" + eq + "(?:" + target + "|" + empty + ")" + "(?:" + amp + "oidt" + eq + kind + ")?"
 		expr   = "(?i:" + page + fields + source + link + amp + "ot" + eq + "(?:a|button))"
+		plain  = "(?i:" + words + fields + amp + "pid" + eq + words + "(?:" + amp + "pidt" + eq + kind + ")?" +
+			amp + "oid" + eq + target + amp + "ot" + eq + "(?:a|button))"
 	)
 	flag := b.Flag("inert_link_record")
 	m.spec.flags.inertLinkRecord = flag
 	id, err := b.DefineASCIIDFA("inert_link_record", false, expr, 768, ragel.EffectSetFlag(flag))
+	if err != nil {
+		panic(err)
+	}
+	sub := &m.spec.subs
+	caption := b.Flag("caption_record")
+	m.spec.flags.captionRecord = caption
+	labels, err := b.DefineASCIIDFA("caption_record", false, plain, 512, ragel.EffectSetFlag(caption))
 	if err != nil {
 		panic(err)
 	}
@@ -53,5 +68,17 @@ func (m *docContextModule) linkRecords(b *ragel.Builder) {
 			}
 		}
 		c.EnterDFA(id)
+		c.EnterDFA(labels)
+		c.TrackState(sub.docCtx).(*docContextTrackState).click.page = uint16(c.MatchEnd())
+	})
+	b.OnMatch(b.LitI(amp+"link"+eq), func(c *ragel.ActionCtx) {
+		if c.Track() == ragel.TrackRaw && c.MatchEnd() <= clickLimit {
+			c.TrackState(sub.docCtx).(*docContextTrackState).click.link = uint16(c.MatchStart())
+		}
+	})
+	b.OnMatch(b.LitI(amp+"pid"+eq), func(c *ragel.ActionCtx) {
+		if c.Track() == ragel.TrackRaw && c.MatchEnd() <= clickLimit {
+			c.TrackState(sub.docCtx).(*docContextTrackState).click.pid = uint16(c.MatchEnd())
+		}
 	})
 }

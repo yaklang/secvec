@@ -12,6 +12,8 @@ import (
 // immutable trees and cut bounds across workers. Use InspectValuesInto when
 // the exact request score or all field vectors are needed.
 type HTTPFilter struct {
+	prefix               *httpRequestPrefix
+	pool                 httpPoolPlan
 	request, highRequest httpTreeCut
 	weak, decision, high httpTreeCut
 }
@@ -44,9 +46,14 @@ func NewHTTPFilter(request *HTTPMultiModel, value *HTTPValueModel) (*HTTPFilter,
 	}
 	// Only prepare these tables for inline filtering. The value cuts
 	// share a single traversal plan regardless of operating point.
+	f.pool = planHTTPPool(&f.request, &f.highRequest)
 	f.request.levels = compileHTTPTreeBlocks(r.trees)
+	f.prefix = f.compileRequestPrefix()
 	f.weak.levels = compileHTTPTreeBlocks(v.trees)
 	f.decision.levels, f.high.levels = f.weak.levels, f.weak.levels
+	for _, cut := range []*httpTreeCut{&f.weak, &f.decision, &f.high} {
+		cut.fields = planHTTPField(cut, cut)
+	}
 	return f, nil
 }
 
@@ -137,12 +144,20 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	w.values.active, w.values.filtering = true, true
 	w.values.reviewing, w.values.blockPass = review != nil, false
 	w.values.letterIndex, w.values.markerIndex = 0, 0
+	w.values.lazyRatios = review != nil && review.inline
+	// Semantic projections, selection probes and audits consume the
+	// complete global vector independently of the request classifier.
+	if w.semantic == nil && w.probe == nil && w.audit.contentMin() == 0 && w.sampling.active == 0 {
+		w.values.globalPeaks = f.pool.peaks
+	}
 	defer func() {
 		c.reset()
+		w.values.globalPeaks = nil
+		w.values.lazyRatios = false
 		w.values.active, w.values.filtering = false, false
 		w.values.reviewing, w.values.blockPass = false, false
 	}()
-	r, err := EmbedHTTPMultiInto(raw, cfg, w)
+	r, err := prepareHTTPMulti(raw, cfg, w)
 	if err != nil {
 		return HTTPFilterResult{}, err
 	}
@@ -151,7 +166,17 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		review.cues, review.blockPass = c.cues, w.values.blockPass
 		review.conflict = c.conflict || r.Vector[117] != 0
 	}
-	hit, high, trees := f.request.test(r.Vector[:], &f.highRequest)
+	// A complete score always consumes the suffix. Pool once for those
+	// callers and keep deferred projection for decision-only requests.
+	steps := f.pool.steps
+	if f.pool.dense || review != nil && review.requestScore != nil {
+		r.pool()
+		steps = nil
+	}
+	hit, high, trees, sum := f.testRequest(&r, steps)
+	if review != nil && review.requestScore != nil {
+		*review.requestScore = sigmoid64(f.request.completeMargin(r.Vector[:], trees, sum))
+	}
 	w.values.requestHit, w.values.requestHigh = hit, high
 	out.RequestTrees = trees
 	separate := screen && profile != nil && profile.separatePolicy
@@ -226,8 +251,8 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
 	candidate, uncertain := false, false
 	var resolved HTTPResolution
-	var marker, isolatedLink bool
-	nresolved := 0
+	var marker, isolatedLink, clickCaption bool
+	nresolved, recorded := 0, 0
 	for i, rank := range w.top.Finish() {
 		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
 		if risk < minHTTPValueRisk {
@@ -240,6 +265,14 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				continue
 			}
 			candidate = true
+			if field := &r.Regions.Fields[i]; slot.history && slot.vector[DimValueMixed] == 0 && field.Vector[DimHTTPParamRepeated] == 0 && field.Vector[DimHTTPParamComplete] != 0 &&
+				field.Vector[DimHTTPParamIncomplete] == 0 && field.Vector[DimHTTPParamContainerConflict] == 0 &&
+				slot.reviewMayPass(field) && !slot.reviewMayAlert() {
+				recorded++
+			}
+			if screen && slot.clickCaption && r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 {
+				clickCaption = true
+			}
 			if screen && w.values.markerIndex == r.Regions.Fields[i].Index+1 &&
 				slot.vector[Dim2xEvasionPackerObfusc] == .92 && singleFamily(slot.vector[:], 1<<(Dim2xEvasionPackerObfusc-24)) {
 				marker = true
@@ -254,17 +287,39 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				keep, test = false, &f.high
 			}
 			if keep {
-				if screen && slot.computed && !out.Incomplete && !out.Review && out.PolicyViolation == 0 &&
-					!c.conflict && c.cues == 1 && !w.values.blockPass && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
-					f.checkComputation(slot, &out) {
-					out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedReportQuery, HTTPAttribution{}
-					return out, nil
+				if screen && (slot.computed || slot.eventLabel) && !out.Incomplete && !out.Review && out.PolicyViolation == 0 &&
+					!c.conflict && c.cues == 1 && !w.values.blockPass && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 {
+					switch {
+					case slot.computed && f.checkComputation(slot, &out):
+						out.Resolution = HTTPResolvedReportQuery
+					case slot.eventLabel && !high && !cfg.DisableWindows && !c.readHit && f.checkEventLabel(slot, &r.Regions.Fields[i], &out):
+						out.Resolution = HTTPResolvedMetadata
+					}
+					if out.Resolution != 0 {
+						out.Alert, out.Attribution = false, HTTPAttribution{}
+						return out, nil
+					}
 				}
 				if many && slot.ambiguous() {
 					uncertain = true
 					continue
 				}
 				out.attribute(HTTPAlertConfirmation, &r.Regions.Fields[i])
+				// The sole confirming prompt cue and the syntax witness
+				// must refer to the same value. Preserve independent alerts.
+				if screen && c.cues == 1 && (c.directive.Kind != 0 || c.mentionIndex != 0) &&
+					!out.Incomplete && !out.Review && out.PolicyViolation == 0 && !c.conflict &&
+					!w.values.blockPass && !w.budget.unsupportedLine && slot.vector[DimPrimPromptInj] >= minHTTPValueRisk &&
+					singleFamily(slot.vector[:], promptOnlyMask) {
+					if c.directive.Kind != 0 {
+						if out.Attribution.Index == c.directive.Index {
+							w.bindDirective(&out)
+						}
+					} else if c.mentionIndex == out.Attribution.Index+1 && !cfg.DisableWindows &&
+						r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 {
+						out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedMetadata, HTTPAttribution{}
+					}
+				}
 				return out, nil
 			}
 			check = test
@@ -289,7 +344,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if check == nil {
 			continue
 		}
-		ok, _, n := check.test(slot.vector[:], check)
+		ok, _, n := check.testField(slot.vector[:], check, slot, nil)
 		out.ScoredValues++
 		out.ValueTrees += n
 		if ok {
@@ -332,6 +387,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			(resolved&HTTPResolvedTitle == 0 || c.page) {
 			out.Review, out.Resolution = false, resolved
 		}
+		if clickCaption && out.Review && c.cues == 1 && c.page && !c.conflict && !c.readHit && !out.Incomplete &&
+			!cfg.DisableWindows && !w.values.blockPass && c.flags == 0 && out.PolicyViolation == 0 &&
+			r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
+			out.Review, out.Resolution = false, HTTPResolvedInertLink
+		}
 		// Only an unconfirmed request score can reach this branch.
 		// All other high-ranked fields must be complete plain words.
 		if isolatedLink && out.Review && nresolved == 1 && c.cues == 1 && c.page && c.conflict && !c.unresolvedConflict &&
@@ -345,10 +405,23 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			c.flags == 0 && out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
 			out.Review, out.Resolution = false, HTTPResolvedMetadata
 		}
+		// History can explain only an unconfirmed score. Every cue before
+		// selection must have its own complete, observed HTTP operation.
+		if screen && out.Review && !high && !cfg.DisableWindows && w.budget.historyReport &&
+			recorded > 0 && recorded == c.cues && c.page && !c.conflict && !c.readHit && !w.values.blockPass &&
+			!out.Incomplete && c.flags == 0 && out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank {
+			out.Review, out.Resolution = false, HTTPResolvedMetadata
+		}
 		if out.Review && c.securityReport.active && !c.conflict && !w.values.blockPass && c.securityReport.complete() {
 			out.Signals |= HTTPReportedResource
 			out.Review, out.Resolution = false, HTTPResolvedMetadata
 		}
+	}
+	// Use conversational evidence only after all fields (including
+	// evicted siblings) are accounted for. Never replace stronger evidence.
+	if c.directive.Kind != 0 && !out.Alert && !out.Review && !out.Incomplete && out.Resolution == 0 &&
+		out.Signals == 0 && out.PolicyViolation == 0 && !w.budget.unsupportedLine {
+		w.bindDirective(&out)
 	}
 	return out, nil
 }

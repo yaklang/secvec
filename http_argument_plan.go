@@ -7,8 +7,39 @@ import "github.com/yaklang/minirehs/ragel"
 const maxArgumentBytes = 1024
 const maxPathArgumentBytes = 4096
 
+// The raw value retains a form '+' for evidence even though the token
+// stream sees a space. Only admit that separator when the framer converted it.
+func selectionPrefix(s string, m *httpFieldMeta) bool {
+	if len(s) < 10 || len(s) > maxArgumentBytes {
+		return false
+	}
+	for _, op := range [...]string{"query", "mutation", "subscription"} {
+		if len(s) <= len(op) || s[:len(op)] != op {
+			continue
+		}
+		rest := s[len(op):]
+		switch rest[0] {
+		case ' ', '\t':
+			return true
+		case '+':
+			return m.formPlus
+		case '\\':
+			return m.container == httpJSON && len(rest) >= 2 && (rest[1] == 'n' || rest[1] == 'r' || rest[1] == 't')
+		case '%':
+			if m.container != httpJSON && len(rest) >= 3 {
+				switch rest[1:3] {
+				case "20", "09", "0A", "0a", "0D", "0d":
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return false
+}
+
 func argumentEncoding(loc ParamLocation, m *httpFieldMeta) ragel.FieldEncoding {
-	if loc == LocQuery || loc == LocBody && m.container == httpForm || loc == LocCookie && m.argument != 0 {
+	if loc == LocQuery || loc == LocBody && m.container == httpForm || loc == LocCookie && m.argument != 0 || loc == LocPath && m.argument == ragel.SyntaxSQL {
 		return ragel.FieldPercent
 	}
 	if loc == LocBody && m.container == httpJSON {
@@ -18,10 +49,28 @@ func argumentEncoding(loc ParamLocation, m *httpFieldMeta) ragel.FieldEncoding {
 }
 
 const argumentWeb = ragel.SyntaxHTML | ragel.SyntaxXML | ragel.SyntaxJavaScript | ragel.SyntaxCSS
+const argumentLookup = ragel.SyntaxHTML | ragel.SyntaxJavaScript
 
 func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.SyntaxLanguage {
-	if len(b) < 3 || len(b) > maxPathArgumentBytes || (loc != LocQuery && loc != LocCookie && !(loc == LocBody && (m.container == httpForm || m.container == httpJSON))) ||
+	if len(b) < 3 || len(b) > maxPathArgumentBytes || (loc != LocQuery && loc != LocCookie && loc != LocPath && loc != LocHeader && !(loc == LocBody && (m.container == httpForm || m.container == httpJSON))) ||
 		m.component != httpValueOnly || m.identifier || m.literal || m.filename || m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.dotQuote {
+		return 0
+	}
+	// A header is literal. A path can supply only its own declared
+	// percent interpretation. Neither inherits form '+' semantics.
+	if loc == LocHeader || loc == LocPath {
+		if m.unfolded || len(b) < 32 || len(b) > maxArgumentBytes || !jsonDigit(b[0]) {
+			return 0
+		}
+		for _, c := range b[1:min(len(b), 16)] {
+			if jsonDigit(c) {
+				continue
+			}
+			if c == ' ' || c == '\t' || c == '\'' || c == '"' || c == ')' || loc == LocPath && c == '%' {
+				return ragel.SyntaxSQL
+			}
+			break
+		}
 		return 0
 	}
 	// An encoded first separator is sufficient to choose the grammar.
@@ -36,7 +85,13 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	}
 	if c == '%' && len(b) >= 24 {
+		if m.boundEvent && httpHasSuffixFold(b, "%257d") {
+			return ragel.SyntaxJSON
+		}
 		// Only a complete encoded envelope warrants a typed string check.
+		if m.eventCandidate && httpHasPrefixFold(b[len(b)-3:], "%7d") {
+			return ragel.SyntaxJSON
+		}
 		// No general URL decoding assumption is made for cookies.
 		if loc == LocCookie && httpHasPrefixFold(b, "%5b%7b") && httpHasPrefixFold(b[len(b)-6:], "%7d%5d") ||
 			(loc == LocQuery || m.container == httpForm) && httpHasPrefixFold(b, "%22%5b") && httpHasPrefixFold(b[len(b)-6:], "%5d%22") {
@@ -102,9 +157,26 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		if len(b) >= 6 && (tail[0] == ' ' || tail[0] == '%' || tail[0] == '|') {
 			return ragel.SyntaxSQL
 		}
+		// A numeric operand can end at an application quote or a
+		// closing group. Only schedule the longer comparison grammar.
+		if len(b) >= 48 {
+			for i := 0; i < min(15, len(tail)); i++ {
+				if tail[i]-'0' <= 9 {
+					continue
+				}
+				switch tail[i] {
+				case '\'', '"', ')', ' ', '%', '\\':
+					return ragel.SyntaxSQL
+				}
+				break
+			}
+		}
 	}
 	if len(b) < 5 {
 		return 0
+	}
+	if len(b) >= 20 && len(b) <= 256 && isASCIIAlphaByte(b[0]) && elementAssignment(b) {
+		return argumentLookup
 	}
 	if isASCIIAlphaByte(c) && len(b) <= 128 && sqlEndMarker(b) {
 		return ragel.SyntaxSQL
@@ -180,6 +252,81 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	}
 	return 0
+}
+
+// Only a short identifier immediately followed by an assignment and
+// an opening element warrants the cross-language observer.
+func elementAssignment(b []byte) bool {
+	for i := 1; i <= 10 && i < len(b); i++ {
+		if isASCIIAlphaByte(b[i]) {
+			continue
+		}
+		switch {
+		case b[i] == '=':
+			b = b[i+1:]
+		case httpHasPrefixFold(b[i:], "%3d"):
+			b = b[i+3:]
+		default:
+			return false
+		}
+		return len(b) != 0 && (b[0] == '<' || httpHasPrefixFold(b, "%3c"))
+	}
+	return false
+}
+
+// Require a uniform second percent layer during framing. No mixed
+// depth, literal plus, third escape or speculative decoding.
+func repeatedObjectEnd(b []byte, sep byte) (end int, plus, candidate bool) {
+	valid, assignment := true, false
+	for ; end < len(b) && b[end] != sep; end++ {
+		c := b[end]
+		plus = plus || c == '+'
+		if !valid || end >= maxArgumentBytes || c != '%' {
+			continue
+		}
+		if len(b)-end < 5 || b[end+1] != '2' || b[end+2] != '5' {
+			valid = false
+			continue
+		}
+		a, z := unhex(b[end+3]), unhex(b[end+4])
+		if a < 0 || z < 0 {
+			valid = false
+			continue
+		}
+		switch byte(a<<4 | z) {
+		case '%', '+', '(', ')', '<', '>', '\\', ';':
+			valid = false
+		case '=':
+			assignment = true
+		}
+	}
+	return end, plus, valid && assignment && !plus && end <= maxArgumentBytes
+}
+
+// Locate the wire separator and a possible quoted event assignment in
+// the same walk. The hint schedules a grammar, never a decision. Leave
+// ambiguous spellings and calls to the normal detector.
+func encodedObjectEnd(b []byte, sep byte) (end int, plus, candidate bool) {
+	var name, call bool
+	for end < len(b) && b[end] != sep {
+		c := b[end]
+		if c == '+' {
+			plus = true
+		}
+		if !call && end < maxArgumentBytes {
+			switch {
+			case c == '(' || c == '%' && httpHasPrefixFold(b[end:], "%28"):
+				call = true
+			case name && !isASCIIAlphaByte(c):
+				candidate = c == '=' || c == '%' && httpHasPrefixFold(b[end:], "%3d")
+				name = false
+			case !candidate && !name && c|32 == 'o' && end+1 < len(b) && b[end+1]|32 == 'n':
+				name = end > 0 && b[end-1] == '"' || end >= 3 && string(b[end-3:end]) == "%22"
+			}
+		}
+		end++
+	}
+	return end, plus, candidate && !call && !plus && end <= maxArgumentBytes
 }
 
 func sqlEndMarker(b []byte) bool {

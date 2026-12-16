@@ -65,6 +65,11 @@ func (s *payloadStream) structuredLiteral(label string) bool {
 	}
 	t := literalLayout{s.bytes, l}
 	h := &st.Freq
+	if (label == ClassCMDi || label == ClassOpenRedirect || label == ClassCodeWebShell) &&
+		t.raw[n-1] == ')' && h['('] == 1 && sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} &&
+		t.columnTransform() {
+		return true
+	}
 	if (label == ClassCMDi || label == ClassCRLF) && t.raw[0] == '$' &&
 		sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} && t.memberFilter() {
 		return true

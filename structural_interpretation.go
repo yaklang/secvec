@@ -137,17 +137,54 @@ func textBytes(p *ragel.FieldProfile) bool {
 // project writes a zeroed vector directly in the consumer's feature space.
 // Evidence ranges and detached track metadata are only needed by exporters.
 func (x *InterpretationVector) project(view *ragel.FieldView) {
+	x.projectSelected(view, projectAll)
+}
+
+func (x *InterpretationVector) projectSelected(view *ragel.FieldView, plan interpretationPlan) {
+	x.projectGroups(view, plan|projectDirect)
+}
+
+func (x *InterpretationVector) projectGroups(view *ragel.FieldView, plan interpretationPlan) {
 	t, p := view.Summary, view.Profile
-	(*FieldVector)(x[:96]).projectProfile(p, t, view.Sequence)
-	// FieldVector and the structural grammar share coordinates 80..95.
-	grammarBody((*[96]float32)(x[80:176]), t)
-	for i := range interpretationSymbols {
-		x[176+i] = structureRatio(float32(p.Frequency[interpretationSymbols[i]]), float32(p.Bytes))
+	if plan&projectHistogram != 0 {
+		(*FieldVector)(x[:96]).projectProfile(p, t, view.Sequence)
+	} else {
+		if plan&projectDirect != 0 {
+			x[19] = contentBit(p.ValidUTF8)
+			x[44], x[45], x[46] = 1, contentBit(p.Complete), contentBit(grammarCovered(p, t))
+			for i, b := range [...]byte{'/', '\\', '%', '+'} {
+				x[12+i] = structureRatio(float32(p.Frequency[b]), float32(p.Bytes))
+			}
+			copy(x[32:44], p.Sketch[:])
+		}
+		if plan&projectSequence != 0 && view.Sequence != nil {
+			x[47] = 1
+			sequenceBlock(x[48:80], t, view.Sequence)
+		}
+		if plan&projectGrammarPrefix != 0 {
+			grammarPrefix(x[80:96], t)
+		}
 	}
-	markupBlock(x[192:228], t, view.MarkupRelations)
-	sqlRoleBlock(x[228:272], t, view.SQLRelations)
-	scriptBlock(x[272:352], t, view.JavaScriptRelations, view.StandaloneJavaScript)
-	footprintBlock(x[352:], view.Footprint)
+	if plan&projectGrammarBody != 0 {
+		grammarBody((*[96]float32)(x[80:176]), t)
+	}
+	if plan&projectSymbols != 0 {
+		for i := range interpretationSymbols {
+			x[176+i] = structureRatio(float32(p.Frequency[interpretationSymbols[i]]), float32(p.Bytes))
+		}
+	}
+	if plan&projectMarkup != 0 {
+		markupBlock(x[192:228], t, view.MarkupRelations)
+	}
+	if plan&projectSQL != 0 {
+		sqlRoleBlock(x[228:272], t, view.SQLRelations)
+	}
+	if plan&projectScript != 0 {
+		scriptBlock(x[272:352], t, view.JavaScriptRelations, view.StandaloneJavaScript)
+	}
+	if plan&projectGrid != 0 {
+		footprintBlock(x[352:], view.Footprint)
+	}
 }
 
 func visitInterpretations(sc *ragel.Scratch, declared ragel.FieldEncoding, hypothesis bool, visit func(Interpretation, *ragel.FieldGrams)) {
