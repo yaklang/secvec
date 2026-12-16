@@ -516,8 +516,16 @@ func isCoherentBusinessDomainField(expectedDomains HTTPParamDomain, raw []byte, 
 	}
 
 	if expectedDomains&HTTPDomainCodeQueryDSL != 0 {
-		// Permitted: legitimate analytical SQL / GraphQL / code snippets; Vetoed: XSS script injection or stacked OS/file execution!
-		if containsAnyFold(raw, "<script", "javascript:", "onerror=", "onload=") {
+		// Permitted: legitimate analytical SQL / GraphQL / code snippets;
+		// Vetoed: XSS script injection, UNION/tautology/time-blind SQLi breakouts, or stacked DDL/DML!
+		if containsAnyFold(raw,
+			"<script", "javascript:", "onerror=", "onload=",
+			"union select", "union all select", "pg_sleep(", "waitfor delay", "benchmark(",
+			"extractvalue(", "updatexml(", "information_schema", "pg_catalog", "sqlite_master",
+			"; drop ", "; delete ", "; insert ", "; update ", "; exec ", "' or '1'='1", "\" or \"1\"=\"1", " or 1=1") {
+			return false
+		}
+		if v[DimPrimTautology] >= 0.60 || v[Dim2xSubSQLiUnionStack] >= 0.65 || v[Dim2xSubSQLiTimeError] >= 0.70 {
 			return false
 		}
 		return true

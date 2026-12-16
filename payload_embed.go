@@ -820,6 +820,14 @@ func (projection payloadProjection) projectScannedSegment(
 		return false
 	}
 
+	// Project zero-prim v0.3.5 GhostBits, compressed/multi-format deserialization, and classical CWE
+	// state-machine witnesses into [0..127] without perturbing already-scored Ragel primitives.
+	if !outSum.inCodeFence && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 {
+		if projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive) {
+			primitives = true
+		}
+	}
+
 	// Read regular expression, configuration and log scores.
 	var regexRuleScore, cfgLogScore float32
 	isRobotsDoc := getChain(ids.crawlerRobots) >= 0.75

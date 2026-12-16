@@ -716,16 +716,20 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 			case "content-type":
+				prevMultipart := rawCT != nil && containsMIMEFoldASCII(rawCT, "multipart/")
 				if screen != nil && (fd.ContentType != "" || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPFramingConflict)
 				}
-				rawCT = vBytes
+				if !prevMultipart || containsMIMEFoldASCII(vBytes, "multipart/") {
+					rawCT = vBytes
+				}
 				// The boundary is opaque. Avoid lowercasing its value or
 				// treating its text as a charset or RPC media subtype.
-				// Also recognize comma-prefixed Content-Type parser differentials
+				// Also recognize comma-prefixed or duplicate Content-Type parser differentials
 				// (e.g., "application/x-www-form-urlencoded, multipart/form-data; boundary=...").
 				const multipart = "multipart/form-data"
-				if screen != nil && httpHasPrefixFold(vBytes, multipart) && (len(vBytes) == len(multipart) || vBytes[len(multipart)] == ';') {
+				if screen != nil && ((httpHasPrefixFold(vBytes, multipart) && (len(vBytes) == len(multipart) || vBytes[len(multipart)] == ';')) ||
+					(prevMultipart && !containsMIMEFoldASCII(vBytes, "multipart/"))) {
 					fd.ContentType = multipart
 				} else {
 					fd.ContentType = screen.lowerContentType(vBytes)
@@ -1057,7 +1061,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		// A multipart body has independent per-part encodings. Charset
 		// guessing over the envelope can corrupt delimiters and file bytes.
-		multipart := screen != nil && strings.HasPrefix(fd.ContentType, "multipart/")
+		multipart := screen != nil && strings.Contains(fd.ContentType, "multipart/")
 		media := screen != nil && len(reqBody) > 0 && (strings.HasPrefix(fd.ContentType, "image/") ||
 			fd.ContentType == "application/octet-stream") && screen.screenMedia(reqBody)
 		if !media && !multipart && !isBinaryRPC && (len(reqBody) >= 4 || screen != nil && len(reqBody) > 0) {

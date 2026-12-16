@@ -61,6 +61,11 @@ func parseMIMEParams(line []byte) mimeParams {
 		var dest *[]byte
 		switch {
 		case httpEqualFold(key, "boundary"):
+			// Split comma-chained media types (e.g., "boundary=B1, multipart/form-data; boundary=B2")
+			if cIdx := bytes.IndexByte(val, ','); cIdx > 0 {
+				p.malformed = true
+				val = bytes.TrimRight(val[:cIdx], " \t\"'")
+			}
 			dest = &p.boundary
 		case httpEqualFold(key, "name"):
 			dest = &p.name
@@ -135,44 +140,48 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 	if params.malformed {
 		pb.multipartIssue()
 	}
-	added, ok := dissectMultipartWithBoundary(body, params.boundary, pb, sketch, limit)
+	added, ok := dissectMultipartWithBoundary(body, params.boundary, pb, sketch, limit, false)
 	if len(params.altBoundary) > 0 && added < limit {
 		// Dual-boundary parser-differential defense (e.g., boundary=Safe; boundary=Evil):
 		// dissect under the secondary boundary as well so neither backend view can smuggle unseen parts.
-		altAdded, altOK := dissectMultipartWithBoundary(body, params.altBoundary, pb, sketch, limit-added)
+		altAdded, altOK := dissectMultipartWithBoundary(body, params.altBoundary, pb, sketch, limit-added, true)
 		added += altAdded
 		ok = ok || altOK
 	}
 	return added, ok
 }
 
-func dissectMultipartWithBoundary(body, boundaryParam []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int) (int, bool) {
+func dissectMultipartWithBoundary(body, boundaryParam []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int, isAlt bool) (int, bool) {
 	var buf [516]byte
 	var delim, rem []byte
 	var closed, ok bool
 	if len(boundaryParam) > 0 && len(boundaryParam) <= len(buf)-2 {
 		delim = append(append(buf[:0], '-', '-'), boundaryParam...)
 	}
-	// Inspect the opening line before looking for later delimiters. A
-	// malformed opener must not turn the first part into a preamble.
-	first, tail := nextHTTPLine(body[:min(len(body), 1024)])
-	first = bytes.TrimRight(first, " \t")
-	if !bytes.Equal(first, delim) && isMIMEPartHeaderStart(tail) {
-		switch {
-		case len(delim) > 0 && bytes.HasSuffix(first, delim):
-			pb.multipartIssue()
-			_, rem = nextHTTPLine(body)
-			ok = true
-		case len(first) >= 3 && len(first) <= len(buf) && bytes.HasPrefix(first, []byte("--")):
-			pb.multipartIssue()
-			delim = first
+	if !isAlt {
+		// Inspect the opening line before looking for later delimiters. A
+		// malformed opener must not turn the first part into a preamble.
+		first, tail := nextHTTPLine(body[:min(len(body), 1024)])
+		first = bytes.TrimRight(first, " \t")
+		if !bytes.Equal(first, delim) && isMIMEPartHeaderStart(tail) {
+			switch {
+			case len(delim) > 0 && bytes.HasSuffix(first, delim):
+				pb.multipartIssue()
+				_, rem = nextHTTPLine(body)
+				ok = true
+			case len(first) >= 3 && len(first) <= len(buf) && bytes.HasPrefix(first, []byte("--")):
+				pb.multipartIssue()
+				delim = first
+			}
 		}
 	}
 	if !ok && len(delim) > 0 {
 		_, rem, closed, ok = splitMIMEPart(body, delim)
 	}
 	if !ok {
-		pb.multipartIssue()
+		if !isAlt {
+			pb.multipartIssue()
+		}
 		return 0, false
 	}
 	added, parts := 0, 0

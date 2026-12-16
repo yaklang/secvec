@@ -123,10 +123,23 @@ type DetectionResult struct {
 	Syntax            *DetectionSyntax     `json:"syntax,omitempty"`
 	Coverage          DetectionCoverage    `json:"coverage"`
 	Uncertainty       DetectionUncertainty `json:"uncertainty"`
-	Alert             bool                 `json:"alert"`
-	Review            bool                 `json:"review"`
-	ProtocolAnomaly   bool                 `json:"protocol_anomaly"`
-	PolicyViolation   uint16               `json:"policy_violation"`
+	Alert             bool                   `json:"alert"`
+	Review            bool                   `json:"review"`
+	ProtocolAnomaly   bool                   `json:"protocol_anomaly"`
+	PolicyViolation   uint16                 `json:"policy_violation"`
+	SerializedContent SerializedContentFlags `json:"serialized_content,omitempty"`
+}
+
+// HasSerializedContent reports whether format-verified serialized data (such as Java
+// 0xACED0005, Pickle, Ruby Marshal, PHP serialize, .NET, or polymorphic JSON/XML)
+// was observed, even when no dangerous gadget chain triggered an Alert.
+func (r DetectionResult) HasSerializedContent() bool {
+	return r.SerializedContent != 0
+}
+
+// SerializedFormats returns stable format identifiers for any serialized content observed.
+func (r DetectionResult) SerializedFormats() []string {
+	return r.SerializedContent.Formats()
 }
 
 func (r *DetectionResult) summarize() {

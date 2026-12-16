@@ -85,6 +85,7 @@ type HTTPScanStats struct {
 	GraphQLFlags             HTTPGraphQLFlags
 	XMLFlags                 HTTPXMLFlags
 	GhostBits                uint16
+	SerializedContent        SerializedContentFlags
 	DeclaredCodingMismatches int
 	HPPMergedGroups          int
 	ProtoSkippedBinaryBlobs  int

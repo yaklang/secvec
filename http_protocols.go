@@ -637,7 +637,7 @@ func hasInterestingXMLLeafBytes(b []byte) bool {
 		}
 	}
 	return bytes.Contains(b, []byte("..")) || bytes.Contains(b, []byte("://")) ||
-		bytes.Contains(b, []byte("rO0AB")) || bytes.Contains(b, []byte("H4sIA")) || bytes.Contains(b, []byte("gASV"))
+		bytes.Contains(b, []byte("rO0AB")) || bytes.Contains(b, []byte("H4sI")) || bytes.Contains(b, []byte("gAS")) || bytes.Contains(b, []byte("eJ"))
 }
 
 func (pb *httpParamBatch) extractInterestingXMLAttrs(tag, attrs []byte, entities []xmlEntityDef, xmlFlags *HTTPXMLFlags, limit int) int {

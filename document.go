@@ -81,6 +81,8 @@ type segmentSummary struct {
 	protoFmtSignal    float32
 	webshellInSignal  float32
 	unfencedProseByte int
+	serializedContent SerializedContentFlags
+	benignSerialized  bool
 }
 
 const maxBoundedDocBytes = 65536

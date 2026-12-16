@@ -63,7 +63,9 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 	if w.context.screen && !st.HasFences {
 		rawSlice := w.frame.batch.rawSlices[index]
 		allowCRLF := f.loc == LocHeader || f.loc == LocQuery || f.loc == LocCookie || f.loc == LocPath
-		if gm, ok := inspectGhostBits(rawSlice, meta.filename, allowCRLF); ok {
+		gm, ok := inspectGhostBits(rawSlice, meta.filename, allowCRLF)
+		w.frame.batch.stats.SerializedContent |= gm.serialized
+		if ok {
 			w.frame.batch.stats.GhostBits |= gm.flags
 			pendingGhost, hasPendingGhost = gm, gm.behavior != 0
 		}
@@ -76,7 +78,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			}
 			mask, data = &st.NormByteMask, sc.NormBytes()
 		}
-		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, meta)
+		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, f.name, meta)
 		if kind == 0 && mask[0]&(1<<':') != 0 && sc.TrackUnfencedHits(tr, w.engine.ids.xssPseudoProto) != 0 &&
 			(f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
 			meta.component == httpValueOnly && !meta.truncated && !meta.conflict && !meta.broken && !meta.overflow &&
@@ -128,38 +130,71 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		}
 		rawSlice := w.frame.batch.rawSlices[index]
 		allowSSRF := !w.context.securityReport.active && !w.context.telemetry.active && !meta.filename
-		if cm, ok := inspectDeserializationAndClassical(rawSlice, f.name, allowSSRF); ok && cm.behavior != 0 {
+		cm, ok := inspectDeserializationAndClassical(rawSlice, f.name, allowSSRF)
+		serFlags := cm.serialized
+		threat := ok && cm.isThreat
+		if ok && cm.isThreat && cm.behavior != 0 && w.context.evidence.Kind == 0 {
 			w.context.evidence = HTTPBehaviorEvidence{
 				Kind:     HTTPBehavior(cm.behavior),
 				Track:    ragel.TrackDecoded,
 				Index:    index,
 				Location: f.loc,
 			}
+			w.frame.batch.stats.SerializedContent |= serFlags
 			return
 		}
 		if st.HasDecoded && st.NormLen > 0 && !meta.truncated {
-			if cm, ok := inspectDeserializationAndClassical(sc.NormBytes(), f.name, allowSSRF); ok && cm.behavior != 0 {
+			cmDec, okDec := inspectDeserializationAndClassical(sc.NormBytes(), f.name, allowSSRF)
+			serFlags |= cmDec.serialized
+			if okDec && cmDec.isThreat {
+				threat = true
+			}
+			if okDec && cmDec.isThreat && cmDec.behavior != 0 && w.context.evidence.Kind == 0 {
 				w.context.evidence = HTTPBehaviorEvidence{
-					Kind:     HTTPBehavior(cm.behavior),
+					Kind:     HTTPBehavior(cmDec.behavior),
 					Track:    ragel.TrackDecoded,
 					Index:    index,
 					Location: f.loc,
 				}
+				w.frame.batch.stats.SerializedContent |= serFlags
 				return
+			}
+		}
+		w.frame.batch.stats.SerializedContent |= serFlags
+		if serFlags != 0 && !threat && !hasPendingGhost {
+			meta.benignSerialized = true
+			// Also mark any companion httpNameOnly discriminator slot ("@type", "@class", "$type") in the same JSON scope
+			if index > 0 && meta.container == httpJSON {
+				for back := index - 1; back >= 0 && index-back <= 4; back-- {
+					pm := &w.views.fields[back]
+					if pm.container == httpJSON && pm.component == httpNameOnly && pm.scope == meta.scope {
+						if isJ, isD := isPolymorphicTypeKeyName(w.frame.batch.slots[back].name); isJ || isD {
+							pm.benignSerialized = true
+						}
+					}
+				}
 			}
 		}
 	}
 }
 
-func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, meta *httpFieldMeta) HTTPBehavior {
+func isExtractedProtocolLeafField(name string) bool {
+	return len(name) > 4 && ((name[0] == 'x' && name[1] == 'm' && name[2] == 'l' && name[3] == '@') ||
+		(name[0] == 'g' && name[1] == 'q' && name[2] == 'l' && name[3] == '@') ||
+		(name[0] == 'h' && name[1] == 'p' && name[2] == 'p' && name[3] == '@') ||
+		(len(name) > 6 && name[:6] == "proto@"))
+}
+
+func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, fieldName string, meta *httpFieldMeta) HTTPBehavior {
 	n := len(data)
 	container := meta.container
+	extractedLeaf := loc == LocBody && isExtractedProtocolLeafField(fieldName)
 	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
 	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
 	has := func(b byte) bool { return mask[b>>6]&(1<<(b&63)) != 0 }
 	f, id := &e.flags, &e.ids
 	scalar := loc != LocBody || container == httpJSON || container == httpForm || container == httpMultipart ||
-		(container == httpRPC && mask[0]&0xffffffff == 0)
+		extractedLeaf || (container == httpRPC && mask[0]&0xffffffff == 0)
 	if scalar && flag(f.maskedSystemPath) {
 		return HTTPBehaviorSystemPath
 	}
@@ -176,7 +211,7 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	}
 	// These relations need a whole argument. Never infer its start and end
 	// from different fields or from different decoding tracks.
-	if (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON) &&
+	if (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON || extractedLeaf) &&
 		meta.component == httpValueOnly && !meta.truncated && !meta.broken && !meta.overflow && !meta.filename &&
 		sc.TrackTotalFenceToggles(tr) == 0 {
 		if (flag(f.boundComparison) || flag(f.pathProjection) && has('+')) && behaviorScalar(v) && !flag(f.leadingComment) {
@@ -221,6 +256,7 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		explicit := tr == ragel.TrackDecoded && loc == LocPath && !sc.Stats.QueryPlusDecoded
 		if has('`') && hit(id.cmdSubshell) ||
 			repeated && flag(f.pipeCommand) && has('|') && has('\'') && has('"') ||
+			extractedLeaf && repeated && hit(id.cmdUnixDirect) && (flag(f.highRiskFile) || has('"') || has('\'')) ||
 			flag(f.shellDelay) && (repeated || explicit) ||
 			loc == LocHeader && has('{') && has('}') && has('(') && has(')') && hit(id.cmdUnixDirect) {
 			return HTTPBehaviorCommand

@@ -194,7 +194,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	} else {
 		crlfScore = getChain(ids.crlfSplit)
 	}
-	if crlfScore < 0.75 || ssrfRaw >= 0.85 {
+	if crlfScore < 0.75 || ssrfRaw >= 0.85 || isWellFormedMultipartPayloadBlock(morphSrc) {
 		crlfScore = 0
 	}
 	var redirScore float32
@@ -398,7 +398,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 
 	// 36: prim_xxe_entity
 	xxeSysScore := getChain(ids.xxeEntitySys)
-	if xxeSysScore > 0 && has(flags.w3cDTD) && !has(flags.xxeActive) {
+	if xxeSysScore > 0 && !has(flags.xxeActive) && (has(flags.w3cDTD) || isCleanPublicDOCTYPE(morphSrc)) {
 		xxeSysScore = 0
 	}
 	v2[DimPrimXXEEntity] = maxF32(xxeSysScore, getChain(ids.xxePHPFilter))
@@ -543,4 +543,192 @@ func (eng *payloadRulesEngine) projectPrimitives(
 		cleanSystemd:             cleanSystemd,
 		openAPIRef:               openAPIRef,
 	}
+}
+
+// projectGhostBitsAndClassicalVector projects zero-prim GhostBits narrowing witnesses and
+// compressed/differential classical CWE witnesses into PVec2x [0..127] when Ragel has not already
+// activated an attack primitive, preserving bit-exact legacy embeddings while closing blind spots.
+func projectGhostBitsAndClassicalVector(
+	v2 *PVec2x, act *primitiveFacts, outSum *segmentSummary,
+	morphSrc, normView []byte, decViewActive bool,
+) (activated bool) {
+	outSum.serializedContent = 0
+	outSum.benignSerialized = false
+
+	var maxExisting float32
+	for d := 24; d <= 39; d++ {
+		if v2[d] > maxExisting {
+			maxExisting = v2[d]
+		}
+	}
+	for d := 64; d <= 75; d++ {
+		if v2[d] > maxExisting {
+			maxExisting = v2[d]
+		}
+	}
+	for d := Dim2xSubOpenRedirect; d <= Dim2xSubURLAuthorityRisk; d++ {
+		if v2[d] > maxExisting {
+			maxExisting = v2[d]
+		}
+	}
+
+	raise := func(dim int, val float32) {
+		if v2[dim] < val {
+			v2[dim] = val
+		}
+	}
+
+	gm, ghostOK := inspectGhostBits(morphSrc, false, true)
+	outSum.serializedContent |= gm.serialized
+	if ghostOK && maxExisting < 0.55 {
+		activated = true
+		raise(DimEvasionUnicodeSplit, 0.94)
+		raise(Dim2xEvasionPackerObfusc, 0.94)
+		raise(DimNestedEncodeDepth, 0.68)
+		act.packerScore = maxF32(act.packerScore, 0.94)
+		switch gm.family {
+		case ClassSQLi:
+			raise(DimPrimSQLDML, 0.90)
+			raise(Dim2xSubSQLiUnionStack, 0.88)
+			act.unionScore = maxF32(act.unionScore, 0.88)
+		case ClassXSS:
+			raise(DimPrimXSSTagDOM, 0.90)
+			raise(DimPrimXSSEventProto, 0.88)
+			raise(Dim2xSubXSSBreakout, 0.86)
+		case ClassCMDi:
+			raise(DimPrimCmdShellMeta, 0.92)
+			raise(DimPrimCmdBinOS, 0.88)
+			raise(Dim2xSubCMDiUnix, 0.88)
+		case ClassPathTraversal:
+			raise(DimPrimPathTraversal, 0.92)
+			raise(DimPrimSensitivePath, 0.86)
+		case ClassCodeWebShell:
+			raise(DimPrimWebShellCode, 0.92)
+			act.wsExecIn = maxF32(act.wsExecIn, 0.90)
+		case ClassDeserialization:
+			raise(DimPrimDeserMagic, 0.94)
+			raise(Dim2xSubDeserJavaJSON, 0.92)
+			act.dJava = maxF32(act.dJava, 0.92)
+		case ClassJNDI:
+			raise(DimPrimTemplateExpr, 0.94)
+			raise(Dim2xSubJNDILookup, 0.94)
+			act.jndiScore = maxF32(act.jndiScore, 0.94)
+		case ClassSSTI:
+			raise(DimPrimTemplateExpr, 0.92)
+			raise(Dim2xSubSSTIEngine, 0.92)
+		case ClassXXE:
+			raise(DimPrimXXEEntity, 0.92)
+		case ClassSSRF:
+			raise(DimPrimSSRFNetScheme, 0.90)
+			raise(Dim2xSubURLAuthorityRisk, 0.95)
+			act.obfSSRF = maxF32(act.obfSSRF, 0.95)
+		case ClassCRLF:
+			raise(Dim2xSubCRLFHeaderSplit, 0.92)
+			raise(DimWeirdWhitespace, 0.98)
+			act.crlfScore = maxF32(act.crlfScore, 0.92)
+		}
+	}
+
+	cm, clsOK := inspectDeserializationAndClassical(morphSrc, "", true)
+	outSum.serializedContent |= cm.serialized
+	if !clsOK && decViewActive && len(normView) > 0 {
+		cmDec, okDec := inspectDeserializationAndClassical(normView, "", true)
+		outSum.serializedContent |= cmDec.serialized
+		if okDec {
+			cm, clsOK = cmDec, true
+		}
+	}
+
+	if clsOK && cm.isThreat && maxExisting < 0.55 {
+		activated = true
+		switch cm.family {
+		case ClassDeserialization:
+			raise(DimPrimDeserMagic, 0.95)
+			if cm.serialized&(SerializedPHPObject|SerializedPharArchive|SerializedPythonPickle|SerializedRubyMarshal) != 0 {
+				raise(Dim2xSubDeserPHPPy, 0.94)
+				act.dPHPPy = maxF32(act.dPHPPy, 0.94)
+			} else {
+				raise(Dim2xSubDeserJavaJSON, 0.94)
+				act.dJava = maxF32(act.dJava, 0.94)
+			}
+		case ClassSSRF:
+			raise(DimPrimSSRFNetScheme, 0.90)
+			raise(Dim2xSubURLAuthorityRisk, 0.95)
+			act.obfSSRF = maxF32(act.obfSSRF, 0.95)
+		case ClassSSTI:
+			raise(DimPrimTemplateExpr, 0.92)
+			raise(Dim2xSubSSTIEngine, 0.92)
+		case ClassXXE:
+			raise(DimPrimXXEEntity, 0.94)
+		case ClassCMDi:
+			raise(DimPrimCmdShellMeta, 0.92)
+			raise(DimPrimCmdBinOS, 0.88)
+			raise(Dim2xSubCMDiUnix, 0.88)
+		case ClassAuthTamper:
+			raise(Dim2xSubAuthJWTTamper, 0.94)
+			raise(DimB64JWTLike, 0.88)
+			act.jwtTamper = maxF32(act.jwtTamper, 0.94)
+		case ClassNoSQLiLDAPi:
+			raise(DimPrimNoSQLLDAP, 0.92)
+		}
+	} else if outSum.serializedContent != 0 && !ghostOK && !(clsOK && cm.isThreat) {
+		outSum.benignSerialized = true
+	}
+	return activated
+}
+
+func isWellFormedMultipartPayloadBlock(b []byte) bool {
+	s := trimASCIISpaceBytes(b)
+	if len(s) < 32 || s[0] != '-' || s[1] != '-' {
+		return false
+	}
+	if !containsMIMEFoldASCII(s, "content-disposition:") || !containsMIMEFoldASCII(s, "form-data") {
+		return false
+	}
+	if containsAnyFold(s, "set-cookie:", "location:", "http/1.1 ", "http/1.0 ", "access-control-allow-origin:", "x-xss-protection:", "refresh:") {
+		return false
+	}
+	return true
+}
+
+func isCleanPublicDOCTYPE(b []byte) bool {
+	if !containsMIMEFoldASCII(b, "<!doctype") || !containsMIMEFoldASCII(b, `public "-//`) {
+		return false
+	}
+	if containsAnyFold(b, "<!entity", "xi:include", "file:", "gopher:", "php:", "expect:", "jar:", "netdoc:") {
+		return false
+	}
+	return true
+}
+
+func isUnframedJavaClassMention(raw, norm []byte) bool {
+	check := func(b []byte) bool {
+		if len(b) == 0 {
+			return false
+		}
+		if len(b) >= 4 && b[0] == 0xac && b[1] == 0xed {
+			return true
+		}
+		return containsAnyFold(b,
+			"@type", "@class", "$type", "ro0ab", "h4si", "$$bcel$$",
+			"aced0005", "cafebabe", "hexasciiserializedmap",
+			"<java", "<dynamic-proxy", "<event-handler", "<sorted-set",
+			"__proto__", "_$$nd_func$$_", "!!", "!ruby/")
+	}
+	if check(raw) || check(norm) {
+		return false
+	}
+	// Also keep Jackson 2-tuple ["pkg.Class", { and XStream <pkg.Class> intact
+	if _, ok := extractJacksonPolymorphicArrayFQCN(raw); ok {
+		return false
+	}
+	if len(norm) > 0 {
+		if _, ok := extractJacksonPolymorphicArrayFQCN(norm); ok {
+			return false
+		}
+	}
+	if ser, _, _ := classifyXMLAndYAMLDeserialization(raw); ser != 0 {
+		return false
+	}
+	return true
 }

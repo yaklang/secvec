@@ -370,3 +370,121 @@ func TestMultiFormatDeserializationPharSSRFAndEscapedExpressions(t *testing.T) {
 		}
 	})
 }
+
+func TestTwoTierSerializationGhostBitsVariantsAndClassicalGaps(t *testing.T) {
+	pModel, err := sv.DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	detector, err := sv.DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := sv.DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w sv.HTTPRegionWorkspace
+	defer w.Close()
+
+	// 1. Two-Tier Benign Serialized Content: Alert=false, Review=false, HasSerializedContent()=true!
+	benignJavaMap := base64.StdEncoding.EncodeToString(
+		append([]byte{0xac, 0xed, 0x00, 0x05, 0x73, 0x72, 0x00, 0x17}, []byte("java.util.LinkedHashMap4\xc0N\\\x10l\xc0\xfb\x02\x00\x01Z\x00\x0baccessOrderxp")...),
+	)
+	benignRubyOpenStruct := base64.StdEncoding.EncodeToString([]byte("\x04\x08U:\x0fOpenStruct{\x06:\tnameI\"\ncart1\x06:\x06ET"))
+	benignPickleDate := base64.StdEncoding.EncodeToString([]byte("\x80\x04\x95*\x00\x00\x00\x00\x00\x00\x00\x8c\x08datetime\x94\x8c\x04date\x94\x93\x94C\x04\x07\xea\x0c\x10\x94\x85\x94R\x94."))
+	benignFastjsonDTO := `{"@type":"org.apache.commons.pool2.impl.GenericObjectPoolConfig","maxTotal":16,"minIdle":2}`
+	benignXStreamDTO := `<groovy.util.MapEntry><key>region</key><value>ap-east-1</value></groovy.util.MapEntry>`
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+		httpReq string
+		wantSer sv.SerializedContentFlags
+	}{
+		{
+			name:    "benign_java_linkedhashmap_cookie",
+			payload: benignJavaMap,
+			httpReq: "GET /cart HTTP/1.1\r\nHost: shop.example.com\r\nCookie: cart_state=" + benignJavaMap + "\r\n\r\n",
+			wantSer: sv.SerializedJavaNative,
+		},
+		{
+			name:    "benign_ruby_openstruct_cookie",
+			payload: benignRubyOpenStruct,
+			httpReq: "GET /account HTTP/1.1\r\nHost: app.example.com\r\nCookie: _session=" + benignRubyOpenStruct + "\r\n\r\n",
+			wantSer: sv.SerializedRubyMarshal,
+		},
+		{
+			name:    "benign_pickle_datetime_date",
+			payload: benignPickleDate,
+			httpReq: "GET /prefs HTTP/1.1\r\nHost: app.example.com\r\nCookie: pref_dt=" + benignPickleDate + "\r\n\r\n",
+			wantSer: sv.SerializedPythonPickle,
+		},
+		{
+			name:    "benign_fastjson_pool_config_dto",
+			payload: benignFastjsonDTO,
+			httpReq: fmt.Sprintf("POST /config/pool HTTP/1.1\r\nHost: api.example.com\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(benignFastjsonDTO), benignFastjsonDTO),
+			wantSer: sv.SerializedJavaJSONPoly,
+		},
+		{
+			name:    "benign_xstream_map_entry_dto",
+			payload: benignXStreamDTO,
+			httpReq: fmt.Sprintf("POST /sync/entry HTTP/1.1\r\nHost: api.example.com\r\nContent-Type: application/xml\r\nContent-Length: %d\r\n\r\n%s", len(benignXStreamDTO), benignXStreamDTO),
+			wantSer: sv.SerializedJavaXML,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr, err := pModel.DetectPayloadResult([]byte(tc.payload), sv.PayloadResultOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pr.Alert || pr.Review {
+				t.Fatalf("expected benign serialized %s to NOT alert/review on payload, got alert=%v review=%v family=%q", tc.name, pr.Alert, pr.Review, pr.Family)
+			}
+			if !pr.HasSerializedContent() || pr.SerializedContent&tc.wantSer == 0 || len(pr.SerializedFormats()) == 0 {
+				t.Fatalf("expected SerializedContent flag %#x on payload %s, got %#x (%v)", tc.wantSer, tc.name, pr.SerializedContent, pr.SerializedFormats())
+			}
+			hr, err := detector.DetectResultInto([]byte(tc.httpReq), cfg, nil, &w, sv.HTTPInputComplete)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if hr.Alert || hr.Review {
+				t.Fatalf("expected benign serialized %s to NOT alert/review on HTTP, got alert=%v review=%v family=%q", tc.name, hr.Alert, hr.Review, hr.Family)
+			}
+			if !hr.HasSerializedContent() || hr.SerializedContent&tc.wantSer == 0 {
+				t.Fatalf("expected SerializedContent flag %#x on HTTP %s, got %#x (%v)", tc.wantSer, tc.name, hr.SerializedContent, hr.SerializedFormats())
+			}
+		})
+	}
+
+	// 2. GhostBits Variants: NUL truncation (U+4E00 '一' -> 0x00), %uXXXX, close-proximity syntax clusters, & XInclude/Quote-Concat SSTI
+	ghostNullUpload := "avatar.jsp一.png" // '一' == U+4E00 -> (u & 0xFF) == 0x00 NUL truncation!
+	ghostProximityNovel := "expr\u4e24\u047bcustomBean.invoke\u4e28\u0127x\u0127\u4e29\u047d"
+	ghostIISUnicode := "id=1%u4e27%20OR%20%u4e271%u4e27=%u4e271"
+	xincludeXXE := `<?xml version="1.0"?><doc xmlns:xi="http://www.w3.org/2001/XInclude"><xi:include parse="text" href="file:///etc/hostname"/></doc>`
+	quoteConcatSSTI := `{{ cycler['__in'+'it__']['__glob'~'als__'] }}`
+
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{"ghostbits_cjk_nul_extension_truncation", ghostNullUpload},
+		{"ghostbits_close_proximity_multiplane_cluster", ghostProximityNovel},
+		{"ghostbits_iis_percent_u_sqli", ghostIISUnicode},
+		{"classical_xinclude_xxe", xincludeXXE},
+		{"classical_quote_concat_ssti", quoteConcatSSTI},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pr, err := pModel.DetectPayload([]byte(tc.payload))
+			if err != nil || !pr.Alert {
+				t.Fatalf("expected %s to alert, got err=%v alert=%v family=%q", tc.name, err, pr.Alert, pr.Family)
+			}
+		})
+	}
+
+	// 3. Clean Apple/Maven Public DOCTYPE without <!ENTITY -> 0 false alerts
+	cleanPlist := `<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict><key>Bundle</key><string>com.example.app</string></dict></plist>`
+	if pr, err := pModel.DetectPayload([]byte(cleanPlist)); err != nil || pr.Alert || pr.Review {
+		t.Fatalf("clean Apple plist DOCTYPE triggered FP: err=%v alert=%v review=%v family=%q", err, pr.Alert, pr.Review, pr.Family)
+	}
+}

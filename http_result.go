@@ -98,6 +98,7 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 	out.Alert, out.Review = r.Alert, r.Review
 	out.ProtocolAnomaly = w.budget.unsupportedLine || r.wireAnomaly(issues)
 	out.PolicyViolation = uint16(r.PolicyViolation)
+	out.SerializedContent = stats.SerializedContent
 	out.RiskSource, out.RiskScore = HTTPRequestRisk, score
 	attr := r.Attribution
 	out.Attribution = string(attr.Source)

@@ -294,9 +294,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				keep, test = false, &f.high
 			}
 			if screen && c.evidence.Kind == 0 {
+				fIdx := r.Regions.Fields[i].Index
+				benSer := uint(fIdx) < uint(len(w.views.fields)) && w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)
 				domainCoherent := !out.Incomplete && r.Regions.Stats.Smuggling == 0 &&
 					r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
-					w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot)
+					(benSer || w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))
 				if domainCoherent {
 					keep, test = false, nil
 				} else if slot.codeOrDocSuppressed && !high {
@@ -356,13 +358,20 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				continue
 			}
 			if screen && slot.sqlEvidence {
+				if c.evidence.Kind == 0 && !out.Incomplete &&
+					r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
+					w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot) {
+					continue
+				}
 				out.attribute(HTTPAlertScalar, &r.Regions.Fields[i])
 				out.Alert, out.Review = true, false
 				return out, nil
 			}
 			check = f.recovery(&slot.vector)
+			fIdx := r.Regions.Fields[i].Index
+			benSer := uint(fIdx) < uint(len(w.views.fields)) && w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)
 			if screen && c.evidence.Kind == 0 &&
-				((slot.codeOrDocSuppressed && !slot.markupPair) ||
+				((slot.codeOrDocSuppressed && !slot.markupPair) || benSer ||
 					(!out.Incomplete && r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 &&
 						r.Regions.Stats.GhostBits == 0 && w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))) {
 				check = nil
@@ -578,4 +587,18 @@ func (f *HTTPFilter) recovery(v *HTTPValueVector) *httpTreeCut {
 	default:
 		return nil
 	}
+}
+
+func isOnlySerializationOrPackerSlot(slot *httpValueSlot) bool {
+	if slot == nil {
+		return false
+	}
+	v := &slot.vector
+	return v[DimPrimSQLDML] < 0.60 && v[DimPrimSQLFunc] < 0.60 && v[DimPrimTautology] < 0.60 &&
+		v[DimPrimXSSTagDOM] < 0.60 && v[DimPrimXSSEventProto] < 0.60 &&
+		v[DimPrimCmdShellMeta] < 0.60 && v[DimPrimPathTraversal] < 0.60 &&
+		v[DimPrimSSRFNetScheme] < 0.65 && v[Dim2xSubJNDILookup] < 0.60 &&
+		v[Dim2xSubSSTIEngine] < 0.65 && v[DimPrimXXEEntity] < 0.60 &&
+		v[DimPrimWebShellCode] < 0.60 && v[Dim2xSubCRLFHeaderSplit] < 0.65 &&
+		v[Dim2xSubAuthJWTTamper] < 0.65
 }

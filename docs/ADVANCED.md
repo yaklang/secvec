@@ -31,7 +31,8 @@ Use keyed fields when constructing these public values. The compiler can then ap
 
 | Type | Additional v0.3.0–v0.3.5 fields |
 | --- | --- |
-| `HTTPScanStats` | `UnfoldedHeaders`, `UnfoldedBytes`, `JSONRecordBreaks`, `Base64JSONBytes`, `JSONSingleQuoted`, `JSONBareKeys`, `Smuggling`, `TrustHeaders`, `TrustHeaderCount`, `SmuggledRequests`, `GraphQLFlags`, `XMLFlags`, `GhostBits`, `DeclaredCodingMismatches`, `HPPMergedGroups`, `ProtoSkippedBinaryBlobs`, `OmittedSentinelBytes`, `PaddingBypassHits`, `SentinelCapped` |
+| `PayloadDetection` / `DetectionResult` | `SerializedContent` (`HasSerializedContent()`, `SerializedFormats()`) |
+| `HTTPScanStats` | `UnfoldedHeaders`, `UnfoldedBytes`, `JSONRecordBreaks`, `Base64JSONBytes`, `JSONSingleQuoted`, `JSONBareKeys`, `Smuggling`, `TrustHeaders`, `TrustHeaderCount`, `SmuggledRequests`, `GraphQLFlags`, `XMLFlags`, `GhostBits` (including `HTTPGhostBitsNullTrunc` & `HTTPGhostBitsProximityCluster`), `SerializedContent`, `DeclaredCodingMismatches`, `HPPMergedGroups`, `ProtoSkippedBinaryBlobs`, `OmittedSentinelBytes`, `PaddingBypassHits`, `SentinelCapped` |
 | `HTTPFramingOptions` (regions) | `UntrustedClientIPHeaders`, `RecoverPlaintextCoding` |
 | `HTTPSourceMap` | `Base64JSONBytes` |
 | `InnerProjection` | `RawXMLAttributes` |

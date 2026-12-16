@@ -8,6 +8,7 @@ import "github.com/yaklang/minirehs/ragel"
 type payloadDocument struct {
 	bytes, segments   int
 	js, code, article int
+	serialized        SerializedContentFlags
 	plain, source     payloadCandidate
 }
 
@@ -26,11 +27,23 @@ func (d *payloadDocument) finish() PayloadDetection {
 		r = d.source.result
 	}
 	r.Segments, r.ScannedBytes = d.segments, d.bytes
+	r.SerializedContent |= d.serialized
 	return r
 }
 
 func (d *payloadDocument) add(s *payloadStream, r *PayloadDetection, confirmed bool) {
+	s.applyTwoTierSerializationDecision(r)
 	e, sc, m := s.engine, s.ws.sc, &s.sum
+	d.serialized |= m.serializedContent | r.SerializedContent
+	if m.benignSerialized && !r.Alert && !r.Review && !s.hasNonDeserHardPrimitive() {
+		if d.segments == 0 {
+			clean := *r
+			clean.finalize(e, m)
+			d.plain.result, d.source.result = clean, clean
+		}
+		d.segments++
+		return
+	}
 	js := m.minJSSignal >= .45 && !m.inCodeFence
 	code := js || (m.sourceCodeSignal >= .45 && !m.inCodeFence)
 	if js {

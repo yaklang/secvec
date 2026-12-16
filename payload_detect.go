@@ -48,9 +48,20 @@ type PayloadDetection struct {
 	Family       string        `json:"family,omitempty"`
 	Risk         float32       `json:"risk"`
 	Evidence     PayloadMatch  `json:"evidence"`
-	Segments     int           `json:"segments"`
-	ScannedBytes int           `json:"scanned_bytes"`
-	Prediction   Prediction    `json:"prediction"`
+	Segments          int                    `json:"segments"`
+	ScannedBytes      int                    `json:"scanned_bytes"`
+	SerializedContent SerializedContentFlags `json:"serialized_content,omitempty"`
+	Prediction        Prediction             `json:"prediction"`
+}
+
+// HasSerializedContent reports whether format-verified serialized data was observed.
+func (r PayloadDetection) HasSerializedContent() bool {
+	return r.SerializedContent != 0
+}
+
+// SerializedFormats returns stable format identifiers for any serialized content observed.
+func (r PayloadDetection) SerializedFormats() []string {
+	return r.SerializedContent.Formats()
 }
 
 // DetectPayload accepts arbitrary bytes and a 64d or 128d payload model.
@@ -179,13 +190,14 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 				}
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
+			s.applyTwoTierSerializationDecision(&result)
 			result.finalize(s.engine, &s.sum)
 			if result.Alert && result.Family == ClassPromptInjection {
 				s.refinePrompt(&result)
 			}
 			// Prefer a complete, located behavior to a segment label
 			// without a matching span. Preserve other localized alerts.
-			if !result.Alert || !result.Evidence.Localized {
+			if (!result.Alert || !result.Evidence.Localized) && !s.sum.benignSerialized {
 				s.resolveWitness(&result)
 			}
 			return result, nil
@@ -334,12 +346,22 @@ func segmentDecision(e *payloadRulesEngine, sum *segmentSummary, sp SegmentSpan,
 		ev.Localized, ev.Decoded = true, sum.needleFromDecoded
 	}
 	alert := p.IsAttack && !p.AllowlistVetoed && (p.Tier == TierHigh || p.Tier == TierCritical)
-	return PayloadDetection{Prediction: *p, Evidence: ev, Source: PayloadFromModel, Family: p.Label, Risk: p.Credibility, Alert: alert, Review: !alert && p.IsAttack && !p.AllowlistVetoed}
+	return PayloadDetection{
+		Prediction:        *p,
+		Evidence:          ev,
+		Source:            PayloadFromModel,
+		Family:            p.Label,
+		Risk:              p.Credibility,
+		Alert:             alert,
+		Review:            !alert && p.IsAttack && !p.AllowlistVetoed,
+		SerializedContent: sum.serializedContent,
+	}
 }
 
 // Do not attach a nearby, unrelated chain to a classifier decision.
 // In particular, a model-level alert can lack a matching span.
 func (r *PayloadDetection) finalize(e *payloadRulesEngine, m *segmentSummary) {
+	r.SerializedContent |= m.serializedContent
 	if !r.Alert && !r.Review {
 		r.Risk, r.Family = 0, ""
 	}
@@ -347,4 +369,48 @@ func (r *PayloadDetection) finalize(e *payloadRulesEngine, m *segmentSummary) {
 	if r.Family == "" || r.Family != payloadChainClass(&e.ids, m.dominantChainID) {
 		*ev = PayloadMatch{Index: ev.Index, ByteStart: m.span.Start, ByteEnd: m.span.End, InCodeFence: m.inCodeFence}
 	}
+}
+
+// applyTwoTierSerializationDecision enforces the v0.3.5 two-tier serialization contract:
+//   - Format-verified benign serialized containers/DTOs (benignSerialized == true) report
+//     SerializedContent != 0 without raising a false Deserialization / Obfuscation threat alert.
+//   - Unframed Java class/package mentions inside application logs, Maven/Gradle XML, or config
+//     blocks without serialized framing do not trigger false AtkDeserialization model alerts.
+func (s *payloadStream) applyTwoTierSerializationDecision(r *PayloadDetection) {
+	r.SerializedContent |= s.sum.serializedContent
+	if !r.Alert && !r.Review {
+		return
+	}
+	if s.sum.benignSerialized && (r.Family == ClassDeserialization || r.Family == ClassSuspiciousObfusc || r.Family == "") {
+		if !s.hasNonDeserHardPrimitive() {
+			r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+			return
+		}
+	}
+	if r.Family == ClassDeserialization && r.SerializedContent == 0 && !s.sum.hardExploit &&
+		isStructuredLogOrBuildJavaMention(s.bytes) && !s.hasNonDeserHardPrimitive() {
+		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+	}
+}
+
+func isStructuredLogOrBuildJavaMention(b []byte) bool {
+	if len(b) < 28 || !isUnframedJavaClassMention(b, nil) {
+		return false
+	}
+	// Must genuinely be a structured application log line or Maven/Gradle build descriptor
+	if containsAnyFold(b, "<groupid>", "<artifactid>", "<dependencies>", "implementation(", "testimplementation(") {
+		return true
+	}
+	return IsBenignConfigOrLogBlock(string(b))
+}
+
+func (s *payloadStream) hasNonDeserHardPrimitive() bool {
+	v := &s.vector
+	return v[DimPrimSQLDML] >= 0.70 || v[DimPrimSQLFunc] >= 0.70 || v[DimPrimTautology] >= 0.70 ||
+		v[DimPrimXSSTagDOM] >= 0.70 || v[DimPrimXSSEventProto] >= 0.70 ||
+		v[DimPrimCmdShellMeta] >= 0.70 || v[DimPrimPathTraversal] >= 0.70 ||
+		v[DimPrimSSRFNetScheme] >= 0.75 || v[Dim2xSubJNDILookup] >= 0.70 ||
+		v[Dim2xSubSSTIEngine] >= 0.75 || v[DimPrimXXEEntity] >= 0.70 ||
+		v[DimPrimWebShellCode] >= 0.70 || v[Dim2xSubCRLFHeaderSplit] >= 0.75 ||
+		v[Dim2xSubAuthJWTTamper] >= 0.75
 }
