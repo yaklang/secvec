@@ -284,6 +284,8 @@ func (s *payloadStream) next() bool {
 		opts.ExtendedLayout = true
 		opts.CollectRawLayout = len(b) <= ragel.MaxLayoutBytes
 		opts.CollectDecodedLayout = true
+	} else if len(b) == len(s.raw) && len(b) > 0 && b[0] == ' ' && displayMethod(b) != 0 {
+		opts.CollectRawLayout, opts.ExtendedLayout = true, true
 	} else if opts.CollectRawLayout && b[0] == '{' && b[1] == '{' {
 		opts.ExtendedLayout = true
 	}

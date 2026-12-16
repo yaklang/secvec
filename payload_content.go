@@ -8,14 +8,16 @@ import "github.com/yaklang/minirehs/ragel"
 func (r *PayloadDetection) checkContent(s *payloadStream) error {
 	variable := r.Family == ClassNoSQLiLDAPi && s.templateVariable()
 	display := r.Family == ClassSSTI && s.templateDisplay()
-	if variable || display || (r.Family == ClassCMDi || r.Family == ClassReconScanner || r.Family == ClassSSRF) && s.inlineReference(r.Family) {
+	representation := r.Family == ClassSSTI && s.typeDisplay()
+	if variable || display || representation || (r.Family == ClassCMDi || r.Family == ClassReconScanner || r.Family == ClassSSRF) && s.inlineReference(r.Family) {
 		c := projectContent(s.engine, s.ws.sc, summaryDecodeBytes)
 		scores, err := c.Scores()
 		if err != nil {
 			return err
 		}
 		if variable && scores[ContentTemplate] >= .8 || display && scores[ContentTemplate] >= .9 ||
-			!variable && !display && max(scores[ContentNatural], scores[ContentMarkdown]) >= .9 {
+			representation && scores[ContentSource] >= .9 ||
+			!variable && !display && !representation && max(scores[ContentNatural], scores[ContentMarkdown]) >= .9 {
 			r.Alert, r.Review, r.Source = false, false, PayloadFromContext
 			return nil
 		}
