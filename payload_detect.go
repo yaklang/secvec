@@ -179,10 +179,8 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			}
 			// Prefer a complete, located behavior to a segment label
 			// without a matching span. Preserve other localized alerts.
-			if (!result.Alert || !result.Evidence.Localized) &&
-				!s.boundScalar(&result) && !s.linkWitness(&result) &&
-				!s.argumentWitness(&result) && !s.attributeWitness(&result) && !s.binaryWitness(&result) && !s.resultWitness(&result) {
-				s.directiveWitness(&result)
+			if !result.Alert || !result.Evidence.Localized {
+				s.resolveWitness(&result)
 			}
 			return result, nil
 		}
@@ -284,6 +282,8 @@ func (s *payloadStream) next() bool {
 		opts.ExtendedLayout = true
 		opts.CollectRawLayout = len(b) <= ragel.MaxLayoutBytes
 		opts.CollectDecodedLayout = true
+	} else if len(b) == len(s.raw) && indexRecipient(b) {
+		opts.CollectDecodedLayout, opts.ExtendedLayout = true, true
 	} else if len(b) == len(s.raw) && len(b) > 0 && b[0] == ' ' && displayMethod(b) != 0 {
 		opts.CollectRawLayout, opts.ExtendedLayout = true, true
 	} else if opts.CollectRawLayout && b[0] == '{' && b[1] == '{' {

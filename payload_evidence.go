@@ -2,6 +2,19 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// Keep existing precedence. Only the attribute witness can localize an
+// existing alert. Once a witness is accepted, never merge its evidence
+// with that of a competing family.
+func (s *payloadStream) resolveWitness(r *PayloadDetection) {
+	if s.boundScalar(r) || s.linkWitness(r) || s.argumentWitness(r) || s.attributeWitness(r) || r.Alert {
+		return
+	}
+	if s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) {
+		return
+	}
+	s.directiveWitness(r)
+}
+
 // Unlike the pooled classifier this witness has an exact interval even
 // when the syntax is split by normalization. Both ends were captured by
 // the same attribute automaton on the same track.
