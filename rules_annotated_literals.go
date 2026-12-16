@@ -1,10 +1,6 @@
 package secvec
 
-import (
-	"bytes"
-
-	"github.com/yaklang/minirehs/ragel"
-)
+import "github.com/yaklang/minirehs/ragel"
 
 // A source highlighter can quote a command across several arguments.
 // Require a whole series of calls, each with a name and rows of literal
@@ -25,29 +21,44 @@ func (m *docContextModule) annotatedLiterals(b *ragel.Builder) {
 	if err != nil {
 		panic(err)
 	}
-	b.OnMatch(b.Lit(`"[keyword `), func(c *ragel.ActionCtx) {
-		if c.Track() == ragel.TrackRaw && c.MatchStart() <= 96 && startsLiteralRows(c.Lookbehind(96)) {
+	b.OnMatch(b.GuardOffsetBelow(97, b.Lit(`"[keyword `)), func(c *ragel.ActionCtx) {
+		if c.Track() == ragel.TrackRaw && startsLiteralRows(c.Lookbehind(96)) {
 			c.EnterDFA(dfa)
 		}
 	})
 }
 
-func startsLiteralRows(prefix []byte) bool {
-	name, label, ok := bytes.Cut(bytes.TrimSpace(prefix), []byte(`("`))
-	if !ok || len(name) == 0 || !isASCIIAlphaByte(name[0]) || !bytes.HasSuffix(label, []byte(`",`)) || len(label) < 3 || bytes.IndexByte(prefix, '\n') < 0 {
+// Only the first call can start the recognizer. Consume its name and
+// first quoted identifier from the trigger's fixed lookbehind.
+func startsLiteralRows(p []byte) bool {
+	for len(p) > 0 && trimWSLUT[p[0]] {
+		p = p[1:]
+	}
+	if len(p) == 0 || !isASCIIAlphaByte(p[0]) {
 		return false
 	}
-	for _, c := range name {
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' {
+	isName := func(c byte) bool { return isASCIIAlphaByte(c) || jsonDigit(c) || c == '_' }
+	for len(p) > 0 && isName(p[0]) {
+		p = p[1:]
+	}
+	if len(p) < 5 || p[0] != '(' || p[1] != '"' || !isName(p[2]) {
+		return false
+	}
+	p = p[2:]
+	for len(p) > 0 && (isName(p[0]) || p[0] == '-') {
+		p = p[1:]
+	}
+	if len(p) < 3 || p[0] != '"' || p[1] != ',' {
+		return false
+	}
+	line := false
+	for _, c := range p[2:] {
+		if !trimWSLUT[c] {
 			return false
 		}
+		line = line || c == '\n'
 	}
-	for _, c := range label[:len(label)-2] {
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && c != '-' {
-			return false
-		}
-	}
-	return true
+	return line
 }
 
 // A rendering must account for the exact same single cue on every
@@ -70,19 +81,27 @@ func (s *payloadStream) annotatedCommand(c ragel.ChainID) bool {
 			return false
 		}
 		lo, hi, ok := sc.TrackRawRange(tr, hit.from, hit.to)
-		if !ok || tr == ragel.TrackDecoded && (lo != from || hi != to) {
+		if !ok || lo < 0 || hi <= lo || hi > len(s.bytes) || tr == ragel.TrackDecoded && (lo != from || hi != to) {
 			return false
 		}
 		from, to = lo, hi
 	}
 	b := s.bytes
 	if c == s.engine.ids.cmdWinPS {
-		return from >= 2 && string(b[from-2:from]) == "] " && bytes.HasPrefix(b[to:], []byte(" `\","))
+		return from >= 2 && string(b[from-2:from]) == "] " && to+4 <= len(b) && string(b[to:to+4]) == " `\","
 	}
-	if from < 2 || string(b[from-2:from]) != "\" " || !bytes.HasPrefix(b[from:to], []byte("&& ")) {
+	if from < 2 || string(b[from-2:from]) != "\" " || to-from < 3 || string(b[from:from+3]) != "&& " {
 		return false
 	}
-	after := b[to:min(len(b), to+48)]
-	i := bytes.Index(after, []byte("[string "))
-	return i > 0 && bytes.IndexAny(after[:i], "\"\\\r\n;&|") < 0
+	// The option must take a bare filename followed by an annotated
+	// string. Never step past another operator or a literal boundary.
+	if to+4 >= len(b) || b[to] != '-' || !isASCIIAlphaByte(b[to+1]) || b[to+2] != ' ' {
+		return false
+	}
+	i := to + 3
+	for i < len(b) && i-to < 48 && (isASCIIAlphaByte(b[i]) || jsonDigit(b[i]) || b[i] == '-' || b[i] == '_' || b[i] == '.') {
+		i++
+	}
+	const marker = " [string "
+	return i > to+3 && i+len(marker) <= len(b) && string(b[i:i+len(marker)]) == marker
 }
