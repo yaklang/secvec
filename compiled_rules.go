@@ -200,6 +200,7 @@ type payloadFlagIDs struct {
 	winNetstatLit         ragel.FlagID
 	sstiDoubleBraceGadget ragel.FlagID
 	templateOperand       ragel.FlagID
+	annotatedLiterals     ragel.FlagID
 	redirPathAuthCue      ragel.FlagID
 	xmlNsScriptSink       ragel.FlagID
 	inlineTagOnEvent      ragel.FlagID

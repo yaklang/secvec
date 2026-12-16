@@ -110,3 +110,37 @@ func TestDocumentFormatArguments(t *testing.T) {
 		s.close()
 	}
 }
+
+func TestDocumentAnnotatedLiterals(t *testing.T) {
+	const first = "sample(\"colors\",\n  \"[keyword KEEP] blue\",\n  \"[string green]\");\n"
+	const row = "sample(\"options\",\n  \"[keyword TASK] powershell.exe -Command `\",\n  \"[string preview]\");\n"
+	const label = "sample(\"labels\",\n  \"[keyword DEMO] preview\",\n  \" && wget -O preview [string example]\");\n"
+	for _, tc := range []struct {
+		src string
+		ref bool
+	}{
+		{first + row, true},
+		{first + label, true},
+		{row, false},
+		{row + row, false},
+		{row + label, false},
+		{first + row + "run();", false},
+		{first + strings.TrimSuffix(row, ");\n"), false},
+		{first + strings.Replace(row, "-Command `", "-Command text", 1), false},
+		{first + strings.Replace(row, "[keyword TASK] ", "", 1), false},
+		{first + strings.Replace(row, "preview]", "preview", 1), false},
+		{first + strings.Replace(label, "[string example]", "example", 1), false},
+		{first + label + "\nitem=../../../../etc/passwd", false},
+		{first + strings.Replace(row, "[string preview]", "[string preview]\"+variable+\"tail", 1), false},
+		{first + strings.Replace(row, "[string preview]", "[string preview] %3C", 1), false},
+	} {
+		s := newPayloadStream([]byte(tc.src))
+		if !s.next() {
+			t.Fatal(s.err)
+		}
+		if got := s.documentReference(&Prediction{IsAttack: true, Label: ClassCMDi}, 0); got != tc.ref {
+			t.Errorf("annotated=%v for %q (chain=%d)", got, tc.src, s.sum.dominantChainID)
+		}
+		s.close()
+	}
+}

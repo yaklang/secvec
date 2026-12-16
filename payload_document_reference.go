@@ -85,7 +85,11 @@ func (s *payloadStream) documentReference(p *Prediction, other uint64) bool {
 		return false
 	}
 	const raw = ragel.TrackRaw
-	switch ragel.ChainID(m.dominantChainID) {
+	c := ragel.ChainID(m.dominantChainID)
+	if (c == id.cmdWinPS || c == id.cmdShellExec) && other == 0 && sc.TrackHasFlag(raw, s.engine.flags.annotatedLiterals) {
+		return s.annotatedCommand(c)
+	}
+	switch c {
 	case id.sstiExprGadget, id.sstiReflect:
 		if st.HasDecoded || st.Freq[':']+st.Freq['='] == 0 ||
 			sc.TrackHasFlag(raw, s.engine.flags.templateOperand) || sc.TrackSlot(raw, s.engine.slots.arithProbeScore) > 0 {

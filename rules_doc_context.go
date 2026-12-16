@@ -325,6 +325,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	})
 	m.inlineReferences(b)
 	m.documentCitations(b)
+	m.annotatedLiterals(b)
 	m.directives(b)
 	subs.shortShellTail = b.RegisterTrackState("short_shell_tail", true, func() ragel.TrackState {
 		return &shortShellTailTrackState{spec: m.spec}
