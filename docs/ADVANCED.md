@@ -1226,6 +1226,32 @@ Pair two revisions with `--previous`, `--previous-revision` and `--diff`
 on the same ordered frames. Use `performance.py` for B11. Blind scoring
 requires the frozen revision, settings and corpus manifest.
 
+**Checking a WCP archive for binary body changes**
+
+Some B07 development frames were made by re-encoding every JSON `data`
+string as UTF-8 and replacing Content-Length. A string representing one
+octet per character can then produce a longer, invalid binary message
+whose rewritten length still matches. To measure this on a separate
+copy, supply the original WCP objects as UTF-8 JSONL, one per line,
+preserving header order, original lengths and values. Supply matching
+rows from both classes. Keep the source and both frame sets private.
+
+```sh
+python3 "$bench/wcp_octets.py" --projection protobuf --framed "$frames" \
+    --archive "$work/wcp-archive.jsonl" --out "$work/protobuf-view"
+```
+
+Run `--projection gzip` with its own output directory to check compressed
+entities separately. The tool requires an exact digest match to the legacy
+request, a reversible one-byte mapping and a matching archived length.
+Protobuf requires an unencoded `application/x-protobuf` record. Gzip also
+requires one complete member with a valid checksum and at most 4 MiB of
+output. Ambiguous or unmatched records stay byte-identical. Each copy
+retains all frame IDs, labels and order in `requests.bin`. The manifest
+records the input and output digests. `changes.jsonl` links each changed
+ordinal to its parent. Report each view separately. Keep the original
+scores and never infer an upstream decoding contract from this check.
+
 For a paired enforcement audit use two replay executables on identical
 ordered frames. Use `-shadow complete` only with a confirmed capture
 contract. Use `unknown` or `partial` for the other input states. The
