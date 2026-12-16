@@ -32,8 +32,16 @@ func (b HTTPBehavior) family() string {
 		return ClassPromptInjection
 	case HTTPBehaviorTemplateProbe:
 		return ClassSSTI
+	case HTTPBehaviorDeserialization:
+		return ClassDeserialization
+	case HTTPBehaviorSSRF:
+		return ClassSSRF
+	case HTTPBehaviorTrustHeaderPoison:
+		return ClassAuthTamper
+	case HTTPBehaviorSmuggling:
+		return ClassCRLF
 	default:
-		// Callback addresses alone cannot establish an attack family.
+		// Callback addresses and domain-only anomalies do not establish an attack family alone.
 		return ""
 	}
 }

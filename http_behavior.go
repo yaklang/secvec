@@ -20,7 +20,27 @@ const (
 	// HTTPBehaviorPromptDirective identifies an instruction scoped to
 	// an explicit prompt field or user message. It is observation-only.
 	HTTPBehaviorPromptDirective
+	// HTTPBehaviorDeserialization identifies format-verified binary, bytecode,
+	// polymorphic-type, or Phar-archive deserialization payloads.
+	HTTPBehaviorDeserialization
+	// HTTPBehaviorSSRF identifies parser-differential URL authority or internal/cloud
+	// metadata server-side request forgery targets.
+	HTTPBehaviorSSRF
+	// HTTPBehaviorTrustHeaderPoison identifies spoofed, obfuscated, conflicting,
+	// or payload-injected proxy client-IP, Host, and routing override headers.
+	HTTPBehaviorTrustHeaderPoison
+	// HTTPBehaviorSmuggling identifies dual-view HTTP/1.x CL/TE desynchronization,
+	// obfuscated transfer framing, forbidden chunk trailers, or embedded request lines.
+	HTTPBehaviorSmuggling
+	// HTTPBehaviorDomainViolation identifies high-certainty violation of a route
+	// parameter's learned business semantic domain lattice.
+	HTTPBehaviorDomainViolation
+
+	httpBehaviorMax = HTTPBehaviorDomainViolation
 )
+
+// MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
+func MaxHTTPBehavior() HTTPBehavior { return httpBehaviorMax }
 
 // HTTPBehaviorEvidence is a copyable audit record. Index is the zero-based
 // input field index, like HTTPRegion.Index. Its field may be outside top-K.
@@ -57,6 +77,12 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			}
 		}
 		if kind != 0 {
+			// Never downgrade a confirmed smuggling behavior, nor replace a
+			// family-attributed wire alert with a family-less callback diagnostic.
+			if w.context.evidence.Kind == HTTPBehaviorSmuggling ||
+				(w.context.evidence.Kind != 0 && kind == HTTPBehaviorCallback) {
+				return
+			}
 			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
 			if w.values.shadowing {
 				w.values.basis = behaviorBasis(sc, w.engine, tr, kind, f.loc, data)

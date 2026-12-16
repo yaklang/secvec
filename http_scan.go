@@ -76,6 +76,11 @@ type HTTPScanStats struct {
 	// These counters do not imply a valid or fully scanned document.
 	JSONSingleQuoted, JSONBareKeys int
 
+	// Smuggling and TrustHeaders expose parser-differential smuggling signals
+	// and XFF/Real-IP/Forwarded/Host/Routing header poisoning flags observed on the wire.
+	Smuggling    HTTPSmugglingFlags
+	TrustHeaders HTTPTrustHeaderFlags
+
 	// Calls count ScanStream or ScanStreamBatch submissions. One call can
 	// contain multiple disjoint regions. Additional MIME parts or duplicate
 	// Origin headers may require separate submissions.
@@ -110,7 +115,7 @@ func (s *HTTPScanStats) mark(issue HTTPScanIssue) {
 // the service's protocol policy independently of the attack decision.
 func (s *HTTPScanStats) ProtocolAnomaly() bool {
 	const wire = HTTPMalformedHeader | HTTPFramingConflict | HTTPBodyLengthMismatch | HTTPChunkFraming
-	return s.Issues&wire != 0 || s.UnfoldedHeaders != 0 || s.JSONRecordBreaks != 0 || s.Base64JSONBytes != 0 ||
+	return s.Issues&wire != 0 || s.Smuggling != 0 || s.UnfoldedHeaders != 0 || s.JSONRecordBreaks != 0 || s.Base64JSONBytes != 0 ||
 		s.JSONSingleQuoted != 0 || s.JSONBareKeys != 0
 }
 

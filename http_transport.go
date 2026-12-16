@@ -116,6 +116,17 @@ func (pb *httpParamBatch) chunkTrailers(rem []byte) {
 		if len(line) == 0 {
 			if len(rem) != 0 {
 				pb.stats.mark(HTTPChunkFraming)
+				if hasEmbeddedHTTPRequestLine(rem) {
+					pb.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
+					surplus := rem[:min(len(rem), 1024)]
+					if pb.regions == nil || (len(surplus) <= pb.regions.decodeBytes && !pb.skipRegion(LocBody, len(surplus))) {
+						prev := len(pb.slots)
+						pb.addBytes(LocBody, "_smuggled", pb.fieldString(surplus), surplus)
+						if len(pb.slots) > prev {
+							pb.wireIntegrity.recordEmbeddedSmuggle(len(pb.slots)-1, LocBody)
+						}
+					}
+				}
 			}
 			return
 		}
@@ -125,13 +136,21 @@ func (pb *httpParamBatch) chunkTrailers(rem []byte) {
 			pb.addBytes(LocHeader, "_raw", pb.fieldString(line), line)
 			continue
 		}
+		forbiddenTrailer := isForbiddenChunkTrailerKey(key)
 		switch {
 		case httpEqualFold(key, "content-length"), httpEqualFold(key, "transfer-encoding"),
 			httpEqualFold(key, "host"), httpEqualFold(key, "content-type"), httpEqualFold(key, "content-encoding"):
 			pb.stats.mark(HTTPFramingConflict)
 		}
 		value = bytes.Trim(value, " \t")
+		prev := len(pb.slots)
 		pb.addBytes(LocHeader, pb.fieldString(key), pb.fieldString(value), value)
+		if forbiddenTrailer {
+			pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
+			if len(pb.slots) > prev {
+				pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
+			}
+		}
 	}
 	pb.stats.mark(HTTPChunkFraming)
 }

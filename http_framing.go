@@ -32,6 +32,15 @@ type HTTPFramingOptions struct {
 	// Neither applies to an embedded document, a scalar or NDJSON.
 	JSONSingleQuotes bool
 	JSONBareKeys     bool
+	// UntrustedClientIPHeaders treats client-IP trust headers (X-Forwarded-For,
+	// X-Real-IP, Forwarded, etc.) as direct untrusted edge ingress, flagging any
+	// loopback or private IP claims even without a subsequent public proxy hop.
+	UntrustedClientIPHeaders bool
+	// RecoverPlaintextCoding allows endpoints behind partial-decompression taps
+	// that leave a stale Content-Encoding header on recognizable plaintext bodies
+	// (JSON/Form/XML/Multipart) to record DeclaredCodingMismatch without marking
+	// the request Incomplete. Leave false on direct wire traffic.
+	RecoverPlaintextCoding bool
 }
 
 const maxHeaderUnfoldBytes = 8192

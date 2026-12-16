@@ -118,6 +118,18 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 		if b.regions.uploadMarkup {
 			c.flags |= HTTPUploadMarkup
 		}
+		if w := &b.wireIntegrity; w.alertKind != wireAlertNone && uint(w.alertSlot) < uint(len(b.slots)) {
+			kind := HTTPBehaviorTrustHeaderPoison
+			if w.alertKind == wireAlertSmuggling {
+				kind = HTTPBehaviorSmuggling
+			}
+			c.evidence = HTTPBehaviorEvidence{
+				Kind:     kind,
+				Track:    ragel.TrackRaw,
+				Index:    w.alertSlot,
+				Location: b.slots[w.alertSlot].loc,
+			}
+		}
 	}
 	if c.builder != nil {
 		c.builder.endpoint = fd.EndpointTemplate
