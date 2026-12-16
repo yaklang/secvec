@@ -5,6 +5,68 @@ import (
 	"testing"
 )
 
+func TestDocumentReferenceQueryOrder(t *testing.T) {
+	const example = "**Example:**`item, (CASE WHEN (SELECT total FROM records WHERE id=2) THEN 1 END)`"
+	const report = "SELECT quantity FROM orders WHERE day=4"
+	const note = "**Data**`SELECT total FROM records WHERE id=1`"
+	const sorted = "**Data**`SELECT total FROM records WHERE id=1 ORDER BY total`"
+	for _, tc := range []struct {
+		other string
+		ref   bool
+	}{
+		{report, true},
+		{strings.ToLower(report), true},
+		{note, true},
+		{sorted, true},
+		{strings.TrimSuffix(note, "`"), false},
+		{report + " + fee", false},
+		{"value=" + report, false},
+		{strings.Replace(report, "quantity", "quantity()", 1), false},
+		{strings.Replace(report, "day=4", "day=price", 1), false},
+		{strings.Replace(report, "orders", "orders\nsummary", 1), false},
+		{note + "\n" + report, false},
+	} {
+		for _, line := range []string{tc.other + "\n" + example, example + "\n" + tc.other} {
+			s := newPayloadStream([]byte(line + "\n"))
+			if !s.next() || len(s.bytes) != len(line)+1 {
+				s.close()
+				t.Fatalf("expected one complete segment for %q", line)
+			}
+			got := s.documentReference(&Prediction{IsAttack: true, Label: ClassSQLi}, 0)
+			s.close()
+			if got != tc.ref {
+				t.Errorf("reference = %t for %q", got, line)
+			}
+		}
+	}
+	model, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, other := range []string{report, note} {
+		for _, line := range []string{example + "\n" + other, other + "\n" + example} {
+			for _, text := range []string{
+				line + "\n" + strings.Repeat("\nReport: summary of monthly items in the new store.\n", 240),
+				strings.Repeat("Product list and billing report.\n", 280) + line + "\n",
+			} {
+				d, err := model.DetectPayload([]byte(text))
+				if err != nil || d.Alert || d.Review || d.Incomplete || d.ScannedBytes != len(text) || d.Segments < 2 {
+					t.Fatalf("unrelated read changed decision for %q: %v %+v", line, err, d.Evidence)
+				}
+				const item = "item=../../../../etc/passwd"
+				mixed := strings.Replace(text, line, line+"\n"+item, 1)
+				d, err = model.DetectPayload([]byte(mixed))
+				e := d.Evidence
+				a := strings.Index(mixed, item)
+				if err != nil || !d.Alert || d.Family != ClassPathTraversal || d.Incomplete || d.ScannedBytes != len(mixed) ||
+					!e.Localized || e.ByteStart < a || e.ByteEnd > a+len(item) || e.ByteEnd <= e.ByteStart {
+					t.Fatalf("lost independent evidence for %q: %v %+v", line, err, e)
+				}
+			}
+		}
+	}
+}
+
 func TestDocumentReferenceRoles(t *testing.T) {
 	const heading = "**CASE WHEN 条件句：**"
 	const example = "**Example:**`item, (CASE WHEN (SELECT total FROM records WHERE id=2) THEN 1 END)`"

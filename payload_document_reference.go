@@ -27,6 +27,28 @@ type documentCitations struct {
 	at      [8]uint16
 	n       uint8
 	formats uint16
+	query   earlierQuery
+}
+
+// The scanner retains the last completion. Save its predecessor before a
+// new SELECT can replace it. One query can complete at both WHERE and
+// ORDER BY, so neither the hit count nor literal starts count statements.
+type earlierQuery struct {
+	from, to, hits uint16
+	overflow       bool
+}
+
+func (q *earlierQuery) observe(sc *ragel.Scratch, id ragel.ChainID, end int) {
+	hits := sc.TrackUnfencedHits(ragel.TrackRaw, id)
+	if q.overflow || hits == q.hits {
+		return
+	}
+	a, z := sc.TrackUnfencedSpan(ragel.TrackRaw, id)
+	if a < 0 || z <= a || int(z) > end || z > 65535 || q.hits != 0 && int32(q.from) != a {
+		q.overflow = true
+		return
+	}
+	q.from, q.to, q.hits = uint16(a), uint16(z), hits
 }
 
 func (m *docContextModule) documentCitations(b *ragel.Builder) {
@@ -46,6 +68,12 @@ func (m *docContextModule) documentCitations(b *ragel.Builder) {
 	}
 	b.OnMatch(b.Lit("$(which "), record)
 	b.OnMatch(b.LitI("case when "), record)
+	b.OnMatch(b.LitI("select"), func(c *ragel.ActionCtx) {
+		if c.Track() == ragel.TrackRaw && !c.InCodeFence() {
+			d := c.TrackState(doc).(*docContextTrackState)
+			d.citations.query.observe(c.Scratch(), d.spec.ids.sqlSelectFrom, c.MatchStart())
+		}
+	})
 	b.OnMatch(b.Lit("}}}\""), func(c *ragel.ActionCtx) {
 		if c.Track() != ragel.TrackRaw || c.InCodeFence() || !formatArgument(c.Lookbehind(40)) {
 			return
@@ -127,7 +155,7 @@ func (s *payloadStream) documentReference(p *Prediction, other uint64) bool {
 	if sql, ok := unfencedSpan(sc, raw, id.sqlSelectFrom); ok {
 		kw, found := unfencedSpan(sc, raw, id.sqlErrorSys)
 		return found && topics == 1 && commands == 0 && p.IsAttack && p.Label == ClassSQLi &&
-			onlyDocumentHits(sc, raw, allowed|1<<id.sqlSelectFrom) && captionedQuery(s.bytes, kw, sql)
+			onlyDocumentHits(sc, raw, allowed|1<<id.sqlSelectFrom) && x.query.references(s.bytes, kw, sql)
 	}
 	if !onlyDocumentHits(sc, raw, allowed) || m.docArticleSignal < .40 && x.n < 2 {
 		return false
@@ -236,19 +264,88 @@ func plainCaption(b []byte) bool {
 	return letter
 }
 
-func captionedQuery(b []byte, keyword, query payloadSpan) bool {
-	if !httpEqualFold(b[keyword.from:keyword.to], "case when ") || keyword.to+1 != query.from || b[keyword.to] != '(' ||
-		!httpHasSuffixFold(b[query.from:query.to], "where ") {
+func (q earlierQuery) references(b []byte, keyword, query payloadSpan) bool {
+	if q.overflow {
 		return false
 	}
-	label := b[max(0, keyword.from-64):keyword.from]
-	label = label[bytes.LastIndexByte(label, '\n')+1:]
-	rest := b[query.to:min(len(b), query.to+128)]
-	if i := bytes.IndexByte(rest, '\n'); i >= 0 {
-		rest = rest[:i]
-	} else if query.to+len(rest) != len(b) {
+	pair := q.hits != 0 && int(q.from) != query.from
+	if pair {
+		prev := payloadSpan{query.id, int(q.from), int(q.to)}
+		if prev.to >= query.from || query.from-prev.to <= 128 && bytes.IndexByte(b[prev.to:query.from], '\n') < 0 {
+			return false
+		}
+		if keyword.to+1 == prev.from {
+			prev, query = query, prev
+		}
+		if !separateRead(b, prev) {
+			return false
+		}
+	}
+	if !httpEqualFold(b[keyword.from:keyword.to], "case when ") || keyword.to+1 != query.from || b[keyword.to] != '(' ||
+		!httpHasSuffixFold(b[query.from:query.to], "where ") || bytes.IndexAny(b[query.from:query.to], "\r\n`") >= 0 {
+		return false
+	}
+	label, rest := queryLine(b, keyword.from, query.to)
+	// A single example can include a separately quoted column label.
+	// Do not extend that interpretation to another statement.
+	if pair && bytes.Count(label, []byte("`"))%2 != 1 {
 		return false
 	}
 	return bytes.HasPrefix(label, []byte("**")) && bytes.Contains(label, []byte("**`")) &&
-		len(rest) > 0 && rest[len(rest)-1] == '`'
+		len(rest) > 0 && bytes.IndexByte(rest, '`') == len(rest)-1
+}
+
+// An independent read must have its own closed caption or a complete,
+// standalone projection with a numeric filter. No prefix, operator or
+// trailing statement can borrow the example's caption.
+func separateRead(b []byte, q payloadSpan) bool {
+	label, rest := queryLine(b, q.from, q.to)
+	body := b[q.from:q.to]
+	if label == nil || rest == nil || bytes.IndexAny(body, "\r\n`") >= 0 {
+		return false
+	}
+	if len(label) > 0 {
+		return len(label) >= 6 && bytes.HasPrefix(label, []byte("**")) && bytes.HasSuffix(label, []byte("**`")) &&
+			plainCaption(label[2:len(label)-3]) && len(rest) > 0 && rest[len(rest)-1] == '`'
+	}
+	if !httpHasPrefixFold(body, "select ") || !httpHasSuffixFold(body, " where ") || len(body) <= len("select  where ") {
+		return false
+	}
+	col, tail, _ := bytes.Cut(body[len("select "):len(body)-len(" where ")], []byte(" "))
+	key, value, _ := bytes.Cut(rest, []byte("="))
+	if !httpHasPrefixFold(tail, "from ") || !readIdentifier(col) || !readIdentifier(tail[len("from "):]) ||
+		!readIdentifier(key) || len(value) == 0 || len(value) > 9 {
+		return false
+	}
+	for _, c := range value {
+		if !jsonDigit(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func readIdentifier(b []byte) bool {
+	for i, c := range b {
+		if !isASCIIAlphaByte(c) && c != '_' && (i == 0 || !jsonDigit(c)) {
+			return false
+		}
+	}
+	return len(b) > 0 && len(b) <= 63
+}
+
+func queryLine(b []byte, from, to int) (label, rest []byte) {
+	label = b[max(0, from-64):from]
+	if i := bytes.LastIndexByte(label, '\n'); i >= 0 {
+		label = label[i+1:]
+	} else if len(label) != from {
+		return nil, nil
+	}
+	rest = b[to:min(len(b), to+128)]
+	if i := bytes.IndexByte(rest, '\n'); i >= 0 {
+		rest = rest[:i]
+	} else if to+len(rest) != len(b) {
+		return nil, nil
+	}
+	return label, bytes.TrimSuffix(rest, []byte{'\r'})
 }
