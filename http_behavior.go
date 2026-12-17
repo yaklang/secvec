@@ -87,6 +87,8 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 	cache := &w.embed.witness
 	var pendingGhost ghostBitsMatch
 	var hasPendingGhost bool
+	var ghostSer SerializedContentFlags
+	var ghostSerState serializationState
 	if w.context.screen && !st.HasFences {
 		rawSlice := w.frame.batch.rawSlices[index]
 		allowCRLF := f.loc == LocHeader || f.loc == LocQuery || f.loc == LocCookie || f.loc == LocPath
@@ -95,6 +97,8 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			gm, ok = inspectGhostBitsWithStats(rawSlice, meta.filename, allowCRLF, st)
 		}
 		w.frame.batch.stats.SerializedContent |= gm.serialized
+		ghostSer = gm.serialized
+		ghostSerState = gm.serialState
 		if ok {
 			w.frame.batch.stats.GhostBits |= gm.flags
 			pendingGhost, hasPendingGhost = gm, gm.behavior != 0
@@ -166,7 +170,8 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		if !reuse || (!allowSSRF && cm.family == ClassSSRF) {
 			cm, ok = inspectMaskedClassicalKey(rawSlice, f.name, st.RawByteMask, st.BytesTotal, allowSSRF)
 		}
-		serFlags := cm.serialized
+		serFlags := ghostSer | cm.serialized
+		serState := mergeSerializationState(ghostSerState, cm.serialState)
 		threat := w.frame.batch.stats.tokenThreat(cm, f)
 		if ok && threat && cm.behavior != 0 && w.context.evidence.Kind == 0 {
 			w.context.evidence = HTTPBehaviorEvidence{
@@ -186,6 +191,9 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 				cmDec, okDec = inspectMaskedClassicalKey(sc.NormBytes(), f.name, st.NormByteMask, st.NormLen, allowSSRF)
 			}
 			serFlags |= cmDec.serialized
+			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {
+				serState = mergeSerializationState(serState, cmDec.serialState)
+			}
 			decThreat := w.frame.batch.stats.tokenThreat(cmDec, f)
 			if okDec && decThreat {
 				threat = true
@@ -205,7 +213,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		if !threat && !hasPendingGhost && ok && cm.jwtObservation() == JWTUnsigned && !hasPrivilegedJWTClaims(rawSlice) {
 			meta.benignUnsignedJWT = true
 		}
-		if serFlags != 0 && !threat && !hasPendingGhost {
+		if serFlags != 0 && serState == serialStateVerifiedBenign && !threat && !hasPendingGhost && !meta.truncated && !meta.broken {
 			meta.benignSerialized = true
 			// Also mark any companion httpNameOnly discriminator slot ("@type", "@class", "$type") in the same JSON scope
 			if index > 0 && meta.container == httpJSON {

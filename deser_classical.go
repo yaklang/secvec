@@ -72,15 +72,45 @@ func (f SerializedContentFlags) Formats() []string {
 	return out
 }
 
-// classicalInspectMatch represents a two-tier serialization observation and/or a
+type serializationState uint8
+
+const (
+	serialStateNone            serializationState = iota // 1. No serialized format recognized
+	serialStateIncomplete                                // 2. Format magic recognized, but stream truncated/malformed
+	serialStateUnknown                                   // 3. Structurally valid stream, but unknown class or embedded inside outer syntax
+	serialStateVerifiedBenign                            // 4. Structurally complete, clean envelope, verified benign value/container type
+	serialStateConfirmedThreat                           // 5. Confirmed dangerous gadget/polymorphic sink
+)
+
+func mergeSerializationState(a, b serializationState) serializationState {
+	if a == serialStateConfirmedThreat || b == serialStateConfirmedThreat {
+		return serialStateConfirmedThreat
+	}
+	if a == serialStateNone {
+		return b
+	}
+	if b == serialStateNone {
+		return a
+	}
+	if a == serialStateIncomplete || b == serialStateIncomplete {
+		return serialStateIncomplete
+	}
+	if a == serialStateUnknown || b == serialStateUnknown {
+		return serialStateUnknown
+	}
+	return serialStateVerifiedBenign
+}
+
+// classicalInspectMatch represents a five-state serialization observation and/or a
 // format-verified classical exploit witness (dangerous gadget deserialization, Phar,
 // SSRF URL differential, escaped SSTI/EL, XInclude XXE, SSI/XSLT, JWT tamper, LDAPi).
 type classicalInspectMatch struct {
-	family     string
-	behavior   uint8
-	chain      string
-	serialized SerializedContentFlags
-	isThreat   bool
+	family      string
+	behavior    uint8
+	chain       string
+	serialized  SerializedContentFlags
+	serialState serializationState
+	isThreat    bool
 }
 
 const (
@@ -293,8 +323,8 @@ func possiblePercentDirectDeser(mask [4]uint64, foldedAlpha uint64) bool {
 	if (m0&b0 != 0) || (m0&(b3|b4|b5|b6|b7) != 0) ||
 		(m0&b1 != 0 && foldedAlpha&bf != 0) ||
 		(m0&b2 != 0 && foldedAlpha&bf != 0 && mask[1]&(uint64(1)<<('w'-64)) != 0 && mask[1]&(uint64(1)<<('E'-64)) != 0) ||
-		(m0&(b7|b8) == (b7|b8)) ||
-		(foldedAlpha&(ba|bc) == (ba|bc)) || (foldedAlpha&bf != 0) {
+		(m0&(b7|b8) == (b7 | b8)) ||
+		(foldedAlpha&(ba|bc) == (ba | bc)) || (foldedAlpha&bf != 0) {
 		return true
 	}
 	return false
@@ -482,6 +512,7 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	}
 
 	var accSer SerializedContentFlags
+	var accState serializationState
 
 	// 0b. Dissected JSON leaf key "@type" / "@class" / "$type" where raw is the extracted class value
 	if isJavaKey, isDollarKey := isPolymorphicTypeKeyName(keyName); isJavaKey || isDollarKey {
@@ -494,17 +525,21 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 			if hasDangerousDotNetGadget(val) {
 				return classicalInspectMatch{
 					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: "dotnet_json_net_type_gadget", serialized: accSer, isThreat: true,
+					chain: "dotnet_json_net_type_gadget", serialized: accSer,
+					serialState: serialStateConfirmedThreat, isThreat: true,
 				}, true
 			}
+			accState = mergeSerializationState(accState, classifyBenignDotNetTypeSpec(val))
 		} else if isValidJavaFQCN(val) {
 			accSer |= SerializedJavaJSONPoly
 			if isDangerousJavaPolymorphicSink(val, val) {
 				return classicalInspectMatch{
 					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: "java_json_polymorphic_key_gadget", serialized: accSer, isThreat: true,
+					chain: "java_json_polymorphic_key_gadget", serialized: accSer,
+					serialState: serialStateConfirmedThreat, isThreat: true,
 				}, true
 			}
+			accState = mergeSerializationState(accState, classifyJavaClassBenignTrust(val))
 		}
 	}
 
@@ -512,28 +547,33 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	// is different from a package name occurring in source or a log.
 	if len(sample) >= 16 && len(sample) <= 128 && has('.') && (has('r') || has('R') || has('o') || has('O')) &&
 		(!hasMask || bytes.IndexByte(sample, '.') > 0) && runtimeFactoryRef(sample) {
-		return classicalInspectMatch{family: ClassDeserialization, behavior: clsBehDeser, chain: "runtime_factory_reference", isThreat: true}, true
+		return classicalInspectMatch{
+			family: ClassDeserialization, behavior: clsBehDeser,
+			chain: "runtime_factory_reference", serialState: serialStateConfirmedThreat, isThreat: true,
+		}, true
 	}
 	// 1. Direct binary, compressed binary/text, & Phar polyglot deserialization check
 	if plan&checkBinary != 0 {
-		if ser, chain, threat := matchBinaryOrArchiveDeser(sample, raw); ser != 0 || threat {
+		if ser, chain, st := matchBinaryOrArchiveDeserState(sample, raw); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
-			if threat {
+			accState = mergeSerializationState(accState, st)
+			if st == serialStateConfirmedThreat {
 				return classicalInspectMatch{
 					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: chain, serialized: accSer, isThreat: true,
+					chain: chain, serialized: accSer, serialState: serialStateConfirmedThreat, isThreat: true,
 				}, true
 			}
 		}
 	}
 	// 2. Peel URL -> Base64/URL-Base64 -> Gzip/Zlib head (Shiro/ViewState/Spring/Celery/Rails)
 	if plan&checkEncoded != 0 {
-		if ser, chain, threat := peelEncodedCompressedDeserPlanFixed(sample, plan, fixedBits); ser != 0 || threat {
+		if ser, chain, st := peelEncodedCompressedDeserPlanFixedState(sample, plan, fixedBits); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
-			if threat {
+			accState = mergeSerializationState(accState, st)
+			if st == serialStateConfirmedThreat {
 				return classicalInspectMatch{
 					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: chain, serialized: accSer, isThreat: true,
+					chain: chain, serialized: accSer, serialState: serialStateConfirmedThreat, isThreat: true,
 				}, true
 			}
 		}
@@ -541,12 +581,13 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	// 3. Text/Structured Deserialization: PHP POP, Jackson @class / 2-tuple, Fastjson @type,
 	//    .NET $type, XMLDecoder / XStream / SnakeYAML, Prototype Pollution
 	if plan&checkStructure != 0 && (hasMask || bytes.IndexAny(sample, `{[<:"!\@$`) >= 0) {
-		if ser, chain, threat := matchTextualDeserializationMasked(sample, mask, hasMask); ser != 0 || threat {
+		if ser, chain, st := matchTextualDeserializationMaskedState(sample, mask, hasMask); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
-			if threat {
+			accState = mergeSerializationState(accState, st)
+			if st == serialStateConfirmedThreat {
 				return classicalInspectMatch{
 					family: ClassDeserialization, behavior: clsBehDeser,
-					chain: chain, serialized: accSer, isThreat: true,
+					chain: chain, serialized: accSer, serialState: serialStateConfirmedThreat, isThreat: true,
 				}, true
 			}
 		}
@@ -556,7 +597,7 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 		if chain, ok := matchEscapedExpressionInjection(sample); ok {
 			return classicalInspectMatch{
 				family: ClassSSTI, behavior: clsBehTemplate,
-				chain: chain, serialized: accSer, isThreat: true,
+				chain: chain, serialized: accSer, serialState: accState, isThreat: true,
 			}, true
 		}
 	}
@@ -567,6 +608,7 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 		m, ok = matchFoundationalClassicalGapsMasked(sample, allowSSRF, mask, hasMask)
 		if ok {
 			m.serialized |= accSer
+			m.serialState = mergeSerializationState(m.serialState, accState)
 			return m, true
 		}
 	}
@@ -575,12 +617,13 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 		if chain, ok := matchSSRFDifferentialMasked(sample, mask, hasMask); ok {
 			return classicalInspectMatch{
 				family: ClassSSRF, behavior: clsBehSSRF,
-				chain: chain, serialized: accSer, isThreat: true,
+				chain: chain, serialized: accSer, serialState: accState, isThreat: true,
 			}, true
 		}
 	}
 
 	m.serialized = accSer
+	m.serialState = accState
 	return m, false
 }
 
@@ -685,9 +728,9 @@ type deserArchiveScratch struct {
 
 var deserArchivePool = sync.Pool{New: func() any { return new(deserArchiveScratch) }}
 
-func inspectCompressedDeser(sample []byte, isGzip bool) (SerializedContentFlags, string, bool) {
+func inspectCompressedDeser(sample []byte, isGzip bool) (SerializedContentFlags, string, serializationState) {
 	if !isGzip && len(sample) < 3 {
-		return 0, "", false
+		return 0, "", serialStateNone
 	}
 	sc := deserArchivePool.Get().(*deserArchiveScratch)
 	inLen := copy(sc.inBuf[:], sample)
@@ -706,7 +749,7 @@ func inspectCompressedDeser(sample []byte, isGzip bool) (SerializedContentFlags,
 	if isGzip {
 		prefix = "gzip_"
 		if err := sc.gz.Reset(&sc.src); err != nil {
-			return 0, "", false
+			return 0, "", serialStateNone
 		}
 		sc.gz.Multistream(false)
 		reader = &sc.gz
@@ -714,136 +757,184 @@ func inspectCompressedDeser(sample []byte, isGzip bool) (SerializedContentFlags,
 		if sc.fl == nil {
 			sc.fl = flate.NewReader(&sc.src)
 		} else if err := sc.fl.(flate.Resetter).Reset(&sc.src, nil); err != nil {
-			return 0, "", false
+			return 0, "", serialStateNone
 		}
 		reader = sc.fl
 	}
 
 	total := 0
+	var readErr error
 	for total < len(sc.out) {
 		n, err := reader.Read(sc.out[total:])
 		total += n
 		if err != nil || n == 0 {
+			readErr = err
 			break
 		}
 	}
+	closeOK := true
 	if isGzip {
-		_ = sc.gz.Close()
+		if err := sc.gz.Close(); err != nil {
+			closeOK = false
+		}
 	} else if sc.fl != nil {
-		_ = sc.fl.Close()
+		if err := sc.fl.Close(); err != nil {
+			closeOK = false
+		}
 	}
 	if total < 6 {
-		return 0, "", false
+		return 0, "", serialStateNone
 	}
+	streamComplete := closeOK && (readErr == io.EOF)
 	dec := sc.out[:total]
 	var ser SerializedContentFlags
-	if s2, chain, threat := matchUncompressedBinaryDeser(dec); s2 != 0 || threat {
+	var st serializationState
+	if s2, chain, st2 := matchUncompressedBinaryDeserState(dec); s2 != 0 || st2 == serialStateConfirmedThreat {
 		ser |= s2
-		if threat {
-			return ser, prefix + chain, true
+		if st2 == serialStateConfirmedThreat {
+			return ser, prefix + chain, serialStateConfirmedThreat
 		}
+		if !streamComplete && st2 == serialStateVerifiedBenign {
+			st2 = serialStateIncomplete
+		}
+		st = mergeSerializationState(st, st2)
 	}
-	if s2, chain, threat := matchTextualDeserialization(dec); s2 != 0 || threat {
+	if s2, chain, st2 := matchTextualDeserializationMaskedState(dec, [4]uint64{}, false); s2 != 0 || st2 == serialStateConfirmedThreat {
 		ser |= s2
-		if threat {
-			return ser, prefix + chain, true
+		if st2 == serialStateConfirmedThreat {
+			return ser, prefix + chain, serialStateConfirmedThreat
 		}
+		if !streamComplete && st2 == serialStateVerifiedBenign {
+			st2 = serialStateIncomplete
+		}
+		st = mergeSerializationState(st, st2)
 	}
-	return ser, "", false
+	return ser, "", st
 }
 
 // The pooled decompressor copies into its own fixed buffer, so the
 // decode scratch stays on the stack with zero heap allocations.
 func matchDecodedBinaryDeser(decoded []byte) (SerializedContentFlags, string, bool) {
+	ser, chain, st := matchDecodedBinaryDeserState(decoded)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+func matchDecodedBinaryDeserState(decoded []byte) (SerializedContentFlags, string, serializationState) {
 	if len(decoded) >= 8 && (hasGzipHeader(decoded) || hasRFC1950ZlibHeader(decoded)) {
-		return matchBinaryOrArchiveDeser(decoded, decoded)
+		return matchBinaryOrArchiveDeserState(decoded, decoded)
 	}
-	ser, chain, threat := matchUncompressedBinaryDeser(decoded)
-	if !threat && hasPharPolyglotArchive(decoded) {
-		return ser | SerializedPharArchive | SerializedPHPObject, "php_phar_polyglot", true
+	ser, chain, st := matchUncompressedBinaryDeserState(decoded)
+	if st != serialStateConfirmedThreat && hasPharPolyglotArchive(decoded) {
+		return ser | SerializedPharArchive | SerializedPHPObject, "php_phar_polyglot", serialStateConfirmedThreat
 	}
-	return ser, chain, threat
+	return ser, chain, st
 }
 
 func matchBinaryOrArchiveDeser(sample, full []byte) (SerializedContentFlags, string, bool) {
+	ser, chain, st := matchBinaryOrArchiveDeserState(sample, full)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+func matchBinaryOrArchiveDeserState(sample, full []byte) (SerializedContentFlags, string, serializationState) {
 	var ser SerializedContentFlags
+	var st serializationState
 	if hasGzipHeader(sample) {
-		if s2, chain, threat := inspectCompressedDeser(sample, true); s2 != 0 || threat {
+		if s2, chain, st2 := inspectCompressedDeser(sample, true); s2 != 0 || st2 == serialStateConfirmedThreat {
 			ser |= s2
-			if threat {
-				return ser, chain, true
+			st = mergeSerializationState(st, st2)
+			if st2 == serialStateConfirmedThreat {
+				return ser, chain, serialStateConfirmedThreat
 			}
 		}
 	} else if hasRFC1950ZlibHeader(sample) {
-		if s2, chain, threat := inspectCompressedDeser(sample, false); s2 != 0 || threat {
+		if s2, chain, st2 := inspectCompressedDeser(sample, false); s2 != 0 || st2 == serialStateConfirmedThreat {
 			ser |= s2
-			if threat {
-				return ser, chain, true
+			st = mergeSerializationState(st, st2)
+			if st2 == serialStateConfirmedThreat {
+				return ser, chain, serialStateConfirmedThreat
 			}
 		}
 	}
-	if s2, chain, threat := matchUncompressedBinaryDeser(sample); s2 != 0 || threat {
+	if s2, chain, st2 := matchUncompressedBinaryDeserState(sample); s2 != 0 || st2 == serialStateConfirmedThreat {
 		ser |= s2
-		if threat {
-			return ser, chain, true
+		st = mergeSerializationState(st, st2)
+		if st2 == serialStateConfirmedThreat {
+			return ser, chain, serialStateConfirmedThreat
 		}
 	}
 	if hasPharPolyglotArchive(full) {
-		return ser | SerializedPharArchive | SerializedPHPObject, "php_phar_polyglot", true
+		return ser | SerializedPharArchive | SerializedPHPObject, "php_phar_polyglot", serialStateConfirmedThreat
 	}
-	return ser, "", false
+	return ser, "", st
 }
 
 func matchUncompressedBinaryDeser(b []byte) (SerializedContentFlags, string, bool) {
+	ser, chain, st := matchUncompressedBinaryDeserState(b)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+func matchUncompressedBinaryDeserState(b []byte) (SerializedContentFlags, string, serializationState) {
 	if len(b) < 6 {
-		return 0, "", false
+		return 0, "", serialStateNone
 	}
 	// 1. Java ObjectInputStream: 0xAC 0xED 0x00 0x05 + TC_* tag (0x70..0x7E)
 	if b[0] == 0xac && b[1] == 0xed && b[2] == 0x00 && b[3] == 0x05 && b[4] >= 0x70 && b[4] <= 0x7e {
 		if hasDangerousJavaStreamGadget(b) {
-			return SerializedJavaNative, "java_gadget_serialization_stream", true
+			return SerializedJavaNative, "java_gadget_serialization_stream", serialStateConfirmedThreat
 		}
-		return SerializedJavaNative, "", false
+		return SerializedJavaNative, "", validateJavaNativeStream(b)
 	}
 	// 2. Python Pickle Protocol 1..5: 0x80 <1..5>
 	if b[0] == 0x80 && b[1] >= 1 && b[1] <= 5 {
-		if valid, dangerous := classifyPickleBytecode(b[2:], false); valid {
+		if valid, dangerous, complete := classifyPickleBytecodeState(b[2:], false); valid {
 			if dangerous {
-				return SerializedPythonPickle, "python_pickle_gadget_bytecode", true
+				return SerializedPythonPickle, "python_pickle_gadget_bytecode", serialStateConfirmedThreat
 			}
-			return SerializedPythonPickle, "", false
+			if !complete {
+				return SerializedPythonPickle, "", serialStateIncomplete
+			}
+			return SerializedPythonPickle, "", serialStateVerifiedBenign
 		}
 	}
 	// 2b. Python Pickle Protocol 0 (ASCII opcodes: c<module>\n<callable>\n...R. or (dp0 / (i<mod>\n<cls>\n...)
 	if (b[0] == 'c' || b[0] == '(' || b[0] == 'i') && len(b) >= 8 {
-		if valid, dangerous := classifyPickleBytecode(b, true); valid {
+		if valid, dangerous, complete := classifyPickleBytecodeState(b, true); valid {
 			if dangerous {
-				return SerializedPythonPickle, "python_pickle_v0_gadget", true
+				return SerializedPythonPickle, "python_pickle_v0_gadget", serialStateConfirmedThreat
 			}
-			return SerializedPythonPickle, "", false
+			if !complete {
+				return SerializedPythonPickle, "", serialStateIncomplete
+			}
+			return SerializedPythonPickle, "", serialStateVerifiedBenign
 		}
 	}
 	// 3. Ruby Marshal 4.8: 0x04 0x08
 	if b[0] == 0x04 && b[1] == 0x08 {
-		if valid, dangerous := classifyRubyMarshalStream(b[2:]); valid {
+		if valid, dangerous, complete := classifyRubyMarshalStreamState(b[2:]); valid {
 			if dangerous {
-				return SerializedRubyMarshal, "ruby_marshal_gadget_stream", true
+				return SerializedRubyMarshal, "ruby_marshal_gadget_stream", serialStateConfirmedThreat
 			}
-			return SerializedRubyMarshal, "", false
+			if !complete {
+				return SerializedRubyMarshal, "", serialStateIncomplete
+			}
+			return SerializedRubyMarshal, "", serialStateVerifiedBenign
 		}
 	}
 	// 4. .NET BinaryFormatter SerializationHeaderRecord: 00 01 00 00 00 FF FF FF FF 01 (unconditionally unsafe CA2300 format)
 	if len(b) >= 18 && b[0] == 0x00 && b[1] == 0x01 && b[2] == 0x00 && b[3] == 0x00 && b[4] == 0x00 &&
 		b[5] == 0xff && b[6] == 0xff && b[7] == 0xff && b[8] == 0xff && b[9] == 0x01 {
-		return SerializedDotNet, "dotnet_binary_formatter_gadget", true
+		return SerializedDotNet, "dotnet_binary_formatter_gadget", serialStateConfirmedThreat
 	}
 	// 5. .NET LosFormatter (__VIEWSTATE): 0xFF 0x01
 	if b[0] == 0xff && b[1] == 0x01 {
 		if hasDangerousDotNetGadget(b) {
-			return SerializedDotNet, "dotnet_viewstate_losformatter_gadget", true
+			return SerializedDotNet, "dotnet_viewstate_losformatter_gadget", serialStateConfirmedThreat
 		}
 		if containsAnyFold(b, "system.", "microsoft.", "pair", "triplet") {
-			return SerializedDotNet, "", false
+			if len(b) < 12 {
+				return SerializedDotNet, "", serialStateIncomplete
+			}
+			return SerializedDotNet, "", serialStateVerifiedBenign
 		}
 	}
 	// 6. Caucho Hessian / Hessian 2 RPC & Map/Object Serialization
@@ -851,11 +942,185 @@ func matchUncompressedBinaryDeser(b []byte) (SerializedContentFlags, string, boo
 		(b[0] == 'M' && b[1] == 't' && b[2] == 0x00 && b[3] >= 4)) &&
 		containsAnyFold(b, "com.", "org.", "java.", "javax.", "jakarta.", "sun.") {
 		if hasDangerousJavaStreamGadget(b) || isDangerousJavaPolymorphicSink(b, b) {
-			return SerializedJavaHessian, "java_hessian_gadget_rpc", true
+			return SerializedJavaHessian, "java_hessian_gadget_rpc", serialStateConfirmedThreat
 		}
-		return SerializedJavaHessian, "", false
+		if len(b) < 16 || b[len(b)-1] != 'z' && b[len(b)-1] != 'Z' {
+			return SerializedJavaHessian, "", serialStateIncomplete
+		}
+		return SerializedJavaHessian, "", serialStateUnknown
 	}
-	return 0, "", false
+	return 0, "", serialStateNone
+}
+
+// validateJavaNativeStream checks JVM ObjectInputStream structural completeness (class name length,
+// 8-byte serialVersionUID, legal SC_* classDescFlags, every field descriptor, and TC_ENDBLOCKDATA 0x78
+// + superClassDesc) before permitting verified-benign status.
+func validateJavaNativeStream(b []byte) serializationState {
+	if len(b) < 6 {
+		return serialStateIncomplete
+	}
+	switch b[4] {
+	case 0x70: // TC_NULL
+		return serialStateVerifiedBenign
+	case 0x74: // TC_STRING
+		if len(b) < 7 {
+			return serialStateIncomplete
+		}
+		sLen := int(binary.BigEndian.Uint16(b[5:7]))
+		if 7+sLen > len(b) {
+			return serialStateIncomplete
+		}
+		return serialStateVerifiedBenign
+	case 0x7d: // TC_PROXYCLASSDESC
+		return serialStateUnknown
+	case 0x73, 0x75, 0x76, 0x7e: // TC_OBJECT, TC_ARRAY, TC_CLASS, TC_ENUM
+	default:
+		return serialStateUnknown
+	}
+	if len(b) < 22 {
+		return serialStateIncomplete
+	}
+	if b[5] == 0x7d {
+		return serialStateUnknown
+	}
+	if b[5] != 0x72 {
+		return serialStateIncomplete
+	}
+	nameLen := int(binary.BigEndian.Uint16(b[6:8]))
+	if nameLen < 3 || 8+nameLen+13 > len(b) {
+		return serialStateIncomplete
+	}
+	clsName := b[8 : 8+nameLen]
+	hasDot := false
+	for i := 0; i < len(clsName); i++ {
+		c := clsName[i]
+		if c == '.' || c == '/' {
+			hasDot = true
+			continue
+		}
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '$' || c == '[' || c == ';') {
+			return serialStateIncomplete
+		}
+	}
+	if b[4] == 0x73 && (!hasDot || clsName[0] == '[') {
+		return serialStateIncomplete
+	}
+	pos := 8 + nameLen + 8 // skip 8-byte serialVersionUID
+	flags := b[pos]
+	pos++
+	if flags == 0 || (flags&^0x1f) != 0 || (flags&0x06) == 0x06 {
+		return serialStateIncomplete
+	}
+	fieldCount := int(binary.BigEndian.Uint16(b[pos : pos+2]))
+	pos += 2
+	if fieldCount > 256 {
+		return serialStateIncomplete
+	}
+	for f := 0; f < fieldCount; f++ {
+		if pos+3 > len(b) {
+			return serialStateIncomplete
+		}
+		tcode := b[pos]
+		fLen := int(binary.BigEndian.Uint16(b[pos+1 : pos+3]))
+		pos += 3
+		if fLen == 0 || pos+fLen > len(b) {
+			return serialStateIncomplete
+		}
+		pos += fLen
+		switch tcode {
+		case 'B', 'C', 'D', 'F', 'I', 'J', 'S', 'Z':
+		case 'L', '[':
+			if pos >= len(b) {
+				return serialStateIncomplete
+			}
+			switch b[pos] {
+			case 0x74: // TC_STRING
+				if pos+3 > len(b) {
+					return serialStateIncomplete
+				}
+				sLen := int(binary.BigEndian.Uint16(b[pos+1 : pos+3]))
+				if pos+3+sLen > len(b) {
+					return serialStateIncomplete
+				}
+				pos += 3 + sLen
+			case 0x71: // TC_REFERENCE
+				if pos+5 > len(b) {
+					return serialStateIncomplete
+				}
+				pos += 5
+			case 0x7c: // TC_LONGSTRING
+				if pos+9 > len(b) {
+					return serialStateIncomplete
+				}
+				sLen := binary.BigEndian.Uint64(b[pos+1 : pos+9])
+				if sLen > uint64(len(b)-pos-9) {
+					return serialStateIncomplete
+				}
+				pos += 9 + int(sLen)
+			default:
+				return serialStateIncomplete
+			}
+		default:
+			return serialStateIncomplete
+		}
+	}
+	// Walk optional classAnnotation items up to mandatory TC_ENDBLOCKDATA (0x78)
+	for ann := 0; ann < 8 && pos < len(b) && b[pos] != 0x78; ann++ {
+		switch b[pos] {
+		case 0x77: // TC_BLOCKDATA
+			if pos+2 > len(b) {
+				return serialStateIncomplete
+			}
+			bl := int(b[pos+1])
+			if pos+2+bl > len(b) {
+				return serialStateIncomplete
+			}
+			pos += 2 + bl
+		case 0x74: // TC_STRING
+			if pos+3 > len(b) {
+				return serialStateIncomplete
+			}
+			sl := int(binary.BigEndian.Uint16(b[pos+1 : pos+3]))
+			if pos+3+sl > len(b) {
+				return serialStateIncomplete
+			}
+			pos += 3 + sl
+		default:
+			return serialStateIncomplete
+		}
+	}
+	if pos+1 >= len(b) || b[pos] != 0x78 || (b[pos+1] != 0x70 && b[pos+1] != 0x71 && b[pos+1] != 0x72) {
+		return serialStateIncomplete
+	}
+	return classifyJavaClassBenignTrust(clsName)
+}
+
+func classifyJavaClassBenignTrust(clsName []byte) serializationState {
+	if eqFoldASCII(clsName, "java.util.PriorityQueue") ||
+		eqFoldASCII(clsName, "java.lang.Class") ||
+		eqFoldASCII(clsName, "java.lang.Thread") ||
+		eqFoldASCII(clsName, "java.lang.System") {
+		return serialStateUnknown
+	}
+	for _, pfx := range [...]string{
+		"sun.", "com.sun.", "jdk.", "javax.management.", "javax.naming.", "javax.script.",
+		"javax.xml.transform.", "java.rmi.", "java.security.", "java.lang.reflect.", "java.lang.invoke.",
+		"org.apache.shiro.crypto.", "org.apache.shiro.auth", "org.springframework.aop.",
+		"org.springframework.beans.", "org.springframework.context.", "org.springframework.expression.",
+		"weblogic.", "jboss.", "org.jboss.", "bsh.", "ognl.", "freemarker.", "org.apache.velocity.",
+	} {
+		if hasPrefixFoldASCII(clsName, pfx) {
+			return serialStateUnknown
+		}
+	}
+	return serialStateVerifiedBenign
+}
+
+func classifyBenignDotNetTypeSpec(typeSpec []byte) serializationState {
+	if containsAnyFold(typeSpec, "system.diagnostics.", "system.reflection.", "system.codedom.", "system.workflow.", "system.activities.", "system.configuration.", "system.management.", "microsoft.visualbasic.") {
+		return serialStateUnknown
+	}
+	return serialStateVerifiedBenign
 }
 
 // hasDangerousJavaStreamGadget checks a Java 0xACED0005 or Hessian stream for gadget,
@@ -906,14 +1171,19 @@ func hasDangerousDotNetGadget(b []byte) bool {
 // benign data/value pickles (pure dicts/lists/primitives, datetime, decimal, uuid, collections)
 // from dangerous callable-invocation pickles (os, posix, subprocess, builtins, operator, urllib, etc.).
 func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bool) {
+	valid, dangerous, _ = classifyPickleBytecodeState(ops, isProto0)
+	return valid, dangerous
+}
+
+func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangerous bool, complete bool) {
 	if isProto0 {
 		// Protocol 0 must have valid ASCII pickle framing and either a '.' STOP or REDUCE/INST sequence
 		hasStop := bytes.IndexByte(ops, '.') >= 0
 		if !hasStop {
-			return false, false
+			return false, false, false
 		}
 		if ops[0] == '(' && len(ops) >= 4 && (ops[1] == 'd' || ops[1] == 'l' || ops[1] == 't') && bytes.IndexAny(ops, "ciR") < 0 {
-			return true, false
+			return true, false, true
 		}
 	}
 	sawCallable := false
@@ -933,7 +1203,7 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 		// a truncated frame, so check sizes before advancing.
 		case 0x95, 'G': // FRAME header or BINFLOAT
 			if len(ops)-i < 9 {
-				return false, false
+				return false, false, false
 			}
 			if op == 'G' {
 				prevStr, lastStr, justPushedStr = lastStr, nil, false
@@ -941,7 +1211,7 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 			i += 8
 		case 'J', 'j', 'r', 0x84:
 			if len(ops)-i < 5 {
-				return false, false
+				return false, false, false
 			}
 			switch op {
 			case 'r':
@@ -965,7 +1235,7 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 			i += 2
 		case 'K', 'q', 'h', 0x82:
 			if len(ops)-i < 2 {
-				return false, false
+				return false, false, false
 			}
 			switch op {
 			case 'q':
@@ -991,22 +1261,22 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 			switch op {
 			case 'U', 'C', 0x8c, 0x8a:
 				if len(rest) < 1 {
-					return false, false
+					return false, false, false
 				}
 				width, size = 1, uint64(rest[0])
 			case 0x8d, 0x8e, 0x96:
 				if len(rest) < 8 {
-					return false, false
+					return false, false, false
 				}
 				width, size = 8, binary.LittleEndian.Uint64(rest)
 			default:
 				if len(rest) < 4 {
-					return false, false
+					return false, false, false
 				}
 				width, size = 4, uint64(binary.LittleEndian.Uint32(rest))
 			}
 			if size > uint64(len(rest)-width) {
-				return false, false
+				return false, false, false
 			}
 			if (op == 0x8c || op == 'U' || op == 'X' || op == 'T') && size > 0 && size <= 64 {
 				val := rest[width : width+int(size)]
@@ -1025,7 +1295,7 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 				if !isProto0 {
 					continue
 				}
-				return false, false
+				return false, false, false
 			}
 			mod := bytes.TrimRight(rem[:nl1], "\r")
 			afterMod := rem[nl1+1:]
@@ -1034,12 +1304,12 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 				if !isProto0 {
 					continue
 				}
-				return false, false
+				return false, false, false
 			}
 			attr := bytes.TrimRight(afterMod[:nl2], "\r")
 			if !isIdentifierModuleBytes(mod) || !isIdentifierModuleBytes(attr) {
 				if isProto0 && i == 0 {
-					return false, false
+					return false, false, false
 				}
 				continue
 			}
@@ -1080,17 +1350,17 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 			prevStr, lastStr, justPushedStr = nil, nil, false
 		case '.': // STOP
 			if sawCallable && sawInvoke {
-				return true, unsafeCallable
+				return true, unsafeCallable, true
 			}
 			if !isProto0 && sawStructOp && !sawCallable {
-				return true, false
+				return true, false, true
 			}
 		}
 	}
 	if sawCallable && sawInvoke {
-		return true, unsafeCallable
+		return true, unsafeCallable, false
 	}
-	return false, false
+	return false, false, false
 }
 
 func isIdentifierModuleBytes(b []byte) bool {
@@ -1158,13 +1428,25 @@ func hasOnlySafeStackGlobalBefore(prefix []byte) bool {
 }
 
 func classifyRubyMarshalStream(b []byte) (valid bool, dangerous bool) {
+	valid, dangerous, _ = classifyRubyMarshalStreamState(b)
+	return valid, dangerous
+}
+
+func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, complete bool) {
 	if len(b) < 2 {
-		return false, false
+		return false, false, false
 	}
 	switch b[0] {
 	case 'o', 'u', 'U', 'C', 'e', '{', '[', '"', 'i', ':', 'I', 'T', 'F', '0':
 	default:
-		return false, false
+		return false, false, false
+	}
+	complete = len(b) >= 4
+	if (b[0] == '"' || b[0] == ':') && len(b) >= 2 {
+		sLen := int(int8(b[1])) - 5
+		if sLen < 0 || 2+sLen > len(b) {
+			complete = false
+		}
 	}
 	hasSymOrObj := false
 	limit := min(len(b), 256)
@@ -1181,6 +1463,9 @@ func classifyRubyMarshalStream(b []byte) (valid bool, dangerous bool) {
 					first := b[i+3]
 					if first >= 'A' && first <= 'Z' {
 						hasSymOrObj = true
+						if i+3+sLen >= len(b) {
+							complete = false
+						}
 					}
 				}
 			}
@@ -1191,7 +1476,7 @@ func classifyRubyMarshalStream(b []byte) (valid bool, dangerous bool) {
 		}
 	}
 	if !hasSymOrObj {
-		return false, false
+		return false, false, false
 	}
 	// Symbols in a session hash can contain arbitrary framework names.
 	// Require an object/class binding for broad namespace indicators.
@@ -1201,7 +1486,7 @@ func classifyRubyMarshalStream(b []byte) (valid bool, dangerous bool) {
 		"activesupport::deprecation", "activesupport::broadcastlogger",
 		"net::writeadapter", "net::bufferedio", "net::protocol",
 		"webrick", "drb::", "open3", "kernel", "tempfile") {
-		return true, true
+		return true, true, complete
 	}
 	for i := 0; i+4 < len(b); i++ {
 		if b[i+1] != ':' || (b[i] != 'o' && b[i] != 'u' && b[i] != 'U' && b[i] != 'C' && b[i] != 'e') {
@@ -1214,10 +1499,10 @@ func classifyRubyMarshalStream(b []byte) (valid bool, dangerous bool) {
 		cls := b[i+3 : i+3+n]
 		if bytes.Equal(cls, []byte("ERB")) ||
 			(bytes.HasPrefix(cls, []byte("Rack::")) || bytes.HasPrefix(cls, []byte("Sprockets::")) || bytes.HasPrefix(cls, []byte("ActionDispatch::")) || bytes.HasPrefix(cls, []byte("Nokogiri::"))) && containsAnyFold(b, "@command", "@method_id", "@delegate_dc_obj", "@socket", "@src") {
-			return true, true
+			return true, true, complete
 		}
 	}
-	return true, false
+	return true, false, complete
 }
 
 func peelEncodedCompressedDeser(sample []byte) (SerializedContentFlags, string, bool) {
@@ -1236,9 +1521,14 @@ func peelEncodedCompressedDeserPlan(sample []byte, plan classicalPlan) (Serializ
 }
 
 func peelEncodedCompressedDeserPlanFixed(sample []byte, plan classicalPlan, fixedBits uint32) (SerializedContentFlags, string, bool) {
+	ser, chain, st := peelEncodedCompressedDeserPlanFixedState(sample, plan, fixedBits)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+func peelEncodedCompressedDeserPlanFixedState(sample []byte, plan classicalPlan, fixedBits uint32) (SerializedContentFlags, string, serializationState) {
 	s := trimASCIISpaceBytes(sample)
 	if len(s) < 12 {
-		return 0, "", false
+		return 0, "", serialStateNone
 	}
 	if len(s) >= 14 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
 		s = s[1 : len(s)-1]
@@ -1248,20 +1538,20 @@ func peelEncodedCompressedDeserPlanFixed(sample []byte, plan classicalPlan, fixe
 		head := s[:min(len(s), 160)]
 		if bytes.IndexByte(head, '%') >= 0 {
 			if hasActionablePercentDirect(s) {
-				return peelURLDecodedDeser(s)
+				return peelURLDecodedDeserState(s)
 			}
 			if plan&checkBase64Encoded != 0 {
 				if idx := findBase64DeserCandidateIdxWithFixed(s, 0, len(s)-12, allowDyn, fixedBits); idx >= 0 {
-					return peelURLDecodedDeser(s)
+					return peelURLDecodedDeserState(s)
 				}
 			}
-			return 0, "", false
+			return 0, "", serialStateNone
 		}
 	}
 	if plan&checkBase64Encoded != 0 {
-		return peelCleanBase64DeserWithFixed(s, allowDyn, fixedBits)
+		return peelCleanBase64DeserWithFixedState(s, allowDyn, fixedBits)
 	}
-	return 0, "", false
+	return 0, "", serialStateNone
 }
 
 // hasActionablePercentDirect checks only the leading 256-byte percent window without scanning s for Base64 prefixes.
@@ -1298,53 +1588,80 @@ func hasActionablePercentDirect(s []byte) bool {
 var urlDecodePool = sync.Pool{New: func() any { return new([5464]byte) }}
 
 func peelURLDecodedDeser(s []byte) (SerializedContentFlags, string, bool) {
+	ser, chain, st := peelURLDecodedDeserState(s)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+func peelURLDecodedDeserState(s []byte) (SerializedContentFlags, string, serializationState) {
 	var smallBuf [256]byte
 	var dec []byte
 	var umask [4]uint64
+	var fullURL bool
 	if len(s) <= len(smallBuf) {
 		var n int
-		n, umask = decodePercentIntoMasked(s, smallBuf[:])
+		n, umask, fullURL = decodePercentIntoMasked(s, smallBuf[:])
 		dec = smallBuf[:n]
 	} else {
 		urlBuf := urlDecodePool.Get().(*[5464]byte)
 		defer urlDecodePool.Put(urlBuf)
 		var n int
-		n, umask = decodePercentIntoMasked(s, urlBuf[:])
+		n, umask, fullURL = decodePercentIntoMasked(s, urlBuf[:])
 		dec = urlBuf[:n]
 	}
 	var accSer SerializedContentFlags
-	if ser, chain, threat := matchUncompressedBinaryDeser(dec); ser != 0 || threat {
+	var accState serializationState
+	if ser, chain, st := matchUncompressedBinaryDeserState(dec); ser != 0 || st == serialStateConfirmedThreat {
 		accSer |= ser
-		if threat {
-			return accSer, "url_" + chain, true
+		if st == serialStateConfirmedThreat {
+			return accSer, "url_" + chain, serialStateConfirmedThreat
 		}
+		if !fullURL && st == serialStateVerifiedBenign {
+			st = serialStateIncomplete
+		}
+		accState = mergeSerializationState(accState, st)
 	} else if hasGzipHeader(dec) || hasRFC1950ZlibHeader(dec) {
-		if ser, chain, threat := matchBinaryOrArchiveDeser(dec, dec); ser != 0 || threat {
+		if ser, chain, st := matchBinaryOrArchiveDeserState(dec, dec); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
-			if threat {
-				return accSer, "url_" + chain, true
+			if st == serialStateConfirmedThreat {
+				return accSer, "url_" + chain, serialStateConfirmedThreat
 			}
+			if !fullURL && st == serialStateVerifiedBenign {
+				st = serialStateIncomplete
+			}
+			accState = mergeSerializationState(accState, st)
 		}
 	}
 	// Also scan past key= prefix inside form-urlencoded wire fields (e.g., payload=%AC%ED%00%05...) with zero allocations
 	if len(dec) >= 7 && umask[2]&(uint64(1)<<(0xac-128)) != 0 && umask[3]&(uint64(1)<<(0xed-192)) != 0 {
 		if rel := bytes.Index(dec[1:len(dec)-2], []byte{0xac, 0xed, 0, 5}); rel >= 0 {
-			ser, chain, threat := matchUncompressedBinaryDeser(dec[rel+1:])
+			ser, chain, st := matchUncompressedBinaryDeserState(dec[rel+1:])
 			accSer |= ser
-			if threat {
-				return accSer, "url_" + chain, true
+			if st == serialStateConfirmedThreat {
+				return accSer, "url_" + chain, serialStateConfirmedThreat
 			}
+			if !fullURL && st == serialStateVerifiedBenign {
+				st = serialStateIncomplete
+			} else if st == serialStateVerifiedBenign && !isCleanBase64OuterEnvelope(dec[:rel+1], nil) {
+				st = serialStateUnknown
+			}
+			accState = mergeSerializationState(accState, st)
 		}
 	}
 	b64Plan, fixedBits := possibleEncodedPrefixMask(umask)
 	if b64Plan == 0 {
-		return accSer, "", false
+		return accSer, "", accState
 	}
-	ser2, chain2, threat2 := peelCleanBase64DeserWithFixed(dec, b64Plan&checkBase64Dynamic != 0, fixedBits)
-	return accSer | ser2, chain2, threat2
+	ser2, chain2, st2 := peelCleanBase64DeserWithFixedState(dec, b64Plan&checkBase64Dynamic != 0, fixedBits)
+	if st2 == serialStateConfirmedThreat {
+		return accSer | ser2, chain2, serialStateConfirmedThreat
+	}
+	if !fullURL && st2 == serialStateVerifiedBenign {
+		st2 = serialStateIncomplete
+	}
+	return accSer | ser2, chain2, mergeSerializationState(accState, st2)
 }
 
-func decodePercentIntoMasked(s, dst []byte) (int, [4]uint64) {
+func decodePercentIntoMasked(s, dst []byte) (int, [4]uint64, bool) {
 	var m [4]uint64
 	n := 0
 	for len(s) > 0 && n < len(dst) {
@@ -1357,6 +1674,7 @@ func decodePercentIntoMasked(s, dst []byte) (int, [4]uint64) {
 				m[b>>6] |= uint64(1) << (b & 63)
 			}
 			n += len(chunk)
+			s = s[len(chunk):]
 			break
 		}
 		if i > 0 {
@@ -1385,7 +1703,7 @@ func decodePercentIntoMasked(s, dst []byte) (int, [4]uint64) {
 		n++
 		s = s[1:]
 	}
-	return n, m
+	return n, m, len(s) == 0
 }
 
 func peelCleanBase64Deser(s []byte) (SerializedContentFlags, string, bool) {
@@ -1393,7 +1711,17 @@ func peelCleanBase64Deser(s []byte) (SerializedContentFlags, string, bool) {
 }
 
 func peelCleanBase64DeserWithFixed(s []byte, allowDynamic bool, prefixBits uint32) (SerializedContentFlags, string, bool) {
+	ser, chain, st := peelCleanBase64DeserWithFixedState(s, allowDynamic, prefixBits)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+func isCleanBase64OuterEnvelope(prefix, suffix []byte) bool {
+	return bytes.IndexAny(prefix, "<>(") < 0 && bytes.IndexAny(suffix, "<>)") < 0
+}
+
+func peelCleanBase64DeserWithFixedState(s []byte, allowDynamic bool, prefixBits uint32) (SerializedContentFlags, string, serializationState) {
 	var accSer SerializedContentFlags
+	var accState serializationState
 	fixedOnly := (prefixBits & allFixedPrefixBits) == 0
 	searchFrom := 0
 	for tries := 0; tries < 3 && searchFrom < len(s); tries++ {
@@ -1409,50 +1737,64 @@ func peelCleanBase64DeserWithFixed(s []byte, allowDynamic bool, prefixBits uint3
 			break
 		}
 		cand := s[off:]
+		var ser SerializedContentFlags
+		var chain string
+		var st serializationState
+		var consumed int
+		var ok bool
 		if len(cand) <= 252 {
 			var b64Small [256]byte
 			var rawSmall [192]byte
-			if ser, chain, threat, ok := decodeBase64CandidateInto(cand, b64Small[:], rawSmall[:]); ok {
-				accSer |= ser
-				if threat {
-					return accSer, chain, true
-				}
-			}
-			continue
+			ser, chain, st, consumed, ok = decodeBase64CandidateIntoState(cand, b64Small[:], rawSmall[:])
+		} else {
+			var b64Clean [5464]byte
+			var rawDec [5464 / 4 * 3]byte
+			ser, chain, st, consumed, ok = decodeBase64CandidateIntoState(cand, b64Clean[:], rawDec[:])
 		}
-		var b64Clean [5464]byte
-		var rawDec [5464 / 4 * 3]byte
-		if ser, chain, threat, ok := decodeBase64CandidateInto(cand, b64Clean[:], rawDec[:]); ok {
+		if ok {
 			accSer |= ser
-			if threat {
-				return accSer, chain, true
+			if st == serialStateConfirmedThreat {
+				return accSer, chain, serialStateConfirmedThreat
 			}
+			prefix := s[:off]
+			suffix := cand[min(len(cand), consumed):]
+			if bytes.HasPrefix(suffix, []byte("...")) {
+				st = serialStateIncomplete
+			} else if st == serialStateVerifiedBenign && !isCleanBase64OuterEnvelope(prefix, suffix) {
+				st = serialStateUnknown
+			}
+			accState = mergeSerializationState(accState, st)
 		}
 	}
-	return accSer, "", false
+	return accSer, "", accState
 }
 
-func decodeBase64CandidateInto(cand, b64Clean, rawDec []byte) (SerializedContentFlags, string, bool, bool) {
-	ser, chain, threat, ok, sawSpace := decodeBase64CandidateMode(cand, b64Clean, rawDec, false)
-	if threat {
-		return ser, chain, true, true
+func decodeBase64CandidateIntoState(cand, b64Clean, rawDec []byte) (SerializedContentFlags, string, serializationState, int, bool) {
+	ser, chain, st, consumed, ok, sawSpace := decodeBase64CandidateMode(cand, b64Clean, rawDec, false)
+	if st == serialStateConfirmedThreat {
+		return ser, chain, serialStateConfirmedThreat, consumed, true
 	}
 	if sawSpace {
 		// In application/x-www-form-urlencoded, unescaped '+' in Base64 was normalized to ' ';
 		// retry treating ' ' inside the Base64 token as '+' so compressed/binary streams stay quartet-aligned.
-		if ser2, chain2, threat2, ok2, _ := decodeBase64CandidateMode(cand, b64Clean, rawDec, true); ok2 {
-			if threat2 {
-				return ser2, chain2, true, true
+		if ser2, chain2, st2, consumed2, ok2, _ := decodeBase64CandidateMode(cand, b64Clean, rawDec, true); ok2 {
+			if st2 == serialStateConfirmedThreat {
+				return ser2, chain2, serialStateConfirmedThreat, consumed2, true
 			}
 			ser |= ser2
+			st = mergeSerializationState(st, st2)
+			if consumed2 > consumed {
+				consumed = consumed2
+			}
 			ok = true
 		}
 	}
-	return ser, chain, threat, ok
+	return ser, chain, st, consumed, ok
 }
 
-func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) (SerializedContentFlags, string, bool, bool, bool) {
+func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) (SerializedContentFlags, string, serializationState, int, bool, bool) {
 	cn := 0
+	consumed := 0
 	sawSpace := false
 	limit := len(b64Clean) - 2
 	for i := 0; i < len(cand) && cn < limit; i++ {
@@ -1463,15 +1805,19 @@ func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) 
 			}
 			if spaceAsPlus {
 				if cn == 0 {
+					consumed = i + 1
 					continue
 				}
 				c = '+'
 			} else {
+				consumed = i + 1
 				continue
 			}
 		} else if c == '\r' || c == '\n' || c == '\t' {
+			consumed = i + 1
 			continue
 		}
+		step := 1
 		if c == '%' && i+2 < len(cand) {
 			hi, ok1 := hexNibble(cand[i+1])
 			lo, ok2 := hexNibble(cand[i+2])
@@ -1479,7 +1825,7 @@ func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) 
 				switch (hi << 4) | lo {
 				case '+', '/', '=':
 					c = (hi << 4) | lo
-					i += 2
+					step = 3
 				}
 			}
 		}
@@ -1494,10 +1840,13 @@ func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) 
 		if (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=' {
 			b64Clean[cn] = c
 			cn++
+			consumed = i + step
+			i += step - 1
 		} else {
 			break
 		}
 	}
+	hitCap := cn >= limit && consumed < len(cand) && b64CharFlags[cand[consumed]]&4 != 0
 	if cn%4 == 2 {
 		b64Clean[cn], b64Clean[cn+1] = '=', '='
 		cn += 2
@@ -1507,26 +1856,29 @@ func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) 
 	}
 	qLen := (cn / 4) * 4
 	if qLen < 12 {
-		return 0, "", false, false, sawSpace
+		return 0, "", serialStateNone, consumed, false, sawSpace
 	}
 	dn, okB64 := decodeStdBase64ZeroAlloc(rawDec, b64Clean[:qLen])
 	if dn < 6 && !okB64 {
-		return 0, "", false, false, sawSpace
+		return 0, "", serialStateNone, consumed, false, sawSpace
 	}
 	decoded := rawDec[:dn]
-	if ser, chain, threat := matchDecodedBinaryDeser(decoded); ser != 0 || threat {
-		if threat {
-			return ser, "b64_" + chain, true, true, sawSpace
+	if ser, chain, st := matchDecodedBinaryDeserState(decoded); ser != 0 || st == serialStateConfirmedThreat {
+		if st == serialStateConfirmedThreat {
+			return ser, "b64_" + chain, serialStateConfirmedThreat, consumed, true, sawSpace
 		}
 		if hasBase64JavaGadgetMarker(decoded) {
-			return ser | SerializedJavaNative, "b64_java_gadget_marker", true, true, sawSpace
+			return ser | SerializedJavaNative, "b64_java_gadget_marker", serialStateConfirmedThreat, consumed, true, sawSpace
 		}
-		return ser, "", false, true, sawSpace
+		if (!okB64 || hitCap) && st == serialStateVerifiedBenign {
+			st = serialStateIncomplete
+		}
+		return ser, "", st, consumed, true, sawSpace
 	}
 	if hasBase64JavaGadgetMarker(decoded) {
-		return SerializedJavaNative, "b64_java_gadget_marker", true, true, sawSpace
+		return SerializedJavaNative, "b64_java_gadget_marker", serialStateConfirmedThreat, consumed, true, sawSpace
 	}
-	return 0, "", false, false, sawSpace
+	return 0, "", serialStateNone, consumed, false, sawSpace
 }
 
 var stdB64DecLUT = func() (t [256]uint8) {
@@ -1789,27 +2141,35 @@ func hasDeserBackslashEscapeKind(sample []byte) (hasQuote, hasHexUni bool) {
 var deserUnescPool = sync.Pool{New: func() any { return new([4096]byte) }}
 
 func matchTextualDeserializationMasked(sample []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, bool) {
+	ser, chain, st := matchTextualDeserializationMaskedState(sample, mask, hasMask)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+func matchTextualDeserializationMaskedState(sample []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
 	var ser SerializedContentFlags
-	if s1, chain, threat := matchTextualDeserializationViewMasked(sample, mask, hasMask); s1 != 0 || threat {
+	var st serializationState
+	if s1, chain, st1 := matchTextualDeserializationViewMaskedState(sample, mask, hasMask); s1 != 0 || st1 == serialStateConfirmedThreat {
 		ser |= s1
-		if threat {
-			return ser, chain, true
+		if st1 == serialStateConfirmedThreat {
+			return ser, chain, serialStateConfirmedThreat
 		}
+		st = mergeSerializationState(st, st1)
 	}
 	const escFollow = (uint64(1) << ('u' - 64)) | (uint64(1) << ('U' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('X' - 64))
 	canEsc := !hasMask || (mask['\\'>>6]&(uint64(1)<<('\\'&63)) != 0 && (mask[1]&escFollow != 0 || (mask[0]&(uint64(1)<<'"') != 0 && mayHaveQuoteEscapedStructure(mask))))
 	if canEsc {
 		hasQuote, hasHexUni := hasDeserBackslashEscapeKind(sample)
 		if hasHexUni || (hasQuote && (!hasMask || mayHaveQuoteEscapedStructure(mask))) {
-			if s2, chain, threat := matchTextualDeserializationEscaped(sample); s2 != 0 || threat {
+			if s2, chain, st2 := matchTextualDeserializationEscapedState(sample); s2 != 0 || st2 == serialStateConfirmedThreat {
 				ser |= s2
-				if threat {
-					return ser, chain, true
+				if st2 == serialStateConfirmedThreat {
+					return ser, chain, serialStateConfirmedThreat
 				}
+				st = mergeSerializationState(st, st2)
 			}
 		}
 	}
-	return ser, "", false
+	return ser, "", st
 }
 
 func mayHaveQuoteEscapedStructure(mask [4]uint64) bool {
@@ -1828,14 +2188,14 @@ func mayHaveQuoteEscapedStructure(mask [4]uint64) bool {
 		(has('.') && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters)
 }
 
-func matchTextualDeserializationEscaped(sample []byte) (SerializedContentFlags, string, bool) {
+func matchTextualDeserializationEscapedState(sample []byte) (SerializedContentFlags, string, serializationState) {
 	buf := deserUnescPool.Get().(*[4096]byte)
 	defer deserUnescPool.Put(buf)
 	n, umask := unescapeJSONIntoStackBufMasked(sample, buf[:])
 	if n == 0 {
-		return 0, "", false
+		return 0, "", serialStateNone
 	}
-	return matchTextualDeserializationViewMasked(buf[:n], umask, true)
+	return matchTextualDeserializationViewMaskedState(buf[:n], umask, true)
 }
 
 func unescapeJSONIntoStackBufMasked(src, dst []byte) (int, [4]uint64) {
@@ -1908,16 +2268,27 @@ func matchTextualDeserializationView(s []byte) (SerializedContentFlags, string, 
 }
 
 func matchTextualDeserializationViewMasked(s []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, bool) {
+	ser, chain, st := matchTextualDeserializationViewMaskedState(s, mask, hasMask)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+func matchTextualDeserializationViewMaskedState(s []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 	const digitBits = uint64(0x3ff) << '0'
 	var ser SerializedContentFlags
+	var st serializationState
 
 	// 1. PHP Arbitrary-Length Serialized Object / Custom Serializable: O:+?<len>:"<ClassName>": or C:+?<len>:"<ClassName>":
 	if has('"') && has(':') && (!hasMask || mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c')) {
-		if found, threat := classifyPHPSerializedObject(s); found {
+		if found, threat, complete := classifyPHPSerializedObjectState(s); found {
 			ser |= SerializedPHPObject
 			if threat {
-				return ser, "php_serialized_pop_gadget", true
+				return ser, "php_serialized_pop_gadget", serialStateConfirmedThreat
+			}
+			if complete {
+				st = mergeSerializationState(st, serialStateVerifiedBenign)
+			} else {
+				st = mergeSerializationState(st, serialStateIncomplete)
 			}
 		}
 	}
@@ -1927,38 +2298,46 @@ func matchTextualDeserializationViewMasked(s []byte, mask [4]uint64, hasMask boo
 		if fqcn, ok := extractJacksonPolymorphicArrayFQCN(s); ok {
 			ser |= SerializedJavaJSONPoly
 			if isDangerousJavaPolymorphicSink(fqcn, s) {
-				return ser, "jackson_polymorphic_gadget", true
+				return ser, "jackson_polymorphic_gadget", serialStateConfirmedThreat
+			}
+			if bytes.LastIndexByte(s, ']') <= bytes.IndexByte(s, '[') {
+				st = mergeSerializationState(st, serialStateIncomplete)
+			} else {
+				st = mergeSerializationState(st, classifyJavaClassBenignTrust(fqcn))
 			}
 		}
 	}
 
 	// 3. .NET Json.NET "$type" / ASP.NET "__type": "Namespace.Type, Assembly" OR Java "$type" polymorphic discriminator
 	if (has('$') || has('_')) && has('"') && has(':') {
-		if sDotNet, threat := classifyDollarTypeField(s); sDotNet != 0 {
+		if sDotNet, stDotNet := classifyDollarTypeFieldState(s); sDotNet != 0 {
 			ser |= sDotNet
-			if threat {
-				return ser, "dotnet_or_java_dollar_type_gadget", true
+			if stDotNet == serialStateConfirmedThreat {
+				return ser, "dotnet_or_java_dollar_type_gadget", serialStateConfirmedThreat
 			}
+			st = mergeSerializationState(st, stDotNet)
 		}
 	}
 
 	// 4. Fastjson "@type" & Jackson "@class" polymorphic JSON discriminators (exempting schema.org JSON-LD)
 	if has('@') && has('"') && has(':') {
-		if sPoly, chain, threat := classifyJavaJSONTypeDiscriminator(s); sPoly != 0 {
+		if sPoly, chain, stPoly := classifyJavaJSONTypeDiscriminatorState(s); sPoly != 0 {
 			ser |= sPoly
-			if threat {
-				return ser, chain, true
+			if stPoly == serialStateConfirmedThreat {
+				return ser, chain, serialStateConfirmedThreat
 			}
+			st = mergeSerializationState(st, stPoly)
 		}
 	}
 
 	// 5. Java XMLDecoder, XStream (<dynamic-proxy>, <pkg.ClassName>...), & SnakeYAML/PyYAML (!!pkg.Class)
 	if has('!') || (has('<') && (has('.') || has('-') || has('j') || has('J'))) {
-		if sXML, chain, threat := classifyXMLAndYAMLDeserializationMasked(s, mask, hasMask); sXML != 0 {
+		if sXML, chain, stXML := classifyXMLAndYAMLDeserializationMaskedState(s, mask, hasMask); sXML != 0 || stXML == serialStateConfirmedThreat {
 			ser |= sXML
-			if threat {
-				return ser, chain, true
+			if stXML == serialStateConfirmedThreat {
+				return ser, chain, serialStateConfirmedThreat
 			}
+			st = mergeSerializationState(st, stXML)
 		}
 	}
 
@@ -1969,11 +2348,11 @@ func matchTextualDeserializationViewMasked(s []byte, mask [4]uint64, hasMask boo
 	if has('"') {
 		if has('_') && has(':') && (!hasMask || (mask[1]&protoLower) == protoLower) &&
 			bytes.Contains(s, []byte(`"__proto__"`)) && bytes.IndexByte(s, ':') >= 0 {
-			return ser, "js_prototype_pollution", true
+			return ser, "js_prototype_pollution", serialStateConfirmedThreat
 		}
 		if (!hasMask || (mask[1]&ctorProtoLowerMask) == ctorProtoLowerMask) &&
 			bytes.Contains(s, []byte(`"constructor"`)) && bytes.Contains(s, []byte(`"prototype"`)) {
-			return ser, "js_prototype_pollution", true
+			return ser, "js_prototype_pollution", serialStateConfirmedThreat
 		}
 	}
 	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
@@ -1982,10 +2361,10 @@ func matchTextualDeserializationViewMasked(s []byte, mask [4]uint64, hasMask boo
 		((!hasMask || (foldedAlpha&invokerVKM) == invokerVKM) && containsMIMEFoldASCII(s, "invokertransformer") &&
 			(containsMIMEFoldASCII(s, "runtime.invokertransformer") || containsMIMEFoldASCII(s, "functors.invokertransformer")) ||
 			(!hasMask || (foldedAlpha&instUCYS) == instUCYS) && containsMIMEFoldASCII(s, "functors.instantiatefactory")) {
-		return ser | SerializedJavaJSONPoly, "java_invokertransformer_gadget", true
+		return ser | SerializedJavaJSONPoly, "java_invokertransformer_gadget", serialStateConfirmedThreat
 	}
 
-	return ser, "", false
+	return ser, "", st
 }
 
 func hasAnyPHPSerializedObject(b []byte) bool {
@@ -2008,6 +2387,12 @@ func isLikelyJavaGadgetFQCN(s []byte) bool {
 var phpColonQuote = []byte{':', '"'}
 
 func classifyPHPSerializedObject(b []byte) (found bool, dangerous bool) {
+	found, dangerous, _ = classifyPHPSerializedObjectState(b)
+	return found, dangerous
+}
+
+func classifyPHPSerializedObjectState(b []byte) (found bool, dangerous bool, complete bool) {
+	complete = true
 	for pos := 0; pos+6 <= len(b); {
 		rel := bytes.Index(b[pos:], phpColonQuote)
 		if rel < 0 {
@@ -2060,10 +2445,18 @@ func classifyPHPSerializedObject(b []byte) (found bool, dangerous bool) {
 		found = true
 		// O:+N:... length-sign bypass or C:N:... custom Serializable or non-stdClass POP class is dangerous
 		if hasPlus || b[i] == 'C' || b[i] == 'c' || !isBenignPHPValueClass(clsName) {
-			return true, true
+			return true, true, true
+		}
+		rest := b[clsEnd+2:]
+		pEnd := 0
+		for pEnd < len(rest) && rest[pEnd] >= '0' && rest[pEnd] <= '9' {
+			pEnd++
+		}
+		if pEnd == 0 || pEnd+2 >= len(rest) || rest[pEnd] != ':' || rest[pEnd+1] != '{' || bytes.LastIndexByte(rest[pEnd+2:], '}') < 0 {
+			complete = false
 		}
 	}
-	return found, false
+	return found, false, complete
 }
 
 func isBenignPHPValueClass(cls []byte) bool {
@@ -2190,6 +2583,11 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 }
 
 func classifyDollarTypeField(b []byte) (SerializedContentFlags, bool) {
+	ser, st := classifyDollarTypeFieldState(b)
+	return ser, st == serialStateConfirmedThreat
+}
+
+func classifyDollarTypeFieldState(b []byte) (SerializedContentFlags, serializationState) {
 	idx := bytes.Index(b, []byte(`"$type"`))
 	keyLen := 7
 	if idx < 0 {
@@ -2197,41 +2595,58 @@ func classifyDollarTypeField(b []byte) (SerializedContentFlags, bool) {
 		keyLen = 8
 	}
 	if idx < 0 {
-		return 0, false
+		return 0, serialStateNone
 	}
 	typeSpec, ok := extractJSONStringValueAfterColon(b[idx+keyLen:])
 	if !ok {
-		return 0, false
+		return 0, serialStateNone
 	}
+	closed := bytes.LastIndexByte(b, '}') > idx
 	// .NET Json.NET assembly-qualified type: "Namespace.TypeName, AssemblyName"
 	if bytes.IndexByte(typeSpec, '.') > 0 && bytes.IndexByte(typeSpec, ',') > 0 {
 		if hasDangerousDotNetGadget(typeSpec) || hasDangerousDotNetGadget(b) {
-			return SerializedDotNet, true
+			return SerializedDotNet, serialStateConfirmedThreat
 		}
-		return SerializedDotNet, false
+		if !closed {
+			return SerializedDotNet, serialStateIncomplete
+		}
+		return SerializedDotNet, classifyBenignDotNetTypeSpec(typeSpec)
 	}
 	// Fastjson2 / Jackson custom "$type": "org.pkg.Class"
 	if isValidJavaFQCN(typeSpec) {
 		if isDangerousJavaPolymorphicSink(typeSpec, b) {
-			return SerializedJavaJSONPoly, true
+			return SerializedJavaJSONPoly, serialStateConfirmedThreat
 		}
-		return SerializedJavaJSONPoly, false
+		if !closed {
+			return SerializedJavaJSONPoly, serialStateIncomplete
+		}
+		return SerializedJavaJSONPoly, classifyJavaClassBenignTrust(typeSpec)
 	}
-	return 0, false
+	return 0, serialStateNone
 }
 
 func classifyJavaJSONTypeDiscriminator(b []byte) (SerializedContentFlags, string, bool) {
+	ser, chain, st := classifyJavaJSONTypeDiscriminatorState(b)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+func classifyJavaJSONTypeDiscriminatorState(b []byte) (SerializedContentFlags, string, serializationState) {
 	var ser SerializedContentFlags
+	var st serializationState
+	lastBrace := bytes.LastIndexByte(b, '}')
 	// Check both Fastjson "@type" and Jackson "@class" (iterating over all occurrences in nested JSON)
 	for _, key := range [...]string{`"@type"`, `"@class"`} {
 		kb := []byte(key)
+		baseOff := 0
 		rem := b
 		for len(rem) > len(kb)+6 {
 			idx := bytes.Index(rem, kb)
 			if idx < 0 {
 				break
 			}
+			absIdx := baseOff + idx
 			after := rem[idx+len(kb):]
+			baseOff += idx + len(kb)
 			rem = after
 			typeVal, ok := extractJSONStringValueAfterColon(after)
 			if !ok {
@@ -2244,13 +2659,18 @@ func classifyJavaJSONTypeDiscriminator(b []byte) (SerializedContentFlags, string
 			ser |= SerializedJavaJSONPoly
 			if isDangerousJavaPolymorphicSink(typeVal, b) {
 				if key == `"@class"` {
-					return ser, "jackson_at_class_gadget", true
+					return ser, "jackson_at_class_gadget", serialStateConfirmedThreat
 				}
-				return ser, "fastjson_autotype_gadget", true
+				return ser, "fastjson_autotype_gadget", serialStateConfirmedThreat
+			}
+			if lastBrace <= absIdx {
+				st = mergeSerializationState(st, serialStateIncomplete)
+			} else {
+				st = mergeSerializationState(st, classifyJavaClassBenignTrust(typeVal))
 			}
 		}
 	}
-	return ser, "", false
+	return ser, "", st
 }
 
 func extractJSONStringValueAfterColon(rest []byte) ([]byte, bool) {
@@ -2279,6 +2699,194 @@ func classifyXMLAndYAMLDeserialization(b []byte) (SerializedContentFlags, string
 }
 
 func classifyXMLAndYAMLDeserializationMasked(b []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, bool) {
+	ser, chain, st := classifyXMLAndYAMLDeserializationMaskedState(b, mask, hasMask)
+	return ser, chain, st == serialStateConfirmedThreat
+}
+
+// stripXMLCommentsInto removes XML comments (`<!-- ... -->`) outside quoted tag attributes
+// while preserving `<![CDATA[ ... ]]>` and quote-protected attribute values.
+func stripXMLCommentsInto(dst, src []byte) []byte {
+	n := 0
+	inTag := false
+	var quote byte
+	for i := 0; i < len(src) && n < len(dst); i++ {
+		c := src[i]
+		if !inTag {
+			if c == '<' {
+				if bytes.HasPrefix(src[i:], []byte("<!--")) {
+					end := bytes.Index(src[i+4:], []byte("-->"))
+					if end < 0 {
+						break
+					}
+					if n > 0 && dst[n-1] != ' ' && n < len(dst) {
+						dst[n] = ' '
+						n++
+					}
+					i += 4 + end + 2
+					continue
+				}
+				if bytes.HasPrefix(src[i:], []byte("<![CDATA[")) {
+					end := bytes.Index(src[i+9:], []byte("]]>"))
+					span := len(src) - i
+					if end >= 0 {
+						span = 9 + end + 3
+					}
+					copied := copy(dst[n:], src[i:i+span])
+					n += copied
+					i += span - 1
+					continue
+				}
+				inTag = true
+			}
+		} else if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+		} else if c == '"' || c == '\'' {
+			quote = c
+		} else if c == '>' {
+			inTag = false
+		}
+		dst[n] = c
+		n++
+	}
+	return dst[:n]
+}
+
+func findXMLTagCloseQuoteAware(s []byte) int {
+	var quote byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+		} else if c == '>' {
+			return i
+		}
+	}
+	return -1
+}
+
+func findSpringBeanBodyEnd(s []byte) (int, bool) {
+	depth := 1
+	for i := 0; i+5 < len(s); i++ {
+		rel := bytes.IndexByte(s[i:], '<')
+		if rel < 0 {
+			break
+		}
+		i += rel
+		if i+6 <= len(s) && s[i+1] == '/' && eqFoldASCII(s[i+2:i+6], "bean") && (i+6 < len(s) && (s[i+6] == '>' || s[i+6] <= ' ')) {
+			depth--
+			if depth == 0 {
+				return i, true
+			}
+			i += 6
+			continue
+		}
+		if i+5 < len(s) && eqFoldASCII(s[i+1:i+5], "bean") && (s[i+5] <= ' ' || s[i+5] == '>' || s[i+5] == '/') {
+			closeIdx := findXMLTagCloseQuoteAware(s[i+5:])
+			if closeIdx < 0 {
+				break
+			}
+			if closeIdx == 0 || s[i+5+closeIdx-1] != '/' {
+				depth++
+			}
+			i += 5 + closeIdx
+		}
+	}
+	return len(s), false
+}
+
+func extractXMLClassAttr(attrSpan []byte) ([]byte, bool) {
+	for i := 0; i+7 < len(attrSpan); i++ {
+		if !eqFoldASCII(attrSpan[i:i+5], "class") {
+			continue
+		}
+		if i > 0 {
+			prev := attrSpan[i-1]
+			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') || prev == '-' || prev == '_' || prev == ':' {
+				continue
+			}
+		}
+		j := i + 5
+		for j < len(attrSpan) && attrSpan[j] <= ' ' {
+			j++
+		}
+		if j >= len(attrSpan) || attrSpan[j] != '=' {
+			continue
+		}
+		j++
+		for j < len(attrSpan) && attrSpan[j] <= ' ' {
+			j++
+		}
+		if j >= len(attrSpan) || (attrSpan[j] != '"' && attrSpan[j] != '\'') {
+			continue
+		}
+		q := attrSpan[j]
+		after := attrSpan[j+1:]
+		qEnd := bytes.IndexByte(after, q)
+		if qEnd > 4 {
+			return after[:qEnd], true
+		}
+	}
+	return nil, false
+}
+
+func hasActiveSpringSpELOrJNDI(span []byte) bool {
+	if len(span) < 6 {
+		return false
+	}
+	if containsMIMEFoldASCII(span, "${jndi:") {
+		return true
+	}
+	rem := span
+	for len(rem) >= 6 {
+		idx := bytes.Index(rem, []byte("#{"))
+		if idx < 0 {
+			break
+		}
+		expr := rem[idx+2:]
+		if end := bytes.IndexByte(expr, '}'); end >= 0 {
+			expr = expr[:end]
+		}
+		if containsAnyFold(expr, "t(", "new ", "getruntime", "processbuilder", ".exec(", ".forname(", ".getclass(", "classloader", "scriptengine", "initialcontext") {
+			return true
+		}
+		rem = rem[idx+2:]
+	}
+	return false
+}
+
+func isDangerousSpringBeanNode(clsAttr, attrSpan, nodeBody []byte) bool {
+	if hasActiveSpringSpELOrJNDI(attrSpan) || hasActiveSpringSpELOrJNDI(nodeBody) {
+		return true
+	}
+	if containsAnyFold(attrSpan, `factory-method="exec"`, `factory-method='exec'`, `factory-method="getruntime"`, `factory-method='getruntime'`, `factory-method="forname"`, `factory-method='forname'`) {
+		return true
+	}
+	if len(clsAttr) == 0 {
+		return false
+	}
+	if isDangerousJavaPolymorphicSink(clsAttr, nodeBody) || isDangerousJavaPolymorphicSink(clsAttr, attrSpan) {
+		return true
+	}
+	if containsAnyFold(clsAttr, "classpathxmlapplicationcontext", "filesystemxmlapplicationcontext", "genericxmlapplicationcontext") {
+		return true
+	}
+	if containsMIMEFoldASCII(clsAttr, "methodinvoking") &&
+		(containsAnyFold(nodeBody, "getruntime", "processbuilder", "exec", "forname", "defineclass", "initialcontext", "scriptengine", "urlclassloader") ||
+			containsAnyFold(attrSpan, "getruntime", "processbuilder", "exec", "forname", "defineclass", "initialcontext")) {
+		return true
+	}
+	return false
+}
+
+func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 	if has('!') {
 		// 0. Ruby Psych YAML `!ruby/object:` / `!ruby/hash:` / `!ruby/struct:` polymorphic tags
@@ -2286,9 +2894,9 @@ func classifyXMLAndYAMLDeserializationMasked(b []byte, mask [4]uint64, hasMask b
 			if idx := bytes.Index(b, []byte("!ruby/")); idx >= 0 {
 				rest := b[idx+6:]
 				if containsAnyFold(rest, "gem::", "erb", "deprecatedinstancevariableproxy", "activesupport::", "net::writeadapter", "net::bufferedio", "webrick", "drb::", "open3", "kernel", "tempfile", "rack::") {
-					return SerializedRubyMarshal, "ruby_yaml_psych_gadget", true
+					return SerializedRubyMarshal, "ruby_yaml_psych_gadget", serialStateConfirmedThreat
 				}
-				return SerializedRubyMarshal, "", false
+				return SerializedRubyMarshal, "", serialStateUnknown
 			}
 		}
 		// 1. SnakeYAML / PyYAML polymorphic `!!pkg.Class` or `!<tag:yaml.org,2002:python/object:...>`
@@ -2307,31 +2915,41 @@ func classifyXMLAndYAMLDeserializationMasked(b []byte, mask [4]uint64, hasMask b
 			if hasPrefixFoldASCII(tag, "python/object") {
 				if containsAnyFold(tag, "apply:", "new:", "os.", "posix.", "subprocess.", "builtins.", "eval", "exec") ||
 					containsAnyFold(b, "os.system", "subprocess", "popen") {
-					return SerializedPythonPickle, "pyyaml_object_gadget", true
+					return SerializedPythonPickle, "pyyaml_object_gadget", serialStateConfirmedThreat
 				}
-				return SerializedPythonPickle, "", false
+				return SerializedPythonPickle, "", serialStateUnknown
 			}
 			if isValidJavaFQCN(tag) {
 				if isDangerousJavaPolymorphicSink(tag, b) || containsMIMEFoldASCII(tag, "scriptengine") {
-					return SerializedJavaXML, "snakeyaml_constructor_gadget", true
+					return SerializedJavaXML, "snakeyaml_constructor_gadget", serialStateConfirmedThreat
 				}
-				return SerializedJavaXML, "", false
+				return SerializedJavaXML, "", classifyJavaClassBenignTrust(tag)
 			}
 		}
 	}
 
 	if !has('<') || (!hasMask && bytes.IndexByte(b, '<') < 0) {
-		return 0, "", false
+		return 0, "", serialStateNone
+	}
+
+	rawScan := b[:min(len(b), 4096)]
+	scan := rawScan
+	var xmlCleanBuf [4096]byte
+	if has('!') && has('-') && bytes.Contains(rawScan, []byte("<!--")) {
+		scan = stripXMLCommentsInto(xmlCleanBuf[:], rawScan)
+		if len(scan) == 0 {
+			return 0, "", serialStateNone
+		}
 	}
 
 	// 2. Java XMLDecoder (<java ...><object/new/void class=...>)
-	if (has('j') || has('J')) && (has('v') || has('V')) && containsMIMEFoldASCII(b, "<java") &&
-		(containsMIMEFoldASCII(b, "<object") || containsMIMEFoldASCII(b, "<new") || containsMIMEFoldASCII(b, "xmldecoder")) &&
-		(containsMIMEFoldASCII(b, "class=") || containsMIMEFoldASCII(b, "<void")) {
-		if isDangerousJavaPolymorphicSink(b, b) || containsAnyFold(b, "processbuilder", "runtime", "exec", "socket", "urlclassloader", "fileoutputstream", "jndi") {
-			return SerializedJavaXML, "java_xmldecoder_gadget", true
+	if (has('j') || has('J')) && (has('v') || has('V')) && containsMIMEFoldASCII(scan, "<java") &&
+		(containsMIMEFoldASCII(scan, "<object") || containsMIMEFoldASCII(scan, "<new") || containsMIMEFoldASCII(scan, "xmldecoder")) &&
+		(containsMIMEFoldASCII(scan, "class=") || containsMIMEFoldASCII(scan, "<void")) {
+		if isDangerousJavaPolymorphicSink(scan, scan) || containsAnyFold(scan, "processbuilder", "runtime", "exec", "socket", "urlclassloader", "fileoutputstream", "jndi") {
+			return SerializedJavaXML, "java_xmldecoder_gadget", serialStateConfirmedThreat
 		}
-		return SerializedJavaXML, "", false
+		return SerializedJavaXML, "", serialStateUnknown
 	}
 
 	// 3. XStream dynamic-proxy / event-handler / sorted-set (<handler class="..."> or <handler>)
@@ -2341,26 +2959,39 @@ func classifyXMLAndYAMLDeserializationMasked(b []byte, mask [4]uint64, hasMask b
 		evtHdlrAlpha  = (uint64(1) << ('e' - 64)) | (uint64(1) << ('v' - 64)) | (uint64(1) << ('h' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('l' - 64))
 		sortedAlpha   = (uint64(1) << ('s' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('d' - 64))
 	)
-	if has('-') && ((!hasMask || (foldedAlpha&dynProxyAlpha) == dynProxyAlpha) && containsMIMEFoldASCII(b, "<dynamic-proxy") ||
-		(!hasMask || (foldedAlpha&evtHdlrAlpha) == evtHdlrAlpha) && containsMIMEFoldASCII(b, "<event-handler") ||
-		(!hasMask || (foldedAlpha&sortedAlpha) == sortedAlpha) && containsMIMEFoldASCII(b, "<sorted-set")) &&
-		(containsMIMEFoldASCII(b, "<interface>") || containsMIMEFoldASCII(b, "<handler") || containsMIMEFoldASCII(b, "processbuilder") || containsMIMEFoldASCII(b, "eventhandler")) {
-		return SerializedJavaXML, "xstream_proxy_handler_gadget", true
+	if has('-') && ((!hasMask || (foldedAlpha&dynProxyAlpha) == dynProxyAlpha) && containsMIMEFoldASCII(scan, "<dynamic-proxy") ||
+		(!hasMask || (foldedAlpha&evtHdlrAlpha) == evtHdlrAlpha) && containsMIMEFoldASCII(scan, "<event-handler") ||
+		(!hasMask || (foldedAlpha&sortedAlpha) == sortedAlpha) && containsMIMEFoldASCII(scan, "<sorted-set")) &&
+		(containsMIMEFoldASCII(scan, "<interface>") || containsMIMEFoldASCII(scan, "<handler") || containsMIMEFoldASCII(scan, "processbuilder") || containsMIMEFoldASCII(scan, "eventhandler")) {
+		return SerializedJavaXML, "xstream_proxy_handler_gadget", serialStateConfirmedThreat
 	}
 
-	// 4. XStream arbitrary root/nested FQCN element: `<org.pkg.ClassName>` or `<com.pkg.ClassName>`
-	if !has('.') {
-		return 0, "", false
+	// 4. XStream arbitrary root/nested FQCN element (`<org.pkg.ClassName>`) & node-scoped Spring `<bean>`
+	if !has('.') && !has('#') && !has('$') {
+		return 0, "", serialStateNone
 	}
 	var serializedJavaXMLFlag bool
-	scan := b[:min(len(b), 4096)]
-	for i := 0; i+10 < len(scan); i++ {
+	var xmlState serializationState
+	for i := 0; i+6 < len(scan); i++ {
 		next := bytes.IndexByte(scan[i:], '<')
-		if next < 0 || next >= len(scan)-i-10 {
+		if next < 0 || next >= len(scan)-i-6 {
 			break
 		}
 		i += next
 		if scan[i+1] == '/' || scan[i+1] == '?' || scan[i+1] == '!' {
+			if bytes.HasPrefix(scan[i:], []byte("<![CDATA[")) {
+				cEnd := bytes.Index(scan[i+9:], []byte("]]>"))
+				if cEnd < 0 {
+					break
+				}
+				i += 9 + cEnd + 2
+				continue
+			}
+			gt := bytes.IndexByte(scan[i+2:], '>')
+			if gt < 0 {
+				break
+			}
+			i += 2 + gt
 			continue
 		}
 		end := i + 1
@@ -2375,46 +3006,76 @@ func classifyXMLAndYAMLDeserializationMasked(b []byte, mask [4]uint64, hasMask b
 			}
 			end++
 		}
+		if end >= len(scan) {
+			break
+		}
+		tag := scan[i+1 : end]
+		tagClose := findXMLTagCloseQuoteAware(scan[end:])
 		if hasDot {
-			tag := scan[i+1 : end]
 			if isValidJavaFQCN(tag) {
 				serializedJavaXMLFlag = true
-				if isDangerousJavaPolymorphicSink(tag, b) {
-					return SerializedJavaXML, "xstream_fqcn_gadget", true
+				elemView := scan[i:]
+				if isDangerousJavaPolymorphicSink(tag, elemView) {
+					return SerializedJavaXML, "xstream_fqcn_gadget", serialStateConfirmedThreat
 				}
-			}
-		} else if end+10 < len(scan) && scan[end] == ' ' {
-			tag := scan[i+1 : end]
-			isSpringBean := eqFoldASCII(tag, "bean")
-			attrWin := scan[end+1 : min(len(scan), end+192)]
-			for _, pfx := range [...]string{"class='", `class="`} {
-				if pIdx := bytes.Index(attrWin, []byte(pfx)); pIdx >= 0 {
-					q := pfx[len(pfx)-1]
-					after := attrWin[pIdx+len(pfx):]
-					if qEnd := bytes.IndexByte(after, q); qEnd > 4 {
-						clsAttr := after[:qEnd]
-						if isValidJavaFQCN(clsAttr) {
-							if isSpringBean {
-								if isDangerousJavaPolymorphicSink(clsAttr, b) || containsAnyFold(b, "<constructor-arg", "factory-method=", "#{", "${jndi:") {
-									return SerializedJavaXML, "spring_xml_bean_gadget", true
-								}
-							} else {
-								serializedJavaXMLFlag = true
-								if isDangerousJavaPolymorphicSink(clsAttr, b) {
-									return SerializedJavaXML, "xstream_class_attr_gadget", true
-								}
-							}
-						}
+				if tagClose < 0 {
+					xmlState = mergeSerializationState(xmlState, serialStateIncomplete)
+				} else {
+					selfClosed := tagClose > 0 && scan[end+tagClose-1] == '/'
+					hasCloseTag := selfClosed || bytes.Contains(scan[end+tagClose+1:], tag) && bytes.Contains(scan[end+tagClose+1:], []byte("</"))
+					if !hasCloseTag {
+						xmlState = mergeSerializationState(xmlState, serialStateIncomplete)
+					} else {
+						xmlState = mergeSerializationState(xmlState, classifyJavaClassBenignTrust(tag))
 					}
 				}
 			}
+			if tagClose >= 0 {
+				i = end + tagClose
+			} else {
+				i = end
+			}
+			continue
 		}
-		i = end
+		if tagClose < 0 {
+			break
+		}
+		attrSpan := scan[end : end+tagClose]
+		selfClosed := tagClose > 0 && scan[end+tagClose-1] == '/'
+		if eqFoldASCII(tag, "bean") {
+			var nodeBody []byte
+			if !selfClosed && end+tagClose+1 < len(scan) {
+				afterStart := scan[end+tagClose+1:]
+				bodyEnd, _ := findSpringBeanBodyEnd(afterStart)
+				nodeBody = afterStart[:bodyEnd]
+			}
+			var clsAttr []byte
+			if cls, ok := extractXMLClassAttr(attrSpan); ok && isValidJavaFQCN(cls) {
+				clsAttr = cls
+			}
+			if isDangerousSpringBeanNode(clsAttr, attrSpan, nodeBody) {
+				return SerializedJavaXML, "spring_xml_bean_gadget", serialStateConfirmedThreat
+			}
+			// Do not step past nested <bean> children; advance only past this <bean ...> start tag.
+			i = end + tagClose
+			continue
+		}
+		if len(attrSpan) >= 12 {
+			if clsAttr, ok := extractXMLClassAttr(attrSpan); ok && isValidJavaFQCN(clsAttr) {
+				serializedJavaXMLFlag = true
+				elemView := scan[i:]
+				if isDangerousJavaPolymorphicSink(clsAttr, elemView) {
+					return SerializedJavaXML, "xstream_class_attr_gadget", serialStateConfirmedThreat
+				}
+				xmlState = mergeSerializationState(xmlState, classifyJavaClassBenignTrust(clsAttr))
+			}
+		}
+		i = end + tagClose
 	}
 	if serializedJavaXMLFlag {
-		return SerializedJavaXML, "", false
+		return SerializedJavaXML, "", xmlState
 	}
-	return 0, "", false
+	return 0, "", serialStateNone
 }
 
 // matchEscapedExpressionInjection folds octal (\137, \43), hex (\x5f, \u005f), and adjacent
@@ -2857,7 +3518,7 @@ func matchSSRFDifferential(sample []byte) (string, bool) {
 }
 
 func matchSSRFDifferentialMasked(sample []byte, mask [4]uint64, hasMask bool) (string, bool) {
-	if !hasMask || (mask[0]&((uint64(1)<<':')|(uint64(1)<<'/')) == ((uint64(1)<<':')|(uint64(1)<<'/'))) {
+	if !hasMask || (mask[0]&((uint64(1)<<':')|(uint64(1)<<'/')) == ((uint64(1) << ':') | (uint64(1) << '/'))) {
 		if idx := bytes.Index(sample, []byte("://")); idx >= 0 {
 			if chain, ok := matchSSRFDifferentialAt(sample, idx); ok {
 				return chain, true

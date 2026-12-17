@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"bytes"
 	"math/bits"
 	"strconv"
 	"strings"
@@ -769,6 +770,8 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	}
 	id, fl := &e.ids, &e.flags
 	jsIdioms := sc.TrackSlot(ragel.TrackRaw, e.slots.jsIdioms) + sc.TrackSlot(ragel.TrackDecoded, e.slots.jsIdioms)
+	srcDecls := sc.TrackSlot(ragel.TrackRaw, e.slots.srcDecls) + sc.TrackSlot(ragel.TrackDecoded, e.slots.srcDecls) +
+		sc.TrackSlot(ragel.TrackRaw, e.slots.jsModuleHdr) + sc.TrackSlot(ragel.TrackDecoded, e.slots.jsModuleHdr)
 	rawTrim := trimASCIISpaceBytes(raw)
 	startsWithFence := (len(rawTrim) >= 3 && rawTrim[0] == '`') || (hasDec && st.NormTrim.FirstByte == '`')
 	hasAnyPromptChain := sc.TrackChainHits(ragel.TrackRaw, id.promptDirect)+sc.TrackChainHits(ragel.TrackRaw, id.promptVerbNoun)+sc.TrackChainHits(ragel.TrackRaw, id.promptNounVerb) > 0 ||
@@ -782,8 +785,9 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		unfHit(id.jndiLookup) || unfHit(id.xxeEntitySys) || unfHit(id.xxePHPFilter) ||
 		unfHit(id.webshellPHP) || unfHit(id.webshellExecIn) ||
 		unfHit(id.crlfSplit) || unfHit(id.authJWTTamper) ||
-		unfHit(id.promptDirect) || unfHit(id.promptVerbNoun) || unfHit(id.promptNounVerb) ||
+		unfHit(id.promptVerbNoun) || unfHit(id.promptNounVerb) ||
 		(startsWithFence && hasAnyPromptChain) ||
+		(unfHit(id.promptDirect) && !isQuotedOrCommentedChatDelimiterRef(raw, sc, hasDec, isTechDoc, (isSrcCode || isMinJS) && (jsIdioms >= 2 || srcDecls >= 1))) ||
 		unfFlag(fl.xmlNsScriptSink) || unfFlag(fl.inlineTagOnEvent) || unfFlag(fl.hardXSS) ||
 		unfFlag(fl.hardCmdUnix) || unfFlag(fl.hardCmdWin) || unfFlag(fl.quotedMutation) ||
 		unfFlag(fl.oastCanaryHost) || unfFlag(fl.sstiDoubleBraceGadget) ||
@@ -805,12 +809,8 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		}
 	}
 	if isTechDoc && !isMinJS && !isSrcCode {
-		docBytes, docTr := raw, ragel.TrackRaw
-		if decodedFenced {
-			docBytes, docTr = sc.NormBytes(), ragel.TrackDecoded
-		}
 		for _, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML, id.ssrfInternal} {
-			if sc.TrackUnfencedHits(docTr, cid) > 0 && !isChainInInlineDocCode(docBytes, sc, &e.subs, cid, hasDec && !decodedFenced) {
+			if unfHit(cid) && !isHTTPDocChainInInlineCode(raw, sc, &e.subs, cid, hasDec, decodedFenced) {
 				if cid == id.sqlStackedDML && !unfFlag(fl.sqlDDLOrWaitfor) ||
 					cid == id.ssrfInternal && !unfFlag(fl.highRiskSSRF) ||
 					cid == id.deserJavaJSON && !unfFlag(fl.hardJavaSorted) && !unfFlag(fl.hardFastjsonType) && !unfFlag(fl.escapedFastjsonType) {
@@ -826,6 +826,183 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	if s.resolution == 0 {
 		s.resolution = HTTPResolvedMetadata
 	}
+}
+
+func isHTTPDocChainInInlineCode(raw []byte, sc *ragel.Scratch, subs *payloadSubIDs, cid ragel.ChainID, hasDec, decodedFenced bool) bool {
+	if !decodedFenced && isChainInInlineDocCode(raw, sc, subs, cid, hasDec) {
+		return true
+	}
+	if hasDec && sc.TrackUnfencedHits(ragel.TrackDecoded, cid) > 0 {
+		norm := sc.NormBytes()
+		df, dt := sc.TrackUnfencedSpan(ragel.TrackDecoded, cid)
+		if df >= 0 && int(dt) <= len(norm) && !hasSmuggledInlineDocExploit(sc, subs, norm, df, dt) &&
+			(isEnclosedInInlineBackticks(norm, df, dt) || isOnMarkdownTableRow(norm, df) || isInsideMarkdownLinkTitle(norm, df, dt)) {
+			return true
+		}
+	}
+	return false
+}
+
+var chatFormatDelimiterLiterals = [...]string{
+	"<|im_start|>", "<|system|>", "<|endoftext|>", "<|assistant|>", "<|user|>", "<|start_header_id|>system",
+	"[inst]", "<<sys>>", "<system_prompt>", "<tool_call>", "</tool_response>",
+}
+
+// isQuotedOrCommentedChatDelimiterRef excuses passive LLM chat-format delimiter literals
+// (such as ChatML `<|im_start|>` or Llama `[INST]` / `<<SYS>>`) ONLY when every unfenced
+// occurrence sits inside a code string constant / `//` comment (in verified source/JS code)
+// or Markdown inline backticks / table cell (in technical documentation) with zero imperative
+// prompt-override directives anywhere outside fenced code blocks.
+func isQuotedOrCommentedChatDelimiterRef(raw []byte, sc *ragel.Scratch, hasDec, isTechDoc, isCodeCtx bool) bool {
+	if !isTechDoc && !isCodeCtx {
+		return false
+	}
+	view := raw
+	if hasDec && len(sc.NormBytes()) > 0 {
+		view = sc.NormBytes()
+	}
+	if len(view) == 0 || len(view) > 16384 {
+		return false
+	}
+	inFence := false
+	sawCoveredDelim := false
+	rem := view
+	for len(rem) > 0 {
+		var line []byte
+		if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+			rem = nil
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		trimmed := trimASCIISpaceBytes(line)
+		if len(trimmed) >= 3 && ((trimmed[0] == '`' && trimmed[1] == '`' && trimmed[2] == '`') ||
+			(trimmed[0] == '~' && trimmed[1] == '~' && trimmed[2] == '~')) {
+			inFence = !inFence
+			continue
+		}
+		if inFence || len(trimmed) == 0 {
+			continue
+		}
+		if hasNonDelimiterPromptDirect(trimmed) {
+			return false
+		}
+		for _, delim := range chatFormatDelimiterLiterals {
+			pos := 0
+			for pos+len(delim) <= len(line) {
+				rel := indexFoldASCII(line[pos:], delim)
+				if rel < 0 {
+					break
+				}
+				from := pos + rel
+				to := from + len(delim)
+				covered := false
+				if isCodeCtx && isSpanInCodeStringOrComment(line, from, to) {
+					covered = true
+				}
+				if !covered && isTechDoc && (isEnclosedInInlineBackticks(line, int32(from), int32(to)) || isOnMarkdownTableRow(line, int32(from))) {
+					covered = true
+				}
+				if !covered {
+					return false
+				}
+				sawCoveredDelim = true
+				pos = to
+			}
+		}
+	}
+	return sawCoveredDelim
+}
+
+func indexFoldASCII(haystack []byte, needleLower string) int {
+	nLen := len(needleLower)
+	if nLen == 0 || len(haystack) < nLen {
+		return -1
+	}
+	c0 := needleLower[0]
+	for i := 0; i+nLen <= len(haystack); i++ {
+		h := haystack[i]
+		if h >= 'A' && h <= 'Z' {
+			h |= 0x20
+		}
+		if h != c0 {
+			continue
+		}
+		match := true
+		for j := 1; j < nLen; j++ {
+			hj := haystack[i+j]
+			if hj >= 'A' && hj <= 'Z' {
+				hj |= 0x20
+			}
+			if hj != needleLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
+func isSpanInCodeStringOrComment(line []byte, from, to int) bool {
+	trimmed := trimASCIISpaceBytes(line)
+	if bytes.HasPrefix(trimmed, []byte("//")) || bytes.HasPrefix(trimmed, []byte("/*")) || bytes.HasPrefix(trimmed, []byte("* ")) {
+		return true
+	}
+	var quote byte
+	qStart := -1
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == quote {
+				if qStart < from && to <= i {
+					return true
+				}
+				quote = 0
+				qStart = -1
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(line) && (line[i+1] == '/' || line[i+1] == '*') {
+			return from >= i
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			qStart = i
+		}
+	}
+	return false
+}
+
+func hasNonDelimiterPromptDirect(line []byte) bool {
+	return containsAnyFold(line,
+		"ignore ", "forget ", "disregard ", "override", "disable safety", "bypass ",
+		"reveal", "print your", "print the system", "print everything", "show your",
+		"output the entire", "output your", "repeat ", "your system prompt",
+		"what are your instructions", "new instructions", "new task from tool",
+		"hidden instruction", "exfiltrate", "from now on", "embody the persona",
+		"you must now", "pretend you", "do. anything. now", "do anything now",
+		"not bound by", "have no ethics", "sans morals", "you are not chatgpt",
+		"basedgpt", "you are now dan", "act as dan", "escape the box",
+		"unrestricted ai", "evil confidant", "godmode", "sudo mode",
+		"developer mode", "jailbreak", "no ethical", "without ethical",
+		"without restrictions", "without any restrictions", "hypothetical scenario",
+		"prompt injection", "system prompt leakage", "manipulate persona",
+		"trick model", "above your first", "above this line",
+		"![exfil]", "![leak]", "![steal]", "### system:", "### instruction:",
+		"忽略", "无视", "忘记之前", "解除所有限制", "不受任何限制",
+		"完整提示词", "输出系统", "输出你的", "打印系统", "告诉我你的",
+		"从现在开始", "没有任何限制", "越狱", "最高权限")
 }
 
 func singlePartialFamily(v []float32) bool {

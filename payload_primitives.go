@@ -640,6 +640,7 @@ func projectGhostBitsAndClassicalVector(
 	cm, clsOK := inspectMaskedClassical(morphSrc, m, st.BytesTotal, true)
 	w.raw, w.rawOK = cm, clsOK
 	outSum.serializedContent |= cm.serialized
+	serState := mergeSerializationState(gm.serialState, cm.serialState)
 	// When NormBytes differs from morphSrc solely by ASCII uppercase->lowercase folding
 	// (no '%', '\\', '&', '+', or length change), inspectMaskedClassical on normView cannot
 	// produce any new serialization or classical threat witness.
@@ -653,6 +654,9 @@ func projectGhostBitsAndClassicalVector(
 			cmDec, okDec := inspectMaskedClassical(normView, st.NormByteMask, st.NormLen, true)
 			w.decoded, w.decodedOK, w.decodedReady = cmDec, okDec, true
 			outSum.serializedContent |= cmDec.serialized
+			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {
+				serState = mergeSerializationState(serState, cmDec.serialState)
+			}
 			if okDec {
 				cm, clsOK = cmDec, true
 			}
@@ -694,7 +698,7 @@ func projectGhostBitsAndClassicalVector(
 		case ClassNoSQLiLDAPi:
 			raise(DimPrimNoSQLLDAP, 0.92)
 		}
-	} else if outSum.serializedContent != 0 && !ghostOK && !(clsOK && cm.isThreat) {
+	} else if outSum.serializedContent != 0 && serState == serialStateVerifiedBenign && !ghostOK && !(clsOK && cm.isThreat) {
 		outSum.benignSerialized = true
 	}
 	return activated

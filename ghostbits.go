@@ -24,13 +24,14 @@ const (
 
 // ghostBitsMatch records a verified Ghost Bits narrowing-cast exploit witness.
 type ghostBitsMatch struct {
-	family     string
-	behavior   uint8 // maps to HTTPBehavior when minirehs_regions is active
-	flags      uint16
-	serialized SerializedContentFlags
-	start      int
-	end        int
-	chain      string
+	family      string
+	behavior    uint8 // maps to HTTPBehavior when minirehs_regions is active
+	flags       uint16
+	serialized  SerializedContentFlags
+	serialState serializationState
+	start       int
+	end         int
+	chain       string
 }
 
 // mayHaveGhostBits checks a complete 256-bit byte-presence mask in O(1) before scanning raw bytes.
@@ -123,7 +124,7 @@ func hasGhostBitsCandidateMasked(raw []byte, m [4]uint64, hasMask bool) bool {
 				}
 			}
 		}
-		if m[0]&(1<<'&'|1<<'#') == (1<<'&'|1<<'#') {
+		if m[0]&(1<<'&'|1<<'#') == (1<<'&' | 1<<'#') {
 			rem := raw
 			for len(rem) >= 6 {
 				idx := bytes.IndexByte(rem, '&')
@@ -354,6 +355,7 @@ func inspectGhostBitsMasked(raw []byte, isFilename, allowHeaderCRLF bool, mask [
 	}()
 	pendingStart, pendingEnd := -1, -1
 	var seenSer SerializedContentFlags
+	var seenState serializationState
 
 	ensureWin := func() {
 		if win == nil {
@@ -410,8 +412,10 @@ func inspectGhostBitsMasked(raw []byte, isFilename, allowHeaderCRLF bool, mask [
 			orig := raw[win.rawStart:win.rawEnd]
 			m, ok := evaluateGhostCastWindow(win, orig, isFilename, allowHeaderCRLF)
 			seenSer |= m.serialized
+			seenState = mergeSerializationState(seenState, m.serialState)
 			if ok {
 				m.serialized |= seenSer
+				m.serialState = seenState
 				return m, true
 			}
 		}
@@ -763,7 +767,7 @@ func inspectGhostBitsMasked(raw []byte, isFilename, allowHeaderCRLF bool, mask [
 		return m, true
 	}
 	if seenSer != 0 {
-		return ghostBitsMatch{serialized: seenSer}, false
+		return ghostBitsMatch{serialized: seenSer, serialState: seenState}, false
 	}
 	return ghostBitsMatch{}, false
 }
@@ -904,13 +908,14 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 	// 2. Two-Tier Apache Commons BCEL & Fastjson / Jackson / Java / PHP / .NET Deserialization Cast:
 	//    Only alert on dangerous gadget/sink chains; record SerializedContentFlags for benign DTOs!
 	var serFlags SerializedContentFlags
+	var serState serializationState
 	var deserThreat bool
 	if hasCast('$') || hasCast('@') || hasCast('<') || hasCast('!') || hasCast(':') || hasCast('[') || hasCast('_') {
-		serFlags, deserThreat = classifyGhostDeserialization(cast, orig, cm)
+		serFlags, serState, deserThreat = classifyGhostDeserialization(cast, orig, cm)
 		if deserThreat {
 			return ghostBitsMatch{
 				family: ClassDeserialization, behavior: behDeser,
-				flags: extraFlags | HTTPGhostBitsBCELDeser, serialized: serFlags,
+				flags: extraFlags | HTTPGhostBitsBCELDeser, serialized: serFlags, serialState: serialStateConfirmedThreat,
 				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_deserialization",
 			}, true
 		}
@@ -1011,7 +1016,7 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 		}
 	}
 
-	return ghostBitsMatch{serialized: serFlags}, false
+	return ghostBitsMatch{serialized: serFlags, serialState: serState}, false
 }
 
 func ghostScriptFamilyBit(hi byte) uint8 {
@@ -1352,21 +1357,21 @@ func hasGhostPathTraversal(cast, orig []byte) bool {
 // classifyGhostDeserialization applies the exact two-tier serialization rule to GhostBits-cast
 // views: BCEL / dangerous gadgets return threat = true, while benign @type / @class / $type DTOs
 // return their SerializedContentFlags with threat = false.
-func classifyGhostDeserialization(cast, orig []byte, cm [2]uint64) (SerializedContentFlags, bool) {
+func classifyGhostDeserialization(cast, orig []byte, cm [2]uint64) (SerializedContentFlags, serializationState, bool) {
 	if cm[0]&(uint64(1)<<'$'|uint64(1)<<'.') != 0 {
 		if (cm[0]&(uint64(1)<<'$') != 0 && containsMIMEFoldASCII(cast, "$$bcel$$") && !containsMIMEFoldASCII(orig, "$$bcel$$")) ||
 			(cm[0]&(uint64(1)<<'.') != 0 && containsMIMEFoldASCII(cast, "apache.bcel.") && !containsMIMEFoldASCII(orig, "apache.bcel.")) {
-			return SerializedJavaNative, true
+			return SerializedJavaNative, serialStateConfirmedThreat, true
 		}
 	}
 	cm4 := [4]uint64{cm[0], cm[1], 0, 0}
-	ser, _, threat := matchTextualDeserializationViewMasked(cast, cm4, true)
-	if ser != 0 || threat {
+	ser, _, st := matchTextualDeserializationViewMaskedState(cast, cm4, true)
+	if ser != 0 || st == serialStateConfirmedThreat {
 		_, _, origThreat := matchTextualDeserializationView(orig)
-		if threat && !origThreat {
-			return ser, true
+		if st == serialStateConfirmedThreat && !origThreat {
+			return ser, serialStateConfirmedThreat, true
 		}
-		return ser, false
+		return ser, st, false
 	}
 	if len(cast) >= 12 {
 		encPlan, fixedBits := possibleEncodedPrefixMask(cm4)
@@ -1377,16 +1382,16 @@ func classifyGhostDeserialization(cast, orig []byte, cm [2]uint64) (SerializedCo
 			}
 		}
 		if encPlan != 0 {
-			if serB64, _, threatB64 := peelEncodedCompressedDeserPlanFixed(cast, encPlan, fixedBits); serB64 != 0 || threatB64 {
+			if serB64, _, stB64 := peelEncodedCompressedDeserPlanFixedState(cast, encPlan, fixedBits); serB64 != 0 || stB64 == serialStateConfirmedThreat {
 				_, _, origThreatB64 := peelEncodedCompressedDeser(orig)
-				if threatB64 && !origThreatB64 {
-					return serB64, true
+				if stB64 == serialStateConfirmedThreat && !origThreatB64 {
+					return serB64, serialStateConfirmedThreat, true
 				}
-				return serB64, false
+				return serB64, stB64, false
 			}
 		}
 	}
-	return 0, false
+	return 0, serialStateNone, false
 }
 
 func hasGhostHeaderOrSMTPInjection(win *ghostCastWindow, cast, orig []byte) bool {
