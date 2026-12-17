@@ -191,8 +191,12 @@ func dissectMultipartWithBoundary(body, boundaryParam []byte, pb *httpParamBatch
 		}
 		return 0, false
 	}
+	partCap := 64
+	if pb.regions != nil && pb.regions.screen {
+		partCap = 256
+	}
 	added, parts := 0, 0
-	for !closed && len(rem) > 0 && added < limit && parts < 64 {
+	for !closed && len(rem) > 0 && added < limit && parts < partCap {
 		var part []byte
 		part, rem, closed, ok = splitMIMEPart(rem, delim)
 		parts++
@@ -206,7 +210,11 @@ func dissectMultipartWithBoundary(body, boundaryParam []byte, pb *httpParamBatch
 		added += pb.addMIMEPart(part, sketch, parts-1, limit-added, requireName)
 	}
 	if !closed {
-		pb.stats.mark(HTTPMultipartFraming)
+		if ok && len(rem) > 0 && (added >= limit || parts >= partCap) {
+			pb.stats.mark(HTTPFieldLimit)
+		} else {
+			pb.stats.mark(HTTPMultipartFraming)
+		}
 	}
 	return added, parts > 0
 }

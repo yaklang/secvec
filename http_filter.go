@@ -675,7 +675,10 @@ func (f *HTTPFilter) recovery(v *HTTPValueVector) *httpTreeCut {
 		!has(DimValueDecodedPairs) && !has(DimValueDecodedURL) && !has(DimValueDecodedEnvelope)
 	switch {
 	case v[DimPrimWebShellCode] >= .8, v[DimPrimPromptInj] >= .8, has(Dim2xSubCMDiWinPS), has(Dim2xSubJNDILookup),
-		tag && has(Dim2xSubXSSDOMSink) && op && quoted,
+		tag && (has(Dim2xSubXSSDOMSink) ||
+			(v[DimPrimXSSEventProto] >= .8 && !has(DimValuePath) && !has(DimValueControls) &&
+				!has(DimValueNewControls) && !has(DimValueDecodedURL) &&
+				!has(Dim2xSuppressSourceCode) && !has(Dim2xSuppressMinifiedJS) && !has(Dim2xSuppressArticleHTML))) && op && quoted,
 		has(DimPrimSQLFunc) && has(DimPrimTautology) && has(Dim2xSubSQLiTimeError) && quoted && compactScalar,
 		has(DimPrimCmdShellMeta) && has(Dim2xSubCMDiUnix) && op && quoted && has(DimValueNewBrackets),
 		path && (has(DimValueNewPath) || has(DimValueInvalidUTF8)):

@@ -273,7 +273,10 @@ func corroboratedPayload(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSum
 		obfExec := !code && !markup && !m.inCodeFence && p.Tier == TierCritical &&
 			(sc.Stats.HTMLEntCount >= 3 || sc.Stats.HexUniEsc >= 3 || m.mathFoldCount >= 3) &&
 			(hit(c.webshellExecBare) || hit(c.webshellExecIn) || hit(c.cmdShellExec))
-		return hit(c.promptDirect) || hit(c.promptVerbNoun) || hit(c.promptNounVerb) || flag(f.promptImperativeTok) || obfExec
+		critDirectExec := sc.Stats.Freq['\n'] == 0 && !code && !markup && !m.inCodeFence &&
+			p.Tier == TierCritical && (hit(c.webshellExecBare) || hit(c.webshellExecIn)) &&
+			(flag(f.commandAction) || hit(c.cmdShellExec) || hit(c.cmdUnixDirect))
+		return hit(c.promptDirect) || hit(c.promptVerbNoun) || hit(c.promptNounVerb) || flag(f.promptImperativeTok) || obfExec || critDirectExec
 	}
 	return false
 }
@@ -285,8 +288,9 @@ func isBenignReconProbeContext(e *payloadRulesEngine, sc *ragel.Scratch, m *segm
 	code := flag(f.leadingComment) || flag(f.leadingCode) || slot(e.slots.srcDecls) || slot(e.slots.srcKeywords) ||
 		slot(e.slots.jsModuleHdr) || slot(e.slots.mdMarkers) || m.sourceCodeSignal > .20 || m.minJSSignal > .20
 	markup := flag(f.leadingMarkup) || flag(f.htmlDocMarkup) || flag(f.xmlCloseTag) || slot(e.slots.htmlBlocks)
+	isJSONDoc := m.outerJSON || m.docOuterJSON
 	return code || sc.HasFlag(f.standaloneSQL) || markup || m.inCodeFence ||
-		m.docArticleSignal > .30 || m.proseSignal > .33 ||
+		(!isJSONDoc && (m.docArticleSignal > .30 || m.proseSignal > .33)) ||
 		sc.HasFlag(f.systemdUnit) || sc.HasFlag(f.openAPIRef)
 }
 

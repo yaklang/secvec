@@ -61,6 +61,7 @@ type segmentSummary struct {
 	span              SegmentSpan
 	trimLen           int
 	outerJSON         bool
+	docOuterJSON      bool
 	inCodeFence       bool
 	hasEnc            bool
 	zeroChainHits     bool
@@ -1383,6 +1384,7 @@ func summarizePreScannedSegment(
 ) int {
 	*out = segmentSummary{
 		span:            sp,
+		docOuterJSON:    ws != nil && ws.docOuterJSON,
 		dominantChainID: -1,
 		needleRelFrom:   -1,
 		needleRelTo:     -1,
@@ -1946,7 +1948,7 @@ func summarizeAttackChains(
 
 	// Vulnerability assessment probes (canary markers, unrendered scanner macros, truncated probe templates)
 	// yield unconditionally when any real exploit chain matched, and never activate in fenced/code/article contexts.
-	if out.unfencedAtkScore == 0 && (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence &&
+	if out.unfencedAtkScore < 0.70 && (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence &&
 		(!isDocProsePara || ws.docOuterJSON) && out.docArticleSignal < 0.40 && out.sourceCodeSignal < 0.40 && out.minJSSignal < 0.40 &&
 		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.vulnAssessProbe) &&
 		!isChainInInlineDocCode(seg, sc, &eng.subs, eng.ids.reconScanner, hasDec) {

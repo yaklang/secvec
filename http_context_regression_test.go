@@ -687,3 +687,173 @@ func TestHTTPBusinessSyntaxAndMultiFieldCompetition(t *testing.T) {
 		t.Fatalf("HTTPEncodedNUL field attribution failed: err=%v alert=%v attr=%+v", err, resNul.Alert, resNul.Attribution)
 	}
 }
+
+func TestRC035TemplateMultipartAndPayloadRegressions(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+
+	postJSON := func(body string) []byte {
+		return []byte(fmt.Sprintf(
+			"POST /api/v1/render HTTP/1.1\r\nHost: app.example.test\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+			len(body), body,
+		))
+	}
+
+	// 1. P0: Escaped / chained-bracket / OGNL SSTI must alert directly and NEVER resolve via HTTPResolvedTemplate.
+	sstiAttacks := []struct {
+		name string
+		raw  []byte
+	}{
+		{
+			name: "json_octal_dunder_reflection",
+			raw:  postJSON(`{"tpl":"Hello {{ request['\\137\\137class\\137\\137']['\\137\\137mro\\137\\137'][1] }}","locale":"en-US"}`),
+		},
+		{
+			name: "json_hex_dunder_reflection",
+			raw:  postJSON(`{"tpl":"Item {{ config['\\x5f\\x5fclass\\x5f\\x5f']['\\x5f\\x5finit\\x5f\\x5f']['\\x5f\\x5fglobals\\x5f\\x5f'] }}"}`),
+		},
+		{
+			name: "json_quote_concat_reflection",
+			raw:  postJSON(`{"tpl":"{{ lipsum['__glo'~'bals__']['os'] }}"}`),
+		},
+		{
+			name: "query_urlencoded_json_ognl_memberaccess",
+			raw: []byte("GET /api/v1/render?spec=" +
+				strings.ReplaceAll(url.QueryEscape(`{"spec":"%{ '\\x23_memberAccess'['allowStaticMethodAccess'] }"}`), "+", "%20") +
+				" HTTP/1.1\r\nHost: app.example.test\r\n\r\n"),
+		},
+		{
+			name: "active_inline_onclick_with_go_template",
+			raw:  postJSON(`{"snippet":"<button onclick='alert({{.A | html}})'>Preview</button>"}`),
+		},
+		{
+			name: "urlencoded_iframe_ondragstart_recovery",
+			raw: []byte("GET /api/v1/view?html=" +
+				strings.ReplaceAll(url.QueryEscape(`<iframe src="/ok" ondragstart="confirm(1)"></iframe>`), "+", "%20") +
+				" HTTP/1.1\r\nHost: app.example.test\r\n\r\n"),
+		},
+	}
+	for _, tc := range sstiAttacks {
+		r, err := d.DetectInto(tc.raw, cfg, nil, &w)
+		if err != nil || !r.Alert || r.Review || r.Resolution&HTTPResolvedTemplate != 0 {
+			t.Fatalf("%s: expected Alert=true Review=false without HTTPResolvedTemplate, got err=%v alert=%v review=%v res=%v",
+				tc.name, err, r.Alert, r.Review, r.Resolution)
+		}
+	}
+
+	// 2. P1: Benign Mustache apostrophe comments, URL-encoded Mako defs, and multi-line float math worksheets pass cleanly.
+	benignTemplates := []struct {
+		name string
+		raw  []byte
+	}{
+		{
+			name: "mustache_comment_with_apostrophe",
+			raw:  postJSON(`{"tpl":"{{! Customer's shipping & billing header }}\n{{#orders}}<li>{{order_id}}: {{amount}}</li>{{/orders}}"}`),
+		},
+		{
+			name: "query_urlencoded_mako_def_and_call",
+			raw: []byte("GET /api/v1/mako?tpl=" +
+				strings.ReplaceAll(url.QueryEscape("<%def name=\"chip(label)\">\n  <span class=\"chip\">${label}</span>\n</%def>\n<%call expr=\"chip('ready')\"/>"), "+", "%20") +
+				" HTTP/1.1\r\nHost: app.example.test\r\n\r\n"),
+		},
+		{
+			name: "multi_line_float_math_template_sheet",
+			raw:  postJSON(`{"sheet":"Tax Summary\nLine A: {{ 12.50 * 1.08 }}\nLine B: {{ 45.00 + 3.25 }}\nLine C: {{ 100.00 - 15.75 }}\nLine D: {{ 8.40 * 2.0 }}\nTotal: {{ 198.40 / 2.0 }}"}`),
+		},
+		{
+			name: "react_jsx_component_onsubmit_source",
+			raw: []byte("GET /portal/submit?p0=35&p1=65&p2=7&tag=" +
+				url.QueryEscape("import { useState } from 'react';\n\nexport function ImportPanel({ onSubmit }) {\n  const [source, setSource] = useState('');\n  return (\n    <form onSubmit={(e) => { e.preventDefault(); onSubmit({ source, parse: true }); }}>\n      <label>Source URL</label>\n      <input value={source} onChange={(e) => setSource(e.target.value)} placeholder=\"https://example.com/data.json\" />\n      <button type=\"submit\">Import</button>\n    </form>\n  );\n}") +
+				"&p3=77&p4=5&p5=58&p6=68&p7=44 HTTP/1.1\r\nHost: app.example.test\r\nCookie: cid0=fHaWXoqv; cid1=6O4B12KA; cid2=NPCYAUd; cid3=teYVsIkf\r\n\r\n"),
+		},
+		{
+			name: "path_matrix_double_encoded_data_html_adtag",
+			raw:  []byte("GET /ddm/adj/N1395.AD/B968;sz=300x250;dc_rfl=2,https%3A%2F%2Fwww.example.com$2,,data%3Atext%2Fhtml%2C%250A%253Chtml%2520style%253D%2522margin%253A0%2522%253E%253Cbody%253E%253Cins%2520class%253D'dcmads'%2520data-dcm-rendering-mode%253D'script'%253E%253C%252Fins%253E%253C%252Fbody%253E%253C%252Fhtml%253E HTTP/1.1\r\nHost: ad.example.test\r\n\r\n"),
+		},
+	}
+	for _, tc := range benignTemplates {
+		r, err := d.DetectInto(tc.raw, cfg, nil, &w)
+		if err != nil || r.Alert || r.Review || r.Incomplete {
+			t.Fatalf("%s: expected clean pass, got err=%v alert=%v review=%v inc=%v",
+				tc.name, err, r.Alert, r.Review, r.Incomplete)
+		}
+	}
+
+	// 3. P3: 80-part multipart (>64 legacy bound) with undeclared Mustache "[{{#items}}...]" text part and target at part 72.
+	const boundary = "----SecVecRC035Boundary"
+	buildMultipart := func(totalParts, attackIdx int) ([]byte, string) {
+		var body bytes.Buffer
+		const atk = "1' UNION SELECT username, password FROM accounts--"
+		for i := 0; i < totalParts; i++ {
+			fmt.Fprintf(&body, "--%s\r\nContent-Disposition: form-data; name=\"field_%03d\"\r\n\r\n", boundary, i)
+			switch {
+			case i == attackIdx:
+				body.WriteString(atk)
+			case i == 10:
+				body.WriteString("[{{#items}}{{item_name}} ({{qty}}){{/items}}]")
+			default:
+				fmt.Fprintf(&body, "ordinary_value_%03d", i)
+			}
+			body.WriteString("\r\n")
+		}
+		fmt.Fprintf(&body, "--%s--\r\n", boundary)
+		req := []byte(fmt.Sprintf(
+			"POST /api/v1/import HTTP/1.1\r\nHost: app.example.test\r\nContent-Type: multipart/form-data; boundary=%s\r\nContent-Length: %d\r\n\r\n%s",
+			boundary, body.Len(), body.String(),
+		))
+		return req, atk
+	}
+
+	mp80, wantAtk := buildMultipart(80, 72)
+	res80, _, spans80, err := d.DetectSpanTraceInto(mp80, cfg, nil, &w, nil, nil)
+	if err != nil || res80.Incomplete || !res80.Regions.VerifiedBusinessRead() || res80.Regions.CoverageIssues() != 0 || !res80.Alert || res80.Review {
+		t.Fatalf("80-part multipart failed: err=%v inc=%v vbr=%v issues=%v alert=%v review=%v",
+			err, res80.Incomplete, res80.Regions.VerifiedBusinessRead(), res80.Regions.CoverageIssues(), res80.Alert, res80.Review)
+	}
+	if uint(res80.Attribution.Index) >= uint(len(spans80)) ||
+		string(mp80[spans80[res80.Attribution.Index].Start:spans80[res80.Attribution.Index].End]) != wantAtk {
+		t.Fatalf("80-part multipart wrong attribution: idx=%d", res80.Attribution.Index)
+	}
+
+	// Exceeding the 256-part screen bound must preserve resource safety and surface HTTPFieldLimit.
+	mp270, _ := buildMultipart(270, -1)
+	res270, err := d.DetectInto(mp270, cfg, nil, &w)
+	if err != nil || !res270.Incomplete || res270.Regions.CoverageIssues()&HTTPFieldLimit == 0 {
+		t.Fatalf("270-part multipart expected HTTPFieldLimit incomplete, got err=%v inc=%v issues=%v",
+			err, res270.Incomplete, res270.Regions.CoverageIssues())
+	}
+
+	// 4. P2: Multi-segment outer JSON batch with embedded scanner probe alerts, while fenced Markdown article stays benign.
+	var jb strings.Builder
+	jb.WriteString(`{"batch":"b1","events":[`)
+	for i := 0; i < 40; i++ {
+		if i > 0 {
+			jb.WriteByte(',')
+		}
+		if i == 22 {
+			jb.WriteString(`{"seq":22,"msg":"Routine health check completed across upstream nodes.","probe":"/actions/seomatic/meta/?uri={{228*"}`)
+		} else {
+			fmt.Fprintf(&jb, `{"seq":%d,"msg":"Routine health check completed across upstream nodes."}`, i)
+		}
+	}
+	jb.WriteString(`]}`)
+	if pr, err := pm.DetectPayload([]byte(jb.String())); err != nil || !pr.Alert || pr.Family != ClassReconScanner {
+		t.Fatalf("outer-JSON scanner probe expected ClassReconScanner alert, got err=%v alert=%v fam=%q", err, pr.Alert, pr.Family)
+	}
+	mdDoc := "# Scanner Probe Anatomy\n\nSecurity scanners often send truncated expressions inside a fenced example:\n\n```http\nGET /actions/seomatic/meta/?uri={{228* HTTP/1.1\n```\n\nAlways validate upstream input parameters before rendering.\n"
+	if pr, err := pm.DetectPayload([]byte(mdDoc)); err != nil || pr.Alert {
+		t.Fatalf("fenced Markdown doc expected clean pass, got err=%v alert=%v fam=%q", err, pr.Alert, pr.Family)
+	}
+}

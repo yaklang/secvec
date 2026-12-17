@@ -61,8 +61,8 @@ func init() {
 	}
 	for _, kw := range []string{
 		"redirecturl=", "redirect_url=", "returnurl=", "return_url=",
-		"return_to=", "returnto=", "sapexiturl=", "forward=",
-		"goto=", "rurl=", "dest=", "destination=",
+		"return_to=", "returnto=", "sapexiturl=", "forward=", "forward_url=", "forwardurl=",
+		"goto=", "rurl=", "dest=", "dest_url=", "destination=", "next_url=",
 	} {
 		redirPats = append(redirPats, miniMaskACPat{redirBitStrongKey, kw})
 	}

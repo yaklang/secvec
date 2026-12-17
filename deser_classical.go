@@ -237,7 +237,8 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool) (cl
 			((foldedAlpha&invokerVKM) == invokerVKM || (foldedAlpha&instUCYS) == instUCYS)) {
 		plan |= checkStructure
 	}
-	if has('{') && (has('\\') || has('+') || has('~')) {
+	if (has('{') && (has('\\') || has('+') || has('~'))) ||
+		(has('%') && has('7') && (has('5') || has('2') || has('+') || has('~'))) {
 		plan |= checkExpression
 	}
 	if has('<') && (has(':') || has('!')) || has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) ||
@@ -593,7 +594,8 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 		}
 	}
 	// 4. Escaped & Quote-Concatenated SSTI / EL / OGNL / SpEL / Jinja2 / Twig expressions
-	if plan&checkExpression != 0 && has('{') && (hasMask || bytes.IndexByte(sample, '{') >= 0) {
+	if plan&checkExpression != 0 && (has('{') || (has('%') && has('7'))) &&
+		(hasMask || bytes.IndexByte(sample, '{') >= 0 || bytes.IndexByte(sample, '%') >= 0) {
 		if chain, ok := matchEscapedExpressionInjection(sample); ok {
 			return classicalInspectMatch{
 				family: ClassSSTI, behavior: clsBehTemplate,
@@ -3081,8 +3083,34 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 // matchEscapedExpressionInjection folds octal (\137, \43), hex (\x5f, \u005f), and adjacent
 // quote-concatenated ('__glo'~'bals__', '__in'+'it__') literals inside template/EL delimiters.
 func matchEscapedExpressionInjection(b []byte) (string, bool) {
+	var urlBuf [2048]byte
 	hasDelim := bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("{%")) ||
 		bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))
+	if !hasDelim && bytes.IndexByte(b, '%') >= 0 &&
+		containsAnyFold(b, "%7b%7b", "%7b%25", "%24%7b", "%25%7b", "%23%7b") {
+		n := 0
+		for i := 0; i < len(b) && n < len(urlBuf); i++ {
+			if b[i] == '%' && i+2 < len(b) {
+				hi, ok1 := hexNibble(b[i+1])
+				lo, ok2 := hexNibble(b[i+2])
+				if ok1 && ok2 {
+					urlBuf[n] = (hi << 4) | lo
+					n++
+					i += 2
+					continue
+				}
+			} else if b[i] == '+' {
+				urlBuf[n] = ' '
+				n++
+				continue
+			}
+			urlBuf[n] = b[i]
+			n++
+		}
+		b = urlBuf[:n]
+		hasDelim = bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("{%")) ||
+			bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))
+	}
 	if !hasDelim {
 		return "", false
 	}
@@ -3103,45 +3131,60 @@ func foldEscapedExpressionIntoStack(b []byte) (string, bool) {
 	changed := false
 	for i := 0; i < len(b) && n < len(folded); i++ {
 		if b[i] == '\\' && i+1 < len(b) {
-			if (b[i+1] == 'x' || b[i+1] == 'X') && i+3 < len(b) {
-				hi, ok1 := hexNibble(b[i+2])
-				lo, ok2 := hexNibble(b[i+3])
-				if ok1 && ok2 {
-					folded[n] = (hi << 4) | lo
+			// Collapse 1..4 consecutive escaping backslashes (e.g. JSON-wrapped "\\137", "\\x5f", "\\u005f")
+			// when immediately followed by a hex, ASCII unicode, or octal character escape.
+			esc := i + 1
+			for esc < len(b) && esc-i < 4 && b[esc] == '\\' {
+				esc++
+			}
+			if esc < len(b) {
+				if b[esc] == '_' || b[esc] == '#' {
+					folded[n] = b[esc]
 					n++
-					i += 3
+					i = esc
 					changed = true
 					continue
 				}
-			}
-			if b[i+1] == 'u' && i+5 < len(b) && b[i+2] == '0' && b[i+3] == '0' {
-				hi, ok1 := hexNibble(b[i+4])
-				lo, ok2 := hexNibble(b[i+5])
-				if ok1 && ok2 {
-					folded[n] = (hi << 4) | lo
-					n++
-					i += 5
-					changed = true
-					continue
-				}
-			}
-			if b[i+1] >= '0' && b[i+1] <= '7' {
-				octVal := int(b[i+1] - '0')
-				consumed := 1
-				for consumed < 3 && i+1+consumed < len(b) && b[i+1+consumed] >= '0' && b[i+1+consumed] <= '7' {
-					next := octVal*8 + int(b[i+1+consumed]-'0')
-					if next > 127 {
-						break
+				if (b[esc] == 'x' || b[esc] == 'X') && esc+2 < len(b) {
+					hi, ok1 := hexNibble(b[esc+1])
+					lo, ok2 := hexNibble(b[esc+2])
+					if ok1 && ok2 {
+						folded[n] = (hi << 4) | lo
+						n++
+						i = esc + 2
+						changed = true
+						continue
 					}
-					octVal = next
-					consumed++
 				}
-				if octVal >= 0x20 && octVal <= 0x7e {
-					folded[n] = byte(octVal)
-					n++
-					i += consumed
-					changed = true
-					continue
+				if (b[esc] == 'u' || b[esc] == 'U') && esc+4 < len(b) && b[esc+1] == '0' && b[esc+2] == '0' {
+					hi, ok1 := hexNibble(b[esc+3])
+					lo, ok2 := hexNibble(b[esc+4])
+					if ok1 && ok2 {
+						folded[n] = (hi << 4) | lo
+						n++
+						i = esc + 4
+						changed = true
+						continue
+					}
+				}
+				if b[esc] >= '0' && b[esc] <= '7' {
+					octVal := int(b[esc] - '0')
+					consumed := 1
+					for consumed < 3 && esc+consumed < len(b) && b[esc+consumed] >= '0' && b[esc+consumed] <= '7' {
+						next := octVal*8 + int(b[esc+consumed]-'0')
+						if next > 127 {
+							break
+						}
+						octVal = next
+						consumed++
+					}
+					if octVal >= 0x20 && octVal <= 0x7e {
+						folded[n] = byte(octVal)
+						n++
+						i = esc + consumed - 1
+						changed = true
+						continue
+					}
 				}
 			}
 		}

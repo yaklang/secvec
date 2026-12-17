@@ -412,7 +412,13 @@ func looksLikeJSONContainer(b []byte) bool {
 		return b[i] == '}'
 	}
 	switch b[i] {
-	case '{', '[', ']', '-':
+	case '{':
+		j := i + 1
+		for j < len(b) && (b[j] == ' ' || b[j] == '\t' || b[j] == '\n' || b[j] == '\r') {
+			j++
+		}
+		return j == len(b) || b[j] == '"' || b[j] == '}'
+	case '[', ']', '-':
 		return true
 	case 't', 'f', 'n':
 		return httpHasPrefixFold(b[i:], "true") || httpHasPrefixFold(b[i:], "false") || httpHasPrefixFold(b[i:], "null")

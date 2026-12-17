@@ -76,10 +76,12 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 		return false
 	}
 	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
+	encodedMakoDef := percentCarrier && st.HasDecoded && !st.NormValidUTF8 && st.NestedLayers == 2 &&
+		containsAnyFold(raw, "%3c%25def", "%3c%25call")
 	if st.HasDecoded {
-		onlyMakoDefPct := !percentCarrier && !hasNonLiteralPercentHexEscape(raw)
+		onlyMakoDefPct := (!percentCarrier && !hasNonLiteralPercentHexEscape(raw)) || encodedMakoDef
 		if st.NormLen <= 0 || (!st.NormValidUTF8 && !onlyMakoDefPct) || st.NestedLayers > 2 ||
-			(st.NestedLayers == 2 && (hasNonLiteralPercentHexEscape(sc.NormBytes()) || hasDoublePercentEncodedDelimiter(raw))) ||
+			(st.NestedLayers == 2 && !encodedMakoDef && (hasNonLiteralPercentHexEscape(sc.NormBytes()) || hasDoublePercentEncodedDelimiter(raw))) ||
 			(st.NestedLayers <= 1 && !onlyMakoDefPct && hasNonLiteralPercentHexEscape(sc.NormBytes())) ||
 			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
 			(percentCarrier && hasSelectivePercentAlnum(raw)) {
@@ -106,12 +108,15 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 	}
 
 	id, fl := &e.ids, &e.flags
+	hasArithProbe := false
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 		if tr == ragel.TrackDecoded && !st.HasDecoded {
 			break
 		}
-		if sc.TrackSlot(tr, e.slots.arithProbeScore) != 0 ||
-			sc.TrackHasFlag(tr, fl.sstiDoubleBraceGadget) ||
+		if sc.TrackSlot(tr, e.slots.arithProbeScore) != 0 {
+			hasArithProbe = true
+		}
+		if sc.TrackHasFlag(tr, fl.sstiDoubleBraceGadget) ||
 			sc.TrackHasFlag(tr, fl.hardSSTIStandalone) ||
 			sc.TrackHasFlag(tr, fl.oastCanaryHost) ||
 			sc.TrackHasFlag(tr, fl.vbsOrDataHTML) ||
@@ -168,6 +173,12 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 		if !ok || hasNonLiteralPercentHexEscape(view) {
 			return false
 		}
+	} else if encodedMakoDef {
+		var ok bool
+		view, ok = singlePercentDecodeUTF8(raw, f.loc == LocQuery || m.container == httpForm, jsonBuf[:0])
+		if !ok || hasNonLiteralPercentHexEscape(view) {
+			return false
+		}
 	} else if percentCarrier && st.HasDecoded && st.URLEncBytes > 0 && st.HTMLEntCount == 0 {
 		view = sc.NormBytes()
 	}
@@ -177,11 +188,19 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 		}
 		view = collapseLiteralPercent25(view, jsonBuf[:0])
 	}
-	if checkDeclarativeTemplateAST(view, v[DimPrimPathTraversal] >= minHTTPValueRisk, st.HTMLEntCount > 0) {
+	if hasArithProbe {
+		return !st.HasFences && st.HTMLEntCount == 0 && checkMultiExprTemplateMathSheet(view)
+	}
+	checkPaths := v[DimPrimPathTraversal] >= minHTTPValueRisk
+	if checkDeclarativeTemplateAST(view, checkPaths, st.HTMLEntCount > 0) {
 		return true
 	}
 	return !st.HasFences && st.HTMLEntCount == 0 &&
-		(checkDeclarativePugTemplate(view) || checkDeclarativeMakoTemplate(view, v[DimPrimPathTraversal] >= minHTTPValueRisk))
+		(checkDeclarativePugTemplate(view) ||
+			checkDeclarativeMakoTemplate(view, checkPaths) ||
+			checkMultiExprTemplateMathSheet(view) ||
+			checkPureLoopControlHeaderOrFooter(view) ||
+			checkMultiBlockTemplateTutorialExcerpt(view, checkPaths))
 }
 
 func isFullFieldScan(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
@@ -684,6 +703,15 @@ func findTemplateTagClose(b []byte, c1, c2 byte) int {
 }
 
 func findCurlyExprClose(b []byte, triple bool) int {
+	if !triple && len(b) > 0 && b[0] == '!' {
+		if bytes.HasPrefix(b, []byte("!--")) {
+			if end := bytes.Index(b[3:], []byte("--}}")); end >= 0 {
+				return 3 + end + 2
+			}
+			return -1
+		}
+		return bytes.Index(b, []byte("}}"))
+	}
 	var quote byte
 	braceDepth := 0
 	for i := 0; i+1 < len(b); i++ {
@@ -718,15 +746,69 @@ func findCurlyExprClose(b []byte, triple bool) int {
 	return -1
 }
 
+func hasTemplateCharCodeEscape(body []byte) bool {
+	for i := 0; i+1 < len(body); i++ {
+		if body[i] != '\\' {
+			continue
+		}
+		esc := i + 1
+		for esc < len(body) && esc-i < 4 && body[esc] == '\\' {
+			esc++
+		}
+		if esc >= len(body) {
+			return true
+		}
+		ch := body[esc]
+		if ch >= '0' && ch <= '7' {
+			return true
+		}
+		if (ch == 'x' || ch == 'X') && esc+2 < len(body) && isHexChar(body[esc+1]) && isHexChar(body[esc+2]) {
+			return true
+		}
+		if (ch == 'u' || ch == 'U') && esc+4 < len(body) &&
+			isHexChar(body[esc+1]) && isHexChar(body[esc+2]) && isHexChar(body[esc+3]) && isHexChar(body[esc+4]) {
+			hi := (decodeHexNibble(body[esc+1]) << 4) | decodeHexNibble(body[esc+2])
+			lo := (decodeHexNibble(body[esc+3]) << 4) | decodeHexNibble(body[esc+4])
+			if !isSafeJSONUnicodeCodepoint((uint16(hi) << 8) | uint16(lo)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func hasChainedBracketStringLookup(body []byte) bool {
+	for i := 0; i+3 < len(body); i++ {
+		if body[i] != ']' {
+			continue
+		}
+		j := i + 1
+		for j < len(body) && (body[j] == ' ' || body[j] == '\t') {
+			j++
+		}
+		if j < len(body) && body[j] == '[' {
+			j++
+			for j < len(body) && (body[j] == ' ' || body[j] == '\t') {
+				j++
+			}
+			if j < len(body) && (body[j] == '\'' || body[j] == '"') {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasTemplateExploitToken(body []byte) bool {
-	if bytes.Contains(body, []byte("__")) {
+	if bytes.Contains(body, []byte("__")) || hasTemplateCharCodeEscape(body) || hasChainedBracketStringLookup(body) {
 		return true
 	}
 	if containsAnyFold(body,
 		"_self.env", "_context", "_charset",
 		"self.module", "self.template", "self.context", "self.attr",
 		"request.application", "config.items", "config.iteritems",
-		"getclass", ".class.", "classloader", "forname",
+		"_memberaccess", "allowstaticmethodaccess",
+		"getclass", "getdeclared", "class.forname", ".class.", "classloader", "forname",
 		"runtime", "processbuilder", "subprocess", "os.popen", "os.system",
 		".popen(", "passthru", "shell_exec", "call_user_func", "registerundefined",
 		"|map(", "|filter(", "|reduce(", "|sort(", "|attr(",
@@ -1562,4 +1644,326 @@ func checkDeclarativeMakoTemplate(view []byte, checkPartialPaths bool) bool {
 		}
 	}
 	return lineDepth == 0
+}
+
+func singlePercentDecodeUTF8(raw []byte, queryPlus bool, dst []byte) ([]byte, bool) {
+	if cap(dst) < len(raw) {
+		if len(raw) > 16384 {
+			return nil, false
+		}
+		dst = make([]byte, 0, len(raw))
+	}
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if ch == '%' {
+			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
+				return nil, false
+			}
+			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
+			if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
+				return nil, false
+			}
+			dst = append(dst, b)
+			i += 2
+			continue
+		}
+		if queryPlus && ch == '+' {
+			dst = append(dst, ' ')
+			continue
+		}
+		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f {
+			return nil, false
+		}
+		dst = append(dst, ch)
+	}
+	if !utf8.Valid(dst) {
+		return nil, false
+	}
+	return dst, true
+}
+
+func checkMultiExprTemplateMathSheet(view []byte) bool {
+	n := len(view)
+	if n < 64 || n > 4096 || bytes.Count(view, []byte("\n")) < 4 {
+		return false
+	}
+	exprTags := 0
+	outsideAlpha := 0
+	hasFloat := false
+	i := 0
+	for i < n {
+		if view[i] == '{' && i+1 < n && view[i+1] == '{' {
+			if i+2 < n && view[i+2] == '{' {
+				return false
+			}
+			end := bytes.Index(view[i+2:], []byte("}}"))
+			if end <= 0 {
+				return false
+			}
+			body := trimASCIISpaceBytes(view[i+2 : i+2+end])
+			if len(body) == 0 {
+				return false
+			}
+			for j := 0; j < len(body); {
+				c := body[j]
+				switch {
+				case jsonDigit(c):
+					if j+2 < len(body) && body[j+1] == '.' && jsonDigit(body[j+2]) {
+						hasFloat = true
+					}
+					j++
+				case c == '.' || c == '+' || c == '-' || c == '*' || c == '/' || c == '^' ||
+					c == '(' || c == ')' || c == '!' || c == '|' || c == '&' || c == '=' ||
+					c == ' ' || c == '\t':
+					j++
+				case isASCIIAlphaByte(c):
+					k := j
+					for k < len(body) && isASCIIAlphaByte(body[k]) {
+						k++
+					}
+					w := body[j:k]
+					if !eqFoldASCII(w, "true") && !eqFoldASCII(w, "false") {
+						return false
+					}
+					j = k
+				default:
+					return false
+				}
+			}
+			exprTags++
+			i += 2 + end + 2
+			continue
+		}
+		ch := view[i]
+		if isASCIIAlphaByte(ch) {
+			outsideAlpha++
+			i++
+			continue
+		}
+		if jsonDigit(ch) || ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' {
+			i++
+			continue
+		}
+		return false
+	}
+	return exprTags >= 5 && outsideAlpha >= 5 && hasFloat
+}
+
+func isSafeLoopIdentToken(b []byte, allowDots bool) bool {
+	if len(b) == 0 || len(b) > 64 || (!isASCIIAlphaByte(b[0]) && b[0] != '_') || bytes.Contains(b, []byte("__")) {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if isASCIIAlphaByte(c) || jsonDigit(c) || c == '_' {
+			continue
+		}
+		if allowDots && c == '.' && i > 0 && i+1 < len(b) && b[i-1] != '.' {
+			continue
+		}
+		return false
+	}
+	return !containsAnyFold(b, "self", "config", "request", "cycler", "lipsum", "joiner", "globals", "builtins", "class", "runtime")
+}
+
+func checkPureLoopControlHeaderOrFooter(view []byte) bool {
+	t := trimASCIISpaceBytes(view)
+	if len(t) < 10 || len(t) > 256 || !bytes.HasPrefix(t, []byte("{%")) || !bytes.HasSuffix(t, []byte("%}")) {
+		return false
+	}
+	tags := 0
+	i := 0
+	for i < len(t) {
+		for i < len(t) && (t[i] == ' ' || t[i] == '\t' || t[i] == '\r' || t[i] == '\n') {
+			i++
+		}
+		if i >= len(t) {
+			break
+		}
+		if i+3 >= len(t) || t[i] != '{' || t[i+1] != '%' {
+			return false
+		}
+		end := bytes.Index(t[i+2:], []byte("%}"))
+		if end <= 0 {
+			return false
+		}
+		body, _ := trimTemplateTagModifiers(t[i+2 : i+2+end])
+		if eqFoldASCII(body, "endfor") {
+			tags++
+			i += 2 + end + 2
+			continue
+		}
+		if !hasPrefixFoldBytes(body, "for ") {
+			return false
+		}
+		rest := trimASCIISpaceBytes(body[4:])
+		sp := bytes.IndexAny(rest, " \t")
+		if sp <= 0 {
+			return false
+		}
+		iterVar := rest[:sp]
+		afterVar := trimASCIISpaceBytes(rest[sp:])
+		if !hasPrefixFoldBytes(afterVar, "in ") {
+			return false
+		}
+		coll := trimASCIISpaceBytes(afterVar[3:])
+		if !isSafeLoopIdentToken(iterVar, false) || !isSafeLoopIdentToken(coll, true) {
+			return false
+		}
+		tags++
+		i += 2 + end + 2
+	}
+	return tags >= 1 && tags <= 4
+}
+
+func checkMultiBlockTemplateTutorialExcerpt(view []byte, checkPartialPaths bool) bool {
+	n := len(view)
+	if n < 180 || n > 4096 || bytes.Count(view, []byte("\n")) < 5 ||
+		bytes.IndexAny(view, "<>") >= 0 || hasDigitOnlyOutsideText(view) ||
+		containsAnyFold(view, "${", "#{", "@{", "%x(", "<!entity") {
+		return false
+	}
+	var stack [24]templateBlockKind
+	depth := 0
+	totalTags := 0
+	closedOrCycles := 0
+	boundaryMismatches := 0
+	outsideAlphaRuns := 0
+	inOutsideAlpha := false
+	i := 0
+	for i < n {
+		if depth > 0 && stack[depth-1] == tmplBlockComment {
+			endIdx := bytes.Index(view[i:], []byte("{%"))
+			if endIdx < 0 {
+				return false
+			}
+			i += endIdx
+			closeOff := findTemplateTagClose(view[i+2:], '%', '}')
+			if closeOff < 0 {
+				return false
+			}
+			body, _ := trimTemplateTagModifiers(view[i+2 : i+2+closeOff])
+			if eqFoldASCII(body, "endcomment") {
+				depth--
+				closedOrCycles++
+				totalTags++
+			}
+			i += 2 + closeOff + 2
+			continue
+		}
+		if view[i] == '{' && i+1 < n && view[i+1] == '#' {
+			inOutsideAlpha = false
+			end := bytes.Index(view[i+2:], []byte("#}"))
+			if end < 0 || hasTemplateExploitToken(view[i+2:i+2+end]) {
+				return false
+			}
+			totalTags++
+			i += 2 + end + 2
+			continue
+		}
+		if view[i] == '{' && i+1 < n && view[i+1] == '%' {
+			inOutsideAlpha = false
+			end := findTemplateTagClose(view[i+2:], '%', '}')
+			if end < 0 {
+				return false
+			}
+			body := view[i+2 : i+2+end]
+			t, _ := trimTemplateTagModifiers(body)
+			if len(t) == 0 || hasTemplateExploitToken(t) {
+				return false
+			}
+			kEnd := 0
+			for kEnd < len(t) && (isASCIIAlphaByte(t[kEnd]) || t[kEnd] == '_' || jsonDigit(t[kEnd])) {
+				kEnd++
+			}
+			if kEnd < 2 || kEnd > 24 || !isASCIIAlphaByte(t[0]) {
+				return false
+			}
+			var kwBuf [24]byte
+			for k := 0; k < kEnd; k++ {
+				kwBuf[k] = asciiLowerLUT[t[k]]
+			}
+			kw := string(kwBuf[:kEnd])
+			if checkPartialPaths && bytes.Contains(t, []byte("..")) {
+				if (kw != "extends" && kw != "include" && kw != "import" && kw != "from" && kw != "use") ||
+					!isSafeSingleRelativePartialArg(t, true) {
+					return false
+				}
+			}
+			openKind, closeFor := lookupTemplateBlock(kw)
+			rest := trimASCIISpaceBytes(t[kEnd:])
+			if (openKind == tmplBlockIf || openKind == tmplBlockUnless || kw == "elif" || kw == "elsif") &&
+				hasTemplateLiteralComparisonTautology(rest) {
+				return false
+			}
+			switch {
+			case closeFor != tmplBlockNone:
+				if depth > 0 && stack[depth-1] == closeFor {
+					depth--
+					closedOrCycles++
+				} else {
+					boundaryMismatches++
+				}
+			case openKind == tmplBlockSet && bytes.IndexByte(rest, '=') >= 0:
+			case openKind != tmplBlockNone:
+				if depth >= len(stack) {
+					return false
+				}
+				stack[depth] = openKind
+				depth++
+			case kw == "elif" || kw == "elsif" || kw == "else":
+				if depth == 0 {
+					boundaryMismatches++
+					stack[0] = tmplBlockIf
+					depth = 1
+				} else if stack[depth-1] != tmplBlockIf && stack[depth-1] != tmplBlockFor &&
+					stack[depth-1] != tmplBlockCase && stack[depth-1] != tmplBlockUnless {
+					return false
+				}
+			case kw == "cycle":
+				closedOrCycles++
+			case kw == "include" || kw == "extends" || kw == "now" || kw == "widthratio" || kw == "firstof" || kw == "load":
+			default:
+				return false
+			}
+			totalTags++
+			i += 2 + end + 2
+			continue
+		}
+		if view[i] == '{' && i+1 < n && view[i+1] == '{' {
+			inOutsideAlpha = false
+			triple := i+2 < n && view[i+2] == '{'
+			openLen := 2
+			if triple {
+				openLen = 3
+			}
+			end := findCurlyExprClose(view[i+openLen:], triple)
+			if end < 0 {
+				return false
+			}
+			var tmpStack [24]templateBlockKind
+			tmpDepth := 0
+			_, _, isBlk, _, _, ok := validateCurlyExprTag(view[i+openLen:i+openLen+end], &tmpStack, &tmpDepth, checkPartialPaths)
+			if !ok || isBlk {
+				return false
+			}
+			totalTags++
+			i += openLen + end + openLen
+			continue
+		}
+		if i+1 < n && ((view[i] == '%' && (view[i+1] == '}' || view[i+1] == '>')) ||
+			(view[i] == '}' && view[i+1] == '}') || (view[i] == '#' && view[i+1] == '}')) {
+			return false
+		}
+		if isASCIIAlphaByte(view[i]) {
+			if !inOutsideAlpha {
+				outsideAlphaRuns++
+				inOutsideAlpha = true
+			}
+		} else {
+			inOutsideAlpha = false
+		}
+		i++
+	}
+	return totalTags >= 4 && outsideAlphaRuns >= 6 && closedOrCycles >= 2 && boundaryMismatches+depth <= 2
 }

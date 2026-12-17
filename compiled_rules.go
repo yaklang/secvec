@@ -772,6 +772,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		reAtom(b, `['"]\s+or\s+@[a-z_][a-z0-9_]{0,10}[\s)]*--`),
 		reAtom(b, `['"]\s+or\s+[a-z]{2,8}\s*\([^)]{0,10}\)[\s)]*--`),
 		b.GuardPrevBoundary(nonWordMask, reAtom(b, `or\s+[0-9]+\s+between\s+[0-9]+\s+and\s+[0-9]+`)),
+		b.Re(`^\s*(?:\(\s*\|\|\s*[0-9]{1,6}\s*\)|\|\|'[0-9a-zA-Z]{1,16})\s*$`, 0),
 		safeLitGroup(b,
 			"' or 1", "\" or 1", "') or (",
 			"'||'", "'&&'", "' and 1", "' and 0",
@@ -1070,7 +1071,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		templateGlobal,
 		safeLitGroup(b,
 			"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
-			"__import__", "_templatereference", ".subclasses(", ".class.", "getclassloader", "{$smarty.",
+			"__import__", "_templatereference", "_memberaccess", "allowstaticmethodaccess",
+			".subclasses(", ".class.", "getclassloader", "{$smarty.",
 			".module.runtime", ".module.cache", ".module.filters", "_with_template", "._mmarker", "_nsattr__", "url_encode(",
 			"self.module.", "self.template.", "self.context.", "self.attr.", "{php}", "{dede:", "getclass().forname", ".getclass()", ".forname(",
 			".getfield(", ".getdeclaredfield(", ".getdeclaredmethod(", "%x(", "open4.popen", ".popen4(", "system.shell(",
@@ -1742,6 +1744,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	))
 	b.RuleFlag(f.hardSQLStandalone, ragel.Alt(
 		b.Re(`^\s*(?:['")]\s*)?or\s+[0-9]+\s+between\s+[0-9]+\s+and\s+[0-9]+\s*$`, minirehs.FlagCaseless),
+		b.Re(`^\s*(?:\(\s*\|\|\s*[0-9]{1,6}\s*\)|\|\|'[0-9a-zA-Z]{1,16})\s*$`, 0),
 		ciLitGroupNoGate(b,
 			"print @@", "from wp_users", "from mysql.user", "from pg_shadow", "from pg_authid",
 			"--sp_password", "0x77616974666f72", "0x6465636c617265",
@@ -1868,8 +1871,8 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"evil.com", "evil.tld", "attacker.com", "attacker.tld",
 		"logout", "logoff", "signout", "redirect.", "redir.",
 		"redirecturl=", "redirect_url=", "returnurl=", "return_url=",
-		"return_to=", "returnto=", "sapexiturl=", "forward=", "relaystate=",
-		"goto=", "rurl=", "dest=", "destination=",
+		"return_to=", "returnto=", "sapexiturl=", "forward=", "forward_url=", "forwardurl=", "relaystate=",
+		"goto=", "rurl=", "dest=", "dest_url=", "destination=", "next_url=",
 	))
 	b.RuleFlag(f.urlAuthCue, ragel.Alt(
 		ciLitGroupNoGate(b, "//", "/\\", "/\t/", ":\\", ":/\\", "http:", "https:"),
@@ -1986,7 +1989,8 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.winNetstatLit, b.LitI(`\nnetstat -a`))
 	b.RuleFlag(f.sstiDoubleBraceGadget, ciLitGroupNoGate(b,
 		"7*7", "7*'7'", "__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
-		"__import__", "os.popen", "cycler", "lipsum", "freemarker", "java.lang.runtime", "processbuilder",
+		"__import__", "_memberaccess", "allowstaticmethodaccess",
+		"os.popen", "cycler", "lipsum", "freemarker", "java.lang.runtime", "processbuilder",
 	))
 	b.RuleFlag(f.hardSSTIStandalone, ragel.Alt(
 		b.Re(`^\s*\{\{\s*(?:request|config|self|settings)\s*\}\}\s*$`, minirehs.FlagCaseless),
