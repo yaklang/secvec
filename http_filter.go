@@ -303,7 +303,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 					(benSer || w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))
 				if domainCoherent {
 					keep, test = false, nil
-				} else if slot.codeOrDocSuppressed && !slot.markupPair {
+				} else if slot.codeOrDocSuppressed && (!high || slot.verifiedCodeDoc) {
 					keep, test = false, nil
 				} else if slot.codeOrDocSuppressed {
 					keep, test = false, &f.high
@@ -375,7 +375,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				((w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)) ||
 					(w.views.fields[fIdx].benignUnsignedJWT && isOnlyUnsignedJWTSlot(slot)))
 			if screen && c.evidence.Kind == 0 &&
-				((slot.codeOrDocSuppressed && !slot.markupPair) || slot.macroURL || benSer ||
+				(slot.codeOrDocSuppressed || slot.macroURL || benSer ||
 					(!out.Incomplete && r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 &&
 						r.Regions.Stats.GhostBits == 0 && w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))) {
 				check = nil

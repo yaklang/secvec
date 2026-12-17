@@ -1472,6 +1472,17 @@ func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) 
 		} else if c == '\r' || c == '\n' || c == '\t' {
 			continue
 		}
+		if c == '%' && i+2 < len(cand) {
+			hi, ok1 := hexNibble(cand[i+1])
+			lo, ok2 := hexNibble(cand[i+2])
+			if ok1 && ok2 {
+				switch (hi << 4) | lo {
+				case '+', '/', '=':
+					c = (hi << 4) | lo
+					i += 2
+				}
+			}
+		}
 		if c == '-' {
 			if i+1 < len(cand) && cand[i+1] == '-' {
 				break // Rails MessageVerifier "<b64>--<digest>" boundary
@@ -1711,7 +1722,7 @@ func findBase64DeserCandidateIdxWithFixed(s []byte, startOff, limit int, allowDy
 				}
 			}
 		}
-		for i++; i <= scanLim && b64CharFlags[s[i-1]]&1 != 0; i++ {
+		for i++; i <= scanLim && b64CharFlags[s[i-1]]&1 != 0 && !(i >= 3 && s[i-3] == '%'); i++ {
 		}
 	}
 	return -1
@@ -2163,7 +2174,7 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 		"bsh.", "beanshell", "mozilla.javascript", "rhino", "javassist", "bytebuddy",
 		"aspectj.weaver", "storeablecachingmap",
 		"diskfileitem", "deferredfileoutputstream",
-		"c3p0", "mchange.v2", "hikari", "druid.", "ibatis.datasource", "commons.dbcp",
+		"c3p0", "mchange.v2", "hikari", "druid.pool.", "druiddatasource", "druidxadatasource", "druidabstractdatasource", "ibatis.datasource", "commons.dbcp",
 		"catalina.realm", "shiro.realm", "logback.classic.sift", "logback.core.db",
 		"commons.configuration", "xalan.", "unixprintservice",
 		"java.net.inet", "java.net.url", "classloader", " filewriter", "fileoutputstream") {
@@ -2373,6 +2384,8 @@ func classifyXMLAndYAMLDeserializationMasked(b []byte, mask [4]uint64, hasMask b
 				}
 			}
 		} else if end+10 < len(scan) && scan[end] == ' ' {
+			tag := scan[i+1 : end]
+			isSpringBean := eqFoldASCII(tag, "bean")
 			attrWin := scan[end+1 : min(len(scan), end+192)]
 			for _, pfx := range [...]string{"class='", `class="`} {
 				if pIdx := bytes.Index(attrWin, []byte(pfx)); pIdx >= 0 {
@@ -2381,9 +2394,15 @@ func classifyXMLAndYAMLDeserializationMasked(b []byte, mask [4]uint64, hasMask b
 					if qEnd := bytes.IndexByte(after, q); qEnd > 4 {
 						clsAttr := after[:qEnd]
 						if isValidJavaFQCN(clsAttr) {
-							serializedJavaXMLFlag = true
-							if isDangerousJavaPolymorphicSink(clsAttr, b) {
-								return SerializedJavaXML, "xstream_class_attr_gadget", true
+							if isSpringBean {
+								if isDangerousJavaPolymorphicSink(clsAttr, b) || containsAnyFold(b, "<constructor-arg", "factory-method=", "#{", "${jndi:") {
+									return SerializedJavaXML, "spring_xml_bean_gadget", true
+								}
+							} else {
+								serializedJavaXMLFlag = true
+								if isDangerousJavaPolymorphicSink(clsAttr, b) {
+									return SerializedJavaXML, "xstream_class_attr_gadget", true
+								}
 							}
 						}
 					}

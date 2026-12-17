@@ -1645,6 +1645,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	})
 	b.RuleFlag(f.minJSSQLBlock, ciLitGroup(b,
 		"@@version", "pg_sleep(", "waitfor delay",
+		"(benchmark(", ",benchmark(", "+benchmark(",
 		"union all select", "union%20all%20select", "union select null", "union%20select%20null",
 	))
 	b.RuleFlag(f.hasEncNewline, ciLitGroupNoGate(b,
@@ -1659,7 +1660,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.doubleDash, b.Lit("--"))
 	b.RuleFlag(f.selectStarFrom, b.LitI("select * from "))
 	b.RuleFlag(f.dotSleep, b.LitI(".sleep("))
-	b.RuleFlag(f.sqlSleepCall, ragel.Alt(b.LitI(" sleep("), b.LitI("(sleep(")))
+	b.RuleFlag(f.sqlSleepCall, ciLitGroupNoGate(b, " sleep(", "(sleep(", "(benchmark(", ",benchmark(", "+benchmark("))
 	b.RuleFlag(f.jsEqOrOps, ciLitGroupNoGate(b, "'||':", "'&&':", "=== \"=\"", "===\"=\"", "==='='"))
 	b.RuleFlag(f.jsColonSpace, b.LitI("javascript: "))
 	b.RuleFlag(f.vbsOrDataHTML, ragel.Alt(b.LitI("vbscript:"), b.LitI("data:text/html")))

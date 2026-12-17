@@ -140,7 +140,7 @@ type httpValueSlot struct {
 	sqlEvidence, markupPair, passive, isolatedLink          bool
 	computed, launch, eventLabel, clickCaption, history     bool
 	timing                                                  bool
-	uncorroborated, codeOrDocSuppressed                     bool
+	uncorroborated, codeOrDocSuppressed, verifiedCodeDoc    bool
 	cleanBare, macroURL                                     bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool

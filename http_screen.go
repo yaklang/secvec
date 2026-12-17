@@ -768,13 +768,22 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		return hasUnfencedRawOrDecFlag(sc, hasDec, fid)
 	}
 	id, fl := &e.ids, &e.flags
+	jsIdioms := sc.TrackSlot(ragel.TrackRaw, e.slots.jsIdioms) + sc.TrackSlot(ragel.TrackDecoded, e.slots.jsIdioms)
+	rawTrim := trimASCIISpaceBytes(raw)
+	startsWithFence := (len(rawTrim) >= 3 && rawTrim[0] == '`') || (hasDec && st.NormTrim.FirstByte == '`')
+	hasAnyPromptChain := sc.TrackChainHits(ragel.TrackRaw, id.promptDirect)+sc.TrackChainHits(ragel.TrackRaw, id.promptVerbNoun)+sc.TrackChainHits(ragel.TrackRaw, id.promptNounVerb) > 0 ||
+		(hasDec && sc.TrackChainHits(ragel.TrackDecoded, id.promptDirect)+sc.TrackChainHits(ragel.TrackDecoded, id.promptVerbNoun)+sc.TrackChainHits(ragel.TrackDecoded, id.promptNounVerb) > 0)
 	if unfHit(id.sqlUnionCore) || unfHit(id.sqlQuoteTaut) || unfHit(id.sqlBareTaut) ||
-		unfHit(id.sqlTimeBlind) || unfHit(id.sqlErrorSys) && (!isSrcCode || unfFlag(fl.hardSQLCore) || unfFlag(fl.doubleDash)) ||
+		unfHit(id.sqlTimeBlind) || (unfFlag(fl.sqlSleepCall) && !unfFlag(fl.dotSleep)) ||
+		unfHit(id.sqlErrorSys) && (!isSrcCode || unfFlag(fl.hardSQLCore) || unfFlag(fl.doubleDash)) ||
 		unfHit(id.xssScriptOpen) || unfHit(id.xssEventAttr) || unfHit(id.xssDangerTagSink) ||
-		!isTechDoc && unfHit(id.xssBreakoutTag) || unfHit(id.xssDirectCall) && unfHit(id.xssDOMSink) ||
+		!isTechDoc && unfHit(id.xssBreakoutTag) ||
+		unfHit(id.xssDOMSink) && (unfHit(id.xssDirectCall) || jsIdioms == 0) ||
 		unfHit(id.jndiLookup) || unfHit(id.xxeEntitySys) || unfHit(id.xxePHPFilter) ||
 		unfHit(id.webshellPHP) || unfHit(id.webshellExecIn) ||
 		unfHit(id.crlfSplit) || unfHit(id.authJWTTamper) ||
+		unfHit(id.promptDirect) || unfHit(id.promptVerbNoun) || unfHit(id.promptNounVerb) ||
+		(startsWithFence && hasAnyPromptChain) ||
 		unfFlag(fl.xmlNsScriptSink) || unfFlag(fl.inlineTagOnEvent) || unfFlag(fl.hardXSS) ||
 		unfFlag(fl.hardCmdUnix) || unfFlag(fl.hardCmdWin) || unfFlag(fl.quotedMutation) ||
 		unfFlag(fl.oastCanaryHost) || unfFlag(fl.sstiDoubleBraceGadget) ||
@@ -811,7 +820,9 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 			}
 		}
 	}
+	hasSemi := st.Freq[';'] > 0 || (hasDec && st.NormByteMask[0]&(1<<';') != 0)
 	s.codeOrDocSuppressed = true
+	s.verifiedCodeDoc = isTechDoc || isSrcCode || (isMinJS && (hasSemi || hasNewline || jsIdioms >= 2))
 	if s.resolution == 0 {
 		s.resolution = HTTPResolvedMetadata
 	}

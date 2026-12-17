@@ -199,6 +199,9 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			// without a matching span. Preserve other localized alerts.
 			if (!result.Alert || !result.Evidence.Localized) && !s.sum.benignSerialized {
 				s.resolveWitness(&result)
+				if result.Source == PayloadFromBehavior {
+					s.applyTwoTierSerializationDecision(&result)
+				}
 			}
 			return result, nil
 		}

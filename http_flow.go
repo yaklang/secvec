@@ -1192,7 +1192,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		if len(bodyData) > 0 {
 			reqBaseForBody := rawReq
 			reqStrForBody := reqStr
-			if screen != nil && (reqBodyDecoded || len(reqContentEncoding) != 0 || hasTE || isBinaryRPC) {
+			if screen != nil && (reqBodyDecoded || (len(reqContentEncoding) != 0 && pBatch.stats.DeclaredCodingMismatches == 0) || hasTE || isBinaryRPC) {
 				pBatch.regions.bulkLimit = 0
 			}
 			if reqBodyDecoded {
