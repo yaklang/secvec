@@ -115,3 +115,43 @@ func TestGhostCommandRequiresChangedEvidence(t *testing.T) {
 		t.Fatal("lost folded command coordinates")
 	}
 }
+
+// A conversion of an immutable long key to []byte escaped to the heap
+// in the field loop. Keep construction outside the measured section.
+func TestClassicalLongKeyAllocations(t *testing.T) {
+	prefix := strings.Repeat("profile.properties.", 20)
+	keys := []string{prefix + "shipping_address", prefix + "Constructor.Prototype", prefix + "[__PrOtO__]"}
+	if n := testing.AllocsPerRun(32, func() {
+		for i, k := range keys {
+			if hasPrototypePollutionPath(k) != (i > 0) {
+				t.Fatal("incorrect key decision", i)
+			}
+		}
+	}); n != 0 {
+		t.Fatalf("long key checks allocated %.2f times per group", n)
+	}
+}
+
+// The two-byte prefilter may collide. It must still validate every
+// remaining byte, respect token boundaries and accept the last legal start.
+func TestClassicalPrefixBoundaries(t *testing.T) {
+	for _, p := range b64FixedPrefixes {
+		token := append(bytes.Clone(p), bytes.Repeat([]byte{'x'}, max(0, 12-len(p)))...)
+		for _, n := range []int{0, 1, 63, 64, 65, 4097} {
+			b := append(bytes.Repeat([]byte{' '}, n), token...)
+			if got := findBase64DeserCandidateIdx(b); got != n {
+				t.Fatalf("offset %d got %d", n, got)
+			}
+			if findBase64DeserCandidateIdx(b[:len(b)-1]) != -1 {
+				t.Fatal("short candidate accepted")
+			}
+			b[n+1] ^= 64
+			if findBase64DeserCandidateIdx(b) != -1 {
+				t.Fatal("prefix bitmap collision accepted")
+			}
+		}
+		if findBase64DeserCandidateIdx(append([]byte("a"), token...)) != -1 {
+			t.Fatal("matched inside a token")
+		}
+	}
+}

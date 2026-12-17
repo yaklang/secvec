@@ -166,6 +166,30 @@ class Corpus(Data):
 
 
 class Metrics(Data):
+    def test_zero_label_does_not_define_benign_http(self):
+        # The corpus registry can project protocol anomalies onto y=0.
+        # The unpaired scorer must keep their alerts out of benign rates.
+        p = self.make("http", [
+            (b"ok", "benign"),
+            (b"pending review", "benign"),
+            (b"framing", "protocol_anomaly"),
+            (b"pending", "attack"),
+            (b"alert", "attack"),
+        ])
+        run = self.results(p, [
+            {},
+            {"review": True, "incomplete": True, "issues": 4096},
+            {"alert": True},
+            {"review": True},
+            {"alert": True},
+        ])
+        score = evaluate(self.args("B08", p, run))["metrics"]
+        self.assertEqual(score["labels"]["protocol_anomaly"]["counts"]["alert"], 1)
+        self.assertEqual(score["false_positive_rate"]["rate"], 0)
+        self.assertEqual(score["benign_review_rate"]["rate"], 1 / 2)
+        self.assertEqual(score["benign_incomplete_review_rate"]["rate"], 1 / 2)
+        self.assertEqual(score["recall"]["rate"], 1 / 2)
+
     def test_separate_alert_review_policy_protocol_and_gap(self):
         labels = (
             ["attack"] * 3 + ["benign"] * 6 + ["unknown", "business_anomaly", "ambiguous", "protocol_anomaly"]
