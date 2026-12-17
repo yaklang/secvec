@@ -4,6 +4,7 @@ package secvec
 
 import (
 	"bytes"
+	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -43,29 +44,45 @@ const (
 // well-formed, block-closed declarative template or i18n interpolation string with zero
 // SSTI reflection/execution gadgets, zero active XSS sinks, zero completed SQL/command/XXE/SSRF
 // exploit chains, and zero alphanumeric percent/unicode-escape evasion.
+func hasUnicodePercentU(b []byte) bool {
+	for i := 0; i+5 < len(b); i++ {
+		if b[i] == '%' && (b[i+1] == 'u' || b[i+1] == 'U') &&
+			isHexChar(b[i+2]) && isHexChar(b[i+3]) && isHexChar(b[i+4]) && isHexChar(b[i+5]) {
+			return true
+		}
+	}
+	return false
+}
+
 func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	urlCarrier := f.loc == LocQuery || m.container == httpForm
+	st := &sc.Stats
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
-	if (f.loc != LocBody && f.loc != LocQuery && !customHeader) || m.component != httpValueOnly ||
+	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+	if (f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader) || m.component != httpValueOnly ||
 		m.truncated || m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.noTrack ||
-		(urlCarrier && m.invalidEscapes != 0) || (!urlCarrier && hasNonLiteralPercentHexEscape(raw)) ||
+		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && hasNonLiteralPercentHexEscape(raw)) ||
 		isNavigationTarget(f.name) {
 		return false
 	}
-	st := &sc.Stats
 	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || hasUnsafeJSONUnicodeEscape(raw))
-	if st.BytesTotal != len(f.value) || len(raw) != len(f.value) || st.BytesTotal < 4 || st.BytesTotal > 16384 ||
+	allowedEvasionHits := st.LatinFoldHits
+	if m.container == httpJSON && st.HexUniEsc > 0 && !hexEscBad && !hasNonLiteralPercentHexEscape(raw) {
+		allowedEvasionHits += st.HexUniEsc
+	}
+	if !isFullFieldScan(raw, f, m, st) || st.BytesTotal < 4 || st.BytesTotal > 16384 ||
 		!st.ValidUTF8 || st.NullBytes != 0 || st.B64Len != 0 ||
-		st.EvasionUnicodeHits != 0 || st.BidiMarkHits != 0 || hexEscBad {
+		st.EvasionUnicodeHits > allowedEvasionHits || st.BidiMarkHits != 0 || hexEscBad {
 		return false
 	}
 	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
 	if st.HasDecoded {
-		if st.NormLen <= 0 || !st.NormValidUTF8 || st.NestedLayers > 2 ||
-			(st.NestedLayers == 2 && hasNonLiteralPercentHexEscape(sc.NormBytes())) ||
-			(st.NestedLayers <= 1 && hasNonLiteralPercentHexEscape(sc.NormBytes())) ||
+		onlyMakoDefPct := !percentCarrier && !hasNonLiteralPercentHexEscape(raw)
+		if st.NormLen <= 0 || (!st.NormValidUTF8 && !onlyMakoDefPct) || st.NestedLayers > 2 ||
+			(st.NestedLayers == 2 && (hasNonLiteralPercentHexEscape(sc.NormBytes()) || hasDoublePercentEncodedDelimiter(raw))) ||
+			(st.NestedLayers <= 1 && !onlyMakoDefPct && hasNonLiteralPercentHexEscape(sc.NormBytes())) ||
 			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
-			(urlCarrier && hasPercentEncodedAlnum(raw)) {
+			(percentCarrier && hasSelectivePercentAlnum(raw)) {
 			return false
 		}
 	}
@@ -77,7 +94,14 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 		1<<(DimPrimSQLDML-24) | 1<<(DimPrimSQLFunc-24) | 1<<(DimPrimTautology-24) | 1<<(Dim2xSubSQLiTimeError-24) |
 		1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24) | 1<<(DimPrimXXEEntity-24) |
 		1<<(DimPrimPathTraversal-24)
-	if !singleFamily(v[:], allowedTemplateFamilyMask) {
+	allowedMask := uint64(allowedTemplateFamilyMask)
+	if v[Dim2xEvasionPackerObfusc] < .70 || (m.container == httpJSON && st.HexUniEsc > 0 && !hexEscBad) {
+		allowedMask |= 1 << (Dim2xEvasionPackerObfusc - 24)
+	}
+	if m.container == httpJSON && st.Ctrls == 0 && !hasNonLiteralPercentHexEscape(raw) && v[Dim2xSubCRLFHeaderSplit] < .70 {
+		allowedMask |= 1 << (Dim2xSubCRLFHeaderSplit - 24)
+	}
+	if !singleFamily(v[:], allowedMask) {
 		return false
 	}
 
@@ -110,7 +134,7 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 		if sc.TrackChainHits(tr, id.sqlSelectFrom) != 0 ||
 			sc.TrackChainHits(tr, id.sqlUnionCore) != 0 ||
 			sc.TrackChainHits(tr, id.sqlStackedDML) != 0 ||
-			sc.TrackChainHits(tr, id.sqlQuoteTaut) != 0 ||
+			(sc.TrackChainHits(tr, id.sqlQuoteTaut) != 0 && (v[DimPrimSQLDML] >= .35 || sc.TrackHasFlag(tr, fl.sqlCommentDash))) ||
 			sc.TrackChainHits(tr, id.sqlBareTaut) != 0 ||
 			sc.TrackChainHits(tr, id.sqlTimeBlind) != 0 ||
 			sc.TrackChainHits(tr, id.sqlTimeDirect) != 0 ||
@@ -138,13 +162,13 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 
 	var jsonBuf [4096]byte
 	view := raw
-	if m.container == httpJSON && st.URLEncBytes == 0 && st.HTMLEntCount == 0 && bytes.IndexByte(raw, '\\') >= 0 {
+	if m.container == httpJSON && !hasNonLiteralPercentHexEscape(raw) && bytes.IndexByte(raw, '\\') >= 0 {
 		var ok bool
 		view, ok = unescapeJSONFieldView(raw, jsonBuf[:0])
 		if !ok || hasNonLiteralPercentHexEscape(view) {
 			return false
 		}
-	} else if st.HasDecoded && st.HTMLEntCount == 0 {
+	} else if percentCarrier && st.HasDecoded && st.URLEncBytes > 0 && st.HTMLEntCount == 0 {
 		view = sc.NormBytes()
 	}
 	if bytes.Contains(view, []byte("%25")) {
@@ -153,7 +177,44 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 		}
 		view = collapseLiteralPercent25(view, jsonBuf[:0])
 	}
-	return checkDeclarativeTemplateAST(view, v[DimPrimPathTraversal] >= minHTTPValueRisk, st.HTMLEntCount > 0)
+	if checkDeclarativeTemplateAST(view, v[DimPrimPathTraversal] >= minHTTPValueRisk, st.HTMLEntCount > 0) {
+		return true
+	}
+	return !st.HasFences && st.HTMLEntCount == 0 &&
+		(checkDeclarativePugTemplate(view) || checkDeclarativeMakoTemplate(view, v[DimPrimPathTraversal] >= minHTTPValueRisk))
+}
+
+func isFullFieldScan(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	if st == nil || st.BytesTotal != len(raw) {
+		return false
+	}
+	if m != nil && m.container == httpJSON {
+		return len(f.value) > 0 && len(f.value) <= len(raw)
+	}
+	return len(raw) == len(f.value)
+}
+
+func hasPugExtensionCue(rawSlices [][]byte, index int, sc *ragel.Scratch) bool {
+	if uint(index) >= uint(len(rawSlices)) {
+		return false
+	}
+	if containsAnyFold(rawSlices[index], ".pug", ".jade") {
+		return true
+	}
+	return sc != nil && sc.Stats.HasDecoded && containsAnyFold(sc.NormBytes(), ".pug", ".jade")
+}
+
+func isSafeJSONUnicodeCodepoint(cp uint16) bool {
+	if cp < 0x80 {
+		b := byte(cp)
+		return b >= 0x20 && b < 0x7f && !isASCIIAlphaByte(b) && !jsonDigit(b) &&
+			b != '_' && b != '"' && b != '\'' && b != '`' && b != '\\'
+	}
+	if cp < 0x00a0 || cp == 0x00ad || cp == 0x061c || cp == 0x180e ||
+		(cp >= 0x2000 && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x206f) || cp >= 0xd800 {
+		return false
+	}
+	return true
 }
 
 func unescapeJSONFieldView(raw []byte, dst []byte) ([]byte, bool) {
@@ -187,11 +248,11 @@ func unescapeJSONFieldView(raw []byte, dst []byte) ([]byte, bool) {
 			}
 			hi := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
 			lo := (decodeHexNibble(raw[i+3]) << 4) | decodeHexNibble(raw[i+4])
-			if hi != 0 || lo < 0x20 || lo >= 0x7f || isASCIIAlphaByte(lo) || jsonDigit(lo) ||
-				lo == '_' || lo == '"' || lo == '\'' || lo == '`' || lo == '\\' {
+			cp := (uint16(hi) << 8) | uint16(lo)
+			if !isSafeJSONUnicodeCodepoint(cp) {
 				return nil, false
 			}
-			dst = append(dst, lo)
+			dst = utf8.AppendRune(dst, rune(cp))
 			i += 4
 		default:
 			return nil, false
@@ -210,9 +271,7 @@ func hasUnsafeJSONUnicodeEscape(raw []byte) bool {
 		}
 		hi := (decodeHexNibble(raw[i+2]) << 4) | decodeHexNibble(raw[i+3])
 		lo := (decodeHexNibble(raw[i+4]) << 4) | decodeHexNibble(raw[i+5])
-		// Only permit non-alphanumeric, non-quote, non-backslash printable ASCII punctuation escapes (e.g. \u003c, \u003e, \u0026).
-		if hi != 0 || lo < 0x20 || lo >= 0x7f || isASCIIAlphaByte(lo) || jsonDigit(lo) ||
-			lo == '_' || lo == '"' || lo == '\'' || lo == '`' || lo == '\\' {
+		if !isSafeJSONUnicodeCodepoint((uint16(hi) << 8) | uint16(lo)) {
 			return true
 		}
 	}
@@ -231,6 +290,11 @@ func hasPercentHexEscape(b []byte) bool {
 func hasNonLiteralPercentHexEscape(b []byte) bool {
 	for i := 0; i+2 < len(b); i++ {
 		if b[i] == '%' && isHexChar(b[i+1]) && isHexChar(b[i+2]) {
+			if ((i > 0 && b[i-1] == '<') || (i >= 2 && b[i-2] == '<' && b[i-1] == '/')) &&
+				((hasPrefixFoldBytes(b[i:], "%def") && (i+4 >= len(b) || !isASCIIAlphaByte(b[i+4]))) ||
+					(hasPrefixFoldBytes(b[i:], "%call") && (i+5 >= len(b) || !isASCIIAlphaByte(b[i+5])))) {
+				continue
+			}
 			if b[i+1] != '2' || b[i+2] != '5' {
 				return true
 			}
@@ -262,6 +326,100 @@ func hasPercentEncodedAlnum(raw []byte) bool {
 		b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
 		if isASCIIAlphaByte(b) || jsonDigit(b) {
 			return true
+		}
+	}
+	return false
+}
+
+// hasSelectivePercentAlnum detects mixed keyword-obfuscation evasion where ASCII letters/digits
+// are percent-encoded alongside raw unencoded syntax delimiters or spaces (e.g. "{% %69%66 'a'=='a' %}"),
+// while permitting uniform RFC 3986 percent-encoding where all delimiters and spaces are also encoded.
+func hasSelectivePercentAlnum(raw []byte) bool {
+	if !hasPercentEncodedAlnum(raw) {
+		return false
+	}
+	for _, c := range raw {
+		switch c {
+		case ' ', '{', '}', '<', '>', '\'', '"', '(', ')':
+			return true
+		}
+	}
+	return false
+}
+
+// hasDoublePercentEncodedDelimiter rejects double-URL-encoded template/SQL/markup delimiters
+// (e.g. %257B, %257D, %253C, %253E, %2522, %2527) while preserving literal "%25" tags ("{%25 $VAR %25}").
+func hasDoublePercentEncodedDelimiter(raw []byte) bool {
+	for i := 0; i+4 < len(raw); i++ {
+		if raw[i] == '%' && raw[i+1] == '2' && raw[i+2] == '5' && isHexChar(raw[i+3]) && isHexChar(raw[i+4]) {
+			b := (decodeHexNibble(raw[i+3]) << 4) | decodeHexNibble(raw[i+4])
+			if b != ' ' && b != '$' && b != '%' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTemplateStandaloneConstCondition(expr []byte) bool {
+	s := trimASCIISpaceBytes(expr)
+	if len(s) == 0 {
+		return false
+	}
+	if (len(s) == 4 && hasPrefixFoldBytes(s, "true")) || (len(s) == 5 && hasPrefixFoldBytes(s, "false")) {
+		return true
+	}
+	for _, c := range s {
+		if !jsonDigit(c) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasTemplateLiteralComparisonTautology(expr []byte) bool {
+	s := trimASCIISpaceBytes(expr)
+	for i := 0; i+1 < len(s); i++ {
+		opLen := 0
+		if (s[i] == '=' || s[i] == '!') && s[i+1] == '=' {
+			opLen = 2
+			if i+2 < len(s) && s[i+2] == '=' {
+				opLen = 3
+			}
+		} else if s[i] == '<' && s[i+1] == '>' {
+			opLen = 2
+		}
+		if opLen == 0 {
+			continue
+		}
+		l := i - 1
+		for l >= 0 && (s[l] == ' ' || s[l] == '\t') {
+			l--
+		}
+		r := i + opLen
+		for r < len(s) && (s[r] == ' ' || s[r] == '\t') {
+			r++
+		}
+		if l >= 0 && r < len(s) {
+			leftConst := s[l] == '\'' || s[l] == '"'
+			if !leftConst && jsonDigit(s[l]) {
+				k := l
+				for k >= 0 && (jsonDigit(s[k]) || s[k] == '.') {
+					k--
+				}
+				leftConst = k < 0 || !(isASCIIAlphaByte(s[k]) || s[k] == '_')
+			}
+			rightConst := s[r] == '\'' || s[r] == '"'
+			if !rightConst && jsonDigit(s[r]) {
+				k := r
+				for k < len(s) && (jsonDigit(s[k]) || s[k] == '.') {
+					k++
+				}
+				rightConst = k >= len(s) || !(isASCIIAlphaByte(s[k]) || s[k] == '_')
+			}
+			if leftConst && rightConst {
+				return true
+			}
 		}
 	}
 	return false
@@ -312,6 +470,7 @@ func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEnt
 	outsideAlphaRuns := 0
 	inOutsideAlpha := false
 
+	hasDigitCanary := hasDigitOnlyOutsideText(view)
 	i := 0
 	for i < n {
 		topBlock := tmplBlockNone
@@ -324,11 +483,17 @@ func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEnt
 				if end < 0 {
 					return false
 				}
+				if (topBlock == tmplBlockVerbatim || topBlock == tmplBlockRaw) &&
+					bytes.Index(view[i+2:i+2+end], []byte("{%")) >= 0 {
+					nextOpen := bytes.Index(view[i+2:i+2+end], []byte("{%"))
+					i += 2 + nextOpen
+					continue
+				}
 				body := view[i+2 : i+2+end]
 				if hasTemplateExploitToken(body) {
 					return false
 				}
-				if !validateCurlyStmtTag(body, &blockStack, &stackDepth, checkPartialPaths) {
+				if !validateCurlyStmtTag(body, &blockStack, &stackDepth, checkPartialPaths, !hasDigitCanary) {
 					return false
 				}
 				curlyTags++
@@ -368,7 +533,7 @@ func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEnt
 				return false
 			}
 			body := view[i+2 : i+2+end]
-			if !validateCurlyStmtTag(body, &blockStack, &stackDepth, checkPartialPaths) {
+			if !validateCurlyStmtTag(body, &blockStack, &stackDepth, checkPartialPaths, !hasDigitCanary) {
 				return false
 			}
 			curlyTags++
@@ -414,7 +579,7 @@ func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEnt
 			i += openLen + end + openLen
 			continue
 		}
-		if view[i] == '%' && i+1 < n && view[i+1] == '}' {
+		if curlyTags == 0 && view[i] == '%' && i+1 < n && view[i+1] == '}' {
 			return false
 		}
 		if view[i] == '<' && i+1 < n && view[i+1] == '%' {
@@ -469,7 +634,7 @@ func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEnt
 	if !hasBlocks && !hasIdentInExpr && !multiLineExprSuite &&
 		!(emptyTrimExprs > 0 && outsideAlphaRuns >= 4) &&
 		!(hasDotContext && outsideAlphaRuns >= 3) &&
-		!(curlyComments > 0 && curlyExprs == 0 && outsideAlphaRuns >= 3) {
+		!(curlyComments > 0 && curlyExprs == 0 && n >= 12) {
 		return false
 	}
 	return true
@@ -703,6 +868,10 @@ func validateCurlyExprTag(body []byte, stack *[24]templateBlockKind, depth *int,
 				if *depth > 0 && stack[*depth-1] == tmplBlockBlock {
 					return true, false, true, false, false, true
 				}
+			case "break", "continue":
+				if kEnd == len(t) && *depth > 0 && stack[*depth-1] == tmplBlockBlock {
+					return true, false, true, false, false, true
+				}
 			case "i18n.tr", ".i18n.tr", "locale.tr", ".locale.tr", "ctx.locale.tr", "svg":
 				if kEnd < len(t) {
 					isDispHelper = true
@@ -746,7 +915,7 @@ func validateCurlyExprTag(body []byte, stack *[24]templateBlockKind, depth *int,
 	if quote != 0 {
 		return false, false, false, false, false, false
 	}
-	isBareCall = hasParen && !hasPipeOrComma && t[len(t)-1] == ')'
+	isBareCall = hasParen && !hasPipeOrComma && t[len(t)-1] == ')' && (t[0] != '(' || bytes.IndexByte(t[1:], '(') >= 0)
 	return hasIdent, false, false, isBareCall, isDispHelper, true
 }
 
@@ -856,7 +1025,33 @@ func lookupTemplateBlock(kw string) (openKind templateBlockKind, closeFor templa
 	return tmplBlockNone, tmplBlockNone
 }
 
-func validateCurlyStmtTag(body []byte, stack *[24]templateBlockKind, depth *int, checkPartialPaths bool) bool {
+func hasDigitOnlyOutsideText(view []byte) bool {
+	inTag := false
+	hasDigit := false
+	hasAlpha := false
+	for i := 0; i < len(view); i++ {
+		if !inTag && i+1 < len(view) && view[i] == '{' && (view[i+1] == '%' || view[i+1] == '{' || view[i+1] == '#') {
+			inTag = true
+			i++
+			continue
+		}
+		if inTag && i+1 < len(view) && (view[i] == '%' || view[i] == '}' || view[i] == '#') && view[i+1] == '}' {
+			inTag = false
+			i++
+			continue
+		}
+		if !inTag {
+			if jsonDigit(view[i]) {
+				hasDigit = true
+			} else if isASCIIAlphaByte(view[i]) {
+				hasAlpha = true
+			}
+		}
+	}
+	return hasDigit && !hasAlpha
+}
+
+func validateCurlyStmtTag(body []byte, stack *[24]templateBlockKind, depth *int, checkPartialPaths bool, allowMultiLineBoolIf bool) bool {
 	inVerbatim := *depth > 0 && (stack[*depth-1] == tmplBlockVerbatim || stack[*depth-1] == tmplBlockRaw || stack[*depth-1] == tmplBlockComment)
 	t, _ := trimTemplateTagModifiers(body)
 	if len(t) == 0 {
@@ -930,6 +1125,11 @@ func validateCurlyStmtTag(body []byte, stack *[24]templateBlockKind, depth *int,
 	}
 
 	rest := trimASCIISpaceBytes(t[kEnd:])
+	if ((openKind == tmplBlockIf || openKind == tmplBlockUnless || kw == "elif" || kw == "elsif") &&
+		hasTemplateLiteralComparisonTautology(rest)) ||
+		(!allowMultiLineBoolIf && (openKind == tmplBlockIf || openKind == tmplBlockUnless) && isTemplateStandaloneConstCondition(rest)) {
+		return false
+	}
 	if openKind == tmplBlockBlock {
 		bNameEnd := 0
 		for bNameEnd < len(rest) && (isASCIIAlphaByte(rest[bNameEnd]) || rest[bNameEnd] == '_' || jsonDigit(rest[bNameEnd])) {
@@ -1032,4 +1232,334 @@ func validateEJSTagBody(body []byte, checkPartialPaths bool) bool {
 		return false
 	}
 	return true
+}
+
+func isSafePugRelTemplatePath(p []byte) bool {
+	if len(p) < 5 || len(p) > 256 || p[0] == '/' || p[0] == '\\' {
+		return false
+	}
+	if !(hasSuffixFoldBytes(p, ".pug") || hasSuffixFoldBytes(p, ".jade")) {
+		return false
+	}
+	if bytes.Count(p, []byte("..")) > 2 ||
+		containsAnyFold(p, "/etc/", "/proc/", "/var/", "/root/", ".env", "passwd", "shadow", "win.ini", "web.config") {
+		return false
+	}
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if !(isASCIIAlphaByte(c) || jsonDigit(c) || c == '_' || c == '-' || c == '.' || c == '/') {
+			return false
+		}
+		if c == '.' && i+1 < len(p) && p[i+1] == '.' {
+			if (i > 0 && p[i-1] != '/') || i+2 >= len(p) || p[i+2] != '/' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func hasSuffixFoldBytes(b []byte, lowerSuffix string) bool {
+	m := len(lowerSuffix)
+	return len(b) >= m && hasPrefixFoldBytes(b[len(b)-m:], lowerSuffix)
+}
+
+func isSimplePugIdent(b []byte) bool {
+	if len(b) == 0 || len(b) > 64 || !(isASCIIAlphaByte(b[0]) || b[0] == '_') {
+		return false
+	}
+	for i := 1; i < len(b); i++ {
+		c := b[i]
+		if !(isASCIIAlphaByte(c) || jsonDigit(c) || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func isSafePugRelativeScriptAttr(attr []byte) bool {
+	t := trimASCIISpaceBytes(attr)
+	if !hasPrefixFoldBytes(t, "src=") || len(t) < 9 {
+		return false
+	}
+	val := trimASCIISpaceBytes(t[4:])
+	if len(val) < 5 || (val[0] != '\'' && val[0] != '"') || val[len(val)-1] != val[0] {
+		return false
+	}
+	inner := val[1 : len(val)-1]
+	if len(inner) < 4 || inner[0] == '/' || !hasSuffixFoldBytes(inner, ".js") || bytes.Contains(inner, []byte("..")) {
+		return false
+	}
+	for i := 0; i < len(inner); i++ {
+		c := inner[i]
+		if !(isASCIIAlphaByte(c) || jsonDigit(c) || c == '_' || c == '-' || c == '.' || c == '/') {
+			return false
+		}
+	}
+	return true
+}
+
+func checkDeclarativePugTemplate(view []byte) bool {
+	b := trimASCIISpaceBytes(view)
+	if len(b) < 12 || len(b) > 4096 || !containsAnyFold(b, ".pug", ".jade") {
+		return false
+	}
+	if bytes.IndexByte(b, '<') >= 0 || bytes.IndexByte(b, '>') >= 0 ||
+		bytes.IndexByte(b, '`') >= 0 || bytes.IndexByte(b, ';') >= 0 || bytes.IndexByte(b, '\\') >= 0 ||
+		bytes.Contains(b, []byte("!{")) || bytes.Contains(b, []byte("//")) ||
+		containsAnyFold(b, "javascript:", "vbscript:", "data:", "http:", "https:", "eval(", "exec(", "require(", "process.", "__") {
+		return false
+	}
+	hasDirective := false
+	start := 0
+	lineIdx := 0
+	for start <= len(b) {
+		end := bytes.IndexByte(b[start:], '\n')
+		var line []byte
+		if end < 0 {
+			line = b[start:]
+			start = len(b) + 1
+		} else {
+			line = b[start : start+end]
+			start += end + 1
+		}
+		t := trimASCIISpaceBytes(line)
+		if len(t) == 0 {
+			continue
+		}
+		if hasPrefixFoldBytes(t, "extends ") || hasPrefixFoldBytes(t, "extend ") || hasPrefixFoldBytes(t, "include ") {
+			sp := bytes.IndexByte(t, ' ')
+			if sp < 0 || !isSafePugRelTemplatePath(trimASCIISpaceBytes(t[sp+1:])) {
+				return false
+			}
+			hasDirective = true
+			lineIdx++
+			continue
+		}
+		if lineIdx == 0 {
+			return false
+		}
+		if hasPrefixFoldBytes(t, "block prepend ") || hasPrefixFoldBytes(t, "block append ") {
+			if !isSimplePugIdent(trimASCIISpaceBytes(t[14:])) {
+				return false
+			}
+			lineIdx++
+			continue
+		}
+		if hasPrefixFoldBytes(t, "block ") || hasPrefixFoldBytes(t, "prepend ") || hasPrefixFoldBytes(t, "append ") {
+			sp := bytes.IndexByte(t, ' ')
+			if sp < 0 || !isSimplePugIdent(trimASCIISpaceBytes(t[sp+1:])) {
+				return false
+			}
+			lineIdx++
+			continue
+		}
+		// Indented static tag declaration, e.g. script(src='foo.js')
+		if line[0] != ' ' && line[0] != '\t' {
+			return false
+		}
+		pOpen := bytes.IndexByte(t, '(')
+		if pOpen <= 0 || t[len(t)-1] != ')' {
+			return false
+		}
+		tagName := t[:pOpen]
+		if !isSimplePugIdent(tagName) {
+			return false
+		}
+		attrBody := t[pOpen+1 : len(t)-1]
+		if hasPrefixFoldBytes(tagName, "script") && len(tagName) == 6 {
+			if !isSafePugRelativeScriptAttr(attrBody) {
+				return false
+			}
+		} else if bytes.Contains(attrBody, []byte("#{")) || containsAnyFold(attrBody, "on", "srcdoc", "href=") {
+			return false
+		}
+		lineIdx++
+	}
+	return hasDirective
+}
+
+func checkDeclarativeMakoTemplate(view []byte, checkPartialPaths bool) bool {
+	n := len(view)
+	if n < 16 || n > 8192 || (!containsAnyFold(view, "<%def ", "<%block ", "<%page ") || !bytes.Contains(view, []byte("${"))) {
+		return false
+	}
+	if (checkPartialPaths && hasSlashAdjacentDotDot(view)) ||
+		containsAnyFold(view,
+			"import ", "__", "os.", "sys.", "subprocess", "popen", "system(", "eval(", "exec(",
+			"open(", "getattr", "setattr", "globals", "builtins", "module", "runtime",
+			"processbuilder", "jndi:", "<script", "javascript:", "vbscript:", "onerror", "onload", "onclick", "<!entity") {
+		return false
+	}
+	makoBlocks := 0
+	openDefs := 0
+	openBlocks := 0
+	openCalls := 0
+	exprCount := 0
+	i := 0
+	for i < n {
+		if view[i] == '<' && i+2 < n && view[i+1] == '/' && view[i+2] == '%' {
+			if hasPrefixFoldBytes(view[i:], "</%def>") {
+				if openDefs <= 0 {
+					return false
+				}
+				openDefs--
+				i += len("</%def>")
+				continue
+			}
+			if hasPrefixFoldBytes(view[i:], "</%block>") {
+				if openBlocks <= 0 {
+					return false
+				}
+				openBlocks--
+				i += len("</%block>")
+				continue
+			}
+			if hasPrefixFoldBytes(view[i:], "</%call>") {
+				if openCalls <= 0 {
+					return false
+				}
+				openCalls--
+				i += len("</%call>")
+				continue
+			}
+			return false
+		}
+		if view[i] == '<' && i+1 < n && view[i+1] == '%' {
+			if hasPrefixFoldBytes(view[i:], "<%def ") || hasPrefixFoldBytes(view[i:], "<%block ") ||
+				hasPrefixFoldBytes(view[i:], "<%page ") || hasPrefixFoldBytes(view[i:], "<%namespace ") ||
+				hasPrefixFoldBytes(view[i:], "<%self:") || hasPrefixFoldBytes(view[i:], "<%call ") {
+				isDef := hasPrefixFoldBytes(view[i:], "<%def ")
+				isBlk := hasPrefixFoldBytes(view[i:], "<%block ")
+				isCall := hasPrefixFoldBytes(view[i:], "<%call ")
+				j := i + 2
+				var q byte
+				for j < n {
+					if q != 0 {
+						if view[j] == '\\' {
+							j += 2
+							continue
+						}
+						if view[j] == q {
+							q = 0
+						}
+						j++
+						continue
+					}
+					if view[j] == '"' || view[j] == '\'' {
+						q = view[j]
+						j++
+						continue
+					}
+					if view[j] == '>' {
+						break
+					}
+					j++
+				}
+				if j >= n || q != 0 {
+					return false
+				}
+				selfClose := view[j-1] == '/'
+				if !selfClose {
+					if isDef {
+						openDefs++
+					} else if isBlk {
+						openBlocks++
+					} else if isCall {
+						openCalls++
+					} else {
+						return false
+					}
+				}
+				makoBlocks++
+				i = j + 1
+				continue
+			}
+			// Python code block <% ... %>: only permit simple constant assignments without calls or semicolons.
+			end := findTemplateTagClose(view[i+2:], '%', '>')
+			if end < 0 {
+				return false
+			}
+			code := trimASCIISpaceBytes(view[i+2 : i+2+end])
+			if bytes.IndexByte(code, '(') >= 0 || bytes.IndexByte(code, ';') >= 0 ||
+				bytes.IndexByte(code, '`') >= 0 || hasTemplateExploitToken(code) {
+				return false
+			}
+			i += 2 + end + 2
+			continue
+		}
+		if view[i] == '$' && i+1 < n && view[i+1] == '{' {
+			j := i + 2
+			depth := 1
+			var q byte
+			for j < n && depth > 0 {
+				if q != 0 {
+					if view[j] == '\\' {
+						j += 2
+						continue
+					}
+					if view[j] == q {
+						q = 0
+					}
+					j++
+					continue
+				}
+				if view[j] == '"' || view[j] == '\'' {
+					q = view[j]
+					j++
+					continue
+				}
+				if view[j] == '{' {
+					depth++
+				} else if view[j] == '}' {
+					depth--
+					if depth == 0 {
+						break
+					}
+				}
+				j++
+			}
+			if depth != 0 || q != 0 {
+				return false
+			}
+			body := trimASCIISpaceBytes(view[i+2 : j])
+			if len(body) == 0 || hasTemplateExploitToken(body) || bytes.Contains(body, []byte("${")) {
+				return false
+			}
+			exprCount++
+			i = j + 1
+			continue
+		}
+		i++
+	}
+	if makoBlocks == 0 || exprCount == 0 || openDefs != 0 || openBlocks != 0 || openCalls != 0 {
+		return false
+	}
+	// Check line-level Mako control blocks (% for / % endfor, % if / % endif).
+	lineDepth := 0
+	start := 0
+	for start <= n {
+		end := bytes.IndexByte(view[start:], '\n')
+		var line []byte
+		if end < 0 {
+			line = view[start:]
+			start = n + 1
+		} else {
+			line = view[start : start+end]
+			start += end + 1
+		}
+		t := trimASCIISpaceBytes(line)
+		if len(t) > 1 && t[0] == '%' && t[1] != '>' {
+			rest := trimASCIISpaceBytes(t[1:])
+			if hasPrefixFoldBytes(rest, "for ") || hasPrefixFoldBytes(rest, "if ") {
+				lineDepth++
+			} else if hasPrefixFoldBytes(rest, "endfor") || hasPrefixFoldBytes(rest, "endif") {
+				if lineDepth <= 0 {
+					return false
+				}
+				lineDepth--
+			}
+		}
+	}
+	return lineDepth == 0
 }

@@ -191,11 +191,16 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		}
 		if simple && displayField(e, sc, m.container == httpJSON) ||
 			quotedJSONDisplay(f, m, sc, e) || w.context.xml && escapedXMLDisplay(f, m, sc, e) {
+			if dst != nil && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
+				verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+				dst.verifiedTemplate = true
+			}
 			return HTTPResolvedTemplate
 		}
 	}
 	if (v[DimPrimTemplateExpr] >= minHTTPValueRisk || v[Dim2xSubSSTIEngine] >= minHTTPValueRisk ||
-		(v[DimPrimPathTraversal] >= minHTTPValueRisk && sc.HasFlag(e.flags.erbOpenTag))) &&
+		sc.HasFlag(e.flags.erbOpenTag) || sc.HasFlag(e.flags.tmplDelims) ||
+		(v[DimPrimPathTraversal] >= minHTTPValueRisk && hasPugExtensionCue(w.frame.batch.rawSlices, index, sc))) &&
 		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
 		verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
 		if dst != nil {

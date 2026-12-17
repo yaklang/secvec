@@ -211,7 +211,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		(screen && (r.Regions.Stats.PaddingBypassHits > 0 ||
 			r.Regions.Stats.XMLFlags&HTTPXMLBillionLaughs != 0 ||
 			r.Regions.Stats.GraphQLFlags&(HTTPGraphQLAliasAmplification|HTTPGraphQLDirectiveOverload|HTTPGraphQLDepthExcess) != 0)) {
-		out.Attribution.Source = HTTPAlertSignal
+		if c.flags&(HTTPRepeatedInvalidEncoding|HTTPActiveUpload|HTTPExposureProbe|HTTPEncodedNUL|HTTPEncodedPath) != 0 && c.signalLoc != "" {
+			out.Attribution = HTTPAttribution{Source: HTTPAlertSignal, Index: c.signalIndex, Location: c.signalLoc}
+		} else {
+			out.Attribution.Source = HTTPAlertSignal
+		}
 		out.Alert, out.Review = true, false
 		return out, nil
 	}

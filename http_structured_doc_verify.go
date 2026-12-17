@@ -14,17 +14,18 @@ import (
 // imports or schemaLocation attributes, zero XSLT instructions, zero active
 // HTML/XSS tags or event handlers, and zero slash-adjacent path traversal.
 func verifiedInertXMLDocument(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	urlCarrier := f.loc == LocQuery || m.container == httpForm
+	st := &sc.Stats
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
-	if (f.loc != LocBody && f.loc != LocQuery && !customHeader) || m.component != httpValueOnly ||
+	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+	if (f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader) || m.component != httpValueOnly ||
 		m.truncated || m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.noTrack ||
-		(urlCarrier && m.invalidEscapes != 0) || (!urlCarrier && hasPercentHexEscape(raw)) ||
+		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && hasPercentHexEscape(raw)) ||
 		isNavigationTarget(f.name) {
 		return false
 	}
-	st := &sc.Stats
 	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || hasUnsafeJSONUnicodeEscape(raw))
-	if st.BytesTotal != len(f.value) || len(raw) != len(f.value) || st.BytesTotal < 16 || st.BytesTotal > 16384 ||
+	if !isFullFieldScan(raw, f, m, st) || st.BytesTotal < 16 || st.BytesTotal > 16384 ||
 		!st.ValidUTF8 || st.NullBytes != 0 || st.B64Len != 0 ||
 		st.EvasionUnicodeHits != 0 || st.BidiMarkHits != 0 || hexEscBad {
 		return false
@@ -33,7 +34,7 @@ func verifiedInertXMLDocument(raw []byte, f httpParamRef, m *httpFieldMeta, sc *
 	if st.HasDecoded {
 		if st.NormLen <= 0 || !st.NormValidUTF8 || st.NestedLayers > 1 ||
 			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
-			(urlCarrier && hasPercentEncodedAlnum(raw)) || hasPercentHexEscape(sc.NormBytes()) {
+			(percentCarrier && hasSelectivePercentAlnum(raw)) || hasPercentHexEscape(sc.NormBytes()) {
 			return false
 		}
 	}
@@ -360,17 +361,18 @@ func validateXMLAttributes(attrs []byte) bool {
 // with zero execution/prototype-chain sinks) and clean relative-path JSON
 // project config files (such as tsconfig.json "extends": "../../../tsconfig.json").
 func verifiedInertCodeConfigSnippet(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	urlCarrier := f.loc == LocQuery || m.container == httpForm
+	st := &sc.Stats
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
-	if (f.loc != LocBody && f.loc != LocQuery && !customHeader) || m.component != httpValueOnly ||
+	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+	if (f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader) || m.component != httpValueOnly ||
 		m.truncated || m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.noTrack ||
-		(urlCarrier && m.invalidEscapes != 0) || (!urlCarrier && hasPercentHexEscape(raw)) ||
+		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && hasPercentHexEscape(raw)) ||
 		isNavigationTarget(f.name) {
 		return false
 	}
-	st := &sc.Stats
 	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || hasUnsafeJSONUnicodeEscape(raw))
-	if st.BytesTotal != len(f.value) || len(raw) != len(f.value) || st.BytesTotal < 24 || st.BytesTotal > 8192 ||
+	if !isFullFieldScan(raw, f, m, st) || st.BytesTotal < 24 || st.BytesTotal > 8192 ||
 		!st.ValidUTF8 || st.NullBytes != 0 || st.B64Len != 0 ||
 		st.EvasionUnicodeHits != 0 || st.BidiMarkHits != 0 || hexEscBad {
 		return false
@@ -379,7 +381,7 @@ func verifiedInertCodeConfigSnippet(raw []byte, f httpParamRef, m *httpFieldMeta
 	if st.HasDecoded {
 		if st.NormLen <= 0 || !st.NormValidUTF8 || st.NestedLayers > 1 ||
 			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
-			(urlCarrier && hasPercentEncodedAlnum(raw)) || hasPercentHexEscape(sc.NormBytes()) {
+			(percentCarrier && hasSelectivePercentAlnum(raw)) || hasPercentHexEscape(sc.NormBytes()) {
 			return false
 		}
 	}

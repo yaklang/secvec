@@ -847,11 +847,14 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 		st := &sc.Stats
 		f := w.frame.batch.slots[i]
 		var allowedDecodeWS uint64
-		if f.loc == LocBody || f.loc == LocQuery {
+		if f.loc == LocBody || f.loc == LocQuery || f.loc == LocCookie || (f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))) {
 			allowedDecodeWS = (1 << '\t') | (1 << '\n') | (1 << '\r')
 		}
+		strictPct := f.loc == LocQuery || (f.loc == LocBody && meta.container == httpForm)
+		onlyMakoDefPct := !strictPct && st.ValidUTF8 && uint(i) < uint(len(w.frame.batch.rawSlices)) &&
+			!hasNonLiteralPercentHexEscape(w.frame.batch.rawSlices[i])
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
-			st.HasDecoded && (!st.NormValidUTF8 || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeWS != 0 || st.NormByteMask[1]>>63 != 0) {
+			st.HasDecoded && ((!st.NormValidUTF8 && !onlyMakoDefPct) || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeWS != 0 || st.NormByteMask[1]>>63 != 0) {
 			w.values.hardAnomaly = true
 		}
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
@@ -930,6 +933,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			path := w.embed.sc.NormBytes()
 			tail := path[max(0, len(path)-httpPrivateTailBytes):]
 			if httpPrivateTarget(string(tail), len(tail)) {
+				w.context.recordFieldSignal(index, f.loc)
 				w.context.flags |= HTTPExposureProbe
 			}
 		}

@@ -521,7 +521,8 @@ func versionListText(m *httpFieldMeta, st *ragel.StreamStats) bool {
 // combined traversal + file paths and hard protocol findings actionable.
 // Ambiguous matches require review even when the scan budget ran out.
 func (s *httpValueSlot) ambiguous() bool {
-	if s.hardSubshell || s.arithProbe {
+	if s.hardSubshell || s.arithProbe ||
+		(s.activeTagSink && s.vector[DimValueBody] > 0 && s.vector[DimValueForm] == 0 && s.vector[DimValueJSON] == 0) {
 		return false
 	}
 	v := &s.vector
@@ -694,7 +695,7 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	v := &s.vector
 	if f.loc == LocPath || meta.component != httpValueOnly || v[DimValueMixed] != 0 ||
 		meta.truncated || meta.broken || meta.conflict || meta.overflow ||
-		st.BytesTotal != len(f.value) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
+		!isFullFieldScan(raw, f, meta, st) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
 		st.HasDecoded && (st.NormLen <= 0 || !st.NormValidUTF8) ||
 		reservedHTTPKey([]byte(f.name)) || isNavigationTarget(f.name) ||
 		s.launch || s.canary || s.obfuscated || s.redirect || s.sqlEvidence || s.markupPair {
@@ -702,14 +703,28 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	}
 	hasDec := st.HasDecoded
 	hasB64 := st.B64Len > 0
-	if meta.invalidEscapes == 0 && !meta.residual && !s.template && !s.eventAttr &&
-		v[Dim2xSubURLAuthorityRisk] < .70 && v[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk &&
+	isCleanJSONBody := f.loc == LocBody && meta.container == httpJSON && st.Ctrls == 0 && !hasNonLiteralPercentHexEscape(raw)
+	crlfOK := v[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk || (isCleanJSONBody && v[Dim2xSubCRLFHeaderSplit] < .70)
+	corrMask := e.corroboratedFlags
+	if isCleanJSONBody {
+		nlID := uint(e.flags.hasEncNewline)
+		if nlID/64 < uint(len(corrMask)) {
+			corrMask[nlID/64] &^= uint64(1) << (nlID % 64)
+		}
+	}
+	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
+	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && meta.container == httpForm) ||
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+	if (!percentCarrier || meta.invalidEscapes == 0) &&
+		(!meta.residual || (hasDec && st.NestedLayers <= 1 && !hasPercentHexEscape(sc.NormBytes())) || (!hasDec && !hasPercentHexEscape(raw))) &&
+		!s.template && !s.eventAttr &&
+		v[Dim2xSubURLAuthorityRisk] < .70 && crlfOK &&
 		v[Dim2xSubAuthJWTTamper] < .70 && v[Dim2xEvasionPackerObfusc] < .70 &&
 		!hasCompletedAttackChain(sc, e, ragel.TrackRaw) &&
 		(!hasDec || !hasCompletedAttackChain(sc, e, ragel.TrackDecoded)) &&
 		(!hasB64 || !hasCompletedAttackChain(sc, e, ragel.TrackBase64)) &&
-		!sc.TrackHasAnyFlag(ragel.TrackRaw, &e.corroboratedFlags) &&
-		(!hasDec || !sc.TrackHasAnyFlag(ragel.TrackDecoded, &e.corroboratedFlags)) &&
+		!sc.TrackHasAnyFlag(ragel.TrackRaw, &corrMask) &&
+		(!hasDec || !sc.TrackHasAnyFlag(ragel.TrackDecoded, &corrMask)) &&
 		sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore) == 0 &&
 		(!hasDec || sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) == 0) {
 		s.uncorroborated = true

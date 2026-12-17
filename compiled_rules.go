@@ -768,6 +768,9 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	opQuoteOrTaut := b.Cat(CatLogicComp, ragel.Alt(
 		reAtom(b, `or '[a-z0-9_]{1,16}'\s*=\s*n?'[a-z0-9_]`),
 		reAtom(b, `or '[a-z0-9_]{1,16}'\s+in\s*\('[a-z0-9_]`),
+		reAtom(b, `['"\)]\s*order\s+by\s+[0-9]{1,6}\s*(?:--|#|/\*)`),
+		reAtom(b, `['"]\s+or\s+@[a-z_][a-z0-9_]{0,10}[\s)]*--`),
+		reAtom(b, `['"]\s+or\s+[a-z]{2,8}\s*\([^)]{0,10}\)[\s)]*--`),
 		b.GuardPrevBoundary(nonWordMask, reAtom(b, `or\s+[0-9]+\s+between\s+[0-9]+\s+and\s+[0-9]+`)),
 		safeLitGroup(b,
 			"' or 1", "\" or 1", "') or (",
@@ -1227,7 +1230,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"\"prototype\":", "%n%n", "%08x.%08x", "%x.%x.%x", "%s%s%s%s", "%p.%p.%p",
 		"%x%x%x", "%p%p%p", "%d%d%d", "%%%%%%", "%#012", "%.102", "%.204", "%.409"))
 
-	opSQLOrderBy := b.Cat(CatSQLVerb, reAtom(b, `order\s+by\s+[0-9]{1,4}\s*(?:--|#|/\*)`))
+	opSQLOrderBy := b.Cat(CatSQLVerb, reAtom(b, `order\s+by\s+[0-9]{1,6}\s*(?:--|#|/\*)`))
 
 	opReconScanner := b.Cat(CatEventProto, safeLitGroup(b,
 		// Security scanner UAs & fingerprints

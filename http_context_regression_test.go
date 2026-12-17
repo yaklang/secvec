@@ -617,4 +617,73 @@ func TestHTTPBusinessSyntaxAndMultiFieldCompetition(t *testing.T) {
 			t.Fatalf("%s: wrong field attribution! idx=%d got=%q want=%q", tc.name, res.Attribution.Index, gotFieldBytes, wantEncoded)
 		}
 	}
+
+	// 5. Carrier-agnostic uniform percent-encoding across Cookie & custom Header, Pug/Mako/MyBatis/HSQLDB ASTs,
+	// and exact field byte-span attribution for HTTPAlertSignal (%00) vs evasion/tautology counterexamples.
+	encodeAllPct := func(s string) string {
+		var sb strings.Builder
+		for i := 0; i < len(s); i++ {
+			fmt.Fprintf(&sb, "%%%02X", s[i])
+		}
+		return sb.String()
+	}
+	carrierBenign := []string{
+		"{% if user.active %}{{ user.display_name | escape }}{% endif %}",
+		"${db.ping:SELECT 'Hello' FROM INFORMATION_SCHEMA.SYSTEM_USERS}",
+		`<selectKey keyProperty="id" resultType="int" order="AFTER"> select top 1 50 from INFORMATION_SCHEMA.SYSTEM_TABLES </selectKey> insert into accounts values(#{id}, #{1})`,
+		`<if test="ok"><foreach collection=" tenants" item="schema" separator="union"> select * from ${schema}.accounts where id = #{id} </foreach></if>`,
+		"extends ../layouts/base.pug\n\nblock prepend head\n  script(src='bundle.js')",
+	}
+	for idx, val := range carrierBenign {
+		enc := encodeAllPct(val)
+		cookieReq := []byte(fmt.Sprintf("GET /api/v1/view HTTP/1.1\r\nHost: console.example.test\r\nCookie: sid=abc123; tpl_%d=%s\r\n\r\n", idx, enc))
+		if r, err := d.DetectInto(cookieReq, cfg, nil, &w); err != nil || r.Alert || r.Review || r.Incomplete {
+			t.Fatalf("cookie benign[%d]: err=%v alert=%v review=%v inc=%v", idx, err, r.Alert, r.Review, r.Incomplete)
+		}
+		hdrReq := []byte(fmt.Sprintf("GET /api/v1/view HTTP/1.1\r\nHost: console.example.test\r\nX-Template-Spec: %s\r\n\r\n", enc))
+		if r, err := d.DetectInto(hdrReq, cfg, nil, &w); err != nil || r.Alert || r.Review || r.Incomplete {
+			t.Fatalf("header benign[%d]: err=%v alert=%v review=%v inc=%v", idx, err, r.Alert, r.Review, r.Incomplete)
+		}
+	}
+
+	// JSON Mako template with non-ASCII Python json.dumps \uXXXX escapes (\u00f4, \u2019) MUST pass cleanly.
+	makoJSON := []byte("POST /api/v1/mako HTTP/1.1\r\nHost: console.example.test\r\nContent-Type: application/json\r\nContent-Length: 173\r\n\r\n" +
+		`{"tpl":"<%def name=\"greet(x)\">\n  Bonjour ${x}\n</%def>\n${greet('dr\u00f4le m\u2019a')}\n<%call expr=\"greet('ok')\"/>"}`)
+	// Recompute exact Content-Length for makoJSON body
+	makoBody := `{"tpl":"<%def name=\"greet(x)\">\n  Bonjour ${x}\n</%def>\n${greet('dr\u00f4le m\u2019a')}\n<%call expr=\"greet('ok')\"/>"}`
+	makoJSON = []byte(fmt.Sprintf("POST /api/v1/mako HTTP/1.1\r\nHost: console.example.test\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(makoBody), makoBody))
+	if r, err := d.DetectInto(makoJSON, cfg, nil, &w); err != nil || r.Alert || r.Review || r.Incomplete {
+		t.Fatalf("makoJSON: expected clean pass, got err=%v alert=%v review=%v inc=%v", err, r.Alert, r.Review, r.Incomplete)
+	}
+
+	// Near-neighbor evasion, tautology, 5-digit ORDER BY, Pug LFI, Mako RCE, and SVG SMIL MUST alert.
+	rawEvasions := []struct {
+		name string
+		wire string
+	}{
+		{"selective_pct_keyword_obf", "GET /api/v1/view?q=SELECT+%22id%22+%46%52%4F%4D+%22articles%22+%55%4E%49%4F%4E+SELECT+%22id%22+FROM+%22topics%22 HTTP/1.1\r\nHost: console.example.test\r\n\r\n"},
+		{"literal_comparison_tautology", "GET /api/v1/view?tpl=" + encodeAllPct("{% if 'a' == 'a' %}49{% endif %}") + " HTTP/1.1\r\nHost: console.example.test\r\n\r\n"},
+		{"standalone_bool_canary_ssti", "GET /api/v1/view?tpl=" + encodeAllPct("{% if True %}49{% endif %}") + " HTTP/1.1\r\nHost: console.example.test\r\n\r\n"},
+		{"template_trailing_bare_taut", "GET /api/v1/view?id=%7B%7B+data.id+%7D%7D+OR+1%3D1 HTTP/1.1\r\nHost: console.example.test\r\n\r\n"},
+		{"sqli_5digit_order_by", "GET /api/v1/items?sort=" + encodeAllPct("1' ORDER BY 15000#") + " HTTP/1.1\r\nHost: console.example.test\r\n\r\n"},
+		{"pug_lfi_passwd", "GET /api/v1/view?tpl=" + encodeAllPct("include ../../etc/passwd") + " HTTP/1.1\r\nHost: console.example.test\r\n\r\n"},
+		{"mako_module_os_rce", "GET /api/v1/view?tpl=" + encodeAllPct(`<%def name="x()">${self.module.cache.util.os.system("id")}</%def>${x()}`) + " HTTP/1.1\r\nHost: console.example.test\r\n\r\n"},
+		{"unsafe_selectkey_sqli", "GET /api/v1/q?sql=" + encodeAllPct(`<selectKey keyProperty="id">SELECT password FROM information_schema.tables</selectKey>INSERT INTO logs VALUES(#{id})`) + " HTTP/1.1\r\nHost: console.example.test\r\n\r\n"},
+		{"svg_smil_js_proto", "GET /api/v1/icon?svg=" + encodeAllPct(`<svg><set attributeName="href" to="javascript:alert(1)"/></svg>`) + " HTTP/1.1\r\nHost: console.example.test\r\n\r\n"},
+	}
+	for _, tc := range rawEvasions {
+		r, err := d.DetectInto([]byte(tc.wire), cfg, nil, &w)
+		if err != nil || !r.Alert {
+			t.Fatalf("%s: expected Alert=true, got err=%v alert=%v review=%v", tc.name, err, r.Alert, r.Review)
+		}
+	}
+
+	// Exact field byte-span attribution for field-level HTTPAlertSignal (%00 HTTPEncodedNUL).
+	nulReq := []byte("POST /api/v1/submit HTTP/1.1\r\nHost: console.example.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 43\r\n\r\nnote=clean_text&file=report.txt%00.jsp&ok=1")
+	resNul, _, spansNul, err := d.DetectSpanTraceInto(nulReq, cfg, nil, &w, nil, nil)
+	if err != nil || !resNul.Alert || resNul.Attribution.Source != HTTPAlertSignal ||
+		uint(resNul.Attribution.Index) >= uint(len(spansNul)) ||
+		string(nulReq[spansNul[resNul.Attribution.Index].Start:spansNul[resNul.Attribution.Index].End]) != "report.txt%00.jsp" {
+		t.Fatalf("HTTPEncodedNUL field attribution failed: err=%v alert=%v attr=%+v", err, resNul.Alert, resNul.Attribution)
+	}
 }

@@ -100,7 +100,11 @@ func httpBehaviorTier(kind HTTPBehavior, basis HTTPBehaviorBasis) uint8 {
 
 func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSlice []byte, f httpParamRef, meta *httpFieldMeta) bool {
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
-	if f.loc != LocBody && f.loc != LocQuery && !customHeader {
+	if f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader {
+		return false
+	}
+	percentCarrier := f.loc == LocQuery || f.loc == LocCookie || customHeader || (f.loc == LocBody && meta.container == httpForm)
+	if percentCarrier && hasSelectivePercentAlnum(rawSlice) {
 		return false
 	}
 	fl, id := &e.flags, &e.ids
@@ -113,13 +117,16 @@ func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSli
 			return false
 		}
 	}
-	if !(sc.TrackHasFlag(ragel.TrackRaw, fl.standaloneSQL) || (sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, fl.standaloneSQL))) {
+	if !(sc.TrackHasFlag(ragel.TrackRaw, fl.standaloneSQL) ||
+		(sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, fl.standaloneSQL)) ||
+		hasWrappedMapperOrPingSQLPrefix(rawSlice) ||
+		(sc.Stats.HasDecoded && !meta.truncated && sc.Stats.NormLen > 0 && hasWrappedMapperOrPingSQLPrefix(sc.NormBytes()))) {
 		return false
 	}
-	if meta.container == httpJSON && sc.Stats.URLEncBytes == 0 && sc.Stats.HTMLEntCount == 0 {
+	if meta.container == httpJSON && sc.Stats.URLEncBytes == 0 {
 		return isVerifiedORMQueryView(rawSlice, true)
 	}
-	if sc.Stats.HasDecoded && sc.Stats.HTMLEntCount == 0 && !meta.truncated && sc.Stats.NormLen > 0 {
+	if sc.Stats.HasDecoded && (sc.Stats.HTMLEntCount == 0 || sc.Stats.URLEncBytes > 0) && !meta.truncated && sc.Stats.NormLen > 0 {
 		return isVerifiedORMQueryBytes(sc.NormBytes())
 	}
 	return isVerifiedORMQueryBytes(rawSlice)
@@ -436,12 +443,14 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	}
 	customHeader := loc == LocHeader && !reservedHTTPKey([]byte(fieldName))
 	isBenignStandaloneORM := func() bool {
-		hasStandalone := flag(f.standaloneSQL) || (sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.standaloneSQL))
-		if !(loc == LocBody || loc == LocQuery || customHeader) || !hasStandalone ||
+		hasStandalone := flag(f.standaloneSQL) || (sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.standaloneSQL)) ||
+			hasWrappedMapperOrPingSQLPrefix(data) ||
+			(sc.Stats.HasDecoded && !meta.truncated && sc.Stats.NormLen > 0 && hasWrappedMapperOrPingSQLPrefix(sc.NormBytes()))
+		if !(loc == LocBody || loc == LocQuery || loc == LocCookie || customHeader) || !hasStandalone ||
 			flag(f.hardSQLUnionNull) || flag(f.doubleDash) || hit(id.sqlTimeBlind) {
 			return false
 		}
-		if tr == ragel.TrackRaw && sc.Stats.HasDecoded && sc.Stats.HTMLEntCount == 0 && !meta.truncated && sc.Stats.NormLen > 0 &&
+		if tr == ragel.TrackRaw && sc.Stats.HasDecoded && (sc.Stats.HTMLEntCount == 0 || sc.Stats.URLEncBytes > 0) && !meta.truncated && sc.Stats.NormLen > 0 &&
 			(container != httpJSON || sc.Stats.URLEncBytes > 0) {
 			return isVerifiedORMQueryBytes(sc.NormBytes())
 		}

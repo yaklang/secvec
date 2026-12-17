@@ -207,12 +207,17 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 			dst.eventAttr = sc.TrackChainHits(ragel.TrackRaw, e.ids.xssEventAttr) > 0 ||
 				x.decoded() && sc.TrackChainHits(ragel.TrackDecoded, e.ids.xssEventAttr) > 0
 			if !st.HasFences {
+				rawSlice := w.frame.batch.rawSlices[index]
+				hasIframe := indexFoldBytes(rawSlice, "<iframe") >= 0 ||
+					(x.decoded() && indexFoldBytes(sc.NormBytes(), "<iframe") >= 0)
 				for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 					if tr == ragel.TrackDecoded && !x.decoded() {
 						break
 					}
 					if sc.TrackHasFlag(tr, e.flags.hardXSS) ||
-						sc.TrackUnfencedHits(tr, e.ids.xssScriptOpen) > 0 {
+						sc.TrackUnfencedHits(tr, e.ids.xssScriptOpen) > 0 ||
+						(v[DimPrimXSSTagDOM] > 0 && sc.TrackUnfencedHits(tr, e.ids.xssPseudoProto) > 0) ||
+						(hasIframe && sc.TrackUnfencedHits(tr, e.ids.xssEventAttr) > 0) {
 						dst.activeTagSink = true
 					}
 				}

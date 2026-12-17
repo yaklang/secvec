@@ -86,6 +86,8 @@ type httpContextState struct {
 	retrieve             bool
 	fields, cues         int
 	candidateCues        int
+	signalIndex          int
+	signalLoc            ParamLocation
 	conflict, page, xml  bool
 	unresolvedConflict   bool
 	structuralConflict   bool
@@ -187,6 +189,12 @@ func foldedLetters(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 	return role == HTTPRoleText && !isNavigationTarget(f.name)
 }
 
+func (c *httpContextState) recordFieldSignal(index int, loc ParamLocation) {
+	if index >= 0 && loc != "" && c.signalLoc == "" {
+		c.signalIndex, c.signalLoc = index, loc
+	}
+}
+
 // Use the decoder's final statistics while the Ragel lane is live. Legacy
 // single-byte text is common. Do not alert on a UTF-8 error alone.
 func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x, rank float32, st *ragel.StreamStats) {
@@ -231,6 +239,9 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 	}
 	mask := st.NormByteMask
 	if st.NullBytes > 0 || mask[0]&1 != 0 {
+		if index >= 0 && f.loc != "" {
+			c.signalIndex, c.signalLoc = index, f.loc
+		}
 		c.flags |= HTTPEncodedNUL
 	}
 	// Count malformed sequences only in heavily escaped textual values with
@@ -243,6 +254,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 	// are stronger evidence than a single legacy-charset character.
 	if c.screen && !nestedLegacyHTTPURL && !st.NormValidUTF8 && st.NormOverlongLeads >= 2 && st.URLEncBytes >= 6 &&
 		st.NormSpaces == 0 && st.NormAlphas > 0 {
+		c.recordFieldSignal(index, f.loc)
 		c.flags |= HTTPRepeatedInvalidEncoding
 	}
 	// A left/right mark next to digits or punctuation in multilingual prose
@@ -279,6 +291,7 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 			c.flags |= HTTPNestedURLEncoding
 		} else if separator || compact {
 			c.labelPath = c.flags&HTTPEncodedPath == 0 && meta.encodedLabels
+			c.recordFieldSignal(index, f.loc)
 			c.flags |= HTTPEncodedPath
 		} else {
 			c.flags |= HTTPUnusualEncoding

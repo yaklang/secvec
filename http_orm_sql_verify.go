@@ -44,18 +44,52 @@ func (t *sqlToken) isConst() bool {
 // balanced ORM / query-builder SQL statement (or sqlmock assertion) carrying structural ORM
 // parameterization or dialect-quoted identifiers, with zero stacked statements, comments,
 // tautologies, timing/exfiltration/system-catalog primitives, or encoding evasion.
+func findTopLevelSemicolon(b []byte) int {
+	var quote byte
+	inBracket := false
+	for i := 0; i < len(b); i++ {
+		ch := b[i]
+		if quote != 0 {
+			if ch == '\\' {
+				i++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		if inBracket {
+			if ch == ']' {
+				inBracket = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'', '"', '`':
+			quote = ch
+		case '[':
+			inBracket = true
+		case ';':
+			return i
+		}
+	}
+	return -1
+}
+
 func verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x) bool {
-	urlCarrier := f.loc == LocQuery || m.container == httpForm
+	st := &sc.Stats
 	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
-	if (f.loc != LocBody && f.loc != LocQuery && !customHeader) || m.component != httpValueOnly ||
+	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && m.container == httpForm) ||
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+	if (f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader) || m.component != httpValueOnly ||
 		m.truncated || m.broken || m.conflict || m.overflow || m.identifier || m.filename || m.noTrack ||
-		(urlCarrier && m.invalidEscapes != 0) || (!urlCarrier && hasPercentHexEscape(raw)) ||
+		(percentCarrier && m.invalidEscapes != 0) || (!percentCarrier && hasPercentHexEscape(raw)) ||
 		isNavigationTarget(f.name) {
 		return false
 	}
-	st := &sc.Stats
 	hexEscBad := st.HexUniEsc != 0 && (m.container != httpJSON || hasUnsafeJSONUnicodeEscape(raw))
-	if st.BytesTotal != len(f.value) || len(raw) != len(f.value) || st.BytesTotal < 12 || st.BytesTotal > 16384 ||
+	if !isFullFieldScan(raw, f, m, st) || st.BytesTotal < 12 || st.BytesTotal > 16384 ||
 		!st.ValidUTF8 || st.NullBytes != 0 || st.B64Len != 0 ||
 		st.EvasionUnicodeHits != 0 || st.BidiMarkHits != 0 || hexEscBad {
 		return false
@@ -63,12 +97,12 @@ func verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Sc
 	const allowedDecodeCtrls = uint64((1 << '\t') | (1 << '\n') | (1 << '\r'))
 	if st.HasDecoded {
 		maxLayers := 1
-		if st.HTMLEntCount > 0 && urlCarrier {
+		if st.HTMLEntCount > 0 && percentCarrier {
 			maxLayers = 2
 		}
 		if st.NormLen <= 0 || !st.NormValidUTF8 || st.NestedLayers > maxLayers ||
 			(st.NormByteMask[0]&0xffffffff)&^allowedDecodeCtrls != 0 || st.NormByteMask[1]>>63 != 0 ||
-			(urlCarrier && hasPercentEncodedAlnum(raw)) || hasPercentHexEscape(sc.NormBytes()) {
+			(percentCarrier && hasSelectivePercentAlnum(raw)) || hasPercentHexEscape(sc.NormBytes()) {
 			return false
 		}
 	}
@@ -88,11 +122,16 @@ func verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Sc
 		view = sc.NormBytes()
 	}
 
-	hasMyBatis := bytes.Contains(view, []byte("#{")) || bytes.Contains(view, []byte("<include")) ||
+	isPing := isConstantHSQLDBPingSQL(view)
+	hasMyBatis := isPing || bytes.Contains(view, []byte("#{")) || bytes.Contains(view, []byte("<include")) ||
+		indexFoldBytes(view, "<selectkey") >= 0 ||
 		(bytes.Contains(view, []byte("#if(")) && bytes.Contains(view, []byte("@{")))
 	allowedORMFamilyMask := uint64(1<<(DimPrimSQLDML-24) | 1<<(DimPrimSQLFunc-24) |
 		1<<(DimPrimTautology-24) | 1<<(Dim2xSubSQLiTimeError-24) | 1<<(Dim2xSubSQLiUnionStack-24) |
 		1<<(DimPrimCmdShellMeta-24) | 1<<(Dim2xSubCMDiUnix-24) | 1<<(DimPrimPathTraversal-24))
+	if m.container == httpJSON && st.HexUniEsc > 0 && !hexEscBad {
+		allowedORMFamilyMask |= 1 << (Dim2xEvasionPackerObfusc - 24)
+	}
 	if hasMyBatis {
 		allowedORMFamilyMask |= 1<<(DimPrimTemplateExpr-24) | 1<<(Dim2xSubSSTIEngine-24) |
 			1<<(DimPrimXSSTagDOM-24) | 1<<(Dim2xSubXSSBreakout-24)
@@ -160,7 +199,7 @@ func verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Sc
 	if v[DimPrimPathTraversal] >= minHTTPValueRisk && !bytes.Contains(view, []byte(`\..`)) {
 		return false
 	}
-	return isVerifiedORMQueryBytes(view)
+	return isVerifiedORMQueryBytesOpts(view, true)
 }
 
 func isVerifiedORMQueryView(data []byte, isJSON bool) bool {
@@ -168,10 +207,10 @@ func isVerifiedORMQueryView(data []byte, isJSON bool) bool {
 		var jsonBuf [4096]byte
 		unesc, ok := unescapeJSONFieldView(data, jsonBuf[:0])
 		if ok {
-			return isVerifiedORMQueryBytes(unesc)
+			return isVerifiedORMQueryBytesOpts(unesc, false)
 		}
 	}
-	return isVerifiedORMQueryBytes(data)
+	return isVerifiedORMQueryBytesOpts(data, false)
 }
 
 func isForbiddenORMKeyword(w string) bool {
@@ -206,8 +245,115 @@ func isSensitiveUnionIdent(b []byte) bool {
 	return containsAnyFold(b, "password", "passwd", "user_pass", "secret", "api_key", "private_key")
 }
 
+func hasWrappedMapperOrPingSQLPrefix(b []byte) bool {
+	s := trimASCIISpaceBytes(b)
+	if len(s) < 12 {
+		return false
+	}
+	if s[0] == '<' {
+		return hasPrefixFoldBytes(s, "<selectkey") || hasPrefixFoldBytes(s, "<if ") ||
+			hasPrefixFoldBytes(s, "<where") || hasPrefixFoldBytes(s, "<trim ") ||
+			hasPrefixFoldBytes(s, "<choose") || hasPrefixFoldBytes(s, "<foreach ") ||
+			hasPrefixFoldBytes(s, "<include ") || hasPrefixFoldBytes(s, "<![cdata[")
+	}
+	if s[0] == '$' && s[1] == '{' {
+		return isConstantHSQLDBPingSQL(s)
+	}
+	return false
+}
+
+func isConstantHSQLDBPingSQL(view []byte) bool {
+	s := trimASCIISpaceBytes(view)
+	if len(s) < 36 || len(s) > 256 {
+		return false
+	}
+	if s[0] == '$' && s[1] == '{' {
+		if s[len(s)-1] != '}' {
+			return false
+		}
+		colon := bytes.IndexByte(s[2:len(s)-1], ':')
+		if colon <= 0 || colon > 64 {
+			return false
+		}
+		prop := s[2 : 2+colon]
+		if !(isASCIIAlphaByte(prop[0]) || prop[0] == '_') {
+			return false
+		}
+		for i := 1; i < len(prop); i++ {
+			c := prop[i]
+			if !(isASCIIAlphaByte(c) || jsonDigit(c) || c == '_' || c == '.' || c == '-') {
+				return false
+			}
+		}
+		s = trimASCIISpaceBytes(s[2+colon+1 : len(s)-1])
+		if bytes.Contains(s, []byte("${")) || bytes.IndexByte(s, '}') >= 0 {
+			return false
+		}
+	}
+	if len(s) > 0 && s[len(s)-1] == ';' {
+		s = trimASCIISpaceBytes(s[:len(s)-1])
+	}
+	if len(s) < 36 || !hasPrefixFoldBytes(s, "select") || !(s[6] == ' ' || s[6] == '\t' || s[6] == '\n' || s[6] == '\r') {
+		return false
+	}
+	s = trimASCIISpaceBytes(s[6:])
+	if hasPrefixFoldBytes(s, "top") && len(s) > 4 && (s[3] == ' ' || s[3] == '\t') {
+		s = trimASCIISpaceBytes(s[3:])
+		if len(s) < 2 || s[0] != '1' || !(s[1] == ' ' || s[1] == '\t') {
+			return false
+		}
+		s = trimASCIISpaceBytes(s[1:])
+	}
+	// Constant projection only: either single integer [0-9]{1,9} or simple string literal '...'
+	if len(s) == 0 {
+		return false
+	}
+	if s[0] == '\'' {
+		endQ := bytes.IndexByte(s[1:], '\'')
+		if endQ < 0 || endQ > 32 {
+			return false
+		}
+		for _, c := range s[1 : 1+endQ] {
+			if !(isASCIIAlphaByte(c) || jsonDigit(c) || c == ' ' || c == '_' || c == '-' || c == '.') {
+				return false
+			}
+		}
+		s = trimASCIISpaceBytes(s[1+endQ+1:])
+	} else if jsonDigit(s[0]) {
+		k := 0
+		for k < len(s) && jsonDigit(s[k]) {
+			k++
+		}
+		if k == 0 || k > 9 {
+			return false
+		}
+		s = trimASCIISpaceBytes(s[k:])
+	} else {
+		return false
+	}
+	if len(s) < 30 || !hasPrefixFoldBytes(s, "from") || !(s[4] == ' ' || s[4] == '\t' || s[4] == '\n' || s[4] == '\r') {
+		return false
+	}
+	tbl := trimASCIISpaceBytes(s[4:])
+	return (len(tbl) == len("information_schema.system_users") && hasPrefixFoldBytes(tbl, "information_schema.system_users")) ||
+		(len(tbl) == len("information_schema.system_tables") && hasPrefixFoldBytes(tbl, "information_schema.system_tables"))
+}
+
+func isSafeSelectKeyBody(b []byte) bool {
+	s := trimASCIISpaceBytes(b)
+	if len(s) == 0 {
+		return false
+	}
+	if isConstantHSQLDBPingSQL(s) {
+		return true
+	}
+	return bytes.IndexByte(s, ';') < 0 && !bytes.Contains(s, []byte("--")) && !bytes.Contains(s, []byte("/*")) &&
+		!isSensitiveUnionIdent(s) && !hasForbiddenSQLErrSysToken(s) &&
+		!containsAnyFold(s, "union", "where ", "information_schema", "pg_catalog", "pg_shadow", "wp_users", "sqlite_master", "sleep", "pg_sleep", "benchmark", "waitfor", "xp_", "<script")
+}
+
 func normalizeMyBatisMapperSQL(b []byte, dst []byte) ([]byte, bool, bool) {
-	if bytes.Contains(b, []byte("${")) {
+	if bytes.Contains(b, []byte("${")) && (!bytes.Contains(b, []byte("<")) || !bytes.Contains(b, []byte("#{"))) {
 		return nil, false, false
 	}
 	if hasPrefixFoldBytes(b, "<![cdata[") {
@@ -247,6 +393,29 @@ func normalizeMyBatisMapperSQL(b []byte, dst []byte) ([]byte, bool, bool) {
 			inQuote = true
 			dst = append(dst, ch)
 			i++
+			continue
+		}
+		if ch == '$' && i+1 < n && b[i+1] == '{' {
+			end := bytes.IndexByte(b[i+2:], '}')
+			if end <= 0 || end > 32 {
+				return nil, false, false
+			}
+			ident := b[i+2 : i+2+end]
+			if !(isASCIIAlphaByte(ident[0]) || ident[0] == '_') {
+				return nil, false, false
+			}
+			for k := 1; k < len(ident); k++ {
+				if !(isASCIIAlphaByte(ident[k]) || jsonDigit(ident[k]) || ident[k] == '_') {
+					return nil, false, false
+				}
+			}
+			after := i + 2 + end + 1
+			if after+1 >= n || b[after] != '.' || !(isASCIIAlphaByte(b[after+1]) || b[after+1] == '_') {
+				return nil, false, false
+			}
+			dst = append(dst, "mybatis_schema"...)
+			used = true
+			i = after
 			continue
 		}
 		if ch == '&' {
@@ -348,9 +517,10 @@ func normalizeMyBatisMapperSQL(b []byte, dst []byte) ([]byte, bool, bool) {
 							dst = append(dst, " mybatis_include "...)
 						} else if tag == "selectkey" && !closing && !selfClose {
 							closeIdx := indexFoldBytes(b[j+1:], "</selectkey>")
-							if closeIdx >= 0 {
-								j = j + 1 + closeIdx + len("</selectkey>") - 1
+							if closeIdx < 0 || !isSafeSelectKeyBody(b[j+1:j+1+closeIdx]) {
+								return nil, false, false
 							}
+							j = j + 1 + closeIdx + len("</selectkey>") - 1
 							dst = append(dst, ' ')
 						} else {
 							dst = append(dst, ' ')
@@ -394,10 +564,17 @@ func indexFoldBytes(b []byte, lowerSub string) int {
 // boundaries, balanced quotes/parens, absence of comments/tautologies/dangerous SQL functions,
 // safe UNION projections, and an explicit ORM parameterization or dialect-identifier witness.
 func isVerifiedORMQueryBytes(view []byte) bool {
+	return isVerifiedORMQueryBytesOpts(view, false)
+}
+
+func isVerifiedORMQueryBytesOpts(view []byte, allowSimpleDMLSelect bool) bool {
 	if hasForbiddenSQLErrSysToken(view) {
 		return false
 	}
 	b := trimASCIISpaceBytes(view)
+	if isConstantHSQLDBPingSQL(b) {
+		return true
+	}
 	var mbBuf [4096]byte
 	hasMyBatis := false
 	if bytes.Contains(b, []byte("#{")) || bytes.Contains(b, []byte("<include")) ||
@@ -408,6 +585,14 @@ func isVerifiedORMQueryBytes(view []byte) bool {
 		b, hasMyBatis, ok = normalizeMyBatisMapperSQL(b, mbBuf[:0])
 		if !ok {
 			return false
+		}
+	}
+	if semi := findTopLevelSemicolon(b); semi > 0 {
+		rest := trimASCIISpaceBytes(b[semi+1:])
+		if len(rest) > 0 {
+			return !hasMyBatis && findTopLevelSemicolon(rest) < 0 &&
+				isSchemaQualifiedReadOnlySelect(b[:semi]) &&
+				isSchemaQualifiedReadOnlySelect(rest)
 		}
 	}
 	hadTrailingSemi := false
@@ -435,6 +620,8 @@ func isVerifiedORMQueryBytes(view []byte) bool {
 	hasSelect, hasFrom, hasWhere, hasInsert, hasInto, hasUpdate, hasSet, hasDelete, hasJoin, hasOn, hasUsing, hasValues, hasAs, hasUnion :=
 		false, false, false, false, false, false, false, false, false, false, false, false, false, false
 	hasGroupBy, hasOrderBy, hasHaving := false, false, false
+	hasOr, orderByNumber, awaitOrderByTarget := false, false, false
+	stringLits := 0
 
 	var firstVerb string
 	var prev1, prev2 sqlToken
@@ -465,7 +652,16 @@ func isVerifiedORMQueryBytes(view []byte) bool {
 				if parenDepth > 0 {
 					subquerySelects++
 				}
-				if awaitUnionSelect {
+				if awaitOrderByTarget {
+			if tok.kind == sqlTokNumber {
+				orderByNumber = true
+			}
+			awaitOrderByTarget = false
+		}
+		if tok.kind == sqlTokStringLit {
+			stringLits++
+		}
+		if awaitUnionSelect {
 					awaitUnionSelect = false
 					awaitUnionProj = true
 					prev2, prev1 = prev1, tok
@@ -478,8 +674,13 @@ func isVerifiedORMQueryBytes(view []byte) bool {
 						hasGroupBy = true
 					case "order":
 						hasOrderBy = true
+						awaitOrderByTarget = true
+						prev2, prev1 = prev1, tok
+						return true
 					}
 				}
+			case "or":
+				hasOr = true
 			case "from":
 				hasFrom = true
 			case "where":
@@ -520,6 +721,15 @@ func isVerifiedORMQueryBytes(view []byte) bool {
 			}
 		}
 
+		if awaitOrderByTarget {
+			if tok.kind == sqlTokNumber {
+				orderByNumber = true
+			}
+			awaitOrderByTarget = false
+		}
+		if tok.kind == sqlTokStringLit {
+			stringLits++
+		}
 		if awaitUnionSelect {
 			// Only 'ALL' or '(' may appear between UNION and SELECT.
 			if !(tok.kind == sqlTokWord && tok.wordStr() == "all") && tok.kind != sqlTokLParen {
@@ -565,9 +775,9 @@ func isVerifiedORMQueryBytes(view []byte) bool {
 		case ';':
 			return false
 		case '#':
-			if i+2 < n && b[i+1] == '{' && (isASCIIAlphaByte(b[i+2]) || b[i+2] == '_') {
+			if i+2 < n && b[i+1] == '{' && (b[i+2] == '}' || isASCIIAlphaByte(b[i+2]) || jsonDigit(b[i+2]) || b[i+2] == '_') {
 				end := bytes.IndexByte(b[i+2:], '}')
-				if end <= 0 {
+				if end < 0 {
 					return false
 				}
 				inner := b[i+2 : i+2+end]
@@ -960,8 +1170,22 @@ func isVerifiedORMQueryBytes(view []byte) bool {
 		(quotedIdents >= 1 && qualDots >= 1) ||
 		(subquerySelects >= 1 && qualDots >= 2) ||
 		(hasGroupBy && hasOrderBy && hasAs) ||
+		(qualDots >= 4 && hasAs && hasWhere && hasOrderBy) ||
 		(sqlMockEscapes >= 1 && (quotedIdents >= 1 || sqlMockEscapes >= 2)) ||
 		(hasJoin && (hasOn || hasUsing) && qualDots >= 1) ||
-		(hasValues && hasAs && hasSelect && hasFrom)
+		(hasValues && (hasAs || quotedIdents >= 1) && hasSelect && hasFrom) ||
+		(allowSimpleDMLSelect && !hasAs && firstVerb == "select" && hasFrom && !hadTrailingSemi && !hasUnion && !hasHaving && !hasOr &&
+			subquerySelects == 0 && stringLits == 0 && (hasWhere || (hasOrderBy && !orderByNumber)))
 	return hasORMWitness
+}
+
+func isSchemaQualifiedReadOnlySelect(seg []byte) bool {
+	s := trimASCIISpaceBytes(seg)
+	if len(s) < 20 || !hasPrefixFoldBytes(s, "select ") || bytes.IndexByte(s, '\'') >= 0 ||
+		bytes.IndexByte(s, '"') >= 0 || bytes.IndexByte(s, '(') >= 0 || bytes.IndexByte(s, ';') >= 0 ||
+		containsAnyFold(s, " where ", " union ", " having ", " into ", " join ") ||
+		!containsAnyFold(s, " order by ") || bytes.IndexByte(s, '.') < 0 {
+		return false
+	}
+	return isVerifiedORMQueryBytesOpts(s, true)
 }
