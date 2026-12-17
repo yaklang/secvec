@@ -142,7 +142,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	}
 	c.active, c.profile = true, profile
 	w.values.active, w.values.filtering = true, true
-	w.values.reviewing, w.values.blockPass = review != nil, false
+	w.values.reviewing, w.values.blockPass, w.values.hardAnomaly = review != nil, false, false
 	w.values.letterIndex, w.values.markerIndex = 0, 0
 	w.values.lazyRatios = review != nil && review.inline
 	// Semantic projections, selection probes and audits consume the
@@ -155,7 +155,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		w.values.globalPeaks = nil
 		w.values.lazyRatios = false
 		w.values.active, w.values.filtering = false, false
-		w.values.reviewing, w.values.blockPass = false, false
+		w.values.reviewing, w.values.blockPass, w.values.hardAnomaly = false, false, false
 	}()
 	r, err := prepareHTTPMulti(raw, cfg, w)
 	if err != nil {
@@ -184,7 +184,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if !out.Incomplete {
 			out.PolicyViolation = c.policy()
 			if c.readHit && out.PolicyViolation != 0 {
-				c.conflict, c.unresolvedConflict = true, true
+				c.conflict, c.unresolvedConflict, c.structuralConflict = true, true, true
 			}
 		}
 		// Strip contract-only cues before disposition, confirmation and
@@ -232,7 +232,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	if out.Incomplete && !screen {
 		return out, nil
 	}
-	if out.Alert && (c.flags != 0 || r.Vector[117] > 0 || r.Regions.MaxDeselected >= minHTTPValueRank) {
+	if out.Alert && (c.flags != 0 || r.Vector[117] > 0) {
+		return out, nil
+	}
+	if out.Alert && r.Regions.MaxDeselected >= minHTTPValueRank {
+		w.attributeCappedTopK(f, &r, &out, screen, high)
 		return out, nil
 	}
 	if screen && out.Alert && !out.Incomplete && out.PolicyViolation == 0 && w.placedLabels(&r.Regions) {
@@ -253,16 +257,24 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	// across a large field population. Resolve each candidate separately.
 	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
 	candidate, uncertain := false, false
-	var resolved HTTPResolution
+	var resolved, strongResolved HTTPResolution
 	var marker, isolatedLink, clickCaption, timing bool
-	nresolved, recorded := 0, 0
-	for i, rank := range w.top.Finish() {
+	nresolved, nCandidateResolved, nSecondaryBenign, recorded := 0, 0, 0, 0
+	bestIdx := -1
+	var bestTier uint8
+	var bestSource HTTPAlertSource
+	ranks := w.top.Finish()
+	for i, rank := range ranks {
 		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
 		if risk < minHTTPValueRisk {
 			continue
 		}
 		slot := &w.values.slots[rank.Slot]
+		if bestIdx >= 0 && slot.evidenceTier <= bestTier {
+			continue
+		}
 		var check *httpTreeCut
+		slotResolved := false
 		if out.BaseAlert {
 			if rank.Score < minHTTPValueRank && risk < .5 {
 				continue
@@ -284,24 +296,46 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				slot.vector[Dim2xEvasionPackerObfusc] == .92 && singleFamily(slot.vector[:], 1<<(Dim2xEvasionPackerObfusc-24)) {
 				marker = true
 			}
-			if screen && slot.resolution != 0 {
+			fIdx := r.Regions.Fields[i].Index
+			cleanCandidateField := r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 &&
+				r.Regions.Fields[i].Vector[DimHTTPParamComplete] != 0 &&
+				r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
+				r.Regions.Fields[i].Vector[DimHTTPParamContainerConflict] == 0
+			verifiedSyntax := screen && !out.Incomplete &&
+				(slot.verifiedTemplate || slot.verifiedORM || slot.verifiedStructuredDoc) && cleanCandidateField
+			if screen && (slot.resolution != 0 || verifiedSyntax) {
 				resolved |= slot.resolution
+				if verifiedSyntax {
+					resolved |= slot.verified
+				}
 				nresolved++
 				isolatedLink = slot.isolatedLink && r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0
+			}
+			if verifiedSyntax {
+				strongResolved |= slot.verified
+				nCandidateResolved++
+				slotResolved = true
+			} else if screen && !out.Incomplete && slot.codeOrDocSuppressed && slot.verifiedCodeDoc && cleanCandidateField {
+				strongResolved |= HTTPResolvedBusinessDomain
+				nCandidateResolved++
+				slotResolved = true
+			} else if screen && !out.Incomplete && (slot.cleanBare || slot.macroURL) && slot.resolution == HTTPResolvedMetadataURL && cleanCandidateField {
+				strongResolved |= HTTPResolvedMetadataURL
+				nCandidateResolved++
+				slotResolved = true
 			}
 			keep, test := f.confirmation(slot, high)
 			if screen && slot.passive && c.page {
 				keep, test = false, &f.high
 			}
 			if screen && c.evidence.Kind == 0 {
-				fIdx := r.Regions.Fields[i].Index
 				benSer := uint(fIdx) < uint(len(w.views.fields)) &&
 					((w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)) ||
 						(w.views.fields[fIdx].benignUnsignedJWT && isOnlyUnsignedJWTSlot(slot)))
 				domainCoherent := !out.Incomplete && r.Regions.Stats.Smuggling == 0 &&
 					r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
 					(benSer || w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))
-				if domainCoherent {
+				if domainCoherent || verifiedSyntax {
 					keep, test = false, nil
 				} else if slot.codeOrDocSuppressed && (!high || slot.verifiedCodeDoc) {
 					keep, test = false, nil
@@ -334,13 +368,13 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 					uncertain = true
 					continue
 				}
-				out.attribute(HTTPAlertConfirmation, &r.Regions.Fields[i])
 				// The sole confirming prompt cue and the syntax witness
 				// must refer to the same value. Preserve independent alerts.
 				if screen && c.cues == 1 && (c.directive.Kind != 0 || c.mentionIndex != 0) &&
 					!out.Incomplete && !out.Review && out.PolicyViolation == 0 && !c.conflict &&
 					!w.values.blockPass && !w.budget.unsupportedLine && slot.vector[DimPrimPromptInj] >= minHTTPValueRisk &&
 					singleFamily(slot.vector[:], promptOnlyMask) {
+					out.attribute(HTTPAlertConfirmation, &r.Regions.Fields[i])
 					if c.directive.Kind != 0 {
 						if out.Attribution.Index == c.directive.Index {
 							w.bindDirective(&out)
@@ -349,8 +383,17 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 						r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 {
 						out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedMetadata, HTTPAttribution{}
 					}
+					return out, nil
 				}
-				return out, nil
+				tier := max(slot.evidenceTier, 2)
+				if tier >= 4 || len(ranks) <= 1 {
+					out.attribute(HTTPAlertConfirmation, &r.Regions.Fields[i])
+					return out, nil
+				}
+				if tier > bestTier {
+					bestIdx, bestTier, bestSource = i, tier, HTTPAlertConfirmation
+				}
+				continue
 			}
 			check = test
 		} else {
@@ -374,8 +417,14 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			benSer := uint(fIdx) < uint(len(w.views.fields)) &&
 				((w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)) ||
 					(w.views.fields[fIdx].benignUnsignedJWT && isOnlyUnsignedJWTSlot(slot)))
+			verifiedSyntax := screen && !out.Incomplete &&
+				(slot.verifiedTemplate || slot.verifiedORM || slot.verifiedStructuredDoc) &&
+				r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 &&
+				r.Regions.Fields[i].Vector[DimHTTPParamComplete] != 0 &&
+				r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
+				r.Regions.Fields[i].Vector[DimHTTPParamContainerConflict] == 0
 			if screen && c.evidence.Kind == 0 &&
-				(slot.codeOrDocSuppressed || slot.macroURL || benSer ||
+				(slot.codeOrDocSuppressed || slot.macroURL || benSer || verifiedSyntax ||
 					(!out.Incomplete && r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 &&
 						r.Regions.Stats.GhostBits == 0 && w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))) {
 				check = nil
@@ -387,11 +436,29 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			}
 		}
 		if check == nil {
+			if screen && out.BaseAlert && !out.Incomplete && !slotResolved && slot.codeOrDocSuppressed && !high &&
+				r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 &&
+				r.Regions.Fields[i].Vector[DimHTTPParamComplete] != 0 &&
+				r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
+				r.Regions.Fields[i].Vector[DimHTTPParamContainerConflict] == 0 &&
+				!slot.canary && !slot.launch && !slot.activeTagSink && !slot.arithProbe && !slot.hardSubshell {
+				nSecondaryBenign++
+			}
 			continue
 		}
 		ok, _, n := check.testField(slot.vector[:], check, slot, nil)
 		out.ScoredValues++
 		out.ValueTrees += n
+		if !ok && screen && out.BaseAlert && !out.Incomplete && !slotResolved && slot.uncorroborated &&
+			r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 &&
+			r.Regions.Fields[i].Vector[DimHTTPParamComplete] != 0 &&
+			r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
+			r.Regions.Fields[i].Vector[DimHTTPParamContainerConflict] == 0 &&
+			!slot.canary && !slot.obfuscated && !slot.launch && !slot.activeTagSink && !slot.arithProbe && !slot.hardSubshell &&
+			!slot.sqlEvidence && !slot.tracks.blockPass && !slot.tracks.command && !slot.tracks.subshell &&
+			!slot.tracks.binary && !slot.tracks.expression && slot.vector[Dim2xSubURLAuthorityRisk] < minHTTPValueRisk {
+			nSecondaryBenign++
+		}
 		if ok {
 			if screen && !out.BaseAlert && slot.placement != noPlacement && !out.Incomplete && !out.Review &&
 				c.flags == 0 && out.PolicyViolation == 0 && r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank &&
@@ -413,10 +480,21 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				uncertain = true
 				continue
 			}
-			out.attribute(HTTPAlertValue, &r.Regions.Fields[i])
-			out.Alert, out.Review = true, false
-			return out, nil
+			tier := max(slot.evidenceTier, 1)
+			if !out.BaseAlert || tier >= 4 || len(ranks) <= 1 {
+				out.attribute(HTTPAlertValue, &r.Regions.Fields[i])
+				out.Alert, out.Review = true, false
+				return out, nil
+			}
+			if tier > bestTier {
+				bestIdx, bestTier, bestSource = i, tier, HTTPAlertValue
+			}
 		}
+	}
+	if bestIdx >= 0 {
+		out.attribute(bestSource, &r.Regions.Fields[bestIdx])
+		out.Alert, out.Review = true, false
+		return out, nil
 	}
 	// An unattributed request alert cannot be vetoed by a benign sibling.
 	if uncertain || out.BaseAlert && candidate {
@@ -431,6 +509,13 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		if screen && !out.Incomplete && !c.conflict && resolved != 0 && nresolved == c.cues &&
 			(resolved&HTTPResolvedTitle == 0 || c.page) {
 			out.Review, out.Resolution = false, resolved
+		}
+		if screen && out.Review && !out.Incomplete && !c.structuralConflict && !c.readHit &&
+			!w.values.hardAnomaly && c.flags == 0 && out.PolicyViolation == 0 &&
+			r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
+			r.Vector[117] == 0 && r.Regions.MaxDeselected < minHTTPValueRank &&
+			strongResolved != 0 && nCandidateResolved > 0 && nCandidateResolved+nSecondaryBenign == c.candidateCues {
+			out.Review, out.Resolution = false, strongResolved
 		}
 		if clickCaption && out.Review && c.cues == 1 && c.page && !c.conflict && !c.readHit && !out.Incomplete &&
 			!cfg.DisableWindows && !w.values.blockPass && c.flags == 0 && out.PolicyViolation == 0 &&
@@ -513,7 +598,8 @@ func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, 
 	sql := has(DimPrimSQLDML) || has(DimPrimSQLFunc) || has(DimPrimTautology) || has(Dim2xSubSQLiTimeError)
 	packer := has(Dim2xEvasionPackerObfusc)
 	authority := has(Dim2xSubURLAuthorityRisk)
-	if slot.launch || has(DimValueMixed) || has(DimPrimPathTraversal) || has(DimPrimSensitivePath) || has(DimPrimXXEEntity) ||
+	if slot.launch || slot.activeTagSink || slot.arithProbe || slot.hardSubshell ||
+		has(DimValueMixed) || has(DimPrimPathTraversal) || has(DimPrimSensitivePath) || has(DimPrimXXEEntity) ||
 		has(DimPrimWebShellCode) || has(DimPrimPromptInj) || has(Dim2xSubSQLiUnionStack) ||
 		has(Dim2xSubXSSDOMSink) || has(Dim2xSubCMDiWinPS) || has(Dim2xSubJNDILookup) ||
 		has(Dim2xSubCRLFHeaderSplit) || v[Dim2xSubURLAuthorityRisk] >= .9 || sql && !event {
@@ -559,11 +645,12 @@ func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, 
 		packer && !op && !group {
 		return false, nil
 	}
-	cmdPath := cmd && (v[DimValueSlash] > 0 || has(DimValueNewPath))
+	cmdPath := cmd && (v[DimValueSlash] > 0 || has(DimValueNewPath) || slot.subshellCmd)
 	if cmd && !cmdPath && !op && !group && !highRequest {
 		return false, nil
 	}
-	if serialization || authority || cmdPath || jwt && !has(DimValueURLSafe) || slot.template || has(DimPrimNoSQLLDAP) && (quote || group) {
+	if serialization || authority || cmdPath || jwt && !has(DimValueURLSafe) || slot.template ||
+		has(DimPrimNoSQLLDAP) && (quote || group || (v[DimValueDollar] > 0 || v[DimValueEqual] > 0) && (v[DimValueGrouping] > 0 || v[DimValueBraces] > 0)) {
 		return false, &f.decision
 	}
 	return false, &f.high
@@ -622,4 +709,73 @@ func isOnlyUnsignedJWTSlot(slot *httpValueSlot) bool {
 		v[Dim2xSubSSTIEngine] < 0.65 && v[DimPrimXXEEntity] < 0.60 &&
 		v[DimPrimWebShellCode] < 0.60 && v[Dim2xSubCRLFHeaderSplit] < 0.65 &&
 		v[DimPrimDeserMagic] < 0.60 && v[Dim2xSubDeserJavaJSON] < 0.60 && v[Dim2xSubDeserPHPPy] < 0.60
+}
+
+// attributeCappedTopK refines field attribution among retained Top-K slots when
+// selection was capped (MaxDeselected >= minHTTPValueRank). It never clears
+// out.Alert or out.Incomplete.
+func (w *HTTPRegionWorkspace) attributeCappedTopK(f *HTTPFilter, r *HTTPMultiReport, out *HTTPFilterResult, screen, high bool) {
+	c := &w.context
+	ranks := w.top.Finish()
+	bestIdx := -1
+	var bestTier uint8
+	var bestSource HTTPAlertSource
+	for i, rank := range ranks {
+		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
+		if risk < minHTTPValueRisk || (rank.Score < minHTTPValueRank && risk < .5) {
+			continue
+		}
+		slot := &w.values.slots[rank.Slot]
+		if bestIdx >= 0 && slot.evidenceTier <= bestTier {
+			continue
+		}
+		if screen && (slot.verifiedTemplate || slot.verifiedORM || slot.verifiedStructuredDoc ||
+			(slot.codeOrDocSuppressed && (!high || slot.verifiedCodeDoc))) {
+			continue
+		}
+		fIdx := r.Regions.Fields[i].Index
+		if screen && uint(fIdx) < uint(len(w.views.fields)) &&
+			((w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)) ||
+				(w.views.fields[fIdx].benignUnsignedJWT && isOnlyUnsignedJWTSlot(slot))) {
+			continue
+		}
+		keep, test := f.confirmation(slot, high)
+		if screen && slot.passive && c.page {
+			keep, test = false, &f.high
+		}
+		if keep && screen && slot.uncorroborated &&
+			slot.vector[DimValueNewOperators] < minHTTPValueRisk &&
+			slot.vector[DimValueNewQuotes] < minHTTPValueRisk &&
+			slot.vector[DimValueNewBrackets] < minHTTPValueRisk &&
+			slot.vector[DimValueNewControls] < minHTTPValueRisk &&
+			slot.vector[DimValueNUL] < minHTTPValueRisk {
+			keep, test = false, &f.decision
+		}
+		if keep {
+			tier := max(slot.evidenceTier, 2)
+			bestIdx, bestTier, bestSource = i, tier, HTTPAlertConfirmation
+			if tier >= 4 {
+				break
+			}
+			continue
+		}
+		if test == nil {
+			continue
+		}
+		ok, _, n := test.testField(slot.vector[:], test, slot, nil)
+		out.ScoredValues++
+		out.ValueTrees += n
+		if ok {
+			tier := max(slot.evidenceTier, 1)
+			if tier > bestTier {
+				bestIdx, bestTier, bestSource = i, tier, HTTPAlertValue
+				if tier >= 4 {
+					break
+				}
+			}
+		}
+	}
+	if bestIdx >= 0 {
+		out.attribute(bestSource, &r.Regions.Fields[bestIdx])
+	}
 }

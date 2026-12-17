@@ -117,6 +117,9 @@ func (a *HTTPReviewCandidate) capture(s *httpValueSlot, r *HTTPRegion) {
 // An automatic pass is restricted to metadata-like collisions. Do not let
 // the forest dismiss protocol, credential or independent execution evidence.
 func (s *httpValueSlot) reviewMayPass(r *HTTPRegion) bool {
+	if s.isVerifiedBenignSyntax(r) {
+		return true
+	}
 	v := &s.vector
 	if r.Location == LocPath || s.redirect || s.obfuscated || s.canary || s.template || s.sqlEvidence ||
 		v[DimValueNewControls] != 0 || v[DimValueNUL] != 0 || v[DimValueInvalidUTF8] != 0 ||
@@ -324,6 +327,9 @@ func (d *HTTPDetector) resolveFrom(out *HTTPDetection, candidates []HTTPReviewCa
 		if w != nil {
 			slot = &w.values.slots[w.top.Finish()[a.Field].Slot]
 			region = &out.Regions.Fields[a.Field]
+		}
+		if slot != nil && slot.isVerifiedBenignSyntax(region) && !a.MayAlert {
+			continue
 		}
 		above, high, n := d.low.testField(a.Vector[:], &d.high, slot, region)
 		out.ReviewTrees += n

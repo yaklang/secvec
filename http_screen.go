@@ -521,6 +521,9 @@ func versionListText(m *httpFieldMeta, st *ragel.StreamStats) bool {
 // combined traversal + file paths and hard protocol findings actionable.
 // Ambiguous matches require review even when the scan budget ran out.
 func (s *httpValueSlot) ambiguous() bool {
+	if s.hardSubshell || s.arithProbe {
+		return false
+	}
 	v := &s.vector
 	has := func(d int) bool { return v[d] >= minHTTPValueRisk }
 	if has(DimValueMixed) || has(DimPrimWebShellCode) || has(DimPrimPromptInj) || has(DimPrimXXEEntity) ||

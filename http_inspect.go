@@ -78,14 +78,17 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 type httpContextState struct {
 	evidence             HTTPBehaviorEvidence
 	directive            HTTPBehaviorEvidence
+	evidenceTier         uint8
 	mentionIndex         int // one-based, zero means no complete reference
 	jsonBody             bool
 	readPath             string
 	readHit              bool
 	retrieve             bool
 	fields, cues         int
+	candidateCues        int
 	conflict, page, xml  bool
 	unresolvedConflict   bool
+	structuralConflict   bool
 	labelPath            bool // only one encoded-path signal, from a verified list
 	active, form, screen bool
 	decodeBytes          int
@@ -120,8 +123,10 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 		}
 		if w := &b.wireIntegrity; w.alertKind != wireAlertNone && uint(w.alertSlot) < uint(len(b.slots)) {
 			kind := HTTPBehaviorTrustHeaderPoison
+			var tier uint8 = 3
 			if w.alertKind == wireAlertSmuggling {
 				kind = HTTPBehaviorSmuggling
+				tier = 5
 			}
 			c.evidence = HTTPBehaviorEvidence{
 				Kind:     kind,
@@ -129,6 +134,7 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 				Index:    w.alertSlot,
 				Location: b.slots[w.alertSlot].loc,
 			}
+			c.evidenceTier = tier
 		}
 	}
 	if c.builder != nil {
@@ -203,14 +209,18 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 		}
 		if meta.risk >= minHTTPValueRisk {
 			c.cues++
+			hasNul := st != nil && (st.NullBytes != 0 || (st.HasDecoded && st.NormByteMask[0]&1 != 0))
+			if rank >= minHTTPValueRank || meta.risk >= .5 || hasNul {
+				c.candidateCues++
+			}
 		} else if rank >= minHTTPValueRank {
 			c.conflict = true
 		}
 		if meta.broken || meta.conflict || meta.truncated {
-			c.conflict, c.unresolvedConflict = true, true
+			c.conflict, c.unresolvedConflict, c.structuralConflict = true, true, true
 		}
 		if c.telemetry.active && !reportLiteral(f, meta, st) {
-			c.conflict, c.unresolvedConflict = true, true
+			c.conflict, c.unresolvedConflict, c.structuralConflict = true, true, true
 		}
 	}
 	if c.telemetry.active {

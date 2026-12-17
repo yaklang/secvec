@@ -843,8 +843,17 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 	meta.capture(sc)
 	// A low-rank field may never own a slot. Preserve anomalous bytes
 	// from every lane before top-K selection can discard their evidence.
-	if w.context.screen && (!w.values.blockPass || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
+	if w.context.screen && (!w.values.blockPass || !w.values.hardAnomaly || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
 		st := &sc.Stats
+		f := w.frame.batch.slots[i]
+		var allowedDecodeWS uint64
+		if f.loc == LocBody || f.loc == LocQuery {
+			allowedDecodeWS = (1 << '\t') | (1 << '\n') | (1 << '\r')
+		}
+		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
+			st.HasDecoded && (!st.NormValidUTF8 || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeWS != 0 || st.NormByteMask[1]>>63 != 0) {
+			w.values.hardAnomaly = true
+		}
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
 			if !w.values.blockPass && w.budget.markerBytes != 0 && w.isolatedTerminator(i, sc) {

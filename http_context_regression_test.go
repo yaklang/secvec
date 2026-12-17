@@ -3,8 +3,10 @@
 package secvec
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -472,5 +474,147 @@ func TestClassicalDocCodeScopeBinding(t *testing.T) {
 		strconv.Itoa(len(unquotedChatInj)) + "\r\n\r\n" + unquotedChatInj
 	if r, err := d.DetectInto([]byte(unquotedReq), cfg, nil, &w); err != nil || !r.Alert {
 		t.Fatalf("unquoted_chatml_injection: expected Alert=true, got err=%v alert=%v", err, r.Alert)
+	}
+}
+
+func TestHTTPBusinessSyntaxAndMultiFieldCompetition(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+
+	makeJSONPost := func(path string, fields map[string]string) []byte {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(fields); err != nil {
+			t.Fatal(err)
+		}
+		body := bytes.TrimRight(buf.Bytes(), "\n")
+		return []byte(fmt.Sprintf("POST %s HTTP/1.1\r\nHost: console.example.test\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", path, len(body), body))
+	}
+	makeFormPost := func(path string, pairs [][2]string) []byte {
+		var parts []string
+		for _, kv := range pairs {
+			parts = append(parts, kv[0]+"="+strings.ReplaceAll(url.QueryEscape(kv[1]), "+", "%20"))
+		}
+		body := strings.Join(parts, "&")
+		return []byte(fmt.Sprintf("POST %s HTTP/1.1\r\nHost: console.example.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", path, len(body), body))
+	}
+
+	// 1. Single-field declarative templates, ORM queries, and inert structured XML/code MUST pass cleanly.
+	benignSingle := []struct {
+		name  string
+		value string
+	}{
+		{"liquid_range_loop", "{% for idx in (1..5) %}\n  <span>{{ idx }}</span>\n{% endfor %}"},
+		{"liquid_comment_and_if", "{% comment %}internal note{% endcomment %}{% if order.ready %}{{ order.title | escape }}{% endif %}"},
+		{"go_html_template_range", "{{range .Items}}<li>{{.Title}} ({{.Count}})</li>{{else}}<p>Empty</p>{{end}}"},
+		{"mustache_section_block", "{{#orders}}<div class=\"row\">{{orderId}}</div>{{/orders}}"},
+		{"ejs_conditional_view", "<% if (items.length > 0) { %><b><%= items[0].label %></b><% } %>"},
+		{"literal_pct25_smarty_var", "Order summary: {%25 $ORDER_TOTAL %25} USD"},
+		{"kysely_quoted_union", `SELECT "id", "title" AS "label" FROM "articles" UNION SELECT "id", "name" FROM "topics"`},
+		{"sequelize_bracket_update", "UPDATE [Accounts] SET [display_name]=$param_1 WHERE [account_id] = $param_2"},
+		{"mybatis_xml_comparison", "SELECT * FROM orders WHERE total &gt;= #{filter[minTotal]} AND status = #{status} ORDER BY id"},
+		{"parameterized_case_when", "SELECT CASE WHEN score > 0 THEN ? ELSE ? END FROM metrics WHERE org_id = $1"},
+		{"sqlmock_regex_expectation", `SELECT \* FROM .*accounts.* WHERE .*email.* = .+`},
+		{"cloudevents_inert_xml", `<?xml version="1.0" encoding="UTF-8"?><event xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><id>evt-42</id><source>/orders/created</source></event>`},
+		{"es6_parenthesized_proto_ast", "({ __proto__: leftNode, __proto__: rightNode }) => {}"},
+		{"tsconfig_relative_extends", `{"extends": "../../tsconfig.base.json", "compilerOptions": {"strict": true}, "include": ["src"]}`},
+	}
+	for _, tc := range benignSingle {
+		for _, mode := range []string{"json", "form"} {
+			var raw []byte
+			if mode == "json" {
+				raw = makeJSONPost("/api/v1/render", map[string]string{"payload": tc.value})
+			} else {
+				raw = makeFormPost("/api/v1/render", [][2]string{{"payload", tc.value}})
+			}
+			r, err := d.DetectInto(raw, cfg, nil, &w)
+			if err != nil || r.Alert || r.Review || r.Incomplete {
+				t.Fatalf("%s (%s): expected clean pass, got err=%v alert=%v review=%v inc=%v attr=%+v",
+					tc.name, mode, err, r.Alert, r.Review, r.Incomplete, r.Attribution)
+			}
+		}
+	}
+
+	// 2. Near-neighbor SSTI, SQLi, CMDi, XXE, and NoSQL attacks MUST alert.
+	attackSingle := []struct {
+		name  string
+		value string
+	}{
+		{"twig_map_system_ssti", "{{['id']|map('system')}}"},
+		{"jinja_dunder_mro_ssti", "{{''.__class__.__mro__[1].__subclasses__()}}"},
+		{"freemarker_assign_exec_ssti", `<#assign ex="freemarker.template.utility.Execute"?new()>${ex("id")}`},
+		{"velocity_arith_probe_ssti", "#set($probe = 2614 * 1450)${probe}"},
+		{"ruby_erb_subshell_ssti", "#{%x(sleep 2)}"},
+		{"open4_popen4_cmdi", "{{Open4.popen4('id')}}"},
+		{"sqli_union_version", "' UNION SELECT 1,version()--"},
+		{"sqli_sleep_call", "SELECT * FROM accounts WHERE id = 1 AND SLEEP(5)"},
+		{"unparameterized_having_dump", "SELECT * FROM `movies` GROUP BY `cat_id`,`yr` HAVING `cat_id` = 8;"},
+		{"xxe_billion_laughs_entity", `<!DOCTYPE lolz [<!ENTITY a "x"><!ENTITY b "&a;&a;">]><r>&b;</r>`},
+		{"xxe_xsi_schemalocation", `<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://a.test http://evil.example.test/x.xsd"/>`},
+		{"nosql_where_js", `{"$where": "this.isAdmin == true"}`},
+	}
+	for _, tc := range attackSingle {
+		raw := makeFormPost("/api/v1/eval", [][2]string{{"payload", tc.value}})
+		r, err := d.DetectInto(raw, cfg, nil, &w)
+		if err != nil || !r.Alert {
+			t.Fatalf("%s: expected Alert=true, got err=%v alert=%v review=%v", tc.name, err, r.Alert, r.Review)
+		}
+	}
+
+	// 3. Multi-field all-benign co-occurrence (multi-line template + ORM SQL + XML/code) MUST NOT alert or review.
+	allBenignMulti := makeJSONPost("/api/v1/workspace/save", map[string]string{
+		"view_tpl":  "{% if items %}\n  <ul>{% for x in items %}<li>{{ x.name | escape }}</li>{% endfor %}</ul>\n{% endif %}",
+		"report_q":  "SELECT \"id\", \"title\" AS \"label\" FROM \"articles\"\nUNION SELECT \"id\", \"name\" FROM \"topics\"",
+		"audit_q":   "UPDATE [Accounts] SET [display_name]=$param_1 WHERE [account_id] = $param_2",
+		"envelope":  `<?xml version="1.0"?><event xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><id>101</id><type>sync</type></event>`,
+		"ast_check": "({ __proto__: leftNode, __proto__: rightNode }) => {}",
+	})
+	if r, err := d.DetectInto(allBenignMulti, cfg, nil, &w); err != nil || r.Alert || r.Review || r.Incomplete {
+		t.Fatalf("allBenignMulti: expected Alert=false Review=false Incomplete=false, got err=%v alert=%v review=%v inc=%v attr=%+v",
+			err, r.Alert, r.Review, r.Incomplete, r.Attribution)
+	}
+
+	// 4. Multi-field evidence competition: when high-complexity benign template & ORM distractors
+	// precede a genuine attack field, the request MUST alert and attribute to the exact attack field.
+	competitionCases := []struct {
+		name       string
+		targetVal  string
+		targetSlot int // 0-based index in form pairs
+	}{
+		{"target_sqli_after_decoys", "1' UNION SELECT NULL,version()-- ", 3},
+		{"target_ssti_after_decoys", "#set($probe = 2614 * 1450)${probe}", 3},
+		{"target_cmdi_after_decoys", "report.pdf; $(sleep 5)", 3},
+		{"target_xpath_after_decoys", "substring(//user[userid=5]/username,2,1)=codepoints-to-string(65)", 3},
+	}
+	for _, tc := range competitionCases {
+		raw := makeFormPost("/api/v1/batch/submit", [][2]string{
+			{"f_tpl", "{% for item in items %}{% if item.active %}{{ item.title | escape }}{% endif %}{% endfor %}"},
+			{"f_sql", `SELECT "id", "title" AS "label" FROM "articles" UNION SELECT "id", "name" FROM "topics"`},
+			{"f_upd", "UPDATE [Accounts] SET [display_name]=$param_1 WHERE [account_id] = $param_2"},
+			{"f_target", tc.targetVal},
+			{"f_note", "quarterly summary export"},
+		})
+		res, _, spans, err := d.DetectSpanTraceInto(raw, cfg, nil, &w, nil, nil)
+		if err != nil || !res.Alert || res.Review {
+			t.Fatalf("%s: expected Alert=true Review=false, got err=%v alert=%v review=%v", tc.name, err, res.Alert, res.Review)
+		}
+		if uint(res.Attribution.Index) >= uint(len(spans)) {
+			t.Fatalf("%s: invalid attribution index %d (spans=%d)", tc.name, res.Attribution.Index, len(spans))
+		}
+		sp := spans[res.Attribution.Index]
+		gotFieldBytes := string(raw[sp.Start:sp.End])
+		wantEncoded := strings.ReplaceAll(url.QueryEscape(tc.targetVal), "+", "%20")
+		if gotFieldBytes != wantEncoded {
+			t.Fatalf("%s: wrong field attribution! idx=%d got=%q want=%q", tc.name, res.Attribution.Index, gotFieldBytes, wantEncoded)
+		}
 	}
 }
