@@ -81,6 +81,7 @@ type segmentSummary struct {
 	protoFmtSignal    float32
 	webshellInSignal  float32
 	unfencedProseByte int
+	mathFoldCount     int
 	serializedContent SerializedContentFlags
 	benignSerialized  bool
 }
@@ -1943,6 +1944,34 @@ func summarizeAttackChains(
 		}
 	}
 
+	// Vulnerability assessment probes (canary markers, unrendered scanner macros, truncated probe templates)
+	// yield unconditionally when any real exploit chain matched, and never activate in fenced/code/article contexts.
+	if out.unfencedAtkScore == 0 && (initCtx&ragel.CtxCodeFenceMask) == 0 && !sp.StartsFence &&
+		(!isDocProsePara || ws.docOuterJSON) && out.docArticleSignal < 0.40 && out.sourceCodeSignal < 0.40 && out.minJSSignal < 0.40 &&
+		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.vulnAssessProbe) &&
+		!isChainInInlineDocCode(seg, sc, &eng.subs, eng.ids.reconScanner, hasDec) {
+		out.unfencedAtkScore = 0.88
+		if out.strictAtkScore < 0.88 {
+			out.strictAtkScore = 0.88
+		}
+		if out.maxChainDepth < 1.0 {
+			out.maxChainDepth = 1.0
+		}
+		out.dominantChainID = int(eng.ids.reconScanner)
+		rawSF, rawST := sc.TrackUnfencedSpan(ragel.TrackRaw, eng.ids.reconScanner)
+		if rawSF >= 0 && rawST > rawSF {
+			out.needleRelFrom, out.needleRelTo, out.needleFromDecoded = rawSF, rawST, false
+		} else if hasDec {
+			if decSF, decST := sc.TrackUnfencedSpan(ragel.TrackDecoded, eng.ids.reconScanner); decSF >= 0 && decST > decSF {
+				rf, rt := sc.NormRawRange(int(decSF), int(decST))
+				out.needleRelFrom, out.needleRelTo, out.needleFromDecoded = int32(rf), int32(rt), true
+			}
+		}
+		if out.needleRelFrom < 0 {
+			out.needleRelFrom, out.needleRelTo = 0, int32(len(seg))
+		}
+	}
+
 	// Keep packerSignal strictly tied to explicit packerObfusc rules (JSFuck / p,a,c,k / [char] / dense shellcode)
 	// so JS regex char-ranges like /[\x00-\x1f]/ never suppress MinifiedJSCoherence!
 	out.packerSignal = chainActivationScore(sc, hasDec, hasB64, eng.ids.packerObfusc, false)
@@ -1976,8 +2005,13 @@ func hasHardExploitInCode(
 	}
 	if score(eng.ids.jndiLookup) >= 0.65 ||
 		(score(eng.ids.sstiExprGadget) >= 0.75 && score(eng.ids.sstiReflect) >= 0.70) ||
+		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSSTIStandalone) ||
 		score(eng.ids.webshellPHP) >= 0.65 ||
-		score(eng.ids.webshellExecIn) >= 0.65 {
+		score(eng.ids.webshellExecIn) >= 0.65 ||
+		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardSQLStandalone) ||
+		(hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.tsqlDeclareVar) &&
+			hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.tsqlTypeVar) &&
+			hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.tsqlAssignVar)) {
 		return true
 	}
 	if score(eng.ids.xxeEntitySys) >= 0.65 && hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardXXE) {
@@ -2004,12 +2038,17 @@ func hasHardExploitInCode(
 		}
 	}
 	if (score(eng.ids.xssScriptOpen) >= 0.75 || score(eng.ids.xssBreakoutTag) >= 0.75 || score(eng.ids.xssDangerTagSink) >= 0.75) &&
-		hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardXSS) {
+		(hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardXSS) ||
+			(hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.ieXMLDataIslandOpen) &&
+				hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.ieXMLDataIslandSrc) &&
+				hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.ieXMLDataIslandID))) {
 		return true
 	}
 	if score(eng.ids.deserJavaJSON) >= 0.75 {
+		isJSONLDSchema := sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.jsonLDContext) &&
+			sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.jsonLDSchemaOrg)
 		if hasUnfencedRawOrDecFlag(sc, hasDec, eng.flags.hardJavaSorted) || sc.HasUnfencedFlag(eng.flags.javaSerMagic) ||
-			(sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.hardFastjsonType) && sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.hardFastjsonPkg)) {
+			(!isJSONLDSchema && sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.hardFastjsonType) && sc.TrackHasUnfencedFlag(ragel.TrackRaw, eng.flags.hardFastjsonPkg)) {
 			return true
 		}
 	}

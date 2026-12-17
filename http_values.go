@@ -141,6 +141,7 @@ type httpValueSlot struct {
 	computed, launch, eventLabel, clickCaption, history     bool
 	timing                                                  bool
 	uncorroborated, codeOrDocSuppressed                     bool
+	cleanBare, macroURL                                     bool
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }

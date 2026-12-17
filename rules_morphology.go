@@ -386,6 +386,8 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 		sEY := d.NewState("ey")
 		sSeg0 := d.NewState("seg0")
 		sDot1 := d.NewState("dot1")
+		sSeg1a := d.NewState("seg1a")
+		sSeg1b := d.NewState("seg1b")
 		sDot2 := d.NewState("dot2")
 		sDot2Trail := d.NewState("dot2_trail")
 		sSeg2 := d.NewState("seg2")
@@ -418,8 +420,10 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 		mapB64(sSeg0, sSeg0)
 		d.OnByte(sSeg0, '.', sDot1)
 
-		mapB64(sDot1, sDot1)
-		d.OnByte(sDot1, '.', sDot2)
+		mapB64(sDot1, sSeg1a)
+		mapB64(sSeg1a, sSeg1b)
+		mapB64(sSeg1b, sSeg1b)
+		d.OnByte(sSeg1b, '.', sDot2)
 
 		mapB64(sDot2, sSeg2)
 		d.OnSet(sDot2, morphWS, sDot2Trail)

@@ -2,7 +2,12 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"bytes"
+	"encoding/base64"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // HTTPBehavior identifies a combination of syntax on a single field and
 // track. A zero value means that no independent behavior was confirmed.
@@ -87,7 +92,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		allowCRLF := f.loc == LocHeader || f.loc == LocQuery || f.loc == LocCookie || f.loc == LocPath
 		gm, ok := cache.ghost, cache.ghostOK
 		if !cache.ready || meta.filename || (!allowCRLF && gm.flags&HTTPGhostBitsHeaderCRLF != 0) {
-			gm, ok = inspectGhostBits(rawSlice, meta.filename, allowCRLF)
+			gm, ok = inspectGhostBitsWithStats(rawSlice, meta.filename, allowCRLF, st)
 		}
 		w.frame.batch.stats.SerializedContent |= gm.serialized
 		if ok {
@@ -159,7 +164,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		reuse := cache.ready && !java && !dollar && (len(f.name) < 9 || !hasPrototypePollutionPath(f.name))
 		cm, ok := cache.raw, cache.rawOK
 		if !reuse || (!allowSSRF && cm.family == ClassSSRF) {
-			cm, ok = inspectDeserializationAndClassical(rawSlice, f.name, allowSSRF)
+			cm, ok = inspectMaskedClassicalKey(rawSlice, f.name, st.RawByteMask, st.BytesTotal, allowSSRF)
 		}
 		serFlags := cm.serialized
 		threat := w.frame.batch.stats.tokenThreat(cm, f)
@@ -173,10 +178,12 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			w.frame.batch.stats.SerializedContent |= serFlags
 			return
 		}
-		if st.HasDecoded && st.NormLen > 0 && !meta.truncated {
+		normPureCaseFold := st.BytesTotal == len(rawSlice) && st.NormLen == st.BytesTotal &&
+			!st.QueryPlusDecoded && st.RawByteMask[0]&((1<<'%')|(1<<'&')|(1<<'+')) == 0 && st.RawByteMask[1]&(1<<('\\'-64)) == 0
+		if st.HasDecoded && st.NormLen > 0 && !meta.truncated && !normPureCaseFold {
 			cmDec, okDec := cache.decoded, cache.decodedOK
 			if !reuse || !cache.decodedReady || (!allowSSRF && cmDec.family == ClassSSRF) {
-				cmDec, okDec = inspectDeserializationAndClassical(sc.NormBytes(), f.name, allowSSRF)
+				cmDec, okDec = inspectMaskedClassicalKey(sc.NormBytes(), f.name, st.NormByteMask, st.NormLen, allowSSRF)
 			}
 			serFlags |= cmDec.serialized
 			decThreat := w.frame.batch.stats.tokenThreat(cmDec, f)
@@ -195,6 +202,9 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			}
 		}
 		w.frame.batch.stats.SerializedContent |= serFlags
+		if !threat && !hasPendingGhost && ok && cm.jwtObservation() == JWTUnsigned && !hasPrivilegedJWTClaims(rawSlice) {
+			meta.benignUnsignedJWT = true
+		}
 		if serFlags != 0 && !threat && !hasPendingGhost {
 			meta.benignSerialized = true
 			// Also mark any companion httpNameOnly discriminator slot ("@type", "@class", "$type") in the same JSON scope
@@ -208,8 +218,29 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 					}
 				}
 			}
+		} else if f.loc == LocBody && meta.container == httpOpaque && !threat && !hasPendingGhost &&
+			v[Dim2xSubDeserJavaJSON] >= 0.70 && isStructuredLogOrBuildJavaMention(rawSlice) {
+			meta.benignSerialized = true
 		}
 	}
+}
+
+func hasPrivilegedJWTClaims(tok []byte) bool {
+	dot1 := bytes.IndexByte(tok, '.')
+	if dot1 < 8 || dot1+4 >= len(tok) {
+		return false
+	}
+	rest := tok[dot1+1:]
+	dot2 := bytes.IndexByte(rest, '.')
+	if dot2 < 4 || dot2 > 1024 {
+		return false
+	}
+	var claims [768]byte
+	n, err := base64.RawURLEncoding.Decode(claims[:], rest[:min(dot2, 1024)])
+	if err != nil && n == 0 {
+		return false
+	}
+	return containsAnyFold(claims[:n], `"admin"`, `"root"`, `"superuser"`, `"system"`, `"role":"admin"`, `"is_admin":true`)
 }
 
 func isExtractedProtocolLeafField(name string) bool {

@@ -927,23 +927,6 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		if (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
 			w.screenPrimitives(v, w.embed.sc)
 		}
-	} else if st == nil && w.context.screen && !w.views.fields[index].identifier && w.context.evidence.Kind == 0 {
-		rawSlice := w.frame.batch.rawSlices[index]
-		allowCRLF := f.loc == LocHeader || f.loc == LocQuery || f.loc == LocCookie || f.loc == LocPath
-		if gm, ok := inspectGhostBits(rawSlice, w.views.fields[index].filename, allowCRLF); ok || gm.serialized != 0 {
-			w.frame.batch.stats.SerializedContent |= gm.serialized
-			if ok {
-				w.frame.batch.stats.GhostBits |= gm.flags
-				if gm.behavior != 0 {
-					w.context.evidence = HTTPBehaviorEvidence{
-						Kind:     HTTPBehavior(gm.behavior),
-						Track:    ragel.TrackDecoded,
-						Index:    index,
-						Location: f.loc,
-					}
-				}
-			}
-		}
 	}
 	// Only empty fields, clean scalars and cached projections
 	// arrive without scan stats. Cache admission requires zero risk.

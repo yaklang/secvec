@@ -17,15 +17,18 @@ func (s *payloadStream) resolveWitness(r *PayloadDetection) {
 }
 
 func (s *payloadStream) ghostBitsWitness(r *PayloadDetection) bool {
+	if r.Prediction.AllowlistVetoed || s.sum.inCodeFence || s.sum.minJSSignal >= .45 ||
+		s.sum.sourceCodeSignal >= .45 || s.sum.docArticleSignal >= .45 {
+		return false
+	}
 	w := &s.ws.witness
 	gm, ok := w.ghost, w.ghostOK
 	if !w.ready {
-		gm, ok = inspectGhostBits(s.bytes, false, true)
+		st := &s.ws.sc.Stats
+		gm, ok = inspectGhostBitsWithStats(s.bytes, false, true, st)
 	}
 	r.SerializedContent |= gm.serialized
-	if !ok || r.Prediction.AllowlistVetoed || s.sum.inCodeFence || s.sum.minJSSignal >= .45 ||
-		s.sum.sourceCodeSignal >= .45 || s.sum.docArticleSignal >= .45 ||
-		gm.end <= gm.start || gm.end > len(s.bytes) {
+	if !ok || gm.end <= gm.start || gm.end > len(s.bytes) {
 		return false
 	}
 	r.Alert, r.Review = true, false
@@ -42,24 +45,30 @@ func (s *payloadStream) ghostBitsWitness(r *PayloadDetection) bool {
 }
 
 func (s *payloadStream) deserAndClassicalWitness(r *PayloadDetection) bool {
+	if r.Prediction.AllowlistVetoed || s.sum.inCodeFence || s.sum.minJSSignal >= .45 ||
+		s.sum.sourceCodeSignal >= .45 || s.sum.docArticleSignal >= .45 {
+		return false
+	}
 	w := &s.ws.witness
+	st := &s.ws.sc.Stats
 	cm, ok := w.raw, w.rawOK
 	if !w.ready {
-		cm, ok = inspectDeserializationAndClassical(s.bytes, "", true)
+		cm, ok = inspectMaskedClassical(s.bytes, st.RawByteMask, st.BytesTotal, true)
 	}
 	r.SerializedContent |= cm.serialized
-	if !ok && s.ws.sc.Stats.HasDecoded && s.ws.sc.Stats.NormLen > 0 {
+	normPureCaseFold := st.BytesTotal == len(s.bytes) && st.NormLen == st.BytesTotal &&
+		!st.QueryPlusDecoded && st.RawByteMask[0]&((1<<'%')|(1<<'&')|(1<<'+')) == 0 && st.RawByteMask[1]&(1<<('\\'-64)) == 0
+	if !ok && st.HasDecoded && st.NormLen > 0 && !normPureCaseFold {
 		cmDec, okDec := w.decoded, w.decodedOK
 		if !w.ready || !w.decodedReady {
-			cmDec, okDec = inspectDeserializationAndClassical(s.ws.sc.NormBytes(), "", true)
+			cmDec, okDec = inspectMaskedClassical(s.ws.sc.NormBytes(), st.NormByteMask, st.NormLen, true)
 		}
 		r.SerializedContent |= cmDec.serialized
 		if okDec {
 			cm, ok = cmDec, true
 		}
 	}
-	if !ok || !cm.isThreat || r.Prediction.AllowlistVetoed || s.sum.inCodeFence || s.sum.minJSSignal >= .45 ||
-		s.sum.sourceCodeSignal >= .45 || s.sum.docArticleSignal >= .45 {
+	if !ok || !cm.isThreat {
 		return false
 	}
 	r.Alert, r.Review = true, false

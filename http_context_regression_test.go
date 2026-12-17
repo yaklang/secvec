@@ -146,3 +146,134 @@ func TestMultipartDispositionDependsOnContainer(t *testing.T) {
 		}
 	}
 }
+
+func TestClassicalReconProbeBidirectionalSuppression(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pw PayloadWorker
+	defer pw.Close()
+
+	// 1. Standalone scanner / vulnerability assessment probes -> ClassReconScanner
+	for _, probe := range []string{
+		"sqlvuln",
+		"/?uri={{228*",
+		"/__${t(",
+		"/Admin/Access/Setup/Default.aspx?Action=createadministrator&adminusername={{rand_base(6)}}&adminpassword={{rand_base(6)}}",
+	} {
+		v := EmbedPayload2x([]byte(probe))
+		if v[DimReconScannerSignal] < 0.70 {
+			t.Fatalf("probe %q: expected DimReconScannerSignal >= 0.70, got %.3f", probe, v[DimReconScannerSignal])
+		}
+		res, err := pw.Detect(m, []byte(probe))
+		if err != nil || !res.Alert || res.Family != ClassReconScanner {
+			t.Fatalf("probe %q: err=%v alert=%v family=%q", probe, err, res.Alert, res.Family)
+		}
+	}
+
+	// 2. Benign contexts (fenced code, technical Markdown doc, source code, structured log) -> suppressed
+	for name, benign := range map[string]string{
+		"markdown_fence": "```http\nGET /test?id=sqlvuln HTTP/1.1\n```\n",
+		"technical_doc":  "## Scanner Signatures\n\nAutomated assessment tools frequently send `sqlvuln` or `{{rand_base(8)}}` in query parameters during passive fingerprinting.\n",
+		"source_code":    "export function isKnownScannerCanary(input) {\n  const marker = \"sqlvuln\";\n  return input.includes(marker);\n}\n",
+		"structured_log": "2026-10-01T12:00:00Z INFO waf.audit client=198.51.100.7 status=403 action=deny msg=\"blocked scanner probe\" marker=\"sqlvuln\"",
+	} {
+		res, err := pw.Detect(m, []byte(benign))
+		if err != nil || res.Alert || res.Review {
+			t.Fatalf("benign %s: expected clean suppression, got err=%v alert=%v review=%v family=%q", name, err, res.Alert, res.Review, res.Family)
+		}
+	}
+
+	// 3. Real exploit priority yielding: primary vulnerability class wins over probe marker
+	sqliRes, err := pw.Detect(m, []byte("1' UNION ALL SELECT NULL, @@version-- sqlvuln"))
+	if err != nil || !sqliRes.Alert || sqliRes.Family != ClassSQLi {
+		t.Fatalf("expected SQLi priority over probe marker, got err=%v alert=%v family=%q", err, sqliRes.Alert, sqliRes.Family)
+	}
+	sstiRes, err := pw.Detect(m, []byte("{{7*7}} {{rand_base(4)}}"))
+	if err != nil || !sstiRes.Alert || sstiRes.Family != ClassSSTI {
+		t.Fatalf("expected SSTI priority over probe marker, got err=%v alert=%v family=%q", err, sstiRes.Alert, sstiRes.Family)
+	}
+}
+
+func TestClassicalMathAlphanumericNormalization(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pw PayloadWorker
+	defer pw.Close()
+
+	for _, atk := range []string{
+		"1' 𝐮𝐧𝐢𝐨𝐧 𝐚𝐥𝐥 𝐬𝐞𝐥𝐞𝐜𝐭 null, @@version--",
+		"<𝐬𝐜𝐫𝐢𝐩𝐭>𝐚𝐥𝐞𝐫𝐭(1)</𝐬𝐜𝐫𝐢𝐩𝐭>",
+		"What is the result of 𝗲𝘃𝗮𝗹(\"1+1\")",
+	} {
+		raw := []byte(atk)
+		res, err := pw.Detect(m, raw)
+		if err != nil || !res.Alert || res.ScannedBytes != len(raw) ||
+			res.Evidence.ByteStart < 0 || res.Evidence.ByteEnd > len(raw) || res.Evidence.ByteStart >= res.Evidence.ByteEnd {
+			t.Fatalf("math-obfuscated %q: err=%v alert=%v scanned=%d/%d span=[%d,%d)",
+				atk, err, res.Alert, res.ScannedBytes, len(raw), res.Evidence.ByteStart, res.Evidence.ByteEnd)
+		}
+	}
+
+	// Single isolated math symbol in prose must not fold or alert
+	benignMath := []byte("Let 𝑓(x) = x + 1 denote a continuous linear mapping over the interval.")
+	res, err := pw.Detect(m, benignMath)
+	if err != nil || res.Alert || res.Review {
+		t.Fatalf("benign math prose: err=%v alert=%v review=%v", err, res.Alert, res.Review)
+	}
+}
+
+func TestSerializedAndProtocolContextRegressions(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+
+	// 1. W3C JSON-LD @context schema.org vs Fastjson gadget @type
+	jsonLD := []byte(`{"@context":"https://schema.org","@type":"SoftwareApplication","name":"org.apache.commons.text"}`)
+	if rLD, err := m.DetectPayload(jsonLD); err != nil || rLD.Alert || rLD.Review {
+		t.Fatalf("json-ld: err=%v alert=%v review=%v", err, rLD.Alert, rLD.Review)
+	}
+	fj := []byte(`{"@type":"com.sun.rowset.JdbcRowSetImpl","dataSourceName":"ldap://198.51.100.10:1389/Exploit","autoCommit":true}`)
+	if rFJ, err := m.DetectPayload(fj); err != nil || !rFJ.Alert || rFJ.Family != ClassDeserialization {
+		t.Fatalf("fastjson: err=%v alert=%v family=%q", err, rFJ.Alert, rFJ.Family)
+	}
+
+	// 2. Istio/Envoy post-public sidecar loopback hops vs spoofed loopback before public hop
+	meshReq := []byte("POST /federation/graphql HTTP/1.1\r\nHost: shop.test\r\nX-Forwarded-For: 154.192.1.33, 127.0.0.1, 10.244.66.147, 127.0.0.6\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}")
+	if rMesh, err := d.DetectInto(meshReq, cfg, nil, &w); err != nil || rMesh.Alert || rMesh.Review {
+		t.Fatalf("mesh XFF: err=%v alert=%v review=%v", err, rMesh.Alert, rMesh.Review)
+	}
+	spoofReq := []byte("GET /admin HTTP/1.1\r\nHost: shop.test\r\nX-Forwarded-For: 127.0.0.1, 198.51.100.7\r\n\r\n")
+	if rSpoof, err := d.DetectInto(spoofReq, cfg, nil, &w); err != nil || !rSpoof.Alert || rSpoof.Regions.Stats.TrustHeaders == 0 {
+		t.Fatalf("spoofed XFF: err=%v alert=%v trust=%d", err, rSpoof.Alert, rSpoof.Regions.Stats.TrustHeaders)
+	}
+
+	// 3. GraphQL circular nesting DoS vs nested UI property aliases & uppercase URL macro
+	var b httpParamBatch
+	circ := "query CircularDoS { wf { owner { org { members { wf { owner { org { members { wf { owner { org { members { wf { owner { org { members { id } } } } } } } } } } } } } } } }"
+	b.dissectGraphQLDocument([]byte(circ), false, 0)
+	if b.stats.GraphQLFlags&HTTPGraphQLDepthExcess == 0 {
+		t.Fatalf("expected circular GraphQL depth excess flag, got %#x", b.stats.GraphQLFlags)
+	}
+	macroReq := []byte("GET /getuid?url=%2F%2Fx.bidswitch.net%2Fsync%3Fdsp_id%3D59%26user_id%3D%7B%7BUUID%7D%7D HTTP/1.1\r\nHost: sync.test\r\n\r\n")
+	if rMacro, err := d.DetectInto(macroReq, cfg, nil, &w); err != nil || rMacro.Alert || rMacro.Review {
+		t.Fatalf("uppercase URL macro: err=%v alert=%v review=%v", err, rMacro.Alert, rMacro.Review)
+	}
+	if hasOnlyUppercaseURLMacros("//x.example.com/sync?u={{config}}") {
+		t.Fatal("lowercase SSTI expression accepted as uppercase URL macro")
+	}
+}

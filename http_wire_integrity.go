@@ -167,7 +167,7 @@ func (s *httpWireIntegrityState) recordEmbeddedSmuggle(slot int, loc ParamLocati
 	s.alertLoc = loc
 }
 
-func (s *httpWireIntegrityState) beginRequest(rawReq, reqLine, target, rawPath []byte) {
+func (s *httpWireIntegrityState) beginRequest(rawReq, reqLine, target, rawPath []byte, checkBareLFUpfront bool) {
 	s.reqPath = rawPath
 	if auth, userinfo := extractAbsoluteURIAuthority(target); len(auth) > 0 {
 		s.reqAuthority = auth
@@ -175,8 +175,8 @@ func (s *httpWireIntegrityState) beginRequest(rawReq, reqLine, target, rawPath [
 			s.trust |= HTTPTrustHostAuthorityConflict
 		}
 	}
-	// Detect mixed bare-LF in the framing header block before \r\n\r\n or \n\n.
-	if hasMixedBareLFHeaders(rawReq, len(reqLine)) {
+	// When UnfoldHeaders is off, dissectHTTP tracks mixed bare-LF inline during nextHTTPLine.
+	if checkBareLFUpfront && hasMixedBareLFHeaders(rawReq, len(reqLine)) {
 		s.smuggling |= HTTPSmuggleBareLF
 	}
 }
@@ -237,11 +237,29 @@ func extractAbsoluteURIAuthority(target []byte) (authority []byte, hasUserinfo b
 }
 
 func classifyTrustHeader(kLow []byte) (trustHeaderKind, string) {
+	if len(kLow) < 6 {
+		return trustHeaderNone, ""
+	}
+	switch kLow[0] {
+	case 'x':
+		if kLow[1] != '-' {
+			return trustHeaderNone, ""
+		}
+	case 'f', 't':
+	case 'c':
+		if kLow[1] != 'f' && kLow[1] != 'l' {
+			return trustHeaderNone, ""
+		}
+	default:
+		return trustHeaderNone, ""
+	}
 	switch string(kLow) {
 	case "x-forwarded-for":
 		return trustHeaderIPChain, "x-forwarded-for"
-	case "x-forwarded", "forwarded-for":
-		return trustHeaderIPChain, string(kLow)
+	case "x-forwarded":
+		return trustHeaderIPChain, "x-forwarded"
+	case "forwarded-for":
+		return trustHeaderIPChain, "forwarded-for"
 	case "x-real-ip":
 		return trustHeaderSingleIP, "x-real-ip"
 	case "true-client-ip":
@@ -258,8 +276,10 @@ func classifyTrustHeader(kLow []byte) (trustHeaderKind, string) {
 		return trustHeaderSingleIP, "x-cluster-client-ip"
 	case "x-appengine-user-ip":
 		return trustHeaderSingleIP, "x-appengine-user-ip"
-	case "x-azure-clientip", "x-azure-socketip":
-		return trustHeaderSingleIP, string(kLow)
+	case "x-azure-clientip":
+		return trustHeaderSingleIP, "x-azure-clientip"
+	case "x-azure-socketip":
+		return trustHeaderSingleIP, "x-azure-socketip"
 	case "x-envoy-external-address":
 		return trustHeaderSingleIP, "x-envoy-external-address"
 	case "x-custom-ip-authorization":
@@ -274,12 +294,38 @@ func classifyTrustHeader(kLow []byte) (trustHeaderKind, string) {
 		return trustHeaderBypassIP, "client-ip"
 	case "forwarded":
 		return trustHeaderForwarded7239, "forwarded"
-	case "x-forwarded-host", "x-host", "x-original-host", "x-http-host-override", "x-forwarded-server":
-		return trustHeaderForwardedHost, string(kLow)
-	case "x-original-url", "x-rewrite-url", "x-override-url", "x-forwarded-uri", "x-forwarded-path", "x-invoke-path":
-		return trustHeaderRouteOverride, string(kLow)
-	case "x-http-method-override", "x-http-method", "x-method-override", "x-original-method", "x-forwarded-method":
-		return trustHeaderMethodOverride, string(kLow)
+	case "x-forwarded-host":
+		return trustHeaderForwardedHost, "x-forwarded-host"
+	case "x-host":
+		return trustHeaderForwardedHost, "x-host"
+	case "x-original-host":
+		return trustHeaderForwardedHost, "x-original-host"
+	case "x-http-host-override":
+		return trustHeaderForwardedHost, "x-http-host-override"
+	case "x-forwarded-server":
+		return trustHeaderForwardedHost, "x-forwarded-server"
+	case "x-original-url":
+		return trustHeaderRouteOverride, "x-original-url"
+	case "x-rewrite-url":
+		return trustHeaderRouteOverride, "x-rewrite-url"
+	case "x-override-url":
+		return trustHeaderRouteOverride, "x-override-url"
+	case "x-forwarded-uri":
+		return trustHeaderRouteOverride, "x-forwarded-uri"
+	case "x-forwarded-path":
+		return trustHeaderRouteOverride, "x-forwarded-path"
+	case "x-invoke-path":
+		return trustHeaderRouteOverride, "x-invoke-path"
+	case "x-http-method-override":
+		return trustHeaderMethodOverride, "x-http-method-override"
+	case "x-http-method":
+		return trustHeaderMethodOverride, "x-http-method"
+	case "x-method-override":
+		return trustHeaderMethodOverride, "x-method-override"
+	case "x-original-method":
+		return trustHeaderMethodOverride, "x-original-method"
+	case "x-forwarded-method":
+		return trustHeaderMethodOverride, "x-forwarded-method"
 	default:
 		return trustHeaderNone, ""
 	}
@@ -391,9 +437,11 @@ func parseTrustIPToken(raw []byte, allowBracketV4, allowPlaceholder bool) parsed
 		return parsedTrustIP{syntaxInjection: true}
 	}
 
-	// RFC 7239 "unknown" or "_obfuscated" proxy node identifier
+	// RFC 7239 "unknown", unpopulated SDK/proxy placeholders, or "_obfuscated" node identifier
 	if allowPlaceholder {
-		if httpEqualFold(tok, "unknown") {
+		if httpEqualFold(tok, "unknown") || httpEqualFold(tok, "undefined") ||
+			httpEqualFold(tok, "null") || httpEqualFold(tok, "none") ||
+			httpEqualFold(tok, "nil") || (len(tok) == 1 && tok[0] == '-') {
 			return parsedTrustIP{valid: true, placeholder: true}
 		}
 		if tok[0] == '_' && len(tok) >= 2 && len(tok) <= 64 {
@@ -731,11 +779,8 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind trustHeaderKind, vBytes
 
 	switch kind {
 	case trustHeaderIPChain, trustHeaderSingleIP, trustHeaderBypassIP:
-		if len(vBytes) == 0 {
-			s.trust |= HTTPTrustSyntaxInjection
-			poisoned = true
-			score = 0.94
-			break
+		if len(trimASCIISpaceBytes(vBytes)) == 0 {
+			return 0
 		}
 		if kind == trustHeaderIPChain {
 			s.xffCount++
@@ -761,7 +806,7 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind trustHeaderKind, vBytes
 				elem = rem
 				rem = nil
 			}
-			p := parseTrustIPToken(elem, kind == trustHeaderBypassIP, kind == trustHeaderIPChain)
+			p := parseTrustIPToken(elem, kind == trustHeaderBypassIP, true)
 			if p.syntaxInjection {
 				s.trust |= HTTPTrustSyntaxInjection
 				poisoned = true
@@ -779,13 +824,16 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind trustHeaderKind, vBytes
 					score = max(score, 0.99)
 				}
 				if p.scope == ipScopeLoopback {
-					score = max(score, 0.88)
-					if kind == trustHeaderBypassIP || untrustedEdge {
+					if hopIdx == 0 || kind != trustHeaderIPChain || firstHop.scope != ipScopePublic {
+						score = max(score, 0.88)
+					}
+					if kind == trustHeaderBypassIP || (untrustedEdge && (hopIdx == 0 || kind != trustHeaderIPChain || firstHop.scope != ipScopePublic)) {
 						s.trust |= HTTPTrustLoopbackSpoof
 						poisoned = true
 						score = max(score, 0.96)
 					}
-				} else if p.scope == ipScopePrivate && untrustedEdge {
+				} else if p.scope == ipScopePrivate && untrustedEdge && hopIdx == 0 &&
+					!(s.seenOriginIP && s.firstOriginScp == ipScopePublic) && !isInternalMeshHostBytes(s.firstHost) {
 					s.trust |= HTTPTrustLoopbackSpoof
 					poisoned = true
 					score = max(score, 0.94)
@@ -904,6 +952,22 @@ func (s *httpWireIntegrityState) checkOriginIPConsistency(kind trustHeaderKind, 
 		s.firstOriginScp = firstHop.scope
 	}
 	return poisoned
+}
+
+func isInternalMeshHostBytes(host []byte) bool {
+	h := trimASCIISpaceBytes(host)
+	if len(h) == 0 {
+		return false
+	}
+	if colon := bytes.LastIndexByte(h, ':'); colon > 0 && bytes.IndexByte(h, ']') < 0 {
+		h = h[:colon]
+	}
+	for _, suf := range [...]string{".svc.cluster.local", ".cluster.local", ".svc", ".internal", ".local", ".corp", ".lan", ".intranet"} {
+		if len(h) > len(suf) && httpEqualFold(h[len(h)-len(suf):], suf) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *httpWireIntegrityState) inspectRFC7239Forwarded(vBytes []byte, untrustedEdge bool) (float64, bool) {
@@ -1037,6 +1101,9 @@ func (s *httpWireIntegrityState) inspectAuthority(vBytes []byte, forwarded bool)
 		}
 		v = first
 	}
+	hasDigitOrPct := false
+	colonPos := -1
+	colonCount := 0
 	for i := 0; i < len(v); i++ {
 		c := v[i]
 		if c <= 0x20 || c >= 0x7f {
@@ -1047,6 +1114,25 @@ func (s *httpWireIntegrityState) inspectAuthority(vBytes []byte, forwarded bool)
 		case '/', '\\', '@', '?', '#', '\'', '"', '<', '>', '`', '$', '{', '}', ';', '|', '&', '=':
 			s.trust |= HTTPTrustHostAuthorityConflict | HTTPTrustSyntaxInjection
 			return 0.98, true
+		case '%', '[':
+			hasDigitOrPct = true
+		case ':':
+			colonCount++
+			colonPos = i
+		default:
+			if c >= '0' && c <= '9' && colonCount == 0 {
+				hasDigitOrPct = true
+			}
+		}
+	}
+	hostOnly := v
+	if colonCount == 1 && colonPos >= 0 {
+		hostOnly = v[:colonPos]
+	}
+	if !hasDigitOrPct && colonCount <= 1 && len(hostOnly) > 0 {
+		c0 := hostOnly[0] | 0x20
+		if c0 != 'l' && c0 != 'm' && c0 != 'i' {
+			return 0, false
 		}
 	}
 	// A literal loopback name is a valid request destination. It is not

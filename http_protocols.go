@@ -283,26 +283,56 @@ func (pb *httpParamBatch) emitHPPJoinedViews(loc ParamLocation, slotStart int) {
 	if n < 2 {
 		return
 	}
-	// Bounded scan over up to first 64 parameters in this container
+	// Bounded scan over up to first 64 parameters in this container.
+	// Fast O(N) 128-bit bloom filter skips O(N^2) comparison when all keys are distinct.
 	scanEnd := min(end, slotStart+64)
-	var visited [64]bool
+	var seen, dup [2]uint64
 	for i := slotStart; i < scanEnd; i++ {
-		if visited[i-slotStart] {
+		if pb.slots[i].loc != loc {
 			continue
 		}
 		key := pb.slots[i].name
-		if len(key) == 0 || key == "_raw" || strings.HasPrefix(key, "hpp@") {
+		if len(key) == 0 || key == "_raw" {
+			continue
+		}
+		h := (uint64(key[0])*131 + uint64(key[len(key)-1])*17 + uint64(len(key))) & 127
+		bit := uint64(1) << (h & 63)
+		w := h >> 6
+		if seen[w]&bit != 0 {
+			dup[w] |= bit
+		} else {
+			seen[w] |= bit
+		}
+	}
+	if (dup[0] | dup[1]) == 0 {
+		return
+	}
+	var visited [64]bool
+	for i := slotStart; i < scanEnd; i++ {
+		if visited[i-slotStart] || pb.slots[i].loc != loc {
+			continue
+		}
+		key := pb.slots[i].name
+		if len(key) == 0 || key == "_raw" {
+			continue
+		}
+		h := (uint64(key[0])*131 + uint64(key[len(key)-1])*17 + uint64(len(key))) & 127
+		if dup[h>>6]&(uint64(1)<<(h&63)) == 0 || strings.HasPrefix(key, "hpp@") {
 			continue
 		}
 		occurrences := 1
 		hasDistinct := false
 		totalLen := len(pb.rawSlices[i])
 		opFragments := 0
-		if hasHPPSplitOperator(pb.rawSlices[i]) {
-			opFragments++
-		}
+		checkedFirst := false
 		for j := i + 1; j < scanEnd; j++ {
 			if pb.slots[j].loc == loc && pb.slots[j].name == key {
+				if !checkedFirst {
+					checkedFirst = true
+					if hasHPPSplitOperator(pb.rawSlices[i]) {
+						opFragments++
+					}
+				}
 				visited[j-slotStart] = true
 				occurrences++
 				if !bytes.Equal(pb.rawSlices[j], pb.rawSlices[i]) {
@@ -834,6 +864,8 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 		scope int
 	}
 	var scopes [16]int
+	var pathFields [32][]byte
+	cycleHits := 0
 	aliasTarget := false
 	directives := 0
 	added := 0
@@ -841,6 +873,7 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 	var lastIdent []byte
 	var argName []byte
 	afterColon := false
+	inMutation := false
 
 	i := 0
 	n := len(src)
@@ -860,7 +893,19 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 		}
 		switch c {
 		case '{':
+			if depth > 0 && depth < len(pathFields) && len(lastIdent) > 0 {
+				pathFields[depth] = lastIdent
+				for anc := 1; anc < depth; anc++ {
+					if bytes.Equal(pathFields[anc], lastIdent) {
+						cycleHits++
+						break
+					}
+				}
+			}
 			depth++
+			if depth < len(pathFields) {
+				pathFields[depth] = nil
+			}
 			if depth < len(scopes) {
 				scopes[depth] = i + 1
 			}
@@ -871,6 +916,9 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 			i++
 		case '}':
 			if depth > 0 {
+				if depth < len(pathFields) {
+					pathFields[depth] = nil
+				}
 				if depth < len(scopes) && aliases != 0 {
 					for k := range calls {
 						if calls[k].scope == scopes[depth] {
@@ -965,6 +1013,13 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 					j++
 				}
 				ident := src[i:j]
+				if depth == 0 && parenDepth == 0 {
+					if bytes.Equal(ident, []byte("mutation")) {
+						inMutation = true
+					} else if bytes.Equal(ident, []byte("query")) || bytes.Equal(ident, []byte("subscription")) {
+						inMutation = false
+					}
+				}
 				if aliasTarget && depth > 0 && depth < len(scopes) {
 					k := j
 					for k < n && src[k] <= ' ' {
@@ -978,7 +1033,7 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 							}
 							entry.field, entry.scope = ident, scopes[depth]
 							entry.count++
-							if entry.count >= 15 {
+							if (depth == 1 && entry.count >= 45) || entry.count >= 250 || (entry.count >= 15 && (inMutation || isSensitiveGraphQLResolver(ident))) {
 								flags |= HTTPGraphQLAliasAmplification
 							}
 							break
@@ -1002,11 +1057,17 @@ func (pb *httpParamBatch) dissectGraphQLDocument(doc []byte, isJSONEscaped bool,
 	if directives >= 20 {
 		flags |= HTTPGraphQLDirectiveOverload
 	}
-	if maxDepth > 15 {
+	if maxDepth > 24 || (maxDepth > 15 && cycleHits >= 2) {
 		flags |= HTTPGraphQLDepthExcess
 	}
 	pb.stats.GraphQLFlags |= flags
 	return added
+}
+
+func isSensitiveGraphQLResolver(ident []byte) bool {
+	return containsAnyFold(ident,
+		"login", "signin", "sign_in", "authenticate", "verifyotp", "verify_otp",
+		"verifycode", "checkpassword", "resetpassword", "redeem")
 }
 
 // isValidProtoSubmessage checks whether a length-delimited Protobuf payload is a
@@ -1156,6 +1217,41 @@ func (b *httpParamBatch) sweepOmittedSentinel(raw []byte) {
 	}
 }
 
+var sentinelAnchorLUT = func() (t [256]uint8) {
+	for _, c := range [...]byte{'<', '$', '{', '"', '\'', ';', '|', '`', 'u', 'U', 'j', 'J', 'g', 'r', 'H', 'O', '1', '.', '%'} {
+		t[c] = 1
+	}
+	return
+}()
+
+var sentinelSecondLUT = func() (p [256]uint64) {
+	set := func(c0 byte, c1s ...byte) {
+		for _, c1 := range c1s {
+			p[c0] |= uint64(1) << (c1 & 63)
+		}
+	}
+	set('<', '?', '%', '!', 's', 'S', 'i', 'I')
+	set('$', '{', '(')
+	set('{', '{')
+	set('"', '@', '$', '_')
+	p['\''] = ^uint64(0)
+	p[';'] = ^uint64(0)
+	p['|'] = ^uint64(0)
+	p['`'] = ^uint64(0)
+	set('u', 'n', 'N')
+	set('U', 'n', 'N')
+	set('j', 'a', 'A')
+	set('J', 'a', 'A')
+	set('g', 'A', 'o', 'O')
+	set('r', 'O')
+	set('H', '4')
+	set('O', ':')
+	set('1', '6')
+	set('.', '.')
+	set('%', '2', '3', '0')
+	return
+}()
+
 // hasSentinelAttackAnchor checks local syntax around candidate markers.
 // An opaque binary field is retained on any candidate. Promoting an
 // omitted value to an attack requires a local, actionable combination.
@@ -1172,10 +1268,27 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 		return true
 	}
 
-	// Fast single-pass scan anchored on rare trigger bytes ('<', '$', '@', '\'', '"', ';', '|', '`', '%', 'r', 'g', 'H', 'O', '1')
-	for i := 0; i < len(raw)-3; i++ {
-		switch raw[i] {
+	// Fast single-pass scan anchored on 2-byte trigger pairs with 8-byte unrolled skipping
+	limit := len(raw) - 3
+	for i := 0; i < limit; i++ {
+		for i+8 <= limit &&
+			(sentinelAnchorLUT[raw[i]]|sentinelAnchorLUT[raw[i+1]]|sentinelAnchorLUT[raw[i+2]]|sentinelAnchorLUT[raw[i+3]]|
+				sentinelAnchorLUT[raw[i+4]]|sentinelAnchorLUT[raw[i+5]]|sentinelAnchorLUT[raw[i+6]]|sentinelAnchorLUT[raw[i+7]]) == 0 {
+			i += 8
+		}
+		if i >= limit {
+			break
+		}
+		c0 := raw[i]
+		if sentinelAnchorLUT[c0] == 0 || sentinelSecondLUT[c0]&(uint64(1)<<(raw[i+1]&63)) == 0 {
+			continue
+		}
+		switch c0 {
 		case '<':
+			c1 := raw[i+1] | 0x20
+			if c1 != '?' && c1 != '%' && c1 != '!' && c1 != 's' && c1 != 'i' {
+				continue
+			}
 			rem := raw[i:]
 			if httpHasPrefixFold(rem, "<?php") || httpHasPrefixFold(rem, "<%=") {
 				return true
@@ -1192,23 +1305,31 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				}
 			}
 		case '$':
+			if raw[i+1] != '{' && raw[i+1] != '(' {
+				continue
+			}
 			rem := raw[i:]
-			if bytes.HasPrefix(rem, []byte("${jndi:")) || bytes.HasPrefix(rem, []byte("${")) ||
-				bytes.HasPrefix(rem, []byte("$(")) || bytes.HasPrefix(rem, []byte("\"$type\"")) {
-				if bytes.HasPrefix(rem, []byte("${jndi:")) ||
-					(bytes.HasPrefix(rem, []byte("${")) && containsAnyFold(rem[:min(len(rem), 96)], "runtime", "processbuilder", "jndi:", "ifs")) ||
-					(bytes.HasPrefix(rem, []byte("$(")) && containsAnyFold(rem[:min(len(rem), 64)], "whoami", "curl ", "wget ", "/bin/", "cat ")) {
-					return true
-				}
+			if bytes.HasPrefix(rem, []byte("${jndi:")) ||
+				(raw[i+1] == '{' && containsAnyFold(rem[:min(len(rem), 96)], "runtime", "processbuilder", "jndi:", "ifs")) ||
+				(raw[i+1] == '(' && containsAnyFold(rem[:min(len(rem), 64)], "whoami", "curl ", "wget ", "/bin/", "cat ")) {
+				return true
 			}
 		case '{':
-			if i+1 < len(raw) && raw[i+1] == '{' {
+			if raw[i+1] == '{' {
 				win := raw[i:min(len(raw), i+96)]
-				if containsAnyFold(win, "__class__", "__globals__", "__builtins__", "cycler", "lipsum", "freemarker", "getruntime") {
-					return true
+				if bytes.IndexByte(win, '_') >= 0 || bytes.IndexByte(win, 'c') >= 0 || bytes.IndexByte(win, 'l') >= 0 ||
+					bytes.IndexByte(win, 'f') >= 0 || bytes.IndexByte(win, 'g') >= 0 || bytes.IndexByte(win, 'C') >= 0 ||
+					bytes.IndexByte(win, 'L') >= 0 || bytes.IndexByte(win, 'F') >= 0 || bytes.IndexByte(win, 'G') >= 0 {
+					if containsAnyFold(win, "__class__", "__globals__", "__builtins__", "cycler", "lipsum", "freemarker", "getruntime") {
+						return true
+					}
 				}
 			}
 		case '"':
+			c1 := raw[i+1]
+			if c1 != '@' && c1 != '$' && c1 != '_' {
+				continue
+			}
 			rem := raw[i:]
 			if httpHasPrefixFold(rem, "\"@type\"") || httpHasPrefixFold(rem, "\"$type\"") ||
 				httpHasPrefixFold(rem, "\"$where\"") || httpHasPrefixFold(rem, "\"__proto__\"") {
@@ -1221,59 +1342,127 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 			}
 		case '\'':
 			win := raw[i:min(len(raw), i+64)]
+			var wm0, wm1 uint64
+			for _, b := range win {
+				if b < 64 {
+					wm0 |= uint64(1) << b
+				} else if b < 128 {
+					wm1 |= uint64(1) << ((b | 0x20) - 64)
+				}
+			}
+			const (
+				bSp    = uint64(1) << ' '
+				bLP    = uint64(1) << '('
+				b1Eq   = (uint64(1) << '1') | (uint64(1) << '=')
+				mUni   = (uint64(1) << ('u' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('o' - 64))
+				mSel   = (uint64(1) << ('s' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('t' - 64))
+				mWait  = (uint64(1) << ('w' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('f' - 64)) | (uint64(1) << ('r' - 64))
+				mSlp   = (uint64(1) << ('s' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('p' - 64))
+				mBmk   = (uint64(1) << ('b' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('h' - 64)) | (uint64(1) << ('k' - 64))
+				mExtV  = (uint64(1) << ('e' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('v' - 64)) | (uint64(1) << ('l' - 64))
+			)
+			hasSpaceKw := wm0&bSp != 0 && ((wm0&b1Eq) == b1Eq || (wm1&mUni) == mUni || (wm1&mWait) == mWait || (!confirm && (wm1&mSel) == mSel))
+			hasParenKw := wm0&bLP != 0 && ((wm1&mSlp) == mSlp || (wm1&mBmk) == mBmk || (wm1&mExtV) == mExtV)
+			if !hasSpaceKw && !hasParenKw {
+				continue
+			}
 			if containsAnyFold(win, " union select ", " union all select ", " or 1=1", " and 1=1", "sleep(", "waitfor ", "benchmark(", "extractvalue(") ||
 				(!confirm && containsAnyFold(win, " union ", " select ")) {
 				return true
 			}
 		case ';', '|', '`':
 			win := raw[i:min(len(raw), i+48)]
+			var wm0, wm1 uint64
+			for _, b := range win {
+				if b < 64 {
+					wm0 |= uint64(1) << b
+				} else if b < 128 {
+					wm1 |= uint64(1) << ((b | 0x20) - 64)
+				}
+			}
+			const (
+				bSlash = uint64(1) << '/'
+				bDot   = uint64(1) << '.'
+				mEtcPw = (uint64(1) << ('e' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('p' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('w' - 64)) | (uint64(1) << ('d' - 64))
+				mBinSh = (uint64(1) << ('b' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('h' - 64))
+				mWho   = (uint64(1) << ('w' - 64)) | (uint64(1) << ('h' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('m' - 64)) | (uint64(1) << ('i' - 64))
+				mCmd   = (uint64(1) << ('c' - 64)) | (uint64(1) << ('m' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('x' - 64))
+				mPwsh  = (uint64(1) << ('p' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('w' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('h' - 64)) | (uint64(1) << ('l' - 64))
+				mXpCmd = (uint64(1) << ('_' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('p' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('m' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('h' - 64)) | (uint64(1) << ('l' - 64))
+			)
+			if !(wm0&bSlash != 0 && ((wm1&mEtcPw) == mEtcPw || (wm1&mBinSh) == mBinSh)) &&
+				(wm1&mWho) != mWho && !(wm0&bDot != 0 && (wm1&mCmd) == mCmd) &&
+				(wm1&mPwsh) != mPwsh && (wm1&mXpCmd) != mXpCmd {
+				continue
+			}
 			if containsAnyFold(win, "/etc/passwd", "/bin/sh", "/bin/bash", "whoami", "cmd.exe", "powershell", "xp_cmdshell") {
 				return true
 			}
 		case 'u', 'U':
-			rem := raw[i:]
-			if httpHasPrefixFold(rem, "union select ") || httpHasPrefixFold(rem, "union all select ") || httpHasPrefixFold(rem, "union/*") {
-				return true
+			if (raw[i+1]|0x20) == 'n' && (raw[i+2]|0x20) == 'i' {
+				rem := raw[i:]
+				if httpHasPrefixFold(rem, "union select ") || httpHasPrefixFold(rem, "union all select ") || httpHasPrefixFold(rem, "union/*") {
+					return true
+				}
 			}
 		case 'j', 'J':
-			if httpHasPrefixFold(raw[i:], "javascript:") && (!confirm || containsAnyFold(raw[i:min(len(raw), i+96)], "alert(", "eval(", "document.", "fetch(", "prompt(", "confirm(")) {
-				return true
+			if (raw[i+1]|0x20) == 'a' && (raw[i+2]|0x20) == 'v' {
+				if httpHasPrefixFold(raw[i:], "javascript:") && (!confirm || containsAnyFold(raw[i:min(len(raw), i+96)], "alert(", "eval(", "document.", "fetch(", "prompt(", "confirm(")) {
+					return true
+				}
 			}
 		case 'g':
-			if httpHasPrefixFold(raw[i:], "gopher://") {
-				return true
-			}
-			if bytes.HasPrefix(raw[i:], []byte("gASV")) && (!confirm || tailSerializedThreat(raw[i:], stats)) {
-				return true
+			if raw[i+1] == 'A' && raw[i+2] == 'S' {
+				if bytes.HasPrefix(raw[i:], []byte("gASV")) && (!confirm || tailSerializedThreat(raw[i:], stats)) {
+					return true
+				}
+			} else if (raw[i+1]|0x20) == 'o' && (raw[i+2]|0x20) == 'p' {
+				if httpHasPrefixFold(raw[i:], "gopher://") {
+					return true
+				}
 			}
 		case 'r':
-			if bytes.HasPrefix(raw[i:], []byte("rO0AB")) {
+			if raw[i+1] == 'O' && raw[i+2] == '0' && bytes.HasPrefix(raw[i:], []byte("rO0AB")) {
 				return true
 			}
 		case 'H':
 			// Base64 of gzip (1f 8b 08 00 -> H4sIA)
-			if bytes.HasPrefix(raw[i:], []byte("H4sIA")) && (!confirm || tailSerializedThreat(raw[i:], stats)) {
+			if raw[i+1] == '4' && raw[i+2] == 's' && bytes.HasPrefix(raw[i:], []byte("H4sIA")) && (!confirm || tailSerializedThreat(raw[i:], stats)) {
 				return true
 			}
 		case 'O':
 			// PHP serialized object O:N:"ClassName":
-			if i+8 < len(raw) && raw[i+1] == ':' && (raw[i+2] >= '1' && raw[i+2] <= '9' || raw[i+2] == '+') {
+			if raw[i+1] == ':' && i+8 < len(raw) && (raw[i+2] >= '1' && raw[i+2] <= '9' || raw[i+2] == '+') {
 				if q := bytes.IndexByte(raw[i+2:min(len(raw), i+8)], ':'); q > 0 && i+2+q+1 < len(raw) && raw[i+2+q+1] == '"' {
 					return true
 				}
 			}
 		case '1':
-			if bytes.HasPrefix(raw[i:], []byte("169.254.169.254")) {
+			if raw[i+1] == '6' && raw[i+2] == '9' && raw[i+3] == '.' && bytes.HasPrefix(raw[i:], []byte("169.254.169.254")) {
 				return true
 			}
 		case '.':
-			if bytes.HasPrefix(raw[i:], []byte("../../")) || bytes.HasPrefix(raw[i:], []byte("..\\..\\")) {
+			if raw[i+1] == '.' && (raw[i+2] == '/' || raw[i+2] == '\\') &&
+				(bytes.HasPrefix(raw[i:], []byte("../../")) || bytes.HasPrefix(raw[i:], []byte("..\\..\\"))) {
 				return true
 			}
 		case '%':
-			rem := raw[i:min(len(raw), i+64)]
-			if containsAnyFold(rem, "%27%20union", "%27+union", "%3cscript", "%2e%2e%2f%2e%2e%2f", "%00") {
-				return true
+			if raw[i+1] == '2' || raw[i+1] == '3' || raw[i+1] == '0' {
+				rem := raw[i:min(len(raw), i+64)]
+				if containsAnyFold(rem, "%27%20union", "%27+union", "%2e%2e%2f%2e%2e%2f") {
+					return true
+				}
+				if containsMIMEFoldASCII(rem, "%3cscript") {
+					if !confirm || containsAnyFold(raw[i:min(len(raw), i+256)], "alert(", "document.cookie", "document.domain", "eval(", "fetch(", "prompt(", "confirm(", "onerror=") {
+						return true
+					}
+				}
+				if bytes.HasPrefix(rem, []byte("%00")) {
+					if !confirm || (i > 0 && (raw[i-1] == '.' || raw[i-1] == '/' || raw[i-1] == '\\')) ||
+						(i >= 3 && raw[i-3] == '%' && (httpHasPrefixFold(raw[i-3:], "%2f") || httpHasPrefixFold(raw[i-3:], "%5c") || httpHasPrefixFold(raw[i-3:], "%2e"))) {
+						return true
+					}
+				}
 			}
 		}
 	}
@@ -1418,6 +1607,7 @@ func (pb *httpParamBatch) tryUnwrapFramedInRawProto(b []byte) bool {
 		return false
 	}
 	pb.stats.mark(HTTPRPCFraming)
-	pb.scanProtoSubtree(inner, []byte("grpc"), 0)
+	var prefix = [4]byte{'g', 'r', 'p', 'c'}
+	pb.scanProtoSubtree(inner, prefix[:], 0)
 	return true
 }

@@ -226,19 +226,31 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 	// Count malformed sequences only in heavily escaped textual values with
 	// component separators. Keep isolated encoding anomalies for review.
 	malformed := !st.NormValidUTF8 && st.NormHighBytes >= 4 && st.URLEncBytes >= 12
+	nestedLegacyHTTPURL := c.screen && f.loc != LocPath && st.NestedLayers >= 2 && st.NormSlashes >= 2 &&
+		st.NormHighBytes >= 16 && mask[0]&(1<<':') != 0 && meta.risk == 0 &&
+		st.NullBytes == 0 && mask[0]&0xffffffff == 0
 	// Repeated escaped bytes with an impossible UTF-8 leading byte
 	// are stronger evidence than a single legacy-charset character.
-	if c.screen && !st.NormValidUTF8 && st.NormOverlongLeads >= 2 && st.URLEncBytes >= 6 &&
+	if c.screen && !nestedLegacyHTTPURL && !st.NormValidUTF8 && st.NormOverlongLeads >= 2 && st.URLEncBytes >= 6 &&
 		st.NormSpaces == 0 && st.NormAlphas > 0 {
 		c.flags |= HTTPRepeatedInvalidEncoding
 	}
 	// A left/right mark next to digits or punctuation in multilingual prose
 	// is not itself a path separator. Keep all other decoder and model evidence.
+	const allowedBidiCtrls = uint64((1 << '\n') | (1 << '\r') | (1 << '\t'))
 	if c.screen && st.BidiMarkHits >= 2 && st.BidiMarkHits == st.EvasionUnicodeHits &&
 		f.loc != LocPath && !isNavigationTarget(f.name) && meta.risk == 0 && !meta.broken && !meta.conflict &&
-		st.ValidUTF8 && st.NormValidUTF8 && st.NormSpaces >= 2 && st.NormHighBytes >= 6 && st.NormSlashes <= 1 &&
-		st.NullBytes == 0 && st.Ctrls == 0 && mask[0]&0xffffffff == 0 && mask[1]>>63 == 0 &&
-		!httpValueIntersects(mask, bidiSyntax) {
+		st.ValidUTF8 && st.NormValidUTF8 && st.NormSpaces >= 2 && st.NormHighBytes >= 6 &&
+		((st.NormSlashes <= 1 && mask[0]&0xffffffff == 0 && !httpValueIntersects(mask, bidiSyntax)) ||
+			(st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}' && mask[0]&(1<<':') != 0 && mask[0]&0xffffffff == 0) ||
+			(st.NormSlashes == 0 && (mask[0]&0xffffffff)&^allowedBidiCtrls == 0 && mask[1]&(1<<('\\'-64)) == 0 && mask[0]&((1<<'<')|(1<<'>')) == 0)) &&
+		st.NullBytes == 0 && st.Ctrls == 0 && mask[1]>>63 == 0 {
+		return
+	}
+	if c.screen && f.loc != LocPath && !isNavigationTarget(f.name) && meta.risk == 0 && !meta.broken && !meta.conflict &&
+		st.ValidUTF8 && st.NormValidUTF8 && st.NormTrim.FirstByte == '^' && st.RawBracketImb == 0 &&
+		mask[1]&((1<<('['-64))|(1<<(']'-64))) == ((1<<('['-64))|(1<<(']'-64))) &&
+		st.NullBytes == 0 && st.Ctrls == 0 && mask[0]&0xffffffff == 0 && mask[1]>>63 == 0 {
 		return
 	}
 	if malformed || st.EvasionUnicodeHits >= 2 {
@@ -250,9 +262,9 @@ func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMet
 		// Embedded URLs may mix legacy encodings with UTF-8. Preserve
 		// inspection of these ambiguous fields without asserting a path
 		// attack on a decoding error alone. A stronger sibling still wins.
-		nestedURL := c.screen && st.NestedLayers >= 2 && st.NormSlashes >= 2 && st.NormHighBytes >= 16 &&
+		nestedURL := nestedLegacyHTTPURL || (c.screen && st.NestedLayers >= 2 && st.NormSlashes >= 2 && st.NormHighBytes >= 16 &&
 			mask[0]&(1<<':') != 0 && mask[0]&(1<<'=') != 0 && st.NormOverlongLeads == 0 &&
-			meta.risk == 0 && mask[0]&0xffffffff == 0
+			meta.risk == 0 && mask[0]&0xffffffff == 0)
 		if nestedURL {
 			c.flags |= HTTPNestedURLEncoding
 		} else if separator || compact {

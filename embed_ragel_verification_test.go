@@ -224,25 +224,26 @@ func hashFloat32SliceBits(h interface{ Write([]byte) (int, error) }, vec []float
 }
 
 func withPureGoRagelEngine(eng *payloadRulesEngine, fn func()) {
+	hr := eng.http()
 	origProg := eng.prog
-	origResp := eng.respProg
-	origRequest := eng.requestProg
-	origWire := eng.httpWireProg
+	origResp := hr.respProg
+	origRequest := hr.requestProg
+	origWire := hr.httpWireProg
 
 	// Drain sync.Pools before and after swapping Program views so cached Scratches
 	// bind cleanly to the active Program view.
 	eng.wsPool = sync.Pool{}
 
 	eng.prog = origProg.PureGoView()
-	eng.respProg = origResp.PureGoView()
-	eng.requestProg = origRequest.PureGoView()
-	eng.httpWireProg = origWire.PureGoView()
+	hr.respProg = origResp.PureGoView()
+	hr.requestProg = origRequest.PureGoView()
+	hr.httpWireProg = origWire.PureGoView()
 
 	defer func() {
 		eng.prog = origProg
-		eng.respProg = origResp
-		eng.requestProg = origRequest
-		eng.httpWireProg = origWire
+		hr.respProg = origResp
+		hr.requestProg = origRequest
+		hr.httpWireProg = origWire
 		eng.wsPool = sync.Pool{}
 	}()
 
@@ -264,11 +265,12 @@ func TestEmbedRagelEngineInvariants(t *testing.T) {
 		t.Fatalf("expected 0 always-on Teddy patterns, got %d", eng.prog.Info().NumAlwaysOn)
 	}
 	if hasCFastNN {
+		hr := eng.http()
 		for name, p := range map[string]*ragel.Program{
 			"prog":         eng.prog,
-			"respProg":     eng.respProg,
-			"requestProg":  eng.requestProg,
-			"httpWireProg": eng.httpWireProg,
+			"respProg":     hr.respProg,
+			"requestProg":  hr.requestProg,
+			"httpWireProg": hr.httpWireProg,
 		} {
 			if !p.HasC99Kernel() {
 				t.Errorf("expected %s.HasC99Kernel() == true under CGO", name)

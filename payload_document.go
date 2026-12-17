@@ -23,7 +23,8 @@ func (d *payloadDocument) incomplete() PayloadDetection {
 
 func (d *payloadDocument) finish() PayloadDetection {
 	r := d.plain.result
-	if float64(d.code) >= .18*float64(d.segments) || (d.js >= 2 && d.js > 2*d.article) {
+	if float64(d.code) >= .18*float64(d.segments) || (d.js >= 2 && d.js > 2*d.article) ||
+		(r.Family == ClassReconScanner && float64(d.article) >= .25*float64(max(1, d.segments))) {
 		r = d.source.result
 	}
 	r.Segments, r.ScannedBytes = d.segments, d.bytes
@@ -60,6 +61,9 @@ func (d *payloadDocument) add(s *payloadStream, r *PayloadDetection, confirmed b
 		tr = ragel.TrackDecoded
 	}
 	family := documentChainFamily(e, sc, m, &r.Prediction, tr)
+	if family == ClassReconScanner && (code || m.docArticleSignal >= .40 || (!s.ws.docOuterJSON && m.proseSignal >= .45) || s.vector[DimBenignConfigSysSignal] >= .75) {
+		family = ""
+	}
 	f := &e.flags
 	sensitive := family == ClassPathTraversal && (sc.TrackHasFlag(tr, f.highRiskFile) || sc.TrackHasFlag(tr, f.sensFileAnyHit) || sc.TrackHasFlag(tr, f.maskedSystemPath))
 	whole := r.Alert && !m.inCodeFence && (r.Prediction.Label == ClassPromptInjection && sc.TrackHasFlag(tr, f.promptImperativeTok) || r.Prediction.Label == ClassCodeWebShell && (m.webshellInSignal >= .55 || m.hardExploit))
@@ -147,6 +151,11 @@ func documentChainFamily(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSum
 		if !sc.TrackHasFlag(tr, e.flags.highRiskSSRF) && !sc.TrackHasFlag(tr, e.flags.oastCanaryHost) {
 			return ""
 		}
+	case id.reconScanner:
+		if !sc.TrackHasUnfencedFlag(tr, e.flags.vulnAssessProbe) ||
+			m.docArticleSignal >= .40 || m.sourceCodeSignal >= .40 || m.minJSSignal >= .40 {
+			return ""
+		}
 	case id.sqlSelectFrom, id.sqlBareTaut, id.sqlMutateTarget, id.sqlStackedDML, id.sqlOrderBy,
 		id.xssDOMSink, id.xssDirectCall, id.webshellPHP, id.webshellExecBare, id.deserPHPPy, id.nosqlOp,
 		id.pathDotDotSingle, id.ssrfDangerScheme, id.openRedirect, id.promptDirect, id.promptVerbNoun, id.promptNounVerb, id.packerObfusc:
@@ -195,6 +204,8 @@ func payloadChainClass(id *payloadChainIDs, index int) string {
 		return ClassPromptInjection
 	case id.packerObfusc:
 		return ClassSuspiciousObfusc
+	case id.reconScanner:
+		return ClassReconScanner
 	}
 	return ""
 }

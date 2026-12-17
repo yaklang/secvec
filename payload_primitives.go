@@ -582,19 +582,9 @@ func projectGhostBitsAndClassicalVector(
 	}
 
 	w := &ws.witness
-	var gm ghostBitsMatch
-	var ghostOK bool
-	m := ws.sc.Stats.RawByteMask
-	// In plain ASCII a narrowed unit must start with an entity,
-	// a Unicode escape or a percent-encoded high byte (C2 and up).
-	const unicodeMarker = 1<<('u'-64) | 1<<('U'-64)
-	const highNibble = 0xf<<('c'-64) | 0xf<<('C'-64)
-	if ws.sc.Stats.BytesTotal != len(morphSrc) || m[2]|m[3] != 0 ||
-		m[0]&(1<<'%') != 0 && m[1]&(unicodeMarker|highNibble) != 0 ||
-		m[0]&(1<<'&'|1<<'#') == (1<<'&'|1<<'#') ||
-		m[1]&(1<<('\\'-64)) != 0 && m[1]&unicodeMarker != 0 {
-		gm, ghostOK = inspectGhostBits(morphSrc, false, true)
-	}
+	st := &ws.sc.Stats
+	m := st.RawByteMask
+	gm, ghostOK := inspectGhostBitsWithStats(morphSrc, false, true, st)
 	w.ghost, w.ghostOK = gm, ghostOK
 	outSum.serializedContent |= gm.serialized
 	strong := ghostOK && hasStrongPrimitive(v2)
@@ -647,15 +637,25 @@ func projectGhostBitsAndClassicalVector(
 		}
 	}
 
-	cm, clsOK := inspectMaskedClassical(morphSrc, m, ws.sc.Stats.BytesTotal, true)
-	w.raw, w.rawOK, w.decodedReady = cm, clsOK, false
+	cm, clsOK := inspectMaskedClassical(morphSrc, m, st.BytesTotal, true)
+	w.raw, w.rawOK = cm, clsOK
 	outSum.serializedContent |= cm.serialized
-	if !clsOK && decViewActive && len(normView) > 0 {
-		cmDec, okDec := inspectMaskedClassical(normView, ws.sc.Stats.NormByteMask, ws.sc.Stats.NormLen, true)
-		w.decoded, w.decodedOK, w.decodedReady = cmDec, okDec, true
-		outSum.serializedContent |= cmDec.serialized
-		if okDec {
-			cm, clsOK = cmDec, true
+	// When NormBytes differs from morphSrc solely by ASCII uppercase->lowercase folding
+	// (no '%', '\\', '&', '+', or length change), inspectMaskedClassical on normView cannot
+	// produce any new serialization or classical threat witness.
+	normPureCaseFold := st.BytesTotal == len(morphSrc) && st.NormLen == st.BytesTotal &&
+		!st.QueryPlusDecoded && m[0]&((1<<'%')|(1<<'&')|(1<<'+')) == 0 && m[1]&(1<<('\\'-64)) == 0
+	if normPureCaseFold {
+		w.decoded, w.decodedOK, w.decodedReady = classicalInspectMatch{}, false, true
+	} else {
+		w.decodedReady = false
+		if !clsOK && decViewActive && len(normView) > 0 {
+			cmDec, okDec := inspectMaskedClassical(normView, st.NormByteMask, st.NormLen, true)
+			w.decoded, w.decodedOK, w.decodedReady = cmDec, okDec, true
+			outSum.serializedContent |= cmDec.serialized
+			if okDec {
+				cm, clsOK = cmDec, true
+			}
 		}
 	}
 

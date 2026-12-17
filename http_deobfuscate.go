@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"math/bits"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -54,7 +55,117 @@ func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxB
 		}
 		return body, false, issue & HTTPCharsetError
 	}
+	if len(body) <= maxBytes && hasMathAlphanumericPair(body) {
+		out := pb.decodeSpace(len(body))
+		dec, _, folds := foldMathAlphanumericSlice(body, out[:0], nil, false)
+		if folds >= 2 {
+			return dec, true, 0
+		}
+	}
 	return body, false, 0
+}
+
+// foldMathAlphanumericRune maps Unicode Mathematical Alphanumeric Symbols
+// (U+1D400..U+1D6A3 Latin styles and U+1D7CE..U+1D7FF digit styles) to their
+// base ASCII letter or digit.
+func foldMathAlphanumericRune(r rune) (byte, bool) {
+	if r >= 0x1D400 && r <= 0x1D6A3 {
+		off := int(r-0x1D400) % 52
+		if off < 26 {
+			return byte('A' + off), true
+		}
+		return byte('a' + off - 26), true
+	}
+	if r >= 0x1D7CE && r <= 0x1D7FF {
+		return byte('0' + int(r-0x1D7CE)%10), true
+	}
+	return 0, false
+}
+
+// hasMathAlphanumericPair fast-checks in O(1) SIMD IndexByte whether src
+// contains at least two Unicode Mathematical Alphanumeric Symbols (0xF0 0x9D ...).
+func hasMathAlphanumericPair(src []byte) bool {
+	i := bytes.IndexByte(src, 0xf0)
+	if i < 0 || i+3 >= len(src) {
+		return false
+	}
+	count := 0
+	for i < len(src) {
+		rel := bytes.IndexByte(src[i:], 0xf0)
+		if rel < 0 {
+			break
+		}
+		i += rel
+		if i+3 >= len(src) {
+			break
+		}
+		if src[i+1] == 0x9d {
+			r, w := utf8.DecodeRune(src[i : i+4])
+			if w == 4 {
+				if _, ok := foldMathAlphanumericRune(r); ok {
+					count++
+					if count >= 2 {
+						return true
+					}
+					i += 4
+					continue
+				}
+			}
+		}
+		i++
+	}
+	return false
+}
+
+// foldMathAlphanumericSlice normalizes Unicode Mathematical Alphanumeric Symbols
+// (U+1D400..U+1D7FF) into ASCII letters/digits while optionally recording an
+// exact byte-offset back-map (offMap[foldedIdx] == rawIdx, with sentinel len(src)
+// at offMap[len(folded)]). Returns src untouched when fewer than 2 math symbols exist.
+func foldMathAlphanumericSlice(src []byte, dst []byte, offMap []int32, trackOffsets bool) ([]byte, []int32, int) {
+	if !hasMathAlphanumericPair(src) {
+		return src, nil, 0
+	}
+	if cap(dst) < len(src) {
+		dst = make([]byte, 0, len(src))
+	} else {
+		dst = dst[:0]
+	}
+	if trackOffsets {
+		if cap(offMap) < len(src)+1 {
+			offMap = make([]int32, 0, len(src)+1)
+		} else {
+			offMap = offMap[:0]
+		}
+	}
+	folds := 0
+	for i := 0; i < len(src); {
+		if src[i] == 0xf0 && i+3 < len(src) && src[i+1] == 0x9d {
+			r, w := utf8.DecodeRune(src[i : i+4])
+			if w == 4 {
+				if ascii, ok := foldMathAlphanumericRune(r); ok {
+					if trackOffsets {
+						offMap = append(offMap, int32(i))
+					}
+					dst = append(dst, ascii)
+					folds++
+					i += 4
+					continue
+				}
+			}
+		}
+		if trackOffsets {
+			offMap = append(offMap, int32(i))
+		}
+		dst = append(dst, src[i])
+		i++
+	}
+	if folds < 2 {
+		return src, nil, 0
+	}
+	if trackOffsets {
+		offMap = append(offMap, int32(len(src)))
+	}
+	return dst, offMap, folds
 }
 
 // detectUTF16Mode returns 1 for UTF-16LE, 2 for UTF-16BE, or 0 for non-UTF-16.
@@ -280,8 +391,8 @@ func (pb *httpParamBatch) isPureBinaryMediaWithoutPolyglot(partBody []byte) bool
 }
 
 func (pb *httpParamBatch) hasPolyglotScriptMarker(b []byte) bool {
-	eng := getRulesEngine()
-	return pb.wire.scanWire(eng.httpWireProg, b, &pb.stats).HasFlag(eng.httpWireFlags.polyglotMagic)
+	hr := getRulesEngine().http()
+	return pb.wire.scanWire(hr.httpWireProg, b, &pb.stats).HasFlag(hr.httpWireFlags.polyglotMagic)
 }
 
 // ==================== gRPC-Web / Connect / Protobuf Frame Dissector ====================
@@ -477,18 +588,69 @@ func containsMIMEFoldASCII(buf []byte, sub string) bool {
 	if m == 0 || len(buf) < m {
 		return false
 	}
-	// Test eight possible starts at once on long inputs. Ignoring the
-	// case bit can admit extra candidates (including punctuation), so
-	// every possible match still requires the exact scalar comparison.
+	c0 := sub[0]
+	if m == 1 {
+		if c0 >= 'a' && c0 <= 'z' {
+			return bytes.IndexByte(buf, c0) >= 0 || bytes.IndexByte(buf, c0-('a'-'A')) >= 0
+		}
+		if c0 >= 'A' && c0 <= 'Z' {
+			return false
+		}
+		return bytes.IndexByte(buf, c0) >= 0
+	}
+	c1 := sub[1]
+	cm1 := sub[m-1]
+	// When the leading byte is case-invariant punctuation ('<', '%', '_', '-', '/', '$', '.'),
+	// use SIMD bytes.IndexByte to jump directly between anchors instead of scanning every word.
+	if c0 < 'a' || c0 > 'z' {
+		if c0 >= 'A' && c0 <= 'Z' {
+			return false
+		}
+		for len(buf) >= m {
+			idx := bytes.IndexByte(buf[:len(buf)-m+1], c0)
+			if idx < 0 {
+				return false
+			}
+			if toLowerASCII(buf[idx+1]) == c1 && toLowerASCII(buf[idx+m-1]) == cm1 {
+				ok := true
+				for j := 2; j < m-1; j++ {
+					if toLowerASCII(buf[idx+j]) != sub[j] {
+						ok = false
+						break
+					}
+				}
+				if ok {
+					return true
+				}
+			}
+			buf = buf[idx+1:]
+		}
+		return false
+	}
+	// Test eight possible starts at once on long inputs and jump directly to matching lanes.
 	if len(buf) >= 64 {
 		const ones uint64 = 0x0101010101010101
 		const high = ones * 0x80
 		const lower = ones * 0x20
-		key := uint64(sub[0]|0x20) * ones
+		key := uint64(c0) * ones
 		for len(buf) >= m+7 {
 			x := (binary.LittleEndian.Uint64(buf) | lower) ^ key
-			if (x-ones)&^x&high != 0 && containsScalarFold(buf[:m+7], sub) {
-				return true
+			hits := (x - ones) &^ x & high
+			for hits != 0 {
+				off := bits.TrailingZeros64(hits) >> 3
+				hits &= hits - 1
+				if toLowerASCII(buf[off]) == c0 && toLowerASCII(buf[off+1]) == c1 && toLowerASCII(buf[off+m-1]) == cm1 {
+					ok := true
+					for j := 2; j < m-1; j++ {
+						if toLowerASCII(buf[off+j]) != sub[j] {
+							ok = false
+							break
+						}
+					}
+					if ok {
+						return true
+					}
+				}
 			}
 			buf = buf[8:]
 		}

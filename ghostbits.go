@@ -3,8 +3,11 @@ package secvec
 import (
 	"bytes"
 	"math/bits"
+	"sync"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 // HTTPGhostBitsFlags classifies Java/JVM UTF-16 char-to-byte narrowing truncation
@@ -30,49 +33,150 @@ type ghostBitsMatch struct {
 	chain      string
 }
 
+// mayHaveGhostBits checks a complete 256-bit byte-presence mask in O(1) before scanning raw bytes.
+// Every single- or double-percent-encoded UTF-8 rune >= U+0100 (%C4..%F4 / %25C4..%25F4) requires
+// at least one continuation byte in 0x80..0xBF (high hex nibble 8, 9, A, B, a, or b).
+func mayHaveGhostBits(m [4]uint64) bool {
+	const unicodeMarker = 1<<('u'-64) | 1<<('U'-64)
+	const highNibble = 0xf<<('c'-64) | 0xf<<('C'-64)
+	const contDigits = 1<<'8' | 1<<'9'
+	const contAlpha = 1<<('a'-64) | 1<<('b'-64) | 1<<('A'-64) | 1<<('B'-64)
+	hasCont := m[0]&contDigits != 0 || m[1]&contAlpha != 0
+	return m[3]&^uint64(0xf) != 0 ||
+		m[0]&(1<<'%') != 0 && (m[1]&unicodeMarker != 0 || m[1]&highNibble != 0 && hasCont) ||
+		m[0]&(1<<'&'|1<<'#') == (1<<'&'|1<<'#') ||
+		m[1]&(1<<('\\'-64)) != 0 && m[1]&unicodeMarker != 0
+}
+
 // hasGhostBitsCandidate performs an O(N) zero-allocation precheck: returns true only if raw
-// contains multi-byte UTF-8 (>= 0x80), percent-encoded multi-byte UTF-8 (%C2..%F4 or %25C2..%25F4),
+// contains UTF-8 lead bytes for code points >= U+0100 (>= 0xC4), percent-encoded UTF-8 >= U+0100 (%C4..%F4 or %25C4..%25F4),
 // IIS/JSON/Java \uXXXX / %uXXXX / %25uXXXX escapes where XXXX >= 0x0100, or HTML numeric entities &#...; >= 256.
-// Pure normal ASCII exits in one pass with 0 allocations.
+// Pure normal ASCII and Latin-1 UTF-8 (0xC2..0xC3, U+0080..U+00FF) exit in one pass with 0 allocations.
 func hasGhostBitsCandidate(raw []byte) bool {
+	return hasGhostBitsCandidateMasked(raw, [4]uint64{}, false)
+}
+
+func hasGhostBitsCandidateMasked(raw []byte, m [4]uint64, hasMask bool) bool {
+	if hasMask {
+		if !mayHaveGhostBits(m) {
+			return false
+		}
+		if m[3]&^uint64(0xf) != 0 {
+			return true
+		}
+		// No raw byte >= 0xC4 exists anywhere in raw: jump directly to '%', '\\', or '&' via SIMD IndexByte.
+		const unicodeMarker = 1<<('u'-64) | 1<<('U'-64)
+		const highNibble = 0xf<<('c'-64) | 0xf<<('C'-64)
+		const contDigits = 1<<'8' | 1<<'9'
+		const contAlpha = 1<<('a'-64) | 1<<('b'-64) | 1<<('A'-64) | 1<<('B'-64)
+		hasCont := m[0]&contDigits != 0 || m[1]&contAlpha != 0
+		if m[1]&(1<<('\\'-64)) != 0 && m[1]&unicodeMarker != 0 {
+			rem := raw
+			for len(rem) >= 6 {
+				idx := bytes.IndexByte(rem, '\\')
+				if idx < 0 || idx+5 >= len(rem) {
+					break
+				}
+				if (rem[idx+1] == 'u' || rem[idx+1] == 'U') && (rem[idx+2] != '0' || rem[idx+3] != '0') {
+					return true
+				}
+				rem = rem[idx+1:]
+			}
+		}
+		if m[0]&(1<<'%') != 0 && (m[1]&unicodeMarker != 0 || m[1]&highNibble != 0 && hasCont) {
+			checkU := m[1]&unicodeMarker != 0
+			checkUTF8 := m[1]&highNibble != 0 && hasCont
+			rem := raw
+			for len(rem) >= 3 {
+				idx := bytes.IndexByte(rem, '%')
+				if idx < 0 || idx+2 >= len(rem) {
+					break
+				}
+				c1 := rem[idx+1]
+				if checkU && (c1 == 'u' || c1 == 'U') && idx+5 < len(rem) && (rem[idx+2] != '0' || rem[idx+3] != '0') {
+					return true
+				}
+				if c1 == '2' && rem[idx+2] == '5' && idx+4 < len(rem) {
+					c3 := rem[idx+3]
+					if checkU && (c3 == 'u' || c3 == 'U') && idx+7 < len(rem) {
+						if rem[idx+4] != '0' || rem[idx+5] != '0' {
+							return true
+						}
+					} else if checkUTF8 && ((c3|0x20) >= 'c' && (c3|0x20) <= 'f') {
+						hi, ok1 := hexNibble(c3)
+						lo, ok2 := hexNibble(rem[idx+4])
+						if ok1 && ok2 && ((hi<<4)|lo) >= 0xc4 {
+							return true
+						}
+					}
+				} else if checkUTF8 && ((c1|0x20) >= 'c' && (c1|0x20) <= 'f') {
+					hi, ok1 := hexNibble(c1)
+					lo, ok2 := hexNibble(rem[idx+2])
+					if ok1 && ok2 && ((hi<<4)|lo) >= 0xc4 {
+						return true
+					}
+				}
+				if c1 != '%' && rem[idx+2] != '%' {
+					rem = rem[idx+3:]
+				} else {
+					rem = rem[idx+1:]
+				}
+			}
+		}
+		if m[0]&(1<<'&'|1<<'#') == (1<<'&'|1<<'#') {
+			rem := raw
+			for len(rem) >= 6 {
+				idx := bytes.IndexByte(rem, '&')
+				if idx < 0 || idx+5 >= len(rem) {
+					break
+				}
+				if rem[idx+1] == '#' {
+					return true
+				}
+				rem = rem[idx+1:]
+			}
+		}
+		return false
+	}
 	for i := 0; i < len(raw); i++ {
 		c := raw[i]
-		if c >= 0x80 {
+		if c >= 0xc4 {
 			return true
+		}
+		if c < '%' {
+			continue
 		}
 		if c == '\\' && i+5 < len(raw) && (raw[i+1] == 'u' || raw[i+1] == 'U') {
 			if raw[i+2] != '0' || raw[i+3] != '0' {
 				return true
 			}
-		}
-		if c == '%' && i+2 < len(raw) {
+		} else if c == '%' && i+2 < len(raw) {
 			// %uXXXX (IIS Unicode)
 			if (raw[i+1] == 'u' || raw[i+1] == 'U') && i+5 < len(raw) {
 				if raw[i+2] != '0' || raw[i+3] != '0' {
 					return true
 				}
 			}
-			// %25uXXXX or %25C2..%25F4 (double-URL-encoded GhostBits)
+			// %25uXXXX or %25C4..%25F4 (double-URL-encoded GhostBits)
 			if raw[i+1] == '2' && raw[i+2] == '5' && i+4 < len(raw) {
 				if (raw[i+3] == 'u' || raw[i+3] == 'U') && i+7 < len(raw) {
 					if raw[i+4] != '0' || raw[i+5] != '0' {
 						return true
 					}
-				} else if i+4 < len(raw) {
+				} else {
 					hi, ok1 := hexNibble(raw[i+3])
 					lo, ok2 := hexNibble(raw[i+4])
-					if ok1 && ok2 && ((hi<<4)|lo) >= 0xc2 {
+					if ok1 && ok2 && ((hi<<4)|lo) >= 0xc4 {
 						return true
 					}
 				}
 			}
 			hi, ok1 := hexNibble(raw[i+1])
 			lo, ok2 := hexNibble(raw[i+2])
-			if ok1 && ok2 && ((hi<<4)|lo) >= 0xc2 {
+			if ok1 && ok2 && ((hi<<4)|lo) >= 0xc4 {
 				return true
 			}
-		}
-		if c == '&' && i+5 < len(raw) && raw[i+1] == '#' {
+		} else if c == '&' && i+5 < len(raw) && raw[i+1] == '#' {
 			return true
 		}
 	}
@@ -83,6 +187,7 @@ type ghostCastWindow struct {
 	buf        [1024]byte
 	hiByte     [1024]byte // UTF-16 high byte (u >> 8) for Ghost-Bit units, 0 for plain ASCII
 	ghostMask  [16]uint64 // bit i set if buf[i] came from a Ghost-Bit code unit (u >= 0x0100)
+	castMask   [2]uint64  // 128-bit ASCII byte-presence mask over buf[:n]
 	n          int
 	ghostCount int
 	opGhost    int // count of Ghost-Bit bytes landing on ASCII operators/delimiters/CRLF
@@ -92,13 +197,16 @@ type ghostCastWindow struct {
 }
 
 func (w *ghostCastWindow) reset() {
+	if w.ghostCount > 0 && w.n > 0 {
+		clear(w.ghostMask[:(w.n+63)>>6])
+	}
+	w.castMask = [2]uint64{}
 	w.n = 0
 	w.ghostCount = 0
 	w.opGhost = 0
 	w.nullGhost = 0
 	w.rawStart = -1
 	w.rawEnd = -1
-	w.ghostMask = [16]uint64{}
 }
 
 func (w *ghostCastWindow) pushUnit(b, hi byte, isGhost bool, startOff, endOff int) {
@@ -112,6 +220,7 @@ func (w *ghostCastWindow) pushUnit(b, hi byte, isGhost bool, startOff, endOff in
 	idx := w.n
 	w.buf[idx] = b
 	w.hiByte[idx] = hi
+	w.castMask[(b&0x7f)>>6] |= uint64(1) << (b & 63)
 	if isGhost {
 		w.ghostMask[idx>>6] |= 1 << uint(idx&63)
 		w.ghostCount++
@@ -168,25 +277,145 @@ func isGhostHardExploitDelimiter(b byte) bool {
 // including \uXXXX, surrogate pairs, %uXXXX, %25uXXXX, single/double-%-encoded UTF-8, HTML entities,
 // Ghost-Bit 0xXX00 NUL extension truncation, and close-proximity Ghost-Bit syntax clusters.
 func inspectGhostBits(raw []byte, isFilename, allowHeaderCRLF bool) (ghostBitsMatch, bool) {
-	if len(raw) < 4 || len(raw) > 65536 || !hasGhostBitsCandidate(raw) {
+	return inspectGhostBitsMasked(raw, isFilename, allowHeaderCRLF, [4]uint64{}, -1)
+}
+
+var plainGhostASCIILUT = func() (t [256]uint8) {
+	for c := 0; c < 128; c++ {
+		b := byte(c)
+		if isCastPrintableASCII(b) && b != '\\' && b != '%' && b != '&' {
+			t[c] = 1
+		}
+	}
+	return
+}()
+
+func canPushRuneUTF16Cast(r rune, curLen int, prevByte byte) bool {
+	if r <= 0xffff {
+		low := byte(r & 0xff)
+		if isCastPrintableASCII(low) {
+			return true
+		}
+		return low == 0 && curLen >= 3 && isASCIIAlphaNumDotSlash(prevByte)
+	}
+	hi, lo := utf16.EncodeRune(r)
+	return isCastPrintableASCII(byte(hi&0xff)) && isCastPrintableASCII(byte(lo&0xff))
+}
+
+var ghostWindowPool = sync.Pool{New: func() any { return new(ghostCastWindow) }}
+
+const (
+	// Every evaluateGhostCastWindow recognizer requires at least one non-alphanumeric ASCII syntax/space/CRLF byte.
+	ghostSyntaxM0 = (uint64(1) << '\t') | (uint64(1) << '\n') | (uint64(1) << '\r') | (uint64(1) << ' ') |
+		(uint64(1) << '!') | (uint64(1) << '"') | (uint64(1) << '#') | (uint64(1) << '$') | (uint64(1) << '%') |
+		(uint64(1) << '&') | (uint64(1) << '\'') | (uint64(1) << '(') | (uint64(1) << ')') | (uint64(1) << '*') |
+		(uint64(1) << '+') | (uint64(1) << ',') | (uint64(1) << '-') | (uint64(1) << '.') | (uint64(1) << '/') |
+		(uint64(1) << ':') | (uint64(1) << ';') | (uint64(1) << '<') | (uint64(1) << '=') | (uint64(1) << '>') | (uint64(1) << '?')
+	ghostSyntaxM1 = (uint64(1) << ('@' - 64)) | (uint64(1) << ('[' - 64)) | (uint64(1) << ('\\' - 64)) |
+		(uint64(1) << (']' - 64)) | (uint64(1) << ('_' - 64)) | (uint64(1) << ('`' - 64)) |
+		(uint64(1) << ('{' - 64)) | (uint64(1) << ('|' - 64)) | (uint64(1) << ('}' - 64)) | (uint64(1) << ('~' - 64))
+)
+
+func inspectGhostBitsWithStats(raw []byte, isFilename, allowHeaderCRLF bool, st *ragel.StreamStats) (ghostBitsMatch, bool) {
+	if len(raw) < 4 || len(raw) > 65536 {
+		return ghostBitsMatch{}, false
+	}
+	if st != nil && st.BytesTotal == len(raw) {
+		m := st.RawByteMask
+		if !mayHaveGhostBits(m) {
+			return ghostBitsMatch{}, false
+		}
+		// Fast exit for pure-% URL-encoded or JSON \"/\/-escaped ASCII strings already fully normalized by minirehs
+		// (allows '&' parameter separators when '#' is absent so '&#' numeric entities cannot exist, and allows
+		// \" or \/ in raw when NormByteMask has no remaining '\\' and HexUniEsc == 0).
+		if st.HasDecoded && len(raw) <= 8192 && m[3]&^uint64(0xf) == 0 &&
+			st.NormByteMask[1]&(uint64(1)<<('\\'-64)) == 0 &&
+			m[0]&(uint64(1)<<'&'|uint64(1)<<'#') != (uint64(1)<<'&'|uint64(1)<<'#') &&
+			st.NormByteMask[3]&^uint64(0xf) == 0 && st.NormByteMask[0]&(uint64(1)<<'%') == 0 &&
+			st.NestedLayers == 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 {
+			return ghostBitsMatch{}, false
+		}
+		return inspectGhostBitsMasked(raw, isFilename, allowHeaderCRLF, m, st.BytesTotal)
+	}
+	return inspectGhostBitsMasked(raw, isFilename, allowHeaderCRLF, [4]uint64{}, -1)
+}
+
+func inspectGhostBitsMasked(raw []byte, isFilename, allowHeaderCRLF bool, mask [4]uint64, maskBytes int) (ghostBitsMatch, bool) {
+	if len(raw) < 4 || len(raw) > 65536 || !hasGhostBitsCandidateMasked(raw, mask, maskBytes == len(raw)) {
 		return ghostBitsMatch{}, false
 	}
 
-	var win ghostCastWindow
-	win.reset()
+	var win *ghostCastWindow
+	defer func() {
+		if win != nil {
+			win.reset()
+			ghostWindowPool.Put(win)
+		}
+	}()
+	pendingStart, pendingEnd := -1, -1
 	var seenSer SerializedContentFlags
 
-	checkWindow := func() (ghostBitsMatch, bool) {
-		if win.ghostCount == 0 || win.n < 4 {
+	ensureWin := func() {
+		if win == nil {
+			win = ghostWindowPool.Get().(*ghostCastWindow)
+			win.reset()
+		}
+		if pendingStart >= 0 {
+			if win.rawStart < 0 {
+				win.rawStart = pendingStart
+			}
+			span := raw[pendingStart:pendingEnd]
+			avail := len(win.buf) - win.n
+			if avail > 0 {
+				k := min(len(span), avail)
+				copy(win.buf[win.n:win.n+k], span[:k])
+				for _, b := range span[:k] {
+					win.castMask[(b&0x7f)>>6] |= uint64(1) << (b & 63)
+				}
+				win.n += k
+				win.rawEnd = pendingStart + k
+			}
+			pendingStart, pendingEnd = -1, -1
+		}
+	}
+
+	curWindowLenAndLast := func() (int, byte) {
+		if pendingStart >= 0 {
+			pLen := pendingEnd - pendingStart
+			baseN := 0
+			if win != nil {
+				baseN = win.n
+			}
+			tot := min(1024, baseN+pLen)
+			if tot > baseN {
+				return tot, raw[pendingStart+(tot-baseN)-1]
+			}
+		}
+		if win != nil && win.n > 0 {
+			return win.n, win.buf[win.n-1]
+		}
+		return 0, 0
+	}
+
+	resetOrCheck := func() (ghostBitsMatch, bool) {
+		pendingStart, pendingEnd = -1, -1
+		if win == nil || win.ghostCount == 0 {
+			if win != nil {
+				win.reset()
+			}
 			return ghostBitsMatch{}, false
 		}
-		orig := raw[win.rawStart:win.rawEnd]
-		m, ok := evaluateGhostCastWindow(&win, orig, isFilename, allowHeaderCRLF)
-		seenSer |= m.serialized
-		if ok {
-			m.serialized |= seenSer
-			return m, true
+		if win.n >= 4 && (win.opGhost > 0 || win.nullGhost > 0 || isFilename ||
+			win.castMask[0]&ghostSyntaxM0 != 0 || win.castMask[1]&ghostSyntaxM1 != 0) {
+			orig := raw[win.rawStart:win.rawEnd]
+			m, ok := evaluateGhostCastWindow(win, orig, isFilename, allowHeaderCRLF)
+			seenSer |= m.serialized
+			if ok {
+				m.serialized |= seenSer
+				return m, true
+			}
 		}
+		win.reset()
 		return ghostBitsMatch{}, false
 	}
 
@@ -195,11 +424,14 @@ func inspectGhostBits(raw []byte, isFilename, allowHeaderCRLF bool) (ghostBitsMa
 		hi := byte(u >> 8)
 		isGhost := u >= 0x0100
 		if isCastPrintableASCII(low) {
+			ensureWin()
 			win.pushUnit(low, hi, isGhost, startOff, endOff)
 			return true
 		}
 		// Ghost-Bit NUL (0xXX00, e.g., U+4E00 '一', U+0100 'Ā', U+3000) inside an active ASCII path/filename token!
-		if isGhost && low == 0 && win.n >= 3 && isASCIIAlphaNumDotSlash(win.buf[win.n-1]) {
+		curN, prevB := curWindowLenAndLast()
+		if isGhost && low == 0 && curN >= 3 && isASCIIAlphaNumDotSlash(prevB) {
+			ensureWin()
 			win.pushUnit(0, hi, true, startOff, endOff)
 			return true
 		}
@@ -211,6 +443,29 @@ func inspectGhostBits(raw []byte, isFilename, allowHeaderCRLF bool) (ghostBitsMa
 		stepStart := i
 		c := raw[i]
 
+		// Fast path for plain printable ASCII (excluding '\\', '%', '&')
+		if plainGhostASCIILUT[c] != 0 {
+			i++
+			for i+8 <= len(raw) &&
+				(plainGhostASCIILUT[raw[i]]&plainGhostASCIILUT[raw[i+1]]&plainGhostASCIILUT[raw[i+2]]&plainGhostASCIILUT[raw[i+3]]&
+					plainGhostASCIILUT[raw[i+4]]&plainGhostASCIILUT[raw[i+5]]&plainGhostASCIILUT[raw[i+6]]&plainGhostASCIILUT[raw[i+7]]) != 0 {
+				i += 8
+			}
+			for i < len(raw) && plainGhostASCIILUT[raw[i]] != 0 {
+				i++
+			}
+			if win == nil || win.ghostCount == 0 && win.n == 0 {
+				if pendingStart < 0 {
+					pendingStart = stepStart
+				}
+				pendingEnd = i
+			} else {
+				pendingStart, pendingEnd = stepStart, i
+				ensureWin()
+			}
+			continue
+		}
+
 		// 1. JSON / Java \uXXXX escape (including UTF-16 surrogate pairs)
 		if c == '\\' && i+5 < len(raw) && (raw[i+1] == 'u' || raw[i+1] == 'U') {
 			if u1, ok := parseHexUint16(raw[i+2 : i+6]); ok {
@@ -219,24 +474,23 @@ func inspectGhostBits(raw []byte, isFilename, allowHeaderCRLF bool) (ghostBitsMa
 					if u2, ok2 := parseHexUint16(raw[next+2 : next+6]); ok2 {
 						low1, low2 := byte(u1&0xff), byte(u2&0xff)
 						if isCastPrintableASCII(low1) && isCastPrintableASCII(low2) {
+							ensureWin()
 							win.pushUnit(low1, byte(u1>>8), true, stepStart, next)
 							win.pushUnit(low2, byte(u2>>8), true, next, next+6)
 							i = next + 6
 							continue
 						}
-						if m, found := checkWindow(); found {
+						if m, found := resetOrCheck(); found {
 							return m, true
 						}
-						win.reset()
 						i = next + 6
 						continue
 					}
 				}
 				if !pushUTF16Unit(u1, stepStart, next) {
-					if m, found := checkWindow(); found {
+					if m, found := resetOrCheck(); found {
 						return m, true
 					}
-					win.reset()
 				}
 				i = next
 				continue
@@ -247,10 +501,9 @@ func inspectGhostBits(raw []byte, isFilename, allowHeaderCRLF bool) (ghostBitsMa
 		if c == '%' && i+5 < len(raw) && (raw[i+1] == 'u' || raw[i+1] == 'U') {
 			if u1, ok := parseHexUint16(raw[i+2 : i+6]); ok {
 				if !pushUTF16Unit(u1, stepStart, i+6) {
-					if m, found := checkWindow(); found {
+					if m, found := resetOrCheck(); found {
 						return m, true
 					}
-					win.reset()
 				}
 				i += 6
 				continue
@@ -259,10 +512,9 @@ func inspectGhostBits(raw []byte, isFilename, allowHeaderCRLF bool) (ghostBitsMa
 		if c == '%' && i+7 < len(raw) && raw[i+1] == '2' && raw[i+2] == '5' && (raw[i+3] == 'u' || raw[i+3] == 'U') {
 			if u1, ok := parseHexUint16(raw[i+4 : i+8]); ok {
 				if !pushUTF16Unit(u1, stepStart, i+8) {
-					if m, found := checkWindow(); found {
+					if m, found := resetOrCheck(); found {
 						return m, true
 					}
-					win.reset()
 				}
 				i += 8
 				continue
@@ -273,15 +525,17 @@ func inspectGhostBits(raw []byte, isFilename, allowHeaderCRLF bool) (ghostBitsMa
 		if c == '&' && i+4 < len(raw) && raw[i+1] == '#' {
 			if r, endEnt, ok := parseGhostNumericEntity(raw[i:]); ok {
 				if r < 0x80 && isCastPrintableASCII(byte(r)) {
+					ensureWin()
 					win.pushUnit(byte(r), 0, false, stepStart, i+endEnt)
 					i += endEnt
 					continue
 				} else if r >= 0x0100 {
-					if !pushRuneUTF16Cast(&win, r, stepStart, i+endEnt) {
-						if m, found := checkWindow(); found {
-							return m, true
-						}
-						win.reset()
+					curN, prevB := curWindowLenAndLast()
+					if canPushRuneUTF16Cast(r, curN, prevB) {
+						ensureWin()
+						_ = pushRuneUTF16Cast(win, r, stepStart, i+endEnt)
+					} else if m, found := resetOrCheck(); found {
+						return m, true
 					}
 					i += endEnt
 					continue
@@ -307,100 +561,205 @@ func inspectGhostBits(raw []byte, isFilename, allowHeaderCRLF bool) (ghostBitsMa
 				b0 := (hi << 4) | lo
 				if b0 < 0x80 {
 					if isCastPrintableASCII(b0) {
+						ensureWin()
 						win.pushUnit(b0, 0, false, stepStart, i+pctStep)
-					} else {
-						if m, found := checkWindow(); found {
-							return m, true
-						}
-						win.reset()
+					} else if m, found := resetOrCheck(); found {
+						return m, true
 					}
 					i += pctStep
 					continue
 				}
-				var u8 [4]byte
-				u8[0] = b0
-				uLen := 1
-				cur := i + pctStep
-				for uLen < 4 && cur+pctStep-1 < len(raw) && raw[cur] == '%' {
-					subH := cur + 1
-					if pctStep == 5 {
-						if !(raw[cur+1] == '2' && raw[cur+2] == '5') {
+				need := 0
+				switch {
+				case b0 >= 0xc4 && b0 <= 0xdf:
+					need = 2
+				case b0 >= 0xe0 && b0 <= 0xef:
+					need = 3
+				case b0 >= 0xf0 && b0 <= 0xf4:
+					need = 4
+				}
+				if need > 0 {
+					var u8 [4]byte
+					u8[0] = b0
+					uLen := 1
+					cur := i + pctStep
+					for uLen < need && cur+pctStep-1 < len(raw) && raw[cur] == '%' {
+						subH := cur + 1
+						if pctStep == 5 {
+							if !(raw[cur+1] == '2' && raw[cur+2] == '5') {
+								break
+							}
+							subH = cur + 3
+						}
+						h2, k1 := hexNibble(raw[subH])
+						l2, k2 := hexNibble(raw[subH+1])
+						if !k1 || !k2 {
 							break
 						}
-						subH = cur + 3
-					}
-					h2, k1 := hexNibble(raw[subH])
-					l2, k2 := hexNibble(raw[subH+1])
-					if !k1 || !k2 {
-						break
-					}
-					bx := (h2 << 4) | l2
-					if bx < 0x80 || bx >= 0xc0 {
-						break
-					}
-					u8[uLen] = bx
-					uLen++
-					cur += pctStep
-					if utf8.FullRune(u8[:uLen]) {
-						break
-					}
-				}
-				r, width := utf8.DecodeRune(u8[:uLen])
-				if r != utf8.RuneError && width == uLen && r >= 0x0100 {
-					if !pushRuneUTF16Cast(&win, r, stepStart, cur) {
-						if m, found := checkWindow(); found {
-							return m, true
+						bx := (h2 << 4) | l2
+						if bx < 0x80 || bx >= 0xc0 {
+							break
 						}
-						win.reset()
+						u8[uLen] = bx
+						uLen++
+						cur += pctStep
 					}
-					i = cur
-					continue
+					if uLen == need {
+						if need == 2 {
+							low := ((b0 & 3) << 6) | (u8[1] & 0x3f)
+							hiB := (b0 & 0x1c) >> 2
+							if isCastPrintableASCII(low) {
+								ensureWin()
+								win.pushUnit(low, hiB, true, stepStart, cur)
+							} else if low == 0 {
+								curN, prevB := curWindowLenAndLast()
+								if curN >= 3 && isASCIIAlphaNumDotSlash(prevB) {
+									ensureWin()
+									win.pushUnit(0, hiB, true, stepStart, cur)
+								} else if m, found := resetOrCheck(); found {
+									return m, true
+								}
+							} else if m, found := resetOrCheck(); found {
+								return m, true
+							}
+							i = cur
+							continue
+						} else if need == 3 && ((b0 > 0xe0 && b0 != 0xed) || (b0 == 0xe0 && u8[1] >= 0xa0) || (b0 == 0xed && u8[1] < 0xa0)) {
+							low := ((u8[1] & 3) << 6) | (u8[2] & 0x3f)
+							hiB := ((b0 & 0x0f) << 4) | ((u8[1] & 0x3c) >> 2)
+							if isCastPrintableASCII(low) {
+								ensureWin()
+								win.pushUnit(low, hiB, true, stepStart, cur)
+							} else if low == 0 {
+								curN, prevB := curWindowLenAndLast()
+								if curN >= 3 && isASCIIAlphaNumDotSlash(prevB) {
+									ensureWin()
+									win.pushUnit(0, hiB, true, stepStart, cur)
+								} else if m, found := resetOrCheck(); found {
+									return m, true
+								}
+							} else if m, found := resetOrCheck(); found {
+								return m, true
+							}
+							i = cur
+							continue
+						} else {
+							r, width := utf8.DecodeRune(u8[:uLen])
+							if r != utf8.RuneError && width == uLen && r >= 0x0100 {
+								curN, prevB := curWindowLenAndLast()
+								if canPushRuneUTF16Cast(r, curN, prevB) {
+									ensureWin()
+									_ = pushRuneUTF16Cast(win, r, stepStart, cur)
+								} else if m, found := resetOrCheck(); found {
+									return m, true
+								}
+								i = cur
+								continue
+							}
+						}
+					}
 				}
 			}
 		}
 
-		// 3. Direct ASCII byte
+		// 3. Remaining ASCII byte ('\\', '%', '&' that wasn't a Ghost escape, or control byte)
 		if c < 0x80 {
 			if isCastPrintableASCII(c) {
-				win.pushUnit(c, 0, false, stepStart, i+1)
+				if win == nil || win.ghostCount == 0 && win.n == 0 {
+					if pendingStart < 0 {
+						pendingStart = stepStart
+					}
+					pendingEnd = i + 1
+				} else {
+					ensureWin()
+					win.pushUnit(c, 0, false, stepStart, i+1)
+				}
+				i++
 			} else {
-				if m, found := checkWindow(); found {
+				if m, found := resetOrCheck(); found {
 					return m, true
 				}
-				win.reset()
+				i++
 			}
-			i++
 			continue
 		}
 
-		// 4. Direct multi-byte UTF-8 rune
+		// 4. Direct multi-byte UTF-8 rune (inline fast path for valid 2-byte >= U+0100 and 3-byte BMP runes)
+		if c >= 0xe0 && c <= 0xef && i+2 < len(raw) {
+			b1, b2 := raw[i+1], raw[i+2]
+			if (b1&0xc0) == 0x80 && (b2&0xc0) == 0x80 &&
+				((c > 0xe0 && c != 0xed) || (c == 0xe0 && b1 >= 0xa0) || (c == 0xed && b1 < 0xa0)) {
+				low := ((b1 & 3) << 6) | (b2 & 0x3f)
+				hi := ((c & 0x0f) << 4) | ((b1 & 0x3c) >> 2)
+				if isCastPrintableASCII(low) {
+					ensureWin()
+					win.pushUnit(low, hi, true, stepStart, i+3)
+				} else if low == 0 {
+					curN, prevB := curWindowLenAndLast()
+					if curN >= 3 && isASCIIAlphaNumDotSlash(prevB) {
+						ensureWin()
+						win.pushUnit(0, hi, true, stepStart, i+3)
+					} else if m, found := resetOrCheck(); found {
+						return m, true
+					}
+				} else if m, found := resetOrCheck(); found {
+					return m, true
+				}
+				i += 3
+				continue
+			}
+		} else if c >= 0xc4 && c <= 0xdf && i+1 < len(raw) {
+			b1 := raw[i+1]
+			if (b1 & 0xc0) == 0x80 {
+				low := ((c & 3) << 6) | (b1 & 0x3f)
+				hi := (c & 0x1c) >> 2
+				if isCastPrintableASCII(low) {
+					ensureWin()
+					win.pushUnit(low, hi, true, stepStart, i+2)
+				} else if low == 0 {
+					curN, prevB := curWindowLenAndLast()
+					if curN >= 3 && isASCIIAlphaNumDotSlash(prevB) {
+						ensureWin()
+						win.pushUnit(0, hi, true, stepStart, i+2)
+					} else if m, found := resetOrCheck(); found {
+						return m, true
+					}
+				} else if m, found := resetOrCheck(); found {
+					return m, true
+				}
+				i += 2
+				continue
+			}
+		} else if (c == 0xc2 || c == 0xc3) && i+1 < len(raw) && (raw[i+1]&0xc0) == 0x80 {
+			if m, found := resetOrCheck(); found {
+				return m, true
+			}
+			i += 2
+			continue
+		}
 		r, width := utf8.DecodeRune(raw[i:])
-		if r == utf8.RuneError && width <= 1 {
-			if m, found := checkWindow(); found {
+		if (r == utf8.RuneError && width <= 1) || r < 0x0100 {
+			if m, found := resetOrCheck(); found {
 				return m, true
 			}
-			win.reset()
-			i++
+			if r == utf8.RuneError && width <= 1 {
+				i++
+			} else {
+				i += width
+			}
 			continue
 		}
-		if r < 0x0100 {
-			if m, found := checkWindow(); found {
-				return m, true
-			}
-			win.reset()
-			i += width
-			continue
-		}
-		if !pushRuneUTF16Cast(&win, r, stepStart, i+width) {
-			if m, found := checkWindow(); found {
-				return m, true
-			}
-			win.reset()
+		curN, prevB := curWindowLenAndLast()
+		if canPushRuneUTF16Cast(r, curN, prevB) {
+			ensureWin()
+			_ = pushRuneUTF16Cast(win, r, stepStart, i+width)
+		} else if m, found := resetOrCheck(); found {
+			return m, true
 		}
 		i += width
 	}
 
-	if m, found := checkWindow(); found {
+	if m, found := resetOrCheck(); found {
 		return m, true
 	}
 	if seenSer != 0 {
@@ -479,15 +838,26 @@ func pushRuneUTF16Cast(win *ghostCastWindow, r rune, startOff, endOff int) bool 
 func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allowHeaderCRLF bool) (ghostBitsMatch, bool) {
 	cast := win.buf[:win.n]
 	extraFlags := uint16(0)
+	cm := win.castMask
+	hasCast := func(c byte) bool { return cm[(c&0x7f)>>6]&(uint64(1)<<(c&63)) != 0 }
 
 	// Step A: Fold Ghost-Bit Hex Table Lookups (Jackson charToHex[ch & 0xFF] / URL %XX / \xXX)
-	var foldedBuf [1024]byte
-	var foldedMask [16]uint64
 	mask := &win.ghostMask
-	if folded, hexGhost := foldGhostHexLookups(win, foldedBuf[:0], &foldedMask); hexGhost {
-		cast, mask = folded, &foldedMask
-		extraFlags |= HTTPGhostBitsHexLookup
+	var foldedMaskStorage *[16]uint64
+	if (hasCast('%') || hasCast('\\')) && hasGhostHexLookupCandidate(win) {
+		var foldedBuf [1024]byte
+		var foldedMask [16]uint64
+		if folded, hexGhost := foldGhostHexLookups(win, foldedBuf[:0], &foldedMask); hexGhost {
+			foldedMaskStorage = &foldedMask
+			cast, mask = folded, foldedMaskStorage
+			extraFlags |= HTTPGhostBitsHexLookup
+			cm = [2]uint64{}
+			for _, b := range cast {
+				cm[(b&0x7f)>>6] |= uint64(1) << (b & 63)
+			}
+		}
 	}
+	foldedAlpha := cm[1] | ((cm[1] & (uint64(0x3ffffff) << 1)) << 32)
 
 	const (
 		behCommand     = 2
@@ -503,7 +873,7 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 	)
 
 	// 0. Ghost-Bit NUL (0xXX00) Filename / Sensitive Path Extension Truncation (e.g., shell.jsp一.png, /etc/passwd\u0100.txt)
-	if win.nullGhost > 0 {
+	if win.nullGhost > 0 && (hasCast('.') || hasCast('/')) {
 		if fam, beh, ok := hasGhostNullTruncation(win, cast); ok {
 			return ghostBitsMatch{
 				family: fam, behavior: beh,
@@ -514,8 +884,8 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 	}
 
 	// 1. Tomcat RFC2231Utility / Upload Filename Extension & Path Traversal Cast
-	if isFilename || containsMIMEFoldASCII(cast, "filename=") || containsMIMEFoldASCII(cast, "filename*=") {
-		if hasGhostExecutableExtension(cast, orig) {
+	if isFilename || (hasCast('=') && (hasCast('f') || hasCast('F')) && (containsMIMEFoldASCII(cast, "filename=") || containsMIMEFoldASCII(cast, "filename*="))) {
+		if hasCast('.') && hasGhostExecutableExtension(cast, orig) {
 			return ghostBitsMatch{
 				family: ClassCodeWebShell, behavior: behServerScr,
 				flags: extraFlags | HTTPGhostBitsFilenameExt,
@@ -523,7 +893,7 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 			}, true
 		}
 	}
-	if hasGhostPathTraversal(cast, orig) {
+	if (hasCast('/') || hasCast('\\')) && (hasCast('.') || hasCast('e') || hasCast('E') || hasCast('w') || hasCast('W') || hasCast('p') || hasCast('P')) && hasGhostPathTraversal(cast, orig) {
 		return ghostBitsMatch{
 			family: ClassPathTraversal, behavior: behSystemPath,
 			flags: extraFlags | HTTPGhostBitsFilenameExt,
@@ -533,17 +903,21 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 
 	// 2. Two-Tier Apache Commons BCEL & Fastjson / Jackson / Java / PHP / .NET Deserialization Cast:
 	//    Only alert on dangerous gadget/sink chains; record SerializedContentFlags for benign DTOs!
-	serFlags, deserThreat := classifyGhostDeserialization(cast, orig)
-	if deserThreat {
-		return ghostBitsMatch{
-			family: ClassDeserialization, behavior: behDeser,
-			flags: extraFlags | HTTPGhostBitsBCELDeser, serialized: serFlags,
-			start: win.rawStart, end: win.rawEnd, chain: "ghostbits_deserialization",
-		}, true
+	var serFlags SerializedContentFlags
+	var deserThreat bool
+	if hasCast('$') || hasCast('@') || hasCast('<') || hasCast('!') || hasCast(':') || hasCast('[') || hasCast('_') {
+		serFlags, deserThreat = classifyGhostDeserialization(cast, orig, cm)
+		if deserThreat {
+			return ghostBitsMatch{
+				family: ClassDeserialization, behavior: behDeser,
+				flags: extraFlags | HTTPGhostBitsBCELDeser, serialized: serFlags,
+				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_deserialization",
+			}, true
+		}
 	}
 
 	// 3. CRLF / HTTP Response Splitting / SMTP Command Injection via Ghost-Bit 0xXX0D / 0xXX0A
-	if allowHeaderCRLF && hasGhostHeaderOrSMTPInjection(win, cast, orig) {
+	if allowHeaderCRLF && (hasCast('\r') || hasCast('\n')) && hasGhostHeaderOrSMTPInjection(win, cast, orig) {
 		return ghostBitsMatch{
 			family: ClassCRLF, behavior: behSmuggleCRLF,
 			flags: extraFlags | HTTPGhostBitsHeaderCRLF, serialized: serFlags,
@@ -553,15 +927,26 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 
 	// 4. General multi-token SQLi / XSS / CMDi / JNDI / SSTI / XXE / SSRF
 	if win.opGhost > 0 || win.ghostCount >= 4 || extraFlags != 0 {
+		const (
+			jndiAlpha = (uint64(1) << ('j' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('i' - 64))
+			selAlpha  = (uint64(1) << ('s' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('t' - 64))
+			scrAlpha  = (uint64(1) << ('s' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('p' - 64)) | (uint64(1) << ('t' - 64))
+			onAlpha   = (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64))
+			cmdAny    = (uint64(1) << ('b' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('w' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('p' - 64)) | (uint64(1) << ('i' - 64))
+			ssrfAny   = (uint64(1) << ('g' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('f' - 64)) | (uint64(1) << ('m' - 64))
+		)
 		// JNDI Lookup (${jndi:ldap://...})
-		if containsMIMEFoldASCII(cast, "${jndi:") && !containsMIMEFoldASCII(orig, "${jndi:") {
+		if hasCast('$') && hasCast('{') && hasCast(':') && (foldedAlpha&jndiAlpha) == jndiAlpha &&
+			containsMIMEFoldASCII(cast, "${jndi:") && !containsMIMEFoldASCII(orig, "${jndi:") {
 			return ghostBitsMatch{
 				family: ClassJNDI, behavior: behTemplate,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
 				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_jndi_lookup",
 			}, true
 		}
-		if hasGhostSQLi(cast) && (!hasGhostSQLi(orig) || extraFlags != 0 ||
+		if ((foldedAlpha&selAlpha) == selAlpha || hasCast('\'') || hasCast('"')) &&
+			(hasCast('\'') || hasCast('"') || hasCast('(') || hasCast(' ') || hasCast('/')) &&
+			hasGhostSQLiMasked(cast, cm, foldedAlpha) && (!hasGhostSQLi(orig) || extraFlags != 0 ||
 			bytes.Count(cast, []byte("'")) > bytes.Count(orig, []byte("'")) ||
 			bytes.Count(cast, []byte(`"`)) > bytes.Count(orig, []byte(`"`))) {
 			return ghostBitsMatch{
@@ -570,28 +955,32 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_sqli",
 			}, true
 		}
-		if hasGhostXSS(cast) && (!hasGhostXSS(orig) || win.opGhost > 0 || extraFlags != 0) {
+		if ((hasCast('<') && ((foldedAlpha&scrAlpha) == scrAlpha || hasCast('=') && (foldedAlpha&onAlpha) == onAlpha)) ||
+			(hasCast(':') && hasCast('(') && (foldedAlpha&scrAlpha) == scrAlpha)) &&
+			hasGhostXSS(cast) && (!hasGhostXSS(orig) || win.opGhost > 0 || extraFlags != 0) {
 			return ghostBitsMatch{
 				family: ClassXSS, behavior: behMarkup,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
 				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_xss",
 			}, true
 		}
-		if hasGhostCMDi(cast, mask) {
+		if (foldedAlpha&cmdAny != 0) && (hasCast(';') || hasCast('|') || hasCast('&') || hasCast('`') || hasCast('$')) && hasGhostCMDi(cast, mask) {
 			return ghostBitsMatch{
 				family: ClassCMDi, behavior: behCommand,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
 				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_cmdi",
 			}, true
 		}
-		if hasGhostSSTI(cast) && (!hasGhostSSTI(orig) || win.opGhost > 0 || extraFlags != 0) {
+		if hasCast('{') && (cm[1]&(uint64(1)<<('_'-64)|uint64(1)<<('r'-64)|uint64(1)<<('R'-64)|uint64(1)<<('p'-64)|uint64(1)<<('P'-64)|uint64(1)<<('f'-64)|uint64(1)<<('F'-64)) != 0) &&
+			hasGhostSSTI(cast) && (!hasGhostSSTI(orig) || win.opGhost > 0 || extraFlags != 0) {
 			return ghostBitsMatch{
 				family: ClassSSTI, behavior: behTemplate,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
 				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_ssti",
 			}, true
 		}
-		if (containsMIMEFoldASCII(cast, "<!entity") || containsMIMEFoldASCII(cast, "xi:include")) &&
+		if hasCast('<') && (hasCast('!') || hasCast(':')) &&
+			(containsMIMEFoldASCII(cast, "<!entity") || containsMIMEFoldASCII(cast, "xi:include")) &&
 			(containsMIMEFoldASCII(cast, "system") || containsMIMEFoldASCII(cast, "file:") || containsMIMEFoldASCII(cast, "href=")) &&
 			!containsMIMEFoldASCII(orig, "<!entity") && !containsMIMEFoldASCII(orig, "xi:include") {
 			return ghostBitsMatch{
@@ -600,7 +989,8 @@ func evaluateGhostCastWindow(win *ghostCastWindow, orig []byte, isFilename, allo
 				start: win.rawStart, end: win.rawEnd, chain: "ghostbits_xxe",
 			}, true
 		}
-		if hasGhostSSRF(cast) && !hasGhostSSRF(orig) {
+		if hasCast(':') && hasCast('/') && (cm[0]&(uint64(1)<<'1') != 0 || foldedAlpha&ssrfAny != 0) &&
+			bytes.Contains(cast, []byte("://")) && hasGhostSSRF(cast) && !hasGhostSSRF(orig) {
 			return ghostBitsMatch{
 				family: ClassSSRF, behavior: behSSRF,
 				flags: extraFlags | HTTPGhostBitsCastPayload, serialized: serFlags,
@@ -862,6 +1252,28 @@ func hasGhostNullTruncation(win *ghostCastWindow, cast []byte) (string, uint8, b
 	return "", 0, false
 }
 
+func hasGhostHexLookupCandidate(win *ghostCastWindow) bool {
+	b := win.buf[:win.n]
+	words := (win.n + 63) >> 6
+	for w := 0; w < words; w++ {
+		for m := win.ghostMask[w]; m != 0; {
+			bit := bits.TrailingZeros64(m)
+			m &= m - 1
+			g := (w << 6) + bit
+			if g >= len(b) {
+				break
+			}
+			lo := max(0, g-3)
+			for i := lo; i <= g; i++ {
+				if b[i] == '%' || (b[i] == '\\' && i+1 < len(b) && (b[i+1] == 'x' || b[i+1] == 'X')) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func foldGhostHexLookups(win *ghostCastWindow, dst []byte, mask *[16]uint64) ([]byte, bool) {
 	b := win.buf[:win.n]
 	triggered := false
@@ -940,12 +1352,15 @@ func hasGhostPathTraversal(cast, orig []byte) bool {
 // classifyGhostDeserialization applies the exact two-tier serialization rule to GhostBits-cast
 // views: BCEL / dangerous gadgets return threat = true, while benign @type / @class / $type DTOs
 // return their SerializedContentFlags with threat = false.
-func classifyGhostDeserialization(cast, orig []byte) (SerializedContentFlags, bool) {
-	if (containsMIMEFoldASCII(cast, "$$bcel$$") && !containsMIMEFoldASCII(orig, "$$bcel$$")) ||
-		(containsMIMEFoldASCII(cast, "apache.bcel.") && !containsMIMEFoldASCII(orig, "apache.bcel.")) {
-		return SerializedJavaNative, true
+func classifyGhostDeserialization(cast, orig []byte, cm [2]uint64) (SerializedContentFlags, bool) {
+	if cm[0]&(uint64(1)<<'$'|uint64(1)<<'.') != 0 {
+		if (cm[0]&(uint64(1)<<'$') != 0 && containsMIMEFoldASCII(cast, "$$bcel$$") && !containsMIMEFoldASCII(orig, "$$bcel$$")) ||
+			(cm[0]&(uint64(1)<<'.') != 0 && containsMIMEFoldASCII(cast, "apache.bcel.") && !containsMIMEFoldASCII(orig, "apache.bcel.")) {
+			return SerializedJavaNative, true
+		}
 	}
-	ser, _, threat := matchTextualDeserializationView(cast)
+	cm4 := [4]uint64{cm[0], cm[1], 0, 0}
+	ser, _, threat := matchTextualDeserializationViewMasked(cast, cm4, true)
 	if ser != 0 || threat {
 		_, _, origThreat := matchTextualDeserializationView(orig)
 		if threat && !origThreat {
@@ -953,12 +1368,23 @@ func classifyGhostDeserialization(cast, orig []byte) (SerializedContentFlags, bo
 		}
 		return ser, false
 	}
-	if serB64, _, threatB64 := peelEncodedCompressedDeser(cast); serB64 != 0 || threatB64 {
-		_, _, origThreatB64 := peelEncodedCompressedDeser(orig)
-		if threatB64 && !origThreatB64 {
-			return serB64, true
+	if len(cast) >= 12 {
+		encPlan, fixedBits := possibleEncodedPrefixMask(cm4)
+		if cm[0]&(uint64(1)<<'%') != 0 {
+			foldedAlpha := cm[1] | ((cm[1] & (uint64(0x3ffffff) << 1)) << 32)
+			if encPlan != 0 || possiblePercentDirectDeser(cm4, foldedAlpha) {
+				encPlan |= checkPercentEncoded
+			}
 		}
-		return serB64, false
+		if encPlan != 0 {
+			if serB64, _, threatB64 := peelEncodedCompressedDeserPlanFixed(cast, encPlan, fixedBits); serB64 != 0 || threatB64 {
+				_, _, origThreatB64 := peelEncodedCompressedDeser(orig)
+				if threatB64 && !origThreatB64 {
+					return serB64, true
+				}
+				return serB64, false
+			}
+		}
 	}
 	return 0, false
 }
@@ -980,6 +1406,25 @@ func hasGhostHeaderOrSMTPInjection(win *ghostCastWindow, cast, orig []byte) bool
 				}
 			}
 		}
+	}
+	return false
+}
+
+func hasGhostSQLiMasked(b []byte, cm [2]uint64, foldedAlpha uint64) bool {
+	const selAlpha = (uint64(1) << ('s' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('t' - 64))
+	if (foldedAlpha&selAlpha) == selAlpha && containsMIMEFoldASCII(b, "select") {
+		if containsMIMEFoldASCII(b, "union") &&
+			containsAnyFold(b, " from ", "null", "@@version", "user(", "database(", "password", "1,2") {
+			return true
+		}
+		if containsMIMEFoldASCII(b, "from") &&
+			containsAnyFold(b, " where ", "pg_sleep(", "information_schema", "xp_cmdshell", "sqlite_master") {
+			return true
+		}
+	}
+	if cm[0]&((uint64(1)<<'\'')|(uint64(1)<<'"')) != 0 &&
+		containsAnyFold(b, " or 1=1", " or '1'='1", " and 1=1", "' or true--", "waitfor delay", "sleep(", "benchmark(", "extractvalue(", "updatexml(") {
+		return true
 	}
 	return false
 }
@@ -1027,6 +1472,9 @@ func hasGhostCMDi(b []byte, mask *[16]uint64) bool {
 		}
 	}
 	for _, token := range [...]string{"/bin/sh", "/bin/bash", "/etc/passwd", "whoami", "curl ", "wget ", "nc -e", "powershell", "cmd.exe /c", "id;", "cat /etc/"} {
+		if !containsMIMEFoldASCII(b, token) {
+			continue
+		}
 		for i := 0; i <= len(b)-len(token); i++ {
 			if toLowerASCII(b[i]) != token[0] || !httpEqualFold(b[i:i+len(token)], token) {
 				continue

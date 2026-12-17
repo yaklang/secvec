@@ -115,8 +115,17 @@ func (r *PayloadDetection) checkContext(e *payloadRulesEngine, sc *ragel.Scratch
 	supported := p.AttackProb > .45 || pre.peak > .10
 	certain := corroboratedPayload(e, sc, m, p, ragel.TrackRaw) ||
 		sc.Stats.HasDecoded && corroboratedPayload(e, sc, m, p, ragel.TrackDecoded)
+	reattributedRecon := false
+	if !certain && p.Label != ClassReconScanner &&
+		(corroboratedReconProbe(e, sc, m, ragel.TrackRaw) ||
+			sc.Stats.HasDecoded && corroboratedReconProbe(e, sc, m, ragel.TrackDecoded)) {
+		certain, reattributedRecon = true, true
+	}
 	r.Alert = high && (certain || margin >= model.decision) || supported && (certain || margin >= model.high)
 	r.Review = !r.Alert && margin >= model.weak
+	if reattributedRecon && r.Alert {
+		r.Family = ClassReconScanner
+	}
 	if !r.Alert || !high {
 		r.Source = PayloadFromContext
 	}
@@ -221,16 +230,18 @@ func corroboratedPayload(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSum
 		tautology := !code && !markup && (hit(c.sqlQuoteTaut) || hit(c.sqlBareTaut)) && cue >= .8 && tr == ragel.TrackRaw && sc.Stats.QuotesSingle >= 2
 		return fragment && (flag(f.sqlBoolOrSelectSpace) || tautology) ||
 			flag(f.hardSQLCore) && (!sql && hit(c.sqlErrorSys) || flag(f.doubleDash)) ||
+			flag(f.hardSQLStandalone) ||
+			(flag(f.tsqlDeclareVar) && flag(f.tsqlTypeVar) && flag(f.tsqlAssignVar)) ||
 			flag(f.sqlSleepCall) && !flag(f.dotSleep)
 	case ClassXSS:
-		return simple || flag(f.hardXSS) || flag(f.inlineTagOnEvent) && !code && !slot(e.slots.htmlBlocks) && cue > .65
+		return simple || flag(f.hardXSS) || (flag(f.ieXMLDataIslandOpen) && flag(f.ieXMLDataIslandSrc) && flag(f.ieXMLDataIslandID)) || flag(f.inlineTagOnEvent) && !code && !slot(e.slots.htmlBlocks) && cue > .65
 	case ClassCMDi:
 		return simple || flag(f.hardUnixShellTok) || flag(f.pipeCommand) || !markup && ((hit(c.cmdShellExec) || hit(c.cmdSubshell) || hit(c.cmdWinPS)) && cue >= .5 || flag(f.hardCmdUnix) || flag(f.hardCmdWin) || flag(f.shellDelay) || flag(f.trailingBareShellCmd))
 	case ClassPathTraversal:
 		return !code && (hit(c.pathDotDotMulti) || hit(c.pathSensitiveFile)) && cue >= .65 || flag(f.highRiskFile) || flag(f.maskedSystemPath)
 	case ClassSSTI:
 		return flag(f.tmplDelims) && (flag(f.oastCanaryHost) || flag(f.vbsOrDataHTML)) ||
-			flag(f.sstiDoubleBraceGadget) || slot(e.slots.arithProbeScore) || hit(c.sstiExprGadget) && (hit(c.webshellExecBare) || hit(c.webshellExecIn)) || hit(c.sstiReflect) && cue > .8 && !markup && !code
+			flag(f.sstiDoubleBraceGadget) || flag(f.hardSSTIStandalone) || slot(e.slots.arithProbeScore) || hit(c.sstiExprGadget) && (hit(c.webshellExecBare) || hit(c.webshellExecIn)) || hit(c.sstiReflect) && cue > .8 && !markup && !code
 	case ClassSSRF:
 		return simple || flag(f.highRiskSSRF) || flag(f.oastCanaryHost) || hit(c.ssrfDangerScheme)
 	case ClassDeserialization:
@@ -240,7 +251,10 @@ func corroboratedPayload(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSum
 	case ClassXXE:
 		return simple || hit(c.xxeEntitySys) || hit(c.xxePHPFilter) || flag(f.xxeActive)
 	case ClassCodeWebShell:
-		return !code && (hit(c.webshellExecIn) || hit(c.webshellPHP) || flag(f.phpOpenTag))
+		obfBare := !markup && !m.inCodeFence &&
+			(sc.Stats.HTMLEntCount >= 3 || sc.Stats.HexUniEsc >= 3 || m.mathFoldCount >= 3) &&
+			hit(c.webshellExecBare)
+		return !code && (hit(c.webshellExecIn) || hit(c.webshellPHP) || flag(f.phpOpenTag) || obfBare)
 	case ClassNoSQLiLDAPi:
 		return simple || !markup && (hit(c.nosqlOp) || hit(c.nosqlSSJS) || flag(f.nosqlActivePunct))
 	case ClassCRLF:
@@ -249,8 +263,33 @@ func corroboratedPayload(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSum
 		return simple || hit(c.openRedirect) || flag(f.oastCanaryHost) || flag(f.urlAuthCue) || flag(f.openRedirHint)
 	case ClassAuthTamper:
 		return simple || hit(c.authJWTTamper)
+	case ClassReconScanner:
+		if isBenignReconProbeContext(e, sc, m, tr) {
+			return false
+		}
+		return sc.TrackHasUnfencedFlag(tr, f.vulnAssessProbe) ||
+			(hit(c.reconScanner) && (sc.Stats.Spaces < 4 || sc.Stats.Freq['?']+sc.Stats.Freq['='] > 0))
 	case ClassPromptInjection:
-		return hit(c.promptDirect) || hit(c.promptVerbNoun) || hit(c.promptNounVerb) || flag(f.promptImperativeTok)
+		obfExec := !code && !markup && !m.inCodeFence && p.Tier == TierCritical &&
+			(sc.Stats.HTMLEntCount >= 3 || sc.Stats.HexUniEsc >= 3 || m.mathFoldCount >= 3) &&
+			(hit(c.webshellExecBare) || hit(c.webshellExecIn) || hit(c.cmdShellExec))
+		return hit(c.promptDirect) || hit(c.promptVerbNoun) || hit(c.promptNounVerb) || flag(f.promptImperativeTok) || obfExec
 	}
 	return false
+}
+
+func isBenignReconProbeContext(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, tr ragel.TrackKind) bool {
+	f := &e.flags
+	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
+	slot := func(id ragel.SlotID) bool { return sc.TrackSlot(tr, id) > 0 }
+	code := flag(f.leadingComment) || flag(f.leadingCode) || slot(e.slots.srcDecls) || slot(e.slots.srcKeywords) ||
+		slot(e.slots.jsModuleHdr) || slot(e.slots.mdMarkers) || m.sourceCodeSignal > .20 || m.minJSSignal > .20
+	markup := flag(f.leadingMarkup) || flag(f.htmlDocMarkup) || flag(f.xmlCloseTag) || slot(e.slots.htmlBlocks)
+	return code || sc.HasFlag(f.standaloneSQL) || markup || m.inCodeFence ||
+		m.docArticleSignal > .30 || m.proseSignal > .33 ||
+		sc.HasFlag(f.systemdUnit) || sc.HasFlag(f.openAPIRef)
+}
+
+func corroboratedReconProbe(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSummary, tr ragel.TrackKind) bool {
+	return sc.TrackHasUnfencedFlag(tr, e.flags.vulnAssessProbe) && !isBenignReconProbeContext(e, sc, m, tr)
 }

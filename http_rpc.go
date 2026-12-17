@@ -310,7 +310,8 @@ func (pb *httpParamBatch) scanProto(b []byte) {
 	if pb.tryUnwrapFramedInRawProto(b) {
 		return
 	}
-	pb.scanProtoSubtree(b, []byte("grpc"), 0)
+	var prefix = [4]byte{'g', 'r', 'p', 'c'}
+	pb.scanProtoSubtree(b, prefix[:], 0)
 }
 
 func readWireVarint(b []byte) (uint64, int) {

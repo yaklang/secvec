@@ -140,7 +140,14 @@ type payloadFlagIDs struct {
 	hardSQLUnionNull    ragel.FlagID
 	hardSQLCore         ragel.FlagID
 	hardSQLConfirm      ragel.FlagID
+	hardSQLStandalone   ragel.FlagID
+	tsqlDeclareVar      ragel.FlagID
+	tsqlTypeVar         ragel.FlagID
+	tsqlAssignVar       ragel.FlagID
 	hardXSS             ragel.FlagID
+	ieXMLDataIslandOpen ragel.FlagID
+	ieXMLDataIslandSrc  ragel.FlagID
+	ieXMLDataIslandID   ragel.FlagID
 	hardJavaSorted      ragel.FlagID
 	hardFastjsonType    ragel.FlagID
 	hardFastjsonPkg     ragel.FlagID
@@ -199,6 +206,8 @@ type payloadFlagIDs struct {
 	promptImperativeTok   ragel.FlagID
 	winNetstatLit         ragel.FlagID
 	sstiDoubleBraceGadget ragel.FlagID
+	hardSSTIStandalone    ragel.FlagID
+	vulnAssessProbe       ragel.FlagID
 	templateOperand       ragel.FlagID
 	annotatedLiterals     ragel.FlagID
 	redirPathAuthCue      ragel.FlagID
@@ -313,13 +322,14 @@ type payloadRulesEngine struct {
 	regs             payloadRegIDs
 	subs             payloadSubIDs
 	dfas             payloadDFAIDs
-	*httpRules
-	wsPool    sync.Pool
-	batchPool sync.Pool
+	httpOnce         func() *httpRules
+	wsPool           sync.Pool
+	batchPool        sync.Pool
 }
 
+func (e *payloadRulesEngine) http() *httpRules { return e.httpOnce() }
+
 type embedWorkspace struct {
-	witness      segmentWitness
 	sc           *ragel.Scratch
 	cv           canonicalView
 	docOuterJSON bool
@@ -332,6 +342,12 @@ type embedWorkspace struct {
 	sortedScores [64]float32
 
 	keepTypeEvidence bool
+	witness          segmentWitness
+	chainScores      [64]float32
+	mergedBigram     [ragel.MaxCategories][ragel.MaxCategories]uint16
+	mathFoldBuf      []byte
+	mathFoldOff      []int32
+	mathFoldCount    int
 }
 
 const embedBatchChunk = 8
@@ -643,6 +659,14 @@ var callbackBoundary = func() [4]uint64 {
 	return m
 }()
 
+var nonWordMask = func() [4]uint64 {
+	m := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+	for i := range m {
+		m[i] = ^m[i]
+	}
+	return m
+}()
+
 func encodedHostBoundary(tail []byte, end [4]uint64) bool {
 	if len(tail) < 3 || tail[0] != '%' {
 		return false
@@ -744,6 +768,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	opQuoteOrTaut := b.Cat(CatLogicComp, ragel.Alt(
 		reAtom(b, `or '[a-z0-9_]{1,16}'\s*=\s*n?'[a-z0-9_]`),
 		reAtom(b, `or '[a-z0-9_]{1,16}'\s+in\s*\('[a-z0-9_]`),
+		b.GuardPrevBoundary(nonWordMask, reAtom(b, `or\s+[0-9]+\s+between\s+[0-9]+\s+and\s+[0-9]+`)),
 		safeLitGroup(b,
 			"' or 1", "\" or 1", "') or (",
 			"'||'", "'&&'", "' and 1", "' and 0",
@@ -775,19 +800,20 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		safeLitGroup(b,
 			"waitfor delay", "waitfor+delay", "waitfor time", "waitfor+time", "dbms_pipe.receive_message", "dbms_lock.sleep")))
 	opSQLErrSys := b.Cat(CatSQLFuncSys, safeLitGroup(b,
+		"print @@", "from wp_users", "from mysql.user", "from pg_shadow", "from pg_authid",
 		"extractvalue(", "updatexml(", "gtid_subset(", "floor(rand(", "exp(~(select",
-		"st_latfromgeohash(", "xmltype(", "dbms_ldap.", "openrowset(", "opendatasource(",
-		"pg_read_file(", "pg_ls_dir(", "lo_import(", "lo_export(", "dblink_connect(", "query_to_xml(",
-		"load_extension(", "attach database", "detach database", "to program '", "from program '",
-		"json_extract(", "json_depth(", "json_keys(", "json_valid(", "json_unquote(",
-		"information_schema", "pg_catalog", "pg_shadow", "pg_group", "pg_roles", "pg_database",
-		"sqlite_master", "sys.databases", "sysobjects",
-		"rdb$database", "dbms_utility", "case when ", "isnull(1/0",
-		"@@version", "@@datadir", "load_file(", "into outfile", "into dumpfile",
-		"select version(", "select session_user", "select current_user", "current_database(", "current_setting(", "select md5(", "declare @",
-		"union select", "uni/**/on", "sel/**/ect",
-		"0x730065006c00", "0x770061006900", "0x640065006300", "0x73656c656374",
-		"xp_cmdshell", "xp_dirtree", "sp_oacreate", "sp_executesql", "exec xp", "exec sp_",
+			"st_latfromgeohash(", "xmltype(", "dbms_ldap.", "openrowset(", "opendatasource(",
+			"pg_read_file(", "pg_ls_dir(", "lo_import(", "lo_export(", "dblink_connect(", "query_to_xml(",
+			"load_extension(", "attach database", "detach database", "to program '", "from program '",
+			"json_extract(", "json_depth(", "json_keys(", "json_valid(", "json_unquote(",
+			"information_schema", "pg_catalog", "pg_shadow", "pg_group", "pg_roles", "pg_database",
+			"sqlite_master", "sys.databases", "sysobjects",
+			"rdb$database", "dbms_utility", "case when ", "isnull(1/0",
+			"@@version", "@@datadir", "load_file(", "into outfile", "into dumpfile",
+			"select version(", "select session_user", "select current_user", "current_database(", "current_setting(", "select md5(", "declare @",
+			"union select", "uni/**/on", "sel/**/ect", "--sp_password",
+			"0x730065006c00", "0x770061006900", "0x640065006300", "0x73656c656374", "0x77616974666f72", "0x6465636c617265",
+			"xp_cmdshell", "xp_dirtree", "sp_oacreate", "sp_executesql", "exec xp", "exec sp_",
 		"utl_http", "utl_inaddr", ",chr(", "(chr(", "+chr(", ",char(", "(char(", "+char(", "char(0x",
 		"group_concat(", "concat_ws(", "{oj ", "{fn "))
 
@@ -804,7 +830,6 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	invertByteMask := func(m [4]uint64) [4]uint64 {
 		return [4]uint64{^m[0], ^m[1], ^m[2], ^m[3]}
 	}
-	nonWordMask := invertByteMask(ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"))
 	nonB64Mask := invertByteMask(ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/"))
 	nonIPPrevMask := invertByteMask(ragel.BuildByteSetMask("0123456789./"))
 	nonIPNextMask := invertByteMask(ragel.BuildByteSetMask("0123456789."))
@@ -839,7 +864,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		reAtom(b, `[^a-z0-9_]on(?:error|load|focus|blur|click|input|toggle|begin)\s+=`),
 		reAtom(b, `[^a-z0-9_]on(?:mouseover|mouseenter|keydown|keyup|pointerenter)\s+=`),
 		safeLitGroup(b,
-			"=alert(", "=confirm(", "=prompt(")))
+			"=alert(", "=confirm(", "=prompt(",
+			"dataformatas=html", "dataformatas=\"html", "dataformatas='html")))
 	opXSSProto := b.Cat(CatEventProto, safeLitGroup(b,
 		"javascript:", "vbscript:", "data:text/html"))
 	opXSSDirectCall := b.Cat(CatEventProto, ragel.Alt(
@@ -861,7 +887,8 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	opDOMSource := b.Cat(CatEventProto, safeLitGroup(b,
 		"document.cookie", "document?.cookie", "document[\"cookie", "document['cookie",
 		"document.domain", "document.write", "window.location",
-		"location.href", "location.search", "location.hash", ".innerhtml", ".outerhtml", "srcdoc="))
+		"location.href", "location.search", "location.hash", ".innerhtml", ".outerhtml", "srcdoc=",
+		".xml\" id=", ".xml' id=", ".xml id="))
 	opXSSJSSink := b.Cat(CatJSCodeStruct, safeLitGroup(b,
 		"alert(", "alert`", "alert?.(", "alert.call(", "alert.apply(",
 		"confirm(", "confirm`", "confirm.call(", "confirm.apply(",
@@ -982,7 +1009,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 			"url=//", "uri=//", "next=//", "dest=//", "destination=//", "goto=//", "redir=//",
 			"redirect=//", "redirect_uri=//", "redirect_url=//", "return=//", "return_to=//",
 			"return_url=//", "returnurl=//", "returnto=//", "target=//", "continue=//",
-			"forward=//", "rurl=//", "relaystate=//", "callback=//", "back=//", "startat=//",
+			"forward=//", "forward_url=//", "rurl=//", "relaystate=//", "callback=//", "back=//", "startat=//",
 			"to=//", "out=//", "jump=//", "u=//", "path=//", "link=//"))),
 		reAtom(b, `=/https?://`),
 		safeLitGroup(b,
@@ -1026,15 +1053,18 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	// These template globals are identifiers. A longer identifier such as
 	// "recycler" or "joiners" is a different token, including inside URLs.
 	templateGlobal := b.GuardPrevBoundary(nonWordMask, b.GuardNextBoundary(nonWordMask, safeLitGroup(b, "cycler", "lipsum", "joiner")))
-	opSSTIGadget := b.Cat(CatTemplateJNDI, ragel.Alt(templateGlobal, safeLitGroup(b,
-		"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
-		"__import__", "_templatereference", ".subclasses(", ".class.", "getclassloader", "{$smarty.",
-		".module.runtime", ".module.cache", ".module.filters", "_with_template", "._mmarker", "_nsattr__", "url_encode(",
-		"self.module.", "self.template.", "self.context.", "self.attr.", "{php}", "{dede:", "getclass().forname", ".forname(",
-		"|join(", "|filter(", "|map(", "config.items", "config.iteritems",
-		".popen(", "os.popen", "hex_decode(",
-		"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync(",
-		"{{0}}", "{{1}}", "{{2}}", "{{3}}", "{{4}}", "{{5}}", "{{6}}", "{{7}}", "{{8}}", "{{9}}", "{{ 7 }}", "{{.}}", "{{.x}}", "{{.env}}")))
+	opSSTIGadget := b.Cat(CatTemplateJNDI, ragel.Alt(
+		templateGlobal,
+		safeLitGroup(b,
+			"__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
+			"__import__", "_templatereference", ".subclasses(", ".class.", "getclassloader", "{$smarty.",
+			".module.runtime", ".module.cache", ".module.filters", "_with_template", "._mmarker", "_nsattr__", "url_encode(",
+			"self.module.", "self.template.", "self.context.", "self.attr.", "{php}", "{dede:", "getclass().forname", ".forname(",
+			"|join(", "|filter(", "|map(", "config.items", "config.iteritems",
+			".popen(", "os.popen", "hex_decode(",
+			"|attr(", "freemarker.template", "java.lang.runtime", "java.lang.system", "t(java.lang.", ").getenv(", "processbuilder", "getruntime()", "execsync(",
+			"={{ request }}", "={{request}}", "={{ config }}", "={{config}}", "={{ self }}", "={{self}}",
+			"{{0}}", "{{1}}", "{{2}}", "{{3}}", "{{4}}", "{{5}}", "{{6}}", "{{7}}", "{{8}}", "{{9}}", "{{ 7 }}", "{{.}}", "{{.x}}", "{{.env}}")))
 
 	opDeserJava := b.Cat(CatDeserGadget, safeLitGroup(b,
 		"ro0ab", "\"@type\"", "\\\"@type\\\"", "com.sun.rowset", "com.sun.org.apache", "com.sun.jndi", "com.mchange.v2.c3p0", "com.alibaba.fastjson", "javax.naming.", "javax.management.",
@@ -1075,14 +1105,14 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 
 	opNoSQLOp := b.Cat(CatLogicComp, safeLitGroup(b,
 		"\"$ne\"", "'$ne'", "[$ne]", "$ne:", "$ne=",
-		"\"$gt\"", "'$gt'", "[$gt]", "$gt:", "$gt=", "\"$gte\"", "[$gte]", "$gte:",
-		"\"$lt\"", "'$lt'", "[$lt]", "$lt:", "$lt=", "\"$lte\"", "[$lte]", "$lte:",
+		"\"$gt\"", "'$gt'", "[$gt]", "$gt:", "$gt=", "[$gte]", "$gte:",
+		"\"$lt\"", "'$lt'", "[$lt]", "$lt:", "$lt=", "[$lte]", "$lte:",
 		"\"$where\"", "'$where'", "$where:", "\"$regex\"", "[$regex]", "$regex:",
 		"\"$nin\"", "[$nin]", "$nin:", "$elemmatch", "$comment",
-		"\"$exists\"", "[$exists]", "$exists:", "\"$in\"", "[$in]", "$in:", "\"$expr\"", "\"$function\"", "\"$lookup\"",
-		"\"$or\"", "[$or]", "$or:", "\"$and\"", "[$and]", "$and:",
+		"\"$exists\"", "[$exists]", "$exists:", "[$in]", "$in:", "\"$expr\"", "\"$function\"", "\"$lookup\"",
+		"\"$or\"", "[$or]", "$or:", "[$and]", "$and:",
 		"|| 1==1", "||1==1", ";return true", ";return(true)", ";return(1)", "db.injection",
-		"__schema", "__type(", "\"__type\"", "'__type'", "__type{", "__type ", "introspectionquery",
+		"__schema", "__type(", "'__type'", "__type{", "__type ", "introspectionquery",
 		"*)(", "*)(&", "*)(|", "*(|(", "*()|&", ":2.5.13.", ")(&(", ")(|(", "(&(uid=", "(&(|", "userpassword=", ")(cn=", ")(uid=", ")(objectclass=", "(|(objectclass="))
 
 	opWebShellExec := b.Cat(CatJSCodeStruct, ragel.Alt(
@@ -1192,7 +1222,7 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 		"qualysguard", "masscan/", "zgrab/", "xray/", "feroxbuster", "wfuzz/", "dirbuster", "w3af/",
 		"owasp zap", "burpsuite", "goby/", "awvs/", "commix/", "arachni/", "skipfish/", "havij/",
 		"projectdiscovery", "dalfox/", "jaeles/", "katana/", "subfinder/", "hydra/", "metasploit",
-		"censysinspect", "shodan/", "shodan.io", "httpx/", "amass/", "testssl", "sslscan", "whatweb/", "joomscan",
+		"censysinspect", "shodan/", "shodan.io", "httpx/1.", "httpx/2.", "amass/", "testssl", "sslscan", "whatweb/", "joomscan",
 		"droopescan", "cmsmap", "xsstrike", "openvas", "rapid7/", "nexpose", "cobaltstrike", "rustscan",
 		"naabu/", "dnsx/", "tlsx/", "hakrawler", "assetfinder", "findomain",
 		// Sensitive admin, debug, backup, CMS & framework recon endpoints
@@ -1318,9 +1348,14 @@ func (m *exploitChainModule) Register(b *ragel.Builder) {
 	ids.protoFormat = b.Chain("format_proto_anomaly", CatJSCodeStruct, ragel.Step(opProtoFmt))
 	ids.numAttackChains = ids.protoFormat + 1
 
-	// Short-HTTP recon / traffic context chains (strictly >= numAttackChains so long-document
+	// Short-HTTP recon / vulnerability assessment probe chains (strictly >= numAttackChains so long-document
 	// needle-in-a-haystack scanning does not flag security blogs merely mentioning sqlmap/Burpsuite)
-	ids.reconScanner = b.Chain("traffic_recon_scanner", CatEventProto, ragel.Step(opReconScanner))
+	opVulnAssessProbe := b.Cat(CatEventProto, ragel.Alt(
+		b.GuardPrevBoundary(nonWordMask, b.GuardNextBoundary(nonWordMask, safeLitGroup(b, "sqlvuln"))),
+		reAtom(b, `[?&][a-z0-9_]+=\{\{[0-9]{2,6}\*`),
+		safeLitGroup(b, "/__${t", "{{rand_base(", "{{rand_text_", "{{rand_int("),
+	))
+	ids.reconScanner = b.Chain("traffic_recon_scanner", CatEventProto, ragel.Step(ragel.Alt(opReconScanner, opVulnAssessProbe)))
 	ids.crawlerAgent = b.Chain("traffic_crawler_bot", CatDocProseStruct, ragel.Step(opCrawlerAgent))
 	ids.crawlerRobots = b.Chain("traffic_robots_txt", CatDocProseStruct,
 		ragel.Step(opRobotsHead), ragel.Gap(120), ragel.Step(opRobotsRule))
@@ -1377,7 +1412,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		regs:             spec.regs,
 		subs:             spec.subs,
 		dfas:             spec.dfas,
-		httpRules:        compileHTTPRules(),
+		httpOnce:         sync.OnceValue(compileHTTPRules),
 	}
 }
 
@@ -1580,7 +1615,14 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.hardSQLUnionNull = b.Flag("hard_sql_union_null")
 	f.hardSQLCore = b.Flag("hard_sql_core")
 	f.hardSQLConfirm = b.Flag("hard_sql_confirm")
+	f.hardSQLStandalone = b.Flag("hard_sql_standalone")
+	f.tsqlDeclareVar = b.Flag("tsql_declare_var")
+	f.tsqlTypeVar = b.Flag("tsql_type_var")
+	f.tsqlAssignVar = b.Flag("tsql_assign_var")
 	f.hardXSS = b.Flag("hard_xss")
+	f.ieXMLDataIslandOpen = b.Flag("ie_xml_data_island_open")
+	f.ieXMLDataIslandSrc = b.Flag("ie_xml_data_island_src")
+	f.ieXMLDataIslandID = b.Flag("ie_xml_data_island_id")
 	f.hardJavaSorted = b.Flag("hard_java_sorted")
 	f.hardFastjsonType = b.Flag("hard_fastjson_type")
 	f.hardFastjsonPkg = b.Flag("hard_fastjson_pkg")
@@ -1663,9 +1705,23 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		b.Lit("--"),
 		ciLitGroupNoGate(b, "or 1=1", "union select", "union all select", "information_schema", "xp_cmdshell", "pg_sleep(", "waitfor delay"),
 	))
+	b.RuleFlag(f.hardSQLStandalone, ragel.Alt(
+		b.Re(`^\s*(?:['")]\s*)?or\s+[0-9]+\s+between\s+[0-9]+\s+and\s+[0-9]+\s*$`, minirehs.FlagCaseless),
+		ciLitGroupNoGate(b,
+			"print @@", "from wp_users", "from mysql.user", "from pg_shadow", "from pg_authid",
+			"--sp_password", "0x77616974666f72", "0x6465636c617265",
+		),
+	))
+	b.RuleFlag(f.tsqlDeclareVar, ciLitGroupNoGate(b, "declare @"))
+	b.RuleFlag(f.tsqlTypeVar, ciLitGroupNoGate(b, "varchar", "varbinary", "char("))
+	b.RuleFlag(f.tsqlAssignVar, ciLitGroupNoGate(b, "select @", "set @"))
+	b.RuleFlag(f.ieXMLDataIslandOpen, ciLitGroupNoGate(b, "<xml ", "<xml\t"))
+	b.RuleFlag(f.ieXMLDataIslandSrc, ciLitGroupNoGate(b, ".xml\"", ".xml'", ".xml "))
+	b.RuleFlag(f.ieXMLDataIslandID, ciLitGroupNoGate(b, " id=", "\tid="))
 	b.RuleFlag(f.hardXSS, ciLitGroupNoGate(b,
 		"<script>alert", "<script>eval", "<script>fetch", "<script>confirm", "<script>prompt",
 		"<script>document.cookie", "onerror=alert", "onload=alert", "javascript:alert", "<svg/onload", "<svg onload",
+		"dataformatas=html", "dataformatas=\"html", "dataformatas='html",
 	))
 	b.RuleFlag(f.hardXSS, b.Re(`<script src=['"]?(?:https?://|//|data:)`, minirehs.FlagCaseless))
 	b.RuleFlag(f.hardJavaSorted, ciLitGroup(b,
@@ -1823,6 +1879,8 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.promptImperativeTok = b.Flag("prompt_imperative_tok")
 	f.winNetstatLit = b.Flag("win_netstat_lit")
 	f.sstiDoubleBraceGadget = b.Flag("ssti_double_brace_gadget")
+	f.hardSSTIStandalone = b.Flag("hard_ssti_standalone")
+	f.vulnAssessProbe = b.Flag("vuln_assess_probe")
 	f.redirPathAuthCue = b.Flag("redir_path_auth_cue")
 	f.xmlNsScriptSink = b.Flag("xml_ns_script_sink")
 	f.inlineTagOnEvent = b.Flag("inline_tag_on_event")
@@ -1894,6 +1952,17 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.sstiDoubleBraceGadget, ciLitGroupNoGate(b,
 		"7*7", "7*'7'", "__class__", "__mro__", "__subclasses__", "__globals__", "__builtins__",
 		"__import__", "os.popen", "cycler", "lipsum", "freemarker", "java.lang.runtime", "processbuilder",
+	))
+	b.RuleFlag(f.hardSSTIStandalone, ragel.Alt(
+		b.Re(`^\s*\{\{\s*(?:request|config|self|settings)\s*\}\}\s*$`, minirehs.FlagCaseless),
+		ciLitGroupNoGate(b,
+			"={{ request }}", "={{request}}", "={{ config }}", "={{config}}", "={{ self }}", "={{self}}",
+		),
+	))
+	b.RuleFlag(f.vulnAssessProbe, ragel.Alt(
+		b.GuardPrevBoundary(nonWordMask, b.GuardNextBoundary(nonWordMask, b.LitI("sqlvuln"))),
+		b.Re(`[?&][a-z0-9_]+=\{\{[0-9]{2,6}\*`, minirehs.FlagCaseless),
+		ciLitGroupNoGate(b, "/__${t", "{{rand_base(", "{{rand_text_", "{{rand_int("),
 	))
 
 	b.OnMatch(ciLitGroupNoGate(b, "/etc/passwd", "/proc/self/", "/.env"), func(ctx *ragel.ActionCtx) {

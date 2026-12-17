@@ -9,8 +9,8 @@ import (
 // Use standalone scans as the oracle, including all flags the protocol
 // program defines. A shorter batch must not expose an earlier lane.
 func TestRequestProtocolFlagsAndCoverage(t *testing.T) {
-	e := getRulesEngine()
-	p := e.requestProg
+	hr := getRulesEngine().http()
+	p := hr.requestProg
 	sc, err := p.NewScratch()
 	if err != nil {
 		t.Fatal(err)
@@ -61,9 +61,9 @@ func TestRequestProtocolFlagsAndCoverage(t *testing.T) {
 		}
 	}
 	// Changing programs, including pure Go views, must drop the old scanner.
-	for _, wire := range []*ragel.Program{e.httpWireProg, e.httpWireProg.PureGoView(), e.httpWireProg} {
+	for _, wire := range []*ragel.Program{hr.httpWireProg, hr.httpWireProg.PureGoView(), hr.httpWireProg} {
 		var st HTTPScanStats
-		if got := s.scanWire(wire, []byte("plain"), &st); got.HasFlag(e.httpWireFlags.polyglotMagic) || st.ProtocolBytes != 5 || st.ProtocolCalls != 1 {
+		if got := s.scanWire(wire, []byte("plain"), &st); got.HasFlag(hr.httpWireFlags.polyglotMagic) || st.ProtocolBytes != 5 || st.ProtocolCalls != 1 {
 			t.Fatal(st)
 		}
 	}

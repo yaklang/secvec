@@ -295,13 +295,15 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			}
 			if screen && c.evidence.Kind == 0 {
 				fIdx := r.Regions.Fields[i].Index
-				benSer := uint(fIdx) < uint(len(w.views.fields)) && w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)
+				benSer := uint(fIdx) < uint(len(w.views.fields)) &&
+					((w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)) ||
+						(w.views.fields[fIdx].benignUnsignedJWT && isOnlyUnsignedJWTSlot(slot)))
 				domainCoherent := !out.Incomplete && r.Regions.Stats.Smuggling == 0 &&
 					r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
 					(benSer || w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))
 				if domainCoherent {
 					keep, test = false, nil
-				} else if slot.codeOrDocSuppressed && !high {
+				} else if slot.codeOrDocSuppressed && !slot.markupPair {
 					keep, test = false, nil
 				} else if slot.codeOrDocSuppressed {
 					keep, test = false, &f.high
@@ -369,9 +371,11 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 			}
 			check = f.recovery(&slot.vector)
 			fIdx := r.Regions.Fields[i].Index
-			benSer := uint(fIdx) < uint(len(w.views.fields)) && w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)
+			benSer := uint(fIdx) < uint(len(w.views.fields)) &&
+				((w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)) ||
+					(w.views.fields[fIdx].benignUnsignedJWT && isOnlyUnsignedJWTSlot(slot)))
 			if screen && c.evidence.Kind == 0 &&
-				((slot.codeOrDocSuppressed && !slot.markupPair) || benSer ||
+				((slot.codeOrDocSuppressed && !slot.markupPair) || slot.macroURL || benSer ||
 					(!out.Incomplete && r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 &&
 						r.Regions.Stats.GhostBits == 0 && w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))) {
 				check = nil
@@ -498,6 +502,9 @@ const (
 // A nil cut without a keep leaves this field unresolved. Always consider
 // the other retained fields before routing the request to review.
 func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, *httpTreeCut) {
+	if slot.resolution == HTTPResolvedInertLink {
+		return false, nil
+	}
 	v := &slot.vector
 	has := func(d int) bool { return v[d] >= minHTTPValueRisk }
 	op, quote, group := has(DimValueNewOperators), has(DimValueNewQuotes), has(DimValueNewBrackets)
@@ -535,7 +542,7 @@ func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, 
 		if slot.canary || slot.bare && slot.obfuscated {
 			return true, nil
 		}
-		if !has(DimValueDecodedEnvelope) && (slot.redirect || slot.bare && has(DimValueNewCategories)) {
+		if !has(DimValueDecodedEnvelope) && !slot.macroURL && (slot.redirect || slot.bare && has(DimValueNewCategories)) {
 			return false, &f.decision
 		}
 		return false, nil
@@ -601,4 +608,18 @@ func isOnlySerializationOrPackerSlot(slot *httpValueSlot) bool {
 		v[Dim2xSubSSTIEngine] < 0.65 && v[DimPrimXXEEntity] < 0.60 &&
 		v[DimPrimWebShellCode] < 0.60 && v[Dim2xSubCRLFHeaderSplit] < 0.65 &&
 		v[Dim2xSubAuthJWTTamper] < 0.65
+}
+
+func isOnlyUnsignedJWTSlot(slot *httpValueSlot) bool {
+	if slot == nil {
+		return false
+	}
+	v := &slot.vector
+	return v[DimPrimSQLDML] < 0.60 && v[DimPrimSQLFunc] < 0.60 && v[DimPrimTautology] < 0.60 &&
+		v[DimPrimXSSTagDOM] < 0.60 && v[DimPrimXSSEventProto] < 0.60 &&
+		v[DimPrimCmdShellMeta] < 0.60 && v[DimPrimPathTraversal] < 0.60 &&
+		v[DimPrimSSRFNetScheme] < 0.65 && v[Dim2xSubJNDILookup] < 0.60 &&
+		v[Dim2xSubSSTIEngine] < 0.65 && v[DimPrimXXEEntity] < 0.60 &&
+		v[DimPrimWebShellCode] < 0.60 && v[Dim2xSubCRLFHeaderSplit] < 0.65 &&
+		v[DimPrimDeserMagic] < 0.60 && v[Dim2xSubDeserJavaJSON] < 0.60 && v[Dim2xSubDeserPHPPy] < 0.60
 }

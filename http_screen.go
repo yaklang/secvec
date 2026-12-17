@@ -139,6 +139,34 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		s.resolution = HTTPResolvedMetadataURL
 		return
 	}
+	if (s.bare || s.redirect) && !s.canary && !s.obfuscated && !s.eventAttr &&
+		f.loc != LocPath && !meta.overflow && has(Dim2xSubOpenRedirect) && len(f.value) <= 1024 {
+		val := f.value
+		var decBuf [1024]byte
+		if st.HasDecoded {
+			if dec, ok := percentDecodePreserveCase(f.value, decBuf[:0]); ok {
+				val = dec
+			} else {
+				val = string(sc.NormBytes())
+			}
+		}
+		if cleanProtocolRelativeURL(val, true) && hasOnlyUppercaseURLMacros(val) &&
+			v[DimPrimTemplateExpr] < .50 && v[Dim2xSubSSTIEngine] < .50 {
+			s.macroURL = true
+			s.resolution = HTTPResolvedMetadataURL
+			return
+		}
+		if st.HasDecoded {
+			val = string(sc.NormBytes())
+		}
+		if !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !httpValueIntersects(mask, unsafeURLBytes) &&
+			!has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) &&
+			cleanProtocolRelativeURL(val, false) {
+			s.cleanBare = true
+			s.resolution = HTTPResolvedMetadataURL
+			return
+		}
+	}
 	if s.canary || s.bare || s.redirect || s.obfuscated || s.eventAttr || s.template {
 		return
 	}
@@ -260,6 +288,127 @@ func isNavigationTarget(name string) bool {
 	return false
 }
 
+func isNavigationOrURLTarget(name string) bool {
+	if isNavigationTarget(name) {
+		return true
+	}
+	var key [24]byte
+	if len(name) > len(key) {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		key[i] = asciiLowerLUT[name[i]]
+	}
+	switch string(key[:len(name)]) {
+	case "url", "uri", "goto", "dest", "destination", "out", "view", "forward", "forward_url", "to", "u", "href", "link":
+		return true
+	}
+	return false
+}
+
+func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
+	if len(s) < 8 || len(s) > 1024 || !strings.HasPrefix(s, "//") || strings.HasPrefix(s, "///") {
+		return false
+	}
+	rest := s[2:]
+	slash := strings.IndexAny(rest, "/?")
+	host := rest
+	tail := ""
+	if slash >= 0 {
+		host = rest[:slash]
+		tail = rest[slash:]
+	}
+	if len(host) < 4 || len(host) > 253 || !strings.Contains(host, ".") || strings.Contains(host, "..") ||
+		strings.ContainsAny(host, "@:\\") || isInternalOrObfuscatedSSRFHost([]byte(host)) {
+		return false
+	}
+	labels := 0
+	remHost := host
+	for {
+		part, next, more := strings.Cut(remHost, ".")
+		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (more && ((c >= '0' && c <= '9') || c == '-'))) {
+				return false
+			}
+		}
+		labels++
+		if !more {
+			if len(part) < 2 {
+				return false
+			}
+			break
+		}
+		remHost = next
+	}
+	if labels < 2 || strings.Contains(tail, "..") {
+		return false
+	}
+	for i := 0; i < len(tail); i++ {
+		c := tail[i]
+		if c <= ' ' || c >= 0x7f {
+			return false
+		}
+		switch c {
+		case '<', '>', '"', '\'', '`', '\\', '@', '|':
+			return false
+		case '{', '}':
+			if !allowMacro {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func percentDecodePreserveCase(s string, dst []byte) (string, bool) {
+	for round := 0; round < 2; round++ {
+		if !strings.Contains(s, "%") {
+			break
+		}
+		dst = dst[:0]
+		for i := 0; i < len(s); i++ {
+			if s[i] == '%' && i+2 < len(s) {
+				hi, lo := unhex(s[i+1]), unhex(s[i+2])
+				if hi >= 0 && lo >= 0 {
+					dst = append(dst, byte(hi<<4|lo))
+					i += 2
+					continue
+				}
+			}
+			dst = append(dst, s[i])
+		}
+		s = string(dst)
+	}
+	return s, !strings.Contains(s, "%")
+}
+
+func hasOnlyUppercaseURLMacros(s string) bool {
+	found := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '{' {
+			if i+4 >= len(s) || s[i+1] != '{' {
+				return false
+			}
+			j := i + 2
+			for j < len(s) && ((s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9') || s[j] == '_') {
+				j++
+			}
+			if j-(i+2) < 2 || j-(i+2) > 24 || j+1 >= len(s) || s[j] != '}' || s[j+1] != '}' {
+				return false
+			}
+			found = true
+			i = j + 1
+		} else if s[i] == '}' {
+			return false
+		}
+	}
+	return found
+}
+
 // Only whole, constant expressions qualify. There is no prefix exception
 // for a protocol name, an event attribute or extra script content.
 func exactInertLink(f httpParamRef, sc *ragel.Scratch) bool {
@@ -268,14 +417,15 @@ func exactInertLink(f httpParamRef, sc *ragel.Scratch) bool {
 	}
 	constant := func(s string) bool {
 		switch s {
-		case "javascript:;", "javascript:void(0)", "javascript:void(0);", "javascript: void(0)", "javascript: void(0);":
+		case "javascript:;", "javascript:void(0)", "javascript:void(0);", "javascript: void(0)", "javascript: void(0);",
+			"javascript:void('0')", "javascript:void('0');", "javascript: void('0')", "javascript: void('0');":
 			return true
 		}
 		return false
 	}
 	if sc.Stats.HasDecoded {
 		b := sc.NormBytes()
-		return len(b) <= 20 && constant(string(b))
+		return len(b) <= 24 && constant(string(b))
 	}
 	return constant(f.value)
 }
@@ -581,14 +731,17 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		}
 		normLen = st.NormLen
 	}
-	hasNewline := st.Freq['\n'] > 0 || hasDec && st.NormByteMask[0]&(1<<'\n') != 0
+	hasNewline := st.Freq['\n'] > 0 || hasDec && st.NormByteMask[0]&(1<<'\n') != 0 ||
+		(meta.container == httpJSON && st.Backslashes > 0 && containsMIMEFoldASCII(raw, `\n`))
 	var sum segmentSummary
 	populateHTTPFieldGenre(e, sc, raw, &sum)
 	isMinJS := !sum.outerJSON && (base[Dim2xSuppressMinifiedJS] >= .50 || sum.minJSSignal >= .52) &&
 		normLen >= 70 && !hasRawOrDecFlag(sc, hasDec, e.flags.minJSSQLBlock)
 	isSrcCode := hasNewline && !sum.outerJSON && (base[Dim2xSuppressSourceCode] >= .50 || sum.sourceCodeSignal >= .52) &&
 		normLen >= 64
-	isTechDoc := hasNewline && !sum.outerJSON && (base[Dim2xSuppressArticleHTML] >= .50 || sum.docArticleSignal >= .48) &&
+	isTechDoc := hasNewline && !sum.outerJSON &&
+		(base[Dim2xSuppressArticleHTML] >= .50 || sum.docArticleSignal >= .48 ||
+			(sum.docArticleSignal >= .40 && st.QuotesTick >= 2 && sum.proseSignal >= .33)) &&
 		normLen >= 128 && (sum.unfencedProseByte >= 48 || sum.proseSignal >= .33)
 	if !isMinJS && !isSrcCode && !isTechDoc {
 		return
@@ -629,7 +782,7 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		hasDec && sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) > 0 ||
 		unfHit(id.pathSensitiveFile) && unfFlag(fl.highRiskFile) ||
 		unfHit(id.ssrfDangerScheme) && unfFlag(fl.nonFileDangerScheme) ||
-		unfHit(id.ssrfInternal) && unfFlag(fl.highRiskSSRF) {
+		(!isTechDoc && unfHit(id.ssrfInternal) && unfFlag(fl.highRiskSSRF)) {
 		return
 	}
 	if unfHit(id.pathDotDotMulti) {
@@ -647,9 +800,10 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		if decodedFenced {
 			docBytes, docTr = sc.NormBytes(), ragel.TrackDecoded
 		}
-		for _, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML} {
+		for _, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML, id.ssrfInternal} {
 			if sc.TrackUnfencedHits(docTr, cid) > 0 && !isChainInInlineDocCode(docBytes, sc, &e.subs, cid, hasDec && !decodedFenced) {
 				if cid == id.sqlStackedDML && !unfFlag(fl.sqlDDLOrWaitfor) ||
+					cid == id.ssrfInternal && !unfFlag(fl.highRiskSSRF) ||
 					cid == id.deserJavaJSON && !unfFlag(fl.hardJavaSorted) && !unfFlag(fl.hardFastjsonType) && !unfFlag(fl.escapedFastjsonType) {
 					continue
 				}

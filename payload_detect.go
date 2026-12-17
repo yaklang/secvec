@@ -175,7 +175,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 		} else if views != nil {
 			views(s.offset-len(s.bytes), describeViews(s.engine, s.ws.sc, summaryDecodeBytes, mode))
 		}
-		p := m.predictWithPayload(s.vector[:], s.bytes, false, true)
+		p := m.predictWithPayload(s.vector[:], s.lexicalBytes(), false, true)
 		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)
 		if len(s.bytes) == len(raw) {
 			if err := result.checkContext(s.engine, s.ws.sc, &s.sum, &s.vector, s.pre); err != nil {
@@ -309,12 +309,20 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 		opts.ExtendedLayout = true
 	}
 	opts.CollectChainPositions = len(b) == len(s.raw) || s.contentMinBytes > 0
-	next, err := e.prog.ScanStream(b, s.ctx, opts, ws.sc)
+	ws.mathFoldCount = 0
+	scanTarget := b
+	if s.contentMinBytes == 0 && len(b) <= summaryDecodeBytes {
+		if folded, offMap, folds := foldMathAlphanumericSlice(b, ws.mathFoldBuf, ws.mathFoldOff, true); folds >= 2 {
+			ws.mathFoldBuf, ws.mathFoldOff, ws.mathFoldCount = folded, offMap, folds
+			scanTarget = folded
+		}
+	}
+	next, err := e.prog.ScanStream(scanTarget, s.ctx, opts, ws.sc)
 	if err != nil {
 		s.err = err
 		return part, 0, false
 	}
-	if ws.sc.Stats.BytesTotal != len(b) {
+	if ws.sc.Stats.BytesTotal != len(scanTarget) {
 		s.err = errors.New("secvec: segment scan incomplete")
 		return part, 0, false
 	}
@@ -323,11 +331,37 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 	return part, initial, true
 }
 
+func (s *payloadStream) lexicalBytes() []byte {
+	if s.ws != nil && s.ws.mathFoldCount > 0 {
+		return s.ws.mathFoldBuf
+	}
+	return s.bytes
+}
+
 func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFlag) {
 	e, ws, b := s.engine, s.ws, s.bytes
-	summarizePreScannedSegment(e, ws, b, part, initial, &s.sum)
+	scanBuf, scanDoc := b, s.raw
+	if ws.mathFoldCount > 0 {
+		scanBuf = ws.mathFoldBuf
+		if len(b) == len(s.raw) {
+			scanDoc = scanBuf
+		}
+	}
+	summarizePreScannedSegment(e, ws, scanBuf, part, initial, &s.sum)
+	s.sum.mathFoldCount = ws.mathFoldCount
 	s.vector = PVec2x{}
-	primitives := fullProjection.projectScannedSegment(e, ws, s.raw, b, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil)
+	primitives := fullProjection.projectScannedSegment(e, ws, scanDoc, scanBuf, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil)
+	if ws.mathFoldCount > 0 {
+		if split := clamp01(float64(ws.mathFoldCount) / 3.0); split > s.vector[DimEvasionUnicodeSplit] {
+			s.vector[DimEvasionUnicodeSplit] = split
+		}
+		if s.sum.needleRelFrom >= 0 && s.sum.needleRelTo > s.sum.needleRelFrom &&
+			int(s.sum.needleRelTo) < len(ws.mathFoldOff) {
+			s.sum.needleRelFrom = ws.mathFoldOff[s.sum.needleRelFrom]
+			s.sum.needleRelTo = ws.mathFoldOff[s.sum.needleRelTo]
+			s.sum.needleFromDecoded = true
+		}
+	}
 	s.pre = payloadCues{}
 	if primitives && len(b) == len(s.raw) {
 		s.pre = payloadSignals(&s.vector)
@@ -394,6 +428,10 @@ func (s *payloadStream) applyTwoTierSerializationDecision(r *PayloadDetection) {
 }
 
 func isStructuredLogOrBuildJavaMention(b []byte) bool {
+	if len(b) >= 28 && containsMIMEFoldASCII(b, `"@context"`) &&
+		(containsMIMEFoldASCII(b, "schema.org") || containsMIMEFoldASCII(b, "w3.org/ns/")) {
+		return true
+	}
 	if len(b) < 28 || !isUnframedJavaClassMention(b, nil) {
 		return false
 	}
@@ -401,7 +439,11 @@ func isStructuredLogOrBuildJavaMention(b []byte) bool {
 	if containsAnyFold(b, "<groupid>", "<artifactid>", "<dependencies>", "implementation(", "testimplementation(") {
 		return true
 	}
-	return IsBenignConfigOrLogBlock(string(b))
+	eng := getRulesEngine()
+	ws := eng.acquireWorkspace()
+	ok := ws.cfgLogEval.evalBytes(b) >= 80
+	eng.releaseWorkspace(ws)
+	return ok
 }
 
 func (s *payloadStream) hasNonDeserHardPrimitive() bool {

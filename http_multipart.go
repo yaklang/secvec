@@ -494,9 +494,9 @@ func (pb *httpParamBatch) screenMedia(b []byte) bool {
 		return true
 	}
 	pb.stats.MediaBytes += n
-	e := getRulesEngine()
-	sc := pb.wire.scanWire(e.httpWireProg, b[:n], &pb.stats)
-	f := &e.httpWireFlags
+	hr := getRulesEngine().http()
+	sc := pb.wire.scanWire(hr.httpWireProg, b[:n], &pb.stats)
+	f := &hr.httpWireFlags
 	script := sc.HasFlag(f.mediaScript)
 	if sc.HasFlag(f.mediaActive) || script && sc.HasFlag(f.mediaEndScript) || hasPharPolyglotArchive(b[:n]) {
 		r.activeUpload = true

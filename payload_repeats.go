@@ -57,7 +57,7 @@ func (c *segmentPredictions) predict(m *Model, s *payloadStream, part SegmentSpa
 		}
 	}
 	s.projectSegment(part, initial)
-	p := m.predictWithPayload(s.vector[:], s.bytes, false, true)
+	p := m.predictWithPayload(s.vector[:], s.lexicalBytes(), false, true)
 	if short {
 		e := &c.entries[c.next]
 		e.initial, e.sum, e.vector, e.verdict = initial, s.sum, s.vector, p

@@ -126,7 +126,7 @@ func (s *httpValueSlot) reviewMayPass(r *HTTPRegion) bool {
 	if s.tracks.blockPass || s.tracks.command || s.tracks.subshell || s.tracks.expression {
 		return false
 	}
-	if s.bare && (v[DimValueJSON] == 0 || r.Vector[DimHTTPParamDepth] <= .125 || v.decoded() ||
+	if s.bare && !s.cleanBare && (v[DimValueJSON] == 0 || r.Vector[DimHTTPParamDepth] <= .125 || v.decoded() ||
 		v[DimValueBackslash] != 0 || v[DimValueAt] != 0) {
 		return false
 	}

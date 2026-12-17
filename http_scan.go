@@ -247,7 +247,7 @@ func (s *requestScan) scanWire(p *ragel.Program, data []byte, stats *HTTPScanSta
 }
 
 func (s *requestScan) scan(path, ua, body, originHost []byte, stats *HTTPScanStats) (pathState, uaState, bodyState, originState *httpProtocolFlags) {
-	s.begin(getRulesEngine().requestProg)
+	s.begin(getRulesEngine().http().requestProg)
 	var out [4]*httpProtocolFlags
 	for i, part := range [4][]byte{path, ua, body[:min(len(body), 2048)], originHost} {
 		if len(part) > 0 {
