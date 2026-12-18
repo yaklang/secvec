@@ -456,11 +456,11 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	})
 
 	// 5. Causal ../ benign relative path vs sensitive target / CJK24 windows (evaluated at OnEOF via docRelWinAC)
-	b.OnMatch(b.Lit("../"), func(ctx *ragel.ActionCtx) {
-		ctx.SetFlag(f.hasDotDotSlash)
-		if ctx.HasFlag(f.relPathInvalid) {
-			return
-		}
+	// Record every occurrence, including an unfenced occurrence after a
+	// fenced one. Only the relative-path windows stop when this track
+	// has already ruled out a benign reference.
+	b.RuleFlag(f.hasDotDotSlash, b.Lit("../"))
+	b.OnMatch(b.GuardFlagClear(f.relPathInvalid, b.Lit("../")), func(ctx *ragel.ActionCtx) {
 		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
 		mf, mt := ctx.MatchStart(), ctx.MatchEnd()
 		lead := mf
