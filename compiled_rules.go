@@ -130,6 +130,8 @@ type payloadFlagIDs struct {
 	tmplAngleDelims     ragel.FlagID
 	phpOpenTag          ragel.FlagID
 	javaDeserTok        ragel.FlagID
+	classicalEncoded    ragel.FlagID
+	classicalAuthority  ragel.FlagID
 	w3cDTD              ragel.FlagID
 	xxeActive           ragel.FlagID
 	hardXXE             ragel.FlagID
@@ -1435,6 +1437,31 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	}
 }
 
+// The classifier requires one of these literals. Match anywhere
+// on the current track, including inside quoted or trimmed fields. A hit
+// still takes the exact classifier with its original offsets and limits.
+// Do not register these literals in the independent scalar shortcut.
+func classicalEncodingPrefixes(b *ragel.Builder) ragel.Expr {
+	var words []ragel.Expr
+	for _, lit := range b64FixedPrefixes {
+		words = append(words, b.Lit(string(lit)))
+	}
+	for _, p := range b64DynamicPrefixes {
+		for c := p.lo; c <= p.hi; c++ {
+			words = append(words, b.Lit(string([]byte{p.first, p.second, c})))
+		}
+	}
+	for n := 0; n < 256; n++ {
+		if directEncodedByte(byte(n), true) {
+			words = append(words, b.LitI(fmt.Sprintf("%%%02x", n)))
+		}
+	}
+	// The two longer matches start with %ac (included at
+	// position zero above), or a percent-escaped ViewState slash.
+	words = append(words, b.LitI("%2fwEP"), b.LitI("%2fwEW"))
+	return ragel.Alt(words...)
+}
+
 func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f := &spec.flags
 	s := &spec.slots
@@ -1642,6 +1669,8 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.tmplAngleDelims = b.Flag("tmpl_angle_delims")
 	f.phpOpenTag = b.Flag("php_open_tag")
 	f.javaDeserTok = b.Flag("java_deser_tok")
+	f.classicalEncoded = b.Flag("classical_encoded_prefix")
+	f.classicalAuthority = b.Flag("classical_authority_separator")
 	f.w3cDTD = b.Flag("w3c_dtd")
 	f.xxeActive = b.Flag("xxe_active")
 	f.hardXXE = b.Flag("hard_xxe")
@@ -1707,6 +1736,8 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.tmplDelims, ragel.Alt(b.Lit("{{"), b.Lit("${"), b.Lit("#{"), b.Lit("*{"), b.Lit("{$")))
 	b.RuleFlag(f.tmplAngleDelims, ragel.Alt(b.Lit("<#"), b.Lit("<%")))
 	b.RuleFlag(f.phpOpenTag, b.LitI("<?php"))
+	b.RuleFlag(f.classicalEncoded, classicalEncodingPrefixes(b))
+	b.RuleFlag(f.classicalAuthority, ragel.Alt(b.Lit("://"), b.LitI("%3a%2f%2f")))
 	b.RuleFlag(f.javaDeserTok, ragel.Alt(b.LitI("ro0ab"), b.LitI("\"@type\"")))
 	b.RuleFlag(f.w3cDTD, b.LitI("-//w3c//dtd "))
 	b.RuleFlag(f.xxeActive, ragel.Alt(b.LitI("<!entity"), b.LitI("xi:include")))

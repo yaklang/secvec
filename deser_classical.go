@@ -197,7 +197,7 @@ func inspectMaskedClassical(raw []byte, mask [4]uint64, n int, allowSSRF bool) (
 	return inspectMaskedClassicalKey(raw, "", mask, n, allowSSRF)
 }
 
-func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool) (classicalPlan, uint32) {
+func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalPlan, uint32) {
 	if n < 6 {
 		return 0, 0
 	}
@@ -218,7 +218,7 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool) (cl
 			(has('_') && (n > 32768 || (has(':') && has('"') && mask[0]&digitBits != 0)) && (foldedAlpha&haltCompilerLettersMask) == haltCompilerLettersMask))) {
 		plan |= checkBinary
 	}
-	if n >= 12 {
+	if n >= 12 && absent&checkEncoded == 0 {
 		var b64Plan classicalPlan
 		if mask[1]&0x7fffffe != 0 {
 			b64Plan, fixedBits = possibleEncodedPrefixMask(mask)
@@ -245,7 +245,7 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool) (cl
 		has('J') && has('e') && has('y') && has('.') {
 		plan |= checkMarkupAuth
 	}
-	if allowSSRF {
+	if allowSSRF && absent&checkAuthority == 0 {
 		const (
 			ssrfM0Meta = digitBits | (uint64(1) << '#') | (uint64(1) << '%')
 			ssrfM1Meta = (uint64(1) << ('@' - 64)) | (uint64(1) << ('[' - 64)) | (uint64(1) << ('\\' - 64))
@@ -265,6 +265,12 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool) (cl
 }
 
 func inspectMaskedClassicalKey(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool) (classicalInspectMatch, bool) {
+	return inspectClassicalView(raw, keyName, mask, n, allowSSRF, 0)
+}
+
+// absent carries proofs for a complete, already scanned view. Keep the
+// general path for different windows and for key-specific policies.
+func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
 	if len(keyName) >= 9 && hasPrototypePollutionPath(keyName) {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
@@ -280,12 +286,18 @@ func inspectMaskedClassicalKey(raw []byte, keyName string, mask [4]uint64, n int
 	if n < 6 {
 		return classicalInspectMatch{}, false
 	}
-	plan, fixedBits := mayHaveClassicalMask(raw, mask, n, allowSSRF)
+	plan, fixedBits := mayHaveClassicalMask(raw, mask, n, allowSSRF, absent)
 	has := func(c byte) bool { return mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 	if plan == 0 && !(n >= 16 && n <= 128 && has('.') && (has('R') || has('r') || has('O') || has('o'))) {
 		return classicalInspectMatch{}, false
 	}
 	return inspectClassicalPlanMaskedFixed(raw, "", allowSSRF, plan, fixedBits, mask, true)
+}
+
+// Order matches the six dynamic bits following the fixed prefix bits.
+var b64DynamicPrefixes = [...]struct{ first, second, lo, hi byte }{
+	{'g', 'A', 'E', 'X'}, {'B', 'A', 'g', 'j'}, {'e', 'A', 'E', 'H'},
+	{'e', 'F', '4', '7'}, {'e', 'J', 'w', 'z'}, {'e', 'N', 'o', 'r'},
 }
 
 // Prefix pairs are derived from the same table as the byte matcher.
@@ -303,7 +315,10 @@ var encodedPrefixes = func() (pairs [][2]byte) {
 			pairs = append(pairs, pair)
 		}
 	}
-	return append(pairs, [2]byte{'g', 'A'}, [2]byte{'B', 'A'}, [2]byte{'e', 'A'}, [2]byte{'e', 'F'}, [2]byte{'e', 'J'}, [2]byte{'e', 'N'})
+	for _, p := range b64DynamicPrefixes {
+		pairs = append(pairs, [2]byte{p.first, p.second})
+	}
+	return pairs
 }()
 
 type prefixMask2 struct{ m0, m1 uint64 }
@@ -1556,6 +1571,10 @@ func peelEncodedCompressedDeserPlanFixedState(sample []byte, plan classicalPlan,
 	return 0, "", serialStateNone
 }
 
+func directEncodedByte(b byte, atStart bool) bool {
+	return isBase64AlphaNum(b) || (atStart && (b == 0 || b == 0x04 || b == 0x1f || b == 0x80 || b == 0xac || b == 0xff))
+}
+
 // hasActionablePercentDirect checks only the leading 256-byte percent window without scanning s for Base64 prefixes.
 // Single-byte binary stream magics (%00, %04, %1f, %78, %80, %ff) only match at stream offset 0;
 // %ac matches at offset 0 or anywhere when followed by %ed (Java 0xACED0005 after key=).
@@ -1572,11 +1591,9 @@ func hasActionablePercentDirect(s []byte) bool {
 		if ok1 && ok2 {
 			b := (hi << 4) | lo
 			switch {
-			case p == 0 && (b == 0x00 || b == 0x04 || b == 0x1f || b == 0x78 || b == 0x80 || b == 0xac || b == 0xff):
+			case directEncodedByte(b, p == 0):
 				return true
 			case b == 0xac && p+5 < len(scan) && scan[p+3] == '%' && (scan[p+4]|0x20) == 'e' && (scan[p+5]|0x20) == 'd':
-				return true
-			case (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9'):
 				return true
 			case b == '/' && p+5 < len(scan) && scan[p+3] == 'w' && scan[p+4] == 'E' && (scan[p+5] == 'P' || scan[p+5] == 'W'):
 				return true
@@ -2049,20 +2066,8 @@ func findBase64DeserCandidateIdxWithFixed(s []byte, startOff, limit int, allowDy
 		if b64Second[c0]&(uint64(1)<<(c1&63)) != 0 && has10Base64TokenChars(s[i:]) {
 			if dynBits != 0 && i <= 4096 {
 				c2 := s[i+2]
-				switch c0 {
-				case 'g':
-					if dynBits&(1<<0) != 0 && c1 == 'A' && c2 >= 'E' && c2 <= 'X' && !isMidBase64Stream(s, i) {
-						return i
-					}
-				case 'B':
-					if dynBits&(1<<1) != 0 && c1 == 'A' && c2 >= 'g' && c2 <= 'j' && !isMidBase64Stream(s, i) {
-						return i
-					}
-				case 'e':
-					if ((dynBits&(1<<2) != 0 && c1 == 'A' && c2 >= 'E' && c2 <= 'H') ||
-						(dynBits&(1<<3) != 0 && c1 == 'F' && c2 >= '4' && c2 <= '7') ||
-						(dynBits&(1<<4) != 0 && c1 == 'J' && c2 >= 'w' && c2 <= 'z') ||
-						(dynBits&(1<<5) != 0 && c1 == 'N' && c2 >= 'o' && c2 <= 'r')) && !isMidBase64Stream(s, i) {
+				for j, p := range b64DynamicPrefixes {
+					if dynBits&(1<<j) != 0 && c0 == p.first && c1 == p.second && c2 >= p.lo && c2 <= p.hi && !isMidBase64Stream(s, i) {
 						return i
 					}
 				}

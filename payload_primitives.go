@@ -565,10 +565,22 @@ func hasStrongPrimitive(v2 *PVec2x) bool {
 	return false
 }
 
+// Only these checks have a required literal on the input track. A
+// normalized view must use its own flags, even when lengths agree.
+func absentClassical(sc *ragel.Scratch, tr ragel.TrackKind, e *payloadRulesEngine) (absent classicalPlan) {
+	if !sc.TrackHasFlag(tr, e.flags.classicalEncoded) {
+		absent |= checkEncoded
+	}
+	if !sc.TrackHasFlag(tr, e.flags.classicalAuthority) {
+		absent |= checkAuthority
+	}
+	return absent
+}
+
 // projectGhostBitsAndClassicalVector projects zero-prim GhostBits narrowing witnesses and
 // compressed/differential classical CWE witnesses into PVec2x [0..127] when Ragel has not already
 // activated an attack primitive, preserving bit-exact legacy embeddings while closing blind spots.
-func projectGhostBitsAndClassicalVector(
+func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
 	v2 *PVec2x, act *primitiveFacts, outSum *segmentSummary,
 	morphSrc, normView []byte, decViewActive bool, ws *embedWorkspace,
 ) (activated bool) {
@@ -637,7 +649,7 @@ func projectGhostBitsAndClassicalVector(
 		}
 	}
 
-	cm, clsOK := inspectMaskedClassical(morphSrc, m, st.BytesTotal, true)
+	cm, clsOK := inspectClassicalView(morphSrc, "", m, st.BytesTotal, true, absentClassical(ws.sc, ragel.TrackRaw, eng))
 	w.raw, w.rawOK = cm, clsOK
 	outSum.serializedContent |= cm.serialized
 	serState := mergeSerializationState(gm.serialState, cm.serialState)
@@ -651,7 +663,7 @@ func projectGhostBitsAndClassicalVector(
 	} else {
 		w.decodedReady = false
 		if !clsOK && decViewActive && len(normView) > 0 {
-			cmDec, okDec := inspectMaskedClassical(normView, st.NormByteMask, st.NormLen, true)
+			cmDec, okDec := inspectClassicalView(normView, "", st.NormByteMask, st.NormLen, true, absentClassical(ws.sc, ragel.TrackDecoded, eng))
 			w.decoded, w.decodedOK, w.decodedReady = cmDec, okDec, true
 			outSum.serializedContent |= cmDec.serialized
 			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {
