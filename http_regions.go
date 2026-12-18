@@ -1213,7 +1213,7 @@ func fieldDocumentCandidate(st *ragel.StreamStats, dec bool, data []byte) bool {
 }
 
 // A chain, a non-morphological flag or a grammar slot on either track
-// requires the full projection. Printable ASCII excludes binary signals.
+// requires the full projection. Printable raw ASCII excludes binary signals.
 // Keep the leading and trailing syntax tests independent of the flags.
 func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
 	ws, eng := &w.embed, w.engine
@@ -1230,7 +1230,12 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 	}
 	var norm []byte
 	if dec {
-		if st.URLEncBytes < 3 || st.NormLen == 0 || st.NormTrim.LastByte == '#' || !printableFieldTrack(&st.NormByteMask) ||
+		// Binary density and unusual whitespace depend on the raw
+		// spelling. Decoded ASCII controls still participate in the
+		// normalized grammar, document checks and byte witnesses.
+		m := &st.NormByteMask
+		if st.URLEncBytes < 3 || st.NormLen == 0 || st.NormTrim.LastByte == '#' ||
+			m[2]|m[3]|(m[0]&1) != 0 ||
 			sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.wordReject) || eng.hasWordEffects(sc, ragel.TrackDecoded) {
 			return false
 		}

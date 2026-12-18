@@ -214,14 +214,14 @@ func checkFieldProjection(t *testing.T, text bool) {
 		return true
 	}
 	if text {
-		for _, v := range []string{"sample%2Cword", "word%20after%2", "field x", "abc/def", "hello(1.1)", "v1.0_22%20A"} {
+		for _, v := range []string{"sample%2Cword", "word%20after%2", "field x", "x%09y", "word%2512rest", "abc/def", "hello(1.1)", "v1.0_22%20A"} {
 			if !check([]byte(v)) {
 				t.Errorf("missing text projection for %q", v)
 			}
 		}
 		// Even innocuous text can carry an independent encoded-dot flag
 		// or a chain hit from the conjunction in the middle of the field.
-		for _, v := range []string{"v1%2E2", "green garden books and tea", "word%23", "a# ", "part%00end", "x%09y", "raw%f0%9f%92%a1", "a/b\\c", "field\x7f", "part--", "OSY-Yf1sTedeX9MN"} {
+		for _, v := range []string{"v1%2E2", "green garden books and tea", "word%23", "a# ", "part%00end", "x%2500y", "raw%f0%9f%92%a1", "a/b\\c", "field\x7f", "part--", "OSY-Yf1sTedeX9MN"} {
 			if check([]byte(v)) {
 				t.Errorf("missing text fallback for %q", v)
 			}
@@ -235,6 +235,9 @@ func checkFieldProjection(t *testing.T, text bool) {
 			enc[4], enc[5] = hex[i>>4], hex[i&15]
 			check(raw)
 			check(enc)
+			nested := []byte("a%2500cb")
+			nested[4], nested[5] = enc[4], enc[5]
+			check(nested)
 		}
 		w.refocus = true
 		if check([]byte("word%20after")) {
