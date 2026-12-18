@@ -2575,29 +2575,8 @@ func populateGenreSignalsFromScratch(eng *payloadRulesEngine, sc *ragel.Scratch,
 	if sc.Stats.HasDecoded && sc.Stats.URLEncBytes >= 3 {
 		norm := sc.NormBytes()
 		if len(norm) > 0 {
-			lim := genreCapLimit(norm)
-			if lim > len(norm) {
-				lim = len(norm)
-			}
-			var dSemis, dSemiComma, dSpaces, dHigh int
-			for i := 0; i < lim; i++ {
-				switch norm[i] {
-				case ';':
-					dSemis++
-					dSemiComma++
-				case ',', '{':
-					dSemiComma++
-				case ' ':
-					dSpaces++
-				default:
-					if norm[i] >= 0x80 {
-						dHigh++
-					}
-				}
-			}
-			dValidUTF8 := dHigh == 0 || sc.Stats.NormValidUTF8
 			var decSum segmentSummary
-			evalTrackGenre(eng, sc, ragel.TrackDecoded, norm, dSemis, dSemiComma, dSpaces, dHigh, dValidUTF8, &decSum)
+			evalDecodedGenre(eng, sc, norm, &decSum)
 			if decSum.minJSSignal > out.minJSSignal {
 				out.minJSSignal = decSum.minJSSignal
 			}
@@ -2615,6 +2594,47 @@ func populateGenreSignalsFromScratch(eng *payloadRulesEngine, sc *ragel.Scratch,
 			}
 		}
 	}
+}
+
+// The scanner already counted ordinary spaces and high bytes on the
+// normalized track. Genre uses a capped prefix on long inputs. Only JS
+// signals can depend on the delimiter counts in evalTrackGenre.
+func evalDecodedGenre(eng *payloadRulesEngine, sc *ragel.Scratch, norm []byte, out *segmentSummary) {
+	st := &sc.Stats
+	spaces, high := st.NormBlanks, st.NormHighBytes
+	var semis, delimiters int
+	lim := genreCapLimit(norm)
+	if len(norm) > lim {
+		spaces, high = 0, 0
+		for _, b := range norm[:lim] {
+			switch b {
+			case ';':
+				semis++
+				delimiters++
+			case ',', '{':
+				delimiters++
+			case ' ':
+				spaces++
+			default:
+				if b >= 128 {
+					high++
+				}
+			}
+		}
+	} else if st.NormByteMask[0]&((1<<';')|(1<<',')) != 0 || st.NormByteMask[1]&(1<<('{'-64)) != 0 {
+		sl := &eng.slots
+		if sc.TrackSlot(ragel.TrackDecoded, sl.jsIdioms) != 0 || sc.TrackSlot(ragel.TrackDecoded, sl.jsModuleHdr) != 0 || sc.TrackSlot(ragel.TrackDecoded, sl.js0xRefs) != 0 {
+			for _, b := range norm {
+				if b == ';' {
+					semis++
+				}
+				if b == ';' || b == ',' || b == '{' {
+					delimiters++
+				}
+			}
+		}
+	}
+	evalTrackGenre(eng, sc, ragel.TrackDecoded, norm, semis, delimiters, spaces, high, high == 0 || st.NormValidUTF8, out)
 }
 
 func evalTrackGenre(
