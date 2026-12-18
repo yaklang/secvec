@@ -452,6 +452,47 @@ func trimASCIISpaceBytes(b []byte) []byte {
 	return b[start:end]
 }
 
+// A zero entry ends a token. Folding here avoids separate ':' lookup,
+// name validation and case conversion for a normal short header.
+var lowerHTTPToken = func() (table [256]byte) {
+	for i := range table {
+		c := byte(i)
+		if httpFieldName([]byte{c}) {
+			table[i] = toLowerASCII(c)
+		}
+	}
+	return
+}()
+
+func headerNameBytes(line []byte, dst *[48]byte) (int, []byte, []byte, bool) {
+	for i, b := range line[:min(len(dst), len(line))] {
+		if c := lowerHTTPToken[b]; c != 0 {
+			dst[i] = c
+		} else if b == ':' {
+			return i, line[:i], dst[:i], i != 0
+		} else {
+			break
+		}
+	}
+	// Match malformed and non-ASCII names against the original wire
+	// spelling before trimming. Keep the legacy long-name case folding.
+	colon := bytes.IndexByte(line, ':')
+	if colon <= 0 {
+		return colon, nil, nil, false
+	}
+	key := trimASCIISpaceBytes(line[:colon])
+	var folded []byte
+	if len(key) <= len(dst) {
+		folded = dst[:len(key)]
+		for i, b := range key {
+			folded[i] = asciiLowerLUT[b]
+		}
+	} else {
+		folded = bytes.ToLower(key)
+	}
+	return colon, key, folded, httpFieldName(line[:colon])
+}
+
 func nextHTTPLine(rem []byte) (line, rest []byte) {
 	nl := bytes.IndexByte(rem, '\n')
 	if nl < 0 {
@@ -689,7 +730,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 			}
-			colon := bytes.IndexByte(ln, ':')
+			colon, kBytes, kLow, validName := headerNameBytes(ln, &kLowStack)
 			if colon <= 0 {
 				pBatch.stats.mark(HTTPMalformedHeader)
 				if pBatch.regions != nil && pBatch.regions.screen {
@@ -698,23 +739,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				continue
 			}
 			hdrCount++
-			if screen != nil && !httpFieldName(ln[:colon]) {
+			if screen != nil && !validName {
 				pBatch.stats.mark(HTTPMalformedHeader)
 			}
-			kBytes := trimASCIISpaceBytes(ln[:colon])
 			vBytes := trimASCIISpaceBytes(ln[colon+1:])
 			if wireSketch {
 				sketch.addPrefixLowerBytes("H:", kBytes)
-			}
-
-			var kLow []byte
-			if len(kBytes) <= len(kLowStack) {
-				kLow = kLowStack[:len(kBytes)]
-				for i := 0; i < len(kBytes); i++ {
-					kLow[i] = asciiLowerLUT[kBytes[i]]
-				}
-			} else {
-				kLow = bytes.ToLower(kBytes)
 			}
 
 			switch string(kLow) {
@@ -1312,23 +1342,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				body = remLines
 				break
 			}
-			colon := bytes.IndexByte(ln, ':')
+			colon, kBytes, kLow, _ := headerNameBytes(ln, &kLowStack)
 			if colon <= 0 {
 				continue
 			}
-			kBytes := trimASCIISpaceBytes(ln[:colon])
 			vBytes := trimASCIISpaceBytes(ln[colon+1:])
 			sketch.addPrefixLowerBytes("RH:", kBytes)
 
-			var kLow []byte
-			if len(kBytes) <= len(kLowStack) {
-				kLow = kLowStack[:len(kBytes)]
-				for i := 0; i < len(kBytes); i++ {
-					kLow[i] = asciiLowerLUT[kBytes[i]]
-				}
-			} else {
-				kLow = bytes.ToLower(kBytes)
-			}
 			switch string(kLow) {
 			case "content-type":
 				fd.RespContentType = internLowerContentType(vBytes)
