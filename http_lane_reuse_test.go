@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/featureplan"
 )
 
 func TestSharedLaneIdentity(t *testing.T) {
@@ -52,7 +53,8 @@ func TestSharedLaneIdentity(t *testing.T) {
 	}
 }
 
-func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
+func laneParityCheck(t *testing.T) func([]byte, int, string) {
+	t.Helper()
 	d, err := DefaultHTTPDetector()
 	if err != nil {
 		t.Fatal(err)
@@ -62,14 +64,42 @@ func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 		t.Fatal(err)
 	}
 	var shared, independent HTTPRegionWorkspace
-	defer shared.Close()
-	defer independent.Close()
+	t.Cleanup(func() { shared.Close(); independent.Close() })
+
 	// A probe observes candidates before selection and disables reuse.
 	if err = independent.SetSelectionProbe(&HTTPSelectionProbe{Selection: ragel.RegionSelection{MaxK: 8}, Visit: func(HTTPSelectionSample) {}}); err != nil {
 		t.Fatal(err)
 	}
+	return func(raw []byte, n int, s string) {
+		t.Helper()
+		got, tr, sp, err := d.DetectSpanTraceInto(raw, cfg, nil, &shared, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, tr2, sp2, err := d.DetectSpanTraceInto(raw, cfg, nil, &independent, nil, nil)
+		if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(tr, tr2) || !reflect.DeepEqual(sp, sp2) {
+			t.Fatalf("fields=%d value=%.80q trace or evidence diverged: %v", n, s, err)
+		}
+		a, err := EmbedHTTPMultiInto(raw, cfg, &shared)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z, err := EmbedHTTPMultiInto(raw, cfg, &independent)
+		if err != nil || !reflect.DeepEqual(a, z) {
+			t.Fatalf("fields=%d value=%.80q embedding changed: %v", n, s, err)
+		}
+		for j, m := range shared.views.fields {
+			if m.copies != 0 || m.extraCopies != 0 {
+				t.Fatalf("field %d still pending", j)
+			}
+		}
+	}
+}
+
+func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
+	check := laneParityCheck(t)
 	for _, n := range []int{2, 7, 8, 9, 15, 16, 17, 32, 35, 47, 128, 255, 256, 257, 265, 513} {
-		for _, s := range []string{"red%20blue%20green", "abc%2520def%2526a", "daily%00calendar", "day%80%81week%82%83", "Z3JlZW4gYmFza2V0IGxpc3Q=", strings.Repeat("z", 63) + "."} {
+		for _, s := range []string{"red%20blue%20green", "abc%2520def%2526a", "daily%00calendar", "day%80%81week%82%83", "Z3JlZW4gYmFza2V0IGxpc3Q=", strings.Repeat("z", 63) + ".", strings.Repeat("blue%20item", 16)} {
 			var b strings.Builder
 			b.WriteString("GET /shop?")
 			for j := 0; j < n; j++ {
@@ -82,28 +112,7 @@ func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 				fmt.Fprintf(&b, "k%d=%s", j%5, s)
 			}
 			b.WriteString(" HTTP/1.1\r\nHost: example.invalid\r\n\r\n")
-			raw := []byte(b.String())
-			got, tr, sp, err := d.DetectSpanTraceInto(raw, cfg, nil, &shared, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, tr2, sp2, err := d.DetectSpanTraceInto(raw, cfg, nil, &independent, nil, nil)
-			if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(tr, tr2) || !reflect.DeepEqual(sp, sp2) {
-				t.Fatalf("fields=%d value=%q trace or evidence diverged: %v", n, s, err)
-			}
-			a, err := EmbedHTTPMultiInto(raw, cfg, &shared)
-			if err != nil {
-				t.Fatal(err)
-			}
-			z, err := EmbedHTTPMultiInto(raw, cfg, &independent)
-			if err != nil || !reflect.DeepEqual(a, z) {
-				t.Fatalf("fields=%d value=%q embedding changed: %v", n, s, err)
-			}
-			for j, m := range shared.views.fields {
-				if m.copies != 0 || m.extraCopies != 0 {
-					t.Fatalf("field %d still pending", j)
-				}
-			}
+			check([]byte(b.String()), n, s)
 		}
 	}
 }
@@ -159,5 +168,167 @@ func TestHTTPRunAtCommitBoundary(t *testing.T) {
 	w.extendRun(0, 7, raw)
 	if w.views.fields[0].copies != 7 || w.views.fields[0].extraCopies != 8 {
 		t.Fatal("run included an incompatible field")
+	}
+}
+
+func TestCookieLaneIdentity(t *testing.T) {
+	const value = "green%20filter+wide"
+	var w HTTPRegionWorkspace
+	b := &w.frame.batch
+	b.slots = []httpParamRef{{loc: LocCookie, name: "one", value: value}, {loc: LocCookie, name: "two", value: value}}
+	b.rawSlices = [][]byte{[]byte(value), []byte(value)}
+	w.views.fields = make([]httpFieldMeta, 2)
+	if !w.shareLane(0, 1) {
+		t.Fatal("equal cookie values were not grouped")
+	}
+	for _, m := range []httpFieldMeta{
+		{component: httpPair}, {identifier: true}, {broken: true}, {truncated: true}, {conflict: true},
+		{overflow: true}, {argument: ragel.SyntaxJSON}, {quotedRecord: true},
+	} {
+		for i := 0; i <= 1; i++ {
+			clear(w.views.fields)
+			w.views.fields[i] = m
+			if w.shareLane(0, 1) {
+				t.Fatalf("shared incompatible cookie %d with %+v", i, m)
+			}
+		}
+	}
+	clear(w.views.fields)
+	b.slots[1].value = "partial"
+	if w.shareLane(0, 1) {
+		t.Fatal("partial value was shared")
+	}
+}
+
+func TestCookieLaneDetectionParity(t *testing.T) {
+	check := laneParityCheck(t)
+	for _, n := range []int{2, 7, 8, 9, 16, 65, 257} {
+		for _, val := range []string{
+			"blue+green%20pink", "a=b+c&group=hello+world", "test%2520label%25",
+			"part%00key%80end", "Z3JlZW4gYmFza2V0IGxpc3Q=",
+			strings.Repeat("window%20", 16), strings.Repeat("x", 127) + ".",
+		} {
+			var b strings.Builder
+			b.WriteString("GET /test?prefix=green%20filter HTTP/1.1\r\nHost: example.invalid\r\nCookie: ")
+			for j := 0; j < n; j++ {
+				if j != 0 {
+					b.WriteString("; ")
+				}
+				if j == 17 {
+					b.WriteString("page=7; ")
+				}
+				v := val
+				if n == 65 && j%7 >= 3 {
+					v = "alt%20value+two"
+				}
+				fmt.Fprintf(&b, "k%d=%s", j%3, v)
+			}
+			// The same prefix and length do not prove equality. Retain
+			// the distinct final field, even across a full batch.
+			b.WriteString("; last=" + val[:len(val)-1] + "!\r\n\r\n")
+			check([]byte(b.String()), n, val)
+		}
+	}
+	for _, length := range []int{httpRegionDecodeLimit - 1, httpRegionDecodeLimit, httpRegionDecodeLimit + 1} {
+		val := strings.Repeat("display%20", length/10+1)[:length]
+		check([]byte("GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: a="+val+"; b="+val+"\r\n\r\n"), 2, val)
+	}
+}
+
+func TestCookieLaneCompaction(t *testing.T) {
+	if featureplan.Eager {
+		t.Skip("eager mode deliberately disables sharing")
+	}
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	raw := []byte("GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: " +
+		"a=blue%20item; b=blue%20item; c=blue%20item; d=wide%20item; " +
+		"e=wide%20item; f=wide%20item; g=tall%20item; h=last%20item; " +
+		"page=4; i=last%20item\r\n\r\n")
+	if _, err := d.DetectInto(raw, cfg, nil, &w); err != nil {
+		t.Fatal(err)
+	}
+	visit := w.visit
+	var cookieScans int
+	w.visit = func(i int, b []byte, sc *ragel.Scratch) {
+		if i < 0 || len(b) == 0 {
+			t.Fatal("empty placeholder reached the scanner")
+		}
+		if w.frame.batch.slots[i].loc == LocCookie {
+			cookieScans++
+		}
+		visit(i, b, sc)
+	}
+	got, err := d.DetectInto(raw, cfg, nil, &w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The eighth value commits the partial physical batch. The scalar
+	// consumes no lane and the ninth value starts the next logical batch.
+	stats := got.Regions.Stats
+	if cookieScans != 5 || stats.BatchedFields != 9 || stats.PayloadBatches != 2 {
+		t.Fatalf("cookie scans=%d, logical fields=%d batches=%d", cookieScans, stats.BatchedFields, stats.PayloadBatches)
+	}
+}
+
+// Keep the unique cases next to the favorable runs. All cases measure
+// the full decision with the same number of fields and a warm workspace.
+func BenchmarkHTTPCookieLanes(b *testing.B) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		b.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		b.Fatal(err)
+	}
+	const plain = "job-3429877239.feature-AB_431.site."
+	const encoded = "%7B%22color%22%3A%22royal%20blue%22%2C%22sort%22%3A%22created%22%7D-"
+	for _, tc := range []struct {
+		name, prefix string
+		run          int
+	}{
+		{"Unique", plain, 1}, {"Run4", plain, 4},
+		{"EncodedUnique", encoded, 1}, {"EncodedRun3", encoded, 3},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			var w HTTPRegionWorkspace
+			defer w.Close()
+			var reqs [256][]byte
+			for i := range reqs {
+				var buf strings.Builder
+				buf.WriteString("GET /service HTTP/1.1\r\nHost: example.test\r\nCookie: ")
+				for j := 0; j < 72; j++ {
+					if j > 0 {
+						buf.WriteString("; ")
+					}
+					fmt.Fprintf(&buf, "v%d=%s%04d-%03d", j, tc.prefix, i, j/tc.run)
+				}
+				buf.WriteString("\r\n\r\n")
+				reqs[i] = []byte(buf.String())
+				r, err := d.DetectInto(reqs[i], cfg, nil, &w)
+				if err != nil || r.Incomplete || r.Regions.Stats.BatchedFields < 72 {
+					b.Fatalf("warmup: err=%v incomplete=%v fields=%d", err, r.Incomplete, r.Regions.Stats.BatchedFields)
+				}
+			}
+			b.SetBytes(int64(len(reqs[0])))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				r, err := d.DetectInto(reqs[i%len(reqs)], cfg, nil, &w)
+				if err != nil || r.Incomplete {
+					b.Fatalf("err=%v incomplete=%v", err, r.Incomplete)
+				}
+				regionBenchmarkHit = r.Alert
+			}
+		})
 	}
 }

@@ -551,6 +551,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 	var keys rollingGramKeys
 	var prior []byte
 	var first, queued int
+	var compacted bool
 	b.stats.BatchedFields, b.stats.PayloadBatches = 0, 0
 	for i := 0; i < len(b.rawSlices); i++ {
 		raw := b.rawSlices[i]
@@ -581,19 +582,20 @@ func (w *HTTPRegionWorkspace) scan() error {
 		default:
 			var err error
 			queued++
-			if reuse && len(raw) == len(prior) && len(raw) >= 8 && len(raw) <= 64 && bytes.Equal(prior, raw) && w.shareLane(first, i) {
-				// Preserve the visitor sequence and eight-lane batch
-				// boundaries, including the final partial batch.
+			if reuse && len(raw) == len(prior) && len(raw) >= 8 && bytes.Equal(prior, raw) && w.shareLane(first, i) {
+				// Keep the logical batch boundary: a fast scalar may run
+				// before pending visitors, but never before a committed batch.
+				// Empty placeholder lanes would still initialize a full scratch.
+				compacted = true
+				b.stats.BatchedFields++
 				if queued%httpScanLanes == 0 {
 					w.extendRun(first, i, raw)
-				}
-				if _, err = w.scanner.Push(-1, nil); err != nil {
-					return err
-				}
-				// A run ending this batch may also have completed
-				// one or more subsequent batches in its callback.
-				// Only the final batch of the message may be partial.
-				if i+1 < w.batchStart {
+					if err = w.scanner.Flush(); err != nil {
+						return err
+					}
+					compacted = false
+					// The callback may also complete whole subsequent
+					// batches, or the partial batch at the end of the frame.
 					i = w.batchStart - 1
 				}
 				continue
@@ -637,6 +639,13 @@ func (w *HTTPRegionWorkspace) scan() error {
 			if err != nil {
 				return err
 			}
+			// A unique last value cannot auto-flush a compacted batch.
+			if compacted && queued%httpScanLanes == 0 {
+				if err = w.scanner.Flush(); err != nil {
+					return err
+				}
+				compacted = false
+			}
 			continue
 		}
 		// Distinguish a completed scalar projection from an observation
@@ -672,8 +681,8 @@ func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine)
 		sc.TrackChainHits(ragel.TrackRaw, id) == n && sc.TrackChainHits(ragel.TrackDecoded, id) == n
 }
 
-// RegionScanner commits on every eighth Push. Count enqueued lanes,
-// including placeholders. Fast scalar observations do not consume lanes.
+// Count logical lanes, including shared occurrences. Fast scalar
+// observations do not consume lanes. Match RegionScanner's batch size.
 const httpScanLanes = 8
 
 // Form a run only while its first lane is still pending.
@@ -700,10 +709,18 @@ func (w *HTTPRegionWorkspace) sameValueMode(head, i int) bool {
 		return false
 	}
 	loc := b.slots[i].loc
-	if b.slots[head].loc != loc || (loc != LocQuery && (loc != LocBody || m.container != httpForm && m.container != httpJSON)) {
+	if b.slots[head].loc != loc {
 		return false
 	}
-	return true
+	// Two cookie values both use the automatic plus decoder. A name or
+	// a joint name=value view must not share the value's interpretation.
+	// A shared lane still goes through captureLane and observe per field.
+	if loc == LocCookie {
+		return !h.broken && !m.broken && !h.truncated && !m.truncated &&
+			!h.conflict && !m.conflict && !h.overflow && !m.overflow &&
+			len(b.slots[head].value) == len(b.rawSlices[head]) && len(b.slots[i].value) == len(b.rawSlices[i])
+	}
+	return loc == LocQuery || loc == LocBody && (m.container == httpForm || m.container == httpJSON)
 }
 
 // Called at the last occupied lane of the current batch. Future blocks
@@ -727,9 +744,6 @@ func (w *HTTPRegionWorkspace) extendRun(head, i int, raw []byte) {
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
-	if i < 0 { // Already visited in the preceding run.
-		return
-	}
 	w.batchStart = i + 1 + int(w.views.fields[i].copies) + int(w.views.fields[i].extraCopies)
 	var repeated *httpRepeatedValue
 	if reuseHTTPValues && w.views.fields[i].repeatSlot != 0 {
