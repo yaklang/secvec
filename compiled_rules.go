@@ -134,6 +134,7 @@ type payloadFlagIDs struct {
 	classicalAuthority  ragel.FlagID
 	classicalExpr       ragel.FlagID
 	classicalObject     ragel.FlagID
+	logEscapedSpace     ragel.FlagID
 	w3cDTD              ragel.FlagID
 	xxeActive           ragel.FlagID
 	hardXXE             ragel.FlagID
@@ -1708,6 +1709,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.classicalAuthority = b.Flag("classical_authority_separator")
 	f.classicalExpr = b.Flag("classical_expr_open")
 	f.classicalObject = b.Flag("classical_object")
+	f.logEscapedSpace = b.Flag("log_escaped_space")
 	f.w3cDTD = b.Flag("w3c_dtd")
 	f.xxeActive = b.Flag("xxe_active")
 	f.hardXXE = b.Flag("hard_xxe")
@@ -1776,6 +1778,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.classicalEncoded, classicalEncodingPrefixes(b))
 	// Necessary literals only. These observations must not change the
 	// scalar identifier gate or participate in a positive decision.
+	b.RuleFlag(f.logEscapedSpace, ragel.Alt(b.Lit(`\n`), b.Lit(`\r`), b.Lit(`\t`)))
 	b.RuleFlag(f.classicalExpr, ciLitGroupNoGate(b,
 		"{{", "${", "#{", "%{", "{%", "%7b%7b", "%7b%25", "%23%7b", "%24%7b", "%25%7b"))
 	b.RuleFlag(f.classicalObject, ciLitGroupNoGate(b,

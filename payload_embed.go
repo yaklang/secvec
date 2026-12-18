@@ -832,10 +832,10 @@ func (projection payloadProjection) projectScannedSegment(
 				if act.cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && possibleLogDocument(st, false, morphSrc) {
+					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && possibleTrackLog(ws.sc, false, morphSrc, flags.logEscapedSpace) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && possibleLogDocument(st, true, normView) {
+					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && possibleTrackLog(ws.sc, true, normView, flags.logEscapedSpace) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 					}
 				}
@@ -1498,7 +1498,6 @@ var (
 var (
 	classSyntax = ragel.BuildByteSetMask("*+?{")
 	slashSyntax = ragel.BuildByteSetMask("^[$*+?{|")
-	logSyntax   = ragel.BuildByteSetMask("\n\\")
 )
 
 func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
@@ -1570,7 +1569,7 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 func possibleSpaceOverflow(data []byte) bool {
 	// Keep lookahead bounded by the raw lexer budget. Oversize
 	// documents may still contain a short block after trimming.
-	if len(data) > 16384+configPendingSpace {
+	if len(data) > configLogByteLimit+configPendingSpace {
 		return true
 	}
 	const stride = configPendingSpace + 1 - 3
@@ -1583,17 +1582,41 @@ func possibleSpaceOverflow(data []byte) bool {
 }
 
 func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	return possibleLogView(st, decoded, data, true)
+}
+
+func possibleTrackLog(sc *ragel.Scratch, decoded bool, data []byte, escapedWS ragel.FlagID) bool {
+	tr := ragel.TrackRaw
+	if decoded {
+		tr = ragel.TrackDecoded
+	}
+	return possibleLogView(&sc.Stats, decoded, data, sc.TrackHasFlag(tr, escapedWS))
+}
+
+func possibleLogView(st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
 	trim, mask, spaces := &st.RawTrim, &st.RawByteMask, st.Spaces
 	if decoded {
 		trim, mask, spaces = &st.NormTrim, &st.NormByteMask, st.NormSpaces
 	}
-	// The core lexer terminates on either of these even on the JSON
-	// unescaped track. Long whitespace gaps can imply a newline.
-	if trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
+	// Trimming cannot discard non-space bytes. A document over the
+	// raw limit also exceeds the shorter JSON-unescape limit.
+	if len(data)-spaces > configLogByteLimit || trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
 		return false
 	}
-	if st.HasAnyActiveByte(decoded, &logSyntax) || spaces > configPendingSpace && possibleSpaceOverflow(data) {
+	if mask[0]&(1<<'\n') != 0 || spaces > configPendingSpace && possibleSpaceOverflow(data) {
 		return true
+	}
+	// Only these escapes can add whitespace to the JSON view. Keep
+	// the lexer on a possible escape (including an escaped backslash
+	// before n, r or t), or when no track observations are available.
+	escaped := mask[1]&(1<<('\\'-64)) != 0 && len(data) <= configJSONByteLimit
+	if escaped && escapedSpace {
+		return true
+	}
+	// A single structured log needs a space, an opening bracket
+	// or a level/key assignment. JSON escapes cannot create these.
+	if mask[0]&(1<<' '|1<<'=') == 0 && mask[1]&(1<<('['-64)) == 0 {
+		return false
 	}
 	// Only isStructuredLogLineBounded can score a single line. Inspect
 	// fixed prefix positions and the already collected presence mask.
@@ -1609,6 +1632,15 @@ func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool 
 		if trim.FirstByte == '[' || mask[0]&access == access {
 			return true
 		}
+	}
+	if escaped {
+		// Escape removal may shift positions, but cannot introduce a
+		// date, month or logfmt initial. Keep every possible first byte.
+		switch asciiLowerLUT[trim.FirstByte] {
+		case '1', '2', 't', 'l', 'j', 'f', 'm', 'a', 's', 'o', 'n', 'd':
+			return true
+		}
+		return false
 	}
 	switch asciiLowerLUT[trim.FirstByte] {
 	case '1', '2':

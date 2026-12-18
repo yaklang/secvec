@@ -141,9 +141,65 @@ func TestDocumentGatesOnScanTracks(t *testing.T) {
 				if st.HasAnyActiveByte(decoded, &maskRegexRuleCand) && !possibleRegexDocument(st, decoded, data) && rx.evalBytes(data) != 0 {
 					t.Fatalf("discarded regex score for %q, decoded=%v", input, decoded)
 				}
-				if st.HasAnyActiveByte(decoded, &maskCfgLogCand) && !possibleLogDocument(st, decoded, data) && log.evalBytes(data) != 0 {
+				if st.HasAnyActiveByte(decoded, &maskCfgLogCand) && !possibleTrackLog(sc, decoded, data, e.flags.logEscapedSpace) && log.evalBytes(data) != 0 {
 					t.Fatalf("discarded log score for %q, decoded=%v", input, decoded)
 				}
+			}
+		}
+	}
+}
+
+// An escape in a JSON string can synthesize a line break or shift
+// a log prefix. Reuse one scratch across active and inactive inputs.
+func TestEscapedLogGate(t *testing.T) {
+	e := getRulesEngine()
+	sc, err := e.prog.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	var log configLogTrackState
+	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, MaxDecodeBytes: 3 * configLogByteLimit, SkipLegacyMaterialize: true}
+	conf := `port=8000\nhost=local\nactive=true`
+	block := strings.Repeat(conf+`\n`, configJSONByteLimit/len(conf)+1)
+	block = block[:configJSONByteLimit]
+	for _, tc := range []struct {
+		line string
+		keep bool
+	}{
+		{conf, true},
+		{`{\"event\":\"summary\",\"area\":\"us\"}`, false},
+		{`\t[info] service: \"task is ready\"`, true},
+		{`2026-05-01T10:22:33.523Z`, false},
+		{`2026-05-01T10:22:33.523Z INFO ready`, true},
+		{`Jun 12 12:34:56 host service: \"good\"`, true},
+		{`local - [date] \"GET / HTTP/2\" 200`, true},
+		{block, true},
+		{block + "x", false},
+		{strings.Repeat("x", configLogByteLimit) + "\nhost=local\nport=8000", false},
+	} {
+		for _, esc := range []bool{false, true} {
+			line := tc.line
+			if esc {
+				line = url.PathEscape(line)
+				if line == tc.line {
+					continue
+				}
+			}
+			data := []byte(line)
+			if _, err := e.prog.ScanStream(data, 0, opts, sc); err != nil {
+				t.Fatal(err)
+			}
+			if esc {
+				if !sc.Stats.HasDecoded {
+					t.Fatalf("missing decoded log view for %d bytes", len(data))
+				}
+				data = sc.NormBytes()
+			}
+			got := possibleTrackLog(sc, esc, data, e.flags.logEscapedSpace)
+			score := log.evalBytes(data)
+			if !got && score != 0 || !esc && (got != tc.keep || (score > 0) != tc.keep) {
+				t.Fatalf("prefix=%q len=%d decoded=%t gate=%t full=%d", data[:min(32, len(data))], len(data), esc, got, score)
 			}
 		}
 	}
