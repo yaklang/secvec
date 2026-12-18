@@ -43,12 +43,31 @@ func TestClassicalPrefixProof(t *testing.T) {
 				if absent&checkAuthority != 0 && (bytes.Contains(v, []byte("://")) || containsMIMEFoldASCII(v, "%3a%2f%2f")) {
 					t.Fatalf("track %d lost authority delimiter in %.48q", tr, v)
 				}
+				if absent&checkExpression != 0 && (hasExpressionOpener(v) || hasEncodedExpressionOpener(v)) {
+					t.Fatalf("track %d lost expression opener in %.48q", tr, v)
+				}
+				if absent&checkStructure != 0 && bytes.IndexAny(v, `<[\`) < 0 {
+					if ser, _, status := matchTextualDeserializationMaskedState(v, m, true); ser != 0 || status == serialStateConfirmedThreat {
+						t.Fatalf("track %d lost structured value in %.48q", tr, v)
+					}
+				}
 				want, hit := inspectMaskedClassical(v, m, len(v), true)
 				got, ok := inspectClassicalView(v, "", m, len(v), true, absent)
 				if got != want || ok != hit {
 					t.Fatalf("track %d %.48q: got %+v/%t, want %+v/%t", tr, v, got, ok, want, hit)
 				}
 			}
+		}
+		for _, sample := range []string{
+			"{{", "${", "#{", "%{", "{%", "%7b%7B", "%7B%25", "%23%7b", "%24%7B", "%25%7b", "%257B%257B",
+			`O:4:"Demo":0:{}`, `C:+4:"Demo":0:{}`, `!!com.example.Value`, `!ruby/object:Demo`,
+			`{"__proto__":{}}`, `"constructor":{"prototype":{}}`, `"$type":"demo.Type"`, `"__type":"demo.Type"`,
+			`"@class":"com.example.Value"`, `"@type":"com.example.Value"`, `{"a":"runtime.InvokerTransformer"}`,
+			`{"b":"functors.InstantiateFactory"}`, `[    "com.example.Value", {}]`, `<com.example.Value/>`,
+			`{"\u0040type":"com.example.Value"}`, `%7B%22%40type%22%3A%22com.example.Value%22%7D`,
+		} {
+			check(sample)
+			check(strings.Repeat("z", 1079) + " " + sample + " + test")
 		}
 		for _, v := range b64FixedPrefixes {
 			for _, prefix := range []string{"", "   \"", "q=", " %20", "\u0060\u0060\u0060 ", "\r\n", strings.Repeat("a", 4096) + " "} {

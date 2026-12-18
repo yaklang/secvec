@@ -228,17 +228,21 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 			plan |= checkPercentEncoded
 		}
 	}
-	if (has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
+	// Only direct objects require the compiled prefixes. XML may join
+	// tokens across comments, Jackson allows whitespace after '[', and
+	// escape decoding may introduce an entirely new object or key.
+	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\')
+	if canStructure && ((has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
 		(has('!') && (has('.') || has('/'))) ||
 		(has('\\') && (has('u') || has('U') || has('x') || has('X') || (has('"') && mayHaveQuoteEscapedStructure(mask)))) ||
 		(has('"') && (has('@') || has('$') || (has('_') && has(':') && ((mask[1]&protoLower) == protoLower || (has('t') && has('y')))) || (has('[') && has('.') && has(',')) ||
 			(has(':') && (mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c'))) || (has('c') && has('p')))) ||
 		(has('.') && (has('"') || has(':') || has('{') || has('<')) && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters &&
-			((foldedAlpha&invokerVKM) == invokerVKM || (foldedAlpha&instUCYS) == instUCYS)) {
+			((foldedAlpha&invokerVKM) == invokerVKM || (foldedAlpha&instUCYS) == instUCYS))) {
 		plan |= checkStructure
 	}
-	if (has('{') && (has('\\') || has('+') || has('~'))) ||
-		(has('%') && has('7') && (has('5') || has('2') || has('+') || has('~'))) {
+	if absent&checkExpression == 0 && ((has('{') && (has('\\') || has('+') || has('~'))) ||
+		(has('%') && has('7') && (has('5') || has('2') || has('+') || has('~')))) {
 		plan |= checkExpression
 	}
 	if has('<') && (has(':') || has('!')) || has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) ||

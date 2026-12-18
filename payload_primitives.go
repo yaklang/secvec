@@ -574,6 +574,12 @@ func absentClassical(sc *ragel.Scratch, tr ragel.TrackKind, e *payloadRulesEngin
 	if !sc.TrackHasFlag(tr, e.flags.classicalAuthority) {
 		absent |= checkAuthority
 	}
+	if !sc.TrackHasFlag(tr, e.flags.classicalExpr) {
+		absent |= checkExpression
+	}
+	if !sc.TrackHasFlag(tr, e.flags.classicalObject) {
+		absent |= checkStructure
+	}
 	return absent
 }
 

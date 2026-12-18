@@ -132,6 +132,8 @@ type payloadFlagIDs struct {
 	javaDeserTok        ragel.FlagID
 	classicalEncoded    ragel.FlagID
 	classicalAuthority  ragel.FlagID
+	classicalExpr       ragel.FlagID
+	classicalObject     ragel.FlagID
 	w3cDTD              ragel.FlagID
 	xxeActive           ragel.FlagID
 	hardXXE             ragel.FlagID
@@ -1671,6 +1673,8 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.javaDeserTok = b.Flag("java_deser_tok")
 	f.classicalEncoded = b.Flag("classical_encoded_prefix")
 	f.classicalAuthority = b.Flag("classical_authority_separator")
+	f.classicalExpr = b.Flag("classical_expr_open")
+	f.classicalObject = b.Flag("classical_object")
 	f.w3cDTD = b.Flag("w3c_dtd")
 	f.xxeActive = b.Flag("xxe_active")
 	f.hardXXE = b.Flag("hard_xxe")
@@ -1737,6 +1741,13 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.tmplAngleDelims, ragel.Alt(b.Lit("<#"), b.Lit("<%")))
 	b.RuleFlag(f.phpOpenTag, b.LitI("<?php"))
 	b.RuleFlag(f.classicalEncoded, classicalEncodingPrefixes(b))
+	// Necessary literals only. These observations must not change the
+	// scalar identifier gate or participate in a positive decision.
+	b.RuleFlag(f.classicalExpr, ciLitGroupNoGate(b,
+		"{{", "${", "#{", "%{", "{%", "%7b%7b", "%7b%25", "%23%7b", "%24%7b", "%25%7b"))
+	b.RuleFlag(f.classicalObject, ciLitGroupNoGate(b,
+		"o:", "c:", "!!", "!ruby/", `"__proto__"`, `"constructor"`, `"$type"`, `"__type"`,
+		`"@type"`, `"@class"`, "invokertransformer", "functors.instantiatefactory"))
 	b.RuleFlag(f.classicalAuthority, ragel.Alt(b.Lit("://"), b.LitI("%3a%2f%2f")))
 	b.RuleFlag(f.javaDeserTok, ragel.Alt(b.LitI("ro0ab"), b.LitI("\"@type\"")))
 	b.RuleFlag(f.w3cDTD, b.LitI("-//w3c//dtd "))
