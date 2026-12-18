@@ -994,50 +994,16 @@ func (projection payloadProjection) projectScannedSegment(
 	needPurity := maxAtk >= 0.70 && v2[DimAlphaIdentPurity] != 0
 	if projection == fullProjection || needPurity {
 		// 80: suppress_safe_uri
-		var safeURIPunctOK bool
-		if rawOnly {
-			safeURIPunctOK = quotesSingle == 0 && quotesTick == 0 && st.Freq['<']+st.Freq['>']+st.Freq['|'] == 0
-		} else {
-			safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
-		}
 		if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
 			v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
-			act.obfSSRF == 0 && safeURIPunctOK && !flagTmplDelims {
-			trimSt := trackTrimStats(st, !rawOnly)
-			var noSpaces bool
-			var slashCnt int
-			var checkEmailOrTS bool
-			if rawOnly {
-				noSpaces = st.Freq[' '] == 0 || trimSt.TrimSpaces == 0
-				slashCnt = slashes
-				checkEmailOrTS = st.Freq['@'] > 0 || st.Freq[':'] > 0 || st.Freq['-'] >= 2 || slashes >= 2
-			} else {
-				noSpaces = st.NormBlanks == 0 || trimSt.TrimSpaces == 0
-				slashCnt = st.NormSlashes
-				checkEmailOrTS = true
-			}
-			normIsHTTP := noSpaces && ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP)
-			normIsCleanPath := trimSt.TrimLen >= 4 && ws.sc.TrackHasFlag(activeTr, flags.cleanSingleSlashPath) &&
-				slashCnt >= 2 && noSpaces && v2[DimPrimSensitivePath] == 0
-			if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !ws.sc.TrackHasFlag(activeTr, flags.trimPfxDoubleSlash) {
-				v2[Dim2xSuppressSafeURI] = 0.92
-			} else if checkEmailOrTS && isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng) {
-				v2[Dim2xSuppressSafeURI] = 0.95
-			}
+			act.obfSSRF == 0 && !flagTmplDelims {
+			suppressSafeURI(ws.sc, eng, activeTr, v2)
 		}
 	}
 	// 81: suppress_clean_struct
 	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && !flagTmplDelims && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && act.dJava == 0 && act.dPHPPy == 0 &&
 		v2[Dim2xEvasionPackerObfusc] == 0 && v2[Dim2xFormatProtoAnomaly] == 0 && act.jwtTamper == 0 && v2[Dim2xSuppressArticleHTML] < 0.60 {
-		if v2[DimB64JWTLike] >= 0.85 && st.RawTrim.LastByte != '.' {
-			v2[Dim2xSuppressCleanStruct] = 0.95
-		} else if v2[DimStructuredLike] >= 0.85 && v2[DimQuoteImbalance] < 0.50 {
-			v2[Dim2xSuppressCleanStruct] = 0.90
-			if v2[DimURLEncodeDensity] < 0.65 {
-				v2[DimNestedEncodeDepth] = 0
-				v2[DimURLEncodeDensity] *= 0.25
-			}
-		}
+		suppressCleanStructure(st, v2)
 	}
 
 	// 82: multi_prim_confirm & 83: short_probe_risk
@@ -1146,6 +1112,57 @@ func suppressPlainText(st *ragel.StreamStats, decoded, allowEncodedProse, proseS
 			v2[Dim2xSuppressProse] = 0.94
 		}
 		if decCleanProse {
+			v2[DimNestedEncodeDepth] = 0
+			v2[DimURLEncodeDensity] *= 0.25
+		}
+	}
+}
+
+// Use the active track for URI punctuation, paths and identifiers. The
+// raw URI score can still contribute when normalization was active.
+func suppressSafeURI(sc *ragel.Scratch, eng *payloadRulesEngine, activeTr ragel.TrackKind, v2 *PVec2x) {
+	st, flags := &sc.Stats, &eng.flags
+	rawOnly := activeTr == ragel.TrackRaw
+	slashes := st.Slashes
+	var safeURIPunctOK bool
+	if rawOnly {
+		safeURIPunctOK = st.QuotesSingle == 0 && st.QuotesTick == 0 && st.Freq['<']+st.Freq['>']+st.Freq['|'] == 0
+	} else {
+		safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
+	}
+
+	if !safeURIPunctOK {
+		return
+	}
+	trimSt := trackTrimStats(st, !rawOnly)
+	var noSpaces bool
+	var slashCnt int
+	var checkEmailOrTS bool
+	if rawOnly {
+		noSpaces = st.Freq[' '] == 0 || trimSt.TrimSpaces == 0
+		slashCnt = slashes
+		checkEmailOrTS = st.Freq['@'] > 0 || st.Freq[':'] > 0 || st.Freq['-'] >= 2 || slashes >= 2
+	} else {
+		noSpaces = st.NormBlanks == 0 || trimSt.TrimSpaces == 0
+		slashCnt = st.NormSlashes
+		checkEmailOrTS = true
+	}
+	normIsHTTP := noSpaces && sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP)
+	normIsCleanPath := trimSt.TrimLen >= 4 && sc.TrackHasFlag(activeTr, flags.cleanSingleSlashPath) &&
+		slashCnt >= 2 && noSpaces && v2[DimPrimSensitivePath] == 0
+	if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !sc.TrackHasFlag(activeTr, flags.trimPfxDoubleSlash) {
+		v2[Dim2xSuppressSafeURI] = 0.92
+	} else if checkEmailOrTS && isCleanEmailOrTimestampTrack(sc, activeTr, eng) {
+		v2[Dim2xSuppressSafeURI] = 0.95
+	}
+}
+
+func suppressCleanStructure(st *ragel.StreamStats, v2 *PVec2x) {
+	if v2[DimB64JWTLike] >= 0.85 && st.RawTrim.LastByte != '.' {
+		v2[Dim2xSuppressCleanStruct] = 0.95
+	} else if v2[DimStructuredLike] >= 0.85 && v2[DimQuoteImbalance] < 0.50 {
+		v2[Dim2xSuppressCleanStruct] = 0.90
+		if v2[DimURLEncodeDensity] < 0.65 {
 			v2[DimNestedEncodeDepth] = 0
 			v2[DimURLEncodeDensity] *= 0.25
 		}

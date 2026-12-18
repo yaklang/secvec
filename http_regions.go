@@ -1212,8 +1212,8 @@ func fieldDocumentCandidate(st *ragel.StreamStats, dec bool, data []byte) bool {
 		len(data) >= 24 && st.HasAnyActiveByte(dec, &maskCfgLogCand) && possibleLogDocument(st, dec, data)
 }
 
-// A chain, a non-morphological flag or a grammar slot on either track
-// requires the full projection. Printable raw ASCII excludes binary signals.
+// A chain, an unclassified flag or a grammar slot on either track
+// requires full projection. Printable raw ASCII excludes binary signals.
 // Keep the leading and trailing syntax tests independent of the flags.
 func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
 	ws, eng := &w.embed, w.engine
@@ -1224,10 +1224,16 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 	if n == 0 || st.BytesTotal != n || st.B64Len != 0 || w.refocus || w.audit.contentMin() != 0 ||
 		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 || st.NullBytes != 0 || st.HTMLEntCount != 0 ||
 		!printableFieldTrack(&st.RawByteMask) || st.Backslashes != 0 || st.RawTrim.LastByte == '#' ||
-		sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.wordReject) || eng.hasWordEffects(sc, ragel.TrackRaw) ||
+		eng.hasWordEffects(sc, ragel.TrackRaw) ||
 		hasAnyChainActivity(sc, eng.prog.NumChains(), dec, false) {
 		return false
 	}
+	rawShape := sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.wordReject)
+	if rawShape && sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.textReject) {
+		return false
+	}
+	var decShape bool
+	activeTr := ragel.TrackRaw
 	var norm []byte
 	if dec {
 		// Binary density and unusual whitespace depend on the raw
@@ -1236,10 +1242,21 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 		m := &st.NormByteMask
 		if st.URLEncBytes < 3 || st.NormLen == 0 || st.NormTrim.LastByte == '#' ||
 			m[2]|m[3]|(m[0]&1) != 0 ||
-			sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.wordReject) || eng.hasWordEffects(sc, ragel.TrackDecoded) {
+			eng.hasWordEffects(sc, ragel.TrackDecoded) {
 			return false
 		}
+		decShape = sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.wordReject)
+		if decShape && sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.textReject) {
+			return false
+		}
+		activeTr = ragel.TrackDecoded
 		norm = sc.NormBytes()
+	}
+	// A URL cue may carry a score without a chain or a primitive flag.
+	if rawShape || decShape {
+		if eng.urlRegisterActive(sc, ragel.TrackRaw) || dec && eng.urlRegisterActive(sc, ragel.TrackDecoded) {
+			return false
+		}
 	}
 	// Raw byte witnesses and document parsers do not require a chain.
 	if fieldDocumentCandidate(st, false, raw) || dec && fieldDocumentCandidate(st, true, norm) {
@@ -1262,7 +1279,13 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 	// With no independent genre slots, prose can only come from
 	// morphology. The normalized view may change that interpretation.
 	eng.projectEncodingAndDelimiters(sc, &ws.cv, n, n, st.LexUnclosedQuote, st.LexBracketImb, v2)
-	if st.Slashes >= 2 {
+	if rawShape {
+		v2[DimStructuredLike] = computeStructuredLikeTrack(sc, ragel.TrackRaw, eng, false, false)
+	}
+	if decShape {
+		v2[DimStructuredLike] = maxF32(v2[DimStructuredLike], computeStructuredLikeTrack(sc, ragel.TrackDecoded, eng, false, false))
+	}
+	if rawShape || st.Slashes >= 2 {
 		v2[DimURIPathLike] = computeURIPathLikeTrack(sc, eng, st.Slashes, 0, st.Spaces, 0)
 	}
 	if st.Spaces != 0 {
@@ -1274,9 +1297,15 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 	if v2[DimQuoteImbalance] < .48 {
 		suppressPlainText(st, dec, st.URLEncBytes >= 3, false, v2)
 	}
-	if v2[DimB64JWTLike] >= .85 && st.RawTrim.LastByte != '.' {
-		v2[Dim2xSuppressCleanStruct] = .95
+	if (rawShape || decShape) && v2[DimQuoteImbalance] < .45 {
+		suppressSafeURI(sc, eng, activeTr, v2)
 	}
+	suppressCleanStructure(st, v2)
 	projectSpectrum(v2, st, n, nil, dec, nil, pending)
 	return true
+}
+
+func (eng *payloadRulesEngine) urlRegisterActive(sc *ragel.Scratch, tr ragel.TrackKind) bool {
+	r := &eng.regs
+	return sc.TrackReg(tr, r.obfSSRFRisk)|sc.TrackReg(tr, r.obfRedirRisk)|sc.TrackReg(tr, r.bareOpenRedirScore) != 0
 }

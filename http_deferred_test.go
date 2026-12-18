@@ -219,6 +219,23 @@ func checkFieldProjection(t *testing.T, text bool) {
 				t.Errorf("missing text projection for %q", v)
 			}
 		}
+		// A structural flag can change URI and clean-structure suppression,
+		// including the encoding features when the decoded form is used.
+		for _, v := range []string{
+			"https://app.example.invalid/help", "https%3A%2F%2Fapp.example.invalid%2Fhelp",
+			"/doc/q", "2024-01-17T09:00:00Z", "user@example.invalid",
+			"item=gold", "item=a&other=b", "[5]", `{"name":"one","count":1}`,
+			"%7B%22name%22%3A%22one%22%7D", "one%3Dtwo%26a%3Db",
+		} {
+			if !check([]byte(v)) {
+				t.Errorf("missing structural projection for %q", v)
+			}
+		}
+		for _, v := range []string{"http://localhost/private", "http%3A%2F%2Flocalhost%2Fprivate", "http%3A%5C%5C3214677542.catalog.example/report"} {
+			if check([]byte(v)) {
+				t.Errorf("missing authority fallback for %q", v)
+			}
+		}
 		// Even innocuous text can carry an independent encoded-dot flag
 		// or a chain hit from the conjunction in the middle of the field.
 		for _, v := range []string{"v1%2E2", "green garden books and tea", "word%23", "a# ", "part%00end", "x%2500y", "raw%f0%9f%92%a1", "a/b\\c", "field\x7f", "part--", "OSY-Yf1sTedeX9MN"} {

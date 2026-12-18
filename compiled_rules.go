@@ -328,7 +328,24 @@ func wordRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return m
 }
 
+// Structured fields and URLs have dedicated morphology coordinates.
+// Authority flags additionally require checking scores and byte witnesses
+// on each track before treating the field as morphology only.
+func textRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
+	m := wordRejectFlags(f)
+	for _, id := range [...]ragel.FlagID{
+		f.morphOuterJSON, f.morphStructJSONRich, f.morphStructJSONBare,
+		f.morphFormKV, f.morphSingleCleanKV, f.morphCleanEmail, f.morphCleanTimestamp,
+		f.uriSchemeHTTP, f.uriSchemeStd6, f.uriPathLead, f.cleanSingleSlashPath, f.urlSchemePrefix,
+		f.cleanDangerRedirCandidate, f.urlAuthCue, f.classicalAuthority,
+	} {
+		m[id>>6] &^= 1 << (id & 63)
+	}
+	return m
+}
+
 type payloadRulesEngine struct {
+	textReject        [ragel.FlagWords]uint64
 	wordReject        [ragel.FlagWords]uint64
 	primitiveFlags    [ragel.FlagWords]uint64
 	corroboratedFlags [ragel.FlagWords]uint64
@@ -1440,6 +1457,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 
 	return &payloadRulesEngine{
 		wordReject:        wordRejectFlags(&spec.flags),
+		textReject:        textRejectFlags(&spec.flags),
 		primitiveFlags:    primitiveFlagMask(&spec.flags),
 		corroboratedFlags: corroboratedFlagMask(&spec.flags),
 		prog:              prog,
