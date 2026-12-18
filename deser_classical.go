@@ -594,7 +594,7 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 		}
 	}
 	// 4. Escaped & Quote-Concatenated SSTI / EL / OGNL / SpEL / Jinja2 / Twig expressions
-	if plan&checkExpression != 0 && (has('{') || (has('%') && has('7'))) &&
+	if plan&checkExpression != 0 && (has('{') || (has('%') && has('7') && (has('b') || has('B')))) &&
 		(hasMask || bytes.IndexByte(sample, '{') >= 0 || bytes.IndexByte(sample, '%') >= 0) {
 		if chain, ok := matchEscapedExpressionInjection(sample); ok {
 			return classicalInspectMatch{
@@ -3080,14 +3080,54 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 	return 0, "", serialStateNone
 }
 
+// Literal openers all contain a brace. At each brace inspect just
+// its two neighbors, including at the ends of a truncated view.
+func hasExpressionOpener(b []byte) bool {
+	for start := 0; start < len(b); {
+		j := bytes.IndexByte(b[start:], '{')
+		if j < 0 {
+			break
+		}
+		i := start + j
+		if i+1 < len(b) && (b[i+1] == '{' || b[i+1] == '%') ||
+			i > 0 && (b[i-1] == '$' || b[i-1] == '%' || b[i-1] == '#') {
+			return true
+		}
+		start = i + 1
+	}
+	return false
+}
+
+// Each percent-escaped opener has %7B as one of two adjacent
+// triplets. Search the 7 rather than revisiting every percent sign
+// for each opener. A partial triplet never qualifies.
+func hasEncodedExpressionOpener(b []byte) bool {
+	for start := 1; start+1 < len(b); {
+		j := bytes.IndexByte(b[start:len(b)-1], '7')
+		if j < 0 {
+			break
+		}
+		i := start + j
+		start = i + 1
+		if b[i-1] != '%' || b[i+1]|32 != 'b' {
+			continue
+		}
+		if i+4 < len(b) && b[i+2] == '%' && ((b[i+3] == '7' && b[i+4]|32 == 'b') || (b[i+3] == '2' && b[i+4] == '5')) {
+			return true
+		}
+		if i >= 4 && b[i-4] == '%' && b[i-3] == '2' && (b[i-2] == '3' || b[i-2] == '4' || b[i-2] == '5') {
+			return true
+		}
+	}
+	return false
+}
+
 // matchEscapedExpressionInjection folds octal (\137, \43), hex (\x5f, \u005f), and adjacent
 // quote-concatenated ('__glo'~'bals__', '__in'+'it__') literals inside template/EL delimiters.
 func matchEscapedExpressionInjection(b []byte) (string, bool) {
 	var urlBuf [2048]byte
-	hasDelim := bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("{%")) ||
-		bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))
-	if !hasDelim && bytes.IndexByte(b, '%') >= 0 &&
-		containsAnyFold(b, "%7b%7b", "%7b%25", "%24%7b", "%25%7b", "%23%7b") {
+	hasDelim := hasExpressionOpener(b)
+	if !hasDelim && hasEncodedExpressionOpener(b) {
 		n := 0
 		for i := 0; i < len(b) && n < len(urlBuf); i++ {
 			if b[i] == '%' && i+2 < len(b) {
@@ -3108,8 +3148,7 @@ func matchEscapedExpressionInjection(b []byte) (string, bool) {
 			n++
 		}
 		b = urlBuf[:n]
-		hasDelim = bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("{%")) ||
-			bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))
+		hasDelim = hasExpressionOpener(b)
 	}
 	if !hasDelim {
 		return "", false

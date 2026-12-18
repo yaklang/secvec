@@ -851,7 +851,7 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 			allowedDecodeWS = (1 << '\t') | (1 << '\n') | (1 << '\r')
 		}
 		strictPct := f.loc == LocQuery || (f.loc == LocBody && meta.container == httpForm)
-		onlyMakoDefPct := !strictPct && st.ValidUTF8 && uint(i) < uint(len(w.frame.batch.rawSlices)) &&
+		onlyMakoDefPct := st.HasDecoded && !st.NormValidUTF8 && !strictPct && st.ValidUTF8 && uint(i) < uint(len(w.frame.batch.rawSlices)) &&
 			!hasNonLiteralPercentHexEscape(w.frame.batch.rawSlices[i])
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			st.HasDecoded && ((!st.NormValidUTF8 && !onlyMakoDefPct) || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeWS != 0 || st.NormByteMask[1]>>63 != 0) {

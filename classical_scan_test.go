@@ -155,3 +155,26 @@ func TestClassicalPrefixBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestClassicalExpressionOpenerParity(t *testing.T) {
+	// Keep the former independent searches as a reference, including
+	// partial triplets, mixed-case hex and unaligned views.
+	for _, offset := range []int{0, 1, 15, 31, 64, 2047} {
+		padding := strings.Repeat("x", offset)
+		for _, token := range []string{
+			"{{", "{%", "${", "%{", "#{", "{", "}{", "{}{}",
+			"%7b%7b", "%7B%7b", "%7b%25", "%24%7B", "%25%7b", "%23%7B",
+			"%7B%27", "77b%25", "%2%7b", "%2f%7B", "%77%7b", "%7b%%23%7B", "\xff%7b\x00%7b",
+		} {
+			for n := 0; n <= len(token); n++ {
+				b := []byte(padding + token[:n])
+				literal := bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("{%")) ||
+					bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))
+				encoded := containsAnyFold(b, "%7b%7b", "%7b%25", "%24%7b", "%25%7b", "%23%7b")
+				if hasExpressionOpener(b) != literal || hasEncodedExpressionOpener(b) != encoded {
+					t.Fatalf("offset %d, token %q: want literal=%v encoded=%v", offset, token[:n], literal, encoded)
+				}
+			}
+		}
+	}
+}
