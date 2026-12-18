@@ -8,7 +8,7 @@ import "github.com/yaklang/minirehs/ragel"
 // A later batch may overwrite every byte in the originating lane.
 type retainedSpectrum struct {
 	packed   uint64
-	keys     rollingGramKeys
+	keys     [128 - 2]uint32
 	rawCount uint8
 	n        uint16
 	sum      uint8
@@ -42,8 +42,14 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 		return false
 	}
 	r.n, r.packed, r.sum = uint16(p.n), packed, uint8(sum)
-	if !p.normalized && p.rawCount != 0 {
-		r.rawCount = uint8(copy(r.keys[:], p.grams[:p.rawCount]))
+	if !p.normalized && len(p.grams) != 0 {
+		// Do not grow all K slots to the lane limit. A longer candidate
+		// that survives ranking has to finish before its lane is reused.
+		if len(p.grams) > len(r.keys) {
+			projectGramKeys((*[SketchDimCount]float32)(v[SketchDimStart:]), p.grams)
+		} else {
+			r.rawCount = uint8(copy(r.keys[:], p.grams))
+		}
 	} else {
 		projectViewSketch(v, st, p.normalized, nil, nil)
 	}
@@ -55,7 +61,7 @@ func (r *retainedSpectrum) finish(v *[88]float32) {
 		projectGramKeys((*[SketchDimCount]float32)(v[SketchDimStart:]), r.keys[:r.rawCount])
 	}
 	if r.scalar {
-		p := pendingSpectrum{n: int(r.n), packed: r.packed, grams: &r.keys}
+		p := pendingSpectrum{n: int(r.n), packed: r.packed, grams: r.keys[:]}
 		p.finishScalar(v[:])
 	} else if r.n > 1 {
 		writePackedSpectrum(r.packed, int(r.sum), int(r.n)-1, v[TransitionDimStart:SketchDimStart])

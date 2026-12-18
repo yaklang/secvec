@@ -35,7 +35,7 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 			}
 			var want, got PVec2x
 			projectScalar(b, kind, &want)
-			p := pendingSpectrum{grams: &keys}
+			p := pendingSpectrum{grams: keys[:]}
 			if kind == cleanNumber && b[0] != '-' {
 				if !collectDecimalKeys(b, &got, &p) {
 					t.Fatalf("rejected %q", b)
@@ -67,7 +67,7 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 				save := b[i]
 				b[i] = 'x'
 				var untouched PVec2x
-				p = pendingSpectrum{grams: &keys}
+				p = pendingSpectrum{grams: keys[:]}
 				if collectDecimalKeys(b, &untouched, &p) || untouched != (PVec2x{}) || p.n != 0 {
 					t.Fatalf("accepted invalid byte at %d", i)
 				}
@@ -93,13 +93,17 @@ func TestRetainedStreamGramKeys(t *testing.T) {
 		receiver.Reset()
 		keys := receiver.DeferRegionRawSketch12(n)
 		if n < 5 || n > maxPendingRaw {
-			if keys != nil || receiver.n != 0 {
+			if keys != nil || len(receiver.keys) != 0 {
 				t.Fatal("accepted out-of-range transfer")
 			}
 			continue
 		}
 		raw := make([]byte, n)
-		for j := 0; j < 16; j++ {
+		trials := 16
+		if n > 128 {
+			trials = 3
+		}
+		for j := 0; j < trials; j++ {
 			rng.Read(raw)
 			if _, err := prog.ScanStream(raw, 0, ragel.StreamOptions{EnableSketch12: true}, sc); err != nil {
 				t.Fatal(err)
@@ -111,17 +115,23 @@ func TestRetainedStreamGramKeys(t *testing.T) {
 					keys[i-2] = key
 				}
 			}
-			p := pendingSpectrum{n: n, grams: receiver.keys, rawCount: receiver.n}
+			p := pendingSpectrum{n: n, grams: receiver.keys}
 			var v PVec2x
 			var st ragel.StreamStats
 			st.Trans[1] = n - 1
-			if !w.saveSpectrum(0, &v, &st, &p) {
-				t.Fatal("rejected transfer")
+			saved := w.saveSpectrum(0, &v, &st, &p)
+			if saved != (n <= 256) {
+				t.Fatalf("unexpected retention at %d", n)
+			}
+			if !saved {
+				p.finish(&v, &st)
 			}
 			var out [88]float32
 			copy(out[:], v[:])
 			clear(keys)
-			w.late[0].finish(&out)
+			if saved {
+				w.late[0].finish(&out)
+			}
 			if w.late[0] != (retainedSpectrum{}) {
 				t.Fatal("stale slot")
 			}

@@ -1203,17 +1203,16 @@ func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCate
 // ranker nor the winners need to read the input a second time.
 const (
 	maxPendingScalar = 24
-	maxPendingRaw    = 128
+	maxPendingRaw    = 768
 )
 
-type rollingGramKeys [maxPendingRaw - 2]uint32
+type rollingGramKeys [maxPendingScalar - 2]uint32
 
 type pendingSpectrum struct {
 	packed            uint64
 	n                 int
 	normalized, merge bool
-	grams             *rollingGramKeys
-	rawCount          uint8
+	grams             []uint32
 }
 
 func (p *pendingSpectrum) finishScalar(v []float32) {
@@ -1265,8 +1264,8 @@ func projectGramKeys(dst *[SketchDimCount]float32, keys []uint32) {
 func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum) {
 	if decViewActive {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.NormSketch12[:])
-	} else if pending != nil && pending.rawCount != 0 {
-		projectGramKeys((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams[:pending.rawCount])
+	} else if pending != nil && len(pending.grams) != 0 {
+		projectGramKeys((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams)
 	} else {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.RawSketch12[:])
 	}

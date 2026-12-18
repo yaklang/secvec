@@ -561,7 +561,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 		if w.delaySpectrum && !w.views.fields[i].identifier {
 			pending = &projection
 			if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingScalar {
-				projection.grams = &keys
+				projection.grams = keys[:]
 			}
 		}
 		decimal := false
@@ -810,14 +810,13 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	}
 	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPendingRaw {
 		r := sc.TrackSubState(ragel.TrackRaw, w.engine.subs.regionGrams).(*regionSketchKeys)
-		if r.n > 0 {
+		if len(r.keys) > 0 {
 			if pending != nil && meta.copies == 0 {
 				pending.grams = r.keys
-				pending.rawCount = r.n
 			} else {
 				// Identifiers need a complete prefix. A run can share one
 				// completed sketch across all of its logical fields.
-				projectGramKeys(&sc.Stats.RawSketch12, r.keys[:r.n])
+				projectGramKeys(&sc.Stats.RawSketch12, r.keys)
 			}
 		}
 	}
