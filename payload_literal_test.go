@@ -85,6 +85,18 @@ func TestStaticContent(t *testing.T) {
 	}
 }
 
+func TestQuantityPrefixLengthAndCase(t *testing.T) {
+	for _, name := range []string{"a", "Z", "A0_b", "b" + strings.Repeat("3", 62)} {
+		literalProbe(t, []byte(" \t{"+name+"} / {Left_2} 条\r\n"), ShapeQuantityLabel, true)
+	}
+	for _, name := range []string{"", "1", "_A", " a", "雪", strings.Repeat("z", 64)} {
+		literalProbe(t, []byte("{"+name+"} / {max} files"), ShapeQuantityLabel, false)
+	}
+	for _, raw := range []string{"{", "{Z", "{}", "{a} / {b}", `{"id":42}`, strings.Repeat(" ", 255) + "{a} / {b} x"} {
+		literalProbe(t, []byte(raw), ShapeQuantityLabel, false)
+	}
+}
+
 func FuzzStaticContent(f *testing.F) {
 	for _, r := range literalRefs {
 		for _, x := range r.examples {
