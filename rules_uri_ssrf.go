@@ -466,63 +466,27 @@ func (u *uriAuthTrackState) finish(ctx *ragel.ActionCtx) {
 // ==================== Early-Parking Short URI / OpenRedirect Lexer ====================
 
 type uriRedirTrackState struct {
-	spec     *embedRulesSpec
-	dead     bool
-	leadDone bool
-
-	buf [516]byte
-	n   int
-
-	pendWS         [16]byte
-	pendWSCnt      int
-	pendSpaceCnt   int
-	pendNewlineCnt int
-	trimSpaces     int
-
-	seenQ         bool
-	qPos          int
-	acState       uint16
-	authCueSeen   bool
+	spec          *embedRulesSpec
+	buf           [512]byte
+	n             int
+	trimSpaces    int
 	redirPathAuth bool
-
-	strongMatch bool
-	rkMatch     bool
-	anyMatch    bool
-	ambigMatch  bool
-	rootMatch   bool
-	hasOAST     bool
-	firstOAST   int
-	lastOAST    int
-
-	pendKeyMask uint8 // bit1=strong, bit2=rk, bit3=any, bit4=ambig, bit5=rootTarget
-	pendKeyEnd  int
-	pendRoot    bool
+	strongMatch   bool
+	rkMatch       bool
+	anyMatch      bool
+	ambigMatch    bool
+	rootMatch     bool
 }
 
 func (u *uriRedirTrackState) Reset() {
-	u.dead = false
-	u.leadDone = false
 	u.n = 0
-	u.pendWSCnt = 0
-	u.pendSpaceCnt = 0
-	u.pendNewlineCnt = 0
 	u.trimSpaces = 0
-	u.seenQ = false
-	u.qPos = -1
-	u.acState = 0
-	u.authCueSeen = false
 	u.redirPathAuth = false
 	u.strongMatch = false
 	u.rkMatch = false
 	u.anyMatch = false
 	u.ambigMatch = false
 	u.rootMatch = false
-	u.hasOAST = false
-	u.firstOAST = -1
-	u.lastOAST = -1
-	u.pendKeyMask = 0
-	u.pendKeyEnd = 0
-	u.pendRoot = false
 }
 
 // Apply the same label boundary as the Ragel target and callback flags.
@@ -540,191 +504,57 @@ func redirHasCallback(bits uint64, seen []byte) bool {
 	return callbackBoundary[prev>>6]&(1<<(prev&63)) != 0
 }
 
-func (u *uriRedirTrackState) pushTrimmedByte(lb byte) bool {
-	if u.n >= 512 {
-		u.dead = true
-		return false
-	}
-	idx := u.n
-	u.buf[idx] = lb
-	u.n++
-
-	if lb == '?' {
-		if !u.seenQ {
-			u.seenQ = true
-			u.qPos = idx
+// The terminal '=' fixes the key class. Keep each class's historical
+// boundary offsets, even when more than one class ends here.
+func redirKeyBoundary(before []byte, q int, queryOnly, compound bool, lengths ...int) bool {
+	for _, n := range lengths {
+		start := len(before) - n
+		if start < 0 || queryOnly && (q < 0 || start <= q) {
+			continue
 		}
-		if u.authCueSeen {
-			u.redirPathAuth = true
+		if start == 0 {
+			return true
+		}
+		b := before[start-1]
+		if b == '?' || b == '&' || b == ';' || compound && (b == '_' || b == '-') {
+			return true
 		}
 	}
-
-	if u.pendRoot && idx == u.pendKeyEnd {
-		if lb == '/' || lb == '?' || lb == '#' || lb == '&' {
-			u.rootMatch = true
-		}
-		u.pendRoot = false
-	}
-
-	if u.pendKeyMask != 0 {
-		off := idx - u.pendKeyEnd
-		val := u.buf[u.pendKeyEnd : idx+1]
-		done, okStrict, okRelaxed := checkRedirValSchemePrefix(val)
-		if okRelaxed {
-			if (u.pendKeyMask & 1) != 0 {
-				u.strongMatch = true
-			}
-			if (u.pendKeyMask & 4) != 0 {
-				u.anyMatch = true
-			}
-			if (u.pendKeyMask & 8) != 0 {
-				u.ambigMatch = true
-			}
-			u.pendKeyMask &^= 1 | 4 | 8
-		}
-		if okStrict {
-			if (u.pendKeyMask & 2) != 0 {
-				u.rkMatch = true
-			}
-			u.pendKeyMask &^= 2
-		}
-		if done || off >= 8 {
-			u.pendKeyMask = 0
-		}
-	}
-
-	var o0 uint64
-	u.acState, o0, _ = uriRedirAC.step(u.acState, lb)
-	if o0 != 0 {
-		if redirHasCallback(o0, u.buf[:idx+1]) {
-			u.hasOAST = true
-			if u.firstOAST < 0 {
-				u.firstOAST = idx
-			}
-			u.lastOAST = idx
-		}
-		if (o0&(1<<redirBitAuthCue)) != 0 && !u.seenQ {
-			u.authCueSeen = true
-		}
-		if (o0 & (1 << redirBitRootInteract)) != 0 {
-			u.pendRoot = true
-			u.pendKeyEnd = idx + 1
-		}
-		checkKey := func(bit uint8, lengths []int, needAfterQ bool, allowHyphen bool) {
-			for _, l := range lengths {
-				ms := idx + 1 - l
-				if ms < 0 {
-					continue
-				}
-				if needAfterQ {
-					if !u.seenQ || ms <= u.qPos {
-						continue
-					}
-					prev := u.buf[ms-1]
-					if prev == '?' || prev == '&' || prev == ';' {
-						u.pendKeyMask |= bit
-						u.pendKeyEnd = idx + 1
-						return
-					}
-				} else {
-					if ms == 0 {
-						u.pendKeyMask |= bit
-						u.pendKeyEnd = idx + 1
-						return
-					}
-					prev := u.buf[ms-1]
-					if prev == '?' || prev == '&' || prev == ';' || (allowHyphen && (prev == '_' || prev == '-')) {
-						u.pendKeyMask |= bit
-						u.pendKeyEnd = idx + 1
-						return
-					}
-				}
-			}
-		}
-		var newMask uint8
-		prevEnd := u.pendKeyEnd
-		if (o0 & (1 << redirBitStrongKey)) != 0 {
-			checkKey(1, []int{12, 13, 10, 11, 9, 8, 5}, false, false)
-			newMask |= u.pendKeyMask & 1
-		}
-		if (o0&(1<<redirBitRKKey)) != 0 && !u.rkMatch {
-			checkKey(2, []int{9, 7, 4, 5}, true, false)
-			newMask |= u.pendKeyMask & 2
-		}
-		if (o0 & (1 << redirBitAnyKey)) != 0 {
-			checkKey(4, []int{13, 9, 7, 5, 4, 3}, false, true)
-			newMask |= u.pendKeyMask & 4
-		}
-		if (o0 & (1 << redirBitAmbigKey)) != 0 {
-			checkKey(8, []int{7, 5, 4, 2}, false, false)
-			newMask |= u.pendKeyMask & 8
-		}
-		if newMask != 0 && u.pendKeyEnd != idx+1 {
-			_ = prevEnd
-		}
-	}
-	return true
+	return false
 }
 
-func checkRedirValSchemePrefix(val []byte) (done bool, okStrict bool, okRelaxed bool) {
-	if len(val) == 0 {
-		return false, false, false
+// At most eight bytes are needed. A relaxed key binds at the colon,
+// a strict one still requires both slashes. No accepted prefix can
+// cross whitespace, so the unconsumed track is the exact lookahead.
+func (u *uriRedirTrackState) bindKey(out uint64, before, value []byte, q int) {
+	if len(value) < 2 {
+		return
 	}
-	switch val[0] {
-	case '/':
-		if len(val) == 1 {
-			return false, false, false
+	strict := false
+	if value[0] == '/' && (value[1] == '/' || value[1] == '\\') {
+		strict = true
+	} else {
+		var n int
+		if httpHasPrefixFold(value, "http:") {
+			n = 5
+		} else if httpHasPrefixFold(value, "https:") {
+			n = 6
+		} else {
+			return
 		}
-		ok := val[1] == '/' || val[1] == '\\'
-		return true, ok, ok
-	case 'h':
-		switch len(val) {
-		case 1:
-			return false, false, false
-		case 2:
-			return val[1] != 't', false, false
-		case 3:
-			return val[2] != 't', false, false
-		case 4:
-			return val[3] != 'p', false, false
-		case 5:
-			if val[4] == ':' {
-				return false, false, true
-			}
-			if val[4] == 's' {
-				return false, false, false
-			}
-			return true, false, false
-		case 6:
-			if val[4] == ':' {
-				if val[5] == '/' {
-					return false, false, true
-				}
-				return true, false, true
-			}
-			if val[5] == ':' {
-				return false, false, true
-			}
-			return true, false, false
-		case 7:
-			if val[4] == ':' {
-				ok := val[5] == '/' && val[6] == '/'
-				return true, ok, ok
-			}
-			if val[5] == ':' && val[6] == '/' {
-				return false, false, true
-			}
-			return true, false, false
-		case 8:
-			if val[4] == 's' && val[5] == ':' && val[6] == '/' && val[7] == '/' {
-				return true, true, true
-			}
-			return true, false, false
-		default:
-			return true, false, false
-		}
-	default:
-		return true, false, false
+		strict = len(value) >= n+2 && value[n] == '/' && value[n+1] == '/'
+	}
+	if out&(1<<redirBitStrongKey) != 0 && redirKeyBoundary(before, q, false, false, 12, 13, 10, 11, 9, 8, 5) {
+		u.strongMatch = true
+	}
+	if strict && out&(1<<redirBitRKKey) != 0 && redirKeyBoundary(before, q, true, false, 9, 7, 4, 5) {
+		u.rkMatch = true
+	}
+	if out&(1<<redirBitAnyKey) != 0 && redirKeyBoundary(before, q, false, true, 13, 9, 7, 5, 4, 3) {
+		u.anyMatch = true
+	}
+	if out&(1<<redirBitAmbigKey) != 0 && redirKeyBoundary(before, q, false, false, 7, 5, 4, 2) {
+		u.ambigMatch = true
 	}
 }
 
@@ -734,50 +564,73 @@ func (u *uriRedirTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
 
 func (u *uriRedirTrackState) EOFOnly() bool { return true }
 
-func (u *uriRedirTrackState) stepByte(b byte) bool {
-	if u.dead {
+// Only interior blanks contribute to the completed track. For each run,
+// retain the first 16 bytes. Each space and each
+// line break still participates in the rejection test.
+func (u *uriRedirTrackState) read(tb []byte) bool {
+	for len(tb) > 0 && trimWSLUT[tb[0]] {
+		tb = tb[1:]
+	}
+	for len(tb) > 0 && trimWSLUT[tb[len(tb)-1]] {
+		tb = tb[:len(tb)-1]
+	}
+	if len(tb) < 6 {
 		return false
 	}
-	isWS := trimWSLUT[b]
-	if !u.leadDone {
-		if isWS {
-			return true
-		}
-		u.leadDone = true
-	}
-	if isWS {
-		if b == '\r' || b == '\n' {
-			u.pendNewlineCnt++
-		}
-		if b == ' ' {
-			u.pendSpaceCnt++
-		}
-		if u.pendWSCnt < len(u.pendWS) {
-			u.pendWS[u.pendWSCnt] = b
-			u.pendWSCnt++
-		}
-		return true
-	}
-	if u.pendWSCnt > 0 {
-		if u.pendNewlineCnt > 0 {
-			u.dead = true
-			return false
-		}
-		u.trimSpaces += u.pendSpaceCnt
-		if u.trimSpaces > 2 || u.n+u.pendWSCnt >= 512 {
-			u.dead = true
-			return false
-		}
-		for k := 0; k < u.pendWSCnt; k++ {
-			if !u.pushTrimmedByte(u.pendWS[k]) {
+	run, q := 0, -1
+	auth := false
+	var state uint16
+	for i, c := range tb {
+		if trimWSLUT[c] {
+			if c == '\n' || c == '\r' {
 				return false
 			}
+			if c == ' ' {
+				u.trimSpaces++
+				if u.trimSpaces > 2 {
+					return false
+				}
+			}
+			if run == 16 {
+				continue
+			}
+			run++
+		} else {
+			run = 0
 		}
-		u.pendWSCnt = 0
-		u.pendSpaceCnt = 0
-		u.pendNewlineCnt = 0
+		if u.n >= len(u.buf) {
+			return false
+		}
+		b := asciiLowerLUT[c]
+		u.buf[u.n] = b
+		if b == '?' && q < 0 {
+			q = u.n
+			u.redirPathAuth = auth
+		}
+		u.n++
+		var out uint64
+		state, out, _ = uriRedirAC.step(state, b)
+		if out == 0 {
+			continue
+		}
+		if out&(1<<redirBitAuthCue) != 0 {
+			auth = true
+		}
+		if out&(1<<redirBitRootInteract) != 0 {
+			if i+1 == len(tb) {
+				u.rootMatch = true
+			} else {
+				switch tb[i+1] {
+				case '/', '?', '#', '&':
+					u.rootMatch = true
+				}
+			}
+		}
+		if b == '=' {
+			u.bindKey(out, u.buf[:u.n], tb[i+1:], q)
+		}
 	}
-	return u.pushTrimmedByte(asciiLowerLUT[b])
+	return u.n >= 6
 }
 
 func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
@@ -785,21 +638,12 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	if !ctx.Flag(f.urlAuthCue) && !ctx.Flag(f.openRedirHint) {
 		return
 	}
-	tb := ctx.TrackBytes()
-	for i := 0; i < len(tb); i++ {
-		if !u.stepByte(tb[i]) {
-			break
-		}
-	}
-	if u.dead || u.n < 6 || u.n > 512 {
+	if !u.read(ctx.TrackBytes()) {
 		return
 	}
 	s := u.buf[:u.n]
 	r := &u.spec.regs
 
-	if u.pendRoot {
-		u.rootMatch = true
-	}
 	if u.redirPathAuth {
 		ctx.SetFlag(f.redirPathAuthCue)
 	}
