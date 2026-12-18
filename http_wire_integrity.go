@@ -487,8 +487,12 @@ func parseTrustIPToken(raw []byte, allowBracketV4, allowPlaceholder bool) parsed
 		}
 	}
 
-	// Well-known literal loopback / metadata hostnames inside IP headers
-	if httpEqualFold(host, "localhost") || httpHasPrefixFold(host, "localhost.") {
+	// Well-known literal loopback / metadata hostnames inside IP headers (RFC 6761 §6.3:
+	// "localhost" and "*.localhost", plus trailing-dot / localdomain variants — NOT multi-label
+	// public FQDNs like "localhost.ptlogin2.qq.com" whose registered TLD is not .localhost).
+	if httpEqualFold(host, "localhost") || httpEqualFold(host, "localhost.") ||
+		httpEqualFold(host, "localhost.localdomain") || httpEqualFold(host, "localhost.localdomain.") ||
+		hasSuffixFoldASCII(host, ".localhost") || hasSuffixFoldASCII(host, ".localhost.") {
 		return parsedTrustIP{valid: true, scope: ipScopeLoopback, obfuscated: true, literalLoopback: true}
 	}
 	if httpEqualFold(host, "metadata.google.internal") || httpEqualFold(host, "metadata") || httpEqualFold(host, "instance-data") {
@@ -1131,7 +1135,8 @@ func (s *httpWireIntegrityState) inspectAuthority(vBytes []byte, forwarded bool)
 	}
 	if !hasDigitOrPct && colonCount <= 1 && len(hostOnly) > 0 {
 		c0 := hostOnly[0] | 0x20
-		if c0 != 'l' && c0 != 'm' && c0 != 'i' {
+		if c0 != 'l' && c0 != 'm' && c0 != 'i' &&
+			!hasSuffixFoldASCII(hostOnly, ".localhost") && !hasSuffixFoldASCII(hostOnly, ".localhost.") {
 			return 0, false
 		}
 	}

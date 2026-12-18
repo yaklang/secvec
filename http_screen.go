@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -487,9 +488,14 @@ func reportLiteral(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 		rate, err := strconv.ParseFloat(f.value, 64)
 		return err == nil && rate > 0 && rate <= 1
 	case "protocol":
-		return f.value == "HTTPS" || f.value == "HTTP" || f.value == ""
+		return f.value == "HTTPS" || f.value == "HTTP" || f.value == "SPDY" || f.value == "QUIC" ||
+			f.value == "H2" || f.value == "HTTP/2" || f.value == "HTTP/3" || f.value == ""
 	case "status":
-		return f.value == "ok" || f.value == "http.error" || f.value == "aborted" || f.value == "http.response.invalid_chunked_encoding"
+		return f.value == "ok" || f.value == "http.error" || f.value == "aborted" ||
+			f.value == "http.response.invalid_chunked_encoding" ||
+			f.value == "tcp.connection.closed" || f.value == "tcp.connection.reset" ||
+			f.value == "tcp.connection.timed_out" || f.value == "tcp.connection.failed" ||
+			f.value == "ssl.protocol.error"
 	case "quic_broken":
 		return f.value == "true" || f.value == "false"
 	case "url":
@@ -698,11 +704,26 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		!isFullFieldScan(raw, f, meta, st) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
 		st.HasDecoded && (st.NormLen <= 0 || !st.NormValidUTF8) ||
 		reservedHTTPKey([]byte(f.name)) || isNavigationTarget(f.name) ||
-		s.launch || s.canary || s.obfuscated || s.redirect || s.sqlEvidence || s.markupPair {
+		s.launch || s.canary || s.obfuscated || s.sqlEvidence || s.markupPair {
 		return
 	}
 	hasDec := st.HasDecoded
 	hasB64 := st.B64Len > 0
+	if !s.template && !s.eventAttr && (!hasB64 || !hasCompletedAttackChain(sc, e, ragel.TrackBase64)) {
+		view := raw
+		if hasDec && st.NormLen > 0 {
+			view = sc.NormBytes()
+		}
+		if isBenignSearchURLOrProseSQL(view) {
+			s.proseOrSearchSuppressed = true
+			if s.resolution == 0 {
+				s.resolution = HTTPResolvedMetadata
+			}
+		}
+	}
+	if s.redirect {
+		return
+	}
 	isCleanJSONBody := f.loc == LocBody && meta.container == httpJSON && st.Ctrls == 0 && !hasNonLiteralPercentHexEscape(raw)
 	crlfOK := v[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk || (isCleanJSONBody && v[Dim2xSubCRLFHeaderSplit] < .70)
 	corrMask := e.corroboratedFlags
@@ -1049,4 +1070,93 @@ func singlePartialFamily(v []float32) bool {
 		}
 	}
 	return false
+}
+
+func isBenignSearchURLOrProseSQL(b []byte) bool {
+	if len(b) < 28 || len(b) > 1024 || !utf8.Valid(b) {
+		return false
+	}
+	if hasPrefixFoldASCII(b, "https://") || hasPrefixFoldASCII(b, "http://") {
+		schemeEnd := 7
+		if b[4] == 's' || b[4] == 'S' {
+			schemeEnd = 8
+		}
+		rest := b[schemeEnd:]
+		slash := bytes.IndexByte(rest, '/')
+		if slash > 0 && slash < 96 {
+			host := rest[:slash]
+			pathQuery := rest[slash:]
+			if bytes.IndexAny(host, "@\\'\" \t\r\n") < 0 &&
+				(hasPrefixFoldASCII(pathQuery, "/search?") || hasPrefixFoldASCII(pathQuery, "/s?")) &&
+				(containsMIMEFoldASCII(pathQuery, "?q=") || containsMIMEFoldASCII(pathQuery, "&q=") ||
+					containsMIMEFoldASCII(pathQuery, "?wd=") || containsMIMEFoldASCII(pathQuery, "&wd=") ||
+					containsMIMEFoldASCII(pathQuery, "?query=") || containsMIMEFoldASCII(pathQuery, "&query=")) {
+				highBytes := 0
+				bad := false
+				for i := 0; i < len(b); i++ {
+					c := b[i]
+					if c < 0x20 || c == 0x7f || c == '\'' || c == '"' || c == '`' || c == ';' || c == '<' || c == '>' || c == '#' || c == '(' || c == ')' {
+						bad = true
+						break
+					}
+					if c == '-' && i+1 < len(b) && b[i+1] == '-' {
+						bad = true
+						break
+					}
+					if c == '/' && i+1 < len(b) && b[i+1] == '*' {
+						bad = true
+						break
+					}
+					if c >= 0x80 {
+						highBytes++
+					}
+				}
+				if !bad && highBytes >= 6 &&
+					!containsAnyFold(pathQuery, "information_schema", "xp_cmdshell", "load_file", "outfile", "dumpfile", "pg_sleep", "@@") {
+					return true
+				}
+			}
+		}
+	}
+	if len(b) < 48 {
+		return false
+	}
+	spaces := 0
+	apostrophes := 0
+	hasSentencePunct := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= '0' && c <= '9' {
+			return false
+		}
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			continue
+		}
+		switch c {
+		case ' ':
+			spaces++
+		case ',', ':', '.':
+			if i+1 == len(b) && c == '.' && i >= 3 {
+				hasSentencePunct = true
+			} else if i+2 < len(b) && b[i+1] == ' ' && ((b[i+2] >= 'a' && b[i+2] <= 'z') || (b[i+2] >= 'A' && b[i+2] <= 'Z')) {
+				hasSentencePunct = true
+			}
+		case '-':
+			if i == 0 || i+1 >= len(b) || !isASCIILetter(b[i-1]) || !isASCIILetter(b[i+1]) {
+				return false
+			}
+		case '\'':
+			apostrophes++
+			if apostrophes > 1 || i == 0 || i+1 >= len(b) || !isASCIILetter(b[i-1]) || !isASCIILetter(b[i+1]) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return spaces >= 9 && hasSentencePunct
+}
+
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }
