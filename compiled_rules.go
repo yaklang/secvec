@@ -768,6 +768,11 @@ func (m *exploitChainModule) Name() string { return "exploit_chains" }
 
 func (m *exploitChainModule) Register(b *ragel.Builder) {
 	b.EnableRunePrefixes()
+	// These callbacks never jump, call another machine or hold a byte.
+	// Older minirehs versions check the same boundaries at dispatch.
+	if ac, ok := any(b).(interface{ EnableACLookbehind() }); ok {
+		ac.EnableACLookbehind()
+	}
 	if m.gc != nil {
 		compileGateCollector = m.gc
 		defer func() { compileGateCollector = nil }()
