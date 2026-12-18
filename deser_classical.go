@@ -291,7 +291,7 @@ func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, all
 		}, true
 	}
 	if isJavaKey, isDollarKey := isPolymorphicTypeKeyName(keyName); isJavaKey || isDollarKey {
-		return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n)
+		return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true)
 	}
 	if len(raw) != n {
 		return inspectDeserializationAndClassical(raw, keyName, allowSSRF)
@@ -304,7 +304,7 @@ func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, all
 	if plan == 0 && !(n >= 16 && n <= 128 && has('.') && (has('R') || has('r') || has('O') || has('o'))) {
 		return classicalInspectMatch{}, false
 	}
-	return inspectClassicalPlanMaskedFixed(raw, "", allowSSRF, plan, fixedBits, mask, true)
+	return inspectClassicalPlanMaskedFixed(raw, "", allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0)
 }
 
 // Order matches the six dynamic bits following the fixed prefix bits.
@@ -518,10 +518,10 @@ func inspectClassicalPlanMasked(raw []byte, keyName string, allowSSRF bool, plan
 	if plan&checkBase64Dynamic != 0 {
 		prefixBits |= allDynPrefixBits
 	}
-	return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, plan, prefixBits, mask, hasMask)
+	return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, plan, prefixBits, mask, hasMask, true)
 }
 
-func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask bool) (classicalInspectMatch, bool) {
+func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool) (classicalInspectMatch, bool) {
 	if len(raw) == 0 {
 		return classicalInspectMatch{}, false
 	}
@@ -610,7 +610,7 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	// 3. Text/Structured Deserialization: PHP POP, Jackson @class / 2-tuple, Fastjson @type,
 	//    .NET $type, XMLDecoder / XStream / SnakeYAML, Prototype Pollution
 	if plan&checkStructure != 0 && (hasMask || bytes.IndexAny(sample, `{[<:"!\@$`) >= 0) {
-		if ser, chain, st := matchTextualDeserializationMaskedState(sample, mask, hasMask); ser != 0 || st == serialStateConfirmedThreat {
+		if ser, chain, st := matchTextualTrack(sample, mask, hasMask, directObject); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
 			accState = mergeSerializationState(accState, st)
 			if st == serialStateConfirmedThreat {
@@ -2166,9 +2166,16 @@ func matchTextualDeserializationMasked(sample []byte, mask [4]uint64, hasMask bo
 }
 
 func matchTextualDeserializationMaskedState(sample []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
+	return matchTextualTrack(sample, mask, hasMask, true)
+}
+
+// directObject can only be ruled out by the literal flags on this exact
+// track. Arrays and XML need no such literal. Unescaping can create one,
+// so the materialized view below always runs the full checks.
+func matchTextualTrack(sample []byte, mask [4]uint64, hasMask, directObject bool) (SerializedContentFlags, string, serializationState) {
 	var ser SerializedContentFlags
 	var st serializationState
-	if s1, chain, st1 := matchTextualDeserializationViewMaskedState(sample, mask, hasMask); s1 != 0 || st1 == serialStateConfirmedThreat {
+	if s1, chain, st1 := matchTextualView(sample, mask, hasMask, directObject); s1 != 0 || st1 == serialStateConfirmedThreat {
 		ser |= s1
 		if st1 == serialStateConfirmedThreat {
 			return ser, chain, serialStateConfirmedThreat
@@ -2293,13 +2300,17 @@ func matchTextualDeserializationViewMasked(s []byte, mask [4]uint64, hasMask boo
 }
 
 func matchTextualDeserializationViewMaskedState(s []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
+	return matchTextualView(s, mask, hasMask, true)
+}
+
+func matchTextualView(s []byte, mask [4]uint64, hasMask, directObject bool) (SerializedContentFlags, string, serializationState) {
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 	const digitBits = uint64(0x3ff) << '0'
 	var ser SerializedContentFlags
 	var st serializationState
 
 	// 1. PHP Arbitrary-Length Serialized Object / Custom Serializable: O:+?<len>:"<ClassName>": or C:+?<len>:"<ClassName>":
-	if has('"') && has(':') && (!hasMask || mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c')) {
+	if directObject && has('"') && has(':') && (!hasMask || mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c')) {
 		if found, threat, complete := classifyPHPSerializedObjectState(s); found {
 			ser |= SerializedPHPObject
 			if threat {
@@ -2329,7 +2340,7 @@ func matchTextualDeserializationViewMaskedState(s []byte, mask [4]uint64, hasMas
 	}
 
 	// 3. .NET Json.NET "$type" / ASP.NET "__type": "Namespace.Type, Assembly" OR Java "$type" polymorphic discriminator
-	if (has('$') || has('_')) && has('"') && has(':') {
+	if directObject && (has('$') || has('_')) && has('"') && has(':') {
 		if sDotNet, stDotNet := classifyDollarTypeFieldState(s); sDotNet != 0 {
 			ser |= sDotNet
 			if stDotNet == serialStateConfirmedThreat {
@@ -2340,7 +2351,7 @@ func matchTextualDeserializationViewMaskedState(s []byte, mask [4]uint64, hasMas
 	}
 
 	// 4. Fastjson "@type" & Jackson "@class" polymorphic JSON discriminators (exempting schema.org JSON-LD)
-	if has('@') && has('"') && has(':') {
+	if directObject && has('@') && has('"') && has(':') {
 		if sPoly, chain, stPoly := classifyJavaJSONTypeDiscriminatorState(s); sPoly != 0 {
 			ser |= sPoly
 			if stPoly == serialStateConfirmedThreat {
@@ -2361,6 +2372,9 @@ func matchTextualDeserializationViewMaskedState(s []byte, mask [4]uint64, hasMas
 		}
 	}
 
+	if !directObject {
+		return ser, "", st
+	}
 	// 6. Nested JSON / Query Prototype Pollution & CRS 944240 runtime gadget keys
 	const ctorProtoLowerMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64)) |
 		(uint64(1) << ('s' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('u' - 64)) |

@@ -46,8 +46,12 @@ func TestClassicalPrefixProof(t *testing.T) {
 				if absent&checkExpression != 0 && (hasExpressionOpener(v) || hasEncodedExpressionOpener(v)) {
 					t.Fatalf("track %d lost expression opener in %.48q", tr, v)
 				}
-				if absent&checkStructure != 0 && bytes.IndexAny(v, `<[\`) < 0 {
-					if ser, _, status := matchTextualDeserializationMaskedState(v, m, true); ser != 0 || status == serialStateConfirmedThreat {
+				if absent&checkStructure != 0 {
+					flags, chain, state := matchTextualDeserializationMaskedState(v, m, true)
+					if f, c, st := matchTextualTrack(v, m, true, false); f != flags || c != chain || st != state {
+						t.Fatalf("track %d changed structure in %.48q: got %d/%q/%d, want %d/%q/%d", tr, v, f, c, st, flags, chain, state)
+					}
+					if bytes.IndexAny(v, `<[\`) < 0 && (flags != 0 || state == serialStateConfirmedThreat) {
 						t.Fatalf("track %d lost structured value in %.48q", tr, v)
 					}
 				}
@@ -59,6 +63,10 @@ func TestClassicalPrefixProof(t *testing.T) {
 			}
 		}
 		for _, sample := range []string{
+			`<bean class="com.example.Book"/>`, `<com.example.Book><!-- --></com.example.Book>`,
+			`[ "com.example.Book", {"item_price":25} ]`, `[{"title":"blue books","in_stock":true}]`,
+			`{\"@type\":\"com.example.Book\"}`, `{\"__proto__\":{}}`, `[{"\u0024type":"com.example.Book"}]`,
+			`{\u0022@class\u0022:\u0022com.example.Book\u0022}`, `%5B%5C%22com.example.Book%5C%22%2C%7B%7D%5D`,
 			"{{", "${", "#{", "%{", "{%", "%7b%7B", "%7B%25", "%23%7b", "%24%7B", "%25%7b", "%257B%257B",
 			`O:4:"Demo":0:{}`, `C:+4:"Demo":0:{}`, `!!com.example.Value`, `!ruby/object:Demo`,
 			`{"__proto__":{}}`, `"constructor":{"prototype":{}}`, `"$type":"demo.Type"`, `"__type":"demo.Type"`,
