@@ -278,3 +278,25 @@ func checkFieldProjection(t *testing.T, text bool) {
 		check(sample)
 	}
 }
+
+func TestMorphologyFieldKeyScope(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const value = "com.example.catalog.Product"
+	for _, item := range []struct {
+		key   string
+		typed bool
+	}{
+		{"item", false}, {"row.@class", true}, {"record@type", false},
+		{"row.inner.@type", true}, {"@type.name", false},
+	} {
+		raw := []byte("GET /list?" + item.key + "=" + value + " HTTP/1.1\r\nHost: catalog.invalid\r\n\r\n")
+		r, err := d.DetectInto(raw, cfg, nil, w)
+		if err != nil || r.Incomplete || (r.Regions.Stats.SerializedContent&SerializedJavaJSONPoly != 0) != item.typed {
+			t.Fatalf("key %q, serialized %v, incomplete %v, err %v", item.key, r.Regions.Stats.SerializedContent, r.Incomplete, err)
+		}
+	}
+}

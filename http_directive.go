@@ -7,6 +7,10 @@ import "github.com/yaklang/minirehs/ragel"
 // Only explicit input positions can give a directive conversational
 // meaning. Never join verbs with nouns across fields, tracks or roles.
 func (w *HTTPRegionWorkspace) captureDirective(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) {
+	if sc.Stats.BytesTotal < 16 || (f.loc != LocQuery && f.loc != LocBody) ||
+		m.component != httpValueOnly || m.filename || m.identifier {
+		return
+	}
 	switch f.name {
 	case "prompt", "user_prompt", "user_message":
 		if f.loc != LocQuery && !(m.container == httpForm && w.context.form) &&

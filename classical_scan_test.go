@@ -178,3 +178,17 @@ func TestClassicalExpressionOpenerParity(t *testing.T) {
 		}
 	}
 }
+
+func TestPolymorphicKeyBoundary(t *testing.T) {
+	for _, prefix := range []string{"", ".", "key.", "a.b.", "field", strings.Repeat("path.", 64), "路径.字段."} {
+		for _, suffix := range []string{"", "@type", "@class", "$type", "__type", "@Class", "x__type", ".@type.", "..$type", "@type\x00"} {
+			key := prefix + suffix
+			component := key[strings.LastIndexByte(key, '.')+1:]
+			java, dollar := isPolymorphicTypeKeyName(key)
+			if java != (component == "@type" || component == "@class") ||
+				dollar != (component == "$type" || component == "__type") {
+				t.Fatalf("unexpected discriminator for %q: %t, %t", key, java, dollar)
+			}
+		}
+	}
+}

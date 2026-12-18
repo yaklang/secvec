@@ -123,18 +123,27 @@ const (
 )
 
 func isPolymorphicTypeKeyName(keyName string) (isJavaKey, isDollarKey bool) {
-	if len(keyName) < 5 {
+	// Only the last component can discriminate a type. A candidate
+	// suffix must start at byte zero or immediately after a dot.
+	n := len(keyName)
+	if n < 5 {
 		return false, false
 	}
-	k := keyName
-	if dot := strings.LastIndexByte(keyName, '.'); dot >= 0 {
-		k = keyName[dot+1:]
+	if n == 5 || keyName[n-6] == '.' {
+		switch keyName[n-5:] {
+		case "@type":
+			return true, false
+		case "$type":
+			return false, true
+		}
 	}
-	switch k {
-	case "@type", "@class":
-		return true, false
-	case "$type", "__type":
-		return false, true
+	if n >= 6 && (n == 6 || keyName[n-7] == '.') {
+		switch keyName[n-6:] {
+		case "@class":
+			return true, false
+		case "__type":
+			return false, true
+		}
 	}
 	return false, false
 }
