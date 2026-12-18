@@ -1,8 +1,11 @@
 package secvec
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
 )
 
 func TestRedirectBindingLookahead(t *testing.T) {
@@ -69,6 +72,45 @@ func TestRedirectTrimAndBounds(t *testing.T) {
 		ok := u.read([]byte(tt.in))
 		if ok != (tt.want != "") || ok && string(u.buf[:u.n]) != tt.want {
 			t.Fatalf("len=%d: got ok=%t, n=%d, want n=%d", len(tt.in), ok, u.n, len(tt.want))
+		}
+	}
+}
+
+func TestAuthorityBoundariesAcrossTracks(t *testing.T) {
+	e := getRulesEngine()
+	w := e.acquireWorkspace()
+	defer e.releaseWorkspace(w)
+	opts := ragel.StreamOptions{
+		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableInlineDecode: true,
+		EnableBase64Peek: true, MaxDecodeBytes: 8192, EnableSketch12: true,
+	}
+	const address = "http://localhost/path"
+	// The authority already active at the second separator consumes the
+	// terminal backslash. A query boundary parks it before that byte.
+	const nested = "http:\\3210177542.catalog.example"
+	for _, c := range []struct {
+		text        string
+		track       ragel.TrackKind
+		ssrf, redir int32
+	}{
+		{"z://" + nested, ragel.TrackRaw, 0, 92},
+		{"z://example.invalid?x" + nested, ragel.TrackRaw, 92, 0},
+		{"z://[::1]" + nested, ragel.TrackRaw, 96, 92},
+		{"https://example.invalid", ragel.TrackRaw, 0, 0},
+		{"http%3A%2F%2Flocalhost", ragel.TrackDecoded, 86, 0},
+		{"%41" + strings.Repeat("a", 1403) + address, ragel.TrackDecoded, 86, 0},
+		{base64.StdEncoding.EncodeToString([]byte(address)), ragel.TrackBase64, 86, 0},
+		{"//example.invalid/?x=//localhost", ragel.TrackRaw, 86, 0},
+		{"https:\\/example.invalid", ragel.TrackRaw, 0, 0},
+		{"https://", ragel.TrackRaw, 0, 0},
+	} {
+		if _, err := e.prog.ScanStream([]byte(c.text), 0, opts, w.sc); err != nil {
+			t.Fatal(err)
+		}
+		ssrf := w.sc.TrackReg(c.track, e.regs.obfSSRFRisk)
+		redir := w.sc.TrackReg(c.track, e.regs.obfRedirRisk)
+		if ssrf != c.ssrf || redir != c.redir {
+			t.Errorf("track %d input %.72q got %d/%d want %d/%d", c.track, c.text, ssrf, redir, c.ssrf, c.redir)
 		}
 	}
 }
