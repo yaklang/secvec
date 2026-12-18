@@ -365,7 +365,12 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 			switch f.value {
 			case "net::ERR_ABORTED":
 				bit = reportFailure | reportInterrupted
-			case "net::ERR_INVALID_CHUNKED_ENCODING":
+			case "net::ERR_INVALID_CHUNKED_ENCODING",
+				"net::ERR_CONNECTION_CLOSED",
+				"net::ERR_CONNECTION_RESET",
+				"net::ERR_CONNECTION_TIMED_OUT",
+				"net::ERR_CONNECTION_FAILED",
+				"net::ERR_SSL_PROTOCOL_ERROR":
 				bit = reportFailure
 			}
 		}
@@ -412,7 +417,12 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 		bit = reportStatus
 		if p.strict && f.value == "aborted" {
 			bit |= reportAborted
-		} else if p.strict && f.value == "http.response.invalid_chunked_encoding" {
+		} else if p.strict && (f.value == "http.response.invalid_chunked_encoding" ||
+			f.value == "tcp.connection.closed" ||
+			f.value == "tcp.connection.reset" ||
+			f.value == "tcp.connection.timed_out" ||
+			f.value == "tcp.connection.failed" ||
+			f.value == "ssl.protocol.error") {
 			bit |= reportInvalid
 		}
 	case "sample_rate":
