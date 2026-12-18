@@ -19,6 +19,21 @@ func TestRankBandsExact(t *testing.T) {
 	var v [88]float32
 	check := func() {
 		t.Helper()
+		if m.canDeferSpectrum(v[:]) {
+			for _, tree := range m.trees {
+				n := tree[0]
+				for n.feature != httpParamLeaf {
+					if n.feature >= TransitionDimStart && n.feature < SketchDimStart+SketchDimCount {
+						t.Fatalf("visited deferred feature %d", n.feature)
+					}
+					if float64(v[n.feature]) <= n.value {
+						n = tree[n.left]
+					} else {
+						n = tree[n.right]
+					}
+				}
+			}
+		}
 		want := float32(sigmoid64(m.margin(v[:])))
 		if got := m.probability(v[:]); math.Float32bits(got) != math.Float32bits(want) {
 			t.Fatalf("rank changed: %g want %g", got, want)
@@ -60,6 +75,45 @@ func TestRankBandsExact(t *testing.T) {
 			v[rng.Intn(len(v))] = rng.Float32()*2 - 1
 		}
 		check()
+	}
+}
+
+func TestRankDeferralBoundaries(t *testing.T) {
+	leaf := httpParamNode{feature: httpParamLeaf}
+	branch := func(feature uint16, cut float64) []httpParamNode {
+		return []httpParamNode{
+			{feature: DimBracketNesting, left: 1, right: 2, value: cut}, leaf,
+			{feature: feature, left: 3, right: 4}, leaf, leaf,
+		}
+	}
+	below := math.Nextafter(.5, 0)
+	m := &HTTPRegionRanker{httpForest: httpForest{width: 88, trees: [][]httpParamNode{
+		branch(TransitionDimStart, .5), branch(SketchDimStart, below),
+	}}}
+	m.deferred = compileRankDeferral(&m.httpForest)
+	var v [88]float32
+	v[DimBracketNesting] = httpSplitFloor(below)
+	if len(m.deferred) != 1 || !m.canDeferSpectrum(v[:]) {
+		t.Fatal("lost inclusive floor or repeated guard")
+	}
+	for _, x := range []float32{.5, float32(math.Inf(1)), float32(math.NaN())} {
+		v[DimBracketNesting] = x
+		if m.canDeferSpectrum(v[:]) {
+			t.Fatal("unproven right branch", x)
+		}
+	}
+	// Put the dependent split on a left branch in just one tree.
+	clear(v[:])
+	root := &m.trees[1][0]
+	root.left, root.right = root.right, root.left
+	m.deferred = compileRankDeferral(&m.httpForest)
+	if m.canDeferSpectrum(v[:]) {
+		t.Fatal("dependency on left path was ignored")
+	}
+	m.trees = [][]httpParamNode{branch(DimBracketNesting, .5)}
+	m.deferred = compileRankDeferral(&m.httpForest)
+	if !m.canDeferSpectrum(v[:]) {
+		t.Fatal("independent forest still required the spectrum")
 	}
 }
 

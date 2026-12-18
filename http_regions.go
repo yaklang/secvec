@@ -345,9 +345,11 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.delaySpectrum = !featureplan.Eager && n > cfg.Selection.MinK && !w.refocus && w.probe == nil &&
 		w.audit.contentMin() == 0 && w.sampling.active == 0 &&
 		(w.semantic == nil || w.semantic.values == nil)
-	// Keys are useful only when enough fields can be dropped. This
-	// controls extra work and storage, never heap capacity or eligibility.
-	w.delayKeys = w.delaySpectrum && n >= 16 && cfg.Selection.MinK < n/2 &&
+		// Keys are useful only when enough fields can be dropped. This
+		// controls extra work and storage, never heap capacity or eligibility.
+		// A few long fields can justify the same deferral as many short
+	// ones. Use the admitted byte count from framing, not a second walk.
+	w.delayKeys = w.delaySpectrum && (n >= 16 || w.budget.used > n*128) && cfg.Selection.MinK < n/2 &&
 		(cfg.Selection.ExpandAt > 0 || cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < n)
 	if err := w.scan(); err != nil {
 		clear(w.late)
@@ -991,7 +993,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			} else if p, ok := r.tryBandRank(v[:88], true); ok {
 				score = regionPriority(p, score)
 			} else {
-				pending.finish(v, st)
+				if !r.canDeferSpectrum(v[:88]) {
+					pending.finish(v, st)
+				}
 				score = regionPriority(r.fullProbability(v[:88]), score)
 			}
 		}

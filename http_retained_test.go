@@ -178,6 +178,18 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 		fmt.Fprintf(&b, "key%d=%s", i, strings.Repeat(fmt.Sprintf("Note.%02d-", i), size/8+1)[:size])
 	}
 	cases = append(cases, []byte(b.String()+strings.Repeat("&extra=blue%20please&x=Z3JlZW4gYmFza2V0IGxpc3Q=", 8)+end))
+	// A small group of long Cookie values can use deferred keys. Cover
+	// the slot, transition and transfer limits and interleave both views.
+	b.Reset()
+	b.WriteString("GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: ")
+	for i, n := range []int{127, 128, 129, 255, 256, 257, 767, 768, 769} {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		token := []string{"word.123", "page%20x"}[i%2]
+		fmt.Fprintf(&b, "p%d=%s", i, strings.Repeat(token, n/len(token)+1)[:n])
+	}
+	cases = append(cases, []byte(b.String()+"\r\n\r\n"))
 	shared := cfg.Ranker
 	for _, ranker := range []*HTTPRegionRanker{nil, shared} {
 		cfg.Ranker = ranker
@@ -190,6 +202,9 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 				}
 				if j == 0 && ranker == nil && !featureplan.Eager && (!lazy.delayKeys || len(lazy.late) == 0) {
 					t.Fatal("did not defer numeric keys")
+				}
+				if j == len(cases)-1 && k == 1 && !featureplan.Eager && !lazy.delayKeys {
+					t.Fatal("long Cookie values were not deferred")
 				}
 				for i := range lazy.late {
 					if lazy.late[i] != (retainedSpectrum{}) {

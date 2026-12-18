@@ -16,8 +16,9 @@ import (
 // Ranking priority is separate from the final request decision.
 type HTTPRegionRanker struct {
 	httpForest
-	bands   []httpRankBand
-	shallow []httpTreeBlock
+	bands    []httpRankBand
+	deferred []httpRankGuard
+	shallow  []httpTreeBlock
 }
 
 //go:embed assets/http_rank.svhf
@@ -36,7 +37,12 @@ func DecodeHTTPRegionRanker(data []byte) (*HTTPRegionRanker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &HTTPRegionRanker{httpForest: *m, bands: compileRankBands(m), shallow: compileHTTPBlocks(m.trees, 3)}, nil
+	return &HTTPRegionRanker{
+		httpForest: *m,
+		bands:      compileRankBands(m),
+		deferred:   compileRankDeferral(m),
+		shallow:    compileHTTPBlocks(m.trees, 3),
+	}, nil
 }
 
 func (m *HTTPRegionRanker) rank(prefix []float32, evidence float32) float32 {
@@ -65,6 +71,60 @@ type httpRankBand struct {
 type httpRankGuard struct {
 	upper   float32
 	feature uint8
+}
+
+func guardRankLeft(guards []httpRankGuard, at *[88]uint8, n httpParamNode) []httpRankGuard {
+	bound := httpSplitFloor(n.value)
+	if k := at[n.feature]; k != 0 {
+		guards[k-1].upper = min(guards[k-1].upper, bound)
+		return guards
+	}
+	// One-based indices in the 88-coordinate region ranker schema.
+	at[n.feature] = uint8(len(guards) + 1)
+	return append(guards, httpRankGuard{bound, uint8(n.feature)})
+}
+
+func usesSpectrum(n httpParamNode) bool {
+	return n.feature >= TransitionDimStart && n.feature < SketchDimStart+SketchDimCount
+}
+
+// Compile sufficient conditions for no visited split to read the
+// transition or sketch coordinates. Children follow their parent in
+// a validated forest. Mark dependent subtrees bottom up, then guard
+// only right subtrees hanging off the left spine. A dependency on the
+// spine itself defeats this proof and keeps the ordinary eager path.
+func compileRankDeferral(m *httpForest) []httpRankGuard {
+	guards := make([]httpRankGuard, 0, 2)
+	var at [88]uint8
+	for _, tree := range m.trees {
+		var dependent [256]bool
+		for i := len(tree) - 1; i >= 0; i-- {
+			n := tree[i]
+			if n.feature != httpParamLeaf {
+				dependent[i] = usesSpectrum(n) || dependent[n.left] || dependent[n.right]
+			}
+		}
+		for j := uint8(0); dependent[j]; {
+			n := tree[j]
+			if usesSpectrum(n) {
+				return nil
+			}
+			if dependent[n.right] {
+				guards = guardRankLeft(guards, &at, n)
+			}
+			j = n.left
+		}
+	}
+	return guards
+}
+
+func (m *HTTPRegionRanker) canDeferSpectrum(v []float32) bool {
+	for _, g := range m.deferred {
+		if !(v[g.feature] <= g.upper) {
+			return false
+		}
+	}
+	return m.deferred != nil
 }
 
 func compileRankBands(m *httpForest) []httpRankBand {
@@ -108,18 +168,10 @@ func compileRankBands(m *httpForest) []httpRankBand {
 				if n.value < 0 {
 					return nil
 				}
-				if n.feature >= TransitionDimStart && n.feature < SketchDimStart+SketchDimCount {
+				if usesSpectrum(n) {
 					b.needsSpectrum = true
 				}
-				bound := httpSplitFloor(n.value)
-				if index := at[n.feature]; index == 0 {
-					// The region ranker schema has exactly 88 features.
-					b.guards = append(b.guards, httpRankGuard{bound, uint8(n.feature)})
-					at[n.feature] = uint8(len(b.guards))
-				} else {
-					g := &b.guards[index-1]
-					g.upper = min(g.upper, bound)
-				}
+				b.guards = guardRankLeft(b.guards, &at, n)
 				n = tree[n.left]
 			}
 			sum += n.value
@@ -157,8 +209,8 @@ func (m *HTTPRegionRanker) tryBandRank(prefix []float32, pending bool) (float32,
 	return 0, false
 }
 
-// A band miss can depend on any of the 88 coordinates. Use complete
-// prefixes and walk all trees, falling back for deeper custom forests.
+// Walk every tree in the original order. Only coordinates proven
+// unreachable by canDeferSpectrum may still be pending.
 func (m *HTTPRegionRanker) fullProbability(prefix []float32) float32 {
 	if m.shallow == nil {
 		return float32(sigmoid64(m.margin(prefix)))
