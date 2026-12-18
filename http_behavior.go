@@ -166,6 +166,12 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			}
 			mask, data = &st.NormByteMask, sc.NormBytes()
 		}
+		// The track has no chain activity, behavior flag or primitive.
+		// Attribute boundaries have independent registers. Argument, key,
+		// filename and directive checks still run for the individual field.
+		if cache.ready && cache.morphologyOnly && sc.TrackReg(tr, w.engine.regs.attributeEnd) == 0 {
+			continue
+		}
 		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, f.name, meta)
 		if kind == 0 && mask[0]&(1<<':') != 0 && sc.TrackUnfencedHits(tr, w.engine.ids.xssPseudoProto) != 0 &&
 			(f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&

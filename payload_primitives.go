@@ -548,6 +548,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 // segmentWitness is valid only for the current, unfocused scan lane.
 // Stores decisions, not borrowed input buffers or HTTP field metadata.
 type segmentWitness struct {
+	morphologyOnly                                 bool
 	ready, ghostOK, rawOK, decodedOK, decodedReady bool
 	ghost                                          ghostBitsMatch
 	raw, decoded                                   classicalInspectMatch

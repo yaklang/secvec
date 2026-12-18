@@ -133,6 +133,15 @@ func TestShortDecimalCompleteDomain(t *testing.T) {
 // A clean-looking alphabet alone is insufficient. Compare every coordinate
 // before selection and after deferred materialization on the same scratch.
 func TestScannedWordProjection(t *testing.T) {
+	checkFieldProjection(t, false)
+}
+
+func TestScannedTextProjection(t *testing.T) {
+	checkFieldProjection(t, true)
+}
+
+func checkFieldProjection(t *testing.T, text bool) {
+	t.Helper()
 	e := getRulesEngine()
 	ws := e.acquireWorkspace()
 	defer e.releaseWorkspace(ws)
@@ -144,6 +153,10 @@ func TestScannedWordProjection(t *testing.T) {
 		EnableSketch12: true, SkipLegacyMaterialize: true, CollectChainPositions: true,
 		SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog | 1<<e.subs.regionGrams,
 	}
+	project := w.projectScannedWord
+	if text {
+		project = w.projectScannedToken
+	}
 	check := func(raw []byte) bool {
 		t.Helper()
 		sc := ws.sc
@@ -153,13 +166,13 @@ func TestScannedWordProjection(t *testing.T) {
 		var eager, late, want PVec2x
 		var p pendingSpectrum
 		w.embed.witness = segmentWitness{rawOK: true, ghostOK: true}
-		if !w.projectScannedWord(raw, &eager, nil) {
+		if !project(raw, &eager, nil) {
 			return false
 		}
-		if c := &w.embed.witness; !c.ready || c.ghostOK || c.rawOK || c.decodedOK {
+		if c := &w.embed.witness; !c.ready || !c.morphologyOnly || c.ghostOK || c.rawOK || c.decodedOK {
 			t.Fatal("stale field observation")
 		}
-		if !w.projectScannedWord(raw, &late, &p) || p.n != len(raw) {
+		if !project(raw, &late, &p) || p.n != len(raw) || p.normalized != sc.Stats.HasDecoded {
 			t.Fatal("missing deferred projection")
 		}
 		p.finish(&late, &sc.Stats)
@@ -167,14 +180,67 @@ func TestScannedWordProjection(t *testing.T) {
 		var sum segmentSummary
 		sp := SegmentSpan{End: len(raw), Kind: SegKindPlain}
 		summarizePreScannedSegment(e, ws, raw, sp, 0, &sum)
+		ws.witness = w.embed.witness
 		fullProjection.projectScannedSegment(e, ws, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, false, false, &sum, &want, nil)
 		finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
+		if ws.witness.morphologyOnly || maxParamSlotAttack(&want) != 0 {
+			t.Fatal("stale projection or nonzero risk")
+		}
+		if text {
+			for _, tr := range []ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+				data, mask := raw, &sc.Stats.RawByteMask
+				if tr == ragel.TrackDecoded {
+					if !sc.Stats.HasDecoded {
+						continue
+					}
+					data, mask = sc.NormBytes(), &sc.Stats.NormByteMask
+				}
+				if sc.TrackReg(tr, e.regs.attributeEnd) != 0 {
+					continue
+				}
+				for _, loc := range []ParamLocation{LocQuery, LocCookie, LocHeader, LocPath, LocBody} {
+					meta := httpFieldMeta{component: httpValueOnly, container: httpJSON}
+					if b := fieldBehavior(sc, e, &want, tr, mask, data, loc, "part", &meta); b != 0 {
+						t.Fatalf("missing %s behavior %d on track %d", loc, b, tr)
+					}
+				}
+			}
+		}
 		for j, x := range want {
 			if math.Float32bits(x) != math.Float32bits(eager[j]) || math.Float32bits(x) != math.Float32bits(late[j]) {
 				t.Fatalf("%q dim %d eager %v deferred %v full %v", raw, j, eager[j], late[j], x)
 			}
 		}
 		return true
+	}
+	if text {
+		for _, v := range []string{"sample%2Cword", "word%20after%2", "field x", "abc/def", "hello(1.1)", "v1.0_22%20A"} {
+			if !check([]byte(v)) {
+				t.Errorf("missing text projection for %q", v)
+			}
+		}
+		// Even innocuous text can carry an independent encoded-dot flag
+		// or a chain hit from the conjunction in the middle of the field.
+		for _, v := range []string{"v1%2E2", "green garden books and tea", "word%23", "a# ", "part%00end", "x%09y", "raw%f0%9f%92%a1", "a/b\\c", "field\x7f", "part--", "OSY-Yf1sTedeX9MN"} {
+			if check([]byte(v)) {
+				t.Errorf("missing text fallback for %q", v)
+			}
+		}
+		// Alternate raw and normalized punctuation, including controls,
+		// quoted prose, a literal percent and all high-byte transitions.
+		raw, enc := []byte("abc.ex.8"), []byte("abc%2eex.8")
+		const hex = "0123456789ABCDEF"
+		for i := 0; i < 256; i++ {
+			raw[3] = byte(i)
+			enc[4], enc[5] = hex[i>>4], hex[i&15]
+			check(raw)
+			check(enc)
+		}
+		w.refocus = true
+		if check([]byte("word%20after")) {
+			t.Fatal("focused field used summary shortcut")
+		}
+		return
 	}
 	for _, v := range []string{"part--", "OSY-Yf1sTedeX9MN", "v1%2E2", "abc/def", "part\x00", "field x"} {
 		if check([]byte(v)) {

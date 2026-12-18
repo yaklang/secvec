@@ -820,7 +820,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			}
 		}
 	}
-	if featureplan.Eager || !w.projectScannedWord(raw, &v, pending) {
+	if featureplan.Eager || !w.projectScannedToken(raw, &v, pending) {
 		sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 		summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
 		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
@@ -960,9 +960,10 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	}
 	// Only empty fields, clean scalars and cached projections
 	// arrive without scan stats. Cache admission requires zero risk.
-	// For scanned fields use the final projection after screening.
+	// A pure morphology projection sets no primitive coordinates. Screening
+	// only suppresses existing coordinates. All other scans use the final risk.
 	var risk float32
-	if st != nil {
+	if st != nil && !(w.embed.witness.ready && w.embed.witness.morphologyOnly) {
 		risk = maxParamSlotAttack(v)
 	}
 	var score float32
@@ -1156,7 +1157,7 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	if n == 0 || st.BytesTotal != n || st.HasAnyRawByte(&nonFieldWord) ||
 		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 ||
 		st.NullBytes != 0 || st.NestedLayers != 0 || st.URLEncBytes != 0 ||
-		sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.wordReject) || eng.hasWordEffects(sc) ||
+		sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.wordReject) || eng.hasWordEffects(sc, ragel.TrackRaw) ||
 		hasAnyChainActivity(sc, eng.prog.NumChains(), false, false) {
 		return false
 	}
@@ -1167,7 +1168,7 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	if cm, ok := inspectClassicalView(raw, "", st.RawByteMask, n, true, absent); ok || cm != (classicalInspectMatch{}) {
 		return false
 	}
-	ws.witness = segmentWitness{ready: true, decodedReady: true}
+	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
 	ws.cv.syncFromStats(st)
 	eng.projectByteStats(sc, n, n, 0, v2)
 	if v2[DimB64JWTLike] >= .85 && st.RawTrim.LastByte != '.' {
@@ -1179,16 +1180,98 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 
 // Some grammar observations live in slots even if no flag was set.
 // Use the full document path whenever an operator or genre may be active.
-func (eng *payloadRulesEngine) hasWordEffects(sc *ragel.Scratch) bool {
+func (eng *payloadRulesEngine) hasWordEffects(sc *ragel.Scratch, tr ragel.TrackKind) bool {
 	f := &eng.slots
-	return sc.TrackSlot(ragel.TrackRaw, f.arithProbeScore)|
-		sc.TrackSlot(ragel.TrackRaw, f.jsModuleHdr)|
-		sc.TrackSlot(ragel.TrackRaw, f.jsIdioms)|
-		sc.TrackSlot(ragel.TrackRaw, f.js0xRefs)|
-		sc.TrackSlot(ragel.TrackRaw, f.srcDecls)|
-		sc.TrackSlot(ragel.TrackRaw, f.srcKeywords)|
-		sc.TrackSlot(ragel.TrackRaw, f.mdMarkers)|
-		sc.TrackSlot(ragel.TrackRaw, f.htmlBlocks)|
-		sc.TrackSlot(ragel.TrackRaw, f.proseWords)|
-		sc.TrackSlot(ragel.TrackRaw, f.semiCommaExtra) != 0
+	return sc.TrackSlot(tr, f.arithProbeScore)|
+		sc.TrackSlot(tr, f.jsModuleHdr)|
+		sc.TrackSlot(tr, f.jsIdioms)|
+		sc.TrackSlot(tr, f.js0xRefs)|
+		sc.TrackSlot(tr, f.srcDecls)|
+		sc.TrackSlot(tr, f.srcKeywords)|
+		sc.TrackSlot(tr, f.mdMarkers)|
+		sc.TrackSlot(tr, f.htmlBlocks)|
+		sc.TrackSlot(tr, f.proseWords)|
+		sc.TrackSlot(tr, f.semiCommaExtra) != 0
+}
+
+// Work from the final scan state, including EOF, before ranking. A plain
+// word needs fewer checks than a field with punctuation or escapes.
+func (w *HTTPRegionWorkspace) projectScannedToken(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+	if w.projectScannedWord(raw, v2, pending) {
+		return true
+	}
+	return w.projectTextMorphology(raw, v2, pending)
+}
+
+func printableFieldTrack(mask *[4]uint64) bool {
+	return mask[2]|mask[3]|(mask[0]&0xffffffff)|(mask[1]>>63) == 0
+}
+
+func fieldDocumentCandidate(st *ragel.StreamStats, dec bool, data []byte) bool {
+	return len(data) >= 4 && st.HasAnyActiveByte(dec, &maskRegexRuleCand) && possibleRegexDocument(st, dec, data) ||
+		len(data) >= 24 && st.HasAnyActiveByte(dec, &maskCfgLogCand) && possibleLogDocument(st, dec, data)
+}
+
+// A chain, a non-morphological flag or a grammar slot on either track
+// requires the full projection. Printable ASCII excludes binary signals.
+// Keep the leading and trailing syntax tests independent of the flags.
+func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+	ws, eng := &w.embed, w.engine
+	sc := ws.sc
+	st := &sc.Stats
+	n := len(raw)
+	dec := st.HasDecoded
+	if n == 0 || st.BytesTotal != n || st.B64Len != 0 || w.refocus || w.audit.contentMin() != 0 ||
+		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 || st.NullBytes != 0 || st.HTMLEntCount != 0 ||
+		!printableFieldTrack(&st.RawByteMask) || st.Backslashes != 0 || st.RawTrim.LastByte == '#' ||
+		sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.wordReject) || eng.hasWordEffects(sc, ragel.TrackRaw) ||
+		hasAnyChainActivity(sc, eng.prog.NumChains(), dec, false) {
+		return false
+	}
+	var norm []byte
+	if dec {
+		if st.URLEncBytes < 3 || st.NormLen == 0 || st.NormTrim.LastByte == '#' || !printableFieldTrack(&st.NormByteMask) ||
+			sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.wordReject) || eng.hasWordEffects(sc, ragel.TrackDecoded) {
+			return false
+		}
+		norm = sc.NormBytes()
+	}
+	// Raw byte witnesses and document parsers do not require a chain.
+	if fieldDocumentCandidate(st, false, raw) || dec && fieldDocumentCandidate(st, true, norm) {
+		return false
+	}
+	if gm, ok := inspectGhostBitsWithStats(raw, false, true, st); ok || gm != (ghostBitsMatch{}) {
+		return false
+	}
+	if cm, ok := inspectClassicalView(raw, "", st.RawByteMask, n, true, absentClassical(sc, ragel.TrackRaw, eng)); ok || cm != (classicalInspectMatch{}) {
+		return false
+	}
+	if dec {
+		if cm, ok := inspectClassicalView(norm, "", st.NormByteMask, st.NormLen, true, absentClassical(sc, ragel.TrackDecoded, eng)); ok || cm != (classicalInspectMatch{}) {
+			return false
+		}
+	}
+	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+	ws.cv.syncFromStats(st)
+	eng.projectByteStats(sc, n, n, 0, v2)
+	// With no independent genre slots, prose can only come from
+	// morphology. The normalized view may change that interpretation.
+	eng.projectEncodingAndDelimiters(sc, &ws.cv, n, n, st.LexUnclosedQuote, st.LexBracketImb, v2)
+	if st.Slashes >= 2 {
+		v2[DimURIPathLike] = computeURIPathLikeTrack(sc, eng, st.Slashes, 0, st.Spaces, 0)
+	}
+	if st.Spaces != 0 {
+		v2[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, st.Alphas, st.Vowels, st.Spaces, st.Symbols)
+	}
+	if dec {
+		projectNormalizedText(sc, v2)
+	}
+	if v2[DimQuoteImbalance] < .48 {
+		suppressPlainText(st, dec, st.URLEncBytes >= 3, false, v2)
+	}
+	if v2[DimB64JWTLike] >= .85 && st.RawTrim.LastByte != '.' {
+		v2[Dim2xSuppressCleanStruct] = .95
+	}
+	projectSpectrum(v2, st, n, nil, dec, nil, pending)
+	return true
 }

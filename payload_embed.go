@@ -509,7 +509,7 @@ func (projection payloadProjection) projectScannedSegment(
 	outSum *segmentSummary,
 	v2 *PVec2x, pending *pendingSpectrum,
 ) (primitives bool) {
-	ws.witness.ready = false
+	ws.witness.ready, ws.witness.morphologyOnly = false, false
 	outSum.serializedContent = 0
 	outSum.benignSerialized = false
 	if len(seg) == 0 {
@@ -646,7 +646,6 @@ func (projection payloadProjection) projectScannedSegment(
 	spaces, weirdSpaces, ctrls, highBytes, symbols := st.Spaces, st.WeirdSpaces, st.Ctrls, st.HighBytes, st.Symbols
 	slashes, backslashes, quotesSingle, quotesDouble, quotesTick := st.Slashes, st.Backslashes, st.QuotesSingle, st.QuotesDouble, st.QuotesTick
 	vowels, alphas, uppers := st.Vowels, st.Alphas, st.Uppers
-	maxNest := st.RawMaxBracketNest
 	bracketImbalance := st.RawBracketImb
 	fn := float64(n)
 	validUTF8 := highBytes == 0 || st.ValidUTF8
@@ -665,37 +664,13 @@ func (projection payloadProjection) projectScannedSegment(
 	}
 	v2[DimBinaryCtrlRatio] = clamp01(rawBin * 2.5)
 
-	// Group 1C [16..23]
-	v2[DimURLEncodeDensity] = clamp01(float64(ws.cv.urlEncBytes) / math.Max(float64(len(seg)), 1.0) * 1.5)
-	nestScore := float64(ws.cv.nestedLayers) * 0.45
-	if ws.cv.hexUniEsc > 0 {
-		nestScore += 0.30
-	}
-	if ws.cv.htmlEntCount > 0 {
-		nestScore += 0.25
-	}
-	if ws.cv.b64Len >= 8 && v2[DimB64JWTLike] < 0.85 {
-		nestScore += 0.25
-	}
-	v2[DimNestedEncodeDepth] = clamp01(nestScore)
-
-	totalQuotes := quotesSingle + quotesDouble + quotesTick
-	quoteScore := float64(totalQuotes) / math.Max(fn, 8.0) * 2.4
 	unclosedQ := docUnclosedQuote
 	realBImb := docBracketImb
 	if len(morphSrc) < len(fullDoc) {
 		unclosedQ = quotesSingle%2 == 1 || quotesDouble%2 == 1 || quotesTick%2 == 1
 		realBImb = bracketImbalance
 	}
-	if unclosedQ {
-		if !(quotesSingle == 1 && quotesDouble == 0 && quotesTick == 0 && spaces >= 2 && ws.sc.TrackHasFlag(ragel.TrackRaw, flags.morphApostropheProse)) {
-			quoteScore += 0.58
-		}
-	} else if quoteScore > 0.42 {
-		quoteScore = 0.42
-	}
-	v2[DimQuoteImbalance] = clamp01(quoteScore)
-	v2[DimBracketNesting] = clamp01(float64(minInt(maxNest, 4))*0.14 + float64(realBImb)*0.28)
+	eng.projectEncodingAndDelimiters(ws.sc, &ws.cv, len(seg), n, unclosedQ, realBImb, v2)
 
 	var normView []byte
 	decViewActive := st.HasDecoded && len(ws.sc.NormBytes()) > 0
@@ -715,12 +690,7 @@ func (projection payloadProjection) projectScannedSegment(
 				isCleanMinJS = false
 				isCleanSrcCode = false
 			}
-			if v2[DimStructuredLike] < 0.50 && trackHasByte(ws.sc, ragel.TrackDecoded, ' ') && v2[DimNaturalTextLike] < 0.72 && !st.HasAnyActiveByte(true, &maskDecNatInvalid) {
-				nHigh := st.NormHighBytes
-				if nt := computeNaturalTextLike(st.NormLen, nHigh == 0 || st.NormValidUTF8, nHigh, st.NormAlphas, st.NormVowels, st.NormSpaces, st.NormSymbols); nt > v2[DimNaturalTextLike] {
-					v2[DimNaturalTextLike] = nt
-				}
-			}
+			projectNormalizedText(ws.sc, v2)
 		}
 	} else if uppers == 0 {
 		normView = morphSrc
@@ -1014,18 +984,8 @@ func (projection payloadProjection) projectScannedSegment(
 	// 76: suppress_prose
 	if !act.isExplicitSelectStarStmt && validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
 		v2[DimCommentNullSignal] < 0.25 && v2[Dim2xEvasionPackerObfusc] < 0.30 && v2[Dim2xFormatProtoAnomaly] < 0.30 {
-		decCleanProse := ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0 &&
-			v2[DimNaturalTextLike] >= 0.72 && !st.HasAnyActiveByte(!rawOnly, &maskDecCleanProseInvalid)
-		if ((spaces >= 4 || (!rawOnly && st.NormBlanks >= 4)) && outSum.proseSignal >= 0.33) ||
-			(v2[DimNaturalTextLike] >= 0.68 && v2[DimSymbolDensity] < 0.14) || decCleanProse {
-			if v2[Dim2xSuppressProse] < 0.94 {
-				v2[Dim2xSuppressProse] = 0.94
-			}
-			if decCleanProse {
-				v2[DimNestedEncodeDepth] = 0
-				v2[DimURLEncodeDensity] *= 0.25
-			}
-		}
+		suppressPlainText(st, !rawOnly, ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0,
+			(spaces >= 4 || (!rawOnly && st.NormBlanks >= 4)) && outSum.proseSignal >= 0.33, v2)
 	}
 	// URI suppression can change the prefix only via the high-score
 	// identity-purity adjustment below. It never selects a damping
@@ -1128,6 +1088,68 @@ func (projection payloadProjection) projectScannedSegment(
 	}
 	projectSpectrum(v2, st, n, bg, decViewActive, base64, pending)
 	return primitives
+}
+
+// Encoding density refers to the original segment. Quotes and nesting
+// refer to the morphology window, which can be a smaller focused span.
+func (eng *payloadRulesEngine) projectEncodingAndDelimiters(
+	sc *ragel.Scratch, cv *canonicalView, segmentBytes, focusBytes int,
+	unclosedQuote bool, bracketImbalance int, v2 *PVec2x,
+) {
+	st := &sc.Stats
+	quotesSingle, quotesDouble, quotesTick := st.QuotesSingle, st.QuotesDouble, st.QuotesTick
+	// Group 1C [16..23]
+	v2[DimURLEncodeDensity] = clamp01(float64(cv.urlEncBytes) / math.Max(float64(segmentBytes), 1.0) * 1.5)
+	nestScore := float64(cv.nestedLayers) * 0.45
+	if cv.hexUniEsc > 0 {
+		nestScore += 0.30
+	}
+	if cv.htmlEntCount > 0 {
+		nestScore += 0.25
+	}
+	if cv.b64Len >= 8 && v2[DimB64JWTLike] < 0.85 {
+		nestScore += 0.25
+	}
+	v2[DimNestedEncodeDepth] = clamp01(nestScore)
+
+	totalQuotes := quotesSingle + quotesDouble + quotesTick
+	quoteScore := float64(totalQuotes) / math.Max(float64(focusBytes), 8.0) * 2.4
+	if unclosedQuote {
+		if !(quotesSingle == 1 && quotesDouble == 0 && quotesTick == 0 && st.Spaces >= 2 && sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphApostropheProse)) {
+			quoteScore += 0.58
+		}
+	} else if quoteScore > 0.42 {
+		quoteScore = 0.42
+	}
+	v2[DimQuoteImbalance] = clamp01(quoteScore)
+	v2[DimBracketNesting] = clamp01(float64(minInt(st.RawMaxBracketNest, 4))*0.14 + float64(bracketImbalance)*0.28)
+}
+
+func projectNormalizedText(sc *ragel.Scratch, v2 *PVec2x) {
+	st := &sc.Stats
+	if v2[DimStructuredLike] < 0.50 && trackHasByte(sc, ragel.TrackDecoded, ' ') && v2[DimNaturalTextLike] < 0.72 && !st.HasAnyActiveByte(true, &maskDecNatInvalid) {
+		nHigh := st.NormHighBytes
+		if nt := computeNaturalTextLike(st.NormLen, nHigh == 0 || st.NormValidUTF8, nHigh, st.NormAlphas, st.NormVowels, st.NormSpaces, st.NormSymbols); nt > v2[DimNaturalTextLike] {
+			v2[DimNaturalTextLike] = nt
+		}
+	}
+}
+
+// URL-encoded prose can also reduce the encoding coordinates. Preserve
+// the distinction between the active track and a plain text signal.
+func suppressPlainText(st *ragel.StreamStats, decoded, allowEncodedProse, proseSignal bool, v2 *PVec2x) {
+	decCleanProse := allowEncodedProse &&
+		v2[DimNaturalTextLike] >= 0.72 && !st.HasAnyActiveByte(decoded, &maskDecCleanProseInvalid)
+	if proseSignal ||
+		(v2[DimNaturalTextLike] >= 0.68 && v2[DimSymbolDensity] < 0.14) || decCleanProse {
+		if v2[Dim2xSuppressProse] < 0.94 {
+			v2[Dim2xSuppressProse] = 0.94
+		}
+		if decCleanProse {
+			v2[DimNestedEncodeDepth] = 0
+			v2[DimURLEncodeDensity] *= 0.25
+		}
+	}
 }
 
 // projectByteStats writes the byte statistics shared by every scanned
