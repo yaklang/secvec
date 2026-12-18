@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"math"
+	"math/bits"
 	"strconv"
 	"strings"
 	"unicode/utf16"
@@ -1217,13 +1218,6 @@ func (b *httpParamBatch) sweepOmittedSentinel(raw []byte) {
 	}
 }
 
-var sentinelAnchorLUT = func() (t [256]uint8) {
-	for _, c := range [...]byte{'<', '$', '{', '"', '\'', ';', '|', '`', 'u', 'U', 'j', 'J', 'g', 'r', 'H', 'O', '1', '.', '%'} {
-		t[c] = 1
-	}
-	return
-}()
-
 var sentinelSecondLUT = func() (p [256]uint64) {
 	set := func(c0 byte, c1s ...byte) {
 		for _, c1 := range c1s {
@@ -1252,6 +1246,18 @@ var sentinelSecondLUT = func() (p [256]uint64) {
 	return
 }()
 
+func sentinelPair(b []byte) uint8 {
+	return uint8(sentinelSecondLUT[b[0]]>>(b[1]&63)) & 1
+}
+
+// The ninth byte supplies lookahead for the last start. Each set bit
+// schedules one local check, in byte order against the shared decode budget.
+func sentinelBlock(b []byte) uint8 {
+	_ = b[8]
+	return sentinelPair(b) | sentinelPair(b[1:])<<1 | sentinelPair(b[2:])<<2 | sentinelPair(b[3:])<<3 |
+		sentinelPair(b[4:])<<4 | sentinelPair(b[5:])<<5 | sentinelPair(b[6:])<<6 | sentinelPair(b[7:])<<7
+}
+
 // hasSentinelAttackAnchor checks local syntax around candidate markers.
 // An opaque binary field is retained on any candidate. Promoting an
 // omitted value to an attack requires a local, actionable combination.
@@ -1268,21 +1274,28 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 		return true
 	}
 
-	// Fast single-pass scan anchored on 2-byte trigger pairs with 8-byte unrolled skipping
 	limit := len(raw) - 3
-	for i := 0; i < limit; i++ {
-		for i+8 <= limit &&
-			(sentinelAnchorLUT[raw[i]]|sentinelAnchorLUT[raw[i+1]]|sentinelAnchorLUT[raw[i+2]]|sentinelAnchorLUT[raw[i+3]]|
-				sentinelAnchorLUT[raw[i+4]]|sentinelAnchorLUT[raw[i+5]]|sentinelAnchorLUT[raw[i+6]]|sentinelAnchorLUT[raw[i+7]]) == 0 {
-			i += 8
+	var pending uint8
+	for base := 0; ; {
+		for pending == 0 && limit-base >= 8 {
+			pending = sentinelBlock(raw[base:])
+			base += 8
 		}
-		if i >= limit {
-			break
+		var i int
+		if pending != 0 {
+			i = base - 8 + bits.TrailingZeros8(pending)
+			pending &= pending - 1
+		} else {
+			if base >= limit {
+				break
+			}
+			i = base
+			base++
+			if sentinelPair(raw[i:]) == 0 {
+				continue
+			}
 		}
 		c0 := raw[i]
-		if sentinelAnchorLUT[c0] == 0 || sentinelSecondLUT[c0]&(uint64(1)<<(raw[i+1]&63)) == 0 {
-			continue
-		}
 		switch c0 {
 		case '<':
 			c1 := raw[i+1] | 0x20
