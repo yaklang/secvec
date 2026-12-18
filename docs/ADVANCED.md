@@ -1171,7 +1171,7 @@ under `user_agent_*`. Each timed pass starts with an empty cache.
 
 ### Public timing workloads
 
-These commands reproduce the v0.3.0 public workload on a checkout of the release. They use Go 1.22.12, Python 3.11+ and a local scratch directory. For Pure Go, change the build environment to `CGO_ENABLED=0`. All inputs are in memory before timing. The serial reference checks each observation. The worker count also sets `GOMAXPROCS`. The CLI uses batch size 16 and a warm-up of 512 inputs per worker by default.
+These commands reproduce the v0.3.5 public workload on a checkout of the release. They use Go 1.22.12, Python 3.11+ and a local scratch directory. For Pure Go, change the build environment to `CGO_ENABLED=0`. All inputs are in memory before timing. The serial reference checks each observation. The worker count also sets `GOMAXPROCS`. The CLI uses batch size 16 and a warm-up of 512 inputs per worker by default.
 
 ```sh
 umask 077
@@ -1198,11 +1198,11 @@ The [release data](../site/assets/data/benchmarks.json) includes complete input 
 
 | Input size | Documents | Payload mean / P99 µs | HTTP requests | HTTP mean / P99 µs | Shadow mean / P99 µs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1-128 B | 1,483 | 16.6 / 38.4 | 16,384 | 3.6 / 9.1 | 2.1 / 4.8 |
-| 129-512 B | 537 | 24.2 / 73.8 | 32,768 | 9.3 / 20.5 | 7.5 / 14.6 |
-| 513-2048 B | 478 | 47.8 / 153.6 | 10,240 | 19.9 / 41.4 | 18.4 / 35.1 |
-| 2049-8192 B | 607 | 177.9 / 496.1 | 4,096 | 61.7 / 122.0 | 59.8 / 112.7 |
-| 8193+ B | 449 | 778.0 / 2548.9 | 2,048 | 235.1 / 329.1 | 234.1 / 320.8 |
+| 1-128 B | 1,483 | 15.3 / 36.6 | 16,384 | 2.0 / 3.5 | 1.9 / 3.7 |
+| 129-512 B | 537 | 23.0 / 59.4 | 32,768 | 7.8 / 12.3 | 7.6 / 12.2 |
+| 513-2048 B | 478 | 46.8 / 149.0 | 10,240 | 16.3 / 27.1 | 16.0 / 26.9 |
+| 2049-8192 B | 607 | 174.9 / 518.1 | 4,096 | 44.8 / 63.7 | 44.6 / 65.2 |
+| 8193+ B | 449 | 730.2 / 2221.1 | 2,048 | 223.7 / 284.4 | 223.7 / 287.5 |
 
 The table uses one CGO worker on a shared M1 Ultra. Measure your own distribution before sizing a service. The benchmark also supports fixed arrival rates with `-rate`. Queue time is measured from scheduled arrival to service start. A busy machine can change both the service distribution and the sustained arrival rate.
 
