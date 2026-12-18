@@ -813,10 +813,15 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		if len(r.keys) > 0 {
 			if pending != nil && meta.copies == 0 {
 				pending.grams = r.keys
+				pending.normalizedKeys = r.normalized
 			} else {
 				// Identifiers need a complete prefix. A run can share one
-				// completed sketch across all of its logical fields.
-				projectGramKeys(&sc.Stats.RawSketch12, r.keys)
+				// completed sketch of the selected view across its fields.
+				if r.normalized {
+					projectGramKeys(&sc.Stats.NormSketch12, r.keys)
+				} else {
+					projectGramKeys(&sc.Stats.RawSketch12, r.keys)
+				}
 			}
 		}
 	}

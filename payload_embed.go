@@ -1256,10 +1256,10 @@ const (
 type rollingGramKeys [maxPendingScalar - 2]uint32
 
 type pendingSpectrum struct {
-	packed            uint64
-	n                 int
-	normalized, merge bool
-	grams             []uint32
+	packed                            uint64
+	n                                 int
+	normalized, merge, normalizedKeys bool
+	grams                             []uint32
 }
 
 func (p *pendingSpectrum) finishScalar(v []float32) {
@@ -1309,10 +1309,10 @@ func projectGramKeys(dst *[SketchDimCount]float32, keys []uint32) {
 }
 
 func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum) {
-	if decViewActive {
-		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.NormSketch12[:])
-	} else if pending != nil && len(pending.grams) != 0 {
+	if pending != nil && pending.normalizedKeys == decViewActive && len(pending.grams) != 0 {
 		projectGramKeys((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams)
+	} else if decViewActive {
+		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.NormSketch12[:])
 	} else {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.RawSketch12[:])
 	}

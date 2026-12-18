@@ -227,3 +227,58 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 		}
 	}
 }
+
+// A normalized transfer reuses the raw lane after raw EOF. Verify that
+// ranking, slot reuse and a simultaneous base64 sketch keep the same view.
+func TestRetainedNormalizedGramKeys(t *testing.T) {
+	var w HTTPRegionWorkspace
+	var r regionSketchKeys
+	rng := rand.New(rand.NewSource(7823))
+	for _, n := range []int{3, 4, 31, 63, 125, 126, 127, 128, 129, 254, 255, 256, 257, maxPendingRaw - 2} {
+		buf := make([]byte, n)
+		rng.Read(buf)
+		for _, merge := range []bool{false, true} {
+			r.Reset()
+			raw := r.DeferRegionRawSketch12(n + 2)
+			if r.normalized || r.DeferRegionNormSketch12(2) != nil || r.DeferRegionNormSketch12(n+3) != nil {
+				t.Fatal("invalid transfer or stale receiver")
+			}
+			keys := r.DeferRegionNormSketch12(n)
+			if len(keys) != n-2 || &raw[0] != &keys[0] || !r.normalized {
+				t.Fatalf("transfer of %d bytes", n)
+			}
+			var k uint32
+			for i, c := range buf {
+				k = k<<8 | uint32(asciiLowerLUT[c])
+				if i >= 2 {
+					keys[i-2] = k
+				}
+			}
+			var st ragel.StreamStats
+			st.Trans[1] = n + 1
+			st.B64Sketch12[3], st.B64Sketch12[6] = 0.1, -0.5
+			var got, want PVec2x
+			p := pendingSpectrum{n: n + 2, normalized: true, normalizedKeys: true, grams: keys, merge: merge}
+			saved := w.saveSpectrum(0, &got, &st, &p)
+			if saved != (!merge && n+2 <= 256) {
+				t.Fatalf("unexpected retention at %d, merge %v", n, merge)
+			}
+			if !saved {
+				p.finish(&got, &st)
+			}
+			clear(raw)
+			r.Reset()
+			if saved {
+				w.late[0].finish((*[88]float32)(got[:]))
+			}
+			fillNgramSketch12(buf, &st.NormSketch12)
+			ref := pendingSpectrum{n: n + 2, normalized: true, merge: merge}
+			ref.finish(&want, &st)
+			for i, x := range want {
+				if math.Float32bits(x) != math.Float32bits(got[i]) {
+					t.Fatalf("length %d merge %v dim %d got %v want %v", n, merge, i, got[i], x)
+				}
+			}
+		}
+	}
+}
