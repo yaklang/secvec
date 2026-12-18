@@ -133,31 +133,42 @@ func (m *uriSSRFModule) Register(b *ragel.Builder) {
 	wordByteMask := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
 	openAuthPrevMask := ragel.BuildByteSetMask("=\"' \t<(")
 
-	subs.uriAuth = b.RegisterTrackState("uri_auth_lex", false, func() ragel.TrackState {
-		return &uriAuthTrackState{spec: m.spec}
+	first := b.Reg("uri_authority_end")
+	subs.uriAuth = b.RegisterTrackState("uri_auth_lex", true, func() ragel.TrackState {
+		return &uriAuthTrackState{spec: m.spec, first: first}
 	})
 	subs.uriRedir = b.RegisterTrackState("uri_redir_lex", true, func() ragel.TrackState {
 		return &uriRedirTrackState{spec: m.spec}
 	})
 
-	b.OnMatch(b.GuardPrevInSet(wordByteMask, b.Lit("://")), func(ctx *ragel.ActionCtx) {
+	// The register stores one separator per track. Multiple separators
+	// need the preceding span closed in action order. Older versions of
+	// minirehs call the same observer on every match.
+	observe := func(ctx *ragel.ActionCtx) {
 		u := ctx.TrackState(subs.uriAuth).(*uriAuthTrackState)
-		u.begin(ctx, subs.uriAuth)
-		u.sawProtoSep = true
+		u.pending(ctx)
+		u.begin(ctx, ctx.MatchEnd())
+	}
+	capture, ok := any(b).(interface {
+		CaptureEndOrCall(ragel.RegID, ragel.Expr, ragel.ActionFunc)
 	})
-	b.OnMatch(ciLitGroupNoGate(b, "http:\\", "http:/\\", "https:\\", "https:/\\"), func(ctx *ragel.ActionCtx) {
-		u := ctx.TrackState(subs.uriAuth).(*uriAuthTrackState)
-		u.begin(ctx, subs.uriAuth)
-		u.seedBackslash()
-	})
-	b.OnMatch(b.GuardPrevBoundary(openAuthPrevMask, b.Lit("//")), func(ctx *ragel.ActionCtx) {
-		ctx.TrackState(subs.uriAuth).(*uriAuthTrackState).begin(ctx, subs.uriAuth)
-	})
+	for _, expr := range []ragel.Expr{
+		b.GuardPrevInSet(wordByteMask, b.Lit("://")),
+		ciLitGroupNoGate(b, "http:\\", "http:/\\", "https:\\", "https:/\\"),
+		b.GuardPrevBoundary(openAuthPrevMask, b.Lit("//")),
+	} {
+		if ok {
+			capture.CaptureEndOrCall(first, expr, observe)
+		} else {
+			b.OnMatch(expr, observe)
+		}
+	}
 }
 
 // ==================== Dormant Authority Lexer (classifyObfuscatedURLHost) ====================
 
 type uriAuthTrackState struct {
+	first        ragel.RegID
 	start        int
 	spec         *embedRulesSpec
 	active       bool
@@ -194,7 +205,10 @@ func (u *uriAuthTrackState) seedBackslash() {
 	u.seededBS = true
 }
 
-func (u *uriAuthTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
+func (u *uriAuthTrackState) EOFOnly() bool                    { return true }
+func (u *uriAuthTrackState) Step(*ragel.ActionCtx, byte) bool { return false }
+
+func (u *uriAuthTrackState) take(ctx *ragel.ActionCtx, b byte) bool {
 	if !u.active {
 		return false
 	}
@@ -251,28 +265,36 @@ func (u *uriAuthTrackState) Step(ctx *ragel.ActionCtx, b byte) bool {
 	return true
 }
 
-// The authority has no externally consumed effects until the track is
-// finished. A new separator closes any earlier span. Park the per-byte
-// observer but retain the EOF notification on this track.
-func (u *uriAuthTrackState) begin(ctx *ragel.ActionCtx, id ragel.SubMachineID) {
-	end := ctx.MatchEnd()
+func (u *uriAuthTrackState) pending(ctx *ragel.ActionCtx) {
+	if end := ctx.Reg(u.first); !u.active && end > 0 {
+		u.begin(ctx, int(end))
+	}
+}
+
+// A match action runs before the current byte steps the previous
+// active mask. A still-live span therefore passes the terminal byte
+// (notably a backslash) on to the new authority.
+func (u *uriAuthTrackState) begin(ctx *ragel.ActionCtx, end int) {
 	live := u.active && u.consume(ctx, end-1)
-	ctx.EnterSubMachine(id)
-	ctx.ParkSubMachine(id)
+	u.Reset()
 	u.active = true
 	u.start = end
-	// Match actions run before the old active mask steps the current
-	// byte. When an authority was still live the new one inherits that
-	// byte too (notably the backslash at the end of a second scheme).
 	if live {
 		u.start--
+	}
+	// The boundary guard for bare // excludes a preceding colon.
+	b := ctx.TrackBytes()
+	if b[end-1] == '\\' {
+		u.seedBackslash()
+	} else if end >= 3 && b[end-3] == ':' {
+		u.sawProtoSep = true
 	}
 }
 
 func (u *uriAuthTrackState) consume(ctx *ragel.ActionCtx, end int) bool {
 	track := ctx.TrackBytes()
 	for i := u.start; i < end; i++ {
-		if !u.Step(ctx, track[i]) {
+		if !u.take(ctx, track[i]) {
 			return false
 		}
 	}
@@ -281,6 +303,7 @@ func (u *uriAuthTrackState) consume(ctx *ragel.ActionCtx, end int) bool {
 }
 
 func (u *uriAuthTrackState) OnEOF(ctx *ragel.ActionCtx) {
+	u.pending(ctx)
 	if u.active {
 		u.consume(ctx, len(ctx.TrackBytes()))
 	}
