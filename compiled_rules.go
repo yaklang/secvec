@@ -315,7 +315,21 @@ type httpUAFlagIDs struct {
 	browserEngine ragel.FlagID
 }
 
+// Only flags consumed by the shared byte projection may be present.
+// Future flags automatically require the general segment projection.
+func wordRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
+	m := ragel.BuildFlagMask(
+		f.morphPureInt, f.morphPureFloat, f.morphPureAlpha, f.morphPureHex,
+		f.morphCleanIdent, f.morphStandardUUID, f.morphBoolLit,
+	)
+	for i := range m {
+		m[i] = ^m[i]
+	}
+	return m
+}
+
 type payloadRulesEngine struct {
+	wordReject        [ragel.FlagWords]uint64
 	primitiveFlags    [ragel.FlagWords]uint64
 	corroboratedFlags [ragel.FlagWords]uint64
 	prog              *ragel.Program
@@ -1425,6 +1439,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	}
 
 	return &payloadRulesEngine{
+		wordReject:        wordRejectFlags(&spec.flags),
 		primitiveFlags:    primitiveFlagMask(&spec.flags),
 		corroboratedFlags: corroboratedFlagMask(&spec.flags),
 		prog:              prog,

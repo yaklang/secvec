@@ -796,9 +796,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	meta := &w.views.fields[i]
 	w.embed.sc = sc
 	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
-	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 	var summary segmentSummary
-	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
 	if w.refocus && w.content.mode != ContentOff {
 		// Legacy Refocus can overwrite the lane with a window. Observers
 		// requested a profile for the entire original region.
@@ -822,11 +820,15 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			}
 		}
 	}
-	fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
-	if w.refocus && sc.Stats.BytesTotal < len(raw) {
-		w.refocused++
+	if featureplan.Eager || !w.projectScannedWord(raw, &v, pending) {
+		sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
+		summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
+		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
+		if w.refocus && sc.Stats.BytesTotal < len(raw) {
+			w.refocused++
+		}
+		finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
 	}
-	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
 	if reuseHTTPValues && repeated != nil {
 		// Save the input to screening. Every field still has its own
 		// metadata, context, peers, rank, evidence and admission.
@@ -1126,4 +1128,67 @@ func (s *identifierSelection) finish(n, limit int, discarded *int, highest *floa
 	*discarded += d
 	*highest = max(*highest, h)
 	return keys
+}
+
+var nonFieldWord = func() [4]uint64 {
+	m := ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+	for i := range m {
+		m[i] = ^m[i]
+	}
+	return m
+}()
+
+// Preserve scan order and HTTP observations for every candidate.
+// Refocus and audits also consume the segment summary.
+func (w *HTTPRegionWorkspace) projectScannedWord(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+	st := &w.embed.sc.Stats
+	return !st.HasDecoded && st.B64Len == 0 && !w.refocus && w.audit.contentMin() == 0 &&
+		w.projectRawWord(raw, v2, pending)
+}
+
+// Dotted names can activate rules. Require the completed raw track,
+// including EOF effects, to confirm the only signals are morphological.
+func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+	ws, eng := &w.embed, w.engine
+	sc := ws.sc
+	st := &sc.Stats
+	n := len(raw)
+	if n == 0 || st.BytesTotal != n || st.HasAnyRawByte(&nonFieldWord) ||
+		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 ||
+		st.NullBytes != 0 || st.NestedLayers != 0 || st.URLEncBytes != 0 ||
+		sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.wordReject) || eng.hasWordEffects(sc) ||
+		hasAnyChainActivity(sc, eng.prog.NumChains(), false, false) {
+		return false
+	}
+	// Keep the independent byte-level checks (including compressed
+	// headers and qualified names). No byte in this alphabet can be a
+	// GhostBits lead, a rule/config delimiter or a whitespace boundary.
+	absent := absentClassical(sc, ragel.TrackRaw, eng)
+	if cm, ok := inspectClassicalView(raw, "", st.RawByteMask, n, true, absent); ok || cm != (classicalInspectMatch{}) {
+		return false
+	}
+	ws.witness = segmentWitness{ready: true, decodedReady: true}
+	ws.cv.syncFromStats(st)
+	eng.projectByteStats(sc, n, n, 0, v2)
+	if v2[DimB64JWTLike] >= .85 && st.RawTrim.LastByte != '.' {
+		v2[Dim2xSuppressCleanStruct] = .95
+	}
+	projectSpectrum(v2, st, n, nil, false, nil, pending)
+	return true
+}
+
+// Some grammar observations live in slots even if no flag was set.
+// Use the full document path whenever an operator or genre may be active.
+func (eng *payloadRulesEngine) hasWordEffects(sc *ragel.Scratch) bool {
+	f := &eng.slots
+	return sc.TrackSlot(ragel.TrackRaw, f.arithProbeScore)|
+		sc.TrackSlot(ragel.TrackRaw, f.jsModuleHdr)|
+		sc.TrackSlot(ragel.TrackRaw, f.jsIdioms)|
+		sc.TrackSlot(ragel.TrackRaw, f.js0xRefs)|
+		sc.TrackSlot(ragel.TrackRaw, f.srcDecls)|
+		sc.TrackSlot(ragel.TrackRaw, f.srcKeywords)|
+		sc.TrackSlot(ragel.TrackRaw, f.mdMarkers)|
+		sc.TrackSlot(ragel.TrackRaw, f.htmlBlocks)|
+		sc.TrackSlot(ragel.TrackRaw, f.proseWords)|
+		sc.TrackSlot(ragel.TrackRaw, f.semiCommaExtra) != 0
 }

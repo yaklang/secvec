@@ -643,25 +643,15 @@ func (projection payloadProjection) projectScannedSegment(
 		origLen = len(morphSrc)
 	}
 
-	half := n / 2
-	digits, alphas, uppers, lowers, hexChars, b64Chars := st.Digits, st.Alphas, st.Uppers, st.Lowers, st.HexChars, st.B64Chars
-	spaces, weirdSpaces, ctrls, highBytes, symbols, distinctSyms := st.Spaces, st.WeirdSpaces, st.Ctrls, st.HighBytes, st.Symbols, st.DistinctSyms
+	spaces, weirdSpaces, ctrls, highBytes, symbols := st.Spaces, st.WeirdSpaces, st.Ctrls, st.HighBytes, st.Symbols
 	slashes, backslashes, quotesSingle, quotesDouble, quotesTick := st.Slashes, st.Backslashes, st.QuotesSingle, st.QuotesDouble, st.QuotesTick
-	vowels, caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := st.Vowels, st.CaseFlips, st.AlphaAdj, st.RepeatAdj, st.PeriodicAdj, st.TokenSwitches
+	vowels, alphas, uppers := st.Vowels, st.Alphas, st.Uppers
 	maxNest := st.RawMaxBracketNest
 	bracketImbalance := st.RawBracketImb
 	fn := float64(n)
 	validUTF8 := highBytes == 0 || st.ValidUTF8
 
-	// Group 1A [0..7]
-	_ = hexChars
-	v2[DimNumericPurity] = computeNumericPurityTrack(ws.sc, eng, n, digits, symbols, alphas)
-	v2[DimAlphaIdentPurity] = computeAlphaIdentPurityTrack(ws.sc, eng, n, alphas, digits, symbols, spaces)
-	v2[DimHashLike] = computeHashUUIDLikeTrack(ws.sc, eng, digits, alphas)
-	v2[DimB64JWTLike] = computeB64JWTLikeTrack(ws.sc, eng, n, b64Chars, uppers, lowers, digits, caseFlips, ws.cv.b64Len)
-	if v2[DimB64JWTLike] >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
-		v2[DimAlphaIdentPurity] = 0.28
-	}
+	eng.projectByteStats(ws.sc, n, origLen, ws.cv.b64Len, v2)
 	v2[DimStructuredLike] = computeStructuredLikeTrack(
 		ws.sc, ragel.TrackRaw, eng,
 		ws.sc.TrackHasFlag(ragel.TrackRaw, flags.xmlCloseTag),
@@ -674,31 +664,6 @@ func (projection payloadProjection) projectScannedSegment(
 		rawBin += float64(highBytes) / fn
 	}
 	v2[DimBinaryCtrlRatio] = clamp01(rawBin * 2.5)
-
-	// Group 1B [8..15]
-	if origLen < len(scalarLenLog) {
-		v2[DimPayloadLenLog] = scalarLenLog[origLen]
-	} else {
-		v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
-	}
-	v2[DimShannonEntropy] = clamp01(shannonEntropyMasked(&st.Freq, &st.RawByteMask, n) / 8.0)
-	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
-		v2[DimEntropyJump] = clamp01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
-	}
-	denomSym := n
-	if denomSym > 20 {
-		denomSym = 20
-	}
-	v2[DimSymbolRichness] = clamp01(float64(distinctSyms) / float64(denomSym))
-	v2[DimSymbolDensity] = clamp01(float64(symbols) / fn)
-	if alphaAdj > 0 {
-		v2[DimCaseFlipRate] = clamp01(float64(caseFlips) / float64(alphaAdj) * 1.6)
-	}
-	if n > 2 {
-		runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
-		v2[DimRepeatRunRatio] = clamp01(runScore)
-		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
-	}
 
 	// Group 1C [16..23]
 	v2[DimURLEncodeDensity] = clamp01(float64(ws.cv.urlEncBytes) / math.Max(float64(len(seg)), 1.0) * 1.5)
@@ -801,16 +766,6 @@ func (projection payloadProjection) projectScannedSegment(
 		v2[DimWeirdWhitespace] = clamp01(float64(weirdSpaces+ws.cv.commentHits) / float64(spaces+ws.cv.commentHits))
 	}
 	v2[DimEscapeDensity] = clamp01(float64(backslashes+ws.cv.hexUniEsc) / math.Max(fn, 6.0) * 4.0)
-	if half >= 4 {
-		var l1 float64
-		tailN := float64(n - half)
-		headN := float64(half)
-		for r := 0; r < 6; r++ {
-			l1 += math.Abs(float64(st.HeadRoles[r])/headN - float64(st.TailRoles[r])/tailN)
-		}
-		v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
-	}
-
 	// Without chain activity the operator scores and the merged bigram
 	// matrix above are zero. Stand-alone flags, literal syntax, packing
 	// and binary density can still change the vector. Document and
@@ -1173,6 +1128,59 @@ func (projection payloadProjection) projectScannedSegment(
 	}
 	projectSpectrum(v2, st, n, bg, decViewActive, base64, pending)
 	return primitives
+}
+
+// projectByteStats writes the byte statistics shared by every scanned
+// field and segment. Its denominators use the selected morphology span
+// except for the length coordinate, which also accounts for its document.
+func (eng *payloadRulesEngine) projectByteStats(sc *ragel.Scratch, n, origLen, b64Len int, v2 *PVec2x) {
+	st := &sc.Stats
+	half := n / 2
+	digits, alphas, uppers, lowers, b64Chars := st.Digits, st.Alphas, st.Uppers, st.Lowers, st.B64Chars
+	symbols, distinctSyms := st.Symbols, st.DistinctSyms
+	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := st.CaseFlips, st.AlphaAdj, st.RepeatAdj, st.PeriodicAdj, st.TokenSwitches
+	fn := float64(n)
+	v2[DimNumericPurity] = computeNumericPurityTrack(sc, eng, n, digits, symbols, alphas)
+	v2[DimAlphaIdentPurity] = computeAlphaIdentPurityTrack(sc, eng, n, alphas, digits, symbols, st.Spaces)
+	v2[DimHashLike] = computeHashUUIDLikeTrack(sc, eng, digits, alphas)
+	v2[DimB64JWTLike] = computeB64JWTLikeTrack(sc, eng, n, b64Chars, uppers, lowers, digits, caseFlips, b64Len)
+	if v2[DimB64JWTLike] >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
+		v2[DimAlphaIdentPurity] = 0.28
+	}
+	// Group 1B [8..15]
+	if origLen < len(scalarLenLog) {
+		v2[DimPayloadLenLog] = scalarLenLog[origLen]
+	} else {
+		v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
+	}
+	v2[DimShannonEntropy] = clamp01(shannonEntropyMasked(&st.Freq, &st.RawByteMask, n) / 8.0)
+	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
+		v2[DimEntropyJump] = clamp01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
+	}
+	denomSym := n
+	if denomSym > 20 {
+		denomSym = 20
+	}
+	v2[DimSymbolRichness] = clamp01(float64(distinctSyms) / float64(denomSym))
+	v2[DimSymbolDensity] = clamp01(float64(symbols) / fn)
+	if alphaAdj > 0 {
+		v2[DimCaseFlipRate] = clamp01(float64(caseFlips) / float64(alphaAdj) * 1.6)
+	}
+	if n > 2 {
+		runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
+		v2[DimRepeatRunRatio] = clamp01(runScore)
+		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
+	}
+
+	if half >= 4 {
+		var l1 float64
+		tailN := float64(n - half)
+		headN := float64(half)
+		for r := 0; r < 6; r++ {
+			l1 += math.Abs(float64(st.HeadRoles[r])/headN - float64(st.TailRoles[r])/tailN)
+		}
+		v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
+	}
 }
 
 var nonScalarBytes = func() [4]uint64 {

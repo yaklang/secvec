@@ -129,3 +129,66 @@ func TestShortDecimalCompleteDomain(t *testing.T) {
 		}
 	}
 }
+
+// A clean-looking alphabet alone is insufficient. Compare every coordinate
+// before selection and after deferred materialization on the same scratch.
+func TestScannedWordProjection(t *testing.T) {
+	e := getRulesEngine()
+	ws := e.acquireWorkspace()
+	defer e.releaseWorkspace(ws)
+	w := HTTPRegionWorkspace{engine: e}
+	w.embed.sc = ws.sc
+	opts := ragel.StreamOptions{
+		EnableInlineDecode: true, MaxDecodeBytes: 8192, EnableBase64Peek: true,
+		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true,
+		EnableSketch12: true, SkipLegacyMaterialize: true, CollectChainPositions: true,
+		SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog | 1<<e.subs.regionGrams,
+	}
+	check := func(raw []byte) bool {
+		t.Helper()
+		sc := ws.sc
+		if err := e.prog.ScanStreamBatch([][]byte{raw}, 0, opts, []*ragel.Scratch{sc}); err != nil {
+			t.Fatal(err)
+		}
+		var eager, late, want PVec2x
+		var p pendingSpectrum
+		w.embed.witness = segmentWitness{rawOK: true, ghostOK: true}
+		if !w.projectScannedWord(raw, &eager, nil) {
+			return false
+		}
+		if c := &w.embed.witness; !c.ready || c.ghostOK || c.rawOK || c.decodedOK {
+			t.Fatal("stale field observation")
+		}
+		if !w.projectScannedWord(raw, &late, &p) || p.n != len(raw) {
+			t.Fatal("missing deferred projection")
+		}
+		p.finish(&late, &sc.Stats)
+
+		var sum segmentSummary
+		sp := SegmentSpan{End: len(raw), Kind: SegKindPlain}
+		summarizePreScannedSegment(e, ws, raw, sp, 0, &sum)
+		fullProjection.projectScannedSegment(e, ws, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, false, false, &sum, &want, nil)
+		finalizeSingleSegmentGenre(&want, &sum, SensitivityBalanced)
+		for j, x := range want {
+			if math.Float32bits(x) != math.Float32bits(eager[j]) || math.Float32bits(x) != math.Float32bits(late[j]) {
+				t.Fatalf("%q dim %d eager %v deferred %v full %v", raw, j, eager[j], late[j], x)
+			}
+		}
+		return true
+	}
+	for _, v := range []string{"part--", "OSY-Yf1sTedeX9MN", "v1%2E2", "abc/def", "part\x00", "field x"} {
+		if check([]byte(v)) {
+			t.Fatalf("missing fallback for %q", v)
+		}
+	}
+	for _, v := range []string{"1.27.85", "v7.2_01", strings.Repeat("rev2.37.", 22)} {
+		if !check([]byte(v)) {
+			t.Fatalf("did not project %q", v)
+		}
+	}
+	sample := []byte("v7.2001.x")
+	for i := 0; i < 256; i++ {
+		sample[5] = byte(i)
+		check(sample)
+	}
+}
