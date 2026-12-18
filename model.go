@@ -3066,7 +3066,7 @@ func (m *Model) MarshalBinary() ([]byte, error) {
 		ver = modelFormatVersionV3
 	}
 	var payload bytes.Buffer
-	gz, err := gzip.NewWriterLevel(&payload, gzip.BestCompression)
+	gz, err := gzip.NewWriterLevel(&payload, gzip.BestSpeed)
 	if err != nil {
 		return nil, err
 	}

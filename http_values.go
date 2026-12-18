@@ -103,6 +103,7 @@ type httpValueScratch struct {
 	lazyRatios                              bool
 	globalPeaks                             *httpPeakPlan
 	active, filtering, reviewing, blockPass bool
+	hardAnomaly                             bool
 	requestHit, requestHigh                 bool // before protocol, profile and behavior overrides
 	shadowing                               bool
 	basis                                   HTTPBehaviorBasis
@@ -140,7 +141,11 @@ type httpValueSlot struct {
 	sqlEvidence, markupPair, passive, isolatedLink          bool
 	computed, launch, eventLabel, clickCaption, history     bool
 	timing                                                  bool
-	uncorroborated, codeOrDocSuppressed                     bool
+	uncorroborated, codeOrDocSuppressed, verifiedCodeDoc    bool
+	cleanBare, macroURL                                     bool
+	verifiedTemplate, verifiedORM, verifiedStructuredDoc    bool
+	activeTagSink, subshellCmd, hardSubshell, arithProbe    bool
+	evidenceTier                                            uint8
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
 }
@@ -198,13 +203,49 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.canary = dst.canary || sc.TrackHasFlag(tr, e.flags.oastCanaryHost)
 			}
 		}
-		if v[DimPrimXSSEventProto] > 0 {
+		if v[DimPrimXSSEventProto] > 0 || v[DimPrimXSSTagDOM] > 0 {
 			dst.eventAttr = sc.TrackChainHits(ragel.TrackRaw, e.ids.xssEventAttr) > 0 ||
 				x.decoded() && sc.TrackChainHits(ragel.TrackDecoded, e.ids.xssEventAttr) > 0
+			if !st.HasFences {
+				rawSlice := w.frame.batch.rawSlices[index]
+				hasIframe := indexFoldBytes(rawSlice, "<iframe") >= 0 ||
+					(x.decoded() && indexFoldBytes(sc.NormBytes(), "<iframe") >= 0)
+				for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+					if tr == ragel.TrackDecoded && !x.decoded() {
+						break
+					}
+					if sc.TrackHasFlag(tr, e.flags.hardXSS) ||
+						sc.TrackUnfencedHits(tr, e.ids.xssScriptOpen) > 0 ||
+						(v[DimPrimXSSTagDOM] > 0 && sc.TrackUnfencedHits(tr, e.ids.xssPseudoProto) > 0) ||
+						(hasIframe && sc.TrackUnfencedHits(tr, e.ids.xssEventAttr) > 0) {
+						dst.activeTagSink = true
+					}
+				}
+			}
 		}
 		if v[DimPrimTemplateExpr] > 0 || v[Dim2xSubSSTIEngine] > 0 {
 			dst.template = sc.TrackChainHits(ragel.TrackRaw, e.ids.sstiExprGadget) > 0 ||
-				x.decoded() && sc.TrackChainHits(ragel.TrackDecoded, e.ids.sstiExprGadget) > 0
+				sc.TrackChainHits(ragel.TrackRaw, e.ids.sstiReflect) > 0 ||
+				x.decoded() && (sc.TrackChainHits(ragel.TrackDecoded, e.ids.sstiExprGadget) > 0 ||
+					sc.TrackChainHits(ragel.TrackDecoded, e.ids.sstiReflect) > 0)
+			if !st.HasFences && (sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore) >= 90 ||
+				(x.decoded() && sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) >= 90)) {
+				dst.arithProbe = true
+			}
+		}
+		if !st.HasFences && (v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0 || v[Dim2xSubCMDiUnix] > 0) {
+			for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+				if tr == ragel.TrackDecoded && !x.decoded() {
+					break
+				}
+				if sc.TrackUnfencedHits(tr, e.ids.cmdSubshell) > 0 ||
+					sc.TrackHasFlag(tr, e.flags.hardCmdUnix) {
+					dst.hardSubshell = true
+					dst.subshellCmd = true
+				} else if sc.TrackHasFlag(tr, e.flags.shellDelay) {
+					dst.subshellCmd = true
+				}
+			}
 		}
 		if s.reviewing {
 			dst.captureReviewTracks(sc, e)
@@ -227,7 +268,7 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				(f.loc == LocBody || f.loc == LocQuery) && !isNavigationTarget(f.name) && x[DimValueMixed] == 0 {
 				dst.placement = locateOperand(e, sc, w.frame.batch.rawSlices[index], payloadSignals(v).active)
 			}
-			dst.verified = w.verifyStructure(index, meta, sc, v)
+			dst.verified = w.verifyStructure(index, meta, sc, v, dst)
 			if w.budget.timingSeen && w.budget.timingHost != nil && v[Dim2xEvasionPackerObfusc] == .92 {
 				dst.timing = timingCookie(f, meta, sc, w.engine, v, w.budget.timingHost)
 			}
@@ -245,8 +286,85 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 			}
 			dst.context(f, meta, sc, e, v)
 			dst.captureProvenance(w.frame.batch.rawSlices[index], f, meta, sc, e, v)
+			dst.evidenceTier = computeSlotEvidenceTier(dst, sc, e, st, v)
 		}
 	}
+}
+
+func (s *httpValueSlot) isVerifiedBenignSyntax(r *HTTPRegion) bool {
+	if s == nil || r == nil {
+		return false
+	}
+	if !(s.verifiedTemplate || s.verifiedORM || s.verifiedStructuredDoc ||
+		(s.codeOrDocSuppressed && s.verifiedCodeDoc) ||
+		((s.cleanBare || s.macroURL) && s.resolution == HTTPResolvedMetadataURL)) {
+		return false
+	}
+	return r.Vector[DimHTTPParamRepeated] == 0 &&
+		r.Vector[DimHTTPParamComplete] != 0 &&
+		r.Vector[DimHTTPParamIncomplete] == 0 &&
+		r.Vector[DimHTTPParamContainerConflict] == 0
+}
+
+func computeSlotEvidenceTier(dst *httpValueSlot, sc *ragel.Scratch, e *payloadRulesEngine, st *ragel.StreamStats, v *PVec2x) uint8 {
+	if dst == nil || sc == nil || e == nil || st == nil || st.HasFences ||
+		dst.verifiedTemplate || dst.verifiedORM || dst.verifiedStructuredDoc ||
+		(dst.codeOrDocSuppressed && dst.verifiedCodeDoc) {
+		return 0
+	}
+	id, fl := &e.ids, &e.flags
+	var tier uint8
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !dst.vector.decoded() {
+			break
+		}
+		if sc.TrackSlot(tr, e.slots.arithProbeScore) >= 90 ||
+			sc.TrackHasFlag(tr, fl.sstiDoubleBraceGadget) ||
+			sc.TrackHasFlag(tr, fl.hardSSTIStandalone) ||
+			sc.TrackUnfencedHits(tr, id.sstiReflect) > 0 ||
+			(sc.TrackUnfencedHits(tr, id.sstiExprGadget) > 0 && !sc.TrackHasFlag(tr, fl.templateOperand)) ||
+			sc.TrackHasFlag(tr, fl.hardSQLUnionNull) ||
+			sc.TrackHasFlag(tr, fl.sqlSleepCall) ||
+			sc.TrackHasFlag(tr, fl.quotedMutation) ||
+			sc.TrackUnfencedHits(tr, id.sqlTimeBlind) > 0 ||
+			sc.TrackUnfencedHits(tr, id.sqlTimeDirect) > 0 ||
+			sc.TrackUnfencedHits(tr, id.sqlErrorSys) > 0 ||
+			sc.TrackUnfencedHits(tr, id.sqlQuoteTaut) > 0 ||
+			sc.TrackUnfencedHits(tr, id.sqlBareTaut) > 0 ||
+			(sc.TrackUnfencedHits(tr, id.sqlUnionCore) > 0 && (!sc.TrackHasFlag(tr, fl.standaloneSQL) || sc.TrackHasFlag(tr, fl.doubleDash))) ||
+			(sc.TrackHasFlag(tr, fl.hardSQLCore) && (!sc.TrackHasFlag(tr, fl.standaloneSQL) || sc.TrackHasFlag(tr, fl.doubleDash))) ||
+			sc.TrackHasFlag(tr, fl.hardXSS) ||
+			sc.TrackHasFlag(tr, fl.inlineTagOnEvent) ||
+			sc.TrackHasFlag(tr, fl.xmlNsScriptSink) ||
+			sc.TrackUnfencedHits(tr, id.xssScriptOpen) > 0 ||
+			sc.TrackUnfencedHits(tr, id.xssPseudoProto) > 0 ||
+			(sc.TrackUnfencedHits(tr, id.xssEventAttr) > 0 && (sc.TrackUnfencedHits(tr, id.xssDangerTagSink) > 0 || sc.TrackUnfencedHits(tr, id.xssDirectCall) > 0)) ||
+			dst.launch ||
+			sc.TrackHasFlag(tr, fl.hardCmdUnix) ||
+			sc.TrackHasFlag(tr, fl.hardCmdWin) ||
+			sc.TrackUnfencedHits(tr, id.cmdShellExec) > 0 ||
+			sc.TrackUnfencedHits(tr, id.cmdSubshell) > 0 ||
+			sc.TrackUnfencedHits(tr, id.cmdWinPS) > 0 ||
+			sc.TrackUnfencedHits(tr, id.webshellExecIn) > 0 ||
+			sc.TrackUnfencedHits(tr, id.webshellPHP) > 0 ||
+			sc.TrackHasFlag(tr, fl.xxeActive) ||
+			sc.TrackHasFlag(tr, fl.hardXXE) ||
+			sc.TrackUnfencedHits(tr, id.xxePHPFilter) > 0 ||
+			sc.TrackUnfencedHits(tr, id.jndiLookup) > 0 ||
+			sc.TrackHasFlag(tr, fl.oastCanaryHost) ||
+			sc.TrackHasFlag(tr, fl.highRiskSSRF) ||
+			sc.TrackHasFlag(tr, fl.hardDeserPHPPy) ||
+			sc.TrackHasFlag(tr, fl.hardJavaSorted) ||
+			(sc.TrackHasFlag(tr, fl.hardFastjsonType) && sc.TrackHasFlag(tr, fl.hardFastjsonPkg)) ||
+			(sc.TrackUnfencedHits(tr, id.pathSensitiveFile) > 0 && (sc.TrackUnfencedHits(tr, id.pathDotDotMulti) > 0 || sc.TrackHasFlag(tr, fl.highRiskFile))) {
+			return 4
+		}
+		if hasCompletedAttackChain(sc, e, tr) &&
+			v[Dim2xSuppressSourceCode] < .5 && v[Dim2xSuppressProse] < .5 && v[Dim2xSuppressArticleHTML] < .5 {
+			tier = 3
+		}
+	}
+	return tier
 }
 
 func (x *HTTPValueVector) decoded() bool { return x[DimValueDecoded] != 0 }

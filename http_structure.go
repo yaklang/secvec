@@ -107,6 +107,13 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 			report.Fields[j].Vector[DimHTTPParamRepeated] != 0 {
 			return 0
 		}
+		if (w.values.slots[rank.Slot].verifiedTemplate || w.values.slots[rank.Slot].verifiedORM || w.values.slots[rank.Slot].verifiedStructuredDoc) &&
+			(report.Fields[j].Vector[DimHTTPParamRepeated] != 0 ||
+				report.Fields[j].Vector[DimHTTPParamComplete] == 0 ||
+				report.Fields[j].Vector[DimHTTPParamIncomplete] != 0 ||
+				report.Fields[j].Vector[DimHTTPParamContainerConflict] != 0) {
+			return 0
+		}
 		if w.views.fields[report.Fields[j].Index].encodedLabels && (w.context.cues != 1 || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
 			return 0
 		}
@@ -116,7 +123,8 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 		}
 		// A nested, entity-quoted record only explains a single cue.
 		// A repeated parent can change which value the application uses.
-		if proof == HTTPResolvedMetadata && w.values.slots[rank.Slot].vector[DimValueHTMLEntities] > 0 &&
+		if proof == HTTPResolvedMetadata && !w.values.slots[rank.Slot].verifiedStructuredDoc &&
+			w.values.slots[rank.Slot].vector[DimValueHTMLEntities] > 0 &&
 			(w.context.cues != 1 || report.Fields[j].Vector[DimHTTPParamRepeated] != 0) {
 			return 0
 		}
@@ -136,7 +144,7 @@ func (w *HTTPRegionWorkspace) verifiedResolution(report *HTTPRegionReport, requi
 	return why
 }
 
-func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *ragel.Scratch, v *PVec2x) HTTPResolution {
+func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *ragel.Scratch, v *PVec2x, dst *httpValueSlot) HTTPResolution {
 	f := w.frame.batch.slots[index]
 	e := w.engine
 	if m.truncated || m.broken || m.conflict || m.overflow || m.identifier {
@@ -148,8 +156,18 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if m.encodedLabels && f.loc == LocCookie {
 		return HTTPResolvedMetadata
 	}
-	if v[DimPrimSQLDML] >= minHTTPValueRisk {
-		if reportQueryField(f, m, sc, e, v) || w.context.readPath != "" && w.publishedRead(f, m, sc, v) {
+	if v[DimPrimSQLDML] >= minHTTPValueRisk || v[DimPrimSQLFunc] >= minHTTPValueRisk ||
+		v[DimPrimTautology] >= minHTTPValueRisk || v[Dim2xSubSQLiTimeError] >= minHTTPValueRisk ||
+		v[Dim2xSubSQLiUnionStack] >= minHTTPValueRisk {
+		if v[DimPrimSQLDML] >= minHTTPValueRisk &&
+			(reportQueryField(f, m, sc, e, v) || w.context.readPath != "" && w.publishedRead(f, m, sc, v)) {
+			return HTTPResolvedReportQuery
+		}
+		if uint(index) < uint(len(w.frame.batch.rawSlices)) &&
+			verifiedORMQuery(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+			if dst != nil {
+				dst.verifiedORM = true
+			}
 			return HTTPResolvedReportQuery
 		}
 	}
@@ -173,8 +191,39 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		}
 		if simple && displayField(e, sc, m.container == httpJSON) ||
 			quotedJSONDisplay(f, m, sc, e) || w.context.xml && escapedXMLDisplay(f, m, sc, e) {
+			if dst != nil && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
+				verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+				dst.verifiedTemplate = true
+			}
 			return HTTPResolvedTemplate
 		}
+	}
+	if (v[DimPrimTemplateExpr] >= minHTTPValueRisk || v[Dim2xSubSSTIEngine] >= minHTTPValueRisk ||
+		sc.HasFlag(e.flags.erbOpenTag) || sc.HasFlag(e.flags.tmplDelims) ||
+		(v[DimPrimPathTraversal] >= minHTTPValueRisk && hasPugExtensionCue(w.frame.batch.rawSlices, index, sc))) &&
+		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
+		verifiedDeclarativeTemplate(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		if dst != nil {
+			dst.verifiedTemplate = true
+		}
+		return HTTPResolvedTemplate
+	}
+	if (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk || v[DimPrimPathTraversal] >= minHTTPValueRisk) &&
+		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
+		verifiedInertXMLDocument(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		if dst != nil {
+			dst.verifiedStructuredDoc = true
+		}
+		return HTTPResolvedMetadata
+	}
+	if (v[DimPrimDeserMagic] >= minHTTPValueRisk || v[Dim2xSubDeserJavaJSON] >= minHTTPValueRisk ||
+		v[Dim2xFormatProtoAnomaly] >= minHTTPValueRisk || v[DimPrimPathTraversal] >= minHTTPValueRisk) &&
+		uint(index) < uint(len(w.frame.batch.rawSlices)) &&
+		verifiedInertCodeConfigSnippet(w.frame.batch.rawSlices[index], f, m, sc, e, v) {
+		if dst != nil {
+			dst.verifiedStructuredDoc = true
+		}
+		return HTTPResolvedMetadata
 	}
 	if !simple {
 		return 0

@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="site/assets/img/hero-banner.svg" alt="SecVec v0.3.1 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
+  <img src="site/assets/img/hero-banner.svg" alt="SecVec v0.3.5 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
 </p>
 
 # SecVec
 
 [![CI](https://github.com/yaklang/secvec/actions/workflows/ci.yml/badge.svg)](https://github.com/yaklang/secvec/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.3.1)
-[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.3.1)
+[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.3.5)
+[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.3.5)
 [![License](https://img.shields.io/badge/license-MIT-177669.svg)](LICENSE)
 
 **Context-Aware Security Detection & HTTP Traffic Intelligence**
@@ -15,9 +15,9 @@
 
 SecVec is a Go library for examining **arbitrary bytes** or **one HTTP request**. It runs locally on the CPU and ships with its own classifiers. A gateway, WAF, NDR sensor or proxy can use the result to triage alerts, inspect an API parameter or locate evidence in a long document.
 
-**v0.3.1** refines HTTP chain-completion provenance, genre-consistent field screening, bounded bulk-reserve workers, business workload classification, operational review/incomplete bucketing and telemetry/enforcement validation on `minirehs v0.2.5`, while keeping the unified result, coverage contract and all 15 embedded models unchanged. Start with a mirrored copy of traffic. The caller owns enforcement. Optional semantic ranking needs separate models.
+**v0.3.5** adds checks for UTF-16 narrowing casts (Ghost Bits), ambiguous HTTP framing, proxy trust headers, and structured XML, GraphQL, Protobuf and multipart inputs. `SerializedContentFlags` identifies serialized formats independently of threat alerts. `SentinelSwept()` reports bounded checks of omitted data. `HTTPRegionReport.VerifiedBusinessRead()` checks scan coverage and field selection together. The release also adds business context and request-response analysis with `AnalyzeExchangeInto`. Start with mirrored traffic. The caller owns enforcement. Optional semantic ranking needs separate models.
 
-[Website / 中文](https://yaklang.io/secvec/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.1)
+[Website / 中文](https://secvec.yaklang.com/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.5)
 
 **For maintainers · 算法维护**　SecVec 基础攻击检测进入长尾维护阶段。遇到大面积漏报、误报或覆盖下降时，优先解决共同根因。参见[长尾排查与主要矛盾处理方法](CONTRIBUTING.md)。
 
@@ -28,7 +28,7 @@ Use Go **1.22.12** or later. In an existing module, run just the last command.
 ```sh
 mkdir secvec-demo && cd secvec-demo
 go mod init example.org/secvec-demo
-go get github.com/yaklang/secvec@v0.3.1
+go get github.com/yaklang/secvec@v0.3.5
 ```
 
 Both `CGO_ENABLED=0` and `CGO_ENABLED=1` work. The latter requires a C compiler. The `minirehs_regions` tag enables the structured HTTP detector with either backend. The two programs below are independent. Save one at a time as `main.go`.
@@ -124,6 +124,7 @@ Check the returned error first. [DetectionResult](detection_result.go) owns its 
 | `Uncertainty` | Flags can coexist, including unverified capture, limited syntax, missing score or an ambiguous context. |
 | `Alert` and `Review` | Native detection and unresolved review. An alert can coexist with a coverage gap. Report reviews separately from detections. |
 | `ProtocolAnomaly` and `PolicyViolation` | Protocol observations and HTTP profile flags. Either can occur on a benign request. |
+| `SerializedContent` | Format-verified serialized object or archive flags (`HasSerializedContent()`, `SerializedFormats()`). Populated for both benign serialized containers (`Alert=false`) and dangerous gadget chains (`Alert=true`). |
 
 Call `advice, err := result.Recommend(sv.DetectionPolicy{})`. The zero policy preserves native alerts on complete, resolved inputs, recommends review on incomplete or unresolved inputs and disables block advice. A [Recommendation](detection_result.go) contains `Alert`, `Review` and `Block`.
 
@@ -166,48 +167,51 @@ The payload detector combines local evidence with document features such as code
 
 ## Detection quality
 
-The [frozen engine](https://github.com/yaklang/secvec/commit/0dc38e265d5a738a3c605892c8fa80cbf1bb51d4) uses the embedded models. The HTTP comparisons use `DetectInto` with `DefaultHTTPScreenConfig`, the default record representation and no profile. Counts are paired against v0.2.12. CGO and Pure Go agreed on these decisions.
+The [frozen v0.3.5 engine](https://github.com/yaklang/secvec/commit/2584beaf589087b93d6f1e1d934444e80da5eaed) uses the embedded models. The HTTP comparisons use `DetectInto` with `DefaultHTTPScreenConfig`, both the default wire/record path and trusted upstream reconstruction (`records`), and no profile. CGO and Pure Go returned zero decision drift across all 55 evaluation checks.
 
 | Input and API | Positive / negative | Hits (rate) | Misses | False alerts (rate) | Review | Incomplete |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Wild · `DetectPayload` 128d | 1,709 / 1,845 | 1,626 (95.14%) | 83 | 4 (0.217%) | 3 (0.084%) | 0 (0.000%) |
-| Wild · `DetectPayload` 64d | 1,709 / 1,845 | 1,608 (94.09%) | 101 | 4 (0.217%) | 4 (0.113%) | 0 (0.000%) |
-| WCP · all seven panels | 39,738 / 760,000 | 39,644 (99.76%) | 94 | 190 (0.025%) | 3,333 (0.417%) | 2,340 (0.293%) |
-| WCP · included subset | 10,000 / 10,000 | 9,976 (99.76%) | 24 | 1 (0.010%) | 47 (0.235%) | 34 (0.170%) |
-| CSIC · anomaly labels | 25,065 / 36,000 | 7,887 (31.47%) | 17,178 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
+| Wild · `DetectPayload` 128d | 1,709 / 1,845 | 1,667 (97.54%) | 42 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
+| Wild · `DetectPayload` 64d | 1,709 / 1,845 | 1,652 (96.66%) | 57 | 0 (0.000%) | 1 (0.028%) | 0 (0.000%) |
+| Hard benign payloads · 128d | 0 / 1,200 | — | — | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
+| WCP · all seven panels (default) | 39,738 / 760,000 | 39,657 (99.80%) | 81 | 147 (0.019%) | 3,144 (0.393%) | 2,340 (0.293%) |
+| WCP · trusted records | 39,738 / 760,000 | 39,657 (99.80%) | 81 | 132 (0.017%) | 1,378 (0.172%) | 433 (0.054%) |
+| WCP · included subset | 10,000 / 10,000 | 9,978 (99.78%) | 22 | 1 (0.010%) | 44 (0.220%) | 34 (0.170%) |
+| Classical twins · HTTP | 458 / 846 | 458 (100.0%) | 0 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
+| CSIC · anomaly labels | 25,065 / 36,000 | 8,118 (32.39%) | 16,947 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
 | Business HTTP · development | 0 / 6,537 | — | — | 14 (0.214%) | 3 (0.046%) | 0 (0.000%) |
-| Successful API fixtures · 12 sources | 0 / 3,523 | — | — | 9 (0.255%) | 12 (0.341%) | 0 (0.000%) |
-| Successful API fixtures · 5 sources | 0 / 1,189 | — | — | 13 (1.093%) | 4 (0.336%) | 0 (0.000%) |
+| Successful API fixtures · 12 sources | 0 / 3,523 | — | — | 8 (0.227%) | 12 (0.341%) | 0 (0.000%) |
+| Successful API fixtures · 5 sources | 0 / 1,189 | — | — | 10 (0.841%) | 4 (0.336%) | 0 (0.000%) |
 
 **How to read the table.** Hit rate uses positives. False alert rate uses negatives. Review and incomplete rates use all records and can overlap. Reviews never count as hits. The HTTP fixtures are independently sourced static examples. These panels are reusable development regressions. They do not estimate production prevalence. Sealed evaluation sets remain closed.
 
-- **WCP** — The project's seven-panel replay added 3 detections and lost none. False alerts and reviews were unchanged. All 3,333 reviews were on negatives (0.4386%). Of 2,340 incomplete requests, 45 alerted and 2,295 needed review. Complete requests accounted for 72.74% of input bytes. The 20,000-row subset is included once. Attack and benign traffic have different field-count distributions.
-- **CSIC HTTP 2010** — The positive column is the dataset's anomaly label, including business deviations. Interpret 7,887 as alerts on anomalies. Neither a schema violation nor a missing business constraint establishes an attack.
-- **Payloads** — In **v0.3.1**, `DetectPayload` on the bundled `wild_holdout` split reaches **1,641 / 1,709 (96.02%)** hits at 128d (**1,562** exact families, **0 / 1,845** false alerts, **1** review, **0** incomplete, **198 / 200** localized long-document needles) and **1,623 / 1,709 (94.97%)** hits at 64d (**1,543** exact families, **0 / 1,845** false alerts, **3** reviews, **197 / 200** needles), with bit-identical CGO and Pure Go decisions; the table above retains the frozen v0.3.0 (`0dc38e26`) multi-corpus baseline for like-for-like offline comparison. The older `PredictPayload2x` classifier reports 1,646 hits and 1,564 exact families on the same positives, 4 false alerts and 196 needle hits. The separate generated 735-sample holdout gave 99.32% and 98.37% class accuracy at 128d and 64d, with 0 false alerts on its 285 negatives.
-- **Difficult contexts** — On 20,600 constructed field-position controls, alerts fell from 2,556 to 2,542 in the v0.3.0 baseline. In v0.3.1, coherent minified-JS, source-code and fenced technical-article fields preserve their genre suppression across HTTP query, form and cookie percent-encoding when no unfenced hard exploit chain is present. [Additional comparisons and limits](https://github.com/yaklang/secvec/releases/tag/v0.3.1) include external and protocol diagnostics.
+- **WCP** — Compared with v0.3.0, the seven-panel replay added 13 detections (`39,644 → 39,657`), reduced default false alerts from `190` to `147` (`0.01934%`, with `0` benign `WOULD_BLOCK` under `ShadowInto`), and cut default reviews from `3,333` to `3,144` (`2,289` of which are incomplete requests). Under trusted upstream record reconstruction (`records`), false alerts fall to `132` (`0.01737%`), reviews to `1,378` (`0.1813%` of negatives), and incomplete scans to `433`.
+- **CSIC HTTP 2010** — The positive column is the dataset's anomaly label, including business deviations. Interpret 8,118 as alerts on anomalies (`0 / 36,000` normal alerts). Neither a schema violation nor a missing business constraint establishes an attack.
+- **Payloads** — On the bundled `wild_holdout` development regression, v0.3.5 `DetectPayload` at 128d detected **1,667 / 1,709 (97.54%)** attacks, matched **1,578** families exactly and raised **0 / 1,845** benign alerts (`0` reviews, `0` incomplete). Evidence overlapped **200 / 200** long-document needles. At 64d, `DetectPayload` detected **1,652 / 1,709 (96.66%)** attacks with **0 / 1,845** false alerts and **199 / 200** needles.
+- **Syntax twins, GhostBits & enterprise protocols** — In v0.3.5, AST-scoped verification for declarative templates (Jinja2/Twig/Mustache/Handlebars/Liquid/Pongo2/Mako/Pug/Go), parameterized ORM SQL, and XML `<bean>` nodes achieves **458 / 458 (100%)** HTTP twin hits (`0 / 846` false alerts) and **599 / 599 (100%)** payload twin hits (`0 / 1,404` false alerts). GhostBits UTF-16 narrowing variants detect **94 / 94** HTTP and payload cases (`0 / 58` false alerts), HTTP smuggling and proxy trust-header differentials detect **786 / 831** (`0 / 4,378` false alerts), and enterprise XML/GraphQL/Protobuf/multipart suites detect **866 / 879** (`2 / 5,264` false alerts). [Additional comparisons and limits](https://github.com/yaklang/secvec/releases/tag/v0.3.5) include multi-field evidence competition diagnostics.
 
 ## Performance
 
-These are **end-to-end detector calls** on a shared Apple M1 Ultra (20 CPU cores, macOS arm64, Go 1.22.12). Each column is the median of five timed passes after a serial reference and warm-up. One worker sets `GOMAXPROCS=1`. Input loading, setup and network time are excluded.
+These are **end-to-end detector calls** on an Apple M1 Ultra (20 CPU cores, macOS arm64, Go 1.22.12). Each column is the median of five timed passes after a serial reference and warm-up. One worker sets `GOMAXPROCS=1`. Input loading, setup and network time are excluded.
 
 | One worker | Complete input / payload Mbps | Complete QPS | Mean / P95 / P99 µs | Go B/op / allocs/op |
 | --- | ---: | ---: | ---: | ---: |
-| Payload · CGO | 201.3 / 201.3 | 6,939 | 144.0 / 759.6 / 1693.2 | 0.08 / 0.00197 |
-| HTTP · CGO | 271.2 / 220.8 | 50,262 | 19.8 / 60.5 / 233.5 | 96.00 / 1.00003 |
-| HTTP shadow · CGO | 295.2 / 240.3 | 54,709 | 18.2 / 59.0 / 231.1 | 0.00 / 0.00003 |
-| Payload · Pure Go | 108.1 / 108.1 | 3,726 | 268.2 / 1477.9 / 3038.6 | 0.05 / 0.00141 |
-| HTTP · Pure Go | 218.9 / 178.1 | 40,558 | 24.6 / 101.7 / 256.3 | 96.00 / 1.00003 |
-| HTTP shadow · Pure Go | 232.2 / 189.0 | 43,023 | 23.2 / 100.3 / 254.8 | 0.00 / 0.00003 |
+| Payload · CGO | 209.4 / 209.4 | 7,219 | 138.4 / 710.4 / 1608.7 | 0.27 / 0.00450 |
+| HTTP · CGO | 320.7 / 261.0 | 59,423 | 16.7 / 44.5 / 222.9 | 0.00 / 0.00003 |
+| HTTP shadow · CGO | 324.9 / 264.5 | 60,211 | 16.5 / 44.3 / 222.8 | 0.00 / 0.00003 |
+| Payload · Pure Go | 126.1 / 126.1 | 4,348 | 229.9 / 1251.9 / 2471.3 | 0.22 / 0.00394 |
+| HTTP · Pure Go | 293.6 / 239.0 | 54,402 | 18.3 / 72.4 / 192.4 | 0.00 / 0.00003 |
+| HTTP shadow · Pure Go | 297.5 / 242.2 | 55,129 | 18.1 / 72.6 / 192.4 | 0.00 / 0.00003 |
 
-`PayloadWorker.Detect` processed the 3,554 bundled wild documents. `DetectResultInto` and `HTTPWorker.Inspect` processed 65,536 synthetic HTTP/1.1 wire requests, including repeated query fields, cookies, forms, JSON and multipart uploads. Both fixtures had complete native coverage. Throughput counts complete bytes only. Go allocation figures exclude native memory.
+`PayloadWorker.Detect` processed the 3,554 bundled wild documents. `DetectResultInto` and `HTTPWorker.Inspect` processed 65,536 synthetic HTTP/1.1 wire requests, including repeated query fields, cookies, forms, JSON and multipart uploads. Both fixtures had complete native coverage and zero steady-state Go heap bytes per HTTP request. Throughput counts complete bytes only. Go allocation figures exclude native memory.
 
-At 16 workers, CGO HTTP reached **2,960 Mbps** and shadow reached **3,404 Mbps**. The two processes used a median of 12.1 and 12.1 CPU cores respectively. Other workloads were active. These are fixture results, and production request sizes, encodings and field counts can change the cost substantially.
+At 16 workers, CGO HTTP reached **4,602 Mbps** (`852,856 QPS`) and shadow reached **4,775 Mbps** (`15.8–15.9` active CPU cores); Pure Go HTTP reached **4,314 Mbps**. On complex multi-field WCP traffic (which exercises deep decoding, AST verification and multi-field competition), single-worker CGO HTTP measured **193.7 Mbps** raw (**160.7 Mbps** complete, P99 **669.5 µs**). Production request sizes, encodings and field counts can change the cost substantially.
 
-[Reproduce the inputs and timings](docs/ADVANCED.md#public-timing-workloads) · [JSON with size buckets, CPU, memory and 1–20 workers](site/assets/data/benchmarks.json) · [Interactive chart](https://yaklang.io/secvec/#benchmarks)
+[Reproduce the inputs and timings](docs/ADVANCED.md#public-timing-workloads) · [JSON with size buckets, CPU, memory and 1–20 workers](site/assets/data/benchmarks.json) · [Interactive chart](https://secvec.yaklang.com/#benchmarks)
 
 ## Upgrading from v0.2.12
 
-Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.1` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.5` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
+Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.5` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.5` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
 
 | Surface | Upgrade notes |
 | --- | --- |
@@ -220,10 +224,10 @@ Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.1` a
 
 **Source compatibility caveat.** No removed exported signatures were found under the four tag combinations on either backend. Eight public structs gained fields. Replace positional literals with keyed ones, for example `sv.HTTPScanStats{InputBytes: len(raw)}`. Check serialized snapshots and code that assumes a fixed struct size.
 
-- Default build — `HTTPScanStats`, `HTTPSourceMap`, `InnerProjection`, `InnerTrack`, `StructureProjection`, `TrackStructure`.
+- Default build — `PayloadDetection`, `DetectionResult`, `HTTPScanStats`, `HTTPSourceMap`, `InnerProjection`, `InnerTrack`, `StructureProjection`, `TrackStructure`.
 - With `minirehs_regions` — `HTTPFieldTrace`, `HTTPStructureOptions`.
 
-All 15 embedded assets match v0.2.12 byte for byte. Older serialized models were replayed across the five spaces at 64 and 128 dimensions and at 256 for wire. Recheck decisions after upgrading. HTTP parsing, source maps, structural features and coverage can change even with identical weights. Floating-point scores can differ slightly across backends.
+In **v0.3.5**, `request.svmodel`, `response.svmodel`, `traffic.svmodel` and `wire.svmodel` have updated weights. `payload.svmodel` and `http_multi.svhf` retain their v0.3.1 weights. The binary formats and 140-coordinate `SVHREQ01` compiled feature plan are unchanged. Recheck decisions after upgrading. HTTP parsing, source maps, structural features and coverage can change even with identical weights. Floating-point scores can differ slightly across backends.
 
 ## Production integration
 

@@ -11,8 +11,8 @@ import (
 )
 
 func TestHTTPProtocolLanes(t *testing.T) {
-	eng := getRulesEngine()
-	for _, p := range []*ragel.Program{eng.requestProg, eng.respProg, eng.httpWireProg} {
+	hr := getRulesEngine().http()
+	for _, p := range []*ragel.Program{hr.requestProg, hr.respProg, hr.httpWireProg} {
 		if p.Info().NumAlwaysOn != 0 {
 			t.Fatal("ungated HTTP rule")
 		}

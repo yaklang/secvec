@@ -116,6 +116,17 @@ func (pb *httpParamBatch) chunkTrailers(rem []byte) {
 		if len(line) == 0 {
 			if len(rem) != 0 {
 				pb.stats.mark(HTTPChunkFraming)
+				if hasEmbeddedHTTPRequestLine(rem) {
+					pb.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
+					surplus := rem[:min(len(rem), 1024)]
+					if pb.regions == nil || (len(surplus) <= pb.regions.decodeBytes && !pb.skipRegion(LocBody, len(surplus))) {
+						prev := len(pb.slots)
+						pb.addBytes(LocBody, "_smuggled", pb.fieldString(surplus), surplus)
+						if len(pb.slots) > prev {
+							pb.wireIntegrity.recordEmbeddedSmuggle(len(pb.slots)-1, LocBody)
+						}
+					}
+				}
 			}
 			return
 		}
@@ -125,13 +136,21 @@ func (pb *httpParamBatch) chunkTrailers(rem []byte) {
 			pb.addBytes(LocHeader, "_raw", pb.fieldString(line), line)
 			continue
 		}
+		forbiddenTrailer := isForbiddenChunkTrailerKey(key)
 		switch {
 		case httpEqualFold(key, "content-length"), httpEqualFold(key, "transfer-encoding"),
 			httpEqualFold(key, "host"), httpEqualFold(key, "content-type"), httpEqualFold(key, "content-encoding"):
 			pb.stats.mark(HTTPFramingConflict)
 		}
 		value = bytes.Trim(value, " \t")
+		prev := len(pb.slots)
 		pb.addBytes(LocHeader, pb.fieldString(key), pb.fieldString(value), value)
+		if forbiddenTrailer {
+			pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
+			if len(pb.slots) > prev {
+				pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
+			}
+		}
 	}
 	pb.stats.mark(HTTPChunkFraming)
 }
@@ -267,11 +286,43 @@ func (pb *httpParamBatch) decodeContent(raw, coding []byte) ([]byte, bool) {
 		}
 	case httpEqualFold(coding, "identity"):
 		return raw, false
-	case httpEqualFold(coding, "gzip"), httpEqualFold(coding, "x-gzip"):
+	case httpEqualFold(coding, "gzip"), httpEqualFold(coding, "x-gzip"),
+		httpEqualFold(coding, "identity, gzip"), httpEqualFold(coding, "gzip, identity"):
+		if opts.framing.RecoverPlaintextCoding && !hasGzipHeader(raw) && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+			pb.stats.DeclaredCodingMismatches++
+			return raw, false
+		}
+		// A record exporter can transcode the gzip header and payload
+		// together. Validate the entire stream, including CRC and size,
+		// through the same bounded inflater as the original wire path.
+		if opts.framing.RestoreLatin1Binary && !opts.framing.WireMessage && pb.stats.Issues == 0 &&
+			len(raw) >= 4 && len(raw) <= opts.decodeBytes && raw[0] == 0x1f && raw[1] == 0xc2 && raw[2] == 0x8b && raw[3] == 8 {
+			if restored := pb.restoreLatin1(raw); restored != nil {
+				result = pb.readHTTPGzip(restored, opts.decodeBytes, true)
+				if result.issue != 0 {
+					// This is a speculative record interpretation. Without a
+					// verified trailer the original bytes remain authoritative.
+					pb.stats.mark(HTTPContentCoding | result.issue)
+					return raw, false
+				}
+				pb.stats.RestoredBinaryBytes = len(raw)
+				break
+			}
+		}
 		result = pb.readHTTPGzip(raw, opts.decodeBytes, true)
-	case httpEqualFold(coding, "deflate"):
+	case httpEqualFold(coding, "deflate"), httpEqualFold(coding, "x-deflate"),
+		httpEqualFold(coding, "identity, deflate"), httpEqualFold(coding, "deflate, identity"):
+		if opts.framing.RecoverPlaintextCoding && !hasZlibHeader(raw) && isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+			pb.stats.DeclaredCodingMismatches++
+			return raw, false
+		}
 		result = pb.readHTTPDeflate(raw, opts.decodeBytes)
 	default:
+		if opts.framing.RecoverPlaintextCoding && (httpEqualFold(coding, "br") || httpEqualFold(coding, "zstd")) &&
+			isRecognizablePlaintextContainer(raw, opts.declaredCT) {
+			pb.stats.DeclaredCodingMismatches++
+			return raw, false
+		}
 		pb.stats.mark(HTTPContentCoding | HTTPUnsupportedCoding)
 		return raw, false
 	}

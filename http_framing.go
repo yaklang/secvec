@@ -32,6 +32,25 @@ type HTTPFramingOptions struct {
 	// Neither applies to an embedded document, a scalar or NDJSON.
 	JSONSingleQuotes bool
 	JSONBareKeys     bool
+	// UntrustedClientIPHeaders treats client-IP trust headers (X-Forwarded-For,
+	// X-Real-IP, Forwarded, etc.) as direct untrusted edge ingress, flagging any
+	// loopback or private IP claims even without a subsequent public proxy hop.
+	UntrustedClientIPHeaders bool
+	// RecoverPlaintextCoding allows endpoints behind partial-decompression taps
+	// that leave a stale Content-Encoding header on recognizable plaintext bodies
+	// (JSON/Form/XML/Multipart) to record DeclaredCodingMismatch without marking
+	// the request Incomplete. Leave false on direct wire traffic.
+	RecoverPlaintextCoding bool
+	// RestoreLatin1Binary is for record exporters that mapped each byte
+	// of a protobuf or gzip entity to the same Unicode code point and
+	// emitted UTF-8. Requires a lossless inverse and a valid envelope.
+	// Never inferred from headers. WireMessage disables this option.
+	RestoreLatin1Binary bool
+	// ProtobufPart accepts a complete, independently delimited protobuf
+	// part when an exporter preserved only the bare multipart/form-data
+	// media type. Requires an explicit upstream contract. A wire request
+	// or any declared boundary always uses the normal multipart parser.
+	ProtobufPart bool
 }
 
 const maxHeaderUnfoldBytes = 8192

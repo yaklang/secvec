@@ -111,6 +111,11 @@ EVIDENCE = {
     7: (("AtkXSS",), (4, 6)),
     8: (("AtkCodeWebShell",), (6,)),
     9: (("AtkPromptInjection",), (8,)),
+    10: (("AtkDeserialization",), ()),
+    11: (("AtkSSRF",), ()),
+    12: (("AtkAuthTamper",), ()),
+    13: (("AtkCRLF",), ()),
+    14: (("",), ()),
 }
 
 

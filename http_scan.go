@@ -72,9 +72,33 @@ type HTTPScanStats struct {
 	// Base64JSONBytes counts the encoded body bytes of a recognized
 	// envelope. Its output contributes to DecodedBytes.
 	Base64JSONBytes int
+	// RestoredBinaryBytes counts the supplied UTF-8 bytes before the
+	// lossless inverse of Latin-1 record export. Entity offsets are decoded.
+	RestoredBinaryBytes int
+	// ProtobufPart marks a verified part in a reconstructed record.
+	ProtobufPart bool
 	// Nonstandard tokens seen under the configured outer JSON contract.
 	// These counters do not imply a valid or fully scanned document.
 	JSONSingleQuoted, JSONBareKeys int
+
+	// Smuggling and TrustHeaders expose parser-differential smuggling signals
+	// and XFF/Real-IP/Forwarded/Host/Routing header poisoning flags observed on the wire.
+	Smuggling    HTTPSmugglingFlags
+	TrustHeaders HTTPTrustHeaderFlags
+
+	// Protocol-specific structural observations and anti-padding completeness metrics.
+	GraphQLFlags             HTTPGraphQLFlags
+	XMLFlags                 HTTPXMLFlags
+	GhostBits                uint16
+	SerializedContent        SerializedContentFlags
+	JWT                      JWTObservations
+	DeclaredCodingMismatches int
+	HPPMergedGroups          int
+	ProtoSkippedBinaryBlobs  int
+	OmittedSentinelBytes     int
+	PaddingBypassHits        int
+	SentinelDecodes          int
+	SentinelCapped           bool
 
 	// Calls count ScanStream or ScanStreamBatch submissions. One call can
 	// contain multiple disjoint regions. Additional MIME parts or duplicate
@@ -110,8 +134,21 @@ func (s *HTTPScanStats) mark(issue HTTPScanIssue) {
 // the service's protocol policy independently of the attack decision.
 func (s *HTTPScanStats) ProtocolAnomaly() bool {
 	const wire = HTTPMalformedHeader | HTTPFramingConflict | HTTPBodyLengthMismatch | HTTPChunkFraming
-	return s.Issues&wire != 0 || s.UnfoldedHeaders != 0 || s.JSONRecordBreaks != 0 || s.Base64JSONBytes != 0 ||
-		s.JSONSingleQuoted != 0 || s.JSONBareKeys != 0
+	return s.Issues&wire != 0 || s.Smuggling != 0 || s.DeclaredCodingMismatches != 0 || s.UnfoldedHeaders != 0 || s.JSONRecordBreaks != 0 || s.Base64JSONBytes != 0 ||
+		s.JSONSingleQuoted != 0 || s.JSONBareKeys != 0 || s.RestoredBinaryBytes != 0 || s.ProtobufPart
+}
+
+// VerifiedBusinessRead reports scan coverage before Top-K selection.
+// A tail sentinel cannot recover missing semantic coverage. Use
+// HTTPRegionReport.VerifiedBusinessRead for the result after selection.
+func (s *HTTPScanStats) VerifiedBusinessRead() bool {
+	return !s.Incomplete && s.Issues == 0 && s.OmittedFields == 0 && !s.SentinelCapped
+}
+
+// SentinelSwept reports completion of the bounded check over omitted
+// values. This is independent of the decision and of full coverage.
+func (s *HTTPScanStats) SentinelSwept() bool {
+	return s.OmittedFields > 0 && s.OmittedSentinelBytes > 0 && !s.SentinelCapped
 }
 
 // ScanStats returns a snapshot for the last call using this workspace.
@@ -210,7 +247,7 @@ func (s *requestScan) scanWire(p *ragel.Program, data []byte, stats *HTTPScanSta
 }
 
 func (s *requestScan) scan(path, ua, body, originHost []byte, stats *HTTPScanStats) (pathState, uaState, bodyState, originState *httpProtocolFlags) {
-	s.begin(getRulesEngine().requestProg)
+	s.begin(getRulesEngine().http().requestProg)
 	var out [4]*httpProtocolFlags
 	for i, part := range [4][]byte{path, ua, body[:min(len(body), 2048)], originHost} {
 		if len(part) > 0 {

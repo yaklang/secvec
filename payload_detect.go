@@ -48,9 +48,20 @@ type PayloadDetection struct {
 	Family       string        `json:"family,omitempty"`
 	Risk         float32       `json:"risk"`
 	Evidence     PayloadMatch  `json:"evidence"`
-	Segments     int           `json:"segments"`
-	ScannedBytes int           `json:"scanned_bytes"`
-	Prediction   Prediction    `json:"prediction"`
+	Segments          int                    `json:"segments"`
+	ScannedBytes      int                    `json:"scanned_bytes"`
+	SerializedContent SerializedContentFlags `json:"serialized_content,omitempty"`
+	Prediction        Prediction             `json:"prediction"`
+}
+
+// HasSerializedContent reports whether format-verified serialized data was observed.
+func (r PayloadDetection) HasSerializedContent() bool {
+	return r.SerializedContent != 0
+}
+
+// SerializedFormats returns stable format identifiers for any serialized content observed.
+func (r PayloadDetection) SerializedFormats() []string {
+	return r.SerializedContent.Formats()
 }
 
 // DetectPayload accepts arbitrary bytes and a 64d or 128d payload model.
@@ -164,7 +175,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 		} else if views != nil {
 			views(s.offset-len(s.bytes), describeViews(s.engine, s.ws.sc, summaryDecodeBytes, mode))
 		}
-		p := m.predictWithPayload(s.vector[:], s.bytes, false, true)
+		p := m.predictWithPayload(s.vector[:], s.lexicalBytes(), false, true)
 		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)
 		if len(s.bytes) == len(raw) {
 			if err := result.checkContext(s.engine, s.ws.sc, &s.sum, &s.vector, s.pre); err != nil {
@@ -179,14 +190,18 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 				}
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
+			s.applyTwoTierSerializationDecision(&result)
 			result.finalize(s.engine, &s.sum)
 			if result.Alert && result.Family == ClassPromptInjection {
 				s.refinePrompt(&result)
 			}
 			// Prefer a complete, located behavior to a segment label
 			// without a matching span. Preserve other localized alerts.
-			if !result.Alert || !result.Evidence.Localized {
+			if (!result.Alert || !result.Evidence.Localized) && !s.sum.benignSerialized {
 				s.resolveWitness(&result)
+				if result.Source == PayloadFromBehavior {
+					s.applyTwoTierSerializationDecision(&result)
+				}
 			}
 			return result, nil
 		}
@@ -297,12 +312,20 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 		opts.ExtendedLayout = true
 	}
 	opts.CollectChainPositions = len(b) == len(s.raw) || s.contentMinBytes > 0
-	next, err := e.prog.ScanStream(b, s.ctx, opts, ws.sc)
+	ws.mathFoldCount = 0
+	scanTarget := b
+	if s.contentMinBytes == 0 && len(b) <= summaryDecodeBytes {
+		if folded, offMap, folds := foldMathAlphanumericSlice(b, ws.mathFoldBuf, ws.mathFoldOff, true); folds >= 2 {
+			ws.mathFoldBuf, ws.mathFoldOff, ws.mathFoldCount = folded, offMap, folds
+			scanTarget = folded
+		}
+	}
+	next, err := e.prog.ScanStream(scanTarget, s.ctx, opts, ws.sc)
 	if err != nil {
 		s.err = err
 		return part, 0, false
 	}
-	if ws.sc.Stats.BytesTotal != len(b) {
+	if ws.sc.Stats.BytesTotal != len(scanTarget) {
 		s.err = errors.New("secvec: segment scan incomplete")
 		return part, 0, false
 	}
@@ -311,11 +334,37 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 	return part, initial, true
 }
 
+func (s *payloadStream) lexicalBytes() []byte {
+	if s.ws != nil && s.ws.mathFoldCount > 0 {
+		return s.ws.mathFoldBuf
+	}
+	return s.bytes
+}
+
 func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFlag) {
 	e, ws, b := s.engine, s.ws, s.bytes
-	summarizePreScannedSegment(e, ws, b, part, initial, &s.sum)
+	scanBuf, scanDoc := b, s.raw
+	if ws.mathFoldCount > 0 {
+		scanBuf = ws.mathFoldBuf
+		if len(b) == len(s.raw) {
+			scanDoc = scanBuf
+		}
+	}
+	summarizePreScannedSegment(e, ws, scanBuf, part, initial, &s.sum)
+	s.sum.mathFoldCount = ws.mathFoldCount
 	s.vector = PVec2x{}
-	primitives := fullProjection.projectScannedSegment(e, ws, s.raw, b, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil)
+	primitives := fullProjection.projectScannedSegment(e, ws, scanDoc, scanBuf, part, SensitivityBalanced, s.info.unclosedQ, s.info.bracketImb, false, false, &s.sum, &s.vector, nil)
+	if ws.mathFoldCount > 0 {
+		if split := clamp01(float64(ws.mathFoldCount) / 3.0); split > s.vector[DimEvasionUnicodeSplit] {
+			s.vector[DimEvasionUnicodeSplit] = split
+		}
+		if s.sum.needleRelFrom >= 0 && s.sum.needleRelTo > s.sum.needleRelFrom &&
+			int(s.sum.needleRelTo) < len(ws.mathFoldOff) {
+			s.sum.needleRelFrom = ws.mathFoldOff[s.sum.needleRelFrom]
+			s.sum.needleRelTo = ws.mathFoldOff[s.sum.needleRelTo]
+			s.sum.needleFromDecoded = true
+		}
+	}
 	s.pre = payloadCues{}
 	if primitives && len(b) == len(s.raw) {
 		s.pre = payloadSignals(&s.vector)
@@ -334,12 +383,22 @@ func segmentDecision(e *payloadRulesEngine, sum *segmentSummary, sp SegmentSpan,
 		ev.Localized, ev.Decoded = true, sum.needleFromDecoded
 	}
 	alert := p.IsAttack && !p.AllowlistVetoed && (p.Tier == TierHigh || p.Tier == TierCritical)
-	return PayloadDetection{Prediction: *p, Evidence: ev, Source: PayloadFromModel, Family: p.Label, Risk: p.Credibility, Alert: alert, Review: !alert && p.IsAttack && !p.AllowlistVetoed}
+	return PayloadDetection{
+		Prediction:        *p,
+		Evidence:          ev,
+		Source:            PayloadFromModel,
+		Family:            p.Label,
+		Risk:              p.Credibility,
+		Alert:             alert,
+		Review:            !alert && p.IsAttack && !p.AllowlistVetoed,
+		SerializedContent: sum.serializedContent,
+	}
 }
 
 // Do not attach a nearby, unrelated chain to a classifier decision.
 // In particular, a model-level alert can lack a matching span.
 func (r *PayloadDetection) finalize(e *payloadRulesEngine, m *segmentSummary) {
+	r.SerializedContent |= m.serializedContent
 	if !r.Alert && !r.Review {
 		r.Risk, r.Family = 0, ""
 	}
@@ -347,4 +406,56 @@ func (r *PayloadDetection) finalize(e *payloadRulesEngine, m *segmentSummary) {
 	if r.Family == "" || r.Family != payloadChainClass(&e.ids, m.dominantChainID) {
 		*ev = PayloadMatch{Index: ev.Index, ByteStart: m.span.Start, ByteEnd: m.span.End, InCodeFence: m.inCodeFence}
 	}
+}
+
+// applyTwoTierSerializationDecision enforces the v0.3.5 two-tier serialization contract:
+//   - Format-verified benign serialized containers/DTOs (benignSerialized == true) report
+//     SerializedContent != 0 without raising a false Deserialization / Obfuscation threat alert.
+//   - Unframed Java class/package mentions inside application logs, Maven/Gradle XML, or config
+//     blocks without serialized framing do not trigger false AtkDeserialization model alerts.
+func (s *payloadStream) applyTwoTierSerializationDecision(r *PayloadDetection) {
+	r.SerializedContent |= s.sum.serializedContent
+	if !r.Alert && !r.Review {
+		return
+	}
+	if s.sum.benignSerialized && (r.Family == ClassDeserialization || r.Family == ClassSuspiciousObfusc || r.Family == "") {
+		if !s.hasNonDeserHardPrimitive() {
+			r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+			return
+		}
+	}
+	if r.Family == ClassDeserialization && r.SerializedContent == 0 && !s.sum.hardExploit &&
+		isStructuredLogOrBuildJavaMention(s.bytes) && !s.hasNonDeserHardPrimitive() {
+		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+	}
+}
+
+func isStructuredLogOrBuildJavaMention(b []byte) bool {
+	if len(b) >= 28 && containsMIMEFoldASCII(b, `"@context"`) &&
+		(containsMIMEFoldASCII(b, "schema.org") || containsMIMEFoldASCII(b, "w3.org/ns/")) {
+		return true
+	}
+	if len(b) < 28 || !isUnframedJavaClassMention(b, nil) {
+		return false
+	}
+	// Must genuinely be a structured application log line or Maven/Gradle build descriptor
+	if containsAnyFold(b, "<groupid>", "<artifactid>", "<dependencies>", "implementation(", "testimplementation(") {
+		return true
+	}
+	eng := getRulesEngine()
+	ws := eng.acquireWorkspace()
+	ok := ws.cfgLogEval.evalBytes(b) >= 80
+	eng.releaseWorkspace(ws)
+	return ok
+}
+
+func (s *payloadStream) hasNonDeserHardPrimitive() bool {
+	v := &s.vector
+	return v[DimPrimSQLDML] >= 0.70 || v[DimPrimSQLFunc] >= 0.70 || v[DimPrimTautology] >= 0.70 ||
+		v[DimPrimXSSTagDOM] >= 0.70 || v[DimPrimXSSEventProto] >= 0.70 ||
+		v[DimPrimCmdShellMeta] >= 0.70 || v[DimPrimPathTraversal] >= 0.70 ||
+		v[DimPrimSSRFNetScheme] >= 0.75 || v[Dim2xSubJNDILookup] >= 0.70 ||
+		v[Dim2xSubSSTIEngine] >= 0.75 || v[DimPrimXXEEntity] >= 0.70 ||
+		v[DimPrimWebShellCode] >= 0.70 || v[Dim2xSubCRLFHeaderSplit] >= 0.75 ||
+		v[Dim2xSubAuthJWTTamper] >= 0.75
 }

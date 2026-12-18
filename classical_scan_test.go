@@ -1,0 +1,157 @@
+package secvec
+
+import (
+	"bytes"
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+func TestSerializedDecodeQuartetBounds(t *testing.T) {
+	for _, n := range []int{4089, 4095, 4096, 4097, 4098, 4099, 8192} {
+		data := make([]byte, n)
+		copy(data, []byte{0xac, 0xed, 0, 5, 0x70})
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawURLEncoding} {
+			b := []byte(enc.EncodeToString(data))
+			flags, _, threat := peelCleanBase64Deser(b)
+			if flags&SerializedJavaNative == 0 || threat {
+				t.Fatalf("size %d: flags %v, threat %v", n, flags, threat)
+			}
+		}
+	}
+}
+
+func TestSerializedDataIsNotAnInstruction(t *testing.T) {
+	// Framed strings can contain arbitrary bytes and names of libraries.
+	for _, b := range [][]byte{
+		{0x80, 4, 'C', 4, 0x93, 'R', '.', '!', '.'},
+		append([]byte{4, 8, '{', 6, '"', 16}, []byte("Rack::Store")...),
+	} {
+		flags, _, threat := matchUncompressedBinaryDeser(b)
+		if flags == 0 || threat {
+			t.Fatalf("expected format evidence only, got %v %v", flags, threat)
+		}
+	}
+}
+
+func TestJOSEBindsTopLevelFields(t *testing.T) {
+	for _, h := range []string{
+		`{"alg":"RS256","typ":"none"}`,
+		`{"alg":"RS256","notes":{"alg":"none"}}`,
+		`{"alg":"RS256","jku":"ref","info":"https://keys.example.test/"}`,
+	} {
+		token := base64.RawURLEncoding.EncodeToString([]byte(h)) + ".e30A."
+		if chain, ok := inspectJWTHdrTamperCold([]byte(token)); ok || chain != "" {
+			t.Errorf("unbound evidence %s", chain)
+		}
+	}
+}
+
+func TestClassicalPlanParity(t *testing.T) {
+	inputs := [][]byte{
+		[]byte("plain note"), []byte("x=red+blue%20sky"), []byte("https://www.example.test/"),
+		[]byte("localhost:8080"), []byte(`{"name":"Elena","note":"a:b"}`),
+		[]byte("runtime.InvokerTransformer"), []byte("!!example.Data"),
+		[]byte(`["org.example.Record",{}]`), []byte(`{"@type":"org.example.Record"}`),
+		[]byte(`"constructor" "prototype"`), []byte(`{"note":"Example"}`),
+		[]byte(`{"object":{"$type":"org.example.Record"}}`), []byte(`<org.example.Record/>`),
+		[]byte{0x80, 4, '}', 0x94, '(', '.'}, []byte{4, 8, '{', 6, '0', '0'},
+		[]byte("a=alpha&b=" + strings.Repeat("abc", 8000)),
+	}
+	for _, prefix := range b64FixedPrefixes {
+		inputs = append(inputs, append(bytes.Clone(prefix), bytes.Repeat([]byte{'A'}, 80)...))
+	}
+	for i, b := range inputs {
+		var mask [4]uint64
+		for _, c := range b {
+			mask[c>>6] |= uint64(1) << (c & 63)
+		}
+		got, ok := inspectMaskedClassical(b, mask, len(b), true)
+		want, found := inspectDeserializationAndClassical(b, "", true)
+		if ok != found || got != want {
+			t.Errorf("lane %d: got %+v, want %+v", i, got, want)
+		}
+	}
+}
+
+func TestClassicalFoldParity(t *testing.T) {
+	for _, lit := range []string{"a", "class=", "a.b", "$type", "[]", "\x00", "\xfe", "UPPER", "__proto__"} {
+		for offset := 0; offset <= 80; offset++ {
+			var buf [96]byte
+			for i := range buf {
+				buf[i] = byte(i*7 + offset)
+			}
+			copy(buf[offset:], strings.ToUpper(lit))
+			for _, n := range []int{63, 64, 65, offset + len(lit), len(buf)} {
+				if containsMIMEFoldASCII(buf[:n], lit) != containsScalarFold(buf[:n], lit) {
+					t.Fatalf("offset %d, length %d, literal %q", offset, n, lit)
+				}
+			}
+		}
+	}
+	// A long immutable key must have the same semantics as a short one.
+	for _, key := range []string{"args[__Proto__]", "constructor.prototype", "Constructor[Prototype]"} {
+		if !hasPrototypePollutionPath(strings.Repeat("group.", 30) + key) {
+			t.Fatal(key)
+		}
+	}
+}
+
+func TestGhostCommandRequiresChangedEvidence(t *testing.T) {
+	for _, note := range []string{"curl manual & notes Į", "curl%20manual & notes Į", "curl manual & notes %ĳ1"} {
+		if m, ok := inspectGhostBits([]byte(note), false, false); ok && m.chain == "ghostbits_cmdi" {
+			t.Fatal("unrelated Unicode attributed to command evidence")
+		}
+	}
+	// Check coordinates across a 64-bit boundary and after a folded byte.
+	var w ghostCastWindow
+	w.reset()
+	for i, c := range []byte(strings.Repeat(" ", 62) + "%31curl notes & help") {
+		w.pushUnit(c, 1, i == 63 || i == 66, i, i+1)
+	}
+	var mask [16]uint64
+	folded, ok := foldGhostHexLookups(&w, nil, &mask)
+	if !ok || mask[0] != 1<<62 || mask[1] != 1 || !hasGhostCMDi(folded, &mask) {
+		t.Fatal("lost folded command coordinates")
+	}
+}
+
+// A conversion of an immutable long key to []byte escaped to the heap
+// in the field loop. Keep construction outside the measured section.
+func TestClassicalLongKeyAllocations(t *testing.T) {
+	prefix := strings.Repeat("profile.properties.", 20)
+	keys := []string{prefix + "shipping_address", prefix + "Constructor.Prototype", prefix + "[__PrOtO__]"}
+	if n := testing.AllocsPerRun(32, func() {
+		for i, k := range keys {
+			if hasPrototypePollutionPath(k) != (i > 0) {
+				t.Fatal("incorrect key decision", i)
+			}
+		}
+	}); n != 0 {
+		t.Fatalf("long key checks allocated %.2f times per group", n)
+	}
+}
+
+// The two-byte prefilter may collide. It must still validate every
+// remaining byte, respect token boundaries and accept the last legal start.
+func TestClassicalPrefixBoundaries(t *testing.T) {
+	for _, p := range b64FixedPrefixes {
+		token := append(bytes.Clone(p), bytes.Repeat([]byte{'x'}, max(0, 12-len(p)))...)
+		for _, n := range []int{0, 1, 63, 64, 65, 4097} {
+			b := append(bytes.Repeat([]byte{' '}, n), token...)
+			if got := findBase64DeserCandidateIdx(b); got != n {
+				t.Fatalf("offset %d got %d", n, got)
+			}
+			if findBase64DeserCandidateIdx(b[:len(b)-1]) != -1 {
+				t.Fatal("short candidate accepted")
+			}
+			b[n+1] ^= 64
+			if findBase64DeserCandidateIdx(b) != -1 {
+				t.Fatal("prefix bitmap collision accepted")
+			}
+		}
+		if findBase64DeserCandidateIdx(append([]byte("a"), token...)) != -1 {
+			t.Fatal("matched inside a token")
+		}
+	}
+}

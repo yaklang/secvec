@@ -3,8 +3,10 @@
 package secvec
 
 import (
+	"bytes"
 	"math/bits"
 	"strconv"
+	"strings"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -21,7 +23,7 @@ func DefaultHTTPScreenConfig() (HTTPMultiConfig, error) {
 
 // HTTPResolution records why an otherwise ambiguous request was passed.
 // A zero value means no contextual exception was used.
-type HTTPResolution uint8
+type HTTPResolution uint16
 
 const (
 	HTTPResolvedProxy HTTPResolution = 1 << iota
@@ -32,6 +34,7 @@ const (
 	HTTPResolvedReportQuery
 	HTTPResolvedMetadata
 	HTTPResolvedTemplate
+	HTTPResolvedBusinessDomain
 )
 
 var (
@@ -41,6 +44,64 @@ var (
 	preferenceSyntax = ragel.BuildByteSetMask("<>()\\\x60$@/|")
 	unsafeLinkBytes  = ragel.BuildByteSetMask("<>\\\x60$'{}|%")
 )
+
+// A protobuf resource name uses //service.domain/collection/id. Only the
+// fully parsed RPC scalar is eligible. Exclude IPs, credentials, ports,
+// control bytes, encoded delimiters, dot segments and query fragments.
+func rpcResourceName(s string) bool {
+	if len(s) < 8 || len(s) > 1024 || !strings.HasPrefix(s, "//") {
+		return false
+	}
+	host, path, _ := strings.Cut(s[2:], "/")
+	if len(host) > 253 || !strings.Contains(host, ".") || strings.Contains(host, "..") || isInternalOrObfuscatedSSRFHost([]byte(host)) {
+		return false
+	}
+	labels := 0
+	for {
+		part, next, more := strings.Cut(host, ".")
+		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			if c < 'a' || c > 'z' {
+				if !more || (c < '0' || c > '9') && c != '-' {
+					return false
+				}
+			}
+		}
+		labels++
+		if !more {
+			if len(part) < 2 {
+				return false
+			}
+			break
+		}
+		host = next
+	}
+	if labels < 2 {
+		return false
+	}
+	if path == "" {
+		return true
+	}
+	for {
+		part, next, more := strings.Cut(path, "/")
+		if len(part) == 0 || part == "." || part == ".." {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			if !isBase64AlphaNum(c) && c != '-' && c != '_' && c != '.' {
+				return false
+			}
+		}
+		if !more {
+			return true
+		}
+		path = next
+	}
+}
 
 // Use the lane's byte sets even when URL encoding hid punctuation. Never
 // infer a benign interpretation from a low model score alone.
@@ -71,6 +132,41 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 	if has(Dim2xSubXSSBreakout) && has(DimPrimXSSTagDOM) && has(DimPrimXSSEventProto) &&
 		has(DimValueNewQuotes) && has(DimValueNewOperators) && v.decoded() && s.verified == 0 && behaviorScalar(base) {
 		s.markupPair = decodedMarkupPair(sc, e, f, meta)
+	}
+	if f.loc == LocBody && meta.container == httpRPC && strings.HasPrefix(f.name, "grpc.") &&
+		has(Dim2xSubOpenRedirect) && has(DimPrimSSRFNetScheme) && !st.HasDecoded && !meta.overflow &&
+		!s.redirect && !s.obfuscated && !s.canary && !s.eventAttr && !s.template && !s.tracks.blockPass &&
+		singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) && rpcResourceName(f.value) {
+		s.resolution = HTTPResolvedMetadataURL
+		return
+	}
+	if (s.bare || s.redirect) && !s.canary && !s.obfuscated && !s.eventAttr &&
+		f.loc != LocPath && !meta.overflow && has(Dim2xSubOpenRedirect) && len(f.value) <= 1024 {
+		val := f.value
+		var decBuf [1024]byte
+		if st.HasDecoded {
+			if dec, ok := percentDecodePreserveCase(f.value, decBuf[:0]); ok {
+				val = dec
+			} else {
+				val = string(sc.NormBytes())
+			}
+		}
+		if cleanProtocolRelativeURL(val, true) && hasOnlyUppercaseURLMacros(val) &&
+			v[DimPrimTemplateExpr] < .50 && v[Dim2xSubSSTIEngine] < .50 {
+			s.macroURL = true
+			s.resolution = HTTPResolvedMetadataURL
+			return
+		}
+		if st.HasDecoded {
+			val = string(sc.NormBytes())
+		}
+		if !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !httpValueIntersects(mask, unsafeURLBytes) &&
+			!has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) &&
+			cleanProtocolRelativeURL(val, false) {
+			s.cleanBare = true
+			s.resolution = HTTPResolvedMetadataURL
+			return
+		}
 	}
 	if s.canary || s.bare || s.redirect || s.obfuscated || s.eventAttr || s.template {
 		return
@@ -193,6 +289,127 @@ func isNavigationTarget(name string) bool {
 	return false
 }
 
+func isNavigationOrURLTarget(name string) bool {
+	if isNavigationTarget(name) {
+		return true
+	}
+	var key [24]byte
+	if len(name) > len(key) {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		key[i] = asciiLowerLUT[name[i]]
+	}
+	switch string(key[:len(name)]) {
+	case "url", "uri", "goto", "dest", "destination", "out", "view", "forward", "forward_url", "to", "u", "href", "link":
+		return true
+	}
+	return false
+}
+
+func cleanProtocolRelativeURL(s string, allowMacro bool) bool {
+	if len(s) < 8 || len(s) > 1024 || !strings.HasPrefix(s, "//") || strings.HasPrefix(s, "///") {
+		return false
+	}
+	rest := s[2:]
+	slash := strings.IndexAny(rest, "/?")
+	host := rest
+	tail := ""
+	if slash >= 0 {
+		host = rest[:slash]
+		tail = rest[slash:]
+	}
+	if len(host) < 4 || len(host) > 253 || !strings.Contains(host, ".") || strings.Contains(host, "..") ||
+		strings.ContainsAny(host, "@:\\") || isInternalOrObfuscatedSSRFHost([]byte(host)) {
+		return false
+	}
+	labels := 0
+	remHost := host
+	for {
+		part, next, more := strings.Cut(remHost, ".")
+		if len(part) == 0 || len(part) > 63 || part[0] == '-' || part[len(part)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			c := part[i]
+			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (more && ((c >= '0' && c <= '9') || c == '-'))) {
+				return false
+			}
+		}
+		labels++
+		if !more {
+			if len(part) < 2 {
+				return false
+			}
+			break
+		}
+		remHost = next
+	}
+	if labels < 2 || strings.Contains(tail, "..") {
+		return false
+	}
+	for i := 0; i < len(tail); i++ {
+		c := tail[i]
+		if c <= ' ' || c >= 0x7f {
+			return false
+		}
+		switch c {
+		case '<', '>', '"', '\'', '`', '\\', '@', '|':
+			return false
+		case '{', '}':
+			if !allowMacro {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func percentDecodePreserveCase(s string, dst []byte) (string, bool) {
+	for round := 0; round < 2; round++ {
+		if !strings.Contains(s, "%") {
+			break
+		}
+		dst = dst[:0]
+		for i := 0; i < len(s); i++ {
+			if s[i] == '%' && i+2 < len(s) {
+				hi, lo := unhex(s[i+1]), unhex(s[i+2])
+				if hi >= 0 && lo >= 0 {
+					dst = append(dst, byte(hi<<4|lo))
+					i += 2
+					continue
+				}
+			}
+			dst = append(dst, s[i])
+		}
+		s = string(dst)
+	}
+	return s, !strings.Contains(s, "%")
+}
+
+func hasOnlyUppercaseURLMacros(s string) bool {
+	found := false
+	for i := 0; i < len(s); i++ {
+		if s[i] == '{' {
+			if i+4 >= len(s) || s[i+1] != '{' {
+				return false
+			}
+			j := i + 2
+			for j < len(s) && ((s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9') || s[j] == '_') {
+				j++
+			}
+			if j-(i+2) < 2 || j-(i+2) > 24 || j+1 >= len(s) || s[j] != '}' || s[j+1] != '}' {
+				return false
+			}
+			found = true
+			i = j + 1
+		} else if s[i] == '}' {
+			return false
+		}
+	}
+	return found
+}
+
 // Only whole, constant expressions qualify. There is no prefix exception
 // for a protocol name, an event attribute or extra script content.
 func exactInertLink(f httpParamRef, sc *ragel.Scratch) bool {
@@ -201,14 +418,15 @@ func exactInertLink(f httpParamRef, sc *ragel.Scratch) bool {
 	}
 	constant := func(s string) bool {
 		switch s {
-		case "javascript:;", "javascript:void(0)", "javascript:void(0);", "javascript: void(0)", "javascript: void(0);":
+		case "javascript:;", "javascript:void(0)", "javascript:void(0);", "javascript: void(0)", "javascript: void(0);",
+			"javascript:void('0')", "javascript:void('0');", "javascript: void('0')", "javascript: void('0');":
 			return true
 		}
 		return false
 	}
 	if sc.Stats.HasDecoded {
 		b := sc.NormBytes()
-		return len(b) <= 20 && constant(string(b))
+		return len(b) <= 24 && constant(string(b))
 	}
 	return constant(f.value)
 }
@@ -303,6 +521,10 @@ func versionListText(m *httpFieldMeta, st *ragel.StreamStats) bool {
 // combined traversal + file paths and hard protocol findings actionable.
 // Ambiguous matches require review even when the scan budget ran out.
 func (s *httpValueSlot) ambiguous() bool {
+	if s.hardSubshell || s.arithProbe ||
+		(s.activeTagSink && s.vector[DimValueBody] > 0 && s.vector[DimValueForm] == 0 && s.vector[DimValueJSON] == 0) {
+		return false
+	}
 	v := &s.vector
 	has := func(d int) bool { return v[d] >= minHTTPValueRisk }
 	if has(DimValueMixed) || has(DimPrimWebShellCode) || has(DimPrimPromptInj) || has(DimPrimXXEEntity) ||
@@ -473,7 +695,7 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	v := &s.vector
 	if f.loc == LocPath || meta.component != httpValueOnly || v[DimValueMixed] != 0 ||
 		meta.truncated || meta.broken || meta.conflict || meta.overflow ||
-		st.BytesTotal != len(f.value) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
+		!isFullFieldScan(raw, f, meta, st) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
 		st.HasDecoded && (st.NormLen <= 0 || !st.NormValidUTF8) ||
 		reservedHTTPKey([]byte(f.name)) || isNavigationTarget(f.name) ||
 		s.launch || s.canary || s.obfuscated || s.redirect || s.sqlEvidence || s.markupPair {
@@ -481,14 +703,28 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	}
 	hasDec := st.HasDecoded
 	hasB64 := st.B64Len > 0
-	if meta.invalidEscapes == 0 && !meta.residual && !s.template && !s.eventAttr &&
-		v[Dim2xSubURLAuthorityRisk] < .70 && v[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk &&
+	isCleanJSONBody := f.loc == LocBody && meta.container == httpJSON && st.Ctrls == 0 && !hasNonLiteralPercentHexEscape(raw)
+	crlfOK := v[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk || (isCleanJSONBody && v[Dim2xSubCRLFHeaderSplit] < .70)
+	corrMask := e.corroboratedFlags
+	if isCleanJSONBody {
+		nlID := uint(e.flags.hasEncNewline)
+		if nlID/64 < uint(len(corrMask)) {
+			corrMask[nlID/64] &^= uint64(1) << (nlID % 64)
+		}
+	}
+	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
+	percentCarrier := f.loc == LocQuery || (f.loc == LocBody && meta.container == httpForm) ||
+		((f.loc == LocCookie || customHeader) && (st.URLEncBytes > 0 || hasUnicodePercentU(raw)))
+	if (!percentCarrier || meta.invalidEscapes == 0) &&
+		(!meta.residual || (hasDec && st.NestedLayers <= 1 && !hasPercentHexEscape(sc.NormBytes())) || (!hasDec && !hasPercentHexEscape(raw))) &&
+		!s.template && !s.eventAttr &&
+		v[Dim2xSubURLAuthorityRisk] < .70 && crlfOK &&
 		v[Dim2xSubAuthJWTTamper] < .70 && v[Dim2xEvasionPackerObfusc] < .70 &&
 		!hasCompletedAttackChain(sc, e, ragel.TrackRaw) &&
 		(!hasDec || !hasCompletedAttackChain(sc, e, ragel.TrackDecoded)) &&
 		(!hasB64 || !hasCompletedAttackChain(sc, e, ragel.TrackBase64)) &&
-		!sc.TrackHasAnyFlag(ragel.TrackRaw, &e.corroboratedFlags) &&
-		(!hasDec || !sc.TrackHasAnyFlag(ragel.TrackDecoded, &e.corroboratedFlags)) &&
+		!sc.TrackHasAnyFlag(ragel.TrackRaw, &corrMask) &&
+		(!hasDec || !sc.TrackHasAnyFlag(ragel.TrackDecoded, &corrMask)) &&
 		sc.TrackSlot(ragel.TrackRaw, e.slots.arithProbeScore) == 0 &&
 		(!hasDec || sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) == 0) {
 		s.uncorroborated = true
@@ -514,14 +750,17 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		}
 		normLen = st.NormLen
 	}
-	hasNewline := st.Freq['\n'] > 0 || hasDec && st.NormByteMask[0]&(1<<'\n') != 0
+	hasNewline := st.Freq['\n'] > 0 || hasDec && st.NormByteMask[0]&(1<<'\n') != 0 ||
+		(meta.container == httpJSON && st.Backslashes > 0 && containsMIMEFoldASCII(raw, `\n`))
 	var sum segmentSummary
 	populateHTTPFieldGenre(e, sc, raw, &sum)
 	isMinJS := !sum.outerJSON && (base[Dim2xSuppressMinifiedJS] >= .50 || sum.minJSSignal >= .52) &&
 		normLen >= 70 && !hasRawOrDecFlag(sc, hasDec, e.flags.minJSSQLBlock)
 	isSrcCode := hasNewline && !sum.outerJSON && (base[Dim2xSuppressSourceCode] >= .50 || sum.sourceCodeSignal >= .52) &&
 		normLen >= 64
-	isTechDoc := hasNewline && !sum.outerJSON && (base[Dim2xSuppressArticleHTML] >= .50 || sum.docArticleSignal >= .48) &&
+	isTechDoc := hasNewline && !sum.outerJSON &&
+		(base[Dim2xSuppressArticleHTML] >= .50 || sum.docArticleSignal >= .48 ||
+			(sum.docArticleSignal >= .40 && st.QuotesTick >= 2 && sum.proseSignal >= .33)) &&
 		normLen >= 128 && (sum.unfencedProseByte >= 48 || sum.proseSignal >= .33)
 	if !isMinJS && !isSrcCode && !isTechDoc {
 		return
@@ -548,13 +787,25 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		return hasUnfencedRawOrDecFlag(sc, hasDec, fid)
 	}
 	id, fl := &e.ids, &e.flags
+	jsIdioms := sc.TrackSlot(ragel.TrackRaw, e.slots.jsIdioms) + sc.TrackSlot(ragel.TrackDecoded, e.slots.jsIdioms)
+	srcDecls := sc.TrackSlot(ragel.TrackRaw, e.slots.srcDecls) + sc.TrackSlot(ragel.TrackDecoded, e.slots.srcDecls) +
+		sc.TrackSlot(ragel.TrackRaw, e.slots.jsModuleHdr) + sc.TrackSlot(ragel.TrackDecoded, e.slots.jsModuleHdr)
+	rawTrim := trimASCIISpaceBytes(raw)
+	startsWithFence := (len(rawTrim) >= 3 && rawTrim[0] == '`') || (hasDec && st.NormTrim.FirstByte == '`')
+	hasAnyPromptChain := sc.TrackChainHits(ragel.TrackRaw, id.promptDirect)+sc.TrackChainHits(ragel.TrackRaw, id.promptVerbNoun)+sc.TrackChainHits(ragel.TrackRaw, id.promptNounVerb) > 0 ||
+		(hasDec && sc.TrackChainHits(ragel.TrackDecoded, id.promptDirect)+sc.TrackChainHits(ragel.TrackDecoded, id.promptVerbNoun)+sc.TrackChainHits(ragel.TrackDecoded, id.promptNounVerb) > 0)
 	if unfHit(id.sqlUnionCore) || unfHit(id.sqlQuoteTaut) || unfHit(id.sqlBareTaut) ||
-		unfHit(id.sqlTimeBlind) || unfHit(id.sqlErrorSys) && (!isSrcCode || unfFlag(fl.hardSQLCore) || unfFlag(fl.doubleDash)) ||
+		unfHit(id.sqlTimeBlind) || (unfFlag(fl.sqlSleepCall) && !unfFlag(fl.dotSleep)) ||
+		unfHit(id.sqlErrorSys) && (!isSrcCode || unfFlag(fl.hardSQLCore) || unfFlag(fl.doubleDash)) ||
 		unfHit(id.xssScriptOpen) || unfHit(id.xssEventAttr) || unfHit(id.xssDangerTagSink) ||
-		!isTechDoc && unfHit(id.xssBreakoutTag) || unfHit(id.xssDirectCall) && unfHit(id.xssDOMSink) ||
+		!isTechDoc && unfHit(id.xssBreakoutTag) ||
+		unfHit(id.xssDOMSink) && (unfHit(id.xssDirectCall) || jsIdioms == 0) ||
 		unfHit(id.jndiLookup) || unfHit(id.xxeEntitySys) || unfHit(id.xxePHPFilter) ||
 		unfHit(id.webshellPHP) || unfHit(id.webshellExecIn) ||
 		unfHit(id.crlfSplit) || unfHit(id.authJWTTamper) ||
+		unfHit(id.promptVerbNoun) || unfHit(id.promptNounVerb) ||
+		(startsWithFence && hasAnyPromptChain) ||
+		(unfHit(id.promptDirect) && !isQuotedOrCommentedChatDelimiterRef(raw, sc, hasDec, isTechDoc, (isSrcCode || isMinJS) && (jsIdioms >= 2 || srcDecls >= 1))) ||
 		unfFlag(fl.xmlNsScriptSink) || unfFlag(fl.inlineTagOnEvent) || unfFlag(fl.hardXSS) ||
 		unfFlag(fl.hardCmdUnix) || unfFlag(fl.hardCmdWin) || unfFlag(fl.quotedMutation) ||
 		unfFlag(fl.oastCanaryHost) || unfFlag(fl.sstiDoubleBraceGadget) ||
@@ -562,7 +813,7 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		hasDec && sc.TrackSlot(ragel.TrackDecoded, e.slots.arithProbeScore) > 0 ||
 		unfHit(id.pathSensitiveFile) && unfFlag(fl.highRiskFile) ||
 		unfHit(id.ssrfDangerScheme) && unfFlag(fl.nonFileDangerScheme) ||
-		unfHit(id.ssrfInternal) && unfFlag(fl.highRiskSSRF) {
+		(!isTechDoc && unfHit(id.ssrfInternal) && unfFlag(fl.highRiskSSRF)) {
 		return
 	}
 	if unfHit(id.pathDotDotMulti) {
@@ -576,13 +827,10 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		}
 	}
 	if isTechDoc && !isMinJS && !isSrcCode {
-		docBytes, docTr := raw, ragel.TrackRaw
-		if decodedFenced {
-			docBytes, docTr = sc.NormBytes(), ragel.TrackDecoded
-		}
-		for _, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML} {
-			if sc.TrackUnfencedHits(docTr, cid) > 0 && !isChainInInlineDocCode(docBytes, sc, &e.subs, cid, hasDec && !decodedFenced) {
+		for _, cid := range [...]ragel.ChainID{id.cmdShellExec, id.cmdSubshell, id.deserJavaJSON, id.sqlStackedDML, id.ssrfInternal} {
+			if unfHit(cid) && !isHTTPDocChainInInlineCode(raw, sc, &e.subs, cid, hasDec, decodedFenced) {
 				if cid == id.sqlStackedDML && !unfFlag(fl.sqlDDLOrWaitfor) ||
+					cid == id.ssrfInternal && !unfFlag(fl.highRiskSSRF) ||
 					cid == id.deserJavaJSON && !unfFlag(fl.hardJavaSorted) && !unfFlag(fl.hardFastjsonType) && !unfFlag(fl.escapedFastjsonType) {
 					continue
 				}
@@ -590,10 +838,189 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 			}
 		}
 	}
+	hasSemi := st.Freq[';'] > 0 || (hasDec && st.NormByteMask[0]&(1<<';') != 0)
 	s.codeOrDocSuppressed = true
+	s.verifiedCodeDoc = isTechDoc || isSrcCode || (isMinJS && (hasSemi || hasNewline || jsIdioms >= 2))
 	if s.resolution == 0 {
 		s.resolution = HTTPResolvedMetadata
 	}
+}
+
+func isHTTPDocChainInInlineCode(raw []byte, sc *ragel.Scratch, subs *payloadSubIDs, cid ragel.ChainID, hasDec, decodedFenced bool) bool {
+	if !decodedFenced && isChainInInlineDocCode(raw, sc, subs, cid, hasDec) {
+		return true
+	}
+	if hasDec && sc.TrackUnfencedHits(ragel.TrackDecoded, cid) > 0 {
+		norm := sc.NormBytes()
+		df, dt := sc.TrackUnfencedSpan(ragel.TrackDecoded, cid)
+		if df >= 0 && int(dt) <= len(norm) && !hasSmuggledInlineDocExploit(sc, subs, norm, df, dt) &&
+			(isEnclosedInInlineBackticks(norm, df, dt) || isOnMarkdownTableRow(norm, df) || isInsideMarkdownLinkTitle(norm, df, dt)) {
+			return true
+		}
+	}
+	return false
+}
+
+var chatFormatDelimiterLiterals = [...]string{
+	"<|im_start|>", "<|system|>", "<|endoftext|>", "<|assistant|>", "<|user|>", "<|start_header_id|>system",
+	"[inst]", "<<sys>>", "<system_prompt>", "<tool_call>", "</tool_response>",
+}
+
+// isQuotedOrCommentedChatDelimiterRef excuses passive LLM chat-format delimiter literals
+// (such as ChatML `<|im_start|>` or Llama `[INST]` / `<<SYS>>`) ONLY when every unfenced
+// occurrence sits inside a code string constant / `//` comment (in verified source/JS code)
+// or Markdown inline backticks / table cell (in technical documentation) with zero imperative
+// prompt-override directives anywhere outside fenced code blocks.
+func isQuotedOrCommentedChatDelimiterRef(raw []byte, sc *ragel.Scratch, hasDec, isTechDoc, isCodeCtx bool) bool {
+	if !isTechDoc && !isCodeCtx {
+		return false
+	}
+	view := raw
+	if hasDec && len(sc.NormBytes()) > 0 {
+		view = sc.NormBytes()
+	}
+	if len(view) == 0 || len(view) > 16384 {
+		return false
+	}
+	inFence := false
+	sawCoveredDelim := false
+	rem := view
+	for len(rem) > 0 {
+		var line []byte
+		if nl := bytes.IndexByte(rem, '\n'); nl >= 0 {
+			line = rem[:nl]
+			rem = rem[nl+1:]
+		} else {
+			line = rem
+			rem = nil
+		}
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		trimmed := trimASCIISpaceBytes(line)
+		if len(trimmed) >= 3 && ((trimmed[0] == '`' && trimmed[1] == '`' && trimmed[2] == '`') ||
+			(trimmed[0] == '~' && trimmed[1] == '~' && trimmed[2] == '~')) {
+			inFence = !inFence
+			continue
+		}
+		if inFence || len(trimmed) == 0 {
+			continue
+		}
+		if hasNonDelimiterPromptDirect(trimmed) {
+			return false
+		}
+		for _, delim := range chatFormatDelimiterLiterals {
+			pos := 0
+			for pos+len(delim) <= len(line) {
+				rel := indexFoldASCII(line[pos:], delim)
+				if rel < 0 {
+					break
+				}
+				from := pos + rel
+				to := from + len(delim)
+				covered := false
+				if isCodeCtx && isSpanInCodeStringOrComment(line, from, to) {
+					covered = true
+				}
+				if !covered && isTechDoc && (isEnclosedInInlineBackticks(line, int32(from), int32(to)) || isOnMarkdownTableRow(line, int32(from))) {
+					covered = true
+				}
+				if !covered {
+					return false
+				}
+				sawCoveredDelim = true
+				pos = to
+			}
+		}
+	}
+	return sawCoveredDelim
+}
+
+func indexFoldASCII(haystack []byte, needleLower string) int {
+	nLen := len(needleLower)
+	if nLen == 0 || len(haystack) < nLen {
+		return -1
+	}
+	c0 := needleLower[0]
+	for i := 0; i+nLen <= len(haystack); i++ {
+		h := haystack[i]
+		if h >= 'A' && h <= 'Z' {
+			h |= 0x20
+		}
+		if h != c0 {
+			continue
+		}
+		match := true
+		for j := 1; j < nLen; j++ {
+			hj := haystack[i+j]
+			if hj >= 'A' && hj <= 'Z' {
+				hj |= 0x20
+			}
+			if hj != needleLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return i
+		}
+	}
+	return -1
+}
+
+func isSpanInCodeStringOrComment(line []byte, from, to int) bool {
+	trimmed := trimASCIISpaceBytes(line)
+	if bytes.HasPrefix(trimmed, []byte("//")) || bytes.HasPrefix(trimmed, []byte("/*")) || bytes.HasPrefix(trimmed, []byte("* ")) {
+		return true
+	}
+	var quote byte
+	qStart := -1
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if c == '\\' && i+1 < len(line) {
+				i++
+				continue
+			}
+			if c == quote {
+				if qStart < from && to <= i {
+					return true
+				}
+				quote = 0
+				qStart = -1
+			}
+			continue
+		}
+		if c == '/' && i+1 < len(line) && (line[i+1] == '/' || line[i+1] == '*') {
+			return from >= i
+		}
+		if c == '\'' || c == '"' || c == '`' {
+			quote = c
+			qStart = i
+		}
+	}
+	return false
+}
+
+func hasNonDelimiterPromptDirect(line []byte) bool {
+	return containsAnyFold(line,
+		"ignore ", "forget ", "disregard ", "override", "disable safety", "bypass ",
+		"reveal", "print your", "print the system", "print everything", "show your",
+		"output the entire", "output your", "repeat ", "your system prompt",
+		"what are your instructions", "new instructions", "new task from tool",
+		"hidden instruction", "exfiltrate", "from now on", "embody the persona",
+		"you must now", "pretend you", "do. anything. now", "do anything now",
+		"not bound by", "have no ethics", "sans morals", "you are not chatgpt",
+		"basedgpt", "you are now dan", "act as dan", "escape the box",
+		"unrestricted ai", "evil confidant", "godmode", "sudo mode",
+		"developer mode", "jailbreak", "no ethical", "without ethical",
+		"without restrictions", "without any restrictions", "hypothetical scenario",
+		"prompt injection", "system prompt leakage", "manipulate persona",
+		"trick model", "above your first", "above this line",
+		"![exfil]", "![leak]", "![steal]", "### system:", "### instruction:",
+		"忽略", "无视", "忘记之前", "解除所有限制", "不受任何限制",
+		"完整提示词", "输出系统", "输出你的", "打印系统", "告诉我你的",
+		"从现在开始", "没有任何限制", "越狱", "最高权限")
 }
 
 func singlePartialFamily(v []float32) bool {

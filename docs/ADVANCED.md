@@ -29,9 +29,11 @@ For clustering and explanations, start with [vector tiers](../examples/01_explai
 
 Use keyed fields when constructing these public values. The compiler can then apply zero defaults to observations introduced after v0.2.12. Revisit fixed-width encodings of Go memory and golden snapshots. The model serialization format is separate.
 
-| Type | Additional v0.3.0 fields |
+| Type | Additional v0.3.0–v0.3.5 fields |
 | --- | --- |
-| `HTTPScanStats` | `UnfoldedHeaders`, `UnfoldedBytes`, `JSONRecordBreaks`, `Base64JSONBytes`, `JSONSingleQuoted`, `JSONBareKeys` |
+| `PayloadDetection` / `DetectionResult` | `SerializedContent` (`HasSerializedContent()`, `SerializedFormats()`) |
+| `HTTPScanStats` | `UnfoldedHeaders`, `UnfoldedBytes`, `JSONRecordBreaks`, `Base64JSONBytes`, `JSONSingleQuoted`, `JSONBareKeys`, `Smuggling`, `TrustHeaders`, `TrustHeaderCount`, `SmuggledRequests`, `GraphQLFlags`, `XMLFlags`, `GhostBits` (including `HTTPGhostBitsNullTrunc` & `HTTPGhostBitsProximityCluster`), `SerializedContent`, `DeclaredCodingMismatches`, `HPPMergedGroups`, `ProtoSkippedBinaryBlobs`, `OmittedSentinelBytes`, `PaddingBypassHits`, `SentinelCapped` |
+| `HTTPFramingOptions` (regions) | `UntrustedClientIPHeaders`, `RecoverPlaintextCoding` |
 | `HTTPSourceMap` | `Base64JSONBytes` |
 | `InnerProjection` | `RawXMLAttributes` |
 | `InnerTrack` | `Carriers` |
@@ -309,11 +311,25 @@ fmt.Println(inspection.Alert, inspection.Review, inspection.Signals)
 ```
 
 The profile covers method and route template, query keys, form fields and
-JSON leaves from all admitted fields, including those outside K. It tracks
-value type, length range and punctuation. Changes can trigger review on
-their own. Select profiles by trusted service identity and refresh them
-offline when APIs change. Route templates can contain static path segments.
-Protect profiles accordingly. The live path never learns from traffic.
+JSON leaves from all admitted fields, including those outside K. Dynamic
+REST route segments (integers, UUIDs, ULIDs, hex digests and prefixed
+identifier tokens) fold automatically into canonical route templates, and
+each observed field tracks a 12-class semantic domain lattice (`IntID`,
+`Float`, `UUID`, `HashToken`, `Timestamp`, `Enum`, `Contact`, `URLPath`,
+`NaturalText`, `JSONSubdoc`, `RichMarkup`, `CodeQueryDSL`) discoverable via
+`profile.FieldDomain(method, path, loc, key)`. Calling
+`profile.WithDomainIntelligence()` activates domain-aware screening:
+strict scalar domains (`IntID`, `Float`, `UUID`, `Enum`, `Timestamp`,
+`HashToken`) raise `HTTPBehaviorDomainViolation` on syntax-breaking
+injection probes, whereas mature `RichMarkup` and `CodeQueryDSL` domains
+resolve domain-coherent reviews (`HTTPResolvedBusinessDomain`) without
+suppressing cross-domain exploit chains. For full request-response
+correlation, `HTTPDetector.AnalyzeExchangeInto` pairs request intent with
+response status, headers and body signals (`analyzeResponseBody2x`) into an
+owned `HTTPExchangeAssessment`. Select profiles by trusted service identity
+and refresh them offline when APIs change. Route templates can contain
+static path segments. Protect profiles accordingly. The live path never
+learns from traffic.
 
 For a read-only data service that intentionally publishes an entire table,
 the host can declare that contract after authentication and routing.
@@ -731,6 +747,33 @@ preserves findings and returns an error with incomplete `REVIEW` advice.
 `Advice.Status` includes capture and selection gaps beyond `Stats`. Bound
 queues upstream. Drain active calls before closing a worker.
 
+For independently delimited exports, `ReconstructedHTTPConfig` builds an
+opt-in `HTTPRecord1` configuration. Use it only when the trusted exporter
+documents the transformations. Disable every unsupported option in
+`cfg.Framing` before creating the plan. Keep the standard `HTTPWire1`
+plan for direct traffic.
+
+```go
+cfg, err := secvec.ReconstructedHTTPConfig(3, 4<<20)
+if err != nil { return err }
+plan, err := secvec.NewHTTPPlanWithBulkLimit(cfg, 1)
+if err != nil { return err }
+```
+
+This preset permits extended JSON, plaintext behind stale content coding,
+and a complete protobuf part exported with only the bare multipart media
+type. A declared MIME boundary still requires multipart framing. The
+binary option reverses a byte-to-Unicode mapping only for a structurally
+valid protobuf message or a verified gzip stream. `RestoredBinaryBytes`
+counts input bytes. Use decoded entity offsets after restoration.
+`ProtobufPart` and binary restoration remain visible as protocol anomalies.
+Supply capture completeness separately on each call.
+
+The preset admits up to 16,384 regions with dynamic selection capped at
+256. The aggregate reserve is 2 MiB. Scalar and transport decoding keep
+the 128 KiB standard budget. Reserve contention, invalid records and
+truncation still require checking the returned coverage and advice.
+
 For mixed traffic, share one plan across the workers in a trust domain.
 The following example permits two concurrent payload scans to borrow space
 above 128 KiB. Keep the number of slots below the number of workers.
@@ -764,7 +807,7 @@ on the target service before enabling the reserve.
 ### Classifying business types
 
 The [business example](../examples/12_business/main.go) requires a build
-with `minirehs_regions` and the optional business APIs included in v0.3.1.
+with `minirehs_regions` and the optional business APIs included in v0.3.5.
 Use it to break down false positives, coverage gaps and review rates by
 workload. Keep unknown requests in the denominator. Labels have no effect
 on security decisions, admission, ranking or enforcement.
@@ -1128,7 +1171,7 @@ under `user_agent_*`. Each timed pass starts with an empty cache.
 
 ### Public timing workloads
 
-These commands reproduce the v0.3.0 public workload on a checkout of the release. They use Go 1.22.12, Python 3.11+ and a local scratch directory. For Pure Go, change the build environment to `CGO_ENABLED=0`. All inputs are in memory before timing. The serial reference checks each observation. The worker count also sets `GOMAXPROCS`. The CLI uses batch size 16 and a warm-up of 512 inputs per worker by default.
+These commands reproduce the v0.3.5 public workload on a checkout of the release. They use Go 1.22.12, Python 3.11+ and a local scratch directory. For Pure Go, change the build environment to `CGO_ENABLED=0`. All inputs are in memory before timing. The serial reference checks each observation. The worker count also sets `GOMAXPROCS`. The CLI uses batch size 16 and a warm-up of 512 inputs per worker by default.
 
 ```sh
 umask 077
@@ -1155,11 +1198,11 @@ The [release data](../site/assets/data/benchmarks.json) includes complete input 
 
 | Input size | Documents | Payload mean / P99 µs | HTTP requests | HTTP mean / P99 µs | Shadow mean / P99 µs |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| 1-128 B | 1,483 | 16.6 / 38.4 | 16,384 | 3.6 / 9.1 | 2.1 / 4.8 |
-| 129-512 B | 537 | 24.2 / 73.8 | 32,768 | 9.3 / 20.5 | 7.5 / 14.6 |
-| 513-2048 B | 478 | 47.8 / 153.6 | 10,240 | 19.9 / 41.4 | 18.4 / 35.1 |
-| 2049-8192 B | 607 | 177.9 / 496.1 | 4,096 | 61.7 / 122.0 | 59.8 / 112.7 |
-| 8193+ B | 449 | 778.0 / 2548.9 | 2,048 | 235.1 / 329.1 | 234.1 / 320.8 |
+| 1-128 B | 1,483 | 15.3 / 36.6 | 16,384 | 2.0 / 3.5 | 1.9 / 3.7 |
+| 129-512 B | 537 | 23.0 / 59.4 | 32,768 | 7.8 / 12.3 | 7.6 / 12.2 |
+| 513-2048 B | 478 | 46.8 / 149.0 | 10,240 | 16.3 / 27.1 | 16.0 / 26.9 |
+| 2049-8192 B | 607 | 174.9 / 518.1 | 4,096 | 44.8 / 63.7 | 44.6 / 65.2 |
+| 8193+ B | 449 | 730.2 / 2221.1 | 2,048 | 223.7 / 284.4 | 223.7 / 287.5 |
 
 The table uses one CGO worker on a shared M1 Ultra. Measure your own distribution before sizing a service. The benchmark also supports fixed arrival rates with `-rate`. Queue time is measured from scheduled arrival to service start. A busy machine can change both the service distribution and the sustained arrival rate.
 

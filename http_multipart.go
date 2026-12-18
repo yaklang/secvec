@@ -12,8 +12,8 @@ import (
 // MIME parameter names are insensitive to ASCII case. Boundary values are
 // not. Parse each parameter once and keep quoted semicolons inside the value.
 type mimeParams struct {
-	boundary, name, filename, extended, charset []byte
-	malformed                                   bool
+	boundary, altBoundary, name, filename, extended, charset []byte
+	malformed                                                bool
 }
 
 func parseMIMEParams(line []byte) mimeParams {
@@ -33,7 +33,9 @@ func parseMIMEParams(line []byte) mimeParams {
 		key := bytes.TrimRight(rest[:end], " \t")
 		rest = bytes.TrimLeft(rest[end+1:], " \t")
 		var val []byte
+		quoted := false
 		if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
+			quoted = true
 			q := rest[0]
 			rest = rest[1:]
 			i := 0
@@ -61,6 +63,11 @@ func parseMIMEParams(line []byte) mimeParams {
 		var dest *[]byte
 		switch {
 		case httpEqualFold(key, "boundary"):
+			// Split comma-chained media types (e.g., "boundary=B1, multipart/form-data; boundary=B2")
+			if cIdx := bytes.IndexByte(val, ','); !quoted && cIdx > 0 {
+				p.malformed = true
+				val = bytes.TrimRight(val[:cIdx], " \t\"'")
+			}
 			dest = &p.boundary
 		case httpEqualFold(key, "name"):
 			dest = &p.name
@@ -75,6 +82,9 @@ func parseMIMEParams(line []byte) mimeParams {
 		}
 		if *dest != nil {
 			p.malformed = true
+			if dest == &p.boundary && len(val) > 0 && !bytes.Equal(p.boundary, val) {
+				p.altBoundary = val
+			}
 			continue
 		}
 		*dest = val
@@ -132,36 +142,61 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 	if params.malformed {
 		pb.multipartIssue()
 	}
-	var buf [130]byte
+	// A form-data part needs a named field. Other MIME containers
+	// identify parts by their position, and may omit Content-Disposition.
+	media, _, _ := bytes.Cut(rawCT, []byte(";"))
+	media = trimASCIISpaceBytes(media)
+	requireName := !(httpEqualFold(media, "multipart/mixed") || httpEqualFold(media, "multipart/related") || httpEqualFold(media, "multipart/alternative"))
+	added, ok := dissectMultipartWithBoundary(body, params.boundary, pb, sketch, limit, false, requireName)
+	if len(params.altBoundary) > 0 && added < limit {
+		// Dual-boundary parser-differential defense (e.g., boundary=Safe; boundary=Evil):
+		// dissect under the secondary boundary as well so neither backend view can smuggle unseen parts.
+		altAdded, altOK := dissectMultipartWithBoundary(body, params.altBoundary, pb, sketch, limit-added, true, requireName)
+		added += altAdded
+		ok = ok || altOK
+	}
+	return added, ok
+}
+
+func dissectMultipartWithBoundary(body, boundaryParam []byte, pb *httpParamBatch, sketch *httpTokenSketch, limit int, isAlt, requireName bool) (int, bool) {
+	var buf [516]byte
 	var delim, rem []byte
 	var closed, ok bool
-	if len(params.boundary) > 0 && len(params.boundary) <= len(buf)-2 {
-		delim = append(append(buf[:0], '-', '-'), params.boundary...)
+	if len(boundaryParam) > 0 && len(boundaryParam) <= len(buf)-2 {
+		delim = append(append(buf[:0], '-', '-'), boundaryParam...)
 	}
-	// Inspect the opening line before looking for later delimiters. A
-	// malformed opener must not turn the first part into a preamble.
-	first, tail := nextHTTPLine(body[:min(len(body), 512)])
-	first = bytes.TrimRight(first, " \t")
-	if !bytes.Equal(first, delim) && httpHasPrefixFold(tail, "content-disposition:") {
-		switch {
-		case len(delim) > 0 && bytes.HasSuffix(first, delim):
-			pb.multipartIssue()
-			_, rem = nextHTTPLine(body)
-			ok = true
-		case len(first) >= 3 && len(first) <= len(buf) && bytes.HasPrefix(first, []byte("--")):
-			pb.multipartIssue()
-			delim = first
+	if !isAlt {
+		// Inspect the opening line before looking for later delimiters. A
+		// malformed opener must not turn the first part into a preamble.
+		first, tail := nextHTTPLine(body[:min(len(body), 1024)])
+		first = bytes.TrimRight(first, " \t")
+		if !bytes.Equal(first, delim) && isMIMEPartHeaderStart(tail) {
+			switch {
+			case len(delim) > 0 && bytes.HasSuffix(first, delim):
+				pb.multipartIssue()
+				_, rem = nextHTTPLine(body)
+				ok = true
+			case len(first) >= 3 && len(first) <= len(buf) && bytes.HasPrefix(first, []byte("--")):
+				pb.multipartIssue()
+				delim = first
+			}
 		}
 	}
 	if !ok && len(delim) > 0 {
 		_, rem, closed, ok = splitMIMEPart(body, delim)
 	}
 	if !ok {
-		pb.multipartIssue()
+		if !isAlt {
+			pb.multipartIssue()
+		}
 		return 0, false
 	}
+	partCap := 64
+	if pb.regions != nil && pb.regions.screen {
+		partCap = 256
+	}
 	added, parts := 0, 0
-	for !closed && len(rem) > 0 && added < limit && parts < 64 {
+	for !closed && len(rem) > 0 && added < limit && parts < partCap {
 		var part []byte
 		part, rem, closed, ok = splitMIMEPart(rem, delim)
 		parts++
@@ -172,10 +207,14 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 			pb.multipartIssue()
 			continue
 		}
-		added += pb.addMIMEPart(part, sketch, parts-1, limit-added)
+		added += pb.addMIMEPart(part, sketch, parts-1, limit-added, requireName)
 	}
 	if !closed {
-		pb.stats.mark(HTTPMultipartFraming)
+		if ok && len(rem) > 0 && (added >= limit || parts >= partCap) {
+			pb.stats.mark(HTTPFieldLimit)
+		} else {
+			pb.stats.mark(HTTPMultipartFraming)
+		}
 	}
 	return added, parts > 0
 }
@@ -198,7 +237,7 @@ func (pb *httpParamBatch) partValue(name string, b []byte, legacyLimit int) {
 	pb.addBytes(LocBody, name, pb.fieldString(value), b)
 }
 
-func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordinal, limit int) int {
+func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordinal, limit int, requireName bool) int {
 	head, body := splitHTTPHeadBody(part)
 	if body == nil {
 		pb.multipartIssue()
@@ -244,7 +283,9 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 	}
 	name := pb.fieldString(disp.name)
 	if name == "" {
-		pb.multipartIssue()
+		if requireName {
+			pb.multipartIssue()
+		}
 		name = "part_" + strconv.Itoa(ordinal)
 	} else if pb.regions == nil {
 		sketch.addPrefixLowerBytes("MP:", disp.name)
@@ -263,6 +304,12 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 	if len(disp.filename) > 0 && added < limit {
 		pb.partValue(pb.partName(name, "@filename"), disp.filename, 256)
 		added++
+		if screen && added < limit {
+			if dec2047, ok := decodeRFC2047Word(disp.filename, pb); ok && len(dec2047) > 0 {
+				pb.partValue(pb.partName(name, "@filename_decoded"), dec2047, 256)
+				added++
+			}
+		}
 	}
 	if len(disp.extended) > 0 && added < limit && (len(disp.filename) == 0 || screen) {
 		suffix := "@filename"
@@ -271,6 +318,12 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		}
 		pb.partValue(pb.partName(name, suffix), disp.extended, 256)
 		added++
+		if screen && added < limit {
+			if dec2231, ok := decodeRFC2231Value(disp.extended, pb); ok && len(dec2231) > 0 {
+				pb.partValue(pb.partName(name, suffix+"_decoded"), dec2231, 256)
+				added++
+			}
+		}
 	}
 	pb.current.filename = false
 	if len(body) == 0 {
@@ -449,11 +502,11 @@ func (pb *httpParamBatch) screenMedia(b []byte) bool {
 		return true
 	}
 	pb.stats.MediaBytes += n
-	e := getRulesEngine()
-	sc := pb.wire.scanWire(e.httpWireProg, b[:n], &pb.stats)
-	f := &e.httpWireFlags
+	hr := getRulesEngine().http()
+	sc := pb.wire.scanWire(hr.httpWireProg, b[:n], &pb.stats)
+	f := &hr.httpWireFlags
 	script := sc.HasFlag(f.mediaScript)
-	if sc.HasFlag(f.mediaActive) || script && sc.HasFlag(f.mediaEndScript) {
+	if sc.HasFlag(f.mediaActive) || script && sc.HasFlag(f.mediaEndScript) || hasPharPolyglotArchive(b[:n]) {
 		r.activeUpload = true
 	} else if script || sc.HasFlag(f.mediaMarkup) {
 		r.uploadMarkup = true

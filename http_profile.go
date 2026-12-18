@@ -14,12 +14,14 @@ import (
 // It never retains headers, cookies, request buffers or field values.
 type HTTPProfile struct {
 	routes             map[string]*httpRouteProfile
+	skeletons          map[string]*httpRouteProfile
 	published          map[HTTPPublishedRead]struct{}
 	businessAliases    map[businessAliasKey]string
 	businessVocabulary [32]byte
 	fields, minSamples int
 	closed             bool
 	separatePolicy     bool
+	domainIntel        bool
 }
 
 type httpRouteProfile struct {
@@ -30,6 +32,7 @@ type httpRouteProfile struct {
 
 type httpProfileKey struct {
 	name      string
+	location  ParamLocation
 	parent    uint64
 	container uint8
 	body      bool
@@ -37,6 +40,7 @@ type httpProfileKey struct {
 type httpProfileRange struct {
 	samples, min, max, last int
 	kinds                   uint8
+	domains                 HTTPParamDomain
 	symbols                 [2]uint64
 }
 
@@ -44,6 +48,7 @@ type httpProfileSample struct {
 	key     httpProfileKey
 	length  int
 	kind    uint8
+	domain  HTTPParamDomain
 	symbols [2]uint64
 }
 
@@ -55,6 +60,7 @@ type HTTPProfileBuilder struct {
 	maxRoutes, maxFields int
 	endpoint             string
 	samples              []httpProfileSample
+	extraSamples         []httpProfileSample
 }
 
 // NewHTTPProfileBuilder constructs a bounded offline trainer. Choose limits
@@ -88,6 +94,8 @@ func (b *HTTPProfileBuilder) ObserveTrusted(raw []byte, cfg HTTPMultiConfig, w *
 		b.endpoint = ""
 		clear(b.samples)
 		b.samples = b.samples[:0]
+		clear(b.extraSamples)
+		b.extraSamples = b.extraSamples[:0]
 	}()
 	report, err := EmbedHTTPMultiInto(raw, cfg, w)
 	if err != nil {
@@ -97,8 +105,13 @@ func (b *HTTPProfileBuilder) ObserveTrusted(raw []byte, cfg HTTPMultiConfig, w *
 		return errors.New("secvec: incomplete HTTP profile example or invalid endpoint")
 	}
 	p := b.profile
+	sk := canonicalRouteSkeleton(b.endpoint)
 	r := p.routes[b.endpoint]
-	if r == nil {
+	if r == nil && p.skeletons != nil && sk != b.endpoint {
+		r = p.skeletons[sk]
+	}
+	isNewRoute := r == nil
+	if isNewRoute {
 		if len(p.routes) >= b.maxRoutes {
 			return errors.New("secvec: HTTP profile route limit")
 		}
@@ -120,8 +133,15 @@ func (b *HTTPProfileBuilder) ObserveTrusted(raw []byte, cfg HTTPMultiConfig, w *
 			}
 		}
 	}
-	if r.samples == 0 {
-		p.routes[strings.Clone(b.endpoint)] = r
+	if isNewRoute {
+		epClone := strings.Clone(b.endpoint)
+		p.routes[epClone] = r
+		if p.skeletons == nil {
+			p.skeletons = make(map[string]*httpRouteProfile)
+		}
+		if p.skeletons[sk] == nil {
+			p.skeletons[strings.Clone(sk)] = r
+		}
 		r.minFields = len(b.samples)
 	}
 	r.minFields = min(r.minFields, len(b.samples))
@@ -144,6 +164,30 @@ func (b *HTTPProfileBuilder) ObserveTrusted(raw []byte, cfg HTTPMultiConfig, w *
 		f.min = min(f.min, x.length)
 		f.max = max(f.max, x.length)
 		f.kinds |= x.kind
+		f.domains |= x.domain
+		f.symbols[0] |= x.symbols[0]
+		f.symbols[1] |= x.symbols[1]
+	}
+	for i := range b.extraSamples {
+		x := &b.extraSamples[i]
+		if len(x.key.name) > 128 {
+			continue
+		}
+		f := r.fields[x.key]
+		if f == nil {
+			f = &httpProfileRange{min: x.length}
+			k := x.key
+			k.name = strings.Clone(k.name)
+			r.fields[k] = f
+		}
+		if f.last != r.samples {
+			f.samples++
+			f.last = r.samples
+		}
+		f.min = min(f.min, x.length)
+		f.max = max(f.max, x.length)
+		f.kinds |= x.kind
+		f.domains |= x.domain
 		f.symbols[0] |= x.symbols[0]
 		f.symbols[1] |= x.symbols[1]
 	}
@@ -219,24 +263,38 @@ var profileSymbols = func() (a [2]uint64) {
 	return
 }()
 
-func (c *httpContextState) shape(f httpParamRef, meta *httpFieldMeta, v *PVec2x, st *ragel.StreamStats) {
-	c.fields++
+func (c *httpContextState) shape(index int, f httpParamRef, meta *httpFieldMeta, v *PVec2x, st *ragel.StreamStats) {
+	legacyScoped := f.loc == LocQuery || f.loc == LocBody && (meta.container == httpForm || meta.container == httpJSON)
+	domainActive := c.profile != nil && c.profile.domainIntel
+	if !legacyScoped && c.builder == nil && !domainActive {
+		return
+	}
+	if legacyScoped {
+		c.fields++
+	}
+	locKey := ParamLocation("")
+	if !legacyScoped {
+		locKey = f.loc
+	}
 	var expected *httpProfileRange
-	key := httpProfileKey{f.name, meta.parent, meta.container, f.loc == LocBody}
+	key := httpProfileKey{name: f.name, location: locKey, parent: meta.parent, container: meta.container, body: f.loc == LocBody}
 	if c.builder == nil {
 		if c.route.samples < c.profile.minSamples {
 			return
 		}
 		expected = c.route.fields[key]
 		if expected == nil {
-			c.flags |= HTTPUnknownField
+			if legacyScoped {
+				c.flags |= HTTPUnknownField
+			}
 			return
 		}
 		if expected.samples < c.profile.minSamples {
 			return
 		}
 	}
-	x := httpProfileSample{key: key, length: len(f.value)}
+	obsDomain := classifyBusinessParamDomain(f.value, v, st)
+	x := httpProfileSample{key: key, length: len(f.value), domain: obsDomain}
 	const (
 		empty = 1 << iota
 		numeric
@@ -279,7 +337,28 @@ func (c *httpContextState) shape(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 		}
 	}
 	if c.builder != nil {
-		c.builder.samples = append(c.builder.samples, x)
+		// Preserve legacy r.minFields / r.maxFields & p.fields budget counts on legacyScoped fields;
+		// also record path/cookie/multipart domain observations when within remaining field capacity.
+		if legacyScoped || len(c.builder.samples) < c.builder.maxFields-c.builder.profile.fields {
+			if !legacyScoped {
+				// Do not perturb legacy r.minFields / r.maxFields with dynamic path/cookie counts
+				c.builder.extraSamples = append(c.builder.extraSamples, x)
+			} else {
+				c.builder.samples = append(c.builder.samples, x)
+			}
+		}
+		return
+	}
+	if domainActive && c.screen && index >= 0 && c.evidence.Kind == 0 &&
+		isStrictScalarDomainAttackViolation(expected.domains, obsDomain, []byte(f.value)) {
+		c.evidence = HTTPBehaviorEvidence{
+			Kind:     HTTPBehaviorDomainViolation,
+			Track:    ragel.TrackRaw,
+			Index:    index,
+			Location: f.loc,
+		}
+	}
+	if !legacyScoped {
 		return
 	}
 	if expected.kinds&x.kind == 0 {

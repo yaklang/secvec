@@ -52,27 +52,39 @@ const argumentWeb = ragel.SyntaxHTML | ragel.SyntaxXML | ragel.SyntaxJavaScript 
 const argumentLookup = ragel.SyntaxHTML | ragel.SyntaxJavaScript
 
 func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.SyntaxLanguage {
-	if len(b) < 3 || len(b) > maxPathArgumentBytes || (loc != LocQuery && loc != LocCookie && loc != LocPath && loc != LocHeader && !(loc == LocBody && (m.container == httpForm || m.container == httpJSON))) ||
+	if len(b) < 3 || len(b) > maxPathArgumentBytes ||
 		m.component != httpValueOnly || m.identifier || m.literal || m.filename || m.broken || m.conflict || m.truncated || m.overflow || m.noTrack || m.dotQuote {
 		return 0
 	}
-	// A header is literal. A path can supply only its own declared
-	// percent interpretation. Neither inherits form '+' semantics.
-	if loc == LocHeader || loc == LocPath {
+	isQueryOrCookie := false
+	switch loc {
+	case LocHeader, LocPath:
+		// A header is literal. A path can supply only its own declared
+		// percent interpretation. Neither inherits form '+' semantics.
 		if m.unfolded || len(b) < 32 || len(b) > maxArgumentBytes || !jsonDigit(b[0]) {
 			return 0
 		}
+		isPath := loc == LocPath
 		for _, c := range b[1:min(len(b), 16)] {
 			if jsonDigit(c) {
 				continue
 			}
-			if c == ' ' || c == '\t' || c == '\'' || c == '"' || c == ')' || loc == LocPath && c == '%' {
+			if c == ' ' || c == '\t' || c == '\'' || c == '"' || c == ')' || (isPath && c == '%') {
 				return ragel.SyntaxSQL
 			}
 			break
 		}
 		return 0
+	case LocQuery, LocCookie:
+		isQueryOrCookie = true
+	case LocBody:
+		if m.container != httpForm && m.container != httpJSON {
+			return 0
+		}
+	default:
+		return 0
 	}
+	pctField := isQueryOrCookie || m.container == httpForm
 	// An encoded first separator is sufficient to choose the grammar.
 	// The scanner still validates and consumes the complete field layer.
 	c := b[0]
@@ -93,12 +105,12 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 			return ragel.SyntaxJSON
 		}
 		// No general URL decoding assumption is made for cookies.
-		if loc == LocCookie && httpHasPrefixFold(b, "%5b%7b") && httpHasPrefixFold(b[len(b)-6:], "%7d%5d") ||
-			(loc == LocQuery || m.container == httpForm) && httpHasPrefixFold(b, "%22%5b") && httpHasPrefixFold(b[len(b)-6:], "%5d%22") {
+		if (loc == LocCookie && httpHasPrefixFold(b, "%5b%7b") && httpHasPrefixFold(b[len(b)-6:], "%7d%5d")) ||
+			((loc == LocQuery || m.container == httpForm) && httpHasPrefixFold(b, "%22%5b") && httpHasPrefixFold(b[len(b)-6:], "%5d%22")) {
 			return ragel.SyntaxJSON
 		}
 	}
-	if c == '%' && (loc == LocQuery || loc == LocCookie || m.container == httpForm) {
+	if c == '%' && pctField {
 		h, l := unhex(b[1]), unhex(b[2])
 		if h < 0 || l < 0 || len(b) == 3 {
 			return 0
@@ -112,10 +124,10 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 		if tail[0] == '.' {
 			tail = tail[1:]
-		} else if httpHasPrefixFold(tail, "%2e") {
+		} else if tail[0] == '%' && httpHasPrefixFold(tail, "%2e") {
 			tail = tail[3:]
 		}
-		if tail[0] == '/' || tail[0] == '\\' || httpHasPrefixFold(tail, "%2f") || httpHasPrefixFold(tail, "%5c") {
+		if tail[0] == '/' || tail[0] == '\\' || (tail[0] == '%' && (httpHasPrefixFold(tail, "%2f") || httpHasPrefixFold(tail, "%5c"))) {
 			return ragel.SyntaxTokens
 		}
 		return 0
@@ -131,7 +143,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 		}
 	case '/':
 		if len(b) <= 384 && (tail[0] == '*' ||
-			(loc == LocQuery || loc == LocCookie || m.container == httpForm) && httpHasPrefixFold(tail, "%2a")) {
+			(pctField && tail[0] == '%' && httpHasPrefixFold(tail, "%2a"))) {
 			return argumentWeb
 		}
 		fallthrough
@@ -142,7 +154,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 	case '|', ';', '&', 96:
 		return ragel.SyntaxTokens
 	case '(':
-		if len(b) >= 12 && (tail[0] == ')' || httpHasPrefixFold(tail, "%29")) {
+		if len(b) >= 12 && (tail[0] == ')' || (tail[0] == '%' && httpHasPrefixFold(tail, "%29"))) {
 			return ragel.SyntaxTokens
 		}
 	case '$':
@@ -184,7 +196,7 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 	// A fragment may end at a markup boundary without an opening tag.
 	// Gate the script grammar on both ends, including encoded closers.
 	if len(b) >= 12 && len(b) <= 256 && isASCIIAlphaByte(c) &&
-		(b[len(b)-1] == '>' || (loc == LocQuery || loc == LocCookie || m.container == httpForm) && httpHasPrefixFold(b[len(b)-3:], "%3e")) {
+		(b[len(b)-1] == '>' || (pctField && b[len(b)-3] == '%' && httpHasPrefixFold(b[len(b)-3:], "%3e"))) {
 		return ragel.SyntaxJavaScript
 	}
 	switch c | 32 {
@@ -258,18 +270,19 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 // an opening element warrants the cross-language observer.
 func elementAssignment(b []byte) bool {
 	for i := 1; i <= 10 && i < len(b); i++ {
-		if isASCIIAlphaByte(b[i]) {
+		c := b[i]
+		if isASCIIAlphaByte(c) {
 			continue
 		}
 		switch {
-		case b[i] == '=':
+		case c == '=':
 			b = b[i+1:]
-		case httpHasPrefixFold(b[i:], "%3d"):
+		case c == '%' && httpHasPrefixFold(b[i:], "%3d"):
 			b = b[i+3:]
 		default:
 			return false
 		}
-		return len(b) != 0 && (b[0] == '<' || httpHasPrefixFold(b, "%3c"))
+		return len(b) != 0 && (b[0] == '<' || (b[0] == '%' && httpHasPrefixFold(b, "%3c")))
 	}
 	return false
 }

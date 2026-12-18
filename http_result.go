@@ -32,8 +32,16 @@ func (b HTTPBehavior) family() string {
 		return ClassPromptInjection
 	case HTTPBehaviorTemplateProbe:
 		return ClassSSTI
+	case HTTPBehaviorDeserialization:
+		return ClassDeserialization
+	case HTTPBehaviorSSRF:
+		return ClassSSRF
+	case HTTPBehaviorTrustHeaderPoison, HTTPBehaviorAuthTamper:
+		return ClassAuthTamper
+	case HTTPBehaviorSmuggling:
+		return ClassCRLF
 	default:
-		// Callback addresses alone cannot establish an attack family.
+		// Callback addresses and domain-only anomalies do not establish an attack family alone.
 		return ""
 	}
 }
@@ -90,6 +98,7 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 	out.Alert, out.Review = r.Alert, r.Review
 	out.ProtocolAnomaly = w.budget.unsupportedLine || r.wireAnomaly(issues)
 	out.PolicyViolation = uint16(r.PolicyViolation)
+	out.SerializedContent = stats.SerializedContent
 	out.RiskSource, out.RiskScore = HTTPRequestRisk, score
 	attr := r.Attribution
 	out.Attribution = string(attr.Source)

@@ -4,7 +4,6 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"math"
-	"strconv"
 	"strings"
 )
 
@@ -170,6 +169,70 @@ func (pb *httpParamBatch) rpcMessage(frame []byte, codec rpcCoding, remaining *i
 	return d.data, d.usable()
 }
 
+// recordProto only accepts structurally complete records. Prefer the
+// original when it is already well formed, including genuine UTF-8 fields.
+func (pb *httpParamBatch) recordProto(raw []byte) []byte {
+	r := pb.regions
+	if r.framing.WireMessage || len(raw) < 2 || len(raw) > r.decodeBytes || pb.stats.Issues != 0 {
+		return nil
+	}
+	part := r.framing.ProtobufPart && r.declaredCT == "multipart/form-data"
+	if !part && (r.rpc != rpcProto || !r.framing.RestoreLatin1Binary) {
+		return nil
+	}
+	var dst []byte
+	if ok, _ := protoShape(raw, false); !ok {
+		if !r.framing.RestoreLatin1Binary {
+			return nil
+		}
+		dst = pb.restoreLatin1(raw)
+		if ok, _ := protoShape(dst, false); !ok {
+			return nil
+		}
+	}
+	if part {
+		msg := raw
+		if dst != nil {
+			msg = dst
+		}
+		// An extracted binary part must not be an actual MIME envelope
+		// or accidental printable form text.
+		if isPrintableUTF8Text(msg) || msg[0] == '-' {
+			return nil
+		}
+		pb.stats.ProtobufPart = true
+		r.rpc = rpcProto
+	}
+	if dst != nil {
+		pb.stats.RestoredBinaryBytes = len(raw)
+	}
+	return dst
+}
+
+// restoreLatin1 rejects replacement characters, overlong sequences,
+// and code points outside the original byte domain. Borrow disjoint
+// scratch storage only when the input actually contains a high byte.
+func (pb *httpParamBatch) restoreLatin1(raw []byte) []byte {
+	var dst []byte
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c >= 0x80 {
+			if c != 0xc2 && c != 0xc3 || i+1 == len(raw) || raw[i+1]&0xc0 != 0x80 {
+				return nil
+			}
+			if dst == nil {
+				dst = append(pb.decodeSpace(len(raw)), raw[:i]...)
+			}
+			i++
+			c = (c&3)<<6 | raw[i]&0x3f
+		}
+		if dst != nil {
+			dst = append(dst, c)
+		}
+	}
+	return dst
+}
+
 func (pb *httpParamBatch) screenRPC(raw []byte, mode rpcFormat, sketch *httpTokenSketch) int {
 	old := pb.current
 	pb.current.container = httpRPC
@@ -244,70 +307,11 @@ func (pb *httpParamBatch) screenRPC(raw []byte, mode rpcFormat, sketch *httpToke
 // single region, even when it contains NUL or invalid UTF-8. Validate
 // the outer wire format, including deprecated, paired group tags.
 func (pb *httpParamBatch) scanProto(b []byte) {
-	var groups [32]uint32
-	depth := 0
-	for len(b) > 0 {
-		field := b
-		tag, n := readWireVarint(b)
-		num := tag >> 3
-		if n == 0 || num == 0 || num > 1<<29-1 {
-			pb.rpcFragment(field)
-			return
-		}
-		b = b[n:]
-		switch tag & 7 {
-		case 0:
-			_, n = readWireVarint(b)
-			if n == 0 {
-				pb.rpcFragment(field)
-				return
-			}
-		case 1:
-			n = 8
-		case 2:
-			size, count := readWireVarint(b)
-			if count == 0 || size > math.MaxInt32 || size > uint64(len(b)-count) {
-				pb.rpcFragment(field)
-				return
-			}
-			b = b[count:]
-			n = int(size)
-			if n > 0 && !pb.skipRegion(LocBody, n) {
-				name := pb.allocScratch(15)[:0]
-				name = append(name, "grpc."...)
-				name = strconv.AppendUint(name, num, 10)
-				pb.addBytes(LocBody, pb.fieldString(name), pb.fieldString(b[:n]), b[:n])
-			}
-		case 3:
-			if depth == len(groups) {
-				pb.rpcFragment(field)
-				return
-			}
-			groups[depth] = uint32(num)
-			depth++
-			continue
-		case 4:
-			if depth == 0 || groups[depth-1] != uint32(num) {
-				pb.rpcFragment(field)
-				return
-			}
-			depth--
-			continue
-		case 5:
-			n = 4
-		default:
-			pb.rpcFragment(field)
-			return
-		}
-		if n > len(b) {
-			pb.rpcFragment(field)
-			return
-		}
-		b = b[n:]
+	if pb.tryUnwrapFramedInRawProto(b) {
+		return
 	}
-	if depth != 0 {
-		pb.stats.mark(HTTPRPCFraming)
-	}
+	var prefix = [4]byte{'g', 'r', 'p', 'c'}
+	pb.scanProtoSubtree(b, prefix[:], 0)
 }
 
 func readWireVarint(b []byte) (uint64, int) {

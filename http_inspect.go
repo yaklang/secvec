@@ -78,14 +78,19 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 type httpContextState struct {
 	evidence             HTTPBehaviorEvidence
 	directive            HTTPBehaviorEvidence
+	evidenceTier         uint8
 	mentionIndex         int // one-based, zero means no complete reference
 	jsonBody             bool
 	readPath             string
 	readHit              bool
 	retrieve             bool
 	fields, cues         int
+	candidateCues        int
+	signalIndex          int
+	signalLoc            ParamLocation
 	conflict, page, xml  bool
 	unresolvedConflict   bool
+	structuralConflict   bool
 	labelPath            bool // only one encoded-path signal, from a verified list
 	active, form, screen bool
 	decodeBytes          int
@@ -118,13 +123,28 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 		if b.regions.uploadMarkup {
 			c.flags |= HTTPUploadMarkup
 		}
+		if w := &b.wireIntegrity; w.alertKind != wireAlertNone && uint(w.alertSlot) < uint(len(b.slots)) {
+			kind := HTTPBehaviorTrustHeaderPoison
+			var tier uint8 = 3
+			if w.alertKind == wireAlertSmuggling {
+				kind = HTTPBehaviorSmuggling
+				tier = 5
+			}
+			c.evidence = HTTPBehaviorEvidence{
+				Kind:     kind,
+				Track:    ragel.TrackRaw,
+				Index:    w.alertSlot,
+				Location: b.slots[w.alertSlot].loc,
+			}
+			c.evidenceTier = tier
+		}
 	}
 	if c.builder != nil {
 		c.builder.endpoint = fd.EndpointTemplate
 		return
 	}
 	if c.profile != nil && len(c.profile.routes) > 0 {
-		c.route = c.profile.routes[fd.EndpointTemplate]
+		c.route = c.profile.resolveRoute(fd.EndpointTemplate, c.profile.domainIntel)
 		if c.route == nil {
 			c.flags |= HTTPUnknownRoute
 		}
@@ -169,12 +189,23 @@ func foldedLetters(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 	return role == HTTPRoleText && !isNavigationTarget(f.name)
 }
 
+func (c *httpContextState) recordFieldSignal(index int, loc ParamLocation) {
+	if index >= 0 && loc != "" && c.signalLoc == "" {
+		c.signalIndex, c.signalLoc = index, loc
+	}
+}
+
 // Use the decoder's final statistics while the Ragel lane is live. Legacy
 // single-byte text is common. Do not alert on a UTF-8 error alone.
 func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x, rank float32, st *ragel.StreamStats) {
+	c.fieldAt(-1, f, meta, v, rank, st)
+}
+
+func (c *httpContextState) fieldAt(index int, f httpParamRef, meta *httpFieldMeta, v *PVec2x, rank float32, st *ragel.StreamStats) {
 	if c.builder != nil || c.route != nil {
-		if f.loc == LocQuery || f.loc == LocBody && (meta.container == httpForm || meta.container == httpJSON) {
-			c.shape(f, meta, v, st)
+		if f.loc == LocQuery || f.loc == LocPath || f.loc == LocCookie ||
+			(f.loc == LocBody && (meta.container == httpForm || meta.container == httpJSON || meta.container == httpMultipart || meta.container == httpRPC)) {
+			c.shape(index, f, meta, v, st)
 		}
 	}
 	if c.builder != nil {
@@ -186,14 +217,18 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 		}
 		if meta.risk >= minHTTPValueRisk {
 			c.cues++
+			hasNul := st != nil && (st.NullBytes != 0 || (st.HasDecoded && st.NormByteMask[0]&1 != 0))
+			if rank >= minHTTPValueRank || meta.risk >= .5 || hasNul {
+				c.candidateCues++
+			}
 		} else if rank >= minHTTPValueRank {
 			c.conflict = true
 		}
 		if meta.broken || meta.conflict || meta.truncated {
-			c.conflict, c.unresolvedConflict = true, true
+			c.conflict, c.unresolvedConflict, c.structuralConflict = true, true, true
 		}
 		if c.telemetry.active && !reportLiteral(f, meta, st) {
-			c.conflict, c.unresolvedConflict = true, true
+			c.conflict, c.unresolvedConflict, c.structuralConflict = true, true, true
 		}
 	}
 	if c.telemetry.active {
@@ -204,24 +239,40 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 	}
 	mask := st.NormByteMask
 	if st.NullBytes > 0 || mask[0]&1 != 0 {
+		if index >= 0 && f.loc != "" {
+			c.signalIndex, c.signalLoc = index, f.loc
+		}
 		c.flags |= HTTPEncodedNUL
 	}
 	// Count malformed sequences only in heavily escaped textual values with
 	// component separators. Keep isolated encoding anomalies for review.
 	malformed := !st.NormValidUTF8 && st.NormHighBytes >= 4 && st.URLEncBytes >= 12
+	nestedLegacyHTTPURL := c.screen && f.loc != LocPath && st.NestedLayers >= 2 && st.NormSlashes >= 2 &&
+		st.NormHighBytes >= 16 && mask[0]&(1<<':') != 0 && meta.risk == 0 &&
+		st.NullBytes == 0 && mask[0]&0xffffffff == 0
 	// Repeated escaped bytes with an impossible UTF-8 leading byte
 	// are stronger evidence than a single legacy-charset character.
-	if c.screen && !st.NormValidUTF8 && st.NormOverlongLeads >= 2 && st.URLEncBytes >= 6 &&
+	if c.screen && !nestedLegacyHTTPURL && !st.NormValidUTF8 && st.NormOverlongLeads >= 2 && st.URLEncBytes >= 6 &&
 		st.NormSpaces == 0 && st.NormAlphas > 0 {
+		c.recordFieldSignal(index, f.loc)
 		c.flags |= HTTPRepeatedInvalidEncoding
 	}
 	// A left/right mark next to digits or punctuation in multilingual prose
 	// is not itself a path separator. Keep all other decoder and model evidence.
+	const allowedBidiCtrls = uint64((1 << '\n') | (1 << '\r') | (1 << '\t'))
 	if c.screen && st.BidiMarkHits >= 2 && st.BidiMarkHits == st.EvasionUnicodeHits &&
 		f.loc != LocPath && !isNavigationTarget(f.name) && meta.risk == 0 && !meta.broken && !meta.conflict &&
-		st.ValidUTF8 && st.NormValidUTF8 && st.NormSpaces >= 2 && st.NormHighBytes >= 6 && st.NormSlashes <= 1 &&
-		st.NullBytes == 0 && st.Ctrls == 0 && mask[0]&0xffffffff == 0 && mask[1]>>63 == 0 &&
-		!httpValueIntersects(mask, bidiSyntax) {
+		st.ValidUTF8 && st.NormValidUTF8 && st.NormSpaces >= 2 && st.NormHighBytes >= 6 &&
+		((st.NormSlashes <= 1 && mask[0]&0xffffffff == 0 && !httpValueIntersects(mask, bidiSyntax)) ||
+			(st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}' && mask[0]&(1<<':') != 0 && mask[0]&0xffffffff == 0) ||
+			(st.NormSlashes == 0 && (mask[0]&0xffffffff)&^allowedBidiCtrls == 0 && mask[1]&(1<<('\\'-64)) == 0 && mask[0]&((1<<'<')|(1<<'>')) == 0)) &&
+		st.NullBytes == 0 && st.Ctrls == 0 && mask[1]>>63 == 0 {
+		return
+	}
+	if c.screen && f.loc != LocPath && !isNavigationTarget(f.name) && meta.risk == 0 && !meta.broken && !meta.conflict &&
+		st.ValidUTF8 && st.NormValidUTF8 && st.NormTrim.FirstByte == '^' && st.RawBracketImb == 0 &&
+		mask[1]&((1<<('['-64))|(1<<(']'-64))) == ((1<<('['-64))|(1<<(']'-64))) &&
+		st.NullBytes == 0 && st.Ctrls == 0 && mask[0]&0xffffffff == 0 && mask[1]>>63 == 0 {
 		return
 	}
 	if malformed || st.EvasionUnicodeHits >= 2 {
@@ -233,13 +284,14 @@ func (c *httpContextState) field(f httpParamRef, meta *httpFieldMeta, v *PVec2x,
 		// Embedded URLs may mix legacy encodings with UTF-8. Preserve
 		// inspection of these ambiguous fields without asserting a path
 		// attack on a decoding error alone. A stronger sibling still wins.
-		nestedURL := c.screen && st.NestedLayers >= 2 && st.NormSlashes >= 2 && st.NormHighBytes >= 16 &&
+		nestedURL := nestedLegacyHTTPURL || (c.screen && st.NestedLayers >= 2 && st.NormSlashes >= 2 && st.NormHighBytes >= 16 &&
 			mask[0]&(1<<':') != 0 && mask[0]&(1<<'=') != 0 && st.NormOverlongLeads == 0 &&
-			meta.risk == 0 && mask[0]&0xffffffff == 0
+			meta.risk == 0 && mask[0]&0xffffffff == 0)
 		if nestedURL {
 			c.flags |= HTTPNestedURLEncoding
 		} else if separator || compact {
 			c.labelPath = c.flags&HTTPEncodedPath == 0 && meta.encodedLabels
+			c.recordFieldSignal(index, f.loc)
 			c.flags |= HTTPEncodedPath
 		} else {
 			c.flags |= HTTPUnusualEncoding

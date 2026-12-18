@@ -15,6 +15,7 @@ func (d *payloadDocument) observe(s *payloadStream, result *PayloadDetection) {
 		// is only evidence for the ordinary text view.
 		d.plain = payloadCandidate{result: *result, rank: result.Risk}
 	}
+	d.serialized |= result.SerializedContent
 	d.bytes += len(s.bytes)
 }
 
@@ -56,7 +57,7 @@ func (c *segmentPredictions) predict(m *Model, s *payloadStream, part SegmentSpa
 		}
 	}
 	s.projectSegment(part, initial)
-	p := m.predictWithPayload(s.vector[:], s.bytes, false, true)
+	p := m.predictWithPayload(s.vector[:], s.lexicalBytes(), false, true)
 	if short {
 		e := &c.entries[c.next]
 		e.initial, e.sum, e.vector, e.verdict = initial, s.sum, s.vector, p

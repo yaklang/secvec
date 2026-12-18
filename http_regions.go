@@ -73,6 +73,12 @@ func (r *HTTPRegionReport) CoverageIssues() HTTPScanIssue {
 	return issues
 }
 
+// VerifiedBusinessRead requires complete scan coverage and enough capacity
+// for every eligible field under the configured selection policy.
+func (r *HTTPRegionReport) VerifiedBusinessRead() bool {
+	return !r.SelectionCapped && r.Stats.VerifiedBusinessRead()
+}
+
 // HTTPRegionWorkspace is single-owner reusable storage. Keep one per worker.
 // Framing metadata and peer statistics scale with N. The scanner uses at most
 // eight independent lanes and the dense feature buffers scale with K.
@@ -737,6 +743,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		if hit {
 			w.captureLane(i, len(raw), sc)
 			w.embed.sc, w.embed.keepTypeEvidence = sc, false
+			w.embed.witness.ready = false
 			meta := &w.views.fields[i]
 			var pending *pendingSpectrum
 			if w.delaySpectrum {
@@ -836,8 +843,20 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 	meta.capture(sc)
 	// A low-rank field may never own a slot. Preserve anomalous bytes
 	// from every lane before top-K selection can discard their evidence.
-	if w.context.screen && (!w.values.blockPass || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
+	if w.context.screen && (!w.values.blockPass || !w.values.hardAnomaly || w.values.letterIndex != 0 || w.values.markerIndex != 0) {
 		st := &sc.Stats
+		f := w.frame.batch.slots[i]
+		var allowedDecodeWS uint64
+		if f.loc == LocBody || f.loc == LocQuery || f.loc == LocCookie || (f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))) {
+			allowedDecodeWS = (1 << '\t') | (1 << '\n') | (1 << '\r')
+		}
+		strictPct := f.loc == LocQuery || (f.loc == LocBody && meta.container == httpForm)
+		onlyMakoDefPct := !strictPct && st.ValidUTF8 && uint(i) < uint(len(w.frame.batch.rawSlices)) &&
+			!hasNonLiteralPercentHexEscape(w.frame.batch.rawSlices[i])
+		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
+			st.HasDecoded && ((!st.NormValidUTF8 && !onlyMakoDefPct) || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeWS != 0 || st.NormByteMask[1]>>63 != 0) {
+			w.values.hardAnomaly = true
+		}
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
 			if !w.values.blockPass && w.budget.markerBytes != 0 && w.isolatedTerminator(i, sc) {
@@ -914,6 +933,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			path := w.embed.sc.NormBytes()
 			tail := path[max(0, len(path)-httpPrivateTailBytes):]
 			if httpPrivateTarget(string(tail), len(tail)) {
+				w.context.recordFieldSignal(index, f.loc)
 				w.context.flags |= HTTPExposureProbe
 			}
 		}
@@ -990,7 +1010,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			!neutralRankedField(f, &w.views.fields[index], st, w.embed.sc) {
 			w.context.unresolvedConflict = true
 		}
-		w.context.field(f, &w.views.fields[index], v, score, st)
+		w.context.fieldAt(index, f, &w.views.fields[index], v, score, st)
 		if w.context.securityReport.active {
 			w.context.securityReport.field(f, &w.views.fields[index], v, st, w.embed.sc, w.engine)
 		}

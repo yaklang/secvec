@@ -55,6 +55,28 @@ func (r *PayloadDetection) checkContent(s *payloadStream) error {
 	sc, e, m := s.ws.sc, s.engine, &s.sum
 	st := &sc.Stats
 	const tr = ragel.TrackRaw
+	if r.Family == ClassReconScanner && sc.TrackHasFlag(tr, e.flags.vulnAssessProbe) &&
+		s.pre.active == 0 && !m.hardExploit && !m.hasEnc && !st.HasDecoded && st.ValidUTF8 &&
+		st.Ctrls == 0 && st.NullBytes == 0 && st.BidiMarkHits == 0 && st.B64Len == 0 &&
+		st.Freq['\v']+st.Freq['\f']+st.Freq['\r'] == 0 && s.vector[DimEvasionUnicodeSplit] == 0 &&
+		sc.TrackChainHits(tr, e.ids.reconScanner) == 1 {
+		if m.inCodeFence || s.vector[DimBenignConfigSysSignal] >= .75 {
+			r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+			return nil
+		}
+		if m.docArticleSignal >= .35 || m.sourceCodeSignal >= .35 || m.minJSSignal >= .35 ||
+			isChainInInlineDocCode(s.bytes, sc, &e.subs, e.ids.reconScanner, false) {
+			c := projectContent(e, sc, summaryDecodeBytes)
+			scores, err := c.Scores()
+			if err != nil {
+				return err
+			}
+			if max(scores[ContentNatural], scores[ContentDocument], scores[ContentMarkdown], scores[ContentSource]) >= .80 {
+				r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+				return nil
+			}
+		}
+	}
 	if m.hardExploit || m.hasEnc || m.inCodeFence || st.HasDecoded || st.BytesTotal < 24 || !st.ValidUTF8 ||
 		st.Ctrls != 0 || st.NullBytes != 0 || st.BidiMarkHits != 0 || st.B64Len != 0 ||
 		st.Freq['\v']+st.Freq['\f']+st.Freq['\r'] != 0 ||

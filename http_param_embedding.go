@@ -208,7 +208,8 @@ type httpFieldMeta struct {
 	literal, querySeparator, policyList            bool
 	versionEscapes                                 uint8
 	encodedLabels, eventCandidate                  bool
-	boundEvent, historyURL                         bool
+	boundEvent, historyURL, benignSerialized       bool
+	benignUnsignedJWT, cleanBareResource           bool
 	inputRole                                      uint8
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
 	scope                                          int

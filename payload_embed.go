@@ -488,6 +488,13 @@ func (projection payloadProjection) evaluatePreScannedSegmentVector(
 	return v
 }
 
+const maxEmbedChains = 64
+
+var (
+	zeroEmbedChainScores [maxEmbedChains]float32
+	zeroEmbedBigram      [ragel.MaxCategories][ragel.MaxCategories]uint16
+)
+
 func (projection payloadProjection) projectScannedSegment(
 	eng *payloadRulesEngine,
 	ws *embedWorkspace,
@@ -502,6 +509,9 @@ func (projection payloadProjection) projectScannedSegment(
 	outSum *segmentSummary,
 	v2 *PVec2x, pending *pendingSpectrum,
 ) (primitives bool) {
+	ws.witness.ready = false
+	outSum.serializedContent = 0
+	outSum.benignSerialized = false
 	if len(seg) == 0 {
 		return false
 	}
@@ -541,17 +551,17 @@ func (projection payloadProjection) projectScannedSegment(
 	}
 
 	// Copy Ragel chain & bigram results onto local fixed arrays BEFORE any needle-focus scan
+	// (avoid zeroing 2.3 KiB of stack arrays on the ~95% of HTTP fields with zero chain hits).
 	useUnfenced := profile != SensitivityStrict && (authenticFencedDoc || profile == SensitivityCodeAndDocSafe)
-	const maxChains = 64
-	var chainScores [maxChains]float32
-	var mergedBigram [ragel.MaxCategories][ragel.MaxCategories]uint16
-	var bg *[ragel.MaxCategories][ragel.MaxCategories]uint16
+	chainScores := &zeroEmbedChainScores
+	bg := &zeroEmbedBigram
 
 	hasDec := ws.cv.hasDecoded
 	hasB64 := ws.cv.b64Len > 0
 	zeroChains := reuseCleanSummary || outSum.zeroChainHits
 	if !zeroChains {
 		numC := eng.prog.NumChains()
+		clear(ws.chainScores[:min(numC, maxEmbedChains)])
 		activeMask := ws.sc.TrackActiveChainMask(ragel.TrackRaw)
 		if hasDec {
 			activeMask |= ws.sc.TrackActiveChainMask(ragel.TrackDecoded)
@@ -559,39 +569,45 @@ func (projection payloadProjection) projectScannedSegment(
 		if hasB64 {
 			activeMask |= ws.sc.TrackActiveChainMask(ragel.TrackBase64)
 		}
-		if numC < maxChains {
+		if numC < maxEmbedChains {
 			activeMask &= (uint64(1) << numC) - 1
 		}
 		for activeMask != 0 {
 			c := bits.TrailingZeros64(activeMask)
 			activeMask &= activeMask - 1
-			if c >= numC || c >= maxChains {
+			if c >= numC || c >= maxEmbedChains {
 				break
 			}
-			chainScores[c] = chainActivationScore(ws.sc, hasDec, hasB64, ragel.ChainID(c), useUnfenced)
+			ws.chainScores[c] = chainActivationScore(ws.sc, hasDec, hasB64, ragel.ChainID(c), useUnfenced)
 		}
+		chainScores = &ws.chainScores
 		rawBG := ws.sc.TrackBigram(ragel.TrackRaw)
 		if !hasDec {
-			bg = rawBG
+			if rawBG != nil {
+				bg = rawBG
+			}
 		} else {
 			decBG := ws.sc.TrackBigram(ragel.TrackDecoded)
-			for r := 0; r < NumOperatorCats; r++ {
-				for col := 0; col < NumOperatorCats; col++ {
-					var v uint16
-					if rawBG != nil {
-						v = rawBG[r][col]
-					}
-					if decBG != nil && decBG[r][col] > v {
-						v = decBG[r][col]
-					}
-					mergedBigram[r][col] = v
+			if decBG == nil {
+				if rawBG != nil {
+					bg = rawBG
 				}
+			} else {
+				for r := 0; r < NumOperatorCats; r++ {
+					for col := 0; col < NumOperatorCats; col++ {
+						var v uint16
+						if rawBG != nil {
+							v = rawBG[r][col]
+						}
+						if decBG[r][col] > v {
+							v = decBG[r][col]
+						}
+						ws.mergedBigram[r][col] = v
+					}
+				}
+				bg = &ws.mergedBigram
 			}
-			bg = &mergedBigram
 		}
-	}
-	if bg == nil {
-		bg = &mergedBigram
 	}
 
 	getChain := func(id ragel.ChainID) float32 {
@@ -803,7 +819,7 @@ func (projection payloadProjection) projectScannedSegment(
 	var act primitiveFacts
 	if !zeroChains || eng.independentPrimitive(ws, v2, arithProbe, flagJavaSerMagic, decViewActive) {
 		primitives = true
-		act = eng.projectPrimitives(v2, ws, outSum, profile, &chainScores, bg, morphSrc, normView, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
+		act = eng.projectPrimitives(v2, ws, outSum, profile, chainScores, bg, morphSrc, normView, activeTr, arithProbe, flagJavaSerMagic, isCleanMinJS, isCleanSrcCode)
 	} else if n <= 64 && len(seg) == len(fullDoc) && n == len(seg) && !hasDec && !hasB64 &&
 		!isCleanSrcCode && !isCleanMinJS && !authenticFencedDoc && outSum.docArticleSignal < .50 &&
 		!flagTmplDelims && ws.cv.evasionUnicodeHits == 0 && v2[DimNaturalTextLike] < .68 &&
@@ -816,8 +832,22 @@ func (projection payloadProjection) projectScannedSegment(
 		if v2[DimB64JWTLike] >= .85 {
 			v2[Dim2xSuppressCleanStruct] = .95
 		}
+		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
+			if cm, ok := inspectMaskedClassical(morphSrc, st.RawByteMask, n, true); !ok && cm.serialized == 0 {
+				ws.witness = segmentWitness{ready: true, decodedReady: true}
+			}
+		}
 		projectSpectrum(v2, st, n, nil, false, nil, pending)
 		return false
+	}
+
+	// Project zero-prim v0.3.5 GhostBits, compressed/multi-format deserialization, and classical CWE
+	// state-machine witnesses into [0..127] without perturbing already-scored Ragel primitives.
+	if !outSum.inCodeFence && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 {
+		if projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive, ws) {
+			primitives = true
+		}
+		ws.witness.ready = len(morphSrc) == len(seg) && st.BytesTotal == len(seg)
 	}
 
 	// Read regular expression, configuration and log scores.
@@ -866,13 +896,13 @@ func (projection payloadProjection) projectScannedSegment(
 			}
 			v2[Dim2xSuppressCleanStruct] = 0.98
 		} else if !isRobotsDoc {
-			hasHighConfExploitChain := act.unionScore >= 0.72 || act.stackDML >= 0.72 || v2[DimPrimTautology] >= 0.75 ||
+			hasHighConfExploitChain := flagHighRiskSSRF || (primitives && (act.unionScore >= 0.72 || act.stackDML >= 0.72 || v2[DimPrimTautology] >= 0.75 ||
 				v2[DimPrimSQLFunc] >= 0.75 || v2[DimPrimPathTraversal] >= 0.65 || v2[DimPrimXSSEventProto] >= 0.72 ||
 				getChain(ids.xssScriptOpen) >= 0.72 || getChain(ids.xssDangerTagSink) >= 0.75 || v2[DimPrimCmdShellMeta] >= 0.72 ||
 				act.jndiScore >= 0.72 || v2[DimPrimTemplateExpr] >= 0.75 || v2[DimPrimXXEEntity] >= 0.75 || act.dJava >= 0.75 || act.dPHPPy >= 0.75 ||
 				act.wsExecIn >= 0.72 || getChain(ids.webshellPHP) >= 0.72 || act.packerScore >= 0.75 || v2[Dim2xFormatProtoAnomaly] >= 0.75 ||
 				act.jwtTamper >= 0.75 || v2[DimPrimNoSQLLDAP] >= 0.75 || v2[DimPrimPromptInj] >= 0.75 ||
-				getChain(ids.ssrfDangerScheme) >= 0.75 || act.redirScore >= 0.75 || flagHighRiskSSRF
+				getChain(ids.ssrfDangerScheme) >= 0.75 || act.redirScore >= 0.75))
 			if !hasHighConfExploitChain {
 				if act.cleanSystemd {
 					cfgLogScore = 0.94
@@ -949,10 +979,28 @@ func (projection payloadProjection) projectScannedSegment(
 
 	reconScore := getChain(ids.reconScanner)
 	if reconScore > 0 {
-		if regexRuleScore >= 0.80 || cfgLogScore >= 0.80 || isCleanMinJS || isCleanSrcCode || outSum.docArticleSignal >= 0.50 {
-			reconScore *= 0.10
-		} else if maxExploitPrim >= 0.70 || v2[DimPrimSSRFNetScheme] >= 0.70 {
-			reconScore *= 0.18
+		competingPrim := maxExploitPrim
+		if ws.sc.HasFlag(flags.vulnAssessProbe) &&
+			!ws.sc.HasFlag(flags.sstiDoubleBraceGadget) && !ws.sc.HasFlag(flags.hardSSTIStandalone) &&
+			getChain(ids.sstiReflect) < 0.70 && ws.sc.TrackSlot(activeTr, eng.slots.arithProbeScore) == 0 {
+			competingPrim = 0
+			for _, span := range [...][2]int{{24, 40}, {64, 76}, {Dim2xSubOpenRedirect, Dim2xSubURLAuthorityRisk + 1}} {
+				for d := span[0]; d < span[1]; d++ {
+					if d == DimPrimTemplateExpr || d == Dim2xSubSSTIEngine {
+						continue
+					}
+					if v2[d] > competingPrim {
+						competingPrim = v2[d]
+					}
+				}
+			}
+		}
+		if outSum.inCodeFence || regexRuleScore >= 0.80 || cfgLogScore >= 0.80 ||
+			act.cleanSystemd || (act.openAPIRef && competingPrim < 0.35) ||
+			isCleanMinJS || isCleanSrcCode || outSum.docArticleSignal >= 0.45 || outSum.proseSignal >= 0.65 {
+			reconScore *= 0.08
+		} else if competingPrim >= 0.70 || v2[DimPrimSSRFNetScheme] >= 0.70 {
+			reconScore *= 0.15
 		}
 	}
 	v2[DimReconScannerSignal] = reconScore

@@ -117,6 +117,9 @@ func (a *HTTPReviewCandidate) capture(s *httpValueSlot, r *HTTPRegion) {
 // An automatic pass is restricted to metadata-like collisions. Do not let
 // the forest dismiss protocol, credential or independent execution evidence.
 func (s *httpValueSlot) reviewMayPass(r *HTTPRegion) bool {
+	if s.isVerifiedBenignSyntax(r) {
+		return true
+	}
 	v := &s.vector
 	if r.Location == LocPath || s.redirect || s.obfuscated || s.canary || s.template || s.sqlEvidence ||
 		v[DimValueNewControls] != 0 || v[DimValueNUL] != 0 || v[DimValueInvalidUTF8] != 0 ||
@@ -126,7 +129,7 @@ func (s *httpValueSlot) reviewMayPass(r *HTTPRegion) bool {
 	if s.tracks.blockPass || s.tracks.command || s.tracks.subshell || s.tracks.expression {
 		return false
 	}
-	if s.bare && (v[DimValueJSON] == 0 || r.Vector[DimHTTPParamDepth] <= .125 || v.decoded() ||
+	if s.bare && !s.cleanBare && (v[DimValueJSON] == 0 || r.Vector[DimHTTPParamDepth] <= .125 || v.decoded() ||
 		v[DimValueBackslash] != 0 || v[DimValueAt] != 0) {
 		return false
 	}
@@ -257,6 +260,14 @@ func (d *HTTPDetector) detectInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 	}
 	out := HTTPDetection{HTTPFilterResult: r}
 	if r.Review {
+		if w != nil && !r.Incomplete && r.PolicyViolation == 0 && r.Signals == 0 &&
+			r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
+			r.Regions.Stats.SerializedContent != 0 && r.Regions.MaxDeselected < minHTTPValueRank &&
+			w.allRankedCuesBenignSerialized(&r) {
+			out.Review = false
+			out.Outcome = HTTPReviewPassed
+			return out, nil
+		}
 		if inline {
 			d.resolveFrom(&out, candidates, w)
 		} else {
@@ -264,6 +275,32 @@ func (d *HTTPDetector) detectInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 		}
 	}
 	return out, nil
+}
+
+func (w *HTTPRegionWorkspace) allRankedCuesBenignSerialized(r *HTTPFilterResult) bool {
+	if w == nil || r == nil || r.Evidence.Kind != 0 {
+		return false
+	}
+	seenBenSer := 0
+	cues := 0
+	for i, rank := range w.top.Finish() {
+		if uint(i) >= uint(len(r.Regions.Fields)) {
+			return false
+		}
+		risk := r.Regions.Fields[i].Vector[DimHTTPParamRisk]
+		if risk < minHTTPValueRisk || (rank.Score < minHTTPValueRank && risk < .5) {
+			continue
+		}
+		cues++
+		fIdx := r.Regions.Fields[i].Index
+		slot := &w.values.slots[rank.Slot]
+		if uint(fIdx) < uint(len(w.views.fields)) && w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot) {
+			seenBenSer++
+		} else {
+			return false
+		}
+	}
+	return seenBenSer > 0 && seenBenSer == cues
 }
 
 func (d *HTTPDetector) resolve(out *HTTPDetection, candidates []HTTPReviewCandidate) {
@@ -290,6 +327,9 @@ func (d *HTTPDetector) resolveFrom(out *HTTPDetection, candidates []HTTPReviewCa
 		if w != nil {
 			slot = &w.values.slots[w.top.Finish()[a.Field].Slot]
 			region = &out.Regions.Fields[a.Field]
+		}
+		if slot != nil && slot.isVerifiedBenignSyntax(region) && !a.MayAlert {
+			continue
 		}
 		above, high, n := d.low.testField(a.Vector[:], &d.high, slot, region)
 		out.ReviewTrees += n

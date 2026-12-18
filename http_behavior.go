@@ -2,7 +2,12 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"bytes"
+	"encoding/base64"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // HTTPBehavior identifies a combination of syntax on a single field and
 // track. A zero value means that no independent behavior was confirmed.
@@ -20,7 +25,29 @@ const (
 	// HTTPBehaviorPromptDirective identifies an instruction scoped to
 	// an explicit prompt field or user message. It is observation-only.
 	HTTPBehaviorPromptDirective
+	// HTTPBehaviorDeserialization identifies format-verified binary, bytecode,
+	// polymorphic-type, or Phar-archive deserialization payloads.
+	HTTPBehaviorDeserialization
+	// HTTPBehaviorSSRF identifies parser-differential URL authority or internal/cloud
+	// metadata server-side request forgery targets.
+	HTTPBehaviorSSRF
+	// HTTPBehaviorTrustHeaderPoison identifies spoofed, obfuscated, conflicting,
+	// or payload-injected proxy client-IP, Host, and routing override headers.
+	HTTPBehaviorTrustHeaderPoison
+	// HTTPBehaviorSmuggling identifies dual-view HTTP/1.x CL/TE desynchronization,
+	// obfuscated transfer framing, forbidden chunk trailers, or embedded request lines.
+	HTTPBehaviorSmuggling
+	// HTTPBehaviorDomainViolation identifies high-certainty violation of a route
+	// parameter's learned business semantic domain lattice.
+	HTTPBehaviorDomainViolation
+	// HTTPBehaviorAuthTamper identifies corroborated token tampering.
+	HTTPBehaviorAuthTamper
+
+	httpBehaviorMax = HTTPBehaviorAuthTamper
 )
+
+// MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
+func MaxHTTPBehavior() HTTPBehavior { return httpBehaviorMax }
 
 // HTTPBehaviorEvidence is a copyable audit record. Index is the zero-based
 // input field index, like HTTPRegion.Index. Its field may be outside top-K.
@@ -32,12 +59,105 @@ type HTTPBehaviorEvidence struct {
 	Location ParamLocation
 }
 
+// Auth headers carry a credential contract. An unsigned object in an
+// arbitrary application field has no such contract. Preserve the observation
+// and let independent evidence, including the request model, decide.
+func (s *HTTPScanStats) tokenThreat(m classicalInspectMatch, f httpParamRef) bool {
+	if m.chain == "" {
+		return m.isThreat
+	}
+	obs := m.jwtObservation()
+	s.JWT |= obs
+	if obs == JWTUnsigned {
+		switch f.name {
+		case "authorization", "proxy-authorization", "x-auth-token", "access_token", "id_token", "refresh_token":
+			return true
+		}
+		return false
+	}
+	return m.isThreat
+}
+
+func httpBehaviorTier(kind HTTPBehavior, basis HTTPBehaviorBasis) uint8 {
+	if kind == 0 {
+		return 0
+	}
+	if kind == HTTPBehaviorSmuggling {
+		return 5
+	}
+	if basis != HTTPBasisUnknown {
+		return 4
+	}
+	switch kind {
+	case HTTPBehaviorCallback:
+		return 1
+	case HTTPBehaviorSQL, HTTPBehaviorTemplateProbe, HTTPBehaviorTrustHeaderPoison, HTTPBehaviorPromptDirective:
+		return 2
+	default:
+		return 3
+	}
+}
+
+func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSlice []byte, f httpParamRef, meta *httpFieldMeta) bool {
+	customHeader := f.loc == LocHeader && !reservedHTTPKey([]byte(f.name))
+	if f.loc != LocBody && f.loc != LocQuery && f.loc != LocCookie && !customHeader {
+		return false
+	}
+	percentCarrier := f.loc == LocQuery || f.loc == LocCookie || customHeader || (f.loc == LocBody && meta.container == httpForm)
+	if percentCarrier && hasSelectivePercentAlnum(rawSlice) {
+		return false
+	}
+	fl, id := &e.flags, &e.ids
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && (!sc.Stats.HasDecoded || meta.truncated || sc.Stats.NormLen == 0) {
+			break
+		}
+		if sc.TrackHasFlag(tr, fl.hardSQLUnionNull) || sc.TrackHasFlag(tr, fl.doubleDash) ||
+			sc.TrackUnfencedHits(tr, id.sqlTimeBlind) != 0 {
+			return false
+		}
+	}
+	if !(sc.TrackHasFlag(ragel.TrackRaw, fl.standaloneSQL) ||
+		(sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, fl.standaloneSQL)) ||
+		hasWrappedMapperOrPingSQLPrefix(rawSlice) ||
+		(sc.Stats.HasDecoded && !meta.truncated && sc.Stats.NormLen > 0 && hasWrappedMapperOrPingSQLPrefix(sc.NormBytes()))) {
+		return false
+	}
+	if meta.container == httpJSON && sc.Stats.URLEncBytes == 0 {
+		return isVerifiedORMQueryView(rawSlice, true)
+	}
+	if sc.Stats.HasDecoded && (sc.Stats.HTMLEntCount == 0 || sc.Stats.URLEncBytes > 0) && !meta.truncated && sc.Stats.NormLen > 0 {
+		return isVerifiedORMQueryBytes(sc.NormBytes())
+	}
+	return isVerifiedORMQueryBytes(rawSlice)
+}
+
 // captureBehavior runs before top-K admission and before the scanner reuses
 // its lane. A decoded operator must not corroborate a raw-only chain.
 func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
 	st := &sc.Stats
 	f := w.frame.batch.slots[index]
 	meta := &w.views.fields[index]
+	cache := &w.embed.witness
+	var pendingGhost ghostBitsMatch
+	var hasPendingGhost bool
+	var ghostSer SerializedContentFlags
+	var ghostSerState serializationState
+	if w.context.screen && !st.HasFences {
+		rawSlice := w.frame.batch.rawSlices[index]
+		allowCRLF := f.loc == LocHeader || f.loc == LocQuery || f.loc == LocCookie || f.loc == LocPath
+		gm, ok := cache.ghost, cache.ghostOK
+		if !cache.ready || meta.filename || (!allowCRLF && gm.flags&HTTPGhostBitsHeaderCRLF != 0) {
+			gm, ok = inspectGhostBitsWithStats(rawSlice, meta.filename, allowCRLF, st)
+		}
+		w.frame.batch.stats.SerializedContent |= gm.serialized
+		ghostSer = gm.serialized
+		ghostSerState = gm.serialState
+		if ok {
+			w.frame.batch.stats.GhostBits |= gm.flags
+			pendingGhost, hasPendingGhost = gm, gm.behavior != 0
+		}
+	}
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 		mask, data := &st.RawByteMask, w.frame.batch.rawSlices[index]
 		if tr == ragel.TrackDecoded {
@@ -46,7 +166,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			}
 			mask, data = &st.NormByteMask, sc.NormBytes()
 		}
-		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, meta)
+		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, f.name, meta)
 		if kind == 0 && mask[0]&(1<<':') != 0 && sc.TrackUnfencedHits(tr, w.engine.ids.xssPseudoProto) != 0 &&
 			(f.loc == LocQuery || f.loc == LocCookie || meta.container == httpForm || meta.container == httpJSON) &&
 			meta.component == httpValueOnly && !meta.truncated && !meta.conflict && !meta.broken && !meta.overflow &&
@@ -57,22 +177,35 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			}
 		}
 		if kind != 0 {
-			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
-			if w.values.shadowing {
-				w.values.basis = behaviorBasis(sc, w.engine, tr, kind, f.loc, data)
+			basis := behaviorBasis(sc, w.engine, tr, kind, f.loc, data)
+			tier := httpBehaviorTier(kind, basis)
+			if tier > w.context.evidenceTier {
+				w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: tr, Index: index, Location: f.loc}
+				w.context.evidenceTier = tier
+				if w.values.shadowing {
+					w.values.basis = basis
+				}
 			}
 			return
 		}
 	}
 	if meta.argument != 0 {
 		if kind, field, state := argumentBehavior(sc, f, meta); kind != 0 {
-			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: ragel.TrackRaw, Index: index, Location: f.loc}
-			if w.values.shadowing {
-				w.values.basis = argumentBasis(state, field, kind, f.loc)
-			}
-			if field != nil && w.budget.source != nil {
-				o := &w.budget.source.Fields[index]
-				o.ArgumentEncoding, o.ArgumentChanges = field.Encoding, field.Changes
+			if !(kind == HTTPBehaviorSQL && state != nil && state.at(0) == argSelect &&
+				isBenignStandaloneORMField(sc, w.engine, w.frame.batch.rawSlices[index], f, meta)) {
+				basis := argumentBasis(state, field, kind, f.loc)
+				tier := httpBehaviorTier(kind, basis)
+				if tier > w.context.evidenceTier {
+					w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: ragel.TrackRaw, Index: index, Location: f.loc}
+					w.context.evidenceTier = tier
+					if w.values.shadowing {
+						w.values.basis = basis
+					}
+				}
+				if field != nil && w.budget.source != nil {
+					o := &w.budget.source.Fields[index]
+					o.ArgumentEncoding, o.ArgumentChanges = field.Encoding, field.Changes
+				}
 			}
 		}
 	}
@@ -80,17 +213,146 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		meta.component == httpValueOnly && !meta.filename && !meta.identifier {
 		w.captureDirective(index, f, meta, sc)
 	}
+	if w.context.screen && !st.HasFences {
+		if hasPendingGhost {
+			kind := HTTPBehavior(pendingGhost.behavior)
+			tier := httpBehaviorTier(kind, HTTPBasisUnknown)
+			if tier > w.context.evidenceTier {
+				w.context.evidence = HTTPBehaviorEvidence{
+					Kind:     kind,
+					Track:    ragel.TrackDecoded,
+					Index:    index,
+					Location: f.loc,
+				}
+				w.context.evidenceTier = tier
+				if w.values.shadowing {
+					w.values.basis = HTTPBasisUnknown
+				}
+			}
+			return
+		}
+		rawSlice := w.frame.batch.rawSlices[index]
+		allowSSRF := !w.context.securityReport.active && !w.context.telemetry.active && !meta.filename
+		java, dollar := isPolymorphicTypeKeyName(f.name)
+		reuse := cache.ready && !java && !dollar && (len(f.name) < 9 || !hasPrototypePollutionPath(f.name))
+		cm, ok := cache.raw, cache.rawOK
+		if !reuse || (!allowSSRF && cm.family == ClassSSRF) {
+			cm, ok = inspectMaskedClassicalKey(rawSlice, f.name, st.RawByteMask, st.BytesTotal, allowSSRF)
+		}
+		serFlags := ghostSer | cm.serialized
+		serState := mergeSerializationState(ghostSerState, cm.serialState)
+		threat := w.frame.batch.stats.tokenThreat(cm, f)
+		if ok && threat && cm.behavior != 0 {
+			kind := HTTPBehavior(cm.behavior)
+			tier := httpBehaviorTier(kind, HTTPBasisUnknown)
+			if tier > w.context.evidenceTier {
+				w.context.evidence = HTTPBehaviorEvidence{
+					Kind:     kind,
+					Track:    ragel.TrackRaw,
+					Index:    index,
+					Location: f.loc,
+				}
+				w.context.evidenceTier = tier
+				if w.values.shadowing {
+					w.values.basis = HTTPBasisUnknown
+				}
+			}
+			w.frame.batch.stats.SerializedContent |= serFlags
+			return
+		}
+		normPureCaseFold := st.BytesTotal == len(rawSlice) && st.NormLen == st.BytesTotal &&
+			!st.QueryPlusDecoded && st.RawByteMask[0]&((1<<'%')|(1<<'&')|(1<<'+')) == 0 && st.RawByteMask[1]&(1<<('\\'-64)) == 0
+		if st.HasDecoded && st.NormLen > 0 && !meta.truncated && !normPureCaseFold {
+			cmDec, okDec := cache.decoded, cache.decodedOK
+			if !reuse || !cache.decodedReady || (!allowSSRF && cmDec.family == ClassSSRF) {
+				cmDec, okDec = inspectMaskedClassicalKey(sc.NormBytes(), f.name, st.NormByteMask, st.NormLen, allowSSRF)
+			}
+			serFlags |= cmDec.serialized
+			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {
+				serState = mergeSerializationState(serState, cmDec.serialState)
+			}
+			decThreat := w.frame.batch.stats.tokenThreat(cmDec, f)
+			if okDec && decThreat {
+				threat = true
+			}
+			if okDec && decThreat && cmDec.behavior != 0 {
+				kind := HTTPBehavior(cmDec.behavior)
+				tier := httpBehaviorTier(kind, HTTPBasisUnknown)
+				if tier > w.context.evidenceTier {
+					w.context.evidence = HTTPBehaviorEvidence{
+						Kind:     kind,
+						Track:    ragel.TrackDecoded,
+						Index:    index,
+						Location: f.loc,
+					}
+					w.context.evidenceTier = tier
+					if w.values.shadowing {
+						w.values.basis = HTTPBasisUnknown
+					}
+				}
+				w.frame.batch.stats.SerializedContent |= serFlags
+				return
+			}
+		}
+		w.frame.batch.stats.SerializedContent |= serFlags
+		if !threat && !hasPendingGhost && ok && cm.jwtObservation() == JWTUnsigned && !hasPrivilegedJWTClaims(rawSlice) {
+			meta.benignUnsignedJWT = true
+		}
+		if serFlags != 0 && serState == serialStateVerifiedBenign && !threat && !hasPendingGhost && !meta.truncated && !meta.broken {
+			meta.benignSerialized = true
+			// Also mark any companion httpNameOnly discriminator slot ("@type", "@class", "$type") in the same JSON scope
+			if index > 0 && meta.container == httpJSON {
+				for back := index - 1; back >= 0 && index-back <= 4; back-- {
+					pm := &w.views.fields[back]
+					if pm.container == httpJSON && pm.component == httpNameOnly && pm.scope == meta.scope {
+						if isJ, isD := isPolymorphicTypeKeyName(w.frame.batch.slots[back].name); isJ || isD {
+							pm.benignSerialized = true
+						}
+					}
+				}
+			}
+		} else if f.loc == LocBody && meta.container == httpOpaque && !threat && !hasPendingGhost &&
+			v[Dim2xSubDeserJavaJSON] >= 0.70 && isStructuredLogOrBuildJavaMention(rawSlice) {
+			meta.benignSerialized = true
+		}
+	}
 }
 
-func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, meta *httpFieldMeta) HTTPBehavior {
+func hasPrivilegedJWTClaims(tok []byte) bool {
+	dot1 := bytes.IndexByte(tok, '.')
+	if dot1 < 8 || dot1+4 >= len(tok) {
+		return false
+	}
+	rest := tok[dot1+1:]
+	dot2 := bytes.IndexByte(rest, '.')
+	if dot2 < 4 || dot2 > 1024 {
+		return false
+	}
+	var claims [768]byte
+	n, err := base64.RawURLEncoding.Decode(claims[:], rest[:min(dot2, 1024)])
+	if err != nil && n == 0 {
+		return false
+	}
+	return containsAnyFold(claims[:n], `"admin"`, `"root"`, `"superuser"`, `"system"`, `"role":"admin"`, `"is_admin":true`)
+}
+
+func isExtractedProtocolLeafField(name string) bool {
+	return len(name) > 4 && ((name[0] == 'x' && name[1] == 'm' && name[2] == 'l' && name[3] == '@') ||
+		(name[0] == 'g' && name[1] == 'q' && name[2] == 'l' && name[3] == '@') ||
+		(name[0] == 'h' && name[1] == 'p' && name[2] == 'p' && name[3] == '@') ||
+		(len(name) > 6 && name[:6] == "proto@"))
+}
+
+func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel.TrackKind, mask *[4]uint64, data []byte, loc ParamLocation, fieldName string, meta *httpFieldMeta) HTTPBehavior {
 	n := len(data)
 	container := meta.container
+	extractedLeaf := loc == LocBody && isExtractedProtocolLeafField(fieldName)
 	flag := func(id ragel.FlagID) bool { return sc.TrackHasFlag(tr, id) }
 	hit := func(id ragel.ChainID) bool { return sc.TrackUnfencedHits(tr, id) > 0 }
 	has := func(b byte) bool { return mask[b>>6]&(1<<(b&63)) != 0 }
 	f, id := &e.flags, &e.ids
 	scalar := loc != LocBody || container == httpJSON || container == httpForm || container == httpMultipart ||
-		(container == httpRPC && mask[0]&0xffffffff == 0)
+		extractedLeaf || (container == httpRPC && mask[0]&0xffffffff == 0)
 	if scalar && flag(f.maskedSystemPath) {
 		return HTTPBehaviorSystemPath
 	}
@@ -107,7 +369,7 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	}
 	// These relations need a whole argument. Never infer its start and end
 	// from different fields or from different decoding tracks.
-	if (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON) &&
+	if (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON || extractedLeaf) &&
 		meta.component == httpValueOnly && !meta.truncated && !meta.broken && !meta.overflow && !meta.filename &&
 		sc.TrackTotalFenceToggles(tr) == 0 {
 		if (flag(f.boundComparison) || flag(f.pathProjection) && has('+')) && behaviorScalar(v) && !flag(f.leadingComment) {
@@ -152,6 +414,7 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		explicit := tr == ragel.TrackDecoded && loc == LocPath && !sc.Stats.QueryPlusDecoded
 		if has('`') && hit(id.cmdSubshell) ||
 			repeated && flag(f.pipeCommand) && has('|') && has('\'') && has('"') ||
+			extractedLeaf && repeated && hit(id.cmdUnixDirect) && (flag(f.highRiskFile) || has('"') || has('\'')) ||
 			flag(f.shellDelay) && (repeated || explicit) ||
 			loc == LocHeader && has('{') && has('}') && has('(') && has(')') && hit(id.cmdUnixDirect) {
 			return HTTPBehaviorCommand
@@ -178,8 +441,25 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	if max(v[DimPrimSQLDML], v[DimPrimSQLFunc], v[DimPrimTautology]) < minHTTPValueRisk {
 		return 0
 	}
+	customHeader := loc == LocHeader && !reservedHTTPKey([]byte(fieldName))
+	isBenignStandaloneORM := func() bool {
+		hasStandalone := flag(f.standaloneSQL) || (sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.standaloneSQL)) ||
+			hasWrappedMapperOrPingSQLPrefix(data) ||
+			(sc.Stats.HasDecoded && !meta.truncated && sc.Stats.NormLen > 0 && hasWrappedMapperOrPingSQLPrefix(sc.NormBytes()))
+		if !(loc == LocBody || loc == LocQuery || loc == LocCookie || customHeader) || !hasStandalone ||
+			flag(f.hardSQLUnionNull) || flag(f.doubleDash) || hit(id.sqlTimeBlind) {
+			return false
+		}
+		if tr == ragel.TrackRaw && sc.Stats.HasDecoded && (sc.Stats.HTMLEntCount == 0 || sc.Stats.URLEncBytes > 0) && !meta.truncated && sc.Stats.NormLen > 0 &&
+			(container != httpJSON || sc.Stats.URLEncBytes > 0) {
+			return isVerifiedORMQueryBytes(sc.NormBytes())
+		}
+		return isVerifiedORMQueryView(data, container == httpJSON)
+	}
 	if hit(id.sqlUnionCore) && (hit(id.sqlUnionFrom) || flag(f.hardSQLUnionNull) || flag(f.doubleDash) || quote && has(',')) {
-		return HTTPBehaviorSQL
+		if !isBenignStandaloneORM() {
+			return HTTPBehaviorSQL
+		}
 	}
 	// A comment and a logical keyword can occur together in a pasted
 	// migration, template or HTML comment. Only use this fallback for a
@@ -192,7 +472,9 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	if (flag(f.hardSQLCore) || flag(f.hardSQLUnionNull)) &&
 		(hit(id.sqlErrorSys) || hit(id.sqlTimeBlind) || hit(id.sqlSelectFrom)) &&
 		(has(',') || has('=') || flag(f.doubleDash)) {
-		return HTTPBehaviorSQL
+		if !isBenignStandaloneORM() {
+			return HTTPBehaviorSQL
+		}
 	}
 	return 0
 }
