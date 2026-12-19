@@ -121,6 +121,52 @@ func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 	}
 }
 
+func TestHTTPRecurringValues(t *testing.T) {
+	fields := make([][]byte, 3*httpScanLanes+1)
+	fields[0], fields[1] = []byte("blue"), []byte("blue")
+	// Equal first, middle, last and length. A collision alone and
+	// an occurrence beyond the preview should not enable sharing.
+	fields[4], fields[len(fields)-1] = []byte("brue"), []byte("blue")
+	if recurringValues(fields) {
+		t.Fatal("no nonconsecutive repeat in the preview")
+	}
+	fields[4] = []byte("blue")
+	if !recurringValues(fields) || recurringValues(fields[:8]) {
+		t.Fatal("unexpected admission for a repeated field")
+	}
+}
+
+func TestHTTPInterleavedEqualValues(t *testing.T) {
+	check := laneParityCheck(t)
+	// The same raw field may occupy a query, a cookie and a form slot.
+	// Change the name and its peers while moving it through every lane.
+	for _, n := range []int{7, 8, 9, 24, 39, 73} {
+		for _, values := range [][3]string{
+			{"blue.tag", "blue.tog", "blue%2Etag"},
+			{"a=b+c%2Bd", "a=b%20c%2Bd", "a=b%2Bc%2Bd"},
+			{"weekly%00report", "%2541", "weekly%80report"},
+			{"Z3JlZW4gYmFza2V0IGxpc3Q=", "note%20one", "note%20two"},
+			{strings.Repeat("blue%20", 20), "id.00017", "id.00018"},
+		} {
+			var fields []string
+			for i := 0; i < n; i++ {
+				v := values[i%len(values)]
+				switch i % 13 {
+				case 3:
+					v = "17"
+				case 5:
+					v = values[(i-1)%len(values)]
+				}
+				fields = append(fields, fmt.Sprintf("k%d=%s", i%7, v))
+			}
+			form := strings.Join(fields, "&")
+			raw := fmt.Sprintf("POST /save?%s HTTP/1.1\r\nHost: example.invalid\r\nCookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",
+				form, strings.Join(fields, "; "), len(form), form)
+			check([]byte(raw), 3*n, values[0])
+		}
+	}
+}
+
 // A scalar following a partial batch runs before its pending visitors.
 // Keep such a batch independent, even if all its values are equal.
 func TestHTTPRunAtCommitBoundary(t *testing.T) {

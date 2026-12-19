@@ -557,6 +557,15 @@ func (w *HTTPRegionWorkspace) scan() error {
 	if probeValues {
 		defer w.clearHTTPRepeats()
 	}
+	// The frame owns the bytes through Finish. Share only the completed
+	// payload scan. Every field still goes through consume with its own
+	// name, position, context, ranking and evidence. Older scanners and
+	// observers that can alter a lane keep independent scans.
+	if reuse && !reuseNeutralValues && !reuseHTTPValues && w.headers == nil {
+		if s, ok := any(w.scanner).(interface{ ReuseEqualRegions() bool }); ok && recurringValues(b.rawSlices) {
+			s.ReuseEqualRegions()
+		}
+	}
 	var keys rollingGramKeys
 	var prior []byte
 	var first, queued int
@@ -697,6 +706,35 @@ func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine)
 // observations do not consume lanes. Match RegionScanner's batch size.
 const httpScanLanes = 8
 
+// Look for a nonconsecutive repeat in a bounded sample of the frame.
+// This only controls the cost of keeping a lookup table. The scanner
+// verifies every byte and the actual decoding mode at the point of use.
+func recurringValues(fields [][]byte) bool {
+	const preview = 3 * httpScanLanes
+	if len(fields) < preview {
+		return false
+	}
+	var recent [64]uint8
+	for i, raw := range fields[:preview] {
+		n := len(raw)
+		if n < 2 || n > 256 {
+			continue
+		}
+		var key int
+		if n >= 8 {
+			key = valueBucket(raw)
+		} else {
+			key = int(raw[0]*13 ^ raw[n/2]*29 ^ raw[n-1] ^ byte(n))
+		}
+		k := key & 63
+		if j := int(recent[k]); j > 0 && j < i && bytes.Equal(fields[j-1], raw) {
+			return true
+		}
+		recent[k] = uint8(i + 1)
+	}
+	return false
+}
+
 // Form a run only while its first lane is still pending.
 // They must use the same plus and string-decoding mode. There is no
 // retained input, hash collision risk or reuse between requests.
@@ -821,19 +859,12 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
 		r := sc.TrackSubState(ragel.TrackRaw, w.engine.subs.regionGrams).(*regionSketchKeys)
 		if len(r.keys) > 0 {
-			if pending != nil && meta.copies == 0 {
-				pending.grams = r.keys
-				pending.normalizedKeys = r.normalized
-				pending.packedKeyBytes = r.packedKeyBytes
-			} else {
-				// Identifiers need a complete prefix. A run can share one
-				// completed sketch of the selected view across its fields.
-				if r.normalized {
-					projectRegionGrams(&sc.Stats.NormSketch12, r.keys, r.packedKeyBytes)
-				} else {
-					projectRegionGrams(&sc.Stats.RawSketch12, r.keys, r.packedKeyBytes)
-				}
-			}
+			// The same lane can be visited again. Keep its statistics
+			// read-only and materialize into the field vector instead.
+			pending = &projection
+			pending.grams = r.keys
+			pending.normalizedKeys = r.normalized
+			pending.packedKeyBytes = r.packedKeyBytes
 		}
 	}
 	if featureplan.Eager || !w.projectScannedToken(raw, &v, pending) {
@@ -844,6 +875,11 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			w.refocused++
 		}
 		finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
+	}
+	// Identifiers need a complete prefix. Adjacent copies can share a
+	// single projection of the selected view.
+	if pending != nil && pending.n != 0 && (meta.identifier || meta.copies != 0) {
+		pending.finish(&v, &sc.Stats)
 	}
 	if reuseHTTPValues && repeated != nil {
 		// Save the input to screening. Every field still has its own
