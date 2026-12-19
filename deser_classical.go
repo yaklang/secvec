@@ -662,11 +662,13 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	return m, false
 }
 
-// Both qualified forms in runtimeFactoryRef require a dot and
-// at least these four letters, independent of case and whitespace.
+// Both qualified prefixes contain u, t, r, e, n, m. Every accepted
+// class ends with Transformer or Factory, which also requires f, o, a.
+// The shortest form is runtime.CloneTransformer, even before trimming.
 func mayHaveRuntimeFactory(mask [4]uint64, n int) bool {
-	const common = 1<<('r'-64) | 1<<('e'-64) | 1<<('n'-64) | 1<<('m'-64)
-	return n >= 16 && n <= 128 && mask[0]&(1<<'.') != 0 && (mask[1]|(mask[1]<<32))&common == common
+	const common = 1<<('r'-64) | 1<<('e'-64) | 1<<('n'-64) | 1<<('m'-64) |
+		1<<('u'-64) | 1<<('t'-64) | 1<<('f'-64) | 1<<('o'-64) | 1<<('a'-64)
+	return n >= len("runtime.CloneTransformer") && n <= 128 && mask[0]&(1<<'.') != 0 && (mask[1]|(mask[1]<<32))&common == common
 }
 
 func runtimeFactoryRef(s []byte) bool {
