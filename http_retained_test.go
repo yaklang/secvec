@@ -182,7 +182,8 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 	// the slot, transition and transfer limits and interleave both views.
 	b.Reset()
 	b.WriteString("GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: ")
-	for i, n := range []int{127, 128, 129, 255, 256, 257, 767, 768, 769} {
+	for i, n := range []int{127, 128, 129, 255, 256, 257, 767, 768, 769,
+		maxPackedRegion, maxPackedRegion + 1, maxPackedRegion + 2, 4097} {
 		if i > 0 {
 			b.WriteString("; ")
 		}

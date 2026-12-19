@@ -43,6 +43,11 @@ func (r *regionSketchKeys) DeferRegionRawSketch12(n int) []uint32 {
 // retain ordinary keys because their spectrum may outlive this lane.
 const maxPackedRegion = 4 * (maxPendingRaw - 2)
 
+// projectViewSketch uses exactly one of raw and normalized. For large
+// regions no rolling keys fit, so let the scanner stop hashing raw bytes
+// as soon as the non-empty normalized view is irrevocable.
+func (*regionSketchKeys) PreferRegionNormalizedSketch12(n int) bool { return n > maxPackedRegion }
+
 func (r *regionSketchKeys) DeferRegionPackedSketch12(n int) []uint32 {
 	if n <= 256 || n > maxPackedRegion {
 		return nil
