@@ -2192,9 +2192,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				// An exact projection keyword is a name in APIs that accept
 				// column lists. Keep both regions and do not mix the name into
 				// the value. Compound or escaped keys retain the joint view.
-				projection = key.suspicious && !cookie && len(value) > 0 && pb.regions != nil && pb.regions.screen &&
-					eq == 6 && key.window == keySelect
-				if projection || !key.suspicious && !reservedHTTPKey(k) {
+				projection = key.suspicious() && !cookie && len(value) > 0 && pb.regions != nil && pb.regions.screen &&
+					eq == 6 && key.prefixes&keySelectEnd != 0
+				if projection || !key.suspicious() && !reservedHTTPKey(k) {
 					embed = value
 				}
 			}

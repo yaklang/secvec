@@ -300,3 +300,74 @@ func TestHTTPParamProtocolAnomaly(t *testing.T) {
 		t.Fatal("stale protocol evidence")
 	}
 }
+
+func TestPairKeyTransitions(t *testing.T) {
+	// Compare each prefix against the literal definition, independently
+	// of the encoded state or the byte class table.
+	check := func(name string) {
+		t.Helper()
+		var k httpKeyState
+		var shape httpNameShape
+		lower := make([]byte, 0, len(name))
+		var suspicious, selectKey bool
+		for i := 0; i < len(name); i++ {
+			c := name[i]
+			if !suspicious {
+				switch c {
+				case ' ', '\t', '/', '%', '=', '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\':
+					suspicious = true
+				default:
+					switch {
+					case c >= 'a' && c <= 'z':
+						shape += nameLower
+					case c >= 'A' && c <= 'Z':
+						shape += nameUpper
+					case c == '.':
+						shape += nameDot
+					case c == '_' || c >= '0' && c <= '9':
+						shape += nameOther
+					}
+					if c >= 'A' && c <= 'Z' {
+						c += 'a' - 'A'
+					}
+					lower = append(lower, c)
+					s := string(lower)
+					selectKey = strings.HasSuffix(s, "select")
+					suspicious = selectKey || strings.HasSuffix(s, "..") || strings.HasSuffix(s, "union")
+				}
+			}
+			k.step(name[i])
+			if k.shape != shape || k.suspicious() != suspicious || (k.prefixes&keySelectEnd != 0) != selectKey {
+				t.Fatalf("prefix %q, shape=%x suspicious=%v select=%v, got %+v", name[:i+1], shape, suspicious, selectKey, k)
+			}
+		}
+	}
+	for _, name := range []string{"seLEct", "UUnion", "sElSEleCt", ".abc..z", "unioNselect", "se%40lect", "xx..select", "local...test", "localSELE.CT"} {
+		check(name)
+	}
+	for i := 0; i < 256; i++ {
+		c := string([]byte{byte(i)})
+		for _, before := range []string{"", ".", "Unio", "seleC", "profile"} {
+			check(before + c + "select")
+		}
+	}
+}
+
+func TestMetadataKeyTransitions(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		cookie, query bool
+	}{
+		{"a.bc", true, true}, {"unit_selector", false, false},
+		{"r.uniOn", false, false}, {"r.unio", true, true},
+		{"a..b", false, false}, {"__proto__", false, false},
+		{"org%40group", true, false}, {"org%40g%40h", false, false},
+		{"sel%40ect", true, false}, {"org%40Select", false, false},
+		{"org%40", false, false}, {"%40group", false, false},
+	} {
+		c, q := isMetadataKey(tc.name, LocCookie), isMetadataKey(tc.name, LocQuery)
+		if c != tc.cookie || q != tc.query {
+			t.Errorf("key %q cookie=%t query=%t", tc.name, c, q)
+		}
+	}
+}
