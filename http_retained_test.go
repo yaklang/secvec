@@ -331,3 +331,74 @@ func TestPackedRegionGramProjection(t *testing.T) {
 		t.Fatal("out-of-range transfer")
 	}
 }
+
+// Ranking owns the packed view, including the length of its partial
+// last word. The transition denominator still counts raw input bytes.
+func TestRetainedCompactGramViews(t *testing.T) {
+	var w HTTPRegionWorkspace
+	var r regionSketchKeys
+	rng := rand.New(rand.NewSource(1197))
+	for n := 5; n <= 256; n++ {
+		src := make([]byte, n)
+		rng.Read(src)
+		for _, normalized := range []bool{false, true} {
+			r.Reset()
+			if r.DeferRegionCompactSketch12(ragel.TrackDecoded, n) != nil ||
+				r.DeferRegionPackedSketch12(n) != nil {
+				t.Fatal("accepted a view without a raw transfer")
+			}
+			rawN := n
+			if normalized {
+				rawN += 2
+			}
+			raw := r.DeferRegionCompactSketch12(ragel.TrackRaw, rawN)
+			if len(raw) != (rawN+3)/4 || r.DeferRegionCompactSketch12(ragel.TrackDecoded, rawN+1) != nil {
+				t.Fatalf("invalid transfer of %d raw bytes", rawN)
+			}
+			keys := raw
+			if normalized {
+				keys = r.DeferRegionCompactSketch12(ragel.TrackDecoded, n)
+			}
+			if len(keys) != (n+3)/4 || &keys[0] != &raw[0] || r.normalized != normalized || int(r.packedKeyBytes) != n {
+				t.Fatalf("incorrect ownership n=%d normalized=%t", n, normalized)
+			}
+			var k uint32
+			for i, b := range src {
+				k = k<<8 | uint32(asciiLowerLUT[b])
+				keys[i/4] = k
+			}
+			var st ragel.StreamStats
+			st.Trans[3] = rawN - 1
+			st.B64Sketch12[1], st.B64Sketch12[4] = 0.25, -0.5
+			eager := st
+			if normalized {
+				fillNgramSketch12(src, &eager.NormSketch12)
+			} else {
+				fillNgramSketch12(src, &eager.RawSketch12)
+			}
+			for _, merge := range []bool{true, false} {
+				var got, want PVec2x
+				ref := pendingSpectrum{n: rawN, normalized: normalized, merge: merge}
+				p := ref
+				p.normalizedKeys, p.packedKeyBytes, p.grams = r.normalized, r.packedKeyBytes, keys
+				saved := w.saveSpectrum(0, &got, &st, &p)
+				if saved != (!merge && rawN <= 256) {
+					t.Fatal("unexpected retention")
+				}
+				if saved {
+					clear(raw)
+					r.Reset()
+					w.late[0].finish((*[88]float32)(got[:]))
+				} else {
+					p.finish(&got, &st)
+				}
+				ref.finish(&want, &eager)
+				for i := range want {
+					if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+						t.Fatalf("n=%d normalized=%t merge=%t dim=%d", n, normalized, merge, i)
+					}
+				}
+			}
+		}
+	}
+}

@@ -829,7 +829,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 				// Identifiers need a complete prefix. A run can share one
 				// completed sketch of the selected view across its fields.
 				if r.normalized {
-					projectGramKeys(&sc.Stats.NormSketch12, r.keys)
+					projectRegionGrams(&sc.Stats.NormSketch12, r.keys, r.packedKeyBytes)
 				} else {
 					projectRegionGrams(&sc.Stats.RawSketch12, r.keys, r.packedKeyBytes)
 				}
