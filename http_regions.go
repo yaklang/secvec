@@ -5,6 +5,7 @@ package secvec
 import (
 	"bytes"
 	"errors"
+	"math/bits"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -1168,9 +1169,10 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	n := len(raw)
 	if n == 0 || st.BytesTotal != n || st.HasAnyRawByte(&nonFieldWord) ||
 		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 ||
-		st.NullBytes != 0 || st.NestedLayers != 0 || st.URLEncBytes != 0 ||
-		sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.wordReject) || eng.hasWordEffects(sc, ragel.TrackRaw) ||
-		hasAnyChainActivity(sc, eng.prog.NumChains(), false, false) {
+		st.NullBytes != 0 || st.NestedLayers != 0 || st.URLEncBytes != 0 {
+		return false
+	}
+	if shape, full := eng.fieldEffects(sc, ragel.TrackRaw); shape || full {
 		return false
 	}
 	// Keep the independent byte-level checks (including compressed
@@ -1190,20 +1192,26 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	return true
 }
 
-// Some grammar observations live in slots even if no flag was set.
-// Use the full document path whenever an operator or genre may be active.
-func (eng *payloadRulesEngine) hasWordEffects(sc *ragel.Scratch, tr ragel.TrackKind) bool {
-	f := &eng.slots
-	return sc.TrackSlot(tr, f.arithProbeScore)|
-		sc.TrackSlot(tr, f.jsModuleHdr)|
-		sc.TrackSlot(tr, f.jsIdioms)|
-		sc.TrackSlot(tr, f.js0xRefs)|
-		sc.TrackSlot(tr, f.srcDecls)|
-		sc.TrackSlot(tr, f.srcKeywords)|
-		sc.TrackSlot(tr, f.mdMarkers)|
-		sc.TrackSlot(tr, f.htmlBlocks)|
-		sc.TrackSlot(tr, f.proseWords)|
-		sc.TrackSlot(tr, f.semiCommaExtra) != 0
+// The word mask distinguishes simple tokens from fields that need
+// the text checks. A grammar score or a chain always needs the full
+// projection, independent of the flag result.
+func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
+	n := eng.prog.NumChains()
+	if q, ok := any(sc).(interface {
+		TrackEffects(ragel.TrackKind, *[ragel.FlagWords]uint64, *[ragel.MaxSlots / 64]uint64) (bool, bool, uint64)
+	}); ok && n <= 64 {
+		shape, slot, chains := q.TrackEffects(tr, &eng.wordReject, &eng.wordSlots)
+		return shape, slot || chains != 0
+	}
+	// Also support scanners without the combined query.
+	for w, mask := range eng.wordSlots {
+		for ; mask != 0; mask &= mask - 1 {
+			if sc.TrackSlot(tr, ragel.SlotID(64*w+bits.TrailingZeros64(mask))) != 0 {
+				return false, true
+			}
+		}
+	}
+	return sc.TrackHasAnyFlag(tr, &eng.wordReject), hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
 }
 
 // Work from the final scan state, including EOF, before ranking. A plain
@@ -1235,13 +1243,11 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 	dec := st.HasDecoded
 	if n == 0 || st.BytesTotal != n || st.B64Len != 0 || w.refocus || w.audit.contentMin() != 0 ||
 		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 || st.NullBytes != 0 || st.HTMLEntCount != 0 ||
-		!printableFieldTrack(&st.RawByteMask) || st.Backslashes != 0 || st.RawTrim.LastByte == '#' ||
-		eng.hasWordEffects(sc, ragel.TrackRaw) ||
-		hasAnyChainActivity(sc, eng.prog.NumChains(), dec, false) {
+		!printableFieldTrack(&st.RawByteMask) || st.Backslashes != 0 || st.RawTrim.LastByte == '#' {
 		return false
 	}
-	rawShape := sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.wordReject)
-	if rawShape && sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.textReject) {
+	rawShape, full := eng.fieldEffects(sc, ragel.TrackRaw)
+	if full || rawShape && sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.textReject) {
 		return false
 	}
 	var decShape bool
@@ -1253,12 +1259,11 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 		// normalized grammar, document checks and byte witnesses.
 		m := &st.NormByteMask
 		if st.URLEncBytes < 3 || st.NormLen == 0 || st.NormTrim.LastByte == '#' ||
-			m[2]|m[3]|(m[0]&1) != 0 ||
-			eng.hasWordEffects(sc, ragel.TrackDecoded) {
+			m[2]|m[3]|(m[0]&1) != 0 {
 			return false
 		}
-		decShape = sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.wordReject)
-		if decShape && sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.textReject) {
+		decShape, full = eng.fieldEffects(sc, ragel.TrackDecoded)
+		if full || decShape && sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.textReject) {
 			return false
 		}
 		activeTr = ragel.TrackDecoded

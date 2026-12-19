@@ -357,7 +357,22 @@ func textRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return m
 }
 
+// Nonzero grammar scores force the complete projection even when the
+// corresponding recognizer sets no flag.
+func wordSlotMask(f *payloadSlotIDs) (out [ragel.MaxSlots / 64]uint64) {
+	for _, id := range [...]ragel.SlotID{
+		f.arithProbeScore, f.jsModuleHdr, f.jsIdioms, f.js0xRefs, f.srcDecls,
+		f.srcKeywords, f.mdMarkers, f.htmlBlocks, f.proseWords, f.semiCommaExtra,
+	} {
+		if id < ragel.MaxSlots {
+			out[id>>6] |= 1 << (id & 63)
+		}
+	}
+	return
+}
+
 type payloadRulesEngine struct {
+	wordSlots         [ragel.MaxSlots / 64]uint64
 	textReject        [ragel.FlagWords]uint64
 	wordReject        [ragel.FlagWords]uint64
 	primitiveFlags    [ragel.FlagWords]uint64
@@ -1475,6 +1490,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 
 	return &payloadRulesEngine{
 		wordReject:        wordRejectFlags(&spec.flags),
+		wordSlots:         wordSlotMask(&spec.slots),
 		textReject:        textRejectFlags(&spec.flags),
 		primitiveFlags:    primitiveFlagMask(&spec.flags),
 		corroboratedFlags: corroboratedFlagMask(&spec.flags),
