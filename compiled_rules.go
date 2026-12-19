@@ -343,6 +343,10 @@ func textRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 		f.morphFormKV, f.morphSingleCleanKV, f.morphCleanEmail, f.morphCleanTimestamp,
 		f.uriSchemeHTTP, f.uriSchemeStd6, f.uriPathLead, f.cleanSingleSlashPath, f.urlSchemePrefix,
 		f.cleanDangerRedirCandidate, f.urlAuthCue, f.classicalAuthority,
+		// Prefix observations select a verifier. projectTextMorphology
+		// still rejects every raw or decoded match, including nonthreat
+		// serialization and token metadata, before it reuses the result.
+		f.classicalEncoded, f.classicalObject,
 	} {
 		m[id>>6] &^= 1 << (id & 63)
 	}

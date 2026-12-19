@@ -219,6 +219,18 @@ func checkFieldProjection(t *testing.T, text bool) {
 				t.Errorf("missing text projection for %q", v)
 			}
 		}
+		// A class prefix followed by ordinary data has no independent
+		// score. Compare both projection modes with full field semantics.
+		for _, v := range []string{"ref%31item-order.summary", "c:item-order.summary", "region%2Do:details"} {
+			if !check([]byte(v)) {
+				t.Errorf("missing verified text projection for %q", v)
+			}
+		}
+		for _, v := range []string{`{"@type":"com.example.Book"}`, `%7B%22%40type%22%3A%22com.example.Book%22%7D`} {
+			if check([]byte(v)) {
+				t.Errorf("lost serialization metadata for %q", v)
+			}
+		}
 		// A structural flag can change URI and clean-structure suppression,
 		// including the encoding features when the decoded form is used.
 		for _, v := range []string{
