@@ -876,7 +876,7 @@ func TestSentinelBlockActiveStarts(t *testing.T) {
 }
 
 func TestSentinelDecodeOrderAcrossBlocks(t *testing.T) {
-	for pad := 0; pad < 17; pad++ {
+	for pad := 0; pad < 97; pad++ {
 		for _, tc := range []struct {
 			text    string
 			hit     bool
@@ -890,9 +890,34 @@ func TestSentinelDecodeOrderAcrossBlocks(t *testing.T) {
 			{"gASV!gASV!rO0AB", true, 32, true},
 		} {
 			s := HTTPScanStats{SentinelDecodes: 31}
-			hit := hasSentinelAttackAnchor([]byte(strings.Repeat("a", pad)+tc.text), &s)
+			text := strings.Repeat("a", pad) + tc.text
+			if pad >= 17 {
+				text += strings.Repeat("!", 76)
+			}
+			hit := hasSentinelAttackAnchor([]byte(text), &s)
 			if hit != tc.hit || int(s.SentinelDecodes) != tc.decodes || s.SentinelCapped != tc.capped {
 				t.Errorf("pad=%d case=%+v got hit=%t decodes=%d capped=%t", pad, tc, hit, s.SentinelDecodes, s.SentinelCapped)
+			}
+		}
+	}
+}
+
+func TestSentinelWindowAlphabet(t *testing.T) {
+	// Every relevant bit, including upper case, NUL, and binary neighbours.
+	var buf [64]byte
+	for b := 0; b < 256; b++ {
+		for n := 1; n <= len(buf); n++ {
+			buf[n-1] = byte(b)
+			p, f := sentinelWindowFlags(buf[:n])
+			var wantP, wantF uint64
+			if b >= 32 && b < 64 {
+				wantP = uint64(1) << b
+			}
+			if b >= 64 && b < 128 {
+				wantF = uint64(1) << ((b | 32) - 64)
+			}
+			if p != wantP || f != wantF {
+				t.Fatalf("byte %d length %d masks %x/%x want %x/%x", b, n, p, f, wantP, wantF)
 			}
 		}
 	}

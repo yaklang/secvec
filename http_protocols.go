@@ -10,6 +10,8 @@ import (
 	"strings"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/yaklang/secvec/internal/asciispan"
 )
 
 // HTTPGraphQLFlags records GraphQL protocol-level abuse and amplification patterns.
@@ -1246,6 +1248,36 @@ var sentinelSecondLUT = func() (p [256]uint64) {
 	return
 }()
 
+// The window guards use punctuation [32,64) and folded ASCII [96,128).
+// Store the two disjoint alphabets in the low and high halves. Control
+// and non-ASCII bytes cannot provide any of the required letters or marks.
+var sentinelWindowClass = func() (lut [256]uint64) {
+	for c := 32; c < 64; c++ {
+		lut[c] = uint64(1) << (c - 32)
+	}
+	for c := 64; c < 128; c++ {
+		lut[c] = uint64(1) << ((c | 32) - 64)
+	}
+	return
+}()
+
+func sentinelWindowFlags(win []byte) (punctuation, folded uint64) {
+	var mask uint64
+	for len(win) >= 8 {
+		mask |= sentinelWindowClass[win[0]] | sentinelWindowClass[win[1]] |
+			sentinelWindowClass[win[2]] | sentinelWindowClass[win[3]] |
+			sentinelWindowClass[win[4]] | sentinelWindowClass[win[5]] |
+			sentinelWindowClass[win[6]] | sentinelWindowClass[win[7]]
+		win = win[8:]
+	}
+	for _, b := range win {
+		mask |= sentinelWindowClass[b]
+	}
+	return mask << 32, mask & 0xffffffff00000000
+}
+
+var sentinelPairs = asciispan.NewPairs(&sentinelSecondLUT)
+
 func sentinelPair(b []byte) uint8 {
 	return uint8(sentinelSecondLUT[b[0]]>>(b[1]&63)) & 1
 }
@@ -1275,15 +1307,22 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 	}
 
 	limit := len(raw) - 3
-	var pending uint8
+	var pending uint32
+	var start int
 	for base := 0; ; {
+		if pending == 0 && sentinelPairs != nil && limit-base >= 64 {
+			n, mask := sentinelPairs.Scan(raw[base : limit+1])
+			base += n
+			start, pending = base-32, mask
+		}
 		for pending == 0 && limit-base >= 8 {
-			pending = sentinelBlock(raw[base:])
+			pending = uint32(sentinelBlock(raw[base:]))
+			start = base
 			base += 8
 		}
 		var i int
 		if pending != 0 {
-			i = base - 8 + bits.TrailingZeros8(pending)
+			i = start + bits.TrailingZeros32(pending)
 			pending &= pending - 1
 		} else {
 			if base >= limit {
@@ -1355,24 +1394,17 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 			}
 		case '\'':
 			win := raw[i:min(len(raw), i+64)]
-			var wm0, wm1 uint64
-			for _, b := range win {
-				if b < 64 {
-					wm0 |= uint64(1) << b
-				} else if b < 128 {
-					wm1 |= uint64(1) << ((b | 0x20) - 64)
-				}
-			}
+			wm0, wm1 := sentinelWindowFlags(win)
 			const (
-				bSp    = uint64(1) << ' '
-				bLP    = uint64(1) << '('
-				b1Eq   = (uint64(1) << '1') | (uint64(1) << '=')
-				mUni   = (uint64(1) << ('u' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('o' - 64))
-				mSel   = (uint64(1) << ('s' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('t' - 64))
-				mWait  = (uint64(1) << ('w' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('f' - 64)) | (uint64(1) << ('r' - 64))
-				mSlp   = (uint64(1) << ('s' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('p' - 64))
-				mBmk   = (uint64(1) << ('b' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('h' - 64)) | (uint64(1) << ('k' - 64))
-				mExtV  = (uint64(1) << ('e' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('v' - 64)) | (uint64(1) << ('l' - 64))
+				bSp   = uint64(1) << ' '
+				bLP   = uint64(1) << '('
+				b1Eq  = (uint64(1) << '1') | (uint64(1) << '=')
+				mUni  = (uint64(1) << ('u' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('o' - 64))
+				mSel  = (uint64(1) << ('s' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('t' - 64))
+				mWait = (uint64(1) << ('w' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('f' - 64)) | (uint64(1) << ('r' - 64))
+				mSlp  = (uint64(1) << ('s' - 64)) | (uint64(1) << ('l' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('p' - 64))
+				mBmk  = (uint64(1) << ('b' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('h' - 64)) | (uint64(1) << ('k' - 64))
+				mExtV = (uint64(1) << ('e' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('v' - 64)) | (uint64(1) << ('l' - 64))
 			)
 			hasSpaceKw := wm0&bSp != 0 && ((wm0&b1Eq) == b1Eq || (wm1&mUni) == mUni || (wm1&mWait) == mWait || (!confirm && (wm1&mSel) == mSel))
 			hasParenKw := wm0&bLP != 0 && ((wm1&mSlp) == mSlp || (wm1&mBmk) == mBmk || (wm1&mExtV) == mExtV)
@@ -1385,14 +1417,7 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 			}
 		case ';', '|', '`':
 			win := raw[i:min(len(raw), i+48)]
-			var wm0, wm1 uint64
-			for _, b := range win {
-				if b < 64 {
-					wm0 |= uint64(1) << b
-				} else if b < 128 {
-					wm1 |= uint64(1) << ((b | 0x20) - 64)
-				}
-			}
+			wm0, wm1 := sentinelWindowFlags(win)
 			const (
 				bSlash = uint64(1) << '/'
 				bDot   = uint64(1) << '.'
