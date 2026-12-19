@@ -172,6 +172,10 @@ func TestEscapedLogGate(t *testing.T) {
 		{`\t[info] service: \"task is ready\"`, true},
 		{`2026-05-01T10:22:33.523Z`, false},
 		{`2026-05-01T10:22:33.523Z INFO ready`, true},
+		// Escaped quotes can shift the two separators that the bracketed
+		// timestamp lexer checks even without an escaped line break.
+		{`[20\"a-xx-12T00:00:00Z] entry at launch`, true},
+		{`[2026-05-01T10:22:33Z] entry at launch`, true},
 		{`Jun 12 12:34:56 host service: \"good\"`, true},
 		{`local - [date] \"GET / HTTP/2\" 200`, true},
 		{block, true},
