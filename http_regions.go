@@ -591,7 +591,10 @@ func (w *HTTPRegionWorkspace) scan() error {
 		default:
 			var err error
 			queued++
-			if reuse && len(raw) == len(prior) && len(raw) >= 8 && bytes.Equal(prior, raw) && w.shareLane(first, i) {
+			// Empty values and scalars never reach the scanner. Reject
+			// different final bytes cheaply, then verify the full bytes and mode.
+			if reuse && len(raw) == len(prior) && prior[len(raw)-1] == raw[len(raw)-1] &&
+				bytes.Equal(prior, raw) && w.shareLane(first, i) {
 				// Keep the logical batch boundary: a fast scalar may run
 				// before pending visitors, but never before a committed batch.
 				// Empty placeholder lanes would still initialize a full scratch.

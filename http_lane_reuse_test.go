@@ -99,7 +99,11 @@ func laneParityCheck(t *testing.T) func([]byte, int, string) {
 func TestSharedLaneRetainsEveryOccurrence(t *testing.T) {
 	check := laneParityCheck(t)
 	for _, n := range []int{2, 7, 8, 9, 15, 16, 17, 32, 35, 47, 128, 255, 256, 257, 265, 513} {
-		for _, s := range []string{"red%20blue%20green", "abc%2520def%2526a", "daily%00calendar", "day%80%81week%82%83", "Z3JlZW4gYmFza2V0IGxpc3Q=", strings.Repeat("z", 63) + ".", strings.Repeat("blue%20item", 16)} {
+		for _, s := range []string{
+			"v1.0", "%2B", "/", "red%20blue%20green", "abc%2520def%2526a",
+			"daily%00calendar", "day%80%81week%82%83", "Z3JlZW4gYmFza2V0IGxpc3Q=",
+			strings.Repeat("z", 63) + ".", strings.Repeat("blue%20item", 16),
+		} {
 			var b strings.Builder
 			b.WriteString("GET /shop?")
 			for j := 0; j < n; j++ {
@@ -204,6 +208,7 @@ func TestCookieLaneDetectionParity(t *testing.T) {
 	check := laneParityCheck(t)
 	for _, n := range []int{2, 7, 8, 9, 16, 65, 257} {
 		for _, val := range []string{
+			"%20", "x.y", "%252b", "/", "a+b", "界",
 			"blue+green%20pink", "a=b+c&group=hello+world", "test%2520label%25",
 			"part%00key%80end", "Z3JlZW4gYmFza2V0IGxpc3Q=",
 			strings.Repeat("window%20", 16), strings.Repeat("x", 127) + ".",
@@ -267,15 +272,22 @@ func TestCookieLaneCompaction(t *testing.T) {
 		}
 		visit(i, b, sc)
 	}
-	got, err := d.DetectInto(raw, cfg, nil, &w)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The eighth value commits the partial physical batch. The scalar
-	// consumes no lane and the ninth value starts the next logical batch.
-	stats := got.Regions.Stats
-	if cookieScans != 5 || stats.BatchedFields != 9 || stats.PayloadBatches != 2 {
-		t.Fatalf("cookie scans=%d, logical fields=%d batches=%d", cookieScans, stats.BatchedFields, stats.PayloadBatches)
+	// Both a long value and a short value that needs scanning use the
+	// same logical batch boundary. Scalar fields still run immediately.
+	short := []byte("GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: " +
+		"a=x.y; b=x.y; c=x.y; d=x.z; e=x.z; f=x.z; g=x.a; h=%2B; page=4; i=%2B\r\n\r\n")
+	for _, req := range [][]byte{raw, short} {
+		cookieScans = 0
+		got, err := d.DetectInto(req, cfg, nil, &w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The eighth value commits the partial physical batch. The scalar
+		// consumes no lane and the ninth value starts the next logical batch.
+		stats := got.Regions.Stats
+		if cookieScans != 5 || stats.BatchedFields != 9 || stats.PayloadBatches != 2 {
+			t.Fatalf("cookie scans=%d, logical fields=%d batches=%d", cookieScans, stats.BatchedFields, stats.PayloadBatches)
+		}
 	}
 }
 
