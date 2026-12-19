@@ -114,3 +114,38 @@ func TestAuthorityBoundariesAcrossTracks(t *testing.T) {
 		}
 	}
 }
+
+func TestRedirectTrackSymbols(t *testing.T) {
+	e := getRulesEngine()
+	w := e.acquireWorkspace()
+	defer e.releaseWorkspace(w)
+	const host = "//ReDirect.example.invalid/path"
+	for _, morph := range []bool{true, false} {
+		opts := ragel.StreamOptions{
+			CollectMorphology: morph, RoleLUT: &syntaxRoleLUT, EnableInlineDecode: true,
+			EnableBase64Peek: true, MaxDecodeBytes: 8192,
+		}
+		for _, tt := range []struct {
+			input string
+			track ragel.TrackKind
+			want  int32
+		}{
+			{host, ragel.TrackRaw, 92},
+			{"goto=\t" + host, ragel.TrackRaw, 92},
+			{"//a<b@c>d@redirect.example.invalid/path", ragel.TrackRaw, 92},
+			{"//a<b@redirect.example.invalid/path>", ragel.TrackRaw, 0},
+			{host + "%27", ragel.TrackRaw, 92},
+			{host + "%27", ragel.TrackDecoded, 0},
+			{"%2F%2Fredirect.example.invalid%2Fpath", ragel.TrackDecoded, 92},
+			{base64.StdEncoding.EncodeToString([]byte(host)), ragel.TrackBase64, 92},
+			{base64.StdEncoding.EncodeToString([]byte(host + "'")), ragel.TrackBase64, 0},
+		} {
+			if _, err := e.prog.ScanStream([]byte(tt.input), 0, opts, w.sc); err != nil {
+				t.Fatal(err)
+			}
+			if got := w.sc.TrackReg(tt.track, e.regs.bareOpenRedirScore); got != tt.want {
+				t.Errorf("morph=%t track=%d input=%q got %d want %d", morph, tt.track, tt.input, got, tt.want)
+			}
+		}
+	}
+}

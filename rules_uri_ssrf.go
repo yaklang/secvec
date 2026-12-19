@@ -671,12 +671,57 @@ func (u *uriRedirTrackState) read(tb []byte) bool {
 	return u.n >= 6
 }
 
+// The low word covers every separator used by readTrack. Fall back
+// for missing morphology, a partial view or a different decoding track.
+func redirectSymbols(ctx *ragel.ActionCtx, n int) uint64 {
+	st := ctx.Stats()
+	var low uint64
+	switch ctx.Track() {
+	case ragel.TrackRaw:
+		if st.BytesTotal == n {
+			low = st.RawByteMask[0]
+		}
+	case ragel.TrackDecoded:
+		if st.HasDecoded && st.NormLen == n {
+			low = st.NormByteMask[0]
+		}
+	}
+	if low == 0 {
+		return ^uint64(0)
+	}
+	return low
+}
+
+// Only a question mark can bind an authentication cue to a path.
+// Every key and every root interaction contains '='. When neither
+// delimiter nor a trim byte occurs, the track needs just the fold.
+func (u *uriRedirTrackState) readTrack(tb []byte, low uint64) bool {
+	const ws = 1<<' ' | 1<<'\t' | 1<<'\n' | 1<<'\v' | 1<<'\f' | 1<<'\r'
+	if low&ws != 0 {
+		return u.read(tb)
+	}
+	n := len(tb)
+	if n < 6 || n > len(u.buf) {
+		return false
+	}
+	if low&(1<<'?'|1<<'=') != 0 {
+		return u.read(tb)
+	}
+	for i, b := range tb {
+		u.buf[i] = asciiLowerLUT[b]
+	}
+	u.n = n
+	return true
+}
+
 func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	f := &u.spec.flags
 	if !ctx.Flag(f.urlAuthCue) && !ctx.Flag(f.openRedirHint) {
 		return
 	}
-	if !u.read(ctx.TrackBytes()) {
+	tb := ctx.TrackBytes()
+	low := redirectSymbols(ctx, len(tb))
+	if !u.readTrack(tb, low) {
 		return
 	}
 	s := u.buf[:u.n]
@@ -687,14 +732,18 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	}
 
 	// Check isBenignPublicDocConfigSlugURL
-	if (sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "http://")) &&
-		!ragel.HasAnyByteInSlice(s, &maskURISlugInvalid) &&
-		!ctx.Flag(f.docSlugCritTarget) && ctx.Flag(f.docConfigSlug) {
+	if ctx.Flag(f.docConfigSlug) && !ctx.Flag(f.docSlugCritTarget) &&
+		(sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "http://")) &&
+		!ragel.HasAnyByteInSlice(s, &maskURISlugInvalid) {
 		ctx.SetFlag(f.publicDocConfigSlugURL)
 	}
 
+	// Absence on the full view also proves absence on any suffix,
+	// including the value after key removal and trimming.
+	const delimiters = 1<<' ' | 1<<'\n' | 1<<'\r' | 1<<'\'' | 1<<'"' | 1<<'<' | 1<<'>'
+	simple := low&delimiters == 0
 	// Check dangerCheckCleanForRedir structural URI condition
-	if u.n >= 12 && u.n <= 384 && u.trimSpaces == 0 && !u.specHasBadDangerChars(s) {
+	if u.n >= 12 && u.n <= 384 && u.trimSpaces == 0 && (simple || !u.specHasBadDangerChars(s)) {
 		var rest []byte
 		if sliceHasPrefixASCII(s, "https://") {
 			rest = s[8:]
@@ -719,7 +768,7 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	}
 
 	// 1. Bare OpenRedirect score (0 or 92)
-	if score := u.evalBareOpenRedir(ctx, s); score > 0 {
+	if score := u.evalBareOpenRedir(ctx, s, simple); score > 0 {
 		ctx.SetRegMax(r.bareOpenRedirScore, score)
 	}
 
@@ -730,8 +779,8 @@ func (u *uriRedirTrackState) OnEOF(ctx *ragel.ActionCtx) {
 			sliceEqualASCII(sTrimTrail, "https://interact.sh") ||
 			sliceEqualASCII(sTrimTrail, "http://www.interact.sh") ||
 			sliceEqualASCII(sTrimTrail, "https://www.interact.sh")
-		queryProtoHit := (s[0] == '/' || findByte(s, '?') > 0) &&
-			!hasAnyRedirSpaceAngleParen(s) && ctx.Flag(f.redirQueryProto)
+		queryProtoHit := ctx.Flag(f.redirQueryProto) && (s[0] == '/' || findByte(s, '?') > 0) &&
+			!hasAnyRedirSpaceAngleParen(s)
 
 		if rootInteract || queryProtoHit || u.rootMatch || u.strongMatch {
 			ctx.SetRegMax(r.ctxOpenRedirNoCanaryScore, 94)
@@ -767,7 +816,7 @@ func hasAnyRedirSpaceAngleParen(s []byte) bool {
 	return false
 }
 
-func (u *uriRedirTrackState) evalBareOpenRedir(ctx *ragel.ActionCtx, orig []byte) int32 {
+func (u *uriRedirTrackState) evalBareOpenRedir(ctx *ragel.ActionCtx, orig []byte, simple bool) int32 {
 	if len(orig) < 6 || len(orig) > 384 {
 		return 0
 	}
@@ -789,27 +838,21 @@ func (u *uriRedirTrackState) evalBareOpenRedir(ctx *ragel.ActionCtx, orig []byte
 	if len(s) < 6 || (s[0] != '/' && s[0] != 'h') {
 		return 0
 	}
-	for _, c := range s {
-		if c == ' ' || c == '\r' || c == '\n' || c == '\'' || c == '"' {
-			return 0
-		}
-	}
-	badAngle := -1
-	for i, c := range s {
-		if c == '<' || c == '>' {
-			badAngle = i
-			break
-		}
-	}
-	if badAngle >= 0 {
-		at := findLastByte(s, '@')
-		if at < 0 || badAngle > at {
-			return 0
-		}
-		for i := at + 1; i < len(s); i++ {
-			if s[i] == '<' || s[i] == '>' {
+	if !simple {
+		// An angle is allowed only before the last '@'.
+		angle := false
+		for _, c := range s {
+			switch c {
+			case ' ', '\r', '\n', '\'', '"':
 				return 0
+			case '<', '>':
+				angle = true
+			case '@':
+				angle = false
 			}
+		}
+		if angle {
+			return 0
 		}
 	}
 	// 1. //domain.tld or /\domain.tld or /\t/domain.tld
