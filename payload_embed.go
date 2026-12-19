@@ -1186,7 +1186,7 @@ func (eng *payloadRulesEngine) projectByteStats(sc *ragel.Scratch, n, origLen, b
 	} else {
 		v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
 	}
-	v2[DimShannonEntropy] = clamp01(shannonEntropyMasked(&st.Freq, &st.RawByteMask, n) / 8.0)
+	v2[DimShannonEntropy] = clamp01(rawHistogramEntropy(sc, n) / 8.0)
 	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
 		v2[DimEntropyJump] = clamp01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
 	}
@@ -1748,6 +1748,20 @@ func init() {
 		entropyLog2LUT[i] = l
 		entropyCLog2CLUT[i] = float64(i) * l
 	}
+}
+
+// A region may have computed entropy with its histogram. Older scanners
+// and arbitrary spans still use the same ordered sparse reduction.
+func rawHistogramEntropy(sc *ragel.Scratch, n int) float64 {
+	st := &sc.Stats
+	if n == st.BytesTotal {
+		if q, ok := any(sc).(interface{ CachedRawEntropy() (float64, bool) }); ok {
+			if h, valid := q.CachedRawEntropy(); valid {
+				return h
+			}
+		}
+	}
+	return shannonEntropyMasked(&st.Freq, &st.RawByteMask, n)
 }
 
 func shannonEntropyMasked(freq *[256]uint16, mask *[4]uint64, total int) float64 {

@@ -183,3 +183,43 @@ func TestEntropyMaskedAtCountBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestRawHistogramEntropyUsesCompleteSpan(t *testing.T) {
+	b := ragel.NewBuilder()
+	b.RuleFlag(b.Flag("piece"), b.Lit("piece"))
+	p, err := b.Compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	r, err := p.NewRegionScanner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	visit := func(_ int, data []byte, sc *ragel.Scratch) {
+		for _, n := range []int{len(data), len(data) + 1} {
+			got := rawHistogramEntropy(sc, n)
+			want := shannonEntropy(&sc.Stats.Freq, n)
+			if math.Float64bits(got) != math.Float64bits(want) {
+				t.Fatalf("raw %d total %d got %.17g want %.17g", len(data), n, got, want)
+			}
+		}
+	}
+	opt := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}
+	if err := r.Begin(0, opt, ragel.RegionLimits{}, visit); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{1, 3, 31, 255, 256, 511, 512, 4096, 4097} {
+		data := make([]byte, n)
+		for i := range data {
+			data[i] = byte((i*i + i/3) % 251)
+		}
+		if _, err := r.Push(n, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s, err := r.Finish(); err != nil || s.Scanned != 9 {
+		t.Fatalf("finish %+v: %v", s, err)
+	}
+}
