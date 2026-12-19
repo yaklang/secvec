@@ -1259,6 +1259,7 @@ type pendingSpectrum struct {
 	packed                            uint64
 	n                                 int
 	normalized, merge, normalizedKeys bool
+	packedKeyBytes                    uint16
 	grams                             []uint32
 }
 
@@ -1308,9 +1309,37 @@ func projectGramKeys(dst *[SketchDimCount]float32, keys []uint32) {
 	normalizeGram(dst)
 }
 
+// Packed keys contain the complete four-gram at each group boundary.
+// Recover intermediate keys from adjacent words, preserving the exact
+// sequence of float32 updates. Only the last group may be partial.
+func projectRegionGrams(dst *[SketchDimCount]float32, keys []uint32, n uint16) {
+	if n == 0 {
+		projectGramKeys(dst, keys)
+		return
+	}
+	clear(dst[:])
+	prev := keys[0]
+	sketchGram3(uint64(prev>>8), dst)
+	sketchGram4(uint64(prev), dst)
+	sketchGram3(uint64(prev&0xffffff), dst)
+	left := int(n) - 4
+	for _, key := range keys[1:] {
+		count := min(4, left)
+		word := uint64(prev)<<32 | uint64(key<<uint((4-count)*8))
+		for j := 1; j <= count; j++ {
+			gram := uint32(word >> uint((4-j)*8))
+			sketchGram4(uint64(gram), dst)
+			sketchGram3(uint64(gram&0xffffff), dst)
+		}
+		prev = key
+		left -= count
+	}
+	normalizeGram(dst)
+}
+
 func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum) {
 	if pending != nil && pending.normalizedKeys == decViewActive && len(pending.grams) != 0 {
-		projectGramKeys((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams)
+		projectRegionGrams((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams, pending.packedKeyBytes)
 	} else if decViewActive {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.NormSketch12[:])
 	} else {

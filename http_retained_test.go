@@ -282,3 +282,51 @@ func TestRetainedNormalizedGramKeys(t *testing.T) {
 		}
 	}
 }
+
+func TestPackedRegionGramProjection(t *testing.T) {
+	// A final partial word overlaps the preceding word. Compare every
+	// sketch bit to the eager scanner, including invalid UTF-8 bytes.
+	prog := getRulesEngine().prog
+	sc, err := prog.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	var r regionSketchKeys
+	rng := rand.New(rand.NewSource(1729))
+	for _, n := range []int{257, 258, 259, 260, 767, 768, 769, 770, 771, 772, 1023, 1024, 1025, maxPackedRegion - 3, maxPackedRegion - 2, maxPackedRegion - 1, maxPackedRegion} {
+		r.Reset()
+		words := r.DeferRegionPackedSketch12(n)
+		if r.normalized || len(words) != (n+3)/4 {
+			t.Fatalf("size %d invalid state", n)
+		}
+		raw := make([]byte, n)
+		rng.Read(raw)
+		if _, err := prog.ScanStream(raw, 0, ragel.StreamOptions{EnableSketch12: true}, sc); err != nil {
+			t.Fatal(err)
+		}
+		var k uint32
+		for i, b := range raw {
+			k = k<<8 | uint32(asciiLowerLUT[b])
+			words[i/4] = k
+		}
+		p := pendingSpectrum{n: n, packedKeyBytes: r.packedKeyBytes, grams: words}
+		var got PVec2x
+		p.finish(&got, &sc.Stats)
+		for j, want := range sc.Stats.RawSketch12 {
+			if math.Float32bits(got[SketchDimStart+j]) != math.Float32bits(want) {
+				t.Fatalf("size %d, bin %d changed", n, j)
+			}
+		}
+		if r.DeferRegionNormSketch12(n+1) != nil {
+			t.Fatal("invalid replacement")
+		}
+		if v := r.DeferRegionNormSketch12(71); len(v) != 69 || !r.normalized || r.packedKeyBytes != 0 || &words[0] != &v[0] {
+			t.Fatalf("size %d stale key mode", n)
+		}
+	}
+	r.Reset()
+	if r.DeferRegionPackedSketch12(maxPackedRegion+1) != nil || r.packedKeyBytes != 0 || len(r.keys) != 0 || r.normalized {
+		t.Fatal("out-of-range transfer")
+	}
+}

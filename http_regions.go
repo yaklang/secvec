@@ -808,19 +808,20 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	if w.delaySpectrum && probe == nil && !meta.identifier {
 		pending = &projection
 	}
-	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPendingRaw {
+	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
 		r := sc.TrackSubState(ragel.TrackRaw, w.engine.subs.regionGrams).(*regionSketchKeys)
 		if len(r.keys) > 0 {
 			if pending != nil && meta.copies == 0 {
 				pending.grams = r.keys
 				pending.normalizedKeys = r.normalized
+				pending.packedKeyBytes = r.packedKeyBytes
 			} else {
 				// Identifiers need a complete prefix. A run can share one
 				// completed sketch of the selected view across its fields.
 				if r.normalized {
 					projectGramKeys(&sc.Stats.NormSketch12, r.keys)
 				} else {
-					projectGramKeys(&sc.Stats.RawSketch12, r.keys)
+					projectRegionGrams(&sc.Stats.RawSketch12, r.keys, r.packedKeyBytes)
 				}
 			}
 		}
