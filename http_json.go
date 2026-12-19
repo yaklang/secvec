@@ -1,6 +1,8 @@
 package secvec
 
 import (
+	"encoding/binary"
+	"math/bits"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -219,6 +221,26 @@ func policyListPrefix(b []byte, start int) (int, bool) {
 // readString keeps the original escaped bytes for the inline decoder.
 // A bad escape is reported without discarding later, independent fields.
 func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy bool) ([]byte, int) {
+	return g.readStringPlan(b, i, entry, policy, false)
+}
+
+// Consume whole ASCII words up to a quote, escape, control or high byte.
+// Borrow can mark additional lanes after a hit. Little-endian order keeps
+// the first hit exact. Leave the short tail to the normal grammar.
+func jsonASCIIEnd(b []byte, i int) int {
+	const ones = 0x0101010101010101
+	for end := len(b) - 8; i <= end; {
+		word := binary.LittleEndian.Uint64(b[i : i+8])
+		stop := word | (word - 0x20*ones) | ((word ^ ('"' * ones)) - ones) | ((word ^ ('\\' * ones)) - ones)
+		if mask := stop & (0x80 * ones); mask != 0 {
+			return i + bits.TrailingZeros64(mask)/8
+		}
+		i += 8
+	}
+	return i
+}
+
+func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, policy, boundariesOnly bool) ([]byte, int) {
 	start := i + 1
 	g.letterEscapes = 0
 	g.dotQuote, g.keyEscape = false, false
@@ -238,6 +260,12 @@ func (g *jsonGrammar) readString(b []byte, i int, entry *httpFieldMeta, policy b
 	// Prefix parsers and escapes can consume bytes outside this loop.
 	// Use the full candidate set unless the entire string was observed.
 	g.observed = 0
+	if boundariesOnly && len(b)-i >= 8 {
+		i = jsonASCIIEnd(b, i)
+		if i < len(b) && b[i] == '"' {
+			return b[start:i], i + 1
+		}
+	}
 	var observed segmentFlags
 	if i == start {
 		observed = segmentInspected

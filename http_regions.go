@@ -274,10 +274,12 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
 	w.budget = httpRegionBudget{
-		framing:       w.framing,
-		positions:     w.trace != nil || w.wireTrace != nil,
-		checkEnvelope: w.values.shadowing || w.wireTrace != nil && w.wireTrace.checkEnvelope,
-		screen:        w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
+		// Only HTTP semantic ranking consumes the JSON segment alphabet.
+		jsonBoundariesOnly: w.semantic == nil,
+		framing:            w.framing,
+		positions:          w.trace != nil || w.wireTrace != nil,
+		checkEnvelope:      w.values.shadowing || w.wireTrace != nil && w.wireTrace.checkEnvelope,
+		screen:             w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
 	}
 	if w.business != nil && w.business.active {

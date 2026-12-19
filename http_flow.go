@@ -156,6 +156,7 @@ type httpRegionBudget struct {
 	framing                             HTTPFramingOptions
 	checkEnvelope, unsupportedLine      bool
 	unfoldFailed                        bool
+	jsonBoundariesOnly                  bool
 	screen, reportFramed, policyFramed  bool
 	markerBytes                         uint8
 	timingHost                          []byte
@@ -2708,7 +2709,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					policy && depth == 2 && string(pendingKey) == "original-policy") {
 					entry = &pb.current
 				}
-				strBytes, next = grammar.readString(b, i, entry, policy)
+				strBytes, next = grammar.readStringPlan(b, i, entry, policy, pb.regions.jsonBoundariesOnly)
 			} else {
 				strBytes, next = readJSONStringBytes(b, i)
 			}
