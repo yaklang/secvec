@@ -95,6 +95,31 @@ func TestClassicalPrefixProof(t *testing.T) {
 			check(sample)
 			check(strings.Repeat("z", 1079) + " " + sample + " + test")
 		}
+		// The object marker must start outside an ASCII word. Underscores
+		// and high bytes are boundaries. A decoded marker has its own
+		// preceding byte and length even on a reused lane.
+		for _, tt := range []struct {
+			text         string
+			raw, decoded bool
+		}{
+			{`O:4:"Demo":0:{}`, true, false},
+			{`_c:+4:"Demo":0:{}`, true, false},
+			{"界o:04:\"Demo\":0:{}", true, false},
+			{`info:4:"Demo":0:{}`, false, false},
+			{`9C:+4:"Demo":0:{}`, false, false},
+			{"c:drive", false, false},
+			{"O:", false, false},
+			{`O:%34:"Demo":0:{}`, false, true},
+			{`%2EC%3A%2B4%3A%22Demo%22%3A0%3A%7B%7D`, false, true},
+			{`info%3A4%3A%22Demo%22%3A0%3A%7B%7D`, false, false},
+		} {
+			check(tt.text)
+			raw := sc.TrackHasFlag(ragel.TrackRaw, e.flags.classicalObject)
+			dec := sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, e.flags.classicalObject)
+			if raw != tt.raw || dec != tt.decoded {
+				t.Fatalf("PHP object prefix %q raw=%v decoded=%v", tt.text, raw, dec)
+			}
+		}
 		for _, v := range b64FixedPrefixes {
 			for _, prefix := range []string{"", "   \"", "q=", " %20", "\u0060\u0060\u0060 ", "\r\n", strings.Repeat("a", 4096) + " "} {
 				check(prefix + string(v) + "0123456789abcd\"")

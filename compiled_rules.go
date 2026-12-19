@@ -1814,8 +1814,17 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.logEscapedSpace, ragel.Alt(b.Lit(`\n`), b.Lit(`\r`), b.Lit(`\t`)))
 	b.RuleFlag(f.classicalExpr, ciLitGroupNoGate(b,
 		"{{", "${", "#{", "%{", "{%", "%7b%7b", "%7b%25", "%23%7b", "%24%7b", "%25%7b"))
+	invertFlagMask := func(m [4]uint64) [4]uint64 {
+		return [4]uint64{^m[0], ^m[1], ^m[2], ^m[3]}
+	}
+	// The object verifier accepts O: or C: only at a non-alphanumeric
+	// boundary, with an optional plus before the decimal length.
+	objectStart := invertFlagMask(ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"))
+	objectLen := ragel.BuildByteSetMask("+0123456789")
+	b.RuleFlag(f.classicalObject, b.GuardPrevBoundary(objectStart,
+		b.GuardNextInSet(objectLen, ragel.Alt(b.LitI("o:"), b.LitI("c:")))))
 	b.RuleFlag(f.classicalObject, ciLitGroupNoGate(b,
-		"o:", "c:", "!!", "!ruby/", `"__proto__"`, `"constructor"`, `"$type"`, `"__type"`,
+		"!!", "!ruby/", `"__proto__"`, `"constructor"`, `"$type"`, `"__type"`,
 		`"@type"`, `"@class"`, "invokertransformer", "functors.instantiatefactory"))
 	b.RuleFlag(f.classicalAuthority, ragel.Alt(b.Lit("://"), b.LitI("%3a%2f%2f")))
 	b.RuleFlag(f.javaDeserTok, ragel.Alt(b.LitI("ro0ab"), b.LitI("\"@type\"")))
@@ -1922,9 +1931,6 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"interact.sh", "interactsh", "burpcollaborator", "dnslog.cn", ".dnslog.", "ceye.io",
 		"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1",
 	))
-	invertFlagMask := func(m [4]uint64) [4]uint64 {
-		return [4]uint64{^m[0], ^m[1], ^m[2], ^m[3]}
-	}
 	ssrfIPPrevMask := invertFlagMask(ragel.BuildByteSetMask("0123456789./"))
 	ssrfIPNextMask := invertFlagMask(ragel.BuildByteSetMask("0123456789."))
 	ssrfDigitMask := ragel.BuildByteSetMask("0123456789")
