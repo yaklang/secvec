@@ -343,6 +343,10 @@ func textRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 		f.morphFormKV, f.morphSingleCleanKV, f.morphCleanEmail, f.morphCleanTimestamp,
 		f.uriSchemeHTTP, f.uriSchemeStd6, f.uriPathLead, f.cleanSingleSlashPath, f.urlSchemePrefix,
 		f.cleanDangerRedirCandidate, f.urlAuthCue, f.classicalAuthority,
+		// An endpoint word only qualifies ambiguous redirects. The
+		// context score still requires openRedirHint, which stays in
+		// the rejection mask. Authority scores are checked separately.
+		f.redirEndpointCue,
 		// Prefix observations select a verifier. projectTextMorphology
 		// still rejects every raw or decoded match, including nonthreat
 		// serialization and token metadata, before it reuses the result.

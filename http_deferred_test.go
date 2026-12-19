@@ -235,6 +235,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 		// including the encoding features when the decoded form is used.
 		for _, v := range []string{
 			"https://app.example.invalid/help", "https%3A%2F%2Fapp.example.invalid%2Fhelp",
+			"ui.link.enabled", "/user/login/details", "menu%2Freturn%2Fhome",
 			"/doc/q", "2024-01-17T09:00:00Z", "user@example.invalid",
 			"item=gold", "item=a&other=b", "[5]", `{"name":"one","count":1}`,
 			"%7B%22name%22%3A%22one%22%7D", "one%3Dtwo%26a%3Db",
@@ -246,6 +247,13 @@ func checkFieldProjection(t *testing.T, text bool) {
 		for _, v := range []string{"http://localhost/private", "http%3A%2F%2Flocalhost%2Fprivate", "http%3A%5C%5C3214677542.catalog.example/report"} {
 			if check([]byte(v)) {
 				t.Errorf("missing authority fallback for %q", v)
+			}
+		}
+		// The same endpoint cue with a redirect argument needs the
+		// general projection on either track.
+		for _, v := range []string{"/login?goto=/help", "%2Flogin%3Fgoto%3D%2Fhelp"} {
+			if check([]byte(v)) {
+				t.Errorf("missing redirect argument fallback for %q", v)
 			}
 		}
 		// Even innocuous text can carry an independent encoded-dot flag
