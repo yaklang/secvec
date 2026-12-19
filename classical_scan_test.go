@@ -7,6 +7,26 @@ import (
 	"testing"
 )
 
+func TestTextUnescapeWitness(t *testing.T) {
+	for _, tc := range []struct {
+		src                 string
+		hexOnly, withQuotes bool
+	}{
+		{`abc\`, false, false},
+		{`\\"\\u0041`, false, false},
+		{`\\\"`, false, true},
+		{`\"\\x`, false, true},
+		{`\"\X`, true, true}, // The later view checks whether the escape is complete.
+		{`\\\U0041`, true, true},
+		{`\?\u`, true, true},
+	} {
+		if needsTextUnescape([]byte(tc.src), false) != tc.hexOnly ||
+			needsTextUnescape([]byte(tc.src), true) != tc.withQuotes {
+			t.Errorf("incorrect escape decision for %q", tc.src)
+		}
+	}
+}
+
 func TestSerializedDecodeQuartetBounds(t *testing.T) {
 	for _, n := range []int{4089, 4095, 4096, 4097, 4098, 4099, 8192} {
 		data := make([]byte, n)

@@ -2154,7 +2154,10 @@ func matchTextualDeserialization(sample []byte) (SerializedContentFlags, string,
 	return matchTextualDeserializationMasked(sample, [4]uint64{}, false)
 }
 
-func hasDeserBackslashEscapeKind(sample []byte) (hasQuote, hasHexUni bool) {
+// An eligible quote and a hex/unicode lead request the same complete
+// unescaped view. Stop on the first witness. Consume escape pairs even
+// when they don't qualify so an escaped backslash can't start a lead.
+func needsTextUnescape(sample []byte, quotes bool) bool {
 	rem := sample
 	for len(rem) >= 2 {
 		idx := bytes.IndexByte(rem, '\\')
@@ -2163,13 +2166,15 @@ func hasDeserBackslashEscapeKind(sample []byte) (hasQuote, hasHexUni bool) {
 		}
 		switch rem[idx+1] {
 		case 'u', 'U', 'x', 'X':
-			return hasQuote, true
+			return true
 		case '"':
-			hasQuote = true
+			if quotes {
+				return true
+			}
 		}
 		rem = rem[idx+2:]
 	}
-	return hasQuote, false
+	return false
 }
 
 var deserUnescPool = sync.Pool{New: func() any { return new([4096]byte) }}
@@ -2197,10 +2202,9 @@ func matchTextualTrack(sample []byte, mask [4]uint64, hasMask, directObject bool
 		st = mergeSerializationState(st, st1)
 	}
 	const escFollow = (uint64(1) << ('u' - 64)) | (uint64(1) << ('U' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('X' - 64))
-	canEsc := !hasMask || (mask['\\'>>6]&(uint64(1)<<('\\'&63)) != 0 && (mask[1]&escFollow != 0 || (mask[0]&(uint64(1)<<'"') != 0 && mayHaveQuoteEscapedStructure(mask))))
-	if canEsc {
-		hasQuote, hasHexUni := hasDeserBackslashEscapeKind(sample)
-		if hasHexUni || (hasQuote && (!hasMask || mayHaveQuoteEscapedStructure(mask))) {
+	if !hasMask || mask['\\'>>6]&(uint64(1)<<('\\'&63)) != 0 {
+		quotes := !hasMask || mask[0]&(uint64(1)<<'"') != 0 && mayHaveQuoteEscapedStructure(mask)
+		if (quotes || mask[1]&escFollow != 0) && needsTextUnescape(sample, quotes) {
 			if s2, chain, st2 := matchTextualDeserializationEscapedState(sample); s2 != 0 || st2 == serialStateConfirmedThreat {
 				ser |= s2
 				if st2 == serialStateConfirmedThreat {
