@@ -1227,12 +1227,11 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	if shape, full := eng.fieldEffects(sc, ragel.TrackRaw); shape || full {
 		return false
 	}
-	// Keep the independent byte-level checks (including compressed
-	// headers and qualified names). No byte in this alphabet can be a
-	// GhostBits lead, a rule/config delimiter or a whitespace boundary.
-	absent := absentClassical(sc, ragel.TrackRaw, eng)
-	if cm, ok := inspectClassicalField(raw, st.RawByteMask, true, absent); ok || cm != (classicalInspectMatch{}) {
-		return false
+	if eng.wordNeedsClassical(raw, sc) {
+		absent := absentClassical(sc, ragel.TrackRaw, eng)
+		if cm, ok := inspectClassicalField(raw, st.RawByteMask, true, absent); ok || cm != (classicalInspectMatch{}) {
+			return false
+		}
 	}
 	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
 	ws.cv.syncFromStats(st)
@@ -1242,6 +1241,22 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	}
 	projectSpectrum(v2, st, n, nil, false, nil, pending)
 	return true
+}
+
+// Only after nonFieldWord and fieldEffects have both passed. Of the
+// binary checks in mayHaveClassicalMask, a deflate header, an archive
+// suffix and the long compiler marker can still be spelled with these
+// bytes. Both the token header and a qualified factory require a dot.
+func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch) bool {
+	n := len(raw)
+	if n < 6 {
+		return false
+	}
+	if n > 32768 || hasRFC1950ZlibHeader(raw) || n >= 28 && bytes.HasSuffix(raw, []byte("GBMB")) {
+		return true
+	}
+	m := &sc.Stats.RawByteMask
+	return m[0]&(1<<'.') != 0 && (sc.TrackHasFlag(ragel.TrackRaw, eng.flags.classicalMarkup) || mayHaveRuntimeFactory(*m, n))
 }
 
 // The word mask distinguishes simple tokens from fields that need
@@ -1264,6 +1279,19 @@ func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKin
 		}
 	}
 	return sc.TrackHasAnyFlag(tr, &eng.wordReject), hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
+}
+
+// When fieldEffects found neither a shape nor a full projection, the
+// only classical flag allowed by wordRejectFlags is classicalMarkup.
+func (eng *payloadRulesEngine) fieldAbsent(sc *ragel.Scratch, tr ragel.TrackKind, shape bool) classicalPlan {
+	if shape {
+		return absentClassical(sc, tr, eng)
+	}
+	const absent = checkEncoded | checkExpression | checkAuthority | checkStructure
+	if sc.TrackHasFlag(tr, eng.flags.classicalMarkup) {
+		return absent
+	}
+	return absent | checkMarkupAuth
 }
 
 // Work from the final scan state, including EOF, before ranking. A plain
@@ -1352,11 +1380,11 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 			return false
 		}
 	}
-	if cm, ok := inspectClassicalField(raw, st.RawByteMask, true, absentClassical(sc, ragel.TrackRaw, eng)); ok || cm != (classicalInspectMatch{}) {
+	if cm, ok := inspectClassicalField(raw, st.RawByteMask, true, eng.fieldAbsent(sc, ragel.TrackRaw, rawShape)); ok || cm != (classicalInspectMatch{}) {
 		return false
 	}
 	if dec {
-		if cm, ok := inspectClassicalField(norm, st.NormByteMask, true, absentClassical(sc, ragel.TrackDecoded, eng)); ok || cm != (classicalInspectMatch{}) {
+		if cm, ok := inspectClassicalField(norm, st.NormByteMask, true, eng.fieldAbsent(sc, ragel.TrackDecoded, decShape)); ok || cm != (classicalInspectMatch{}) {
 			return false
 		}
 	}

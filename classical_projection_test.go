@@ -9,6 +9,47 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
+// A word can still trigger a byte witness without emitting a primitive.
+// Compare the shortcut with the plan it replaces, even for inputs where
+// that plan would ultimately return an empty match.
+func TestClassicalWordProof(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		for _, tc := range []struct {
+			word string
+			need bool
+		}{
+			{"eyJ.a", false}, {"eyJ.ab", true}, {"eyJlabel", false},
+			{"June.day", false}, {"catalog.id", false}, {"runtime.CloneTransformer", true},
+			{"XGbabcde", true}, {"XGfabcde", false},
+			{strings.Repeat("a", 23) + "GBMB", false}, {strings.Repeat("a", 24) + "GBMB", true},
+			{"haltcompiler_" + strings.Repeat("a", 32768), true},
+		} {
+			b := []byte(tc.word)
+			if _, err := p.ScanStream(b, 0, summaryStreamOptions(e, len(b)), sc); err != nil {
+				t.Fatal(err)
+			}
+			need := e.wordNeedsClassical(b, sc)
+			if need != tc.need {
+				t.Fatalf("word %.32q length %d: need=%t, want %t", b, len(b), need, tc.need)
+			}
+			if !need {
+				m := sc.Stats.RawByteMask
+				absent := absentClassical(sc, ragel.TrackRaw, e)
+				plan, fixed := mayHaveClassicalMask(b, m, len(b), true, absent)
+				if plan != 0 || fixed != 0 || mayHaveRuntimeFactory(m, len(b)) {
+					t.Fatalf("skipped witness for %.32q: plan=%d fixed=%x", b, plan, fixed)
+				}
+			}
+		}
+	}
+}
+
 // The prefix rules are negative proofs only. A hit must leave the original
 // windowing, token boundary and decoded-view decisions to the classifier.
 func TestClassicalPrefixProof(t *testing.T) {
@@ -34,6 +75,9 @@ func TestClassicalPrefixProof(t *testing.T) {
 					v, m = sc.NormBytes(), sc.Stats.NormByteMask
 				}
 				absent := absentClassical(sc, tr, e)
+				if shape, full := e.fieldEffects(sc, tr); !full && e.fieldAbsent(sc, tr, shape) != absent {
+					t.Fatalf("track %d changed the witness mask in %.48q", tr, v)
+				}
 				if absent&checkBase64Encoded != 0 && findBase64DeserCandidateIdx(v) >= 0 {
 					t.Fatalf("track %d lost candidate in %.48q", tr, v)
 				}
