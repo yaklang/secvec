@@ -562,13 +562,7 @@ func (projection payloadProjection) projectScannedSegment(
 	if !zeroChains {
 		numC := eng.prog.NumChains()
 		clear(ws.chainScores[:min(numC, maxEmbedChains)])
-		activeMask := ws.sc.TrackActiveChainMask(ragel.TrackRaw)
-		if hasDec {
-			activeMask |= ws.sc.TrackActiveChainMask(ragel.TrackDecoded)
-		}
-		if hasB64 {
-			activeMask |= ws.sc.TrackActiveChainMask(ragel.TrackBase64)
-		}
+		activeMask := activeChainMask(ws.sc, hasDec, hasB64)
 		if numC < maxEmbedChains {
 			activeMask &= (uint64(1) << numC) - 1
 		}

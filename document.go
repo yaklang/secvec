@@ -1300,15 +1300,22 @@ func maxScratchCatSum(sc *ragel.Scratch) int {
 	return best
 }
 
+// activeChainMask is a union of possible witnesses, including partially
+// matched chains. Scoring and evidence still use each track independently.
+func activeChainMask(sc *ragel.Scratch, hasDec, hasB64 bool) uint64 {
+	m := sc.TrackActiveChainMask(ragel.TrackRaw)
+	if hasDec {
+		m |= sc.TrackActiveChainMask(ragel.TrackDecoded)
+	}
+	if hasB64 {
+		m |= sc.TrackActiveChainMask(ragel.TrackBase64)
+	}
+	return m
+}
+
 func hasAnyChainActivity(sc *ragel.Scratch, numChains int, hasDec, hasB64 bool) bool {
 	if numChains <= 64 {
-		m := sc.TrackActiveChainMask(ragel.TrackRaw)
-		if hasDec {
-			m |= sc.TrackActiveChainMask(ragel.TrackDecoded)
-		}
-		if hasB64 {
-			m |= sc.TrackActiveChainMask(ragel.TrackBase64)
-		}
+		m := activeChainMask(sc, hasDec, hasB64)
 		return m != 0
 	}
 	for c := 0; c < numChains; c++ {
@@ -1620,13 +1627,7 @@ func summarizeAttackChains(
 	flagNonFileDangerScheme := hasRawOrDecFlag(sc, hasDec, eng.flags.nonFileDangerScheme)
 	flagHighRiskFile := hasRawOrDecFlag(sc, hasDec, eng.flags.highRiskFile)
 
-	activeMask := sc.TrackActiveChainMask(ragel.TrackRaw)
-	if hasDec {
-		activeMask |= sc.TrackActiveChainMask(ragel.TrackDecoded)
-	}
-	if hasB64 {
-		activeMask |= sc.TrackActiveChainMask(ragel.TrackBase64)
-	}
+	activeMask := activeChainMask(sc, hasDec, hasB64)
 	if numAtkChains < 64 {
 		activeMask &= (uint64(1) << numAtkChains) - 1
 	}
@@ -2002,7 +2003,13 @@ func hasHardExploitInCode(
 			return true
 		}
 	}
+	// Test membership before consulting the depth and completion counters.
+	// Any track can supply the score, including a partial unfenced match.
+	active := activeChainMask(sc, hasDec, hasB64)
 	score := func(cid ragel.ChainID) float32 {
+		if cid < 64 && active&(uint64(1)<<cid) == 0 {
+			return 0
+		}
 		return chainActivationScore(sc, hasDec, hasB64, cid, true)
 	}
 	if score(eng.ids.jndiLookup) >= 0.65 ||
