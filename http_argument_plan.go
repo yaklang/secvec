@@ -320,30 +320,40 @@ func repeatedObjectEnd(b []byte, sep byte) (end int, plus, candidate bool) {
 // the same walk. The hint schedules a grammar, never a decision. Leave
 // ambiguous spellings and calls to the normal detector.
 func encodedObjectEnd(b []byte, sep byte) (end int, plus, candidate bool) {
-	// A quote starts a possible name. An opening parenthesis rules
-	// out even an earlier assignment. Both escapes start with %2 and
-	// end in a decimal digit. Such triples cannot hide a literal '+'
-	// or either wire separator ('&', ';'). Never skip malformed input.
-	for end < len(b) && end < maxArgumentBytes && b[end] != sep {
-		c := b[end]
-		end++
-		if c == '%' && len(b)-end >= 2 && b[end] == '2' && b[end+1]-'0' <= 9 {
-			c = ' ' + (b[end+1] - '0')
+	// Finish short values directly. Switch only at a token boundary,
+	// after any quote, escape or name already in progress.
+scan:
+	for stop := min(len(b), 32); ; stop = min(len(b), maxArgumentBytes) {
+		// A quote starts a possible name. An opening parenthesis rules
+		// out even an earlier assignment. Both escapes start with %2 and
+		// end in a decimal digit. Such triples cannot hide a literal '+'
+		// or either wire separator ('&', ';'). Never skip malformed input.
+		for end < stop && b[end] != sep {
+			c := b[end]
+			end++
+			if c == '%' && len(b)-end >= 2 && b[end] == '2' && b[end+1]-'0' <= 9 {
+				c = ' ' + (b[end+1] - '0')
+				end += 2
+			}
+			if c == '(' || c == '+' {
+				plus = c == '+'
+				candidate = false
+				break scan
+			}
+			if c != '"' || candidate || len(b)-end < 3 || b[end]|32 != 'o' || b[end+1]|32 != 'n' {
+				continue
+			}
 			end += 2
+			for end < len(b) && end < maxArgumentBytes && isASCIIAlphaByte(b[end]) {
+				end++
+			}
+			candidate = end < len(b) && (b[end] == '=' || b[end] == '%' && httpHasPrefixFold(b[end:], "%3d"))
 		}
-		if c == '(' || c == '+' {
-			plus = c == '+'
-			candidate = false
+
+		if end >= len(b) || end >= maxArgumentBytes || b[end] == sep {
 			break
 		}
-		if c != '"' || candidate || len(b)-end < 3 || b[end]|32 != 'o' || b[end+1]|32 != 'n' {
-			continue
-		}
-		end += 2
-		for end < len(b) && end < maxArgumentBytes && isASCIIAlphaByte(b[end]) {
-			end++
-		}
-		candidate = end < len(b) && (b[end] == '=' || b[end] == '%' && httpHasPrefixFold(b[end:], "%3d"))
+		end += skipObjectSpan(b[end:], sep)
 	}
 	// After a veto or a length limit, only framing and '+' remain.
 	for end < len(b) && b[end] != sep {

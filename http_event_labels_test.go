@@ -152,6 +152,39 @@ func TestEncodedObjectBoundary(t *testing.T) {
 	}
 }
 
+func TestEncodedObjectSpanEdges(t *testing.T) {
+	// Move the first significant pair through the scalar prefix, every
+	// vector lane, and the tail. The next value must never veto this one.
+	for _, sep := range []byte{'&', ';'} {
+		for offset := 6; offset <= 135; offset++ {
+			pad := strings.Repeat("a", offset-6)
+			for _, tc := range []struct {
+				first, last string
+				want        bool
+			}{
+				{"%7b%22", "%22ONchange%3Dblue", true},
+				{"%7B%22", `"onB=1`, true},
+				{"%7B%22", "%2%22onB=1", true},
+				{"%7B%22", "%2522onB=1", false},
+				{"%7B%22", "%28%22onB=1", false},
+				{"%7B%22onB=1", "%28", false},
+				{"%7B%22onB=1", "(", false},
+				{"%7B%22onB=1", "+", false},
+				{"%7B%22onB=1", "28%29", true},
+				{"%7B%22onB=1", "", true},
+			} {
+				value := tc.first + pad + tc.last
+				for _, tail := range []string{"", string(sep) + "\xff+%28%22onB=1" + pad} {
+					end, plus, hint := encodedObjectEnd([]byte(value+tail), sep)
+					if end != len(value) || plus != strings.Contains(value, "+") || hint != tc.want {
+						t.Fatalf("sep=%c value=%q tail=%q: end=%d plus=%v hint=%v", sep, value, tail, end, plus, hint)
+					}
+				}
+			}
+		}
+	}
+}
+
 func FuzzEncodedObjectBoundary(f *testing.F) {
 	for _, text := range []string{"", "x%3&d=on", "%22on%3D1;x=+", labelWire(eventSettings), "a+;b&c", "%22onchange=blue%28", "%22onload=o&+;"} {
 		f.Add(text)
