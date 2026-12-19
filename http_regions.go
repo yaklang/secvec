@@ -341,14 +341,14 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.prepareGroups(b.slots)
 	// The global vector uses independent window and mean statistics in
-	// these coordinates. Audits, independent heaps and sampling can
+	// these coordinates. Audits, selection probes and sampling can
 	// retain rejected candidates, so they always receive a full prefix.
 	w.delaySpectrum = !featureplan.Eager && n > cfg.Selection.MinK && !w.refocus && w.probe == nil &&
 		w.audit.contentMin() == 0 && w.sampling.active == 0 &&
 		(w.semantic == nil || w.semantic.values == nil)
-		// Keys are useful only when enough fields can be dropped. This
-		// controls extra work and storage, never heap capacity or eligibility.
-		// A few long fields can justify the same deferral as many short
+	// Keys are useful only when enough fields can be dropped. This
+	// controls extra work and storage, never heap capacity or eligibility.
+	// A few long fields can justify the same deferral as many short
 	// ones. Use the admitted byte count from framing, not a second walk.
 	w.delayKeys = w.delaySpectrum && (n >= 16 || w.budget.used > n*128) && cfg.Selection.MinK < n/2 &&
 		(cfg.Selection.ExpandAt > 0 || cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < n)
@@ -576,7 +576,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 		var v PVec2x
 		var projection pendingSpectrum
 		var pending *pendingSpectrum
-		if w.delaySpectrum && !w.views.fields[i].identifier {
+		if w.delaySpectrum {
 			pending = &projection
 			if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingScalar {
 				projection.grams = keys[:]
@@ -853,7 +853,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	var v PVec2x
 	var projection pendingSpectrum
 	var pending *pendingSpectrum
-	if w.delaySpectrum && probe == nil && !meta.identifier {
+	if w.delaySpectrum && probe == nil {
 		pending = &projection
 	}
 	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
@@ -861,7 +861,6 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		if len(r.keys) > 0 {
 			// The same lane can be visited again. Keep its statistics
 			// read-only and materialize into the field vector instead.
-			pending = &projection
 			pending.grams = r.keys
 			pending.normalizedKeys = r.normalized
 			pending.packedKeyBytes = r.packedKeyBytes
@@ -876,17 +875,16 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 		}
 		finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
 	}
-	// Identifiers need a complete prefix. Adjacent copies can share a
-	// single projection of the selected view.
-	if pending != nil && pending.n != 0 && (meta.identifier || meta.copies != 0) {
-		pending.finish(&v, &sc.Stats)
-	}
 	if reuseHTTPValues && repeated != nil {
 		// Save the input to screening. Every field still has its own
 		// metadata, context, peers, rank, evidence and admission.
 		repeated.prefix, repeated.spectrum = v, projection
 	}
 	if meta.copies != 0 {
+		// Adjacent copies can share a projection of the chosen view.
+		if pending != nil && pending.n != 0 {
+			pending.finish(&v, &sc.Stats)
+		}
 		w.observeRun(i, meta.copies, sc, &v, pending)
 		meta.copies = 0
 		return
@@ -1065,7 +1063,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	loc := locationIndex(f.loc)
 	w.peak[loc] = max(w.peak[loc], score)
 	if w.views.fields[index].identifier {
-		if slot := w.identifiers.offer(index, score, v, window); slot >= 0 {
+		if slot := w.identifiers.offer(index, score, v, window, st, pending); slot >= 0 {
 			if w.content.mode != ContentOff {
 				w.retainContent(slot, index, v, st)
 			}
@@ -1158,8 +1156,13 @@ func (s *identifierSelection) reset(c ragel.RegionSelection) {
 	s.fields = s.fields[:0]
 }
 
-func (s *identifierSelection) offer(i int, score float32, v *PVec2x, window ragel.SyntaxWindow) int {
+func (s *identifierSelection) offer(i int, score float32, v *PVec2x, window ragel.SyntaxWindow, st *ragel.StreamStats, pending *pendingSpectrum) int {
 	if slot, ok := s.top.Offer(i, score); ok {
+		// Name rank and shape use neither transitions nor sketch. Finish
+		// retained names here, before the scanner releases the lane.
+		if pending != nil && pending.n != 0 {
+			pending.finish(v, st)
+		}
 		if slot == len(s.fields) {
 			s.fields = append(s.fields, identifierSlot{})
 		}

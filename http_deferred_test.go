@@ -36,6 +36,38 @@ func TestPendingScalarSpectrum(t *testing.T) {
 	}
 }
 
+// The name heap retains a prefix even when values already occupy all
+// final slots. Check that prefix before the workspace is reused.
+func TestDeferredIdentifierSpectrum(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lazy, eager HTTPRegionWorkspace
+	defer lazy.Close()
+	defer eager.Close()
+	probe := HTTPSelectionProbe{Selection: ragel.RegionSelection{MaxK: 4}, Visit: func(HTTPSelectionSample) {}}
+	if err := eager.SetSelectionProbe(&probe); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"ProductSKU", "shop.inventory.Display", "shop." + strings.Repeat("abc", 70)} {
+		raw := []byte("GET /?" + name + "=7" + strings.Repeat("&item.display.Name=red%20blue&ProductSKU=9", 12) + " HTTP/1.1\r\n\r\n")
+		got, tr, err := d.DetectTraceInto(raw, cfg, nil, &lazy, nil)
+		if err != nil || lazy.totals.identifiers != 25 || len(lazy.identifiers.fields) == 0 || lazy.delaySpectrum == featureplan.Eager {
+			t.Fatalf("missing name competition for %q: %d, %v", name, lazy.totals.identifiers, err)
+		}
+		want, ref, err := d.DetectTraceInto(raw, cfg, nil, &eager, nil)
+		if err != nil || eager.delaySpectrum || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(tr, ref) ||
+			!reflect.DeepEqual(lazy.identifiers.fields, eager.identifiers.fields) {
+			t.Fatalf("retained name changed for %q: %v", name, err)
+		}
+	}
+}
+
 // A second selection probe forces complete prefixes on every original
 // candidate. The primary heap, pooled vector and all counters must match
 // when only the enabled ranker consumes a transition or sketch feature.
