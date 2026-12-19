@@ -1232,6 +1232,22 @@ func fieldDocumentCandidate(st *ragel.StreamStats, dec bool, data []byte) bool {
 		len(data) >= 24 && st.HasAnyActiveByte(dec, &maskCfgLogCand) && possibleLogDocument(st, dec, data)
 }
 
+// On a printable ASCII field without other transformations, each
+// ordinary %HH accounts for exactly two bytes of contraction. A raw
+// encoded high byte would remain high or cause another transformation.
+// A double escape would leave an interior '%' or change a later layer.
+// The last two bytes alone cannot hold a complete encoded byte.
+// Call only after checking both tracks in projectTextMorphology.
+func (w *HTTPRegionWorkspace) fieldMayNeedGhost(st *ragel.StreamStats, norm []byte) bool {
+	const entities = 1<<'&' | 1<<'#'
+	if st.NestedLayers != 1 || st.BytesTotal > w.decodeLimit() ||
+		st.RawByteMask[0]&entities == entities || st.NormLen != len(norm) ||
+		st.BytesTotal-len(norm) != 2*(st.URLEncBytes/3) {
+		return true
+	}
+	return st.NormByteMask[0]&(1<<'%') != 0 && len(norm) >= 3 && bytes.IndexByte(norm[:len(norm)-2], '%') >= 0
+}
+
 // A chain, an unclassified flag or a grammar slot on either track
 // requires full projection. Printable raw ASCII excludes binary signals.
 // Keep the leading and trailing syntax tests independent of the flags.
@@ -1279,8 +1295,10 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 	if fieldDocumentCandidate(st, false, raw) || dec && fieldDocumentCandidate(st, true, norm) {
 		return false
 	}
-	if gm, ok := inspectGhostBitsWithStats(raw, false, true, st); ok || gm != (ghostBitsMatch{}) {
-		return false
+	if !dec || w.fieldMayNeedGhost(st, norm) {
+		if gm, ok := inspectGhostBitsWithStats(raw, false, true, st); ok || gm != (ghostBitsMatch{}) {
+			return false
+		}
 	}
 	if cm, ok := inspectClassicalView(raw, "", st.RawByteMask, n, true, absentClassical(sc, ragel.TrackRaw, eng)); ok || cm != (classicalInspectMatch{}) {
 		return false

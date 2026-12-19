@@ -320,3 +320,44 @@ func TestMorphologyFieldKeyScope(t *testing.T) {
 		}
 	}
 }
+
+// A literal percent at EOF can be harmless even when it appears in the
+// normalized byte mask. Only a complete single layer may establish that.
+func TestFieldPercentEvidence(t *testing.T) {
+	e := getRulesEngine()
+	ws := e.acquireWorkspace()
+	defer e.releaseWorkspace(ws)
+	w := HTTPRegionWorkspace{engine: e}
+	w.context.screen = true
+	sc := ws.sc
+	w.embed.sc = sc
+	opts := ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true, MaxDecodeBytes: 8192}
+	cases := []struct {
+		tail  string
+		clean bool
+	}{
+		{"%", true}, {"%2", true}, {"%a", true}, {"%u", true}, {"%20", true}, {"%25", true},
+		{"%25c", true}, {"%zz", false}, {"%qs%", false}, {"%25GG", false}, {"%2520", false},
+		{"%25C4%2580", false}, {"%u0101", false}, {"%C4%80", false}, {"&#265;", false},
+	}
+	for _, tc := range cases {
+		raw := []byte("blue%20a8%31" + tc.tail)
+		for _, lim := range []int{len(raw), len(raw) - 1} {
+			w.budget.decodeBytes = lim
+			opts.MaxDecodeBytes = lim
+			if _, err := e.prog.ScanStream(raw, 0, opts, sc); err != nil {
+				t.Fatal(err)
+			}
+			var v PVec2x
+			fast := w.projectTextMorphology(raw, &v, nil) && !w.fieldMayNeedGhost(&sc.Stats, sc.NormBytes())
+			if fast != (tc.clean && lim == len(raw)) {
+				t.Errorf("%q at %d got shortcut %v", raw, lim, fast)
+			}
+			if fast {
+				if hit, ok := inspectGhostBitsMasked(raw, false, true, sc.Stats.RawByteMask, len(raw)); ok || hit != (ghostBitsMatch{}) {
+					t.Fatalf("lost evidence for %q", raw)
+				}
+			}
+		}
+	}
+}
