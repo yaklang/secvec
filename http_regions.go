@@ -567,13 +567,15 @@ func (w *HTTPRegionWorkspace) scan() error {
 		}
 	}
 	var keys rollingGramKeys
+	// Scalar projection owns a payload prefix. A queued value goes to
+	// consume with a different vector and never uses this scratch.
+	var v PVec2x
 	var prior []byte
 	var first, queued int
 	var compacted bool
 	b.stats.BatchedFields, b.stats.PayloadBatches = 0, 0
 	for i := 0; i < len(b.rawSlices); i++ {
 		raw := b.rawSlices[i]
-		var v PVec2x
 		var projection pendingSpectrum
 		var pending *pendingSpectrum
 		if w.delaySpectrum {
@@ -676,6 +678,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 		}
 		w.observe(i, &v, nil, ragel.SyntaxWindow{}, pending, decimal)
 		w.audit.field(w, i, &v, nil)
+		clear(v[:Dim2xHasHTTPCtx])
 	}
 	st, err := w.scanner.Finish()
 	if reuseHTTPValues && w.repeats != nil && w.repeats.err != nil {

@@ -36,6 +36,34 @@ func TestPendingScalarSpectrum(t *testing.T) {
 	}
 }
 
+func TestScalarPrefixAcrossQueuedFields(t *testing.T) {
+	_, cfg := multiDefaults(t)
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	values := []string{
+		"aBcD5678eFgH", "", "3", "01", "1234", "blue", "456789abcdeffedcba123456789abcde",
+		"8", "1111111", "xx", "v.01", "s.2", "site.31", "q.2", "p.4", "seq.2", "m.2", "c.2", "t.4",
+	}
+	cfg.Selection = ragel.RegionSelection{MinK: len(values), MaxK: len(values)}
+	for i := 0; i < len(values); i++ {
+		values[0], values[i] = values[i], values[0]
+		raw := []byte("GET /?v=" + strings.Join(values, "&v=") + " HTTP/1.1\r\n\r\n")
+		r, err := EmbedHTTPMultiInto(raw, cfg, &w)
+		if err != nil || len(r.Regions.Fields) != len(values) || r.Regions.Stats.PayloadBatches < 2 {
+			t.Fatalf("round %d fields %d: %v", i, len(r.Regions.Fields), err)
+		}
+		for _, f := range r.Regions.Fields {
+			got := f.Vector
+			want := EmbedPayload2xString(values[f.Index])
+			for j, x := range want[:Dim2xHasHTTPCtx] {
+				if math.Float32bits(got[j]) != math.Float32bits(x) {
+					t.Fatalf("round %d index %d dim %d got %g want %g", i, f.Index, j, got[j], x)
+				}
+			}
+		}
+	}
+}
+
 // The name heap retains a prefix even when values already occupy all
 // final slots. Check that prefix before the workspace is reused.
 func TestDeferredIdentifierSpectrum(t *testing.T) {
