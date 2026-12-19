@@ -119,7 +119,7 @@ func projectScalar(raw []byte, kind scalarKind, v *PVec2x) {
 func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pendingSpectrum) {
 	n := len(raw)
 	var freq [128]uint8
-	var repeated [2]uint64
+	var seen, repeated [2]uint64
 	var count scalarCounts
 	var packed uint64
 	var headDigits, headOps, repeat, periodic int
@@ -133,9 +133,9 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 			headOps = int(freq['-'])
 		}
 		freq[b]++
-		if freq[b] == 2 {
-			repeated[b>>6] |= 1 << (b & 63)
-		}
+		k, bit := b>>6, uint64(1)<<(b&63)
+		repeated[k] |= seen[k] & bit
+		seen[k] |= bit
 		a := scalarSymbols[b]
 		// Both indices are private three-bit codes. The table includes
 		// the first-byte sentinel, which contributes no transition.
