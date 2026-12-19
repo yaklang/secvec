@@ -502,8 +502,19 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		ctx.SetFlag(f.relPathInvalid)
 	})
 
-	// 6. Inline HTML tag attribute on*= event detector (bounded <=125B lookbehind, zero track slice rescan)
-	b.OnMatch(b.Re(`[\x00-\x20/'"]on[a-z]{3,18}[ \t]*=`, minirehs.FlagCaseless), func(ctx *ragel.ActionCtx) {
+	// Keep the first match, even inside a fence. Require a value and reject
+	// equality before checking the open tag. Older scanners use the same
+	// 125-byte lookbehind and 120-byte attribute limit in the callback.
+	trigger := b.Re(`[\x00-\x20/'"]on[a-z]{3,18}[ \t]*=`, minirehs.FlagCaseless)
+	if guarded, ok := any(b).(interface {
+		GuardTagAttribute(uint16, uint8, uint16, ragel.Expr) ragel.Expr
+	}); ok {
+		tag := guarded.GuardTagAttribute(125, 19, 120, trigger)
+		value := b.GuardMinRemaining(1, b.GuardNextNot('=', tag))
+		b.RuleFlag(f.inlineTagOnEvent, b.GuardFlagClear(f.inlineTagOnEvent, value))
+		return
+	}
+	b.OnMatch(trigger, func(ctx *ragel.ActionCtx) {
 		if ctx.HasFlag(f.inlineTagOnEvent) {
 			return
 		}
