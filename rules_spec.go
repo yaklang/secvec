@@ -53,9 +53,8 @@ type payloadSubIDs struct {
 }
 
 type payloadDFAIDs struct {
-	arithBrace  ragel.DFAID
-	arithParen  ragel.DFAID
-	crlfDashHdr ragel.DFAID
+	arithBrace ragel.DFAID
+	arithParen ragel.DFAID
 }
 
 func trackHasByte(sc *ragel.Scratch, tr ragel.TrackKind, b byte) bool {

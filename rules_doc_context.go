@@ -129,9 +129,6 @@ type docContextTrackState struct {
 	mention   directiveMention
 	spec      *embedRulesSpec
 
-	// Encoded CRLF header synthesis start position on TrackDecoded
-	crlfHdrStart int
-
 	// XML <ns:script ...> bounded windows
 	xmlScriptWins   [4]relSensWin
 	xmlScriptWinCnt int
@@ -155,7 +152,6 @@ func (d *docContextTrackState) Reset() {
 	d.click = clickSpans{}
 	d.directive = directiveSpan{}
 	d.mention = directiveMention{}
-	d.crlfHdrStart = -1
 	d.xmlScriptWinCnt = 0
 	d.hasDoubleBrace = false
 	d.firstBraceOff = 0
@@ -307,7 +303,6 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	b.RuleFlag(m.spec.flags.versionTag, reAtom(b, `javascript:[0-9]{1,6}(?:\.[0-9]{1,6}){2,3}$`))
 	f := &m.spec.flags
 	subs := &m.spec.subs
-	dfas := &m.spec.dfas
 
 	f.mdSOIPipeOrH1 = b.Flag("md_soi_pipe_or_h1")
 	f.startsMarkupEsc = b.Flag("starts_markup_esc")
@@ -360,46 +355,48 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	b.TrimSuffixFlag(true, f.trailingAmpID, "&id")
 	b.ExactTrimFlag(true, f.exactBareIDCmd, "id|", "id;", "\\nid")
 
-	// 2. Declarative Encoded CRLF Header Injection (solStrictTrie + dormant 3-state ParallelDFA)
+	// 2. Detect header names immediately after a decoded line break.
 	b.OnLinePrefixAfterBreakTrack(ragel.TrackMaskDecoded, true, func(ctx *ragel.ActionCtx) {
 		ctx.SetFlag(f.crlfSynthHeader)
 	}, "location:", "refresh:", "server:", "status:")
 
-	dfas.crlfDashHdr = b.DefineParallelDFA("crlf_dash_hdr_dfa", false, func(d *ragel.ParallelDFABuilder) {
-		s0 := d.Start()
-		sDash := d.NewState("dash")
-		mapAlnum := func(from, to ragel.DFAState) {
+	// The prefix trie consumed the first ASCII letter. Count that byte
+	// toward the 4..29 byte limit. A line break always retires this
+	// recognizer before a new prefix can enter it.
+	header := b.DefineParallelDFA("crlf_dash_hdr_dfa", false, func(d *ragel.ParallelDFABuilder) {
+		var plain, dashed [30]ragel.DFAState
+		plain[1] = d.Start()
+		for i := 2; i < len(plain); i++ {
+			plain[i] = d.NewState("name")
+			dashed[i] = d.NewState("dash")
+		}
+		step := func(from, to, dash ragel.DFAState) {
 			d.OnRange(from, 'A', 'Z', to)
 			d.OnRange(from, 'a', 'z', to)
 			d.OnRange(from, '0', '9', to)
+			d.OnByte(from, '-', dash)
 		}
-		mapAlnum(s0, s0)
-		d.OnByte(s0, '-', sDash)
-
-		mapAlnum(sDash, sDash)
-		d.OnByte(sDash, '-', sDash)
-		d.OnByte(sDash, ':', ragel.DeadDFAState,
-			ragel.EffectAction(func(ctx *ragel.ActionCtx) {
-				dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-				if dc.crlfHdrStart > 0 {
-					hdrLen := ctx.MatchStart() - dc.crlfHdrStart
-					if hdrLen >= 4 && hdrLen < 30 {
-						ctx.SetFlag(f.crlfSynthHeader)
-					}
-				}
-			}),
-			ragel.EffectPark(),
-		)
+		for i := 1; i+1 < len(plain); i++ {
+			step(plain[i], plain[i+1], dashed[i+1])
+			if i > 1 {
+				step(dashed[i], dashed[i+1], dashed[i+1])
+			}
+		}
+		for i := 4; i < len(dashed); i++ {
+			d.OnByte(dashed[i], ':', ragel.DeadDFAState, ragel.EffectSetFlag(f.crlfSynthHeader))
+		}
 	})
-
-	b.OnLinePrefixAfterBreakTrack(ragel.TrackMaskDecoded, true, func(ctx *ragel.ActionCtx) {
-		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
-		dc.crlfHdrStart = ctx.MatchStart()
-		ctx.RestartDFA(dfas.crlfDashHdr)
-	},
+	letters := []string{
 		"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
 		"n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
-	)
+	}
+	if line, ok := any(b).(interface {
+		LinePrefixAfterBreakEnterDFA(ragel.TrackMask, bool, ragel.DFAID, ...string)
+	}); ok {
+		line.LinePrefixAfterBreakEnterDFA(ragel.TrackMaskDecoded, true, header, letters...)
+	} else {
+		b.OnLinePrefixAfterBreakTrack(ragel.TrackMaskDecoded, true, func(ctx *ragel.ActionCtx) { ctx.EnterDFA(header) }, letters...)
+	}
 
 	// 3. XML <ns:script ...> bounded window (evaluated lazily at OnEOF via docXMLScriptSinkAC)
 	b.OnMatch(b.LitI(":script"), func(ctx *ragel.ActionCtx) {
