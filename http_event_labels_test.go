@@ -132,6 +132,14 @@ func TestEncodedObjectBoundary(t *testing.T) {
 		{"%22donor%3Dblue%22", false}, {"%22output%3Dblue%22", false},
 		{"%22onclick%3Dpaint%28%29%22", false}, {"%22onclick=paint()", false},
 		{"%22onclick=bl+ue", false}, {"%22onclick%3", false},
+		{"%22on=blue%2B", true}, {"%22on=blue%2+", false},
+		{"%22on=blue%2%28", false}, {"%22on=blue%2", true},
+		{"%2%22onClick%3d1", true}, {"%2522onClick=1", false},
+		{"%22onA%22ONB=1", true}, {"%22onA2=1", false},
+		{"%28%22onB=+1", false}, {"%22onB=1%29", true},
+		{strings.Repeat("a", maxArgumentBytes-6) + "%22on=", true},
+		{strings.Repeat("a", maxArgumentBytes-5) + "%22on=", false},
+		{strings.Repeat("a", maxArgumentBytes) + "%2+", false},
 		{"%22onclick=blue" + strings.Repeat("x", maxArgumentBytes), false},
 	} {
 		for _, sep := range []string{"&", ";"} {
