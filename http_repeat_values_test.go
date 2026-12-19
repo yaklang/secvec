@@ -112,7 +112,7 @@ func TestRepeatedHTTPValuesAcrossBatches(t *testing.T) {
 				if w.repeats != nil {
 					for j := range w.repeats.slots {
 						s := &w.repeats.slots[j]
-						if *s != (httpRepeatedValue{sc: s.sc}) {
+						if !reflect.DeepEqual(*s, httpRepeatedValue{sc: s.sc}) {
 							t.Fatal("value escaped its request")
 						}
 					}
