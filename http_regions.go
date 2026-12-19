@@ -493,8 +493,14 @@ func (w *HTTPRegionWorkspace) scan() error {
 		// Keep the literal cookie view. A nested event record also
 		// needs the canonical track alongside its declared field view.
 		var err error
+		// The private field reducers use only their token and registers.
+		// A full-track proof still needs the ordinary observer on each view.
 		if w.budget.fullTrackProof {
 			err = w.scanner.SetTokenPlan(w.proofPlan)
+		} else if local, ok := any(w.scanner).(interface {
+			SetLocalFieldTokenPlan(func(int) (ragel.SyntaxOptions, ragel.TokenReducer)) error
+		}); ok {
+			err = local.SetLocalFieldTokenPlan(w.proofPlan)
 		} else {
 			err = w.scanner.SetFieldTokenPlan(w.proofPlan)
 		}
