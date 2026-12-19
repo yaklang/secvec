@@ -26,6 +26,7 @@ type embedRulesSpec struct {
 }
 
 type payloadRegIDs struct {
+	uriAuthorityEnd             ragel.RegID
 	classHeader, streamHeader   bindingRegisters
 	attributeStart              ragel.RegID
 	attributeEnd                ragel.RegID

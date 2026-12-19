@@ -134,6 +134,7 @@ func (m *uriSSRFModule) Register(b *ragel.Builder) {
 	openAuthPrevMask := ragel.BuildByteSetMask("=\"' \t<(")
 
 	first := b.Reg("uri_authority_end")
+	m.spec.regs.uriAuthorityEnd = first
 	subs.uriAuth = b.RegisterTrackState("uri_auth_lex", true, func() ragel.TrackState {
 		return &uriAuthTrackState{spec: m.spec, first: first}
 	})

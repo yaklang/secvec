@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"encoding/base64"
 	"math"
 	"reflect"
 	"strings"
@@ -198,6 +199,70 @@ func TestScannedWordProjection(t *testing.T) {
 
 func TestScannedTextProjection(t *testing.T) {
 	checkFieldProjection(t, true)
+}
+
+func TestRegionEndEvidence(t *testing.T) {
+	e := getRulesEngine()
+	ws := e.acquireWorkspace()
+	defer e.releaseWorkspace(ws)
+	r, err := e.prog.NewRegionScanner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	// Across lane reuse, exercise single and multiple authority separators,
+	// a document window, and a suffix visible only after decoding.
+	samples := []string{
+		"https://shop.example.invalid/detail", "plain", "{{order.total",
+		"next=https://shop.example.invalid/?to=https://img.example.invalid/",
+		"notes|rev\\N  ", "notes%7Crev%5Cr", "%7B%7Bname", "x",
+		base64.StdEncoding.EncodeToString([]byte("https://shop.example.invalid/items")),
+	}
+	for _, morph := range []bool{true, false} {
+		opts := ragel.StreamOptions{
+			EnableInlineDecode: true, MaxDecodeBytes: 1024, EnableBase64Peek: true,
+			CollectMorphology: morph, SkipLegacyMaterialize: true,
+			SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog,
+		}
+		seen := 0
+		var decoded, peeked bool
+		visit := func(i int, raw []byte, sc *ragel.Scratch) {
+			seen++
+			decoded = decoded || sc.Stats.HasDecoded
+			peeked = peeked || sc.Stats.B64Len > 0
+			// Ordinary scans run every registered observer in order.
+			if _, err := e.prog.ScanStream(raw, 0, opts, ws.sc); err != nil {
+				t.Fatal(err)
+			}
+			for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded, ragel.TrackBase64} {
+				for id := ragel.FlagID(0); id < ragel.MaxFlags; id++ {
+					if sc.TrackHasFlag(tr, id) != ws.sc.TrackHasFlag(tr, id) ||
+						sc.TrackHasUnfencedFlag(tr, id) != ws.sc.TrackHasUnfencedFlag(tr, id) {
+						t.Fatalf("field %d track %d flag %d differed, morphology %v", i, tr, id, morph)
+					}
+				}
+				for id := ragel.RegID(0); id < ragel.MaxRegs; id++ {
+					if sc.TrackReg(tr, id) != ws.sc.TrackReg(tr, id) {
+						t.Fatalf("field %d track %d register %d differed, morphology %v", i, tr, id, morph)
+					}
+				}
+			}
+		}
+		if err := r.Begin(0, opts, ragel.RegionLimits{}, visit); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 2*len(samples); i++ {
+			if ok, err := r.Push(i, []byte(samples[i%len(samples)])); err != nil || !ok {
+				t.Fatalf("field %d admitted %v, error %v", i, ok, err)
+			}
+		}
+		if _, err := r.Finish(); err != nil || seen != 2*len(samples) {
+			t.Fatalf("visited %d fields, error %v", seen, err)
+		}
+		if !decoded || !peeked {
+			t.Fatalf("missing derived tracks, decoded %v, base64 %v", decoded, peeked)
+		}
+	}
 }
 
 func checkFieldProjection(t *testing.T, text bool) {
