@@ -85,6 +85,22 @@ func (r *httpRules) registerOrigin(b *ragel.Builder) {
 	))
 }
 
+// Keep the predicate byte-only so a flag-only scan and the general
+// ActionCtx dispatcher see the same input and match boundaries.
+func httpRuleFlagIf(b *ragel.Builder, id ragel.FlagID, e ragel.Expr, test func([]byte, int, int) bool) {
+	if gate, ok := any(b).(interface {
+		RuleFlagIf(ragel.FlagID, ragel.Expr, func([]byte, int, int) bool)
+	}); ok {
+		gate.RuleFlagIf(id, e, test)
+		return
+	}
+	b.OnMatch(e, func(c *ragel.ActionCtx) {
+		if test(c.TrackBytes(), c.MatchStart(), c.MatchEnd()) {
+			c.SetFlag(id)
+		}
+	})
+}
+
 func (r *httpRules) registerContent(b *ragel.Builder) {
 	f := &r.httpWireFlags
 	f.jsonLDContext = b.Flag("http_jsonld_context")
@@ -94,10 +110,8 @@ func (r *httpRules) registerContent(b *ragel.Builder) {
 	f.bodyFormDisp = b.Flag("hw_body_form_disp")
 	b.RuleFlag(f.bodyFormDisp, b.LitI("content-disposition: form-data"))
 	f.bodyDispHdr = b.Flag("hw_body_disp_hdr")
-	b.OnMatch(b.LitI("content-disposition:"), func(ctx *ragel.ActionCtx) {
-		if ctx.MatchEnd() <= 512 {
-			ctx.SetFlag(f.bodyDispHdr)
-		}
+	httpRuleFlagIf(b, f.bodyDispHdr, b.LitI("content-disposition:"), func(_ []byte, _, end int) bool {
+		return end <= 512
 	})
 	f.bodyFilename = b.Flag("hw_body_filename")
 	b.RuleFlag(f.bodyFilename, b.LitI("filename="))
@@ -143,13 +157,9 @@ func (r *httpRules) registerPath(b *ragel.Builder) {
 		debugProbe:   b.Flag("path_debug_probe"),
 		debugMetrics: b.Flag("path_debug_metrics"),
 	}
-	b.OnMatch(ciLitGroupNoGate(b,
+	httpRuleFlagIf(b, flags.staticExt, ciLitGroupNoGate(b,
 		".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".map", ".webp",
-	), func(ctx *ragel.ActionCtx) {
-		if len(ctx.Lookahead(1)) == 0 {
-			ctx.SetFlag(flags.staticExt)
-		}
-	})
+	), func(data []byte, _, end int) bool { return end == len(data) })
 	b.RuleFlag(flags.authLogin, ciLitGroupNoGate(b,
 		"/login", "/signin", "/sign-in", "/oauth", "/sso", "/auth/", "/authenticate", "/token", "/mfa", "/2fa", "/session",
 	))
@@ -181,36 +191,25 @@ func (r *httpRules) registerPath(b *ragel.Builder) {
 func (r *httpRules) registerSensitivePath(b *ragel.Builder) {
 	id := b.Flag("path_sensitive")
 	r.pathFlags.sensitive = id
-	b.OnMatch(b.Lit("/."), func(c *ragel.ActionCtx) {
-		if c.MatchEnd() > 256 {
-			return
+	httpRuleFlagIf(b, id, b.Lit("/."), func(data []byte, _, end int) bool {
+		if end > 256 {
+			return false
 		}
 		const known = "well-known"
-		tail := c.Lookahead(min(len(known)+1, 256-c.MatchEnd()))
-		if httpHasPrefixFold(tail, known) && (len(tail) == len(known) || tail[len(known)] == '/') {
-			return
-		}
-		c.SetFlag(id)
+		tail := data[end:min(len(data), 256)]
+		return !httpHasPrefixFold(tail, known) ||
+			(len(tail) > len(known) && tail[len(known)] != '/')
 	})
-	// Keep a shorter alternative from consuming the start of a longer suffix.
-	atEnd := func(c *ragel.ActionCtx) {
-		if c.MatchEnd() == 256 || c.MatchEnd() < 256 && len(c.Lookahead(1)) == 0 {
-			c.SetFlag(id)
-		}
-	}
-	b.OnMatch(ciLitGroupNoGate(b, ".env", ".bak", ".swp", ".old", ".save", ".pem", ".key", ".tfvars", ".sql"), atEnd)
-	b.OnMatch(ciLitGroupNoGate(b, ".tfvars.json", ".sql.gz", ".sql.zip", ".sqlite"), atEnd)
-	b.OnMatch(ciLitGroupNoGate(b,
+	atEnd := func(data []byte, _, end int) bool { return end == min(len(data), 256) }
+	httpRuleFlagIf(b, id, ciLitGroupNoGate(b, ".env", ".bak", ".swp", ".old", ".save", ".pem", ".key", ".tfvars", ".sql"), atEnd)
+	httpRuleFlagIf(b, id, ciLitGroupNoGate(b, ".tfvars.json", ".sql.gz", ".sql.zip", ".sqlite"), atEnd)
+	httpRuleFlagIf(b, id, ciLitGroupNoGate(b,
 		"wp-config", "web.config", "id_rsa", "id_ed25519", "id_dsa", "authorized_keys", "credentials.json",
 		"accesstokens.json", "client_secret", "aws-secret", "aws.env.", "_.env.", "/.env", "/%2eenv", "/.%2e",
 		"secrets.yml", "database.yml", "databases.yml", "parameters.yml", "laravel.log", "debug.log", "error.log",
 		"v2/_catalog", "boaform/", "actuator/", "telescope/", "invokefunction", "etc/passwd", "etc/shadow",
 		"etc/env.php", "etc/local.xml", "proc/self", "web-inf/", "meta-inf/", "phpinfo", "settings.php",
-	), func(c *ragel.ActionCtx) {
-		if c.MatchEnd() <= 256 {
-			c.SetFlag(id)
-		}
-	})
+	), func(_ []byte, _, end int) bool { return end <= 256 })
 }
 
 func (r *httpRules) registerUA(b *ragel.Builder) {

@@ -186,11 +186,19 @@ func (f *httpProtocolFlags) HasFlag(id ragel.FlagID) bool {
 	return id < ragel.MaxFlags && f[id>>6]&(1<<(id&63)) != 0
 }
 
+// Optional for versions with compiler-checked flag-only batches. A
+// general callback or a syntax observer requires the full region visit.
+type rawProtocolScanner interface {
+	ScanRawFlags([][]byte, [][ragel.FlagWords]uint64) (ragel.RegionStats, bool)
+}
+
 type requestScan struct {
 	program *ragel.Program
 	scratch *ragel.RegionScanner
 	visit   ragel.RegionVisitor
-	flags   [4]httpProtocolFlags
+	flags   [4][ragel.FlagWords]uint64
+	fast    rawProtocolScanner
+	parts   [4][]byte
 }
 
 func (s *requestScan) consume(i int, _ []byte, sc *ragel.Scratch) {
@@ -207,7 +215,7 @@ func (s *requestScan) consume(i int, _ []byte, sc *ragel.Scratch) {
 	}
 }
 
-func (s *requestScan) begin(p *ragel.Program) {
+func (s *requestScan) bind(p *ragel.Program) {
 	if s.program != p {
 		scanner, err := p.NewRegionScanner()
 		if err != nil {
@@ -216,8 +224,11 @@ func (s *requestScan) begin(p *ragel.Program) {
 		if s.scratch != nil {
 			s.scratch.Close()
 		}
-		*s = requestScan{program: p, scratch: scanner, visit: s.consume}
+		fast, _ := any(scanner).(rawProtocolScanner)
+		*s = requestScan{program: p, scratch: scanner, visit: s.consume, fast: fast}
 	}
+}
+func (s *requestScan) begin() {
 	if err := s.scratch.Begin(0, ragel.StreamOptions{SkipLegacyMaterialize: true}, ragel.RegionLimits{}, s.visit); err != nil {
 		panic(err)
 	}
@@ -234,25 +245,43 @@ func (s *requestScan) finish(stats *HTTPScanStats) {
 	if err != nil {
 		panic(err)
 	}
+	stats.addProtocol(covered)
+}
+
+func (stats *HTTPScanStats) addProtocol(covered ragel.RegionStats) {
 	stats.ProtocolCalls += covered.Batches
 	stats.ProtocolRegions += covered.Scanned
 	stats.ProtocolBytes += covered.Bytes
 }
 
 func (s *requestScan) scanWire(p *ragel.Program, data []byte, stats *HTTPScanStats) *httpProtocolFlags {
-	s.begin(p)
+	s.bind(p)
+	s.begin()
 	s.submit(0, data)
 	s.finish(stats)
-	return &s.flags[0]
+	return (*httpProtocolFlags)(&s.flags[0])
 }
 
 func (s *requestScan) scan(path, ua, body, originHost []byte, stats *HTTPScanStats) (pathState, uaState, bodyState, originState *httpProtocolFlags) {
-	s.begin(getRulesEngine().http().requestProg)
+	s.bind(getRulesEngine().http().requestProg)
 	var out [4]*httpProtocolFlags
+	defer clear(s.parts[:])
 	for i, part := range [4][]byte{path, ua, body[:min(len(body), 2048)], originHost} {
 		if len(part) > 0 {
+			s.parts[i] = part
+			out[i] = (*httpProtocolFlags)(&s.flags[i])
+		}
+	}
+	if s.fast != nil {
+		if covered, ok := s.fast.ScanRawFlags(s.parts[:], s.flags[:]); ok {
+			stats.addProtocol(covered)
+			return out[0], out[1], out[2], out[3]
+		}
+	}
+	s.begin()
+	for i, part := range s.parts {
+		if len(part) > 0 {
 			s.submit(i, part)
-			out[i] = &s.flags[i]
 		}
 	}
 	s.finish(stats)
