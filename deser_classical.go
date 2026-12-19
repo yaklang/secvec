@@ -254,8 +254,9 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 		(has('%') && has('7') && (has('5') || has('2') || has('+') || has('~')))) {
 		plan |= checkExpression
 	}
-	if has('<') && (has(':') || has('!')) || has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) ||
-		has('J') && has('e') && has('y') && has('.') {
+	if absent&checkMarkupAuth == 0 && (has('<') && (has(':') || has('!')) ||
+		has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) ||
+		has('J') && has('e') && has('y') && has('.')) {
 		plan |= checkMarkupAuth
 	}
 	if allowSSRF && absent&checkAuthority == 0 {

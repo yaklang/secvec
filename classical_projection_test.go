@@ -46,6 +46,13 @@ func TestClassicalPrefixProof(t *testing.T) {
 				if absent&checkExpression != 0 && (hasExpressionOpener(v) || hasEncodedExpressionOpener(v)) {
 					t.Fatalf("track %d lost expression opener in %.48q", tr, v)
 				}
+				if absent&checkMarkupAuth != 0 {
+					for _, anchor := range []string{"xi:include", "<esi:include", "<xsl:", "<!--#", "eyj", "*)(", ")(|(", ")(&("} {
+						if containsMIMEFoldASCII(v, anchor) {
+							t.Fatalf("track %d lost markup or authentication anchor %q", tr, anchor)
+						}
+					}
+				}
 				if absent&checkStructure != 0 {
 					flags, chain, state := matchTextualDeserializationMaskedState(v, m, true)
 					if f, c, st := matchTextualTrack(v, m, true, false); f != flags || c != chain || st != state {
@@ -60,6 +67,17 @@ func TestClassicalPrefixProof(t *testing.T) {
 				if got != want || ok != hit {
 					t.Fatalf("track %d %.48q: got %+v/%t, want %+v/%t", tr, v, got, ok, want, hit)
 				}
+			}
+		}
+		// Raw and normalized anchors can disagree. Reuse the scratch
+		// across both hits and unordered sets of the same characters.
+		for _, anchor := range []string{"xi:INCLUDE", "<Esi:Include", "<xSl:", "<!--#", "eyJ", "*)(", ")(|(", ")(&("} {
+			check("demo " + anchor)
+			check(strings.Repeat("a", 30) + fmt.Sprintf("%%%02X", anchor[0]) + anchor[1:] + " ref")
+			check(strings.Repeat("x", 127) + anchor + " example")
+			check("June.day <p title='x:y'> note (a = b) & (c = d) </p>")
+			if absentClassical(sc, ragel.TrackRaw, e)&checkMarkupAuth == 0 {
+				t.Fatal("reused lane kept a stale markup anchor")
 			}
 		}
 		for _, sample := range []string{

@@ -134,6 +134,7 @@ type payloadFlagIDs struct {
 	classicalAuthority  ragel.FlagID
 	classicalExpr       ragel.FlagID
 	classicalObject     ragel.FlagID
+	classicalMarkup     ragel.FlagID
 	logEscapedSpace     ragel.FlagID
 	w3cDTD              ragel.FlagID
 	xxeActive           ragel.FlagID
@@ -322,6 +323,9 @@ func wordRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	m := ragel.BuildFlagMask(
 		f.morphPureInt, f.morphPureFloat, f.morphPureAlpha, f.morphPureHex,
 		f.morphCleanIdent, f.morphStandardUUID, f.morphBoolLit,
+		// This flag only selects an existing witness check. Even a plain
+		// identifier can contain a token header fragment.
+		f.classicalMarkup,
 	)
 	for i := range m {
 		m[i] = ^m[i]
@@ -2096,6 +2100,12 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 
 	f.encDotOrFileScheme = b.Flag("enc_dot_or_file_scheme")
 	b.RuleFlag(f.encDotOrFileScheme, ragel.Alt(b.LitI("%2e"), b.LitI("file:")))
+	// Every branch of matchFoundationalClassicalGapsMasked needs at
+	// least one of these contiguous anchors. A hit is not a verdict.
+	// Fold the JWT prefix here but keep the exact spelling in the verifier.
+	f.classicalMarkup = b.Flag("classical_markup_auth")
+	b.RuleFlag(f.classicalMarkup, ciLitGroupNoGate(b,
+		"xi:include", "<esi:include", "<xsl:", "<!--#", "eyj", "*)(", ")(|(", ")(&("))
 
 	b.OnMatch(b.LitI("sleep("), func(ctx *ragel.ActionCtx) {
 		if ctx.PrevByte() >= 0x80 {
