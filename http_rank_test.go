@@ -218,3 +218,77 @@ func TestShallowRankMiddleFeatures(t *testing.T) {
 		t.Fatal("depth-four split lost")
 	}
 }
+
+func TestRankGridExact(t *testing.T) {
+	m, err := DefaultHTTPRegionRanker()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v [88]float32
+	var grids int
+	for _, b := range m.bands {
+		if b.grid == nil {
+			continue
+		}
+		grids++
+		v[DimSymbolDensity] = b.through
+		var edges [3][]float32
+		for i, cuts := range b.grid.cuts {
+			edges[i] = []float32{0, float32(math.NaN())}
+			for _, cut := range cuts[:2] {
+				edges[i] = append(edges[i], math.Nextafter32(cut, 0), cut, math.Nextafter32(cut, float32(math.Inf(1))))
+			}
+		}
+		for _, x := range edges[0] {
+			v[DimNumericPurity] = x
+			for _, y := range edges[1] {
+				v[DimPayloadLenLog] = y
+				for _, z := range edges[2] {
+					v[DimCaseFlipRate] = z
+					got, ok := m.tryBandRank(v[:], false)
+					want := float32(sigmoid64(m.margin(v[:])))
+					if !ok || math.Float32bits(got) != math.Float32bits(want) {
+						t.Fatalf("band %g at %g/%g/%g: got %g (%v), want %g", b.through, x, y, z, got, ok, want)
+					}
+				}
+			}
+		}
+	}
+	if grids == 0 {
+		t.Fatal("no compiled grid")
+	}
+}
+
+func TestRankGridDeferredBranch(t *testing.T) {
+	leaf := func(x float64) httpParamNode { return httpParamNode{feature: httpParamLeaf, value: x} }
+	// A spectrum read occurs only on a secondary axis's right branch.
+	tree := []httpParamNode{
+		{feature: DimPayloadLenLog, value: .25, left: 1, right: 2}, leaf(-1),
+		{feature: SketchDimStart, value: .5, left: 3, right: 4}, leaf(0), leaf(1),
+	}
+	m := &HTTPRegionRanker{httpForest: httpForest{width: 88, trees: [][]httpParamNode{tree}}}
+	m.bands = compileRankBands(&m.httpForest)
+	var v [88]float32
+	v[DimPayloadLenLog] = 1
+	if _, ok := m.tryBandRank(v[:], true); ok || m.bands[0].grid == nil {
+		t.Fatal("read an unavailable sketch")
+	}
+	v[SketchDimStart] = 1
+	if _, ok := m.tryBandRank(v[:], false); ok {
+		t.Fatal("ignored a right-branch guard")
+	}
+	// A negative guard off the original path cannot use the zero representative.
+	tree[2].value = -.5
+	bands := compileRankBands(&m.httpForest)
+	if len(bands) != 1 || bands[0].grid != nil {
+		t.Fatal("lost original band fallback")
+	}
+	tree[2].value = .5
+	for _, x := range []float64{.5, .75} {
+		m.trees = append(m.trees, []httpParamNode{{feature: DimPayloadLenLog, value: x, left: 1, right: 2}, leaf(1), leaf(-1)})
+	}
+	bands = compileRankBands(&m.httpForest)
+	if len(bands) != 1 || bands[0].grid != nil {
+		t.Fatal("more than two axis cuts")
+	}
+}

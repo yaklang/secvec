@@ -59,14 +59,16 @@ func regionPriority(p, evidence float32) float32 {
 }
 
 // A band partitions one feature at every split used by the forest. For
-// each interval, follow the path with all other coordinates zero. The
+// each interval, start with all other coordinates zero. The
 // intersection of its branch conditions guarantees exactly the same leaves,
 // so no approximation, sample statistics or per-request cache is necessary.
+// A small grid can then extend this proof to additional coordinates.
 type httpRankBand struct {
 	through       float32
 	probability   float32
 	guards        []httpRankGuard
 	needsSpectrum bool
+	grid          *httpRankCube
 }
 type httpRankGuard struct {
 	upper   float32
@@ -177,6 +179,10 @@ func compileRankBands(m *httpForest) []httpRankBand {
 			sum += n.value
 		}
 		b.probability = float32(sigmoid64(sum))
+		// Bound the extra grid compilation work on user-supplied forests.
+		if len(m.trees) <= 64 {
+			b.expand(m)
+		}
 	}
 	return bands
 }
@@ -203,6 +209,12 @@ func (m *HTTPRegionRanker) tryBandRank(prefix []float32, pending bool) (float32,
 					return 0, false
 				}
 			}
+			if g := b.grid; g != nil {
+				a := rankCell(prefix[DimNumericPurity], g.cuts[0])
+				j := rankCell(prefix[DimPayloadLenLog], g.cuts[1])
+				k := rankCell(prefix[DimCaseFlipRate], g.cuts[2])
+				return g.prob[a*9+j*3+k], true
+			}
 			return b.probability, true
 		}
 	}
@@ -218,4 +230,95 @@ func (m *HTTPRegionRanker) fullProbability(prefix []float32) float32 {
 	sum := m.bias
 	sum = httpwalk.Sum3(m.shallow, sum, prefix)
 	return float32(sigmoid64(sum))
+}
+
+// At most three intervals per coordinate. In each density band, collect
+// the joint upper bounds on every path reachable by varying only the
+// three coordinates below. Fall back to the original band when the
+// intersection needs a lower bound, or the grid would be too large.
+type httpRankCube struct {
+	cuts [3][3]float32
+	prob [27]float32
+}
+
+// The tree visits the right child if <= fails, including on NaN.
+// The final representative is +Inf, beyond every finite split.
+func rankCell(v float32, cuts [3]float32) int {
+	if v <= cuts[0] {
+		return 0
+	}
+	if v <= cuts[1] {
+		return 1
+	}
+	return 2
+}
+
+func (b *httpRankBand) expand(m *httpForest) {
+	var g httpRankCube
+	inf := float32(math.Inf(1))
+	for i := range g.cuts {
+		g.cuts[i] = [3]float32{inf, inf, inf}
+	}
+	var guards []httpRankGuard
+	var at [88]uint8
+	var used, needsSpectrum bool
+	for _, tree := range m.trees {
+		// Validated children always follow their parent.
+		var reachable [256]bool
+		reachable[0] = true
+		for i, n := range tree {
+			if !reachable[i] || n.feature == httpParamLeaf {
+				continue
+			}
+			if n.feature == DimSymbolDensity {
+				if float64(b.through) <= n.value {
+					reachable[n.left] = true
+				} else {
+					reachable[n.right] = true
+				}
+				continue
+			}
+			if n.value < 0 {
+				return
+			}
+			var axis int
+			switch n.feature {
+			case DimNumericPurity:
+				axis = 0
+			case DimPayloadLenLog:
+				axis = 1
+			case DimCaseFlipRate:
+				axis = 2
+			default:
+				needsSpectrum = needsSpectrum || usesSpectrum(n)
+				guards = guardRankLeft(guards, &at, n)
+				reachable[n.left] = true
+				continue
+			}
+			used = true
+			c := &g.cuts[axis]
+			t := httpSplitFloor(n.value)
+			if t != c[0] && t != c[1] {
+				if c[1] != inf {
+					return
+				}
+				c[0], c[1] = min(c[0], t), max(c[0], t)
+			}
+			reachable[n.left], reachable[n.right] = true, true
+		}
+	}
+	if !used {
+		return
+	}
+	// Use one representative per cell. Replaying the actual forest here
+	// preserves the order and precision of every leaf contribution.
+	var v [88]float32
+	v[DimSymbolDensity] = b.through
+	for i := range g.prob {
+		v[DimNumericPurity] = g.cuts[0][i/9]
+		v[DimPayloadLenLog] = g.cuts[1][i/3%3]
+		v[DimCaseFlipRate] = g.cuts[2][i%3]
+		g.prob[i] = float32(sigmoid64(m.margin(v[:])))
+	}
+	b.guards, b.needsSpectrum, b.grid = guards, needsSpectrum, &g
 }
