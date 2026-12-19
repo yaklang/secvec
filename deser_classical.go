@@ -297,12 +297,16 @@ func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, all
 	if len(raw) != n {
 		return inspectDeserializationAndClassical(raw, keyName, allowSSRF)
 	}
+	return inspectClassicalField(raw, mask, allowSSRF, absent)
+}
+
+func inspectClassicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
+	n := len(raw)
 	if n < 6 {
 		return classicalInspectMatch{}, false
 	}
 	plan, fixedBits := mayHaveClassicalMask(raw, mask, n, allowSSRF, absent)
-	has := func(c byte) bool { return mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
-	if plan == 0 && !(n >= 16 && n <= 128 && has('.') && (has('R') || has('r') || has('O') || has('o'))) {
+	if plan == 0 && !mayHaveRuntimeFactory(mask, n) {
 		return classicalInspectMatch{}, false
 	}
 	return inspectClassicalPlanMaskedFixed(raw, "", allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0)
@@ -656,6 +660,13 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	m.serialized = accSer
 	m.serialState = accState
 	return m, false
+}
+
+// Both qualified forms in runtimeFactoryRef require a dot and
+// at least these four letters, independent of case and whitespace.
+func mayHaveRuntimeFactory(mask [4]uint64, n int) bool {
+	const common = 1<<('r'-64) | 1<<('e'-64) | 1<<('n'-64) | 1<<('m'-64)
+	return n >= 16 && n <= 128 && mask[0]&(1<<'.') != 0 && (mask[1]|(mask[1]<<32))&common == common
 }
 
 func runtimeFactoryRef(s []byte) bool {

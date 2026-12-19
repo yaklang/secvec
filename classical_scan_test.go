@@ -192,3 +192,23 @@ func TestPolymorphicKeyBoundary(t *testing.T) {
 		}
 	}
 }
+
+// No flagged prefix is required for a qualified reference. Its spelling,
+// including mixed case and whitespace, must still reach the full verifier.
+func TestClassicalFieldQualifiedName(t *testing.T) {
+	for _, prefix := range []string{"Runtime.", "org.apache.commons.collections.functors.", "ORG.APACHE.COMMONS.COLLECTIONS4.FUNCTORS."} {
+		name := prefix + "InvokerTransformer"
+		for _, v := range []string{name, " \t" + name + "\n", strings.ToUpper(name), name + strings.Repeat(" ", 128-len(name)), name + "Archive", "catalog." + name} {
+			raw := []byte(v)
+			var mask [4]uint64
+			for _, b := range raw {
+				mask[b>>6] |= 1 << (b & 63)
+			}
+			got, hit := inspectClassicalField(raw, mask, true, checkAll)
+			want, ok := inspectClassicalPlanMaskedFixed(raw, "", true, 0, 0, mask, true, false)
+			if got != want || hit != ok || hit != runtimeFactoryRef(raw) {
+				t.Fatalf("qualified value %q changed under the field prefilter", v)
+			}
+		}
+	}
+}

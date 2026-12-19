@@ -1179,7 +1179,7 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	// headers and qualified names). No byte in this alphabet can be a
 	// GhostBits lead, a rule/config delimiter or a whitespace boundary.
 	absent := absentClassical(sc, ragel.TrackRaw, eng)
-	if cm, ok := inspectClassicalView(raw, "", st.RawByteMask, n, true, absent); ok || cm != (classicalInspectMatch{}) {
+	if cm, ok := inspectClassicalField(raw, st.RawByteMask, true, absent); ok || cm != (classicalInspectMatch{}) {
 		return false
 	}
 	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
@@ -1300,11 +1300,11 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 			return false
 		}
 	}
-	if cm, ok := inspectClassicalView(raw, "", st.RawByteMask, n, true, absentClassical(sc, ragel.TrackRaw, eng)); ok || cm != (classicalInspectMatch{}) {
+	if cm, ok := inspectClassicalField(raw, st.RawByteMask, true, absentClassical(sc, ragel.TrackRaw, eng)); ok || cm != (classicalInspectMatch{}) {
 		return false
 	}
 	if dec {
-		if cm, ok := inspectClassicalView(norm, "", st.NormByteMask, st.NormLen, true, absentClassical(sc, ragel.TrackDecoded, eng)); ok || cm != (classicalInspectMatch{}) {
+		if cm, ok := inspectClassicalField(norm, st.NormByteMask, true, absentClassical(sc, ragel.TrackDecoded, eng)); ok || cm != (classicalInspectMatch{}) {
 			return false
 		}
 	}
