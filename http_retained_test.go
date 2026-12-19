@@ -19,10 +19,23 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 	var w HTTPRegionWorkspace
 	var keys rollingGramKeys
 	for n := 5; n <= maxPendingScalar; n++ {
+		if n > maxPendingDecimal {
+			var v PVec2x
+			p := pendingSpectrum{grams: keys[:]}
+			if collectDecimalKeys([]byte(strings.Repeat("1", n)), &v, &p) || v != (PVec2x{}) || p.n != 0 {
+				t.Fatalf("extended decimal gate at %d bytes", n)
+			}
+			if n != 32 && n != 36 && n != 40 && n != 64 {
+				continue
+			}
+		}
 		for trial := 0; trial < 256; trial++ {
 			digits := []byte("0123456789")
 			kind := cleanNumber
-			if trial%3 == 0 && n <= 23 {
+			if n > maxPendingDecimal {
+				kind = cleanHex
+				digits = []byte("0123456789abcdefABCDEF")
+			} else if trial%3 == 0 && n <= 23 {
 				kind = cleanIdent
 				digits = []byte("XqM_02-a")
 			}
@@ -32,6 +45,16 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 			}
 			if trial%5 == 0 && kind == cleanNumber {
 				b[0] = '-'
+			}
+			if kind == cleanHex {
+				if n == 36 {
+					b[8], b[13], b[18], b[23] = '-', '-', '-', '-'
+				} else {
+					b[0] = '0'
+				}
+				if !isStrictCleanUUIDOrHex(b) {
+					t.Fatalf("invalid test value %q", b)
+				}
 			}
 			var want, got PVec2x
 			projectScalar(b, kind, &want)
@@ -178,6 +201,12 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 		fmt.Fprintf(&b, "key%d=%s", i, strings.Repeat(fmt.Sprintf("Note.%02d-", i), size/8+1)[:size])
 	}
 	cases = append(cases, []byte(b.String()+strings.Repeat("&extra=blue%20please&x=Z3JlZW4gYmFza2V0IGxpc3Q=", 8)+end))
+	b.Reset()
+	b.WriteString("GET /?")
+	for i := 1; i <= 32; i++ {
+		fmt.Fprintf(&b, "id%d=%08x-0123-4567-89ab-0123456789AB&h%d=%0*X&", i, i, i, []int{32, 40, 64}[i%3], i*149)
+	}
+	cases = append(cases, []byte(b.String()+"last="+strings.Repeat("1", 25)+end))
 	// A small group of long Cookie values can use deferred keys. Cover
 	// the slot, transition and transfer limits and interleave both views.
 	b.Reset()

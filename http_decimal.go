@@ -94,7 +94,7 @@ func (g *HTTPGlobalVector) observeDecimal(v *PVec2x) {
 // ascending byte order, including leading zeroes.
 func collectDecimalKeys(raw []byte, v *PVec2x, p *pendingSpectrum) bool {
 	n := len(raw)
-	if n < 5 || n > maxPendingScalar || p == nil || p.grams == nil {
+	if n < 5 || n > maxPendingDecimal || p == nil || p.grams == nil {
 		return false
 	}
 	var freq [10]byte

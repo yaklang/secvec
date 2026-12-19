@@ -582,7 +582,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 		var pending *pendingSpectrum
 		if w.delaySpectrum {
 			pending = &projection
-			if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingScalar {
+			if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingDecimal {
 				projection.grams = keys[:]
 			}
 		}
@@ -594,10 +594,15 @@ func (w *HTTPRegionWorkspace) scan() error {
 			decimal = true
 		case projection.grams != nil && raw[0]-'0' <= 9 && collectDecimalKeys(raw, &v, pending):
 			decimal = true
-		case len(raw) <= 24 && isStrictCleanNumericScalar(raw):
+		case len(raw) <= maxPendingDecimal && isStrictCleanNumericScalar(raw):
 			decimal = raw[0] >= '0' && raw[0] <= '9'
 			projectScalarCandidate(raw, cleanNumber, &v, pending)
-		case len(raw) <= 64 && isStrictCleanUUIDOrHex(raw):
+		case len(raw) <= maxPendingScalar && isStrictCleanUUIDOrHex(raw):
+			// Keep the decimal gate separate. Longer digit strings can
+			// qualify only under the original UUID and hex rules.
+			if w.delayKeys {
+				projection.grams = keys[:]
+			}
 			projectScalarCandidate(raw, cleanHex, &v, pending)
 		case len(raw) <= 23 && isStrictCleanAlphaIdent(raw, e):
 			projectScalarCandidate(raw, cleanIdent, &v, pending)

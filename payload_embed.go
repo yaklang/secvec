@@ -1238,13 +1238,14 @@ func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCate
 	projectViewSketch(v, st, normalized, base64, pending)
 }
 
-// Most clean scalars are at most 24 bytes. Save the exact rolling
-// gram keys while counting. The first key is a trigram and each
+// Decimal scalars stop at 24 bytes. The longest accepted hex digest
+// needs 62 rolling keys. The first key is a trigram and each
 // subsequent key also contains the three-byte suffix. Neither the
 // ranker nor the winners need to read the input a second time.
 const (
-	maxPendingScalar = 24
-	maxPendingRaw    = 768
+	maxPendingDecimal = 24
+	maxPendingScalar  = 64
+	maxPendingRaw     = 768
 )
 
 type rollingGramKeys [maxPendingScalar - 2]uint32
