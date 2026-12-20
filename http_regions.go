@@ -525,9 +525,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 	if w.content.mode == ContentDetailed {
 		opts.ContentMinBytes = 1
 	}
-	// A cache or an independent observer can retain the full vector
-	// before the ranker chooses its winners. Leave their inputs eager.
-	w.deferRawSketch = w.delayKeys && w.headers == nil && w.semantic == nil && w.structure == nil &&
+	// A header-cache miss needs a complete prefix only for its own
+	// lane. Other observers can retain any candidate before ranking.
+	w.deferRawSketch = w.delayKeys && w.semantic == nil && w.structure == nil &&
 		w.content.mode == ContentOff && !reuseHTTPValues
 	if !w.deferRawSketch {
 		opts.SkipSubMachines |= uint64(1) << e.subs.regionGrams
@@ -875,7 +875,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	var v PVec2x
 	var projection pendingSpectrum
 	var pending *pendingSpectrum
-	if w.delaySpectrum && probe == nil {
+	if w.delaySpectrum && (probe == nil || w.deferRawSketch) {
 		pending = &projection
 	}
 	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
@@ -896,6 +896,11 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			w.refocused++
 		}
 		finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
+	}
+	// Finish a cache miss before ranking can drop or defer the prefix.
+	// Borrowed gram keys are valid only for the current scanner lane.
+	if probe != nil && projection.n != 0 {
+		projection.finish(&v, &sc.Stats)
 	}
 	if reuseHTTPValues && repeated != nil {
 		// Save the input to screening. Every field still has its own
