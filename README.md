@@ -171,15 +171,15 @@ The payload detector combines local evidence with document features such as code
 
 ## Detection quality
 
-The following v0.3.7 results use the embedded models. HTTP replays use `DetectInto` with `DefaultHTTPScreenConfig` and no profile. The trusted records row uses upstream reconstruction on the same requests. We replayed 42 development panels in 55 configurations. All six configurations with both CGO and Pure Go results matched record for record.
+The following v0.3.7 results use the embedded models. HTTP quality replays use `ShadowInto` with complete input, `DefaultHTTPScreenConfig` and no profile. The trusted records row uses `ReconstructedHTTPConfig` on the same requests. The WCP throughput test calls `DetectInto`. We replayed 42 development panels in 55 configurations. All six configurations with both CGO and Pure Go results matched record for record.
 
 | Input and API | Positive / negative | Hits (rate) | Misses | False alerts (rate) | Review | Incomplete |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Wild · `DetectPayload` 128d | 1,709 / 1,845 | 1,667 (97.54%) | 42 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
 | Wild · `DetectPayload` 64d | 1,709 / 1,845 | 1,652 (96.66%) | 57 | 0 (0.000%) | 1 (0.028%) | 0 (0.000%) |
 | Hard benign payloads · 128d | 0 / 1,200 | — | — | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
-| WCP · all seven panels (default) | 39,738 / 760,000 | 39,665 (99.82%) | 73 | 147 (0.019%) | 3,144 (0.393%) | 2,340 (0.293%) |
-| WCP · trusted records | 39,738 / 760,000 | 39,665 (99.82%) | 73 | 132 (0.017%) | 1,371 (0.171%) | 433 (0.054%) |
+| WCP · all seven panels (default) | 39,738 / 760,000 | 39,665 (99.82%) | 73 | 147 (0.019%) | 3,143 (0.393%) | 2,340 (0.293%) |
+| WCP · trusted records | 39,738 / 760,000 | 39,665 (99.82%) | 73 | 132 (0.017%) | 1,370 (0.171%) | 433 (0.054%) |
 | WCP · included subset | 10,000 / 10,000 | 9,981 (99.81%) | 19 | 1 (0.010%) | 44 (0.220%) | 34 (0.170%) |
 | Classical twins · HTTP | 458 / 846 | 458 (100.0%) | 0 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
 | CSIC · anomaly labels | 25,065 / 36,000 | 8,118 (32.39%) | 16,947 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
@@ -189,7 +189,7 @@ The following v0.3.7 results use the embedded models. HTTP replays use `DetectIn
 
 **How to read the table.** Hit rate uses positives. False alert rate uses negatives. Review and incomplete rates use all records and can overlap. Reviews never count as hits. The HTTP fixtures are independently sourced static examples. These panels are reusable development regressions. They do not estimate production prevalence. Sealed evaluation sets remain closed.
 
-- **WCP** — Compared with v0.3.6, the seven panels gained eight detections (39,657 to 39,665) without losing any prior hits. The default path still produced 147 false alerts, zero benign `WOULD_BLOCK` outcomes and 3,144 reviews, including 2,289 incomplete requests. Trusted reconstruction retained 132 false alerts and reduced reviews from 1,378 to 1,371.
+- **WCP** — Compared with v0.3.6, the seven panels gained eight detections (39,657 to 39,665) without losing any prior hits. With the default configuration, 147 negative labels triggered alerts and none produced `WOULD_BLOCK`. Shadow reviews fell from 3,144 to 3,143, including 2,289 incomplete requests. Direct detection had 3,143 reviews in both versions. Both entry points now apply the same verification to retained metadata fields. Trusted reconstruction retained 132 false alerts and reduced reviews from 1,378 to 1,370.
 - **Label scope** — A separate HTTP regression panel produced 24 alerts on 498 negative labels, up from 20. The four new alerts match command execution in [upstream CRS fixtures](https://github.com/coreruleset/coreruleset/blob/5623d6e4c13e0bbe5a3d72f046518fcab3d2d46d/tests/regression/tests/REQUEST-932-APPLICATION-ATTACK-RCE/932230.yaml). Those fixtures exclude one specific rule. We retained the original labels and counted all four as false alerts in that panel.
 - **CSIC HTTP 2010** — The positive column is the dataset's anomaly label, including business deviations. Interpret 8,118 as alerts on anomalies (`0 / 36,000` normal alerts). Neither a schema violation nor a missing business constraint establishes an attack.
 - **Payloads** — On the bundled `wild_holdout` development regression, v0.3.5 `DetectPayload` at 128d detected **1,667 / 1,709 (97.54%)** attacks, matched **1,578** families exactly and raised **0 / 1,845** benign alerts (`0` reviews, `0` incomplete). Evidence overlapped **200 / 200** long-document needles. At 64d, `DetectPayload` detected **1,652 / 1,709 (96.66%)** attacks with **0 / 1,845** false alerts and **199 / 200** needles.
