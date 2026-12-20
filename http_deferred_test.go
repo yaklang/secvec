@@ -305,7 +305,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 		if c := &w.embed.witness; !c.ready || !c.morphologyOnly || c.ghostOK || c.rawOK || c.decodedOK {
 			t.Fatal("stale field observation")
 		}
-		if !project(raw, &late, &p) || p.n != len(raw) || p.normalized != sc.Stats.HasDecoded {
+		if !project(raw, &late, &p) || p.n != len(raw) || p.normalized != sc.Stats.HasDecoded || p.merge != (sc.Stats.B64Len >= 6) {
 			t.Fatal("missing deferred projection")
 		}
 		p.finish(&late, &sc.Stats)
@@ -347,6 +347,35 @@ func checkFieldProjection(t *testing.T, text bool) {
 		return true
 	}
 	if text {
+		// A completed Base64 track still changes the spectrum and may
+		// change encoding and clean-structure coordinates. The raw word
+		// shortcut alone cannot supply them.
+		encoded := base64.RawURLEncoding.EncodeToString
+		const example = "ordinary catalogue entry"
+		plain := encoded([]byte(example))
+		for _, tc := range []struct {
+			raw     string
+			size    int
+			decoded bool
+		}{
+			{"OSY-Yf1sTedeX9MN", 12, false},
+			{plain, len(example), false},
+			{plain + "%20v%201", len(example), true},
+		} {
+			if !check([]byte(tc.raw)) || ws.sc.Stats.B64Len != tc.size || ws.sc.Stats.HasDecoded != tc.decoded {
+				t.Errorf("missing Base64 projection for %q", tc.raw)
+			}
+		}
+		// Chains and the independent binary marker can originate
+		// exclusively in the decoded Base64 view.
+		chain := encoded([]byte("green garden books and tea"))
+		if check([]byte(chain)) || ws.sc.TrackActiveChainMask(ragel.TrackBase64) == 0 {
+			t.Error("lost Base64 chain fallback")
+		}
+		marker := encoded([]byte("the file metadata field in the example fixture includes header bytes: \xac\xed\x00\x05 only"))
+		if check([]byte(marker)) || ws.sc.TrackActiveChainMask(ragel.TrackBase64) != 0 || !ws.sc.TrackHasFlag(ragel.TrackBase64, e.flags.javaSerMagic) {
+			t.Error("lost Base64 marker fallback")
+		}
 		// Encoded letters supply prose evidence even without a word hit.
 		// Four blanks and a bar isolate that evidence from the separate
 		// natural-text score. Eight three-byte letters cross the score gate.
@@ -410,7 +439,7 @@ func checkFieldProjection(t *testing.T, text bool) {
 		}
 		// Even innocuous text can carry an independent encoded-dot flag
 		// or a chain hit from the conjunction in the middle of the field.
-		for _, v := range []string{"v1%2E2", "green garden books and tea", "word%23", "a# ", "part%00end", "x%2500y", "raw%f0%9f%92%a1", "a/b\\c", "field\x7f", "part--", "OSY-Yf1sTedeX9MN"} {
+		for _, v := range []string{"v1%2E2", "green garden books and tea", "word%23", "a# ", "part%00end", "x%2500y", "raw%f0%9f%92%a1", "a/b\\c", "field\x7f", "part--"} {
 			if check([]byte(v)) {
 				t.Errorf("missing text fallback for %q", v)
 			}

@@ -1313,10 +1313,23 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 	st := &sc.Stats
 	n := len(raw)
 	dec := st.HasDecoded
-	if n == 0 || st.BytesTotal != n || st.B64Len != 0 || w.refocus || w.audit.contentMin() != 0 ||
+	if n == 0 || st.BytesTotal != n || w.refocus || w.audit.contentMin() != 0 ||
 		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 || st.NullBytes != 0 || st.HTMLEntCount != 0 ||
 		!printableFieldTrack(&st.RawByteMask) || st.Backslashes != 0 || st.RawTrim.LastByte == '#' {
 		return false
+	}
+	// The Base64 view participates in the chain summary and the independent
+	// serialization marker. Genre, URI and byte witnesses use only the raw
+	// and normalized tracks. Keep the Base64 length and its sketch even
+	// when it adds no primitive. An oversized chain mask falls back too.
+	var b64 *[SketchDimCount]float32
+	if st.B64Len > 0 {
+		if sc.TrackActiveChainMask(ragel.TrackBase64) != 0 || sc.TrackHasFlag(ragel.TrackBase64, eng.flags.javaSerMagic) {
+			return false
+		}
+		if st.B64Len >= 6 {
+			b64 = &st.B64Sketch12
+		}
 	}
 	rawShape, full := eng.fieldEffects(sc, ragel.TrackRaw)
 	if full || rawShape && sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.textReject) {
@@ -1368,7 +1381,7 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 	}
 	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
 	ws.cv.syncFromStats(st)
-	eng.projectByteStats(sc, n, n, 0, v2)
+	eng.projectByteStats(sc, n, n, st.B64Len, v2)
 	// With no independent genre slots, prose can only come from
 	// morphology. The normalized view may change that interpretation.
 	eng.projectEncodingAndDelimiters(sc, &ws.cv, n, n, st.LexUnclosedQuote, st.LexBracketImb, v2)
@@ -1394,7 +1407,7 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 		suppressSafeURI(sc, eng, activeTr, v2)
 	}
 	suppressCleanStructure(st, v2)
-	projectSpectrum(v2, st, n, nil, dec, nil, pending)
+	projectSpectrum(v2, st, n, nil, dec, b64, pending)
 	if dec && st.NormHighBytes != 0 {
 		finishDecodedLetterProse(st, v2)
 	}
