@@ -2695,15 +2695,20 @@ func evalTrackGenre(
 
 	mdD := clamp01(float64(mdMarkers)*0.40 + float64(fenceToggles)*0.55)
 	htmlD := clamp01(float64(htmlBlocks) * 0.38)
-	proseD := clamp01(float64(proseWords)*0.34 + float64(highUTF8)*0.015)
 	out.docArticleSignal = maxF32(mdD, htmlD)
-	out.proseSignal = proseD
+	score, prose := proseSignals(proseWords, spaces, highUTF8)
+	out.proseSignal = score
 
-	if validUTF8 && out.minJSSignal < 0.45 && out.sourceCodeSignal < 0.45 && (proseD >= 0.33 || highUTF8 >= 12) {
-		if spaces >= 4 || highUTF8 >= 12 {
-			out.unfencedProseByte = len(buf)
-		}
+	if validUTF8 && out.minJSSignal < 0.45 && out.sourceCodeSignal < 0.45 && prose {
+		out.unfencedProseByte = len(buf)
 	}
+}
+
+// A valid text track can carry prose evidence from its high bytes alone,
+// even if the word observer did not match any of its dictionary entries.
+func proseSignals(words, spaces, highUTF8 int) (score float32, prose bool) {
+	score = clamp01(float64(words)*0.34 + float64(highUTF8)*0.015)
+	return score, highUTF8 >= 12 || score >= 0.33 && spaces >= 4
 }
 
 func trackChainScore(sc *ragel.Scratch, tk ragel.TrackKind, cid ragel.ChainID, unf bool) float32 {

@@ -347,6 +347,25 @@ func checkFieldProjection(t *testing.T, text bool) {
 		return true
 	}
 	if text {
+		// Encoded letters supply prose evidence even without a word hit.
+		// Four blanks and a bar isolate that evidence from the separate
+		// natural-text score. Eight three-byte letters cross the score gate.
+		for _, n := range []int{1, 3, 4, 7, 8, 21, 22} {
+			raw := strings.Repeat("%E6%9C%88", n) + "%20%20%20%20%7C"
+			if !check([]byte(raw)) {
+				t.Errorf("missing decoded letter projection at %d letters", n)
+			}
+		}
+		for _, v := range []string{"view-%E6%9C%88%E4%BB%BD-42", "item-%D0%B4%D0%B5%D0%BD", "val-%CE%BC%CE%B7", "r-%EC%9B%94"} {
+			if !check([]byte(v)) {
+				t.Errorf("missing decoded letter projection for %q", v)
+			}
+		}
+		for _, v := range []string{"view-%E6%9C", "item-%25E6%259C%2588", "val-%E6%9C%88%25", "e%CC%81", "%E6%9C%88" + strings.Repeat("abc-", 160)} {
+			if check([]byte(v)) {
+				t.Errorf("missing full projection for field of length %d", len(v))
+			}
+		}
 		for _, v := range []string{"sample%2Cword", "word%20after%2", "field x", "x%09y", "word%2512rest", "abc/def", "hello(1.1)", "v1.0_22%20A"} {
 			if !check([]byte(v)) {
 				t.Errorf("missing text projection for %q", v)

@@ -979,7 +979,7 @@ func (projection payloadProjection) projectScannedSegment(
 	if !act.isExplicitSelectStarStmt && validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
 		v2[DimCommentNullSignal] < 0.25 && v2[Dim2xEvasionPackerObfusc] < 0.30 && v2[Dim2xFormatProtoAnomaly] < 0.30 {
 		suppressPlainText(st, !rawOnly, ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0,
-			(spaces >= 4 || (!rawOnly && st.NormBlanks >= 4)) && outSum.proseSignal >= 0.33, v2)
+			spacedProse(spaces, !rawOnly, st, outSum.proseSignal), v2)
 	}
 	// URI suppression can change the prefix only via the high-score
 	// identity-purity adjustment below. It never selects a damping
@@ -1095,6 +1095,16 @@ func projectNormalizedText(sc *ragel.Scratch, v2 *PVec2x) {
 	}
 }
 
+func spacedProse(spaces int, decoded bool, st *ragel.StreamStats, score float32) bool {
+	return (spaces >= 4 || decoded && st.NormBlanks >= 4) && score >= 0.33
+}
+
+func raisePlainTextSuppression(v2 *PVec2x) {
+	if v2[Dim2xSuppressProse] < 0.94 {
+		v2[Dim2xSuppressProse] = 0.94
+	}
+}
+
 // URL-encoded prose can also reduce the encoding coordinates. Preserve
 // the distinction between the active track and a plain text signal.
 func suppressPlainText(st *ragel.StreamStats, decoded, allowEncodedProse, proseSignal bool, v2 *PVec2x) {
@@ -1102,9 +1112,7 @@ func suppressPlainText(st *ragel.StreamStats, decoded, allowEncodedProse, proseS
 		v2[DimNaturalTextLike] >= 0.72 && !st.HasAnyActiveByte(decoded, &maskDecCleanProseInvalid)
 	if proseSignal ||
 		(v2[DimNaturalTextLike] >= 0.68 && v2[DimSymbolDensity] < 0.14) || decCleanProse {
-		if v2[Dim2xSuppressProse] < 0.94 {
-			v2[Dim2xSuppressProse] = 0.94
-		}
+		raisePlainTextSuppression(v2)
 		if decCleanProse {
 			v2[DimNestedEncodeDepth] = 0
 			v2[DimURLEncodeDensity] *= 0.25

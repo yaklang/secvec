@@ -1312,7 +1312,7 @@ func fieldDocumentCandidate(st *ragel.StreamStats, dec bool, data []byte) bool {
 		len(data) >= 24 && st.HasAnyActiveByte(dec, &maskCfgLogCand) && possibleLogDocument(st, dec, data)
 }
 
-// On a printable ASCII field without other transformations, each
+// On two ASCII tracks without other transformations, each
 // ordinary %HH accounts for exactly two bytes of contraction. A raw
 // encoded high byte would remain high or cause another transformation.
 // A double escape would leave an interior '%' or change a later layer.
@@ -1320,12 +1320,40 @@ func fieldDocumentCandidate(st *ragel.StreamStats, dec bool, data []byte) bool {
 // Call only after checking both tracks in projectTextMorphology.
 func (w *HTTPRegionWorkspace) fieldMayNeedGhost(st *ragel.StreamStats, norm []byte) bool {
 	const entities = 1<<'&' | 1<<'#'
-	if st.NestedLayers != 1 || st.BytesTotal > w.decodeLimit() ||
+	if st.NormHighBytes != 0 || st.NestedLayers != 1 || st.BytesTotal > w.decodeLimit() ||
 		st.RawByteMask[0]&entities == entities || st.NormLen != len(norm) ||
 		st.BytesTotal-len(norm) != 2*(st.URLEncBytes/3) {
 		return true
 	}
 	return st.NormByteMask[0]&(1<<'%') != 0 && len(norm) >= 3 && bytes.IndexByte(norm[:len(norm)-2], '%') >= 0
+}
+
+func (w *HTTPRegionWorkspace) completeLetterField(st *ragel.StreamStats, norm []byte) bool {
+	n, m := st.BytesTotal, &st.NormByteMask
+	// Only accept a complete percent layer whose non-ASCII bytes
+	// all belong to letters. Keep the full path for capped genre
+	// counts and the raw narrowing check for every Unicode field.
+	escapes := int(st.Freq['%'])
+	if m[0]&1 != 0 || !st.NormValidUTF8 || st.NormHighBytes == 0 || st.NormHighBytes != st.NormLetterBytes ||
+		st.NestedLayers != 1 || st.BidiMarkHits != 0 || n > w.decodeLimit() ||
+		st.URLEncBytes != 3*escapes || n-len(norm) != 2*escapes || m[0]&(1<<'%') != 0 ||
+		len(norm) != st.NormLen || len(norm) > genreCapLimit(norm) {
+		return false
+	}
+	return true
+}
+
+func finishDecodedLetterProse(st *ragel.StreamStats, v2 *PVec2x) {
+	// fieldEffects excluded word, code and markup slots on both tracks.
+	score, prose := proseSignals(0, st.NormBlanks, st.NormHighBytes)
+	// The ordinary text path already adjusted encoding density. The genre
+	// score can only raise the prose coordinate, without a second adjustment.
+	if v2[DimQuoteImbalance] < .48 && spacedProse(st.Spaces, true, st, score) {
+		raisePlainTextSuppression(v2)
+	}
+	if prose {
+		finalizeSingleSegmentGenre(v2, &segmentSummary{unfencedProseByte: st.NormLen}, SensitivityBalanced)
+	}
 }
 
 // A chain, an unclassified flag or a grammar slot on either track
@@ -1354,8 +1382,10 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 		// spelling. Decoded ASCII controls still participate in the
 		// normalized grammar, document checks and byte witnesses.
 		m := &st.NormByteMask
-		if st.URLEncBytes < 3 || st.NormLen == 0 || st.NormTrim.LastByte == '#' ||
-			m[2]|m[3]|(m[0]&1) != 0 {
+		if st.URLEncBytes < 3 || st.NormLen == 0 || st.NormTrim.LastByte == '#' {
+			return false
+		}
+		if m[2]|m[3]|(m[0]&1) != 0 && !w.completeLetterField(st, sc.NormBytes()) {
 			return false
 		}
 		decShape, full = eng.fieldEffects(sc, ragel.TrackDecoded)
@@ -1417,6 +1447,9 @@ func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pend
 	}
 	suppressCleanStructure(st, v2)
 	projectSpectrum(v2, st, n, nil, dec, nil, pending)
+	if dec && st.NormHighBytes != 0 {
+		finishDecodedLetterProse(st, v2)
+	}
 	return true
 }
 
