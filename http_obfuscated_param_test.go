@@ -389,3 +389,24 @@ func TestHTTPObfuscatedSharedFolds(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPObfuscatedNestedFilterScope(t *testing.T) {
+	prefix := strings.Repeat("(&", 4096)
+	for _, tc := range []struct {
+		input string
+		want  bool
+	}{
+		{prefix + "(name=alice)(org=office))", false},
+		{prefix + "(uid=*)", false},
+		{prefix + "(uid=*)(org=office))", true},
+		{"(&(name=alice)(org=office)) (&(1=1)(uid=x))", true},
+		{"(&(name=alice)(org=office)) (&(name=b)(uid=x))", false},
+		{"(&(!(!(=))) (|(cn=a)(org=b))", true},
+		{"(&(name~=alice)(org=office))", false},
+		{"(&(name~=alice)(org=*))", true},
+	} {
+		if got := hasCompoundFilter([]byte(tc.input)); got != tc.want {
+			t.Fatalf("length %d got %v want %v", len(tc.input), got, tc.want)
+		}
+	}
+}

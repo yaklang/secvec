@@ -1177,7 +1177,7 @@ func matchDirectWithCues(b []byte, cues peelCue) HTTPBehavior {
 			return HTTPBehaviorCommand
 		}
 	}
-	if matchBacktickCmd(b) || cues&cueShell != 0 && matchShellSeparatorCmd(b) {
+	if matchBacktickCmd(b) || cues&cueShell != 0 && hasShellSeparator(b) && matchShellOperands(b) {
 		return HTTPBehaviorCommand
 	}
 	if cues&(cueSQL|cueUnion|cueDirect) != 0 {
@@ -1285,13 +1285,16 @@ func separatedCommand(b []byte, name string) bool {
 	return false
 }
 
+func hasShellSeparator(b []byte) bool {
+	return bytes.IndexByte(b, '|') >= 0 || bytes.IndexByte(b, ';') >= 0 || bytes.IndexByte(b, '&') >= 0
+}
+
 func matchShellSeparatorCmd(b []byte) bool {
-	if bytes.IndexByte(b, '|') < 0 && bytes.IndexByte(b, ';') < 0 && bytes.IndexByte(b, '&') < 0 {
-		return false
-	}
-	if peekPeelCues(b)&cueShell == 0 {
-		return false
-	}
+	return hasShellSeparator(b) && peekPeelCues(b)&cueShell != 0 && matchShellOperands(b)
+}
+
+// The caller has verified a separator and a shell cue on this view.
+func matchShellOperands(b []byte) bool {
 	if containsMIMEFoldASCII(b, "whoami") && separatedCommand(b, "whoami") && !containsMIMEFoldASCII(b, "echo ") {
 		return true
 	}
@@ -1455,9 +1458,13 @@ func hasDatabaseCall(b []byte) bool {
 	return false
 }
 
-// A compound LDAP filter starts with a predicate, not just three
-// punctuation marks and an equals sign somewhere in a long value.
+// A compound LDAP filter starts with a predicate. Walk nested prefixes
+// once, including malformed branches that have no closing sibling.
 func hasCompoundFilter(b []byte) bool {
+	if len(b) < 8 || bytes.IndexByte(b, '=') < 0 || bytes.IndexByte(b, '&') < 0 && bytes.IndexByte(b, '|') < 0 {
+		return false
+	}
+	numericOnly := false
 	for len(b) >= 8 {
 		i := bytes.IndexByte(b, '(')
 		if i < 0 {
@@ -1467,9 +1474,17 @@ func hasCompoundFilter(b []byte) bool {
 		if len(b) < 7 || (b[0] != '&' && b[0] != '|') || b[1] != '(' {
 			continue
 		}
+		start := b
 		attr := b[2:]
 		for len(attr) > 2 && (attr[0] == '&' || attr[0] == '|' || attr[0] == '!') && attr[1] == '(' {
 			attr = attr[2:]
+		}
+		// Nested openings have the same first predicate. If it fails here,
+		// a shorter prefix cannot add an operator or a sibling.
+		b = attr
+		numeric := attr[0] >= '0' && attr[0] <= '9'
+		if numericOnly && !numeric {
+			continue
 		}
 		j := 0
 		for j < len(attr) && j < 96 && (isWordByte(attr[j]) || attr[j] == '-' || attr[j] == '.') {
@@ -1483,10 +1498,17 @@ func hasCompoundFilter(b []byte) bool {
 		}
 		// Plain equality conjunctions also describe normal directory lookups.
 		// Require an alternative, negation, wildcard or numeric assertion.
-		if j < len(attr) && attr[j] == '=' && bytes.Contains(attr[j+1:], []byte(")(")) &&
-			(attr[0] >= '0' && attr[0] <= '9' || bytes.IndexAny(b, "|!*") >= 0) {
+		if j == len(attr) || attr[j] != '=' {
+			continue
+		}
+		if !bytes.Contains(attr[j+1:], []byte(")(")) {
+			return false
+		}
+		if numeric || bytes.IndexAny(start, "|!*") >= 0 {
 			return true
 		}
+		// No later prefix can contain an alternative, wildcard or negation.
+		numericOnly = true
 	}
 	return false
 }
