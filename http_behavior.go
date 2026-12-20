@@ -337,6 +337,39 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			v[Dim2xSubDeserJavaJSON] >= 0.70 && isStructuredLogOrBuildJavaMention(rawSlice) {
 			meta.benignSerialized = true
 		}
+		if allowSSRF && !threat && !hasPendingGhost {
+			var normSlice []byte
+			hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
+			rawMask := &st.RawByteMask
+			viewMask := rawMask
+			if hasNorm {
+				normSlice = sc.NormBytes()
+				viewMask = &st.NormByteMask
+			}
+			if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v); beh != 0 {
+				if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, f, meta) {
+					return
+				}
+				tr := ragel.TrackRaw
+				if hasNorm {
+					tr = ragel.TrackDecoded
+				}
+				tier := httpBehaviorTier(beh, HTTPBasisUnknown)
+				if tier > w.context.evidenceTier {
+					w.context.evidence = HTTPBehaviorEvidence{
+						Kind:     beh,
+						Track:    tr,
+						Index:    index,
+						Location: f.loc,
+					}
+					w.context.evidenceTier = tier
+					if w.values.shadowing {
+						w.values.basis = HTTPBasisUnknown
+					}
+				}
+				return
+			}
+		}
 	}
 }
 
@@ -479,7 +512,7 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		return isVerifiedORMQueryView(data, container == httpJSON)
 	}
 	if hit(id.sqlUnionCore) && (hit(id.sqlUnionFrom) || flag(f.hardSQLUnionNull) || flag(f.doubleDash) || quote && has(',')) {
-		if !isBenignStandaloneORM() {
+		if !isBenignStandaloneORM() && !isBenignSearchURLOrProseSQL(data) {
 			return HTTPBehaviorSQL
 		}
 	}
@@ -494,7 +527,7 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	if (flag(f.hardSQLCore) || flag(f.hardSQLUnionNull)) &&
 		(hit(id.sqlErrorSys) || hit(id.sqlTimeBlind) || hit(id.sqlSelectFrom)) &&
 		(has(',') || has('=') || flag(f.doubleDash)) {
-		if !isBenignStandaloneORM() {
+		if !isBenignStandaloneORM() && !isBenignSearchURLOrProseSQL(data) {
 			return HTTPBehaviorSQL
 		}
 	}

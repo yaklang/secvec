@@ -319,6 +319,10 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				strongResolved |= slot.verified
 				nCandidateResolved++
 				slotResolved = true
+			} else if screen && !out.Incomplete && slot.proseOrSearchSuppressed && cleanCandidateField {
+				strongResolved |= HTTPResolvedMetadata
+				nCandidateResolved++
+				slotResolved = true
 			} else if screen && !out.Incomplete && slot.codeOrDocSuppressed && slot.verifiedCodeDoc && cleanCandidateField {
 				strongResolved |= HTTPResolvedBusinessDomain
 				nCandidateResolved++
@@ -339,7 +343,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				domainCoherent := !out.Incomplete && r.Regions.Stats.Smuggling == 0 &&
 					r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
 					(benSer || w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))
-				if domainCoherent || verifiedSyntax {
+				if domainCoherent || verifiedSyntax || slot.proseOrSearchSuppressed {
 					keep, test = false, nil
 				} else if slot.codeOrDocSuppressed && (!high || slot.verifiedCodeDoc) {
 					keep, test = false, nil
@@ -428,7 +432,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
 				r.Regions.Fields[i].Vector[DimHTTPParamContainerConflict] == 0
 			if screen && c.evidence.Kind == 0 &&
-				(slot.codeOrDocSuppressed || slot.macroURL || benSer || verifiedSyntax ||
+				(slot.proseOrSearchSuppressed || slot.codeOrDocSuppressed || slot.macroURL || benSer || verifiedSyntax ||
 					(!out.Incomplete && r.Regions.Stats.Smuggling == 0 && r.Regions.Stats.TrustHeaders == 0 &&
 						r.Regions.Stats.GhostBits == 0 && w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))) {
 				check = nil
@@ -736,7 +740,7 @@ func (w *HTTPRegionWorkspace) attributeCappedTopK(f *HTTPFilter, r *HTTPMultiRep
 		if bestIdx >= 0 && slot.evidenceTier <= bestTier {
 			continue
 		}
-		if screen && (slot.verifiedTemplate || slot.verifiedORM || slot.verifiedStructuredDoc ||
+		if screen && (slot.verifiedTemplate || slot.verifiedORM || slot.verifiedStructuredDoc || slot.proseOrSearchSuppressed ||
 			(slot.codeOrDocSuppressed && (!high || slot.verifiedCodeDoc))) {
 			continue
 		}

@@ -142,6 +142,7 @@ type httpValueSlot struct {
 	computed, launch, eventLabel, clickCaption, history     bool
 	timing                                                  bool
 	uncorroborated, codeOrDocSuppressed, verifiedCodeDoc    bool
+	proseOrSearchSuppressed                                 bool
 	cleanBare, macroURL                                     bool
 	verifiedTemplate, verifiedORM, verifiedStructuredDoc    bool
 	activeTagSink, subshellCmd, hardSubshell, arithProbe    bool
@@ -295,7 +296,7 @@ func (s *httpValueSlot) isVerifiedBenignSyntax(r *HTTPRegion) bool {
 	if s == nil || r == nil {
 		return false
 	}
-	if !(s.verifiedTemplate || s.verifiedORM || s.verifiedStructuredDoc ||
+	if !(s.verifiedTemplate || s.verifiedORM || s.verifiedStructuredDoc || s.proseOrSearchSuppressed ||
 		(s.codeOrDocSuppressed && s.verifiedCodeDoc) ||
 		((s.cleanBare || s.macroURL) && s.resolution == HTTPResolvedMetadataURL)) {
 		return false
@@ -308,7 +309,7 @@ func (s *httpValueSlot) isVerifiedBenignSyntax(r *HTTPRegion) bool {
 
 func computeSlotEvidenceTier(dst *httpValueSlot, sc *ragel.Scratch, e *payloadRulesEngine, st *ragel.StreamStats, v *PVec2x) uint8 {
 	if dst == nil || sc == nil || e == nil || st == nil || st.HasFences ||
-		dst.verifiedTemplate || dst.verifiedORM || dst.verifiedStructuredDoc ||
+		dst.verifiedTemplate || dst.verifiedORM || dst.verifiedStructuredDoc || dst.proseOrSearchSuppressed ||
 		(dst.codeOrDocSuppressed && dst.verifiedCodeDoc) {
 		return 0
 	}

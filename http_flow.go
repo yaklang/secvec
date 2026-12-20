@@ -1900,7 +1900,7 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			// Extra screening regions do not change the endpoint template,
 			// dynamic segment count or legacy embedding. Charge the usual
 			// field and byte budgets and preserve the original spelling.
-			if plus >= 2 && len(seg) >= 6 && pb.regions != nil && pb.regions.screen {
+			if pb.regions != nil && pb.regions.screen && ((plus >= 2 && len(seg) >= 6) || isCandidateBase64PathSeg(seg)) {
 				addPath(curIdx, seg)
 			}
 			tplBuf = append(tplBuf, '/')
@@ -1923,6 +1923,37 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 		return append(tplBuf, '/'), depth, dynCount
 	}
 	return tplBuf, depth, dynCount
+}
+
+func isCandidateBase64PathSeg(b []byte) bool {
+	if len(b) < 12 || len(b) > 2048 || len(b)%4 == 1 {
+		return false
+	}
+	eqPos := -1
+	hasUpperGZ := false
+	hasLowerGZ := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c == '=' {
+			if eqPos < 0 {
+				eqPos = i
+			}
+			continue
+		}
+		isB64 := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '-' || c == '_'
+		if eqPos >= 0 || !isB64 {
+			return false
+		}
+		if c >= 'G' && c <= 'Z' {
+			hasUpperGZ = true
+		} else if c >= 'g' && c <= 'z' {
+			hasLowerGZ = true
+		}
+	}
+	if eqPos >= 0 && len(b)-eqPos > 2 {
+		return false
+	}
+	return eqPos >= 0 || (hasUpperGZ && hasLowerGZ)
 }
 
 func isAllDigits(s string) bool {

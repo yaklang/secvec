@@ -1100,6 +1100,7 @@ func protoShape(b []byte, nested bool) (bool, []byte) {
 	var groups [16]uint32
 	depth := 0
 	fields := 0
+	maxTagNum := uint64(0)
 	var child []byte
 	rem := b
 	for len(rem) > 0 {
@@ -1108,6 +1109,9 @@ func protoShape(b []byte, nested bool) (bool, []byte) {
 		// Real nested Protobuf schemas use practical tag numbers (1..65535); random binary blobs hit huge/0 tags.
 		if n == 0 || num == 0 || num > 1<<29-1 || nested && num > 65535 {
 			return false, nil
+		}
+		if num > maxTagNum {
+			maxTagNum = num
 		}
 		rem = rem[n:]
 		switch tag & 7 {
@@ -1159,9 +1163,34 @@ func protoShape(b []byte, nested bool) (bool, []byte) {
 		return false, nil
 	}
 	if nested && fields == 1 {
-		return len(child) > 0, child
+		if len(child) > 0 {
+			return true, child
+		}
+		// Single-scalar nested submessage (e.g. {1: 6} = "\x08\x06") with practical tag number
+		// and zero ASCII exploit punctuation or NUL+identifier poison.
+		return maxTagNum <= 2047 && !hasProtoASCIIExploitPunct(b), nil
 	}
 	return true, nil
+}
+
+func hasProtoASCIIExploitPunct(b []byte) bool {
+	hasNUL := false
+	hasAlpha := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c == 0 {
+			hasNUL = true
+			continue
+		}
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			hasAlpha = true
+		}
+		switch c {
+		case '\'', '"', '<', '>', ';', '|', '`', '$', '{', '}', '(', ')', '/', '\\', '=', '%':
+			return true
+		}
+	}
+	return hasNUL && hasAlpha
 }
 
 func isPrintableUTF8Text(b []byte) bool {
@@ -1177,11 +1206,11 @@ func isPrintableUTF8Text(b []byte) bool {
 	return true
 }
 
-// isInertBinaryProtoBlob identifies non-UTF8 opaque binary blobs in nested Protobuf messages
-// (e.g., 16-byte binary UUIDs, 32-byte SHA-256 digests, cryptographic nonces) that contain
-// zero ASCII exploit syntax or serialization magic headers, preventing binary control-byte false REVIEWs.
+// isInertBinaryProtoBlob identifies non-printable opaque binary blobs in nested Protobuf messages
+// (e.g., 16-byte binary UUIDs, 32-byte SHA-256 digests, packed repeated varints, cryptographic nonces)
+// that contain zero ASCII exploit syntax or serialization magic headers, preventing binary control-byte false REVIEWs.
 func isInertBinaryProtoBlob(b []byte) bool {
-	if len(b) == 0 || utf8.Valid(b) {
+	if len(b) == 0 || isPrintableUTF8Text(b) {
 		return false
 	}
 	// Never skip Java Serialization magic (0xAC 0xED 0x00 0x05), Gzip (0x1F 0x8B), Zlib (0x78),
@@ -1195,8 +1224,10 @@ func isInertBinaryProtoBlob(b []byte) bool {
 	if len(b) >= 2 && ((b[0] == 0x80 && b[1] >= 1 && b[1] <= 5) || (b[0] == 0x04 && b[1] == 0x08)) {
 		return false
 	}
-	// Only treat compact binary blobs (<= 64 bytes, e.g. UUID/hash/key) without ASCII exploit sequences as inert.
-	if len(b) > 64 {
+	// Only treat compact binary blobs (<= 64 bytes, e.g. UUID/hash/key/packed varints)
+	// without ASCII exploit sequences as inert. For valid-UTF8 control-byte blobs, also
+	// reject any ASCII exploit punctuation or NUL+identifier poison.
+	if len(b) > 64 || (utf8.Valid(b) && hasProtoASCIIExploitPunct(b)) {
 		return false
 	}
 	return !hasSentinelAttackAnchor(b, nil)
@@ -1244,7 +1275,7 @@ var sentinelSecondLUT = func() (p [256]uint64) {
 	set('O', ':')
 	set('1', '6')
 	set('.', '.')
-	set('%', '2', '3', '0')
+	set('%', '2', '3', '0', '7')
 	return
 }()
 
@@ -1363,7 +1394,7 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 			rem := raw[i:]
 			if bytes.HasPrefix(rem, []byte("${jndi:")) ||
 				(raw[i+1] == '{' && containsAnyFold(rem[:min(len(rem), 96)], "runtime", "processbuilder", "jndi:", "ifs")) ||
-				(raw[i+1] == '(' && containsAnyFold(rem[:min(len(rem), 64)], "whoami", "curl ", "wget ", "/bin/", "cat ")) {
+				(raw[i+1] == '(' && containsAnyFold(rem[:min(len(rem), 96)], "whoami", "curl ", "wget ", "/bin/", "cat ", "|rev", "| rev", "base64")) {
 				return true
 			}
 		case '{':
@@ -1485,14 +1516,27 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				return true
 			}
 		case '%':
-			if raw[i+1] == '2' || raw[i+1] == '3' || raw[i+1] == '0' {
+			if raw[i+1] == '2' || raw[i+1] == '3' || raw[i+1] == '0' || raw[i+1] == '7' {
 				rem := raw[i:min(len(raw), i+64)]
 				if containsAnyFold(rem, "%27%20union", "%27+union", "%2e%2e%2f%2e%2e%2f") {
 					return true
 				}
 				if containsMIMEFoldASCII(rem, "%3cscript") {
-					if !confirm || containsAnyFold(raw[i:min(len(raw), i+256)], "alert(", "document.cookie", "document.domain", "eval(", "fetch(", "prompt(", "confirm(", "onerror=") {
+					if !confirm || containsAnyFold(raw[i:min(len(raw), i+256)], "alert(", "alert%28", "document.cookie", "document.domain", "eval(", "eval%28", "fetch(", "prompt(", "confirm(", "onerror=") {
 						return true
+					}
+				}
+				if containsAnyFold(rem[:min(len(rem), 6)], "%3c", "%3b", "%27", "%24", "%7c") {
+					var decWin [256]byte
+					win := raw[i:min(len(raw), i+384)]
+					dn := urlDecodeSentinelWindow(win, decWin[:])
+					if dn >= 8 {
+						dec := decWin[:dn]
+						if activeTailTag(dec) ||
+							(bytes.IndexByte(dec, '\'') >= 0 && containsAnyFold(dec, " union select ", " union all select ", " or 1=1", " and 1=1", "sleep(", "waitfor ")) ||
+							(bytes.Contains(dec, []byte("$(")) && containsAnyFold(dec, "whoami", "curl ", "wget ", "/bin/", "cat ", "|rev", "| rev", "base64")) {
+							return true
+						}
 					}
 				}
 				if bytes.HasPrefix(rem, []byte("%00")) {
@@ -1505,6 +1549,29 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 		}
 	}
 	return false
+}
+
+func urlDecodeSentinelWindow(src, dst []byte) int {
+	n := 0
+	for i := 0; i < len(src) && n < len(dst); i++ {
+		if src[i] == '%' && i+2 < len(src) {
+			hi, ok1 := hexNibble(src[i+1])
+			lo, ok2 := hexNibble(src[i+2])
+			if ok1 && ok2 {
+				dst[n] = (hi << 4) | lo
+				n++
+				i += 2
+				continue
+			}
+		} else if src[i] == '+' {
+			dst[n] = ' '
+			n++
+			continue
+		}
+		dst[n] = src[i]
+		n++
+	}
+	return n
 }
 
 // A tag, a standalone event name, or JS text later in a full

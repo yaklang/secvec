@@ -1009,6 +1009,45 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 
 func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal bool) {
 	f := w.frame.batch.slots[index]
+	if w.context.screen && st == nil && !decimal && w.context.evidence.Kind == 0 &&
+		(f.loc == LocQuery || f.loc == LocBody || f.loc == LocPath) &&
+		(f.loc == LocPath || w.views.fields[index].component == httpValueOnly) &&
+		!w.context.securityReport.active && !w.context.telemetry.active {
+		rawSlice := w.frame.batch.rawSlices[index]
+		var beh HTTPBehavior
+		if f.loc == LocPath {
+			beh = peelURLPathBase64(rawSlice)
+		} else if hasMixedNonHexBase64(rawSlice) {
+			beh = tryDecodeBase64ExploitToken(rawSlice)
+		}
+		if beh != 0 {
+			tier := httpBehaviorTier(beh, HTTPBasisUnknown)
+			if tier > w.context.evidenceTier {
+				w.context.evidence = HTTPBehaviorEvidence{
+					Kind:     beh,
+					Track:    ragel.TrackDecoded,
+					Index:    index,
+					Location: f.loc,
+				}
+				w.context.evidenceTier = tier
+			}
+		}
+	}
+	if st != nil && w.context.screen && w.views.fields[index].identifier && f.loc == LocPath && w.context.evidence.Kind == 0 &&
+		!w.context.securityReport.active && !w.context.telemetry.active {
+		if beh := peelURLPathBase64(w.frame.batch.rawSlices[index]); beh != 0 {
+			tier := httpBehaviorTier(beh, HTTPBasisUnknown)
+			if tier > w.context.evidenceTier {
+				w.context.evidence = HTTPBehaviorEvidence{
+					Kind:     beh,
+					Track:    ragel.TrackDecoded,
+					Index:    index,
+					Location: f.loc,
+				}
+				w.context.evidenceTier = tier
+			}
+		}
+	}
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
 		if w.context.evidence.Kind == 0 {
 			w.captureBehavior(index, w.embed.sc, v)
