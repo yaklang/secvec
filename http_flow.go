@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -1925,36 +1926,69 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 	return tplBuf, depth, dynCount
 }
 
+// Extra text regions are only useful if the decoded prefix could be
+// printable UTF-8. Validate its first two quartets before competing for
+// field slots. A rune split at the peek boundary remains a candidate.
+// Existing dynamic, escaped and suspicious segments are not gated here.
 func isCandidateBase64PathSeg(b []byte) bool {
 	if len(b) < 12 || len(b) > 2048 || len(b)%4 == 1 {
 		return false
 	}
-	eqPos := -1
-	hasUpperGZ := false
-	hasLowerGZ := false
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if c == '=' {
-			if eqPos < 0 {
-				eqPos = i
-			}
-			continue
-		}
-		isB64 := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '-' || c == '_'
-		if eqPos >= 0 || !isB64 {
+	var prefix [6]byte
+	for i := 0; i < 2; i++ {
+		v := b[4*i : 4*i+4]
+		x, y, z, t := httpBase64Index[v[0]], httpBase64Index[v[1]], httpBase64Index[v[2]], httpBase64Index[v[3]]
+		if x|y|z|t >= 64 {
 			return false
 		}
-		if c >= 'G' && c <= 'Z' {
-			hasUpperGZ = true
-		} else if c >= 'g' && c <= 'z' {
-			hasLowerGZ = true
+		prefix[i*3] = x<<2 | y>>4
+		prefix[i*3+1] = y<<4 | z>>2
+		prefix[i*3+2] = z<<6 | t
+	}
+	for text := prefix[:]; len(text) > 0; {
+		c := text[0]
+		if c < utf8.RuneSelf {
+			if c < 32 && c != '\r' && c != '\n' && c != '\t' || c == 127 {
+				return false
+			}
+			text = text[1:]
+			continue
+		}
+		if !utf8.FullRune(text) {
+			break
+		}
+		_, n := utf8.DecodeRune(text)
+		if n == 1 {
+			return false
+		}
+		text = text[n:]
+	}
+	padded := b[len(b)-1] == '='
+	if padded {
+		if len(b)%4 != 0 {
+			return false
+		}
+		b = b[:len(b)-1]
+		if b[len(b)-1] == '=' {
+			b = b[:len(b)-1]
 		}
 	}
-	if eqPos >= 0 && len(b)-eqPos > 2 {
-		return false
+	var upper, lower bool
+	for _, c := range b {
+		if httpBase64Index[c] == 0xff {
+			return false
+		}
+		upper = upper || c >= 'G' && c <= 'Z'
+		lower = lower || c >= 'g' && c <= 'z'
 	}
-	return eqPos >= 0 || (hasUpperGZ && hasLowerGZ)
+	return padded || upper && lower
 }
+
+var httpBase64Index = func() [256]uint8 {
+	t := stdB64DecLUT
+	t['-'], t['_'] = 62, 63
+	return t
+}()
 
 func isAllDigits(s string) bool {
 	if len(s) == 0 {

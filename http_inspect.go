@@ -333,6 +333,50 @@ const (
 	reportRequired = reportServer | reportProxy | reportURL | reportAge | reportElapsed | reportNetwork | reportProtocol | reportStatus | reportRate
 )
 
+// Entry masks are accumulated out of order. Keep the two failure codes
+// in disjoint bits so a status can only pair with its own custom_error.
+const (
+	proxyStatusShift = 18
+	proxyErrorShift  = 21
+	proxyCodeMask    = 7
+)
+
+func proxyFailureStatus(value string) uint32 {
+	switch value {
+	case "http.response.invalid_chunked_encoding":
+		return 1
+	case "tcp.connection.closed":
+		return 2
+	case "tcp.connection.reset":
+		return 3
+	case "tcp.connection.timed_out":
+		return 4
+	case "tcp.connection.failed":
+		return 5
+	case "ssl.protocol.error":
+		return 6
+	}
+	return 0
+}
+
+func proxyFailureDetail(value string) uint32 {
+	switch value {
+	case "net::ERR_INVALID_CHUNKED_ENCODING":
+		return 1
+	case "net::ERR_CONNECTION_CLOSED":
+		return 2
+	case "net::ERR_CONNECTION_RESET":
+		return 3
+	case "net::ERR_CONNECTION_TIMED_OUT":
+		return 4
+	case "net::ERR_CONNECTION_FAILED":
+		return 5
+	case "net::ERR_SSL_PROTOCOL_ERROR":
+		return 6
+	}
+	return 0
+}
+
 var reportRoot = jsonParent(0, nil, '{')
 var reportEntries = jsonParent(jsonParent(reportRoot, []byte("entries"), '['), nil, '{')
 
@@ -362,16 +406,10 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 	switch f.name {
 	case "custom_error":
 		if failure {
-			switch f.value {
-			case "net::ERR_ABORTED":
+			if f.value == "net::ERR_ABORTED" {
 				bit = reportFailure | reportInterrupted
-			case "net::ERR_INVALID_CHUNKED_ENCODING",
-				"net::ERR_CONNECTION_CLOSED",
-				"net::ERR_CONNECTION_RESET",
-				"net::ERR_CONNECTION_TIMED_OUT",
-				"net::ERR_CONNECTION_FAILED",
-				"net::ERR_SSL_PROTOCOL_ERROR":
-				bit = reportFailure
+			} else if code := proxyFailureDetail(f.value); code != 0 {
+				bit = reportFailure | code<<proxyErrorShift
 			}
 		}
 	case "server_ip":
@@ -417,13 +455,8 @@ func (p *proxyEvidence) field(f httpParamRef, m *httpFieldMeta, v *PVec2x, rank 
 		bit = reportStatus
 		if p.strict && f.value == "aborted" {
 			bit |= reportAborted
-		} else if p.strict && (f.value == "http.response.invalid_chunked_encoding" ||
-			f.value == "tcp.connection.closed" ||
-			f.value == "tcp.connection.reset" ||
-			f.value == "tcp.connection.timed_out" ||
-			f.value == "tcp.connection.failed" ||
-			f.value == "ssl.protocol.error") {
-			bit |= reportInvalid
+		} else if code := proxyFailureStatus(f.value); p.strict && code != 0 {
+			bit |= reportInvalid | code<<proxyStatusShift
 		}
 	case "sample_rate":
 		bit = reportRate
@@ -456,7 +489,7 @@ func (p *proxyEvidence) complete() bool {
 	}
 	for i := 0; i < p.n; i++ {
 		keys := p.entries[i]
-		if keys&reportRequired != reportRequired {
+		if keys&reportRequired != reportRequired || keys>>proxyStatusShift&proxyCodeMask != keys>>proxyErrorShift&proxyCodeMask {
 			return false
 		}
 		if keys&(reportNoServer|reportNoProxy|reportEmptyProtocol|reportAborted|reportInterrupted) != 0 {

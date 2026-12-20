@@ -1,0 +1,125 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"encoding/base64"
+	"strings"
+	"testing"
+)
+
+func TestHTTPObfuscatedMarkupScope(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		active bool
+	}{
+		{`<body onload="document.prepare();"></body>`, false},
+		{`<button onclick="document.getElementById('title').focus()">`, false},
+		{`<a onclick="window.open(this.href,'tab','location=no');return false">`, false},
+		{`"https://example.invalid/search?location=Paris (city)&count=1"`, false},
+		{`<a onclick="toggle()" title="alert(1)">`, false},
+		{`<a onclick="log('alert(1)')">`, false},
+		{`<div data-onload="alert(1)">`, false},
+		{`<article><iframe src="https://media.example.invalid/" class="preview"></iframe></article>`, false},
+		{`<script type="application/json">{"label":"prompt("}</script>`, false},
+		{`<button onclick="alert(1)">`, true},
+		{`<body onload="log('label');confirm(1)">`, true},
+		{`<script>prompt('confirm')</script>`, true},
+	} {
+		b := []byte(tc.value)
+		var m [4]uint64
+		for _, c := range b {
+			m[c>>6] |= 1 << (c & 63)
+		}
+		for i, got := range [...]HTTPBehavior{matchObfuscatedJSMarkupMasked(b, &m), matchObfuscatedJSMarkup(b), matchPeeledHighCertaintyExploit(b)} {
+			if (got == HTTPBehaviorActiveMarkup) != tc.active {
+				t.Errorf("view %d: %q behavior=%d", i, tc.value, got)
+			}
+		}
+	}
+}
+
+func TestHTTPObfuscatedTokenScope(t *testing.T) {
+	for _, b := range []string{
+		"SELECT * FROM (SELECT 1 AS n UNION ALL SELECT 2 AS n)",
+		"status_1;whoami_today", "/docs/search?a=1&b=sort `id`",
+		`code=example (&(note))(fragment)`, `{"text":"unit$lt: example"}`,
+	} {
+		if h := matchPeeledHighCertaintyExploit([]byte(b)); h != 0 {
+			t.Errorf("%q behavior=%d", b, h)
+		}
+		if h := matchDirectParameterExploit([]byte(b)); h != 0 {
+			t.Errorf("%q direct=%d", b, h)
+		}
+	}
+}
+
+func TestHTTPObfuscatedPathCandidate(t *testing.T) {
+	for _, s := range []string{"alpha report", "topic中文 label", "Read / write example."} {
+		for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawURLEncoding} {
+			token := enc.EncodeToString([]byte(s))
+			if !isCandidateBase64PathSeg([]byte(token)) {
+				t.Errorf("text segment %q missed", token)
+			}
+		}
+	}
+	for _, s := range []string{"userProfileEntry", base64.StdEncoding.EncodeToString([]byte("abc\xff\x00abcde")), "alphaProfile===="} {
+		if isCandidateBase64PathSeg([]byte(s)) {
+			t.Errorf("binary or malformed route %q admitted", s)
+		}
+	}
+}
+
+func TestHTTPObfuscatedHeaderRole(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w, ref HTTPRegionWorkspace
+	defer w.Close()
+	defer ref.Close()
+	if err := w.SetHeaderCache(1); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"Accept", "User-Agent", "Accept", "User-Agent"} {
+		raw := []byte("GET / HTTP/1.1\r\n" + name + ": fuzz faster u fool v2.0.0\r\n\r\n")
+		compareHeaderCache(t, d, cfg, &ref, &w, raw)
+	}
+}
+
+func TestHTTPObfuscatedSearchScope(t *testing.T) {
+	for _, q := range []string{
+		"https://search.example.invalid/search?q=term&next=中文",
+		"https://search.example.invalid/search?q=中文&other=select text from logs",
+		"https://search.example.invalid/search?q=中文&q=duplicate",
+	} {
+		if isBenignSearchURLOrProseSQL([]byte(q)) {
+			t.Errorf("unbound query %q", q)
+		}
+	}
+	if !isBenignSearchURLOrProseSQL([]byte("https://search.example.invalid/search?q=site:docs.example.invalid union select 中文&lang=zh")) {
+		t.Error("bounded search query missed")
+	}
+}
+
+func TestHTTPObfuscatedProxyStatusPair(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	const head = "POST /reports HTTP/1.1\r\nHost: collector.example.test\r\nContent-Type: application/json\r\n\r\n"
+	const entry = `{"network_changed":false,"protocol":"HTTP/2","request_age_ms":1,"request_elapsed_ms":2,"sample_rate":1,"server_ip":"127.0.0.1:8080","status":"tcp.connection.closed","url":"https://a.example.test/","was_proxied":true,"failure_data":{"custom_error":"net::ERR_CONNECTION_CLOSED"}}`
+	reset := strings.ReplaceAll(strings.ReplaceAll(entry, "closed", "reset"), "CLOSED", "RESET")
+	mixed := strings.Replace(entry, "CLOSED", "RESET", 1) + "," + strings.Replace(reset, "RESET", "CLOSED", 1)
+	for _, v := range []struct {
+		rows string
+		want bool
+	}{{entry + "," + reset, true}, {mixed, false}} {
+		raw := []byte(head + `{"entries":[` + v.rows + `],"reporter":"chrome"}`)
+		r, err := f.ScreenInto(raw, cfg, nil, w)
+		if err != nil || r.Incomplete || (r.Resolution == HTTPResolvedProxy) != v.want {
+			t.Errorf("want=%v got=%#x incomplete=%v err=%v", v.want, r.Resolution, r.Incomplete, err)
+		}
+	}
+}

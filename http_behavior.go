@@ -143,6 +143,9 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		if m.argument == 0 && !m.filename && sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) == 0 &&
 			(!sc.Stats.HasDecoded || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.attributeEnd) == 0) && !classicalKeyMayChangeView(f.name) {
 			w.captureDirective(index, *f, m, sc)
+			if w.context.screen && !sc.Stats.HasFences && !w.context.securityReport.active && !w.context.telemetry.active {
+				w.captureObfuscation(index, sc, v)
+			}
 			return
 		}
 	}
@@ -337,39 +340,50 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			v[Dim2xSubDeserJavaJSON] >= 0.70 && isStructuredLogOrBuildJavaMention(rawSlice) {
 			meta.benignSerialized = true
 		}
-		if allowSSRF && !threat && !hasPendingGhost {
-			var normSlice []byte
-			hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
-			rawMask := &st.RawByteMask
-			viewMask := rawMask
-			if hasNorm {
-				normSlice = sc.NormBytes()
-				viewMask = &st.NormByteMask
+		if allowSSRF && !threat {
+			w.captureObfuscation(index, sc, v)
+		}
+	}
+}
+
+// The morphological projection certifies the original primitive set only.
+// Encoded tokens can still have independent evidence. Consult the live
+// track masks before this lane is reused, including on the short path.
+func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v *PVec2x) {
+	st := &sc.Stats
+	meta := &w.views.fields[index]
+	f := w.frame.batch.slots[index]
+	rawSlice := w.frame.batch.rawSlices[index]
+	var normSlice []byte
+	hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
+	rawMask := &st.RawByteMask
+	viewMask := rawMask
+	if hasNorm {
+		normSlice = sc.NormBytes()
+		viewMask = &st.NormByteMask
+	}
+	if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v); beh != 0 {
+		if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, f, meta) {
+			return
+		}
+		tr := ragel.TrackRaw
+		if hasNorm {
+			tr = ragel.TrackDecoded
+		}
+		tier := httpBehaviorTier(beh, HTTPBasisUnknown)
+		if tier > w.context.evidenceTier {
+			w.context.evidence = HTTPBehaviorEvidence{
+				Kind:     beh,
+				Track:    tr,
+				Index:    index,
+				Location: f.loc,
 			}
-			if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v); beh != 0 {
-				if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, f, meta) {
-					return
-				}
-				tr := ragel.TrackRaw
-				if hasNorm {
-					tr = ragel.TrackDecoded
-				}
-				tier := httpBehaviorTier(beh, HTTPBasisUnknown)
-				if tier > w.context.evidenceTier {
-					w.context.evidence = HTTPBehaviorEvidence{
-						Kind:     beh,
-						Track:    tr,
-						Index:    index,
-						Location: f.loc,
-					}
-					w.context.evidenceTier = tier
-					if w.values.shadowing {
-						w.values.basis = HTTPBasisUnknown
-					}
-				}
-				return
+			w.context.evidenceTier = tier
+			if w.values.shadowing {
+				w.values.basis = HTTPBasisUnknown
 			}
 		}
+		return
 	}
 }
 

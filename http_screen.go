@@ -491,11 +491,7 @@ func reportLiteral(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 		return f.value == "HTTPS" || f.value == "HTTP" || f.value == "SPDY" || f.value == "QUIC" ||
 			f.value == "H2" || f.value == "HTTP/2" || f.value == "HTTP/3" || f.value == ""
 	case "status":
-		return f.value == "ok" || f.value == "http.error" || f.value == "aborted" ||
-			f.value == "http.response.invalid_chunked_encoding" ||
-			f.value == "tcp.connection.closed" || f.value == "tcp.connection.reset" ||
-			f.value == "tcp.connection.timed_out" || f.value == "tcp.connection.failed" ||
-			f.value == "ssl.protocol.error"
+		return f.value == "ok" || f.value == "http.error" || f.value == "aborted" || proxyFailureStatus(f.value) != 0
 	case "quic_broken":
 		return f.value == "true" || f.value == "false"
 	case "url":
@@ -1055,51 +1051,74 @@ func singlePartialFamily(v []float32) bool {
 	return false
 }
 
-func isBenignSearchURLOrProseSQL(b []byte) bool {
-	if len(b) < 28 || len(b) > 1024 || !utf8.Valid(b) {
+// Search terms and their language evidence must belong to the same
+// argument. A duplicate term or a second expression invalidates the match.
+func literalSearchURL(rest []byte) bool {
+	host, path, ok := bytes.Cut(rest, []byte("/"))
+	if !ok || len(host) == 0 || len(host) >= 96 {
 		return false
 	}
-	if hasPrefixFoldASCII(b, "https://") || hasPrefixFoldASCII(b, "http://") {
-		schemeEnd := 7
-		if b[4] == 's' || b[4] == 'S' {
-			schemeEnd = 8
+	for _, c := range host {
+		if !isWordByte(c) && c != '-' && c != '.' && c != ':' {
+			return false
 		}
-		rest := b[schemeEnd:]
-		slash := bytes.IndexByte(rest, '/')
-		if slash > 0 && slash < 96 {
-			host := rest[:slash]
-			pathQuery := rest[slash:]
-			if bytes.IndexAny(host, "@\\'\" \t\r\n") < 0 &&
-				(hasPrefixFoldASCII(pathQuery, "/search?") || hasPrefixFoldASCII(pathQuery, "/s?")) &&
-				(containsMIMEFoldASCII(pathQuery, "?q=") || containsMIMEFoldASCII(pathQuery, "&q=") ||
-					containsMIMEFoldASCII(pathQuery, "?wd=") || containsMIMEFoldASCII(pathQuery, "&wd=") ||
-					containsMIMEFoldASCII(pathQuery, "?query=") || containsMIMEFoldASCII(pathQuery, "&query=")) {
-				highBytes := 0
-				bad := false
-				for i := 0; i < len(b); i++ {
-					c := b[i]
-					if c < 0x20 || c == 0x7f || c == '\'' || c == '"' || c == '`' || c == ';' || c == '<' || c == '>' || c == '#' || c == '(' || c == ')' {
-						bad = true
-						break
-					}
-					if c == '-' && i+1 < len(b) && b[i+1] == '-' {
-						bad = true
-						break
-					}
-					if c == '/' && i+1 < len(b) && b[i+1] == '*' {
-						bad = true
-						break
-					}
-					if c >= 0x80 {
-						highBytes++
-					}
-				}
-				if !bad && highBytes >= 6 &&
-					!containsAnyFold(pathQuery, "information_schema", "xp_cmdshell", "load_file", "outfile", "dumpfile", "pg_sleep", "@@") {
-					return true
-				}
+	}
+	route, args, ok := bytes.Cut(path, []byte("?"))
+	if !ok || !(eqFoldASCII(route, "search") || eqFoldASCII(route, "s")) {
+		return false
+	}
+	found := false
+	for len(args) > 0 {
+		arg, next, _ := bytes.Cut(args, []byte("&"))
+		args = next
+		key, value, ok := bytes.Cut(arg, []byte("="))
+		if !ok || len(key) == 0 || len(value) == 0 {
+			return false
+		}
+		for _, c := range key {
+			if !isWordByte(c) && c != '-' {
+				return false
 			}
 		}
+		if !(eqFoldASCII(key, "q") || eqFoldASCII(key, "wd") || eqFoldASCII(key, "query")) {
+			for _, c := range value {
+				if !isWordByte(c) && c != '.' && c != '-' {
+					return false
+				}
+			}
+			continue
+		}
+		if found {
+			return false
+		}
+		found = true
+		highBytes := 0
+		for _, c := range value {
+			if c >= 128 {
+				highBytes++
+				continue
+			}
+			if !isWordByte(c) && c != ' ' && c != '+' && c != '-' && c != '.' && c != ':' {
+				return false
+			}
+		}
+		if highBytes < 6 || bytes.Contains(value, []byte("--")) ||
+			containsAnyFold(value, "information_schema", "xp_cmdshell", "load_file", "outfile", "dumpfile", "pg_sleep", " from ") {
+			return false
+		}
+	}
+	return found
+}
+
+func isBenignSearchURLOrProseSQL(b []byte) bool {
+	if len(b) < 28 || len(b) > 1024 {
+		return false
+	}
+	if hasPrefixFoldASCII(b, "https://") {
+		return utf8.Valid(b) && literalSearchURL(b[8:])
+	}
+	if hasPrefixFoldASCII(b, "http://") {
+		return utf8.Valid(b) && literalSearchURL(b[7:])
 	}
 	if len(b) >= 16 && hasPrefixFoldASCII(b, "javascript: ") {
 		rest := trimASCIISpaceBytes(b[len("javascript: "):])

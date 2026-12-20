@@ -4,20 +4,6 @@ package secvec
 
 import "bytes"
 
-var b64Lut = func() [256]uint8 {
-	var t [256]uint8
-	for i := range t {
-		t[i] = 0xff
-	}
-	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-	for i := 0; i < len(alpha); i++ {
-		t[alpha[i]] = uint8(i)
-	}
-	t['-'] = 62
-	t['_'] = 63
-	return t
-}()
-
 var nonB64Mask0, nonB64Mask1 = func() (uint64, uint64) {
 	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
 	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_"
@@ -69,7 +55,7 @@ func decodeBase64NoAlloc(dst, src []byte) (int, bool) {
 	di := 0
 	si := 0
 	for si+4 <= n {
-		v0, v1, v2, v3 := b64Lut[src[si]], b64Lut[src[si+1]], b64Lut[src[si+2]], b64Lut[src[si+3]]
+		v0, v1, v2, v3 := httpBase64Index[src[si]], httpBase64Index[src[si+1]], httpBase64Index[src[si+2]], httpBase64Index[src[si+3]]
 		if (v0|v1|v2|v3)&0xc0 != 0 || di+3 > len(dst) {
 			return 0, false
 		}
@@ -81,14 +67,14 @@ func decodeBase64NoAlloc(dst, src []byte) (int, bool) {
 	}
 	rem := n - si
 	if rem == 2 {
-		v0, v1 := b64Lut[src[si]], b64Lut[src[si+1]]
+		v0, v1 := httpBase64Index[src[si]], httpBase64Index[src[si+1]]
 		if (v0|v1)&0xc0 != 0 || di+1 > len(dst) {
 			return 0, false
 		}
 		dst[di] = (v0 << 2) | (v1 >> 4)
 		di++
 	} else if rem == 3 {
-		v0, v1, v2 := b64Lut[src[si]], b64Lut[src[si+1]], b64Lut[src[si+2]]
+		v0, v1, v2 := httpBase64Index[src[si]], httpBase64Index[src[si+1]], httpBase64Index[src[si+2]]
 		if (v0|v1|v2)&0xc0 != 0 || di+2 > len(dst) {
 			return 0, false
 		}
@@ -486,9 +472,71 @@ func matchFoldedJSGlobalBracket(b []byte) bool {
 	return hasJSGlobalBracketSink(b)
 }
 
+// Bind src to the current opening tag. A standalone load or attribute
+// breakout has different semantics from an ordinary link in a document.
 func matchActiveEmbedTags(b []byte) bool {
-	if containsMIMEFoldASCII(b, "<script") && (containsMIMEFoldASCII(b, "src=") || bytes.IndexByte(b, '>') >= 0) {
-		return true
+	b = trimASCIISpaceBytes(b)
+	for rest := b; len(rest) > 0; {
+		i := bytes.IndexByte(rest, '<')
+		if i < 0 {
+			break
+		}
+		after := rest[i+1:]
+		rest = after
+		if len(after) < 6 {
+			break
+		}
+		script := hasPrefixFoldASCII(after, "script")
+		if !script && !hasPrefixFoldASCII(after, "iframe") {
+			continue
+		}
+		if len(after) > 6 && after[6] > ' ' && after[6] != '/' && after[6] != '>' {
+			continue
+		}
+		end := bytes.IndexAny(after, "<>")
+		if end < 0 {
+			end = len(after)
+		}
+		tag := after[6:end]
+		rest = after[end:]
+		body := rest
+		if len(body) > 0 && body[0] == '>' {
+			body = body[1:]
+		}
+		if closeAt := bytes.IndexByte(body, '<'); closeAt >= 0 {
+			body = body[:closeAt]
+		}
+		if script && scriptAction(body) {
+			return true
+		}
+		prefix := b[:len(b)-len(after)-1]
+		standalone := len(prefix) == 0
+		for len(tag) > 0 {
+			a := indexFoldASCII(tag, "src")
+			if a < 0 {
+				break
+			}
+			key := a == 0 || tag[a-1] <= ' ' || tag[a-1] == '/'
+			tag = tag[a+3:]
+			if !key {
+				continue
+			}
+			for len(tag) > 0 && tag[0] <= ' ' {
+				tag = tag[1:]
+			}
+			if len(tag) == 0 || tag[0] != '=' {
+				continue
+			}
+			if activeSourceScheme(tag[1:]) {
+				return true
+			}
+			src, rem := markupValue(tag[1:])
+			tag = rem
+			if (standalone && len(trimASCIISpaceBytes(rem)) == 0 || after[6] == '/' || (len(prefix) > 0 && prefix[len(prefix)-1] == '<')) &&
+				(hasPrefixFoldASCII(src, "http:") || hasPrefixFoldASCII(src, "https:") || bytes.HasPrefix(src, []byte("//"))) {
+				return true
+			}
+		}
 	}
 	if containsMIMEFoldASCII(b, "<object") && containsMIMEFoldASCII(b, "text/html") && containsMIMEFoldASCII(b, "<param") {
 		return true
@@ -496,13 +544,42 @@ func matchActiveEmbedTags(b []byte) bool {
 	if containsMIMEFoldASCII(b, "<embed") && (containsMIMEFoldASCII(b, "code=http") || containsMIMEFoldASCII(b, "src=http")) {
 		return true
 	}
-	if containsMIMEFoldASCII(b, "<svg") && containsMIMEFoldASCII(b, "<use") && containsMIMEFoldASCII(b, "data:image/svg+xml;base64,") {
-		return true
+	return containsMIMEFoldASCII(b, "<svg") && containsMIMEFoldASCII(b, "<use") && containsMIMEFoldASCII(b, "data:image/svg+xml;base64,")
+}
+
+// Match an active scheme at the start of this src value, including
+// whitespace between scheme characters. A later URL cannot supply it.
+func activeSourceScheme(b []byte) bool {
+	for len(b) > 0 && b[0] <= ' ' {
+		b = b[1:]
 	}
-	if containsMIMEFoldASCII(b, "<body") && containsMIMEFoldASCII(b, "background=") && containsMIMEFoldASCII(b, "<table") {
-		return true
+	if len(b) > 0 && (b[0] == '"' || b[0] == '\'') {
+		b = b[1:]
 	}
-	return false
+	if len(b) < 5 {
+		return false
+	}
+	switch b[0] | 32 {
+	case 'd':
+		return hasPrefixFoldASCII(b, "data:text/html") || hasPrefixFoldASCII(b, "data:image/svg+xml")
+	case 'j', 'v':
+	default:
+		return false
+	}
+	scheme := "javascript:"
+	if b[0]|32 == 'v' {
+		scheme = "vbscript:"
+	}
+	for j := 0; j < len(scheme); j++ {
+		for len(b) > 0 && b[0] <= ' ' {
+			b = b[1:]
+		}
+		if len(b) == 0 || asciiLowerLUT[b[0]] != scheme[j] {
+			return false
+		}
+		b = b[1:]
+	}
+	return true
 }
 
 func matchObfuscatedJSMarkupCore(b []byte) HTTPBehavior {
@@ -528,43 +605,122 @@ func matchObfuscatedJSMarkupCore(b []byte) HTTPBehavior {
 	return 0
 }
 
-// hasHTMLEventSink detects an HTML event-handler attribute (`\bon[a-z]{3,20}\s*=`)
-// paired with a JavaScript execution cue (`alert`, `prompt`, `confirm`, `eval`,
-// `window.`, `document.`, `location`, `throw`, `atob`, `fetch(`).
+// Only the value assigned to the event can supply an execution primitive.
+// Document lookups, labels and calls in sibling attributes are independent.
 func hasHTMLEventSink(b []byte) bool {
-	if len(b) < 10 {
-		return false
+	for len(b) >= 8 {
+		i := bytes.IndexByte(b, '=')
+		if i < 0 {
+			return false
+		}
+		before := b[:i]
+		b = b[i+1:]
+		end := len(before)
+		for end > 0 && before[end-1] <= ' ' {
+			end--
+		}
+		if end < 5 {
+			continue
+		}
+		start := end
+		for start > 0 && end-start < 22 && isASCIILetter(before[start-1]) {
+			start--
+		}
+		if end-start < 5 || before[start]|32 != 'o' || before[start+1]|32 != 'n' || eqFoldASCII(before[start:start+4], "only") {
+			continue
+		}
+		if start > 0 {
+			switch before[start-1] {
+			case ' ', '\t', '\r', '\n', '\f', '<', '/', '"', '\'', '+':
+			default:
+				continue
+			}
+		}
+		value, rest := markupValue(b)
+		if scriptAction(value) {
+			return true
+		}
+		b = rest
 	}
-	// Quick check for 'o'/'O' followed by 'n'/'N' before doing any keyword scan
-	foundOn := false
-	for i := 0; i+6 < len(b); i++ {
-		if (b[i]|0x20) == 'o' && (b[i+1]|0x20) == 'n' {
-			if i == 0 || b[i-1] == ' ' || b[i-1] == '\t' || b[i-1] == '\n' || b[i-1] == '\r' ||
-				b[i-1] == '<' || b[i-1] == '/' || b[i-1] == '"' || b[i-1] == '\'' || b[i-1] == '+' {
-				j := i + 2
-				for j < len(b) && j-i-2 < 22 && isASCIILetter(b[j]) {
-					j++
+	return false
+}
+
+func markupValue(b []byte) (value, rest []byte) {
+	for len(b) > 0 && b[0] <= ' ' {
+		b = b[1:]
+	}
+	if len(b) == 0 {
+		return nil, nil
+	}
+	if q := b[0]; q == '"' || q == '\'' {
+		b = b[1:]
+		if j := bytes.IndexByte(b, q); j >= 0 {
+			return b[:j], b[j+1:]
+		}
+	} else if j := bytes.IndexAny(b, " \t\r\n\f>"); j >= 0 {
+		return b[:j], b[j+1:]
+	}
+	return b, nil
+}
+
+// Match an executable operation at a token boundary. Descriptive text such
+// as an alert label or a document property accessor is insufficient.
+func scriptAction(b []byte) bool {
+	for i := 0; i < len(b); {
+		// A string argument can contain display options such as location=.
+		// Keep method names outside literals and resume after the close.
+		if quote := b[i]; quote == '\'' || quote == '"' {
+			i++
+			for i < len(b) {
+				c := b[i]
+				i++
+				if c == '\\' && i < len(b) {
+					i++
+					continue
 				}
-				nameLen := j - i - 2
-				if nameLen >= 3 && nameLen <= 20 && !(nameLen >= 4 && eqFoldASCII(b[i:i+4], "only")) {
-					k := j
-					for k < len(b) && (b[k] == ' ' || b[k] == '\t') {
-						k++
-					}
-					if k < len(b) && b[k] == '=' {
-						foundOn = true
-						rest := b[k+1:]
-						if bytes.IndexAny(rest, "(`{") >= 0 || containsAnyFold(rest, "alert", "prompt", "confirm", "eval", "window.", "document.", "location", "throw", "atob") {
-							if containsAnyFold(b, "alert", "prompt", "confirm", "eval", "window.", "document.", "location", "throw/", "atob(", "fetch(") {
-								return true
-							}
-						}
-					}
+				if c == quote || c == '\r' || c == '\n' {
+					break
 				}
+			}
+			continue
+		}
+		if !isWordByte(b[i]) && b[i] != '$' {
+			i++
+			continue
+		}
+		j := i + 1
+		for j < len(b) && (isWordByte(b[j]) || b[j] == '$') {
+			j++
+		}
+		id := b[i:j]
+		i = j
+		for i < len(b) && b[i] <= ' ' {
+			i++
+		}
+		if i == len(b) {
+			return false
+		}
+		switch b[i] {
+		case '(', '`':
+			if eqFoldASCII(id, "alert") || eqFoldASCII(id, "prompt") || eqFoldASCII(id, "confirm") ||
+				eqFoldASCII(id, "eval") || eqFoldASCII(id, "atob") || eqFoldASCII(id, "fetch") ||
+				string(id) == "Function" || eqFoldASCII(id, "settimeout") || eqFoldASCII(id, "setinterval") {
+				return true
+			}
+		case '.':
+			if eqFoldASCII(id, "document") && (hasPrefixFoldASCII(b[i:], ".cookie") || hasPrefixFoldASCII(b[i:], ".domain") || hasPrefixFoldASCII(b[i:], ".write(") || hasPrefixFoldASCII(b[i:], ".writeln(")) {
+				return true
+			}
+		case '=':
+			if (j == len(id) || b[j-len(id)-1] != '?' && b[j-len(id)-1] != '&') && i+1 < len(b) && b[i+1] != '=' && b[i+1] != '>' && (eqFoldASCII(id, "location") || eqFoldASCII(id, "innerhtml") || eqFoldASCII(id, "outerhtml")) {
+				return true
+			}
+		case '/':
+			if eqFoldASCII(id, "throw") {
+				return true
 			}
 		}
 	}
-	_ = foundOn
 	return false
 }
 
@@ -878,6 +1034,28 @@ func matchDirectParameterExploit(b []byte) HTTPBehavior {
 	return matchNoSQLOrLDAP(b)
 }
 
+// Keep the command verb inside the matching substitution.
+func shellSubstitution(b []byte) bool {
+	for len(b) > 2 {
+		i := bytes.Index(b, []byte("$("))
+		if i < 0 {
+			return false
+		}
+		b = b[i+2:]
+		p, _, ok := bytes.Cut(b, []byte(")"))
+		if !ok {
+			return false
+		}
+		p = trimASCIISpaceBytes(p)
+		if len(p) <= 160 && (eqFoldASCII(p, "whoami") || hasPrefixFoldASCII(p, "uname ") ||
+			hasPrefixFoldASCII(p, "curl ") || hasPrefixFoldASCII(p, "wget ") || hasPrefixFoldASCII(p, "nslookup ") ||
+			hasPrefixFoldASCII(p, "ping -c ") || hasPrefixFoldASCII(p, "printf ")) {
+			return true
+		}
+	}
+	return false
+}
+
 func matchBacktickCmd(b []byte) bool {
 	bt1 := bytes.IndexByte(b, '`')
 	if bt1 < 0 || bt1+3 >= len(b) {
@@ -893,17 +1071,52 @@ func matchBacktickCmd(b []byte) bool {
 		(hasPrefixFoldASCII(inner, "ping ") || isNetCmd ||
 			hasPrefixFoldASCII(inner, "nslookup ") ||
 			hasPrefixFoldASCII(inner, "cat /") || eqFoldASCII(inner, "whoami") ||
-			(eqFoldASCII(inner, "id") && (bytes.Contains(b, []byte("--exec=")) || bytes.IndexAny(b, ";|&") >= 0)))
+			(eqFoldASCII(inner, "id") && shellCommandPosition(b[:bt1])))
+}
+
+func shellCommandPosition(prefix []byte) bool {
+	prefix = trimASCIISpaceBytes(prefix)
+	if bytes.HasSuffix(prefix, []byte("--exec=")) {
+		return true
+	}
+	if n := len(prefix); n > 0 {
+		switch prefix[n-1] {
+		case ';', '|', '&':
+			return true
+		}
+	}
+	return false
+}
+
+func separatedCommand(b []byte, name string) bool {
+	for len(b) > len(name) {
+		i := bytes.IndexAny(b, ";|&")
+		if i < 0 {
+			return false
+		}
+		c := b[i]
+		b = b[i+1:]
+		if c == '&' && (len(b) == 0 || b[0] != '&') {
+			continue
+		}
+		if c == '&' {
+			b = b[1:]
+		}
+		for len(b) > 0 && (b[0] == ' ' || b[0] == '\t') {
+			b = b[1:]
+		}
+		if hasPrefixFoldASCII(b, name) && (len(b) == len(name) || !isWordByte(b[len(name)]) && b[len(name)] != '-' && b[len(name)] != '.') {
+			return true
+		}
+	}
+	return false
 }
 
 func matchShellSeparatorCmd(b []byte) bool {
 	if bytes.IndexAny(b, "|;&") < 0 {
 		return false
 	}
-	if (containsMIMEFoldASCII(b, "| whoami") || containsMIMEFoldASCII(b, "|whoami") ||
-		containsMIMEFoldASCII(b, "; whoami") || containsMIMEFoldASCII(b, ";whoami") ||
-		containsMIMEFoldASCII(b, "&& whoami") || containsMIMEFoldASCII(b, "|| whoami")) &&
-		!containsMIMEFoldASCII(b, "echo ") {
+	if separatedCommand(b, "whoami") && !containsMIMEFoldASCII(b, "echo ") {
 		return true
 	}
 	if containsMIMEFoldASCII(b, "&& ls /etc") || containsMIMEFoldASCII(b, "; ls /etc") || containsMIMEFoldASCII(b, "| ls /etc") {
@@ -949,6 +1162,71 @@ func stripQuotesAndBackslashes(src, dst []byte) int {
 	return n
 }
 
+// The operator must occupy a key position and have a value. Isolated
+// punctuation in another part of the field cannot establish either fact.
+func hasObjectOperator(b []byte) bool {
+	for len(b) > 3 {
+		i := bytes.IndexByte(b, '$')
+		if i < 0 {
+			return false
+		}
+		prefix := b[:i]
+		b = b[i+1:]
+		for len(prefix) > 0 && prefix[len(prefix)-1] <= ' ' {
+			prefix = prefix[:len(prefix)-1]
+		}
+		if len(prefix) > 0 && prefix[len(prefix)-1] != '{' && prefix[len(prefix)-1] != ',' {
+			continue
+		}
+		j := 0
+		for j < len(b) && j < 6 && isASCIILetter(b[j]) {
+			j++
+		}
+		if j < 2 || j+1 >= len(b) || b[j] != ':' {
+			continue
+		}
+		for _, op := range [...]string{"or", "ne", "gt", "gte", "lt", "lte", "regex"} {
+			if eqFoldASCII(b[:j], op) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// A compound LDAP filter starts with a predicate, not just three
+// punctuation marks and an equals sign somewhere in a long value.
+func hasCompoundFilter(b []byte) bool {
+	for len(b) >= 8 {
+		i := bytes.IndexByte(b, '(')
+		if i < 0 {
+			return false
+		}
+		b = b[i+1:]
+		if len(b) < 7 || (b[0] != '&' && b[0] != '|') || b[1] != '(' {
+			continue
+		}
+		attr := b[2:]
+		for len(attr) > 2 && (attr[0] == '&' || attr[0] == '|' || attr[0] == '!') && attr[1] == '(' {
+			attr = attr[2:]
+		}
+		j := 0
+		for j < len(attr) && j < 96 && (isWordByte(attr[j]) || attr[j] == '-' || attr[j] == '.') {
+			j++
+		}
+		if j == 0 || j == len(attr) {
+			continue
+		}
+		if attr[j] == '>' || attr[j] == '<' || attr[j] == '~' {
+			j++
+		}
+		if j < len(attr) && attr[j] == '=' && bytes.Contains(attr[j+1:], []byte(")(")) {
+			return true
+		}
+	}
+	return false
+}
+
 func matchNoSQLOrLDAPMasked(b []byte, m *[4]uint64) HTTPBehavior {
 	if maskHas(m, '$') {
 		if maskHas(m, ':') {
@@ -957,7 +1235,7 @@ func matchNoSQLOrLDAPMasked(b []byte, m *[4]uint64) HTTPBehavior {
 				return HTTPBehaviorSQL
 			}
 			if (maskHas(m, '[') || maskHas(m, '{')) && (maskHas(m, '\'') || maskHas(m, ',') || maskHas(m, '"')) &&
-				containsAnyFold(b, "$or:", "$ne:", "$gt:", "$gte:", "$lt:", "$lte:", "$regex:") {
+				hasObjectOperator(b) {
 				return HTTPBehaviorSQL
 			}
 		}
@@ -975,8 +1253,7 @@ func matchNoSQLOrLDAPMasked(b []byte, m *[4]uint64) HTTPBehavior {
 		}
 	}
 	if maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '=') {
-		if (bytes.Contains(b, []byte("(&(")) || bytes.Contains(b, []byte("(|("))) &&
-			bytes.Contains(b, []byte(")(")) {
+		if hasCompoundFilter(b) {
 			return HTTPBehaviorSQL
 		}
 	}
@@ -993,7 +1270,7 @@ func matchNoSQLOrLDAP(b []byte) HTTPBehavior {
 		(bytes.IndexAny(b, "'\"") >= 0 || containsMIMEFoldASCII(b, "function") || bytes.Contains(b, []byte("=="))) {
 		return HTTPBehaviorSQL
 	}
-	if containsAnyFold(b, "$or:", "$ne:", "$gt:", "$gte:", "$lt:", "$lte:", "$regex:") &&
+	if hasObjectOperator(b) &&
 		(bytes.IndexAny(b, "[{") >= 0) && (bytes.IndexAny(b, "',\"") >= 0) {
 		return HTTPBehaviorSQL
 	}
@@ -1005,8 +1282,7 @@ func matchNoSQLOrLDAP(b []byte) HTTPBehavior {
 		containsAnyFold(b, "-date", "curdate") {
 		return HTTPBehaviorSQL
 	}
-	if (bytes.Contains(b, []byte("(&(")) || bytes.Contains(b, []byte("(|("))) &&
-		bytes.Contains(b, []byte(")(")) && bytes.IndexByte(b, '=') >= 0 && bytes.IndexByte(b, ')') >= 0 {
+	if hasCompoundFilter(b) {
 		return HTTPBehaviorSQL
 	}
 	if bytes.Contains(b, []byte(":2.5.13.")) && bytes.Contains(b, []byte(":=")) {
@@ -1363,6 +1639,26 @@ func matchPeeledEntityFolded(p []byte) HTTPBehavior {
 	return 0
 }
 
+// A read-only SELECT over an intact derived table can carry a UNION
+// inside that table. This only qualifies the extra peeled-view witness.
+// The normal SQL model and the independent grammar still inspect it.
+func nestedUnionProjection(b []byte) bool {
+	b = trimASCIISpaceBytes(b)
+	if !hasPrefixFoldASCII(b, "select ") || bytes.IndexAny(b, ";'\"/\\#=<>!") >= 0 || bytes.Contains(b, []byte("--")) {
+		return false
+	}
+	i := indexFoldASCII(b, " from (select ")
+	if i < 0 {
+		return false
+	}
+	_, rest, ok := bytes.Cut(b[i+7:], []byte(")"))
+	if !ok || bytes.IndexByte(b[:i+7], '(') != i+6 || containsMIMEFoldASCII(rest, "union") {
+		return false
+	}
+	projection := b[i+7 : len(b)-len(rest)-1]
+	return !bytes.ContainsAny(projection, "()") && containsAnyFold(projection, " union all select ", " union select ") && !hasForbiddenSQLErrSysToken(b)
+}
+
 func matchPeeledHighCertaintyExploitCore(p []byte) HTTPBehavior {
 	// 1. SSTI / EL / OGNL / JNDI / FreeMarker / SSI
 	if idx := bytes.Index(p, []byte("{{")); idx >= 0 {
@@ -1405,23 +1701,18 @@ func matchPeeledHighCertaintyExploitCore(p []byte) HTTPBehavior {
 		if containsMIMEFoldASCII(p, "<!entity") && (containsMIMEFoldASCII(p, "system ") || containsMIMEFoldASCII(p, "file://")) {
 			return HTTPBehaviorExternalEntity
 		}
-		if containsMIMEFoldASCII(p, "<script") || containsMIMEFoldASCII(p, "<iframe") ||
-			(containsMIMEFoldASCII(p, "<svg") && containsAnyFold(p, "onload", "onerror", "onmouseover", "onfocus", "<script", "javascript:")) ||
-			(containsMIMEFoldASCII(p, "<img") && containsAnyFold(p, "onerror", "onload", "javascript:")) ||
-			(containsMIMEFoldASCII(p, "<meta") && containsMIMEFoldASCII(p, "http-equiv") && containsAnyFold(p, "url=", "&#")) ||
-			(containsMIMEFoldASCII(p, "<body") && containsMIMEFoldASCII(p, "onload")) {
+		if matchActiveEmbedTags(p) {
 			return HTTPBehaviorActiveMarkup
 		}
 	}
+
 	if bytes.IndexByte(p, '=') >= 0 && hasHTMLEventSink(p) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if (containsMIMEFoldASCII(p, "javascript:") || containsMIMEFoldASCII(p, "vbscript:")) &&
-		containsAnyFold(p, "alert(", "prompt(", "confirm(", "eval(", "document.", "window.", "fetch(") {
+	if (containsMIMEFoldASCII(p, "javascript:") || containsMIMEFoldASCII(p, "vbscript:")) && scriptAction(p) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if (bytes.Contains(p, []byte(`")`)) || bytes.Contains(p, []byte(`')`))) &&
-		containsAnyFold(p, "alert(", "prompt(", "confirm(", "eval(", "document.domain", "document.cookie", "window.location") {
+	if len(p) > 1 && (p[0] == '"' || p[0] == '\'') && (bytes.Contains(p, []byte("\")")) || bytes.Contains(p, []byte("')"))) && scriptAction(p[1:]) {
 		return HTTPBehaviorActiveMarkup
 	}
 	if (containsMIMEFoldASCII(p, `"/onerror=`) || containsMIMEFoldASCII(p, `'/onerror=`)) &&
@@ -1444,7 +1735,7 @@ func matchPeeledHighCertaintyExploitCore(p []byte) HTTPBehavior {
 
 	// 5. OS Command Execution
 	if bytes.IndexAny(p, "|;&`$") >= 0 {
-		if containsAnyFold(p, "|| whoami", "&& whoami", "; whoami", "| whoami", ";whoami", "|whoami",
+		if separatedCommand(p, "whoami") || containsAnyFold(p,
 			"/bin/sh", "/bin/bash", "cmd.exe /c", "powershell ", "cat /etc/passwd", "xp_cmdshell",
 			"getent hosts", "getent+hosts", ";wget http", "|wget http", ";curl http", "|curl http",
 			"&& ls /etc", "; ls /etc", "| ls /etc") {
@@ -1457,15 +1748,14 @@ func matchPeeledHighCertaintyExploitCore(p []byte) HTTPBehavior {
 		if containsMIMEFoldASCII(p, "set /a ") && bytes.IndexByte(p, '*') >= 0 {
 			return HTTPBehaviorCommand
 		}
-		if (bytes.Contains(p, []byte("$(")) || bytes.IndexByte(p, '`') >= 0) &&
-			containsAnyFold(p, "whoami", "uname ", "curl ", "wget ", "nslookup ", "ping -c ", "printf ") {
+		if matchBacktickCmd(p) || shellSubstitution(p) {
 			return HTTPBehaviorCommand
 		}
 	}
 
 	// 6. SQL Injection
 	if containsAnyFold(p, "union select ", "union all select ", "union/*") &&
-		(bytes.IndexAny(p, "',()") >= 0 || containsAnyFold(p, " from ", "null", "1,2")) {
+		(bytes.IndexAny(p, "',()") >= 0 || containsAnyFold(p, " from ", "null", "1,2")) && !nestedUnionProjection(p) {
 		return HTTPBehaviorSQL
 	}
 	if containsMIMEFoldASCII(p, "from(select(sleep(") ||
