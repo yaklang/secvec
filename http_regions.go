@@ -525,9 +525,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 	if w.content.mode == ContentDetailed {
 		opts.ContentMinBytes = 1
 	}
-	// A cache or an independent observer can retain the full vector
-	// before the ranker chooses its winners. Leave their inputs eager.
-	w.deferRawSketch = w.delayKeys && w.headers == nil && w.semantic == nil && w.structure == nil &&
+	// A header-cache miss needs a complete prefix only for its own
+	// lane. Other observers can retain any candidate before ranking.
+	w.deferRawSketch = w.delayKeys && w.semantic == nil && w.structure == nil &&
 		w.content.mode == ContentOff && !reuseHTTPValues
 	if !w.deferRawSketch {
 		opts.SkipSubMachines |= uint64(1) << e.subs.regionGrams
@@ -875,7 +875,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	var v PVec2x
 	var projection pendingSpectrum
 	var pending *pendingSpectrum
-	if w.delaySpectrum && probe == nil {
+	if w.delaySpectrum && (probe == nil || w.deferRawSketch) {
 		pending = &projection
 	}
 	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
@@ -896,6 +896,11 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 			w.refocused++
 		}
 		finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
+	}
+	// Finish a cache miss before ranking can drop or defer the prefix.
+	// Borrowed gram keys are valid only for the current scanner lane.
+	if probe != nil && projection.n != 0 {
+		projection.finish(&v, &sc.Stats)
 	}
 	if reuseHTTPValues && repeated != nil {
 		// Save the input to screening. Every field still has its own
@@ -948,11 +953,7 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 		}
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
-			if !w.values.blockPass && w.budget.markerBytes != 0 && w.isolatedTerminator(i, sc) {
-				w.values.markerIndex = i + 1
-			} else {
-				w.values.markerIndex = 0
-			}
+			w.values.markerIndex = w.markerCandidate(i, sc)
 			if !w.values.blockPass && !st.NormValidUTF8 && (meta.escapedLetters || meta.argument == ragel.SyntaxJSON) {
 				w.values.letterIndex = i + 1
 			} else {
@@ -1007,8 +1008,36 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 	}
 }
 
+// Scalars and identifiers bypass ordinary field behavior inspection.
+// They still own any decoded token evidence at their original index.
+func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
+	raw := w.frame.batch.rawSlices[index]
+	if len(raw) < 12 || w.context.securityReport.active || w.context.telemetry.active {
+		return
+	}
+	var kind HTTPBehavior
+	switch loc {
+	case LocPath:
+		kind = peelURLPathBase64(raw)
+	case LocQuery, LocBody:
+		if w.views.fields[index].component == httpValueOnly && hasMixedNonHexBase64(raw) {
+			kind = tryDecodeBase64ExploitToken(raw)
+		}
+	}
+	if kind != 0 {
+		if tier := httpBehaviorTier(kind, HTTPBasisUnknown); tier > w.context.evidenceTier {
+			w.context.evidence = HTTPBehaviorEvidence{Kind: kind, Track: ragel.TrackDecoded, Index: index, Location: loc}
+			w.context.evidenceTier = tier
+		}
+	}
+}
+
 func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal bool) {
 	f := w.frame.batch.slots[index]
+	if w.context.screen && w.context.evidence.Kind == 0 &&
+		(st == nil && !decimal || st != nil && f.loc == LocPath && w.views.fields[index].identifier) {
+		w.inspectScalarToken(index, f.loc)
+	}
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
 		if w.context.evidence.Kind == 0 {
 			w.captureBehavior(index, w.embed.sc, v)

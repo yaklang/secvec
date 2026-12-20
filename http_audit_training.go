@@ -154,7 +154,7 @@ func (d *HTTPDetector) walkHTTPFeatures(raw []byte, cfg HTTPMultiConfig, w *HTTP
 	}
 	out := HTTPDetection{HTTPFilterResult: r}
 	if r.Review {
-		d.resolve(&out, candidates)
+		d.resolve(&out, candidates, w, false)
 	}
 	var flags uint32
 	if out.Alert {

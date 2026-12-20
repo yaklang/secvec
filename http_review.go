@@ -268,11 +268,7 @@ func (d *HTTPDetector) detectInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 			out.Outcome = HTTPReviewPassed
 			return out, nil
 		}
-		if inline {
-			d.resolveFrom(&out, candidates, w)
-		} else {
-			d.resolve(&out, candidates)
-		}
+		d.resolve(&out, candidates, w, inline)
 	}
 	return out, nil
 }
@@ -303,11 +299,9 @@ func (w *HTTPRegionWorkspace) allRankedCuesBenignSerialized(r *HTTPFilterResult)
 	return seenBenSer > 0 && seenBenSer == cues
 }
 
-func (d *HTTPDetector) resolve(out *HTTPDetection, candidates []HTTPReviewCandidate) {
-	d.resolveFrom(out, candidates, nil)
-}
-
-func (d *HTTPDetector) resolveFrom(out *HTTPDetection, candidates []HTTPReviewCandidate, w *HTTPRegionWorkspace) {
+// Both live paths have field-level verification from the current scan.
+// Only inline inference needs the slot to project features on demand.
+func (d *HTTPDetector) resolve(out *HTTPDetection, candidates []HTTPReviewCandidate, w *HTTPRegionWorkspace, inline bool) {
 	out.Outcome = HTTPReviewProtected
 	if len(candidates) == 0 {
 		return
@@ -325,11 +319,14 @@ func (d *HTTPDetector) resolveFrom(out *HTTPDetection, candidates []HTTPReviewCa
 		var slot *httpValueSlot
 		var region *HTTPRegion
 		if w != nil {
-			slot = &w.values.slots[w.top.Finish()[a.Field].Slot]
-			region = &out.Regions.Fields[a.Field]
-		}
-		if slot != nil && slot.isVerifiedBenignSyntax(region) && !a.MayAlert {
-			continue
+			s := &w.values.slots[w.top.Finish()[a.Field].Slot]
+			r := &out.Regions.Fields[a.Field]
+			if !a.MayAlert && s.isVerifiedBenignSyntax(r) {
+				continue
+			}
+			if inline {
+				slot, region = s, r
+			}
 		}
 		above, high, n := d.low.testField(a.Vector[:], &d.high, slot, region)
 		out.ReviewTrees += n

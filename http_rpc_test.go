@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"math"
 	"strings"
 	"testing"
 )
@@ -147,4 +148,83 @@ func FuzzScreenRPCFraming(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestHTTPObfuscatedPackedProtoMarker(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	const h = "Content-Type: application/protobuf\r\n"
+	base := append(rpcTestScalar("status"), 0x12, 2, 8, 6)
+	// A single control byte is still a complete scalar region. Exercise
+	// both orderings of an unrelated fixed-width binary field.
+	marker := []byte{0x1a, 1, 7}
+	fixed := []byte{0x22, 8, 0x0b, 0xc3, 0xa9, 0x2b, 0x09, 0x5a, 0x0a, 0x40}
+	numeric := []byte{0x22, 8, '1', '2', '3', '4', '5', '6', 0x01, 0x40}
+	for _, b := range [][]byte{marker, append(bytes.Clone(fixed), marker...), append(bytes.Clone(marker), fixed...), append(bytes.Clone(numeric), marker...)} {
+		got := screenBody(t, cfg, w, h, append(bytes.Clone(base), b...), 0)
+		if got.Alert || got.Review || got.Regions.Stats.PayloadBytes != 7+(len(b)/10)*8 || got.Regions.Stats.InputFields != 2+len(b)/10 {
+			t.Errorf("packed marker bytes=%d alert=%t review=%t fields=%d payload=%d", len(b), got.Alert, got.Review, got.Regions.Stats.InputFields, got.Regions.Stats.PayloadBytes)
+		}
+	}
+	for _, other := range [][]byte{{0x22, 1, 0}, {0x22, 1, 1}, {0x22, 3, 'A', 0, 'B'}} {
+		got := screenBody(t, cfg, w, h, bytes.Join([][]byte{base, marker, other}, nil), 0)
+		if got.Resolution&HTTPResolvedMetadata != 0 {
+			t.Error("second control field was resolved by marker")
+		}
+	}
+	got := screenBody(t, cfg, w, h, bytes.Join([][]byte{base, marker, rpcTestScalar("check.oastify.com")}, nil), 0)
+	if !got.Alert || got.Evidence.Kind != HTTPBehaviorCallback {
+		t.Error("lost independent evidence")
+	}
+	screenBody(t, cfg, w, h, bytes.Join([][]byte{base, marker, {0x2a, 2, 8}}, nil), HTTPRPCFraming)
+}
+
+func TestHTTPObfuscatedPackedRPCNumbers(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	const h = "Content-Type: application/protobuf\r\n"
+	base := rpcTestScalar("status")
+	one := binary.LittleEndian.AppendUint32(nil, math.Float32bits(2.25))
+	two := binary.LittleEndian.AppendUint64(nil, math.Float64bits(3))
+	other := []byte{0x22, 8, 0x0b, 0xc3, 0xa9, 0x2b, 0x09, 0x5a, 0x0a, 0x40}
+	for _, value := range [][]byte{one, two} {
+		number := append([]byte{0x1a, byte(len(value))}, value...)
+		for _, fields := range [][][]byte{{number}, {other, number}, {number, other}} {
+			body := append(bytes.Clone(base), bytes.Join(fields, nil)...)
+			got := screenBody(t, cfg, w, h, body, 0)
+			if got.Alert || got.Review || got.Incomplete || got.Regions.Stats.InputFields != 1+len(fields) ||
+				got.Regions.Stats.PayloadBytes != len("status")+len(value)+(len(fields)-1)*8 {
+				t.Errorf("width=%d fields=%d alert=%t review=%t scanned=%d", len(value), len(fields), got.Alert, got.Review, got.Regions.Stats.PayloadBytes)
+			}
+		}
+		for _, extra := range [][]byte{{0x22, 1, 7}, {0x22, 3, 'A', 0, 'B'}, number} {
+			for _, parts := range [][][]byte{{base, number, extra}, {base, extra, number}} {
+				if got := screenBody(t, cfg, w, h, bytes.Join(parts, nil), 0); got.Resolution&HTTPResolvedMetadata != 0 {
+					t.Errorf("second anomaly resolved at width %d", len(value))
+				}
+			}
+		}
+		got := screenBody(t, cfg, w, h, bytes.Join([][]byte{base, number, rpcTestScalar("check.oastify.com")}, nil), 0)
+		if !got.Alert || got.Evidence.Kind != HTTPBehaviorCallback {
+			t.Errorf("independent evidence lost at width %d", len(value))
+		}
+		screenBody(t, cfg, w, h, append(bytes.Clone(base), number[:len(number)-1]...), HTTPRPCFraming)
+	}
+}
+
+func TestHTTPObfuscatedProtoTextPreserved(t *testing.T) {
+	// Non-printable UTF-8 can still be a perfectly meaningful text field.
+	// Preserve it even when it sits inside another validated message.
+	_, cfg, w := screenWorker(t)
+	for _, v := range []string{"\x01profile notes", "\x01review this field", "\x01查询记录", "\x01keep me", "\x01check.oastify.com"} {
+		child := append([]byte{0x08, 1}, rpcTestScalar(v)...)
+		msg := rpcTestScalar(string(child))
+		got := screenBody(t, cfg, w, "Content-Type: application/protobuf\r\n", msg, 0)
+		if got.Regions.Stats.PayloadBytes != len(v) || got.Regions.Stats.InputFields != 1 || got.Regions.Stats.ProtoSkippedBinaryBlobs != 0 {
+			t.Errorf("nested text %q was dropped", v)
+		}
+	}
+	for _, s := range []string{"\x09example\x01", "\x0dabc\x01", "\x08\x81\x00"} {
+		if isValidProtoSubmessage([]byte(s)) {
+			t.Errorf("ambiguous single scalar %q accepted", s)
+		}
+	}
 }

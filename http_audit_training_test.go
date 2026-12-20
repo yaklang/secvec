@@ -32,6 +32,7 @@ func TestHTTPAuditServingParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, raw := range [][]byte{
+		verifiedReviewRequest(),
 		[]byte("GET /search?q=Learn%20Go+and+SQL&t=42 HTTP/1.1\r\nHost: demo.invalid\r\nCookie: a=b; lang=zh\r\n\r\n"),
 		[]byte("POST / HTTP/1.1\r\nHost: demo.invalid\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"x\":1}"),
 		[]byte("GET /docs?example=SELECT%20name%20FROM%20books HTTP/1.1\r\nHost: a.invalid\r\n\r\n"),

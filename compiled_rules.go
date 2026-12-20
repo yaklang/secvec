@@ -135,6 +135,7 @@ type payloadFlagIDs struct {
 	classicalExpr       ragel.FlagID
 	classicalObject     ragel.FlagID
 	classicalMarkup     ragel.FlagID
+	httpExecutable      ragel.FlagID
 	logEscapedSpace     ragel.FlagID
 	w3cDTD              ragel.FlagID
 	xxeActive           ragel.FlagID
@@ -327,6 +328,9 @@ func wordRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 		// identifier can contain a token header fragment.
 		f.classicalMarkup,
 	)
+	if id := f.httpExecutable; id != 0 {
+		m[id>>6] |= 1 << (id & 63)
+	}
 	for i := range m {
 		m[i] = ^m[i]
 	}
@@ -2148,6 +2152,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 			ctx.SetFlag(f.cjkSleepHit)
 		}
 	})
+	registerHTTPPeelCues(b, f)
 }
 
 func genreCapLimit(tb []byte) int {

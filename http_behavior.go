@@ -143,6 +143,9 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		if m.argument == 0 && !m.filename && sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) == 0 &&
 			(!sc.Stats.HasDecoded || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.attributeEnd) == 0) && !classicalKeyMayChangeView(f.name) {
 			w.captureDirective(index, *f, m, sc)
+			if w.context.screen && !sc.Stats.HasFences && !w.context.securityReport.active && !w.context.telemetry.active {
+				w.captureObfuscation(index, sc, v)
+			}
 			return
 		}
 	}
@@ -337,6 +340,60 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			v[Dim2xSubDeserJavaJSON] >= 0.70 && isStructuredLogOrBuildJavaMention(rawSlice) {
 			meta.benignSerialized = true
 		}
+		if allowSSRF && !threat {
+			w.captureObfuscation(index, sc, v)
+		}
+	}
+}
+
+// The morphological projection certifies the original primitive set only.
+// Encoded tokens can still have independent evidence. Consult the live
+// track masks before this lane is reused, including on the short path.
+func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v *PVec2x) {
+	st := &sc.Stats
+	meta := &w.views.fields[index]
+	f := &w.frame.batch.slots[index]
+	if f.loc == LocHeader && f.name != "user-agent" {
+		return
+	}
+	rawSlice := w.frame.batch.rawSlices[index]
+	var normSlice []byte
+	hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
+	rawMask := &st.RawByteMask
+	viewMask := rawMask
+	if hasNorm {
+		normSlice = sc.NormBytes()
+		viewMask = &st.NormByteMask
+	}
+	tr := ragel.TrackRaw
+	if hasNorm {
+		tr = ragel.TrackDecoded
+	}
+	// NUL elision, computed receivers and backticks do not depend on a
+	// fixed literal. A partial scan cannot certify the absence of a cue.
+	immediate := st.BytesTotal != len(rawSlice) || maskHas(viewMask, 0) || maskHas(viewMask, '`') ||
+		maskHas(viewMask, '[') && maskHas(viewMask, '(') || sc.TrackHasFlag(tr, w.engine.flags.httpExecutable)
+	if f.loc == LocCookie && !immediate {
+		return
+	}
+	if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate); beh != 0 {
+		if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
+			return
+		}
+		tier := httpBehaviorTier(beh, HTTPBasisUnknown)
+		if tier > w.context.evidenceTier {
+			w.context.evidence = HTTPBehaviorEvidence{
+				Kind:     beh,
+				Track:    tr,
+				Index:    index,
+				Location: f.loc,
+			}
+			w.context.evidenceTier = tier
+			if w.values.shadowing {
+				w.values.basis = HTTPBasisUnknown
+			}
+		}
+		return
 	}
 }
 
@@ -479,7 +536,7 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		return isVerifiedORMQueryView(data, container == httpJSON)
 	}
 	if hit(id.sqlUnionCore) && (hit(id.sqlUnionFrom) || flag(f.hardSQLUnionNull) || flag(f.doubleDash) || quote && has(',')) {
-		if !isBenignStandaloneORM() {
+		if !isBenignStandaloneORM() && !isBenignSearchURLOrProseSQL(data) {
 			return HTTPBehaviorSQL
 		}
 	}
@@ -494,7 +551,7 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	if (flag(f.hardSQLCore) || flag(f.hardSQLUnionNull)) &&
 		(hit(id.sqlErrorSys) || hit(id.sqlTimeBlind) || hit(id.sqlSelectFrom)) &&
 		(has(',') || has('=') || flag(f.doubleDash)) {
-		if !isBenignStandaloneORM() {
+		if !isBenignStandaloneORM() && !isBenignSearchURLOrProseSQL(data) {
 			return HTTPBehaviorSQL
 		}
 	}

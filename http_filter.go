@@ -319,6 +319,10 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				strongResolved |= slot.verified
 				nCandidateResolved++
 				slotResolved = true
+			} else if screen && !out.Incomplete && slot.proseOrSearchSuppressed && cleanCandidateField {
+				strongResolved |= HTTPResolvedMetadata
+				nCandidateResolved++
+				slotResolved = true
 			} else if screen && !out.Incomplete && slot.codeOrDocSuppressed && slot.verifiedCodeDoc && cleanCandidateField {
 				strongResolved |= HTTPResolvedBusinessDomain
 				nCandidateResolved++
@@ -339,7 +343,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				domainCoherent := !out.Incomplete && r.Regions.Stats.Smuggling == 0 &&
 					r.Regions.Stats.TrustHeaders == 0 && r.Regions.Stats.GhostBits == 0 &&
 					(benSer || w.isLearnedDomainCoherent(c, &r.Regions.Fields[i], slot))
-				if domainCoherent || verifiedSyntax {
+				if domainCoherent || verifiedSyntax || slot.proseOrSearchSuppressed && cleanCandidateField && !out.Incomplete {
 					keep, test = false, nil
 				} else if slot.codeOrDocSuppressed && (!high || slot.verifiedCodeDoc) {
 					keep, test = false, nil
@@ -422,7 +426,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 				((w.views.fields[fIdx].benignSerialized && isOnlySerializationOrPackerSlot(slot)) ||
 					(w.views.fields[fIdx].benignUnsignedJWT && isOnlyUnsignedJWTSlot(slot)))
 			verifiedSyntax := screen && !out.Incomplete &&
-				(slot.verifiedTemplate || slot.verifiedORM || slot.verifiedStructuredDoc) &&
+				(slot.verifiedTemplate || slot.verifiedORM || slot.verifiedStructuredDoc || slot.proseOrSearchSuppressed) &&
 				r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0 &&
 				r.Regions.Fields[i].Vector[DimHTTPParamComplete] != 0 &&
 				r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 &&
@@ -736,7 +740,7 @@ func (w *HTTPRegionWorkspace) attributeCappedTopK(f *HTTPFilter, r *HTTPMultiRep
 		if bestIdx >= 0 && slot.evidenceTier <= bestTier {
 			continue
 		}
-		if screen && (slot.verifiedTemplate || slot.verifiedORM || slot.verifiedStructuredDoc ||
+		if screen && (slot.verifiedTemplate || slot.verifiedORM || slot.verifiedStructuredDoc || slot.proseOrSearchSuppressed && !out.Incomplete && slot.isVerifiedBenignSyntax(&r.Regions.Fields[i]) ||
 			(slot.codeOrDocSuppressed && (!high || slot.verifiedCodeDoc))) {
 			continue
 		}

@@ -5,3 +5,5 @@ package secvec
 import "github.com/yaklang/minirehs/ragel"
 
 func registerRegionSketch(*ragel.Builder, *embedRulesSpec) {}
+
+func registerHTTPPeelCues(*ragel.Builder, *payloadFlagIDs) {}

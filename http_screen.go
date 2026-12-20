@@ -7,6 +7,7 @@ import (
 	"math/bits"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -487,9 +488,10 @@ func reportLiteral(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool
 		rate, err := strconv.ParseFloat(f.value, 64)
 		return err == nil && rate > 0 && rate <= 1
 	case "protocol":
-		return f.value == "HTTPS" || f.value == "HTTP" || f.value == ""
+		return f.value == "HTTPS" || f.value == "HTTP" || f.value == "SPDY" || f.value == "QUIC" ||
+			f.value == "H2" || f.value == "HTTP/2" || f.value == "HTTP/3" || f.value == ""
 	case "status":
-		return f.value == "ok" || f.value == "http.error" || f.value == "aborted" || f.value == "http.response.invalid_chunked_encoding"
+		return f.value == "ok" || f.value == "http.error" || f.value == "aborted" || proxyFailureStatus(f.value) != 0
 	case "quic_broken":
 		return f.value == "true" || f.value == "false"
 	case "url":
@@ -681,11 +683,28 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 		!isFullFieldScan(raw, f, meta, st) || !st.ValidUTF8 || st.Ctrls != 0 || st.NullBytes != 0 ||
 		st.HasDecoded && (st.NormLen <= 0 || !st.NormValidUTF8) ||
 		reservedHTTPKey([]byte(f.name)) || isNavigationTarget(f.name) ||
-		s.launch || s.canary || s.obfuscated || s.redirect || s.sqlEvidence || s.markupPair {
+		s.launch || s.canary || s.obfuscated || s.sqlEvidence || s.markupPair {
 		return
 	}
 	hasDec := st.HasDecoded
 	hasB64 := st.B64Len > 0
+	// An instruction can be a well-formed sentence. Prose and search
+	// context only explain lexical collisions, never a prompt directive.
+	if v[DimPrimPromptInj] == 0 && !s.template && !s.eventAttr && (!hasB64 || !hasCompletedAttackChain(sc, e, ragel.TrackBase64)) {
+		view := raw
+		if hasDec && st.NormLen > 0 {
+			view = sc.NormBytes()
+		}
+		if isBenignSearchURLOrProseSQL(view) {
+			s.proseOrSearchSuppressed = true
+			if s.resolution == 0 {
+				s.resolution = HTTPResolvedMetadata
+			}
+		}
+	}
+	if s.redirect {
+		return
+	}
 	isCleanJSONBody := f.loc == LocBody && meta.container == httpJSON && st.Ctrls == 0 && !hasNonLiteralPercentHexEscape(raw)
 	crlfOK := v[Dim2xSubCRLFHeaderSplit] < minHTTPValueRisk || (isCleanJSONBody && v[Dim2xSubCRLFHeaderSplit] < .70)
 	corrMask := e.corroboratedFlags
@@ -1032,4 +1051,143 @@ func singlePartialFamily(v []float32) bool {
 		}
 	}
 	return false
+}
+
+// Search terms and their language evidence must belong to the same
+// argument. A duplicate term or a second expression invalidates the match.
+func literalSearchURL(rest []byte) bool {
+	host, path, ok := bytes.Cut(rest, []byte("/"))
+	if !ok || len(host) == 0 || len(host) >= 96 {
+		return false
+	}
+	for _, c := range host {
+		if !isWordByte(c) && c != '-' && c != '.' && c != ':' {
+			return false
+		}
+	}
+	route, args, ok := bytes.Cut(path, []byte("?"))
+	if !ok || !(eqFoldASCII(route, "search") || eqFoldASCII(route, "s")) {
+		return false
+	}
+	found := false
+	for len(args) > 0 {
+		arg, next, _ := bytes.Cut(args, []byte("&"))
+		args = next
+		key, value, ok := bytes.Cut(arg, []byte("="))
+		if !ok || len(key) == 0 || len(value) == 0 {
+			return false
+		}
+		for _, c := range key {
+			if !isWordByte(c) && c != '-' {
+				return false
+			}
+		}
+		if !(eqFoldASCII(key, "q") || eqFoldASCII(key, "wd") || eqFoldASCII(key, "query")) {
+			for _, c := range value {
+				if !isWordByte(c) && c != '.' && c != '-' {
+					return false
+				}
+			}
+			continue
+		}
+		if found {
+			return false
+		}
+		found = true
+		highBytes := 0
+		for _, c := range value {
+			if c >= 128 {
+				highBytes++
+				continue
+			}
+			if !isWordByte(c) && c != ' ' && c != '+' && c != '-' && c != '.' && c != ':' {
+				return false
+			}
+		}
+		if highBytes < 6 || bytes.Contains(value, []byte("--")) ||
+			containsAnyFold(value, "information_schema", "xp_cmdshell", "load_file", "outfile", "dumpfile", "pg_sleep", " from ") {
+			return false
+		}
+	}
+	return found
+}
+
+func isBenignSearchURLOrProseSQL(b []byte) bool {
+	if len(b) < 28 || len(b) > 1024 {
+		return false
+	}
+	if hasPrefixFoldASCII(b, "https://") {
+		return utf8.Valid(b) && literalSearchURL(b[8:])
+	}
+	if hasPrefixFoldASCII(b, "http://") {
+		return utf8.Valid(b) && literalSearchURL(b[7:])
+	}
+	if len(b) >= 16 && hasPrefixFoldASCII(b, "javascript: ") {
+		rest := trimASCIISpaceBytes(b[len("javascript: "):])
+		words := 1
+		okTitle := len(rest) >= 8
+		for i := 0; i < len(rest); i++ {
+			c := rest[i]
+			if isASCIILetter(c) {
+				continue
+			}
+			if c == ' ' && i > 0 && rest[i-1] != ' ' {
+				words++
+				continue
+			}
+			okTitle = false
+			break
+		}
+		if okTitle && words >= 3 {
+			return true
+		}
+	}
+	if len(b) < 48 {
+		return false
+	}
+	spaces := 0
+	apostrophes := 0
+	semicolons := 0
+	hasSentencePunct := false
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= '0' && c <= '9' {
+			return false
+		}
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			continue
+		}
+		switch c {
+		case ' ':
+			spaces++
+		case ';':
+			semicolons++
+			if semicolons > 1 || i == 0 || i+2 >= len(b) || !isASCIILetter(b[i-1]) || b[i+1] != ' ' || !isASCIILetter(b[i+2]) {
+				return false
+			}
+			hasSentencePunct = true
+		case ',', ':', '.':
+			if i+1 == len(b) && c == '.' && i >= 3 {
+				hasSentencePunct = true
+			} else if i+2 < len(b) && b[i+1] == ' ' && ((b[i+2] >= 'a' && b[i+2] <= 'z') || (b[i+2] >= 'A' && b[i+2] <= 'Z')) {
+				hasSentencePunct = true
+			}
+		case '-':
+			if i == 0 || i+1 >= len(b) || !isASCIILetter(b[i-1]) || !isASCIILetter(b[i+1]) {
+				return false
+			}
+		case '\'':
+			apostrophes++
+			if apostrophes > 1 || i == 0 || i+1 >= len(b) || !isASCIILetter(b[i-1]) || !isASCIILetter(b[i+1]) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return spaces >= 9 && hasSentencePunct
+}
+
+func isASCIILetter(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
 }

@@ -132,8 +132,9 @@ func (c *headerProjectionCache) lookup(w *HTTPRegionWorkspace, i int, raw []byte
 		return false
 	}
 
-	// Header payload projection is independent of its name. Always evaluate
-	// header- and request-specific checks in their original context.
+	// A neutral projection from negotiation metadata cannot certify
+	// User-Agent scanner evidence for the same bytes. Separate these
+	// roles while retaining collision handling inside the pending batch.
 	sum := sha256.Sum256(raw)
 	entry := &c.entries[int(binary.LittleEndian.Uint16(sum[:2]))%len(c.entries)]
 	for j := c.read; j < c.write; j++ {
@@ -141,9 +142,12 @@ func (c *headerProjectionCache) lookup(w *HTTPRegionWorkspace, i int, raw []byte
 			return false
 		}
 	}
-	var buf [2 * sha256.Size]byte
+	var buf [2*sha256.Size + 1]byte
 	copy(buf[:], c.salt[:])
 	copy(buf[sha256.Size:], sum[:])
+	if agent {
+		buf[2*sha256.Size] = 1
+	}
 	q := &c.pending[c.write]
 	c.write++
 	q.index, q.entry, q.key = i, entry, sha256.Sum256(buf[:])
