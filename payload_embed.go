@@ -395,31 +395,33 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 	if n >= 8 && raw[0] == 'P' && (raw[1] == 'D' || raw[1] == 'H') {
 		return false
 	}
-	hasAlpha := false
-	var i0, i1 uint8
-	for i := 0; i < n; i++ {
-		b := raw[i]
-		idx := identCharIdxLUT[b]
-		if idx == 0 {
+	x := identCharIdxLUT[raw[0]]
+	if x == 0 {
+		return false
+	}
+	if n == 1 {
+		return x <= 26
+	}
+	y := identCharIdxLUT[raw[1]]
+	if y == 0 {
+		return false
+	}
+	// Only the letter codes are in 1..26. Keep the smallest valid
+	// code to require a letter anywhere, including the first pair.
+	least := min(x, y)
+	for _, c := range raw[2:] {
+		z := identCharIdxLUT[c]
+		if z == 0 {
 			return false
 		}
-		if idx <= 26 {
-			hasAlpha = true
+		idx := uint16(x)*identStride + uint16(y)
+		if eng.identRejectPairs[idx]>>(z&63)&1 != 0 {
+			return false
 		}
-		if i == 0 {
-			i0 = idx
-		} else if i == 1 {
-			i1 = idx
-		} else {
-			id := (int(i0)-1)*1444 + (int(i1)-1)*38 + (int(idx) - 1)
-			if (eng.identReject3Gram[id>>6] & (uint64(1) << (id & 63))) != 0 {
-				return false
-			}
-			i0 = i1
-			i1 = idx
-		}
+		least = min(least, z)
+		x, y = y, z
 	}
-	return hasAlpha
+	return least <= 26
 }
 
 // evaluateSegmentVector runs the single-pass minirehs/ragel compiled program and byte morphology
@@ -509,7 +511,7 @@ func (projection payloadProjection) projectScannedSegment(
 	outSum *segmentSummary,
 	v2 *PVec2x, pending *pendingSpectrum,
 ) (primitives bool) {
-	ws.witness.ready = false
+	ws.witness.ready, ws.witness.morphologyOnly = false, false
 	outSum.serializedContent = 0
 	outSum.benignSerialized = false
 	if len(seg) == 0 {
@@ -562,13 +564,7 @@ func (projection payloadProjection) projectScannedSegment(
 	if !zeroChains {
 		numC := eng.prog.NumChains()
 		clear(ws.chainScores[:min(numC, maxEmbedChains)])
-		activeMask := ws.sc.TrackActiveChainMask(ragel.TrackRaw)
-		if hasDec {
-			activeMask |= ws.sc.TrackActiveChainMask(ragel.TrackDecoded)
-		}
-		if hasB64 {
-			activeMask |= ws.sc.TrackActiveChainMask(ragel.TrackBase64)
-		}
+		activeMask := activeChainMask(ws.sc, hasDec, hasB64)
 		if numC < maxEmbedChains {
 			activeMask &= (uint64(1) << numC) - 1
 		}
@@ -643,25 +639,14 @@ func (projection payloadProjection) projectScannedSegment(
 		origLen = len(morphSrc)
 	}
 
-	half := n / 2
-	digits, alphas, uppers, lowers, hexChars, b64Chars := st.Digits, st.Alphas, st.Uppers, st.Lowers, st.HexChars, st.B64Chars
-	spaces, weirdSpaces, ctrls, highBytes, symbols, distinctSyms := st.Spaces, st.WeirdSpaces, st.Ctrls, st.HighBytes, st.Symbols, st.DistinctSyms
+	spaces, weirdSpaces, ctrls, highBytes, symbols := st.Spaces, st.WeirdSpaces, st.Ctrls, st.HighBytes, st.Symbols
 	slashes, backslashes, quotesSingle, quotesDouble, quotesTick := st.Slashes, st.Backslashes, st.QuotesSingle, st.QuotesDouble, st.QuotesTick
-	vowels, caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := st.Vowels, st.CaseFlips, st.AlphaAdj, st.RepeatAdj, st.PeriodicAdj, st.TokenSwitches
-	maxNest := st.RawMaxBracketNest
+	vowels, alphas, uppers := st.Vowels, st.Alphas, st.Uppers
 	bracketImbalance := st.RawBracketImb
 	fn := float64(n)
 	validUTF8 := highBytes == 0 || st.ValidUTF8
 
-	// Group 1A [0..7]
-	_ = hexChars
-	v2[DimNumericPurity] = computeNumericPurityTrack(ws.sc, eng, n, digits, symbols, alphas)
-	v2[DimAlphaIdentPurity] = computeAlphaIdentPurityTrack(ws.sc, eng, n, alphas, digits, symbols, spaces)
-	v2[DimHashLike] = computeHashUUIDLikeTrack(ws.sc, eng, digits, alphas)
-	v2[DimB64JWTLike] = computeB64JWTLikeTrack(ws.sc, eng, n, b64Chars, uppers, lowers, digits, caseFlips, ws.cv.b64Len)
-	if v2[DimB64JWTLike] >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
-		v2[DimAlphaIdentPurity] = 0.28
-	}
+	eng.projectByteStats(ws.sc, n, origLen, ws.cv.b64Len, v2)
 	v2[DimStructuredLike] = computeStructuredLikeTrack(
 		ws.sc, ragel.TrackRaw, eng,
 		ws.sc.TrackHasFlag(ragel.TrackRaw, flags.xmlCloseTag),
@@ -675,62 +660,13 @@ func (projection payloadProjection) projectScannedSegment(
 	}
 	v2[DimBinaryCtrlRatio] = clamp01(rawBin * 2.5)
 
-	// Group 1B [8..15]
-	if origLen < len(scalarLenLog) {
-		v2[DimPayloadLenLog] = scalarLenLog[origLen]
-	} else {
-		v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
-	}
-	v2[DimShannonEntropy] = clamp01(shannonEntropyMasked(&st.Freq, &st.RawByteMask, n) / 8.0)
-	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
-		v2[DimEntropyJump] = clamp01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
-	}
-	denomSym := n
-	if denomSym > 20 {
-		denomSym = 20
-	}
-	v2[DimSymbolRichness] = clamp01(float64(distinctSyms) / float64(denomSym))
-	v2[DimSymbolDensity] = clamp01(float64(symbols) / fn)
-	if alphaAdj > 0 {
-		v2[DimCaseFlipRate] = clamp01(float64(caseFlips) / float64(alphaAdj) * 1.6)
-	}
-	if n > 2 {
-		runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
-		v2[DimRepeatRunRatio] = clamp01(runScore)
-		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
-	}
-
-	// Group 1C [16..23]
-	v2[DimURLEncodeDensity] = clamp01(float64(ws.cv.urlEncBytes) / math.Max(float64(len(seg)), 1.0) * 1.5)
-	nestScore := float64(ws.cv.nestedLayers) * 0.45
-	if ws.cv.hexUniEsc > 0 {
-		nestScore += 0.30
-	}
-	if ws.cv.htmlEntCount > 0 {
-		nestScore += 0.25
-	}
-	if ws.cv.b64Len >= 8 && v2[DimB64JWTLike] < 0.85 {
-		nestScore += 0.25
-	}
-	v2[DimNestedEncodeDepth] = clamp01(nestScore)
-
-	totalQuotes := quotesSingle + quotesDouble + quotesTick
-	quoteScore := float64(totalQuotes) / math.Max(fn, 8.0) * 2.4
 	unclosedQ := docUnclosedQuote
 	realBImb := docBracketImb
 	if len(morphSrc) < len(fullDoc) {
 		unclosedQ = quotesSingle%2 == 1 || quotesDouble%2 == 1 || quotesTick%2 == 1
 		realBImb = bracketImbalance
 	}
-	if unclosedQ {
-		if !(quotesSingle == 1 && quotesDouble == 0 && quotesTick == 0 && spaces >= 2 && ws.sc.TrackHasFlag(ragel.TrackRaw, flags.morphApostropheProse)) {
-			quoteScore += 0.58
-		}
-	} else if quoteScore > 0.42 {
-		quoteScore = 0.42
-	}
-	v2[DimQuoteImbalance] = clamp01(quoteScore)
-	v2[DimBracketNesting] = clamp01(float64(minInt(maxNest, 4))*0.14 + float64(realBImb)*0.28)
+	eng.projectEncodingAndDelimiters(ws.sc, &ws.cv, len(seg), n, unclosedQ, realBImb, v2)
 
 	var normView []byte
 	decViewActive := st.HasDecoded && len(ws.sc.NormBytes()) > 0
@@ -750,12 +686,7 @@ func (projection payloadProjection) projectScannedSegment(
 				isCleanMinJS = false
 				isCleanSrcCode = false
 			}
-			if v2[DimStructuredLike] < 0.50 && trackHasByte(ws.sc, ragel.TrackDecoded, ' ') && v2[DimNaturalTextLike] < 0.72 && !st.HasAnyActiveByte(true, &maskDecNatInvalid) {
-				nHigh := st.NormHighBytes
-				if nt := computeNaturalTextLike(st.NormLen, nHigh == 0 || st.NormValidUTF8, nHigh, st.NormAlphas, st.NormVowels, st.NormSpaces, st.NormSymbols); nt > v2[DimNaturalTextLike] {
-					v2[DimNaturalTextLike] = nt
-				}
-			}
+			projectNormalizedText(ws.sc, v2)
 		}
 	} else if uppers == 0 {
 		normView = morphSrc
@@ -801,16 +732,6 @@ func (projection payloadProjection) projectScannedSegment(
 		v2[DimWeirdWhitespace] = clamp01(float64(weirdSpaces+ws.cv.commentHits) / float64(spaces+ws.cv.commentHits))
 	}
 	v2[DimEscapeDensity] = clamp01(float64(backslashes+ws.cv.hexUniEsc) / math.Max(fn, 6.0) * 4.0)
-	if half >= 4 {
-		var l1 float64
-		tailN := float64(n - half)
-		headN := float64(half)
-		for r := 0; r < 6; r++ {
-			l1 += math.Abs(float64(st.HeadRoles[r])/headN - float64(st.TailRoles[r])/tailN)
-		}
-		v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
-	}
-
 	// Without chain activity the operator scores and the merged bigram
 	// matrix above are zero. Stand-alone flags, literal syntax, packing
 	// and binary density can still change the vector. Document and
@@ -833,7 +754,7 @@ func (projection payloadProjection) projectScannedSegment(
 			v2[Dim2xSuppressCleanStruct] = .95
 		}
 		if st.BytesTotal == n && !mayHaveGhostBits(st.RawByteMask) {
-			if cm, ok := inspectMaskedClassical(morphSrc, st.RawByteMask, n, true); !ok && cm.serialized == 0 {
+			if cm, ok := inspectClassicalView(morphSrc, "", st.RawByteMask, n, true, absentClassical(ws.sc, ragel.TrackRaw, eng)); !ok && cm.serialized == 0 {
 				ws.witness = segmentWitness{ready: true, decodedReady: true}
 			}
 		}
@@ -844,7 +765,7 @@ func (projection payloadProjection) projectScannedSegment(
 	// Project zero-prim v0.3.5 GhostBits, compressed/multi-format deserialization, and classical CWE
 	// state-machine witnesses into [0..127] without perturbing already-scored Ragel primitives.
 	if !outSum.inCodeFence && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc && outSum.docArticleSignal < 0.50 {
-		if projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive, ws) {
+		if eng.projectGhostBitsAndClassicalVector(v2, &act, outSum, morphSrc, normView, decViewActive, ws) {
 			primitives = true
 		}
 		ws.witness.ready = len(morphSrc) == len(seg) && st.BytesTotal == len(seg)
@@ -907,10 +828,10 @@ func (projection payloadProjection) projectScannedSegment(
 				if act.cleanSystemd {
 					cfgLogScore = 0.94
 				} else {
-					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && possibleLogDocument(st, false, morphSrc) {
+					if st.Freq[0] == 0 && n >= 24 && st.HasAnyRawByte(&maskCfgLogCand) && possibleTrackLog(ws.sc, false, morphSrc, flags.logEscapedSpace) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(morphSrc)) * 0.01
 					}
-					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && possibleLogDocument(st, true, normView) {
+					if cfgLogScore == 0 && decViewActive && ws.cv.urlEncBytes >= 3 && len(normView) >= 24 && st.HasAnyActiveByte(true, &maskCfgLogCand) && possibleTrackLog(ws.sc, true, normView, flags.logEscapedSpace) {
 						cfgLogScore = float32(ws.cfgLogEval.evalBytes(normView)) * 0.01
 					}
 				}
@@ -1059,18 +980,8 @@ func (projection payloadProjection) projectScannedSegment(
 	// 76: suppress_prose
 	if !act.isExplicitSelectStarStmt && validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
 		v2[DimCommentNullSignal] < 0.25 && v2[Dim2xEvasionPackerObfusc] < 0.30 && v2[Dim2xFormatProtoAnomaly] < 0.30 {
-		decCleanProse := ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0 &&
-			v2[DimNaturalTextLike] >= 0.72 && !st.HasAnyActiveByte(!rawOnly, &maskDecCleanProseInvalid)
-		if ((spaces >= 4 || (!rawOnly && st.NormBlanks >= 4)) && outSum.proseSignal >= 0.33) ||
-			(v2[DimNaturalTextLike] >= 0.68 && v2[DimSymbolDensity] < 0.14) || decCleanProse {
-			if v2[Dim2xSuppressProse] < 0.94 {
-				v2[Dim2xSuppressProse] = 0.94
-			}
-			if decCleanProse {
-				v2[DimNestedEncodeDepth] = 0
-				v2[DimURLEncodeDensity] *= 0.25
-			}
-		}
+		suppressPlainText(st, !rawOnly, ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0,
+			spacedProse(spaces, !rawOnly, st, outSum.proseSignal), v2)
 	}
 	// URI suppression can change the prefix only via the high-score
 	// identity-purity adjustment below. It never selects a damping
@@ -1079,50 +990,16 @@ func (projection payloadProjection) projectScannedSegment(
 	needPurity := maxAtk >= 0.70 && v2[DimAlphaIdentPurity] != 0
 	if projection == fullProjection || needPurity {
 		// 80: suppress_safe_uri
-		var safeURIPunctOK bool
-		if rawOnly {
-			safeURIPunctOK = quotesSingle == 0 && quotesTick == 0 && st.Freq['<']+st.Freq['>']+st.Freq['|'] == 0
-		} else {
-			safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
-		}
 		if regexRuleScore < 0.80 && cfgLogScore < 0.80 && act.crlfScore < 0.70 && reconScore < 0.50 && v2[DimPrimSSRFNetScheme] == 0 && v2[DimPrimPathTraversal] == 0 && v2[DimPrimXSSEventProto] == 0 &&
 			v2[DimPrimXSSTagDOM] == 0 && v2[DimQuoteImbalance] < 0.45 && act.redirScore == 0 && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 &&
-			act.obfSSRF == 0 && safeURIPunctOK && !flagTmplDelims {
-			trimSt := trackTrimStats(st, !rawOnly)
-			var noSpaces bool
-			var slashCnt int
-			var checkEmailOrTS bool
-			if rawOnly {
-				noSpaces = st.Freq[' '] == 0 || trimSt.TrimSpaces == 0
-				slashCnt = slashes
-				checkEmailOrTS = st.Freq['@'] > 0 || st.Freq[':'] > 0 || st.Freq['-'] >= 2 || slashes >= 2
-			} else {
-				noSpaces = st.NormBlanks == 0 || trimSt.TrimSpaces == 0
-				slashCnt = st.NormSlashes
-				checkEmailOrTS = true
-			}
-			normIsHTTP := noSpaces && ws.sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP)
-			normIsCleanPath := trimSt.TrimLen >= 4 && ws.sc.TrackHasFlag(activeTr, flags.cleanSingleSlashPath) &&
-				slashCnt >= 2 && noSpaces && v2[DimPrimSensitivePath] == 0
-			if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !ws.sc.TrackHasFlag(activeTr, flags.trimPfxDoubleSlash) {
-				v2[Dim2xSuppressSafeURI] = 0.92
-			} else if checkEmailOrTS && isCleanEmailOrTimestampTrack(ws.sc, activeTr, eng) {
-				v2[Dim2xSuppressSafeURI] = 0.95
-			}
+			act.obfSSRF == 0 && !flagTmplDelims {
+			suppressSafeURI(ws.sc, eng, activeTr, v2)
 		}
 	}
 	// 81: suppress_clean_struct
 	if regexRuleScore < 0.80 && cfgLogScore < 0.80 && !flagTmplDelims && maxCorePrim == 0 && v2[DimPrimSQLDML] < 0.35 && v2[DimPrimPromptInj] == 0 && act.dJava == 0 && act.dPHPPy == 0 &&
 		v2[Dim2xEvasionPackerObfusc] == 0 && v2[Dim2xFormatProtoAnomaly] == 0 && act.jwtTamper == 0 && v2[Dim2xSuppressArticleHTML] < 0.60 {
-		if v2[DimB64JWTLike] >= 0.85 && st.RawTrim.LastByte != '.' {
-			v2[Dim2xSuppressCleanStruct] = 0.95
-		} else if v2[DimStructuredLike] >= 0.85 && v2[DimQuoteImbalance] < 0.50 {
-			v2[Dim2xSuppressCleanStruct] = 0.90
-			if v2[DimURLEncodeDensity] < 0.65 {
-				v2[DimNestedEncodeDepth] = 0
-				v2[DimURLEncodeDensity] *= 0.25
-			}
-		}
+		suppressCleanStructure(st, v2)
 	}
 
 	// 82: multi_prim_confirm & 83: short_probe_risk
@@ -1175,6 +1052,180 @@ func (projection payloadProjection) projectScannedSegment(
 	return primitives
 }
 
+// Encoding density refers to the original segment. Quotes and nesting
+// refer to the morphology window, which can be a smaller focused span.
+func (eng *payloadRulesEngine) projectEncodingAndDelimiters(
+	sc *ragel.Scratch, cv *canonicalView, segmentBytes, focusBytes int,
+	unclosedQuote bool, bracketImbalance int, v2 *PVec2x,
+) {
+	st := &sc.Stats
+	quotesSingle, quotesDouble, quotesTick := st.QuotesSingle, st.QuotesDouble, st.QuotesTick
+	// Group 1C [16..23]
+	v2[DimURLEncodeDensity] = clamp01(float64(cv.urlEncBytes) / math.Max(float64(segmentBytes), 1.0) * 1.5)
+	nestScore := float64(cv.nestedLayers) * 0.45
+	if cv.hexUniEsc > 0 {
+		nestScore += 0.30
+	}
+	if cv.htmlEntCount > 0 {
+		nestScore += 0.25
+	}
+	if cv.b64Len >= 8 && v2[DimB64JWTLike] < 0.85 {
+		nestScore += 0.25
+	}
+	v2[DimNestedEncodeDepth] = clamp01(nestScore)
+
+	totalQuotes := quotesSingle + quotesDouble + quotesTick
+	quoteScore := float64(totalQuotes) / math.Max(float64(focusBytes), 8.0) * 2.4
+	if unclosedQuote {
+		if !(quotesSingle == 1 && quotesDouble == 0 && quotesTick == 0 && st.Spaces >= 2 && sc.TrackHasFlag(ragel.TrackRaw, eng.flags.morphApostropheProse)) {
+			quoteScore += 0.58
+		}
+	} else if quoteScore > 0.42 {
+		quoteScore = 0.42
+	}
+	v2[DimQuoteImbalance] = clamp01(quoteScore)
+	v2[DimBracketNesting] = clamp01(float64(minInt(st.RawMaxBracketNest, 4))*0.14 + float64(bracketImbalance)*0.28)
+}
+
+func projectNormalizedText(sc *ragel.Scratch, v2 *PVec2x) {
+	st := &sc.Stats
+	if v2[DimStructuredLike] < 0.50 && trackHasByte(sc, ragel.TrackDecoded, ' ') && v2[DimNaturalTextLike] < 0.72 && !st.HasAnyActiveByte(true, &maskDecNatInvalid) {
+		nHigh := st.NormHighBytes
+		if nt := computeNaturalTextLike(st.NormLen, nHigh == 0 || st.NormValidUTF8, nHigh, st.NormAlphas, st.NormVowels, st.NormSpaces, st.NormSymbols); nt > v2[DimNaturalTextLike] {
+			v2[DimNaturalTextLike] = nt
+		}
+	}
+}
+
+func spacedProse(spaces int, decoded bool, st *ragel.StreamStats, score float32) bool {
+	return (spaces >= 4 || decoded && st.NormBlanks >= 4) && score >= 0.33
+}
+
+func raisePlainTextSuppression(v2 *PVec2x) {
+	if v2[Dim2xSuppressProse] < 0.94 {
+		v2[Dim2xSuppressProse] = 0.94
+	}
+}
+
+// URL-encoded prose can also reduce the encoding coordinates. Preserve
+// the distinction between the active track and a plain text signal.
+func suppressPlainText(st *ragel.StreamStats, decoded, allowEncodedProse, proseSignal bool, v2 *PVec2x) {
+	decCleanProse := allowEncodedProse &&
+		v2[DimNaturalTextLike] >= 0.72 && !st.HasAnyActiveByte(decoded, &maskDecCleanProseInvalid)
+	if proseSignal ||
+		(v2[DimNaturalTextLike] >= 0.68 && v2[DimSymbolDensity] < 0.14) || decCleanProse {
+		raisePlainTextSuppression(v2)
+		if decCleanProse {
+			v2[DimNestedEncodeDepth] = 0
+			v2[DimURLEncodeDensity] *= 0.25
+		}
+	}
+}
+
+// Use the active track for URI punctuation, paths and identifiers. The
+// raw URI score can still contribute when normalization was active.
+func suppressSafeURI(sc *ragel.Scratch, eng *payloadRulesEngine, activeTr ragel.TrackKind, v2 *PVec2x) {
+	st, flags := &sc.Stats, &eng.flags
+	rawOnly := activeTr == ragel.TrackRaw
+	slashes := st.Slashes
+	var safeURIPunctOK bool
+	if rawOnly {
+		safeURIPunctOK = st.QuotesSingle == 0 && st.QuotesTick == 0 && st.Freq['<']+st.Freq['>']+st.Freq['|'] == 0
+	} else {
+		safeURIPunctOK = !st.HasAnyActiveByte(true, &maskSafeURIInvalid)
+	}
+
+	if !safeURIPunctOK {
+		return
+	}
+	trimSt := trackTrimStats(st, !rawOnly)
+	var noSpaces bool
+	var slashCnt int
+	var checkEmailOrTS bool
+	if rawOnly {
+		noSpaces = st.Freq[' '] == 0 || trimSt.TrimSpaces == 0
+		slashCnt = slashes
+		checkEmailOrTS = st.Freq['@'] > 0 || st.Freq[':'] > 0 || st.Freq['-'] >= 2 || slashes >= 2
+	} else {
+		noSpaces = st.NormBlanks == 0 || trimSt.TrimSpaces == 0
+		slashCnt = st.NormSlashes
+		checkEmailOrTS = true
+	}
+	normIsHTTP := noSpaces && sc.TrackHasFlag(activeTr, flags.uriSchemeHTTP)
+	normIsCleanPath := trimSt.TrimLen >= 4 && sc.TrackHasFlag(activeTr, flags.cleanSingleSlashPath) &&
+		slashCnt >= 2 && noSpaces && v2[DimPrimSensitivePath] == 0
+	if (v2[DimURIPathLike] >= 0.85 || normIsHTTP || normIsCleanPath) && !sc.TrackHasFlag(activeTr, flags.trimPfxDoubleSlash) {
+		v2[Dim2xSuppressSafeURI] = 0.92
+	} else if checkEmailOrTS && isCleanEmailOrTimestampTrack(sc, activeTr, eng) {
+		v2[Dim2xSuppressSafeURI] = 0.95
+	}
+}
+
+func suppressCleanStructure(st *ragel.StreamStats, v2 *PVec2x) {
+	if v2[DimB64JWTLike] >= 0.85 && st.RawTrim.LastByte != '.' {
+		v2[Dim2xSuppressCleanStruct] = 0.95
+	} else if v2[DimStructuredLike] >= 0.85 && v2[DimQuoteImbalance] < 0.50 {
+		v2[Dim2xSuppressCleanStruct] = 0.90
+		if v2[DimURLEncodeDensity] < 0.65 {
+			v2[DimNestedEncodeDepth] = 0
+			v2[DimURLEncodeDensity] *= 0.25
+		}
+	}
+}
+
+// projectByteStats writes the byte statistics shared by every scanned
+// field and segment. Its denominators use the selected morphology span
+// except for the length coordinate, which also accounts for its document.
+func (eng *payloadRulesEngine) projectByteStats(sc *ragel.Scratch, n, origLen, b64Len int, v2 *PVec2x) {
+	st := &sc.Stats
+	half := n / 2
+	digits, alphas, uppers, lowers, b64Chars := st.Digits, st.Alphas, st.Uppers, st.Lowers, st.B64Chars
+	symbols, distinctSyms := st.Symbols, st.DistinctSyms
+	caseFlips, alphaAdj, repeatAdj, periodicAdj, tokenSwitches := st.CaseFlips, st.AlphaAdj, st.RepeatAdj, st.PeriodicAdj, st.TokenSwitches
+	fn := float64(n)
+	v2[DimNumericPurity] = computeNumericPurityTrack(sc, eng, n, digits, symbols, alphas)
+	v2[DimAlphaIdentPurity] = computeAlphaIdentPurityTrack(sc, eng, n, alphas, digits, symbols, st.Spaces)
+	v2[DimHashLike] = computeHashUUIDLikeTrack(sc, eng, digits, alphas)
+	v2[DimB64JWTLike] = computeB64JWTLikeTrack(sc, eng, n, b64Chars, uppers, lowers, digits, caseFlips, b64Len)
+	if v2[DimB64JWTLike] >= 0.85 && v2[DimAlphaIdentPurity] > 0.28 {
+		v2[DimAlphaIdentPurity] = 0.28
+	}
+	// Group 1B [8..15]
+	if origLen < len(scalarLenLog) {
+		v2[DimPayloadLenLog] = scalarLenLog[origLen]
+	} else {
+		v2[DimPayloadLenLog] = clamp01(math.Log1p(float64(origLen)) / math.Log1p(4096.0))
+	}
+	v2[DimShannonEntropy] = clamp01(rawHistogramEntropy(sc, n) / 8.0)
+	if st.HasWinEntropy && st.MaxWinEntropy > st.MinWinEntropy {
+		v2[DimEntropyJump] = clamp01((st.MaxWinEntropy - st.MinWinEntropy) / 5.0)
+	}
+	denomSym := n
+	if denomSym > 20 {
+		denomSym = 20
+	}
+	v2[DimSymbolRichness] = clamp01(float64(distinctSyms) / float64(denomSym))
+	v2[DimSymbolDensity] = clamp01(float64(symbols) / fn)
+	if alphaAdj > 0 {
+		v2[DimCaseFlipRate] = clamp01(float64(caseFlips) / float64(alphaAdj) * 1.6)
+	}
+	if n > 2 {
+		runScore := math.Max(float64(repeatAdj)/float64(n-1), 0.75*float64(periodicAdj)/float64(n-1))
+		v2[DimRepeatRunRatio] = clamp01(runScore)
+		v2[DimTokenSwitchRate] = clamp01(float64(tokenSwitches) / float64(n-1) * 1.4)
+	}
+
+	if half >= 4 {
+		var l1 float64
+		tailN := float64(n - half)
+		headN := float64(half)
+		for r := 0; r < 6; r++ {
+			l1 += math.Abs(float64(st.HeadRoles[r])/headN - float64(st.TailRoles[r])/tailN)
+		}
+		v2[DimHeadTailDiverge] = clamp01(l1 * 0.5)
+	}
+}
+
 var nonScalarBytes = func() [4]uint64 {
 	m := ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_+-")
 	for i := range m {
@@ -1197,23 +1248,24 @@ func projectSpectrum(v *PVec2x, st *ragel.StreamStats, n int, bg *[ragel.MaxCate
 	projectViewSketch(v, st, normalized, base64, pending)
 }
 
-// Most clean scalars are at most 24 bytes. Save the exact rolling
-// gram keys while counting. The first key is a trigram and each
+// Decimal scalars stop at 24 bytes. The longest accepted hex digest
+// needs 62 rolling keys. The first key is a trigram and each
 // subsequent key also contains the three-byte suffix. Neither the
 // ranker nor the winners need to read the input a second time.
 const (
-	maxPendingScalar = 24
-	maxPendingRaw    = 128
+	maxPendingDecimal = 24
+	maxPendingScalar  = 64
+	maxPendingRaw     = 768
 )
 
-type rollingGramKeys [maxPendingRaw - 2]uint32
+type rollingGramKeys [maxPendingScalar - 2]uint32
 
 type pendingSpectrum struct {
-	packed            uint64
-	n                 int
-	normalized, merge bool
-	grams             *rollingGramKeys
-	rawCount          uint8
+	packed                            uint64
+	n                                 int
+	normalized, merge, normalizedKeys bool
+	packedKeyBytes                    uint16
+	grams                             []uint32
 }
 
 func (p *pendingSpectrum) finishScalar(v []float32) {
@@ -1262,11 +1314,39 @@ func projectGramKeys(dst *[SketchDimCount]float32, keys []uint32) {
 	normalizeGram(dst)
 }
 
+// Packed keys contain the complete four-gram at each group boundary.
+// Recover intermediate keys from adjacent words, preserving the exact
+// sequence of float32 updates. Only the last group may be partial.
+func projectRegionGrams(dst *[SketchDimCount]float32, keys []uint32, n uint16) {
+	if n == 0 {
+		projectGramKeys(dst, keys)
+		return
+	}
+	clear(dst[:])
+	prev := keys[0]
+	sketchGram3(uint64(prev>>8), dst)
+	sketchGram4(uint64(prev), dst)
+	sketchGram3(uint64(prev&0xffffff), dst)
+	left := int(n) - 4
+	for _, key := range keys[1:] {
+		count := min(4, left)
+		word := uint64(prev)<<32 | uint64(key<<uint((4-count)*8))
+		for j := 1; j <= count; j++ {
+			gram := uint32(word >> uint((4-j)*8))
+			sketchGram4(uint64(gram), dst)
+			sketchGram3(uint64(gram&0xffffff), dst)
+		}
+		prev = key
+		left -= count
+	}
+	normalizeGram(dst)
+}
+
 func projectViewSketch(v2 *PVec2x, st *ragel.StreamStats, decViewActive bool, b64Sk *[SketchDimCount]float32, pending *pendingSpectrum) {
-	if decViewActive {
+	if pending != nil && pending.normalizedKeys == decViewActive && len(pending.grams) != 0 {
+		projectRegionGrams((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams, pending.packedKeyBytes)
+	} else if decViewActive {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.NormSketch12[:])
-	} else if pending != nil && pending.rawCount != 0 {
-		projectGramKeys((*[SketchDimCount]float32)(v2[SketchDimStart:]), pending.grams[:pending.rawCount])
 	} else {
 		copy(v2[SketchDimStart:SketchDimStart+SketchDimCount], st.RawSketch12[:])
 	}
@@ -1452,7 +1532,6 @@ var (
 var (
 	classSyntax = ragel.BuildByteSetMask("*+?{")
 	slashSyntax = ragel.BuildByteSetMask("^[$*+?{|")
-	logSyntax   = ragel.BuildByteSetMask("\n\\")
 )
 
 func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
@@ -1524,7 +1603,7 @@ func possibleRegexDocument(st *ragel.StreamStats, decoded bool, data []byte) boo
 func possibleSpaceOverflow(data []byte) bool {
 	// Keep lookahead bounded by the raw lexer budget. Oversize
 	// documents may still contain a short block after trimming.
-	if len(data) > 16384+configPendingSpace {
+	if len(data) > configLogByteLimit+configPendingSpace {
 		return true
 	}
 	const stride = configPendingSpace + 1 - 3
@@ -1537,17 +1616,41 @@ func possibleSpaceOverflow(data []byte) bool {
 }
 
 func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool {
+	return possibleLogView(st, decoded, data, true)
+}
+
+func possibleTrackLog(sc *ragel.Scratch, decoded bool, data []byte, escapedWS ragel.FlagID) bool {
+	tr := ragel.TrackRaw
+	if decoded {
+		tr = ragel.TrackDecoded
+	}
+	return possibleLogView(&sc.Stats, decoded, data, sc.TrackHasFlag(tr, escapedWS))
+}
+
+func possibleLogView(st *ragel.StreamStats, decoded bool, data []byte, escapedSpace bool) bool {
 	trim, mask, spaces := &st.RawTrim, &st.RawByteMask, st.Spaces
 	if decoded {
 		trim, mask, spaces = &st.NormTrim, &st.NormByteMask, st.NormSpaces
 	}
-	// The core lexer terminates on either of these even on the JSON
-	// unescaped track. Long whitespace gaps can imply a newline.
-	if trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
+	// Trimming cannot discard non-space bytes. A document over the
+	// raw limit also exceeds the shorter JSON-unescape limit.
+	if len(data)-spaces > configLogByteLimit || trim.FirstByte == '<' || mask[1]&(1<<('`'-64)) != 0 {
 		return false
 	}
-	if st.HasAnyActiveByte(decoded, &logSyntax) || spaces > configPendingSpace && possibleSpaceOverflow(data) {
+	if mask[0]&(1<<'\n') != 0 || spaces > configPendingSpace && possibleSpaceOverflow(data) {
 		return true
+	}
+	// Only these escapes can add whitespace to the JSON view. Keep
+	// the lexer on a possible escape (including an escaped backslash
+	// before n, r or t), or when no track observations are available.
+	escaped := mask[1]&(1<<('\\'-64)) != 0 && len(data) <= configJSONByteLimit
+	if escaped && escapedSpace {
+		return true
+	}
+	// A single structured log needs a space, an opening bracket
+	// or a level/key assignment. JSON escapes cannot create these.
+	if mask[0]&(1<<' '|1<<'=') == 0 && mask[1]&(1<<('['-64)) == 0 {
+		return false
 	}
 	// Only isStructuredLogLineBounded can score a single line. Inspect
 	// fixed prefix positions and the already collected presence mask.
@@ -1563,6 +1666,15 @@ func possibleLogDocument(st *ragel.StreamStats, decoded bool, data []byte) bool 
 		if trim.FirstByte == '[' || mask[0]&access == access {
 			return true
 		}
+	}
+	if escaped {
+		// Escape removal may shift positions, but cannot introduce a
+		// date, month or logfmt initial. Keep every possible first byte.
+		switch asciiLowerLUT[trim.FirstByte] {
+		case '1', '2', 't', 'l', 'j', 'f', 'm', 'a', 's', 'o', 'n', 'd':
+			return true
+		}
+		return false
 	}
 	switch asciiLowerLUT[trim.FirstByte] {
 	case '1', '2':
@@ -1647,6 +1759,20 @@ func init() {
 		entropyLog2LUT[i] = l
 		entropyCLog2CLUT[i] = float64(i) * l
 	}
+}
+
+// A region may have computed entropy with its histogram. Older scanners
+// and arbitrary spans still use the same ordered sparse reduction.
+func rawHistogramEntropy(sc *ragel.Scratch, n int) float64 {
+	st := &sc.Stats
+	if n == st.BytesTotal {
+		if q, ok := any(sc).(interface{ CachedRawEntropy() (float64, bool) }); ok {
+			if h, valid := q.CachedRawEntropy(); valid {
+				return h
+			}
+		}
+	}
+	return shannonEntropyMasked(&st.Freq, &st.RawByteMask, n)
 }
 
 func shannonEntropyMasked(freq *[256]uint16, mask *[4]uint64, total int) float64 {

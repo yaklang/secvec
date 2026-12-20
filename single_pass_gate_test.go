@@ -143,3 +143,39 @@ func TestFourteenBacktickMarkdownFenceSingleToggle(t *testing.T) {
 		t.Fatalf("expected 14-backtick fenced doc not to classify as DominantGenre=attack; report=%+v", rep)
 	}
 }
+
+// Once a relative reference is invalid, later matches still belong to
+// their own fence and track. Only additional reference windows are inert.
+func TestRelativeReferenceGuard(t *testing.T) {
+	eng := getRulesEngine()
+	ws := eng.acquireWorkspace()
+	defer eng.releaseWorkspace(ws)
+	f := &eng.flags
+	for _, tc := range []struct {
+		raw               string
+		start             ragel.ContextFlag
+		track             ragel.TrackKind
+		unfenced, invalid bool
+	}{
+		{"(../../images/banner.png)", 0, ragel.TrackRaw, true, false},
+		{"../guide.md", 0, ragel.TrackRaw, true, true},
+		{"../guide.md", ragel.CtxMarkdownFence, ragel.TrackRaw, false, true},
+		{"../guide.md\n" + strings.Repeat("`", 3) + "\n../index.md", ragel.CtxMarkdownFence, ragel.TrackRaw, true, true},
+		{"%2E%2E%2Fdocs%2Fguide.md", 0, ragel.TrackDecoded, true, true},
+		{"%28..%2F..%2Fimages%2Fbanner.png%29", 0, ragel.TrackDecoded, true, false},
+		{strings.Repeat("../", 64) + "path", 0, ragel.TrackRaw, true, true},
+		{"(../docs/readme)", 0, ragel.TrackRaw, true, false},
+	} {
+		b := []byte(tc.raw)
+		err := eng.prog.ScanStreamBatch([][]byte{b}, tc.start, ragel.StreamOptions{
+			EnableInlineDecode: true, MaxDecodeBytes: 8192, SkipLegacyMaterialize: true,
+		}, []*ragel.Scratch{ws.sc})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sc := ws.sc
+		if !sc.TrackHasFlag(tc.track, f.hasDotDotSlash) || sc.TrackHasFlag(tc.track, f.relPathInvalid) != tc.invalid || sc.TrackHasUnfencedFlag(tc.track, f.hasDotDotSlash) != tc.unfenced {
+			t.Fatalf("reference %q track %d start %d observed=%v invalid=%v unfenced=%v", tc.raw, tc.track, tc.start, sc.TrackHasFlag(tc.track, f.hasDotDotSlash), sc.TrackHasFlag(tc.track, f.relPathInvalid), sc.TrackHasUnfencedFlag(tc.track, f.hasDotDotSlash))
+		}
+	}
+}

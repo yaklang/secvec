@@ -16,9 +16,9 @@ func (m *docContextModule) descriptorLiterals(b *ragel.Builder) {
 	id := b.RegisterTrackState("descriptor_literal", false, func() ragel.TrackState {
 		return &descriptorLiteral{flag: f}
 	})
-	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) {
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
 		v := c.TrackBytes()
-		if c.Track() == ragel.TrackRaw && len(v) >= 12 && len(v) <= 512 && v[len(v)-2] == '\\' && v[len(v)-1] == 'n' {
+		if len(v) >= 12 && len(v) <= 512 && v[len(v)-2] == '\\' && v[len(v)-1] == 'n' {
 			c.EnterSubMachine(id)
 		}
 	}, "\\")

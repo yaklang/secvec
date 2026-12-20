@@ -154,15 +154,16 @@ func browserReportProxy(fd *FlowDissection, rawReq []byte) string {
 // contains just the right hand side. Permit one escaped @ between identifiers
 // in organization-scoped cookie names.
 func isMetadataKey(name string, loc ParamLocation) bool {
-	if name == "" || isSuspiciousParamKeyBytes([]byte(name)) {
+	// The alphabet below already excludes key delimiters.
+	if name == "" || reservedHTTPKey([]byte(name)) {
 		return false
 	}
 	allowOrg := loc == LocCookie
-	var window uint64
+	var prefixes uint16
 	for i := 0; i < len(name); i++ {
 		c := name[i]
-		window = window<<8 | uint64(asciiLowerLUT[c])
-		if keyWindowHit(window) {
+		prefixes = advanceKeyPrefixes(prefixes, httpKeySymbols[c].positions)
+		if prefixes&keyWords != 0 {
 			return false
 		}
 		if isASCIIAlphaByte(c) || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' {

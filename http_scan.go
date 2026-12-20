@@ -186,11 +186,19 @@ func (f *httpProtocolFlags) HasFlag(id ragel.FlagID) bool {
 	return id < ragel.MaxFlags && f[id>>6]&(1<<(id&63)) != 0
 }
 
+// Optional for versions with compiler-checked flag-only batches. A
+// general callback or a syntax observer requires the full region visit.
+type rawProtocolScanner interface {
+	ScanRawFlags([][]byte, [][ragel.FlagWords]uint64) (ragel.RegionStats, bool)
+}
+
 type requestScan struct {
 	program *ragel.Program
 	scratch *ragel.RegionScanner
 	visit   ragel.RegionVisitor
-	flags   [4]httpProtocolFlags
+	flags   [4][ragel.FlagWords]uint64
+	fast    rawProtocolScanner
+	parts   [4][]byte
 }
 
 func (s *requestScan) consume(i int, _ []byte, sc *ragel.Scratch) {
@@ -207,7 +215,7 @@ func (s *requestScan) consume(i int, _ []byte, sc *ragel.Scratch) {
 	}
 }
 
-func (s *requestScan) begin(p *ragel.Program) {
+func (s *requestScan) bind(p *ragel.Program) {
 	if s.program != p {
 		scanner, err := p.NewRegionScanner()
 		if err != nil {
@@ -216,8 +224,11 @@ func (s *requestScan) begin(p *ragel.Program) {
 		if s.scratch != nil {
 			s.scratch.Close()
 		}
-		*s = requestScan{program: p, scratch: scanner, visit: s.consume}
+		fast, _ := any(scanner).(rawProtocolScanner)
+		*s = requestScan{program: p, scratch: scanner, visit: s.consume, fast: fast}
 	}
+}
+func (s *requestScan) begin() {
 	if err := s.scratch.Begin(0, ragel.StreamOptions{SkipLegacyMaterialize: true}, ragel.RegionLimits{}, s.visit); err != nil {
 		panic(err)
 	}
@@ -234,25 +245,43 @@ func (s *requestScan) finish(stats *HTTPScanStats) {
 	if err != nil {
 		panic(err)
 	}
+	stats.addProtocol(covered)
+}
+
+func (stats *HTTPScanStats) addProtocol(covered ragel.RegionStats) {
 	stats.ProtocolCalls += covered.Batches
 	stats.ProtocolRegions += covered.Scanned
 	stats.ProtocolBytes += covered.Bytes
 }
 
 func (s *requestScan) scanWire(p *ragel.Program, data []byte, stats *HTTPScanStats) *httpProtocolFlags {
-	s.begin(p)
+	s.bind(p)
+	s.begin()
 	s.submit(0, data)
 	s.finish(stats)
-	return &s.flags[0]
+	return (*httpProtocolFlags)(&s.flags[0])
 }
 
 func (s *requestScan) scan(path, ua, body, originHost []byte, stats *HTTPScanStats) (pathState, uaState, bodyState, originState *httpProtocolFlags) {
-	s.begin(getRulesEngine().http().requestProg)
+	s.bind(getRulesEngine().http().requestProg)
 	var out [4]*httpProtocolFlags
+	defer clear(s.parts[:])
 	for i, part := range [4][]byte{path, ua, body[:min(len(body), 2048)], originHost} {
 		if len(part) > 0 {
+			s.parts[i] = part
+			out[i] = (*httpProtocolFlags)(&s.flags[i])
+		}
+	}
+	if s.fast != nil {
+		if covered, ok := s.fast.ScanRawFlags(s.parts[:], s.flags[:]); ok {
+			stats.addProtocol(covered)
+			return out[0], out[1], out[2], out[3]
+		}
+	}
+	s.begin()
+	for i, part := range s.parts {
+		if len(part) > 0 {
 			s.submit(i, part)
-			out[i] = &s.flags[i]
 		}
 	}
 	s.finish(stats)
@@ -270,19 +299,6 @@ const (
 	nameLower httpNameShape = 1 << 16
 	nameOther httpNameShape = 1 << 24
 )
-
-var httpNameByte = func() (a [256]httpNameShape) {
-	for i := 'a'; i <= 'z'; i++ {
-		a[i] = nameLower
-		a[i-'a'+'A'] = nameUpper
-	}
-	a['.'] = nameDot
-	a['_'] = nameOther
-	for c := '0'; c <= '9'; c++ {
-		a[c] = nameOther
-	}
-	return
-}()
 
 func (s httpNameShape) identifier(n int) bool {
 	// Separate type-like identifiers from ordinary labels and opaque
@@ -308,7 +324,7 @@ func screenJSONKey(k []byte) (suspicious, identifier bool) {
 		case '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\':
 			return true, false
 		}
-		shape += httpNameByte[c]
+		shape += httpKeySymbols[c].shape
 	}
 	return false, shape.identifier(len(k))
 }
@@ -343,34 +359,78 @@ func (b *httpParamBatch) flushIdentifiers() {
 	b.identifiers = b.identifiers[:0]
 }
 
-// Collect key syntax while finding the first '='. This replaces one complete
-// Ragel invocation per key. Keep a six-byte rolling ASCII window so case
-// folding never allocates and substrings crossing the key boundary cannot hit.
+// Each bit represents a matched prefix of "..", "union" or "select".
+// The next character advances all prefixes together, including overlaps.
+// Delimiters have their own one-byte pattern. The metadata grammar can
+// test just the three words and keep its distinct escape policy.
+const (
+	keyDotStart    uint16 = 1
+	keyDotEnd             = keyDotStart << (len("..") - 1)
+	keyUnionStart         = keyDotEnd << 1
+	keyUnionEnd           = keyUnionStart << (len("union") - 1)
+	keySelectStart        = keyUnionEnd << 1
+	keySelectEnd          = keySelectStart << (len("select") - 1)
+	keyDelimiter          = keySelectEnd << 1
+
+	keyStarts = keyDotStart | keyUnionStart | keySelectStart | keyDelimiter
+	keyWords  = keyDotEnd | keyUnionEnd | keySelectEnd
+)
+
+type httpKeySymbol struct {
+	shape     httpNameShape
+	positions uint16
+}
+
+var httpKeySymbols = func() (table [256]httpKeySymbol) {
+	for i := 'a'; i <= 'z'; i++ {
+		table[i].shape = nameLower
+		table[i-'a'+'A'].shape = nameUpper
+	}
+	table['.'].shape = nameDot
+	table['_'].shape = nameOther
+	for c := '0'; c <= '9'; c++ {
+		table[c].shape = nameOther
+	}
+	register := func(word string, at uint16) {
+		for i := 0; i < len(word); i++ {
+			c := word[i]
+			table[c].positions |= at
+			if c >= 'a' && c <= 'z' {
+				table[c-'a'+'A'].positions |= at
+			}
+			at <<= 1
+		}
+	}
+	register("..", keyDotStart)
+	register("union", keyUnionStart)
+	register("select", keySelectStart)
+	for _, c := range []byte{' ', '\t', '/', '%', '=', '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\'} {
+		table[c].positions |= keyDelimiter
+	}
+	return
+}()
+
 type httpKeyState struct {
-	shape      httpNameShape
-	window     uint64
-	suspicious bool
+	shape    httpNameShape
+	prefixes uint16
+}
+
+func advanceKeyPrefixes(prefixes, positions uint16) uint16 {
+	// The start bit of each word is injected independently. A shift out
+	// of one word cannot add a continuation to its neighbour.
+	return (prefixes<<1 | keyStarts) & positions
+}
+
+func (k *httpKeyState) suspicious() bool {
+	return k.prefixes&(keyWords|keyDelimiter) != 0
 }
 
 func (k *httpKeyState) step(c byte) {
-	if k.suspicious {
-		return
+	if !k.suspicious() {
+		s := httpKeySymbols[c]
+		k.shape += s.shape
+		k.prefixes = advanceKeyPrefixes(k.prefixes, s.positions)
 	}
-	switch c {
-	case ' ', '\t', '/', '%', '=', '<', '>', '\'', '"', '`', '$', '{', '}', '(', ')', ';', '|', '\\':
-		k.suspicious = true
-	default:
-		k.shape += httpNameByte[c]
-		k.window = k.window<<8 | uint64(asciiLowerLUT[c])
-		k.suspicious = keyWindowHit(k.window)
-	}
-}
-
-const keySelect uint64 = 0x73656c656374
-
-func keyWindowHit(w uint64) bool {
-	// "..", "union", "select" in network byte order.
-	return uint16(w) == 0x2e2e || w&0xffffffffff == 0x756e696f6e || w&0xffffffffffff == keySelect
 }
 
 func reservedHTTPKey(name []byte) bool {

@@ -336,6 +336,19 @@ func inspectGhostBitsWithStats(raw []byte, isFilename, allowHeaderCRLF bool, st 
 			st.NestedLayers == 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 && st.LatinFoldHits == 0 {
 			return ghostBitsMatch{}, false
 		}
+		// A single complete layer also proves an ordinary percent view
+		// when every '%' accounted for exactly one triplet and each
+		// triplet became exactly one byte. No %u, nested %, high lead,
+		// backslash escape or numeric HTML entity can remain a candidate.
+		if st.HasDecoded && st.NestedLayers == 1 && len(raw) <= 8192 &&
+			st.URLEncBytes > 0 && st.HexUniEsc == 0 && st.EvasionUnicodeHits == 0 &&
+			(m[2]|m[3]|st.NormByteMask[2]|st.NormByteMask[3]) == 0 &&
+			m[1]&(1<<('\\'-64)) == 0 && m[0]&(1<<'&'|1<<'#') != (1<<'&'|1<<'#') &&
+			st.NormByteMask[0]&(1<<'%') == 0 {
+			if n := int(st.Freq['%']); st.URLEncBytes == 3*n && len(raw)-st.NormLen == 2*n {
+				return ghostBitsMatch{}, false
+			}
+		}
 		return inspectGhostBitsMasked(raw, isFilename, allowHeaderCRLF, m, st.BytesTotal)
 	}
 	return inspectGhostBitsMasked(raw, isFilename, allowHeaderCRLF, [4]uint64{}, -1)

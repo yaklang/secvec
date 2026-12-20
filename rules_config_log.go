@@ -117,7 +117,7 @@ func (c *configLogTrackState) Reset() {
 	c.rawN = 0
 	c.sawHigh = false
 	c.utf8State = 0
-	c.rawLexer.reset(16384)
+	c.rawLexer.reset(configLogByteLimit)
 	c.unescLive = false
 	c.escPend = false
 	c.hasJSONEsc = false
@@ -136,16 +136,16 @@ func (c *configLogTrackState) stepByte(b byte) bool {
 		c.sawHigh = true
 		c.utf8State = stepUTF8StateRune(c.utf8State, b)
 	}
-	if c.rawN > 16384+64 && c.rawLexer.trimLen() > 16384 {
+	if c.rawN > configLogByteLimit+configPendingSpace && c.rawLexer.trimLen() > configLogByteLimit {
 		c.dead = true
 		return false
 	}
 
 	if !c.unescLive && b == '\\' {
 		c.unescLive = true
-		if c.rawLexer.n <= 4096 && !c.rawLexer.dead {
+		if c.rawLexer.n <= configJSONByteLimit && !c.rawLexer.dead {
 			c.unescLexer = c.rawLexer
-			c.unescLexer.maxTrimLen = 4096
+			c.unescLexer.maxTrimLen = configJSONByteLimit
 		} else {
 			c.unescLexer.dead = true
 		}
@@ -161,7 +161,7 @@ func (c *configLogTrackState) stepByte(b byte) bool {
 	c.rawLexer.step(b)
 
 	if c.unescLive && !c.unescLexer.dead {
-		if c.rawN > 4096 {
+		if c.rawN > configJSONByteLimit {
 			c.unescLexer.dead = true
 		} else if c.escPend {
 			c.escPend = false
@@ -203,7 +203,7 @@ func (c *configLogTrackState) finishScore() int32 {
 		return 0
 	}
 	sc := c.rawLexer.eval()
-	if c.unescLive && c.hasJSONEsc && sc < 80 && c.rawN <= 4096 {
+	if c.unescLive && c.hasJSONEsc && sc < 80 && c.rawN <= configJSONByteLimit {
 		if c.escPend {
 			c.unescLexer.step('\\')
 		}
@@ -358,7 +358,11 @@ func (l *configLogCoreLexer) trimLen() int {
 
 // The document screen must account for the synthetic newline emitted
 // on overflow even when the input contains no literal line terminators.
-const configPendingSpace = 64
+const (
+	configPendingSpace  = 64
+	configLogByteLimit  = 16384
+	configJSONByteLimit = 4096
+)
 
 func (l *configLogCoreLexer) step(b byte) {
 	if l.dead {

@@ -130,6 +130,12 @@ type payloadFlagIDs struct {
 	tmplAngleDelims     ragel.FlagID
 	phpOpenTag          ragel.FlagID
 	javaDeserTok        ragel.FlagID
+	classicalEncoded    ragel.FlagID
+	classicalAuthority  ragel.FlagID
+	classicalExpr       ragel.FlagID
+	classicalObject     ragel.FlagID
+	classicalMarkup     ragel.FlagID
+	logEscapedSpace     ragel.FlagID
 	w3cDTD              ragel.FlagID
 	xxeActive           ragel.FlagID
 	hardXXE             ragel.FlagID
@@ -311,11 +317,68 @@ type httpUAFlagIDs struct {
 	browserEngine ragel.FlagID
 }
 
+// Only flags consumed by the shared byte projection may be present.
+// Future flags automatically require the general segment projection.
+func wordRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
+	m := ragel.BuildFlagMask(
+		f.morphPureInt, f.morphPureFloat, f.morphPureAlpha, f.morphPureHex,
+		f.morphCleanIdent, f.morphStandardUUID, f.morphBoolLit,
+		// This flag only selects an existing witness check. Even a plain
+		// identifier can contain a token header fragment.
+		f.classicalMarkup,
+	)
+	for i := range m {
+		m[i] = ^m[i]
+	}
+	return m
+}
+
+// Structured fields and URLs have dedicated morphology coordinates.
+// Authority flags additionally require checking scores and byte witnesses
+// on each track before treating the field as morphology only.
+func textRejectFlags(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
+	m := wordRejectFlags(f)
+	for _, id := range [...]ragel.FlagID{
+		f.morphOuterJSON, f.morphStructJSONRich, f.morphStructJSONBare,
+		f.morphFormKV, f.morphSingleCleanKV, f.morphCleanEmail, f.morphCleanTimestamp,
+		f.uriSchemeHTTP, f.uriSchemeStd6, f.uriPathLead, f.cleanSingleSlashPath, f.urlSchemePrefix,
+		f.cleanDangerRedirCandidate, f.urlAuthCue, f.classicalAuthority,
+		// An endpoint word only qualifies ambiguous redirects. The
+		// context score still requires openRedirHint, which stays in
+		// the rejection mask. Authority scores are checked separately.
+		f.redirEndpointCue,
+		// Prefix observations select a verifier. projectTextMorphology
+		// still rejects every raw or decoded match, including nonthreat
+		// serialization and token metadata, before it reuses the result.
+		f.classicalEncoded, f.classicalObject,
+	} {
+		m[id>>6] &^= 1 << (id & 63)
+	}
+	return m
+}
+
+// Nonzero grammar scores force the complete projection even when the
+// corresponding recognizer sets no flag.
+func wordSlotMask(f *payloadSlotIDs) (out [ragel.MaxSlots / 64]uint64) {
+	for _, id := range [...]ragel.SlotID{
+		f.arithProbeScore, f.jsModuleHdr, f.jsIdioms, f.js0xRefs, f.srcDecls,
+		f.srcKeywords, f.mdMarkers, f.htmlBlocks, f.proseWords, f.semiCommaExtra,
+	} {
+		if id < ragel.MaxSlots {
+			out[id>>6] |= 1 << (id & 63)
+		}
+	}
+	return
+}
+
 type payloadRulesEngine struct {
+	wordSlots         [ragel.MaxSlots / 64]uint64
+	textReject        [ragel.FlagWords]uint64
+	wordReject        [ragel.FlagWords]uint64
 	primitiveFlags    [ragel.FlagWords]uint64
 	corroboratedFlags [ragel.FlagWords]uint64
 	prog              *ragel.Program
-	identReject3Gram  [864]uint64 // Exact 3-gram reject bitset over [a-z0-9_-] for clean identifier shortcut
+	identRejectPairs  identRejectTable
 	ids               payloadChainIDs
 	flags             payloadFlagIDs
 	slots             payloadSlotIDs
@@ -425,8 +488,15 @@ func (e *payloadRulesEngine) releaseBatchWorkspace(bws *embedBatchWorkspace) {
 	}
 }
 
+// Identifier codes 1..38 cover folded ASCII letters, digits, '_' and
+// '-'. Zero denotes a byte outside the alphabet. Every pair has one
+// row whose set bits are the third letters requiring a full scan.
+const identStride = 39
+
+type identRejectTable [identStride * identStride]uint64
+
 type gatePatternCollector struct {
-	identReject3Gram [864]uint64
+	identRejectPairs identRejectTable
 }
 
 func newGatePatternCollector() *gatePatternCollector {
@@ -450,8 +520,7 @@ func (gc *gatePatternCollector) markIdent3Gram(s string) {
 	if i0 == 0 || i1 == 0 || i2 == 0 {
 		return
 	}
-	id := (int(i0)-1)*1444 + (int(i1)-1)*38 + (int(i2) - 1)
-	gc.identReject3Gram[id>>6] |= uint64(1) << (id & 63)
+	gc.identRejectPairs[uint16(i0)*identStride+uint16(i1)] |= 1 << i2
 }
 
 func (gc *gatePatternCollector) registerIdentLit(s string) {
@@ -696,7 +765,7 @@ func ciLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 	return ciLitGroupOpt(b, true, lits...)
 }
 
-// ciLitGroupNoGate compiles case-insensitive literals without updating identReject3Gram.
+// ciLitGroupNoGate compiles case-insensitive literals without updating identRejectPairs.
 func ciLitGroupNoGate(b *ragel.Builder, lits ...string) ragel.Expr {
 	return ciLitGroupOpt(b, false, lits...)
 }
@@ -732,6 +801,11 @@ func (m *exploitChainModule) Name() string { return "exploit_chains" }
 
 func (m *exploitChainModule) Register(b *ragel.Builder) {
 	b.EnableRunePrefixes()
+	// These callbacks never jump, call another machine or hold a byte.
+	// Older minirehs versions check the same boundaries at dispatch.
+	if ac, ok := any(b).(interface{ EnableACLookbehind() }); ok {
+		ac.EnableACLookbehind()
+	}
 	if m.gc != nil {
 		compileGateCollector = m.gc
 		defer func() { compileGateCollector = nil }()
@@ -1421,10 +1495,13 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 	}
 
 	return &payloadRulesEngine{
+		wordReject:        wordRejectFlags(&spec.flags),
+		wordSlots:         wordSlotMask(&spec.slots),
+		textReject:        textRejectFlags(&spec.flags),
 		primitiveFlags:    primitiveFlagMask(&spec.flags),
 		corroboratedFlags: corroboratedFlagMask(&spec.flags),
 		prog:              prog,
-		identReject3Gram:  gc.identReject3Gram,
+		identRejectPairs:  gc.identRejectPairs,
 		ids:               spec.ids,
 		flags:             spec.flags,
 		slots:             spec.slots,
@@ -1433,6 +1510,31 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		dfas:              spec.dfas,
 		httpOnce:          sync.OnceValue(compileHTTPRules),
 	}
+}
+
+// The classifier requires one of these literals. Match anywhere
+// on the current track, including inside quoted or trimmed fields. A hit
+// still takes the exact classifier with its original offsets and limits.
+// Do not register these literals in the independent scalar shortcut.
+func classicalEncodingPrefixes(b *ragel.Builder) ragel.Expr {
+	var words []ragel.Expr
+	for _, lit := range b64FixedPrefixes {
+		words = append(words, b.Lit(string(lit)))
+	}
+	for _, p := range b64DynamicPrefixes {
+		for c := p.lo; c <= p.hi; c++ {
+			words = append(words, b.Lit(string([]byte{p.first, p.second, c})))
+		}
+	}
+	for n := 0; n < 256; n++ {
+		if directEncodedByte(byte(n), true) {
+			words = append(words, b.LitI(fmt.Sprintf("%%%02x", n)))
+		}
+	}
+	// The two longer matches start with %ac (included at
+	// position zero above), or a percent-escaped ViewState slash.
+	words = append(words, b.LitI("%2fwEP"), b.LitI("%2fwEW"))
+	return ragel.Alt(words...)
 }
 
 func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
@@ -1642,6 +1744,11 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.tmplAngleDelims = b.Flag("tmpl_angle_delims")
 	f.phpOpenTag = b.Flag("php_open_tag")
 	f.javaDeserTok = b.Flag("java_deser_tok")
+	f.classicalEncoded = b.Flag("classical_encoded_prefix")
+	f.classicalAuthority = b.Flag("classical_authority_separator")
+	f.classicalExpr = b.Flag("classical_expr_open")
+	f.classicalObject = b.Flag("classical_object")
+	f.logEscapedSpace = b.Flag("log_escaped_space")
 	f.w3cDTD = b.Flag("w3c_dtd")
 	f.xxeActive = b.Flag("xxe_active")
 	f.hardXXE = b.Flag("hard_xxe")
@@ -1707,6 +1814,25 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	b.RuleFlag(f.tmplDelims, ragel.Alt(b.Lit("{{"), b.Lit("${"), b.Lit("#{"), b.Lit("*{"), b.Lit("{$")))
 	b.RuleFlag(f.tmplAngleDelims, ragel.Alt(b.Lit("<#"), b.Lit("<%")))
 	b.RuleFlag(f.phpOpenTag, b.LitI("<?php"))
+	b.RuleFlag(f.classicalEncoded, classicalEncodingPrefixes(b))
+	// Necessary literals only. These observations must not change the
+	// scalar identifier gate or participate in a positive decision.
+	b.RuleFlag(f.logEscapedSpace, ragel.Alt(b.Lit(`\n`), b.Lit(`\r`), b.Lit(`\t`)))
+	b.RuleFlag(f.classicalExpr, ciLitGroupNoGate(b,
+		"{{", "${", "#{", "%{", "{%", "%7b%7b", "%7b%25", "%23%7b", "%24%7b", "%25%7b"))
+	invertFlagMask := func(m [4]uint64) [4]uint64 {
+		return [4]uint64{^m[0], ^m[1], ^m[2], ^m[3]}
+	}
+	// The object verifier accepts O: or C: only at a non-alphanumeric
+	// boundary, with an optional plus before the decimal length.
+	objectStart := invertFlagMask(ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"))
+	objectLen := ragel.BuildByteSetMask("+0123456789")
+	b.RuleFlag(f.classicalObject, b.GuardPrevBoundary(objectStart,
+		b.GuardNextInSet(objectLen, ragel.Alt(b.LitI("o:"), b.LitI("c:")))))
+	b.RuleFlag(f.classicalObject, ciLitGroupNoGate(b,
+		"!!", "!ruby/", `"__proto__"`, `"constructor"`, `"$type"`, `"__type"`,
+		`"@type"`, `"@class"`, "invokertransformer", "functors.instantiatefactory"))
+	b.RuleFlag(f.classicalAuthority, ragel.Alt(b.Lit("://"), b.LitI("%3a%2f%2f")))
 	b.RuleFlag(f.javaDeserTok, ragel.Alt(b.LitI("ro0ab"), b.LitI("\"@type\"")))
 	b.RuleFlag(f.w3cDTD, b.LitI("-//w3c//dtd "))
 	b.RuleFlag(f.xxeActive, ragel.Alt(b.LitI("<!entity"), b.LitI("xi:include")))
@@ -1811,9 +1937,6 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 		"interact.sh", "interactsh", "burpcollaborator", "dnslog.cn", ".dnslog.", "ceye.io",
 		"0x7f000001", "0x7f.0.0.1", "0xa9fea9fe", "2130706433", "2852039166", "0177.0.0.1",
 	))
-	invertFlagMask := func(m [4]uint64) [4]uint64 {
-		return [4]uint64{^m[0], ^m[1], ^m[2], ^m[3]}
-	}
 	ssrfIPPrevMask := invertFlagMask(ragel.BuildByteSetMask("0123456789./"))
 	ssrfIPNextMask := invertFlagMask(ragel.BuildByteSetMask("0123456789."))
 	ssrfDigitMask := ragel.BuildByteSetMask("0123456789")
@@ -2013,6 +2136,12 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 
 	f.encDotOrFileScheme = b.Flag("enc_dot_or_file_scheme")
 	b.RuleFlag(f.encDotOrFileScheme, ragel.Alt(b.LitI("%2e"), b.LitI("file:")))
+	// Every branch of matchFoundationalClassicalGapsMasked needs at
+	// least one of these contiguous anchors. A hit is not a verdict.
+	// Fold the JWT prefix here but keep the exact spelling in the verifier.
+	f.classicalMarkup = b.Flag("classical_markup_auth")
+	b.RuleFlag(f.classicalMarkup, ciLitGroupNoGate(b,
+		"xi:include", "<esi:include", "<xsl:", "<!--#", "eyj", "*)(", ")(|(", ")(&("))
 
 	b.OnMatch(b.LitI("sleep("), func(ctx *ragel.ActionCtx) {
 		if ctx.PrevByte() >= 0x80 {
@@ -2060,7 +2189,8 @@ func init() {
 }
 
 func isHexChar(c byte) bool {
-	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+	_, ok := hexNibble(c)
+	return ok
 }
 
 func hasFoldLitSmall(buf []byte, lowNeedle string) bool {

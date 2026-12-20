@@ -2,10 +2,22 @@ package secvec
 
 import (
 	"bytes"
+	"encoding/hex"
 	"math"
 	"math/rand"
 	"testing"
 )
+
+func TestHexNibbleValueAndValidity(t *testing.T) {
+	for i := 0; i < 256; i++ {
+		c := byte(i)
+		var want [1]byte
+		_, err := hex.Decode(want[:], []byte{'0', c})
+		if v, ok := hexNibble(c); v != want[0] || ok != (err == nil) || isHexChar(c) != ok {
+			t.Fatalf("byte %#x: value=%d valid=%t grammar=%t, want value=%d valid=%t", c, v, ok, isHexChar(c), want[0], err == nil)
+		}
+	}
+}
 
 func TestHexScalarGateAlphabet(t *testing.T) {
 	for _, n := range []int{31, 32, 33, 35, 36, 37, 39, 40, 41, 63, 64, 65} {

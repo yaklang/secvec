@@ -7,12 +7,13 @@ import "github.com/yaklang/minirehs/ragel"
 // A slot survives until eviction or final ranking. It owns all keys.
 // A later batch may overwrite every byte in the originating lane.
 type retainedSpectrum struct {
-	packed   uint64
-	keys     rollingGramKeys
-	rawCount uint8
-	n        uint16
-	sum      uint8
-	scalar   bool
+	packed         uint64
+	keys           [128 - 2]uint32
+	keyCount       uint8
+	n              uint16
+	packedKeyBytes uint16 // selected view can be shorter than raw n
+	sum            uint8
+	scalar         bool
 }
 
 func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.StreamStats, p *pendingSpectrum) bool {
@@ -42,8 +43,15 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 		return false
 	}
 	r.n, r.packed, r.sum = uint16(p.n), packed, uint8(sum)
-	if !p.normalized && p.rawCount != 0 {
-		r.rawCount = uint8(copy(r.keys[:], p.grams[:p.rawCount]))
+	if p.normalized == p.normalizedKeys && len(p.grams) != 0 {
+		// Do not grow all K slots to the lane limit. A longer candidate
+		// that survives ranking has to finish before its lane is reused.
+		if len(p.grams) > len(r.keys) {
+			projectRegionGrams((*[SketchDimCount]float32)(v[SketchDimStart:]), p.grams, p.packedKeyBytes)
+		} else {
+			r.packedKeyBytes = p.packedKeyBytes
+			r.keyCount = uint8(copy(r.keys[:], p.grams))
+		}
 	} else {
 		projectViewSketch(v, st, p.normalized, nil, nil)
 	}
@@ -51,11 +59,11 @@ func (w *HTTPRegionWorkspace) saveSpectrum(slot int, v *PVec2x, st *ragel.Stream
 }
 
 func (r *retainedSpectrum) finish(v *[88]float32) {
-	if r.rawCount > 0 {
-		projectGramKeys((*[SketchDimCount]float32)(v[SketchDimStart:]), r.keys[:r.rawCount])
+	if r.keyCount > 0 {
+		projectRegionGrams((*[SketchDimCount]float32)(v[SketchDimStart:]), r.keys[:r.keyCount], r.packedKeyBytes)
 	}
 	if r.scalar {
-		p := pendingSpectrum{n: int(r.n), packed: r.packed, grams: &r.keys}
+		p := pendingSpectrum{n: int(r.n), packed: r.packed, grams: r.keys[:]}
 		p.finishScalar(v[:])
 	} else if r.n > 1 {
 		writePackedSpectrum(r.packed, int(r.sum), int(r.n)-1, v[TransitionDimStart:SketchDimStart])

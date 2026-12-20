@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="site/assets/img/hero-banner.svg" alt="SecVec v0.3.5 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
+  <img src="site/assets/img/hero-banner.svg" alt="SecVec v0.3.6 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
 </p>
 
 # SecVec
 
 [![CI](https://github.com/yaklang/secvec/actions/workflows/ci.yml/badge.svg)](https://github.com/yaklang/secvec/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.3.5)
-[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.3.5)
+[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.3.6)
+[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.3.6)
 [![License](https://img.shields.io/badge/license-MIT-177669.svg)](LICENSE)
 
 **Context-Aware Security Detection & HTTP Traffic Intelligence**
@@ -15,9 +15,11 @@
 
 SecVec is a Go library for examining **arbitrary bytes** or **one HTTP request**. It runs locally on the CPU and ships with its own classifiers. A gateway, WAF, NDR sensor or proxy can use the result to triage alerts, inspect an API parameter or locate evidence in a long document.
 
-**v0.3.5** adds checks for UTF-16 narrowing casts (Ghost Bits), ambiguous HTTP framing, proxy trust headers, and structured XML, GraphQL, Protobuf and multipart inputs. `SerializedContentFlags` identifies serialized formats independently of threat alerts. `SentinelSwept()` reports bounded checks of omitted data. `HTTPRegionReport.VerifiedBusinessRead()` checks scan coverage and field selection together. The release also adds business context and request-response analysis with `AnalyzeExchangeInto`. Start with mirrored traffic. The caller owns enforcement. Optional semantic ranking needs separate models.
+**v0.3.6** uses [minirehs v0.2.7](https://github.com/yaklang/minirehs/releases/tag/v0.2.7) to reduce the cost of decoding Cookie values and scanning requests with many fields. It keeps the v0.3.5 model files, field budgets and ranking limits. A worker can share scanning work for repeated values within a request while preserving each field’s position and evidence.
 
-[Website / 中文](https://secvec.yaklang.com/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.5)
+**v0.3.5** added checks for UTF-16 narrowing casts (Ghost Bits), ambiguous HTTP framing, proxy trust headers, and structured XML, GraphQL, Protobuf and multipart inputs. `SerializedContentFlags` identifies serialized formats independently of threat alerts. `SentinelSwept()` reports bounded checks of omitted data. `HTTPRegionReport.VerifiedBusinessRead()` checks scan coverage and field selection together. The release also adds business context and request-response analysis with `AnalyzeExchangeInto`. Start with mirrored traffic. The caller owns enforcement. Optional semantic ranking needs separate models.
+
+[Website / 中文](https://secvec.yaklang.com/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.6)
 
 **For maintainers · 算法维护**　SecVec 基础攻击检测进入长尾维护阶段。遇到大面积漏报、误报或覆盖下降时，优先解决共同根因。参见[长尾排查与主要矛盾处理方法](CONTRIBUTING.md)。
 
@@ -28,7 +30,7 @@ Use Go **1.22.12** or later. In an existing module, run just the last command.
 ```sh
 mkdir secvec-demo && cd secvec-demo
 go mod init example.org/secvec-demo
-go get github.com/yaklang/secvec@v0.3.5
+go get github.com/yaklang/secvec@v0.3.6
 ```
 
 Both `CGO_ENABLED=0` and `CGO_ENABLED=1` work. The latter requires a C compiler. The `minirehs_regions` tag enables the structured HTTP detector with either backend. The two programs below are independent. Save one at a time as `main.go`.
@@ -192,7 +194,9 @@ The [frozen v0.3.5 engine](https://github.com/yaklang/secvec/commit/2584beaf5890
 
 ## Performance
 
-These are **end-to-end detector calls** on an Apple M1 Ultra (20 CPU cores, macOS arm64, Go 1.22.12). Each column is the median of five timed passes after a serial reference and warm-up. One worker sets `GOMAXPROCS=1`. Input loading, setup and network time are excluded.
+The [v0.3.6 release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.6) include the single-worker HTTP measurements on the 20,000-request WCP timing panel. Complete throughput counts only bytes from fully inspected requests and includes time spent on all requests. The seven-panel quality replay above includes that panel.
+
+The table below reports **v0.3.5 end-to-end detector calls** on an Apple M1 Ultra (20 CPU cores, macOS arm64, Go 1.22.12). Each column is the median of five timed passes after a serial reference and warm-up. One worker sets `GOMAXPROCS=1`. Input loading, setup and network time are excluded.
 
 | One worker | Complete input / payload Mbps | Complete QPS | Mean / P95 / P99 µs | Go B/op / allocs/op |
 | --- | ---: | ---: | ---: | ---: |
@@ -205,13 +209,13 @@ These are **end-to-end detector calls** on an Apple M1 Ultra (20 CPU cores, macO
 
 `PayloadWorker.Detect` processed the 3,554 bundled wild documents. `DetectResultInto` and `HTTPWorker.Inspect` processed 65,536 synthetic HTTP/1.1 wire requests, including repeated query fields, cookies, forms, JSON and multipart uploads. Both fixtures had complete native coverage and zero steady-state Go heap bytes per HTTP request. Throughput counts complete bytes only. Go allocation figures exclude native memory.
 
-At 16 workers, CGO HTTP reached **4,602 Mbps** (`852,856 QPS`) and shadow reached **4,775 Mbps** (`15.8–15.9` active CPU cores); Pure Go HTTP reached **4,314 Mbps**. On complex multi-field WCP traffic (which exercises deep decoding, AST verification and multi-field competition), single-worker CGO HTTP measured **193.7 Mbps** raw (**160.7 Mbps** complete, P99 **669.5 µs**). Production request sizes, encodings and field counts can change the cost substantially.
+In v0.3.5, at 16 workers, CGO HTTP reached **4,602 Mbps** (`852,856 QPS`) and shadow reached **4,775 Mbps** (`15.8–15.9` active CPU cores); Pure Go HTTP reached **4,314 Mbps**. On complex multi-field WCP traffic (which exercises deep decoding, AST verification and multi-field competition), single-worker CGO HTTP measured **193.7 Mbps** raw (**160.7 Mbps** complete, P99 **669.5 µs**). Production request sizes, encodings and field counts can change the cost substantially.
 
 [Reproduce the inputs and timings](docs/ADVANCED.md#public-timing-workloads) · [JSON with size buckets, CPU, memory and 1–20 workers](site/assets/data/benchmarks.json) · [Interactive chart](https://secvec.yaklang.com/#benchmarks)
 
 ## Upgrading from v0.2.12
 
-Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.5` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.5` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
+Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.6` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.7` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
 
 | Surface | Upgrade notes |
 | --- | --- |

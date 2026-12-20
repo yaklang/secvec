@@ -123,18 +123,27 @@ const (
 )
 
 func isPolymorphicTypeKeyName(keyName string) (isJavaKey, isDollarKey bool) {
-	if len(keyName) < 5 {
+	// Only the last component can discriminate a type. A candidate
+	// suffix must start at byte zero or immediately after a dot.
+	n := len(keyName)
+	if n < 5 {
 		return false, false
 	}
-	k := keyName
-	if dot := strings.LastIndexByte(keyName, '.'); dot >= 0 {
-		k = keyName[dot+1:]
+	if n == 5 || keyName[n-6] == '.' {
+		switch keyName[n-5:] {
+		case "@type":
+			return true, false
+		case "$type":
+			return false, true
+		}
 	}
-	switch k {
-	case "@type", "@class":
-		return true, false
-	case "$type", "__type":
-		return false, true
+	if n >= 6 && (n == 6 || keyName[n-7] == '.') {
+		switch keyName[n-6:] {
+		case "@class":
+			return true, false
+		case "__type":
+			return false, true
+		}
 	}
 	return false, false
 }
@@ -197,7 +206,7 @@ func inspectMaskedClassical(raw []byte, mask [4]uint64, n int, allowSSRF bool) (
 	return inspectMaskedClassicalKey(raw, "", mask, n, allowSSRF)
 }
 
-func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool) (classicalPlan, uint32) {
+func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalPlan, uint32) {
 	if n < 6 {
 		return 0, 0
 	}
@@ -214,11 +223,11 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool) (cl
 		(b0 == 'M' && b1 == 't' && raw[2] == 0x00) ||
 		hasRFC1950ZlibHeader(raw) ||
 		(has('\n') && has('.') && (b0 == 'c' || b0 == '(' || b0 == 'i')) ||
-		(n >= 28 && (((b0 == 'G' || has('G')) && has('B') && has('M') && bytes.HasSuffix(raw, []byte("GBMB"))) ||
+		(n >= 28 && (((b0 == 'G' || has('G')) && has('B') && has('M') && hasPharFooterMarker(raw)) ||
 			(has('_') && (n > 32768 || (has(':') && has('"') && mask[0]&digitBits != 0)) && (foldedAlpha&haltCompilerLettersMask) == haltCompilerLettersMask))) {
 		plan |= checkBinary
 	}
-	if n >= 12 {
+	if n >= 12 && absent&checkEncoded == 0 {
 		var b64Plan classicalPlan
 		if mask[1]&0x7fffffe != 0 {
 			b64Plan, fixedBits = possibleEncodedPrefixMask(mask)
@@ -228,24 +237,29 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool) (cl
 			plan |= checkPercentEncoded
 		}
 	}
-	if (has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
+	// Only direct objects require the compiled prefixes. XML may join
+	// tokens across comments, Jackson allows whitespace after '[', and
+	// escape decoding may introduce an entirely new object or key.
+	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\')
+	if canStructure && ((has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
 		(has('!') && (has('.') || has('/'))) ||
 		(has('\\') && (has('u') || has('U') || has('x') || has('X') || (has('"') && mayHaveQuoteEscapedStructure(mask)))) ||
 		(has('"') && (has('@') || has('$') || (has('_') && has(':') && ((mask[1]&protoLower) == protoLower || (has('t') && has('y')))) || (has('[') && has('.') && has(',')) ||
 			(has(':') && (mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c'))) || (has('c') && has('p')))) ||
 		(has('.') && (has('"') || has(':') || has('{') || has('<')) && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters &&
-			((foldedAlpha&invokerVKM) == invokerVKM || (foldedAlpha&instUCYS) == instUCYS)) {
+			((foldedAlpha&invokerVKM) == invokerVKM || (foldedAlpha&instUCYS) == instUCYS))) {
 		plan |= checkStructure
 	}
-	if (has('{') && (has('\\') || has('+') || has('~'))) ||
-		(has('%') && has('7') && (has('5') || has('2') || has('+') || has('~'))) {
+	if absent&checkExpression == 0 && ((has('{') && (has('\\') || has('+') || has('~'))) ||
+		(has('%') && has('7') && (has('5') || has('2') || has('+') || has('~')))) {
 		plan |= checkExpression
 	}
-	if has('<') && (has(':') || has('!')) || has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) ||
-		has('J') && has('e') && has('y') && has('.') {
+	if absent&checkMarkupAuth == 0 && (has('<') && (has(':') || has('!')) ||
+		has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) ||
+		has('J') && has('e') && has('y') && has('.')) {
 		plan |= checkMarkupAuth
 	}
-	if allowSSRF {
+	if allowSSRF && absent&checkAuthority == 0 {
 		const (
 			ssrfM0Meta = digitBits | (uint64(1) << '#') | (uint64(1) << '%')
 			ssrfM1Meta = (uint64(1) << ('@' - 64)) | (uint64(1) << ('[' - 64)) | (uint64(1) << ('\\' - 64))
@@ -265,6 +279,12 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool) (cl
 }
 
 func inspectMaskedClassicalKey(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool) (classicalInspectMatch, bool) {
+	return inspectClassicalView(raw, keyName, mask, n, allowSSRF, 0)
+}
+
+// absent carries proofs for a complete, already scanned view. Keep the
+// general path for different windows and for key-specific policies.
+func inspectClassicalView(raw []byte, keyName string, mask [4]uint64, n int, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
 	if len(keyName) >= 9 && hasPrototypePollutionPath(keyName) {
 		return classicalInspectMatch{
 			family: ClassDeserialization, behavior: clsBehDeser,
@@ -272,20 +292,30 @@ func inspectMaskedClassicalKey(raw []byte, keyName string, mask [4]uint64, n int
 		}, true
 	}
 	if isJavaKey, isDollarKey := isPolymorphicTypeKeyName(keyName); isJavaKey || isDollarKey {
-		return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n)
+		return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, checkAll, allEncodedPrefixBits, mask, len(raw) == n, true)
 	}
 	if len(raw) != n {
 		return inspectDeserializationAndClassical(raw, keyName, allowSSRF)
 	}
+	return inspectClassicalField(raw, mask, allowSSRF, absent)
+}
+
+func inspectClassicalField(raw []byte, mask [4]uint64, allowSSRF bool, absent classicalPlan) (classicalInspectMatch, bool) {
+	n := len(raw)
 	if n < 6 {
 		return classicalInspectMatch{}, false
 	}
-	plan, fixedBits := mayHaveClassicalMask(raw, mask, n, allowSSRF)
-	has := func(c byte) bool { return mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
-	if plan == 0 && !(n >= 16 && n <= 128 && has('.') && (has('R') || has('r') || has('O') || has('o'))) {
+	plan, fixedBits := mayHaveClassicalMask(raw, mask, n, allowSSRF, absent)
+	if plan == 0 && !mayHaveRuntimeFactory(mask, n) {
 		return classicalInspectMatch{}, false
 	}
-	return inspectClassicalPlanMaskedFixed(raw, "", allowSSRF, plan, fixedBits, mask, true)
+	return inspectClassicalPlanMaskedFixed(raw, "", allowSSRF, plan, fixedBits, mask, true, absent&checkStructure == 0)
+}
+
+// Order matches the six dynamic bits following the fixed prefix bits.
+var b64DynamicPrefixes = [...]struct{ first, second, lo, hi byte }{
+	{'g', 'A', 'E', 'X'}, {'B', 'A', 'g', 'j'}, {'e', 'A', 'E', 'H'},
+	{'e', 'F', '4', '7'}, {'e', 'J', 'w', 'z'}, {'e', 'N', 'o', 'r'},
 }
 
 // Prefix pairs are derived from the same table as the byte matcher.
@@ -303,7 +333,10 @@ var encodedPrefixes = func() (pairs [][2]byte) {
 			pairs = append(pairs, pair)
 		}
 	}
-	return append(pairs, [2]byte{'g', 'A'}, [2]byte{'B', 'A'}, [2]byte{'e', 'A'}, [2]byte{'e', 'F'}, [2]byte{'e', 'J'}, [2]byte{'e', 'N'})
+	for _, p := range b64DynamicPrefixes {
+		pairs = append(pairs, [2]byte{p.first, p.second})
+	}
+	return pairs
 }()
 
 type prefixMask2 struct{ m0, m1 uint64 }
@@ -490,10 +523,10 @@ func inspectClassicalPlanMasked(raw []byte, keyName string, allowSSRF bool, plan
 	if plan&checkBase64Dynamic != 0 {
 		prefixBits |= allDynPrefixBits
 	}
-	return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, plan, prefixBits, mask, hasMask)
+	return inspectClassicalPlanMaskedFixed(raw, keyName, allowSSRF, plan, prefixBits, mask, hasMask, true)
 }
 
-func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask bool) (classicalInspectMatch, bool) {
+func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool, plan classicalPlan, fixedBits uint32, mask [4]uint64, hasMask, directObject bool) (classicalInspectMatch, bool) {
 	if len(raw) == 0 {
 		return classicalInspectMatch{}, false
 	}
@@ -582,7 +615,7 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	// 3. Text/Structured Deserialization: PHP POP, Jackson @class / 2-tuple, Fastjson @type,
 	//    .NET $type, XMLDecoder / XStream / SnakeYAML, Prototype Pollution
 	if plan&checkStructure != 0 && (hasMask || bytes.IndexAny(sample, `{[<:"!\@$`) >= 0) {
-		if ser, chain, st := matchTextualDeserializationMaskedState(sample, mask, hasMask); ser != 0 || st == serialStateConfirmedThreat {
+		if ser, chain, st := matchTextualTrack(sample, mask, hasMask, directObject); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
 			accState = mergeSerializationState(accState, st)
 			if st == serialStateConfirmedThreat {
@@ -594,7 +627,7 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 		}
 	}
 	// 4. Escaped & Quote-Concatenated SSTI / EL / OGNL / SpEL / Jinja2 / Twig expressions
-	if plan&checkExpression != 0 && (has('{') || (has('%') && has('7'))) &&
+	if plan&checkExpression != 0 && (has('{') || (has('%') && has('7') && (has('b') || has('B')))) &&
 		(hasMask || bytes.IndexByte(sample, '{') >= 0 || bytes.IndexByte(sample, '%') >= 0) {
 		if chain, ok := matchEscapedExpressionInjection(sample); ok {
 			return classicalInspectMatch{
@@ -629,6 +662,15 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 	return m, false
 }
 
+// Both qualified prefixes contain u, t, r, e, n, m. Every accepted
+// class ends with Transformer or Factory, which also requires f, o, a.
+// The shortest form is runtime.CloneTransformer, even before trimming.
+func mayHaveRuntimeFactory(mask [4]uint64, n int) bool {
+	const common = 1<<('r'-64) | 1<<('e'-64) | 1<<('n'-64) | 1<<('m'-64) |
+		1<<('u'-64) | 1<<('t'-64) | 1<<('f'-64) | 1<<('o'-64) | 1<<('a'-64)
+	return n >= len("runtime.CloneTransformer") && n <= 128 && mask[0]&(1<<'.') != 0 && (mask[1]|(mask[1]<<32))&common == common
+}
+
 func runtimeFactoryRef(s []byte) bool {
 	s = trimASCIISpaceBytes(s)
 	if !hasPrefixFoldASCII(s, "runtime.") && !hasPrefixFoldASCII(s, "org.apache.commons.collections.functors.") && !hasPrefixFoldASCII(s, "org.apache.commons.collections4.functors.") {
@@ -655,6 +697,19 @@ func hasPrototypePollutionPath(key string) bool {
 	if len(key) < 9 {
 		return false
 	}
+	if len(key) < len("constructorprototype") {
+		// Only __proto__ fits. Its underscore pairs start seven bytes
+		// apart. For lengths 9..19 the middle eight bytes contain at
+		// least one complete pair, even at either end of the key.
+		const ones uint64 = 0x0101010101010101
+		mid := len(key) / 2
+		x := binary.LittleEndian.Uint64([]byte(key[mid-4:mid+4])) ^ ('_' * ones)
+		pairs := x | (x >> 8)
+		// A zero byte in the low seven lanes signals a possible pair.
+		if (pairs-ones)&^pairs&0x0080808080808080 == 0 {
+			return false
+		}
+	}
 	if strings.IndexByte(key, '_') >= 0 && containsScalarFold(key, "__proto__") {
 		return len(key) == 9 || strings.IndexAny(key, "[].:\"'%") >= 0
 	}
@@ -664,13 +719,20 @@ func hasPrototypePollutionPath(key string) bool {
 
 var pharDoubleUnderscore = []byte("__")
 
+// The field projection and the archive verifier both require these
+// exact four bytes at the end. A marker by itself is not an archive.
+func hasPharFooterMarker(b []byte) bool {
+	const marker = "GBMB"
+	return len(b) >= len(marker) && string(b[len(b)-len(marker):]) == marker
+}
+
 // hasPharPolyglotArchive detects PHP Phar polyglot files (e.g. valid PNG/JPEG/GIF containing
 // __HALT_COMPILER() stub or a valid Phar GBMB binary footer manifest + serialized PHP object).
 func hasPharPolyglotArchive(full []byte) bool {
 	if len(full) < 28 {
 		return false
 	}
-	if bytes.HasSuffix(full, []byte("GBMB")) && len(full) >= 32 {
+	if len(full) >= 32 && hasPharFooterMarker(full) {
 		flags := binary.LittleEndian.Uint32(full[len(full)-8 : len(full)-4])
 		if flags >= 1 && flags <= 0x0010 {
 			tail := full[max(0, len(full)-8192):]
@@ -1556,6 +1618,10 @@ func peelEncodedCompressedDeserPlanFixedState(sample []byte, plan classicalPlan,
 	return 0, "", serialStateNone
 }
 
+func directEncodedByte(b byte, atStart bool) bool {
+	return isBase64AlphaNum(b) || (atStart && (b == 0 || b == 0x04 || b == 0x1f || b == 0x80 || b == 0xac || b == 0xff))
+}
+
 // hasActionablePercentDirect checks only the leading 256-byte percent window without scanning s for Base64 prefixes.
 // Single-byte binary stream magics (%00, %04, %1f, %78, %80, %ff) only match at stream offset 0;
 // %ac matches at offset 0 or anywhere when followed by %ed (Java 0xACED0005 after key=).
@@ -1572,11 +1638,9 @@ func hasActionablePercentDirect(s []byte) bool {
 		if ok1 && ok2 {
 			b := (hi << 4) | lo
 			switch {
-			case p == 0 && (b == 0x00 || b == 0x04 || b == 0x1f || b == 0x78 || b == 0x80 || b == 0xac || b == 0xff):
+			case directEncodedByte(b, p == 0):
 				return true
 			case b == 0xac && p+5 < len(scan) && scan[p+3] == '%' && (scan[p+4]|0x20) == 'e' && (scan[p+5]|0x20) == 'd':
-				return true
-			case (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9'):
 				return true
 			case b == '/' && p+5 < len(scan) && scan[p+3] == 'w' && scan[p+4] == 'E' && (scan[p+5] == 'P' || scan[p+5] == 'W'):
 				return true
@@ -2049,20 +2113,8 @@ func findBase64DeserCandidateIdxWithFixed(s []byte, startOff, limit int, allowDy
 		if b64Second[c0]&(uint64(1)<<(c1&63)) != 0 && has10Base64TokenChars(s[i:]) {
 			if dynBits != 0 && i <= 4096 {
 				c2 := s[i+2]
-				switch c0 {
-				case 'g':
-					if dynBits&(1<<0) != 0 && c1 == 'A' && c2 >= 'E' && c2 <= 'X' && !isMidBase64Stream(s, i) {
-						return i
-					}
-				case 'B':
-					if dynBits&(1<<1) != 0 && c1 == 'A' && c2 >= 'g' && c2 <= 'j' && !isMidBase64Stream(s, i) {
-						return i
-					}
-				case 'e':
-					if ((dynBits&(1<<2) != 0 && c1 == 'A' && c2 >= 'E' && c2 <= 'H') ||
-						(dynBits&(1<<3) != 0 && c1 == 'F' && c2 >= '4' && c2 <= '7') ||
-						(dynBits&(1<<4) != 0 && c1 == 'J' && c2 >= 'w' && c2 <= 'z') ||
-						(dynBits&(1<<5) != 0 && c1 == 'N' && c2 >= 'o' && c2 <= 'r')) && !isMidBase64Stream(s, i) {
+				for j, p := range b64DynamicPrefixes {
+					if dynBits&(1<<j) != 0 && c0 == p.first && c1 == p.second && c2 >= p.lo && c2 <= p.hi && !isMidBase64Stream(s, i) {
 						return i
 					}
 				}
@@ -2122,7 +2174,10 @@ func matchTextualDeserialization(sample []byte) (SerializedContentFlags, string,
 	return matchTextualDeserializationMasked(sample, [4]uint64{}, false)
 }
 
-func hasDeserBackslashEscapeKind(sample []byte) (hasQuote, hasHexUni bool) {
+// An eligible quote and a hex/unicode lead request the same complete
+// unescaped view. Stop on the first witness. Consume escape pairs even
+// when they don't qualify so an escaped backslash can't start a lead.
+func needsTextUnescape(sample []byte, quotes bool) bool {
 	rem := sample
 	for len(rem) >= 2 {
 		idx := bytes.IndexByte(rem, '\\')
@@ -2131,13 +2186,15 @@ func hasDeserBackslashEscapeKind(sample []byte) (hasQuote, hasHexUni bool) {
 		}
 		switch rem[idx+1] {
 		case 'u', 'U', 'x', 'X':
-			return hasQuote, true
+			return true
 		case '"':
-			hasQuote = true
+			if quotes {
+				return true
+			}
 		}
 		rem = rem[idx+2:]
 	}
-	return hasQuote, false
+	return false
 }
 
 var deserUnescPool = sync.Pool{New: func() any { return new([4096]byte) }}
@@ -2148,9 +2205,16 @@ func matchTextualDeserializationMasked(sample []byte, mask [4]uint64, hasMask bo
 }
 
 func matchTextualDeserializationMaskedState(sample []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
+	return matchTextualTrack(sample, mask, hasMask, true)
+}
+
+// directObject can only be ruled out by the literal flags on this exact
+// track. Arrays and XML need no such literal. Unescaping can create one,
+// so the materialized view below always runs the full checks.
+func matchTextualTrack(sample []byte, mask [4]uint64, hasMask, directObject bool) (SerializedContentFlags, string, serializationState) {
 	var ser SerializedContentFlags
 	var st serializationState
-	if s1, chain, st1 := matchTextualDeserializationViewMaskedState(sample, mask, hasMask); s1 != 0 || st1 == serialStateConfirmedThreat {
+	if s1, chain, st1 := matchTextualView(sample, mask, hasMask, directObject); s1 != 0 || st1 == serialStateConfirmedThreat {
 		ser |= s1
 		if st1 == serialStateConfirmedThreat {
 			return ser, chain, serialStateConfirmedThreat
@@ -2158,10 +2222,9 @@ func matchTextualDeserializationMaskedState(sample []byte, mask [4]uint64, hasMa
 		st = mergeSerializationState(st, st1)
 	}
 	const escFollow = (uint64(1) << ('u' - 64)) | (uint64(1) << ('U' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('X' - 64))
-	canEsc := !hasMask || (mask['\\'>>6]&(uint64(1)<<('\\'&63)) != 0 && (mask[1]&escFollow != 0 || (mask[0]&(uint64(1)<<'"') != 0 && mayHaveQuoteEscapedStructure(mask))))
-	if canEsc {
-		hasQuote, hasHexUni := hasDeserBackslashEscapeKind(sample)
-		if hasHexUni || (hasQuote && (!hasMask || mayHaveQuoteEscapedStructure(mask))) {
+	if !hasMask || mask['\\'>>6]&(uint64(1)<<('\\'&63)) != 0 {
+		quotes := !hasMask || mask[0]&(uint64(1)<<'"') != 0 && mayHaveQuoteEscapedStructure(mask)
+		if (quotes || mask[1]&escFollow != 0) && needsTextUnescape(sample, quotes) {
 			if s2, chain, st2 := matchTextualDeserializationEscapedState(sample); s2 != 0 || st2 == serialStateConfirmedThreat {
 				ser |= s2
 				if st2 == serialStateConfirmedThreat {
@@ -2275,13 +2338,17 @@ func matchTextualDeserializationViewMasked(s []byte, mask [4]uint64, hasMask boo
 }
 
 func matchTextualDeserializationViewMaskedState(s []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
+	return matchTextualView(s, mask, hasMask, true)
+}
+
+func matchTextualView(s []byte, mask [4]uint64, hasMask, directObject bool) (SerializedContentFlags, string, serializationState) {
 	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
 	const digitBits = uint64(0x3ff) << '0'
 	var ser SerializedContentFlags
 	var st serializationState
 
 	// 1. PHP Arbitrary-Length Serialized Object / Custom Serializable: O:+?<len>:"<ClassName>": or C:+?<len>:"<ClassName>":
-	if has('"') && has(':') && (!hasMask || mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c')) {
+	if directObject && has('"') && has(':') && (!hasMask || mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c')) {
 		if found, threat, complete := classifyPHPSerializedObjectState(s); found {
 			ser |= SerializedPHPObject
 			if threat {
@@ -2311,7 +2378,7 @@ func matchTextualDeserializationViewMaskedState(s []byte, mask [4]uint64, hasMas
 	}
 
 	// 3. .NET Json.NET "$type" / ASP.NET "__type": "Namespace.Type, Assembly" OR Java "$type" polymorphic discriminator
-	if (has('$') || has('_')) && has('"') && has(':') {
+	if directObject && (has('$') || has('_')) && has('"') && has(':') {
 		if sDotNet, stDotNet := classifyDollarTypeFieldState(s); sDotNet != 0 {
 			ser |= sDotNet
 			if stDotNet == serialStateConfirmedThreat {
@@ -2322,7 +2389,7 @@ func matchTextualDeserializationViewMaskedState(s []byte, mask [4]uint64, hasMas
 	}
 
 	// 4. Fastjson "@type" & Jackson "@class" polymorphic JSON discriminators (exempting schema.org JSON-LD)
-	if has('@') && has('"') && has(':') {
+	if directObject && has('@') && has('"') && has(':') {
 		if sPoly, chain, stPoly := classifyJavaJSONTypeDiscriminatorState(s); sPoly != 0 {
 			ser |= sPoly
 			if stPoly == serialStateConfirmedThreat {
@@ -2343,6 +2410,9 @@ func matchTextualDeserializationViewMaskedState(s []byte, mask [4]uint64, hasMas
 		}
 	}
 
+	if !directObject {
+		return ser, "", st
+	}
 	// 6. Nested JSON / Query Prototype Pollution & CRS 944240 runtime gadget keys
 	const ctorProtoLowerMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64)) |
 		(uint64(1) << ('s' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) | (uint64(1) << ('u' - 64)) |
@@ -3080,14 +3150,54 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 	return 0, "", serialStateNone
 }
 
+// Literal openers all contain a brace. At each brace inspect just
+// its two neighbors, including at the ends of a truncated view.
+func hasExpressionOpener(b []byte) bool {
+	for start := 0; start < len(b); {
+		j := bytes.IndexByte(b[start:], '{')
+		if j < 0 {
+			break
+		}
+		i := start + j
+		if i+1 < len(b) && (b[i+1] == '{' || b[i+1] == '%') ||
+			i > 0 && (b[i-1] == '$' || b[i-1] == '%' || b[i-1] == '#') {
+			return true
+		}
+		start = i + 1
+	}
+	return false
+}
+
+// Each percent-escaped opener has %7B as one of two adjacent
+// triplets. Search the 7 rather than revisiting every percent sign
+// for each opener. A partial triplet never qualifies.
+func hasEncodedExpressionOpener(b []byte) bool {
+	for start := 1; start+1 < len(b); {
+		j := bytes.IndexByte(b[start:len(b)-1], '7')
+		if j < 0 {
+			break
+		}
+		i := start + j
+		start = i + 1
+		if b[i-1] != '%' || b[i+1]|32 != 'b' {
+			continue
+		}
+		if i+4 < len(b) && b[i+2] == '%' && ((b[i+3] == '7' && b[i+4]|32 == 'b') || (b[i+3] == '2' && b[i+4] == '5')) {
+			return true
+		}
+		if i >= 4 && b[i-4] == '%' && b[i-3] == '2' && (b[i-2] == '3' || b[i-2] == '4' || b[i-2] == '5') {
+			return true
+		}
+	}
+	return false
+}
+
 // matchEscapedExpressionInjection folds octal (\137, \43), hex (\x5f, \u005f), and adjacent
 // quote-concatenated ('__glo'~'bals__', '__in'+'it__') literals inside template/EL delimiters.
 func matchEscapedExpressionInjection(b []byte) (string, bool) {
 	var urlBuf [2048]byte
-	hasDelim := bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("{%")) ||
-		bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))
-	if !hasDelim && bytes.IndexByte(b, '%') >= 0 &&
-		containsAnyFold(b, "%7b%7b", "%7b%25", "%24%7b", "%25%7b", "%23%7b") {
+	hasDelim := hasExpressionOpener(b)
+	if !hasDelim && hasEncodedExpressionOpener(b) {
 		n := 0
 		for i := 0; i < len(b) && n < len(urlBuf); i++ {
 			if b[i] == '%' && i+2 < len(b) {
@@ -3108,8 +3218,7 @@ func matchEscapedExpressionInjection(b []byte) (string, bool) {
 			n++
 		}
 		b = urlBuf[:n]
-		hasDelim = bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("{%")) ||
-			bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))
+		hasDelim = hasExpressionOpener(b)
 	}
 	if !hasDelim {
 		return "", false

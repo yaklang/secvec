@@ -85,6 +85,18 @@ func TestStaticContent(t *testing.T) {
 	}
 }
 
+func TestQuantityPrefixLengthAndCase(t *testing.T) {
+	for _, name := range []string{"a", "Z", "A0_b", "b" + strings.Repeat("3", 62)} {
+		literalProbe(t, []byte(" \t{"+name+"} / {Left_2} 条\r\n"), ShapeQuantityLabel, true)
+	}
+	for _, name := range []string{"", "1", "_A", " a", "雪", strings.Repeat("z", 64)} {
+		literalProbe(t, []byte("{"+name+"} / {max} files"), ShapeQuantityLabel, false)
+	}
+	for _, raw := range []string{"{", "{Z", "{}", "{a} / {b}", `{"id":42}`, strings.Repeat(" ", 255) + "{a} / {b} x"} {
+		literalProbe(t, []byte(raw), ShapeQuantityLabel, false)
+	}
+}
+
 func FuzzStaticContent(f *testing.F) {
 	for _, r := range literalRefs {
 		for _, x := range r.examples {
@@ -119,4 +131,38 @@ func FuzzStaticContent(f *testing.F) {
 			t.Fatal("accepted unrecognized input")
 		}
 	})
+}
+
+func TestLiteralAndHeaderTrackIsolation(t *testing.T) {
+	e := getRulesEngine()
+	for _, prog := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := prog.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		for _, tc := range []struct {
+			input        string
+			flag         ragel.FlagID
+			raw, decoded bool
+		}{
+			{"{count} / {total} files", e.flags.quantityLabel, true, false},
+			{"%7Bcount%7D%20%2F%20%7Btotal%7D%20files", e.flags.quantityLabel, false, false},
+			{"  \"time\":\"2025-01-02T03:04:05Z\"", e.flags.clockMember, true, false},
+			{"%22time%22:%222025-01-02T03:04:05Z%22", e.flags.clockMember, false, false},
+			{"x\r\nLocation: /", e.flags.crlfSynthHeader, false, false},
+			{"x%0D%0ALocation%3A /", e.flags.crlfSynthHeader, false, true},
+			{"x%0D%0AX-Test%3A abc", e.flags.crlfSynthHeader, false, true},
+			{"x\r\nX-Test: abc", e.flags.crlfSynthHeader, false, false},
+		} {
+			b := []byte(tc.input)
+			if _, err := prog.ScanStream(b, 0, summaryStreamOptions(e, len(b)), sc); err != nil {
+				t.Fatal(err)
+			}
+			raw, decoded := sc.TrackHasFlag(ragel.TrackRaw, tc.flag), sc.TrackHasFlag(ragel.TrackDecoded, tc.flag)
+			if raw != tc.raw || decoded != tc.decoded || sc.TrackHasFlag(ragel.TrackBase64, tc.flag) {
+				t.Errorf("%q: got raw=%v decoded=%v, want raw=%v decoded=%v", tc.input, raw, decoded, tc.raw, tc.decoded)
+			}
+		}
+	}
 }

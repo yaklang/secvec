@@ -132,6 +132,14 @@ func TestEncodedObjectBoundary(t *testing.T) {
 		{"%22donor%3Dblue%22", false}, {"%22output%3Dblue%22", false},
 		{"%22onclick%3Dpaint%28%29%22", false}, {"%22onclick=paint()", false},
 		{"%22onclick=bl+ue", false}, {"%22onclick%3", false},
+		{"%22on=blue%2B", true}, {"%22on=blue%2+", false},
+		{"%22on=blue%2%28", false}, {"%22on=blue%2", true},
+		{"%2%22onClick%3d1", true}, {"%2522onClick=1", false},
+		{"%22onA%22ONB=1", true}, {"%22onA2=1", false},
+		{"%28%22onB=+1", false}, {"%22onB=1%29", true},
+		{strings.Repeat("a", maxArgumentBytes-6) + "%22on=", true},
+		{strings.Repeat("a", maxArgumentBytes-5) + "%22on=", false},
+		{strings.Repeat("a", maxArgumentBytes) + "%2+", false},
 		{"%22onclick=blue" + strings.Repeat("x", maxArgumentBytes), false},
 	} {
 		for _, sep := range []string{"&", ";"} {
@@ -139,6 +147,39 @@ func TestEncodedObjectBoundary(t *testing.T) {
 			n, plus, hint := encodedObjectEnd([]byte(wire), sep[0])
 			if n != len(tc.wire) || plus != strings.Contains(tc.wire, "+") || hint != tc.want {
 				t.Errorf("len=%d sep=%s: end=%d plus=%t hint=%t want=%t", len(tc.wire), sep, n, plus, hint, tc.want)
+			}
+		}
+	}
+}
+
+func TestEncodedObjectSpanEdges(t *testing.T) {
+	// Move the first significant pair through the scalar prefix, every
+	// vector lane, and the tail. The next value must never veto this one.
+	for _, sep := range []byte{'&', ';'} {
+		for offset := 6; offset <= 135; offset++ {
+			pad := strings.Repeat("a", offset-6)
+			for _, tc := range []struct {
+				first, last string
+				want        bool
+			}{
+				{"%7b%22", "%22ONchange%3Dblue", true},
+				{"%7B%22", `"onB=1`, true},
+				{"%7B%22", "%2%22onB=1", true},
+				{"%7B%22", "%2522onB=1", false},
+				{"%7B%22", "%28%22onB=1", false},
+				{"%7B%22onB=1", "%28", false},
+				{"%7B%22onB=1", "(", false},
+				{"%7B%22onB=1", "+", false},
+				{"%7B%22onB=1", "28%29", true},
+				{"%7B%22onB=1", "", true},
+			} {
+				value := tc.first + pad + tc.last
+				for _, tail := range []string{"", string(sep) + "\xff+%28%22onB=1" + pad} {
+					end, plus, hint := encodedObjectEnd([]byte(value+tail), sep)
+					if end != len(value) || plus != strings.Contains(value, "+") || hint != tc.want {
+						t.Fatalf("sep=%c value=%q tail=%q: end=%d plus=%v hint=%v", sep, value, tail, end, plus, hint)
+					}
+				}
 			}
 		}
 	}

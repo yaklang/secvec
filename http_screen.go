@@ -659,25 +659,8 @@ func populateHTTPFieldGenre(e *payloadRulesEngine, sc *ragel.Scratch, raw []byte
 	if sc.Stats.HasDecoded && sc.Stats.URLEncBytes < 3 {
 		norm := sc.NormBytes()
 		if len(norm) > 0 {
-			lim := min(genreCapLimit(norm), len(norm))
-			var dSemis, dSemiComma, dSpaces, dHigh int
-			for i := 0; i < lim; i++ {
-				switch norm[i] {
-				case ';':
-					dSemis++
-					dSemiComma++
-				case ',', '{':
-					dSemiComma++
-				case ' ':
-					dSpaces++
-				default:
-					if norm[i] >= 0x80 {
-						dHigh++
-					}
-				}
-			}
 			var decSum segmentSummary
-			evalTrackGenre(e, sc, ragel.TrackDecoded, norm, dSemis, dSemiComma, dSpaces, dHigh, dHigh == 0 || sc.Stats.NormValidUTF8, &decSum)
+			evalDecodedGenre(e, sc, norm, &decSum)
 			out.outerJSON = out.outerJSON || isCleanOuterJSONTrack(sc, ragel.TrackDecoded, e)
 			out.minJSSignal = max(out.minJSSignal, decSum.minJSSignal)
 			out.sourceCodeSignal = max(out.sourceCodeSignal, decSum.sourceCodeSignal)

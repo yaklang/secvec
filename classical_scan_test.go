@@ -7,6 +7,26 @@ import (
 	"testing"
 )
 
+func TestTextUnescapeWitness(t *testing.T) {
+	for _, tc := range []struct {
+		src                 string
+		hexOnly, withQuotes bool
+	}{
+		{`abc\`, false, false},
+		{`\\"\\u0041`, false, false},
+		{`\\\"`, false, true},
+		{`\"\\x`, false, true},
+		{`\"\X`, true, true}, // The later view checks whether the escape is complete.
+		{`\\\U0041`, true, true},
+		{`\?\u`, true, true},
+	} {
+		if needsTextUnescape([]byte(tc.src), false) != tc.hexOnly ||
+			needsTextUnescape([]byte(tc.src), true) != tc.withQuotes {
+			t.Errorf("incorrect escape decision for %q", tc.src)
+		}
+	}
+}
+
 func TestSerializedDecodeQuartetBounds(t *testing.T) {
 	for _, n := range []int{4089, 4095, 4096, 4097, 4098, 4099, 8192} {
 		data := make([]byte, n)
@@ -97,6 +117,31 @@ func TestClassicalFoldParity(t *testing.T) {
 	}
 }
 
+func TestPrototypeKeyAlignment(t *testing.T) {
+	const marker = "__PrOtO__"
+	for n := len(marker); n <= 21; n++ {
+		for start := 0; start+len(marker) <= n; start++ {
+			for _, pad := range []string{".", "[", "%", "a", "_", "\xff"} {
+				key := strings.Repeat(pad, start) + marker + strings.Repeat(pad, n-start-len(marker))
+				want := n == len(marker) || strings.ContainsAny(pad, ".[%")
+				if got := hasPrototypePollutionPath(key); got != want {
+					t.Fatalf("length %d, offset %d, pad %q: got %v, want %v", n, start, pad, got, want)
+				}
+			}
+		}
+	}
+	for _, key := range []string{"x._proto__", "_proto__.", ".__pro_to__", ".__proto_", "__pr0to__"} {
+		if hasPrototypePollutionPath(key) {
+			t.Fatalf("near match %q", key)
+		}
+	}
+	for _, key := range []string{"constructorPrototype", "PROTOTYPEconstructor"} {
+		if !hasPrototypePollutionPath(key) {
+			t.Fatalf("missed independent marker %q", key)
+		}
+	}
+}
+
 func TestGhostCommandRequiresChangedEvidence(t *testing.T) {
 	for _, note := range []string{"curl manual & notes Į", "curl%20manual & notes Į", "curl manual & notes %ĳ1"} {
 		if m, ok := inspectGhostBits([]byte(note), false, false); ok && m.chain == "ghostbits_cmdi" {
@@ -152,6 +197,65 @@ func TestClassicalPrefixBoundaries(t *testing.T) {
 		}
 		if findBase64DeserCandidateIdx(append([]byte("a"), token...)) != -1 {
 			t.Fatal("matched inside a token")
+		}
+	}
+}
+
+func TestClassicalExpressionOpenerParity(t *testing.T) {
+	// Keep the former independent searches as a reference, including
+	// partial triplets, mixed-case hex and unaligned views.
+	for _, offset := range []int{0, 1, 15, 31, 64, 2047} {
+		padding := strings.Repeat("x", offset)
+		for _, token := range []string{
+			"{{", "{%", "${", "%{", "#{", "{", "}{", "{}{}",
+			"%7b%7b", "%7B%7b", "%7b%25", "%24%7B", "%25%7b", "%23%7B",
+			"%7B%27", "77b%25", "%2%7b", "%2f%7B", "%77%7b", "%7b%%23%7B", "\xff%7b\x00%7b",
+		} {
+			for n := 0; n <= len(token); n++ {
+				b := []byte(padding + token[:n])
+				literal := bytes.Contains(b, []byte("{{")) || bytes.Contains(b, []byte("{%")) ||
+					bytes.Contains(b, []byte("${")) || bytes.Contains(b, []byte("%{")) || bytes.Contains(b, []byte("#{"))
+				encoded := containsAnyFold(b, "%7b%7b", "%7b%25", "%24%7b", "%25%7b", "%23%7b")
+				if hasExpressionOpener(b) != literal || hasEncodedExpressionOpener(b) != encoded {
+					t.Fatalf("offset %d, token %q: want literal=%v encoded=%v", offset, token[:n], literal, encoded)
+				}
+			}
+		}
+	}
+}
+
+func TestPolymorphicKeyBoundary(t *testing.T) {
+	for _, prefix := range []string{"", ".", "key.", "a.b.", "field", strings.Repeat("path.", 64), "路径.字段."} {
+		for _, suffix := range []string{"", "@type", "@class", "$type", "__type", "@Class", "x__type", ".@type.", "..$type", "@type\x00"} {
+			key := prefix + suffix
+			component := key[strings.LastIndexByte(key, '.')+1:]
+			java, dollar := isPolymorphicTypeKeyName(key)
+			if java != (component == "@type" || component == "@class") ||
+				dollar != (component == "$type" || component == "__type") {
+				t.Fatalf("unexpected discriminator for %q: %t, %t", key, java, dollar)
+			}
+		}
+	}
+}
+
+// No flagged prefix is required for a qualified reference. Its spelling,
+// including mixed case and whitespace, must still reach the full verifier.
+func TestClassicalFieldQualifiedName(t *testing.T) {
+	for _, prefix := range []string{"Runtime.", "org.apache.commons.collections.functors.", "ORG.APACHE.COMMONS.COLLECTIONS4.FUNCTORS."} {
+		for _, class := range []string{"CloneTransformer", "InvokerTransformer", "InstantiateFactory", "PrototypeCloneFactory", "PrototypeSerializationFactory"} {
+			name := prefix + class
+			for _, v := range []string{name, " \t" + name + "\n", strings.ToUpper(name), name + strings.Repeat(" ", 128-len(name)), name + "Archive", "catalog." + name} {
+				raw := []byte(v)
+				var mask [4]uint64
+				for _, b := range raw {
+					mask[b>>6] |= 1 << (b & 63)
+				}
+				got, hit := inspectClassicalField(raw, mask, true, checkAll)
+				want, ok := inspectClassicalPlanMaskedFixed(raw, "", true, 0, 0, mask, true, false)
+				if got != want || hit != ok || hit != runtimeFactoryRef(raw) {
+					t.Fatalf("qualified value %q changed under the field prefilter", v)
+				}
+			}
 		}
 	}
 }

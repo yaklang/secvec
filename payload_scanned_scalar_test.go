@@ -5,6 +5,28 @@ import (
 	"testing"
 )
 
+func TestScalarClampMatchesFeatureBits(t *testing.T) {
+	check := func(x float64) {
+		got, want := math.Float32bits(clampScalar01(x)), math.Float32bits(clamp01(x))
+		if got != want {
+			t.Fatalf("scalar clamp(%g) = %08x, want %08x", x, got, want)
+		}
+	}
+	check(math.Copysign(0, -1))
+	check(-math.SmallestNonzeroFloat64)
+	check(math.Nextafter(1, 0))
+	check(math.Nextafter(1, 2))
+	// Include the scaled transition and case-flip rates that saturate at 1.
+	for n := 1; n <= 64; n++ {
+		for i := 0; i <= n; i++ {
+			ratio := float64(i) / float64(n)
+			check(ratio)
+			check(ratio * 1.4)
+			check(ratio * 1.6)
+		}
+	}
+}
+
 // HTTP's scalar projection has a different contract. Standalone input still
 // needs the full streaming statistics, even for a single short token.
 func TestScannedScalarSignals(t *testing.T) {

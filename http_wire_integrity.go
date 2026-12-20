@@ -729,17 +729,22 @@ func tryPercentDecodeIPStack(src []byte) ([]byte, bool) {
 	return out, true
 }
 
-func hexNibble(c byte) (byte, bool) {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0', true
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10, true
-	case c >= 'A' && c <= 'F':
-		return c - 'A' + 10, true
-	default:
-		return 0, false
+// Keep validity separate from the value so that '0' and invalid bytes
+// both decode to zero while only '0' satisfies the grammar.
+var hexDigitValue = func() (table [256]byte) {
+	for i := byte(0); i < 10; i++ {
+		table['0'+i] = 0x80 | i
 	}
+	for i := byte(0); i < 6; i++ {
+		table['a'+i] = 0x80 | (i + 10)
+		table['A'+i] = table['a'+i]
+	}
+	return table
+}()
+
+func hexNibble(c byte) (byte, bool) {
+	v := hexDigitValue[c]
+	return v & 0x0f, v&0x80 != 0
 }
 
 func isFullWidthIPObfuscation(b []byte) bool {

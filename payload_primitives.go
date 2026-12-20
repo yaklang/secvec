@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"math"
+	"math/bits"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -548,6 +549,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 // segmentWitness is valid only for the current, unfocused scan lane.
 // Stores decisions, not borrowed input buffers or HTTP field metadata.
 type segmentWitness struct {
+	morphologyOnly                                 bool
 	ready, ghostOK, rawOK, decodedOK, decodedReady bool
 	ghost                                          ghostBitsMatch
 	raw, decoded                                   classicalInspectMatch
@@ -565,10 +567,82 @@ func hasStrongPrimitive(v2 *PVec2x) bool {
 	return false
 }
 
+// Only after nonFieldWord and fieldEffects have both passed. Of the
+// binary checks in mayHaveClassicalMask, a deflate header, an archive
+// suffix and the long compiler marker can still be spelled with these
+// bytes. Both the token header and a qualified factory require a dot.
+func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch) bool {
+	n := len(raw)
+	if n < 6 {
+		return false
+	}
+	if n > 32768 || hasRFC1950ZlibHeader(raw) || n >= 28 && hasPharFooterMarker(raw) {
+		return true
+	}
+	m := &sc.Stats.RawByteMask
+	return m[0]&(1<<'.') != 0 && (sc.TrackHasFlag(ragel.TrackRaw, eng.flags.classicalMarkup) || mayHaveRuntimeFactory(*m, n))
+}
+
+// The word mask distinguishes simple tokens from fields that need
+// the text checks. A grammar score or a chain always needs the full
+// projection, independent of the flag result.
+func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
+	n := eng.prog.NumChains()
+	if q, ok := any(sc).(interface {
+		TrackEffects(ragel.TrackKind, *[ragel.FlagWords]uint64, *[ragel.MaxSlots / 64]uint64) (bool, bool, uint64)
+	}); ok && n <= 64 {
+		shape, slot, chains := q.TrackEffects(tr, &eng.wordReject, &eng.wordSlots)
+		return shape, slot || chains != 0
+	}
+	// Also support scanners without the combined query.
+	for w, mask := range eng.wordSlots {
+		for ; mask != 0; mask &= mask - 1 {
+			if sc.TrackSlot(tr, ragel.SlotID(64*w+bits.TrailingZeros64(mask))) != 0 {
+				return false, true
+			}
+		}
+	}
+	return sc.TrackHasAnyFlag(tr, &eng.wordReject), hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
+}
+
+// When fieldEffects found neither a shape nor a full projection, the
+// only classical flag allowed by wordRejectFlags is classicalMarkup.
+func (eng *payloadRulesEngine) fieldAbsent(sc *ragel.Scratch, tr ragel.TrackKind, shape bool) classicalPlan {
+	if shape {
+		return absentClassical(sc, tr, eng)
+	}
+	const absent = checkEncoded | checkExpression | checkAuthority | checkStructure
+	if sc.TrackHasFlag(tr, eng.flags.classicalMarkup) {
+		return absent
+	}
+	return absent | checkMarkupAuth
+}
+
+// Only these checks have a required literal on the input track. A
+// normalized view must use its own flags, even when lengths agree.
+func absentClassical(sc *ragel.Scratch, tr ragel.TrackKind, e *payloadRulesEngine) (absent classicalPlan) {
+	if !sc.TrackHasFlag(tr, e.flags.classicalEncoded) {
+		absent |= checkEncoded
+	}
+	if !sc.TrackHasFlag(tr, e.flags.classicalAuthority) {
+		absent |= checkAuthority
+	}
+	if !sc.TrackHasFlag(tr, e.flags.classicalExpr) {
+		absent |= checkExpression
+	}
+	if !sc.TrackHasFlag(tr, e.flags.classicalObject) {
+		absent |= checkStructure
+	}
+	if !sc.TrackHasFlag(tr, e.flags.classicalMarkup) {
+		absent |= checkMarkupAuth
+	}
+	return absent
+}
+
 // projectGhostBitsAndClassicalVector projects zero-prim GhostBits narrowing witnesses and
 // compressed/differential classical CWE witnesses into PVec2x [0..127] when Ragel has not already
 // activated an attack primitive, preserving bit-exact legacy embeddings while closing blind spots.
-func projectGhostBitsAndClassicalVector(
+func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
 	v2 *PVec2x, act *primitiveFacts, outSum *segmentSummary,
 	morphSrc, normView []byte, decViewActive bool, ws *embedWorkspace,
 ) (activated bool) {
@@ -637,7 +711,7 @@ func projectGhostBitsAndClassicalVector(
 		}
 	}
 
-	cm, clsOK := inspectMaskedClassical(morphSrc, m, st.BytesTotal, true)
+	cm, clsOK := inspectClassicalView(morphSrc, "", m, st.BytesTotal, true, absentClassical(ws.sc, ragel.TrackRaw, eng))
 	w.raw, w.rawOK = cm, clsOK
 	outSum.serializedContent |= cm.serialized
 	serState := mergeSerializationState(gm.serialState, cm.serialState)
@@ -651,7 +725,7 @@ func projectGhostBitsAndClassicalVector(
 	} else {
 		w.decodedReady = false
 		if !clsOK && decViewActive && len(normView) > 0 {
-			cmDec, okDec := inspectMaskedClassical(normView, st.NormByteMask, st.NormLen, true)
+			cmDec, okDec := inspectClassicalView(normView, "", st.NormByteMask, st.NormLen, true, absentClassical(ws.sc, ragel.TrackDecoded, eng))
 			w.decoded, w.decodedOK, w.decodedReady = cmDec, okDec, true
 			outSum.serializedContent |= cmDec.serialized
 			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {

@@ -135,6 +135,26 @@ func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSli
 // captureBehavior runs before top-K admission and before the scanner reuses
 // its lane. A decoded operator must not corroborate a raw-only chain.
 func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
+	// Both complete tracks have empty byte-level witnesses and no
+	// behavior flags. Check independent sources of evidence before
+	// reusing that result. Roles still apply to ordinary text.
+	if w.embed.witness.ready && w.embed.witness.morphologyOnly {
+		m, f := &w.views.fields[index], &w.frame.batch.slots[index]
+		if m.argument == 0 && !m.filename && sc.TrackReg(ragel.TrackRaw, w.engine.regs.attributeEnd) == 0 &&
+			(!sc.Stats.HasDecoded || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.attributeEnd) == 0) && !classicalKeyMayChangeView(f.name) {
+			w.captureDirective(index, *f, m, sc)
+			return
+		}
+	}
+	w.inspectFieldBehavior(index, sc, v)
+}
+
+func classicalKeyMayChangeView(name string) bool {
+	java, dollar := isPolymorphicTypeKeyName(name)
+	return java || dollar || len(name) >= 9 && hasPrototypePollutionPath(name)
+}
+
+func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
 	st := &sc.Stats
 	f := w.frame.batch.slots[index]
 	meta := &w.views.fields[index]
@@ -165,6 +185,12 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 				break
 			}
 			mask, data = &st.NormByteMask, sc.NormBytes()
+		}
+		// The track has no chain activity, behavior flag or primitive.
+		// Attribute boundaries have independent registers. Argument, key,
+		// filename and directive checks still run for the individual field.
+		if cache.ready && cache.morphologyOnly && sc.TrackReg(tr, w.engine.regs.attributeEnd) == 0 {
+			continue
 		}
 		kind := fieldBehavior(sc, w.engine, v, tr, mask, data, f.loc, f.name, meta)
 		if kind == 0 && mask[0]&(1<<':') != 0 && sc.TrackUnfencedHits(tr, w.engine.ids.xssPseudoProto) != 0 &&
@@ -209,10 +235,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			}
 		}
 	}
-	if st.BytesTotal >= 16 && (f.loc == LocQuery || f.loc == LocBody) &&
-		meta.component == httpValueOnly && !meta.filename && !meta.identifier {
-		w.captureDirective(index, f, meta, sc)
-	}
+	w.captureDirective(index, f, meta, sc)
 	if w.context.screen && !st.HasFences {
 		if hasPendingGhost {
 			kind := HTTPBehavior(pendingGhost.behavior)
@@ -233,8 +256,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		}
 		rawSlice := w.frame.batch.rawSlices[index]
 		allowSSRF := !w.context.securityReport.active && !w.context.telemetry.active && !meta.filename
-		java, dollar := isPolymorphicTypeKeyName(f.name)
-		reuse := cache.ready && !java && !dollar && (len(f.name) < 9 || !hasPrototypePollutionPath(f.name))
+		reuse := cache.ready && !classicalKeyMayChangeView(f.name)
 		cm, ok := cache.raw, cache.rawOK
 		if !reuse || (!allowSSRF && cm.family == ClassSSRF) {
 			cm, ok = inspectMaskedClassicalKey(rawSlice, f.name, st.RawByteMask, st.BytesTotal, allowSSRF)

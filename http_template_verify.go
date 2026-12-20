@@ -213,14 +213,26 @@ func isFullFieldScan(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.Str
 	return len(raw) == len(f.value)
 }
 
+// Both extensions share the same separator. Walk the candidates once,
+// even in dot-heavy paths. The template verifier also accepts a cue in
+// the middle of a line; it need not be the last path component.
+func hasPugExtension(b []byte) bool {
+	for i := 0; i <= len(b)-4; i++ {
+		if b[i] == '.' && (hasPrefixFoldBytes(b[i+1:], "pug") || hasPrefixFoldBytes(b[i+1:], "jade")) {
+			return true
+		}
+	}
+	return false
+}
+
 func hasPugExtensionCue(rawSlices [][]byte, index int, sc *ragel.Scratch) bool {
 	if uint(index) >= uint(len(rawSlices)) {
 		return false
 	}
-	if containsAnyFold(rawSlices[index], ".pug", ".jade") {
+	if hasPugExtension(rawSlices[index]) {
 		return true
 	}
-	return sc != nil && sc.Stats.HasDecoded && containsAnyFold(sc.NormBytes(), ".pug", ".jade")
+	return sc != nil && sc.Stats.HasDecoded && hasPugExtension(sc.NormBytes())
 }
 
 func isSafeJSONUnicodeCodepoint(cp uint16) bool {
@@ -445,15 +457,8 @@ func hasTemplateLiteralComparisonTautology(expr []byte) bool {
 }
 
 func decodeHexNibble(c byte) byte {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0'
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10
-	case c >= 'A' && c <= 'F':
-		return c - 'A' + 10
-	}
-	return 0
+	v, _ := hexNibble(c)
+	return v
 }
 
 func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEntities bool) bool {
@@ -1383,7 +1388,7 @@ func isSafePugRelativeScriptAttr(attr []byte) bool {
 
 func checkDeclarativePugTemplate(view []byte) bool {
 	b := trimASCIISpaceBytes(view)
-	if len(b) < 12 || len(b) > 4096 || !containsAnyFold(b, ".pug", ".jade") {
+	if len(b) < 12 || len(b) > 4096 || !hasPugExtension(b) {
 		return false
 	}
 	if bytes.IndexByte(b, '<') >= 0 || bytes.IndexByte(b, '>') >= 0 ||

@@ -857,3 +857,68 @@ func TestRC035TemplateMultipartAndPayloadRegressions(t *testing.T) {
 		t.Fatalf("fenced Markdown doc expected clean pass, got err=%v alert=%v fam=%q", err, pr.Alert, pr.Family)
 	}
 }
+
+func TestSentinelBlockActiveStarts(t *testing.T) {
+	var buf [9]byte
+	for pair := 0; pair < 65536; pair++ {
+		i := pair & 7
+		buf[i], buf[i+1] = byte(pair>>8), byte(pair)
+		var want uint8
+		for j, c := range buf[:8] {
+			if sentinelSecondLUT[c]&(uint64(1)<<(buf[j+1]&63)) != 0 {
+				want |= 1 << j
+			}
+		}
+		if got := sentinelBlock(buf[:]); got != want {
+			t.Fatalf("input %x: starts %08b, want %08b", buf, got, want)
+		}
+	}
+}
+
+func TestSentinelDecodeOrderAcrossBlocks(t *testing.T) {
+	for pad := 0; pad < 97; pad++ {
+		for _, tc := range []struct {
+			text    string
+			hit     bool
+			decodes int
+			capped  bool
+		}{
+			{"gASV!rO0AB", true, 32, false},
+			{"rO0AB!gASV", true, 31, false},
+			{"gASV!gASV", false, 32, true},
+			{"gASV!gAS", false, 32, false},
+			{"gASV!gASV!rO0AB", true, 32, true},
+		} {
+			s := HTTPScanStats{SentinelDecodes: 31}
+			text := strings.Repeat("a", pad) + tc.text
+			if pad >= 17 {
+				text += strings.Repeat("!", 76)
+			}
+			hit := hasSentinelAttackAnchor([]byte(text), &s)
+			if hit != tc.hit || int(s.SentinelDecodes) != tc.decodes || s.SentinelCapped != tc.capped {
+				t.Errorf("pad=%d case=%+v got hit=%t decodes=%d capped=%t", pad, tc, hit, s.SentinelDecodes, s.SentinelCapped)
+			}
+		}
+	}
+}
+
+func TestSentinelWindowAlphabet(t *testing.T) {
+	// Every relevant bit, including upper case, NUL, and binary neighbours.
+	var buf [64]byte
+	for b := 0; b < 256; b++ {
+		for n := 1; n <= len(buf); n++ {
+			buf[n-1] = byte(b)
+			p, f := sentinelWindowFlags(buf[:n])
+			var wantP, wantF uint64
+			if b >= 32 && b < 64 {
+				wantP = uint64(1) << b
+			}
+			if b >= 64 && b < 128 {
+				wantF = uint64(1) << ((b | 32) - 64)
+			}
+			if p != wantP || f != wantF {
+				t.Fatalf("byte %d length %d masks %x/%x want %x/%x", b, n, p, f, wantP, wantF)
+			}
+		}
+	}
+}

@@ -273,10 +273,12 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	w.ranker = cfg.Ranker
 	w.refocus, w.refocused = cfg.Refocus, 0
 	w.budget = httpRegionBudget{
-		framing:       w.framing,
-		positions:     w.trace != nil || w.wireTrace != nil,
-		checkEnvelope: w.values.shadowing || w.wireTrace != nil && w.wireTrace.checkEnvelope,
-		screen:        w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
+		// Only HTTP semantic ranking consumes the JSON segment alphabet.
+		jsonBoundariesOnly: w.semantic == nil,
+		framing:            w.framing,
+		positions:          w.trace != nil || w.wireTrace != nil,
+		checkEnvelope:      w.values.shadowing || w.wireTrace != nil && w.wireTrace.checkEnvelope,
+		screen:             w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
 	}
 	if w.business != nil && w.business.active {
@@ -340,14 +342,16 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	w.prepareGroups(b.slots)
 	// The global vector uses independent window and mean statistics in
-	// these coordinates. Audits, independent heaps and sampling can
+	// these coordinates. Audits, selection probes and sampling can
 	// retain rejected candidates, so they always receive a full prefix.
 	w.delaySpectrum = !featureplan.Eager && n > cfg.Selection.MinK && !w.refocus && w.probe == nil &&
 		w.audit.contentMin() == 0 && w.sampling.active == 0 &&
 		(w.semantic == nil || w.semantic.values == nil)
 	// Keys are useful only when enough fields can be dropped. This
 	// controls extra work and storage, never heap capacity or eligibility.
-	w.delayKeys = w.delaySpectrum && n >= 16 && cfg.Selection.MinK < n/2 &&
+	// A few long fields can justify the same deferral as many short
+	// ones. Use the admitted byte count from framing, not a second walk.
+	w.delayKeys = w.delaySpectrum && (n >= 16 || w.budget.used > n*128) && cfg.Selection.MinK < n/2 &&
 		(cfg.Selection.ExpandAt > 0 || cfg.Selection.MaxK > 0 && cfg.Selection.MaxK < n)
 	if err := w.scan(); err != nil {
 		clear(w.late)
@@ -491,8 +495,14 @@ func (w *HTTPRegionWorkspace) scan() error {
 		// Keep the literal cookie view. A nested event record also
 		// needs the canonical track alongside its declared field view.
 		var err error
+		// The private field reducers use only their token and registers.
+		// A full-track proof still needs the ordinary observer on each view.
 		if w.budget.fullTrackProof {
 			err = w.scanner.SetTokenPlan(w.proofPlan)
+		} else if local, ok := any(w.scanner).(interface {
+			SetLocalFieldTokenPlan(func(int) (ragel.SyntaxOptions, ragel.TokenReducer)) error
+		}); ok {
+			err = local.SetLocalFieldTokenPlan(w.proofPlan)
 		} else {
 			err = w.scanner.SetFieldTokenPlan(w.proofPlan)
 		}
@@ -527,9 +537,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 	}
 	cache := w.headers.begin(w)
 	w.batchStart = 0
-	reuse := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
-		!w.budget.arguments && !w.budget.dotQuote && w.audit.contentMin() == 0 &&
-		w.content.mode == ContentOff && w.sampling.active == 0 && w.probe == nil
+	readOnly := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
+		w.audit.contentMin() == 0 && w.content.mode == ContentOff && w.sampling.active == 0 && w.probe == nil
+	reuse := readOnly && !w.budget.arguments && !w.budget.dotQuote
 	// Only one value cache is active. The two-scratch variant takes
 	// precedence when built with both tags. A profile or a specialized
 	// report may inspect decoder state even for zero-risk values.
@@ -548,19 +558,42 @@ func (w *HTTPRegionWorkspace) scan() error {
 	if probeValues {
 		defer w.clearHTTPRepeats()
 	}
+	// The frame owns the bytes through Finish. Share only the completed
+	// payload scan. Every field still goes through consume with its own
+	// name, position, context, ranking and evidence. Older scanners and
+	// observers that can alter a lane keep independent scans.
+	if readOnly && !reuseNeutralValues && !reuseHTTPValues && w.headers == nil {
+		adjacent, recurring := regionReuseHints(b.rawSlices)
+		if recurring {
+			if s, ok := any(w.scanner).(interface{ ReuseUnobservedRegions() bool }); ok {
+				s.ReuseUnobservedRegions()
+			} else if s, ok := any(w.scanner).(interface{ ReuseEqualRegions() bool }); ok && reuse {
+				s.ReuseEqualRegions()
+			}
+		}
+		// A business binding can request a reducer by name. Otherwise
+		// sameValueMode can exclude each private grammar before folding
+		// a run, even when another field in the request needs one.
+		if adjacent && w.budget.business == nil {
+			reuse = true
+		}
+	}
 	var keys rollingGramKeys
+	// Scalar projection owns a payload prefix. A queued value goes to
+	// consume with a different vector and never uses this scratch.
+	var v PVec2x
 	var prior []byte
 	var first, queued int
+	var compacted bool
 	b.stats.BatchedFields, b.stats.PayloadBatches = 0, 0
 	for i := 0; i < len(b.rawSlices); i++ {
 		raw := b.rawSlices[i]
-		var v PVec2x
 		var projection pendingSpectrum
 		var pending *pendingSpectrum
-		if w.delaySpectrum && !w.views.fields[i].identifier {
+		if w.delaySpectrum {
 			pending = &projection
-			if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingScalar {
-				projection.grams = &keys
+			if w.delayKeys && len(raw) >= 5 && len(raw) <= maxPendingDecimal {
+				projection.grams = keys[:]
 			}
 		}
 		decimal := false
@@ -571,29 +604,38 @@ func (w *HTTPRegionWorkspace) scan() error {
 			decimal = true
 		case projection.grams != nil && raw[0]-'0' <= 9 && collectDecimalKeys(raw, &v, pending):
 			decimal = true
-		case len(raw) <= 24 && isStrictCleanNumericScalar(raw):
+		case len(raw) <= maxPendingDecimal && isStrictCleanNumericScalar(raw):
 			decimal = raw[0] >= '0' && raw[0] <= '9'
 			projectScalarCandidate(raw, cleanNumber, &v, pending)
-		case len(raw) <= 64 && isStrictCleanUUIDOrHex(raw):
+		case len(raw) <= maxPendingScalar && isStrictCleanUUIDOrHex(raw):
+			// Keep the decimal gate separate. Longer digit strings can
+			// qualify only under the original UUID and hex rules.
+			if w.delayKeys {
+				projection.grams = keys[:]
+			}
 			projectScalarCandidate(raw, cleanHex, &v, pending)
 		case len(raw) <= 23 && isStrictCleanAlphaIdent(raw, e):
 			projectScalarCandidate(raw, cleanIdent, &v, pending)
 		default:
 			var err error
 			queued++
-			if reuse && len(raw) == len(prior) && len(raw) >= 8 && len(raw) <= 64 && bytes.Equal(prior, raw) && w.shareLane(first, i) {
-				// Preserve the visitor sequence and eight-lane batch
-				// boundaries, including the final partial batch.
+			// Empty values and scalars never reach the scanner. Reject
+			// different final bytes cheaply, then verify the full bytes and mode.
+			if reuse && len(raw) == len(prior) && prior[len(raw)-1] == raw[len(raw)-1] &&
+				bytes.Equal(prior, raw) && w.shareLane(first, i) {
+				// Keep the logical batch boundary: a fast scalar may run
+				// before pending visitors, but never before a committed batch.
+				// Empty placeholder lanes would still initialize a full scratch.
+				compacted = true
+				b.stats.BatchedFields++
 				if queued%httpScanLanes == 0 {
 					w.extendRun(first, i, raw)
-				}
-				if _, err = w.scanner.Push(-1, nil); err != nil {
-					return err
-				}
-				// A run ending this batch may also have completed
-				// one or more subsequent batches in its callback.
-				// Only the final batch of the message may be partial.
-				if i+1 < w.batchStart {
+					if err = w.scanner.Flush(); err != nil {
+						return err
+					}
+					compacted = false
+					// The callback may also complete whole subsequent
+					// batches, or the partial batch at the end of the frame.
 					i = w.batchStart - 1
 				}
 				continue
@@ -637,6 +679,13 @@ func (w *HTTPRegionWorkspace) scan() error {
 			if err != nil {
 				return err
 			}
+			// A unique last value cannot auto-flush a compacted batch.
+			if compacted && queued%httpScanLanes == 0 {
+				if err = w.scanner.Flush(); err != nil {
+					return err
+				}
+				compacted = false
+			}
 			continue
 		}
 		// Distinguish a completed scalar projection from an observation
@@ -646,6 +695,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 		}
 		w.observe(i, &v, nil, ragel.SyntaxWindow{}, pending, decimal)
 		w.audit.field(w, i, &v, nil)
+		clear(v[:Dim2xHasHTTPCtx])
 	}
 	st, err := w.scanner.Finish()
 	if reuseHTTPValues && w.repeats != nil && w.repeats.err != nil {
@@ -672,9 +722,40 @@ func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine)
 		sc.TrackChainHits(ragel.TrackRaw, id) == n && sc.TrackChainHits(ragel.TrackDecoded, id) == n
 }
 
-// RegionScanner commits on every eighth Push. Count enqueued lanes,
-// including placeholders. Fast scalar observations do not consume lanes.
+// Count logical lanes, including shared occurrences. Fast scalar
+// observations do not consume lanes. Match RegionScanner's batch size.
 const httpScanLanes = 8
+
+// Look for runs and interleaved values in the same bounded preview.
+// Both paths verify the full bytes and decoding mode at the point of use.
+func regionReuseHints(fields [][]byte) (adjacent, recurring bool) {
+	const preview = 3 * httpScanLanes
+	if len(fields) < preview {
+		return false, false
+	}
+	var recent [64]uint8
+	for i, raw := range fields[:preview] {
+		n := len(raw)
+		if n < 2 || n > 256 {
+			continue
+		}
+		var key int
+		if n >= 8 {
+			key = valueBucket(raw)
+		} else {
+			key = int(raw[0]*13 ^ raw[n/2]*29 ^ raw[n-1] ^ byte(n))
+		}
+		k := key & 63
+		if j := int(recent[k]); j > 0 && bytes.Equal(fields[j-1], raw) {
+			if j < i {
+				return adjacent, true
+			}
+			adjacent = true
+		}
+		recent[k] = uint8(i + 1)
+	}
+	return adjacent, false
+}
 
 // Form a run only while its first lane is still pending.
 // They must use the same plus and string-decoding mode. There is no
@@ -694,16 +775,24 @@ func (w *HTTPRegionWorkspace) shareLane(head, i int) bool {
 func (w *HTTPRegionWorkspace) sameValueMode(head, i int) bool {
 	b := &w.frame.batch
 	h, m := &w.views.fields[head], &w.views.fields[i]
-	if h.container != m.container ||
+	if h.container != m.container || h.dotQuote || m.dotQuote ||
 		m.identifier || h.identifier || m.quotedRecord || h.quotedRecord || m.argument != 0 || h.argument != 0 ||
 		m.component != httpValueOnly || h.component != httpValueOnly {
 		return false
 	}
 	loc := b.slots[i].loc
-	if b.slots[head].loc != loc || (loc != LocQuery && (loc != LocBody || m.container != httpForm && m.container != httpJSON)) {
+	if b.slots[head].loc != loc {
 		return false
 	}
-	return true
+	// Two cookie values both use the automatic plus decoder. A name or
+	// a joint name=value view must not share the value's interpretation.
+	// A shared lane still goes through captureLane and observe per field.
+	if loc == LocCookie {
+		return !h.broken && !m.broken && !h.truncated && !m.truncated &&
+			!h.conflict && !m.conflict && !h.overflow && !m.overflow &&
+			len(b.slots[head].value) == len(b.rawSlices[head]) && len(b.slots[i].value) == len(b.rawSlices[i])
+	}
+	return loc == LocQuery || loc == LocBody && (m.container == httpForm || m.container == httpJSON)
 }
 
 // Called at the last occupied lane of the current batch. Future blocks
@@ -727,9 +816,6 @@ func (w *HTTPRegionWorkspace) extendRun(head, i int, raw []byte) {
 // consume runs before the lane is reused. The temporary payload prefix is
 // projected directly from the existing tracks. Do not rescan the winners.
 func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
-	if i < 0 { // Already visited in the preceding run.
-		return
-	}
 	w.batchStart = i + 1 + int(w.views.fields[i].copies) + int(w.views.fields[i].extraCopies)
 	var repeated *httpRepeatedValue
 	if reuseHTTPValues && w.views.fields[i].repeatSlot != 0 {
@@ -780,9 +866,7 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	meta := &w.views.fields[i]
 	w.embed.sc = sc
 	w.embed.keepTypeEvidence = meta.quotedRecord && !w.legacyJSONStrings && !meta.accountedTypes(sc, w.engine)
-	sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
 	var summary segmentSummary
-	summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
 	if w.refocus && w.content.mode != ContentOff {
 		// Legacy Refocus can overwrite the lane with a window. Observers
 		// requested a profile for the entire original region.
@@ -791,33 +875,38 @@ func (w *HTTPRegionWorkspace) consume(i int, raw []byte, sc *ragel.Scratch) {
 	var v PVec2x
 	var projection pendingSpectrum
 	var pending *pendingSpectrum
-	if w.delaySpectrum && probe == nil && !meta.identifier {
+	if w.delaySpectrum && probe == nil {
 		pending = &projection
 	}
-	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPendingRaw {
+	if w.deferRawSketch && len(raw) >= 5 && len(raw) <= maxPackedRegion {
 		r := sc.TrackSubState(ragel.TrackRaw, w.engine.subs.regionGrams).(*regionSketchKeys)
-		if r.n > 0 {
-			if pending != nil && meta.copies == 0 {
-				pending.grams = r.keys
-				pending.rawCount = r.n
-			} else {
-				// Identifiers need a complete prefix. A run can share one
-				// completed sketch across all of its logical fields.
-				projectGramKeys(&sc.Stats.RawSketch12, r.keys[:r.n])
-			}
+		if len(r.keys) > 0 {
+			// The same lane can be visited again. Keep its statistics
+			// read-only and materialize into the field vector instead.
+			pending.grams = r.keys
+			pending.normalizedKeys = r.normalized
+			pending.packedKeyBytes = r.packedKeyBytes
 		}
 	}
-	fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
-	if w.refocus && sc.Stats.BytesTotal < len(raw) {
-		w.refocused++
+	if featureplan.Eager || !w.projectScannedToken(raw, &v, pending) {
+		sp := SegmentSpan{Start: 0, End: len(raw), Kind: SegKindPlain}
+		summarizePreScannedSegment(w.engine, &w.embed, raw, sp, 0, &summary)
+		fullProjection.projectScannedSegment(w.engine, &w.embed, raw, raw, sp, SensitivityBalanced, sc.Stats.LexUnclosedQuote, sc.Stats.LexBracketImb, w.refocus, false, &summary, &v, pending)
+		if w.refocus && sc.Stats.BytesTotal < len(raw) {
+			w.refocused++
+		}
+		finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
 	}
-	finalizeSingleSegmentGenre(&v, &summary, SensitivityBalanced)
 	if reuseHTTPValues && repeated != nil {
 		// Save the input to screening. Every field still has its own
 		// metadata, context, peers, rank, evidence and admission.
 		repeated.prefix, repeated.spectrum = v, projection
 	}
 	if meta.copies != 0 {
+		// Adjacent copies can share a projection of the chosen view.
+		if pending != nil && pending.n != 0 {
+			pending.finish(&v, &sc.Stats)
+		}
 		w.observeRun(i, meta.copies, sc, &v, pending)
 		meta.copies = 0
 		return
@@ -851,7 +940,7 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 			allowedDecodeWS = (1 << '\t') | (1 << '\n') | (1 << '\r')
 		}
 		strictPct := f.loc == LocQuery || (f.loc == LocBody && meta.container == httpForm)
-		onlyMakoDefPct := !strictPct && st.ValidUTF8 && uint(i) < uint(len(w.frame.batch.rawSlices)) &&
+		onlyMakoDefPct := st.HasDecoded && !st.NormValidUTF8 && !strictPct && st.ValidUTF8 && uint(i) < uint(len(w.frame.batch.rawSlices)) &&
 			!hasNonLiteralPercentHexEscape(w.frame.batch.rawSlices[i])
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			st.HasDecoded && ((!st.NormValidUTF8 && !onlyMakoDefPct) || (st.NormByteMask[0]&0xffffffff)&^allowedDecodeWS != 0 || st.NormByteMask[1]>>63 != 0) {
@@ -943,9 +1032,10 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	}
 	// Only empty fields, clean scalars and cached projections
 	// arrive without scan stats. Cache admission requires zero risk.
-	// For scanned fields use the final projection after screening.
+	// A pure morphology projection sets no primitive coordinates. Screening
+	// only suppresses existing coordinates. All other scans use the final risk.
 	var risk float32
-	if st != nil {
+	if st != nil && !(w.embed.witness.ready && w.embed.witness.morphologyOnly) {
 		risk = maxParamSlotAttack(v)
 	}
 	var score float32
@@ -978,7 +1068,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			} else if p, ok := r.tryBandRank(v[:88], true); ok {
 				score = regionPriority(p, score)
 			} else {
-				pending.finish(v, st)
+				if !r.canDeferSpectrum(v[:88]) {
+					pending.finish(v, st)
+				}
 				score = regionPriority(r.fullProbability(v[:88]), score)
 			}
 		}
@@ -993,7 +1085,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 	loc := locationIndex(f.loc)
 	w.peak[loc] = max(w.peak[loc], score)
 	if w.views.fields[index].identifier {
-		if slot := w.identifiers.offer(index, score, v, window); slot >= 0 {
+		if slot := w.identifiers.offer(index, score, v, window, st, pending); slot >= 0 {
 			if w.content.mode != ContentOff {
 				w.retainContent(slot, index, v, st)
 			}
@@ -1086,8 +1178,13 @@ func (s *identifierSelection) reset(c ragel.RegionSelection) {
 	s.fields = s.fields[:0]
 }
 
-func (s *identifierSelection) offer(i int, score float32, v *PVec2x, window ragel.SyntaxWindow) int {
+func (s *identifierSelection) offer(i int, score float32, v *PVec2x, window ragel.SyntaxWindow, st *ragel.StreamStats, pending *pendingSpectrum) int {
 	if slot, ok := s.top.Offer(i, score); ok {
+		// Name rank and shape use neither transitions nor sketch. Finish
+		// retained names here, before the scanner releases the lane.
+		if pending != nil && pending.n != 0 {
+			pending.finish(v, st)
+		}
 		if slot == len(s.fields) {
 			s.fields = append(s.fields, identifierSlot{})
 		}
@@ -1109,4 +1206,228 @@ func (s *identifierSelection) finish(n, limit int, discarded *int, highest *floa
 	*discarded += d
 	*highest = max(*highest, h)
 	return keys
+}
+
+var nonFieldWord = func() [4]uint64 {
+	m := ragel.BuildByteSetMask("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
+	for i := range m {
+		m[i] = ^m[i]
+	}
+	return m
+}()
+
+// Preserve scan order and HTTP observations for every candidate.
+// Refocus and audits also consume the segment summary.
+func (w *HTTPRegionWorkspace) projectScannedWord(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+	st := &w.embed.sc.Stats
+	return !st.HasDecoded && st.B64Len == 0 && !w.refocus && w.audit.contentMin() == 0 &&
+		w.projectRawWord(raw, v2, pending)
+}
+
+// Dotted names can activate rules. Require the completed raw track,
+// including EOF effects, to confirm the only signals are morphological.
+func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+	ws, eng := &w.embed, w.engine
+	sc := ws.sc
+	st := &sc.Stats
+	n := len(raw)
+	if n == 0 || st.BytesTotal != n || st.HasAnyRawByte(&nonFieldWord) ||
+		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 ||
+		st.NullBytes != 0 || st.NestedLayers != 0 || st.URLEncBytes != 0 {
+		return false
+	}
+	if shape, full := eng.fieldEffects(sc, ragel.TrackRaw); shape || full {
+		return false
+	}
+	if eng.wordNeedsClassical(raw, sc) {
+		absent := absentClassical(sc, ragel.TrackRaw, eng)
+		if cm, ok := inspectClassicalField(raw, st.RawByteMask, true, absent); ok || cm != (classicalInspectMatch{}) {
+			return false
+		}
+	}
+	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+	ws.cv.syncFromStats(st)
+	eng.projectByteStats(sc, n, n, 0, v2)
+	if v2[DimB64JWTLike] >= .85 && st.RawTrim.LastByte != '.' {
+		v2[Dim2xSuppressCleanStruct] = .95
+	}
+	projectSpectrum(v2, st, n, nil, false, nil, pending)
+	return true
+}
+
+// Work from the final scan state, including EOF, before ranking. A plain
+// word needs fewer checks than a field with punctuation or escapes.
+func (w *HTTPRegionWorkspace) projectScannedToken(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+	if w.projectScannedWord(raw, v2, pending) {
+		return true
+	}
+	return w.projectTextMorphology(raw, v2, pending)
+}
+
+func printableFieldTrack(mask *[4]uint64) bool {
+	return mask[2]|mask[3]|(mask[0]&0xffffffff)|(mask[1]>>63) == 0
+}
+
+func fieldDocumentCandidate(st *ragel.StreamStats, dec bool, data []byte) bool {
+	return len(data) >= 4 && st.HasAnyActiveByte(dec, &maskRegexRuleCand) && possibleRegexDocument(st, dec, data) ||
+		len(data) >= 24 && st.HasAnyActiveByte(dec, &maskCfgLogCand) && possibleLogDocument(st, dec, data)
+}
+
+// On two ASCII tracks without other transformations, each
+// ordinary %HH accounts for exactly two bytes of contraction. A raw
+// encoded high byte would remain high or cause another transformation.
+// A double escape would leave an interior '%' or change a later layer.
+// The last two bytes alone cannot hold a complete encoded byte.
+// Call only after checking both tracks in projectTextMorphology.
+func (w *HTTPRegionWorkspace) fieldMayNeedGhost(st *ragel.StreamStats, norm []byte) bool {
+	const entities = 1<<'&' | 1<<'#'
+	if st.NormHighBytes != 0 || st.NestedLayers != 1 || st.BytesTotal > w.decodeLimit() ||
+		st.RawByteMask[0]&entities == entities || st.NormLen != len(norm) ||
+		st.BytesTotal-len(norm) != 2*(st.URLEncBytes/3) {
+		return true
+	}
+	return st.NormByteMask[0]&(1<<'%') != 0 && len(norm) >= 3 && bytes.IndexByte(norm[:len(norm)-2], '%') >= 0
+}
+
+func (w *HTTPRegionWorkspace) completeLetterField(st *ragel.StreamStats, norm []byte) bool {
+	n, m := st.BytesTotal, &st.NormByteMask
+	// Only accept a complete percent layer whose non-ASCII bytes
+	// all belong to letters. Keep the full path for capped genre
+	// counts and the raw narrowing check for every Unicode field.
+	escapes := int(st.Freq['%'])
+	if m[0]&1 != 0 || !st.NormValidUTF8 || st.NormHighBytes == 0 || st.NormHighBytes != st.NormLetterBytes ||
+		st.NestedLayers != 1 || st.BidiMarkHits != 0 || n > w.decodeLimit() ||
+		st.URLEncBytes != 3*escapes || n-len(norm) != 2*escapes || m[0]&(1<<'%') != 0 ||
+		len(norm) != st.NormLen || len(norm) > genreCapLimit(norm) {
+		return false
+	}
+	return true
+}
+
+func finishDecodedLetterProse(st *ragel.StreamStats, v2 *PVec2x) {
+	// fieldEffects excluded word, code and markup slots on both tracks.
+	score, prose := proseSignals(0, st.NormBlanks, st.NormHighBytes)
+	// The ordinary text path already adjusted encoding density. The genre
+	// score can only raise the prose coordinate, without a second adjustment.
+	if v2[DimQuoteImbalance] < .48 && spacedProse(st.Spaces, true, st, score) {
+		raisePlainTextSuppression(v2)
+	}
+	if prose {
+		finalizeSingleSegmentGenre(v2, &segmentSummary{unfencedProseByte: st.NormLen}, SensitivityBalanced)
+	}
+}
+
+// A chain, an unclassified flag or a grammar slot on either track
+// requires full projection. Printable raw ASCII excludes binary signals.
+// Keep the leading and trailing syntax tests independent of the flags.
+func (w *HTTPRegionWorkspace) projectTextMorphology(raw []byte, v2 *PVec2x, pending *pendingSpectrum) bool {
+	ws, eng := &w.embed, w.engine
+	sc := ws.sc
+	st := &sc.Stats
+	n := len(raw)
+	dec := st.HasDecoded
+	if n == 0 || st.BytesTotal != n || w.refocus || w.audit.contentMin() != 0 ||
+		st.HasFences || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HexUniEsc != 0 || st.NullBytes != 0 || st.HTMLEntCount != 0 ||
+		!printableFieldTrack(&st.RawByteMask) || st.Backslashes != 0 || st.RawTrim.LastByte == '#' {
+		return false
+	}
+	// The Base64 view participates in the chain summary and the independent
+	// serialization marker. Genre, URI and byte witnesses use only the raw
+	// and normalized tracks. Keep the Base64 length and its sketch even
+	// when it adds no primitive. An oversized chain mask falls back too.
+	var b64 *[SketchDimCount]float32
+	if st.B64Len > 0 {
+		if sc.TrackActiveChainMask(ragel.TrackBase64) != 0 || sc.TrackHasFlag(ragel.TrackBase64, eng.flags.javaSerMagic) {
+			return false
+		}
+		if st.B64Len >= 6 {
+			b64 = &st.B64Sketch12
+		}
+	}
+	rawShape, full := eng.fieldEffects(sc, ragel.TrackRaw)
+	if full || rawShape && sc.TrackHasAnyFlag(ragel.TrackRaw, &eng.textReject) {
+		return false
+	}
+	var decShape bool
+	activeTr := ragel.TrackRaw
+	var norm []byte
+	if dec {
+		// Binary density and unusual whitespace depend on the raw
+		// spelling. Decoded ASCII controls still participate in the
+		// normalized grammar, document checks and byte witnesses.
+		m := &st.NormByteMask
+		if st.URLEncBytes < 3 || st.NormLen == 0 || st.NormTrim.LastByte == '#' {
+			return false
+		}
+		if m[2]|m[3]|(m[0]&1) != 0 && !w.completeLetterField(st, sc.NormBytes()) {
+			return false
+		}
+		decShape, full = eng.fieldEffects(sc, ragel.TrackDecoded)
+		if full || decShape && sc.TrackHasAnyFlag(ragel.TrackDecoded, &eng.textReject) {
+			return false
+		}
+		activeTr = ragel.TrackDecoded
+		norm = sc.NormBytes()
+	}
+	// A URL cue may carry a score without a chain or a primitive flag.
+	if rawShape || decShape {
+		if eng.urlRegisterActive(sc, ragel.TrackRaw) || dec && eng.urlRegisterActive(sc, ragel.TrackDecoded) {
+			return false
+		}
+	}
+	// Raw byte witnesses and document parsers do not require a chain.
+	if fieldDocumentCandidate(st, false, raw) || dec && fieldDocumentCandidate(st, true, norm) {
+		return false
+	}
+	if !dec || w.fieldMayNeedGhost(st, norm) {
+		if gm, ok := inspectGhostBitsWithStats(raw, false, true, st); ok || gm != (ghostBitsMatch{}) {
+			return false
+		}
+	}
+	if cm, ok := inspectClassicalField(raw, st.RawByteMask, true, eng.fieldAbsent(sc, ragel.TrackRaw, rawShape)); ok || cm != (classicalInspectMatch{}) {
+		return false
+	}
+	if dec {
+		if cm, ok := inspectClassicalField(norm, st.NormByteMask, true, eng.fieldAbsent(sc, ragel.TrackDecoded, decShape)); ok || cm != (classicalInspectMatch{}) {
+			return false
+		}
+	}
+	ws.witness = segmentWitness{ready: true, decodedReady: true, morphologyOnly: true}
+	ws.cv.syncFromStats(st)
+	eng.projectByteStats(sc, n, n, st.B64Len, v2)
+	// With no independent genre slots, prose can only come from
+	// morphology. The normalized view may change that interpretation.
+	eng.projectEncodingAndDelimiters(sc, &ws.cv, n, n, st.LexUnclosedQuote, st.LexBracketImb, v2)
+	if rawShape {
+		v2[DimStructuredLike] = computeStructuredLikeTrack(sc, ragel.TrackRaw, eng, false, false)
+	}
+	if decShape {
+		v2[DimStructuredLike] = maxF32(v2[DimStructuredLike], computeStructuredLikeTrack(sc, ragel.TrackDecoded, eng, false, false))
+	}
+	if rawShape || st.Slashes >= 2 {
+		v2[DimURIPathLike] = computeURIPathLikeTrack(sc, eng, st.Slashes, 0, st.Spaces, 0)
+	}
+	if st.Spaces != 0 {
+		v2[DimNaturalTextLike] = computeNaturalTextLike(n, true, 0, st.Alphas, st.Vowels, st.Spaces, st.Symbols)
+	}
+	if dec {
+		projectNormalizedText(sc, v2)
+	}
+	if v2[DimQuoteImbalance] < .48 {
+		suppressPlainText(st, dec, st.URLEncBytes >= 3, false, v2)
+	}
+	if (rawShape || decShape) && v2[DimQuoteImbalance] < .45 {
+		suppressSafeURI(sc, eng, activeTr, v2)
+	}
+	suppressCleanStructure(st, v2)
+	projectSpectrum(v2, st, n, nil, dec, b64, pending)
+	if dec && st.NormHighBytes != 0 {
+		finishDecodedLetterProse(st, v2)
+	}
+	return true
+}
+
+func (eng *payloadRulesEngine) urlRegisterActive(sc *ragel.Scratch, tr ragel.TrackKind) bool {
+	r := &eng.regs
+	return sc.TrackReg(tr, r.obfSSRFRisk)|sc.TrackReg(tr, r.obfRedirRisk)|sc.TrackReg(tr, r.bareOpenRedirScore) != 0
 }

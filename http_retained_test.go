@@ -19,10 +19,23 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 	var w HTTPRegionWorkspace
 	var keys rollingGramKeys
 	for n := 5; n <= maxPendingScalar; n++ {
+		if n > maxPendingDecimal {
+			var v PVec2x
+			p := pendingSpectrum{grams: keys[:]}
+			if collectDecimalKeys([]byte(strings.Repeat("1", n)), &v, &p) || v != (PVec2x{}) || p.n != 0 {
+				t.Fatalf("extended decimal gate at %d bytes", n)
+			}
+			if n != 32 && n != 36 && n != 40 && n != 64 {
+				continue
+			}
+		}
 		for trial := 0; trial < 256; trial++ {
 			digits := []byte("0123456789")
 			kind := cleanNumber
-			if trial%3 == 0 && n <= 23 {
+			if n > maxPendingDecimal {
+				kind = cleanHex
+				digits = []byte("0123456789abcdefABCDEF")
+			} else if trial%3 == 0 && n <= 23 {
 				kind = cleanIdent
 				digits = []byte("XqM_02-a")
 			}
@@ -33,9 +46,19 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 			if trial%5 == 0 && kind == cleanNumber {
 				b[0] = '-'
 			}
+			if kind == cleanHex {
+				if n == 36 {
+					b[8], b[13], b[18], b[23] = '-', '-', '-', '-'
+				} else {
+					b[0] = '0'
+				}
+				if !isStrictCleanUUIDOrHex(b) {
+					t.Fatalf("invalid test value %q", b)
+				}
+			}
 			var want, got PVec2x
 			projectScalar(b, kind, &want)
-			p := pendingSpectrum{grams: &keys}
+			p := pendingSpectrum{grams: keys[:]}
 			if kind == cleanNumber && b[0] != '-' {
 				if !collectDecimalKeys(b, &got, &p) {
 					t.Fatalf("rejected %q", b)
@@ -67,7 +90,7 @@ func TestRetainedScalarGramKeys(t *testing.T) {
 				save := b[i]
 				b[i] = 'x'
 				var untouched PVec2x
-				p = pendingSpectrum{grams: &keys}
+				p = pendingSpectrum{grams: keys[:]}
 				if collectDecimalKeys(b, &untouched, &p) || untouched != (PVec2x{}) || p.n != 0 {
 					t.Fatalf("accepted invalid byte at %d", i)
 				}
@@ -93,13 +116,17 @@ func TestRetainedStreamGramKeys(t *testing.T) {
 		receiver.Reset()
 		keys := receiver.DeferRegionRawSketch12(n)
 		if n < 5 || n > maxPendingRaw {
-			if keys != nil || receiver.n != 0 {
+			if keys != nil || len(receiver.keys) != 0 {
 				t.Fatal("accepted out-of-range transfer")
 			}
 			continue
 		}
 		raw := make([]byte, n)
-		for j := 0; j < 16; j++ {
+		trials := 16
+		if n > 128 {
+			trials = 3
+		}
+		for j := 0; j < trials; j++ {
 			rng.Read(raw)
 			if _, err := prog.ScanStream(raw, 0, ragel.StreamOptions{EnableSketch12: true}, sc); err != nil {
 				t.Fatal(err)
@@ -111,17 +138,23 @@ func TestRetainedStreamGramKeys(t *testing.T) {
 					keys[i-2] = key
 				}
 			}
-			p := pendingSpectrum{n: n, grams: receiver.keys, rawCount: receiver.n}
+			p := pendingSpectrum{n: n, grams: receiver.keys}
 			var v PVec2x
 			var st ragel.StreamStats
 			st.Trans[1] = n - 1
-			if !w.saveSpectrum(0, &v, &st, &p) {
-				t.Fatal("rejected transfer")
+			saved := w.saveSpectrum(0, &v, &st, &p)
+			if saved != (n <= 256) {
+				t.Fatalf("unexpected retention at %d", n)
+			}
+			if !saved {
+				p.finish(&v, &st)
 			}
 			var out [88]float32
 			copy(out[:], v[:])
 			clear(keys)
-			w.late[0].finish(&out)
+			if saved {
+				w.late[0].finish(&out)
+			}
 			if w.late[0] != (retainedSpectrum{}) {
 				t.Fatal("stale slot")
 			}
@@ -168,6 +201,25 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 		fmt.Fprintf(&b, "key%d=%s", i, strings.Repeat(fmt.Sprintf("Note.%02d-", i), size/8+1)[:size])
 	}
 	cases = append(cases, []byte(b.String()+strings.Repeat("&extra=blue%20please&x=Z3JlZW4gYmFza2V0IGxpc3Q=", 8)+end))
+	b.Reset()
+	b.WriteString("GET /?")
+	for i := 1; i <= 32; i++ {
+		fmt.Fprintf(&b, "id%d=%08x-0123-4567-89ab-0123456789AB&h%d=%0*X&", i, i, i, []int{32, 40, 64}[i%3], i*149)
+	}
+	cases = append(cases, []byte(b.String()+"last="+strings.Repeat("1", 25)+end))
+	// A small group of long Cookie values can use deferred keys. Cover
+	// the slot, transition and transfer limits and interleave both views.
+	b.Reset()
+	b.WriteString("GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: ")
+	for i, n := range []int{127, 128, 129, 255, 256, 257, 767, 768, 769,
+		maxPackedRegion, maxPackedRegion + 1, maxPackedRegion + 2, 4097} {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		token := []string{"word.123", "page%20x"}[i%2]
+		fmt.Fprintf(&b, "p%d=%s", i, strings.Repeat(token, n/len(token)+1)[:n])
+	}
+	cases = append(cases, []byte(b.String()+"\r\n\r\n"))
 	shared := cfg.Ranker
 	for _, ranker := range []*HTTPRegionRanker{nil, shared} {
 		cfg.Ranker = ranker
@@ -180,6 +232,9 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 				}
 				if j == 0 && ranker == nil && !featureplan.Eager && (!lazy.delayKeys || len(lazy.late) == 0) {
 					t.Fatal("did not defer numeric keys")
+				}
+				if j == len(cases)-1 && k == 1 && !featureplan.Eager && !lazy.delayKeys {
+					t.Fatal("long Cookie values were not deferred")
 				}
 				for i := range lazy.late {
 					if lazy.late[i] != (retainedSpectrum{}) {
@@ -197,6 +252,180 @@ func TestRetainedProjectionSlotReuse(t *testing.T) {
 				z, err := m.InspectValuesInto(raw, cfg, nil, &eager)
 				if err != nil || !reflect.DeepEqual(a, z) {
 					t.Fatalf("value k=%d case=%d err=%v", k, j, err)
+				}
+			}
+		}
+	}
+}
+
+// A normalized transfer reuses the raw lane after raw EOF. Verify that
+// ranking, slot reuse and a simultaneous base64 sketch keep the same view.
+func TestRetainedNormalizedGramKeys(t *testing.T) {
+	var w HTTPRegionWorkspace
+	var r regionSketchKeys
+	rng := rand.New(rand.NewSource(7823))
+	for _, n := range []int{3, 4, 31, 63, 125, 126, 127, 128, 129, 254, 255, 256, 257, maxPendingRaw - 2} {
+		buf := make([]byte, n)
+		rng.Read(buf)
+		for _, merge := range []bool{false, true} {
+			r.Reset()
+			raw := r.DeferRegionRawSketch12(n + 2)
+			if r.normalized || r.DeferRegionNormSketch12(2) != nil || r.DeferRegionNormSketch12(n+3) != nil {
+				t.Fatal("invalid transfer or stale receiver")
+			}
+			keys := r.DeferRegionNormSketch12(n)
+			if len(keys) != n-2 || &raw[0] != &keys[0] || !r.normalized {
+				t.Fatalf("transfer of %d bytes", n)
+			}
+			var k uint32
+			for i, c := range buf {
+				k = k<<8 | uint32(asciiLowerLUT[c])
+				if i >= 2 {
+					keys[i-2] = k
+				}
+			}
+			var st ragel.StreamStats
+			st.Trans[1] = n + 1
+			st.B64Sketch12[3], st.B64Sketch12[6] = 0.1, -0.5
+			var got, want PVec2x
+			p := pendingSpectrum{n: n + 2, normalized: true, normalizedKeys: true, grams: keys, merge: merge}
+			saved := w.saveSpectrum(0, &got, &st, &p)
+			if saved != (!merge && n+2 <= 256) {
+				t.Fatalf("unexpected retention at %d, merge %v", n, merge)
+			}
+			if !saved {
+				p.finish(&got, &st)
+			}
+			clear(raw)
+			r.Reset()
+			if saved {
+				w.late[0].finish((*[88]float32)(got[:]))
+			}
+			fillNgramSketch12(buf, &st.NormSketch12)
+			ref := pendingSpectrum{n: n + 2, normalized: true, merge: merge}
+			ref.finish(&want, &st)
+			for i, x := range want {
+				if math.Float32bits(x) != math.Float32bits(got[i]) {
+					t.Fatalf("length %d merge %v dim %d got %v want %v", n, merge, i, got[i], x)
+				}
+			}
+		}
+	}
+}
+
+func TestPackedRegionGramProjection(t *testing.T) {
+	// A final partial word overlaps the preceding word. Compare every
+	// sketch bit to the eager scanner, including invalid UTF-8 bytes.
+	prog := getRulesEngine().prog
+	sc, err := prog.NewScratch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sc.Close()
+	var r regionSketchKeys
+	rng := rand.New(rand.NewSource(1729))
+	for _, n := range []int{257, 258, 259, 260, 767, 768, 769, 770, 771, 772, 1023, 1024, 1025, maxPackedRegion - 3, maxPackedRegion - 2, maxPackedRegion - 1, maxPackedRegion} {
+		r.Reset()
+		words := r.DeferRegionPackedSketch12(n)
+		if r.normalized || len(words) != (n+3)/4 {
+			t.Fatalf("size %d invalid state", n)
+		}
+		raw := make([]byte, n)
+		rng.Read(raw)
+		if _, err := prog.ScanStream(raw, 0, ragel.StreamOptions{EnableSketch12: true}, sc); err != nil {
+			t.Fatal(err)
+		}
+		var k uint32
+		for i, b := range raw {
+			k = k<<8 | uint32(asciiLowerLUT[b])
+			words[i/4] = k
+		}
+		p := pendingSpectrum{n: n, packedKeyBytes: r.packedKeyBytes, grams: words}
+		var got PVec2x
+		p.finish(&got, &sc.Stats)
+		for j, want := range sc.Stats.RawSketch12 {
+			if math.Float32bits(got[SketchDimStart+j]) != math.Float32bits(want) {
+				t.Fatalf("size %d, bin %d changed", n, j)
+			}
+		}
+		if r.DeferRegionNormSketch12(n+1) != nil {
+			t.Fatal("invalid replacement")
+		}
+		if v := r.DeferRegionNormSketch12(71); len(v) != 69 || !r.normalized || r.packedKeyBytes != 0 || &words[0] != &v[0] {
+			t.Fatalf("size %d stale key mode", n)
+		}
+	}
+	r.Reset()
+	if r.DeferRegionPackedSketch12(maxPackedRegion+1) != nil || r.packedKeyBytes != 0 || len(r.keys) != 0 || r.normalized {
+		t.Fatal("out-of-range transfer")
+	}
+}
+
+// Ranking owns the packed view, including the length of its partial
+// last word. The transition denominator still counts raw input bytes.
+func TestRetainedCompactGramViews(t *testing.T) {
+	var w HTTPRegionWorkspace
+	var r regionSketchKeys
+	rng := rand.New(rand.NewSource(1197))
+	for n := 5; n <= 256; n++ {
+		src := make([]byte, n)
+		rng.Read(src)
+		for _, normalized := range []bool{false, true} {
+			r.Reset()
+			if r.DeferRegionCompactSketch12(ragel.TrackDecoded, n) != nil ||
+				r.DeferRegionPackedSketch12(n) != nil {
+				t.Fatal("accepted a view without a raw transfer")
+			}
+			rawN := n
+			if normalized {
+				rawN += 2
+			}
+			raw := r.DeferRegionCompactSketch12(ragel.TrackRaw, rawN)
+			if len(raw) != (rawN+3)/4 || r.DeferRegionCompactSketch12(ragel.TrackDecoded, rawN+1) != nil {
+				t.Fatalf("invalid transfer of %d raw bytes", rawN)
+			}
+			keys := raw
+			if normalized {
+				keys = r.DeferRegionCompactSketch12(ragel.TrackDecoded, n)
+			}
+			if len(keys) != (n+3)/4 || &keys[0] != &raw[0] || r.normalized != normalized || int(r.packedKeyBytes) != n {
+				t.Fatalf("incorrect ownership n=%d normalized=%t", n, normalized)
+			}
+			var k uint32
+			for i, b := range src {
+				k = k<<8 | uint32(asciiLowerLUT[b])
+				keys[i/4] = k
+			}
+			var st ragel.StreamStats
+			st.Trans[3] = rawN - 1
+			st.B64Sketch12[1], st.B64Sketch12[4] = 0.25, -0.5
+			eager := st
+			if normalized {
+				fillNgramSketch12(src, &eager.NormSketch12)
+			} else {
+				fillNgramSketch12(src, &eager.RawSketch12)
+			}
+			for _, merge := range []bool{true, false} {
+				var got, want PVec2x
+				ref := pendingSpectrum{n: rawN, normalized: normalized, merge: merge}
+				p := ref
+				p.normalizedKeys, p.packedKeyBytes, p.grams = r.normalized, r.packedKeyBytes, keys
+				saved := w.saveSpectrum(0, &got, &st, &p)
+				if saved != (!merge && rawN <= 256) {
+					t.Fatal("unexpected retention")
+				}
+				if saved {
+					clear(raw)
+					r.Reset()
+					w.late[0].finish((*[88]float32)(got[:]))
+				} else {
+					p.finish(&got, &st)
+				}
+				ref.finish(&want, &eager)
+				for i := range want {
+					if math.Float32bits(got[i]) != math.Float32bits(want[i]) {
+						t.Fatalf("n=%d normalized=%t merge=%t dim=%d", n, normalized, merge, i)
+					}
 				}
 			}
 		}

@@ -15,11 +15,16 @@ func literalSuffix(b *ragel.Builder, name, prefix, expr string) ragel.FlagID {
 	if err != nil {
 		panic(name + ": " + err.Error())
 	}
-	b.OnPrefix(ragel.PrefixTrimSOI, false, func(c *ragel.ActionCtx) {
-		if c.Track() == ragel.TrackRaw {
+	// Older minirehs releases run the same action through Go.
+	if native, ok := any(b).(interface {
+		PrefixEnterDFA(ragel.PrefixMode, ragel.TrackMask, bool, ragel.DFAID, ...string)
+	}); ok {
+		native.PrefixEnterDFA(ragel.PrefixTrimSOI, ragel.TrackMaskRaw, false, id, prefix)
+	} else {
+		b.OnPrefixTrack(ragel.PrefixTrimSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
 			c.EnterDFA(id)
-		}
-	}, prefix)
+		}, prefix)
+	}
 	return flag
 }
 
@@ -31,10 +36,8 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 	escaped := b.RegisterTrackState("escaped_word", false, func() ragel.TrackState {
 		return &escapedWord{flag: f.escapedWord}
 	})
-	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) {
-		if c.Track() == ragel.TrackRaw {
-			c.EnterSubMachine(escaped)
-		}
+	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
+		c.EnterSubMachine(escaped)
 	}, `\u`)
 	f.clockMember = literalSuffix(b, "clock_member", `"`,
 		`[a-zA-Z][a-zA-Z_0-9]{0,62}":[ \t]*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})",?[ \t\n\r\v\f]*`)
@@ -53,11 +56,15 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 	id := b.RegisterTrackState("quantity_label", false, func() ragel.TrackState {
 		return &quantityLabel{flag: f.quantityLabel}
 	})
-	b.OnPrefix(ragel.PrefixTrimSOI, false, func(c *ragel.ActionCtx) {
-		if c.Track() == ragel.TrackRaw {
-			c.EnterSubMachine(id)
-		}
-	}, "{")
+	// Fuse the first identifier byte into the anchored trie. Ordinary
+	// JSON objects can stay in the scanner without entering Go.
+	var names [26]string
+	for i := range names {
+		names[i] = string([]byte{'{', 'a' + byte(i)})
+	}
+	b.OnPrefixTrack(ragel.PrefixTrimSOI, ragel.TrackMaskRaw, true, func(c *ragel.ActionCtx) {
+		c.EnterSubMachine(id)
+	}, names[:]...)
 }
 
 // A localizable quantity label, such as "{count} / {total} files".
@@ -78,7 +85,8 @@ const (
 	quantityTail
 )
 
-func (x *quantityLabel) Reset() { x.state, x.n, x.width, x.want = quantityFirst, 0, 0, "" }
+// The prefix already consumed the first ASCII letter of the first name.
+func (x *quantityLabel) Reset() { x.state, x.n, x.width, x.want = quantityFirst, 1, 0, "" }
 
 func (x *quantityLabel) Step(c *ragel.ActionCtx, b byte) bool {
 	if c.MatchStart() >= 256 || !x.consume(b) {

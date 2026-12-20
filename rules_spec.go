@@ -26,6 +26,7 @@ type embedRulesSpec struct {
 }
 
 type payloadRegIDs struct {
+	uriAuthorityEnd             ragel.RegID
 	classHeader, streamHeader   bindingRegisters
 	attributeStart              ragel.RegID
 	attributeEnd                ragel.RegID
@@ -53,9 +54,8 @@ type payloadSubIDs struct {
 }
 
 type payloadDFAIDs struct {
-	arithBrace  ragel.DFAID
-	arithParen  ragel.DFAID
-	crlfDashHdr ragel.DFAID
+	arithBrace ragel.DFAID
+	arithParen ragel.DFAID
 }
 
 func trackHasByte(sc *ragel.Scratch, tr ragel.TrackKind, b byte) bool {

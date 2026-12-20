@@ -1300,15 +1300,22 @@ func maxScratchCatSum(sc *ragel.Scratch) int {
 	return best
 }
 
+// activeChainMask is a union of possible witnesses, including partially
+// matched chains. Scoring and evidence still use each track independently.
+func activeChainMask(sc *ragel.Scratch, hasDec, hasB64 bool) uint64 {
+	m := sc.TrackActiveChainMask(ragel.TrackRaw)
+	if hasDec {
+		m |= sc.TrackActiveChainMask(ragel.TrackDecoded)
+	}
+	if hasB64 {
+		m |= sc.TrackActiveChainMask(ragel.TrackBase64)
+	}
+	return m
+}
+
 func hasAnyChainActivity(sc *ragel.Scratch, numChains int, hasDec, hasB64 bool) bool {
 	if numChains <= 64 {
-		m := sc.TrackActiveChainMask(ragel.TrackRaw)
-		if hasDec {
-			m |= sc.TrackActiveChainMask(ragel.TrackDecoded)
-		}
-		if hasB64 {
-			m |= sc.TrackActiveChainMask(ragel.TrackBase64)
-		}
+		m := activeChainMask(sc, hasDec, hasB64)
 		return m != 0
 	}
 	for c := 0; c < numChains; c++ {
@@ -1620,13 +1627,7 @@ func summarizeAttackChains(
 	flagNonFileDangerScheme := hasRawOrDecFlag(sc, hasDec, eng.flags.nonFileDangerScheme)
 	flagHighRiskFile := hasRawOrDecFlag(sc, hasDec, eng.flags.highRiskFile)
 
-	activeMask := sc.TrackActiveChainMask(ragel.TrackRaw)
-	if hasDec {
-		activeMask |= sc.TrackActiveChainMask(ragel.TrackDecoded)
-	}
-	if hasB64 {
-		activeMask |= sc.TrackActiveChainMask(ragel.TrackBase64)
-	}
+	activeMask := activeChainMask(sc, hasDec, hasB64)
 	if numAtkChains < 64 {
 		activeMask &= (uint64(1) << numAtkChains) - 1
 	}
@@ -2002,7 +2003,13 @@ func hasHardExploitInCode(
 			return true
 		}
 	}
+	// Test membership before consulting the depth and completion counters.
+	// Any track can supply the score, including a partial unfenced match.
+	active := activeChainMask(sc, hasDec, hasB64)
 	score := func(cid ragel.ChainID) float32 {
+		if cid < 64 && active&(uint64(1)<<cid) == 0 {
+			return 0
+		}
 		return chainActivationScore(sc, hasDec, hasB64, cid, true)
 	}
 	if score(eng.ids.jndiLookup) >= 0.65 ||
@@ -2575,29 +2582,8 @@ func populateGenreSignalsFromScratch(eng *payloadRulesEngine, sc *ragel.Scratch,
 	if sc.Stats.HasDecoded && sc.Stats.URLEncBytes >= 3 {
 		norm := sc.NormBytes()
 		if len(norm) > 0 {
-			lim := genreCapLimit(norm)
-			if lim > len(norm) {
-				lim = len(norm)
-			}
-			var dSemis, dSemiComma, dSpaces, dHigh int
-			for i := 0; i < lim; i++ {
-				switch norm[i] {
-				case ';':
-					dSemis++
-					dSemiComma++
-				case ',', '{':
-					dSemiComma++
-				case ' ':
-					dSpaces++
-				default:
-					if norm[i] >= 0x80 {
-						dHigh++
-					}
-				}
-			}
-			dValidUTF8 := dHigh == 0 || sc.Stats.NormValidUTF8
 			var decSum segmentSummary
-			evalTrackGenre(eng, sc, ragel.TrackDecoded, norm, dSemis, dSemiComma, dSpaces, dHigh, dValidUTF8, &decSum)
+			evalDecodedGenre(eng, sc, norm, &decSum)
 			if decSum.minJSSignal > out.minJSSignal {
 				out.minJSSignal = decSum.minJSSignal
 			}
@@ -2615,6 +2601,47 @@ func populateGenreSignalsFromScratch(eng *payloadRulesEngine, sc *ragel.Scratch,
 			}
 		}
 	}
+}
+
+// The scanner already counted ordinary spaces and high bytes on the
+// normalized track. Genre uses a capped prefix on long inputs. Only JS
+// signals can depend on the delimiter counts in evalTrackGenre.
+func evalDecodedGenre(eng *payloadRulesEngine, sc *ragel.Scratch, norm []byte, out *segmentSummary) {
+	st := &sc.Stats
+	spaces, high := st.NormBlanks, st.NormHighBytes
+	var semis, delimiters int
+	lim := genreCapLimit(norm)
+	if len(norm) > lim {
+		spaces, high = 0, 0
+		for _, b := range norm[:lim] {
+			switch b {
+			case ';':
+				semis++
+				delimiters++
+			case ',', '{':
+				delimiters++
+			case ' ':
+				spaces++
+			default:
+				if b >= 128 {
+					high++
+				}
+			}
+		}
+	} else if st.NormByteMask[0]&((1<<';')|(1<<',')) != 0 || st.NormByteMask[1]&(1<<('{'-64)) != 0 {
+		sl := &eng.slots
+		if sc.TrackSlot(ragel.TrackDecoded, sl.jsIdioms) != 0 || sc.TrackSlot(ragel.TrackDecoded, sl.jsModuleHdr) != 0 || sc.TrackSlot(ragel.TrackDecoded, sl.js0xRefs) != 0 {
+			for _, b := range norm {
+				if b == ';' {
+					semis++
+				}
+				if b == ';' || b == ',' || b == '{' {
+					delimiters++
+				}
+			}
+		}
+	}
+	evalTrackGenre(eng, sc, ragel.TrackDecoded, norm, semis, delimiters, spaces, high, high == 0 || st.NormValidUTF8, out)
 }
 
 func evalTrackGenre(
@@ -2668,15 +2695,20 @@ func evalTrackGenre(
 
 	mdD := clamp01(float64(mdMarkers)*0.40 + float64(fenceToggles)*0.55)
 	htmlD := clamp01(float64(htmlBlocks) * 0.38)
-	proseD := clamp01(float64(proseWords)*0.34 + float64(highUTF8)*0.015)
 	out.docArticleSignal = maxF32(mdD, htmlD)
-	out.proseSignal = proseD
+	score, prose := proseSignals(proseWords, spaces, highUTF8)
+	out.proseSignal = score
 
-	if validUTF8 && out.minJSSignal < 0.45 && out.sourceCodeSignal < 0.45 && (proseD >= 0.33 || highUTF8 >= 12) {
-		if spaces >= 4 || highUTF8 >= 12 {
-			out.unfencedProseByte = len(buf)
-		}
+	if validUTF8 && out.minJSSignal < 0.45 && out.sourceCodeSignal < 0.45 && prose {
+		out.unfencedProseByte = len(buf)
 	}
+}
+
+// A valid text track can carry prose evidence from its high bytes alone,
+// even if the word observer did not match any of its dictionary entries.
+func proseSignals(words, spaces, highUTF8 int) (score float32, prose bool) {
+	score = clamp01(float64(words)*0.34 + float64(highUTF8)*0.015)
+	return score, highUTF8 >= 12 || score >= 0.33 && spaces >= 4
 }
 
 func trackChainScore(sc *ragel.Scratch, tk ragel.TrackKind, cid ragel.ChainID, unf bool) float32 {

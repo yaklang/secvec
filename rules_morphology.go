@@ -91,7 +91,7 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 	})
 
 	// 2. clean_alpha_ident: pure alpha or [A-Za-z0-9_-] containing >=1 ASCII letter.
-	b.DefineParallelDFA("morph_clean_alpha_ident", true, func(d *ragel.ParallelDFABuilder) {
+	alpha := func(d *ragel.ParallelDFABuilder) {
 		sLead := d.Start()
 		sAlpha := d.NewState("alpha")
 		sAlphaTrail := d.NewState("alpha_trail")
@@ -128,7 +128,7 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 		d.OnEOFState(sAlphaTrail, ragel.EffectSetFlag(f.morphPureAlpha), ragel.EffectSetFlag(f.morphCleanIdent))
 		d.OnEOFState(sIdentAlpha, ragel.EffectSetFlag(f.morphCleanIdent))
 		d.OnEOFState(sIdentTrail, ragel.EffectSetFlag(f.morphCleanIdent))
-	})
+	}
 
 	// 3. pure_hex_hash: trimmed pure [0-9a-fA-F]+ (used for hash detection without TrimSpace rescan).
 	b.DefineParallelDFA("morph_pure_hex", true, func(d *ragel.ParallelDFABuilder) {
@@ -281,7 +281,7 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 	})
 
 	// 6. single_clean_kv: [A-Za-z][A-Za-z0-9_.-]+=[A-Za-z0-9_.-]+ (4..96B checked by caller).
-	b.DefineParallelDFA("morph_single_clean_kv", true, func(d *ragel.ParallelDFABuilder) {
+	singleKV := func(d *ragel.ParallelDFABuilder) {
 		sLead := d.Start()
 		sK1 := d.NewState("k1")
 		sK2 := d.NewState("k2")
@@ -308,10 +308,10 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 
 		d.OnEOFState(sVal, ragel.EffectSetFlag(f.morphSingleCleanKV))
 		d.OnEOFState(sTrail, ragel.EffectSetFlag(f.morphSingleCleanKV))
-	})
+	}
 
 	// 7. trim_form_kv: eq >= 2 && amp >= 1 without " \n\r\t<>'\"" inside trimmed span.
-	b.DefineParallelDFA("morph_trim_form_kv", true, func(d *ragel.ParallelDFABuilder) {
+	trimForm := func(d *ragel.ParallelDFABuilder) {
 		sLead := d.Start()
 		var st [3][2]ragel.DFAState
 		for eq := 0; eq < 3; eq++ {
@@ -350,7 +350,7 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 		d.OnSet(sTrail, morphWS, sTrail)
 		d.OnEOFState(st[2][1], ragel.EffectSetFlag(f.morphFormKV))
 		d.OnEOFState(sTrail, ragel.EffectSetFlag(f.morphFormKV))
-	})
+	}
 
 	// 8. clean_single_slash_path: trimmed begins with '/', followed by non-WS non-'/' non-'\\' byte.
 	b.DefineParallelDFA("morph_clean_single_slash_path", true, func(d *ragel.ParallelDFABuilder) {
@@ -440,7 +440,7 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 	})
 
 	// 10. clean_email: single '@', domain length >= 4, '.' at dom pos >= 1, zero maskEmailTSInvalid/' '.
-	b.DefineParallelDFA("morph_clean_email", true, func(d *ragel.ParallelDFABuilder) {
+	email := func(d *ragel.ParallelDFABuilder) {
 		const emailInvalid = "'\"<>()[]{};|\\ "
 		sLead := d.Start()
 		sLocal := d.NewState("local")
@@ -493,7 +493,7 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 
 		d.OnEOFState(dDot4NoTrail, ragel.EffectSetFlag(f.morphCleanEmail))
 		d.OnEOFState(sTrail, ragel.EffectSetFlag(f.morphCleanEmail))
-	})
+	}
 
 	// 11. clean_timestamp: YYYY-MM-DD[Tt ]HH:... with 19..35 trimmed bytes (checked by caller).
 	b.DefineParallelDFA("morph_clean_timestamp", true, func(d *ragel.ParallelDFABuilder) {
@@ -528,7 +528,7 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 	})
 
 	// 12. apostrophe_contraction: exact single-pass recognizer matching isLikelyApostropheProse.
-	b.DefineParallelDFA("morph_apostrophe_contraction", true, func(d *ragel.ParallelDFABuilder) {
+	apostrophe := func(d *ragel.ParallelDFABuilder) {
 		const aposInvalid = "=;|`$<>'`"
 		sStart := d.Start()
 		sPy := d.NewState("py")
@@ -567,7 +567,17 @@ func (m *morphologyModule) Register(b *ragel.Builder) {
 		d.OnSet(sDone, aposInvalid, ragel.DeadDFAState)
 
 		d.OnEOFState(sDone, ragel.EffectSetFlag(f.morphApostropheProse))
-	})
+	}
+
+	// Keep the prefix-constrained recognizers in the first product.
+	// It can retire early while these field recognizers continue.
+	// They only set independent flags at EOF. Allocate the flags above
+	// in their original order regardless of the product grouping.
+	b.DefineParallelDFA("morph_apostrophe_contraction", true, apostrophe)
+	b.DefineParallelDFA("morph_clean_alpha_ident", true, alpha)
+	b.DefineParallelDFA("morph_single_clean_kv", true, singleKV)
+	b.DefineParallelDFA("morph_trim_form_kv", true, trimForm)
+	b.DefineParallelDFA("morph_clean_email", true, email)
 }
 
 func isCleanOuterJSONTrack(sc *ragel.Scratch, tr ragel.TrackKind, eng *payloadRulesEngine) bool {
