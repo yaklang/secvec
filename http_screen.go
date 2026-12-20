@@ -688,7 +688,9 @@ func (s *httpValueSlot) captureProvenance(raw []byte, f httpParamRef, meta *http
 	}
 	hasDec := st.HasDecoded
 	hasB64 := st.B64Len > 0
-	if !s.template && !s.eventAttr && (!hasB64 || !hasCompletedAttackChain(sc, e, ragel.TrackBase64)) {
+	// An instruction can be a well-formed sentence. Prose and search
+	// context only explain lexical collisions, never a prompt directive.
+	if v[DimPrimPromptInj] == 0 && !s.template && !s.eventAttr && (!hasB64 || !hasCompletedAttackChain(sc, e, ragel.TrackBase64)) {
 		view := raw
 		if hasDec && st.NormLen > 0 {
 			view = sc.NormBytes()
