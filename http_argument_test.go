@@ -25,6 +25,44 @@ func TestArgumentAdmission(t *testing.T) {
 	}
 }
 
+func TestArgumentPrefixDispatch(t *testing.T) {
+	// Exercise both grammars on raw words. Two words can have the same
+	// prefix, and even the same length, without the same continuation.
+	for _, group := range []struct {
+		words string
+		want  ragel.SyntaxLanguage
+	}{
+		{"and as backup if or restore select where", ragel.SyntaxSQL},
+		{"bash dash dir doas env exec ksh ls nice nohup passthru setsid sh sudo system time zsh", ragel.SyntaxTokens},
+	} {
+		for _, word := range strings.Fields(group.words) {
+			for _, sep := range []byte{' ', '\t', '(', '%', '=', '\\'} {
+				b := []byte(strings.ToUpper(word) + string(sep) + "item")
+				if got := argumentCandidate(LocCookie, &httpFieldMeta{}, b); got != group.want {
+					t.Fatalf("%s separator %q selected %d, want %d", word, sep, got, group.want)
+				}
+				// A non-letter alias in the second byte has the same index.
+				b[1] ^= 0x80
+				if got := argumentCandidate(LocCookie, &httpFieldMeta{}, b); got != 0 {
+					t.Fatalf("fold collision for %s selected %d", word, got)
+				}
+			}
+		}
+	}
+	for _, tc := range []struct {
+		value string
+		want  ragel.SyntaxLanguage
+	}{
+		{"if x", 0}, {"andx item", 0}, {"%61nd item", 0},
+		{"%61bc#", ragel.SyntaxSQL}, {"1abc#", 0},
+		{"time value%3e", ragel.SyntaxJavaScript}, {"time value#", ragel.SyntaxSQL},
+	} {
+		if got := argumentCandidate(LocQuery, &httpFieldMeta{}, []byte(tc.value)); got != tc.want {
+			t.Fatalf("%q selected %d, want %d", tc.value, got, tc.want)
+		}
+	}
+}
+
 func TestLongPathProofBudget(t *testing.T) {
 	plain := strings.Repeat("a", maxArgumentBytes+1)
 	for _, x := range []string{plain, ".abc" + plain, ".x" + plain, "%2e%20" + plain, "./" + strings.Repeat("a", maxPathArgumentBytes)} {

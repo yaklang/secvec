@@ -1,6 +1,10 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"math/bits"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // A prefix admits an optional local grammar. No prefix is a decision.
 // The HTTP framer has already accounted for '+' in query and form data.
@@ -50,6 +54,53 @@ func argumentEncoding(loc ParamLocation, m *httpFieldMeta) ragel.FieldEncoding {
 
 const argumentWeb = ragel.SyntaxHTML | ragel.SyntaxXML | ragel.SyntaxJavaScript | ragel.SyntaxCSS
 const argumentLookup = ragel.SyntaxHTML | ragel.SyntaxJavaScript
+
+type argumentPrefix struct {
+	word    string
+	grammar ragel.SyntaxLanguage
+}
+
+var argumentPrefixes = [...]argumentPrefix{
+	{"and", ragel.SyntaxSQL},
+	{"as", ragel.SyntaxSQL},
+	{"backup", ragel.SyntaxSQL},
+	{"bash", ragel.SyntaxTokens},
+	{"dash", ragel.SyntaxTokens},
+	{"dir", ragel.SyntaxTokens},
+	{"doas", ragel.SyntaxTokens},
+	{"env", ragel.SyntaxTokens},
+	{"exec", ragel.SyntaxTokens},
+	{"if", ragel.SyntaxSQL},
+	{"ksh", ragel.SyntaxTokens},
+	{"ls", ragel.SyntaxTokens},
+	{"nice", ragel.SyntaxTokens},
+	{"nohup", ragel.SyntaxTokens},
+	{"or", ragel.SyntaxSQL},
+	{"passthru", ragel.SyntaxTokens},
+	{"restore", ragel.SyntaxSQL},
+	{"select", ragel.SyntaxSQL},
+	{"setsid", ragel.SyntaxTokens},
+	{"sh", ragel.SyntaxTokens},
+	{"sudo", ragel.SyntaxTokens},
+	{"system", ragel.SyntaxTokens},
+	{"time", ragel.SyntaxTokens},
+	{"where", ragel.SyntaxSQL},
+	{"zsh", ragel.SyntaxTokens},
+}
+
+// Each candidate must fit in its own bit.
+const _ uint32 = 1 << (len(argumentPrefixes) - 1)
+
+// Intersect the two positions to retain every possible word. Both ASCII
+// cases share their low five bits. Other bytes can alias those indices,
+// so always verify the full raw word and separator before admission.
+var argumentPrefixMasks = func() (masks [2][32]uint32) {
+	for i, r := range argumentPrefixes {
+		masks[0][r.word[0]&31] |= 1 << i
+		masks[1][r.word[1]&31] |= 1 << i
+	}
+	return
+}()
 
 func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.SyntaxLanguage {
 	if len(b) < 3 || len(b) > maxPathArgumentBytes ||
@@ -184,83 +235,29 @@ func argumentCandidate(loc ParamLocation, m *httpFieldMeta, b []byte) ragel.Synt
 			}
 		}
 	}
-	if len(b) < 5 {
+	// The remaining predicates require an initial letter. A percent
+	// escape can supply that letter for the suffix tests only.
+	if len(b) < 5 || (c|32)-'a' >= 26 {
 		return 0
 	}
 	if len(b) >= 20 && len(b) <= 256 && isASCIIAlphaByte(b[0]) && elementAssignment(b) {
 		return argumentLookup
 	}
-	if isASCIIAlphaByte(c) && len(b) <= 128 && sqlEndMarker(b) {
+	if len(b) <= 128 && sqlEndMarker(b) {
 		return ragel.SyntaxSQL
 	}
 	// A fragment may end at a markup boundary without an opening tag.
 	// Gate the script grammar on both ends, including encoded closers.
-	if len(b) >= 12 && len(b) <= 256 && isASCIIAlphaByte(c) &&
+	if len(b) >= 12 && len(b) <= 256 &&
 		(b[len(b)-1] == '>' || (pctField && b[len(b)-3] == '%' && httpHasPrefixFold(b[len(b)-3:], "%3e"))) {
 		return ragel.SyntaxJavaScript
 	}
-	switch c | 32 {
-	case 'a':
-		if argumentLead(b, "and") || argumentLead(b, "as") {
-			return ragel.SyntaxSQL
-		}
-	case 'b':
-		if argumentLead(b, "backup") {
-			return ragel.SyntaxSQL
-		}
-		if argumentLead(b, "bash") {
-			return ragel.SyntaxTokens
-		}
-	case 'i':
-		if argumentLead(b, "if") {
-			return ragel.SyntaxSQL
-		}
-	case 'r':
-		if argumentLead(b, "restore") {
-			return ragel.SyntaxSQL
-		}
-	case 'd':
-		if argumentLead(b, "dir") || argumentLead(b, "dash") || argumentLead(b, "doas") {
-			return ragel.SyntaxTokens
-		}
-	case 'e':
-		if argumentLead(b, "exec") || argumentLead(b, "env") {
-			return ragel.SyntaxTokens
-		}
-	case 'l':
-		if argumentLead(b, "ls") {
-			return ragel.SyntaxTokens
-		}
-	case 'k', 'z':
-		if argumentLead(b, "ksh") || argumentLead(b, "zsh") {
-			return ragel.SyntaxTokens
-		}
-	case 'n':
-		if argumentLead(b, "nice") || argumentLead(b, "nohup") {
-			return ragel.SyntaxTokens
-		}
-	case 'o':
-		if argumentLead(b, "or") {
-			return ragel.SyntaxSQL
-		}
-	case 'p':
-		if argumentLead(b, "passthru") {
-			return ragel.SyntaxTokens
-		}
-	case 's':
-		if argumentLead(b, "select") {
-			return ragel.SyntaxSQL
-		}
-		if argumentLead(b, "system") || argumentLead(b, "sh") || argumentLead(b, "sudo") || argumentLead(b, "setsid") {
-			return ragel.SyntaxTokens
-		}
-	case 't':
-		if argumentLead(b, "time") {
-			return ragel.SyntaxTokens
-		}
-	case 'w':
-		if argumentLead(b, "where") {
-			return ragel.SyntaxSQL
+
+	mask := argumentPrefixMasks[0][b[0]&31] & argumentPrefixMasks[1][b[1]&31]
+	for ; mask != 0; mask &= mask - 1 {
+		r := argumentPrefixes[bits.TrailingZeros32(mask)]
+		if argumentLead(b, r.word) {
+			return r.grammar
 		}
 	}
 	return 0
