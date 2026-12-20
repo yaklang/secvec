@@ -1279,7 +1279,7 @@ var sentinelSecondLUT = func() (p [256]uint64) {
 	set('O', ':')
 	set('1', '6')
 	set('.', '.')
-	set('%', '2', '3', '0')
+	set('%', '2', '3', '0', '7')
 	return
 }()
 
@@ -1342,7 +1342,7 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 			rem := raw[i:]
 			if bytes.HasPrefix(rem, []byte("${jndi:")) ||
 				(raw[i+1] == '{' && containsAnyFold(rem[:min(len(rem), 96)], "runtime", "processbuilder", "jndi:", "ifs")) ||
-				(raw[i+1] == '(' && containsAnyFold(rem[:min(len(rem), 64)], "whoami", "curl ", "wget ", "/bin/", "cat ")) {
+				(raw[i+1] == '(' && containsAnyFold(rem[:min(len(rem), 96)], "whoami", "curl ", "wget ", "/bin/", "cat ", "|rev", "| rev", "base64")) {
 				return true
 			}
 		case '{':
@@ -1478,14 +1478,27 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 				return true
 			}
 		case '%':
-			if raw[i+1] == '2' || raw[i+1] == '3' || raw[i+1] == '0' {
+			if raw[i+1] == '2' || raw[i+1] == '3' || raw[i+1] == '0' || raw[i+1] == '7' {
 				rem := raw[i:min(len(raw), i+64)]
 				if containsAnyFold(rem, "%27%20union", "%27+union", "%2e%2e%2f%2e%2e%2f") {
 					return true
 				}
 				if containsMIMEFoldASCII(rem, "%3cscript") {
-					if !confirm || containsAnyFold(raw[i:min(len(raw), i+256)], "alert(", "document.cookie", "document.domain", "eval(", "fetch(", "prompt(", "confirm(", "onerror=") {
+					if !confirm || containsAnyFold(raw[i:min(len(raw), i+256)], "alert(", "alert%28", "document.cookie", "document.domain", "eval(", "eval%28", "fetch(", "prompt(", "confirm(", "onerror=") {
 						return true
+					}
+				}
+				if containsAnyFold(rem[:min(len(rem), 6)], "%3c", "%3b", "%27", "%24", "%7c") {
+					var decWin [256]byte
+					win := raw[i:min(len(raw), i+384)]
+					dn := urlDecodeSentinelWindow(win, decWin[:])
+					if dn >= 8 {
+						dec := decWin[:dn]
+						if activeTailTag(dec) ||
+							(bytes.IndexByte(dec, '\'') >= 0 && containsAnyFold(dec, " union select ", " union all select ", " or 1=1", " and 1=1", "sleep(", "waitfor ")) ||
+							(bytes.Contains(dec, []byte("$(")) && containsAnyFold(dec, "whoami", "curl ", "wget ", "/bin/", "cat ", "|rev", "| rev", "base64")) {
+							return true
+						}
 					}
 				}
 				if bytes.HasPrefix(rem, []byte("%00")) {
@@ -1498,6 +1511,29 @@ func hasSentinelAttackAnchor(raw []byte, stats *HTTPScanStats) bool {
 		}
 	}
 	return false
+}
+
+func urlDecodeSentinelWindow(src, dst []byte) int {
+	n := 0
+	for i := 0; i < len(src) && n < len(dst); i++ {
+		if src[i] == '%' && i+2 < len(src) {
+			hi, ok1 := hexNibble(src[i+1])
+			lo, ok2 := hexNibble(src[i+2])
+			if ok1 && ok2 {
+				dst[n] = (hi << 4) | lo
+				n++
+				i += 2
+				continue
+			}
+		} else if src[i] == '+' {
+			dst[n] = ' '
+			n++
+			continue
+		}
+		dst[n] = src[i]
+		n++
+	}
+	return n
 }
 
 // A tag, a standalone event name, or JS text later in a full

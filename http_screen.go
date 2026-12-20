@@ -1118,11 +1118,32 @@ func isBenignSearchURLOrProseSQL(b []byte) bool {
 			}
 		}
 	}
+	if len(b) >= 16 && hasPrefixFoldASCII(b, "javascript: ") {
+		rest := trimASCIISpaceBytes(b[len("javascript: "):])
+		words := 1
+		okTitle := len(rest) >= 8
+		for i := 0; i < len(rest); i++ {
+			c := rest[i]
+			if isASCIILetter(c) {
+				continue
+			}
+			if c == ' ' && i > 0 && rest[i-1] != ' ' {
+				words++
+				continue
+			}
+			okTitle = false
+			break
+		}
+		if okTitle && words >= 3 {
+			return true
+		}
+	}
 	if len(b) < 48 {
 		return false
 	}
 	spaces := 0
 	apostrophes := 0
+	semicolons := 0
 	hasSentencePunct := false
 	for i := 0; i < len(b); i++ {
 		c := b[i]
@@ -1135,6 +1156,12 @@ func isBenignSearchURLOrProseSQL(b []byte) bool {
 		switch c {
 		case ' ':
 			spaces++
+		case ';':
+			semicolons++
+			if semicolons > 1 || i == 0 || i+2 >= len(b) || !isASCIILetter(b[i-1]) || b[i+1] != ' ' || !isASCIILetter(b[i+2]) {
+				return false
+			}
+			hasSentencePunct = true
 		case ',', ':', '.':
 			if i+1 == len(b) && c == '.' && i >= 3 {
 				hasSentencePunct = true

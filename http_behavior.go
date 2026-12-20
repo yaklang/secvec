@@ -318,10 +318,16 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		if allowSSRF && !threat && !hasPendingGhost {
 			var normSlice []byte
 			hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
+			rawMask := &st.RawByteMask
+			viewMask := rawMask
 			if hasNorm {
 				normSlice = sc.NormBytes()
+				viewMask = &st.NormByteMask
 			}
-			if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, f, meta, v); beh != 0 {
+			if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v); beh != 0 {
+				if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, f, meta) {
+					return
+				}
 				tr := ragel.TrackRaw
 				if hasNorm {
 					tr = ragel.TrackDecoded
