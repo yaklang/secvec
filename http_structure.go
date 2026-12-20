@@ -483,3 +483,52 @@ func verifiedMetricQuery(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, v 
 		st.Backslashes == 2*int(g.Matchers) && st.Backslashes == int(field.Changes) &&
 		int(field.Mapped)+st.Backslashes == st.BytesTotal && uint64(field.Mapped) == field.Summary.Bytes
 }
+
+// Negative means the only anomalous bytes so far fit packed RPC data.
+// Zero after blockPass rules out a marker, even if later fields look safe.
+const packedRPCPrefix = -1
+
+// markerCandidate never skips a field or clears blockPass. A positive index
+// still requires the sole cue across all N to be a control-ratio signal in
+// this exact slot, with complete coverage and no independent confirmation.
+func (w *HTTPRegionWorkspace) markerCandidate(i int, sc *ragel.Scratch) int {
+	prev := w.values.markerIndex
+	if w.values.blockPass && prev == 0 {
+		return 0
+	}
+	if !w.values.blockPass && w.budget.markerBytes != 0 && w.isolatedTerminator(i, sc) {
+		return i + 1
+	}
+	f, m, s := w.frame.batch.slots[i], &w.views.fields[i], &sc.Stats
+	if f.loc != LocBody || m.container != httpRPC || m.component != httpValueOnly ||
+		m.truncated || m.conflict || m.broken || m.identifier || m.overflow || m.filename ||
+		s.NullBytes != 0 || s.B64Len != 0 || !s.ValidUTF8 || s.HasDecoded || s.BytesTotal != len(f.value) ||
+		!strings.HasPrefix(f.name, "grpc.") {
+		return 0
+	}
+	if len(f.value) == 1 && f.value[0] < ' ' && s.Ctrls == 1 && prev <= 0 {
+		return i + 1
+	}
+	// A separate packed fixed32/64 may contain control bytes. Only admit
+	// isolated binary fragments without textual runs or active syntax.
+	if (len(f.value) != 4 && len(f.value) != 8) || s.HighBytes+s.Digits == 0 || s.Ctrls == 0 ||
+		sc.TrackActiveChainWords(ragel.TrackRaw) != [ragel.DirtyChainWords]uint64{} {
+		return 0
+	}
+	run := 0
+	for j := 0; j < len(f.value); j++ {
+		c := f.value[j]
+		if c < ' ' || c >= 0x7f || c >= '0' && c <= '9' {
+			run = 0
+			continue
+		}
+		run++
+		if run >= 3 || strings.IndexByte("<>$;|`'\"%/\\{}()", c) >= 0 {
+			return 0
+		}
+	}
+	if prev > 0 {
+		return prev
+	}
+	return packedRPCPrefix
+}

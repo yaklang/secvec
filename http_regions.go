@@ -948,11 +948,7 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 		}
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
-			if !w.values.blockPass && w.budget.markerBytes != 0 && w.isolatedTerminator(i, sc) {
-				w.values.markerIndex = i + 1
-			} else {
-				w.values.markerIndex = 0
-			}
+			w.values.markerIndex = w.markerCandidate(i, sc)
 			if !w.values.blockPass && !st.NormValidUTF8 && (meta.escapedLetters || meta.argument == ragel.SyntaxJSON) {
 				w.values.letterIndex = i + 1
 			} else {

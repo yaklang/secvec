@@ -1100,7 +1100,6 @@ func protoShape(b []byte, nested bool) (bool, []byte) {
 	var groups [16]uint32
 	depth := 0
 	fields := 0
-	maxTagNum := uint64(0)
 	var child []byte
 	rem := b
 	for len(rem) > 0 {
@@ -1109,9 +1108,6 @@ func protoShape(b []byte, nested bool) (bool, []byte) {
 		// Real nested Protobuf schemas use practical tag numbers (1..65535); random binary blobs hit huge/0 tags.
 		if n == 0 || num == 0 || num > 1<<29-1 || nested && num > 65535 {
 			return false, nil
-		}
-		if num > maxTagNum {
-			maxTagNum = num
 		}
 		rem = rem[n:]
 		switch tag & 7 {
@@ -1166,9 +1162,32 @@ func protoShape(b []byte, nested bool) (bool, []byte) {
 		if len(child) > 0 {
 			return true, child
 		}
-		// Single-scalar nested submessage (e.g. {1: 6} = "\x08\x06") with practical tag number
-		// and zero ASCII exploit punctuation or NUL+identifier poison.
-		return maxTagNum <= 2047 && !hasProtoASCIIExploitPunct(b), nil
+		// Without a schema a single numeric field offers little framing
+		// evidence. Require an exact canonical scalar, and retain anything
+		// that could contain text as an ordinary scanned byte field.
+		tag, n := readWireVarint(b)
+		if tag>>3 > 2047 || n == 0 || n > 1 && b[n-1] == 0 || hasProtoASCIIExploitPunct(b) {
+			return false, nil
+		}
+		switch tag & 7 {
+		case 0:
+			_, size := readWireVarint(b[n:])
+			return n+size == len(b) && (size == 1 || b[len(b)-1] != 0), nil
+		case 1, 5:
+			data := b[n:]
+			if len(data) != 4 && len(data) != 8 {
+				return false, nil
+			}
+			if utf8.Valid(data) {
+				for _, c := range data {
+					if c >= ' ' {
+						return false, nil
+					}
+				}
+			}
+			return !hasSentinelAttackAnchor(data, nil), nil
+		}
+		return false, nil
 	}
 	return true, nil
 }
@@ -1206,11 +1225,11 @@ func isPrintableUTF8Text(b []byte) bool {
 	return true
 }
 
-// isInertBinaryProtoBlob identifies non-printable opaque binary blobs in nested Protobuf messages
-// (e.g., 16-byte binary UUIDs, 32-byte SHA-256 digests, packed repeated varints, cryptographic nonces)
-// that contain zero ASCII exploit syntax or serialization magic headers, preventing binary control-byte false REVIEWs.
+// isInertBinaryProtoBlob identifies non-UTF8 opaque binary blobs in nested Protobuf messages
+// (e.g., 16-byte binary UUIDs, 32-byte SHA-256 digests, cryptographic nonces) that contain
+// zero ASCII exploit syntax or serialization magic headers, preventing binary control-byte false REVIEWs.
 func isInertBinaryProtoBlob(b []byte) bool {
-	if len(b) == 0 || isPrintableUTF8Text(b) {
+	if len(b) == 0 || utf8.Valid(b) {
 		return false
 	}
 	// Never skip Java Serialization magic (0xAC 0xED 0x00 0x05), Gzip (0x1F 0x8B), Zlib (0x78),
@@ -1224,10 +1243,8 @@ func isInertBinaryProtoBlob(b []byte) bool {
 	if len(b) >= 2 && ((b[0] == 0x80 && b[1] >= 1 && b[1] <= 5) || (b[0] == 0x04 && b[1] == 0x08)) {
 		return false
 	}
-	// Only treat compact binary blobs (<= 64 bytes, e.g. UUID/hash/key/packed varints)
-	// without ASCII exploit sequences as inert. For valid-UTF8 control-byte blobs, also
-	// reject any ASCII exploit punctuation or NUL+identifier poison.
-	if len(b) > 64 || (utf8.Valid(b) && hasProtoASCIIExploitPunct(b)) {
+	// Only treat compact binary blobs (<= 64 bytes, e.g. UUID/hash/key) without ASCII exploit sequences as inert.
+	if len(b) > 64 {
 		return false
 	}
 	return !hasSentinelAttackAnchor(b, nil)

@@ -110,7 +110,7 @@ type httpValueScratch struct {
 	edge                                    bool
 	edgeContent                             []ContentProfile
 	letterIndex                             int // one-based ordinal if the sole anomaly is a lossy JSON projection
-	markerIndex                             int // one-based ordinal if the sole anomaly is a terminal body byte
+	markerIndex                             int // one-based control marker, packedRPCPrefix, or zero
 	slots                                   []httpValueSlot
 	out                                     []HTTPValueVector
 }
