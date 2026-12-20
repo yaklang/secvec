@@ -117,6 +117,31 @@ func TestClassicalFoldParity(t *testing.T) {
 	}
 }
 
+func TestPrototypeKeyAlignment(t *testing.T) {
+	const marker = "__PrOtO__"
+	for n := len(marker); n <= 21; n++ {
+		for start := 0; start+len(marker) <= n; start++ {
+			for _, pad := range []string{".", "[", "%", "a", "_", "\xff"} {
+				key := strings.Repeat(pad, start) + marker + strings.Repeat(pad, n-start-len(marker))
+				want := n == len(marker) || strings.ContainsAny(pad, ".[%")
+				if got := hasPrototypePollutionPath(key); got != want {
+					t.Fatalf("length %d, offset %d, pad %q: got %v, want %v", n, start, pad, got, want)
+				}
+			}
+		}
+	}
+	for _, key := range []string{"x._proto__", "_proto__.", ".__pro_to__", ".__proto_", "__pr0to__"} {
+		if hasPrototypePollutionPath(key) {
+			t.Fatalf("near match %q", key)
+		}
+	}
+	for _, key := range []string{"constructorPrototype", "PROTOTYPEconstructor"} {
+		if !hasPrototypePollutionPath(key) {
+			t.Fatalf("missed independent marker %q", key)
+		}
+	}
+}
+
 func TestGhostCommandRequiresChangedEvidence(t *testing.T) {
 	for _, note := range []string{"curl manual & notes Į", "curl%20manual & notes Į", "curl manual & notes %ĳ1"} {
 		if m, ok := inspectGhostBits([]byte(note), false, false); ok && m.chain == "ghostbits_cmdi" {

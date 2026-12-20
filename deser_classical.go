@@ -697,6 +697,19 @@ func hasPrototypePollutionPath(key string) bool {
 	if len(key) < 9 {
 		return false
 	}
+	if len(key) < len("constructorprototype") {
+		// Only __proto__ fits. Its underscore pairs start seven bytes
+		// apart. For lengths 9..19 the middle eight bytes contain at
+		// least one complete pair, even at either end of the key.
+		const ones uint64 = 0x0101010101010101
+		mid := len(key) / 2
+		x := binary.LittleEndian.Uint64([]byte(key[mid-4:mid+4])) ^ ('_' * ones)
+		pairs := x | (x >> 8)
+		// A zero byte in the low seven lanes signals a possible pair.
+		if (pairs-ones)&^pairs&0x0080808080808080 == 0 {
+			return false
+		}
+	}
 	if strings.IndexByte(key, '_') >= 0 && containsScalarFold(key, "__proto__") {
 		return len(key) == 9 || strings.IndexAny(key, "[].:\"'%") >= 0
 	}
