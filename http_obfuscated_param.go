@@ -252,11 +252,35 @@ func inspectLargeFieldTail(tail []byte) HTTPBehavior {
 
 // A single index lookup pass serves all recognizers for this view. A
 // transformed view always gets its own index, even at the same length.
+// The peeled core also checks embedded tags and event sinks. Keep the
+// original precedence (raw and folded peeled checks, then raw and folded
+// markup checks) while sharing each entity fold and its index.
 func inspectPeelAndMarkup(b []byte, cues peelCue) HTTPBehavior {
-	if beh := matchPeeledWithCues(b, cues); beh != 0 {
+	if beh := matchPeeledCore(b, cues); beh != 0 {
 		return beh
 	}
-	return matchMarkupWithCues(b, cues)
+	if mayFoldHTMLEntity(b, cues) {
+		return inspectPeeledEntityPair(b, cues)
+	}
+	return matchMarkupCore(b, cues&^(cueEmbed|cueAction))
+}
+
+//go:noinline
+func inspectPeeledEntityPair(b []byte, cues peelCue) HTTPBehavior {
+	var folded [2048]byte
+	n, changed := foldHTMLNullAndEntities(b, folded[:])
+	if !changed || n == 0 {
+		return matchMarkupCore(b, cues&^(cueEmbed|cueAction))
+	}
+	d := folded[:n]
+	next := peekPeelCues(d)
+	if beh := matchPeeledCore(d, next); beh != 0 {
+		return beh
+	}
+	if beh := matchMarkupCore(b, cues&^(cueEmbed|cueAction)); beh != 0 {
+		return beh
+	}
+	return matchMarkupCore(d, next&^(cueEmbed|cueAction))
 }
 
 //go:noinline
@@ -552,13 +576,58 @@ func matchObfuscatedJSMarkupEntityFolded(b []byte) HTTPBehavior {
 
 //go:noinline
 func matchFoldedJSGlobalBracket(b []byte) bool {
-	if bytes.IndexByte(b, '\\') >= 0 || bytes.IndexByte(b, '+') >= 0 ||
-		bytes.Contains(b, []byte("/*")) || containsMIMEFoldASCII(b, ".source") {
-		var folded [2048]byte
-		fn := foldJSObfuscation(b, folded[:])
-		return fn > 0 && hasJSGlobalBracketSink(folded[:fn])
+	slash, plus := bytes.IndexByte(b, '\\') >= 0, bytes.IndexByte(b, '+') >= 0
+	if !slash && !plus && !bytes.Contains(b, []byte("/*")) && !containsMIMEFoldASCII(b, ".source") {
+		return hasJSGlobalBracketSink(b)
 	}
-	return hasJSGlobalBracketSink(b)
+	// Even an identity fold is bounded by the staging buffer.
+	if !potentialJSFold(b, slash, plus) {
+		return hasJSGlobalBracketSink(b[:min(len(b), 2048)])
+	}
+	var folded [2048]byte
+	fn := foldJSObfuscation(b, folded[:])
+	return fn > 0 && hasJSGlobalBracketSink(folded[:fn])
+}
+
+// Every rewrite in foldJSObfuscation starts with a hex escape,
+// a block comment, a regexp source or a quoted concatenation.
+// A possible rewrite still goes through the full grammar.
+func potentialJSFold(b []byte, slash, plus bool) bool {
+	if slash {
+		for tail := b; len(tail) >= 4; {
+			i := bytes.IndexByte(tail, '\\')
+			if i < 0 || i+3 >= len(tail) {
+				break
+			}
+			if c := tail[i+1] | 32; c == 'x' || c == 'u' {
+				return true
+			}
+			tail = tail[i+1:]
+		}
+	}
+	if bytes.IndexByte(b, '/') >= 0 && (bytes.Contains(b, []byte("/*")) || containsMIMEFoldASCII(b, ".source")) {
+		return true
+	}
+	if plus {
+		for tail := b; len(tail) >= 3; {
+			i := bytes.IndexByte(tail, '+')
+			if i < 0 || i+1 >= len(tail) {
+				break
+			}
+			j := i + 1
+			for j < len(tail) && tail[j] == ' ' {
+				j++
+			}
+			if j == len(tail) {
+				break
+			}
+			if q := tail[j]; q == '\'' || q == '"' {
+				return true
+			}
+			tail = tail[j:]
+		}
+	}
+	return false
 }
 
 // Bind src to the current opening tag. A standalone load or attribute
@@ -937,10 +1006,12 @@ var jsGlobalReceivers = [...]string{"window", "top", "parent", "self", "frames",
 var jsDangerousSinks = [...]string{"alert", "eval", "prompt", "confirm", "function", "settimeout", "setinterval", "atob"}
 
 func hasJSGlobalBracketSink(b []byte) bool {
-	for i := 0; i < len(b); i++ {
-		if b[i] != '[' || i < 3 || i+6 >= len(b) {
-			continue
+	for i := 3; i+6 < len(b); i++ {
+		off := bytes.IndexByte(b[i:len(b)-6], '[')
+		if off < 0 {
+			return false
 		}
+		i += off
 		matchedRecv := false
 		for _, r := range jsGlobalReceivers {
 			if i >= len(r) && eqFoldASCII(b[i-len(r):i], r) {

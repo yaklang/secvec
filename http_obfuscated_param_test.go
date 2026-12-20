@@ -360,3 +360,32 @@ func TestHTTPObfuscatedPathHeaderBinding(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPObfuscatedSharedFolds(t *testing.T) {
+	for _, s := range []string{
+		`top['al' + 'ert'](0)`, `self[/alert/.source](0)`, `top['al\x65rt'](0)`,
+		`top['al\u0065rt'](0)`, `parent['al'/**/+'ert'](0)`,
+		`a+b:[tag] + top['alert'](0)`, `field[0] + 2`,
+		`top[&apos;alert&apos;](0)`, `&lt;script&gt;alert(0)&lt;/script&gt;`,
+		`a+b &amp; <b>hello</b>`, "a\x00b+1", "a+b+c\\x",
+	} {
+		for _, pad := range []int{0, 2016, 2037, 2048} {
+			b := []byte(strings.Repeat(" ", pad) + s)
+			cues := peekPeelCues(b)
+			want := matchPeeledWithCues(b, cues)
+			if want == 0 {
+				want = matchMarkupWithCues(b, cues)
+			}
+			if got := inspectPeelAndMarkup(b, cues); got != want {
+				t.Fatalf("fold %q with %d padding bytes got %v want %v", s, pad, got, want)
+			}
+			if strings.ContainsAny(s, "+\\") || strings.Contains(s, ".source") {
+				var folded [2048]byte
+				n := foldJSObfuscation(b, folded[:])
+				if matchFoldedJSGlobalBracket(b) != hasJSGlobalBracketSink(folded[:n]) {
+					t.Fatalf("bracket fold %q with %d padding bytes", s, pad)
+				}
+			}
+		}
+	}
+}
