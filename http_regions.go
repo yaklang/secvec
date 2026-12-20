@@ -5,7 +5,6 @@ package secvec
 import (
 	"bytes"
 	"errors"
-	"math/bits"
 	"unsafe"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -1241,57 +1240,6 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	}
 	projectSpectrum(v2, st, n, nil, false, nil, pending)
 	return true
-}
-
-// Only after nonFieldWord and fieldEffects have both passed. Of the
-// binary checks in mayHaveClassicalMask, a deflate header, an archive
-// suffix and the long compiler marker can still be spelled with these
-// bytes. Both the token header and a qualified factory require a dot.
-func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch) bool {
-	n := len(raw)
-	if n < 6 {
-		return false
-	}
-	if n > 32768 || hasRFC1950ZlibHeader(raw) || n >= 28 && bytes.HasSuffix(raw, []byte("GBMB")) {
-		return true
-	}
-	m := &sc.Stats.RawByteMask
-	return m[0]&(1<<'.') != 0 && (sc.TrackHasFlag(ragel.TrackRaw, eng.flags.classicalMarkup) || mayHaveRuntimeFactory(*m, n))
-}
-
-// The word mask distinguishes simple tokens from fields that need
-// the text checks. A grammar score or a chain always needs the full
-// projection, independent of the flag result.
-func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
-	n := eng.prog.NumChains()
-	if q, ok := any(sc).(interface {
-		TrackEffects(ragel.TrackKind, *[ragel.FlagWords]uint64, *[ragel.MaxSlots / 64]uint64) (bool, bool, uint64)
-	}); ok && n <= 64 {
-		shape, slot, chains := q.TrackEffects(tr, &eng.wordReject, &eng.wordSlots)
-		return shape, slot || chains != 0
-	}
-	// Also support scanners without the combined query.
-	for w, mask := range eng.wordSlots {
-		for ; mask != 0; mask &= mask - 1 {
-			if sc.TrackSlot(tr, ragel.SlotID(64*w+bits.TrailingZeros64(mask))) != 0 {
-				return false, true
-			}
-		}
-	}
-	return sc.TrackHasAnyFlag(tr, &eng.wordReject), hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
-}
-
-// When fieldEffects found neither a shape nor a full projection, the
-// only classical flag allowed by wordRejectFlags is classicalMarkup.
-func (eng *payloadRulesEngine) fieldAbsent(sc *ragel.Scratch, tr ragel.TrackKind, shape bool) classicalPlan {
-	if shape {
-		return absentClassical(sc, tr, eng)
-	}
-	const absent = checkEncoded | checkExpression | checkAuthority | checkStructure
-	if sc.TrackHasFlag(tr, eng.flags.classicalMarkup) {
-		return absent
-	}
-	return absent | checkMarkupAuth
 }
 
 // Work from the final scan state, including EOF, before ranking. A plain
