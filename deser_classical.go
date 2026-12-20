@@ -223,7 +223,7 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 		(b0 == 'M' && b1 == 't' && raw[2] == 0x00) ||
 		hasRFC1950ZlibHeader(raw) ||
 		(has('\n') && has('.') && (b0 == 'c' || b0 == '(' || b0 == 'i')) ||
-		(n >= 28 && (((b0 == 'G' || has('G')) && has('B') && has('M') && bytes.HasSuffix(raw, []byte("GBMB"))) ||
+		(n >= 28 && (((b0 == 'G' || has('G')) && has('B') && has('M') && hasPharFooterMarker(raw)) ||
 			(has('_') && (n > 32768 || (has(':') && has('"') && mask[0]&digitBits != 0)) && (foldedAlpha&haltCompilerLettersMask) == haltCompilerLettersMask))) {
 		plan |= checkBinary
 	}
@@ -706,13 +706,20 @@ func hasPrototypePollutionPath(key string) bool {
 
 var pharDoubleUnderscore = []byte("__")
 
+// The field projection and the archive verifier both require these
+// exact four bytes at the end. A marker by itself is not an archive.
+func hasPharFooterMarker(b []byte) bool {
+	const marker = "GBMB"
+	return len(b) >= len(marker) && string(b[len(b)-len(marker):]) == marker
+}
+
 // hasPharPolyglotArchive detects PHP Phar polyglot files (e.g. valid PNG/JPEG/GIF containing
 // __HALT_COMPILER() stub or a valid Phar GBMB binary footer manifest + serialized PHP object).
 func hasPharPolyglotArchive(full []byte) bool {
 	if len(full) < 28 {
 		return false
 	}
-	if bytes.HasSuffix(full, []byte("GBMB")) && len(full) >= 32 {
+	if len(full) >= 32 && hasPharFooterMarker(full) {
 		flags := binary.LittleEndian.Uint32(full[len(full)-8 : len(full)-4])
 		if flags >= 1 && flags <= 0x0010 {
 			tail := full[max(0, len(full)-8192):]

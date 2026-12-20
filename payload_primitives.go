@@ -1,7 +1,6 @@
 package secvec
 
 import (
-	"bytes"
 	"math"
 	"math/bits"
 
@@ -577,7 +576,7 @@ func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch)
 	if n < 6 {
 		return false
 	}
-	if n > 32768 || hasRFC1950ZlibHeader(raw) || n >= 28 && bytes.HasSuffix(raw, []byte("GBMB")) {
+	if n > 32768 || hasRFC1950ZlibHeader(raw) || n >= 28 && hasPharFooterMarker(raw) {
 		return true
 	}
 	m := &sc.Stats.RawByteMask
