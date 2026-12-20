@@ -410,3 +410,21 @@ func TestHTTPObfuscatedNestedFilterScope(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPObfuscatedEntityWindowPriority(t *testing.T) {
+	for _, n := range []int{1450, 1490, 1520, 1535, 1536, 1537, 1600, 2000, 2047, 2048, 2049} {
+		for _, source := range []string{"top['alert'](0) ", "&lt;b&gt; ", "prefix\x00 ", "text "} {
+			for _, later := range []string{"&#123;&#123;12*34}}", "&#123;&#123;12*34}} &#60;script>alert(0)&#60;/script>", "&#x3c;script>alert(0)&#60;/script>", "&#123;&#123;12*34}}&#x00;"} {
+				b := []byte(source + strings.Repeat(" ", n) + later)
+				cues := peekPeelCues(b)
+				want := matchPeeledWithCues(b, cues)
+				if want == 0 {
+					want = matchMarkupWithCues(b, cues)
+				}
+				if got := inspectPeelAndMarkup(b, cues); got != want {
+					t.Fatalf("window %d prefix %q suffix %q got %v want %v", n, source, later, got, want)
+				}
+			}
+		}
+	}
+}

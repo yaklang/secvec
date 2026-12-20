@@ -260,6 +260,15 @@ func inspectPeelAndMarkup(b []byte, cues peelCue) HTTPBehavior {
 		return beh
 	}
 	if mayFoldHTMLEntity(b, cues) {
+		// The initial entity verifier sees a shorter prefix than the
+		// markup verifier. Beyond it, preserve both boundaries and
+		// let raw markup win before considering later decoded evidence.
+		if len(b) > peeledEntityLimit {
+			if beh := matchPeeledEntityFolded(b); beh != 0 {
+				return beh
+			}
+			return matchMarkupWithCues(b, cues)
+		}
 		return inspectPeeledEntityPair(b, cues)
 	}
 	return matchMarkupCore(b, cues&^(cueEmbed|cueAction))
@@ -1911,9 +1920,11 @@ func matchPeeledWithCues(p []byte, cues peelCue) HTTPBehavior {
 	return 0
 }
 
+const peeledEntityLimit = 1536
+
 //go:noinline
 func matchPeeledEntityFolded(p []byte) HTTPBehavior {
-	var folded [1536]byte
+	var folded [peeledEntityLimit]byte
 	if n, changed := foldHTMLNullAndEntities(p, folded[:]); changed && n > 0 {
 		return matchPeeledCore(folded[:n], peekPeelCues(folded[:n]))
 	}
