@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="site/assets/img/hero-banner.svg" alt="SecVec v0.3.6 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
+  <img src="site/assets/img/hero-banner.svg" alt="SecVec v0.3.7 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
 </p>
 
 # SecVec
 
 [![CI](https://github.com/yaklang/secvec/actions/workflows/ci.yml/badge.svg)](https://github.com/yaklang/secvec/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.3.6)
-[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.3.6)
+[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.3.7)
+[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.3.7)
 [![License](https://img.shields.io/badge/license-MIT-177669.svg)](LICENSE)
 
 **Context-Aware Security Detection & HTTP Traffic Intelligence**
@@ -15,11 +15,13 @@
 
 SecVec is a Go library for examining **arbitrary bytes** or **one HTTP request**. It runs locally on the CPU and ships with its own classifiers. A gateway, WAF, NDR sensor or proxy can use the result to triage alerts, inspect an API parameter or locate evidence in a long document.
 
+**v0.3.7** checks encoded path segments and parameter values, including nested URL, Base64, JavaScript and HTML encodings. It uses field roles and nearby syntax to distinguish active operations from ordinary business text. The HTTP detector also preserves nested text in Protobuf messages and distinguishes verified numeric padding from unexplained control bytes. The embedded models, field limits and selection policy are unchanged.
+
 **v0.3.6** uses [minirehs v0.2.7](https://github.com/yaklang/minirehs/releases/tag/v0.2.7) to reduce the cost of decoding Cookie values and scanning requests with many fields. It keeps the v0.3.5 model files, field budgets and ranking limits. A worker can share scanning work for repeated values within a request while preserving each field’s position and evidence.
 
 **v0.3.5** added checks for UTF-16 narrowing casts (Ghost Bits), ambiguous HTTP framing, proxy trust headers, and structured XML, GraphQL, Protobuf and multipart inputs. `SerializedContentFlags` identifies serialized formats independently of threat alerts. `SentinelSwept()` reports bounded checks of omitted data. `HTTPRegionReport.VerifiedBusinessRead()` checks scan coverage and field selection together. The release also adds business context and request-response analysis with `AnalyzeExchangeInto`. Start with mirrored traffic. The caller owns enforcement. Optional semantic ranking needs separate models.
 
-[Website / 中文](https://secvec.yaklang.com/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.6)
+[Website / 中文](https://secvec.yaklang.com/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.7)
 
 **For maintainers · 算法维护**　SecVec 基础攻击检测进入长尾维护阶段。遇到大面积漏报、误报或覆盖下降时，优先解决共同根因。参见[长尾排查与主要矛盾处理方法](CONTRIBUTING.md)。
 
@@ -30,7 +32,7 @@ Use Go **1.22.12** or later. In an existing module, run just the last command.
 ```sh
 mkdir secvec-demo && cd secvec-demo
 go mod init example.org/secvec-demo
-go get github.com/yaklang/secvec@v0.3.6
+go get github.com/yaklang/secvec@v0.3.7
 ```
 
 Both `CGO_ENABLED=0` and `CGO_ENABLED=1` work. The latter requires a C compiler. The `minirehs_regions` tag enables the structured HTTP detector with either backend. The two programs below are independent. Save one at a time as `main.go`.
@@ -169,16 +171,16 @@ The payload detector combines local evidence with document features such as code
 
 ## Detection quality
 
-The [frozen v0.3.5 engine](https://github.com/yaklang/secvec/commit/2584beaf589087b93d6f1e1d934444e80da5eaed) uses the embedded models. The HTTP comparisons use `DetectInto` with `DefaultHTTPScreenConfig`, both the default wire/record path and trusted upstream reconstruction (`records`), and no profile. CGO and Pure Go returned zero decision drift across all 55 evaluation checks.
+The following v0.3.7 results use the embedded models. HTTP replays use `DetectInto` with `DefaultHTTPScreenConfig` and no profile. The trusted records row uses upstream reconstruction on the same requests. We replayed 42 development panels in 55 configurations. All six configurations with both CGO and Pure Go results matched record for record.
 
 | Input and API | Positive / negative | Hits (rate) | Misses | False alerts (rate) | Review | Incomplete |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Wild · `DetectPayload` 128d | 1,709 / 1,845 | 1,667 (97.54%) | 42 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
 | Wild · `DetectPayload` 64d | 1,709 / 1,845 | 1,652 (96.66%) | 57 | 0 (0.000%) | 1 (0.028%) | 0 (0.000%) |
 | Hard benign payloads · 128d | 0 / 1,200 | — | — | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
-| WCP · all seven panels (default) | 39,738 / 760,000 | 39,657 (99.80%) | 81 | 147 (0.019%) | 3,144 (0.393%) | 2,340 (0.293%) |
-| WCP · trusted records | 39,738 / 760,000 | 39,657 (99.80%) | 81 | 132 (0.017%) | 1,378 (0.172%) | 433 (0.054%) |
-| WCP · included subset | 10,000 / 10,000 | 9,978 (99.78%) | 22 | 1 (0.010%) | 44 (0.220%) | 34 (0.170%) |
+| WCP · all seven panels (default) | 39,738 / 760,000 | 39,665 (99.82%) | 73 | 147 (0.019%) | 3,144 (0.393%) | 2,340 (0.293%) |
+| WCP · trusted records | 39,738 / 760,000 | 39,665 (99.82%) | 73 | 132 (0.017%) | 1,371 (0.171%) | 433 (0.054%) |
+| WCP · included subset | 10,000 / 10,000 | 9,981 (99.81%) | 19 | 1 (0.010%) | 44 (0.220%) | 34 (0.170%) |
 | Classical twins · HTTP | 458 / 846 | 458 (100.0%) | 0 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
 | CSIC · anomaly labels | 25,065 / 36,000 | 8,118 (32.39%) | 16,947 | 0 (0.000%) | 0 (0.000%) | 0 (0.000%) |
 | Business HTTP · development | 0 / 6,537 | — | — | 14 (0.214%) | 3 (0.046%) | 0 (0.000%) |
@@ -187,14 +189,15 @@ The [frozen v0.3.5 engine](https://github.com/yaklang/secvec/commit/2584beaf5890
 
 **How to read the table.** Hit rate uses positives. False alert rate uses negatives. Review and incomplete rates use all records and can overlap. Reviews never count as hits. The HTTP fixtures are independently sourced static examples. These panels are reusable development regressions. They do not estimate production prevalence. Sealed evaluation sets remain closed.
 
-- **WCP** — Compared with v0.3.0, the seven-panel replay added 13 detections (`39,644 → 39,657`), reduced default false alerts from `190` to `147` (`0.01934%`, with `0` benign `WOULD_BLOCK` under `ShadowInto`), and cut default reviews from `3,333` to `3,144` (`2,289` of which are incomplete requests). Under trusted upstream record reconstruction (`records`), false alerts fall to `132` (`0.01737%`), reviews to `1,378` (`0.1813%` of negatives), and incomplete scans to `433`.
+- **WCP** — Compared with v0.3.6, the seven panels gained eight detections (39,657 to 39,665) without losing any prior hits. The default path still produced 147 false alerts, zero benign `WOULD_BLOCK` outcomes and 3,144 reviews, including 2,289 incomplete requests. Trusted reconstruction retained 132 false alerts and reduced reviews from 1,378 to 1,371.
+- **Label scope** — A separate HTTP regression panel produced 24 alerts on 498 negative labels, up from 20. The four new alerts match command execution in [upstream CRS fixtures](https://github.com/coreruleset/coreruleset/blob/5623d6e4c13e0bbe5a3d72f046518fcab3d2d46d/tests/regression/tests/REQUEST-932-APPLICATION-ATTACK-RCE/932230.yaml). Those fixtures exclude one specific rule. We retained the original labels and counted all four as false alerts in that panel.
 - **CSIC HTTP 2010** — The positive column is the dataset's anomaly label, including business deviations. Interpret 8,118 as alerts on anomalies (`0 / 36,000` normal alerts). Neither a schema violation nor a missing business constraint establishes an attack.
 - **Payloads** — On the bundled `wild_holdout` development regression, v0.3.5 `DetectPayload` at 128d detected **1,667 / 1,709 (97.54%)** attacks, matched **1,578** families exactly and raised **0 / 1,845** benign alerts (`0` reviews, `0` incomplete). Evidence overlapped **200 / 200** long-document needles. At 64d, `DetectPayload` detected **1,652 / 1,709 (96.66%)** attacks with **0 / 1,845** false alerts and **199 / 200** needles.
 - **Syntax twins, GhostBits & enterprise protocols** — In v0.3.5, AST-scoped verification for declarative templates (Jinja2/Twig/Mustache/Handlebars/Liquid/Pongo2/Mako/Pug/Go), parameterized ORM SQL, and XML `<bean>` nodes achieves **458 / 458 (100%)** HTTP twin hits (`0 / 846` false alerts) and **599 / 599 (100%)** payload twin hits (`0 / 1,404` false alerts). GhostBits UTF-16 narrowing variants detect **94 / 94** HTTP and payload cases (`0 / 58` false alerts), HTTP smuggling and proxy trust-header differentials detect **786 / 831** (`0 / 4,378` false alerts), and enterprise XML/GraphQL/Protobuf/multipart suites detect **866 / 879** (`2 / 5,264` false alerts). [Additional comparisons and limits](https://github.com/yaklang/secvec/releases/tag/v0.3.5) include multi-field evidence competition diagnostics.
 
 ## Performance
 
-The [v0.3.6 release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.6) include the single-worker HTTP measurements on the 20,000-request WCP timing panel. Complete throughput counts only bytes from fully inspected requests and includes time spent on all requests. The seven-panel quality replay above includes that panel.
+The [v0.3.7 release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.7) include the single-worker HTTP measurements on the 20,000-request WCP timing panel. Complete throughput counts only bytes from fully inspected requests and includes time spent on all requests. The seven-panel quality replay above includes that panel.
 
 The table below reports **v0.3.5 end-to-end detector calls** on an Apple M1 Ultra (20 CPU cores, macOS arm64, Go 1.22.12). Each column is the median of five timed passes after a serial reference and warm-up. One worker sets `GOMAXPROCS=1`. Input loading, setup and network time are excluded.
 
@@ -215,7 +218,7 @@ In v0.3.5, at 16 workers, CGO HTTP reached **4,602 Mbps** (`852,856 QPS`) and sh
 
 ## Upgrading from v0.2.12
 
-Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.6` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.7` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
+Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.7` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.7` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
 
 | Surface | Upgrade notes |
 | --- | --- |
