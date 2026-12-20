@@ -457,15 +457,8 @@ func hasTemplateLiteralComparisonTautology(expr []byte) bool {
 }
 
 func decodeHexNibble(c byte) byte {
-	switch {
-	case c >= '0' && c <= '9':
-		return c - '0'
-	case c >= 'a' && c <= 'f':
-		return c - 'a' + 10
-	case c >= 'A' && c <= 'F':
-		return c - 'A' + 10
-	}
-	return 0
+	v, _ := hexNibble(c)
+	return v
 }
 
 func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEntities bool) bool {
