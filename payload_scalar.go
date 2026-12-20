@@ -3,6 +3,7 @@ package secvec
 import (
 	"math"
 	"math/bits"
+	"runtime"
 )
 
 // The existing gates allow at most 64 ASCII bytes. Summing eight
@@ -86,6 +87,16 @@ func initScalarTables() {
 	}
 }
 
+// Scalar features are finite ratios. On arm64 these bounds compile to
+// FMAXD and FMIND. Keep the division and both bounds in float64 so that
+// feature rounding still happens exactly once, at the final conversion.
+func clampScalar01(x float64) float32 {
+	if runtime.GOARCH == "arm64" {
+		return float32(min(1., max(0., x)))
+	}
+	return clamp01(x)
+}
+
 func scalarDivergence(length, headDigits, headOps, digits, ops int) float32 {
 	h := length / 2
 	if h < 4 {
@@ -98,7 +109,7 @@ func scalarDivergence(length, headDigits, headOps, digits, ops int) float32 {
 	l1 := math.Abs(float64(h-headDigits-headOps)/float64(h) - float64(t-tailDigits-tailOps)/float64(t))
 	l1 += math.Abs(float64(headDigits)/float64(h) - float64(tailDigits)/float64(t))
 	l1 += math.Abs(float64(headOps)/float64(h) - float64(tailOps)/float64(t))
-	return clamp01(l1 * .5)
+	return clampScalar01(l1 * .5)
 }
 
 type scalarKind uint8
@@ -178,7 +189,7 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 				mask &= mask - 1
 			}
 		}
-		v[DimShannonEntropy] = clamp01((entropyLog2LUT[n] - sum/float64(n)) / 8)
+		v[DimShannonEntropy] = clampScalar01((entropyLog2LUT[n] - sum/float64(n)) / 8)
 		if pending != nil {
 			pending.packed, pending.n = packed, n
 		} else {
@@ -186,8 +197,8 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 		}
 	}
 	if n > 2 {
-		v[DimRepeatRunRatio] = clamp01(math.Max(float64(repeat)/float64(n-1), .75*float64(periodic)/float64(n-1)))
-		v[DimTokenSwitchRate] = clamp01(float64(count.get(scSwitches)) / float64(n-1) * 1.4)
+		v[DimRepeatRunRatio] = clampScalar01(math.Max(float64(repeat)/float64(n-1), .75*float64(periodic)/float64(n-1)))
+		v[DimTokenSwitchRate] = clampScalar01(float64(count.get(scSwitches)) / float64(n-1) * 1.4)
 	}
 	v[DimPayloadLenLog] = scalarLenLog[n]
 	digits, lower, upper := count.get(scDigits), count.get(scLower), count.get(scUpper)
@@ -198,15 +209,15 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 		if freq['_'] != 0 && freq['-'] != 0 {
 			distinct++
 		}
-		v[DimSymbolRichness] = clamp01(float64(distinct) / float64(min(20, n)))
-		v[DimSymbolDensity] = clamp01(float64(symbols) / float64(n))
+		v[DimSymbolRichness] = clampScalar01(float64(distinct) / float64(min(20, n)))
+		v[DimSymbolDensity] = clampScalar01(float64(symbols) / float64(n))
 	}
 	if kind == cleanNumber {
 		v[DimNumericPurity] = 1
 		return
 	}
 	if pairs := count.get(scAlphaPairs); pairs > 0 {
-		v[DimCaseFlipRate] = clamp01(float64(count.get(scFlips)) / float64(pairs) * 1.6)
+		v[DimCaseFlipRate] = clampScalar01(float64(count.get(scFlips)) / float64(pairs) * 1.6)
 	}
 	v[DimHeadTailDiverge] = scalarDivergence(n, headDigits, headOps, digits, int(freq['-']))
 	if kind == cleanHex {
@@ -235,7 +246,7 @@ func projectScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending *pen
 	if n == 4 && httpEqualFold(raw, "true") || n == 5 && httpEqualFold(raw, "false") {
 		v[DimNumericPurity] = .8
 	} else {
-		v[DimNumericPurity] = clamp01(.25 * float64(digits) / float64(n))
+		v[DimNumericPurity] = clampScalar01(.25 * float64(digits) / float64(n))
 	}
 	switch {
 	case alpha == n:
