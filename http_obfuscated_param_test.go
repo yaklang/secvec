@@ -259,6 +259,8 @@ func TestHTTPObfuscatedExecutionBinding(t *testing.T) {
 		{`const interpreter="/bin/bash"; run(interpreter);`, 0},
 		{`alert http any any -> any any (msg:"powershell command"; content:"powershell "; sid:1;)`, 0},
 		{`x; /bin/sh -c id`, HTTPBehaviorCommand},
+		{`exec("/bin/sh -i");`, HTTPBehaviorCommand},
+		{`run -e /bin/sh|`, HTTPBehaviorCommand},
 		{`echo x | powershell -command whoami`, HTTPBehaviorCommand},
 		{`<% Runtime.getRuntime().exec(new String[]{"/bin/sh","-c",cmd}); %>`, HTTPBehaviorCommand},
 		{`alert http any any -> any any (msg:"test"; content:"${jndi:"; sid:1;)`, 0},

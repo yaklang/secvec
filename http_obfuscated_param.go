@@ -1905,7 +1905,8 @@ func hasInterpreterInvocation(b []byte) bool {
 			if n > 96 {
 				left = left[n-96:]
 			}
-			if containsAnyFold(left, ".exec(", "system(", "popen(", "shell_exec(", "processbuilder(") {
+			if bytes.HasSuffix(left, []byte(" -e")) || bytes.HasSuffix(left, []byte(" -exec")) ||
+				containsAnyFold(left, "exec(", "system(", "popen(", "processbuilder(") {
 				return true
 			}
 		}
