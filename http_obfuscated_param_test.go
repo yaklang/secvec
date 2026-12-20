@@ -200,3 +200,118 @@ func TestHTTPObfuscatedProseCannotResolvePrompt(t *testing.T) {
 		}
 	}
 }
+
+// A field containing a source fragment is different from a predicate at
+// an object boundary. Check both the direct and the peeled verifier.
+func TestHTTPObfuscatedDatabaseBinding(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		active bool
+	}{
+		{`// Parse $where with a field: "string"`, false},
+		{`query Get($where: Filter) { entries(where:$where) { id } }`, false},
+		{`const expr = { $where: 'this.status === true', name: 'filter' };`, false},
+		{`const expr = { $where: { title: 'notes' } };`, false},
+		{`alert http any any -> any any (msg:"test"; content:"$where"; sid:23;)`, false},
+		{`const filter = { dept: 'store' }; db.catalog.find(filter);`, false},
+		{`db.catalog.find({type:'page',active:true}).sort({price:1}).limit(3)`, false},
+		{`db.connection.id && records.find('x')`, false},
+		{`(&(objectClass=person)(team=store))`, false},
+		{"const f = `(&(kind=person)(uid=${escape(value)}))`;", false},
+		{`true, $where: 'a == b'`, true},
+		{`{"$where": "this.active == true"}`, true},
+		{`{ $where: function() { return true; } }`, true},
+		{`db.orders.insert({status:1})`, true},
+		{`x; db.logs.drop()`, true},
+		{`(&(name=x)(!(active=1)))`, true},
+		{`*)(|(user=*)(uid=x))`, true},
+	} {
+		b := []byte(tc.value)
+		for i, h := range [...]HTTPBehavior{matchDirectParameterExploit(b), matchDirectParameterExploitMasked(b, allBytesMaskForTest(b)), matchPeeledHighCertaintyExploit(b)} {
+			if (h == HTTPBehaviorSQL) != tc.active {
+				t.Errorf("view %d: %q got %v", i, b, h)
+			}
+		}
+	}
+}
+
+func allBytesMaskForTest(b []byte) *[4]uint64 {
+	var m [4]uint64
+	for _, c := range b {
+		m[c>>6] |= 1 << (c & 63)
+	}
+	return &m
+}
+
+func TestHTTPObfuscatedExecutionBinding(t *testing.T) {
+	for _, tc := range []struct {
+		v    string
+		want HTTPBehavior
+	}{
+		{`<?php echo htmlspecialchars($_GET['name']); ?>`, 0},
+		{`<?php $a=$_POST['id'] ?? ''; return isset($a); ?>`, 0},
+		{`<?php $name=$_COOKIE['name']; ?> system("documentation")`, 0},
+		{`<?php eval($_REQUEST['op']); ?>`, HTTPBehaviorServerScript},
+		{`<?php include $_GET['path']; ?>`, HTTPBehaviorServerScript},
+		{`<?php $_POST['op']($value); ?>`, HTTPBehaviorServerScript},
+		{`<?php echo $_GET['name']; ?>`, HTTPBehaviorServerScript},
+		{`command: ["/bin/sh","-c"] args: ["echo 'ready;'"]`, 0},
+		{`const interpreter="/bin/bash"; run(interpreter);`, 0},
+		{`alert http any any -> any any (msg:"powershell command"; content:"powershell "; sid:1;)`, 0},
+		{`x; /bin/sh -c id`, HTTPBehaviorCommand},
+		{`echo x | powershell -command whoami`, HTTPBehaviorCommand},
+		{`<% Runtime.getRuntime().exec(new String[]{"/bin/sh","-c",cmd}); %>`, HTTPBehaviorCommand},
+		{`alert http any any -> any any (msg:"test"; content:"${jndi:"; sid:1;)`, 0},
+		{`prefix ${jndi:ldap://example.invalid/test}`, HTTPBehaviorTemplateProbe},
+		{`<head><iframe src="javascript:void(0)" id="hidden"></iframe></head>`, 0},
+		{`<iframe src="javascript:void(0);alert(1)">`, HTTPBehaviorActiveMarkup},
+		{`<iframe src="javascript:void(0)"><iframe src="javascript:alert(1)">`, HTTPBehaviorActiveMarkup},
+	} {
+		b := []byte(tc.v)
+		if h := matchPeeledHighCertaintyExploit(b); h != tc.want {
+			t.Errorf("%q got %v want %v", b, h, tc.want)
+		}
+	}
+}
+
+func TestHTTPObfuscatedQuotedRules(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		active bool
+	}{
+		{`rule example { strings: $q = "or 1=1" condition: $q }`, false},
+		{`rule example { meta: desc="detect or 1=1 searches" strings: $q = "union select " nocase condition: $q }`, false},
+		{`alert http any any -> any any (msg:"SQL union select test"; content:"UNION SELECT "; sid:1;)`, false},
+		{`rule example { strings: $q = "union select " condition: $q } 1' or 1=1`, true},
+		{`' UNION SELECT a,b FROM t`, true},
+		{`topic' or 1=1 --`, true},
+		{`alert hello ' or 1=1`, true},
+		{`rule something ' UNION SELECT 1,2`, true},
+	} {
+		if got := matchPeeledHighCertaintyExploit([]byte(tc.value)); (got == HTTPBehaviorSQL) != tc.active {
+			t.Errorf("%q behavior=%v", tc.value, got)
+		}
+	}
+}
+
+func TestHTTPObfuscatedPathHeaderBinding(t *testing.T) {
+	// Complete form-encoded header transcripts start on the first line.
+	// Real response directives and trailing data remain eligible.
+	for _, tc := range []struct {
+		v      string
+		active bool
+	}{
+		{"X-Hop-IP: 192.0.2.1, 192.0.2.2\r\nX-Trace-ID: aabbcc11-0022-3344\r\nX-Client-IP: 192.0.2.1", false},
+		{"page\r\nX-Hop-IP: 192.0.2.1", true},
+		{"X-Trace-ID: aabbcc11-0022-3344\r\nSet-Cookie: name=value", true},
+		{"X-Client-IP: 192.0.2.1\r\nX-Forwarded-Host: 127.0.0.1", true},
+		{"X-Hop-IP: 192.0.2.1\r\nX-Trace-ID: aabbcc11-0022-3344\r\nLocation: https://example.invalid/", true},
+	} {
+		b := []byte(tc.v)
+		raw := []byte(strings.NewReplacer(" ", "+", ":", "%3A", "\r\n", "%0D%0A").Replace(tc.v))
+		v := inspectHTTPObfuscatedParameter(raw, b, true, allBytesMaskForTest(raw), allBytesMaskForTest(b), &httpParamRef{loc: LocPath}, &httpFieldMeta{}, &PVec2x{})
+		if (v == HTTPBehaviorSmuggling) != tc.active {
+			t.Errorf("header block %q behavior=%v", tc.v, v)
+		}
+	}
+}
