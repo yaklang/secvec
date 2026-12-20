@@ -217,6 +217,7 @@ func TestRegionEndEvidence(t *testing.T) {
 		"next=https://shop.example.invalid/?to=https://img.example.invalid/",
 		"notes|rev\\N  ", "notes%7Crev%5Cr", "%7B%7Bname", "x",
 		base64.StdEncoding.EncodeToString([]byte("https://shop.example.invalid/items")),
+		"plain%20value", base64.StdEncoding.EncodeToString([]byte("ordinary catalogue entry")),
 	}
 	for _, morph := range []bool{true, false} {
 		opts := ragel.StreamOptions{
@@ -246,17 +247,24 @@ func TestRegionEndEvidence(t *testing.T) {
 						t.Fatalf("field %d track %d register %d differed, morphology %v", i, tr, id, morph)
 					}
 				}
+				for id := ragel.SlotID(0); id < ragel.MaxSlots; id++ {
+					if sc.TrackSlot(tr, id) != ws.sc.TrackSlot(tr, id) {
+						t.Fatalf("field %d track %d slot %d differed, morphology %v", i, tr, id, morph)
+					}
+				}
 			}
 		}
 		if err := r.Begin(0, opts, ragel.RegionLimits{}, visit); err != nil {
 			t.Fatal(err)
 		}
-		for i := 0; i < 2*len(samples); i++ {
+		// Coprime sample and batch sizes rotate each input through all lanes.
+		const passes = 8
+		for i := 0; i < passes*len(samples); i++ {
 			if ok, err := r.Push(i, []byte(samples[i%len(samples)])); err != nil || !ok {
 				t.Fatalf("field %d admitted %v, error %v", i, ok, err)
 			}
 		}
-		if _, err := r.Finish(); err != nil || seen != 2*len(samples) {
+		if _, err := r.Finish(); err != nil || seen != passes*len(samples) {
 			t.Fatalf("visited %d fields, error %v", seen, err)
 		}
 		if !decoded || !peeked {

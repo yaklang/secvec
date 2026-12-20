@@ -131,3 +131,10 @@ func (r *regionSketchKeys) DeferRegionNormSketch12(n int) []uint32 {
 	r.packedKeyBytes = 0
 	return r.keys
 }
+
+// These observers have idempotent, local resets. They cannot change
+// between resets without a callback or an explicit state lookup.
+func (*uriAuthTrackState) ReuseUnchangedRegionReset() bool        { return true }
+func (*uriRedirTrackState) ReuseUnchangedRegionReset() bool       { return true }
+func (*docContextTrackState) ReuseUnchangedRegionReset() bool     { return true }
+func (*shortShellTailTrackState) ReuseUnchangedRegionReset() bool { return true }
