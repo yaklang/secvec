@@ -502,8 +502,14 @@ func (w *HTTPRegionWorkspace) markerCandidate(i int, sc *ragel.Scratch) int {
 	f, m, s := w.frame.batch.slots[i], &w.views.fields[i], &sc.Stats
 	if f.loc != LocBody || m.container != httpRPC || m.component != httpValueOnly ||
 		m.truncated || m.conflict || m.broken || m.identifier || m.overflow || m.filename ||
-		s.NullBytes != 0 || s.B64Len != 0 || !s.ValidUTF8 || s.HasDecoded || s.BytesTotal != len(f.value) ||
+		s.B64Len != 0 || !s.ValidUTF8 || s.BytesTotal != len(f.value) ||
 		!strings.HasPrefix(f.name, "grpc.") {
+		return 0
+	}
+	if s.NullBytes != 0 || s.HasDecoded {
+		if prev <= 0 && packedRPCPadding(w.frame.batch.rawSlices[i], sc) {
+			return i + 1
+		}
 		return 0
 	}
 	if len(f.value) == 1 && f.value[0] < ' ' && s.Ctrls == 1 && prev <= 0 {
@@ -531,4 +537,30 @@ func (w *HTTPRegionWorkspace) markerCandidate(i int, sc *ragel.Scratch) int {
 		return prev
 	}
 	return packedRPCPrefix
+}
+
+// A single little-endian fixed-width value can have all its low bytes
+// cleared. Without a schema this is only a possible explanation for the
+// control ratio. Require an isolated high byte, no text, and no change
+// other than replacing the contiguous NUL padding with spaces.
+func packedRPCPadding(raw []byte, sc *ragel.Scratch) bool {
+	n, st := len(raw), &sc.Stats
+	if n != 4 && n != 8 || st.NullBytes < n-2 || st.Ctrls != n-1 ||
+		st.Alphas != 0 || st.HighBytes != 0 || !st.HasDecoded || !st.NormValidUTF8 ||
+		st.NormLen != n || hasProtoASCIIExploitPunct(raw) ||
+		sc.TrackActiveChainWords(ragel.TrackRaw) != [ragel.DirtyChainWords]uint64{} ||
+		sc.TrackActiveChainWords(ragel.TrackDecoded) != [ragel.DirtyChainWords]uint64{} {
+		return false
+	}
+	norm := sc.NormBytes()
+	for i, c := range raw {
+		if i < st.NullBytes {
+			if c != 0 || norm[i] != ' ' {
+				return false
+			}
+		} else if c != norm[i] || c == '\r' || c == '\n' {
+			return false
+		}
+	}
+	return raw[n-1] >= ' ' && raw[n-1] < 0x7f
 }

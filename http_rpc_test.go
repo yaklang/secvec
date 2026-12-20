@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/binary"
+	"math"
 	"strings"
 	"testing"
 )
@@ -175,6 +176,38 @@ func TestHTTPObfuscatedPackedProtoMarker(t *testing.T) {
 		t.Error("lost independent evidence")
 	}
 	screenBody(t, cfg, w, h, bytes.Join([][]byte{base, marker, {0x2a, 2, 8}}, nil), HTTPRPCFraming)
+}
+
+func TestHTTPObfuscatedPackedRPCNumbers(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	const h = "Content-Type: application/protobuf\r\n"
+	base := rpcTestScalar("status")
+	one := binary.LittleEndian.AppendUint32(nil, math.Float32bits(2.25))
+	two := binary.LittleEndian.AppendUint64(nil, math.Float64bits(3))
+	other := []byte{0x22, 8, 0x0b, 0xc3, 0xa9, 0x2b, 0x09, 0x5a, 0x0a, 0x40}
+	for _, value := range [][]byte{one, two} {
+		number := append([]byte{0x1a, byte(len(value))}, value...)
+		for _, fields := range [][][]byte{{number}, {other, number}, {number, other}} {
+			body := append(bytes.Clone(base), bytes.Join(fields, nil)...)
+			got := screenBody(t, cfg, w, h, body, 0)
+			if got.Alert || got.Review || got.Incomplete || got.Regions.Stats.InputFields != 1+len(fields) ||
+				got.Regions.Stats.PayloadBytes != len("status")+len(value)+(len(fields)-1)*8 {
+				t.Errorf("width=%d fields=%d alert=%t review=%t scanned=%d", len(value), len(fields), got.Alert, got.Review, got.Regions.Stats.PayloadBytes)
+			}
+		}
+		for _, extra := range [][]byte{{0x22, 1, 7}, {0x22, 3, 'A', 0, 'B'}, number} {
+			for _, parts := range [][][]byte{{base, number, extra}, {base, extra, number}} {
+				if got := screenBody(t, cfg, w, h, bytes.Join(parts, nil), 0); got.Resolution&HTTPResolvedMetadata != 0 {
+					t.Errorf("second anomaly resolved at width %d", len(value))
+				}
+			}
+		}
+		got := screenBody(t, cfg, w, h, bytes.Join([][]byte{base, number, rpcTestScalar("check.oastify.com")}, nil), 0)
+		if !got.Alert || got.Evidence.Kind != HTTPBehaviorCallback {
+			t.Errorf("independent evidence lost at width %d", len(value))
+		}
+		screenBody(t, cfg, w, h, append(bytes.Clone(base), number[:len(number)-1]...), HTTPRPCFraming)
+	}
 }
 
 func TestHTTPObfuscatedProtoTextPreserved(t *testing.T) {
