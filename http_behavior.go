@@ -365,13 +365,20 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		normSlice = sc.NormBytes()
 		viewMask = &st.NormByteMask
 	}
-	if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v); beh != 0 {
+	tr := ragel.TrackRaw
+	if hasNorm {
+		tr = ragel.TrackDecoded
+	}
+	// NUL elision, computed receivers and backticks do not depend on a
+	// fixed literal. A partial scan cannot certify the absence of a cue.
+	immediate := st.BytesTotal != len(rawSlice) || maskHas(viewMask, 0) || maskHas(viewMask, '`') ||
+		maskHas(viewMask, '[') && maskHas(viewMask, '(') || sc.TrackHasFlag(tr, w.engine.flags.httpExecutable)
+	if f.loc == LocCookie && !immediate {
+		return
+	}
+	if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate); beh != 0 {
 		if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
 			return
-		}
-		tr := ragel.TrackRaw
-		if hasNorm {
-			tr = ragel.TrackDecoded
 		}
 		tier := httpBehaviorTier(beh, HTTPBasisUnknown)
 		if tier > w.context.evidenceTier {

@@ -89,7 +89,7 @@ func decodeBase64NoAlloc(dst, src []byte) (int, bool) {
 // on HTTP request parameters when genre suppressors (source code, minified JS, technical docs)
 // are inactive. It uses precomputed byte masks for O(1) fast-exit on ordinary parameters and
 // outlines cold stack buffers so normal requests incur zero wasted stack zeroing.
-func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, rawMask, viewMask *[4]uint64, f *httpParamRef, meta *httpFieldMeta, v *PVec2x) HTTPBehavior {
+func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, rawMask, viewMask *[4]uint64, f *httpParamRef, meta *httpFieldMeta, v *PVec2x, immediate bool) HTTPBehavior {
 	if meta.filename ||
 		v[Dim2xSuppressSourceCode] >= .50 || v[Dim2xSuppressMinifiedJS] >= .50 || v[Dim2xSuppressArticleHTML] >= .50 {
 		return 0
@@ -132,7 +132,7 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 				return HTTPBehaviorSmuggling
 			}
 		}
-		if ((viewMask[0]&jsMarkupMask0 != 0) || (viewMask[1]&jsMarkupMask1 != 0)) &&
+		if immediate && ((viewMask[0]&jsMarkupMask0 != 0) || (viewMask[1]&jsMarkupMask1 != 0)) &&
 			(maskHas(viewMask, '<') || maskHas(viewMask, '[') || maskHas(viewMask, '&')) {
 			if beh := matchObfuscatedJSMarkupMasked(view, viewMask); beh != 0 {
 				return beh
@@ -158,7 +158,7 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 	}
 
 	// 3. Obfuscated JS global bracket calls, JSFuck, HTML entity/NUL evasions, and active markup.
-	if (f.loc == LocQuery || f.loc == LocBody || f.loc == LocCookie) &&
+	if immediate && (f.loc == LocQuery || f.loc == LocBody || f.loc == LocCookie) &&
 		((viewMask[0]&jsMarkupMask0 != 0) || (viewMask[1]&jsMarkupMask1 != 0)) {
 		if beh := matchObfuscatedJSMarkupMasked(view, viewMask); beh != 0 {
 			return beh
@@ -167,7 +167,7 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 
 	// 4. Query & Body parameter chains and multi-layer \u00HH / %XX / Base64 scalar peeling.
 	if f.loc == LocQuery || f.loc == LocBody {
-		if (viewMask[0]&directMask0 != 0) || (viewMask[1]&directMask1 != 0) {
+		if immediate && ((viewMask[0]&directMask0 != 0) || (viewMask[1]&directMask1 != 0)) {
 			if beh := matchDirectParameterExploitMasked(view, viewMask); beh != 0 {
 				return beh
 			}

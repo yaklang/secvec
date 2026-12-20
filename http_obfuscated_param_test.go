@@ -4,9 +4,52 @@ package secvec
 
 import (
 	"encoding/base64"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/minirehs/ragel"
 )
+
+func TestHTTPObfuscatedLiteralViews(t *testing.T) {
+	e := getRulesEngine()
+	ws := e.acquireWorkspace()
+	defer e.releaseWorkspace(ws)
+	opts := ragel.StreamOptions{
+		EnableInlineDecode: true, MaxDecodeBytes: 1024, EnableBase64Peek: true,
+		CollectMorphology: true, SkipLegacyMaterialize: true,
+		SkipSubMachines: 1<<e.subs.regexDef | 1<<e.subs.configLog,
+	}
+	for _, literal := range immediatePeelLiterals() {
+		word := strings.ToUpper(literal)
+		// Force a fork inside the word so the decoded track needs its
+		// prefix. The next ordinary lane must not inherit the flag.
+		mid := len(word) / 2
+		escaped := word[:mid] + fmt.Sprintf("%%%02X", word[mid]) + word[mid+1:]
+		for _, tc := range []struct {
+			text  string
+			track ragel.TrackKind
+			want  bool
+		}{
+			{word, ragel.TrackRaw, true},
+			{escaped, ragel.TrackDecoded, true},
+			{"catalogue", ragel.TrackRaw, false},
+		} {
+			if _, err := e.prog.ScanStream([]byte(tc.text), 0, opts, ws.sc); err != nil {
+				t.Fatal(err)
+			}
+			// A percent escape may complete an HTML entity. The decoded
+			// verifier then sees the replacement, not the entity name.
+			if tc.track == ragel.TrackDecoded && strings.HasPrefix(word, "&") && strings.HasSuffix(word, ";") &&
+				len(ws.sc.NormBytes()) == 1 {
+				tc.want = false
+			}
+			if got := ws.sc.TrackHasFlag(tc.track, e.flags.httpExecutable); got != tc.want {
+				t.Fatalf("%q track %v cue = %v, want %v, normalized %q", tc.text, tc.track, got, tc.want, ws.sc.NormBytes())
+			}
+		}
+	}
+}
 
 func TestHTTPObfuscatedMarkupScope(t *testing.T) {
 	for _, tc := range []struct {
@@ -311,7 +354,7 @@ func TestHTTPObfuscatedPathHeaderBinding(t *testing.T) {
 	} {
 		b := []byte(tc.v)
 		raw := []byte(strings.NewReplacer(" ", "+", ":", "%3A", "\r\n", "%0D%0A").Replace(tc.v))
-		v := inspectHTTPObfuscatedParameter(raw, b, true, allBytesMaskForTest(raw), allBytesMaskForTest(b), &httpParamRef{loc: LocPath}, &httpFieldMeta{}, &PVec2x{})
+		v := inspectHTTPObfuscatedParameter(raw, b, true, allBytesMaskForTest(raw), allBytesMaskForTest(b), &httpParamRef{loc: LocPath}, &httpFieldMeta{}, &PVec2x{}, true)
 		if (v == HTTPBehaviorSmuggling) != tc.active {
 			t.Errorf("header block %q behavior=%v", tc.v, v)
 		}
