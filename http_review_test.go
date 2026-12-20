@@ -119,7 +119,7 @@ func TestHTTPReviewGatesAndOrdering(t *testing.T) {
 	} {
 		for n := 0; n < 2; n++ {
 			r := HTTPDetection{HTTPFilterResult: HTTPFilterResult{Review: true}}
-			d.resolve(&r, tc.c)
+			d.resolve(&r, tc.c, nil, false)
 			if r.Outcome != tc.want || r.Review != (tc.want == HTTPReviewProtected || tc.want == HTTPReviewPending) || r.Alert != (tc.want == HTTPReviewAlerted) {
 				t.Fatal(n, tc.want, r.Outcome)
 			}
