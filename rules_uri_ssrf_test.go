@@ -36,6 +36,17 @@ func TestRedirectBindingLookahead(t *testing.T) {
 		{"x=HTTP://interact.sh\t\r\n", root},
 		{"x=HTTP://interact.sh&", root},
 		{"x=HTTP://interact.sh.local", 0},
+		{"X=Https://WWW.inTERact.sh#next", root},
+		{"x=//www.interact.sh/", 0},
+		{"x=HTTP://interact.sh.local?u=//", ambiguous},
+		{"sIGNoUT?forward_url=HtTp:", auth | strong}, // '_' is not a boundary for the ambiguous "url=" key.
+		{"LOGoff?URL=//", auth | strict | ambiguous},
+		{"rediRECT.?u=//", auth | ambiguous},
+		{"rediR.?goTO=//", auth | strong | anyKey},
+		{"first?logoff?U=//", ambiguous},
+		{"signo\x00ut?url=//", strict | ambiguous},
+		{"xxredirect_url=//", 0},
+		{strings.Repeat("f", 50) + "out?redirect_url=//", strong},
 		{"ordinary", 0},
 	} {
 		u.Reset()

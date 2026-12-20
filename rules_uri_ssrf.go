@@ -40,6 +40,8 @@ const (
 	redirBitCallbackLabel
 )
 
+const redirRootHost = "interact.sh"
+
 func init() {
 	uriAuthAC = newMiniMaskAC([]miniMaskACPat{
 		{uriACBitInternal, "localhost"},
@@ -79,8 +81,8 @@ func init() {
 		redirPats = append(redirPats, miniMaskACPat{redirBitAmbigKey, kw})
 	}
 	for _, kw := range []string{
-		"=http://interact.sh", "=https://interact.sh",
-		"=http://www.interact.sh", "=https://www.interact.sh",
+		"=http://" + redirRootHost, "=https://" + redirRootHost,
+		"=http://www." + redirRootHost, "=https://www." + redirRootHost,
 	} {
 		redirPats = append(redirPats, miniMaskACPat{redirBitRootInteract, kw})
 	}
@@ -92,6 +94,72 @@ func init() {
 	}
 	redirPats = append(redirPats, miniMaskACPat{redirBitCallbackLabel, "oast."})
 	uriRedirAC = newMiniMaskAC(redirPats)
+	compileRedirectCues(redirPats)
+}
+
+// The EOF observer only needs path cues, keys followed by a URL and
+// root targets. Match the cues exactly with Shift-And. A key separator
+// or a complete host suffix can then ask the original AC for all outputs
+// at that position. OAST and callback labels still use the full AC.
+var redirCues struct {
+	table [256]struct {
+		accept       uint64
+		lower        byte
+		beforeKeyEnd bool
+	}
+	starts, ends, root  uint64
+	keyWidth, rootWidth int
+}
+
+func compileRedirectCues(pats []miniMaskACPat) {
+	c := &redirCues
+	// Only built-in literals consume positions. Each start bit is injected
+	// on every step, so adjacent words need no intervening sentinel.
+	var cursor uint64 = 1
+	add := func(lit string) uint64 {
+		c.starts |= cursor
+		var end uint64
+		for i := 0; i < len(lit); i++ {
+			if cursor == 0 {
+				panic("secvec: redirect cues exceed 64 positions")
+			}
+			c.table[toLowerASCII(lit[i])].accept |= cursor
+			end = cursor
+			cursor <<= 1
+		}
+		c.ends |= end
+		return end
+	}
+	add("?")
+	add("=")
+	c.root = add(redirRootHost)
+	for _, pat := range pats {
+		switch pat.bit {
+		case redirBitAuthCue:
+			add(pat.lit)
+		case redirBitRootInteract:
+			c.rootWidth = max(c.rootWidth, len(pat.lit))
+		case redirBitStrongKey, redirBitAnyKey, redirBitAmbigKey, redirBitRKKey:
+			c.table[toLowerASCII(pat.lit[len(pat.lit)-2])].beforeKeyEnd = true
+			c.keyWidth = max(c.keyWidth, len(pat.lit))
+		}
+	}
+	for i := range c.table {
+		b := toLowerASCII(byte(i))
+		c.table[i].lower = b
+		c.table[i].accept = c.table[b].accept
+		c.table[i].beforeKeyEnd = c.table[b].beforeKeyEnd
+	}
+}
+
+// Only a literal ending here can contribute. Starting at the longest
+// possible suffix preserves shorter, overlapping outputs as well.
+func redirectWindowOutput(s []byte, width int) (out uint64) {
+	var state uint16
+	for _, b := range s[max(0, len(s)-width):] {
+		state, out, _ = uriRedirAC.step(state, b)
+	}
+	return
 }
 
 func (m *uriSSRFModule) Register(b *ragel.Builder) {
@@ -565,8 +633,9 @@ func redirKeyBoundary(before []byte, q int, queryOnly, compound bool, lengths ..
 // At most eight bytes are needed. A relaxed key binds at the colon,
 // a strict one still requires both slashes. No accepted prefix can
 // cross whitespace, so the unconsumed track is the exact lookahead.
-func (u *uriRedirTrackState) bindKey(out uint64, before, value []byte, q int) {
-	if len(value) < 2 {
+func (u *uriRedirTrackState) bindKey(before, value []byte, q int) {
+	// Even a one-character key has a byte before the terminal equals.
+	if len(value) < 2 || len(before) < 2 || !redirCues.table[before[len(before)-2]].beforeKeyEnd {
 		return
 	}
 	strict := false
@@ -583,6 +652,7 @@ func (u *uriRedirTrackState) bindKey(out uint64, before, value []byte, q int) {
 		}
 		strict = len(value) >= n+2 && value[n] == '/' && value[n+1] == '/'
 	}
+	out := redirectWindowOutput(before, redirCues.keyWidth)
 	if out&(1<<redirBitStrongKey) != 0 && redirKeyBoundary(before, q, false, false, 12, 13, 10, 11, 9, 8, 5) {
 		u.strongMatch = true
 	}
@@ -618,7 +688,7 @@ func (u *uriRedirTrackState) read(tb []byte) bool {
 	}
 	run, q := 0, -1
 	auth := false
-	var state uint16
+	var suffix uint64
 	for i, c := range tb {
 		if trimWSLUT[c] {
 			if c == '\n' || c == '\r' {
@@ -640,34 +710,41 @@ func (u *uriRedirTrackState) read(tb []byte) bool {
 		if u.n >= len(u.buf) {
 			return false
 		}
-		b := asciiLowerLUT[c]
+		e := redirCues.table[c]
+		b := e.lower
 		u.buf[u.n] = b
-		if b == '?' && q < 0 {
-			q = u.n
-			u.redirPathAuth = auth
-		}
 		u.n++
-		var out uint64
-		state, out, _ = uriRedirAC.step(state, b)
-		if out == 0 {
+		suffix = (suffix<<1 | redirCues.starts) & e.accept
+		if suffix&redirCues.ends == 0 {
 			continue
 		}
-		if out&(1<<redirBitAuthCue) != 0 {
-			auth = true
-		}
-		if out&(1<<redirBitRootInteract) != 0 {
-			if i+1 == len(tb) {
-				u.rootMatch = true
-			} else {
-				switch tb[i+1] {
-				case '/', '?', '#', '&':
-					u.rootMatch = true
-				}
+
+		if b == '?' {
+			if q < 0 {
+				q = u.n - 1
+				u.redirPathAuth = auth
 			}
+			continue
 		}
 		if b == '=' {
-			u.bindKey(out, u.buf[:u.n], tb[i+1:], q)
+			u.bindKey(u.buf[:u.n], tb[i+1:], q)
+			continue
 		}
+		if suffix&redirCues.root == 0 {
+			auth = true
+			continue
+		}
+		if u.rootMatch {
+			continue
+		}
+		if i+1 < len(tb) {
+			switch tb[i+1] {
+			case '/', '?', '#', '&':
+			default:
+				continue
+			}
+		}
+		u.rootMatch = redirectWindowOutput(u.buf[:u.n], redirCues.rootWidth)&(1<<redirBitRootInteract) != 0
 	}
 	return u.n >= 6
 }
