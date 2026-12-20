@@ -378,7 +378,7 @@ type payloadRulesEngine struct {
 	primitiveFlags    [ragel.FlagWords]uint64
 	corroboratedFlags [ragel.FlagWords]uint64
 	prog              *ragel.Program
-	identReject3Gram  [864]uint64 // Exact 3-gram reject bitset over [a-z0-9_-] for clean identifier shortcut
+	identRejectPairs  identRejectTable
 	ids               payloadChainIDs
 	flags             payloadFlagIDs
 	slots             payloadSlotIDs
@@ -488,8 +488,15 @@ func (e *payloadRulesEngine) releaseBatchWorkspace(bws *embedBatchWorkspace) {
 	}
 }
 
+// Identifier codes 1..38 cover folded ASCII letters, digits, '_' and
+// '-'. Zero denotes a byte outside the alphabet. Every pair has one
+// row whose set bits are the third letters requiring a full scan.
+const identStride = 39
+
+type identRejectTable [identStride * identStride]uint64
+
 type gatePatternCollector struct {
-	identReject3Gram [864]uint64
+	identRejectPairs identRejectTable
 }
 
 func newGatePatternCollector() *gatePatternCollector {
@@ -513,8 +520,7 @@ func (gc *gatePatternCollector) markIdent3Gram(s string) {
 	if i0 == 0 || i1 == 0 || i2 == 0 {
 		return
 	}
-	id := (int(i0)-1)*1444 + (int(i1)-1)*38 + (int(i2) - 1)
-	gc.identReject3Gram[id>>6] |= uint64(1) << (id & 63)
+	gc.identRejectPairs[uint16(i0)*identStride+uint16(i1)] |= 1 << i2
 }
 
 func (gc *gatePatternCollector) registerIdentLit(s string) {
@@ -759,7 +765,7 @@ func ciLitGroup(b *ragel.Builder, lits ...string) ragel.Expr {
 	return ciLitGroupOpt(b, true, lits...)
 }
 
-// ciLitGroupNoGate compiles case-insensitive literals without updating identReject3Gram.
+// ciLitGroupNoGate compiles case-insensitive literals without updating identRejectPairs.
 func ciLitGroupNoGate(b *ragel.Builder, lits ...string) ragel.Expr {
 	return ciLitGroupOpt(b, false, lits...)
 }
@@ -1495,7 +1501,7 @@ func mustCompileRulesEngine() *payloadRulesEngine {
 		primitiveFlags:    primitiveFlagMask(&spec.flags),
 		corroboratedFlags: corroboratedFlagMask(&spec.flags),
 		prog:              prog,
-		identReject3Gram:  gc.identReject3Gram,
+		identRejectPairs:  gc.identRejectPairs,
 		ids:               spec.ids,
 		flags:             spec.flags,
 		slots:             spec.slots,

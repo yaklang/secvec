@@ -395,31 +395,33 @@ func isStrictCleanAlphaIdent(raw []byte, eng *payloadRulesEngine) bool {
 	if n >= 8 && raw[0] == 'P' && (raw[1] == 'D' || raw[1] == 'H') {
 		return false
 	}
-	hasAlpha := false
-	var i0, i1 uint8
-	for i := 0; i < n; i++ {
-		b := raw[i]
-		idx := identCharIdxLUT[b]
-		if idx == 0 {
+	x := identCharIdxLUT[raw[0]]
+	if x == 0 {
+		return false
+	}
+	if n == 1 {
+		return x <= 26
+	}
+	y := identCharIdxLUT[raw[1]]
+	if y == 0 {
+		return false
+	}
+	// Only the letter codes are in 1..26. Keep the smallest valid
+	// code to require a letter anywhere, including the first pair.
+	least := min(x, y)
+	for _, c := range raw[2:] {
+		z := identCharIdxLUT[c]
+		if z == 0 {
 			return false
 		}
-		if idx <= 26 {
-			hasAlpha = true
+		idx := uint16(x)*identStride + uint16(y)
+		if eng.identRejectPairs[idx]>>(z&63)&1 != 0 {
+			return false
 		}
-		if i == 0 {
-			i0 = idx
-		} else if i == 1 {
-			i1 = idx
-		} else {
-			id := (int(i0)-1)*1444 + (int(i1)-1)*38 + (int(idx) - 1)
-			if (eng.identReject3Gram[id>>6] & (uint64(1) << (id & 63))) != 0 {
-				return false
-			}
-			i0 = i1
-			i1 = idx
-		}
+		least = min(least, z)
+		x, y = y, z
 	}
-	return hasAlpha
+	return least <= 26
 }
 
 // evaluateSegmentVector runs the single-pass minirehs/ragel compiled program and byte morphology

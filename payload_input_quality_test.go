@@ -94,6 +94,48 @@ func TestCleanSegmentResetsReusedEncodingCounters(t *testing.T) {
 	}
 }
 
+func TestIdentifierPairGate(t *testing.T) {
+	var gc gatePatternCollector
+	// One rejected successor per pair. Include digits and both punctuation
+	// codes, and exercise mixed case at registration and lookup.
+	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789_-"
+	for i := range alphabet {
+		for j := range alphabet {
+			word := []byte{alphabet[i], alphabet[j], alphabet[(i+7*j)%len(alphabet)]}
+			if word[1] >= 'a' && word[1] <= 'z' {
+				word[1] -= 'a' - 'A'
+			}
+			gc.markIdent3Gram(string(word))
+		}
+	}
+	eng := &payloadRulesEngine{identRejectPairs: gc.identRejectPairs}
+	for i := range alphabet {
+		for j := range alphabet {
+			for k := range alphabet {
+				raw := [3]byte{alphabet[i], alphabet[j], alphabet[k]}
+				if i < 26 {
+					raw[0] -= 'a' - 'A'
+				}
+				rejected := k == (i+7*j)%len(alphabet)
+				want := raw[0] != '-' && (i < 26 || j < 26 || k < 26) && !rejected
+				if isStrictCleanAlphaIdent(raw[:], eng) != want {
+					t.Fatalf("unexpected gate for %q", raw[:])
+				}
+			}
+		}
+	}
+	for _, in := range []string{"", "5", "_1", "-x", "x.", "?x", "b8\x00", "a\xffc", "PD000000", "PH000000", "bbbbbbbbbbbbbbbbbbbbbbbb"} {
+		if isStrictCleanAlphaIdent([]byte(in), eng) {
+			t.Errorf("admitted %q", in)
+		}
+	}
+	for _, in := range []string{"x", "6A", "Z_", "_a", "pD"} {
+		if !isStrictCleanAlphaIdent([]byte(in), eng) {
+			t.Errorf("rejected %q", in)
+		}
+	}
+}
+
 func TestFastCleanAlphaIdentBitIdentity(t *testing.T) {
 	eng := getRulesEngine()
 	ws := eng.acquireWorkspace()
