@@ -352,7 +352,10 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v *PVec2x) {
 	st := &sc.Stats
 	meta := &w.views.fields[index]
-	f := w.frame.batch.slots[index]
+	f := &w.frame.batch.slots[index]
+	if f.loc == LocHeader && f.name != "user-agent" {
+		return
+	}
 	rawSlice := w.frame.batch.rawSlices[index]
 	var normSlice []byte
 	hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
@@ -363,7 +366,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		viewMask = &st.NormByteMask
 	}
 	if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v); beh != 0 {
-		if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, f, meta) {
+		if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
 			return
 		}
 		tr := ragel.TrackRaw

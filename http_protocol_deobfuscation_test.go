@@ -118,7 +118,7 @@ func TestHTTPDeobfCoverageAndZeroAlloc(t *testing.T) {
 	}{
 		{"b64_urlpath_xss", "GET /Ij48c3ZnIG9ubG9hZD1hbGVydCgxKT4= HTTP/1.1\r\nHost: app.invalid\r\n\r\n"},
 		{"b64_urlpath_ssti", "GET /e3sxMzM3KjEzMzh9fQ== HTTP/1.1\r\nHost: app.invalid\r\n\r\n"},
-		{"b64_urlpath_ssi", "GET /PCEtLSNlY2hvIC0tPg== HTTP/1.1\r\nHost: app.invalid\r\n\r\n"},
+		{"b64_urlpath_ssi", "GET /PCEtLSNleGVjIGNtZD0ibHMiIC0tPg== HTTP/1.1\r\nHost: app.invalid\r\n\r\n"},
 		{"b64_mail_quit", "GET /?q=DQpRVUlUDQo= HTTP/1.1\r\nHost: app.invalid\r\n\r\n"},
 		{"b64_mail_rcpt", "GET /?q=ClJDUFQgVE86IHRlc3RAZXZpbC5jb20K HTTP/1.1\r\nHost: app.invalid\r\n\r\n"},
 		{"b64_nosql_where", "GET /?q=dHJ1ZSwgJHdoZXJlOiAnOTkgPT0gODgn HTTP/1.1\r\nHost: app.invalid\r\n\r\n"},
@@ -139,9 +139,6 @@ func TestHTTPDeobfCoverageAndZeroAlloc(t *testing.T) {
 		{"ua_nuclei", "GET / HTTP/1.1\r\nHost: app.invalid\r\nUser-Agent: Nuclei - Open-source project (github.com/projectdiscovery/nuclei)\r\n\r\n"},
 		{"ua_nasl", "GET / HTTP/1.1\r\nHost: app.invalid\r\nUser-Agent: mercuryboard_user_agent_sql_injection.nasl'\r\n\r\n"},
 	}
-
-	// Skip the intentional non-SSI echo case above: replace with actual <!--#exec cmd="ls" -->
-	attacks[2] = struct{ name, raw string }{"b64_urlpath_ssi", "GET /PCEtLSNleGVjIGNtZD0ibHMiIC0tPg== HTTP/1.1\r\nHost: app.invalid\r\n\r\n"}
 
 	for _, tc := range attacks {
 		det, err := d.DetectInto([]byte(tc.raw), cfg, nil, &w)

@@ -123,3 +123,58 @@ func TestHTTPObfuscatedProxyStatusPair(t *testing.T) {
 		}
 	}
 }
+
+// A candidate index can overestimate the work but may never veto an
+// applicable verifier. Check case folding, offsets and short delimiters
+// against the same exact recognizers with every candidate enabled.
+func TestHTTPObfuscatedCueParity(t *testing.T) {
+	for _, s := range []string{
+		"/etc/shadow", `..\..\`, "https://example.invalid/docs/entry",
+		"news and events", "price or delivery", "q=note=onload=alert(1)",
+		"<iframe src='https://example.invalid/'></iframe>", "<svg>example</svg>",
+		"top['alert'](1)", `"/onload="confirm(1)`, "onload=eval(",
+		"update(&amp;)", "(&(|(name=x))(key=y))", "field=&#00",
+		"7 or 1=1", "x UNION SELECT null", `{"name":{$lt:10,$gt:0}}`,
+		"text\nquit\r", "1\nCapAbiLity FETCH flag", "x;whoami",
+		"%{#context}", "{{17*23}}", "#{12*24}", "SELECT * FROM pg_catalog.test",
+	} {
+		for _, view := range []string{s, strings.ToUpper(s), strings.ToLower(s)} {
+			for _, n := range []int{0, 1, 3, 8, 127} {
+				b := []byte(strings.Repeat(" ", n) + view)
+				cues := peekPeelCues(b)
+				for _, match := range []func([]byte, peelCue) HTTPBehavior{
+					matchPeeledCore, matchDirectWithCues, matchMarkupCore,
+				} {
+					if got, want := match(b, cues), match(b, ^peelCue(0)); got != want {
+						t.Fatalf("%q at offset %d gave %d, want %d", view, n, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestHTTPObfuscatedCacheRoleIsolation(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := DefaultHTTPScreenConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w, ref HTTPRegionWorkspace
+	defer w.Close()
+	defer ref.Close()
+	if err := w.SetHeaderCache(1); err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range []string{"Accept", "Accept", "User-Agent", "User-Agent"} {
+		raw := []byte("GET / HTTP/1.1\r\n" + name + ": Browser/1.0 (Client)\r\n\r\n")
+		compareHeaderCache(t, d, cfg, &ref, &w, raw)
+		lookups, hits, _ := w.HeaderCacheStats()
+		if lookups != uint64(i+1) || hits != uint64((i+1)/2) {
+			t.Fatalf("after %s got %d lookups, %d hits", name, lookups, hits)
+		}
+	}
+}

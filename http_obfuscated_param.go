@@ -89,7 +89,7 @@ func decodeBase64NoAlloc(dst, src []byte) (int, bool) {
 // on HTTP request parameters when genre suppressors (source code, minified JS, technical docs)
 // are inactive. It uses precomputed byte masks for O(1) fast-exit on ordinary parameters and
 // outlines cold stack buffers so normal requests incur zero wasted stack zeroing.
-func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, rawMask, viewMask *[4]uint64, f httpParamRef, meta *httpFieldMeta, v *PVec2x) HTTPBehavior {
+func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, rawMask, viewMask *[4]uint64, f *httpParamRef, meta *httpFieldMeta, v *PVec2x) HTTPBehavior {
 	if meta.filename ||
 		v[Dim2xSuppressSourceCode] >= .50 || v[Dim2xSuppressMinifiedJS] >= .50 || v[Dim2xSuppressArticleHTML] >= .50 {
 		return 0
@@ -102,7 +102,7 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 			if hasNorm && len(normSlice) > 0 {
 				uaView = normSlice
 			}
-			if len(uaView) > 0 && len(uaView) <= 1024 && isOffensiveScannerUA(uaView, v) {
+			if len(uaView) > 0 && len(uaView) <= 1024 && isOffensiveScannerUA(uaView, viewMask, v) {
 				return HTTPBehaviorSystemPath
 			}
 		}
@@ -176,33 +176,39 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 			hasSlash := maskHas(rawMask, '\\')
 			hasPct := maskHas(rawMask, '%')
 			hasQuote := maskHas(rawMask, '"')
-			if hasSlash || hasQuote || isPureBase64Mask(rawMask) {
-				if beh := peelHTTPParameterPayloadCold(rawSlice, hasSlash, hasPct, hasQuote); beh != 0 {
-					return beh
+			if !hasSlash && !hasQuote && !hasPct {
+				// A plain token has neither escapes nor embedded literals.
+				if isPureBase64Mask(rawMask) {
+					return tryDecodeBase64ExploitToken(rawSlice)
 				}
-			} else if hasPct {
-				if !hasNorm || isPureBase64Mask(viewMask) || (viewMask[0]&peeledTriggerMask0 != 0) || (viewMask[1]&peeledTriggerMask1 != 0) {
-					if beh := peelHTTPParameterPayloadCold(rawSlice, false, true, false); beh != 0 {
-						return beh
-					}
-				}
+			} else if hasSlash || hasQuote || !hasNorm || isPureBase64Mask(viewMask) ||
+				viewMask[0]&peeledTriggerMask0 != 0 || viewMask[1]&peeledTriggerMask1 != 0 {
+				return peelHTTPParameterPayloadCold(rawSlice, hasSlash, hasPct, hasQuote, view)
 			}
 		}
 	}
 	return 0
 }
 
-func isOffensiveScannerUA(ua []byte, v *PVec2x) bool {
+// Case-preserving views may contain either ASCII case. The mask is a
+// necessary condition only. Exact matching still decides the outcome.
+func maskLetter(m *[4]uint64, lower byte) bool {
+	return m[1]&(uint64(0x100000001)<<(lower-'a'+1)) != 0
+}
+
+func isOffensiveScannerUA(ua []byte, m *[4]uint64, v *PVec2x) bool {
 	if v[DimReconScannerSignal] >= 0.70 {
 		return true
 	}
-	return containsAnyFold(ua,
-		"openvas-vt", "openvasvt", "openvas/", "; openvas)",
-		"fuzz faster u fool",
-		"nuclei - ", "nuclei/",
-		"sqlmap/", "nikto/",
-		"_sql_injection.nasl", ".nasl'",
-	)
+	if maskLetter(m, 'v') && maskLetter(m, 'p') && maskLetter(m, 'n') && maskLetter(m, 's') &&
+		containsAnyFold(ua, "openvas-vt", "openvasvt", "openvas/", "; openvas)") {
+		return true
+	}
+	return maskLetter(m, 'z') && maskLetter(m, 'f') && containsMIMEFoldASCII(ua, "fuzz faster u fool") ||
+		maskLetter(m, 'n') && maskLetter(m, 'u') && maskLetter(m, 'c') && maskLetter(m, 'l') && containsAnyFold(ua, "nuclei - ", "nuclei/") ||
+		maskLetter(m, 'q') && maskLetter(m, 's') && maskHas(m, '/') && containsMIMEFoldASCII(ua, "sqlmap/") ||
+		maskLetter(m, 'k') && maskLetter(m, 'n') && maskHas(m, '/') && containsMIMEFoldASCII(ua, "nikto/") ||
+		maskHas(m, '.') && (maskHas(m, '_') || maskHas(m, '\'')) && containsAnyFold(ua, "_sql_injection.nasl", ".nasl'")
 }
 
 //go:noinline
@@ -213,8 +219,8 @@ func inspectLargeFieldTailsCold(rawSlice, normSlice []byte, hasNorm bool) HTTPBe
 	}
 	if hasNorm && len(normSlice) > 0 {
 		nt := normSlice[len(normSlice)-min(len(normSlice), 2048):]
-		if beh := inspectLargeFieldTail(nt); beh != 0 {
-			return beh
+		if !bytes.Equal(nt, tail) {
+			return inspectLargeFieldTail(nt)
 		}
 	}
 	return 0
@@ -224,33 +230,40 @@ func inspectLargeFieldTail(tail []byte) HTTPBehavior {
 	if len(tail) == 0 {
 		return 0
 	}
-	if beh := matchPeeledHighCertaintyExploit(tail); beh != 0 {
-		return beh
-	}
-	if beh := matchObfuscatedJSMarkup(tail); beh != 0 {
+	cues := peekPeelCues(tail)
+	if beh := inspectPeelAndMarkup(tail, cues); beh != 0 {
 		return beh
 	}
 	if bytes.IndexByte(tail, '%') >= 0 || bytes.IndexByte(tail, '+') >= 0 {
 		var dec [2048]byte
-		n := urlDecodeCasePreservingForcePlus(tail, dec[:])
-		if n > 0 {
+		if n := urlDecodeCasePreservingForcePlus(tail, dec[:]); n > 0 && !bytes.Equal(tail, dec[:n]) {
 			d := dec[:n]
-			if beh := matchPeeledHighCertaintyExploit(d); beh != 0 {
+			next := peekPeelCues(d)
+			if beh := inspectPeelAndMarkup(d, next); beh != 0 {
 				return beh
 			}
-			if beh := matchObfuscatedJSMarkup(d); beh != 0 {
-				return beh
-			}
-			if beh := matchDirectParameterExploit(d); beh != 0 {
+			if beh := matchDirectWithCues(d, next); beh != 0 {
 				return beh
 			}
 		}
 	}
-	return matchDirectParameterExploit(tail)
+	return matchDirectWithCues(tail, cues)
+}
+
+// A single index lookup pass serves all recognizers for this view. A
+// transformed view always gets its own index, even at the same length.
+func inspectPeelAndMarkup(b []byte, cues peelCue) HTTPBehavior {
+	if beh := matchPeeledWithCues(b, cues); beh != 0 {
+		return beh
+	}
+	return matchMarkupWithCues(b, cues)
 }
 
 //go:noinline
 func peelURLPathBase64(rawPath []byte) HTTPBehavior {
+	if len(rawPath) < 12 {
+		return 0
+	}
 	rem := rawPath
 	checked := 0
 	for len(rem) > 0 && checked < 8 {
@@ -309,13 +322,16 @@ func hasCRLFHeaderSplit(b []byte) bool {
 	return true
 }
 
+// Named entities have a terminating semicolon. Numeric forms can omit
+// it, but must start with &#. Query separators alone require no folding.
+func mayFoldHTMLEntity(b []byte, cues peelCue) bool {
+	return cues&cueEntity != 0 || bytes.IndexByte(b, 0) >= 0 || bytes.Contains(b, []byte("&#"))
+}
+
 // foldHTMLNullAndEntities strips embedded NUL bytes and decodes HTML numeric entities
 // (decimal &#0*DDD;?, hex &#x0*HH;?) and common active named entities (&lpar;, &rpar;,
 // &colon;, &lt;, &gt;, &quot;, &apos;, &tab;, &newline;) into dst on the stack.
 func foldHTMLNullAndEntities(src, dst []byte) (int, bool) {
-	if bytes.IndexByte(src, 0) < 0 && bytes.IndexByte(src, '&') < 0 {
-		return 0, false
-	}
 	n := 0
 	changed := false
 	for i := 0; i < len(src) && n < len(dst); i++ {
@@ -418,7 +434,7 @@ func matchObfuscatedJSMarkupMasked(b []byte, m *[4]uint64) HTTPBehavior {
 			return HTTPBehaviorActiveMarkup
 		}
 	}
-	if maskHas(m, '=') && hasHTMLEventSink(b) {
+	if maskHas(m, '=') && maskLetter(m, 'o') && maskLetter(m, 'n') && hasHTMLEventSink(b) {
 		return HTTPBehaviorActiveMarkup
 	}
 	if maskHas(m, '<') && matchActiveEmbedTags(b) {
@@ -426,22 +442,40 @@ func matchObfuscatedJSMarkupMasked(b []byte, m *[4]uint64) HTTPBehavior {
 	}
 	if maskHas(m, '=') && (maskHas(m, '"') || maskHas(m, '\'')) && maskHas(m, '/') &&
 		(maskHas(m, '&') || maskHas(m, '(')) {
-		if (containsMIMEFoldASCII(b, `"/onerror="`) || containsMIMEFoldASCII(b, `'/onerror='`) || containsMIMEFoldASCII(b, `"/onload="`)) &&
+		if bytes.IndexByte(b, '/') >= 0 && (containsMIMEFoldASCII(b, `"/onerror="`) || containsMIMEFoldASCII(b, `'/onerror='`) || containsMIMEFoldASCII(b, `"/onload="`)) &&
 			(containsMIMEFoldASCII(b, "&lpar;") || containsMIMEFoldASCII(b, "&#") || bytes.IndexByte(b, '(') >= 0) {
 			return HTTPBehaviorActiveMarkup
 		}
 	}
-	if maskHas(m, 0) || maskHas(m, '&') {
+	if maskHas(m, 0) || maskHas(m, '&') && (maskHas(m, '#') && bytes.Contains(b, []byte("&#")) || maskHas(m, ';') && hasNamedEntity(b)) {
 		return matchObfuscatedJSMarkupEntityFolded(b)
 	}
 	return 0
 }
 
+func hasNamedEntity(b []byte) bool {
+	for len(b) >= 4 {
+		i := bytes.IndexByte(b, '&')
+		if i < 0 {
+			return false
+		}
+		if _, _, ok := matchHTMLNamedEntity(b[i:]); ok {
+			return true
+		}
+		b = b[i+1:]
+	}
+	return false
+}
+
 func matchObfuscatedJSMarkup(b []byte) HTTPBehavior {
-	if beh := matchObfuscatedJSMarkupCore(b); beh != 0 {
+	return matchMarkupWithCues(b, peekPeelCues(b))
+}
+
+func matchMarkupWithCues(b []byte, cues peelCue) HTTPBehavior {
+	if beh := matchMarkupCore(b, cues); beh != 0 {
 		return beh
 	}
-	if bytes.IndexByte(b, 0) >= 0 || bytes.IndexByte(b, '&') >= 0 {
+	if mayFoldHTMLEntity(b, cues) {
 		return matchObfuscatedJSMarkupEntityFolded(b)
 	}
 	return 0
@@ -451,10 +485,11 @@ func matchObfuscatedJSMarkup(b []byte) HTTPBehavior {
 func matchObfuscatedJSMarkupEntityFolded(b []byte) HTTPBehavior {
 	var folded [2048]byte
 	if n, changed := foldHTMLNullAndEntities(b, folded[:]); changed && n > 0 {
-		if beh := matchObfuscatedJSMarkupCore(folded[:n]); beh != 0 {
+		cues := peekPeelCues(folded[:n])
+		if beh := matchMarkupCore(folded[:n], cues); beh != 0 {
 			return beh
 		}
-		if beh := matchPeeledHighCertaintyExploitCore(folded[:n]); beh != 0 {
+		if beh := matchPeeledCore(folded[:n], cues); beh != 0 {
 			return beh
 		}
 	}
@@ -582,8 +617,9 @@ func activeSourceScheme(b []byte) bool {
 	return true
 }
 
-func matchObfuscatedJSMarkupCore(b []byte) HTTPBehavior {
-	if bytes.IndexByte(b, '[') >= 0 && bytes.IndexByte(b, '(') >= 0 {
+func matchMarkupCore(b []byte, cues peelCue) HTTPBehavior {
+	if bytes.IndexByte(b, '[') >= 0 && bytes.IndexByte(b, '(') >= 0 &&
+		(cues&cueReceiver != 0 || bytes.IndexByte(b, '\\') >= 0 || bytes.Contains(b, []byte("/*")) || bytes.IndexByte(b, '+') >= 0 || containsMIMEFoldASCII(b, ".source")) {
 		if (bytes.Contains(b, []byte("(+{}+[])")) || bytes.Contains(b, []byte("(![]+[])"))) &&
 			(bytes.Contains(b, []byte("[+!![]]")) || bytes.Contains(b, []byte("[+!+[]]")) || bytes.Contains(b, []byte("[!![]]"))) {
 			return HTTPBehaviorActiveMarkup
@@ -592,13 +628,13 @@ func matchObfuscatedJSMarkupCore(b []byte) HTTPBehavior {
 			return HTTPBehaviorActiveMarkup
 		}
 	}
-	if bytes.IndexByte(b, '=') >= 0 && hasHTMLEventSink(b) {
+	if cues&cueAction != 0 && hasHTMLEventSink(b) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if bytes.IndexByte(b, '<') >= 0 && matchActiveEmbedTags(b) {
+	if cues&cueEmbed != 0 && matchActiveEmbedTags(b) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if (containsMIMEFoldASCII(b, `"/onerror="`) || containsMIMEFoldASCII(b, `'/onerror='`) || containsMIMEFoldASCII(b, `"/onload="`)) &&
+	if cues&cueScript != 0 && (containsMIMEFoldASCII(b, `"/onerror="`) || containsMIMEFoldASCII(b, `'/onerror='`) || containsMIMEFoldASCII(b, `"/onload="`)) &&
 		(containsMIMEFoldASCII(b, "&lpar;") || containsMIMEFoldASCII(b, "&#") || bytes.IndexByte(b, '(') >= 0) {
 		return HTTPBehaviorActiveMarkup
 	}
@@ -608,8 +644,10 @@ func matchObfuscatedJSMarkupCore(b []byte) HTTPBehavior {
 // Only the value assigned to the event can supply an execution primitive.
 // Document lookups, labels and calls in sibling attributes are independent.
 func hasHTMLEventSink(b []byte) bool {
-	for len(b) >= 8 {
-		i := bytes.IndexByte(b, '=')
+	// Five letters for the event name and at least five bytes for
+	// an operation. Separators in shorter spans cannot qualify.
+	for len(b) >= 11 {
+		i := bytes.IndexByte(b[:len(b)-5], '=')
 		if i < 0 {
 			return false
 		}
@@ -692,7 +730,8 @@ func scriptAction(b []byte) bool {
 		for j < len(b) && (isWordByte(b[j]) || b[j] == '$') {
 			j++
 		}
-		id := b[i:j]
+		start := i
+		id := b[start:j]
 		i = j
 		for i < len(b) && b[i] <= ' ' {
 			i++
@@ -712,7 +751,7 @@ func scriptAction(b []byte) bool {
 				return true
 			}
 		case '=':
-			if (j == len(id) || b[j-len(id)-1] != '?' && b[j-len(id)-1] != '&') && i+1 < len(b) && b[i+1] != '=' && b[i+1] != '>' && (eqFoldASCII(id, "location") || eqFoldASCII(id, "innerhtml") || eqFoldASCII(id, "outerhtml")) {
+			if (start == 0 || b[start-1] != '?' && b[start-1] != '&') && i+1 < len(b) && b[i+1] != '=' && b[i+1] != '>' && (eqFoldASCII(id, "location") || eqFoldASCII(id, "innerhtml") || eqFoldASCII(id, "outerhtml")) {
 				return true
 			}
 		case '/':
@@ -941,7 +980,8 @@ func matchDirectParameterExploitMasked(b []byte, m *[4]uint64) HTTPBehavior {
 			return HTTPBehaviorCommand
 		}
 	}
-	if maskHas(m, '|') || maskHas(m, ';') || maskHas(m, '&') {
+	if maskHas(m, '|') || maskHas(m, ';') || maskHas(m, '&') &&
+		(maskHas(m, ' ') || maskHas(m, '$') || maskHas(m, '+') || maskLetter(m, 'w') && maskLetter(m, 'h') && maskLetter(m, 'i')) {
 		if matchShellSeparatorCmd(b) {
 			return HTTPBehaviorCommand
 		}
@@ -989,49 +1029,57 @@ func matchDirectParameterExploitMasked(b []byte, m *[4]uint64) HTTPBehavior {
 }
 
 func matchDirectParameterExploit(b []byte) HTTPBehavior {
+	return matchDirectWithCues(b, peekPeelCues(b))
+}
+
+func matchDirectWithCues(b []byte, cues peelCue) HTTPBehavior {
 	// Struts2 / OGNL parameter expressions
-	if (bytes.Contains(b, []byte("%{")) && (containsMIMEFoldASCII(b, "#context") || containsMIMEFoldASCII(b, "@ognl.") ||
-		containsMIMEFoldASCII(b, "@java.lang.") || containsMIMEFoldASCII(b, "processbuilder") ||
-		containsMIMEFoldASCII(b, "_memberaccess") || containsMIMEFoldASCII(b, "getruntime"))) ||
-		(containsMIMEFoldASCII(b, "@java.lang.system@") || containsMIMEFoldASCII(b, "@java.lang.runtime@")) {
-		return HTTPBehaviorTemplateProbe
-	}
-	// PHP CGI command-line flag injection
-	if containsMIMEFoldASCII(b, "allow_url_include") && (containsMIMEFoldASCII(b, "-d ") || containsMIMEFoldASCII(b, "-d+")) {
-		return HTTPBehaviorCommand
-	}
-	// VBScript obfuscated Eval/Execute concatenation
-	if containsMIMEFoldASCII(b, "scripttimeout") ||
-		((containsMIMEFoldASCII(b, "ev al") || containsMIMEFoldASCII(b, "eval(") || containsMIMEFoldASCII(b, "eval (")) &&
-			bytes.Contains(b, []byte(`"&"`)) && containsAnyFold(b, "createobject", "wscript", "execute", "server.")) {
-		return HTTPBehaviorCommand
-	}
-	if matchBacktickCmd(b) || matchShellSeparatorCmd(b) {
-		return HTTPBehaviorCommand
-	}
-	if bytes.Contains(b, []byte("/*!")) && containsMIMEFoldASCII(b, "union") && containsMIMEFoldASCII(b, "select") {
-		return HTTPBehaviorSQL
-	}
-	if (containsMIMEFoldASCII(b, "json_extract(") || containsMIMEFoldASCII(b, "json_depth(")) &&
-		containsAnyFold(b, " and ", " or ") && (bytes.IndexByte(b, '=') >= 0 || bytes.Contains(b, []byte("!="))) {
-		return HTTPBehaviorSQL
-	}
-	if containsMIMEFoldASCII(b, "declare @") && containsAnyFold(b, "select @", "master.sys.", "system_user") {
-		return HTTPBehaviorSQL
-	}
-	if bytes.IndexByte(b, '\'') >= 0 && bytes.Contains(b, []byte("||")) &&
-		containsMIMEFoldASCII(b, "=(select ") && (bytes.IndexByte(b, '#') >= 0 || bytes.Contains(b, []byte("--"))) {
-		return HTTPBehaviorSQL
-	}
-	if hasPrefixFoldASCII(trimASCIISpaceBytes(b), "select * from ") {
-		tail := trimASCIISpaceBytes(b)[len("select * from "):]
-		if hasPrefixFoldASCII(tail, "all_tables") || hasPrefixFoldASCII(tail, "dba_users") ||
-			hasPrefixFoldASCII(tail, "v$version") || hasPrefixFoldASCII(tail, "information_schema.") ||
-			hasPrefixFoldASCII(tail, "pg_catalog.") || hasPrefixFoldASCII(tail, "sqlite_master") {
-			return HTTPBehaviorSQL
+	if cues&(cueVM|cueDirect) != 0 {
+		if (bytes.Contains(b, []byte("%{")) && (containsMIMEFoldASCII(b, "#context") || containsMIMEFoldASCII(b, "@ognl.") ||
+			containsMIMEFoldASCII(b, "@java.lang.") || containsMIMEFoldASCII(b, "processbuilder") ||
+			containsMIMEFoldASCII(b, "_memberaccess") || containsMIMEFoldASCII(b, "getruntime"))) ||
+			(containsMIMEFoldASCII(b, "@java.lang.system@") || containsMIMEFoldASCII(b, "@java.lang.runtime@")) {
+			return HTTPBehaviorTemplateProbe
+		}
+		// PHP CGI command-line flag injection
+		if containsMIMEFoldASCII(b, "allow_url_include") && (containsMIMEFoldASCII(b, "-d ") || containsMIMEFoldASCII(b, "-d+")) {
+			return HTTPBehaviorCommand
+		}
+		// VBScript obfuscated Eval/Execute concatenation
+		if containsMIMEFoldASCII(b, "scripttimeout") ||
+			((containsMIMEFoldASCII(b, "ev al") || containsMIMEFoldASCII(b, "eval(") || containsMIMEFoldASCII(b, "eval (")) &&
+				bytes.Contains(b, []byte(`"&"`)) && containsAnyFold(b, "createobject", "wscript", "execute", "server.")) {
+			return HTTPBehaviorCommand
 		}
 	}
-	return matchNoSQLOrLDAP(b)
+	if matchBacktickCmd(b) || cues&cueShell != 0 && matchShellSeparatorCmd(b) {
+		return HTTPBehaviorCommand
+	}
+	if cues&(cueSQL|cueUnion|cueDirect) != 0 {
+		if bytes.Contains(b, []byte("/*!")) && containsMIMEFoldASCII(b, "union") && containsMIMEFoldASCII(b, "select") {
+			return HTTPBehaviorSQL
+		}
+		if (containsMIMEFoldASCII(b, "json_extract(") || containsMIMEFoldASCII(b, "json_depth(")) &&
+			containsAnyFold(b, " and ", " or ") && (bytes.IndexByte(b, '=') >= 0 || bytes.Contains(b, []byte("!="))) {
+			return HTTPBehaviorSQL
+		}
+		if containsMIMEFoldASCII(b, "declare @") && containsAnyFold(b, "select @", "master.sys.", "system_user") {
+			return HTTPBehaviorSQL
+		}
+		if bytes.IndexByte(b, '\'') >= 0 && bytes.Contains(b, []byte("||")) &&
+			containsMIMEFoldASCII(b, "=(select ") && (bytes.IndexByte(b, '#') >= 0 || bytes.Contains(b, []byte("--"))) {
+			return HTTPBehaviorSQL
+		}
+		if hasPrefixFoldASCII(trimASCIISpaceBytes(b), "select * from ") {
+			tail := trimASCIISpaceBytes(b)[len("select * from "):]
+			if hasPrefixFoldASCII(tail, "all_tables") || hasPrefixFoldASCII(tail, "dba_users") ||
+				hasPrefixFoldASCII(tail, "v$version") || hasPrefixFoldASCII(tail, "information_schema.") ||
+				hasPrefixFoldASCII(tail, "pg_catalog.") || hasPrefixFoldASCII(tail, "sqlite_master") {
+				return HTTPBehaviorSQL
+			}
+		}
+	}
+	return matchKnownDatabaseSyntax(b, cues)
 }
 
 // Keep the command verb inside the matching substitution.
@@ -1113,10 +1161,13 @@ func separatedCommand(b []byte, name string) bool {
 }
 
 func matchShellSeparatorCmd(b []byte) bool {
-	if bytes.IndexAny(b, "|;&") < 0 {
+	if bytes.IndexByte(b, '|') < 0 && bytes.IndexByte(b, ';') < 0 && bytes.IndexByte(b, '&') < 0 {
 		return false
 	}
-	if separatedCommand(b, "whoami") && !containsMIMEFoldASCII(b, "echo ") {
+	if peekPeelCues(b)&cueShell == 0 {
+		return false
+	}
+	if containsMIMEFoldASCII(b, "whoami") && separatedCommand(b, "whoami") && !containsMIMEFoldASCII(b, "echo ") {
 		return true
 	}
 	if containsMIMEFoldASCII(b, "&& ls /etc") || containsMIMEFoldASCII(b, "; ls /etc") || containsMIMEFoldASCII(b, "| ls /etc") {
@@ -1265,27 +1316,29 @@ func matchNoSQLOrLDAPMasked(b []byte, m *[4]uint64) HTTPBehavior {
 	return 0
 }
 
-func matchNoSQLOrLDAP(b []byte) HTTPBehavior {
-	if containsMIMEFoldASCII(b, "$where") && bytes.IndexByte(b, ':') >= 0 &&
-		(bytes.IndexAny(b, "'\"") >= 0 || containsMIMEFoldASCII(b, "function") || bytes.Contains(b, []byte("=="))) {
-		return HTTPBehaviorSQL
-	}
-	if hasObjectOperator(b) &&
-		(bytes.IndexAny(b, "[{") >= 0) && (bytes.IndexAny(b, "',\"") >= 0) {
-		return HTTPBehaviorSQL
-	}
-	if containsMIMEFoldASCII(b, "db.") &&
-		containsAnyFold(b, ".insert(", ".find(", ".update(", ".remove(", ".drop(", ".deleteone(", ".deletemany(") {
-		return HTTPBehaviorSQL
-	}
-	if containsMIMEFoldASCII(b, "new date()") && containsMIMEFoldASCII(b, "while(") &&
-		containsAnyFold(b, "-date", "curdate") {
-		return HTTPBehaviorSQL
+func matchKnownDatabaseSyntax(b []byte, cues peelCue) HTTPBehavior {
+	if cues&cueDatabase != 0 {
+		if containsMIMEFoldASCII(b, "$where") && bytes.IndexByte(b, ':') >= 0 &&
+			(bytes.IndexAny(b, "'\"") >= 0 || containsMIMEFoldASCII(b, "function") || bytes.Contains(b, []byte("=="))) {
+			return HTTPBehaviorSQL
+		}
+		if hasObjectOperator(b) &&
+			(bytes.IndexAny(b, "[{") >= 0) && (bytes.IndexAny(b, "',\"") >= 0) {
+			return HTTPBehaviorSQL
+		}
+		if containsMIMEFoldASCII(b, "db.") &&
+			containsAnyFold(b, ".insert(", ".find(", ".update(", ".remove(", ".drop(", ".deleteone(", ".deletemany(") {
+			return HTTPBehaviorSQL
+		}
+		if containsMIMEFoldASCII(b, "new date()") && containsMIMEFoldASCII(b, "while(") &&
+			containsAnyFold(b, "-date", "curdate") {
+			return HTTPBehaviorSQL
+		}
+		if bytes.Contains(b, []byte(":2.5.13.")) && bytes.Contains(b, []byte(":=")) {
+			return HTTPBehaviorSQL
+		}
 	}
 	if hasCompoundFilter(b) {
-		return HTTPBehaviorSQL
-	}
-	if bytes.Contains(b, []byte(":2.5.13.")) && bytes.Contains(b, []byte(":=")) {
 		return HTTPBehaviorSQL
 	}
 	return 0
@@ -1295,7 +1348,7 @@ func matchNoSQLOrLDAP(b []byte) HTTPBehavior {
 // ASCII case, and peels strictly formatted Base64 scalar tokens on the stack.
 //
 //go:noinline
-func peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool) HTTPBehavior {
+func peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool, checked []byte) HTTPBehavior {
 	if len(b) < 12 || len(b) > 6144 {
 		return 0
 	}
@@ -1332,14 +1385,19 @@ func peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool) HTT
 		if un >= 8 {
 			urlView := urlBuf[:un]
 			if !bytes.Equal(urlView, view) {
-				if (decMask[0]&jsMarkupMask0 != 0) || (decMask[1]&jsMarkupMask1 != 0) {
-					if beh := matchObfuscatedJSMarkupMasked(urlView, &decMask); beh != 0 {
-						return beh
+				// The scanner's normalized track can contain the exact same
+				// bytes. Only reuse recognition on byte equality: folding case
+				// or interpreting '+' differently can change the result.
+				if !bytes.Equal(urlView, checked) {
+					if (decMask[0]&jsMarkupMask0 != 0) || (decMask[1]&jsMarkupMask1 != 0) {
+						if beh := matchObfuscatedJSMarkupMasked(urlView, &decMask); beh != 0 {
+							return beh
+						}
 					}
-				}
-				if (decMask[0]&directMask0 != 0) || (decMask[1]&directMask1 != 0) {
-					if beh := matchDirectParameterExploitMasked(urlView, &decMask); beh != 0 {
-						return beh
+					if (decMask[0]&directMask0 != 0) || (decMask[1]&directMask1 != 0) {
+						if beh := matchDirectParameterExploitMasked(urlView, &decMask); beh != 0 {
+							return beh
+						}
 					}
 				}
 				if (decMask[0]&peeledTriggerMask0 != 0) || (decMask[1]&peeledTriggerMask1 != 0) {
@@ -1411,7 +1469,7 @@ func peelHTTPParameterPayloadCold(b []byte, hasSlash, hasPct, hasQuote bool) HTT
 }
 
 func urlDecodeCasePreservingMasked(src, dst []byte, mask *[4]uint64) int {
-	plusAsSpace := bytes.IndexByte(src, '%') >= 0 && (bytes.Contains(src, []byte("%22")) || bytes.Contains(src, []byte("%3A")) ||
+	plusAsSpace := bytes.IndexByte(src, '+') >= 0 && (bytes.Contains(src, []byte("%22")) || bytes.Contains(src, []byte("%3A")) ||
 		bytes.Contains(src, []byte("%3a")) || bytes.Contains(src, []byte("%27")))
 	n := 0
 	for i := 0; i < len(src) && n < len(dst); i++ {
@@ -1434,7 +1492,7 @@ func urlDecodeCasePreservingMasked(src, dst []byte, mask *[4]uint64) int {
 }
 
 func urlDecodeCasePreserving(src, dst []byte) int {
-	plusAsSpace := bytes.IndexByte(src, '%') >= 0 && (bytes.Contains(src, []byte("%22")) || bytes.Contains(src, []byte("%3A")) ||
+	plusAsSpace := bytes.IndexByte(src, '+') >= 0 && (bytes.Contains(src, []byte("%22")) || bytes.Contains(src, []byte("%3A")) ||
 		bytes.Contains(src, []byte("%3a")) || bytes.Contains(src, []byte("%27")))
 	return urlDecodeCasePreservingImpl(src, dst, plusAsSpace)
 }
@@ -1521,9 +1579,6 @@ func tryDecodeBase64ExploitToken(tok []byte) HTTPBehavior {
 	if len(tok) < 12 || len(tok) > 2048 {
 		return 0
 	}
-	if hasPrefixFoldASCII(tok, "eyJ") && bytes.IndexByte(tok, '.') > 0 {
-		return 0
-	}
 	if eq := bytes.IndexByte(tok, '='); eq >= 0 {
 		if len(tok)-eq > 2 {
 			return 0
@@ -1543,20 +1598,14 @@ func tryDecodeBase64ExploitToken(tok []byte) HTTPBehavior {
 	if !isPrintableUTF8Text(dec) {
 		return 0
 	}
-	if beh := matchPeeledHighCertaintyExploit(dec); beh != 0 {
-		return beh
-	}
-	if beh := matchObfuscatedJSMarkup(dec); beh != 0 {
+	if beh := inspectPeelAndMarkup(dec, peekPeelCues(dec)); beh != 0 {
 		return beh
 	}
 	if bytes.IndexByte(dec, '%') >= 0 {
 		var uDec [1536]byte
 		un := urlDecodeCasePreservingForcePlus(dec, uDec[:])
 		if un >= 8 {
-			if beh := matchPeeledHighCertaintyExploit(uDec[:un]); beh != 0 {
-				return beh
-			}
-			if beh := matchObfuscatedJSMarkup(uDec[:un]); beh != 0 {
+			if beh := inspectPeelAndMarkup(uDec[:un], peekPeelCues(uDec[:un])); beh != 0 {
 				return beh
 			}
 		}
@@ -1565,10 +1614,7 @@ func tryDecodeBase64ExploitToken(tok []byte) HTTPBehavior {
 		var foldBuf [1536]byte
 		fn := foldUnicodeHexEscapes(dec, foldBuf[:])
 		if fn >= 8 && isPrintableUTF8Text(foldBuf[:fn]) {
-			if beh := matchPeeledHighCertaintyExploit(foldBuf[:fn]); beh != 0 {
-				return beh
-			}
-			if beh := matchObfuscatedJSMarkup(foldBuf[:fn]); beh != 0 {
+			if beh := inspectPeelAndMarkup(foldBuf[:fn], peekPeelCues(foldBuf[:fn])); beh != 0 {
 				return beh
 			}
 			if bytes.IndexByte(foldBuf[:fn], '"') >= 0 {
@@ -1621,10 +1667,14 @@ func tryDecodeSingleBase64Leaf(tok []byte) HTTPBehavior {
 }
 
 func matchPeeledHighCertaintyExploit(p []byte) HTTPBehavior {
-	if beh := matchPeeledHighCertaintyExploitCore(p); beh != 0 {
+	return matchPeeledWithCues(p, peekPeelCues(p))
+}
+
+func matchPeeledWithCues(p []byte, cues peelCue) HTTPBehavior {
+	if beh := matchPeeledCore(p, cues); beh != 0 {
 		return beh
 	}
-	if bytes.IndexByte(p, 0) >= 0 || bytes.IndexByte(p, '&') >= 0 {
+	if mayFoldHTMLEntity(p, cues) {
 		return matchPeeledEntityFolded(p)
 	}
 	return 0
@@ -1634,7 +1684,7 @@ func matchPeeledHighCertaintyExploit(p []byte) HTTPBehavior {
 func matchPeeledEntityFolded(p []byte) HTTPBehavior {
 	var folded [1536]byte
 	if n, changed := foldHTMLNullAndEntities(p, folded[:]); changed && n > 0 {
-		return matchPeeledHighCertaintyExploitCore(folded[:n])
+		return matchPeeledCore(folded[:n], peekPeelCues(folded[:n]))
 	}
 	return 0
 }
@@ -1659,35 +1709,39 @@ func nestedUnionProjection(b []byte) bool {
 	return !bytes.ContainsAny(projection, "()") && containsAnyFold(projection, " union all select ", " union select ") && !hasForbiddenSQLErrSysToken(b)
 }
 
-func matchPeeledHighCertaintyExploitCore(p []byte) HTTPBehavior {
-	// 1. SSTI / EL / OGNL / JNDI / FreeMarker / SSI
-	if idx := bytes.Index(p, []byte("{{")); idx >= 0 {
-		if end := bytes.Index(p[idx+2:], []byte("}}")); end >= 3 && end <= 128 {
-			expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
-			if isArithmeticTemplateProbe(expr) ||
-				containsAnyFold(expr, "__class__", "__globals__", "__builtins__", "__mro__", "getruntime", "cycler", "lipsum", "self.", "config.") {
-				return HTTPBehaviorTemplateProbe
+func matchPeeledCore(p []byte, cues peelCue) HTTPBehavior {
+	// Expression interpolation and template directives.
+	if bytes.IndexByte(p, '{') >= 0 {
+		if idx := bytes.Index(p, []byte("{{")); idx >= 0 {
+			if end := bytes.Index(p[idx+2:], []byte("}}")); end >= 3 && end <= 128 {
+				expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
+				if isArithmeticTemplateProbe(expr) ||
+					containsAnyFold(expr, "__class__", "__globals__", "__builtins__", "__mro__", "getruntime", "cycler", "lipsum", "self.", "config.") {
+					return HTTPBehaviorTemplateProbe
+				}
+			}
+		}
+		if idx := bytes.Index(p, []byte("#{")); idx >= 0 {
+			if end := bytes.IndexByte(p[idx+2:], '}'); end >= 3 && end <= 128 {
+				expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
+				if isArithmeticTemplateProbe(expr) || containsAnyFold(expr, "t(java.lang.", "getruntime", "processbuilder") {
+					return HTTPBehaviorTemplateProbe
+				}
 			}
 		}
 	}
-	if idx := bytes.Index(p, []byte("#{")); idx >= 0 {
-		if end := bytes.IndexByte(p[idx+2:], '}'); end >= 3 && end <= 128 {
-			expr := trimASCIISpaceBytes(p[idx+2 : idx+2+end])
-			if isArithmeticTemplateProbe(expr) || containsAnyFold(expr, "t(java.lang.", "getruntime", "processbuilder") {
-				return HTTPBehaviorTemplateProbe
-			}
-		}
-	}
-	if bytes.IndexByte(p, '<') >= 0 && containsMIMEFoldASCII(p, "<#assign") &&
+	if cues&cueTag != 0 && containsMIMEFoldASCII(p, "<#assign") &&
 		containsAnyFold(p, "?new()", "freemarker.template.utility.execute", "objectconstructor") {
 		return HTTPBehaviorTemplateProbe
 	}
-	if containsMIMEFoldASCII(p, "${jndi:") || containsMIMEFoldASCII(p, "@java.lang.system@") ||
-		containsMIMEFoldASCII(p, "@java.lang.runtime@") ||
-		(bytes.Contains(p, []byte("%{")) && containsAnyFold(p, "#context", "@ognl.", "processbuilder")) {
-		return HTTPBehaviorTemplateProbe
+	if cues&cueVM != 0 {
+		if containsMIMEFoldASCII(p, "${jndi:") || containsMIMEFoldASCII(p, "@java.lang.system@") ||
+			containsMIMEFoldASCII(p, "@java.lang.runtime@") ||
+			(bytes.Contains(p, []byte("%{")) && containsAnyFold(p, "#context", "@ognl.", "processbuilder")) {
+			return HTTPBehaviorTemplateProbe
+		}
 	}
-	if bytes.IndexByte(p, '<') >= 0 {
+	if cues&cueTag != 0 {
 		if containsMIMEFoldASCII(p, "<!--#exec ") && containsAnyFold(p, "cmd=", "cgi=") {
 			return HTTPBehaviorCommand
 		}
@@ -1701,41 +1755,42 @@ func matchPeeledHighCertaintyExploitCore(p []byte) HTTPBehavior {
 		if containsMIMEFoldASCII(p, "<!entity") && (containsMIMEFoldASCII(p, "system ") || containsMIMEFoldASCII(p, "file://")) {
 			return HTTPBehaviorExternalEntity
 		}
-		if matchActiveEmbedTags(p) {
-			return HTTPBehaviorActiveMarkup
-		}
+	}
+	if cues&cueEmbed != 0 && matchActiveEmbedTags(p) {
+		return HTTPBehaviorActiveMarkup
 	}
 
-	if bytes.IndexByte(p, '=') >= 0 && hasHTMLEventSink(p) {
+	if cues&cueAction != 0 && hasHTMLEventSink(p) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if (containsMIMEFoldASCII(p, "javascript:") || containsMIMEFoldASCII(p, "vbscript:")) && scriptAction(p) {
+	if cues&cueScript != 0 && cues&cueAction != 0 && (containsMIMEFoldASCII(p, "javascript:") || containsMIMEFoldASCII(p, "vbscript:")) && scriptAction(p) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if len(p) > 1 && (p[0] == '"' || p[0] == '\'') && (bytes.Contains(p, []byte("\")")) || bytes.Contains(p, []byte("')"))) && scriptAction(p[1:]) {
+	if cues&cueAction != 0 && len(p) > 1 && (p[0] == '"' || p[0] == '\'') && (bytes.Contains(p, []byte("\")")) || bytes.Contains(p, []byte("')"))) && scriptAction(p[1:]) {
 		return HTTPBehaviorActiveMarkup
 	}
-	if (containsMIMEFoldASCII(p, `"/onerror=`) || containsMIMEFoldASCII(p, `'/onerror=`)) &&
+	if cues&cueScript != 0 && (containsMIMEFoldASCII(p, `"/onerror=`) || containsMIMEFoldASCII(p, `'/onerror=`)) &&
 		containsAnyFold(p, "&lpar;", "&#", "alert", "prompt", "confirm") {
 		return HTTPBehaviorActiveMarkup
 	}
 
-	// 4. Path Traversal, Sensitive System Paths, and Windows UNC Admin Shares
-	if bytes.Contains(p, []byte("../../../")) || bytes.Contains(p, []byte(`..\..\`)) ||
-		((bytes.Contains(p, []byte("../")) || bytes.Contains(p, []byte(`..\`))) &&
-			containsAnyFold(p, "etc/passwd", "etc/shadow", "web-inf/web.xml", "win.ini", "boot.ini", "ntuser.dat")) ||
-		eqFoldASCII(trimASCIISpaceBytes(p), "/etc/passwd") || eqFoldASCII(trimASCIISpaceBytes(p), "/etc/shadow") ||
-		containsMIMEFoldASCII(p, "/etc/passwd\x00") || containsMIMEFoldASCII(p, "/web-inf/web.xml") {
-		return HTTPBehaviorSystemPath
+	// Path Traversal, Sensitive System Paths, and Windows UNC Admin Shares
+	if cues&cuePath != 0 {
+		if bytes.Contains(p, []byte("../../../")) || bytes.Contains(p, []byte(`..\..\`)) ||
+			((bytes.Contains(p, []byte("../")) || bytes.Contains(p, []byte(`..\`))) &&
+				containsAnyFold(p, "etc/passwd", "etc/shadow", "web-inf/web.xml", "win.ini", "boot.ini", "ntuser.dat")) ||
+			eqFoldASCII(trimASCIISpaceBytes(p), "/etc/passwd") || eqFoldASCII(trimASCIISpaceBytes(p), "/etc/shadow") ||
+			containsMIMEFoldASCII(p, "/etc/passwd\x00") || containsMIMEFoldASCII(p, "/web-inf/web.xml") {
+			return HTTPBehaviorSystemPath
+		}
+		if bytes.HasPrefix(trimASCIISpaceBytes(p), []byte(`\\`)) && bytes.Contains(p, []byte(`$\`)) &&
+			containsAnyFold(p, "ntuser.dat", `users\`, `\windows\`, "boot.ini", "win.ini") {
+			return HTTPBehaviorSystemPath
+		}
 	}
-	if bytes.HasPrefix(trimASCIISpaceBytes(p), []byte(`\\`)) && bytes.Contains(p, []byte(`$\`)) &&
-		containsAnyFold(p, "ntuser.dat", `users\`, `\windows\`, "boot.ini", "win.ini") {
-		return HTTPBehaviorSystemPath
-	}
-
-	// 5. OS Command Execution
-	if bytes.IndexAny(p, "|;&`$") >= 0 {
-		if separatedCommand(p, "whoami") || containsAnyFold(p,
+	// OS Command Execution
+	if cues&cueShell != 0 && bytes.IndexAny(p, "|;&`$") >= 0 {
+		if containsMIMEFoldASCII(p, "whoami") && separatedCommand(p, "whoami") || containsAnyFold(p,
 			"/bin/sh", "/bin/bash", "cmd.exe /c", "powershell ", "cat /etc/passwd", "xp_cmdshell",
 			"getent hosts", "getent+hosts", ";wget http", "|wget http", ";curl http", "|curl http",
 			"&& ls /etc", "; ls /etc", "| ls /etc") {
@@ -1748,46 +1803,47 @@ func matchPeeledHighCertaintyExploitCore(p []byte) HTTPBehavior {
 		if containsMIMEFoldASCII(p, "set /a ") && bytes.IndexByte(p, '*') >= 0 {
 			return HTTPBehaviorCommand
 		}
-		if matchBacktickCmd(p) || shellSubstitution(p) {
-			return HTTPBehaviorCommand
-		}
+	}
+	if matchBacktickCmd(p) || shellSubstitution(p) {
+		return HTTPBehaviorCommand
 	}
 
-	// 6. SQL Injection
-	if containsAnyFold(p, "union select ", "union all select ", "union/*") &&
+	// SQL injection
+	if cues&cueUnion != 0 && containsAnyFold(p, "union select ", "union all select ", "union/*") &&
 		(bytes.IndexAny(p, "',()") >= 0 || containsAnyFold(p, " from ", "null", "1,2")) && !nestedUnionProjection(p) {
 		return HTTPBehaviorSQL
 	}
-	if containsMIMEFoldASCII(p, "from(select(sleep(") ||
-		((containsMIMEFoldASCII(p, "json_extract(") || containsMIMEFoldASCII(p, "json_depth(")) &&
-			containsAnyFold(p, " and ", " or ") && (bytes.IndexByte(p, '=') >= 0 || bytes.Contains(bOrEmpty(p), []byte("!=")))) ||
-		(containsMIMEFoldASCII(p, "declare @") && containsAnyFold(p, "select @", "master.sys.", "system_user")) {
-		return HTTPBehaviorSQL
+	if cues&cueSQL != 0 {
+		if containsMIMEFoldASCII(p, "from(select(sleep(") ||
+			((containsMIMEFoldASCII(p, "json_extract(") || containsMIMEFoldASCII(p, "json_depth(")) &&
+				containsAnyFold(p, " and ", " or ") && (bytes.IndexByte(p, '=') >= 0 || bytes.Contains(p, []byte("!=")))) ||
+			(containsMIMEFoldASCII(p, "declare @") && containsAnyFold(p, "select @", "master.sys.", "system_user")) {
+			return HTTPBehaviorSQL
+		}
 	}
-	if (bytes.IndexAny(p, "'\"") >= 0 && containsAnyFold(p, " or 1=1", " and 1=2", " or '1'='1", " and '1'='2", "waitfor delay", "pg_sleep(", "benchmark(", "extractvalue(")) ||
-		(bytes.Contains(p, []byte(") #")) && containsAnyFold(p, "\nor ", " or ")) {
-		return HTTPBehaviorSQL
+	if cues&cuePredicate != 0 {
+		if (bytes.IndexAny(p, "'\"") >= 0 && containsAnyFold(p, " or 1=1", " and 1=2", " or '1'='1", " and '1'='2", "waitfor delay", "pg_sleep(", "benchmark(", "extractvalue(")) ||
+			(bytes.Contains(p, []byte(") #")) && containsAnyFold(p, "\nor ", " or ")) {
+			return HTTPBehaviorSQL
+		}
+		tp := trimASCIISpaceBytes(p)
+		if len(tp) >= 9 && len(tp) <= 32 && tp[0] >= '0' && tp[0] <= '9' &&
+			(containsMIMEFoldASCII(tp, " and 1=2") || containsMIMEFoldASCII(tp, " and 1=1") || containsMIMEFoldASCII(tp, " or 1=1")) {
+			return HTTPBehaviorSQL
+		}
 	}
-	tp := trimASCIISpaceBytes(p)
-	if len(tp) >= 9 && len(tp) <= 32 && tp[0] >= '0' && tp[0] <= '9' &&
-		(containsMIMEFoldASCII(tp, " and 1=2") || containsMIMEFoldASCII(tp, " and 1=1") || containsMIMEFoldASCII(tp, " or 1=1")) {
-		return HTTPBehaviorSQL
-	}
-
-	// 7. NoSQL / LDAP Injection
-	if beh := matchNoSQLOrLDAP(p); beh != 0 {
+	// NoSQL / LDAP Injection
+	if beh := matchKnownDatabaseSyntax(p, cues); beh != 0 {
 		return beh
 	}
 
-	// 8. Mail / Protocol CRLF Injection (SMTP / IMAP line-start commands)
-	if bytes.IndexByte(p, '\n') >= 0 && hasMailCRLFCommand(p) {
+	// Mail / Protocol CRLF Injection (SMTP / IMAP line-start commands)
+	if cues&cueMail != 0 && bytes.IndexByte(p, '\n') >= 0 && hasMailCRLFCommand(p) {
 		return HTTPBehaviorSmuggling
 	}
 
 	return 0
 }
-
-func bOrEmpty(p []byte) []byte { return p }
 
 func hasMailCRLFCommand(p []byte) bool {
 	if containsAnyFold(p, "\nrcpt to:", "\nmail from:", "\nvrfy ", "\nexpn ") {
