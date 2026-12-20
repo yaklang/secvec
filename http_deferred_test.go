@@ -486,3 +486,40 @@ func TestFieldPercentEvidence(t *testing.T) {
 		}
 	}
 }
+
+// A dotted word followed by a nested escape and a backslash switches
+// from morphology to full projection. Reusing the previous field's
+// sparse feature assumptions can silently change the rank of i.
+func TestHTTPFieldRankReuse(t *testing.T) {
+	_, cfg := multiDefaults(t)
+	cfg.Selection = ragel.RegionSelection{MinK: 8, MaxK: 8}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	for _, query := range []string{
+		`f=chapter.title&g=alphabet[[chapters\indexwords&h=page.next&i=alphabet%252541index\words`,
+		"a=book.rev&b=plain&c=12&d=report.2020",
+	} {
+		raw := []byte("GET /?" + query + " HTTP/1.1\r\nHost: example.test\r\n\r\n")
+		res, err := EmbedHTTPMultiInto(raw, cfg, &w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := 0
+		for _, f := range res.Regions.Fields {
+			if f.Identifier || f.Location != LocQuery {
+				continue
+			}
+			v := (*PVec2x)(&f.Vector)
+			evidence := httpRegionScore(v, maxParamSlotAttack(v))
+			p := float32(sigmoid64(cfg.Ranker.margin(v[:88])))
+			want := regionPriority(p, evidence)
+			seen++
+			if math.Float32bits(f.Rank) != math.Float32bits(want) {
+				t.Fatalf("field %q rank %g want %g (evidence %g)", f.Name, f.Rank, want, evidence)
+			}
+		}
+		if seen != 4 {
+			t.Fatalf("ranked %d query values, want 4", seen)
+		}
+	}
+}
