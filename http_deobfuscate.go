@@ -251,6 +251,10 @@ func appendUTF16(out, b []byte, bigEndian bool, maxBytes int) ([]byte, HTTPScanI
 	return out, issue
 }
 
+// Reuse the search key. Converting the literal to []byte at this
+// call site can allocate on every body after profile-guided inlining.
+var utf7ASCIIPrefix = [...]byte{'+', 'A'}
+
 func looksLikeUTF7Evasion(b []byte, contentType string) bool {
 	if strings.Contains(contentType, "utf-7") {
 		return bytes.IndexByte(b, '+') >= 0
@@ -259,7 +263,7 @@ func looksLikeUTF7Evasion(b []byte, contentType string) bool {
 	if len(sample) > 4096 {
 		sample = sample[:4096]
 	}
-	idx := bytes.Index(sample, []byte("+A"))
+	idx := bytes.Index(sample, utf7ASCIIPrefix[:])
 	if idx < 0 || idx+4 >= len(sample) {
 		return false
 	}

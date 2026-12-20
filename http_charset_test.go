@@ -91,3 +91,31 @@ func TestScreenDeclaredTextCharset(t *testing.T) {
 	cfg.MaxDecodeBytes = 5
 	screenBody(t, cfg, w, sjis, body, HTTPBodyDecodeLimit)
 }
+
+// The implicit check uses the first +A and at most 4 KiB of body.
+// A declared encoding is allowed to look beyond that sample.
+func TestUTF7BodyPrefix(t *testing.T) {
+	for _, c := range []struct {
+		s, ct string
+		want  bool
+	}{
+		{"plain text", "", false},
+		{"+ABcd +ACde", "", false},
+		{"++ACde", "", true},
+		{strings.Repeat("x", 4091) + "+AHde", "", true},
+		{strings.Repeat("x", 4092) + "+AHde", "", false},
+		{strings.Repeat("x", 4096) + "+", "charset=utf-7", true},
+	} {
+		if got := looksLikeUTF7Evasion([]byte(c.s), c.ct); got != c.want {
+			t.Fatalf("len=%d ct=%q got %v want %v", len(c.s), c.ct, got, c.want)
+		}
+	}
+	body := bytes.Repeat([]byte("page text "), 100)
+	if n := testing.AllocsPerRun(100, func() {
+		if looksLikeUTF7Evasion(body, "application/json") {
+			t.Fatal("unexpected UTF-7")
+		}
+	}); n != 0 {
+		t.Fatalf("ordinary body allocated %g times", n)
+	}
+}
