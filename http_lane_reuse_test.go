@@ -41,6 +41,7 @@ func TestSharedLaneIdentity(t *testing.T) {
 		func() { w.views.fields[9].quotedRecord = true },
 		func() { w.views.fields[9].component = httpPair },
 		func() { w.views.fields[9].argument = ragel.SyntaxJSON },
+		func() { w.views.fields[9].dotQuote = true },
 		func() { w.views.fields[9].identifier = true },
 	} {
 		w.views.fields[9] = httpFieldMeta{}
@@ -127,12 +128,34 @@ func TestHTTPRecurringValues(t *testing.T) {
 	// Equal first, middle, last and length. A collision alone and
 	// an occurrence beyond the preview should not enable sharing.
 	fields[4], fields[len(fields)-1] = []byte("brue"), []byte("blue")
-	if recurringValues(fields) {
-		t.Fatal("no nonconsecutive repeat in the preview")
+	if adjacent, recurring := regionReuseHints(fields); !adjacent || recurring {
+		t.Fatal("only the adjacent pair repeats in the preview")
 	}
 	fields[4] = []byte("blue")
-	if !recurringValues(fields) || recurringValues(fields[:8]) {
-		t.Fatal("unexpected admission for a repeated field")
+	if adjacent, recurring := regionReuseHints(fields); !adjacent || !recurring {
+		t.Fatal("expected both kinds of repeats")
+	}
+	if adjacent, recurring := regionReuseHints(fields[:8]); adjacent || recurring {
+		t.Fatal("unexpected admission for a short frame")
+	}
+}
+
+func TestHTTPFieldGrammarWithRepeatedValues(t *testing.T) {
+	check := laneParityCheck(t)
+	const filter = "%5B%7B%22filter%22%3A%22color%22%7D%5D"
+	for _, pos := range []int{0, 7, 8, 15, 30, 39} {
+		for _, period := range []int{1, 3} {
+			var cookies []string
+			for i := 0; i < 40; i++ {
+				value := []string{"red%20car", "blue+item", "wide%252Bfit"}[i%period]
+				if i == pos || i == pos+1 {
+					value = filter
+				}
+				cookies = append(cookies, fmt.Sprintf("k%d=%s", i, value))
+			}
+			req := "GET / HTTP/1.1\r\nHost: example.invalid\r\nCookie: " + strings.Join(cookies, "; ") + "\r\n\r\n"
+			check([]byte(req), len(cookies), filter)
+		}
 	}
 }
 
@@ -233,7 +256,7 @@ func TestCookieLaneIdentity(t *testing.T) {
 	}
 	for _, m := range []httpFieldMeta{
 		{component: httpPair}, {identifier: true}, {broken: true}, {truncated: true}, {conflict: true},
-		{overflow: true}, {argument: ragel.SyntaxJSON}, {quotedRecord: true},
+		{overflow: true}, {argument: ragel.SyntaxJSON}, {dotQuote: true}, {quotedRecord: true},
 	} {
 		for i := 0; i <= 1; i++ {
 			clear(w.views.fields)
@@ -309,6 +332,7 @@ func TestCookieLaneCompaction(t *testing.T) {
 	}
 	visit := w.visit
 	var cookieScans int
+	var planned bool
 	w.visit = func(i int, b []byte, sc *ragel.Scratch) {
 		if i < 0 || len(b) == 0 {
 			t.Fatal("empty placeholder reached the scanner")
@@ -316,6 +340,7 @@ func TestCookieLaneCompaction(t *testing.T) {
 		if w.frame.batch.slots[i].loc == LocCookie {
 			cookieScans++
 		}
+		planned = planned || w.views.fields[i].privateSyntax
 		visit(i, b, sc)
 	}
 	// Both a long value and a short value that needs scanning use the
@@ -333,6 +358,20 @@ func TestCookieLaneCompaction(t *testing.T) {
 		stats := got.Regions.Stats
 		if cookieScans != 5 || stats.BatchedFields != 9 || stats.PayloadBatches != 2 {
 			t.Fatalf("cookie scans=%d, logical fields=%d batches=%d", cookieScans, stats.BatchedFields, stats.PayloadBatches)
+		}
+	}
+	if !reuseNeutralValues && !reuseHTTPValues {
+		// The query needs a grammar. The neighboring cookie values do not.
+		var req strings.Builder
+		req.WriteString("GET /?asset=../images/bg.png HTTP/1.1\r\nHost: example.invalid\r\nCookie: k0=blue%20item")
+		for i := 1; i < 32; i++ {
+			fmt.Fprintf(&req, "; k%d=blue%%20item", i)
+		}
+		req.WriteString("\r\n\r\n")
+		cookieScans, planned = 0, false
+		got, err := d.DetectInto([]byte(req.String()), cfg, nil, &w)
+		if err != nil || !planned || cookieScans != 1 || got.Regions.Stats.BatchedFields != 33 {
+			t.Fatalf("grammar=%t cookie scans=%d fields=%d err=%v", planned, cookieScans, got.Regions.Stats.BatchedFields, err)
 		}
 	}
 }

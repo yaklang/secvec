@@ -537,9 +537,9 @@ func (w *HTTPRegionWorkspace) scan() error {
 	}
 	cache := w.headers.begin(w)
 	w.batchStart = 0
-	reuse := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
-		!w.budget.arguments && !w.budget.dotQuote && w.audit.contentMin() == 0 &&
-		w.content.mode == ContentOff && w.sampling.active == 0 && w.probe == nil
+	readOnly := !featureplan.Eager && w.structure == nil && w.semantic == nil && !w.refocus &&
+		w.audit.contentMin() == 0 && w.content.mode == ContentOff && w.sampling.active == 0 && w.probe == nil
+	reuse := readOnly && !w.budget.arguments && !w.budget.dotQuote
 	// Only one value cache is active. The two-scratch variant takes
 	// precedence when built with both tags. A profile or a specialized
 	// report may inspect decoder state even for zero-risk values.
@@ -562,9 +562,20 @@ func (w *HTTPRegionWorkspace) scan() error {
 	// payload scan. Every field still goes through consume with its own
 	// name, position, context, ranking and evidence. Older scanners and
 	// observers that can alter a lane keep independent scans.
-	if reuse && !reuseNeutralValues && !reuseHTTPValues && w.headers == nil {
-		if s, ok := any(w.scanner).(interface{ ReuseEqualRegions() bool }); ok && recurringValues(b.rawSlices) {
-			s.ReuseEqualRegions()
+	if readOnly && !reuseNeutralValues && !reuseHTTPValues && w.headers == nil {
+		adjacent, recurring := regionReuseHints(b.rawSlices)
+		if recurring {
+			if s, ok := any(w.scanner).(interface{ ReuseUnobservedRegions() bool }); ok {
+				s.ReuseUnobservedRegions()
+			} else if s, ok := any(w.scanner).(interface{ ReuseEqualRegions() bool }); ok && reuse {
+				s.ReuseEqualRegions()
+			}
+		}
+		// A business binding can request a reducer by name. Otherwise
+		// sameValueMode can exclude each private grammar before folding
+		// a run, even when another field in the request needs one.
+		if adjacent && w.budget.business == nil {
+			reuse = true
 		}
 	}
 	var keys rollingGramKeys
@@ -715,13 +726,12 @@ func (m *httpFieldMeta) accountedTypes(sc *ragel.Scratch, e *payloadRulesEngine)
 // observations do not consume lanes. Match RegionScanner's batch size.
 const httpScanLanes = 8
 
-// Look for a nonconsecutive repeat in a bounded sample of the frame.
-// This only controls the cost of keeping a lookup table. The scanner
-// verifies every byte and the actual decoding mode at the point of use.
-func recurringValues(fields [][]byte) bool {
+// Look for runs and interleaved values in the same bounded preview.
+// Both paths verify the full bytes and decoding mode at the point of use.
+func regionReuseHints(fields [][]byte) (adjacent, recurring bool) {
 	const preview = 3 * httpScanLanes
 	if len(fields) < preview {
-		return false
+		return false, false
 	}
 	var recent [64]uint8
 	for i, raw := range fields[:preview] {
@@ -736,12 +746,15 @@ func recurringValues(fields [][]byte) bool {
 			key = int(raw[0]*13 ^ raw[n/2]*29 ^ raw[n-1] ^ byte(n))
 		}
 		k := key & 63
-		if j := int(recent[k]); j > 0 && j < i && bytes.Equal(fields[j-1], raw) {
-			return true
+		if j := int(recent[k]); j > 0 && bytes.Equal(fields[j-1], raw) {
+			if j < i {
+				return adjacent, true
+			}
+			adjacent = true
 		}
 		recent[k] = uint8(i + 1)
 	}
-	return false
+	return adjacent, false
 }
 
 // Form a run only while its first lane is still pending.
@@ -762,7 +775,7 @@ func (w *HTTPRegionWorkspace) shareLane(head, i int) bool {
 func (w *HTTPRegionWorkspace) sameValueMode(head, i int) bool {
 	b := &w.frame.batch
 	h, m := &w.views.fields[head], &w.views.fields[i]
-	if h.container != m.container ||
+	if h.container != m.container || h.dotQuote || m.dotQuote ||
 		m.identifier || h.identifier || m.quotedRecord || h.quotedRecord || m.argument != 0 || h.argument != 0 ||
 		m.component != httpValueOnly || h.component != httpValueOnly {
 		return false
