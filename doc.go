@@ -1,3 +1,6 @@
+// Copyright (c) 2026 yaklang.io
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-Yaklang-Commercial
+
 // Package secvec turns byte sequences and HTTP requests into security
 // features, classifications and evidence for offline or shadow analysis.
 // The built-in models run locally on the CPU. Both CGO_ENABLED=0 and
@@ -35,5 +38,5 @@
 // training tools. Optional rankers require separate model files. See the
 // [integration examples] for both entry points and worker lifetimes.
 //
-// [integration examples]: https://github.com/yaklang/secvec/tree/v0.3.7/examples
+// [integration examples]: https://github.com/yaklang/secvec/tree/v0.3.8/examples
 package secvec

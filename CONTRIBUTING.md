@@ -89,3 +89,7 @@
 | 风险与交接 | 剩余回归、兼容性、性能代价、已验证范围、回退方式与下一步 |
 
 延伸阅读：[集成与训练](docs/ADVANCED.md) · [数据清洗](docs/DATA_CLEANING_AND_EXPANSION_GUIDE.md) · [历史误报与漏报分析](docs/TRAINING_FP_FN_ANALYSIS.md)
+
+## 贡献与双重许可约定
+
+SecVec 采用 [GNU AGPL v3.0](LICENSE) 与 [Yaklang 商业许可](COMMERCIAL.md) 双重许可发布。向本仓库提交 Pull Request、补丁或其他贡献，即表示你确认自己拥有该贡献的合法授权，并授予 `yaklang.io` 永久、全球、不可撤销、免版税的权利，可将该贡献同时按 `AGPL-3.0-only` 及 `yaklang.io` 专有商业许可进行使用、修改、转授权与再分发。
