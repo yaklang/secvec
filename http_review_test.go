@@ -310,3 +310,37 @@ func BenchmarkHTTPReview(b *testing.B) {
 		}
 	}
 }
+
+// A captured review vector alone cannot authorize a pass. Verification
+// must apply to the very same complete field and must respect both vetoes.
+func TestHTTPVerifiedReviewGuards(t *testing.T) {
+	f, cfg, w := screenWorker(t)
+	r, c, err := f.ReviewCandidatesInto(verifiedReviewRequest(), cfg, nil, w)
+	if err != nil || len(c) != 3 || !c[0].MayPass || c[0].MayAlert {
+		t.Fatal("expected three review candidates", len(c), err)
+	}
+	// A constant positive margin would challenge the verified candidate.
+	model := &httpForest{trees: [][]httpParamNode{{{feature: httpParamLeaf, value: 2}}}}
+	d := HTTPDetector{low: makeHTTPTreeCut(model, -1), high: makeHTTPTreeCut(model, 1)}
+	resolve := func(a HTTPReviewCandidate, want HTTPReviewOutcome) {
+		t.Helper()
+		out := HTTPDetection{HTTPFilterResult: r}
+		d.resolve(&out, []HTTPReviewCandidate{a}, w, false)
+		if out.Outcome != want {
+			t.Fatalf("outcome %v, want %v", out.Outcome, want)
+		}
+	}
+	resolve(c[0], HTTPReviewPassed)
+	blocked := c[0]
+	blocked.MayPass = false
+	resolve(blocked, HTTPReviewProtected)
+	independent := c[0]
+	independent.MayAlert = true
+	resolve(independent, HTTPReviewAlerted)
+	for _, i := range []int{DimHTTPParamRepeated, DimHTTPParamIncomplete, DimHTTPParamContainerConflict} {
+		x := &r.Regions.Fields[c[0].Field].Vector[i]
+		*x = 1
+		resolve(c[0], HTTPReviewPending)
+		*x = 0
+	}
+}

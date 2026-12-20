@@ -254,6 +254,14 @@ func FuzzHTTPShadow(f *testing.F) {
 	})
 }
 
+func verifiedReviewRequest() []byte {
+	const body = `{"media":{"image":"//images.example.com/photos/bbbbbbbbbbbbbbbbbbbbbbbb/preview",` +
+		`"items":[{"url":"//static.example.com/0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/preview"},` +
+		`{"url":"//static.example.com/1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/preview"}]}}`
+	return []byte("POST /media HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Length: " +
+		strconv.Itoa(len(body)) + "\r\n\r\n" + body)
+}
+
 // The image is verified metadata. Its two siblings are URL targets and
 // still need model review even when the first field is already resolved.
 func TestHTTPShadowVerifiedReview(t *testing.T) {
@@ -264,11 +272,7 @@ func TestHTTPShadowVerifiedReview(t *testing.T) {
 	}
 	var ref HTTPRegionWorkspace
 	defer ref.Close()
-	const body = `{"media":{"image":"//images.example.com/photos/bbbbbbbbbbbbbbbbbbbbbbbb/preview",` +
-		`"items":[{"url":"//static.example.com/0/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/preview"},` +
-		`{"url":"//static.example.com/1/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/preview"}]}}`
-	raw := []byte("POST /media HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Length: " +
-		strconv.Itoa(len(body)) + "\r\n\r\n" + body)
+	raw := verifiedReviewRequest()
 	want, err := d.DetectInto(raw, cfg, nil, &ref)
 	if err != nil || !want.BaseAlert || want.Outcome != HTTPReviewPassed || want.Alert || want.Review || want.Incomplete ||
 		want.ReviewFields != 2 || want.ReviewTrees == 0 {
