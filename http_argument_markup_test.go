@@ -210,3 +210,63 @@ func TestWrappedMarkupIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestSinglePluginOwner(t *testing.T) {
+	d, cfg := businessWorker(t)
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	const remote = `https://cdn.example.test/viewer`
+	const permit = `allowScriptAccess="always"`
+	const code = `code="` + remote + `"`
+	const resource = `data="` + remote + `"`
+	const kind = `type="text/x-scriptlet"`
+	for _, tc := range []struct {
+		s    string
+		want bool
+	}{
+		{`<object ` + resource + ` ` + kind + `></object>`, true},
+		{`<OBJECT ` + kind + ` ` + resource + `></OBJECT>`, true},
+		{`<embed ` + code + ` ` + permit + `>`, true},
+		{`<embed ` + permit + ` src="` + remote + `"></embed>`, true},
+		{`<embed ` + code + ` allowScriptAccess="sameDomain">`, false},
+		{`<embed code="/images" ` + permit + `>`, false},
+		{`<object ` + kind + `></object><object ` + resource + `></object>`, false},
+		{`<object type="application/pdf" ` + resource + `></object>`, false},
+		{`<object ` + kind + ` ` + resource + ` ` + resource + `></object>`, false},
+		{`<object ` + kind + ` ` + resource + `>`, false},
+		{`<embed ` + code + ` ` + permit + `></object>`, false},
+	} {
+		for _, encoded := range []string{url.QueryEscape(tc.s), strings.ReplaceAll(url.QueryEscape(tc.s), "+", "%20")} {
+			r, shadow, err := d.ShadowInto(businessQuery("preview="+encoded), cfg, nil, &w, HTTPShadowOptions{Input: HTTPInputComplete})
+			if err != nil || (r.Evidence.Kind == HTTPBehaviorActiveMarkup) != tc.want || tc.want && (!r.Alert || r.Incomplete || shadow.WouldBlock() || shadow.Basis != HTTPBasisUnknown) {
+				t.Errorf("%q alert=%v evidence=%+v shadow=%s err=%v", tc.s, r.Alert, r.Evidence, shadow.Action, err)
+			}
+		}
+	}
+}
+
+func TestLegacyMediaOwner(t *testing.T) {
+	d, cfg := businessWorker(t)
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	for _, tc := range []struct {
+		s    string
+		want bool
+	}{
+		{`<img src="livescript:document.demo=true;">`, true},
+		{`<IMG SRC="mocha:window.feature_2=12;">`, true},
+		{`<img src="mocha:example">`, false},
+		{`<img src="custom:document.demo=true;">`, false},
+		{`<img src="https://assets.example.test/?document.demo=true;">`, false},
+		{`<img src="mocha:document.demo==true;">`, false},
+		{`<img src="mocha:document.demo=">`, false},
+		{`<img title="mocha:document.demo=true;">`, false},
+		{`<img src="mocha:document.demo=true;" src="image.png">`, false},
+		{`<img src="mocha:document.demo=true;"`, false},
+	} {
+		r, shadow, err := d.ShadowInto(businessQuery("preview="+url.QueryEscape(tc.s)), cfg, nil, &w, HTTPShadowOptions{Input: HTTPInputComplete})
+		if err != nil || (r.Evidence.Kind == HTTPBehaviorActiveMarkup) != tc.want || tc.want && (!r.Alert || r.Incomplete || shadow.WouldBlock()) {
+			t.Errorf("%q alert=%v evidence=%+v shadow=%s err=%v", tc.s, r.Alert, r.Evidence, shadow.Action, err)
+		}
+	}
+}

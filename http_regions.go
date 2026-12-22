@@ -1056,6 +1056,9 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			}
 		}
 		if (meta.container == httpJSON || meta.container == httpForm) && !meta.truncated && !meta.broken && !meta.conflict && st.BytesTotal == len(f.value) {
+			if v[Dim2xSubOpenRedirect] >= minHTTPValueRisk && verifiedOriginMessage(f, meta, w.embed.sc, w.engine, v) {
+				v[Dim2xSubOpenRedirect], v[DimPrimSSRFNetScheme], v[Dim2xMultiPrimConfirm] = 0, 0, 0
+			}
 			w.screenPrimitives(v, w.embed.sc)
 		}
 	}

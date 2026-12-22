@@ -169,6 +169,12 @@ func payloadLiteral(e *payloadRulesEngine, sc *ragel.Scratch, cues payloadCues, 
 		return false
 	}
 	switch label {
+	case ClassReconScanner, ClassSQLi:
+		// A connector by itself can start (but cannot complete) a timer
+		// chain. A complete display expression has no independent cue.
+		const partial = 1<<(DimPrimSQLFunc-24) | 1<<(Dim2xSubSQLiTimeError-24)
+		return cues.active&^partial == 0 && cues.peak < .5 && !st.HasFences &&
+			(sc.TrackHasFlag(ragel.TrackRaw, e.flags.integerOperation) || numericDisplay(sc, &e.flags))
 	case ClassCMDi:
 		// These short display and logging fragments can collide with
 		// command tokens even in the complete absence of a command.
@@ -228,7 +234,7 @@ func corroboratedPayload(e *payloadRulesEngine, sc *ragel.Scratch, m *segmentSum
 		}
 		fragment := !sql && !flag(f.leadingComment) && !flag(f.leadingCode) && !flag(f.xmlCloseTag) && mask[0]&((1<<'\n')|(1<<'\r')) == 0
 		tautology := !code && !markup && (hit(c.sqlQuoteTaut) || hit(c.sqlBareTaut)) && cue >= .8 && tr == ragel.TrackRaw && sc.Stats.QuotesSingle >= 2
-		return fragment && (flag(f.sqlBoolOrSelectSpace) || tautology) ||
+		return fragment && (flag(f.sqlBoolOrSelectSpace) || flag(f.numericPredicate) || flag(f.numericOrdinals) || flag(f.scalarSubquery) || tautology) ||
 			flag(f.hardSQLCore) && (!sql && hit(c.sqlErrorSys) || flag(f.doubleDash)) ||
 			flag(f.hardSQLStandalone) ||
 			(flag(f.tsqlDeclareVar) && flag(f.tsqlTypeVar) && flag(f.tsqlAssignVar)) ||

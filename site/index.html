@@ -3,20 +3,20 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SecVec v0.3.8 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence</title>
-  <meta name="description" content="Inspect payloads and HTTP requests in Go. Explore SecVec v0.3.8 evidence, field selection, shadow deployment and reproducible benchmarks for CGO and Pure Go.">
+  <title>SecVec v0.3.9 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence</title>
+  <meta name="description" content="Inspect payloads and HTTP requests in Go. Explore SecVec v0.3.9 evidence, field selection, shadow deployment and reproducible benchmarks for CGO and Pure Go.">
   <meta name="theme-color" content="#f8f7f2">
   <link rel="canonical" href="https://secvec.yaklang.com/">
   <link rel="icon" href="assets/img/favicon.svg" type="image/svg+xml">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="SecVec v0.3.8 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence">
+  <meta property="og:title" content="SecVec v0.3.9 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence">
   <meta property="og:description" content="Inspect arbitrary bytes or a complete HTTP request. Run Go examples, trace the evidence and measure shadow traffic.">
   <meta property="og:url" content="https://secvec.yaklang.com/">
   <meta property="og:image" content="https://secvec.yaklang.com/assets/img/hero-banner.svg">
-  <meta property="og:image:alt" content="SecVec v0.3.8 layered security vectors">
-  <meta name="citation_title" content="SecVec v0.3.8 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence">
+  <meta property="og:image:alt" content="SecVec v0.3.9 layered security vectors">
+  <meta name="citation_title" content="SecVec v0.3.9 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence">
   <meta name="citation_author" content="The SecVec contributors">
-  <meta name="citation_public_url" content="https://github.com/yaklang/secvec/releases/tag/v0.3.8">
+  <meta name="citation_public_url" content="https://github.com/yaklang/secvec/releases/tag/v0.3.9">
   <script>
     try {
       const p = document.documentElement;
@@ -56,7 +56,7 @@
   <main id="main">
     <div class="wrap hero">
       <div class="intro">
-        <a class="eyebrow version" href="https://github.com/yaklang/secvec/releases/tag/v0.3.8"><span class="signal"></span> SECVEC v0.3.8 <span class="slash">/</span> <span lang="en">Release notes</span><span lang="zh">发布说明</span> ↗</a>
+        <a class="eyebrow version" href="https://github.com/yaklang/secvec/releases/tag/v0.3.9"><span class="signal"></span> SECVEC v0.3.9 <span class="slash">/</span> <span lang="en">Release notes</span><span lang="zh">发布说明</span> ↗</a>
         <h1><span lang="en">Security signals<br><em>in context.</em></span><span lang="zh">读懂请求里的<br><em>安全信号。</em></span></h1>
         <p class="lead"><span lang="en">Inspect a payload or an entire HTTP request in Go. Resolve template, ORM and XML syntax in context, catch GhostBits and framing differentials, and see which field mattered and what the scan missed.</span><span lang="zh">轻量级 Go 安全检测与 HTTP 流量分析引擎。结合 AST 级模板/查询上下文、GhostBits 窄化与协议边界差异检查独立 Payload 或完整请求，定位关键字段、证据来源和未覆盖内容。</span></p>
         <div class="hero-actions">
@@ -137,7 +137,7 @@
     <div class="strip">
       <div class="wrap strip-inner">
         <span class="tiny"><span lang="en">Install</span><span lang="zh">安装</span></span>
-        <div class="cli"><code id="install">go get github.com/yaklang/secvec@v0.3.8</code>
+        <div class="cli"><code id="install">go get github.com/yaklang/secvec@v0.3.9</code>
           <button type="button" class="copy" data-copy="install" aria-label="Copy command"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10.5" height="10.5" rx="1.5"/><path d="M4.5 13H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7.5A1.5 1.5 0 0 1 13 4v.5"/></svg></button>
         </div>
         <div class="spec"><span>Go ≥ 1.22.12</span><span>Pure Go + CGO</span><span><span lang="en">AGPL-3.0 / Dual</span><span lang="zh">AGPL-3.0 / 双许可</span></span></div>
@@ -226,7 +226,7 @@ Content-Length: <mark>12</mark>
           </div>
         </div>
       </div>
-      <p class="note"><span lang="en">The request score is computed before contextual resolution. A class confidence applies to one segment. Neither is a calibrated attack probability.</span><span lang="zh">请求分数在上下文判定前计算。分类置信度只对应单个段落。两者均不能直接解释为经过校准的攻击概率。</span> <a href="https://github.com/yaklang/secvec/tree/v0.3.8#unified-detection-result"><span lang="en">Result fields</span><span lang="zh">结果字段</span> ↗</a></p>
+      <p class="note"><span lang="en">The request score is computed before contextual resolution. A class confidence applies to one segment. Neither is a calibrated attack probability.</span><span lang="zh">请求分数在上下文判定前计算。分类置信度只对应单个段落。两者均不能直接解释为经过校准的攻击概率。</span> <a href="https://github.com/yaklang/secvec/tree/v0.3.9#unified-detection-result"><span lang="en">Result fields</span><span lang="zh">结果字段</span> ↗</a></p>
     </section>
 
     <section id="architecture" class="band">
@@ -247,9 +247,9 @@ Content-Length: <mark>12</mark>
           <div class="diagram-foot"><span>Fig. 02</span> <span lang="en">HTTP dissection happens once. Decoder budgets and candidate caps limit the work.</span><span lang="zh">HTTP 结构只拆解一次。解码预算和候选上限约束处理成本。</span></div>
         </div>
         <div class="columns">
-          <article><span class="index">01</span><h3><span lang="en">Syntax &amp; AST scope</span><span lang="zh">语法与节点作用域</span></h3><p><span lang="en">Bind attack operators to their actual syntax scope across prose, fenced code, declarative templates, parameterized ORM queries and XML bean nodes—preventing benign business DSLs from masking or mimicking real exploits.</span><span lang="zh">在自然语言、代码围栏、声明式模板、参数化 ORM 查询与 XML Bean 节点上校验语法作用域绑定，区分复杂合法业务语法与真实可执行载荷。</span></p><a href="https://github.com/yaklang/secvec/tree/v0.3.8/docs/DIMENSIONS.md"><span lang="en">Vector dimensions</span><span lang="zh">向量维度</span> ↗</a></article>
-          <article><span class="index">02</span><h3><span lang="en">Bounded O(K) competition</span><span lang="zh">有界多字段竞争</span></h3><p><span lang="en">The default screen considers up to 8,192 fields (and 256 multipart parts) under a 128 KiB payload budget, dynamically retaining 2–32 local vectors. Multi-field evidence competition prevents noisy decoys from preempting target attribution.</span><span lang="zh">默认筛查在 128 KiB 预算内处理最多 8,192 个字段与 256 个 Multipart 分段，动态保留 2 至 32 个局部向量，通过有界证据竞争防止复杂正常字段抢占目标归因。</span></p><a href="https://github.com/yaklang/secvec/tree/v0.3.8/docs/ADVANCED.md#http-region-selection"><span lang="en">Selection guide</span><span lang="zh">选择策略</span> ↗</a></article>
-          <article><span class="index">03</span><h3><span lang="en">Wire &amp; serialization</span><span lang="zh">协议边界与序列化</span></h3><p><span lang="en">Detect GhostBits UTF-16 narrowing casts, HTTP framing differentials and proxy trust-header poisoning while separating format-verified serialized containers (SerializedContentFlags) from confirmed gadget threats.</span><span lang="zh">单趟识别 GhostBits 窄化编码、HTTP 分帧歧义与代理信任头投毒；五态序列化完整性校验将容器格式识别（SerializedContentFlags）与确认的利用链告警严格分离。</span></p><a href="https://github.com/yaklang/secvec/tree/v0.3.8/examples/08_result"><span lang="en">Evidence example</span><span lang="zh">证据示例</span> ↗</a></article>
+          <article><span class="index">01</span><h3><span lang="en">Syntax &amp; AST scope</span><span lang="zh">语法与节点作用域</span></h3><p><span lang="en">Bind attack operators to their actual syntax scope across prose, fenced code, declarative templates, parameterized ORM queries and XML bean nodes—preventing benign business DSLs from masking or mimicking real exploits.</span><span lang="zh">在自然语言、代码围栏、声明式模板、参数化 ORM 查询与 XML Bean 节点上校验语法作用域绑定，区分复杂合法业务语法与真实可执行载荷。</span></p><a href="https://github.com/yaklang/secvec/tree/v0.3.9/docs/DIMENSIONS.md"><span lang="en">Vector dimensions</span><span lang="zh">向量维度</span> ↗</a></article>
+          <article><span class="index">02</span><h3><span lang="en">Bounded O(K) competition</span><span lang="zh">有界多字段竞争</span></h3><p><span lang="en">The default screen considers up to 8,192 fields (and 256 multipart parts) under a 128 KiB payload budget, dynamically retaining 2–32 local vectors. Multi-field evidence competition prevents noisy decoys from preempting target attribution.</span><span lang="zh">默认筛查在 128 KiB 预算内处理最多 8,192 个字段与 256 个 Multipart 分段，动态保留 2 至 32 个局部向量，通过有界证据竞争防止复杂正常字段抢占目标归因。</span></p><a href="https://github.com/yaklang/secvec/tree/v0.3.9/docs/ADVANCED.md#http-region-selection"><span lang="en">Selection guide</span><span lang="zh">选择策略</span> ↗</a></article>
+          <article><span class="index">03</span><h3><span lang="en">Wire &amp; serialization</span><span lang="zh">协议边界与序列化</span></h3><p><span lang="en">Detect GhostBits UTF-16 narrowing casts, HTTP framing differentials and proxy trust-header poisoning while separating format-verified serialized containers (SerializedContentFlags) from confirmed gadget threats.</span><span lang="zh">单趟识别 GhostBits 窄化编码、HTTP 分帧歧义与代理信任头投毒；五态序列化完整性校验将容器格式识别（SerializedContentFlags）与确认的利用链告警严格分离。</span></p><a href="https://github.com/yaklang/secvec/tree/v0.3.9/examples/08_result"><span lang="en">Evidence example</span><span lang="zh">证据示例</span> ↗</a></article>
         </div>
       </div>
     </section>
@@ -257,7 +257,7 @@ Content-Length: <mark>12</mark>
     <section class="wrap section" id="benchmarks">
       <div class="kicker">03 <i></i> <span lang="en">Benchmarks</span><span lang="zh">冻结版本评测</span></div>
       <div class="heading">
-        <h2><span lang="en">Detection on v0.3.8.</span><span lang="zh">v0.3.8 检测效果。</span></h2>
+        <h2><span lang="en">Detection on v0.3.9.</span><span lang="zh">v0.3.9 检测效果。</span></h2>
         <p><span lang="en">Development replays and local timing runs serve different purposes. Reviews and incomplete scans are reported separately.</span><span lang="zh">开发集回放衡量检测结果，本地计时衡量资源开销。复核与不完整检测单独统计。</span></p>
       </div>
 <div class="bench">
@@ -269,9 +269,9 @@ Content-Length: <mark>12</mark>
             <tbody>
               <tr><th scope="row">Payload · 128d</th><td>97.54%<small>1,667 / 1,709</small></td><td>0.000%<small>0 / 1,845</small></td><td>0<small>0.000%</small></td><td>0<small>0.000%</small></td></tr>
               <tr><th scope="row">Payload · 64d</th><td>96.66%<small>1,652 / 1,709</small></td><td>0.000%<small>0 / 1,845</small></td><td>1<small>0.028%</small></td><td>0<small>0.000%</small></td></tr>
-              <tr><th scope="row"><span lang="en">WCP · seven panels</span><span lang="zh">WCP · 七组全量</span></th><td>99.82%<small>39,665 / 39,738</small></td><td>0.019%<small>147 / 760,000</small></td><td>3,143<small>0.393%</small></td><td>2,340<small>0.293%</small></td></tr>
-              <tr><th scope="row"><span lang="en">WCP · trusted records</span><span lang="zh">WCP · 可信重建</span></th><td>99.82%<small>39,665 / 39,738</small></td><td>0.017%<small>132 / 760,000</small></td><td>1,370<small>0.171%</small></td><td>433<small>0.054%</small></td></tr>
-              <tr><th scope="row"><span lang="en">WCP · included subset</span><span lang="zh">WCP · 其中子集</span></th><td>99.81%<small>9,981 / 10,000</small></td><td>0.010%<small>1 / 10,000</small></td><td>44<small>0.220%</small></td><td>34<small>0.170%</small></td></tr>
+              <tr><th scope="row"><span lang="en">WCP · seven panels</span><span lang="zh">WCP · 七组全量</span></th><td>99.84%<small>39,673 / 39,738</small></td><td>0.019%<small>143 / 760,000</small></td><td>3,143<small>0.393%</small></td><td>2,340<small>0.293%</small></td></tr>
+              <tr><th scope="row"><span lang="en">WCP · trusted records</span><span lang="zh">WCP · 可信重建</span></th><td>99.84%<small>39,673 / 39,738</small></td><td>0.017%<small>128 / 760,000</small></td><td>1,370<small>0.171%</small></td><td>433<small>0.054%</small></td></tr>
+              <tr><th scope="row"><span lang="en">WCP · included subset</span><span lang="zh">WCP · 其中子集</span></th><td>99.83%<small>9,983 / 10,000</small></td><td>0.010%<small>1 / 10,000</small></td><td>44<small>0.220%</small></td><td>34<small>0.170%</small></td></tr>
               <tr><th scope="row"><span lang="en">Classical twins · HTTP</span><span lang="zh">经典双生对照 · HTTP</span></th><td>100.0%<small>458 / 458</small></td><td>0.000%<small>0 / 846</small></td><td>0<small>0.000%</small></td><td>0<small>0.000%</small></td></tr>
               <tr><th scope="row"><span lang="en">CSIC · anomalies</span><span lang="zh">CSIC · 异常</span></th><td>32.39%<small>8,118 / 25,065</small></td><td>0.000%<small>0 / 36,000</small></td><td>0<small>0.000%</small></td><td>0<small>0.000%</small></td></tr>
               <tr><th scope="row"><span lang="en">Business HTTP · dev</span><span lang="zh">业务 HTTP · 开发集</span></th><td>—</td><td>0.214%<small>14 / 6,537</small></td><td>3<small>0.046%</small></td><td>0<small>0.000%</small></td></tr>
@@ -356,7 +356,7 @@ Content-Length: <mark>12</mark>
           <div class="kicker">04 <i></i> <span lang="en">Shadow deployment</span><span lang="zh">旁路接入</span></div>
           <h2><span lang="en">Observe before enforcing.</span><span lang="zh">先观察，再决策。</span></h2>
           <p><span lang="en">Mirror a bounded copy from your gateway or proxy. One worker owns one workspace. Count native alerts, review load, gaps and errors by application. Your service decides how to act.</span><span lang="zh">从网关或代理复制一份有明确边界的请求。每个 Worker 独占工作区，分业务统计原生告警、复核成本、覆盖缺口和错误。流量处置由调用方决定。</span></p>
-          <a class="secondary" href="https://github.com/yaklang/secvec/tree/v0.3.8/examples/10_workers"><span lang="en">Worker example</span><span lang="zh">并发接入示例</span> ↗</a>
+          <a class="secondary" href="https://github.com/yaklang/secvec/tree/v0.3.9/examples/10_workers"><span lang="en">Worker example</span><span lang="zh">并发接入示例</span> ↗</a>
         </div>
         <dl class="actions">
           <div><dt>ALLOW</dt><dd><span lang="en">No intervention suggested for this observation.</span><span lang="zh">本次观察无需干预。</span></dd></div>
@@ -373,9 +373,9 @@ Content-Length: <mark>12</mark>
         <div>
           <h2><span lang="en">Run it locally.</span><span lang="zh">本地运行。</span></h2>
           <p><span lang="en">In a new Go module, install the pinned version, save one example as main.go and run the matching command. The examples use embedded models.</span><span lang="zh">在新的 Go Module 中安装指定版本，任选一个示例保存为 main.go，执行对应命令。示例使用内置模型。</span></p>
-          <div class="setup-cmd"><code id="setup-cmd">go get github.com/yaklang/secvec@v0.3.8</code><button class="copy" data-copy="setup-cmd" aria-label="Copy command" type="button"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10.5" height="10.5" rx="1.5"/><path d="M4.5 13H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7.5A1.5 1.5 0 0 1 13 4v.5"/></svg></button></div>
+          <div class="setup-cmd"><code id="setup-cmd">go get github.com/yaklang/secvec@v0.3.9</code><button class="copy" data-copy="setup-cmd" aria-label="Copy command" type="button"><svg width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10.5" height="10.5" rx="1.5"/><path d="M4.5 13H4a1.5 1.5 0 0 1-1.5-1.5V4A1.5 1.5 0 0 1 4 2.5h7.5A1.5 1.5 0 0 1 13 4v.5"/></svg></button></div>
           <p><span lang="en">Use the HTTP build tag for request detection. Convert HTTP/2 and HTTP/3 to a verified HTTP/1 record upstream. Experimental semantic rankers need separate files.</span><span lang="zh">请求检测需启用 HTTP 构建标签。HTTP/2 和 HTTP/3 须由可信上游转换为 HTTP/1 记录。实验性语义排序模型需单独提供文件。</span></p>
-          <a class="secondary" href="https://github.com/yaklang/secvec/tree/v0.3.8#upgrading-from-v0212"><span lang="en">Upgrade from v0.2.12</span><span lang="zh">从 v0.2.12 升级</span> ↗</a>
+          <a class="secondary" href="https://github.com/yaklang/secvec/tree/v0.3.9#upgrading-from-v0212"><span lang="en">Upgrade from v0.2.12</span><span lang="zh">从 v0.2.12 升级</span> ↗</a>
         </div>
         <div class="switcher code-switch" data-switch>
           <div class="tabs" role="group">
@@ -510,13 +510,13 @@ Content-Length: <mark>12</mark>
   <footer>
     <div class="wrap">
       <div class="foot-links">
-        <a href="https://github.com/yaklang/secvec">GitHub ↗</a><a href="https://github.com/yaklang/secvec/releases/tag/v0.3.8">v0.3.8 <span lang="en">Release</span><span lang="zh">发布说明</span> ↗</a>
-        <a href="https://pkg.go.dev/github.com/yaklang/secvec@v0.3.8">Go API ↗</a>
-        <a href="https://github.com/yaklang/secvec/tree/v0.3.8/examples"><span lang="en">Examples</span><span lang="zh">示例</span> ↗</a>
-        <a href="https://github.com/yaklang/secvec/tree/v0.3.8/docs/ADVANCED.md"><span lang="en">Integration guide</span><span lang="zh">接入文档</span> ↗</a>
-        <a href="https://github.com/yaklang/secvec/tree/v0.3.8/COMMERCIAL.md">AGPL-3.0 / <span lang="en">Commercial</span><span lang="zh">商业双许可</span> ↗</a>
+        <a href="https://github.com/yaklang/secvec">GitHub ↗</a><a href="https://github.com/yaklang/secvec/releases/tag/v0.3.9">v0.3.9 <span lang="en">Release</span><span lang="zh">发布说明</span> ↗</a>
+        <a href="https://pkg.go.dev/github.com/yaklang/secvec@v0.3.9">Go API ↗</a>
+        <a href="https://github.com/yaklang/secvec/tree/v0.3.9/examples"><span lang="en">Examples</span><span lang="zh">示例</span> ↗</a>
+        <a href="https://github.com/yaklang/secvec/tree/v0.3.9/docs/ADVANCED.md"><span lang="en">Integration guide</span><span lang="zh">接入文档</span> ↗</a>
+        <a href="https://github.com/yaklang/secvec/tree/v0.3.9/COMMERCIAL.md">AGPL-3.0 / <span lang="en">Commercial</span><span lang="zh">商业双许可</span> ↗</a>
       </div>
-      <div class="cite"><span><span lang="en">Citation</span><span lang="zh">引用</span></span><cite>SecVec contributors. SecVec v0.3.8 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence. 2026.</cite><a href="#top"><span lang="en">Top</span><span lang="zh">返回顶部</span> ↑</a></div>
+      <div class="cite"><span><span lang="en">Citation</span><span lang="zh">引用</span></span><cite>SecVec contributors. SecVec v0.3.9 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence. 2026.</cite><a href="#top"><span lang="en">Top</span><span lang="zh">返回顶部</span> ↑</a></div>
     </div>
   </footer>
   <span id="notice" role="status"></span>

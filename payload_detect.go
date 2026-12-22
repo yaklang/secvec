@@ -41,13 +41,13 @@ const (
 // that segment, not the entire document. Use Alert and Family for detections.
 // Risk is evidence strength in [0,1], not a calibrated probability.
 type PayloadDetection struct {
-	Alert        bool          `json:"alert"`
-	Review       bool          `json:"review"`
-	Incomplete   bool          `json:"incomplete"`
-	Source       PayloadSource `json:"source,omitempty"`
-	Family       string        `json:"family,omitempty"`
-	Risk         float32       `json:"risk"`
-	Evidence     PayloadMatch  `json:"evidence"`
+	Alert             bool                   `json:"alert"`
+	Review            bool                   `json:"review"`
+	Incomplete        bool                   `json:"incomplete"`
+	Source            PayloadSource          `json:"source,omitempty"`
+	Family            string                 `json:"family,omitempty"`
+	Risk              float32                `json:"risk"`
+	Evidence          PayloadMatch           `json:"evidence"`
 	Segments          int                    `json:"segments"`
 	ScannedBytes      int                    `json:"scanned_bytes"`
 	SerializedContent SerializedContentFlags `json:"serialized_content,omitempty"`
@@ -191,7 +191,18 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
 			s.applyTwoTierSerializationDecision(&result)
+			if (result.Alert || result.Review) && s.captionCollision(&result) {
+				result.Alert, result.Review, result.Source = false, false, PayloadFromContext
+				result.finalize(s.engine, &s.sum)
+				return result, nil
+			}
 			result.finalize(s.engine, &s.sum)
+			if !result.Alert || result.Family == ClassSQLi {
+				s.locateNumericSQL(&result)
+			}
+			if raw[0] == '<' && (!result.Alert || result.Family == ClassXSS || result.Family == ClassPromptInjection) {
+				s.locateScript(&result)
+			}
 			if result.Alert && result.Family == ClassPromptInjection {
 				s.refinePrompt(&result)
 			}

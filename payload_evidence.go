@@ -2,6 +2,40 @@ package secvec
 
 import "github.com/yaklang/minirehs/ragel"
 
+// A connector can start the timer chain without ever reaching a timer.
+// Prefer the complete scalar that supported the SQL decision to a nearby
+// partial match. The original input remains the span even after decoding.
+func (s *payloadStream) locateNumericSQL(r *PayloadDetection) {
+	sc, f := s.ws.sc, &s.engine.flags
+	if r.Prediction.AllowlistVetoed || s.sum.benignSerialized || s.sum.inCodeFence || sc.Stats.HasFences ||
+		len(s.bytes) != len(s.raw) || !behaviorScalar(&s.vector) {
+		return
+	}
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !sc.Stats.HasDecoded {
+			break
+		}
+		var role string
+		switch {
+		case sc.TrackHasFlag(tr, f.scalarSubquery):
+			role = "scalar_subquery"
+		case sc.TrackHasFlag(tr, f.numericPredicate):
+			role = "numeric_predicate"
+		case sc.TrackHasFlag(tr, f.numericOrdinals):
+			role = "numeric_ordinals"
+		default:
+			continue
+		}
+		if !r.Alert {
+			r.Alert, r.Review, r.Family = true, false, ClassSQLi
+			r.Risk, r.Source = 1, PayloadFromBehavior
+		}
+		r.Evidence = PayloadMatch{ByteEnd: len(s.raw), Localized: true, DominantChain: role,
+			Decoded: tr == ragel.TrackDecoded || sc.TrackHasFlag(tr, f.encodedPredicate)}
+		return
+	}
+}
+
 // Keep existing precedence. Only the attribute witness can localize an
 // existing alert. Once a witness is accepted, never merge its evidence
 // with that of a competing family.

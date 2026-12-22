@@ -135,6 +135,7 @@ type docContextTrackState struct {
 
 	// {{ ... }} brace & fuzztag tracking (lazily scanned from firstBraceOff at OnEOF)
 	hasDoubleBrace bool
+	hasSelectGroup bool
 	firstBraceOff  int
 
 	// ../ relative path chain tracking & bounded ahead windows
@@ -154,6 +155,7 @@ func (d *docContextTrackState) Reset() {
 	d.mention = directiveMention{}
 	d.xmlScriptWinCnt = 0
 	d.hasDoubleBrace = false
+	d.hasSelectGroup = false
 	d.firstBraceOff = 0
 	d.lastDotDotEnd = -1
 	d.dotDotChainStart = 0
@@ -168,6 +170,15 @@ func (d *docContextTrackState) Step(_ *ragel.ActionCtx, _ byte) bool {
 func (d *docContextTrackState) EOFOnly() bool { return true }
 
 func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
+	if d.hasSelectGroup && scalarSubquery(ctx.TrackBytes()) {
+		ctx.SetFlag(d.spec.flags.scalarSubquery)
+	}
+	d.numericText(ctx)
+	if numericViewCandidate(ctx) && (matchNumericEncoding(ctx.TrackBytes()) ||
+		ctx.Track() == ragel.TrackDecoded && ctx.Stats().HexUniEsc != 0 && escapedComparison.Match(ctx.TrackBytes())) {
+		ctx.SetFlag(d.spec.flags.numericPredicate)
+		ctx.SetFlag(d.spec.flags.encodedPredicate)
+	}
 	if d.xmlScriptWinCnt == 0 && !d.hasDoubleBrace && d.relSensWinCnt == 0 && d.relCJKWinCnt == 0 {
 		return
 	}
@@ -287,12 +298,15 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	m.scalarArrays(b)
 	m.computedOutput(b)
 	m.quotedComparison(b)
+	m.numericSQL(b)
+	m.scalarSubqueries(b)
 	m.pathProjection(b)
 	m.pathPredicate(b)
 	m.pathOperation(b)
 	m.scalarPredicates(b)
 	m.scalarListings(b)
 	m.activeMarkup(b)
+	m.scriptElement(b)
 	m.binaryBindings(b)
 	m.staticContent(b)
 	m.indexedReferences(b)

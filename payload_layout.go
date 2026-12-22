@@ -65,6 +65,9 @@ func (s *payloadStream) structuredLiteral(label string) bool {
 	}
 	t := literalLayout{s.bytes, l}
 	h := &st.Freq
+	if label == ClassCMDi && h['('] == 1 && h[')'] == 1 && h['.'] == 1 && t.numberedFile() {
+		return true
+	}
 	if (label == ClassCMDi || label == ClassOpenRedirect || label == ClassCodeWebShell) &&
 		t.raw[n-1] == ')' && h['('] == 1 && sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{} &&
 		t.columnTransform() {
@@ -108,6 +111,34 @@ type literalRun struct {
 
 func (r literalRun) number() bool { return r.digits > 0 && r.digits == len(r.text) }
 func (r literalRun) name() bool   { return len(r.text) > 0 && isASCIIAlphaByte(r.text[0]) }
+
+// Document and image copies have a numeric suffix followed by a file
+// extension. Require that entire layout and no independent command cue.
+func (t literalLayout) numberedFile() bool {
+	i := int(t.l.Count) - 3
+	if i < 0 || !t.at(0).name() {
+		return false
+	}
+	for j := 0; j < i; j++ {
+		sep := t.at(j).after
+		if j+1 == i && len(t.at(j+1).text) == 0 && (sep == ' ' || sep == '_') {
+			break
+		}
+		if sep != '_' && sep != '-' || len(t.at(j+1).text) == 0 {
+			return false
+		}
+	}
+	copyNo, dot, ext := t.at(i+1), t.at(i+2), t.at(i+3)
+	if t.at(i).after != '(' || !copyNo.number() || copyNo.after != ')' || len(dot.text) != 0 || dot.after != '.' {
+		return false
+	}
+	for _, suffix := range [...]string{"pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "png", "gif", "jpg", "jpeg"} {
+		if eqFoldASCII(ext.text, suffix) {
+			return true
+		}
+	}
+	return false
+}
 
 // identifierEnd consumes an ASCII identifier starting with a letter.
 // Every underscore must separate non-empty alphanumeric components.

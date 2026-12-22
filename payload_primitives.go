@@ -12,6 +12,7 @@ import (
 // recognizer. The active track of a decoded segment can differ from raw.
 func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
+		f.numericPredicate, f.numericOrdinals, f.scalarSubquery,
 		f.openAPIRef, f.systemdUnit, f.xmlNsScriptSink, f.inlineTagOnEvent,
 		f.schemeRelJS, f.urlAuthCue, f.openRedirHint, f.hasEncNewline, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot,
@@ -24,6 +25,7 @@ func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 // corroborate an HTTP scalar primitive even when no attack chain completed.
 func corroboratedFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
+		f.numericPredicate, f.numericOrdinals, f.scalarSubquery,
 		f.xmlNsScriptSink, f.inlineTagOnEvent, f.hardXSS, f.vbsOrDataHTML,
 		f.schemeRelJS, f.hasEncNewline, f.crlfSynthHeader, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot, f.dotDotSlash, f.hasDotDotSlash, f.tripleDotDot,
@@ -47,10 +49,10 @@ func (eng *payloadRulesEngine) independentPrimitive(ws *embedWorkspace, v *PVec2
 // The later document projections also use pre-disambiguation values.
 // Retain them separately from the public vector.
 type primitiveFacts struct {
-	unionScore, stackDML, jndiScore                    float32
-	dJava, dPHPPy, wsExecIn, packerScore               float32
-	redirScore, jwtTamper, crlfScore, obfSSRF          float32
-	isExplicitSelectStarStmt, cleanSystemd, openAPIRef bool
+	unionScore, stackDML, jndiScore           float32
+	dJava, dPHPPy, wsExecIn, packerScore      float32
+	redirScore, jwtTamper, crlfScore, obfSSRF float32
+	explicitSQL, cleanSystemd, openAPIRef     bool
 }
 
 func (eng *payloadRulesEngine) projectPrimitives(
@@ -102,15 +104,25 @@ func (eng *payloadRulesEngine) projectPrimitives(
 		bg[CatMarkupTag][CatJSCodeStruct]+bg[CatQuoteDelim][CatMarkupTag]) * 0.08
 	cmdBigram := float64(bg[CatShellMetaBin][CatShellMetaBin]+bg[CatQuoteDelim][CatShellMetaBin]) * 0.08
 
+	// Match the weight of a single complete chain in trackChainScore.
+	const oneSQLMatch = 0.80 + 0.12
 	// 24: prim_sql_dml & 64: sub_sqli_union_stack
 	unionScore := maxF32(getChain(ids.sqlUnionCore), getChain(ids.sqlUnionFrom))
 	selFrom := getChain(ids.sqlSelectFrom)
 	stackDML := getChain(ids.sqlStackedDML)
 	mutDML := getChain(ids.sqlMutateTarget)
 	orderByProbe := getChain(ids.sqlOrderBy)
+	subquery := has(flags.scalarSubquery)
+	if subquery {
+		selFrom = maxF32(selFrom, oneSQLMatch)
+	}
+	if has(flags.numericOrdinals) {
+		orderByProbe = maxF32(orderByProbe, oneSQLMatch)
+	}
 	sqlDML := clamp01(math.Max(math.Max(float64(maxF32(unionScore, stackDML)), float64(maxF32(selFrom, mutDML))), float64(orderByProbe)*0.92) + sqlBigram)
-	isExplicitSelectStarStmt := selFrom >= 0.85 && has(flags.selectStarFrom) && trackTrimStats(st, !rawOnly).LastByte == ';'
-	if !isExplicitSelectStarStmt && (proseLike || cleanURIOrMail || (outSum.docArticleSignal >= 0.50 && selFrom < 0.70 && mutDML < 0.70)) && unionScore < 0.70 && stackDML < 0.70 && orderByProbe < 0.70 {
+	// Spaces separating clauses in a complete expression are not prose.
+	explicitSQL := subquery || selFrom >= 0.85 && has(flags.selectStarFrom) && trackTrimStats(st, !rawOnly).LastByte == ';'
+	if !explicitSQL && (proseLike || cleanURIOrMail || (outSum.docArticleSignal >= 0.50 && selFrom < 0.70 && mutDML < 0.70)) && unionScore < 0.70 && stackDML < 0.70 && orderByProbe < 0.70 {
 		sqlDML *= 0.14
 	}
 	v2[DimPrimSQLDML] = sqlDML
@@ -130,8 +142,11 @@ func (eng *payloadRulesEngine) projectPrimitives(
 
 	// 26: prim_tautology
 	tautRaw := maxF32(getChain(ids.sqlQuoteTaut), getChain(ids.sqlBareTaut))
-	if tautRaw > 0 && getChain(ids.sqlQuoteTaut) == 0 && has(flags.jsEqOrOps) {
+	if tautRaw > 0 && getChain(ids.sqlQuoteTaut) == 0 && (has(flags.jsEqOrOps) || numericDisplay(ws.sc, flags)) {
 		tautRaw = 0
+	}
+	if has(flags.numericPredicate) {
+		tautRaw = maxF32(tautRaw, oneSQLMatch)
 	}
 	v2[DimPrimTautology] = clamp01(float64(tautRaw) + sqlBigram*0.5)
 
@@ -529,20 +544,20 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	}
 
 	return primitiveFacts{
-		unionScore:               unionScore,
-		stackDML:                 stackDML,
-		jndiScore:                jndiScore,
-		dJava:                    dJava,
-		dPHPPy:                   dPHPPy,
-		wsExecIn:                 wsExecIn,
-		packerScore:              packerScore,
-		redirScore:               redirScore,
-		jwtTamper:                jwtTamper,
-		crlfScore:                crlfScore,
-		obfSSRF:                  obfSSRF,
-		isExplicitSelectStarStmt: isExplicitSelectStarStmt,
-		cleanSystemd:             cleanSystemd,
-		openAPIRef:               openAPIRef,
+		unionScore:   unionScore,
+		stackDML:     stackDML,
+		jndiScore:    jndiScore,
+		dJava:        dJava,
+		dPHPPy:       dPHPPy,
+		wsExecIn:     wsExecIn,
+		packerScore:  packerScore,
+		redirScore:   redirScore,
+		jwtTamper:    jwtTamper,
+		crlfScore:    crlfScore,
+		obfSSRF:      obfSSRF,
+		explicitSQL:  explicitSQL,
+		cleanSystemd: cleanSystemd,
+		openAPIRef:   openAPIRef,
 	}
 }
 

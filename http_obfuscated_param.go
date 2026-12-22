@@ -173,6 +173,12 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 			}
 		}
 		if meta.component == httpValueOnly && len(rawSlice) >= 12 {
+			// An outer form encoding can leave one URL layer on the
+			// normalized view. Never infer another plus-to-space rewrite.
+			if hasNorm && !meta.conflict && !meta.broken && !meta.overflow && !meta.filename &&
+				len(view) <= maxNumericView && jsonDigit(view[0]) && maskHas(viewMask, '%') && peeledNumericPredicate(view) {
+				return HTTPBehaviorSQL
+			}
 			hasSlash := maskHas(rawMask, '\\')
 			hasPct := maskHas(rawMask, '%')
 			hasQuote := maskHas(rawMask, '"')
@@ -188,6 +194,15 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 		}
 	}
 	return 0
+}
+
+func peeledNumericPredicate(view []byte) bool {
+	if len(view) > maxNumericView {
+		return false
+	}
+	var buf [maxNumericView]byte
+	n := urlDecodeCasePreservingImpl(view, buf[:], false)
+	return n < len(view) && decodedNumericPredicate(buf[:n])
 }
 
 // Case-preserving views may contain either ASCII case. The mask is a
@@ -2212,13 +2227,13 @@ func matchPeeledCore(p []byte, cues peelCue) HTTPBehavior {
 		}
 	}
 	if cues&cuePredicate != 0 {
-		if (bytes.IndexAny(p, "'\"") >= 0 && (hasQuotedSQLComparison(p) || containsAnyFold(p, "waitfor delay", "pg_sleep(", "benchmark(", "extractvalue("))) ||
-			(bytes.Contains(p, []byte(") #")) && containsAnyFold(p, "\nor ", " or ")) {
+		// Preserve the previous field-edge whitespace handling. Never
+		// collapse a line break or join fragments inside a predicate.
+		if decodedNumericPredicate(trimASCIISpaceBytes(p)) {
 			return HTTPBehaviorSQL
 		}
-		tp := trimASCIISpaceBytes(p)
-		if len(tp) >= 9 && len(tp) <= 32 && tp[0] >= '0' && tp[0] <= '9' &&
-			(containsMIMEFoldASCII(tp, " and 1=2") || containsMIMEFoldASCII(tp, " and 1=1") || containsMIMEFoldASCII(tp, " or 1=1")) {
+		if (bytes.IndexAny(p, "'\"") >= 0 && (hasQuotedSQLComparison(p) || containsAnyFold(p, "waitfor delay", "pg_sleep(", "benchmark(", "extractvalue("))) ||
+			(bytes.Contains(p, []byte(") #")) && containsAnyFold(p, "\nor ", " or ")) {
 			return HTTPBehaviorSQL
 		}
 	}

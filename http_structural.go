@@ -233,7 +233,7 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 		} else if m.argument == argumentWeb {
 			reduce = reduceWebArgument
 			required.ResourceRelations = true
-			required.HTMLAttributes = embeddedArgument(f.value)
+			required.HTMLAttributes = pluginArgument(f.value)
 		} else if m.argument == argumentLookup {
 			reduce = reduceElementLookup
 		} else if m.argument == ragel.SyntaxJSON {
