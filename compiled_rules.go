@@ -169,6 +169,12 @@ type payloadFlagIDs struct {
 	pathPredicate       ragel.FlagID
 	pathDelay           ragel.FlagID
 	boundComparison     ragel.FlagID
+	numericPredicate    ragel.FlagID
+	scalarSubquery      ragel.FlagID
+	encodedPredicate    ragel.FlagID
+	numericOrdinals     ragel.FlagID
+	numericDisplay      ragel.FlagID
+	integerOperation    ragel.FlagID
 	boundListing        ragel.FlagID
 	openAPIRef          ragel.FlagID
 	schemaExt           ragel.FlagID
@@ -299,6 +305,7 @@ type payloadSlotIDs struct {
 }
 
 type httpPathFlagIDs struct {
+	commentGap   ragel.FlagID
 	staticExt    ragel.FlagID
 	sensitive    ragel.FlagID
 	authLogin    ragel.FlagID

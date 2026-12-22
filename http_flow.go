@@ -1209,7 +1209,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			finishOrigin(originSc)
 		}
 		scorePathSignals2x(pathSc, m, &httpBlock)
-		if pathSc != nil && (pathSc.HasFlag(hr.pathFlags.sensitive) || rawPath[min(len(rawPath), 256)-1] == '~') {
+		// Keep the original path as a screening region if separators
+		// could split a single expression. Never join separate path
+		// slots, or alter the legacy endpoint template and depth.
+		if pathSc != nil && (pathSc.HasFlag(hr.pathFlags.sensitive) || rawPath[min(len(rawPath), 256)-1] == '~' ||
+			screen != nil && len(rawPath) <= maxNumericView && pathSc.HasFlag(hr.pathFlags.commentGap) && commentSQLPath.Match(rawPath)) {
 			// Keep the original path/query/header order after deferred path scoring.
 			pBatch.insert(pathSlots, LocPath, "_uri_path", fd.RawPath, rawPath)
 		}

@@ -38,5 +38,5 @@
 // training tools. Optional rankers require separate model files. See the
 // [integration examples] for both entry points and worker lifetimes.
 //
-// [integration examples]: https://github.com/yaklang/secvec/tree/v0.3.8/examples
+// [integration examples]: https://github.com/yaklang/secvec/tree/v0.3.9/examples
 package secvec

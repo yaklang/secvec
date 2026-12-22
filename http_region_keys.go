@@ -28,7 +28,9 @@ func (s *embedRulesSpec) regionEOF(ctx *ragel.ActionCtx, entered, accessed uint6
 	// The gram receiver has no EOF work. Document windows can only be
 	// opened by actions that looked up the state on this track.
 	entered &^= 1 << s.subs.regionGrams
-	entered &^= (1 << s.subs.docCtx) &^ accessed
+	if !numericViewCandidate(ctx) && !numericTextCandidate(ctx) {
+		entered &^= (1 << s.subs.docCtx) &^ accessed
+	}
 	// A first separator can be in the register with no callback. Later
 	// separators and the callback-only implementation access the state.
 	if ctx.Reg(s.regs.uriAuthorityEnd) == 0 && accessed&(1<<s.subs.uriAuth) == 0 {

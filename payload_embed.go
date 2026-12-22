@@ -541,14 +541,21 @@ func (projection payloadProjection) projectScannedSegment(
 	isCleanSrcCode := !outerJSON && !decEscOrEncAttack && codeBalanceOK && !outSum.hardExploit && outSum.packerSignal < 0.45 && outSum.webshellInSignal < 0.55 &&
 		outSum.sourceCodeSignal >= 0.48 && len(seg) >= 48 && !rawStartsMarkup
 
-	// If a >360B single-segment prose/JSON carries a localized unfenced exploit needle, focus morphology on the needle!
+	// Preserve a whole active element ahead of any generic text window.
+	// Detection and non-refocusing HTTP scans keep their original lane.
 	morphSrc := seg
-	if allowNeedleFocus && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc &&
-		outSum.unfencedAtkScore >= 0.72 && outSum.needleRelFrom >= 0 && outSum.needleRelTo > outSum.needleRelFrom &&
-		(len(seg) > 360 || (len(seg) > 96 && hasLongIdenticalByteRun(seg, 48))) {
-		fLo, fHi := tightenNeedleBounds(seg, int(outSum.needleRelFrom), int(outSum.needleRelTo))
-		if fHi-fLo >= 8 {
-			morphSrc = seg[fLo:fHi]
+	if allowNeedleFocus && !isCleanMinJS && !isCleanSrcCode && !authenticFencedDoc {
+		if seg[0] == '<' && !outSum.inCodeFence && len(seg) == len(fullDoc) {
+			if end := scriptElementEnd(ws.sc, eng, seg); end != 0 {
+				morphSrc = seg[:end]
+			}
+		}
+		if len(morphSrc) == len(seg) && outSum.unfencedAtkScore >= 0.72 && outSum.needleRelFrom >= 0 && outSum.needleRelTo > outSum.needleRelFrom &&
+			(len(seg) > 360 || (len(seg) > 96 && hasLongIdenticalByteRun(seg, 48))) {
+			fLo, fHi := tightenNeedleBounds(seg, int(outSum.needleRelFrom), int(outSum.needleRelTo))
+			if fHi-fLo >= 8 {
+				morphSrc = seg[fLo:fHi]
+			}
 		}
 	}
 
@@ -978,7 +985,7 @@ func (projection payloadProjection) projectScannedSegment(
 		}
 	}
 	// 76: suppress_prose
-	if !act.isExplicitSelectStarStmt && validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
+	if !act.explicitSQL && validUTF8 && regexRuleScore < 0.80 && cfgLogScore < 0.80 && crawlerRaw < 0.70 && v2[DimPrimPromptInj] < 0.25 && maxCorePrim < 0.38 && v2[DimQuoteImbalance] < 0.48 &&
 		v2[DimCommentNullSignal] < 0.25 && v2[Dim2xEvasionPackerObfusc] < 0.30 && v2[Dim2xFormatProtoAnomaly] < 0.30 {
 		suppressPlainText(st, !rawOnly, ws.cv.urlEncBytes >= 3 && maxCorePrim == 0 && v2[DimPrimSQLDML] == 0,
 			spacedProse(spaces, !rawOnly, st, outSum.proseSignal), v2)

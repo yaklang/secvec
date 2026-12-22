@@ -57,6 +57,41 @@ func (b HTTPBehavior) family() string {
 // Field byte offsets require a contiguous mapping into raw. The method
 // runs a single detection, independently of the optional shadow policy.
 func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, input HTTPInputState) (DetectionResult, error) {
+	out, err := w.beginResult(raw, input)
+	if err != nil {
+		return out, err
+	}
+	w.omitKeySketch = true
+	var score float64
+	r, err := d.detectInto(raw, cfg, profile, w, &score)
+	w.omitKeySketch = false
+	return w.finishResult(out, input, &r, score, err)
+}
+
+// ShadowResultInto evaluates the scored shadow policy and constructs a
+// detached DetectionResult from the same request scan. Use it when both
+// views are needed. Only the first return value borrows raw and workspace
+// storage, with the same lifetime as ShadowInto. The shadow policy does
+// not set the detector's alert, review or risk score.
+func (d *HTTPDetector) ShadowResultInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, input HTTPInputState) (HTTPDetection, HTTPShadowDecision, DetectionResult, error) {
+	out, err := w.beginResult(raw, input)
+	if err != nil {
+		s := HTTPShadowDecision{
+			Action: HTTPReview, Status: HTTPStatusIncomplete | HTTPStatusConfigurationError,
+			Reasons: HTTPInvalidConfiguration | HTTPUnclearCoverage,
+		}
+		if input != HTTPInputComplete {
+			s.Status |= HTTPStatusUnknownContext
+			s.Reasons |= HTTPUnverifiedInput
+		}
+		return HTTPDetection{}, s, out, err
+	}
+	r, s, err := d.ShadowInto(raw, cfg, profile, w, HTTPShadowOptions{Input: input, Scores: true})
+	out, err = w.finishResult(out, input, &r, s.RequestScore, err)
+	return r, s, out, err
+}
+
+func (w *HTTPRegionWorkspace) beginResult(raw []byte, input HTTPInputState) (DetectionResult, error) {
 	var out DetectionResult
 	out.Coverage.InputBytes = len(raw)
 	if input != HTTPInputComplete {
@@ -71,16 +106,17 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 	// the call, never the borrowed request or its body mapping.
 	w.resultTrace = httpWireTrace{raw: raw, spans: w.resultSpans[:0], checkEnvelope: true}
 	w.wireTrace = &w.resultTrace
-	w.omitKeySketch = true
-	var score float64
-	r, err := d.detectInto(raw, cfg, profile, w, &score)
-	w.omitKeySketch = false
+	return out, nil
+}
+
+func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputState, r *HTTPDetection, score float64, err error) (DetectionResult, error) {
+	n := out.Coverage.InputBytes
 	w.wireTrace = nil
 	w.resultSpans = w.resultTrace.spans
 	directive := w.resultTrace.directive
 	w.resultTrace = httpWireTrace{}
 	if err != nil {
-		if len(raw) == 0 {
+		if n == 0 {
 			out.Coverage.Issues = HTTPInputMissing
 		}
 		out.Review = true
@@ -91,7 +127,7 @@ func (d *HTTPDetector) DetectResultInto(raw []byte, cfg HTTPMultiConfig, profile
 	issues := r.Regions.CoverageIssues()
 	out.Coverage = DetectionCoverage{
 		Complete:   input == HTTPInputComplete && !r.Incomplete && issues == 0 && !w.budget.unsupportedLine,
-		InputBytes: len(raw), PayloadBytes: stats.PayloadBytes, Fields: stats.InputFields,
+		InputBytes: n, PayloadBytes: stats.PayloadBytes, Fields: stats.InputFields,
 		Selected: len(r.Regions.Fields), Deselected: r.Regions.Deselected, Omitted: stats.OmittedFields, Issues: issues,
 		UnsupportedRequestLine: w.budget.unsupportedLine,
 	}

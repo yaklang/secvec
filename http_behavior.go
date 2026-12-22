@@ -438,6 +438,14 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	if has('.') && flag(f.callbackEndpoint) && (loc != LocBody || n <= 2048) {
 		return HTTPBehaviorCallback
 	}
+	if scalar && tr == ragel.TrackRaw && n > 0 && data[0] == '<' && !meta.truncated && !meta.broken && !meta.overflow &&
+		!meta.filename && !meta.conflict && v[DimPrimXSSTagDOM] >= .8 && behaviorScalar(v) && scriptElementEnd(sc, e, data) != 0 {
+		return HTTPBehaviorActiveMarkup
+	}
+	if loc == LocPath && fieldName == "_uri_path" && tr == ragel.TrackRaw && has('*') && n <= maxNumericView &&
+		!meta.truncated && !meta.overflow && !meta.broken && commentSQLPath.Match(data) {
+		return HTTPBehaviorSQL
+	}
 	if loc == LocPath && has('+') && flag(f.pathProjection) {
 		return HTTPBehaviorSQL
 	}
@@ -451,7 +459,8 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	if (loc == LocQuery || loc == LocCookie || container == httpForm || container == httpJSON || extractedLeaf) &&
 		meta.component == httpValueOnly && !meta.truncated && !meta.broken && !meta.overflow && !meta.filename &&
 		sc.TrackTotalFenceToggles(tr) == 0 {
-		if (flag(f.boundComparison) || flag(f.pathProjection) && has('+')) && behaviorScalar(v) && !flag(f.leadingComment) {
+		if (flag(f.boundComparison) || !meta.conflict && (flag(f.numericPredicate) || flag(f.numericOrdinals) || flag(f.scalarSubquery)) ||
+			flag(f.pathProjection) && has('+')) && behaviorScalar(v) && !flag(f.leadingComment) {
 			return HTTPBehaviorSQL
 		}
 		if flag(f.boundListing) {

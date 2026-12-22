@@ -2,23 +2,45 @@
 
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"bytes"
 
-// Only plan additional attribute spans for a direct embed argument.
+	"github.com/yaklang/minirehs/ragel"
+)
+
+// Only plan additional attribute spans for a direct plugin argument.
 // The prefix is not evidence. The parser must bind the actual element.
-func embeddedArgument(raw string) bool {
+func pluginArgument(raw string) bool {
 	if len(raw) < 32 {
 		return false
 	}
-	return httpHasPrefixFold([]byte(raw[:6]), "<embed") || httpHasPrefixFold([]byte(raw[:8]), "%3cembed")
+	return httpHasPrefixFold([]byte(raw[:6]), "<embed") || httpHasPrefixFold([]byte(raw[:8]), "%3cembed") ||
+		httpHasPrefixFold([]byte(raw[:7]), "<object") || httpHasPrefixFold([]byte(raw[:9]), "%3cobject")
 }
 
 // A resource by itself can be an ordinary document. Require an explicit
 // unrestricted script permission on the same completed element. The
 // permission and its source must have unique, unambiguous owners.
 func embeddedAccess(sc *ragel.Scratch, s *ragel.SyntaxSummary, resources *ragel.ResourceRelationSet, field *ragel.FieldSyntax, raw string) bool {
-	if !embeddedArgument(raw) || resources == nil || resources.Seen != 1 || resources.Count != 1 || s.Status.Incomplete() ||
-		s.Markup.Status != ragel.SyntaxComplete || s.Markup.Elements != 1 || s.Markup.Recoveries != 0 {
+	if !pluginArgument(raw) || resources == nil || s.Status.Incomplete() || s.Markup.Elements != 1 ||
+		s.Markup.Attributes < 2 || s.Markup.Attributes > ragel.MaxHTMLAttributes {
+		return false
+	}
+	attrs := sc.HTMLAttributes(ragel.TrackRaw)
+	if field != nil {
+		attrs = sc.FieldHTMLAttributes()
+	}
+	if attrs == nil || attrs.Seen != attrs.Count || attrs.Count != s.Markup.Attributes || attrs.Count > ragel.MaxHTMLAttributes {
+		return false
+	}
+	// Legacy plugin dialects can put the source in a generic
+	// attribute, or supply an explicit end tag for a void element.
+	// Only accept a single owned source with its exact permission.
+	if attrs.Count == 2 && legacyPlugin(raw, s, field, attrs, resources) {
+		return true
+	}
+	if resources.Seen != 1 || resources.Count != 1 || s.Markup.Status != ragel.SyntaxComplete ||
+		s.Markup.Recoveries != 0 || !(httpHasPrefixFold([]byte(raw), "<embed") || httpHasPrefixFold([]byte(raw), "%3cembed")) {
 		return false
 	}
 	r := &resources.Spans[0]
@@ -30,13 +52,6 @@ func embeddedAccess(sc *ragel.Scratch, s *ragel.SyntaxSummary, resources *ragel.
 	// The resource parser records the two slashes even if the host is empty.
 	host := sourceWord(raw, field, r.SchemeTo+2, r.SchemeTo+3)
 	if len(host) != 1 || !(host[0] >= '0' && host[0] <= '9' || asciiLowerLUT[host[0]] >= 'a' && asciiLowerLUT[host[0]] <= 'z' || host[0] == '[') {
-		return false
-	}
-	attrs := sc.HTMLAttributes(ragel.TrackRaw)
-	if field != nil {
-		attrs = sc.FieldHTMLAttributes()
-	}
-	if attrs == nil || attrs.Seen != attrs.Count || attrs.Count != s.Markup.Attributes || attrs.Count > ragel.MaxHTMLAttributes {
 		return false
 	}
 	granted := false
@@ -198,4 +213,162 @@ func wrappedStep(state uint64, c byte, gap, same, script bool) uint64 {
 
 func (a *argumentState) wrappedCallBound(s *ragel.SyntaxSummary) bool {
 	return a[argFacts]>>bindingShift == wrappedDone && a[argFirstCall] != 0 && a[argEnd] == uint64(s.Processed) && !s.Status.Incomplete() && !s.Markup.Status.Incomplete()
+}
+
+// Use the parser's attribute intervals on the very same field view.
+// Never combine a type or permission from one element with another's
+// resource. An encoded attribute name cannot supply this binding.
+func legacyPlugin(raw string, s *ragel.SyntaxSummary, f *ragel.FieldSyntax, attrs *ragel.HTMLAttributeSet, resources *ragel.ResourceRelationSet) bool {
+	if attrs.Count != 2 || len(raw) > 384 || resources.Seen != resources.Count || resources.Count > 1 {
+		return false
+	}
+	var buf [384]byte
+	view := resourceElementView(raw, f, s.Processed, buf[:0])
+	if view == nil {
+		return false
+	}
+	end := attrs.Spans[0].TagTo
+	if end == 0 || int(end) > len(view) || view[end-1] != '>' {
+		return false
+	}
+	object := httpHasPrefixFold(view, "<object")
+	tail := view[end:]
+	if object {
+		if !httpEqualFold(tail, "</object>") || s.Markup.Status != ragel.SyntaxComplete || s.Markup.Recoveries != 0 {
+			return false
+		}
+	} else if !httpHasPrefixFold(view, "<embed") {
+		return false
+	} else if httpEqualFold(tail, "</embed>") {
+		// HTML treats embed as void. Tolerate precisely the surplus
+		// closing tag when the opening element itself needed no repair.
+		if s.Markup.Recoveries > 1 {
+			return false
+		}
+	} else if s.Markup.Status != ragel.SyntaxComplete || s.Markup.Recoveries != 0 || !inertElementTail(tail) {
+		return false
+	}
+	var permit, external bool
+	for _, a := range attrs.Spans[:2] {
+		if a.Recovered || a.TagFrom != 0 || a.TagTo != end || a.From >= a.To || a.To > end {
+			return false
+		}
+		key := []byte(sourceSpan(raw, f, a.NameFrom, a.NameTo, 18))
+		value := view[a.From:a.To]
+		switch {
+		case object && httpEqualFold(key, "type"):
+			permit = httpEqualFold(value, "text/x-scriptlet")
+		case !object && httpEqualFold(key, "allowscriptaccess"):
+			permit = httpEqualFold(value, "always")
+		case object && httpEqualFold(key, "data") || !object && httpEqualFold(key, "src"):
+			r := &resources.Spans[0]
+			external = resources.Count == 1 && r.Use == ragel.ResourceEmbed && r.Kind == ragel.ResourceHTTP && r.Authority &&
+				r.TagFrom == 0 && r.TagTo == end && r.NameFrom == a.NameFrom && !r.Ambiguous && !r.Recovered && remotePlugin(value)
+		case !object && httpEqualFold(key, "code"):
+			external = resources.Count == 0 && remotePlugin(value)
+		}
+	}
+	return permit && external
+}
+
+func inertElementTail(tail []byte) bool {
+	for _, c := range tail {
+		switch c {
+		case ' ', '\t', '.', ',', '!', '?':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func remotePlugin(v []byte) bool {
+	switch {
+	case httpHasPrefixFold(v, "https://"):
+		v = v[8:]
+	case httpHasPrefixFold(v, "http://"):
+		v = v[7:]
+	default:
+		return false
+	}
+	return len(v) > 0 && (isASCIIAlphaByte(v[0]) || jsonDigit(v[0]) || v[0] == '[')
+}
+
+// Interpret parser offsets only against a view we can reproduce exactly.
+// No entity decoding or recursive unescaping is allowed at this layer.
+func resourceElementView(raw string, f *ragel.FieldSyntax, processed uint32, scratch []byte) []byte {
+	if len(raw) > cap(scratch) {
+		return nil
+	}
+	var view []byte
+	if f != nil && f.Changes != 0 {
+		if f.Encoding != ragel.FieldPercent && f.Encoding != ragel.FieldForm {
+			return nil
+		}
+		var ok bool
+		view, ok = singlePercentDecodeUTF8([]byte(raw), f.Encoding == ragel.FieldForm, scratch[:0])
+		if !ok {
+			return nil
+		}
+	} else {
+		view = append(scratch[:0], raw...)
+	}
+	if len(view) != int(processed) {
+		return nil
+	}
+	return view
+}
+
+// A legacy image source cannot establish execution in a modern browser.
+// Report only a literal script scheme with a complete property write on
+// the same owned attribute. Never count this as a direct invocation.
+func legacyMediaWrite(raw string, s *ragel.SyntaxSummary, f *ragel.FieldSyntax, resources *ragel.ResourceRelationSet) bool {
+	if resources == nil || resources.Seen != 1 || resources.Count != 1 || s.Markup.Elements != 1 ||
+		s.Markup.Attributes != 1 || s.Markup.Status != ragel.SyntaxComplete || s.Markup.Recoveries != 0 {
+		return false
+	}
+	r := &resources.Spans[0]
+	if r.Use != ragel.ResourceMedia || r.Site != ragel.ResourceAttribute || r.Recovered || r.Ambiguous || r.Authority ||
+		r.Kind != ragel.ResourceScriptURI && r.Kind != ragel.ResourceOtherScheme || r.Quote == 0 ||
+		r.TagFrom != 0 || r.TagTo != s.Processed || r.From >= r.SchemeTo || r.SchemeTo >= r.To || r.To >= r.TagTo ||
+		!httpEqualFold([]byte(sourceWord(raw, f, r.NameFrom, r.NameTo)), "src") {
+		return false
+	}
+	var buf [384]byte
+	view := resourceElementView(raw, f, s.Processed, buf[:0])
+	// The resource parser has already classified the owning element.
+	// FieldPercent preserves a form separator. Only an unchanged source
+	// plus is eligible here, never a percent-encoded literal plus.
+	if !httpHasPrefixFold(view, "<img") || r.NameFrom <= 4 || r.NameFrom >= r.From {
+		return false
+	}
+	for i := uint32(4); i < r.NameFrom; i++ {
+		if view[i] != ' ' && view[i] != '\t' && !(view[i] == '+' && f != nil && f.Encoding == ragel.FieldPercent && sourceWord(raw, f, i, i+1) == "+") {
+			return false
+		}
+	}
+	if view[len(view)-1] != '>' {
+		return false
+	}
+	scheme := view[r.From:r.SchemeTo]
+	if !httpEqualFold(scheme, "livescript:") && !httpEqualFold(scheme, "mocha:") && !httpEqualFold(scheme, "javascript:") {
+		return false
+	}
+	body := bytes.TrimSpace(view[r.SchemeTo:r.To])
+	body = bytes.TrimSpace(bytes.TrimSuffix(body, []byte(";")))
+	target, value, ok := bytes.Cut(body, []byte("="))
+	if !ok {
+		return false
+	}
+	owner, key, ok := bytes.Cut(bytes.TrimSpace(target), []byte("."))
+	if !ok || string(owner) != "document" && string(owner) != "window" || len(key) == 0 || !isASCIIAlphaByte(key[0]) {
+		return false
+	}
+	for _, ch := range key[1:] {
+		if !isASCIIAlphaByte(ch) && !jsonDigit(ch) && ch != '_' && ch != '$' {
+			return false
+		}
+	}
+	value = bytes.TrimSpace(value)
+	return string(value) == "true" || string(value) == "false" || unsignedDecimal(value)
 }

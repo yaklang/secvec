@@ -223,3 +223,64 @@ func TestHTTPDetailDetached(t *testing.T) {
 		t.Fatal("public projection was borrowed")
 	}
 }
+
+func TestHTTPShadowResultInto(t *testing.T) {
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, cfg, w := screenWorker(t)
+	var native, detached HTTPRegionWorkspace
+	defer native.Close()
+	defer detached.Close()
+	for _, x := range []*HTTPRegionWorkspace{w, &native, &detached} {
+		x.SetFramingOptions(HTTPFramingOptions{WireMessage: true})
+		if err := x.SetStructureOptions(FieldRankStructure()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var kept DetectionResult
+	var before []byte
+	for _, text := range []string{
+		shadowExample,
+		"GET /?q=1+AND+71%3D71 HTTP/1.1\r\nHost: shop.invalid\r\n\r\n",
+		"GET /?id=400 HTTP/1.1\r\nHost: shop.invalid\r\n\r\n",
+		"POST / HTTP/1.1\r\nHost: shop.invalid\r\nContent-Type: application/json\r\nContent-Length: 56\r\n\r\n{}",
+		"", shadowExample,
+	} {
+		for _, input := range []HTTPInputState{HTTPInputComplete, HTTPInputPartial, HTTPInputUnknown} {
+			raw := []byte(text)
+			det, advice, result, err := d.ShadowResultInto(raw, cfg, nil, w, input)
+			wantDet, wantAdvice, e1 := d.ShadowInto(raw, cfg, nil, &native, HTTPShadowOptions{Input: input, Scores: true})
+			wantResult, e2 := d.DetectResultInto(raw, cfg, nil, &detached, input)
+			if (err != nil) != (e1 != nil) || (err != nil) != (e2 != nil) || !reflect.DeepEqual(det, wantDet) ||
+				advice != wantAdvice || !reflect.DeepEqual(result, wantResult) {
+				t.Fatalf("%q, capture %v: mismatched detector, shadow or detached result (%v, %v, %v)", text, input, err, e1, e2)
+			}
+			if w.wireTrace != nil || w.resultTrace.raw != nil || w.omitKeySketch || w.values.shadowing {
+				t.Fatal("workspace retained trace or scoring flags")
+			}
+			if before == nil && result.Evidence.Field != nil {
+				kept = result
+				before, err = json.Marshal(kept)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			clear(raw)
+		}
+	}
+	after, err := json.Marshal(kept)
+	if err != nil || before == nil || !bytes.Equal(before, after) {
+		t.Fatal("detached evidence changed on reuse")
+	}
+	for _, tc := range []struct {
+		w     *HTTPRegionWorkspace
+		state HTTPInputState
+	}{{nil, HTTPInputComplete}, {w, HTTPInputPartial + 1}} {
+		_, s, r, err := d.ShadowResultInto([]byte(shadowExample), cfg, nil, tc.w, tc.state)
+		if err == nil || s.Action != HTTPReview || s.WouldBlock() || r.Coverage.Complete || !r.Review {
+			t.Fatal("invalid configuration must remain unresolved")
+		}
+	}
+}

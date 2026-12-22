@@ -30,6 +30,7 @@ type payloadRegIDs struct {
 	classHeader, streamHeader   bindingRegisters
 	attributeStart              ragel.RegID
 	attributeEnd                ragel.RegID
+	scriptEnd                   ragel.RegID
 	displayExpression           ragel.RegID
 	reportQuery                 ragel.RegID
 	graphVariable               ragel.RegID

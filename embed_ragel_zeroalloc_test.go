@@ -12,6 +12,10 @@ func TestEmbedRagelZeroAllocHotPaths(t *testing.T) {
 		t.Fatalf("DefaultPayloadModel: %v", err)
 	}
 	hotPayloads := [][]byte{
+		[]byte("427 AND 851=851"),
+		[]byte("１２ ＡＮＤ ７＝７"),
+		[]byte("财报数据 1 and 1=1"),
+		[]byte("A long display label with a number 1 and 1=1"),
 		[]byte("1' UNION ALL SELECT username,password FROM users-- "),
 		[]byte(`{"request_id":"req_99182a","sku":"KB-88","qty":2,"paid":true}`),
 		[]byte("//evil.example.com/phish/login"),

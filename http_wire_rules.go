@@ -148,6 +148,7 @@ func (r *httpRules) registerResponse(b *ragel.Builder) {
 
 func (r *httpRules) registerPath(b *ragel.Builder) {
 	flags := httpPathFlagIDs{
+		commentGap:   b.Flag("path_comment_gap"),
 		staticExt:    b.Flag("path_static_ext"),
 		authLogin:    b.Flag("path_auth_login"),
 		bulkExport:   b.Flag("path_bulk_export"),
@@ -183,6 +184,7 @@ func (r *httpRules) registerPath(b *ragel.Builder) {
 	b.RuleFlag(flags.debugMetrics, ciLitGroupNoGate(b,
 		"/metrics", "/.well-known",
 	))
+	b.RuleFlag(flags.commentGap, b.Lit("/**/"))
 	r.pathFlags = flags
 }
 

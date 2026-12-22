@@ -9,6 +9,8 @@ import (
 
 var layoutExamples = []struct{ label, text, permuted string }{
 	{ClassReconScanner, "ExportFile21-208004_fr-ca.2", "ExportFile21-2fr08004_-ca.2"},
+	{ClassCMDi, "report_(1).pdf", "report_(p).1df"},
+	{ClassCMDi, "report(2).pdf", "report(2.)pdf"},
 	{ClassCMDi, "region:West|count:987564|ratio:10.35", "region:West|count:987564|ratio:.1035"},
 	{ClassSuspiciousObfusc, "filters[2]=Sports9&series[]=Summer", "filters2[]=Sports9&series[]=Summer"},
 	{ClassCMDi, "total(rate(server_bytes[1h]))", "total(rate(server_bytes[h1]))"},
@@ -117,6 +119,7 @@ func FuzzLiteralLayout(f *testing.F) {
 	}
 	const id = `[A-Za-z][A-Za-z0-9]*`
 	const name = id + `(?:_[A-Za-z0-9]+)*`
+	file := regexp.MustCompile(`^` + id + `(?:[_-][a-zA-Z0-9]+)*[_ ]?\([0-9]+\)\.(?i:pdf|txt|docx?|xlsx?|pptx?|png|gif|jpe?g)$`)
 	call := regexp.MustCompile(`^(?:` + name + `\()+` + name + `(?:\{` + id + `="[A-Za-z0-9]+"\})?\[[1-9][0-9]*(?:ms|[smhdwy])\](?: (?:anchored|smoothed))?\)+$`)
 	record := regexp.MustCompile(`^(?:` + id + `:[A-Za-z0-9]+(?:\.[0-9]+)?\|){2,}` + id + `:[A-Za-z0-9]+(?:\.[0-9]+)?$`)
 	const arg = id + `\[[0-9]*\]=[A-Za-z0-9]{4,}`
@@ -145,7 +148,7 @@ func FuzzLiteralLayout(f *testing.F) {
 		}
 		if l := sc.RawLayout(); l != nil {
 			x := literalLayout{b, l}
-			if x.rangeCall() && (!call.Match(b) || bytes.Count(b, []byte{'('}) != bytes.Count(b, []byte{')'})) ||
+			if x.numberedFile() != file.Match(b) || x.rangeCall() && (!call.Match(b) || bytes.Count(b, []byte{'('}) != bytes.Count(b, []byte{')'})) ||
 				x.typedRecord() && !record.Match(b) || x.arrayPairs() && !form.Match(b) || x.segmentedID() && !ident.Match(b) ||
 				x.comparison() != (filter.Match(b) || compare.Match(b) && !untyped.Match(b)) {
 				t.Fatalf("unaccounted punctuation in %q", b)
