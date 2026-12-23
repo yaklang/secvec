@@ -33,6 +33,12 @@ func nativeProgram(w []byte) string {
 		return "hostname"
 	case "tasklist":
 		return "tasklist"
+	case "quser", "qwinsta", "qprocess":
+		return "sessionStatus"
+	case "query":
+		return "query"
+	case "schtasks":
+		return "schtasks"
 	case "net", "net1":
 		return "net"
 	case "netstat":
@@ -166,9 +172,19 @@ func (a *launchArgs) match(b []byte) bool {
 		return a.wrapped && n == 0 || n == 1 && eq(0, "/all")
 	case "tasklist":
 		return a.wrapped && n == 0 || n == 1 && (eq(0, "/svc") || eq(0, "/v"))
+	case "sessionStatus":
+		return a.wrapped && n == 0
+	case "query":
+		return a.wrapped && n == 1 && (eq(0, "session") || eq(0, "user") || eq(0, "process"))
+	case "schtasks":
+		return a.wrapped && eq(0, "/query") && (n == 1 || n == 2 && eq(1, "/v") ||
+			n == 3 && eq(1, "/tn") && nativeName(words[2]))
 	case "dir", "type":
 		return a.wrapped && a.name == "dir" && n == 0 || n == 1 && nativePath(words[0])
 	case "net":
+		if a.wrapped && (eq(0, "start") || eq(0, "stop") || eq(0, "pause") || eq(0, "continue")) {
+			return n == 2 && nativeName(words[1])
+		}
 		return n == 1 && (eq(0, "user") || eq(0, "localgroup") || a.wrapped && (eq(0, "share") || eq(0, "view"))) ||
 			n == 2 && (eq(0, "user") || eq(0, "localgroup") || eq(0, "group")) && nativeName(words[1])
 	case "netstat":
@@ -178,6 +194,10 @@ func (a *launchArgs) match(b []byte) bool {
 	case "reg":
 		if n < 2 || !registryRoot(words[1]) {
 			return false
+		}
+		if a.wrapped && (eq(0, "export") || eq(0, "save")) {
+			return (n == 3 || n == 4 && eq(3, "/y")) && (nativeName(words[2]) || nativePath(words[2])) &&
+				fileType(words[2], ".reg", ".hiv", ".dat")
 		}
 		return eq(0, "query") && (n == 2 || n == 4 && eq(2, "/v") && nativeName(words[3])) ||
 			eq(0, "add") && (n == 6 || n == 7 && eq(6, "/f")) && eq(2, "/v") && nativeName(words[3]) && eq(4, "/d") && len(words[5]) > 0
@@ -229,7 +249,8 @@ func powerShellInvocation(args [][]byte) bool {
 		}
 		return eqFoldASCII(w, "whoami") || eqFoldASCII(w, "hostname") || eqFoldASCII(w, "Get-Process") ||
 			eqFoldASCII(w, "[Environment]::UserName") || eqFoldASCII(w, "[Environment]::MachineName") ||
-			eqFoldASCII(w, "Get-Service") || eqFoldASCII(w, "Get-ChildItem") || eqFoldASCII(w, "Get-ComputerInfo") || eqFoldASCII(w, "Get-Location")
+			eqFoldASCII(w, "Get-Service") || eqFoldASCII(w, "Get-ChildItem") || eqFoldASCII(w, "Get-ComputerInfo") || eqFoldASCII(w, "Get-Location") ||
+			eqFoldASCII(w, "Get-NetTCPConnection") || eqFoldASCII(w, "Get-NetUDPEndpoint") || eqFoldASCII(w, "Get-NetIPConfiguration")
 	case eqFoldASCII(op, "-file"):
 		return hasSuffixFoldASCII(w, ".ps1") && len(w) > 4 && (nativePath(w) || nativeName(w))
 	case eqFoldASCII(op, "-EncodedCommand") || eqFoldASCII(op, "-enc") || eqFoldASCII(op, "-e"):

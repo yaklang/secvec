@@ -41,7 +41,7 @@ func nativeExpression(b []byte) bool {
 		return false
 	}
 	value, rest, ok := nativeLiteral(member[open:])
-	return ok && len(rest) == 0 && remoteFile(value)
+	return ok && len(rest) == 0 && (remoteFile(value) || remoteFile(value, ".ps1", ".psm1"))
 }
 
 // A backtick can mark a character within a symbol. It cannot join

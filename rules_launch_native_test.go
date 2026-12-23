@@ -15,6 +15,13 @@ func TestNativeLaunchBoundaries(t *testing.T) {
 		{`mshta.exe "D:\Program Files\Tools\app.hta"`, false},
 		{"whoami", false}, {"whoami /?", false}, {"net user manual /?", false},
 		{"cmd.exe /c dir notes", false}, {"cmd /c directory", false},
+		{"cmd /c QUERY user", true}, {"query user", false}, {"cmd /c query manual", false},
+		{"cmd /c qwinsta", true}, {"qwinsta", false}, {"cmd /c quser manual", false},
+		{"cmd /c schtasks /query /tn Example", true}, {"cmd /c schtasks /query /tn", false},
+		{"cmd /c net start Example", true}, {"net start Example", false}, {"cmd /c net stop", false},
+		{`cmd /c reg export HKCU\Example report.reg`, true},
+		{`cmd /c reg save notes\Example report.hiv`, false},
+		{`cmd /c reg export HKCU\Example report.reg.txt`, false},
 		{`dir "D:\Test Folder"`, true},
 		{`cmd /c dir "D:\Test Folder`, false},
 		{`dir D:relative`, false},
@@ -29,6 +36,9 @@ func TestNativeLaunchBoundaries(t *testing.T) {
 		{`powershell -File report.txt`, false},
 		{`PowerShell -NoProfile -Command Get-Location`, true},
 		{`pwsh -Command Get-Location draft`, false},
+		{`pwsh -Command "Get-NetIPConfiguration"`, true},
+		{`pwsh -Command "Get-NetIPConfiguration notes"`, false},
+		{`pwsh -Command "Get-NetSummary"`, false},
 		{`tasklist` + strings.Repeat(" /v", 14), false},
 	} {
 		if got := completeLaunchBytes([]byte(row.s)); got != row.want {

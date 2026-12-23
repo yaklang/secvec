@@ -3,6 +3,12 @@ package secvec
 import "testing"
 
 func TestNativeExpressionOwnership(t *testing.T) {
+	const remote = "iex (New-Object Net.WebClient).DownloadString"
+	if !nativeExpression([]byte(remote+"('https://intranet/report.ps1')")) ||
+		nativeExpression([]byte(remote+"('https://intranet/report.txt?name=report.ps1')")) ||
+		remoteFile([]byte("https://intranet/report.ps1")) {
+		t.Error("an unqualified host requires a typed path in a complete invocation")
+	}
 	const call = `& ("Invoke-Expression")`
 	for _, s := range []string{call + ` ("hostname")`, call + "\t( 'pwd' )", `iex ('ipconfig')`} {
 		if !nativeExpression([]byte(s)) {
