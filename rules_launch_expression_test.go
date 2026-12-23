@@ -29,3 +29,31 @@ func TestNativeExpressionOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeTransferBinding(t *testing.T) {
+	const literal = "$Report = 'https://docs.example.invalid/status.json'; "
+	const read = "Invoke-RestMethod -Uri $report"
+	const write = "Start-Process -FilePath Preview"
+	for _, body := range []string{
+		literal + read + " | " + write, literal + "iwr $REPORT|saps Preview",
+		literal + "irm\t$Report\t| Start-Process Preview",
+	} {
+		if !assignedTransfer([]byte(body)) || !completeLaunchBytes([]byte("pwsh -NoProfile -Command \""+body+"\"")) {
+			t.Errorf("lost complete command argument %q", body)
+		}
+	}
+	for _, body := range []string{
+		literal + read, literal + write,
+		literal + "irm $other | " + write, literal + "irm '$report' | " + write,
+		literal + read + " | Format-Table Preview", literal + read + " || " + write,
+		literal + read + " | " + write + " extra", literal + read + " | Start-Process",
+		literal + "echo " + read + " | " + write, literal + read + " | " + write + "; note",
+		"$Report='draft'; " + read + " | " + write,
+		"$Report='https://docs.example.invalid/$var'; " + read + " | " + write,
+		"$Report='https://docs.example.invalid/status; " + read + " | " + write,
+	} {
+		if assignedTransfer([]byte(body)) {
+			t.Errorf("invalid transfer %q", body)
+		}
+	}
+}

@@ -80,3 +80,51 @@ func nativeLiteral(b []byte) (value, tail []byte, ok bool) {
 	}
 	return v, trimScalar(rest[1:]), true
 }
+
+// One literal URI assignment, one consumer of that binding, and one
+// explicit process operation in the same command argument. This
+// identifies the combination, not what a receiver does with its input.
+func assignedTransfer(b []byte) bool {
+	b = trimScalar(b)
+	if len(b) < 20 || b[0] != '$' {
+		return false
+	}
+	name, rhs, assigned := takeOperand(b[1:], '=')
+	name, rhs = trimScalar(name), trimScalar(rhs)
+	if !assigned || !variableName(name) || len(rhs) < 3 || rhs[0] != '\'' && rhs[0] != '"' {
+		return false
+	}
+	uri, tail, closed := takeOperand(rhs[1:], rhs[0])
+	tail = trimScalar(tail)
+	if !closed || len(tail) < 2 || tail[0] != ';' || !remoteFile(uri) {
+		return false
+	}
+	for _, c := range uri {
+		if c <= 32 || c >= 127 || c == '$' || c == 0x60 || c == '|' || c == '"' || c == '\'' {
+			return false
+		}
+	}
+	request, receiver, pipe := takeOperand(tail[1:], '|')
+	if !pipe {
+		return false
+	}
+	read, arg := programWord(trimScalar(request))
+	if !(nativeSymbol(read, "invoke-restmethod") || nativeSymbol(read, "irm") ||
+		nativeSymbol(read, "invoke-webrequest") || nativeSymbol(read, "iwr")) {
+		return false
+	}
+	if opt, v := programWord(arg); eqFoldASCII(opt, "-Uri") {
+		arg = v
+	}
+	if len(arg) < 2 || arg[0] != '$' || !eqFoldASCII(arg[1:], string(name)) {
+		return false
+	}
+	op, program := programWord(trimScalar(receiver))
+	if !nativeSymbol(op, "start-process") && !nativeSymbol(op, "saps") {
+		return false
+	}
+	if opt, v := programWord(program); eqFoldASCII(opt, "-FilePath") {
+		program = v
+	}
+	return nativeName(program) || nativePath(program)
+}

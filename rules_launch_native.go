@@ -220,6 +220,9 @@ func powerShellInvocation(args [][]byte) bool {
 	case eqFoldASCII(op, "Resolve-DnsName"):
 		return probeName(w)
 	case eqFoldASCII(op, "-command") || eqFoldASCII(op, "-c"):
+		if assignedTransfer(w) {
+			return true
+		}
 		name, operand := programWord(w)
 		if len(operand) > 0 {
 			return powerShellAction([][]byte{name, operand})
