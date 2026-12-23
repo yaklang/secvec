@@ -422,7 +422,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// of these on the private field view.
 		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*'
 		if !sc.HasFlag(w.engine.flags.headerTransition) && !sc.HasFlag(w.engine.flags.templateRuntime) &&
-			!sc.HasFlag(w.engine.flags.sliceProgram) && (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
+			!sc.HasFlag(w.engine.flags.sliceProgram) && !sc.HasFlag(w.engine.flags.nativeWord) && (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
@@ -661,8 +661,8 @@ func escapedJSONProof(raw []byte) scalarProof {
 	if !ok || len(b) >= len(raw) {
 		return scalarProof{}
 	}
-	if sliceProgram(trimScalar(b)) {
-		return scalarProof{ClassCMDi, "environment_word_assembly"}
+	if role := assembledProgram(trimScalar(b)); role != "" {
+		return scalarProof{ClassCMDi, role}
 	}
 	if headerTransition(b) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}

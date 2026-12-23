@@ -10,7 +10,7 @@ func TestHTTPWordAssembly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"${TERM:18:1}${LANG:23:1}"} {
+	for _, s := range []string{"${TERM:18:1}${LANG:23:1}", "G\x60e\x60t-Location", "i^pconfig /all"} {
 		for i, raw := range scalarRequests(s)[:4] {
 			r, sh, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete})
 			if err != nil || !r.Alert || r.Evidence.Kind != HTTPBehaviorCommand || sh.WouldBlock() {

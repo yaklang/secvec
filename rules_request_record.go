@@ -139,8 +139,8 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}, changed
 	}
 	b = trimScalar(b)
-	if sliceProgram(b) {
-		return scalarProof{ClassCMDi, "environment_word_assembly"}, changed
+	if role := assembledProgram(b); role != "" {
+		return scalarProof{ClassCMDi, role}, changed
 	}
 	if role, folded := scalarTemplate(b); role != "" {
 		return scalarProof{ClassSSTI, role}, changed || folded

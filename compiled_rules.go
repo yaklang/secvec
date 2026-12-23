@@ -226,6 +226,7 @@ type payloadFlagIDs struct {
 	templateRuntime       ragel.FlagID
 	templateFolded        ragel.FlagID
 	sliceProgram          ragel.FlagID
+	nativeWord            ragel.FlagID
 	vulnAssessProbe       ragel.FlagID
 	templateOperand       ragel.FlagID
 	annotatedLiterals     ragel.FlagID
@@ -2063,6 +2064,7 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.templateRuntime = b.Flag("template_scalar_runtime")
 	f.templateFolded = b.Flag("template_scalar_folded")
 	f.sliceProgram = b.Flag("environment_word_assembly")
+	f.nativeWord = b.Flag("escaped_native_word")
 	f.vulnAssessProbe = b.Flag("vuln_assess_probe")
 	f.redirPathAuthCue = b.Flag("redir_path_auth_cue")
 	f.xmlNsScriptSink = b.Flag("xml_ns_script_sink")
