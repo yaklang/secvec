@@ -595,6 +595,9 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 	}
 
 	// Advance Layer 3 / 4 / 5 / 6 streaming reduction
+	if ln.sr.islandActive && ln.sr.curIsland.AtomCount < 0xffff {
+		ln.sr.curIsland.AtomCount++
+	}
 	w.processAtomAndBoundary(laneIdx, bnd, atom)
 
 	l.hasPrevAtom = true
@@ -633,6 +636,10 @@ func (w *Workspace) recordBoundaryStats(ln *laneState, bnd BoundaryEvidence) {
 }
 
 func (w *Workspace) recordComposite(laneIdx int, comp CompositeAtom) {
+	w.recordBoundComposite(laneIdx, comp, Binding{})
+}
+
+func (w *Workspace) recordBoundComposite(laneIdx int, comp CompositeAtom, b Binding) {
 	ln := &w.lanes[laneIdx]
 	if w.cfg.Budget.MaxComposites > 0 && ln.totalComps >= w.cfg.Budget.MaxComposites {
 		w.Status |= StatusOverflowComposites | StatusPartial
@@ -657,14 +664,17 @@ func (w *Workspace) recordComposite(laneIdx int, comp CompositeAtom) {
 	// Update active Grammar Island salience
 	sal := computeCompositeSalience(&comp)
 	w.touchIsland(laneIdx, comp.Kind, comp.RawStart, comp.RawEnd, LangProseDoc)
-	if sal >= ln.sr.curIsland.Salience {
-		ln.sr.curIsland.Salience = sal
-		ln.sr.curIsland.PrimaryComp = comp.Kind
-		if comp.Truth != TruthUnknown {
-			ln.sr.curIsland.Truth = comp.Truth
+	isl := &ln.sr.curIsland
+	if sal >= isl.Salience || isl.Head.Kind == CompNone {
+		isl.Salience = sal
+		isl.PrimaryComp, isl.Head, isl.Truth, isl.Binding = comp.Kind, comp, comp.Truth, b
+		if b.Edge != AtomNone {
+			isl.FragMask |= fragBit(FragLeftOpenFragment)
+			isl.RawStart = min(isl.RawStart, b.EdgeStart)
+			ln.fragMask |= fragBit(FragLeftOpenFragment)
 		}
 	}
-	ln.sr.curIsland.FragMask |= fragBit(comp.Frag)
+	isl.FragMask |= fragBit(comp.Frag)
 
 	if int(ln.retainedCompN) < MaxRetainedComps {
 		ln.retainedComps[ln.retainedCompN] = comp

@@ -95,3 +95,73 @@ func TestDecodedQuoteKeepsOriginalHalfOpenSpan(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalBindingFollowsExpressionNotDocument(t *testing.T) {
+	w := NewWorkspace()
+	for _, x := range []struct {
+		input                       string
+		anchored, truth, terminated bool
+	}{
+		{"54' OR 30+2=32--", true, true, true},
+		{"54' OR 30+2=32 and more words", false, false, false},
+		{"54' OR 30+2=32 text follows", true, true, false},
+		{"54' OR 30+2=39--", true, false, true},
+		{"54' AND (2+3=5)", true, true, false},
+		{"54' OR 7/0=7", false, false, false},
+		{"54' other prose 11 OR 30+2=32", false, false, false},
+		{"54' other prose 11 OR 30+2=32--", false, false, false},
+	} {
+		w.Scan([]byte(x.input), DefaultConfig())
+		found := false
+		for _, i := range w.EffectiveIslands() {
+			h, b := i.Head, i.Binding
+			if h.Kind != CompPredicateFragment || !b.Numeric || b.Edge == AtomNone {
+				continue
+			}
+			found = true
+			if !i.FragMask.Has(FragLeftOpenFragment) || h.RawStart != 0 || b.EdgeStart != 2 || h.RawEnd != b.OperandEnd || b.Terminated != x.terminated ||
+				(b.OperandTruth == TruthConstantTrue) != x.truth || h.Truth != i.Truth || i.AtomCount == 0 {
+				t.Errorf("incorrect binding for %q: %+v", x.input, i)
+			}
+		}
+		if found != x.anchored {
+			t.Errorf("anchored=%v for %q: %+v", found, x.input, w.EffectiveIslands())
+		}
+	}
+}
+
+func TestTopKRetainsBindingAfterPrefixEviction(t *testing.T) {
+	w := NewWorkspace()
+	const expr = "54' OR 30+2=32"
+	p := strings.Repeat("example prose ", 1100) + strings.Repeat("2+4; ", 60)
+	raw := []byte(p + expr + "--" + strings.Repeat(" text", 3110))
+	w.Reset(DefaultConfig())
+	for i := 0; i < len(raw); i += 37 {
+		w.FeedChunk(raw[i:min(i+37, len(raw))])
+	}
+	w.Finish()
+	for _, i := range w.EffectiveIslands() {
+		if i.Head.Kind == CompPredicateFragment && i.Binding.Numeric && i.Binding.Terminated &&
+			i.Binding.OperandTruth == TruthConstantTrue && int(i.Head.RawStart) == len(p) && string(raw[i.Head.RawStart:i.Head.RawEnd]) == expr {
+			return
+		}
+	}
+	t.Fatal("local relation lost beyond retained atom prefix")
+}
+
+func TestClauseRequiresContinuation(t *testing.T) {
+	w := NewWorkspace()
+	for _, v := range []string{"1e0UNION", "30px", "12em", "12UNION unknown", "3.4.5UNION SELECT 9", "500ms duration"} {
+		w.Scan([]byte(v), DefaultConfig())
+		for _, i := range w.EffectiveIslands() {
+			if i.Head.Kind == CompClause {
+				t.Fatalf("single suffix became a clause: %+v", i)
+			}
+		}
+	}
+	w.Scan([]byte("1e0UNION SELECT 9"), DefaultConfig())
+	is := w.EffectiveIslands()
+	if len(is) != 1 || is[0].Head.Kind != CompClause || is[0].Binding.Edge != AtomScientificNumberCandidate {
+		t.Fatalf("missing structural continuation: %+v", is)
+	}
+}

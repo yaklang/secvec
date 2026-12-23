@@ -21,6 +21,7 @@ const (
 	CompPipelineChain
 	CompSubshellOrTemplate
 	CompPathSequence
+	CompClause // Adjacent structural keywords with a value and an explicit entry edge
 	NumCompositeKinds
 )
 
@@ -90,21 +91,38 @@ type CompositeAtom struct {
 	RightRole RoleMask
 }
 
+// Binding ties a delimiter and the right operand to one reduction. A
+// field-wide quote count or an unrelated true comparison is not a link.
+type Binding struct {
+	Edge                     AtomKind
+	EdgeStart                uint32
+	OperandStart, OperandEnd uint32
+	OperandTruth             EvalTruth
+	Numeric                  bool
+	Terminated               bool
+}
+
+func (m FragmentMask) Has(k FragmentKind) bool { return m&fragBit(k) != 0 }
+
 // GrammarIsland summarizes a contiguous high-salience local partial-AST structure
 // so long surrounding prose cannot dilute a complete local semantic island (Section 7 & 10.6).
 type GrammarIsland struct {
 	PrimaryComp CompositeKind
-	FragMask    FragmentMask
-	Truth       EvalTruth
-	LangHint    LanguageMask
-	View        ViewKind
-	FieldID     uint16
-	RawStart    uint32
-	RawEnd      uint32
-	AtomCount   uint16
-	CompCount   uint16
-	MaxDepth    uint8
-	Salience    float32 // Structural completeness & relation density in [0, 1] (NOT an attack verdict!)
+	// Head is the exact winning reduction. The island envelope can contain
+	// subordinate expressions that must never donate a truth or a span.
+	Head      CompositeAtom
+	Binding   Binding
+	FragMask  FragmentMask
+	Truth     EvalTruth
+	LangHint  LanguageMask
+	View      ViewKind
+	FieldID   uint16
+	RawStart  uint32
+	RawEnd    uint32
+	AtomCount uint16
+	CompCount uint16
+	MaxDepth  uint8
+	Salience  float32 // Structural completeness & relation density in [0, 1] (NOT an attack verdict!)
 }
 
 // LanguageID identifies the 11 supported formal/natural language observers (Section 9).
@@ -155,23 +173,30 @@ const (
 )
 
 type exprStackNode struct {
-	itemKind  stackItemKind
-	atomKind  AtomKind
-	compKind  CompositeKind
-	op        OperatorCode
-	prec      uint8
-	roles     RoleMask
-	val       AbstractValue
-	rawStart  uint32
-	rawEnd    uint32
-	fieldID   uint16
-	scopeID   uint8
-	lowConf   bool
-	decoded   bool
-	inFence   bool
-	argCount  uint8
-	attrCount uint8
-	callee    bool
+	itemKind        stackItemKind
+	atomKind        AtomKind
+	compKind        CompositeKind
+	op              OperatorCode
+	prec            uint8
+	roles           RoleMask
+	val             AbstractValue
+	rawStart        uint32
+	rawEnd          uint32
+	fieldID         uint16
+	scopeID         uint8
+	lowConf         bool
+	decoded         bool
+	inFence         bool
+	argCount        uint8
+	attrCount       uint8
+	callee          bool
+	edge            delimiterEdge
+	numericRelation bool
+}
+
+type delimiterEdge struct {
+	start uint32
+	kind  AtomKind
 }
 
 // fixedWindowState holds Route A's 8-slot register window.
@@ -183,11 +208,11 @@ type fixedWindowState struct {
 
 // shiftReduceState holds Route B / Hybrid BC's bounded 16-depth stack and streaming partial-AST state.
 type shiftReduceState struct {
-	stack      [MaxExprStackDepth]exprStackNode
-	depth      uint8
-	openQuotes uint8
-	openTags   uint8
-	sawLeftBrk bool // Unmatched leading close-quote/close-paren breakout seen in this field
+	stack       [MaxExprStackDepth]exprStackNode
+	depth       uint8
+	openQuotes  uint8
+	openTags    uint8
+	pendingEdge delimiterEdge // consumed by the next atom only
 
 	// Active Grammar Island accumulator
 	curIsland     GrammarIsland
@@ -197,7 +222,7 @@ type shiftReduceState struct {
 
 func (sr *shiftReduceState) reset() {
 	sr.depth, sr.openQuotes, sr.openTags, sr.proseRunAtoms = 0, 0, 0, 0
-	sr.sawLeftBrk, sr.islandActive = false, false
+	sr.pendingEdge, sr.islandActive = delimiterEdge{}, false
 }
 
 // langObserverState holds lightweight per-language structural state for Route C / Hybrid BC.
@@ -402,6 +427,8 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 	lowConf := bnd.Flags&BoundFlagLowersConfidence != 0
 	decoded := atom.View != ViewRaw || atom.Transform != 0 || bnd.Flags&BoundFlagDecoded != 0
 	inFence := ln.lexer.inFenceRegion
+	edge := sr.pendingEdge
+	sr.pendingEdge = delimiterEdge{}
 
 	if notifyObservers {
 		w.observeLanguagesC(laneIdx, bnd, atom, nil)
@@ -421,15 +448,17 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 	if atom.Flags&AtomFlagUnclosedQuote != 0 {
 		ln.fragMask |= fragBit(FragMissingTerminator) | fragBit(FragRightOpenFragment)
 		if sr.depth == 0 {
-			sr.sawLeftBrk = true
 			ln.fragMask |= fragBit(FragLeftOpenFragment)
 		}
 	}
 	// Detect leading single/double quote closed immediately followed by SQL/JS/Shell operator (e.g. '1' OR '1'='1 or ' OR 1=1)
 	if atom.Kind == AtomQuote {
+		if atom.Flags&AtomFlagUnclosedQuote != 0 {
+			sr.pendingEdge = delimiterEdge{start: atom.RawStart, kind: AtomQuote}
+			ln.fragMask |= fragBit(FragLeftOpenFragment)
+		}
 		sr.openQuotes++
 		if sr.depth == 0 && sr.openQuotes == 1 {
-			sr.sawLeftBrk = true
 			ln.fragMask |= fragBit(FragLeftOpenFragment)
 		}
 	}
@@ -452,6 +481,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		if sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperator {
 			ln.fragMask |= fragBit(FragMissingOperand)
 		}
+		w.commitCurrentIsland(laneIdx)
 		// Keep top completed statement summary if followed by next command, or collapse stack cleanly
 		if sr.depth > 1 {
 			sr.depth = 1
@@ -465,6 +495,11 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		ln.fragMask |= fragBit(FragRightOpenFragment)
 		if sr.islandActive {
 			sr.curIsland.FragMask |= fragBit(FragRightOpenFragment)
+			if sr.curIsland.Head.RawEnd == ln.lexer.prevAtomEnd {
+				sr.curIsland.Binding.Terminated = true
+				sr.curIsland.Head.Flags |= CompFlagRightExternalOpen
+			}
+			w.commitCurrentIsland(laneIdx)
 		}
 		return
 	}
@@ -600,7 +635,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		if openIdx < 0 {
 			// Unmatched closing bracket! Classic Left-Open breakout fragment: `) OR (1=1`
 			ln.fragMask |= fragBit(FragUnmatchedDelimiter) | fragBit(FragLeftOpenFragment)
-			sr.sawLeftBrk = true
+			sr.pendingEdge = delimiterEdge{start: atom.RawStart, kind: atom.Kind}
 			w.touchIsland(laneIdx, CompGroupExpr, atom.RawStart, atom.RawEnd, 0)
 			sr.curIsland.FragMask |= fragBit(FragUnmatchedDelimiter) | fragBit(FragLeftOpenFragment)
 			return
@@ -608,9 +643,11 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		w.reduceStackAbove(laneIdx, openIdx, 1, notifyObservers)
 		openNode := sr.stack[openIdx]
 		var innerVal AbstractValue
+		var innerNumeric bool
 		hasInner := false
 		if int(sr.depth) > openIdx+1 && sr.stack[sr.depth-1].itemKind == stkOperand {
 			innerVal = sr.stack[sr.depth-1].val
+			innerNumeric = sr.stack[sr.depth-1].numericRelation && int(sr.depth) == openIdx+2
 			hasInner = true
 		}
 		sr.depth = uint8(openIdx)
@@ -696,16 +733,17 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 			innerVal = AbstractValue{FieldID: atom.FieldID, View: atom.View, ScopeID: openNode.scopeID}
 		}
 		w.pushStackNode(laneIdx, exprStackNode{
-			itemKind: stkOperand,
-			compKind: compKind,
-			roles:    openNode.roles,
-			val:      innerVal,
-			rawStart: openNode.rawStart,
-			rawEnd:   atom.RawEnd,
-			fieldID:  atom.FieldID,
-			scopeID:  openNode.scopeID,
-			decoded:  openNode.decoded || decoded,
-			inFence:  openNode.inFence || inFence,
+			itemKind:        stkOperand,
+			compKind:        compKind,
+			roles:           openNode.roles,
+			val:             innerVal,
+			numericRelation: innerNumeric && compKind == CompGroupExpr,
+			rawStart:        openNode.rawStart,
+			rawEnd:          atom.RawEnd,
+			fieldID:         atom.FieldID,
+			scopeID:         openNode.scopeID,
+			decoded:         openNode.decoded || decoded,
+			inFence:         openNode.inFence || inFence,
 		})
 		return
 	}
@@ -731,6 +769,16 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 
 	// 7. Value Operands (Numbers, Identifiers, Strings, Booleans, Null)
 	if isValueAtom(&atom) {
+		w.reduceAdjacentClause(laneIdx, atom)
+		// Once two operands are adjacent at top level, finish a pending
+		// expression before replacing its RHS with the next prose word.
+		if sr.depth >= 3 && sr.stack[sr.depth-1].itemKind == stkOperand &&
+			sr.stack[sr.depth-2].itemKind == stkOperator && findTopBarrierIndex(sr) < 0 {
+			w.reduceStackToPrec(laneIdx, 1, notifyObservers)
+			if sr.depth == 1 && sr.stack[0].compKind != CompNone {
+				w.commitCurrentIsland(laneIdx)
+			}
+		}
 		// Check hyphenated natural/config identifier join: IDENT '-' IDENT with zero whitespace (e.g. content-type, utf-8)
 		if sr.depth >= 2 && bnd.Flags&BoundFlagContinuous != 0 &&
 			sr.stack[sr.depth-1].itemKind == stkOperator && sr.stack[sr.depth-1].op == OpSub &&
@@ -798,7 +846,6 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 			if atom.Roles&RoleLogicalOp != 0 {
 				ln.fragMask |= fragBit(FragIsolatedPredicate)
 			}
-			sr.sawLeftBrk = true
 		}
 
 		// Standard operator-precedence reduction of stronger/equal pending operators on top of stack
@@ -809,6 +856,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 			itemKind: stkOperator,
 			atomKind: atom.Kind,
 			op:       atom.Op,
+			edge:     edge,
 			prec:     prec,
 			roles:    atom.Roles,
 			rawStart: atom.RawStart,
@@ -951,7 +999,7 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 					LeftRole: opNode.roles, RightRole: rhs.roles,
 				}
 				ln.fragMask |= fragBit(FragIsolatedPredicate) | fragBit(FragLeftOpenFragment)
-				w.recordComposite(laneIdx, comp)
+				w.recordBoundComposite(laneIdx, comp, opNode.binding(rhs))
 				if notifyObservers {
 					w.observeLanguagesC(laneIdx, BoundaryEvidence{}, Atom{View: ln.lexer.view}, &comp)
 				}
@@ -1011,7 +1059,7 @@ func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs exprStack
 	if lhs.inFence || opNode.inFence || rhs.inFence {
 		flags |= CompFlagInsideDocFence
 	}
-	if ln.sr.sawLeftBrk {
+	if opNode.edge.kind != AtomNone {
 		flags |= CompFlagLeftExternalOpen
 	}
 
@@ -1131,7 +1179,7 @@ func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs exprStack
 		// Higher-order cascade: Logical combination of Comparison/Boolean -> PredicateFragment!
 		if lhs.compKind == CompNumericComparison || lhs.compKind == CompBinaryComparison ||
 			rhs.compKind == CompNumericComparison || rhs.compKind == CompBinaryComparison ||
-			lhs.compKind == CompPredicateFragment || rhs.compKind == CompPredicateFragment {
+			lhs.compKind == CompPredicateFragment || rhs.compKind == CompPredicateFragment || rhs.numericRelation {
 			compKind = CompPredicateFragment
 			flags |= CompFlagCascadedHigherOrd
 		} else {
@@ -1153,23 +1201,24 @@ func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs exprStack
 		RawStart: lhs.rawStart, RawEnd: rhs.rawEnd,
 		LeftRole: lhs.roles, RightRole: rhs.roles,
 	}
-	w.recordComposite(laneIdx, comp)
+	w.recordBoundComposite(laneIdx, comp, opNode.binding(rhs))
 	if notifyObservers {
 		w.observeLanguagesC(laneIdx, BoundaryEvidence{}, Atom{View: view}, &comp)
 	}
 
 	w.pushStackNode(laneIdx, exprStackNode{
-		itemKind: stkOperand,
-		compKind: compKind,
-		roles:    lhs.roles | rhs.roles,
-		val:      resVal,
-		rawStart: lhs.rawStart,
-		rawEnd:   rhs.rawEnd,
-		fieldID:  lhs.fieldID,
-		scopeID:  lhs.scopeID,
-		lowConf:  lhs.lowConf || opNode.lowConf || rhs.lowConf,
-		decoded:  lhs.decoded || opNode.decoded || rhs.decoded,
-		inFence:  lhs.inFence || opNode.inFence || rhs.inFence,
+		itemKind:        stkOperand,
+		compKind:        compKind,
+		roles:           lhs.roles | rhs.roles,
+		numericRelation: compKind == CompNumericComparison,
+		val:             resVal,
+		rawStart:        lhs.rawStart,
+		rawEnd:          rhs.rawEnd,
+		fieldID:         lhs.fieldID,
+		scopeID:         lhs.scopeID,
+		lowConf:         lhs.lowConf || opNode.lowConf || rhs.lowConf,
+		decoded:         lhs.decoded || opNode.decoded || rhs.decoded,
+		inFence:         lhs.inFence || opNode.inFence || rhs.inFence,
 	})
 }
 
@@ -1192,7 +1241,7 @@ func (w *Workspace) flushShiftReduceAtBarrier(laneIdx int, bnd BoundaryEvidence)
 		if sr.islandActive {
 			w.commitCurrentIsland(laneIdx)
 		}
-		sr.sawLeftBrk = false
+		sr.pendingEdge = delimiterEdge{}
 		return
 	}
 
@@ -1252,7 +1301,7 @@ func (w *Workspace) flushShiftReduceAtBarrier(laneIdx int, bnd BoundaryEvidence)
 	sr.depth = 0
 	sr.openTags = 0
 	sr.openQuotes = 0
-	sr.sawLeftBrk = false
+	sr.pendingEdge = delimiterEdge{}
 	if sr.islandActive {
 		w.commitCurrentIsland(laneIdx)
 	}
@@ -1461,7 +1510,7 @@ func finalizeLanguageSummary(obs *langObserverState, totalAtoms uint32) Language
 func computeCompositeSalience(c *CompositeAtom) float32 {
 	base := float32(0.25)
 	switch c.Kind {
-	case CompPredicateFragment:
+	case CompPredicateFragment, CompClause:
 		base = 0.78
 	case CompNumericComparison, CompBinaryComparison:
 		base = 0.50
@@ -1510,6 +1559,7 @@ func (w *Workspace) touchIsland(laneIdx int, kind CompositeKind, rawStart, rawEn
 			RawStart:    rawStart,
 			RawEnd:      rawEnd,
 			CompCount:   1,
+			AtomCount:   ln.recentAtomCount(rawStart, rawEnd),
 			MaxDepth:    sr.depth,
 			Salience:    0.35,
 		}
@@ -1524,7 +1574,9 @@ func (w *Workspace) touchIsland(laneIdx int, kind CompositeKind, rawStart, rawEn
 	if rawEnd > sr.curIsland.RawEnd {
 		sr.curIsland.RawEnd = rawEnd
 	}
-	sr.curIsland.CompCount++
+	if sr.curIsland.CompCount < 0xffff {
+		sr.curIsland.CompCount++
+	}
 	if sr.depth > sr.curIsland.MaxDepth {
 		sr.curIsland.MaxDepth = sr.depth
 	}

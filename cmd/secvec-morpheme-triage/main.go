@@ -994,6 +994,7 @@ func compositeKindName(k morpheme.CompositeKind) string {
 		morpheme.CompPipelineChain:      "PipelineChain",
 		morpheme.CompSubshellOrTemplate: "SubshellOrTemplate",
 		morpheme.CompPathSequence:       "PathSequence",
+		morpheme.CompClause:             "Clause",
 	}
 	if int(k) < len(names) && names[k] != "" {
 		return names[k]
