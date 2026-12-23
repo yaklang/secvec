@@ -1,0 +1,367 @@
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// A structured argument is an entire scalar containing a record. Object
+// boundaries and array elements own their state. Keep only roles and byte
+// ranges, never pointers into another field, track or pooled scratch.
+// This is positive evidence only, not a JSON validity or trust decision.
+type memberRole uint8
+
+const (
+	otherMember memberRole = iota
+	accessRoleMember
+	adminMember
+	isAdminMember
+	actionMember
+	userMember
+	userNameMember
+	cmdMember
+	commandMember
+	trackedMembers
+	instructionMember
+	specMember
+	containersMember
+	securityMember
+	privilegeMember
+	escalationMember
+	capabilitiesMember
+	addMember
+	volumesMember
+	hostPathMember
+	pathMember
+)
+
+type valueSpan struct{ lo, hi uint16 }
+
+func (v valueSpan) same(b []byte, w valueSpan) bool {
+	return v.lo < v.hi && v.hi-v.lo == w.hi-w.lo && string(b[v.lo:v.hi]) == string(b[w.lo:w.hi])
+}
+
+type argumentScope struct {
+	roleSlot, mountSlot                       int
+	kind                                      byte
+	owner, key                                memberRole
+	seen                                      [trackedMembers]valueSpan
+	privileged, escalate, sysadmin, hostMount bool
+	keyEscaped, hasRole, elevated             bool
+	authElevated                              bool
+	name, authName                            valueSpan
+	recent                                    [4]valueSpan
+	cursor                                    int
+}
+
+func argumentMember(b []byte) memberRole {
+	var decoded [128]byte
+	if len(b) > len(decoded) {
+		return otherMember
+	}
+	if findByte(b, '\\') >= 0 {
+		n, _ := unescapeJSONIntoStackBufMasked(b, decoded[:])
+		b = decoded[:n]
+	}
+	b = trimScalar(b)
+	switch {
+	case eqFoldASCII(b, "role"):
+		return accessRoleMember
+	case eqFoldASCII(b, "admin"):
+		return adminMember
+	case eqFoldASCII(b, "isadmin"), eqFoldASCII(b, "is_admin"):
+		return isAdminMember
+	case eqFoldASCII(b, "action"):
+		return actionMember
+	case eqFoldASCII(b, "user"):
+		return userMember
+	case eqFoldASCII(b, "username"):
+		return userNameMember
+	case eqFoldASCII(b, "cmd"):
+		return cmdMember
+	case eqFoldASCII(b, "command"):
+		return commandMember
+	case eqFoldASCII(b, "spec"):
+		return specMember
+	case eqFoldASCII(b, "containers"), eqFoldASCII(b, "initContainers"):
+		return containersMember
+	case eqFoldASCII(b, "securityContext"):
+		return securityMember
+	case eqFoldASCII(b, "privileged"):
+		return privilegeMember
+	case eqFoldASCII(b, "allowPrivilegeEscalation"):
+		return escalationMember
+	case eqFoldASCII(b, "capabilities"):
+		return capabilitiesMember
+	case eqFoldASCII(b, "add"):
+		return addMember
+	case eqFoldASCII(b, "volumes"):
+		return volumesMember
+	case eqFoldASCII(b, "hostPath"):
+		return hostPathMember
+	case eqFoldASCII(b, "path"):
+		return pathMember
+	case instructionName(b):
+		return instructionMember
+	}
+	return otherMember
+}
+
+func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scalarProof {
+	key := a.key
+	if a.kind == '[' {
+		key = a.owner
+	} else if key > otherMember && key < trackedMembers {
+		raw := b[lo:hi]
+		high := privilegedMember(key, raw)
+		if key == accessRoleMember || key == adminMember || key == isAdminMember {
+			a.hasRole, a.elevated, a.roleSlot = true, a.elevated || high, slot
+			if high && a.keyEscaped {
+				return scalarProof{ClassAuthTamper, "escaped_privilege"}
+			}
+		}
+		prev := a.seen[key]
+		a.seen[key] = valueSpan{uint16(lo), uint16(hi)}
+		if prev.hi != 0 && string(b[prev.lo:prev.hi]) != string(raw) {
+			if high != privilegedMember(key, b[prev.lo:prev.hi]) {
+				return scalarProof{ClassAuthTamper, "conflicting_member"}
+			}
+		}
+	}
+	if a.kind == '{' {
+		// For ordinary keys a duplicate proves nothing by itself.
+		// Require an operation in the new value, within this object.
+		if text && separatedStatus(b[lo+1:hi-1]) {
+			for _, prior := range a.recent {
+				if a.name.same(b, prior) {
+					return scalarProof{ClassCMDi, "conflicting_operation"}
+				}
+			}
+		}
+		a.recent[a.cursor%len(a.recent)] = a.name
+		a.cursor++
+	}
+	switch key {
+	case cmdMember, commandMember, instructionMember:
+		if text && commandMemberValue(b[lo+1:hi-1], key == cmdMember || key == commandMember) {
+			return scalarProof{ClassCMDi, "command_member"}
+		}
+	case privilegeMember:
+		a.privileged = a.owner == securityMember && string(b[lo:hi]) == "true"
+	case escalationMember:
+		a.escalate = a.owner == securityMember && string(b[lo:hi]) == "true"
+	case addMember:
+		a.sysadmin = a.kind == '[' && text && (a.sysadmin || eqFoldASCII(b[lo+1:hi-1], "SYS_ADMIN"))
+	case pathMember:
+		if a.owner == hostPathMember && text {
+			switch string(b[lo+1 : hi-1]) {
+			case "/", "/proc", "/sys", "/dev", "/etc", "/var/run", "/var/run/docker.sock":
+				a.hostMount, a.mountSlot = true, slot
+			}
+		}
+	}
+	return scalarProof{}
+}
+
+// Duplicates alone can be compatibility aliases. Require a change to a
+// privileged role, administrative flag or mutating action.
+func privilegedMember(key memberRole, raw []byte) bool {
+	value := unquoteOperand(raw)
+	switch key {
+	case adminMember, isAdminMember:
+		return eqFoldASCII(value, "true") || string(value) == "1"
+	case accessRoleMember, userMember, userNameMember:
+		return eqFoldASCII(value, "admin") || eqFoldASCII(value, "root") ||
+			eqFoldASCII(value, "administrator") || eqFoldASCII(value, "superuser")
+	case actionMember:
+		return eqFoldASCII(value, "delete") || eqFoldASCII(value, "update") ||
+			eqFoldASCII(value, "grant") || eqFoldASCII(value, "write")
+	}
+	return false
+}
+
+func separatedStatus(value []byte) bool {
+	prefix, op, ok := takeOperand(value, ';')
+	return ok && (nativeName(trimScalar(prefix)) || decimalWord(trimScalar(prefix))) && shellOperation(trimScalar(op))
+}
+
+// Propagate only through the matching parent edge. In particular two
+// container definitions cannot supply pieces of one security context,
+// and two workload specs cannot share permissions or mounts.
+func (a *argumentScope) close(parent *argumentScope, b []byte) scalarProof {
+	if a.kind == '{' && parent.kind == '{' && a.hasRole {
+		if parent.name.same(b, parent.authName) && parent.authElevated != a.elevated {
+			return scalarProof{ClassAuthTamper, "conflicting_authority"}
+		}
+		parent.authName, parent.authElevated = parent.name, a.elevated
+	}
+	switch a.owner {
+	case addMember:
+		if parent.owner == capabilitiesMember {
+			parent.sysadmin = parent.sysadmin || a.sysadmin
+		}
+	case capabilitiesMember:
+		if parent.owner == securityMember {
+			parent.sysadmin = parent.sysadmin || a.sysadmin
+		}
+	case securityMember:
+		if parent.owner == containersMember {
+			parent.privileged = parent.privileged || a.privileged || a.escalate && a.sysadmin
+		}
+	case containersMember:
+		if parent.owner == containersMember && parent.kind == '[' || parent.owner == specMember && a.kind == '[' {
+			parent.privileged = parent.privileged || a.privileged
+		}
+	case hostPathMember:
+		if parent.owner == volumesMember {
+			if a.hostMount {
+				parent.hostMount, parent.mountSlot = true, a.mountSlot
+			}
+		}
+	case volumesMember:
+		if parent.owner == volumesMember && parent.kind == '[' || parent.owner == specMember && a.kind == '[' {
+			if a.hostMount {
+				parent.hostMount, parent.mountSlot = true, a.mountSlot
+			}
+		}
+	case specMember:
+		if a.privileged && a.hostMount {
+			return scalarProof{ClassAuthTamper, "privileged_mount"}
+		}
+	}
+	return scalarProof{}
+}
+
+func commandMemberValue(v []byte, explicit bool) bool {
+	if len(v) > 1024 {
+		return false
+	}
+	var buf [1024]byte
+	if findByte(v, '\\') >= 0 {
+		n, _ := unescapeJSONIntoStackBufMasked(v, buf[:])
+		v = buf[:n]
+	}
+	v = trimScalar(v)
+	return explicit && (shellOperation(v) || separatedStatus(v)) || instructionCommand(v)
+}
+
+// Both the wire scanner and a record inside a string supply the same
+// open, key, value, close events. An absent or over-budget field cannot
+// own an observation. Locations refer to the leaf that established it.
+type memberObservation struct {
+	proof   scalarProof
+	slot    int
+	decoded bool
+}
+
+type memberReader struct {
+	stack [24]argumentScope
+	memberObservation
+}
+
+func (r *memberReader) open(depth int, c byte) {
+	parent := &r.stack[depth]
+	owner := parent.key
+	if parent.kind == '[' {
+		owner = parent.owner
+	}
+	r.stack[depth+1] = argumentScope{kind: c, owner: owner}
+}
+
+func (r *memberReader) keyAt(depth int, v []byte, from int) {
+	a := &r.stack[depth]
+	a.key = argumentMember(v)
+	a.keyEscaped = findByte(v, '\\') >= 0
+	a.name = valueSpan{uint16(from), uint16(from + len(v))}
+}
+
+func (r *memberReader) valueAt(depth int, b []byte, lo, hi int, text bool, slot int) {
+	a := &r.stack[depth]
+	p := a.observe(b, lo, hi, text, slot)
+	if p.family != "" && (r.proof.family == "" || p.family == ClassCMDi && r.proof.family != ClassCMDi) {
+		r.memberObservation = memberObservation{p, slot, a.keyEscaped || text && findByte(b[lo:hi], '\\') >= 0}
+	}
+}
+
+func (r *memberReader) closeAt(depth int, b []byte) {
+	a := &r.stack[depth]
+	if p := a.close(&r.stack[depth-1], b); p.family != "" && r.proof.family == "" {
+		slot := a.roleSlot
+		if a.owner == specMember {
+			slot = a.mountSlot
+		}
+		r.memberObservation = memberObservation{p, slot, false}
+	}
+}
+
+// Reuse the scan grammar's token ordering for a JSON document inside a
+// string parameter. The outer HTTP JSON scanner still owns the envelope.
+func structuredArgument(b []byte) scalarProof {
+	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
+		return scalarProof{}
+	}
+	var r memberReader
+	var state ragel.JSONState
+	depth := 0
+	for i := 0; i < len(b); {
+		c := b[i]
+		a := &r.stack[depth]
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			i++
+		case '{', '[':
+			if depth+1 == len(r.stack) || !state.Value(c) {
+				return scalarProof{}
+			}
+			r.open(depth, c)
+			depth++
+			i++
+		case '}', ']':
+			if depth == 0 || c == '}' && a.kind != '{' || c == ']' && a.kind != '[' || !state.Close(c) {
+				return scalarProof{}
+			}
+			r.closeAt(depth, b)
+			depth--
+			i++
+		case ',':
+			if !state.Comma(depth, a.kind == '[') {
+				return scalarProof{}
+			}
+			a.key = otherMember
+			i++
+		case ':':
+			if !state.Colon() {
+				return scalarProof{}
+			}
+			i++
+		default:
+			start := i
+			if c == '"' {
+				v, end := readJSONStringBytes(b, i)
+				if end <= i+1 || end != i+len(v)+2 || b[end-1] != '"' {
+					return scalarProof{}
+				}
+				i = end
+				if state.WantsKey() {
+					if !state.Key() {
+						return scalarProof{}
+					}
+					r.keyAt(depth, v, start+1)
+					continue
+				}
+			} else {
+				for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && !trimWSLUT[b[i]] {
+					i++
+				}
+				if i == start || !isValidJSONPrimitiveLiteral(b[start:i]) {
+					return scalarProof{}
+				}
+			}
+			if !state.Value('v') {
+				return scalarProof{}
+			}
+			r.valueAt(depth, b, start, i, c == '"', 0)
+		}
+	}
+	if depth != 0 || !state.AfterValue() {
+		return scalarProof{}
+	}
+	return r.proof
+}

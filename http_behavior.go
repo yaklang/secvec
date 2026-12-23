@@ -429,6 +429,8 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorCommand
 	case ClassXSS:
 		return HTTPBehaviorActiveMarkup
+	case ClassAuthTamper:
+		return HTTPBehaviorAuthTamper
 	}
 	return 0
 }
@@ -476,6 +478,18 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if len(raw) >= 256 && interruptedFieldMask(&st.RawByteMask) {
 		if p, _, _ := fieldInterruption(raw); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
+		}
+	}
+	// URL encoding and an escaped JSON token are separate grammars.
+	// The flattened search track has lost which escape was in the key.
+	// Replay only the transport layer, retaining escapes for the reader.
+	if !m.literal && st.URLEncBytes > 0 && st.HexUniEsc != 0 && hasNorm &&
+		(f.loc == LocQuery || m.container == httpForm) && maskHas(&st.NormByteMask, '{') && len(raw) <= 3*maxProofBytes {
+		var buf [3 * maxProofBytes]byte
+		if b, ok := singlePercentDecodeUTF8(raw, true, buf[:0]); ok {
+			if p := structuredArgument(trimScalar(b)); p.family != "" {
+				return p.behavior(), ragel.TrackDecoded
+			}
 		}
 	}
 	p, tr := scalarTrackProof(raw, sc)

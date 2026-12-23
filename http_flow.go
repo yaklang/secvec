@@ -172,6 +172,7 @@ type httpRegionBudget struct {
 	dotQuote, arguments, fullTrackProof bool
 	ambiguousPrompt, historyReport      bool
 	positions, jsonRoot, jsonRPC        bool
+	members                             memberObservation
 	declaredCT                          string
 	rpc                                 rpcFormat
 	grpcCoding, connectCoding           rpcCoding
@@ -2460,7 +2461,7 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 	pb.current.conflict = (isJSON && formType) || (jsonType && !isJSON && bytes.IndexByte(body, '=') >= 0)
 	if isJSON || jsonType {
 		pb.admitBulkBody(len(body), true)
-		if r := pb.regions; r != nil && r.positions {
+		if r := pb.regions; r != nil && r.screen {
 			// Classify the actual document. An enabled extension need not
 			// have been used. Revoke RPC eligibility on the first extended
 			// token or additional root while scanning the body.
@@ -2530,10 +2531,13 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	var incomplete bool
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
+	var members memberReader
+	bindMembers := strict && pb.regions.jsonRoot && pb.views != nil && outer.container == httpOpaque &&
+		!outer.conflict && !outer.broken && len(b) >= 8 && len(b) <= maxProofBytes && records == jsonSingle
 	history := jsonHistory{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict && (records == jsonInText || records == jsonLines) && len(b) > 0 && b[0] == '{'}
 	// Only a single, explicitly framed root can assign an RPC role.
 	// The method and version may follow params on the wire.
-	rpc := jsonRPCShape{active: strict && pb.regions.jsonRoot && outer.container == httpOpaque && !outer.conflict && len(b) > 0 && b[0] == '{'}
+	rpc := jsonRPCShape{active: strict && pb.regions.positions && pb.regions.jsonRoot && outer.container == httpOpaque && !outer.conflict && len(b) > 0 && b[0] == '{'}
 	// Binding must be identical with and without wire tracing. Media
 	// type is checked by the consumer of the input role.
 	chat := jsonMessages{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict}
@@ -2664,6 +2668,12 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			}
 			if depth < len(stack) {
 				scope := &stack[depth]
+				if bindMembers {
+					bindMembers = depth+1 < len(members.stack) && !grammar.bad
+					if bindMembers {
+						members.open(depth, c)
+					}
+				}
 				*scope = jsonScope{delimiter: c, offset: i, typeStart: len(pb.jsonTypes)}
 				if pb.views != nil {
 					if chat.active && depth > 0 && depth < 5 {
@@ -2703,6 +2713,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		case '}', ']':
 			if strict {
 				grammar.close(c)
+				if bindMembers && !grammar.bad && depth > 0 {
+					members.closeAt(depth, b)
+				}
 				if history.active {
 					history.close(depth, pb)
 				}
@@ -2803,6 +2816,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			if j < n && b[j] == ':' {
 				if strict {
 					grammar.key()
+					if bindMembers && !grammar.bad && !incomplete && depth > 0 && quotedToken && i >= len(strBytes)+2 {
+						members.keyAt(depth, strBytes, i-len(strBytes)-1)
+					}
 					if r := pb.regions; r.timingHost != nil {
 						if grammar.keyEscape {
 							r.timingHost = nil
@@ -2954,7 +2970,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					if strict && !grammar.bad {
 						pb.current.observed = grammar.observed
 					}
+					slot := len(pb.slots)
 					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
+					if bindMembers && !grammar.bad && !incomplete && depth > 0 {
+						bindMembers = len(pb.slots) == slot+1 && quotedToken && i >= len(strBytes)+2
+						if bindMembers {
+							members.valueAt(depth, b, i-len(strBytes)-2, i, true, slot)
+						}
+					}
 					pb.current.observed = 0
 					pb.current.dotQuote = false
 					pb.current.layoutEscapes = 0
@@ -3028,7 +3051,14 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 								pb.current.businessScalar = '.'
 							}
 						}
+						slot := len(pb.slots)
 						pb.addBytes(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
+						if bindMembers && !grammar.bad && !incomplete && depth > 0 {
+							bindMembers = len(pb.slots) == slot+1 && i > start
+							if bindMembers {
+								members.valueAt(depth, b, start, i, false, slot)
+							}
+						}
 						pb.current.businessScalar = 0
 						added++
 					} else if pb.reserveOverflow(LocBody, len(lastKeyBytes)+len(litBytes), litBytes) {
@@ -3064,6 +3094,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		report = false
 	} else if rpc.complete() && depth == 0 && !incomplete && pendingKey == nil {
 		pb.regions.jsonRPC = true
+	}
+	if bindMembers && !grammar.bad && grammar.state.AfterValue() && !incomplete && depth == 0 && pendingKey == nil &&
+		len(pb.overflow) == overflowStart && members.proof.family != "" && members.slot >= slotStart && members.slot < len(pb.slots) {
+		pb.regions.members = members.memberObservation
 	}
 	if history.active && history.root == 3 && history.lists&historyTransaction != 0 && history.lists&(historySpan|historyCrumb) != 0 && !grammar.bad && !incomplete && depth == 0 {
 		pb.regions.historyReport = true

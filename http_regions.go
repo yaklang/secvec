@@ -357,6 +357,19 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		clear(w.late)
 		return HTTPRegionReport{}, err
 	}
+	// The framer may need the final sibling to establish a relationship.
+	// Commit it only after admission, preserving stronger field evidence.
+	if p := w.budget.members; p.proof.family != "" && w.context.screen && w.context.evidence.Kind == 0 &&
+		!w.context.telemetry.active && !w.context.securityReport.active && uint(p.slot) < uint(len(w.views.fields)) {
+		m := &w.views.fields[p.slot]
+		if m.container == httpJSON && m.semanticValue() && m.invalidEscapes == 0 {
+			tr := ragel.TrackRaw
+			if p.decoded {
+				tr = ragel.TrackDecoded
+			}
+			w.recordFieldProof(p.slot, LocBody, p.proof.behavior(), tr)
+		}
+	}
 	ranks := w.top.Finish()
 	discarded, highest := w.top.Discarded()
 	var nameRanks []ragel.RegionRank

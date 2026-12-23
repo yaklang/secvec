@@ -33,6 +33,12 @@ func scalarProduct(b []byte) bool {
 }
 
 func scalarCue(b []byte, m *[4]uint64) bool {
+	if len(b) >= 8 && len(b) <= maxProofBytes && (b[0] == '{' || b[0] == '[') && m[0]&(1<<':'|1<<'"') == 1<<':'|1<<'"' {
+		return true
+	}
+	if len(b) >= 12 && len(b) <= maxProofBytes && (m[0]&(1<<'\n') != 0 || m[1]&(1<<(0x60&63)) != 0 && m[0]&(1<<'=') != 0) {
+		return true
+	}
 	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && m[0]&(1<<' '|1<<'\t') != 0 {
 		return true
 	}
@@ -163,12 +169,18 @@ func proveScalar(b []byte) scalarProof {
 	if interruptedOperation(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
+	if commandRecord(b) {
+		return scalarProof{ClassCMDi, "embedded_command"}
+	}
 	b = trimScalar(b)
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
 	if nativeProgramPath(b) && completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
+	}
+	if p := structuredArgument(b); p.family != "" {
+		return p
 	}
 	if sqlDocumentPredicate(b) {
 		return scalarProof{ClassSQLi, "document_predicate"}
