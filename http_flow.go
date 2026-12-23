@@ -172,6 +172,7 @@ type httpRegionBudget struct {
 	dotQuote, arguments, fullTrackProof bool
 	ambiguousPrompt, historyReport      bool
 	positions, jsonRoot, jsonRPC        bool
+	memberPart                          bool
 	members                             memberObservation
 	declaredCT                          string
 	rpc                                 rpcFormat
@@ -2532,8 +2533,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
 	var members memberReader
-	bindMembers := strict && pb.regions.jsonRoot && pb.views != nil && outer.container == httpOpaque &&
-		!outer.conflict && !outer.broken && len(b) >= 8 && len(b) <= maxProofBytes && records == jsonSingle
+	bindMembers := strict && pb.views != nil && !outer.conflict && !outer.broken &&
+		len(b) >= 8 && len(b) <= maxProofBytes && (pb.regions.jsonRoot && outer.container == httpOpaque && records == jsonSingle ||
+		pb.regions.memberPart && outer.container == httpMultipart && (records == jsonSingle || records == jsonInText))
 	history := jsonHistory{active: strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict && (records == jsonInText || records == jsonLines) && len(b) > 0 && b[0] == '{'}
 	// Only a single, explicitly framed root can assign an RPC role.
 	// The method and version may follow params on the wire.
@@ -2584,6 +2586,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			c = '"'
 		}
 		if (records == jsonLines || records == jsonInText) && depth == 0 && grammar.state.AfterValue() {
+			if c > ' ' {
+				// An inferred multipart record must be one whole value.
+				bindMembers = false
+			}
 			if c == '\n' || c == '\r' {
 				newline = true
 			} else if c > ' ' && newline {
@@ -3096,7 +3102,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		pb.regions.jsonRPC = true
 	}
 	if bindMembers && !grammar.bad && grammar.state.AfterValue() && !incomplete && depth == 0 && pendingKey == nil &&
-		len(pb.overflow) == overflowStart && members.proof.family != "" && members.slot >= slotStart && members.slot < len(pb.slots) {
+		len(pb.overflow) == overflowStart && members.proof.family != "" && members.slot >= slotStart && members.slot < len(pb.slots) &&
+		pb.regions.members.proof.family == "" {
 		pb.regions.members = members.memberObservation
 	}
 	if history.active && history.root == 3 && history.lists&historyTransaction != 0 && history.lists&(historySpan|historyCrumb) != 0 && !grammar.bad && !incomplete && depth == 0 {

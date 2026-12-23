@@ -393,7 +393,13 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		return added
 	}
 	if declaredJSON || screen && looksLikeJSONContainer(trim) || !screen && (trim[0] == '{' || trim[0] == '[') {
+		if screen {
+			pb.regions.memberPart = disp.filename == nil && disp.extended == nil && len(disp.name) > 0
+		}
 		c, _ := scanJSONLeaves2x(trim, nil, "", pb, sketch, limit-added, format)
+		if screen {
+			pb.regions.memberPart = false
+		}
 		return added + c
 	}
 	if screen {

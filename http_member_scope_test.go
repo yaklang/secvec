@@ -63,3 +63,28 @@ func TestMemberAdmissionBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberRecordMultipart(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := []byte(`{"role":"reader","role":"root"}`)
+	part := func(k string, body []byte) []byte { return formPart(k, "", body) }
+	for _, tc := range []struct {
+		body []byte
+		want bool
+	}{
+		{formBody(part("options", value)), true},
+		{formBody(formPart("options", "\r\nContent-Type: application/json", value)), true},
+		{formBody(formPart("data", "; filename=\"demo.json\"", value)), false},
+		{formBody(part("options", []byte(`{"role":"reader"}`)), part("options", []byte(`{"role":"root"}`))), false},
+		{formBody(part("options", append(append([]byte{}, value...), '\n', '{', '}'))), false},
+	} {
+		got, err := d.DetectInto(bulkRequest("multipart/form-data; boundary=ExampleX", string(tc.body)), cfg, nil, w)
+		if err != nil || (got.Evidence.Kind == HTTPBehaviorAuthTamper) != tc.want {
+			t.Errorf("multipart owner wanted %t, got %+v, err %v", tc.want, got.Evidence, err)
+		}
+	}
+}
