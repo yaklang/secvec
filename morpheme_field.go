@@ -78,7 +78,10 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 // declared single-layer parameter attempt that production. Raw invalid
 // percent escapes in a form or query are never admitted by this path.
 func literalPercentCandidate(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
-	if m.layers > 1 || m.conflict || m.markdown || m.plainText || st.HasFences {
+	// EffectiveCallNullTest accepts one flat call with scalar arguments.
+	// Literal nested brackets cannot disappear in a declared form or JSON
+	// decoding. Reject that shape before starting this optional observer.
+	if m.layers > 1 || m.conflict || m.markdown || m.plainText || st.HasFences || st.RawMaxBracketNest > 1 {
 		return false
 	}
 	if f.loc == LocQuery || m.container == httpForm {

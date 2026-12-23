@@ -1115,6 +1115,13 @@ func TestMorphemeLiteralPercentAdmission(t *testing.T) {
 	if !literalPercentCandidate(f, &m, &st) {
 		t.Fatal("missing declared candidate")
 	}
+	// A single, flat application can own its percentage. Nested data
+	// cannot be a complete member of this production on either track.
+	st.RawMaxBracketNest = 2
+	if literalPercentCandidate(f, &m, &st) {
+		t.Fatal("nested record admitted as a scalar call")
+	}
+	st.RawMaxBracketNest = 1
 	m.invalidEscapes = 1
 	if literalPercentCandidate(f, &m, &st) {
 		t.Fatal("malformed form")
