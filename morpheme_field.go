@@ -144,8 +144,32 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 			}
 		}
 	}
-	if d.family == "" && !m.unstable {
+	// The wire and value character classes may differ after an ordinary
+	// declared escape. Require a complete, single-layer transport proof
+	// before explaining that case. This path cannot recover an alert.
+	if d.family == "" && (!m.unstable || wireBase == 0 && m.layers == 1 && x.DeclaredTransportOnly()) {
 		d = w.families.explainField(x, v)
+		d.recover = false
+		if m.unstable {
+			switch d.family {
+			case ClassXSS:
+				if !activeMarkupSpan(x, v, d) {
+					return
+				}
+			case ClassXXE:
+				if !bindEntityDeclaration(x, &d) {
+					return
+				}
+			case ClassNoSQLiLDAPi:
+				if x.QuotedNameSigil(d.start) != '$' {
+					return
+				}
+			case ClassSSTI:
+				if closingDirective(x, d) {
+					return
+				}
+			}
+		}
 	}
 	if d.family == "" && transfer {
 		d = w.families.transferDecision(x, uint32(len(raw)))
@@ -167,6 +191,57 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if d.recover && c.islandAlert.Source == "" {
 		c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
 	}
+}
+
+// An XML prologue, document type or closing element can be the most
+// salient tag without being the evidence. Keep only an actual declaration.
+func bindEntityDeclaration(w *morpheme.Workspace, d *islandDecision) bool {
+	for i, a := range w.EffectiveAtomsForCheck() {
+		if a.Op != morpheme.OpLt {
+			continue
+		}
+		t, ok := w.DeclarationAt(i)
+		if !ok || !w.IdentifierIsFold(t.Head, "entity") {
+			continue
+		}
+		if !(t.Literals == 1 && w.IdentifierIsFold(t.Modifier, "system") || t.Literals == 2 && w.IdentifierIsFold(t.Modifier, "public")) {
+			continue
+		}
+		d.start, d.end, d.decoded = t.RawStart, t.RawEnd, t.Head.View != morpheme.ViewRaw
+		return true
+	}
+	return false
+}
+
+func closingDirective(w *morpheme.Workspace, d islandDecision) bool {
+	a := w.EffectiveAtomsForCheck()
+	for i, t := range a {
+		if t.RawStart == d.start && t.Roles&morpheme.RoleBraceOpen != 0 && i+1 < len(a) && a[i+1].Op == morpheme.OpDiv {
+			return true
+		}
+	}
+	return false
+}
+
+// A changed wire type and a tag name do not identify an active
+// attribute. Require a bound expression or a complete reduced call.
+// This check only constrains the new, transport-proven explanations.
+func activeMarkupSpan(w *morpheme.Workspace, v *PVec2x, d islandDecision) bool {
+	for _, b := range w.EffectiveLiteralBindings() {
+		if b.ElementStart == d.start && b.ElementEnd == d.end && executableAttribute(&b) {
+			return true
+		}
+	}
+	if v[DimPrimXSSTagDOM] == 0 {
+		return false
+	}
+	for _, c := range w.EffectiveComposites() {
+		if c.Kind == morpheme.CompFunctionCall && c.RawStart == d.start && c.RawEnd == d.end &&
+			c.Flags&(morpheme.CompFlagInsideDocFence|morpheme.CompFlagComplete) == morpheme.CompFlagComplete {
+			return true
+		}
+	}
+	return false
 }
 
 // Only pre-existing domain activations admit additional attribution work.

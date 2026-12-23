@@ -14,6 +14,7 @@ type derivedDecoder struct {
 	u8             utf8StreamState
 	declaredOnly   bool
 	pendingControl TransformMask
+	applied        TransformMask
 	presentation   [MaxCarryBytes]runeEvent
 	presentationN  uint8
 }
@@ -21,6 +22,7 @@ type derivedDecoder struct {
 func (dd *derivedDecoder) reset(mode InputMode, hypothesis bool, maxBytes uint32) {
 	dd.drv.reset(mode, hypothesis, maxBytes)
 	dd.presentationN = 0
+	dd.applied = 0
 	dd.pendingControl = 0
 	dd.pct = pctUTF8State{}
 	dd.u8.reset()
@@ -179,6 +181,7 @@ func (dd *derivedDecoder) emitVisible(ev runeEvent, emit func(runeEvent)) {
 	ev.transform |= dd.pendingControl
 	dd.pendingControl = 0
 	if ev.transform != 0 {
+		dd.applied |= ev.transform
 		dd.drv.changed = true
 	}
 	dd.drv.outBytes++

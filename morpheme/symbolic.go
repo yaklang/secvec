@@ -10,12 +10,27 @@ type SymbolicString struct {
 	name             [MaxVerifySpanBytes]byte
 	n, suffix        uint8
 	tuple, digits    bool
+	sigil            byte
 }
 
 func (s *SymbolicString) IsName() bool        { return s.n > 0 }
 func (s *SymbolicString) Is(word string) bool { return s.n != 0 && string(s.name[:s.n]) == word }
 func (s *SymbolicString) SameName(t *SymbolicString) bool {
 	return s.n != 0 && s.n == t.n && s.name == t.name
+}
+
+// QuotedNameSigil returns the single prefix symbol of an exact
+// contiguous quoted name at start. No prefix or unknown spelling is zero.
+func (w *Workspace) QuotedNameSigil(start uint32) byte {
+	_, _, values, ok := w.CompleteSymbolicField()
+	if ok {
+		for i := range values {
+			if values[i].RawStart == start {
+				return values[i].sigil
+			}
+		}
+	}
+	return 0
 }
 
 // DottedOctets yields exactly four canonical unsigned decimal octets.
@@ -123,6 +138,9 @@ func (ln *laneState) observeString(a Atom) {
 		copy(v.name[:], l.inlineBuf[:n])
 		v.n = n
 		return
+	}
+	if f := &l.literal; f.Len() == 2 && f.Punct(0) != 0 && !f.terms[0].gap && f.Word(1) && !f.terms[1].numeric && f.Joined(1) && !f.gap {
+		v.sigil = f.Punct(0)
 	}
 	if l.literal.Len() == 1 {
 		t := l.literal.terms[0]

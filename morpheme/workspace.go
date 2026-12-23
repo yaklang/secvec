@@ -432,6 +432,7 @@ func (w *Workspace) InsertTransportBoundary() {
 			if w.derived.drv.overflowed {
 				w.Status |= StatusOverflowViews | StatusPartial
 			}
+			w.derived.applied |= w.derived.pendingControl
 			w.derived.pendingControl = 0
 		}
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
@@ -461,8 +462,11 @@ func (w *Workspace) InsertTransportBoundary() {
 		ln.literals.length = 0
 		// A terminal field retains read-only names for its committed
 		// structures. The live reducer still starts with no symbols.
-		if w.curFieldID == 1 && ln.symbolCursor == 0 {
-			ln.sealedCount, ln.sealedEnd = ln.symbolCount, w.rawPos
+		if w.curFieldID == 1 {
+			ln.sealedEnd = w.rawPos
+			if ln.symbolCursor == 0 {
+				ln.sealedCount = ln.symbolCount
+			}
 		}
 		ln.symbolCount, ln.symbolCursor = 0, 0
 		ln.sequences.relation = CompositeAtom{}
@@ -854,6 +858,25 @@ func (w *Workspace) EffectiveLanguages() LanguageSummary {
 		return w.lanes[1].langSummary
 	}
 	return w.lanes[0].langSummary
+}
+
+// DeclaredTransportOnly reports that a complete, single field changed
+// only through the enclosing transport's decoding. A trailing control
+// that produces no rune is still a transformation. The byte distribution
+// of the spelling need not resemble the distribution of the value.
+func (w *Workspace) DeclaredTransportOnly() bool {
+	if !w.finished || !w.cfg.DeclaredOnly || !w.DerivedChanged() || w.Status.IsIncomplete() ||
+		w.Status&StatusInvalidEncoding != 0 || w.curFieldID > 1 || w.curFieldID == 1 && w.lanes[0].sealedEnd != w.rawPos {
+		return false
+	}
+	t := w.derived.applied | w.derived.pendingControl
+	switch w.cfg.Mode {
+	case ModeQuery, ModeForm:
+		return t != 0 && t & ^(TransformURLPercent|TransformFormPlus) == 0
+	case ModeJSON:
+		return t == TransformJSONEscape
+	}
+	return false
 }
 
 // DerivedChanged reports whether controlled decoding / compatibility folding altered the stream.
