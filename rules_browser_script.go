@@ -359,5 +359,14 @@ func browserExpression(b []byte) string {
 			return "callback_statement"
 		}
 	}
-	return p.flow()
+	if x := p.flow(); x != "" {
+		return x
+	}
+	if p.ignoredSanitizer() {
+		return "browser_original_html"
+	}
+	if p.framePolicy() {
+		return "scripted_frame"
+	}
+	return p.callbackSink()
 }

@@ -84,3 +84,35 @@ func TestBrowserSingleBinding(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserCallbackScope(t *testing.T) {
+	const cache = "caches.match('/entry').then((entry)=>fetch('https://assets.example.invalid/',"
+	const blob = "fetch('/file').then(r=>r.blob()).then(blob=>location=URL.createObjectURL("
+	const clean = "DOMPurify.sanitize(value,{ALLOWED_ATTR:['onload']}); image.innerHTML="
+	const frame = "document.createElement('iframe').setAttribute('sandbox',"
+	for _, r := range []struct {
+		s    string
+		want bool
+	}{
+		{cache + "{body:entry}))", true},
+		{cache + "{body:Entry}))", false},
+		{cache + "{body:entry.title}))", false},
+		{cache + "{data:{body:entry}}))", false},
+		{strings.Replace(cache, "https://assets.example.invalid/", "/local", 1) + "{body:entry}))", false},
+		{blob + "blob))", true},
+		{blob + "file))", false},
+		{strings.Replace(blob, "r.blob", "other.blob", 1) + "blob))", false},
+		{strings.Replace(blob, "location", "preview", 1) + "blob))", false},
+		{clean + "value", true},
+		{clean + "content", false},
+		{strings.Replace(clean, "onload", "alt", 1) + "value", false},
+		{strings.Replace(clean, "ALLOWED_ATTR", "IN_PLACE:true,ALLOWED_ATTR", 1) + "value", false},
+		{frame + "'allow-scripts allow-same-origin')", true},
+		{frame + "'allow-scripts')", false},
+		{frame + "'allow-scripts allow-same-origin-extra')", false},
+	} {
+		if got := browserExpression([]byte(r.s)); (got != "") != r.want {
+			t.Errorf("%q got %s want %v", r.s, got, r.want)
+		}
+	}
+}
