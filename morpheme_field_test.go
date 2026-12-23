@@ -538,3 +538,20 @@ func TestMorphemeDetachedChoiceExplanation(t *testing.T) {
 		}
 	}
 }
+
+func TestMeasuredOperandFields(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "json", "http"} {
+		for _, v := range []string{"page=77 AND LENGTH(current_database())>8", "page=76 AND LENGTH((SELECT user()))<8"} {
+			raw, field := islandRequest(t, mode, v)
+			_, sh, r, err := d.ShadowResultInto(raw, cfg, nil, w, HTTPInputComplete)
+			if err != nil || !r.Alert || r.Family != ClassSQLi || !r.Coverage.Complete || sh.WouldBlock() || r.Evidence.Start != bytes.Index(raw, field) || r.Evidence.End != bytes.Index(raw, field)+len(field) {
+				t.Errorf("%s %s alert=%v family=%s span=%v-%v block=%v err=%v", mode, v, r.Alert, r.Family, r.Evidence.Start, r.Evidence.End, sh.WouldBlock(), err)
+			}
+		}
+	}
+}

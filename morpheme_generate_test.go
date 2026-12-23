@@ -631,6 +631,31 @@ func authorizedGuards() ([]AuthorizedMorphemeSample, int) {
 		}
 		w.Scan(s.Payload, morpheme.DefaultConfig())
 		atoms := w.PrimaryAtoms()
+		// Reuse an actual nullary source from this training group. Only
+		// the source or its outer role changes in each contrast.
+		for j, a := range atoms {
+			if j+2 >= len(atoms) || !a.IsIdentifierLike() || atoms[j+1].Roles&morpheme.RoleParenOpen == 0 || atoms[j+2].Roles&morpheme.RoleParenClose == 0 || !metadataRoutine(w, a) || a.Transform != 0 {
+				continue
+			}
+			leaf := string(s.Payload[a.RawStart:a.RawEnd])
+			column, ordinary := names[i%len(names)], names[(i+1)%len(names)]
+			lhs, rhs := nums[i%len(nums)], nums[(i+1)%len(nums)]
+			for _, outer := range []string{"CHAR_LENGTH", "ORD", "SUBSTR"} {
+				args := ""
+				if outer == "SUBSTR" {
+					args = fmt.Sprintf(",%s,%s", rhs, lhs)
+				}
+				for _, edge := range []string{"", "'"} {
+					format := fmt.Sprintf("%s=%s%s OR %%s(%%s()%s)<=%s", column, lhs, edge, args, rhs)
+					pos := s
+					pos.Payload = []byte(fmt.Sprintf(format, outer, leaf))
+					for _, neg := range []string{fmt.Sprintf(format, outer, ordinary), fmt.Sprintf(format, ordinary, leaf)} {
+						train = append(train, pos, AuthorizedMorphemeSample{Payload: []byte(neg), GroupKey: s.GroupKey, Label: "other", IsHardNegative: true})
+					}
+				}
+			}
+			break
+		}
 		for j, a := range atoms {
 			if j == 0 || atoms[j-1].Roles&morpheme.RoleParenOpen == 0 || a.Roles&morpheme.RoleProjection == 0 || a.Transform != 0 {
 				continue

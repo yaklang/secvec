@@ -445,6 +445,9 @@ func guardFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDi
 	if c, ok := w.EffectiveProjectedChoice(); ok {
 		return projectGuard(c, mv)
 	}
+	if c, ok := w.EffectiveCallPredicate(); ok {
+		return projectCallPredicate(w, c, mv)
+	}
 	s, _ := w.EffectiveScalarExpression()
 	return projectScalarExpression(s, mv)
 }
@@ -491,6 +494,68 @@ func projectScalarExpression(s morpheme.ScalarExpression, mv *morpheme.Semantic1
 		v[9] = 1
 	}
 	return
+}
+
+// These roles belong to the SQL domain. Only the symbols bound to the
+// innermost query and its enclosing measurement can supply them.
+func metadataRoutine(w *morpheme.Workspace, a morpheme.Atom) bool {
+	for _, name := range [...]string{"database", "schema", "version", "user", "current_user", "session_user", "system_user", "current_database", "current_schema", "db_name", "suser_sname", "user_name"} {
+		if w.IdentifierIsFold(a, name) {
+			return true
+		}
+	}
+	return false
+}
+func measuredValue(w *morpheme.Workspace, a morpheme.Atom) bool {
+	for _, name := range [...]string{"length", "char_length", "character_length", "octet_length", "bit_length", "len", "datalength", "ascii", "ord", "unicode", "substring", "substr", "mid", "left", "right", "hex"} {
+		if w.IdentifierIsFold(a, name) {
+			return true
+		}
+	}
+	return false
+}
+
+func projectCallPredicate(w *morpheme.Workspace, c morpheme.CallPredicate, mv *morpheme.Semantic128) (x [islandDims]float32) {
+	projectCore(x[:], mv)
+	v := x[coreSemanticDims:]
+	v[10] = 1
+	if c.NamedInput {
+		v[11] = 1
+	}
+	if c.Escaped || c.Terminated {
+		v[12] = 1
+	}
+	if c.Projection {
+		v[13] = 1
+	}
+	if c.Depth > 2 {
+		v[14] = 1
+	}
+	if c.Parameters != 0 {
+		v[15] = 1
+	}
+	if metadataRoutine(w, c.Leaf) {
+		v[16] = 1
+	}
+	if measuredValue(w, c.Outer) {
+		v[17] = 1
+	}
+	if v[16] != 0 && v[17] != 0 && (c.Escaped || c.Projection || c.NamedInput) {
+		v[18] = 1
+	}
+	return
+}
+
+func (trace *familyTrace) callPredicateDecision(w *morpheme.Workspace, c morpheme.CallPredicate) islandDecision {
+	mv := w.ProjectContentVector()
+	x := projectCallPredicate(w, c, &mv)
+	if x[coreSemanticDims+18] == 0 {
+		return islandDecision{}
+	}
+	if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
+		return islandDecision{start: c.RawStart, end: c.RawEnd, decoded: c.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true}
+	}
+	return islandDecision{}
 }
 
 func (trace *familyTrace) scalarDecision(w *morpheme.Workspace) islandDecision {

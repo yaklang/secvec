@@ -171,6 +171,11 @@ func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDeci
 			return d
 		}
 	}
+	if c, ok := w.EffectiveCallPredicate(); ok {
+		if d := trace.callPredicateDecision(w, c); d.recover {
+			return d
+		}
+	}
 	if d := trace.scalarDecision(w); d.recover {
 		return d
 	}

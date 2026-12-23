@@ -46,6 +46,8 @@ type laneState struct {
 	symbols      [MaxSymbolSlots]SymbolEntry
 	symbolCount  uint8
 	symbolCursor uint8
+	sealedCount  uint8
+	sealedEnd    uint32
 
 	// Incremental O(1) statistical accumulators for fast vector projection
 	atomHist        [NumAtomKinds]uint32
@@ -279,6 +281,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.islandCount = 0
 	ln.symbolCount = 0
 	ln.symbolCursor = 0
+	ln.sealedCount, ln.sealedEnd = 0, 0
 
 	ln.atomHist = [NumAtomKinds]uint32{}
 	ln.famHist = [NumAtomFamilies]uint32{}
@@ -456,6 +459,11 @@ func (w *Workspace) InsertTransportBoundary() {
 		ln.projection.step = projOff
 		ln.calls.cancel()
 		ln.literals.length = 0
+		// A terminal field retains read-only names for its committed
+		// structures. The live reducer still starts with no symbols.
+		if w.curFieldID == 1 && ln.symbolCursor == 0 {
+			ln.sealedCount, ln.sealedEnd = ln.symbolCount, w.rawPos
+		}
 		ln.symbolCount, ln.symbolCursor = 0, 0
 		ln.sequences.relation = CompositeAtom{}
 		ln.fences.unclosed = ln.fences.unclosed || ln.fences.open != 0

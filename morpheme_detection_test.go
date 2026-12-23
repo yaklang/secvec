@@ -660,3 +660,29 @@ func TestMorphemeWholeScalars(t *testing.T) {
 		}
 	}
 }
+
+func TestMeasuredOperandNeedsBoundSource(t *testing.T) {
+	var o islandObserver
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"page=77 AND LENGTH(current_database())>8", true},
+		{"77' OR ASCII(SUBSTRING(VERSION(),3,2))>=55-- -", true},
+		{"page=76 AND LENGTH((SELECT user()))<8", true},
+		{"page=77 AND LENGTH(display_name())>8", false},
+		{"page=77 AND compute(user())>8", false},
+		{"page=77 AND LENGTH(user)>8", false},
+		{"LENGTH(user())>8", false},
+		{"page=77 AND length(display_name())>8 OR user()", false},
+		{"page=77 && length(user())>8", false},
+		{"page=77 AND length(user(anonymous))>8", false},
+	} {
+		w := o.read([]byte(tc.v), morpheme.ModePayload)
+		d := (*familyTrace)(nil).islandDecisionFor(w)
+		if d.recover != tc.want || d.recover && (!d.contextual || d.family != ClassSQLi || d.end <= d.start || int(d.end) > len(tc.v)) {
+			c, ok := w.EffectiveCallPredicate()
+			t.Errorf("%s %v ok=%t source=%t measure=%t", tc.v, d, ok, metadataRoutine(w, c.Leaf), measuredValue(w, c.Outer))
+		}
+	}
+}

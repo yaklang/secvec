@@ -82,8 +82,23 @@ func (s *SymbolicString) shape(f *LiteralForm) {
 // IdentifierIs compares a symbol against the exact bytes in the atom's
 // own lane. A missing or partial symbol is never proof of spelling.
 func (w *Workspace) IdentifierIs(a Atom, name string) bool {
-	id, n := w.lanes[w.laneIndex(a.View)].targetName(a)
+	id, n := w.identifierName(a)
 	return n != 0 && string(id[:n]) == name
+}
+
+func (w *Workspace) identifierName(a Atom) ([MaxVerifySpanBytes]byte, uint8) {
+	ln := &w.lanes[w.laneIndex(a.View)]
+	if w.finished && w.curFieldID == 1 && a.FieldID == 0 && w.rawPos == ln.sealedEnd && !w.Status.IsIncomplete() {
+		return ln.verifiedName(a, ln.sealedCount)
+	}
+	return ln.targetName(a)
+}
+
+// IdentifierIsFold compares a verified symbol against a lowercase ASCII
+// grammar name. It leaves the original spelling and identity intact.
+func (w *Workspace) IdentifierIsFold(a Atom, name string) bool {
+	id, n := w.identifierName(a)
+	return n != 0 && eqFoldSlice(id[:n], name)
 }
 
 type stringTable struct {
