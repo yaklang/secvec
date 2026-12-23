@@ -153,6 +153,7 @@ const (
 	lexBlockComment // /* ... */
 	lexLineComment  // -- ... or # ... or // ... until \n
 	lexOperator     // 1-2 char operator lookahead (<, >, =, !, &, |, :, -, +, /, $, {)
+	lexPercentHex   // one hex digit after a percent from a declared escape
 )
 
 const maxQuoteLookahead = 48
@@ -235,6 +236,7 @@ type laneLexer struct {
 
 	// 1-2 character operator lookahead
 	opFirst     rune
+	percentHex  runeEvent
 	opRawStart  uint32
 	opRawEnd    uint32
 	opViewStart uint32
@@ -468,7 +470,29 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			l.pendBound.Transform |= ev.transform
 			return
 
+		case lexPercentHex:
+			if ev.r < 128 && hexVal(byte(ev.r)) >= 0 {
+				// A triplet survived the declared transform. Retain its
+				// original interval as opaque syntax. Do not decode a
+				// second time or fold an expression through the triplet.
+				l.mode = lexIdle
+				l.pendBound.KindMask |= BoundEncodingEscape
+				l.pendBound.Flags |= BoundFlagAmbiguous | BoundFlagLowersConfidence | BoundFlagHardBarrier
+				l.pendBound.Flags &^= BoundFlagAllowsCombine
+				w.emitLaneAtom(l, Atom{Kind: AtomEscapeSequence, Roles: RoleEscape, View: l.view,
+					Transform: l.opTransform | l.percentHex.transform | ev.transform,
+					Flags:     AtomFlagComplete | AtomFlagMappingExact, RawStart: l.opRawStart, RawEnd: ev.rawEnd,
+					ViewStart: l.opViewStart, ViewEnd: vEnd, ByteLen: uint16(ev.rawEnd - l.opRawStart),
+					FieldID: l.fieldID, ScopeID: l.scopeID})
+				return
+			}
+			w.flushPercentPrefix(l)
+			continue
 		case lexOperator:
+			if l.opFirst == '%' && ev.r < 128 && hexVal(byte(ev.r)) >= 0 {
+				l.percentHex, l.mode = ev, lexPercentHex
+				return
+			}
 			if w.tryCombineTwoCharOperator(l, ev, vStart, vEnd) {
 				return
 			}
@@ -809,6 +833,12 @@ func (w *Workspace) feedIdleRune(l *laneLexer, ev runeEvent, vStart, vEnd uint32
 			op = OpMul
 			roles = RoleArithOp | RoleWildcard | RolePrefixOp
 		case '%':
+			// Numeric lhs retains modulo precedence. Only an escaped
+			// percent in a declared transport may start a residual escape.
+			if w.cfg.DeclaredOnly && ev.transform&TransformURLPercent != 0 && l.prevAtomFam != FamilyNumeric {
+				l.startOperator(r, ev, vStart, vEnd, fullwidthFlag)
+				return
+			}
 			op = OpMod
 			roles = RoleArithOp | RoleVarSigil
 		case '^':
@@ -1036,6 +1066,16 @@ func (w *Workspace) tryCombineTwoCharOperator(l *laneLexer, ev runeEvent, vStart
 	return true
 }
 
+// An incomplete triplet is the ordinary operator and one already buffered
+// digit. Feed that digit once at its own position, including at EOF.
+func (w *Workspace) flushPercentPrefix(l *laneLexer) {
+	pos, digit := l.viewPos, l.percentHex
+	l.viewPos, l.mode = l.opViewEnd, lexOperator
+	w.flushPendingOperator(l)
+	w.feedLaneRune(l, digit)
+	l.viewPos = pos
+}
+
 func (w *Workspace) flushPendingOperator(l *laneLexer) {
 	if l.mode != lexOperator {
 		return
@@ -1047,6 +1087,8 @@ func (w *Workspace) flushPendingOperator(l *laneLexer) {
 	roles := RoleNone
 
 	switch r {
+	case '%':
+		kind, op, roles = AtomArithmeticOp, OpMod, RoleArithOp|RoleVarSigil
 	case '+':
 		kind, op, roles = AtomArithmeticOp, OpAdd, RoleArithOp|RolePrefixOp|RoleRegexMeta
 	case '-':
@@ -1875,6 +1917,9 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 
 func (w *Workspace) flushInFlightToken(l *laneLexer, vPos, rawPos uint32) {
 	switch l.mode {
+	case lexPercentHex:
+		w.flushPercentPrefix(l)
+		w.flushInFlightToken(l, vPos, rawPos)
 	case lexOperator:
 		w.flushPendingOperator(l)
 	case lexNumber:

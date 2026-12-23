@@ -201,6 +201,7 @@ type exprStackNode struct {
 	member          bool
 	keyStart        uint32
 	parent          recordPrefix
+	argument        argumentPrefix
 }
 
 type delimiterEdge struct {
@@ -911,7 +912,8 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 	}
 
 	// 8. Operators (Arithmetic, Comparison, Logical, MemberAccess, Assignment, ColonKV, Pipe)
-	if atom.Op == OpDiv && w.reduceRelativeSegment(laneIdx, atom) {
+	if (atom.Op == OpDiv || atom.Kind == AtomEscape && atom.Roles&RolePathSlash != 0) &&
+		w.reduceRelativeSegment(laneIdx, atom) {
 		return
 	}
 	prec := operatorPrecedence(atom.Op, atom.Roles)
@@ -1060,6 +1062,15 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 					decoded: opNode.decoded || rhs.decoded,
 					inFence: opNode.inFence || rhs.inFence,
 				})
+				continue
+			}
+
+			if opNode.op == OpAssign && opNode.member && opNode.prec >= minPrec {
+				key := exprStackNode{itemKind: stkOperand, roles: RoleIdentifier, val: opNode.val,
+					rawStart: opNode.keyStart, rawEnd: opNode.rawStart, fieldID: opNode.fieldID, scopeID: opNode.scopeID}
+				rhs := sr.stack[d-1]
+				sr.depth -= 2
+				w.applyBinaryReduction(laneIdx, key, opNode, rhs, notifyObservers)
 				continue
 			}
 

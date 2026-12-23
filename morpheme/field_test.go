@@ -306,3 +306,95 @@ func TestDeclaredTransportIsLexicalUntilDecoded(t *testing.T) {
 		t.Fatal("lexical budget missing")
 	}
 }
+
+func TestBoundedNamedScopesAndPathSegments(t *testing.T) {
+	w := NewWorkspace()
+	for _, tc := range []struct {
+		input string
+		kind  CompositeKind
+		want  int
+	}{
+		{"tree/" + strings.Repeat("..\\src/", 20) + "view.txt", CompPathSequence, 20},
+		{strings.Repeat("node { ", 22) + "item" + strings.Repeat(" }", 22), CompGroupExpr, 22},
+		{strings.Repeat("call(field:=", 11) + "item" + strings.Repeat(")", 11), CompAssignmentExpr, 11},
+	} {
+		w.Reset(DefaultConfig())
+		for i := 0; i < len(tc.input); i++ {
+			w.FeedChunk([]byte(tc.input[i : i+1]))
+		}
+		w.Finish()
+		got := 0
+		for _, c := range w.EffectiveComposites() {
+			if c.RawEnd > uint32(len(tc.input)) || c.RawEnd <= c.RawStart {
+				t.Fatalf("invalid span %+v", c)
+			}
+			if c.Kind == tc.kind {
+				got++
+			}
+		}
+		if w.Status.HasOverflow() || w.Ledger.PeakStackDepth > MaxExprStackDepth || got < tc.want || w.EffectiveFragments().Has(FragUnmatchedDelimiter) {
+			t.Errorf("kind=%v count=%d, status=%d depth=%d", tc.kind, got, w.Status, w.Ledger.PeakStackDepth)
+		}
+	}
+	in := "pick(key:=value(2)+3,other:=7)"
+	w.Scan([]byte(in), DefaultConfig())
+	var spans []string
+	for _, c := range w.EffectiveComposites() {
+		if c.Kind == CompAssignmentExpr {
+			spans = append(spans, in[c.RawStart:c.RawEnd])
+		}
+	}
+	if strings.Join(spans, ";") != "key:=value(2)+3;other:=7" {
+		t.Errorf("premature assignment binding %v", spans)
+	}
+	for _, pref := range []string{"call(name:=", "block { ", "(", "(2 + "} {
+		w.Scan([]byte(strings.Repeat(pref, 48)+"x"), DefaultConfig())
+		if !w.Status.HasOverflow() || !w.Status.IsIncomplete() {
+			t.Fatalf("true nesting escaped the cap for %q", pref)
+		}
+	}
+}
+
+func TestResidualPercentIsOpaqueAtDeclaredDepth(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Mode, cfg.DeclaredOnly = ModeQuery, true
+	w := NewWorkspace()
+	for _, tc := range []struct {
+		input            string
+		residual, modulo int
+	}{
+		{"a%2520b%2500c", 2, 0},
+		{"a%25AB", 1, 0},
+		{"a%25F", 0, 1},
+		{"a%252", 0, 1},
+		{"a%25Fx", 0, 1},
+		{"7%2520=7", 0, 1},
+		{"7%253=1", 0, 1},
+		{"a%20b", 0, 0},
+	} {
+		x := []byte(tc.input)
+		for split := 0; split <= len(x); split++ {
+			w.Reset(cfg)
+			w.FeedChunk(x[:split])
+			w.FeedChunk(x[split:])
+			w.Finish()
+			trips, mods := 0, 0
+			atoms, bounds := w.DerivedAtoms(), w.DerivedBoundaries()
+			for j, a := range atoms {
+				if a.Op == OpMod {
+					mods++
+				}
+				if a.Kind == AtomEscapeSequence {
+					trips++
+					if a.RawEnd-a.RawStart != 5 || a.Transform&TransformURLPercent == 0 ||
+						bounds[j].KindMask&BoundEncodingEscape == 0 || !bounds[j].BlocksReduction() {
+						t.Fatalf("escape origin %q %+v", tc.input, a)
+					}
+				}
+			}
+			if w.Status.IsIncomplete() || len(atoms) == 0 || atoms[len(atoms)-1].RawEnd != uint32(len(x)) || trips != tc.residual || mods != tc.modulo {
+				t.Fatalf("%q split=%d status=%d trips=%d mod=%d", x, split, w.Status, trips, mods)
+			}
+		}
+	}
+}

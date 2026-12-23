@@ -126,11 +126,27 @@ func (ln *laneState) prepareShift(node *exprStackNode) {
 			node.decoded = node.decoded || prev.decoded
 			node.inFence = node.inFence || prev.inFence
 			s.depth--
+			// A call may be the first term of a named argument. Suspend
+			// its assignment while parsing the independent argument list.
+			if node.callee && s.depth > 0 {
+				op := &s.stack[s.depth-1]
+				if op.itemKind == stkOperator && op.op == OpAssign && op.member {
+					node.argument = argumentPrefix{start: op.rawStart, end: op.rawEnd, key: op.keyStart, slot: op.val.SymSlot,
+						lowConf: op.lowConf, decoded: op.decoded, inFence: op.inFence}
+					s.depth--
+				}
+			}
 			return
 		}
 		if prev.itemKind == stkOperand && node.roles&RoleBraceOpen != 0 {
 			// A completed preceding sibling is not an operand of a block.
+			// A named child scope has the same pending delimiters as a
+			// record member, but no key/value relation or arithmetic value.
+			named := prev.roles&RoleIdentifier != 0 && prev.compKind == CompNone
 			s.depth--
+			if named && s.depth > 0 {
+				s.foldRecordPath(node)
+			}
 			return
 		}
 		if d < 2 || prev.itemKind != stkOperator || s.stack[d-2].itemKind != stkOperand ||
@@ -168,6 +184,19 @@ func (ln *laneState) prepareShift(node *exprStackNode) {
 			s.depth--
 		}
 	case stkOperator:
+		// A named argument begins with a single completed name. Store it
+		// on its assignment until the RHS has reduced at normal precedence.
+		// This leaves one pending operator per binding even for nested calls.
+		if node.op == OpAssign && d >= 2 && s.stack[d-2].itemKind == stkOpenDelim &&
+			prev.itemKind == stkOperand && prev.compKind == CompNone && prev.val.Kind == absSymbol &&
+			prev.fieldID == node.fieldID && prev.scopeID == node.scopeID {
+			node.member, node.keyStart, node.val = true, prev.rawStart, prev.val
+			node.lowConf = node.lowConf || prev.lowConf
+			node.decoded = node.decoded || prev.decoded
+			node.inFence = node.inFence || prev.inFence
+			s.depth--
+			return
+		}
 		if prev.itemKind != stkOperator {
 			return
 		}
@@ -203,8 +232,8 @@ func matchesCloser(open, close RoleMask) bool {
 		open&RoleBraceOpen != 0 && close&RoleBraceClose != 0
 }
 
-// An object immediately introducing a child record through its first
-// key has no pending expression. Keep the outer delimiter as a single
+// An object immediately introducing a named block or a child record
+// has no pending expression. Keep the outer delimiter as a single
 // source prefix on the child's frame. This is not recursive: a frame can
 // own at most one such prefix, never a call, list or pending operator.
 type recordPrefix struct {
@@ -214,7 +243,7 @@ type recordPrefix struct {
 
 func (s *shiftReduceState) foldRecordPath(child *exprStackNode) {
 	parent := &s.stack[s.depth-1]
-	if child.op != OpColonKV || child.roles != RoleBraceOpen || parent.itemKind != stkOpenDelim ||
+	if (child.op != OpColonKV && child.op != OpNone) || child.roles != RoleBraceOpen || parent.itemKind != stkOpenDelim ||
 		parent.roles != RoleBraceOpen || parent.member && parent.op != OpColonKV ||
 		parent.argCount != 0 || parent.looseOperand || parent.parent.end != 0 ||
 		parent.fieldID != child.fieldID || parent.scopeID+1 != child.scopeID {
@@ -225,10 +254,28 @@ func (s *shiftReduceState) foldRecordPath(child *exprStackNode) {
 	s.depth--
 }
 
+// A named assignment pending before a call. The destination is a symbol,
+// never a numeric operand. Only one name can be saved on each call.
+type argumentPrefix struct {
+	start, end, key           uint32
+	slot                      uint8
+	lowConf, decoded, inFence bool
+}
+
 // Restore the parent before consuming the next sibling or closing brace.
 // Each delimiter and member still emits its own original raw span.
 func (s *shiftReduceState) popGroup(idx int, group exprStackNode) {
 	s.depth = uint8(idx)
+	if a := group.argument; a.end != 0 {
+		// Restore into the slot just vacated, before the caller pushes
+		// its result. Subsequent arithmetic still belongs to the RHS.
+		s.stack[idx] = exprStackNode{itemKind: stkOperator, op: OpAssign, roles: RoleAssignOp, member: true,
+			prec: operatorPrecedence(OpAssign, RoleAssignOp), keyStart: a.key, rawStart: a.start, rawEnd: a.end,
+			val: AbstractValue{Kind: absSymbol, SymSlot: a.slot}, fieldID: group.fieldID, scopeID: group.scopeID,
+			lowConf: a.lowConf, decoded: a.decoded, inFence: a.inFence}
+		s.depth++
+		return
+	}
 	p := group.parent
 	if p.end == 0 {
 		return
