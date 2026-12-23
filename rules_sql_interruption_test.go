@@ -74,3 +74,28 @@ func TestSQLClauseEntry(t *testing.T) {
 		}
 	}
 }
+
+func TestInterruptedIntegerRelations(t *testing.T) {
+	for _, gap := range []string{" ", "\t", "/**/", " /* gap */ "} {
+		for _, op := range []string{"=", "<>", "<=", ">", "!="} {
+			s := "item'" + gap + "or" + gap + "63" + op + "71" + gap + "and" + gap + "2<54"
+			for _, end := range []string{"--", " ----", " /*--", "#"} {
+				if ok, changed := interruptedClause([]byte(s + end)); !ok || changed {
+					t.Errorf("lost complete comparison %q", s+end)
+				}
+			}
+		}
+	}
+	for _, v := range []string{
+		"item' or 63=71 and 2<54", "item' or 63=71 and --", "item' or 63=71 and 2<--",
+		"item' or 63=71 and 2<54 px--", "item' or 63=71/**/and'2'='54'--",
+		"item' or 63=71 ANDY 2<54--", "item' or 63=71 and 2<54-- heading",
+		"item' or 63=71 /*open and 2<54--", "item' or 63=71 and\n2<54--",
+		"item' or 63=71 and 2<54)---", "item' or 63=71 AND 2<54--/*/*/*/*",
+		"63=71 and 2<54--", "item' or 63=71/*note*/ 2<54--",
+	} {
+		if ok, _ := interruptedClause([]byte(v)); ok {
+			t.Errorf("partial or unrelated comparison %q", v)
+		}
+	}
+}

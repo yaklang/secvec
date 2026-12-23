@@ -9,6 +9,14 @@ func interruptedClause(b []byte) (ok, transformed bool) {
 		return false, false
 	}
 	head, stop := sqlCommentEdge(b)
+	// A comment opener can itself be followed by delimiter punctuation.
+	// Consume only an adjacent, bounded run. Do not discard prose beyond
+	// a comment, trim through a quoted value or join two operands.
+	if stop {
+		for j := 1; j < 4 && (sliceHasSuffixASCII(head, "--") || sliceHasSuffixASCII(head, "/*")); j++ {
+			head = trimScalar(head[:len(head)-2])
+		}
+	}
 	if !stop {
 		head = trimScalar(b)
 		// An unexpanded form space is meaningful only immediately
@@ -39,7 +47,7 @@ func interruptedClause(b []byte) (ok, transformed bool) {
 		// A numeric quote and a line comment must both be present.
 		return numeric && stop && head[i] == '\'' && !sliceHasSuffixASCII(trimScalar(b), "/*"), false
 	}
-	if !trimWSLUT[s.p[0]] {
+	if !s.relationGap() {
 		return false, false
 	}
 	if stop && numeric && (s.take("asc") || s.take("desc")) {
@@ -54,12 +62,11 @@ func interruptedClause(b []byte) (ok, transformed bool) {
 		}
 		transformed = true
 	}
-	if len(s.p) < 2 || !trimWSLUT[s.p[0]] {
+	if !s.relationGap() || len(s.p) == 0 {
 		return false, false
 	}
-	s.skip()
-	if len(s.p) == 0 {
-		return false, false
+	if stop && jsonDigit(s.p[0]) && !transformed {
+		return s.integerRelations(), false
 	}
 	if s.p[0] == '\'' || s.p[0] == '"' {
 		quote := s.p[0]
@@ -75,4 +82,30 @@ func interruptedClause(b []byte) (ok, transformed bool) {
 	}
 	s.skip()
 	return len(s.p) == 0, transformed
+}
+
+// The caller has established a value boundary, a boolean connector and
+// the end of the clause. Require an entire typed comparison on each
+// side of every further connector. The constants need not be equal.
+func (s *sqlScalarReader) integerRelations() bool {
+	for {
+		if !s.ordinal() || !s.comparison() || !s.ordinal() {
+			return false
+		}
+		if len(s.p) == 0 {
+			return true
+		}
+		if !s.relationGap() || !(s.take("and") || s.take("or") || s.take("xor")) || !s.relationGap() {
+			return false
+		}
+	}
+}
+
+func (s *sqlScalarReader) relationGap() bool {
+	n := len(s.p)
+	s.skip()
+	for s.separator() {
+		s.skip()
+	}
+	return len(s.p) < n
 }
