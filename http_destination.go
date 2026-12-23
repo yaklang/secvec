@@ -29,7 +29,7 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 		}
 		var dst [maxProofBytes]byte
 		if value, ok := decodeJSONField(raw, dst[:0], false); ok {
-			p := destinationProof(value, use)
+			p := destinationProof(value, use, w.frame.batch.wireIntegrity.firstHost)
 			if p.family == "" && len(value) != 0 && value[0] == '\\' {
 				p = concealedEndpoint(value)
 			}
@@ -39,7 +39,7 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 		}
 		return
 	}
-	p, tr := destinationTrack(raw, sc, use)
+	p, tr := destinationTrack(raw, sc, use, w.frame.batch.wireIntegrity.firstHost)
 	if p.family != "" && (tr == ragel.TrackRaw || !st.QueryPlusDecoded && (st.URLEncBytes == 0 || f.loc == LocQuery || m.container == httpForm)) {
 		w.recordDestination(index, f.loc, p, tr)
 	}

@@ -10,14 +10,17 @@ const (
 	navigationDestination
 )
 
-func destinationProof(b []byte, use destinationUse) scalarProof {
+func destinationProof(b []byte, use destinationUse, origin []byte) scalarProof {
 	if len(b) < 6 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
 	if internalEndpoint(b, use) {
 		return scalarProof{ClassSSRF, "internal_endpoint"}
 	}
-	if edge := navigationEdge(b, use); edge != "" {
+	if edge := navigationEdge(b, use, origin); edge != "" {
+		if edge == "delegated_service" {
+			return scalarProof{ClassSSRF, edge}
+		}
 		return scalarProof{ClassOpenRedirect, edge}
 	}
 	return scalarProof{}

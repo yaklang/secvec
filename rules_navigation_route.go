@@ -49,14 +49,16 @@ func delegatedNavigation(origin, tail []byte, application bool) string {
 		path = path[i+1:]
 	}
 	dispatch := application || routingKey(path) || eqFoldASCII(path, "go") || eqFoldASCII(path, "out") || eqFoldASCII(path, "open") || eqFoldASCII(path, "jump") || eqFoldASCII(path, "webview")
+	// A nested link inside an unrelated parameter collection is often
+	// analytics or an authentication flow. Require a dispatcher or a
+	// single, unambiguous navigation instruction.
+	collection := !dispatch && findByte(query, '&') >= 0
+	external := false
 	for len(query) > 0 {
 		pair, next, _ := takeOperand(query, '&')
 		query = next
 		key, value, _ := takeOperand(pair, '=')
 		if len(value) == 0 {
-			continue
-		}
-		if !dispatch && eqFoldASCII(key, "target") {
 			continue
 		}
 		if !routingKey(key) && !(dispatch && (eqFoldASCII(key, "url") || eqFoldASCII(key, "uri") || eqFoldASCII(key, "to") || eqFoldASCII(key, "u"))) {
@@ -70,6 +72,12 @@ func delegatedNavigation(origin, tail []byte, application bool) string {
 			}
 			value = buf[:n]
 		}
+		if internalEndpoint(value, fetchDestination) {
+			return "delegated_service"
+		}
+		if collection || !dispatch && eqFoldASCII(key, "target") {
+			continue
+		}
 		r, valid := readNavigation(value, navigationDestination)
 		if !valid || len(origin) > 0 && sameNavigationDomain(origin, r.host) {
 			continue
@@ -77,13 +85,17 @@ func delegatedNavigation(origin, tail []byte, application bool) string {
 		if !application && !r.relative && !r.irregular && !r.userinfo && (eqFoldASCII(key, "redirect_uri") || eqFoldASCII(key, "callback")) {
 			continue
 		}
+		external = true
+	}
+	if external {
 		return "delegated_authority"
 	}
 	return ""
 }
 
 // A shared DNS namespace alone does not establish an external transfer.
-// Do not truncate IP addresses to two labels or compare by string prefix.
+// This is a weak signal, never a trust decision. Preserve IP literals,
+// and don't treat two-label country-code namespaces as site names.
 func sameNavigationDomain(a, b []byte) bool {
 	if asciiEqualFoldHost(a, b) {
 		return true
@@ -97,7 +109,11 @@ func sameNavigationDomain(a, b []byte) bool {
 		if i <= 0 || jsonDigit(host[len(host)-1]) {
 			return host
 		}
-		return host[findLastByte(host[:i], '.')+1:]
+		j := findLastByte(host[:i], '.')
+		if len(host)-i == 3 && i-j <= 4 && j > 0 {
+			j = findLastByte(host[:j], '.')
+		}
+		return host[j+1:]
 	}
 	return asciiEqualFoldHost(suffix(a), suffix(b))
 }

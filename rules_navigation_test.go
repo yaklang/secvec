@@ -43,7 +43,7 @@ func TestNavigationRoleAndSeparators(t *testing.T) {
 		{"see //remote.invalid/page", navigationDestination, ""},
 		{"//remote.invalid/page note", navigationDestination, ""},
 	} {
-		if got := navigationEdge([]byte(row.value), row.role); got != row.want {
+		if got := navigationEdge([]byte(row.value), row.role, nil); got != row.want {
 			t.Errorf("%q role %d got %q want %q", row.value, row.role, got, row.want)
 		}
 	}
@@ -60,6 +60,10 @@ func TestNavigationDelegation(t *testing.T) {
 		{"https://app.example/login?next=https://app.example:443/path", false},
 		{"https://app.example/login#?next=https://remote.invalid/", false},
 		{"https://app.example/search?url=https://remote.invalid/", false},
+		{"https://app.example/track?next=https://remote.invalid/&id=2", false},
+		{"https://app.example/login?state=ok&next=http://127.0.0.1:6379/info", true},
+		{"https://portal.example.co.uk/out?dest=https://shop.other.co.uk", true},
+		{"https:analytics.invalid/landing", false},
 		{"https://app.example/image?target=https://remote.invalid/item&width=20", false},
 		{"https://auth.example/authorize?redirect_uri=https://client.invalid/cb&state=x", false},
 		{"https://auth.example/authorize?redirect_uri=https://client.invalid/cb", false},
@@ -75,8 +79,25 @@ func TestNavigationDelegation(t *testing.T) {
 		{"view-source:/local", false},
 		{"Read feed:https://docs.example/rss", false},
 	} {
-		if got := navigationEdge([]byte(tc.value), incidentalDestination); (got != "") != tc.want {
+		if got := navigationEdge([]byte(tc.value), incidentalDestination, nil); (got != "") != tc.want {
 			t.Errorf("%q got %q", tc.value, got)
+		}
+	}
+}
+
+func TestNavigationHostAndServiceBoundary(t *testing.T) {
+	origin := []byte("store.catalog.example")
+	for _, row := range []struct {
+		link, family string
+	}{
+		{"//images.catalog.example/?lang=de", ""},
+		{"//images.catalog.example.outside.invalid/", ClassOpenRedirect},
+		{"https://catalog.example/out?next=http://127.0.0.1:6379/info", ClassSSRF},
+		{"https://catalog.example/out?next=https://other.invalid&return=http://127.0.0.1:6379/info", ClassSSRF},
+		{"https://catalog.example/out?title=http://127.0.0.1:6379/info", ""},
+	} {
+		if got := destinationProof([]byte(row.link), navigationDestination, origin); got.family != row.family {
+			t.Errorf("%q got %+v", row.link, got)
 		}
 	}
 }

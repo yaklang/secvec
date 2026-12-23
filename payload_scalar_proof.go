@@ -9,20 +9,20 @@ type scalarProof struct {
 	family, chain string
 }
 
-func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse) (scalarProof, ragel.TrackKind) {
+func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse, origin []byte) (scalarProof, ragel.TrackKind) {
 	st := &sc.Stats
 	if len(raw) < 6 || len(raw) > maxProofBytes*3 || st.NullBytes != 0 || st.HasFences {
 		return scalarProof{}, ragel.TrackRaw
 	}
 	const syntax = 1<<':' | 1<<'/'
 	if st.RawByteMask[0]&syntax != 0 || st.Backslashes != 0 || st.HighBytes != 0 {
-		if p := destinationProof(raw, use); p.family != "" {
+		if p := destinationProof(raw, use, origin); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
 	if st.HasDecoded && st.NormLen > 0 && (st.NormByteMask[0]&syntax != 0 || st.Backslashes != 0 || st.NormHighBytes != 0) &&
 		(st.URLEncBytes > 0 || st.HexUniEsc > 0 || st.HighBytes > 0) && st.NestedLayers <= 2 {
-		if p := destinationProof(sc.NormBytes(), use); p.family != "" {
+		if p := destinationProof(sc.NormBytes(), use, origin); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
 	}
@@ -244,7 +244,7 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	}
 	p, tr := scalarTrackProof(s.bytes, s.ws.sc)
 	if p.family == "" {
-		p, tr = destinationTrack(s.bytes, s.ws.sc, incidentalDestination)
+		p, tr = destinationTrack(s.bytes, s.ws.sc, incidentalDestination, nil)
 	}
 	if p.family == "" && st.URLEncBytes > 0 && encodedBrowserDocument(s.bytes, true) {
 		p, tr = scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded

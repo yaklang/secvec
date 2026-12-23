@@ -79,6 +79,11 @@ func readNavigation(b []byte, use destinationUse) (r navigationRef, ok bool) {
 	}
 	auth := b[:end]
 	r.tail = b[end:]
+	// Scheme-relative path references in ordinary analytics fields are
+	// not proof of an authority unless a target slot gives them that role.
+	if n == 0 && !r.irregular && !r.leading && use == incidentalDestination && len(r.tail) != 0 {
+		return r, false
+	}
 	r.irregular = r.irregular || n != 2 && (!r.relative || use != incidentalDestination || len(r.tail) > 1)
 	if at := findLastByte(auth, '@'); at >= 0 {
 		r.userinfo = at > 0 && qualifiedName(auth[:at])
@@ -124,7 +129,7 @@ func navigationHost(auth []byte) bool {
 	return true
 }
 
-func navigationEdge(b []byte, use destinationUse) string {
+func navigationEdge(b []byte, use destinationUse, origin []byte) string {
 	r, ok := readNavigation(b, use)
 	if !ok {
 		return navigationWrapper(b)
@@ -150,7 +155,7 @@ func navigationEdge(b []byte, use destinationUse) string {
 		}
 		return "scheme_boundary"
 	}
-	if r.relative && use == navigationDestination {
+	if r.relative && use == navigationDestination && (len(origin) == 0 || !sameNavigationDomain(origin, r.host)) {
 		return "relative_authority"
 	}
 	return delegatedNavigation(r.host, r.tail, false)
