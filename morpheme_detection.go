@@ -57,6 +57,10 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	hi := st.RawByteMask[1] | st.NormByteMask[1]
 	g.dispatch = g.dispatch || st.RawMaxBracketNest == 0 && mask&(1<<'('|1<<')'|1<<'<'|1<<'\n'|1<<'\r') == 0 &&
 		(mask&sep != 0 || hi&(1<<('|'-64)) != 0 || mask&slash != 0 && st.Spaces+st.NormSpaces > 0)
+	// Existing stream masks admit a possible paired expansion. A
+	// delimiter count never establishes a binding or a classification.
+	g.dispatch = g.dispatch || attachedShape(st.RawTrim, st.RawByteMask) ||
+		st.HasDecoded && attachedShape(st.NormTrim, st.NormByteMask)
 	const method = 1<<'.' | 1<<':' | 1<<'(' | 1<<')'
 	g.method = g.method || mask&method == method && mask&(1<<'\''|1<<'"') != 0
 	// A whole-field conditional call contains exactly one quote edge
@@ -99,6 +103,17 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.fenced = g.fenced || st.HasFences
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
 }
+
+// Match the actual boundaries of a complete scalar expansion in one
+// view. A document containing unrelated punctuation is not a candidate.
+func attachedShape(t ragel.TrackTrimStats, mask [4]uint64) bool {
+	if t.FirstByte < '0' || t.FirstByte > '9' {
+		return false
+	}
+	const expansion = 1<<'$' | 1<<'(' | 1<<')'
+	return t.LastByte == ')' && mask[0]&expansion == expansion || t.LastByte == '`'
+}
+
 func (g islandGate) predicate() bool {
 	return g.deep || g.sequence || (!g.fenced && (g.dispatch || g.method || g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
 		(g.wide || g.interruption) && g.numeric && g.comparison))

@@ -585,3 +585,27 @@ func TestMeasuredOperandPlainBodyScope(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachedDispatchFields(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"192.0.2.31$(hostname -s)", "192.0.2.31\x60uname -m\x60"} {
+		for _, mode := range []string{"query", "form", "json", "http", "plain"} {
+			var b, field []byte
+			if mode == "plain" {
+				b = []byte(fmt.Sprintf("POST /select HTTP/1.1\r\nHost: example.test\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", len(v), v))
+				field = []byte(v)
+			} else {
+				b, field = islandRequest(t, mode, v)
+			}
+			_, _, r, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			at := bytes.Index(b, field)
+			if err != nil || !r.Alert || r.Family != ClassCMDi || !r.Coverage.Complete || r.Evidence.Start < at || r.Evidence.End > at+len(field) {
+				t.Errorf("%s %s alert=%t family=%q start=%v end=%v err=%v", mode, v, r.Alert, r.Family, r.Evidence.Start, r.Evidence.End, err)
+			}
+		}
+	}
+}

@@ -14,6 +14,9 @@ const (
 	WordModifier
 	WordQuoted
 	WordBoundary
+	WordOctets
+	WordExpansionOpen
+	WordExpansionClose
 )
 
 // ArgumentWord is one complete terminal group. Names are checked
@@ -106,14 +109,27 @@ func (ln *laneState) finishArguments() {
 	}
 	space := func(i int) bool { return i < n && b[i].KindMask&BoundWhitespace != 0 }
 	joined := func(i int) bool { return i < n && a[i-1].ViewEnd == a[i].ViewStart }
+	// A value can be followed immediately by a closed expansion.
+	// Preserve both edges as words. This keeps the role of the inner
+	// application independent of infix control operators or prose.
+	enclosed := n >= 4 && joined(1) && joined(2) && joined(n-1) && attachedExpansion(a[1], a[n-1])
 	count := 0
 	for i := 0; i < n; {
 		t := a[i]
 		v := ArgumentWord{RawStart: t.RawStart}
-		if i > 0 && !space(i) && !argumentBoundary(t) && !argumentBoundary(a[i-1]) {
+		if i > 0 && !space(i) && !argumentBoundary(t) && !argumentBoundary(a[i-1]) && !(enclosed && (i == 1 || i == 2 || i == n-1)) {
 			return
 		}
 		switch {
+		case enclosed && i == 1:
+			v.Kind = WordExpansionOpen
+			i++
+		case enclosed && i == n-1:
+			v.Kind = WordExpansionClose
+			i++
+		case t.Flags&AtomFlagOctetTuple != 0:
+			v.Kind = WordOctets
+			i++
 		case argumentBoundary(t):
 			v.Kind, v.Op = WordBoundary, t.Op
 			i++
@@ -188,4 +204,10 @@ func (ln *laneState) finishArguments() {
 		}
 		list.count = uint8(count)
 	}
+}
+
+func attachedExpansion(open, close Atom) bool {
+	const parens = RoleTemplateDelim | RoleVarSigil | RoleParenOpen
+	return open.Roles&parens == parens && close.Roles&RoleParenClose != 0 ||
+		open.Kind == AtomQuote && close.Kind == AtomQuote && open.Roles&close.Roles&RoleQuoteBacktick != 0
 }

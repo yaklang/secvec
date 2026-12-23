@@ -116,11 +116,11 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		if seen {
 			return
 		}
-		operand, ok := x.EffectiveCallPredicate()
-		if !ok {
-			return
+		if operand, ok := x.EffectiveCallPredicate(); ok {
+			d = w.families.callPredicateDecision(x, operand)
+		} else if args := x.EffectiveArguments(); args != nil && args.Words()[0].Kind == morpheme.WordOctets {
+			d = w.families.dispatchDecision(x)
 		}
-		d = w.families.callPredicateDecision(x, operand)
 		if !d.recover {
 			return
 		}

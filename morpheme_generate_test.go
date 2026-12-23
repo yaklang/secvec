@@ -207,8 +207,16 @@ func authorizedDispatch() ([]AuthorizedMorphemeSample, int) {
 	train, _ := BuildAuthorizedMorphemeTrainingSamples()
 	n := len(train)
 	w := morpheme.NewWorkspace()
-	var labels [][]byte
+	var labels, octets [][]byte
 	for i, s := range train {
+		if s.IsAttack && s.Label == ClassCMDi {
+			w.Scan(s.Payload, morpheme.DefaultConfig())
+			for _, a := range w.PrimaryAtoms() {
+				if a.Flags&morpheme.AtomFlagOctetTuple != 0 && a.Transform == 0 {
+					octets = append(octets, s.Payload[a.RawStart:a.RawEnd])
+				}
+			}
+		}
 		if !s.IsAttack && s.Label == ClassBenignAlphaIdent {
 			w.Scan(s.Payload, morpheme.DefaultConfig())
 			if a := w.PrimaryAtoms(); len(a) == 1 && a[0].Flags&morpheme.AtomFlagAlphaNumeric != 0 && len(s.Payload) > 1 {
@@ -220,17 +228,17 @@ func authorizedDispatch() ([]AuthorizedMorphemeSample, int) {
 			train[i].IsAttack = false
 		}
 	}
-	if len(labels) > 1 {
+	if len(labels) > 1 && len(octets) > 0 {
 		for i, s := range train[:n] {
 			if s.Label == ClassCMDi {
 				w.Scan(s.Payload, morpheme.DefaultConfig())
-				train = appendDispatchContrasts(train, s, w.PrimaryAtoms(), labels[i%len(labels)], labels[(i+1)%len(labels)])
+				train = appendDispatchContrasts(train, s, w.PrimaryAtoms(), labels[i%len(labels)], labels[(i+1)%len(labels)], octets[i%len(octets)])
 			}
 		}
 	}
 	return train, n
 }
-func appendDispatchContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphemeSample, a []morpheme.Atom, x, y []byte) []AuthorizedMorphemeSample {
+func appendDispatchContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphemeSample, a []morpheme.Atom, x, y, octets []byte) []AuthorizedMorphemeSample {
 	pair := func(p, n string) {
 		if p == n {
 			return
@@ -249,6 +257,11 @@ func appendDispatchContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorph
 		}
 		for _, sep := range []string{"; ", "|", " && "} {
 			pair(sep+string(arg), sep+string(y))
+		}
+		// Keep the target and both delimiters. Change just the operation
+		// to an independent benign label within this training group.
+		for _, layout := range []string{"%s$(%s)", "%s\x60%s\x60", "%s;%s"} {
+			pair(fmt.Sprintf(layout, octets, arg), fmt.Sprintf(layout, octets, y))
 		}
 		pair(fmt.Sprintf("printf %s > /%s/%s", arg, x, y), fmt.Sprintf("%s %s > /%s/%s", x, arg, x, y))
 		if bytes.Contains(s.Payload, []byte("cmd.exe")) && string(arg) == "whoami" {

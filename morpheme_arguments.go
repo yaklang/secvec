@@ -13,10 +13,39 @@ const (
 	nativeInvocation
 	indirectInvocation
 	redirectedInvocation
+	attachedInvocation
 )
 
 func nativeModifier(a *morpheme.ArgumentWord, name string) bool {
 	return a.Kind == morpheme.WordModifier && a.Op == morpheme.OpDiv && !a.HasSuffix() && a.IsFold(name)
+}
+
+// Interpret only a closed substitution at a scalar boundary, with a
+// complete inner operation. A configuration reference, unbound program
+// name or display fragment is insufficient.
+func attachedOperation(a []morpheme.ArgumentWord) bool {
+	if len(a) < 4 || a[1].Kind != morpheme.WordExpansionOpen || a[len(a)-1].Kind != morpheme.WordExpansionClose ||
+		a[2].Kind != morpheme.WordSymbol || a[2].EscapedGap {
+		return false
+	}
+	if a[0].Kind != morpheme.WordOctets && a[0].Kind != morpheme.WordNumber {
+		return false
+	}
+	if len(a) == 4 {
+		return shellOperation(a[2].NameBytes())
+	}
+	if len(a) != 5 || a[3].Kind != morpheme.WordModifier || a[3].HasSuffix() || a[3].Op != morpheme.OpSub || a[3].EscapedGap {
+		return false
+	}
+	switch {
+	case a[2].Is("hostname"):
+		return a[3].Is("a") || a[3].Is("A") || a[3].Is("d") || a[3].Is("f") || a[3].Is("i") || a[3].Is("I") || a[3].Is("s")
+	case a[2].Is("uname"):
+		return a[3].Is("a") || a[3].Is("m") || a[3].Is("n") || a[3].Is("o") || a[3].Is("p") || a[3].Is("r") || a[3].Is("s") || a[3].Is("v")
+	case a[2].Is("id"):
+		return a[3].Is("u") || a[3].Is("g") || a[3].Is("G")
+	}
+	return false
 }
 
 func applicationRole(l *morpheme.ArgumentList) dispatchRole {
@@ -24,6 +53,9 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 	n := len(a)
 	if n < 2 {
 		return noDispatch
+	}
+	if attachedOperation(a) {
+		return attachedInvocation
 	}
 	head := &a[0]
 	if (head.Kind == morpheme.WordSymbol || head.Kind == morpheme.WordQualified && head.SuffixIs("exe")) && head.IsFold("cmd") {
@@ -69,7 +101,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 	}
 	// Both sides of an infix control edge belong to this field.
 	i := 0
-	if head.Kind == morpheme.WordSymbol || head.Kind == morpheme.WordNumber {
+	if head.Kind == morpheme.WordSymbol || head.Kind == morpheme.WordNumber || head.Kind == morpheme.WordOctets {
 		i++
 	}
 	if i+2 > n || a[i].Kind != morpheme.WordBoundary || a[i+1].Kind != morpheme.WordSymbol {
@@ -85,7 +117,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 	case 0:
 		// A symbol followed by a delimiter and a second symbol
 		// is also an ordinary pair of field labels.
-		if (i == 0 || head.Kind == morpheme.WordNumber) && shellOperation(cmd.NameBytes()) {
+		if (i == 0 || head.Kind == morpheme.WordNumber || head.Kind == morpheme.WordOctets) && shellOperation(cmd.NameBytes()) {
 			return controlledInvocation
 		}
 	case 1:

@@ -72,3 +72,34 @@ func TestArgumentListRejectsPartialEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachedArguments(t *testing.T) {
+	w := NewWorkspace()
+	cfg := DefaultConfig()
+	cfg.DeclaredOnly = true
+	cfg.Mode = ModeForm
+	for _, item := range []string{"192.0.2.4$(render -f)", "192.0.2.4\x60render -f\x60"} {
+		raw := []byte(url.QueryEscape(item))
+		for i := 0; i <= len(raw); i++ {
+			w.Reset(cfg)
+			w.FeedChunk(raw[:i])
+			w.FeedChunk(raw[i:])
+			w.InsertTransportBoundary()
+			w.Finish()
+			a := w.EffectiveArguments()
+			if a == nil || len(a.Words()) != 5 {
+				t.Fatalf("missing attached list %q at %d", item, i)
+			}
+			v := a.Words()
+			if v[0].Kind != WordOctets || v[1].Kind != WordExpansionOpen || !v[2].Is("render") || v[3].Kind != WordModifier || !v[3].Is("f") || v[4].Kind != WordExpansionClose || v[4].RawEnd != uint32(len(raw)) {
+				t.Fatal("invalid application")
+			}
+		}
+	}
+	for _, s := range []string{"192.0.2.4$(render", "192.0.2.4(render)", "192.0.2.4 `render`", "192.0.2.4$(render`", "192.0.2.4${render}", "192.0.2.4$(render)tail"} {
+		w.Scan([]byte(s), DefaultConfig())
+		if a := w.EffectiveArguments(); a != nil && a.Words()[1].Kind == WordExpansionOpen {
+			t.Errorf("wrong delimiter ownership for %s", s)
+		}
+	}
+}

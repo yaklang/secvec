@@ -686,3 +686,39 @@ func TestMeasuredOperandNeedsBoundSource(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachedDispatchBindings(t *testing.T) {
+	var o islandObserver
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"192.0.2.27$(hostname -s)", true},
+		{"192.0.2.27\x60uname -m\x60", true},
+		{"192.0.2.27;id", true},
+		{"192.0.2.27", false}, {"hostname", false}, {"id", false},
+		{"192.0.2.27$(region)", false}, {"192.0.2.27\x60display -m\x60", false},
+		{"192.0.2.27${hostname}", false}, {"192.0.2.27$(uname -a", false},
+		{"release$(hostname)", false}, {"192.0.2.27$(id) notes", false},
+	} {
+		w := o.read([]byte(tc.value), morpheme.ModePayload)
+		d := (*familyTrace)(nil).dispatchDecision(w)
+		if tc.want != d.recover || d.recover && (!d.contextual || d.family != ClassCMDi || d.start != 0 || int(d.end) != len(tc.value)) {
+			t.Errorf("%q: %+v", tc.value, d)
+		}
+	}
+}
+
+func TestAttachedShapeRequiresBothSurveyEdges(t *testing.T) {
+	constants := ragel.BuildByteSetMask("$()")
+	for _, c := range []struct {
+		first, last byte
+		want        bool
+	}{
+		{'2', ')', true}, {'4', 96, true}, {'{', ')', false}, {'2', '}', false}, {'a', 96, false},
+	} {
+		if attachedShape(ragel.TrackTrimStats{FirstByte: c.first, LastByte: c.last}, constants) != c.want {
+			t.Fatal(c)
+		}
+	}
+}
