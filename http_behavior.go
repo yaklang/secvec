@@ -726,7 +726,7 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 	}
 	// A completed statement is not a partial lexical signal. Its
 	// prefix and suffix have already been bounded on the same track.
-	if scalar && flag(f.sqlFragment) && (n > 2048 || loc == LocHeader || container == httpMultipart) &&
+	if scalar && (flag(f.sqlFragment) || flag(f.encodedPredicate) && (flag(f.numericPredicate) || flag(f.numericOrdinals))) && (n > 2048 || loc == LocHeader || container == httpMultipart) &&
 		loc != LocPath && meta.component == httpValueOnly && !meta.filename && !meta.fileContent &&
 		!meta.truncated && !meta.conflict && !meta.broken && !meta.overflow && meta.invalidEscapes == 0 &&
 		sc.TrackTotalFenceToggles(tr) == 0 && behaviorScalar(v) && !flag(f.leadingComment) {

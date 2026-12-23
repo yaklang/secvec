@@ -3,9 +3,11 @@ package secvec
 import (
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
+	"golang.org/x/text/unicode/norm"
 )
 
 // These forms need a complete scalar. Require either an interrupted
@@ -119,10 +121,9 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 			(m[0]&quote != 0 || jsonDigit(p[0]) && m[0]&stop != 0) &&
 			(p[0] == '\'' || p[0] == '"' || jsonDigit(p[0]))
 	}
-	const forms = 1<<(0xc2-192) | 1<<(0xc4-192) | 1<<(0xcc-192) | 1<<(0xce-192) | 1<<(0xcf-192) | 1<<(0xd0-192) | 1<<(0xd1-192) | 1<<(0xe2-192) | 1<<(0xe3-192) | 1<<(0xef-192) | 1<<(0xf3-192)
-	if m[3]&forms == 0 && !(c.Track() == ragel.TrackDecoded && c.Stats().EvasionUnicodeHits != 0 && c.Stats().URLEncBytes != 0) {
-		return false
-	}
+	// The rune reader below owns the supported alphabet. A second
+	// list of UTF-8 lead bytes excluded valid mathematical letters
+	// before the reader could classify them.
 	switch p[0] | 32 {
 	case 's', 'u', 'd', 'i', 'o', 'a', 'x':
 		return true
@@ -154,7 +155,7 @@ func foldedSyntaxLetter(r rune) byte {
 		return 'o'
 	case 'Ρ', 'Р', 'р':
 		return 'p'
-	case 'Ѕ', 'ѕ':
+	case 'Ѕ', 'ѕ', 'ſ':
 		return 's'
 	case 'Τ', 'Т':
 		return 't'
@@ -163,6 +164,33 @@ func foldedSyntaxLetter(r rune) byte {
 	}
 	c, _ := foldMathAlphanumericRune(r)
 	return c
+}
+
+// Only permit one-to-one substitutions in syntax views. Never
+// normalize or replace the user's original bytes, keys or offsets.
+func syntaxGlyph(r rune, src []byte) byte {
+	switch {
+	case r >= 0xff01 && r <= 0xff5e:
+		return byte(r - 0xfee0)
+	case r >= 0xfe50 && r <= 0xfe6b:
+		d := norm.NFKC.Properties(src).Decomposition()
+		if len(d) == 1 && d[0] > ' ' && d[0] < 0x7f {
+			return d[0]
+		}
+	case unicode.IsSpace(r):
+		return ' '
+	case r == 0x2044 || r == 0x2215:
+		return '/'
+	default:
+		return foldedSyntaxLetter(r)
+	}
+	return 0
+}
+
+// C1 controls are not SQL whitespace. A candidate separation between
+// two tokens can only count with an independently parsed operation.
+func controlGap(r rune) bool {
+	return r >= 0x80 && r <= 0x9f || r == 0x180e
 }
 
 func alteredSQLToken(b []byte) bool {
@@ -189,6 +217,7 @@ func foldScalarSyntax(p []byte, buf *[maxNumericView]byte, sql bool) int {
 	word, altered := 0, false
 	for len(p) > 0 {
 		r, w := utf8.DecodeRune(p)
+		src := p[:w]
 		p = p[w:]
 		var ch byte
 		switch {
@@ -197,9 +226,7 @@ func foldScalarSyntax(p []byte, buf *[maxNumericView]byte, sql bool) int {
 			changed = true
 		case r < utf8.RuneSelf:
 			ch = byte(r)
-		case r >= 0xff01 && r <= 0xff5e:
-			ch = byte(r - 0xfee0)
-		case r == 0x00a0 || r == 0x3000 || r >= 0x2000 && r <= 0x200a || r == 0x2028 || r == 0x2029:
+		case sql && controlGap(r) && n > 0 && len(p) > 0 && sqlNameByte(buf[n-1]) && sqlNameByte(p[0]):
 			ch = ' '
 		case r == 0xad || r == 0x200b || r == 0x200c || r == 0x200d || r == 0x2060 || r == 0xfe0f || r == 0x202e || r == 0xe0001 || r >= 0x300 && r <= 0x36f:
 			if n == 0 || !isASCIIAlphaByte(buf[n-1]) || len(p) == 0 || !isASCIIAlphaByte(p[0]) {
@@ -209,7 +236,7 @@ func foldScalarSyntax(p []byte, buf *[maxNumericView]byte, sql bool) int {
 			changed = changed || !sql
 			continue
 		default:
-			ch = foldedSyntaxLetter(r)
+			ch = syntaxGlyph(r, src)
 			if ch == 0 {
 				return 0
 			}
@@ -296,18 +323,29 @@ func (d *docContextTrackState) sqlFragment(c *ragel.ActionCtx) {
 		}
 		var field [maxNumericView]byte
 		n, _, complete := decodePercentIntoMasked(c.RawInput(), field[:])
-		if !complete || !matchFoldedSQL(field[:n]) {
+		if !complete {
 			return
 		}
-	} else if !matchFoldedSQL(p) {
+		p = field[:n]
+	}
+	switch foldedSQLRole(p) {
+	case predicateSQLRole:
+		c.SetFlag(d.spec.flags.numericPredicate)
+	case ordinalSQLRole:
+		c.SetFlag(d.spec.flags.numericOrdinals)
+	case fragmentSQLRole:
+		c.SetFlag(d.spec.flags.sqlFragment)
+	default:
 		return
 	}
-	c.SetFlag(d.spec.flags.sqlFragment)
 	c.SetFlag(d.spec.flags.encodedPredicate)
 }
 
-func matchFoldedSQL(p []byte) bool {
+func foldedSQLRole(p []byte) sqlTransportRole {
 	var tmp [maxNumericView]byte
 	n := foldSQLSyntax(p, &tmp)
-	return n != 0 && transportedSQL(tmp[:n], true)
+	if n == 0 {
+		return noSQLRole
+	}
+	return transportSQLRole(tmp[:n], true)
 }

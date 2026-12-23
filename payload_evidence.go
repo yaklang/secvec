@@ -37,7 +37,7 @@ func (s *payloadStream) locateNumericSQL(r *PayloadDetection) {
 			r.Risk, r.Source = 1, PayloadFromBehavior
 		}
 		r.Evidence = PayloadMatch{ByteEnd: len(s.raw), Localized: true, DominantChain: role,
-			Decoded: tr == ragel.TrackDecoded || sc.TrackHasFlag(tr, f.encodedPredicate)}
+			Decoded: s.ws.mathFoldCount != 0 || tr == ragel.TrackDecoded || sc.TrackHasFlag(tr, f.encodedPredicate)}
 		return
 	}
 }

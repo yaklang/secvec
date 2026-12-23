@@ -241,8 +241,15 @@ func proveScalar(b []byte) scalarProof {
 
 func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	st := &s.ws.sc.Stats
+	lexical := s.lexicalBytes()
 	if r.Alert || r.Prediction.AllowlistVetoed || s.sum.inCodeFence || st.HasFences ||
-		len(s.bytes) != len(s.raw) || st.BytesTotal != len(s.raw) || st.NullBytes != 0 {
+		len(s.bytes) != len(s.raw) || st.BytesTotal != len(lexical) || st.NullBytes != 0 {
+		return false
+	}
+	// A pre-scan alphabet conversion shortens the lexical track. Validate
+	// its end marker, and keep the original spelling for all subranges.
+	folded := s.ws.mathFoldCount != 0
+	if folded && (len(s.ws.mathFoldOff) != len(lexical)+1 || int(s.ws.mathFoldOff[len(lexical)]) != len(s.raw)) {
 		return false
 	}
 	if st.RawByteMask[0]&(1<<'\n') != 0 {
@@ -256,11 +263,11 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	if len(s.raw) >= 256 && interruptedFieldMask(&st.RawByteMask) && s.fieldWitness(r) {
 		return true
 	}
-	p, tr := scalarTrackProof(s.bytes, s.ws.sc)
+	p, tr := scalarTrackProof(lexical, s.ws.sc)
 	if p.family == "" {
-		p, tr = destinationTrack(s.bytes, s.ws.sc, incidentalDestination, nil)
+		p, tr = destinationTrack(lexical, s.ws.sc, incidentalDestination, nil)
 	}
-	if p.family == "" && st.URLEncBytes > 0 && encodedBrowserDocument(s.bytes, true) {
+	if p.family == "" && st.URLEncBytes > 0 && encodedBrowserDocument(lexical, true) {
 		p, tr = scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
 	if p.family == "" {
@@ -268,6 +275,6 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	}
 	r.Alert, r.Review, r.Family = true, false, p.family
 	r.Source, r.Risk = PayloadFromBehavior, 1
-	r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: tr == ragel.TrackDecoded}
+	r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: folded || tr == ragel.TrackDecoded}
 	return true
 }

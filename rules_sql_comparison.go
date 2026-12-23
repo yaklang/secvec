@@ -212,10 +212,14 @@ func numericViewCandidate(c *ragel.ActionCtx) bool {
 // This view is for scoring only. Keep the original for logs, byte ranges
 // and transport decisions. Do not apply to a whole request or a field name.
 func NumericSQLScoringView(s string) string {
-	if len(s) < 8 || len(s) > maxNumericView || s[0] != 0xef && !jsonDigit(s[0]) {
+	if len(s) < 8 || len(s) > maxNumericView || s[0] < utf8.RuneSelf && !jsonDigit(s[0]) {
 		return s
 	}
 	var buf [maxNumericView]byte
+	// Prefer the same syntax view as the in-scan role projection.
+	if n := foldSQLSyntax([]byte(s), &buf); n != 0 && decodedNumericSQL(buf[:n], false) {
+		return string(buf[:n])
+	}
 	if n := foldNumeric([]byte(s), &buf); n != 0 {
 		return string(buf[:n])
 	}

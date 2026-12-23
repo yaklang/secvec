@@ -202,24 +202,48 @@ func interruptedTransport(raw []byte) bool {
 	return ok
 }
 
+// Preserve the operation on a transformed track. A true and a false
+// comparison share the predicate feature, neither is a SELECT/FROM.
+type sqlTransportRole uint8
+
+const (
+	noSQLRole sqlTransportRole = iota
+	predicateSQLRole
+	ordinalSQLRole
+	fragmentSQLRole
+)
+
 // A transport escape is not itself SQL syntax. Require the same
 // interruption, relation or altered statement as on the original track.
 // Use private scratch so regexp never retains an HTTP field buffer.
 func transportedSQL(p []byte, obscured bool) bool {
+	return transportSQLRole(p, obscured) != noSQLRole
+}
+
+func transportSQLRole(p []byte, obscured bool) sqlTransportRole {
 	p = trimScalar(p)
 	if len(p) > 1 && (p[0] == '-' || p[0] == '+') && jsonDigit(p[1]) {
 		p = p[1:]
 	}
 	if len(p) < 4 || len(p) > maxNumericView || !sqlOperationLead(p) {
-		return false
+		return noSQLRole
 	}
 	buf := numericViewPool.Get().(*[maxNumericView]byte)
 	n := copy(buf[:], p)
 	b := buf[:n]
-	clause, _ := interruptedClause(b)
-	ok := clause || interruptedValue(b) || interruptedSQL.Match(b) || numericView.Match(b) ||
-		ordinalView.Match(b) || obscured && obscuredQuery.Match(b)
+	var role sqlTransportRole
+	switch {
+	case jsonDigit(b[0]) && numericView.Match(b):
+		role = predicateSQLRole
+	case jsonDigit(b[0]) && ordinalView.Match(b):
+		role = ordinalSQLRole
+	default:
+		clause, _ := interruptedClause(b)
+		if clause || interruptedValue(b) || interruptedSQL.Match(b) || obscured && obscuredQuery.Match(b) {
+			role = fragmentSQLRole
+		}
+	}
 	clear(b)
 	numericViewPool.Put(buf)
-	return ok
+	return role
 }

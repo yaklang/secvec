@@ -142,7 +142,7 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	if directoryTransition(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}, changed
 	}
-	if matchFoldedSQL(b) {
+	if foldedSQLRole(b) != noSQLRole {
 		return scalarProof{ClassSQLi, "request_predicate"}, true
 	}
 	if p := foldedScalarProof(b); p.family != "" {
