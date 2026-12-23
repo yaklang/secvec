@@ -9,6 +9,7 @@ type browserTag struct {
 	openValue, selfClosing, pendingTag              bool
 	disabled, autofocus, ambiguousEvent             bool
 	frameIneligible                                 bool
+	templateRoot, noBinding                         bool
 }
 
 func takeBrowserName(b []byte) ([]byte, []byte) {
@@ -63,6 +64,11 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 			t.disabled = true
 		} else if eqFoldASCII(k, "autofocus") {
 			t.autofocus = true
+		} else if eqFoldASCII(k, "ng-app") || eqFoldASCII(k, "data-ng-app") {
+			t.noBinding = t.noBinding || t.templateRoot
+			t.templateRoot = true
+		} else if eqFoldASCII(k, "ng-non-bindable") || eqFoldASCII(k, "data-ng-non-bindable") {
+			t.noBinding = true
 		}
 		b = next
 		next = browserSpace(next)

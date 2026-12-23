@@ -57,3 +57,31 @@ func TestDocumentMarkupRange(t *testing.T) {
 		}
 	}
 }
+
+func TestMarkupRegionTemplateScope(t *testing.T) {
+	const body = "{{ $eval('confirm(3)') }}"
+	const label = "<section data-ng-app='preview'>" + body + "</section>"
+	const unbound = "<div ng-non-bindable><div></div>" + label + "</div>"
+	for _, lead := range []string{codeExample, unbound, "<pre ng-non-bindable>example</pre>", "<input ng-non-bindable>", "<script src='/widget.js'></script>"} {
+		s := lead + label + "<p>Caption</p>"
+		a, z := activeMarkupRegion([]byte(s))
+		if a != len(lead) || z != a+len(label) {
+			t.Errorf("wrong binding for %q at %d..%d", s, a, z)
+		}
+	}
+	for _, s := range []string{
+		unbound, "<div ng-app ng-non-bindable>" + body + "</div>",
+		"<code>" + label + "</code>", "<template>" + label + "</template>",
+		"<div ng-app></div><section>" + body + "</section>", "<div ng-app>" + body + "</article>",
+		"<div ng-app>{{ $eval('title') }}</div>", "<main ng-app>{{ heading }}</main>",
+		"<section ng-app>" + body, "<p ng-app>" + body + " extra</p>",
+		"<div ng-app ng-app>" + body + "</div>", "<script ng-app>" + body + "</script>",
+	} {
+		if _, z := activeMarkupRegion([]byte(s)); z != 0 {
+			t.Errorf("unbound interpolation in %q", s)
+		}
+	}
+	if _, z := activeMarkupRegion([]byte("<div ng-non-bindable>" + regionAction + "</div>")); z == 0 {
+		t.Error("template setting suppressed native event")
+	}
+}

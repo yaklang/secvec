@@ -30,6 +30,8 @@ func activeMarkupRegion(raw []byte) (int, int) {
 	}
 	var hidden [16][]byte
 	depth := 0
+	var unbound []byte
+	unboundDepth := 0
 	for n := 0; n < 192; n++ {
 		i := 0
 		for i < len(b) && b[i] != '<' {
@@ -61,6 +63,11 @@ func activeMarkupRegion(raw []byte) (int, int) {
 			}
 			if depth > 0 && eqFoldASCII(name, string(hidden[depth-1])) {
 				depth--
+			} else if depth == 0 && unbound != nil && eqFoldASCII(name, string(unbound)) {
+				unboundDepth--
+				if unboundDepth == 0 {
+					unbound = nil
+				}
 			}
 			b = tail[1:]
 			continue
@@ -72,6 +79,21 @@ func activeMarkupRegion(raw []byte) (int, int) {
 		b = tail
 		if depth == 0 && tag.actionableEvent() {
 			return from, len(raw) - len(b)
+		}
+		// A non-binding region concerns template expressions only. It
+		// cannot hide a native event or a script in the same subtree.
+		if depth == 0 && !tag.selfClosing && (tag.noBinding || tag.templateRoot || unbound != nil) && tag.templateContainer() {
+			if unbound != nil {
+				if eqFoldASCII(tag.name, string(unbound)) {
+					unboundDepth++
+				}
+			} else if tag.noBinding {
+				unbound, unboundDepth = tag.name, 1
+			} else if tag.templateRoot {
+				if end := tag.interpolationEnd(b); end > 0 {
+					return from, len(raw) - len(b) + end
+				}
+			}
 		}
 		switch {
 		case eqFoldASCII(tag.name, "pre"), eqFoldASCII(tag.name, "code"), eqFoldASCII(tag.name, "template"), eqFoldASCII(tag.name, "noscript"):
@@ -94,6 +116,40 @@ func activeMarkupRegion(raw []byte) (int, int) {
 		}
 	}
 	return 0, 0
+}
+
+// Do not push a void element or a separately consumed text block onto
+// the binding stack. It could suppress an unrelated later sibling.
+func (t *browserTag) templateContainer() bool {
+	for _, name := range [...]string{"div", "span", "p", "section", "main", "article", "li", "body", "html", "form", "aside", "header", "footer"} {
+		if eqFoldASCII(t.name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// Only a complete, locally paired interpolation can supply the call.
+// A variable read, an include URL, and an evaluator in another element
+// have no execution role here.
+func (t *browserTag) interpolationEnd(b []byte) int {
+	i := findByte(b, '<')
+	if i < 8 || i > 768 || !operandStarts(b[i:], "</") {
+		return 0
+	}
+	name, rest := takeBrowserName(b[i+2:])
+	rest = browserSpace(rest)
+	body := trimScalar(b[:i])
+	if len(rest) == 0 || rest[0] != '>' || !eqFoldASCII(name, string(t.name)) ||
+		len(body) < 8 || !operandStarts(body, "{{") || !sliceHasSuffixASCII(body, "}}") {
+		return 0
+	}
+	p := browserCode{b: trimScalar(body[2 : len(body)-2])}
+	if !p.lex() || !(p.dynamicConstructor() || p.word(0, "$eval") && p.n == 4 &&
+		p.callEndsAt(1, 4) && p.kind(2) == jsString && browserActionCall(p.text(2))) {
+		return 0
+	}
+	return len(b) - len(rest) + 1
 }
 
 func rawBrowserBody(b, name []byte) ([]byte, []byte, bool) {

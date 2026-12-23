@@ -379,7 +379,7 @@ func browserExpression(b []byte) string {
 		return ""
 	}
 	if template {
-		if p.property(0, "constructor", "constructor") && p.kind(3) == '(' && p.kind(4) == jsString && p.kind(5) == ')' && p.kind(6) == '(' && int(p.t[6].match) == p.n-1 {
+		if p.dynamicConstructor() {
 			return "template_dynamic_code"
 		}
 		return ""
@@ -429,4 +429,8 @@ func browserExpression(b []byte) string {
 		return effect
 	}
 	return p.callbackSink()
+}
+
+func (p *browserCode) dynamicConstructor() bool {
+	return p.property(0, "constructor", "constructor") && p.kind(3) == '(' && p.kind(4) == jsString && p.kind(5) == ')' && p.callEndsAt(6, p.n)
 }
