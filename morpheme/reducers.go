@@ -1,0 +1,1556 @@
+package morpheme
+
+// CompositeKind classifies a Layer-3 higher-order morpheme reduced from
+// Layer-1 Atoms and Layer-2 BoundaryEvidence (Section 6).
+type CompositeKind uint8
+
+const (
+	CompNone CompositeKind = iota
+	CompNumericComparison
+	CompBinaryComparison
+	CompArithmeticExpr
+	CompAssignmentExpr
+	CompFunctionCall
+	CompGroupExpr
+	CompMemberAccess
+	CompLogicalExpr
+	CompPredicateFragment // Cascaded: Comparison -> Boolean -> Logical -> PredicateFragment
+	CompKeyValuePair
+	CompElementStart
+	CompClosedElement
+	CompPipelineChain
+	CompSubshellOrTemplate
+	CompPathSequence
+	NumCompositeKinds
+)
+
+// FragmentKind classifies Layer-4 Streaming Partial AST / Grammar Island completeness
+// and structural missing-context evidence without hallucinating unobserved tokens (Section 7).
+type FragmentKind uint8
+
+const (
+	FragNone FragmentKind = iota
+	FragCompleteExpression
+	FragPartialExpression
+	FragOpenExpression
+	FragClosedExpression
+	FragLeftOpenFragment         // Binds unobserved external left context: ' OR 1=1, "> <svg>, ) UNION
+	FragRightOpenFragment        // Leaves open quote / trailing comment for external right context: '1'='1, --
+	FragMissingOperand           // Operator missing LHS or RHS: 1 +, = 1
+	FragMissingOperator          // Unexpected operand juxtaposition
+	FragMissingTerminator        // Unclosed quote or /* comment at EOF/barrier
+	FragUnmatchedDelimiter       // Unbalanced ) ] } >
+	FragIncompleteCall           // fn(arg1, ... without ')'
+	FragIncompleteStatement      // Clause keyword + partial body
+	FragIsolatedPredicate        // Standalone boolean predicate without full SELECT/IF statement
+	FragDetachedAttribute        // Event/markup attribute (onload=...) outside an observed <tag
+	FragDetachedValue            // Standalone scalar/value
+	FragEmbeddedLanguageFragment // Inner grammar island inside outer host (JS in HTML attr, {{expr}}, $(cmd))
+	FragAmbiguousFragment        // Competing language parses (e.g. math formula vs SQL, table pipe vs shell pipe)
+	NumFragmentKinds
+)
+
+// FragmentMask tracks all simultaneously applicable FragmentKinds on an island or stream.
+type FragmentMask uint32
+
+func fragBit(k FragmentKind) FragmentMask {
+	if k == FragNone || k >= NumFragmentKinds {
+		return 0
+	}
+	return 1 << uint(k)
+}
+
+// CompositeFlags records provenance, boundary quality, and completeness on a CompositeAtom.
+type CompositeFlags uint16
+
+const (
+	CompFlagComplete          CompositeFlags = 1 << 0
+	CompFlagHasLowConfBound   CompositeFlags = 1 << 1 // Crossed comment, control-char, or ZWSP boundary
+	CompFlagFromDecodedView   CompositeFlags = 1 << 2 // Emerged in derived/decoded view
+	CompFlagCascadedHigherOrd CompositeFlags = 1 << 3 // Reduced from >=1 lower CompositeAtom
+	CompFlagLeftExternalOpen  CompositeFlags = 1 << 4 // Preceded by unmatched quote/close-paren breakout
+	CompFlagRightExternalOpen CompositeFlags = 1 << 5 // Followed by unclosed quote or comment tail
+	CompFlagInsideDocFence    CompositeFlags = 1 << 6 // Observed inside Markdown ``` code fence
+)
+
+// CompositeAtom is a fixed-width, pointer-free Layer-3 higher-order morpheme.
+type CompositeAtom struct {
+	Kind      CompositeKind
+	Frag      FragmentKind
+	Op        OperatorCode
+	Truth     EvalTruth
+	ValRel    ValueRelation
+	View      ViewKind
+	Flags     CompositeFlags
+	Depth     uint8
+	FieldID   uint16
+	RawStart  uint32
+	RawEnd    uint32
+	LeftRole  RoleMask
+	RightRole RoleMask
+}
+
+// GrammarIsland summarizes a contiguous high-salience local partial-AST structure
+// so long surrounding prose cannot dilute a complete local semantic island (Section 7 & 10.6).
+type GrammarIsland struct {
+	PrimaryComp CompositeKind
+	FragMask    FragmentMask
+	Truth       EvalTruth
+	LangHint    LanguageMask
+	View        ViewKind
+	FieldID     uint16
+	RawStart    uint32
+	RawEnd      uint32
+	AtomCount   uint16
+	CompCount   uint16
+	MaxDepth    uint8
+	Salience    float32 // Structural completeness & relation density in [0, 1] (NOT an attack verdict!)
+}
+
+// LanguageID identifies the 11 supported formal/natural language observers (Section 9).
+type LanguageID uint8
+
+const (
+	LangSQL LanguageID = iota
+	LangJavaScript
+	LangHTML
+	LangShell
+	LangJSON
+	LangXML
+	LangTemplate
+	LangURLParams
+	LangLDAP
+	LangConfig
+	LangProseDoc
+	NumLanguages
+)
+
+// LanguageMask is a bitset of active candidate LanguageIDs.
+type LanguageMask uint16
+
+func langBit(id LanguageID) LanguageMask {
+	return 1 << uint(id)
+}
+
+// LanguageSummary holds Layer-6 multi-language affinity, ambiguity, conflict, and embedding evidence.
+type LanguageSummary struct {
+	Affinity          [NumLanguages]float32 // Structural affinity in [0, 1] per language
+	ActiveMask        LanguageMask          // Languages activated with non-trivial evidence
+	Dominant          LanguageID
+	Secondary         LanguageID
+	Ambiguity         float32 // Entropy / closeness of top competing languages in [0, 1]
+	Conflict          float32 // Incompatible syntax co-occurrence outside clean embedding
+	EmbeddedCount     uint16  // Proven host->inner embedded language transitions (HTML->JS, String->Subshell, Text->Template)
+	TransitionCount   uint16
+}
+
+// stackItemKind classifies nodes on Route B / Hybrid BC's bounded 16-depth shift-reduce stack.
+type stackItemKind uint8
+
+const (
+	stkOperand stackItemKind = iota
+	stkOperator
+	stkOpenDelim
+	stkTagOpen
+)
+
+type exprStackNode struct {
+	itemKind  stackItemKind
+	atomKind  AtomKind
+	compKind  CompositeKind
+	op        OperatorCode
+	prec      uint8
+	roles     RoleMask
+	val       AbstractValue
+	rawStart  uint32
+	rawEnd    uint32
+	fieldID   uint16
+	scopeID   uint8
+	lowConf   bool
+	decoded   bool
+	inFence   bool
+	argCount  uint8
+	attrCount uint8
+	callee    bool
+}
+
+// fixedWindowState holds Route A's 8-slot register window.
+type fixedWindowState struct {
+	atoms  [8]Atom
+	bounds [8]BoundaryEvidence
+	count  uint8
+}
+
+// shiftReduceState holds Route B / Hybrid BC's bounded 16-depth stack and streaming partial-AST state.
+type shiftReduceState struct {
+	stack      [MaxExprStackDepth]exprStackNode
+	depth      uint8
+	openQuotes uint8
+	openTags   uint8
+	sawLeftBrk bool // Unmatched leading close-quote/close-paren breakout seen in this field
+
+	// Active Grammar Island accumulator
+	curIsland     GrammarIsland
+	islandActive  bool
+	proseRunAtoms uint16
+}
+
+// langObserverState holds lightweight per-language structural state for Route C / Hybrid BC.
+type langObserverState struct {
+	activeMask      LanguageMask
+	sqlClauses      uint16
+	sqlPredicates   uint16
+	sqlComments     uint16
+	jsCalls         uint16
+	jsMembers       uint16
+	jsAssigns       uint16
+	htmlOpenTags    uint16
+	htmlCloseTags   uint16
+	htmlAttrs       uint16
+	htmlEventLike   uint16
+	shellPipes      uint16
+	shellSubshells  uint16
+	shellFlags      uint16
+	shellRedirects  uint16
+	jsonBraces      uint16
+	jsonPairs       uint16
+	xmlTags         uint16
+	tmplBlocks      uint16
+	urlKVPairs      uint16
+	ldapFilters     uint16
+	configLines     uint16
+	proseWords      uint16
+	cjkWords        uint16
+	sentences       uint16
+	markdownFences  uint16
+	embeddedIslands uint16
+	transitions     uint16
+	lastDomLang     LanguageID
+	hasLastLang     bool
+}
+
+func operatorPrecedence(op OperatorCode, roles RoleMask) uint8 {
+	switch op {
+	case OpDot, OpNamespace, OpArrow:
+		return 70
+	case OpMul, OpDiv, OpMod:
+		return 60
+	case OpAdd, OpSub, OpConcat:
+		return 50
+	case OpBitShift:
+		return 45
+	case OpEq, OpNeq, OpLt, OpLte, OpGt, OpGte, OpIs, OpIsNot, OpLike, OpIn, OpBetween:
+		return 40
+	case OpBitAnd:
+		if roles&RoleSeparator != 0 {
+			return 5
+		}
+		return 35
+	case OpNot:
+		return 30
+	case OpAnd:
+		return 25
+	case OpXor:
+		return 22
+	case OpOr:
+		return 20
+	case OpAssign, OpColonKV:
+		return 15
+	case OpPipe, OpRedirect:
+		return 10
+	default:
+		return 0
+	}
+}
+
+func isValueAtom(a *Atom) bool {
+	if a.IsNumeric() || a.IsIdentifierLike() {
+		return a.Roles&RoleLogicalOp == 0 && a.Roles&RoleCmpOp == 0 && a.Op != OpDiv && a.Op != OpMod
+	}
+	return a.Kind == AtomStringLiteralCandidate || a.Kind == AtomQuotedSpan ||
+		a.Roles&(RoleNullLiteral|RoleBoolLiteral) != 0
+}
+
+// processAtomAndBoundary dispatches (BoundaryEvidence, Atom) into the configured Layer-3/4/5/6 route.
+func (w *Workspace) processAtomAndBoundary(laneIdx int, bnd BoundaryEvidence, atom Atom) {
+	ln := &w.lanes[laneIdx]
+
+	// Enforce hard transport barrier: flush & isolate previous field's partial state!
+	if bnd.BlocksReduction() {
+		w.flushShiftReduceAtBarrier(laneIdx, bnd)
+		ln.win.count = 0
+	}
+
+	switch w.cfg.Route {
+	case RouteFixedWindowA:
+		w.reduceFixedWindowA(laneIdx, bnd, atom)
+	case RouteShiftReduceB:
+		w.reduceShiftReduceB(laneIdx, bnd, atom, false)
+	case RouteMultiObserverC:
+		w.observeLanguagesC(laneIdx, bnd, atom, nil)
+	case RouteHybridBC:
+		w.reduceShiftReduceB(laneIdx, bnd, atom, true)
+	}
+}
+
+// ============================================================================
+// Route A: Fixed-Window Register Token Reducer (8-slot sliding window, flat O(1))
+// ============================================================================
+
+func (w *Workspace) reduceFixedWindowA(laneIdx int, bnd BoundaryEvidence, atom Atom) {
+	ln := &w.lanes[laneIdx]
+	win := &ln.win
+	if int(win.count) < len(win.atoms) {
+		win.atoms[win.count] = atom
+		win.bounds[win.count] = bnd
+		win.count++
+	} else {
+		copy(win.atoms[:7], win.atoms[1:8])
+		copy(win.bounds[:7], win.bounds[1:8])
+		win.atoms[7] = atom
+		win.bounds[7] = bnd
+	}
+
+	n := int(win.count)
+	// 3-atom flat patterns: A [op] B
+	if n >= 3 && !win.bounds[n-1].BlocksReduction() && !win.bounds[n-2].BlocksReduction() {
+		a0, opAtom, a2 := win.atoms[n-3], win.atoms[n-2], win.atoms[n-1]
+		lowConf := (win.bounds[n-1].Flags|win.bounds[n-2].Flags)&BoundFlagLowersConfidence != 0
+		var flags CompositeFlags
+		if lowConf {
+			flags |= CompFlagHasLowConfBound
+		}
+		if atom.View != ViewRaw || (a0.Transform|opAtom.Transform|a2.Transform) != 0 {
+			flags |= CompFlagFromDecodedView
+		}
+
+		switch {
+		case isValueAtom(&a0) && opAtom.Roles&RoleMemberAccess != 0 && a2.IsIdentifierLike():
+			w.recordComposite(laneIdx, CompositeAtom{
+				Kind: CompMemberAccess, Frag: FragCompleteExpression, Op: opAtom.Op,
+				View: atom.View, Flags: flags | CompFlagComplete, FieldID: atom.FieldID,
+				RawStart: a0.RawStart, RawEnd: a2.RawEnd, LeftRole: a0.Roles, RightRole: a2.Roles,
+			})
+
+		case isValueAtom(&a0) && opAtom.Roles&RoleArithOp != 0 && isValueAtom(&a2):
+			folded := foldArithmetic(abstractValueFromAtom(a0), opAtom.Op, abstractValueFromAtom(a2))
+			w.recordComposite(laneIdx, CompositeAtom{
+				Kind: CompArithmeticExpr, Frag: FragCompleteExpression, Op: opAtom.Op,
+				Truth: folded.Truth, View: atom.View, Flags: flags | CompFlagComplete,
+				FieldID: atom.FieldID, RawStart: a0.RawStart, RawEnd: a2.RawEnd,
+				LeftRole: a0.Roles, RightRole: a2.Roles,
+			})
+
+		case isValueAtom(&a0) && opAtom.Roles&RoleCmpOp != 0 && isValueAtom(&a2):
+			vrel, truth, _ := w.evaluateComparison(abstractValueFromAtom(a0), opAtom.Op, abstractValueFromAtom(a2))
+			ck := CompBinaryComparison
+			if a0.IsNumeric() && a2.IsNumeric() {
+				ck = CompNumericComparison
+			}
+			w.recordComposite(laneIdx, CompositeAtom{
+				Kind: ck, Frag: FragCompleteExpression, Op: opAtom.Op,
+				Truth: truth, ValRel: vrel, View: atom.View, Flags: flags | CompFlagComplete,
+				FieldID: atom.FieldID, RawStart: a0.RawStart, RawEnd: a2.RawEnd,
+				LeftRole: a0.Roles, RightRole: a2.Roles,
+			})
+
+		case a0.IsIdentifierLike() && (opAtom.Op == OpColonKV || opAtom.Roles&RoleAssignOp != 0) && isValueAtom(&a2):
+			ck := CompAssignmentExpr
+			if opAtom.Op == OpColonKV {
+				ck = CompKeyValuePair
+			}
+			w.recordComposite(laneIdx, CompositeAtom{
+				Kind: ck, Frag: FragCompleteExpression, Op: opAtom.Op,
+				View: atom.View, Flags: flags | CompFlagComplete, FieldID: atom.FieldID,
+				RawStart: a0.RawStart, RawEnd: a2.RawEnd, LeftRole: a0.Roles, RightRole: a2.Roles,
+			})
+		}
+	}
+
+	// 4-atom flat function call: IDENT '(' ARG ')' or 3-atom IDENT '(' ')'
+	if n >= 3 && atom.Roles&RoleParenClose != 0 {
+		if win.atoms[n-2].Roles&RoleParenOpen != 0 && win.atoms[n-3].IsIdentifierLike() {
+			w.recordComposite(laneIdx, CompositeAtom{
+				Kind: CompFunctionCall, Frag: FragCompleteExpression, View: atom.View,
+				Flags: CompFlagComplete, FieldID: atom.FieldID,
+				RawStart: win.atoms[n-3].RawStart, RawEnd: atom.RawEnd,
+				LeftRole: win.atoms[n-3].Roles, RightRole: atom.Roles,
+			})
+		} else if n >= 4 && win.atoms[n-3].Roles&RoleParenOpen != 0 && win.atoms[n-4].IsIdentifierLike() {
+			w.recordComposite(laneIdx, CompositeAtom{
+				Kind: CompFunctionCall, Frag: FragCompleteExpression, View: atom.View,
+				Flags: CompFlagComplete, FieldID: atom.FieldID,
+				RawStart: win.atoms[n-4].RawStart, RawEnd: atom.RawEnd,
+				LeftRole: win.atoms[n-4].Roles, RightRole: atom.Roles,
+			})
+		}
+	}
+}
+
+// ============================================================================
+// Route B & Hybrid BC: Bounded 16-Depth Shift-Reduce + Streaming Partial AST
+// ============================================================================
+
+func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom Atom, notifyObservers bool) {
+	ln := &w.lanes[laneIdx]
+	sr := &ln.sr
+	lowConf := bnd.Flags&BoundFlagLowersConfidence != 0
+	decoded := atom.View != ViewRaw || atom.Transform != 0 || bnd.Flags&BoundFlagDecoded != 0
+	inFence := ln.lexer.inFenceRegion
+
+	if notifyObservers {
+		w.observeLanguagesC(laneIdx, bnd, atom, nil)
+	}
+
+	// Track prose runs vs structured islands for localized Grammar Island segmentation
+	if atom.Roles&RoleNaturalWord != 0 && atom.Kind != AtomKeywordCandidate && sr.depth == 0 {
+		sr.proseRunAtoms++
+		if sr.proseRunAtoms >= 3 && sr.islandActive {
+			w.commitCurrentIsland(laneIdx)
+		}
+	} else if atom.Kind.Family() == FamilyOperator || atom.Kind.Family() == FamilyTagMarkup || atom.Kind == AtomKeywordCandidate {
+		sr.proseRunAtoms = 0
+	}
+
+	// 0. Detect unclosed string literal / Left-Open quote breakout!
+	if atom.Flags&AtomFlagUnclosedQuote != 0 {
+		ln.fragMask |= fragBit(FragMissingTerminator) | fragBit(FragRightOpenFragment)
+		if sr.depth == 0 {
+			sr.sawLeftBrk = true
+			ln.fragMask |= fragBit(FragLeftOpenFragment)
+		}
+	}
+	// Detect leading single/double quote closed immediately followed by SQL/JS/Shell operator (e.g. '1' OR '1'='1 or ' OR 1=1)
+	if atom.Kind == AtomQuote {
+		sr.openQuotes++
+		if sr.depth == 0 && sr.openQuotes == 1 {
+			sr.sawLeftBrk = true
+			ln.fragMask |= fragBit(FragLeftOpenFragment)
+		}
+	}
+
+	// 1. Detect Embedded Language Fragments inside String Literals (e.g. "$(id)", "${expr}", "<script>", "{{7*7}}")
+	if (atom.Kind == AtomStringLiteralCandidate || atom.Kind == AtomQuotedSpan) && atom.ByteLen >= 5 {
+		// Lightweight structural cues from subshell/template/tag characters inside quoted span
+		// (tracked via observer embedded transition when followed/preceded by active host context)
+		if sr.openTags > 0 && sr.depth > 0 && sr.stack[sr.depth-1].op == OpEq {
+			// Attribute value on an open HTML/XML tag: e.g. onload="alert(1)" or href="javascript:..."
+			ln.fragMask |= fragBit(FragEmbeddedLanguageFragment)
+			ln.obs.embeddedIslands++
+		}
+	}
+
+	// 2. Statement terminator ';' or newline comment boundary: reduce pending expressions
+	if atom.Kind == AtomStatementBoundary {
+		w.reduceStackToPrec(laneIdx, 1, notifyObservers)
+		// Check pipeline / chained statement: if an operand/call sits on stack before ';', record pipeline/chain readiness
+		if sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperator {
+			ln.fragMask |= fragBit(FragMissingOperand)
+		}
+		// Keep top completed statement summary if followed by next command, or collapse stack cleanly
+		if sr.depth > 1 {
+			sr.depth = 1
+		}
+		return
+	}
+
+	if atom.Kind == AtomCommentBoundary {
+		// Trailing '--' or '#' after an expression creates a classic RightOpenFragment (commenting out external suffix!)
+		w.reduceStackToPrec(laneIdx, 1, notifyObservers)
+		ln.fragMask |= fragBit(FragRightOpenFragment)
+		if sr.islandActive {
+			sr.curIsland.FragMask |= fragBit(FragRightOpenFragment)
+		}
+		return
+	}
+
+	// 3. Markup Tag Open / Close handling (<tag attr=val> ... </tag>)
+	if atom.Roles&RoleTagOpen != 0 && (atom.Kind == AtomTagOpenCandidate || (atom.Op == OpLt && bnd.KindMask&BoundTag != 0 && !w.topIsNumericOrExpr(sr))) {
+		// Defer '<' disambiguation: push as dual candidate; if followed by identifier with zero whitespace -> TagOpen!
+		w.pushStackNode(laneIdx, exprStackNode{
+			itemKind: stkOperator,
+			atomKind: atom.Kind,
+			op:       OpLt,
+			prec:     operatorPrecedence(OpLt, atom.Roles),
+			roles:    atom.Roles,
+			rawStart: atom.RawStart,
+			rawEnd:   atom.RawEnd,
+			fieldID:  atom.FieldID,
+			scopeID:  atom.ScopeID,
+			lowConf:  lowConf,
+			decoded:  decoded,
+			inFence:  inFence,
+		})
+		return
+	}
+
+	// Convert `<` + adjacent `ident` into `stkTagOpen` (`<script`, `<img`, `</script`, or sibling `<div><span>`)!
+	if atom.IsIdentifierLike() && sr.depth > 0 {
+		top := &sr.stack[sr.depth-1]
+		prevIsNonTagExpr := sr.depth >= 2 && sr.stack[sr.depth-2].itemKind == stkOperand &&
+			sr.stack[sr.depth-2].compKind != CompElementStart && sr.stack[sr.depth-2].compKind != CompClosedElement
+		if top.itemKind == stkOperator && top.roles&RoleTagOpen != 0 && bnd.Flags&BoundFlagContinuous != 0 && !prevIsNonTagExpr {
+			// Collapse preceding completed sibling tag operand so sequential HTML tags stay O(1) stack depth!
+			if sr.depth >= 2 && (sr.stack[sr.depth-2].compKind == CompElementStart || sr.stack[sr.depth-2].compKind == CompClosedElement) {
+				sr.stack[sr.depth-2] = *top
+				sr.depth--
+				top = &sr.stack[sr.depth-1]
+			}
+			top.itemKind = stkTagOpen
+			top.compKind = CompElementStart
+			top.rawEnd = atom.RawEnd
+			sr.openTags++
+			w.touchIsland(laneIdx, CompElementStart, top.rawStart, atom.RawEnd, LangHTML)
+			return
+		}
+	}
+
+	// Close of `<tag ...>` on `>` or `/>`
+	if (atom.Op == OpGt || atom.Kind == AtomTagCloseCandidate) && sr.openTags > 0 {
+		if idx := findTopTagOpen(sr); idx >= 0 {
+			// Fold any attribute assignments inside `<tag attr=val>`
+			w.reduceStackAbove(laneIdx, idx, 1, notifyObservers)
+			tagNode := sr.stack[idx]
+			sr.depth = uint8(idx)
+			if sr.openTags > 0 {
+				sr.openTags--
+			}
+			flags := CompositeFlags(CompFlagComplete)
+			if tagNode.decoded || decoded {
+				flags |= CompFlagFromDecodedView
+			}
+			if tagNode.inFence || inFence {
+				flags |= CompFlagInsideDocFence
+			}
+			compKind := CompElementStart
+			frag := FragClosedExpression
+			if tagNode.atomKind == AtomTagOpenCandidate {
+				// Closing tag `</tag>` pairs with preceding ElementStart -> CompClosedElement!
+				compKind = CompClosedElement
+				w.recordRelation(laneIdx, SemanticRelation{
+					StructKind: StructOpenClose,
+					View:       atom.View,
+					Flags:      RelFlagSameField | RelFlagSameView,
+					RawStart:   tagNode.rawStart,
+					RawEnd:     atom.RawEnd,
+				})
+			}
+			comp := CompositeAtom{
+				Kind: compKind, Frag: frag, View: atom.View, Flags: flags,
+				Depth: sr.depth, FieldID: atom.FieldID,
+				RawStart: tagNode.rawStart, RawEnd: atom.RawEnd,
+				LeftRole: RoleTagOpen, RightRole: RoleTagClose,
+			}
+			w.recordComposite(laneIdx, comp)
+			if notifyObservers {
+				w.observeLanguagesC(laneIdx, bnd, atom, &comp)
+			}
+			w.pushStackNode(laneIdx, exprStackNode{
+				itemKind: stkOperand,
+				compKind: compKind,
+				roles:    RoleTagClose,
+				rawStart: tagNode.rawStart,
+				rawEnd:   atom.RawEnd,
+				fieldID:  atom.FieldID,
+				scopeID:  atom.ScopeID,
+				decoded:  decoded,
+				inFence:  inFence,
+			})
+			return
+		}
+	}
+
+	// 4. Open Brackets: '(', '[', '{', '{{', '$(', '${'
+	if atom.Kind == AtomBracketOpen {
+		callee := false
+		if sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperand &&
+			(sr.stack[sr.depth-1].roles&RoleIdentifier != 0 || sr.stack[sr.depth-1].compKind == CompMemberAccess) &&
+			atom.Roles&RoleParenOpen != 0 && atom.Roles&RoleTemplateDelim == 0 {
+			callee = true
+			sr.stack[sr.depth-1].roles |= RoleCallableCand
+		}
+		if atom.Roles&RoleTemplateDelim != 0 {
+			ln.fragMask |= fragBit(FragEmbeddedLanguageFragment)
+			ln.obs.embeddedIslands++
+		}
+		w.pushStackNode(laneIdx, exprStackNode{
+			itemKind: stkOpenDelim,
+			atomKind: atom.Kind,
+			roles:    atom.Roles,
+			rawStart: atom.RawStart,
+			rawEnd:   atom.RawEnd,
+			fieldID:  atom.FieldID,
+			scopeID:  atom.ScopeID,
+			lowConf:  lowConf,
+			decoded:  decoded,
+			inFence:  inFence,
+			callee:   callee,
+		})
+		return
+	}
+
+	// 5. Close Brackets: ')', ']', '}', '}}'
+	if atom.Kind == AtomBracketClose {
+		openIdx := findMatchingOpenDelim(sr)
+		if openIdx < 0 {
+			// Unmatched closing bracket! Classic Left-Open breakout fragment: `) OR (1=1`
+			ln.fragMask |= fragBit(FragUnmatchedDelimiter) | fragBit(FragLeftOpenFragment)
+			sr.sawLeftBrk = true
+			w.touchIsland(laneIdx, CompGroupExpr, atom.RawStart, atom.RawEnd, 0)
+			sr.curIsland.FragMask |= fragBit(FragUnmatchedDelimiter) | fragBit(FragLeftOpenFragment)
+			return
+		}
+		w.reduceStackAbove(laneIdx, openIdx, 1, notifyObservers)
+		openNode := sr.stack[openIdx]
+		var innerVal AbstractValue
+		hasInner := false
+		if int(sr.depth) > openIdx+1 && sr.stack[sr.depth-1].itemKind == stkOperand {
+			innerVal = sr.stack[sr.depth-1].val
+			hasInner = true
+		}
+		sr.depth = uint8(openIdx)
+
+		// Was this a FunctionCall `callee(args)`?
+		if openNode.callee && sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperand {
+			calleeNode := sr.stack[sr.depth-1]
+			sr.depth--
+			flags := CompositeFlags(CompFlagComplete)
+			if calleeNode.lowConf || openNode.lowConf || lowConf {
+				flags |= CompFlagHasLowConfBound
+			}
+			if calleeNode.decoded || openNode.decoded || decoded {
+				flags |= CompFlagFromDecodedView
+			}
+			if calleeNode.inFence || inFence {
+				flags |= CompFlagInsideDocFence
+			}
+			comp := CompositeAtom{
+				Kind: CompFunctionCall, Frag: FragCompleteExpression,
+				View: atom.View, Flags: flags, Depth: sr.depth, FieldID: atom.FieldID,
+				RawStart: calleeNode.rawStart, RawEnd: atom.RawEnd,
+				LeftRole: calleeNode.roles, RightRole: atom.Roles,
+			}
+			w.recordComposite(laneIdx, comp)
+			w.recordRelation(laneIdx, SemanticRelation{
+				StructKind: StructCalleeArgument,
+				View:       atom.View,
+				Flags:      RelFlagSameField | RelFlagSameView | RelFlagSameScope,
+				RawStart:   calleeNode.rawStart,
+				RawEnd:     atom.RawEnd,
+				LeftSlot:   calleeNode.val.SymSlot,
+			})
+			if notifyObservers {
+				w.observeLanguagesC(laneIdx, bnd, atom, &comp)
+			}
+			w.pushStackNode(laneIdx, exprStackNode{
+				itemKind: stkOperand,
+				compKind: CompFunctionCall,
+				roles:    RoleCallableCand,
+				val:      AbstractValue{FieldID: atom.FieldID, View: atom.View, ScopeID: calleeNode.scopeID},
+				rawStart: calleeNode.rawStart,
+				rawEnd:   atom.RawEnd,
+				fieldID:  atom.FieldID,
+				scopeID:  calleeNode.scopeID,
+				lowConf:  calleeNode.lowConf || lowConf,
+				decoded:  calleeNode.decoded || decoded,
+				inFence:  calleeNode.inFence || inFence,
+			})
+			return
+		}
+
+		// Template / Subshell `{{ ... }}`, `$( ... )`, `${ ... }` vs GroupExpression `( ... )`
+		compKind := CompGroupExpr
+		frag := FragClosedExpression
+		if openNode.roles&RoleTemplateDelim != 0 {
+			compKind = CompSubshellOrTemplate
+			frag = FragEmbeddedLanguageFragment
+		}
+		flags := CompositeFlags(CompFlagComplete)
+		if openNode.decoded || decoded {
+			flags |= CompFlagFromDecodedView
+		}
+		comp := CompositeAtom{
+			Kind: compKind, Frag: frag, Truth: innerVal.Truth,
+			View: atom.View, Flags: flags, Depth: sr.depth, FieldID: atom.FieldID,
+			RawStart: openNode.rawStart, RawEnd: atom.RawEnd,
+			LeftRole: openNode.roles, RightRole: atom.Roles,
+		}
+		w.recordComposite(laneIdx, comp)
+		w.recordRelation(laneIdx, SemanticRelation{
+			StructKind: StructOpenClose,
+			Truth:      innerVal.Truth,
+			View:       atom.View,
+			Flags:      RelFlagSameField | RelFlagSameView,
+			RawStart:   openNode.rawStart,
+			RawEnd:     atom.RawEnd,
+		})
+		if notifyObservers {
+			w.observeLanguagesC(laneIdx, bnd, atom, &comp)
+		}
+		if !hasInner {
+			innerVal = AbstractValue{FieldID: atom.FieldID, View: atom.View, ScopeID: openNode.scopeID}
+		}
+		w.pushStackNode(laneIdx, exprStackNode{
+			itemKind: stkOperand,
+			compKind: compKind,
+			roles:    openNode.roles,
+			val:      innerVal,
+			rawStart: openNode.rawStart,
+			rawEnd:   atom.RawEnd,
+			fieldID:  atom.FieldID,
+			scopeID:  openNode.scopeID,
+			decoded:  openNode.decoded || decoded,
+			inFence:  openNode.inFence || inFence,
+		})
+		return
+	}
+
+	// 6. Comma ',' inside function call / array / list
+	if atom.Kind == AtomComma {
+		openIdx := findMatchingOpenDelim(sr)
+		if openIdx >= 0 {
+			w.reduceStackAbove(laneIdx, openIdx, 1, notifyObservers)
+			sr.stack[openIdx].argCount++
+			// Pop argument operand into argCount summary so stack stays O(1) bounded even for fn(1,2,...,1000)!
+			if int(sr.depth) > openIdx+1 {
+				sr.depth = uint8(openIdx + 1)
+			}
+		} else {
+			w.reduceStackToPrec(laneIdx, 1, notifyObservers)
+			if sr.depth > 1 {
+				sr.depth = 1
+			}
+		}
+		return
+	}
+
+	// 7. Value Operands (Numbers, Identifiers, Strings, Booleans, Null)
+	if isValueAtom(&atom) {
+		// Check hyphenated natural/config identifier join: IDENT '-' IDENT with zero whitespace (e.g. content-type, utf-8)
+		if sr.depth >= 2 && bnd.Flags&BoundFlagContinuous != 0 &&
+			sr.stack[sr.depth-1].itemKind == stkOperator && sr.stack[sr.depth-1].op == OpSub &&
+			sr.stack[sr.depth-1].rawStart == sr.stack[sr.depth-2].rawEnd &&
+			sr.stack[sr.depth-2].itemKind == stkOperand && sr.stack[sr.depth-2].roles&RoleIdentifier != 0 &&
+			atom.IsIdentifierLike() {
+			// Merge into MixedIdentifier operand rather than bogus subtraction `content - type`!
+			lhs := &sr.stack[sr.depth-2]
+			lhs.atomKind = AtomMixedIdentifier
+			lhs.rawEnd = atom.RawEnd
+			lhs.val.Kind = absSymbol
+			lhs.val.SymSlot = 0
+			sr.depth-- // pop '-'
+			return
+		}
+
+		// Adjacent operands across normal whitespace without binary operator (e.g. prose words or SQL clause keywords / shell args)
+		if sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperand {
+			// If top operand is an incomplete SQL/command keyword or prose word, keep latest value operand bounded
+			if atom.Kind == AtomKeywordCandidate {
+				ln.fragMask |= fragBit(FragIncompleteStatement)
+			}
+			// Collapse older loose operand so stack depth never grows linearly on long prose!
+			sr.stack[sr.depth-1] = exprStackNode{
+				itemKind: stkOperand,
+				atomKind: atom.Kind,
+				roles:    atom.Roles,
+				val:      abstractValueFromAtom(atom),
+				rawStart: atom.RawStart,
+				rawEnd:   atom.RawEnd,
+				fieldID:  atom.FieldID,
+				scopeID:  atom.ScopeID,
+				lowConf:  lowConf,
+				decoded:  decoded,
+				inFence:  inFence,
+			}
+			return
+		}
+
+		w.pushStackNode(laneIdx, exprStackNode{
+			itemKind: stkOperand,
+			atomKind: atom.Kind,
+			roles:    atom.Roles,
+			val:      abstractValueFromAtom(atom),
+			rawStart: atom.RawStart,
+			rawEnd:   atom.RawEnd,
+			fieldID:  atom.FieldID,
+			scopeID:  atom.ScopeID,
+			lowConf:  lowConf,
+			decoded:  decoded,
+			inFence:  inFence,
+		})
+		return
+	}
+
+	// 8. Operators (Arithmetic, Comparison, Logical, MemberAccess, Assignment, ColonKV, Pipe)
+	prec := operatorPrecedence(atom.Op, atom.Roles)
+	if prec > 0 {
+		// Detect leading binary/logical operator with NO left operand (e.g. `OR 1=1`, `= 1`, `| id`)!
+		// Exclude valid unary/path/selector prefixes (NOT, -, +, /, ., ::, :)
+		hasLHS := sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperand
+		if !hasLHS && atom.Op != OpNot && atom.Op != OpSub && atom.Op != OpAdd &&
+			atom.Op != OpDiv && atom.Op != OpDot && atom.Op != OpNamespace && atom.Op != OpColonKV {
+			ln.fragMask |= fragBit(FragLeftOpenFragment) | fragBit(FragMissingOperand)
+			if atom.Roles&RoleLogicalOp != 0 {
+				ln.fragMask |= fragBit(FragIsolatedPredicate)
+			}
+			sr.sawLeftBrk = true
+		}
+
+		// Standard operator-precedence reduction of stronger/equal pending operators on top of stack
+		openFloor := findTopBarrierIndex(sr)
+		w.reduceStackAbove(laneIdx, openFloor, prec, notifyObservers)
+
+		w.pushStackNode(laneIdx, exprStackNode{
+			itemKind: stkOperator,
+			atomKind: atom.Kind,
+			op:       atom.Op,
+			prec:     prec,
+			roles:    atom.Roles,
+			rawStart: atom.RawStart,
+			rawEnd:   atom.RawEnd,
+			fieldID:  atom.FieldID,
+			scopeID:  atom.ScopeID,
+			lowConf:  lowConf,
+			decoded:  decoded,
+			inFence:  inFence,
+		})
+	}
+}
+
+func findTopTagOpen(sr *shiftReduceState) int {
+	for i := int(sr.depth) - 1; i >= 0; i-- {
+		if sr.stack[i].itemKind == stkTagOpen {
+			return i
+		}
+	}
+	return -1
+}
+
+func findMatchingOpenDelim(sr *shiftReduceState) int {
+	for i := int(sr.depth) - 1; i >= 0; i-- {
+		if sr.stack[i].itemKind == stkOpenDelim {
+			return i
+		}
+	}
+	return -1
+}
+
+func findTopBarrierIndex(sr *shiftReduceState) int {
+	for i := int(sr.depth) - 1; i >= 0; i-- {
+		if sr.stack[i].itemKind == stkOpenDelim || sr.stack[i].itemKind == stkTagOpen {
+			return i
+		}
+	}
+	return -1
+}
+
+func (w *Workspace) topIsNumericOrExpr(sr *shiftReduceState) bool {
+	if sr.depth == 0 {
+		return false
+	}
+	top := &sr.stack[sr.depth-1]
+	return top.itemKind == stkOperand && (top.val.Kind == absNumber || top.compKind != CompNone || top.roles&RoleIdentifier != 0)
+}
+
+func (w *Workspace) pushStackNode(laneIdx int, node exprStackNode) {
+	ln := &w.lanes[laneIdx]
+	sr := &ln.sr
+	maxD := int(w.cfg.Budget.MaxStackDepth)
+	if maxD <= 0 || maxD > MaxExprStackDepth {
+		maxD = MaxExprStackDepth
+	}
+	if int(sr.depth) >= maxD {
+		// Explicit bounded overflow: record StatusOverflowDepth (NEVER silently pretend complete!)
+		w.Status |= StatusOverflowDepth | StatusPartial
+		w.Ledger.StackOverflows++
+		// Force-collapse oldest interior frame to keep progress bounded in O(1) space
+		copy(sr.stack[:maxD-1], sr.stack[1:maxD])
+		sr.depth = uint8(maxD - 1)
+	}
+	sr.stack[sr.depth] = node
+	sr.depth++
+	if sr.depth > w.Ledger.PeakStackDepth {
+		w.Ledger.PeakStackDepth = sr.depth
+	}
+}
+
+func (w *Workspace) reduceStackToPrec(laneIdx int, minPrec uint8, notifyObservers bool) {
+	w.reduceStackAbove(laneIdx, -1, minPrec, notifyObservers)
+}
+
+func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, notifyObservers bool) {
+	ln := &w.lanes[laneIdx]
+	sr := &ln.sr
+
+	for {
+		d := int(sr.depth)
+		avail := d - (floorIdx + 1)
+		// Unary prefix reduction: [OpNot / unary -] [Operand]
+		if avail >= 2 && sr.stack[d-1].itemKind == stkOperand && sr.stack[d-2].itemKind == stkOperator {
+			opNode := sr.stack[d-2]
+			hasLeftOperand := (avail >= 3 && sr.stack[d-3].itemKind == stkOperand)
+			if !hasLeftOperand && (opNode.op == OpNot || opNode.op == OpSub || opNode.op == OpAdd) && opNode.prec >= minPrec {
+				rhs := sr.stack[d-1]
+				resVal := rhs.val
+				compKind := CompArithmeticExpr
+				if opNode.op == OpNot {
+					compKind = CompLogicalExpr
+					resVal.Kind = absBoolean
+					resVal.Truth = foldLogical(TruthUnknown, OpNot, rhs.val.Truth)
+				} else if opNode.op == OpSub && rhs.val.Kind == absNumber && !rhs.val.Overflow {
+					resVal.IntVal = -rhs.val.IntVal
+					resVal.FloatVal = -rhs.val.FloatVal
+				}
+				sr.depth -= 2
+				comp := CompositeAtom{
+					Kind: compKind, Frag: FragCompleteExpression, Op: opNode.op,
+					Truth: resVal.Truth, View: ln.lexer.view,
+					Flags: CompFlagComplete, Depth: sr.depth, FieldID: rhs.fieldID,
+					RawStart: opNode.rawStart, RawEnd: rhs.rawEnd,
+					LeftRole: opNode.roles, RightRole: rhs.roles,
+				}
+				w.recordComposite(laneIdx, comp)
+				w.pushStackNode(laneIdx, exprStackNode{
+					itemKind: stkOperand, compKind: compKind, roles: rhs.roles,
+					val: resVal, rawStart: opNode.rawStart, rawEnd: rhs.rawEnd,
+					fieldID: rhs.fieldID, scopeID: rhs.scopeID,
+					lowConf: opNode.lowConf || rhs.lowConf,
+					decoded: opNode.decoded || rhs.decoded,
+					inFence: opNode.inFence || rhs.inFence,
+				})
+				continue
+			}
+
+			// Isolated right-hand predicate with missing LHS (e.g. `OR 1=1` reduced after `1=1` completes!)
+			if !hasLeftOperand && opNode.roles&RoleLogicalOp != 0 && opNode.prec >= minPrec {
+				rhs := sr.stack[d-1]
+				truth := foldLogical(TruthUnknown, opNode.op, rhs.val.Truth)
+				sr.depth -= 2
+				flags := CompositeFlags(CompFlagLeftExternalOpen)
+				if rhs.compKind != CompNone {
+					flags |= CompFlagCascadedHigherOrd
+				}
+				if opNode.lowConf || rhs.lowConf {
+					flags |= CompFlagHasLowConfBound
+				}
+				if opNode.decoded || rhs.decoded {
+					flags |= CompFlagFromDecodedView
+				}
+				if opNode.inFence || rhs.inFence {
+					flags |= CompFlagInsideDocFence
+				}
+				comp := CompositeAtom{
+					Kind: CompPredicateFragment, Frag: FragIsolatedPredicate, Op: opNode.op,
+					Truth: truth, View: ln.lexer.view, Flags: flags,
+					Depth: sr.depth, FieldID: rhs.fieldID,
+					RawStart: opNode.rawStart, RawEnd: rhs.rawEnd,
+					LeftRole: opNode.roles, RightRole: rhs.roles,
+				}
+				ln.fragMask |= fragBit(FragIsolatedPredicate) | fragBit(FragLeftOpenFragment)
+				w.recordComposite(laneIdx, comp)
+				if notifyObservers {
+					w.observeLanguagesC(laneIdx, BoundaryEvidence{}, Atom{View: ln.lexer.view}, &comp)
+				}
+				resVal := rhs.val
+				resVal.Truth = truth
+				w.pushStackNode(laneIdx, exprStackNode{
+					itemKind: stkOperand, compKind: CompPredicateFragment, roles: RoleLogicalOp,
+					val: resVal, rawStart: opNode.rawStart, rawEnd: rhs.rawEnd,
+					fieldID: rhs.fieldID, scopeID: rhs.scopeID,
+					lowConf: opNode.lowConf || rhs.lowConf,
+					decoded: opNode.decoded || rhs.decoded,
+					inFence: opNode.inFence || rhs.inFence,
+				})
+				continue
+			}
+		}
+
+		// Binary reduction: [LHS Operand] [Operator] [RHS Operand]
+		if avail < 3 {
+			break
+		}
+		lhs, opNode, rhs := sr.stack[d-3], sr.stack[d-2], sr.stack[d-1]
+		if lhs.itemKind != stkOperand || opNode.itemKind != stkOperator || rhs.itemKind != stkOperand {
+			break
+		}
+		if opNode.prec < minPrec {
+			break
+		}
+
+		sr.depth -= 3
+		w.applyBinaryReduction(laneIdx, lhs, opNode, rhs, notifyObservers)
+	}
+}
+
+func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs exprStackNode, notifyObservers bool) {
+	ln := &w.lanes[laneIdx]
+	view := ln.lexer.view
+
+	var compKind CompositeKind
+	frag := FragCompleteExpression
+	var resVal AbstractValue
+	resVal.FieldID = lhs.fieldID
+	resVal.View = view
+	resVal.ScopeID = lhs.scopeID
+	var vrel ValueRelation
+
+	flags := CompositeFlags(CompFlagComplete)
+	if lhs.compKind != CompNone || rhs.compKind != CompNone {
+		flags |= CompFlagCascadedHigherOrd
+	}
+	if lhs.lowConf || opNode.lowConf || rhs.lowConf {
+		flags |= CompFlagHasLowConfBound
+	}
+	if lhs.decoded || opNode.decoded || rhs.decoded {
+		flags |= CompFlagFromDecodedView
+	}
+	if lhs.inFence || opNode.inFence || rhs.inFence {
+		flags |= CompFlagInsideDocFence
+	}
+	if ln.sr.sawLeftBrk {
+		flags |= CompFlagLeftExternalOpen
+	}
+
+	relFlags := RelFlagSameView
+	if lhs.fieldID == rhs.fieldID {
+		relFlags |= RelFlagSameField
+	} else {
+		relFlags |= RelFlagDifferentField
+	}
+	if lhs.scopeID == rhs.scopeID {
+		relFlags |= RelFlagSameScope
+	} else {
+		relFlags |= RelFlagDifferentScope
+	}
+	if flags&CompFlagHasLowConfBound != 0 {
+		relFlags |= RelFlagCrossedLowConfBnd
+	}
+
+	switch {
+	case opNode.op == OpDot || opNode.op == OpNamespace || opNode.op == OpArrow:
+		compKind = CompMemberAccess
+		w.recordRelation(laneIdx, SemanticRelation{
+			StructKind: StructOwnerAttribute, Op: opNode.op, View: view, Flags: relFlags,
+			RawStart: lhs.rawStart, RawEnd: rhs.rawEnd, LeftSlot: lhs.val.SymSlot, RightSlot: rhs.val.SymSlot,
+		})
+
+	case opNode.op == OpColonKV:
+		compKind = CompKeyValuePair
+		w.recordRelation(laneIdx, SemanticRelation{
+			StructKind: StructContainerMember, Op: opNode.op, View: view, Flags: relFlags,
+			RawStart: lhs.rawStart, RawEnd: rhs.rawEnd, LeftSlot: lhs.val.SymSlot,
+		})
+
+	case opNode.op == OpPipe || opNode.op == OpRedirect:
+		compKind = CompPipelineChain
+		sk := StructProducerConsumer
+		if opNode.op == OpRedirect {
+			sk = StructSourceDestination
+		}
+		w.recordRelation(laneIdx, SemanticRelation{
+			StructKind: sk, Op: opNode.op, View: view, Flags: relFlags,
+			RawStart: lhs.rawStart, RawEnd: rhs.rawEnd,
+		})
+
+	case opNode.op == OpDiv && (lhs.roles&RolePathSlash != 0 || (lhs.val.Kind == absSymbol && rhs.val.Kind == absSymbol)):
+		// Disambiguate '/' between two bare identifiers/path segments (e.g. var/log/nginx vs arithmetic 8/2)!
+		compKind = CompPathSequence
+		resVal.Kind = absSymbol
+
+	case opNode.roles&RoleArithOp != 0 && opNode.op != OpOr:
+		compKind = CompArithmeticExpr
+		resVal = foldArithmetic(lhs.val, opNode.op, rhs.val)
+		rf := relFlags
+		if resVal.Kind == absNumber || resVal.Truth == TruthInvalid {
+			rf |= RelFlagConstantFolded
+		}
+		w.recordRelation(laneIdx, SemanticRelation{
+			StructKind: StructOperatorOperand, Truth: resVal.Truth, Op: opNode.op, View: view,
+			Flags: rf, RawStart: lhs.rawStart, RawEnd: rhs.rawEnd,
+		})
+
+	case opNode.op == OpEq && ln.sr.openTags == 0 && lhs.compKind == CompNone && lhs.val.Kind == absSymbol &&
+		(ln.sr.depth == 0) && (w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm || rhs.compKind == CompFunctionCall):
+		// Deferred disambiguation of '=':
+		// - In `onload=alert(1)` outside an observed `<tag`: DetachedAttribute / Assignment!
+		// - In `key=val` standalone parameter: Assignment / KeyValuePair!
+		if rhs.compKind == CompFunctionCall && isHTMLHandlerLike(w, laneIdx, lhs.val.SymSlot) {
+			compKind = CompAssignmentExpr
+			frag = FragDetachedAttribute
+			ln.fragMask |= fragBit(FragDetachedAttribute) | fragBit(FragLeftOpenFragment)
+		} else if w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm {
+			compKind = CompKeyValuePair
+		} else {
+			compKind = CompAssignmentExpr
+		}
+		w.recordRelation(laneIdx, SemanticRelation{
+			StructKind: StructSourceDestination, Op: opNode.op, View: view, Flags: relFlags,
+			RawStart: lhs.rawStart, RawEnd: rhs.rawEnd, LeftSlot: lhs.val.SymSlot,
+		})
+
+	case opNode.op == OpAssign:
+		compKind = CompAssignmentExpr
+		w.recordRelation(laneIdx, SemanticRelation{
+			StructKind: StructSourceDestination, Op: opNode.op, View: view, Flags: relFlags,
+			RawStart: lhs.rawStart, RawEnd: rhs.rawEnd, LeftSlot: lhs.val.SymSlot,
+		})
+
+	case opNode.roles&RoleCmpOp != 0:
+		var folded bool
+		vrel, resVal.Truth, folded = w.evaluateComparison(lhs.val, opNode.op, rhs.val)
+		resVal.Kind = absBoolean
+		if lhs.val.Kind == absNumber && rhs.val.Kind == absNumber {
+			compKind = CompNumericComparison
+		} else {
+			compKind = CompBinaryComparison
+		}
+		rf := relFlags
+		if folded {
+			rf |= RelFlagConstantFolded
+		}
+		sk := StructOperatorOperand
+		if lhs.val.Kind == absSymbol && rhs.val.Kind == absSymbol && lhs.val.SymSlot > 0 && lhs.val.SymSlot == rhs.val.SymSlot {
+			sk = StructSameIdentity
+			if w.symbolSlotExact(view, lhs.val.SymSlot) {
+				rf |= RelFlagExactByteVerified
+			}
+		}
+		w.recordRelation(laneIdx, SemanticRelation{
+			StructKind: sk, ValRel: vrel, Truth: resVal.Truth, Op: opNode.op, View: view,
+			Flags: rf, RawStart: lhs.rawStart, RawEnd: rhs.rawEnd,
+			LeftSlot: lhs.val.SymSlot, RightSlot: rhs.val.SymSlot,
+		})
+
+	case opNode.roles&RoleLogicalOp != 0:
+		resVal.Kind = absBoolean
+		resVal.Truth = foldLogical(lhs.val.Truth, opNode.op, rhs.val.Truth)
+		// Higher-order cascade: Logical combination of Comparison/Boolean -> PredicateFragment!
+		if lhs.compKind == CompNumericComparison || lhs.compKind == CompBinaryComparison ||
+			rhs.compKind == CompNumericComparison || rhs.compKind == CompBinaryComparison ||
+			lhs.compKind == CompPredicateFragment || rhs.compKind == CompPredicateFragment {
+			compKind = CompPredicateFragment
+			flags |= CompFlagCascadedHigherOrd
+		} else {
+			compKind = CompLogicalExpr
+		}
+		w.recordRelation(laneIdx, SemanticRelation{
+			StructKind: StructOperatorOperand, Truth: resVal.Truth, Op: opNode.op, View: view,
+			Flags: relFlags | RelFlagConstantFolded, RawStart: lhs.rawStart, RawEnd: rhs.rawEnd,
+		})
+
+	default:
+		compKind = CompBinaryComparison
+	}
+
+	comp := CompositeAtom{
+		Kind: compKind, Frag: frag, Op: opNode.op,
+		Truth: resVal.Truth, ValRel: vrel, View: view,
+		Flags: flags, Depth: ln.sr.depth, FieldID: lhs.fieldID,
+		RawStart: lhs.rawStart, RawEnd: rhs.rawEnd,
+		LeftRole: lhs.roles, RightRole: rhs.roles,
+	}
+	w.recordComposite(laneIdx, comp)
+	if notifyObservers {
+		w.observeLanguagesC(laneIdx, BoundaryEvidence{}, Atom{View: view}, &comp)
+	}
+
+	w.pushStackNode(laneIdx, exprStackNode{
+		itemKind: stkOperand,
+		compKind: compKind,
+		roles:    lhs.roles | rhs.roles,
+		val:      resVal,
+		rawStart: lhs.rawStart,
+		rawEnd:   rhs.rawEnd,
+		fieldID:  lhs.fieldID,
+		scopeID:  lhs.scopeID,
+		lowConf:  lhs.lowConf || opNode.lowConf || rhs.lowConf,
+		decoded:  lhs.decoded || opNode.decoded || rhs.decoded,
+		inFence:  lhs.inFence || opNode.inFence || rhs.inFence,
+	})
+}
+
+func isHTMLHandlerLike(w *Workspace, laneIdx int, symSlot uint8) bool {
+	if symSlot == 0 || int(symSlot) > int(w.lanes[laneIdx].symbolCount) {
+		return false
+	}
+	ent := &w.lanes[laneIdx].symbols[symSlot-1]
+	return ent.ByteLen >= 4 && ent.ByteLen <= 24 &&
+		lowerASCII(ent.InlineBytes[0]) == 'o' && lowerASCII(ent.InlineBytes[1]) == 'n'
+}
+
+// flushShiftReduceAtBarrier finalizes any open partial-AST structures on EOF or TransportBoundary,
+// accurately classifying incomplete calls, unclosed groups/tags, and trailing missing operands
+// WITHOUT hallucinating missing tokens.
+func (w *Workspace) flushShiftReduceAtBarrier(laneIdx int, bnd BoundaryEvidence) {
+	ln := &w.lanes[laneIdx]
+	sr := &ln.sr
+	if sr.depth == 0 {
+		if sr.islandActive {
+			w.commitCurrentIsland(laneIdx)
+		}
+		sr.sawLeftBrk = false
+		return
+	}
+
+	notify := (w.cfg.Route == RouteHybridBC)
+	// First reduce all closed top expressions above any unclosed open delimiter
+	for sr.depth > 0 {
+		barIdx := findTopBarrierIndex(sr)
+		w.reduceStackAbove(laneIdx, barIdx, 1, notify)
+
+		// Check if top of stack is a dangling binary operator with missing RHS (`1 +`, `WHERE id =`, `1 OR`)!
+		if sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperator {
+			opNode := sr.stack[sr.depth-1]
+			ln.fragMask |= fragBit(FragMissingOperand) | fragBit(FragRightOpenFragment) | fragBit(FragPartialExpression)
+			if sr.islandActive {
+				sr.curIsland.FragMask |= fragBit(FragMissingOperand) | fragBit(FragRightOpenFragment)
+			}
+			_ = opNode
+			sr.depth--
+			continue
+		}
+
+		if barIdx < 0 {
+			break
+		}
+
+		// Unclosed open delimiter or unclosed `<tag` at EOF/TransportBoundary!
+		barNode := sr.stack[barIdx]
+		if barNode.itemKind == stkOpenDelim {
+			if barNode.callee {
+				ln.fragMask |= fragBit(FragIncompleteCall) | fragBit(FragOpenExpression) | fragBit(FragRightOpenFragment)
+				var startPos uint32 = barNode.rawStart
+				if barIdx > 0 && sr.stack[barIdx-1].itemKind == stkOperand {
+					startPos = sr.stack[barIdx-1].rawStart
+				}
+				w.recordComposite(laneIdx, CompositeAtom{
+					Kind: CompFunctionCall, Frag: FragIncompleteCall, View: ln.lexer.view,
+					FieldID: barNode.fieldID, RawStart: startPos, RawEnd: bnd.RawEnd,
+					LeftRole: RoleCallableCand, RightRole: barNode.roles,
+				})
+			} else {
+				ln.fragMask |= fragBit(FragOpenExpression) | fragBit(FragUnmatchedDelimiter) | fragBit(FragRightOpenFragment)
+			}
+		} else if barNode.itemKind == stkTagOpen {
+			ln.fragMask |= fragBit(FragOpenExpression) | fragBit(FragPartialExpression) | fragBit(FragRightOpenFragment)
+			w.recordComposite(laneIdx, CompositeAtom{
+				Kind: CompElementStart, Frag: FragOpenExpression, View: ln.lexer.view,
+				FieldID: barNode.fieldID, RawStart: barNode.rawStart, RawEnd: bnd.RawEnd,
+				LeftRole: RoleTagOpen,
+			})
+		}
+		sr.depth = uint8(barIdx)
+		if barNode.callee && sr.depth > 0 {
+			sr.depth--
+		}
+	}
+
+	sr.depth = 0
+	sr.openTags = 0
+	sr.openQuotes = 0
+	sr.sawLeftBrk = false
+	if sr.islandActive {
+		w.commitCurrentIsland(laneIdx)
+	}
+}
+
+// ============================================================================
+// Route C & Hybrid BC: Lazy Multi-Language Observers & Affinity Disambiguation
+// ============================================================================
+
+func (w *Workspace) observeLanguagesC(laneIdx int, bnd BoundaryEvidence, atom Atom, comp *CompositeAtom) {
+	ln := &w.lanes[laneIdx]
+	obs := &ln.obs
+
+	if comp != nil {
+		// Higher-order structural evidence from reduced CompositeAtoms (Hybrid BC)
+		switch comp.Kind {
+		case CompPredicateFragment:
+			obs.sqlPredicates++
+			obs.activeMask |= langBit(LangSQL) | langBit(LangJavaScript)
+			w.touchLanguageTransition(obs, LangSQL)
+		case CompNumericComparison, CompBinaryComparison:
+			// Notice: A bare comparison `1 = 1` or `x < 10` does NOT lock into SQL alone;
+			// it contributes mild shared evidence to SQL, JS, Template, and Config/Math!
+			if comp.Flags&CompFlagLeftExternalOpen != 0 || comp.Flags&CompFlagHasLowConfBound != 0 {
+				obs.sqlPredicates++
+				obs.activeMask |= langBit(LangSQL)
+			}
+		case CompFunctionCall:
+			obs.jsCalls++
+			obs.activeMask |= langBit(LangJavaScript) | langBit(LangSQL)
+		case CompMemberAccess:
+			obs.jsMembers++
+			obs.activeMask |= langBit(LangJavaScript) | langBit(LangTemplate)
+		case CompAssignmentExpr:
+			obs.jsAssigns++
+			if comp.Frag == FragDetachedAttribute {
+				obs.htmlEventLike++
+				obs.activeMask |= langBit(LangHTML) | langBit(LangJavaScript)
+			}
+		case CompElementStart, CompClosedElement:
+			obs.htmlOpenTags++
+			obs.activeMask |= langBit(LangHTML) | langBit(LangXML)
+			w.touchLanguageTransition(obs, LangHTML)
+		case CompKeyValuePair:
+			if w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm {
+				obs.urlKVPairs++
+				obs.activeMask |= langBit(LangURLParams)
+			} else {
+				obs.jsonPairs++
+				obs.activeMask |= langBit(LangJSON) | langBit(LangConfig)
+			}
+		case CompPipelineChain:
+			obs.shellPipes++
+			obs.activeMask |= langBit(LangShell)
+			w.touchLanguageTransition(obs, LangShell)
+		case CompSubshellOrTemplate:
+			obs.tmplBlocks++
+			obs.shellSubshells++
+			obs.activeMask |= langBit(LangTemplate) | langBit(LangShell)
+		}
+		return
+	}
+
+	// Lexical & Boundary cues (active in both Route C and Hybrid BC)
+	if bnd.KindMask&BoundDocRegion != 0 {
+		obs.markdownFences++
+		obs.activeMask |= langBit(LangProseDoc)
+	}
+	if bnd.KindMask&BoundCommentCandidate != 0 {
+		obs.sqlComments++
+		obs.activeMask |= langBit(LangSQL) | langBit(LangJavaScript)
+	}
+	if bnd.KindMask&BoundParameter != 0 {
+		obs.urlKVPairs++
+		obs.activeMask |= langBit(LangURLParams)
+	}
+
+	switch {
+	case atom.Flags&AtomFlagCJKOrIntlWord != 0:
+		obs.cjkWords++
+		obs.proseWords++
+		obs.activeMask |= langBit(LangProseDoc)
+	case atom.Kind == AtomKeywordCandidate:
+		if atom.Op == OpAnd || atom.Op == OpOr || atom.Op == OpXor || atom.Op == OpIs || atom.Op == OpLike || atom.Op == OpBetween {
+			obs.sqlClauses++
+			obs.activeMask |= langBit(LangSQL)
+		} else {
+			obs.sqlClauses++
+			obs.activeMask |= langBit(LangSQL) | langBit(LangJavaScript)
+		}
+	case atom.Roles&RoleNaturalWord != 0:
+		obs.proseWords++
+		obs.activeMask |= langBit(LangProseDoc)
+	case atom.Roles&(RoleBraceOpen|RoleBraceClose) != 0 && atom.Roles&RoleTemplateDelim == 0:
+		obs.jsonBraces++
+		obs.activeMask |= langBit(LangJSON) | langBit(LangJavaScript)
+	case atom.Roles&RoleTemplateDelim != 0:
+		obs.tmplBlocks++
+		obs.activeMask |= langBit(LangTemplate) | langBit(LangShell)
+	case atom.Roles&RoleParenOpen != 0:
+		// LDAP filter cue: (&(uid=...) or (|(cn=...)
+		obs.ldapFilters++
+	case atom.Op == OpPipe || atom.Op == OpRedirect:
+		// Distinguish Markdown table `| col |` (inside prose/doc lines) from Shell pipeline!
+		if obs.proseWords > 6 && obs.markdownFences > 0 {
+			obs.activeMask |= langBit(LangProseDoc)
+		} else {
+			obs.shellPipes++
+			obs.activeMask |= langBit(LangShell)
+		}
+	case atom.Roles&RoleVarSigil != 0:
+		obs.shellSubshells++
+		obs.activeMask |= langBit(LangShell) | langBit(LangTemplate)
+	}
+
+	// Route C standalone composite emission (when Route B stack is NOT running)
+	if w.cfg.Route == RouteMultiObserverC {
+		w.reduceFixedWindowA(laneIdx, bnd, atom)
+	}
+
+	activeCnt := popcount16(uint16(obs.activeMask))
+	if activeCnt > w.Ledger.PeakActiveLanguages {
+		w.Ledger.PeakActiveLanguages = activeCnt
+	}
+}
+
+func (w *Workspace) touchLanguageTransition(obs *langObserverState, lang LanguageID) {
+	if obs.hasLastLang && obs.lastDomLang != lang {
+		obs.transitions++
+	}
+	obs.lastDomLang = lang
+	obs.hasLastLang = true
+}
+
+func popcount16(x uint16) uint8 {
+	var c uint8
+	for x != 0 {
+		x &= x - 1
+		c++
+	}
+	return c
+}
+
+func satNorm(count uint16, half float32) float32 {
+	if count == 0 {
+		return 0
+	}
+	x := float32(count)
+	return x / (x + half)
+}
+
+func finalizeLanguageSummary(obs *langObserverState, totalAtoms uint32) LanguageSummary {
+	var s LanguageSummary
+	s.ActiveMask = obs.activeMask
+	s.EmbeddedCount = obs.embeddedIslands
+	s.TransitionCount = obs.transitions
+
+	if totalAtoms == 0 {
+		return s
+	}
+
+	s.Affinity[LangSQL] = satNorm(obs.sqlPredicates*2+obs.sqlClauses+obs.sqlComments, 3.0)
+	s.Affinity[LangJavaScript] = satNorm(obs.jsCalls*2+obs.jsMembers+obs.jsAssigns, 3.0)
+	s.Affinity[LangHTML] = satNorm(obs.htmlOpenTags*2+obs.htmlEventLike*2+obs.htmlAttrs, 2.5)
+	s.Affinity[LangShell] = satNorm(obs.shellPipes*2+obs.shellSubshells*2+obs.shellRedirects, 2.5)
+	s.Affinity[LangJSON] = satNorm(obs.jsonBraces+obs.jsonPairs*2, 3.0)
+	s.Affinity[LangXML] = satNorm(obs.htmlOpenTags+obs.xmlTags, 4.0)
+	s.Affinity[LangTemplate] = satNorm(obs.tmplBlocks*2, 2.0)
+	s.Affinity[LangURLParams] = satNorm(obs.urlKVPairs*2, 2.5)
+	if obs.ldapFilters >= 2 && obs.urlKVPairs+obs.jsAssigns >= 1 {
+		s.Affinity[LangLDAP] = satNorm(obs.ldapFilters, 3.0)
+	}
+	if obs.jsonPairs > 0 && obs.jsonBraces == 0 {
+		s.Affinity[LangConfig] = satNorm(obs.jsonPairs, 3.0)
+	}
+	s.Affinity[LangProseDoc] = satNorm(obs.proseWords+obs.cjkWords*2+obs.markdownFences*3, 5.0)
+
+	// Find top-1 and top-2 language affinities to quantify Ambiguity & Conflict
+	var top1, top2 float32
+	dom, sec := LangProseDoc, LangProseDoc
+	for i := LanguageID(0); i < NumLanguages; i++ {
+		v := s.Affinity[i]
+		if v > top1 {
+			top2, sec = top1, dom
+			top1, dom = v, i
+		} else if v > top2 {
+			top2, sec = v, i
+		}
+	}
+	s.Dominant = dom
+	s.Secondary = sec
+	if top1 > 0.05 {
+		// Ambiguity is high (near 1.0) when two distinct languages have nearly equal structural support
+		s.Ambiguity = top2 / top1
+		if s.EmbeddedCount == 0 && dom != LangProseDoc && sec != LangProseDoc && top2 > 0.35 {
+			s.Conflict = top2
+		}
+	}
+	return s
+}
+
+// ============================================================================
+// Grammar Island Recording & Anti-Dilution Top-K Salience Retention
+// ============================================================================
+
+func computeCompositeSalience(c *CompositeAtom) float32 {
+	base := float32(0.25)
+	switch c.Kind {
+	case CompPredicateFragment:
+		base = 0.78
+	case CompNumericComparison, CompBinaryComparison:
+		base = 0.50
+	case CompFunctionCall, CompPipelineChain, CompSubshellOrTemplate:
+		base = 0.68
+	case CompElementStart, CompClosedElement:
+		base = 0.62
+	case CompAssignmentExpr:
+		if c.Frag == FragDetachedAttribute {
+			base = 0.80
+		} else {
+			base = 0.42
+		}
+	case CompMemberAccess:
+		base = 0.40
+	case CompArithmeticExpr, CompKeyValuePair, CompPathSequence:
+		base = 0.30
+	}
+	if c.Truth == TruthConstantTrue || c.Truth == TruthConstantFalse {
+		base += 0.14
+	}
+	if c.Flags&CompFlagLeftExternalOpen != 0 {
+		base += 0.10
+	}
+	if c.Flags&CompFlagHasLowConfBound != 0 {
+		base += 0.08
+	}
+	if c.Flags&CompFlagFromDecodedView != 0 {
+		base += 0.06
+	}
+	if base > 1.0 {
+		base = 1.0
+	}
+	return base
+}
+
+func (w *Workspace) touchIsland(laneIdx int, kind CompositeKind, rawStart, rawEnd uint32, lang LanguageID) {
+	ln := &w.lanes[laneIdx]
+	sr := &ln.sr
+	if !sr.islandActive {
+		sr.islandActive = true
+		sr.curIsland = GrammarIsland{
+			PrimaryComp: kind,
+			View:        ln.lexer.view,
+			FieldID:     ln.lexer.fieldID,
+			RawStart:    rawStart,
+			RawEnd:      rawEnd,
+			CompCount:   1,
+			MaxDepth:    sr.depth,
+			Salience:    0.35,
+		}
+		if lang < NumLanguages {
+			sr.curIsland.LangHint |= langBit(lang)
+		}
+		return
+	}
+	if rawStart < sr.curIsland.RawStart {
+		sr.curIsland.RawStart = rawStart
+	}
+	if rawEnd > sr.curIsland.RawEnd {
+		sr.curIsland.RawEnd = rawEnd
+	}
+	sr.curIsland.CompCount++
+	if sr.depth > sr.curIsland.MaxDepth {
+		sr.curIsland.MaxDepth = sr.depth
+	}
+}
+
+func (w *Workspace) commitCurrentIsland(laneIdx int) {
+	ln := &w.lanes[laneIdx]
+	sr := &ln.sr
+	if !sr.islandActive {
+		return
+	}
+	sr.islandActive = false
+	isl := sr.curIsland
+	w.Ledger.IslandsFormed++
+
+	if int(ln.islandCount) < MaxGrammarIslands {
+		ln.islands[ln.islandCount] = isl
+		ln.islandCount++
+		return
+	}
+	// Bounded Top-K retention: replace the lowest-salience retained island if new island has higher salience!
+	minIdx := 0
+	minSal := ln.islands[0].Salience
+	for i := 1; i < MaxGrammarIslands; i++ {
+		if ln.islands[i].Salience < minSal {
+			minSal = ln.islands[i].Salience
+			minIdx = i
+		}
+	}
+	if isl.Salience > minSal {
+		ln.islands[minIdx] = isl
+	}
+}
