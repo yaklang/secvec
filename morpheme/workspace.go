@@ -14,6 +14,7 @@ type laneState struct {
 	calls       callState
 	application WordApplication
 	literals    literalState
+	strings     stringTable
 
 	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
 	atomRing    [AtomRingSize]Atom
@@ -172,6 +173,8 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.calls = src.calls
 	dst.application = src.application
 	dst.literals = src.literals
+	dst.strings.count = src.strings.count
+	copy(dst.strings.words[:], src.strings.words[:min(int(src.strings.count), len(src.strings.words))])
 	dst.ringHead = src.ringHead
 	dst.ringCount = src.ringCount
 	if src.ringCount > 0 {
@@ -227,6 +230,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.calls = callState{}
 	ln.application = WordApplication{}
 	ln.literals.length, ln.literals.next, ln.literals.count = 0, 0, 0
+	ln.strings.count = 0
 	if !active {
 		ln.totalAtoms = 0
 		ln.totalBounds = 0

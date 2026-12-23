@@ -144,7 +144,7 @@ func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSli
 
 // captureBehavior runs before top-K admission and before the scanner reuses
 // its lane. A decoded operator must not corroborate a raw-only chain.
-func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
+func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x, labels bool) {
 	if w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active {
 		w.captureMarkupRegion(index, sc)
 	}
@@ -177,7 +177,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			return
 		}
 	}
-	w.inspectFieldBehavior(index, sc, v)
+	w.inspectFieldBehavior(index, sc, v, labels)
 }
 
 func classicalKeyMayChangeView(name string) bool {
@@ -185,7 +185,7 @@ func classicalKeyMayChangeView(name string) bool {
 	return java || dollar || len(name) >= 9 && hasPrototypePollutionPath(name)
 }
 
-func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
+func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch, v *PVec2x, labels bool) {
 	st := &sc.Stats
 	f := w.frame.batch.slots[index]
 	meta := &w.views.fields[index]
@@ -310,7 +310,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		serFlags := ghostSer | cm.serialized
 		serState := mergeSerializationState(ghostSerState, cm.serialState)
 		threat := w.frame.batch.stats.tokenThreat(cm, f)
-		if ok && threat && cm.behavior != 0 {
+		if ok && threat && cm.behavior != 0 && !(labels && cm.chain == "js_prototype_pollution") {
 			kind := HTTPBehavior(cm.behavior)
 			tier := httpBehaviorTier(kind, HTTPBasisUnknown)
 			if tier > w.context.evidenceTier {
@@ -343,7 +343,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			if okDec && decThreat {
 				threat = true
 			}
-			if okDec && decThreat && cmDec.behavior != 0 {
+			if okDec && decThreat && cmDec.behavior != 0 && !(labels && cmDec.chain == "js_prototype_pollution") {
 				kind := HTTPBehavior(cmDec.behavior)
 				tier := httpBehaviorTier(kind, HTTPBasisUnknown)
 				if tier > w.context.evidenceTier {

@@ -197,12 +197,14 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	// A localized payload chain is already its own exact explanation.
 	// Requesting a second explanation could only displace that witness.
 	manifest := r.manifestCandidate(s.raw)
-	if r.Alert && r.Evidence.Localized && !scalar && !manifest {
+	labels := r.Alert && r.Segments == 1 && loneMemberSignal(&s.vector) &&
+		(r.Evidence.DominantChain == "js_prototype_pollution" || r.Family == ClassSuspiciousObfusc && r.Source == PayloadFromModel)
+	if r.Alert && r.Evidence.Localized && !scalar && !manifest && !labels {
 		return
 	}
 	active := !r.Alert && r.Segments == 1 && s.ws.mathFoldCount == 0 && !r.Prediction.AllowlistVetoed &&
 		(s.ws.sc.TrackReg(ragel.TrackRaw, s.engine.regs.attributeEnd) != 0 || s.ws.sc.Stats.HasDecoded && s.ws.sc.TrackReg(ragel.TrackDecoded, s.engine.regs.attributeEnd) != 0)
-	if !gate.predicate() && !scalar && !manifest && !active {
+	if !gate.predicate() && !scalar && !manifest && !active && !labels {
 		return
 	}
 	w := s.ws.islands.read(s.raw, morpheme.ModePayload)
@@ -211,6 +213,11 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		return
 	}
 	if w.Status.IsIncomplete() {
+		return
+	}
+	if labels && labelRecordVote(w) {
+		r.Alert, r.Source = false, PayloadFromContext
+		r.finalize(s.engine, &s.sum)
 		return
 	}
 	if manifest {

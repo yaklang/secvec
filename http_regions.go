@@ -1067,11 +1067,17 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 		w.inspectScalarToken(index, f.loc)
 	}
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
-		if w.context.evidence.Kind == 0 {
-			w.captureBehavior(index, w.embed.sc, v)
-		}
 		meta := &w.views.fields[index]
-		w.observeIsland(index, f, meta, st, v)
+		observed, labels := w.labelEvidence(index, f, meta, st, v)
+		if w.context.evidence.Kind == 0 {
+			w.captureBehavior(index, w.embed.sc, v, labels)
+		}
+		if labels {
+			// The scalar role discharged the sole primitive. A derived
+			// confirmation cannot survive after its parent disappears.
+			v[Dim2xFormatProtoAnomaly], v[Dim2xMultiPrimConfirm] = 0, 0
+		}
+		w.observeIsland(index, f, meta, st, v, observed)
 		if meta.argument == ragel.SyntaxJSON {
 			meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
 		}

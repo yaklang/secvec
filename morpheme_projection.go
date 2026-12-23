@@ -22,7 +22,8 @@ const (
 	relationDims    = attributionDims + 5
 	invocationDims  = relationDims + 4
 	applicationDims = invocationDims + 6
-	islandDims      = applicationDims + 4
+	attributeDims   = applicationDims + 4
+	islandDims      = attributeDims + 1
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -159,6 +160,9 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 				v[38] = 1
 			}
 		}
+	}
+	if memberLabels(w) {
+		v[39] = 1
 	}
 	if scalarNotation(w) != notationNone {
 		v[9] = 1

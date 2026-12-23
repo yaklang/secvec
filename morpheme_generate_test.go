@@ -82,6 +82,9 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 			continue
 		}
 		w.Scan(s.Payload, morpheme.DefaultConfig())
+		if s.Label == "other" && len(labels) > 1 && bytes.Contains(s.Payload, []byte(`"constructor":{"prototype":`)) {
+			train = appendMemberContrasts(train, s, labels)
+		}
 		if s.Label == ClassXSS && len(words) > 0 {
 			train = appendAttributeContrasts(train, s, w.PrimaryAtoms(), words[i%len(words)])
 		}
@@ -131,6 +134,25 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 		train = append(train, AuthorizedMorphemeSample{Payload: bytes.Join([][]byte{p, x}, []byte(" ")), Label: "benign", IsHardNegative: true})
 	}
 	return train, n
+}
+
+// Move a nested key next to its parent and replace the object with
+// an authorized identifier. Re-embedding both in the same neutral
+// envelope leaves ownership as the discriminative edit.
+func appendMemberContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphemeSample, labels [][]byte) []AuthorizedMorphemeSample {
+	for i, word := range labels {
+		value := labels[(i+1)%len(labels)]
+		sibling := fmt.Sprintf(`{"constructor":%q,"prototype":%q}`, word, value)
+		nested := fmt.Sprintf(`{"constructor":{"prototype":{%q:%q}}}`, word, value)
+		if i%2 == 1 {
+			sibling = fmt.Sprintf(`{%q:%s}`, word, sibling)
+			nested = fmt.Sprintf(`{%q:%s}`, word, nested)
+		}
+		pos := s
+		pos.Payload = []byte(nested)
+		train = append(train, pos, AuthorizedMorphemeSample{Payload: []byte(sibling), Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true})
+	}
+	return train
 }
 
 // Preserve a complete numeric call from the training split. For each

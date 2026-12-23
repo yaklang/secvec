@@ -348,3 +348,25 @@ func TestMorphemeAdvisoryNeedsFieldContext(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeEmbeddedLabelScope(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inert = `{"palette":{"constructor":"Colors","prototype":"v7","items":[{"value":"green"}]}}`
+	const nested = `{"palette":{"constructor":{"prototype":{"enabled":true}}}}`
+	for _, mode := range []string{"query", "form", "http", "json"} {
+		for _, v := range []struct {
+			body  string
+			alert bool
+		}{{inert, false}, {nested, true}} {
+			b, _ := islandRequest(t, mode, v.body)
+			r, err := d.DetectInto(b, cfg, nil, w)
+			if err != nil || r.Incomplete || r.Alert != v.alert {
+				t.Errorf("%s alert=%v want=%v source=%v err=%v", mode, r.Alert, v.alert, r.Attribution.Source, err)
+			}
+		}
+	}
+}

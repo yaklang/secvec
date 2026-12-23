@@ -342,6 +342,7 @@ func (w *Workspace) processAtomAndBoundary(laneIdx int, bnd BoundaryEvidence, at
 	ln.observeProjection(bnd, atom)
 	ln.observeCall(bnd, atom)
 	if atom.Kind == AtomStringLiteralCandidate {
+		ln.observeString(atom)
 		ln.bindLiteral(bnd, atom)
 	}
 	switch w.cfg.Route {
