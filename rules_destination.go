@@ -54,11 +54,17 @@ func internalEndpoint(b []byte, use destinationUse) bool {
 	if i := findLastByte(auth, '@'); i >= 0 {
 		auth = auth[i+1:]
 	}
-	if len(auth) == 0 || !mayBeTrustIPAuthority(auth) {
+	if len(auth) == 0 {
 		return false
 	}
+	if !mayBeTrustIPAuthority(auth) {
+		return serviceAuthority(auth, path)
+	}
 	addr := parseTrustIPToken(auth, false, false)
-	if !addr.valid || addr.scope == ipScopePublic || addr.scope == ipScopeUnknown {
+	if !addr.valid {
+		return serviceAuthority(auth, path)
+	}
+	if addr.scope == ipScopePublic || addr.scope == ipScopeUnknown {
 		return false
 	}
 	if !web || addr.scope == ipScopeMetadata || addr.obfuscated && !addr.literalLoopback {
@@ -66,13 +72,13 @@ func internalEndpoint(b []byte, use destinationUse) bool {
 	}
 	// A bare local address can be a development origin, health link or
 	// telemetry. Require an independent service or request target role.
-	if managementPath(path) {
+	if managementPath(path) || use == fetchDestination && addr.addr.IsValid() && len(path) > 0 && path[0] == '/' {
 		return true
 	}
 	if i := findLastByte(auth, ':'); i >= 0 && findByte(auth[i+1:], ']') < 0 {
 		port := auth[i+1:]
 		if string(port) != "80" && string(port) != "443" && len(path) > 0 && path[0] == '/' {
-			return infrastructurePort(port) || use == fetchDestination && !addr.literalLoopback && len(path) > 1
+			return infrastructurePort(port)
 		}
 	}
 	return false
@@ -122,4 +128,29 @@ func managementPath(path []byte) bool {
 		return true
 	}
 	return false
+}
+
+// Only a bounded transformation of the complete value can prove an
+// obscured endpoint. An escaped word in a sentence cannot contribute.
+func concealedEndpoint(raw []byte) scalarProof {
+	if len(raw) < 8 || len(raw) > maxProofBytes {
+		return scalarProof{}
+	}
+	var dst [maxNumericView]byte
+	var n int
+	if raw[0] == '\\' {
+		if raw[1] != 'u' && raw[1] != 'U' && raw[1] != 'x' && raw[1] != 'X' {
+			return scalarProof{}
+		}
+		n = foldUnicodeHexEscapes(raw, dst[:])
+		if n == len(raw) || n == len(dst) {
+			return scalarProof{}
+		}
+	} else {
+		n = foldScalarSyntax(raw, &dst, false)
+	}
+	if n > 0 && internalEndpoint(dst[:n], fetchDestination) {
+		return scalarProof{ClassSSRF, "obscured_endpoint"}
+	}
+	return scalarProof{}
 }

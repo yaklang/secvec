@@ -22,7 +22,17 @@ func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse) (scalar
 	}
 	if st.HasDecoded && st.NormLen > 0 && st.NormByteMask[0]&syntax == syntax &&
 		(st.URLEncBytes > 0 || st.HexUniEsc > 0 || st.HighBytes > 0) && st.NestedLayers <= 2 {
-		return destinationProof(sc.NormBytes(), use), ragel.TrackDecoded
+		if p := destinationProof(sc.NormBytes(), use); p.family != "" {
+			return p, ragel.TrackDecoded
+		}
+	}
+	if st.HighBytes != 0 || raw[0] == '\\' {
+		if p := concealedEndpoint(raw); p.family != "" {
+			return p, ragel.TrackDecoded
+		}
+	}
+	if st.HasDecoded && st.NormLen >= 6 && st.NestedLayers <= 1 && (sc.NormBytes()[0] == '\\' || st.NormHighBytes != 0) {
+		return concealedEndpoint(sc.NormBytes()), ragel.TrackDecoded
 	}
 	return scalarProof{}, ragel.TrackRaw
 }

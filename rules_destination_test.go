@@ -33,3 +33,49 @@ func TestDestinationEndpointScope(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceAuthorityEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		host string
+		want bool
+	}{
+		{"node.7f000001.c0000208.lab.invalid", true},
+		{"node.c0000208.c0000209.lab.invalid", false},
+		{"node.7f000001.7f000001.lab.invalid", false},
+		{"node.7f000001.lab.invalid", false},
+		{"node-7f000001-c0000208.lab.invalid", false},
+		{"node-127-0-0-1.rebind.lab.invalid", true},
+		{"node-127-0-0-1.docs.lab.invalid", false},
+		{"node-127-0-0.rebind.lab.invalid", false},
+		{"node-256-0-0-1.rebind.lab.invalid", false},
+		{"node-127-0-0-1.prerebind.lab.invalid", false},
+		{"node.service.svc.cluster.local:9080", true},
+		{"node.service.svc.cluster.local.invalid:9080", false},
+		{"node.service.svc.cluster.local:70000", false},
+		{"node.service.svc.cluster.local", false},
+	} {
+		if got := serviceAuthority([]byte(tc.host), []byte("/")); got != tc.want {
+			t.Errorf("host %q got %t", tc.host, got)
+		}
+	}
+}
+
+func TestConcealedEndpointBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want bool
+	}{
+		{"ｈｔｔｐ：／／１２７．０．０．１／admin", true},
+		{"ｈｔｔｐ：／／１９２．０．２．１／admin", false},
+		{"\\u0068ttp://127.0.0.1/admin", true},
+		{"\\u0068ttp://public.invalid/admin", false},
+		{"\\x68ttp://[::1]/manager", true},
+		{"an example: \\x68ttp://[::1]/manager", false},
+		{"\\x68ttp://[::1]/manager notes", false},
+		{"\\x6ttp://127.0.0.1/admin", false},
+	} {
+		if got := concealedEndpoint([]byte(tc.in)); (got.family == ClassSSRF) != tc.want {
+			t.Errorf("%q got %+v", tc.in, got)
+		}
+	}
+}

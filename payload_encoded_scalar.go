@@ -47,6 +47,9 @@ func encodedScalar(raw []byte) scalarProof {
 	if interruptedOperation(b) || completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "encoded_command"}
 	}
+	if internalEndpoint(b, fetchDestination) {
+		return scalarProof{ClassSSRF, "encoded_endpoint"}
+	}
 	if b[0] == '<' && browserScalar(b) != "" {
 		return scalarProof{ClassXSS, "encoded_markup"}
 	}
