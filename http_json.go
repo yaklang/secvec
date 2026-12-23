@@ -851,3 +851,78 @@ func simpleJSONType(name string) bool {
 	}
 	return name != "true" && name != "false" && name != "null"
 }
+
+// scalarMemberNames tracks only reserved names with a directly assigned
+// quoted label. A duplicate, escaped spelling or container loses this
+// proof, including when a nested member emits no field of its own.
+type scalarMemberNames struct {
+	slots       [2]int
+	names       [2][]byte
+	seen, label uint8
+	ambiguous   bool
+}
+
+func scalarMemberBit(k []byte) uint8 {
+	switch string(k) {
+	case "constructor":
+		return 1
+	case "prototype":
+		return 2
+	}
+	return 0
+}
+
+func (p *scalarMemberNames) key(k []byte, escaped bool, index int) {
+	if escaped || string(k) == "__proto__" {
+		p.ambiguous = true
+		return
+	}
+	bit := scalarMemberBit(k)
+	if bit == 0 {
+		return
+	}
+	p.ambiguous = p.ambiguous || p.seen&bit != 0
+	p.seen |= bit
+	p.slots[bit-1], p.names[bit-1] = index, k
+}
+
+func (p *scalarMemberNames) value(k, v []byte, index int) {
+	bit := scalarMemberBit(k)
+	if bit != 0 && p.seen&bit != 0 && p.slots[bit-1]+1 == index && simpleJSONType(string(v)) {
+		p.label |= bit
+	}
+}
+
+func (p *scalarMemberNames) bind(b *httpParamBatch) {
+	if p.ambiguous || p.seen == 0 || p.seen != p.label || len(b.views.fields) < len(b.slots) {
+		return
+	}
+	for bit := uint8(1); bit <= 2; bit++ {
+		if p.seen&bit == 0 {
+			continue
+		}
+		i := p.slots[bit-1]
+		if i+1 >= len(b.slots) || b.slots[i].name != string(p.names[bit-1]) {
+			return
+		}
+		m, next := &b.views.fields[i], &b.views.fields[i+1]
+		if m.component != httpNameOnly || m.broken || m.conflict || m.truncated || next.container != httpJSON || !next.semanticValue() ||
+			next.conflict || next.depth != m.depth || next.scope != m.scope || next.parent != m.parent || b.slots[i+1].name != b.slots[i].name {
+			return
+		}
+	}
+	// Restore the original key bytes only once the complete grammar
+	// has established ownership. No synthetic member becomes evidence.
+	// Inspect all scalar values and siblings independently.
+	for bit := uint8(1); bit <= 2; bit++ {
+		if p.seen&bit == 0 {
+			continue
+		}
+		i := p.slots[bit-1]
+		b.slots[i].value = b.slots[i].name
+		b.rawSlices[i] = p.names[bit-1]
+		b.views.fields[i].argument = 0
+		b.views.fields[i].identifier = true
+		b.regions.inlineName = true
+	}
+}

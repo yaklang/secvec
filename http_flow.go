@@ -2557,6 +2557,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	strict := pb.regions != nil && pb.regions.screen
 	var grammar jsonGrammar
 	var members memberReader
+	var scalarNames scalarMemberNames
 	bindMembers := strict && pb.views != nil && !outer.conflict && !outer.broken &&
 		len(b) >= 8 && len(b) <= maxProofBytes && (pb.regions.jsonRoot && outer.container == httpOpaque && records == jsonSingle ||
 		pb.regions.memberPart && outer.container == httpMultipart && (records == jsonSingle || records == jsonInText))
@@ -2848,6 +2849,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					grammar.key()
 					if bindMembers && !grammar.bad && !incomplete && depth > 0 && quotedToken && i >= len(strBytes)+2 {
 						members.keyAt(depth, strBytes, i-len(strBytes)-1)
+						scalarNames.key(strBytes, grammar.keyEscape, len(pb.slots))
 					}
 					if r := pb.regions; r.timingHost != nil {
 						if grammar.keyEscape {
@@ -2973,6 +2975,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			} else {
 				if strict {
 					grammar.value('v')
+					if bindMembers && quotedToken && scalarNames.seen != 0 && len(pendingKey) > 0 {
+						scalarNames.value(pendingKey, strBytes, len(pb.slots))
+					}
 					if history.active {
 						history.member(depth, pendingKey, '"', strBytes, len(pb.slots))
 					}
@@ -3135,6 +3140,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	if completeMembers && members.proof.family != "" && members.slot >= slotStart && members.slot < len(pb.slots) &&
 		pb.regions.members.proof.family == "" {
 		pb.regions.members = members.memberObservation
+	}
+	if completeMembers && members.proof.family == "" && extensions == 0 {
+		scalarNames.bind(pb)
 	}
 	// A synthetic operator name and its literal value are a single
 	// member. Only a complete data-filter grammar can establish the
