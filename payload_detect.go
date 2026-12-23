@@ -7,8 +7,8 @@ import (
 )
 
 // PayloadMatch uses half-open byte offsets in the original input, including
-// when the winning chain was decoded. Only a chain in the decision's
-// family is localized. All other spans cover the winning segment. No
+// when the winning chain was decoded. A matching chain or verified
+// local expression is localized. Other spans cover the winning segment. No
 // input bytes are retained. For an independently verified field behavior
 // across a segment cut, Index identifies the opening delimiter's segment.
 type PayloadMatch struct {
@@ -240,7 +240,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 	if s.err != nil {
 		return doc.incomplete(), s.err
 	}
-	return doc.finish(), nil
+	return doc.finish(&s.islandGate), nil
 }
 
 // Training and inference use the very same dissection, context and
@@ -398,6 +398,7 @@ func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFl
 	if primitives && len(b) == len(s.raw) {
 		s.pre = payloadSignals(&s.vector)
 	}
+	s.islandGate.clause = s.islandGate.clause || s.islandGate.numeric && (s.vector[DimPrimSQLDML] > 0 || s.vector[Dim2xSubSQLiUnionStack] > 0)
 	finalizeSingleSegmentGenre(&s.vector, &s.sum, SensitivityBalanced)
 }
 

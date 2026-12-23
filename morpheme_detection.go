@@ -32,7 +32,8 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 // together, never operation or field evidence. This permits predicates
 // that straddle a physical document cut.
 type islandGate struct {
-	edge, comparison, numeric, wide, deep, fenced, structured bool
+	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
+	sourceDocument                                                    bool
 }
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
@@ -53,7 +54,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
 }
 func (g islandGate) predicate() bool {
-	return g.deep || (!g.fenced && ((g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
+	return g.deep || (!g.fenced && (g.clause || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
 		g.wide && g.numeric && g.comparison))
 }
 
@@ -69,14 +70,18 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		return d
 	}
 	for _, g := range w.EffectiveIslands() {
-		if !boundNumeric(&g) {
+		if !boundNumeric(&g) && !boundClause(&g) {
 			continue
 		}
 		label, p := predictIsland(w)
-		// A numeric comparison needs a local delimiter edge AND a majority
-		// vote for its family. A bare equation is never an alert.
+		// A local syntax witness and an independent majority for its
+		// family must agree. A bare equation is never an alert.
 		if label == ClassSQLi && p > .5 {
-			return islandDecision{start: min(g.Head.RawStart, g.Binding.EdgeStart), end: g.Head.RawEnd,
+			start := g.Head.RawStart
+			if g.Binding.Edge != morpheme.AtomNone {
+				start = min(start, g.Binding.EdgeStart)
+			}
+			return islandDecision{start: start, end: g.Head.RawEnd,
 				decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break
@@ -86,6 +91,13 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 
 func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpan) {
 	gate := s.islandGate
+	// This observer supplies evidence for the ordinary-text view only.
+	// Do not reinterpret an already resolved source document, fenced
+	// example or serialized value as a raw standalone parameter.
+	if r.HasSerializedContent() || r.Evidence.InCodeFence || gate.fenced ||
+		gate.sourceDocument && !r.Alert && !r.Review {
+		return
+	}
 	// A chain that locates a sensitive path or an address alone says
 	// nothing about how that literal will be consumed.
 	literal := r.Evidence.DominantChain == s.engine.prog.ChainName(s.engine.ids.pathSensitiveFile) ||
@@ -105,7 +117,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
 	}
-	if w.Status.IsIncomplete() || gate.fenced || r.Evidence.InCodeFence || r.HasSerializedContent() {
+	if w.Status.IsIncomplete() {
 		return
 	}
 	if scalar {
@@ -125,7 +137,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		return
 	}
 	d := islandDecisionFor(w)
-	if !d.recover || d.start >= d.end || int(d.end) > len(s.raw) || r.Alert && r.Family != "" && r.Family != d.family {
+	if !d.recover || d.start >= d.end || int(d.end) > len(s.raw) || r.Alert && r.Source == PayloadFromBehavior && r.Family != "" && r.Family != d.family {
 		return
 	}
 	// Never borrow a score, a chain name or a segment index from another

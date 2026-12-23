@@ -138,3 +138,24 @@ func TestMorphemeHTTPTransportAndReview(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeEquivalentJSONControl(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []string{"4\u0085OR\u00859-3=6", `4\u0085OR\u00859-3=6`} {
+		body := `{"label":"plain","p":"` + value + `","after":1}`
+		raw, err := FrameModeBytes("json", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, sh, z, err := d.ShadowResultInto(raw, cfg, nil, w, HTTPInputComplete)
+		pos := bytes.Index(raw, []byte(value))
+		if err != nil || !r.Alert || r.Incomplete || z.Family != ClassSQLi || !z.Evidence.Localized || pos < 0 ||
+			z.Evidence.Start != pos || z.Evidence.End != pos+len(value) || sh.WouldBlock() && r.Attribution.Source == HTTPAlertMorpheme {
+			t.Errorf("control representation: %+v %+v %v", sh, z.Evidence, err)
+		}
+	}
+}

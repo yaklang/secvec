@@ -23,10 +23,11 @@ func (d *payloadDocument) incomplete() PayloadDetection {
 	return PayloadDetection{Segments: d.segments, ScannedBytes: d.bytes, Incomplete: true, Review: true}
 }
 
-func (d *payloadDocument) finish() PayloadDetection {
+func (d *payloadDocument) finish(gate *islandGate) PayloadDetection {
 	r := d.plain.result
 	if float64(d.code) >= .18*float64(d.segments) || (d.js >= 2 && d.js > 2*d.article) ||
 		(r.Family == ClassReconScanner && float64(d.article) >= .25*float64(max(1, d.segments))) {
+		gate.sourceDocument = true
 		r = d.source.result
 	}
 	r.Segments, r.ScannedBytes = d.segments, d.bytes

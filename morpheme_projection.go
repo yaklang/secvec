@@ -9,9 +9,9 @@ import (
 //go:generate go test -mod=readonly -tags secvec_morpheme_gen -run ^TestGenerateMorphemeModel$ -count=1 .
 
 // Keep the public vector contracts separate from the small inference head.
-// Only the trainer and inference use these ten local coordinates. Each
+// Only the trainer and inference use these local coordinates. Each
 // conjunction is computed inside a single island, before any pooling.
-const islandDims = coreSemanticDims + 10
+const islandDims = coreSemanticDims + 13
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
@@ -26,6 +26,9 @@ func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandD
 		}
 		if h.Kind == morpheme.CompClause {
 			v[1] = 1
+			if boundClause(&g) {
+				v[10] = 1
+			}
 		}
 		if h.Kind != morpheme.CompPredicateFragment {
 			continue
@@ -41,6 +44,12 @@ func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandD
 			continue
 		}
 		v[5] = 1
+		if b.LeftNumeric {
+			v[11] = 1
+		}
+		if h.Frag == morpheme.FragIsolatedPredicate {
+			v[12] = 1
+		}
 		if b.OperandTruth == morpheme.TruthConstantTrue {
 			v[6] = 1
 		} else {
@@ -56,17 +65,35 @@ func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandD
 	return
 }
 
-// Require both a broken outer delimiter and a completed, typed comparison
-// on the RHS of the same operator. The complete predicate's truth may
-// still depend on the unobserved LHS.
+// Require the typed comparison on this operator's RHS. A broken
+// delimiter is local evidence. Without one, only an isolated numeric
+// predicate with interrupted token boundaries on BOTH sides of the
+// operator is eligible. Ordinary math, prose and spacing do not qualify.
 func boundNumeric(g *morpheme.GrammarIsland) bool {
 	h, b := g.Head, g.Binding
-	return h.Kind == morpheme.CompPredicateFragment && h.Flags&morpheme.CompFlagInsideDocFence == 0 &&
-		h.Flags&morpheme.CompFlagLeftExternalOpen != 0 && g.FragMask.Has(morpheme.FragLeftOpenFragment) &&
-		(b.Edge == morpheme.AtomQuote || b.Edge == morpheme.AtomBracketClose) &&
+	escape := h.Flags&morpheme.CompFlagLeftExternalOpen != 0 && g.FragMask.Has(morpheme.FragLeftOpenFragment) &&
+		(b.Edge == morpheme.AtomQuote || b.Edge == morpheme.AtomBracketClose)
+	const interrupted = morpheme.BoundControlChar | morpheme.BoundCommentCandidate
+	standalone := b.LeftNumeric && h.Frag == morpheme.FragIsolatedPredicate && b.Edge == morpheme.AtomNone &&
+		b.OperatorGap&interrupted != 0 && b.OperandGap&interrupted != 0 && b.OperatorStart > h.RawStart &&
+		b.OperatorEnd > b.OperatorStart && b.OperandStart >= b.OperatorEnd
+	return (escape || standalone) && h.Kind == morpheme.CompPredicateFragment && h.Flags&morpheme.CompFlagInsideDocFence == 0 &&
 		(h.Op == morpheme.OpOr || h.Op == morpheme.OpAnd || h.Op == morpheme.OpXor) &&
 		b.Numeric && b.EdgeStart < b.OperandStart && b.OperandStart < b.OperandEnd && b.OperandEnd == h.RawEnd &&
 		(b.OperandTruth == morpheme.TruthConstantTrue || b.OperandTruth == morpheme.TruthConstantFalse)
+}
+
+// A numeric suffix is ambiguous until a distinct connector, projection
+// and operand have been reduced in one island. A clause is also subject
+// to the same learned family check as a predicate.
+func boundClause(g *morpheme.GrammarIsland) bool {
+	h, b := g.Head, g.Binding
+	const roles = morpheme.RoleSetConnector | morpheme.RoleProjection
+	return h.Kind == morpheme.CompClause && h.Flags&morpheme.CompFlagInsideDocFence == 0 &&
+		h.Flags&morpheme.CompFlagComplete != 0 && h.LeftRole&roles == roles &&
+		g.FragMask.Has(morpheme.FragLeftOpenFragment) && b.LeftNumeric && b.OperatorGap&morpheme.BoundNumIdent != 0 &&
+		b.OperatorStart > h.RawStart && b.OperatorEnd > b.OperatorStart && b.OperandStart > b.OperatorEnd &&
+		b.OperandEnd == h.RawEnd && h.RightRole&(morpheme.RoleNumericValue|morpheme.RoleIdentifier|morpheme.RoleStringLiteral) != 0
 }
 
 type notation uint8
