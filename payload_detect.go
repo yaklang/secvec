@@ -31,6 +31,9 @@ const (
 	// PayloadFromBehavior identifies an ordered syntax witness independent
 	// of the winning segment's classifier label.
 	PayloadFromBehavior PayloadSource = "behavior"
+	// PayloadFromStructure denotes an exact, unscored structural
+	// conflict. The application owns the binding semantics.
+	PayloadFromStructure PayloadSource = "structure"
 	// PayloadFromBinary means only an entropy/control-byte heuristic
 	// supported the classification of opaque bytes. No container or
 	// compression format is inferred or unpacked by DetectPayload.

@@ -7,7 +7,13 @@ import (
 	"github.com/yaklang/secvec/morpheme"
 )
 
+// Keep structural labels separate from the learned classifier rows.
+const indexedLabel = uint8(len(islandWeights) + 1)
+
 func (a fieldIsland) family() string {
+	if a.label == indexedLabel {
+		return ClassHPP
+	}
 	if a.label == 0 {
 		return ""
 	}
@@ -15,6 +21,10 @@ func (a fieldIsland) family() string {
 }
 
 func (m *httpFieldMeta) keepIsland(d islandDecision) {
+	if d.family == ClassHPP {
+		m.island = fieldIsland{start: d.start, end: d.end, label: indexedLabel, decoded: d.decoded, contextual: true}
+		return
+	}
 	for i := range islandWeights {
 		if islandWeights[i].Label == d.family {
 			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded, contextual: d.contextual}
@@ -170,11 +180,14 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		} else if args := x.EffectiveArguments(); args != nil && args.Words()[0].Kind == morpheme.WordOctets {
 			d = w.families.dispatchDecision(x)
 		}
-		if !d.recover {
-			return
-		}
 	} else {
 		d = w.families.islandDecisionFor(x)
+	}
+	if !d.recover && gate.indexed && !seen && !m.conflict && m.layers <= 1 && wireBase == 0 && !hypothesis {
+		d = assignmentDecision(x)
+	}
+	if m.plainText && !d.recover {
+		return
 	}
 	if seen && !d.recover {
 		return
@@ -444,6 +457,9 @@ func (w *HTTPRegionWorkspace) attributedIsland(r *HTTPDetection) fieldIsland {
 func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetection, span HTTPFieldSpan) {
 	a := w.attributedIsland(r)
 	label := a.family()
+	if label == ClassHPP && r.Attribution.Source != HTTPAlertMorpheme {
+		return
+	}
 	if label == "" {
 		// Coordinates alone can refine only the same behavior that
 		// supplied them, even if the winning field changed later.
@@ -495,4 +511,21 @@ func (w *HTTPRegionWorkspace) observeScalarTransfer(index int, m *httpFieldMeta,
 		m.keepIsland(d)
 		w.context.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
 	}
+}
+
+// Commit an address conflict only after the complete collection has
+// passed admission. The replacement value owns the explanation. Never
+// extend a byte range over the intervening fields or create a chain.
+func (w *HTTPRegionWorkspace) observeIndexReplacement(b *httpParamBatch) {
+	c := &w.context
+	i := w.budget.indexReplacement - 1
+	if uint(i) >= uint(len(w.views.fields)) || !c.screen || c.evidence.Kind != 0 || c.islandAlert.Source != "" || c.securityReport.active || c.telemetry.active || b.stats.Incomplete || w.budget.fold.original != nil {
+		return
+	}
+	f, m := b.slots[i], &w.views.fields[i]
+	if f.loc != LocQuery && (f.loc != LocBody || m.container != httpForm) || !m.semanticValue() || m.island.label != 0 {
+		return
+	}
+	m.keepIsland(islandDecision{family: ClassHPP, end: uint32(len(f.value)), contextual: true})
+	c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: i, Location: f.loc}
 }

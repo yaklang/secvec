@@ -97,7 +97,9 @@ func (out *DetectionResult) setPayload(r PayloadDetection, err error, syntax *De
 	if !out.Coverage.Complete {
 		return
 	}
-	out.RiskSource, out.RiskScore = PayloadEvidenceRisk, float64(r.Risk)
+	if r.Source != PayloadFromStructure {
+		out.RiskSource, out.RiskScore = PayloadEvidenceRisk, float64(r.Risk)
+	}
 	out.Family, out.Attribution = r.Family, string(r.Source)
 	a := r.Evidence
 	out.Evidence = DetectionEvidence{Start: a.ByteStart, End: a.ByteEnd, Localized: a.Localized, Decoded: a.Decoded, Chain: a.DominantChain, Segment: a.Index}

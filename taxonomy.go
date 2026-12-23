@@ -42,6 +42,9 @@ type ClassMeta struct {
 // Note: ClassBenignContact is consolidated into ClassBenignURIPath pre-GA to eliminate
 // email/URI overlap and make room for dedicated JS/Code, Rich-Article/HTML, and Crawler/Bot anchors.
 const (
+	// ClassHPP identifies a verified parameter conflict. Its detection
+	// has no row in the fixed payload model or its training roster.
+	ClassHPP              = "AtkHPP"
 	ClassSQLi             = "AtkSQLi"
 	ClassXSS              = "AtkXSS"
 	ClassCMDi             = "AtkCMDi"
@@ -196,6 +199,11 @@ var builtinTaxonomy = map[string]ClassMeta{
 		CWE: "CWE-943", AttackID: "T1190", AttackTactic: "TA0001",
 		Description:   "NoSQL & LDAP Operator Injection ($ne, $gt, $where, $regex, LDAP wildcards)",
 		CNDescription: "非关系型数据库与目录查询操作符注入（MongoDB $ne/$gt/$where/$regex 认证绕过及 LDAP 过滤器通配符注入）",
+	},
+	ClassHPP: {
+		Name: ClassHPP, CNName: "参数写入冲突", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "Conflicting writes under indexed parameter binding",
+		CNDescription: "追加元素后以不同值改写同一下标，需结合参数绑定语义判断",
 	},
 	ClassCRLF: {
 		Name: ClassCRLF, CNName: "CRLF 响应拆分与头部注入", Category: "attack", IsAttack: true, Severity: 2,

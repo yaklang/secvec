@@ -184,6 +184,7 @@ type httpRegionBudget struct {
 	positions, jsonRoot, jsonRPC        bool
 	memberPart                          bool
 	members                             memberObservation
+	indexReplacement                    int
 	declaredCT                          string
 	rpc                                 rpcFormat
 	grpcCoding, connectCoding           rpcCoding
@@ -2189,6 +2190,8 @@ func hasSuspiciousOverflowBytes(b []byte) bool {
 // separators have URL semantics. Cookies use semicolons and literal pluses.
 func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int) int {
 	cookie := loc == LocCookie
+	var indexes indexedParams
+	track := !cookie && pb.regions != nil && pb.regions.screen && pb.regions.indexReplacement == 0
 	sep := byte('&')
 	if cookie {
 		sep = ';'
@@ -2257,6 +2260,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 		}
 		pair := raw[:end]
+		if !hasValue || plus || end+1 == len(raw) {
+			track = false
+		}
 		raw = raw[min(len(raw), end+1):]
 		if len(pair) == 0 {
 			continue
@@ -2334,7 +2340,11 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			if len(embed) == len(value) {
 				pb.current.observed = observed
 			}
+			ordinal := len(pb.slots)
 			pb.addBytes(loc, name, v, embed)
+			if track {
+				track = indexes.record(&key, pb, ordinal, observed)
+			}
 			pb.current.observed = 0
 			pb.current.eventCandidate = false
 			pb.current.boundEvent = false
@@ -2344,6 +2354,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				pb.addIdentifier(loc, name)
 			}
 		}
+	}
+	if track && indexes.replacement > 0 {
+		pb.regions.indexReplacement = indexes.replacement
 	}
 	return count
 }

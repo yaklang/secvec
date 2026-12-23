@@ -760,3 +760,81 @@ func TestMorphemeScalarFilterHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeIndexedRewriteHTTP(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"http", "query", "form", "json", "plain"} {
+		for _, pair := range []string{"color[]=blue&color[0]=red", "n[]=1&n[]=2&n[0]=4", "a[]=X8_2&a[0]=A6_3", "pref[shade]=orange&pref[shade]=green", "grade[12]=low&grade[12]=high"} {
+			prefix, suffix := "lang=en&", "&page=1"
+			var request, target []byte
+			if m == "plain" {
+				b := prefix + pair + suffix
+				request = []byte(fmt.Sprintf("POST / HTTP/1.1\r\nHost: example.test\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", len(b), b))
+				// The native framer already split the body. Evidence belongs
+				// only to the value replacing a prior append.
+				target = []byte(pair[strings.LastIndexByte(pair, '=')+1:])
+			} else {
+				request, _ = islandRequest(t, m, prefix+pair+suffix)
+				_, target = islandRequest(t, m, pair)
+			}
+			p := bytes.LastIndex(request, target)
+			r, sh, res, e := d.ShadowResultInto(request, cfg, nil, w, HTTPInputComplete)
+			if e != nil || !r.Alert || r.Review || r.Incomplete || res.Family != ClassHPP || res.Uncertainty&RequiresFieldContext == 0 ||
+				sh.WouldBlock() || p < 0 || !res.Evidence.Localized || res.Evidence.Start != p || res.Evidence.End != p+len(target) {
+				t.Errorf("%s %q: %v/%s raw=%d..%d want=%d..%d review=%t block=%t uncertainty=%v err=%v", m, pair, r.Alert, res.Family, res.Evidence.Start, res.Evidence.End, p, p+len(target), r.Review, sh.WouldBlock(), res.Uncertainty, e)
+			}
+		}
+	}
+	for _, v := range []string{"color[]=blue&color[]=red", "color[]=blue&color[0]=blue", "color[]=blue&color[1]=red", "color[]=blue&color_alt[0]=red"} {
+		for _, m := range []string{"http", "query", "form", "json"} {
+			b, _ := islandRequest(t, m, v)
+			r, sh, _, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			if err != nil || r.Alert || sh.WouldBlock() {
+				t.Errorf("adjacent control %s %q alert=%t err=%v", m, v, r.Alert, err)
+			}
+		}
+	}
+}
+
+func TestMorphemeIndexContainerOwnership(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	type testCase struct {
+		query, body, cookie string
+		conflict            bool
+	}
+	for _, tc := range []testCase{
+		{"items[]=one&items[0]=two", "", "", true},
+		{"", "items[]=one&items[0]=two", "", true},
+		{"", "order[item]=one&order[item]=two", "", true},
+		{"items[]=one", "items[0]=two", "", false},
+		{"items[]=one", "", "items[0]=two", false},
+		{"", "", "items[]=one; items[0]=two", false},
+		{"", "", "items[]=one&items[0]=two", false},
+		{"", "items[]=one&items[]=two", "", false},
+		{"", "items[]=one&items[1]=two", "", false},
+		{"items[]=one&items[0]=one", "", "", false},
+		{"items[]=one&items[0]=two&items=sale", "", "", false},
+		{"items[]=one&items[0]=two&", "", "", false},
+		{"items[]=one&items[0]=two&missing", "", "", false},
+		{"a[]=one&a[2147483648]=two", "", "", false},
+		{"items[]=one&items[00]=two", "", "", false},
+		{"items[]=one&items[0][]=two", "", "", false},
+		{"items[]=one&items[0]=two&tag=red+blue", "", "", false},
+		{"items[]=one&items[0]=two&" + strings.Repeat("a", 33) + "=1", "", "", false},
+		{"order[sku]=A3&order[Sku]=B2", "", "", false},
+	} {
+		req := []byte(fmt.Sprintf("POST /cart?%s HTTP/1.1\r\nHost: example.test\r\nCookie: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", tc.query, tc.cookie, len(tc.body), tc.body))
+		r, sh, res, err := d.ShadowResultInto(req, cfg, nil, w, HTTPInputComplete)
+		if err != nil || sh.WouldBlock() || r.Alert != tc.conflict || tc.conflict && (res.Family != ClassHPP || !res.Evidence.Localized || res.Uncertainty&RequiresFieldContext == 0 || string(req[res.Evidence.Start:res.Evidence.End]) != "two") {
+			t.Errorf("case %+v: alert=%t family=%s evidence=%d:%d err=%v", tc, r.Alert, res.Family, res.Evidence.Start, res.Evidence.End, err)
+		}
+	}
+}

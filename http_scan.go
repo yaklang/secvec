@@ -411,6 +411,7 @@ var httpKeySymbols = func() (table [256]httpKeySymbol) {
 }()
 
 type httpKeyState struct {
+	index    indexSuffix
 	shape    httpNameShape
 	prefixes uint16
 }
@@ -427,6 +428,9 @@ func (k *httpKeyState) suspicious() bool {
 
 func (k *httpKeyState) step(c byte) {
 	if !k.suspicious() {
+		if c == '[' || k.index.open {
+			k.index.observe(c)
+		}
 		s := httpKeySymbols[c]
 		k.shape += s.shape
 		k.prefixes = advanceKeyPrefixes(k.prefixes, s.positions)

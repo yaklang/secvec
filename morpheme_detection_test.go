@@ -874,3 +874,27 @@ func TestMorphemeTransferIsNotAClassification(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeIndexedRewritePayload(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pre = "lang=en&"
+	const pair = "color[]=blue&color[0]=red"
+	b := []byte(pre + pair + "&page=1")
+	r, err := m.DetectPayloadResult(b, PayloadResultOptions{})
+	if err != nil || !r.Alert || r.Family != ClassHPP || r.Attribution != string(PayloadFromStructure) || r.Uncertainty&(RequiresFieldContext|MissingScore) != RequiresFieldContext|MissingScore || !r.Evidence.Localized || r.Evidence.Start != len(pre) || r.Evidence.End != len(pre)+len(pair) {
+		t.Errorf("alert=%t family=%s uncertainty=%v span=%d..%d err=%v", r.Alert, r.Family, r.Uncertainty, r.Evidence.Start, r.Evidence.End, err)
+	}
+	c, err := m.DetectPayloadResultWithCandidates(b, PayloadResultOptions{})
+	if err != nil || !c.Alert || c.Family != r.Family || len(c.Candidates) != 0 {
+		t.Errorf("structure produced classifier evidence, candidates=%d err=%v", len(c.Candidates), err)
+	}
+	for _, v := range []string{"color[]=blue&color[]=red", "color[]=blue&color[0]=blue", "color[]=blue&color[1]=red", "color[]=blue&Color[0]=red"} {
+		d, err := m.DetectPayload([]byte(v))
+		if err != nil || d.Alert {
+			t.Errorf("adjacent control %q alert=%t err=%v", v, d.Alert, err)
+		}
+	}
+}

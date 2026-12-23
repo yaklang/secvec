@@ -44,7 +44,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, transfer,
 // that straddle a physical document cut.
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
-	interruption, projection, invocation, qualified, filter           bool
+	interruption, projection, invocation, qualified, filter, indexed  bool
 	sourceDocument, sequence, method, transfer, dispatch              bool
 }
 
@@ -90,6 +90,9 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.clause = g.clause || (mask&comment == comment || st.CommentHits >= 2 && st.URLEncBytes > 0 && st.NormSymbols == 0) &&
 		st.Digits+st.NormDigits > 0 && st.Alphas+st.NormAlphas > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
+	const brackets = 1<<('['-64) | 1<<(']'-64)
+	const assignments = 1<<'&' | 1<<'='
+	g.indexed = g.indexed || hi&brackets == brackets && mask&assignments == assignments
 	// A filter has two operand gaps and a suffix marker. Counts are
 	// admission hints only. Wide digits and operators need not appear
 	// in the ASCII buckets, and URL encoding can hide their separators.
@@ -147,7 +150,7 @@ func attachedShape(t ragel.TrackTrimStats, mask [4]uint64) bool {
 }
 
 func (g islandGate) predicate() bool {
-	return g.deep || g.sequence || (!g.fenced && (g.dispatch || g.method || g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
+	return g.deep || g.sequence || (!g.fenced && (g.indexed || g.dispatch || g.method || g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
 		(g.wide || g.interruption) && g.numeric && g.comparison || g.filter && (g.numeric && g.comparison || g.wide)))
 }
 
@@ -272,6 +275,16 @@ func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDeci
 		}
 	}
 	return d
+}
+
+// Indexed writes have a concrete order and two independently verified
+// values. Their consequence depends on the consumer accepting an
+// assignment list. Neither a probability nor a block is implied.
+func assignmentDecision(w *morpheme.Workspace) islandDecision {
+	if pair, ok := w.IndexedRewrite(); ok {
+		return islandDecision{start: pair.RawStart, end: pair.RawEnd, decoded: pair.View != morpheme.ViewRaw, contextual: true, recover: true, family: ClassHPP}
+	}
+	return islandDecision{}
 }
 
 // The effect of a closed symbolic call depends on its interpreter.
@@ -431,6 +444,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		return
 	}
 	d := trace.islandDecisionFor(w)
+	if !d.recover && !r.Alert && gate.indexed {
+		d = assignmentDecision(w)
+	}
 	if !d.recover && active {
 		d = trace.activeIsland(w, s.ws.sc, s.engine)
 	}
@@ -471,6 +487,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	trace.accept(-1, "", d)
 	r.ContextRequired = d.contextual
 	r.Source = PayloadFromBehavior
+	if d.family == ClassHPP {
+		r.Source = PayloadFromStructure
+	}
 	r.Risk = d.strength
 	r.Evidence = PayloadMatch{Index: idx, ByteStart: int(d.start), ByteEnd: int(d.end), Localized: true, Decoded: d.decoded}
 }
