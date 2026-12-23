@@ -155,3 +155,25 @@ func TestMorphemeScopedSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeVersionedName(t *testing.T) {
+	var o islandObserver
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"backup-v7.3.1.tar.gz", "records-v1.8.2.csv", "item2.3.2.1.txt"} {
+		if scalarNotation(o.read([]byte(v), morpheme.ModePayload)) != notationVersioned {
+			t.Errorf("unrecognized %s", v)
+		}
+		r, err := m.DetectPayload([]byte(v))
+		if err != nil || r.Alert || r.Review || r.Incomplete {
+			t.Errorf("%s alert=%t family=%s err=%v", v, r.Alert, r.Family, err)
+		}
+	}
+	for _, v := range []string{"job-v1.2.3.php", "job-v1.2.3.php.zip", "job-v1.2.3.tar.cmd", "../job-v1.2.3.csv", "job-v1.2.3.csv?new"} {
+		if scalarNotation(o.read([]byte(v), morpheme.ModePayload)) == notationVersioned {
+			t.Errorf("unsafe name %s", v)
+		}
+	}
+}

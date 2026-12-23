@@ -364,6 +364,7 @@ const (
 	notationPath
 	notationMember
 	notationNumberList
+	notationVersioned
 )
 
 // Classify only a completely observed scalar. A prefix, a transformation
@@ -390,6 +391,17 @@ func scalarNotation(w *morpheme.Workspace) notation {
 	if len(a) == 3 && a[0].IsIdentifierLike() && a[1].Op == morpheme.OpDot && a[2].IsIdentifierLike() &&
 		a[0].RawEnd == a[1].RawStart && a[1].RawEnd == a[2].RawStart {
 		return notationMember
+	}
+	if tail := w.VersionedTail(); len(tail) > 0 {
+		if len(tail) == 1 {
+			for _, ext := range [...]string{"txt", "csv", "json", "pdf", "png", "jpg", "zip", "tgz"} {
+				if w.IdentifierIs(tail[0], ext) {
+					return notationVersioned
+				}
+			}
+		} else if len(tail) == 3 && w.IdentifierIs(tail[0], "tar") && (w.IdentifierIs(tail[2], "gz") || w.IdentifierIs(tail[2], "xz") || w.IdentifierIs(tail[2], "bz2")) {
+			return notationVersioned
+		}
 	}
 	if a[0].Op == morpheme.OpDiv && len(a)%2 == 0 {
 		for i := 1; i < len(a); i++ {

@@ -44,3 +44,24 @@ func TestWordApplicationHasNoLooseEdges(t *testing.T) {
 		}
 	}
 }
+
+func TestVersionedTail(t *testing.T) {
+	w := NewWorkspace()
+	for _, v := range []string{"job-r3.4.5.abc.def", "item2.3.4.data", "foo-x3.255.0.meta"} {
+		for i := 0; i <= len(v); i++ {
+			w.Reset(DefaultConfig())
+			w.FeedChunk([]byte(v[:i]))
+			w.FeedChunk([]byte(v[i:]))
+			w.Finish()
+			if suffix := w.VersionedTail(); len(suffix) == 0 || int(suffix[len(suffix)-1].RawEnd) != len(v) {
+				t.Fatalf("%s split=%d", v, i)
+			}
+		}
+	}
+	for _, v := range []string{"job-r2..3.4.abc", "job-r2.03.4.abc", "job-r2.3..abc", "job-r2.3.4abc", "job-r2.3.4. abc", "job-r2.3.4.abc.", "job-r2.3.4.abc%2Edef", "job-r2.3.4.abc;run", "../job-r2.3.4.abc"} {
+		w.Scan([]byte(v), DefaultConfig())
+		if w.VersionedTail() != nil {
+			t.Errorf("unverified version %s", v)
+		}
+	}
+}

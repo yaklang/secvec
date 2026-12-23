@@ -1649,6 +1649,9 @@ func (w *Workspace) finishNumberAtom(l *laneLexer) {
 		}
 	case l.numDotCount > 1:
 		kind = AtomNumberSequence
+		if l.numTuple && l.numPartDigits == 0 && !l.numHasExp {
+			flags |= AtomFlagDottedPrefix
+		}
 		if l.numTuple && l.numDotCount == 3 && l.numPartDigits != 0 && !l.numHasExp {
 			flags |= AtomFlagOctetTuple
 		}

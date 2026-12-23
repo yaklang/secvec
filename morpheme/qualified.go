@@ -144,3 +144,33 @@ func (ln *laneState) finishWordApplication() {
 		ln.application = p
 	}
 }
+
+// VersionedTail reduces a whole, untransformed sequence of the form
+// [name-]alphanumeric.digits.digits.name[.name]. The last numeric token
+// owns its trailing dot. Reject a missing, repeated or detached dot.
+// Returned atoms borrow the workspace and have no file type semantics.
+func (w *Workspace) VersionedTail() []Atom {
+	if w.DerivedChanged() {
+		return nil
+	}
+	a, _, _, ok := w.CompleteSymbolicField()
+	if !ok || len(a) < 4 || len(a) > 8 {
+		return nil
+	}
+	for i, t := range a {
+		if t.Transform != 0 || t.Flags&AtomFlagComplete == 0 || i > 0 && a[i-1].RawEnd != t.RawStart {
+			return nil
+		}
+	}
+	if a[0].Flags&AtomFlagAlphaNumeric != 0 && a[1].Op == OpSub {
+		a = a[2:]
+	}
+	if (len(a) != 4 && len(a) != 6) || a[0].Kind != AtomMixedIdentifier || a[0].Flags&AtomFlagAlphaNumeric == 0 ||
+		a[1].Op != OpDot || a[2].Flags&AtomFlagDottedPrefix == 0 || a[3].Flags&AtomFlagAlphaNumeric == 0 {
+		return nil
+	}
+	if len(a) == 6 && (a[4].Op != OpDot || a[5].Flags&AtomFlagAlphaNumeric == 0) {
+		return nil
+	}
+	return a[3:]
+}

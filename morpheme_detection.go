@@ -259,7 +259,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	literal := r.Evidence.DominantChain == s.engine.prog.ChainName(s.engine.ids.pathSensitiveFile) ||
 		r.Evidence.DominantChain == s.engine.prog.ChainName(s.engine.ids.ssrfInternal)
 	scalar := r.Alert && !gate.structured && !gate.comparison && !gate.fenced && (!r.Evidence.Localized || literal) && (r.Source == PayloadFromModel || r.Source == PayloadFromContext) &&
-		(r.Family == ClassSSRF || r.Family == ClassPathTraversal || r.Family == ClassCMDi || r.Family == ClassCodeWebShell || r.Family == ClassSQLi)
+		(r.Family == ClassSSRF || r.Family == ClassPathTraversal || r.Family == ClassCMDi || r.Family == ClassCodeWebShell || r.Family == ClassSQLi || r.Family == ClassReconScanner && gate.numeric && s.vector[DimReconScannerSignal] == 0)
 	// A localized payload chain is already its own exact explanation.
 	// Requesting a second explanation could only displace that witness.
 	manifest := r.manifestCandidate(s.raw)
@@ -311,9 +311,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	}
 	if scalar {
 		shape := scalarNotation(w)
-		if shape != notationNone {
+		if shape != notationNone && (r.Family != ClassReconScanner || shape == notationVersioned) {
 			r.ContextRequired = true
-			if shape == notationNumberList || (shape == notationMember && !r.Evidence.Localized && r.Family == ClassCMDi) {
+			if shape == notationNumberList || shape == notationVersioned && !r.Evidence.Localized && (r.Family == ClassReconScanner || r.Family == ClassSQLi) || (shape == notationMember && !r.Evidence.Localized && r.Family == ClassCMDi) {
 				label, p := predictIsland(w)
 				if label == "benign" && p > .5 {
 					r.Alert, r.Risk, r.Source, r.Family = false, 0, PayloadFromContext, ""
