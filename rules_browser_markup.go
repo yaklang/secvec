@@ -343,7 +343,12 @@ func browserFragment(b []byte) string {
 				}
 			}
 		}
-		if eqFoldASCII(t.name, "iframe") && browserAuthority(t.dest) && browserRelation(t.policy, "allow-scripts") && browserRelation(t.policy, "allow-same-origin") {
+		// A remote embed can run scripts within its own origin. Do not
+		// infer control of the parent from those two permissions alone.
+		// Require an explicit permission to leave the sandbox.
+		if eqFoldASCII(t.name, "iframe") && browserAuthority(t.dest) && browserRelation(t.policy, "allow-scripts") &&
+			browserRelation(t.policy, "allow-same-origin") && (browserRelation(t.policy, "allow-top-navigation") ||
+			browserRelation(t.policy, "allow-popups-to-escape-sandbox")) {
 			return "scripted_frame"
 		}
 		if (eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "object")) && browserAuthority(t.dest) && eqFoldASCII(t.policy, "always") {

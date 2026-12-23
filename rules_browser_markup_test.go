@@ -37,6 +37,11 @@ func TestBrowserAttributeOwnership(t *testing.T) {
 	check("<div><link rel='modulepreload' href='"+origin+"'></div>", "")
 	check("说明文档里的链接 <base href='"+origin+"'>", "")
 	check("<base"+strings.Repeat(" data-x='z'", 26)+" href='"+origin+"'>", "")
+	const frame = "<iframe src='https://media.example.invalid/' sandbox='allow-scripts allow-same-origin"
+	check(frame+"'></iframe>", "")
+	check(frame+" allow-top-navigation-by-user-activation'></iframe>", "")
+	check(frame+" allow-top-navigation'></iframe>", "scripted_frame")
+	check(frame+" allow-popups-to-escape-sandbox'></iframe>", "scripted_frame")
 }
 
 func TestActiveDocumentOwnership(t *testing.T) {
