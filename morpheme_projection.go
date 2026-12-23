@@ -298,6 +298,9 @@ func boundNumeric(g *morpheme.GrammarIsland) bool {
 	standalone := b.LeftNumeric && h.Frag == morpheme.FragIsolatedPredicate && b.Edge == morpheme.AtomNone &&
 		b.OperatorGap&interrupted != 0 && b.OperandGap&interrupted != 0 && b.OperatorStart > h.RawStart &&
 		b.OperatorEnd > b.OperatorStart && b.OperandStart >= b.OperatorEnd
+	if b.QualifiedEdge && (!b.Terminated || !g.FragMask.Has(morpheme.FragRightOpenFragment) || b.EdgeStart >= h.RawStart) {
+		return false
+	}
 	return (escape || standalone) && h.Kind == morpheme.CompPredicateFragment && h.Flags&morpheme.CompFlagInsideDocFence == 0 &&
 		(h.Op == morpheme.OpOr || h.Op == morpheme.OpAnd || h.Op == morpheme.OpXor || h.Op == morpheme.OpFilter && escape && b.Terminated) &&
 		b.Numeric && b.EdgeStart < b.OperandStart && b.OperandStart < b.OperandEnd && b.OperandEnd == h.RawEnd &&
@@ -335,7 +338,7 @@ func projectedText(g morpheme.Projection) bool {
 
 func boundProjectionComparison(g morpheme.GrammarIsland) bool {
 	h, b := g.Head, g.Binding
-	return b.ProjectionComparison && h.Kind == morpheme.CompPredicateFragment && h.Flags&morpheme.CompFlagInsideDocFence == 0 &&
+	return b.ProjectionComparison && !b.QualifiedEdge && h.Kind == morpheme.CompPredicateFragment && h.Flags&morpheme.CompFlagInsideDocFence == 0 &&
 		(h.Op == morpheme.OpAnd || h.Op == morpheme.OpOr || h.Op == morpheme.OpXor) && b.OperandEnd == h.RawEnd && b.OperandStart >= b.OperatorEnd &&
 		!b.EdgeAfterPhrase && (b.Edge != morpheme.AtomNone || b.LeftNumeric && h.RawStart == 0)
 }

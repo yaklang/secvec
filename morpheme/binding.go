@@ -4,7 +4,7 @@ package morpheme
 // expression has outlived the retained prefix of atom and relation records.
 func (op *exprStackNode) binding(rhs exprStackNode) Binding {
 	return Binding{Edge: op.edge.kind, EdgeStart: op.edge.start, EdgeGap: op.edge.gap,
-		EdgeAfterPhrase: op.edge.afterPhrase, Numeric: rhs.numericRelation, ProjectionComparison: rhs.projectionComparison,
+		EdgeAfterPhrase: op.edge.afterPhrase, QualifiedEdge: op.edge.qualified, Numeric: rhs.numericRelation, ProjectionComparison: rhs.projectionComparison,
 		OperatorStart: op.rawStart, OperatorEnd: op.rawEnd, OperatorGap: op.before, OperandGap: rhs.before,
 		OperandStart: rhs.rawStart, OperandEnd: rhs.rawEnd, OperandTruth: rhs.val.Truth}
 }
@@ -313,4 +313,30 @@ func (s *shiftReduceState) popGroup(idx int, group exprStackNode) {
 	}
 	s.stack[idx] = parent
 	s.depth++
+}
+
+// Retain a leading open quote across precisely one altered identifier.
+// Both the identifier and a structural token must be marked independently.
+// Ordinary transport encoding and arbitrary natural words are insufficient.
+func (ln *laneState) qualifiedEdge(op Atom, gap BoundaryEvidence, lhs exprStackNode) delimiterEdge {
+	if ln.ringCount < 3 || lhs.compKind != CompNone || gap.BlocksReduction() {
+		return delimiterEdge{}
+	}
+	i := (int(ln.ringHead) + AtomRingSize - 2) % AtomRingSize
+	id := ln.atomRing[i]
+	q := ln.atomRing[(i+AtomRingSize-1)%AtomRingSize]
+	const damage = BoundLineBreak | BoundParameter | BoundHTTPField | BoundDocRegion | BoundUnparseable | BoundTruncation
+	if id.FieldID != op.FieldID || q.FieldID != op.FieldID || lhs.rawStart != id.RawStart || lhs.rawEnd != id.RawEnd ||
+		id.Roles&RoleIdentifier == 0 || id.Roles&RoleVarSigil != 0 || q.RawStart != 0 || q.Kind != AtomQuote ||
+		q.Flags&AtomFlagUnclosedQuote == 0 || q.Roles&(RoleQuoteSingle|RoleQuoteDouble) == 0 ||
+		ln.boundRing[i].BlocksReduction() || (ln.boundRing[i].KindMask|gap.KindMask)&damage != 0 {
+		return delimiterEdge{}
+	}
+	marked := func(a Atom) bool {
+		return a.Flags&AtomFlagMixedScriptToken != 0 || a.Transform&(TransformUnicodeCompat|TransformControl) != 0
+	}
+	if !marked(id) || !marked(q) && !marked(op) {
+		return delimiterEdge{}
+	}
+	return delimiterEdge{kind: q.Kind, start: q.RawStart, qualified: true, gap: ln.boundRing[i].EffectiveKindMask()}
 }

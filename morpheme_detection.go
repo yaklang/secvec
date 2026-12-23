@@ -147,7 +147,7 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 				start = min(start, g.Binding.EdgeStart)
 			}
 			return islandDecision{start: start, end: g.Head.RawEnd,
-				decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
+				decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p, contextual: g.Binding.QualifiedEdge}
 		}
 		break
 	}

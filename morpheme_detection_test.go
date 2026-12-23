@@ -611,3 +611,27 @@ func TestMorphemeGuardOnlyWithNestedConstant(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeQualifiedEdge(t *testing.T) {
+	var o islandObserver
+	for _, v := range []string{"＇ ｗｏｒｄ OR 73=73--", "＇ ｒｅｆ AND 4+3=9--"} {
+		for _, mode := range []morpheme.InputMode{morpheme.ModePayload, morpheme.ModeQuery, morpheme.ModeForm, morpheme.ModeJSON} {
+			s := v
+			if mode == morpheme.ModeForm || mode == morpheme.ModeQuery {
+				s = url.QueryEscape(v)
+			}
+			d := islandDecisionFor(o.read([]byte(s), mode))
+			if !d.recover || !d.contextual || d.family != ClassSQLi || d.start != 0 || int(d.end) != len(s)-2 {
+				t.Errorf("%s mode %v decision=%+v", v, mode, d)
+			}
+		}
+	}
+	for _, v := range []string{
+		"＇ label OR 73=73--", "' ｗｏｒｄ OR 73=73--", "＇ ｗｏｒｄ OR 73=73", "＇ ｗｏｒｄ AND age=5--",
+		"＇ two ｗｏｒｄ OR 73=73--", "＇ ｗｏｒｄ\nOR 73=73--", "＇ ｗｏｒｄ OR 73=73/*end*/", "＇ ｗｏｒｄ OR 73=73＇",
+	} {
+		if d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+			t.Errorf("borrowed edge %s %+v", v, d)
+		}
+	}
+}

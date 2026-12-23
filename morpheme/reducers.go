@@ -100,6 +100,7 @@ type Binding struct {
 	Edge                       AtomKind
 	EdgeGap                    BoundaryMask
 	EdgeAfterPhrase            bool
+	QualifiedEdge              bool // one interrupted identifier between edge and operator
 	EdgeStart                  uint32
 	OperandStart, OperandEnd   uint32
 	OperandTruth               EvalTruth
@@ -211,6 +212,7 @@ type exprStackNode struct {
 type delimiterEdge struct {
 	gap         BoundaryMask
 	afterPhrase bool
+	qualified   bool
 	start       uint32
 	kind        AtomKind
 }
@@ -540,7 +542,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		ln.fragMask |= fragBit(FragRightOpenFragment)
 		if sr.islandActive {
 			sr.curIsland.FragMask |= fragBit(FragRightOpenFragment)
-			if sr.curIsland.Head.RawEnd == ln.lexer.prevAtomEnd {
+			if sr.curIsland.Head.RawEnd == ln.lexer.prevAtomEnd && (!sr.curIsland.Binding.QualifiedEdge || atom.Roles&RoleSuffixOp != 0) {
 				sr.curIsland.Binding.Terminated = true
 				sr.curIsland.Head.Flags |= CompFlagRightExternalOpen
 			}
@@ -988,6 +990,9 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		// Standard operator-precedence reduction of stronger/equal pending operators on top of stack
 		openFloor := findTopBarrierIndex(sr)
 		w.reduceStackAbove(laneIdx, openFloor, prec, notifyObservers)
+		if edge.kind == AtomNone && atom.Roles&RoleLogicalOp != 0 && sr.depth == 1 && sr.stack[0].itemKind == stkOperand {
+			edge = ln.qualifiedEdge(atom, bnd, sr.stack[0])
+		}
 
 		w.pushStackNode(laneIdx, exprStackNode{
 			itemKind: stkOperator,
