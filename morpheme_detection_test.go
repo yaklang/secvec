@@ -990,3 +990,28 @@ func TestMorphemeQuotedStatementOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeGuardedApplicationRole(t *testing.T) {
+	var o islandObserver
+	for _, tc := range []struct {
+		s    string
+		want bool
+	}{
+		{"4 and 12=12 and sleep(1)--", true},
+		{"4 and 12=13 and sleep(1)--", false},
+		{"4 and 12=13 or pg_sleep(1)--", true},
+		{"4 and 12=12 or pg_sleep(1)--", false},
+		{"4 and 12=12 and sleep(0)--", false},
+		{"4 and 12=12 and display(2)--", false},
+		{"4 and 12=12 then sleep(1)--", false},
+		{"4 and 12=12 then display(2)--", false},
+		{"4 and 12=12", false},
+		{"sleep(1)", false},
+	} {
+		w := o.read([]byte(tc.s), morpheme.ModePayload)
+		g := w.EffectiveGuardedCall()
+		if (g != nil && delayOperand(g)) != tc.want {
+			t.Errorf("wrong role for %q, guard %+v", tc.s, g)
+		}
+	}
+}

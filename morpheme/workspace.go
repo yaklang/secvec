@@ -256,6 +256,8 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.method.methodLen = 0
 	ln.sequences.next, ln.sequences.count, ln.sequences.relation = 0, 0, CompositeAtom{}
 	ln.sequences.tail.RawEnd, ln.sequences.filter.RawEnd = 0, 0
+	ln.sequences.guarded.RawEnd = 0
+	ln.sequences.witness = callWitness{}
 	ln.strings.count = 0
 	ln.lines = lineLayout{}
 	if !active {
@@ -481,6 +483,7 @@ func (w *Workspace) InsertTransportBoundary() {
 		}
 		ln.symbolCount, ln.symbolCursor = 0, 0
 		ln.sequences.relation = CompositeAtom{}
+		ln.sequences.witness = callWitness{}
 		ln.fences.unclosed = ln.fences.unclosed || ln.fences.open != 0
 		ln.fences.open = 0
 		ln.lexer.reset(ln.lexer.view, w.curFieldID)
@@ -735,6 +738,9 @@ func (w *Workspace) recordBoundComposite(laneIdx int, comp CompositeAtom, b Bind
 	ln.totalComps++
 	if comp.Kind == CompNumericComparison {
 		ln.sequences.relation = comp
+		ln.sequences.witness = callWitness{}
+	} else if comp.Kind == CompFunctionCall || comp.Kind == CompPredicateFragment {
+		ln.sequences.observeCallWitness(comp, b)
 	}
 	if comp.Kind == CompFunctionCall {
 		ln.bindMethod(comp)

@@ -17,6 +17,8 @@ type StatementSequence struct {
 
 type sequenceState struct {
 	tail        StatementTail
+	guarded     GuardedCall
+	witness     callWitness
 	filter      ScalarFilter
 	relation    CompositeAtom
 	items       [MaxGrammarIslands]StatementSequence
@@ -45,6 +47,7 @@ func (ln *laneState) closeSequence(end Atom) {
 		return
 	}
 	ln.bindScalarFilter(end, c)
+	ln.bindGuardedCall(end, c)
 	out := StatementSequence{RawEnd: end.RawEnd, FieldID: end.FieldID, View: end.View,
 		ComparisonStart: c.RawStart, ComparisonEnd: c.RawEnd, Comparison: c.Truth}
 	const broken = BoundLineBreak | BoundDocRegion | BoundTruncation | BoundUnparseable | BoundHTTPField | BoundControlChar

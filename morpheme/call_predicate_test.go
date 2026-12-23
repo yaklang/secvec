@@ -185,3 +185,84 @@ func TestCallNullTestOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestGuardedCall(t *testing.T) {
+	w := NewWorkspace()
+	for _, s := range []string{"3 and 7=7 then display(4)--", "value=12 and 7=7 then display(4)--", "path?value=12 and 7=7 then display(4)--"} {
+		w.Scan([]byte(s), DefaultConfig())
+		g := w.EffectiveGuardedCall()
+		if g == nil || !g.ModifierIs("then") || !g.CalleeIs("display") || g.Truth != TruthConstantTrue {
+			t.Errorf("missing local relation in %q", s)
+		}
+	}
+}
+
+func TestGuardedCallNestedReductions(t *testing.T) {
+	w := NewWorkspace()
+	for _, tc := range []struct {
+		s     string
+		op    OperatorCode
+		truth EvalTruth
+	}{
+		{"3 and 7=7 and display(4)--", OpAnd, TruthConstantTrue},
+		{"3 and 7=8 or display(4)--", OpOr, TruthConstantFalse},
+		{"３ ａｎｄ ７＝８ ｏｒ ｄｉｓｐｌａｙ(４)--", OpOr, TruthConstantFalse},
+	} {
+		w.Scan([]byte(tc.s), DefaultConfig())
+		g := w.EffectiveGuardedCall()
+		if g == nil || g.Modifier != tc.op || g.Truth != tc.truth || !g.CalleeIs("display") || g.Argument != 4 ||
+			g.RawStart != 0 || int(g.RawEnd) != len(tc.s) {
+			t.Errorf("lost reduced children for %q: %+v", tc.s, g)
+		}
+	}
+}
+
+func TestGuardedCallOwnerAndTransport(t *testing.T) {
+	w := NewWorkspace()
+	const prefix = "items?size="
+	const value = "１２ ＡＮＤ ３＝３ ｔｈｅｎ ｄｉｓｐｌａｙ(９)--"
+	const rest = " remainder"
+	raw := []byte(prefix + value + rest)
+	for i := 0; i <= len(raw); i++ {
+		w.Reset(DefaultConfig())
+		w.FeedChunk(raw[:i])
+		w.FeedChunk(raw[i:])
+		w.Finish()
+		g := w.EffectiveGuardedCall()
+		if g == nil || !g.CalleeIs("display") || !g.ModifierIs("then") || g.Argument != 9 || g.Transform&TransformUnicodeCompat == 0 ||
+			int(g.RawStart) != len(prefix) || int(g.RawEnd) != len(prefix)+len(value) {
+			t.Fatalf("value ownership at split %d: %+v", i, g)
+		}
+		if i == 0 || i == len(raw) {
+			continue
+		}
+		w.Reset(DefaultConfig())
+		w.FeedChunk(raw[:i])
+		w.InsertTransportBoundary()
+		w.FeedChunk(raw[i:])
+		w.Finish()
+		if w.EffectiveGuardedCall() != nil {
+			t.Fatalf("combined fields at %d", i)
+		}
+	}
+	for _, s := range []string{
+		"labels 2 and 4=4 then display(2)--",
+		"2 and 4=4 item then display(2)--",
+		"2 and 4=4 then display(other)--",
+		"2 and 4=4 then display(2,3)--",
+		"2 and 4=4 then display(2)",
+		"2 and 4=4 and display(2) --",
+		"2 and 4=4 and missing display(2)--",
+		"2 and 4=4 or 3=3 and display(2)--",
+		"2 and 4=4 then display(2)--\n~~~",
+		"2 and 4=4 then\ndisplay(2)--",
+		"2 and 4=4 then display(2]--",
+		"2 and 4=4&another=3 then display(2)--",
+		"2 and 4=4 then display(999999999999999999999)--",
+	} {
+		w.Scan([]byte(s), DefaultConfig())
+		if w.EffectiveGuardedCall() != nil {
+			t.Errorf("admitted %q", s)
+		}
+	}
+}

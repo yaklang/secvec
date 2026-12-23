@@ -754,3 +754,21 @@ func (trace *familyTrace) nullTestDecision(w *morpheme.Workspace, t morpheme.Cal
 	}
 	return islandDecision{}
 }
+
+// A delay routine with a positive argument can support a guarded
+// expression. Keep dialect-dependent syntax contextual. No execution
+// semantics are inferred from the truth of the comparison.
+func delayOperand(g *morpheme.GuardedCall) bool {
+	if g.Argument <= 0 || !g.CalleeIs("sleep") && !g.CalleeIs("pg_sleep") {
+		return false
+	}
+	switch g.Modifier {
+	case morpheme.OpAnd:
+		return g.Truth == morpheme.TruthConstantTrue
+	case morpheme.OpOr:
+		return g.Truth == morpheme.TruthConstantFalse
+	case morpheme.OpNone:
+		return g.ModifierIs("waitfor") && g.Truth == morpheme.TruthConstantTrue
+	}
+	return false
+}

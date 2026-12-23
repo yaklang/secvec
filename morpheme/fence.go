@@ -71,6 +71,7 @@ func (w *Workspace) finishFence(l *laneLexer, end uint32, lineEnd bool) {
 	ln.projection.step = projOff
 	ln.calls.cancel()
 	ln.sequences.relation = CompositeAtom{}
+	ln.sequences.witness = callWitness{}
 	ln.literals.length = 0
 	ln.ringCount, ln.ringHead, ln.curBracketDepth = 0, 0, 0
 	ln.symbolCount, ln.symbolCursor = 0, 0

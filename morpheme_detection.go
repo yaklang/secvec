@@ -272,6 +272,12 @@ func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDeci
 			return d
 		}
 	}
+	if g := w.EffectiveGuardedCall(); g != nil && delayOperand(g) {
+		if label, p := trace.predictRelation(w); label == ClassSQLi && p > .5 {
+			return islandDecision{start: g.RawStart, end: g.RawEnd, decoded: g.View != morpheme.ViewRaw,
+				recover: true, contextual: true, family: label, strength: p}
+		}
+	}
 	if d := trace.scalarDecision(w); d.recover {
 		return d
 	}

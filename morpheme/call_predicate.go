@@ -244,3 +244,132 @@ func (w *Workspace) EffectiveCallNullTest() (CallNullTest, bool) {
 	}
 	return CallNullTest{}, false
 }
+
+// GuardedCall binds a comparison to a neighbouring unary application.
+// The comparison alone has a truth value. Neither the intervening word
+// nor the callee carries language-specific meaning in the reducer.
+type GuardedCall struct {
+	RawStart, RawEnd uint32
+	View             ViewKind
+	Truth            EvalTruth
+	Modifier         OperatorCode
+	Transform        TransformMask
+	Argument         int64
+	name, word       [MaxVerifySpanBytes]byte
+	n, m             uint8
+}
+
+func (g *GuardedCall) CalleeIs(s string) bool {
+	return g.n != 0 && eqFoldSlice(g.name[:g.n], s)
+}
+func (g *GuardedCall) ModifierIs(s string) bool {
+	return g.m != 0 && eqFoldSlice(g.word[:g.m], s)
+}
+
+// EffectiveGuardedCall returns one closed suffix owned by a scalar or
+// its assignment. Verified names survive rotation of the symbol table.
+func (w *Workspace) EffectiveGuardedCall() *GuardedCall {
+	if !w.finished || w.Status.IsIncomplete() || w.Status&StatusInvalidEncoding != 0 ||
+		w.curFieldID > 1 || w.curFieldID == 1 && w.lanes[0].sealedEnd != w.rawPos {
+		return nil
+	}
+	ln := &w.lanes[0]
+	if w.DerivedChanged() {
+		ln = &w.lanes[1]
+	}
+	g := &ln.sequences.guarded
+	if g.RawEnd == 0 || ln.fences.seen {
+		return nil
+	}
+	return g
+}
+
+// callWitness preserves two reduced children even when a larger expression
+// becomes the head of their island. Offsets are scoped to one comparison
+// in one lane. A later comparison invalidates both children.
+type callWitness struct {
+	inputStart, operatorStart, testEnd uint32
+	callStart, callEnd                 uint32
+	op                                 OperatorCode
+}
+
+func (s *sequenceState) observeCallWitness(h CompositeAtom, b Binding) {
+	if h.FieldID != 0 || h.Flags&(CompFlagComplete|CompFlagInsideDocFence) != CompFlagComplete || s.relation.RawEnd == 0 {
+		return
+	}
+	t := &s.witness
+	if h.Kind == CompFunctionCall {
+		t.callStart, t.callEnd = h.RawStart, h.RawEnd
+		return
+	}
+	r := &s.relation
+	if b.Numeric && b.OperandStart == r.RawStart && b.OperandEnd == r.RawEnd &&
+		b.OperandTruth == r.Truth && h.RawEnd == r.RawEnd {
+		t.inputStart, t.operatorStart, t.testEnd, t.op = h.RawStart, b.OperatorStart, h.RawEnd, h.Op
+	}
+}
+
+// At the suffix boundary the comparison and call have both reduced.
+// Consume only the edges between them, plus the verified input owner.
+func (ln *laneState) bindGuardedCall(end Atom, rel CompositeAtom) {
+	s := &ln.sequences.guarded
+	n := int(ln.ringCount)
+	if s.RawEnd != 0 || n < 11 || end.FieldID != 0 || end.Kind != AtomCommentBoundary {
+		return
+	}
+	at := func(i int) *Atom { return &ln.atomRing[(int(ln.ringHead)+AtomRingSize-1-i)%AtomRingSize] }
+	// In reverse order: terminator, close, integer, open, name, modifier.
+	if at(1).Roles&RoleParenClose == 0 || at(2).Kind != AtomInteger || at(2).Flags&AtomFlagFiniteExact == 0 ||
+		at(3).Roles&RoleParenOpen == 0 || !boundName(*at(4)) || !at(5).IsIdentifierLike() ||
+		at(6).RawEnd != rel.RawEnd || at(1).ViewEnd != end.ViewStart {
+		return
+	}
+	left := 6
+	for left+2 < n && at(left).RawStart > rel.RawStart {
+		left++
+	}
+	if left+2 >= n || at(left).RawStart != rel.RawStart || !scalarNumber(at(left+2)) {
+		return
+	}
+	op := at(left + 1)
+	if op.Op != OpAnd && op.Op != OpOr && op.Op != OpXor {
+		return
+	}
+	start := left + 2
+	if at(start).RawStart != 0 {
+		if start+2 >= n || at(start+1).Op != OpEq || !boundName(*at(start + 2)) ||
+			at(start+2).ViewEnd != at(start+1).ViewStart || at(start+1).ViewEnd != at(start).ViewStart {
+			return
+		}
+		start += 2
+		if at(start).RawStart != 0 && (start+1 >= n || at(start+1).Kind != AtomSeparator ||
+			at(start+1).Roles&RoleWildcard == 0 || at(start+1).ViewEnd != at(start).ViewStart) {
+			return
+		}
+	}
+	seen := &ln.sequences.witness
+	if seen.inputStart != at(start).RawStart || seen.operatorStart != op.RawStart || seen.op != op.Op ||
+		seen.testEnd != rel.RawEnd || seen.callStart != at(4).RawStart || seen.callEnd != at(1).RawEnd {
+		return
+	}
+	out := GuardedCall{RawStart: at(left + 2).RawStart, RawEnd: end.RawEnd, View: end.View, Truth: rel.Truth, Modifier: at(5).Op, Argument: at(2).IntVal}
+	const broken = BoundHTTPField | BoundLineBreak | BoundDocRegion | BoundControlChar | BoundUnparseable | BoundTruncation
+	for j := 0; j <= start; j++ {
+		t, b := at(j), &ln.boundRing[(int(ln.ringHead)+AtomRingSize-1-j)%AtomRingSize]
+		if t.FieldID != 0 || t.Flags&(AtomFlagComplete|AtomFlagContainsEscape) != AtomFlagComplete || b.BlocksReduction() ||
+			b.KindMask&broken != 0 || j > 0 && b.KindMask&BoundCommentCandidate != 0 ||
+			(j == 4 || j == 5) && b.KindMask&BoundWhitespace == 0 {
+			return
+		}
+		out.Transform |= t.Transform | b.Transform
+	}
+	const permitted = TransformURLPercent | TransformFormPlus | TransformJSONEscape | TransformUnicodeCompat
+	if out.Transform & ^permitted != 0 {
+		return
+	}
+	out.name, out.n = ln.targetName(*at(4))
+	out.word, out.m = ln.targetName(*at(5))
+	if out.n != 0 && out.m != 0 {
+		*s = out
+	}
+}
