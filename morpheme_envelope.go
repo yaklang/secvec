@@ -244,21 +244,32 @@ func recordHeaderVote(w *morpheme.Workspace, ev *PayloadMatch) bool {
 	return false
 }
 
-// messageStart requires an entire first line, including a bounded
+// messageTarget requires an entire first line, including a bounded
 // origin-form target and HTTP/1.1. The outer request is never consulted.
-func messageStart(r *morpheme.LineRecord) bool {
+func messageTarget(r *morpheme.LineRecord) []morpheme.Atom {
 	a := r.Line(0)
 	n := len(a)
 	if n < 5 || !(r.OpeningIs("POST") || r.OpeningIs("PUT") || r.OpeningIs("PATCH") || r.OpeningIs("GET") || r.OpeningIs("DELETE")) ||
 		a[0].ViewEnd+1 != a[1].ViewStart || a[1].Op != morpheme.OpDiv || !compactTerms(a[1:n-3]) ||
 		a[n-4].ViewEnd+1 != a[n-3].ViewStart || !r.SectionWord(0, n-3, "http") || a[n-2].Op != morpheme.OpDiv || !compactTerms(a[n-3:]) {
-		return false
+		return nil
 	}
 	v := a[n-1]
 	if v.Kind != morpheme.AtomDecimal || v.ViewEnd-v.ViewStart != 3 || v.FloatVal() != 1.1 {
+		return nil
+	}
+	return a[1 : n-3]
+}
+
+func messageStart(r *morpheme.LineRecord) bool {
+	return messagePath(messageTarget(r))
+}
+
+func messagePath(path []morpheme.Atom) bool {
+	if len(path) == 0 {
 		return false
 	}
-	for _, t := range a[1 : n-3] {
+	for _, t := range path {
 		if !t.IsIdentifierLike() && !recordDecimal(t) && t.Op != morpheme.OpDot && t.Op != morpheme.OpSub && t.Op != morpheme.OpDiv {
 			return false
 		}
@@ -294,6 +305,20 @@ func messageAuthority(v []morpheme.Atom) bool {
 	return true
 }
 
+func messageMember(a []morpheme.Atom) (int, []morpheme.Atom) {
+	if len(a) < 3 || !a[0].IsIdentifierLike() {
+		return 0, nil
+	}
+	colon := 1
+	for colon+1 < len(a) && a[colon].Op == morpheme.OpSub && a[colon+1].IsIdentifierLike() {
+		colon += 2
+	}
+	if colon+1 >= len(a) || a[colon].Kind != morpheme.AtomColon || !compactTerms(a[:colon+1]) || a[colon].ViewEnd+1 != a[colon+1].ViewStart {
+		return 0, nil
+	}
+	return colon, a[colon+1:]
+}
+
 // The first section must bind its own authority and length. A negative
 // count, unequal repeated counts or two different framing mechanisms
 // give a contextual finding. A body resembling a second message never
@@ -308,17 +333,10 @@ func messageConflict(w *morpheme.Workspace) islandDecision {
 	var first, last uint32
 	for i := 1; i < r.Len()-1; i++ {
 		a := r.Line(i)
-		if len(a) < 3 || !a[0].IsIdentifierLike() {
+		colon, v := messageMember(a)
+		if v == nil {
 			return islandDecision{}
 		}
-		colon := 1
-		for colon+1 < len(a) && a[colon].Op == morpheme.OpSub && a[colon+1].IsIdentifierLike() {
-			colon += 2
-		}
-		if colon+1 >= len(a) || a[colon].Kind != morpheme.AtomColon || !compactTerms(a[:colon+1]) || a[colon].ViewEnd+1 != a[colon+1].ViewStart {
-			return islandDecision{}
-		}
-		v := a[colon+1:]
 		switch {
 		case colon == 1 && r.SectionWord(i, 0, "host"):
 			if host || !messageAuthority(v) {
@@ -355,4 +373,84 @@ func messageConflict(w *morpheme.Workspace) islandDecision {
 		return islandDecision{}
 	}
 	return islandDecision{family: ClassHTTPSmuggling, start: first, end: last, decoded: w.DeclaredTransportOnly(), recover: true, contextual: true}
+}
+
+// requestOperand binds a reduced operand to the only parameter in an
+// intact request target. An example embedded in prose, another header,
+// another value or a trailing body cannot complete this production.
+func requestOperand(w *morpheme.Workspace) (morpheme.EscapedOperand, bool) {
+	r, v, ok := w.EscapedSection()
+	if !ok || r.TailBytes() != 0 || r.Len() < 3 {
+		return morpheme.EscapedOperand{}, false
+	}
+	host, length := false, false
+	for j := 1; j < r.Len()-1; j++ {
+		colon, terms := messageMember(r.Line(j))
+		switch {
+		case terms == nil:
+			return morpheme.EscapedOperand{}, false
+		case colon == 1 && r.SectionWord(j, 0, "host"):
+			if host || !messageAuthority(terms) {
+				return morpheme.EscapedOperand{}, false
+			}
+			host = true
+		case colon == 3 && r.SectionWord(j, 0, "content") && r.SectionWord(j, 2, "length"):
+			if length || len(terms) != 1 || !recordDecimal(terms[0]) || terms[0].IntVal != 0 {
+				return morpheme.EscapedOperand{}, false
+			}
+			length = true
+		case colon == 3 && r.SectionWord(j, 0, "transfer") && r.SectionWord(j, 2, "encoding"):
+			return morpheme.EscapedOperand{}, false
+		}
+	}
+	if !host {
+		return morpheme.EscapedOperand{}, false
+	}
+	t := messageTarget(&r)
+	if len(t) < 5 || t[len(t)-1].RawEnd != v.RawEnd {
+		return morpheme.EscapedOperand{}, false
+	}
+	for i, a := range t {
+		if a.Kind == morpheme.AtomSeparator && a.Roles&morpheme.RoleWildcard != 0 {
+			if i+3 >= len(t) || !messagePath(t[:i]) || !t[i+1].IsIdentifierLike() || t[i+1].Roles&morpheme.RoleVarSigil != 0 ||
+				t[i+2].Op != morpheme.OpEq || t[i+2].ViewEnd-t[i+2].ViewStart != 1 ||
+				t[i+2].RawEnd != v.RawStart || t[i+3].RawStart != v.RawStart {
+				return morpheme.EscapedOperand{}, false
+			}
+			return v, true
+		}
+	}
+	return morpheme.EscapedOperand{}, false
+}
+
+// Last fallback only. No recursive field survey. The local parser sees
+// only a strictly smaller value provisionally decoded during the stream.
+// Even a corroborated relation has no authority over an outer request.
+func (trace *familyTrace) requestRelation(w *morpheme.Workspace) islandDecision {
+	v, ok := requestOperand(w)
+	if !ok {
+		return islandDecision{}
+	}
+	var reduced [morpheme.MaxTransferToken]byte
+	n := copy(reduced[:], v.Bytes)
+	cfg := morpheme.DefaultConfig()
+	cfg.Mode = morpheme.ModeQuery
+	cfg.DeclaredOnly = true
+	cfg.EnableDerivedView = v.Nested
+	w.Scan(reduced[:n], cfg)
+	if v.Nested && !w.DerivedChanged() {
+		return islandDecision{}
+	}
+	a, _, _, ok := w.CompleteSymbolicField()
+	if !ok {
+		return islandDecision{}
+	}
+	if seen, balanced := w.DocumentFences(); seen || !balanced {
+		return islandDecision{}
+	}
+	d := trace.transferRelation(w, a, v.RawEnd)
+	if d.recover {
+		d.start = v.RawStart
+	}
+	return d
 }

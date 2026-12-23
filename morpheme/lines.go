@@ -118,6 +118,10 @@ func (w *Workspace) CompleteLineRecord() (LineRecord, bool) {
 }
 
 func (w *Workspace) lineRecord(section bool) (LineRecord, bool) {
+	return w.recordWithOperand(section, nil)
+}
+
+func (w *Workspace) recordWithOperand(section bool, value *operandObserver) (LineRecord, bool) {
 	var r LineRecord
 	if !w.finished || w.Status.IsIncomplete() || w.Status&StatusInvalidEncoding != 0 || w.curFieldID > 1 ||
 		w.curFieldID == 1 && w.lanes[0].sealedEnd != w.rawPos {
@@ -172,7 +176,12 @@ func (w *Workspace) lineRecord(section bool) (LineRecord, bool) {
 			t := &atoms[i]
 			g := &ln.retainedBounds[i]
 			const damaged = BoundControlChar | BoundUnicodeSeparator | BoundHTTPField | BoundDocRegion | BoundTruncation | BoundUnparseable
-			if t.FieldID != 0 || t.Flags&(AtomFlagComplete|AtomFlagNonASCII) != AtomFlagComplete ||
+			// In a verified encoded value, hex digits following decimal
+			// digits can look like a partial exponent. They belong to
+			// the spelling, never to a completed numeric operand.
+			spelling := value != nil && j == 0 && t.RawStart >= value.start && t.RawEnd <= value.end &&
+				t.Kind == AtomScientificNumberCandidate && t.Flags&AtomFlagNonASCII == 0
+			if t.FieldID != 0 || !spelling && t.Flags&(AtomFlagComplete|AtomFlagNonASCII) != AtomFlagComplete ||
 				t.Transform & ^(TransformURLPercent|TransformFormPlus|TransformJSONEscape) != 0 || g.KindMask&damaged != 0 ||
 				t.ViewEnd > end || t.ViewStart < at || t.ViewStart >= t.ViewEnd {
 				return LineRecord{}, false

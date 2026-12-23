@@ -116,7 +116,8 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 2 && wireBase == 0
 	message := gate.message && !m.markdown && !m.conflict && m.layers <= 1 && wireBase == 0
 	onlyStructure := !gate.predicate() && (m.plainText || wireBase == 0 && !hasIslandDomain(v) && !transfer)
-	if onlyStructure && !members && !message {
+	escaped := gate.escaped && !m.markdown && !m.plainText && !m.conflict && wireBase == 0
+	if onlyStructure && !members && !message && !escaped {
 		return
 	}
 	// The outer JSON decoder did not touch this value. Select a
@@ -128,7 +129,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
 		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), transfer && !hypothesis, hypothesis)
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
@@ -216,7 +217,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if !d.recover && message && !seen && !hypothesis {
 		d = messageConflict(x)
 	}
-	if (onlyStructure || m.plainText) && !d.recover {
+	if (onlyStructure && !escaped || m.plainText) && !d.recover {
 		return
 	}
 	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.family() == ClassSQLi {
@@ -244,7 +245,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// The wire and value character classes may differ after an ordinary
 	// declared escape. Require a complete, single-layer transport proof
 	// before explaining that case. This path cannot recover an alert.
-	if d.family == "" && (!m.unstable || wireBase == 0 && m.layers == 1 && x.DeclaredTransportOnly()) {
+	if !onlyStructure && d.family == "" && (!m.unstable || wireBase == 0 && m.layers == 1 && x.DeclaredTransportOnly()) {
 		d = w.families.explainField(x, v)
 		d.recover = false
 		if m.unstable {
@@ -267,6 +268,16 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 				}
 			}
 		}
+	}
+	if d.family == "" && escaped && !seen && !hypothesis {
+		d = w.families.requestRelation(x)
+		if x.Status.HasOverflow() {
+			c.islandOverflow = true
+			return
+		}
+	}
+	if onlyStructure && !d.recover {
+		return
 	}
 	if d.family == "" && transfer {
 		d = w.families.transferDecision(x, uint32(len(raw)))

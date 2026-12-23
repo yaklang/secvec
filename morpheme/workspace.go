@@ -77,11 +77,13 @@ type laneState struct {
 // Workspace is a reusable, lock-free, worker-local streaming morpheme analyzer.
 // Steady-state calls to Reset() -> FeedChunk() -> Finish() allocate ZERO heap bytes.
 type Workspace struct {
-	cfg      Config
-	Status   AnalysisStatus
-	Ledger   ResourceLedger
-	finished bool
-	transfer bool
+	cfg            Config
+	Status         AnalysisStatus
+	Ledger         ResourceLedger
+	finished       bool
+	transfer       bool
+	observeOperand bool
+	operand        operandObserver
 
 	rawPos     uint32
 	curFieldID uint16
@@ -119,6 +121,7 @@ func (w *Workspace) Reset(cfg Config) {
 	w.Ledger = ResourceLedger{}
 	w.finished = false
 	w.transfer = false
+	w.observeOperand = false
 	w.rawPos = 0
 	w.curFieldID = 0
 	w.eventsByte = 0

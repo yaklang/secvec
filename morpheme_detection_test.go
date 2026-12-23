@@ -915,3 +915,47 @@ func TestMorphemeAnnotatedOperation(t *testing.T) {
 		}
 	}
 }
+
+func TestEscapedRequestOperand(t *testing.T) {
+	var o islandObserver
+	const prefix = "GET /read/folder?mode="
+	const suffix = " HTTP/1.1\r\nHost: sample.test\r\nAccept: text/plain\r\n\r\n"
+	for _, value := range []string{"plain%20term", "%25EF%25BC%2591", "blue%2Bgreen"} {
+		for _, mode := range []morpheme.InputMode{morpheme.ModePayload, morpheme.ModeForm, morpheme.ModeQuery, morpheme.ModeJSON} {
+			s, start, end := prefix+value+suffix, len(prefix), len(prefix)+len(value)
+			if mode == morpheme.ModeForm || mode == morpheme.ModeQuery {
+				s = url.QueryEscape(s)
+				start = len(url.QueryEscape(prefix))
+				end = start + len(url.QueryEscape(value))
+			}
+			if mode == morpheme.ModeJSON {
+				s = strings.ReplaceAll(s, "\r\n", "\\r\\n")
+			}
+			w := o.readView([]byte(s), mode, islandView{operand: true})
+			v, ok := requestOperand(w)
+			if !ok || int(v.RawStart) != start || int(v.RawEnd) != end {
+				t.Errorf("mode %d operand %q has range [%d,%d), expected [%d,%d)", mode, value, v.RawStart, v.RawEnd, start, end)
+			}
+			if d := (*familyTrace)(nil).requestRelation(w); d.recover {
+				t.Errorf("promoted ordinary value %q", value)
+			}
+		}
+	}
+	s := prefix + "plain%20text" + suffix
+	for _, input := range []string{
+		"Sample " + s, s + "tail", "~~~\r\n" + s + "~~~", prefix + "plain%20text&other=item" + suffix, prefix + "plain%20text",
+		strings.Replace(s, "Host:", "Header:", 1),
+		strings.Replace(s, "Accept:", "Host:", 1),
+		strings.Replace(s, "Accept: text/plain", "Content-Length: 5", 1),
+		strings.Replace(s, "?mode=", "?=", 1),
+		strings.Replace(s, "?mode=", "?mode==", 1),
+		strings.Replace(s, "?mode=", "?user.name=", 1),
+		strings.Replace(s, "?mode=", "/mode=", 1),
+		strings.Replace(s, "?mode=", "?one=ok&mode=", 1),
+	} {
+		w := o.readView([]byte(input), morpheme.ModePayload, islandView{operand: true})
+		if v, ok := requestOperand(w); ok {
+			t.Errorf("detached assignment at %d for %q", v.RawStart, input)
+		}
+	}
+}

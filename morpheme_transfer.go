@@ -65,6 +65,13 @@ func (trace *familyTrace) transferDecision(w *morpheme.Workspace, end uint32) (d
 		}
 		return d
 	}
+	return trace.transferRelation(w, a, end)
+}
+
+func (trace *familyTrace) transferRelation(w *morpheme.Workspace, a []morpheme.Atom, end uint32) (d islandDecision) {
+	if len(a) < 3 {
+		return d
+	}
 	// Reject a detached phrase or any suffix outside the witnessed
 	// expression. Only the terminal comment can have punctuation after it.
 	edge := a[0]

@@ -218,6 +218,9 @@ func (t *textTransfer) decodedBytes() uint32 {
 }
 
 func (w *Workspace) feedInput(l *laneLexer, ev runeEvent) {
+	if w.observeOperand {
+		w.collectOperand(l, ev)
+	}
 	if w.transfer {
 		if l.fieldID != 0 {
 			w.transfer = false

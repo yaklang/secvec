@@ -15,21 +15,28 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 	return o.readField(raw, mode, false)
 }
 func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer bool) *morpheme.Workspace {
-	return o.readView(raw, mode, transfer, false)
+	return o.readView(raw, mode, islandView{transfer: transfer})
 }
 
-func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, transfer, hypothesis bool) *morpheme.Workspace {
+type islandView struct {
+	transfer, hypothesis, operand bool
+}
+
+func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()
 	}
 	w := o.ws
 	cfg := morpheme.DefaultConfig()
 	cfg.Mode = mode
-	cfg.HypothesisDecode = hypothesis
+	cfg.HypothesisDecode = view.hypothesis
 	cfg.DeclaredOnly = mode != morpheme.ModePayload
 	w.Reset(cfg)
-	if transfer {
+	if view.transfer && !view.hypothesis {
 		w.ObserveTextTransfer()
+	}
+	if view.operand && !view.hypothesis {
+		w.ObserveEscapedOperand()
 	}
 	w.FeedChunk(raw)
 	if cfg.DeclaredOnly {
@@ -43,9 +50,9 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, transfer,
 // together, never operation or field evidence. This permits predicates
 // that straddle a physical document cut.
 type islandGate struct {
-	edge, comparison, numeric, wide, deep, fenced, structured, clause      bool
-	interruption, projection, invocation, qualified, filter, indexed       bool
-	sourceDocument, sequence, method, transfer, dispatch, members, message bool
+	edge, comparison, numeric, wide, deep, fenced, structured, clause               bool
+	interruption, projection, invocation, qualified, filter, indexed                bool
+	sourceDocument, sequence, method, transfer, dispatch, members, message, escaped bool
 }
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
@@ -111,6 +118,10 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	// in the ASCII buckets, and URL encoding can hide their separators.
 	g.filter = g.filter || (st.Freq['-'] >= 2 || st.URLEncBytes > 0 && mask&(1<<'-') != 0) &&
 		(st.Spaces+st.NormSpaces+int(st.Freq['+']) >= 2 || mask&(1<<'\t') != 0) && (st.Alphas+st.NormAlphas > 0 || g.wide)
+	// A compact, escaped assignment can carry its own grammar. The
+	// masks never bind the assignment to a field or establish syntax.
+	const target = 1<<'?' | 1<<'=' | 1<<'/' | 1<<'.' | 1<<':'
+	g.escaped = g.escaped || mask&target == target && st.URLEncBytes > 0 && (mask&pair == pair || st.Backslashes >= 4 || st.HasDecoded && st.RawByteMask[0]&(1<<'%') != 0)
 	// A projection may have no digits, quotes or comparisons.
 	const listOrStar = 1<<',' | 1<<'*'
 
@@ -405,11 +416,11 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		(r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (r.Family == ClassCRLF || r.Family == ClassPathTraversal) &&
 		s.ws.sc.Stats.RawByteMask[0]&(1<<','|1<<';') != 0 && !s.sum.hardExploit && !s.hasNonDeserHardPrimitive() &&
 		s.vector[Dim2xSubCRLFHeaderSplit] == 0 && s.vector[DimPrimSensitivePath] == 0
-	structure := (gate.members || gate.message) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
+	structure := (gate.members || gate.message || gate.escaped) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
 	if !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.readField(s.raw, morpheme.ModePayload, transfer)
+	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && gate.escaped})
 	if w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
@@ -487,6 +498,13 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		}
 		if gate.message && !r.Review && !d.recover {
 			d = messageConflict(w)
+		}
+		if gate.escaped && !r.Review && !d.recover {
+			d = trace.requestRelation(w)
+			if w.Status.HasOverflow() {
+				r.Incomplete, r.Review = true, true
+				return
+			}
 		}
 	}
 	// A complete scalar expression with no line break can correct
