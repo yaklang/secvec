@@ -33,6 +33,9 @@ func interruptedOperation(b []byte) bool {
 	if b[0] == '$' && b[1] == '(' && b[len(b)-1] == ')' {
 		return substitutedOperation(b[2 : len(b)-1])
 	}
+	if operandStarts(b, "$((") {
+		return arithmeticThenCommand(b[3:])
+	}
 
 	i := 0
 	for i < len(b) && b[i] != ';' && b[i] != '|' && b[i] != '&' && b[i] != '\r' && b[i] != '\n' {
@@ -104,6 +107,38 @@ func interruptedOperation(b []byte) bool {
 	// Single separators between two ordinary column names do not
 	// prove a second operation.
 	return double || string(tail) == "whoami" || delayOperation(tail)
+}
+
+// An arithmetic expansion is not a command. It may end a word before
+// a separate statement. Require a closed numeric operation, a real
+// boundary and an independent launch, with no substitution or eval.
+func arithmeticThenCommand(b []byte) bool {
+	expr, rest, ok := takeOperand(b, ')')
+	if !ok || len(rest) < 3 || rest[0] != ')' {
+		return false
+	}
+	rest = trimScalar(rest[1:])
+	if len(rest) < 3 || rest[0] != ';' && rest[0] != '|' {
+		return false
+	}
+	expr = trimScalar(expr)
+	i := 0
+	for i < len(expr) && jsonDigit(expr[i]) {
+		i++
+	}
+	if i == 0 || i > 10 {
+		return false
+	}
+	tail := trimScalar(expr[i:])
+	if len(tail) < 2 || !productOperand(tail[1:], 1, false) {
+		return false
+	}
+	switch tail[0] {
+	case '+', '-', '*', '/', '%':
+		op := trimScalar(rest[1:])
+		return shellOperation(op) || completeLaunchBytes(op)
+	}
+	return false
 }
 
 // Bare native names also occur in forms. Only use them with the

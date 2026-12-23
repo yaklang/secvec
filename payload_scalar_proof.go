@@ -82,7 +82,7 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) >= 12 && len(b) <= maxProofBytes && (m[0]&(1<<'\n') != 0 || m[1]&(1<<(0x60&63)) != 0 && m[0]&(1<<'=') != 0) {
 		return true
 	}
-	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && m[0]&(1<<' '|1<<'\t') != 0 {
+	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && m[0]&(1<<' '|1<<'\t'|1<<'=') != 0 {
 		return true
 	}
 	if len(b) >= 12 && len(b) <= 8192 && m[1]&(1<<('|'&63)) != 0 {

@@ -11,6 +11,8 @@ func linkedCommand(b []byte) bool {
 		return false
 	}
 	switch string(programBase(op)) {
+	case "ssh":
+		return proxyOption(args, true)
 	case "set":
 		flag, positional := programWord(args)
 		cmd, slot, ok := takeOperand(positional, ';')
@@ -50,6 +52,11 @@ func linkedCommand(b []byte) bool {
 		return false
 	}
 	src, dst = trimScalar(src), trimScalar(dst)
+	// An isolated field name is not a pipeline. Both sides must be
+	// complete operations in the same (possibly folded) view.
+	if shellOperation(src) && templateOperation(dst) != "" {
+		return true
+	}
 	filter, options := programWord(dst)
 	switch {
 	case string(programBase(filter)) == "base64":

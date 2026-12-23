@@ -18,6 +18,8 @@ func optionValue(b []byte) (value, rest []byte) {
 func executionOption(b []byte) bool {
 	first, rest := programWord(b)
 	switch {
+	case operandStarts(first, "-o"):
+		return proxyOption(b, false)
 	case eqFoldASCII(first, "-tt") || string(first) == "--unzip-command":
 		op, file := optionValue(rest)
 		return fileType(file, ".zip") && (nativeName(file) || commandFile(file)) && optionOperation(op)
@@ -76,12 +78,7 @@ func commandWrapper(b []byte) bool {
 		op, out := optionValue(rest)
 		return (string(arg) == "-c" || string(arg) == "--command") && optionOperation(op) && commandFile(out)
 	case "ssh":
-		key, val, ok := takeOperand(rest, '=')
-		if string(arg) != "-o" || !ok || !eqFoldASCII(key, "proxycommand") {
-			return false
-		}
-		op, host := optionValue(val)
-		return optionOperation(op) && nativeName(host)
+		return proxyOption(args, true)
 	case "parallel":
 		op, operands := optionValue(args)
 		marker, _ := programWord(operands)
@@ -92,4 +89,42 @@ func commandWrapper(b []byte) bool {
 	key, value, assigned := takeOperand(prog, '=')
 	return assigned && (string(key) == "BASH_ENV" || string(key) == "ENV") && stagedFile(value) &&
 		launchExecutable(arg) == "shell" && completeLaunchBytes(args)
+}
+
+// A proxy option owns exactly one command. A full client invocation
+// also needs a target, which may contain a user and a literal address.
+func proxyOption(args []byte, client bool) bool {
+	if !operandStarts(args, "-o") {
+		return false
+	}
+	key, val, ok := takeOperand(trimScalar(args[2:]), '=')
+	if !ok || !eqFoldASCII(key, "proxycommand") {
+		return false
+	}
+	op, target := optionValue(val)
+	if !client && len(target) == 0 {
+		return optionOperation(op)
+	}
+	if user, host, split := takeOperand(target, '@'); split {
+		if !nativeName(user) {
+			return false
+		}
+		target = host
+	}
+	if !nativeName(target) && !connectionHost(target) {
+		return false
+	}
+	if optionOperation(op) {
+		return true
+	}
+	tool, rest := programWord(op)
+	switch string(programBase(tool)) {
+	case "nc", "ncat", "netcat":
+		host, rest := programWord(rest)
+		port, rest := programWord(rest)
+		flag, receiver := programWord(rest)
+		return connectionHost(host) && connectionPort(port) && (string(flag) == "-e" || string(flag) == "--exec") &&
+			launchExecutable(receiver) == "shell"
+	}
+	return false
 }
