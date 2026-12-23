@@ -66,6 +66,14 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 		b = next
 		next = browserSpace(next)
 		if len(next) == 0 || next[0] != '=' {
+			// A bare sandbox is an explicit empty permission set.
+			// Keep it distinct from an absent policy.
+			if eqFoldASCII(k, "sandbox") && eqFoldASCII(t.name, "iframe") {
+				if t.policy != nil {
+					return
+				}
+				t.policy = k[:0]
+			}
 			t.ambiguousEvent = t.ambiguousEvent || event
 			continue
 		}

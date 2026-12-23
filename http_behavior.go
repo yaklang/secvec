@@ -591,7 +591,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			}
 		}
 	}
-	p, tr := scalarTrackProof(raw, sc)
+	p, tr := scalarTrackProof(raw, sc, f.loc == LocQuery || m.container == httpForm)
 	if p.family == "" && m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && !m.literal && !w.legacyJSONStrings {
 		p, tr = escapedJSONProof(raw), ragel.TrackDecoded
 	}

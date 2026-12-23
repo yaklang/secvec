@@ -123,9 +123,9 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 
 // Most normalized views only fold letter case. All browser token names
 // are compared in ASCII, so those tracks need just one verification.
-func scalarTrackProof(raw []byte, sc *ragel.Scratch) (scalarProof, ragel.TrackKind) {
+func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ragel.TrackKind) {
 	st := &sc.Stats
-	if encodedBrowserDocument(raw, false) {
+	if encodedBrowserDocument(raw, false) || shiftedBrowserDocument(raw, form) {
 		return scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
 	if p := encodedScalar(raw); p.family != "" {
@@ -172,6 +172,9 @@ func foldedScalarProof(raw []byte) scalarProof {
 	// action inside it. Verify the complete element in one view.
 	if inlineBrowserAction(b) {
 		return scalarProof{ClassXSS, "folded_browser_action"}
+	}
+	if raw[0] >= 0x80 && b[0] == '<' && foldedEntityCall(b) {
+		return scalarProof{ClassXSS, "folded_entity_call"}
 	}
 	// An ordinary external script include is common in source listings.
 	// Require the alternate view to change the tag name itself. A
@@ -272,7 +275,7 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	if len(s.raw) >= 256 && interruptedFieldMask(&st.RawByteMask) && s.fieldWitness(r) {
 		return true
 	}
-	p, tr := scalarTrackProof(lexical, s.ws.sc)
+	p, tr := scalarTrackProof(lexical, s.ws.sc, false)
 	if p.family == "" {
 		p, tr = destinationTrack(lexical, s.ws.sc, incidentalDestination, nil)
 	}

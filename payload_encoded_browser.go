@@ -2,6 +2,93 @@ package secvec
 
 import "encoding/base64"
 
+// In a form, a literal plus is a space. Only a percent-escaped plus can
+// start a charset shift there. Decode after field framing and require a
+// canonical shift of the markup delimiters, never a literal embed URL.
+func shiftedBrowserDocument(raw []byte, form bool) bool {
+	if len(raw) < 14 || len(raw) > 3*maxNumericView {
+		return false
+	}
+	b := raw
+	var buf [3 * maxNumericView]byte
+	if form {
+		if !sliceHasPrefixASCII(raw, "%2b") {
+			return false
+		}
+		var ok bool
+		b, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
+		if !ok {
+			return false
+		}
+	}
+	if len(b) > maxNumericView || !operandStarts(b, "+A") || b[len(b)-1] != '-' ||
+		findByte(b, '<') >= 0 || findByte(b, '>') >= 0 {
+		return false
+	}
+	doc, changed, issue := decodeUTF7Bounded(b, maxNumericView, true)
+	if !changed || issue != 0 || findByte(doc, '+') >= 0 || findByte(doc, 0) >= 0 {
+		return false
+	}
+	if inlineBrowserAction(doc) {
+		return true
+	}
+	t, tail, ok := readBrowserTag(doc)
+	if !ok || t.selfClosing || t.openValue || t.pendingTag || t.policy != nil || !eqFoldASCII(t.name, "iframe") ||
+		!eqFoldASCII(trimScalar(tail), "</iframe>") {
+		return false
+	}
+	path, ok := networkReference(t.dest)
+	return ok && len(path) > 1 && path[0] == '/'
+}
+
+// A compatibility spelling of the tag plus a second spelling of the
+// call punctuation can describe an attempted action. This is a separate
+// positive signal, not HTML entity decoding of ordinary script text.
+func foldedEntityCall(b []byte) bool {
+	const close = "</script>"
+	if len(b) > maxNumericView || !sliceHasPrefixASCII(b, "<script") || !sliceHasSuffixASCII(b, close) {
+		return false
+	}
+	t, tail, ok := readBrowserTag(b)
+	if !ok || !t.inlineScript() || t.pendingTag || t.openValue || len(tail) <= len(close) {
+		return false
+	}
+	body := tail[:len(tail)-len(close)]
+	if findByte(body, '&') < 0 {
+		return false
+	}
+	var buf [maxNumericView]byte
+	n, pairs := 0, 0
+	for len(body) > 0 {
+		c, size := body[0], 1
+		if c == '&' {
+			switch {
+			case operandStarts(body, "&lpar;"):
+				c, size = '(', 6
+			case operandStarts(body, "&rpar;"):
+				c, size = ')', 6
+			case operandStarts(body, "&#"):
+				r, k, ok := parseGhostNumericEntity(body)
+				if !ok || r != '(' && r != ')' {
+					return false
+				}
+				c, size = byte(r), k
+			default:
+				return false
+			}
+			if c == '(' {
+				pairs |= 1
+			} else {
+				pairs |= 2
+			}
+		}
+		buf[n] = c
+		n++
+		body = body[size:]
+	}
+	return pairs == 3 && browserActionCall(buf[:n])
+}
+
 // Browser data documents need the original letter case. Only unroll
 // complete transport encodings, and never URL-decode a sibling header,
 // arbitrary JSON string or a fragment of a larger field.

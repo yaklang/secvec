@@ -3,8 +3,53 @@ package secvec
 import (
 	"encoding/base64"
 	"net/url"
+	"strings"
 	"testing"
 )
+
+func TestShiftedBrowserDocument(t *testing.T) {
+	shift := func(c byte) string {
+		return "+" + base64.RawStdEncoding.EncodeToString([]byte{0, c}) + "-"
+	}
+	open, close := shift('<'), shift('>')
+	const tag = "iframe src='https://assets.example.invalid/preview'"
+	doc := open + tag + close + open + "/iframe" + close
+	if !shiftedBrowserDocument([]byte(doc), false) || !shiftedBrowserDocument([]byte(url.QueryEscape(doc)), true) {
+		t.Fatal("lost a complete document")
+	}
+	if shiftedBrowserDocument([]byte(doc), true) {
+		t.Fatal("raw form plus was interpreted as a shift")
+	}
+	for _, v := range []string{
+		doc[:len(doc)-1], doc + " note", doc + "+", "<" + tag + "></iframe>",
+		strings.Replace(doc, "src=", "data-src=", 1), strings.Replace(doc, "/iframe", "/span", 1),
+		strings.Replace(doc, "iframe ", "iframe sandbox ", 1), strings.Replace(doc, "https:", "name:", 1),
+		strings.Replace(doc, "assets", strings.Repeat("x", 260), 1),
+	} {
+		if shiftedBrowserDocument([]byte(v), false) || shiftedBrowserDocument([]byte(url.QueryEscape(v)), true) {
+			t.Errorf("accepted incomplete or inert input %q", v)
+		}
+	}
+}
+
+func TestFoldedEntityCall(t *testing.T) {
+	for _, expr := range []string{"confirm&lpar;19&rpar;", "prompt&#40;12&#x29;"} {
+		if !foldedEntityCall([]byte("<script>" + expr + "</script>")) {
+			t.Error("lost paired punctuation")
+		}
+	}
+	for _, s := range []string{
+		"<script>confirm&lpar;19)</script>", "<script>confirm&lpar;1&#</script>",
+		"<script>book&lpar;19&rpar;</script>", "<script>confirm&#40;7&#41</script>",
+		"<script type='application/json'>confirm&lpar;19&rpar;</script>",
+		"<script src='file.js'>confirm&lpar;19&rpar;</script>",
+		"<script>confirm&lpar;19</script><script>&rpar;</script>",
+	} {
+		if foldedEntityCall([]byte(s)) {
+			t.Errorf("unexpected decoded action %q", s)
+		}
+	}
+}
 
 func TestEncodedBrowserDocument(t *testing.T) {
 	data := func(body string) string {
