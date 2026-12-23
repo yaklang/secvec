@@ -1,0 +1,146 @@
+package morpheme
+
+// WordApplication is a whole-field juxtaposition of a head word and a
+// qualified operand. Optional prefix and scheme tokens belong to the same
+// expression. It makes no assumptions about what any word denotes.
+type WordApplication struct {
+	RawStart, RawEnd                     uint32
+	FieldID                              uint16
+	View                                 ViewKind
+	Octets, Qualified, Path, Count, Dash bool
+	Interpolated                         bool
+	Port                                 uint16
+	head, prefix, scheme                 [MaxVerifySpanBytes]byte
+	headLen, prefixLen, schemeLen        uint8
+}
+
+// HeadIs and PrefixIs preserve case, as do the symbols in an application.
+func (p WordApplication) HeadIs(s string) bool {
+	return p.headLen != 0 && string(p.head[:p.headLen]) == s
+}
+func (p WordApplication) PrefixIs(s string) bool {
+	return p.prefixLen != 0 && string(p.prefix[:p.prefixLen]) == s
+}
+func (p WordApplication) HasPrefix() bool { return p.prefixLen != 0 }
+func (p WordApplication) HasScheme() bool { return p.schemeLen != 0 }
+func (p WordApplication) SchemeIs(s string) bool {
+	return p.schemeLen != 0 && eqFoldSlice(p.scheme[:p.schemeLen], s)
+}
+
+// EffectiveWordApplication requires a single complete field. A partial
+// retained suffix, a multi-field stream or a truncation cannot qualify.
+func (w *Workspace) EffectiveWordApplication() (WordApplication, bool) {
+	ln := &w.lanes[0]
+	if w.DerivedChanged() {
+		ln = &w.lanes[1]
+	}
+	p := ln.application
+	return p, w.finished && !w.Status.IsIncomplete() && w.curFieldID <= 1 && p.headLen != 0
+}
+
+// Reduce the already typed, non-wrapping prefix at field close. No raw or
+// decoded input bytes are revisited. This relation only holds when the last
+// operand consumes the field, including after a transport flush.
+func (ln *laneState) finishWordApplication() {
+	n := int(ln.ringCount)
+	if n == 0 {
+		return
+	}
+	ln.application = WordApplication{}
+	if n < 2 || n > MaxSymbolSlots || int(ln.totalAtoms) != n || ln.lexer.inFenceRegion {
+		return
+	}
+	a := ln.atomRing[:n]
+	if a[0].ViewStart != 0 || a[n-1].ViewEnd != ln.lexer.viewPos || !a[0].IsIdentifierLike() {
+		return
+	}
+	const broken = BoundCommentCandidate | BoundLineBreak | BoundControlChar | BoundDocRegion | BoundUnparseable | BoundTruncation
+	for i := range a {
+		if a[i].FieldID != a[0].FieldID || a[i].Flags&AtomFlagComplete == 0 || ln.boundRing[i].KindMask&broken != 0 || a[i].Transform&TransformControl != 0 {
+			return
+		}
+	}
+	space := func(i int) bool { return i < n && ln.boundRing[i].KindMask&BoundWhitespace != 0 }
+	joined := func(i int) bool { return i < n && a[i-1].ViewEnd == a[i].ViewStart }
+	p := WordApplication{RawStart: a[0].RawStart, RawEnd: a[n-1].RawEnd, FieldID: a[0].FieldID, View: ln.lexer.view}
+	p.head, p.headLen = ln.targetName(a[0])
+	if p.headLen == 0 || !space(1) {
+		return
+	}
+	i := 1
+	if a[i].Op == OpSub {
+		i++
+		if !joined(i) {
+			return
+		}
+		p.prefix, p.prefixLen = ln.targetName(a[i])
+		if p.prefixLen == 0 {
+			return
+		}
+		i++
+		if joined(i) && a[i].Op == OpSub {
+			p.Dash = true
+			i++
+		} else if space(i) && a[i].Kind == AtomInteger && a[i].IntVal > 0 {
+			p.Count = true
+			i++
+		}
+		if !space(i) {
+			return
+		}
+	}
+	// A compound operand has no unclaimed whitespace or operators.
+	for j := i + 1; j < n; j++ {
+		if !joined(j) {
+			return
+		}
+	}
+	if i+4 < n && a[i+1].Kind == AtomColon && a[i+2].Op == OpDiv && a[i+3].Op == OpDiv {
+		p.scheme, p.schemeLen = ln.targetName(a[i])
+		if p.schemeLen == 0 {
+			return
+		}
+		i += 4
+	}
+	if a[i].Flags&AtomFlagOctetTuple != 0 {
+		p.Octets = true
+		i++
+	} else {
+		word := func(j int) bool {
+			return j < n && a[j].IsIdentifierLike() && a[j].Flags&AtomFlagAlphaNumeric != 0 && a[j].ByteLen <= 63
+		}
+		if !word(i) {
+			return
+		}
+		start := a[i].ViewStart
+		for i++; i+1 < n && (a[i].Op == OpDot || a[i].Op == OpSub) && word(i+1); i += 2 {
+			if a[i].Op == OpDot {
+				p.Qualified = true
+			}
+		}
+		if !p.Qualified || a[i-1].ByteLen < 2 || a[i-1].ViewEnd-start > 253 {
+			return
+		}
+	}
+	if p.HasScheme() && i+1 < n && a[i].Kind == AtomColon && a[i+1].Kind == AtomInteger && a[i+1].IntVal > 0 && a[i+1].IntVal <= 65535 {
+		p.Port = uint16(a[i+1].IntVal)
+		i += 2
+	}
+	if p.HasScheme() && i < n && a[i].Op == OpDiv {
+		p.Path = true
+		i++
+		for i < n {
+			switch {
+			case a[i].Kind == AtomVariableCandidate && a[i].Roles&RoleDollarSigil != 0:
+				p.Interpolated = true
+			case a[i].IsIdentifierLike() && a[i].Roles&RoleVarSigil == 0, a[i].IsNumeric(), a[i].Op == OpDiv, a[i].Op == OpDot, a[i].Op == OpSub:
+			default:
+				return
+			}
+			i++
+		}
+	}
+	if i == n {
+		ln.application = p
+	}
+}

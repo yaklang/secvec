@@ -201,6 +201,9 @@ type laneLexer struct {
 	numHex          bool
 	numHasDot       bool
 	numDotCount     uint8
+	numPart         uint16
+	numPartDigits   uint8
+	numTuple        bool
 	numHasExp       bool
 	numExpAwaitSign bool
 	numExpHasDigits bool
@@ -227,7 +230,7 @@ type laneLexer struct {
 	quotedNameLen uint8
 	foldLen       uint16
 	homoLen       uint16
-	hasSigil      bool
+	sigil         byte
 	hasJoiner     bool
 	hasDigitInID  bool
 
@@ -710,7 +713,7 @@ func (w *Workspace) feedIdleRune(l *laneLexer, ev runeEvent, vStart, vEnd uint32
 
 	// 8. Sigil variables ($foo, @bar) or Identifiers (ASCII, CJK words, MathAlnum, etc.)
 	if isIdentStartRune(r) {
-		l.startIdent(r, false, ev, vStart, vEnd)
+		l.startIdent(r, 0, ev, vStart, vEnd)
 		return
 	}
 
@@ -1002,7 +1005,7 @@ func (w *Workspace) tryCombineTwoCharOperator(l *laneLexer, ev runeEvent, vStart
 	if (c1 == '$' || c1 == '@') && isIdentStartRune(c2) {
 		rawS, viewS, xf := l.opRawStart, l.opViewStart, combTransform
 		l.mode = lexIdle
-		l.startIdent(c2, true, runeEvent{
+		l.startIdent(c2, byte(c1), runeEvent{
 			r: c2, rawStart: rawS, rawEnd: ev.rawEnd, transform: xf, validUTF8: true,
 		}, viewS, vEnd)
 		return true
@@ -1424,6 +1427,7 @@ func (l *laneLexer) startNumber(firstDigit rune, neg, explicitSign bool, ev rune
 	l.numHex = false
 	l.numHasDot = false
 	l.numDotCount = 0
+	l.numPart, l.numPartDigits, l.numTuple = uint16(d), 1, !explicitSign
 	l.numHasExp = false
 	l.numExpAwaitSign = false
 	l.numExpHasDigits = false
@@ -1459,6 +1463,7 @@ func (l *laneLexer) startLeadingDotDecimal(firstDigit rune, rawS, rawE, viewS, v
 	l.numHex = false
 	l.numHasDot = true
 	l.numDotCount = 1
+	l.numTuple = false
 	l.numHasExp = false
 	l.numExpAwaitSign = false
 	l.numExpHasDigits = false
@@ -1545,6 +1550,11 @@ func (w *Workspace) tryContinueNumber(l *laneLexer, ev runeEvent, vStart, vEnd u
 
 	if isASCIIDigit(r) {
 		d := uint64(r - '0')
+		if l.numTuple {
+			l.numTuple = l.numPartDigits < 3 && (l.numPartDigits == 0 || l.numPart != 0)
+			l.numPart, l.numPartDigits = 10*l.numPart+uint16(d), l.numPartDigits+1
+			l.numTuple = l.numTuple && l.numPart <= 255
+		}
 		l.tokRawEnd = ev.rawEnd
 		l.tokViewEnd = vEnd
 		l.tokTransform |= ev.transform
@@ -1575,7 +1585,9 @@ func (w *Workspace) tryContinueNumber(l *laneLexer, ev runeEvent, vStart, vEnd u
 
 	if r == '.' {
 		l.numHasDot = true
-		if l.numDotCount < 2 {
+		l.numTuple = l.numTuple && l.numPartDigits != 0
+		l.numPart, l.numPartDigits = 0, 0
+		if l.numDotCount < 4 {
 			l.numDotCount++
 		}
 		l.tokRawEnd = ev.rawEnd
@@ -1626,6 +1638,9 @@ func (w *Workspace) finishNumberAtom(l *laneLexer) {
 		}
 	case l.numDotCount > 1:
 		kind = AtomNumberSequence
+		if l.numTuple && l.numDotCount == 3 && l.numPartDigits != 0 && !l.numHasExp {
+			flags |= AtomFlagOctetTuple
+		}
 	case l.numHasExp:
 		kind = AtomScientificNumberCandidate
 		if !l.numExpHasDigits {
@@ -1764,7 +1779,7 @@ func magKeyFromUint64(neg bool, v uint64) uint64 {
 	return BuildOrderPreservingMagKey(neg, uint16(n), padTop14(top14, cnt))
 }
 
-func (l *laneLexer) startIdent(firstRune rune, hasSigil bool, ev runeEvent, vStart, vEnd uint32) {
+func (l *laneLexer) startIdent(firstRune rune, sigil byte, ev runeEvent, vStart, vEnd uint32) {
 	l.mode = lexIdent
 	l.tokRawStart = ev.rawStart
 	l.tokRawEnd = ev.rawEnd
@@ -1778,12 +1793,12 @@ func (l *laneLexer) startIdent(firstRune rune, hasSigil bool, ev runeEvent, vSta
 	l.homoFoldHash = fnvOffset64
 	l.inlineLen = 0
 	l.foldLen, l.homoLen = 0, 0
-	l.hasSigil = hasSigil
+	l.sigil = sigil
 	l.hasJoiner = false
 	l.hasDigitInID = false
-	if hasSigil {
-		l.rawHash = fnvStep(l.rawHash, '$')
-		l.foldHash = fnvStep(l.foldHash, '$')
+	if sigil != 0 {
+		l.rawHash = fnvStep(l.rawHash, sigil)
+		l.foldHash = fnvStep(l.foldHash, sigil)
 	}
 	l.appendIdentRune(firstRune)
 }
@@ -1884,7 +1899,7 @@ func (w *Workspace) tryContinueIdent(l *laneLexer, ev runeEvent, vStart, vEnd ui
 	// An invisible separator inside an unfinished token is a joiner.
 	// After a complete operator or projection it delimits the next
 	// operand. Test the key already in the lexer, never the input again.
-	if ev.transform&TransformControl != 0 && ev.rawStart > l.tokRawEnd && !l.hasSigil {
+	if ev.transform&TransformControl != 0 && ev.rawStart > l.tokRawEnd && l.sigil == 0 {
 		roles, _, _ := l.structuralWord()
 		if roles&(RoleLogicalOp|RoleCmpOp|RoleArithOp|RoleSetConnector|RoleProjection|RoleSourceClause|RoleFilterClause) != 0 {
 			return false
@@ -1926,7 +1941,7 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 	var op OperatorCode
 
 	// Check if this is an adjacent numeric unit suffix (e.g. 100px, 50ms, 32GB)
-	if l.pendBound.KindMask&BoundNumIdent != 0 && !l.hasSigil && l.foldLen <= 4 && !l.hasDigitInID {
+	if l.pendBound.KindMask&BoundNumIdent != 0 && l.sigil == 0 && l.foldLen <= 4 && !l.hasDigitInID {
 		fb := l.foldBuf[:l.foldLen]
 		if eqFoldSlice(fb, "px") || eqFoldSlice(fb, "ms") || eqFoldSlice(fb, "gb") ||
 			eqFoldSlice(fb, "mb") || eqFoldSlice(fb, "kb") || eqFoldSlice(fb, "em") ||
@@ -1936,7 +1951,10 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 		}
 	}
 
-	if kwRoles, kwOp, ok := l.structuralWord(); ok {
+	if l.sigil == 0 && !l.hasJoiner && flags&AtomFlagNonASCII == 0 {
+		flags |= AtomFlagAlphaNumeric
+	}
+	if kwRoles, kwOp, ok := l.structuralWord(); ok && l.sigil == 0 {
 		kind = AtomKeywordCandidate
 		roles |= kwRoles
 		op = kwOp
@@ -1944,7 +1962,10 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 
 	if kind == AtomIdentifier {
 		switch {
-		case l.hasSigil:
+		case l.sigil != 0:
+			if l.sigil == '$' {
+				roles |= RoleDollarSigil
+			}
 			kind = AtomVariableCandidate
 			roles |= RoleVarSigil
 		case mixedHomoglyph:

@@ -324,3 +324,27 @@ func TestMorphemeStatementCallHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeAdvisoryNeedsFieldContext(t *testing.T) {
+	const q = "nslookup qa.example.test"
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := m.DetectPayload([]byte(q))
+	if err != nil || !p.Alert || p.Family != ClassCMDi || !p.ContextRequired {
+		t.Fatalf("literal context missing: %+v %v", p, err)
+	}
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "http", "json"} {
+		b, _ := islandRequest(t, mode, q)
+		r, sh, v, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || !r.Alert || sh.WouldBlock() || v.Family != ClassCMDi || !v.Evidence.Localized || v.Uncertainty&RequiresFieldContext == 0 {
+			t.Errorf("%s source=%s uncertainty=%v alert=%t block=%t family=%s %v", mode, r.Attribution.Source, v.Uncertainty, r.Alert, sh.WouldBlock(), v.Family, err)
+		}
+	}
+}

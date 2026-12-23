@@ -171,6 +171,7 @@ const (
 	RoleProjection        RoleMask = 1 << 46 // start of a projection
 	RoleSourceClause      RoleMask = 1 << 47 // binding to an input relation
 	RoleFilterClause      RoleMask = 1 << 48 // predicate qualifier
+	RoleDollarSigil       RoleMask = 1 << 49 // Retain the actual sigil of a variable token
 )
 
 // AtomFlags stores compact boolean attributes on an Atom.
@@ -198,6 +199,8 @@ const (
 	AtomFlagExactByteVerified AtomFlags = 1 << 18 // Repeat identity verified against exact raw/decoded bytes
 	AtomFlagExternalClose     AtomFlags = 1 << 19 // No visible opener in this field
 	AtomFlagHexOctets         AtomFlags = 1 << 20 // A closed, escape-free literal of complete printable octets
+	AtomFlagOctetTuple        AtomFlags = 1 << 21 // Exactly four canonical decimal octets separated by dots
+	AtomFlagAlphaNumeric      AtomFlags = 1 << 22 // ASCII letters and digits only, no sigil or joiner
 )
 
 // ScriptMask tracks Unicode script families observed within an Atom (Section 4.4).

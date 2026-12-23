@@ -376,9 +376,33 @@ func TestMorphemeStatementCallOwnership(t *testing.T) {
 			t.Errorf("missing invocation for %q: %s %.3f %+v", v, label, p, d)
 		}
 	}
-	for _, v := range []string{"id", "whoami", "env=host;print('pwd');", "x=y;system('directory');", "x=y;system(name);show('uname');", "x=y;emit('pwd');system('other');", "x=y;system('pwd and more');", "x=y;system('pwd')+1;", "exec('uname')", "env=host;system('PWD');", "env=host;system('pwd\\b');"} {
+	for _, v := range []string{"id", "whoami", "env=host;print('pwd');", "x=y;system('directory');", "x=y;system(name);show('uname');", "x=y;emit('pwd');system('other');", "x=y;system('pwd and more');", "x=y;system('pwd')+1;", "exec('uname')", "env=host;system('PWD');", "env=x;@system('pwd');", "env=host;system('pwd\\b');"} {
 		if d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
 			t.Errorf("unbound %q: %+v", v, d)
+		}
+	}
+}
+
+func TestMorphemeQualifiedApplication(t *testing.T) {
+	var o islandObserver
+	for _, s := range []string{"nslookup assets.example.test", "dig 192.0.2.99", "curl https://assets.example.test/$REGION", "wget -qO- https://qa.example/$NAME"} {
+		for _, mode := range []morpheme.InputMode{morpheme.ModePayload, morpheme.ModeForm, morpheme.ModeJSON} {
+			v := s
+			if mode == morpheme.ModeForm {
+				v = url.QueryEscape(v)
+			}
+			w := o.read([]byte(v), mode)
+			d := islandDecisionFor(w)
+			if !d.recover || d.family != ClassCMDi || d.start != 0 || int(d.end) != len(v) {
+				_, ok := w.EffectiveWordApplication()
+				label, p := predictRelation(w)
+				t.Errorf("mode %d %q shape=%t %s %.3f %+v", mode, s, ok, label, p, d)
+			}
+		}
+	}
+	for _, s := range []string{"assets.example.test", "192.0.2.31", "host=192.0.2.31", "nslookup", "scan 192.0.2.31", "curl manual & notes", "version 1.2.3.4", "host label", "ping -x 2 qa.example", "dig http://qa.example", "curl README.md for help", "nslookup image_001.png", "ping -c 3 256.0.0.1", "read about dig qa.example", "curl https://", "echo ping qa.example", "curl -x 12 qa.example", "help curl example.test", "ping -c 2 192.0.2.31", "ping -n 5 qa.example", "curl https://assets.example.test/", "wget -qO- https://qa.example", "curl https://assets.example.test/@owner", "@nslookup example.test", "host example.test"} {
+		if d := islandDecisionFor(o.read([]byte(s), morpheme.ModePayload)); d.recover {
+			t.Errorf("loose role %s %+v", s, d)
 		}
 	}
 }

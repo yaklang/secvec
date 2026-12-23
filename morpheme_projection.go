@@ -20,7 +20,8 @@ const (
 	callIslandDims  = baseIslandDims + 1
 	attributionDims = callIslandDims + 6
 	relationDims    = attributionDims + 5
-	islandDims      = relationDims + 4
+	invocationDims  = relationDims + 4
+	islandDims      = invocationDims + 6
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -125,6 +126,24 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 			v[28] = 1
 		}
 	}
+	if a, ok := w.EffectiveWordApplication(); ok {
+		v[29] = 1
+		if a.Qualified {
+			v[30] = 1
+		}
+		if a.Octets {
+			v[31] = 1
+		}
+		if a.HasPrefix() {
+			v[32] = 1
+		}
+		if a.HasScheme() {
+			v[33] = 1
+		}
+		if boundWordApplication(a) {
+			v[34] = 1
+		}
+	}
 	if scalarNotation(w) != notationNone {
 		v[9] = 1
 	}
@@ -139,6 +158,38 @@ func invocationRoles(c morpheme.StatementCall) (head, arg bool) {
 	arg = c.ArgumentIs("id") || c.ArgumentIs("whoami") || c.ArgumentIs("pwd") ||
 		c.ArgumentIs("hostname") || c.ArgumentIs("groups") || c.ArgumentIs("uname") || c.ArgumentIs("env")
 	return
+}
+
+// Bind each program to its own argument grammar. A prose mention,
+// address, URL, arbitrary option, or assignment cannot supply that role.
+func boundWordApplication(a morpheme.WordApplication) bool {
+	if !a.Octets && !a.Qualified {
+		return false
+	}
+	switch {
+	case a.HeadIs("nslookup"), a.HeadIs("dig"), a.HeadIs("host"):
+		return !a.HasScheme() && !a.HasPrefix()
+	case a.HeadIs("ping"), a.HeadIs("ping6"):
+		return !a.HasScheme() && (!a.HasPrefix() || a.Count && (a.PrefixIs("n") || a.PrefixIs("c")))
+	case a.HeadIs("curl"), a.HeadIs("wget"):
+		return (!a.HasScheme() || a.SchemeIs("http") || a.SchemeIs("https") || a.SchemeIs("gopher")) &&
+			(!a.HasPrefix() || a.HeadIs("wget") && a.PrefixIs("qO") && a.Dash)
+	}
+	return false
+}
+
+// A static connectivity check or file transfer is legitimate in
+// operations text. Recover only cross-protocol or interpolated arguments.
+// Complete, explicit name queries are advisory and still require context
+// before any blocking decision. The ambiguous noun "host" is insufficient.
+func applicationEvidence(a morpheme.WordApplication) (active, contextual bool) {
+	if !boundWordApplication(a) {
+		return false, false
+	}
+	if a.HeadIs("nslookup") || a.HeadIs("dig") {
+		return true, true
+	}
+	return a.Interpolated || a.SchemeIs("gopher") && a.Octets && a.Port != 0 && a.Path, false
 }
 
 func containedCall(w *morpheme.Workspace) morpheme.CompositeAtom {

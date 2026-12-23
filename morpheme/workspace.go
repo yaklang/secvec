@@ -5,13 +5,14 @@ import "unsafe"
 // laneState holds all O(1) pre-allocated working buffers for one view lane
 // (Lane 0 = Raw primary view, Lane 1 = Incremental derived view).
 type laneState struct {
-	active     bool
-	lexer      laneLexer
-	win        fixedWindowState
-	sr         shiftReduceState
-	obs        langObserverState
-	projection projectionState
-	calls      callState
+	active      bool
+	lexer       laneLexer
+	win         fixedWindowState
+	sr          shiftReduceState
+	obs         langObserverState
+	projection  projectionState
+	calls       callState
+	application WordApplication
 
 	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
 	atomRing    [AtomRingSize]Atom
@@ -168,6 +169,7 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.obs = src.obs
 	dst.projection = src.projection
 	dst.calls = src.calls
+	dst.application = src.application
 	dst.ringHead = src.ringHead
 	dst.ringCount = src.ringCount
 	if src.ringCount > 0 {
@@ -221,6 +223,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.active = active
 	ln.projection = projectionState{}
 	ln.calls = callState{}
+	ln.application = WordApplication{}
 	if !active {
 		ln.totalAtoms = 0
 		ln.totalBounds = 0
@@ -400,6 +403,7 @@ func (w *Workspace) InsertTransportBoundary() {
 			w.derived.pendingControl = 0
 		}
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
+		ln.finishWordApplication()
 		tb := BoundaryEvidence{
 			KindMask:  BoundHTTPField,
 			RawStart:  w.rawPos,
@@ -470,6 +474,7 @@ func (w *Workspace) Finish() {
 		}
 		wasUnclosedBlockComment := (ln.lexer.mode == lexBlockComment)
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
+		ln.finishWordApplication()
 		if wasUnclosedBlockComment {
 			ln.fragMask |= fragBit(FragMissingTerminator) | fragBit(FragRightOpenFragment)
 			w.Status |= StatusPartial

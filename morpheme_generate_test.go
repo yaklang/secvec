@@ -21,8 +21,16 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 	train, _ := BuildAuthorizedMorphemeTrainingSamples()
 	n := len(train)
 	w := morpheme.NewWorkspace()
-	var prose, words, nums, callees [][]byte
+	var prose, words, nums, callees, tuples, labels [][]byte
 	for _, s := range train {
+		if s.Label == ClassCMDi && s.IsAttack {
+			w.Scan(s.Payload, morpheme.DefaultConfig())
+			for _, a := range w.PrimaryAtoms() {
+				if a.Flags&morpheme.AtomFlagOctetTuple != 0 {
+					tuples = append(tuples, s.Payload[a.RawStart:a.RawEnd])
+				}
+			}
+		}
 		if s.Label == ClassCodeWebShell && s.IsAttack {
 			w.Scan(s.Payload, morpheme.DefaultConfig())
 			a := w.PrimaryAtoms()
@@ -48,6 +56,9 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 		case ClassBenignAlphaIdent:
 			if scalarNotation(w) == notationName {
 				words = append(words, s.Payload)
+				if a := w.PrimaryAtoms(); len(a) == 1 && a[0].Flags&morpheme.AtomFlagAlphaNumeric != 0 && len(s.Payload) > 1 {
+					labels = append(labels, s.Payload)
+				}
 			}
 		case ClassBenignNumeric:
 			a := w.PrimaryAtoms()
@@ -71,6 +82,9 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 			continue
 		}
 		w.Scan(s.Payload, morpheme.DefaultConfig())
+		if s.Label == ClassCMDi && len(tuples) > 0 && len(labels) > 1 {
+			train = appendApplicationContrasts(train, s, w.PrimaryAtoms(), labels, tuples, i)
+		}
 		if s.Label == ClassCMDi && len(callees) > 0 && len(words) > 0 {
 			train = appendInvocationContrasts(train, s, w.PrimaryAtoms(), callees[i%len(callees)], words[i%len(words)])
 		}
@@ -114,6 +128,49 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 		train = append(train, AuthorizedMorphemeSample{Payload: bytes.Join([][]byte{p, x}, []byte(" ")), Label: "benign", IsHardNegative: true})
 	}
 	return train, n
+}
+
+// Construct juxtaposition pairs from the original train-only program
+// words, their option syntax, numeric operands and inert identifiers.
+func appendApplicationContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphemeSample, atoms []morpheme.Atom, labels, tuples [][]byte, i int) []AuthorizedMorphemeSample {
+	next := func(n int) []byte { return labels[(i+n)%len(labels)] }
+	name := bytes.Join([][]byte{next(0), next(1)}, []byte("."))
+	for j, a := range atoms {
+		if !a.IsIdentifierLike() {
+			continue
+		}
+		head := s.Payload[a.RawStart:a.RawEnd]
+		var opt string
+		var uri bool
+		switch string(head) {
+		case "ping":
+			if j+3 < len(atoms) && atoms[j+1].Op == morpheme.OpSub && atoms[j+3].Kind == morpheme.AtomInteger {
+				opt = string(s.Payload[atoms[j+1].RawStart:atoms[j+3].RawEnd]) + " "
+			}
+		case "curl", "wget":
+			uri = true
+		case "nslookup":
+		default:
+			continue
+		}
+		pair := func(arg string) {
+			pos := s
+			pos.Payload = []byte(string(head) + " " + arg)
+			neg := AuthorizedMorphemeSample{Payload: []byte(string(next(2)) + " " + arg), Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true}
+			train = append(train, pos, neg)
+		}
+		for _, target := range [][]byte{name, tuples[i%len(tuples)]} {
+			pair(string(target))
+			if opt != "" {
+				pair(opt + string(target))
+			}
+			if uri {
+				pair("http://" + string(target) + "/")
+			}
+		}
+		break
+	}
+	return train
 }
 
 // Lift a bounded command operand from an authorized invocation into

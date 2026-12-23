@@ -33,7 +33,7 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 // that straddle a physical document cut.
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
-	interruption, projection, invocation                              bool
+	interruption, projection, invocation, qualified                   bool
 	sourceDocument                                                    bool
 }
 
@@ -45,6 +45,10 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.comparison = g.comparison || mask&cmp != 0
 	const statement = 1<<';' | 1<<'(' | 1<<')'
 	g.invocation = g.invocation || mask&statement == statement && mask&(1<<'\''|1<<'"') != 0
+	// A closed juxtaposition has an operand separator and at least one
+	// qualification dot. No full input strings are inspected here.
+	g.qualified = g.qualified || mask&(1<<'.') != 0 && (st.Spaces+st.NormSpaces > 0 || mask&(1<<'+'|1<<'\t') != 0) &&
+		mask&(1<<'<'|1<<'>'|1<<'='|1<<';'|1<<'('|1<<')'|1<<'"'|1<<'\'') == 0
 	g.numeric = g.numeric || st.Digits+st.NormDigits > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
 	// A projection may have no digits, quotes or comparisons.
@@ -67,15 +71,15 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
 }
 func (g islandGate) predicate() bool {
-	return g.deep || (!g.fenced && (g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
+	return g.deep || (!g.fenced && (g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
 		(g.wide || g.interruption) && g.numeric && g.comparison))
 }
 
 type islandDecision struct {
-	start, end       uint32
-	decoded, recover bool
-	family           string
-	strength         float32
+	start, end                   uint32
+	decoded, recover, contextual bool
+	family                       string
+	strength                     float32
 }
 
 func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
@@ -124,6 +128,15 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 			return islandDecision{start: c.RawStart, end: c.RawEnd, decoded: c.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break
+	}
+	if a, ok := w.EffectiveWordApplication(); ok {
+		active, contextual := applicationEvidence(a)
+		if !active {
+			return d
+		}
+		if label, p := predictRelation(w); label == ClassCMDi && p > .5 {
+			return islandDecision{start: a.RawStart, end: a.RawEnd, decoded: a.View != morpheme.ViewRaw, recover: true, family: label, strength: p, contextual: contextual}
+		}
 	}
 	return d
 }
@@ -193,6 +206,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		return
 	}
 	d := islandDecisionFor(w)
+	if d.contextual && r.Alert {
+		return
+	}
 	if !d.recover || d.start >= d.end || int(d.end) > len(s.raw) || r.Alert && r.Source == PayloadFromBehavior && r.Family != "" && r.Family != d.family {
 		return
 	}
@@ -214,6 +230,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		return
 	}
 	r.Alert, r.Review, r.Family = true, false, d.family
+	r.ContextRequired = d.contextual
 	r.Source = PayloadFromBehavior
 	r.Risk = d.strength
 	r.Evidence = PayloadMatch{Index: idx, ByteStart: int(d.start), ByteEnd: int(d.end), Localized: true, Decoded: d.decoded}
@@ -223,7 +240,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 // the independent witness required by the shadow blocking policy. Relative
 // offsets are detached before the scanner lane or its input is reused.
 type fieldIsland struct {
-	start, end    uint32
-	label         uint8
-	decoded, wire bool
+	start, end                uint32
+	label                     uint8
+	decoded, wire, contextual bool
 }

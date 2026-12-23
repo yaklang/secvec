@@ -17,7 +17,7 @@ func (a fieldIsland) family() string {
 func (m *httpFieldMeta) keepIsland(d islandDecision) {
 	for i := range islandWeights {
 		if islandWeights[i].Label == d.family {
-			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded}
+			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded, contextual: d.contextual}
 			return
 		}
 	}
@@ -231,6 +231,9 @@ func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetectio
 		return
 	}
 	out.Family = label
+	if a.contextual && r.Attribution.Source == HTTPAlertMorpheme {
+		out.Uncertainty |= RequiresFieldContext
+	}
 	if a.wire {
 		span = HTTPFieldSpan{0, out.Coverage.InputBytes}
 	}

@@ -28,7 +28,7 @@ func (p *Projection) TargetNamed(name string) bool {
 }
 
 func (ln *laneState) targetName(a Atom) (id [MaxVerifySpanBytes]byte, n uint8) {
-	if a.SymSlot == 0 || a.SymSlot > ln.symbolCount || a.ByteLen > MaxVerifySpanBytes || !a.IsIdentifierLike() {
+	if a.SymSlot == 0 || a.SymSlot > ln.symbolCount || a.ByteLen > MaxVerifySpanBytes || !a.IsIdentifierLike() || a.Roles&RoleVarSigil != 0 {
 		return
 	}
 	e := &ln.symbols[a.SymSlot-1]
