@@ -108,6 +108,25 @@ func plainHTML(b []byte) string {
 // only in an ISO timestamp. Count columns after consuming each cell.
 var csvTimestamp = regexp.MustCompile("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]+)?Z$")
 
+func labelledTimestamp(b []byte) bool {
+	label, value, ok := bytes.Cut(b, []byte(": "))
+	if !ok || len(label) < 3 || !isASCIIAlphaByte(label[0]) ||
+		!(httpHasSuffixFold(label, "_at") || httpHasSuffixFold(label, "time") || httpHasSuffixFold(label, "timestamp")) {
+		return false
+	}
+	for _, c := range label[1:] {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' {
+			return false
+		}
+	}
+	return csvTimestamp.Match(value)
+}
+
+// Numeric aggregate records are labelled per row and need not have a
+// header or a common width. A currency and a date type the first row.
+// Subsequent records contain only counts. No free text or header colon.
+var aggregateCSV = regexp.MustCompile("^[A-Za-z][A-Za-z_]*,[0-9]+(?:[.][0-9]+)?,[A-Z]{3},[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\r?\n[A-Za-z][A-Za-z_]*,[0-9]+)+\r?\n?$")
+
 func csvCell(b []byte, header bool) int {
 	if len(b) == 0 {
 		return 0
@@ -210,7 +229,7 @@ func plainDocumentCollision(raw []byte, family string) bool {
 			return isVerifiedORMQueryBytesOpts(raw, true)
 		}
 	case ClassCRLF:
-		return plainCSV(raw)
+		return plainCSV(raw) || len(raw) >= 22 && len(raw) <= 512 && bytes.IndexByte(raw, '\n') >= 0 && aggregateCSV.Match(raw)
 	case ClassXXE:
 		return plainHTML(raw) == "page"
 	case ClassXSS:

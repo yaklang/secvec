@@ -27,6 +27,23 @@ func TestDisplayLayoutRoles(t *testing.T) {
 		{"size,44,5", ClassCMDi, false},
 		{"size,,44", ClassCMDi, false},
 		{"size,4.4.5", ClassCMDi, false},
+		{"tel:+1-202-555-0115", ClassCMDi, true},
+		{"sms:+447700900123?body=Received", ClassCMDi, true},
+		{"tel:+12-345", ClassCMDi, false},
+		{"sms:+00112233", ClassCMDi, false},
+		{"tel:+123--45678", ClassCMDi, false},
+		{"tel:+11234567?body=Text", ClassCMDi, false},
+		{"sms:+11234567?body=Text&extra=x", ClassCMDi, false},
+		{"sms:+11234567?body=Text%0A", ClassCMDi, false},
+		{"exported_at: 2024-09-18T04:43:15Z", ClassReconScanner, true},
+		{"timestamp: 2024-09-18T04:43:15.004Z", ClassReconScanner, true},
+		{"event: 2024-09-18T04:43:15Z", ClassReconScanner, false},
+		{"exported_at: 2024-09-18T04:43:15Z extra", ClassReconScanner, false},
+		{"item[title]=Peach&item[quantity]=12", ClassSuspiciousObfusc, true},
+		{"item[title]=Peach&item[title]=12", ClassSuspiciousObfusc, false},
+		{"item[title]=Peach&item[prototype]=12", ClassSuspiciousObfusc, false},
+		{"item[title]=Peach&cart[quantity]=12", ClassSuspiciousObfusc, false},
+		{"item[title]=Peach&item[quantity]=12&", ClassSuspiciousObfusc, false},
 	} {
 		s := newPayloadStream([]byte(tc.text))
 		got := s.next() && s.structuredLiteral(tc.label)
@@ -39,6 +56,15 @@ func TestDisplayLayoutRoles(t *testing.T) {
 
 func TestDelimitedRecordBoundaries(t *testing.T) {
 	for _, lf := range []string{"\n", "\r\n"} {
+		prefix := "amount,14.50,EUR,2026-02-01" + lf
+		if !plainDocumentCollision([]byte(prefix+"items,3"), ClassCRLF) {
+			t.Fatal("lost numeric summary")
+		}
+		for _, row := range []string{"X: id,3", "items,3,", "items,=1", "items,3" + lf + "extra: 1"} {
+			if plainDocumentCollision([]byte(prefix+row), ClassCRLF) {
+				t.Errorf("unexpected summary %q", row)
+			}
+		}
 		for _, row := range []string{"X5,23.9", "X5,\"one," + lf + "two\"", "X5,2025-03-08T14:05:17.095Z"} {
 			b := "code,detail" + lf + row
 			if !plainCSV([]byte(b)) || !plainCSV([]byte(b+lf)) {
