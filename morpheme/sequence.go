@@ -17,6 +17,7 @@ type StatementSequence struct {
 
 type sequenceState struct {
 	tail        StatementTail
+	filter      ScalarFilter
 	relation    CompositeAtom
 	items       [MaxGrammarIslands]StatementSequence
 	next, count uint8
@@ -43,6 +44,7 @@ func (ln *laneState) closeSequence(end Atom) {
 		c.Flags&(CompFlagComplete|CompFlagInsideDocFence) != CompFlagComplete {
 		return
 	}
+	ln.bindScalarFilter(end, c)
 	out := StatementSequence{RawEnd: end.RawEnd, FieldID: end.FieldID, View: end.View,
 		ComparisonStart: c.RawStart, ComparisonEnd: c.RawEnd, Comparison: c.Truth}
 	const broken = BoundLineBreak | BoundDocRegion | BoundTruncation | BoundUnparseable | BoundHTTPField | BoundControlChar

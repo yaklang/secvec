@@ -44,7 +44,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, transfer,
 // that straddle a physical document cut.
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
-	interruption, projection, invocation, qualified                   bool
+	interruption, projection, invocation, qualified, filter           bool
 	sourceDocument, sequence, method, transfer, dispatch              bool
 }
 
@@ -90,6 +90,11 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.clause = g.clause || (mask&comment == comment || st.CommentHits >= 2 && st.URLEncBytes > 0 && st.NormSymbols == 0) &&
 		st.Digits+st.NormDigits > 0 && st.Alphas+st.NormAlphas > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
+	// A filter has two operand gaps and a suffix marker. Counts are
+	// admission hints only. Wide digits and operators need not appear
+	// in the ASCII buckets, and URL encoding can hide their separators.
+	g.filter = g.filter || (st.Freq['-'] >= 2 || st.URLEncBytes > 0 && mask&(1<<'-') != 0) &&
+		(st.Spaces+st.NormSpaces+int(st.Freq['+']) >= 2 || mask&(1<<'\t') != 0) && (st.Alphas+st.NormAlphas > 0 || g.wide)
 	// A projection may have no digits, quotes or comparisons.
 	const listOrStar = 1<<',' | 1<<'*'
 
@@ -143,7 +148,7 @@ func attachedShape(t ragel.TrackTrimStats, mask [4]uint64) bool {
 
 func (g islandGate) predicate() bool {
 	return g.deep || g.sequence || (!g.fenced && (g.dispatch || g.method || g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
-		(g.wide || g.interruption) && g.numeric && g.comparison))
+		(g.wide || g.interruption) && g.numeric && g.comparison || g.filter && (g.numeric && g.comparison || g.wide)))
 }
 
 type islandDecision struct {
@@ -151,7 +156,7 @@ type islandDecision struct {
 	decoded, recover, contextual bool
 	family                       string
 	strength                     float32
-	arithmetic                   bool
+	singleLineScalar             bool
 }
 
 func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
@@ -210,6 +215,11 @@ func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDeci
 	}
 	if c, ok := w.EffectiveProjectedChoice(); ok && constantGuard(c) && !c.Detached {
 		if d := trace.guardDecision(w, c); d.recover {
+			return d
+		}
+	}
+	if f, ok := w.EffectiveScalarFilter(); ok {
+		if d := trace.filterDecision(w, f); d.recover {
 			return d
 		}
 	}
@@ -431,9 +441,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 			return
 		}
 	}
-	// A whole arithmetic token stream with no line break can correct
+	// A complete scalar expression with no line break can correct
 	// an unlocalized line-break heuristic. Never replace a real chain.
-	relabel := d.arithmetic && r.Source == PayloadFromContext && r.Family == ClassCRLF && !r.Evidence.Localized && s.vector[Dim2xSubCRLFHeaderSplit] == 0
+	relabel := d.singleLineScalar && r.Source == PayloadFromContext && r.Family == ClassCRLF && !r.Evidence.Localized && s.vector[Dim2xSubCRLFHeaderSplit] == 0
 	if d.contextual && r.Alert && !relabel {
 		return
 	}

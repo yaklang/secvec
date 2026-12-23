@@ -65,21 +65,7 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 		if !boundNumeric(&g) {
 			continue
 		}
-		v[5] = 1
-		if b.LeftNumeric {
-			v[11] = 1
-		}
-		if h.Frag == morpheme.FragIsolatedPredicate {
-			v[12] = 1
-		}
-		if b.OperandTruth == morpheme.TruthConstantTrue {
-			v[6] = 1
-		} else {
-			v[7] = 1
-		}
-		if b.Terminated {
-			v[8] = 1
-		}
+		projectBoundComparison(v, b.OperandTruth, b.LeftNumeric, h.Frag == morpheme.FragIsolatedPredicate, b.Terminated)
 	}
 	if call.Kind != morpheme.CompNone {
 		v[13] = 1
@@ -184,6 +170,43 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 		v[9] = 1
 	}
 	return
+}
+
+func projectBoundComparison(v []float32, truth morpheme.EvalTruth, numeric, isolated, terminated bool) {
+	v[5] = 1
+	if numeric {
+		v[11] = 1
+	}
+	if isolated {
+		v[12] = 1
+	}
+	if truth == morpheme.TruthConstantTrue {
+		v[6] = 1
+	} else {
+		v[7] = 1
+	}
+	if terminated {
+		v[8] = 1
+	}
+}
+
+// The same numeric relation can be the filter of an explicit scalar
+// or the RHS of a logical operator. Keep the quote edge coordinate
+// unset for a filter. It does not prove an escaped quote.
+func (trace *familyTrace) filterDecision(w *morpheme.Workspace, f morpheme.ScalarFilter) islandDecision {
+	if f.Truth != morpheme.TruthConstantTrue && f.Truth != morpheme.TruthConstantFalse {
+		return islandDecision{}
+	}
+	var x [islandDims]float32
+	mv := w.ProjectContentVector()
+	projectCore(x[:], &mv)
+	v := x[coreSemanticDims:]
+	v[0], v[2], v[3] = 1, 1, 1
+	projectBoundComparison(v, f.Truth, true, !f.Named, true)
+	if label, p := trace.inferIsland(&x, &islandWeights); label == ClassSQLi && p > .5 {
+		return islandDecision{start: f.RawStart, end: f.RawEnd, decoded: f.View != morpheme.ViewRaw, contextual: true, recover: true, family: label, strength: p, singleLineScalar: !f.Named}
+	}
+	return islandDecision{}
 }
 
 // A browser navigation and a desktop launch have different argument
@@ -650,7 +673,7 @@ func (trace *familyTrace) scalarDecision(w *morpheme.Workspace) islandDecision {
 	mv := w.ProjectContentVector()
 	x := projectScalarExpression(s, &mv)
 	if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
-		return islandDecision{start: s.RawStart, end: s.RawEnd, decoded: s.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true, arithmetic: splitFault(s)}
+		return islandDecision{start: s.RawStart, end: s.RawEnd, decoded: s.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true, singleLineScalar: splitFault(s)}
 	}
 	return islandDecision{}
 }

@@ -710,3 +710,53 @@ func TestMorphemeRootNeedsOriginalBehavior(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeScalarFilterHTTP(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prefix = "report?param="
+	for _, v := range []string{"7 where 3<5--", "11 having 5=4--", "３ ｗｈｅｒｅ ７＜８--", "4 where 2+3=5--", "7\twhere\t3<5  --", "11 having   5=4\t--"} {
+		full := prefix + v + " more notes"
+		for _, input := range []string{full, v} {
+			start := strings.Index(input, v)
+			r, err := m.DetectPayload([]byte(input))
+			// A pre-existing localized chain keeps its own span.
+			e := r.Evidence
+			exact := r.ContextRequired && e.ByteStart == start && e.ByteEnd == start+len(v)
+			kept := e.DominantChain != "" && e.ByteStart >= start && e.ByteEnd > e.ByteStart && e.ByteEnd <= start+len(v)
+			if err != nil || !r.Alert || r.Incomplete || r.Review || r.Family != ClassSQLi || !e.Localized || !(exact || kept) {
+				t.Errorf("payload %q family=%s context=%t source=%s evidence=%+v err=%v", input, r.Family, r.ContextRequired, r.Source, r.Evidence, err)
+			}
+		}
+		for _, m := range []string{"query", "form", "json", "http"} {
+			request, wire := islandRequest(t, m, full)
+			_, target := islandRequest(t, m, v)
+			p := bytes.Index(request, wire)
+			i := bytes.Index(wire, target)
+			r, sh, res, e := d.ShadowResultInto(request, cfg, nil, w, HTTPInputComplete)
+			if e != nil || !r.Alert || r.Review || r.Incomplete || res.Family != ClassSQLi || sh.WouldBlock() ||
+				!res.Evidence.Localized || p < 0 || i < 0 || res.Evidence.Start != p+i || res.Evidence.End != p+i+len(target) {
+				t.Errorf("%s body %q: %v/%s %d..%d want %d..%d review=%v block=%v err=%v", m, v, r.Alert, res.Family, res.Evidence.Start, res.Evidence.End, p+i, p+i+len(target), r.Review, sh.WouldBlock(), e)
+			}
+		}
+	}
+	for _, v := range []string{"report?param=3 where 1=1", "report?param=4 where name=blue", "3+2=5", "report?param=4--", "price=3&tax=4", "image_001.png", "report?param=3 where a=b--", "report?pages=3 where 4<5 more--"} {
+		if r, err := m.DetectPayload([]byte(v)); err != nil || r.Alert {
+			t.Errorf("adjacent payload %q alert=%v err=%v", v, r.Alert, err)
+		}
+		for _, m := range []string{"query", "form", "json", "http"} {
+			request, _ := islandRequest(t, m, v)
+			r, sh, _, err := d.ShadowResultInto(request, cfg, nil, w, HTTPInputComplete)
+			if err != nil || r.Alert || sh.WouldBlock() {
+				t.Errorf("adjacent control %q/%s alert=%v,err=%v", v, m, r.Alert, err)
+			}
+		}
+	}
+}

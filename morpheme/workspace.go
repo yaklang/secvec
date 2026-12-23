@@ -252,7 +252,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.fences = fenceState{}
 	ln.method.methodLen = 0
 	ln.sequences.next, ln.sequences.count, ln.sequences.relation = 0, 0, CompositeAtom{}
-	ln.sequences.tail.RawEnd = 0
+	ln.sequences.tail.RawEnd, ln.sequences.filter.RawEnd = 0, 0
 	ln.strings.count = 0
 	ln.lines = lineLayout{}
 	if !active {
