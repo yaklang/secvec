@@ -10,7 +10,8 @@ import "github.com/yaklang/minirehs/ragel"
 func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
 	st := &sc.Stats
 	const syntax = 1<<'(' | 1<<')' | 1<<'='
-	if (st.RawByteMask[0]|st.NormByteMask[0])&syntax != syntax && st.HighBytes == 0 {
+	object := (st.RawByteMask[0]|st.NormByteMask[0])&(1<<'$'|1<<':') == 1<<'$'|1<<':'
+	if !object && (st.RawByteMask[0]|st.NormByteMask[0])&syntax != syntax && st.HighBytes == 0 {
 		return false
 	}
 	raw := w.frame.batch.rawSlices[index]
@@ -26,7 +27,12 @@ func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *h
 		}
 		b, tr = view, ragel.TrackDecoded
 	}
-	if directoryTransition(trimScalar(b)) {
+	b = trimScalar(b)
+	if object && len(b) > 0 && b[0] == '{' && !identityTarget(argumentMember([]byte(f.name))) {
+		_, m.closedSearch = analyzeArgument(b)
+		return m.closedSearch
+	}
+	if directoryTransition(b) {
 		w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, tr)
 		return true
 	}

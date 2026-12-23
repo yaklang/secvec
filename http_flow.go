@@ -3042,6 +3042,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					}
 				}
 				litBytes := b[start:i]
+				// Null is not emitted as a value slot. It still prevents
+				// certifying a homogeneous data filter.
+				if bindMembers && c == 'n' {
+					members.search.phase = searchInvalid
+				}
 				if history.active {
 					history.member(depth, pendingKey, c, litBytes, len(pb.slots))
 				}
@@ -3110,10 +3115,24 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	} else if rpc.complete() && depth == 0 && !incomplete && pendingKey == nil {
 		pb.regions.jsonRPC = true
 	}
-	if bindMembers && !grammar.bad && grammar.state.AfterValue() && !incomplete && depth == 0 && pendingKey == nil &&
-		len(pb.overflow) == overflowStart && members.proof.family != "" && members.slot >= slotStart && members.slot < len(pb.slots) &&
+	completeMembers := bindMembers && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
+		depth == 0 && pendingKey == nil && len(pb.overflow) == overflowStart
+	if completeMembers && members.proof.family != "" && members.slot >= slotStart && members.slot < len(pb.slots) &&
 		pb.regions.members.proof.family == "" {
 		pb.regions.members = members.memberObservation
+	}
+	// A synthetic operator name and its literal value are a single
+	// member. Only a complete data-filter grammar can establish the
+	// identifier role. Keep inspecting every real value independently.
+	if completeMembers && members.search.closed() && members.proof.family == "" && extensions == 0 &&
+		len(pb.views.fields) >= len(pb.slots) {
+		for i := slotStart; i < len(pb.slots); i++ {
+			m := &pb.views.fields[i]
+			if m.component == httpNameOnly && !m.broken && !m.conflict {
+				m.identifier = true
+				pb.regions.inlineName = true
+			}
+		}
 	}
 	if history.active && history.root == 3 && history.lists&historyTransaction != 0 && history.lists&(historySpan|historyCrumb) != 0 && !grammar.bad && !incomplete && depth == 0 {
 		pb.regions.historyReport = true

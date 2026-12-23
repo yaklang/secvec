@@ -302,34 +302,6 @@ func isSignedFloatBytes(b []byte) bool {
 	return dots == 1 && digits >= 2
 }
 
-func isISODateOrTimestamp(b []byte) bool {
-	// YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS(.sss)(Z|+HH:MM)
-	if len(b) < 10 || len(b) > 35 {
-		return false
-	}
-	for _, idx := range [...]int{0, 1, 2, 3, 5, 6, 8, 9} {
-		if b[idx] < '0' || b[idx] > '9' {
-			return false
-		}
-	}
-	if b[4] != '-' || b[7] != '-' {
-		return false
-	}
-	if len(b) == 10 {
-		return true
-	}
-	if b[10] != 'T' && b[10] != 't' && b[10] != ' ' {
-		return false
-	}
-	for i := 11; i < len(b); i++ {
-		c := b[i]
-		if !((c >= '0' && c <= '9') || c == ':' || c == '.' || c == '+' || c == '-' || c == 'Z' || c == 'z') {
-			return false
-		}
-	}
-	return true
-}
-
 func isHashOrTokenBytes(b []byte) bool {
 	n := len(b)
 	// Hex digest (16..128 hex chars)

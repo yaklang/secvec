@@ -31,6 +31,21 @@ const (
 	volumesMember
 	hostPathMember
 	pathMember
+	identityMember
+	roleListMember
+	queryCompareMember
+	queryListMember
+	queryAllMember
+	queryNotMember
+	queryWriteMember
+	queryTypeMember
+	queryExistsMember
+	queryRangeLowMember
+	queryRangeHighMember
+	queryElementMember
+	queryNinMember
+	queryNorMember
+	queryEqualMember
 )
 
 type valueSpan struct{ lo, hi uint16 }
@@ -104,7 +119,7 @@ func argumentMember(b []byte) memberRole {
 	case instructionName(b):
 		return instructionMember
 	}
-	return otherMember
+	return queryMember(b)
 }
 
 func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scalarProof {
@@ -258,11 +273,13 @@ type memberObservation struct {
 }
 
 type memberReader struct {
-	stack [24]argumentScope
+	stack  [24]argumentScope
+	search searchShape
 	memberObservation
 }
 
 func (r *memberReader) open(depth int, c byte) {
+	r.search.open(depth, c)
 	parent := &r.stack[depth]
 	owner := parent.key
 	if parent.kind == '[' {
@@ -274,13 +291,18 @@ func (r *memberReader) open(depth int, c byte) {
 func (r *memberReader) keyAt(depth int, v []byte, from int) {
 	a := &r.stack[depth]
 	a.key = argumentMember(v)
+	r.search.key(depth, v, a.key)
 	a.keyEscaped = findByte(v, '\\') >= 0
 	a.name = valueSpan{uint16(from), uint16(from + len(v))}
 }
 
 func (r *memberReader) valueAt(depth int, b []byte, lo, hi int, text bool, slot int) {
 	a := &r.stack[depth]
+	r.search.value(depth, b[lo:hi], text)
 	p := a.observe(b, lo, hi, text, slot)
+	if p.family == "" && depth > 0 && r.queryOperand(depth, b[lo:hi], text) {
+		p = scalarProof{ClassNoSQLiLDAPi, "query_operator"}
+	}
 	if p.family != "" && (r.proof.family == "" || p.family == ClassCMDi && r.proof.family != ClassCMDi) {
 		r.memberObservation = memberObservation{p, slot, a.keyEscaped || text && findByte(b[lo:hi], '\\') >= 0}
 	}
@@ -300,8 +322,13 @@ func (r *memberReader) closeAt(depth int, b []byte) {
 // Reuse the scan grammar's token ordering for a JSON document inside a
 // string parameter. The outer HTTP JSON scanner still owns the envelope.
 func structuredArgument(b []byte) scalarProof {
+	p, _ := analyzeArgument(b)
+	return p
+}
+
+func analyzeArgument(b []byte) (scalarProof, bool) {
 	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
-		return scalarProof{}
+		return scalarProof{}, false
 	}
 	var r memberReader
 	var state ragel.JSONState
@@ -314,27 +341,27 @@ func structuredArgument(b []byte) scalarProof {
 			i++
 		case '{', '[':
 			if depth+1 == len(r.stack) || !state.Value(c) {
-				return scalarProof{}
+				return scalarProof{}, false
 			}
 			r.open(depth, c)
 			depth++
 			i++
 		case '}', ']':
 			if depth == 0 || c == '}' && a.kind != '{' || c == ']' && a.kind != '[' || !state.Close(c) {
-				return scalarProof{}
+				return scalarProof{}, false
 			}
 			r.closeAt(depth, b)
 			depth--
 			i++
 		case ',':
 			if !state.Comma(depth, a.kind == '[') {
-				return scalarProof{}
+				return scalarProof{}, false
 			}
 			a.key = otherMember
 			i++
 		case ':':
 			if !state.Colon() {
-				return scalarProof{}
+				return scalarProof{}, false
 			}
 			i++
 		default:
@@ -342,12 +369,12 @@ func structuredArgument(b []byte) scalarProof {
 			if c == '"' {
 				v, end := readJSONStringBytes(b, i)
 				if end <= i+1 || end != i+len(v)+2 || b[end-1] != '"' {
-					return scalarProof{}
+					return scalarProof{}, false
 				}
 				i = end
 				if state.WantsKey() {
 					if !state.Key() {
-						return scalarProof{}
+						return scalarProof{}, false
 					}
 					r.keyAt(depth, v, start+1)
 					continue
@@ -357,17 +384,17 @@ func structuredArgument(b []byte) scalarProof {
 					i++
 				}
 				if i == start || !isValidJSONPrimitiveLiteral(b[start:i]) {
-					return scalarProof{}
+					return scalarProof{}, false
 				}
 			}
 			if !state.Value('v') {
-				return scalarProof{}
+				return scalarProof{}, false
 			}
 			r.valueAt(depth, b, start, i, c == '"', 0)
 		}
 	}
 	if depth != 0 || !state.AfterValue() {
-		return scalarProof{}
+		return scalarProof{}, false
 	}
-	return r.proof
+	return r.proof, r.proof.family == "" && r.search.closed()
 }

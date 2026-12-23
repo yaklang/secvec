@@ -198,11 +198,3 @@ func directoryCue(m uint64) bool {
 	const tokens = (1 << '(') | (1 << ')') | (1 << '*') | (1 << '=')
 	return m&tokens == tokens
 }
-
-func closedQueryCollision(raw []byte, family string) bool {
-	switch family {
-	case ClassNoSQLiLDAPi, ClassCodeWebShell, ClassSQLi:
-		return closedDirectorySearch(raw)
-	}
-	return false
-}
