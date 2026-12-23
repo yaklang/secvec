@@ -47,3 +47,45 @@ func TestCompleteLineRecord(t *testing.T) {
 		t.Error("truncated prefix certified")
 	}
 }
+
+func TestLineRecordOpeningSurvivesSymbolReuse(t *testing.T) {
+	w := NewWorkspace()
+	const suffix = "\r\none two three four five six seven eight nine ten eleven twelve\r\nthirteen fourteen fifteen sixteen seventeen"
+	for _, head := range []string{"Sample", "Another"} {
+		w.Scan([]byte(head+suffix), DefaultConfig())
+		r, ok := w.CompleteLineRecord()
+		if !ok || !r.OpeningIs(head) || r.OpeningIs("sixteen") || r.OpeningIs("") || w.IdentifierIs(r.Line(0)[0], head) {
+			t.Fatalf("first word must survive slot replacement only in the record proof")
+		}
+	}
+	for _, head := range []string{"", "12", strings.Repeat("x", MaxVerifySpanBytes+1)} {
+		w.Scan([]byte(head+suffix), DefaultConfig())
+		if r, ok := w.CompleteLineRecord(); ok && (r.OpeningIs(head) || r.OpeningIs("Another")) {
+			t.Fatal("unverified or stale record head")
+		}
+	}
+}
+
+func TestLineRecordPartialRotationIsReadOnly(t *testing.T) {
+	const s = "Lead marker\r\none two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen"
+	w := NewWorkspace()
+	for i := 0; i <= len(s); i++ {
+		w.Reset(DefaultConfig())
+		w.FeedChunk([]byte(s[:i]))
+		w.FeedChunk([]byte(s[i:]))
+		w.InsertTransportBoundary()
+		w.Finish()
+		r, ok := w.CompleteLineRecord()
+		if !ok || !r.OpeningIs("Lead") || !w.IdentifierIs(r.Line(0)[1], "marker") || w.IdentifierIs(r.Line(0)[0], "Lead") || w.IdentifierIs(r.Line(1)[14], "fifteen") || w.lanes[0].symbolCount != 0 {
+			t.Fatalf("partial rotation at byte %d", i)
+		}
+	}
+	w.Reset(DefaultConfig())
+	w.FeedChunk([]byte(s))
+	w.InsertTransportBoundary()
+	w.FeedChunk([]byte("marker"))
+	w.Finish()
+	if _, ok := w.CompleteLineRecord(); ok {
+		t.Fatal("reused partial record across fields")
+	}
+}

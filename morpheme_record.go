@@ -256,7 +256,11 @@ func settingsVote(w *morpheme.Workspace, slot int) bool {
 	} else if log == endpoint || log != (slot == DimPrimSensitivePath) || endpoint != (slot == DimPrimSSRFNetScheme) {
 		return false
 	}
-	label, p := (*familyTrace)(nil).inferProjected(&x, settingsWeights[:])
+	return benignSettingsVote(&x)
+}
+
+func benignSettingsVote(x *[islandDims]float32) bool {
+	label, p := (*familyTrace)(nil).inferProjected(x, settingsWeights[:])
 	return label == "benign" && p > .5
 }
 

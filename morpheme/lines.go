@@ -6,12 +6,15 @@ package morpheme
 // ordinary reducers and cannot supply a prefix to a short record.
 type lineLayout struct {
 	starts           [8]uint32
+	head             [MaxVerifySpanBytes]byte
+	headLen          uint8
 	cr               uint32
 	count            uint8
 	pending, invalid bool
 }
 
-func (l *lineLayout) boundary(r rune, at uint32) {
+func (ln *laneState) recordLayout(r rune, at uint32) {
+	l := &ln.lines
 	if l.invalid {
 		return
 	}
@@ -23,6 +26,14 @@ func (l *lineLayout) boundary(r rune, at uint32) {
 		l.invalid = true
 		return
 	}
+	// Capture the exact opening symbol while the first line owns its
+	// slot. Later lines can evict it from the bounded symbol table.
+	if l.count == 0 && ln.retainedAtomN != 0 {
+		a := ln.retainedAtoms[0]
+		if a.FieldID == 0 && a.ViewStart == 0 && a.ViewEnd <= l.cr {
+			l.head, l.headLen = ln.targetName(a)
+		}
+	}
 	l.pending = false
 	l.starts[l.count] = at + 1
 	l.count++
@@ -33,9 +44,15 @@ func (l *lineLayout) boundary(r rune, at uint32) {
 // can be mistaken for a missing part of the preceding line.
 type LineRecord struct {
 	lines      [9][]Atom
+	layout     *lineLayout
 	strings    []SymbolicString
 	count      int
 	terminated bool
+}
+
+// OpeningIs compares the verified leading name of the first line.
+func (r *LineRecord) OpeningIs(name string) bool {
+	return r.layout != nil && r.layout.headLen != 0 && string(r.layout.head[:r.layout.headLen]) == name
 }
 
 func (r *LineRecord) Len() int         { return r.count }
@@ -70,6 +87,7 @@ func (w *Workspace) CompleteLineRecord() (LineRecord, bool) {
 	if b.count == 0 || b.pending || b.invalid || n == 0 || n != uint32(ln.retainedAtomN) || n > uint32(ln.retainedBoundN) || int(ln.strings.count) > len(ln.strings.words) || ln.fences.seen {
 		return r, false
 	}
+	r.layout = b
 	r.strings = ln.strings.words[:ln.strings.count]
 	r.terminated = b.starts[b.count-1] == ln.lexer.viewPos
 	r.count = int(b.count)

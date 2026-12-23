@@ -88,14 +88,14 @@ func compoundName(w *morpheme.Workspace, a []morpheme.Atom, x, y string) bool {
 // the start line, a single authority, media type, a single length and a
 // compact scalar body. No second message or implicit body is consumed.
 func plainRecordMessage(w *morpheme.Workspace, r *morpheme.LineRecord) bool {
-	if r.Len() != 6 || r.Terminated() || len(r.Line(4)) != 0 || !recordRequestLine(w, r.Line(0)) {
+	if r.Len() != 6 || r.Terminated() || len(r.Line(4)) != 0 || !recordRequestLine(w, r) {
 		return false
 	}
 	body := r.Line(5)
 	if len(body) == 0 {
 		return false
 	}
-	var host, length, media bool
+	var host, length, media, form bool
 	for i := 1; i < 4; i++ {
 		a := r.Line(i)
 		if len(a) < 3 {
@@ -124,7 +124,11 @@ func plainRecordMessage(w *morpheme.Workspace, r *morpheme.LineRecord) bool {
 			}
 			length = true
 		case compoundName(w, a, "content", "type"):
-			if media || !recordMedia(w, a[4:]) {
+			if media {
+				return false
+			}
+			form = formRecordMedia(w, a[4:])
+			if !form && !recordMedia(w, a[4:]) {
 				return false
 			}
 			media = true
@@ -135,6 +139,9 @@ func plainRecordMessage(w *morpheme.Workspace, r *morpheme.LineRecord) bool {
 	if !host || !length || !media {
 		return false
 	}
+	if form {
+		return len(r.Strings()) == 0 && recordFormFields(body)
+	}
 	all, edges, words, ok := w.CompleteSymbolicField()
 	return ok && len(all) >= len(body) && verifyRecordAtoms(w, body, edges[len(all)-len(body):], words, nil, true)
 }
@@ -144,9 +151,10 @@ func recordDecimal(t morpheme.Atom) bool {
 	return t.Kind == morpheme.AtomInteger && t.Flags&flags == morpheme.AtomFlagFiniteExact
 }
 
-func recordRequestLine(w *morpheme.Workspace, a []morpheme.Atom) bool {
+func recordRequestLine(w *morpheme.Workspace, r *morpheme.LineRecord) bool {
+	a := r.Line(0)
 	n := len(a)
-	if n < 6 || n%2 != 0 || !w.IdentifierIs(a[0], "POST") || a[0].ViewEnd+1 != a[1].ViewStart ||
+	if n < 6 || n%2 != 0 || !r.OpeningIs("POST") || a[0].ViewEnd+1 != a[1].ViewStart ||
 		!w.IdentifierIs(a[n-3], "HTTP") || a[n-4].ViewEnd+1 != a[n-3].ViewStart || a[n-2].Op != morpheme.OpDiv ||
 		!compactTerms(a[1:n-3]) || !compactTerms(a[n-3:]) {
 		return false
@@ -174,4 +182,64 @@ func recordMedia(w *morpheme.Workspace, a []morpheme.Atom) bool {
 		return false
 	}
 	return w.IdentifierIsFold(a[4], "charset") && a[5].Op == morpheme.OpEq && a[5].ViewEnd == a[5].ViewStart+1 && w.IdentifierIsFold(a[6], "utf") && a[7].Op == morpheme.OpSub && recordDecimal(a[8]) && a[8].IntVal == 8
+}
+
+func formRecordMedia(w *morpheme.Workspace, a []morpheme.Atom) bool {
+	return len(a) == 9 && compactTerms(a) && w.IdentifierIsFold(a[0], "application") &&
+		a[1].Op == morpheme.OpDiv && compoundName(w, a[2:], "x", "www") &&
+		a[5].Op == morpheme.OpSub && compoundName(w, a[6:], "form", "urlencoded")
+}
+
+// Only a flat, unescaped list of unique scalar pairs can account
+// for a form body. Never reinterpret a value as another parameter.
+func recordFormFields(a []morpheme.Atom) bool {
+	if len(a)%4 != 3 || !compactTerms(a) {
+		return false
+	}
+	for i := 0; i < len(a); i += 4 {
+		key, eq, val := a[i], a[i+1], a[i+2]
+		if i > 0 && (a[i-1].Op != morpheme.OpBitAnd || a[i-1].ViewEnd-a[i-1].ViewStart != 1) ||
+			!key.IsIdentifierLike() || key.Flags&morpheme.AtomFlagAlphaNumeric == 0 || key.ByteLen > morpheme.MaxVerifySpanBytes ||
+			eq.Op != morpheme.OpEq || eq.ViewEnd-eq.ViewStart != 1 ||
+			!recordDecimal(val) && (!val.IsIdentifierLike() || val.Flags&morpheme.AtomFlagAlphaNumeric == 0) {
+			return false
+		}
+		// A collision only vetoes the proof. A case variant must not
+		// become a second independent key in a folding consumer.
+		for j := 0; j < i; j += 4 {
+			if a[j].FoldHash == key.FoldHash {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// recordHeaderVote is for standalone text only. The evidence must
+// include exactly one paired delimiter through the colon of a mandatory
+// header. It cannot explain a value, a different line or an encoded view.
+func recordHeaderVote(w *morpheme.Workspace, ev *PayloadMatch) bool {
+	if !ev.Localized || ev.Decoded || w.DerivedChanged() {
+		return false
+	}
+	r, ok := w.CompleteLineRecord()
+	if !ok || !plainRecordMessage(w, &r) {
+		return false
+	}
+	for i := 1; i <= 3; i++ {
+		line := r.Line(i)
+		colon := 1
+		if line[colon].Kind != morpheme.AtomColon {
+			colon = 3
+		}
+		if int(line[0].RawStart)-2 != ev.ByteStart || int(line[colon].RawEnd) != ev.ByteEnd {
+			continue
+		}
+		var x [islandDims]float32
+		mv := w.ProjectContentVector()
+		projectCore(x[:], &mv)
+		x[coreSemanticDims+recordTextMessage] = 1
+		return benignSettingsVote(&x)
+	}
+	return false
 }

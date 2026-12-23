@@ -345,7 +345,13 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 			setting = DimPrimSSRFNetScheme
 		}
 	}
-	if r.Alert && r.Evidence.Localized && !scalar && !manifest && !labels && setting == 0 {
+	// A split observation can be exactly the CRLF and name of one
+	// required header in a single, length-delimited text record.
+	header := r.Alert && r.Segments == 1 && !r.Review && !r.Incomplete && r.Source == PayloadFromModel &&
+		r.Family == ClassCRLF && r.Evidence.Localized && !r.Evidence.Decoded && s.ws.mathFoldCount == 0 &&
+		r.Evidence.DominantChain == s.engine.prog.ChainName(s.engine.ids.crlfSplit) &&
+		s.ws.sc.Stats.BytesTotal == len(s.raw) && loneRecordSignal(&s.vector, Dim2xSubCRLFHeaderSplit)
+	if r.Alert && r.Evidence.Localized && !scalar && !manifest && !labels && setting == 0 && !header {
 		return
 	}
 	active := !r.Alert && r.Segments == 1 && s.ws.mathFoldCount == 0 && !r.Prediction.AllowlistVetoed &&
@@ -358,7 +364,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		(r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (r.Family == ClassCRLF || r.Family == ClassPathTraversal) &&
 		s.ws.sc.Stats.RawByteMask[0]&(1<<','|1<<';') != 0 && !s.sum.hardExploit && !s.hasNonDeserHardPrimitive() &&
 		s.vector[Dim2xSubCRLFHeaderSplit] == 0 && s.vector[DimPrimSensitivePath] == 0
-	if !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 {
+	if !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
 	w := s.ws.islands.readField(s.raw, morpheme.ModePayload, transfer)
@@ -379,8 +385,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 			}
 		}
 	}
-	if labels && labelRecordVote(w) || setting != 0 && settingsVote(w, setting) {
-		if setting != 0 {
+	if labels && labelRecordVote(w) || setting != 0 && settingsVote(w, setting) ||
+		header && recordHeaderVote(w, &r.Evidence) {
+		if setting != 0 || header {
 			r.ContextRequired = true
 		}
 		r.Alert, r.Source = false, PayloadFromContext

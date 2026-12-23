@@ -105,6 +105,9 @@ func (w *Workspace) IdentifierIs(a Atom, name string) bool {
 func (w *Workspace) identifierName(a Atom) ([MaxVerifySpanBytes]byte, uint8) {
 	ln := &w.lanes[w.laneIndex(a.View)]
 	if w.finished && w.curFieldID == 1 && a.FieldID == 0 && w.rawPos == ln.sealedEnd && !w.Status.IsIncomplete() {
+		if a.SymSlot <= ln.sealedEvicted {
+			return [MaxVerifySpanBytes]byte{}, 0
+		}
 		return ln.verifiedName(a, ln.sealedCount)
 	}
 	return ln.targetName(a)

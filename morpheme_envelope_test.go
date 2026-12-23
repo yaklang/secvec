@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -74,5 +75,62 @@ func TestMorphemeRecordLengthBinding(t *testing.T) {
 		if textRecordRole(w) != 0 || settingsVote(w, Dim2xSubCRLFHeaderSplit) {
 			t.Errorf("invalid message accepted %q", bad)
 		}
+	}
+}
+
+func TestMorphemeClosedFormRecords(t *testing.T) {
+	var o islandObserver
+	message := func(body string) string {
+		return fmt.Sprintf("POST /report/items HTTP/1.1\r\nHost: test.example\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
+	}
+	for _, body := range []string{"page=2&size=8", "key=alpha&view=grid", "when=2025"} {
+		for _, mode := range []morpheme.InputMode{morpheme.ModePayload, morpheme.ModeQuery, morpheme.ModeForm} {
+			text := message(body)
+			if mode != morpheme.ModePayload {
+				text = url.QueryEscape(text)
+			}
+			w := o.read([]byte(text), mode)
+			if textRecordRole(w) != recordTextMessage || !settingsVote(w, Dim2xSubCRLFHeaderSplit) {
+				t.Errorf("valid record mode %d, role %d, body %s", mode, textRecordRole(w), body)
+			}
+		}
+	}
+	s := message("page=2&size=8")
+	bad := []string{s + s, s + "\r\n", strings.Replace(s, "13\r\n", "14\r\n", 1), strings.Replace(s, "POST", "HOST", 1), strings.Replace(s, "x-www", "x+www", 1), strings.Replace(s, "form-urlencoded", "form-declared", 1), strings.Replace(s, "Content-Type:", "Content-Type: application/json\r\nContent-Type:", 1), strings.Replace(s, "x-www-form-urlencoded", "json", 1)}
+	for _, body := range []string{"page=8&page=2", "a=1&A=2", "&x=2", "v==3", "x=1&", "x=1&&y=3", "v=", "x=1;y=5", "v=a%26b", "v=a+b", "v=01", "x=\"b\"", "x=2\r\nMore: text", "q[]=a", "a=true&b=2&b=3", "{}"} {
+		bad = append(bad, message(body))
+	}
+	for i, text := range bad {
+		w := o.read([]byte(url.QueryEscape(text)), morpheme.ModeForm)
+		if textRecordRole(w) != 0 || settingsVote(w, Dim2xSubCRLFHeaderSplit) {
+			t.Errorf("unproven form %d", i)
+		}
+	}
+}
+
+func TestMorphemeTextHeaderRange(t *testing.T) {
+	const s = "POST /report/items HTTP/1.1\r\nHost: test.example\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 13\r\n\r\npage=2&size=8"
+	var o islandObserver
+	w := o.read([]byte(s), morpheme.ModePayload)
+	for _, header := range []string{"\r\nHost:", "\r\nContent-Type:", "\r\nContent-Length:"} {
+		start := strings.Index(s, header)
+		end := start + len(header)
+		e := PayloadMatch{Localized: true, ByteStart: start, ByteEnd: end}
+		if !recordHeaderVote(w, &e) {
+			t.Fatalf("valid header %q", header)
+		}
+		for _, bad := range []PayloadMatch{{Localized: true, ByteStart: start + 2, ByteEnd: end}, {Localized: true, ByteStart: start, ByteEnd: end + 1}, {Localized: true, Decoded: true, ByteStart: start, ByteEnd: end}, {ByteStart: start, ByteEnd: end}, {Localized: true, ByteStart: 0, ByteEnd: len(s)}} {
+			if recordHeaderVote(w, &bad) {
+				t.Fatal("unrelated evidence discharged")
+			}
+		}
+	}
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := m.DetectPayload([]byte(s))
+	if err != nil || result.Alert || result.Review || result.Incomplete || result.Family != "" {
+		t.Errorf("form text: alert=%t review=%t source=%v family=%s chain=%s span=%d..%d err=%v", result.Alert, result.Review, result.Source, result.Family, result.Evidence.DominantChain, result.Evidence.ByteStart, result.Evidence.ByteEnd, err)
 	}
 }

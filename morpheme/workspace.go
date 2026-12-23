@@ -44,11 +44,12 @@ type laneState struct {
 	islandCount    uint8
 
 	// Bounded 16-slot collision-checked local symbol table
-	symbols      [MaxSymbolSlots]SymbolEntry
-	symbolCount  uint8
-	symbolCursor uint8
-	sealedCount  uint8
-	sealedEnd    uint32
+	symbols       [MaxSymbolSlots]SymbolEntry
+	symbolCount   uint8
+	symbolCursor  uint8
+	sealedCount   uint8
+	sealedEvicted uint8
+	sealedEnd     uint32
 
 	// Incremental O(1) statistical accumulators for fast vector projection
 	atomHist        [NumAtomKinds]uint32
@@ -285,7 +286,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.islandCount = 0
 	ln.symbolCount = 0
 	ln.symbolCursor = 0
-	ln.sealedCount, ln.sealedEnd = 0, 0
+	ln.sealedCount, ln.sealedEvicted, ln.sealedEnd = 0, 0, 0
 
 	ln.atomHist = [NumAtomKinds]uint32{}
 	ln.famHist = [NumAtomFamilies]uint32{}
@@ -468,8 +469,11 @@ func (w *Workspace) InsertTransportBoundary() {
 		// structures. The live reducer still starts with no symbols.
 		if w.curFieldID == 1 {
 			ln.sealedEnd = w.rawPos
-			if ln.symbolCursor == 0 {
-				ln.sealedCount = ln.symbolCount
+			// Only the prefix of the table has been overwritten in a
+			// partial rotation. A completely retained field bounds the
+			// number of insertions below the cursor wrap point.
+			if ln.totalAtoms <= MaxRetainedAtoms && ln.symbolCursor < MaxSymbolSlots {
+				ln.sealedCount, ln.sealedEvicted = ln.symbolCount, ln.symbolCursor
 			}
 		}
 		ln.symbolCount, ln.symbolCursor = 0, 0
