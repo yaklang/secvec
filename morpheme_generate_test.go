@@ -590,6 +590,14 @@ func authorizedSettings() ([]AuthorizedMorphemeSample, int) {
 		name := names[i%len(names)]
 		var good, bad string
 		switch s.Label {
+		case ClassCRLF:
+			// Identical, closed containers. Change only the scalar to a
+			// split-bearing value from the same authorized training row.
+			frame := "--%s\r\nContent-Disposition: form-data; name=\"%s\"\r\n\r\n%s\r\n--%s--\r\n"
+			marker := names[(i+1)%len(names)]
+			value := names[(i+2)%len(names)]
+			good = fmt.Sprintf(frame, marker, name, value, marker)
+			bad = fmt.Sprintf(frame, marker, name, s.Payload, marker)
 		case ClassPathTraversal:
 			if !bytes.HasPrefix(s.Payload, []byte("../")) {
 				continue

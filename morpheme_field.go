@@ -29,7 +29,8 @@ func (m *httpFieldMeta) keepIsland(d islandDecision) {
 func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x) (*morpheme.Workspace, int) {
 	c := &w.context
 	log := loneRecordSignal(v, DimPrimSensitivePath) && !m.conflict && m.layers <= 1 && (!m.unstable || st.URLEncBytes > 0 && (f.loc == LocQuery || m.container == httpForm))
-	if !log && (m.unstable || !loneRecordSignal(v, Dim2xFormatProtoAnomaly)) || (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
+	text := !m.unstable && !m.conflict && m.layers <= 1 && loneRecordSignal(v, Dim2xSubCRLFHeaderSplit)
+	if !text && !log && (m.unstable || !loneRecordSignal(v, Dim2xFormatProtoAnomaly)) || (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
 		m.literal || m.residual || m.benignSerialized || st.NullBytes != 0 || !st.ValidUTF8 || st.HasFences ||
 		f.loc == LocBody && w.budget.fold.original != nil {
 		return nil, 0
@@ -43,7 +44,11 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 		c.islandOverflow = true
 		return x, 0
 	}
-	if log {
+	if text {
+		if settingsVote(x, Dim2xSubCRLFHeaderSplit) {
+			return x, Dim2xSubCRLFHeaderSplit
+		}
+	} else if log {
 		if settingsVote(x, DimPrimSensitivePath) {
 			return x, DimPrimSensitivePath
 		}

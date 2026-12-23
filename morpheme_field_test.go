@@ -609,3 +609,27 @@ func TestAttachedDispatchFields(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeHTTPTextRecordIsolation(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const note = "--PartAlpha12\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nToday is sunny\r\n--PartAlpha12--\r\n"
+	for _, mode := range []string{"query", "form", "json", "http"} {
+		b, _ := islandRequest(t, mode, note)
+		_, sh, res, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || res.Alert || res.Review || !res.Coverage.Complete || sh.WouldBlock() {
+			t.Errorf("plain record in %s alert=%t review=%t %v", mode, res.Alert, res.Review, err)
+		}
+	}
+	// An unrelated field keeps both its verdict and its own wire evidence.
+	const independent = "42' OR 6+5=11"
+	frame, span := islandRequest(t, "http", independent)
+	frame = bytes.Replace(frame, []byte("a=other"), []byte("a="+url.QueryEscape(note)), 1)
+	_, _, res, err := d.ShadowResultInto(frame, cfg, nil, w, HTTPInputComplete)
+	if err != nil || !res.Alert || res.Family != ClassSQLi || !res.Evidence.Localized || res.Evidence.Start < bytes.Index(frame, span) {
+		t.Errorf("sibling proof lost: result=%+v err=%v", res, err)
+	}
+}

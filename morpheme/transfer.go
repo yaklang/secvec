@@ -139,5 +139,8 @@ func (w *Workspace) feedInput(l *laneLexer, ev runeEvent) {
 			}
 		}
 	}
+	if ev.r < ' ' {
+		w.lanes[w.laneIndex(l.view)].lines.boundary(ev.r, l.viewPos)
+	}
 	w.feedLaneRune(l, ev)
 }

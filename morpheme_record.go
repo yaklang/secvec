@@ -218,6 +218,10 @@ func (s *recordSettings) close(depth int) bool {
 
 func settingsFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
+	if role := textRecordRole(w); role != 0 {
+		x[coreSemanticDims+2+role] = 1
+		return x
+	}
 	var s recordSettings
 	if verifyRecord(w, &s) {
 		x[coreSemanticDims] = 1
@@ -235,7 +239,11 @@ func settingsVote(w *morpheme.Workspace, slot int) bool {
 	mv := w.ProjectContentVector()
 	x := settingsFeatures(w, &mv)
 	log, endpoint := x[coreSemanticDims+1] != 0, x[coreSemanticDims+2] != 0
-	if log == endpoint || log != (slot == DimPrimSensitivePath) || endpoint != (slot == DimPrimSSRFNetScheme) {
+	if slot == Dim2xSubCRLFHeaderSplit {
+		if x[coreSemanticDims+3] == 0 {
+			return false
+		}
+	} else if log == endpoint || log != (slot == DimPrimSensitivePath) || endpoint != (slot == DimPrimSSRFNetScheme) {
 		return false
 	}
 	label, p := (*familyTrace)(nil).inferProjected(&x, settingsWeights[:])
@@ -259,7 +267,7 @@ func loneRecordSignal(v *PVec2x, slot int) bool {
 		}
 	}
 	for i := Dim2xShortProbeRisk; i <= Dim2xSubURLAuthorityRisk; i++ {
-		if i == Dim2xSubURLAuthorityRisk && slot == DimPrimSSRFNetScheme {
+		if i == slot || i == Dim2xSubURLAuthorityRisk && slot == DimPrimSSRFNetScheme {
 			continue
 		}
 		if v[i] > 0 {

@@ -16,6 +16,7 @@ type laneState struct {
 	arguments   ArgumentList
 	literals    literalState
 	strings     stringTable
+	lines       lineLayout
 	fences      fenceState
 	sequences   sequenceState
 	method      MemberCall
@@ -181,6 +182,7 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.projection = src.projection
 	dst.calls = src.calls
 	dst.application = src.application
+	dst.lines = src.lines
 	dst.literals = src.literals
 	dst.fences = src.fences
 	dst.sequences = src.sequences
@@ -251,6 +253,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.sequences.next, ln.sequences.count, ln.sequences.relation = 0, 0, CompositeAtom{}
 	ln.sequences.tail.RawEnd = 0
 	ln.strings.count = 0
+	ln.lines = lineLayout{}
 	if !active {
 		ln.totalAtoms = 0
 		ln.totalBounds = 0
