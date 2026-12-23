@@ -24,6 +24,18 @@ func remoteFile(w []byte, suffixes ...string) bool {
 		return false
 	}
 	rest, ok := networkReference(w)
+	// A typed file operand can live on an unqualified intranet host.
+	// Do not extend generic links or transfer destinations to such names.
+	if !ok && len(suffixes) > 0 {
+		i := 7
+		if w[4] == 's' || w[4] == 'S' {
+			i++
+		}
+		host, _, slash := takeOperand(w[i:], '/')
+		if slash && len(host) <= 63 && nativeName(host) && findByte(host, '.') < 0 && host[len(host)-1] != '-' {
+			rest, ok = w[i+len(host):], true
+		}
+	}
 	if !ok || len(rest) < 2 || rest[0] != '/' {
 		return false
 	}

@@ -33,6 +33,9 @@ func scalarProduct(b []byte) bool {
 }
 
 func scalarCue(b []byte, m *[4]uint64) bool {
+	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && m[0]&(1<<' '|1<<'\t') != 0 {
+		return true
+	}
 	if len(b) >= 12 && len(b) <= 8192 && m[1]&(1<<('|'&63)) != 0 {
 		return true
 	}
@@ -145,6 +148,9 @@ func nativeProgramPath(b []byte) bool {
 }
 
 func proveScalar(b []byte) scalarProof {
+	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
+		return scalarProof{ClassCMDi, "execution_option"}
+	}
 	if len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
 		return scalarProof{ClassXSS, "script_destination"}
 	}

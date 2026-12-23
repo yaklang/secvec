@@ -154,7 +154,8 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	}
 	switch ch {
 	case '\'', '"':
-		if i != s.start && !(s.phase == launchArguments && ch == '"' && (b[i-1] == ':' || b[i-1] == '=')) {
+		if i != s.start && !(s.phase == launchArguments && (ch == '"' && (b[i-1] == ':' || b[i-1] == '=') ||
+			s.args.posix && b[i-1] == '=')) {
 			return false
 		}
 		s.quote = ch
@@ -516,6 +517,10 @@ func (s *launchState) word(b, w []byte) bool {
 			if string(w) != "-r" {
 				return false
 			}
+		case "node":
+			if string(w) != "-e" && string(w) != "--eval" {
+				return false
+			}
 		default:
 			if string(w) != "-e" {
 				return false
@@ -533,7 +538,7 @@ func (s *launchState) word(b, w []byte) bool {
 			s.shellHead(w, quoted)
 			return true
 		case "windows":
-			return s.beginNative(w, true)
+			return s.beginNative(w, true) || shellOperation(w)
 		default:
 			s.role = launchProcess
 			return s.script.found && s.script.depth == 0 && s.script.quote == 0

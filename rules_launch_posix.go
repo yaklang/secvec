@@ -163,7 +163,8 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 					continue
 				}
 			}
-			if shellOperation(arg) || stagedFile(arg) {
+			arg = unquoteOperand(arg)
+			if shellOperation(arg) || stagedFile(arg) || stagedMutation(arg) {
 				return true
 			}
 		}

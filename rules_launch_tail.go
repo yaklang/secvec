@@ -25,15 +25,15 @@ func interruptedOperation(b []byte) bool {
 		return false
 	}
 	if b[0] == 0x60 && b[len(b)-1] == 0x60 {
-		return shellOperation(b[1 : len(b)-1])
+		return substitutedOperation(b[1 : len(b)-1])
 	}
 	if b[0] == '$' && b[1] == '(' && b[len(b)-1] == ')' {
-		return shellOperation(b[2 : len(b)-1])
+		return substitutedOperation(b[2 : len(b)-1])
 	}
 
 	i := 0
 	for i < len(b) && b[i] != ';' && b[i] != '|' && b[i] != '&' && b[i] != '\r' && b[i] != '\n' {
-		if !sqlNameByte(b[i]) && b[i] != '.' && b[i] != ' ' && b[i] != '\t' && b[i] != '\'' && b[i] != '"' {
+		if !sqlNameByte(b[i]) && b[i] != '.' && b[i] != '-' && b[i] != ' ' && b[i] != '\t' && b[i] != '\'' && b[i] != '"' {
 			return false
 		}
 		i++
@@ -56,7 +56,11 @@ func interruptedOperation(b []byte) bool {
 	if len(prefix) == 0 && (sep == ';' || sep == '|' || double) && separatedProgram(tail) {
 		return true
 	}
-	if !shellOperation(tail) && !delayOperation(tail) && !nativeStatus(tail) {
+	// A launcher with its operands has the same semantics after a
+	// separator as at the start of a field. A bare status noun still
+	// needs the stricter prefix and separator checks below.
+	invocation := appliedOperation(tail)
+	if !invocation && !shellOperation(tail) && !delayOperation(tail) && !nativeStatus(tail) {
 		return false
 	}
 	if len(prefix) == 0 {
@@ -76,6 +80,15 @@ func interruptedOperation(b []byte) bool {
 		}
 		a, err := netip.ParseAddr(string(prefix))
 		return err == nil && a.Is4()
+	}
+	if invocation && nativeName(prefix) {
+		return true
+	}
+	if sep == ';' && nativeName(prefix) {
+		_, args := programWord(tail)
+		if len(args) > 0 && (args[0] == '-' || args[0] == '/') && shellOperation(tail) {
+			return true
+		}
 	}
 	if !isASCIIAlphaByte(prefix[0]) || sep == '&' && !double {
 		return false
