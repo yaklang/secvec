@@ -39,7 +39,10 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// normalized track. Only a declared JSON value can use this hint.
 	if m.container == httpJSON && st.RawByteMask[1]&(1<<('\\'-64)) != 0 {
 		gate.interruption = true
-		gate.projection = gate.projection || st.QuotesSingle > 0 && st.Freq[','] != 0
+		// The JSON reader has already accounted for layout-only
+		// escapes. A remaining escape can change a structural word.
+		nonLayout := m.layoutEscapes == 0 || st.Backslashes > int(m.layoutEscapes)
+		gate.projection = gate.projection || nonLayout && st.RawByteMask[0]&(1<<'*'|1<<',') != 0 || st.QuotesSingle > 0 && st.Freq[','] != 0
 	}
 	// Width folding happens before field selection. Bind its inverse to
 	// this exact value (never search by contents). The sidecar must see

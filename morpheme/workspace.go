@@ -132,7 +132,7 @@ func (w *Workspace) Reset(cfg Config) {
 }
 
 func (w *Workspace) isDerivedTriggerByte(b byte) bool {
-	if b >= 0x80 || b == '%' || b == '\\' || b == '&' {
+	if b >= 0x80 || b == '%' || b == '\\' || b == '&' || b == '\b' || b == 0x1b {
 		return true
 	}
 	if b == '+' && (w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm) {

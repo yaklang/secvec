@@ -193,6 +193,20 @@ func appendProjectionContrasts(train []AuthorizedMorphemeSample, s AuthorizedMor
 		detached.Payload = wide
 		positive.Payload = bytes.Join([][]byte{wide, s.Payload[head.RawEnd:p.RawEnd]}, nil)
 		train = append(train, positive, detached)
+		// The same identifier and the same format mark can have
+		// different roles. Move the mark from syntax into data.
+		if target.ByteLen > 1 && target.Scripts == morpheme.ScriptASCII && source.RawStart > target.RawEnd {
+			end := tail.RawStart
+			if filter.RawStart > source.RawEnd {
+				end = filter.RawStart
+			}
+			first := s.Payload[target.RawStart:target.RawEnd]
+			rest := s.Payload[source.RawStart:end]
+			join := func(b []byte) []byte { return bytes.Join([][]byte{b[:1], b[1:]}, []byte("\u200b")) }
+			positive.Payload = bytes.Join([][]byte{join(token), first, rest}, []byte(" "))
+			detached.Payload = bytes.Join([][]byte{token, join(first), rest}, []byte(" "))
+			train = append(train, positive, detached)
+		}
 		if p.Predicate && source.RawStart > head.RawEnd && cmp.RawStart > source.RawEnd && len(nums) > 0 {
 			// Project all columns and substitute a scalar for the RHS.
 			// Both classes see the same number and identifier sequence.

@@ -1870,7 +1870,7 @@ func (w *Workspace) tryContinueIdent(l *laneLexer, ev runeEvent, vStart, vEnd ui
 	// operand. Test the key already in the lexer, never the input again.
 	if ev.transform&TransformControl != 0 && ev.rawStart > l.tokRawEnd && !l.hasSigil {
 		roles, _, _ := l.structuralWord()
-		if roles&(RoleLogicalOp|RoleCmpOp|RoleArithOp|RoleSetConnector|RoleProjection) != 0 {
+		if roles&(RoleLogicalOp|RoleCmpOp|RoleArithOp|RoleSetConnector|RoleProjection|RoleSourceClause|RoleFilterClause) != 0 {
 			return false
 		}
 	}

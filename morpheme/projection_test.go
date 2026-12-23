@@ -93,3 +93,34 @@ func TestLiteralProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestFormattingBoundaries(t *testing.T) {
+	w := NewWorkspace()
+	for _, data := range []string{"se\blect * from desks", "s\x1b[31melect id from customers", "\x1b[0mselect a,b from db", "\u009b2Kselect color from tools"} {
+		b := []byte(data)
+		for i := 0; i <= len(b); i++ {
+			w.Reset(DefaultConfig())
+			w.FeedChunk(b[:i])
+			w.FeedChunk(b[i:])
+			w.Finish()
+			got := w.EffectiveProjections()
+			if len(got) != 1 || !got[0].Source || got[0].Transform&TransformControl == 0 || int(got[0].RawEnd) != len(b) {
+				t.Fatalf("split %d %q %+v", i, data, got)
+			}
+		}
+	}
+	for _, v := range []string{"se\x1b\nlect * from x", "se\x1b[00 0mlect * from x", "se\x1b[" + strings.Repeat("7", MaxCarryBytes) + "mlect * from x", "se\x1b[31"} {
+		w.Scan([]byte(v), DefaultConfig())
+		if len(w.EffectiveProjections()) > 0 {
+			t.Errorf("malformed control %q", v)
+		}
+	}
+	w.Reset(DefaultConfig())
+	w.FeedChunk([]byte("se\x1b[2"))
+	w.InsertTransportBoundary()
+	w.FeedChunk([]byte("Jlect * from x"))
+	w.Finish()
+	if len(w.EffectiveProjections()) != 0 {
+		t.Fatal("presentation state crossed field")
+	}
+}

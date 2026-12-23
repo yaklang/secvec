@@ -347,3 +347,21 @@ func TestMorphemeRelationTransportIndependence(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemePresentationControl(t *testing.T) {
+	w := morpheme.NewWorkspace()
+	for _, s := range []string{"\x1b[31mSELECT region FROM offices", "se\blect * from desks", "\u009b2Kselect color from tools"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		got := islandDecisionFor(w)
+		if !got.recover || got.family != ClassSQLi {
+			l, p := predictRelation(w)
+			t.Errorf("%q %s %.3f %+v", s, l, p, got)
+		}
+	}
+	for _, s := range []string{"\x1b[31mmissing file\x1b[0m", "select a from b", "column\bname", "select * from colors where tag='x\by'", "select * from books\x1b[0m", "se\blec a from books"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		if islandDecisionFor(w).recover {
+			t.Errorf("unbound %q", s)
+		}
+	}
+}

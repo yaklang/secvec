@@ -94,14 +94,19 @@ func (p *projectionState) accept(a Atom) {
 }
 
 func (p *Projection) mark(b BoundaryEvidence, a Atom) {
-	p.Gap |= b.EffectiveKindMask()
-	p.Transform |= b.Transform
 	if a.Roles&(RoleProjection|RoleSetConnector|RoleSourceClause|RoleFilterClause) != 0 {
 		p.Transform |= a.Transform
+		if a.Flags&AtomFlagNonASCII != 0 {
+			p.Transform |= TransformUnicodeCompat
+		}
+	} else if a.Transform&TransformControl != 0 {
+		// The lexer also annotates the leading gap for a control
+		// inside a token. It belongs to the value, not the clause.
+		b.KindMask &^= BoundControlChar
+		b.Transform &^= a.Transform
 	}
-	if a.Flags&AtomFlagNonASCII != 0 && a.Roles&(RoleProjection|RoleSetConnector|RoleSourceClause|RoleFilterClause) != 0 {
-		p.Transform |= TransformUnicodeCompat
-	}
+	p.Gap |= b.EffectiveKindMask()
+	p.Transform |= b.Transform
 }
 
 func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {

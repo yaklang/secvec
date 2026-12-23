@@ -19,7 +19,7 @@ const (
 	baseIslandDims  = coreSemanticDims + 13
 	callIslandDims  = baseIslandDims + 1
 	attributionDims = callIslandDims + 6
-	islandDims      = attributionDims + 4
+	islandDims      = attributionDims + 5
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -106,6 +106,9 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 		}
 		if projectedText(g) {
 			v[22] = 1
+		}
+		if g.Source && g.Transform&morpheme.TransformControl != 0 {
+			v[24] = 1
 		}
 	}
 	if scalarNotation(w) != notationNone {
@@ -201,7 +204,7 @@ func boundProjection(g morpheme.Projection) bool {
 	if !markedProjection(g) {
 		return false
 	}
-	return g.Connector && g.Edge != morpheme.AtomNone ||
+	return g.Connector && g.Edge != morpheme.AtomNone || g.Source && g.Transform&morpheme.TransformControl != 0 ||
 		g.Terminated && (g.List || g.Source) || g.Source && g.Predicate
 }
 

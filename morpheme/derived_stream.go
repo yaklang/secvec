@@ -14,10 +14,13 @@ type derivedDecoder struct {
 	u8             utf8StreamState
 	declaredOnly   bool
 	pendingControl TransformMask
+	presentation   [MaxCarryBytes]runeEvent
+	presentationN  uint8
 }
 
 func (dd *derivedDecoder) reset(mode InputMode, hypothesis bool, maxBytes uint32) {
 	dd.drv.reset(mode, hypothesis, maxBytes)
+	dd.presentationN = 0
 	dd.pendingControl = 0
 	dd.pct = pctUTF8State{}
 	dd.u8.reset()
@@ -102,7 +105,53 @@ func (dd *derivedDecoder) feedPercentByte(decodedByte byte, rawStart, rawEnd uin
 	}
 }
 
+// Only the effective view can elide a formatting control. The raw
+// lane retains all events. A complete CSI has a leader, optional
+// parameters and a final byte. An incomplete sequence is literal, and
+// the bounded pending events are never read across a transport flush.
 func (dd *derivedDecoder) emitFolded(ev runeEvent, emit func(runeEvent)) {
+	if n := int(dd.presentationN); n > 0 {
+		wantBracket := n == 1 && dd.presentation[0].r == 0x1b
+		switch {
+		case ev.validUTF8 && !wantBracket && ev.r >= 0x40 && ev.r <= 0x7e:
+			dd.drv.changed = true
+			dd.pendingControl |= TransformControl | ev.transform | dd.hypMask()
+			for _, p := range dd.presentation[:n] {
+				dd.pendingControl |= p.transform
+			}
+			dd.presentationN = 0
+			return
+		case ev.validUTF8 && n < len(dd.presentation) && (wantBracket && ev.r == '[' || !wantBracket && ev.r >= 0x30 && ev.r <= 0x3f):
+			dd.presentation[n] = ev
+			dd.presentationN++
+			return
+		default:
+			dd.flushPresentation(emit)
+		}
+	}
+	if ev.validUTF8 {
+		switch ev.r {
+		case 0x1b, 0x9b:
+			dd.presentation[0] = ev
+			dd.presentationN = 1
+			return
+		case '\b':
+			dd.drv.changed = true
+			dd.pendingControl |= ev.transform | TransformControl | dd.hypMask()
+			return
+		}
+	}
+	dd.emitVisible(ev, emit)
+}
+
+func (dd *derivedDecoder) flushPresentation(emit func(runeEvent)) {
+	for _, p := range dd.presentation[:dd.presentationN] {
+		dd.emitVisible(p, emit)
+	}
+	dd.presentationN = 0
+}
+
+func (dd *derivedDecoder) emitVisible(ev runeEvent, emit func(runeEvent)) {
 	if dd.drv.overflowed {
 		return
 	}
@@ -435,6 +484,7 @@ func (dd *derivedDecoder) flushLiteralEntity(emit func(runeEvent)) {
 // flushEOF flushes any incomplete UTF-8 or trailing incomplete escape at stream end.
 // Returns true if an escape or UTF-8 sequence was truncated at EOF.
 func (dd *derivedDecoder) flushEOF(emit func(runeEvent)) bool {
+	defer dd.flushPresentation(emit)
 	truncated := dd.u8.flushEOF(func(ev runeEvent) {
 		dd.feedRawRune(ev, emit)
 	})
