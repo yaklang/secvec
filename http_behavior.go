@@ -417,7 +417,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// tag, a call or an assignment. JSON escapes can introduce any
 		// of these on the private field view.
 		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*'
-		if (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
+		if !sc.HasFlag(w.engine.flags.templateRuntime) && (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
@@ -503,7 +503,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	// account for it. Retain the escape check for all other productions.
 	literalPercent := f.loc == LocBody && (m.container == httpJSON || m.container == httpMultipart) && st.URLEncBytes == 0
 	if !m.literal && st.NullBytes == 0 && !st.HasFences && (m.invalidEscapes == 0 || literalPercent) {
-		if tr, ok := templateProductTrack(sc, &w.engine.flags); ok {
+		if tr, role := templateOperationTrack(sc, &w.engine.flags); role != "" {
 			return HTTPBehaviorTemplateProbe, tr
 		}
 	}
@@ -646,8 +646,8 @@ func escapedJSONProof(raw []byte) scalarProof {
 	if !ok || len(b) >= len(raw) {
 		return scalarProof{}
 	}
-	if yes, _ := scalarTemplateProduct(b); yes {
-		return scalarProof{ClassSSTI, "template_arithmetic"}
+	if role, _ := scalarTemplate(b); role != "" {
+		return scalarProof{ClassSSTI, role}
 	}
 	if completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "inline_process"}

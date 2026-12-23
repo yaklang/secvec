@@ -204,7 +204,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 				s.locateNumericSQL(&result)
 			}
 			if !result.Alert || !result.Evidence.Localized || result.Family == ClassSSTI {
-				s.locateTemplateProduct(&result)
+				s.locateTemplateOperation(&result)
 			}
 			if raw[0] == '<' && (!result.Alert || result.Family == ClassXSS || result.Family == ClassPromptInjection) {
 				s.locateScript(&result)

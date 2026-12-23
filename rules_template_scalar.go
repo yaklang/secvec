@@ -66,45 +66,73 @@ func templateScalarCandidate(ctx *ragel.ActionCtx) bool {
 
 // Only a private, whole expression may use compatibility punctuation.
 // A successful projection is positive evidence, never a data exception.
-func scalarTemplateProduct(b []byte) (bool, bool) {
+func scalarTemplate(b []byte) (string, bool) {
 	if len(b) > maxNumericView {
-		return false, false
+		return "", false
 	}
 	b = trimScalar(b)
-	if expr, ok := templateBody(b); ok && templateProduct(expr, 1) {
-		return true, false
+	if role := templateOperation(b); role != "" {
+		return role, false
 	}
 	var tmp [maxNumericView]byte
 	n := foldScalarSyntax(b, &tmp, false)
 	if n == 0 {
-		return false, false
+		return "", false
 	}
-	expr, ok := templateBody(trimScalar(tmp[:n]))
-	return ok && templateProduct(expr, 1), true
+	return templateOperation(trimScalar(tmp[:n])), true
+}
+
+func templateOperation(b []byte) string {
+	expr, ok := templateBody(b)
+	if !ok {
+		return ""
+	}
+	if templateProduct(expr, 1) {
+		return "template_arithmetic"
+	}
+	if templateRuntime(expr, operandStarts(b, "{{")) {
+		return "template_runtime"
+	}
+	return ""
 }
 
 func (d *docContextTrackState) templateScalar(ctx *ragel.ActionCtx) {
 	if !templateScalarCandidate(ctx) {
 		return
 	}
-	if yes, converted := scalarTemplateProduct(ctx.TrackBytes()); yes {
+	role, converted := scalarTemplate(ctx.TrackBytes())
+	switch role {
+	case "template_arithmetic":
 		ctx.SetFlag(d.spec.flags.templateProduct)
 		ctx.SetSlotMax(d.spec.slots.arithProbeScore, 90)
-		if converted {
-			ctx.SetFlag(d.spec.flags.templateFolded)
-		}
+	case "template_runtime":
+		ctx.SetFlag(d.spec.flags.templateRuntime)
+	default:
+		return
+	}
+	if converted {
+		ctx.SetFlag(d.spec.flags.templateFolded)
 	}
 }
 
-func templateProductTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, bool) {
-	if sc.TrackHasFlag(ragel.TrackRaw, f.templateProduct) {
-		if sc.TrackHasFlag(ragel.TrackRaw, f.templateFolded) {
-			return ragel.TrackDecoded, true
+func templateOperationTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, string) {
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !sc.Stats.HasDecoded {
+			break
 		}
-		return ragel.TrackRaw, true
+		role := ""
+		switch {
+		case sc.TrackHasFlag(tr, f.templateProduct):
+			role = "template_arithmetic"
+		case sc.TrackHasFlag(tr, f.templateRuntime):
+			role = "template_runtime"
+		default:
+			continue
+		}
+		if sc.TrackHasFlag(tr, f.templateFolded) {
+			return ragel.TrackDecoded, role
+		}
+		return tr, role
 	}
-	if sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.templateProduct) {
-		return ragel.TrackDecoded, true
-	}
-	return 0, false
+	return 0, ""
 }

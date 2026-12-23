@@ -10,7 +10,7 @@ func TestTemplateScalarFieldScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"{{2*4}}", "﹛﹛１７＊６﹜﹜", "＃｛5*'2'｝", "%{13*28}", "<%= 12*4 %>"} {
+	for _, s := range []string{"{{2*4}}", "﹛﹛１７＊６﹜﹜", "＃｛5*'2'｝", "%{13*28}", "<%= 12*4 %>", "{{ config.keys() }}", "{{request.environ}}", "<%= process.env %>"} {
 		for i, raw := range scalarRequests(s)[:4] {
 			r, sh, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete})
 			if err != nil || !r.Alert || r.Evidence.Kind != HTTPBehaviorTemplateProbe || sh.WouldBlock() {

@@ -378,14 +378,14 @@ func (s *payloadStream) documentWitness(r *PayloadDetection) bool {
 	return strong
 }
 
-func (s *payloadStream) locateTemplateProduct(r *PayloadDetection) {
-	tr, ok := templateProductTrack(s.ws.sc, &s.engine.flags)
-	if !ok || r.Prediction.AllowlistVetoed || s.sum.benignSerialized || s.sum.inCodeFence || s.ws.sc.Stats.HasFences || s.ws.sc.Stats.NullBytes != 0 ||
+func (s *payloadStream) locateTemplateOperation(r *PayloadDetection) {
+	tr, role := templateOperationTrack(s.ws.sc, &s.engine.flags)
+	if role == "" || r.Prediction.AllowlistVetoed || s.sum.benignSerialized || s.sum.inCodeFence || s.ws.sc.Stats.HasFences || s.ws.sc.Stats.NullBytes != 0 ||
 		len(s.bytes) != len(s.raw) || s.ws.sc.Stats.BytesTotal != len(s.lexicalBytes()) {
 		return
 	}
 	if !r.Alert || r.Family != ClassSSTI {
 		r.Alert, r.Review, r.Family, r.Risk, r.Source = true, false, ClassSSTI, 1, PayloadFromBehavior
 	}
-	r.Evidence = PayloadMatch{ByteEnd: len(s.raw), Localized: true, DominantChain: "template_arithmetic", Decoded: tr == ragel.TrackDecoded || s.ws.mathFoldCount != 0}
+	r.Evidence = PayloadMatch{ByteEnd: len(s.raw), Localized: true, DominantChain: role, Decoded: tr == ragel.TrackDecoded || s.ws.mathFoldCount != 0}
 }

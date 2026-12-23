@@ -12,7 +12,7 @@ import (
 // recognizer. The active track of a decoded segment can differ from raw.
 func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
-		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment,
+		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment, f.templateRuntime,
 		f.openAPIRef, f.systemdUnit, f.xmlNsScriptSink, f.inlineTagOnEvent,
 		f.schemeRelJS, f.urlAuthCue, f.openRedirHint, f.hasEncNewline, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot,
@@ -25,7 +25,7 @@ func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 // corroborate an HTTP scalar primitive even when no attack chain completed.
 func corroboratedFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
-		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment,
+		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment, f.templateRuntime,
 		f.xmlNsScriptSink, f.inlineTagOnEvent, f.hardXSS, f.vbsOrDataHTML,
 		f.schemeRelJS, f.hasEncNewline, f.crlfSynthHeader, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot, f.dotDotSlash, f.hasDotDotSlash, f.tripleDotDot,
@@ -373,6 +373,9 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	// 34: prim_template_expr, 72: sub_jndi_lookup, 73: sub_ssti_engine
 	jndiScore := getChain(ids.jndiLookup)
 	sstiScore := maxF32(maxF32(getChain(ids.sstiExprGadget), getChain(ids.sstiReflect)), arithProbe)
+	if has(flags.templateRuntime) {
+		sstiScore = maxF32(sstiScore, .92)
+	}
 	if sstiScore > 0 && getChain(ids.sstiReflect) == 0 {
 		if has(flags.styleDoubleBrace) {
 			sstiScore = 0
