@@ -19,7 +19,7 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 }
 
 type islandView struct {
-	transfer, hypothesis, operand, compact bool
+	transfer, hypothesis, operand, compact, columns bool
 }
 
 func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
@@ -32,6 +32,9 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	cfg.HypothesisDecode = view.hypothesis
 	cfg.DeclaredOnly = mode != morpheme.ModePayload
 	w.Reset(cfg)
+	if view.columns && !view.hypothesis {
+		w.ObserveColumns()
+	}
 	if view.transfer && !view.hypothesis {
 		w.ObserveTextTransfer()
 	}
@@ -52,6 +55,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 // together, never operation or field evidence. This permits predicates
 // that straddle a physical document cut.
 type islandGate struct {
+	mapping                                                                         bool
 	edge, comparison, numeric, wide, deep, fenced, structured, clause               bool
 	interruption, projection, invocation, qualified, filter, indexed                bool
 	sourceDocument, sequence, method, transfer, dispatch, members, message, escaped bool
@@ -59,6 +63,7 @@ type islandGate struct {
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.transfer = g.transfer || transferShape(st)
+	g.mapping = g.mapping || mappingShape(st)
 	const edges = 1<<'\'' | 1<<'"' | 1<<')'
 	const cmp = 1<<'=' | 1<<'>' | 1<<'<'
 	mask := st.RawByteMask[0] | st.NormByteMask[0]
@@ -468,11 +473,12 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		(r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (r.Family == ClassCRLF || r.Family == ClassPathTraversal) &&
 		s.ws.sc.Stats.RawByteMask[0]&(1<<','|1<<';') != 0 && !s.sum.hardExploit && !s.hasNonDeserHardPrimitive() &&
 		s.vector[Dim2xSubCRLFHeaderSplit] == 0 && s.vector[DimPrimSensitivePath] == 0
-	structure := (gate.members || gate.message || gate.escaped) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
+	mapping := gate.mapping && !gate.sourceDocument && !r.Review
+	structure := (gate.members || gate.message || gate.escaped || mapping) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
 	if !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && gate.escaped})
+	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && gate.escaped, columns: structure && mapping})
 	if w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
@@ -548,6 +554,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		if gate.members {
 			d = recordConflict(w)
 		}
+		if mapping && !d.recover {
+			d = mappedExtension(w)
+		}
 		if gate.message && !r.Review && !d.recover {
 			d = messageConflict(w)
 		}
@@ -590,7 +599,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	r.ContextRequired = d.contextual
 	r.ConfusableName = d.visual
 	r.Source = PayloadFromBehavior
-	if d.family == ClassHPP || d.family == ClassJSONParser || d.family == ClassHTTPSmuggling {
+	if d.family == ClassHPP || d.family == ClassJSONParser || d.family == ClassHTTPSmuggling || d.family == ClassFileUpload {
 		r.Source = PayloadFromStructure
 	}
 	r.Risk = d.strength

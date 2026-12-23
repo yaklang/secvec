@@ -42,8 +42,8 @@ type ClassMeta struct {
 // Note: ClassBenignContact is consolidated into ClassBenignURIPath pre-GA to eliminate
 // email/URI overlap and make room for dedicated JS/Code, Rich-Article/HTML, and Crawler/Bot anchors.
 const (
-	// ClassHPP identifies a verified parameter conflict. Its detection
-	// has no row in the fixed payload model or its training roster.
+	// Structural families have no row in the fixed payload model or its training roster.
+	ClassFileUpload       = "AtkFileUpload"
 	ClassHPP              = "AtkHPP"
 	ClassJSONParser       = "AtkJSONParser"
 	ClassHTTPSmuggling    = "AtkHTTPSmuggling"
@@ -211,6 +211,11 @@ var builtinTaxonomy = map[string]ClassMeta{
 		Name: ClassJSONParser, CNName: "JSON 成员写入冲突", Category: "attack", IsAttack: true, Severity: 2,
 		Description:   "Conflicting scalar values under identical or visually confusable JSON names",
 		CNDescription: "同一对象内的同名或近形成员具有相互冲突的值，需确认解析器和业务的处理方式",
+	},
+	ClassFileUpload: {
+		Name: ClassFileUpload, CNName: "上传内容中的执行映射", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "A complete server configuration associates an extension with an executable handler",
+		CNDescription: "配置将文件后缀绑定到执行处理程序，需另行确认上传目的与解释环境",
 	},
 	ClassHPP: {
 		Name: ClassHPP, CNName: "参数写入冲突", Category: "attack", IsAttack: true, Severity: 2,

@@ -8,7 +8,7 @@ import (
 )
 
 // Keep structural labels separate from the learned classifier rows.
-var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling}
+var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling, ClassFileUpload}
 
 func (a fieldIsland) family() string {
 	if int(a.label) > len(islandWeights) {
@@ -42,8 +42,7 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 	c := &w.context
 	// A single declared URL decoding can restore all line breaks,
 	// spaces and slashes of a document. No speculative view can explain it.
-	declared := !m.conflict && m.layers <= 1 &&
-		(!m.unstable || st.URLEncBytes > 0 && (f.loc == LocQuery || m.container == httpForm))
+	declared := declaredRecord(f, m, st)
 	log := declared && loneRecordSignal(v, DimPrimSensitivePath)
 	text := declared && loneRecordSignal(v, Dim2xSubCRLFHeaderSplit)
 	if !text && !log && (m.unstable || !loneRecordSignal(v, Dim2xFormatProtoAnomaly)) || (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
@@ -55,7 +54,7 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 	if !wholeHTTPArgument(raw, f, m, st) {
 		return nil, 0
 	}
-	x := w.embed.islands.read(raw, fieldMode(f.loc, m.container))
+	x := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{columns: mappingInput(f, m, st)})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return x, 0
@@ -110,6 +109,10 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		return
 	}
 	raw := w.frame.batch.rawSlices[index]
+	if m.fileContent {
+		w.observeFileMapping(index, f, m, raw, st)
+		return
+	}
 	pattern := m.residual || m.invalidEscapes != 0
 	if pattern {
 		if c.evidence.Kind != 0 || w.budget.fold.original != nil || !literalPercentCandidate(f, m, st) || !wholeScalarField(raw, f, m, st) {
@@ -129,6 +132,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// normalized track. Only a declared JSON value can use this hint.
 	if m.container == httpJSON && st.RawByteMask[1]&(1<<('\\'-64)) != 0 {
 		gate.interruption = true
+		gate.mapping = gate.mapping || m.layoutEscapes > 0 && mappingTrack(st.RawTrim, st.RawByteMask, true)
 		// The JSON reader has already accounted for layout-only
 		// escapes. A remaining escape can change a structural word.
 		nonLayout := m.layoutEscapes == 0 || st.Backslashes > int(m.layoutEscapes)
@@ -154,7 +158,8 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	compact := x == nil && !pattern && !escaped && !transfer && wireBase == 0 && !m.conflict &&
 		c.evidence.Kind == 0 && m.layers == 2 && (f.loc == LocQuery || m.container == httpForm) &&
 		st.RawTrim.FirstByte == '%' && st.RawTrim.LastByte == '-' && len(raw) <= 3*morpheme.MaxTransferToken
-	if onlyStructure && !members && !message && !escaped && !pattern && !compact {
+	mapping := gate.mapping && !pattern && wireBase == 0 && c.evidence.Kind == 0 && mappingInput(f, m, st)
+	if onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping {
 		return
 	}
 	// The outer JSON decoder did not touch this value. Select a
@@ -166,7 +171,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
 		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped, compact: compact})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped, compact: compact, columns: mapping})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
@@ -246,6 +251,12 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		}
 	} else {
 		d = w.families.islandDecisionFor(x)
+	}
+	if !d.recover && mapping && !seen && !hypothesis {
+		if a := mappedExtension(x); a.recover && w.uploadPair(index, f, m) {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
 	}
 	if !d.recover && gate.indexed && !seen && !m.conflict && m.layers <= 1 && wireBase == 0 && !hypothesis {
 		d = assignmentDecision(x)
@@ -342,12 +353,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		d.decoded = true
 	}
 	if d.family == ClassHTTPSmuggling {
-		// A nested message is secondary to all existing field, frame
-		// and policy findings. Do not attribute another alert to it.
-		if c.messageAlert.Source == "" {
-			c.messageAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
-			c.messageDecision = d
-		}
+		w.keepRelation(index, f.loc, d)
 		return
 	}
 	w.families.accept(index, f.loc, d)
@@ -533,12 +539,12 @@ func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpField
 		return
 	}
 	if r.Alert && r.Attribution.Source == HTTPAlertConfirmation && !r.Incomplete && !r.Review && r.PolicyViolation == 0 && r.Resolution == 0 &&
-		c.messageAlert.Source != "" && r.Attribution.Location == c.messageAlert.Location && r.Attribution.Index == c.messageAlert.Index && uint(r.Attribution.Index) < uint(len(fields)) {
+		c.relationDecision.family == ClassHTTPSmuggling && c.relationAlert.Source != "" && r.Attribution.Location == c.relationAlert.Location && r.Attribution.Index == c.relationAlert.Index && uint(r.Attribution.Index) < uint(len(fields)) {
 		// Fill only the confirmed field. Neither the shadow classifier
 		// nor the score policy may consume an explanation as evidence.
 		f := &fields[r.Attribution.Index]
 		if f.island.label == 0 && f.island.end == 0 {
-			f.keepIsland(c.messageDecision)
+			f.keepIsland(c.relationDecision)
 			f.island.explanation = true
 		}
 	}
@@ -547,9 +553,9 @@ func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpField
 	}
 	if c.islandAlert.Source != "" {
 		r.Attribution = c.islandAlert
-	} else if c.messageAlert.Source != "" && !r.Review && uint(c.messageAlert.Index) < uint(len(fields)) {
-		fields[c.messageAlert.Index].keepIsland(c.messageDecision)
-		r.Attribution = c.messageAlert
+	} else if c.relationAlert.Source != "" && !r.Review && uint(c.relationAlert.Index) < uint(len(fields)) {
+		fields[c.relationAlert.Index].keepIsland(c.relationDecision)
+		r.Attribution = c.relationAlert
 	} else {
 		return
 	}

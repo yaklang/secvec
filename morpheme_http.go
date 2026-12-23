@@ -109,7 +109,14 @@ func (e *ExperimentalMorphemeEngine) TraceHTTPInto(raw []byte, w *HTTPRegionWork
 	trace := w.endTrace(&r, err)
 	var fields []MorphemeHTTPField
 	for i, t := range trace {
-		if i >= len(w.resultSpans) || i >= len(w.views.fields) || !morphemeParameter(t.Location, &w.views.fields[i]) {
+		if i >= len(w.resultSpans) || i >= len(w.views.fields) {
+			continue
+		}
+		// An attachment is visible to this diagnostic only when it
+		// already owns the winning, complete structural observation.
+		file := w.views.fields[i].fileContent && t.Location == LocBody && out.Family == ClassFileUpload &&
+			out.Alert && out.Coverage.Complete && out.Evidence.Localized && out.Evidence.Field != nil && out.Evidence.Field.Index == i
+		if !file && !morphemeParameter(t.Location, &w.views.fields[i]) {
 			continue
 		}
 		// A parsed suffix with conflicting framing is not a complete
