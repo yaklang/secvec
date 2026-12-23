@@ -202,6 +202,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			pendingGhost, hasPendingGhost = gm, gm.behavior != 0
 		}
 	}
+	var observed HTTPBehavior
 	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
 		mask, data := &st.RawByteMask, w.frame.batch.rawSlices[index]
 		if tr == ragel.TrackDecoded {
@@ -226,6 +227,9 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 				kind = HTTPBehaviorActiveMarkup
 			}
 		}
+		if observed != 0 && kind != observed {
+			return
+		}
 		if kind != 0 {
 			basis := behaviorBasis(sc, w.engine, tr, kind, f.loc, data)
 			tier := httpBehaviorTier(kind, basis)
@@ -236,8 +240,19 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 					w.values.basis = basis
 				}
 			}
+			// A raw observation can precede a complete relation on the
+			// decoded track. Require an independent match of the same
+			// behavior there. Replace the entire witness, never its basis
+			// alone. A tie keeps the original track.
+			if tr == ragel.TrackRaw && basis == HTTPBasisUnknown {
+				observed = kind
+				continue
+			}
 			return
 		}
+	}
+	if observed != 0 {
+		return
 	}
 	if meta.argument != 0 {
 		if kind, field, state := argumentBehavior(sc, f, meta); kind != 0 {
