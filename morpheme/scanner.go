@@ -99,7 +99,10 @@ func classifyStructuralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
 		if eqFoldSlice(foldBytes, "ilike") || eqFoldSlice(foldBytes, "rlike") {
 			return RoleKeyword | RoleCmpOp, OpLike, true
 		}
-		if eqFoldSlice(foldBytes, "union") || eqFoldSlice(foldBytes, "where") ||
+		if eqFoldSlice(foldBytes, "union") {
+			return RoleKeyword | RoleSetConnector, OpNone, true
+		}
+		if eqFoldSlice(foldBytes, "where") ||
 			eqFoldSlice(foldBytes, "order") || eqFoldSlice(foldBytes, "group") ||
 			eqFoldSlice(foldBytes, "limit") || eqFoldSlice(foldBytes, "alter") ||
 			eqFoldSlice(foldBytes, "while") || eqFoldSlice(foldBytes, "async") ||
@@ -111,7 +114,10 @@ func classifyStructuralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
 		if eqFoldSlice(foldBytes, "regexp") {
 			return RoleKeyword | RoleCmpOp, OpLike, true
 		}
-		if eqFoldSlice(foldBytes, "select") || eqFoldSlice(foldBytes, "insert") ||
+		if eqFoldSlice(foldBytes, "select") {
+			return RoleKeyword | RoleProjection, OpNone, true
+		}
+		if eqFoldSlice(foldBytes, "insert") ||
 			eqFoldSlice(foldBytes, "update") || eqFoldSlice(foldBytes, "delete") ||
 			eqFoldSlice(foldBytes, "having") || eqFoldSlice(foldBytes, "create") ||
 			eqFoldSlice(foldBytes, "return") || eqFoldSlice(foldBytes, "import") ||
@@ -279,6 +285,13 @@ func (l *laneLexer) addBoundaryRune(ev runeEvent, viewStart, viewEnd uint32, kin
 	l.pendBound.ViewEnd = viewEnd
 	if l.pendBound.KindMask&BoundWhitespace != 0 && kind&BoundWhitespace != 0 {
 		kind |= BoundWhitespaceRun
+	}
+	if ev.transform&TransformControl != 0 {
+		kind |= BoundControlChar
+		extraFlags |= BoundFlagLowersConfidence
+	}
+	if ev.transform&TransformUnicodeCompat != 0 && kind&(BoundLineBreak|BoundWhitespace) != 0 {
+		kind |= BoundUnicodeSeparator
 	}
 	l.pendBound.KindMask |= kind
 	l.pendBound.Flags |= BoundFlagExplicit | extraFlags

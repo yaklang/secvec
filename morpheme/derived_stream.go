@@ -9,14 +9,16 @@ import (
 // simultaneously with the raw UTF-8 stream, never re-reading raw buffers and preserving
 // exact [rawStart, rawEnd) intervals across arbitrary 1-byte chunk splits.
 type derivedDecoder struct {
-	drv          derivedStreamState
-	pct          pctUTF8State
-	u8           utf8StreamState
-	declaredOnly bool
+	drv            derivedStreamState
+	pct            pctUTF8State
+	u8             utf8StreamState
+	declaredOnly   bool
+	pendingControl TransformMask
 }
 
 func (dd *derivedDecoder) reset(mode InputMode, hypothesis bool, maxBytes uint32) {
 	dd.drv.reset(mode, hypothesis, maxBytes)
+	dd.pendingControl = 0
 	dd.pct = pctUTF8State{}
 	dd.u8.reset()
 }
@@ -113,7 +115,11 @@ func (dd *derivedDecoder) emitFolded(ev runeEvent, emit func(runeEvent)) {
 		// Strip zero-width & soft-hyphen splitters in derived view while marking TransformUnicodeCompat!
 		if ev.r == 0x200B || ev.r == 0x200C || ev.r == 0x200D || ev.r == 0x00AD || ev.r == 0xFEFF {
 			dd.drv.changed = true
+			dd.pendingControl |= ev.transform | TransformUnicodeCompat | TransformControl | dd.hypMask()
 			return
+		}
+		if isControlOrZeroWidth(ev.r) {
+			ev.transform |= TransformControl
 		}
 		if folded, ok := foldCompatibilityRune(ev.r); ok {
 			ev.r = folded
@@ -121,6 +127,8 @@ func (dd *derivedDecoder) emitFolded(ev runeEvent, emit func(runeEvent)) {
 			dd.drv.changed = true
 		}
 	}
+	ev.transform |= dd.pendingControl
+	dd.pendingControl = 0
 	if ev.transform != 0 {
 		dd.drv.changed = true
 	}

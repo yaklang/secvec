@@ -94,12 +94,15 @@ type CompositeAtom struct {
 // Binding ties a delimiter and the right operand to one reduction. A
 // field-wide quote count or an unrelated true comparison is not a link.
 type Binding struct {
-	Edge                     AtomKind
-	EdgeStart                uint32
-	OperandStart, OperandEnd uint32
-	OperandTruth             EvalTruth
-	Numeric                  bool
-	Terminated               bool
+	OperatorGap, OperandGap    BoundaryMask
+	OperatorStart, OperatorEnd uint32
+	LeftNumeric                bool
+	Edge                       AtomKind
+	EdgeStart                  uint32
+	OperandStart, OperandEnd   uint32
+	OperandTruth               EvalTruth
+	Numeric                    bool
+	Terminated                 bool
 }
 
 func (m FragmentMask) Has(k FragmentKind) bool { return m&fragBit(k) != 0 }
@@ -194,6 +197,7 @@ type exprStackNode struct {
 	looseOperand    bool
 	edge            delimiterEdge
 	numericRelation bool
+	before          BoundaryMask
 	member          bool
 	keyStart        uint32
 	parent          recordPrefix
@@ -311,6 +315,14 @@ func isValueAtom(a *Atom) bool {
 // processAtomAndBoundary dispatches (BoundaryEvidence, Atom) into the configured Layer-3/4/5/6 route.
 func (w *Workspace) processAtomAndBoundary(laneIdx int, bnd BoundaryEvidence, atom Atom) {
 	ln := &w.lanes[laneIdx]
+
+	// After a declared transport transform, wire punctuation is still
+	// an L1/L2 observation but no longer application syntax. The fork
+	// already owns all live prefix operands. Continue reducing exactly
+	// that view; both raw lexical and decoded resource limits stay live.
+	if laneIdx == 0 && w.cfg.DeclaredOnly && w.derived.drv.changed {
+		return
+	}
 
 	// Enforce hard transport barrier: flush & isolate previous field's partial state!
 	if bnd.BlocksReduction() {
@@ -524,6 +536,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		w.pushStackNode(laneIdx, exprStackNode{
 			itemKind: stkOperator,
 			atomKind: atom.Kind,
+			before:   bnd.EffectiveKindMask(),
 			op:       OpLt,
 			prec:     operatorPrecedence(OpLt, atom.Roles),
 			roles:    atom.Roles,
@@ -636,6 +649,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		w.pushStackNode(laneIdx, exprStackNode{
 			itemKind: stkOpenDelim,
 			atomKind: atom.Kind,
+			before:   bnd.EffectiveKindMask(),
 			roles:    atom.Roles,
 			rawStart: atom.RawStart,
 			rawEnd:   atom.RawEnd,
@@ -793,12 +807,12 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 			roles:           openNode.roles,
 			val:             innerVal,
 			numericRelation: innerNumeric && compKind == CompGroupExpr,
-			rawStart:        openNode.rawStart,
-			rawEnd:          atom.RawEnd,
-			fieldID:         atom.FieldID,
-			scopeID:         openNode.scopeID,
-			decoded:         openNode.decoded || decoded,
-			inFence:         openNode.inFence || inFence,
+			rawStart:        openNode.rawStart, before: openNode.before,
+			rawEnd:  atom.RawEnd,
+			fieldID: atom.FieldID,
+			scopeID: openNode.scopeID,
+			decoded: openNode.decoded || decoded,
+			inFence: openNode.inFence || inFence,
 		})
 		return
 	}
@@ -865,6 +879,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 			sr.stack[sr.depth-1] = exprStackNode{
 				itemKind: stkOperand,
 				atomKind: atom.Kind,
+				before:   bnd.EffectiveKindMask(),
 				roles:    atom.Roles,
 				val:      ln.lexer.operand(atom),
 				rawStart: atom.RawStart,
@@ -881,6 +896,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		w.pushStackNode(laneIdx, exprStackNode{
 			itemKind: stkOperand,
 			atomKind: atom.Kind,
+			before:   bnd.EffectiveKindMask(),
 			roles:    atom.Roles,
 			val:      ln.lexer.operand(atom),
 			rawStart: atom.RawStart,
@@ -903,6 +919,15 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		// Detect leading binary/logical operator with NO left operand (e.g. `OR 1=1`, `= 1`, `| id`)!
 		// Exclude valid unary/path/selector prefixes (NOT, -, +, /, ., ::, :)
 		hasLHS := sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperand
+		// A leading colon can qualify a symbol but has no key to
+		// bind. Never keep one unfillable binary slot per record.
+		if !hasLHS && atom.Op == OpColonKV {
+			ln.fragMask |= fragBit(FragMissingOperand)
+			if sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOpenDelim {
+				sr.stack[sr.depth-1].looseOperand = true
+			}
+			return
+		}
 		if !hasLHS && atom.Op != OpNot && atom.Op != OpSub && atom.Op != OpAdd &&
 			atom.Op != OpDiv && atom.Op != OpDot && atom.Op != OpNamespace && atom.Op != OpColonKV {
 			ln.fragMask |= fragBit(FragLeftOpenFragment) | fragBit(FragMissingOperand)
@@ -918,6 +943,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		w.pushStackNode(laneIdx, exprStackNode{
 			itemKind: stkOperator,
 			atomKind: atom.Kind,
+			before:   bnd.EffectiveKindMask(),
 			op:       atom.Op,
 			edge:     edge,
 			prec:     prec,
@@ -1028,7 +1054,7 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 				w.recordComposite(laneIdx, comp)
 				w.pushStackNode(laneIdx, exprStackNode{
 					itemKind: stkOperand, compKind: compKind, roles: rhs.roles,
-					val: resVal, rawStart: opNode.rawStart, rawEnd: rhs.rawEnd,
+					val: resVal, rawStart: opNode.rawStart, rawEnd: rhs.rawEnd, before: opNode.before,
 					fieldID: rhs.fieldID, scopeID: rhs.scopeID,
 					lowConf: opNode.lowConf || rhs.lowConf,
 					decoded: opNode.decoded || rhs.decoded,
@@ -1071,7 +1097,7 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 				resVal.Truth = truth
 				w.pushStackNode(laneIdx, exprStackNode{
 					itemKind: stkOperand, compKind: CompPredicateFragment, roles: RoleLogicalOp,
-					val: resVal, rawStart: opNode.rawStart, rawEnd: rhs.rawEnd,
+					val: resVal, rawStart: opNode.rawStart, rawEnd: rhs.rawEnd, before: opNode.before,
 					fieldID: rhs.fieldID, scopeID: rhs.scopeID,
 					lowConf: opNode.lowConf || rhs.lowConf,
 					decoded: opNode.decoded || rhs.decoded,
@@ -1265,7 +1291,15 @@ func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs exprStack
 		RawStart: lhs.rawStart, RawEnd: rhs.rawEnd,
 		LeftRole: lhs.roles, RightRole: rhs.roles,
 	}
-	w.recordBoundComposite(laneIdx, comp, opNode.binding(rhs))
+	binding := opNode.binding(rhs)
+	binding.LeftNumeric = lhs.val.Kind == absNumber && lhs.compKind == CompNone && lhs.atomKind != AtomNumberSequence
+	// A leading literal followed by a logical connective and a typed
+	// relation is an isolated predicate, not a closed statement.
+	if comp.Kind == CompPredicateFragment && binding.LeftNumeric && binding.Numeric && lhs.rawStart == 0 &&
+		opNode.edge.kind == AtomNone && ln.sr.depth == 0 {
+		comp.Frag = FragIsolatedPredicate
+	}
+	w.recordBoundComposite(laneIdx, comp, binding)
 	if notifyObservers {
 		w.observeLanguagesC(laneIdx, BoundaryEvidence{}, Atom{View: view}, &comp)
 	}
@@ -1275,6 +1309,7 @@ func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs exprStack
 		compKind:        compKind,
 		roles:           lhs.roles | rhs.roles,
 		numericRelation: compKind == CompNumericComparison,
+		before:          lhs.before,
 		val:             resVal,
 		rawStart:        lhs.rawStart,
 		rawEnd:          rhs.rawEnd,

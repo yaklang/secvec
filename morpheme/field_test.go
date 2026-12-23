@@ -230,3 +230,79 @@ func TestBoundedRecordPathAndAdjacentClosers(t *testing.T) {
 		}
 	}
 }
+
+func TestOperandGapsKeepEffectiveOrigin(t *testing.T) {
+	w := NewWorkspace()
+	for _, p := range []struct {
+		mode InputMode
+		gap  string
+	}{{ModePayload, "\u0085"}, {ModeQuery, "%C2%85"}, {ModeForm, "%C2%85"}, {ModeJSON, `\u0085`}} {
+		cfg := DefaultConfig()
+		cfg.Mode = p.mode
+		cfg.DeclaredOnly = p.mode != ModePayload
+		data := []byte("4" + p.gap + "OR" + p.gap + "9-3=6")
+		w.Scan(data, cfg)
+		whole := w.ProjectVector()
+		for n := 1; n <= len(data); n++ {
+			w.Reset(cfg)
+			for i := 0; i < len(data); i += n {
+				w.FeedChunk(data[i:min(i+n, len(data))])
+			}
+			w.Finish()
+			found := false
+			for _, g := range w.EffectiveIslands() {
+				b := g.Binding
+				if g.Head.Kind != CompPredicateFragment || g.Head.Frag != FragIsolatedPredicate {
+					continue
+				}
+				found = true
+				if b.OperatorGap&BoundControlChar == 0 || b.OperandGap&BoundControlChar == 0 || b.OperatorStart != uint32(1+len(p.gap)) ||
+					b.OperatorEnd != b.OperatorStart+2 || b.OperandStart != b.OperatorEnd+uint32(len(p.gap)) ||
+					!b.Numeric || b.OperandTruth != TruthConstantTrue || b.OperandEnd != uint32(len(data)) {
+					t.Fatalf("lost operand boundary: %+v", b)
+				}
+			}
+			if !found || whole != w.ProjectVector() {
+				t.Fatalf("missing local relationship mode=%d chunk=%d", p.mode, n)
+			}
+		}
+	}
+	w.Reset(DefaultConfig())
+	w.FeedChunk([]byte("end\u200b"))
+	w.InsertTransportBoundary()
+	w.FeedChunk([]byte("word"))
+	w.Finish()
+	for _, a := range w.EffectiveAtomsForCheck() {
+		if a.FieldID == 1 && a.Transform&TransformControl != 0 {
+			t.Fatalf("foreign format control: %+v", a)
+		}
+	}
+}
+
+func TestDeclaredTransportIsLexicalUntilDecoded(t *testing.T) {
+	ws := NewWorkspace()
+	cfg := DefaultConfig()
+	cfg.DeclaredOnly = true
+	cfg.Mode = ModeJSON
+	// Adjacent record closers are not template delimiters. Wire quotes
+	// must not expose arithmetic or operators inside string values.
+	key := `{\"field\":`
+	for _, input := range []string{strings.Repeat(key, 10) + `\"m/n\"` + strings.Repeat("}", 10),
+		strings.Repeat("*.package ", 30), strings.Repeat("*.one.two ", 30)} {
+		ws.Scan([]byte(input), cfg)
+		if ws.Status.HasOverflow() {
+			t.Fatalf("accumulated path siblings or wire escapes: status %x", ws.Status)
+		}
+	}
+	for _, input := range []string{strings.Repeat("(", 24), strings.Repeat(`\u0028`, 24)} {
+		ws.Scan([]byte(input), cfg)
+		if !ws.Status.HasOverflow() || !ws.Status.IsIncomplete() {
+			t.Fatal("depth failure missing")
+		}
+	}
+	cfg.Budget.MaxAtoms = 3
+	ws.Scan([]byte(`\u0028 a b c d`), cfg)
+	if ws.Status&StatusOverflowAtoms == 0 {
+		t.Fatal("lexical budget missing")
+	}
+}

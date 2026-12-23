@@ -167,6 +167,8 @@ const (
 	RoleNamespaceCand     RoleMask = 1 << 42
 	RoleControlOrZeroW    RoleMask = 1 << 43
 	RoleRegexMeta         RoleMask = 1 << 44 // '^', '$', '+', '?'
+	RoleSetConnector      RoleMask = 1 << 45 // binary combination of collections
+	RoleProjection        RoleMask = 1 << 46 // start of a projection
 )
 
 // AtomFlags stores compact boolean attributes on an Atom.
@@ -222,36 +224,36 @@ const (
 	OpDiv
 	OpMod
 	// Comparison
-	OpEq         // =, ==, ===
-	OpNeq        // !=, <>, !==
-	OpLt         // <
-	OpLte        // <=
-	OpGt         // >
-	OpGte        // >=
-	OpIs         // IS
-	OpIsNot      // IS NOT
-	OpLike       // LIKE, ILIKE, RLIKE, REGEXP
-	OpIn         // IN
-	OpBetween    // BETWEEN
+	OpEq      // =, ==, ===
+	OpNeq     // !=, <>, !==
+	OpLt      // <
+	OpLte     // <=
+	OpGt      // >
+	OpGte     // >=
+	OpIs      // IS
+	OpIsNot   // IS NOT
+	OpLike    // LIKE, ILIKE, RLIKE, REGEXP
+	OpIn      // IN
+	OpBetween // BETWEEN
 	// Logical
-	OpAnd        // AND, &&
-	OpOr         // OR, ||
-	OpXor        // XOR, ^ (context-dependent)
-	OpNot        // NOT, !
+	OpAnd // AND, &&
+	OpOr  // OR, ||
+	OpXor // XOR, ^ (context-dependent)
+	OpNot // NOT, !
 	// Assignment & KV
-	OpAssign     // =, :=, +=, -=
-	OpColonKV    // :
+	OpAssign  // =, :=, +=, -=
+	OpColonKV // :
 	// Structural / Pipeline / Access
-	OpDot        // .
-	OpNamespace  // ::
-	OpArrow      // ->, =>
-	OpPipe       // |
-	OpSemi       // ;
-	OpComma      // ,
-	OpRedirect   // >, >>, <, >&
-	OpBitAnd     // &
-	OpBitShift   // <<, >>
-	OpConcat     // || or + on strings
+	OpDot       // .
+	OpNamespace // ::
+	OpArrow     // ->, =>
+	OpPipe      // |
+	OpSemi      // ;
+	OpComma     // ,
+	OpRedirect  // >, >>, <, >&
+	OpBitAnd    // &
+	OpBitShift  // <<, >>
+	OpConcat    // || or + on strings
 )
 
 // Atom is a compact, fixed-width, pointer-free Layer-1 lexical morpheme.

@@ -71,6 +71,7 @@ const (
 	TransformUnicodeCompat TransformMask = 1 << 4
 	TransformNested        TransformMask = 1 << 5
 	TransformHypothesis    TransformMask = 1 << 6 // Speculative rather than contract-mandated decoding
+	TransformControl       TransformMask = 1 << 7 // Folded C1 or elided format control, retained on the effective token/gap.
 )
 
 // AnalysisStatus reports completeness, ambiguity, encoding errors, and budget overflows.
@@ -156,7 +157,7 @@ type Config struct {
 	Route             ReducerRoute
 	Budget            ResourceBudget
 	EnableDerivedView bool // Enable single-pass incremental derived view alongside raw view
-	DeclaredOnly      bool // Restrict transport decoding to the declared Mode, retaining compatibility folding.
+	DeclaredOnly      bool // Only the declared transport view supplies syntax after a transform.
 	HypothesisDecode  bool // Mark derived decoding (e.g. Cookie percent-encoding) as hypothesis
 }
 

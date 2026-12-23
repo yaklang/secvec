@@ -391,6 +391,7 @@ func (w *Workspace) InsertTransportBoundary() {
 			if w.derived.drv.overflowed {
 				w.Status |= StatusOverflowViews | StatusPartial
 			}
+			w.derived.pendingControl = 0
 		}
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
 		tb := BoundaryEvidence{
@@ -520,6 +521,11 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 
 	w.eventsByte++
 	bnd := l.pendBound
+	if atom.Transform&TransformControl != 0 {
+		bnd.KindMask |= BoundControlChar
+		bnd.Transform |= atom.Transform
+		bnd.Flags |= BoundFlagDecoded | BoundFlagLowersConfidence
+	}
 	if bnd.KindMask == 0 && bnd.RawStart == bnd.RawEnd {
 		bnd.RawStart = l.prevAtomEnd
 		bnd.RawEnd = atom.RawStart

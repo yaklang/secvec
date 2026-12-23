@@ -4,6 +4,7 @@ package morpheme
 // expression has outlived the retained prefix of atom and relation records.
 func (op *exprStackNode) binding(rhs exprStackNode) Binding {
 	return Binding{Edge: op.edge.kind, EdgeStart: op.edge.start, Numeric: rhs.numericRelation,
+		OperatorStart: op.rawStart, OperatorEnd: op.rawEnd, OperatorGap: op.before, OperandGap: rhs.before,
 		OperandStart: rhs.rawStart, OperandEnd: rhs.rawEnd, OperandTruth: rhs.val.Truth}
 }
 
@@ -55,8 +56,12 @@ func (w *Workspace) reduceAdjacentClause(idx int, a Atom) {
 		flags |= CompFlagInsideDocFence
 	}
 	w.recordBoundComposite(idx, CompositeAtom{Kind: CompClause, Frag: FragCompleteExpression,
-		FieldID: a.FieldID, View: a.View, LeftRole: left.Roles, RightRole: a.Roles, Flags: flags, RawStart: n.RawStart, RawEnd: a.RawEnd},
-		Binding{Edge: n.Kind, EdgeStart: n.RawStart, OperandStart: a.RawStart, OperandEnd: a.RawEnd})
+		FieldID: a.FieldID, View: a.View, LeftRole: left.Roles | right.Roles, RightRole: a.Roles, Flags: flags, RawStart: n.RawStart, RawEnd: a.RawEnd},
+		Binding{Edge: n.Kind, EdgeStart: n.RawStart, LeftNumeric: true,
+			OperatorGap: ln.boundRing[j].EffectiveKindMask(), OperatorStart: left.RawStart, OperatorEnd: right.RawEnd,
+			OperandGap: ln.boundRing[(k+1)%AtomRingSize].EffectiveKindMask(), OperandStart: a.RawStart, OperandEnd: a.RawEnd})
+	w.recordRelation(idx, SemanticRelation{StructKind: StructOperatorOperand, View: a.View, Flags: RelFlagSameField | RelFlagSameView,
+		RawStart: left.RawStart, RawEnd: a.RawEnd})
 }
 
 // A relative path segment is a completed structural unit. Retaining one
@@ -164,6 +169,18 @@ func (ln *laneState) prepareShift(node *exprStackNode) {
 		}
 	case stkOperator:
 		if prev.itemKind != stkOperator {
+			return
+		}
+		// A wildcard qualifier immediately before a dot is an owner,
+		// not a pending product. Keep numeric and other infix operands
+		// intact. Completed selectors separated by space are siblings.
+		if node.op == OpDot && prev.roles&RoleWildcard != 0 && prev.rawEnd == node.rawStart &&
+			(d == 1 || s.stack[d-2].itemKind != stkOperand || prev.before&(BoundWhitespace|BoundLineBreak) != 0) {
+			prev.itemKind, prev.op, prev.roles = stkOperand, OpNone, RoleWildcard
+			if d > 1 && s.stack[d-2].itemKind == stkOperand {
+				s.stack[d-2] = *prev
+				s.depth--
+			}
 			return
 		}
 		// Unary sign and logical prefix operators can nest. Relative path
