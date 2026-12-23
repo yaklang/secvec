@@ -2510,11 +2510,13 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 		return cnt, 1
 	}
 	pb.current.container = httpOpaque
-	// The document observer may inspect a single, explicitly declared
-	// Markdown value. Other opaque bodies retain their current handling.
-	media, _, _ := strings.Cut(contentType, ";")
-	pb.current.markdown = strings.TrimSpace(media) == "text/markdown" && !pb.stats.Incomplete &&
-		(pb.regions != nil && pb.regions.screen || len(body) <= 512)
+	// Only complete, explicitly typed bodies can be a single text
+	// field. Never assign this role to a sniffed or nested document.
+	media, params, _ := strings.Cut(contentType, ";")
+	whole := !pb.stats.Incomplete && (pb.regions != nil && pb.regions.screen || len(body) <= 512)
+	pb.current.markdown = whole && strings.TrimSpace(media) == "text/markdown"
+	pb.current.plainText = whole && strings.TrimSpace(media) == "text/plain" &&
+		(params == "" || strings.TrimSpace(params) == "charset=utf-8" || strings.TrimSpace(params) == "charset=us-ascii")
 	if pb.regions != nil && pb.regions.screen {
 		pb.admitBulkBody(len(body), false)
 		// The screen borrows the same bytes submitted to the scanner.
@@ -2524,7 +2526,7 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 	} else {
 		pb.addBytes(LocBody, "_body", reqSliceString(reqBase, reqStr, body[:minInt(len(body), 512)]), body)
 	}
-	pb.current.markdown = false
+	pb.current.markdown, pb.current.plainText = false, false
 	extraXML := 0
 	if (pb.regions != nil && pb.regions.screen || strings.Contains(contentType, "xml")) &&
 		(strings.Contains(contentType, "xml") || bytes.HasPrefix(body, []byte("<?xml")) || bytes.HasPrefix(body, []byte("<!DOCTYPE")) || bytes.HasPrefix(body, []byte("<soap"))) {

@@ -555,3 +555,33 @@ func TestMeasuredOperandFields(t *testing.T) {
 		}
 	}
 }
+
+func TestMeasuredOperandPlainBodyScope(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	w.SetFramingOptions(HTTPFramingOptions{WireMessage: true})
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = "page=47 AND LeNgTh(current_schema())>9"
+	req := func(ct, b string) []byte {
+		return []byte(fmt.Sprintf("POST /notes HTTP/1.1\r\nHost: example.test\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", ct, len(b), b))
+	}
+	for _, ct := range []string{"text/plain", "text/plain; charset=utf-8"} {
+		raw := req(ct, body)
+		_, sh, x, err := d.ShadowResultInto(raw, cfg, nil, w, HTTPInputComplete)
+		if err != nil || !x.Alert || x.Family != ClassSQLi || x.Uncertainty&RequiresFieldContext == 0 || !x.Evidence.Localized || x.Evidence.Start != len(raw)-len(body) || x.Evidence.End != len(raw) || sh.WouldBlock() {
+			t.Errorf("plain body %s: %+v, %v", ct, x, err)
+		}
+	}
+	for _, raw := range [][]byte{
+		req("application/octet-stream", body), req("text/plain-alt", body), req("text/plain; charset=utf-16", body), req("text/plain\r\nContent-Type: text/plain", body),
+		req("text/plain", "Example: "+body), req("text/plain", "page=47 AND length(title())>9"), req("text/plain", "~~"+"~\n"+body+"\n~~~"),
+		[]byte("GET / HTTP/1.1\r\nHost: example.test\r\nUser-Agent: " + body + "\r\n\r\n"),
+	} {
+		r, _, _, err := d.ShadowResultInto(raw, cfg, nil, w, HTTPInputComplete)
+		if err != nil || r.Attribution.Source == HTTPAlertMorpheme {
+			t.Errorf("unrelated body promoted: %+v, %v", r.Attribution, err)
+		}
+	}
+}

@@ -61,13 +61,13 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	raw := w.frame.batch.rawSlices[index]
 	if !wholeHTTPArgument(raw, f, m, st) &&
-		!(m.markdown && f.loc == LocBody && f.name == "_body" && morphemeParameter(f.loc, m) &&
+		!((m.markdown || m.plainText) && f.loc == LocBody && f.name == "_body" && morphemeParameter(f.loc, m) &&
 			!m.unstable && isFullFieldScan(raw, f, m, st)) {
 		return
 	}
 	var gate islandGate
 	gate.observe(st)
-	if m.markdown && !gate.sequence && !gate.deep {
+	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate()) {
 		return
 	}
 	// Short JSON escapes and format escapes may not activate the
@@ -91,7 +91,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 			raw = fold.original[span.Start-fold.base : span.End-fold.base]
 		}
 	}
-	transfer := gate.transfer && wireBase == 0 && !m.unstable && !m.markdown && c.evidence.Kind == 0
+	transfer := gate.transfer && !m.plainText && wireBase == 0 && !m.unstable && !m.markdown && c.evidence.Kind == 0
 	if wireBase == 0 && !gate.predicate() && !hasIslandDomain(v) && !transfer {
 		return
 	}
@@ -109,7 +109,24 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if !balanced || (gate.fenced || m.markdown) && !seen {
 		return
 	}
-	d := w.families.islandDecisionFor(x)
+	// Plain text has no parameter grammar. Only a closed whole-field
+	// expression owns it. A substring in prose cannot supply the role.
+	var d islandDecision
+	if m.plainText {
+		if seen {
+			return
+		}
+		operand, ok := x.EffectiveCallPredicate()
+		if !ok {
+			return
+		}
+		d = w.families.callPredicateDecision(x, operand)
+		if !d.recover {
+			return
+		}
+	} else {
+		d = w.families.islandDecisionFor(x)
+	}
 	if seen && !d.recover {
 		return
 	}
@@ -318,7 +335,7 @@ func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetectio
 // with no independent native behavior and never accepts protocol fields.
 func (w *HTTPRegionWorkspace) observeScalarTransfer(index int, m *httpFieldMeta, raw []byte) {
 	f := w.frame.batch.slots[index]
-	if !morphemeParameter(f.loc, m) || m.markdown || m.literal || m.unstable || m.benignSerialized ||
+	if !morphemeParameter(f.loc, m) || m.markdown || m.plainText || m.literal || m.unstable || m.benignSerialized ||
 		len(raw) != len(f.value) || len(raw) > morpheme.MaxTransferToken || len(raw)%4 != 0 ||
 		w.context.islandAlert.Source != "" {
 		return

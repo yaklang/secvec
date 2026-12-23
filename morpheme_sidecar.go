@@ -150,7 +150,7 @@ type MorphemeHTTPField struct {
 func morphemeParameter(loc ParamLocation, m *httpFieldMeta) bool {
 	return (loc == LocQuery || loc == LocBody) && m.semanticValue() &&
 		!m.filename && !m.fileContent && !m.residual && m.invalidEscapes == 0 &&
-		(loc == LocQuery || m.container == httpForm || m.container == httpJSON || m.container == httpMultipart || m.container == httpOpaque && m.markdown)
+		(loc == LocQuery || m.container == httpForm || m.container == httpJSON || m.container == httpMultipart || m.container == httpOpaque && (m.markdown || m.plainText))
 }
 
 // DissectMorphemeFields is the detector-independent diagnostic path. It
