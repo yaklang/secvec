@@ -54,15 +54,15 @@ const (
 type RelationFlags uint16
 
 const (
-	RelFlagSameScope          RelationFlags = 1 << 0
-	RelFlagDifferentScope     RelationFlags = 1 << 1
-	RelFlagSameField          RelationFlags = 1 << 2
-	RelFlagDifferentField     RelationFlags = 1 << 3
-	RelFlagSameView           RelationFlags = 1 << 4
-	RelFlagDifferentView      RelationFlags = 1 << 5
-	RelFlagExactByteVerified  RelationFlags = 1 << 6 // Backed by exact inline byte comparison, not short hash
-	RelFlagConstantFolded     RelationFlags = 1 << 7 // Derived from bounded constant propagation
-	RelFlagCrossedLowConfBnd  RelationFlags = 1 << 8 // Separated by comment/control/ZWSP boundary
+	RelFlagSameScope         RelationFlags = 1 << 0
+	RelFlagDifferentScope    RelationFlags = 1 << 1
+	RelFlagSameField         RelationFlags = 1 << 2
+	RelFlagDifferentField    RelationFlags = 1 << 3
+	RelFlagSameView          RelationFlags = 1 << 4
+	RelFlagDifferentView     RelationFlags = 1 << 5
+	RelFlagExactByteVerified RelationFlags = 1 << 6 // Backed by exact inline byte comparison, not short hash
+	RelFlagConstantFolded    RelationFlags = 1 << 7 // Derived from bounded constant propagation
+	RelFlagCrossedLowConfBnd RelationFlags = 1 << 8 // Separated by comment/control/ZWSP boundary
 )
 
 // SemanticRelation is a proven or bounded-inferred Layer-5 local relation anchored to raw byte spans.
@@ -96,6 +96,7 @@ type AbstractValue struct {
 	ExactByte bool
 	IsFloat   bool
 	Overflow  bool
+	wide      wideInteger
 }
 
 type absValKind uint8
@@ -132,12 +133,12 @@ func abstractValueFromAtom(a Atom) AbstractValue {
 			av.Truth = TruthConstantFalse
 			av.IntVal = 0
 		}
-	case a.IsNumeric() && a.Kind != AtomNumericPrefix && a.Flags&AtomFlagComplete != 0:
+	case a.IsNumeric() && a.Kind != AtomNumericPrefix && a.Kind != AtomNumberSequence && a.Flags&AtomFlagComplete != 0:
 		av.Kind = absNumber
 		av.IntVal = a.IntVal
 		av.FloatVal = a.FloatVal()
 		av.MagKey = a.MagKey
-		av.IsFloat = (a.Kind == AtomDecimal || a.Kind == AtomScientificNumberCandidate)
+		av.IsFloat = (a.Kind == AtomDecimal || a.Kind == AtomScientificNumberCandidate || a.Kind == AtomNonCanonicalNumber && a.FloatVal() != float64(a.IntVal))
 		av.Overflow = (a.Flags&AtomFlagNumericOverflow != 0)
 	case a.Kind == AtomStringLiteralCandidate && a.Flags&AtomFlagComplete != 0:
 		av.Kind = absString
@@ -341,15 +342,9 @@ func (w *Workspace) evaluateComparison(left AbstractValue, op OperatorCode, righ
 				}
 			}
 		} else {
-			// Overflow numbers (> 64-bit): compare order-preserving MagKey!
-			// If MagKeys differ, strict ordering (< or >) is 100% mathematically sound!
-			// If MagKeys tie on >14 digits, report TruthOverflow rather than guessing equality!
-			switch {
-			case left.MagKey < right.MagKey:
-				cmp = -1
-			case left.MagKey > right.MagKey:
-				cmp = 1
-			default:
+			var proven bool
+			cmp, proven = compareLargeInteger(left, right)
+			if !proven {
 				return ValRelComparable, TruthOverflow, false
 			}
 		}

@@ -134,14 +134,14 @@ func langBit(id LanguageID) LanguageMask {
 
 // LanguageSummary holds Layer-6 multi-language affinity, ambiguity, conflict, and embedding evidence.
 type LanguageSummary struct {
-	Affinity          [NumLanguages]float32 // Structural affinity in [0, 1] per language
-	ActiveMask        LanguageMask          // Languages activated with non-trivial evidence
-	Dominant          LanguageID
-	Secondary         LanguageID
-	Ambiguity         float32 // Entropy / closeness of top competing languages in [0, 1]
-	Conflict          float32 // Incompatible syntax co-occurrence outside clean embedding
-	EmbeddedCount     uint16  // Proven host->inner embedded language transitions (HTML->JS, String->Subshell, Text->Template)
-	TransitionCount   uint16
+	Affinity        [NumLanguages]float32 // Structural affinity in [0, 1] per language
+	ActiveMask      LanguageMask          // Languages activated with non-trivial evidence
+	Dominant        LanguageID
+	Secondary       LanguageID
+	Ambiguity       float32 // Entropy / closeness of top competing languages in [0, 1]
+	Conflict        float32 // Incompatible syntax co-occurrence outside clean embedding
+	EmbeddedCount   uint16  // Proven host->inner embedded language transitions (HTML->JS, String->Subshell, Text->Template)
+	TransitionCount uint16
 }
 
 // stackItemKind classifies nodes on Route B / Hybrid BC's bounded 16-depth shift-reduce stack.
@@ -193,6 +193,11 @@ type shiftReduceState struct {
 	curIsland     GrammarIsland
 	islandActive  bool
 	proseRunAtoms uint16
+}
+
+func (sr *shiftReduceState) reset() {
+	sr.depth, sr.openQuotes, sr.openTags, sr.proseRunAtoms = 0, 0, 0, 0
+	sr.sawLeftBrk, sr.islandActive = false, false
 }
 
 // langObserverState holds lightweight per-language structural state for Route C / Hybrid BC.
@@ -753,7 +758,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 				itemKind: stkOperand,
 				atomKind: atom.Kind,
 				roles:    atom.Roles,
-				val:      abstractValueFromAtom(atom),
+				val:      ln.lexer.operand(atom),
 				rawStart: atom.RawStart,
 				rawEnd:   atom.RawEnd,
 				fieldID:  atom.FieldID,
@@ -769,7 +774,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 			itemKind: stkOperand,
 			atomKind: atom.Kind,
 			roles:    atom.Roles,
-			val:      abstractValueFromAtom(atom),
+			val:      ln.lexer.operand(atom),
 			rawStart: atom.RawStart,
 			rawEnd:   atom.RawEnd,
 			fieldID:  atom.FieldID,
@@ -897,9 +902,8 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 					compKind = CompLogicalExpr
 					resVal.Kind = absBoolean
 					resVal.Truth = foldLogical(TruthUnknown, OpNot, rhs.val.Truth)
-				} else if opNode.op == OpSub && rhs.val.Kind == absNumber && !rhs.val.Overflow {
-					resVal.IntVal = -rhs.val.IntVal
-					resVal.FloatVal = -rhs.val.FloatVal
+				} else if opNode.op == OpSub {
+					resVal = resVal.negateNumber()
 				}
 				sr.depth -= 2
 				comp := CompositeAtom{

@@ -142,8 +142,8 @@ const (
 	lexIdle lexMode = iota
 	lexNumber
 	lexIdent
-	lexQuoteBuf  // Bounded 48-rune delayed-commit quote disambiguator
-	lexQuoteLong // Verified value-position long string literal (> 48 runes)
+	lexQuoteBuf     // Bounded 48-rune delayed-commit quote disambiguator
+	lexQuoteLong    // Verified value-position long string literal (> 48 runes)
 	lexBlockComment // /* ... */
 	lexLineComment  // -- ... or # ... or // ... until \n
 	lexOperator     // 1-2 char operator lookahead (<, >, =, !, &, |, :, -, +, /, $, {)
@@ -194,6 +194,7 @@ type laneLexer struct {
 	numSigDigits    uint16
 	numFracDigits   uint16
 	numU64          uint64
+	wide            wideInteger
 	numTop14        uint64
 	numTop14Count   uint8
 	numExpSign      int8
@@ -597,7 +598,7 @@ func (w *Workspace) feedIdleRune(l *laneLexer, ev runeEvent, vStart, vEnd uint32
 
 	// 6. Quotes (', ", `) -> delayed disambiguation between closed StringLiteral, breakout Quote, and prose apostrophe!
 	if (r == '\'' || r == '"' || r == '`') && fullwidthFlag == 0 {
-		if !l.replayingQuote && w.isImmediatePostOperandBreakoutQuote(l, vStart, r) {
+		if !l.replayingQuote && w.isImmediatePostOperandBreakoutQuote(l, vStart, ev) {
 			return
 		}
 		afterValOp := w.prevAtomExpectsStringValue(l.view)
@@ -1132,7 +1133,8 @@ func (l *laneLexer) startQuote(q rune, afterValOp bool, ev runeEvent, vStart, vE
 // isImmediatePostOperandBreakoutQuote detects quotes immediately adjoining a preceding
 // number (`1'`, `42"`) or multi-letter word (`admin'`, `company's`) with zero gap, where an
 // opening string literal is syntactically impossible across SQL/JS/JSON/HTML/Shell.
-func (w *Workspace) isImmediatePostOperandBreakoutQuote(l *laneLexer, vStart uint32, q rune) bool {
+func (w *Workspace) isImmediatePostOperandBreakoutQuote(l *laneLexer, vStart uint32, ev runeEvent) bool {
+	q := ev.r
 	if !l.hasPrevAtom || vStart != l.prevViewEnd {
 		return false
 	}
@@ -1165,13 +1167,13 @@ func (w *Workspace) isImmediatePostOperandBreakoutQuote(l *laneLexer, vStart uin
 		Kind:      AtomQuote,
 		Roles:     role,
 		View:      l.view,
-		Transform: l.pendBound.Transform,
+		Transform: l.pendBound.Transform | ev.transform,
 		Flags:     flags,
-		RawStart:  l.prevAtomEnd,
-		RawEnd:    l.prevAtomEnd + 1,
+		RawStart:  ev.rawStart,
+		RawEnd:    ev.rawEnd,
 		ViewStart: vStart,
 		ViewEnd:   vStart + 1,
-		ByteLen:   1,
+		ByteLen:   uint16(ev.rawEnd - ev.rawStart),
 		Scripts:   ScriptASCII,
 		FieldID:   l.fieldID,
 		ScopeID:   l.scopeID,
@@ -1364,7 +1366,7 @@ func (w *Workspace) tryContinueNumber(l *laneLexer, ev runeEvent, vStart, vEnd u
 	r := ev.r
 
 	// Hex prefix 0x / 0X
-	if l.numDigits == 1 && l.numU64 == 0 && !l.numHasDot && !l.numHex && !l.numExplicitSign && (r == 'x' || r == 'X') {
+	if l.numDigits == 1 && l.numU64 == 0 && !l.numHasDot && !l.numHex && !l.numHasExp && (r == 'x' || r == 'X') {
 		l.numHex = true
 		l.numLeadZero = false
 		l.numDigits = 0
@@ -1382,15 +1384,15 @@ func (w *Workspace) tryContinueNumber(l *laneLexer, ev runeEvent, vStart, vEnd u
 		l.tokRawEnd = ev.rawEnd
 		l.tokViewEnd = vEnd
 		l.tokTransform |= ev.transform
-		l.numDigits++
+		if l.numDigits < math.MaxUint16 {
+			l.numDigits++
+		}
 		if hv > 0 || l.numSigDigits > 0 {
-			l.numSigDigits++
+			if l.numSigDigits < math.MaxUint16 {
+				l.numSigDigits++
+			}
 		}
-		if l.numU64 > (math.MaxUint64-uint64(hv))>>4 {
-			l.numOverflow = true
-		} else {
-			l.numU64 = (l.numU64 << 4) | uint64(hv)
-		}
+		l.appendIntegerDigit(16, uint64(hv))
 		return true
 	}
 
@@ -1425,34 +1427,36 @@ func (w *Workspace) tryContinueNumber(l *laneLexer, ev runeEvent, vStart, vEnd u
 		l.tokRawEnd = ev.rawEnd
 		l.tokViewEnd = vEnd
 		l.tokTransform |= ev.transform
-		l.numDigits++
+		if l.numDigits < math.MaxUint16 {
+			l.numDigits++
+		}
 		if l.numHasDot {
-			l.numFracDigits++
+			if l.numFracDigits < math.MaxUint16 {
+				l.numFracDigits++
+			}
 		} else {
 			if d > 0 || l.numSigDigits > 0 {
-				l.numSigDigits++
+				if l.numSigDigits < math.MaxUint16 {
+					l.numSigDigits++
+				}
 				if l.numTop14Count < 14 {
 					l.numTop14 = l.numTop14*10 + d
 					l.numTop14Count++
 				}
 			}
-			if l.numU64 > (math.MaxUint64-d)/10 {
-				l.numOverflow = true
-			} else {
-				l.numU64 = l.numU64*10 + d
-			}
+			l.appendIntegerDigit(10, d)
 		}
 		if l.numHasDot && l.numFracDigits <= 12 && !l.numOverflow {
-			if l.numU64 <= (math.MaxUint64-d)/10 {
-				l.numU64 = l.numU64*10 + d
-			}
+			l.appendIntegerDigit(10, d)
 		}
 		return true
 	}
 
 	if r == '.' {
 		l.numHasDot = true
-		l.numDotCount++
+		if l.numDotCount < 2 {
+			l.numDotCount++
+		}
 		l.tokRawEnd = ev.rawEnd
 		l.tokViewEnd = vEnd
 		l.tokTransform |= ev.transform
@@ -1527,14 +1531,20 @@ func (w *Workspace) finishNumberAtom(l *laneLexer) {
 	if l.numHex {
 		if !l.numOverflow && l.numU64 <= math.MaxInt64 {
 			intVal = int64(l.numU64)
-			floatVal = float64(l.numU64)
+			if l.numNeg {
+				intVal = -intVal
+			}
+			floatVal = float64(intVal)
 			flags |= AtomFlagFiniteExact
 			// Convert hex uint64 to decimal digits for cross-base order-preserving MagKey (0x10 == 16!)
-			magKey = magKeyFromUint64(false, l.numU64)
+			magKey = magKeyFromUint64(l.numNeg, l.numU64)
 		} else {
 			flags |= AtomFlagNumericOverflow
 			floatVal = float64(l.numU64)
-			magKey = BuildOrderPreservingMagKey(false, l.numSigDigits*2, l.numU64&0x0000ffffffffffff)
+			// Do not invent a decimal exponent for a hexadecimal prefix.
+			if !l.numOverflow {
+				magKey = magKeyFromUint64(l.numNeg, l.numU64)
+			}
 		}
 	} else if l.numDotCount <= 1 {
 		if !l.numHasDot && !l.numHasExp {
@@ -1565,9 +1575,9 @@ func (w *Workspace) finishNumberAtom(l *laneLexer) {
 				f = -f
 			}
 			floatVal = f
-			if !math.IsInf(f, 0) && !math.IsNaN(f) {
+			if !l.numOverflow && l.numFracDigits <= 12 && l.numU64 < 1<<53 && (f != 0 || l.numU64 == 0) && !math.IsInf(f, 0) && !math.IsNaN(f) {
 				flags |= AtomFlagFiniteExact
-				if f == math.Trunc(f) && f >= math.MinInt64 && f <= math.MaxInt64 {
+				if f == math.Trunc(f) && f >= math.MinInt64 && f < math.MaxInt64 {
 					intVal = int64(f)
 					if intVal < 0 {
 						magKey = magKeyFromUint64(true, uint64(-intVal))

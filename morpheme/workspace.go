@@ -12,14 +12,14 @@ type laneState struct {
 	obs    langObserverState
 
 	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
-	atomRing     [AtomRingSize]Atom
-	boundRing    [BoundaryRingSize]BoundaryEvidence
-	ringHead     uint8
-	ringCount    uint8
-	totalAtoms   uint32
-	totalBounds  uint32
-	totalComps   uint32
-	totalRels    uint32
+	atomRing    [AtomRingSize]Atom
+	boundRing   [BoundaryRingSize]BoundaryEvidence
+	ringHead    uint8
+	ringCount   uint8
+	totalAtoms  uint32
+	totalBounds uint32
+	totalComps  uint32
+	totalRels   uint32
 
 	retainedAtoms  [MaxRetainedAtoms]Atom
 	retainedAtomN  uint16
@@ -151,6 +151,17 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.lexer.pendBound.View = w.derivedView
 	dst.win = src.win
 	dst.sr = src.sr
+	// The live prefix is identical in both views. Rebind only the active
+	// operands, otherwise a transform in the RHS invalidates the LHS.
+	for i := uint8(0); i < dst.sr.depth; i++ {
+		dst.sr.stack[i].val.View = w.derivedView
+	}
+	for i := 0; i < int(dst.win.count) && i < len(dst.win.atoms); i++ {
+		dst.win.atoms[i].View = w.derivedView
+	}
+	if dst.sr.islandActive {
+		dst.sr.curIsland.View = w.derivedView
+	}
 	dst.obs = src.obs
 	dst.ringHead = src.ringHead
 	dst.ringCount = src.ringCount
@@ -218,12 +229,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	}
 	ln.lexer.reset(view, fieldID)
 	ln.win.count = 0
-	ln.sr.depth = 0
-	ln.sr.openQuotes = 0
-	ln.sr.openTags = 0
-	ln.sr.sawLeftBrk = false
-	ln.sr.islandActive = false
-	ln.sr.proseRunAtoms = 0
+	ln.sr.reset()
 	ln.obs = langObserverState{}
 
 	ln.ringHead = 0
@@ -359,20 +365,31 @@ func (w *Workspace) InsertTransportBoundary() {
 	if w.finished {
 		return
 	}
-	w.curFieldID++
+	if w.curFieldID == ^uint16(0) {
+		w.Status |= StatusOverflowCandidates | StatusPartial
+	} else {
+		w.curFieldID++
+	}
 	for i := 0; i < MaxActiveViews; i++ {
 		ln := &w.lanes[i]
 		if !ln.active {
 			continue
 		}
 		if i == 0 {
-			w.rawUTF8.flushEOF(func(ev runeEvent) {
+			if w.rawUTF8.flushEOF(func(ev runeEvent) {
 				w.feedLaneRune(&ln.lexer, ev)
-			})
+			}) {
+				w.Status |= StatusInvalidEncoding | StatusPartial | StatusTruncated
+			}
 		} else {
-			w.derived.flushEOF(func(ev runeEvent) {
+			if w.derived.flushEOF(func(ev runeEvent) {
 				w.feedLaneRune(&ln.lexer, ev)
-			})
+			}) {
+				w.Status |= StatusPartial | StatusTruncated
+			}
+			if w.derived.drv.overflowed {
+				w.Status |= StatusOverflowViews | StatusPartial
+			}
 		}
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
 		tb := BoundaryEvidence{
@@ -388,9 +405,16 @@ func (w *Workspace) InsertTransportBoundary() {
 		}
 		w.recordBoundaryOnly(i, tb)
 		w.flushShiftReduceAtBarrier(i, tb)
+		// Reset lexical, reducer, symbol, and transition carry. Counters and
+		// committed islands survive. No adjacency can jump a transport edge.
+		pos := ln.lexer.viewPos
 		ln.win.count = 0
-		ln.lexer.fieldID = w.curFieldID
-		ln.lexer.scopeID = 0
+		ln.sr.reset()
+		ln.ringCount, ln.ringHead, ln.curBracketDepth = 0, 0, 0
+		ln.symbolCount, ln.symbolCursor = 0, 0
+		ln.lexer.reset(ln.lexer.view, w.curFieldID)
+		ln.lexer.viewPos = pos
+		ln.lexer.prevAtomEnd, ln.lexer.prevViewEnd = w.rawPos, pos
 		ln.lexer.resetPendingBoundary(w.rawPos, ln.lexer.viewPos)
 		ln.lexer.pendBound.KindMask = BoundHTTPField
 		ln.lexer.pendBound.Strength = StrengthTransport
@@ -422,6 +446,10 @@ func (w *Workspace) Finish() {
 		}) {
 			w.Status |= StatusTruncated | StatusPartial
 		}
+	}
+
+	if w.derived.drv.overflowed {
+		w.Status |= StatusOverflowViews | StatusPartial
 	}
 
 	// Finalize each active lane at EOF
