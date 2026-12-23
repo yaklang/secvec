@@ -113,7 +113,9 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		}
 	}
 	transfer := gate.transfer && !m.plainText && wireBase == 0 && !m.unstable && !m.markdown && c.evidence.Kind == 0
-	if wireBase == 0 && !gate.predicate() && !hasIslandDomain(v) && !transfer {
+	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 1 && wireBase == 0
+	onlyMembers := wireBase == 0 && !gate.predicate() && !hasIslandDomain(v) && !transfer
+	if onlyMembers && !members {
 		return
 	}
 	// The outer JSON decoder did not touch this value. Select a
@@ -141,7 +143,14 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// Plain text has no parameter grammar. Only a closed whole-field
 	// expression owns it. A substring in prose cannot supply the role.
 	var d islandDecision
-	if x.Status&morpheme.StatusInvalidEncoding != 0 {
+	if onlyMembers {
+		if !seen {
+			d = recordConflict(x)
+		}
+		if !d.recover {
+			return
+		}
+	} else if x.Status&morpheme.StatusInvalidEncoding != 0 {
 		// A legacy control interpretation is never a transport proof.
 		// Even a complete, model-confirmed predicate requires context.
 		if seen || wireBase != 0 || m.layers != 1 || f.loc != LocQuery && m.container != httpForm && !hypothesis {
@@ -196,6 +205,9 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	if !d.recover && wireBase == 0 {
 		d = w.families.activeIsland(x, w.embed.sc, w.engine)
+	}
+	if !d.recover && members && !seen && !hypothesis {
+		d = recordConflict(x)
 	}
 	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.family() == ClassSQLi {
 		// A mixed field can have a different winning class than its

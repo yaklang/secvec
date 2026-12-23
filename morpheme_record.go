@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"net/netip"
+	"strconv"
 
 	"github.com/yaklang/secvec/morpheme"
 )
@@ -24,6 +25,13 @@ func verifyRecord(w *morpheme.Workspace, settings *recordSettings) bool {
 // A nested body borrows the same grammar and exact scoped key checks.
 // Its scalar grammar is restricted to literal text and unsigned decimals.
 func verifyRecordAtoms(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.BoundaryEvidence, words []morpheme.SymbolicString, settings *recordSettings, body bool) bool {
+	return walkRecord(w, atoms, bounds, words, settings, body, nil)
+}
+
+// The same transition table validates a complete object for both
+// positive label proofs and competing assignments. No partial match
+// is published if a later scalar or delimiter invalidates the record.
+func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.BoundaryEvidence, words []morpheme.SymbolicString, settings *recordSettings, body bool, writes *recordWrites) bool {
 	if len(atoms) < 5 || len(bounds) != len(atoms) || atoms[0].Roles&morpheme.RoleBraceOpen == 0 {
 		return false
 	}
@@ -39,9 +47,11 @@ func verifyRecordAtoms(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []mo
 		if a.FieldID != 0 || a.Flags&morpheme.AtomFlagComplete == 0 || bounds[i].KindMask&damaged != 0 || a.Transform&^(morpheme.TransformURLPercent|morpheme.TransformFormPlus|morpheme.TransformJSONEscape) != 0 {
 			return false
 		}
-		if a.Kind != morpheme.AtomStringLiteralCandidate && a.ViewEnd-a.ViewStart != 1 &&
-			(settings == nil && !body || a.Kind != morpheme.AtomInteger && !a.IsIdentifierLike()) {
-			return false
+		if a.Kind != morpheme.AtomStringLiteralCandidate && a.ViewEnd-a.ViewStart != 1 {
+			primitive := a.IsIdentifierLike() || a.Kind == morpheme.AtomInteger || writes != nil && a.Kind == morpheme.AtomSignedNumberCandidate
+			if !primitive || settings == nil && !body && writes == nil {
+				return false
+			}
 		}
 		switch a.Kind {
 		case morpheme.AtomBracketOpen:
@@ -58,6 +68,9 @@ func verifyRecordAtoms(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []mo
 			}
 			if settings != nil && (open[depth] != '{' || !settings.open(depth)) {
 				return false
+			}
+			if writes != nil {
+				writes.key = nil // a container cannot bind a scalar
 			}
 			g.value(open[depth])
 			scope[depth] = i
@@ -94,10 +107,22 @@ func verifyRecordAtoms(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []mo
 			}
 			word := &words[next]
 			next++
-			if word.RawStart != a.RawStart || word.RawEnd != a.RawEnd || word.Is("__proto__") {
+			if word.RawStart != a.RawStart || word.RawEnd != a.RawEnd || writes == nil && word.Is("__proto__") {
 				return false
 			}
-			if g.state.WantsKey() {
+			if writes != nil {
+				if a.Flags&(morpheme.AtomFlagContainsEscape|morpheme.AtomFlagEmbeddedControl) != 0 || a.Transform&morpheme.TransformControl != 0 {
+					return false
+				}
+				if g.state.WantsKey() {
+					writes.key = word
+					g.key()
+				} else {
+					value, n := word.ScalarBytes()
+					writes.bind(scope[depth-1], a, value[:n])
+					g.value('v')
+				}
+			} else if g.state.WantsKey() {
 				if !word.IsName() || pending || count == len(keys) {
 					return false
 				}
@@ -138,7 +163,11 @@ func verifyRecordAtoms(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []mo
 				pending = false
 			}
 		default:
-			if body {
+			if writes != nil {
+				if depth == 0 || !writes.primitive(w, scope[depth-1], a) {
+					return false
+				}
+			} else if body {
 				if depth == 0 || !recordDecimal(a) {
 					return false
 				}
@@ -151,7 +180,69 @@ func verifyRecordAtoms(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []mo
 			return false
 		}
 	}
-	return depth == 0 && (body || settings != nil || seen&1 != 0) && !pending && next == len(words) && g.state.AfterValue()
+	return depth == 0 && (writes != nil || body || settings != nil || seen&1 != 0) && !pending && next == len(words) && g.state.AfterValue()
+}
+
+// recordWrites only consumes the exact field's retained typed terms.
+// A null, opaque string or unverifiable name contributes no identity.
+// The reported span belongs to the replacement value, including its
+// delimiters for a quoted value in the enclosing field.
+type recordWrites struct {
+	table    morpheme.MemberTable
+	key      *morpheme.SymbolicString
+	conflict islandDecision
+}
+
+func (r *recordWrites) bind(scope int, a morpheme.Atom, value []byte) {
+	key := r.key
+	r.key = nil
+	if key == nil || len(value) == 0 || r.conflict.recover {
+		return
+	}
+	name, n := key.ScalarBytes()
+	if rel, decoded := r.table.Bind(scope, name[:n], a.Kind, value, a.View != morpheme.ViewRaw); rel == morpheme.ValRelNotEqual {
+		r.conflict = islandDecision{start: a.RawStart, end: a.RawEnd, decoded: decoded, family: ClassJSONParser, contextual: true, recover: true}
+	}
+}
+
+func (r *recordWrites) primitive(w *morpheme.Workspace, scope int, a morpheme.Atom) bool {
+	switch {
+	case a.Kind == morpheme.AtomInteger || a.Kind == morpheme.AtomSignedNumberCandidate:
+		// The unary minus belongs to the number. A plus, padding
+		// or an overflow is not a canonical integer binding.
+		width := uint32(a.DigitLen)
+		if a.Flags&morpheme.AtomFlagSignedNeg != 0 {
+			width++
+		}
+		const flags = morpheme.AtomFlagFiniteExact | morpheme.AtomFlagLeadingZero | morpheme.AtomFlagSignedPos | morpheme.AtomFlagNumericOverflow
+		if a.Flags&flags != morpheme.AtomFlagFiniteExact || width != a.ViewEnd-a.ViewStart {
+			return false
+		}
+		var digits [20]byte
+		a.Kind = morpheme.AtomInteger // -0 and 0 are the same binding
+		r.bind(scope, a, strconv.AppendInt(digits[:0], a.IntVal, 10))
+	case w.IdentifierIs(a, "true"):
+		r.bind(scope, a, []byte("true"))
+	case w.IdentifierIs(a, "false"):
+		r.bind(scope, a, []byte("false"))
+	case w.IdentifierIs(a, "null"):
+		r.key = nil
+	default:
+		return false
+	}
+	return true
+}
+
+func recordConflict(w *morpheme.Workspace) islandDecision {
+	atoms, bounds, words, ok := w.CompleteSymbolicField()
+	if !ok || len(atoms) < 9 || len(words) < 2 {
+		return islandDecision{}
+	}
+	var writes recordWrites
+	if !walkRecord(w, atoms, bounds, words, nil, false, &writes) {
+		return islandDecision{}
+	}
+	return writes.conflict
 }
 
 func labelRecordVote(w *morpheme.Workspace) bool {

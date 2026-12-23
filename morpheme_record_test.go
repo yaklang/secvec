@@ -177,3 +177,77 @@ func TestMorphemeVersionedName(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeRecordConflict(t *testing.T) {
+	var o islandObserver
+	for _, tc := range []struct{ record, changed string }{
+		{`{"visible":true,"visible":false}`, "false"},
+		{`{"order-id":13,"order-id":29}`, "29"},
+		{`{"x":2,"x":"2"}`, `"2"`},
+		{`{"x":-2,"x":"-2"}`, `"-2"`},
+		{`{"x":[{"t":0},{"t":2,"t":-3}],"note":"title"}`, "-3"},
+		{`{"x":{"t":"a","t":"b"},"t":"a"}`, `"b"`},
+		{`{"order-id":23,"order-id":23}`, ""},
+		{`{"order-id":23,"Order-id":42}`, ""},
+		{`{"x":0,"x":-0}`, ""},
+		{`{"x":-2,"x":-2}`, ""},
+		{`{"x":2,"x":+3}`, ""},
+		{`{"x":2,"x":03}`, ""},
+		{`{"x":2,"x":3.5}`, ""},
+		{`{"x":"old","x":null}`, ""},
+		{`{"x":2,"x":5,"r":FALSE}`, ""},
+		{`{"x":2,"x":5,"r":"value\nlabel"}`, ""},
+		{`{"x":2,"x":5,"r":"value
+label"}`, ""},
+		{`{"x":2,"x":5,}`, ""},
+		{`{"x":2,"x":5`, ""},
+		{`{"x":2,"x":5}{}`, ""},
+		{`{"x":2,"x":[3]}`, ""},
+		{`{"x":[{"t":0},{"t":2}]}`, ""},
+		{`{"x":{"t":"a"},"y":{"t":"b"}}`, ""},
+		{`{"x":{"t":"a"},"t":"b"}`, ""},
+		{`{"x":2,/*gap*/"x":4}`, ""},
+	} {
+		for _, mode := range []morpheme.InputMode{morpheme.ModePayload, morpheme.ModeQuery, morpheme.ModeForm} {
+			raw, want := tc.record, tc.changed
+			if mode != morpheme.ModePayload {
+				raw, want = url.QueryEscape(raw), url.QueryEscape(want)
+			}
+			r := recordConflict(o.read([]byte(raw), mode))
+			if r.recover != (want != "") || r.recover && (r.family != ClassJSONParser || !r.contextual || r.strength != 0 || raw[r.start:r.end] != want || r.decoded != (mode != morpheme.ModePayload)) {
+				t.Errorf("%d %q => %+v, want %q", mode, tc.record, r, want)
+			}
+		}
+	}
+}
+
+func TestMorphemeMemberShapeInPayload(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const value = `{"meta":{"item-id":-2,"item-id":"-2"},"visible":true}`
+	const replacement = `"-2"`
+	p := strings.Index(value, replacement)
+	r, err := m.DetectPayloadResultWithCandidates([]byte(value), PayloadResultOptions{})
+	if err != nil || !r.Alert || r.Review || r.Family != ClassJSONParser || r.Attribution != string(PayloadFromStructure) ||
+		r.Uncertainty&(MissingScore|RequiresFieldContext) != MissingScore|RequiresFieldContext || len(r.Candidates) != 0 ||
+		!r.Evidence.Localized || r.Evidence.Start != p || r.Evidence.End != p+len(replacement) {
+		t.Errorf("alert=%t family=%s attribution=%s span %d..%d uncertainty=%d err=%v", r.Alert, r.Family, r.Attribution, r.Evidence.Start, r.Evidence.End, r.Uncertainty, err)
+	}
+	w := morpheme.NewWorkspace()
+	for i := 1; i < len(value); i++ {
+		for _, gap := range []bool{false, true} {
+			w.Reset(morpheme.DefaultConfig())
+			w.FeedChunk([]byte(value[:i]))
+			if gap {
+				w.InsertTransportBoundary()
+			}
+			w.FeedChunk([]byte(value[i:]))
+			w.Finish()
+			if recordConflict(w).recover == gap {
+				t.Fatalf("boundary=%v split=%d", gap, i)
+			}
+		}
+	}
+}

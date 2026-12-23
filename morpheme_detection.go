@@ -45,7 +45,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, transfer,
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
 	interruption, projection, invocation, qualified, filter, indexed  bool
-	sourceDocument, sequence, method, transfer, dispatch              bool
+	sourceDocument, sequence, method, transfer, dispatch, members     bool
 }
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
@@ -93,6 +93,12 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	const brackets = 1<<('['-64) | 1<<(']'-64)
 	const assignments = 1<<'&' | 1<<'='
 	g.indexed = g.indexed || hi&brackets == brackets && mask&assignments == assignments
+	// Only admit a possible whole object. Neither the byte masks
+	// nor the presence of two members establish a duplicate.
+	const record = 1<<'"' | 1<<':' | 1<<','
+	g.members = g.members || mask&record == record &&
+		(st.RawTrim.FirstByte == '{' && st.RawTrim.LastByte == '}' ||
+			st.HasDecoded && st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}')
 	// A filter has two operand gaps and a suffix marker. Counts are
 	// admission hints only. Wide digits and operators need not appear
 	// in the ASCII buckets, and URL encoding can hide their separators.
@@ -387,7 +393,8 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		(r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (r.Family == ClassCRLF || r.Family == ClassPathTraversal) &&
 		s.ws.sc.Stats.RawByteMask[0]&(1<<','|1<<';') != 0 && !s.sum.hardExploit && !s.hasNonDeserHardPrimitive() &&
 		s.vector[Dim2xSubCRLFHeaderSplit] == 0 && s.vector[DimPrimSensitivePath] == 0
-	if !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
+	members := gate.members && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
+	if !members && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
 	w := s.ws.islands.readField(s.raw, morpheme.ModePayload, transfer)
@@ -440,10 +447,10 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 			return
 		}
 	}
-	if !gate.predicate() && !active && !transfer {
-		return
+	var d islandDecision
+	if gate.predicate() || active || transfer {
+		d = trace.islandDecisionFor(w)
 	}
-	d := trace.islandDecisionFor(w)
 	if !d.recover && !r.Alert && gate.indexed {
 		d = assignmentDecision(w)
 	}
@@ -456,6 +463,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 			r.Incomplete, r.Review, r.Alert = true, true, false
 			return
 		}
+	}
+	if !d.recover && members {
+		d = recordConflict(w)
 	}
 	// A complete scalar expression with no line break can correct
 	// an unlocalized line-break heuristic. Never replace a real chain.
@@ -487,7 +497,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	trace.accept(-1, "", d)
 	r.ContextRequired = d.contextual
 	r.Source = PayloadFromBehavior
-	if d.family == ClassHPP {
+	if d.family == ClassHPP || d.family == ClassJSONParser {
 		r.Source = PayloadFromStructure
 	}
 	r.Risk = d.strength

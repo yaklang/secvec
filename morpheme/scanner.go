@@ -232,20 +232,20 @@ type laneLexer struct {
 	numExpVal       int32
 
 	// Identifier / string accumulator
-	rawHash       uint64
-	foldHash      uint64
-	homoFoldHash  uint64
-	inlineBuf     [MaxVerifySpanBytes]byte
-	foldBuf       [MaxVerifySpanBytes]byte
-	homoBuf       [MaxVerifySpanBytes]byte
-	inlineLen     uint16
-	quotedNameLen uint8
-	literal       LiteralForm
-	foldLen       uint16
-	homoLen       uint16
-	sigil         byte
-	hasJoiner     bool
-	hasDigitInID  bool
+	rawHash                        uint64
+	foldHash                       uint64
+	homoFoldHash                   uint64
+	inlineBuf                      [MaxVerifySpanBytes]byte
+	foldBuf                        [MaxVerifySpanBytes]byte
+	homoBuf                        [MaxVerifySpanBytes]byte
+	inlineLen                      uint16
+	quotedNameLen, quotedScalarLen uint8
+	literal                        LiteralForm
+	foldLen                        uint16
+	homoLen                        uint16
+	sigil                          byte
+	hasJoiner                      bool
+	hasDigitInID                   bool
 
 	// Quoted string / bounded lookahead disambiguation state
 	quoteChar       rune
@@ -435,6 +435,9 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 					l.literal.feed(ev.r)
 				}
 			}
+			if ev.r < 0x20 {
+				l.tokFlags |= AtomFlagEmbeddedControl
+			}
 			if l.quoteEsc {
 				l.quoteEsc = false
 				l.tokFlags |= AtomFlagContainsEscape
@@ -447,11 +450,19 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 				w.finishQuoteAtom(l, true)
 				return
 			}
-			// No escapes, whitespace or non-ASCII bytes are admitted into
-			// this optional, bounded identifier-valued literal.
-			n := l.quotedNameLen
-			if n == l.quoteBufLen && n < MaxVerifySpanBytes && (isASCIIAlpha(ev.r) || ev.r == '_' || n > 0 && ev.r >= '0' && ev.r <= '9') {
+			// Keep the exact short scalar even when punctuation or a
+			// leading digit disqualifies it as an identifier. Neither
+			// interpretation can resume after an invalid byte.
+			n := l.quoteBufLen
+			letter := isASCIIAlpha(ev.r) || ev.r == '_'
+			digit := ev.r >= '0' && ev.r <= '9'
+			if n == l.quotedScalarLen && n < MaxVerifySpanBytes && (letter || digit || ev.r == '-') {
 				l.inlineBuf[n] = byte(ev.r)
+				l.quotedScalarLen++
+			} else {
+				l.quotedScalarLen = 0
+			}
+			if n == l.quotedNameLen && n < MaxVerifySpanBytes && (letter || n > 0 && digit) {
 				l.quotedNameLen++
 			} else {
 				l.quotedNameLen = 0
@@ -466,7 +477,7 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			// otherwise disambiguate as unmatched breakout quote and replay buffered runes!
 			if l.quoteAfterValOp {
 				l.mode = lexQuoteLong
-				l.quotedNameLen = 0
+				l.quotedNameLen, l.quotedScalarLen = 0, 0
 				l.quoteBufLen = 0
 				return
 			}
@@ -492,6 +503,9 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			if ev.r >= 0x80 {
 				l.tokFlags |= AtomFlagNonASCII
 				l.tokScripts |= classifyScript(ev.r)
+			}
+			if ev.r < 0x20 {
+				l.tokFlags |= AtomFlagEmbeddedControl
 			}
 			if l.quoteEsc {
 				l.quoteEsc = false
@@ -1255,7 +1269,7 @@ func (l *laneLexer) startQuote(q rune, afterValOp bool, ev runeEvent, vStart, vE
 	l.mode = lexQuoteBuf
 	l.quoteChar = q
 	l.literal.reset()
-	l.quotedNameLen = 0
+	l.quotedNameLen, l.quotedScalarLen = 0, 0
 	l.hexValid, l.hexOdd = true, false
 	l.quoteEsc = false
 	l.quoteAfterValOp = afterValOp

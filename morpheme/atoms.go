@@ -207,6 +207,7 @@ const (
 	AtomFlagOctetTuple        AtomFlags = 1 << 21 // Exactly four canonical decimal octets separated by dots
 	AtomFlagAlphaNumeric      AtomFlags = 1 << 22 // ASCII letters and digits only, no sigil or joiner
 	AtomFlagDottedPrefix      AtomFlags = 1 << 23 // Two or more canonical decimal octets with a terminal dot
+	AtomFlagEmbeddedControl   AtomFlags = 1 << 24 // A literal contains a C0 byte in this view
 )
 
 // ScriptMask tracks Unicode script families observed within an Atom (Section 4.4).

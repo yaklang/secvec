@@ -886,3 +886,40 @@ func TestMorphemeMemberBindingsHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeEmbeddedMemberBindings(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"http", "query", "json", "form"} {
+		for _, tc := range []struct{ body, changed string }{
+			{`{"item-id":-2,"item-id":73,"seq":[2,3]}`, "73"},
+			{`{"visible":true,"visible":false}`, "false"},
+			{`{"level":"low","level":"high"}`, `"high"`},
+			{`{"level":"high","level":"high"}`, ""},
+			{`{"item-id":-2,"item-id":-2}`, ""},
+			{`{"left":{"qty":3},"right":{"qty":4}}`, ""},
+		} {
+			b, _ := islandRequest(t, m, tc.body)
+			r, sh, res, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			if err != nil || r.Alert != (tc.changed != "") || sh.WouldBlock() || r.Review || r.Incomplete {
+				t.Errorf("mode=%s %q alert=%t family=%s block=%t review=%t err=%v", m, tc.body, r.Alert, res.Family, sh.WouldBlock(), r.Review, err)
+				continue
+			}
+			if !r.Alert {
+				continue
+			}
+			want := url.QueryEscape(tc.changed)
+			if m == "json" {
+				want = strings.ReplaceAll(tc.changed, `"`, `\"`)
+			}
+			start := bytes.LastIndex(b, []byte(want))
+			e := res.Evidence
+			if start < 0 || res.Family != ClassJSONParser || res.Uncertainty&RequiresFieldContext == 0 || !e.Localized || e.Field == nil || e.Field.Component != "value" || e.Start != start || e.End != start+len(want) || !e.Decoded {
+				t.Errorf("mode=%s %q family=%s span=%+v want=%d..%d", m, tc.body, res.Family, e, start, start+len(want))
+			}
+		}
+	}
+}

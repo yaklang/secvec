@@ -5,19 +5,29 @@ package morpheme
 // unrecognized literal occupies its own slot, so it cannot silently
 // disappear from a proof requiring all strings in a field.
 type SymbolicString struct {
-	RawStart, RawEnd uint32
-	Phrase           bool
-	name             [MaxVerifySpanBytes]byte
-	n, suffix        uint8
-	tuple, digits    bool
-	sigil            byte
-	split, end       uint8
+	RawStart, RawEnd  uint32
+	Phrase            bool
+	name              [MaxVerifySpanBytes]byte
+	n, scalar, suffix uint8
+	tuple, digits     bool
+	sigil             byte
+	split, end        uint8
 }
 
 func (s *SymbolicString) IsName() bool        { return s.n > 0 }
 func (s *SymbolicString) Is(word string) bool { return s.n != 0 && string(s.name[:s.n]) == word }
 func (s *SymbolicString) SameName(t *SymbolicString) bool {
 	return s.n != 0 && s.n == t.n && s.name == t.name
+}
+
+// ScalarBytes returns a copy of a whole bounded quoted spelling made
+// of ASCII letters, digits, underscores and hyphens. A zero length
+// means no identity. This does not imply IsName or a numeric type.
+func (s *SymbolicString) ScalarBytes() ([MaxVerifySpanBytes]byte, uint8) {
+	if s.scalar == 0 {
+		return [MaxVerifySpanBytes]byte{}, 0
+	}
+	return s.name, s.scalar
 }
 
 // QuotedNameSigil returns the single prefix symbol of an exact
@@ -138,10 +148,13 @@ func (ln *laneState) observeString(a Atom) {
 		return
 	}
 	l := &ln.lexer
-	if n := l.quotedNameLen; n > 0 {
+	if n := l.quotedScalarLen; n > 0 {
 		copy(v.name[:], l.inlineBuf[:n])
-		v.n = n
-		return
+		v.scalar = n
+		if l.quotedNameLen == n {
+			v.n = n
+			return
+		}
 	}
 	if f := &l.literal; f.Len() == 2 && f.Punct(0) != 0 && !f.terms[0].gap && f.Word(1) && !f.terms[1].numeric && f.Joined(1) && !f.gap {
 		v.sigil = f.Punct(0)
