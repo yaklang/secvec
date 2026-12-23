@@ -48,14 +48,40 @@ func nativeBinding(b []byte) bool {
 		return false
 	}
 	next = trimScalar(next)
-	if head, after := programWord(next); eqFoldASCII(head, "call") {
+	head, after := programWord(next)
+	called := eqFoldASCII(head, "call")
+	if called {
 		next = after
 	}
 	if len(next) < 3 || next[0] != '%' && !(delayed && next[0] == '!') {
 		return false
 	}
 	ref, suffix, ok := takeOperand(next[1:], next[0])
-	if !ok || !eqFoldASCII(ref, string(key)) || len(value)+len(suffix) > 48 {
+	if !ok || !eqFoldASCII(ref, string(key)) {
+		return false
+	}
+	// An argument list can belong to the definition or to the use.
+	// Refuse to concatenate two lists or borrow arguments from another
+	// field. Require a second expansion site for a complete invocation.
+	if called || next[0] == '!' {
+		name, args := programWord(value)
+		if len(args) == 0 && len(suffix) != 0 && (suffix[0] == ' ' || suffix[0] == '\t') {
+			args, suffix = trimScalar(suffix), nil
+		}
+		if len(args) != 0 {
+			if len(suffix) != 0 {
+				return false
+			}
+			switch {
+			case eqFoldASCII(name, "ping"), eqFoldASCII(name, "ping.exe"):
+				return networkOperand("ping", args)
+			case eqFoldASCII(name, "nslookup"), eqFoldASCII(name, "nslookup.exe"):
+				return networkOperand("", args)
+			}
+			return false
+		}
+	}
+	if len(value)+len(suffix) > 48 {
 		return false
 	}
 	var word [48]byte

@@ -65,9 +65,28 @@ func networkSequence(b []byte) bool {
 	if launchExecutable(name) != "network" || len(rest) == 0 {
 		return false
 	}
-	kind := endpointTool(name)
-	if kind == "ping" && rest[0] == '-' {
-		flag, target := programWord(rest)
+	i := 0
+	for i < len(rest) && rest[i] != ';' && rest[i] != '&' && rest[i] != '|' {
+		i++
+	}
+	if i == 0 || i == len(rest) {
+		return false
+	}
+	if !networkOperand(endpointTool(name), trimScalar(rest[:i])) {
+		return false
+	}
+	if rest[i] != ';' && i+1 < len(rest) && rest[i] == rest[i+1] {
+		i++
+	}
+	op := trimScalar(rest[i+1:])
+	return shellOperation(op) || nativeStatus(op) || delayOperation(op)
+}
+
+// The surrounding grammar must already establish a command boundary.
+// A standalone name resolution or connectivity check is ordinary data.
+func networkOperand(kind string, host []byte) bool {
+	if kind == "ping" && len(host) > 0 && host[0] == '-' {
+		flag, target := programWord(host)
 		if len(flag) < 2 || flag[1] != 'c' && flag[1] != 'n' {
 			return false
 		}
@@ -78,16 +97,8 @@ func networkSequence(b []byte) bool {
 		if len(count) == 0 || len(count) > 3 || !decimalWord(count) {
 			return false
 		}
-		rest = target
+		host = target
 	}
-	i := 0
-	for i < len(rest) && rest[i] != ';' && rest[i] != '&' && rest[i] != '|' {
-		i++
-	}
-	if i == 0 || i == len(rest) {
-		return false
-	}
-	host := trimScalar(rest[:i])
 	if !qualifiedName(host) {
 		return false
 	}
@@ -100,11 +111,7 @@ func networkSequence(b []byte) bool {
 			return false
 		}
 	}
-	if rest[i] != ';' && i+1 < len(rest) && rest[i] == rest[i+1] {
-		i++
-	}
-	op := trimScalar(rest[i+1:])
-	return shellOperation(op) || nativeStatus(op) || delayOperation(op)
+	return true
 }
 
 // A quoted word containing only byte escapes is still just data unless

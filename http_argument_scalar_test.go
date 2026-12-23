@@ -84,6 +84,7 @@ func TestNativeBindingFieldScope(t *testing.T) {
 	const label = "set Label=host"
 	const use = "call %LABEL%name"
 	reqs := scalarRequests(label + "&& " + use)[:4:4]
+	reqs = append(reqs, scalarRequests("set Task=ping -n 3 server.example & call %TASK%")[:4]...)
 	reqs = append(reqs, bulkRequest("application/json", `{"v":"set Label=host\u0026\u0026 call %LABEL%name"}`),
 		bulkRequest("application/json", `{"v":"set Label=host&& call \u0025LABEL\u0025name"}`))
 	for i, req := range reqs {
@@ -95,6 +96,7 @@ func TestNativeBindingFieldScope(t *testing.T) {
 	for _, req := range [][]byte{
 		bulkRequest("application/x-www-form-urlencoded", "v="+url.QueryEscape(label)+"&v="+url.QueryEscape(use)),
 		bulkRequest("application/json", "{\"key\":\""+label+"\",\"next\":\""+use+"\"}"),
+		bulkRequest("application/json", "{\"key\":\"set Test=ping -n 2 192.0.2.1\",\"next\":\"call %test%\"}"),
 		bulkRequest("multipart/form-data; boundary=ExampleX", string(formBody(formPart("v", "", []byte(label)), formPart("w", "", []byte(use))))),
 	} {
 		if r, err := d.DetectInto(req, cfg, nil, w); err != nil || r.Evidence.Kind == HTTPBehaviorCommand {
