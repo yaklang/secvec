@@ -165,3 +165,68 @@ func TestClauseRequiresContinuation(t *testing.T) {
 		t.Fatalf("missing structural continuation: %+v", is)
 	}
 }
+
+func TestOnlyClosedSingleExpressionCarriesTruth(t *testing.T) {
+	ws := NewWorkspace()
+	for _, expr := range []string{"(3]=3", "(7 3)=3", "(2,3)=3", "[3]=3", "{3}=3", "obj[3]=3", "f(3)=3", "{{3}}=3"} {
+		ws.Scan([]byte(expr), DefaultConfig())
+		for _, c := range ws.EffectiveComposites() {
+			if c.Truth == TruthConstantTrue || c.Truth == TruthConstantFalse {
+				t.Fatalf("unproven reduction %q: %+v", expr, c)
+			}
+		}
+	}
+	ws.Scan([]byte("(1+2)=3"), DefaultConfig())
+	cs := ws.EffectiveComposites()
+	if len(cs) == 0 || cs[len(cs)-1].Truth != TruthConstantTrue {
+		t.Fatalf("lost grouped constant: %+v", cs)
+	}
+}
+
+func TestBoundedRecordPathAndAdjacentClosers(t *testing.T) {
+	ws := NewWorkspace()
+	const prefix = `{"entry":`
+	for _, n := range []int{1, 2, 7, 16, 21, 24} {
+		input := strings.Repeat(prefix, n) + "3" + strings.Repeat("}", n)
+		ws.Reset(DefaultConfig())
+		for i := 0; i < len(input); i++ {
+			ws.FeedChunk([]byte(input[i : i+1]))
+		}
+		ws.Finish()
+		if ws.Status.HasOverflow() || ws.EffectiveFragments().Has(FragUnmatchedDelimiter) || ws.Ledger.PeakStackDepth > MaxExprStackDepth {
+			t.Fatalf("n=%d status=%d fragments=%x depth=%d", n, ws.Status, ws.EffectiveFragments(), ws.Ledger.PeakStackDepth)
+		}
+		groups, members := 0, 0
+		for _, c := range ws.EffectiveComposites() {
+			switch c.Kind {
+			case CompGroupExpr:
+				groups++
+				if int(c.RawStart) != (n-groups)*len(prefix) || int(c.RawEnd) != len(input)-(n-groups) {
+					t.Fatalf("group %d/%d %+v", groups, n, c)
+				}
+			case CompKeyValuePair:
+				members++
+				if int(c.RawStart) != (n-members)*len(prefix)+1 || int(c.RawEnd) != len(input)-(n-members)-1 {
+					t.Fatalf("member %d/%d %+v", members, n, c)
+				}
+			case CompSubshellOrTemplate:
+				t.Fatalf("record closers merged: %+v", c)
+			}
+		}
+		if groups != n || members != n {
+			t.Fatalf("lost %d groups or %d members", n-groups, n-members)
+		}
+	}
+	for _, input := range []string{"{{item}}", "${item}", `{"x":{"y":2},"t":{{item}}}`, `f({"x":{"n":4}}, item)`, strings.Repeat("value.next[", 8) + "1" + strings.Repeat("]", 8)} {
+		ws.Scan([]byte(input), DefaultConfig())
+		if ws.Status.HasOverflow() || ws.EffectiveFragments().Has(FragUnmatchedDelimiter) {
+			t.Errorf("%q: status=%d fragments=%x", input, ws.Status, ws.EffectiveFragments())
+		}
+	}
+	for _, prefix := range []string{"(", "[", "a(", prefix} {
+		ws.Scan([]byte(strings.Repeat(prefix, 3*MaxExprStackDepth)+"7"), DefaultConfig())
+		if ws.Status&StatusOverflowDepth == 0 || !ws.Status.IsIncomplete() || ws.Ledger.PeakStackDepth > MaxExprStackDepth {
+			t.Errorf("lost depth limit for %q", prefix)
+		}
+	}
+}

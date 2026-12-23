@@ -9,9 +9,10 @@ import (
 // simultaneously with the raw UTF-8 stream, never re-reading raw buffers and preserving
 // exact [rawStart, rawEnd) intervals across arbitrary 1-byte chunk splits.
 type derivedDecoder struct {
-	drv derivedStreamState
-	pct pctUTF8State
-	u8  utf8StreamState
+	drv          derivedStreamState
+	pct          pctUTF8State
+	u8           utf8StreamState
+	declaredOnly bool
 }
 
 func (dd *derivedDecoder) reset(mode InputMode, hypothesis bool, maxBytes uint32) {
@@ -152,7 +153,7 @@ func (dd *derivedDecoder) feedRawRune(ev runeEvent, emit func(runeEvent)) {
 				return
 			}
 			// URL '%XX'
-			if ev.r == '%' {
+			if ev.r == '%' && (!dd.declaredOnly || d.mode == ModeQuery || d.mode == ModeForm) {
 				d.state = drvPct1
 				d.escStart = ev.rawStart
 				d.escEnd = ev.rawEnd
@@ -162,14 +163,14 @@ func (dd *derivedDecoder) feedRawRune(ev runeEvent, emit func(runeEvent)) {
 			dd.flushPctUTF8(emit)
 
 			// Backslash escape (\uXXXX, \xXX, \n, \t, \r, \", \', \\, \/)
-			if ev.r == '\\' {
+			if ev.r == '\\' && (!dd.declaredOnly || d.mode == ModeJSON) {
 				d.state = drvBackslash
 				d.escStart = ev.rawStart
 				d.escEnd = ev.rawEnd
 				return
 			}
 			// HTML/XML Entity (&lt;, &#x3c;, &#60;)
-			if ev.r == '&' {
+			if ev.r == '&' && !dd.declaredOnly {
 				d.state = drvEntity
 				d.escStart = ev.rawStart
 				d.escEnd = ev.rawEnd

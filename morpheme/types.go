@@ -5,10 +5,10 @@
 // Design boundary (minirehs vs SecVec):
 // This package contains ZERO security attack rules, blocklists, or WAF verdicts.
 // Every structure produced here belongs strictly to epistemic tiers 1-4:
-//   1. TierObservedFact      (raw byte spans, UTF-8 validity, boundary presence)
-//   2. TierLexicalCandidate  (language-agnostic atoms with multi-role masks)
-//   3. TierSyntaxStructure   (composite atoms and streaming partial AST islands)
-//   4. TierSemanticRelation  (bounded constant folding, 6-state truth, byte-verified identity)
+//  1. TierObservedFact      (raw byte spans, UTF-8 validity, boundary presence)
+//  2. TierLexicalCandidate  (language-agnostic atoms with multi-role masks)
+//  3. TierSyntaxStructure   (composite atoms and streaming partial AST islands)
+//  4. TierSemanticRelation  (bounded constant folding, 6-state truth, byte-verified identity)
 //
 // Security feature interpretation, model inference (Tier 5), and business
 // verdicts (Tier 6) reside strictly in the parent secvec package.
@@ -29,11 +29,11 @@ const (
 type InputMode uint8
 
 const (
-	ModePayload InputMode = iota // Raw standalone payload bytes
-	ModeQuery                    // URL query parameter value (%XX + '+'->space)
-	ModeForm                     // application/x-www-form-urlencoded value
-	ModeJSON                     // JSON string/scalar value
-	ModeHTTPField                // Dissected HTTP field with explicit FieldID/Location
+	ModePayload   InputMode = iota // Raw standalone payload bytes
+	ModeQuery                      // URL query parameter value (%XX + '+'->space)
+	ModeForm                       // application/x-www-form-urlencoded value
+	ModeJSON                       // JSON string/scalar value
+	ModeHTTPField                  // Dissected HTTP field with explicit FieldID/Location
 )
 
 // ReducerRoute selects the Layer-3 composite atom reduction architecture for
@@ -156,6 +156,7 @@ type Config struct {
 	Route             ReducerRoute
 	Budget            ResourceBudget
 	EnableDerivedView bool // Enable single-pass incremental derived view alongside raw view
+	DeclaredOnly      bool // Restrict transport decoding to the declared Mode, retaining compatibility folding.
 	HypothesisDecode  bool // Mark derived decoding (e.g. Cookie percent-encoding) as hypothesis
 }
 

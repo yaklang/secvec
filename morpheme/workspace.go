@@ -116,6 +116,7 @@ func (w *Workspace) Reset(cfg Config) {
 		derivedView = ViewJSON
 	}
 	w.derived.reset(cfg.Mode, cfg.HypothesisDecode, cfg.Budget.MaxDecodeBytes)
+	w.derived.declaredOnly = cfg.DeclaredOnly
 
 	w.resetLane(0, ViewRaw, 0, true)
 	enableDerived := cfg.EnableDerivedView && cfg.Budget.MaxDerivedViews > 0

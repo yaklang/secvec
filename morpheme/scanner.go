@@ -154,10 +154,11 @@ const maxQuoteLookahead = 48
 // laneLexer maintains O(1) streaming lexical + boundary state for one view lane.
 // Completely deterministic per runeEvent: zero dependency on chunk boundaries.
 type laneLexer struct {
-	view    ViewKind
-	fieldID uint16
-	scopeID uint8
-	viewPos uint32
+	view           ViewKind
+	fieldID        uint16
+	scopeID        uint8
+	templateScopes uint64 // scopes opened by a double brace, not nested records
+	viewPos        uint32
 
 	mode lexMode
 
@@ -240,6 +241,7 @@ func (l *laneLexer) reset(view ViewKind, fieldID uint16) {
 	l.view = view
 	l.fieldID = fieldID
 	l.scopeID = 0
+	l.templateScopes = 0
 	l.viewPos = 0
 	l.mode = lexIdle
 	l.hasPrevAtom = false
@@ -690,6 +692,7 @@ func (w *Workspace) feedIdleRune(l *laneLexer, ev runeEvent, vStart, vEnd uint32
 		}
 		sc := l.scopeID
 		if l.scopeID > 0 {
+			l.templateScopes &^= 1 << l.scopeID
 			l.scopeID--
 		}
 		w.emitLaneAtom(l, Atom{
@@ -977,13 +980,19 @@ func (w *Workspace) tryCombineTwoCharOperator(l *laneLexer, ev runeEvent, vStart
 		if l.scopeID < 250 {
 			l.scopeID++
 		}
-	case c1 == '}' && c2 == '}':
+		l.templateScopes |= 1 << l.scopeID
+	case c1 == '}' && c2 == '}' && l.templateScopes&(1<<l.scopeID) != 0:
 		kind, op, roles = AtomBracketClose, OpNone, RoleTemplateDelim|RoleBraceClose
 		if l.scopeID > 0 {
+			l.templateScopes &^= 1 << l.scopeID
 			l.scopeID--
 		}
 	case c1 == '$' && c2 == '{' || c1 == '$' && c2 == '(':
-		kind, op, roles = AtomBracketOpen, OpNone, RoleTemplateDelim|RoleVarSigil|RoleParenOpen
+		open := RoleParenOpen
+		if c2 == '{' {
+			open = RoleBraceOpen
+		}
+		kind, op, roles = AtomBracketOpen, OpNone, RoleTemplateDelim|RoleVarSigil|open
 		if l.scopeID < 250 {
 			l.scopeID++
 		}
@@ -1067,6 +1076,7 @@ func (w *Workspace) flushPendingOperator(l *laneLexer) {
 	case '}':
 		sc := l.scopeID
 		if l.scopeID > 0 {
+			l.templateScopes &^= 1 << l.scopeID
 			l.scopeID--
 		}
 		l.pendBound.KindMask |= BoundBracket | BoundJSONContainer

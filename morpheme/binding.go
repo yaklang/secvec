@@ -58,3 +58,170 @@ func (w *Workspace) reduceAdjacentClause(idx int, a Atom) {
 		FieldID: a.FieldID, View: a.View, LeftRole: left.Roles, RightRole: a.Roles, Flags: flags, RawStart: n.RawStart, RawEnd: a.RawEnd},
 		Binding{Edge: n.Kind, EdgeStart: n.RawStart, OperandStart: a.RawStart, OperandEnd: a.RawEnd})
 }
+
+// A relative path segment is a completed structural unit. Retaining one
+// pending arithmetic operator per dot and slash makes stack depth grow
+// with path length instead of syntax nesting.
+func (w *Workspace) reduceRelativeSegment(idx int, a Atom) bool {
+	ln := &w.lanes[idx]
+	sr := &ln.sr
+	i := int(sr.depth)
+	at := a.RawStart
+	for i > 0 && int(sr.depth)-i < 2 {
+		op := &sr.stack[i-1]
+		if op.itemKind != stkOperator || op.op != OpDot || op.rawEnd != at {
+			break
+		}
+		at = op.rawStart
+		i--
+	}
+	if i == int(sr.depth) {
+		return false
+	}
+	if i > 0 && sr.stack[i-1].compKind == CompPathSequence && sr.stack[i-1].rawEnd == at {
+		i--
+		at = sr.stack[i].rawStart
+	}
+	sr.depth = uint8(i)
+	flags := CompFlagComplete
+	if a.View != ViewRaw {
+		flags |= CompFlagFromDecodedView
+	}
+	if ln.lexer.inFenceRegion {
+		flags |= CompFlagInsideDocFence
+	}
+	w.recordComposite(idx, CompositeAtom{Kind: CompPathSequence, Frag: FragCompleteExpression, Flags: flags,
+		Op: a.Op, FieldID: a.FieldID, View: a.View, RawStart: at, RawEnd: a.RawEnd, RightRole: RolePathSlash})
+	w.pushStackNode(idx, exprStackNode{itemKind: stkOperand, compKind: CompPathSequence, roles: RolePathSlash,
+		val: AbstractValue{Kind: absSymbol, View: a.View, FieldID: a.FieldID, ScopeID: a.ScopeID}, fieldID: a.FieldID,
+		scopeID: a.ScopeID, rawStart: at, rawEnd: a.RawEnd, decoded: a.View != ViewRaw, inFence: ln.lexer.inFenceRegion})
+	return true
+}
+
+// Compact completed siblings, not open scopes. A bracketed member value
+// keeps its key on the opening frame. In particular an n-level mapping
+// uses n frames rather than 3*n frames before the first scalar.
+func (ln *laneState) prepareShift(node *exprStackNode) {
+	s := &ln.sr
+	d := int(s.depth)
+	if d == 0 {
+		return
+	}
+	prev := &s.stack[d-1]
+	switch node.itemKind {
+	case stkOpenDelim:
+		if prev.itemKind == stkOperand && node.roles&RoleSquareOpen != 0 &&
+			(prev.roles&RoleIdentifier != 0 || prev.compKind == CompMemberAccess || prev.compKind == CompFunctionCall) {
+			node.indexed = true
+		}
+		if (node.callee || node.indexed) && prev.itemKind == stkOperand {
+			node.rawStart, node.scopeID, node.val.SymSlot = prev.rawStart, prev.scopeID, prev.val.SymSlot
+			node.roles |= prev.roles
+			node.lowConf = node.lowConf || prev.lowConf
+			node.decoded = node.decoded || prev.decoded
+			node.inFence = node.inFence || prev.inFence
+			s.depth--
+			return
+		}
+		if prev.itemKind == stkOperand && node.roles&RoleBraceOpen != 0 {
+			// A completed preceding sibling is not an operand of a block.
+			s.depth--
+			return
+		}
+		if d < 2 || prev.itemKind != stkOperator || s.stack[d-2].itemKind != stkOperand ||
+			d > 2 && s.stack[d-3].itemKind != stkOpenDelim && s.stack[d-3].itemKind != stkTagOpen {
+			return
+		}
+		// A key, attribute or arrow owns the following group. Preserve
+		// the original operator; none of these bindings is arithmetic.
+		key := &s.stack[d-2]
+		container := node.roles&(RoleBraceOpen|RoleSquareOpen) != 0
+		switch {
+		case prev.op == OpColonKV && container:
+		case prev.op == OpArrow:
+		case prev.roles&RoleAssignOp != 0 && container && key.roles&RoleIdentifier != 0:
+		default:
+			return
+		}
+		node.member, node.op = true, prev.op
+		node.keyStart = key.rawStart
+		node.lowConf = node.lowConf || key.lowConf || prev.lowConf
+		node.inFence = node.inFence || key.inFence || prev.inFence
+		node.decoded = node.decoded || key.decoded || prev.decoded
+		s.depth -= 2
+		if s.depth > 0 {
+			s.foldRecordPath(node)
+		}
+	case stkOperand:
+		if prev.itemKind == stkOperand {
+			// Adjacent completed groups have no binary operator. Retain only
+			// the last operand, and never fold an apparent implicit operation.
+			ln.fragMask |= fragBit(FragMissingOperator)
+			node.val.Kind = absUnknown
+			node.val.Truth = TruthUnknown
+			node.numericRelation = false
+			s.depth--
+		}
+	case stkOperator:
+		if prev.itemKind != stkOperator {
+			return
+		}
+		// Unary sign and logical prefix operators can nest. Relative path
+		// punctuation is reduced when the segment separator arrives. Other
+		// consecutive binary operators cannot form a pending expression.
+		if node.op == OpAdd || node.op == OpSub || node.op == OpNot ||
+			node.op == OpDot && (prev.op != OpDot || d < 2 || s.stack[d-2].op != OpDot) {
+			return
+		}
+		ln.fragMask |= fragBit(FragMissingOperand)
+		s.depth = uint8(findTopBarrierIndex(s) + 1)
+	}
+}
+
+// Only a matched, single parenthesized expression can export a constant.
+// A list, subscript or template has independent semantics.
+func matchesCloser(open, close RoleMask) bool {
+	return open&RoleParenOpen != 0 && close&RoleParenClose != 0 ||
+		open&RoleSquareOpen != 0 && close&RoleSquareClose != 0 ||
+		open&RoleBraceOpen != 0 && close&RoleBraceClose != 0
+}
+
+// An object immediately introducing a child record through its first
+// key has no pending expression. Keep the outer delimiter as a single
+// source prefix on the child's frame. This is not recursive: a frame can
+// own at most one such prefix, never a call, list or pending operator.
+type recordPrefix struct {
+	start, end, key                   uint32
+	member, lowConf, decoded, inFence bool
+}
+
+func (s *shiftReduceState) foldRecordPath(child *exprStackNode) {
+	parent := &s.stack[s.depth-1]
+	if child.op != OpColonKV || child.roles != RoleBraceOpen || parent.itemKind != stkOpenDelim ||
+		parent.roles != RoleBraceOpen || parent.member && parent.op != OpColonKV ||
+		parent.argCount != 0 || parent.looseOperand || parent.parent.end != 0 ||
+		parent.fieldID != child.fieldID || parent.scopeID+1 != child.scopeID {
+		return
+	}
+	child.parent = recordPrefix{start: parent.rawStart, end: parent.rawEnd, key: parent.keyStart, member: parent.member,
+		lowConf: parent.lowConf, decoded: parent.decoded, inFence: parent.inFence}
+	s.depth--
+}
+
+// Restore the parent before consuming the next sibling or closing brace.
+// Each delimiter and member still emits its own original raw span.
+func (s *shiftReduceState) popGroup(idx int, group exprStackNode) {
+	s.depth = uint8(idx)
+	p := group.parent
+	if p.end == 0 {
+		return
+	}
+	parent := exprStackNode{itemKind: stkOpenDelim, atomKind: AtomBracketOpen, roles: RoleBraceOpen,
+		rawStart: p.start, rawEnd: p.end, keyStart: p.key, member: p.member, lowConf: p.lowConf, decoded: p.decoded, inFence: p.inFence,
+		fieldID: group.fieldID, scopeID: group.scopeID - 1}
+	if p.member {
+		parent.op = OpColonKV
+	}
+	s.stack[idx] = parent
+	s.depth++
+}
