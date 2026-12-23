@@ -150,7 +150,7 @@ func labelRecordVote(w *morpheme.Workspace) bool {
 	if x[attributeDims] == 0 {
 		return false
 	}
-	label, p := inferIsland(&x, &relationIslandWeights)
+	label, p := (*familyTrace)(nil).inferIsland(&x, &relationIslandWeights)
 	return label == "benign" && p > .5
 }
 
@@ -238,7 +238,7 @@ func settingsVote(w *morpheme.Workspace, slot int) bool {
 	if log == endpoint || log != (slot == DimPrimSensitivePath) || endpoint != (slot == DimPrimSSRFNetScheme) {
 		return false
 	}
-	label, p := inferProjected(&x, settingsWeights[:])
+	label, p := (*familyTrace)(nil).inferProjected(&x, settingsWeights[:])
 	return label == "benign" && p > .5
 }
 

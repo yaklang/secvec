@@ -109,12 +109,12 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if !balanced || (gate.fenced || m.markdown) && !seen {
 		return
 	}
-	d := islandDecisionFor(x)
+	d := w.families.islandDecisionFor(x)
 	if seen && !d.recover {
 		return
 	}
 	if !d.recover && wireBase == 0 {
-		d = activeIsland(x, w.embed.sc, w.engine)
+		d = w.families.activeIsland(x, w.embed.sc, w.engine)
 	}
 	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.family() == ClassSQLi {
 		// A mixed field can have a different winning class than its
@@ -128,10 +128,10 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		}
 	}
 	if d.family == "" && !m.unstable {
-		d = explainField(x, v)
+		d = w.families.explainField(x, v)
 	}
 	if d.family == "" && transfer {
-		d = transferDecision(x, uint32(len(raw)))
+		d = w.families.transferDecision(x, uint32(len(raw)))
 		if x.Status.HasOverflow() {
 			c.islandOverflow = true
 			return
@@ -144,6 +144,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		d.start, d.end = d.start+uint32(wireBase), d.end+uint32(wireBase)
 		d.decoded = true
 	}
+	w.families.accept(index, f.loc, d)
 	m.keepIsland(d)
 	m.island.wire = wireBase > 0
 	if d.recover && c.islandAlert.Source == "" {
@@ -192,7 +193,7 @@ func supportsIsland(g *morpheme.GrammarIsland, label string, v *PVec2x) bool {
 	return false
 }
 
-func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
+func (trace *familyTrace) explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
 	if len(x.EffectiveIslands()) == 0 || !hasIslandDomain(v) {
 		return
 	}
@@ -200,7 +201,7 @@ func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
 	// cannot create one. Its comparison owns the exact evidence span.
 	if v[DimPrimSQLDML] > 0 || v[DimPrimSQLFunc] > 0 {
 		if c, ok := x.EffectiveProjectedChoice(); ok && c.Detached && constantGuard(c) {
-			if d := guardDecision(x, c); d.family != "" {
+			if d := trace.guardDecision(x, c); d.family != "" {
 				return d
 			}
 		}
@@ -208,7 +209,7 @@ func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
 	mv := x.ProjectVector()
 	call := containedCall(x)
 	features := projectIslands(x, &mv, call)
-	label, p := inferIsland(&features, &islandWeights)
+	label, p := trace.inferIsland(&features, &islandWeights)
 	out = explainLabel(x, v, label, p)
 	// Changes to the new classifier must not erase an existing witness.
 	// Only attempt attribution with additional local evidence, and only
@@ -216,7 +217,7 @@ func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
 	if out.family != "" || features[baseIslandDims] == 0 {
 		return out
 	}
-	label, p = inferIsland(&features, &jointIslandWeights)
+	label, p = trace.inferIsland(&features, &jointIslandWeights)
 	// The extra feature describes this call inside a complete tag.
 	// A more salient sibling in the field is not its witness.
 	if label == ClassXSS && p > .5 && supportsIsland(&morpheme.GrammarIsland{Head: call}, label, v) {
@@ -323,12 +324,13 @@ func (w *HTTPRegionWorkspace) observeScalarTransfer(index int, m *httpFieldMeta,
 		return
 	}
 	ws := w.embed.islands.readField(raw, fieldMode(f.loc, m.container), true)
-	d := transferDecision(ws, uint32(len(raw)))
+	d := w.families.transferDecision(ws, uint32(len(raw)))
 	if ws.Status.HasOverflow() {
 		w.context.islandOverflow = true
 		return
 	}
 	if d.recover {
+		w.families.accept(index, f.loc, d)
 		m.keepIsland(d)
 		w.context.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
 	}

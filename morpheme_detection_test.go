@@ -74,7 +74,7 @@ func TestMorphemePayloadBinding(t *testing.T) {
 	var o islandObserver
 	for _, x := range []string{"15=15", "1+1=2", "1e0UNION", "1' normal words 7 OR 1+2=3", "Q4 5+6=11", "format = 8", "photo_022.jpg"} {
 		w := o.read([]byte(x), morpheme.ModePayload)
-		d := islandDecisionFor(w)
+		d := (*familyTrace)(nil).islandDecisionFor(w)
 		if d.recover {
 			t.Errorf("uncorroborated island for %q: %+v", x, d)
 		}
@@ -164,7 +164,7 @@ func TestDetachedProseQuoteDoesNotDonateAnOperand(t *testing.T) {
 				t.Errorf("prefix %q edge binding %+v", tc.prefix, b)
 			}
 		}
-		if tc.phrase && (!found || islandDecisionFor(w).recover) {
+		if tc.phrase && (!found || (*familyTrace)(nil).islandDecisionFor(w).recover) {
 			t.Errorf("unbound quotation %q", tc.prefix)
 		}
 	}
@@ -246,17 +246,17 @@ func TestMorphemeRelationalBinding(t *testing.T) {
 		if err != nil || !d.Alert || d.Review || d.Incomplete || d.Family != ClassSQLi {
 			t.Errorf("model %q %v alert=%v family=%s", s, err, d.Alert, d.Family)
 		}
-		got := islandDecisionFor(w)
+		got := (*familyTrace)(nil).islandDecisionFor(w)
 		if !got.recover || got.family != ClassSQLi || got.start != 0 || got.end != uint32(len(s)) {
 			mv := w.ProjectVector()
 			vec := islandFeatures(w, &mv)
-			label, p := inferIsland(&vec, &relationIslandWeights)
+			label, p := (*familyTrace)(nil).inferIsland(&vec, &relationIslandWeights)
 			t.Errorf("%s %s %.3f %+v %+v", s, label, p, got, w.EffectiveProjections())
 		}
 	}
 	for _, s := range []string{"select 4,3", "select * from pages where slug='a'", "select * from shops where title='全角Ａ'", "documentation: select * from table -- note", "ＵＮＩＯＮ select", "ＳＥＬＥＣＴ a,", "ＳＥＬＥＣＴ * from vehicles", "ＳＥＬＥＣＴ title from page where valid=", "select * from items; 1,2--", "(select color from cars) UNION SELECT color,size FROM parts--"} {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
-		if d := islandDecisionFor(w); d.recover {
+		if d := (*familyTrace)(nil).islandDecisionFor(w); d.recover {
 			t.Errorf("unbound %q %+v", s, d)
 		}
 	}
@@ -266,17 +266,17 @@ func TestMorphemeProjectionConstants(t *testing.T) {
 	w := morpheme.NewWorkspace()
 	for _, s := range []string{"select char(72,101,108,108,111)", "select chr(66)||chr(108)||chr(117)||chr(101) from colors", "select X'6170706c65'"} {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
-		d := islandDecisionFor(w)
+		d := (*familyTrace)(nil).islandDecisionFor(w)
 		if !d.recover || d.family != ClassSQLi || int(d.end) != len(s) {
 			mv := w.ProjectVector()
 			vec := islandFeatures(w, &mv)
-			label, p := inferIsland(&vec, &relationIslandWeights)
+			label, p := (*familyTrace)(nil).inferIsland(&vec, &relationIslandWeights)
 			t.Errorf("%q %s %.3f %+v", s, label, p, d)
 		}
 	}
 	for _, s := range []string{"char(72,101,108,108,111)", "chr(66)||chr(108)||chr(117)||chr(101)", "X'6170706c65'", "select point(55,68)", "select char(70)", "select x '123456'", "select x'123456'", "select chr(70) + price", "select x'7366", "select char(57,58,age)", "select xrgb(56,65)", "select char(43,", "select 'char(72,105)'"} {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
-		if got := islandDecisionFor(w); got.recover {
+		if got := (*familyTrace)(nil).islandDecisionFor(w); got.recover {
 			t.Errorf("promoted %q %+v", s, got)
 		}
 	}
@@ -286,14 +286,14 @@ func TestMorphemeBoundFilter(t *testing.T) {
 	w := morpheme.NewWorkspace()
 	for _, s := range []string{"' where 0x2A=42 --", "3) HAVING 8+1>12--", "' where (4+2)*3=18--"} {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
-		d := islandDecisionFor(w)
+		d := (*familyTrace)(nil).islandDecisionFor(w)
 		if !d.recover || d.family != ClassSQLi || d.end <= d.start {
 			t.Errorf("missing %q %+v %+v", s, d, w.EffectiveIslands())
 		}
 	}
 	for _, s := range []string{"where 4+2=6--", "books where 2=2 --", "' where 3=3", "' where NULL=NULL --", "select a from b where 5=5--", "' where 2=2 and flag --", "' unrelated where 4=4--", "(a) having 2=2--", "' where 2+3--"} {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
-		if d := islandDecisionFor(w); d.recover {
+		if d := (*familyTrace)(nil).islandDecisionFor(w); d.recover {
 			t.Errorf("weak filter %q %+v", s, d)
 		}
 	}
@@ -341,9 +341,9 @@ func TestMorphemeRelationTransportIndependence(t *testing.T) {
 				t.Errorf("mode %v dimension %d: %g want %g", mode, i, u, base[i])
 			}
 		}
-		got := islandDecisionFor(w)
+		got := (*familyTrace)(nil).islandDecisionFor(w)
 		if !got.recover || got.family != ClassSQLi || got.start != 0 || got.end != uint32(len(value)) {
-			label, p := predictRelation(w)
+			label, p := (*familyTrace)(nil).predictRelation(w)
 			t.Errorf("mode %v: %s %.3f %+v", mode, label, p, got)
 		}
 	}
@@ -353,15 +353,15 @@ func TestMorphemePresentationControl(t *testing.T) {
 	w := morpheme.NewWorkspace()
 	for _, s := range []string{"\x1b[31mSELECT region FROM offices", "se\blect * from desks", "\u009b2Kselect color from tools"} {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
-		got := islandDecisionFor(w)
+		got := (*familyTrace)(nil).islandDecisionFor(w)
 		if !got.recover || got.family != ClassSQLi {
-			l, p := predictRelation(w)
+			l, p := (*familyTrace)(nil).predictRelation(w)
 			t.Errorf("%q %s %.3f %+v", s, l, p, got)
 		}
 	}
 	for _, s := range []string{"\x1b[31mmissing file\x1b[0m", "select a from b", "column\bname", "select * from colors where tag='x\by'", "select * from books\x1b[0m", "se\blec a from books"} {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
-		if islandDecisionFor(w).recover {
+		if (*familyTrace)(nil).islandDecisionFor(w).recover {
 			t.Errorf("unbound %q", s)
 		}
 	}
@@ -371,14 +371,14 @@ func TestMorphemeStatementCallOwnership(t *testing.T) {
 	var o islandObserver
 	for _, v := range []string{"setting=bar;exec('pwd');", "x=-debug; system( \"hostname\" ); next", "arg=y;passthru('uname');"} {
 		w := o.read([]byte(v), morpheme.ModePayload)
-		d := islandDecisionFor(w)
+		d := (*familyTrace)(nil).islandDecisionFor(w)
 		if !d.recover || d.family != ClassCMDi || int(d.start) != strings.IndexByte(v, ';') || int(d.end) != strings.LastIndexByte(v, ';')+1 {
-			label, p := predictRelation(w)
+			label, p := (*familyTrace)(nil).predictRelation(w)
 			t.Errorf("missing invocation for %q: %s %.3f %+v", v, label, p, d)
 		}
 	}
 	for _, v := range []string{"id", "whoami", "env=host;print('pwd');", "x=y;system('directory');", "x=y;system(name);show('uname');", "x=y;emit('pwd');system('other');", "x=y;system('pwd and more');", "x=y;system('pwd')+1;", "exec('uname')", "env=host;system('PWD');", "env=x;@system('pwd');", "env=host;system('pwd\\b');"} {
-		if d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+		if d := (*familyTrace)(nil).islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
 			t.Errorf("unbound %q: %+v", v, d)
 		}
 	}
@@ -393,16 +393,16 @@ func TestMorphemeQualifiedApplication(t *testing.T) {
 				v = url.QueryEscape(v)
 			}
 			w := o.read([]byte(v), mode)
-			d := islandDecisionFor(w)
+			d := (*familyTrace)(nil).islandDecisionFor(w)
 			if !d.recover || d.family != ClassCMDi || d.start != 0 || int(d.end) != len(v) {
 				_, ok := w.EffectiveWordApplication()
-				label, p := predictRelation(w)
+				label, p := (*familyTrace)(nil).predictRelation(w)
 				t.Errorf("mode %d %q shape=%t %s %.3f %+v", mode, s, ok, label, p, d)
 			}
 		}
 	}
 	for _, s := range []string{"assets.example.test", "192.0.2.31", "host=192.0.2.31", "nslookup", "scan 192.0.2.31", "curl manual & notes", "version 1.2.3.4", "host label", "ping -x 2 qa.example", "dig http://qa.example", "curl README.md for help", "nslookup image_001.png", "ping -c 3 256.0.0.1", "read about dig qa.example", "curl https://", "echo ping qa.example", "curl -x 12 qa.example", "help curl example.test", "ping -c 2 192.0.2.31", "ping -n 5 qa.example", "curl https://assets.example.test/", "wget -qO- https://qa.example", "curl https://assets.example.test/@owner", "@nslookup example.test", "host example.test"} {
-		if d := islandDecisionFor(o.read([]byte(s), morpheme.ModePayload)); d.recover {
+		if d := (*familyTrace)(nil).islandDecisionFor(o.read([]byte(s), morpheme.ModePayload)); d.recover {
 			t.Errorf("loose role %s %+v", s, d)
 		}
 	}
@@ -440,9 +440,9 @@ func TestMorphemeAttributeCorroboration(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := o.read(raw, morpheme.ModePayload)
-		d := activeIsland(w, sc, e)
+		d := (*familyTrace)(nil).activeIsland(w, sc, e)
 		if d.recover != tc.want || d.recover && (d.family != ClassXSS || int(d.start) != strings.Index(tc.s, "style=") || int(d.end) != strings.Index(tc.s, ">")) {
-			label, p := predictRelation(w)
+			label, p := (*familyTrace)(nil).predictRelation(w)
 			t.Errorf("%q expected %t, got %+v (%s %.3f)", tc.s, tc.want, d, label, p)
 		}
 	}
@@ -457,13 +457,13 @@ func TestMorphemeSequenceScope(t *testing.T) {
 		close := "~~~\n"
 		src := open + close + expr + "\n" + p
 		w := o.read([]byte(src), morpheme.ModePayload)
-		d := islandDecisionFor(w)
+		d := (*familyTrace)(nil).islandDecisionFor(w)
 		if !d.recover || d.family != ClassSQLi || !d.contextual || int(d.start) != len(open+close) || int(d.end) != len(open+close+expr) {
-			label, score := predictRelation(w)
+			label, score := (*familyTrace)(nil).predictRelation(w)
 			t.Errorf("size %d: %s %.3f decision %+v sequences=%v", len(src), label, score, d, w.EffectiveSequences())
 		}
 		for _, v := range []string{open + expr + "\n" + close + p, open + expr, open + close + "select (6+7=13)--", open + close + "81'; select value; select (6+7=14)--", open + close + "81'; select (6+7=13)--"} {
-			if d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+			if d := (*familyTrace)(nil).islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
 				t.Errorf("size %d promoted an example %+v", len(v), d)
 			}
 		}
@@ -488,9 +488,9 @@ func TestMorphemeNavigationRole(t *testing.T) {
 		"window.open('javascript:show(82)' + more)":                                false,
 	} {
 		w := o.read([]byte(value), morpheme.ModePayload)
-		d := islandDecisionFor(w)
+		d := (*familyTrace)(nil).islandDecisionFor(w)
 		if d.recover != want || d.recover && (d.family != ClassXSS || !d.contextual || d.start != 0 || int(d.end) != len(value)) {
-			label, p := predictRelation(w)
+			label, p := (*familyTrace)(nil).predictRelation(w)
 			t.Errorf("%q %s %.3f %+v", value, label, p, d)
 		}
 	}
@@ -510,7 +510,7 @@ func TestMorphemeTransferNeedsIndependentGrammar(t *testing.T) {
 		"ZmduZ2hm/WlOCHvN0Zw00Zv0g":        false,
 	} {
 		w := o.readField([]byte(token), morpheme.ModePayload, true)
-		d := transferDecision(w, uint32(len(token)))
+		d := (*familyTrace)(nil).transferDecision(w, uint32(len(token)))
 		if d.recover != want || d.recover && (d.start != 0 || int(d.end) != len(token) || !d.decoded || !d.contextual || d.family != ClassSQLi) {
 			t.Errorf("%q transfer %+v", token, d)
 		}
@@ -569,7 +569,7 @@ func TestMorphemeDispatchBindings(t *testing.T) {
 		"~~~/c\ncmd /c dir\n~~~":                             false,
 	} {
 		w := o.read([]byte(value), morpheme.ModePayload)
-		d := dispatchDecision(w)
+		d := (*familyTrace)(nil).dispatchDecision(w)
 		if d.recover != want || d.recover && (d.family != ClassCMDi || !d.contextual || d.start != 0 || int(d.end) != len(value)) {
 			t.Errorf("%q unexpected application %+v", value, d)
 		}
@@ -586,7 +586,7 @@ func TestMorphemeGuardOnlyWithNestedConstant(t *testing.T) {
 		"SELECT CASE WHEN (SELECT 71)=72 THEN 'first' ELSE 'other' END",
 		"select amount from invoices limit 7 offset (select case when (12=12) then 1 else 2 end)",
 	} {
-		d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload))
+		d := (*familyTrace)(nil).islandDecisionFor(o.read([]byte(v), morpheme.ModePayload))
 		if !d.contextual || !d.recover || d.family != ClassSQLi || d.start >= d.end || int(d.end) > len(v) {
 			t.Errorf("%s %+v", v, d)
 		}
@@ -606,7 +606,7 @@ func TestMorphemeGuardOnlyWithNestedConstant(t *testing.T) {
 		"select amount from invoices limit 7 offset (select case when (subtotal=12) then 1 else 2 end)",
 		"when(3)",
 	} {
-		if d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+		if d := (*familyTrace)(nil).islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
 			t.Errorf("unexpected recovery %s %+v", v, d)
 		}
 	}
@@ -620,7 +620,7 @@ func TestMorphemeQualifiedEdge(t *testing.T) {
 			if mode == morpheme.ModeForm || mode == morpheme.ModeQuery {
 				s = url.QueryEscape(v)
 			}
-			d := islandDecisionFor(o.read([]byte(s), mode))
+			d := (*familyTrace)(nil).islandDecisionFor(o.read([]byte(s), mode))
 			if !d.recover || !d.contextual || d.family != ClassSQLi || d.start != 0 || int(d.end) != len(s)-2 {
 				t.Errorf("%s mode %v decision=%+v", v, mode, d)
 			}
@@ -630,7 +630,7 @@ func TestMorphemeQualifiedEdge(t *testing.T) {
 		"＇ label OR 73=73--", "' ｗｏｒｄ OR 73=73--", "＇ ｗｏｒｄ OR 73=73", "＇ ｗｏｒｄ AND age=5--",
 		"＇ two ｗｏｒｄ OR 73=73--", "＇ ｗｏｒｄ\nOR 73=73--", "＇ ｗｏｒｄ OR 73=73/*end*/", "＇ ｗｏｒｄ OR 73=73＇",
 	} {
-		if d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+		if d := (*familyTrace)(nil).islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
 			t.Errorf("borrowed edge %s %+v", v, d)
 		}
 	}
@@ -645,7 +645,7 @@ func TestMorphemeWholeScalars(t *testing.T) {
 				s = url.QueryEscape(v)
 			}
 			w := o.read([]byte(s), mode)
-			d := islandDecisionFor(w)
+			d := (*familyTrace)(nil).islandDecisionFor(w)
 			if !d.recover || !d.contextual || d.family != ClassSQLi || d.start >= d.end || int(d.end) > len(s) {
 				t.Errorf("%s mode %v decision=%+v", v, mode, d)
 			}
@@ -655,7 +655,7 @@ func TestMorphemeWholeScalars(t *testing.T) {
 		"1/0", "13 mod 0", "1/**/div 0", "13 div/**/0", "92/**/div/**/3", "92/**/mod/**/6", "/**/0/**/", "/**/div/**/",
 		"((23))", "(select 1)", "((total+4))", "((select number))", "f((select 8))", "math: 53/**/div/**/0", "(select 4))",
 	} {
-		if d := scalarDecision(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+		if d := (*familyTrace)(nil).scalarDecision(o.read([]byte(v), morpheme.ModePayload)); d.recover {
 			t.Errorf("non-probe %s %+v", v, d)
 		}
 	}

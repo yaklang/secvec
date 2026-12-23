@@ -526,13 +526,13 @@ func TestMorphemeDetachedChoiceExplanation(t *testing.T) {
 	for _, mode := range []morpheme.InputMode{morpheme.ModeQuery, morpheme.ModeForm} {
 		raw := url.QueryEscape(choice)
 		x := o.read([]byte(raw), mode)
-		if d := islandDecisionFor(x); d.recover {
+		if d := (*familyTrace)(nil).islandDecisionFor(x); d.recover {
 			t.Fatalf("field-independent recovery %+v", d)
 		}
-		if d := explainField(x, &PVec2x{}); d.family != "" {
+		if d := (*familyTrace)(nil).explainField(x, &PVec2x{}); d.family != "" {
 			t.Fatalf("missing domain %+v", d)
 		}
-		d := explainField(x, &PVec2x{DimPrimSQLFunc: 1})
+		d := (*familyTrace)(nil).explainField(x, &PVec2x{DimPrimSQLFunc: 1})
 		if d.family != ClassSQLi || d.recover || !d.decoded || d.start >= d.end || int(d.end) > len(raw) || raw[d.start:d.end] != url.QueryEscape(test) {
 			t.Errorf("invalid guard evidence %+v in %s", d, raw)
 		}

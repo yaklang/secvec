@@ -112,7 +112,7 @@ type islandDecision struct {
 	arithmetic                   bool
 }
 
-func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
+func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
 		return d
 	}
@@ -124,7 +124,7 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		if !boundSequence(seq) {
 			continue
 		}
-		if label, p := predictRelation(w); label == ClassSQLi && p > .5 {
+		if label, p := trace.predictRelation(w); label == ClassSQLi && p > .5 {
 			return islandDecision{start: seq.RawStart, end: seq.RawEnd, decoded: seq.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: seen}
 		}
 		break
@@ -141,9 +141,9 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		var label string
 		var p float32
 		if nested {
-			label, p = predictRelation(w)
+			label, p = trace.predictRelation(w)
 		} else {
-			label, p = predictIsland(w)
+			label, p = trace.predictIsland(w)
 		}
 		// A local syntax witness and an independent majority for its
 		// family must agree. A bare equation is never an alert.
@@ -161,24 +161,24 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		if !boundProjection(g) {
 			continue
 		}
-		if label, p := predictRelation(w); label == ClassSQLi && p > .5 {
+		if label, p := trace.predictRelation(w); label == ClassSQLi && p > .5 {
 			return islandDecision{start: g.RawStart, end: g.RawEnd, decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break
 	}
 	if c, ok := w.EffectiveProjectedChoice(); ok && constantGuard(c) && !c.Detached {
-		if d := guardDecision(w, c); d.recover {
+		if d := trace.guardDecision(w, c); d.recover {
 			return d
 		}
 	}
-	if d := scalarDecision(w); d.recover {
+	if d := trace.scalarDecision(w); d.recover {
 		return d
 	}
-	if d := conditionalDecision(w); d.recover {
+	if d := trace.conditionalDecision(w); d.recover {
 		return d
 	}
 	if m := w.EffectiveMemberCall(); m != nil && navigationRole(m) {
-		if label, p := predictRelation(w); label == ClassXSS && p > .5 {
+		if label, p := trace.predictRelation(w); label == ClassXSS && p > .5 {
 			return islandDecision{start: m.RawStart, end: m.RawEnd, decoded: m.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true}
 		}
 	}
@@ -187,12 +187,12 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		if !head || !arg {
 			continue
 		}
-		if label, p := predictRelation(w); label == ClassCMDi && p > .5 {
+		if label, p := trace.predictRelation(w); label == ClassCMDi && p > .5 {
 			return islandDecision{start: c.RawStart, end: c.RawEnd, decoded: c.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break
 	}
-	if d := dispatchDecision(w); d.recover {
+	if d := trace.dispatchDecision(w); d.recover {
 		return d
 	}
 	if a, ok := w.EffectiveWordApplication(); ok {
@@ -200,7 +200,7 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		if !active {
 			return d
 		}
-		if label, p := predictRelation(w); label == ClassCMDi && p > .5 {
+		if label, p := trace.predictRelation(w); label == ClassCMDi && p > .5 {
 			return islandDecision{start: a.RawStart, end: a.RawEnd, decoded: a.View != morpheme.ViewRaw, recover: true, family: label, strength: p, contextual: contextual}
 		}
 	}
@@ -209,9 +209,9 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 
 // The effect of a closed symbolic call depends on its interpreter.
 // Its argument is not a truth value.
-func conditionalDecision(w *morpheme.Workspace) (d islandDecision) {
+func (trace *familyTrace) conditionalDecision(w *morpheme.Workspace) (d islandDecision) {
 	if c, n, ok := w.ConditionalApplication(); ok && n > 0 {
-		if label, p := predictRelation(w); label == ClassSQLi && p > .5 {
+		if label, p := trace.predictRelation(w); label == ClassSQLi && p > .5 {
 			return islandDecision{start: c.RawStart, end: c.RawEnd, decoded: c.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true}
 		}
 	}
@@ -222,7 +222,7 @@ func conditionalDecision(w *morpheme.Workspace) (d islandDecision) {
 // same complete value. The existing attribute automaton supplies the
 // interpreter and operation. The local grammar supplies the missing
 // closure and ownership, including in short documents classed as prose.
-func activeIsland(w *morpheme.Workspace, sc *ragel.Scratch, e *payloadRulesEngine) (d islandDecision) {
+func (trace *familyTrace) activeIsland(w *morpheme.Workspace, sc *ragel.Scratch, e *payloadRulesEngine) (d islandDecision) {
 	if seen, _ := w.DocumentFences(); seen {
 		return d
 	}
@@ -244,7 +244,7 @@ func activeIsland(w *morpheme.Workspace, sc *ragel.Scratch, e *payloadRulesEngin
 			if a != int(b.RawStart) || z <= int(b.ValueStart) || z >= int(b.RawEnd) || !executableAttribute(&b) {
 				continue
 			}
-			if label, p := predictRelation(w); label == ClassXSS && p > .5 {
+			if label, p := trace.predictRelation(w); label == ClassXSS && p > .5 {
 				return islandDecision{start: b.RawStart, end: b.RawEnd, decoded: b.View != morpheme.ViewRaw || tr == ragel.TrackDecoded, recover: true, family: label, strength: p}
 			}
 			return
@@ -253,7 +253,7 @@ func activeIsland(w *morpheme.Workspace, sc *ragel.Scratch, e *payloadRulesEngin
 	return
 }
 
-func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpan) {
+func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpan, trace *familyTrace) {
 	gate := s.islandGate
 	// A single segment returns before payloadDocument.finish. Reuse the
 	// production clean-source finding there as well, without overriding
@@ -317,7 +317,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		if !passiveManifest(w, s.raw) {
 			return
 		}
-		if label, p := predictIsland(w); label == "benign" && p > .5 {
+		if label, p := trace.predictIsland(w); label == "benign" && p > .5 {
 			r.Alert, r.Source = false, PayloadFromContext
 			r.finalize(s.engine, &s.sum)
 		}
@@ -328,7 +328,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		if shape != notationNone && (r.Family != ClassReconScanner || shape == notationVersioned) {
 			r.ContextRequired = true
 			if shape == notationNumberList || shape == notationVersioned && !r.Evidence.Localized && (r.Family == ClassReconScanner || r.Family == ClassSQLi) || (shape == notationMember && !r.Evidence.Localized && r.Family == ClassCMDi) {
-				label, p := predictIsland(w)
+				label, p := trace.predictIsland(w)
 				if label == "benign" && p > .5 {
 					r.Alert, r.Risk, r.Source, r.Family = false, 0, PayloadFromContext, ""
 				}
@@ -339,12 +339,12 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	if !gate.predicate() && !active && !transfer {
 		return
 	}
-	d := islandDecisionFor(w)
+	d := trace.islandDecisionFor(w)
 	if !d.recover && active {
-		d = activeIsland(w, s.ws.sc, s.engine)
+		d = trace.activeIsland(w, s.ws.sc, s.engine)
 	}
 	if !d.recover && transfer {
-		d = transferDecision(w, uint32(len(s.raw)))
+		d = trace.transferDecision(w, uint32(len(s.raw)))
 		if w.Status.HasOverflow() {
 			r.Incomplete, r.Review, r.Alert = true, true, false
 			return
@@ -377,6 +377,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		return
 	}
 	r.Alert, r.Review, r.Family = true, false, d.family
+	trace.accept(-1, "", d)
 	r.ContextRequired = d.contextual
 	r.Source = PayloadFromBehavior
 	r.Risk = d.strength

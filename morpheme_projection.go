@@ -493,14 +493,14 @@ func projectScalarExpression(s morpheme.ScalarExpression, mv *morpheme.Semantic1
 	return
 }
 
-func scalarDecision(w *morpheme.Workspace) islandDecision {
+func (trace *familyTrace) scalarDecision(w *morpheme.Workspace) islandDecision {
 	s, ok := w.EffectiveScalarExpression()
 	if !ok || !(s.Projection && s.Groups > 1 || splitFault(s)) {
 		return islandDecision{}
 	}
 	mv := w.ProjectContentVector()
 	x := projectScalarExpression(s, &mv)
-	if label, p := inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
+	if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
 		return islandDecision{start: s.RawStart, end: s.RawEnd, decoded: s.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true, arithmetic: splitFault(s)}
 	}
 	return islandDecision{}
@@ -510,10 +510,10 @@ func constantGuard(c morpheme.ProjectedChoice) bool {
 	return (c.ScalarInput || c.Nested) && (c.Truth == morpheme.TruthConstantTrue || c.Truth == morpheme.TruthConstantFalse)
 }
 
-func guardDecision(w *morpheme.Workspace, c morpheme.ProjectedChoice) islandDecision {
+func (trace *familyTrace) guardDecision(w *morpheme.Workspace, c morpheme.ProjectedChoice) islandDecision {
 	mv := w.ProjectContentVector()
 	x := projectGuard(c, &mv)
-	if label, p := inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
+	if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
 		start, end := c.RawStart, c.RawEnd
 		if c.Detached {
 			start, end = c.GuardStart, c.GuardEnd
@@ -525,23 +525,23 @@ func guardDecision(w *morpheme.Workspace, c morpheme.ProjectedChoice) islandDeci
 
 // The decoder, grammar and inference head share one set of observations.
 // No input text, aliases or class names enter the linear classifier.
-func predictRelation(w *morpheme.Workspace) (string, float32) {
+func (trace *familyTrace) predictRelation(w *morpheme.Workspace) (string, float32) {
 	v := w.ProjectContentVector()
 	x := islandFeatures(w, &v)
-	return inferIsland(&x, &relationIslandWeights)
+	return trace.inferIsland(&x, &relationIslandWeights)
 }
 
-func predictIsland(w *morpheme.Workspace) (string, float32) {
+func (trace *familyTrace) predictIsland(w *morpheme.Workspace) (string, float32) {
 	v := w.ProjectVector()
 	x := islandFeatures(w, &v)
-	return inferIsland(&x, &islandWeights)
+	return trace.inferIsland(&x, &islandWeights)
 }
 
-func inferIsland(x *[islandDims]float32, matrix *[len(islandWeights)]islandWeightRow) (string, float32) {
-	return inferProjected(x, matrix[:])
+func (trace *familyTrace) inferIsland(x *[islandDims]float32, matrix *[len(islandWeights)]islandWeightRow) (string, float32) {
+	return trace.inferProjected(x, matrix[:])
 }
 
-func inferProjected(x *[islandDims]float32, matrix []islandWeightRow) (string, float32) {
+func (trace *familyTrace) inferProjected(x *[islandDims]float32, matrix []islandWeightRow) (string, float32) {
 	var scores [len(islandWeights)]float64
 	best := 0
 	for i := range matrix {
@@ -558,6 +558,9 @@ func inferProjected(x *[islandDims]float32, matrix []islandWeightRow) (string, f
 	var den float64
 	for _, s := range scores[:len(matrix)] {
 		den += math.Exp(s - scores[best])
+	}
+	if trace != nil {
+		trace.observe(headSource(matrix), matrix, scores[:len(matrix)], best, den)
 	}
 	return matrix[best].Label, float32(1 / den)
 }

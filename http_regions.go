@@ -84,6 +84,7 @@ func (r *HTTPRegionReport) VerifiedBusinessRead() bool {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	families, familyScratch       *familyTrace
 	semantic                      *httpSemanticState
 	business                      *httpBusinessCapture
 	audit                         httpFeatureAudit

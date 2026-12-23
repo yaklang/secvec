@@ -25,7 +25,7 @@ func transferShape(st *ragel.StreamStats) bool {
 // transport layers own the complete original token. Only an independently
 // terminated, quote-bound relation with a matching learned family may be
 // reported. It can never be an HTTP blocking witness.
-func transferDecision(w *morpheme.Workspace, end uint32) (d islandDecision) {
+func (trace *familyTrace) transferDecision(w *morpheme.Workspace, end uint32) (d islandDecision) {
 	b, kind := w.TextTransfer()
 	if kind == 0 || len(b) == 0 || uint32(len(b)) >= end {
 		return d
@@ -46,7 +46,7 @@ func transferDecision(w *morpheme.Workspace, end uint32) (d islandDecision) {
 		return d
 	}
 	if a[0].Kind == morpheme.AtomStatementBoundary {
-		if result := dispatchDecision(w); result.recover {
+		if result := trace.dispatchDecision(w); result.recover {
 			result.start, result.end, result.decoded, result.contextual = 0, end, true, true
 			return result
 		}
@@ -71,7 +71,7 @@ func transferDecision(w *morpheme.Workspace, end uint32) (d islandDecision) {
 	for _, g := range w.EffectiveIslands() {
 		if g.Binding.Terminated && g.Binding.Edge == morpheme.AtomQuote &&
 			g.Binding.EdgeStart == edge.RawStart && g.Head.RawEnd == a[tail-1].RawEnd && boundNumeric(&g) {
-			d.family, d.strength = predictIsland(w)
+			d.family, d.strength = trace.predictIsland(w)
 			d.recover = d.strength > .5
 			break
 		}
@@ -80,14 +80,14 @@ func transferDecision(w *morpheme.Workspace, end uint32) (d islandDecision) {
 		for _, g := range w.EffectiveProjections() {
 			if g.Terminated && g.Edge == morpheme.AtomQuote && g.RawStart == edge.RawStart && g.RawEnd == a[tail].RawEnd &&
 				g.Connector && (g.List || g.Source) && boundProjection(g) {
-				d.family, d.strength = predictRelation(w)
+				d.family, d.strength = trace.predictRelation(w)
 				d.recover = d.strength > .5
 				break
 			}
 		}
 	}
 	if !d.recover {
-		d = conditionalDecision(w)
+		d = trace.conditionalDecision(w)
 	}
 	if !d.recover || d.family != ClassSQLi {
 		return islandDecision{}

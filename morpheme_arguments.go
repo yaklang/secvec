@@ -117,11 +117,11 @@ func dispatchFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islan
 	return x
 }
 
-func dispatchDecision(w *morpheme.Workspace) (d islandDecision) {
+func (trace *familyTrace) dispatchDecision(w *morpheme.Workspace) (d islandDecision) {
 	if l := w.EffectiveArguments(); l != nil && applicationRole(l) != noDispatch {
 		v := w.ProjectContentVector()
 		x := dispatchFeatures(w, &v)
-		if label, p := inferProjected(&x, dispatchWeights[:]); label == ClassCMDi && p > .5 {
+		if label, p := trace.inferProjected(&x, dispatchWeights[:]); label == ClassCMDi && p > .5 {
 			a := l.Words()
 			return islandDecision{start: a[0].RawStart, end: a[len(a)-1].RawEnd, decoded: l.View != morpheme.ViewRaw,
 				recover: true, contextual: true, family: label, strength: p}

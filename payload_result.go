@@ -20,6 +20,21 @@ type PayloadResultOptions struct {
 // winning segment. The original family, alert and review never change.
 // Only the potential document winners are retained during the single pass.
 func (m *Model) DetectPayloadResult(raw []byte, options PayloadResultOptions) (DetectionResult, error) {
+	return m.detectPayloadResult(raw, options, nil)
+}
+
+// DetectPayloadResultWithCandidates attaches available family diagnostics
+// from the same scan. No additional classifier or syntax pass is run.
+func (m *Model) DetectPayloadResultWithCandidates(raw []byte, options PayloadResultOptions) (CandidateResult, error) {
+	var trace familyTrace
+	r, err := m.detectPayloadResult(raw, options, &trace)
+	if err != nil {
+		return CandidateResult{DetectionResult: r}, err
+	}
+	return trace.result(r), nil
+}
+
+func (m *Model) detectPayloadResult(raw []byte, options PayloadResultOptions, trace *familyTrace) (DetectionResult, error) {
 	var out DetectionResult
 	out.Coverage.InputBytes = len(raw)
 	var candidates payloadRankCandidates
@@ -41,7 +56,7 @@ func (m *Model) DetectPayloadResult(raw []byte, options PayloadResultOptions) (D
 		}
 		observer = &payloadStructureObserver{options: opts, rank: &candidates}
 	}
-	r, err := m.detectPayload(raw, ContentOff, nil, nil, observer)
+	r, err := m.detectPayloadObserved(raw, ContentOff, nil, nil, observer, nil, trace)
 	var syntax *DetectionSyntax
 	if observer != nil {
 		if q := candidates.winner(r.Evidence.Index); q != nil {
