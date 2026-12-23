@@ -274,7 +274,7 @@ func TestMorphemeProjectionConstants(t *testing.T) {
 			t.Errorf("%q %s %.3f %+v", s, label, p, d)
 		}
 	}
-	for _, s := range []string{"char(72,101,108,108,111)", "chr(66)||chr(108)||chr(117)||chr(101)", "X'6170706c65'", "select point(55,68)", "select char(70)", "select x '123456'", "select x'123456'", "select chr(70) + price", "select x'7366", "select char(57,58,age)", "select xrgb(56,65)", "select char(43,", "select 'char(72,105)'"} {
+	for _, s := range []string{"char(72,101,108,108,111)", "chr(66)||chr(108)||chr(117)||chr(101)", "X'6170706c65'", "select point(55,68)", "select char(70)", "select x '123456'", "select x'123456'", "select chr(70) + price", "select x'7366", "select char(57,58,age)", "select xrgb(56,65)", "select char(43,", "select 'char(72,105)'", "select chr(78)||chr(89)||chr(rate)", "select char(65,66)+cost", "select 9 /* note */ union select 5", "/* report */ select /*+ FAST */ title from inventory where cover=5;"} {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
 		if got := (*familyTrace)(nil).islandDecisionFor(w); got.recover {
 			t.Errorf("promoted %q %+v", s, got)

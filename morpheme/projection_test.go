@@ -124,3 +124,31 @@ func TestFormattingBoundaries(t *testing.T) {
 		t.Fatal("presentation state crossed field")
 	}
 }
+
+func TestProjectionKeepsOperandOwnership(t *testing.T) {
+	w := NewWorkspace()
+	for _, expr := range []string{"select 23 /* keep */ union select 5", "select 51,31 union select 8"} {
+		w.Scan([]byte(expr), DefaultConfig())
+		x := w.EffectiveProjections()
+		if len(x) != 2 || !x[1].Connector || x[1].Edge != AtomNone || int(x[1].RawStart) != strings.Index(expr, "union") {
+			t.Errorf("left target was reused: %q %+v", expr, x)
+		}
+	}
+	w.Scan([]byte("23/**/union select 5"), DefaultConfig())
+	x := w.EffectiveProjections()
+	if len(x) != 1 || x[0].Edge != AtomInteger || !x[0].InlineComment || x[0].RawStart != 0 {
+		t.Fatalf("missing external edge: %+v", x)
+	}
+	for _, s := range []string{"select f(72,105)+f(name)", "select f(66)||f(70)||", "select f(65)||f(66)+cost", "select x'4142'||entry"} {
+		for j := 0; j <= len(s); j++ {
+			w.Reset(DefaultConfig())
+			w.FeedChunk([]byte(s[:j]))
+			w.FeedChunk([]byte(s[j:]))
+			w.Finish()
+			p := w.EffectiveProjections()
+			if len(p) != 1 || p[0].Constants != 0 || p[0].Calls != 0 || p[0].Octets {
+				t.Fatalf("incomplete series %q at %d: %+v", s, j, p)
+			}
+		}
+	}
+}

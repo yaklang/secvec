@@ -326,7 +326,8 @@ func boundClause(g *morpheme.GrammarIsland) bool {
 // Declared transport escapes alone never count as disruptions.
 func markedProjection(g morpheme.Projection) bool {
 	return g.Transform&(morpheme.TransformUnicodeCompat|morpheme.TransformControl) != 0 ||
-		g.Gap&(morpheme.BoundControlChar|morpheme.BoundCommentCandidate) != 0
+		g.Gap&morpheme.BoundControlChar != 0 ||
+		g.Gap&morpheme.BoundCommentCandidate != 0 && (g.InlineComment || g.Edge != morpheme.AtomNone || g.Terminated)
 }
 
 // A scalar-to-text operation is interpretable only inside its own

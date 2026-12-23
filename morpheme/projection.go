@@ -12,6 +12,9 @@ type Projection struct {
 	Transform                                                TransformMask
 	Gap                                                      BoundaryMask
 	Connector, Wildcard, List, Source, Predicate, Terminated bool
+	// InlineComment distinguishes a separator with no ordinary space
+	// from a spaced annotation. Gap still records both forms.
+	InlineComment bool
 	// Constants counts printable scalar values in one target expression.
 	// Only a closed call or radix literal contributes.
 	Constants uint16
@@ -81,14 +84,26 @@ func (w *Workspace) EffectiveProjections() []Projection {
 	return p.slots[:p.count]
 }
 
+func (p *projectionState) last() *Projection {
+	if p.count == 0 {
+		return nil
+	}
+	return &p.slots[(int(p.next)+len(p.slots)-1)%len(p.slots)]
+}
+
+// Once the expression continues, its old prefix is not a complete
+// constant series. Keep counting privately until the next term closes.
+func (p *projectionState) continueTarget() {
+	if prior := p.last(); prior != nil && prior.FieldID == p.cur.FieldID && prior.RawStart == p.cur.RawStart {
+		prior.Constants, prior.Calls, prior.Octets = 0, 0, false
+	}
+}
+
 func (p *projectionState) accept(a Atom) {
 	p.cur.RawEnd, p.cur.View = a.RawEnd, a.View
-	if p.count > 0 {
-		last := &p.slots[(int(p.next)+len(p.slots)-1)%len(p.slots)]
-		if last.FieldID == p.cur.FieldID && last.RawStart == p.cur.RawStart {
-			*last = p.cur
-			return
-		}
+	if last := p.last(); last != nil && last.FieldID == p.cur.FieldID && last.RawStart == p.cur.RawStart {
+		*last = p.cur
+		return
 	}
 	p.slots[p.next] = p.cur
 	p.next = (p.next + 1) % MaxGrammarIslands
@@ -108,6 +123,9 @@ func (p *Projection) mark(b BoundaryEvidence, a Atom) {
 		// inside a token. It belongs to the value, not the clause.
 		b.KindMask &^= BoundControlChar
 		b.Transform &^= a.Transform
+	}
+	if b.KindMask&BoundCommentCandidate != 0 && b.KindMask&(BoundWhitespace|BoundLineBreak) == 0 {
+		p.InlineComment = true
 	}
 	p.Gap |= b.EffectiveKindMask()
 	p.Transform |= b.Transform
@@ -145,6 +163,11 @@ func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {
 				return
 			}
 			x = ln.atomRing[(i+AtomRingSize-1)%AtomRingSize]
+			// A projected value to the left of a set connector is
+			// already owned. It cannot be an external scalar edge.
+			if prior := p.last(); prior != nil && prior.FieldID == a.FieldID && prior.RawEnd == x.RawEnd {
+				return
+			}
 		}
 		if x.FieldID == a.FieldID && (x.Kind == AtomQuote || x.Flags&AtomFlagExternalClose != 0 || x.IsNumeric() && x.Kind != AtomNumberSequence) {
 			p.cur.Edge, p.cur.RawStart = x.Kind, x.RawStart
@@ -218,7 +241,12 @@ func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {
 				p.cur.Constants = uint16((a.ViewEnd - a.ViewStart - 2) / 2)
 				p.accept(a)
 				return
-			case p.cur.Calls > 0 && (a.Op == OpOr && a.Roles&RoleArithOp != 0 || a.Op == OpAdd):
+			case (p.cur.Calls > 0 || p.cur.Octets) && (a.Op == OpOr && a.Roles&RoleArithOp != 0 || a.Op == OpAdd):
+				p.continueTarget()
+				if p.cur.Octets {
+					p.step = projOff
+					return
+				}
 				p.step = projJoinName
 				return
 			}
