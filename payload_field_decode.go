@@ -2,6 +2,10 @@ package secvec
 
 import "unicode/utf8"
 
+func maskHas(m *[4]uint64, c byte) bool {
+	return m[c>>6]&(uint64(1)<<(c&63)) != 0
+}
+
 func decodeHexNibble(c byte) byte {
 	v, _ := hexNibble(c)
 	return v

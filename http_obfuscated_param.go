@@ -18,10 +18,6 @@ var nonB64Mask0, nonB64Mask1 = func() (uint64, uint64) {
 	return m0, m1
 }()
 
-func maskHas(m *[4]uint64, c byte) bool {
-	return m[c>>6]&(uint64(1)<<(c&63)) != 0
-}
-
 func isPureBase64Mask(m *[4]uint64) bool {
 	return (m[2]|m[3]) == 0 && (m[0]&nonB64Mask0) == 0 && (m[1]&nonB64Mask1) == 0
 }
