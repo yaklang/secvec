@@ -202,6 +202,11 @@ func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDeci
 			return d
 		}
 	}
+	if t := w.EffectiveStatementTail(); t != nil {
+		if d := trace.statementTailDecision(w, t); d.recover {
+			return d
+		}
+	}
 	if q, ok := w.EffectiveQuotedOperand(); ok {
 		if d := trace.quotedOperandDecision(w, q); d.recover {
 			return d

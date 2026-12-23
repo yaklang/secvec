@@ -756,3 +756,27 @@ func TestMorphemeQuotedOperandRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundStatementTailNeedsLinkedRoles(t *testing.T) {
+	var o islandObserver
+	for _, tc := range []struct {
+		v    string
+		want bool
+	}{
+		{"7; UPDATE inventory SET size=9 WHERE code='x'--", true},
+		{"item=19; UpDaTe books SET price=8 WHERE title='xy'--", true},
+		{"scope=22; DROP TABLE records--", true},
+		{"width=25; SAVE TABLE records--", false},
+		{"8; UPDATE inventory AS size=9 WHERE code='x'--", false},
+		{"scope=11; DROP label records--", false},
+		{"summary; UPDATE inventory SET size=9 WHERE code='x'--", false},
+		{"13; UPDATE inventory SET size=9 WHERE code=--", false},
+		{"help 12; DROP TABLE records--", false},
+	} {
+		w := o.read([]byte(tc.v), morpheme.ModePayload)
+		d := (*familyTrace)(nil).islandDecisionFor(w)
+		if d.recover != tc.want || d.recover && (d.family != ClassSQLi || d.start != 0 || int(d.end) != len(tc.v) || !d.contextual) {
+			t.Errorf("%s: %v", tc.v, d)
+		}
+	}
+}

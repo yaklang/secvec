@@ -16,6 +16,7 @@ type StatementSequence struct {
 }
 
 type sequenceState struct {
+	tail        StatementTail
 	relation    CompositeAtom
 	items       [MaxGrammarIslands]StatementSequence
 	next, count uint8
@@ -34,6 +35,7 @@ func (w *Workspace) EffectiveSequences() []StatementSequence {
 // At a suffix marker reduce up to one ring of typed predecessors. An
 // intervening marker ends the walk. No source bytes are revisited.
 func (ln *laneState) closeSequence(end Atom) {
+	ln.bindStatementTail(end)
 	s := &ln.sequences
 	c := s.relation
 	if ln.lexer.inFenceRegion || end.Roles&RoleSuffixOp == 0 || end.Flags&AtomFlagComplete == 0 ||

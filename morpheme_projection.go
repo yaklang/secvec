@@ -448,12 +448,57 @@ func guardFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDi
 	if c, ok := w.EffectiveCallPredicate(); ok {
 		return projectCallPredicate(w, c, mv)
 	}
+	if t := w.EffectiveStatementTail(); t != nil {
+		return projectStatementTail(t, mv)
+	}
 	if q, ok := w.EffectiveQuotedOperand(); ok {
 		return projectQuotedOperand(q, mv)
 	}
 	s, _ := w.EffectiveScalarExpression()
 	return projectScalarExpression(s, mv)
 }
+func projectStatementTail(t *morpheme.StatementTail, mv *morpheme.Semantic128) (x [islandDims]float32) {
+	projectCore(x[:], mv)
+	v := x[coreSemanticDims:]
+	v[26] = 1
+	if t.Named {
+		v[27] = 1
+	}
+	if t.Escaped {
+		v[28] = 1
+	}
+	if t.Filtered {
+		v[29] = 1
+		if t.HeadIs("update") {
+			v[30] = 1
+		}
+		if t.ModifierIs("set") && t.FilterIs("where") {
+			v[31] = 1
+		}
+	} else {
+		if t.HeadIs("drop") || t.HeadIs("truncate") {
+			v[30] = 1
+		}
+		if t.ModifierIs("table") || t.HeadIs("drop") && (t.ModifierIs("view") || t.ModifierIs("database") || t.ModifierIs("schema")) {
+			v[31] = 1
+		}
+	}
+	v[32] = v[30] * v[31]
+	return
+}
+
+func (trace *familyTrace) statementTailDecision(w *morpheme.Workspace, t *morpheme.StatementTail) islandDecision {
+	mv := w.ProjectContentVector()
+	x := projectStatementTail(t, &mv)
+	if x[coreSemanticDims+32] == 0 {
+		return islandDecision{}
+	}
+	if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
+		return islandDecision{start: t.RawStart, end: t.RawEnd, decoded: t.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true}
+	}
+	return islandDecision{}
+}
+
 func projectQuotedOperand(q morpheme.QuotedOperand, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
 	v := x[coreSemanticDims:]

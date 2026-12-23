@@ -705,6 +705,14 @@ func authorizedGuards() ([]AuthorizedMorphemeSample, int) {
 				neg := AuthorizedMorphemeSample{Payload: []byte(negative), GroupKey: s.GroupKey, Label: "other", IsHardNegative: true}
 				train = append(train, pos, neg)
 			}
+			// Contrast the binding of a final clause, keeping the field
+			// and delimiter positions fixed within each parent group.
+			for _, prefix := range []string{string(left), fmt.Sprintf("%s=%s", col, left)} {
+				f := fmt.Sprintf("%s; UPDATE %s %%s %s=%s WHERE %s=%s--", prefix, table, col, left, col, right)
+				contrast(fmt.Sprintf(f, "SET"), fmt.Sprintf(f, "AS"))
+				f = fmt.Sprintf("%s; DROP %%s %s--", prefix, table)
+				contrast(fmt.Sprintf(f, "VIEW"), fmt.Sprintf(f, "LABEL"))
+			}
 			// Keep the measurement, source binding and row modifier local.
 			// Swap one role at a time within this training group.
 			for _, suffix := range []string{"", fmt.Sprintf(" LIMIT %s", right)} {
