@@ -95,14 +95,22 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if wireBase == 0 && !gate.predicate() && !hasIslandDomain(v) && !transfer {
 		return
 	}
+	// The outer JSON decoder did not touch this value. Select a
+	// single percent hypothesis only for an already-observed scalar
+	// with repeated escapes. JSON '+' remains literal. No second pass
+	// or transfer of evidence from the original spelling is permitted.
+	hypothesis := x == nil && wireBase == 0 && m.container == httpJSON && f.loc == LocBody &&
+		m.layers == 1 && st.HighBytes == 0 && (st.NormHighBytes > 0 || st.EvasionUnicodeHits > 0 || st.NormLen+2*(st.URLEncBytes/3) < st.BytesTotal) &&
+		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
+		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
 	if x == nil {
-		x = w.embed.islands.readField(raw, fieldMode(f.loc, m.container), transfer)
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), transfer && !hypothesis, hypothesis)
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return
 	}
-	if x.Status.IsIncomplete() || x.Status&morpheme.StatusInvalidEncoding != 0 {
+	if x.Status.IsIncomplete() {
 		return
 	}
 	seen, balanced := x.DocumentFences()
@@ -112,7 +120,39 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// Plain text has no parameter grammar. Only a closed whole-field
 	// expression owns it. A substring in prose cannot supply the role.
 	var d islandDecision
-	if m.plainText {
+	if x.Status&morpheme.StatusInvalidEncoding != 0 {
+		// A legacy control interpretation is never a transport proof.
+		// Even a complete, model-confirmed predicate requires context.
+		if seen || wireBase != 0 || m.layers != 1 || f.loc != LocQuery && m.container != httpForm && !hypothesis {
+			return
+		}
+		g, ok := x.ControlDelimitedPredicate()
+		if !ok || !boundNumeric(&g) {
+			return
+		}
+		label, p := w.families.predictIsland(x)
+		if label != ClassSQLi || p <= .5 {
+			return
+		}
+		d = islandDecision{family: label, strength: p, start: g.Head.RawStart, end: g.Head.RawEnd, decoded: true, recover: true, contextual: true}
+	} else if hypothesis {
+		if seen {
+			return
+		}
+		for _, g := range x.EffectiveIslands() {
+			if g.Head.RawStart != 0 || int(g.Head.RawEnd) != len(raw) || g.View == morpheme.ViewRaw ||
+				!boundClause(&g) && !boundNumeric(&g) {
+				continue
+			}
+			if label, p := w.families.predictIsland(x); label == ClassSQLi && p > .5 {
+				d = islandDecision{family: label, strength: p, end: g.Head.RawEnd, decoded: true, recover: true, contextual: true}
+			}
+			break
+		}
+		if !d.recover {
+			return
+		}
+	} else if m.plainText {
 		if seen {
 			return
 		}

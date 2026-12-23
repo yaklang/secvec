@@ -15,12 +15,17 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 	return o.readField(raw, mode, false)
 }
 func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer bool) *morpheme.Workspace {
+	return o.readView(raw, mode, transfer, false)
+}
+
+func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, transfer, hypothesis bool) *morpheme.Workspace {
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()
 	}
 	w := o.ws
 	cfg := morpheme.DefaultConfig()
 	cfg.Mode = mode
+	cfg.HypothesisDecode = hypothesis
 	cfg.DeclaredOnly = mode != morpheme.ModePayload
 	w.Reset(cfg)
 	if transfer {

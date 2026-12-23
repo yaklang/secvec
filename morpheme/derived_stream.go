@@ -74,6 +74,12 @@ func (dd *derivedDecoder) feedPercentByte(decodedByte byte, rawStart, rawEnd uin
 			return
 		}
 		if decodedByte < 0xC2 || decodedByte > 0xF4 {
+			// Outside a UTF-8 sequence a C1 octet is ambiguous. Keep
+			// the invalid atom and status. Record the alternate control
+			// role without replacing the byte or joining adjacent words.
+			if decodedByte >= 0x80 && decodedByte <= 0x9f {
+				xf |= TransformControl | TransformHypothesis
+			}
 			dd.emitFolded(runeEvent{
 				r:         utf8.RuneError,
 				rawStart:  rawStart,
@@ -213,7 +219,7 @@ func (dd *derivedDecoder) feedRawRune(ev runeEvent, emit func(runeEvent)) {
 				return
 			}
 			// URL '%XX'
-			if ev.r == '%' && (!dd.declaredOnly || d.mode == ModeQuery || d.mode == ModeForm) {
+			if ev.r == '%' && (!dd.declaredOnly || d.mode == ModeQuery || d.mode == ModeForm || d.mode == ModeJSON && d.hypothesis) {
 				d.state = drvPct1
 				d.escStart = ev.rawStart
 				d.escEnd = ev.rawEnd
