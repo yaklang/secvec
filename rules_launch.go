@@ -15,15 +15,35 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		return &launchState{result: result}
 	})
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) },
-		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "sh", "ash", "bash", "dash", "ksh", "zsh",
+		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
 		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
-		"csh", "tcsh", "fish", "mksh", "su", "builtin", "xargs", "chroot", "setpriv", "source", ".", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
+		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
 		"host", "dig", "nslookup", "ping",
-		"whoami", "ipconfig", "tasklist", "net", "reg", "dir", "type", "wmic", "powershell", "pwsh",
+		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "dir.exe", "reg.exe", "type", "wmic", "powershell", "pwsh",
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
 		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
-		"tar", "git", "find", "sed", "awk", "gawk", "convert", "magick", "gs", "expect", "tclsh",
-		"cat", "tee", "ffmpeg", "LD_", "DYLD_", "PYTHONPATH=", "PATH=")
+		"tar", "git", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
+		"tee", "ffmpeg", "LD_", "DYLD_", "PYTHONPATH=", "PATH=")
+	// Very short prefixes often start ordinary identifiers or paths.
+	// Let the trie consume the separator before waking the reducer.
+	// The action accounts for that separator exactly once.
+	var bounded []string
+	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat"} {
+		bounded = append(bounded, name+" ", name+"\t")
+	}
+	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
+		b, z := c.TrackBytes(), c.MatchEnd()
+		if z < 2 || z > len(b) {
+			return
+		}
+		c.EnterSubMachine(id)
+		s := c.TrackState(id).(*launchState)
+		if !s.word(b, b[:z-1]) {
+			c.ParkSubMachine(id)
+			return
+		}
+		s.start = z
+	}, bounded...)
 }
 
 const (

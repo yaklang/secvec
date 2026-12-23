@@ -374,7 +374,11 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	if (f.loc != LocHeader || f.name == "user-agent") && (f.loc != LocCookie || immediate) {
 		beh = inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
 	}
-	if beh == 0 {
+	// Each complete program has an argument separator. Active browser
+	// syntax needs an opening tag, call or assignment. JSON escapes
+	// can introduce any of these on the private string view.
+	const argumentCue = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'='
+	if beh == 0 && ((rawMask[0]|viewMask[0])&argumentCue != 0 || meta.container == httpJSON && maskHas(rawMask, '\\')) {
 		beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
 	}
 	if beh == 0 || beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
