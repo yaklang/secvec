@@ -389,7 +389,8 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n'
 		if (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
-			st.HighBytes == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) {
+			st.HighBytes == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
+			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
 			if meta.literal || !wholeHTTPArgument(rawSlice, *f, meta, st) {
 				return
 			}

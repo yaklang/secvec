@@ -129,6 +129,9 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 		}
 	}
 	if a.kind == '{' {
+		if text && quotedOperation(b[lo+1:hi-1]) {
+			return scalarProof{ClassCMDi, "interrupted_member"}
+		}
 		// For ordinary keys a duplicate proves nothing by itself.
 		// Require an operation in the new value, within this object.
 		if text && separatedStatus(b[lo+1:hi-1]) {
