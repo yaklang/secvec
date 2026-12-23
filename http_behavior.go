@@ -582,7 +582,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		len(raw) <= 3*maxNumericView {
 		var buf [3 * maxNumericView]byte
 		if b, ok := singlePercentDecodeUTF8(raw, true, buf[:0]); ok {
-			if quotedProgramBytes(b) || foldedScalarProof(b).family == ClassCMDi {
+			if quotedProgramBytes(b) || transferReceiver(b) || foldedScalarProof(b).family == ClassCMDi {
 				return HTTPBehaviorCommand, ragel.TrackDecoded
 			}
 		}

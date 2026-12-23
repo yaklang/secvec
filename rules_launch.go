@@ -20,7 +20,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "dir.exe", "reg.exe", "type", "wmic", "powershell", "pwsh",
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
 		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
-		"tar", "git", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
+		"tar", "git", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
 		"tee", "ffmpeg", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
 		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=")
 	// Very short prefixes often start ordinary identifiers or paths.
@@ -219,6 +219,13 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 }
 
 func (s *launchState) OnEOF(c *ragel.ActionCtx) {
+	if s.phase == launchArguments && c.Track() == ragel.TrackDecoded && (s.args.name == "zip" || s.args.name == "sendmail") {
+		// Case selects the operation, so a search spelling is insufficient.
+		if s.originalLaunch(c) {
+			c.SetReg(s.result, s.role)
+		}
+		return
+	}
 	if s.phase == launchRejected || !s.complete(c.TrackBytes()) {
 		return
 	}
@@ -227,7 +234,7 @@ func (s *launchState) OnEOF(c *ragel.ActionCtx) {
 			if !s.validSource(c.RawInput()) {
 				return
 			}
-		} else if !s.settingSource(c) {
+		} else if !s.originalLaunch(c) {
 			return
 		}
 	}

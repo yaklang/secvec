@@ -74,3 +74,33 @@ func TestLaunchEnvironmentOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchOptionConsumers(t *testing.T) {
+	for _, v := range []string{
+		"zip --test --unzip-command pwd archive.zip",
+		"zip -T -TT pwd archive.zip",
+		"git -c core.pager='sh -c pwd' log",
+		"git -c core.sshCommand='sh -c pwd' fetch origin",
+		"tar --to-command=sh -c pwd",
+		"cat <(curl https://files.example.invalid/preview.sh)",
+		"sendmail -X /tmp/session.log -t < sample.eml",
+	} {
+		if !completeLaunchBytes([]byte(v)) {
+			t.Errorf("missed %q", v)
+		}
+	}
+	for _, v := range []string{
+		"zip -t -tt pwd archive.zip", "zip -TT pwd archive.zip", "zip -T archive.zip",
+		"zip -T -TT pwd archive.txt", "zip -T -TT pwd archive.zip extra", "zip -- -T -TT pwd archive.zip",
+		"tar --to-command=sh -c", "tar --to-command=sh -c pwd note",
+		"git -c color.ui='sh -c pwd' log", "git -c core.pager='sh -c pwd' status",
+		"git -c core.sshCommand='sh -c pwd' status", "git -c core.sshCommand='sh -c pwd' fetch",
+		"git -c core.pager='sh -c pwd' log -- beta", "git -c core.pager='sh -c pwd' -- log",
+		"cat <(curl https://files.example.invalid/preview.txt)", "cat <(curl /tmp/local.sh)",
+		"sendmail -x /tmp/session.log -t < sample.eml", "sendmail -X /opt/report.log -t < sample.eml",
+	} {
+		if completeLaunchBytes([]byte(v)) {
+			t.Errorf("accepted %q", v)
+		}
+	}
+}

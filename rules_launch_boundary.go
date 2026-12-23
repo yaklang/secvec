@@ -114,8 +114,11 @@ func quotedProgramBytes(b []byte) bool {
 	if len(b) < 11 || len(b) > 131 || b[0] != '$' || b[1] != '\'' || b[len(b)-1] != '\'' {
 		return false
 	}
-	b = b[2 : len(b)-1]
-	if len(b)%4 != 0 {
+	return escapedProgramWord(b[2 : len(b)-1])
+}
+
+func escapedProgramWord(b []byte) bool {
+	if len(b) < 8 || len(b) > 128 || len(b)%4 != 0 {
 		return false
 	}
 	hex := b[1] == 'x'

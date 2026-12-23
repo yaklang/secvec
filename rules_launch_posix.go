@@ -15,6 +15,10 @@ func (s *launchState) beginTool(w []byte) bool {
 	switch string(w) {
 	case "tar":
 		name = "tar"
+	case "zip":
+		name = "zip"
+	case "sendmail":
+		name = "sendmail"
 	case "git":
 		name = "git"
 	case "find":
@@ -75,10 +79,20 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 		return settingAction(a.name, w)
 	case "expect":
 		return n == 2 && string(w[0]) == "-c" && tclCommand(last)
+	case "zip":
+		return zipTestCommand(w)
+	case "sendmail":
+		return mailLogCommand(w)
 	case "tar", "git":
 		for i, v := range w {
 			if string(v) == "--" {
 				return false
+			}
+			if a.name == "git" && (string(v) == "-c" || string(v) == "--config") && i+2 < n {
+				if gitProgramSetting(w[i+1], w[i+2:]) {
+					return true
+				}
+				continue
 			}
 			opt, arg, ok := takeOperand(v, '=')
 			if !ok || len(arg) == 0 {
@@ -111,7 +125,7 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 				}
 			}
 			arg = unquoteOperand(arg)
-			if shellOperation(arg) || stagedFile(arg) || stagedMutation(arg) {
+			if shellOperation(arg) || stagedFile(arg) || stagedMutation(arg) || shellOptionCommand(arg, w[i+1:]) {
 				return true
 			}
 		}
@@ -268,7 +282,7 @@ func (s *launchState) inputTail(b []byte) bool {
 		}
 		return shellOperation(unquoteOperand(rest))
 	}
-	if launchExecutable(prog) != "transfer" || s.phase != launchInput || s.args.name == "cat" {
+	if launchExecutable(prog) != "transfer" || s.phase != launchInput {
 		return false
 	}
 	for len(rest) > 0 && rest[0] == '-' {
@@ -277,6 +291,9 @@ func (s *launchState) inputTail(b []byte) bool {
 			return false
 		}
 		rest = trimScalar(rest)
+	}
+	if s.args.name == "cat" {
+		return unbrokenTransfer(rest) && remoteFile(rest, ".sh", ".bash", ".py", ".pl", ".rb", ".ps1")
 	}
 	return unbrokenTransfer(rest) && (sliceHasPrefixASCII(rest, "https://") || sliceHasPrefixASCII(rest, "http://"))
 }

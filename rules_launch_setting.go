@@ -5,7 +5,7 @@ import "github.com/yaklang/minirehs/ragel"
 // An option-bearing environment assignment and the consuming program
 // must belong to one launch. Folding key or option case can change its
 // meaning. Replay at most the real percent layer, never the search view.
-func (s *launchState) settingSource(c *ragel.ActionCtx) bool {
+func (s *launchState) originalLaunch(c *ragel.ActionCtx) bool {
 	raw := c.RawInput()
 	if c.Track() != ragel.TrackDecoded || len(raw) > 3*512 || c.Stats().URLEncBytes == 0 || c.Stats().NestedLayers > 1 {
 		return false

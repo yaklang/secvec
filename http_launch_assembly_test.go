@@ -74,3 +74,19 @@ func TestControlBoundaryCarriers(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPLaunchOptionCase(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"zip -T -TT pwd archive.zip", "zip -t -tt pwd archive.zip"} {
+		for i, b := range scalarRequests(s)[:4] {
+			r, err := d.DetectInto(b, cfg, nil, w)
+			if err != nil || (r.Evidence.Kind == HTTPBehaviorCommand) != (s[5] == 'T') {
+				t.Errorf("input %q carrier %d evidence %+v err %v", s, i, r.Evidence, err)
+			}
+		}
+	}
+}
