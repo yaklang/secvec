@@ -49,3 +49,19 @@ func TestCompleteLaunchInFields(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserScalarAcrossCarriers(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"<base href=\"https://assets.example.invalid/\">", "<img name='cookie' src='/local.jpg'>"} {
+		for i, b := range scalarRequests(s) {
+			r, err := d.DetectInto(b, cfg, nil, w)
+			if err != nil || !r.Alert || r.Review || r.Evidence.Kind != HTTPBehaviorActiveMarkup {
+				t.Errorf("mode %d %q alert=%v review=%v evidence=%+v err=%v", i, s, r.Alert, r.Review, r.Evidence, err)
+			}
+		}
+	}
+}

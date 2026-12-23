@@ -1,0 +1,78 @@
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// A complete scalar proof is independent of the pooled vector. Both
+// transports consult the same lexical grammar while the scan is live.
+// Never pool tokens, operands or source ranges from different tracks.
+type scalarProof struct {
+	family, chain string
+}
+
+const maxProofBytes = 2048
+
+func scalarCue(b []byte, m *[4]uint64) bool {
+	if len(b) < 8 || len(b) > maxProofBytes {
+		return false
+	}
+	const syntax = (1 << '<') | (1 << '(') | (1 << '=')
+	if m[0]&syntax == 0 {
+		return false
+	}
+	return m[0]&(1<<'<') != 0 || m[0]&((1<<'.')|(1<<'?')) != 0 && m[0]&((1<<'=')|(1<<'(')) != 0
+}
+
+// Most normalized views only fold letter case. All browser token names
+// are compared in ASCII, so those tracks need just one verification.
+func scalarTrackProof(raw []byte, sc *ragel.Scratch) (scalarProof, ragel.TrackKind) {
+	st := &sc.Stats
+	if scalarCue(raw, &st.RawByteMask) {
+		if p := proveScalar(raw); p.family != "" {
+			return p, ragel.TrackRaw
+		}
+	}
+	if st.HasDecoded && st.NormLen > 0 && (len(raw) != st.NormLen || st.QueryPlusDecoded || st.CommentHits != 0 || st.HighBytes != 0) {
+		b := sc.NormBytes()
+		if scalarCue(b, &st.NormByteMask) {
+			return proveScalar(b), ragel.TrackDecoded
+		}
+	}
+	return scalarProof{}, ragel.TrackRaw
+}
+
+func trimScalar(b []byte) []byte {
+	for len(b) > 0 && trimWSLUT[b[0]] {
+		b = b[1:]
+	}
+	for len(b) > 0 && trimWSLUT[b[len(b)-1]] {
+		b = b[:len(b)-1]
+	}
+	return b
+}
+
+func proveScalar(b []byte) scalarProof {
+	b = trimScalar(b)
+	if len(b) < 8 || len(b) > maxProofBytes {
+		return scalarProof{}
+	}
+	if chain := browserScalar(b); chain != "" {
+		return scalarProof{ClassXSS, chain}
+	}
+	return scalarProof{}
+}
+
+func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
+	st := &s.ws.sc.Stats
+	if r.Alert || r.Prediction.AllowlistVetoed || s.sum.inCodeFence || st.HasFences ||
+		len(s.bytes) != len(s.raw) || st.BytesTotal != len(s.raw) || st.NullBytes != 0 {
+		return false
+	}
+	p, tr := scalarTrackProof(s.bytes, s.ws.sc)
+	if p.family == "" {
+		return false
+	}
+	r.Alert, r.Review, r.Family = true, false, p.family
+	r.Source, r.Risk = PayloadFromBehavior, 1
+	r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: tr == ragel.TrackDecoded}
+	return true
+}

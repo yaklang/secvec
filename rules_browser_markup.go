@@ -1,0 +1,314 @@
+package secvec
+
+import "bytes"
+
+// A candidate is one scalar fragment. Attribute values are always owned
+// by the tag being read, and quoted delimiters never close the tag. Keep
+// only spans needed by a production, not a map or a copy of the document.
+type browserTag struct {
+	name, id, alias, dest, rel, kind, policy, style []byte
+	openValue, selfClosing                          bool
+}
+
+func takeBrowserName(b []byte) ([]byte, []byte) {
+	i := 0
+	for i < len(b) && (sqlNameByte(b[i]) || b[i] == '-' || b[i] == ':') {
+		i++
+	}
+	return b[:i], b[i:]
+}
+
+func browserSpace(b []byte) []byte {
+	for len(b) > 0 && trimWSLUT[b[0]] {
+		b = b[1:]
+	}
+	return b
+}
+
+func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
+	if len(b) < 3 || b[0] != '<' || !isASCIIAlphaByte(b[1]) {
+		return
+	}
+	t.name, b = takeBrowserName(b[1:])
+	for n := 0; n < 24; n++ {
+		left := browserSpace(b)
+		if len(left) == 0 {
+			return
+		}
+		if left[0] == '>' {
+			return t, left[1:], true
+		}
+		if left[0] == '/' && len(left) > 1 && left[1] == '>' {
+			t.selfClosing = true
+			return t, left[2:], true
+		}
+		if len(left) == len(b) {
+			return
+		}
+		k, next := takeBrowserName(left)
+		if len(k) == 0 {
+			return
+		}
+		b = next
+		next = browserSpace(next)
+		if len(next) == 0 || next[0] != '=' {
+			continue
+		}
+		b = browserSpace(next[1:])
+		if len(b) == 0 {
+			return
+		}
+		var val []byte
+		if b[0] == '"' || b[0] == '\'' {
+			j := bytes.IndexByte(b[1:], b[0])
+			if j < 0 {
+				// Only a dangling external resource may use this fact.
+				// Never treat an unterminated quote as a second tag.
+				t.openValue = true
+				val, b = b[1:], nil
+			} else {
+				val, b = b[1:j+1], b[j+2:]
+			}
+		} else {
+			j := 0
+			for j < len(b) && !trimWSLUT[b[j]] && b[j] != '>' {
+				if b[j] == '<' || b[j] == '"' || b[j] == '\'' {
+					return
+				}
+				j++
+			}
+			if j == 0 {
+				return
+			}
+			val, b = b[:j], b[j:]
+		}
+		var slot *[]byte
+		switch {
+		case eqFoldASCII(k, "id"):
+			slot = &t.id
+		case eqFoldASCII(k, "name"):
+			slot = &t.alias
+		case eqFoldASCII(k, "rel"):
+			slot = &t.rel
+		case eqFoldASCII(k, "as") && eqFoldASCII(t.name, "link"), eqFoldASCII(k, "type") && !eqFoldASCII(t.name, "link"):
+			slot = &t.kind
+		case eqFoldASCII(k, "sandbox") && eqFoldASCII(t.name, "iframe"), eqFoldASCII(k, "allowscriptaccess"):
+			slot = &t.policy
+		case eqFoldASCII(k, "style"):
+			slot = &t.style
+		case eqFoldASCII(k, "href") && (eqFoldASCII(t.name, "base") || eqFoldASCII(t.name, "a") || eqFoldASCII(t.name, "link")),
+			eqFoldASCII(k, "action") && eqFoldASCII(t.name, "form"), eqFoldASCII(k, "formaction") && eqFoldASCII(t.name, "button"),
+			eqFoldASCII(k, "data") && eqFoldASCII(t.name, "object"), eqFoldASCII(k, "value") && eqFoldASCII(t.name, "input"),
+			eqFoldASCII(k, "src") && (eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "iframe") || eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "video")):
+			slot = &t.dest
+		}
+		if slot != nil {
+			if *slot != nil {
+				return
+			}
+			*slot = val
+		}
+		if t.openValue {
+			return t, nil, slot == &t.dest
+		}
+	}
+	return
+}
+
+// Require an authority on a browser-recognized network reference. Do
+// not interpret a path or an incomplete scheme as an external resource.
+func browserAuthority(b []byte) bool {
+	switch {
+	case sliceHasPrefixASCII(b, "https://"):
+		b = b[8:]
+	case sliceHasPrefixASCII(b, "http://"):
+		b = b[7:]
+	case bytes.HasPrefix(b, []byte("//")):
+		b = b[2:]
+	default:
+		return false
+	}
+	if i := bytes.IndexAny(b, "/?#"); i >= 0 {
+		b = b[:i]
+	}
+	if i := bytes.LastIndexByte(b, ':'); i >= 0 {
+		if len(b)-i > 6 || !decimalWord(b[i+1:]) {
+			return false
+		}
+		b = b[:i]
+	}
+	return qualifiedName(b)
+}
+
+func browserGlobal(b []byte) bool {
+	switch string(b) {
+	case "document", "window", "self", "location", "defaultView", "defaultview", "body", "cookie",
+		"createElement", "createelement", "attributes", "outerHTML", "outerhtml", "innerHTML", "innerhtml",
+		"alert", "onload", "fetch", "eval", "prototype", "constructor", "__proto__":
+		return true
+	}
+	return false
+}
+
+func browserRelation(b []byte, word string) bool {
+	for len(b) > 0 {
+		b = browserSpace(b)
+		i := 0
+		for i < len(b) && !trimWSLUT[b[i]] {
+			i++
+		}
+		if eqFoldASCII(b[:i], word) {
+			return true
+		}
+		b = b[i:]
+	}
+	return false
+}
+
+// Recognize a single resource directive, not a URL inside a CSS string,
+// another property or a longer sheet. The resource and its delimiters
+// must be complete before the optional media clause.
+func browserCSS(b []byte, inline bool) bool {
+	b = trimScalar(b)
+	if inline {
+		prop, tail := takeBrowserNameBeforeColon(b)
+		if !eqFoldASCII(prop, "behavior") && !eqFoldASCII(prop, "-moz-binding") {
+			return false
+		}
+		b = tail
+	} else {
+		const at = "@import"
+		if !sliceHasPrefixASCII(b, at) {
+			return false
+		}
+		b = browserSpace(b[len(at):])
+	}
+	url := sliceHasPrefixASCII(b, "url(")
+	if url {
+		b = browserSpace(b[4:])
+	}
+	if len(b) == 0 {
+		return false
+	}
+	var dest []byte
+	if b[0] == '"' || b[0] == '\'' {
+		n := bytes.IndexByte(b[1:], b[0])
+		if n < 0 {
+			return false
+		}
+		dest, b = b[1:1+n], browserSpace(b[2+n:])
+	} else if url {
+		n := bytes.IndexByte(b, ')')
+		if n < 0 {
+			return false
+		}
+		dest, b = trimScalar(b[:n]), b[n:]
+	} else {
+		return false
+	}
+	if !browserAuthority(dest) {
+		return false
+	}
+	if url {
+		if len(b) == 0 || b[0] != ')' {
+			return false
+		}
+		b = browserSpace(b[1:])
+	}
+	b = trimScalar(bytes.TrimSuffix(b, []byte(";")))
+	return len(b) == 0 || !inline && (eqFoldASCII(b, "screen") || eqFoldASCII(b, "all") ||
+		sliceHasPrefixASCII(b, "layer(") && b[len(b)-1] == ')' && bytes.IndexAny(b, ";{}") < 0)
+}
+
+func takeBrowserNameBeforeColon(b []byte) ([]byte, []byte) {
+	i := bytes.IndexByte(b, ':')
+	if i < 1 {
+		return nil, nil
+	}
+	return trimScalar(b[:i]), browserSpace(b[i+1:])
+}
+
+func browserFragment(b []byte) string {
+	t, tail, ok := readBrowserTag(b)
+	if !ok {
+		return ""
+	}
+	tail = trimScalar(tail)
+	if t.openValue {
+		if bytes.IndexByte(t.dest, '?') >= 0 && browserAuthority(t.dest) && bytes.IndexAny(t.dest, "<>") < 0 && (eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "form") || eqFoldASCII(t.name, "video")) {
+			return "dangling_resource"
+		}
+		return ""
+	}
+	if eqFoldASCII(t.name, "style") && hasSuffixFoldASCII(tail, "</style>") && browserCSS(tail[:len(tail)-8], false) ||
+		len(t.style) != 0 && browserCSS(t.style, true) {
+		return "external_style_directive"
+	}
+	if eqFoldASCII(t.name, "base") && (len(tail) == 0 || sliceHasPrefixASCII(tail, "<a ") || sliceHasPrefixASCII(tail, "<form ") || sliceHasPrefixASCII(tail, "<script ")) && browserAuthority(t.dest) {
+		return "external_base"
+	}
+	if eqFoldASCII(t.name, "link") && len(tail) == 0 && browserAuthority(t.dest) &&
+		(browserRelation(t.rel, "modulepreload") ||
+			eqFoldASCII(t.kind, "script") && (browserRelation(t.rel, "preload") || browserRelation(t.rel, "prefetch"))) {
+		return "external_active_resource"
+	}
+	if len(t.dest) > 0 {
+		if sliceHasPrefixASCII(t.dest, "intent://") && (bytes.Contains(t.dest, []byte("#Intent;")) || bytes.Contains(t.dest, []byte("#intent;"))) && hasSuffixFoldASCII(t.dest, ";end") {
+			return "external_app_intent"
+		}
+		if sliceHasPrefixASCII(t.dest, "vbscript:") {
+			op := browserSpace(t.dest[9:])
+			if sliceHasPrefixASCII(op, "msgbox(") || sliceHasPrefixASCII(op, "execute(") {
+				return "script_destination"
+			}
+		}
+		if eqFoldASCII(t.name, "iframe") {
+			if i := bytes.Index(t.dest, []byte("://")); i > 0 && i <= 24 && !eqFoldASCII(t.dest[:i], "http") && !eqFoldASCII(t.dest[:i], "https") &&
+				bytes.IndexByte(t.dest[i+3:], '?') >= 0 {
+				_, q, _ := bytes.Cut(t.dest[i+3:], []byte("?"))
+				if _, v, ok := bytes.Cut(q, []byte("=")); ok && browserAuthority(v) {
+					return "external_app_intent"
+				}
+			}
+		}
+		if eqFoldASCII(t.name, "iframe") && browserAuthority(t.dest) && browserRelation(t.policy, "allow-scripts") && browserRelation(t.policy, "allow-same-origin") {
+			return "scripted_frame"
+		}
+		if (eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "object")) && browserAuthority(t.dest) && eqFoldASCII(t.policy, "always") {
+			return "plugin_script_permission"
+		}
+	}
+	// Named elements can replace browser properties. Do not trigger on
+	// the spelling of an id inside prose, inert data or an unrelated tag.
+	if eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "form") || eqFoldASCII(t.name, "object") || eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "a") || eqFoldASCII(t.name, "iframe") {
+		if browserGlobal(t.alias) || browserGlobal(t.id) {
+			return "named_dom_property"
+		}
+	}
+	if eqFoldASCII(t.name, "form") && !t.selfClosing {
+		for n := 0; n < 6; n++ {
+			c, rest, ok := readBrowserTag(tail)
+			if !ok || c.openValue || (!eqFoldASCII(c.name, "input") && !eqFoldASCII(c.name, "button")) {
+				break
+			}
+			if len(c.dest) > 0 && eqFoldASCII(c.name, "button") && sliceHasPrefixASCII(c.dest, "vbscript:") {
+				return "script_destination"
+			}
+			if browserAuthority(t.dest) && eqFoldASCII(c.kind, "password") {
+				return "external_credential_form"
+			}
+			if (len(t.id) > 0 || len(t.alias) > 0) && (browserGlobal(c.alias) || eqFoldASCII(c.alias, "action") || eqFoldASCII(c.alias, "method") || eqFoldASCII(c.alias, "attributes")) {
+				return "named_form_property"
+			}
+			tail = browserSpace(rest)
+		}
+	}
+	return ""
+}
+
+func browserScalar(b []byte) string {
+	if b[0] == '<' {
+		return browserFragment(b)
+	}
+	return ""
+}

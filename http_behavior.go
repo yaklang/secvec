@@ -374,53 +374,65 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	if (f.loc != LocHeader || f.name == "user-agent") && (f.loc != LocCookie || immediate) {
 		beh = inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
 	}
-	// A finished command has already been verified on one entire
-	// track. It does not require a second, unrelated obfuscation cue.
 	if beh == 0 {
-		id := w.engine.regs.scalarLaunch
-		if sc.TrackReg(ragel.TrackRaw, id) != 0 {
-			tr = ragel.TrackRaw
-		} else if hasNorm && sc.TrackReg(ragel.TrackDecoded, id) != 0 {
-			tr = ragel.TrackDecoded
-		} else if meta.container == httpJSON && maskHas(rawMask, '\\') && !meta.literal &&
-			!w.legacyJSONStrings && wholeHTTPArgument(rawSlice, *f, meta, st) && escapedJSONLaunch(rawSlice) {
-			tr = ragel.TrackDecoded
-		} else {
-			return
-		}
-		if !wholeHTTPArgument(rawSlice, *f, meta, st) {
-			return
-		}
-		beh = HTTPBehaviorCommand
+		beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
 	}
-	if beh != 0 {
-		if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
-			return
-		}
-		tier := httpBehaviorTier(beh, HTTPBasisUnknown)
-		if tier > w.context.evidenceTier {
-			w.context.evidence = HTTPBehaviorEvidence{
-				Kind:     beh,
-				Track:    tr,
-				Index:    index,
-				Location: f.loc,
-			}
-			w.context.evidenceTier = tier
-			if w.values.shadowing {
-				w.values.basis = HTTPBasisUnknown
-			}
-		}
+	if beh == 0 || beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
 		return
+	}
+	tier := httpBehaviorTier(beh, HTTPBasisUnknown)
+	if tier > w.context.evidenceTier {
+		w.context.evidence = HTTPBehaviorEvidence{Kind: beh, Track: tr, Index: index, Location: f.loc}
+		w.context.evidenceTier = tier
+		if w.values.shadowing {
+			w.values.basis = HTTPBasisUnknown
+		}
 	}
 }
 
-func escapedJSONLaunch(raw []byte) bool {
-	if len(raw) < 7 || len(raw) > 1024 {
-		return false
+func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, raw []byte, hasNorm bool) (HTTPBehavior, ragel.TrackKind) {
+	st := &sc.Stats
+	if len(raw) < 6 || !wholeHTTPArgument(raw, f, m, st) {
+		return 0, 0
 	}
-	var buf [1024]byte
+	// A finished command has already been verified on one entire
+	// track. It does not require a second, unrelated obfuscation cue.
+	id := w.engine.regs.scalarLaunch
+	if sc.TrackReg(ragel.TrackRaw, id) != 0 {
+		return HTTPBehaviorCommand, ragel.TrackRaw
+	}
+	if hasNorm && sc.TrackReg(ragel.TrackDecoded, id) != 0 {
+		return HTTPBehaviorCommand, ragel.TrackDecoded
+	}
+	if st.NullBytes != 0 {
+		return 0, 0
+	}
+	p, tr := scalarTrackProof(raw, sc)
+	if p.family == "" && m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && !m.literal && !w.legacyJSONStrings {
+		p, tr = escapedJSONProof(raw), ragel.TrackDecoded
+	}
+	switch p.family {
+	case ClassCMDi:
+		return HTTPBehaviorCommand, tr
+	case ClassXSS:
+		return HTTPBehaviorActiveMarkup, tr
+	}
+	return 0, 0
+}
+
+func escapedJSONProof(raw []byte) scalarProof {
+	if len(raw) < 7 || len(raw) > maxProofBytes {
+		return scalarProof{}
+	}
+	var buf [maxProofBytes]byte
 	b, ok := unescapeJSONFieldView(raw, buf[:0])
-	return ok && len(b) < len(raw) && completeLaunchBytes(b)
+	if !ok || len(b) >= len(raw) {
+		return scalarProof{}
+	}
+	if completeLaunchBytes(b) {
+		return scalarProof{ClassCMDi, "inline_process"}
+	}
+	return proveScalar(b)
 }
 
 // Shared by complete scalar productions. A filename, a fragment from an

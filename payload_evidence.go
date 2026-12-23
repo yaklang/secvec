@@ -46,7 +46,7 @@ func (s *payloadStream) resolveWitness(r *PayloadDetection) {
 		s.ghostBitsWitness(r) || s.deserAndClassicalWitness(r) || r.Alert {
 		return
 	}
-	if s.launchWitness(r) || s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) || s.callbackWitness(r) {
+	if s.launchWitness(r) || s.scalarWitness(r) || s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) || s.callbackWitness(r) {
 		return
 	}
 	s.directiveWitness(r)
