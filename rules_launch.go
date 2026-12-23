@@ -21,7 +21,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
 		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
 		"tar", "git", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
-		"tee", "ffmpeg", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
+		"tee", "ffmpeg", "soffice", "libreoffice", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
 		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=")
 	// Very short prefixes often start ordinary identifiers or paths.
 	// Let the trie consume the separator before waking the reducer.
@@ -219,7 +219,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 }
 
 func (s *launchState) OnEOF(c *ragel.ActionCtx) {
-	if s.phase == launchArguments && c.Track() == ragel.TrackDecoded && (s.args.name == "zip" || s.args.name == "sendmail") {
+	if s.phase == launchArguments && c.Track() == ragel.TrackDecoded && (s.args.name == "zip" || s.args.name == "sendmail" || s.args.name == "curl_config") {
 		// Case selects the operation, so a search spelling is insufficient.
 		if s.originalLaunch(c) {
 			c.SetReg(s.result, s.role)
@@ -492,6 +492,18 @@ func (s *launchState) word(b, w []byte) bool {
 		s.phase, s.role = launchDone, launchAddress
 		return (sliceHasPrefixASCII(w, "http://") || sliceHasPrefixASCII(w, "https://")) && browserAuthority(w)
 	case launchTransfer:
+		// Keep option offsets until the first non-option. A configuration
+		// stream has different operand roles from a pipeline or URL.
+		if s.args.name == "curl" && !quoted {
+			if string(w) == "/dev/stdin" || string(w) == "/dev/fd/0" || string(w) == "-" {
+				s.args.name, s.args.posix = "curl_config", true
+				s.phase, s.role = launchArguments, launchCommand
+				return s.args.add(w, s.start)
+			}
+			if w[0] == '-' {
+				s.args.add(w, s.start)
+			}
+		}
 		if w[0] == '-' {
 			if s.args.name == "curl" {
 				switch string(w) {

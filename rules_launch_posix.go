@@ -41,6 +41,8 @@ func (s *launchState) beginTool(w []byte) bool {
 		name = "awk"
 	case "convert", "magick":
 		name = "image"
+	case "soffice", "libreoffice":
+		name = "office"
 	case "gs":
 		name = "gs"
 	case "expect":
@@ -62,6 +64,10 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 	n := len(w)
 	last := w[n-1]
 	switch a.name {
+	case "curl_config":
+		return streamConfiguration(w)
+	case "office":
+		return remoteDocumentConversion(w)
 	case "ps":
 		return n == 1 && (string(last) == "aux" || string(last) == "-ef" || string(last) == "-aux" || string(last) == "-elf")
 	case "ls":
@@ -167,6 +173,9 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 	case "image":
 		if n < 2 {
 			return false
+		}
+		if remoteVectorConversion(w) {
+			return true
 		}
 		key, v, ok := takeOperand(last, ':')
 		if !ok || len(key) == 0 {
