@@ -1068,3 +1068,117 @@ func TestAnnotatedOperationFieldScope(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeFinalLiteralMark(t *testing.T) {
+	const term = "7' AND measure(item, 'half', 'blue%') IS NOT NULL"
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "json", "http"} {
+		b, part := islandRequest(t, mode, term+"--")
+		r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		i := bytes.Index(b, part)
+		if err != nil || !r.Alert || x.Family != ClassSQLi || sh.WouldBlock() || x.Uncertainty&RequiresFieldContext == 0 ||
+			!x.Evidence.Localized || x.Evidence.Start != i || x.Evidence.End != i+len(part)-2 {
+			t.Errorf("%s source=%s family=%s alert=%t span=%+v block=%t %v", mode, r.Attribution.Source, x.Family, r.Alert, x.Evidence, sh.WouldBlock(), err)
+		}
+		for _, s := range []string{
+			"Discount is 25% (members, staff) - 'blue'",
+			"7% discount (members, staff) - 'blue' -",
+			"measure(item,'half','blue%') IS NOT NULL--",
+			"7' AND measure(item,'half','blue%') IS NULL",
+			"7' AND measure(item,'half','blue%') IS NULL-- extra",
+			"7' AND measure(item,'half','blue%2') IS NULL--",
+			"7' AND measure(item,'half','blue%20') IS NULL--",
+			"7' AND measure(item,'half%','blue') IS NULL--",
+			"7' AND measure(item,'half','blue%%') IS NULL--",
+			"7' AND measure(item,'half','blue%') IS NULL--\nnext",
+		} {
+			b, _ := islandRequest(t, mode, s)
+			r, _, _, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			if err != nil || r.Attribution.Source == HTTPAlertMorpheme {
+				t.Errorf("unexpected literal recovery in %s %q", mode, s)
+			}
+		}
+	}
+}
+
+func TestMorphemeLiteralPercentAdmission(t *testing.T) {
+	const marks = 1<<'%' | 1<<'(' | 1<<')' | 1<<',' | 1<<'\'' | 1<<'-'
+	var st ragel.StreamStats
+	st.RawTrim.FirstByte, st.RawTrim.LastByte = '2', '-'
+	st.RawByteMask[0] = marks
+	m := httpFieldMeta{container: httpForm, layers: 1, residual: true}
+	f := httpParamRef{loc: LocBody}
+	if !literalPercentCandidate(f, &m, &st) {
+		t.Fatal("missing declared candidate")
+	}
+	m.invalidEscapes = 1
+	if literalPercentCandidate(f, &m, &st) {
+		t.Fatal("malformed form")
+	}
+	m.invalidEscapes = 0
+	m.layers = 2
+	if literalPercentCandidate(f, &m, &st) {
+		t.Fatal("nested transport")
+	}
+	m.layers = 1
+	st.HasDecoded = true
+	st.NormTrim = st.RawTrim
+	st.RawTrim.FirstByte = 'D'
+	st.NormByteMask[0] = marks &^ (1 << ',')
+	if literalPercentCandidate(f, &m, &st) {
+		t.Fatal("combined different tracks")
+	}
+	st.NormByteMask[0] = marks | 1<<'\n'
+	if literalPercentCandidate(f, &m, &st) {
+		t.Fatal("multiple lines")
+	}
+	st.NormByteMask[0] = marks
+	if !literalPercentCandidate(f, &m, &st) {
+		t.Fatal("missing complete decoded track")
+	}
+}
+
+func TestMorphemeLiteralPercentTrace(t *testing.T) {
+	eng, err := NewExperimentalMorphemeEngine(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const term = "7' AND measure(item, 'half', 'blue%') IS NOT NULL--"
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	for _, mode := range []string{"query", "form", "json", "http"} {
+		b, part := islandRequest(t, mode, term)
+		r, _, fields, err := eng.TraceHTTPInto(b, &w)
+		if err != nil || !r.Alert || r.Family != ClassSQLi {
+			t.Fatalf("trace %s, %v", mode, err)
+		}
+		found := 0
+		for _, f := range fields {
+			if f.Attributed {
+				if !bytes.Equal(f.Raw, part) || !bytes.Equal(b[f.Wire.Start:f.Wire.End], part) {
+					t.Errorf("trace misaligned for %s", mode)
+				}
+				found++
+			}
+		}
+		if found != 1 {
+			t.Errorf("%s attributed fields %d", mode, found)
+		}
+		// The diagnostic trace may expose the verified field only for
+		// this scan. Reusing the workspace cannot approve a partial one.
+		b, part = islandRequest(t, mode, "red%")
+		_, _, fields, err = eng.TraceHTTPInto(b, &w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range fields {
+			if bytes.Equal(f.Raw, part) {
+				t.Errorf("stale field proof for %s", mode)
+			}
+		}
+	}
+}

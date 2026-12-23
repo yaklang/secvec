@@ -127,3 +127,61 @@ func TestSealedIdentifierScope(t *testing.T) {
 		t.Fatal("stale name after reset")
 	}
 }
+
+func TestCallNullTestOwnership(t *testing.T) {
+	w := NewWorkspace()
+	for _, tc := range []struct {
+		s        string
+		neg      bool
+		terminal byte
+		args     uint8
+	}{
+		{"7' AND measure(item, 'half', 'blue%') IS NOT NULL--", true, '%', 3},
+		{"8' OR overlap(item, 'west') IS NULL--", false, 0, 2},
+		{"9' AND render(12) IS NOT NULL--", true, 0, 1},
+	} {
+		b := []byte(tc.s)
+		for i := 0; i <= len(b); i++ {
+			w.Reset(DefaultConfig())
+			w.FeedChunk(b[:i])
+			w.FeedChunk(b[i:])
+			w.Finish()
+			v, ok := w.EffectiveCallNullTest()
+			if !ok || v.RawStart != 0 || v.RawEnd != uint32(len(b)-2) || v.Negated != tc.neg || v.Terminal != tc.terminal || v.Arguments != tc.args {
+				t.Fatalf("test at split %d: %q = %+v %v", i, tc.s, v, ok)
+			}
+			if i == 0 || i == len(b) {
+				continue
+			}
+			w.Reset(DefaultConfig())
+			w.FeedChunk(b[:i])
+			w.InsertTransportBoundary()
+			w.FeedChunk(b[i:])
+			w.Finish()
+			if _, ok := w.EffectiveCallNullTest(); ok {
+				t.Fatal("combined distinct fields")
+			}
+		}
+	}
+	for _, s := range []string{
+		"measure(item,'a%') IS NULL",
+		"8 AND measure(item,'a%') IS NULL--",
+		"8' AND measure(item,) IS NOT NULL--",
+		"8' AND measure(item,'a%') IS NULL",
+		"8' AND measure(item,'a%') NOT NULL--",
+		"8' AND measure(item,'a%') IS NULL-- extra",
+		"8' AND measure(item,'a%') IS NOT TRUE--",
+		"8' AND measure(item,'a%') IS ! NULL--",
+		"8' AND measure(item,'a%') IS OTHER NULL--",
+		"8' AND measure(item,'a%') IS NOT NULL--\nmore",
+		"8' AND measure(item,'a%3A') IS NULL--",
+		"8' AND measure(item,'a%%') IS NULL--",
+		"8' AND measure(item,'a% ) IS NULL--",
+		"note 8' AND measure(item,'a%') IS NULL--",
+	} {
+		w.Scan([]byte(s), DefaultConfig())
+		if _, ok := w.EffectiveCallNullTest(); ok {
+			t.Errorf("unexpected test for %q", s)
+		}
+	}
+}

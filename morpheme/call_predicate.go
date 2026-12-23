@@ -160,3 +160,87 @@ func (c *CallPredicate) comparison(a []Atom) bool {
 	}
 	return i+1 == len(a) && (scalarNumber(&a[i]) || a[i].Kind == AtomStringLiteralCandidate)
 }
+
+// CallNullTest is a postfix test on one application. A boundary,
+// connective, call and test must belong to the same predicate island.
+// Terminal is the punctuation ending a simple final quoted argument.
+// The result of the application, and hence of the test, is unknown.
+type CallNullTest struct {
+	RawStart, RawEnd uint32
+	View             ViewKind
+	Arguments        uint8
+	Terminal         byte
+	Negated          bool
+}
+
+// EffectiveCallNullTest uses only complete retained terms. It does not
+// combine a test from a neighbouring expression with an unrelated call.
+func (w *Workspace) EffectiveCallNullTest() (CallNullTest, bool) {
+	a, gaps, values, ok := w.CompleteSymbolicField()
+	if !ok || len(a) < 10 || w.DerivedChanged() && !w.DeclaredTransportOnly() {
+		return CallNullTest{}, false
+	}
+	n := len(a) - 1
+	if !scalarNumber(&a[0]) || a[1].Kind != AtomQuote || a[1].Roles&(RoleQuoteSingle|RoleQuoteDouble) == 0 ||
+		a[1].Flags&AtomFlagUnclosedQuote == 0 || a[0].ViewEnd != a[1].ViewStart ||
+		!a[2].IsIdentifierLike() || (a[2].Op != OpAnd && a[2].Op != OpOr && a[2].Op != OpXor) ||
+		!boundName(a[3]) || a[4].Roles&RoleParenOpen == 0 || a[n].Kind != AtomCommentBoundary ||
+		a[n].Roles&RoleSuffixOp == 0 || a[n-1].Roles&RoleNullLiteral == 0 {
+		return CallNullTest{}, false
+	}
+	test := n - 2
+	c := CallNullTest{RawStart: a[0].RawStart, RawEnd: a[n-1].RawEnd, View: a[0].View}
+	if a[test].Op == OpNot && a[test].IsIdentifierLike() {
+		test--
+		c.Negated = true
+	}
+	if a[test].Op != OpIs || !a[test].IsIdentifierLike() || a[test-1].Roles&RoleParenClose == 0 || test < 7 || test%2 == 0 {
+		return CallNullTest{}, false
+	}
+	const broken = BoundHTTPField | BoundLineBreak | BoundDocRegion | BoundTruncation | BoundUnparseable | BoundControlChar
+	for i := range a {
+		if a[i].FieldID != 0 || a[i].Flags&(AtomFlagComplete|AtomFlagContainsEscape) != AtomFlagComplete ||
+			gaps[i].BlocksReduction() || gaps[i].KindMask&broken != 0 || i < n && gaps[i].KindMask&BoundCommentCandidate != 0 {
+			return CallNullTest{}, false
+		}
+	}
+	j := 0
+	for i := 5; i < test-1; i += 2 {
+		if i != 5 && a[i-1].Kind != AtomComma {
+			return CallNullTest{}, false
+		}
+		t := a[i]
+		switch {
+		case t.Kind == AtomStringLiteralCandidate:
+			if j >= len(values) || values[j].RawStart != t.RawStart || values[j].RawEnd != t.RawEnd ||
+				values[j].OpaqueEscape || t.Flags&AtomFlagUnclosedQuote != 0 {
+				return CallNullTest{}, false
+			}
+			if i == test-2 {
+				c.Terminal = values[j].terminal
+			}
+			if !values[j].IsName() && c.Terminal == 0 {
+				return CallNullTest{}, false
+			}
+			j++
+		case boundName(t), scalarNumber(&t):
+		default:
+			return CallNullTest{}, false
+		}
+		c.Arguments++
+	}
+	if j != len(values) {
+		return CallNullTest{}, false
+	}
+	for _, g := range w.EffectiveIslands() {
+		h, b := g.Head, g.Binding
+		if h.Kind == CompPredicateFragment && h.FieldID == 0 && h.Op == a[2].Op && h.RawEnd == c.RawEnd &&
+			h.Flags&(CompFlagInsideDocFence|CompFlagComplete|CompFlagLeftExternalOpen) == CompFlagComplete|CompFlagLeftExternalOpen &&
+			g.FragMask.Has(FragLeftOpenFragment) && b.LeftNumeric && b.Terminated && b.Edge == AtomQuote &&
+			!b.EdgeAfterPhrase && !b.QualifiedEdge && b.EdgeStart == a[1].RawStart &&
+			b.OperatorStart == a[2].RawStart && b.OperatorEnd == a[2].RawEnd && b.OperandStart == a[3].RawStart && b.OperandEnd == c.RawEnd {
+			return c, true
+		}
+	}
+	return CallNullTest{}, false
+}

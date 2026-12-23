@@ -265,6 +265,11 @@ func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDeci
 			return d
 		}
 	}
+	if t, ok := w.EffectiveCallNullTest(); ok {
+		if d := trace.nullTestDecision(w, t); d.recover {
+			return d
+		}
+	}
 	if d := trace.scalarDecision(w); d.recover {
 		return d
 	}
@@ -552,4 +557,5 @@ type fieldIsland struct {
 	start, end                                     uint32
 	label                                          uint8
 	decoded, wire, contextual, visual, explanation bool
+	percentLiteral                                 bool
 }

@@ -149,7 +149,7 @@ type MorphemeHTTPField struct {
 
 func morphemeParameter(loc ParamLocation, m *httpFieldMeta) bool {
 	return (loc == LocQuery || loc == LocBody) && m.semanticValue() &&
-		!m.filename && !m.fileContent && !m.residual && m.invalidEscapes == 0 &&
+		!m.filename && !m.fileContent && (!m.residual && m.invalidEscapes == 0 || m.island.percentLiteral) &&
 		(loc == LocQuery || m.container == httpForm || m.container == httpJSON || m.container == httpMultipart || m.container == httpOpaque && (m.markdown || m.plainText))
 }
 

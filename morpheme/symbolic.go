@@ -11,7 +11,7 @@ type SymbolicString struct {
 	name                [MaxVerifySpanBytes]byte
 	n, scalar, suffix   uint8
 	tuple, digits       bool
-	sigil               byte
+	sigil, terminal     byte
 	split, end          uint8
 }
 
@@ -173,6 +173,11 @@ func (ln *laneState) observeString(a Atom) {
 	}
 	if f := &l.literal; f.Len() == 2 && f.Punct(0) != 0 && !f.terms[0].gap && f.Word(1) && !f.terms[1].numeric && f.Joined(1) && !f.gap {
 		v.sigil = f.Punct(0)
+	}
+	// A single punctuation mark after a whole word is literal data.
+	// Preserve its position separately from a leading name sigil.
+	if f := &l.literal; f.Len() == 2 && !f.terms[0].gap && f.Word(0) && f.Joined(1) && !f.gap {
+		v.terminal = f.Punct(1)
 	}
 	if l.literal.Len() == 1 {
 		t := l.literal.terms[0]

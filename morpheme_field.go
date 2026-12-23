@@ -74,14 +74,45 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 	return x, 0
 }
 
+// A percent sign may be data inside a quoted pattern. Let only a
+// declared single-layer parameter attempt that production. Raw invalid
+// percent escapes in a form or query are never admitted by this path.
+func literalPercentCandidate(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	if m.layers > 1 || m.conflict || m.markdown || m.plainText || st.HasFences {
+		return false
+	}
+	if f.loc == LocQuery || m.container == httpForm {
+		if !m.residual || m.invalidEscapes != 0 {
+			return false
+		}
+	} else if f.loc != LocBody || m.container != httpJSON || st.URLEncBytes != 0 {
+		return false
+	}
+	return literalPercentShape(st.RawTrim, st.RawByteMask[0]) ||
+		st.HasDecoded && literalPercentShape(st.NormTrim, st.NormByteMask[0])
+}
+
+// Both endpoints and all punctuation must occur on one track. An
+// arbitrary document containing a percentage cannot start this test.
+func literalPercentShape(t ragel.TrackTrimStats, mask uint64) bool {
+	const shape = 1<<'%' | 1<<'(' | 1<<')' | 1<<','
+	return t.FirstByte >= '0' && t.FirstByte <= '9' && (t.LastByte == '-' || t.LastByte == '#') &&
+		mask&shape == shape && mask&(1<<'\''|1<<'"') != 0 && mask&(1<<'\n'|1<<'\r') == 0
+}
+
 func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
 	c := &w.context
 	if (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
-		m.literal || m.residual || m.benignSerialized || st.NullBytes != 0 || !st.ValidUTF8 {
+		m.literal || m.benignSerialized || st.NullBytes != 0 || !st.ValidUTF8 {
 		return
 	}
 	raw := w.frame.batch.rawSlices[index]
-	if !wholeHTTPArgument(raw, f, m, st) &&
+	pattern := m.residual || m.invalidEscapes != 0
+	if pattern {
+		if c.evidence.Kind != 0 || w.budget.fold.original != nil || !literalPercentCandidate(f, m, st) || !wholeScalarField(raw, f, m, st) {
+			return
+		}
+	} else if !wholeHTTPArgument(raw, f, m, st) &&
 		!((m.markdown || m.plainText) && f.loc == LocBody && f.name == "_body" && morphemeParameter(f.loc, m) &&
 			!m.unstable && isFullFieldScan(raw, f, m, st)) {
 		return
@@ -117,7 +148,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	message := gate.message && !m.markdown && !m.conflict && m.layers <= 1 && wireBase == 0
 	onlyStructure := !gate.predicate() && (m.plainText || wireBase == 0 && !hasIslandDomain(v) && !transfer)
 	escaped := gate.escaped && !m.markdown && !m.plainText && !m.conflict && wireBase == 0
-	if onlyStructure && !members && !message && !escaped {
+	if onlyStructure && !members && !message && !escaped && !pattern {
 		return
 	}
 	// The outer JSON decoder did not touch this value. Select a
@@ -151,7 +182,18 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// Plain text has no parameter grammar. Only a closed whole-field
 	// expression owns it. A substring in prose cannot supply the role.
 	var d islandDecision
-	if onlyStructure {
+	if pattern {
+		// Never use this exception to admit another decision or another
+		// decoding hypothesis. Require proof of the exact literal mark.
+		t, ok := x.EffectiveCallNullTest()
+		if seen || hypothesis || !ok || t.Terminal != '%' || t.Arguments < 2 {
+			return
+		}
+		d = w.families.nullTestDecision(x, t)
+		if !d.recover {
+			return
+		}
+	} else if onlyStructure {
 		if seen || hypothesis {
 			return
 		}
@@ -304,6 +346,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	w.families.accept(index, f.loc, d)
 	m.keepIsland(d)
+	m.island.percentLiteral = pattern
 	m.island.wire = wireBase > 0
 	if d.recover && c.islandAlert.Source == "" {
 		c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}

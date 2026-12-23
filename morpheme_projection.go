@@ -744,3 +744,13 @@ type islandWeightRow struct {
 }
 
 const islandScale = 4096
+
+// A complete postfix test can bind a comparison even when the call's
+// value is unknown. Keep its result separate from constant truth.
+func (trace *familyTrace) nullTestDecision(w *morpheme.Workspace, t morpheme.CallNullTest) islandDecision {
+	if label, p := trace.predictRelation(w); label == ClassSQLi && p > .5 {
+		return islandDecision{start: t.RawStart, end: t.RawEnd, decoded: t.View != morpheme.ViewRaw,
+			recover: true, contextual: true, family: label, strength: p}
+	}
+	return islandDecision{}
+}
