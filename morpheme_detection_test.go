@@ -780,3 +780,35 @@ func TestBoundStatementTailNeedsLinkedRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberCallGateUsesSingleView(t *testing.T) {
+	const punct = 1<<'.' | 1<<':' | 1<<'(' | 1<<')' | 1<<'"'
+	track := ragel.TrackTrimStats{FirstByte: 'N', LastByte: ')'}
+	var st ragel.StreamStats
+	st.RawTrim = track
+	st.RawByteMask[0] = punct
+	for _, last := range []byte{')', ';'} {
+		st.RawTrim.LastByte = last
+		var g islandGate
+		g.observe(&st)
+		if !g.method {
+			t.Errorf("lost complete application ending %q", last)
+		}
+	}
+	st.RawByteMask[0] = punct | 1<<'\n'
+	if memberCallShape(st.RawTrim, st.RawByteMask) {
+		t.Fatal("multiline field passed whole-call check")
+	}
+	st.RawByteMask[0] = punct &^ (1 << ')')
+	st.NormTrim, st.NormByteMask[0], st.HasDecoded = track, 1<<')', true
+	var g islandGate
+	g.observe(&st)
+	if g.method {
+		t.Fatal("borrowed a delimiter from the other view")
+	}
+	st.NormByteMask[0] = punct
+	g.observe(&st)
+	if !g.method {
+		t.Fatal("lost complete declared view")
+	}
+}

@@ -66,8 +66,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	// delimiter count never establishes a binding or a classification.
 	g.dispatch = g.dispatch || attachedShape(st.RawTrim, st.RawByteMask) ||
 		st.HasDecoded && attachedShape(st.NormTrim, st.NormByteMask)
-	const method = 1<<'.' | 1<<':' | 1<<'(' | 1<<')'
-	g.method = g.method || mask&method == method && mask&(1<<'\''|1<<'"') != 0
+	g.method = g.method || memberCallShape(st.RawTrim, st.RawByteMask) ||
+		st.HasDecoded && memberCallShape(st.NormTrim, st.NormByteMask)
 	// A whole-field conditional call contains exactly one quote edge
 	// and one parenthesis pair. Extra raw occurrences exclude this
 	// production before admitting a document to the operand stack.
@@ -108,6 +108,17 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.deep = g.deep || st.RawMaxBracketNest >= morpheme.MaxExprStackDepth || nested
 	g.fenced = g.fenced || st.HasFences
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
+}
+
+// A member call starts at its receiver and ends in the closing
+// parenthesis or statement delimiter. Keep all admission facts in one
+// view. Punctuation scattered through a source file is insufficient.
+func memberCallShape(t ragel.TrackTrimStats, mask [4]uint64) bool {
+	const method = 1<<'.' | 1<<':' | 1<<'(' | 1<<')'
+	x := t.FirstByte | 0x20
+	return (x >= 'a' && x <= 'z' || x >= 128) && (t.LastByte == ')' || t.LastByte == ';') &&
+		mask[0]&method == method && mask[0]&(1<<'\''|1<<'"') != 0 &&
+		mask[0]&(1<<'\n'|1<<'\r') == 0
 }
 
 // A statement marker and the outer quote may both be fullwidth.
