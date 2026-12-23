@@ -203,8 +203,8 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 				result.Source == PayloadFromContext && s.ws.sc.HasFlag(s.engine.flags.encodedPredicate)) {
 				s.locateNumericSQL(&result)
 			}
-			if !result.Alert || !result.Evidence.Localized || result.Family == ClassSSTI {
-				s.locateTemplateOperation(&result)
+			if !result.Alert || !result.Evidence.Localized || result.Family == ClassSSTI || result.Family == ClassCRLF {
+				s.locateScalarOperation(&result)
 			}
 			if raw[0] == '<' && (!result.Alert || result.Family == ClassXSS || result.Family == ClassPromptInjection) {
 				s.locateScript(&result)

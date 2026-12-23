@@ -14,7 +14,7 @@ func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
 		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment, f.templateRuntime,
 		f.openAPIRef, f.systemdUnit, f.xmlNsScriptSink, f.inlineTagOnEvent,
-		f.schemeRelJS, f.urlAuthCue, f.openRedirHint, f.hasEncNewline, f.morphTrailingDotJWT,
+		f.schemeRelJS, f.urlAuthCue, f.openRedirHint, f.hasEncNewline, f.headerTransition, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot,
 		f.trailingBareShellCmd, f.trailingBareShellSuf, f.trailingNewlineShellSuf,
 		f.exactBareIDCmd, f.trailingAmpID, f.trailingEscShellSuf, f.winNetstatLit,
@@ -27,7 +27,7 @@ func corroboratedFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
 		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment, f.templateRuntime,
 		f.xmlNsScriptSink, f.inlineTagOnEvent, f.hardXSS, f.vbsOrDataHTML,
-		f.schemeRelJS, f.hasEncNewline, f.crlfSynthHeader, f.morphTrailingDotJWT,
+		f.schemeRelJS, f.hasEncNewline, f.crlfSynthHeader, f.headerTransition, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot, f.dotDotSlash, f.hasDotDotSlash, f.tripleDotDot,
 		f.maskedSystemPath, f.highRiskFile, f.sensFileAnyHit, f.encDotOrFileScheme,
 		f.highRiskSSRF, f.internalSSRFHost, f.oastCanaryHost, f.uriSchemeGopher, f.nonFileDangerScheme,
@@ -209,6 +209,9 @@ func (eng *payloadRulesEngine) projectPrimitives(
 		crlfScore = maxF32(getChain(ids.crlfSplit), 0.90)
 	} else {
 		crlfScore = getChain(ids.crlfSplit)
+	}
+	if has(flags.headerTransition) {
+		crlfScore = maxF32(crlfScore, 0.90)
 	}
 	if crlfScore < 0.75 || ssrfRaw >= 0.85 || isWellFormedMultipartPayloadBlock(morphSrc) {
 		crlfScore = 0

@@ -42,7 +42,7 @@ func (b HTTPBehavior) family() string {
 		return ClassNoSQLiLDAPi
 	case HTTPBehaviorTrustHeaderPoison, HTTPBehaviorAuthTamper:
 		return ClassAuthTamper
-	case HTTPBehaviorSmuggling:
+	case HTTPBehaviorSmuggling, HTTPBehaviorHeaderBoundary:
 		return ClassCRLF
 	default:
 		// Callback addresses and domain-only anomalies do not establish an attack family alone.

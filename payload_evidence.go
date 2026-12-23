@@ -378,14 +378,22 @@ func (s *payloadStream) documentWitness(r *PayloadDetection) bool {
 	return strong
 }
 
-func (s *payloadStream) locateTemplateOperation(r *PayloadDetection) {
+func (s *payloadStream) locateScalarOperation(r *PayloadDetection) {
 	tr, role := templateOperationTrack(s.ws.sc, &s.engine.flags)
-	if role == "" || r.Prediction.AllowlistVetoed || s.sum.benignSerialized || s.sum.inCodeFence || s.ws.sc.Stats.HasFences || s.ws.sc.Stats.NullBytes != 0 ||
+	family := ClassSSTI
+	if role == "" {
+		var ok bool
+		if tr, ok = headerTransitionTrack(s.ws.sc, &s.engine.flags); !ok {
+			return
+		}
+		family, role = ClassCRLF, "scalar_header_transition"
+	}
+	if r.Prediction.AllowlistVetoed || s.sum.benignSerialized || s.sum.inCodeFence || s.ws.sc.Stats.HasFences || s.ws.sc.Stats.NullBytes != 0 ||
 		len(s.bytes) != len(s.raw) || s.ws.sc.Stats.BytesTotal != len(s.lexicalBytes()) {
 		return
 	}
-	if !r.Alert || r.Family != ClassSSTI {
-		r.Alert, r.Review, r.Family, r.Risk, r.Source = true, false, ClassSSTI, 1, PayloadFromBehavior
+	if !r.Alert || r.Family != family {
+		r.Alert, r.Review, r.Family, r.Risk, r.Source = true, false, family, 1, PayloadFromBehavior
 	}
 	r.Evidence = PayloadMatch{ByteEnd: len(s.raw), Localized: true, DominantChain: role, Decoded: tr == ragel.TrackDecoded || s.ws.mathFoldCount != 0}
 }

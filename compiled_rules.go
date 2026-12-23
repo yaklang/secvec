@@ -283,6 +283,7 @@ type payloadFlagIDs struct {
 	mdSOIPipeOrH1           ragel.FlagID
 	startsMarkupEsc         ragel.FlagID
 	crlfSynthHeader         ragel.FlagID
+	headerTransition        ragel.FlagID
 	numericSleepCall        ragel.FlagID
 	trailingBareShellSuf    ragel.FlagID
 	trailingNewlineShellSuf ragel.FlagID

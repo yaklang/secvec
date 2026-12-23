@@ -49,7 +49,11 @@ const (
 	// operation or a directory filter breakout. It is observation-only.
 	HTTPBehaviorQueryOperator
 
-	httpBehaviorMax = HTTPBehaviorQueryOperator
+	// HTTPBehaviorHeaderBoundary is a header transition in a single
+	// parameter. It makes no assertion about the outer wire framing.
+	HTTPBehaviorHeaderBoundary
+
+	httpBehaviorMax = HTTPBehaviorHeaderBoundary
 )
 
 // MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
@@ -417,7 +421,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// tag, a call or an assignment. JSON escapes can introduce any
 		// of these on the private field view.
 		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*'
-		if !sc.HasFlag(w.engine.flags.templateRuntime) && (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
+		if !sc.HasFlag(w.engine.flags.headerTransition) && !sc.HasFlag(w.engine.flags.templateRuntime) && (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
@@ -468,6 +472,8 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorSSRF
 	case ClassOpenRedirect:
 		return HTTPBehaviorOpenRedirect
+	case ClassCRLF:
+		return HTTPBehaviorHeaderBoundary
 	case ClassNoSQLiLDAPi:
 		return HTTPBehaviorQueryOperator
 	}
@@ -509,6 +515,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	}
 	if m.invalidEscapes != 0 {
 		return 0, 0
+	}
+	if !m.literal && st.NullBytes == 0 && !st.HasFences {
+		if tr, ok := headerTransitionTrack(sc, &w.engine.flags); ok {
+			return HTTPBehaviorHeaderBoundary, tr
+		}
 	}
 	// A finished command has already been verified on one entire
 	// track. It does not require a second, unrelated obfuscation cue.
@@ -645,6 +656,9 @@ func escapedJSONProof(raw []byte) scalarProof {
 	b, ok := decodeJSONField(raw, buf[:0], false)
 	if !ok || len(b) >= len(raw) {
 		return scalarProof{}
+	}
+	if headerTransition(b) {
+		return scalarProof{ClassCRLF, "scalar_header_transition"}
 	}
 	if role, _ := scalarTemplate(b); role != "" {
 		return scalarProof{ClassSSTI, role}

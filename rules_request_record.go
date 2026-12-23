@@ -135,6 +135,9 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 		return scalarProof{}, false
 	}
 	changed := len(raw) != len(b) || findByte(raw, '+') >= 0
+	if headerTransition(b) {
+		return scalarProof{ClassCRLF, "scalar_header_transition"}, changed
+	}
 	b = trimScalar(b)
 	if role, folded := scalarTemplate(b); role != "" {
 		return scalarProof{ClassSSTI, role}, changed || folded
