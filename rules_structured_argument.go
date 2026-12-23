@@ -19,6 +19,7 @@ const (
 	cmdMember
 	commandMember
 	trackedMembers
+	scriptsMember
 	instructionMember
 	specMember
 	containersMember
@@ -78,6 +79,8 @@ func argumentMember(b []byte) memberRole {
 		return cmdMember
 	case eqFoldASCII(b, "command"):
 		return commandMember
+	case eqFoldASCII(b, "scripts"):
+		return scriptsMember
 	case eqFoldASCII(b, "spec"):
 		return specMember
 	case eqFoldASCII(b, "containers"), eqFoldASCII(b, "initContainers"):
@@ -140,7 +143,7 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 	}
 	switch key {
 	case cmdMember, commandMember, instructionMember:
-		if text && commandMemberValue(b[lo+1:hi-1], key == cmdMember || key == commandMember) {
+		if text && commandMemberValue(b[lo+1:hi-1], key == cmdMember || key == commandMember, a.owner == scriptsMember) {
 			return scalarProof{ClassCMDi, "command_member"}
 		}
 	case privilegeMember:
@@ -229,7 +232,7 @@ func (a *argumentScope) close(parent *argumentScope, b []byte) scalarProof {
 	return scalarProof{}
 }
 
-func commandMemberValue(v []byte, explicit bool) bool {
+func commandMemberValue(v []byte, explicit, script bool) bool {
 	if len(v) > 1024 {
 		return false
 	}
@@ -239,7 +242,7 @@ func commandMemberValue(v []byte, explicit bool) bool {
 		v = buf[:n]
 	}
 	v = trimScalar(v)
-	return explicit && (shellOperation(v) || separatedStatus(v)) || instructionCommand(v)
+	return explicit && (shellOperation(v) || separatedStatus(v)) || instructionCommand(v) || script && scriptedTransfer(v)
 }
 
 // Both the wire scanner and a record inside a string supply the same

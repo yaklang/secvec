@@ -185,20 +185,22 @@ func transferReceiver(b []byte) bool {
 	}
 	wget := string(programBase(name)) == "wget"
 	stdout := !wget
+	destination := false
 	for n := 0; len(arg) > 0 && n < 5; n++ {
 		word, rest := programWord(arg)
 		if len(word) < 2 {
 			return false
 		}
 		if word[0] != '-' {
-			if !stdout || len(rest) > 0 {
+			if destination {
 				return false
 			}
-			if browserAuthority(word) {
-				return true
-			}
 			host, _, _ := takeOperand(word, '/')
-			return qualifiedName(host)
+			if !browserAuthority(word) && !qualifiedName(host) {
+				return false
+			}
+			destination, arg = true, rest
+			continue
 		}
 		// Do not confuse an option's filename or form data with the
 		// remote operand. wget needs an explicit standard output.
@@ -227,7 +229,7 @@ func transferReceiver(b []byte) bool {
 		}
 		arg = rest
 	}
-	return false
+	return destination && stdout && len(arg) == 0
 }
 
 func programWord(b []byte) ([]byte, []byte) {

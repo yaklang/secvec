@@ -10,8 +10,10 @@ func (p *browserCode) then(i int) (arg, expr, end int) {
 	if p.kind(i) != '.' || !p.word(i+1, "then") || p.kind(i+2) != '(' {
 		return -1, 0, 0
 	}
-	end = int(p.t[i+2].match)
-	i += 3
+	return p.arrowBody(i+3, int(p.t[i+2].match))
+}
+
+func (p *browserCode) arrowBody(i, end int) (arg, expr, last int) {
 	arg = i
 	if p.kind(i) == '(' && p.kind(i+2) == ')' {
 		arg = i + 1

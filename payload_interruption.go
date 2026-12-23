@@ -5,8 +5,28 @@ package secvec
 // explicitly terminated predicate or a closed launch can complete it.
 // Do not trim a repeated suffix: it might be part of the last word.
 func fieldInterruption(raw []byte) (proof scalarProof, start, end int) {
-	if len(raw) < 256 || len(raw) > 1<<20 || !isASCIIAlphaByte(raw[0]) {
+	i, padded := fieldPrefix(raw)
+	if i == 0 {
 		return
+	}
+	if padded && (raw[i] == '\r' || raw[i] == '\n') {
+		// Line breaks cannot tie a label to a short operation. A
+		// complete pipeline following blank padding stands by itself.
+		j := i
+		for j < len(raw) && trimWSLUT[raw[j]] {
+			j++
+		}
+		if j < len(raw) && raw[j] == ';' && transferReceiver(raw[j:]) {
+			return scalarProof{ClassCMDi, "command_tail"}, j, len(raw)
+		}
+		return
+	}
+	return interruptAt(raw, i, padded)
+}
+
+func fieldPrefix(raw []byte) (int, bool) {
+	if len(raw) < 256 || len(raw) > 1<<20 || !isASCIIAlphaByte(raw[0]) {
+		return 0, false
 	}
 	i, run, longest := 1, 1, 1
 	for i < len(raw) && sqlNameByte(raw[i]) {
@@ -19,9 +39,13 @@ func fieldInterruption(raw []byte) (proof scalarProof, start, end int) {
 		i++
 	}
 	if i < 128 || i >= len(raw) {
-		return
+		return 0, false
 	}
-	if longest >= 128 && (raw[i] == ' ' || raw[i] == '\t') {
+	return i, longest >= 128
+}
+
+func interruptAt(raw []byte, i int, padded bool) (proof scalarProof, start, end int) {
+	if padded && (raw[i] == ' ' || raw[i] == '\t') {
 		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
 			i++
 		}
@@ -33,7 +57,7 @@ func fieldInterruption(raw []byte) (proof scalarProof, start, end int) {
 	case ';', '|', '&':
 		// A short trailing column like "id" is ambiguous after an
 		// ordinary identifier. Require an actual padding run.
-		if longest >= 128 && interruptedOperation(raw[i:]) || transferReceiver(raw[i:]) {
+		if padded && interruptedOperation(raw[i:]) || transferReceiver(raw[i:]) {
 			return scalarProof{ClassCMDi, "command_tail"}, i, len(raw)
 		}
 	case '\'', '"':

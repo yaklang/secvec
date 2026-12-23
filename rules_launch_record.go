@@ -30,7 +30,7 @@ func commandRecord(b []byte) bool {
 			}
 			continue
 		}
-		if propertyCommand(line) || assignedSubstitution(line) {
+		if propertyCommand(line) || assignedSubstitution(line) || scheduledTransfer(line) || documentDestination(line) {
 			return true
 		}
 		i := 0
@@ -83,7 +83,16 @@ func instructionCommand(v []byte) bool {
 	prog, rest := programWord(v)
 	flag, arg := programWord(rest)
 	if launchExecutable(prog) == "shell" && (string(flag) == "-c" || string(flag) == "-lc") {
-		return explicitShellBody(unquoteOperand(arg))
+		body := unquoteOperand(arg)
+		return explicitShellBody(body) || namespaceLaunch(body)
+	}
+	if string(programBase(prog)) == "chmod" && (string(flag) == "+x" || string(flag) == "u+x" || string(flag) == "755") {
+		file, after := programWord(arg)
+		join, target := programWord(after)
+		return stagedFile(file) && string(join) == "&&" && string(target) == string(file)
+	}
+	if string(programBase(prog)) == "echo" {
+		return decoderReceiver(rest)
 	}
 	if string(programBase(prog)) == "tar" {
 		// An archive sent to a socket needs both the output stream

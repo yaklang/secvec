@@ -451,6 +451,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 		return 0, 0
 	}
+	if f.loc == LocBody && m.container == httpOpaque && m.semanticValue() && !m.fileContent && !m.filename &&
+		!m.literal && st.NullBytes == 0 && m.invalidEscapes == 0 && isFullFieldScan(raw, f, m, st) &&
+		commandRecord(raw) {
+		return HTTPBehaviorCommand, ragel.TrackRaw
+	}
 	if len(raw) < 3 || !wholeHTTPArgument(raw, f, m, st) {
 		return 0, 0
 	}
@@ -480,15 +485,24 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			return p.behavior(), ragel.TrackRaw
 		}
 	}
+	if !m.literal && len(raw) >= 256 && (st.URLEncBytes > 0 || m.container == httpJSON && maskHas(&st.RawByteMask, '\\')) &&
+		paddedCommand(raw, f, m) {
+		return HTTPBehaviorCommand, ragel.TrackDecoded
+	}
 	// URL encoding and an escaped JSON token are separate grammars.
 	// The flattened search track has lost which escape was in the key.
 	// Replay only the transport layer, retaining escapes for the reader.
-	if !m.literal && st.URLEncBytes > 0 && st.HexUniEsc != 0 && hasNorm &&
-		(f.loc == LocQuery || m.container == httpForm) && maskHas(&st.NormByteMask, '{') && len(raw) <= 3*maxProofBytes {
+	if !m.literal && st.URLEncBytes > 0 && hasNorm && (f.loc == LocQuery || m.container == httpForm) &&
+		(st.HexUniEsc != 0 && maskHas(&st.NormByteMask, '{') ||
+			maskHas(&st.NormByteMask, '\n') && maskHas(&st.NormByteMask, '|')) && len(raw) <= 3*maxProofBytes {
 		var buf [3 * maxProofBytes]byte
 		if b, ok := singlePercentDecodeUTF8(raw, true, buf[:0]); ok {
 			if p := structuredArgument(trimScalar(b)); p.family != "" {
 				return p.behavior(), ragel.TrackDecoded
+			}
+			// An option's case can select a different output stream.
+			if st.NestedLayers <= 1 && commandRecord(b) {
+				return HTTPBehaviorCommand, ragel.TrackDecoded
 			}
 		}
 	}
@@ -507,6 +521,35 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		return 0, 0
 	}
 	return p.behavior(), tr
+}
+
+// The prefix is a continuous run of unescaped identifier bytes. Retain
+// the complete suffix after its first delimiter, including option case.
+// A partial view cannot establish an operation. Never treat a literal
+// plus in JSON as a form space, or peel an arbitrary number of layers.
+func paddedCommand(raw []byte, f httpParamRef, m *httpFieldMeta) bool {
+	const tailMax = 3 * maxProofBytes
+	i, padded := fieldPrefix(raw)
+	if !padded || len(raw)-i > tailMax {
+		return false
+	}
+	var buf [tailMax]byte
+	var b []byte
+	var ok bool
+	switch {
+	case f.loc == LocQuery || m.container == httpForm:
+		b, ok = singlePercentDecodeUTF8(raw[i:], true, buf[:0])
+	case m.container == httpJSON:
+		b, ok = decodeJSONField(raw[i:], buf[:0], false)
+	}
+	if !ok || len(b) < 3 || len(b) >= len(raw)-i || bytes.IndexByte(b, 0) >= 0 {
+		return false
+	}
+	if b[0] == ';' || b[0] == '|' || b[0] == '&' {
+		return interruptedOperation(b) || transferReceiver(b)
+	}
+	b = trimScalar(b)
+	return len(b) > 0 && b[0] == ';' && transferReceiver(b)
 }
 
 // A normalized command may only take its argument boundaries from the
