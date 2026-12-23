@@ -125,3 +125,28 @@ func TestPassiveDocumentAlternatives(t *testing.T) {
 		}
 	}
 }
+
+func TestPassiveControlRoles(t *testing.T) {
+	const signin = "<form method='post' action='/login'><label>账号<input type='email' name='email' required></label><label>密码<input name='password' type='password'></label><button>确认</button></form>"
+	const search = "<form method='get' action='/search'><input name='q' value='Library'><button>Find</button></form>"
+	const page = "<html><head><title>Library</title></head><body><h2>Open hours</h2></body></html>"
+	for _, v := range []string{signin, search, page} {
+		if !plainDocumentCollision([]byte(v), ClassXSS) || plainDocumentCollision([]byte(v), ClassPromptInjection) {
+			t.Errorf("document role %q", v)
+		}
+	}
+	for _, change := range [][3]string{
+		{signin, "required", "required required"}, {signin, "required", "value='reserved'"},
+		{signin, "required", "form='another'"}, {signin, "<label>", "<label for='another'>"},
+		{signin, "type='password'", "type='hidden'"}, {signin, "post", "get"},
+		{signin, "</label>", ""}, {signin, "账号", "<i>name</i>"}, {signin, "/login", "//login"},
+		{search, "/search", "/profile"}, {search, "get", "post"}, {search, "Library", "a&amp;b"},
+		{search, "name='q'", "name='auth'"}, {search, "<button>", "<button formaction='/else'>"},
+		{page, "<h2>", "<h2 id='heading'>"},
+	} {
+		v := strings.Replace(change[0], change[1], change[2], 1)
+		if plainDocumentCollision([]byte(v), ClassXSS) {
+			t.Errorf("document exemption for %q", v)
+		}
+	}
+}

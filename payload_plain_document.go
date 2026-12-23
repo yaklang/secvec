@@ -51,6 +51,12 @@ func formInput(attrs string) string {
 
 var formButton = "<button(?:" + plainAttr("type", "submit") + ")?>" + plainText + "</button>" + htmlGap
 
+// A label can wrap one control and plain text. There is no external
+// association, form override, hidden value or event attribute.
+func labelledControl(input string) string {
+	return "(?:" + input + "|<label>" + htmlGap + plainText + htmlGap + input + "</label>" + htmlGap + ")"
+}
+
 var plainForm = func() *regexp.Regexp {
 	open := formOpen("(?:/[a-zA-Z][a-zA-Z0-9_-]*)+", "(?:get|post)")
 	name := plainAttr("name", "(?:q|query|search|name|email|message|username)")
@@ -66,15 +72,21 @@ var plainForm = func() *regexp.Regexp {
 // and the matching field roles. No free attributes or destination suffix.
 var localAccountForm = func() *regexp.Regexp {
 	open := formOpen("/(?:login|sign-?in|register|sign-?up)", "post")
-	user := formInput(plainAttr("name", "(?:username|email)"))
+	required := "(?:[ \\t\\n\\r]+required)?"
+	userName := plainAttr("name", "(?:username|email)")
+	userKind := plainAttr("type", "(?:text|email)")
+	user := labelledControl(formInput("(?:" + userName + "(?:" + userKind + ")?|" + userKind + userName + ")" + required))
 	name, kind := plainAttr("name", "password"), plainAttr("type", "password")
-	password := formInput("(?:" + name + "(?:" + kind + ")?|" + kind + "(?:" + name + ")?)")
-	confirm := formInput(kind + plainAttr("name", "confirm(?:_password)?"))
+	password := labelledControl(formInput("(?:" + name + "(?:" + kind + ")?|" + kind + "(?:" + name + ")?)" + required))
+	confirm := labelledControl(formInput(kind + plainAttr("name", "confirm(?:_password)?") + required))
 	return regexp.MustCompile("(?i)^" + open + user + password + "(?:" + confirm + ")?(?:" + formButton + ")?</form>$")
 }()
 
-var localSearchForm = regexp.MustCompile("(?i)^<form" + plainAttr("action", "/search") + htmlGap + ">" + htmlGap +
-	formInput(plainAttr("name", "(?:q|query|search)")+plainAttr("value", plainText)) + "</form>$")
+var localSearchForm = func() *regexp.Regexp {
+	open := "(?:<form" + plainAttr("action", "/search") + htmlGap + ">" + htmlGap + "|" + formOpen("/search", "get") + ")"
+	query := formInput(plainAttr("name", "(?:q|query|search)") + plainAttr("value", plainText))
+	return regexp.MustCompile("(?i)^" + open + query + "(?:" + formButton + ")?</form>$")
+}()
 
 var localImageForm = regexp.MustCompile("(?i)^<form" + plainAttr("action", "(?:/[a-z][a-z0-9_-]*)+") + plainAttr("method", "post") +
 	plainAttr("enctype", "multipart/form-data") + htmlGap + ">" + htmlGap +
@@ -279,7 +291,7 @@ func plainDocumentCollision(raw []byte, family string) bool {
 		return plainHTML(raw) == "page"
 	case ClassXSS:
 		kind := plainHTML(raw)
-		return kind == "form" || kind == "metadata"
+		return kind == "form" || kind == "metadata" || kind == "page"
 	}
 	return false
 }
