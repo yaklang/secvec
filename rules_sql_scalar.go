@@ -66,10 +66,18 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 	if c.Track() == ragel.TrackDecoded {
 		m = &c.Stats().NormByteMask
 	}
-	const operators = 1<<'\'' | 1<<'"' | 1<<';' | 1<<'#' | 1<<'-'
-	const alpha = (1<<27 - 2) * 0x100000001
-	if m[1]&alpha != 0 && m[0]&operators != 0 && (p[0] == '\'' || p[0] == '"' || jsonDigit(p[0])) && m[0]&(1023<<'0') != 0 {
-		return true
+	// Every ASCII form has a token separator. Check the existing mask
+	// before invoking the grammar, especially on dates, versions and IDs.
+	const gap = 1<<' ' | 1<<'\t' | 1<<'\v' | 1<<'\f' | 1<<'\r' | 1<<'\n'
+	const comment = 1<<'/' | 1<<'*'
+	const quote = 1<<'\'' | 1<<'"'
+	const stop = 1<<'#' | 1<<'-'
+	const initial = (1<<('A'-64) | 1<<('O'-64) | 1<<('X'-64) | 1<<('G'-64) |
+		1<<('S'-64) | 1<<('L'-64) | 1<<('U'-64)) * 0x100000001
+	if m[2]|m[3] == 0 && (c.Track() != ragel.TrackDecoded || c.Stats().EvasionUnicodeHits == 0) {
+		return (m[0]&gap != 0 || m[0]&comment == comment) && m[1]&initial != 0 &&
+			(m[0]&quote != 0 || jsonDigit(p[0]) && m[0]&stop != 0) &&
+			(p[0] == '\'' || p[0] == '"' || jsonDigit(p[0]))
 	}
 	const forms = 1<<(0xc2-192) | 1<<(0xcc-192) | 1<<(0xce-192) | 1<<(0xcf-192) | 1<<(0xd0-192) | 1<<(0xd1-192) | 1<<(0xe2-192) | 1<<(0xe3-192) | 1<<(0xef-192) | 1<<(0xf3-192)
 	if m[3]&forms == 0 && !(c.Track() == ragel.TrackDecoded && c.Stats().EvasionUnicodeHits != 0 && c.Stats().URLEncBytes != 0) {

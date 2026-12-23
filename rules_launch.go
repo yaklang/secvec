@@ -12,7 +12,8 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	})
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) },
 		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "sh", "ash", "bash", "dash", "ksh", "zsh",
-		"cmd", "curl", "wget", "python", "php", "perl", "node", "ruby", "lua")
+		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
+		"csh", "tcsh", "fish", "su", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid")
 }
 
 const (
@@ -26,6 +27,8 @@ type launchPhase uint8
 const (
 	launchProgram launchPhase = iota
 	launchDuration
+	launchSignal
+	launchOptionValue
 	launchTransfer
 	launchPipe
 	launchReceiver
@@ -95,18 +98,12 @@ func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
 		// option has to be followed by a separator, never another letter.
 		switch s.phase {
 		case launchDuration:
-			return jsonDigit(ch)
+			return jsonDigit(ch) || i == s.start && ch == '-' || i == s.start+1 && ch == 's' && c.TrackBytes()[i-1] == '-'
 		case launchTransfer:
 			if c.TrackBytes()[s.start] == '-' {
 				return isASCIIAlphaByte(ch) || ch == '-'
 			}
-		case launchOption:
-			if s.program == "shell" && i > s.start {
-				if c.TrackBytes()[i-1] == 'c' {
-					return false
-				}
-				return ch == 'e' || ch == 'i' || ch == 'l' || ch == 'x' || ch == 'c'
-			}
+
 		}
 	}
 	return true
@@ -129,7 +126,7 @@ func launchExecutable(b []byte) string {
 		b = b[5:]
 	}
 	switch string(b) {
-	case "sh", "ash", "bash", "dash", "ksh", "zsh":
+	case "sh", "ash", "bash", "dash", "ksh", "zsh", "csh", "tcsh", "fish", "su":
 		return "shell"
 	case "python", "python2", "python3":
 		return "python"
@@ -139,12 +136,20 @@ func launchExecutable(b []byte) string {
 		return "php"
 	case "ruby":
 		return "ruby"
-	case "node":
+	case "node", "nodejs":
 		return "node"
-	case "lua":
+	case "lua", "luajit":
 		return "lua"
+	case "Rscript":
+		return "r"
 	case "curl", "wget":
 		return "transfer"
+	}
+	if versionedProgram(b, "pypy") || versionedProgram(b, "python") {
+		return "python"
+	}
+	if versionedProgram(b, "perl") {
+		return "perl"
 	}
 	if eqFoldASCII(b, "cmd") || eqFoldASCII(b, "cmd.exe") {
 		return "windows"
@@ -164,11 +169,24 @@ func (s *launchState) word(w []byte) bool {
 	case launchProgram:
 		if !s.wrapped {
 			switch string(w) {
-			case "busybox", "env", "timeout":
+			case "busybox", "env", "timeout", "sudo", "doas", "nohup", "exec", "command", "eval", "setsid":
 				s.wrapped = true
-				if string(w) == "timeout" {
+				switch string(w) {
+				case "timeout":
 					s.phase = launchDuration
+				case "env":
+					s.program = "env"
 				}
+				return true
+			}
+		}
+		if s.wrapped {
+			if s.program == "env" && string(w) == "-i" {
+				s.program = ""
+				return true
+			}
+			if shellOperation(w) {
+				s.phase, s.role = launchDone, launchCommand
 				return true
 			}
 		}
@@ -178,9 +196,27 @@ func (s *launchState) word(w []byte) bool {
 			s.phase = launchTransfer
 		}
 		return s.program != ""
+	case launchSignal:
+		if len(w) > 8 {
+			return false
+		}
+		for _, b := range w {
+			if !isASCIIAlphaByte(b) && !jsonDigit(b) {
+				return false
+			}
+		}
+		s.phase = launchDuration
+		return true
 	case launchDuration:
+		if string(w) == "-s" {
+			s.phase = launchSignal
+			return true
+		}
 		s.phase = launchProgram
-		return len(w) <= 5
+		return len(w) <= 5 && jsonDigit(w[0])
+	case launchOptionValue:
+		s.phase = launchOption
+		return shellSetting(w)
 	case launchTransfer:
 		if w[0] == '-' {
 			return !quoted
@@ -206,17 +242,19 @@ func (s *launchState) word(w []byte) bool {
 	case launchOption:
 		switch s.program {
 		case "shell":
-			if len(w) < 2 || w[0] != '-' {
-				return false
-			}
-			if w[len(w)-1] != 'c' {
-				return true // another option must still select command-string mode
-			}
+			return s.shellOption(w)
 		case "windows":
+			if eqFoldASCII(w, "/d") || eqFoldASCII(w, "/s") || eqFoldASCII(w, "/q") {
+				return true
+			}
 			if !eqFoldASCII(w, "/c") && !eqFoldASCII(w, "/k") {
 				return false
 			}
 		case "python":
+			switch string(w) {
+			case "-E", "-O", "-OO", "-B", "-I", "-S", "-s", "-u":
+				return true
+			}
 			if string(w) != "-c" {
 				return false
 			}
@@ -235,10 +273,7 @@ func (s *launchState) word(w []byte) bool {
 		s.phase, s.role = launchDone, launchCommand
 		switch s.program {
 		case "shell":
-			switch string(w) {
-			case "id", "whoami", "hostname", "pwd", "uname", "ls", "groups":
-				return true
-			}
+			return shellOperation(w)
 		case "windows":
 			if eqFoldASCII(w, "net") {
 				s.phase = launchNet
@@ -321,11 +356,15 @@ func (p *inlineCall) processAPI(program string, prefix, name []byte) bool {
 		switch string(name) {
 		case "system", "popen":
 			return launchReceiverIs(prefix, "os.")
-		case "Popen", "call", "check_output", "run":
+		case "exec", "eval":
+			return len(prefix) > 0 && (prefix[len(prefix)-1] == '\'' || prefix[len(prefix)-1] == '"' || prefix[len(prefix)-1] == ';' || prefix[len(prefix)-1] == ' ')
+		case "Popen", "call", "check_output", "check_call", "run":
 			return launchReceiverIs(prefix, "subprocess.")
 		}
 	case "node":
 		return p.childProcess && (string(name) == "exec" || string(name) == "execSync" || string(name) == "spawn" || string(name) == "spawnSync")
+	case "r":
+		return string(name) == "system" || string(name) == "system2"
 	case "lua":
 		return string(name) == "execute" && launchReceiverIs(prefix, "os.")
 	case "php", "perl", "ruby":
