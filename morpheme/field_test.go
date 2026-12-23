@@ -441,3 +441,56 @@ func TestStructuralBoundariesAndTokenWidth(t *testing.T) {
 		}
 	}
 }
+
+func TestIncompleteSelectorsAreFlatAndUnknown(t *testing.T) {
+	w := NewWorkspace()
+	for _, sep := range []string{"..", "%2E%2E", "..%01"} {
+		cfg := DefaultConfig()
+		cfg.Mode = ModeQuery
+		input := []byte(strings.Repeat(sep+"label", 80) + sep + "0x3D=61")
+		w.Reset(cfg)
+		for i := range input {
+			w.FeedChunk(input[i : i+1])
+		}
+		w.Finish()
+		if w.Status.HasOverflow() || !w.EffectiveFragments().Has(FragMissingOperand) {
+			t.Errorf("prefix %q status %d fragments %x", sep, w.Status, w.EffectiveFragments())
+		}
+		for _, v := range w.EffectiveComposites() {
+			if v.Truth == TruthConstantTrue || v.Truth == TruthConstantFalse {
+				t.Fatalf("invalid selector folded: %+v", v)
+			}
+		}
+	}
+	for s, kind := range map[string]CompositeKind{"path.leaf": CompMemberAccess, "../one": CompPathSequence, "../../records/.config": CompPathSequence} {
+		w.Scan([]byte(s), DefaultConfig())
+		seen := false
+		for _, v := range w.EffectiveComposites() {
+			seen = seen || v.Kind == kind
+		}
+		if !seen {
+			t.Fatalf("lost valid reduction %q", s)
+		}
+	}
+}
+
+func TestNegationAndHyphenatedNames(t *testing.T) {
+	w := NewWorkspace()
+	for _, part := range []string{" > not-ready", "=!active", "&.name"} {
+		w.Scan([]byte("key"+strings.Repeat(part, 75)), DefaultConfig())
+		if w.Status.HasOverflow() || w.Ledger.PeakStackDepth >= MaxExprStackDepth {
+			t.Errorf("flat names %q used depth %d", part, w.Ledger.PeakStackDepth)
+		}
+	}
+	for _, expr := range []string{"NOT 4=4", "NOT (5=5)", "!(3=3)"} {
+		w.Scan([]byte(expr), DefaultConfig())
+		c := w.EffectiveComposites()
+		if len(c) == 0 || c[len(c)-1].Op != OpNot || c[len(c)-1].Truth != TruthConstantFalse {
+			t.Errorf("lost negation in %q: %+v", expr, c)
+		}
+	}
+	w.Scan([]byte(strings.Repeat("not ", MaxExprStackDepth+1)+"(1=2)"), DefaultConfig())
+	if !w.Status.HasOverflow() {
+		t.Error("genuine unary nesting must report overflow")
+	}
+}

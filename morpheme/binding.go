@@ -199,6 +199,32 @@ func (ln *laneState) prepareShift(node *exprStackNode) {
 			s.foldRecordPath(node)
 		}
 	case stkOperand:
+		// A pair of dots or a dot after a parameter separator has
+		// no selector owner. Defer the choice until a value rules
+		// out a relative path segment. Do not absorb a lone dot
+		// after a slash or after a valid owner. The damaged span
+		// cannot lend its final number or name to a constant fold.
+		if prev.itemKind == stkOperator && prev.op == OpDot && d >= 2 && s.stack[d-2].itemKind == stkOperator &&
+			(s.stack[d-2].op == OpDot || s.stack[d-2].roles&(RoleBitwiseOp|RoleSeparator) == RoleBitwiseOp|RoleSeparator) {
+			ln.fragMask |= fragBit(FragMissingOperand)
+			i := d - 1
+			if s.stack[i-1].op == OpDot {
+				i--
+				if i > 0 && s.stack[i-1].itemKind == stkOperand {
+					i--
+				}
+			}
+			node.rawStart, node.before = s.stack[i].rawStart, s.stack[i].before
+			node.val = AbstractValue{Kind: absUnknown, Truth: TruthUnknown, FieldID: node.fieldID, View: ln.lexer.view, ScopeID: node.scopeID}
+			node.numericRelation, node.projectionComparison, node.projectionOperand = false, false, false
+			node.lowConf = true
+			for j := i; j < d; j++ {
+				node.decoded = node.decoded || s.stack[j].decoded
+				node.inFence = node.inFence || s.stack[j].inFence
+			}
+			s.depth = uint8(i)
+			return
+		}
 		if prev.itemKind == stkOperand {
 			// Adjacent completed groups have no binary operator. Retain only
 			// the last operand, and never fold an apparent implicit operation.

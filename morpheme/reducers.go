@@ -297,6 +297,11 @@ func operatorPrecedence(op OperatorCode, roles RoleMask) uint8 {
 		}
 		return 35
 	case OpNot:
+		// A punctuation prefix binds its operand before an infix
+		// comparison. Word negation can govern the comparison itself.
+		if roles&RoleDelimiter != 0 {
+			return 65
+		}
 		return 30
 	case OpAnd:
 		return 25
@@ -904,10 +909,17 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		if sr.depth >= 2 && bnd.Flags&BoundFlagContinuous != 0 &&
 			sr.stack[sr.depth-1].itemKind == stkOperator && sr.stack[sr.depth-1].op == OpSub &&
 			sr.stack[sr.depth-1].rawStart == sr.stack[sr.depth-2].rawEnd &&
-			sr.stack[sr.depth-2].itemKind == stkOperand && sr.stack[sr.depth-2].roles&RoleIdentifier != 0 &&
+			sr.stack[sr.depth-2].roles&RoleIdentifier != 0 &&
+			(sr.stack[sr.depth-2].itemKind == stkOperand || sr.stack[sr.depth-2].op == OpNot && sr.stack[sr.depth-2].atomKind == AtomKeywordCandidate) &&
 			atom.IsIdentifierLike() {
 			// Merge into MixedIdentifier operand rather than bogus subtraction `content - type`!
 			lhs := &sr.stack[sr.depth-2]
+			if lhs.itemKind == stkOperator {
+				// A hyphen-bound word with a prefix spelling is a
+				// single name. Do not leave a pending unary frame.
+				lhs.itemKind, lhs.op, lhs.roles = stkOperand, OpNone, RoleIdentifier
+				lhs.val = AbstractValue{FieldID: atom.FieldID, View: atom.View, ScopeID: atom.ScopeID}
+			}
 			lhs.atomKind = AtomMixedIdentifier
 			lhs.rawEnd = atom.RawEnd
 			lhs.val.Kind = absSymbol
