@@ -1,6 +1,13 @@
 package secvec
 
-import "bytes"
+func immediateDelay(b []byte) bool {
+	for _, c := range b {
+		if c != '0' {
+			return false
+		}
+	}
+	return len(b) > 0
+}
 
 func browserSheet(b []byte) bool {
 	if browserCSS(b, false) {
@@ -59,15 +66,15 @@ func nestedBrowserTag(t browserTag, tail []byte) string {
 			return "active_embedded_document"
 		}
 	case eqFoldASCII(t.name, "meta") && eqFoldASCII(t.policy, "refresh"):
-		delay, link, ok := bytes.Cut(t.dest, []byte(";"))
+		delay, link, ok := takeOperand(t.dest, ';')
 		link = browserSpace(link)
 		delay = trimScalar(delay)
-		if ok && len(delay) > 0 && len(bytes.Trim(delay, "0")) == 0 && sliceHasPrefixASCII(link, "url=") && browserAuthority(link[4:]) {
+		if ok && immediateDelay(delay) && sliceHasPrefixASCII(link, "url=") && browserAuthority(link[4:]) {
 			return "external_meta_refresh"
 		}
 	}
 	if eqFoldASCII(t.name, "form") && !t.selfClosing && browserAuthority(t.dest) {
-		if bytes.IndexByte(t.dest, '?') >= 0 {
+		if findByte(t.dest, '?') >= 0 {
 			c, _, ok := browserChild(tail, "input")
 			if ok && c.openValue && len(c.alias) > 0 {
 				return "dangling_resource"

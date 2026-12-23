@@ -27,7 +27,7 @@ var interruptedSQL = func() *regexp.Regexp {
 		conditional = `order` + sqlGap + `by` + sqlGap + branch
 		order       = sqlBreak + sqlGap + `(?:` + sqlOrdinals + `|` + conditional + `|` + sqlOffset + `)` + sqlStop
 		// Both sides of a quoted comparison use the same delimiter.
-		equal = `(?:[0-9]+` + sqlCmpOp + `[0-9]+|'[a-z0-9_]+'` + sqlCmpOp + `'[a-z0-9_]+'?|"[a-z0-9_]+"` + sqlCmpOp + `"[a-z0-9_]+"?)`
+		equal = `(?:[0-9]{1,20}` + sqlCmpOp + `[0-9]{1,20}|'[a-z0-9_]+'` + sqlCmpOp + `'[a-z0-9_]+'?|"[a-z0-9_]+"` + sqlCmpOp + `"[a-z0-9_]+"?)`
 		// Vertical space can separate an interrupted string predicate.
 		// Never use it to join a numeric caption to another line.
 		join      = "(?:" + sqlGap + "|[\r\n]+)"

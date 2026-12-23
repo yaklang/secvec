@@ -12,6 +12,9 @@ type scalarProof struct {
 const maxProofBytes = 2048
 
 func scalarCue(b []byte, m *[4]uint64) bool {
+	if len(b) >= 3 && len(b) <= 192 && tailCue(m) {
+		return true
+	}
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return false
 	}
@@ -65,6 +68,9 @@ func nativeProgramPath(b []byte) bool {
 }
 
 func proveScalar(b []byte) scalarProof {
+	if interruptedOperation(b) {
+		return scalarProof{ClassCMDi, "shell_command"}
+	}
 	b = trimScalar(b)
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}

@@ -1,8 +1,6 @@
 package secvec
 
 import (
-	"bytes"
-
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -339,7 +337,12 @@ func (s *launchState) word(b, w []byte) bool {
 			}
 		}
 		if len(w) > 3 && w[1] == ':' && hasSuffixFoldASCII(w, ".exe") && nativePath(w) {
-			w = w[bytes.LastIndexAny(w, "\\/")+1:]
+			for i := len(w) - 1; i >= 0; i-- {
+				if w[i] == '/' || w[i] == '\\' {
+					w = w[i+1:]
+					break
+				}
+			}
 			if !eqFoldASCII(w, "cmd.exe") {
 				return s.beginNative(w, false)
 			}
@@ -421,7 +424,7 @@ func (s *launchState) word(b, w []byte) bool {
 		return true
 	case launchFile:
 		s.phase = launchDone
-		return s.outputEnd != 0 && bytes.Equal(b[s.output:s.outputEnd], w)
+		return s.outputEnd != 0 && string(b[s.output:s.outputEnd]) == string(w)
 	case launchCopy:
 		s.phase = launchCopyPipe
 		return stagedFile(w)

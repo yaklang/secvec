@@ -1,7 +1,5 @@
 package secvec
 
-import "bytes"
-
 // A comment marker establishes a right edge only outside an operand.
 // Keep the original text for attribution. This does not remove comments
 // from arbitrary input and is never used for a benign classification.
@@ -11,9 +9,9 @@ func sqlCommentEdge(b []byte) ([]byte, bool) {
 		b = trimScalar(b[:len(b)-1])
 	}
 	switch {
-	case bytes.HasSuffix(b, []byte("--")):
+	case sliceHasSuffixASCII(b, "--"):
 		return trimScalar(b[:len(b)-2]), true
-	case bytes.HasSuffix(b, []byte("/*")):
+	case sliceHasSuffixASCII(b, "/*"):
 		return trimScalar(b[:len(b)-2]), true
 	case len(b) > 0 && b[len(b)-1] == '#':
 		return trimScalar(b[:len(b)-1]), true

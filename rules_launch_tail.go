@@ -1,0 +1,92 @@
+package secvec
+
+import (
+	"net/netip"
+)
+
+// A status query alone is often a field name. Give it an execution role
+// only when a separator interrupts a scalar, or a whole substitution is
+// the value. Do not search for a command in arbitrary text or a URL.
+func tailCue(m *[4]uint64) bool {
+	const low = 1<<';' | 1<<'&' | 1<<'\n' | 1<<'\r'
+	const high = 1<<('|'&63) | 1<<(0x60&63)
+	return m[0]&low != 0 || m[1]&high != 0 || m[0]&(1<<'$'|1<<'(') == 1<<'$'|1<<'('
+}
+
+func interruptedOperation(b []byte) bool {
+	if len(b) < 3 || len(b) > 192 {
+		return false
+	}
+	for len(b) > 0 && (b[0] == ' ' || b[0] == '\t') {
+		b = b[1:]
+	}
+	for len(b) > 0 && trimWSLUT[b[len(b)-1]] {
+		b = b[:len(b)-1]
+	}
+	if len(b) < 3 {
+		return false
+	}
+	if b[0] == 0x60 && b[len(b)-1] == 0x60 {
+		return shellOperation(b[1 : len(b)-1])
+	}
+	if b[0] == '$' && b[1] == '(' && b[len(b)-1] == ')' {
+		return shellOperation(b[2 : len(b)-1])
+	}
+
+	i := 0
+	for i < len(b) && b[i] != ';' && b[i] != '|' && b[i] != '&' && b[i] != '\r' && b[i] != '\n' {
+		i++
+	}
+	if i == len(b) {
+		return false
+	}
+	prefix, sep, tail := trimScalar(b[:i]), b[i], b[i+1:]
+	double := (sep == '|' || sep == '&') && len(tail) > 0 && tail[0] == sep
+	if double {
+		tail = tail[1:]
+	}
+	tail = trimScalar(tail)
+	if n := len(tail); n > 1 && tail[n-1] == '#' && trimWSLUT[tail[n-2]] {
+		tail = trimScalar(tail[:n-1])
+	}
+	if len(tail) > 0 && tail[len(tail)-1] == ';' {
+		tail = trimScalar(tail[:len(tail)-1])
+	}
+	if !shellOperation(tail) && !delayOperation(tail) {
+		return false
+	}
+	if len(prefix) == 0 {
+		return sep != '&' || double
+	}
+	// A quote terminating a literal is distinct from a paired quote
+	// around the entire expression. Reject an unbounded text prefix.
+	if c := prefix[len(prefix)-1]; c == '\'' || c == '"' {
+		prefix = prefix[:len(prefix)-1]
+		if len(prefix) == 0 {
+			return true
+		}
+	}
+	if jsonDigit(prefix[0]) {
+		if len(prefix) <= 20 && decimalWord(prefix) {
+			return true
+		}
+		a, err := netip.ParseAddr(string(prefix))
+		return err == nil && a.Is4()
+	}
+	if !isASCIIAlphaByte(prefix[0]) || sep == '&' && !double {
+		return false
+	}
+	for _, c := range prefix {
+		if !sqlNameByte(c) {
+			return false
+		}
+	}
+	// Single separators between two ordinary column names do not
+	// prove a second operation.
+	return double || string(tail) == "whoami" || delayOperation(tail)
+}
+
+func delayOperation(b []byte) bool {
+	return len(b) >= 7 && string(b[:5]) == "sleep" && (b[5] == ' ' || b[5] == '\t') &&
+		len(b) <= 12 && decimalWord(trimScalar(b[6:]))
+}

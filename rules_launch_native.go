@@ -1,7 +1,5 @@
 package secvec
 
-import "bytes"
-
 // Preserve token offsets, never a pointer to a previous field. On a
 // native launcher, backslashes are path separators, not shell escapes.
 // Validate the operation and the arity together at the end of the track.
@@ -128,9 +126,19 @@ func nativeName(w []byte) bool {
 	return true
 }
 
+func simpleKeyPath(w []byte) bool {
+	for _, c := range w {
+		switch c {
+		case ';', '|', '&', '<', '>':
+			return false
+		}
+	}
+	return true
+}
+
 func registryRoot(w []byte) bool {
-	root, rest, ok := bytes.Cut(w, []byte{'\\'})
-	if !ok || len(rest) == 0 || bytes.IndexAny(rest, ";|&<>") >= 0 {
+	root, rest, ok := takeOperand(w, '\\')
+	if !ok || len(rest) == 0 || !simpleKeyPath(rest) {
 		return false
 	}
 	return eqFoldASCII(root, "hklm") || eqFoldASCII(root, "hkcu") || eqFoldASCII(root, "hkcr") || eqFoldASCII(root, "hku") ||
@@ -159,7 +167,7 @@ func (a *launchArgs) match(b []byte) bool {
 	case "dir", "type":
 		return a.wrapped && a.name == "dir" && n == 0 || n == 1 && nativePath(words[0])
 	case "net":
-		return n == 1 && (eq(0, "user") || eq(0, "share") || eq(0, "view") || eq(0, "localgroup")) ||
+		return n == 1 && (eq(0, "user") || eq(0, "localgroup") || a.wrapped && (eq(0, "share") || eq(0, "view"))) ||
 			n == 2 && (eq(0, "user") || eq(0, "localgroup") || eq(0, "group")) && nativeName(words[1])
 	case "netstat":
 		return n == 1 && (eq(0, "-ano") || eq(0, "-an") || eq(0, "-ab"))
@@ -211,7 +219,9 @@ func powerShellInvocation(args [][]byte) bool {
 		if len(w) < 8 || len(w)%4 != 0 {
 			return false
 		}
-		w = bytes.TrimSuffix(bytes.TrimSuffix(w, []byte("=")), []byte("="))
+		for i := 0; i < 2 && w[len(w)-1] == '='; i++ {
+			w = w[:len(w)-1]
+		}
 		for _, c := range w {
 			if !isBase64AlphaNum(c) && c != '+' && c != '/' {
 				return false

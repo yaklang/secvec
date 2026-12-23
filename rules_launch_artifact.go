@@ -1,7 +1,5 @@
 package secvec
 
-import "bytes"
-
 // A path or an executable extension alone is insufficient. Bind a
 // resource to an option that can consume that type of object. A URL in
 // a description, query string or unrelated argument is not a source.
@@ -25,15 +23,15 @@ func remoteFile(w []byte, suffixes ...string) bool {
 	if len(w) < 9 || !sliceHasPrefixASCII(w, "http://") && !sliceHasPrefixASCII(w, "https://") {
 		return false
 	}
-	if i := bytes.IndexAny(w, "?#"); i >= 0 {
-		w = w[:i]
-	}
-	if !browserAuthority(w) {
+	rest, ok := networkReference(w)
+	if !ok || len(rest) < 2 || rest[0] != '/' {
 		return false
 	}
-	_, authority, _ := bytes.Cut(w, []byte("://"))
-	_, path, ok := bytes.Cut(authority, []byte("/"))
-	return ok && len(path) > 0 && (len(suffixes) == 0 || fileType(path, suffixes...))
+	i := 1
+	for i < len(rest) && rest[i] != '?' && rest[i] != '#' {
+		i++
+	}
+	return i > 1 && (len(suffixes) == 0 || fileType(rest[1:i], suffixes...))
 }
 
 func remoteOption(w []byte, key string, suffixes ...string) bool {
@@ -67,16 +65,16 @@ func (a *launchArgs) downloadPipe(b []byte) bool {
 // Require a path component associated with staged input. This signal
 // never suppresses a decision in a different part of the detector.
 func stagedNativeFile(w []byte) bool {
-	for i := 0; i < len(w); {
-		j := bytes.IndexAny(w[i:], "/\\")
-		if j < 0 {
-			return false
+	i := 0
+	for j, c := range w {
+		if c != '/' && c != '\\' {
+			continue
 		}
-		dir := w[i : i+j]
+		dir := w[i:j]
 		if eqFoldASCII(dir, "temp") || eqFoldASCII(dir, "tmp") || eqFoldASCII(dir, "downloads") || eqFoldASCII(dir, "public") || eqFoldASCII(dir, "cache") {
 			return true
 		}
-		i += j + 1
+		i = j + 1
 	}
 	return false
 }
@@ -95,7 +93,7 @@ func (a *launchArgs) artifact(w [][]byte) bool {
 		return n == 1 && remoteFile(last, ".chm")
 	case "script":
 		for _, x := range w[:n-1] {
-			if !bytes.HasPrefix(x, []byte("//")) || !(nativeName(x[2:]) || hasPrefixFoldASCII(x, "//e:") && nativeName(x[4:])) {
+			if !operandStarts(x, "//") || !(nativeName(x[2:]) || hasPrefixFoldASCII(x, "//e:") && nativeName(x[4:])) {
 				return false
 			}
 		}
@@ -150,7 +148,7 @@ func (a *launchArgs) artifact(w [][]byte) bool {
 		}
 		return source
 	case "rundll32":
-		dll, method, ok := bytes.Cut(w[0], []byte(","))
+		dll, method, ok := takeOperand(w[0], ',')
 		if !ok || !fileType(dll, ".dll") || !nativeName(method) {
 			return false
 		}
@@ -158,14 +156,14 @@ func (a *launchArgs) artifact(w [][]byte) bool {
 			return nativePath(dll) && stagedNativeFile(dll)
 		}
 		if n == 2 {
-			path, _, _ := bytes.Cut(w[1], []byte(","))
+			path, _, _ := takeOperand(w[1], ',')
 			return nativeFile(path, ".inf") || remoteFile(path)
 		}
 		return n == 4 && decimalWord(w[1]) && nativePath(w[2]) && nativeName(w[3])
 	case "pcalua":
 		return (n == 2 && eq(0, "-a") || n == 3 && eq(0, "-m") && eq(1, "-a")) && nativeFile(last, ".exe")
 	case "msbuild":
-		return n == 2 && nativeFile(w[0], ".csproj", ".proj", ".xml") && hasPrefixFoldASCII(last, "/p:") && bytes.IndexByte(last, '=') > 3
+		return n == 2 && nativeFile(w[0], ".csproj", ".proj", ".xml") && hasPrefixFoldASCII(last, "/p:") && findByte(last, '=') > 3
 	case "cdb":
 		return n == 3 && eq(0, "-cf") && nativePath(w[1]) && fileType(last, ".exe")
 	case "installutil":

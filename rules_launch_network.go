@@ -1,7 +1,5 @@
 package secvec
 
-import "bytes"
-
 func decimalWord(w []byte) bool {
 	if len(w) == 0 {
 		return false
@@ -27,10 +25,10 @@ func processAddress(w []byte) bool {
 	if len(w) < 6 || w[0] != '$' && w[0] != 0x60 {
 		return false
 	}
-	if i := bytes.IndexByte(w, '/'); i >= 0 {
+	if i := findByte(w, '/'); i >= 0 {
 		w = w[:i]
 	}
-	label, domain, ok := bytes.Cut(w, []byte{'.'})
+	label, domain, ok := takeOperand(w, '.')
 	if !ok || len(label) < 2 || len(label) > 63 || !qualifiedName(domain) {
 		return false
 	}

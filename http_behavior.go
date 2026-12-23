@@ -378,7 +378,8 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	// syntax needs an opening tag, call or assignment. JSON escapes
 	// can introduce any of these on the private string view.
 	const argumentCue = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'='
-	if beh == 0 && ((rawMask[0]|viewMask[0])&argumentCue != 0 || meta.container == httpJSON && maskHas(rawMask, '\\')) {
+	if beh == 0 && ((rawMask[0]|viewMask[0])&argumentCue != 0 || tailCue(rawMask) || hasNorm && tailCue(viewMask) ||
+		meta.container == httpJSON && maskHas(rawMask, '\\')) {
 		beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
 	}
 	if beh == 0 || beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
@@ -410,7 +411,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 		return 0, 0
 	}
-	if len(raw) < 6 || !wholeHTTPArgument(raw, f, m, st) {
+	if len(raw) < 3 || !wholeHTTPArgument(raw, f, m, st) {
 		return 0, 0
 	}
 	// A finished command has already been verified on one entire
@@ -419,7 +420,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if sc.TrackReg(ragel.TrackRaw, id) != 0 {
 		return HTTPBehaviorCommand, ragel.TrackRaw
 	}
-	if hasNorm && sc.TrackReg(ragel.TrackDecoded, id) != 0 {
+	if hasNorm && sc.TrackReg(ragel.TrackDecoded, id) != 0 && commandView(f, m, st) {
 		return HTTPBehaviorCommand, ragel.TrackDecoded
 	}
 	if st.NullBytes != 0 {
@@ -433,6 +434,9 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	case ClassSQLi:
 		return HTTPBehaviorSQL, tr
 	case ClassCMDi:
+		if tr == ragel.TrackDecoded && !commandView(f, m, st) {
+			return 0, 0
+		}
 		return HTTPBehaviorCommand, tr
 	case ClassXSS:
 		return HTTPBehaviorActiveMarkup, tr
@@ -440,12 +444,25 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	return 0, 0
 }
 
+// A normalized command may only take its argument boundaries from the
+// enclosing transport. In particular, a literal plus in a cookie is
+// not a form space, and percent escapes inside JSON are string content.
+func commandView(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	if st.NestedLayers > 1 || st.NullBytes != 0 {
+		return false
+	}
+	if f.loc == LocQuery || f.loc == LocBody && m.container == httpForm {
+		return true
+	}
+	return !st.QueryPlusDecoded && (st.URLEncBytes == 0 || f.loc == LocCookie)
+}
+
 func pairedBrowserFragment(b []byte) bool {
 	return len(b) >= 8 && len(b) <= maxProofBytes && (b[0] == '<' || b[0] == '?') && browserScalar(b) != ""
 }
 
 func escapedJSONProof(raw []byte) scalarProof {
-	if len(raw) < 7 || len(raw) > maxProofBytes {
+	if len(raw) < 4 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
 	var buf [maxProofBytes]byte

@@ -1,10 +1,8 @@
 package secvec
 
-import "bytes"
-
 func stagedFile(w []byte) bool {
-	return commandFile(w) && (bytes.HasPrefix(w, []byte("/tmp/")) || bytes.HasPrefix(w, []byte("/var/tmp/")) ||
-		bytes.HasPrefix(w, []byte("/dev/shm/"))) && w[len(w)-1] != '/'
+	return commandFile(w) && (operandStarts(w, "/tmp/") || operandStarts(w, "/var/tmp/") ||
+		operandStarts(w, "/dev/shm/")) && w[len(w)-1] != '/'
 }
 
 // The search track folds case. An environment variable must still
@@ -37,9 +35,9 @@ func originalSetting(b []byte) bool {
 }
 
 func (s *launchState) beginTool(w []byte) bool {
-	if bytes.HasPrefix(w, []byte("/usr/bin/")) {
+	if operandStarts(w, "/usr/bin/") {
 		w = w[9:]
-	} else if bytes.HasPrefix(w, []byte("/bin/")) {
+	} else if operandStarts(w, "/bin/") {
 		w = w[5:]
 	}
 	var name string
@@ -69,7 +67,7 @@ func (s *launchState) beginTool(w []byte) bool {
 	case "tclsh":
 		name = "tcl"
 	default:
-		k, v, ok := bytes.Cut(w, []byte("="))
+		k, v, ok := takeOperand(w, '=')
 		if !ok {
 			return false
 		}
@@ -80,7 +78,7 @@ func (s *launchState) beginTool(w []byte) bool {
 			}
 			name = "loader"
 		case eqFoldASCII(k, "PATH"), eqFoldASCII(k, "PYTHONPATH"), eqFoldASCII(k, "LD_LIBRARY_PATH"), eqFoldASCII(k, "DYLD_LIBRARY_PATH"):
-			dir, _, _ := bytes.Cut(v, []byte(":"))
+			dir, _, _ := takeOperand(v, ':')
 			if !stagedFile(dir) && string(dir) != "/tmp" && string(dir) != "/var/tmp" {
 				return false
 			}
@@ -116,14 +114,14 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 			if string(v) == "--" {
 				return false
 			}
-			opt, arg, ok := bytes.Cut(v, []byte("="))
+			opt, arg, ok := takeOperand(v, '=')
 			if !ok || len(arg) == 0 {
 				continue
 			}
 			if a.name == "tar" {
 				switch string(opt) {
 				case "--checkpoint-action":
-					if !bytes.HasPrefix(arg, []byte("exec=")) {
+					if !operandStarts(arg, "exec=") {
 						continue
 					}
 					arg = arg[5:]
@@ -136,7 +134,7 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 				case "--exec-path":
 					return i+1 < n && stagedFile(arg) && nativeName(w[i+1])
 				case "--config":
-					name, value, ok := bytes.Cut(arg, []byte("="))
+					name, value, ok := takeOperand(arg, '=')
 					if !ok || !eqFoldASCII(name, "core.sshCommand") {
 						continue
 					}
@@ -164,15 +162,15 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 		}
 	case "awk":
 		body := w[0]
-		if !bytes.HasPrefix(body, []byte("BEGIN")) {
+		if !operandStarts(body, "BEGIN") {
 			return false
 		}
 		body = trimScalar(body[5:])
 		if len(body) < 3 || body[0] != '{' || body[len(body)-1] != '}' {
 			return false
 		}
-		body = trimScalar(bytes.TrimSuffix(trimScalar(body[1:len(body)-1]), []byte(";")))
-		return bytes.HasPrefix(body, []byte("system(")) && len(body) > 8 && body[len(body)-1] == ')' && shellOperation(unquoteOperand(trimScalar(body[7:len(body)-1])))
+		body = trimScalar(withoutTerminator(trimScalar(body[1 : len(body)-1])))
+		return operandStarts(body, "system(") && len(body) > 8 && body[len(body)-1] == ')' && shellOperation(unquoteOperand(trimScalar(body[7:len(body)-1])))
 	case "sed":
 		if n < 2 || n > 3 || n == 3 && string(w[0]) != "-n" {
 			return false
@@ -186,25 +184,38 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 		if n < 2 {
 			return false
 		}
-		key, v, ok := bytes.Cut(last, []byte(":"))
+		key, v, ok := takeOperand(last, ':')
 		if !ok || len(key) == 0 {
 			return false
 		}
-		if path, cmd, ok := bytes.Cut(v, []byte(";")); ok && stagedFile(path) && shellOperation(trimScalar(cmd)) {
+		if path, cmd, ok := takeOperand(v, ';'); ok && stagedFile(path) && shellOperation(trimScalar(cmd)) {
 			return true
 		}
-		if _, op, ok := bytes.Cut(v, []byte("|")); ok {
+		if _, op, ok := takeOperand(v, '|'); ok {
 			return redirectedCommand(op)
 		}
 	case "gs":
 		if n < 2 || string(w[n-2]) != "-c" {
 			return false
 		}
-		_, v, ok := bytes.Cut(last, []byte("(|"))
-		cmd, _, closed := bytes.Cut(v, []byte(")"))
-		return ok && closed && redirectedCommand(cmd)
+		_, v, ok := takeOperand(last, '(')
+		if !ok || len(v) == 0 || v[0] != '|' {
+			return false
+		}
+		v = v[1:]
+		cmd, _, closed := takeOperand(v, ')')
+		return closed && redirectedCommand(cmd)
 	}
 	return false
+}
+
+func unbrokenTransfer(w []byte) bool {
+	for _, c := range w {
+		if launchSeparator(c) {
+			return false
+		}
+	}
+	return true
 }
 
 func unquoteOperand(w []byte) []byte {
@@ -215,12 +226,12 @@ func unquoteOperand(w []byte) []byte {
 }
 
 func redirectedCommand(w []byte) bool {
-	prog, file, ok := bytes.Cut(w, []byte(">"))
+	prog, file, ok := takeOperand(w, '>')
 	return ok && shellOperation(trimScalar(prog)) && stagedFile(trimScalar(file))
 }
 
 func tclCommand(w []byte) bool {
-	verb, rest, ok := bytes.Cut(w, []byte(" "))
+	verb, rest, ok := takeOperand(w, ' ')
 	return ok && (string(verb) == "exec" || string(verb) == "spawn") && shellOperation(rest)
 }
 
@@ -251,17 +262,17 @@ func (s *launchState) acceptInput(b []byte) bool {
 // substitution must contain a balanced command, with no free suffix.
 func (s *launchState) inputTail(b []byte) bool {
 	b = trimScalar(b)
-	if bytes.HasPrefix(b, []byte("<<<")) {
+	if operandStarts(b, "<<<") {
 		arg := unquoteOperand(trimScalar(b[3:]))
 		if s.args.name == "tcl" {
 			return tclCommand(arg)
 		}
 		return s.args.name != "cat" && shellOperation(arg)
 	}
-	if !bytes.HasPrefix(b, []byte("<(")) {
+	if !operandStarts(b, "<(") {
 		return false
 	}
-	v, tail, ok := bytes.Cut(b[2:], []byte(")"))
+	v, tail, ok := takeOperand(b[2:], ')')
 	if !ok || len(tail) != 0 && (s.args.name != "ffmpeg" || !nativeName(trimScalar(tail))) {
 		return false
 	}
@@ -269,7 +280,7 @@ func (s *launchState) inputTail(b []byte) bool {
 	if shellOperation(v) {
 		return true
 	}
-	prog, rest, ok := bytes.Cut(v, []byte(" "))
+	prog, rest, ok := takeOperand(v, ' ')
 	if !ok {
 		return false
 	}
@@ -281,7 +292,7 @@ func (s *launchState) inputTail(b []byte) bool {
 			return nativeName(unquoteOperand(rest))
 		}
 		if s.args.name == "ffmpeg" {
-			if role, cmd, ok := bytes.Cut(rest, []byte(" ")); ok && nativeName(role) {
+			if role, cmd, ok := takeOperand(rest, ' '); ok && nativeName(role) {
 				rest = trimScalar(cmd)
 			}
 		}
@@ -291,11 +302,11 @@ func (s *launchState) inputTail(b []byte) bool {
 		return false
 	}
 	for len(rest) > 0 && rest[0] == '-' {
-		_, rest, ok = bytes.Cut(rest, []byte(" "))
+		_, rest, ok = takeOperand(rest, ' ')
 		if !ok {
 			return false
 		}
 		rest = trimScalar(rest)
 	}
-	return bytes.IndexAny(rest, " \t;|") < 0 && (sliceHasPrefixASCII(rest, "https://") || sliceHasPrefixASCII(rest, "http://"))
+	return unbrokenTransfer(rest) && (sliceHasPrefixASCII(rest, "https://") || sliceHasPrefixASCII(rest, "http://"))
 }

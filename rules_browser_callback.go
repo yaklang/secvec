@@ -1,9 +1,7 @@
 package secvec
 
-import "bytes"
-
 func (p *browserCode) sameName(i, j int) bool {
-	return p.kind(i) == jsIdent && p.kind(j) == jsIdent && bytes.Equal(p.text(i), p.text(j))
+	return p.kind(i) == jsIdent && p.kind(j) == jsIdent && string(p.text(i)) == string(p.text(j))
 }
 
 // One arrow expression. Do not scan through another callback, a block

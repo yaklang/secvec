@@ -1,7 +1,5 @@
 package secvec
 
-import "bytes"
-
 // A candidate is one scalar fragment. Attribute values are always owned
 // by the tag being read, and quoted delimiters never close the tag. Keep
 // only spans needed by a production, not a map or a copy of the document.
@@ -63,7 +61,7 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 		}
 		var val []byte
 		if b[0] == '"' || b[0] == '\'' {
-			j := bytes.IndexByte(b[1:], b[0])
+			j := findByte(b[1:], b[0])
 			if j < 0 {
 				// Only a dangling external resource may use this fact.
 				// Never treat an unterminated quote as a second tag.
@@ -123,26 +121,84 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 // Require an authority on a browser-recognized network reference. Do
 // not interpret a path or an incomplete scheme as an external resource.
 func browserAuthority(b []byte) bool {
+	_, ok := networkReference(b)
+	return ok
+}
+
+// Stop at the end of the authority. Return the remaining suffix so a
+// consumer can distinguish a path operand from a query or fragment.
+func networkReference(b []byte) ([]byte, bool) {
 	switch {
 	case sliceHasPrefixASCII(b, "https://"):
 		b = b[8:]
 	case sliceHasPrefixASCII(b, "http://"):
 		b = b[7:]
-	case bytes.HasPrefix(b, []byte("//")):
+	case operandStarts(b, "//"):
 		b = b[2:]
 	default:
+		return nil, false
+	}
+	i := 0
+	for i < len(b) && b[i] != ':' && b[i] != '/' && b[i] != '?' && b[i] != '#' {
+		i++
+	}
+	if !qualifiedName(b[:i]) {
+		return nil, false
+	}
+	if i < len(b) && b[i] == ':' {
+		i++
+		start := i
+		for i < len(b) && jsonDigit(b[i]) {
+			i++
+		}
+		if i == start || i-start > 5 || i < len(b) && b[i] != '/' && b[i] != '?' && b[i] != '#' {
+			return nil, false
+		}
+	}
+	return b[i:], true
+}
+
+func danglingReference(b []byte) bool {
+	tail, ok := networkReference(b)
+	if !ok {
 		return false
 	}
-	if i := bytes.IndexAny(b, "/?#"); i >= 0 {
-		b = b[:i]
+	query := false
+	for _, c := range tail {
+		switch c {
+		case '<', '>':
+			return false
+		case '#':
+			return query
+		case '?':
+			query = true
+		}
 	}
-	if i := bytes.LastIndexByte(b, ':'); i >= 0 {
-		if len(b)-i > 6 || !decimalWord(b[i+1:]) {
+	return query
+}
+
+func localStyleReference(b []byte) bool {
+	if !hasSuffixFoldASCII(b, ".htc") || len(b) <= 4 {
+		return false
+	}
+	for _, c := range b {
+		if !sqlNameByte(c) && c != '-' && c != '.' && c != '/' {
 			return false
 		}
-		b = b[:i]
 	}
-	return qualifiedName(b)
+	return true
+}
+
+func cssLayer(b []byte) bool {
+	if !sliceHasPrefixASCII(b, "layer(") || b[len(b)-1] != ')' {
+		return false
+	}
+	for _, c := range b[6 : len(b)-1] {
+		if !sqlNameByte(c) && c != '-' && c != '.' && !trimWSLUT[c] {
+			return false
+		}
+	}
+	return true
 }
 
 func browserGlobal(b []byte) bool {
@@ -197,13 +253,13 @@ func browserCSS(b []byte, inline bool) bool {
 	}
 	var dest []byte
 	if b[0] == '"' || b[0] == '\'' {
-		n := bytes.IndexByte(b[1:], b[0])
+		n := findByte(b[1:], b[0])
 		if n < 0 {
 			return false
 		}
 		dest, b = b[1:1+n], browserSpace(b[2+n:])
 	} else if url {
-		n := bytes.IndexByte(b, ')')
+		n := findByte(b, ')')
 		if n < 0 {
 			return false
 		}
@@ -211,7 +267,7 @@ func browserCSS(b []byte, inline bool) bool {
 	} else {
 		return false
 	}
-	if !browserAuthority(dest) && !(inline && url && hasSuffixFoldASCII(dest, ".htc") && len(dest) > 4 && bytes.IndexAny(dest, ";:'\"{}()<> ") < 0) {
+	if !browserAuthority(dest) && !(inline && url && localStyleReference(dest)) {
 		return false
 	}
 	if url {
@@ -220,13 +276,13 @@ func browserCSS(b []byte, inline bool) bool {
 		}
 		b = browserSpace(b[1:])
 	}
-	b = trimScalar(bytes.TrimSuffix(b, []byte(";")))
+	b = trimScalar(withoutTerminator(b))
 	return len(b) == 0 || !inline && (eqFoldASCII(b, "screen") || eqFoldASCII(b, "all") ||
-		sliceHasPrefixASCII(b, "layer(") && b[len(b)-1] == ')' && bytes.IndexAny(b, ";{}") < 0)
+		cssLayer(b))
 }
 
 func takeBrowserNameBeforeColon(b []byte) ([]byte, []byte) {
-	i := bytes.IndexByte(b, ':')
+	i := findByte(b, ':')
 	if i < 1 {
 		return nil, nil
 	}
@@ -240,13 +296,13 @@ func browserFragment(b []byte) string {
 	}
 	tail = trimScalar(tail)
 	if t.pendingTag {
-		if browserAuthority(t.policy) && bytes.IndexByte(t.policy, '?') >= 0 && browserAuthority(t.dest) {
+		if danglingReference(t.policy) && browserAuthority(t.dest) {
 			return "dangling_resource"
 		}
 		return ""
 	}
 	if t.openValue {
-		if bytes.IndexByte(t.dest, '?') >= 0 && browserAuthority(t.dest) && bytes.IndexAny(t.dest, "<>") < 0 && (eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "form") || eqFoldASCII(t.name, "video")) {
+		if danglingReference(t.dest) && (eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "form") || eqFoldASCII(t.name, "video")) {
 			return "dangling_resource"
 		}
 		return ""
@@ -255,7 +311,7 @@ func browserFragment(b []byte) string {
 		len(t.style) != 0 && browserCSS(t.style, true) {
 		return "external_style_directive"
 	}
-	if eqFoldASCII(t.name, "base") && (len(tail) == 0 || hasSuffixFoldASCII(tail, "</base>") && bytes.IndexByte(tail[:len(tail)-7], '<') < 0 || sliceHasPrefixASCII(tail, "<a ") || sliceHasPrefixASCII(tail, "<form ") || sliceHasPrefixASCII(tail, "<script ")) && browserAuthority(t.dest) {
+	if eqFoldASCII(t.name, "base") && (len(tail) == 0 || hasSuffixFoldASCII(tail, "</base>") && findByte(tail[:len(tail)-7], '<') < 0 || sliceHasPrefixASCII(tail, "<a ") || sliceHasPrefixASCII(tail, "<form ") || sliceHasPrefixASCII(tail, "<script ")) && browserAuthority(t.dest) {
 		return "external_base"
 	}
 	if eqFoldASCII(t.name, "link") && len(tail) == 0 && browserAuthority(t.dest) &&
@@ -267,8 +323,10 @@ func browserFragment(b []byte) string {
 		return chain
 	}
 	if len(t.dest) > 0 {
-		if sliceHasPrefixASCII(t.dest, "intent://") && (bytes.Contains(t.dest, []byte("#Intent;")) || bytes.Contains(t.dest, []byte("#intent;"))) && hasSuffixFoldASCII(t.dest, ";end") {
-			return "external_app_intent"
+		if sliceHasPrefixASCII(t.dest, "intent://") && hasSuffixFoldASCII(t.dest, ";end") {
+			if _, fragment, ok := takeOperand(t.dest[9:], '#'); ok && sliceHasPrefixASCII(fragment, "intent;") {
+				return "external_app_intent"
+			}
 		}
 		if sliceHasPrefixASCII(t.dest, "vbscript:") {
 			op := browserSpace(t.dest[9:])
@@ -277,10 +335,10 @@ func browserFragment(b []byte) string {
 			}
 		}
 		if eqFoldASCII(t.name, "iframe") {
-			if i := bytes.Index(t.dest, []byte("://")); i > 0 && i <= 24 && !eqFoldASCII(t.dest[:i], "http") && !eqFoldASCII(t.dest[:i], "https") &&
-				bytes.IndexByte(t.dest[i+3:], '?') >= 0 {
-				_, q, _ := bytes.Cut(t.dest[i+3:], []byte("?"))
-				if _, v, ok := bytes.Cut(q, []byte("=")); ok && browserAuthority(v) {
+			if scheme, rest, ok := takeOperand(t.dest, ':'); ok && len(scheme) > 0 && len(scheme) <= 24 &&
+				operandStarts(rest, "//") && !eqFoldASCII(scheme, "http") && !eqFoldASCII(scheme, "https") {
+				_, q, _ := takeOperand(rest[2:], '?')
+				if _, v, ok := takeOperand(q, '='); ok && browserAuthority(v) {
 					return "external_app_intent"
 				}
 			}

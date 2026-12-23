@@ -1,7 +1,5 @@
 package secvec
 
-import "bytes"
-
 // Compact snippets only. Retain byte ranges and matched delimiters so
 // a sink can inspect its own argument, not every source in the field.
 // Quotes are opaque tokens. A comment is a boundary, not string glue.
@@ -20,9 +18,10 @@ const (
 )
 
 type browserCode struct {
-	b []byte
-	t [96]browserToken
-	n int
+	b                []byte
+	t                [96]browserToken
+	n                int
+	call, assignment bool
 }
 
 func (p *browserCode) lex() bool {
@@ -30,6 +29,7 @@ func (p *browserCode) lex() bool {
 	depth := 0
 	b := p.b
 	p.n = 0
+	p.call, p.assignment = false, false
 	for i := 0; i < len(b); {
 		a, c := i, b[i]
 		i++
@@ -37,14 +37,17 @@ func (p *browserCode) lex() bool {
 		case trimWSLUT[c]:
 			continue
 		case c == '/' && i < len(b) && b[i] == '*':
-			end := bytes.Index(b[i+1:], []byte("*/"))
-			if end < 0 {
+			i++
+			for i+1 < len(b) && (b[i] != '*' || b[i+1] != '/') {
+				i++
+			}
+			if i+1 >= len(b) {
 				return false
 			}
-			i += end + 3
+			i += 2
 			continue
 		case c == '/' && i < len(b) && b[i] == '/':
-			end := bytes.IndexByte(b[i+1:], '\n')
+			end := findByte(b[i+1:], '\n')
 			if end < 0 {
 				return depth == 0 && p.n > 0
 			}
@@ -112,6 +115,8 @@ func (p *browserCode) lex() bool {
 		case c < 33 || c > 126 || c == '\\' || c == '/':
 			return false
 		}
+		p.call = p.call || c == '('
+		p.assignment = p.assignment || c == '=' || c == jsAppend
 		p.t[p.n] = browserToken{uint16(a), uint16(i), c, m}
 		p.n++
 	}
@@ -212,7 +217,7 @@ func (p *browserCode) input(a, z, param int) bool {
 		if i+2 >= z || p.kind(i+1) != '.' {
 			continue
 		}
-		if param >= 0 && p.word(i+2, "data") && bytes.Equal(p.text(param), p.text(i)) {
+		if param >= 0 && p.word(i+2, "data") && string(p.text(param)) == string(p.text(i)) {
 			return true
 		}
 		if p.kind(i-1) == '.' && !p.word(i-2, "window") && !p.word(i-2, "document") {
@@ -240,7 +245,7 @@ func (p *browserCode) composed(a, z int, markup bool) bool {
 		switch p.kind(i) {
 		case jsString:
 			t := p.text(i)
-			if len(t) > 0 && (!markup || bytes.IndexByte(t, '<') >= 0) {
+			if len(t) > 0 && (!markup || findByte(t, '<') >= 0) {
 				literal = true
 			}
 		case jsIdent:
@@ -316,13 +321,13 @@ func browserExpression(b []byte) string {
 	}
 	callback := b[0] == '?'
 	if callback {
-		k, v, ok := bytes.Cut(b[1:], []byte("="))
+		k, v, ok := takeOperand(b[1:], '=')
 		if !ok || !eqFoldASCII(k, "callback") && !eqFoldASCII(k, "jsonp") {
 			return ""
 		}
 		b = v
 	}
-	template := bytes.HasPrefix(b, []byte("{{")) && bytes.HasSuffix(b, []byte("}}"))
+	template := operandStarts(b, "{{") && sliceHasSuffixASCII(b, "}}")
 	if template {
 		b = trimScalar(b[2 : len(b)-2])
 	}
@@ -340,14 +345,14 @@ func browserExpression(b []byte) string {
 			break
 		}
 	}
-	if bytes.IndexByte(b, '(') < 0 && bytes.IndexByte(b, '=') < 0 && !callback {
-		return ""
-	}
 	p := browserCode{b: b}
 	if !p.lex() {
 		if declaredRawHTML(b) {
 			return "framework_raw_html"
 		}
+		return ""
+	}
+	if !callback && !p.call && !p.assignment {
 		return ""
 	}
 	if template {
@@ -363,7 +368,7 @@ func browserExpression(b []byte) string {
 		if p.property(0, "object", "prototype") || p.property(0, "window", "name") && p.n == 3 {
 			return "callback_property"
 		}
-		if p.input(0, p.n, -1) && (bytes.IndexByte(b, '(') >= 0 || p.kind(1) == '.' && p.kind(3) == '=') {
+		if p.input(0, p.n, -1) && (p.call || p.kind(1) == '.' && p.kind(3) == '=') {
 			return "callback_expression"
 		}
 		if p.kind(1) == ';' && p.kind(2) == jsIdent && p.kind(3) == '(' {
