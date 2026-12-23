@@ -157,6 +157,15 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		}
 		return HTTPResolvedMetadata
 	}
+	if uint(index) < uint(len(w.frame.batch.rawSlices)) && (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk) &&
+		!reservedHTTPKey([]byte(f.name)) && !linkRole([]byte(f.name)) && !isNavigationTarget(f.name) {
+		if verifiedHTMLExample(w.frame.batch.rawSlices[index], f, m, &sc.Stats) {
+			if dst != nil {
+				dst.verifiedStructuredDoc = true
+			}
+			return HTTPResolvedMetadata
+		}
+	}
 	if m.dotQuote && verifiedMetricQuery(f, m, sc, v) {
 		return HTTPResolvedReportQuery
 	}

@@ -200,3 +200,31 @@ func TestNumericSQLScoringView(t *testing.T) {
 		}
 	}
 }
+
+func TestScalarSQLTokenGaps(t *testing.T) {
+	for _, gap := range []string{" ", "\t", " /* note */ ", "/**/", "/**/\t/**/"} {
+		for _, n := range []string{"3", "47", "12005"} {
+			ordered := strings.Join([]string{n, "OrDeR", "BY", "3", "desc, 2 ASC"}, gap)
+			if !ordinalView.MatchString(ordered) {
+				t.Errorf("missed complete ordering %q", ordered)
+			}
+			s := newPayloadStream([]byte(ordered))
+			if !s.next() {
+				t.Fatal(s.err)
+			}
+			if !s.ws.sc.TrackHasFlag(ragel.TrackRaw, s.engine.flags.numericOrdinals) {
+				t.Errorf("raw numeric scan missed %q", ordered)
+			}
+			s.close()
+			if !numericView.MatchString(n + gap + "AND" + gap + "12=13") {
+				t.Errorf("missed numeric comparison with %q", gap)
+			}
+		}
+	}
+	for _, v := range []string{"12 /* note */ 5", "12 /* unclosed AND 4=5", "12 and 13", "12 order by score",
+		"12 order by 3 descending", "12 order by 0 desc", "12 order by 4,", "12 order by 2 desc notes", "12 or/**/der by 2"} {
+		if ordinalView.MatchString(v) || numericView.MatchString(v) {
+			t.Errorf("incomplete or non-SQL data matched %q", v)
+		}
+	}
+}

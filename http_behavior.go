@@ -376,7 +376,17 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	if f.loc == LocCookie && !immediate {
 		return
 	}
-	if beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate); beh != 0 {
+	beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
+	if beh == 0 && (f.loc == LocQuery || f.loc == LocBody && (meta.container == httpForm || meta.container == httpJSON)) &&
+		meta.component == httpValueOnly && !meta.identifier && !meta.filename && !meta.truncated && !meta.overflow && !meta.conflict && !meta.broken &&
+		meta.invalidEscapes == 0 && isFullFieldScan(rawSlice, *f, meta, st) {
+		if sc.TrackReg(ragel.TrackRaw, w.engine.regs.scalarLaunch) != 0 {
+			beh, tr = HTTPBehaviorCommand, ragel.TrackRaw
+		} else if hasNorm && sc.TrackReg(ragel.TrackDecoded, w.engine.regs.scalarLaunch) != 0 {
+			beh, tr = HTTPBehaviorCommand, ragel.TrackDecoded
+		}
+	}
+	if beh != 0 {
 		if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
 			return
 		}

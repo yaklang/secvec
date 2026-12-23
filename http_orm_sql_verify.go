@@ -199,7 +199,9 @@ func verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Sc
 	if v[DimPrimPathTraversal] >= minHTTPValueRisk && !bytes.Contains(view, []byte(`\..`)) {
 		return false
 	}
-	return isVerifiedORMQueryBytesOpts(view, true)
+	// Canonicalization may have consumed a comment between tokens.
+	// Require the existing explicit ORM witness on that track.
+	return isVerifiedORMQueryBytesOpts(view, st.CommentHits == 0)
 }
 
 func isVerifiedORMQueryView(data []byte, isJSON bool) bool {
@@ -628,7 +630,14 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowSimpleDMLSelect bool) bool {
 	awaitUnionSelect := false
 	awaitUnionProj := false
 
+	read := readInvalid
+	if allowSimpleDMLSelect && !hasMyBatis && n <= 512 {
+		read = readSelect
+	}
 	emit := func(tok sqlToken) bool {
+		if read != readInvalid {
+			read = read.step(tok)
+		}
 		if firstVerb == "" {
 			if tok.kind != sqlTokWord {
 				return false
@@ -653,15 +662,15 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowSimpleDMLSelect bool) bool {
 					subquerySelects++
 				}
 				if awaitOrderByTarget {
-			if tok.kind == sqlTokNumber {
-				orderByNumber = true
-			}
-			awaitOrderByTarget = false
-		}
-		if tok.kind == sqlTokStringLit {
-			stringLits++
-		}
-		if awaitUnionSelect {
+					if tok.kind == sqlTokNumber {
+						orderByNumber = true
+					}
+					awaitOrderByTarget = false
+				}
+				if tok.kind == sqlTokStringLit {
+					stringLits++
+				}
+				if awaitUnionSelect {
 					awaitUnionSelect = false
 					awaitUnionProj = true
 					prev2, prev1 = prev1, tok
@@ -873,12 +882,16 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowSimpleDMLSelect bool) bool {
 			j := i + 1
 			closed := false
 			for j < n {
+				if read != readInvalid && !sqlNameByte(b[j]) && b[j] != ' ' && b[j] != '-' && b[j] != '\'' {
+					read = readInvalid
+				}
 				if b[j] == '\\' {
 					j += 2
 					continue
 				}
 				if b[j] == '\'' {
 					if j+1 < n && b[j+1] == '\'' {
+						read = readInvalid
 						j += 2
 						continue
 					}
@@ -1108,6 +1121,9 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowSimpleDMLSelect bool) bool {
 			}
 			var tok sqlToken
 			tok.kind = sqlTokWord
+			if j-i > len(tok.word) {
+				read = readInvalid
+			}
 			wl := min(j-i, len(tok.word))
 			tok.wlen = uint8(wl)
 			for k := 0; k < wl; k++ {
@@ -1176,7 +1192,7 @@ func isVerifiedORMQueryBytesOpts(view []byte, allowSimpleDMLSelect bool) bool {
 		(hasValues && (hasAs || quotedIdents >= 1) && hasSelect && hasFrom) ||
 		(allowSimpleDMLSelect && !hasAs && firstVerb == "select" && hasFrom && !hadTrailingSemi && !hasUnion && !hasHaving && !hasOr &&
 			subquerySelects == 0 && stringLits == 0 && (hasWhere || (hasOrderBy && !orderByNumber)))
-	return hasORMWitness
+	return hasORMWitness || read.complete() && sqlMockEscapes == 0 && quotedIdents == 0 && !hasOr && !hasUnion && subquerySelects == 0
 }
 
 func isSchemaQualifiedReadOnlySelect(seg []byte) bool {

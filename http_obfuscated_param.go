@@ -176,10 +176,14 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 			// An outer form encoding can leave one URL layer on the
 			// normalized view. Never infer another plus-to-space rewrite.
 			if hasNorm && !meta.conflict && !meta.broken && !meta.overflow && !meta.filename &&
-				len(view) <= maxNumericView && jsonDigit(view[0]) && maskHas(viewMask, '%') && peeledNumericPredicate(view) {
+				len(view) <= maxNumericView && jsonDigit(view[0]) && maskHas(viewMask, '%') && peeledNumericSQL(view) {
 				return HTTPBehaviorSQL
 			}
 			hasSlash := maskHas(rawMask, '\\')
+			if hasSlash && meta.container == httpJSON && !meta.conflict && !meta.broken && !meta.overflow && !meta.truncated &&
+				!meta.filename && meta.invalidEscapes == 0 && (jsonDigit(rawSlice[0]) || rawSlice[0] == '\\') && jsonNumericSQL(rawSlice) {
+				return HTTPBehaviorSQL
+			}
 			hasPct := maskHas(rawMask, '%')
 			hasQuote := maskHas(rawMask, '"')
 			if !hasSlash && !hasQuote && !hasPct {
@@ -196,13 +200,32 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 	return 0
 }
 
-func peeledNumericPredicate(view []byte) bool {
+// Interpret JSON string escapes before any embedded byte escapes.
+// Neither view can grow. Consume the whole scalar or keep the original
+// decision, and never expose this speculative view to a benign verifier.
+func jsonNumericSQL(raw []byte) bool {
+	if len(raw) > maxNumericView {
+		return false
+	}
+	var buf [maxNumericView]byte
+	field, ok := unescapeJSONFieldView(raw, buf[:0])
+	if !ok {
+		return false
+	}
+	if bytes.IndexByte(field, '\\') >= 0 {
+		n := foldUnicodeHexEscapes(field, buf[:])
+		field = buf[:n]
+	}
+	return decodedNumericSQL(field, true)
+}
+
+func peeledNumericSQL(view []byte) bool {
 	if len(view) > maxNumericView {
 		return false
 	}
 	var buf [maxNumericView]byte
 	n := urlDecodeCasePreservingImpl(view, buf[:], false)
-	return n < len(view) && decodedNumericPredicate(buf[:n])
+	return n < len(view) && decodedNumericSQL(buf[:n], true)
 }
 
 // Case-preserving views may contain either ASCII case. The mask is a
@@ -2226,12 +2249,12 @@ func matchPeeledCore(p []byte, cues peelCue) HTTPBehavior {
 			return HTTPBehaviorSQL
 		}
 	}
+	// A complete numeric scalar can contain tabs or block comments
+	// instead of the literal spaces used by the cue dictionary.
+	if len(p) >= 8 && (jsonDigit(p[0]) || cues&cuePredicate != 0) && decodedNumericSQL(trimASCIISpaceBytes(p), true) {
+		return HTTPBehaviorSQL
+	}
 	if cues&cuePredicate != 0 {
-		// Preserve the previous field-edge whitespace handling. Never
-		// collapse a line break or join fragments inside a predicate.
-		if decodedNumericPredicate(trimASCIISpaceBytes(p)) {
-			return HTTPBehaviorSQL
-		}
 		if (bytes.IndexAny(p, "'\"") >= 0 && (hasQuotedSQLComparison(p) || containsAnyFold(p, "waitfor delay", "pg_sleep(", "benchmark(", "extractvalue("))) ||
 			(bytes.Contains(p, []byte(") #")) && containsAnyFold(p, "\nor ", " or ")) {
 			return HTTPBehaviorSQL
