@@ -259,27 +259,13 @@ func RunTriage(c CaseInput) TriageReport {
 			base.HTTPMethod = req[0]
 			base.HTTPPath, _, _ = strings.Cut(req[1], "?")
 		}
-		var best float32
-		tmp := morpheme.NewWorkspace()
-		for i := range fields {
-			f := &fields[i]
-			f.ScanInto(tmp, cfg)
-			if tmp.Status.HasOverflow() {
-				overflow++
-			}
-			score := tmp.ProjectVector()[morpheme.DimIslandMaxSalience]
-			if selected == nil || f.Attributed || !selected.Attributed && score > best {
-				ws, tmp = tmp, ws
-				selected, best = f, score
-			}
-		}
+		selected, ws, overflow = secvec.InspectMorphemeFields(fields, cfg, ws)
 		if selected != nil {
 			raw, cfg.Mode = selected.Raw, selected.Mode
 			c.Input = string(raw)
 		} else {
 			raw = nil
 			c.Input = ""
-			ws.Scan(nil, cfg)
 		}
 	} else {
 		if cfg.DeclaredOnly {

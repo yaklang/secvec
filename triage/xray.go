@@ -132,7 +132,7 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 	rawBytes := []byte(c.Input)
 
 	cfg := morpheme.DefaultConfig()
-	cfg.Mode = mMode
+	cfg.Mode, cfg.DeclaredOnly = mMode, mMode != morpheme.ModePayload
 	if e.opts.CustomBudget != nil {
 		cfg.Budget = *e.opts.CustomBudget
 	}
@@ -141,7 +141,9 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 		base              BaselineVerdict
 		minirehsSyn       MinirehsSyntaxSummary
 		effectiveVecBytes = rawBytes
-		crossFieldLeak    = false
+		selected          *secvec.MorphemeHTTPField
+		overflow          int
+		crossFieldLeak    bool
 		httpFieldsCount   = 0
 	)
 
@@ -153,83 +155,43 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 	}
 
 	if normMode == "http" {
-		fd := secvec.DissectHTTP(rawBytes, nil, secvec.FlowMeta{})
-		httpFieldsCount = len(fd.Params)
-		ws.Reset(cfg)
-		var maxRisk float32
-		var winRes secvec.PayloadDetection
-		var winDetRes secvec.DetectionResult
-		fieldSpans := make([][2]int, 0, len(fd.Params))
-		curOff := 0
-
-		for i, p := range fd.Params {
-			if i > 0 {
-				ws.InsertTransportBoundary()
-			}
-			valBytes := []byte(p.Value)
-			startOff := curOff
-			ws.FeedChunk(valBytes)
-			curOff += len(valBytes)
-			fieldSpans = append(fieldSpans, [2]int{startOff, curOff})
-
-			res, _ := e.payloadModel.DetectPayload(valBytes)
-			dRes, _ := e.payloadModel.DetectPayloadResult(valBytes, syntaxOpts)
-			if res.Alert && (!winRes.Alert || res.Risk >= maxRisk) {
-				winRes = res
-				winDetRes = dRes
-				maxRisk = res.Risk
-				effectiveVecBytes = valBytes
-			} else if !winRes.Alert && (i == 0 || res.Risk > maxRisk || res.Review) {
-				winRes = res
-				winDetRes = dRes
-				if res.Risk > maxRisk {
-					maxRisk = res.Risk
-					effectiveVecBytes = valBytes
-				}
-			}
+		var fields []secvec.MorphemeHTTPField
+		var err error
+		base, fields, err = e.inspectHTTP(rawBytes)
+		if err != nil {
+			base = BaselineVerdict{Review: true, Incomplete: true, Source: "evaluation_error"}
+			fields = nil
 		}
-		if len(fd.Params) == 0 {
-			ws.FeedChunk(rawBytes)
-			winRes, _ = e.payloadModel.DetectPayload(rawBytes)
-			winDetRes, _ = e.payloadModel.DetectPayloadResult(rawBytes, syntaxOpts)
+		base.HTTPFields, httpFieldsCount = len(fields), len(fields)
+		line, _, _ := strings.Cut(c.Input, "\n")
+		if req := strings.Fields(line); len(req) >= 2 {
+			base.HTTPMethod = req[0]
+			base.HTTPPath, _, _ = strings.Cut(req[1], "?")
 		}
-		ws.Finish()
-
-		// Verify zero cross-field composite span leakage across TransportBoundaries
-		if len(fieldSpans) > 1 {
+		selected, ws, overflow = secvec.InspectMorphemeFields(fields, cfg, ws)
+		effectiveVecBytes = nil
+		if selected != nil {
+			effectiveVecBytes, cfg.Mode = selected.Raw, selected.Mode
+			dRes, err := e.payloadModel.DetectPayloadResult(effectiveVecBytes, syntaxOpts)
+			if err == nil {
+				minirehsSyn = extractMinirehsSyntax(dRes)
+			}
 			for _, comp := range ws.EffectiveComposites() {
-				cs, ce := int(comp.RawStart), int(comp.RawEnd)
-				spansSingle := false
-				for _, fs := range fieldSpans {
-					if cs >= fs[0] && ce <= fs[1] {
-						spansSingle = true
-						break
-					}
-				}
-				if !spansSingle && ce > cs {
+				if comp.RawStart > comp.RawEnd || int(comp.RawEnd) > len(effectiveVecBytes) {
 					crossFieldLeak = true
 					break
 				}
 			}
 		}
-
-		minirehsSyn = extractMinirehsSyntax(winDetRes)
-		base = BaselineVerdict{
-			Alert:          winRes.Alert,
-			Review:         winRes.Review,
-			Incomplete:     winRes.Incomplete,
-			Risk:           winRes.Risk,
-			Family:         winRes.Family,
-			Source:         string(winRes.Source),
-			PredictedClass: winRes.Prediction.Label,
-			ModelIsAttack:  winRes.Prediction.IsAttack,
-			Confidence:     winRes.Prediction.Confidence,
-			HTTPFields:     len(fd.Params),
-			HTTPMethod:     fd.Method,
-			HTTPPath:       fd.RawPath,
-		}
+		// The request verdict belongs to B0. All local offsets, projections
+		// and contrast inputs refer to one field, never a flattened message.
+		c.Input = string(effectiveVecBytes)
 	} else {
-		ws.Scan(rawBytes, cfg)
+		if cfg.DeclaredOnly {
+			secvec.MorphemeHTTPField{Raw: rawBytes, Mode: cfg.Mode}.ScanInto(ws, cfg)
+		} else {
+			ws.Scan(rawBytes, cfg)
+		}
 		res, _ := e.payloadModel.DetectPayload(rawBytes)
 		dRes, _ := e.payloadModel.DetectPayloadResult(rawBytes, syntaxOpts)
 		minirehsSyn = extractMinirehsSyntax(dRes)
@@ -247,7 +209,7 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 	}
 
 	// Match the replay decision. Dissected fields supply explanations only.
-	if normMode != "payload" {
+	if normMode != "payload" && normMode != "http" {
 		native, err := e.evaluateSingleTier(normMode, rawBytes, secvec.AblationB0Baseline, nil)
 		if err != nil {
 			base = BaselineVerdict{Review: true, Incomplete: true, Source: "evaluation_error"}
@@ -258,8 +220,22 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 		}
 	}
 	semVec := ws.ProjectVector()
-	pvec2x := secvec.EmbedPayload2x(effectiveVecBytes)
-	msum := buildMorphemeSummary(ws, semVec, pvec2x, minirehsSyn, rawBytes, normMode)
+	var pvec2x secvec.PVec2x
+	hasField := normMode != "http" || selected != nil
+	if hasField {
+		pvec2x = secvec.EmbedPayload2x(effectiveVecBytes)
+	}
+	msum := buildMorphemeSummary(ws, semVec, pvec2x, minirehsSyn, effectiveVecBytes, normMode)
+	msum.OverflowFields = overflow
+	if selected != nil {
+		msum.Field = &FieldCoordinates{Index: selected.Index, Location: string(selected.Location), Attributed: selected.Attributed}
+		if span := selected.Wire; span.End > span.Start {
+			msum.Field.WireSpan = &[2]int{span.Start, span.End}
+		}
+	}
+	if base.Source == "field_proxy" && overflow > 0 {
+		base.Alert, base.Review, base.Incomplete = false, true, true
+	}
 
 	expNorm, outcome := resolveExpectedOutcome(c.Expected, base.Alert)
 	targetIsAttack := expNorm == "attack" || (expNorm == "" && base.Alert)
@@ -269,10 +245,10 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 
 	// Direction 3: Manual or Automatic Minimal-Difference Corpus Contrast
 	var contrastDiag *ContrastDiagnosis
-	if strings.TrimSpace(c.Contrast) != "" {
-		cd := e.analyzeManualContrast(rawBytes, []byte(c.Contrast), cfg, targetIsAttack, msum.AtomRibbon, semVec, pvec2x)
-		contrastDiag = &cd
-	} else if e.opts.EnableAutoContrast && e.refIndex != nil {
+	canCompare := hasField && overflow == 0 && !base.Incomplete && !ws.Status.IsIncomplete() && ws.Status&morpheme.StatusInvalidEncoding == 0
+	if canCompare && strings.TrimSpace(c.Contrast) != "" {
+		contrastDiag = e.analyzeManualContrast(effectiveVecBytes, []byte(c.Contrast), cfg, targetIsAttack, msum.AtomRibbon, semVec, pvec2x)
+	} else if canCompare && e.opts.EnableAutoContrast && e.refIndex != nil {
 		atoms := ws.EffectiveAtomsForCheck()
 		kinds := make([]morpheme.AtomKind, 0, minInt(len(atoms), 24))
 		for i := 0; i < len(atoms) && i < 24; i++ {
@@ -283,7 +259,7 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 	}
 
 	// Direction 5: 3-Axis Independent Completeness & Confidence Profile
-	compProfile := computeCompletenessProfile(rawBytes, ws, cfg.Budget, base, msum, modelContrib, httpFieldsCount, crossFieldLeak)
+	compProfile := computeCompletenessProfile(effectiveVecBytes, ws, cfg.Budget, base, msum, modelContrib, httpFieldsCount, crossFieldLeak)
 
 	// Directions 1 & 4: Earliest Semantic Divergence + 5-Way Root-Cause Attribution + 4-Step Governance
 	rec, traces := classifyFullChainDiagnosis(c, expNorm, outcome, base, ws, semVec, pvec2x, msum, compProfile, modelContrib, contrastDiag)
@@ -293,8 +269,8 @@ func (e *Engine) DiagnoseWithWorkspace(c CaseInput, ws *morpheme.Workspace) Tria
 		Track:              c.Track,
 		Expected:           expNorm,
 		ExpectedFamily:     c.ExpectedFamily,
-		InputExcerpt:       safeExcerpt(rawBytes, 0, len(rawBytes), 96),
-		InputLength:        len(rawBytes),
+		InputExcerpt:       safeExcerpt(effectiveVecBytes, 0, len(effectiveVecBytes), 96),
+		InputLength:        len(effectiveVecBytes),
 		Baseline:           base,
 		Morpheme:           msum,
 		StageTraces:        traces,
@@ -403,6 +379,9 @@ func (e *Engine) buildModelContributions(
 		mc.TopBenignPullingCoords = benPull
 	}
 
+	if normMode == "http" && effectiveVecBytes == nil {
+		mc = ModelContributionSummary{}
+	}
 	if e.opts.EnableTierLadder {
 		tiers := []secvec.AblationTier{
 			secvec.AblationB0Baseline,
@@ -457,10 +436,17 @@ func (e *Engine) analyzeManualContrast(
 	aRibbon string,
 	aSem morpheme.Semantic128,
 	p2A secvec.PVec2x,
-) ContrastDiagnosis {
+) *ContrastDiagnosis {
 	p2B := secvec.EmbedPayload2x(bBytes)
 	wsB := morpheme.NewWorkspace()
-	wsB.Scan(bBytes, cfg)
+	if cfg.DeclaredOnly {
+		secvec.MorphemeHTTPField{Raw: bBytes, Mode: cfg.Mode}.ScanInto(wsB, cfg)
+	} else {
+		wsB.Scan(bBytes, cfg)
+	}
+	if wsB.Status.IsIncomplete() || wsB.Status&morpheme.StatusInvalidEncoding != 0 {
+		return nil
+	}
 	bSem := wsB.ProjectVector()
 	bRibbon := formatAtomRibbon(wsB.EffectiveAtomsForCheck(), bBytes, 10)
 
@@ -545,7 +531,7 @@ func (e *Engine) analyzeManualContrast(
 			}
 		}
 	}
-	return cd
+	return &cd
 }
 
 // computeCompletenessProfile computes the 3 independent scores required by Direction 5:
@@ -577,20 +563,20 @@ func computeCompletenessProfile(
 		util["decode_bytes_pct"] = round4(100.0 * float64(ws.Ledger.DerivedBytesDecoded) / float64(budget.MaxDecodeBytes))
 	}
 
-	hasOverflow := ws.Status.HasOverflow()
+	hasOverflow := ws.Status.HasOverflow() || msum.OverflowFields > 0
 	isTrunc := ws.Status&morpheme.StatusTruncated != 0
 	var diags []string
 
 	// 1. AnalysisCompleteness: measures strictly whether the input was completely scanned & reduced within budgets
 	analysisComp := 1.0
-	if len(raw) > 0 && int(ws.Ledger.BytesScanned) < len(raw) && msum.Mode != "http" {
+	if len(raw) > 0 && int(ws.Ledger.BytesScanned) < len(raw) {
 		ratio := float64(ws.Ledger.BytesScanned) / float64(len(raw))
 		analysisComp = math.Min(analysisComp, 0.35+0.50*ratio)
 		diags = append(diags, fmt.Sprintf("输入未完整扫描 (%d/%d bytes)", ws.Ledger.BytesScanned, len(raw)))
 	}
 	if hasOverflow {
 		analysisComp = math.Min(analysisComp, 0.45)
-		diags = append(diags, fmt.Sprintf("触发有界资源预算溢出 (Status=%#x, StackOverflows=%d)", uint16(ws.Status), ws.Ledger.StackOverflows))
+		diags = append(diags, fmt.Sprintf("触发有界资源预算溢出 (OverflowFields=%d, SelectedStatus=%#x, SelectedStackOverflows=%d)", msum.OverflowFields, uint16(ws.Status), ws.Ledger.StackOverflows))
 	}
 	if isTrunc {
 		analysisComp = math.Min(analysisComp, 0.72)
@@ -727,6 +713,44 @@ func classifyFullChainDiagnosis(
 		}
 	}
 
+	// ---- Resource Budget Overflow / Truncation Check (Direction 5) ----
+	if comp.HasResourceOverflow {
+		mech := "budget_overflow_or_truncation"
+		div := markDivergence(
+			1, StageS1LexicalAtoms, RCLexicalAtomGap, mech,
+			fmt.Sprintf("输入超出有界资源预算 (AnalysisCompleteness=%.2f)，触发显式 Incomplete 状态，禁止静默放行或盲目重训。", comp.AnalysisCompleteness),
+			"Layer 0/1 Resource Budget & Streaming Segmenter",
+			[]string{"morpheme/workspace.go", "segmenter.go"},
+		)
+		return TriageRecommendation{
+			OutcomeType:        "REVIEW",
+			Step:               Step2ExtendMorphemeReduction,
+			Category:           RCLexicalAtomGap,
+			CategoryCN:         RCLexicalAtomGap.CNLabel(),
+			MechanismTag:       mech,
+			EarliestDivergence: div,
+			Summary:            "资源预算溢出导致分析不完整：必须走显式 Incomplete + Review 降级策略或分段扫描，不可将不完整分析当作安全放行。",
+			RootCauses:         comp.Diagnostics,
+			NextActions: []string{
+				"核查 BudgetUtilization 峰值指标，确认是超长填充洪泛还是嵌套深度超限。",
+				"长文档场景切换至流式分段 Top-K 语法岛池化，并强制保留 Review=true 标记。",
+			},
+			VerificationSteps: []string{"运行资源溢出测试确认 `Incomplete=true && Review=true && SimulatedWAFBlock=false`。"},
+			Guardrails:        []string{"严禁无限放大在线工作区内存预算导致 O(n^2) 或 OOM 风险。"},
+		}, traces
+	}
+
+	if base.Incomplete || msum.Mode == "http" && msum.Field == nil {
+		mech, reason := "http_no_eligible_value", "该请求没有可供语素分析的用户参数，协议头和原始报文不能用作参数的替代输入。"
+		if base.Incomplete {
+			mech, reason, outcome = "incomplete_detector_coverage", "检测器未完整覆盖输入，需要复核请求封装与字段提取。", "REVIEW"
+		}
+		div := markDivergence(0, StageS0FramingContext, RCMissingBusinessContext, mech, reason, "HTTP framing and parameter roles", nil)
+		return TriageRecommendation{OutcomeType: outcome, Step: Step4RequireURLHTTPContextAbstain,
+			Category: RCMissingBusinessContext, CategoryCN: RCMissingBusinessContext.CNLabel(), MechanismTag: mech,
+			EarliestDivergence: div, Summary: reason, RootCauses: []string{reason}}, traces
+	}
+
 	// ---- Case 0: Context-dependent bare token / clean path without HTTP route context (Direction 4 Bucket 5) ----
 	if isContextAmbiguous && msum.Mode != "http" {
 		mech := "context_dependent_bare_token_or_path"
@@ -798,33 +822,6 @@ func classifyFullChainDiagnosis(
 			},
 			NextActions: []string{"可将此样本纳入离线快照 (`-save-snapshot`) 作为后续改动零退化门禁。"},
 			Guardrails:  []string{"严禁修改既有正式评估集标签或分母。"},
-		}, traces
-	}
-
-	// ---- Resource Budget Overflow / Truncation Check (Direction 5) ----
-	if comp.HasResourceOverflow {
-		mech := "budget_overflow_or_truncation"
-		div := markDivergence(
-			1, StageS1LexicalAtoms, RCLexicalAtomGap, mech,
-			fmt.Sprintf("输入超出有界资源预算 (AnalysisCompleteness=%.2f)，触发显式 Incomplete 状态，禁止静默放行或盲目重训。", comp.AnalysisCompleteness),
-			"Layer 0/1 Resource Budget & Streaming Segmenter",
-			[]string{"morpheme/workspace.go", "segmenter.go"},
-		)
-		return TriageRecommendation{
-			OutcomeType:        outcome,
-			Step:               Step2ExtendMorphemeReduction,
-			Category:           RCLexicalAtomGap,
-			CategoryCN:         RCLexicalAtomGap.CNLabel(),
-			MechanismTag:       mech,
-			EarliestDivergence: div,
-			Summary:            "资源预算溢出导致分析不完整：必须走显式 Incomplete + Review 降级策略或分段扫描，不可将不完整分析当作安全放行。",
-			RootCauses:         comp.Diagnostics,
-			NextActions: []string{
-				"核查 BudgetUtilization 峰值指标，确认是超长填充洪泛还是嵌套深度超限。",
-				"长文档场景切换至流式分段 Top-K 语法岛池化，并强制保留 Review=true 标记。",
-			},
-			VerificationSteps: []string{"运行资源溢出测试确认 `Incomplete=true && Review=true && SimulatedWAFBlock=false`。"},
-			Guardrails:        []string{"严禁无限放大在线工作区内存预算导致 O(n^2) 或 OOM 风险。"},
 		}, traces
 	}
 

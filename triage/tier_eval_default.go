@@ -34,20 +34,10 @@ func (e *Engine) evaluateSingleTier(
 		// named simulation can use an independently localized witness.
 		out.SimulatedWAFBlock = out.HasProvenSpan && !pd.ContextRequired && !pd.Incomplete && !pd.Review
 	} else {
-		fields = secvec.DissectMorphemeFields(raw)
-		out.Basis = "field_proxy"
-		for _, f := range fields {
-			pd, err := e.payloadModel.DetectPayload(f.Raw)
-			if err != nil {
-				return out, err
-			}
-			out.Review = out.Review || pd.Review
-			out.Incomplete = out.Incomplete || pd.Incomplete
-			out.HasSecuritySignal = out.HasSecuritySignal || pd.Alert || pd.Review || pd.Risk >= .45
-			out.ModelAttack = out.ModelAttack || pd.Prediction.IsAttack
-			if (pd.Alert && !out.DetectorAlert) || (pd.Alert == out.DetectorAlert && float64(pd.Risk) > out.RiskScore) {
-				out.DetectorAlert, out.Family, out.RiskScore = pd.Alert, pd.Family, float64(pd.Risk)
-			}
+		var err error
+		fields, err = e.proxyHTTP(raw, &out)
+		if err != nil {
+			return out, err
 		}
 	}
 	if !out.HasProvenSpan {
@@ -127,4 +117,38 @@ func ablationSignal(w *morpheme.Workspace, v *morpheme.Semantic128, tier secvec.
 		return true
 	}
 	return tier >= secvec.AblationB5SemanticVector && v[morpheme.DimIslandMaxSalience] > 0 && v[morpheme.DimTruthConstantTrue] > 0
+}
+
+// A proxy cannot claim request-level spans or a native policy decision.
+func (e *Engine) proxyHTTP(raw []byte, out *secvec.MorphemeDecisionOutcome) ([]secvec.MorphemeHTTPField, error) {
+	fields := secvec.DissectMorphemeFields(raw)
+	out.Basis = "field_proxy"
+	winner := -1
+	for i, f := range fields {
+		pd, err := e.payloadModel.DetectPayload(f.Raw)
+		if err != nil {
+			return nil, err
+		}
+		out.Review = out.Review || pd.Review
+		out.Incomplete = out.Incomplete || pd.Incomplete
+		out.HasSecuritySignal = out.HasSecuritySignal || pd.Alert || pd.Review || pd.Risk >= .45
+		out.ModelAttack = out.ModelAttack || pd.Prediction.IsAttack
+		if (pd.Alert && !out.DetectorAlert) || (pd.Alert == out.DetectorAlert && float64(pd.Risk) > out.RiskScore) {
+			winner = i
+			out.DetectorAlert, out.Family, out.RiskScore = pd.Alert, pd.Family, float64(pd.Risk)
+		}
+	}
+	if winner >= 0 && out.DetectorAlert {
+		fields[winner].Attributed = true
+	}
+	return fields, nil
+}
+
+func (e *Engine) inspectHTTP(raw []byte) (BaselineVerdict, []secvec.MorphemeHTTPField, error) {
+	var out secvec.MorphemeDecisionOutcome
+	fields, err := e.proxyHTTP(raw, &out)
+	return BaselineVerdict{
+		Alert: out.DetectorAlert, Review: out.Review, Incomplete: out.Incomplete,
+		Family: out.Family, Risk: float32(out.RiskScore), Source: out.Basis, ModelIsAttack: out.ModelAttack,
+	}, fields, err
 }

@@ -306,3 +306,50 @@ func TestReplayRejectsPartialOrChangedInputs(t *testing.T) {
 		t.Fatal(d)
 	}
 }
+
+func TestHTTPExplanationOnlyUsesSelectedParameter(t *testing.T) {
+	eng, err := DefaultEngine()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws := morpheme.NewWorkspace()
+	deep := strings.Repeat("(", 34) + "3+7"
+	req := func(query string) CaseInput {
+		return CaseInput{Mode: "http", Expected: "benign", Input: "GET /" + query + " HTTP/1.1\r\nHost: example.test\r\nUser-Agent: " + deep + "\r\n\r\n"}
+	}
+	// A real field and a second neutral parameter. The manual contrast
+	// must be embedded as the same single value with the same codec.
+	c := req("?name=annual-report&tag=book")
+	c.Contrast = "annual-report"
+	r := eng.DiagnoseWithWorkspace(c, ws)
+	m := r.Morpheme
+	if r.Baseline.HTTPFields != 2 || m.Field == nil || m.Field.Location != "query" || m.OverflowFields != 0 ||
+		r.InputExcerpt != c.Contrast || r.InputLength != len(c.Contrast) || r.Contrast == nil || r.Contrast.Semantic128CosineSim < 0.9999 || r.Contrast.LegacyPVec2xCosineSim < 0.9999 {
+		t.Fatalf("selected %v excerpt %q, fields %d overflow %d contrast %v", m.Field, r.InputExcerpt, r.Baseline.HTTPFields, m.OverflowFields, r.Contrast)
+	}
+	if s := m.Field.WireSpan; s != nil && (s[0] < 0 || s[1] > len(c.Input) || s[1] <= s[0] || c.Input[s[0]:s[1]] != c.Contrast) {
+		t.Fatalf("invalid wire span %v", s)
+	}
+	for _, atom := range m.Atoms {
+		if atom.RawSpan[0] < 0 || atom.RawSpan[1] > r.InputLength {
+			t.Fatalf("unexpected local span %v", atom.RawSpan)
+		}
+	}
+	// Reuse must not fall back to the request line, headers or a stale field.
+	r = eng.DiagnoseWithWorkspace(req(""), ws)
+	if r.Morpheme.Field != nil || r.Morpheme.AtomsEmitted != 0 || r.Completeness.HasResourceOverflow || r.InputLength != 0 ||
+		r.Contrast != nil || r.ModelContributions.SidecarTopClass != "" || r.Recommendation.Step != Step4RequireURLHTTPContextAbstain {
+		t.Fatalf("unexpected header projection, atoms=%d step=%v", r.Morpheme.AtomsEmitted, r.Recommendation.Step)
+	}
+	// The second field cannot supply extra operands to the first one. It
+	// still must trigger review even if the selected field was complete.
+	r = eng.DiagnoseWithWorkspace(req("?tag=calm&n="+deep), ws)
+	if r.InputExcerpt != "calm" || r.Morpheme.HasOverflow || r.Morpheme.OverflowFields != 1 ||
+		!r.Completeness.HasResourceOverflow || r.Recommendation.OutcomeType != "REVIEW" || r.Contrast != nil {
+		t.Fatalf("lost overflow from other field %q count=%d outcome=%s", r.InputExcerpt, r.Morpheme.OverflowFields, r.Recommendation.OutcomeType)
+	}
+	c.Contrast = deep
+	if cmp := eng.DiagnoseWithWorkspace(c, ws).Contrast; cmp != nil {
+		t.Fatal("incomplete comparison input participated in separability")
+	}
+}

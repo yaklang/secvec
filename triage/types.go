@@ -296,8 +296,19 @@ type BaselineVerdict struct {
 	HTTPPath       string  `json:"http_path,omitempty"`
 }
 
+// FieldCoordinates identifies the single value used for an HTTP explanation.
+// WireSpan is absent for a proxy or a non-contiguous transformation.
+type FieldCoordinates struct {
+	Index      int     `json:"index"`
+	Location   string  `json:"location"`
+	WireSpan   *[2]int `json:"wire_span,omitempty"`
+	Attributed bool    `json:"attributed"`
+}
+
 // MorphemeSummary summarizes all streaming morpheme kernel observations.
 type MorphemeSummary struct {
+	Field             *FieldCoordinates     `json:"field,omitempty"`
+	OverflowFields    int                   `json:"overflow_fields,omitempty"`
 	Mode              string                `json:"mode"`
 	DerivedChanged    bool                  `json:"derived_changed"`
 	StatusIncomplete  bool                  `json:"status_incomplete"`
@@ -324,7 +335,7 @@ type MorphemeSummary struct {
 
 // TriageRecommendation states the deterministic root-cause diagnosis and remediation prescription.
 type TriageRecommendation struct {
-	OutcomeType        string            `json:"outcome_type"` // PASS, FN, FP, EXPLORATORY
+	OutcomeType        string            `json:"outcome_type"` // PASS, FN, FP, REVIEW, EXPLORATORY
 	Step               TriageStep        `json:"step"`
 	Category           RootCauseCategory `json:"category"`
 	CategoryCN         string            `json:"category_cn"`

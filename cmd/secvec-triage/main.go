@@ -23,7 +23,7 @@ func main() {
 		modeFlag        = flag.String("mode", "payload", "Input framing mode: payload | query | form | json | http")
 		expectedFlag    = flag.String("expected", "", "Expected ground-truth label: attack | benign")
 		expectedFamFlag = flag.String("expected-family", "", "Optional expected CWE/attack class (e.g. AtkSQLi, AtkCMDi)")
-		contrastFlag    = flag.String("contrast", "", "Optional manual minimal-edit opposite-class counterpart")
+		contrastFlag    = flag.String("contrast", "", "Optional minimal-edit counterpart (a field value in HTTP mode)")
 		autoContrast    = flag.Bool("auto-contrast", true, "Automatically retrieve minimal-diff positive/negative twins from authorized train corpus")
 		maxCasesFlag    = flag.Int("max-cases", 0, "Optional maximum cases to read from -jsonl (0 = all)")
 		strideFlag      = flag.Int("stride", 1, "Optional deterministic sampling stride for -jsonl (1 = every row)")

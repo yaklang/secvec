@@ -169,6 +169,38 @@ func DissectMorphemeFields(raw []byte) []MorphemeHTTPField {
 	return out
 }
 
+// InspectMorphemeFields selects the attributed value or, for exploration,
+// the most salient single value. In the latter case Attributed stays false.
+// All offsets in the returned workspace are relative to the selected Raw.
+// Every field has a separate transport scope and contributes to the overflow
+// count, even if a different field wins. The returned workspace may be scratch.
+func InspectMorphemeFields(fields []MorphemeHTTPField, cfg morpheme.Config, scratch *morpheme.Workspace) (selected *MorphemeHTTPField, view *morpheme.Workspace, overflows int) {
+	if scratch == nil {
+		scratch = morpheme.NewWorkspace()
+	}
+	if len(fields) == 0 {
+		scratch.Scan(nil, cfg)
+		return nil, scratch, 0
+	}
+	var best float32
+	for i := range fields {
+		if scratch == nil {
+			scratch = morpheme.NewWorkspace()
+		}
+		f := &fields[i]
+		f.ScanInto(scratch, cfg)
+		if scratch.Status.HasOverflow() {
+			overflows++
+		}
+		score := scratch.ProjectVector()[morpheme.DimIslandMaxSalience]
+		if selected == nil || f.Attributed || !selected.Attributed && score > best {
+			view, scratch = scratch, view
+			selected, best = f, score
+		}
+	}
+	return
+}
+
 // ScanInto runs precisely one declared transport view for this value.
 // The explicit barrier flushes pending delimiters and decoder state.
 func (f MorphemeHTTPField) ScanInto(w *morpheme.Workspace, cfg morpheme.Config) {

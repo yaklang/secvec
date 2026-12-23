@@ -61,6 +61,13 @@ func RenderSingleReport(w io.Writer, rep TriageReport) {
 	if rep.Morpheme.Mode == "http" {
 		fmt.Fprintf(w, "    HTTP Context          : %s %s (Dissected Fields=%d with TransportBoundary isolation)\n",
 			rep.Baseline.HTTPMethod, rep.Baseline.HTTPPath, rep.Baseline.HTTPFields)
+		if f := rep.Morpheme.Field; f != nil {
+			fmt.Fprintf(w, "    Field %d (%s), attributed=%t, field-relative offsets", f.Index, f.Location, f.Attributed)
+			if f.WireSpan != nil {
+				fmt.Fprintf(w, ", wire=[%d,%d)", f.WireSpan[0], f.WireSpan[1])
+			}
+			fmt.Fprintln(w)
+		}
 	}
 	for _, d := range cp.Diagnostics {
 		fmt.Fprintf(w, "    * %s\n", d)
@@ -213,7 +220,7 @@ func RenderBatchReport(w io.Writer, rep BatchDiagnosisReport, showIndividual boo
 	fmt.Fprintf(w, " SecVec Batch FP/FN Root-Cause Clustering & ROI Optimization Plan\n")
 	fmt.Fprintf(w, "================================================================================\n")
 	fmt.Fprintf(w, " Total Evaluated : %d cases (Elapsed: %.2f ms | %.1f us/sample)\n", rep.TotalCases, rep.ElapsedMs, rep.PerSampleUs)
-	fmt.Fprintf(w, " Verdict Summary : PASS=%d | Total Errors=%d (FN=%d, FP=%d)\n", rep.PassCount, rep.TotalErrors, rep.FNCount, rep.FPCount)
+	fmt.Fprintf(w, " Verdict Summary : PASS=%d | REVIEW=%d | Total Errors=%d (FN=%d, FP=%d)\n", rep.PassCount, rep.ByOutcome["REVIEW"], rep.TotalErrors, rep.FNCount, rep.FPCount)
 	fmt.Fprintf(w, " Cluster Summary : %d errors -> %d root-cause clusters (Compression=%.2fx, Reduction=%.1f%%)\n",
 		rep.TotalErrors, rep.ClusterCount, rep.CompressionRatio, rep.ClusterReductionPct)
 	fmt.Fprintf(w, " Cross-Family    : %d clusters unify >=2 attack families | Top-3 Cover=%.1f%% | Top-5 Cover=%.1f%%\n",
