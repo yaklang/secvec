@@ -492,6 +492,9 @@ func pairedBrowserFragment(b []byte) bool {
 // Transport normalization can fold the case of a Base64 alphabet.
 // Recover its original spelling only for one full query/form field.
 func encodedParameterProof(raw []byte) scalarProof {
+	if encodedBrowserDocument(raw, true) {
+		return scalarProof{ClassXSS, "encoded_document"}
+	}
 	if len(raw) < 8 || len(raw) > 3*344 || bytes.IndexByte(raw, '+') >= 0 {
 		return scalarProof{}
 	}

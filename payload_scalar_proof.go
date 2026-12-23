@@ -62,13 +62,16 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 		return false
 	}
 	b = browserSpace(b)
-	return sliceHasPrefixASCII(b, "new") && len(b) > 3 && trimWSLUT[b[3]] || sliceHasPrefixASCII(b, "javascript:")
+	return sliceHasPrefixASCII(b, "new") && len(b) > 3 && trimWSLUT[b[3]] || sliceHasPrefixASCII(b, "javascript:") || sliceHasPrefixASCII(b, "vbscript:")
 }
 
 // Most normalized views only fold letter case. All browser token names
 // are compared in ASCII, so those tracks need just one verification.
 func scalarTrackProof(raw []byte, sc *ragel.Scratch) (scalarProof, ragel.TrackKind) {
 	st := &sc.Stats
+	if encodedBrowserDocument(raw, false) {
+		return scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
+	}
 	if p := encodedScalar(raw); p.family != "" {
 		return p, ragel.TrackDecoded
 	}
@@ -138,6 +141,9 @@ func nativeProgramPath(b []byte) bool {
 }
 
 func proveScalar(b []byte) scalarProof {
+	if len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
+		return scalarProof{ClassXSS, "script_destination"}
+	}
 	if transferReceiver(b) {
 		return scalarProof{ClassCMDi, "transfer_pipeline"}
 	}
@@ -170,6 +176,9 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 		return true
 	}
 	p, tr := scalarTrackProof(s.bytes, s.ws.sc)
+	if p.family == "" && st.URLEncBytes > 0 && encodedBrowserDocument(s.bytes, true) {
+		p, tr = scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
+	}
 	if p.family == "" {
 		return false
 	}
