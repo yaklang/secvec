@@ -21,7 +21,8 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
 		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
 		"tar", "git", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
-		"tee", "ffmpeg", "LD_", "DYLD_", "PYTHONPATH=", "PATH=")
+		"tee", "ffmpeg", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
+		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=")
 	// Very short prefixes often start ordinary identifiers or paths.
 	// Let the trie consume the separator before waking the reducer.
 	// The action accounts for that separator exactly once.
@@ -90,17 +91,18 @@ const (
 )
 
 type launchState struct {
-	result            ragel.RegID
-	start             int
-	phase             launchPhase
-	program           string
-	role              int32
-	quote             byte
-	wrapped           bool
-	closed            bool
-	output, outputEnd uint16
-	script            inlineCall
-	args              launchArgs
+	result                ragel.RegID
+	start                 int
+	phase                 launchPhase
+	program               string
+	role                  int32
+	quote                 byte
+	wrapped               bool
+	closed                bool
+	output, outputEnd     uint16
+	settingAt, settingEnd uint16
+	script                inlineCall
+	args                  launchArgs
 }
 
 func (s *launchState) Reset() { *s = launchState{result: s.result} }
@@ -165,6 +167,10 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	}
 	switch ch {
 	case '\'', '"':
+		if i != s.start && s.phase == launchProgram && b[i-1] == '=' && settingName(b[s.start:i-1]) {
+			s.quote = ch
+			return true
+		}
 		if i != s.start && !(s.phase == launchArguments && (ch == '"' && (b[i-1] == ':' || b[i-1] == '=') ||
 			s.args.posix && b[i-1] == '=')) {
 			return false
@@ -213,9 +219,19 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 }
 
 func (s *launchState) OnEOF(c *ragel.ActionCtx) {
-	if s.phase != launchRejected && s.complete(c.TrackBytes()) && s.validSource(c.RawInput()) {
-		c.SetReg(s.result, s.role)
+	if s.phase == launchRejected || !s.complete(c.TrackBytes()) {
+		return
 	}
+	if s.settingEnd != 0 {
+		if c.Track() == ragel.TrackRaw {
+			if !s.validSource(c.RawInput()) {
+				return
+			}
+		} else if !s.settingSource(c) {
+			return
+		}
+	}
+	c.SetReg(s.result, s.role)
 }
 
 func (s *launchState) complete(b []byte) bool {
@@ -238,13 +254,16 @@ func (s *launchState) complete(b []byte) bool {
 }
 
 func (s *launchState) validSource(raw []byte) bool {
-	return !s.args.posix || (s.args.name != "loader" && s.args.name != "python_path") || originalSetting(raw)
+	if s.settingEnd == 0 {
+		return true
+	}
+	return int(s.settingEnd) <= len(raw) && originalSetting(raw[s.settingAt:s.settingEnd])
 }
 
 // Transport decoders may produce a literal value distinct from both
 // search tracks. Use exactly the same grammar, including EOF checks.
 func completeLaunchBytes(b []byte) bool {
-	if len(b) < 6 || len(b) > 512 || !isASCIIAlphaByte(b[0]) && b[0] != '/' {
+	if len(b) < 6 || len(b) > 512 || !isASCIIAlphaByte(b[0]) && b[0] != '/' && b[0] != '_' {
 		return false
 	}
 	var s launchState
@@ -382,6 +401,9 @@ func (s *launchState) word(b, w []byte) bool {
 		switch string(programBase(w)) {
 		case "nc", "ncat", "netcat":
 			s.phase = launchHost
+			return true
+		}
+		if (!s.wrapped || s.program == "env") && s.beginSetting(w) {
 			return true
 		}
 		if !s.wrapped && s.beginTool(w) {

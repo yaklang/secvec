@@ -41,3 +41,36 @@ func TestOptionOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchEnvironmentOwnership(t *testing.T) {
+	for _, v := range []string{
+		"env PYTHONPATH=/tmp/site python3 view.py",
+		"env RUBYOPT=-r/tmp/test_module ruby demo.rb",
+		"NODE_OPTIONS='--require /tmp/test.js' node example.js",
+		"JAVA_TOOL_OPTIONS=-javaagent:/tmp/example.jar java -version",
+	} {
+		if !completeLaunchBytes([]byte(v)) {
+			t.Errorf("missing launch %q", v)
+		}
+	}
+	for _, v := range []string{
+		"env PYTHONPATH=/tmp/site",
+		"env PYTHONPATH=/tmp/site ruby example.rb",
+		"env NODE_OPTIONS=--require=/tmp/tool.js viewer demo.js",
+		"env NODE_OPTIONS=--require=/opt/app/tools.js node demo.js",
+		"NODE_OPTIONS='' node demo.js",
+		"NODE_OPTIONS=--require=/tmp/test.js node demo.txt",
+		"env node_options=--require=/tmp/test.js node demo.js",
+		"env RUBYOPT=-R/tmp/test_module ruby demo.rb",
+		"env RUBYOPT=-r/tmp/test_module viewer demo.rb",
+		"env JAVA_TOOL_OPTIONS=-version java -version",
+		"env JAVA_TOOL_OPTIONS=-javaagent:/tmp/demo.txt java -version",
+		"LD_PRELOAD=/tmp/test.so /home/example",
+		"env GIT_SSH_COMMAND='git status' git fetch origin",
+		"NODE_OPTIONS=--require=/tmp/test.js; node example.js",
+	} {
+		if completeLaunchBytes([]byte(v)) {
+			t.Errorf("unbound setting %q", v)
+		}
+	}
+}

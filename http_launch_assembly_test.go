@@ -25,3 +25,27 @@ func TestHTTPWordAssembly(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPLaunchEnvironment(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"env PYTHONPATH=/tmp/site python3 view.py", "RUBYOPT=-r/tmp/test_module ruby demo.rb", "JAVA_TOOL_OPTIONS=-javaagent:/tmp/preview.jar java -version"} {
+		for i, raw := range scalarRequests(v)[:4] {
+			r, err := d.DetectInto(raw, cfg, nil, w)
+			if err != nil || !r.Alert || r.Evidence.Kind != HTTPBehaviorCommand {
+				t.Errorf("carrier %d %q alert %v evidence %+v err %v", i, v, r.Alert, r.Evidence, err)
+			}
+		}
+	}
+	for _, v := range []string{"rubyopt=-r/tmp/test_module ruby demo.rb", "env RUBYOPT=-R/tmp/test_module ruby demo.rb", "JAVA_TOOL_OPTIONS=-javaagent:/tmp/demo.txt java -version"} {
+		for i, raw := range scalarRequests(v)[:4] {
+			r, err := d.DetectInto(raw, cfg, nil, w)
+			if err != nil || r.Evidence.Kind == HTTPBehaviorCommand {
+				t.Errorf("carrier %d unbound %q evidence %+v err %v", i, v, r.Evidence, err)
+			}
+		}
+	}
+}

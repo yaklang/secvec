@@ -5,35 +5,6 @@ func stagedFile(w []byte) bool {
 		operandStarts(w, "/dev/shm/")) && w[len(w)-1] != '/'
 }
 
-// The search track folds case. An environment variable must still
-// have its original case-sensitive spelling in this argument, allowing
-// one percent escape per byte. Never promote a lower-case setting.
-func originalSetting(b []byte) bool {
-	for i := 0; i <= 24 && len(b) > 0; i++ {
-		c := b[0]
-		b = b[1:]
-		if c == '%' {
-			if len(b) < 2 {
-				return false
-			}
-			hi, x := hexNibble(b[0])
-			lo, y := hexNibble(b[1])
-			if !x || !y {
-				return false
-			}
-			c = hi<<4 | lo
-			b = b[2:]
-		}
-		if c == '=' {
-			return i > 0
-		}
-		if c != '_' && (c < 'A' || c > 'Z') {
-			return false
-		}
-	}
-	return false
-}
-
 func (s *launchState) beginTool(w []byte) bool {
 	if operandStarts(w, "/usr/bin/") {
 		w = w[9:]
@@ -73,29 +44,7 @@ func (s *launchState) beginTool(w []byte) bool {
 	case "tclsh":
 		name = "tcl"
 	default:
-		k, v, ok := takeOperand(w, '=')
-		if !ok {
-			return false
-		}
-		switch {
-		case eqFoldASCII(k, "LD_PRELOAD"), eqFoldASCII(k, "DYLD_INSERT_LIBRARIES"):
-			if !stagedFile(v) || !fileType(v, ".so", ".dylib") {
-				return false
-			}
-			name = "loader"
-		case eqFoldASCII(k, "PATH"), eqFoldASCII(k, "PYTHONPATH"), eqFoldASCII(k, "LD_LIBRARY_PATH"), eqFoldASCII(k, "DYLD_LIBRARY_PATH"):
-			dir, _, _ := takeOperand(v, ':')
-			if !stagedFile(dir) && string(dir) != "/tmp" && string(dir) != "/var/tmp" {
-				return false
-			}
-			if eqFoldASCII(k, "PYTHONPATH") {
-				name = "python_path"
-			} else {
-				name = "loader"
-			}
-		default:
-			return false
-		}
+		return false
 	}
 	s.args.name, s.args.posix = name, true
 	s.phase, s.role = launchArguments, launchCommand
@@ -122,10 +71,8 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 		return false
 	case "cat":
 		return n == 1 && accessFile(last)
-	case "loader":
-		return n == 1 && shellOperation(w[0])
-	case "python_path":
-		return n == 2 && launchExecutable(w[0]) == "python" && fileType(last, ".py")
+	case "loader", "shared_library", "python_path", "node_module", "ruby_module", "java_agent", "bash_startup", "git_ssh":
+		return settingAction(a.name, w)
 	case "expect":
 		return n == 2 && string(w[0]) == "-c" && tclCommand(last)
 	case "tar", "git":
