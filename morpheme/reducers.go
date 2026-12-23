@@ -661,6 +661,13 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 	// 4. Open Brackets: '(', '[', '{', '{{', '$(', '${'
 	if atom.Kind == AtomBracketOpen {
 		callee := false
+		// A completed scalar header precedes its own block. Finish it
+		// before the brace takes the last operand. A call or group may
+		// still own the block, as in a function declaration.
+		if atom.Roles == RoleBraceOpen && sr.depth >= 3 && sr.stack[sr.depth-1].itemKind == stkOperand &&
+			sr.stack[sr.depth-1].compKind == CompNone && sr.stack[sr.depth-2].itemKind == stkOperator {
+			w.reduceStackAbove(laneIdx, findTopBarrierIndex(sr), 1, notifyObservers)
+		}
 		// Bind a qualified owner before arguments or a subscript. Each
 		// owner can share a frame with its opening delimiter.
 		if sr.depth >= 3 && sr.stack[sr.depth-2].roles&RoleMemberAccess != 0 &&

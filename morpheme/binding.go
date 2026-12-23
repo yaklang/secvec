@@ -251,12 +251,16 @@ func (ln *laneState) prepareShift(node *exprStackNode) {
 		if prev.itemKind != stkOperator {
 			return
 		}
-		// A wildcard qualifier immediately before a dot is an owner,
-		// not a pending product. Keep numeric and other infix operands
-		// intact. Completed selectors separated by space are siblings.
-		if node.op == OpDot && prev.roles&RoleWildcard != 0 && prev.rawEnd == node.rawStart &&
-			(d == 1 || s.stack[d-2].itemKind != stkOperand || prev.before&(BoundWhitespace|BoundLineBreak) != 0) {
-			prev.itemKind, prev.op, prev.roles = stkOperand, OpNone, RoleWildcard
+		// A wildcard or an arithmetic word immediately qualifying a
+		// member can own the selector. A decimal fraction is already a
+		// number atom. Only punctuation needs a separate left-edge check.
+		owner := prev.roles & RoleWildcard
+		if prev.roles&(RoleKeyword|RoleArithOp) == RoleKeyword|RoleArithOp {
+			owner = RoleIdentifier
+		}
+		if node.op == OpDot && owner != 0 && prev.rawEnd == node.rawStart &&
+			(owner == RoleIdentifier || d == 1 || s.stack[d-2].itemKind != stkOperand || prev.before&(BoundWhitespace|BoundLineBreak) != 0) {
+			prev.itemKind, prev.op, prev.roles = stkOperand, OpNone, owner
 			if d > 1 && s.stack[d-2].itemKind == stkOperand {
 				s.stack[d-2] = *prev
 				s.depth--
@@ -287,6 +291,8 @@ func matchesCloser(open, close RoleMask) bool {
 // has no pending expression. Keep the outer delimiter as a single
 // source prefix on the child's frame. This is not recursive: a frame can
 // own at most one such prefix, never a call, list or pending operator.
+// Loose siblings invalidate a parenthesized constant. A plain brace
+// cannot export a constant, so it needs no loose-operand marker.
 type recordPrefix struct {
 	start, end, key                   uint32
 	member, lowConf, decoded, inFence bool
@@ -296,7 +302,7 @@ func (s *shiftReduceState) foldRecordPath(child *exprStackNode) {
 	parent := &s.stack[s.depth-1]
 	if (child.op != OpColonKV && child.op != OpNone) || child.roles != RoleBraceOpen || parent.itemKind != stkOpenDelim ||
 		parent.roles != RoleBraceOpen || parent.member && parent.op != OpColonKV ||
-		parent.argCount != 0 || parent.looseOperand || parent.parent.end != 0 ||
+		parent.argCount != 0 || parent.parent.end != 0 ||
 		parent.fieldID != child.fieldID || parent.scopeID+1 != child.scopeID {
 		return
 	}

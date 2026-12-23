@@ -494,3 +494,74 @@ func TestNegationAndHyphenatedNames(t *testing.T) {
 		t.Error("genuine unary nesting must report overflow")
 	}
 }
+
+// A child of a brace block may follow several sibling names or a
+// completed condition. Neither consumes an argument frame of its own.
+func TestCompletedBlockHeadersAreLocal(t *testing.T) {
+	w := NewWorkspace()
+	for _, tc := range []struct {
+		head  string
+		depth int
+	}{
+		{" first second child {", 19},
+		{" state.phase == current {", 9},
+	} {
+		s := strings.Repeat(tc.head, tc.depth) + " total + 1 " + strings.Repeat("} ", tc.depth)
+		for _, chunk := range []int{1, len(s)} {
+			w.Reset(DefaultConfig())
+			for i := 0; i < len(s); i += chunk {
+				w.FeedChunk([]byte(s[i:min(i+chunk, len(s))]))
+			}
+			w.Finish()
+			if w.Status.HasOverflow() || w.EffectiveFragments().Has(FragUnmatchedDelimiter) {
+				t.Errorf("header %q depth %d status %d fragments %x", tc.head, tc.depth, w.Status, w.EffectiveFragments())
+			}
+			count := 0
+			for _, c := range w.EffectiveComposites() {
+				if c.Kind != CompGroupExpr {
+					continue
+				}
+				count++
+				if c.Truth == TruthConstantTrue || c.Truth == TruthConstantFalse || int(c.RawStart) != (tc.depth-count+1)*len(tc.head)-1 || int(c.RawEnd) != len(s)-1-2*(tc.depth-count) {
+					t.Fatalf("header %q group %d invalid span or leaked truth %+v", tc.head, count, c)
+				}
+			}
+			if count != tc.depth {
+				t.Errorf("header %q closed %d of %d blocks", tc.head, count, tc.depth)
+			}
+		}
+	}
+}
+
+func TestQualifiedWordOperatorsStayLocal(t *testing.T) {
+	w := NewWorkspace()
+	for _, part := range []string{"div.item ", "mod.element ", "div.item%20", "mod.element%20"} {
+		input := []byte(strings.Repeat(part, 40))
+		cfg := DefaultConfig()
+		cfg.Mode = ModeQuery
+		w.Reset(cfg)
+		for i := range input {
+			w.FeedChunk(input[i : i+1])
+		}
+		w.Finish()
+		if w.Status.HasOverflow() {
+			t.Errorf("qualified names %q overflow depth %d", part, w.Ledger.PeakStackDepth)
+		}
+		members := 0
+		for _, c := range w.EffectiveComposites() {
+			if c.Kind == CompMemberAccess {
+				members++
+			}
+		}
+		if members == 0 {
+			t.Errorf("no qualified names for %q", part)
+		}
+	}
+	for _, s := range []string{"8 div 2 = 4", "8div.5=16", "11 mod 3 = 2", "8 / 2 = 4", "11 % 3 = 2"} {
+		w.Scan([]byte(s), DefaultConfig())
+		cs := w.EffectiveComposites()
+		if len(cs) == 0 || cs[len(cs)-1].Truth != TruthConstantTrue {
+			t.Errorf("lost infix arithmetic %q", s)
+		}
+	}
+}
