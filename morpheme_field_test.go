@@ -1214,3 +1214,46 @@ func TestMorphemeEscapedFormScope(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeAuthorityOwnership(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range []string{"role=viewer&page=4&role=administrator", "isAdmin=false&isAdmin=true", "admin=1&admin=0"} {
+		for _, mode := range []string{"http", "query", "form", "json", "native"} {
+			const pre = "lang=en&"
+			var req, span []byte
+			if mode == "native" {
+				body := pre + pair + "&label=ok"
+				req = []byte(fmt.Sprintf("POST / HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+				span = []byte(pair[strings.LastIndexByte(pair, '=')+1:])
+			} else {
+				req, _ = islandRequest(t, mode, pre+pair+"&label=ok")
+				_, span = islandRequest(t, mode, pair)
+			}
+			r, sh, result, e := d.ShadowResultInto(req, cfg, nil, w, HTTPInputComplete)
+			ev := result.Evidence
+			if e != nil || !r.Alert || r.Review || r.Incomplete || result.Family != ClassHPP || sh.WouldBlock() ||
+				result.Uncertainty&RequiresFieldContext == 0 || !ev.Localized || ev.Start < 0 || ev.End > len(req) || ev.End <= ev.Start ||
+				!bytes.Equal(req[ev.Start:ev.End], span) {
+				t.Errorf("mode=%s pair=%q alert=%t family=%s location=%d..%d review=%t block=%t error=%v", mode, pair, r.Alert, result.Family, ev.Start, ev.End, r.Review, sh.WouldBlock(), e)
+			}
+		}
+	}
+	for _, tc := range [][2]string{
+		{"role=reader", "role=administrator"}, {"admin=0", "admin=1"},
+		{"role=viewer&Role=administrator", ""}, {"role=viewer&role=reader", ""},
+		{"admin=1&admin=true", ""}, {"role=reader&role=administrator&role[]=viewer", ""},
+		{"user=reader&user=administrator", ""}, {"tag=viewer&tag=administrator", ""},
+		{"is_admin=0&is_admin=unknown", ""}, {"role=reader&role='administrator'", ""}, {"admin=0&admin=1&unfinished", ""},
+		{"", "is_admin=false&is_admin=false"},
+	} {
+		req := []byte(fmt.Sprintf("POST /form?%s HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", tc[0], len(tc[1]), tc[1]))
+		r, sh, result, e := d.ShadowResultInto(req, cfg, nil, w, HTTPInputComplete)
+		if e != nil || r.Alert && result.Family == ClassHPP || sh.WouldBlock() {
+			t.Errorf("crossed setting boundary %q family=%s", tc, result.Family)
+		}
+	}
+}

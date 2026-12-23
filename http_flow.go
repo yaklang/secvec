@@ -2357,8 +2357,8 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			}
 		}
 	}
-	if track && indexes.replacement > 0 {
-		pb.regions.indexReplacement = indexes.replacement
+	if track {
+		pb.regions.indexReplacement = indexes.selectedReplacement()
 	}
 	return count
 }

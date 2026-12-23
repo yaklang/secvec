@@ -105,7 +105,9 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
 	const brackets = 1<<('['-64) | 1<<(']'-64)
 	const assignments = 1<<'&' | 1<<'='
-	g.indexed = g.indexed || hi&brackets == brackets && mask&assignments == assignments
+	// Flat assignments already pass through the dispatch gate. An
+	// embedded multivalue record still needs a separate role proof.
+	g.indexed = g.indexed || (hi&brackets == brackets || g.dispatch) && mask&assignments == assignments
 	// Only admit a possible whole object. Neither the byte masks
 	// nor the presence of two members establish a duplicate.
 	const record = 1<<'"' | 1<<':' | 1<<','
@@ -318,10 +320,47 @@ func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDeci
 // values. Their consequence depends on the consumer accepting an
 // assignment list. Neither a probability nor a block is implied.
 func assignmentDecision(w *morpheme.Workspace) islandDecision {
-	if pair, ok := w.IndexedRewrite(); ok {
+	writes := w.AssignmentRewrites()
+	if pair := writes.Indexed; pair.RawEnd != 0 {
 		return islandDecision{start: pair.RawStart, end: pair.RawEnd, decoded: pair.View != morpheme.ViewRaw, contextual: true, recover: true, family: ClassHPP}
 	}
+	for i := 0; i < writes.ScalarCount(); i++ {
+		key, older, newer := writes.Scalar(i)
+		k, nk := w.AssignmentValue(key)
+		x, nx := w.AssignmentValue(older)
+		y, ny := w.AssignmentValue(newer)
+		if authorityConflict(k[:nk], x[:nx], y[:ny]) {
+			return islandDecision{start: key.RawStart, end: newer.RawEnd, decoded: newer.View != morpheme.ViewRaw,
+				contextual: true, recover: true, family: ClassHPP}
+		}
+	}
 	return islandDecision{}
+}
+
+// Only an explicit change in the authority conveyed by a single-valued
+// setting can disambiguate a scalar rewrite. Multi-select and user lists
+// may legitimately repeat. Neither side establishes which value wins.
+func authorityConflict(name, a, b []byte) bool {
+	// Both the native framer and the embedded record must supply
+	// bare scalars. Quoted HTTP values have separate semantics.
+	if len(a) == 0 || len(b) == 0 || a[0] == '"' || a[0] == '\'' || b[0] == '"' || b[0] == '\'' {
+		return false
+	}
+	role := argumentMember(name)
+	if privilegedMember(role, a) {
+		a, b = b, a
+	} else if !privilegedMember(role, b) {
+		return false
+	}
+	// The other side must convey an explicit lower privilege.
+	switch role {
+	case accessRoleMember:
+		return eqFoldASCII(a, "user") || eqFoldASCII(a, "guest") || eqFoldASCII(a, "member") ||
+			eqFoldASCII(a, "reader") || eqFoldASCII(a, "viewer")
+	case adminMember, isAdminMember:
+		return eqFoldASCII(a, "false") || string(a) == "0"
+	}
+	return false
 }
 
 // The effect of a closed symbolic call depends on its interpreter.

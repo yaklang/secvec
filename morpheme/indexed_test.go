@@ -105,3 +105,55 @@ func TestIndexOrderBoundsAndIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestScalarRebindingsRemainFieldLocal(t *testing.T) {
+	w := NewWorkspace()
+	const field = "lang=fr&color=red&page=4&color=blue&item=1&item=0"
+	for _, mode := range []InputMode{ModePayload, ModeForm, ModeQuery, ModeJSON} {
+		cfg := DefaultConfig()
+		cfg.Mode = mode
+		cfg.DeclaredOnly = mode != ModePayload
+		wire := field
+		if mode == ModeQuery || mode == ModeForm {
+			wire = url.QueryEscape(field)
+		}
+		for j := 0; j <= len(wire); j++ {
+			w.Reset(cfg)
+			w.FeedChunk([]byte(wire[:j]))
+			w.FeedChunk([]byte(wire[j:]))
+			if cfg.DeclaredOnly {
+				w.InsertTransportBoundary()
+			}
+			w.Finish()
+			got := w.AssignmentRewrites()
+			if got.ScalarCount() != 2 || got.Indexed.RawEnd != 0 {
+				t.Fatalf("mode=%d split=%d count=%d", mode, j, got.ScalarCount())
+			}
+			for i, want := range [][3]string{{"color", "red", "blue"}, {"item", "1", "0"}} {
+				key, older, newer := got.Scalar(i)
+				for q, a := range []Atom{key, older, newer} {
+					b, n := w.AssignmentValue(a)
+					if string(b[:n]) != want[q] {
+						t.Fatalf("value %d/%d mode=%d", i, q, mode)
+					}
+				}
+			}
+		}
+	}
+	for _, s := range []string{"x=1&x=1", "x=1&X=2", "x=1&x=2&x[]=z", "x=1&x=2&open", "x=1&x=2&&y=7", "x=01&x=1", "x=1&x=2&", "x=1&x=2%00"} {
+		w.Scan([]byte(s), DefaultConfig())
+		list := w.AssignmentRewrites()
+		if list.ScalarCount() != 0 {
+			t.Errorf("invalid pair from %q", s)
+		}
+	}
+	w.Reset(DefaultConfig())
+	w.FeedChunk([]byte("x=one&"))
+	w.InsertTransportBoundary()
+	w.FeedChunk([]byte("x=two"))
+	w.Finish()
+	list := w.AssignmentRewrites()
+	if list.ScalarCount() != 0 {
+		t.Error("scalar evidence spanned two fields")
+	}
+}

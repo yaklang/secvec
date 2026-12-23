@@ -1015,3 +1015,30 @@ func TestMorphemeGuardedApplicationRole(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeScalarAuthorityPayload(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		term  string
+		alert bool
+	}{
+		{"role=viewer&page=4&role=administrator", true},
+		{"isAdmin=false&isAdmin=true", true},
+		{"admin=1&admin=0", true},
+		{"admin=true&admin=1", false},
+		{"role=reader&role=viewer", false},
+		{"user=reader&user=administrator", false},
+		{"color=red&color=blue", false},
+		{"role=reader&Role=administrator", false},
+		{"admin=1&admin=0&admin[]=1", false},
+	} {
+		r, e := m.DetectPayloadResultWithCandidates([]byte(tc.term), PayloadResultOptions{})
+		if e != nil || r.Alert != tc.alert || tc.alert && (r.Family != ClassHPP ||
+			r.Uncertainty&RequiresFieldContext == 0 || r.Evidence.Start != 0 || r.Evidence.End != len(tc.term) || len(r.Candidates) != 0) {
+			t.Errorf("term=%q alert=%t family=%s err=%v", tc.term, r.Alert, r.Family, e)
+		}
+	}
+}

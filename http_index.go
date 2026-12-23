@@ -69,6 +69,8 @@ type indexedParams struct {
 	order              morpheme.IndexOrder
 	names              [morpheme.MaxSymbolSlots]string
 	count, replacement int
+	setting            uint8
+	settingAt          int
 }
 
 func (a *indexedParams) record(k *httpKeyState, b *httpParamBatch, i int, seen segmentFlags) bool {
@@ -92,7 +94,25 @@ func (a *indexedParams) record(k *httpKeyState, b *httpParamBatch, i int, seen s
 	if ok && prev >= 0 && a.replacement == 0 && b.slots[prev].value != f.value {
 		a.replacement = i + 1
 	}
+	if ok && kind == morpheme.IndexScalar && a.setting == 0 {
+		if first, known := a.order.FirstScalar(owner); known && first != i &&
+			authorityConflict([]byte(root), b.rawSlices[first], b.rawSlices[i]) {
+			a.setting, a.settingAt = owner, i+1
+		}
+	}
 	return ok
+}
+
+// Publish a scalar pair only if it stayed scalar through the last key.
+// Existing indexed evidence has priority over contextual alternatives.
+func (a *indexedParams) selectedReplacement() int {
+	if a.replacement != 0 {
+		return a.replacement
+	}
+	if _, ok := a.order.FirstScalar(a.setting); ok {
+		return a.settingAt
+	}
+	return 0
 }
 
 func (a *indexedParams) identity(s string) uint8 {
