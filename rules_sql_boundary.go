@@ -195,7 +195,8 @@ func sqlOperationLead(p []byte) bool {
 func interruptedTransport(raw []byte) bool {
 	buf := numericViewPool.Get().(*[maxNumericView]byte)
 	n, _, ok := decodePercentIntoMasked(raw, buf[:])
-	ok = ok && (interruptedSQL.Match(buf[:n]) || mixedQuery(buf[:n]))
+	ok = ok && (interruptedSQL.Match(buf[:n]) || mixedQuery(buf[:n]) || splitProjection(buf[:n]) ||
+		decodedSplitProjection(buf[:n]))
 	clear(buf[:n])
 	numericViewPool.Put(buf)
 	return ok

@@ -67,3 +67,27 @@ func TestSQLDocumentPredicates(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLSeparatedKeywords(t *testing.T) {
+	for _, sep := range []string{"/**/", "/*gap*/", "\n"} {
+		s := "5 u" + sep + "nion sele" + sep + "ct quantity"
+		if !splitProjection([]byte(s)) {
+			t.Error("missing bound projection", sep)
+		}
+		for _, v := range []string{s + " footer", strings.Replace(s, sep, " ", 1), strings.Replace(s, sep, "/*open", 1), s + "() more"} {
+			if splitProjection([]byte(v)) {
+				t.Error("invalid token boundary", v)
+			}
+		}
+	}
+	for _, pair := range []struct {
+		s    string
+		want bool
+	}{
+		{"32\rAND\r75>13", true}, {"4\ror\n7=8", false}, {"4\r\nor\r\n7=8", false}, {"5 OR\n89=12", false}, {"5\ror\r4=3 qty", false},
+	} {
+		if carriageReturnPredicate([]byte(pair.s)) != pair.want {
+			t.Errorf("wrong separator decision %q", pair.s)
+		}
+	}
+}

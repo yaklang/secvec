@@ -21,6 +21,14 @@ func fieldInterruption(raw []byte) (proof scalarProof, start, end int) {
 	if i < 128 || i >= len(raw) {
 		return
 	}
+	if longest >= 128 && (raw[i] == ' ' || raw[i] == '\t') {
+		for i < len(raw) && (raw[i] == ' ' || raw[i] == '\t') {
+			i++
+		}
+		if i == len(raw) || raw[i] != '\'' && raw[i] != '"' {
+			return
+		}
+	}
 	switch raw[i] {
 	case ';', '|', '&':
 		// A short trailing column like "id" is ambiguous after an
@@ -40,8 +48,16 @@ func fieldInterruption(raw []byte) (proof scalarProof, start, end int) {
 				continue
 			}
 			head := trimScalar(b[:j])
-			if len(head) < 6 || head[len(head)-1] != b[0] || !interruptedSQL.Match(b[:j+2]) {
+			if len(head) < 6 || !interruptedSQL.Match(b[:j+2]) {
 				return
+			}
+			if head[len(head)-1] != b[0] {
+				// A string example can end at the surrounding quote.
+				// This branch requires two complete decimal operands.
+				s := sqlScalarReader{p: head[1:]}
+				if !(s.take("or") || s.take("and") || s.take("xor")) || !s.ordinal() || !s.comparison() || !s.ordinal() || len(s.p) > 0 {
+					return
+				}
 			}
 			for _, c := range b[j+2:] {
 				if !sqlNameByte(c) && c != ' ' && c != '\t' {

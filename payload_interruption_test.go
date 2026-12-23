@@ -42,3 +42,19 @@ func TestFieldInterruptionRequiresBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestPaddedNumericField(t *testing.T) {
+	prefix := strings.Repeat("z", 4096) + " \t"
+	for _, op := range []string{"=", "<>", "!="} {
+		raw := []byte(prefix + "' AND 8" + op + "19 -- footer")
+		p, start, end := fieldInterruption(raw)
+		if p.family != ClassSQLi || start != len(prefix) || end != len(raw)-len(" footer") {
+			t.Errorf("unbound range %d..%d for %s", start, end, op)
+		}
+	}
+	for _, tail := range []string{"\n' AND 8=9 -- ", "' OR 'a'='2 -- ", "' AND 8=9", "' OR 9=12 -- end\nmore"} {
+		if p, _, _ := fieldInterruption([]byte(prefix + tail)); p.family != "" {
+			t.Errorf("unclosed or separate text %q", tail)
+		}
+	}
+}

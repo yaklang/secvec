@@ -52,7 +52,7 @@ var interruptedSQL = func() *regexp.Regexp {
 // off the original ASCII track.
 var obscuredQuery = func() *regexp.Regexp {
 	const (
-		item       = `(?:` + sqlIdent + `|[0-9]+|\*)`
+		item       = `(?:` + sqlIdent + `|[0-9]+|\*|\(` + sqlIdent + `\)|(?:database|user|schema|version)\(\))`
 		items      = item + `(?:` + sqlSpace + `,` + sqlSpace + item + `)*`
 		projection = `select` + sqlGap + items
 		source     = sqlGap + `from` + sqlGap + sqlIdent
@@ -104,6 +104,13 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 		}
 		if len(p) < 7 {
 			return false
+		}
+		if jsonDigit(p[0]) && m[0]&(1<<'\r') != 0 && m[0]&(1<<'='|1<<'<'|1<<'>') != 0 {
+			return true
+		}
+		if (p[0]|32 == 'u' || jsonDigit(p[0])) && (m[0]&comment == comment || m[0]&(1<<'\n'|1<<'\r') != 0 ||
+			c.Track() == ragel.TrackDecoded && c.Stats().CommentHits > 0) {
+			return true
 		}
 		if len(p) >= 10 && (jsonDigit(p[0]) || p[0] == '(') && (m[0]&(1<<';') != 0 || m[0]&gap != 0 && m[1]&initial != 0) {
 			return true
@@ -252,6 +259,14 @@ func (d *docContextTrackState) sqlFragment(c *ragel.ActionCtx) {
 		mask = &c.Stats().NormByteMask
 	}
 	if mask[2]|mask[3] == 0 {
+		if jsonDigit(p[0]) && mask[0]&(1<<'\r') != 0 && carriageReturnPredicate(p) {
+			c.SetFlag(d.spec.flags.numericPredicate)
+			return
+		}
+		if splitProjection(p) {
+			c.SetFlag(d.spec.flags.sqlFragment)
+			return
+		}
 		lead := sqlOperationLead(p)
 		if lead && (interruptedValue(p) || mixedQuery(p) || (!isASCIIAlphaByte(p[0]) || (p[0]|32) == 'e' || (p[0]|32) == 'c') && interruptedSQL.Match(p)) {
 			c.SetFlag(d.spec.flags.sqlFragment)
