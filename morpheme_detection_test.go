@@ -812,3 +812,34 @@ func TestMemberCallGateUsesSingleView(t *testing.T) {
 		t.Fatal("lost complete declared view")
 	}
 }
+
+func TestMorphemeControlClauseOwnership(t *testing.T) {
+	var o islandObserver
+	for value, want := range map[string]bool{
+		"192.0.2.31 && echo ready":       true,
+		"203.0.113.8 || printf 42":       true,
+		"192.0.2.31 & hostname &":        true,
+		"192.0.2.31 & hostname":          false,
+		"192.0.2.31 & hostname |":        false,
+		"192.0.2.31 & name &":            false,
+		"192.0.2.31 && echo":             false,
+		"192.0.2.31 && echo ready today": false,
+		"192.0.2.31 && label ready":      false,
+		"192.0.2.31; echo ready":         false,
+		"192.0.2.31 && echo ready.txt":   false,
+		"256.0.2.31 && echo ready":       false,
+		"version && echo ready":          false,
+		"1 && echo ready":                false,
+		"192.0.2.31 & id=42 &":           false,
+	} {
+		w := o.read([]byte(value), morpheme.ModePayload)
+		l := w.EffectiveArguments()
+		if got := l != nil && controlledScalar(l.Words()); got != want {
+			t.Errorf("control binding for %q = %t", value, got)
+		}
+		d := (*familyTrace)(nil).dispatchDecision(w)
+		if d.recover != want || d.recover && (d.family != ClassCMDi || !d.contextual || d.start != 0 || int(d.end) != len(value)) {
+			t.Errorf("application %q = %+v", value, d)
+		}
+	}
+}

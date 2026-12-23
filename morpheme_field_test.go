@@ -633,3 +633,33 @@ func TestMorphemeHTTPTextRecordIsolation(t *testing.T) {
 		t.Errorf("sibling proof lost: result=%+v err=%v", res, err)
 	}
 }
+
+func TestMorphemeControlClauseFields(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "http", "json"} {
+		b, part := islandRequest(t, mode, "192.0.2.31 && echo ready")
+		r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		// A prior independent alert may only borrow attribution. Only a
+		// newly recovered alert acquires the field-context requirement.
+		recovered := r.Attribution.Source == HTTPAlertMorpheme
+		if err != nil || !r.Alert || sh.WouldBlock() || x.Family != ClassCMDi || !x.Evidence.Localized ||
+			(x.Uncertainty&RequiresFieldContext != 0) != recovered ||
+			x.Evidence.Start != bytes.Index(b, part) || x.Evidence.End-x.Evidence.Start != len(part) {
+			t.Errorf("mode %s alert=%t block=%t family=%s context=%v span=%+v %v", mode, r.Alert, sh.WouldBlock(), x.Family, x.Uncertainty, x.Evidence, err)
+		}
+	}
+	for _, req := range []string{
+		"GET /?v=192.0.2.31&id&view=brief HTTP/1.1\r\nHost: example.test\r\n\r\n",
+		"GET /?v=192.0.2.31&status=echo+ready HTTP/1.1\r\nHost: example.test\r\n\r\n",
+		"GET /?v=192.0.2.31 HTTP/1.1\r\nHost: example.test\r\nUser-Agent: echo ready\r\n\r\n",
+	} {
+		r, sh, _, err := d.ShadowResultInto([]byte(req), cfg, nil, w, HTTPInputComplete)
+		if err != nil || r.Attribution.Source == HTTPAlertMorpheme || sh.WouldBlock() {
+			t.Errorf("cross-field promotion %+v %v", r.Attribution, err)
+		}
+	}
+}

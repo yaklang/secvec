@@ -48,6 +48,28 @@ func attachedOperation(a []morpheme.ArgumentWord) bool {
 	return false
 }
 
+// A closed scalar may own a whole control clause. Keep the address,
+// connector and application together. A field pair, a flag by itself
+// or an unterminated bitwise expression has no such binding.
+func controlledScalar(a []morpheme.ArgumentWord) bool {
+	if len(a) != 4 || a[0].Kind != morpheme.WordOctets ||
+		a[1].Kind != morpheme.WordBoundary || a[2].Kind != morpheme.WordSymbol {
+		return false
+	}
+	switch a[1].Op {
+	case morpheme.OpAnd, morpheme.OpOr:
+		// A display operation must own a complete simple operand.
+		return (a[2].Is("echo") || a[2].Is("printf")) &&
+			(a[3].Kind == morpheme.WordSymbol || a[3].Kind == morpheme.WordNumber)
+	case morpheme.OpBitAnd:
+		// A single ampersand alone also joins ordinary keys. Require
+		// a matching terminal and a complete no-argument operation.
+		return a[3].Kind == morpheme.WordBoundary && a[3].Op == a[1].Op &&
+			shellOperation(a[2].NameBytes())
+	}
+	return false
+}
+
 func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 	a := l.Words()
 	n := len(a)
@@ -94,6 +116,9 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 		if a[i].EscapedGap {
 			return noDispatch
 		}
+	}
+	if controlledScalar(a) {
+		return controlledInvocation
 	}
 	if n == 4 && head.Kind == morpheme.WordSymbol && (head.Is("echo") || head.Is("printf")) &&
 		a[1].Kind == morpheme.WordSymbol && a[2].Op == morpheme.OpGt && a[3].Kind == morpheme.WordPath {
