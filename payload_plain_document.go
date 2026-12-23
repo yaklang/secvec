@@ -37,8 +37,12 @@ var plainForm = func() *regexp.Regexp {
 		"(?:<textarea" + name + "></textarea>" + htmlGap + ")?<button(?:" + submit + ")?>" + plainText + "</button>" + htmlGap + "</form>$")
 }()
 
+func htmlExamplePrefix(b []byte) bool {
+	return len(b) >= 40 && b[0] == '<' && (sliceHasPrefixASCII(b, "<form") || sliceHasPrefixASCII(b, "<!doctype"))
+}
+
 func plainHTML(b []byte) string {
-	if len(b) < 40 || len(b) > 512 || b[0] != '<' || b[len(b)-1] != '>' {
+	if !htmlExamplePrefix(b) || len(b) > 512 || b[len(b)-1] != '>' {
 		return ""
 	}
 	for _, c := range b {

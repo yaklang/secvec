@@ -159,7 +159,7 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	}
 	if uint(index) < uint(len(w.frame.batch.rawSlices)) && (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk) &&
 		!reservedHTTPKey([]byte(f.name)) && !linkRole([]byte(f.name)) && !isNavigationTarget(f.name) {
-		if verifiedHTMLExample(w.frame.batch.rawSlices[index], f, m, &sc.Stats) {
+		if verifiedHTMLExample(w.frame.batch.rawSlices[index], f, m, sc) {
 			if dst != nil {
 				dst.verifiedStructuredDoc = true
 			}
