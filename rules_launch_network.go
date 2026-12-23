@@ -12,6 +12,37 @@ func decimalWord(w []byte) bool {
 	return true
 }
 
+// A dynamic parameter must be the complete output of a known operation.
+// An environment placeholder in a template remains a literal here.
+func processOutput(w []byte) bool {
+	if len(w) < 4 {
+		return false
+	}
+	if w[0] == 0x60 && w[len(w)-1] == 0x60 {
+		return shellOperation(w[1 : len(w)-1])
+	}
+	return w[0] == '$' && w[1] == '(' && w[len(w)-1] == ')' && shellOperation(w[2:len(w)-1])
+}
+
+func processDestination(w []byte) bool {
+	if len(w) < 12 || w[len(w)-1] != ')' && w[len(w)-1] != 0x60 {
+		return false
+	}
+	rest, ok := networkReference(w)
+	if !ok || len(rest) < 5 {
+		return false
+	}
+	if rest[0] == '/' && processOutput(rest[1:]) {
+		return true
+	}
+	_, query, ok := takeOperand(rest, '?')
+	if !ok {
+		return false
+	}
+	name, value, ok := takeOperand(query, '=')
+	return ok && nativeName(name) && processOutput(value)
+}
+
 // Bind a local identity or a complete process substitution to the first
 // label of an outbound address. A variable in text, in a URL path, or in
 // a service-name template is not sufficient. Do not expand any input.
@@ -33,12 +64,10 @@ func processAddress(w []byte) bool {
 		return false
 	}
 	switch {
-	case label[0] == 0x60 && label[len(label)-1] == 0x60:
-		return shellOperation(label[1 : len(label)-1])
+	case processOutput(label):
+		return true
 	case label[0] != '$':
 		return false
-	case len(label) > 3 && label[1] == '(' && label[len(label)-1] == ')':
-		return shellOperation(label[2 : len(label)-1])
 	case len(label) > 3 && label[1] == '{' && label[len(label)-1] == '}':
 		label = label[2 : len(label)-1]
 	default:
@@ -73,4 +102,22 @@ func qualifiedName(w []byte) bool {
 		}
 	}
 	return dots > 0 && n > 0 && w[len(w)-1] != '-'
+}
+
+// Only the program's option dialect is retained in the reducer.
+func endpointTool(w []byte) string {
+	if operandStarts(w, "/usr/bin/") {
+		w = w[9:]
+	} else if operandStarts(w, "/bin/") {
+		w = w[5:]
+	}
+	switch string(w) {
+	case "curl":
+		return "curl"
+	case "ping", "ping6":
+		return "ping"
+	case "dig":
+		return "dig"
+	}
+	return ""
 }

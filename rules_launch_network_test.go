@@ -52,3 +52,30 @@ func TestLaunchNetworkRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestOutputOperandBoundaries(t *testing.T) {
+	const site = "https://assets.example.invalid/"
+	for _, s := range []string{site + "$(pwd)", site + "?name=$(pwd)"} {
+		if !processDestination([]byte(s)) {
+			t.Errorf("missing output operand %q", s)
+		}
+	}
+	for _, s := range []string{
+		site + "$USER", site + "$SERVICE", site + "example/$(pwd)", site + "?name=label",
+		site + "?key=$(title)", site + "?key=$(pwd)more", site + "?key=$(pwd)&b=value",
+		site + "?name=$(pwd", site + "$(pwd)more", site + "?=$(pwd)",
+	} {
+		if processDestination([]byte(s)) {
+			t.Errorf("accepted an incomplete output role %q", s)
+		}
+	}
+	for _, s := range []string{
+		"curl -d search " + site, "curl -d '$(pwd)' " + site,
+		"curl -d $(pwd)", "curl -d $(pwd) page", "curl -d $(pwd) " + site + " extra",
+		"ping -c1 node.team.invalid", "dig +short node.team.invalid", "dig +short",
+	} {
+		if completeLaunchBytes([]byte(s)) {
+			t.Errorf("accepted an unbound request %q", s)
+		}
+	}
+}

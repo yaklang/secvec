@@ -59,6 +59,9 @@ const (
 	launchSignal
 	launchOptionValue
 	launchTransfer
+	launchMethod
+	launchData
+	launchDestination
 	launchPipe
 	launchReceiver
 	launchCopy
@@ -171,7 +174,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 			}
 		}
 	case '`':
-		return s.phase == launchTransfer || s.phase == launchNetwork || s.phase == launchTarget
+		return s.phase == launchTransfer || s.phase == launchNetwork || s.phase == launchTarget || s.phase == launchData
 	case '#', '\\':
 		return ch != '#' && (s.phase == launchArguments || s.phase == launchProgram && i >= 2 && b[1] == ':')
 	default:
@@ -279,7 +282,8 @@ func (s *launchState) word(b, w []byte) bool {
 	quoted := w[0] == '\'' || w[0] == '"'
 	if quoted {
 		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer &&
-			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchArguments && s.phase != launchSource && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile {
+			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchArguments && s.phase != launchSource && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile &&
+			s.phase != launchData && s.phase != launchDestination {
 			return false
 		}
 		w = w[1 : len(w)-1]
@@ -353,8 +357,10 @@ func (s *launchState) word(b, w []byte) bool {
 		s.program = launchExecutable(w)
 		s.phase = launchOption
 		if s.program == "transfer" {
+			s.args.name = endpointTool(w)
 			s.phase = launchTransfer
 		} else if s.program == "network" {
+			s.args.name = endpointTool(w)
 			s.phase = launchNetwork
 		}
 		return s.program != "" || s.beginNative(w, false)
@@ -380,7 +386,15 @@ func (s *launchState) word(b, w []byte) bool {
 		s.phase = launchOption
 		return shellSetting(w)
 	case launchNetwork, launchTarget:
-		if s.phase == launchNetwork && (string(w) == "-c" || string(w) == "-n") {
+		if s.phase == launchNetwork && s.args.name == "dig" && string(w) == "+short" {
+			s.phase = launchTarget
+			return true
+		}
+		if s.phase == launchNetwork && s.args.name == "ping" && len(w) >= 2 && w[0] == '-' && (w[1] == 'c' || w[1] == 'n') {
+			if len(w) > 2 {
+				s.phase = launchTarget
+				return len(w) <= 5 && decimalWord(w[2:])
+			}
 			s.phase = launchCount
 			return true
 		}
@@ -389,8 +403,25 @@ func (s *launchState) word(b, w []byte) bool {
 	case launchCount:
 		s.phase = launchTarget
 		return len(w) <= 3 && decimalWord(w)
+	case launchMethod:
+		s.phase = launchTransfer
+		return eqFoldASCII(w, "post") || eqFoldASCII(w, "put") || eqFoldASCII(w, "patch")
+	case launchData:
+		s.phase = launchDestination
+		return !literal && processOutput(w)
+	case launchDestination:
+		s.phase, s.role = launchDone, launchAddress
+		return (sliceHasPrefixASCII(w, "http://") || sliceHasPrefixASCII(w, "https://")) && browserAuthority(w)
 	case launchTransfer:
 		if w[0] == '-' {
+			if s.args.name == "curl" {
+				switch string(w) {
+				case "-X", "--request":
+					s.phase = launchMethod
+				case "-d", "--data", "--data-raw", "--data-binary":
+					s.phase = launchData
+				}
+			}
 			return !quoted
 		}
 		var host []byte
@@ -400,7 +431,7 @@ func (s *launchState) word(b, w []byte) bool {
 		case sliceHasPrefixASCII(w, "https://"):
 			host = w[8:]
 		}
-		if !literal && processAddress(w) {
+		if !literal && (processAddress(w) || len(host) > 0 && processDestination(w)) {
 			s.phase, s.role = launchDone, launchAddress
 			return true
 		}
