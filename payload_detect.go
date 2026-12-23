@@ -9,7 +9,8 @@ import (
 // PayloadMatch uses half-open byte offsets in the original input, including
 // when the winning chain was decoded. Only a chain in the decision's
 // family is localized. All other spans cover the winning segment. No
-// input bytes are retained.
+// input bytes are retained. For an independently verified field behavior
+// across a segment cut, Index identifies the opening delimiter's segment.
 type PayloadMatch struct {
 	Index         int    `json:"index"`
 	ByteStart     int    `json:"byte_start"`
@@ -69,7 +70,8 @@ func (r PayloadDetection) SerializedFormats() []string {
 // scan over each disjoint segment. The legacy classifier can also sample
 // up to 96 lexical positions per segment. There is no document sampling,
 // repeated-run collapse, early exit or second localization pass. Chains
-// cannot span segment boundaries. Empty input is explicitly incomplete.
+// cannot span segment boundaries. A field behavior may verify a complete
+// operand on the contiguous raw input. Empty input is explicitly incomplete.
 func (m *Model) DetectPayload(raw []byte) (PayloadDetection, error) {
 	return m.detectPayload(raw, ContentOff, nil, nil, nil)
 }

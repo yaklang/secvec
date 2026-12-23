@@ -454,6 +454,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if st.NullBytes != 0 {
 		return 0, 0
 	}
+	if len(raw) >= 256 && interruptedFieldMask(&st.RawByteMask) {
+		if p, _, _ := fieldInterruption(raw); p.family != "" {
+			return p.behavior(), ragel.TrackRaw
+		}
+	}
 	p, tr := scalarTrackProof(raw, sc)
 	if p.family == "" && m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && !m.literal && !w.legacyJSONStrings {
 		p, tr = escapedJSONProof(raw), ragel.TrackDecoded

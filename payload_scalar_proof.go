@@ -166,6 +166,9 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 		len(s.bytes) != len(s.raw) || st.BytesTotal != len(s.raw) || st.NullBytes != 0 {
 		return false
 	}
+	if len(s.raw) >= 256 && interruptedFieldMask(&st.RawByteMask) && s.fieldWitness(r) {
+		return true
+	}
 	p, tr := scalarTrackProof(s.bytes, s.ws.sc)
 	if p.family == "" {
 		return false

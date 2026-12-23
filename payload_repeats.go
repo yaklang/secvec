@@ -15,6 +15,12 @@ func (d *payloadDocument) observe(s *payloadStream, result *PayloadDetection) {
 		// is only evidence for the ordinary text view.
 		d.plain = payloadCandidate{result: *result, rank: result.Risk}
 	}
+	if !d.plain.result.Alert && !d.checkedInterruption && interruptedFieldMask(&s.ws.sc.Stats.RawByteMask) {
+		d.checkedInterruption = true
+		if s.fieldWitness(result) {
+			d.plain = payloadCandidate{result: *result, rank: result.Risk}
+		}
+	}
 	d.serialized |= result.SerializedContent
 	d.bytes += len(s.bytes)
 }
