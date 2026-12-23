@@ -83,11 +83,12 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 			raw = fold.original[span.Start-fold.base : span.End-fold.base]
 		}
 	}
-	if wireBase == 0 && !gate.predicate() && !hasIslandDomain(v) {
+	transfer := gate.transfer && wireBase == 0 && !m.unstable && !m.markdown && c.evidence.Kind == 0
+	if wireBase == 0 && !gate.predicate() && !hasIslandDomain(v) && !transfer {
 		return
 	}
 	if x == nil {
-		x = w.embed.islands.read(raw, fieldMode(f.loc, m.container))
+		x = w.embed.islands.readField(raw, fieldMode(f.loc, m.container), transfer)
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
@@ -120,6 +121,13 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	if d.family == "" && !m.unstable {
 		d = explainField(x, v)
+	}
+	if d.family == "" && transfer {
+		d = transferDecision(x, uint32(len(raw)))
+		if x.Status.HasOverflow() {
+			c.islandOverflow = true
+			return
+		}
 	}
 	if d.family == "" || d.end <= d.start || int(d.end) > len(raw) {
 		return
@@ -285,4 +293,26 @@ func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetectio
 	out.Evidence.Start, out.Evidence.End = span.Start+int(a.start), span.Start+int(a.end)
 	out.Evidence.Localized = true
 	out.Evidence.Decoded = out.Evidence.Decoded || a.decoded
+}
+
+// The scalar projection can bypass StreamStats. Reuse its existing
+// complete-token admission. This path is restricted to intact arguments
+// with no independent native behavior and never accepts protocol fields.
+func (w *HTTPRegionWorkspace) observeScalarTransfer(index int, m *httpFieldMeta, raw []byte) {
+	f := w.frame.batch.slots[index]
+	if !morphemeParameter(f.loc, m) || m.markdown || m.literal || m.unstable || m.benignSerialized ||
+		len(raw) != len(f.value) || len(raw) > morpheme.MaxTransferToken || len(raw)%4 != 0 ||
+		w.context.islandAlert.Source != "" {
+		return
+	}
+	ws := w.embed.islands.readField(raw, fieldMode(f.loc, m.container), true)
+	d := transferDecision(ws, uint32(len(raw)))
+	if ws.Status.HasOverflow() {
+		w.context.islandOverflow = true
+		return
+	}
+	if d.recover {
+		m.keepIsland(d)
+		w.context.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
+	}
 }

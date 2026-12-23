@@ -1042,6 +1042,9 @@ func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
 		}
 		if kind == 0 && (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly && hasMixedNonHexBase64(raw) {
 			kind = tryDecodeBase64ExploitToken(raw)
+			if kind == 0 {
+				w.observeScalarTransfer(index, m, raw)
+			}
 		}
 	}
 	if kind != 0 {

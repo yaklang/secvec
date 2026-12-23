@@ -18,6 +18,7 @@ type laneState struct {
 	fences      fenceState
 	sequences   sequenceState
 	method      MemberCall
+	text        textTransfer
 
 	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
 	atomRing    [AtomRingSize]Atom
@@ -75,6 +76,7 @@ type Workspace struct {
 	Status   AnalysisStatus
 	Ledger   ResourceLedger
 	finished bool
+	transfer bool
 
 	rawPos     uint32
 	curFieldID uint16
@@ -111,6 +113,7 @@ func (w *Workspace) Reset(cfg Config) {
 	w.Status = 0
 	w.Ledger = ResourceLedger{}
 	w.finished = false
+	w.transfer = false
 	w.rawPos = 0
 	w.curFieldID = 0
 	w.eventsByte = 0
@@ -179,6 +182,9 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.fences = src.fences
 	dst.sequences = src.sequences
 	dst.method = src.method
+	if w.transfer {
+		dst.text = src.text
+	}
 	dst.strings.count = src.strings.count
 	copy(dst.strings.words[:], src.strings.words[:min(int(src.strings.count), len(src.strings.words))])
 	dst.ringHead = src.ringHead
@@ -363,11 +369,11 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 		// 1. Primary Raw Lane (fast ASCII direct dispatch; multi-byte via utf8StreamState)
 		if b < 0x80 && w.rawUTF8.bufLen == 0 {
 			w.Ledger.RunesDecoded++
-			w.feedLaneRune(&w.lanes[0].lexer, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+			w.feedInput(&w.lanes[0].lexer, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
 		} else {
 			w.rawUTF8.feedByte(b, pos, func(ev runeEvent) {
 				w.Ledger.RunesDecoded++
-				w.feedLaneRune(&w.lanes[0].lexer, ev)
+				w.feedInput(&w.lanes[0].lexer, ev)
 			})
 		}
 
@@ -375,7 +381,7 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 		if w.lanes[1].active {
 			w.derived.feedByte(b, pos, func(ev runeEvent) {
 				w.Ledger.DerivedBytesDecoded++
-				w.feedLaneRune(&w.lanes[1].lexer, ev)
+				w.feedInput(&w.lanes[1].lexer, ev)
 			})
 			if w.derived.drv.overflowed {
 				w.Status |= StatusOverflowViews | StatusPartial
@@ -408,13 +414,13 @@ func (w *Workspace) InsertTransportBoundary() {
 		}
 		if i == 0 {
 			if w.rawUTF8.flushEOF(func(ev runeEvent) {
-				w.feedLaneRune(&ln.lexer, ev)
+				w.feedInput(&ln.lexer, ev)
 			}) {
 				w.Status |= StatusInvalidEncoding | StatusPartial | StatusTruncated
 			}
 		} else {
 			if w.derived.flushEOF(func(ev runeEvent) {
-				w.feedLaneRune(&ln.lexer, ev)
+				w.feedInput(&ln.lexer, ev)
 			}) {
 				w.Status |= StatusPartial | StatusTruncated
 			}
@@ -472,7 +478,7 @@ func (w *Workspace) Finish() {
 	// Flush Raw UTF-8 carry
 	if w.rawUTF8.flushEOF(func(ev runeEvent) {
 		w.Ledger.RunesDecoded++
-		w.feedLaneRune(&w.lanes[0].lexer, ev)
+		w.feedInput(&w.lanes[0].lexer, ev)
 	}) {
 		w.Status |= StatusInvalidEncoding | StatusTruncated | StatusPartial
 	}
@@ -481,7 +487,7 @@ func (w *Workspace) Finish() {
 	if w.lanes[1].active {
 		if w.derived.flushEOF(func(ev runeEvent) {
 			w.Ledger.DerivedBytesDecoded++
-			w.feedLaneRune(&w.lanes[1].lexer, ev)
+			w.feedInput(&w.lanes[1].lexer, ev)
 		}) {
 			w.Status |= StatusTruncated | StatusPartial
 		}

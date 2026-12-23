@@ -1,0 +1,90 @@
+package secvec
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/morpheme"
+)
+
+// The existing byte masks only admit a possible complete token. Case,
+// padding, transport escapes and the decoded alphabet are checked by
+// the streaming observer. Never search a document for substrings.
+func transferShape(st *ragel.StreamStats) bool {
+	const digits uint64 = (1<<10 - 1) << '0'
+	const upper uint64 = (1<<26 - 1) << ('A' - 64)
+	const lower uint64 = (1<<26 - 1) << ('a' - 64)
+	const allowed = digits | 1<<'+' | 1<<'/' | 1<<'=' | 1<<'%'
+	lo, hi := st.RawByteMask[0], st.RawByteMask[1]
+	n := st.BytesTotal
+	return n >= 8 && n <= 3*morpheme.MaxTransferToken && st.HighBytes == 0 &&
+		(n%4 == 0 && n <= morpheme.MaxTransferToken || lo&(1<<'%') != 0) &&
+		lo & ^allowed == 0 && hi & ^(upper|lower) == 0 && hi&upper != 0 && hi&lower != 0
+}
+
+// This final fallback consumes the workspace. Interpretation is limited
+// to a single smaller view with all further decoding disabled. Both
+// transport layers own the complete original token. Only an independently
+// terminated, quote-bound relation with a matching learned family may be
+// reported. It can never be an HTTP blocking witness.
+func transferDecision(w *morpheme.Workspace, end uint32) (d islandDecision) {
+	b, kind := w.TextTransfer()
+	if kind == 0 || len(b) == 0 || uint32(len(b)) >= end {
+		return d
+	}
+	var buf [morpheme.MaxTransferToken / 4 * 3]byte
+	n := copy(buf[:], b)
+	cfg := morpheme.DefaultConfig()
+	cfg.EnableDerivedView = false
+	w.Scan(buf[:n], cfg)
+	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return d
+	}
+	if seen, _ := w.DocumentFences(); seen {
+		return d
+	}
+	a, _, _, ok := w.CompleteSymbolicField()
+	if !ok || len(a) < 4 {
+		return d
+	}
+	// Reject a detached phrase or any suffix outside the witnessed
+	// expression. Only the terminal comment can have punctuation after it.
+	edge := a[0]
+	if (edge.IsIdentifierLike() || edge.IsNumeric()) && edge.ViewEnd == a[1].ViewStart {
+		edge = a[1]
+	}
+	if edge.Kind != morpheme.AtomQuote {
+		return d
+	}
+	tail := len(a) - 1
+	for tail > 0 && a[tail].Op == morpheme.OpSub {
+		tail--
+	}
+	if tail == 0 || a[tail].Kind != morpheme.AtomCommentBoundary || a[tail].Roles&morpheme.RoleSuffixOp == 0 {
+		return d
+	}
+	for _, g := range w.EffectiveIslands() {
+		if g.Binding.Terminated && g.Binding.Edge == morpheme.AtomQuote &&
+			g.Binding.EdgeStart == edge.RawStart && g.Head.RawEnd == a[tail-1].RawEnd && boundNumeric(&g) {
+			d.family, d.strength = predictIsland(w)
+			d.recover = d.strength > .5
+			break
+		}
+	}
+	if !d.recover {
+		for _, g := range w.EffectiveProjections() {
+			if g.Terminated && g.Edge == morpheme.AtomQuote && g.RawStart == edge.RawStart && g.RawEnd == a[tail].RawEnd &&
+				g.Connector && (g.List || g.Source) && boundProjection(g) {
+				d.family, d.strength = predictRelation(w)
+				d.recover = d.strength > .5
+				break
+			}
+		}
+	}
+	if !d.recover {
+		d = conditionalDecision(w)
+	}
+	if !d.recover || d.family != ClassSQLi {
+		return islandDecision{}
+	}
+	d.start, d.end, d.decoded, d.contextual = 0, end, true, true
+	return d
+}

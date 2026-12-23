@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/morpheme"
 )
 
@@ -492,5 +493,48 @@ func TestMorphemeNavigationRole(t *testing.T) {
 			label, p := predictRelation(w)
 			t.Errorf("%q %s %.3f %+v", value, label, p, d)
 		}
+	}
+}
+
+func TestMorphemeTransferNeedsIndependentGrammar(t *testing.T) {
+	var o islandObserver
+	for token, want := range map[string]bool{
+		"JyBCRSA0Mj00Mi0t":                 true,
+		"WlOCHvN0Zw00Zv0g":                 true,
+		"qTImqPptDH5RVUElLJ5mMz9loFt0XF0g": true,
+		"JyBCRSA0Mj00Mg==":                 false,
+		"c2VudHpyYWcgJyBCRSA0Mj00Mi0t":     false,
+		"b3lociBmeGw=":                     false,
+		"MzY9MzY=":                         false,
+		"ZmduZ2hm":                         false,
+		"ZmduZ2hm/WlOCHvN0Zw00Zv0g":        false,
+	} {
+		w := o.readField([]byte(token), morpheme.ModePayload, true)
+		d := transferDecision(w, uint32(len(token)))
+		if d.recover != want || d.recover && (d.start != 0 || int(d.end) != len(token) || !d.decoded || !d.contextual || d.family != ClassSQLi) {
+			t.Errorf("%q transfer %+v", token, d)
+		}
+	}
+}
+
+func TestMorphemeConditionalAdmission(t *testing.T) {
+	var st ragel.StreamStats
+	st.RawByteMask[0] = 1<<'\'' | 1<<'-' | 1<<'(' | 1<<')'
+	st.Digits = 1
+	st.Freq['('], st.Freq[')'] = 1, 1
+	for n := 1; n <= 3; n++ {
+		st.QuotesSingle = n
+		var gate islandGate
+		gate.observe(&st)
+		if gate.predicate() != (n == 1) {
+			t.Errorf("%d raw quotes admitted %t", n, gate.predicate())
+		}
+	}
+	st.QuotesSingle = 1
+	st.Freq['('] = 2
+	var gate islandGate
+	gate.observe(&st)
+	if gate.predicate() {
+		t.Error("admitted multi-group source")
 	}
 }

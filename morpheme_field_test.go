@@ -436,3 +436,29 @@ func TestMorphemeNavigationFields(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeTransferWireScope(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "json", "http"} {
+		const token = "JyBCRSA0Mj00Mi0t"
+		b, part := islandRequest(t, mode, token)
+		r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || !r.Alert || sh.WouldBlock() || x.Family != ClassSQLi || !x.Evidence.Decoded || !x.Evidence.Localized ||
+			x.Uncertainty&RequiresFieldContext == 0 || x.Evidence.Start != bytes.Index(b, part) || x.Evidence.End-x.Evidence.Start != len(part) {
+			t.Errorf("%s: source=%s uncertainty=%v alert=%t block=%t family=%s span=%+v %v", mode, r.Attribution.Source, x.Uncertainty, r.Alert, sh.WouldBlock(), x.Family, x.Evidence, err)
+		}
+	}
+	for _, raw := range []string{
+		"GET / HTTP/1.1\r\nHost: example.test\r\nUser-Agent: JyBCRSA0Mj00Mi0t\r\n\r\n",
+		"GET /?a=JyBCRSA0&b=Mj00Mi0t HTTP/1.1\r\nHost: example.test\r\n\r\n",
+	} {
+		r, sh, _, err := d.ShadowResultInto([]byte(raw), cfg, nil, w, HTTPInputComplete)
+		if err != nil || r.Attribution.Source == HTTPAlertMorpheme || sh.WouldBlock() {
+			t.Errorf("borrowed transfer %+v %v", r.Attribution, err)
+		}
+	}
+}

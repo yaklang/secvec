@@ -139,3 +139,42 @@ func (v *LiteralForm) SchemeOptions() bool {
 	}
 	return pairs > 1
 }
+
+// ConditionalApplication reports the call on the right of a logical
+// edge and its concrete argument. A trailing comment and a quote
+// adjacent to the left symbol must delimit the same expression. It
+// makes no claim about the return value or the effect of the call.
+func (w *Workspace) ConditionalApplication() (CompositeAtom, int64, bool) {
+	a, b, _, ok := w.CompleteSymbolicField()
+	if !ok || len(a) < 8 || (!a[0].IsIdentifierLike() && !a[0].IsNumeric()) || a[1].Kind != AtomQuote ||
+		a[1].Roles&(RoleQuoteSingle|RoleQuoteDouble) == 0 || a[0].ViewEnd != a[1].ViewStart ||
+		a[2].Kind != AtomKeywordCandidate || a[2].Op != OpAnd && a[2].Op != OpOr ||
+		!a[3].IsIdentifierLike() || a[4].Roles&RoleParenOpen == 0 || a[5].Kind != AtomInteger ||
+		a[5].Flags&AtomFlagFiniteExact == 0 || a[6].Roles&RoleParenClose == 0 ||
+		a[7].Kind != AtomCommentBoundary || a[7].Roles&RoleSuffixOp == 0 {
+		return CompositeAtom{}, 0, false
+	}
+	const damaged = BoundHTTPField | BoundLineBreak | BoundTruncation | BoundDocRegion | BoundUnparseable | BoundControlChar
+	for i, node := range a {
+		if node.FieldID != 0 || node.Flags&AtomFlagComplete == 0 || b[i].KindMask&damaged != 0 ||
+			i < 7 && b[i].KindMask&BoundCommentCandidate != 0 ||
+			i > 7 && node.Kind != AtomCommentBoundary && node.Op != OpSub {
+			return CompositeAtom{}, 0, false
+		}
+	}
+	var call bool
+	for _, c := range w.EffectiveComposites() {
+		if c.Flags&(CompFlagComplete|CompFlagInsideDocFence) != CompFlagComplete || c.RawEnd != a[6].RawEnd || c.FieldID != 0 {
+			continue
+		}
+		switch c.Kind {
+		case CompFunctionCall:
+			call = c.RawStart == a[3].RawStart
+		case CompLogicalExpr:
+			if call && c.RawStart == a[0].RawStart && c.Op == a[2].Op {
+				return c, a[5].IntVal, true
+			}
+		}
+	}
+	return CompositeAtom{}, 0, false
+}

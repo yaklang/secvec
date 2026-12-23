@@ -12,6 +12,9 @@ import (
 type islandObserver struct{ ws *morpheme.Workspace }
 
 func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Workspace {
+	return o.readField(raw, mode, false)
+}
+func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer bool) *morpheme.Workspace {
 	if o.ws == nil {
 		o.ws = morpheme.NewWorkspace()
 	}
@@ -20,6 +23,9 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 	cfg.Mode = mode
 	cfg.DeclaredOnly = mode != morpheme.ModePayload
 	w.Reset(cfg)
+	if transfer {
+		w.ObserveTextTransfer()
+	}
 	w.FeedChunk(raw)
 	if cfg.DeclaredOnly {
 		w.InsertTransportBoundary()
@@ -34,10 +40,11 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
 	interruption, projection, invocation, qualified                   bool
-	sourceDocument, sequence, method                                  bool
+	sourceDocument, sequence, method, transfer                        bool
 }
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
+	g.transfer = g.transfer || transferShape(st)
 	const edges = 1<<'\'' | 1<<'"' | 1<<')'
 	const cmp = 1<<'=' | 1<<'>' | 1<<'<'
 	mask := st.RawByteMask[0] | st.NormByteMask[0]
@@ -45,6 +52,12 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.comparison = g.comparison || mask&cmp != 0
 	const method = 1<<'.' | 1<<':' | 1<<'(' | 1<<')'
 	g.method = g.method || mask&method == method && mask&(1<<'\''|1<<'"') != 0
+	// A whole-field conditional call contains exactly one quote edge
+	// and one parenthesis pair. Extra raw occurrences exclude this
+	// production before admitting a document to the operand stack.
+	const application = 1<<'-' | 1<<'(' | 1<<')'
+	g.invocation = g.invocation || mask&application == application && mask&(1<<'\''|1<<'"') != 0 && st.Digits+st.NormDigits > 0 &&
+		st.QuotesSingle+st.QuotesDouble <= 1 && st.Freq['('] <= 1 && st.Freq[')'] <= 1
 	const chain = 1<<';' | 1<<'-'
 	g.sequence = g.sequence || mask&chain == chain && mask&(1<<'\''|1<<'"') != 0 && mask&cmp != 0
 	const statement = 1<<';' | 1<<'(' | 1<<')'
@@ -140,6 +153,9 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		}
 		break
 	}
+	if d := conditionalDecision(w); d.recover {
+		return d
+	}
 	if m := w.EffectiveMemberCall(); m != nil && navigationRole(m) {
 		if label, p := predictRelation(w); label == ClassXSS && p > .5 {
 			return islandDecision{start: m.RawStart, end: m.RawEnd, decoded: m.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true}
@@ -162,6 +178,17 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		}
 		if label, p := predictRelation(w); label == ClassCMDi && p > .5 {
 			return islandDecision{start: a.RawStart, end: a.RawEnd, decoded: a.View != morpheme.ViewRaw, recover: true, family: label, strength: p, contextual: contextual}
+		}
+	}
+	return d
+}
+
+// The effect of a closed symbolic call depends on its interpreter.
+// Its argument is not a truth value.
+func conditionalDecision(w *morpheme.Workspace) (d islandDecision) {
+	if c, n, ok := w.ConditionalApplication(); ok && n > 0 {
+		if label, p := predictRelation(w); label == ClassSQLi && p > .5 {
+			return islandDecision{start: c.RawStart, end: c.RawEnd, decoded: c.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true}
 		}
 	}
 	return d
@@ -233,10 +260,11 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	}
 	active := !r.Alert && r.Segments == 1 && s.ws.mathFoldCount == 0 && !r.Prediction.AllowlistVetoed &&
 		(s.ws.sc.TrackReg(ragel.TrackRaw, s.engine.regs.attributeEnd) != 0 || s.ws.sc.Stats.HasDecoded && s.ws.sc.TrackReg(ragel.TrackDecoded, s.engine.regs.attributeEnd) != 0)
-	if !gate.predicate() && !scalar && !manifest && !active && !labels {
+	transfer := gate.transfer && !r.Alert && r.Segments == 1 && s.ws.mathFoldCount == 0
+	if !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer {
 		return
 	}
-	w := s.ws.islands.read(s.raw, morpheme.ModePayload)
+	w := s.ws.islands.readField(s.raw, morpheme.ModePayload, transfer)
 	if w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
@@ -272,12 +300,19 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 			return
 		}
 	}
-	if !gate.predicate() && !active {
+	if !gate.predicate() && !active && !transfer {
 		return
 	}
 	d := islandDecisionFor(w)
 	if !d.recover && active {
 		d = activeIsland(w, s.ws.sc, s.engine)
+	}
+	if !d.recover && transfer {
+		d = transferDecision(w, uint32(len(s.raw)))
+		if w.Status.HasOverflow() {
+			r.Incomplete, r.Review, r.Alert = true, true, false
+			return
+		}
 	}
 	if d.contextual && r.Alert {
 		return

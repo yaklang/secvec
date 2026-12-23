@@ -72,3 +72,27 @@ func TestLiteralOptionBoundary(t *testing.T) {
 		}
 	}
 }
+
+func TestConditionalApplication(t *testing.T) {
+	w := NewWorkspace()
+	cfg := DefaultConfig()
+	for _, value := range []string{"entry' and transform(9)--", "entry' or calculate(9) --"} {
+		data := []byte(value)
+		for i := 0; i <= len(data); i++ {
+			w.Reset(cfg)
+			w.FeedChunk(data[:i])
+			w.FeedChunk(data[i:])
+			w.Finish()
+			c, n, ok := w.ConditionalApplication()
+			if !ok || n != 9 || c.RawStart != 0 || data[c.RawEnd-1] != ')' {
+				t.Fatalf("bad closure %q at %d %+v", value, i, c)
+			}
+		}
+	}
+	for _, value := range []string{"entry and transform(9)--", "entry' and transform(9)", "entry' and transform(9--", "entry' or transform(2,9)--", "entry' or transform(9)-- prose", "entry' or transform(9)--'", "value\nentry' and transform(9)--"} {
+		w.Scan([]byte(value), cfg)
+		if _, _, ok := w.ConditionalApplication(); ok {
+			t.Errorf("unqualified %q", value)
+		}
+	}
+}
