@@ -3,6 +3,7 @@ package secvec
 import (
 	"errors"
 	"math"
+	"strings"
 
 	"github.com/yaklang/secvec/morpheme"
 )
@@ -461,6 +462,204 @@ func (m *MorphemeSidecarModel) PredictVector(x []float32) MorphemeSidecarPredict
 		AttackProb: atkExp / sumExp,
 		TopProb:    bestExp / sumExp,
 		CosSim:     cosSim,
+	}
+}
+
+// SidecarFeatureAttribution quantifies a single coordinate's signed log-odds push
+// toward Attack (> 0) vs Benign (< 0) in MorphemeSidecarModel.
+type SidecarFeatureAttribution struct {
+	Dim            int     `json:"dim"`
+	Space          string  `json:"space"`
+	Name           string  `json:"name"`
+	Value          float32 `json:"value"`
+	LogOddsContrib float64 `json:"log_odds_contrib"`
+	TopClassWeight float64 `json:"top_class_weight"`
+}
+
+// PVec2xDimSpecName returns the white/grey/opaque coordinate name from dims.go for [0..255].
+func PVec2xDimSpecName(idx int) (name, cnName string, isWhiteBox bool) {
+	if idx < 0 || idx >= len(allDimSpecs) {
+		return "", "", false
+	}
+	sp := allDimSpecs[idx]
+	return sp.Name, sp.CNName, sp.Kind == InterpWhiteBox
+}
+
+// ExplainVector computes exact per-feature probability-weighted attack-vs-benign log-odds
+// contributions for online/offline diagnostics, returning up to topK attack-pushing
+// coordinates (LogOddsContrib > 0) and up to topK benign-pulling coordinates (LogOddsContrib < 0).
+func (m *MorphemeSidecarModel) ExplainVector(x []float32, topK int) (
+	pred MorphemeSidecarPrediction,
+	attackPush []SidecarFeatureAttribution,
+	benignPull []SidecarFeatureAttribution,
+) {
+	if m == nil || len(x) < m.Dim || len(m.Classes) == 0 {
+		return MorphemeSidecarPrediction{}, nil, nil
+	}
+	numC := len(m.Classes)
+	logits := make([]float64, numC)
+	maxLogit := -1e30
+	for c := 0; c < numC; c++ {
+		s := m.B[c]
+		base := c * m.Dim
+		for d := 0; d < m.Dim; d++ {
+			s += m.W[base+d] * float64(x[d])
+		}
+		logits[c] = s
+		if s > maxLogit {
+			maxLogit = s
+		}
+	}
+
+	probs := make([]float64, numC)
+	var sumExp, atkProb, benProb float64
+	bestC := 0
+	bestExp := -1.0
+	var atkCount, benCount int
+	for c := 0; c < numC; c++ {
+		e := math.Exp(logits[c] - maxLogit)
+		probs[c] = e
+		sumExp += e
+		if m.ClassIsAttack[c] {
+			atkCount++
+		} else {
+			benCount++
+		}
+		if e > bestExp {
+			bestExp = e
+			bestC = c
+		}
+	}
+	for c := 0; c < numC; c++ {
+		probs[c] /= sumExp
+		if m.ClassIsAttack[c] {
+			atkProb += probs[c]
+		} else {
+			benProb += probs[c]
+		}
+	}
+
+	var xNormSq, dot float64
+	bestBase := bestC * m.Dim
+	for d := 0; d < m.Dim; d++ {
+		v := float64(x[d])
+		xNormSq += v * v
+		dot += v * m.Centroids[bestBase+d]
+	}
+	var cosSim float64
+	if xNormSq > 1e-12 {
+		cosSim = dot / math.Sqrt(xNormSq)
+	}
+	pred = MorphemeSidecarPrediction{
+		TopClass:   m.Classes[bestC],
+		IsAttack:   m.ClassIsAttack[bestC],
+		AttackProb: atkProb,
+		TopProb:    probs[bestC],
+		CosSim:     cosSim,
+	}
+
+	mNames := morpheme.FeatureNames128()
+	for d := 0; d < m.Dim; d++ {
+		val := x[d]
+		if math.Abs(float64(val)) < 1e-4 {
+			continue
+		}
+		var wAtk, wBen float64
+		for c := 0; c < numC; c++ {
+			w := m.W[c*m.Dim+d]
+			if m.ClassIsAttack[c] {
+				if atkProb > 1e-6 {
+					wAtk += (probs[c] / atkProb) * w
+				} else if atkCount > 0 {
+					wAtk += w / float64(atkCount)
+				}
+			} else {
+				if benProb > 1e-6 {
+					wBen += (probs[c] / benProb) * w
+				} else if benCount > 0 {
+					wBen += w / float64(benCount)
+				}
+			}
+		}
+		contrib := (wAtk - wBen) * float64(val)
+		if math.Abs(contrib) < 1e-4 {
+			continue
+		}
+
+		space, localDim, name := m.coordMeta(d, &mNames)
+		// Skip opaque hash/sketch coordinates in white-box top drivers unless no white-box exists
+		if strings.HasPrefix(name, "sketch_") || strings.HasPrefix(name, "ngram_sketch_") {
+			continue
+		}
+		attr := SidecarFeatureAttribution{
+			Dim:            localDim,
+			Space:          space,
+			Name:           name,
+			Value:          val,
+			LogOddsContrib: contrib,
+			TopClassWeight: m.W[bestBase+d],
+		}
+		if contrib > 0 {
+			attackPush = append(attackPush, attr)
+		} else {
+			benignPull = append(benignPull, attr)
+		}
+	}
+
+	sortSidecarAttrDesc(attackPush)
+	sortSidecarAttrAsc(benignPull)
+	if topK > 0 && len(attackPush) > topK {
+		attackPush = attackPush[:topK]
+	}
+	if topK > 0 && len(benignPull) > topK {
+		benignPull = benignPull[:topK]
+	}
+	return pred, attackPush, benignPull
+}
+
+func (m *MorphemeSidecarModel) coordMeta(d int, mNames *[morpheme.DimSemantic128]string) (space string, localDim int, name string) {
+	switch m.Rep {
+	case RepFusedPVec2x256:
+		if d < 128 {
+			nm, _, _ := PVec2xDimSpecName(d)
+			return "PVec2x", d, nm
+		}
+		return "Semantic128", d - 128, mNames[d-128]
+	case RepCompositeOnly:
+		return "Semantic128", 32 + d, mNames[32+d]
+	case RepTransitionMatrix:
+		return "Semantic128", 80 + d, mNames[80+d]
+	case RepCountSketch:
+		return "Semantic128", 104 + d, mNames[104+d]
+	default:
+		if d < morpheme.DimSemantic128 {
+			return "Semantic128", d, mNames[d]
+		}
+		return "Semantic", d, "dim"
+	}
+}
+
+func sortSidecarAttrDesc(a []SidecarFeatureAttribution) {
+	for i := 1; i < len(a); i++ {
+		cur := a[i]
+		j := i - 1
+		for j >= 0 && a[j].LogOddsContrib < cur.LogOddsContrib {
+			a[j+1] = a[j]
+			j--
+		}
+		a[j+1] = cur
+	}
+}
+
+func sortSidecarAttrAsc(a []SidecarFeatureAttribution) {
+	for i := 1; i < len(a); i++ {
+		cur := a[i]
+		j := i - 1
+		for j >= 0 && a[j].LogOddsContrib > cur.LogOddsContrib {
+			a[j+1] = a[j]
+			j--
+		}
+		a[j+1] = cur
 	}
 }
 
