@@ -93,6 +93,36 @@ func (v *LiteralForm) Punct(i int) byte {
 }
 func (v *LiteralForm) Joined(i int) bool { return i > 0 && i < v.Len() && !v.terms[i].gap }
 
+// PrefixedCalls reduces a prefix word followed by calls on integer
+// literals. The prefix must be separate and the calls must use a
+// uniform join. A single call has no join. The caller decides whether
+// a final semicolon is required in the enclosing language.
+func (v *LiteralForm) PrefixedCalls() (count int, join byte) {
+	n := v.Len()
+	if v.Punct(n-1) == ';' {
+		n--
+	}
+	if n < 5 || !v.Word(0) || v.terms[0].numeric || v.Joined(1) {
+		return 0, 0
+	}
+	for i := 1; i < n; i += 5 {
+		if i+4 > n || !v.Word(i) || v.terms[i].numeric ||
+			v.Punct(i+1) != '(' || !v.terms[i+2].numeric || v.terms[i+2].mixed || v.Punct(i+3) != ')' {
+			return 0, 0
+		}
+		count++
+		if i+4 == n {
+			return count, join
+		}
+		op := v.Punct(i + 4)
+		if (op != '.' && op != ',' && op != '+') || (join != 0 && join != op) {
+			return 0, 0
+		}
+		join = op
+	}
+	return 0, 0
+}
+
 // LiteralBinding is a value linked to its exact attribute and opening
 // element. ElementEnd is zero until the owning tag has reduced completely.
 type LiteralBinding struct {

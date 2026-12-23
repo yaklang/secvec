@@ -465,22 +465,24 @@ func TestMorphemeTransferWireScope(t *testing.T) {
 }
 
 func TestMorphemeDispatchFields(t *testing.T) {
-	const expr = "cmd /v:on /c \"set field=hostname! & !field!\""
+	const indirect = "cmd /v:on /c \"set field=hostname! & !field!\""
 	_, cfg, w := screenWorker(t)
 	d, err := DefaultHTTPDetector()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, mode := range []string{"query", "form", "http", "json"} {
-		b, part := islandRequest(t, mode, expr)
-		r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
-		if err != nil || !r.Alert || sh.WouldBlock() || x.Family != ClassCMDi || !x.Evidence.Localized ||
-			x.Uncertainty&RequiresFieldContext == 0 || x.Evidence.Start != bytes.Index(b, part) || x.Evidence.End-x.Evidence.Start != len(part) {
-			t.Errorf("%s: source=%s uncertainty=%v alert=%t block=%t family=%s span=%+v %v", mode, r.Attribution.Source, x.Uncertainty, r.Alert, sh.WouldBlock(), x.Family, x.Evidence, err)
+		for _, expr := range []string{indirect, "php -r 'print abs(12) . ceil(4);'"} {
+			b, part := islandRequest(t, mode, expr)
+			r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			if err != nil || !r.Alert || sh.WouldBlock() || x.Family != ClassCMDi || !x.Evidence.Localized ||
+				x.Uncertainty&RequiresFieldContext == 0 || x.Evidence.Start != bytes.Index(b, part) || x.Evidence.End-x.Evidence.Start != len(part) {
+				t.Errorf("%s: source=%s uncertainty=%v alert=%t block=%t family=%s span=%+v %v", mode, r.Attribution.Source, x.Uncertainty, r.Alert, sh.WouldBlock(), x.Family, x.Evidence, err)
+			}
 		}
-		for _, s := range []string{"name;id", "列名;id", "cmd /v:on /c \"set field=hostname! & !column!\""} {
-			b, _ = islandRequest(t, mode, s)
-			r, sh, _, err = d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		for _, s := range []string{"name;id", "列名;id", "cmd /v:on /c \"set field=hostname! & !column!\"", "editor -r 'print abs(12) . ceil(4);'", "php -f 'print abs(12) . ceil(4);'"} {
+			b, _ := islandRequest(t, mode, s)
+			r, sh, _, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
 			if err != nil || r.Attribution.Source == HTTPAlertMorpheme || sh.WouldBlock() {
 				t.Errorf("mode %s incorrectly promoted %q", mode, s)
 			}

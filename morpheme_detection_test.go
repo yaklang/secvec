@@ -959,3 +959,34 @@ func TestEscapedRequestOperand(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeQuotedStatementOwner(t *testing.T) {
+	var o islandObserver
+	for _, tc := range []struct {
+		input string
+		want  bool
+	}{
+		{"php -r 'echo abs(3);'", true},
+		{"php -r 'print abs(12) . ceil(4);'", true},
+		{"php -r 'ECHO abs(1), abs(7);'", true},
+		{"viewer -r 'echo abs(1);'", false},
+		{"php -R 'echo abs(1);'", false},
+		{"php /r 'echo abs(2);'", false},
+		{"php -r:show 'echo abs(1);'", false},
+		{"php -r 'print abs(1), abs(2);'", false},
+		{"php -r 'print abs(1).;'", false},
+		{"php -r 'echo abs(1)'", false},
+		{"php -r 'note abs(34);'", false},
+		{"echo abs(1);", false},
+		{"-r 'echo abs(1);'", false},
+		{"php -r 'echo abs(1);' note", false},
+		{"help php -r 'echo abs(1);'", false},
+		{"php -r 'echo abs(1);", false},
+	} {
+		w := o.read([]byte(tc.input), morpheme.ModePayload)
+		d := (*familyTrace)(nil).dispatchDecision(w)
+		if d.recover != tc.want || d.recover && (d.family != ClassCMDi || !d.contextual || d.start != 0 || int(d.end) != len(tc.input)) {
+			t.Errorf("statement %q result %+v", tc.input, d)
+		}
+	}
+}

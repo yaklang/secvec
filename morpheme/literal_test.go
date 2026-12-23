@@ -49,3 +49,63 @@ func TestLiteralBindingIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestPrefixedCalls(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		n    int
+		op   byte
+	}{
+		{"draw shape(3)", 1, 0},
+		{"draw shape ( 3 ) . align(123);", 2, '.'},
+		{"draw\tbox(1),circle(2),bar(3);", 3, ','},
+		{"draw box(2)+bar(3)", 2, '+'},
+		{"draw box(3).", 0, 0},
+		{"draw box(3)+bar(4),v(5);", 0, 0},
+		{"draw box(3); note", 0, 0},
+		{"draw box(3);;", 0, 0},
+		{"draw box(1a);", 0, 0},
+		{"draw box(1,2);", 0, 0},
+		{"draw box();", 0, 0},
+		{"draw box(1", 0, 0},
+		{"draw box(1)bar(2);", 0, 0},
+		{"drawbox(3);", 0, 0},
+		{"123 one(1);", 0, 0},
+		{"draw 1box(1);", 0, 0},
+		{"draw a(1)" + strings.Repeat(".b(2)", MaxGrammarIslands), 0, 0},
+	} {
+		var f LiteralForm
+		for _, r := range tc.text {
+			f.feed(r)
+		}
+		if n, op := f.PrefixedCalls(); n != tc.n || op != tc.op {
+			t.Errorf("%q: got %d %q", tc.text, n, op)
+		}
+	}
+}
+
+func TestPrefixedCallsOwnFinalOperand(t *testing.T) {
+	w := NewWorkspace()
+	b := []byte("viewer -g 'draw box(1).shape(20);'")
+	for i := 1; i < len(b); i++ {
+		w.Reset(DefaultConfig())
+		w.FeedChunk(b[:i])
+		w.FeedChunk(b[i:])
+		w.Finish()
+		l := w.EffectiveArguments()
+		if l == nil {
+			t.Fatalf("argument lost at split %d", i)
+		}
+		if n, op := l.Final.PrefixedCalls(); n != 2 || op != '.' {
+			t.Fatalf("split %d: %d %q", i, n, op)
+		}
+		w.Reset(DefaultConfig())
+		w.FeedChunk(b[:i])
+		w.InsertTransportBoundary()
+		w.FeedChunk(b[i:])
+		w.Finish()
+		if w.EffectiveArguments() != nil {
+			t.Fatalf("joined fields at split %d", i)
+		}
+	}
+}

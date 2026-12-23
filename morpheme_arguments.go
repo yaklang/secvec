@@ -10,7 +10,7 @@ type dispatchRole uint8
 const (
 	noDispatch dispatchRole = iota
 	controlledInvocation
-	nativeInvocation
+	directInvocation // an interpreter with its own switch and a complete operation
 	indirectInvocation
 	redirectedInvocation
 	attachedInvocation
@@ -94,7 +94,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 			return noDispatch
 		}
 		if n == 3 && nativeStatus(a[2].NameBytes()) {
-			return nativeInvocation
+			return directInvocation
 		}
 		if n == 8 && nativeProgram(a[2].NameBytes()) == "schtasks" && nativeModifier(&a[3], "create") {
 			var name, receiver bool
@@ -107,7 +107,7 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 				}
 			}
 			if name && receiver {
-				return nativeInvocation
+				return directInvocation
 			}
 		}
 		return noDispatch
@@ -115,6 +115,18 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 	for i := range a {
 		if a[i].EscapedGap {
 			return noDispatch
+		}
+	}
+	// Bind the quoted statement to the program that consumes it.
+	// A switch on a different program, a bare expression or a literal
+	// with an unfinished statement cannot supply this role.
+	if n == 3 && !l.Interrupted && head.Kind == morpheme.WordSymbol &&
+		a[1].Kind == morpheme.WordModifier && a[1].Op == morpheme.OpSub && !a[1].HasSuffix() &&
+		a[2].Kind == morpheme.WordQuoted && launchExecutable(head.NameBytes()) == "php" && a[1].Is("r") &&
+		l.Final.Punct(l.Final.Len()-1) == ';' {
+		if count, join := l.Final.PrefixedCalls(); count > 0 &&
+			(l.Final.WordIs(0, "echo") || l.Final.WordIs(0, "print") && join != ',') {
+			return directInvocation
 		}
 	}
 	// A terminal annotation can corroborate a complete display
