@@ -43,9 +43,9 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, transfer,
 // together, never operation or field evidence. This permits predicates
 // that straddle a physical document cut.
 type islandGate struct {
-	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
-	interruption, projection, invocation, qualified, filter, indexed  bool
-	sourceDocument, sequence, method, transfer, dispatch, members     bool
+	edge, comparison, numeric, wide, deep, fenced, structured, clause      bool
+	interruption, projection, invocation, qualified, filter, indexed       bool
+	sourceDocument, sequence, method, transfer, dispatch, members, message bool
 }
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
@@ -99,6 +99,9 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.members = g.members || mask&record == record &&
 		(st.RawTrim.FirstByte == '{' && st.RawTrim.LastByte == '}' ||
 			st.HasDecoded && st.NormTrim.FirstByte == '{' && st.NormTrim.LastByte == '}')
+	const message = 1<<'/' | 1<<'.' | 1<<':' | 1<<'-'
+	const pair = 1<<'\r' | 1<<'\n'
+	g.message = g.message || mask&message == message && (mask&pair == pair || st.URLEncBytes >= 6 || st.Backslashes >= 4)
 	// A filter has two operand gaps and a suffix marker. Counts are
 	// admission hints only. Wide digits and operators need not appear
 	// in the ASCII buckets, and URL encoding can hide their separators.
@@ -341,6 +344,11 @@ func (trace *familyTrace) activeIsland(w *morpheme.Workspace, sc *ragel.Scratch,
 
 func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpan, trace *familyTrace) {
 	gate := s.islandGate
+	// Single-segment source scores also cover well framed messages.
+	// Keep actual document regions excluded. In this case only a
+	// closed conflicting section can add a contextual observation.
+	messageOnly := gate.message && !gate.sourceDocument && !r.Alert && !r.Review &&
+		r.Segments == 1 && s.ws.mathFoldCount == 0
 	// A single segment returns before payloadDocument.finish. Reuse the
 	// production clean-source finding there as well, without overriding
 	// an alert, a review or an explicit depth-budget check.
@@ -351,7 +359,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	// Do not reinterpret an already resolved source document, fenced
 	// example or serialized value as a raw standalone parameter.
 	if r.HasSerializedContent() || r.Evidence.InCodeFence || gate.fenced ||
-		gate.sourceDocument && !r.Alert && !r.Review {
+		gate.sourceDocument && !r.Alert && !r.Review && !messageOnly {
 		return
 	}
 	// A chain that locates a sensitive path or an address alone says
@@ -393,8 +401,8 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		(r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (r.Family == ClassCRLF || r.Family == ClassPathTraversal) &&
 		s.ws.sc.Stats.RawByteMask[0]&(1<<','|1<<';') != 0 && !s.sum.hardExploit && !s.hasNonDeserHardPrimitive() &&
 		s.vector[Dim2xSubCRLFHeaderSplit] == 0 && s.vector[DimPrimSensitivePath] == 0
-	members := gate.members && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
-	if !members && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
+	structure := (gate.members || gate.message) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
+	if !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
 	w := s.ws.islands.readField(s.raw, morpheme.ModePayload, transfer)
@@ -448,7 +456,12 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		}
 	}
 	var d islandDecision
-	if gate.predicate() || active || transfer {
+	if messageOnly && gate.sourceDocument {
+		d = messageConflict(w)
+		if !d.recover {
+			return
+		}
+	} else if gate.predicate() || active || transfer {
 		d = trace.islandDecisionFor(w)
 	}
 	if !d.recover && !r.Alert && gate.indexed {
@@ -464,8 +477,13 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 			return
 		}
 	}
-	if !d.recover && members {
-		d = recordConflict(w)
+	if !d.recover && structure {
+		if gate.members {
+			d = recordConflict(w)
+		}
+		if gate.message && !r.Review && !d.recover {
+			d = messageConflict(w)
+		}
 	}
 	// A complete scalar expression with no line break can correct
 	// an unlocalized line-break heuristic. Never replace a real chain.
@@ -498,7 +516,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	r.ContextRequired = d.contextual
 	r.ConfusableName = d.visual
 	r.Source = PayloadFromBehavior
-	if d.family == ClassHPP || d.family == ClassJSONParser {
+	if d.family == ClassHPP || d.family == ClassJSONParser || d.family == ClassHTTPSmuggling {
 		r.Source = PayloadFromStructure
 	}
 	r.Risk = d.strength
@@ -509,7 +527,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 // the independent witness required by the shadow blocking policy. Relative
 // offsets are detached before the scanner lane or its input is reused.
 type fieldIsland struct {
-	start, end                        uint32
-	label                             uint8
-	decoded, wire, contextual, visual bool
+	start, end                                     uint32
+	label                                          uint8
+	decoded, wire, contextual, visual, explanation bool
 }

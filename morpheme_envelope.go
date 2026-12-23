@@ -243,3 +243,116 @@ func recordHeaderVote(w *morpheme.Workspace, ev *PayloadMatch) bool {
 	}
 	return false
 }
+
+// messageStart requires an entire first line, including a bounded
+// origin-form target and HTTP/1.1. The outer request is never consulted.
+func messageStart(r *morpheme.LineRecord) bool {
+	a := r.Line(0)
+	n := len(a)
+	if n < 5 || !(r.OpeningIs("POST") || r.OpeningIs("PUT") || r.OpeningIs("PATCH") || r.OpeningIs("GET") || r.OpeningIs("DELETE")) ||
+		a[0].ViewEnd+1 != a[1].ViewStart || a[1].Op != morpheme.OpDiv || !compactTerms(a[1:n-3]) ||
+		a[n-4].ViewEnd+1 != a[n-3].ViewStart || !r.SectionWord(0, n-3, "http") || a[n-2].Op != morpheme.OpDiv || !compactTerms(a[n-3:]) {
+		return false
+	}
+	v := a[n-1]
+	if v.Kind != morpheme.AtomDecimal || v.ViewEnd-v.ViewStart != 3 || v.FloatVal() != 1.1 {
+		return false
+	}
+	for _, t := range a[1 : n-3] {
+		if !t.IsIdentifierLike() && !recordDecimal(t) && t.Op != morpheme.OpDot && t.Op != morpheme.OpSub && t.Op != morpheme.OpDiv {
+			return false
+		}
+	}
+	return true
+}
+
+func messageAuthority(v []morpheme.Atom) bool {
+	if len(v) == 0 || !compactTerms(v) {
+		return false
+	}
+	if n := len(v); n >= 3 && v[n-2].Kind == morpheme.AtomColon {
+		if !recordDecimal(v[n-1]) || v[n-1].IntVal < 1 || v[n-1].IntVal > 65535 {
+			return false
+		}
+		v = v[:n-2]
+	}
+	if len(v) == 1 && v[0].Flags&morpheme.AtomFlagOctetTuple != 0 {
+		return true
+	}
+	if len(v)%2 == 0 {
+		return false
+	}
+	for i, t := range v {
+		if i%2 == 0 {
+			if !(t.IsIdentifierLike() && t.Flags&morpheme.AtomFlagAlphaNumeric != 0 || recordDecimal(t)) {
+				return false
+			}
+		} else if t.Op != morpheme.OpDot && t.Op != morpheme.OpSub {
+			return false
+		}
+	}
+	return true
+}
+
+// The first section must bind its own authority and length. A negative
+// count, unequal repeated counts or two different framing mechanisms
+// give a contextual finding. A body resembling a second message never
+// supplies a missing header or changes the outer transport decision.
+func messageConflict(w *morpheme.Workspace) islandDecision {
+	r, ok := w.InitialLineSection()
+	if !ok || r.Len() < 4 || r.TailBytes() == 0 || !messageStart(&r) {
+		return islandDecision{}
+	}
+	var host, length, transfer, conflict bool
+	var size int64
+	var first, last uint32
+	for i := 1; i < r.Len()-1; i++ {
+		a := r.Line(i)
+		if len(a) < 3 || !a[0].IsIdentifierLike() {
+			return islandDecision{}
+		}
+		colon := 1
+		for colon+1 < len(a) && a[colon].Op == morpheme.OpSub && a[colon+1].IsIdentifierLike() {
+			colon += 2
+		}
+		if colon+1 >= len(a) || a[colon].Kind != morpheme.AtomColon || !compactTerms(a[:colon+1]) || a[colon].ViewEnd+1 != a[colon+1].ViewStart {
+			return islandDecision{}
+		}
+		v := a[colon+1:]
+		switch {
+		case colon == 1 && r.SectionWord(i, 0, "host"):
+			if host || !messageAuthority(v) {
+				return islandDecision{}
+			}
+			host = true
+			continue
+		case colon == 3 && r.SectionWord(i, 0, "content") && r.SectionWord(i, 2, "length"):
+			if len(v) != 1 {
+				return islandDecision{}
+			}
+			t := v[0]
+			if t.Kind == morpheme.AtomSignedNumberCandidate && t.Flags&(morpheme.AtomFlagSignedNeg|morpheme.AtomFlagFiniteExact) == morpheme.AtomFlagSignedNeg|morpheme.AtomFlagFiniteExact && t.IntVal < 0 {
+				conflict = true
+			} else if !recordDecimal(t) {
+				return islandDecision{}
+			}
+			conflict = conflict || length && size != t.IntVal
+			length, size = true, t.IntVal
+		case colon == 3 && r.SectionWord(i, 0, "transfer") && r.SectionWord(i, 2, "encoding"):
+			if len(v) != 1 || !r.SectionWord(i, colon+1, "chunked") {
+				return islandDecision{}
+			}
+			transfer = true
+		default:
+			continue
+		}
+		if first == 0 {
+			first = a[0].RawStart
+		}
+		last = v[len(v)-1].RawEnd
+	}
+	if !host || !length || !(conflict || transfer) {
+		return islandDecision{}
+	}
+	return islandDecision{family: ClassHTTPSmuggling, start: first, end: last, decoded: w.DeclaredTransportOnly(), recover: true, contextual: true}
+}

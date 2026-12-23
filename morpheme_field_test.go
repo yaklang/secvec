@@ -992,3 +992,43 @@ func TestMorphemeMemberRejectsSecondPercentLayer(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeMessageAttribution(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pre = "POST /note HTTP/1.1\r\nHost: example.test\r\n"
+	const part = "Content-Length: 3\r\nContent-Length: 4"
+	const text = pre + part + "\r\n\r\nabc"
+	for _, mode := range []string{"query", "form", "json", "http", "plain"} {
+		var b []byte
+		want := url.QueryEscape(part)
+		if mode == "plain" {
+			b = []byte(fmt.Sprintf("POST /echo HTTP/1.1\r\nHost: example.test\r\nContent-Type: text/plain\r\nContent-Length: %d\r\n\r\n%s", len(text), text))
+			want = part
+		} else {
+			b, _ = islandRequest(t, mode, text)
+			if mode == "json" {
+				a, _ := json.Marshal(part)
+				want = string(a[1 : len(a)-1])
+			}
+		}
+		r, sh, v, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		p := bytes.LastIndex(b, []byte(want))
+		if err != nil || !r.Alert || !v.Alert || v.Family != ClassHTTPSmuggling || r.Attribution.Source == HTTPAlertMorpheme && (sh.Family != v.Family || v.Uncertainty&RequiresFieldContext == 0) || r.Attribution.Source == HTTPAlertConfirmation && sh.Family != "" || r.Review || r.Incomplete ||
+			!v.Evidence.Localized || p < 0 || v.Evidence.Start != p || v.Evidence.End != p+len(want) || v.Evidence.Decoded != (mode != "plain") || sh.WouldBlock() {
+			t.Errorf("mode=%s alert=%v family=%s shadow=%v span=%d..%d want %d..%d decoded=%v err=%v", mode, r.Alert, v.Family, sh.WouldBlock(), v.Evidence.Start, v.Evidence.End, p, p+len(want), v.Evidence.Decoded, err)
+		}
+	}
+	j, _ := json.Marshal(text)
+	for _, v := range []string{`{"sample":` + string(j) + `,"n":1,"n":2}`, `{"n":1,"n":2,"sample":` + string(j) + `}`} {
+		b := []byte(fmt.Sprintf("POST /sample HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(v), v))
+		r, sh, res, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		s := res.Evidence
+		if err != nil || !r.Alert || sh.WouldBlock() || res.Family != ClassJSONParser || !s.Localized || string(b[s.Start:s.End]) != "2" {
+			t.Errorf("primary family=%s start=%d end=%d error=%v", res.Family, s.Start, s.End, err)
+		}
+	}
+}

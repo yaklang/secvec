@@ -89,3 +89,57 @@ func TestLineRecordPartialRotationIsReadOnly(t *testing.T) {
 		t.Fatal("reused partial record across fields")
 	}
 }
+
+func TestInitialLineSection(t *testing.T) {
+	w := NewWorkspace()
+	const head = "Note /note REV/1.1\r\nCategory: label\r\nInfo-Count: 3\r\n\r\n"
+	const seq = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen\r\n"
+	tail := strings.Repeat(seq, 10)
+	for _, mode := range []InputMode{ModePayload, ModeForm} {
+		cfg := DefaultConfig()
+		cfg.Mode, cfg.DeclaredOnly = mode, mode != ModePayload
+		s := head + tail
+		if cfg.DeclaredOnly {
+			s = url.QueryEscape(s)
+		}
+		b := []byte(s)
+		for i := 0; i < 110; i++ {
+			w.Reset(cfg)
+			w.FeedChunk(b[:i])
+			w.FeedChunk(b[i:])
+			if cfg.DeclaredOnly {
+				w.InsertTransportBoundary()
+			}
+			w.Finish()
+			r, ok := w.InitialLineSection()
+			if !ok || r.Len() != 4 || len(r.Line(3)) != 0 || !r.Terminated() || !r.OpeningIs("Note") || !r.SectionWord(1, 0, "category") || !r.SectionWord(2, 2, "count") || r.SectionWord(2, 1, "count") || r.SectionWord(4, 0, "one") || r.TailBytes() != uint32(len(tail)) || len(r.Strings()) != 0 {
+				t.Fatalf("mode=%d i=%d ok=%t lines=%d tail=%d status=%v", mode, i, ok, r.Len(), r.TailBytes(), w.Status)
+			}
+			if _, ok := w.CompleteLineRecord(); ok {
+				t.Fatal("partial section accepted as whole record")
+			}
+		}
+	}
+	for _, s := range []string{"one\r\ntwo\r\n", "one\r\ntwo\n\nx", "one\r\n two\r\n\r\nx", "one\r\ntwo \r\n\r\nx", "one\r\ntwo\r\n\rx", "one\r\n/*text*/\r\n\r\nx", strings.Repeat("one\r\n", 9) + "\r\nx"} {
+		w.Scan([]byte(s), DefaultConfig())
+		if _, ok := w.InitialLineSection(); ok {
+			t.Errorf("malformed section accepted %q", s)
+		}
+	}
+	for i := 1; i <= len(head); i++ {
+		w.Reset(DefaultConfig())
+		w.FeedChunk([]byte(head[:i]))
+		w.InsertTransportBoundary()
+		w.FeedChunk([]byte(head[i:] + tail))
+		w.Finish()
+		if _, ok := w.InitialLineSection(); ok {
+			t.Fatalf("joined across field %d", i)
+		}
+	}
+	cfg := DefaultConfig()
+	cfg.Budget.MaxInputBytes = uint32(len(head) + 4)
+	w.Scan([]byte(head+tail), cfg)
+	if _, ok := w.InitialLineSection(); ok || !w.Status.HasOverflow() {
+		t.Fatal("overflow supplied a finding")
+	}
+}

@@ -8,7 +8,7 @@ import (
 )
 
 // Keep structural labels separate from the learned classifier rows.
-var structuralLabels = [...]string{ClassHPP, ClassJSONParser}
+var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling}
 
 func (a fieldIsland) family() string {
 	if int(a.label) > len(islandWeights) {
@@ -88,7 +88,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	var gate islandGate
 	gate.observe(st)
-	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate()) {
+	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate() && !gate.message) {
 		return
 	}
 	// Short JSON escapes and format escapes may not activate the
@@ -114,8 +114,9 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	transfer := gate.transfer && !m.plainText && wireBase == 0 && !m.unstable && !m.markdown && c.evidence.Kind == 0
 	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 2 && wireBase == 0
-	onlyMembers := wireBase == 0 && !gate.predicate() && !hasIslandDomain(v) && !transfer
-	if onlyMembers && !members {
+	message := gate.message && !m.markdown && !m.conflict && m.layers <= 1 && wireBase == 0
+	onlyStructure := !gate.predicate() && (m.plainText || wireBase == 0 && !hasIslandDomain(v) && !transfer)
+	if onlyStructure && !members && !message {
 		return
 	}
 	// The outer JSON decoder did not touch this value. Select a
@@ -149,11 +150,8 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// Plain text has no parameter grammar. Only a closed whole-field
 	// expression owns it. A substring in prose cannot supply the role.
 	var d islandDecision
-	if onlyMembers {
-		if members && !seen {
-			d = recordConflict(x)
-		}
-		if !d.recover {
+	if onlyStructure {
+		if seen || hypothesis {
 			return
 		}
 	} else if x.Status&morpheme.StatusInvalidEncoding != 0 {
@@ -203,17 +201,23 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if !d.recover && gate.indexed && !seen && !m.conflict && m.layers <= 1 && wireBase == 0 && !hypothesis {
 		d = assignmentDecision(x)
 	}
-	if m.plainText && !d.recover {
+	if m.plainText && !message && !d.recover {
 		return
 	}
 	if seen && !d.recover {
 		return
 	}
-	if !d.recover && wireBase == 0 {
+	if !onlyStructure && !m.plainText && !d.recover && wireBase == 0 {
 		d = w.families.activeIsland(x, w.embed.sc, w.engine)
 	}
 	if !d.recover && members && !seen && !hypothesis {
 		d = recordConflict(x)
+	}
+	if !d.recover && message && !seen && !hypothesis {
+		d = messageConflict(x)
+	}
+	if (onlyStructure || m.plainText) && !d.recover {
+		return
 	}
 	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.family() == ClassSQLi {
 		// A mixed field can have a different winning class than its
@@ -277,6 +281,15 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if wireBase > 0 {
 		d.start, d.end = d.start+uint32(wireBase), d.end+uint32(wireBase)
 		d.decoded = true
+	}
+	if d.family == ClassHTTPSmuggling {
+		// A nested message is secondary to all existing field, frame
+		// and policy findings. Do not attribute another alert to it.
+		if c.messageAlert.Source == "" {
+			c.messageAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
+			c.messageDecision = d
+		}
+		return
 	}
 	w.families.accept(index, f.loc, d)
 	m.keepIsland(d)
@@ -454,15 +467,32 @@ func explainNumericOperand(x *morpheme.Workspace, v *PVec2x, p float32) islandDe
 	return islandDecision{}
 }
 
-func (c *httpContextState) finishIslands(r *HTTPFilterResult) {
+func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpFieldMeta) {
 	if c.islandOverflow {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
 	}
-	if r.Alert || r.Incomplete || r.PolicyViolation != 0 || r.Resolution != 0 || c.islandAlert.Source == "" {
+	if r.Alert && r.Attribution.Source == HTTPAlertConfirmation && !r.Incomplete && !r.Review && r.PolicyViolation == 0 && r.Resolution == 0 &&
+		c.messageAlert.Source != "" && r.Attribution.Location == c.messageAlert.Location && r.Attribution.Index == c.messageAlert.Index && uint(r.Attribution.Index) < uint(len(fields)) {
+		// Fill only the confirmed field. Neither the shadow classifier
+		// nor the score policy may consume an explanation as evidence.
+		f := &fields[r.Attribution.Index]
+		if f.island.label == 0 && f.island.end == 0 {
+			f.keepIsland(c.messageDecision)
+			f.island.explanation = true
+		}
+	}
+	if r.Alert || r.Incomplete || r.PolicyViolation != 0 || r.Resolution != 0 {
 		return
 	}
-	r.Attribution = c.islandAlert
+	if c.islandAlert.Source != "" {
+		r.Attribution = c.islandAlert
+	} else if c.messageAlert.Source != "" && !r.Review && uint(c.messageAlert.Index) < uint(len(fields)) {
+		fields[c.messageAlert.Index].keepIsland(c.messageDecision)
+		r.Attribution = c.messageAlert
+	} else {
+		return
+	}
 	r.Alert, r.Review = true, false
 }
 
@@ -477,7 +507,16 @@ func (w *HTTPRegionWorkspace) attributedIsland(r *HTTPDetection) fieldIsland {
 func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetection, span HTTPFieldSpan) {
 	a := w.attributedIsland(r)
 	label := a.family()
-	if int(a.label) > len(islandWeights) && r.Attribution.Source != HTTPAlertMorpheme {
+	if a.wire {
+		span = HTTPFieldSpan{0, out.Coverage.InputBytes}
+	}
+	precise := out.Coverage.Complete && !out.Evidence.Localized && span.Start >= 0 && span.End > span.Start &&
+		span.End <= out.Coverage.InputBytes && a.end > a.start && uint64(a.end) <= uint64(span.End-span.Start)
+	if a.explanation {
+		if r.Attribution.Source != HTTPAlertConfirmation || out.Family != "" || !precise {
+			return
+		}
+	} else if int(a.label) > len(islandWeights) && r.Attribution.Source != HTTPAlertMorpheme {
 		return
 	}
 	if label == "" {
@@ -499,13 +538,8 @@ func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetectio
 			out.Uncertainty |= ConfusableFieldName
 		}
 	}
-	if a.wire {
-		span = HTTPFieldSpan{0, out.Coverage.InputBytes}
-	}
-	// Original wire coordinates are available only for a complete contiguous
-	// field. Keep the existing location for chunked/transcoded values.
-	if !out.Coverage.Complete || out.Evidence.Localized || span.Start < 0 || span.End <= span.Start ||
-		span.End > out.Coverage.InputBytes || int(a.end) > span.End-span.Start {
+	// Keep the existing location for chunked or transcoded values.
+	if !precise {
 		return
 	}
 	out.Evidence.Start, out.Evidence.End = span.Start+int(a.start), span.Start+int(a.end)

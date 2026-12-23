@@ -134,3 +134,48 @@ func TestMorphemeTextHeaderRange(t *testing.T) {
 		t.Errorf("form text: alert=%t review=%t source=%v family=%s chain=%s span=%d..%d err=%v", result.Alert, result.Review, result.Source, result.Family, result.Evidence.DominantChain, result.Evidence.ByteStart, result.Evidence.ByteEnd, err)
 	}
 }
+
+func TestMorphemeClosedSectionOwnership(t *testing.T) {
+	const first = "POST /sample HTTP/1.1\r\nHost: example.test\r\n"
+	const length = "Content-Length: 3"
+	const second = "content-length: 4"
+	const body = "\r\n\r\nabc"
+	const both = length + "\r\n" + second
+	var o islandObserver
+	for _, tc := range []struct{ head, expected string }{
+		{first + both, both},
+		{first + "Content-Length: -3", "Content-Length: -3"},
+		{first + length, ""},
+		{first + length + "\r\n" + length, ""},
+		{first + length + "\r\nX-Content-Length: 4", ""},
+		{first + length + "\r\nBad line\r\n" + second, ""},
+		{first + length + "\r\n\r\n" + second, ""},
+		{first + "Content-Length: -0", ""},
+		{first + "Content-Length: 0x0", ""},
+		{first + "Content-Length: +3", ""},
+		{first + "Content-Length: -3.5", ""},
+		{first + "Content-Length: 9999999999999999999999\r\n" + second, ""},
+		{strings.Replace(first, "1.1", "1.2", 1) + both, ""},
+		{strings.Replace(first, "Host:", "Note:", 1) + both, ""},
+		{strings.Replace(first, "example.test", "example.test/path", 1) + both, ""},
+		{"Example of " + first + both, ""},
+	} {
+		for _, mode := range []morpheme.InputMode{morpheme.ModePayload, morpheme.ModeHTTPField, morpheme.ModeQuery, morpheme.ModeForm} {
+			data, want := tc.head+body, tc.expected
+			decoded := mode == morpheme.ModeQuery || mode == morpheme.ModeForm
+			if decoded {
+				data = url.QueryEscape(data)
+				want = url.QueryEscape(want)
+			}
+			d := messageConflict(o.read([]byte(data), mode))
+			if d.recover != (want != "") || d.recover && (d.family != ClassHTTPSmuggling || !d.contextual || d.strength != 0 || d.decoded != decoded || data[d.start:d.end] != want) {
+				t.Errorf("%s mode=%d got %+v", tc.head, mode, d)
+			}
+		}
+	}
+	for _, s := range []string{first + both, first + both + "\r\n", first + both + "\r\n\r\n", "    " + first + both + body, "~~~\r\n" + first + both + body + "\r\n~~~"} {
+		if messageConflict(o.read([]byte(s), morpheme.ModePayload)).recover {
+			t.Errorf("incomplete or example %q", s)
+		}
+	}
+}

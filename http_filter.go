@@ -167,7 +167,7 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		w.values.basis = HTTPBasisUnknown
 	}
 	if screen && err == nil {
-		c.finishIslands(&out)
+		c.finishIslands(&out, w.views.fields)
 	}
 	return out, err
 }

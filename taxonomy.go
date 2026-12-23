@@ -46,6 +46,7 @@ const (
 	// has no row in the fixed payload model or its training roster.
 	ClassHPP              = "AtkHPP"
 	ClassJSONParser       = "AtkJSONParser"
+	ClassHTTPSmuggling    = "AtkHTTPSmuggling"
 	ClassSQLi             = "AtkSQLi"
 	ClassXSS              = "AtkXSS"
 	ClassCMDi             = "AtkCMDi"
@@ -201,10 +202,15 @@ var builtinTaxonomy = map[string]ClassMeta{
 		Description:   "NoSQL & LDAP Operator Injection ($ne, $gt, $where, $regex, LDAP wildcards)",
 		CNDescription: "非关系型数据库与目录查询操作符注入（MongoDB $ne/$gt/$where/$regex 认证绕过及 LDAP 过滤器通配符注入）",
 	},
+	ClassHTTPSmuggling: {
+		Name: ClassHTTPSmuggling, CNName: "内层消息长度冲突", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "Conflicting length or transfer declarations in a single embedded message",
+		CNDescription: "单个字段内的消息存在长度或编码冲突，需确认业务是否按协议转发或解析",
+	},
 	ClassJSONParser: {
 		Name: ClassJSONParser, CNName: "JSON 成员写入冲突", Category: "attack", IsAttack: true, Severity: 2,
-		Description:   "Conflicting scalar values bound to an identical JSON member",
-		CNDescription: "同一对象内的同名成员具有相互冲突的值，需确认解析器的选择策略",
+		Description:   "Conflicting scalar values under identical or visually confusable JSON names",
+		CNDescription: "同一对象内的同名或近形成员具有相互冲突的值，需确认解析器和业务的处理方式",
 	},
 	ClassHPP: {
 		Name: ClassHPP, CNName: "参数写入冲突", Category: "attack", IsAttack: true, Severity: 2,
