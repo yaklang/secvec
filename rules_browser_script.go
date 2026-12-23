@@ -269,7 +269,7 @@ func (p *browserCode) flow() string {
 		if (p.kind(i+1) == '=' || p.kind(i+1) == jsAppend) && i+2 < z {
 			j := p.end(i + 2)
 			if p.kind(i-1) == '.' && (p.word(i, "innerHTML") || p.word(i, "outerHTML") || p.word(i, "srcdoc")) &&
-				(p.input(i+2, j, param) || p.composed(i+2, j, true)) {
+				(p.input(i+2, j, param) || p.composed(i+2, j, true) || p.markupBinding(i, j)) {
 				return "browser_html_assignment"
 			}
 			if (p.word(i, "location") || p.property(i-2, "location", "href")) && p.input(i+2, j, param) {
@@ -302,7 +302,7 @@ func (p *browserCode) flow() string {
 				return "browser_dynamic_code"
 			}
 		case p.word(i, "postMessage") && end+2 == stop && p.kind(end+1) == jsString && string(p.text(end+1)) == "*":
-			if p.input(start, end, param) {
+			if p.input(start, end, param) || p.scriptMessage(start, end) {
 				return "browser_wildcard_message"
 			}
 		}
@@ -322,6 +322,10 @@ func browserExpression(b []byte) string {
 		}
 		b = v
 	}
+	template := bytes.HasPrefix(b, []byte("{{")) && bytes.HasSuffix(b, []byte("}}"))
+	if template {
+		b = trimScalar(b[2 : len(b)-2])
+	}
 	if len(b) == 0 || !isASCIIAlphaByte(b[0]) && b[0] != '$' && b[0] != '_' {
 		return ""
 	}
@@ -330,7 +334,19 @@ func browserExpression(b []byte) string {
 	}
 	p := browserCode{b: b}
 	if !p.lex() {
+		if declaredRawHTML(b) {
+			return "framework_raw_html"
+		}
 		return ""
+	}
+	if template {
+		if p.property(0, "constructor", "constructor") && p.kind(3) == '(' && p.kind(4) == jsString && p.kind(5) == ')' && p.kind(6) == '(' && int(p.t[6].match) == p.n-1 {
+			return "template_dynamic_code"
+		}
+		return ""
+	}
+	if p.scriptScheme() {
+		return "script_destination"
 	}
 	if callback {
 		if p.property(0, "object", "prototype") || p.property(0, "window", "name") && p.n == 3 {

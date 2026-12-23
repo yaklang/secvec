@@ -19,7 +19,14 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if m[0]&syntax == 0 {
 		return false
 	}
-	return m[0]&(1<<'<') != 0 || m[0]&((1<<'.')|(1<<'?')) != 0 && m[0]&((1<<'=')|(1<<'(')) != 0
+	if m[0]&((1<<'<')|(1<<'.')|(1<<'?')) != 0 {
+		return true
+	}
+	if m[0]&(1<<'(') == 0 {
+		return false
+	}
+	b = browserSpace(b)
+	return sliceHasPrefixASCII(b, "new") && len(b) > 3 && trimWSLUT[b[3]] || sliceHasPrefixASCII(b, "javascript:")
 }
 
 // Most normalized views only fold letter case. All browser token names

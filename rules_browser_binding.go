@@ -1,0 +1,117 @@
+package secvec
+
+import "bytes"
+
+// The only alias carried across a statement is a simple declaration
+// read by the very next assignment. No block, write, call or intervening
+// statement may change the binding. JS identifiers are case-sensitive.
+func (p *browserCode) markupBinding(sink, end int) bool {
+	if sink < 8 || end != sink+3 || p.kind(sink+2) != jsIdent || p.kind(sink-2) != jsIdent ||
+		p.kind(sink-3) != ';' || p.kind(1) != jsIdent || p.kind(2) != '=' ||
+		!(p.word(0, "const") || p.word(0, "let") || p.word(0, "var")) ||
+		!bytes.Equal(p.text(1), p.text(sink+2)) || p.end(3) != sink-3 {
+		return false
+	}
+	return p.composed(3, sink-3, true)
+}
+
+// The wildcard and executable URL must belong to the same call.
+// Only inspect a top-level URL-valued property of the message object.
+func (p *browserCode) scriptMessage(start, end int) bool {
+	if p.kind(start) != '{' || int(p.t[start].match) != end-1 {
+		return false
+	}
+	for i := start + 1; i < end-1; {
+		if (p.kind(i) != jsIdent && p.kind(i) != jsString) || p.kind(i+1) != ':' {
+			return false
+		}
+		z := p.end(i + 2)
+		if z == i+3 && p.kind(i+2) == jsString && (eqFoldASCII(p.text(i), "url") || eqFoldASCII(p.text(i), "href") || eqFoldASCII(p.text(i), "src")) {
+			v := trimScalar(p.text(i + 2))
+			if sliceHasPrefixASCII(v, "javascript:") && bytes.IndexByte(v, '(') >= 0 && v[len(v)-1] == ')' {
+				return true
+			}
+		}
+		i = z + 1
+	}
+	return false
+}
+
+// A script scheme alone can be a link placeholder. Require a qualified
+// bridge invocation or an actual navigation, with a complete operand.
+func (p *browserCode) scriptScheme() bool {
+	if !p.word(0, "javascript") || p.kind(1) != ':' {
+		return false
+	}
+	n := p.n
+	if p.kind(n-1) == ';' {
+		n--
+	}
+	i := 2
+	if p.word(i, "window") && p.kind(i+1) == '.' {
+		i += 2
+	}
+	if p.word(i, "location") {
+		if p.property(i, "location", "href") {
+			i += 2
+		}
+		return n == i+3 && p.kind(i+1) == '=' && p.kind(i+2) == jsString && browserAuthority(p.text(i+2))
+	}
+	if p.kind(i) != jsIdent || p.kind(i+1) != '.' || p.kind(i+2) != jsIdent || p.kind(i+3) != '(' || int(p.t[i+3].match) != n-1 {
+		return false
+	}
+	return hasSuffixFoldASCII(p.text(i), "bridge") || p.word(i, "android") || p.word(i, "external")
+}
+
+// A raw HTML attribute alone cannot distinguish business data from
+// user input. Require an actual browser source in that same operand.
+func rawHTMLReference(v []byte) bool {
+	p := browserCode{b: v}
+	return p.lex() && p.input(0, p.n, -1)
+}
+
+func rawHTMLTag(b []byte) bool {
+	if len(b) < 12 || b[0] != '<' {
+		return false
+	}
+	tag, body := takeBrowserName(b[1:])
+	if len(tag) == 0 {
+		return false
+	}
+	if len(body) > 0 && body[0] == '>' {
+		body = browserSpace(body[1:])
+		if !bytes.HasPrefix(body, []byte("{@html")) || len(body) <= 6 || !trimWSLUT[body[6]] {
+			return false
+		}
+		v, tail, ok := bytes.Cut(body[7:], []byte("}"))
+		tail = browserSpace(tail)
+		return ok && rawHTMLReference(v) && len(tail) == len(tag)+3 && bytes.HasPrefix(tail, []byte("</")) &&
+			bytes.Equal(tail[2:len(tail)-1], tag) && tail[len(tail)-1] == '>'
+	}
+	if len(body) == 0 || !trimWSLUT[body[0]] {
+		return false
+	}
+	for _, token := range [...]string{"dangerouslySetInnerHTML", "=", "{", "{", "__html", ":"} {
+		body = browserSpace(body)
+		if !hasPrefixFoldASCII(body, token) {
+			return false
+		}
+		body = body[len(token):]
+	}
+	v, tail, ok := bytes.Cut(body, []byte("}"))
+	tail = browserSpace(tail)
+	return ok && rawHTMLReference(v) && len(tail) > 0 && tail[0] == '}' && string(browserSpace(tail[1:])) == "/>"
+}
+
+func declaredRawHTML(b []byte) bool {
+	start, after, ok := bytes.Cut(b, []byte("="))
+	if !ok {
+		return false
+	}
+	kw, rest := takeBrowserName(start)
+	if !eqFoldASCII(kw, "const") && !eqFoldASCII(kw, "let") && !eqFoldASCII(kw, "var") {
+		return false
+	}
+	identifier, rest := takeBrowserName(browserSpace(rest))
+	return len(identifier) > 0 && len(browserSpace(rest)) == 0 && rawHTMLTag(trimScalar(bytes.TrimSuffix(after, []byte(";"))))
+}

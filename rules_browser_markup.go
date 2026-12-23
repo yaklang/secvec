@@ -7,7 +7,7 @@ import "bytes"
 // only spans needed by a production, not a map or a copy of the document.
 type browserTag struct {
 	name, id, alias, dest, rel, kind, policy, style []byte
-	openValue, selfClosing                          bool
+	openValue, selfClosing, pendingTag              bool
 }
 
 func takeBrowserName(b []byte) ([]byte, []byte) {
@@ -33,7 +33,10 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 	for n := 0; n < 24; n++ {
 		left := browserSpace(b)
 		if len(left) == 0 {
-			return
+			// An interrupted media tag can end after a closed
+			// attribute. Do not apply any whole-tag rule to it.
+			t.pendingTag = true
+			return t, nil, eqFoldASCII(t.name, "video") && len(t.policy) > 0 && len(t.dest) > 0
 		}
 		if left[0] == '>' {
 			return t, left[1:], true
@@ -95,9 +98,12 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 			prior, t.kind = t.kind, val
 		case eqFoldASCII(k, "sandbox") && eqFoldASCII(t.name, "iframe"), eqFoldASCII(k, "allowscriptaccess"):
 			prior, t.policy = t.policy, val
+		case eqFoldASCII(k, "poster") && eqFoldASCII(t.name, "video"), eqFoldASCII(k, "classid") && eqFoldASCII(t.name, "object"), eqFoldASCII(k, "http-equiv") && eqFoldASCII(t.name, "meta"):
+			prior, t.policy = t.policy, val
 		case eqFoldASCII(k, "style"):
 			prior, t.style = t.style, val
-		case eqFoldASCII(k, "href") && (eqFoldASCII(t.name, "base") || eqFoldASCII(t.name, "a") || eqFoldASCII(t.name, "link")),
+		case eqFoldASCII(k, "codebase") && eqFoldASCII(t.name, "object"), eqFoldASCII(k, "content") && eqFoldASCII(t.name, "meta"),
+			eqFoldASCII(k, "href") && (eqFoldASCII(t.name, "base") || eqFoldASCII(t.name, "a") || eqFoldASCII(t.name, "link")),
 			eqFoldASCII(k, "action") && eqFoldASCII(t.name, "form"), eqFoldASCII(k, "formaction") && eqFoldASCII(t.name, "button"),
 			eqFoldASCII(k, "data") && eqFoldASCII(t.name, "object"), eqFoldASCII(k, "value") && eqFoldASCII(t.name, "input"),
 			eqFoldASCII(k, "src") && (eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "iframe") || eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "video")):
@@ -171,7 +177,7 @@ func browserCSS(b []byte, inline bool) bool {
 	b = trimScalar(b)
 	if inline {
 		prop, tail := takeBrowserNameBeforeColon(b)
-		if !eqFoldASCII(prop, "behavior") && !eqFoldASCII(prop, "-moz-binding") {
+		if !eqFoldASCII(prop, "behavior") && !eqFoldASCII(prop, "-ms-behavior") && !eqFoldASCII(prop, "-moz-binding") {
 			return false
 		}
 		b = tail
@@ -205,7 +211,7 @@ func browserCSS(b []byte, inline bool) bool {
 	} else {
 		return false
 	}
-	if !browserAuthority(dest) {
+	if !browserAuthority(dest) && !(inline && url && hasSuffixFoldASCII(dest, ".htc") && len(dest) > 4 && bytes.IndexAny(dest, ";:'\"{}()<> ") < 0) {
 		return false
 	}
 	if url {
@@ -233,23 +239,32 @@ func browserFragment(b []byte) string {
 		return ""
 	}
 	tail = trimScalar(tail)
+	if t.pendingTag {
+		if browserAuthority(t.policy) && bytes.IndexByte(t.policy, '?') >= 0 && browserAuthority(t.dest) {
+			return "dangling_resource"
+		}
+		return ""
+	}
 	if t.openValue {
 		if bytes.IndexByte(t.dest, '?') >= 0 && browserAuthority(t.dest) && bytes.IndexAny(t.dest, "<>") < 0 && (eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "form") || eqFoldASCII(t.name, "video")) {
 			return "dangling_resource"
 		}
 		return ""
 	}
-	if eqFoldASCII(t.name, "style") && hasSuffixFoldASCII(tail, "</style>") && browserCSS(tail[:len(tail)-8], false) ||
+	if eqFoldASCII(t.name, "style") && hasSuffixFoldASCII(tail, "</style>") && browserSheet(tail[:len(tail)-8]) ||
 		len(t.style) != 0 && browserCSS(t.style, true) {
 		return "external_style_directive"
 	}
-	if eqFoldASCII(t.name, "base") && (len(tail) == 0 || sliceHasPrefixASCII(tail, "<a ") || sliceHasPrefixASCII(tail, "<form ") || sliceHasPrefixASCII(tail, "<script ")) && browserAuthority(t.dest) {
+	if eqFoldASCII(t.name, "base") && (len(tail) == 0 || hasSuffixFoldASCII(tail, "</base>") && bytes.IndexByte(tail[:len(tail)-7], '<') < 0 || sliceHasPrefixASCII(tail, "<a ") || sliceHasPrefixASCII(tail, "<form ") || sliceHasPrefixASCII(tail, "<script ")) && browserAuthority(t.dest) {
 		return "external_base"
 	}
 	if eqFoldASCII(t.name, "link") && len(tail) == 0 && browserAuthority(t.dest) &&
 		(browserRelation(t.rel, "modulepreload") ||
-			eqFoldASCII(t.kind, "script") && (browserRelation(t.rel, "preload") || browserRelation(t.rel, "prefetch"))) {
+			(eqFoldASCII(t.kind, "script") || t.kind == nil && hasSuffixFoldASCII(t.dest, ".js")) && (browserRelation(t.rel, "preload") || browserRelation(t.rel, "prefetch"))) {
 		return "external_active_resource"
+	}
+	if chain := nestedBrowserTag(t, tail); chain != "" {
+		return chain
 	}
 	if len(t.dest) > 0 {
 		if sliceHasPrefixASCII(t.dest, "intent://") && (bytes.Contains(t.dest, []byte("#Intent;")) || bytes.Contains(t.dest, []byte("#intent;"))) && hasSuffixFoldASCII(t.dest, ";end") {
@@ -293,6 +308,9 @@ func browserFragment(b []byte) string {
 			if len(c.dest) > 0 && eqFoldASCII(c.name, "button") && sliceHasPrefixASCII(c.dest, "vbscript:") {
 				return "script_destination"
 			}
+			if len(t.id) != 0 && eqFoldASCII(c.name, "input") && destinationName(c.alias) && browserAuthority(c.dest) {
+				return "named_form_property"
+			}
 			if browserAuthority(t.dest) && eqFoldASCII(c.kind, "password") {
 				return "external_credential_form"
 			}
@@ -307,7 +325,13 @@ func browserFragment(b []byte) string {
 
 func browserScalar(b []byte) string {
 	if b[0] == '<' {
-		return browserFragment(b)
+		if chain := browserFragment(b); chain != "" {
+			return chain
+		}
+		if rawHTMLTag(b) {
+			return "framework_raw_html"
+		}
+		return ""
 	}
 	return browserExpression(b)
 }

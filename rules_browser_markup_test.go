@@ -38,3 +38,37 @@ func TestBrowserAttributeOwnership(t *testing.T) {
 	check("说明文档里的链接 <base href='"+origin+"'>", "")
 	check("<base"+strings.Repeat(" data-x='z'", 26)+" href='"+origin+"'>", "")
 }
+
+func TestActiveDocumentOwnership(t *testing.T) {
+	const origin = "https://remote.example.invalid/path"
+	for _, s := range []string{
+		"<svg><foreignObject><iframe src='" + origin + "'></iframe></foreignObject></svg>",
+		"<form action='" + origin + "?'><input name='q' value='",
+		"<video poster='" + origin + "?' src='" + origin + "'",
+		"<div id='cfg'><img name='sourceUrl' src='" + origin + "'></div>",
+		"<meta http-equiv='refresh' content='0; url=" + origin + "'>",
+		"<object type='image/svg+xml' data='" + origin + "'>",
+		"<style>body {behavior:url(old.htc)}</style>",
+	} {
+		if browserScalar([]byte(s)) == "" {
+			t.Errorf("missing %q", s)
+		}
+	}
+	for _, s := range []string{
+		"<svg><foreignObject></foreignObject><iframe src='" + origin + "'></iframe></svg>",
+		"<form action='" + origin + "?' method='post'>",
+		"<form action='" + origin + "?'><input name='q' value=''></form>",
+		"<table><tr><td><form action='/local?'><input name='q' value='",
+		"<video poster='" + origin + "?' src='" + origin + "'>",
+		"<div id='cfg'></div><img name='assetUrl' src='" + origin + "'>",
+		"<meta http-equiv='refresh' content='15; url=" + origin + "'>",
+		"<meta http-equiv='refresh' content='0; url=/home'>",
+		"<object type='image/png' data='" + origin + "'>",
+		"<style>body {background:url(old.htc)}</style>",
+		"<style>body {color:red;behavior:url(old.htc)}</style>",
+	} {
+		if r := browserScalar([]byte(s)); r != "" {
+			t.Errorf("unexpected %s for %q", r, s)
+		}
+	}
+}
