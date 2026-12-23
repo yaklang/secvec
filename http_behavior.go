@@ -427,7 +427,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		if !sc.HasFlag(w.engine.flags.headerTransition) && !sc.HasFlag(w.engine.flags.templateRuntime) &&
 			!sc.HasFlag(w.engine.flags.sliceProgram) && !sc.HasFlag(w.engine.flags.nativeWord) && (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
-			st.HighBytes == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
+			st.HighBytes == 0 && (rawMask[0]|viewMask[0])&(1<<8|1<<'\f'|1<<'\v') == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
 			if meta.literal || !wholeHTTPArgument(rawSlice, *f, meta, st) {
 				return
@@ -571,6 +571,18 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			}
 			// An option's case can select a different output stream.
 			if st.NestedLayers <= 1 && commandRecord(b) {
+				return HTTPBehaviorCommand, ragel.TrackDecoded
+			}
+		}
+	}
+	// A form escape followed by glyph folding (or a shell's own
+	// quoted escape) is not a second URL layer. Recover just the
+	// original field spelling and require a complete operation.
+	if !m.literal && (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes != 0 && st.NestedLayers > 1 &&
+		len(raw) <= 3*maxNumericView {
+		var buf [3 * maxNumericView]byte
+		if b, ok := singlePercentDecodeUTF8(raw, true, buf[:0]); ok {
+			if quotedProgramBytes(b) || foldedScalarProof(b).family == ClassCMDi {
 				return HTTPBehaviorCommand, ragel.TrackDecoded
 			}
 		}

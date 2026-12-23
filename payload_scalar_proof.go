@@ -61,6 +61,10 @@ func scalarProduct(b []byte) bool {
 }
 
 func scalarCue(b []byte, m *[4]uint64) bool {
+	if len(b) >= 10 && len(b) <= 160 && m[0]&(1<<'.') != 0 &&
+		(m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || m[2]&(1<<(0x85&63)) != 0 || m[3]&(1<<(0xe2&63)) != 0) {
+		return true
+	}
 	if directoryCue(m[0]) {
 		return true
 	}

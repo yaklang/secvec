@@ -226,6 +226,21 @@ func foldScalarSyntax(p []byte, buf *[maxNumericView]byte, sql bool) int {
 			changed = true
 		case r < utf8.RuneSelf:
 			ch = byte(r)
+		case !sql && r >= 0xfb00 && r <= 0xfb06:
+			// A Latin ligature contributes two or three letters to
+			// the same word. Its expansion fits the original UTF-8 span.
+			d := norm.NFKC.Properties(src).Decomposition()
+			if len(d) < 2 || len(d) > w {
+				return 0
+			}
+			for _, x := range d {
+				if !isASCIIAlphaByte(x) {
+					return 0
+				}
+			}
+			n += copy(buf[n:], d)
+			changed = true
+			continue
 		case sql && controlGap(r) && n > 0 && len(p) > 0 && sqlNameByte(buf[n-1]) && sqlNameByte(p[0]):
 			ch = ' '
 		case r == 0xad || r == 0x200b || r == 0x200c || r == 0x200d || r == 0x2060 || r == 0xfe0f || r == 0x202e || r == 0xe0001 || r >= 0x300 && r <= 0x36f:

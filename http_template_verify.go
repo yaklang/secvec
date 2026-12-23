@@ -274,6 +274,15 @@ func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
 		switch raw[i] {
 		case '"', '\\', '/':
 			dst = append(dst, raw[i])
+		case 'b', 'f':
+			if benign {
+				return nil, false
+			}
+			if raw[i] == 'b' {
+				dst = append(dst, '\b')
+			} else {
+				dst = append(dst, '\f')
+			}
 		case 'n':
 			dst = append(dst, '\n')
 		case 'r':
@@ -290,7 +299,7 @@ func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
 			// Escaped line separators are legal values in JSON. A positive
 			// field grammar may bind them to a new token. They remain
 			// ineligible for data-only or template exemptions.
-			line := cp == '\r' || cp == '\n' || cp == 0x85 || cp == 0x2028 || cp == 0x2029
+			line := cp == '\r' || cp == '\n' || cp == '\b' || cp == '\f' || cp == 0x85 || cp == 0x2028 || cp == 0x2029
 			if !isSafeJSONUnicodeCodepoint(cp) && (benign || !line && (cp < 0x20 || cp > 0x7e)) {
 				return nil, false
 			}

@@ -24,6 +24,9 @@ func interruptedOperation(b []byte) bool {
 	if len(b) < 3 {
 		return false
 	}
+	if addressCommand(b) || quotedProgramBytes(b) || networkSequence(b) || redirectedRead(b) {
+		return true
+	}
 	if b[0] == 0x60 && b[len(b)-1] == 0x60 {
 		return substitutedOperation(b[1 : len(b)-1])
 	}
@@ -116,6 +119,9 @@ func nativeStatus(tail []byte) bool {
 // Leading command punctuation can assign an execution role to a
 // receiver or transfer. Neither is a signal in an ordinary field list.
 func separatedProgram(tail []byte) bool {
+	if separatedWord(tail) {
+		return true
+	}
 	if launchExecutable(tail) == "shell" && string(tail) != "su" {
 		return true
 	}
