@@ -1,16 +1,18 @@
 package morpheme
 
 // CallPredicate links a logical operator to a comparison on a nested
-// application. Leaf is a closed nullary call. Each enclosing call takes
+// application. Leaf is a closed nullary call or a projected symbol
+// bound to Source. Modifier is optional on a row. Each enclosing call takes
 // the previous result as its first argument and only scalar parameters
 // thereafter. No symbol lookup or execution is implied.
 type CallPredicate struct {
 	RawStart, RawEnd                            uint32
 	View                                        ViewKind
-	Outer, Leaf                                 Atom
+	Outer, Leaf, Source, Modifier               Atom
 	Comparison                                  OperatorCode
 	Depth, Parameters                           uint8
 	NamedInput, Projection, Escaped, Terminated bool
+	Row                                         bool
 }
 
 // EffectiveCallPredicate refines an existing predicate island using its
@@ -79,6 +81,10 @@ func scalarNumber(a *Atom) bool {
 	return a.IsNumeric() && a.Kind != AtomNumberSequence && a.Kind != AtomNonCanonicalNumber
 }
 
+func boundName(a Atom) bool {
+	return a.IsIdentifierLike() && a.Op == OpNone && a.Roles&RoleKeyword == 0
+}
+
 func (c *CallPredicate) comparison(a []Atom) bool {
 	if len(a) < 7 {
 		return false
@@ -96,24 +102,45 @@ func (c *CallPredicate) comparison(a []Atom) bool {
 			break
 		}
 		if a[i].Roles&RoleParenOpen != 0 && i+1 < len(a) && a[i+1].Roles&RoleProjection != 0 {
-			if c.Projection || i+4 >= len(a) || a[i+4].Roles&RoleParenClose == 0 {
+			if c.Projection || i+4 >= len(a) {
 				return false
 			}
 			c.Projection = true
 			i += 2
+			// A row projection has no innermost call. Its closing
+			// edge belongs to the projection itself, not its consumer.
+			if a[i+1].Roles&RoleSourceClause != 0 {
+				if !boundName(a[i]) || !boundName(a[i+2]) {
+					return false
+				}
+				c.Row, c.Leaf, c.Source = true, a[i], a[i+2]
+				i += 3
+				if i+1 < len(a) && a[i].Roles&RoleKeyword != 0 && a[i].Op == OpNone && a[i+1].Kind == AtomInteger && a[i+1].Flags&AtomFlagFiniteExact != 0 {
+					c.Modifier = a[i]
+					i += 2
+				}
+				break
+			}
+			if a[i+2].Roles&RoleParenClose == 0 {
+				return false
+			}
 		}
 	}
-	if c.Depth < 2 || i >= len(a) || a[i].Roles&RoleParenClose == 0 {
-		return false
+	remaining := c.Depth
+	if !c.Row {
+		if c.Depth < 2 || i >= len(a) || a[i].Roles&RoleParenClose == 0 {
+			return false
+		}
+		remaining--
+		i++
 	}
-	i++
 	if c.Projection {
 		if i >= len(a) || a[i].Roles&RoleParenClose == 0 {
 			return false
 		}
 		i++
 	}
-	for j := uint8(1); j < c.Depth; j++ {
+	for ; remaining > 0; remaining-- {
 		for i+1 < len(a) && a[i].Kind == AtomComma && scalarNumber(&a[i+1]) {
 			c.Parameters++
 			i += 2

@@ -567,13 +567,18 @@ func projectCallPredicate(w *morpheme.Workspace, c morpheme.CallPredicate, mv *m
 	if c.Parameters != 0 {
 		v[15] = 1
 	}
-	if metadataRoutine(w, c.Leaf) {
+	if c.Row {
+		v[24] = 1
+		if c.Modifier.Kind == morpheme.AtomNone || w.IdentifierIsFold(c.Modifier, "limit") {
+			v[25] = 1
+		}
+	} else if metadataRoutine(w, c.Leaf) {
 		v[16] = 1
 	}
 	if measuredValue(w, c.Outer) {
 		v[17] = 1
 	}
-	if v[16] != 0 && v[17] != 0 && (c.Escaped || c.Projection || c.NamedInput) {
+	if (v[16] != 0 || v[25] != 0) && v[17] != 0 && (c.Escaped || c.Projection || c.NamedInput) {
 		v[18] = 1
 	}
 	return

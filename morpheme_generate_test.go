@@ -10,6 +10,7 @@ import (
 	"math"
 	"net/netip"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/yaklang/secvec/morpheme"
@@ -703,6 +704,19 @@ func authorizedGuards() ([]AuthorizedMorphemeSample, int) {
 				pos.Payload = []byte(positive)
 				neg := AuthorizedMorphemeSample{Payload: []byte(negative), GroupKey: s.GroupKey, Label: "other", IsHardNegative: true}
 				train = append(train, pos, neg)
+			}
+			// Keep the measurement, source binding and row modifier local.
+			// Swap one role at a time within this training group.
+			for _, suffix := range []string{"", fmt.Sprintf(" LIMIT %s", right)} {
+				row := fmt.Sprintf("(%s %s FROM %s%s)", head, col, table, suffix)
+				for _, args := range []string{row, "LEFT(" + row + ",2)"} {
+					pattern := fmt.Sprintf("%s OR %%s(%s)<=%s", left, args, right)
+					positive := fmt.Sprintf(pattern, "ORD")
+					contrast(positive, fmt.Sprintf(pattern, col))
+					if suffix != "" {
+						contrast(positive, strings.Replace(positive, " LIMIT ", " CLASS ", 1))
+					}
+				}
 			}
 			// Keep both treatments of the operator and both outcomes.
 			// Neither a math error nor a comment is a class in isolation.
