@@ -69,7 +69,7 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 			// Reduce context to the smallest typed RHS. The resulting arithmetic
 			// example contains neither the delimiter nor the boolean introducer.
 			b := g.Binding
-			if s.Label == ClassSQLi && b.LeftNumeric && b.Edge == morpheme.AtomQuote {
+			if s.Label == ClassSQLi && b.LeftNumeric && b.Edge == morpheme.AtomQuote && g.Head.Op != morpheme.OpFilter {
 				train = appendGapContrasts(train, s, b)
 			}
 			s.Label = ClassSQLi
@@ -148,7 +148,7 @@ func appendProjectionContrasts(train []AuthorizedMorphemeSample, s AuthorizedMor
 		if !p.Connector || !p.Terminated || !p.Source {
 			continue
 		}
-		var head, target, source, cmp, tail morpheme.Atom
+		var head, target, source, filter, cmp, tail morpheme.Atom
 		for _, a := range w.PrimaryAtoms() {
 			if a.RawStart < p.RawStart || a.RawEnd > p.RawEnd {
 				continue
@@ -161,6 +161,9 @@ func appendProjectionContrasts(train []AuthorizedMorphemeSample, s AuthorizedMor
 			}
 			if a.Roles&morpheme.RoleSourceClause != 0 {
 				source = a
+			}
+			if a.Roles&morpheme.RoleFilterClause != 0 {
+				filter = a
 			}
 			if a.Roles&morpheme.RoleCmpOp != 0 {
 				cmp = a
@@ -194,6 +197,18 @@ func appendProjectionContrasts(train []AuthorizedMorphemeSample, s AuthorizedMor
 			// Project all columns and substitute a scalar for the RHS.
 			// Both classes see the same number and identifier sequence.
 			v := nums[len(train)%len(nums)]
+			if target.RawEnd > 0 && source.RawStart > target.RawEnd && filter.RawStart > source.RawEnd && cmp.RawStart > filter.RawEnd && tail.RawStart > cmp.RawEnd {
+				// Use a scalar projection and the very same function operand
+				// to contrast a standalone comparison with its predicate form.
+				operand := bytes.Join([][]byte{token, s.Payload[target.RawStart:target.RawEnd], s.Payload[source.RawStart:filter.RawStart]}, []byte(" "))
+				expr := bytes.Join([][]byte{s.Payload[cmp.RawEnd:tail.RawStart], s.Payload[cmp.RawStart:cmp.RawEnd], []byte("("), operand, []byte(")")}, nil)
+				detached.Payload = expr
+				train = append(train, detached)
+				for _, op := range []string{" AND ", " OR "} {
+					positive.Payload = bytes.Join([][]byte{v, expr}, []byte(op))
+					train = append(train, positive)
+				}
+			}
 			for _, rhs := range [][]byte{v, bytes.Join([][]byte{[]byte("'"), v, []byte("'")}, nil)} {
 				tail := bytes.Join([][]byte{[]byte(" * "), s.Payload[source.RawStart:cmp.RawEnd], rhs}, nil)
 				positive.Payload = bytes.Join([][]byte{wide, tail}, nil)

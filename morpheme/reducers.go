@@ -104,6 +104,7 @@ type Binding struct {
 	OperandStart, OperandEnd   uint32
 	OperandTruth               EvalTruth
 	Numeric                    bool
+	ProjectionComparison       bool // complete group on one side of this very comparison
 	Terminated                 bool
 }
 
@@ -178,32 +179,33 @@ const (
 )
 
 type exprStackNode struct {
-	itemKind        stackItemKind
-	atomKind        AtomKind
-	compKind        CompositeKind
-	op              OperatorCode
-	prec            uint8
-	roles           RoleMask
-	val             AbstractValue
-	rawStart        uint32
-	rawEnd          uint32
-	fieldID         uint16
-	scopeID         uint8
-	lowConf         bool
-	decoded         bool
-	inFence         bool
-	argCount        uint8
-	attrCount       uint8
-	callee          bool
-	indexed         bool
-	looseOperand    bool
-	edge            delimiterEdge
-	numericRelation bool
-	before          BoundaryMask
-	member          bool
-	keyStart        uint32
-	parent          recordPrefix
-	argument        argumentPrefix
+	itemKind                                stackItemKind
+	atomKind                                AtomKind
+	compKind                                CompositeKind
+	op                                      OperatorCode
+	prec                                    uint8
+	roles                                   RoleMask
+	val                                     AbstractValue
+	rawStart                                uint32
+	rawEnd                                  uint32
+	fieldID                                 uint16
+	scopeID                                 uint8
+	lowConf                                 bool
+	decoded                                 bool
+	inFence                                 bool
+	argCount                                uint8
+	attrCount                               uint8
+	callee                                  bool
+	indexed                                 bool
+	looseOperand                            bool
+	edge                                    delimiterEdge
+	numericRelation                         bool
+	projectionOperand, projectionComparison bool
+	before                                  BoundaryMask
+	member                                  bool
+	keyStart                                uint32
+	parent                                  recordPrefix
+	argument                                argumentPrefix
 }
 
 type delimiterEdge struct {
@@ -300,6 +302,8 @@ func operatorPrecedence(op OperatorCode, roles RoleMask) uint8 {
 		return 22
 	case OpOr:
 		return 20
+	case OpFilter:
+		return 16
 	case OpAssign, OpColonKV:
 		return 15
 	case OpPipe, OpRedirect:
@@ -693,13 +697,14 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		}
 		w.reduceStackAbove(laneIdx, openIdx, 1, notifyObservers)
 		var innerVal AbstractValue
-		var innerNumeric bool
+		var innerNumeric, innerProjectionComparison bool
 		hasInner := false
 		if int(sr.depth) == openIdx+2 && sr.stack[sr.depth-1].itemKind == stkOperand &&
 			openNode.roles&RoleParenOpen != 0 && openNode.roles&RoleTemplateDelim == 0 &&
 			openNode.argCount == 0 && !openNode.looseOperand && !openNode.callee && !openNode.indexed {
 			innerVal = sr.stack[sr.depth-1].val
 			innerNumeric = sr.stack[sr.depth-1].numericRelation
+			innerProjectionComparison = sr.stack[sr.depth-1].projectionComparison
 			hasInner = true
 		}
 		sr.popGroup(openIdx, openNode)
@@ -809,12 +814,14 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 			innerVal = AbstractValue{FieldID: atom.FieldID, View: atom.View, ScopeID: openNode.scopeID}
 		}
 		w.pushStackNode(laneIdx, exprStackNode{
-			itemKind:        stkOperand,
-			compKind:        compKind,
-			roles:           openNode.roles,
-			val:             innerVal,
-			numericRelation: innerNumeric && compKind == CompGroupExpr,
-			rawStart:        openNode.rawStart, before: openNode.before,
+			itemKind:             stkOperand,
+			compKind:             compKind,
+			roles:                openNode.roles,
+			val:                  innerVal,
+			numericRelation:      innerNumeric && compKind == CompGroupExpr,
+			projectionOperand:    compKind == CompGroupExpr && ln.projection.closedEnd == atom.RawEnd && ln.projection.groupOpen == openNode.rawStart && ln.projection.cur.FieldID == atom.FieldID,
+			projectionComparison: hasInner && innerProjectionComparison && compKind == CompGroupExpr,
+			rawStart:             openNode.rawStart, before: openNode.before,
 			rawEnd:  atom.RawEnd,
 			fieldID: atom.FieldID,
 			scopeID: openNode.scopeID,
@@ -843,6 +850,13 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 			}
 		}
 		return
+	}
+
+	// A filter immediately following an unmatched delimiter introduces
+	// a predicate on an external relation. Bind its RHS through the same
+	// precedence stack as a logical operator; keep its own truth value.
+	if atom.Roles&RoleFilterClause != 0 && edge.kind != AtomNone && !edge.afterPhrase {
+		atom.Op, atom.Roles = OpFilter, atom.Roles|RoleLogicalOp
 	}
 
 	// 7. Value Operands (Numbers, Identifiers, Strings, Booleans, Null)
@@ -1325,19 +1339,20 @@ func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs exprStack
 	}
 
 	w.pushStackNode(laneIdx, exprStackNode{
-		itemKind:        stkOperand,
-		compKind:        compKind,
-		roles:           lhs.roles | rhs.roles,
-		numericRelation: compKind == CompNumericComparison,
-		before:          lhs.before,
-		val:             resVal,
-		rawStart:        lhs.rawStart,
-		rawEnd:          rhs.rawEnd,
-		fieldID:         lhs.fieldID,
-		scopeID:         lhs.scopeID,
-		lowConf:         lhs.lowConf || opNode.lowConf || rhs.lowConf,
-		decoded:         lhs.decoded || opNode.decoded || rhs.decoded,
-		inFence:         lhs.inFence || opNode.inFence || rhs.inFence,
+		itemKind:             stkOperand,
+		compKind:             compKind,
+		roles:                lhs.roles | rhs.roles,
+		numericRelation:      compKind == CompNumericComparison,
+		projectionComparison: compKind == CompBinaryComparison && (lhs.compKind == CompFunctionCall && rhs.projectionOperand || rhs.compKind == CompFunctionCall && lhs.projectionOperand),
+		before:               lhs.before,
+		val:                  resVal,
+		rawStart:             lhs.rawStart,
+		rawEnd:               rhs.rawEnd,
+		fieldID:              lhs.fieldID,
+		scopeID:              lhs.scopeID,
+		lowConf:              lhs.lowConf || opNode.lowConf || rhs.lowConf,
+		decoded:              lhs.decoded || opNode.decoded || rhs.decoded,
+		inFence:              lhs.inFence || opNode.inFence || rhs.inFence,
 	})
 }
 

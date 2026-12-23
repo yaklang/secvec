@@ -61,10 +61,12 @@ const (
 // The parser is independent of arithmetic precedence. Consecutive
 // targets are reduced in place; length does not consume stack depth.
 type projectionState struct {
-	cur         Projection
-	step        projectionStep
-	slots       [MaxGrammarIslands]Projection
-	next, count uint8
+	cur                  Projection
+	groupOpen, closedEnd uint32
+	grouped              bool
+	step                 projectionStep
+	slots                [MaxGrammarIslands]Projection
+	next, count          uint8
 }
 
 func (w *Workspace) EffectiveProjections() []Projection {
@@ -113,6 +115,7 @@ func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {
 	}
 	if a.Roles&RoleProjection != 0 {
 		p.cur = Projection{FieldID: a.FieldID, RawStart: a.RawStart}
+		p.grouped, p.closedEnd = false, 0
 		p.step = projTarget
 		p.cur.mark(b, a)
 		// The current token is already in the ring. Only an immediately
@@ -122,6 +125,9 @@ func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {
 			return
 		}
 		x := ln.atomRing[i]
+		if x.Roles&RoleParenOpen != 0 && x.FieldID == a.FieldID {
+			p.grouped, p.groupOpen = true, x.RawStart
+		}
 		if x.Roles&RoleSetConnector != 0 && x.FieldID == a.FieldID {
 			p.cur.Connector = true
 			p.cur.RawStart = x.RawStart
@@ -139,6 +145,11 @@ func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {
 	}
 	if p.step == projOff {
 		return
+	}
+	if a.Roles&RoleParenClose != 0 && p.grouped && p.cur.Source && (p.step == projQualifier || p.step == projEnd) {
+		// The precedence stack has to independently match this opener.
+		// An adjacent sibling group cannot claim this projection.
+		p.closedEnd = a.RawEnd
 	}
 	if a.Kind == AtomCommentBoundary && (p.step == projTail || p.step == projQualifier || p.step == projEnd) {
 		p.cur.Terminated = true

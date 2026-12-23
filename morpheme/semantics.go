@@ -447,6 +447,8 @@ func applyRelOpTruth(cmp int, op OperatorCode) EvalTruth {
 // foldLogical evaluates 4-valued Kleene/SQL-aware boolean combinations (AND, OR, NOT).
 func foldLogical(left EvalTruth, op OperatorCode, right EvalTruth) EvalTruth {
 	switch op {
+	case OpFilter:
+		return right
 	case OpNot:
 		switch right {
 		case TruthConstantTrue:

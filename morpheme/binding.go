@@ -4,7 +4,7 @@ package morpheme
 // expression has outlived the retained prefix of atom and relation records.
 func (op *exprStackNode) binding(rhs exprStackNode) Binding {
 	return Binding{Edge: op.edge.kind, EdgeStart: op.edge.start, EdgeGap: op.edge.gap,
-		EdgeAfterPhrase: op.edge.afterPhrase, Numeric: rhs.numericRelation,
+		EdgeAfterPhrase: op.edge.afterPhrase, Numeric: rhs.numericRelation, ProjectionComparison: rhs.projectionComparison,
 		OperatorStart: op.rawStart, OperatorEnd: op.rawEnd, OperatorGap: op.before, OperandGap: rhs.before,
 		OperandStart: rhs.rawStart, OperandEnd: rhs.rawEnd, OperandTruth: rhs.val.Truth}
 }

@@ -19,7 +19,7 @@ const (
 	baseIslandDims  = coreSemanticDims + 13
 	callIslandDims  = baseIslandDims + 1
 	attributionDims = callIslandDims + 6
-	islandDims      = attributionDims + 3
+	islandDims      = attributionDims + 4
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -47,6 +47,9 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 			continue
 		}
 		v[2] = 1
+		if boundProjectionComparison(g) {
+			v[23] = 1
+		}
 		if b.Numeric {
 			v[3] = 1
 		}
@@ -146,7 +149,7 @@ func boundNumeric(g *morpheme.GrammarIsland) bool {
 		b.OperatorGap&interrupted != 0 && b.OperandGap&interrupted != 0 && b.OperatorStart > h.RawStart &&
 		b.OperatorEnd > b.OperatorStart && b.OperandStart >= b.OperatorEnd
 	return (escape || standalone) && h.Kind == morpheme.CompPredicateFragment && h.Flags&morpheme.CompFlagInsideDocFence == 0 &&
-		(h.Op == morpheme.OpOr || h.Op == morpheme.OpAnd || h.Op == morpheme.OpXor) &&
+		(h.Op == morpheme.OpOr || h.Op == morpheme.OpAnd || h.Op == morpheme.OpXor || h.Op == morpheme.OpFilter && escape && b.Terminated) &&
 		b.Numeric && b.EdgeStart < b.OperandStart && b.OperandStart < b.OperandEnd && b.OperandEnd == h.RawEnd &&
 		(b.OperandTruth == morpheme.TruthConstantTrue || b.OperandTruth == morpheme.TruthConstantFalse)
 }
@@ -178,6 +181,13 @@ func markedProjection(g morpheme.Projection) bool {
 // The language-specific interpretation stays out of the shared lexer.
 func projectedText(g morpheme.Projection) bool {
 	return g.Constants > 1 && (g.Octets && g.TargetNamed("x") || g.Calls > 0 && (g.TargetNamed("char") || g.TargetNamed("chr")))
+}
+
+func boundProjectionComparison(g morpheme.GrammarIsland) bool {
+	h, b := g.Head, g.Binding
+	return b.ProjectionComparison && h.Kind == morpheme.CompPredicateFragment && h.Flags&morpheme.CompFlagInsideDocFence == 0 &&
+		(h.Op == morpheme.OpAnd || h.Op == morpheme.OpOr || h.Op == morpheme.OpXor) && b.OperandEnd == h.RawEnd && b.OperandStart >= b.OperatorEnd &&
+		!b.EdgeAfterPhrase && (b.Edge != morpheme.AtomNone || b.LeftNumeric && h.RawStart == 0)
 }
 
 func boundProjection(g morpheme.Projection) bool {
@@ -266,6 +276,12 @@ func scalarNotation(w *morpheme.Workspace) notation {
 
 // The decoder, grammar and inference head share one set of observations.
 // No input text, aliases or class names enter the linear classifier.
+func predictRelation(w *morpheme.Workspace) (string, float32) {
+	v := w.ProjectContentVector()
+	x := islandFeatures(w, &v)
+	return inferIsland(&x, &relationIslandWeights)
+}
+
 func predictIsland(w *morpheme.Workspace) (string, float32) {
 	v := w.ProjectVector()
 	x := islandFeatures(w, &v)

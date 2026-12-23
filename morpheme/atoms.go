@@ -258,6 +258,7 @@ const (
 	OpBitAnd    // &
 	OpBitShift  // <<, >>
 	OpConcat    // || or + on strings
+	OpFilter    // leading filter on an external relation
 )
 
 // Atom is a compact, fixed-width, pointer-free Layer-1 lexical morpheme.

@@ -218,7 +218,12 @@ func trainMorpheme(samples []AuthorizedMorphemeSample, rep MorphemeRepKind, prov
 		}
 
 		ws.Scan(s.Payload, cfg)
-		mv := ws.ProjectVector()
+		var mv morpheme.Semantic128
+		if local {
+			mv = ws.ProjectContentVector()
+		} else {
+			mv = ws.ProjectVector()
+		}
 		var p2 *PVec2x
 		if rep == RepFusedPVec2x256 || rep == RepFusedCore {
 			v2 := EmbedPayload2x(s.Payload)

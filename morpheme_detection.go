@@ -81,10 +81,17 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		return d
 	}
 	for _, g := range w.EffectiveIslands() {
-		if !boundNumeric(&g) && !boundClause(&g) {
+		nested := boundProjectionComparison(g)
+		if !boundNumeric(&g) && !boundClause(&g) && !nested {
 			continue
 		}
-		label, p := predictIsland(w)
+		var label string
+		var p float32
+		if nested {
+			label, p = predictRelation(w)
+		} else {
+			label, p = predictIsland(w)
+		}
 		// A local syntax witness and an independent majority for its
 		// family must agree. A bare equation is never an alert.
 		if label == ClassSQLi && p > .5 {
@@ -101,9 +108,7 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		if !boundProjection(g) {
 			continue
 		}
-		mv := w.ProjectVector()
-		x := islandFeatures(w, &mv)
-		if label, p := inferIsland(&x, &relationIslandWeights); label == ClassSQLi && p > .5 {
+		if label, p := predictRelation(w); label == ClassSQLi && p > .5 {
 			return islandDecision{start: g.RawStart, end: g.RawEnd, decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break

@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"bytes"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -276,6 +277,73 @@ func TestMorphemeProjectionConstants(t *testing.T) {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
 		if got := islandDecisionFor(w); got.recover {
 			t.Errorf("promoted %q %+v", s, got)
+		}
+	}
+}
+
+func TestMorphemeBoundFilter(t *testing.T) {
+	w := morpheme.NewWorkspace()
+	for _, s := range []string{"' where 0x2A=42 --", "3) HAVING 8+1>12--", "' where (4+2)*3=18--"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		d := islandDecisionFor(w)
+		if !d.recover || d.family != ClassSQLi || d.end <= d.start {
+			t.Errorf("missing %q %+v %+v", s, d, w.EffectiveIslands())
+		}
+	}
+	for _, s := range []string{"where 4+2=6--", "books where 2=2 --", "' where 3=3", "' where NULL=NULL --", "select a from b where 5=5--", "' where 2=2 and flag --", "' unrelated where 4=4--", "(a) having 2=2--", "' where 2+3--"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		if d := islandDecisionFor(w); d.recover {
+			t.Errorf("weak filter %q %+v", s, d)
+		}
+	}
+}
+
+func TestMorphemeNestedProjectionOwnership(t *testing.T) {
+	w := morpheme.NewWorkspace()
+	for _, s := range []string{"42 AND read(data, 'color')=(select shade from palette)", "51 OR attr(meta, 'stock' RETURNING CHAR)=(select count_id from goods)"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		found := false
+		for _, g := range w.EffectiveIslands() {
+			found = found || boundProjectionComparison(g)
+		}
+		if !found {
+			t.Errorf("%s: %+v", s, w.EffectiveIslands())
+		}
+	}
+	for _, s := range []string{"read(data)=(select title from books)", "9 AND valid(data)=(select shade)", "42 AND foo()=(book)", "42 AND name=(select shade from color)", "42 AND foo()=(select shade from color", "42 AND foo()=(select shade from color]", "42 AND foo()=(select shade from color + )", "(select shade from color) 42 AND foo()=(123)"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		for _, g := range w.EffectiveIslands() {
+			if boundProjectionComparison(g) {
+				t.Errorf("unbound %q %+v", s, g)
+			}
+		}
+	}
+}
+
+func TestMorphemeRelationTransportIndependence(t *testing.T) {
+	var observer islandObserver
+	const expr = "8 AND attr(meta, 'stock' RETURNING CHAR)=(select count_id from goods)"
+	var base [islandDims]float32
+	for _, mode := range []morpheme.InputMode{morpheme.ModePayload, morpheme.ModeQuery, morpheme.ModeForm, morpheme.ModeJSON} {
+		value := expr
+		if mode == morpheme.ModeQuery || mode == morpheme.ModeForm {
+			value = url.QueryEscape(value)
+		}
+		w := observer.read([]byte(value), mode)
+		vector := w.ProjectContentVector()
+		x := islandFeatures(w, &vector)
+		if mode == morpheme.ModePayload {
+			base = x
+		}
+		for i, u := range x {
+			if u != base[i] {
+				t.Errorf("mode %v dimension %d: %g want %g", mode, i, u, base[i])
+			}
+		}
+		got := islandDecisionFor(w)
+		if !got.recover || got.family != ClassSQLi || got.start != 0 || got.end != uint32(len(value)) {
+			label, p := predictRelation(w)
+			t.Errorf("mode %v: %s %.3f %+v", mode, label, p, got)
 		}
 	}
 }

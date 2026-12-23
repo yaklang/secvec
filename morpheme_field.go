@@ -65,7 +65,18 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		return
 	}
 	d := islandDecisionFor(x)
-	if !d.recover && !m.unstable {
+	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.family() == ClassSQLi {
+		// A mixed field can have a different winning class than its
+		// observed behavior. Only explain the existing same-field
+		// decision here. Do not create a new alert or shadow witness.
+		for _, g := range x.EffectiveProjections() {
+			if boundProjection(g) {
+				d = islandDecision{family: ClassSQLi, start: g.RawStart, end: g.RawEnd, decoded: g.View != morpheme.ViewRaw}
+				break
+			}
+		}
+	}
+	if d.family == "" && !m.unstable {
 		d = explainField(x, v)
 	}
 	if d.family == "" || d.end <= d.start || int(d.end) > len(raw) {

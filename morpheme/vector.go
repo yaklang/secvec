@@ -154,6 +154,17 @@ func sat32(count uint32, half float64) float32 {
 // ProjectVector computes the 128-dimensional Semantic128 feature vector from a finished Workspace
 // in O(1) time (zero input rescan, zero heap allocations).
 func (w *Workspace) ProjectVector() Semantic128 {
+	return w.projectVector(false)
+}
+
+// ProjectContentVector is the effective syntax projection. Use this
+// for comparing the same expression across declared input formats.
+// ProjectVector retains all original transport and evidence channels.
+func (w *Workspace) ProjectContentVector() Semantic128 {
+	return w.projectVector(true)
+}
+
+func (w *Workspace) projectVector(contentOnly bool) Semantic128 {
 	var v Semantic128
 	if !w.finished {
 		w.Finish()
@@ -166,8 +177,17 @@ func (w *Workspace) ProjectVector() Semantic128 {
 	}
 
 	bytesN := float64(maxU32(w.Ledger.BytesScanned, 1))
+	if contentOnly {
+		rawLn = effLn
+		bytesN = float64(maxU32(effLn.lexer.viewPos, 1))
+	}
 	atomsN := float64(maxU32(effLn.totalAtoms, 1))
 	boundsN := float64(maxU32(effLn.totalBounds, 1))
+	if contentOnly {
+		// Exactly one boundary per atom plus EOF. A transport flush
+		// isolates readers but is not part of the expression's density.
+		boundsN = float64(effLn.totalAtoms) + 1
+	}
 
 	// ---- [0..15] Layer 1: Basic Atom Distribution & Entropy ----
 	if effLn.totalAtoms > 0 {
@@ -227,22 +247,24 @@ func (w *Workspace) ProjectVector() Semantic128 {
 	}
 
 	// ---- [16..31] Layer 2: Boundary Evidence & Raw/Decoded Delta ----
-	v[16] = clampUnit(float64(effLn.boundBitCounts[0]) / boundsN)          // BoundWhitespace
-	v[17] = clampUnit(float64(effLn.boundBitCounts[2]) / boundsN * 2.0)    // BoundLineBreak
-	v[18] = sat32(rawLn.boundBitCounts[3]+effLn.boundBitCounts[3], 1.5)    // BoundCommentCandidate
-	v[19] = clampUnit(float64(effLn.boundBitCounts[5]) / boundsN * 2.0)    // BoundQuote
-	v[20] = sat32(effLn.boundBitCounts[7], 1.0)                            // BoundNumIdent (1e0UNION!)
-	v[21] = clampUnit(float64(effLn.boundBitCounts[8]) / boundsN * 1.5)    // BoundOperator
-	v[22] = clampUnit(float64(effLn.boundBitCounts[9]) / boundsN * 2.0)    // BoundBracket
-	v[23] = sat32(effLn.boundBitCounts[10], 1.5)                           // BoundTag
-	v[24] = sat32(rawLn.boundBitCounts[11]+effLn.boundBitCounts[11], 1.0)  // BoundControlChar (C0/C1/ZWSP/Bidi)
-	v[25] = sat32(rawLn.boundBitCounts[12], 1.5)                           // BoundUnicodeSeparator
-	v[26] = sat32(effLn.boundBitCounts[13], 2.0)                           // BoundEncodingEscape
-	if w.DerivedChanged() {
-		compDelta := absDiffU32(w.lanes[1].totalComps, w.lanes[0].totalComps)
-		atomDelta := absDiffU32(w.lanes[1].totalAtoms, w.lanes[0].totalAtoms)
-		v[27] = sat32(compDelta*2+effLn.decodedBounds, 2.0)
-		v[31] = clampUnit(float64(atomDelta) / float64(maxU32(w.lanes[1].totalAtoms, 1)))
+	v[16] = clampUnit(float64(effLn.boundBitCounts[0]) / boundsN)         // BoundWhitespace
+	v[17] = clampUnit(float64(effLn.boundBitCounts[2]) / boundsN * 2.0)   // BoundLineBreak
+	v[18] = sat32(rawLn.boundBitCounts[3]+effLn.boundBitCounts[3], 1.5)   // BoundCommentCandidate
+	v[19] = clampUnit(float64(effLn.boundBitCounts[5]) / boundsN * 2.0)   // BoundQuote
+	v[20] = sat32(effLn.boundBitCounts[7], 1.0)                           // BoundNumIdent (1e0UNION!)
+	v[21] = clampUnit(float64(effLn.boundBitCounts[8]) / boundsN * 1.5)   // BoundOperator
+	v[22] = clampUnit(float64(effLn.boundBitCounts[9]) / boundsN * 2.0)   // BoundBracket
+	v[23] = sat32(effLn.boundBitCounts[10], 1.5)                          // BoundTag
+	v[24] = sat32(rawLn.boundBitCounts[11]+effLn.boundBitCounts[11], 1.0) // BoundControlChar (C0/C1/ZWSP/Bidi)
+	v[25] = sat32(rawLn.boundBitCounts[12], 1.5)                          // BoundUnicodeSeparator
+	if !contentOnly {
+		v[26] = sat32(effLn.boundBitCounts[13], 2.0) // BoundEncodingEscape
+		if w.DerivedChanged() {
+			compDelta := absDiffU32(w.lanes[1].totalComps, w.lanes[0].totalComps)
+			atomDelta := absDiffU32(w.lanes[1].totalAtoms, w.lanes[0].totalAtoms)
+			v[27] = sat32(compDelta*2+effLn.decodedBounds, 2.0)
+			v[31] = clampUnit(float64(atomDelta) / float64(maxU32(w.lanes[1].totalAtoms, 1)))
+		}
 	}
 	v[28] = sat32(rawLn.lowConfBounds+effLn.lowConfBounds, 1.5)
 	v[29] = clampUnit(float64(effLn.maxQuoteDepth) / 2.0)
@@ -297,6 +319,11 @@ func (w *Workspace) ProjectVector() Semantic128 {
 	var top1, top2, top3 float32
 	for i := range islands {
 		s := islands[i].Salience
+		if contentOnly && islands[i].Head.Flags&CompFlagFromDecodedView != 0 {
+			head := islands[i].Head
+			head.Flags &^= CompFlagFromDecodedView
+			s = computeCompositeSalience(&head)
+		}
 		if s > top1 {
 			top3 = top2
 			top2 = top1
