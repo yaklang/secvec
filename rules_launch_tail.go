@@ -56,7 +56,7 @@ func interruptedOperation(b []byte) bool {
 	if len(prefix) == 0 && (sep == ';' || sep == '|' || double) && separatedProgram(tail) {
 		return true
 	}
-	if !shellOperation(tail) && !delayOperation(tail) {
+	if !shellOperation(tail) && !delayOperation(tail) && !nativeStatus(tail) {
 		return false
 	}
 	if len(prefix) == 0 {
@@ -88,6 +88,16 @@ func interruptedOperation(b []byte) bool {
 	// Single separators between two ordinary column names do not
 	// prove a second operation.
 	return double || string(tail) == "whoami" || delayOperation(tail)
+}
+
+// Bare native names also occur in forms. Only use them with the
+// interruption and prefix checks above, never as a standalone alert.
+func nativeStatus(tail []byte) bool {
+	switch nativeProgram(tail) {
+	case "dir", "ipconfig", "systeminfo", "tasklist", "whoami", "hostname":
+		return true
+	}
+	return false
 }
 
 // Leading command punctuation can assign an execution role to a

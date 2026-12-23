@@ -1,0 +1,68 @@
+//go:build minirehs_regions
+
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// A path is not form data. A filename is not a document body. Each
+// has its own grammar and must be seen in full before assigning a role.
+func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) {
+	raw := w.frame.batch.rawSlices[index]
+	st := &sc.Stats
+	if !m.semanticValue() || m.fileContent || m.invalidEscapes != 0 || !isFullFieldScan(raw, f, m, st) || st.NullBytes != 0 {
+		return
+	}
+	if m.filename {
+		if f.loc == LocBody && m.container == httpMultipart && filenameLaunch(raw) {
+			w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackRaw)
+		}
+		return
+	}
+	if f.loc != LocPath || f.name == "_uri_path" || len(raw) > 576 {
+		return
+	}
+	if interruptedOperation(raw) {
+		w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackRaw)
+		return
+	}
+	if st.HasDecoded && st.URLEncBytes > 0 && st.NestedLayers <= 1 && !st.QueryPlusDecoded &&
+		st.NormLen > 0 && interruptedOperation(sc.NormBytes()) {
+		w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackDecoded)
+	}
+}
+
+// The substitution must close before the file extension. Never remove
+// a suffix from a bare word: it could be part of the executable name.
+func filenameLaunch(raw []byte) bool {
+	if len(raw) < 5 || len(raw) > 255 {
+		return false
+	}
+	i := 0
+	for i < len(raw) && (sqlNameByte(raw[i]) || raw[i] == '-' || raw[i] == '.') {
+		i++
+	}
+	if i == len(raw) {
+		return false
+	}
+	v := raw[i:]
+	stop := byte(0x60)
+	if v[0] == '$' && len(v) > 1 && v[1] == '(' {
+		stop = ')'
+	} else if v[0] != 0x60 {
+		return false
+	}
+	z := findByte(v[1:], stop)
+	if z < 1 || !processOutput(v[:z+2]) {
+		return false
+	}
+	tail := v[z+2:]
+	if len(tail) > 0 && (len(tail) == 1 || tail[0] != '.') {
+		return false
+	}
+	for _, ch := range tail {
+		if !sqlNameByte(ch) && ch != '-' && ch != '.' {
+			return false
+		}
+	}
+	return true
+}

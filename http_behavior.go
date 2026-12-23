@@ -135,6 +135,12 @@ func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSli
 // captureBehavior runs before top-K admission and before the scanner reuses
 // its lane. A decoded operator must not corroborate a raw-only chain.
 func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
+	if w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active && !sc.Stats.HasFences {
+		m, f := &w.views.fields[index], w.frame.batch.slots[index]
+		if m.filename || f.loc == LocPath {
+			w.captureLocationProof(index, f, m, sc)
+		}
+	}
 	// Both complete tracks have empty byte-level witnesses and no
 	// behavior flags. Check independent sources of evidence before
 	// reusing that result. Roles still apply to ordinary text.
@@ -401,9 +407,13 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	if beh == 0 || beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
 		return
 	}
+	w.recordFieldProof(index, f.loc, beh, tr)
+}
+
+func (w *HTTPRegionWorkspace) recordFieldProof(index int, loc ParamLocation, beh HTTPBehavior, tr ragel.TrackKind) {
 	tier := httpBehaviorTier(beh, HTTPBasisUnknown)
 	if tier > w.context.evidenceTier {
-		w.context.evidence = HTTPBehaviorEvidence{Kind: beh, Track: tr, Index: index, Location: f.loc}
+		w.context.evidence = HTTPBehaviorEvidence{Kind: beh, Track: tr, Index: index, Location: loc}
 		w.context.evidenceTier = tier
 		if w.values.shadowing {
 			w.values.basis = HTTPBasisUnknown
@@ -467,6 +477,10 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		p, tr = encodedParameterProof(raw), ragel.TrackDecoded
 	}
 	if p.family == ClassCMDi && tr == ragel.TrackDecoded && !commandView(f, m, st) {
+		if !m.literal && (f.loc == LocQuery || m.container == httpForm) && st.NestedLayers == 2 && st.URLEncBytes > 0 && !st.QueryPlusDecoded &&
+			p.chain == "shell_command" && interruptedOperation(sc.NormBytes()) {
+			return HTTPBehaviorCommand, tr
+		}
 		return 0, 0
 	}
 	return p.behavior(), tr
