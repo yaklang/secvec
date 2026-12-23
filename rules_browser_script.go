@@ -288,12 +288,15 @@ func (p *browserCode) flow() string {
 		if p.kind(i) != jsIdent {
 			continue
 		}
+		if p.computedCall(i, z, param) {
+			return "browser_computed_call"
+		}
 		// A receiver is required for a DOM destination. Do not promote
 		// textContent, a dictionary key, a comparison, or a property read.
 		if (p.kind(i+1) == '=' || p.kind(i+1) == jsAppend) && i+2 < z {
 			j := p.end(i + 2)
 			if p.kind(i-1) == '.' && (p.word(i, "innerHTML") || p.word(i, "outerHTML") || p.word(i, "srcdoc")) &&
-				(p.input(i+2, j, param) || p.composed(i+2, j, true) || p.markupBinding(i, j)) {
+				(p.input(i+2, j, param) || p.namedHTMLInput(i+2, j) || p.composed(i+2, j, true) || p.markupBinding(i, j)) {
 				return "browser_html_assignment"
 			}
 			if (p.word(i, "location") || p.property(i-2, "location", "href")) && p.input(i+2, j, param) {
@@ -309,6 +312,10 @@ func (p *browserCode) flow() string {
 		}
 		end := p.end(start)
 		switch {
+		case p.literalInvocation(i, start, end):
+			return "browser_literal_code"
+		case p.selectorInsertion(i, z, param):
+			return "browser_html_insertion"
 		case p.word(i, "html") && p.kind(i-1) == '.' && p.kind(i-2) == ')' && end == stop:
 			open := int(p.t[i-2].match)
 			if (p.word(open-1, "$") || p.word(open-1, "jQuery")) && p.kind(open-2) != '.' && p.input(start, end, param) {
@@ -319,7 +326,7 @@ func (p *browserCode) flow() string {
 				return "browser_html_insertion"
 			}
 		case p.property(i-2, "document", "write") || p.property(i-2, "document", "writeln"):
-			if p.input(start, end, param) || p.composed(start, end, true) {
+			if p.input(start, end, param) || p.namedHTMLInput(start, end) || p.composed(start, end, true) {
 				return "browser_document_write"
 			}
 		case p.property(i-2, "location", "assign") || p.property(i-2, "location", "replace"):
@@ -327,7 +334,7 @@ func (p *browserCode) flow() string {
 				return "browser_navigation"
 			}
 		case p.word(i, "eval") || p.word(i, "settimeout") || p.word(i, "setinterval") || p.word(i, "Function") && p.word(i-1, "new"):
-			if p.input(start, end, param) || p.composed(start, end, false) {
+			if p.input(start, end, param) || p.locationParameter(start, end) || p.composed(start, end, false) {
 				return "browser_dynamic_code"
 			}
 		case p.word(i, "postMessage") && end+2 == stop && p.kind(end+1) == jsString && string(p.text(end+1)) == "*":
@@ -355,7 +362,7 @@ func browserExpression(b []byte) string {
 	if template {
 		b = trimScalar(b[2 : len(b)-2])
 	}
-	if len(b) == 0 || !isASCIIAlphaByte(b[0]) && b[0] != '$' && b[0] != '_' {
+	if len(b) == 0 || !isASCIIAlphaByte(b[0]) && b[0] != '$' && b[0] != '_' && b[0] != '(' {
 		return ""
 	}
 	p := browserCode{b: b}
@@ -363,6 +370,9 @@ func browserExpression(b []byte) string {
 		if declaredRawHTML(b) {
 			return "framework_raw_html"
 		}
+		return ""
+	}
+	if b[0] == '(' && !p.groupedCall() {
 		return ""
 	}
 	if !callback && !p.call && !p.assignment {
