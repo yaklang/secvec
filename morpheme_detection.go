@@ -91,6 +91,12 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 
 func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpan) {
 	gate := s.islandGate
+	// A single segment returns before payloadDocument.finish. Reuse the
+	// production clean-source finding there as well, without overriding
+	// an alert, a review or an explicit depth-budget check.
+	if r.Segments == 1 && !gate.deep && (s.vector[Dim2xSuppressSourceCode] > 0 || s.vector[Dim2xSuppressMinifiedJS] > 0) {
+		gate.sourceDocument = true
+	}
 	// This observer supplies evidence for the ordinary-text view only.
 	// Do not reinterpret an already resolved source document, fenced
 	// example or serialized value as a raw standalone parameter.

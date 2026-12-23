@@ -85,25 +85,27 @@ type CompositeDump struct {
 }
 
 type IslandDump struct {
-	OperatorSpan *[2]int  `json:"operator_span,omitempty"`
-	OperatorGap  []string `json:"operator_gap,omitempty"`
-	OperandGap   []string `json:"operand_gap,omitempty"`
-	HeadSpan     [2]int   `json:"head_span"`
-	HeadKind     string   `json:"head_kind"`
-	Edge         string   `json:"edge,omitempty"`
-	EdgeStart    *int     `json:"edge_start,omitempty"`
-	OperandSpan  *[2]int  `json:"operand_span,omitempty"`
-	OperandTruth string   `json:"operand_truth,omitempty"`
-	Terminated   bool     `json:"terminated,omitempty"`
-	PrimaryComp  string   `json:"primary_comp"`
-	Fragments    []string `json:"fragments"`
-	Truth        string   `json:"truth"`
-	RawSpan      [2]int   `json:"raw_span"`
-	Excerpt      string   `json:"excerpt"`
-	AtomCount    uint16   `json:"atom_count"`
-	CompCount    uint16   `json:"comp_count"`
-	MaxDepth     uint8    `json:"max_depth"`
-	Salience     float32  `json:"salience"`
+	OperatorSpan    *[2]int  `json:"operator_span,omitempty"`
+	EdgeGap         []string `json:"edge_gap,omitempty"`
+	EdgeAfterPhrase bool     `json:"edge_after_phrase,omitempty"`
+	OperatorGap     []string `json:"operator_gap,omitempty"`
+	OperandGap      []string `json:"operand_gap,omitempty"`
+	HeadSpan        [2]int   `json:"head_span"`
+	HeadKind        string   `json:"head_kind"`
+	Edge            string   `json:"edge,omitempty"`
+	EdgeStart       *int     `json:"edge_start,omitempty"`
+	OperandSpan     *[2]int  `json:"operand_span,omitempty"`
+	OperandTruth    string   `json:"operand_truth,omitempty"`
+	Terminated      bool     `json:"terminated,omitempty"`
+	PrimaryComp     string   `json:"primary_comp"`
+	Fragments       []string `json:"fragments"`
+	Truth           string   `json:"truth"`
+	RawSpan         [2]int   `json:"raw_span"`
+	Excerpt         string   `json:"excerpt"`
+	AtomCount       uint16   `json:"atom_count"`
+	CompCount       uint16   `json:"comp_count"`
+	MaxDepth        uint8    `json:"max_depth"`
+	Salience        float32  `json:"salience"`
 }
 
 type FeatureActivation struct {
@@ -749,6 +751,7 @@ func buildMorphemeSummary(ws *morpheme.Workspace, vec morpheme.Semantic128, raw 
 			if b.Edge != morpheme.AtomNone {
 				start := int(b.EdgeStart)
 				d.Edge, d.EdgeStart = atomKindName(b.Edge), &start
+				d.EdgeGap, d.EdgeAfterPhrase = boundaryKindNames(b.EdgeGap), b.EdgeAfterPhrase
 			}
 		}
 		islDumps = append(islDumps, d)
@@ -903,7 +906,7 @@ func printHumanReport(w io.Writer, rep TriageReport) {
 	for _, i := range rep.Morpheme.Islands {
 		fmt.Fprintf(w, "    Island %s [%d,%d) truth=%s", i.HeadKind, i.HeadSpan[0], i.HeadSpan[1], i.Truth)
 		if i.EdgeStart != nil {
-			fmt.Fprintf(w, " edge=%s@%d", i.Edge, *i.EdgeStart)
+			fmt.Fprintf(w, " edge=%s@%d before=%v phrase=%t", i.Edge, *i.EdgeStart, i.EdgeGap, i.EdgeAfterPhrase)
 		}
 		if s := i.OperatorSpan; s != nil {
 			fmt.Fprintf(w, " operator=[%d,%d) gaps=%v/%v", s[0], s[1], i.OperatorGap, i.OperandGap)

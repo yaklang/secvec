@@ -71,7 +71,7 @@ func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandD
 // operator is eligible. Ordinary math, prose and spacing do not qualify.
 func boundNumeric(g *morpheme.GrammarIsland) bool {
 	h, b := g.Head, g.Binding
-	escape := h.Flags&morpheme.CompFlagLeftExternalOpen != 0 && g.FragMask.Has(morpheme.FragLeftOpenFragment) &&
+	escape := !b.EdgeAfterPhrase && h.Flags&morpheme.CompFlagLeftExternalOpen != 0 && g.FragMask.Has(morpheme.FragLeftOpenFragment) &&
 		(b.Edge == morpheme.AtomQuote || b.Edge == morpheme.AtomBracketClose)
 	const interrupted = morpheme.BoundControlChar | morpheme.BoundCommentCandidate
 	standalone := b.LeftNumeric && h.Frag == morpheme.FragIsolatedPredicate && b.Edge == morpheme.AtomNone &&

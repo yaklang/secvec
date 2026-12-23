@@ -98,6 +98,8 @@ type Binding struct {
 	OperatorStart, OperatorEnd uint32
 	LeftNumeric                bool
 	Edge                       AtomKind
+	EdgeGap                    BoundaryMask
+	EdgeAfterPhrase            bool
 	EdgeStart                  uint32
 	OperandStart, OperandEnd   uint32
 	OperandTruth               EvalTruth
@@ -205,8 +207,10 @@ type exprStackNode struct {
 }
 
 type delimiterEdge struct {
-	start uint32
-	kind  AtomKind
+	gap         BoundaryMask
+	afterPhrase bool
+	start       uint32
+	kind        AtomKind
 }
 
 // fixedWindowState holds Route A's 8-slot register window.
@@ -481,7 +485,8 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 	// Detect leading single/double quote closed immediately followed by SQL/JS/Shell operator (e.g. '1' OR '1'='1 or ' OR 1=1)
 	if atom.Kind == AtomQuote {
 		if atom.Flags&AtomFlagUnclosedQuote != 0 {
-			sr.pendingEdge = delimiterEdge{start: atom.RawStart, kind: AtomQuote}
+			sr.pendingEdge = delimiterEdge{start: atom.RawStart, kind: AtomQuote, gap: bnd.EffectiveKindMask(),
+				afterPhrase: ln.quoteAfterPhrase(bnd)}
 			ln.fragMask |= fragBit(FragLeftOpenFragment)
 		}
 		sr.openQuotes++
@@ -670,7 +675,7 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		if openIdx < 0 {
 			// Unmatched closing bracket! Classic Left-Open breakout fragment: `) OR (1=1`
 			ln.fragMask |= fragBit(FragUnmatchedDelimiter) | fragBit(FragLeftOpenFragment)
-			sr.pendingEdge = delimiterEdge{start: atom.RawStart, kind: atom.Kind}
+			sr.pendingEdge = delimiterEdge{start: atom.RawStart, kind: atom.Kind, gap: bnd.EffectiveKindMask()}
 			w.touchIsland(laneIdx, CompGroupExpr, atom.RawStart, atom.RawEnd, 0)
 			sr.curIsland.FragMask |= fragBit(FragUnmatchedDelimiter) | fragBit(FragLeftOpenFragment)
 			return
@@ -1159,6 +1164,9 @@ func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs exprStack
 	}
 	if lhs.inFence || opNode.inFence || rhs.inFence {
 		flags |= CompFlagInsideDocFence
+	}
+	if opNode.edge.afterPhrase {
+		flags |= CompFlagHasLowConfBound
 	}
 	if opNode.edge.kind != AtomNone {
 		flags |= CompFlagLeftExternalOpen

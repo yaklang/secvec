@@ -3,9 +3,34 @@ package morpheme
 // A bound operand belongs to this exact operator, including when the
 // expression has outlived the retained prefix of atom and relation records.
 func (op *exprStackNode) binding(rhs exprStackNode) Binding {
-	return Binding{Edge: op.edge.kind, EdgeStart: op.edge.start, Numeric: rhs.numericRelation,
+	return Binding{Edge: op.edge.kind, EdgeStart: op.edge.start, EdgeGap: op.edge.gap,
+		EdgeAfterPhrase: op.edge.afterPhrase, Numeric: rhs.numericRelation,
 		OperatorStart: op.rawStart, OperatorEnd: op.rawEnd, OperatorGap: op.before, OperandGap: rhs.before,
 		OperandStart: rhs.rawStart, OperandEnd: rhs.rawEnd, OperandTruth: rhs.val.Truth}
+}
+
+// A detached quote after prose has a weaker link to the preceding word
+// than an adjacent delimiter. Require consecutive natural words or one
+// non-segmented international word. Neither physical cuts nor encoding
+// changes alone imply a phrase. Never span a control or a comment.
+func (ln *laneState) quoteAfterPhrase(b BoundaryEvidence) bool {
+	const space = BoundWhitespace | BoundWhitespaceRun | BoundUnicodeSeparator
+	const broken = BoundCommentCandidate | BoundControlChar | BoundLineBreak
+	if ln.ringCount < 2 || b.BlocksReduction() || b.KindMask&space == 0 || b.KindMask&broken != 0 {
+		return false
+	}
+	i := (int(ln.ringHead) + AtomRingSize - 2) % AtomRingSize
+	last := &ln.atomRing[i]
+	if last.Roles&RoleNaturalWord == 0 || last.FieldID != b.FieldID {
+		return false
+	}
+	if last.Kind == AtomWord && last.Flags&AtomFlagCJKOrIntlWord != 0 {
+		return true
+	}
+	gap := &ln.boundRing[i]
+	prev := &ln.atomRing[(i+AtomRingSize-1)%AtomRingSize]
+	return ln.ringCount >= 3 && !gap.BlocksReduction() && gap.KindMask&space != 0 && gap.KindMask&broken == 0 &&
+		prev.FieldID == last.FieldID && prev.ScopeID == last.ScopeID && prev.Roles&RoleNaturalWord != 0
 }
 
 // recentAtomCount includes the currently reduced expression, bounded by

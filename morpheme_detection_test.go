@@ -136,3 +136,34 @@ func TestDocumentPassTiePreservesWindowAcrossBackends(t *testing.T) {
 		t.Fatal("local evidence must keep its original ordering")
 	}
 }
+
+func TestDetachedProseQuoteDoesNotDonateAnOperand(t *testing.T) {
+	var obs islandObserver
+	for _, tc := range []struct {
+		prefix string
+		phrase bool
+	}{
+		{"In this example the expression ", true},
+		{"这是说明文字 ", true},
+		{"In this example the expression 42", false},
+		{"In this example the expression\u0085", false},
+		{"A single identifier", false},
+		{"", false},
+	} {
+		w := obs.read([]byte(tc.prefix+"' OR 6+5=11--"), morpheme.ModePayload)
+		found := false
+		for _, g := range w.EffectiveIslands() {
+			b := g.Binding
+			if b.Edge != morpheme.AtomQuote || !b.Numeric {
+				continue
+			}
+			found = true
+			if b.EdgeAfterPhrase != tc.phrase || tc.phrase && (boundNumeric(&g) || g.Head.Flags&morpheme.CompFlagHasLowConfBound == 0) {
+				t.Errorf("prefix %q edge binding %+v", tc.prefix, b)
+			}
+		}
+		if tc.phrase && (!found || islandDecisionFor(w).recover) {
+			t.Errorf("unbound quotation %q", tc.prefix)
+		}
+	}
+}
