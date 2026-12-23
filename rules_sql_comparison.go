@@ -58,6 +58,7 @@ var ordinalView = regexp.MustCompile(`(?i)^[0-9]+` + sqlGap + `(?:order|group)` 
 
 func (m *docContextModule) numericSQL(b *ragel.Builder) {
 	m.spec.flags.sqlFragment = b.Flag("sql_fragment")
+	m.spec.flags.interruptedClause = b.Flag("interrupted_clause")
 	m.spec.flags.numericPredicate = b.Flag("numeric_predicate")
 	m.spec.flags.numericOrdinals = b.Flag("numeric_ordinals")
 	m.spec.flags.encodedPredicate = b.Flag("encoded_numeric_predicate")

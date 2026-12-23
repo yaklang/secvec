@@ -464,6 +464,15 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if st.NullBytes != 0 {
 		return 0, 0
 	}
+	if !m.literal && sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.interruptedClause) {
+		if sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.encodedPredicate) {
+			return HTTPBehaviorSQL, ragel.TrackDecoded
+		}
+		return HTTPBehaviorSQL, ragel.TrackRaw
+	}
+	if !m.literal && hasNorm && sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.interruptedClause) {
+		return HTTPBehaviorSQL, ragel.TrackDecoded
+	}
 	if len(raw) >= 256 && interruptedFieldMask(&st.RawByteMask) {
 		if p, _, _ := fieldInterruption(raw); p.family != "" {
 			return p.behavior(), ragel.TrackRaw

@@ -25,10 +25,14 @@ func (s *payloadStream) locateNumericSQL(r *PayloadDetection) {
 			role = "numeric_ordinals"
 		case sc.TrackHasFlag(tr, f.sqlFragment):
 			role = "sql_fragment"
+		case sc.TrackHasFlag(tr, f.interruptedClause):
+			role = "interrupted_clause"
 		default:
 			continue
 		}
-		if !r.Alert {
+		// A complete predicate takes precedence over an unlocalized
+		// model label. Keep the classifier prediction for diagnostics.
+		if !r.Alert || r.Family != ClassSQLi {
 			r.Alert, r.Review, r.Family = true, false, ClassSQLi
 			r.Risk, r.Source = 1, PayloadFromBehavior
 		}

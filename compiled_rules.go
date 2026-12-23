@@ -171,6 +171,7 @@ type payloadFlagIDs struct {
 	boundComparison     ragel.FlagID
 	numericPredicate    ragel.FlagID
 	sqlFragment         ragel.FlagID
+	interruptedClause   ragel.FlagID
 	scalarSubquery      ragel.FlagID
 	encodedPredicate    ragel.FlagID
 	numericOrdinals     ragel.FlagID

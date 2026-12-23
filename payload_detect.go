@@ -199,7 +199,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 				return result, nil
 			}
 			result.finalize(s.engine, &s.sum)
-			if !result.Alert || result.Family == ClassSQLi {
+			if !result.Alert || result.Family == ClassSQLi || !result.Evidence.Localized && result.Source == PayloadFromModel {
 				s.locateNumericSQL(&result)
 			}
 			if raw[0] == '<' && (!result.Alert || result.Family == ClassXSS || result.Family == ClassPromptInjection) {

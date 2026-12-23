@@ -249,15 +249,17 @@ func (d *docContextTrackState) sqlFragment(c *ragel.ActionCtx) {
 		mask = &c.Stats().NormByteMask
 	}
 	if mask[2]|mask[3] == 0 {
-		if ok, encoded := interruptedClause(p); ok {
+		if interruptedValue(p) || mixedQuery(p) || (!isASCIIAlphaByte(p[0]) || (p[0]|32) == 'e' || (p[0]|32) == 'c') && interruptedSQL.Match(p) {
 			c.SetFlag(d.spec.flags.sqlFragment)
+			return
+		}
+		// A terminated quote or predicate has a decision role but does
+		// not imply a SELECT/FROM relation in the lexical embedding.
+		if ok, encoded := interruptedClause(p); ok {
+			c.SetFlag(d.spec.flags.interruptedClause)
 			if encoded {
 				c.SetFlag(d.spec.flags.encodedPredicate)
 			}
-			return
-		}
-		if interruptedValue(p) || mixedQuery(p) || (!isASCIIAlphaByte(p[0]) || (p[0]|32) == 'e' || (p[0]|32) == 'c') && interruptedSQL.Match(p) {
-			c.SetFlag(d.spec.flags.sqlFragment)
 			return
 		}
 		// Percent decoding can expose a separator inside a keyword.
