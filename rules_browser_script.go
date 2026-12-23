@@ -290,6 +290,11 @@ func (p *browserCode) flow() string {
 		}
 		end := p.end(start)
 		switch {
+		case p.word(i, "html") && p.kind(i-1) == '.' && p.kind(i-2) == ')' && end == stop:
+			open := int(p.t[i-2].match)
+			if (p.word(open-1, "$") || p.word(open-1, "jQuery")) && p.kind(open-2) != '.' && p.input(start, end, param) {
+				return "browser_html_insertion"
+			}
 		case p.kind(i-1) == '.' && p.word(i, "insertAdjacentHTML") && end < stop:
 			if p.input(end+1, stop, param) || p.composed(end+1, stop, true) {
 				return "browser_html_insertion"
@@ -354,6 +359,10 @@ func browserExpression(b []byte) string {
 		return "script_destination"
 	}
 	if callback {
+		if p.word(0, "__proto__") && p.n == 3 && p.kind(1) == '.' && p.kind(2) == jsIdent ||
+			p.property(0, "constructor", "prototype") && p.n == 5 && p.kind(3) == '.' && p.kind(4) == jsIdent {
+			return "callback_property"
+		}
 		if p.property(0, "object", "prototype") || p.property(0, "window", "name") && p.n == 3 {
 			return "callback_property"
 		}
@@ -372,6 +381,15 @@ func browserExpression(b []byte) string {
 	}
 	if p.framePolicy() {
 		return "scripted_frame"
+	}
+	if p.storedResponse() {
+		return "browser_cache_response"
+	}
+	if p.routeOverride() {
+		return "browser_route_override"
+	}
+	if effect := p.storageEffect(); effect != "" {
+		return effect
 	}
 	return p.callbackSink()
 }

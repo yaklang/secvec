@@ -62,10 +62,32 @@ func (p *browserCode) scriptScheme() bool {
 }
 
 // A raw HTML attribute alone cannot distinguish business data from
-// user input. Require an actual browser source in that same operand.
+// user input. Require a browser source or a directly bound input
+// explicitly marked as user-controlled. No property, call or qualified
+// reference inherits a name-based role.
 func rawHTMLReference(v []byte) bool {
 	p := browserCode{b: v}
-	return p.lex() && p.input(0, p.n, -1)
+	if !p.lex() {
+		return false
+	}
+	if p.n == 1 && p.kind(0) == jsIdent {
+		return inputName(p.text(0))
+	}
+	return p.input(0, p.n, -1)
+}
+
+func inputName(b []byte) bool {
+	for _, prefix := range [...]string{"user", "untrusted", "unsanitized", "unescaped"} {
+		if len(b) <= len(prefix) || !sliceHasPrefixASCII(b, prefix) {
+			continue
+		}
+		name := b[len(prefix):]
+		if name[0] == '_' {
+			name = name[1:]
+		}
+		return eqFoldASCII(name, "input") || eqFoldASCII(name, "html") || eqFoldASCII(name, "markup") || eqFoldASCII(name, "content")
+	}
+	return false
 }
 
 func rawHTMLTag(b []byte) bool {
