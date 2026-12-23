@@ -237,12 +237,17 @@ func completeLaunchBytes(b []byte) bool {
 	return s.complete(b) && s.validSource(b)
 }
 
-func launchExecutable(b []byte) string {
+func programBase(b []byte) []byte {
 	if len(b) >= 9 && string(b[:9]) == "/usr/bin/" {
 		b = b[len("/usr/bin/"):]
 	} else if len(b) >= 5 && string(b[:5]) == "/bin/" {
 		b = b[5:]
 	}
+	return b
+}
+
+func launchExecutable(b []byte) string {
+	b = programBase(b)
 	switch string(b) {
 	case "sh", "ash", "bash", "dash", "ksh", "zsh", "mksh", "csh", "tcsh", "fish", "su":
 		return "shell"

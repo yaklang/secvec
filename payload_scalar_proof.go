@@ -33,6 +33,12 @@ func scalarProduct(b []byte) bool {
 }
 
 func scalarCue(b []byte, m *[4]uint64) bool {
+	if len(b) >= 12 && len(b) <= 8192 && m[1]&(1<<('|'&63)) != 0 {
+		return true
+	}
+	if len(b) >= 4 && len(b) <= 64 && m[0]&(1<<'\''|1<<'"') != 0 {
+		return true
+	}
 	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) {
 		return false
 	}
@@ -132,6 +138,12 @@ func nativeProgramPath(b []byte) bool {
 }
 
 func proveScalar(b []byte) scalarProof {
+	if transferReceiver(b) {
+		return scalarProof{ClassCMDi, "transfer_pipeline"}
+	}
+	if len(b) >= 4 && len(b) <= 192 && (splitProgram(b) || boundProgram(b)) {
+		return scalarProof{ClassCMDi, "constructed_program"}
+	}
 	if interruptedOperation(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
