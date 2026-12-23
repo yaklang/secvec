@@ -112,7 +112,7 @@ func (w *payloadCandidate) consider(e *payloadRulesEngine, r *PayloadDetection, 
 	}
 	alert := proof || whole
 	review := !alert && !p.AllowlistVetoed && !m.inCodeFence && p.IsAttack && (!code || m.hardExploit) && m.unfencedAtkScore >= .45
-	if !first && !w.prefer(alert, review, rank) {
+	if !first && !w.prefer(r, alert, review, rank) {
 		return
 	}
 	w.result, w.rank = *r, rank
@@ -129,12 +129,21 @@ func (w *payloadCandidate) consider(e *payloadRulesEngine, r *PayloadDetection, 
 
 // Disposition takes priority over strength. A high-ranking pass cannot
 // hide a lower-ranking review, even when a later segment changes genre.
-func (w *payloadCandidate) prefer(alert, review bool, rank float32) bool {
+func (w *payloadCandidate) prefer(r *PayloadDetection, alert, review bool, rank float32) bool {
 	if alert != w.result.Alert {
 		return alert
 	}
 	if review != w.result.Review {
 		return review
+	}
+	// The model allows 1e-5 numerical variation in either head (nearHeadTie).
+	// For two unlocalized passes with the same label, keep the first window
+	// when only the weighted credibility term can distinguish them. Never
+	// change the ordering of proofs, alerts or reviews.
+	if !alert && !review && !w.result.Evidence.Localized && !r.Evidence.Localized &&
+		w.result.Prediction.Label == r.Prediction.Label {
+		const credibilityRoundoff = .03 * 2e-5
+		return rank-w.rank > credibilityRoundoff
 	}
 	return rank > w.rank
 }

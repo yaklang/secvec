@@ -121,3 +121,18 @@ func TestMorphemeIncompleteRequiresReview(t *testing.T) {
 		t.Fatalf("recommendation %+v: %v", a, err)
 	}
 }
+
+func TestDocumentPassTiePreservesWindowAcrossBackends(t *testing.T) {
+	a := payloadCandidate{rank: .125}
+	x := &PayloadDetection{}
+	if a.prefer(x, false, false, .12500002) || !a.prefer(x, false, false, .126) {
+		t.Fatal("pass windows need stable ties and distinct stronger ranks")
+	}
+	if !a.prefer(x, false, true, .01) || !a.prefer(x, true, false, .01) {
+		t.Fatal("pass must never hide an alert or review")
+	}
+	x.Evidence.Localized = true
+	if !a.prefer(x, false, false, .12500002) {
+		t.Fatal("local evidence must keep its original ordering")
+	}
+}
