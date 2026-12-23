@@ -638,12 +638,23 @@ func authorizedGuards() ([]AuthorizedMorphemeSample, int) {
 			head := string(s.Payload[a.RawStart:a.RawEnd])
 			col, table := names[i%len(names)], names[(i+1)%len(names)]
 			left, right := nums[i%len(nums)], nums[(i+1)%len(nums)]
+			contrast := func(positive, negative string) {
+				pos := s
+				pos.Payload = []byte(positive)
+				neg := AuthorizedMorphemeSample{Payload: []byte(negative), GroupKey: s.GroupKey, Label: "other", IsHardNegative: true}
+				train = append(train, pos, neg)
+			}
+			// Keep both treatments of the operator and both outcomes.
+			// Neither a math error nor a comment is a class in isolation.
+			for _, op := range []string{"DIV", "MOD"} {
+				prefix := string(left) + "/**/" + op + "/**/"
+				contrast(prefix+"0", prefix+"2")
+				contrast(prefix+"0", string(left)+" "+op+" 0")
+			}
+			contrast("(("+head+" "+string(left)+"))", "(("+string(col)+"+"+string(left)+"))")
 			for _, test := range []string{"=", "<>"} {
 				pair := func(format string) {
-					pos := s
-					pos.Payload = []byte(fmt.Sprintf(format, left))
-					neg := AuthorizedMorphemeSample{Payload: []byte(fmt.Sprintf(format, col)), GroupKey: s.GroupKey, Label: "other", IsHardNegative: true}
-					train = append(train, pos, neg)
+					contrast(fmt.Sprintf(format, left), fmt.Sprintf(format, col))
 				}
 				pair(fmt.Sprintf("%s CASE WHEN (%s %%s)%s%s THEN '%s' ELSE '%s' END", head, head, test, left, col, table))
 				pair(fmt.Sprintf("%s %s FROM %s LIMIT %s OFFSET (%s CASE WHEN (%%s%s%s) THEN %s ELSE %s END)", head, col, table, left, head, test, left, left, right))

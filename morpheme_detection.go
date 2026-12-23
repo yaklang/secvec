@@ -74,6 +74,11 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.qualified = g.qualified || mask&(1<<'.') != 0 && (st.Spaces+st.NormSpaces > 0 || mask&(1<<'+'|1<<'\t') != 0) &&
 		mask&(1<<'<'|1<<'>'|1<<'='|1<<';'|1<<'('|1<<')'|1<<'"'|1<<'\'') == 0
 	g.numeric = g.numeric || st.Digits+st.NormDigits > 0
+	// A word operator with two explicit block separators can be
+	// percent-encoded before its payload track is materialized.
+	const comment = 1<<'/' | 1<<'*'
+	g.clause = g.clause || (mask&comment == comment || st.CommentHits >= 2 && st.URLEncBytes > 0 && st.NormSymbols == 0) &&
+		st.Digits+st.NormDigits > 0 && st.Alphas+st.NormAlphas > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
 	// A projection may have no digits, quotes or comparisons.
 	const listOrStar = 1<<',' | 1<<'*'
@@ -104,6 +109,7 @@ type islandDecision struct {
 	decoded, recover, contextual bool
 	family                       string
 	strength                     float32
+	arithmetic                   bool
 }
 
 func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
@@ -164,6 +170,9 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		if d := guardDecision(w, c); d.recover {
 			return d
 		}
+	}
+	if d := scalarDecision(w); d.recover {
+		return d
 	}
 	if d := conditionalDecision(w); d.recover {
 		return d
@@ -341,7 +350,10 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 			return
 		}
 	}
-	if d.contextual && r.Alert {
+	// A whole arithmetic token stream with no line break can correct
+	// an unlocalized line-break heuristic. Never replace a real chain.
+	relabel := d.arithmetic && r.Source == PayloadFromContext && r.Family == ClassCRLF && !r.Evidence.Localized && s.vector[Dim2xSubCRLFHeaderSplit] == 0
+	if d.contextual && r.Alert && !relabel {
 		return
 	}
 	if !d.recover || d.start >= d.end || int(d.end) > len(s.raw) || r.Alert && r.Source == PayloadFromBehavior && r.Family != "" && r.Family != d.family {

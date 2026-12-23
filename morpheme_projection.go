@@ -442,25 +442,68 @@ func scalarNotation(w *morpheme.Workspace) notation {
 // A value-dependent report formula and a constant guard can share
 // virtually all token counts. Keep the dependency relation local.
 func guardFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
-	c, ok := w.EffectiveProjectedChoice()
-	return projectGuard(c, ok, mv)
+	if c, ok := w.EffectiveProjectedChoice(); ok {
+		return projectGuard(c, mv)
+	}
+	s, _ := w.EffectiveScalarExpression()
+	return projectScalarExpression(s, mv)
 }
-func projectGuard(c morpheme.ProjectedChoice, ok bool, mv *morpheme.Semantic128) (x [islandDims]float32) {
+func projectGuard(c morpheme.ProjectedChoice, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
-	if ok {
-		v := x[coreSemanticDims:]
-		v[0] = 1
-		if c.Nested {
-			v[1] = 1
-		}
-		if c.ScalarInput {
-			v[2] = 1
-		}
-		if constantGuard(c) {
-			v[3] = 1
-		}
+	v := x[coreSemanticDims:]
+	v[0] = 1
+	if c.Nested {
+		v[1] = 1
+	}
+	if c.ScalarInput {
+		v[2] = 1
+	}
+	if constantGuard(c) {
+		v[3] = 1
 	}
 	return
+}
+
+func splitFault(s morpheme.ScalarExpression) bool {
+	return s.WordOperator && (s.Operator == morpheme.OpDiv || s.Operator == morpheme.OpMod) && s.Truth == morpheme.TruthInvalid &&
+		s.LeftGap&s.RightGap&morpheme.BoundCommentCandidate != 0
+}
+
+func projectScalarExpression(s morpheme.ScalarExpression, mv *morpheme.Semantic128) (x [islandDims]float32) {
+	projectCore(x[:], mv)
+	v := x[coreSemanticDims:]
+	if s.Projection {
+		v[4] = 1
+	}
+	if s.Projection && s.Groups > 1 {
+		v[5] = 1
+	}
+	if s.WordOperator {
+		v[6] = 1
+	}
+	if s.Truth == morpheme.TruthInvalid {
+		v[7] = 1
+	}
+	if s.LeftGap&s.RightGap&morpheme.BoundCommentCandidate != 0 {
+		v[8] = 1
+	}
+	if splitFault(s) {
+		v[9] = 1
+	}
+	return
+}
+
+func scalarDecision(w *morpheme.Workspace) islandDecision {
+	s, ok := w.EffectiveScalarExpression()
+	if !ok || !(s.Projection && s.Groups > 1 || splitFault(s)) {
+		return islandDecision{}
+	}
+	mv := w.ProjectContentVector()
+	x := projectScalarExpression(s, &mv)
+	if label, p := inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
+		return islandDecision{start: s.RawStart, end: s.RawEnd, decoded: s.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true, arithmetic: splitFault(s)}
+	}
+	return islandDecision{}
 }
 
 func constantGuard(c morpheme.ProjectedChoice) bool {
@@ -469,7 +512,7 @@ func constantGuard(c morpheme.ProjectedChoice) bool {
 
 func guardDecision(w *morpheme.Workspace, c morpheme.ProjectedChoice) islandDecision {
 	mv := w.ProjectContentVector()
-	x := projectGuard(c, true, &mv)
+	x := projectGuard(c, &mv)
 	if label, p := inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
 		start, end := c.RawStart, c.RawEnd
 		if c.Detached {

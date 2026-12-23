@@ -635,3 +635,28 @@ func TestMorphemeQualifiedEdge(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeWholeScalars(t *testing.T) {
+	var o islandObserver
+	for _, v := range []string{"92/**/div/**/0", "87/**/mod/**/0", "((select 23))", "(((select 416)))"} {
+		for _, mode := range []morpheme.InputMode{morpheme.ModePayload, morpheme.ModeQuery, morpheme.ModeForm, morpheme.ModeJSON} {
+			s := v
+			if mode == morpheme.ModeForm || mode == morpheme.ModeQuery {
+				s = url.QueryEscape(v)
+			}
+			w := o.read([]byte(s), mode)
+			d := islandDecisionFor(w)
+			if !d.recover || !d.contextual || d.family != ClassSQLi || d.start >= d.end || int(d.end) > len(s) {
+				t.Errorf("%s mode %v decision=%+v", v, mode, d)
+			}
+		}
+	}
+	for _, v := range []string{
+		"1/0", "13 mod 0", "1/**/div 0", "13 div/**/0", "92/**/div/**/3", "92/**/mod/**/6", "/**/0/**/", "/**/div/**/",
+		"((23))", "(select 1)", "((total+4))", "((select number))", "f((select 8))", "math: 53/**/div/**/0", "(select 4))",
+	} {
+		if d := scalarDecision(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+			t.Errorf("non-probe %s %+v", v, d)
+		}
+	}
+}
