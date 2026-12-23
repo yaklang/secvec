@@ -425,7 +425,8 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// of these on the private field view.
 		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*'
 		if !sc.HasFlag(w.engine.flags.headerTransition) && !sc.HasFlag(w.engine.flags.templateRuntime) &&
-			!sc.HasFlag(w.engine.flags.sliceProgram) && !sc.HasFlag(w.engine.flags.nativeWord) && (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
+			!sc.HasFlag(w.engine.flags.sliceProgram) && !sc.HasFlag(w.engine.flags.nativeWord) && !sc.HasFlag(w.engine.flags.nativeBinding) &&
+			(rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (rawMask[0]|viewMask[0])&(1<<8|1<<'\f'|1<<'\v') == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
@@ -508,13 +509,28 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if len(raw) < 3 || !wholeScalarField(raw, f, m, st) {
 		return 0, 0
 	}
-	// A percent in a template delimiter belongs to the template when
-	// JSON or multipart carries literal text. Only a complete template can
-	// account for it. Retain the escape check for all other productions.
-	literalPercent := f.loc == LocBody && (m.container == httpJSON || m.container == httpMultipart) && st.URLEncBytes == 0
-	if !m.literal && st.NullBytes == 0 && !st.HasFences && (m.invalidEscapes == 0 || literalPercent) {
-		if tr, role := templateOperationTrack(sc, &w.engine.flags); role != "" {
-			return HTTPBehaviorTemplateProbe, tr
+	// A percent may be literal syntax in a JSON string or text part.
+	// Only the complete local grammar can account for it. Do not use
+	// the URL-decoded track for a percent-delimited variable reference.
+	textPart := f.loc == LocBody && (m.container == httpJSON || m.container == httpMultipart)
+	if !m.literal && st.NullBytes == 0 && !st.HasFences {
+		if m.invalidEscapes == 0 || textPart && st.URLEncBytes == 0 {
+			if tr, role := templateOperationTrack(sc, &w.engine.flags); role != "" {
+				return HTTPBehaviorTemplateProbe, tr
+			}
+		}
+		if textPart {
+			if sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.nativeBinding) {
+				return HTTPBehaviorCommand, ragel.TrackRaw
+			}
+			if m.container == httpJSON && (m.invalidEscapes != 0 || !commandView(f, m, st)) &&
+				!w.legacyJSONStrings && st.Backslashes != 0 && len(raw) <= maxProofBytes &&
+				(maskHas(&st.RawByteMask, '%') || maskHas(&st.RawByteMask, '!') || st.HexUniEsc != 0) {
+				var buf [maxProofBytes]byte
+				if b, ok := decodeJSONField(raw, buf[:0], false); ok && nativeBinding(trimScalar(b)) {
+					return HTTPBehaviorCommand, ragel.TrackDecoded
+				}
+			}
 		}
 	}
 	if m.invalidEscapes != 0 {

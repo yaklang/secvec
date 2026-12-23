@@ -13,7 +13,9 @@ func assemblyCandidate(c *ragel.ActionCtx) bool {
 	if c.Track() == ragel.TrackDecoded {
 		m = &c.Stats().NormByteMask
 	}
-	return m[1]&(1<<(0x60&63)|1<<('^'&63)) != 0 || m[0]&(1<<'$'|1<<':') == 1<<'$'|1<<':' && m[1]&(1<<('{'&63)|1<<('}'&63)) == 1<<('{'&63)|1<<('}'&63)
+	return m[1]&(1<<(0x60&63)|1<<('^'&63)) != 0 ||
+		m[0]&(1<<'%'|1<<'!') != 0 && m[0]&(1<<'&'|1<<'(') != 0 ||
+		m[0]&(1<<'$'|1<<':') == 1<<'$'|1<<':' && m[1]&(1<<('{'&63)|1<<('}'&63)) == 1<<('{'&63)|1<<('}'&63)
 }
 
 func (d *docContextTrackState) commandAssembly(c *ragel.ActionCtx) {
@@ -40,6 +42,8 @@ func (d *docContextTrackState) commandAssembly(c *ragel.ActionCtx) {
 		c.SetFlag(d.spec.flags.sliceProgram)
 	case "escaped_native_word":
 		c.SetFlag(d.spec.flags.nativeWord)
+	case "native_program_binding":
+		c.SetFlag(d.spec.flags.nativeBinding)
 	}
 }
 
@@ -49,6 +53,9 @@ func assembledProgram(b []byte) string {
 	}
 	if escapedNativeProgram(b) {
 		return "escaped_native_word"
+	}
+	if nativeBinding(b) {
+		return "native_program_binding"
 	}
 	return ""
 }
@@ -110,6 +117,9 @@ func assemblyTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKind, strin
 		}
 		if sc.TrackHasFlag(tr, f.nativeWord) {
 			return tr, "escaped_native_word"
+		}
+		if sc.TrackHasFlag(tr, f.nativeBinding) {
+			return tr, "native_program_binding"
 		}
 		if sc.TrackHasFlag(tr, f.sliceProgram) {
 			return tr, "environment_word_assembly"

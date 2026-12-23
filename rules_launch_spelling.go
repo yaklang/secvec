@@ -44,6 +44,19 @@ func escapedNativeProgram(b []byte) bool {
 			}
 			escape = c
 			i++
+			// A marked word boundary may still separate two typed
+			// operands. Never erase it, or turn a quoted operator into
+			// a new statement.
+			if escape == '^' && b[i] == ' ' && quote == 0 && s.start < s.used && i+1 < len(b) &&
+				isASCIIAlphaByte(b[i+1]) {
+				if s.n == 0 {
+					s.marks++
+				}
+				if !s.finishWord() {
+					return false
+				}
+				continue
+			}
 			if !isASCIIAlphaByte(b[i]) || s.start == s.used && s.n > 0 && escape == 0x60 {
 				return false
 			}
@@ -98,6 +111,11 @@ func (s *nativeSegment) invocation(buf []byte, escape byte) bool {
 		s.marks += s.childMarks
 	}
 	if name := nativeProgram(prog); name != "" {
+		if name == "script" && escape == '^' && s.marks >= 2 && len(args) == 2 && nativeName(args[1]) {
+			// A relative script name needs an explicit matching engine.
+			return eqFoldASCII(args[0], "//e:jscript") && fileType(args[1], ".js", ".jse") ||
+				eqFoldASCII(args[0], "//e:vbscript") && fileType(args[1], ".vbs", ".vbe")
+		}
 		a := launchArgs{name: name, wrapped: true}
 		for _, span := range s.words[s.n-len(args) : s.n] {
 			a.slots[a.n].lo, a.slots[a.n].hi = span.lo, span.hi

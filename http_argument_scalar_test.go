@@ -75,6 +75,34 @@ func TestCompleteLaunchInFields(t *testing.T) {
 	}
 }
 
+func TestNativeBindingFieldScope(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const label = "set Label=host"
+	const use = "call %LABEL%name"
+	reqs := scalarRequests(label + "&& " + use)[:4:4]
+	reqs = append(reqs, bulkRequest("application/json", `{"v":"set Label=host\u0026\u0026 call %LABEL%name"}`),
+		bulkRequest("application/json", `{"v":"set Label=host&& call \u0025LABEL\u0025name"}`))
+	for i, req := range reqs {
+		r, err := d.DetectInto(req, cfg, nil, w)
+		if err != nil || !r.Alert || r.Evidence.Kind != HTTPBehaviorCommand {
+			t.Errorf("mode %d alert=%t evidence=%+v err=%v", i, r.Alert, r.Evidence, err)
+		}
+	}
+	for _, req := range [][]byte{
+		bulkRequest("application/x-www-form-urlencoded", "v="+url.QueryEscape(label)+"&v="+url.QueryEscape(use)),
+		bulkRequest("application/json", "{\"key\":\""+label+"\",\"next\":\""+use+"\"}"),
+		bulkRequest("multipart/form-data; boundary=ExampleX", string(formBody(formPart("v", "", []byte(label)), formPart("w", "", []byte(use))))),
+	} {
+		if r, err := d.DetectInto(req, cfg, nil, w); err != nil || r.Evidence.Kind == HTTPBehaviorCommand {
+			t.Errorf("joined fields, evidence=%+v err=%v", r.Evidence, err)
+		}
+	}
+}
+
 func TestBrowserScalarAcrossCarriers(t *testing.T) {
 	_, cfg, w := screenWorker(t)
 	d, err := DefaultHTTPDetector()
