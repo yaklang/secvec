@@ -1051,6 +1051,14 @@ func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
 
 func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal bool) {
 	f := w.frame.batch.slots[index]
+	if w.context.screen && w.context.evidence.Kind == 0 && (f.loc == LocHeader || f.loc == LocCookie) &&
+		!w.context.securityReport.active && !w.context.telemetry.active {
+		m, raw := &w.views.fields[index], w.frame.batch.rawSlices[index]
+		if m.terminalCommand && m.semanticValue() && len(raw) == len(f.value) &&
+			(st == nil || !st.HasFences && st.BytesTotal == len(raw) && st.NullBytes == 0) {
+			w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackRaw)
+		}
+	}
 	if w.context.screen && w.context.evidence.Kind == 0 &&
 		(st == nil && !decimal || st != nil && f.loc == LocPath && w.views.fields[index].identifier) {
 		w.inspectScalarToken(index, f.loc)

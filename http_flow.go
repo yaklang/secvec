@@ -704,6 +704,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 		}
 
+		// Retain just the completed role on its originating field. The
+		// scanner can admit short values without a syntax callback.
+		addTypedHeader := func(name string, value []byte, admit bool) {
+			proof := screen != nil && headerOperation(name, value)
+			if admit || proof {
+				pBatch.current.terminalCommand = proof
+				addHeaderParam(name, value)
+				pBatch.current.terminalCommand = false
+			}
+		}
+
 		reqHasLF := len(remLines) > 0 || (len(rawReq) > 0 && rawReq[len(rawReq)-1] == '\n')
 		reqTerm := len(rawReq) - len(remLines) - len(reqLine)
 		sawCRLF := reqHasLF && reqTerm >= 2
@@ -801,9 +812,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if pBatch.isRPC(fd.ContentType) && httpBlock[Dim2xHTTPIsWebhookRPC-88] < 0.95 {
 					httpBlock[Dim2xHTTPIsWebhookRPC-88] = 0.95
 				}
-				if headerValueDelimiters.Contains(vBytes) {
-					addHeaderParam("content-type", vBytes)
-				}
+				addTypedHeader("content-type", vBytes, headerValueDelimiters.Contains(vBytes))
 			case "grpc-encoding", "connect-content-encoding":
 				if screen != nil {
 					if kLow[0] == 'g' {
@@ -836,9 +845,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				addHeaderParam("user-agent", vBytes)
 			case "accept-language":
 				hasAcceptLang = true
-				if headerValueDelimiters.Contains(vBytes) {
-					addHeaderParam("accept-language", vBytes)
-				}
+				addTypedHeader("accept-language", vBytes, headerValueDelimiters.Contains(vBytes))
 			case "sec-fetch-mode":
 				hasSecFetch = true
 				markerConflict = markerConflict || fetchMode != nil
@@ -860,7 +867,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					authVal = trimASCIISpaceBytes(authVal[6:])
 				}
 				if len(authVal) > 0 {
-					addHeaderParam(internAuthHeaderName(kLow), authVal)
+					addTypedHeader(internAuthHeaderName(kLow), authVal, true)
 				}
 			case "cookie":
 				if httpBlock[Dim2xHTTPHasAuth-88] < 0.8 {
@@ -1015,7 +1022,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 				if len(vBytes) > 0 && isNonTrivialHeaderBytes(kLow, vBytes) {
-					addHeaderParam(pBatch.headerName(kLow), vBytes)
+					addTypedHeader(pBatch.headerName(kLow), vBytes, true)
 				}
 			}
 		}
@@ -2172,7 +2179,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		sep = ';'
 	}
 	count := 0
-	for len(raw) > 0 {
+	for first := true; len(raw) > 0; first = false {
 		if cookie {
 			for len(raw) > 0 && (raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n') {
 				raw = raw[1:]
@@ -2245,7 +2252,9 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				// Retain unkeyed fragments as a single cookie lane in
 				// screening mode. Keep legacy pair extraction unchanged.
 				if pb.regions != nil && pb.regions.screen && len(pair) > 0 {
+					pb.current.terminalCommand = !first && !hasValue && orphanOperation(pair)
 					pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
+					pb.current.terminalCommand = false
 					count++
 				}
 				continue

@@ -1,0 +1,46 @@
+//go:build minirehs_regions
+
+package secvec
+
+import "testing"
+
+func TestHeaderTerminalOperation(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		header string
+		loc    ParamLocation
+	}{
+		{"Content-Type: text/plain; uname -s", LocHeader},
+		{"Authorization: Bearer value; pwd", LocHeader},
+		{"Proxy-Authorization: Basic value; whoami", LocHeader},
+		{"Accept-Language: fr; uname -s", LocHeader},
+		{"Cookie: sid=demo; whoami", LocCookie},
+		{"Cookie: sid=demo; uname -s; theme=light", LocCookie},
+		{"Cookie: whoami", ""},
+		{"Cookie: whoami=; sid=demo", ""},
+		{"Cookie: sid=demo; id", ""},
+		{"Cookie: sid=demo; _raw=whoami", ""},
+		{"Cookie: sid=demo; uname; -s", ""},
+		{"Cookie: sid=demo; value=whoami", ""},
+		{"Accept-Language: en-US; id", ""},
+		{"Accept-Language: fr; q=0.8, en;q=0.5", ""},
+		{"Content-Type: text/plain; charset=utf-8", ""},
+		{"Content-Type: text/plain; name=whoami", ""},
+		{"X-Note: command; pwd", ""},
+		{"X-Api-Key: token; field=whoami", ""},
+		{"Authorization: Bearer token; user=whoami", ""},
+		{"Authorization: Bearer value; pwd example", ""},
+		{"Authorization: Bearer value;\r\nX-Extra: whoami", ""},
+	} {
+		req := []byte("GET / HTTP/1.1\r\nHost: app.invalid\r\n" + tc.header + "\r\n\r\n")
+		r, err := d.DetectInto(req, cfg, nil, w)
+		got := r.Evidence.Kind == HTTPBehaviorCommand
+		if err != nil || got != (tc.loc != "") || got && (!r.Alert || r.Evidence.Location != tc.loc) {
+			t.Errorf("%q evidence %+v alert %t err %v", tc.header, r.Evidence, r.Alert, err)
+		}
+	}
+}
