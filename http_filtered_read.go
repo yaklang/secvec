@@ -1,5 +1,3 @@
-//go:build minirehs_regions
-
 package secvec
 
 // Consume the same tokens as the ORM verifier. This extra witness permits
@@ -11,14 +9,23 @@ const (
 	readInvalid filteredRead = iota
 	readSelect
 	readProjection
+	readProjectedMember
+	readAlias
+	readAfterAlias
 	readAfterColumn
+	readPathOpen
+	readPathColumn
+	readPathComma
+	readPathMember
 	readCountOpen
 	readCountStar
-	readCountClose
+	readFunctionClose
 	readFrom
 	readTable
+	readTableAlias
 	readWhere
 	readColumn
+	readMember
 	readComparison
 	readLower
 	readAnd
@@ -27,16 +34,18 @@ const (
 	readBy
 	readSort
 	readDirection
+	readLimit
 	readComplete
 )
 
-func (r filteredRead) step(t sqlToken) filteredRead {
+func (r filteredRead) step(t sqlToken, logRead bool) filteredRead {
 	w := t.word[:t.wlen]
-	name := t.kind == sqlTokWord
+	name := t.kind == sqlTokWord && t.wlen > 0 && isASCIIAlphaByte(t.word[0])
 	if name {
 		switch string(w) {
 		case "select", "from", "where", "into", "and", "or", "not", "between", "like", "true", "false", "null",
-			"order", "by", "asc", "desc", "union", "having", "limit", "case", "when", "end", "as", "current_date", "current_time", "current_timestamp":
+			"order", "by", "asc", "desc", "union", "having", "limit", "case", "when", "end", "as", "current_date", "current_time", "current_timestamp",
+			"insert", "update", "delete", "values", "set", "offset", "join", "group", "on", "all", "distinct":
 			name = false
 		}
 	}
@@ -46,6 +55,9 @@ func (r filteredRead) step(t sqlToken) filteredRead {
 			return readProjection
 		}
 	case readProjection:
+		if string(w) == "json_value" {
+			return readPathOpen
+		}
 		if string(w) == "count" {
 			return readCountOpen
 		}
@@ -53,6 +65,14 @@ func (r filteredRead) step(t sqlToken) filteredRead {
 			return readAfterColumn
 		}
 	case readAfterColumn:
+		if logRead && t.kind == sqlTokDot {
+			return readProjectedMember
+		}
+		if logRead && string(w) == "as" {
+			return readAlias
+		}
+		fallthrough
+	case readAfterAlias:
 		if t.kind == sqlTokComma {
 			return readProjection
 		}
@@ -61,15 +81,43 @@ func (r filteredRead) step(t sqlToken) filteredRead {
 		if string(w) == "from" {
 			return readTable
 		}
+	case readProjectedMember:
+		if name {
+			return readAfterColumn
+		}
+	case readAlias:
+		if name {
+			return readAfterAlias
+		}
+	case readLimit:
+		if t.kind == sqlTokNumber && t.integer {
+			return readComplete
+		}
+	case readPathOpen:
+		if t.kind == sqlTokLParen {
+			return readPathColumn
+		}
+	case readPathColumn:
+		if name {
+			return readPathComma
+		}
+	case readPathComma:
+		if t.kind == sqlTokComma {
+			return readPathMember
+		}
+	case readPathMember:
+		if t.kind == sqlTokStringLit && t.plain {
+			return readFunctionClose
+		}
 	case readCountOpen:
 		if t.kind == sqlTokLParen {
 			return readCountStar
 		}
 	case readCountStar:
 		if t.kind == sqlTokStar {
-			return readCountClose
+			return readFunctionClose
 		}
-	case readCountClose:
+	case readFunctionClose:
 		if t.kind == sqlTokRParen {
 			return readFrom
 		}
@@ -78,14 +126,22 @@ func (r filteredRead) step(t sqlToken) filteredRead {
 			return readWhere
 		}
 	case readWhere:
+		if logRead && name {
+			return readTableAlias
+		}
+		fallthrough
+	case readTableAlias:
 		if string(w) == "where" {
 			return readColumn
 		}
-	case readColumn:
+	case readColumn, readMember:
 		if name {
 			return readComparison
 		}
 	case readComparison:
+		if logRead && t.kind == sqlTokDot {
+			return readMember
+		}
 		if t.kind == sqlTokCompOp {
 			return readValue
 		}
@@ -101,10 +157,13 @@ func (r filteredRead) step(t sqlToken) filteredRead {
 			return readValue
 		}
 	case readValue:
-		if t.isConst() {
+		if t.isConst() || logRead && t.kind == sqlTokPlaceholder {
 			return readFiltered
 		}
 	case readFiltered:
+		if string(w) == "limit" {
+			return readLimit
+		}
 		if string(w) == "and" {
 			return readColumn
 		}

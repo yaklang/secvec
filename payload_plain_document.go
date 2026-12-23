@@ -203,6 +203,12 @@ func plainCSV(b []byte) bool {
 
 func plainDocumentCollision(raw []byte, family string) bool {
 	switch family {
+	case ClassSQLi:
+		// No loose ORM witness on standalone inputs. The full record
+		// must be a closed, labelled SELECT with a column filter.
+		if _, kind := unwrapQueryRecord(raw); kind == queryLog || kind == queryObject {
+			return isVerifiedORMQueryBytesOpts(raw, true)
+		}
 	case ClassCRLF:
 		return plainCSV(raw)
 	case ClassXXE:
