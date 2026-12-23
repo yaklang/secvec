@@ -47,7 +47,9 @@ const (
 type PayloadDetection struct {
 	// ContextRequired preserves a literal-only observation without
 	// authorizing a block. A consuming route and field role are required.
-	ContextRequired   bool                   `json:"context_required,omitempty"`
+	ContextRequired bool `json:"context_required,omitempty"`
+	// ConfusableName marks an escaped mixed-script comparison only.
+	ConfusableName    bool                   `json:"confusable_name,omitempty"`
 	Alert             bool                   `json:"alert"`
 	Review            bool                   `json:"review"`
 	Incomplete        bool                   `json:"incomplete"`

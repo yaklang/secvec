@@ -5,13 +5,14 @@ package morpheme
 // unrecognized literal occupies its own slot, so it cannot silently
 // disappear from a proof requiring all strings in a field.
 type SymbolicString struct {
-	RawStart, RawEnd  uint32
-	Phrase            bool
-	name              [MaxVerifySpanBytes]byte
-	n, scalar, suffix uint8
-	tuple, digits     bool
-	sigil             byte
-	split, end        uint8
+	RawStart, RawEnd    uint32
+	Phrase              bool
+	OpaqueEscape, mixed bool
+	name                [MaxVerifySpanBytes]byte
+	n, scalar, suffix   uint8
+	tuple, digits       bool
+	sigil               byte
+	split, end          uint8
 }
 
 func (s *SymbolicString) IsName() bool        { return s.n > 0 }
@@ -24,10 +25,19 @@ func (s *SymbolicString) SameName(t *SymbolicString) bool {
 // of ASCII letters, digits, underscores and hyphens. A zero length
 // means no identity. This does not imply IsName or a numeric type.
 func (s *SymbolicString) ScalarBytes() ([MaxVerifySpanBytes]byte, uint8) {
-	if s.scalar == 0 {
+	if s.scalar == 0 || s.mixed {
 		return [MaxVerifySpanBytes]byte{}, 0
 	}
 	return s.name, s.scalar
+}
+
+// MixedSpelling returns a visual comparison form, separate from
+// ScalarBytes and IsName. It cannot certify equal symbol identities.
+func (s *SymbolicString) MixedSpelling() ([MaxVerifySpanBytes]byte, uint8) {
+	if s.mixed {
+		return s.name, s.scalar
+	}
+	return [MaxVerifySpanBytes]byte{}, 0
 }
 
 // QuotedNameSigil returns the single prefix symbol of an exact
@@ -144,17 +154,22 @@ func (ln *laneState) observeString(a Atom) {
 	v := &t.words[t.count]
 	t.count++
 	*v = SymbolicString{RawStart: a.RawStart, RawEnd: a.RawEnd}
-	if a.Flags&(AtomFlagContainsEscape|AtomFlagComplete) != AtomFlagComplete || a.Transform&TransformControl != 0 {
+	l := &ln.lexer
+	s := &l.spelling
+	v.OpaqueEscape = s.unknown || s.left != 0
+	if v.OpaqueEscape || a.Flags&AtomFlagComplete == 0 || a.Transform&TransformControl != 0 {
 		return
 	}
-	l := &ln.lexer
-	if n := l.quotedScalarLen; n > 0 {
-		copy(v.name[:], l.inlineBuf[:n])
-		v.scalar = n
-		if l.quotedNameLen == n {
-			v.n = n
-			return
-		}
+	if n := s.n; n > 0 && n <= MaxVerifySpanBytes && (!s.other || s.latin) {
+		copy(v.name[:], s.data[:n])
+		v.scalar, v.mixed = n, s.other
+	}
+	if a.Flags&AtomFlagContainsEscape != 0 {
+		return
+	}
+	if l.quotedNameLen > 0 {
+		v.n = l.quotedNameLen
+		return
 	}
 	if f := &l.literal; f.Len() == 2 && f.Punct(0) != 0 && !f.terms[0].gap && f.Word(1) && !f.terms[1].numeric && f.Joined(1) && !f.gap {
 		v.sigil = f.Punct(0)
@@ -187,11 +202,22 @@ func (ln *laneState) observeString(a Atom) {
 // every atom, boundary and literal. It cannot certify a retained prefix,
 // speculative transform, second field, damaged input or trailing comment.
 func (w *Workspace) CompleteSymbolicField() ([]Atom, []BoundaryEvidence, []SymbolicString, bool) {
+	return w.completeField(false)
+}
+
+// CompleteLiteralField uses the original payload even if a speculative
+// decoding also exists. A declared field still requires its actual
+// transport view. Never use this to suppress a finding in another view.
+func (w *Workspace) CompleteLiteralField() ([]Atom, []BoundaryEvidence, []SymbolicString, bool) {
+	return w.completeField(w.cfg.Mode == ModePayload && !w.cfg.DeclaredOnly)
+}
+
+func (w *Workspace) completeField(literal bool) ([]Atom, []BoundaryEvidence, []SymbolicString, bool) {
 	if !w.finished || w.Status.IsIncomplete() || w.Status&StatusInvalidEncoding != 0 || w.curFieldID > 1 {
 		return nil, nil, nil, false
 	}
 	ln := &w.lanes[0]
-	if w.DerivedChanged() {
+	if !literal && w.DerivedChanged() {
 		if !w.cfg.DeclaredOnly {
 			return nil, nil, nil, false
 		}

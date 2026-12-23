@@ -23,7 +23,7 @@ func (a fieldIsland) family() string {
 func (m *httpFieldMeta) keepIsland(d islandDecision) {
 	for i, family := range structuralLabels {
 		if d.family == family {
-			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, contextual: true}
+			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, contextual: true, visual: d.visual}
 			return
 		}
 	}
@@ -113,7 +113,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		}
 	}
 	transfer := gate.transfer && !m.plainText && wireBase == 0 && !m.unstable && !m.markdown && c.evidence.Kind == 0
-	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 1 && wireBase == 0
+	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 2 && wireBase == 0
 	onlyMembers := wireBase == 0 && !gate.predicate() && !hasIslandDomain(v) && !transfer
 	if onlyMembers && !members {
 		return
@@ -136,6 +136,12 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if x.Status.IsIncomplete() {
 		return
 	}
+	// A quoted Unicode unit inside a percent-framed object may
+	// increment the layer estimate. Require proof that only the outer
+	// transport was decoded. The inner unit belongs to its string.
+	if members && m.layers > 1 {
+		members = (m.container == httpForm || f.loc == LocQuery) && x.DeclaredTransportOnly()
+	}
 	seen, balanced := x.DocumentFences()
 	if !balanced || (gate.fenced || m.markdown) && !seen {
 		return
@@ -144,7 +150,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// expression owns it. A substring in prose cannot supply the role.
 	var d islandDecision
 	if onlyMembers {
-		if !seen {
+		if members && !seen {
 			d = recordConflict(x)
 		}
 		if !d.recover {
@@ -489,6 +495,9 @@ func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetectio
 	}
 	if a.contextual && r.Attribution.Source == HTTPAlertMorpheme {
 		out.Uncertainty |= RequiresFieldContext
+		if a.visual {
+			out.Uncertainty |= ConfusableFieldName
+		}
 	}
 	if a.wire {
 		span = HTTPFieldSpan{0, out.Coverage.InputBytes}
@@ -547,6 +556,6 @@ func (w *HTTPRegionWorkspace) observeBindingConflict(b *httpParamBatch) {
 		family == ClassJSONParser && (f.loc != LocBody || m.container != httpJSON) {
 		return
 	}
-	m.keepIsland(islandDecision{family: family, end: uint32(len(f.value)), contextual: true, decoded: decoded})
+	m.keepIsland(islandDecision{family: family, end: uint32(len(f.value)), contextual: true, decoded: decoded, visual: family == ClassJSONParser && w.budget.memberVisual})
 	c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: i, Location: f.loc}
 }

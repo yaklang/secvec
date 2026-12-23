@@ -923,3 +923,72 @@ func TestMorphemeEmbeddedMemberBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeMemberVisualUncertainty(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		body          string
+		alert, visual bool
+	}{
+		{`{"page":1,"p\u0430ge":2}`, true, true},
+		{`{"p\u0430ge":2,"page":1}`, true, true},
+		{`{"page":1,"p\u0061ge":2}`, true, false},
+		{`{"shade":"red","shade":"\u0072ed"}`, false, false},
+		{`{"shade":"red","shade":"\u0072e\u0064"}`, false, false},
+		{`{"shade":"red","shade":"r\u0065ed"}`, true, false},
+		{`{"shade":"\u0072\u0065ed","shade":"red"}`, true, false},
+		{`{"page":1,"p\u0430ge":2,"qty":2,"qty":3}`, true, false},
+		{`{"page":1,"p\u0430ge":1}`, false, false},
+		{`{"page":1,"p\u0430geX":2}`, false, false},
+		{`{"page":1,"nested":{"p\u0430ge":2}}`, false, false},
+		{`{"o":1,"\u043e":2}`, false, false},
+		{`{"page":1,"pаge":2}`, false, false},
+		{`{"page":1,"Page":2}`, false, false},
+	} {
+		for _, mode := range []string{"payload", "query", "form", "json", "http", "native"} {
+			var res DetectionResult
+			var block bool
+			if mode == "payload" {
+				res, err = m.DetectPayloadResult([]byte(tc.body), PayloadResultOptions{})
+			} else {
+				var raw []byte
+				if mode == "native" {
+					raw = []byte(fmt.Sprintf("POST /orders HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(tc.body), tc.body))
+				} else {
+					raw, _ = islandRequest(t, mode, tc.body)
+				}
+				var sh HTTPShadowDecision
+				_, sh, res, err = d.ShadowResultInto(raw, cfg, nil, w, HTTPInputComplete)
+				block = sh.WouldBlock()
+			}
+			if err != nil || block || res.Alert != tc.alert || (res.Uncertainty&ConfusableFieldName != 0) != tc.visual ||
+				res.Alert && (res.Family != ClassJSONParser || !res.Evidence.Localized || res.Uncertainty&RequiresFieldContext == 0) {
+				t.Errorf("%s %q alert=%v family=%s flags=%d block=%v err=%v", mode, tc.body, res.Alert, res.Family, res.Uncertainty, block, err)
+			}
+		}
+	}
+}
+
+func TestMorphemeMemberRejectsSecondPercentLayer(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := url.QueryEscape(`{"page":1,"page":2}`)
+	for _, m := range []string{"query", "form", "json", "http"} {
+		b, _ := islandRequest(t, m, v)
+		r, sh, out, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || sh.WouldBlock() || r.Alert && out.Family == ClassJSONParser {
+			t.Errorf("%s alert=%t family=%s block=%v err=%v", m, r.Alert, out.Family, sh.WouldBlock(), err)
+		}
+	}
+}

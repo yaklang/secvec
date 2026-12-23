@@ -69,3 +69,50 @@ func TestMemberBytesBySplit(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberVisualConflictIsNotAnIdentity(t *testing.T) {
+	var s ShortSpelling
+	for _, c := range "pаge" {
+		s.Add(c)
+	} // Cyrillic small a
+	if string(s.Mixed()) != "page" {
+		t.Fatal("missing comparison form")
+	}
+	var m MemberTable
+	bind := func(scope int, key, alt, val string) MemberComparison {
+		return m.Compare(scope, []byte(key), []byte(alt), AtomInteger, []byte(val), alt != "")
+	}
+	if a := bind(1, "page", "", "1"); a.VisualConflict {
+		t.Fatal(a)
+	}
+	if a := bind(2, "pаge", "page", "2"); a.VisualConflict {
+		t.Fatal(a)
+	}
+	if a := bind(1, "pаge", "page", "2"); !a.VisualConflict || a.Relation != ValRelUnknown || !a.Decoded {
+		t.Fatal(a)
+	}
+	if a := bind(1, "pаge", "page", "3"); a.VisualConflict || a.Relation != ValRelNotEqual {
+		t.Fatal(a)
+	}
+	if a := bind(2, "page", "", "2"); a.VisualConflict || a.Relation != ValRelUnknown {
+		t.Fatal(a)
+	}
+	if a := bind(1, "page", "", "3"); a.VisualConflict || a.Relation != ValRelNotEqual {
+		t.Fatal(a)
+	}
+	if a := bind(3, "", "page", "1"); a.VisualConflict {
+		t.Fatal(a)
+	}
+	if a := bind(3, "", "page", "3"); a.VisualConflict || a.Relation != ValRelUnknown {
+		t.Fatal(a)
+	}
+	for _, v := range []string{"о", "о9", "ассе", "plain", "x.o", "pаge" + strings.Repeat("o", MaxVerifySpanBytes)} {
+		s = ShortSpelling{}
+		for _, c := range v {
+			s.Add(c)
+		}
+		if len(s.Mixed()) > 0 {
+			t.Errorf("invented form %q", v)
+		}
+	}
+}

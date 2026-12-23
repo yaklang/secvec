@@ -7,11 +7,11 @@ package morpheme
 // an unresolved prefix. Reset it for each independent document.
 type MemberTable struct {
 	entries [MaxSymbolSlots]struct {
-		scope      int
-		key, value [MaxVerifySpanBytes]byte
-		kind       AtomKind
-		n, m       uint8
-		decoded    bool
+		scope            int
+		key, value, form [MaxVerifySpanBytes]byte
+		kind             AtomKind
+		n, m, f          uint8
+		decoded          bool
 	}
 	count int
 }
@@ -20,25 +20,56 @@ type MemberTable struct {
 // return value records whether either identity involved decoding.
 // Missing evidence and a full table cannot establish inequality.
 func (s *MemberTable) Bind(scope int, key []byte, kind AtomKind, value []byte, decoded bool) (ValueRelation, bool) {
-	if scope < 0 || len(key) == 0 || len(key) > MaxVerifySpanBytes || kind == AtomNone || len(value) > MaxVerifySpanBytes {
-		return ValRelUnknown, false
+	r := s.Compare(scope, key, nil, kind, value, decoded)
+	return r.Relation, r.Decoded
+}
+
+// MemberComparison distinguishes exact key identity from an optional
+// cross-script visual conflict. The latter cannot establish inequality
+// at one address, so Relation stays unknown.
+type MemberComparison struct {
+	Relation                ValueRelation
+	Decoded, VisualConflict bool
+}
+
+// Compare accepts the exact spelling, a separate mixed-script
+// comparison form, or both. A form can only match an actual ASCII key.
+// Two projections never certify a match, even if they look identical.
+func (s *MemberTable) Compare(scope int, key, mixed []byte, kind AtomKind, value []byte, decoded bool) MemberComparison {
+	result := MemberComparison{Relation: ValRelUnknown}
+	if scope < 0 || len(key)+len(mixed) == 0 || len(key) > MaxVerifySpanBytes || len(mixed) > MaxVerifySpanBytes || kind == AtomNone || len(value) > MaxVerifySpanBytes {
+		return result
 	}
 	for i := 0; i < s.count; i++ {
 		a := &s.entries[i]
-		if a.scope != scope || int(a.n) != len(key) || string(a.key[:a.n]) != string(key) {
+		if a.scope != scope {
 			continue
 		}
-		if a.kind == kind && string(a.value[:a.m]) == string(value) {
-			return ValRelEqual, a.decoded || decoded
+		exact := len(key) != 0 && string(a.key[:a.n]) == string(key)
+		visual := a.f != 0 && len(mixed) == 0 && string(a.form[:a.f]) == string(key) ||
+			a.f == 0 && len(mixed) != 0 && string(a.key[:a.n]) == string(mixed)
+		if !exact && !visual {
+			continue
 		}
-		return ValRelNotEqual, a.decoded || decoded
+		equal := a.kind == kind && string(a.value[:a.m]) == string(value)
+		if exact {
+			rel := ValRelNotEqual
+			if equal {
+				rel = ValRelEqual
+			}
+			return MemberComparison{Relation: rel, Decoded: a.decoded || decoded}
+		}
+		if !equal {
+			result.VisualConflict, result.Decoded = true, a.decoded || decoded
+		}
 	}
 	if s.count < len(s.entries) {
 		a := &s.entries[s.count]
 		s.count++
 		a.scope, a.kind, a.decoded = scope, kind, decoded
 		a.n = uint8(copy(a.key[:], key))
+		a.f = uint8(copy(a.form[:], mixed))
 		a.m = uint8(copy(a.value[:], value))
 	}
-	return ValRelUnknown, false
+	return result
 }

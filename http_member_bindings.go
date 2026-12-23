@@ -1,16 +1,26 @@
 package secvec
 
-import "github.com/yaklang/secvec/morpheme"
+import (
+	"unicode/utf8"
+
+	"github.com/yaklang/secvec/morpheme"
+)
 
 // A single JSON document may contain objects with identical keys in
 // different scopes. A sibling must have the same opening coordinate
 // and the same exact decoded name. Neither role hashes nor projections
 // of wide characters are suitable for binding.
 type jsonMemberBindings struct {
-	table            morpheme.MemberTable
-	name             []byte
-	escaped, decoded bool
-	replacement      int // one-based field ordinal
+	table                    morpheme.MemberTable
+	name                     []byte
+	escaped, decoded, visual bool
+	spelling                 morpheme.ShortSpelling
+	replacement              int // one-based field ordinal
+}
+
+func (s *jsonMemberBindings) decodeName(raw []byte, pb *httpParamBatch) ([]byte, bool) {
+	s.spelling = morpheme.ShortSpelling{}
+	return decodeEscapedSlice(raw, pb, 256, &s.spelling)
 }
 
 func (s *jsonMemberBindings) key(raw, unescaped []byte, g *jsonGrammar) {
@@ -33,13 +43,19 @@ func (s *jsonMemberBindings) key(raw, unescaped []byte, g *jsonGrammar) {
 func (s *jsonMemberBindings) scalar(scope int, g *jsonGrammar, value []byte, quoted bool, slot int) {
 	name := s.name
 	s.name = nil
-	if len(name) == 0 || s.replacement != 0 || len(value) == 0 || g.bad {
+	if len(name) == 0 || s.replacement != 0 && !s.visual || len(value) == 0 || g.bad {
 		return
 	}
 	kind := morpheme.AtomInteger
 	if quoted {
-		if g.keyEscape || g.quotedRecord {
+		if g.quotedRecord {
 			return
+		}
+		if g.keyEscape {
+			if g.escapedScalar.n <= 0 || g.keySurrogate {
+				return
+			}
+			value = g.escapedScalar.data[:g.escapedScalar.n]
 		}
 		kind = morpheme.AtomStringLiteralCandidate
 	} else if value[0] == 't' || value[0] == 'f' {
@@ -49,8 +65,39 @@ func (s *jsonMemberBindings) scalar(scope int, g *jsonGrammar, value []byte, quo
 	} else if string(value) == "-0" {
 		value = value[1:]
 	}
-	if rel, decoded := s.table.Bind(scope, name, kind, value, s.escaped); rel == morpheme.ValRelNotEqual {
-		s.replacement = slot + 1
-		s.decoded = decoded
+	var mixed []byte
+	if s.escaped {
+		mixed = s.spelling.Mixed()
 	}
+	r := s.table.Compare(scope, name, mixed, kind, value, s.escaped || quoted && g.keyEscape)
+	if r.Relation == morpheme.ValRelNotEqual || r.VisualConflict && s.replacement == 0 {
+		s.replacement = slot + 1
+		s.decoded, s.visual = r.Decoded, r.VisualConflict
+	}
+}
+
+// escapedMemberValue collects only complete, bounded scalars from the
+// JSON tokenizer. The tokenizer passes through literal runs unchanged
+// and supplies each Unicode unit once. A skipped prefix, surrogate,
+// other escape or overflow cannot establish a competing value.
+type escapedMemberValue struct {
+	data [morpheme.MaxVerifySpanBytes]byte
+	n    int
+}
+
+func (v *escapedMemberValue) literal(run []byte) {
+	if v.n < 0 || len(run) > len(v.data)-v.n {
+		v.n = -1
+		return
+	}
+	v.n += copy(v.data[v.n:], run)
+}
+
+func (v *escapedMemberValue) unit(r rune) {
+	n := utf8.RuneLen(r)
+	if v.n < 0 || n < 1 || n > len(v.data)-v.n {
+		v.n = -1
+		return
+	}
+	v.n += utf8.EncodeRune(v.data[v.n:], r)
 }

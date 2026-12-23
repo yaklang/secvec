@@ -111,11 +111,12 @@ func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.
 				return false
 			}
 			if writes != nil {
-				if a.Flags&(morpheme.AtomFlagContainsEscape|morpheme.AtomFlagEmbeddedControl) != 0 || a.Transform&morpheme.TransformControl != 0 {
+				if word.OpaqueEscape || a.Flags&morpheme.AtomFlagEmbeddedControl != 0 || a.Transform&morpheme.TransformControl != 0 {
 					return false
 				}
 				if g.state.WantsKey() {
 					writes.key = word
+					writes.escaped = a.Flags&morpheme.AtomFlagContainsEscape != 0
 					g.key()
 				} else {
 					value, n := word.ScalarBytes()
@@ -190,18 +191,25 @@ func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.
 type recordWrites struct {
 	table    morpheme.MemberTable
 	key      *morpheme.SymbolicString
+	escaped  bool
 	conflict islandDecision
 }
 
 func (r *recordWrites) bind(scope int, a morpheme.Atom, value []byte) {
 	key := r.key
 	r.key = nil
-	if key == nil || len(value) == 0 || r.conflict.recover {
+	if key == nil || len(value) == 0 || r.conflict.recover && !r.conflict.visual {
 		return
 	}
 	name, n := key.ScalarBytes()
-	if rel, decoded := r.table.Bind(scope, name[:n], a.Kind, value, a.View != morpheme.ViewRaw); rel == morpheme.ValRelNotEqual {
-		r.conflict = islandDecision{start: a.RawStart, end: a.RawEnd, decoded: decoded, family: ClassJSONParser, contextual: true, recover: true}
+	form, m := key.MixedSpelling()
+	if !r.escaped {
+		m = 0
+	}
+	decoded := r.escaped || a.Flags&morpheme.AtomFlagContainsEscape != 0 || a.View != morpheme.ViewRaw
+	match := r.table.Compare(scope, name[:n], form[:m], a.Kind, value, decoded)
+	if match.Relation == morpheme.ValRelNotEqual || match.VisualConflict && !r.conflict.recover {
+		r.conflict = islandDecision{start: a.RawStart, end: a.RawEnd, decoded: match.Decoded, visual: match.VisualConflict, family: ClassJSONParser, contextual: true, recover: true}
 	}
 }
 
@@ -222,8 +230,10 @@ func (r *recordWrites) primitive(w *morpheme.Workspace, scope int, a morpheme.At
 		a.Kind = morpheme.AtomInteger // -0 and 0 are the same binding
 		r.bind(scope, a, strconv.AppendInt(digits[:0], a.IntVal, 10))
 	case w.IdentifierIs(a, "true"):
+		a.Kind = morpheme.AtomKeywordCandidate
 		r.bind(scope, a, []byte("true"))
 	case w.IdentifierIs(a, "false"):
+		a.Kind = morpheme.AtomKeywordCandidate
 		r.bind(scope, a, []byte("false"))
 	case w.IdentifierIs(a, "null"):
 		r.key = nil
@@ -234,7 +244,7 @@ func (r *recordWrites) primitive(w *morpheme.Workspace, scope int, a morpheme.At
 }
 
 func recordConflict(w *morpheme.Workspace) islandDecision {
-	atoms, bounds, words, ok := w.CompleteSymbolicField()
+	atoms, bounds, words, ok := w.CompleteLiteralField()
 	if !ok || len(atoms) < 9 || len(words) < 2 {
 		return islandDecision{}
 	}

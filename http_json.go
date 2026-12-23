@@ -29,6 +29,7 @@ type jsonGrammar struct {
 	letterEscapes                     int
 	dotQuote, keyEscape, keySurrogate bool
 	realNumber                        bool
+	escapedScalar                     escapedMemberValue
 }
 
 // jsonRPCShape observes only root members of a conservative JSON-RPC 2.0
@@ -257,6 +258,11 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 			g.letterEscapes = -1
 		}
 	}
+	runStart := i
+	g.escapedScalar.n = 0
+	if i != start || g.state.WantsKey() {
+		g.escapedScalar.n = -1
+	}
 	// Prefix parsers and escapes can consume bytes outside this loop.
 	// Use the full candidate set unless the entire string was observed.
 	g.observed = 0
@@ -281,12 +287,18 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 		}
 		c := b[i]
 		if c == '"' {
+			if g.keyEscape && g.escapedScalar.n >= 0 {
+				g.escapedScalar.literal(b[runStart:i])
+			}
 			g.observed = observed
 			return b[start:i], i + 1
 		}
 		observed |= segmentByte[c]
 		switch {
 		case c == '\\':
+			if g.escapedScalar.n >= 0 {
+				g.escapedScalar.literal(b[runStart:i])
+			}
 			g.keyEscape = true
 			observed &^= segmentInspected
 			i++
@@ -310,6 +322,7 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 				fallthrough
 			case '"', '\\', '/', 'b', 'f':
 				g.letterEscapes = -1
+				g.escapedScalar.n = -1
 				i++
 			case 'u':
 				i++
@@ -327,6 +340,10 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 					value = value<<4 | rune(d)
 					i++
 				}
+				if g.escapedScalar.n >= 0 {
+					g.escapedScalar.unit(value)
+				}
+				runStart = i
 				if value >= 0xd800 && value <= 0xdfff {
 					g.keySurrogate = true
 				}

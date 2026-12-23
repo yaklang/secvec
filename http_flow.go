@@ -186,7 +186,7 @@ type httpRegionBudget struct {
 	members                             memberObservation
 	indexReplacement                    int
 	memberReplacement                   int
-	memberDecoded                       bool
+	memberDecoded, memberVisual         bool
 	declaredCT                          string
 	rpc                                 rpcFormat
 	grpcCoding, connectCoding           rpcCoding
@@ -2909,7 +2909,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				keyForCheck := strBytes
 				var unescKey, canonicalKey []byte
 				if (strict && quotedToken && grammar.keyEscape) || (!(strict && quotedToken) && bytes.IndexByte(strBytes, '\\') >= 0) {
-					unescKey, _ = unescapeJSONRawSlice(strBytes, pb, 256)
+					if bindScalars && grammar.keyEscape && quotedToken {
+						unescKey, _ = bindings.decodeName(strBytes, pb)
+					} else {
+						unescKey, _ = unescapeJSONRawSlice(strBytes, pb, 256)
+					}
 					canonicalKey = unescKey
 					if len(unescKey) > 0 {
 						// Also check Ghost-Bit JSON key cast (e.g. "\u4e40type" -> "@type", "\u4e24type" -> "$type")
@@ -3176,6 +3180,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	if bindScalars && bindings.replacement > 0 && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
 		depth == 0 && pendingKey == nil && len(pb.overflow) == overflowStart && extensions == 0 {
 		pb.regions.memberReplacement, pb.regions.memberDecoded = bindings.replacement, bindings.decoded
+		pb.regions.memberVisual = bindings.visual
 	}
 	completeMembers := bindMembers && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
 		depth == 0 && pendingKey == nil && len(pb.overflow) == overflowStart

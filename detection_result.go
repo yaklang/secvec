@@ -100,6 +100,9 @@ const (
 	// RequiresFieldContext forbids converting an isolated literal into
 	// a blocking decision, including under an explicit score policy.
 	RequiresFieldContext
+	// ConfusableFieldName marks a visual conflict between distinct
+	// spellings. It never establishes duplicate key identity.
+	ConfusableFieldName
 )
 
 // ClassConfidence refers only to the winning segment's classifier label.

@@ -161,11 +161,11 @@ func (g islandGate) predicate() bool {
 }
 
 type islandDecision struct {
-	start, end                   uint32
-	decoded, recover, contextual bool
-	family                       string
-	strength                     float32
-	singleLineScalar             bool
+	start, end                           uint32
+	decoded, recover, contextual, visual bool
+	family                               string
+	strength                             float32
+	singleLineScalar                     bool
 }
 
 func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
@@ -496,6 +496,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	r.Alert, r.Review, r.Family = true, false, d.family
 	trace.accept(-1, "", d)
 	r.ContextRequired = d.contextual
+	r.ConfusableName = d.visual
 	r.Source = PayloadFromBehavior
 	if d.family == ClassHPP || d.family == ClassJSONParser {
 		r.Source = PayloadFromStructure
@@ -508,7 +509,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 // the independent witness required by the shadow blocking policy. Relative
 // offsets are detached before the scanner lane or its input is reused.
 type fieldIsland struct {
-	start, end                uint32
-	label                     uint8
-	decoded, wire, contextual bool
+	start, end                        uint32
+	label                             uint8
+	decoded, wire, contextual, visual bool
 }

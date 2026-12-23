@@ -196,7 +196,13 @@ func TestMorphemeRecordConflict(t *testing.T) {
 		{`{"x":2,"x":3.5}`, ""},
 		{`{"x":"old","x":null}`, ""},
 		{`{"x":2,"x":5,"r":FALSE}`, ""},
-		{`{"x":2,"x":5,"r":"value\nlabel"}`, ""},
+		{`{"x":2,"x":5,"r":"value\nlabel"}`, "5"},
+		{`{"x":2,"x":5,"r":"value\qlabel"}`, ""},
+		{`{"x":2,"x":5,"r":"value\u031"}`, ""},
+		{`{"x":2,"x":5,"r":"value\uD800"}`, ""},
+		{`{"x":2,"x":5,"r":"value\u3000"}`, "5"},
+		{`{"x":2,"x":5,"r":"` + strings.Repeat("a", 72) + `\tend"}`, "5"},
+		{`{"x":2,"x":5,"r":"` + strings.Repeat("a", 72) + `\qend"}`, ""},
 		{`{"x":2,"x":5,"r":"value
 label"}`, ""},
 		{`{"x":2,"x":5,}`, ""},
@@ -247,6 +253,38 @@ func TestMorphemeMemberShapeInPayload(t *testing.T) {
 			w.Finish()
 			if recordConflict(w).recover == gap {
 				t.Fatalf("boundary=%v split=%d", gap, i)
+			}
+		}
+	}
+}
+
+func TestMorphemeRecordEscapesBySplit(t *testing.T) {
+	w := morpheme.NewWorkspace()
+	for _, tc := range []struct {
+		value            string
+		conflict, visual bool
+	}{
+		{`{"page":1,"p\u0430ge":2}`, true, true},
+		{`{"p\u0430ge":2,"page":1}`, true, true},
+		{`{"page":1,"p\u0430ge":1}`, false, false},
+		{`{"page":1,"p\u0061ge":2}`, true, false},
+		{`{"page":1,"p\u0061ge":1}`, false, false},
+		{`{"o":1,"\u043e":2}`, false, false},
+		{`{"page":1,"pаge":2}`, false, false},
+		{`{"page":1,"other":{"p\u0430ge":2}}`, false, false},
+		{`{"page":1,"p\u0430ge":2,"next":3,"next":4}`, true, false},
+		{`{"page":1,"p\u0430ge":2,"next":"\q"}`, false, false},
+		{`{"q":"red","q":"\u0072ed"}`, false, false},
+		{`{"q":"red","q":"\u0072eed"}`, true, false},
+	} {
+		for i := 0; i <= len(tc.value); i++ {
+			w.Reset(morpheme.DefaultConfig())
+			w.FeedChunk([]byte(tc.value[:i]))
+			w.FeedChunk([]byte(tc.value[i:]))
+			w.Finish()
+			if d := recordConflict(w); d.recover != tc.conflict || d.visual != tc.visual || d.visual && (!d.decoded || !d.contextual) {
+				t.Errorf("split %d %q decision %+v", i, tc.value, d)
+				break
 			}
 		}
 	}

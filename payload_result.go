@@ -90,6 +90,9 @@ func (out *DetectionResult) setPayload(r PayloadDetection, err error, syntax *De
 	out.SerializedContent = r.SerializedContent
 	if r.ContextRequired {
 		out.Uncertainty |= RequiresFieldContext
+		if r.ConfusableName {
+			out.Uncertainty |= ConfusableFieldName
+		}
 	}
 	out.Coverage.PayloadBytes, out.Coverage.Segments = r.ScannedBytes, r.Segments
 	n := out.Coverage.InputBytes
