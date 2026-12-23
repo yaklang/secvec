@@ -12,8 +12,11 @@ func indexLiteral(b []byte) bool {
 	if b[0] == '$' {
 		return (b[1] == '[' || b[1] == '.') && z == ']'
 	}
-	if len(b) < 8 || !isASCIIAlphaByte(b[0]) {
+	if !isASCIIAlphaByte(b[0]) {
 		return false
+	}
+	if len(b) < 8 {
+		return jsonDigit(z) || isASCIIAlphaByte(z) && b[len(b)-4] == '.'
 	}
 	return isASCIIAlphaByte(z) || jsonDigit(z) || z == ')' || z == ';' && b[len(b)-2] == ')'
 }
@@ -60,11 +63,23 @@ func (s *payloadStream) structuredLiteral(label string) bool {
 		(argumentLayout{s.bytes, sc.TrackRuns(ragel.TrackRaw)}).closedDataCall() {
 		return true
 	}
-	if l == nil || l.Count < 2 {
+	if l == nil || l.Count == 0 {
 		return false
 	}
 	t := literalLayout{s.bytes, l}
 	h := &st.Freq
+	switch label {
+	case ClassCMDi, ClassCodeWebShell, ClassOpenRedirect:
+		if h['.'] == 1 && t.displayFile() {
+			return true
+		}
+	}
+	if (label == ClassCMDi || label == ClassReconScanner) && h[','] >= 1 && t.displayNumber() {
+		return true
+	}
+	if l.Count < 2 {
+		return false
+	}
 	if label == ClassCMDi && h['('] == 1 && h[')'] == 1 && h['.'] == 1 && t.numberedFile() {
 		return true
 	}
@@ -132,12 +147,70 @@ func (t literalLayout) numberedFile() bool {
 	if t.at(i).after != '(' || !copyNo.number() || copyNo.after != ')' || len(dot.text) != 0 || dot.after != '.' {
 		return false
 	}
-	for _, suffix := range [...]string{"pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "png", "gif", "jpg", "jpeg"} {
-		if eqFoldASCII(ext.text, suffix) {
+	return displayExtension(ext.text)
+}
+
+func displayExtension(ext []byte) bool {
+	for _, suffix := range [...]string{"pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "png", "gif", "jpg", "jpeg", "csv", "css", "webp"} {
+		if eqFoldASCII(ext, suffix) {
 			return true
 		}
 	}
 	return false
+}
+
+// Use the indexed runs from the original scan. Every separator must
+// belong to the basename. Paths, extra extensions and options cannot fit.
+func (t literalLayout) displayFile() bool {
+	if !t.at(0).name() {
+		return false
+	}
+	last := int(t.l.Count)
+	for i := 0; i < last-1; i++ {
+		if sep := t.at(i).after; sep != '_' && sep != '-' || len(t.at(i+1).text) == 0 {
+			return false
+		}
+	}
+	return last > 0 && t.at(last-1).after == '.' && displayExtension(t.at(last).text)
+}
+
+// A label and one decimal field, or a labelled currency amount. Group
+// separators are permitted only inside the currency amount.
+func (t literalLayout) displayNumber() bool {
+	i := t.identifierEnd(0)
+	if i < 0 {
+		return false
+	}
+	switch t.at(i).after {
+	case ',':
+		i++
+	case ':':
+		if gap, currency := t.at(i+1), t.at(i+2); len(gap.text)+len(currency.text) != 0 || gap.after != ' ' || currency.after != '$' {
+			return false
+		}
+		i += 3
+		if !t.at(i).number() || len(t.at(i).text) > 3 {
+			return false
+		}
+		for t.at(i).after == ',' {
+			i++
+			if !t.at(i).number() || len(t.at(i).text) != 3 {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	if !t.at(i).number() {
+		return false
+	}
+	if t.at(i).after == '.' {
+		i++
+		if !t.at(i).number() {
+			return false
+		}
+	}
+	return i == int(t.l.Count)
 }
 
 // identifierEnd consumes an ASCII identifier starting with a letter.

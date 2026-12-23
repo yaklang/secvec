@@ -23,9 +23,17 @@ func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel
 		return false
 	}
 	form := f.loc == LocQuery || f.loc == LocBody && m.container == httpForm
+	// An otherwise unkeyed HTML string can contain a literal '='. The
+	// parser then retains the complete pair. Never prove just the value
+	// fragment, a synthetic key or a prefix of the pair.
+	full := m.component == httpValueOnly && isFullFieldScan(raw, f, m, st)
+	if form && m.component == httpPair && !m.unfolded {
+		full = len(raw) == st.BytesTotal && len(raw) == len(f.name)+1+len(f.value) &&
+			len(f.name) > 0 && len(f.value) > 0 && raw[len(f.name)] == '='
+	}
 	if !form && !(f.loc == LocBody && m.container == httpJSON) ||
-		m.component != httpValueOnly || m.filename || m.identifier || m.noTrack || m.broken || m.conflict || m.truncated || m.overflow ||
-		m.invalidEscapes != 0 || len(raw) > 3*maxHTMLExampleBytes || !isFullFieldScan(raw, f, m, st) ||
+		!full || m.filename || m.identifier || m.noTrack || m.broken || m.conflict || m.truncated || m.overflow ||
+		m.invalidEscapes != 0 || len(raw) > 3*maxHTMLExampleBytes ||
 		!st.ValidUTF8 || st.HTMLEntCount != 0 || st.HasFences || st.CommentHits != 0 || st.NullBytes != 0 || st.HexUniEsc != 0 || st.BidiMarkHits != 0 {
 		return false
 	}

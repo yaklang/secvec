@@ -3,98 +3,202 @@ package secvec
 import (
 	"bytes"
 	"regexp"
+	"unicode"
+	"unicode/utf8"
 )
 
 // A closed subset of HTML. Attribute names and values are paired, not
 // searched for independently. No entity expansion, scriptable attributes,
 // external destinations, hidden fields or arbitrary nested content.
 const (
-	plainText    = "[a-zA-Z0-9][a-zA-Z0-9 ,.!?-]*"
+	plainText    = "[a-zA-Z0-9\\p{Han}][a-zA-Z0-9\\p{Han} ,.!?，。！？-]*"
 	plainHeading = "(?:<h1>" + plainText + "</h1>|<h2>" + plainText + "</h2>)"
 	htmlGap      = "[ \t\n\r]*"
 )
 
-// The opening tag must contain exactly an action and a method. Match
-// attribute roles in either order with balanced delimiters. Only public
-// search/contact fields qualify, irrespective of the outer HTTP key.
+// Keep attribute names and values paired with balanced delimiters.
 func plainAttr(name, value string) string {
 	return "[ \t\n\r]+" + name + htmlGap + "=" + htmlGap + "(?:\"" + value + "\"|'" + value + "')"
 }
 
-var plainPage = regexp.MustCompile("(?i)^<!doctype[ \t]+html>" + htmlGap + "<html>" + htmlGap + "<head>" + htmlGap +
-	"<title>" + plainText + "</title>" + htmlGap + "</head>" + htmlGap + "<body>" + htmlGap + plainHeading + htmlGap +
-	"(?:<p>" + plainText + "</p>" + htmlGap + ")*</body>" + htmlGap + "</html>$")
+var pageStart = "(?:<!doctype[ \t]+html>" + htmlGap + ")?<html(?:" + plainAttr("lang", "[a-z]{2,3}(?:-[a-z]{2,4})?") + ")?>" + htmlGap +
+	"(?:<head>" + htmlGap + "<title>" + plainText + "</title>" + htmlGap + "</head>" + htmlGap + ")?<body>" + htmlGap
+
+var plainPage = regexp.MustCompile("(?i)^" + pageStart + "(?:" + plainHeading + htmlGap +
+	"(?:<p>" + plainText + "</p>" + htmlGap + ")*|" + plainText + ")</body>" + htmlGap + "</html>$")
+
+func formOpen(action, method string) string {
+	a, m := plainAttr("action", action), plainAttr("method", method)
+	return "<form(?:" + a + m + "|" + m + a + ")" + htmlGap + ">" + htmlGap
+}
+
+func formInput(attrs string) string {
+	return "<input" + attrs + htmlGap + "/?>" + htmlGap
+}
+
+var formButton = "<button(?:" + plainAttr("type", "submit") + ")?>" + plainText + "</button>" + htmlGap
 
 var plainForm = func() *regexp.Regexp {
-	action := plainAttr("action", "(?:/[a-zA-Z][a-zA-Z0-9_-]*)+")
-	method := plainAttr("method", "(?:get|post)")
+	open := formOpen("(?:/[a-zA-Z][a-zA-Z0-9_-]*)+", "(?:get|post)")
 	name := plainAttr("name", "(?:q|query|search|name|email|message|username)")
 	kind := plainAttr("type", "(?:text|email|search)")
 	label := plainAttr("placeholder", plainText)
-	submit := plainAttr("type", "submit")
-	return regexp.MustCompile("(?i)^<form(?:" + action + method + "|" + method + action + ")" + htmlGap + ">" + htmlGap +
-		"(?:<input(?:" + name + "(?:" + kind + ")?|" + kind + name + ")(?:" + label + ")?" + htmlGap + "/?>" + htmlGap + ")+" +
-		"(?:<textarea" + name + "></textarea>" + htmlGap + ")?<button(?:" + submit + ")?>" + plainText + "</button>" + htmlGap + "</form>$")
+	input := formInput("(?:" + name + "(?:" + kind + ")?|" + kind + name + ")(?:" + label + ")?")
+	return regexp.MustCompile("(?i)^" + open + "(?:" + input + ")+" +
+		"(?:<textarea" + name + "></textarea>" + htmlGap + ")?(?:" + formButton + ")?</form>$")
 }()
 
+// Forms with sensitive field names need a much narrower grammar. Only
+// unpopulated controls, an explicit POST to a local authentication route
+// and the matching field roles. No free attributes or destination suffix.
+var localAccountForm = func() *regexp.Regexp {
+	open := formOpen("/(?:login|sign-?in|register|sign-?up)", "post")
+	user := formInput(plainAttr("name", "(?:username|email)"))
+	name, kind := plainAttr("name", "password"), plainAttr("type", "password")
+	password := formInput("(?:" + name + "(?:" + kind + ")?|" + kind + "(?:" + name + ")?)")
+	confirm := formInput(kind + plainAttr("name", "confirm(?:_password)?"))
+	return regexp.MustCompile("(?i)^" + open + user + password + "(?:" + confirm + ")?(?:" + formButton + ")?</form>$")
+}()
+
+var localSearchForm = regexp.MustCompile("(?i)^<form" + plainAttr("action", "/search") + htmlGap + ">" + htmlGap +
+	formInput(plainAttr("name", "(?:q|query|search)")+plainAttr("value", plainText)) + "</form>$")
+
+var localImageForm = regexp.MustCompile("(?i)^<form" + plainAttr("action", "(?:/[a-z][a-z0-9_-]*)+") + plainAttr("method", "post") +
+	plainAttr("enctype", "multipart/form-data") + htmlGap + ">" + htmlGap +
+	formInput(plainAttr("type", "file")+plainAttr("name", "[a-z][a-z0-9_-]*")+
+		plainAttr("accept", "image/(?:png|jpeg|webp)(?:,image/(?:png|jpeg|webp))*")) + formButton + "</form>$")
+
+var pageFormStart = regexp.MustCompile("(?i)^" + pageStart + plainHeading + htmlGap)
+
 func htmlExamplePrefix(b []byte) bool {
-	return len(b) >= 40 && b[0] == '<' && (sliceHasPrefixASCII(b, "<form") || sliceHasPrefixASCII(b, "<!doctype"))
+	return len(b) >= 24 && b[0] == '<' && (sliceHasPrefixASCII(b, "<form") || sliceHasPrefixASCII(b, "<!doctype") || sliceHasPrefixASCII(b, "<html"))
 }
 
 func plainHTML(b []byte) string {
 	if !htmlExamplePrefix(b) || len(b) > 512 || b[len(b)-1] != '>' {
 		return ""
 	}
-	for _, c := range b {
-		if c >= 128 {
+	// Keep Unicode case folding out of tag names and attribute roles.
+	for rest := b; len(rest) != 0; {
+		r, n := utf8.DecodeRune(rest)
+		if r >= 128 && !unicode.Is(unicode.Han, r) && r != '，' && r != '。' && r != '！' && r != '？' {
 			return ""
 		}
+		rest = rest[n:]
 	}
-	if b[1] == '!' && plainPage.Match(b) {
-		return "page"
+	if !sliceHasPrefixASCII(b, "<form") {
+		if plainPage.Match(b) {
+			return "page"
+		}
+		const end = "</body></html>"
+		start := pageFormStart.Find(b)
+		if len(start) == 0 || len(b) <= len(start)+len(end) || !httpHasSuffixFold(b, end) {
+			return ""
+		}
+		b = b[len(start) : len(b)-len(end)]
 	}
-	if plainForm.Match(b) {
+	if plainForm.Match(b) || localSearchForm.Match(b) || localAccountForm.Match(b) || localImageForm.Match(b) {
 		return "form"
 	}
 	return ""
 }
 
-// Only a rectangular table with identifier headers and at least two
-// records. In particular, no colons, quotes, formulas or continuation
-// lines can be consumed as cell content.
+// Fields with line breaks require paired quotes. Plain text cannot
+// contain a colon, a formula prefix or a control byte. A colon is legal
+// only in an ISO timestamp. Count columns after consuming each cell.
+var csvTimestamp = regexp.MustCompile("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]+)?Z$")
+
+func csvCell(b []byte, header bool) int {
+	if len(b) == 0 {
+		return 0
+	}
+	if b[0] == '"' && !header {
+		if len(b) < 3 || !isASCIIAlphaByte(b[1]) && !jsonDigit(b[1]) {
+			return 0
+		}
+		for i := 2; i < len(b); i++ {
+			c := b[i]
+			switch c {
+			case '"':
+				return i + 1
+			case ' ', ',', '.', '_', '-':
+			case '\r':
+				if i+1 >= len(b) || b[i+1] != '\n' {
+					return 0
+				}
+			case '\n':
+				if i+1 >= len(b) || !isASCIIAlphaByte(b[i+1]) && !jsonDigit(b[i+1]) {
+					return 0
+				}
+			default:
+				if !isASCIIAlphaByte(c) && !jsonDigit(c) {
+					return 0
+				}
+			}
+		}
+		return 0
+	}
+	if !isASCIIAlphaByte(b[0]) && (header || !jsonDigit(b[0])) {
+		return 0
+	}
+	i := 1
+	for i < len(b) {
+		c := b[i]
+		if c == ',' || c == '\n' || c == '\r' {
+			break
+		}
+		if c == ':' && !header && i == 13 && jsonDigit(b[0]) {
+			end := bytes.IndexAny(b, ",\r\n")
+			if end < 0 {
+				end = len(b)
+			}
+			if csvTimestamp.Match(b[:end]) {
+				return end
+			}
+			return 0
+		}
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && (header || c != '.' && c != '-') {
+			return 0
+		}
+		i++
+	}
+	return i
+}
+
 func plainCSV(b []byte) bool {
 	if len(b) > 4096 {
 		return false
 	}
-	width, rows := 0, 0
+	width, rows, cols := 0, 0, 0
 	for len(b) > 0 {
-		row, rest, lf := bytes.Cut(b, []byte{'\n'})
-		if lf {
-			row = bytes.TrimSuffix(row, []byte{'\r'})
+		n := csvCell(b, rows == 0)
+		if n == 0 {
+			return false
 		}
-		cols := 0
-		for {
-			cell, tail, more := bytes.Cut(row, []byte{','})
-			if len(cell) == 0 || !isASCIIAlphaByte(cell[0]) && (rows == 0 || cell[0] < '0' || cell[0] > '9') {
-				return false
-			}
-			for _, c := range cell[1:] {
-				if !isASCIIAlphaByte(c) && (c < '0' || c > '9') && c != '_' && !(rows > 0 && (c == '.' || c == '-')) {
+		b = b[n:]
+		cols++
+		if len(b) > 0 {
+			switch b[0] {
+			case ',':
+				b = b[1:]
+				continue
+			case '\r':
+				if len(b) < 2 || b[1] != '\n' {
 					return false
 				}
+				b = b[2:]
+			case '\n':
+				b = b[1:]
+			default:
+				return false
 			}
-			cols++
-			if !more {
-				break
-			}
-			row = tail
 		}
 		if cols < 2 || rows > 0 && cols != width {
 			return false
 		}
-		width, rows, b = cols, rows+1, rest
+		width, rows, cols = cols, rows+1, 0
 	}
-	return rows >= 3
+	return rows >= 2 && cols == 0
 }
 
 func plainDocumentCollision(raw []byte, family string) bool {

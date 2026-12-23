@@ -1,0 +1,75 @@
+package secvec
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestDisplayLayoutRoles(t *testing.T) {
+	for _, tc := range []struct {
+		text, label string
+		want        bool
+	}{
+		{"preview_32.webp", ClassCMDi, true},
+		{"theme.css", ClassCodeWebShell, true},
+		{"sheet-03.csv", ClassOpenRedirect, true},
+		{"loading.jpeg", ClassXSS, false},
+		{"sub/path.pdf", ClassCMDi, false},
+		{"preview.bin.jpg", ClassCMDi, false},
+		{"preview--32.csv", ClassCMDi, false},
+		{"preview_32.sh", ClassCMDi, false},
+		{"size,44", ClassReconScanner, true},
+		{"size,44.01", ClassCMDi, true},
+		{"cost: $12,345.67", ClassCMDi, true},
+		{"cost: $12,34.56", ClassCMDi, false},
+		{"cost: $12,345,67", ClassCMDi, false},
+		{"size,4_4", ClassCMDi, false},
+		{"size,44,5", ClassCMDi, false},
+		{"size,,44", ClassCMDi, false},
+		{"size,4.4.5", ClassCMDi, false},
+	} {
+		s := newPayloadStream([]byte(tc.text))
+		got := s.next() && s.structuredLiteral(tc.label)
+		s.close()
+		if got != tc.want {
+			t.Errorf("%s got %v", tc.text, got)
+		}
+	}
+}
+
+func TestDelimitedRecordBoundaries(t *testing.T) {
+	for _, lf := range []string{"\n", "\r\n"} {
+		for _, row := range []string{"X5,23.9", "X5,\"one," + lf + "two\"", "X5,2025-03-08T14:05:17.095Z"} {
+			b := "code,detail" + lf + row
+			if !plainCSV([]byte(b)) || !plainCSV([]byte(b+lf)) {
+				t.Error(row)
+			}
+		}
+		for _, row := range []string{"x,", "x,4,", "x,:", "x,\"unclosed", "x,\"open\"z", "x,4" + lf + "Y: 1,b", "x,\"one" + lf + "field: two\"", "x,\"a\"\"b\"", "x,2025-03-08T14:05:17Z:1", "x,\"a\rb\""} {
+			if plainCSV([]byte("code,detail" + lf + row)) {
+				t.Errorf("unexpected table %q", row)
+			}
+		}
+	}
+}
+
+func TestPassiveHTMLFieldBoundaries(t *testing.T) {
+	const form = "<form method='post' action='/sign-in'><input name='email'><input type='password' name='password'><button>Enter</button></form>"
+	const page = "<html lang='zh-CN'><body><h2>欢迎</h2>" + form + "</body></html>"
+	const image = "<form action='/profile/photo' method='post' enctype='multipart/form-data'><input type='file' name='picture' accept='image/webp,image/jpeg'><button>选择图片</button></form>"
+	for _, v := range []string{form, page, image} {
+		if plainHTML([]byte(v)) != "form" {
+			t.Errorf("missing closed form %s", v)
+		}
+	}
+	for _, p := range [][2]string{{"post", "get"}, {"/sign-in", "//sign-in"}, {"/sign-in", "/other"}, {"/sign-in", "/sign-in/"}, {"name='email'", "name='email' value='a'"}, {"type='password'", "type='hidden'"}, {"<button>", "<button formaction='/else'>"}, {"password' name", "password' id"}, {"<body>", "<body><!--markup-->"}, {"</html>", "</html>more"}} {
+		if plainHTML([]byte(strings.Replace(page, p[0], p[1], 1))) != "" {
+			t.Errorf("accepted substitution %v", p)
+		}
+	}
+	for _, p := range []string{"image/svg+xml", "text/html", "image/png,*"} {
+		if plainHTML([]byte(strings.Replace(image, "image/webp", p, 1))) != "" {
+			t.Errorf("accepted type %q", p)
+		}
+	}
+}
