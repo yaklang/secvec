@@ -144,3 +144,12 @@ func commandFile(w []byte) bool {
 	}
 	return true
 }
+
+// These commands may consume options and a path. Preserve the bounds
+// of their operand list. A quoted command cannot absorb more words.
+func (s *launchState) shellHead(w []byte, quoted bool) {
+	s.phase, s.role = launchDone, launchCommand
+	if !quoted && (string(w) == "ls" || string(w) == "uname" || string(w) == "printenv") {
+		s.phase, s.output = launchShellTail, uint16(s.start)
+	}
+}

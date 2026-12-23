@@ -17,7 +17,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) },
 		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "sh", "ash", "bash", "dash", "ksh", "zsh",
 		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
-		"csh", "tcsh", "fish", "su", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
+		"csh", "tcsh", "fish", "mksh", "su", "builtin", "xargs", "chroot", "setpriv", "source", ". ", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
 		"host", "dig", "nslookup", "ping",
 		"whoami", "ipconfig", "tasklist", "net", "reg", "dir", "type", "wmic", "powershell", "pwsh",
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
@@ -52,6 +52,9 @@ const (
 	launchFileReceiver
 	launchFile
 	launchNative
+	launchShellTail
+	launchRoot
+	launchSource
 	launchDone
 )
 
@@ -71,6 +74,10 @@ type launchState struct {
 
 func (s *launchState) Reset() { *s = launchState{result: s.result} }
 
+func launchSeparator(ch byte) bool {
+	return ch == ' ' || ch == '\t' || ch == '|' || ch == ';' || ch == '&'
+}
+
 func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
 	return s.step(c.TrackBytes(), c.MatchStart(), ch)
 }
@@ -79,24 +86,30 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	if i >= 512 || ch < 32 && ch != '\t' || ch >= 127 {
 		return false
 	}
+	// Do not let an inner call terminate the quoted script or let a
+	// closed argument absorb text from the next token.
+	script := s.phase == launchOperand && s.program != "shell" && s.program != "windows"
 	if s.quote != 0 {
-		if ch == s.quote {
+		if ch == s.quote && (!script || s.script.depth == 0 && s.script.quote == 0) {
 			s.quote, s.closed = 0, true
 			return true
 		}
-		if s.phase == launchTransfer && (ch == ' ' || ch == '\t' || ch == '|') {
-			return false
-		}
-		if s.phase == launchOperand && s.program != "shell" && s.program != "windows" {
+		if script {
 			return s.script.step(s.program, b, i, ch)
 		}
-		return true
+		return s.phase != launchTransfer || ch != ' ' && ch != '\t' && ch != '|'
+	}
+	if script && !s.closed {
+		firstQuote := i == s.start && (ch == '\'' || ch == '"')
+		if !firstQuote && (s.script.quote != 0 || !launchSeparator(ch)) {
+			return s.script.step(s.program, b, i, ch)
+		}
 	}
 	if s.phase == launchAnd {
 		s.phase, s.start = launchFileReceiver, i+1
 		return ch == '&'
 	}
-	if s.closed && ch != ' ' && ch != '\t' && ch != '|' && ch != ';' && ch != '&' {
+	if s.closed && !launchSeparator(ch) {
 		return false
 	}
 	switch ch {
@@ -160,6 +173,9 @@ func (s *launchState) complete(b []byte) bool {
 	if s.phase == launchNative {
 		return s.native.match(b)
 	}
+	if s.phase == launchShellTail {
+		return shellOperation(b[s.output:])
+	}
 	return s.phase == launchDone || s.phase == launchStdin
 }
 
@@ -185,7 +201,7 @@ func launchExecutable(b []byte) string {
 		b = b[5:]
 	}
 	switch string(b) {
-	case "sh", "ash", "bash", "dash", "ksh", "zsh", "csh", "tcsh", "fish", "su":
+	case "sh", "ash", "bash", "dash", "ksh", "zsh", "mksh", "csh", "tcsh", "fish", "su":
 		return "shell"
 	case "python", "python2", "python3":
 		return "python"
@@ -199,7 +215,7 @@ func launchExecutable(b []byte) string {
 		return "node"
 	case "lua", "luajit":
 		return "lua"
-	case "Rscript":
+	case "Rscript", "rscript":
 		return "r"
 	case "curl", "wget":
 		return "transfer"
@@ -223,12 +239,20 @@ func (s *launchState) word(b, w []byte) bool {
 	quoted := w[0] == '\'' || w[0] == '"'
 	if quoted {
 		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer &&
-			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchNative && s.phase != launchSave && s.phase != launchFile {
+			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchNative && s.phase != launchSource && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile {
 			return false
 		}
 		w = w[1 : len(w)-1]
 	}
 	switch s.phase {
+	case launchShellTail:
+		return !quoted && len(b)-int(s.output) <= 128
+	case launchSource:
+		s.phase, s.role = launchDone, launchCommand
+		return commandFile(w) && (bytes.HasPrefix(w, []byte("/tmp/")) || bytes.HasPrefix(w, []byte("/var/tmp/")) || bytes.HasPrefix(w, []byte("/dev/shm/"))) && w[len(w)-1] != '/'
+	case launchRoot:
+		s.phase = launchProgram
+		return commandFile(w)
 	case launchNative:
 		off := s.start
 		if quoted {
@@ -238,24 +262,37 @@ func (s *launchState) word(b, w []byte) bool {
 	case launchProgram:
 		if !s.wrapped {
 			switch string(w) {
-			case "busybox", "env", "timeout", "sudo", "doas", "nohup", "exec", "command", "eval", "setsid":
+			case "source", ".":
+				s.phase = launchSource
+				return true
+			case "eval":
+				s.phase, s.program = launchOperand, "shell"
+				return true
+			case "chroot":
+				s.phase, s.wrapped = launchRoot, true
+				return true
+			case "busybox", "env", "timeout", "sudo", "doas", "nohup", "exec", "command", "setsid", "builtin", "xargs", "setpriv":
 				s.wrapped = true
 				switch string(w) {
 				case "timeout":
 					s.phase = launchDuration
 				case "env":
 					s.program = "env"
+				case "xargs":
+					s.program = "xargs"
+				case "setpriv":
+					s.program = "setpriv"
 				}
 				return true
 			}
 		}
 		if s.wrapped {
-			if s.program == "env" && string(w) == "-i" {
+			if s.program == "env" && string(w) == "-i" || s.program == "xargs" && string(w) == "-I{}" || s.program == "setpriv" && string(w) == "--" {
 				s.program = ""
 				return true
 			}
 			if shellOperation(w) {
-				s.phase, s.role = launchDone, launchCommand
+				s.shellHead(w, false)
 				return true
 			}
 		}
@@ -392,12 +429,16 @@ func (s *launchState) word(b, w []byte) bool {
 		s.phase, s.role = launchDone, launchCommand
 		switch s.program {
 		case "shell":
-			return shellOperation(w)
+			if !shellOperation(w) {
+				return false
+			}
+			s.shellHead(w, quoted)
+			return true
 		case "windows":
 			return s.beginNative(w, true)
 		default:
 			s.role = launchProcess
-			return quoted && s.script.found && s.script.depth == 0 && s.script.quote == 0
+			return s.script.found && s.script.depth == 0 && s.script.quote == 0
 		}
 
 	}
@@ -417,12 +458,17 @@ type inlineCall struct {
 	quote                        byte
 	start, depth, call           int
 	found, operand, childProcess bool
+	pipeCall, pipeOperand        bool
 }
 
 func (p *inlineCall) step(program string, b []byte, i int, c byte) bool {
 	if p.quote != 0 {
 		if c == p.quote {
-			if program == "node" && string(b[p.start:i]) == "child_process" && launchReceiverIs(b[:p.start-1], "require(") {
+			if p.pipeCall && p.depth == p.call && i > p.start && (b[p.start] == '|' || b[i-1] == '|') && i-p.start > 1 {
+				p.pipeOperand = true
+			}
+			if program == "node" && (string(b[p.start:i]) == "child_process" || string(b[p.start:i]) == "node:child_process") &&
+				(launchReceiverIs(b[:p.start-1], "require(") || launchReceiverIs(b[:p.start-1], "process.mainModule.require(")) {
 				p.childProcess = true
 			}
 			p.quote, p.start = 0, 0
@@ -448,13 +494,14 @@ func (p *inlineCall) step(program string, b []byte, i int, c byte) bool {
 		p.depth++
 		if p.start != 0 && p.call == 0 && p.processAPI(program, b[:p.start], b[p.start:i]) {
 			p.call, p.operand = p.depth, false
+			p.pipeCall, p.pipeOperand = program == "perl" && string(b[p.start:i]) == "open", false
 		}
 	case ')':
 		if p.depth == 0 {
 			return false
 		}
 		if p.depth == p.call {
-			p.found, p.call = p.found || p.operand, 0
+			p.found, p.call = p.found || p.operand && (!p.pipeCall || p.pipeOperand), 0
 		}
 		p.depth--
 	}
@@ -480,6 +527,9 @@ func (p *inlineCall) processAPI(program string, prefix, name []byte) bool {
 	case "lua":
 		return string(name) == "execute" && launchReceiverIs(prefix, "os.")
 	case "php", "perl", "ruby":
+		if program == "perl" && (string(name) == "qx" || string(name) == "open") {
+			return len(prefix) > 0 && prefix[len(prefix)-1] != '.'
+		}
 		return string(name) == "exec" || string(name) == "system" || program == "php" && (string(name) == "shell_exec" || string(name) == "passthru")
 	}
 	return false
