@@ -619,12 +619,22 @@ func (m *MorphemeSidecarModel) ExplainVector(x []float32, topK int) (
 
 func (m *MorphemeSidecarModel) coordMeta(d int, mNames *[morpheme.DimSemantic128]string) (space string, localDim int, name string) {
 	switch m.Rep {
-	case RepFusedPVec2x256:
-		if d < 128 {
+	case RepFusedPVec2x256, RepFusedCore:
+		if d < DimPVec2x {
 			nm, _, _ := PVec2xDimSpecName(d)
 			return "PVec2x", d, nm
 		}
-		return "Semantic128", d - 128, mNames[d-128]
+		d -= DimPVec2x
+		if m.Rep == RepFusedPVec2x256 {
+			return "Semantic128", d, mNames[d]
+		}
+		fallthrough
+	case RepSemanticCore:
+		// Invert projectCore: affinity coordinates 64..73 were omitted.
+		if d >= 64 {
+			d += 74 - 64
+		}
+		return "Semantic128", d, mNames[d]
 	case RepCompositeOnly:
 		return "Semantic128", 32 + d, mNames[32+d]
 	case RepTransitionMatrix:

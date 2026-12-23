@@ -150,7 +150,7 @@ func RenderSingleReport(w io.Writer, rep TriageReport) {
 	fmt.Fprintf(w, "    PVec2x Balance: AttackPrimPeak=%.3f vs BenignSuppressorPeak=%.3f (Conflict=%v)\n",
 		mc.PVec2xPrimitivePeak, mc.PVec2xSuppressorPeak, mc.SuppressorConflict)
 	if mc.SidecarTopClass != "" {
-		fmt.Fprintf(w, "    Sidecar (256d): Top=%s | AttackProb=%.4f | CentroidCos=%.4f\n",
+		fmt.Fprintf(w, "    Sidecar (222d): Top=%s | AttackProb=%.4f | CentroidCos=%.4f\n",
 			mc.SidecarTopClass, mc.SidecarAttackProb, mc.SidecarCentroidCos)
 		for i, a := range mc.TopAttackPushingCoords {
 			if i >= 3 {

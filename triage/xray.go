@@ -81,7 +81,7 @@ func NewEngine(opts EngineOptions) (*Engine, error) {
 	if opts.EnableSidecarModel && len(trainSamples) >= 16 {
 		mdl, err := secvec.TrainMorphemeSidecarModel(
 			trainSamples,
-			secvec.RepFusedPVec2x256,
+			secvec.RepFusedCore,
 			"secvec.BuildPayloadBenchmarkDataset().trainSet ONLY (strictly train-isolated)",
 		)
 		if err == nil {

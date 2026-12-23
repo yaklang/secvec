@@ -167,3 +167,29 @@ func TestDetachedProseQuoteDoesNotDonateAnOperand(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeExplanationsInvertCoreProjection(t *testing.T) {
+	var v morpheme.Semantic128
+	for i := range v {
+		v[i] = float32(i + 1)
+	}
+	var p PVec2x
+	for i := range p {
+		p[i] = -float32(i + 1)
+	}
+	names := morpheme.FeatureNames128()
+	for _, rep := range []MorphemeRepKind{RepSemanticCore, RepFusedCore, RepFusedPVec2x256} {
+		m := MorphemeSidecarModel{Rep: rep}
+		for j, x := range ExtractMorphemeRepresentation(rep, v, &p) {
+			space, k, name := m.coordMeta(j, &names)
+			if x < 0 {
+				want, _, _ := PVec2xDimSpecName(j)
+				if space != "PVec2x" || k != j || name != want {
+					t.Fatalf("rep=%v offset=%d -> %q %d %q", rep, j, space, k, name)
+				}
+			} else if k != int(x)-1 || space != "Semantic128" || name != names[k] {
+				t.Fatalf("rep=%v offset=%d -> %q %d %q", rep, j, space, k, name)
+			}
+		}
+	}
+}
