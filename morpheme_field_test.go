@@ -1182,3 +1182,28 @@ func TestMorphemeLiteralPercentTrace(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeEscapedFormScope(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const display = "' union select null,stamp(),null--"
+	for _, mode := range []string{"query", "form", "http"} {
+		b, part := islandRequest(t, mode, url.QueryEscape(display))
+		r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		i := bytes.Index(b, part)
+		if err != nil || !r.Alert || sh.WouldBlock() || x.Family != ClassSQLi || x.Uncertainty&RequiresFieldContext == 0 ||
+			!x.Evidence.Localized || !x.Evidence.Decoded || x.Evidence.Start != i || x.Evidence.End != i+len(part) {
+			t.Errorf("%s source=%s family=%s alert=%t span=%+v block=%t %v", mode, r.Attribution.Source, x.Family, r.Alert, x.Evidence, sh.WouldBlock(), err)
+		}
+		for _, s := range []string{"(a + b) --", "' sample display a,b--", "' union select null,stamp(,null--", "' union select name,stamp(),label-- tail", "' boxed + words--"} {
+			b, _ := islandRequest(t, mode, url.QueryEscape(s))
+			r, sh, _, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			if err != nil || r.Attribution.Source == HTTPAlertMorpheme || sh.WouldBlock() {
+				t.Errorf("%s attributed %q", mode, s)
+			}
+		}
+	}
+}

@@ -523,6 +523,11 @@ func (w *Workspace) Finish() {
 		w.Status |= StatusOverflowViews | StatusPartial
 	}
 
+	if w.observeOperand && w.operand.whole && !w.operand.bad {
+		w.operand.close()
+		w.checkOperandBudget()
+	}
+
 	// Finalize each active lane at EOF
 	for i := 0; i < MaxActiveViews; i++ {
 		ln := &w.lanes[i]

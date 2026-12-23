@@ -97,3 +97,89 @@ func TestEscapedOperandLimits(t *testing.T) {
 		t.Fatal("truncated value accepted")
 	}
 }
+
+func TestEscapedFormValueIsolation(t *testing.T) {
+	w := NewWorkspace()
+	for _, mode := range []InputMode{ModeForm, ModeQuery} {
+		cfg := DefaultConfig()
+		cfg.Mode, cfg.DeclaredOnly = mode, true
+		b := []byte(url.QueryEscape("%28blue+moon%29"))
+		w.Scan(b, cfg)
+		base := w.ProjectVector()
+		for i := 0; i <= len(b); i++ {
+			w.Reset(cfg)
+			w.ObserveEscapedFormValue()
+			w.FeedChunk(b[:i])
+			w.FeedChunk(b[i:])
+			w.Finish()
+			v, ok := w.EscapedFormValue()
+			if !ok || v.RawStart != 0 || int(v.RawEnd) != len(b) || string(v.Bytes) != "(blue moon)" ||
+				v.Transform != TransformHypothesis|TransformFormPlus|TransformURLPercent || base != w.ProjectVector() {
+				t.Fatalf("mode %d split %d invalid compact value %v status=%x", mode, i, ok, w.Status)
+			}
+			if _, _, ok := w.EscapedSection(); ok {
+				t.Fatal("standalone value became an assignment")
+			}
+			if i == 0 || i == len(b) {
+				continue
+			}
+			w.Reset(cfg)
+			w.ObserveEscapedFormValue()
+			w.FeedChunk(b[:i])
+			w.InsertTransportBoundary()
+			w.FeedChunk(b[i:])
+			w.Finish()
+			if _, ok := w.EscapedFormValue(); ok {
+				t.Fatal("field split")
+			}
+		}
+	}
+}
+
+func TestEscapedFormValueLimitsAndFraming(t *testing.T) {
+	w := NewWorkspace()
+	cfg := DefaultConfig()
+	cfg.Mode, cfg.DeclaredOnly = ModeQuery, true
+	read := func(b []byte) bool {
+		w.Reset(cfg)
+		w.ObserveEscapedFormValue()
+		w.FeedChunk(b)
+		w.InsertTransportBoundary()
+		w.Finish()
+		_, ok := w.EscapedFormValue()
+		return ok
+	}
+	in := []byte(url.QueryEscape("%28tea+time%29"))
+	if n := testing.AllocsPerRun(50, func() {
+		if !read(in) {
+			panic("missing compact value")
+		}
+	}); n != 0 {
+		t.Errorf("unexpected allocations %v", n)
+	}
+	for _, s := range []string{"plain+label", "%28blue%29", "%28blue moon%29", "%2528blue+moon%29", "%28alpha+beta&more", "%28alpha+beta=1", "%28alpha+beta%", "%28alpha+beta%0", "%28alpha+beta%ZZ", "%28alpha+beta%00", "%28alpha+beta%0a"} {
+		if read([]byte(url.QueryEscape(s))) {
+			t.Errorf("accepted %q", s)
+		}
+	}
+	w.Scan(in, cfg)
+	if _, ok := w.EscapedFormValue(); ok {
+		t.Fatal("stale value")
+	}
+	for _, mode := range []InputMode{ModeJSON, ModePayload, ModeHTTPField} {
+		cfg.Mode = mode
+		if read(in) {
+			t.Errorf("unexpected second view for %v", mode)
+		}
+	}
+	cfg.Mode = ModeForm
+	cfg.Budget.MaxDecodeBytes = 4
+	if read(in) || !w.Status.HasOverflow() {
+		t.Error("expected a decoding budget limit")
+	}
+	cfg.Budget = DefaultConfig().Budget
+	cfg.Budget.MaxDerivedViews = 0
+	if read(in) || !w.Status.HasOverflow() {
+		t.Error("expected a view limit")
+	}
+}

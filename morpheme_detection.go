@@ -19,7 +19,7 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 }
 
 type islandView struct {
-	transfer, hypothesis, operand bool
+	transfer, hypothesis, operand, compact bool
 }
 
 func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
@@ -35,7 +35,9 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	if view.transfer && !view.hypothesis {
 		w.ObserveTextTransfer()
 	}
-	if view.operand && !view.hypothesis {
+	if view.compact && !view.hypothesis {
+		w.ObserveEscapedFormValue()
+	} else if view.operand && !view.hypothesis {
 		w.ObserveEscapedOperand()
 	}
 	w.FeedChunk(raw)

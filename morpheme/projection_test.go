@@ -152,3 +152,28 @@ func TestProjectionKeepsOperandOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectionCallInList(t *testing.T) {
+	w := NewWorkspace()
+	for _, s := range []string{"select stamp(),a,b", "select null,stamp(),null", "select a,stamp() from items", "select a,stamp()--", "select a(),b(),c()"} {
+		b := []byte(s)
+		for i := 0; i <= len(b); i++ {
+			w.Reset(DefaultConfig())
+			w.FeedChunk(b[:i])
+			w.FeedChunk(b[i:])
+			w.Finish()
+			p := w.EffectiveProjections()
+			if len(p) != 1 || !p[0].List || p[0].Constants != 0 || p[0].Calls != 0 || int(p[0].RawEnd) != len(b) {
+				t.Fatalf("split %d %q: %+v", i, s, p)
+			}
+		}
+	}
+	for _, s := range []string{"select a,stamp(", "select a,7()", "select a,null()", "select a,b()()", "select a,stamp(,)", "select a,f(71,)", "select a,stamp( --", "select a,b(]"} {
+		w.Scan([]byte(s), DefaultConfig())
+		for _, p := range w.EffectiveProjections() {
+			if int(p.RawEnd) == len(s) {
+				t.Errorf("accepted unterminated item %q", s)
+			}
+		}
+	}
+}

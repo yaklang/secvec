@@ -63,6 +63,7 @@ const (
 	projDelimiter
 	projJoinName
 	projJoinOpen
+	projFirstArg
 )
 
 // The parser is independent of arithmetic precedence. Consecutive
@@ -70,7 +71,7 @@ const (
 type projectionState struct {
 	cur                  Projection
 	groupOpen, closedEnd uint32
-	grouped              bool
+	grouped, callable    bool
 	step                 projectionStep
 	slots                [MaxGrammarIslands]Projection
 	next, count          uint8
@@ -101,6 +102,7 @@ func (p *projectionState) continueTarget() {
 
 func (p *projectionState) accept(a Atom) {
 	p.cur.RawEnd, p.cur.View = a.RawEnd, a.View
+	p.callable = p.step == projTail && boundName(a)
 	if last := p.last(); last != nil && last.FieldID == p.cur.FieldID && last.RawStart == p.cur.RawStart {
 		*last = p.cur
 		return
@@ -202,6 +204,20 @@ func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {
 			p.accept(a)
 			return
 		}
+	case projFirstArg:
+		// An empty argument list completes a named target in any
+		// position. It contributes no constants to a text expression.
+		// An empty tail after a comma in a call cannot take this edge.
+		if a.Roles&RoleParenClose != 0 {
+			p.step = projTail
+			p.accept(a)
+			return
+		}
+		if p.cur.List || p.cur.nameLen == 0 || p.cur.Constants != 0 {
+			p.step = projOff
+			return
+		}
+		fallthrough
 	case projNumber:
 		if a.Kind == AtomInteger && a.Flags&AtomFlagFiniteExact != 0 && a.IntVal >= 32 && a.IntVal <= 126 && p.cur.Constants < 65535 {
 			p.cur.Constants++
@@ -231,6 +247,10 @@ func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {
 			return
 		}
 	case projTail:
+		if p.callable && a.Roles&RoleParenOpen != 0 {
+			p.step = projFirstArg
+			return
+		}
 		if !p.cur.List && p.cur.nameLen > 0 {
 			switch {
 			case a.Roles&RoleParenOpen != 0 && p.cur.Constants == 0:

@@ -427,7 +427,10 @@ func requestOperand(w *morpheme.Workspace) (morpheme.EscapedOperand, bool) {
 // only a strictly smaller value provisionally decoded during the stream.
 // Even a corroborated relation has no authority over an outer request.
 func (trace *familyTrace) requestRelation(w *morpheme.Workspace) islandDecision {
-	v, ok := requestOperand(w)
+	v, ok := w.EscapedFormValue()
+	if !ok {
+		v, ok = requestOperand(w)
+	}
 	if !ok {
 		return islandDecision{}
 	}

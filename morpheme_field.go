@@ -148,7 +148,10 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	message := gate.message && !m.markdown && !m.conflict && m.layers <= 1 && wireBase == 0
 	onlyStructure := !gate.predicate() && (m.plainText || wireBase == 0 && !hasIslandDomain(v) && !transfer)
 	escaped := gate.escaped && !m.markdown && !m.plainText && !m.conflict && wireBase == 0
-	if onlyStructure && !members && !message && !escaped && !pattern {
+	compact := x == nil && !pattern && !escaped && !transfer && wireBase == 0 && !m.conflict &&
+		c.evidence.Kind == 0 && m.layers == 2 && (f.loc == LocQuery || m.container == httpForm) &&
+		st.RawTrim.FirstByte == '%' && st.RawTrim.LastByte == '-' && len(raw) <= 3*morpheme.MaxTransferToken
+	if onlyStructure && !members && !message && !escaped && !pattern && !compact {
 		return
 	}
 	// The outer JSON decoder did not touch this value. Select a
@@ -160,7 +163,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
 		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped, compact: compact})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
@@ -259,7 +262,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if !d.recover && message && !seen && !hypothesis {
 		d = messageConflict(x)
 	}
-	if (onlyStructure && !escaped || m.plainText) && !d.recover {
+	if (onlyStructure && !escaped && !compact || m.plainText) && !d.recover {
 		return
 	}
 	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.family() == ClassSQLi {
@@ -311,7 +314,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 			}
 		}
 	}
-	if d.family == "" && escaped && !seen && !hypothesis {
+	if d.family == "" && (escaped || compact) && !seen && !hypothesis {
 		d = w.families.requestRelation(x)
 		if x.Status.HasOverflow() {
 			c.islandOverflow = true

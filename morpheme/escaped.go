@@ -21,6 +21,7 @@ type operandObserver struct {
 	start, end          uint32
 	n                   uint16
 	closed, bad, nested bool
+	whole               bool
 }
 
 // ObserveEscapedOperand enables optional value reduction for this field.
@@ -40,6 +41,23 @@ func (w *Workspace) ObserveEscapedOperand() {
 	}
 	w.observeOperand = true
 	w.operand = operandObserver{}
+}
+
+// ObserveEscapedFormValue opts into one compact form value instead of an
+// assignment in a line record. The outer layer must itself be a declared
+// form or query. Neither physical lane can consume the other's escapes.
+func (w *Workspace) ObserveEscapedFormValue() {
+	if w.rawPos != 0 || w.finished || w.curFieldID != 0 || !w.cfg.DeclaredOnly ||
+		(w.cfg.Mode != ModeQuery && w.cfg.Mode != ModeForm) {
+		return
+	}
+	w.ObserveEscapedOperand()
+	if w.observeOperand {
+		o := &w.operand
+		o.whole = true
+		o.decoder.reset(ModeForm, false, w.cfg.Budget.MaxDecodeBytes)
+		o.decoder.declaredOnly = true
+	}
 }
 
 func (o *operandObserver) emit(ev runeEvent) {
@@ -77,7 +95,14 @@ func (w *Workspace) collectOperand(l *laneLexer, ev runeEvent) {
 		o.bad = true
 		return
 	}
-	if o.start == 0 {
+	if o.whole {
+		// The inner spelling must start with a transported escape.
+		// A real space or a bare assignment is a different production.
+		if o.end == 0 && (ev.r != '%' || ev.transform != TransformURLPercent) || ev.r == ' ' || ev.r == '=' {
+			o.bad = true
+			return
+		}
+	} else if o.start == 0 {
 		if ev.r == '=' {
 			o.start, o.end = ev.rawEnd, ev.rawEnd
 			o.decoder.reset(ModeQuery, false, w.cfg.Budget.MaxDecodeBytes)
@@ -90,10 +115,7 @@ func (w *Workspace) collectOperand(l *laneLexer, ev runeEvent) {
 		return
 	}
 	if ev.r == ' ' {
-		o.closed = true
-		if o.decoder.flushEOF(o.emit) || o.decoder.pendingControl != 0 {
-			o.bad = true
-		}
+		o.close()
 	} else {
 		if ev.r == '&' || ev.r == '#' || ev.r == '?' {
 			o.bad = true
@@ -104,10 +126,35 @@ func (w *Workspace) collectOperand(l *laneLexer, ev runeEvent) {
 		ev.transform = 0
 		o.decoder.feedRawRune(ev, o.emit)
 	}
+	w.checkOperandBudget()
+}
+
+func (w *Workspace) checkOperandBudget() {
+	o := &w.operand
 	if o.decoder.drv.overflowed || w.cfg.Budget.MaxDecodeBytes != 0 && uint32(o.n) > w.cfg.Budget.MaxDecodeBytes {
 		w.Status |= StatusOverflowViews | StatusPartial
 		o.bad = true
 	}
+}
+
+func (o *operandObserver) close() {
+	o.closed = true
+	if o.decoder.flushEOF(o.emit) || o.decoder.pendingControl != 0 {
+		o.bad = true
+	}
+}
+
+// EscapedFormValue borrows one strictly smaller hypothetical spelling. A
+// partial escape, further nesting or a transport boundary within the
+// input invalidates it. The original atom stream remains unchanged.
+func (w *Workspace) EscapedFormValue() (EscapedOperand, bool) {
+	o := &w.operand
+	const pair = TransformURLPercent | TransformFormPlus
+	if !w.observeOperand || !o.whole || !o.closed || o.bad || o.nested || o.n == 0 ||
+		o.end != w.rawPos || uint32(o.n) >= o.end || o.decoder.applied != pair || !w.DeclaredTransportOnly() {
+		return EscapedOperand{}, false
+	}
+	return EscapedOperand{Bytes: o.data[:o.n:o.n], RawEnd: o.end, Transform: pair | TransformHypothesis}, true
 }
 
 // EscapedSection returns only complete, length-reducing operands inside
@@ -115,7 +162,7 @@ func (w *Workspace) collectOperand(l *laneLexer, ev runeEvent) {
 // boundary and its owning grammar against the returned line terms.
 func (w *Workspace) EscapedSection() (LineRecord, EscapedOperand, bool) {
 	o := &w.operand
-	if !w.observeOperand || !o.closed || o.bad || o.n == 0 || uint32(o.n) >= o.end-o.start ||
+	if !w.observeOperand || o.whole || !o.closed || o.bad || o.n == 0 || uint32(o.n) >= o.end-o.start ||
 		o.decoder.applied&TransformURLPercent == 0 || w.cfg.DeclaredOnly && w.DerivedChanged() && !w.DeclaredTransportOnly() {
 		return LineRecord{}, EscapedOperand{}, false
 	}
