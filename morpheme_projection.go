@@ -168,7 +168,7 @@ func scalarNotation(w *morpheme.Workspace) notation {
 // The decoder, grammar and inference head share one set of observations.
 // No input text, aliases or class names enter the linear classifier.
 func predictIsland(w *morpheme.Workspace) (string, float32) {
-	v := w.ProjectVector()
+	v := w.ProjectCoreVector()
 	x := islandFeatures(w, &v)
 	var scores [len(islandWeights)]float64
 	best := 0

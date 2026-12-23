@@ -433,7 +433,9 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			if meta.literal || !wholeHTTPArgument(rawSlice, *f, meta, st) {
 				return
 			}
-			beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
+			if mayBeEncodedScalarMask(rawSlice, rawMask) {
+				beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
+			}
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
 				beh = encodedParameterProof(rawSlice).behavior()
 			}
@@ -611,7 +613,8 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if p.family == "" && m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && !m.literal && !w.legacyJSONStrings {
 		p, tr = escapedJSONProof(raw), ragel.TrackDecoded
 	}
-	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal {
+	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal &&
+		canHaveEncodedParameterProof(raw, st, hasNorm) {
 		p, tr = encodedParameterProof(raw), ragel.TrackDecoded
 	}
 	if p.family == ClassCMDi && tr == ragel.TrackDecoded && !commandView(f, m, st) {
@@ -670,18 +673,42 @@ func pairedBrowserFragment(b []byte) bool {
 	return len(b) >= 8 && len(b) <= maxProofBytes && (b[0] == '<' || b[0] == '?') && browserScalar(b) != ""
 }
 
+func canHaveEncodedParameterProof(raw []byte, st *ragel.StreamStats, hasNorm bool) bool {
+	if len(raw) < 8 {
+		return false
+	}
+	if raw[0] == '%' || (raw[0]|0x20) == 'd' || raw[0] == '<' || raw[0] == '\'' || raw[0] == '"' {
+		if len(raw) <= maxProofBytes {
+			return true
+		}
+	}
+	if len(raw) > 3*344 || maskHas(&st.RawByteMask, '+') || !mayBeEncodedScalarMask(raw, &st.RawByteMask) {
+		return false
+	}
+	if hasNorm && st.NestedLayers <= 1 && !st.QueryPlusDecoded &&
+		st.HTMLEntCount == 0 && st.HexUniEsc == 0 && st.CommentHits == 0 && st.EvasionUnicodeHits == 0 {
+		if (st.NormByteMask[2]|st.NormByteMask[3]) != 0 ||
+			(st.NormByteMask[0]&nonEncodedScalarMask0) != 0 ||
+			(st.NormByteMask[1]&nonEncodedScalarMask1) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Transport normalization can fold the case of a Base64 alphabet.
 // Recover its original spelling only for one full query/form field.
 func encodedParameterProof(raw []byte) scalarProof {
-	if encodedBrowserDocument(raw, true) {
+	if (raw[0] == '%' || (raw[0]|0x20) == 'd' || raw[0] == '<' || raw[0] == '\'' || raw[0] == '"') &&
+		encodedBrowserDocument(raw, true) {
 		return scalarProof{ClassXSS, "encoded_document"}
 	}
 	if len(raw) < 8 || len(raw) > 3*344 || bytes.IndexByte(raw, '+') >= 0 {
 		return scalarProof{}
 	}
 	var dst [344]byte
-	n, _, ok := decodePercentIntoMasked(raw, dst[:])
-	if !ok || n >= len(raw) {
+	n, mask, ok := decodePercentIntoMasked(raw, dst[:])
+	if !ok || n >= len(raw) || !mayBeEncodedScalarMask(dst[:n], &mask) {
 		return scalarProof{}
 	}
 	return encodedScalar(dst[:n])

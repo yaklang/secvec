@@ -1733,6 +1733,35 @@ func (l *laneLexer) startIdent(firstRune rune, hasSigil bool, ev runeEvent, vSta
 }
 
 func (l *laneLexer) appendIdentRune(r rune) {
+	if r < 0x80 {
+		b := byte(r)
+		l.tokScripts |= ScriptASCII
+		lc := b
+		if b >= 'A' && b <= 'Z' {
+			l.tokFlags |= AtomFlagHasUpper
+			lc = b + 32
+		} else if b >= 'a' && b <= 'z' {
+			l.tokFlags |= AtomFlagHasLower
+		} else if b >= '0' && b <= '9' {
+			l.hasDigitInID = true
+		} else if b == '_' {
+			l.hasJoiner = true
+		}
+		l.rawHash = (l.rawHash ^ uint64(b)) * fnvPrime64
+		if int(l.inlineLen) < MaxVerifySpanBytes {
+			l.inlineBuf[l.inlineLen] = b
+		}
+		l.inlineLen++
+		l.foldHash = (l.foldHash ^ uint64(lc)) * fnvPrime64
+		if int(l.foldLen) < MaxVerifySpanBytes {
+			l.foldBuf[l.foldLen] = lc
+			l.homoBuf[l.foldLen] = lc
+		}
+		l.foldLen++
+		l.homoFoldHash = (l.homoFoldHash ^ uint64(lc)) * fnvPrime64
+		return
+	}
+
 	sc := classifyScript(r)
 	l.tokScripts |= sc
 	if r >= 0x80 {

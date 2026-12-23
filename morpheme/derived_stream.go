@@ -30,6 +30,11 @@ func (dd *derivedDecoder) hypMask() TransformMask {
 	return 0
 }
 
+func (dd *derivedDecoder) isPassthroughIdle() bool {
+	return !dd.drv.overflowed && dd.drv.state == drvNormal &&
+		dd.u8.bufLen == 0 && dd.pct.n == 0 && dd.pendingControl == 0
+}
+
 // feedByte consumes one raw byte at rawPos in O(1) time and emits zero or more derived runeEvents.
 func (dd *derivedDecoder) feedByte(b byte, rawPos uint32, emit func(runeEvent)) {
 	if dd.drv.overflowed {

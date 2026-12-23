@@ -17,7 +17,8 @@ func headerOperation(name string, value []byte) bool {
 		return false
 	}
 	tail = trimScalar(tail)
-	if len(tail) == 0 {
+	if len(tail) == 0 || hasPrefixFoldASCII(tail, "q=") ||
+		hasPrefixFoldASCII(tail, "charset=") || hasPrefixFoldASCII(tail, "boundary=") {
 		return false
 	}
 	switch name {

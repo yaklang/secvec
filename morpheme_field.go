@@ -35,7 +35,36 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	var gate islandGate
 	gate.observe(st)
-	if !gate.predicate() && !hasIslandDomain(v) {
+	domain := hasIslandDomain(v)
+	if !gate.predicate() && !domain {
+		return
+	}
+	// In HTTP DeclaredOnly mode, morpheme never decodes HTML entities; only raw
+	// stack-growing tokens, %XX, backslash escapes, or multi-byte compatibility
+	// glyphs can push shift-reduce frames onto the expression stack.
+	const stackGrowLow = 1<<'(' | 1<<'<' | 1<<'+' | 1<<'-' | 1<<'!'
+	const stackGrowHigh = 1<<('['-64) | 1<<('{'-64)
+	union0 := st.RawByteMask[0] | st.NormByteMask[0]
+	union1 := st.RawByteMask[1] | st.NormByteMask[1]
+	hasStackGrower := union0&stackGrowLow != 0 || union1&stackGrowHigh != 0 || st.HighBytes+st.NormHighBytes >= morpheme.MaxExprStackDepth*2
+	maxFrames := int(st.Freq['(']) + int(st.Freq['[']) + int(st.Freq['{']) + int(st.Freq['<']) +
+		int(st.Freq['+']) + int(st.Freq['-']) + int(st.Freq['!']) +
+		st.URLEncBytes/3 + st.Backslashes + st.HighBytes/2
+	canOverflow := gate.deep || len(raw) > 16384 || (hasStackGrower && maxFrames >= morpheme.MaxExprStackDepth-2)
+	hasNumeric := gate.numeric || gate.wide || st.Backslashes > 0 || st.URLEncBytes > 0
+	canRecover := c.islandAlert.Source == "" && !gate.fenced && hasNumeric &&
+		(gate.predicate() || gate.comparison || gate.wide || st.Backslashes > 0 || st.URLEncBytes > 0 ||
+			v[DimPrimSQLDML] > 0 || v[Dim2xSubSQLiUnionStack] > 0)
+	var needExplain bool
+	if domain && !m.unstable && !gate.fenced && hasExplainableDomainSyntax(v, union0, union1, st) {
+		switch {
+		case w.wireTrace != nil || w.trace != nil:
+			needExplain = c.evidence.Kind == 0 || c.evidence.Index == index
+		case w.values.shadowing:
+			needExplain = c.evidence.Kind == 0 || (c.evidence.Index == index && c.evidence.Kind.family() == "")
+		}
+	}
+	if !canOverflow && !canRecover && !needExplain {
 		return
 	}
 	x := w.embed.islands.read(raw, fieldMode(f.loc, m.container))
@@ -69,6 +98,44 @@ func hasIslandDomain(v *PVec2x) bool {
 		v[Dim2xSubSQLiUnionStack] > 0 || v[Dim2xSubSQLiTimeError] > 0
 }
 
+// hasExplainableDomainSyntax checks in O(1) from the single-pass byte masks
+// whether the field contains the necessary structural punctuation to form at
+// least one CompositeKind compatible with an active domain primitive in v.
+func hasExplainableDomainSyntax(v *PVec2x, union0, union1 uint64, st *ragel.StreamStats) bool {
+	if st.HighBytes+st.NormHighBytes > 0 || st.HexUniEsc > 0 || st.HTMLEntCount > 0 {
+		return true
+	}
+	if (v[DimPrimSQLDML] > 0 || v[DimPrimSQLFunc] > 0 || v[DimPrimTautology] > 0 ||
+		v[Dim2xSubSQLiUnionStack] > 0 || v[Dim2xSubSQLiTimeError] > 0) &&
+		(st.Digits+st.NormDigits > 0 ||
+			union0&(1<<' '|1<<'\t'|1<<'\n'|1<<'\r'|1<<'('|1<<'='|1<<'<'|1<<'>'|1<<'!'|1<<'\''|1<<'"'|1<<'/') != 0) {
+		return true
+	}
+	if (v[DimPrimXSSTagDOM] > 0 || v[DimPrimXSSEventProto] > 0) && union0&(1<<'<'|1<<'(') != 0 {
+		return true
+	}
+	if (v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0) &&
+		(union0&(1<<'$'|1<<'<'|1<<'>') != 0 || union1&(1<<('|'&63)|1<<('{'&63)) != 0) {
+		return true
+	}
+	if v[DimPrimPathTraversal] > 0 && (union0&(1<<'/') != 0 || union1&(1<<('\\'&63)) != 0) {
+		return true
+	}
+	if v[DimPrimTemplateExpr] > 0 && (union0&(1<<'$') != 0 || union1&(1<<('{'&63)) != 0) {
+		return true
+	}
+	if v[DimPrimNoSQLLDAP] > 0 && union0&(1<<':'|1<<'='|1<<'<'|1<<'>'|1<<'!'|1<<' '|1<<'\t') != 0 {
+		return true
+	}
+	if v[DimPrimXXEEntity] > 0 && union0&(1<<'<') != 0 {
+		return true
+	}
+	if v[DimPrimWebShellCode] > 0 && union0&(1<<'(') != 0 {
+		return true
+	}
+	return false
+}
+
 // Require compatible local syntax and a same-field domain observation.
 // No family can be inferred from a sibling's vector or a request maximum.
 func supportsIsland(g *morpheme.GrammarIsland, label string, v *PVec2x) bool {
@@ -100,8 +167,60 @@ func supportsIsland(g *morpheme.GrammarIsland, label string, v *PVec2x) bool {
 	return false
 }
 
+func supportsAnyIslandDomain(g *morpheme.GrammarIsland, v *PVec2x) bool {
+	h := g.Head
+	if h.Flags&morpheme.CompFlagInsideDocFence != 0 || h.Flags&morpheme.CompFlagComplete == 0 {
+		return false
+	}
+	switch h.Kind {
+	case morpheme.CompClause, morpheme.CompPredicateFragment, morpheme.CompNumericComparison:
+		if v[DimPrimSQLDML] > 0 || v[DimPrimSQLFunc] > 0 || v[DimPrimTautology] > 0 ||
+			v[Dim2xSubSQLiUnionStack] > 0 || v[Dim2xSubSQLiTimeError] > 0 {
+			return true
+		}
+	case morpheme.CompFunctionCall:
+		if v[DimPrimSQLDML] > 0 || v[DimPrimSQLFunc] > 0 || v[DimPrimTautology] > 0 ||
+			v[Dim2xSubSQLiUnionStack] > 0 || v[Dim2xSubSQLiTimeError] > 0 ||
+			v[DimPrimXSSTagDOM] > 0 || v[DimPrimXSSEventProto] > 0 || v[DimPrimWebShellCode] > 0 {
+			return true
+		}
+	case morpheme.CompElementStart, morpheme.CompClosedElement:
+		if v[DimPrimXSSTagDOM] > 0 || v[DimPrimXSSEventProto] > 0 || v[DimPrimXXEEntity] > 0 {
+			return true
+		}
+	case morpheme.CompPipelineChain:
+		if v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0 {
+			return true
+		}
+	case morpheme.CompSubshellOrTemplate:
+		if v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0 || v[DimPrimTemplateExpr] > 0 {
+			return true
+		}
+	case morpheme.CompPathSequence:
+		if v[DimPrimPathTraversal] > 0 {
+			return true
+		}
+	case morpheme.CompKeyValuePair, morpheme.CompBinaryComparison:
+		if v[DimPrimNoSQLLDAP] > 0 {
+			return true
+		}
+	}
+	return (v[DimPrimXSSTagDOM] > 0 || v[DimPrimXSSEventProto] > 0) && g.FragMask.Has(morpheme.FragDetachedAttribute)
+}
+
 func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
-	if len(x.EffectiveIslands()) == 0 || !hasIslandDomain(v) {
+	islands := x.EffectiveIslands()
+	if len(islands) == 0 || !hasIslandDomain(v) {
+		return
+	}
+	hasCandidate := false
+	for i := range islands {
+		if supportsAnyIslandDomain(&islands[i], v) {
+			hasCandidate = true
+			break
+		}
+	}
+	if !hasCandidate {
 		return
 	}
 	label, p := predictIsland(x)
@@ -109,7 +228,7 @@ func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
 		return
 	}
 	var best float32
-	for _, g := range x.EffectiveIslands() {
+	for _, g := range islands {
 		if g.Salience <= best || !supportsIsland(&g, label, v) {
 			continue
 		}

@@ -151,9 +151,9 @@ func sat32(count uint32, half float64) float32 {
 	return clampUnit(x / (x + half))
 }
 
-// ProjectVector computes the 128-dimensional Semantic128 feature vector from a finished Workspace
-// in O(1) time (zero input rescan, zero heap allocations).
-func (w *Workspace) ProjectVector() Semantic128 {
+// ProjectCoreVector computes coordinates [0..103] of Semantic128 (Layers 1–6 and Layer 7D
+// Role-Family Markov Transitions) in O(1) time without running the [104..127] bigram Count-Sketch.
+func (w *Workspace) ProjectCoreVector() Semantic128 {
 	var v Semantic128
 	if !w.finished {
 		w.Finish()
@@ -227,17 +227,17 @@ func (w *Workspace) ProjectVector() Semantic128 {
 	}
 
 	// ---- [16..31] Layer 2: Boundary Evidence & Raw/Decoded Delta ----
-	v[16] = clampUnit(float64(effLn.boundBitCounts[0]) / boundsN)          // BoundWhitespace
-	v[17] = clampUnit(float64(effLn.boundBitCounts[2]) / boundsN * 2.0)    // BoundLineBreak
-	v[18] = sat32(rawLn.boundBitCounts[3]+effLn.boundBitCounts[3], 1.5)    // BoundCommentCandidate
-	v[19] = clampUnit(float64(effLn.boundBitCounts[5]) / boundsN * 2.0)    // BoundQuote
-	v[20] = sat32(effLn.boundBitCounts[7], 1.0)                            // BoundNumIdent (1e0UNION!)
-	v[21] = clampUnit(float64(effLn.boundBitCounts[8]) / boundsN * 1.5)    // BoundOperator
-	v[22] = clampUnit(float64(effLn.boundBitCounts[9]) / boundsN * 2.0)    // BoundBracket
-	v[23] = sat32(effLn.boundBitCounts[10], 1.5)                           // BoundTag
-	v[24] = sat32(rawLn.boundBitCounts[11]+effLn.boundBitCounts[11], 1.0)  // BoundControlChar (C0/C1/ZWSP/Bidi)
-	v[25] = sat32(rawLn.boundBitCounts[12], 1.5)                           // BoundUnicodeSeparator
-	v[26] = sat32(effLn.boundBitCounts[13], 2.0)                           // BoundEncodingEscape
+	v[16] = clampUnit(float64(effLn.boundBitCounts[0]) / boundsN)         // BoundWhitespace
+	v[17] = clampUnit(float64(effLn.boundBitCounts[2]) / boundsN * 2.0)   // BoundLineBreak
+	v[18] = sat32(rawLn.boundBitCounts[3]+effLn.boundBitCounts[3], 1.5)   // BoundCommentCandidate
+	v[19] = clampUnit(float64(effLn.boundBitCounts[5]) / boundsN * 2.0)   // BoundQuote
+	v[20] = sat32(effLn.boundBitCounts[7], 1.0)                           // BoundNumIdent (1e0UNION!)
+	v[21] = clampUnit(float64(effLn.boundBitCounts[8]) / boundsN * 1.5)   // BoundOperator
+	v[22] = clampUnit(float64(effLn.boundBitCounts[9]) / boundsN * 2.0)   // BoundBracket
+	v[23] = sat32(effLn.boundBitCounts[10], 1.5)                          // BoundTag
+	v[24] = sat32(rawLn.boundBitCounts[11]+effLn.boundBitCounts[11], 1.0) // BoundControlChar (C0/C1/ZWSP/Bidi)
+	v[25] = sat32(rawLn.boundBitCounts[12], 1.5)                          // BoundUnicodeSeparator
+	v[26] = sat32(effLn.boundBitCounts[13], 2.0)                          // BoundEncodingEscape
 	if w.DerivedChanged() {
 		compDelta := absDiffU32(w.lanes[1].totalComps, w.lanes[0].totalComps)
 		atomDelta := absDiffU32(w.lanes[1].totalAtoms, w.lanes[0].totalAtoms)
@@ -366,6 +366,18 @@ func (w *Workspace) ProjectVector() Semantic128 {
 		for idx, p := range pairs {
 			v[80+idx] = clampUnit(float64(effLn.famTrans[p[0]][p[1]]) / trDenom * 3.0)
 		}
+	}
+
+	return v
+}
+
+// ProjectVector computes the full 128-dimensional Semantic128 feature vector from a finished Workspace
+// in O(1) time (zero input rescan, zero heap allocations).
+func (w *Workspace) ProjectVector() Semantic128 {
+	v := w.ProjectCoreVector()
+	effLn := &w.lanes[0]
+	if w.DerivedChanged() {
+		effLn = &w.lanes[1]
 	}
 
 	// ---- [104..127] Layer 7C: Bounded Count-Sketch of Structural Composite & Atom-Kind Bigrams ----

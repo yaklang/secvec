@@ -131,11 +131,18 @@ func (w *Workspace) Reset(cfg Config) {
 }
 
 func (w *Workspace) isDerivedTriggerByte(b byte) bool {
-	if b >= 0x80 || b == '%' || b == '\\' || b == '&' {
+	if b >= 0x80 {
 		return true
 	}
-	if b == '+' && (w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm) {
-		return true
+	switch b {
+	case '%':
+		return !w.cfg.DeclaredOnly || w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm
+	case '\\':
+		return !w.cfg.DeclaredOnly || w.cfg.Mode == ModeJSON
+	case '&':
+		return !w.cfg.DeclaredOnly
+	case '+':
+		return w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm
 	}
 	return false
 }
@@ -167,8 +174,13 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.ringHead = src.ringHead
 	dst.ringCount = src.ringCount
 	if src.ringCount > 0 {
-		copy(dst.atomRing[:], src.atomRing[:])
-		copy(dst.boundRing[:], src.boundRing[:])
+		if int(src.ringHead) == int(src.ringCount) {
+			copy(dst.atomRing[:src.ringCount], src.atomRing[:src.ringCount])
+			copy(dst.boundRing[:src.ringCount], src.boundRing[:src.ringCount])
+		} else {
+			copy(dst.atomRing[:], src.atomRing[:])
+			copy(dst.boundRing[:], src.boundRing[:])
+		}
 	}
 	dst.totalAtoms = src.totalAtoms
 	dst.totalBounds = src.totalBounds
@@ -313,6 +325,8 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 	}
 
 	maxB := w.cfg.Budget.MaxInputBytes
+	l0 := &w.lanes[0].lexer
+	l1 := &w.lanes[1].lexer
 
 	for i := 0; i < len(chunk); i++ {
 		if maxB > 0 && w.rawPos >= maxB {
@@ -320,6 +334,109 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 			return
 		}
 		b := chunk[i]
+
+		// Batch fast-path when no UTF-8/escape carry is pending (either single Raw lane,
+		// or Raw + passthrough-idle Derived lane simultaneously):
+		lane1Active := w.lanes[1].active
+		if w.rawUTF8.bufLen == 0 && b < 0x80 && (!lane1Active || w.derived.isPassthroughIdle()) {
+			if l0.mode == lexIdent && l0.tokScripts&(ScriptHanCJK|ScriptKanaHangul) == 0 &&
+				(!lane1Active || (l1.mode == lexIdent && l1.tokScripts&(ScriptHanCJK|ScriptKanaHangul) == 0)) &&
+				(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_') {
+				end := len(chunk)
+				if maxB > 0 && uint32(end-i) > maxB-w.rawPos {
+					end = i + int(maxB-w.rawPos)
+				}
+				if lane1Active && w.derived.drv.maxBytes > 0 {
+					remDrv := w.derived.drv.maxBytes - w.derived.drv.outBytes
+					if uint32(end-i) > remDrv {
+						end = i + int(remDrv)
+					}
+				}
+				j := i
+				for j < end {
+					c := chunk[j]
+					if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
+						break
+					}
+					l0.appendIdentRune(rune(c))
+					if lane1Active {
+						l1.appendIdentRune(rune(c))
+					}
+					j++
+				}
+				if j > i {
+					n := uint32(j - i)
+					w.rawPos += n
+					w.Ledger.BytesScanned += n
+					w.Ledger.RunesDecoded += n
+					l0.viewPos += n
+					l0.tokRawEnd = w.rawPos
+					l0.tokViewEnd = l0.viewPos
+					if lane1Active {
+						w.derived.drv.outBytes += n
+						w.Ledger.DerivedBytesDecoded += n
+						l1.viewPos += n
+						l1.tokRawEnd = w.rawPos
+						l1.tokViewEnd = l1.viewPos
+					}
+					i = j - 1
+					continue
+				}
+			}
+			if l0.mode == lexIdle && (!lane1Active || l1.mode == lexIdle) && (b == ' ' || b == '\t') {
+				end := len(chunk)
+				if maxB > 0 && uint32(end-i) > maxB-w.rawPos {
+					end = i + int(maxB-w.rawPos)
+				}
+				if lane1Active && w.derived.drv.maxBytes > 0 {
+					remDrv := w.derived.drv.maxBytes - w.derived.drv.outBytes
+					if uint32(end-i) > remDrv {
+						end = i + int(remDrv)
+					}
+				}
+				j := i
+				for j < end && (chunk[j] == ' ' || chunk[j] == '\t') {
+					j++
+				}
+				if j > i {
+					n := uint32(j - i)
+					rawStart := w.rawPos
+					rawEnd := rawStart + n
+					addWSRun := func(lx *laneLexer) {
+						vStart := lx.viewPos
+						vEnd := vStart + n
+						lx.backtickRun = 0
+						kind := BoundWhitespace
+						if n > 1 || lx.pendBound.KindMask&BoundWhitespace != 0 {
+							kind |= BoundWhitespaceRun
+						}
+						if lx.pendBound.KindMask == 0 && lx.pendBound.RawStart == lx.pendBound.RawEnd {
+							lx.pendBound.RawStart = rawStart
+							lx.pendBound.ViewStart = vStart
+						}
+						if rawEnd > lx.pendBound.RawEnd {
+							lx.pendBound.RawEnd = rawEnd
+						}
+						lx.pendBound.ViewEnd = vEnd
+						lx.pendBound.KindMask |= kind
+						lx.pendBound.Flags |= BoundFlagExplicit
+						lx.viewPos = vEnd
+					}
+					addWSRun(l0)
+					if lane1Active {
+						addWSRun(l1)
+						w.derived.drv.outBytes += n
+						w.Ledger.DerivedBytesDecoded += n
+					}
+					w.rawPos = rawEnd
+					w.Ledger.BytesScanned += n
+					w.Ledger.RunesDecoded += n
+					i = j - 1
+					continue
+				}
+			}
+		}
+
 		pos := w.rawPos
 		w.rawPos++
 		w.Ledger.BytesScanned++
@@ -333,23 +450,35 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 		// 1. Primary Raw Lane (fast ASCII direct dispatch; multi-byte via utf8StreamState)
 		if b < 0x80 && w.rawUTF8.bufLen == 0 {
 			w.Ledger.RunesDecoded++
-			w.feedLaneRune(&w.lanes[0].lexer, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+			w.feedLaneRune(l0, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
 		} else {
 			w.rawUTF8.feedByte(b, pos, func(ev runeEvent) {
 				w.Ledger.RunesDecoded++
-				w.feedLaneRune(&w.lanes[0].lexer, ev)
+				w.feedLaneRune(l0, ev)
 			})
 		}
 
 		// 2. Simultaneous Incremental Derived View Lane (active only once forked!)
 		if w.lanes[1].active {
-			w.derived.feedByte(b, pos, func(ev runeEvent) {
-				w.Ledger.DerivedBytesDecoded++
-				w.feedLaneRune(&w.lanes[1].lexer, ev)
-			})
-			if w.derived.drv.overflowed {
-				w.Status |= StatusOverflowViews | StatusPartial
-				w.lanes[1].active = false
+			if b < 0x80 && b != '%' && b != '\\' && b != '&' && b != '+' && w.derived.isPassthroughIdle() {
+				if w.derived.drv.maxBytes > 0 && w.derived.drv.outBytes >= w.derived.drv.maxBytes {
+					w.derived.drv.overflowed = true
+					w.Status |= StatusOverflowViews | StatusPartial
+					w.lanes[1].active = false
+				} else {
+					w.derived.drv.outBytes++
+					w.Ledger.DerivedBytesDecoded++
+					w.feedLaneRune(l1, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+				}
+			} else {
+				w.derived.feedByte(b, pos, func(ev runeEvent) {
+					w.Ledger.DerivedBytesDecoded++
+					w.feedLaneRune(l1, ev)
+				})
+				if w.derived.drv.overflowed {
+					w.Status |= StatusOverflowViews | StatusPartial
+					w.lanes[1].active = false
+				}
 			}
 		}
 

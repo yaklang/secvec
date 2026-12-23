@@ -121,19 +121,44 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	return sliceHasPrefixASCII(b, "new") && len(b) > 3 && trimWSLUT[b[3]] || sliceHasPrefixASCII(b, "javascript:") || sliceHasPrefixASCII(b, "vbscript:")
 }
 
+// nonEncodedScalarMask0 / nonEncodedScalarMask1 mark ASCII bytes (< 128) outside
+// the union of Base64 ([A-Za-z0-9+/=-_]) and percent ('%'). Any raw input
+// containing a byte outside that union (or >= 128) cannot pass encodedScalar.
+var nonEncodedScalarMask0, nonEncodedScalarMask1 = func() (uint64, uint64) {
+	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
+	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_%"
+	for i := 0; i < len(alpha); i++ {
+		c := alpha[i]
+		if c < 64 {
+			m0 &^= uint64(1) << c
+		} else {
+			m1 &^= uint64(1) << (c - 64)
+		}
+	}
+	return m0, m1
+}()
+
+func mayBeEncodedScalarMask(raw []byte, m *[4]uint64) bool {
+	return len(raw) >= 8 && len(raw) <= 384 &&
+		(m[2]|m[3]) == 0 && (m[0]&nonEncodedScalarMask0) == 0 && (m[1]&nonEncodedScalarMask1) == 0
+}
+
 // Case alone never creates a new candidate. On a form track with a
 // member expression, retain the spelling of identifiers after transport
 // decoding. The search view can conflate distinct callback parameters.
 func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ragel.TrackKind) {
 	st := &sc.Stats
-	if encodedBrowserDocument(raw, false) || shiftedBrowserDocument(raw, form) {
+	if (len(raw) >= 38 && (raw[0]|0x20) == 'd' && encodedBrowserDocument(raw, false)) ||
+		(len(raw) >= 14 && (form && raw[0] == '%' || !form && raw[0] == '+' && raw[len(raw)-1] == '-') && shiftedBrowserDocument(raw, form)) {
 		return scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
-	if p := encodedScalar(raw); p.family != "" {
-		return p, ragel.TrackDecoded
+	if mayBeEncodedScalarMask(raw, &st.RawByteMask) {
+		if p := encodedScalar(raw); p.family != "" {
+			return p, ragel.TrackDecoded
+		}
 	}
 	if scalarCue(raw, &st.RawByteMask) {
-		if p := proveScalar(raw); p.family != "" {
+		if p := proveScalarMasked(raw, &st.RawByteMask); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
@@ -146,14 +171,14 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 		b := sc.NormBytes()
 		if scalarCue(b, &st.NormByteMask) {
 			const maxExpression = 768
-			var original [3 * maxExpression]byte
-			if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) && len(raw) <= len(original) && len(b) <= maxExpression &&
+			if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) && len(raw) <= 3*maxExpression && len(b) <= maxExpression &&
 				maskHas(&st.NormByteMask, '.') && (maskHas(&st.NormByteMask, '(') || maskHas(&st.NormByteMask, '=')) {
+				var original [3 * maxExpression]byte
 				if v, ok := singlePercentDecodeUTF8(raw, true, original[:0]); ok && eqFoldASCII(v, string(b)) {
 					b = v
 				}
 			}
-			if p := proveScalar(b); p.family != "" {
+			if p := proveScalarMasked(b, &st.NormByteMask); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 		}
@@ -214,48 +239,114 @@ func nativeProgramPath(b []byte) bool {
 }
 
 func proveScalar(b []byte) scalarProof {
-	if linkedCommand(b) || embeddedOperation(b) || quotedOperation(b) || nativeExpression(trimScalar(b)) {
+	var m [4]uint64
+	for _, c := range b {
+		m[c>>6] |= uint64(1) << (c & 63)
+	}
+	return proveScalarMasked(b, &m)
+}
+
+func canMatchLinkedCommand(b []byte, m *[4]uint64) bool {
+	if len(b) < 6 || len(b) > 512 {
+		return false
+	}
+	if m[0]&(1<<'>') != 0 || m[1]&(1<<('|'&63)|1<<('^'&63)) != 0 {
+		return m[0]&(1<<' '|1<<'\t') != 0 || m[1]&(1<<('|'&63)) != 0
+	}
+	if m[0]&(1<<' '|1<<'\t') == 0 {
+		return false
+	}
+	switch b[0] {
+	case '/', 's', 'e', 'm', 'c', 'd', 'w':
+		op, _ := programWord(b)
+		switch string(programBase(op)) {
+		case "ssh", "set", "eval", "mv", "cp", "dd", "cat", "wget", "while":
+			return true
+		}
+	}
+	return false
+}
+
+func canMatchEmbeddedOperation(b []byte, m *[4]uint64) bool {
+	if len(b) < 6 || len(b) > 512 {
+		return false
+	}
+	switch asciiLowerLUT[b[0]] {
+	case '\\':
+		return true
+	case 's':
+		return m[0]&(1<<'(') != 0
+	case 'h':
+		return b[len(b)-1] == '#' && m[0]&(1<<'?'|1<<'=') == (1<<'?'|1<<'=')
+	}
+	return false
+}
+
+func canMatchInterruptedOperation(b []byte, m *[4]uint64) bool {
+	if len(b) < 3 || len(b) > 192 {
+		return false
+	}
+	return tailCue(m) ||
+		(m[0]&(1<<'$'|1<<'\'') == (1<<'$'|1<<'\'') && m[1]&(1<<('\\'&63)) != 0) ||
+		(m[0]&(1<<'.') != 0 && (m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || (m[2]|m[3]) != 0))
+}
+
+func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
+	tb := trimScalar(b)
+	if (canMatchLinkedCommand(b, m) && linkedCommand(b)) ||
+		(canMatchEmbeddedOperation(b, m) && embeddedOperation(b)) ||
+		(m[0]&(1<<'#'|1<<';') == (1<<'#'|1<<';') && quotedOperation(b)) ||
+		(m[0]&(1<<'(') != 0 && nativeExpression(tb)) {
 		return scalarProof{ClassCMDi, "linked_command"}
 	}
 	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
 		return scalarProof{ClassCMDi, "execution_option"}
 	}
-	if len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
+	if len(b) > 9 && (b[0]|0x20) == 'v' && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
 		return scalarProof{ClassXSS, "script_destination"}
 	}
-	if transferReceiver(b) {
+	if m[1]&(1<<('|'&63)) != 0 && transferReceiver(b) {
 		return scalarProof{ClassCMDi, "transfer_pipeline"}
 	}
-	if len(b) >= 4 && len(b) <= 192 && (splitProgram(b) || boundProgram(b)) {
+	if len(b) >= 4 && ((len(b) <= 64 && m[0]&(1<<'\''|1<<'"') != 0 && splitProgram(b)) ||
+		(len(b) <= 192 && m[0]&(1<<';'|1<<'='|1<<'$') == (1<<';'|1<<'='|1<<'$') && boundProgram(b))) {
 		return scalarProof{ClassCMDi, "constructed_program"}
 	}
-	if interruptedOperation(b) {
+	if canMatchInterruptedOperation(b, m) && interruptedOperation(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
-	if commandRecord(b) {
+	if (m[0]&(1<<'\n') != 0 || (m[0]&(1<<'=') != 0 && (m[0]&(1<<'$') != 0 || m[1]&(1<<(0x60&63)) != 0))) && commandRecord(b) {
 		return scalarProof{ClassCMDi, "embedded_command"}
 	}
-	b = trimScalar(b)
+	b = tb
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
-	if directoryTransition(b) {
+	if directoryCue(m[0]) && directoryTransition(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
 	}
-	if nativeProgramPath(b) && completeLaunchBytes(b) {
+	if m[0]&(1<<':') != 0 && nativeProgramPath(b) && completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
-	if p := structuredArgument(b); p.family != "" {
-		return p
+	if (b[0] == '{' || b[0] == '[') && len(b) <= maxProofBytes {
+		if p := structuredArgument(b); p.family != "" {
+			return p
+		}
 	}
-	if sqlDocumentPredicate(b) {
+	if (isASCIIAlphaByte(b[0]) || b[0] == '_') &&
+		(m[0]&(1<<'*'|1<<'('|1<<':'|1<<'>'|1<<'-') != 0 || m[1]&(1<<('['&63)|1<<('@'&63)) != 0) &&
+		sqlDocumentPredicate(b) {
 		return scalarProof{ClassSQLi, "document_predicate"}
 	}
-	if chain := browserScalar(b); chain != "" {
-		if chain == "process_invocation" {
-			return scalarProof{ClassCMDi, chain}
+	if b[0] == '<' || (len(b) >= 9 && len(b) <= 768 &&
+		(isASCIIAlphaByte(b[0]) || b[0] == '$' || b[0] == '_' || b[0] == '(' || b[0] == '?' || b[0] == '{') &&
+		(m[0]&(1<<'('|1<<'='|1<<':') != 0 || m[1]&(1<<(0x60&63)) != 0)) {
+		if chain := browserScalar(b); chain != "" {
+			if chain == "process_invocation" {
+				return scalarProof{ClassCMDi, chain}
+			}
+			return scalarProof{ClassXSS, chain}
 		}
-		return scalarProof{ClassXSS, chain}
 	}
 	return scalarProof{}
 }

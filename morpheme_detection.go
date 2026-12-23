@@ -45,9 +45,13 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.numeric = g.numeric || st.Digits+st.NormDigits > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
 	// Percent or JSON escapes can hide an entire nested group from
-	// raw bracket counts. Admit the decoded shape using its existing mask.
+	// raw bracket counts. Admit the decoded shape using its existing mask,
+	// bounded by the maximum number of raw or decoded open brackets possible.
 	const openHigh = 1<<('['-64) | 1<<('{'-64)
+	maxOpen := max(st.RawMaxBracketNest, int(st.Freq['('])+int(st.Freq['['])+int(st.Freq['{'])) +
+		st.URLEncBytes/3 + st.Backslashes + st.HTMLEntCount + st.HighBytes/2
 	nested := st.HasDecoded && st.NormSymbols >= morpheme.MaxExprStackDepth &&
+		maxOpen >= morpheme.MaxExprStackDepth &&
 		(st.NormByteMask[0]&(1<<'(') != 0 || st.NormByteMask[1]&openHigh != 0)
 	g.deep = g.deep || st.RawMaxBracketNest >= morpheme.MaxExprStackDepth || nested
 	g.fenced = g.fenced || st.HasFences

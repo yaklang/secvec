@@ -12,27 +12,37 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	id := b.RegisterTrackState("scalar_launch", false, func() ragel.TrackState {
 		return &launchState{result: result}
 	})
-	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) },
-		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
-		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
-		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
-		"host", "dig", "nslookup", "ping", "getent",
-		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "dir.exe", "reg.exe", "type", "wmic", "powershell", "pwsh",
-		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
-		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
-		"tar", "git", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
-		"tee", "ffmpeg", "soffice", "libreoffice", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
+	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
+		if canCompleteLaunch(c) {
+			c.EnterSubMachine(id)
+		}
+	},
+		"/bin/", "/usr/bin/",
+		"python", "pypy", "perl", "node", "lua", "ping",
+		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "wmic", "powershell", "pwsh",
+		"msiexec", "cscript", "wscript", "mshta", "rundll32", "certutil", "bitsadmin", "msbuild",
+		"pcalua", "mavinject", "odbcconf", "xwizard", "installutil",
+		"LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
 		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=")
-	// Very short prefixes often start ordinary identifiers or paths.
-	// Let the trie consume the separator before waking the reducer.
-	// The action accounts for that separator exactly once.
+	// Push exact-word separators into the C99 anchored SOI trie so ordinary
+	// identifiers and URL-encoded words (e.g. "find%20...", "type=1", "target",
+	// "hostname", "zipcode", "github") stay inside C99 Batch8 without a Go callback.
 	var bounded []string
-	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat"} {
+	for _, name := range [...]string{
+		".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat",
+		"busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
+		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv",
+		"source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
+		"php", "ruby", "rscript", "wget", "host", "dig", "nslookup", "getent",
+		"dir.exe", "reg.exe", "tar", "git", "zip", "sendmail", "find", "sed", "awk", "gawk",
+		"convert", "magick", "expect", "tclsh", "tee", "ffmpeg", "soffice", "libreoffice",
+		"cmd", "cmd.exe", "curl", "curl.exe", "type", "type.exe", "hh", "hh.exe", "cdb", "cdb.exe",
+	} {
 		bounded = append(bounded, name+" ", name+"\t")
 	}
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
 		b, z := c.TrackBytes(), c.MatchEnd()
-		if z < 2 || z > len(b) {
+		if z < 2 || z > len(b) || !canCompleteLaunch(c) {
 			return
 		}
 		c.EnterSubMachine(id)
@@ -44,6 +54,49 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		}
 		s.start = z
 	}, bounded...)
+}
+
+// canCompleteLaunch verifies whether a <=512-byte track starting with a launch
+// prefix can reach a complete terminal launch state before activating the
+// per-byte TrackState SubMachine. Keeping activeSubMask == 0 on non-matching
+// words (e.g. "find%20the...", "type=1", "hostname") preserves minirehs's C99
+// SIMD batch fast path instead of falling back to per-byte CGO stepping.
+func canCompleteLaunch(c *ragel.ActionCtx) bool {
+	b := c.TrackBytes()
+	if len(b) < 4 || len(b) > 512 {
+		return false
+	}
+	if b[1] != ':' {
+		limit := len(b)
+		if limit > 40 {
+			limit = 40
+		}
+		hasSepOrEq := false
+		for i := 0; i < limit; i++ {
+			ch := b[i]
+			if ch == ' ' || ch == '\t' || ch == '=' {
+				hasSepOrEq = true
+				break
+			}
+			if ch == '%' || ch < 32 || ch >= 127 {
+				return false
+			}
+		}
+		if !hasSepOrEq {
+			return false
+		}
+	}
+	var s launchState
+	for i, ch := range b {
+		if !s.step(b, i, ch) {
+			return false
+		}
+	}
+	if s.phase == launchArguments && c.Track() == ragel.TrackDecoded &&
+		(s.args.name == "zip" || s.args.name == "sendmail" || s.args.name == "curl_config") {
+		return true
+	}
+	return s.complete(b)
 }
 
 const (
