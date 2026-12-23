@@ -382,6 +382,10 @@ func (s *payloadStream) locateScalarOperation(r *PayloadDetection) {
 	tr, role := templateOperationTrack(s.ws.sc, &s.engine.flags)
 	family := ClassSSTI
 	if role == "" {
+		tr, role = assemblyTrack(s.ws.sc, &s.engine.flags)
+		family = ClassCMDi
+	}
+	if role == "" {
 		var ok bool
 		if tr, ok = headerTransitionTrack(s.ws.sc, &s.engine.flags); !ok {
 			return

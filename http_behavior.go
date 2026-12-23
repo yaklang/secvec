@@ -421,7 +421,8 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// tag, a call or an assignment. JSON escapes can introduce any
 		// of these on the private field view.
 		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*'
-		if !sc.HasFlag(w.engine.flags.headerTransition) && !sc.HasFlag(w.engine.flags.templateRuntime) && (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
+		if !sc.HasFlag(w.engine.flags.headerTransition) && !sc.HasFlag(w.engine.flags.templateRuntime) &&
+			!sc.HasFlag(w.engine.flags.sliceProgram) && (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
@@ -517,6 +518,9 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		return 0, 0
 	}
 	if !m.literal && st.NullBytes == 0 && !st.HasFences {
+		if tr, role := assemblyTrack(sc, &w.engine.flags); role != "" && (tr == ragel.TrackRaw || commandView(f, m, st)) {
+			return HTTPBehaviorCommand, tr
+		}
 		if tr, ok := headerTransitionTrack(sc, &w.engine.flags); ok {
 			return HTTPBehaviorHeaderBoundary, tr
 		}
@@ -656,6 +660,9 @@ func escapedJSONProof(raw []byte) scalarProof {
 	b, ok := decodeJSONField(raw, buf[:0], false)
 	if !ok || len(b) >= len(raw) {
 		return scalarProof{}
+	}
+	if sliceProgram(trimScalar(b)) {
+		return scalarProof{ClassCMDi, "environment_word_assembly"}
 	}
 	if headerTransition(b) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}
