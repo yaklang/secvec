@@ -172,7 +172,8 @@ func transportedSQL(p []byte, obscured bool) bool {
 	buf := numericViewPool.Get().(*[maxNumericView]byte)
 	n := copy(buf[:], p)
 	b := buf[:n]
-	ok := interruptedValue(b) || interruptedSQL.Match(b) || numericView.Match(b) ||
+	clause, _ := interruptedClause(b)
+	ok := clause || interruptedValue(b) || interruptedSQL.Match(b) || numericView.Match(b) ||
 		ordinalView.Match(b) || obscured && obscuredQuery.Match(b)
 	clear(b)
 	numericViewPool.Put(buf)

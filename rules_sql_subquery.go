@@ -259,11 +259,40 @@ func (s *sqlScalarReader) projection(depth int) bool {
 	if !star && !s.expression(depth) {
 		return false
 	}
+	// A derived table may expose multiple columns to its parent.
+	// Require an actual list, not a dangling comma or a free alias.
+	for !star && depth > 1 && s.take(",") {
+		if !s.expression(depth) {
+			return false
+		}
+		alias := *s
+		if alias.take("from") || alias.take("group") || alias.take("limit") {
+			continue
+		}
+		if s.take("as") {
+			if !s.name() {
+				return false
+			}
+		} else {
+			s.name()
+		}
+	}
 	if s.take("from") {
-		if !s.name() || s.take(".") && !s.name() {
+		if s.take("(") {
+			if !s.take("select") || !s.projection(depth+1) {
+				return false
+			}
+			s.take("as")
+			if !s.name() {
+				return false
+			}
+		} else if !s.name() || s.take(".") && !s.name() {
 			return false
 		}
 		s.bound = true
+		if s.take("group") && (!s.take("by") || !(s.name() || s.digits())) {
+			return false
+		}
 	} else if star {
 		return false
 	}

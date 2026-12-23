@@ -96,6 +96,9 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 		if len(p) >= 15 && (p[0]|32) == 's' && m[0]&gap != 0 && m[1]&(1<<('F'-64)|1<<('f'-64)) != 0 {
 			return true
 		}
+		if m[0]&quote != 0 && (m[0]&gap != 0 && m[0]&(1<<'='|1<<'<'|1<<'>') != 0 || jsonDigit(p[0]) && m[0]&(1<<'-') != 0) {
+			return true
+		}
 		if m[0]&quote != 0 && (m[0]&stop != 0 || m[0]&comment == comment) && (isASCIIAlphaByte(p[0]) || m[0]&(1<<';') != 0) {
 			return true
 		}
@@ -246,6 +249,13 @@ func (d *docContextTrackState) sqlFragment(c *ragel.ActionCtx) {
 		mask = &c.Stats().NormByteMask
 	}
 	if mask[2]|mask[3] == 0 {
+		if ok, encoded := interruptedClause(p); ok {
+			c.SetFlag(d.spec.flags.sqlFragment)
+			if encoded {
+				c.SetFlag(d.spec.flags.encodedPredicate)
+			}
+			return
+		}
 		if interruptedValue(p) || mixedQuery(p) || (!isASCIIAlphaByte(p[0]) || (p[0]|32) == 'e' || (p[0]|32) == 'c') && interruptedSQL.Match(p) {
 			c.SetFlag(d.spec.flags.sqlFragment)
 			return

@@ -1,0 +1,44 @@
+package secvec
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestSQLClauseOperandRoles(t *testing.T) {
+	for _, name := range []string{"row", "SKU42", "37"} {
+		for _, gap := range []string{" ", "\t", " \f "} {
+			for _, op := range []string{"=", "<>", "<="} {
+				value := name + "'" + gap + "OR" + gap + "'sku'" + op + "'item'"
+				if ok, changed := interruptedClause([]byte(value)); !ok || changed {
+					t.Errorf("lost ordinary relation %q", value)
+				}
+				if ok, changed := interruptedClause([]byte(strings.Replace(value, "OR", "BE", 1))); !ok || !changed {
+					t.Errorf("missing alternate terminal for %q", value)
+				}
+				for _, suffix := range []string{" OR", " from cart", "x", "'", " -- tail"} {
+					if ok, _ := interruptedClause([]byte(value + suffix)); ok {
+						t.Errorf("accepted extra content %q", suffix)
+					}
+				}
+			}
+		}
+	}
+	const derived = "(SELECT 1 FROM (SELECT count(*),sum(qty) AS total FROM shop.cart GROUP BY sku) AS totals)"
+	for _, v := range []string{"row' AND " + derived + " --", "37' DESC --", "26' --", "sku' OR length(3) --"} {
+		if ok, _ := interruptedClause([]byte(v)); !ok {
+			t.Errorf("lost %q", v)
+		}
+	}
+	for _, v := range []string{
+		"row' AND " + derived, "row' AND " + strings.Replace(derived, " AS totals", "", 1) + " --",
+		"row' AND " + strings.Replace(derived, "GROUP BY sku", "GROUP BY", 1) + " --",
+		"row' OR '1'=2", "row' OR 'a'='", "row' OR 'a'=\"b\"", "row' OR 3=3", "37' DESC", "37' -- footer",
+		"cost' is 'short'='long'", "heading' OR title", "row' AND length(3)", "'quoted' OR '1'='2'",
+		"sku' OR (SELECT 1 FROM) --", strings.Repeat("8", 21) + "' AND length(3)--",
+	} {
+		if ok, _ := interruptedClause([]byte(v)); ok {
+			t.Errorf("accepted %q", v)
+		}
+	}
+}
