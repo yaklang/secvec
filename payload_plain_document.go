@@ -147,40 +147,60 @@ func labelledTimestamp(b []byte) bool {
 // Subsequent records contain only counts. No free text or header colon.
 var aggregateCSV = regexp.MustCompile("^[A-Za-z][A-Za-z_]*,[0-9]+(?:[.][0-9]+)?,[A-Z]{3},[0-9]{4}-[0-9]{2}-[0-9]{2}(?:\r?\n[A-Za-z][A-Za-z_]*,[0-9]+)+\r?\n?$")
 
+// Count one literal cell character. Unicode letters are data, while
+// separators, control characters and formula introducers never become
+// letters through compatibility folding.
+func cellGlyph(b []byte, digits bool) int {
+	if len(b) == 0 {
+		return 0
+	}
+	r, n := utf8.DecodeRune(b)
+	if unicode.IsLetter(r) || digits && unicode.IsDigit(r) {
+		return n
+	}
+	return 0
+}
+
 func csvCell(b []byte, header bool) int {
 	if len(b) == 0 {
 		return 0
 	}
 	if b[0] == '"' && !header {
-		if len(b) < 3 || !isASCIIAlphaByte(b[1]) && !jsonDigit(b[1]) {
+		n := cellGlyph(b[1:], true)
+		if n == 0 {
 			return 0
 		}
-		for i := 2; i < len(b); i++ {
-			c := b[i]
-			switch c {
+		for i := 1 + n; i < len(b); {
+			switch b[i] {
 			case '"':
 				return i + 1
 			case ' ', ',', '.', '_', '-':
+				i++
 			case '\r':
 				if i+1 >= len(b) || b[i+1] != '\n' {
 					return 0
 				}
+				i++
 			case '\n':
-				if i+1 >= len(b) || !isASCIIAlphaByte(b[i+1]) && !jsonDigit(b[i+1]) {
+				n = cellGlyph(b[i+1:], true)
+				if n == 0 {
 					return 0
 				}
+				i += 1 + n
 			default:
-				if !isASCIIAlphaByte(c) && !jsonDigit(c) {
+				n = cellGlyph(b[i:], true)
+				if n == 0 {
 					return 0
 				}
+				i += n
 			}
 		}
 		return 0
 	}
-	if !isASCIIAlphaByte(b[0]) && (header || !jsonDigit(b[0])) {
+	i := cellGlyph(b, !header)
+	if i == 0 {
 		return 0
 	}
-	i := 1
 	for i < len(b) {
 		c := b[i]
 		if c == ',' || c == '\n' || c == '\r' {
@@ -196,10 +216,15 @@ func csvCell(b []byte, header bool) int {
 			}
 			return 0
 		}
-		if !isASCIIAlphaByte(c) && !jsonDigit(c) && c != '_' && (header || c != '.' && c != '-') {
+		if c == '_' || !header && (c == '.' || c == '-') {
+			i++
+			continue
+		}
+		n := cellGlyph(b[i:], true)
+		if n == 0 {
 			return 0
 		}
-		i++
+		i += n
 	}
 	return i
 }
@@ -249,7 +274,7 @@ func plainDocumentCollision(raw []byte, family string) bool {
 			return isVerifiedORMQueryBytesOpts(raw, true)
 		}
 	case ClassCRLF:
-		return plainCSV(raw) || len(raw) >= 22 && len(raw) <= 512 && bytes.IndexByte(raw, '\n') >= 0 && aggregateCSV.Match(raw)
+		return plainFileRecord(raw) || plainCSV(raw) || len(raw) >= 22 && len(raw) <= 512 && bytes.IndexByte(raw, '\n') >= 0 && aggregateCSV.Match(raw)
 	case ClassXXE:
 		return plainHTML(raw) == "page"
 	case ClassXSS:

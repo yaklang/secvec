@@ -156,6 +156,13 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		}
 		return HTTPResolvedMetadata
 	}
+	if v[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
+		verifiedLineRecord(w.frame.batch.rawSlices[index], f, m, sc) {
+		if dst != nil {
+			dst.verifiedStructuredDoc = true
+		}
+		return HTTPResolvedMetadata
+	}
 	if (sc.Stats.HighBytes >= 6 || sc.Stats.NormHighBytes >= 6) && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
 		verifiedCaption(w.frame.batch.rawSlices[index], f, m, sc) {
 		if dst != nil {
