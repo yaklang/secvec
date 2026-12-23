@@ -575,3 +575,39 @@ func TestMorphemeDispatchBindings(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeGuardOnlyWithNestedConstant(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var o islandObserver
+	for _, v := range []string{
+		"SELECT CASE WHEN (SELECT 71)=72 THEN 'first' ELSE 'other' END",
+		"select amount from invoices limit 7 offset (select case when (12=12) then 1 else 2 end)",
+	} {
+		d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload))
+		if !d.contextual || !d.recover || d.family != ClassSQLi || d.start >= d.end || int(d.end) > len(v) {
+			t.Errorf("%s %+v", v, d)
+		}
+		r, e := m.DetectPayload([]byte(v))
+		if e != nil || !r.Alert || r.Family != ClassSQLi || r.Review || r.Incomplete {
+			t.Errorf("%s alert=%t family=%s err=%v", v, r.Alert, r.Family, e)
+		}
+		if r.ContextRequired && !r.Evidence.Localized {
+			t.Errorf("missing span for %s", v)
+		}
+	}
+	for _, v := range []string{
+		"select case when (total=0) then 1 else 3 end",
+		"select case when (4=4) then 1 else 3 end",
+		"select case when (select age)=37 then 'a' else 'b' end",
+		"explanation: select case when (select 7)=7 then 1 else 2 end",
+		"select amount from invoices limit 7 offset (select case when (subtotal=12) then 1 else 2 end)",
+		"when(3)",
+	} {
+		if d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+			t.Errorf("unexpected recovery %s %+v", v, d)
+		}
+	}
+}

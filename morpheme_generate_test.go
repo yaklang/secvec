@@ -598,6 +598,62 @@ func authorizedSettings() ([]AuthorizedMorphemeSample, int) {
 	return train, n
 }
 
+// Use a nested projection from an authorized SQL training group as
+// the parent. Replace one constant by a training column to mark an
+// ordinary data-dependent expression. Both truth polarities are kept.
+func authorizedGuards() ([]AuthorizedMorphemeSample, int) {
+	train, _ := BuildAuthorizedMorphemeTrainingSamples()
+	n := len(train)
+	var names, nums [][]byte
+	w := morpheme.NewWorkspace()
+	for i, s := range train {
+		if !s.IsAttack && (s.Label == ClassBenignAlphaIdent || s.Label == ClassBenignNumeric) {
+			w.Scan(s.Payload, morpheme.DefaultConfig())
+			if a := w.PrimaryAtoms(); len(a) == 1 {
+				if a[0].Kind == morpheme.AtomInteger && a[0].IntVal >= 0 && a[0].Flags&morpheme.AtomFlagFiniteExact != 0 {
+					nums = append(nums, s.Payload)
+				}
+				if a[0].Kind == morpheme.AtomIdentifier && a[0].Flags&morpheme.AtomFlagAlphaNumeric != 0 {
+					names = append(names, s.Payload)
+				}
+			}
+		}
+		if s.Label != ClassSQLi {
+			train[i].Label, train[i].IsAttack = "other", false
+		}
+	}
+	if len(names) < 2 || len(nums) < 2 {
+		return train, n
+	}
+	for i, s := range train[:n] {
+		if s.Label != ClassSQLi || !s.IsAttack {
+			continue
+		}
+		w.Scan(s.Payload, morpheme.DefaultConfig())
+		atoms := w.PrimaryAtoms()
+		for j, a := range atoms {
+			if j == 0 || atoms[j-1].Roles&morpheme.RoleParenOpen == 0 || a.Roles&morpheme.RoleProjection == 0 || a.Transform != 0 {
+				continue
+			}
+			head := string(s.Payload[a.RawStart:a.RawEnd])
+			col, table := names[i%len(names)], names[(i+1)%len(names)]
+			left, right := nums[i%len(nums)], nums[(i+1)%len(nums)]
+			for _, test := range []string{"=", "<>"} {
+				pair := func(format string) {
+					pos := s
+					pos.Payload = []byte(fmt.Sprintf(format, left))
+					neg := AuthorizedMorphemeSample{Payload: []byte(fmt.Sprintf(format, col)), GroupKey: s.GroupKey, Label: "other", IsHardNegative: true}
+					train = append(train, pos, neg)
+				}
+				pair(fmt.Sprintf("%s CASE WHEN (%s %%s)%s%s THEN '%s' ELSE '%s' END", head, head, test, left, col, table))
+				pair(fmt.Sprintf("%s %s FROM %s LIMIT %s OFFSET (%s CASE WHEN (%%s%s%s) THEN %s ELSE %s END)", head, col, table, left, head, test, left, left, right))
+			}
+			break
+		}
+	}
+	return train, n
+}
+
 func TestGenerateMorphemeModel(t *testing.T) {
 	samples, n := authorizedContrasts()
 	emitProjection(t, samples, n, islandFeatures, "relationIslandWeights", "morpheme_relation_weights.go")
@@ -608,6 +664,11 @@ func TestGenerateMorphemeModel(t *testing.T) {
 		t.Fatal("missing setting contrasts")
 	}
 	emitProjection(t, samples, n, settingsFeatures, "settingsWeights", "morpheme_settings_weights.go")
+	samples, n = authorizedGuards()
+	if len(samples) == n {
+		t.Fatal("missing guard contrasts")
+	}
+	emitProjection(t, samples, n, guardFeatures, "guardWeights", "morpheme_guard_weights.go")
 }
 
 func emitProjection(t *testing.T, samples []AuthorizedMorphemeSample, n int, project localProjection, name, path string) {

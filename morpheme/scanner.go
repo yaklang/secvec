@@ -69,9 +69,12 @@ func classifyStructuralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
 		if eqFold3(foldBytes, 'm', 'o', 'd') {
 			return RoleKeyword | RoleArithOp, OpMod, true
 		}
+		if eqFold3(foldBytes, 'e', 'n', 'd') {
+			return RoleKeyword | RoleEnd, OpNone, true
+		}
 		if eqFold3(foldBytes, 'f', 'o', 'r') || eqFold3(foldBytes, 'v', 'a', 'r') ||
 			eqFold3(foldBytes, 'l', 'e', 't') || eqFold3(foldBytes, 'n', 'e', 'w') ||
-			eqFold3(foldBytes, 's', 'e', 't') || eqFold3(foldBytes, 'e', 'n', 'd') {
+			eqFold3(foldBytes, 's', 'e', 't') {
 			return RoleKeyword, OpNone, true
 		}
 	case 4:
@@ -87,10 +90,18 @@ func classifyStructuralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
 		if eqFold4(foldBytes, 'f', 'r', 'o', 'm') {
 			return RoleKeyword | RoleSourceClause, OpNone, true
 		}
+		switch {
+		case eqFold4(foldBytes, 'c', 'a', 's', 'e'):
+			return RoleKeyword | RoleChoice, OpNone, true
+		case eqFold4(foldBytes, 'w', 'h', 'e', 'n'):
+			return RoleKeyword | RoleGuard, OpNone, true
+		case eqFold4(foldBytes, 't', 'h', 'e', 'n'):
+			return RoleKeyword | RoleConsequent, OpNone, true
+		case eqFold4(foldBytes, 'e', 'l', 's', 'e'):
+			return RoleKeyword | RoleAlternative, OpNone, true
+		}
 		if eqFold4(foldBytes, 'j', 'o', 'i', 'n') ||
-			eqFold4(foldBytes, 'i', 'n', 't', 'o') || eqFold4(foldBytes, 'c', 'a', 's', 'e') ||
-			eqFold4(foldBytes, 'w', 'h', 'e', 'n') || eqFold4(foldBytes, 't', 'h', 'e', 'n') ||
-			eqFold4(foldBytes, 'e', 'l', 's', 'e') || eqFold4(foldBytes, 'e', 'x', 'e', 'c') ||
+			eqFold4(foldBytes, 'i', 'n', 't', 'o') || eqFold4(foldBytes, 'e', 'x', 'e', 'c') ||
 			eqFold4(foldBytes, 'e', 'v', 'a', 'l') || eqFold4(foldBytes, 'w', 'i', 't', 'h') ||
 			eqFold4(foldBytes, 'd', 'r', 'o', 'p') || eqFold4(foldBytes, 'c', 'a', 's', 't') {
 			return RoleKeyword, OpNone, true

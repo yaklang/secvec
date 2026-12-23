@@ -663,8 +663,14 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 		if sr.depth > 0 && sr.stack[sr.depth-1].itemKind == stkOperand &&
 			(sr.stack[sr.depth-1].roles&RoleIdentifier != 0 || sr.stack[sr.depth-1].compKind == CompMemberAccess) &&
 			atom.Roles&RoleParenOpen != 0 && atom.Roles&RoleTemplateDelim == 0 {
-			callee = true
-			sr.stack[sr.depth-1].roles |= RoleCallableCand
+			if sr.stack[sr.depth-1].roles&RoleGuard != 0 && ln.startsGuard(atom) {
+				// A guard owns a group, not the call's first argument.
+				// The guard token survives on the typed ring.
+				sr.depth--
+			} else {
+				callee = true
+				sr.stack[sr.depth-1].roles |= RoleCallableCand
+			}
 		}
 		if atom.Roles&RoleTemplateDelim != 0 {
 			ln.fragMask |= fragBit(FragEmbeddedLanguageFragment)
@@ -875,6 +881,14 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 	// 7. Value Operands (Numbers, Identifiers, Strings, Booleans, Null)
 	if isValueAtom(&atom) {
 		w.reduceAdjacentClause(laneIdx, atom)
+		// A branch delimiter ends the guard even inside an enclosing
+		// group. Do not let its result arm replace the comparison RHS.
+		if atom.Roles&RoleConsequent != 0 && sr.depth >= 3 && sr.stack[sr.depth-1].itemKind == stkOperand &&
+			sr.stack[sr.depth-2].itemKind == stkOperator && sr.stack[sr.depth-2].roles&RoleCmpOp != 0 {
+			if j := findTopBarrierIndex(sr); j >= 0 {
+				w.reduceStackAbove(laneIdx, j, 1, notifyObservers)
+			}
+		}
 		// Once two operands are adjacent at top level, finish a pending
 		// expression before replacing its RHS with the next prose word.
 		if sr.depth >= 3 && sr.stack[sr.depth-1].itemKind == stkOperand &&

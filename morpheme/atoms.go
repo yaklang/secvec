@@ -172,6 +172,11 @@ const (
 	RoleSourceClause      RoleMask = 1 << 47 // binding to an input relation
 	RoleFilterClause      RoleMask = 1 << 48 // predicate qualifier
 	RoleDollarSigil       RoleMask = 1 << 49 // Retain the actual sigil of a variable token
+	RoleChoice            RoleMask = 1 << 50
+	RoleGuard             RoleMask = 1 << 51
+	RoleConsequent        RoleMask = 1 << 52
+	RoleAlternative       RoleMask = 1 << 53
+	RoleEnd               RoleMask = 1 << 54
 )
 
 // AtomFlags stores compact boolean attributes on an Atom.

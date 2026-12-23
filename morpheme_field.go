@@ -196,6 +196,15 @@ func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
 	if len(x.EffectiveIslands()) == 0 || !hasIslandDomain(v) {
 		return
 	}
+	// A detached choice may explain an existing same-field alert, but
+	// cannot create one. Its comparison owns the exact evidence span.
+	if v[DimPrimSQLDML] > 0 || v[DimPrimSQLFunc] > 0 {
+		if c, ok := x.EffectiveProjectedChoice(); ok && c.Detached && constantGuard(c) {
+			if d := guardDecision(x, c); d.family != "" {
+				return d
+			}
+		}
+	}
 	mv := x.ProjectVector()
 	call := containedCall(x)
 	features := projectIslands(x, &mv, call)

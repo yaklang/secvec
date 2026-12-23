@@ -160,6 +160,11 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		}
 		break
 	}
+	if c, ok := w.EffectiveProjectedChoice(); ok && constantGuard(c) && !c.Detached {
+		if d := guardDecision(w, c); d.recover {
+			return d
+		}
+	}
 	if d := conditionalDecision(w); d.recover {
 		return d
 	}

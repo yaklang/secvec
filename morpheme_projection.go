@@ -436,6 +436,47 @@ func scalarNotation(w *morpheme.Workspace) notation {
 	return notationNone
 }
 
+// A value-dependent report formula and a constant guard can share
+// virtually all token counts. Keep the dependency relation local.
+func guardFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
+	c, ok := w.EffectiveProjectedChoice()
+	return projectGuard(c, ok, mv)
+}
+func projectGuard(c morpheme.ProjectedChoice, ok bool, mv *morpheme.Semantic128) (x [islandDims]float32) {
+	projectCore(x[:], mv)
+	if ok {
+		v := x[coreSemanticDims:]
+		v[0] = 1
+		if c.Nested {
+			v[1] = 1
+		}
+		if c.ScalarInput {
+			v[2] = 1
+		}
+		if constantGuard(c) {
+			v[3] = 1
+		}
+	}
+	return
+}
+
+func constantGuard(c morpheme.ProjectedChoice) bool {
+	return (c.ScalarInput || c.Nested) && (c.Truth == morpheme.TruthConstantTrue || c.Truth == morpheme.TruthConstantFalse)
+}
+
+func guardDecision(w *morpheme.Workspace, c morpheme.ProjectedChoice) islandDecision {
+	mv := w.ProjectContentVector()
+	x := projectGuard(c, true, &mv)
+	if label, p := inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
+		start, end := c.RawStart, c.RawEnd
+		if c.Detached {
+			start, end = c.GuardStart, c.GuardEnd
+		}
+		return islandDecision{start: start, end: end, decoded: c.View != morpheme.ViewRaw, family: label, strength: p, recover: !c.Detached, contextual: true}
+	}
+	return islandDecision{}
+}
+
 // The decoder, grammar and inference head share one set of observations.
 // No input text, aliases or class names enter the linear classifier.
 func predictRelation(w *morpheme.Workspace) (string, float32) {
