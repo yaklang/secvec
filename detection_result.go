@@ -52,7 +52,8 @@ type DetectionField struct {
 }
 
 // DetectionEvidence uses original, half-open byte coordinates. End <=
-// Start means no proven wire interval. Localized denotes a matched chain.
+// Start means no proven wire interval. Localized denotes a matched chain
+// or a bounded expression anchored in one field.
 // Otherwise the range covers a whole field or segment, never a guessed
 // subexpression. Decoded describes the evidence, not the range.
 type DetectionEvidence struct {
@@ -96,6 +97,9 @@ const (
 	AmbiguousContext
 	LimitedSyntax
 	MissingScore
+	// RequiresFieldContext forbids converting an isolated literal into
+	// a blocking decision, including under an explicit score policy.
+	RequiresFieldContext
 )
 
 // ClassConfidence refers only to the winning segment's classifier label.
@@ -113,16 +117,16 @@ type ClassConfidence struct {
 // to infer risk. PolicyViolation contains HTTPContextFlags, separate from
 // protocol anomalies and evidence of an attack.
 type DetectionResult struct {
-	RiskScore         float64              `json:"risk_score"`
-	RiskSource        RiskSource           `json:"risk_source"`
-	AttackProbability *float64             `json:"attack_probability,omitempty"`
-	Confidence        *ClassConfidence     `json:"confidence,omitempty"`
-	Family            string               `json:"family,omitempty"`
-	Attribution       string               `json:"attribution,omitempty"`
-	Evidence          DetectionEvidence    `json:"evidence"`
-	Syntax            *DetectionSyntax     `json:"syntax,omitempty"`
-	Coverage          DetectionCoverage    `json:"coverage"`
-	Uncertainty       DetectionUncertainty `json:"uncertainty"`
+	RiskScore         float64                `json:"risk_score"`
+	RiskSource        RiskSource             `json:"risk_source"`
+	AttackProbability *float64               `json:"attack_probability,omitempty"`
+	Confidence        *ClassConfidence       `json:"confidence,omitempty"`
+	Family            string                 `json:"family,omitempty"`
+	Attribution       string                 `json:"attribution,omitempty"`
+	Evidence          DetectionEvidence      `json:"evidence"`
+	Syntax            *DetectionSyntax       `json:"syntax,omitempty"`
+	Coverage          DetectionCoverage      `json:"coverage"`
+	Uncertainty       DetectionUncertainty   `json:"uncertainty"`
 	Alert             bool                   `json:"alert"`
 	Review            bool                   `json:"review"`
 	ProtocolAnomaly   bool                   `json:"protocol_anomaly"`
@@ -218,6 +222,9 @@ func (r DetectionResult) Recommend(p DetectionPolicy) (Recommendation, error) {
 	}
 	if p.Source != r.RiskSource || r.Uncertainty&MissingScore != 0 || !(r.RiskScore >= 0 && r.RiskScore <= 1) {
 		return review, errors.New("secvec: missing or incompatible risk score")
+	}
+	if r.Uncertainty&RequiresFieldContext != 0 && p.BlockAt > 0 && r.RiskScore >= p.BlockAt {
+		return review, nil
 	}
 	if p.Source == PayloadRankingRisk && r.Uncertainty&LimitedSyntax != 0 {
 		return review, nil

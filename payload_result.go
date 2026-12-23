@@ -73,6 +73,9 @@ func (m *Model) DetectPayloadResult(raw []byte, options PayloadResultOptions) (D
 func (out *DetectionResult) setPayload(r PayloadDetection, err error, syntax *DetectionSyntax) {
 	out.Alert, out.Review = r.Alert, r.Review || err != nil
 	out.SerializedContent = r.SerializedContent
+	if r.ContextRequired {
+		out.Uncertainty |= RequiresFieldContext
+	}
 	out.Coverage.PayloadBytes, out.Coverage.Segments = r.ScannedBytes, r.Segments
 	n := out.Coverage.InputBytes
 	out.Coverage.Complete = err == nil && !r.Incomplete && n > 0 && r.ScannedBytes == n

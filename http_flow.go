@@ -153,7 +153,16 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 	return dst
 }
 
+// A contiguous body fold has a monotone source map. It is never
+// available for compressed, chunked or otherwise transformed requests.
+type httpFoldTrace struct {
+	enabled bool
+	base    int
+	entity  []byte
+	offsets []int32
+}
 type httpRegionBudget struct {
+	fold                                httpFoldTrace
 	framing                             HTTPFramingOptions
 	checkEnvelope, unsupportedLine      bool
 	unfoldFailed                        bool
@@ -1134,6 +1143,11 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		media := screen != nil && len(reqBody) > 0 && (strings.HasPrefix(fd.ContentType, "image/") ||
 			fd.ContentType == "application/octet-stream") && screen.screenMedia(reqBody)
 		if !media && !multipart && !isBinaryRPC && (len(reqBody) >= 4 || screen != nil && len(reqBody) > 0) {
+			if screen != nil && screen.regions != nil && screen.regions.fold.enabled {
+				fold := &screen.regions.fold
+				fold.base = len(rawReq) - len(reqBody)
+				fold.enabled = !reqBodyDecoded && len(reqBody) > 0 && fold.base >= 0 && &rawReq[fold.base] == &reqBody[0]
+			}
 			dec, changed, issue := screen.normalizeCharset(reqBody, fd.ContentType, decodeBytes, screen != nil)
 			if screen != nil && issue != 0 {
 				pBatch.stats.mark(issue)

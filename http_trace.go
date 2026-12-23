@@ -150,6 +150,18 @@ func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 	if t := w.wireTrace; t != nil {
 		raw := b.rawSlices[i]
 		wire := locateField(t.raw, raw, f, m)
+		if f.loc == LocBody && wire.End <= wire.Start && m.island.label != 0 && w.budget.fold.entity != nil {
+			fold := &w.budget.fold
+			field := locateField(fold.entity, raw, f, m)
+			a := &m.island
+			if field.End > field.Start && field.End < len(fold.offsets) && int(a.end) <= field.End-field.Start {
+				left := fold.base + int(fold.offsets[field.Start+int(a.start)])
+				right := fold.base + int(fold.offsets[field.Start+int(a.end)])
+				if left >= 0 && right > left && right <= len(t.raw) && uint64(right) <= uint64(^uint32(0)) {
+					a.start, a.end, a.decoded, a.wire = uint32(left), uint32(right), true, true
+				}
+			}
+		}
 		if s := t.body.HTTPSourceMap; s != nil {
 			s.Fields[i].Wire = wire
 			if f.loc == LocBody {

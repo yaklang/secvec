@@ -76,6 +76,8 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 }
 
 type httpContextState struct {
+	islandAlert          HTTPAttribution
+	islandOverflow       bool
 	evidence             HTTPBehaviorEvidence
 	directive            HTTPBehaviorEvidence
 	navigation           HTTPBehaviorEvidence

@@ -1,0 +1,123 @@
+package secvec
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+
+	"github.com/yaklang/secvec/morpheme"
+)
+
+func TestMorphemeCoreExcludesSketch(t *testing.T) {
+	var v morpheme.Semantic128
+	for i := range v {
+		v[i] = float32(i + 1)
+	}
+	var p PVec2x
+	for i := range p {
+		p[i] = -float32(i + 1)
+	}
+	for _, k := range []MorphemeRepKind{RepSemanticCore, RepFusedCore} {
+		x := ExtractMorphemeRepresentation(k, v, &p)
+		if len(x) != k.Dim() {
+			t.Fatal(len(x))
+		}
+		if k == RepFusedCore {
+			if PVec2x(x[:DimPVec2x]) != p {
+				t.Fatal("legacy prefix changed")
+			}
+			x = x[DimPVec2x:]
+		}
+		if len(x) != 94 || [64]float32(x[:64]) != v.To64() || [30]float32(x[64:]) != [30]float32(v[74:104]) {
+			t.Fatalf("unexpected core projection %v", x)
+		}
+	}
+	w := morpheme.NewWorkspace()
+	w.Scan([]byte("X = 42"), morpheme.DefaultConfig())
+	a := islandFeatures(w, &v)
+	for i := 104; i < len(v); i++ {
+		v[i] = -v[i]
+	}
+	if a != islandFeatures(w, &v) {
+		t.Fatal("sketch leaked into local classifier")
+	}
+}
+
+func TestMorphemePayloadBinding(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const expr = "42' OR 6+5=11"
+	for _, size := range []int{512, 2048, 8192, 16384, 32768} {
+		start := size/2 - len(expr) - 1
+		prefix := strings.Repeat("plain text ", start/11) + strings.Repeat(" ", start%11)
+		end := start + len(expr)
+		b := []byte(prefix + expr + "--" + strings.Repeat(" end text", (size-end-2)/9))
+		b = append(b, bytes.Repeat([]byte(" "), size-len(b))...)
+		r, err := m.DetectPayload(b)
+		if err != nil || !r.Alert || r.Review || r.Incomplete || r.Family != ClassSQLi || r.ScannedBytes != len(b) ||
+			!r.Evidence.Localized || r.Evidence.ByteStart != start || r.Evidence.ByteEnd != end ||
+			r.Evidence.Index < 0 || r.Evidence.Index >= r.Segments {
+			t.Errorf("bytes=%d %+v err=%v", len(b), r, err)
+		}
+	}
+	for _, expr := range []string{"７' ＯＲ ６＋５＝１１", "71' 𝐀𝐍𝐃 30/3=10", "8' O\u200bR 2+8=10", "7'\u0085OR\u008524+2=26"} {
+		b := []byte(expr + "--")
+		r, err := m.DetectPayloadResult(b, PayloadResultOptions{})
+		if err != nil || !r.Alert || r.Family != ClassSQLi || !r.Evidence.Localized || r.Evidence.Start < 0 || r.Evidence.End > len(b) {
+			t.Errorf("input %q: %+v err=%v", expr, r, err)
+		}
+	}
+	var o islandObserver
+	for _, x := range []string{"15=15", "1+1=2", "1e0UNION", "1' normal words 7 OR 1+2=3", "Q4 5+6=11", "format = 8", "photo_022.jpg"} {
+		w := o.read([]byte(x), morpheme.ModePayload)
+		d := islandDecisionFor(w)
+		if d.recover {
+			t.Errorf("uncorroborated island for %q: %+v", x, d)
+		}
+	}
+}
+
+func TestMorphemeScalarNeedsFieldContext(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, x := range []string{"image_001.png", "id", "whoami", "like", "/var/log/app.log", "127.0.0.1", "10.0.2.3", "orders 52-08-94"} {
+		r, err := m.DetectPayloadResult([]byte(x), PayloadResultOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Alert && r.Uncertainty&RequiresFieldContext == 0 {
+			t.Errorf("unqualified scalar %q: %+v", x, r)
+		}
+		if (x == "image_001.png" || x == "orders 52-08-94") && (r.Alert || r.Review) {
+			t.Errorf("business scalar %q: %+v", x, r)
+		}
+		p := DetectionPolicy{Source: PayloadEvidenceRisk, AlertAt: .1, BlockAt: .1}
+		a, err := r.Recommend(p)
+		if err != nil || a.Block {
+			t.Errorf("literal-only block %q: %+v err=%v", x, r, err)
+		}
+	}
+}
+
+func TestMorphemeIncompleteRequiresReview(t *testing.T) {
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := []byte(strings.Repeat("(", 32) + "4+4" + strings.Repeat(")", 32))
+	r, err := m.DetectPayload(b)
+	if err != nil || r.Alert || !r.Incomplete || !r.Review {
+		t.Fatalf("overflow disposition %+v err=%v", r, err)
+	}
+	out, err := m.DetectPayloadResult(b, PayloadResultOptions{})
+	if err != nil || out.Coverage.Complete || !out.Review {
+		t.Fatalf("detached %+v", out)
+	}
+	if a, err := out.Recommend(DetectionPolicy{}); err != nil || a != (Recommendation{Review: true}) {
+		t.Fatalf("recommendation %+v: %v", a, err)
+	}
+}

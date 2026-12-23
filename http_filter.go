@@ -70,6 +70,7 @@ const (
 	HTTPAlertValue        HTTPAlertSource = "value"
 	HTTPAlertScalar       HTTPAlertSource = "scalar"
 	HTTPAlertReview       HTTPAlertSource = "review"
+	HTTPAlertMorpheme     HTTPAlertSource = "morpheme" // bound observation, never independent blocking support
 )
 
 // HTTPAttribution records where the detector decided. Index is the original
@@ -164,6 +165,9 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		out.Alert, out.Review, out.Evidence = true, false, d
 		out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: d.Index, Location: d.Location}
 		w.values.basis = HTTPBasisUnknown
+	}
+	if screen && err == nil {
+		c.finishIslands(&out)
 	}
 	return out, err
 }

@@ -1,0 +1,161 @@
+package secvec
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/morpheme"
+)
+
+// Per worker. This observer consumes the original value once. It never
+// calls DetectPayload, invokes a second Ragel scan or materializes a
+// normalized string. A worker that handles only plain scalars pays no
+// workspace allocation.
+type islandObserver struct{ ws *morpheme.Workspace }
+
+func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Workspace {
+	if o.ws == nil {
+		o.ws = morpheme.NewWorkspace()
+	}
+	w := o.ws
+	cfg := morpheme.DefaultConfig()
+	cfg.Mode = mode
+	cfg.DeclaredOnly = mode != morpheme.ModePayload
+	w.Reset(cfg)
+	w.FeedChunk(raw)
+	if cfg.DeclaredOnly {
+		w.InsertTransportBoundary()
+	}
+	w.Finish()
+	return w
+}
+
+// Admission uses only facts from the existing scan. Segment flags OR
+// together, never operation or field evidence. This permits predicates
+// that straddle a physical document cut.
+type islandGate struct {
+	edge, comparison, numeric, wide, deep, fenced, structured bool
+}
+
+func (g *islandGate) observe(st *ragel.StreamStats) {
+	const edges = 1<<'\'' | 1<<'"' | 1<<')'
+	const cmp = 1<<'=' | 1<<'>' | 1<<'<'
+	mask := st.RawByteMask[0] | st.NormByteMask[0]
+	g.edge = g.edge || mask&edges != 0
+	g.comparison = g.comparison || mask&cmp != 0
+	g.numeric = g.numeric || st.Digits+st.NormDigits > 0
+	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
+	// Percent or JSON escapes can hide an entire nested group from
+	// raw bracket counts. Admit the decoded shape using its existing mask.
+	const openHigh = 1<<('['-64) | 1<<('{'-64)
+	nested := st.HasDecoded && st.NormSymbols >= morpheme.MaxExprStackDepth &&
+		(st.NormByteMask[0]&(1<<'(') != 0 || st.NormByteMask[1]&openHigh != 0)
+	g.deep = g.deep || st.RawMaxBracketNest >= morpheme.MaxExprStackDepth || nested
+	g.fenced = g.fenced || st.HasFences
+	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
+}
+func (g islandGate) predicate() bool {
+	return g.deep || (!g.fenced && ((g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
+		g.wide && g.numeric && g.comparison))
+}
+
+type islandDecision struct {
+	start, end       uint32
+	decoded, recover bool
+	family           string
+	strength         float32
+}
+
+func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
+	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return d
+	}
+	for _, g := range w.EffectiveIslands() {
+		if !boundNumeric(&g) {
+			continue
+		}
+		label, p := predictIsland(w)
+		// A numeric comparison needs a local delimiter edge AND a majority
+		// vote for its family. A bare equation is never an alert.
+		if label == ClassSQLi && p > .5 {
+			return islandDecision{start: min(g.Head.RawStart, g.Binding.EdgeStart), end: g.Head.RawEnd,
+				decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
+		}
+		break
+	}
+	return d
+}
+
+func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpan) {
+	gate := s.islandGate
+	// A chain that locates a sensitive path or an address alone says
+	// nothing about how that literal will be consumed.
+	literal := r.Evidence.DominantChain == s.engine.prog.ChainName(s.engine.ids.pathSensitiveFile) ||
+		r.Evidence.DominantChain == s.engine.prog.ChainName(s.engine.ids.ssrfInternal)
+	scalar := r.Alert && !gate.structured && !gate.comparison && !gate.fenced && (!r.Evidence.Localized || literal) && (r.Source == PayloadFromModel || r.Source == PayloadFromContext) &&
+		(r.Family == ClassSSRF || r.Family == ClassPathTraversal || r.Family == ClassCMDi || r.Family == ClassCodeWebShell || r.Family == ClassSQLi)
+	// A localized payload chain is already its own exact explanation.
+	// Requesting a second explanation could only displace that witness.
+	if r.Alert && r.Evidence.Localized && !scalar {
+		return
+	}
+	if !gate.predicate() && !scalar {
+		return
+	}
+	w := s.ws.islands.read(s.raw, morpheme.ModePayload)
+	if w.Status.HasOverflow() {
+		r.Incomplete, r.Review, r.Alert = true, true, false
+		return
+	}
+	if w.Status.IsIncomplete() || gate.fenced || r.Evidence.InCodeFence || r.HasSerializedContent() {
+		return
+	}
+	if scalar {
+		shape := scalarNotation(w)
+		if shape != notationNone {
+			r.ContextRequired = true
+			if shape == notationNumberList || (shape == notationMember && !r.Evidence.Localized && r.Family == ClassCMDi) {
+				label, p := predictIsland(w)
+				if label == "benign" && p > .5 {
+					r.Alert, r.Risk, r.Source, r.Family = false, 0, PayloadFromContext, ""
+				}
+			}
+			return
+		}
+	}
+	if !gate.predicate() {
+		return
+	}
+	d := islandDecisionFor(w)
+	if !d.recover || d.start >= d.end || int(d.end) > len(s.raw) || r.Alert && r.Family != "" && r.Family != d.family {
+		return
+	}
+	// Never borrow a score, a chain name or a segment index from another
+	// part of the document. A verified local predicate has its own span.
+	idx, at := 0, 0
+	for _, seg := range segments {
+		if int(d.start) < seg.End {
+			if seg.StartsFence || seg.Kind == SegKindHTMLCodeBlock || seg.Kind == SegKindMarkdownFence {
+				return
+			}
+			idx += (int(d.start) - at) / summaryDecodeBytes
+			break
+		}
+		idx += (seg.End - at + summaryDecodeBytes - 1) / summaryDecodeBytes
+		at = seg.End
+	}
+	if idx >= r.Segments {
+		return
+	}
+	r.Alert, r.Review, r.Family = true, false, d.family
+	r.Source = PayloadFromBehavior
+	r.Risk = d.strength
+	r.Evidence = PayloadMatch{Index: idx, ByteStart: int(d.start), ByteEnd: int(d.end), Localized: true, Decoded: d.decoded}
+}
+
+// This is an explanation, not HTTPBehaviorEvidence. It cannot be used as
+// the independent witness required by the shadow blocking policy. Relative
+// offsets are detached before the scanner lane or its input is reused.
+type fieldIsland struct {
+	start, end    uint32
+	label         uint8
+	decoded, wire bool
+}

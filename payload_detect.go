@@ -42,6 +42,9 @@ const (
 // that segment, not the entire document. Use Alert and Family for detections.
 // Risk is evidence strength in [0,1], not a calibrated probability.
 type PayloadDetection struct {
+	// ContextRequired preserves a literal-only observation without
+	// authorizing a block. A consuming route and field role are required.
+	ContextRequired   bool                   `json:"context_required,omitempty"`
 	Alert             bool                   `json:"alert"`
 	Review            bool                   `json:"review"`
 	Incomplete        bool                   `json:"incomplete"`
@@ -109,7 +112,7 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 	return m.detectPayloadUsing(raw, mode, visit, views, structure, nil)
 }
 
-func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace) (PayloadDetection, error) {
+func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace) (decision PayloadDetection, detectErr error) {
 	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
 		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
 		len(m.FeatureWeights) != m.effectiveDim() {
@@ -133,6 +136,12 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 		s.contentMinBytes = 1
 	}
 	defer s.close()
+	segments := s.spans
+	defer func() {
+		if detectErr == nil && !decision.Incomplete {
+			s.finishIslands(&decision, segments)
+		}
+	}()
 	if structure != nil {
 		var err error
 		if structure.whole != nil {
@@ -248,6 +257,7 @@ type payloadStream struct {
 	contentMinBytes int
 	sum             segmentSummary
 	pre             payloadCues
+	islandGate      islandGate
 	vector          PVec2x
 	err             error
 }
@@ -347,6 +357,7 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 		s.err = errors.New("secvec: segment scan incomplete")
 		return part, 0, false
 	}
+	s.islandGate.observe(&ws.sc.Stats)
 	initial = s.ctx
 	s.bytes, s.offset, s.ctx = b, part.End, next
 	return part, initial, true

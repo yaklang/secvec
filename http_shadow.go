@@ -80,8 +80,9 @@ const (
 
 // HTTPShadowDecision owns its data. No field names, URLs, payloads or
 // workspace references are included. Index is meaningful only with Location,
-// Rank is one-based or zero outside top K. Family describes a behavior, not
-// an inferred class for an unattributed alert. Empty means unknown.
+// Rank is one-based or zero outside top K. Family describes a behavior or
+// a same-field attributed island. Empty means unknown. An explanation
+// alone cannot supply the independent policy witnesses.
 // Scores are model outputs, not deployment probabilities. A missing score
 // must never enter a calibration calculation as a zero.
 type HTTPShadowDecision struct {
@@ -167,6 +168,10 @@ func (d *HTTPDetector) ShadowInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 	}
 	if r.Alert {
 		s.corroborate(&r, w, d.filter, opts.Scores)
+		// Explanation must not influence independent corroboration.
+		if s.Family == "" {
+			s.Family = w.attributedIsland(&r).family()
+		}
 	} else {
 		s.Reasons |= HTTPNoAlert
 	}

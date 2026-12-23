@@ -57,8 +57,12 @@ func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxB
 	}
 	if len(body) <= maxBytes && hasMathAlphanumericPair(body) {
 		out := pb.decodeSpace(len(body))
-		dec, _, folds := foldMathAlphanumericSlice(body, out[:0], nil, false)
+		trace := pb != nil && pb.regions != nil && pb.regions.fold.enabled && pb.regions.fold.base > 0
+		dec, offsets, folds := foldMathAlphanumericSlice(body, out[:0], nil, trace)
 		if folds >= 2 {
+			if trace {
+				pb.regions.fold.entity, pb.regions.fold.offsets = dec, offsets
+			}
 			return dec, true, 0
 		}
 	}

@@ -1,0 +1,140 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func islandRequest(t *testing.T, mode, value string) ([]byte, []byte) {
+	t.Helper()
+	x := url.QueryEscape(value)
+	input := "a=other&v=" + x + "&b=neutral"
+	switch mode {
+	case "http":
+		input = "GET /orders?" + input + " HTTP/1.1\r\nHost: example.test\r\n\r\n"
+	case "json":
+		j, err := json.Marshal(value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		x = string(j[1 : len(j)-1])
+		input = "{\"a\":\"other\",\"v\":" + string(j) + ",\"b\":\"neutral\"}"
+	}
+	b, err := FrameModeBytes(mode, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, []byte(x)
+}
+
+func TestMorphemeHTTPFieldOffsets(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expr := range []string{"42' OR 6+5=11", "７' ＯＲ ６＋５＝１１", "71' 𝐀𝐍𝐃 30/3=10", "7'\u0085OR\u008524+2=26",
+		"8' O\u200bR 2+8=10", "8'/**/OR/**/42-7=35", "7' AND -23 < -19", "42' OR 0x10=16", "4' OR (2+4)=(8-2)",
+		"73' OR 12345678909876543212345678 = 12345678909876543212345678"} {
+		for _, mode := range []string{"query", "form", "json", "http"} {
+			b, wire := islandRequest(t, mode, expr+"--")
+			at := bytes.Index(b, wire)
+			r, sh, res, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			e := res.Evidence
+			if err != nil || !r.Alert || r.Review || r.Incomplete || res.Family != ClassSQLi || sh.Family != ClassSQLi ||
+				!e.Localized || e.Field == nil || e.Field.Component != "value" || at < 0 || e.Start != at || e.End != at+len(wire)-2 ||
+				(sh.WouldBlock() && r.Attribution.Source == HTTPAlertMorpheme) {
+				t.Errorf("%q via %s alert=%t source=%v family=%s/%s evidence=%+v wanted [%d,%d) action=%s err=%v", expr, mode, r.Alert, r.Attribution, res.Family, sh.Family, e, at, at+len(wire)-2, sh.Action, err)
+			}
+			// These views read the same detector output, not a separate replay or
+			// a synthetic shadow threshold.
+			res2, err := d.DetectResultInto(b, cfg, nil, w, HTTPInputComplete)
+			if err != nil || res2.Family != res.Family || res2.Evidence.Start != e.Start || res2.Evidence.End != e.End || res2.Alert != res.Alert {
+				t.Errorf("result parity %s: %+v", mode, res2)
+			}
+		}
+	}
+}
+
+func TestMorphemeHTTPLongLocalBinding(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const expr = "42' OR 6+5=11"
+	for _, size := range []int{512, 2048, 8192, 16384, 32768} {
+		start := size/2 - len(expr) - 1
+		prefix := strings.Repeat("plain text ", start/11) + strings.Repeat(" ", start%11)
+		v := prefix + expr + "--" + strings.Repeat(" end text", (size-start-len(expr)-2)/9)
+		for _, mode := range []string{"query", "form", "json", "http"} {
+			b, _ := islandRequest(t, mode, v)
+			want := expr
+			if mode != "json" {
+				want = url.QueryEscape(expr)
+			}
+			pos := bytes.Index(b, []byte(want))
+			r, sh, z, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			if err != nil || !r.Alert || r.Review || r.Incomplete || z.Family != ClassSQLi || !z.Evidence.Localized || pos < 0 ||
+				z.Evidence.Start != pos || z.Evidence.End != pos+len(want) || sh.WouldBlock() && r.Attribution.Source == HTTPAlertMorpheme {
+				t.Errorf("%d bytes via %s: %v %+v [%d,%d) err=%v", len(v), mode, r.Attribution, z.Evidence, pos, pos+len(want), err)
+			}
+		}
+	}
+}
+
+func TestMorphemeHTTPTransportAndReview(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "json", "http"} {
+		b, _ := islandRequest(t, mode, strings.Repeat("(", 32)+"4+4"+strings.Repeat(")", 32))
+		r, sh, z, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || !r.Incomplete || !r.Review || r.Alert || sh.WouldBlock() || sh.Action != HTTPReview || sh.Status&HTTPStatusIncomplete == 0 ||
+			!z.Review || z.Coverage.Complete {
+			t.Fatalf("%s: incomplete=%t review=%t shadow=%+v err=%v", mode, r.Incomplete, r.Review, sh, err)
+		}
+	}
+	const body = "GET /?a=42%27&b=2%2B2%3D4 HTTP/1.1\r\nHost: example.test\r\n"
+	for _, header := range []string{"User-Agent", "Referer", "Accept", "Cookie", "X-Other"} {
+		b := []byte(body + header + ": " + strings.Repeat("(", 32) + "4+4" + strings.Repeat(")", 32) + "\r\n\r\n")
+		r, sh, _, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || r.Attribution.Source == HTTPAlertMorpheme || r.Incomplete || sh.WouldBlock() {
+			t.Errorf("protocol isolation %s: %+v %v", header, sh, err)
+		}
+	}
+	for _, input := range []string{"a=42%27+OR+2%2B&b=2%3D4--", "a=1%27&b=OR+2%3D2", "a=1%2B&b=2%3D3", "same=image_001.png&data=123"} {
+		b, err := FrameModeBytes("query", input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, sh, _, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || r.Attribution.Source == HTTPAlertMorpheme || r.Incomplete || w.attributedIsland(&r).label != 0 {
+			t.Errorf("field isolation: %+v %v", sh, err)
+		}
+		// The existing request forest may pool siblings. Its behavior and
+		// value witnesses, unlike the request score, must survive isolation.
+		if sh.WouldBlock() {
+			parts := strings.Split(input, "&")
+			if sh.Source != HTTPAlertBehavior || uint(sh.Index) >= uint(len(parts)) {
+				t.Fatalf("unattributed corroboration: %+v", sh)
+			}
+			one, err := FrameModeBytes("query", parts[sh.Index])
+			if err != nil {
+				t.Fatal(err)
+			}
+			single, alone, _, err := d.ShadowResultInto(one, cfg, nil, w, HTTPInputComplete)
+			if err != nil || !single.Alert || alone.Source != sh.Source || alone.Behavior != sh.Behavior ||
+				alone.Index != 0 || alone.Family != sh.Family || !alone.ValueHigh || alone.ValueScore != sh.ValueScore {
+				t.Errorf("unsupported cross-field evidence: together=%+v alone=%+v err=%v", sh, alone, err)
+			}
+		}
+	}
+}

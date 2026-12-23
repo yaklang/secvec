@@ -302,6 +302,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	b := &w.frame.batch
 	b.regions, b.views = &w.budget, &w.views
+	w.budget.fold.enabled = w.wireTrace == &w.resultTrace
 	if t := w.wireTrace; t != nil && t.body.HTTPSourceMap != nil {
 		w.budget.source = &t.body
 	}
@@ -469,6 +470,7 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 		r.bulkHeld = false
 	}
 	w.budget.source = nil
+	w.budget.fold = httpFoldTrace{}
 	w.budget.timingHost = nil
 	b := &w.frame.batch
 	clear(b.rawSlices)
@@ -1068,6 +1070,7 @@ func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStat
 			w.captureBehavior(index, w.embed.sc, v)
 		}
 		meta := &w.views.fields[index]
+		w.observeIsland(index, f, meta, st, v)
 		if meta.argument == ragel.SyntaxJSON {
 			meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
 		}

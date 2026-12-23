@@ -177,6 +177,7 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 			}
 			break
 		}
+		w.refineIsland(&out, r, span)
 		// Both optional records belong to the result. Neither points
 		// into a scanner slot or another caller's writable observation.
 		if syntax.present {

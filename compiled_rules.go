@@ -413,6 +413,7 @@ type payloadRulesEngine struct {
 func (e *payloadRulesEngine) http() *httpRules { return e.httpOnce() }
 
 type embedWorkspace struct {
+	islands      islandObserver
 	sc           *ragel.Scratch
 	cv           canonicalView
 	docOuterJSON bool

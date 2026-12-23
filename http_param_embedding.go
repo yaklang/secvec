@@ -194,6 +194,7 @@ const (
 )
 
 type httpFieldMeta struct {
+	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool
 	dotQuote, privateSyntax, unfolded              bool
 	fileContent, fastScalar, terminalCommand       bool
