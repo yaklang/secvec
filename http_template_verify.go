@@ -249,6 +249,13 @@ func isSafeJSONUnicodeCodepoint(cp uint16) bool {
 }
 
 func unescapeJSONFieldView(raw []byte, dst []byte) ([]byte, bool) {
+	return decodeJSONField(raw, dst, true)
+}
+
+// Benign proofs reject escapes that can introduce identifiers or
+// change quoting. A positive grammar may consume the literal spelling
+// of that same field. Never use the latter to suppress a decision.
+func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
 	if cap(dst) < len(raw) {
 		if len(raw) > 16384 {
 			return nil, false
@@ -280,7 +287,7 @@ func unescapeJSONFieldView(raw []byte, dst []byte) ([]byte, bool) {
 			hi := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
 			lo := (decodeHexNibble(raw[i+3]) << 4) | decodeHexNibble(raw[i+4])
 			cp := (uint16(hi) << 8) | uint16(lo)
-			if !isSafeJSONUnicodeCodepoint(cp) {
+			if !isSafeJSONUnicodeCodepoint(cp) && (benign || cp < 0x20 || cp > 0x7e) {
 				return nil, false
 			}
 			dst = utf8.AppendRune(dst, rune(cp))

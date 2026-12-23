@@ -65,3 +65,22 @@ func TestBrowserScalarAcrossCarriers(t *testing.T) {
 		}
 	}
 }
+
+func TestScalarProofStorage(t *testing.T) {
+	samples := [][]byte{[]byte(`<base href=\"https://example.invalid/\">`), []byte(`panel.innerHTML = location.\u0068ash`), []byte(`sh -c \"pwd\"`)}
+	for _, raw := range samples {
+		if got := escapedJSONProof(raw); got.family == "" {
+			t.Fatalf("missing evidence for %q", raw)
+		}
+	}
+	if _, ok := unescapeJSONFieldView(samples[1], nil); ok {
+		t.Fatal("ambiguous escaped name trusted by a benign proof")
+	}
+	if n := testing.AllocsPerRun(100, func() {
+		for _, raw := range samples {
+			escapedJSONProof(raw)
+		}
+	}); n != 0 {
+		t.Fatalf("per-field heap allocation: %g", n)
+	}
+}

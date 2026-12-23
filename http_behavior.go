@@ -425,7 +425,7 @@ func escapedJSONProof(raw []byte) scalarProof {
 		return scalarProof{}
 	}
 	var buf [maxProofBytes]byte
-	b, ok := unescapeJSONFieldView(raw, buf[:0])
+	b, ok := decodeJSONField(raw, buf[:0], false)
 	if !ok || len(b) >= len(raw) {
 		return scalarProof{}
 	}

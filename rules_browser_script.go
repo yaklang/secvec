@@ -1,0 +1,347 @@
+package secvec
+
+import "bytes"
+
+// Compact snippets only. Retain byte ranges and matched delimiters so
+// a sink can inspect its own argument, not every source in the field.
+// Quotes are opaque tokens. A comment is a boundary, not string glue.
+type browserToken struct {
+	from, to    uint16
+	kind, match byte
+}
+
+const (
+	jsIdent byte = iota + 1
+	jsNumber
+	jsString
+	jsAppend
+	jsArrow
+	jsCompare
+)
+
+type browserCode struct {
+	b []byte
+	t [96]browserToken
+	n int
+}
+
+func (p *browserCode) lex() bool {
+	var stack [16]byte
+	depth := 0
+	b := p.b
+	p.n = 0
+	for i := 0; i < len(b); {
+		a, c := i, b[i]
+		i++
+		switch {
+		case trimWSLUT[c]:
+			continue
+		case c == '/' && i < len(b) && b[i] == '*':
+			end := bytes.Index(b[i+1:], []byte("*/"))
+			if end < 0 {
+				return false
+			}
+			i += end + 3
+			continue
+		case c == '/' && i < len(b) && b[i] == '/':
+			end := bytes.IndexByte(b[i+1:], '\n')
+			if end < 0 {
+				return depth == 0 && p.n > 0
+			}
+			i += end + 2
+			continue
+		}
+		if p.n == len(p.t) {
+			return false
+		}
+		m := byte(0)
+		switch {
+		case c == '\'' || c == '"' || c == 0x60:
+			for i < len(b) && b[i] != c {
+				if b[i] == '\\' {
+					i++
+				} else if (b[i] == '\n' || b[i] == '\r') && c != 0x60 {
+					return false
+				}
+				i++
+			}
+			if i >= len(b) {
+				return false
+			}
+			i++
+			c = jsString
+		case isASCIIAlphaByte(c) || c == '_' || c == '$':
+			for i < len(b) && (sqlNameByte(b[i]) || b[i] == '$') {
+				i++
+			}
+			c = jsIdent
+		case jsonDigit(c):
+			for i < len(b) && jsonDigit(b[i]) {
+				i++
+			}
+			c = jsNumber
+		case c == '(' || c == '[' || c == '{':
+			if depth == len(stack) {
+				return false
+			}
+			stack[depth] = byte(p.n)
+			depth++
+		case c == ')' || c == ']' || c == '}':
+			if depth == 0 {
+				return false
+			}
+			depth--
+			m = stack[depth]
+			d := p.t[m].kind
+			if c == ')' && d != '(' || c == ']' && d != '[' || c == '}' && d != '{' {
+				return false
+			}
+			p.t[m].match = byte(p.n)
+		case c == '+' && i < len(b) && b[i] == '=':
+			c = jsAppend
+			i++
+		case c == '=' && i < len(b) && b[i] == '>':
+			c = jsArrow
+			i++
+		case (c == '=' || c == '!') && i < len(b) && b[i] == '=':
+			c = jsCompare
+			i++
+			if i < len(b) && b[i] == '=' {
+				i++
+			}
+		case c < 33 || c > 126 || c == '\\' || c == '/':
+			return false
+		}
+		p.t[p.n] = browserToken{uint16(a), uint16(i), c, m}
+		p.n++
+	}
+	return depth == 0 && p.n > 0
+}
+
+func (p *browserCode) kind(i int) byte {
+	if i < 0 || i >= p.n {
+		return 0
+	}
+	return p.t[i].kind
+}
+
+func (p *browserCode) text(i int) []byte {
+	if i < 0 || i >= p.n {
+		return nil
+	}
+	t := p.t[i]
+	if t.kind == jsString {
+		return p.b[t.from+1 : t.to-1]
+	}
+	return p.b[t.from:t.to]
+}
+
+func (p *browserCode) word(i int, w string) bool {
+	return p.kind(i) == jsIdent && eqFoldASCII(p.text(i), w)
+}
+
+func (p *browserCode) property(i int, obj, name string) bool {
+	return p.word(i, obj) && p.kind(i+1) == '.' && p.word(i+2, name)
+}
+
+// Locate a single expression in its enclosing argument or statement.
+// Nested calls are part of the value, not independent arguments.
+func (p *browserCode) end(i int) int {
+	for ; i < p.n; i++ {
+		switch p.kind(i) {
+		case ';', ',', ')', '}', ']':
+			return i
+		case '(', '{', '[':
+			i = int(p.t[i].match)
+		}
+	}
+	return i
+}
+
+// Bind the callback's formal parameter before accepting a .data access.
+// In particular, a local object named "data" is not a message source.
+func (p *browserCode) messageParameter() (param, from, to int) {
+	i := 0
+	if p.word(0, "window") && p.kind(1) == '.' {
+		i = 2
+	}
+	switch {
+	case p.word(i, "onmessage") && p.kind(i+1) == '=':
+		i += 2
+	case p.word(i, "addEventListener") && p.kind(i+1) == '(' && p.kind(i+2) == jsString && eqFoldASCII(p.text(i+2), "message") && p.kind(i+3) == ',':
+		i += 4
+	default:
+		return -1, 0, 0
+	}
+	fn := p.word(i, "function")
+	if fn {
+		i++
+	}
+	if p.kind(i) == '(' && p.kind(i+1) == jsIdent && p.kind(i+2) == ')' {
+		param = i + 1
+		i += 3
+	} else if !fn && p.kind(i) == jsIdent {
+		param = i
+		i++
+	} else {
+		return -1, 0, 0
+	}
+	if !fn {
+		if p.kind(i) != jsArrow {
+			return -1, 0, 0
+		}
+		i++
+	}
+	if p.kind(i) == '{' {
+		return param, i + 1, int(p.t[i].match)
+	}
+	if fn {
+		return -1, 0, 0
+	}
+	return param, i, p.end(i)
+}
+
+func (p *browserCode) input(a, z, param int) bool {
+	for i := a; i < z; i++ {
+		if p.kind(i) != jsIdent {
+			continue
+		}
+		if p.word(i, "sanitize") || p.word(i, "encodeURI") || p.word(i, "encodeURIComponent") || p.word(i, "escape") || p.word(i, "createHTML") {
+			return false
+		}
+		if i+2 >= z || p.kind(i+1) != '.' {
+			continue
+		}
+		if param >= 0 && p.word(i+2, "data") && bytes.Equal(p.text(param), p.text(i)) {
+			return true
+		}
+		if p.kind(i-1) == '.' && !p.word(i-2, "window") && !p.word(i-2, "document") {
+			continue
+		}
+		if p.word(i, "location") && (p.word(i+2, "hash") || p.word(i+2, "search") || p.word(i+2, "href")) ||
+			p.word(i, "document") && (p.word(i+2, "cookie") || p.word(i+2, "referrer") || p.word(i+2, "URL") || p.word(i+2, "body") && i+4 < z && p.kind(i+3) == '.' && p.word(i+4, "innerText")) ||
+			p.word(i, "window") && p.word(i+2, "name") ||
+			(p.word(i, "localStorage") || p.word(i, "sessionStorage")) && p.word(i+2, "getItem") && p.kind(i+3) == '(' ||
+			(p.word(i, "searchParams") || p.word(i, "URLSearchParams")) && p.word(i+2, "get") && p.kind(i+3) == '(' {
+			return true
+		}
+	}
+	return false
+}
+
+// Join dynamic HTML templates only within the same expression. An
+// ordinary string, identifier or read of a DOM property is insufficient.
+func (p *browserCode) composed(a, z int, markup bool) bool {
+	if a >= z {
+		return false
+	}
+	var literal, dynamic, join bool
+	for i := a; i < z; i++ {
+		switch p.kind(i) {
+		case jsString:
+			t := p.text(i)
+			if len(t) > 0 && (!markup || bytes.IndexByte(t, '<') >= 0) {
+				literal = true
+			}
+		case jsIdent:
+			if p.kind(i+1) == '(' {
+				return false
+			}
+			dynamic = true
+		case '+':
+			join = true
+		}
+	}
+	return literal && dynamic && join
+}
+
+func (p *browserCode) flow() string {
+	param, a, z := p.messageParameter()
+	if param < 0 {
+		a, z = 0, p.n
+	}
+	for i := a; i < z; i++ {
+		if p.kind(i) != jsIdent {
+			continue
+		}
+		// A receiver is required for a DOM destination. Do not promote
+		// textContent, a dictionary key, a comparison, or a property read.
+		if (p.kind(i+1) == '=' || p.kind(i+1) == jsAppend) && i+2 < z {
+			j := p.end(i + 2)
+			if p.kind(i-1) == '.' && (p.word(i, "innerHTML") || p.word(i, "outerHTML") || p.word(i, "srcdoc")) &&
+				(p.input(i+2, j, param) || p.composed(i+2, j, true)) {
+				return "browser_html_assignment"
+			}
+			if (p.word(i, "location") || p.property(i-2, "location", "href")) && p.input(i+2, j, param) {
+				return "browser_navigation"
+			}
+		}
+		if p.kind(i+1) != '(' {
+			continue
+		}
+		start, stop := i+2, int(p.t[i+1].match)
+		if start >= stop || stop > z {
+			continue
+		}
+		end := p.end(start)
+		switch {
+		case p.kind(i-1) == '.' && p.word(i, "insertAdjacentHTML") && end < stop:
+			if p.input(end+1, stop, param) || p.composed(end+1, stop, true) {
+				return "browser_html_insertion"
+			}
+		case p.property(i-2, "document", "write") || p.property(i-2, "document", "writeln"):
+			if p.input(start, end, param) || p.composed(start, end, true) {
+				return "browser_document_write"
+			}
+		case p.property(i-2, "location", "assign") || p.property(i-2, "location", "replace"):
+			if p.input(start, end, param) {
+				return "browser_navigation"
+			}
+		case p.word(i, "eval") || p.word(i, "settimeout") || p.word(i, "setinterval") || p.word(i, "Function") && p.word(i-1, "new"):
+			if p.input(start, end, param) || p.composed(start, end, false) {
+				return "browser_dynamic_code"
+			}
+		case p.word(i, "postMessage") && end+2 == stop && p.kind(end+1) == jsString && string(p.text(end+1)) == "*":
+			if p.input(start, end, param) {
+				return "browser_wildcard_message"
+			}
+		}
+	}
+	return ""
+}
+
+func browserExpression(b []byte) string {
+	if len(b) > 768 || len(b) < 9 {
+		return ""
+	}
+	callback := b[0] == '?'
+	if callback {
+		k, v, ok := bytes.Cut(b[1:], []byte("="))
+		if !ok || !eqFoldASCII(k, "callback") && !eqFoldASCII(k, "jsonp") {
+			return ""
+		}
+		b = v
+	}
+	if len(b) == 0 || !isASCIIAlphaByte(b[0]) && b[0] != '$' && b[0] != '_' {
+		return ""
+	}
+	if bytes.IndexByte(b, '(') < 0 && bytes.IndexByte(b, '=') < 0 && !callback {
+		return ""
+	}
+	p := browserCode{b: b}
+	if !p.lex() {
+		return ""
+	}
+	if callback {
+		if p.property(0, "object", "prototype") || p.property(0, "window", "name") && p.n == 3 {
+			return "callback_property"
+		}
+		if p.input(0, p.n, -1) && (bytes.IndexByte(b, '(') >= 0 || p.kind(1) == '.' && p.kind(3) == '=') {
+			return "callback_expression"
+		}
+		if p.kind(1) == ';' && p.kind(2) == jsIdent && p.kind(3) == '(' {
+			return "callback_statement"
+		}
+	}
+	return p.flow()
+}

@@ -82,34 +82,33 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 			}
 			val, b = b[:j], b[j:]
 		}
-		var slot *[]byte
+		var prior []byte
+		var destination bool
 		switch {
 		case eqFoldASCII(k, "id"):
-			slot = &t.id
+			prior, t.id = t.id, val
 		case eqFoldASCII(k, "name"):
-			slot = &t.alias
+			prior, t.alias = t.alias, val
 		case eqFoldASCII(k, "rel"):
-			slot = &t.rel
+			prior, t.rel = t.rel, val
 		case eqFoldASCII(k, "as") && eqFoldASCII(t.name, "link"), eqFoldASCII(k, "type") && !eqFoldASCII(t.name, "link"):
-			slot = &t.kind
+			prior, t.kind = t.kind, val
 		case eqFoldASCII(k, "sandbox") && eqFoldASCII(t.name, "iframe"), eqFoldASCII(k, "allowscriptaccess"):
-			slot = &t.policy
+			prior, t.policy = t.policy, val
 		case eqFoldASCII(k, "style"):
-			slot = &t.style
+			prior, t.style = t.style, val
 		case eqFoldASCII(k, "href") && (eqFoldASCII(t.name, "base") || eqFoldASCII(t.name, "a") || eqFoldASCII(t.name, "link")),
 			eqFoldASCII(k, "action") && eqFoldASCII(t.name, "form"), eqFoldASCII(k, "formaction") && eqFoldASCII(t.name, "button"),
 			eqFoldASCII(k, "data") && eqFoldASCII(t.name, "object"), eqFoldASCII(k, "value") && eqFoldASCII(t.name, "input"),
 			eqFoldASCII(k, "src") && (eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "iframe") || eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "video")):
-			slot = &t.dest
+			destination = true
+			prior, t.dest = t.dest, val
 		}
-		if slot != nil {
-			if *slot != nil {
-				return
-			}
-			*slot = val
+		if prior != nil {
+			return
 		}
 		if t.openValue {
-			return t, nil, slot == &t.dest
+			return t, nil, destination
 		}
 	}
 	return
@@ -310,5 +309,5 @@ func browserScalar(b []byte) string {
 	if b[0] == '<' {
 		return browserFragment(b)
 	}
-	return ""
+	return browserExpression(b)
 }
