@@ -17,38 +17,15 @@ func headerTransitionCandidate(c *ragel.ActionCtx) bool {
 	if c.Track() == ragel.TrackDecoded {
 		m = &c.Stats().NormByteMask
 	}
-	return m[0]&(1<<':') != 0 && (m[0]&(1<<'\n'|1<<'\r') != 0 || m[3]&(1<<(0xc2&63)|1<<(0xe2&63)) != 0)
+	return m[0]&(1<<':') != 0 && (m[0]&(1<<'\n'|1<<'\r'|1<<'\v'|1<<'\f') != 0 || m[3]&(1<<(0xc2&63)|1<<(0xe2&63)) != 0)
 }
 
 func headerTransition(b []byte) bool {
 	if len(b) < 5 || len(b) > 512 {
 		return false
 	}
-	// Only compact tokens and assignments are possible predecessors.
-	// Header lists, file summaries and prose have their own grammars.
-	i := 0
-	for i < len(b) && i <= 128 {
-		c := b[i]
-		if sqlNameByte(c) || c == '-' || c == '.' || c == '~' || c == '/' || c == '@' || c == '=' || c == '+' || c == '?' {
-			i++
-			continue
-		}
-		break
-	}
-	if i > 128 || i == len(b) {
-		return false
-	}
-	rest := b[i:]
-	switch {
-	case operandStarts(rest, "\r\n"):
-		rest = rest[2:]
-	case rest[0] == '\n' || rest[0] == '\r':
-		rest = rest[1:]
-	case operandStarts(rest, "\u0085"):
-		rest = rest[2:]
-	case operandStarts(rest, "\u2028") || operandStarts(rest, "\u2029"):
-		rest = rest[3:]
-	default:
+	rest, ok := afterHeaderBreak(b)
+	if !ok {
 		return false
 	}
 	name, val, ok := takeOperand(rest, ':')
@@ -73,6 +50,48 @@ func headerTransition(b []byte) bool {
 		}
 	}
 	return true
+}
+
+// A literal HTTP or email header list already has legitimate line
+// boundaries. A different separator *inside* one header value can
+// nevertheless create a new field under a Unicode line reader.
+func afterHeaderBreak(b []byte) ([]byte, bool) {
+	header := false
+	for i := 0; i < len(b) && i <= 128; i++ {
+		c := b[i]
+		switch {
+		case c == '\r' || c == '\n':
+			if header {
+				return nil, false
+			}
+			if c == '\r' && i+1 < len(b) && b[i+1] == '\n' {
+				i++
+			}
+			return b[i+1:], true
+		case c == '\v' || c == '\f':
+			return b[i+1:], true
+		case c >= 0x80:
+			switch {
+			case operandStarts(b[i:], "\u0085"):
+				return b[i+2:], true
+			case operandStarts(b[i:], "\u2028"), operandStarts(b[i:], "\u2029"):
+				return b[i+3:], true
+			}
+			return nil, false
+		case c == ':' && !header:
+			if !headerTransitionName(b[:i]) {
+				return nil, false
+			}
+			header = true
+		case header:
+			if c < ' ' && c != '\t' || c == 127 {
+				return nil, false
+			}
+		case !(sqlNameByte(c) || c == '-' || c == '.' || c == '~' || c == '/' || c == '@' || c == '=' || c == '+' || c == '?'):
+			return nil, false
+		}
+	}
+	return nil, false
 }
 
 func headerTransitionName(name []byte) bool {
