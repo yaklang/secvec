@@ -182,7 +182,8 @@ func (a *launchArgs) match(b []byte) bool {
 		return eq(0, "query") && (n == 2 || n == 4 && eq(2, "/v") && nativeName(words[3])) ||
 			eq(0, "add") && (n == 6 || n == 7 && eq(6, "/f")) && eq(2, "/v") && nativeName(words[3]) && eq(4, "/d") && len(words[5]) > 0
 	case "wmic":
-		if n != 3 || !(eq(0, "os") || eq(0, "process") || eq(0, "service") || eq(0, "computersystem")) {
+		if n != 3 || !(eq(0, "os") || eq(0, "process") || eq(0, "service") || eq(0, "computersystem") ||
+			eq(0, "useraccount") || eq(0, "group") || eq(0, "logicaldisk") || eq(0, "share") || eq(0, "qfe")) {
 			return false
 		}
 		return eq(1, "get") && (nativeName(words[2]) || remoteOption(words[2], "/format:", ".xsl")) || eq(1, "list") && (eq(2, "brief") || eq(2, "full"))

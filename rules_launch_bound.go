@@ -7,6 +7,27 @@ func boundProgram(b []byte) bool {
 	type binding struct{ key, part []byte }
 	var defs [3]binding
 	n := 0
+	// A leading field-separator setting has its own role. Never
+	// substitute it into the executable name or skip other assignments.
+	if operandStarts(b, "IFS=") {
+		sep, tail, ok := takeOperand(b[4:], ';')
+		if !ok || len(sep) == 0 || len(sep) > 8 {
+			return false
+		}
+		if sep[0] == '$' {
+			sep = sep[1:]
+		}
+		sep = unquoteOperand(sep)
+		if len(sep) == 0 {
+			return false
+		}
+		for _, c := range sep {
+			if c != ':' && c != ',' && !trimWSLUT[c] {
+				return false
+			}
+		}
+		b = trimScalar(tail)
+	}
 	for len(b) > 0 && b[0] != '$' {
 		if operandStarts(b, "eval ") || operandStarts(b, "eval\t") {
 			b = trimScalar(b[5:])

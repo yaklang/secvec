@@ -33,6 +33,11 @@ func scalarProduct(b []byte) bool {
 }
 
 func scalarCue(b []byte, m *[4]uint64) bool {
+	if len(b) >= 6 && len(b) <= 512 && m[0]&(1<<' '|1<<'\t') != 0 &&
+		(m[0]&(1<<'>'|1<<';'|1<<'\''|1<<'"') != 0 || m[1]&(1<<('^'&63)|1<<('|'&63)) != 0 ||
+			(b[2] == ' ' || b[2] == '\t') && (string(b[:2]) == "mv" || string(b[:2]) == "cp" || string(b[:2]) == "dd")) {
+		return true
+	}
 	if len(b) >= 8 && len(b) <= maxProofBytes && (b[0] == '{' || b[0] == '[') && m[0]&(1<<':'|1<<'"') == 1<<':'|1<<'"' {
 		return true
 	}
@@ -154,6 +159,9 @@ func nativeProgramPath(b []byte) bool {
 }
 
 func proveScalar(b []byte) scalarProof {
+	if linkedCommand(b) {
+		return scalarProof{ClassCMDi, "linked_command"}
+	}
 	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
 		return scalarProof{ClassCMDi, "execution_option"}
 	}

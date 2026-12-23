@@ -1,0 +1,155 @@
+package secvec
+
+// Only accept one transition between two complete productions. In
+// particular a final word, a path or a naked status label is not a pipe.
+func linkedCommand(b []byte) bool {
+	if len(b) < 6 || len(b) > 512 {
+		return false
+	}
+	op, args := programWord(b)
+	if len(op) == 0 {
+		return false
+	}
+	switch string(programBase(op)) {
+	case "set":
+		flag, positional := programWord(args)
+		cmd, slot, ok := takeOperand(positional, ';')
+		if !ok || string(flag) != "--" || !shellOperation(trimScalar(cmd)) {
+			return false
+		}
+		switch string(trimScalar(slot)) {
+		case "$@", "\"$@\"", "$1", "\"$1\"":
+			return true
+		}
+		return false
+	case "eval":
+		return completeLaunchBytes(unquoteOperand(args))
+	case "mv", "cp", "dd":
+		return stagedMutation(b)
+	case "cat":
+		return assembledFile(args)
+	case "wget":
+		return transferredScript(args)
+	case "while":
+		test, loop, ok := takeOperand(args, ';')
+		if !ok || string(trimScalar(test)) != "true" && string(trimScalar(test)) != ":" {
+			return false
+		}
+		kw, body := programWord(trimScalar(loop))
+		delay, end, ok := takeOperand(body, ';')
+		return ok && string(kw) == "do" && delayOperation(trimScalar(delay)) && string(trimScalar(end)) == "done"
+	}
+	if redirectedCommand(b) {
+		return true
+	}
+	if findByte(op, '^') >= 0 {
+		return nativeEscapedLaunch(op, args)
+	}
+	src, dst, ok := takeOperand(b, '|')
+	if !ok {
+		return false
+	}
+	src, dst = trimScalar(src), trimScalar(dst)
+	filter, options := programWord(dst)
+	switch {
+	case string(programBase(filter)) == "base64":
+		return len(options) == 0 && shellOperation(src)
+	case eqFoldASCII(filter, "findstr") || eqFoldASCII(filter, "find"):
+		if launchExecutable(op) != "windows" || !completeLaunchBytes(src) {
+			return false
+		}
+		flag, key := programWord(options)
+		if eqFoldASCII(flag, "/i") || eqFoldASCII(flag, "/v") {
+			options = key
+		}
+		return nativeName(unquoteOperand(options))
+	case string(programBase(filter)) == "tclsh" && len(options) == 0:
+		prog, arg := programWord(src)
+		if string(programBase(prog)) != "echo" {
+			return false
+		}
+		cmd := unquoteOperand(arg)
+		if len(cmd) == len(arg) {
+			return false
+		}
+		if tclCommand(cmd) {
+			return true
+		}
+		verb, expr := programWord(cmd)
+		return string(verb) == "puts" && len(expr) > 2 && expr[0] == '[' && expr[len(expr)-1] == ']' && tclCommand(expr[1:len(expr)-1])
+	}
+	return false
+}
+
+// Adjacent quoted fragments can spell one path. Reconstruct only a
+// literal operand and require a known access target on that same word.
+func assembledFile(w []byte) bool {
+	if len(w) < 5 || len(w) > 255 || w[0] != '/' || findByte(w, '\'') < 0 && findByte(w, '"') < 0 {
+		return false
+	}
+	var out [255]byte
+	var quote byte
+	n := 0
+	for _, c := range w {
+		switch {
+		case c == '\'' || c == '"':
+			if quote == 0 {
+				quote = c
+			} else if c == quote {
+				quote = 0
+			} else {
+				return false
+			}
+		case sqlNameByte(c) || c == '/' || c == '.' || c == '-':
+			out[n] = c
+			n++
+		default:
+			return false
+		}
+	}
+	return quote == 0 && (accessFile(out[:n]) || string(out[:n]) == "/etc/hosts")
+}
+
+// With no explicit output option the local name comes from the last
+// path component. Reject mismatched names and browser query parameters.
+func transferredScript(args []byte) bool {
+	url, next, ok := takeOperand(args, ';')
+	if !ok {
+		return false
+	}
+	tool, name := programWord(trimScalar(next))
+	if launchExecutable(tool) != "shell" || string(programBase(tool)) == "su" || !nativeName(name) {
+		return false
+	}
+	url = trimScalar(url)
+	i := len(url) - len(name)
+	return i > 0 && url[i-1] == '/' && string(url[i:]) == string(name) && unbrokenTransfer(url) &&
+		findByte(url, '?') < 0 && findByte(url, '#') < 0 && remoteFile(url, ".sh", ".bash", ".ksh", ".zsh")
+}
+
+// Windows escaping is specific to its command processor. Keep the
+// option and operand bytes verbatim and never apply it to ordinary text.
+func nativeEscapedLaunch(op, args []byte) bool {
+	if len(op) > 15 || len(args) == 0 || len(op)+len(args) >= 512 {
+		return false
+	}
+	var b [512]byte
+	n := 0
+	for i := 0; i < len(op); i++ {
+		if op[i] == '^' {
+			i++
+			if i == len(op) || !isASCIIAlphaByte(op[i]) {
+				return false
+			}
+		}
+		b[n] = op[i]
+		n++
+	}
+	if launchExecutable(b[:n]) != "windows" {
+		return false
+	}
+	b[n] = ' '
+	n++
+	n += copy(b[n:], args)
+	return completeLaunchBytes(b[:n])
+}
