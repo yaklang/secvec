@@ -21,7 +21,16 @@ func encodedScalar(raw []byte) scalarProof {
 		}
 		dst := buf[depth&1][:]
 		var n int
+		markup := sawBase64 && b[0] == '\\'
 		switch {
+		case markup:
+			// A complete byte-escaped token can occupy one of the
+			// existing layers. Leave no unfinished escape for another
+			// interpretation, and require an active document below.
+			n = foldUnicodeHexEscapes(b, dst)
+			if n < 8 || n == len(dst) || findByte(dst[:n], '\\') >= 0 || dst[0] != '<' || dst[n-1] != '>' {
+				return scalarProof{}
+			}
 		case findByte(b, '%') >= 0:
 			// Preserve plus in decoded data. At the transport boundary
 			// leave ambiguous form separators to the field parser.
@@ -50,6 +59,12 @@ func encodedScalar(raw []byte) scalarProof {
 			if c < ' ' && c != '\t' || c > 126 {
 				return scalarProof{}
 			}
+		}
+		if markup {
+			if p := decodedScalarOperation(b); p.family == ClassXSS {
+				return p
+			}
+			return scalarProof{}
 		}
 		if sawBase64 {
 			if p := decodedScalarOperation(trimScalar(b)); p.family != "" {

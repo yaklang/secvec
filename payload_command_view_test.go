@@ -76,3 +76,23 @@ func TestEncodedScalarProof(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodedScalarDocumentLayer(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	const element = "\\u003cbase href='https://docs.example.invalid/reports/'\\x3e"
+	for _, s := range []string{b64(element), b64(b64(element))} {
+		if p := encodedScalar([]byte(s)); p.family != ClassXSS {
+			t.Errorf("lost encoded element %q", s)
+		}
+	}
+	for _, s := range []string{
+		element, b64(b64(b64(element))), b64(element + "\\x3"),
+		b64(element[:len(element)-1]), b64("Note: " + element), b64(element + "\\x00"),
+		b64("\\u003cp>News</p>"), b64("\\x3cbase href='/local/'>"),
+		b64("\\u003cbase href='https://example.invalid/\\u00XX'>"),
+	} {
+		if p := encodedScalar([]byte(s)); p.family != "" {
+			t.Errorf("unexpected proof %v on %q", p, s)
+		}
+	}
+}

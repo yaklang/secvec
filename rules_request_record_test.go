@@ -44,3 +44,31 @@ func TestRequestRecordIsolation(t *testing.T) {
 		t.Errorf("body range %+v", r)
 	}
 }
+
+func TestNestedRequestValueOwnership(t *testing.T) {
+	const head = "GET /view?field="
+	const tail = "&format=full HTTP/1.1\r\nHost: logs.example\r\n\r\n"
+	for _, tc := range []struct {
+		arg, family string
+		decoded     bool
+	}{
+		{"192.0.2.8\u2028hostname", ClassCMDi, false},
+		{"192.0.2.8%E2%80%A8hostname", ClassCMDi, true},
+		{"pwsh+-Command+Get-Location", ClassCMDi, true},
+		{"%3Cbase%20href=%27https://assets.example.invalid/%27%3E", ClassXSS, true},
+		{"192.0.2.8\u2028label", "", false},
+		{"192.0.2.8&label=hostname", "", false},
+		{"192.0.2.8%E2%80&label=%A8hostname", "", false},
+		{"pwsh+-Command&arg=Get-Location", "", false},
+		{"pwsh+-Command+Get-Location+draft", "", false},
+		{"%3Cbase&other=href=%27https://assets.example.invalid/%27%3E", "", false},
+		{"data:text/html;base64,SGVsbG8sIHdvcmxkIQ==", "", false},
+		{"%20%20%20%20", "", false},
+	} {
+		in := head + tc.arg + tail
+		got := requestRecordProof([]byte(in))
+		if got.family != tc.family || got.decoded != tc.decoded || got.family != "" && in[got.start:got.end] != tc.arg {
+			t.Errorf("wrong typed argument %q got %+v", tc.arg, got)
+		}
+	}
+}

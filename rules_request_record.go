@@ -157,5 +157,20 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	if p := foldedScalarProof(b); p.family != "" {
 		return p, true
 	}
+	// Folding can be a no-op. Keep the original scalar too, including
+	// separators that only have a role between typed operands. These
+	// reducers inspect one value and never re-enter the record reader.
+	if encodedBrowserDocument(b, false) {
+		return scalarProof{ClassXSS, "encoded_document"}, true
+	}
+	if completeLaunchBytes(b) {
+		return scalarProof{ClassCMDi, "inline_process"}, changed
+	}
+	if p := proveScalar(b); p.family != "" {
+		return p, changed
+	}
+	if len(b) >= 8 && b[0] == '<' && inlineBrowserAction(b) {
+		return scalarProof{ClassXSS, "active_markup_region"}, changed
+	}
 	return scalarProof{}, false
 }
