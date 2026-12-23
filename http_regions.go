@@ -1021,9 +1021,10 @@ func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
 		kind = peelURLPathBase64(raw)
 	case LocQuery, LocBody, LocHeader, LocCookie:
 		m := &w.views.fields[index]
-		if m.semanticValue() && !m.filename && !m.fileContent && !m.literal && m.invalidEscapes == 0 && encodedCommand(raw) {
-			kind = HTTPBehaviorCommand
-		} else if (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly && hasMixedNonHexBase64(raw) {
+		if m.semanticValue() && !m.filename && !m.fileContent && !m.literal && m.invalidEscapes == 0 {
+			kind = encodedScalar(raw).behavior()
+		}
+		if kind == 0 && (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly && hasMixedNonHexBase64(raw) {
 			kind = tryDecodeBase64ExploitToken(raw)
 		}
 	}

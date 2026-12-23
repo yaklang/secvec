@@ -383,10 +383,13 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n'
 		if (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			st.HighBytes == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) {
-			if meta.literal || !encodedCommand(rawSlice) || !wholeHTTPArgument(rawSlice, *f, meta, st) {
+			if meta.literal || !wholeHTTPArgument(rawSlice, *f, meta, st) {
 				return
 			}
-			beh, tr = HTTPBehaviorCommand, ragel.TrackDecoded
+			beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
+			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
+				beh = encodedParameterProof(rawSlice).behavior()
+			}
 		} else {
 			if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') && scalarProduct(rawSlice) {
 				return
@@ -405,6 +408,18 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			w.values.basis = HTTPBasisUnknown
 		}
 	}
+}
+
+func (p scalarProof) behavior() HTTPBehavior {
+	switch p.family {
+	case ClassSQLi:
+		return HTTPBehaviorSQL
+	case ClassCMDi:
+		return HTTPBehaviorCommand
+	case ClassXSS:
+		return HTTPBehaviorActiveMarkup
+	}
+	return 0
 }
 
 func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, raw []byte, hasNorm bool) (HTTPBehavior, ragel.TrackKind) {
@@ -442,18 +457,13 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if p.family == "" && m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && !m.literal && !w.legacyJSONStrings {
 		p, tr = escapedJSONProof(raw), ragel.TrackDecoded
 	}
-	switch p.family {
-	case ClassSQLi:
-		return HTTPBehaviorSQL, tr
-	case ClassCMDi:
-		if tr == ragel.TrackDecoded && !commandView(f, m, st) {
-			return 0, 0
-		}
-		return HTTPBehaviorCommand, tr
-	case ClassXSS:
-		return HTTPBehaviorActiveMarkup, tr
+	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal {
+		p, tr = encodedParameterProof(raw), ragel.TrackDecoded
 	}
-	return 0, 0
+	if p.family == ClassCMDi && tr == ragel.TrackDecoded && !commandView(f, m, st) {
+		return 0, 0
+	}
+	return p.behavior(), tr
 }
 
 // A normalized command may only take its argument boundaries from the
@@ -471,6 +481,20 @@ func commandView(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
 
 func pairedBrowserFragment(b []byte) bool {
 	return len(b) >= 8 && len(b) <= maxProofBytes && (b[0] == '<' || b[0] == '?') && browserScalar(b) != ""
+}
+
+// Transport normalization can fold the case of a Base64 alphabet.
+// Recover its original spelling only for one full query/form field.
+func encodedParameterProof(raw []byte) scalarProof {
+	if len(raw) < 8 || len(raw) > 3*344 || bytes.IndexByte(raw, '+') >= 0 {
+		return scalarProof{}
+	}
+	var dst [344]byte
+	n, _, ok := decodePercentIntoMasked(raw, dst[:])
+	if !ok || n >= len(raw) {
+		return scalarProof{}
+	}
+	return encodedScalar(dst[:n])
 }
 
 func escapedJSONProof(raw []byte) scalarProof {
@@ -499,6 +523,22 @@ func escapedJSONProof(raw []byte) scalarProof {
 		// statement. Escapes confined to a column name do not.
 		hiddenKeyword = startsWithEscape && n < len(p) && isASCIIAlphaByte(p[0])
 		b = p[:n]
+		if n < len(p) && bytes.IndexByte(b, 0) < 0 {
+			if completeLaunchBytes(b) {
+				return scalarProof{ClassCMDi, "inline_process"}
+			}
+			if v := proveScalar(b); v.family != "" {
+				return v
+			}
+			switch matchPeeledHighCertaintyExploit(b) {
+			case HTTPBehaviorActiveMarkup:
+				return scalarProof{ClassXSS, "encoded_markup"}
+			case HTTPBehaviorSQL:
+				return scalarProof{ClassSQLi, "encoded_statement"}
+			case HTTPBehaviorCommand:
+				return scalarProof{ClassCMDi, "encoded_command"}
+			}
+		}
 	}
 	if transportedSQL(b, hiddenKeyword) {
 		return scalarProof{ClassSQLi, "sql_fragment"}

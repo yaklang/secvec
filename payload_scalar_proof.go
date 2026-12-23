@@ -63,8 +63,8 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 // are compared in ASCII, so those tracks need just one verification.
 func scalarTrackProof(raw []byte, sc *ragel.Scratch) (scalarProof, ragel.TrackKind) {
 	st := &sc.Stats
-	if encodedCommand(raw) {
-		return scalarProof{ClassCMDi, "encoded_command"}, ragel.TrackDecoded
+	if p := encodedScalar(raw); p.family != "" {
+		return p, ragel.TrackDecoded
 	}
 	if scalarCue(raw, &st.RawByteMask) {
 		if p := proveScalar(raw); p.family != "" {
