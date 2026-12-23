@@ -156,3 +156,19 @@ func TestPaddedFieldTransport(t *testing.T) {
 		}
 	}
 }
+
+func TestFoldedActionAcrossCarriers(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"＜input autofocus onfocus='confirm(42)'＞", "＜img alt='x' onerror='confirm(42)'＞"} {
+		for i, raw := range scalarRequests(s)[:4] {
+			r, sh, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete})
+			if err != nil || !r.Alert || r.Evidence.Kind != HTTPBehaviorActiveMarkup || sh.WouldBlock() {
+				t.Errorf("%q carrier %d alert %t evidence %+v action %v error %v", s, i, r.Alert, r.Evidence, sh.Action, err)
+			}
+		}
+	}
+}

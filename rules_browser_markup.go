@@ -5,7 +5,9 @@ package secvec
 // only spans needed by a production, not a map or a copy of the document.
 type browserTag struct {
 	name, id, alias, dest, rel, kind, policy, style []byte
+	event                                           []byte
 	openValue, selfClosing, pendingTag              bool
+	disabled, autofocus, ambiguousEvent             bool
 }
 
 func takeBrowserName(b []byte) ([]byte, []byte) {
@@ -43,16 +45,28 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 			t.selfClosing = true
 			return t, left[2:], true
 		}
-		if len(left) == len(b) {
+		// HTML resumes reading attributes after an unexpected solidus.
+		// Restrict this recovery to a known first event on its own tag.
+		solidus := n == 0 && left[0] == '/'
+		if solidus {
+			left = browserSpace(left[1:])
+		} else if len(left) == len(b) {
 			return
 		}
 		k, next := takeBrowserName(left)
-		if len(k) == 0 {
+		event := tagEvent(t.name, k)
+		if len(k) == 0 || solidus && !event {
 			return
+		}
+		if eqFoldASCII(k, "disabled") {
+			t.disabled = true
+		} else if eqFoldASCII(k, "autofocus") {
+			t.autofocus = true
 		}
 		b = next
 		next = browserSpace(next)
 		if len(next) == 0 || next[0] != '=' {
+			t.ambiguousEvent = t.ambiguousEvent || event
 			continue
 		}
 		b = browserSpace(next[1:])
@@ -82,10 +96,19 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 				return
 			}
 			val, b = b[:j], b[j:]
+			if event && j > 1 && val[j-1] == '/' && len(b) > 0 && b[0] == '>' {
+				// Allow a trailing self-close marker on an unquoted
+				// handler, but not on arbitrary resource operands.
+				val = val[:j-1]
+				t.selfClosing = true
+			}
 		}
 		var prior []byte
 		var destination bool
 		switch {
+		case event:
+			t.ambiguousEvent = t.ambiguousEvent || t.event != nil
+			t.event = val
 		case eqFoldASCII(k, "id"):
 			prior, t.id = t.id, val
 		case eqFoldASCII(k, "name"):

@@ -36,3 +36,38 @@ func TestEncodedBrowserDocument(t *testing.T) {
 		t.Error("accepted excess padding")
 	}
 }
+
+func TestFoldedBrowserActionOwnership(t *testing.T) {
+	for _, s := range []string{
+		"＜script type='module'＞confirm(38)＜/script＞",
+		"＜img alt='>' src='/local' onerror='confirm(38)'＞",
+		"＜SVG/onload=confirm(38)/＞",
+		"＜input onfocus='confirm(38)' autofocus＞",
+		"＜button autofocus onfocus='confirm(38)'＞＜/BUTTON＞",
+		"＜iframe src='javascript:confirm(38)'＞＜/iframe＞",
+		"＜span style='margin: expression(confirm(38));'＞",
+	} {
+		if p := foldedScalarProof([]byte(s)); p.family != ClassXSS || p.chain != "folded_browser_action" {
+			t.Errorf("%q: %+v", s, p)
+		}
+	}
+	for _, s := range []string{
+		"＜script type='application/json'＞confirm(38)＜/script＞",
+		"＜img alt='onerror=confirm(38)'＞",
+		"＜img onerror='' onerror='confirm(38)'＞",
+		"＜img onerror onerror='confirm(38)'＞",
+		"＜img onerror='confirm(38)＞",
+		"＜img alt='hello'＞＜img onfocus='confirm(38)'＞",
+		"＜input onfocus='confirm(38)'＞",
+		"＜input autofocus disabled onfocus='confirm(38)'＞",
+		"＜button autofocus onfocus='confirm(38)'＞＜/select＞",
+		"＜input value='javascript:confirm(38)'＞",
+		"＜span style='color: red' title='expression(confirm(38))'＞",
+		"＜span style='margin: expression(confirm(38);'＞",
+		"＜iframe data-src='javascript:confirm(38)'＞",
+	} {
+		if p := foldedScalarProof([]byte(s)); p.family != "" {
+			t.Errorf("inactive or incomplete %q: %+v", s, p)
+		}
+	}
+}

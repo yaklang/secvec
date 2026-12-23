@@ -164,6 +164,11 @@ func foldedScalarProof(raw []byte) scalarProof {
 	if completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "folded_launch"}
 	}
+	// A compatibility glyph can change a tag, an attribute, or the
+	// action inside it. Verify the complete element in one view.
+	if inlineBrowserAction(b) {
+		return scalarProof{ClassXSS, "folded_browser_action"}
+	}
 	// An ordinary external script include is common in source listings.
 	// Require the alternate view to change the tag name itself. A
 	// non-ASCII character in a path or label is not enough.

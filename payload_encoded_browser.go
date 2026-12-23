@@ -61,32 +61,56 @@ func inlineBrowserAction(b []byte) bool {
 	if len(b) < 10 || b[0] != '<' || b[len(b)-1] != '>' {
 		return false
 	}
-	name, rest := takeBrowserName(b[1:])
-	rest = browserSpace(rest)
-	switch {
-	case eqFoldASCII(name, "script"):
+	t, tail, ok := readBrowserTag(b)
+	if !ok || t.pendingTag || t.openValue || t.disabled || t.ambiguousEvent {
+		return false
+	}
+	tail = trimScalar(tail)
+	if eqFoldASCII(t.name, "script") {
 		const close = "</script>"
-		if len(rest) <= len(close)+1 || rest[0] != '>' || !sliceHasSuffixASCII(rest, close) {
-			return false
+		return !t.selfClosing && t.dest == nil && (t.kind == nil || eqFoldASCII(t.kind, "module") ||
+			eqFoldASCII(t.kind, "text/javascript") || eqFoldASCII(t.kind, "application/javascript")) &&
+			sliceHasSuffixASCII(tail, close) && browserActionCall(tail[:len(tail)-len(close)])
+	}
+	if len(tail) > 0 && (t.selfClosing || len(tail) != len(t.name)+3 || tail[0] != '<' || tail[1] != '/' ||
+		!eqFoldASCII(tail[2:len(tail)-1], string(t.name))) {
+		return false
+	}
+	if t.event != nil && (!focusControl(t.name) || t.autofocus) && browserActionCall(t.event) {
+		return true
+	}
+	// Classify attempted active URI and legacy CSS syntax. These facts
+	// do not imply the client supports the feature or ran the code.
+	if eqFoldASCII(t.name, "iframe") || eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "a") ||
+		eqFoldASCII(t.name, "form") || eqFoldASCII(t.name, "button") {
+		u := trimScalar(t.dest)
+		if sliceHasPrefixASCII(u, "javascript:") && browserActionCall(u[11:]) {
+			return true
 		}
-		return browserActionCall(rest[1 : len(rest)-len(close)])
-	case eqFoldASCII(name, "svg"), eqFoldASCII(name, "img"), eqFoldASCII(name, "body"):
-		if len(rest) > 0 && rest[0] == '/' {
-			rest = browserSpace(rest[1:])
-		}
-		attr, tail := takeBrowserName(rest)
-		tail = browserSpace(tail)
-		if !eqFoldASCII(attr, "onload") && !eqFoldASCII(attr, "onerror") || len(tail) < 5 || tail[0] != '=' {
-			return false
-		}
-		value := trimScalar(tail[1 : len(tail)-1])
-		if len(value) > 0 && value[len(value)-1] == '/' {
-			value = trimScalar(value[:len(value)-1])
-		}
-		if len(value) >= 2 && (value[0] == '\'' || value[0] == '"') && value[0] == value[len(value)-1] {
-			value = value[1 : len(value)-1]
-		}
-		return browserActionCall(value)
+	}
+	if len(t.style) > 0 {
+		prop, expr := takeBrowserNameBeforeColon(t.style)
+		expr = trimScalar(withoutTerminator(trimScalar(expr)))
+		name, rest := takeBrowserName(prop)
+		return len(name) > 0 && isASCIIAlphaByte(name[0]) && len(rest) == 0 && sliceHasPrefixASCII(expr, "expression(") &&
+			expr[len(expr)-1] == ')' && browserActionCall(expr[11:len(expr)-1])
+	}
+	return false
+}
+
+func focusControl(tag []byte) bool {
+	return eqFoldASCII(tag, "input") || eqFoldASCII(tag, "textarea") || eqFoldASCII(tag, "button") || eqFoldASCII(tag, "select")
+}
+
+func tagEvent(tag, attr []byte) bool {
+	switch {
+	case eqFoldASCII(attr, "onload"), eqFoldASCII(attr, "onerror"):
+		return eqFoldASCII(tag, "svg") || eqFoldASCII(tag, "body") || eqFoldASCII(tag, "img") ||
+			eqFoldASCII(tag, "iframe") || eqFoldASCII(tag, "audio") || eqFoldASCII(tag, "video") || eqFoldASCII(tag, "source")
+	case eqFoldASCII(attr, "onfocus"):
+		return focusControl(tag)
+	case eqFoldASCII(attr, "ontoggle"):
+		return eqFoldASCII(tag, "details")
 	}
 	return false
 }
