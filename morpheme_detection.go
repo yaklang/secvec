@@ -117,10 +117,11 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		(r.Family == ClassSSRF || r.Family == ClassPathTraversal || r.Family == ClassCMDi || r.Family == ClassCodeWebShell || r.Family == ClassSQLi)
 	// A localized payload chain is already its own exact explanation.
 	// Requesting a second explanation could only displace that witness.
-	if r.Alert && r.Evidence.Localized && !scalar {
+	manifest := r.manifestCandidate(s.raw)
+	if r.Alert && r.Evidence.Localized && !scalar && !manifest {
 		return
 	}
-	if !gate.predicate() && !scalar {
+	if !gate.predicate() && !scalar && !manifest {
 		return
 	}
 	w := s.ws.islands.read(s.raw, morpheme.ModePayload)
@@ -129,6 +130,16 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		return
 	}
 	if w.Status.IsIncomplete() {
+		return
+	}
+	if manifest {
+		if !passiveManifest(w, s.raw) {
+			return
+		}
+		if label, p := predictIsland(w); label == "benign" && p > .5 {
+			r.Alert, r.Source = false, PayloadFromContext
+			r.finalize(s.engine, &s.sum)
+		}
 		return
 	}
 	if scalar {
