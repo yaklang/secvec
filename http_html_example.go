@@ -13,6 +13,14 @@ const maxHTMLExampleBytes = 512
 
 var htmlExampleBuffer = sync.Pool{New: func() any { return new([3 * maxHTMLExampleBytes]byte) }}
 
+// Some unkeyed fragments contain a literal '='. Only accept one
+// contiguous pair in its original frame, never a reconstructed string.
+func completeFormPair(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	return m.component == httpPair && !m.unfolded && (f.loc == LocQuery || f.loc == LocBody && m.container == httpForm) &&
+		len(raw) == st.BytesTotal && len(raw) == len(f.name)+1+len(f.value) &&
+		len(f.name) > 0 && len(f.value) > 0 && raw[len(f.name)] == '='
+}
+
 // Reconstruct one complete application value. The normalized search
 // track can remove syntax and must never be used to prove a benign field.
 func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
@@ -23,14 +31,7 @@ func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel
 		return false
 	}
 	form := f.loc == LocQuery || f.loc == LocBody && m.container == httpForm
-	// An otherwise unkeyed HTML string can contain a literal '='. The
-	// parser then retains the complete pair. Never prove just the value
-	// fragment, a synthetic key or a prefix of the pair.
-	full := m.component == httpValueOnly && isFullFieldScan(raw, f, m, st)
-	if form && m.component == httpPair && !m.unfolded {
-		full = len(raw) == st.BytesTotal && len(raw) == len(f.name)+1+len(f.value) &&
-			len(f.name) > 0 && len(f.value) > 0 && raw[len(f.name)] == '='
-	}
+	full := m.component == httpValueOnly && isFullFieldScan(raw, f, m, st) || completeFormPair(raw, f, m, st)
 	if !form && !(f.loc == LocBody && m.container == httpJSON) ||
 		!full || m.filename || m.identifier || m.noTrack || m.broken || m.conflict || m.truncated || m.overflow ||
 		m.invalidEscapes != 0 || len(raw) > 3*maxHTMLExampleBytes ||

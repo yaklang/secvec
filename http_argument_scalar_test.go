@@ -84,3 +84,24 @@ func TestScalarProofStorage(t *testing.T) {
 		t.Fatalf("per-field heap allocation: %g", n)
 	}
 }
+
+func TestIsolatedBrowserPair(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range []string{"%3Cbase%20href=%22https%3A%2F%2Fcdn.example.invalid%2F%22%3E", "%3Fcallback=window.name"} {
+		for _, raw := range [][]byte{bulkRequest("application/x-www-form-urlencoded", pair), []byte("GET /?" + pair + " HTTP/1.1\r\n\r\n")} {
+			r, err := d.DetectInto(raw, cfg, nil, w)
+			if err != nil || !r.Alert || r.Evidence.Kind != HTTPBehaviorActiveMarkup || r.Evidence.Track != ragel.TrackDecoded {
+				t.Errorf("pair %q alert=%v evidence=%+v err=%v", pair, r.Alert, r.Evidence, err)
+			}
+		}
+	}
+	for _, s := range []string{"link.href=location.hash", "panel.innerHTML=location.hash", "field=<base href='https://example.invalid'>"} {
+		if pairedBrowserFragment([]byte(s)) {
+			t.Errorf("joined name and value %q", s)
+		}
+	}
+}

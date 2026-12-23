@@ -392,6 +392,20 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 
 func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch, raw []byte, hasNorm bool) (HTTPBehavior, ragel.TrackKind) {
 	st := &sc.Stats
+	if m.component == httpPair {
+		// Only a self-identifying fragment may own the pair separator.
+		// A property-shaped form name followed by a value is not JS.
+		if !m.broken && !m.conflict && !m.overflow && !m.truncated && !m.noTrack && !m.identifier &&
+			!m.filename && !m.literal && m.invalidEscapes == 0 && st.NullBytes == 0 && completeFormPair(raw, f, m, st) {
+			if pairedBrowserFragment(raw) {
+				return HTTPBehaviorActiveMarkup, ragel.TrackRaw
+			}
+			if hasNorm && pairedBrowserFragment(sc.NormBytes()) {
+				return HTTPBehaviorActiveMarkup, ragel.TrackDecoded
+			}
+		}
+		return 0, 0
+	}
 	if len(raw) < 6 || !wholeHTTPArgument(raw, f, m, st) {
 		return 0, 0
 	}
@@ -418,6 +432,10 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		return HTTPBehaviorActiveMarkup, tr
 	}
 	return 0, 0
+}
+
+func pairedBrowserFragment(b []byte) bool {
+	return len(b) >= 8 && len(b) <= maxProofBytes && (b[0] == '<' || b[0] == '?') && browserScalar(b) != ""
 }
 
 func escapedJSONProof(raw []byte) scalarProof {
