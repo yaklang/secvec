@@ -9,7 +9,7 @@ import (
 
 // A closed subset of HTML. Attribute names and values are paired, not
 // searched for independently. No entity expansion, scriptable attributes,
-// external destinations, hidden fields or arbitrary nested content.
+// external destinations, unrecognized controls or arbitrary nested content.
 const (
 	plainText    = "[a-zA-Z0-9\\p{Han}][a-zA-Z0-9\\p{Han} ,.!?，。！？-]*"
 	plainHeading = "(?:<h1>" + plainText + "</h1>|<h2>" + plainText + "</h2>)"
@@ -88,6 +88,22 @@ var localSearchForm = func() *regexp.Regexp {
 	return regexp.MustCompile("(?i)^" + open + query + "(?:" + formButton + ")?</form>$")
 }()
 
+// This is evidence about passive markup only. A CSRF-shaped field
+// does not establish authenticity, token quality or server validation.
+// Keep a single local POST, a single inert token and typed controls.
+// Never accept populated payment fields, override buttons or extra IDs.
+var localProfileForm = func() *regexp.Regexp {
+	post := formOpen("(?:/[a-z][a-z0-9_-]*)+", "post")
+	token := plainAttr("name", "(?:csrf|xsrf)(?:[-_]?token)?")
+	kind := plainAttr("type", "hidden")
+	carry := formInput("(?:" + kind + token + "|" + token + kind + ")" + plainAttr("value", "[a-z0-9_-]{16,96}"))
+	person := formInput(plainAttr("name", "(?:name|display[-_]?name|nickname)") + plainAttr("value", plainText))
+	email := formInput(plainAttr("name", "email") + plainAttr("value", "[a-z0-9][a-z0-9._+-]*@[a-z0-9-]+(?:[.][a-z0-9-]+)+"))
+	card := formInput(plainAttr("name", "card[-_]?number")+plainAttr("autocomplete", "cc-number")) +
+		formInput(plainAttr("name", "(?:expiry|expiration)")) + formInput(plainAttr("name", "(?:cvv|cvc)"))
+	return regexp.MustCompile("(?i)^" + post + carry + "(?:" + person + "|" + email + "|" + card + ")(?:" + formButton + ")?</form>$")
+}()
+
 var localImageForm = regexp.MustCompile("(?i)^<form" + plainAttr("action", "(?:/[a-z][a-z0-9_-]*)+") + plainAttr("method", "post") +
 	plainAttr("enctype", "multipart/form-data") + htmlGap + ">" + htmlGap +
 	formInput(plainAttr("type", "file")+plainAttr("name", "[a-z][a-z0-9_-]*")+
@@ -129,7 +145,7 @@ func plainHTML(b []byte) string {
 		}
 		b = b[len(start) : len(b)-len(end)]
 	}
-	if plainForm.Match(b) || localSearchForm.Match(b) || localAccountForm.Match(b) || localImageForm.Match(b) {
+	if plainForm.Match(b) || localSearchForm.Match(b) || localAccountForm.Match(b) || localProfileForm.Match(b) || localImageForm.Match(b) {
 		return "form"
 	}
 	return ""

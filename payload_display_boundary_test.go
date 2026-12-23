@@ -150,3 +150,28 @@ func TestPassiveControlRoles(t *testing.T) {
 		}
 	}
 }
+
+func TestPassiveProfileOwnership(t *testing.T) {
+	const token = "<input name='csrf_token' type='hidden' value='exampletoken1234'>"
+	const start = "<form method='post' action='/settings/edit'>" + token
+	const input = "<input name='nickname' value='Example'>"
+	const mail = "<input name='email' value='name@example.invalid'>"
+	const good = start + input + "<button>Save</button></form>"
+	for _, v := range []string{good, start + mail + "</form>"} {
+		if plainHTML([]byte(v)) != "form" {
+			t.Errorf("not recognized: %q", v)
+		}
+	}
+	for _, change := range [][2]string{
+		{"post", "get"}, {"/settings/edit", "//outside.invalid/edit"}, {"settings/edit", "settings/../edit"},
+		{"<button>", "<button formtarget='_blank'>"}, {"<button>", "<button formaction='/other'>"},
+		{token, token + token}, {"csrf_token", "admin"}, {"hidden", "password"}, {"nickname", "password"},
+		{input, input + "<script>confirm(17)</script>"}, {"Example", "&lt;b&gt;"}, {"<form ", "<form onsubmit='handle()' "},
+		{"</form>", "</form><form>"}, {"exampletoken1234", "a b"}, {"exampletoken1234", ""},
+	} {
+		s := strings.Replace(good, change[0], change[1], 1)
+		if plainHTML([]byte(s)) != "" {
+			t.Errorf("approved altered form %q", s)
+		}
+	}
+}
