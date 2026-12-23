@@ -58,3 +58,35 @@ func encodedScalar(raw []byte) scalarProof {
 	}
 	return scalarProof{}
 }
+
+// Fold ASCII byte escapes into the caller-owned destination. A full
+// buffer must be treated as a potentially truncated result.
+func foldUnicodeHexEscapes(src, dst []byte) int {
+	n := 0
+	for i := 0; i < len(src) && n < len(dst); i++ {
+		if src[i] == '\\' && i+3 < len(src) {
+			if (src[i+1] == 'u' || src[i+1] == 'U') && i+5 < len(src) && src[i+2] == '0' && src[i+3] == '0' {
+				hi, ok1 := hexNibble(src[i+4])
+				lo, ok2 := hexNibble(src[i+5])
+				if ok1 && ok2 {
+					dst[n] = (hi << 4) | lo
+					n++
+					i += 5
+					continue
+				}
+			} else if src[i+1] == 'x' || src[i+1] == 'X' {
+				hi, ok1 := hexNibble(src[i+2])
+				lo, ok2 := hexNibble(src[i+3])
+				if ok1 && ok2 {
+					dst[n] = (hi << 4) | lo
+					n++
+					i += 3
+					continue
+				}
+			}
+		}
+		dst[n] = src[i]
+		n++
+	}
+	return n
+}
