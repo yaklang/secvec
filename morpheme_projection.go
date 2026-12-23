@@ -21,7 +21,8 @@ const (
 	attributionDims = callIslandDims + 6
 	relationDims    = attributionDims + 5
 	invocationDims  = relationDims + 4
-	islandDims      = invocationDims + 6
+	applicationDims = invocationDims + 6
+	islandDims      = applicationDims + 4
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -144,10 +145,37 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 			v[34] = 1
 		}
 	}
+	for _, b := range w.EffectiveLiteralBindings() {
+		if b.ElementEnd == 0 {
+			continue
+		}
+		v[35] = 1
+		if depth := b.Value.AssignedCall(); depth > 0 {
+			v[36] = 1
+			if depth > 1 {
+				v[37] = 1
+			}
+			if executableAttribute(&b) {
+				v[38] = 1
+			}
+		}
+	}
 	if scalarNotation(w) != notationNone {
 		v[9] = 1
 	}
 	return
+}
+
+// A role inherited from the outer element cannot migrate into a
+// neighbouring title, text attribute or incomplete value.
+func executableAttribute(b *morpheme.LiteralBinding) bool {
+	if b.ElementEnd == 0 {
+		return false
+	}
+	if b.KeyIs("style") {
+		return b.Value.AssignedCall() > 1
+	}
+	return b.Value.AssignedCall() > 0 && (b.KeyIs("src") || b.KeyIs("href") || b.KeyIs("action") || b.KeyIs("formaction"))
 }
 
 // Only a command-taking callee and a complete zero-argument operation

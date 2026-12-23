@@ -228,6 +228,7 @@ type laneLexer struct {
 	homoBuf       [MaxVerifySpanBytes]byte
 	inlineLen     uint16
 	quotedNameLen uint8
+	literal       LiteralForm
 	foldLen       uint16
 	homoLen       uint16
 	sigil         byte
@@ -406,6 +407,9 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			}
 			if ev.r != l.quoteChar {
 				l.observeHexRune(ev.r)
+				if l.quoteAfterValOp {
+					l.literal.feed(ev.r)
+				}
 			}
 			if l.quoteEsc {
 				l.quoteEsc = false
@@ -449,6 +453,9 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 		case lexQuoteLong:
 			if ev.r != l.quoteChar {
 				l.observeHexRune(ev.r)
+				if l.quoteAfterValOp {
+					l.literal.feed(ev.r)
+				}
 			}
 			l.tokRawEnd = ev.rawEnd
 			l.tokViewEnd = vEnd
@@ -1231,6 +1238,7 @@ func (l *laneLexer) observeHexRune(r rune) {
 func (l *laneLexer) startQuote(q rune, afterValOp bool, ev runeEvent, vStart, vEnd uint32) {
 	l.mode = lexQuoteBuf
 	l.quoteChar = q
+	l.literal.reset()
 	l.quotedNameLen = 0
 	l.hexValid, l.hexOdd = true, false
 	l.quoteEsc = false

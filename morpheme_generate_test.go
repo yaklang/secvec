@@ -82,6 +82,9 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 			continue
 		}
 		w.Scan(s.Payload, morpheme.DefaultConfig())
+		if s.Label == ClassXSS && len(words) > 0 {
+			train = appendAttributeContrasts(train, s, w.PrimaryAtoms(), words[i%len(words)])
+		}
 		if s.Label == ClassCMDi && len(tuples) > 0 && len(labels) > 1 {
 			train = appendApplicationContrasts(train, s, w.PrimaryAtoms(), labels, tuples, i)
 		}
@@ -128,6 +131,28 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 		train = append(train, AuthorizedMorphemeSample{Payload: bytes.Join([][]byte{p, x}, []byte(" ")), Label: "benign", IsHardNegative: true})
 	}
 	return train, n
+}
+
+// Preserve a complete numeric call from the training split. For each
+// embedding, exchange only the attribute owner to obtain the contrast.
+func appendAttributeContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphemeSample, a []morpheme.Atom, word []byte) []AuthorizedMorphemeSample {
+	for i := 1; i+2 < len(a); i++ {
+		if !a[i-1].IsIdentifierLike() || a[i].Roles&morpheme.RoleParenOpen == 0 || a[i+1].Kind != morpheme.AtomInteger || a[i+2].Roles&morpheme.RoleParenClose == 0 {
+			continue
+		}
+		call := s.Payload[a[i-1].RawStart:a[i+2].RawEnd]
+		if !bytes.Contains(call, []byte("(")) {
+			continue
+		}
+		for _, x := range []struct{ attr, value string }{{"style", "height:expression(" + string(call) + ")"}, {"href", "javascript:" + string(call)}} {
+			build := func(k string) []byte { return []byte("<a " + k + "=\"" + x.value + "\">" + string(word) + "</a>") }
+			pos := s
+			pos.Payload = build(x.attr)
+			train = append(train, pos, AuthorizedMorphemeSample{Payload: build("title"), Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true})
+		}
+		break
+	}
+	return train
 }
 
 // Construct juxtaposition pairs from the original train-only program

@@ -141,6 +141,38 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 	return d
 }
 
+// Recover only an independent scanner witness fully enclosed by the
+// same complete value. The existing attribute automaton supplies the
+// interpreter and operation. The local grammar supplies the missing
+// closure and ownership, including in short documents classed as prose.
+func activeIsland(w *morpheme.Workspace, sc *ragel.Scratch, e *payloadRulesEngine) (d islandDecision) {
+	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return
+	}
+	for _, tr := range [...]ragel.TrackKind{ragel.TrackRaw, ragel.TrackDecoded} {
+		if tr == ragel.TrackDecoded && !sc.Stats.HasDecoded {
+			break
+		}
+		a, z := activeAttribute(sc, e, tr)
+		// The automaton ends at the opening parenthesis. Its legacy
+		// call chain only covers selected argument spellings. Here the
+		// typed expression must consume the complete literal instead.
+		if z <= a {
+			continue
+		}
+		for _, b := range w.EffectiveLiteralBindings() {
+			if a != int(b.RawStart) || z <= int(b.ValueStart) || z >= int(b.RawEnd) || !executableAttribute(&b) {
+				continue
+			}
+			if label, p := predictRelation(w); label == ClassXSS && p > .5 {
+				return islandDecision{start: b.RawStart, end: b.RawEnd, decoded: b.View != morpheme.ViewRaw || tr == ragel.TrackDecoded, recover: true, family: label, strength: p}
+			}
+			return
+		}
+	}
+	return
+}
+
 func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpan) {
 	gate := s.islandGate
 	// A single segment returns before payloadDocument.finish. Reuse the
@@ -168,7 +200,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	if r.Alert && r.Evidence.Localized && !scalar && !manifest {
 		return
 	}
-	if !gate.predicate() && !scalar && !manifest {
+	active := !r.Alert && r.Segments == 1 && s.ws.mathFoldCount == 0 && !r.Prediction.AllowlistVetoed &&
+		(s.ws.sc.TrackReg(ragel.TrackRaw, s.engine.regs.attributeEnd) != 0 || s.ws.sc.Stats.HasDecoded && s.ws.sc.TrackReg(ragel.TrackDecoded, s.engine.regs.attributeEnd) != 0)
+	if !gate.predicate() && !scalar && !manifest && !active {
 		return
 	}
 	w := s.ws.islands.read(s.raw, morpheme.ModePayload)
@@ -202,10 +236,13 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 			return
 		}
 	}
-	if !gate.predicate() {
+	if !gate.predicate() && !active {
 		return
 	}
 	d := islandDecisionFor(w)
+	if !d.recover && active {
+		d = activeIsland(w, s.ws.sc, s.engine)
+	}
 	if d.contextual && r.Alert {
 		return
 	}

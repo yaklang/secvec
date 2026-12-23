@@ -341,6 +341,9 @@ func (w *Workspace) processAtomAndBoundary(laneIdx int, bnd BoundaryEvidence, at
 
 	ln.observeProjection(bnd, atom)
 	ln.observeCall(bnd, atom)
+	if atom.Kind == AtomStringLiteralCandidate {
+		ln.bindLiteral(bnd, atom)
+	}
 	switch w.cfg.Route {
 	case RouteFixedWindowA:
 		w.reduceFixedWindowA(laneIdx, bnd, atom)
@@ -577,6 +580,11 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd BoundaryEvidence, atom A
 			}
 			top.itemKind = stkTagOpen
 			top.compKind = CompElementStart
+			ln.literals.start = top.rawStart
+			ln.literals.owner, ln.literals.length = ln.targetName(atom)
+			if top.atomKind == AtomTagOpenCandidate || inFence {
+				ln.literals.length = 0
+			}
 			top.rawEnd = atom.RawEnd
 			sr.openTags++
 			w.touchIsland(laneIdx, CompElementStart, top.rawStart, atom.RawEnd, LangHTML)

@@ -13,6 +13,7 @@ type laneState struct {
 	projection  projectionState
 	calls       callState
 	application WordApplication
+	literals    literalState
 
 	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
 	atomRing    [AtomRingSize]Atom
@@ -170,6 +171,7 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.projection = src.projection
 	dst.calls = src.calls
 	dst.application = src.application
+	dst.literals = src.literals
 	dst.ringHead = src.ringHead
 	dst.ringCount = src.ringCount
 	if src.ringCount > 0 {
@@ -224,6 +226,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.projection = projectionState{}
 	ln.calls = callState{}
 	ln.application = WordApplication{}
+	ln.literals.length, ln.literals.next, ln.literals.count = 0, 0, 0
 	if !active {
 		ln.totalAtoms = 0
 		ln.totalBounds = 0
@@ -425,6 +428,7 @@ func (w *Workspace) InsertTransportBoundary() {
 		ln.ringCount, ln.ringHead, ln.curBracketDepth = 0, 0, 0
 		ln.projection.step = projOff
 		ln.calls.cancel()
+		ln.literals.length = 0
 		ln.symbolCount, ln.symbolCursor = 0, 0
 		ln.lexer.reset(ln.lexer.view, w.curFieldID)
 		ln.lexer.viewPos = pos
@@ -671,6 +675,7 @@ func (w *Workspace) recordBoundComposite(laneIdx int, comp CompositeAtom, b Bind
 	}
 	ln.totalComps++
 	ln.calls.reduce(comp)
+	ln.literals.closeElement(comp)
 	w.Ledger.CompositesReduced++
 	ln.compHist[comp.Kind]++
 	if int(comp.Truth) < len(ln.truthHist) {

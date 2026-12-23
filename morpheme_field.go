@@ -68,6 +68,9 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		return
 	}
 	d := islandDecisionFor(x)
+	if !d.recover && wireBase == 0 {
+		d = activeIsland(x, w.embed.sc, w.engine)
+	}
 	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.family() == ClassSQLi {
 		// A mixed field can have a different winning class than its
 		// observed behavior. Only explain the existing same-field
