@@ -103,7 +103,7 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		}
 		mv := w.ProjectVector()
 		x := islandFeatures(w, &mv)
-		if label, p := inferIsland(&x, &jointIslandWeights); label == ClassSQLi && p > .5 {
+		if label, p := inferIsland(&x, &relationIslandWeights); label == ClassSQLi && p > .5 {
 			return islandDecision{start: g.RawStart, end: g.RawEnd, decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break

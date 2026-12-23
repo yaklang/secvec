@@ -12,6 +12,30 @@ type Projection struct {
 	Transform                                                TransformMask
 	Gap                                                      BoundaryMask
 	Connector, Wildcard, List, Source, Predicate, Terminated bool
+	// Constants counts printable scalar values in one target expression.
+	// Only a closed call or radix literal contributes.
+	Constants uint16
+	Calls     uint16
+	Octets    bool
+	name      [MaxVerifySpanBytes]byte
+	nameLen   uint8
+}
+
+// TargetNamed compares a verified, complete identifier with a lowercase
+// grammar symbol. Callers must not infer the name from an atom hash.
+func (p *Projection) TargetNamed(name string) bool {
+	return p.nameLen > 0 && eqFoldSlice(p.name[:p.nameLen], name)
+}
+
+func (ln *laneState) targetName(a Atom) (id [MaxVerifySpanBytes]byte, n uint8) {
+	if a.SymSlot == 0 || a.SymSlot > ln.symbolCount || a.ByteLen > MaxVerifySpanBytes || !a.IsIdentifierLike() {
+		return
+	}
+	e := &ln.symbols[a.SymSlot-1]
+	if a.FieldID != e.FieldID || a.RawHash != e.RawHash || e.ByteLen != a.ByteLen {
+		return
+	}
+	return e.InlineBytes, uint8(a.ByteLen)
 }
 
 type projectionStep uint8
@@ -28,6 +52,10 @@ const (
 	projCall
 	projArgs
 	projEnd
+	projNumber
+	projDelimiter
+	projJoinName
+	projJoinOpen
 )
 
 // The parser is independent of arithmetic precedence. Consecutive
@@ -122,13 +150,59 @@ func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {
 	switch p.step {
 	case projTarget:
 		if a.Op == OpMul || projectionValue(a) {
+			if p.cur.RawEnd == 0 {
+				p.cur.name, p.cur.nameLen = ln.targetName(a)
+			}
 			p.cur.Wildcard = p.cur.Wildcard || a.Op == OpMul
 			p.cur.List = p.cur.RawEnd != 0
 			p.step = projTail
 			p.accept(a)
 			return
 		}
+	case projNumber:
+		if a.Kind == AtomInteger && a.Flags&AtomFlagFiniteExact != 0 && a.IntVal >= 32 && a.IntVal <= 126 && p.cur.Constants < 65535 {
+			p.cur.Constants++
+			p.step = projDelimiter
+			return
+		}
+	case projDelimiter:
+		if a.Op == OpComma {
+			p.step = projNumber
+			return
+		}
+		if a.Roles&RoleParenClose != 0 {
+			p.cur.Calls++
+			p.step = projTail
+			p.accept(a)
+			return
+		}
+	case projJoinName:
+		name, n := ln.targetName(a)
+		if n == p.cur.nameLen && name == p.cur.name {
+			p.step = projJoinOpen
+			return
+		}
+	case projJoinOpen:
+		if a.Roles&RoleParenOpen != 0 {
+			p.step = projNumber
+			return
+		}
 	case projTail:
+		if !p.cur.List && p.cur.nameLen > 0 {
+			switch {
+			case a.Roles&RoleParenOpen != 0 && p.cur.Constants == 0:
+				p.step = projNumber
+				return
+			case a.Roles&RoleQuoteSingle != 0 && a.Flags&AtomFlagHexOctets != 0 && a.RawStart == p.cur.RawEnd && p.cur.Constants == 0:
+				p.cur.Octets = true
+				p.cur.Constants = uint16((a.ViewEnd - a.ViewStart - 2) / 2)
+				p.accept(a)
+				return
+			case p.cur.Calls > 0 && (a.Op == OpOr && a.Roles&RoleArithOp != 0 || a.Op == OpAdd):
+				p.step = projJoinName
+				return
+			}
+		}
 		if a.Op == OpComma {
 			p.step = projTarget
 			return

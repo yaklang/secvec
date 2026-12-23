@@ -232,6 +232,9 @@ type laneLexer struct {
 
 	// Quoted string / bounded lookahead disambiguation state
 	quoteChar       rune
+	hexHalf         byte
+	hexValid        bool
+	hexOdd          bool
 	quoteEsc        bool
 	quoteAfterValOp bool
 	quoteOpenEv     runeEvent
@@ -395,7 +398,9 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 				l.tokFlags |= AtomFlagNonASCII
 				l.tokScripts |= classifyScript(ev.r)
 			}
-			wasEsc := l.quoteEsc
+			if ev.r != l.quoteChar {
+				l.observeHexRune(ev.r)
+			}
 			if l.quoteEsc {
 				l.quoteEsc = false
 				l.tokFlags |= AtomFlagContainsEscape
@@ -408,7 +413,6 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 				w.finishQuoteAtom(l, true)
 				return
 			}
-			_ = wasEsc
 			if int(l.quoteBufLen) < maxQuoteLookahead {
 				l.quoteBuf[l.quoteBufLen] = ev
 				l.quoteBufLen++
@@ -427,6 +431,9 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			return
 
 		case lexQuoteLong:
+			if ev.r != l.quoteChar {
+				l.observeHexRune(ev.r)
+			}
 			l.tokRawEnd = ev.rawEnd
 			l.tokViewEnd = vEnd
 			l.tokTransform |= ev.transform
@@ -1183,9 +1190,30 @@ func (w *Workspace) flushPendingOperator(l *laneLexer) {
 	})
 }
 
+// A quote can carry a radix literal. Track the octet shape while
+// consuming its runes, without retaining or decoding a second string.
+func (l *laneLexer) observeHexRune(r rune) {
+	if !l.hexValid {
+		return
+	}
+	v := hexVal(byte(r))
+	if r > 127 || v < 0 {
+		l.hexValid = false
+		return
+	}
+	if !l.hexOdd {
+		l.hexHalf = byte(v) << 4
+	} else {
+		b := l.hexHalf | byte(v)
+		l.hexValid = b >= 32 && b <= 126
+	}
+	l.hexOdd = !l.hexOdd
+}
+
 func (l *laneLexer) startQuote(q rune, afterValOp bool, ev runeEvent, vStart, vEnd uint32) {
 	l.mode = lexQuoteBuf
 	l.quoteChar = q
+	l.hexValid, l.hexOdd = true, false
 	l.quoteEsc = false
 	l.quoteAfterValOp = afterValOp
 	l.quoteOpenEv = ev
@@ -1336,6 +1364,9 @@ func (w *Workspace) finishQuoteAtom(l *laneLexer, closed bool) {
 	kind := AtomStringLiteralCandidate
 	if closed {
 		flags |= AtomFlagComplete
+		if l.hexValid && !l.hexOdd && l.inlineLen > 2 && flags&AtomFlagContainsEscape == 0 && l.tokViewEnd-l.tokViewStart == uint32(l.inlineLen) {
+			flags |= AtomFlagHexOctets
+		}
 	} else {
 		flags |= AtomFlagUnclosedQuote
 		kind = AtomQuotedSpan

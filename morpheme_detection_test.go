@@ -216,8 +216,13 @@ func TestIslandCallRequiresEnclosingElement(t *testing.T) {
 
 func TestMorphemeFrozenEvidenceHead(t *testing.T) {
 	for i, row := range islandWeights {
-		if row.Label != jointIslandWeights[i].Label {
+		if row.Label != jointIslandWeights[i].Label || row.Label != relationIslandWeights[i].Label {
 			t.Fatalf("label %d differs between models", i)
+		}
+		for _, v := range jointIslandWeights[i].Coef[attributionDims:] {
+			if v != 0 {
+				t.Fatal("relation features leaked into the attribution classifier")
+			}
 		}
 		for _, v := range row.Coef[baseIslandDims:] {
 			if v != 0 {
@@ -243,7 +248,7 @@ func TestMorphemeRelationalBinding(t *testing.T) {
 		if !got.recover || got.family != ClassSQLi || got.start != 0 || got.end != uint32(len(s)) {
 			mv := w.ProjectVector()
 			vec := islandFeatures(w, &mv)
-			label, p := inferIsland(&vec, &jointIslandWeights)
+			label, p := inferIsland(&vec, &relationIslandWeights)
 			t.Errorf("%s %s %.3f %+v %+v", s, label, p, got, w.EffectiveProjections())
 		}
 	}
@@ -251,6 +256,26 @@ func TestMorphemeRelationalBinding(t *testing.T) {
 		w.Scan([]byte(s), morpheme.DefaultConfig())
 		if d := islandDecisionFor(w); d.recover {
 			t.Errorf("unbound %q %+v", s, d)
+		}
+	}
+}
+
+func TestMorphemeProjectionConstants(t *testing.T) {
+	w := morpheme.NewWorkspace()
+	for _, s := range []string{"select char(72,101,108,108,111)", "select chr(66)||chr(108)||chr(117)||chr(101) from colors", "select X'6170706c65'"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		d := islandDecisionFor(w)
+		if !d.recover || d.family != ClassSQLi || int(d.end) != len(s) {
+			mv := w.ProjectVector()
+			vec := islandFeatures(w, &mv)
+			label, p := inferIsland(&vec, &relationIslandWeights)
+			t.Errorf("%q %s %.3f %+v", s, label, p, d)
+		}
+	}
+	for _, s := range []string{"char(72,101,108,108,111)", "chr(66)||chr(108)||chr(117)||chr(101)", "X'6170706c65'", "select point(55,68)", "select char(70)", "select x '123456'", "select x'123456'", "select chr(70) + price", "select x'7366", "select char(57,58,age)", "select xrgb(56,65)", "select char(43,", "select 'char(72,105)'"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		if got := islandDecisionFor(w); got.recover {
+			t.Errorf("promoted %q %+v", s, got)
 		}
 	}
 }

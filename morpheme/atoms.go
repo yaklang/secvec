@@ -197,6 +197,7 @@ const (
 	AtomFlagRepeatedLocalSym  AtomFlags = 1 << 17 // Matches an earlier symbol in the local symbol table
 	AtomFlagExactByteVerified AtomFlags = 1 << 18 // Repeat identity verified against exact raw/decoded bytes
 	AtomFlagExternalClose     AtomFlags = 1 << 19 // No visible opener in this field
+	AtomFlagHexOctets         AtomFlags = 1 << 20 // A closed, escape-free literal of complete printable octets
 )
 
 // ScriptMask tracks Unicode script families observed within an Atom (Section 4.4).

@@ -57,3 +57,39 @@ func TestProjectionBoundaries(t *testing.T) {
 		t.Errorf("wrong local span %+v", p)
 	}
 }
+
+func TestLiteralProjection(t *testing.T) {
+	w := NewWorkspace()
+	cfg := DefaultConfig()
+	for _, s := range []string{"select sample(72,105)", "select SAMPLE(72)||SAMPLE(105)", "select X'4869'"} {
+		for i := 0; i <= len(s); i++ {
+			w.Reset(cfg)
+			w.FeedChunk([]byte(s[:i]))
+			w.FeedChunk([]byte(s[i:]))
+			w.Finish()
+			x := w.EffectiveProjections()
+			if len(x) != 1 || x[0].Constants != 2 || int(x[0].RawEnd) != len(s) || !(x[0].Octets && x[0].TargetNamed("x") || !x[0].Octets && x[0].TargetNamed("sample")) {
+				t.Errorf("split %d %q: %+v", i, s, x)
+				break
+			}
+		}
+	}
+	for _, s := range []string{"select f(42,", "select f(65,66,)", "select f(1,66)", "select f(2400,66)", "select f(44,-32)", "select f(44,1.1)", "select f(44,2+65)", "select f(44)||g(65)", "select f(44] + f(65)", "select x'123'", "select x'4869", "select x'41\\6262'", "select x '4869'", "select x'01ff'", "select x'4Z6a'", "select f(65,66]"} {
+		w.Scan([]byte(s), cfg)
+		for _, p := range w.EffectiveProjections() {
+			if p.Constants > 1 {
+				t.Errorf("invented series %q %+v", s, p)
+			}
+		}
+	}
+	w.Reset(cfg)
+	w.FeedChunk([]byte("select f(65)"))
+	w.InsertTransportBoundary()
+	w.FeedChunk([]byte("||f(66)"))
+	w.Finish()
+	for _, p := range w.EffectiveProjections() {
+		if p.Constants > 1 {
+			t.Fatal("cross-field series")
+		}
+	}
+}

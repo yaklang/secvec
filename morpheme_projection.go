@@ -11,14 +11,15 @@ import (
 // Keep the public vector contracts separate from the small inference head.
 // Only the trainer and inference use these local coordinates. Each
 // conjunction is computed inside a single island, before any pooling.
-// The first 13 joint coordinates are frozen with the calibration
-// shipped in dba9fdb. New coordinates append to this prefix. Its
-// checked-in coefficients are zero-padded by Go and never retrained
-// when generating the supplemental head.
+// The original decision head and the call attribution head are frozen.
+// Go zero-pads their coefficient arrays as the projection grows. The
+// relation classifier is generated independently: a term learned from a
+// column expression must not remove a previously established call span.
 const (
-	baseIslandDims = coreSemanticDims + 13
-	callIslandDims = baseIslandDims + 1
-	islandDims     = callIslandDims + 6
+	baseIslandDims  = coreSemanticDims + 13
+	callIslandDims  = baseIslandDims + 1
+	attributionDims = callIslandDims + 6
+	islandDims      = attributionDims + 3
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -94,6 +95,15 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 		if boundProjection(g) {
 			v[19] = 1
 		}
+		if g.Constants > 1 {
+			v[20] = 1
+		}
+		if g.Calls > 1 {
+			v[21] = 1
+		}
+		if projectedText(g) {
+			v[22] = 1
+		}
 	}
 	if scalarNotation(w) != notationNone {
 		v[9] = 1
@@ -163,7 +173,17 @@ func markedProjection(g morpheme.Projection) bool {
 		g.Gap&(morpheme.BoundControlChar|morpheme.BoundCommentCandidate) != 0
 }
 
+// A scalar-to-text operation is interpretable only inside its own
+// projection. An identifier, a bare call and a number list cannot bind.
+// The language-specific interpretation stays out of the shared lexer.
+func projectedText(g morpheme.Projection) bool {
+	return g.Constants > 1 && (g.Octets && g.TargetNamed("x") || g.Calls > 0 && (g.TargetNamed("char") || g.TargetNamed("chr")))
+}
+
 func boundProjection(g morpheme.Projection) bool {
+	if projectedText(g) {
+		return true
+	}
 	escape := g.Edge == morpheme.AtomQuote || g.Edge == morpheme.AtomBracketClose
 	if g.Connector && escape && (g.List || g.Source || g.Terminated) {
 		return true
