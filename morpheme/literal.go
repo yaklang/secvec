@@ -17,8 +17,9 @@ type literalTerm struct {
 }
 
 func (v *LiteralForm) reset() {
-	v.n, v.used = 0, 0
-	v.gap, v.unsupported = false, false
+	// Committed shapes can be borrowed across a workspace reset. Never
+	// include unused bytes from the previous value in a new binding.
+	*v = LiteralForm{}
 }
 
 // feed observes the same rune event as the outer lexer. Only compact

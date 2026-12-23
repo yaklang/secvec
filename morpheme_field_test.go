@@ -410,3 +410,29 @@ func TestMorphemeDocumentFieldScope(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeNavigationFields(t *testing.T) {
+	const expr = "shell.openExternal('app-demo:/theme blue /page 32')"
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "http", "json"} {
+		b, part := islandRequest(t, mode, expr)
+		r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || !r.Alert || sh.WouldBlock() || x.Family != ClassXSS || !x.Evidence.Localized ||
+			x.Uncertainty&RequiresFieldContext == 0 || x.Evidence.Start != bytes.Index(b, part) || x.Evidence.End-x.Evidence.Start != len(part) {
+			t.Errorf("%s: source=%s uncertainty=%v alert=%t block=%t family=%s span=%+v %v", mode, r.Attribution.Source, x.Uncertainty, r.Alert, sh.WouldBlock(), x.Family, x.Evidence, err)
+		}
+	}
+	for _, raw := range []string{
+		"GET / HTTP/1.1\r\nHost: example.test\r\nUser-Agent: " + expr + "\r\n\r\n",
+		"GET /?a=shell&b=.openExternal('app-demo%3A%2Ftheme+blue+%2Fpage+32') HTTP/1.1\r\nHost: example.test\r\n\r\n",
+	} {
+		r, sh, _, err := d.ShadowResultInto([]byte(raw), cfg, nil, w, HTTPInputComplete)
+		if err != nil || r.Attribution.Source == HTTPAlertMorpheme || sh.WouldBlock() {
+			t.Errorf("borrowed receiver %+v %v", r.Attribution, err)
+		}
+	}
+}

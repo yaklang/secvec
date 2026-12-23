@@ -468,3 +468,29 @@ func TestMorphemeSequenceScope(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeNavigationRole(t *testing.T) {
+	var o islandObserver
+	for value, want := range map[string]bool{
+		"window.open('javascript:show(82)')":                                       true,
+		"location.assign('javascript:apply(42)')":                                  true,
+		"shell.openExternal('app-demo:/theme blue /page 32')":                      true,
+		"shell.openExternal('https://docs.example.invalid/news --open-as=reader')": true,
+		"shell.openExternal('https://docs.example.invalid/?q=--open-as=reader')":   false,
+		"shell.openExternal('https://docs.example.invalid/a b')":                   false,
+		"shell.openExternal('https://' + domain)":                                  false,
+		"window.open('https://docs.example.invalid/ --open-as=reader')":            false,
+		"catalog.open('javascript:show(82)')":                                      false,
+		"Shell.openExternal('app-demo:/theme blue /page 32')":                      false,
+		"shell.openExternal('app-demo:/theme blue /page 32'":                       false,
+		"window.open('javascript:show(82) suffix')":                                false,
+		"window.open('javascript:show(82)' + more)":                                false,
+	} {
+		w := o.read([]byte(value), morpheme.ModePayload)
+		d := islandDecisionFor(w)
+		if d.recover != want || d.recover && (d.family != ClassXSS || !d.contextual || d.start != 0 || int(d.end) != len(value)) {
+			label, p := predictRelation(w)
+			t.Errorf("%q %s %.3f %+v", value, label, p, d)
+		}
+	}
+}

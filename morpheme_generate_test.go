@@ -178,6 +178,17 @@ func appendAttributeContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorp
 		if !bytes.Contains(call, []byte("(")) {
 			continue
 		}
+		// Exchange just the receiver, then just the operand. The
+		// numeric call is borrowed from this training group.
+		for _, verb := range []struct{ object, method string }{{"window", "open"}, {"location", "assign"}, {"location", "replace"}} {
+			build := func(owner, value string) []byte { return fmt.Appendf(nil, "%s.%s('%s')", owner, verb.method, value) }
+			arg := "javascript:" + string(call)
+			pos := s
+			pos.Payload = build(verb.object, arg)
+			train = append(train, pos,
+				AuthorizedMorphemeSample{Payload: build(string(word), arg), Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true},
+				AuthorizedMorphemeSample{Payload: build(verb.object, "/"+string(word)), Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true})
+		}
 		for _, x := range []struct{ attr, value string }{{"style", "height:expression(" + string(call) + ")"}, {"href", "javascript:" + string(call)}} {
 			build := func(k string) []byte { return []byte("<a " + k + "=\"" + x.value + "\">" + string(word) + "</a>") }
 			pos := s

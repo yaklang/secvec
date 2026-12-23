@@ -24,7 +24,8 @@ const (
 	applicationDims = invocationDims + 6
 	attributeDims   = applicationDims + 4
 	memberDims      = attributeDims + 1
-	islandDims      = memberDims + 2
+	sequenceDims    = memberDims + 2
+	islandDims      = sequenceDims + 2
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -173,10 +174,33 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 			}
 		}
 	}
+	if m := w.EffectiveMemberCall(); m != nil {
+		v[42] = 1
+		if navigationRole(m) {
+			v[43] = 1
+		}
+	}
 	if scalarNotation(w) != notationNone {
 		v[9] = 1
 	}
 	return
+}
+
+// A browser navigation and a desktop launch have different argument
+// interpreters. Resolve both receiver and method, then ask whether a
+// complete operand changes from a destination to a second grammar.
+// Without host policy these observations require context.
+func navigationRole(m *morpheme.MemberCall) bool {
+	if m.Appended {
+		return false
+	}
+	switch {
+	case m.Named("window", "open"), m.Named("location", "assign"), m.Named("location", "replace"):
+		return m.Argument.WordIs(0, "javascript") && m.Argument.AssignedCall() > 0
+	case m.Named("shell", "openExternal"):
+		return m.Argument.SchemeOptions()
+	}
+	return false
 }
 
 // A role inherited from the outer element cannot migrate into a

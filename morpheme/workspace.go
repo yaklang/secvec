@@ -17,6 +17,7 @@ type laneState struct {
 	strings     stringTable
 	fences      fenceState
 	sequences   sequenceState
+	method      MemberCall
 
 	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
 	atomRing    [AtomRingSize]Atom
@@ -177,6 +178,7 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.literals = src.literals
 	dst.fences = src.fences
 	dst.sequences = src.sequences
+	dst.method = src.method
 	dst.strings.count = src.strings.count
 	copy(dst.strings.words[:], src.strings.words[:min(int(src.strings.count), len(src.strings.words))])
 	dst.ringHead = src.ringHead
@@ -235,6 +237,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.application = WordApplication{}
 	ln.literals.length, ln.literals.next, ln.literals.count = 0, 0, 0
 	ln.fences = fenceState{}
+	ln.method.methodLen = 0
 	ln.sequences.next, ln.sequences.count, ln.sequences.relation = 0, 0, CompositeAtom{}
 	ln.strings.count = 0
 	if !active {
@@ -694,6 +697,9 @@ func (w *Workspace) recordBoundComposite(laneIdx int, comp CompositeAtom, b Bind
 	ln.totalComps++
 	if comp.Kind == CompNumericComparison {
 		ln.sequences.relation = comp
+	}
+	if comp.Kind == CompFunctionCall {
+		ln.bindMethod(comp)
 	}
 	ln.calls.reduce(comp)
 	ln.literals.closeElement(comp)

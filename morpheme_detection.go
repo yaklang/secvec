@@ -34,7 +34,7 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
 	interruption, projection, invocation, qualified                   bool
-	sourceDocument, sequence                                          bool
+	sourceDocument, sequence, method                                  bool
 }
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
@@ -43,6 +43,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	mask := st.RawByteMask[0] | st.NormByteMask[0]
 	g.edge = g.edge || mask&edges != 0
 	g.comparison = g.comparison || mask&cmp != 0
+	const method = 1<<'.' | 1<<':' | 1<<'(' | 1<<')'
+	g.method = g.method || mask&method == method && mask&(1<<'\''|1<<'"') != 0
 	const chain = 1<<';' | 1<<'-'
 	g.sequence = g.sequence || mask&chain == chain && mask&(1<<'\''|1<<'"') != 0 && mask&cmp != 0
 	const statement = 1<<';' | 1<<'(' | 1<<')'
@@ -73,7 +75,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
 }
 func (g islandGate) predicate() bool {
-	return g.deep || g.sequence || (!g.fenced && (g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
+	return g.deep || g.sequence || (!g.fenced && (g.method || g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
 		(g.wide || g.interruption) && g.numeric && g.comparison))
 }
 
@@ -137,6 +139,11 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 			return islandDecision{start: g.RawStart, end: g.RawEnd, decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break
+	}
+	if m := w.EffectiveMemberCall(); m != nil && navigationRole(m) {
+		if label, p := predictRelation(w); label == ClassXSS && p > .5 {
+			return islandDecision{start: m.RawStart, end: m.RawEnd, decoded: m.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true}
+		}
 	}
 	for _, c := range w.EffectiveStatementCalls() {
 		head, arg := invocationRoles(c)
