@@ -139,6 +139,8 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		m, f := &w.views.fields[index], w.frame.batch.slots[index]
 		if m.filename || f.loc == LocPath {
 			w.captureLocationProof(index, f, m, sc)
+		} else if f.loc == LocQuery || f.loc == LocBody {
+			w.captureDestination(index, f, m, sc)
 		}
 	}
 	// Both complete tracks have empty byte-level witnesses and no
@@ -432,6 +434,8 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorActiveMarkup
 	case ClassAuthTamper:
 		return HTTPBehaviorAuthTamper
+	case ClassSSRF:
+		return HTTPBehaviorSSRF
 	}
 	return 0
 }

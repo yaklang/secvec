@@ -1,0 +1,125 @@
+package secvec
+
+// A destination is a whole scalar, never a substring in a document,
+// authority-like field name, or sequence of fragments from multiple tracks.
+type destinationUse uint8
+
+const (
+	incidentalDestination destinationUse = iota
+	fetchDestination
+	navigationDestination
+)
+
+func destinationProof(b []byte, use destinationUse) scalarProof {
+	if len(b) < 6 || len(b) > maxProofBytes {
+		return scalarProof{}
+	}
+	if internalEndpoint(b, use) {
+		return scalarProof{ClassSSRF, "internal_endpoint"}
+	}
+	return scalarProof{}
+}
+
+func internalEndpoint(b []byte, use destinationUse) bool {
+	scheme, _, ok := takeOperand(b[:min(len(b), 17)], ':')
+	if !ok || len(scheme) < 2 {
+		return false
+	}
+	rest := b[len(scheme)+1:]
+	if !operandStarts(rest, "//") {
+		return false
+	}
+	if eqFoldASCII(scheme, "unix") || eqFoldASCII(scheme, "http+unix") {
+		return localSocketTarget(rest[2:])
+	}
+	web := eqFoldASCII(scheme, "http") || eqFoldASCII(scheme, "https")
+	if !web && !isAllowedSSRFScheme(scheme) && !eqFoldASCII(scheme, "redis") && !eqFoldASCII(scheme, "mysql") &&
+		!eqFoldASCII(scheme, "postgresql") && !eqFoldASCII(scheme, "mongodb") && !eqFoldASCII(scheme, "ftp") {
+		return false
+	}
+	rest = rest[2:]
+	end := len(rest)
+	for i, c := range rest {
+		if c <= ' ' || c == 127 || c == '<' || c == '>' || c == '"' || c == '\'' || c == 0x60 || c == '\\' {
+			return false
+		}
+		if end == len(rest) && (c == '/' || c == '?' || c == '#') {
+			end = i
+		}
+	}
+	if end == 0 || end > 320 {
+		return false
+	}
+	auth, path := rest[:end], rest[end:]
+	if i := findLastByte(auth, '@'); i >= 0 {
+		auth = auth[i+1:]
+	}
+	if len(auth) == 0 || !mayBeTrustIPAuthority(auth) {
+		return false
+	}
+	addr := parseTrustIPToken(auth, false, false)
+	if !addr.valid || addr.scope == ipScopePublic || addr.scope == ipScopeUnknown {
+		return false
+	}
+	if !web || addr.scope == ipScopeMetadata || addr.obfuscated && !addr.literalLoopback {
+		return true
+	}
+	// A bare local address can be a development origin, health link or
+	// telemetry. Require an independent service or request target role.
+	if managementPath(path) {
+		return true
+	}
+	if i := findLastByte(auth, ':'); i >= 0 && findByte(auth[i+1:], ']') < 0 {
+		port := auth[i+1:]
+		if string(port) != "80" && string(port) != "443" && len(path) > 0 && path[0] == '/' {
+			return infrastructurePort(port) || use == fetchDestination && !addr.literalLoopback && len(path) > 1
+		}
+	}
+	return false
+}
+
+func localSocketTarget(path []byte) bool {
+	if !operandStarts(path, "/run/") && !operandStarts(path, "/var/run/") {
+		return false
+	}
+	for _, c := range path {
+		if !sqlNameByte(c) && c != '-' && c != '.' && c != '/' && c != ':' {
+			return false
+		}
+	}
+	for len(path) > 0 {
+		part, tail, _ := takeOperand(path, '/')
+		if len(part) > 5 && (sliceHasSuffixASCII(part, ".sock") || sliceHasSuffixASCII(part, ".sock:")) {
+			return true
+		}
+		path = tail
+	}
+	return false
+}
+
+func infrastructurePort(p []byte) bool {
+	// Remote management, database, cache and orchestration services.
+	switch string(p) {
+	case "22", "23", "25", "53", "110", "139", "389", "445", "636", "1433", "1521", "2181",
+		"2375", "2376", "2379", "2380", "3306", "5432", "5672", "5900", "6379", "6443", "8200", "8500",
+		"9090", "9200", "9300", "10250", "10255", "11211", "15000", "27017":
+		return true
+	}
+	return false
+}
+
+func managementPath(path []byte) bool {
+	if len(path) < 2 || path[0] != '/' {
+		return false
+	}
+	n := len(path)
+	if i := findFirstAny3(path[1:], '/', '?', '#'); i >= 0 {
+		n = 1 + i
+	}
+	switch string(path[1:n]) {
+	case "admin", "internal", "private", "actuator", "debug", "metrics", "manager", "_cat", "_cluster", "_nodes", "_search",
+		"config_dump", "server_info", "containers", "exec", "pods", "runningpods", "secrets", "version", "v2.0":
+		return true
+	}
+	return false
+}
