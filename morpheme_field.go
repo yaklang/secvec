@@ -8,11 +8,11 @@ import (
 )
 
 // Keep structural labels separate from the learned classifier rows.
-const indexedLabel = uint8(len(islandWeights) + 1)
+var structuralLabels = [...]string{ClassHPP, ClassJSONParser}
 
 func (a fieldIsland) family() string {
-	if a.label == indexedLabel {
-		return ClassHPP
+	if int(a.label) > len(islandWeights) {
+		return structuralLabels[int(a.label)-len(islandWeights)-1]
 	}
 	if a.label == 0 {
 		return ""
@@ -21,9 +21,11 @@ func (a fieldIsland) family() string {
 }
 
 func (m *httpFieldMeta) keepIsland(d islandDecision) {
-	if d.family == ClassHPP {
-		m.island = fieldIsland{start: d.start, end: d.end, label: indexedLabel, decoded: d.decoded, contextual: true}
-		return
+	for i, family := range structuralLabels {
+		if d.family == family {
+			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, contextual: true}
+			return
+		}
 	}
 	for i := range islandWeights {
 		if islandWeights[i].Label == d.family {
@@ -457,7 +459,7 @@ func (w *HTTPRegionWorkspace) attributedIsland(r *HTTPDetection) fieldIsland {
 func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetection, span HTTPFieldSpan) {
 	a := w.attributedIsland(r)
 	label := a.family()
-	if label == ClassHPP && r.Attribution.Source != HTTPAlertMorpheme {
+	if int(a.label) > len(islandWeights) && r.Attribution.Source != HTTPAlertMorpheme {
 		return
 	}
 	if label == "" {
@@ -516,16 +518,23 @@ func (w *HTTPRegionWorkspace) observeScalarTransfer(index int, m *httpFieldMeta,
 // Commit an address conflict only after the complete collection has
 // passed admission. The replacement value owns the explanation. Never
 // extend a byte range over the intervening fields or create a chain.
-func (w *HTTPRegionWorkspace) observeIndexReplacement(b *httpParamBatch) {
+func (w *HTTPRegionWorkspace) observeBindingConflict(b *httpParamBatch) {
 	c := &w.context
 	i := w.budget.indexReplacement - 1
+	family, decoded := ClassHPP, false
+	if i < 0 {
+		i = w.budget.memberReplacement - 1
+		family, decoded = ClassJSONParser, w.budget.memberDecoded
+	}
 	if uint(i) >= uint(len(w.views.fields)) || !c.screen || c.evidence.Kind != 0 || c.islandAlert.Source != "" || c.securityReport.active || c.telemetry.active || b.stats.Incomplete || w.budget.fold.original != nil {
 		return
 	}
 	f, m := b.slots[i], &w.views.fields[i]
-	if f.loc != LocQuery && (f.loc != LocBody || m.container != httpForm) || !m.semanticValue() || m.island.label != 0 {
+	if !m.semanticValue() || m.island.label != 0 ||
+		family == ClassHPP && f.loc != LocQuery && (f.loc != LocBody || m.container != httpForm) ||
+		family == ClassJSONParser && (f.loc != LocBody || m.container != httpJSON) {
 		return
 	}
-	m.keepIsland(islandDecision{family: ClassHPP, end: uint32(len(f.value)), contextual: true})
+	m.keepIsland(islandDecision{family: family, end: uint32(len(f.value)), contextual: true, decoded: decoded})
 	c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: i, Location: f.loc}
 }

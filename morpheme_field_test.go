@@ -838,3 +838,51 @@ func TestMorphemeIndexContainerOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeMemberBindingsHTTP(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, media := range []string{"application/json", "text/plain; charset=utf-8"} {
+		for _, tc := range []struct {
+			body, changed string
+			decoded       bool
+		}{
+			{`{"visible":true,"visible":false}`, "false", false},
+			{`{"visible":true,"vis\u0069ble":false}`, "false", true},
+			{`{"vis\u0069ble":true,"visible":false}`, "false", true},
+			{`{"a":{"label":"green","label":"blue"},"b":{"label":"white"}}`, "blue", false},
+			{`{"a":[{"qty":2},{"qty":5,"qty":14}]}`, "14", false},
+			{`{"visible":true,"visible":"true"}`, "true", false},
+			{`{"visible":true,"nested":{"visible":true},"visible":false}`, "false", false},
+			{`{"format":"new","mode":true,"mode":true}`, "", false},
+			{`{"color":"blue","color":"blue"}`, "", false},
+			{`{"a":[{"visible":true},{"visible":false}]}`, "", false},
+			{`{"a":{"visible":true},"b":{"visible":false}}`, "", false},
+			{`{"mode":"new","Mode":"old"}`, "", false},
+			{`{"x":0,"x":-0}`, "", false},
+			{`{"x":5.0,"x":5}`, "", false},
+			{`{"q":"red","q":"\u0072ed"}`, "", false},
+			{`{"a":{"x":"old"},"a1":{"x":"new"}}`, "", false},
+			{`{"q":"on","q":"off"`, "", false},
+			{`{"items":[true,false,true]}`, "", false},
+			{`{"filter":true,"preview":false,"name":"abc"}`, "", false},
+		} {
+			b := []byte(fmt.Sprintf("POST /data HTTP/1.1\r\nHost: example.test\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", media, len(tc.body), tc.body))
+			r, sh, res, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			if tc.changed == "" {
+				if err != nil || r.Alert || sh.WouldBlock() {
+					t.Errorf("control %s %s alert=%t family=%s err=%v", media, tc.body, r.Alert, res.Family, err)
+				}
+				continue
+			}
+			start := bytes.LastIndex(b, []byte(tc.changed))
+			if err != nil || !r.Alert || r.Incomplete || r.Review || res.Family != ClassJSONParser || res.Uncertainty&RequiresFieldContext == 0 ||
+				sh.WouldBlock() || !res.Evidence.Localized || res.Evidence.Start != start || res.Evidence.End != start+len(tc.changed) || res.Evidence.Decoded != tc.decoded {
+				t.Errorf("%s %s alert=%t family=%s start=%d want=%d decoded=%t review=%t block=%t err=%v", media, tc.body, r.Alert, res.Family, res.Evidence.Start, start, res.Evidence.Decoded, r.Review, sh.WouldBlock(), err)
+			}
+		}
+	}
+}

@@ -20,15 +20,15 @@ const (
 // Validate tokens as they are extracted. Parent containers are tracked
 // by the leaf scanner, so no parse tree or second validation pass is needed.
 type jsonGrammar struct {
-	observed            segmentFlags
-	state               ragel.JSONState
-	bad                 bool
-	quotedRecord        bool
-	linkedTypes         uint8
-	layoutEscapes       uint16
-	letterEscapes       int
-	dotQuote, keyEscape bool
-	realNumber          bool
+	observed                          segmentFlags
+	state                             ragel.JSONState
+	bad                               bool
+	quotedRecord                      bool
+	linkedTypes                       uint8
+	layoutEscapes                     uint16
+	letterEscapes                     int
+	dotQuote, keyEscape, keySurrogate bool
+	realNumber                        bool
 }
 
 // jsonRPCShape observes only root members of a conservative JSON-RPC 2.0
@@ -243,7 +243,7 @@ func jsonASCIIEnd(b []byte, i int) int {
 func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, policy, boundariesOnly bool) ([]byte, int) {
 	start := i + 1
 	g.letterEscapes = 0
-	g.dotQuote, g.keyEscape = false, false
+	g.dotQuote, g.keyEscape, g.keySurrogate = false, false, false
 	g.layoutEscapes = 0
 	g.quotedRecord, g.linkedTypes = false, 0
 	i = start
@@ -326,6 +326,9 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 					}
 					value = value<<4 | rune(d)
 					i++
+				}
+				if value >= 0xd800 && value <= 0xdfff {
+					g.keySurrogate = true
 				}
 				// A single-byte low projection of a Unicode letter can
 				// look like invalid UTF-8. Never mark ASCII escapes,
@@ -925,4 +928,10 @@ func (p *scalarMemberNames) bind(b *httpParamBatch) {
 		b.views.fields[i].identifier = true
 		b.regions.inlineName = true
 	}
+}
+
+// Only a fully declared plain text record admits an inferred binding.
+func plainTextDocument(contentType string) bool {
+	media, params, _ := strings.Cut(contentType, ";")
+	return strings.TrimSpace(media) == "text/plain" && (params == "" || strings.TrimSpace(params) == "charset=utf-8" || strings.TrimSpace(params) == "charset=us-ascii")
 }

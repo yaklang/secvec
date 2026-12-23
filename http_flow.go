@@ -185,6 +185,8 @@ type httpRegionBudget struct {
 	memberPart                          bool
 	members                             memberObservation
 	indexReplacement                    int
+	memberReplacement                   int
+	memberDecoded                       bool
 	declaredCT                          string
 	rpc                                 rpcFormat
 	grpcCoding, connectCoding           rpcCoding
@@ -2525,11 +2527,10 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 	pb.current.container = httpOpaque
 	// Only complete, explicitly typed bodies can be a single text
 	// field. Never assign this role to a sniffed or nested document.
-	media, params, _ := strings.Cut(contentType, ";")
+	media, _, _ := strings.Cut(contentType, ";")
 	whole := !pb.stats.Incomplete && (pb.regions != nil && pb.regions.screen || len(body) <= 512)
 	pb.current.markdown = whole && strings.TrimSpace(media) == "text/markdown"
-	pb.current.plainText = whole && strings.TrimSpace(media) == "text/plain" &&
-		(params == "" || strings.TrimSpace(params) == "charset=utf-8" || strings.TrimSpace(params) == "charset=us-ascii")
+	pb.current.plainText = whole && plainTextDocument(contentType)
 	if pb.regions != nil && pb.regions.screen {
 		pb.admitBulkBody(len(body), false)
 		// The screen borrows the same bytes submitted to the scanner.
@@ -2579,6 +2580,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	var grammar jsonGrammar
 	var members memberReader
 	var scalarNames scalarMemberNames
+	var bindings jsonMemberBindings
+	bindScalars := strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict && !outer.broken &&
+		len(b) >= 8 && len(b) <= maxProofBytes && (pb.regions.jsonRoot && records == jsonSingle ||
+		records == jsonInText && plainTextDocument(pb.regions.declaredCT))
 	bindMembers := strict && pb.views != nil && !outer.conflict && !outer.broken &&
 		len(b) >= 8 && len(b) <= maxProofBytes && (pb.regions.jsonRoot && outer.container == httpOpaque && records == jsonSingle ||
 		pb.regions.memberPart && outer.container == httpMultipart && (records == jsonSingle || records == jsonInText))
@@ -2633,6 +2638,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		}
 		if (records == jsonLines || records == jsonInText) && depth == 0 && grammar.state.AfterValue() {
 			if c > ' ' {
+				bindScalars = false
 				// An inferred multipart record must be one whole value.
 				bindMembers = false
 			}
@@ -2754,6 +2760,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				}
 				incomplete = true
 			}
+			bindings.name = nil
 			pendingKey = nil
 			depth++
 			pb.current.depth = depth
@@ -2900,9 +2907,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				pendingKey = strBytes
 				hasLastKeyStr = false
 				keyForCheck := strBytes
-				var unescKey []byte
+				var unescKey, canonicalKey []byte
 				if (strict && quotedToken && grammar.keyEscape) || (!(strict && quotedToken) && bytes.IndexByte(strBytes, '\\') >= 0) {
 					unescKey, _ = unescapeJSONRawSlice(strBytes, pb, 256)
+					canonicalKey = unescKey
 					if len(unescKey) > 0 {
 						// Also check Ghost-Bit JSON key cast (e.g. "\u4e40type" -> "@type", "\u4e24type" -> "$type")
 						if hasGhostBitsCandidate(strBytes) {
@@ -2940,6 +2948,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						}
 						keyForCheck = unescKey
 					}
+				}
+				if bindScalars && quotedToken && !grammar.bad && !incomplete {
+					bindings.key(strBytes, canonicalKey, &grammar)
 				}
 				var suspicious, identifier bool
 				if strict {
@@ -3028,6 +3039,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					}
 					slot := len(pb.slots)
 					pb.addBytes(LocBody, k, reqSliceString(reqBase, reqStr, strBytes), strBytes)
+					if bindScalars && quotedToken && depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '{' && len(pb.slots) == slot+1 {
+						bindings.scalar(stack[depth-1].offset, &grammar, strBytes, true, slot)
+					}
 					if bindMembers && !grammar.bad && !incomplete && depth > 0 {
 						bindMembers = len(pb.slots) == slot+1 && quotedToken && i >= len(strBytes)+2
 						if bindMembers {
@@ -3114,6 +3128,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						}
 						slot := len(pb.slots)
 						pb.addBytes(LocBody, resolveLastKey("json_scalar"), reqSliceString(reqBase, reqStr, litBytes), litBytes)
+						if bindScalars && depth > 0 && depth <= len(stack) && stack[depth-1].delimiter == '{' && len(pb.slots) == slot+1 {
+							bindings.scalar(stack[depth-1].offset, &grammar, litBytes, false, slot)
+						}
 						if bindMembers && !grammar.bad && !incomplete && depth > 0 {
 							bindMembers = len(pb.slots) == slot+1 && i > start
 							if bindMembers {
@@ -3155,6 +3172,10 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		report = false
 	} else if rpc.complete() && depth == 0 && !incomplete && pendingKey == nil {
 		pb.regions.jsonRPC = true
+	}
+	if bindScalars && bindings.replacement > 0 && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
+		depth == 0 && pendingKey == nil && len(pb.overflow) == overflowStart && extensions == 0 {
+		pb.regions.memberReplacement, pb.regions.memberDecoded = bindings.replacement, bindings.decoded
 	}
 	completeMembers := bindMembers && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
 		depth == 0 && pendingKey == nil && len(pb.overflow) == overflowStart

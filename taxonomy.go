@@ -45,6 +45,7 @@ const (
 	// ClassHPP identifies a verified parameter conflict. Its detection
 	// has no row in the fixed payload model or its training roster.
 	ClassHPP              = "AtkHPP"
+	ClassJSONParser       = "AtkJSONParser"
 	ClassSQLi             = "AtkSQLi"
 	ClassXSS              = "AtkXSS"
 	ClassCMDi             = "AtkCMDi"
@@ -199,6 +200,11 @@ var builtinTaxonomy = map[string]ClassMeta{
 		CWE: "CWE-943", AttackID: "T1190", AttackTactic: "TA0001",
 		Description:   "NoSQL & LDAP Operator Injection ($ne, $gt, $where, $regex, LDAP wildcards)",
 		CNDescription: "非关系型数据库与目录查询操作符注入（MongoDB $ne/$gt/$where/$regex 认证绕过及 LDAP 过滤器通配符注入）",
+	},
+	ClassJSONParser: {
+		Name: ClassJSONParser, CNName: "JSON 成员写入冲突", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "Conflicting scalar values bound to an identical JSON member",
+		CNDescription: "同一对象内的同名成员具有相互冲突的值，需确认解析器的选择策略",
 	},
 	ClassHPP: {
 		Name: ClassHPP, CNName: "参数写入冲突", Category: "attack", IsAttack: true, Severity: 2,
