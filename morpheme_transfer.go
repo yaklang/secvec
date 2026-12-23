@@ -13,11 +13,24 @@ func transferShape(st *ragel.StreamStats) bool {
 	const upper uint64 = (1<<26 - 1) << ('A' - 64)
 	const lower uint64 = (1<<26 - 1) << ('a' - 64)
 	const allowed = digits | 1<<'+' | 1<<'/' | 1<<'=' | 1<<'%'
+	const hexLetters uint64 = (1<<6-1)<<('a'-64) | (1<<6-1)<<('A'-64)
 	lo, hi := st.RawByteMask[0], st.RawByteMask[1]
 	n := st.BytesTotal
+	// A hex spelling of a complete base64 quantum uses eight bytes.
+	// Numeric-only fields have no independent transfer evidence.
+	if hexTransferSize(n, st.RawTrim.FirstByte) && st.HighBytes == 0 &&
+		lo & ^digits == 0 && hi != 0 && hi & ^hexLetters == 0 {
+		return true
+	}
 	return n >= 8 && n <= 3*morpheme.MaxTransferToken && st.HighBytes == 0 &&
 		(n%4 == 0 && n <= morpheme.MaxTransferToken || lo&(1<<'%') != 0) &&
 		lo & ^allowed == 0 && hi & ^(upper|lower) == 0 && hi&upper != 0 && hi&lower != 0
+}
+
+// This is an admission hint only. Short scalars have no full scan
+// statistics. The same complete event reducer verifies their alphabet.
+func hexTransferSize(n int, first byte) bool {
+	return n >= 16 && n <= morpheme.MaxTransferToken && n%8 == 0 && first >= '2' && first <= '7'
 }
 
 // This final fallback consumes the workspace. Interpretation is limited
@@ -77,9 +90,14 @@ func (trace *familyTrace) transferDecision(w *morpheme.Workspace, end uint32) (d
 		}
 	}
 	if !d.recover {
+		// A single exact numeric target also completes a set operand.
+		// It must be owned by the projection directly before this
+		// terminator, with the same quote edge and connector as a list.
+		literal := tail >= 2 && a[tail-2].Roles&morpheme.RoleProjection != 0 &&
+			a[tail-1].Kind == morpheme.AtomInteger && a[tail-1].Flags&morpheme.AtomFlagFiniteExact != 0
 		for _, g := range w.EffectiveProjections() {
 			if g.Terminated && g.Edge == morpheme.AtomQuote && g.RawStart == edge.RawStart && g.RawEnd == a[tail].RawEnd &&
-				g.Connector && (g.List || g.Source) && boundProjection(g) {
+				g.Connector && (g.List || g.Source || literal) && boundProjection(g) {
 				d.family, d.strength = trace.predictRelation(w)
 				d.recover = d.strength > .5
 				break

@@ -2,6 +2,8 @@ package secvec
 
 import (
 	"bytes"
+	"encoding/base64"
+	"encoding/hex"
 	"net/url"
 	"strings"
 	"testing"
@@ -840,6 +842,35 @@ func TestMorphemeControlClauseOwnership(t *testing.T) {
 		d := (*familyTrace)(nil).dispatchDecision(w)
 		if d.recover != want || d.recover && (d.family != ClassCMDi || !d.contextual || d.start != 0 || int(d.end) != len(value)) {
 			t.Errorf("application %q = %+v", value, d)
+		}
+	}
+}
+
+func TestMorphemeTransferIsNotAClassification(t *testing.T) {
+	var o islandObserver
+	var st ragel.StreamStats
+	st.BytesTotal = 32
+	st.RawTrim.FirstByte = '4'
+	st.RawByteMask[0] = 1 << '4'
+	if transferShape(&st) {
+		t.Fatal("decimal scalar is not evidence of transfer")
+	}
+	st.RawByteMask[1] = 1 << ('b' - 64)
+	if !transferShape(&st) {
+		t.Fatal("single-case hexadecimal scalar lost")
+	}
+	st.RawByteMask[1] |= 1 << ('x' - 64)
+	if transferShape(&st) {
+		t.Fatal("input outside the hexadecimal alphabet")
+	}
+
+	b64, asHex := base64.StdEncoding.EncodeToString, hex.EncodeToString
+	for _, value := range []string{"status", "report_001.txt", "36=36", "account = 0", "select item from history", "display '1' -- note"} {
+		for _, token := range []string{asHex([]byte(b64([]byte(value)))), b64([]byte(asHex([]byte(value))))} {
+			w := o.readField([]byte(token), morpheme.ModePayload, true)
+			if d := (*familyTrace)(nil).transferDecision(w, uint32(len(token))); d.family != "" || d.recover {
+				t.Errorf("inert value %q supplied a decision %+v", value, d)
+			}
 		}
 	}
 }

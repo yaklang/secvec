@@ -1041,9 +1041,12 @@ func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
 		if m.semanticValue() && !m.filename && !m.fileContent && !m.literal && m.invalidEscapes == 0 {
 			kind = encodedScalar(raw).behavior()
 		}
-		if kind == 0 && (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly && hasMixedNonHexBase64(raw) {
-			kind = tryDecodeBase64ExploitToken(raw)
-			if kind == 0 {
+		if kind == 0 && (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly {
+			mixed := hasMixedNonHexBase64(raw)
+			if mixed {
+				kind = tryDecodeBase64ExploitToken(raw)
+			}
+			if kind == 0 && (mixed || hexTransferSize(len(raw), raw[0])) {
 				w.observeScalarTransfer(index, m, raw)
 			}
 		}
