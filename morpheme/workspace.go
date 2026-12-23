@@ -15,6 +15,8 @@ type laneState struct {
 	application WordApplication
 	literals    literalState
 	strings     stringTable
+	fences      fenceState
+	sequences   sequenceState
 
 	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
 	atomRing    [AtomRingSize]Atom
@@ -173,6 +175,8 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.calls = src.calls
 	dst.application = src.application
 	dst.literals = src.literals
+	dst.fences = src.fences
+	dst.sequences = src.sequences
 	dst.strings.count = src.strings.count
 	copy(dst.strings.words[:], src.strings.words[:min(int(src.strings.count), len(src.strings.words))])
 	dst.ringHead = src.ringHead
@@ -230,6 +234,8 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.calls = callState{}
 	ln.application = WordApplication{}
 	ln.literals.length, ln.literals.next, ln.literals.count = 0, 0, 0
+	ln.fences = fenceState{}
+	ln.sequences.next, ln.sequences.count, ln.sequences.relation = 0, 0, CompositeAtom{}
 	ln.strings.count = 0
 	if !active {
 		ln.totalAtoms = 0
@@ -309,6 +315,11 @@ func (w *Workspace) prevAtomIsValueOperand(v ViewKind) bool {
 	// whereas `a - 5` or `10 - 5` has a value operand immediately preceding!
 	last := (int(ln.ringHead) + AtomRingSize - 1) % AtomRingSize
 	prev := &ln.atomRing[last]
+	// A clause introducer followed by a lexical gap expects a new
+	// expression. A continuous hyphenated identifier keeps its infix.
+	if prev.Roles&(RoleProjection|RoleFilterClause) != 0 && ln.lexer.pendBound.KindMask&(BoundWhitespace|BoundLineBreak) != 0 {
+		return false
+	}
 	return isValueAtom(prev) || prev.Kind == AtomBracketClose
 }
 
@@ -434,6 +445,9 @@ func (w *Workspace) InsertTransportBoundary() {
 		ln.calls.cancel()
 		ln.literals.length = 0
 		ln.symbolCount, ln.symbolCursor = 0, 0
+		ln.sequences.relation = CompositeAtom{}
+		ln.fences.unclosed = ln.fences.unclosed || ln.fences.open != 0
+		ln.fences.open = 0
 		ln.lexer.reset(ln.lexer.view, w.curFieldID)
 		ln.lexer.viewPos = pos
 		ln.lexer.prevAtomEnd, ln.lexer.prevViewEnd = w.rawPos, pos
@@ -678,6 +692,9 @@ func (w *Workspace) recordBoundComposite(laneIdx int, comp CompositeAtom, b Bind
 		return
 	}
 	ln.totalComps++
+	if comp.Kind == CompNumericComparison {
+		ln.sequences.relation = comp
+	}
 	ln.calls.reduce(comp)
 	ln.literals.closeElement(comp)
 	w.Ledger.CompositesReduced++

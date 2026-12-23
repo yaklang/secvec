@@ -52,11 +52,16 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		return
 	}
 	raw := w.frame.batch.rawSlices[index]
-	if !wholeHTTPArgument(raw, f, m, st) {
+	if !wholeHTTPArgument(raw, f, m, st) &&
+		!(m.markdown && f.loc == LocBody && f.name == "_body" && morphemeParameter(f.loc, m) &&
+			!m.unstable && isFullFieldScan(raw, f, m, st)) {
 		return
 	}
 	var gate islandGate
 	gate.observe(st)
+	if m.markdown && !gate.sequence && !gate.deep {
+		return
+	}
 	// Short JSON escapes and format escapes may not activate the
 	// normalized track. Only a declared JSON value can use this hint.
 	if m.container == httpJSON && st.RawByteMask[1]&(1<<('\\'-64)) != 0 {
@@ -88,10 +93,17 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		c.islandOverflow = true
 		return
 	}
-	if x.Status.IsIncomplete() || x.Status&morpheme.StatusInvalidEncoding != 0 || gate.fenced {
+	if x.Status.IsIncomplete() || x.Status&morpheme.StatusInvalidEncoding != 0 {
+		return
+	}
+	seen, balanced := x.DocumentFences()
+	if !balanced || (gate.fenced || m.markdown) && !seen {
 		return
 	}
 	d := islandDecisionFor(x)
+	if seen && !d.recover {
+		return
+	}
 	if !d.recover && wireBase == 0 {
 		d = activeIsland(x, w.embed.sc, w.engine)
 	}

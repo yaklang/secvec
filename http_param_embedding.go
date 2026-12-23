@@ -204,7 +204,7 @@ type httpFieldMeta struct {
 	document                                       uint32 // first slot of this JSON frame or part
 	reportEntry                                    int    // one-based entry ordinal, shared by nested failure data
 	observed                                       segmentFlags
-	quotedRecord                                   bool
+	quotedRecord, markdown                         bool
 	linkedTypes, extraCopies                       uint8
 	literal, querySeparator, policyList            bool
 	versionEscapes                                 uint8

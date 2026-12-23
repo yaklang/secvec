@@ -446,3 +446,25 @@ func TestMorphemeAttributeCorroboration(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeSequenceScope(t *testing.T) {
+	const expr = "81'; select item; select (6+7=13)--"
+	var o islandObserver
+	for _, n := range []int{1, 32, 256, 2048} {
+		p := strings.Repeat("section ", n)
+		open := p + "\n~~~\nselect item\n"
+		close := "~~~\n"
+		src := open + close + expr + "\n" + p
+		w := o.read([]byte(src), morpheme.ModePayload)
+		d := islandDecisionFor(w)
+		if !d.recover || d.family != ClassSQLi || !d.contextual || int(d.start) != len(open+close) || int(d.end) != len(open+close+expr) {
+			label, score := predictRelation(w)
+			t.Errorf("size %d: %s %.3f decision %+v sequences=%v", len(src), label, score, d, w.EffectiveSequences())
+		}
+		for _, v := range []string{open + expr + "\n" + close + p, open + expr, open + close + "select (6+7=13)--", open + close + "81'; select value; select (6+7=14)--", open + close + "81'; select (6+7=13)--"} {
+			if d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+				t.Errorf("size %d promoted an example %+v", len(v), d)
+			}
+		}
+	}
+}

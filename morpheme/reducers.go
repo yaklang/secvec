@@ -355,6 +355,9 @@ func (w *Workspace) processAtomAndBoundary(laneIdx int, bnd BoundaryEvidence, at
 	case RouteHybridBC:
 		w.reduceShiftReduceB(laneIdx, bnd, atom, true)
 	}
+	if atom.Kind == AtomCommentBoundary {
+		ln.closeSequence(atom)
+	}
 }
 
 // ============================================================================

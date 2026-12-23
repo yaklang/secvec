@@ -23,7 +23,8 @@ const (
 	invocationDims  = relationDims + 4
 	applicationDims = invocationDims + 6
 	attributeDims   = applicationDims + 4
-	islandDims      = attributeDims + 1
+	memberDims      = attributeDims + 1
+	islandDims      = memberDims + 2
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -164,6 +165,14 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 	if memberLabels(w) {
 		v[39] = 1
 	}
+	for _, seq := range w.EffectiveSequences() {
+		if boundSequence(seq) {
+			v[40] = 1
+			if seen, balanced := w.DocumentFences(); seen && balanced {
+				v[41] = 1
+			}
+		}
+	}
 	if scalarNotation(w) != notationNone {
 		v[9] = 1
 	}
@@ -244,6 +253,13 @@ func containedCall(w *morpheme.Workspace) morpheme.CompositeAtom {
 		}
 	}
 	return morpheme.CompositeAtom{}
+}
+
+// Require two statement transitions and a comparison in the final clause.
+func boundSequence(s morpheme.StatementSequence) bool {
+	return s.Separators >= 2 && s.Comparison == morpheme.TruthConstantTrue &&
+		s.HeadRoles&morpheme.RoleKeyword != 0 &&
+		(s.HeadRoles&morpheme.RoleProjection != 0 || s.SourceFilter)
 }
 
 // Require the typed comparison on this operator's RHS. A broken

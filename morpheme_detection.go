@@ -34,7 +34,7 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
 	interruption, projection, invocation, qualified                   bool
-	sourceDocument                                                    bool
+	sourceDocument, sequence                                          bool
 }
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
@@ -43,6 +43,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	mask := st.RawByteMask[0] | st.NormByteMask[0]
 	g.edge = g.edge || mask&edges != 0
 	g.comparison = g.comparison || mask&cmp != 0
+	const chain = 1<<';' | 1<<'-'
+	g.sequence = g.sequence || mask&chain == chain && mask&(1<<'\''|1<<'"') != 0 && mask&cmp != 0
 	const statement = 1<<';' | 1<<'(' | 1<<')'
 	g.invocation = g.invocation || mask&statement == statement && mask&(1<<'\''|1<<'"') != 0
 	// A closed juxtaposition has an operand separator and at least one
@@ -71,7 +73,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
 }
 func (g islandGate) predicate() bool {
-	return g.deep || (!g.fenced && (g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
+	return g.deep || g.sequence || (!g.fenced && (g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
 		(g.wide || g.interruption) && g.numeric && g.comparison))
 }
 
@@ -84,6 +86,23 @@ type islandDecision struct {
 
 func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
+		return d
+	}
+	seen, balanced := w.DocumentFences()
+	if !balanced {
+		return d
+	}
+	for _, seq := range w.EffectiveSequences() {
+		if !boundSequence(seq) {
+			continue
+		}
+		if label, p := predictRelation(w); label == ClassSQLi && p > .5 {
+			return islandDecision{start: seq.RawStart, end: seq.RawEnd, decoded: seq.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: seen}
+		}
+		break
+	}
+	// Document examples cannot lend evidence to a separate region.
+	if seen {
 		return d
 	}
 	for _, g := range w.EffectiveIslands() {
@@ -146,6 +165,9 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 // interpreter and operation. The local grammar supplies the missing
 // closure and ownership, including in short documents classed as prose.
 func activeIsland(w *morpheme.Workspace, sc *ragel.Scratch, e *payloadRulesEngine) (d islandDecision) {
+	if seen, _ := w.DocumentFences(); seen {
+		return d
+	}
 	if w.Status.IsIncomplete() || w.Status&morpheme.StatusInvalidEncoding != 0 {
 		return
 	}

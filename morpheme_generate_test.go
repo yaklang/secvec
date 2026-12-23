@@ -21,8 +21,17 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 	train, _ := BuildAuthorizedMorphemeTrainingSamples()
 	n := len(train)
 	w := morpheme.NewWorkspace()
-	var prose, words, nums, callees, tuples, labels [][]byte
+	var prose, words, nums, callees, tuples, labels, heads [][]byte
 	for _, s := range train {
+		if s.Label == ClassSQLi && s.IsAttack {
+			w.Scan(s.Payload, morpheme.DefaultConfig())
+			for _, a := range w.PrimaryAtoms() {
+				if a.Roles&morpheme.RoleProjection != 0 && a.Transform == 0 {
+					heads = append(heads, s.Payload[a.RawStart:a.RawEnd])
+					break
+				}
+			}
+		}
 		if s.Label == ClassCMDi && s.IsAttack {
 			w.Scan(s.Payload, morpheme.DefaultConfig())
 			for _, a := range w.PrimaryAtoms() {
@@ -107,6 +116,9 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 			b := g.Binding
 			if s.Label == ClassSQLi && b.LeftNumeric && b.Edge == morpheme.AtomQuote && g.Head.Op != morpheme.OpFilter {
 				train = appendGapContrasts(train, s, b)
+				if len(heads) > 0 && len(labels) > 0 && len(prose) > 0 && len(nums) > 0 {
+					train = appendSequenceContrasts(train, s, b, heads[i%len(heads)], labels[i%len(labels)], prose[i%len(prose)], nums[i%len(nums)])
+				}
 			}
 			s.Label = ClassSQLi
 			train = append(train, AuthorizedMorphemeSample{Payload: s.Payload[b.OperandStart:b.OperandEnd], Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true})
@@ -243,6 +255,29 @@ func appendInvocationContrasts(train []AuthorizedMorphemeSample, s AuthorizedMor
 			train = append(train, pos, AuthorizedMorphemeSample{Payload: build(word), Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true})
 		}
 		break
+	}
+	return train
+}
+
+func appendSequenceContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphemeSample, b morpheme.Binding, head, name, prose, number []byte) []AuthorizedMorphemeSample {
+	if b.EdgeStart >= b.OperatorStart || s.Payload[b.EdgeStart] != '\'' || b.OperandStart >= b.OperandEnd {
+		return train
+	}
+	rhs := s.Payload[b.OperandStart:b.OperandEnd]
+	// Move only the closing delimiter. The statement and the surrounding
+	// words are identical in the in-example and out-of-example versions.
+	body := fmt.Sprintf("%s'; %s %s; %s (%s)--", number, head, name, head, rhs)
+	for k := 0; k < 4; k++ {
+		p := bytes.Repeat(append(bytes.Clone(prose), ' '), 1<<(2*k))
+		pos := s
+		for _, mark := range []string{"~~~", "```"} {
+			example := fmt.Sprintf("%s\n%s\n%s %s\n", p, mark, head, name)
+			pos.Payload = []byte(fmt.Sprintf("%s%s\n%s\n%s", example, mark, body, p))
+			neg := []byte(fmt.Sprintf("%s%s\n%s\n%s", example, body, mark, p))
+			train = append(train, pos, AuthorizedMorphemeSample{Payload: neg, Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true})
+		}
+		pos.Payload = fmt.Appendf(nil, "%s\n%s\n%s", p, body, p)
+		train = append(train, pos, AuthorizedMorphemeSample{Payload: fmt.Appendf(nil, "%s\n%s\n%s", p, rhs, p), Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true})
 	}
 	return train
 }

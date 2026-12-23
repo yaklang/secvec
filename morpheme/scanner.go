@@ -154,6 +154,7 @@ type lexMode uint8
 
 const (
 	lexIdle lexMode = iota
+	lexFence
 	lexNumber
 	lexIdent
 	lexQuoteBuf     // Bounded 48-rune delayed-commit quote disambiguator
@@ -184,7 +185,7 @@ type laneLexer struct {
 	prevViewEnd   uint32
 	prevAtomFam   AtomFamily
 	inFenceRegion bool
-	backtickRun   uint8
+	fence         fenceRun
 
 	// Active token span & provenance
 	tokRawStart  uint32
@@ -274,7 +275,7 @@ func (l *laneLexer) reset(view ViewKind, fieldID uint16) {
 	l.prevViewEnd = 0
 	l.prevAtomFam = FamilyNone
 	l.inFenceRegion = false
-	l.backtickRun = 0
+	l.fence = fenceRun{}
 	l.quoteBufLen = 0
 	l.replayingQuote = false
 	l.resetPendingBoundary(0, 0)
@@ -360,6 +361,16 @@ func isIdentContRune(r rune) bool {
 
 // feedRune advances the single-pass lane lexer by one runeEvent.
 func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
+	if l.mode == lexFence && w.continueFence(l, ev) {
+		return
+	}
+	// The document delimiter owns its line even when a code sample has
+	// an unterminated literal or comment. Do not let that sample swallow
+	// the closer or the next independent region.
+	if l.inFenceRegion && (ev.r == '\n' || ev.r == '\r') &&
+		(l.mode == lexQuoteBuf || l.mode == lexQuoteLong || l.mode == lexBlockComment) {
+		w.flushInFlightToken(l, l.viewPos, ev.rawStart)
+	}
 	vStart := l.viewPos
 	vWidth := uint32(1)
 	if ev.r >= 0x80 && ev.validUTF8 {
@@ -576,18 +587,10 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 func (w *Workspace) feedIdleRune(l *laneLexer, ev runeEvent, vStart, vEnd uint32) {
 	r := ev.r
 
-	// Track Markdown code-fence ``` toggles as BoundDocRegion
-	if r == '`' {
-		l.backtickRun++
-		if l.backtickRun == 3 {
-			l.inFenceRegion = !l.inFenceRegion
-			l.pendBound.KindMask |= BoundDocRegion
-			if l.pendBound.Strength < StrengthStructural {
-				l.pendBound.Strength = StrengthStructural
-			}
-		}
-	} else {
-		l.backtickRun = 0
+	if (r == 0x60 || r == '~') && !l.fence.replay && (!l.hasPrevAtom && l.prevViewEnd == 0 || l.pendBound.KindMask&(BoundLineBreak|BoundHTTPField) != 0) {
+		l.fence = fenceRun{first: ev, start: vStart, count: 1}
+		l.mode = lexFence
+		return
 	}
 
 	// 1. ASCII Whitespace & Line breaks
@@ -2028,6 +2031,9 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 }
 
 func (w *Workspace) flushInFlightToken(l *laneLexer, vPos, rawPos uint32) {
+	if l.mode == lexFence {
+		w.finishFence(l, rawPos, true)
+	}
 	switch l.mode {
 	case lexPercentHex:
 		w.flushPercentPrefix(l)

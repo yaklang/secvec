@@ -5,6 +5,7 @@ package secvec
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strings"
 	"testing"
@@ -367,6 +368,45 @@ func TestMorphemeEmbeddedLabelScope(t *testing.T) {
 			if err != nil || r.Incomplete || r.Alert != v.alert {
 				t.Errorf("%s alert=%v want=%v source=%v err=%v", mode, r.Alert, v.alert, r.Attribution.Source, err)
 			}
+		}
+	}
+}
+
+func TestMorphemeDocumentFieldScope(t *testing.T) {
+	const expr = "81'; select item; select (6+7=13)--"
+	pre := strings.Repeat("section ", 70) + "\n~~~\nselect item\n"
+	const close = "~~~\n"
+	req := func(media, body string) []byte {
+		return []byte(fmt.Sprintf("POST /notes HTTP/1.1\r\nHost: example.test\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", media, len(body), body))
+	}
+	v := pre + close + expr + "\nnotes"
+	_, cfg, w := screenWorker(t)
+	w.SetFramingOptions(HTTPFramingOptions{WireMessage: true})
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "json", "markdown"} {
+		b := req("text/markdown; charset=utf-8", v)
+		part := expr
+		if mode != "markdown" {
+			b, _ = islandRequest(t, mode, v)
+			if mode != "json" {
+				part = url.QueryEscape(expr)
+			}
+		}
+		r, sh, x, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || !r.Alert || sh.WouldBlock() || x.Family != ClassSQLi || !x.Evidence.Localized ||
+			x.Uncertainty&RequiresFieldContext == 0 || x.Evidence.Start != bytes.Index(b, []byte(part)) || x.Evidence.End-x.Evidence.Start != len(part) {
+			t.Errorf("%s: source=%s uncertainty=%v alert=%t block=%t family=%s span=%+v %v", mode, r.Attribution.Source, x.Uncertainty, r.Alert, sh.WouldBlock(), x.Family, x.Evidence, err)
+		}
+	}
+	for _, b := range [][]byte{req("text/markdown", pre+expr+"\n"+close+"notes"), req("text/markdown", pre+expr),
+		req("text/markdown", expr), req("application/octet-stream", v), req("text/plain", v), req("text/markdown-other", v),
+		req("text/markdown\r\nContent-Type: text/markdown", v)} {
+		r, _, _, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		if err != nil || r.Attribution.Source == HTTPAlertMorpheme {
+			t.Errorf("promoted unrelated or incomplete document: %+v %v", r.Attribution, err)
 		}
 	}
 }
