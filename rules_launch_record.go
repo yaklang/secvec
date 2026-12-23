@@ -30,7 +30,8 @@ func commandRecord(b []byte) bool {
 			}
 			continue
 		}
-		if propertyCommand(line) || assignedSubstitution(line) || scheduledTransfer(line) || documentDestination(line) {
+		if propertyCommand(line) || assignedSubstitution(line) || scheduledTransfer(line) || documentDestination(line) ||
+			directiveTransfer(line) || privilegedMutation(line) {
 			return true
 		}
 		i := 0
@@ -77,7 +78,7 @@ func instructionCommand(v []byte) bool {
 	if len(v) < 3 || len(v) > 512 {
 		return false
 	}
-	if transferReceiver(v) || completeLaunchBytes(v) || interruptedOperation(v) || stagedMutation(v) {
+	if transferReceiver(v) || completeLaunchBytes(v) || interruptedOperation(v) || stagedMutation(v) || privilegedMutation(v) {
 		return true
 	}
 	prog, rest := programWord(v)

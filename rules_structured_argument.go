@@ -159,6 +159,12 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 		a.recent[a.cursor%len(a.recent)] = a.name
 		a.cursor++
 	}
+	// In a scripts object the member's value is the instruction.
+	// Preserve this role for custom hook names, but never infer it for
+	// a nested description, list entry, or an adjacent property.
+	if a.kind == '{' && a.owner == scriptsMember && key == otherMember {
+		key = instructionMember
+	}
 	switch key {
 	case cmdMember, commandMember, instructionMember:
 		if text && commandMemberValue(b[lo+1:hi-1], key == cmdMember || key == commandMember, a.owner == scriptsMember) {

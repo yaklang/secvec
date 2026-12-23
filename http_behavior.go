@@ -582,7 +582,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		len(raw) <= 3*maxNumericView {
 		var buf [3 * maxNumericView]byte
 		if b, ok := singlePercentDecodeUTF8(raw, true, buf[:0]); ok {
-			if quotedProgramBytes(b) || transferReceiver(b) || foldedScalarProof(b).family == ClassCMDi {
+			// Removing a directional mark on the search track counts as
+			// another transformation. Preserve actual line boundaries in
+			// the original field and require a complete instruction there.
+			if quotedProgramBytes(b) || transferReceiver(b) || foldedScalarProof(b).family == ClassCMDi ||
+				!st.HasFences && maskHas(&st.NormByteMask, '\n') && !hasPercentHexEscape(b) && commandRecord(b) {
 				return HTTPBehaviorCommand, ragel.TrackDecoded
 			}
 		}
