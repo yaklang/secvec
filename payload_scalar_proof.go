@@ -121,8 +121,9 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	return sliceHasPrefixASCII(b, "new") && len(b) > 3 && trimWSLUT[b[3]] || sliceHasPrefixASCII(b, "javascript:") || sliceHasPrefixASCII(b, "vbscript:")
 }
 
-// Most normalized views only fold letter case. All browser token names
-// are compared in ASCII, so those tracks need just one verification.
+// Case alone never creates a new candidate. On a form track with a
+// member expression, retain the spelling of identifiers after transport
+// decoding. The search view can conflate distinct callback parameters.
 func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ragel.TrackKind) {
 	st := &sc.Stats
 	if encodedBrowserDocument(raw, false) || shiftedBrowserDocument(raw, form) {
@@ -144,6 +145,14 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 	if st.HasDecoded && st.NormLen > 0 && (len(raw) != st.NormLen || st.QueryPlusDecoded || st.CommentHits != 0 || st.HighBytes != 0) {
 		b := sc.NormBytes()
 		if scalarCue(b, &st.NormByteMask) {
+			const maxExpression = 768
+			var original [3 * maxExpression]byte
+			if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) && len(raw) <= len(original) && len(b) <= maxExpression &&
+				maskHas(&st.NormByteMask, '.') && (maskHas(&st.NormByteMask, '(') || maskHas(&st.NormByteMask, '=')) {
+				if v, ok := singlePercentDecodeUTF8(raw, true, original[:0]); ok && eqFoldASCII(v, string(b)) {
+					b = v
+				}
+			}
 			if p := proveScalar(b); p.family != "" {
 				return p, ragel.TrackDecoded
 			}

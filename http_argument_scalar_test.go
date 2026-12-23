@@ -225,3 +225,29 @@ func TestFoldedActionAcrossCarriers(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserRuntimeAcrossCarriers(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bridge = "contextBridge.exposeInMainWorld('preview',"
+	for _, tc := range []struct {
+		v    string
+		kind HTTPBehavior
+	}{
+		{bridge + "require('fs'))", HTTPBehaviorActiveMarkup},
+		{bridge + "{loader: name => require(name)})", HTTPBehaviorActiveMarkup},
+		{bridge + "{loader: name => require(NAME)})", 0},
+		{"ipcMain.on('preview', (evt, info) => child_process.exec(info.label))", HTTPBehaviorCommand},
+		{"ipcMain.on('preview', (evt, info) => child_process.exec(Info.label))", 0},
+	} {
+		for i, b := range scalarRequests(tc.v)[:4] {
+			r, err := d.DetectInto(b, cfg, nil, w)
+			if err != nil || r.Evidence.Kind != tc.kind || tc.kind != 0 && !r.Alert {
+				t.Errorf("mode=%d want %d %q alert=%v evidence=%+v err=%v", i, tc.kind, tc.v, r.Alert, r.Evidence, err)
+			}
+		}
+	}
+}
