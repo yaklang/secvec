@@ -28,9 +28,9 @@ func (w *HTTPRegionWorkspace) captureMarkupRegion(index int, sc *ragel.Scratch) 
 		var b []byte
 		var ok bool
 		switch {
-		case (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes > 0 && (raw[0] == '<' || sliceHasPrefixASCII(raw, "%3c")):
+		case (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes > 0 && (browserRegionPrefix(raw) || sliceHasPrefixASCII(raw, "%3c")):
 			b, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
-		case m.container == httpJSON && !w.legacyJSONStrings && st.Backslashes > 0 && (raw[0] == '<' || sliceHasPrefixASCII(raw, "\\u003c")):
+		case m.container == httpJSON && !w.legacyJSONStrings && st.Backslashes > 0 && (browserRegionPrefix(raw) || sliceHasPrefixASCII(raw, "\\u003c")):
 			b, ok = decodeJSONField(raw, buf[:0], false)
 		default:
 			return

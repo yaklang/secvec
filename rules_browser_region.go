@@ -4,6 +4,10 @@ import "github.com/yaklang/minirehs/ragel"
 
 const maxMarkupRegion = 8192
 
+func browserRegionPrefix(b []byte) bool {
+	return len(b) > 0 && (b[0] == '<' || operandStarts(b, "import") || operandStarts(b, "export") || operandStarts(b, "function") || operandStarts(b, "const"))
+}
+
 // Inspect a bounded HTML field in source order. A code example only
 // accounts for its own region. In particular a decoded entity must not
 // supply a tag delimiter in the enclosing document.
@@ -12,7 +16,13 @@ func activeMarkupRegion(raw []byte) (int, int) {
 		return 0, 0
 	}
 	b := browserSpace(raw)
-	if len(b) == 0 || b[0] != '<' || findByte(b, 0) >= 0 {
+	if !browserRegionPrefix(b) || findByte(b, 0) >= 0 {
+		return 0, 0
+	}
+	if componentHTML(b) {
+		return len(raw) - len(b), len(raw)
+	}
+	if b[0] != '<' {
 		return 0, 0
 	}
 	if sliceHasPrefixASCII(b, "<!doctype html>") {
@@ -142,7 +152,7 @@ func (d *docContextTrackState) markupRegion(c *ragel.ActionCtx) {
 		return
 	}
 	b := c.TrackBytes()
-	if len(b) < 16 || len(b) > maxMarkupRegion || b[0] != '<' || c.Stats().Freq['('] == 0 && c.Stats().Freq['='] == 0 {
+	if len(b) < 16 || len(b) > maxMarkupRegion || !browserRegionPrefix(b) || c.Stats().Freq['('] == 0 && c.Stats().Freq['='] == 0 {
 		return
 	}
 	if a, z := activeMarkupRegion(b); z > 0 {

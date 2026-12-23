@@ -26,6 +26,22 @@ type browserCode struct {
 }
 
 func (p *browserCode) lex() bool {
+	l := browserLexer{b: p.b, t: p.t[:]}
+	ok := l.scan(false)
+	p.n, p.call, p.assignment = l.n, l.call, l.assignment
+	return ok
+}
+
+// The ordinary expression and a component share strings, comments,
+// delimiters and operator roles. A component can also contain tag ends.
+type browserLexer struct {
+	b                []byte
+	t                []browserToken
+	n                int
+	call, assignment bool
+}
+
+func (p *browserLexer) scan(component bool) bool {
 	var stack [16]byte
 	depth := 0
 	b := p.b
@@ -113,6 +129,8 @@ func (p *browserCode) lex() bool {
 			if i < len(b) && b[i] == '=' {
 				i++
 			}
+		case component && c == '/' && (a > 0 && b[a-1] == '<' || i < len(b) && b[i] == '>'):
+			// Closing and self-closing tags, never a regular expression.
 		case c < 33 || c > 126 || c == '\\' || c == '/':
 			return false
 		}

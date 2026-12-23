@@ -8,7 +8,7 @@ import (
 )
 
 func (d *payloadDocument) observe(s *payloadStream, result *PayloadDetection) {
-	if d.segments == 0 && len(s.raw) >= 16 && s.raw[0] == '<' {
+	if d.segments == 0 && len(s.raw) >= 16 && browserRegionPrefix(s.raw) {
 		d.markupFrom, d.markupEnd = activeMarkupRegion(s.raw)
 	}
 	confirmed := s.documentWitness(result)

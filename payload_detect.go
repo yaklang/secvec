@@ -208,8 +208,8 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			}
 			if raw[0] == '<' && (!result.Alert || result.Family == ClassXSS || result.Family == ClassPromptInjection) {
 				s.locateScript(&result)
-				s.locateMarkupRegion(&result)
 			}
+			s.locateMarkupRegion(&result)
 			if result.Alert && result.Family == ClassPromptInjection {
 				s.refinePrompt(&result)
 			}

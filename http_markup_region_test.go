@@ -28,3 +28,19 @@ func TestHTTPMarkupRegions(t *testing.T) {
 		}
 	}
 }
+
+func TestHTTPComponentBinding(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{stateComponent, dataView} {
+		for i, b := range append(scalarRequests(s)[:4], bulkRequest("text/plain", s)) {
+			r, sh, err := d.ShadowInto(b, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete})
+			if err != nil || !r.Alert || r.Evidence.Kind != HTTPBehaviorActiveMarkup || sh.WouldBlock() {
+				t.Errorf("carrier %d alert %t evidence %+v action %v err %v", i, r.Alert, r.Evidence, sh.Action, err)
+			}
+		}
+	}
+}
