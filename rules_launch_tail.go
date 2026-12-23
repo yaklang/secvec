@@ -53,6 +53,9 @@ func interruptedOperation(b []byte) bool {
 	if len(tail) > 0 && tail[len(tail)-1] == ';' {
 		tail = trimScalar(tail[:len(tail)-1])
 	}
+	if len(prefix) == 0 && (sep == ';' || sep == '|' || double) && separatedProgram(tail) {
+		return true
+	}
 	if !shellOperation(tail) && !delayOperation(tail) {
 		return false
 	}
@@ -85,6 +88,23 @@ func interruptedOperation(b []byte) bool {
 	// Single separators between two ordinary column names do not
 	// prove a second operation.
 	return double || string(tail) == "whoami" || delayOperation(tail)
+}
+
+// Leading command punctuation can assign an execution role to a
+// receiver or transfer. Neither is a signal in an ordinary field list.
+func separatedProgram(tail []byte) bool {
+	if launchExecutable(tail) == "shell" && string(tail) != "su" {
+		return true
+	}
+	i := 0
+	for i < len(tail) && tail[i] != ' ' && tail[i] != '\t' {
+		i++
+	}
+	if i == len(tail) || launchExecutable(tail[:i]) != "transfer" {
+		return false
+	}
+	dest := trimScalar(tail[i:])
+	return unbrokenTransfer(dest) && remoteFile(dest)
 }
 
 func delayOperation(b []byte) bool {

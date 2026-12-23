@@ -1012,15 +1012,18 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 // They still own any decoded token evidence at their original index.
 func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
 	raw := w.frame.batch.rawSlices[index]
-	if len(raw) < 12 || w.context.securityReport.active || w.context.telemetry.active {
+	if len(raw) < 8 || w.context.securityReport.active || w.context.telemetry.active {
 		return
 	}
 	var kind HTTPBehavior
 	switch loc {
 	case LocPath:
 		kind = peelURLPathBase64(raw)
-	case LocQuery, LocBody:
-		if w.views.fields[index].component == httpValueOnly && hasMixedNonHexBase64(raw) {
+	case LocQuery, LocBody, LocHeader, LocCookie:
+		m := &w.views.fields[index]
+		if m.semanticValue() && !m.filename && !m.fileContent && !m.literal && m.invalidEscapes == 0 && encodedCommand(raw) {
+			kind = HTTPBehaviorCommand
+		} else if (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly && hasMixedNonHexBase64(raw) {
 			kind = tryDecodeBase64ExploitToken(raw)
 		}
 	}

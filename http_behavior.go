@@ -383,12 +383,16 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n'
 		if (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			(meta.container != httpJSON || !maskHas(rawMask, '\\')) {
-			return
+			if meta.literal || !encodedCommand(rawSlice) || !wholeHTTPArgument(rawSlice, *f, meta, st) {
+				return
+			}
+			beh, tr = HTTPBehaviorCommand, ragel.TrackDecoded
+		} else {
+			if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') && scalarProduct(rawSlice) {
+				return
+			}
+			beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
 		}
-		if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') && scalarProduct(rawSlice) {
-			return
-		}
-		beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
 	}
 	if beh == 0 || beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
 		return
