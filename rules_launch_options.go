@@ -39,7 +39,7 @@ func (s *launchState) shellOption(w []byte) bool {
 	}
 	for i := 1; i < len(w); i++ {
 		switch w[i] {
-		case 'e', 'i', 'l', 'x', 'u', 'r', 'f', 'a', 'm', 'p', 'v':
+		case 's', 'e', 'i', 'l', 'x', 'u', 'r', 'f', 'a', 'm', 'p', 'v':
 		case 'c':
 			if i+1 != len(w) {
 				return false

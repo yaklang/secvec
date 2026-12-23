@@ -45,6 +45,11 @@ func TestLaunchTrackBoundaries(t *testing.T) {
 			t.Error("comment provenance lost")
 		}
 		check("cmd.exe /C dir", launchCommand)
+		check("PATH=/tmp/tools:$PATH pwd", launchCommand)
+		check("path=/tmp/tools:$PATH pwd", 0)
+		check("PyThOnPaTh=/tmp/sample python3 report.py", 0)
+		check("PYTHONPATH=/tmp/sample python3 report.py", launchCommand)
+		check("cat <(pwd)", launchCommand)
 		check("python3 -c 'subprocess.run(preview)'", launchProcess)
 		check("python3 -c 'print(\"subprocess.run(preview)\")'", 0)
 		check("python3 -c 'other.run(preview)'", 0)

@@ -47,7 +47,7 @@ func remoteOption(w []byte, key string, suffixes ...string) bool {
 	return remoteFile(uri, suffixes...)
 }
 
-func (a *nativeArgs) downloadPipe(b []byte) bool {
+func (a *launchArgs) downloadPipe(b []byte) bool {
 	if a.name != "curl" || a.n < 1 {
 		return false
 	}
@@ -81,7 +81,7 @@ func stagedNativeFile(w []byte) bool {
 	return false
 }
 
-func (a *nativeArgs) artifact(w [][]byte) bool {
+func (a *launchArgs) artifact(w [][]byte) bool {
 	n := len(w)
 	if n == 0 {
 		return false

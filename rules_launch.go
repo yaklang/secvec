@@ -17,11 +17,13 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) },
 		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "sh", "ash", "bash", "dash", "ksh", "zsh",
 		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
-		"csh", "tcsh", "fish", "mksh", "su", "builtin", "xargs", "chroot", "setpriv", "source", ". ", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
+		"csh", "tcsh", "fish", "mksh", "su", "builtin", "xargs", "chroot", "setpriv", "source", ".", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
 		"host", "dig", "nslookup", "ping",
 		"whoami", "ipconfig", "tasklist", "net", "reg", "dir", "type", "wmic", "powershell", "pwsh",
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
-		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil")
+		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
+		"tar", "git", "find", "sed", "awk", "gawk", "convert", "magick", "gs", "expect", "tclsh",
+		"cat", "tee", "ffmpeg", "LD_", "DYLD_", "PYTHONPATH=", "PATH=")
 }
 
 const (
@@ -41,6 +43,8 @@ const (
 	launchTransfer
 	launchPipe
 	launchReceiver
+	launchCopy
+	launchCopyPipe
 	launchStdin
 	launchOption
 	launchOperand
@@ -51,8 +55,9 @@ const (
 	launchAnd
 	launchFileReceiver
 	launchFile
-	launchNative
+	launchArguments
 	launchShellTail
+	launchInput
 	launchRoot
 	launchSource
 	launchDone
@@ -69,7 +74,7 @@ type launchState struct {
 	closed            bool
 	output, outputEnd uint16
 	script            inlineCall
-	native            nativeArgs
+	args              launchArgs
 }
 
 func (s *launchState) Reset() { *s = launchState{result: s.result} }
@@ -85,6 +90,13 @@ func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
 func (s *launchState) step(b []byte, i int, ch byte) bool {
 	if i >= 512 || ch < 32 && ch != '\t' || ch >= 127 {
 		return false
+	}
+	if s.phase == launchInput {
+		return true
+	}
+	if ch == '<' && i == s.start && s.quote == 0 && s.acceptInput(b) {
+		s.phase, s.role = launchInput, launchCommand
+		return true
 	}
 	// Do not let an inner call terminate the quoted script or let a
 	// closed argument absorb text from the next token.
@@ -114,7 +126,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	}
 	switch ch {
 	case '\'', '"':
-		if i != s.start && !(s.phase == launchNative && ch == '"' && (b[i-1] == ':' || b[i-1] == '=')) {
+		if i != s.start && !(s.phase == launchArguments && ch == '"' && (b[i-1] == ':' || b[i-1] == '=')) {
 			return false
 		}
 		s.quote = ch
@@ -124,10 +136,10 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		}
 		s.start, s.closed = i+1, false
 		if ch == '|' {
-			if s.phase == launchNative && s.native.downloadPipe(b) {
+			if s.phase == launchArguments && s.args.downloadPipe(b) {
 				s.phase = launchPipe
 			}
-			if s.phase != launchPipe {
+			if s.phase != launchPipe && s.phase != launchCopyPipe {
 				return false
 			}
 			s.phase = launchReceiver
@@ -143,7 +155,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	case '`':
 		return s.phase == launchTransfer || s.phase == launchNetwork || s.phase == launchTarget
 	case '#', '\\':
-		return ch != '#' && (s.phase == launchNative || s.phase == launchProgram && i >= 2 && b[1] == ':')
+		return ch != '#' && (s.phase == launchArguments || s.phase == launchProgram && i >= 2 && b[1] == ':')
 	default:
 		// Validate option alphabets as the scanner advances. A completed
 		// option has to be followed by a separator, never another letter.
@@ -161,22 +173,32 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 }
 
 func (s *launchState) OnEOF(c *ragel.ActionCtx) {
-	if s.complete(c.TrackBytes()) {
+	if s.complete(c.TrackBytes()) && s.validSource(c.RawInput()) {
 		c.SetReg(s.result, s.role)
 	}
 }
 
 func (s *launchState) complete(b []byte) bool {
-	if len(b) > 512 || s.quote != 0 || s.start >= len(b) || !s.word(b, b[s.start:]) {
+	if len(b) > 512 || s.quote != 0 || s.start >= len(b) {
 		return false
 	}
-	if s.phase == launchNative {
-		return s.native.match(b)
+	if s.phase == launchInput {
+		return s.inputTail(b[s.start:])
+	}
+	if !s.word(b, b[s.start:]) {
+		return false
+	}
+	if s.phase == launchArguments {
+		return s.args.match(b)
 	}
 	if s.phase == launchShellTail {
 		return shellOperation(b[s.output:])
 	}
 	return s.phase == launchDone || s.phase == launchStdin
+}
+
+func (s *launchState) validSource(raw []byte) bool {
+	return !s.args.posix || (s.args.name != "loader" && s.args.name != "python_path") || originalSetting(raw)
 }
 
 // Transport decoders may produce a literal value distinct from both
@@ -191,7 +213,7 @@ func completeLaunchBytes(b []byte) bool {
 			return false
 		}
 	}
-	return s.complete(b)
+	return s.complete(b) && s.validSource(b)
 }
 
 func launchExecutable(b []byte) string {
@@ -239,7 +261,7 @@ func (s *launchState) word(b, w []byte) bool {
 	quoted := w[0] == '\'' || w[0] == '"'
 	if quoted {
 		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer &&
-			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchNative && s.phase != launchSource && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile {
+			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchArguments && s.phase != launchSource && s.phase != launchRoot && s.phase != launchSave && s.phase != launchFile {
 			return false
 		}
 		w = w[1 : len(w)-1]
@@ -249,16 +271,16 @@ func (s *launchState) word(b, w []byte) bool {
 		return !quoted && len(b)-int(s.output) <= 128
 	case launchSource:
 		s.phase, s.role = launchDone, launchCommand
-		return commandFile(w) && (bytes.HasPrefix(w, []byte("/tmp/")) || bytes.HasPrefix(w, []byte("/var/tmp/")) || bytes.HasPrefix(w, []byte("/dev/shm/"))) && w[len(w)-1] != '/'
+		return stagedFile(w)
 	case launchRoot:
 		s.phase = launchProgram
 		return commandFile(w)
-	case launchNative:
+	case launchArguments:
 		off := s.start
 		if quoted {
 			off++
 		}
-		return s.native.add(w, off)
+		return s.args.add(w, off)
 	case launchProgram:
 		if !s.wrapped {
 			switch string(w) {
@@ -301,6 +323,9 @@ func (s *launchState) word(b, w []byte) bool {
 			if !eqFoldASCII(w, "cmd.exe") {
 				return s.beginNative(w, false)
 			}
+		}
+		if !s.wrapped && s.beginTool(w) {
+			return true
 		}
 		s.program = launchExecutable(w)
 		s.phase = launchOption
@@ -377,7 +402,14 @@ func (s *launchState) word(b, w []byte) bool {
 	case launchFile:
 		s.phase = launchDone
 		return s.outputEnd != 0 && bytes.Equal(b[s.output:s.outputEnd], w)
+	case launchCopy:
+		s.phase = launchCopyPipe
+		return stagedFile(w)
 	case launchReceiver, launchFileReceiver:
+		if s.phase == launchReceiver && string(w) == "tee" {
+			s.phase = launchCopy
+			return true
+		}
 		if s.phase == launchReceiver && (eqFoldASCII(w, "cmd.exe") || eqFoldASCII(w, "powershell.exe") || eqFoldASCII(w, "pwsh.exe")) {
 			s.role, s.phase = launchPipeline, launchDone
 			return true
@@ -527,6 +559,9 @@ func (p *inlineCall) processAPI(program string, prefix, name []byte) bool {
 	case "lua":
 		return string(name) == "execute" && launchReceiverIs(prefix, "os.")
 	case "php", "perl", "ruby":
+		if program == "php" && string(name) == "eval" && len(prefix) > 0 && prefix[len(prefix)-1] != '.' {
+			return true
+		}
 		if program == "perl" && (string(name) == "qx" || string(name) == "open") {
 			return len(prefix) > 0 && prefix[len(prefix)-1] != '.'
 		}

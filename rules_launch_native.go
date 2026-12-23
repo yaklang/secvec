@@ -5,11 +5,12 @@ import "bytes"
 // Preserve token offsets, never a pointer to a previous field. On a
 // native launcher, backslashes are path separators, not shell escapes.
 // Validate the operation and the arity together at the end of the track.
-type nativeArgs struct {
+type launchArgs struct {
 	name    string
 	slots   [12]struct{ lo, hi uint16 }
 	n       int
 	wrapped bool
+	posix   bool
 }
 
 func nativeProgram(w []byte) string {
@@ -89,12 +90,12 @@ func (s *launchState) beginNative(w []byte, wrapped bool) bool {
 	if name == "" {
 		return false
 	}
-	s.native.name, s.native.wrapped = name, wrapped
-	s.phase, s.role = launchNative, launchCommand
+	s.args.name, s.args.wrapped = name, wrapped
+	s.phase, s.role = launchArguments, launchCommand
 	return true
 }
 
-func (a *nativeArgs) add(w []byte, offset int) bool {
+func (a *launchArgs) add(w []byte, offset int) bool {
 	if a.n == len(a.slots) || len(w) == 0 {
 		return false
 	}
@@ -136,7 +137,7 @@ func registryRoot(w []byte) bool {
 		eqFoldASCII(root, "hkey_local_machine") || eqFoldASCII(root, "hkey_current_user")
 }
 
-func (a *nativeArgs) match(b []byte) bool {
+func (a *launchArgs) match(b []byte) bool {
 	var words [12][]byte
 	for i, r := range a.slots[:a.n] {
 		if int(r.hi) > len(b) {
@@ -175,6 +176,9 @@ func (a *nativeArgs) match(b []byte) bool {
 		return eq(1, "get") && (nativeName(words[2]) || remoteOption(words[2], "/format:", ".xsl")) || eq(1, "list") && (eq(2, "brief") || eq(2, "full"))
 	case "powershell":
 		return powerShellInvocation(words[:n])
+	}
+	if a.posix {
+		return a.posixAction(words[:n])
 	}
 	return a.artifact(words[:n])
 }
