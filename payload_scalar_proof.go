@@ -62,6 +62,9 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 		return false
 	}
 	b = browserSpace(b)
+	if m[1]&(1<<('['&63)) != 0 {
+		return true
+	}
 	return sliceHasPrefixASCII(b, "new") && len(b) > 3 && trimWSLUT[b[3]] || sliceHasPrefixASCII(b, "javascript:") || sliceHasPrefixASCII(b, "vbscript:")
 }
 
@@ -161,6 +164,9 @@ func proveScalar(b []byte) scalarProof {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
 	if chain := browserScalar(b); chain != "" {
+		if chain == "process_invocation" {
+			return scalarProof{ClassCMDi, chain}
+		}
 		return scalarProof{ClassXSS, chain}
 	}
 	return scalarProof{}

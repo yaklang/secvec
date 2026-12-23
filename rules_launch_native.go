@@ -37,6 +37,8 @@ func nativeProgram(w []byte) string {
 		return "net"
 	case "netstat":
 		return "netstat"
+	case "sc":
+		return "sc"
 	case "reg":
 		return "reg"
 	case "dir":
@@ -170,7 +172,9 @@ func (a *launchArgs) match(b []byte) bool {
 		return n == 1 && (eq(0, "user") || eq(0, "localgroup") || a.wrapped && (eq(0, "share") || eq(0, "view"))) ||
 			n == 2 && (eq(0, "user") || eq(0, "localgroup") || eq(0, "group")) && nativeName(words[1])
 	case "netstat":
-		return n == 1 && (eq(0, "-ano") || eq(0, "-an") || eq(0, "-ab"))
+		return n == 1 && (eq(0, "-ano") || eq(0, "-an") || eq(0, "-ab") || eq(0, "-antp") || eq(0, "-anpt"))
+	case "sc":
+		return a.wrapped && (eq(0, "query") || eq(0, "queryex")) && (n == 1 || n == 2 && (nativeName(words[1]) || eq(1, "state=all")) || n == 3 && eq(1, "state=") && eq(2, "all"))
 	case "reg":
 		if n < 2 || !registryRoot(words[1]) {
 			return false
@@ -194,6 +198,8 @@ func (a *launchArgs) match(b []byte) bool {
 func powerShellInvocation(args [][]byte) bool {
 	for len(args) > 2 {
 		switch {
+		case eqFoldASCII(args[0], "-Command") || eqFoldASCII(args[0], "-c"):
+			return powerShellAction(args[1:])
 		case eqFoldASCII(args[0], "-NoProfile"), eqFoldASCII(args[0], "-NonInteractive"), eqFoldASCII(args[0], "-NoLogo"):
 			args = args[1:]
 		case eqFoldASCII(args[0], "-ExecutionPolicy") || eqFoldASCII(args[0], "-WindowStyle"):
@@ -211,7 +217,12 @@ func powerShellInvocation(args [][]byte) bool {
 	op, w := args[0], args[1]
 	switch {
 	case eqFoldASCII(op, "-command") || eqFoldASCII(op, "-c"):
+		name, operand := programWord(w)
+		if len(operand) > 0 {
+			return powerShellAction([][]byte{name, operand})
+		}
 		return eqFoldASCII(w, "whoami") || eqFoldASCII(w, "hostname") || eqFoldASCII(w, "Get-Process") ||
+			eqFoldASCII(w, "[Environment]::UserName") || eqFoldASCII(w, "[Environment]::MachineName") ||
 			eqFoldASCII(w, "Get-Service") || eqFoldASCII(w, "Get-ChildItem") || eqFoldASCII(w, "Get-ComputerInfo") || eqFoldASCII(w, "Get-Location")
 	case eqFoldASCII(op, "-file"):
 		return hasSuffixFoldASCII(w, ".ps1") && len(w) > 4 && (nativePath(w) || nativeName(w))
@@ -228,6 +239,19 @@ func powerShellInvocation(args [][]byte) bool {
 			}
 		}
 		return true
+	}
+	return false
+}
+
+func powerShellAction(w [][]byte) bool {
+	switch len(w) {
+	case 2:
+		if eqFoldASCII(w[0], "Get-ChildItem") || eqFoldASCII(w[0], "gci") || eqFoldASCII(w[0], "dir") {
+			return eqFoldASCII(w[1], "Env:") || eqFoldASCII(w[1], "Env:\\")
+		}
+		return (eqFoldASCII(w[0], "Get-WmiObject") || eqFoldASCII(w[0], "Get-CimInstance")) && hasPrefixFoldASCII(w[1], "win32_") && len(w[1]) > 6 && nativeName(w[1])
+	case 5:
+		return eqFoldASCII(w[0], "Start-BitsTransfer") && eqFoldASCII(w[1], "-Source") && remoteFile(w[2]) && eqFoldASCII(w[3], "-Destination") && nativePath(w[4])
 	}
 	return false
 }

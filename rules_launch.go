@@ -26,7 +26,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	// Let the trie consume the separator before waking the reducer.
 	// The action accounts for that separator exactly once.
 	var bounded []string
-	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat"} {
+	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc"} {
 		bounded = append(bounded, name+" ", name+"\t")
 	}
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
@@ -144,6 +144,13 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	}
 	if s.closed && !launchSeparator(ch) {
 		return false
+	}
+	// A final find action terminator belongs to that argument. Do
+	// not reuse it to continue scanning an unrelated command.
+	if ch == ';' && s.phase == launchArguments && s.args.name == "find" && i+1 == len(b) &&
+		(i == s.start || i == s.start+1 && b[s.start] == '\\') {
+		s.start = i
+		return true
 	}
 	switch ch {
 	case '\'', '"':

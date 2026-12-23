@@ -177,6 +177,9 @@ func transferReceiver(b []byte) bool {
 		return false
 	}
 	name, arg := programWord(p)
+	if string(programBase(name)) == "printf" || string(programBase(name)) == "echo" {
+		return shellOperation(unquoteOperand(arg))
+	}
 	if launchExecutable(name) != "transfer" {
 		return false
 	}

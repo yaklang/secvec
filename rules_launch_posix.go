@@ -50,6 +50,12 @@ func (s *launchState) beginTool(w []byte) bool {
 		name = "find"
 	case "cat":
 		name = "cat"
+	case "ps", "ls":
+		if w[0] == 'p' {
+			name = "ps"
+		} else {
+			name = "ls"
+		}
 	case "tee":
 		name = "tee"
 	case "ffmpeg":
@@ -103,6 +109,19 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 	n := len(w)
 	last := w[n-1]
 	switch a.name {
+	case "ps":
+		return n == 1 && (string(last) == "aux" || string(last) == "-ef" || string(last) == "-aux" || string(last) == "-elf")
+	case "ls":
+		if n != 2 || string(w[0]) != "-al" && string(w[0]) != "-la" && string(w[0]) != "-alh" && string(w[0]) != "-lah" {
+			return false
+		}
+		switch string(last) {
+		case "/", "~", "/tmp", "/root", "/etc", "/var/tmp", "/dev/shm", "~/.ssh":
+			return true
+		}
+		return false
+	case "cat":
+		return n == 1 && accessFile(last)
 	case "loader":
 		return n == 1 && shellOperation(w[0])
 	case "python_path":
@@ -149,6 +168,9 @@ func (a *launchArgs) posixAction(w [][]byte) bool {
 			}
 		}
 	case "find":
+		if n == 3 && commandFile(w[0]) && (string(w[1]) == "-name" || string(w[1]) == "-iname") {
+			return accessFile(last)
+		}
 		if string(last) != "+" && string(last) != ";" {
 			return false
 		}
@@ -309,4 +331,19 @@ func (s *launchState) inputTail(b []byte) bool {
 		rest = trimScalar(rest)
 	}
 	return unbrokenTransfer(rest) && (sliceHasPrefixASCII(rest, "https://") || sliceHasPrefixASCII(rest, "http://"))
+}
+
+// Limit direct file reads to explicit system secrets, environment files
+// and staging areas. A filename in a listing is not a read operation.
+func accessFile(w []byte) bool {
+	if stagedFile(w) {
+		return true
+	}
+	switch string(w) {
+	case ".env", ".netrc", ".npmrc", ".git-credentials", ".bash_history", ".zsh_history",
+		"/etc/passwd", "/etc/shadow", "/etc/group", "/proc/self/environ", "/proc/1/environ", "/proc/self/cmdline":
+		return true
+	}
+	return commandFile(w) && (sliceHasSuffixASCII(w, "/.env") || sliceHasSuffixASCII(w, "/.ssh/id_rsa") ||
+		sliceHasSuffixASCII(w, "/.ssh/id_ed25519") || sliceHasSuffixASCII(w, "/.aws/credentials") || sliceHasSuffixASCII(w, "/.git/config"))
 }

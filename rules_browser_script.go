@@ -373,6 +373,9 @@ func browserExpression(b []byte) string {
 			return "callback_statement"
 		}
 	}
+	if !callback && p.call && p.processLaunch() {
+		return "process_invocation"
+	}
 	if x := p.flow(); x != "" {
 		return x
 	}
