@@ -26,7 +26,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	// Let the trie consume the separator before waking the reducer.
 	// The action accounts for that separator exactly once.
 	var bounded []string
-	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc"} {
+	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat"} {
 		bounded = append(bounded, name+" ", name+"\t")
 	}
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
@@ -73,6 +73,9 @@ const (
 	launchNetwork
 	launchCount
 	launchTarget
+	launchDelay
+	launchHost
+	launchPort
 	launchSave
 	launchAnd
 	launchFileReceiver
@@ -352,6 +355,10 @@ func (s *launchState) word(b, w []byte) bool {
 			}
 		}
 		if s.wrapped {
+			if string(programBase(w)) == "sleep" {
+				s.phase = launchDelay
+				return true
+			}
 			if s.program == "env" && string(w) == "-i" || s.program == "xargs" && string(w) == "-I{}" || s.program == "setpriv" && string(w) == "--" {
 				s.program = ""
 				return true
@@ -371,6 +378,11 @@ func (s *launchState) word(b, w []byte) bool {
 			if !eqFoldASCII(w, "cmd.exe") {
 				return s.beginNative(w, false)
 			}
+		}
+		switch string(programBase(w)) {
+		case "nc", "ncat", "netcat":
+			s.phase = launchHost
+			return true
 		}
 		if !s.wrapped && s.beginTool(w) {
 			return true
@@ -406,6 +418,15 @@ func (s *launchState) word(b, w []byte) bool {
 	case launchOptionValue:
 		s.phase = launchOption
 		return shellSetting(w)
+	case launchHost:
+		s.phase = launchPort
+		return connectionHost(w)
+	case launchPort:
+		s.phase, s.role = launchDone, launchAddress
+		return connectionPort(w)
+	case launchDelay:
+		s.phase, s.role = launchDone, launchCommand
+		return delayValue(w)
 	case launchNetwork, launchTarget:
 		if s.phase == launchNetwork {
 			switch s.args.name {
@@ -582,6 +603,8 @@ func launchReceiverIs(prefix []byte, name string) bool {
 type inlineCall struct {
 	quote                        byte
 	start, depth, call           int
+	kind                         callOperand
+	open                         int
 	found, operand, childProcess bool
 	pipeCall, pipeOperand        bool
 }
@@ -617,16 +640,21 @@ func (p *inlineCall) step(program string, b []byte, i int, c byte) bool {
 		return false
 	case '(':
 		p.depth++
-		if p.start != 0 && p.call == 0 && p.processAPI(program, b[:p.start], b[p.start:i]) {
-			p.call, p.operand = p.depth, false
-			p.pipeCall, p.pipeOperand = program == "perl" && string(b[p.start:i]) == "open", false
+		if p.start != 0 && p.call == 0 {
+			name, prefix := b[p.start:i], b[:p.start]
+			p.kind = inlineOperand(program, prefix, name)
+			if p.kind != callOrdinary || p.processAPI(program, prefix, name) {
+				p.open, p.call, p.operand = i+1, p.depth, false
+				p.pipeCall, p.pipeOperand = program == "perl" && string(name) == "open", false
+			}
 		}
 	case ')':
 		if p.depth == 0 {
 			return false
 		}
 		if p.depth == p.call {
-			p.found, p.call = p.found || p.operand && (!p.pipeCall || p.pipeOperand), 0
+			p.found = p.found || p.operand && (!p.pipeCall || p.pipeOperand) && p.kind.complete(b[p.open:i])
+			p.call = 0
 		}
 		p.depth--
 	}
