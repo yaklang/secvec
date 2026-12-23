@@ -54,7 +54,10 @@ type launchState struct {
 func (s *launchState) Reset() { *s = launchState{result: s.result} }
 
 func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
-	i := c.MatchStart()
+	return s.step(c.TrackBytes(), c.MatchStart(), ch)
+}
+
+func (s *launchState) step(b []byte, i int, ch byte) bool {
 	if i >= 512 || ch < 32 && ch != '\t' || ch >= 127 {
 		return false
 	}
@@ -67,7 +70,7 @@ func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
 			return false
 		}
 		if s.phase == launchOperand && s.program != "shell" && s.program != "windows" {
-			return s.script.step(s.program, c.TrackBytes(), i, ch)
+			return s.script.step(s.program, b, i, ch)
 		}
 		return true
 	}
@@ -81,7 +84,7 @@ func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
 		}
 		s.quote = ch
 	case ' ', '\t', '|':
-		if i > s.start && !s.word(c.TrackBytes()[s.start:i]) {
+		if i > s.start && !s.word(b[s.start:i]) {
 			return false
 		}
 		s.start, s.closed = i+1, false
@@ -98,9 +101,9 @@ func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
 		// option has to be followed by a separator, never another letter.
 		switch s.phase {
 		case launchDuration:
-			return jsonDigit(ch) || i == s.start && ch == '-' || i == s.start+1 && ch == 's' && c.TrackBytes()[i-1] == '-'
+			return jsonDigit(ch) || i == s.start && ch == '-' || i == s.start+1 && ch == 's' && b[i-1] == '-'
 		case launchTransfer:
-			if c.TrackBytes()[s.start] == '-' {
+			if b[s.start] == '-' {
 				return isASCIIAlphaByte(ch) || ch == '-'
 			}
 
@@ -110,13 +113,31 @@ func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
 }
 
 func (s *launchState) OnEOF(c *ragel.ActionCtx) {
-	b := c.TrackBytes()
-	if len(b) > 512 || s.quote != 0 || s.start >= len(b) || !s.word(b[s.start:]) {
-		return
-	}
-	if s.phase == launchDone || s.phase == launchStdin {
+	if s.complete(c.TrackBytes()) {
 		c.SetReg(s.result, s.role)
 	}
+}
+
+func (s *launchState) complete(b []byte) bool {
+	if len(b) > 512 || s.quote != 0 || s.start >= len(b) || !s.word(b[s.start:]) {
+		return false
+	}
+	return s.phase == launchDone || s.phase == launchStdin
+}
+
+// Transport decoders may produce a literal value distinct from both
+// search tracks. Use exactly the same grammar, including EOF checks.
+func completeLaunchBytes(b []byte) bool {
+	if len(b) < 6 || len(b) > 512 || !isASCIIAlphaByte(b[0]) && b[0] != '/' {
+		return false
+	}
+	var s launchState
+	for i, c := range b {
+		if !s.step(b, i, c) {
+			return false
+		}
+	}
+	return s.complete(b)
 }
 
 func launchExecutable(b []byte) string {

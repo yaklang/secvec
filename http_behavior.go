@@ -353,9 +353,6 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	st := &sc.Stats
 	meta := &w.views.fields[index]
 	f := &w.frame.batch.slots[index]
-	if f.loc == LocHeader && f.name != "user-agent" {
-		return
-	}
 	rawSlice := w.frame.batch.rawSlices[index]
 	var normSlice []byte
 	hasNorm := st.HasDecoded && st.NormLen > 0 && !meta.truncated
@@ -373,18 +370,28 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	// fixed literal. A partial scan cannot certify the absence of a cue.
 	immediate := st.BytesTotal != len(rawSlice) || maskHas(viewMask, 0) || maskHas(viewMask, '`') ||
 		maskHas(viewMask, '[') && maskHas(viewMask, '(') || sc.TrackHasFlag(tr, w.engine.flags.httpExecutable)
-	if f.loc == LocCookie && !immediate {
-		return
+	var beh HTTPBehavior
+	if (f.loc != LocHeader || f.name == "user-agent") && (f.loc != LocCookie || immediate) {
+		beh = inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
 	}
-	beh := inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
-	if beh == 0 && (f.loc == LocQuery || f.loc == LocBody && (meta.container == httpForm || meta.container == httpJSON)) &&
-		meta.component == httpValueOnly && !meta.identifier && !meta.filename && !meta.truncated && !meta.overflow && !meta.conflict && !meta.broken &&
-		meta.invalidEscapes == 0 && isFullFieldScan(rawSlice, *f, meta, st) {
-		if sc.TrackReg(ragel.TrackRaw, w.engine.regs.scalarLaunch) != 0 {
-			beh, tr = HTTPBehaviorCommand, ragel.TrackRaw
-		} else if hasNorm && sc.TrackReg(ragel.TrackDecoded, w.engine.regs.scalarLaunch) != 0 {
-			beh, tr = HTTPBehaviorCommand, ragel.TrackDecoded
+	// A finished command has already been verified on one entire
+	// track. It does not require a second, unrelated obfuscation cue.
+	if beh == 0 {
+		id := w.engine.regs.scalarLaunch
+		if sc.TrackReg(ragel.TrackRaw, id) != 0 {
+			tr = ragel.TrackRaw
+		} else if hasNorm && sc.TrackReg(ragel.TrackDecoded, id) != 0 {
+			tr = ragel.TrackDecoded
+		} else if meta.container == httpJSON && maskHas(rawMask, '\\') && !meta.literal &&
+			!w.legacyJSONStrings && wholeHTTPArgument(rawSlice, *f, meta, st) && escapedJSONLaunch(rawSlice) {
+			tr = ragel.TrackDecoded
+		} else {
+			return
 		}
+		if !wholeHTTPArgument(rawSlice, *f, meta, st) {
+			return
+		}
+		beh = HTTPBehaviorCommand
 	}
 	if beh != 0 {
 		if beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
@@ -405,6 +412,30 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		}
 		return
 	}
+}
+
+func escapedJSONLaunch(raw []byte) bool {
+	if len(raw) < 7 || len(raw) > 1024 {
+		return false
+	}
+	var buf [1024]byte
+	b, ok := unescapeJSONFieldView(raw, buf[:0])
+	return ok && len(b) < len(raw) && completeLaunchBytes(b)
+}
+
+// Shared by complete scalar productions. A filename, a fragment from an
+// ambiguous pair or a file upload is never an independent text argument.
+func wholeHTTPArgument(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	if !m.semanticValue() || m.filename || m.fileContent || m.invalidEscapes != 0 || !isFullFieldScan(raw, f, m, st) {
+		return false
+	}
+	switch f.loc {
+	case LocQuery, LocCookie, LocHeader:
+		return true
+	case LocBody:
+		return m.container == httpForm || m.container == httpJSON || m.container == httpMultipart
+	}
+	return false
 }
 
 func hasPrivilegedJWTClaims(tok []byte) bool {
