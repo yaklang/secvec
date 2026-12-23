@@ -193,3 +193,36 @@ func TestMorphemeExplanationsInvertCoreProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestIslandCallRequiresEnclosingElement(t *testing.T) {
+	w := morpheme.NewWorkspace()
+	for _, tc := range []struct {
+		data     string
+		expected float32
+	}{
+		{"<item change=update(8)>", 1},
+		{"update(8) <item>", 0},
+		{"<item>update(8)</item>", 0},
+		{"<item change=update(8)", 0},
+		{"<item> <child> note update(8)", 0},
+	} {
+		w.Scan([]byte(tc.data), morpheme.DefaultConfig())
+		vec := w.ProjectVector()
+		if x := islandFeatures(w, &vec)[coreSemanticDims+13]; x != tc.expected {
+			t.Errorf("%q: expected %v actual %v", tc.data, tc.expected, x)
+		}
+	}
+}
+
+func TestMorphemeFrozenEvidenceHead(t *testing.T) {
+	for i, row := range islandWeights {
+		if row.Label != jointIslandWeights[i].Label {
+			t.Fatalf("label %d differs between models", i)
+		}
+		for _, v := range row.Coef[baseIslandDims:] {
+			if v != 0 {
+				t.Fatal("new projection leaked into the frozen classifier")
+			}
+		}
+	}
+}

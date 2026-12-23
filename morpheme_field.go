@@ -35,6 +35,11 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	var gate islandGate
 	gate.observe(st)
+	// Short JSON escapes and format escapes may not activate the
+	// normalized track. Only a declared JSON value can use this hint.
+	if m.container == httpJSON && st.RawByteMask[1]&(1<<('\\'-64)) != 0 {
+		gate.interruption = true
+	}
 	if !gate.predicate() && !hasIslandDomain(v) {
 		return
 	}
@@ -104,7 +109,27 @@ func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
 	if len(x.EffectiveIslands()) == 0 || !hasIslandDomain(v) {
 		return
 	}
-	label, p := predictIsland(x)
+	mv := x.ProjectVector()
+	call := containedCall(x)
+	features := projectIslands(x, &mv, call)
+	label, p := inferIsland(&features, &islandWeights)
+	out = explainLabel(x, v, label, p)
+	// Changes to the new classifier must not erase an existing witness.
+	// Only attempt attribution with additional local evidence, and only
+	// when the primary model did not find a compatible island.
+	if out.family != "" || features[baseIslandDims] == 0 {
+		return out
+	}
+	label, p = inferIsland(&features, &jointIslandWeights)
+	// The extra feature describes this call inside a complete tag.
+	// A more salient sibling in the field is not its witness.
+	if label == ClassXSS && p > .5 && supportsIsland(&morpheme.GrammarIsland{Head: call}, label, v) {
+		return islandDecision{family: label, strength: p, start: call.RawStart, end: call.RawEnd, decoded: call.View != morpheme.ViewRaw}
+	}
+	return out
+}
+
+func explainLabel(x *morpheme.Workspace, v *PVec2x, label string, p float32) (out islandDecision) {
 	if p <= .5 {
 		return
 	}
@@ -116,7 +141,35 @@ func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
 		best = g.Salience
 		out = islandDecision{family: label, strength: p, start: g.Head.RawStart, end: g.Head.RawEnd, decoded: g.View != morpheme.ViewRaw}
 	}
+	if best == 0 && label == ClassSQLi {
+		return explainNumericOperand(x, v, p)
+	}
 	return
+}
+
+// A missing outer operand makes the predicate partial. Its exact RHS
+// may still be a complete, independently reduced comparison. Report
+// just that child on an existing alert. It grants no recovery authority.
+func explainNumericOperand(x *morpheme.Workspace, v *PVec2x, p float32) islandDecision {
+	for _, g := range x.EffectiveIslands() {
+		h, b := g.Head, g.Binding
+		if h.Kind != morpheme.CompPredicateFragment || h.Flags&morpheme.CompFlagInsideDocFence != 0 ||
+			!b.Numeric || b.OperandStart >= b.OperandEnd || b.OperandEnd != h.RawEnd ||
+			(b.OperandTruth != morpheme.TruthConstantTrue && b.OperandTruth != morpheme.TruthConstantFalse) {
+			continue
+		}
+		for _, child := range x.EffectiveComposites() {
+			if child.Kind != morpheme.CompNumericComparison || child.View != h.View || child.FieldID != h.FieldID ||
+				child.RawStart != b.OperandStart || child.RawEnd != b.OperandEnd || child.Truth != b.OperandTruth {
+				continue
+			}
+			g.Head = child
+			if supportsIsland(&g, ClassSQLi, v) {
+				return islandDecision{family: ClassSQLi, strength: p, start: child.RawStart, end: child.RawEnd, decoded: child.View != morpheme.ViewRaw}
+			}
+		}
+	}
+	return islandDecision{}
 }
 
 func (c *httpContextState) finishIslands(r *HTTPFilterResult) {

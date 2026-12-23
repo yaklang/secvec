@@ -182,12 +182,30 @@ func isCJKProsePunct(r rune) bool {
 
 // foldCompatibilityRune performs O(1) deterministic compatibility folding for
 // fullwidth ASCII, small form variants, mathematical alphanumeric symbols,
-// superscript/subscript digits, and division/minus compatibility operators.
+// one-digit enclosed numerals, and compatibility operators.
 // It NEVER folds CJK characters or pure Cyrillic/Greek words.
 func foldCompatibilityRune(r rune) (rune, bool) {
 	// 1. Fullwidth ASCII variants: U+FF01..U+FF5E -> 0x21..0x7E ('!'..'~')
 	if r >= 0xFF01 && r <= 0xFF5E {
 		return r - 0xFEE0, true
+	}
+	// Only one-to-one compatibility mappings. Enclosed multi-digit
+	// numbers and decorated operators must not be truncated to a digit.
+	switch {
+	case r >= 0x2460 && r <= 0x2468:
+		return '1' + r - 0x2460, true
+	case r == 0x24ea:
+		return '0', true
+	case r >= 0x24b6 && r <= 0x24cf:
+		return 'A' + r - 0x24b6, true
+	case r >= 0x24d0 && r <= 0x24e9:
+		return 'a' + r - 0x24d0, true
+	case r == 0x017f:
+		return 's', true
+	case r == 0x212a:
+		return 'K', true
+	case r == 0x210e:
+		return 'h', true
 	}
 	// 2. Ideographic space U+3000 & NBSP U+00A0 -> ' '
 	if isUnicodeSpace(r) {

@@ -236,7 +236,8 @@ func TestOperandGapsKeepEffectiveOrigin(t *testing.T) {
 	for _, p := range []struct {
 		mode InputMode
 		gap  string
-	}{{ModePayload, "\u0085"}, {ModeQuery, "%C2%85"}, {ModeForm, "%C2%85"}, {ModeJSON, `\u0085`}} {
+	}{{ModePayload, "\u0085"}, {ModeQuery, "%C2%85"}, {ModeForm, "%C2%85"}, {ModeJSON, `\u0085`},
+		{ModePayload, "\u200b"}, {ModeQuery, "%E2%80%8C"}, {ModeForm, "%E2%80%8D"}, {ModeJSON, "\\u200b"}} {
 		cfg := DefaultConfig()
 		cfg.Mode = p.mode
 		cfg.DeclaredOnly = p.mode != ModePayload
@@ -394,6 +395,48 @@ func TestResidualPercentIsOpaqueAtDeclaredDepth(t *testing.T) {
 			}
 			if w.Status.IsIncomplete() || len(atoms) == 0 || atoms[len(atoms)-1].RawEnd != uint32(len(x)) || trips != tc.residual || mods != tc.modulo {
 				t.Fatalf("%q split=%d status=%d trips=%d mod=%d", x, split, w.Status, trips, mods)
+			}
+		}
+	}
+}
+
+func TestStructuralBoundariesAndTokenWidth(t *testing.T) {
+	w := NewWorkspace()
+	for _, tc := range []struct {
+		input string
+		want  []RoleMask
+	}{
+		{"O\u200bR\u200b④", []RoleMask{RoleLogicalOp, RoleNumericValue}},
+		{"se\u200dlect\u200citem", []RoleMask{RoleProjection, RoleIdentifier}},
+		{"un\u200bion\u200bſelect\u200b⓪", []RoleMask{RoleSetConnector, RoleProjection, RoleNumericValue}},
+		{"ſеleсt", []RoleMask{RoleProjection}}, // mixed Cyrillic and Latin
+		{"acc\u200bount42", []RoleMask{RoleIdentifier}},
+		{"cаt", []RoleMask{RoleIdentifier}},
+	} {
+		for _, chunk := range []int{1, 2, 3, len(tc.input)} {
+			cfg := DefaultConfig()
+			w.Reset(cfg)
+			b := []byte(tc.input)
+			for i := 0; i < len(b); i += chunk {
+				w.FeedChunk(b[i:min(i+chunk, len(b))])
+			}
+			w.Finish()
+			ats := w.EffectiveAtomsForCheck()
+			if len(ats) != len(tc.want) {
+				t.Fatalf("chunk=%d %q: %d atoms, want %d", chunk, tc.input, len(ats), len(tc.want))
+			}
+			for i, a := range ats {
+				if a.Roles&tc.want[i] == 0 || i > 0 && a.RawStart <= ats[i-1].RawEnd {
+					t.Fatalf("chunk=%d %q atom %d got %v roles=%#x, want %#x", chunk, tc.input, i, a.Kind, a.Roles, tc.want[i])
+				}
+			}
+		}
+	}
+	for _, s := range []string{"іѕ", "іſѕѕ", "оі", "order42", "ſelector", strings.Repeat("q", 65536) + "or"} {
+		w.Scan([]byte(s), DefaultConfig())
+		for _, a := range w.EffectiveAtomsForCheck() {
+			if a.Kind == AtomKeywordCandidate {
+				t.Errorf("%q became a structural token", s[:min(22, len(s))])
 			}
 		}
 	}

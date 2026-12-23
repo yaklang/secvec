@@ -147,7 +147,7 @@ func TestMorphemeEquivalentJSONControl(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{"4\u0085OR\u00859-3=6", `4\u0085OR\u00859-3=6`} {
+	for _, value := range []string{"4\u0085OR\u00859-3=6", `4\u0085OR\u00859-3=6`, `4\u200bOR\u200b9-3=6`, `4\fOR\f9-3=6`} {
 		body := `{"label":"plain","p":"` + value + `","after":1}`
 		raw, err := FrameModeBytes("json", body)
 		if err != nil {
@@ -230,5 +230,50 @@ func TestMorphemeTraceMapsFoldedValuesIndependently(t *testing.T) {
 	r, sh, fields, err := e.TraceHTTPInto(b, &w)
 	if err != nil || r.Alert || !r.Review || r.Coverage.Complete || sh.WouldBlock() || len(fields) != 0 || w.foldedTrace != nil || w.framing.WireMessage {
 		t.Fatalf("unframed input %+v %v fields=%d err=%v", r.Coverage, sh.Action, len(fields), err)
+	}
+}
+
+func TestMorphemeControlBoundaryTransportParity(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "json", "http"} {
+		for _, gap := range []string{"\u200b", "\u200c", "\u200d", "\v", "\f"} {
+			value := "64" + gap + "OR" + gap + "3+4=7"
+			b, wire := islandRequest(t, mode, value)
+			r, sh, res, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			at := bytes.Index(b, wire)
+			e := res.Evidence
+			if err != nil || !r.Alert || r.Incomplete || res.Family != ClassSQLi || at < 0 || !e.Localized || e.Start != at || e.End != at+len(wire) || (sh.WouldBlock() && r.Attribution.Source == HTTPAlertMorpheme) {
+				t.Errorf("%s %q: alert=%t source=%s family=%s span=[%d,%d) want [%d,%d) err=%v", mode, gap, r.Alert, r.Attribution.Source, res.Family, e.Start, e.End, at, at+len(wire), err)
+			}
+			for _, clean := range []string{"report" + gap + "2026" + gap + "Q4", "equation" + gap + "3+4=7", "option" + gap + "OR" + gap + "choice"} {
+				b, _ = islandRequest(t, mode, clean)
+				r, sh, _, err = d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+				if err != nil || r.Alert || sh.WouldBlock() {
+					t.Errorf("unexpected alert for %s %q source %s error %v", mode, clean, r.Attribution.Source, err)
+				}
+			}
+		}
+	}
+}
+
+func TestPartialParentKeepsCompleteChildExplanation(t *testing.T) {
+	w := morpheme.NewWorkspace()
+	var v PVec2x
+	v[DimPrimTautology] = 1
+	for _, word := range []string{"ОR", "OR", "ΑND"} {
+		val := word + " 76=76--"
+		w.Scan([]byte(val), morpheme.DefaultConfig())
+		d := explainLabel(w, &v, ClassSQLi, 1)
+		if d.family != ClassSQLi || d.recover || d.end > uint32(len(val)) || val[d.start:d.end] != "76=76" {
+			t.Errorf("%q has no independently anchored child: %+v", val, d)
+		}
+	}
+	w.Scan([]byte("OR 76="), morpheme.DefaultConfig())
+	if d := explainLabel(w, &v, ClassSQLi, 1); d.family != "" {
+		t.Fatalf("partial child: %+v", d)
 	}
 }

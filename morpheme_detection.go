@@ -33,6 +33,7 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 // that straddle a physical document cut.
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
+	interruption                                                      bool
 	sourceDocument                                                    bool
 }
 
@@ -44,6 +45,10 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.comparison = g.comparison || mask&cmp != 0
 	g.numeric = g.numeric || st.Digits+st.NormDigits > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
+	// The canonical view may already have consumed a format control.
+	// Admit its original transport bytes for the typed boundary check.
+	const ctrl = (1<<32 - 1) &^ (1<<'\n' | 1<<'\r' | 1<<'\t' | 1)
+	g.interruption = g.interruption || st.EvasionUnicodeHits > 0 || st.CommentHits > 0 || mask&ctrl != 0 || st.HexUniEsc > 0
 	// Percent or JSON escapes can hide an entire nested group from
 	// raw bracket counts. Admit the decoded shape using its existing mask.
 	const openHigh = 1<<('['-64) | 1<<('{'-64)
@@ -55,7 +60,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 }
 func (g islandGate) predicate() bool {
 	return g.deep || (!g.fenced && (g.clause || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
-		g.wide && g.numeric && g.comparison))
+		(g.wide || g.interruption) && g.numeric && g.comparison))
 }
 
 type islandDecision struct {

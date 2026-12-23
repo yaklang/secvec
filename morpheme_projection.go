@@ -11,9 +11,20 @@ import (
 // Keep the public vector contracts separate from the small inference head.
 // Only the trainer and inference use these local coordinates. Each
 // conjunction is computed inside a single island, before any pooling.
-const islandDims = coreSemanticDims + 13
+// The first 13 joint coordinates are frozen with the calibration
+// shipped in dba9fdb. New coordinates append to this prefix. Its
+// checked-in coefficients are zero-padded by Go and never retrained
+// when generating the supplemental head.
+const (
+	baseIslandDims = coreSemanticDims + 13
+	islandDims     = baseIslandDims + 1
+)
 
-func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
+func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
+	return projectIslands(w, mv, containedCall(w))
+}
+
+func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morpheme.CompositeAtom) (x [islandDims]float32) {
 	projectCore(x[:], mv)
 	v := x[coreSemanticDims:]
 	for _, g := range w.EffectiveIslands() {
@@ -59,10 +70,35 @@ func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandD
 			v[8] = 1
 		}
 	}
+	if call.Kind != morpheme.CompNone {
+		v[13] = 1
+	}
 	if scalarNotation(w) != notationNone {
 		v[9] = 1
 	}
 	return
+}
+
+func containedCall(w *morpheme.Workspace) morpheme.CompositeAtom {
+	// Marginal call and element counts cannot tell an attribute call
+	// from an unrelated example in the same field. Reductions arrive
+	// inside-out. Use their verified spans to encode containment.
+	var call morpheme.CompositeAtom
+	for _, node := range w.EffectiveComposites() {
+		if node.Flags&(morpheme.CompFlagComplete|morpheme.CompFlagInsideDocFence) != morpheme.CompFlagComplete {
+			continue
+		}
+		switch node.Kind {
+		case morpheme.CompFunctionCall:
+			call = node
+		case morpheme.CompElementStart:
+			if call.Kind != morpheme.CompNone && call.FieldID == node.FieldID && call.View == node.View &&
+				node.RawStart < call.RawStart && call.RawEnd < node.RawEnd {
+				return call
+			}
+		}
+	}
+	return morpheme.CompositeAtom{}
 }
 
 // Require the typed comparison on this operator's RHS. A broken
@@ -170,10 +206,14 @@ func scalarNotation(w *morpheme.Workspace) notation {
 func predictIsland(w *morpheme.Workspace) (string, float32) {
 	v := w.ProjectVector()
 	x := islandFeatures(w, &v)
+	return inferIsland(&x, &islandWeights)
+}
+
+func inferIsland(x *[islandDims]float32, matrix *[len(islandWeights)]islandWeightRow) (string, float32) {
 	var scores [len(islandWeights)]float64
 	best := 0
-	for i := range islandWeights {
-		row := &islandWeights[i]
+	for i := range matrix {
+		row := &matrix[i]
 		s := float64(row.Bias)
 		for j, t := range x {
 			s += float64(t) * float64(row.Coef[j])
@@ -187,7 +227,7 @@ func predictIsland(w *morpheme.Workspace) (string, float32) {
 	for _, s := range scores {
 		den += math.Exp(s - scores[best])
 	}
-	return islandWeights[best].Label, float32(1 / den)
+	return matrix[best].Label, float32(1 / den)
 }
 
 type islandWeightRow struct {

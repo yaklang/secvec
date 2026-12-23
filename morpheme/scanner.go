@@ -217,6 +217,7 @@ type laneLexer struct {
 	homoBuf      [MaxVerifySpanBytes]byte
 	inlineLen    uint16
 	foldLen      uint16
+	homoLen      uint16
 	hasSigil     bool
 	hasJoiner    bool
 	hasDigitInID bool
@@ -1721,7 +1722,7 @@ func (l *laneLexer) startIdent(firstRune rune, hasSigil bool, ev runeEvent, vSta
 	l.foldHash = fnvOffset64
 	l.homoFoldHash = fnvOffset64
 	l.inlineLen = 0
-	l.foldLen = 0
+	l.foldLen, l.homoLen = 0, 0
 	l.hasSigil = hasSigil
 	l.hasJoiner = false
 	l.hasDigitInID = false
@@ -1758,7 +1759,9 @@ func (l *laneLexer) appendIdentRune(r rune) {
 		if int(l.inlineLen) < MaxVerifySpanBytes {
 			l.inlineBuf[l.inlineLen] = enc[i]
 		}
-		l.inlineLen++
+		if l.inlineLen != ^uint16(0) {
+			l.inlineLen++
+		}
 	}
 
 	// Case + compatibility folding for FoldHash
@@ -1773,24 +1776,47 @@ func (l *laneLexer) appendIdentRune(r rune) {
 		fr += 32
 	}
 	l.foldHash = fnvRune(l.foldHash, fr)
-	fn := utf8.EncodeRune(enc[:], fr)
-	for i := 0; i < fn; i++ {
-		if int(l.foldLen) < MaxVerifySpanBytes {
-			l.foldBuf[l.foldLen] = enc[i]
-			l.homoBuf[l.foldLen] = enc[i]
-		}
-		l.foldLen++
-	}
+	l.foldLen = appendFoldedRune(&l.foldBuf, l.foldLen, fr)
 
-	// Parallel homoglyph-folded key (activated ONLY when single token mixes ASCII + Cyrillic/Greek!)
+	// A mixed-script comparison key may have fewer bytes than the
+	// ordinary fold. Keep the original symbol and its hash independent.
 	hr := fr
 	if hb, ok := foldHomoglyphASCII(r); ok {
 		hr = rune(lowerASCII(hb))
-		if int(l.foldLen) > 0 && int(l.foldLen) <= MaxVerifySpanBytes {
-			l.homoBuf[l.foldLen-1] = lowerASCII(hb)
+	}
+	l.homoLen = appendFoldedRune(&l.homoBuf, l.homoLen, hr)
+	l.homoFoldHash = fnvRune(l.homoFoldHash, hr)
+}
+
+// A key too long to verify stays ineligible even after a 64 KiB token.
+func appendFoldedRune(buf *[MaxVerifySpanBytes]byte, n uint16, r rune) uint16 {
+	if n >= MaxVerifySpanBytes {
+		return MaxVerifySpanBytes + 1
+	}
+	if r < utf8.RuneSelf {
+		buf[n] = byte(r)
+		return n + 1
+	}
+	if int(n)+utf8.RuneLen(r) > len(buf) {
+		return MaxVerifySpanBytes + 1
+	}
+	return n + uint16(utf8.EncodeRune(buf[n:], r))
+}
+
+func (l *laneLexer) mixedLetterScripts() bool {
+	return l.tokScripts&ScriptASCII != 0 && l.tokScripts&(ScriptCyrillic|ScriptGreek) != 0
+}
+
+func (l *laneLexer) structuralWord() (RoleMask, OperatorCode, bool) {
+	if l.foldLen <= MaxVerifySpanBytes {
+		if roles, op, ok := classifyStructuralWord(l.foldBuf[:l.foldLen]); ok {
+			return roles, op, true
 		}
 	}
-	l.homoFoldHash = fnvRune(l.homoFoldHash, hr)
+	if l.homoLen <= MaxVerifySpanBytes && l.mixedLetterScripts() {
+		return classifyStructuralWord(l.homoBuf[:l.homoLen])
+	}
+	return 0, OpNone, false
 }
 
 func (w *Workspace) tryContinueIdent(l *laneLexer, ev runeEvent, vStart, vEnd uint32) bool {
@@ -1799,6 +1825,15 @@ func (w *Workspace) tryContinueIdent(l *laneLexer, ev runeEvent, vStart, vEnd ui
 	}
 	if !isIdentContRune(ev.r) {
 		return false
+	}
+	// An invisible separator inside an unfinished token is a joiner.
+	// After a complete operator or projection it delimits the next
+	// operand. Test the key already in the lexer, never the input again.
+	if ev.transform&TransformControl != 0 && ev.rawStart > l.tokRawEnd && !l.hasSigil {
+		roles, _, _ := l.structuralWord()
+		if roles&(RoleLogicalOp|RoleCmpOp|RoleArithOp|RoleSetConnector|RoleProjection) != 0 {
+			return false
+		}
 	}
 	// Do NOT merge CJK prose words with ASCII identifiers in the same Atom!
 	// Separating CJK<->ASCII at script boundary gives clean BoundTypeChange + accurate word tokens.
@@ -1826,7 +1861,7 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 		flags |= AtomFlagMixedCase
 	}
 	// Detect homoglyph spoofing inside ONE identifier token (e.g. Latin + Cyrillic/Greek mixed!)
-	mixedHomoglyph := (l.tokScripts&ScriptASCII != 0) && (l.tokScripts&(ScriptCyrillic|ScriptGreek) != 0)
+	mixedHomoglyph := l.mixedLetterScripts()
 	if mixedHomoglyph {
 		flags |= AtomFlagMixedScriptToken
 	}
@@ -1846,17 +1881,10 @@ func (w *Workspace) finishIdentAtom(l *laneLexer) {
 		}
 	}
 
-	// Structural keyword candidate lookup (case-insensitive; also checks homoglyph buffer if mixedHomoglyph!)
-	if int(l.foldLen) <= MaxVerifySpanBytes {
-		kwRoles, kwOp, isKW := classifyStructuralWord(l.foldBuf[:l.foldLen])
-		if !isKW && mixedHomoglyph {
-			kwRoles, kwOp, isKW = classifyStructuralWord(l.homoBuf[:l.foldLen])
-		}
-		if isKW {
-			kind = AtomKeywordCandidate
-			roles |= kwRoles
-			op = kwOp
-		}
+	if kwRoles, kwOp, ok := l.structuralWord(); ok {
+		kind = AtomKeywordCandidate
+		roles |= kwRoles
+		op = kwOp
 	}
 
 	if kind == AtomIdentifier {
