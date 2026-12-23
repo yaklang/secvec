@@ -45,6 +45,12 @@ func TestLaunchTrackBoundaries(t *testing.T) {
 			t.Error("comment provenance lost")
 		}
 		check("cmd.exe /C dir", launchCommand)
+		for _, wrapper := range []string{"command", "busybox", "exec"} {
+			for _, gap := range []string{"; ", " | ", " & "} {
+				check(wrapper+gap+"pwd", 0)
+			}
+			check(wrapper+" pwd", launchCommand)
+		}
 		check("PATH=/tmp/tools:$PATH pwd", launchCommand)
 		check("path=/tmp/tools:$PATH pwd", 0)
 		check("PyThOnPaTh=/tmp/sample python3 report.py", 0)

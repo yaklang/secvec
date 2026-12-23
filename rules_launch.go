@@ -37,6 +37,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		c.EnterSubMachine(id)
 		s := c.TrackState(id).(*launchState)
 		if !s.word(b, b[:z-1]) {
+			s.phase = launchRejected
 			c.ParkSubMachine(id)
 			return
 		}
@@ -82,6 +83,7 @@ const (
 	launchRoot
 	launchSource
 	launchDone
+	launchRejected
 )
 
 type launchState struct {
@@ -105,7 +107,13 @@ func launchSeparator(ch byte) bool {
 }
 
 func (s *launchState) Step(c *ragel.ActionCtx, ch byte) bool {
-	return s.step(c.TrackBytes(), c.MatchStart(), ch)
+	if s.step(c.TrackBytes(), c.MatchStart(), ch) {
+		return true
+	}
+	// A parked track still receives OnEOF. Do not interpret the
+	// unconsumed suffix as the last operand of a rejected production.
+	s.phase = launchRejected
+	return false
 }
 
 func (s *launchState) step(b []byte, i int, ch byte) bool {
@@ -202,7 +210,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 }
 
 func (s *launchState) OnEOF(c *ragel.ActionCtx) {
-	if s.complete(c.TrackBytes()) && s.validSource(c.RawInput()) {
+	if s.phase != launchRejected && s.complete(c.TrackBytes()) && s.validSource(c.RawInput()) {
 		c.SetReg(s.result, s.role)
 	}
 }
