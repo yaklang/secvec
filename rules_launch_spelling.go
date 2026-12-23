@@ -67,7 +67,7 @@ func escapedNativeProgram(b []byte) bool {
 			}
 			continue
 		case c == '&' || c == '|' || c == ';':
-			if !s.finishWord() || !s.invocation(word[:s.used]) || segments == 3 {
+			if !s.finishWord() || !s.invocation(word[:s.used], escape) || segments == 3 {
 				return false
 			}
 			if c != ';' && i+1 < len(b) && b[i+1] == c {
@@ -81,10 +81,10 @@ func escapedNativeProgram(b []byte) bool {
 		word[s.used] = c
 		s.used++
 	}
-	return escape != 0 && quote == 0 && s.finishWord() && s.invocation(word[:s.used]) && (changed || s.marks > 0)
+	return escape != 0 && quote == 0 && s.finishWord() && s.invocation(word[:s.used], escape) && (changed || s.marks > 0)
 }
 
-func (s *nativeSegment) invocation(buf []byte) bool {
+func (s *nativeSegment) invocation(buf []byte, escape byte) bool {
 	if s.n == 0 {
 		return false
 	}
@@ -112,6 +112,9 @@ func (s *nativeSegment) invocation(buf []byte) bool {
 	}
 	if eqFoldASCII(prog, "curl") || eqFoldASCII(prog, "wget") || eqFoldASCII(prog, "Invoke-WebRequest") {
 		return len(args) == 1 && remoteFile(args[0])
+	}
+	if eqFoldASCII(prog, "New-Object") {
+		return escape == 0x60 && s.marks >= 2 && len(args) == 1 && webClientType(args[0])
 	}
 	return powerShellWord(prog, args, s.marks)
 }

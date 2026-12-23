@@ -202,7 +202,7 @@ func nativeProgramPath(b []byte) bool {
 }
 
 func proveScalar(b []byte) scalarProof {
-	if linkedCommand(b) || embeddedOperation(b) || quotedOperation(b) {
+	if linkedCommand(b) || embeddedOperation(b) || quotedOperation(b) || nativeExpression(trimScalar(b)) {
 		return scalarProof{ClassCMDi, "linked_command"}
 	}
 	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
