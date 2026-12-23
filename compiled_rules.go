@@ -170,6 +170,7 @@ type payloadFlagIDs struct {
 	pathDelay           ragel.FlagID
 	boundComparison     ragel.FlagID
 	numericPredicate    ragel.FlagID
+	sqlFragment         ragel.FlagID
 	scalarSubquery      ragel.FlagID
 	encodedPredicate    ragel.FlagID
 	numericOrdinals     ragel.FlagID

@@ -23,6 +23,8 @@ func (s *payloadStream) locateNumericSQL(r *PayloadDetection) {
 			role = "numeric_predicate"
 		case sc.TrackHasFlag(tr, f.numericOrdinals):
 			role = "numeric_ordinals"
+		case sc.TrackHasFlag(tr, f.sqlFragment):
+			role = "sql_fragment"
 		default:
 			continue
 		}

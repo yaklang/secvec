@@ -12,7 +12,7 @@ import (
 // recognizer. The active track of a decoded segment can differ from raw.
 func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
-		f.numericPredicate, f.numericOrdinals, f.scalarSubquery,
+		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment,
 		f.openAPIRef, f.systemdUnit, f.xmlNsScriptSink, f.inlineTagOnEvent,
 		f.schemeRelJS, f.urlAuthCue, f.openRedirHint, f.hasEncNewline, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot,
@@ -25,7 +25,7 @@ func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 // corroborate an HTTP scalar primitive even when no attack chain completed.
 func corroboratedFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
-		f.numericPredicate, f.numericOrdinals, f.scalarSubquery,
+		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment,
 		f.xmlNsScriptSink, f.inlineTagOnEvent, f.hardXSS, f.vbsOrDataHTML,
 		f.schemeRelJS, f.hasEncNewline, f.crlfSynthHeader, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot, f.dotDotSlash, f.hasDotDotSlash, f.tripleDotDot,
@@ -113,7 +113,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	mutDML := getChain(ids.sqlMutateTarget)
 	orderByProbe := getChain(ids.sqlOrderBy)
 	subquery := has(flags.scalarSubquery)
-	if subquery {
+	if subquery || has(flags.sqlFragment) {
 		selFrom = maxF32(selFrom, oneSQLMatch)
 	}
 	if has(flags.numericOrdinals) {
