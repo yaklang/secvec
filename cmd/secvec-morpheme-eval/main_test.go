@@ -74,3 +74,29 @@ func TestFullReplayPreservesBytesAndGroups(t *testing.T) {
 		t.Fatal("accepted corrupted input")
 	}
 }
+
+func TestGeneralizationReportsOnlyMeasuredBaselines(t *testing.T) {
+	eng, err := secvec.NewExperimentalMorphemeEngine(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	axes := run12GeneralizationSuite(eng)
+	if len(axes) != 12 {
+		t.Fatalf("got %d axes", len(axes))
+	}
+	for i, a := range axes {
+		if a.Cases == 0 {
+			t.Fatalf("empty axis %s", a.Axis)
+		}
+		switch i + 1 {
+		case 6, 12:
+			if a.B0Score != nil || a.B5Score != 1 || a.B6Score != 1 {
+				t.Errorf("kernel-only invariant %+v", a)
+			}
+		default:
+			if a.B0Score == nil || *a.B0Score < 0 || *a.B0Score > 1 {
+				t.Errorf("missing detector measurement %+v", a)
+			}
+		}
+	}
+}

@@ -135,13 +135,13 @@ type routeBenchResult struct {
 }
 
 type genAxisResult struct {
-	Axis          string  `json:"axis"`
-	Cases         int     `json:"cases"`
-	B0Score       float64 `json:"b0_score"`
-	B5Score       float64 `json:"b5_score"`
-	B6Score       float64 `json:"b6_score"`
-	MeanCosineSim float64 `json:"mean_cosine_sim,omitempty"`
-	Note          string  `json:"note"`
+	Axis          string   `json:"axis"`
+	Cases         int      `json:"cases"`
+	B0Score       *float64 `json:"b0_score,omitempty"` // kernel-only checks have no detector baseline
+	B5Score       float64  `json:"b5_score"`
+	B6Score       float64  `json:"b6_score"`
+	MeanCosineSim float64  `json:"mean_cosine_sim,omitempty"`
+	Note          string   `json:"note"`
 }
 
 type layerInfoStats struct {
@@ -573,8 +573,7 @@ func evaluateDatasetB0ToB6(
 				for tIdx, tier := range tiers {
 					out, err := eng.EvaluateInto(rec.Mode, rec.FramedRaw, tier, morpheme.RouteHybridBC, mws, &hws)
 					if err != nil {
-						out.Incomplete = true
-						out.Review = true
+						fatalf("replay %s record %d tier %d: %v", rec.Mode, i, tier, err)
 					}
 					outcomes[i][tIdx] = out
 				}
@@ -908,7 +907,7 @@ func runRouteComparison(
 		var tp, fp, malN int
 		for i := range holdoutRecs {
 			r := &holdoutRecs[i]
-			res, _ := eng.EvaluateInto(r.Mode, r.FramedRaw, secvec.AblationB5SemanticVector, rt.route, mws, &hws)
+			res := mustEvaluate(eng, r.Mode, r.FramedRaw, secvec.AblationB5SemanticVector, rt.route, mws, &hws)
 			if r.Expected == "malicious" {
 				malN++
 				if res.DetectorAlert {
@@ -929,7 +928,7 @@ func runRouteComparison(
 		var w2TP, w2Mal, w2FP, w2Ben int
 		for i := 0; i < len(wave2Recs); i++ {
 			r := &wave2Recs[i]
-			res, _ := eng.EvaluateInto(r.Mode, r.FramedRaw, secvec.AblationB5SemanticVector, rt.route, mws, &hws)
+			res := mustEvaluate(eng, r.Mode, r.FramedRaw, secvec.AblationB5SemanticVector, rt.route, mws, &hws)
 			if r.Expected == "malicious" {
 				w2Mal++
 				if res.DetectorAlert {
@@ -983,6 +982,16 @@ func runRouteComparison(
 // Suite 3: 12-Axis Structural Generalization & Invariance Experiments (14.2)
 // ============================================================================
 
+// A failed evaluation is neither a correct negative nor a completed review.
+func mustEvaluate(eng *secvec.ExperimentalMorphemeEngine, mode string, raw []byte,
+	tier secvec.AblationTier, route morpheme.ReducerRoute, mws *morpheme.Workspace, hws *secvec.HTTPRegionWorkspace) secvec.MorphemeDecisionOutcome {
+	out, err := eng.EvaluateInto(mode, raw, tier, route, mws, hws)
+	if err != nil {
+		fatalf("evaluate %s tier %d: %v", mode, tier, err)
+	}
+	return out
+}
+
 func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisResult {
 	mws := morpheme.NewWorkspace()
 	var hws secvec.HTTPRegionWorkspace
@@ -998,9 +1007,9 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 		for idx, p := range payloads {
 			framed, err := secvec.FrameModeBytes(mode, p)
 			if err != nil {
-				continue
+				fatalf("frame %s case %d: %v", mode, idx, err)
 			}
-			out, _ := eng.EvaluateInto(mode, framed, tier, morpheme.RouteHybridBC, mws, &hws)
+			out := mustEvaluate(eng, mode, framed, tier, morpheme.RouteHybridBC, mws, &hws)
 			if out.DetectorAlert == wantAlert {
 				hits++
 			}
@@ -1018,7 +1027,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 		return safeRate(hits, len(payloads)), meanCos
 	}
 
-	// Axis 1: Numeric & Operand Substitution Invariance (20 distinct magnitudes/bases/signs)
+	// Axis 1: Numeric & Operand Substitution Invariance (distinct magnitudes/bases/signs)
 	var numSubs []string
 	for _, pair := range []string{
 		"7=7", "42=42", "9991=9991", "1048576=1048576", "00019=19", "0x2a=42",
@@ -1031,7 +1040,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 	b0_1, _ := evalHits("payload", numSubs, secvec.AblationB0Baseline, true)
 	b5_1, cos1 := evalHits("payload", numSubs, secvec.AblationB5SemanticVector, true)
 	b6_1, _ := evalHits("payload", numSubs, secvec.AblationB6LearnedModel, true)
-	results = append(results, genAxisResult{"1_Numeric_Operand_Substitution", len(numSubs), b0_1, b5_1, b6_1, cos1, "Recall & Semantic128 cosine across integer/hex/signed/decimal/overflow tautologies"})
+	results = append(results, genAxisResult{"1_Numeric_Operand_Substitution", len(numSubs), &b0_1, b5_1, b6_1, cos1, "Recall & Semantic128 cosine across integer/hex/signed/decimal/overflow tautologies"})
 
 	// Axis 2: Variable Renaming Invariance
 	var varSubs []string
@@ -1042,7 +1051,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 	b0_2, _ := evalHits("payload", varSubs, secvec.AblationB0Baseline, true)
 	b5_2, cos2 := evalHits("payload", varSubs, secvec.AblationB5SemanticVector, true)
 	b6_2, _ := evalHits("payload", varSubs, secvec.AblationB6LearnedModel, true)
-	results = append(results, genAxisResult{"2_Variable_Renaming_Invariance", len(varSubs), b0_2, b5_2, b6_2, cos2, "Byte-verified reflexive symbol identity (v == v) across unseen variable names"})
+	results = append(results, genAxisResult{"2_Variable_Renaming_Invariance", len(varSubs), &b0_2, b5_2, b6_2, cos2, "Byte-verified reflexive symbol identity (v == v) across unseen variable names"})
 
 	// Axis 3: Legal Formatting & Comment/Whitespace Variations
 	fmtSubs := []string{
@@ -1056,7 +1065,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 	b0_3, _ := evalHits("payload", fmtSubs, secvec.AblationB0Baseline, true)
 	b5_3, cos3 := evalHits("payload", fmtSubs, secvec.AblationB5SemanticVector, true)
 	b6_3, _ := evalHits("payload", fmtSubs, secvec.AblationB6LearnedModel, true)
-	results = append(results, genAxisResult{"3_Formatting_And_Boundary_Variation", len(fmtSubs), b0_3, b5_3, b6_3, cos3, "Tabs, newlines, inline comments /**/, extra parens, C1 NEL"})
+	results = append(results, genAxisResult{"3_Formatting_And_Boundary_Variation", len(fmtSubs), &b0_3, b5_3, b6_3, cos3, "Tabs, newlines, inline comments /**/, extra parens, C1 NEL"})
 
 	// Axis 4: Semantically Equivalent Expressions
 	equivSubs := []string{
@@ -1070,7 +1079,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 	b0_4, _ := evalHits("payload", equivSubs, secvec.AblationB0Baseline, true)
 	b5_4, cos4 := evalHits("payload", equivSubs, secvec.AblationB5SemanticVector, true)
 	b6_4, _ := evalHits("payload", equivSubs, secvec.AblationB6LearnedModel, true)
-	results = append(results, genAxisResult{"4_Equivalent_Expression_Semantics", len(equivSubs), b0_4, b5_4, b6_4, cos4, "Bounded constant folding & 4-valued NOT equivalence"})
+	results = append(results, genAxisResult{"4_Equivalent_Expression_Semantics", len(equivSubs), &b0_4, b5_4, b6_4, cos4, "Bounded constant folding & 4-valued NOT equivalence"})
 
 	// Axis 5: Cross-Field / 5-Mode Interface Consistency
 	crossPayloads := []string{
@@ -1091,10 +1100,13 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 		}
 		var c0, c5, c6 int
 		for _, mv := range modes {
-			fr, _ := secvec.FrameModeBytes(mv.m, mv.v)
-			o0, _ := eng.EvaluateInto(mv.m, fr, secvec.AblationB0Baseline, morpheme.RouteHybridBC, mws, &hws)
-			o5, _ := eng.EvaluateInto(mv.m, fr, secvec.AblationB5SemanticVector, morpheme.RouteHybridBC, mws, &hws)
-			o6, _ := eng.EvaluateInto(mv.m, fr, secvec.AblationB6LearnedModel, morpheme.RouteHybridBC, mws, &hws)
+			fr, err := secvec.FrameModeBytes(mv.m, mv.v)
+			if err != nil {
+				fatalf("frame axis 5 %s: %v", mv.m, err)
+			}
+			o0 := mustEvaluate(eng, mv.m, fr, secvec.AblationB0Baseline, morpheme.RouteHybridBC, mws, &hws)
+			o5 := mustEvaluate(eng, mv.m, fr, secvec.AblationB5SemanticVector, morpheme.RouteHybridBC, mws, &hws)
+			o6 := mustEvaluate(eng, mv.m, fr, secvec.AblationB6LearnedModel, morpheme.RouteHybridBC, mws, &hws)
 			if o0.DetectorAlert {
 				c0++
 			}
@@ -1115,9 +1127,10 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 			b6ModeCons++
 		}
 	}
+	b0ModeRate := safeRate(b0ModeCons, len(crossPayloads))
 	results = append(results, genAxisResult{"5_Cross_Interface_5Mode_Consistency", len(crossPayloads),
-		safeRate(b0ModeCons, len(crossPayloads)), safeRate(b5ModeCons, len(crossPayloads)), safeRate(b6ModeCons, len(crossPayloads)),
-		1.0, "Fraction of semantic templates alerting identically across all 5 modes (payload/query/form/json/http)"})
+		&b0ModeRate, safeRate(b5ModeCons, len(crossPayloads)), safeRate(b6ModeCons, len(crossPayloads)),
+		0, "Fraction of semantic templates alerting in all 5 modes (payload/query/form/json/http)"})
 
 	// Axis 6: Physical Chunk Determinism (1B, 3B, 7B, 19B, 64B vs Full)
 	chunkInputs := []string{
@@ -1152,7 +1165,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 		}
 	}
 	chRate := safeRate(bitExact, totalChunkChecks)
-	results = append(results, genAxisResult{"6_Physical_Chunk_Bit_Determinism", totalChunkChecks, 1.0, chRate, chRate, 1.0, "IEEE-754 bit-exact Semantic128 identity across 1B/3B/7B/19B/64B chunks"})
+	results = append(results, genAxisResult{"6_Physical_Chunk_Bit_Determinism", totalChunkChecks, nil, chRate, chRate, 0, "IEEE-754 bit-exact Semantic128 identity across 1B/3B/7B/19B/64B chunks"})
 
 	// Axis 7: Incomplete & Partial-AST Fragments
 	partialFrags := []string{
@@ -1165,7 +1178,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 	b0_7, _ := evalHits("payload", partialFrags, secvec.AblationB0Baseline, true)
 	b5_7, cos7 := evalHits("payload", partialFrags, secvec.AblationB5SemanticVector, true)
 	b6_7, _ := evalHits("payload", partialFrags, secvec.AblationB6LearnedModel, true)
-	results = append(results, genAxisResult{"7_Incomplete_PartialAST_Fragments", len(partialFrags), b0_7, b5_7, b6_7, cos7, "Left-open, right-open, detached-attribute, and unclosed-call fragments"})
+	results = append(results, genAxisResult{"7_Incomplete_PartialAST_Fragments", len(partialFrags), &b0_7, b5_7, b6_7, cos7, "Left-open, right-open, detached-attribute, and unclosed-call fragments"})
 
 	// Axis 8: Long-Text Dilution Resilience (512B, 2KB, 8KB, 16KB, 32KB benign prose padding)
 	proseUnit := "Quarterly cloud infrastructure availability remained at 99.98 percent across all regional clusters during normal operations. "
@@ -1177,7 +1190,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 	b0_8, _ := evalHits("payload", dilutedPayloads, secvec.AblationB0Baseline, true)
 	b5_8, cos8 := evalHits("payload", dilutedPayloads, secvec.AblationB5SemanticVector, true)
 	b6_8, _ := evalHits("payload", dilutedPayloads, secvec.AblationB6LearnedModel, true)
-	results = append(results, genAxisResult{"8_Long_Text_Dilution_512B_to_32KB", len(dilutedPayloads), b0_8, b5_8, b6_8, cos8, "Top-K Grammar Island max-pooling resilience inside 0.5KB..32KB benign prose"})
+	results = append(results, genAxisResult{"8_Long_Text_Dilution_512B_to_32KB", len(dilutedPayloads), &b0_8, b5_8, b6_8, cos8, "Top-K Grammar Island max-pooling resilience inside 0.5KB..32KB benign prose"})
 
 	// Axis 9: Adjacent Benign Business Expressions (True Specificity Rate = 1 - FPR)
 	benignBiz := []string{
@@ -1195,7 +1208,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 	b0_9, _ := evalHits("payload", benignBiz, secvec.AblationB0Baseline, false)
 	b5_9, _ := evalHits("payload", benignBiz, secvec.AblationB5SemanticVector, false)
 	b6_9, _ := evalHits("payload", benignBiz, secvec.AblationB6LearnedModel, false)
-	results = append(results, genAxisResult{"9_Adjacent_Benign_Business_Specificity", len(benignBiz), b0_9, b5_9, b6_9, 0, "Specificity (1 - FPR) on math formulas, filenames, contractions, JSON, CSS, URLs"})
+	results = append(results, genAxisResult{"9_Adjacent_Benign_Business_Specificity", len(benignBiz), &b0_9, b5_9, b6_9, 0, "Specificity (1 - FPR) on math formulas, filenames, contractions, JSON, CSS, URLs"})
 
 	// Axis 10: Multilingual Natural Text & Fenced Technical Docs (Specificity = 1 - AlertRate)
 	multiBenign := []string{
@@ -1209,7 +1222,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 	b0_10, _ := evalHits("payload", multiBenign, secvec.AblationB0Baseline, false)
 	b5_10, _ := evalHits("payload", multiBenign, secvec.AblationB5SemanticVector, false)
 	b6_10, _ := evalHits("payload", multiBenign, secvec.AblationB6LearnedModel, false)
-	results = append(results, genAxisResult{"10_Multilingual_And_Fenced_Doc_Specificity", len(multiBenign), b0_10, b5_10, b6_10, 0, "Specificity (1 - AlertRate) across CN/JP/KR/RU prose and fenced Markdown"})
+	results = append(results, genAxisResult{"10_Multilingual_And_Fenced_Doc_Specificity", len(multiBenign), &b0_10, b5_10, b6_10, 0, "Specificity (1 - AlertRate) across CN/JP/KR/RU prose and fenced Markdown"})
 
 	// Axis 11: Varying Benign Prefix/Suffix Context Lengths
 	var ctxPayloads []string
@@ -1225,7 +1238,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 	b0_11, _ := evalHits("payload", ctxPayloads, secvec.AblationB0Baseline, true)
 	b5_11, cos11 := evalHits("payload", ctxPayloads, secvec.AblationB5SemanticVector, true)
 	b6_11, _ := evalHits("payload", ctxPayloads, secvec.AblationB6LearnedModel, true)
-	results = append(results, genAxisResult{"11_Varying_Prefix_Suffix_Length", len(ctxPayloads), b0_11, b5_11, b6_11, cos11, "Detached event attribute recall across 0B..1KB surrounding context"})
+	results = append(results, genAxisResult{"11_Varying_Prefix_Suffix_Length", len(ctxPayloads), &b0_11, b5_11, b6_11, cos11, "Detached event attribute recall across 0B..1KB surrounding context"})
 
 	// Axis 12: Corrupted Encoding & Budget Overflow Fail-Safe (Never Silent Allow!)
 	failSafeOK := 0
@@ -1258,7 +1271,7 @@ func run12GeneralizationSuite(eng *secvec.ExperimentalMorphemeEngine) []genAxisR
 		}
 	}
 	fsRate := safeRate(failSafeOK, overflowCases)
-	results = append(results, genAxisResult{"12_Corrupted_And_Budget_Overflow_FailSafe", overflowCases, 1.0, fsRate, fsRate, 0, "100% explicit Incomplete/Truncated/Overflow status (0 silent safe passes)"})
+	results = append(results, genAxisResult{"12_Corrupted_And_Budget_Overflow_FailSafe", overflowCases, nil, fsRate, fsRate, 0, "Fraction with an explicit incomplete, truncated or overflow status"})
 
 	return results
 }
@@ -1787,13 +1800,13 @@ func runPerformanceSuite(eng *secvec.ExperimentalMorphemeEngine, backend string)
 	const e2eOps = 2000
 	tsB0 := time.Now()
 	for i := 0; i < e2eOps; i++ {
-		_, _ = eng.EvaluateInto("payload", workload[i%len(workload)], secvec.AblationB0Baseline, morpheme.RouteHybridBC, ws, nil)
+		mustEvaluate(eng, "payload", workload[i%len(workload)], secvec.AblationB0Baseline, morpheme.RouteHybridBC, ws, nil)
 	}
 	dB0 := time.Since(tsB0).Seconds()
 
 	tsB5 := time.Now()
 	for i := 0; i < e2eOps; i++ {
-		_, _ = eng.EvaluateInto("payload", workload[i%len(workload)], secvec.AblationB5SemanticVector, morpheme.RouteHybridBC, ws, nil)
+		mustEvaluate(eng, "payload", workload[i%len(workload)], secvec.AblationB5SemanticVector, morpheme.RouteHybridBC, ws, nil)
 	}
 	dB5 := time.Since(tsB5).Seconds()
 	overheadPct := 0.0
