@@ -1,0 +1,46 @@
+package secvec
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestRequestRecordRanges(t *testing.T) {
+	for _, nl := range []string{"\r\n", "\n"} {
+		for _, proto := range []string{" HTTP/1.1", " HTTP/2", ""} {
+			for _, v := range []string{"13 AND 82>94", "13+AND+82%3E94", "13 ＡＮＤ 82＞94"} {
+				s := "GET /report?title=夏季&k=" + v + "&lang=zh" + proto + nl + "Host: shop.example" + nl + nl
+				r := requestRecordProof([]byte(s))
+				if r.family != ClassSQLi || r.decoded != (v != "13 AND 82>94") || s[r.start:r.end] != v {
+					t.Errorf("wrong match %+v on %q", r, s)
+				}
+			}
+		}
+	}
+}
+
+func TestRequestRecordIsolation(t *testing.T) {
+	const head = "GET /?q="
+	const tail = " HTTP/1.1\r\nHost: shop.example\r\n\r\n"
+	const data = "20 AND 38>19"
+	for _, s := range []string{
+		head + "20 AND&next=38>19" + tail,
+		head + "20 AND" + tail + "38>19",
+		head + "20 AND\r\nHost: shop.example\r\nX-Note: 38>19\r\n",
+		head + "20 AND 38>19%GG" + tail,
+		head + "20 AND 38>19 units" + tail,
+		head + "38>19" + tail, head + "20" + tail,
+		head + data + " HTTP/1.1\r\n",
+		head + data + " HTTP/1.1\r\nHost: shop.example\r\nHost: shop.example\r\n",
+		"Log: " + head + data + tail, head + data + tail + strings.Repeat("x", maxProofBytes),
+		"POST / HTTP/1.1\r\nHost: shop.example\r\nContent-Type: text/plain\r\n\r\nq=" + data,
+	} {
+		if r := requestRecordProof([]byte(s)); r.family != "" {
+			t.Errorf("combined unrelated fields or incomplete excerpt: %+v", r)
+		}
+	}
+	post := "POST / HTTP/1.1\r\nHost: shop.example\r\nContent-Type: application/x-www-form-urlencoded; charset=utf-8\r\n\r\nq=" + data
+	if r := requestRecordProof([]byte(post)); r.family != ClassSQLi || post[r.start:r.end] != data {
+		t.Errorf("body range %+v", r)
+	}
+}

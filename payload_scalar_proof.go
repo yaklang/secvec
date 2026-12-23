@@ -245,6 +245,14 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 		len(s.bytes) != len(s.raw) || st.BytesTotal != len(s.raw) || st.NullBytes != 0 {
 		return false
 	}
+	if st.RawByteMask[0]&(1<<'\n') != 0 {
+		if p := requestRecordProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteStart: p.start, ByteEnd: p.end, DominantChain: p.chain, Decoded: p.decoded}
+			return true
+		}
+	}
 	if len(s.raw) >= 256 && interruptedFieldMask(&st.RawByteMask) && s.fieldWitness(r) {
 		return true
 	}

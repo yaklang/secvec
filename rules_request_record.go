@@ -1,0 +1,152 @@
+package secvec
+
+// A field may itself be a request excerpt, for example in a gateway log.
+// Its URL separators belong to the excerpt. Find their byte boundaries
+// before decoding values. Never pass the excerpt back to a detector or
+// use it to establish anything about the *outer* request's framing.
+type requestRecord struct {
+	target, body, media []byte
+	targetAt            int
+}
+
+func recordMethod(raw []byte) bool {
+	if len(raw) < 18 || len(raw) > 3*maxProofBytes {
+		return false
+	}
+	i := findByte(raw[:8], ' ')
+	return i >= 3 && isStandardHTTPMethodOverride(raw[:i])
+}
+
+func readRequestRecord(raw []byte) (r requestRecord, ok bool) {
+	if len(raw) > maxProofBytes || !recordMethod(raw) {
+		return
+	}
+	line, rest, found := takeOperand(raw, '\n')
+	if !found || len(line) < 6 {
+		return
+	}
+	line = trimScalar(line)
+	r.targetAt = findByte(line, ' ') + 1
+	r.target = line[r.targetAt:]
+	if len(r.target) < 2 || r.target[0] != '/' || findByte(r.target, '\r') >= 0 {
+		return
+	}
+	// Logged requests may omit the protocol version. Spaces inside a
+	// decoded argument are not a reliable end-of-target delimiter.
+	if i := findLastByte(r.target, ' '); i >= 0 && operandStarts(r.target[i+1:], "HTTP/") {
+		switch string(r.target[i+1:]) {
+		case "HTTP/1.0", "HTTP/1.1", "HTTP/2", "HTTP/2.0", "HTTP/3":
+			r.target = r.target[:i]
+		default:
+			return
+		}
+	}
+	host := false
+	for j := 0; j < 24 && len(rest) > 0; j++ {
+		line, rest, found = takeOperand(rest, '\n')
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if len(line) == 0 {
+			r.body = rest
+			return r, host
+		}
+		key, value, colon := takeOperand(line, ':')
+		if !colon || len(key) == 0 || len(key) > 80 {
+			return
+		}
+		for _, c := range key {
+			if !sqlNameByte(c) && c != '-' {
+				return
+			}
+		}
+		switch {
+		case eqFoldASCII(key, "host"):
+			if host || !navigationHost(trimScalar(value)) {
+				return
+			}
+			host = true
+		case eqFoldASCII(key, "content-type"):
+			if r.media != nil {
+				return
+			}
+			media, _, _ := takeOperand(value, ';')
+			r.media = trimScalar(media)
+		}
+		if !found {
+			break
+		}
+	}
+	return r, host && len(rest) == 0
+}
+
+type recordMatch struct {
+	scalarProof
+	start, end int
+	decoded    bool
+}
+
+func requestRecordProof(raw []byte) (out recordMatch) {
+	r, ok := readRequestRecord(raw)
+	if !ok {
+		return
+	}
+	if i := findByte(r.target, '?'); i >= 0 {
+		if m := recordPairs(r.target[i+1:], r.targetAt+i+1); m.family != "" {
+			return m
+		}
+	}
+	if len(r.body) > 0 {
+		off := len(raw) - len(r.body)
+		switch {
+		case eqFoldASCII(r.media, "application/x-www-form-urlencoded"):
+			return recordPairs(r.body, off)
+		case eqFoldASCII(r.media, "application/json"):
+			if p := structuredArgument(trimScalar(r.body)); p.family != "" {
+				return recordMatch{p, off, len(raw), false}
+			}
+		}
+	}
+	return
+}
+
+func recordPairs(query []byte, off int) (out recordMatch) {
+	for fields := 0; len(query) != 0 && fields < 32; fields++ {
+		pair, tail, _ := takeOperand(query, '&')
+		off += len(pair)
+		key, raw, has := takeOperand(pair, '=')
+		if has && len(key) > 0 && len(key) <= 80 && len(raw) >= 4 && len(raw) <= 3*maxNumericView {
+			if p, decoded := recordArgument(raw); p.family != "" {
+				return recordMatch{p, off - len(raw), off, decoded}
+			}
+		}
+		off++
+		query = tail
+	}
+	return
+}
+
+// Bind an operation to one complete argument. The same unaltered or
+// folded grammar is used for direct values and nested values.
+func recordArgument(raw []byte) (scalarProof, bool) {
+	var decoded [3 * maxNumericView]byte
+	b, ok := singlePercentDecodeUTF8(raw, true, decoded[:0])
+	if !ok || len(b) > maxNumericView {
+		return scalarProof{}, false
+	}
+	changed := len(raw) != len(b) || findByte(raw, '+') >= 0
+	b = trimScalar(b)
+	if transportedSQL(b, false) {
+		return scalarProof{ClassSQLi, "request_predicate"}, changed
+	}
+	if directoryTransition(b) {
+		return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}, changed
+	}
+	if matchFoldedSQL(b) {
+		return scalarProof{ClassSQLi, "request_predicate"}, true
+	}
+	if p := foldedScalarProof(b); p.family != "" {
+		return p, true
+	}
+	return scalarProof{}, false
+}

@@ -463,11 +463,6 @@ func hasTemplateLiteralComparisonTautology(expr []byte) bool {
 	return false
 }
 
-func decodeHexNibble(c byte) byte {
-	v, _ := hexNibble(c)
-	return v
-}
-
 func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEntities bool) bool {
 	n := len(view)
 	if n < 4 || n > 16384 {
@@ -1656,42 +1651,6 @@ func checkDeclarativeMakoTemplate(view []byte, checkPartialPaths bool) bool {
 		}
 	}
 	return lineDepth == 0
-}
-
-func singlePercentDecodeUTF8(raw []byte, queryPlus bool, dst []byte) ([]byte, bool) {
-	if cap(dst) < len(raw) {
-		if len(raw) > 16384 {
-			return nil, false
-		}
-		dst = make([]byte, 0, len(raw))
-	}
-	for i := 0; i < len(raw); i++ {
-		ch := raw[i]
-		if ch == '%' {
-			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
-				return nil, false
-			}
-			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
-				return nil, false
-			}
-			dst = append(dst, b)
-			i += 2
-			continue
-		}
-		if queryPlus && ch == '+' {
-			dst = append(dst, ' ')
-			continue
-		}
-		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f {
-			return nil, false
-		}
-		dst = append(dst, ch)
-	}
-	if !utf8.Valid(dst) {
-		return nil, false
-	}
-	return dst, true
 }
 
 func checkMultiExprTemplateMathSheet(view []byte) bool {

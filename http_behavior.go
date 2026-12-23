@@ -146,6 +146,10 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		if m.filename || f.loc == LocPath {
 			w.captureLocationProof(index, f, m, sc)
 		} else if f.loc == LocQuery || f.loc == LocBody {
+			if (sc.Stats.RawByteMask[0]|sc.Stats.NormByteMask[0])&(1<<'\n') != 0 ||
+				m.container == httpJSON && sc.Stats.Backslashes != 0 {
+				w.captureRequestRecord(index, f, m, sc)
+			}
 			if w.captureQuerySyntax(index, f, m, sc) {
 				return
 			}
