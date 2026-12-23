@@ -36,7 +36,8 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) >= 12 && len(b) <= 8192 && m[1]&(1<<('|'&63)) != 0 {
 		return true
 	}
-	if len(b) >= 4 && len(b) <= 64 && m[0]&(1<<'\''|1<<'"') != 0 {
+	if len(b) >= 4 && len(b) <= maxNumericView && m[0]&(1<<'\''|1<<'"') != 0 &&
+		(len(b) <= 64 || m[0]&(1<<'>'|1<<'?'|1<<'(') != 0) {
 		return true
 	}
 	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) {
@@ -162,6 +163,9 @@ func proveScalar(b []byte) scalarProof {
 	}
 	if nativeProgramPath(b) && completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
+	}
+	if sqlDocumentPredicate(b) {
+		return scalarProof{ClassSQLi, "document_predicate"}
 	}
 	if chain := browserScalar(b); chain != "" {
 		if chain == "process_invocation" {

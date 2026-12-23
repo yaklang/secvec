@@ -67,7 +67,7 @@ var obscuredQuery = func() *regexp.Regexp {
 
 func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 	p := c.TrackBytes()
-	if len(p) < 4 || c.Track() == ragel.TrackBase64 {
+	if len(p) < 3 || c.Track() == ragel.TrackBase64 {
 		return false
 	}
 	m := &c.Stats().RawByteMask
@@ -96,7 +96,7 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 		if len(p) >= 15 && (p[0]|32) == 's' && m[0]&gap != 0 && m[1]&(1<<('F'-64)|1<<('f'-64)) != 0 {
 			return true
 		}
-		if m[0]&quote != 0 && (m[0]&gap != 0 && m[0]&(1<<'='|1<<'<'|1<<'>') != 0 || jsonDigit(p[0]) && m[0]&(1<<'-') != 0) {
+		if m[0]&quote != 0 && (m[0]&gap != 0 && m[0]&(1<<'='|1<<'<'|1<<'>') != 0 || jsonDigit(p[0]) && m[0]&stop != 0) {
 			return true
 		}
 		if m[0]&quote != 0 && (m[0]&stop != 0 || m[0]&comment == comment) && (isASCIIAlphaByte(p[0]) || m[0]&(1<<';') != 0) {
@@ -104,6 +104,9 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 		}
 		if len(p) < 7 {
 			return false
+		}
+		if len(p) >= 10 && (jsonDigit(p[0]) || p[0] == '(') && (m[0]&(1<<';') != 0 || m[0]&gap != 0 && m[1]&initial != 0) {
+			return true
 		}
 		return (m[0]&gap != 0 || m[0]&comment == comment) && m[1]&initial != 0 &&
 			(m[0]&quote != 0 || jsonDigit(p[0]) && m[0]&stop != 0) &&

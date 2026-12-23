@@ -5,12 +5,20 @@ package secvec
 // A bare numeric comparison after an alphabetic prefix still requires
 // a terminal comment, unlike a pair of closed, quoted operands.
 func interruptedClause(b []byte) (ok, transformed bool) {
-	if len(b) < 4 || len(b) > maxNumericView {
+	if len(b) < 3 || len(b) > maxNumericView {
 		return false, false
 	}
 	head, stop := sqlCommentEdge(b)
 	if !stop {
 		head = trimScalar(b)
+		// An unexpanded form space is meaningful only immediately
+		// after the terminal line delimiter.
+		if sliceHasSuffixASCII(head, "--+") {
+			head, stop = trimScalar(head[:len(head)-3]), true
+		}
+	}
+	if len(head) >= 10 && (jsonDigit(head[0]) || head[0] == '(') && numericContinuation(head, stop) {
+		return true, false
 	}
 	i := 0
 	for i < len(head) && sqlNameByte(head[i]) {
@@ -29,7 +37,7 @@ func interruptedClause(b []byte) (ok, transformed bool) {
 	}
 	if len(s.p) == 0 {
 		// A numeric quote and a line comment must both be present.
-		return numeric && stop && head[i] == '\'' && sliceHasSuffixASCII(trimScalar(b), "--"), false
+		return numeric && stop && head[i] == '\'' && !sliceHasSuffixASCII(trimScalar(b), "/*"), false
 	}
 	if !trimWSLUT[s.p[0]] {
 		return false, false
