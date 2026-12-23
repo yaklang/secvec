@@ -1,0 +1,749 @@
+package morpheme
+
+import "unsafe"
+
+// laneState holds all O(1) pre-allocated working buffers for one view lane
+// (Lane 0 = Raw primary view, Lane 1 = Incremental derived view).
+type laneState struct {
+	active bool
+	lexer  laneLexer
+	win    fixedWindowState
+	sr     shiftReduceState
+	obs    langObserverState
+
+	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
+	atomRing     [AtomRingSize]Atom
+	boundRing    [BoundaryRingSize]BoundaryEvidence
+	ringHead     uint8
+	ringCount    uint8
+	totalAtoms   uint32
+	totalBounds  uint32
+	totalComps   uint32
+	totalRels    uint32
+
+	retainedAtoms  [MaxRetainedAtoms]Atom
+	retainedAtomN  uint16
+	retainedBounds [MaxRetainedBounds]BoundaryEvidence
+	retainedBoundN uint16
+	retainedComps  [MaxRetainedComps]CompositeAtom
+	retainedCompN  uint16
+	relations      [MaxRelations]SemanticRelation
+	relationN      uint16
+	islands        [MaxGrammarIslands]GrammarIsland
+	islandCount    uint8
+
+	// Bounded 16-slot collision-checked local symbol table
+	symbols      [MaxSymbolSlots]SymbolEntry
+	symbolCount  uint8
+	symbolCursor uint8
+
+	// Incremental O(1) statistical accumulators for fast vector projection
+	atomHist        [NumAtomKinds]uint32
+	famHist         [NumAtomFamilies]uint32
+	famTrans        [NumAtomFamilies][NumAtomFamilies]uint32
+	boundBitCounts  [24]uint32
+	compHist        [NumCompositeKinds]uint32
+	truthHist       [6]uint32
+	fragMask        FragmentMask
+	lowConfBounds   uint32
+	decodedBounds   uint32
+	decodedAtoms    uint32
+	completeComps   uint32
+	partialComps    uint32
+	nestedComps     uint32
+	exactIdents     uint32
+	repeatedIdents  uint32
+	maxQuoteDepth   uint8
+	maxBracketDepth uint8
+	curBracketDepth uint8
+
+	langSummary LanguageSummary
+}
+
+// Workspace is a reusable, lock-free, worker-local streaming morpheme analyzer.
+// Steady-state calls to Reset() -> FeedChunk() -> Finish() allocate ZERO heap bytes.
+type Workspace struct {
+	cfg      Config
+	Status   AnalysisStatus
+	Ledger   ResourceLedger
+	finished bool
+
+	rawPos     uint32
+	curFieldID uint16
+	eventsByte uint8
+
+	rawUTF8 utf8StreamState
+	derived derivedDecoder
+
+	// Fixed 2 lanes: lanes[0] = Raw byte/UTF-8 view, lanes[1] = Incremental Derived view (lazily forked on first transform trigger!)
+	derivedEnabled bool
+	derivedForked  bool
+	derivedView    ViewKind
+	lanes          [MaxActiveViews]laneState
+}
+
+// NewWorkspace allocates a reusable worker-local Workspace once.
+func NewWorkspace() *Workspace {
+	w := &Workspace{}
+	w.Reset(DefaultConfig())
+	return w
+}
+
+// WorkspaceFixedBytes returns the exact compile-time fixed memory footprint of one Workspace.
+func WorkspaceFixedBytes() uintptr {
+	return unsafe.Sizeof(Workspace{})
+}
+
+// Reset prepares the Workspace for a new streaming input in O(1) time with 0 heap allocations.
+func (w *Workspace) Reset(cfg Config) {
+	if cfg.Budget.MaxInputBytes == 0 {
+		cfg.Budget = DefaultBudget()
+	}
+	w.cfg = cfg
+	w.Status = 0
+	w.Ledger = ResourceLedger{}
+	w.finished = false
+	w.rawPos = 0
+	w.curFieldID = 0
+	w.eventsByte = 0
+
+	w.rawUTF8.reset()
+	derivedView := ViewUnicodeFold
+	switch cfg.Mode {
+	case ModeQuery, ModeForm:
+		derivedView = ViewURL
+	case ModeJSON:
+		derivedView = ViewJSON
+	}
+	w.derived.reset(cfg.Mode, cfg.HypothesisDecode, cfg.Budget.MaxDecodeBytes)
+
+	w.resetLane(0, ViewRaw, 0, true)
+	enableDerived := cfg.EnableDerivedView && cfg.Budget.MaxDerivedViews > 0
+	w.derivedEnabled = enableDerived
+	w.derivedForked = false
+	w.derivedView = derivedView
+	w.resetLane(1, derivedView, 0, false)
+	w.Ledger.ActiveViews = 1
+	if cfg.EnableDerivedView && cfg.Budget.MaxDerivedViews == 0 {
+		w.Status |= StatusOverflowViews | StatusPartial
+	}
+}
+
+func (w *Workspace) isDerivedTriggerByte(b byte) bool {
+	if b >= 0x80 || b == '%' || b == '\\' || b == '&' {
+		return true
+	}
+	if b == '+' && (w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm) {
+		return true
+	}
+	return false
+}
+
+// forkDerivedLaneFromRaw clones Lane 0's live streaming state into Lane 1 right before the
+// first transform-triggering byte, avoiding duplicate scanning on pure unencoded ASCII inputs
+// while preserving 100% chunk-split determinism.
+func (w *Workspace) forkDerivedLaneFromRaw() {
+	src := &w.lanes[0]
+	dst := &w.lanes[1]
+	dst.active = true
+	dst.lexer = src.lexer
+	dst.lexer.view = w.derivedView
+	dst.lexer.pendBound.View = w.derivedView
+	dst.win = src.win
+	dst.sr = src.sr
+	dst.obs = src.obs
+	dst.ringHead = src.ringHead
+	dst.ringCount = src.ringCount
+	if src.ringCount > 0 {
+		copy(dst.atomRing[:], src.atomRing[:])
+		copy(dst.boundRing[:], src.boundRing[:])
+	}
+	dst.totalAtoms = src.totalAtoms
+	dst.totalBounds = src.totalBounds
+	dst.totalComps = src.totalComps
+	dst.totalRels = src.totalRels
+	dst.retainedAtomN = src.retainedAtomN
+	copy(dst.retainedAtoms[:src.retainedAtomN], src.retainedAtoms[:src.retainedAtomN])
+	dst.retainedBoundN = src.retainedBoundN
+	copy(dst.retainedBounds[:src.retainedBoundN], src.retainedBounds[:src.retainedBoundN])
+	dst.retainedCompN = src.retainedCompN
+	copy(dst.retainedComps[:src.retainedCompN], src.retainedComps[:src.retainedCompN])
+	dst.relationN = src.relationN
+	copy(dst.relations[:src.relationN], src.relations[:src.relationN])
+	dst.islandCount = src.islandCount
+	copy(dst.islands[:src.islandCount], src.islands[:src.islandCount])
+	dst.symbolCount = src.symbolCount
+	dst.symbolCursor = src.symbolCursor
+	copy(dst.symbols[:src.symbolCount], src.symbols[:src.symbolCount])
+
+	dst.atomHist = src.atomHist
+	dst.famHist = src.famHist
+	dst.famTrans = src.famTrans
+	dst.boundBitCounts = src.boundBitCounts
+	dst.compHist = src.compHist
+	dst.truthHist = src.truthHist
+	dst.fragMask = src.fragMask
+	dst.lowConfBounds = src.lowConfBounds
+	dst.decodedBounds = src.decodedBounds
+	dst.decodedAtoms = src.decodedAtoms
+	dst.completeComps = src.completeComps
+	dst.partialComps = src.partialComps
+	dst.nestedComps = src.nestedComps
+	dst.exactIdents = src.exactIdents
+	dst.repeatedIdents = src.repeatedIdents
+	dst.maxQuoteDepth = src.maxQuoteDepth
+	dst.maxBracketDepth = src.maxBracketDepth
+	dst.curBracketDepth = src.curBracketDepth
+
+	w.derived.drv.outBytes = src.lexer.viewPos
+	w.derivedForked = true
+	w.Ledger.ActiveViews = 2
+}
+
+func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active bool) {
+	ln := &w.lanes[idx]
+	ln.active = active
+	if !active {
+		ln.totalAtoms = 0
+		ln.totalBounds = 0
+		ln.totalComps = 0
+		ln.totalRels = 0
+		ln.retainedAtomN = 0
+		ln.retainedBoundN = 0
+		ln.retainedCompN = 0
+		ln.relationN = 0
+		ln.islandCount = 0
+		ln.fragMask = 0
+		return
+	}
+	ln.lexer.reset(view, fieldID)
+	ln.win.count = 0
+	ln.sr.depth = 0
+	ln.sr.openQuotes = 0
+	ln.sr.openTags = 0
+	ln.sr.sawLeftBrk = false
+	ln.sr.islandActive = false
+	ln.sr.proseRunAtoms = 0
+	ln.obs = langObserverState{}
+
+	ln.ringHead = 0
+	ln.ringCount = 0
+	ln.totalAtoms = 0
+	ln.totalBounds = 0
+	ln.totalComps = 0
+	ln.totalRels = 0
+	ln.retainedAtomN = 0
+	ln.retainedBoundN = 0
+	ln.retainedCompN = 0
+	ln.relationN = 0
+	ln.islandCount = 0
+	ln.symbolCount = 0
+	ln.symbolCursor = 0
+
+	ln.atomHist = [NumAtomKinds]uint32{}
+	ln.famHist = [NumAtomFamilies]uint32{}
+	ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
+	ln.boundBitCounts = [24]uint32{}
+	ln.compHist = [NumCompositeKinds]uint32{}
+	ln.truthHist = [6]uint32{}
+	ln.fragMask = 0
+	ln.lowConfBounds = 0
+	ln.decodedBounds = 0
+	ln.decodedAtoms = 0
+	ln.completeComps = 0
+	ln.partialComps = 0
+	ln.nestedComps = 0
+	ln.exactIdents = 0
+	ln.repeatedIdents = 0
+	ln.maxQuoteDepth = 0
+	ln.maxBracketDepth = 0
+	ln.curBracketDepth = 0
+	ln.langSummary = LanguageSummary{}
+}
+
+func (w *Workspace) laneIndex(v ViewKind) int {
+	if v == ViewRaw {
+		return 0
+	}
+	return 1
+}
+
+func (w *Workspace) lastLaneAtomKind(v ViewKind) AtomKind {
+	ln := &w.lanes[w.laneIndex(v)]
+	if ln.ringCount == 0 {
+		return AtomNone
+	}
+	last := (int(ln.ringHead) + AtomRingSize - 1) % AtomRingSize
+	return ln.atomRing[last].Kind
+}
+
+func (w *Workspace) prevAtomIsValueOperand(v ViewKind) bool {
+	ln := &w.lanes[w.laneIndex(v)]
+	if ln.ringCount == 0 {
+		return false
+	}
+	// If explicit whitespace separated the previous atom from '+'/'-', unary signed literal (-5) is valid after operators/keywords,
+	// whereas `a - 5` or `10 - 5` has a value operand immediately preceding!
+	last := (int(ln.ringHead) + AtomRingSize - 1) % AtomRingSize
+	prev := &ln.atomRing[last]
+	return isValueAtom(prev) || prev.Kind == AtomBracketClose
+}
+
+// FeedChunk scans the next physical byte chunk of the input in single-pass streaming order.
+// Arbitrary chunk splits (including 1-byte chunks) yield bit-identical morphemes and vectors.
+func (w *Workspace) FeedChunk(chunk []byte) {
+	if w.finished || len(chunk) == 0 {
+		return
+	}
+	w.Ledger.ChunksFed++
+	if w.Ledger.ChunksFed > 1 {
+		for i := 0; i < MaxActiveViews; i++ {
+			if w.lanes[i].active {
+				w.lanes[i].lexer.pendBound.KindMask |= BoundPhysicalChunk
+				w.lanes[i].lexer.pendBound.Flags |= BoundFlagCrossedChunk
+			}
+		}
+	}
+
+	maxB := w.cfg.Budget.MaxInputBytes
+
+	for i := 0; i < len(chunk); i++ {
+		if maxB > 0 && w.rawPos >= maxB {
+			w.Status |= StatusOverflowBytes | StatusPartial | StatusTruncated
+			return
+		}
+		b := chunk[i]
+		pos := w.rawPos
+		w.rawPos++
+		w.Ledger.BytesScanned++
+		w.eventsByte = 0
+
+		// Lazily fork Derived Lane right before the first transform-candidate byte!
+		if w.derivedEnabled && !w.derivedForked && w.isDerivedTriggerByte(b) {
+			w.forkDerivedLaneFromRaw()
+		}
+
+		// 1. Primary Raw Lane (fast ASCII direct dispatch; multi-byte via utf8StreamState)
+		if b < 0x80 && w.rawUTF8.bufLen == 0 {
+			w.Ledger.RunesDecoded++
+			w.feedLaneRune(&w.lanes[0].lexer, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+		} else {
+			w.rawUTF8.feedByte(b, pos, func(ev runeEvent) {
+				w.Ledger.RunesDecoded++
+				w.feedLaneRune(&w.lanes[0].lexer, ev)
+			})
+		}
+
+		// 2. Simultaneous Incremental Derived View Lane (active only once forked!)
+		if w.lanes[1].active {
+			w.derived.feedByte(b, pos, func(ev runeEvent) {
+				w.Ledger.DerivedBytesDecoded++
+				w.feedLaneRune(&w.lanes[1].lexer, ev)
+			})
+			if w.derived.drv.overflowed {
+				w.Status |= StatusOverflowViews | StatusPartial
+				w.lanes[1].active = false
+			}
+		}
+
+		if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+		}
+	}
+}
+
+// InsertTransportBoundary injects an impassable Layer-2 TransportBoundary (e.g. between
+// two distinct HTTP fields/headers/parameters) and increments FieldID so adjacent fields
+// can NEVER syntactically concatenate into a cross-field false structure (Section 5).
+func (w *Workspace) InsertTransportBoundary() {
+	if w.finished {
+		return
+	}
+	w.curFieldID++
+	for i := 0; i < MaxActiveViews; i++ {
+		ln := &w.lanes[i]
+		if !ln.active {
+			continue
+		}
+		if i == 0 {
+			w.rawUTF8.flushEOF(func(ev runeEvent) {
+				w.feedLaneRune(&ln.lexer, ev)
+			})
+		} else {
+			w.derived.flushEOF(func(ev runeEvent) {
+				w.feedLaneRune(&ln.lexer, ev)
+			})
+		}
+		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
+		tb := BoundaryEvidence{
+			KindMask:  BoundHTTPField,
+			RawStart:  w.rawPos,
+			RawEnd:    w.rawPos,
+			ViewStart: ln.lexer.viewPos,
+			ViewEnd:   ln.lexer.viewPos,
+			Flags:     BoundFlagComplete | BoundFlagExplicit | BoundFlagHardBarrier,
+			Strength:  StrengthTransport,
+			View:      ln.lexer.view,
+			FieldID:   w.curFieldID,
+		}
+		w.recordBoundaryOnly(i, tb)
+		w.flushShiftReduceAtBarrier(i, tb)
+		ln.win.count = 0
+		ln.lexer.fieldID = w.curFieldID
+		ln.lexer.scopeID = 0
+		ln.lexer.resetPendingBoundary(w.rawPos, ln.lexer.viewPos)
+		ln.lexer.pendBound.KindMask = BoundHTTPField
+		ln.lexer.pendBound.Strength = StrengthTransport
+		ln.lexer.pendBound.Flags |= BoundFlagHardBarrier
+	}
+}
+
+// Finish flushes any trailing UTF-8/escape/token carry state at EOF, finalizes
+// partial-AST Grammar Islands and multi-language summaries, and computes AnalysisStatus.
+func (w *Workspace) Finish() {
+	if w.finished {
+		return
+	}
+	w.finished = true
+
+	// Flush Raw UTF-8 carry
+	if w.rawUTF8.flushEOF(func(ev runeEvent) {
+		w.Ledger.RunesDecoded++
+		w.feedLaneRune(&w.lanes[0].lexer, ev)
+	}) {
+		w.Status |= StatusInvalidEncoding | StatusTruncated | StatusPartial
+	}
+
+	// Flush Derived decoder carry
+	if w.lanes[1].active {
+		if w.derived.flushEOF(func(ev runeEvent) {
+			w.Ledger.DerivedBytesDecoded++
+			w.feedLaneRune(&w.lanes[1].lexer, ev)
+		}) {
+			w.Status |= StatusTruncated | StatusPartial
+		}
+	}
+
+	// Finalize each active lane at EOF
+	for i := 0; i < MaxActiveViews; i++ {
+		ln := &w.lanes[i]
+		if !ln.active {
+			continue
+		}
+		wasUnclosedBlockComment := (ln.lexer.mode == lexBlockComment)
+		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
+		if wasUnclosedBlockComment {
+			ln.fragMask |= fragBit(FragMissingTerminator) | fragBit(FragRightOpenFragment)
+			w.Status |= StatusPartial
+		}
+		eofBnd := ln.lexer.pendBound
+		eofBnd.KindMask |= BoundEOF
+		eofBnd.RawEnd = w.rawPos
+		eofBnd.ViewEnd = ln.lexer.viewPos
+		w.recordBoundaryOnly(i, eofBnd)
+		w.flushShiftReduceAtBarrier(i, eofBnd)
+		ln.langSummary = finalizeLanguageSummary(&ln.obs, ln.totalAtoms)
+		if ln.langSummary.Ambiguity > 0.72 {
+			w.Status |= StatusAmbiguous
+			ln.fragMask |= fragBit(FragAmbiguousFragment)
+		}
+	}
+
+	// Reconcile Raw vs Derived decode-layer boundary delta!
+	if w.lanes[1].active && w.derived.drv.changed {
+		if w.lanes[1].totalAtoms != w.lanes[0].totalAtoms || w.lanes[1].totalComps != w.lanes[0].totalComps {
+			w.lanes[1].decodedBounds++
+			for k := uint16(0); k < w.lanes[1].retainedBoundN; k++ {
+				if w.lanes[1].retainedBounds[k].Flags&BoundFlagDecoded != 0 {
+					w.lanes[1].retainedBounds[k].KindMask |= BoundDecodeLayerDelta
+				}
+			}
+		}
+	}
+
+	if w.Status&(StatusOverflowBytes|StatusOverflowAtoms|StatusOverflowComposites|
+		StatusOverflowDepth|StatusOverflowCandidates|StatusOverflowViews|StatusTruncated) == 0 {
+		w.Status |= StatusComplete
+	}
+	if (w.lanes[0].fragMask|w.lanes[1].fragMask)&(fragBit(FragLeftOpenFragment)|fragBit(FragRightOpenFragment)|
+		fragBit(FragIncompleteCall)|fragBit(FragMissingOperand)|fragBit(FragMissingTerminator)|fragBit(FragOpenExpression)) != 0 {
+		w.Status |= StatusPartial
+	}
+}
+
+// Scan runs Reset + FeedChunk + Finish in one call for a complete slice.
+func (w *Workspace) Scan(input []byte, cfg Config) {
+	w.Reset(cfg)
+	w.FeedChunk(input)
+	w.Finish()
+}
+
+func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
+	laneIdx := w.laneIndex(l.view)
+	ln := &w.lanes[laneIdx]
+
+	// Check atom budget ceiling
+	if w.cfg.Budget.MaxAtoms > 0 && ln.totalAtoms >= w.cfg.Budget.MaxAtoms {
+		w.Status |= StatusOverflowAtoms | StatusPartial
+		l.resetPendingBoundary(atom.RawEnd, atom.ViewEnd)
+		return
+	}
+
+	w.eventsByte++
+	bnd := l.pendBound
+	if bnd.KindMask == 0 && bnd.RawStart == bnd.RawEnd {
+		bnd.RawStart = l.prevAtomEnd
+		bnd.RawEnd = atom.RawStart
+		bnd.ViewStart = l.prevViewEnd
+		bnd.ViewEnd = atom.ViewStart
+	}
+	if atom.RawStart == l.prevAtomEnd && l.hasPrevAtom && bnd.EffectiveKindMask() == 0 {
+		bnd.Flags |= BoundFlagContinuous | BoundFlagInferred
+	}
+	newFam := atom.Kind.Family()
+	if l.hasPrevAtom && l.prevAtomFam != newFam {
+		bnd.KindMask |= BoundTypeChange
+	}
+
+	// Update O(1) statistics
+	ln.totalAtoms++
+	ln.totalBounds++
+	if laneIdx == 0 {
+		w.Ledger.AtomsEmitted++
+		w.Ledger.BoundariesEmitted++
+	}
+
+	ln.atomHist[atom.Kind]++
+	ln.famHist[newFam]++
+	if l.hasPrevAtom {
+		ln.famTrans[l.prevAtomFam][newFam]++
+	}
+	if atom.Flags&AtomFlagFromDecoded != 0 {
+		ln.decodedAtoms++
+	}
+	if atom.Flags&AtomFlagRepeatedLocalSym != 0 {
+		ln.repeatedIdents++
+		if atom.Flags&AtomFlagExactByteVerified != 0 {
+			ln.exactIdents++
+		}
+	}
+	if atom.Kind == AtomBracketOpen {
+		ln.curBracketDepth++
+		if ln.curBracketDepth > ln.maxBracketDepth {
+			ln.maxBracketDepth = ln.curBracketDepth
+		}
+	} else if atom.Kind == AtomBracketClose && ln.curBracketDepth > 0 {
+		ln.curBracketDepth--
+	}
+	if atom.Kind == AtomStringLiteralCandidate || atom.Kind == AtomQuotedSpan || atom.Kind == AtomQuote {
+		if ln.maxQuoteDepth == 0 {
+			ln.maxQuoteDepth = 1
+		}
+		if atom.Flags&AtomFlagContainsEscape != 0 && ln.maxQuoteDepth < 2 {
+			ln.maxQuoteDepth = 2
+		}
+	}
+
+	w.recordBoundaryStats(ln, bnd)
+
+	// Store into rolling O(1) ring buffer
+	ln.atomRing[ln.ringHead] = atom
+	ln.boundRing[ln.ringHead] = bnd
+	ln.ringHead = (ln.ringHead + 1) % AtomRingSize
+	if ln.ringCount < AtomRingSize {
+		ln.ringCount++
+	} else if laneIdx == 0 {
+		w.Ledger.AtomRingEvictions++
+	}
+
+	// Retain bounded prefix evidence
+	if int(ln.retainedAtomN) < MaxRetainedAtoms {
+		ln.retainedAtoms[ln.retainedAtomN] = atom
+		ln.retainedAtomN++
+	}
+	if int(ln.retainedBoundN) < MaxRetainedBounds {
+		ln.retainedBounds[ln.retainedBoundN] = bnd
+		ln.retainedBoundN++
+	}
+
+	// Advance Layer 3 / 4 / 5 / 6 streaming reduction
+	w.processAtomAndBoundary(laneIdx, bnd, atom)
+
+	l.hasPrevAtom = true
+	l.prevAtomEnd = atom.RawEnd
+	l.prevViewEnd = atom.ViewEnd
+	l.prevAtomFam = newFam
+	l.resetPendingBoundary(atom.RawEnd, atom.ViewEnd)
+}
+
+func (w *Workspace) recordBoundaryOnly(laneIdx int, bnd BoundaryEvidence) {
+	ln := &w.lanes[laneIdx]
+	ln.totalBounds++
+	if laneIdx == 0 {
+		w.Ledger.BoundariesEmitted++
+	}
+	w.recordBoundaryStats(ln, bnd)
+	if int(ln.retainedBoundN) < MaxRetainedBounds {
+		ln.retainedBounds[ln.retainedBoundN] = bnd
+		ln.retainedBoundN++
+	}
+}
+
+func (w *Workspace) recordBoundaryStats(ln *laneState, bnd BoundaryEvidence) {
+	eff := bnd.EffectiveKindMask()
+	for bit := uint(0); bit < 24; bit++ {
+		if eff&(1<<bit) != 0 {
+			ln.boundBitCounts[bit]++
+		}
+	}
+	if bnd.Flags&BoundFlagLowersConfidence != 0 {
+		ln.lowConfBounds++
+	}
+	if bnd.Flags&BoundFlagDecoded != 0 {
+		ln.decodedBounds++
+	}
+}
+
+func (w *Workspace) recordComposite(laneIdx int, comp CompositeAtom) {
+	ln := &w.lanes[laneIdx]
+	if w.cfg.Budget.MaxComposites > 0 && ln.totalComps >= w.cfg.Budget.MaxComposites {
+		w.Status |= StatusOverflowComposites | StatusPartial
+		return
+	}
+	ln.totalComps++
+	w.Ledger.CompositesReduced++
+	ln.compHist[comp.Kind]++
+	if int(comp.Truth) < len(ln.truthHist) {
+		ln.truthHist[comp.Truth]++
+	}
+	if comp.Flags&CompFlagComplete != 0 {
+		ln.completeComps++
+	} else {
+		ln.partialComps++
+	}
+	if comp.Flags&CompFlagCascadedHigherOrd != 0 || comp.Depth > 0 {
+		ln.nestedComps++
+	}
+	ln.fragMask |= fragBit(comp.Frag)
+
+	// Update active Grammar Island salience
+	sal := computeCompositeSalience(&comp)
+	w.touchIsland(laneIdx, comp.Kind, comp.RawStart, comp.RawEnd, LangProseDoc)
+	if sal >= ln.sr.curIsland.Salience {
+		ln.sr.curIsland.Salience = sal
+		ln.sr.curIsland.PrimaryComp = comp.Kind
+		if comp.Truth != TruthUnknown {
+			ln.sr.curIsland.Truth = comp.Truth
+		}
+	}
+	ln.sr.curIsland.FragMask |= fragBit(comp.Frag)
+
+	if int(ln.retainedCompN) < MaxRetainedComps {
+		ln.retainedComps[ln.retainedCompN] = comp
+		ln.retainedCompN++
+	}
+}
+
+func (w *Workspace) recordRelation(laneIdx int, rel SemanticRelation) {
+	ln := &w.lanes[laneIdx]
+	ln.totalRels++
+	w.Ledger.RelationsProven++
+	if int(ln.relationN) < MaxRelations {
+		ln.relations[ln.relationN] = rel
+		ln.relationN++
+	}
+}
+
+// PrimaryAtoms returns the retained Layer-1 atoms from the Raw lane (zero copy, valid until next Reset).
+func (w *Workspace) PrimaryAtoms() []Atom {
+	return w.lanes[0].retainedAtoms[:w.lanes[0].retainedAtomN]
+}
+
+// DerivedAtoms returns the retained Layer-1 atoms from the Incremental Derived lane.
+func (w *Workspace) DerivedAtoms() []Atom {
+	if !w.lanes[1].active {
+		return nil
+	}
+	return w.lanes[1].retainedAtoms[:w.lanes[1].retainedAtomN]
+}
+
+// PrimaryBoundaries returns the retained Layer-2 BoundaryEvidence items from the Raw lane.
+func (w *Workspace) PrimaryBoundaries() []BoundaryEvidence {
+	return w.lanes[0].retainedBounds[:w.lanes[0].retainedBoundN]
+}
+
+// DerivedBoundaries returns the retained Layer-2 BoundaryEvidence items from the Derived lane.
+func (w *Workspace) DerivedBoundaries() []BoundaryEvidence {
+	if !w.lanes[1].active {
+		return nil
+	}
+	return w.lanes[1].retainedBounds[:w.lanes[1].retainedBoundN]
+}
+
+// PrimaryComposites returns the retained Layer-3 CompositeAtoms from the Raw lane.
+func (w *Workspace) PrimaryComposites() []CompositeAtom {
+	return w.lanes[0].retainedComps[:w.lanes[0].retainedCompN]
+}
+
+// DerivedComposites returns the retained Layer-3 CompositeAtoms from the Derived lane.
+func (w *Workspace) DerivedComposites() []CompositeAtom {
+	if !w.lanes[1].active {
+		return nil
+	}
+	return w.lanes[1].retainedComps[:w.lanes[1].retainedCompN]
+}
+
+// EffectiveAtomsForCheck returns DerivedAtoms when derived decoding altered the stream,
+// otherwise PrimaryAtoms.
+func (w *Workspace) EffectiveAtomsForCheck() []Atom {
+	if w.lanes[1].active && w.derived.drv.changed {
+		return w.DerivedAtoms()
+	}
+	return w.PrimaryAtoms()
+}
+
+// EffectiveComposites returns DerivedComposites when a controlled decoding transformation
+// actually altered the stream, otherwise PrimaryComposites.
+func (w *Workspace) EffectiveComposites() []CompositeAtom {
+	if w.lanes[1].active && w.derived.drv.changed {
+		return w.DerivedComposites()
+	}
+	return w.PrimaryComposites()
+}
+
+// EffectiveRelations returns the proven Layer-5 SemanticRelations from the effective view.
+func (w *Workspace) EffectiveRelations() []SemanticRelation {
+	if w.lanes[1].active && w.derived.drv.changed {
+		return w.lanes[1].relations[:w.lanes[1].relationN]
+	}
+	return w.lanes[0].relations[:w.lanes[0].relationN]
+}
+
+// EffectiveIslands returns the retained Top-K Layer-4 Partial-AST GrammarIslands.
+func (w *Workspace) EffectiveIslands() []GrammarIsland {
+	if w.lanes[1].active && w.derived.drv.changed {
+		return w.lanes[1].islands[:w.lanes[1].islandCount]
+	}
+	return w.lanes[0].islands[:w.lanes[0].islandCount]
+}
+
+// EffectiveFragments returns the combined Layer-4 FragmentMask of the effective view.
+func (w *Workspace) EffectiveFragments() FragmentMask {
+	if w.lanes[1].active && w.derived.drv.changed {
+		return w.lanes[0].fragMask | w.lanes[1].fragMask
+	}
+	return w.lanes[0].fragMask
+}
+
+// EffectiveLanguages returns the Layer-6 LanguageSummary of the effective view.
+func (w *Workspace) EffectiveLanguages() LanguageSummary {
+	if w.lanes[1].active && w.derived.drv.changed {
+		return w.lanes[1].langSummary
+	}
+	return w.lanes[0].langSummary
+}
+
+// DerivedChanged reports whether controlled decoding / compatibility folding altered the stream.
+func (w *Workspace) DerivedChanged() bool {
+	return w.lanes[1].active && w.derived.drv.changed
+}
