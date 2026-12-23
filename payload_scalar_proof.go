@@ -71,13 +71,39 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch) (scalarProof, ragel.TrackKi
 			return p, ragel.TrackRaw
 		}
 	}
+	if st.HighBytes != 0 || st.RawByteMask[0]&(1<<'\r') != 0 {
+		if p := foldedScalarProof(raw); p.family != "" {
+			return p, ragel.TrackDecoded
+		}
+	}
 	if st.HasDecoded && st.NormLen > 0 && (len(raw) != st.NormLen || st.QueryPlusDecoded || st.CommentHits != 0 || st.HighBytes != 0) {
 		b := sc.NormBytes()
 		if scalarCue(b, &st.NormByteMask) {
-			return proveScalar(b), ragel.TrackDecoded
+			if p := proveScalar(b); p.family != "" {
+				return p, ragel.TrackDecoded
+			}
+		}
+		if st.NormHighBytes != 0 || st.NormByteMask[0]&(1<<'\r') != 0 {
+			return foldedScalarProof(b), ragel.TrackDecoded
 		}
 	}
 	return scalarProof{}, ragel.TrackRaw
+}
+
+func foldedScalarProof(raw []byte) scalarProof {
+	if len(raw) > maxNumericView || len(raw) < 3 {
+		return scalarProof{}
+	}
+	var view [maxNumericView]byte
+	n := foldScalarSyntax(raw, &view, false)
+	if n == 0 {
+		return scalarProof{}
+	}
+	b := view[:n]
+	if completeLaunchBytes(b) {
+		return scalarProof{ClassCMDi, "folded_launch"}
+	}
+	return proveScalar(b)
 }
 
 func trimScalar(b []byte) []byte {

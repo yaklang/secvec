@@ -104,7 +104,7 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 			eqFoldASCII(k, "href") && (eqFoldASCII(t.name, "base") || eqFoldASCII(t.name, "a") || eqFoldASCII(t.name, "link")),
 			eqFoldASCII(k, "action") && eqFoldASCII(t.name, "form"), eqFoldASCII(k, "formaction") && eqFoldASCII(t.name, "button"),
 			eqFoldASCII(k, "data") && eqFoldASCII(t.name, "object"), eqFoldASCII(k, "value") && eqFoldASCII(t.name, "input"),
-			eqFoldASCII(k, "src") && (eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "iframe") || eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "video")):
+			eqFoldASCII(k, "src") && (eqFoldASCII(t.name, "img") || eqFoldASCII(t.name, "iframe") || eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "video") || eqFoldASCII(t.name, "script")):
 			destination = true
 			prior, t.dest = t.dest, val
 		}
@@ -295,6 +295,10 @@ func browserFragment(b []byte) string {
 		return ""
 	}
 	tail = trimScalar(tail)
+	if eqFoldASCII(t.name, "script") && !t.selfClosing && eqFoldASCII(tail, "</script>") && browserAuthority(t.dest) &&
+		(len(t.kind) == 0 || eqFoldASCII(t.kind, "module") || eqFoldASCII(t.kind, "text/javascript") || eqFoldASCII(t.kind, "application/javascript")) {
+		return "external_script"
+	}
 	if t.pendingTag {
 		if danglingReference(t.policy) && browserAuthority(t.dest) {
 			return "dangling_resource"

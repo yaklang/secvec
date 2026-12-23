@@ -121,7 +121,7 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 // track. Restrict confusables to a small alphabet of visually equivalent
 // Latin, Greek and Cyrillic letters. Ignore a formatting mark only between
 // letters. Unknown code points and malformed sequences abort the proof.
-func foldedSQLLetter(r rune) byte {
+func foldedSyntaxLetter(r rune) byte {
 	switch r {
 	case 'Α', 'А', 'а':
 		return 'a'
@@ -131,6 +131,8 @@ func foldedSQLLetter(r rune) byte {
 		return 'e'
 	case 'Ι', 'І', 'і', 'İ', 'ı':
 		return 'i'
+	case 'K':
+		return 'k'
 	case 'Μ', 'М':
 		return 'm'
 	case 'Ν':
@@ -146,7 +148,8 @@ func foldedSQLLetter(r rune) byte {
 	case 'Χ', 'Х', 'х':
 		return 'x'
 	}
-	return 0
+	c, _ := foldMathAlphanumericRune(r)
+	return c
 }
 
 func alteredSQLToken(b []byte) bool {
@@ -159,6 +162,12 @@ func alteredSQLToken(b []byte) bool {
 }
 
 func foldSQLSyntax(p []byte, buf *[maxNumericView]byte) int {
+	return foldScalarSyntax(p, buf, true)
+}
+
+// A folded view can establish a complete typed operation, never a
+// negative decision. SQL additionally needs a changed syntax token.
+func foldScalarSyntax(p []byte, buf *[maxNumericView]byte, sql bool) int {
 	if len(p) > len(buf) {
 		return 0
 	}
@@ -170,6 +179,9 @@ func foldSQLSyntax(p []byte, buf *[maxNumericView]byte) int {
 		p = p[w:]
 		var ch byte
 		switch {
+		case !sql && r == '\r' && len(p) > 0 && p[0] != '\n':
+			ch = ' '
+			changed = true
 		case r < utf8.RuneSelf:
 			ch = byte(r)
 		case r >= 0xff01 && r <= 0xff5e:
@@ -181,16 +193,19 @@ func foldSQLSyntax(p []byte, buf *[maxNumericView]byte) int {
 				return 0
 			}
 			altered = true
+			changed = changed || !sql
 			continue
 		default:
-			ch = foldedSQLLetter(r)
+			ch = foldedSyntaxLetter(r)
 			if ch == 0 {
 				return 0
 			}
 		}
 		// A non-ASCII identifier alone is not a disguise. Require
 		// a changed SQL keyword, separator, numeral or operator.
-		if isASCIIAlphaByte(ch) {
+		if !sql {
+			changed = changed || w > 1
+		} else if isASCIIAlphaByte(ch) {
 			altered = altered || w > 1
 		} else {
 			changed = changed || w > 1 || altered && alteredSQLToken(buf[word:n])
