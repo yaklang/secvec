@@ -217,18 +217,19 @@ type laneLexer struct {
 	numExpVal       int32
 
 	// Identifier / string accumulator
-	rawHash      uint64
-	foldHash     uint64
-	homoFoldHash uint64
-	inlineBuf    [MaxVerifySpanBytes]byte
-	foldBuf      [MaxVerifySpanBytes]byte
-	homoBuf      [MaxVerifySpanBytes]byte
-	inlineLen    uint16
-	foldLen      uint16
-	homoLen      uint16
-	hasSigil     bool
-	hasJoiner    bool
-	hasDigitInID bool
+	rawHash       uint64
+	foldHash      uint64
+	homoFoldHash  uint64
+	inlineBuf     [MaxVerifySpanBytes]byte
+	foldBuf       [MaxVerifySpanBytes]byte
+	homoBuf       [MaxVerifySpanBytes]byte
+	inlineLen     uint16
+	quotedNameLen uint8
+	foldLen       uint16
+	homoLen       uint16
+	hasSigil      bool
+	hasJoiner     bool
+	hasDigitInID  bool
 
 	// Quoted string / bounded lookahead disambiguation state
 	quoteChar       rune
@@ -391,7 +392,9 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			l.tokRawEnd = ev.rawEnd
 			l.tokViewEnd = vEnd
 			l.tokTransform |= ev.transform
-			l.inlineLen++
+			if l.inlineLen != ^uint16(0) {
+				l.inlineLen++
+			}
 			l.rawHash = fnvRune(l.rawHash, ev.r)
 			l.foldHash = fnvRune(l.foldHash, rune(lowerASCII(byte(ev.r))))
 			if ev.r >= 0x80 {
@@ -413,6 +416,15 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 				w.finishQuoteAtom(l, true)
 				return
 			}
+			// No escapes, whitespace or non-ASCII bytes are admitted into
+			// this optional, bounded identifier-valued literal.
+			n := l.quotedNameLen
+			if n == l.quoteBufLen && n < MaxVerifySpanBytes && (isASCIIAlpha(ev.r) || ev.r == '_' || n > 0 && ev.r >= '0' && ev.r <= '9') {
+				l.inlineBuf[n] = byte(ev.r)
+				l.quotedNameLen++
+			} else {
+				l.quotedNameLen = 0
+			}
 			if int(l.quoteBufLen) < maxQuoteLookahead {
 				l.quoteBuf[l.quoteBufLen] = ev
 				l.quoteBufLen++
@@ -423,6 +435,7 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			// otherwise disambiguate as unmatched breakout quote and replay buffered runes!
 			if l.quoteAfterValOp {
 				l.mode = lexQuoteLong
+				l.quotedNameLen = 0
 				l.quoteBufLen = 0
 				return
 			}
@@ -437,7 +450,9 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			l.tokRawEnd = ev.rawEnd
 			l.tokViewEnd = vEnd
 			l.tokTransform |= ev.transform
-			l.inlineLen++
+			if l.inlineLen != ^uint16(0) {
+				l.inlineLen++
+			}
 			l.rawHash = fnvRune(l.rawHash, ev.r)
 			l.foldHash = fnvRune(l.foldHash, rune(lowerASCII(byte(ev.r))))
 			if ev.r >= 0x80 {
@@ -1213,6 +1228,7 @@ func (l *laneLexer) observeHexRune(r rune) {
 func (l *laneLexer) startQuote(q rune, afterValOp bool, ev runeEvent, vStart, vEnd uint32) {
 	l.mode = lexQuoteBuf
 	l.quoteChar = q
+	l.quotedNameLen = 0
 	l.hexValid, l.hexOdd = true, false
 	l.quoteEsc = false
 	l.quoteAfterValOp = afterValOp

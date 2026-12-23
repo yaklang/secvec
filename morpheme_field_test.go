@@ -296,3 +296,31 @@ func TestMorphemeProjectionFieldParity(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeStatementCallHTTP(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "http", "json"} {
+		const scope = ";system('pwd');"
+		b, wire := islandRequest(t, mode, "mode=-debug"+scope+" tail")
+		at := bytes.Index(b, wire)
+		r, sh, res, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		e := res.Evidence
+		if err != nil || !r.Alert || r.Review || r.Incomplete || res.Family != ClassCMDi || !e.Localized || at < 0 || e.Start < at || e.End > at+len(wire) || e.End <= e.Start {
+			t.Errorf("%s alert=%v family=%s source=%s span %v err=%v", mode, r.Alert, res.Family, r.Attribution.Source, e, err)
+			continue
+		}
+		if r.Attribution.Source == HTTPAlertMorpheme {
+			v := string(b[e.Start:e.End])
+			if mode != "json" {
+				v, err = url.QueryUnescape(v)
+			}
+			if err != nil || v != scope || sh.WouldBlock() {
+				t.Errorf("%s scope=%q blocked=%t", mode, v, sh.WouldBlock())
+			}
+		}
+	}
+}

@@ -19,7 +19,8 @@ const (
 	baseIslandDims  = coreSemanticDims + 13
 	callIslandDims  = baseIslandDims + 1
 	attributionDims = callIslandDims + 6
-	islandDims      = attributionDims + 5
+	relationDims    = attributionDims + 5
+	islandDims      = relationDims + 4
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -111,9 +112,32 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 			v[24] = 1
 		}
 	}
+	for _, c := range w.EffectiveStatementCalls() {
+		v[25] = 1
+		head, arg := invocationRoles(c)
+		if head {
+			v[26] = 1
+		}
+		if arg {
+			v[27] = 1
+		}
+		if head && arg {
+			v[28] = 1
+		}
+	}
 	if scalarNotation(w) != notationNone {
 		v[9] = 1
 	}
+	return
+}
+
+// Only a command-taking callee and a complete zero-argument operation
+// owned by that same statement form an invocation. Passing a literal to
+// an unrelated function, or naming an operation alone, has no such role.
+func invocationRoles(c morpheme.StatementCall) (head, arg bool) {
+	head = c.Named("system") || c.Named("exec") || c.Named("passthru") || c.Named("shell_exec")
+	arg = c.ArgumentIs("id") || c.ArgumentIs("whoami") || c.ArgumentIs("pwd") ||
+		c.ArgumentIs("hostname") || c.ArgumentIs("groups") || c.ArgumentIs("uname") || c.ArgumentIs("env")
 	return
 }
 

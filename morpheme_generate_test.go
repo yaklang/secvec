@@ -21,8 +21,21 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 	train, _ := BuildAuthorizedMorphemeTrainingSamples()
 	n := len(train)
 	w := morpheme.NewWorkspace()
-	var prose, words, nums [][]byte
+	var prose, words, nums, callees [][]byte
 	for _, s := range train {
+		if s.Label == ClassCodeWebShell && s.IsAttack {
+			w.Scan(s.Payload, morpheme.DefaultConfig())
+			a := w.PrimaryAtoms()
+			for i := 1; i < len(a); i++ {
+				if a[i].Roles&morpheme.RoleParenOpen != 0 && a[i-1].IsIdentifierLike() {
+					name := s.Payload[a[i-1].RawStart:a[i-1].RawEnd]
+					switch string(name) {
+					case "exec", "shell_exec", "passthru", "system":
+						callees = append(callees, name)
+					}
+				}
+			}
+		}
 		if s.IsAttack {
 			continue
 		}
@@ -58,6 +71,9 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 			continue
 		}
 		w.Scan(s.Payload, morpheme.DefaultConfig())
+		if s.Label == ClassCMDi && len(callees) > 0 && len(words) > 0 {
+			train = appendInvocationContrasts(train, s, w.PrimaryAtoms(), callees[i%len(callees)], words[i%len(words)])
+		}
 		if s.Label == ClassSQLi {
 			train = appendClauseContrasts(train, s, w.PrimaryAtoms(), nums)
 			train = appendProjectionContrasts(train, s, w, nums)
@@ -98,6 +114,33 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 		train = append(train, AuthorizedMorphemeSample{Payload: bytes.Join([][]byte{p, x}, []byte(" ")), Label: "benign", IsHardNegative: true})
 	}
 	return train, n
+}
+
+// Lift a bounded command operand from an authorized invocation into
+// statement position, using a command-taking callee observed on the
+// training side. Replace just the callee to get the inert contrast.
+func appendInvocationContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphemeSample, a []morpheme.Atom, callee, word []byte) []AuthorizedMorphemeSample {
+	for i := 1; i < len(a); i++ {
+		if !a[i].IsIdentifierLike() || a[i-1].Op != morpheme.OpSemi && a[i-1].Op != morpheme.OpPipe {
+			continue
+		}
+		operand := s.Payload[a[i].RawStart:a[i].RawEnd]
+		switch string(operand) {
+		case "id", "whoami", "pwd", "uname", "hostname", "groups", "env":
+		default:
+			continue
+		}
+		for _, prefix := range [][]byte{s.Payload[:a[i-1].RawStart], bytes.Join([][]byte{word, word}, []byte("="))} {
+			build := func(name []byte) []byte {
+				return bytes.Join([][]byte{prefix, []byte(";"), name, []byte("('"), operand, []byte("');")}, nil)
+			}
+			pos := s
+			pos.Payload = build(callee)
+			train = append(train, pos, AuthorizedMorphemeSample{Payload: build(word), Label: "benign", GroupKey: s.GroupKey, IsHardNegative: true})
+		}
+		break
+	}
+	return train
 }
 
 // Use only operators and operands already paired in a positive

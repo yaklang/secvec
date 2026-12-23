@@ -33,7 +33,7 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 // that straddle a physical document cut.
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
-	interruption, projection                                          bool
+	interruption, projection, invocation                              bool
 	sourceDocument                                                    bool
 }
 
@@ -43,6 +43,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	mask := st.RawByteMask[0] | st.NormByteMask[0]
 	g.edge = g.edge || mask&edges != 0
 	g.comparison = g.comparison || mask&cmp != 0
+	const statement = 1<<';' | 1<<'(' | 1<<')'
+	g.invocation = g.invocation || mask&statement == statement && mask&(1<<'\''|1<<'"') != 0
 	g.numeric = g.numeric || st.Digits+st.NormDigits > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
 	// A projection may have no digits, quotes or comparisons.
@@ -65,7 +67,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
 }
 func (g islandGate) predicate() bool {
-	return g.deep || (!g.fenced && (g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
+	return g.deep || (!g.fenced && (g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
 		(g.wide || g.interruption) && g.numeric && g.comparison))
 }
 
@@ -110,6 +112,16 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 		}
 		if label, p := predictRelation(w); label == ClassSQLi && p > .5 {
 			return islandDecision{start: g.RawStart, end: g.RawEnd, decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
+		}
+		break
+	}
+	for _, c := range w.EffectiveStatementCalls() {
+		head, arg := invocationRoles(c)
+		if !head || !arg {
+			continue
+		}
+		if label, p := predictRelation(w); label == ClassCMDi && p > .5 {
+			return islandDecision{start: c.RawStart, end: c.RawEnd, decoded: c.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break
 	}

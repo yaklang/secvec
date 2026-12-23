@@ -365,3 +365,20 @@ func TestMorphemePresentationControl(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeStatementCallOwnership(t *testing.T) {
+	var o islandObserver
+	for _, v := range []string{"setting=bar;exec('pwd');", "x=-debug; system( \"hostname\" ); next", "arg=y;passthru('uname');"} {
+		w := o.read([]byte(v), morpheme.ModePayload)
+		d := islandDecisionFor(w)
+		if !d.recover || d.family != ClassCMDi || int(d.start) != strings.IndexByte(v, ';') || int(d.end) != strings.LastIndexByte(v, ';')+1 {
+			label, p := predictRelation(w)
+			t.Errorf("missing invocation for %q: %s %.3f %+v", v, label, p, d)
+		}
+	}
+	for _, v := range []string{"id", "whoami", "env=host;print('pwd');", "x=y;system('directory');", "x=y;system(name);show('uname');", "x=y;emit('pwd');system('other');", "x=y;system('pwd and more');", "x=y;system('pwd')+1;", "exec('uname')", "env=host;system('PWD');", "env=host;system('pwd\\b');"} {
+		if d := islandDecisionFor(o.read([]byte(v), morpheme.ModePayload)); d.recover {
+			t.Errorf("unbound %q: %+v", v, d)
+		}
+	}
+}
