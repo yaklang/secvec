@@ -3,9 +3,37 @@ package secvec
 import (
 	"encoding/base64"
 	"encoding/hex"
+	"net/url"
 	"strings"
 	"testing"
 )
+
+func TestEncodedScalarLayers(t *testing.T) {
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	hx := func(s string) string { return hex.EncodeToString([]byte(s)) }
+	pct := func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "+", "%20") }
+	const expr = "93 OR 14=7"
+	for _, s := range []string{b64(b64(expr)), b64(hx(hx(expr))), b64(pct(expr)), pct(b64(expr)), b64(b64(b64(expr)))} {
+		if p := encodedScalar([]byte(s)); p.family != ClassSQLi {
+			t.Errorf("lost predicate on a complete layer %q", s)
+		}
+	}
+	for _, s := range []string{
+		hx(expr), pct(expr), b64(b64(b64(b64(expr)))), b64(b64("batch 33")), b64(hx("invoice|id")),
+		b64(b64("93 OR")), b64(pct(expr) + "%Q0"), b64(hx(expr) + "2"), b64(b64(expr) + "\n"),
+		b64("\x00" + expr), b64(b64("82490410")), b64("202712312359"), b64(hx("cost = 24")),
+	} {
+		if p := encodedScalar([]byte(s)); p.family != "" {
+			t.Errorf("unexpected proof %v on %q", p, s)
+		}
+	}
+	var dst [16]byte
+	for _, s := range []string{"SWQ=\r\n", "SWQ==", "SWR=", "SWR", "SW_+", "SW/-", "SWQ=ZG8=", "++//"} {
+		if printableBase64Token([]byte(s), dst[:]) != 0 {
+			t.Errorf("accepted noncanonical spelling %q", s)
+		}
+	}
+}
 
 func TestEncodedCommandShape(t *testing.T) {
 	encode := func(s string) string { return hex.EncodeToString([]byte(s)) }

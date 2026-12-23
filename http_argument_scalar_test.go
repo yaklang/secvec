@@ -3,6 +3,7 @@
 package secvec
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/url"
 	"strings"
@@ -10,6 +11,30 @@ import (
 
 	"github.com/yaklang/minirehs/ragel"
 )
+
+func TestEncodedScalarFieldBoundary(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b64 := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	v := b64(b64("83 OR 41=57"))
+	for i, req := range scalarRequests(v)[:4] {
+		r, err := d.DetectInto(req, cfg, nil, w)
+		if err != nil || !r.Alert || r.Evidence.Kind != HTTPBehaviorSQL {
+			t.Errorf("transport %d alert=%t evidence=%+v err=%v", i, r.Alert, r.Evidence, err)
+		}
+	}
+	for _, req := range [][]byte{
+		bulkRequest("application/x-www-form-urlencoded", "v="+url.QueryEscape(v[:8])+"&v="+url.QueryEscape(v[8:])),
+		bulkRequest("application/json", "{\"x\":\""+v[:8]+"\",\"y\":\""+v[8:]+"\"}"),
+	} {
+		if r, err := d.DetectInto(req, cfg, nil, w); err != nil || r.Alert {
+			t.Errorf("crossed field boundary, evidence=%+v err=%v", r.Evidence, err)
+		}
+	}
+}
 
 func scalarRequests(s string) [][]byte {
 	q := "v=" + url.QueryEscape(s)
