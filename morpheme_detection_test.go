@@ -722,3 +722,31 @@ func TestAttachedShapeRequiresBothSurveyEdges(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeQuotedOperandRoles(t *testing.T) {
+	var o islandObserver
+	for _, tc := range []struct {
+		input  string
+		active bool
+	}{
+		{"'; WAITFOR TIME '07:12:30'--", true},
+		{"'; WaItFor DeLaY '0:0:2'--", true},
+		{"＇；ＷＡＩＴＦＯＲ ＴＩＭＥ ＇０：２：４＇－－", true},
+		{"'; waitfor events '12'--", false},
+		{"'; before time '03:21'--", false},
+		{"'; waitfor delay 'x'--", false},
+		{"'; waitfor delay '01:23'-- label", false},
+	} {
+		for _, mode := range []morpheme.InputMode{morpheme.ModePayload, morpheme.ModeQuery} {
+			b := []byte(tc.input)
+			if mode == morpheme.ModeQuery {
+				b = []byte(url.QueryEscape(tc.input))
+			}
+			w := o.read(b, mode)
+			d := (*familyTrace)(nil).islandDecisionFor(w)
+			if d.recover != tc.active || tc.active && (d.family != ClassSQLi || !d.contextual || d.start != 0 || int(d.end) != len(b)) {
+				t.Errorf("%q mode %d: %+v", tc.input, mode, d)
+			}
+		}
+	}
+}

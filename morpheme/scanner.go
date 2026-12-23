@@ -429,7 +429,9 @@ func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 			}
 			if ev.r != l.quoteChar {
 				l.observeHexRune(ev.r)
-				if l.quoteAfterValOp {
+				// A field-initial quote can also be the external
+				// opener of a delimited scalar expression.
+				if l.quoteAfterValOp || l.quoteOpenVStart == 0 {
 					l.literal.feed(ev.r)
 				}
 			}

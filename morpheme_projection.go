@@ -448,9 +448,42 @@ func guardFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDi
 	if c, ok := w.EffectiveCallPredicate(); ok {
 		return projectCallPredicate(w, c, mv)
 	}
+	if q, ok := w.EffectiveQuotedOperand(); ok {
+		return projectQuotedOperand(q, mv)
+	}
 	s, _ := w.EffectiveScalarExpression()
 	return projectScalarExpression(s, mv)
 }
+func projectQuotedOperand(q morpheme.QuotedOperand, mv *morpheme.Semantic128) (x [islandDims]float32) {
+	projectCore(x[:], mv)
+	v := x[coreSemanticDims:]
+	v[19] = 1
+	if q.HeadIs("waitfor") {
+		v[20] = 1
+	}
+	if q.ModifierIs("delay") || q.ModifierIs("time") {
+		v[21] = 1
+	}
+	if v[20] > 0 && v[21] > 0 {
+		v[22] = 1
+	}
+	if q.Scalars > 1 {
+		v[23] = 1
+	}
+	return
+}
+
+func (trace *familyTrace) quotedOperandDecision(w *morpheme.Workspace, q morpheme.QuotedOperand) islandDecision {
+	mv := w.ProjectContentVector()
+	x := projectQuotedOperand(q, &mv)
+	if x[coreSemanticDims+22] != 0 {
+		if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
+			return islandDecision{start: q.RawStart, end: q.RawEnd, family: label, strength: p, decoded: q.View != morpheme.ViewRaw, contextual: true, recover: true}
+		}
+	}
+	return islandDecision{}
+}
+
 func projectGuard(c morpheme.ProjectedChoice, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
 	v := x[coreSemanticDims:]

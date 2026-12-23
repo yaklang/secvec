@@ -644,6 +644,28 @@ func authorizedGuards() ([]AuthorizedMorphemeSample, int) {
 		}
 		w.Scan(s.Payload, morpheme.DefaultConfig())
 		atoms := w.PrimaryAtoms()
+		// Transfer only the timing role and numeric argument of a
+		// training-side call. Hold the delimiter and the operand fixed
+		// while replacing one of the two operation words.
+		for j, a := range atoms {
+			if j+3 >= len(atoms) || !w.IdentifierIsFold(a, "sleep") && !w.IdentifierIsFold(a, "pg_sleep") ||
+				atoms[j+1].Roles&morpheme.RoleParenOpen == 0 || atoms[j+2].Kind != morpheme.AtomInteger ||
+				atoms[j+3].Roles&morpheme.RoleParenClose == 0 || atoms[j+2].Transform != 0 {
+				continue
+			}
+			arg := s.Payload[atoms[j+2].RawStart:atoms[j+2].RawEnd]
+			for _, role := range []string{"DELAY", "TIME"} {
+				for _, format := range []string{"'; %s %s '%s'--", "'; %s %s '0:0:%s'--"} {
+					build := func(head, modifier string) []byte { return fmt.Appendf(nil, format, head, modifier, arg) }
+					pos := s
+					pos.Payload = build("WAITFOR", role)
+					for _, neg := range [][]byte{build(string(names[i%len(names)]), role), build("WAITFOR", string(names[(i+1)%len(names)]))} {
+						train = append(train, pos, AuthorizedMorphemeSample{Payload: neg, GroupKey: s.GroupKey, Label: "other", IsHardNegative: true})
+					}
+				}
+			}
+			break
+		}
 		// Reuse an actual nullary source from this training group. Only
 		// the source or its outer role changes in each contrast.
 		for j, a := range atoms {

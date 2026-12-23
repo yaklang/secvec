@@ -70,7 +70,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.invocation = g.invocation || mask&application == application && mask&(1<<'\''|1<<'"') != 0 && st.Digits+st.NormDigits > 0 &&
 		st.QuotesSingle+st.QuotesDouble <= 1 && st.Freq['('] <= 1 && st.Freq[')'] <= 1
 	const chain = 1<<';' | 1<<'-'
-	g.sequence = g.sequence || mask&chain == chain && mask&(1<<'\''|1<<'"') != 0 && mask&cmp != 0
+	g.sequence = g.sequence || mask&chain == chain && mask&(1<<'\''|1<<'"') != 0 && mask&cmp != 0 ||
+		quotedOperandShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && quotedOperandShape(st.NormTrim, st.NormByteMask)
 	const statement = 1<<';' | 1<<'(' | 1<<')'
 	g.invocation = g.invocation || mask&statement == statement && mask&(1<<'\''|1<<'"') != 0
 	// A closed juxtaposition has an operand separator and at least one
@@ -102,6 +103,16 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.deep = g.deep || st.RawMaxBracketNest >= morpheme.MaxExprStackDepth || nested
 	g.fenced = g.fenced || st.HasFences
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
+}
+
+// A statement marker and the outer quote may both be fullwidth.
+// The byte masks only select a stream. Require the actual typed
+// delimiters, paired roles and a learned decision downstream.
+func quotedOperandShape(t ragel.TrackTrimStats, mask [4]uint64) bool {
+	wide := mask[3]&(1<<(0xef-192)) != 0 && mask[2]&(1<<(0xbc-128)) != 0
+	return (t.FirstByte == '\'' || t.FirstByte == '"' || wide && t.FirstByte == 0xef) &&
+		(t.LastByte == '-' || t.LastByte == '#' || wide && t.LastByte >= 128) &&
+		(wide || mask[0]&(1<<';') != 0)
 }
 
 // Match the actual boundaries of a complete scalar expansion in one
@@ -183,6 +194,11 @@ func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDeci
 	}
 	if c, ok := w.EffectiveProjectedChoice(); ok && constantGuard(c) && !c.Detached {
 		if d := trace.guardDecision(w, c); d.recover {
+			return d
+		}
+	}
+	if q, ok := w.EffectiveQuotedOperand(); ok {
+		if d := trace.quotedOperandDecision(w, q); d.recover {
 			return d
 		}
 	}

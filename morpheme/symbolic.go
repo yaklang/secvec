@@ -11,6 +11,7 @@ type SymbolicString struct {
 	n, suffix        uint8
 	tuple, digits    bool
 	sigil            byte
+	split, end       uint8
 }
 
 func (s *SymbolicString) IsName() bool        { return s.n > 0 }
@@ -148,6 +149,14 @@ func (ln *laneState) observeString(a Atom) {
 	}
 	if l.literal.Len() < 2 {
 		return
+	}
+	// A leading statement separator and a two-word prefix can also
+	// end at the opener of a scalar. Retain the alternative as typed
+	// terms, without replaying any of the bytes inside the literal.
+	if f := &l.literal; f.Len() == 3 && f.Punct(0) == ';' && !f.terms[0].gap &&
+		f.Word(1) && !f.terms[1].numeric && f.Word(2) && f.terms[2].gap && !f.terms[2].numeric && f.gap && int(f.used) <= len(v.name) {
+		v.split, v.end = f.terms[1].size, f.used
+		copy(v.name[:], f.data[:f.used])
 	}
 	v.shape(&l.literal)
 	for i := 0; i < l.literal.Len(); i++ {
