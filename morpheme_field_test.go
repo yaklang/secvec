@@ -770,7 +770,10 @@ func TestMorphemeIndexedRewriteHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range []string{"http", "query", "form", "json", "plain"} {
-		for _, pair := range []string{"color[]=blue&color[0]=red", "n[]=1&n[]=2&n[0]=4", "a[]=X8_2&a[0]=A6_3", "pref[shade]=orange&pref[shade]=green", "grade[12]=low&grade[12]=high"} {
+		for _, pair := range []string{"color[]=blue&color[0]=red", "n[]=1&n[]=2&n[0]=4", "a[]=X8_2&a[0]=A6_3", "pref[shade]=orange&pref[shade]=green", "grade[12]=low&grade[12]=high",
+			"meta[frame][shade]=blue&meta[frame][shade]=red",
+			"tag[name][]=short&tag[name][0]=long",
+			"tag[][5]=one&tag[0][5]=two"} {
 			prefix, suffix := "lang=en&", "&page=1"
 			var request, target []byte
 			if m == "plain" {
@@ -829,6 +832,15 @@ func TestMorphemeIndexContainerOwnership(t *testing.T) {
 		{"a[]=one&a[2147483648]=two", "", "", false},
 		{"items[]=one&items[00]=two", "", "", false},
 		{"items[]=one&items[0][]=two", "", "", false},
+		{"a[b][0]=one&a[B][0]=two", "", "", false},
+		{"a[1][0]=one&a[2][0]=two", "", "", false},
+		{"a[][0]=one&a[][0]=two", "", "", false},
+		{"a[1][0]=one&a[1][00]=two", "", "", false},
+		{"a[1][0]=one&a[1][0]=two&a[1]=x", "", "", false},
+		{"a[1][0]=one&a[1][0]=two&b[c]=foo&b[c][]=bar", "", "", true},
+		{"a[1][0]=one&a[1][0]=two&b[c]junk=x", "", "", false},
+		{"a[1][0]=one&a[1][0]=two&b[c][n?]=x", "", "", false},
+		{"a[1][0]=one&a[1][0]=two&z" + strings.Repeat("[b]", morpheme.MaxExprStackDepth+1) + "=x", "", "", false},
 		{"items[]=one&items[0]=two&tag=red+blue", "", "", false},
 		{"items[]=one&items[0]=two&" + strings.Repeat("a", 33) + "=1", "", "", false},
 		{"order[sku]=A3&order[Sku]=B2", "", "", false},

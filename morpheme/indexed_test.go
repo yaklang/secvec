@@ -16,6 +16,10 @@ func TestIndexedWrites(t *testing.T) {
 		{"", "color[]=blue&color[0]=red", "", 0},
 		{"color=blue&", "color[]=red&color[0]=rose", "", 0},
 		{"", "n[12]=21&n[12]=22", "", 12},
+		{"", "row[left][]=1&row[left][0]=2", "", 0},
+		{"", "row[][7]=1&row[0][7]=2", "", 7},
+		{"", "item[]=1&item[0]=2", "&p[k]=blue&p[k][]=new", 0},
+		{"a[0][2]=1&b[0][4]=2&", "a[0][]=2&a[0][3]=5", "", 3},
 		{"filter=n&list[]=river&", "list[]=stone&list[1]=road", "&n=2", 1},
 		{"mark[5]=oak&", "mark[]=tree&mark[6]=elm", "", 6},
 		{"a[]=1&", "b[]=9&a[]=2&b[0]=4", "&c=3", 0},
@@ -59,6 +63,10 @@ func TestIndexedWriteRequiresCompleteIdentity(t *testing.T) {
 	w := NewWorkspace()
 	for _, v := range []string{
 		"color[]=blue&color[]=red", "color[]=blue&color[1]=red", "color[]=blue&color[0]=blue",
+		"a[left][0]=1&a[right][0]=2", "a[left][]=1&a[left][0]=1", "a[2][0]=1&a[1][0]=2",
+		"a[][0]=1&a[][0]=2", "a[3][1]=x&a[3][2]=y", "a[0][1]=a&a[0]=b",
+		"a[0]=1&a[0]=2&a[0][]=3", "a[b][c]=1&a[b][C]=2", "a[1][2]=1&a[1][02]=2",
+		"a[b][2]=1&a[b][2]=3&y[m][=1", "a[b][2]=1&a[b][2]=3&z" + strings.Repeat("[n]", MaxExprStackDepth+1) + "=x",
 		"color[0]=blue&color[]=red", "color[]=blue&shade[0]=red", "color[]=blue&Color[0]=red",
 		"color[]=blue&color[00]=red", "color[]=blue&color[-1]=red", "color[]=blue&color[+0]=red",
 		"color[]=blue&color[0]=red&", "color[]=blue&color[0]=red more", "color[]=blue& color[0]=red",
@@ -155,5 +163,49 @@ func TestScalarRebindingsRemainFieldLocal(t *testing.T) {
 	list := w.AssignmentRewrites()
 	if list.ScalarCount() != 0 {
 		t.Error("scalar evidence spanned two fields")
+	}
+}
+
+func TestIndexOrderPathOwnership(t *testing.T) {
+	var order IndexOrder
+	member := IndexStep{Kind: IndexMember, Slot: 2}
+	num := IndexStep{Kind: IndexExplicit, Slot: 2}
+	appendStep := IndexStep{Kind: IndexAppend}
+	zero := IndexStep{Kind: IndexExplicit}
+	for i, tc := range []struct {
+		owner uint8
+		path  []IndexStep
+		first int
+	}{
+		{1, []IndexStep{member, appendStep}, -1},
+		{1, []IndexStep{num, appendStep}, -1},
+		{2, []IndexStep{member, appendStep}, -1},
+		{2, []IndexStep{member, zero}, 2},
+		{1, []IndexStep{num, zero}, 1},
+		{1, []IndexStep{member, zero}, 0},
+	} {
+		first, ok := order.RecordPath(tc.owner, tc.path, i)
+		if !ok || first != tc.first {
+			t.Fatalf("item=%d first=%d valid=%t", i, first, ok)
+		}
+	}
+	if _, ok := order.RecordPath(1, []IndexStep{num, zero, member}, 8); ok {
+		t.Error("accepted a child of a rewritten scalar")
+	}
+	for _, path := range [][]IndexStep{
+		{{Kind: IndexScalar}}, {{Kind: IndexMember}}, {{Kind: IndexExplicit, Slot: 1 << 31}},
+		{{Kind: IndexExplicit, Slot: (1 << 31) - 1}, {Kind: IndexMember, Slot: MaxSymbolSlots + 1}},
+	} {
+		var scratch IndexOrder
+		if _, ok := scratch.RecordPath(1, path, 0); ok {
+			t.Errorf("admitted incomplete address %+v", path)
+		}
+	}
+	var limit IndexOrder
+	for i := 0; i <= maxIndexNodes; i++ {
+		_, ok := limit.Record(1, IndexExplicit, uint32(i), i)
+		if ok != (i < maxIndexNodes) {
+			t.Fatal("address limit", i)
+		}
 	}
 }

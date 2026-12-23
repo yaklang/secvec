@@ -83,37 +83,37 @@ func (w *Workspace) readAssignments(a []Atom, b []BoundaryEvidence, list *Assign
 		at = t.ViewEnd
 	}
 	var order IndexOrder
+	var valueAt [MaxRetainedAtoms]uint8
 	for i := 0; i < len(a); {
 		key := i
 		if _, n := w.identifierName(a[key]); n == 0 {
 			return false
 		}
-		kind := IndexScalar
+		var path [MaxExprStackDepth]IndexStep
+		depth := 0
 		i++
-		if i >= len(a) {
-			return false
-		}
-		var index uint32
-		if a[i].Roles&RoleSquareOpen != 0 {
-			kind = IndexAppend
-			i++
-			if i >= len(a) {
+		for i < len(a) && a[i].Roles&RoleSquareOpen != 0 {
+			if depth == len(path) || i+1 >= len(a) {
 				return false
 			}
-			if a[i].Roles&RoleSquareClose == 0 {
-				kind = IndexExplicit
-				if indexInteger(a[i]) && a[i].IntVal < 1<<31 {
-					index = uint32(a[i].IntVal)
-				} else if _, n := w.identifierName(a[i]); n != 0 {
-					kind = IndexMember
-					index = uint32(a[i].SymSlot)
-				} else {
-					return false
-				}
+			step := &path[depth]
+			depth++
+			i++
+			switch {
+			case a[i].Roles&RoleSquareClose != 0:
+				step.Kind = IndexAppend
+			case indexInteger(a[i]) && a[i].IntVal < 1<<31:
+				step.Kind, step.Slot = IndexExplicit, uint32(a[i].IntVal)
 				i++
-				if i >= len(a) || a[i].Roles&RoleSquareClose == 0 {
+			default:
+				if _, n := w.identifierName(a[i]); n == 0 {
 					return false
 				}
+				step.Kind, step.Slot = IndexMember, uint32(a[i].SymSlot)
+				i++
+			}
+			if i >= len(a) || a[i].Roles&RoleSquareClose == 0 {
+				return false
 			}
 			i++
 		}
@@ -127,25 +127,22 @@ func (w *Workspace) readAssignments(a []Atom, b []BoundaryEvidence, list *Assign
 				return false
 			}
 		}
-		prev, valid := order.Record(a[key].SymSlot, kind, index, key)
+		valueAt[key] = uint8(i)
+		prev, valid := order.RecordPath(a[key].SymSlot, path[:depth], key)
 		if !valid {
 			return false
 		}
-		if kind == IndexScalar {
+		if depth == 0 {
 			first, _ := order.FirstScalar(a[key].SymSlot)
 			if first != key && w.SameIdentifier(a[first], a[key]) && !w.sameAssignmentValue(a[first+2], value) {
 				list.pairs[list.count] = [2]uint8{uint8(first), uint8(key)}
 				list.count++
 			}
 		} else if prev >= 0 && list.Indexed.RawEnd == 0 {
-			// The empty subscript occupies one fewer atom.
-			oldIndex := prev + 4
-			if a[prev+2].Roles&RoleSquareClose == 0 {
-				oldIndex++
-			}
-			old := a[oldIndex]
+			old, leaf := a[valueAt[prev]], path[depth-1]
 			if !w.sameAssignmentValue(old, value) && w.SameIdentifier(a[prev], a[key]) {
-				list.Indexed = IndexRewrite{RawStart: a[prev].RawStart, ReplacementStart: a[key].RawStart, RawEnd: value.RawEnd, Slot: index, Member: kind == IndexMember, MixedOwner: order.scalar[a[key].SymSlot], View: value.View}
+				list.Indexed = IndexRewrite{RawStart: a[prev].RawStart, ReplacementStart: a[key].RawStart, RawEnd: value.RawEnd,
+					Slot: leaf.Slot, Member: leaf.Kind == IndexMember, MixedOwner: order.scalar[a[key].SymSlot], View: value.View}
 			}
 		}
 		i++
@@ -185,18 +182,28 @@ const (
 	IndexMember
 )
 
+// IndexStep is one typed subscript. A named key and a numeric
+// address with the same internal number occupy separate namespaces.
+type IndexStep struct {
+	Kind IndexKind
+	Slot uint32
+}
+
+const maxIndexNodes = MaxRetainedAtoms / 5
+
 // IndexOrder resolves addresses only. The caller supplies exact local
 // symbol IDs and compares values independently. Never reuse an order
 // across records. No values or field slices are retained.
 type IndexOrder struct {
-	next               [MaxSymbolSlots + 1]uint32
+	// Root names and subsequent path nodes have disjoint addresses.
+	next               [MaxSymbolSlots + maxIndexNodes + 1]uint32
 	first              [MaxSymbolSlots + 1]int
 	scalar, collection [MaxSymbolSlots + 1]bool
-	writes             [MaxRetainedAtoms / 5]struct {
-		slot   uint32
-		owner  uint8
-		member bool
-		item   int
+	nodes              [maxIndexNodes]struct {
+		slot                     uint32
+		parent                   uint8
+		member, repeated, branch bool
+		item                     int // -1 until a scalar has been written
 	}
 	count int
 }
@@ -215,10 +222,24 @@ func (s *IndexOrder) FirstScalar(owner uint8) (int, bool) {
 // A scalar after indexed writes can reset the collection, invalidating
 // all earlier addresses. A false second result revokes the entire proof.
 func (s *IndexOrder) Record(owner uint8, kind IndexKind, slot uint32, item int) (int, bool) {
-	if owner == 0 || owner > MaxSymbolSlots || item < 0 || kind > IndexMember || slot >= 1<<31 {
+	if kind == IndexScalar {
+		if slot >= 1<<31 {
+			return -1, false
+		}
+		return s.RecordPath(owner, nil, item)
+	}
+	return s.RecordPath(owner, []IndexStep{{Kind: kind, Slot: slot}}, item)
+}
+
+// RecordPath follows the full address from a root symbol. The empty path
+// denotes a scalar. Append cursors are local to the parent at each depth.
+// A new child may supersede a single scalar, never a previously reported
+// pair. A scalar that resets a container invalidates the old addresses.
+func (s *IndexOrder) RecordPath(owner uint8, path []IndexStep, item int) (int, bool) {
+	if owner == 0 || owner > MaxSymbolSlots || item < 0 || len(path) > MaxExprStackDepth {
 		return -1, false
 	}
-	if kind == IndexScalar {
+	if len(path) == 0 {
 		if !s.scalar[owner] {
 			s.first[owner] = item
 			s.scalar[owner] = true
@@ -226,31 +247,68 @@ func (s *IndexOrder) Record(owner uint8, kind IndexKind, slot uint32, item int) 
 		return -1, !s.collection[owner]
 	}
 	s.collection[owner] = true
-	member := kind == IndexMember
-	if member {
-		if slot == 0 || slot > MaxSymbolSlots {
+	parent := owner
+	for depth, step := range path {
+		id := s.child(parent, step)
+		if id < 0 {
 			return -1, false
 		}
-	} else {
-		if kind == IndexAppend {
-			slot = s.next[owner]
-			if slot >= 1<<31 {
+		node := &s.nodes[id]
+		if depth+1 < len(path) {
+			if node.repeated {
 				return -1, false
 			}
+			node.branch = true
+			parent = uint8(MaxSymbolSlots + 1 + id)
+			continue
 		}
-		s.next[owner] = max(s.next[owner], slot+1)
+		if node.branch {
+			return -1, false
+		}
+		if node.item < 0 {
+			node.item = item
+			return -1, true
+		}
+		node.repeated = true
+		return node.item, true
+	}
+	return -1, false
+}
+
+func (s *IndexOrder) child(parent uint8, step IndexStep) int {
+	slot := step.Slot
+	if slot >= 1<<31 {
+		return -1
+	}
+	member := step.Kind == IndexMember
+	switch step.Kind {
+	case IndexMember:
+		if slot == 0 || slot > MaxSymbolSlots {
+			return -1
+		}
+	case IndexAppend, IndexExplicit:
+		if step.Kind == IndexAppend {
+			slot = s.next[parent]
+			if slot >= 1<<31 {
+				return -1
+			}
+		}
+		s.next[parent] = max(s.next[parent], slot+1)
+	default:
+		return -1
 	}
 	for i := 0; i < s.count; i++ {
-		a := &s.writes[i]
-		if a.owner == owner && a.member == member && a.slot == slot {
-			return a.item, true
+		n := &s.nodes[i]
+		if n.parent == parent && n.member == member && n.slot == slot {
+			return i
 		}
 	}
-	if s.count >= len(s.writes) {
-		return -1, false
+	if s.count == len(s.nodes) {
+		return -1
 	}
-	a := &s.writes[s.count]
-	a.item, a.owner, a.member, a.slot = item, owner, member, slot
+	id := s.count
 	s.count++
-	return -1, true
+	n := &s.nodes[id]
+	n.parent, n.member, n.slot, n.item = parent, member, slot, -1
+	return id
 }

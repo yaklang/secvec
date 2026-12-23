@@ -4,62 +4,64 @@ import "github.com/yaklang/secvec/morpheme"
 
 // Accumulated by httpKeyState while the framer is already visiting
 // the name. Subscripts may be empty, canonical decimals or simple names.
+type indexPart struct {
+	slot   uint32
+	width  uint8
+	member bool
+}
+
 type indexSuffix struct {
-	slot                  uint32
-	width                 uint8
-	member                bool
+	parts                 [morpheme.MaxExprStackDepth]indexPart
+	bytes                 uint16
+	depth                 uint8
 	open, closed, invalid bool
 }
 
 func (s *indexSuffix) observe(c byte) {
+	if s.invalid {
+		return
+	}
+	s.bytes++
+	if !s.open || s.closed {
+		if c != '[' || int(s.depth) == len(s.parts) {
+			s.invalid = true
+			return
+		}
+		s.open, s.closed = true, false
+		s.depth++
+		return
+	}
+	p := &s.parts[s.depth-1]
 	switch {
-	case s.invalid || s.closed:
-		s.invalid = true
-	case !s.open:
-		s.open = c == '['
 	case c == ']':
 		s.closed = true
-	case s.width == morpheme.MaxVerifySpanBytes:
+	case c == '[' || p.width == morpheme.MaxVerifySpanBytes:
 		s.invalid = true
-	case s.member || s.width == 0 && (isASCIIAlpha(c) || c == '_'):
-		s.member = true
-		s.width++
-	case c < '0' || c > '9' || s.width != 0 && s.slot == 0 || s.slot > ((1<<31)-1-uint32(c-'0'))/10:
+	case p.member || p.width == 0 && (isASCIIAlpha(c) || c == '_'):
+		p.member = true
+		p.width++
+	case c < '0' || c > '9' || p.width != 0 && p.slot == 0 || p.slot > ((1<<31)-1-uint32(c-'0'))/10:
 		s.invalid = true
 	default:
-		s.slot = s.slot*10 + uint32(c-'0')
-		s.width++
+		p.slot = p.slot*10 + uint32(c-'0')
+		p.width++
 	}
 }
 
-func (k *httpKeyState) address(name string) (string, morpheme.IndexKind, bool) {
-	s := k.index
-	if len(name) == 0 || len(name) > 2*morpheme.MaxVerifySpanBytes+2 || s.invalid || k.suspicious() || k.shape&0xff00 != 0 {
-		return "", 0, false
+// The original shape counts letters, digits, dots and underscores. Each
+// closed subscript accounts for exactly two additional bytes. Its inner
+// span and numeric slot were captured in the framer's original walk.
+func (k *httpKeyState) address(name string) (string, bool) {
+	s := &k.index
+	if len(name) == 0 || len(name) > 255 || s.invalid || s.open && !s.closed || k.suspicious() || k.shape&0xff00 != 0 {
+		return "", false
 	}
-	// The original shape counts ASCII letters, digits, dots and
-	// underscores. Allow exactly the two bracket bytes to be uncounted.
 	plain := int(byte(k.shape)) + int(byte(k.shape>>16)) + int(byte(k.shape>>24))
-	n := len(name)
-	kind := morpheme.IndexScalar
-	if s.open {
-		if !s.closed || plain+2 != n {
-			return "", 0, false
-		}
-		n -= int(s.width) + 2
-		kind = morpheme.IndexAppend
-		if s.member {
-			kind = morpheme.IndexMember
-		} else if s.width != 0 {
-			kind = morpheme.IndexExplicit
-		}
-	} else if plain != n {
-		return "", 0, false
+	n := len(name) - int(s.bytes)
+	if plain+2*int(s.depth) != len(name) || n <= 0 || n > morpheme.MaxVerifySpanBytes || !isASCIIAlpha(name[0]) && name[0] != '_' {
+		return "", false
 	}
-	if n <= 0 || n > morpheme.MaxVerifySpanBytes || !isASCIIAlpha(name[0]) && name[0] != '_' {
-		return "", 0, false
-	}
-	return name[:n], kind, true
+	return name[:n], true
 }
 
 // One ledger per framed collection. A slot refers only to a previously
@@ -81,20 +83,31 @@ func (a *indexedParams) record(k *httpKeyState, b *httpParamBatch, i int, seen s
 	if len(f.value) == 0 || len(f.value) > morpheme.MaxVerifySpanBytes || len(b.rawSlices[i]) != len(f.value) {
 		return false
 	}
-	root, kind, valid := k.address(f.name)
+	root, valid := k.address(f.name)
 	if !valid {
 		return false
 	}
 	owner := a.identity(root)
-	slot := k.index.slot
-	if kind == morpheme.IndexMember {
-		slot = uint32(a.identity(f.name[len(root)+1 : len(f.name)-1]))
+	var path [morpheme.MaxExprStackDepth]morpheme.IndexStep
+	off := len(root)
+	for j, part := range k.index.parts[:k.index.depth] {
+		t := &path[j]
+		switch {
+		case part.member:
+			t.Kind = morpheme.IndexMember
+			t.Slot = uint32(a.identity(f.name[off+1 : off+1+int(part.width)]))
+		case part.width != 0:
+			t.Kind, t.Slot = morpheme.IndexExplicit, part.slot
+		default:
+			t.Kind = morpheme.IndexAppend
+		}
+		off += int(part.width) + 2
 	}
-	prev, ok := a.order.Record(owner, kind, slot, i)
+	prev, ok := a.order.RecordPath(owner, path[:k.index.depth], i)
 	if ok && prev >= 0 && a.replacement == 0 && b.slots[prev].value != f.value {
 		a.replacement = i + 1
 	}
-	if ok && kind == morpheme.IndexScalar && a.setting == 0 {
+	if ok && k.index.depth == 0 && a.setting == 0 {
 		if first, known := a.order.FirstScalar(owner); known && first != i &&
 			authorityConflict([]byte(root), b.rawSlices[first], b.rawSlices[i]) {
 			a.setting, a.settingAt = owner, i+1
