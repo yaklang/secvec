@@ -102,11 +102,50 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 		case eqFoldASCII(r.media, "application/x-www-form-urlencoded"):
 			return recordPairs(r.body, off)
 		case eqFoldASCII(r.media, "application/json"):
-			if p := structuredArgument(trimScalar(r.body)); p.family != "" {
+			start := off
+			for start < len(raw) && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
+				start++
+			}
+			var leaf recordMatch
+			if p, _ := readStructuredArgument(raw[start:], &leaf); p.family != "" {
+				if leaf.family != "" {
+					leaf.start += start
+					leaf.end += start
+					return leaf
+				}
 				return recordMatch{p, off, len(raw), false}
 			}
 		}
 	}
+	return
+}
+
+// A quoted JSON value owns one JSON escape layer, never a form layer.
+// Do not descend into a new object or request from the decoded text.
+func recordJSONValue(raw []byte, start int) (out recordMatch) {
+	if len(raw) < 4 || len(raw) > 6*maxNumericView {
+		return
+	}
+	for _, c := range raw {
+		if c < ' ' {
+			return
+		}
+	}
+	b := raw
+	changed := findByte(raw, '\\') >= 0
+	if changed {
+		var buf [6 * maxNumericView]byte
+		var ok bool
+		b, ok = decodeJSONField(raw, buf[:0], false)
+		if !ok {
+			return
+		}
+	}
+	out.scalarProof, changed = recordPredicate(trimScalar(b), changed)
+	if out.family == "" {
+		return
+	}
+	out.start, out.end, out.decoded = start, start+len(raw), changed
 	return
 }
 
@@ -145,14 +184,8 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	if role, folded := scalarTemplate(b); role != "" {
 		return scalarProof{ClassSSTI, role}, changed || folded
 	}
-	if transportedSQL(b, false) {
-		return scalarProof{ClassSQLi, "request_predicate"}, changed
-	}
-	if directoryTransition(b) {
-		return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}, changed
-	}
-	if foldedSQLRole(b) != noSQLRole {
-		return scalarProof{ClassSQLi, "request_predicate"}, true
+	if p, decoded := recordPredicate(b, changed); p.family != "" {
+		return p, decoded
 	}
 	if p := foldedScalarProof(b); p.family != "" {
 		return p, true
@@ -171,6 +204,19 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	}
 	if len(b) >= 8 && b[0] == '<' && inlineBrowserAction(b) {
 		return scalarProof{ClassXSS, "active_markup_region"}, changed
+	}
+	return scalarProof{}, false
+}
+
+func recordPredicate(b []byte, changed bool) (scalarProof, bool) {
+	if transportedSQL(b, false) {
+		return scalarProof{ClassSQLi, "request_predicate"}, changed
+	}
+	if directoryTransition(b) {
+		return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}, changed
+	}
+	if foldedSQLRole(b) != noSQLRole {
+		return scalarProof{ClassSQLi, "request_predicate"}, true
 	}
 	return scalarProof{}, false
 }

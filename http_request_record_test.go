@@ -36,3 +36,21 @@ func TestRequestRecordTransport(t *testing.T) {
 		}
 	}
 }
+
+func TestNestedRecordPredicateCarriers(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const head = "POST /notes HTTP/1.1\r\nHost: app.example\r\nContent-Type: application/json\r\n\r\n"
+	for _, field := range []string{`22 \u0041ND 41\u003e32`, "sku' OR 25=26 AND 4<=9--", "22 ＡＮＤ 41＞32"} {
+		record := head + ` {"columns":[{"name":"夏"},{"value":"` + field + `"}]}`
+		for j, raw := range scalarRequests(record)[:4] {
+			r, err := d.DetectInto(raw, cfg, nil, w)
+			if err != nil || !r.Alert || r.Evidence.Kind != HTTPBehaviorSQL {
+				t.Errorf("mode %d value %q alert=%t evidence=%+v err=%v", j, field, r.Alert, r.Evidence, err)
+			}
+		}
+	}
+}

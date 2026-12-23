@@ -333,10 +333,17 @@ func structuredArgument(b []byte) scalarProof {
 }
 
 func analyzeArgument(b []byte) (scalarProof, bool) {
+	return readStructuredArgument(b, nil)
+}
+
+// A request excerpt can attribute a finding to the precise bytes of
+// a nested scalar. Keep the match provisional until the envelope closes.
+func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
 		return scalarProof{}, false
 	}
 	var r memberReader
+	var leaf recordMatch
 	var state ragel.JSONState
 	depth := 0
 	for i := 0; i < len(b); {
@@ -397,10 +404,17 @@ func analyzeArgument(b []byte) (scalarProof, bool) {
 				return scalarProof{}, false
 			}
 			r.valueAt(depth, b, start, i, c == '"', 0)
+			if match != nil && c == '"' && r.proof.family == "" && leaf.family == "" {
+				leaf = recordJSONValue(b[start+1:i-1], start+1)
+			}
 		}
 	}
 	if depth != 0 || !state.AfterValue() {
 		return scalarProof{}, false
+	}
+	if match != nil && r.proof.family == "" && leaf.family != "" {
+		*match = leaf
+		return leaf.scalarProof, false
 	}
 	return r.proof, r.proof.family == "" && r.search.closed()
 }

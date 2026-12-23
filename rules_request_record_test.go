@@ -72,3 +72,31 @@ func TestNestedRequestValueOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordPredicateMemberRange(t *testing.T) {
+	const post = "POST /notes HTTP/1.1\r\nHost: shop.example\r\nContent-Type: application/json; charset=utf-8\r\n\r\n"
+	for _, tc := range []struct {
+		value   string
+		decoded bool
+	}{
+		{"22 AND 41>32", false}, {"22 ＡＮＤ 41＞32", true},
+		{`22 \u0041ND 41\u003e32`, true}, {"sku' OR 25=26 AND 4<=9--", false},
+	} {
+		v := tc.value
+		doc := post + `  {"title":"报价","rows":[{"note":"ok"},{"filter":"` + v + `"}]} `
+		r := requestRecordProof([]byte(doc))
+		if r.family != ClassSQLi || r.decoded != tc.decoded || doc[r.start:r.end] != v {
+			t.Errorf("reported %+v for %q", r, v)
+		}
+	}
+	for _, v := range []string{
+		`{"left":"22 AND","right":"41>32"}`, `{"x":["22 AND","41>32"]}`,
+		`{"22 AND 41>32":"title"}`, `{"v":"22+AND+41%3E32"}`,
+		`{"v":"22 AND 41>32 units"}`, `{"v":"22 AND 41>32"`, `{"v":"22 AND 41>32"} more`,
+		`{"v":"22 \u04ND 41>32"}`, `{"v":"22 \\u0041ND 41>32"}`, `{"v":"22 AND 41>32","x":}`,
+	} {
+		if r := requestRecordProof([]byte(post + v)); r.family != "" {
+			t.Errorf("combined or incomplete JSON operands: %+v for %q", r, v)
+		}
+	}
+}

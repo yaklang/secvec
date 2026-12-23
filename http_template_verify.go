@@ -4,7 +4,6 @@ package secvec
 
 import (
 	"bytes"
-	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -235,81 +234,8 @@ func hasPugExtensionCue(rawSlices [][]byte, index int, sc *ragel.Scratch) bool {
 	return sc != nil && sc.Stats.HasDecoded && hasPugExtension(sc.NormBytes())
 }
 
-func isSafeJSONUnicodeCodepoint(cp uint16) bool {
-	if cp < 0x80 {
-		b := byte(cp)
-		return b >= 0x20 && b < 0x7f && !isASCIIAlphaByte(b) && !jsonDigit(b) &&
-			b != '_' && b != '"' && b != '\'' && b != '`' && b != '\\'
-	}
-	if cp < 0x00a0 || cp == 0x00ad || cp == 0x061c || cp == 0x180e ||
-		(cp >= 0x2000 && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x206f) || cp >= 0xd800 {
-		return false
-	}
-	return true
-}
-
 func unescapeJSONFieldView(raw []byte, dst []byte) ([]byte, bool) {
 	return decodeJSONField(raw, dst, true)
-}
-
-// Benign proofs reject escapes that can introduce identifiers or
-// change quoting. A positive grammar may consume the literal spelling
-// of that same field. Never use the latter to suppress a decision.
-func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
-	if cap(dst) < len(raw) {
-		if len(raw) > 16384 {
-			return nil, false
-		}
-		dst = make([]byte, 0, len(raw))
-	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] != '\\' {
-			dst = append(dst, raw[i])
-			continue
-		}
-		if i+1 >= len(raw) {
-			return nil, false
-		}
-		i++
-		switch raw[i] {
-		case '"', '\\', '/':
-			dst = append(dst, raw[i])
-		case 'b', 'f':
-			if benign {
-				return nil, false
-			}
-			if raw[i] == 'b' {
-				dst = append(dst, '\b')
-			} else {
-				dst = append(dst, '\f')
-			}
-		case 'n':
-			dst = append(dst, '\n')
-		case 'r':
-			dst = append(dst, '\r')
-		case 't':
-			dst = append(dst, '\t')
-		case 'u':
-			if i+4 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) || !isHexChar(raw[i+3]) || !isHexChar(raw[i+4]) {
-				return nil, false
-			}
-			hi := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			lo := (decodeHexNibble(raw[i+3]) << 4) | decodeHexNibble(raw[i+4])
-			cp := (uint16(hi) << 8) | uint16(lo)
-			// Escaped line separators are legal values in JSON. A positive
-			// field grammar may bind them to a new token. They remain
-			// ineligible for data-only or template exemptions.
-			line := cp == '\r' || cp == '\n' || cp == '\b' || cp == '\f' || cp == 0x85 || cp == 0x2028 || cp == 0x2029
-			if !isSafeJSONUnicodeCodepoint(cp) && (benign || !line && (cp < 0x20 || cp > 0x7e)) {
-				return nil, false
-			}
-			dst = utf8.AppendRune(dst, rune(cp))
-			i += 4
-		default:
-			return nil, false
-		}
-	}
-	return dst, true
 }
 
 func hasUnsafeJSONUnicodeEscape(raw []byte) bool {
