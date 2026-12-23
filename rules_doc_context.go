@@ -174,6 +174,7 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 		ctx.SetFlag(d.spec.flags.scalarSubquery)
 	}
 	d.numericText(ctx)
+	d.templateScalar(ctx)
 	d.sqlFragment(ctx)
 	if numericViewCandidate(ctx) && (matchNumericEncoding(ctx.TrackBytes()) ||
 		ctx.Track() == ragel.TrackDecoded && ctx.Stats().HexUniEsc != 0 && escapedComparison.Match(ctx.TrackBytes())) {

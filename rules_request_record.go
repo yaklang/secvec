@@ -136,6 +136,9 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	}
 	changed := len(raw) != len(b) || findByte(raw, '+') >= 0
 	b = trimScalar(b)
+	if yes, folded := scalarTemplateProduct(b); yes {
+		return scalarProof{ClassSSTI, "template_arithmetic"}, changed || folded
+	}
 	if transportedSQL(b, false) {
 		return scalarProof{ClassSQLi, "request_predicate"}, changed
 	}

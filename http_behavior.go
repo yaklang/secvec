@@ -416,7 +416,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// Every launch takes a separator. Browser expressions require a
 		// tag, a call or an assignment. JSON escapes can introduce any
 		// of these on the private field view.
-		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n'
+		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*'
 		if (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
@@ -454,6 +454,8 @@ func (w *HTTPRegionWorkspace) recordFieldProof(index int, loc ParamLocation, beh
 
 func (p scalarProof) behavior() HTTPBehavior {
 	switch p.family {
+	case ClassSSTI:
+		return HTTPBehaviorTemplateProbe
 	case ClassSQLi:
 		return HTTPBehaviorSQL
 	case ClassCMDi:
@@ -493,7 +495,19 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		commandRecord(raw) {
 		return HTTPBehaviorCommand, ragel.TrackRaw
 	}
-	if len(raw) < 3 || !wholeHTTPArgument(raw, f, m, st) {
+	if len(raw) < 3 || !wholeScalarField(raw, f, m, st) {
+		return 0, 0
+	}
+	// A percent in a template delimiter belongs to the template when
+	// JSON or multipart carries literal text. Only a complete template can
+	// account for it. Retain the escape check for all other productions.
+	literalPercent := f.loc == LocBody && (m.container == httpJSON || m.container == httpMultipart) && st.URLEncBytes == 0
+	if !m.literal && st.NullBytes == 0 && !st.HasFences && (m.invalidEscapes == 0 || literalPercent) {
+		if tr, ok := templateProductTrack(sc, &w.engine.flags); ok {
+			return HTTPBehaviorTemplateProbe, tr
+		}
+	}
+	if m.invalidEscapes != 0 {
 		return 0, 0
 	}
 	// A finished command has already been verified on one entire
@@ -632,6 +646,9 @@ func escapedJSONProof(raw []byte) scalarProof {
 	if !ok || len(b) >= len(raw) {
 		return scalarProof{}
 	}
+	if yes, _ := scalarTemplateProduct(b); yes {
+		return scalarProof{ClassSSTI, "template_arithmetic"}
+	}
 	if completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "inline_process"}
 	}
@@ -675,7 +692,11 @@ func escapedJSONProof(raw []byte) scalarProof {
 // Shared by complete scalar productions. A filename, a fragment from an
 // ambiguous pair or a file upload is never an independent text argument.
 func wholeHTTPArgument(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
-	if !m.semanticValue() || m.filename || m.fileContent || m.invalidEscapes != 0 || !isFullFieldScan(raw, f, m, st) {
+	return m.invalidEscapes == 0 && wholeScalarField(raw, f, m, st)
+}
+
+func wholeScalarField(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	if !m.semanticValue() || m.filename || m.fileContent || !isFullFieldScan(raw, f, m, st) {
 		return false
 	}
 	switch f.loc {

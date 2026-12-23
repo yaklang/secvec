@@ -2258,24 +2258,6 @@ func hasMailCRLFCommand(p []byte) bool {
 }
 
 func isArithmeticTemplateProbe(expr []byte) bool {
-	star := bytes.IndexByte(expr, '*')
-	if star < 2 || star+2 >= len(expr) {
-		return false
-	}
-	left := trimASCIISpaceBytes(expr[:star])
-	right := trimASCIISpaceBytes(expr[star+1:])
-	if len(left) < 2 || len(left) > 10 || len(right) < 2 || len(right) > 10 {
-		return false
-	}
-	for i := 0; i < len(left); i++ {
-		if left[i] < '0' || left[i] > '9' {
-			return false
-		}
-	}
-	for i := 0; i < len(right); i++ {
-		if right[i] < '0' || right[i] > '9' {
-			return false
-		}
-	}
-	return true
+	// A substring in a larger input needs both wider numeric operands.
+	return templateProduct(expr, 2)
 }

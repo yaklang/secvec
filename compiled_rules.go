@@ -222,6 +222,8 @@ type payloadFlagIDs struct {
 	winNetstatLit         ragel.FlagID
 	sstiDoubleBraceGadget ragel.FlagID
 	hardSSTIStandalone    ragel.FlagID
+	templateProduct       ragel.FlagID
+	templateFolded        ragel.FlagID
 	vulnAssessProbe       ragel.FlagID
 	templateOperand       ragel.FlagID
 	annotatedLiterals     ragel.FlagID
@@ -2054,6 +2056,8 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.winNetstatLit = b.Flag("win_netstat_lit")
 	f.sstiDoubleBraceGadget = b.Flag("ssti_double_brace_gadget")
 	f.hardSSTIStandalone = b.Flag("hard_ssti_standalone")
+	f.templateProduct = b.Flag("template_scalar_product")
+	f.templateFolded = b.Flag("template_scalar_folded")
 	f.vulnAssessProbe = b.Flag("vuln_assess_probe")
 	f.redirPathAuthCue = b.Flag("redir_path_auth_cue")
 	f.xmlNsScriptSink = b.Flag("xml_ns_script_sink")
