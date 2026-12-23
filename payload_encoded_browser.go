@@ -68,15 +68,14 @@ func inlineBrowserAction(b []byte) bool {
 	tail = trimScalar(tail)
 	if eqFoldASCII(t.name, "script") {
 		const close = "</script>"
-		return !t.selfClosing && t.dest == nil && (t.kind == nil || eqFoldASCII(t.kind, "module") ||
-			eqFoldASCII(t.kind, "text/javascript") || eqFoldASCII(t.kind, "application/javascript")) &&
+		return t.inlineScript() &&
 			sliceHasSuffixASCII(tail, close) && browserActionCall(tail[:len(tail)-len(close)])
 	}
 	if len(tail) > 0 && (t.selfClosing || len(tail) != len(t.name)+3 || tail[0] != '<' || tail[1] != '/' ||
 		!eqFoldASCII(tail[2:len(tail)-1], string(t.name))) {
 		return false
 	}
-	if t.event != nil && (!focusControl(t.name) || t.autofocus) && browserActionCall(t.event) {
+	if t.actionableEvent() {
 		return true
 	}
 	// Classify attempted active URI and legacy CSS syntax. These facts

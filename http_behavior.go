@@ -145,6 +145,9 @@ func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSli
 // captureBehavior runs before top-K admission and before the scanner reuses
 // its lane. A decoded operator must not corroborate a raw-only chain.
 func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *PVec2x) {
+	if w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active {
+		w.captureMarkupRegion(index, sc)
+	}
 	if w.context.screen && !w.context.securityReport.active && !w.context.telemetry.active && !sc.Stats.HasFences {
 		m, f := &w.views.fields[index], w.frame.batch.slots[index]
 		if m.filename || f.loc == LocPath {

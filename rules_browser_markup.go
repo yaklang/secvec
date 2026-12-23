@@ -87,7 +87,9 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 		} else {
 			j := 0
 			for j < len(b) && !trimWSLUT[b[j]] && b[j] != '>' {
-				if b[j] == '<' || b[j] == '"' || b[j] == '\'' {
+				// Quotes inside an unquoted handler are data for its own
+				// script lexer. They cannot start a second HTML attribute.
+				if b[j] == '<' || !event && (b[j] == '"' || b[j] == '\'') {
 					return
 				}
 				j++

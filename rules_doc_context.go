@@ -176,6 +176,7 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 	d.numericText(ctx)
 	d.templateScalar(ctx)
 	d.commandAssembly(ctx)
+	d.markupRegion(ctx)
 	if headerTransitionCandidate(ctx) && headerTransition(ctx.TrackBytes()) {
 		ctx.SetFlag(d.spec.flags.headerTransition)
 	}

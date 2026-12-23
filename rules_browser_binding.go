@@ -135,3 +135,38 @@ func declaredRawHTML(b []byte) bool {
 	identifier, rest := takeBrowserName(browserSpace(rest))
 	return len(identifier) > 0 && len(browserSpace(rest)) == 0 && rawHTMLTag(trimScalar(withoutTerminator(after)))
 }
+
+// A const query object followed by one const extraction can carry a
+// source into the next expression. No intervening statement or block,
+// no fall-through to arbitrary object getters or sanitized copies.
+func (p *browserCode) boundQueryValue(a, z int) bool {
+	if a < 16 || !p.word(0, "const") || p.kind(1) != jsIdent || p.kind(2) != '=' || !p.word(3, "new") || !p.word(4, "URLSearchParams") || p.kind(5) != '(' {
+		return false
+	}
+	loc := 6
+	if p.word(loc, "window") && p.kind(loc+1) == '.' {
+		loc += 2
+	}
+	if !p.property(loc, "location", "search") || int(p.t[5].match) != loc+3 {
+		return false
+	}
+	i := loc + 4
+	if p.kind(i) != ';' || !p.word(i+1, "const") || p.kind(i+2) != jsIdent || p.kind(i+3) != '=' || p.kind(i+4) != jsIdent ||
+		string(p.text(i+4)) != string(p.text(1)) || p.kind(i+5) != '.' || !p.word(i+6, "get") ||
+		p.kind(i+7) != '(' || p.kind(i+8) != jsString || p.kind(i+9) != ')' || p.kind(i+10) != ';' || a < i+11 {
+		return false
+	}
+	for j := i + 11; j < a; j++ {
+		switch p.kind(j) {
+		case ';', '{', '}':
+			return false
+		}
+	}
+	for j := a; j < z; j++ {
+		if p.kind(j) == jsIdent && string(p.text(j)) == string(p.text(i+2)) &&
+			(j == a || p.kind(j-1) == '+') && (j+1 == z || p.kind(j+1) == '+') {
+			return true
+		}
+	}
+	return false
+}

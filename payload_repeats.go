@@ -8,8 +8,23 @@ import (
 )
 
 func (d *payloadDocument) observe(s *payloadStream, result *PayloadDetection) {
+	if d.segments == 0 && len(s.raw) >= 16 && s.raw[0] == '<' {
+		d.markupFrom, d.markupEnd = activeMarkupRegion(s.raw)
+	}
 	confirmed := s.documentWitness(result)
 	d.add(s, result, confirmed)
+	// The raw HTML reader has already excluded comments, examples and
+	// inert elements, even when those span more than one model segment.
+	if d.markupEnd != 0 && d.markupFrom >= s.sum.span.Start && d.markupFrom < s.sum.span.End &&
+		!result.Prediction.AllowlistVetoed && !s.sum.benignSerialized {
+		matched := *result
+		matched.markupRegionMatch(d.markupFrom, d.markupEnd)
+		for _, slot := range [...]*payloadCandidate{&d.plain, &d.source} {
+			if !slot.result.Alert {
+				*slot = payloadCandidate{result: matched, rank: matched.Risk}
+			}
+		}
+	}
 	if !d.plain.result.Alert && s.attributeWitness(result) {
 		// Document-level source classification still wins. This fallback
 		// is only evidence for the ordinary text view.

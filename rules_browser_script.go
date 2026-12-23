@@ -22,6 +22,7 @@ type browserCode struct {
 	t                [96]browserToken
 	n                int
 	call, assignment bool
+	requireSource    bool
 }
 
 func (p *browserCode) lex() bool {
@@ -231,13 +232,13 @@ func (p *browserCode) input(a, z, param int) bool {
 			return true
 		}
 	}
-	return false
+	return p.requireSource && p.boundQueryValue(a, z)
 }
 
 // Join dynamic HTML templates only within the same expression. An
 // ordinary string, identifier or read of a DOM property is insufficient.
 func (p *browserCode) composed(a, z int, markup bool) bool {
-	if a >= z {
+	if p.requireSource || a >= z {
 		return false
 	}
 	var literal, dynamic, join bool

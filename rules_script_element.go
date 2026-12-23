@@ -22,6 +22,7 @@ func (m *docContextModule) scriptElement(b *ragel.Builder) {
 	)
 	end := b.Reg("script_element_end")
 	m.spec.regs.scriptEnd = end
+	m.spec.regs.activeMarkup = b.Reg("active_markup_region")
 	install := func(name, prefix, expr string) {
 		id, err := b.DefineASCIIPrefixDFA(name, false, "(?i:"+expr+")", 192, ragel.EffectAction(func(c *ragel.ActionCtx) {
 			n := c.RawEnd()

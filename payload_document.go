@@ -6,11 +6,12 @@ import "github.com/yaklang/minirehs/ragel"
 // evidence was scanned. Keep the winner under each interpretation. Both
 // paths use the same observations and retain no segment buffers.
 type payloadDocument struct {
-	checkedInterruption bool
-	bytes, segments     int
-	js, code, article   int
-	serialized          SerializedContentFlags
-	plain, source       payloadCandidate
+	checkedInterruption   bool
+	markupFrom, markupEnd int
+	bytes, segments       int
+	js, code, article     int
+	serialized            SerializedContentFlags
+	plain, source         payloadCandidate
 }
 
 type payloadCandidate struct {
