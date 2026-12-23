@@ -29,7 +29,7 @@ func (r *PayloadDetection) checkContent(s *payloadStream) error {
 		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
 		return nil
 	}
-	if s.pre.active == 0 && (s.encodedWord(r.Family) || s.structuredLiteral(r.Family)) {
+	if s.pre.active == 0 && (s.encodedWord(r.Family) || s.structuredLiteral(r.Family) || s.passiveFormat(r.Family)) {
 		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
 		return nil
 	}
