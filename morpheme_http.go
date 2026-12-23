@@ -98,7 +98,12 @@ func (e *ExperimentalMorphemeEngine) TraceHTTPInto(raw []byte, w *HTTPRegionWork
 		w = new(HTTPRegionWorkspace)
 		defer w.Close()
 	}
+	previous := w.framing
 	w.SetFramingOptions(HTTPFramingOptions{WireMessage: true})
+	// A math fold changes the number of bytes. Preserve the source
+	// interval separately from any localized subexpression. Never
+	// add offsets in the folded text to the original interval.
+	defer func() { w.foldedTrace = nil; w.SetFramingOptions(previous) }()
 	w.beginTrace(nil)
 	r, sh, out, err := e.HTTPDet.ShadowResultInto(raw, e.HTTPCfg, nil, w, HTTPInputComplete)
 	trace := w.endTrace(&r, err)
@@ -107,7 +112,16 @@ func (e *ExperimentalMorphemeEngine) TraceHTTPInto(raw []byte, w *HTTPRegionWork
 		if i >= len(w.resultSpans) || i >= len(w.views.fields) || !morphemeParameter(t.Location, &w.views.fields[i]) {
 			continue
 		}
+		// A parsed suffix with conflicting framing is not a complete
+		// application parameter. Keep independent query diagnostics.
+		const unframed = HTTPBodyLengthMismatch | HTTPFramingConflict | HTTPChunkFraming | HTTPTransferCoding
+		if t.Location == LocBody && out.Coverage.Issues&unframed != 0 {
+			continue
+		}
 		span := w.resultSpans[i]
+		if span.End <= span.Start {
+			span = w.foldedTrace[i]
+		}
 		if span.Start < 0 || span.End <= span.Start || span.End > len(raw) {
 			continue
 		}

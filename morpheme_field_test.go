@@ -196,3 +196,39 @@ func TestMorphemeAblationsDoNotPromoteObservations(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeTraceMapsFoldedValuesIndependently(t *testing.T) {
+	e, err := NewExperimentalMorphemeEngine(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	const value = "71' 𝐀𝐍𝐃 30/3=10--"
+	b, wire := islandRequest(t, "json", value)
+	r, _, fields, err := e.TraceHTTPInto(b, &w)
+	if err != nil || !r.Alert || !r.Evidence.Localized || len(fields) != 3 {
+		t.Fatalf("trace fields=%d evidence=%+v err=%v", len(fields), r.Evidence, err)
+	}
+	for i, v := range [][]byte{[]byte("other"), wire, []byte("neutral")} {
+		f := fields[i]
+		if f.Attributed != (i == 1) || !bytes.Equal(f.Raw, v) || f.Wire.End-f.Wire.Start != len(v) || !bytes.Equal(b[f.Wire.Start:f.Wire.End], v) {
+			t.Errorf("field %d: span=%v attributed=%t", i, f.Wire, f.Attributed)
+		}
+	}
+	if r.Evidence.Start != fields[1].Wire.Start || r.Evidence.End != fields[1].Wire.End-2 {
+		t.Fatalf("detached evidence %v inside %v", r.Evidence, fields[1].Wire)
+	}
+	// An unframed suffix is not an application field, even when its
+	// contents look identical to the previous well-framed document.
+	head, _, ok := bytes.Cut(b, []byte("Content-Length:"))
+	if !ok {
+		t.Fatal("missing fixture length")
+	}
+	_, body, _ := bytes.Cut(b, []byte("\r\n\r\n"))
+	b = append(append(bytes.Clone(head), '\r', '\n'), body...)
+	r, sh, fields, err := e.TraceHTTPInto(b, &w)
+	if err != nil || r.Alert || !r.Review || r.Coverage.Complete || sh.WouldBlock() || len(fields) != 0 || w.foldedTrace != nil || w.framing.WireMessage {
+		t.Fatalf("unframed input %+v %v fields=%d err=%v", r.Coverage, sh.Action, len(fields), err)
+	}
+}

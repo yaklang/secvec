@@ -104,6 +104,7 @@ type HTTPRegionWorkspace struct {
 	wireTrace                     *httpWireTrace
 	resultTrace                   httpWireTrace
 	resultSpans                   []HTTPFieldSpan
+	foldedTrace                   map[int]HTTPFieldSpan // optional whole-field windows for offline diagnostics
 	structure                     *httpStructures
 	probe                         *httpSelectionProbe
 	proofPlan                     func(int) (ragel.SyntaxOptions, ragel.TokenReducer)
