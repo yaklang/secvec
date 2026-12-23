@@ -5,11 +5,12 @@ import "unsafe"
 // laneState holds all O(1) pre-allocated working buffers for one view lane
 // (Lane 0 = Raw primary view, Lane 1 = Incremental derived view).
 type laneState struct {
-	active bool
-	lexer  laneLexer
-	win    fixedWindowState
-	sr     shiftReduceState
-	obs    langObserverState
+	active     bool
+	lexer      laneLexer
+	win        fixedWindowState
+	sr         shiftReduceState
+	obs        langObserverState
+	projection projectionState
 
 	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
 	atomRing    [AtomRingSize]Atom
@@ -164,6 +165,7 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 		dst.sr.curIsland.View = w.derivedView
 	}
 	dst.obs = src.obs
+	dst.projection = src.projection
 	dst.ringHead = src.ringHead
 	dst.ringCount = src.ringCount
 	if src.ringCount > 0 {
@@ -215,6 +217,7 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active bool) {
 	ln := &w.lanes[idx]
 	ln.active = active
+	ln.projection = projectionState{}
 	if !active {
 		ln.totalAtoms = 0
 		ln.totalBounds = 0
@@ -413,6 +416,7 @@ func (w *Workspace) InsertTransportBoundary() {
 		ln.win.count = 0
 		ln.sr.reset()
 		ln.ringCount, ln.ringHead, ln.curBracketDepth = 0, 0, 0
+		ln.projection.step = projOff
 		ln.symbolCount, ln.symbolCursor = 0, 0
 		ln.lexer.reset(ln.lexer.view, w.curFieldID)
 		ln.lexer.viewPos = pos
@@ -567,8 +571,12 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 		if ln.curBracketDepth > ln.maxBracketDepth {
 			ln.maxBracketDepth = ln.curBracketDepth
 		}
-	} else if atom.Kind == AtomBracketClose && ln.curBracketDepth > 0 {
-		ln.curBracketDepth--
+	} else if atom.Kind == AtomBracketClose {
+		if ln.curBracketDepth > 0 {
+			ln.curBracketDepth--
+		} else {
+			atom.Flags |= AtomFlagExternalClose
+		}
 	}
 	if atom.Kind == AtomStringLiteralCandidate || atom.Kind == AtomQuotedSpan || atom.Kind == AtomQuote {
 		if ln.maxQuoteDepth == 0 {

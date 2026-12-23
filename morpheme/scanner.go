@@ -84,7 +84,10 @@ func classifyStructuralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
 		if eqFold4(foldBytes, 'l', 'i', 'k', 'e') {
 			return RoleKeyword | RoleCmpOp, OpLike, true
 		}
-		if eqFold4(foldBytes, 'f', 'r', 'o', 'm') || eqFold4(foldBytes, 'j', 'o', 'i', 'n') ||
+		if eqFold4(foldBytes, 'f', 'r', 'o', 'm') {
+			return RoleKeyword | RoleSourceClause, OpNone, true
+		}
+		if eqFold4(foldBytes, 'j', 'o', 'i', 'n') ||
 			eqFold4(foldBytes, 'i', 'n', 't', 'o') || eqFold4(foldBytes, 'c', 'a', 's', 'e') ||
 			eqFold4(foldBytes, 'w', 'h', 'e', 'n') || eqFold4(foldBytes, 't', 'h', 'e', 'n') ||
 			eqFold4(foldBytes, 'e', 'l', 's', 'e') || eqFold4(foldBytes, 'e', 'x', 'e', 'c') ||
@@ -102,8 +105,10 @@ func classifyStructuralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
 		if eqFoldSlice(foldBytes, "union") {
 			return RoleKeyword | RoleSetConnector, OpNone, true
 		}
-		if eqFoldSlice(foldBytes, "where") ||
-			eqFoldSlice(foldBytes, "order") || eqFoldSlice(foldBytes, "group") ||
+		if eqFoldSlice(foldBytes, "where") {
+			return RoleKeyword | RoleFilterClause, OpNone, true
+		}
+		if eqFoldSlice(foldBytes, "order") || eqFoldSlice(foldBytes, "group") ||
 			eqFoldSlice(foldBytes, "limit") || eqFoldSlice(foldBytes, "alter") ||
 			eqFoldSlice(foldBytes, "while") || eqFoldSlice(foldBytes, "async") ||
 			eqFoldSlice(foldBytes, "await") || eqFoldSlice(foldBytes, "const") ||
@@ -117,9 +122,12 @@ func classifyStructuralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
 		if eqFoldSlice(foldBytes, "select") {
 			return RoleKeyword | RoleProjection, OpNone, true
 		}
+		if eqFoldSlice(foldBytes, "having") {
+			return RoleKeyword | RoleFilterClause, OpNone, true
+		}
 		if eqFoldSlice(foldBytes, "insert") ||
 			eqFoldSlice(foldBytes, "update") || eqFoldSlice(foldBytes, "delete") ||
-			eqFoldSlice(foldBytes, "having") || eqFoldSlice(foldBytes, "create") ||
+			eqFoldSlice(foldBytes, "create") ||
 			eqFoldSlice(foldBytes, "return") || eqFoldSlice(foldBytes, "import") ||
 			eqFoldSlice(foldBytes, "typeof") || eqFoldSlice(foldBytes, "export") {
 			return RoleKeyword, OpNone, true

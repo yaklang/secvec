@@ -17,7 +17,8 @@ import (
 // when generating the supplemental head.
 const (
 	baseIslandDims = coreSemanticDims + 13
-	islandDims     = baseIslandDims + 1
+	callIslandDims = baseIslandDims + 1
+	islandDims     = callIslandDims + 6
 )
 
 func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) [islandDims]float32 {
@@ -72,6 +73,27 @@ func projectIslands(w *morpheme.Workspace, mv *morpheme.Semantic128, call morphe
 	}
 	if call.Kind != morpheme.CompNone {
 		v[13] = 1
+	}
+	for _, g := range w.EffectiveProjections() {
+		// Never pool separate partial expressions into a satisfied edge.
+		if g.Connector {
+			v[14] = 1
+		}
+		if g.Source {
+			v[15] = 1
+		}
+		if g.List {
+			v[16] = 1
+		}
+		if g.Predicate {
+			v[17] = 1
+		}
+		if markedProjection(g) {
+			v[18] = 1
+		}
+		if boundProjection(g) {
+			v[19] = 1
+		}
 	}
 	if scalarNotation(w) != notationNone {
 		v[9] = 1
@@ -130,6 +152,27 @@ func boundClause(g *morpheme.GrammarIsland) bool {
 		g.FragMask.Has(morpheme.FragLeftOpenFragment) && b.LeftNumeric && b.OperatorGap&morpheme.BoundNumIdent != 0 &&
 		b.OperatorStart > h.RawStart && b.OperatorEnd > b.OperatorStart && b.OperandStart > b.OperatorEnd &&
 		b.OperandEnd == h.RawEnd && h.RightRole&(morpheme.RoleNumericValue|morpheme.RoleIdentifier|morpheme.RoleStringLiteral) != 0
+}
+
+// A detached column list or a complete, unmarked query is not an
+// escape. Require a left break on a set operation, or a disrupted
+// structural word combined with a closed source/filter or comment edge.
+// Declared transport escapes alone never count as disruptions.
+func markedProjection(g morpheme.Projection) bool {
+	return g.Transform&(morpheme.TransformUnicodeCompat|morpheme.TransformControl) != 0 ||
+		g.Gap&(morpheme.BoundControlChar|morpheme.BoundCommentCandidate) != 0
+}
+
+func boundProjection(g morpheme.Projection) bool {
+	escape := g.Edge == morpheme.AtomQuote || g.Edge == morpheme.AtomBracketClose
+	if g.Connector && escape && (g.List || g.Source || g.Terminated) {
+		return true
+	}
+	if !markedProjection(g) {
+		return false
+	}
+	return g.Connector && g.Edge != morpheme.AtomNone ||
+		g.Terminated && (g.List || g.Source) || g.Source && g.Predicate
 }
 
 type notation uint8

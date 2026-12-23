@@ -1,0 +1,197 @@
+package morpheme
+
+// Projection is a bounded relation-algebra fragment. It records only
+// satisfied grammar edges. An unfinished source, list item or predicate
+// never extends a previous result's span. Marks describe structural
+// tokens, not arbitrary text in a value or in the surrounding document.
+type Projection struct {
+	RawStart, RawEnd                                         uint32
+	FieldID                                                  uint16
+	View                                                     ViewKind
+	Edge                                                     AtomKind
+	Transform                                                TransformMask
+	Gap                                                      BoundaryMask
+	Connector, Wildcard, List, Source, Predicate, Terminated bool
+}
+
+type projectionStep uint8
+
+const (
+	projOff projectionStep = iota
+	projTarget
+	projTail
+	projSource
+	projQualifier
+	projLeft
+	projCompare
+	projRight
+	projCall
+	projArgs
+	projEnd
+)
+
+// The parser is independent of arithmetic precedence. Consecutive
+// targets are reduced in place; length does not consume stack depth.
+type projectionState struct {
+	cur         Projection
+	step        projectionStep
+	slots       [MaxGrammarIslands]Projection
+	next, count uint8
+}
+
+func (w *Workspace) EffectiveProjections() []Projection {
+	p := &w.lanes[0].projection
+	if w.lanes[1].active && w.derived.drv.changed {
+		p = &w.lanes[1].projection
+	}
+	return p.slots[:p.count]
+}
+
+func (p *projectionState) accept(a Atom) {
+	p.cur.RawEnd, p.cur.View = a.RawEnd, a.View
+	if p.count > 0 {
+		last := &p.slots[(int(p.next)+len(p.slots)-1)%len(p.slots)]
+		if last.FieldID == p.cur.FieldID && last.RawStart == p.cur.RawStart {
+			*last = p.cur
+			return
+		}
+	}
+	p.slots[p.next] = p.cur
+	p.next = (p.next + 1) % MaxGrammarIslands
+	if int(p.count) < len(p.slots) {
+		p.count++
+	}
+}
+
+func (p *Projection) mark(b BoundaryEvidence, a Atom) {
+	p.Gap |= b.EffectiveKindMask()
+	p.Transform |= b.Transform
+	if a.Roles&(RoleProjection|RoleSetConnector|RoleSourceClause|RoleFilterClause) != 0 {
+		p.Transform |= a.Transform
+	}
+	if a.Flags&AtomFlagNonASCII != 0 && a.Roles&(RoleProjection|RoleSetConnector|RoleSourceClause|RoleFilterClause) != 0 {
+		p.Transform |= TransformUnicodeCompat
+	}
+}
+
+func (ln *laneState) observeProjection(b BoundaryEvidence, a Atom) {
+	p := &ln.projection
+	if b.BlocksReduction() || p.cur.FieldID != a.FieldID {
+		p.step = projOff
+	}
+	if ln.lexer.inFenceRegion || a.Flags&AtomFlagComplete == 0 {
+		p.step = projOff
+		return
+	}
+	if a.Roles&RoleProjection != 0 {
+		p.cur = Projection{FieldID: a.FieldID, RawStart: a.RawStart}
+		p.step = projTarget
+		p.cur.mark(b, a)
+		// The current token is already in the ring. Only an immediately
+		// preceding connector and its own left operand can bind here.
+		i := (int(ln.ringHead) + AtomRingSize - 2) % AtomRingSize
+		if ln.ringCount < 2 || b.BlocksReduction() {
+			return
+		}
+		x := ln.atomRing[i]
+		if x.Roles&RoleSetConnector != 0 && x.FieldID == a.FieldID {
+			p.cur.Connector = true
+			p.cur.RawStart = x.RawStart
+			p.cur.mark(ln.boundRing[i], x)
+			if ln.ringCount < 3 || ln.boundRing[i].BlocksReduction() {
+				return
+			}
+			x = ln.atomRing[(i+AtomRingSize-1)%AtomRingSize]
+		}
+		if x.FieldID == a.FieldID && (x.Kind == AtomQuote || x.Flags&AtomFlagExternalClose != 0 || x.IsNumeric() && x.Kind != AtomNumberSequence) {
+			p.cur.Edge, p.cur.RawStart = x.Kind, x.RawStart
+			p.cur.Transform |= x.Transform
+		}
+		return
+	}
+	if p.step == projOff {
+		return
+	}
+	if a.Kind == AtomCommentBoundary && (p.step == projTail || p.step == projQualifier || p.step == projEnd) {
+		p.cur.Terminated = true
+		p.accept(a)
+		p.step = projOff
+		return
+	}
+	p.cur.mark(b, a)
+	switch p.step {
+	case projTarget:
+		if a.Op == OpMul || projectionValue(a) {
+			p.cur.Wildcard = p.cur.Wildcard || a.Op == OpMul
+			p.cur.List = p.cur.RawEnd != 0
+			p.step = projTail
+			p.accept(a)
+			return
+		}
+	case projTail:
+		if a.Op == OpComma {
+			p.step = projTarget
+			return
+		}
+		if a.Roles&RoleSourceClause != 0 {
+			p.step = projSource
+			return
+		}
+		fallthrough
+	case projQualifier:
+		if a.Op == OpDot && p.cur.Source {
+			p.step = projSource
+			return
+		}
+		if a.Roles&RoleFilterClause != 0 {
+			p.step = projLeft
+			return
+		}
+	case projSource:
+		if a.IsIdentifierLike() && a.Kind != AtomKeywordCandidate {
+			p.cur.Source = true
+			p.step = projQualifier
+			p.accept(a)
+			return
+		}
+	case projLeft:
+		if projectionValue(a) {
+			p.step = projCompare
+			return
+		}
+	case projCompare:
+		if a.Roles&RoleCmpOp != 0 {
+			p.step = projRight
+			return
+		}
+	case projRight:
+		if a.IsIdentifierLike() && !projectionValue(a) && a.Op == OpNone && a.Roles&(RoleSetConnector|RoleFilterClause|RoleSourceClause) == 0 {
+			p.step = projCall
+			return
+		}
+		if projectionValue(a) {
+			p.cur.Predicate = true
+			p.step = projEnd
+			p.accept(a)
+			return
+		}
+	case projCall, projEnd:
+		if a.Roles&RoleParenOpen != 0 {
+			p.step = projArgs
+			return
+		}
+	case projArgs:
+		if a.Roles&RoleParenClose != 0 {
+			p.cur.Predicate = true
+			p.step = projEnd
+			p.accept(a)
+			return
+		}
+	}
+	p.step = projOff
+}
+
+func projectionValue(a Atom) bool {
+	return a.Kind == AtomStringLiteralCandidate || a.IsNumeric() && a.Kind != AtomNumberSequence ||
+		a.IsIdentifierLike() && (a.Kind != AtomKeywordCandidate || a.Roles&(RoleBoolLiteral|RoleNullLiteral) != 0)
+}

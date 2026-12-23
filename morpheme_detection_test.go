@@ -226,3 +226,31 @@ func TestMorphemeFrozenEvidenceHead(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeRelationalBinding(t *testing.T) {
+	model, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := morpheme.NewWorkspace()
+	for _, s := range []string{"＇ ＵＮＩＯＮ ＳＥＬＥＣＴ 21,83--", "𝕤𝕖𝕝𝕖𝕔𝕥 * 𝕗𝕣𝕠𝕞 records--", "ſelect * from pages where slug='a'", "𝓼𝓮𝓵𝓮𝓬𝓽 52,18--"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		d, err := model.DetectPayload([]byte(s))
+		if err != nil || !d.Alert || d.Review || d.Incomplete || d.Family != ClassSQLi {
+			t.Errorf("model %q %v alert=%v family=%s", s, err, d.Alert, d.Family)
+		}
+		got := islandDecisionFor(w)
+		if !got.recover || got.family != ClassSQLi || got.start != 0 || got.end != uint32(len(s)) {
+			mv := w.ProjectVector()
+			vec := islandFeatures(w, &mv)
+			label, p := inferIsland(&vec, &jointIslandWeights)
+			t.Errorf("%s %s %.3f %+v %+v", s, label, p, got, w.EffectiveProjections())
+		}
+	}
+	for _, s := range []string{"select 4,3", "select * from pages where slug='a'", "select * from shops where title='全角Ａ'", "documentation: select * from table -- note", "ＵＮＩＯＮ select", "ＳＥＬＥＣＴ a,", "ＳＥＬＥＣＴ * from vehicles", "ＳＥＬＥＣＴ title from page where valid=", "select * from items; 1,2--", "(select color from cars) UNION SELECT color,size FROM parts--"} {
+		w.Scan([]byte(s), morpheme.DefaultConfig())
+		if d := islandDecisionFor(w); d.recover {
+			t.Errorf("unbound %q %+v", s, d)
+		}
+	}
+}

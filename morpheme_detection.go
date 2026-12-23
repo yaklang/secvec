@@ -33,7 +33,7 @@ func (o *islandObserver) read(raw []byte, mode morpheme.InputMode) *morpheme.Wor
 // that straddle a physical document cut.
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
-	interruption                                                      bool
+	interruption, projection                                          bool
 	sourceDocument                                                    bool
 }
 
@@ -45,10 +45,16 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.comparison = g.comparison || mask&cmp != 0
 	g.numeric = g.numeric || st.Digits+st.NormDigits > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
+	// A projection may have no digits, quotes or comparisons.
+	const listOrStar = 1<<',' | 1<<'*'
+
 	// The canonical view may already have consumed a format control.
 	// Admit its original transport bytes for the typed boundary check.
 	const ctrl = (1<<32 - 1) &^ (1<<'\n' | 1<<'\r' | 1<<'\t' | 1)
 	g.interruption = g.interruption || st.EvasionUnicodeHits > 0 || st.CommentHits > 0 || mask&ctrl != 0 || st.HexUniEsc > 0
+	// A declared newline escape in a JSON document is not, on its own,
+	// a broken column boundary. Require an independently observed mark.
+	g.projection = g.projection || mask&listOrStar != 0 && (g.wide || g.interruption)
 	// Percent or JSON escapes can hide an entire nested group from
 	// raw bracket counts. Admit the decoded shape using its existing mask.
 	const openHigh = 1<<('['-64) | 1<<('{'-64)
@@ -59,7 +65,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
 }
 func (g islandGate) predicate() bool {
-	return g.deep || (!g.fenced && (g.clause || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
+	return g.deep || (!g.fenced && (g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
 		(g.wide || g.interruption) && g.numeric && g.comparison))
 }
 
@@ -88,6 +94,17 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 			}
 			return islandDecision{start: start, end: g.Head.RawEnd,
 				decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
+		}
+		break
+	}
+	for _, g := range w.EffectiveProjections() {
+		if !boundProjection(g) {
+			continue
+		}
+		mv := w.ProjectVector()
+		x := islandFeatures(w, &mv)
+		if label, p := inferIsland(&x, &jointIslandWeights); label == ClassSQLi && p > .5 {
+			return islandDecision{start: g.RawStart, end: g.RawEnd, decoded: g.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break
 	}

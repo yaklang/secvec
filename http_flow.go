@@ -156,10 +156,11 @@ func (b *httpParamBatch) replacePlusBytes(src []byte) []byte {
 // A contiguous body fold has a monotone source map. It is never
 // available for compressed, chunked or otherwise transformed requests.
 type httpFoldTrace struct {
-	enabled bool
-	base    int
-	entity  []byte
-	offsets []int32
+	original []byte // contiguous entity before width normalization, borrowed during screening
+	enabled  bool
+	base     int
+	entity   []byte
+	offsets  []int32
 }
 type httpRegionBudget struct {
 	fold                                httpFoldTrace

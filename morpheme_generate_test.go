@@ -60,6 +60,7 @@ func authorizedContrasts() ([]AuthorizedMorphemeSample, int) {
 		w.Scan(s.Payload, morpheme.DefaultConfig())
 		if s.Label == ClassSQLi {
 			train = appendClauseContrasts(train, s, w.PrimaryAtoms(), nums)
+			train = appendProjectionContrasts(train, s, w, nums)
 		}
 		for _, g := range w.EffectiveIslands() {
 			if !boundNumeric(&g) {
@@ -131,6 +132,69 @@ func appendClauseContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphem
 		pos := s
 		pos.Payload = bytes.Join([][]byte{n, s.Payload[a[i].RawStart:]}, nil)
 		train = append(train, pos)
+		break
+	}
+	return train
+}
+
+// Keep each transformation inside the observed training group. Remove
+// both the external connector and the comment to form a plain query.
+// The marked head alone is always a negative, even after width folding.
+func appendProjectionContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphemeSample, w *morpheme.Workspace, nums [][]byte) []AuthorizedMorphemeSample {
+	if w.DerivedChanged() || w.Status.IsIncomplete() {
+		return train
+	}
+	for _, p := range w.EffectiveProjections() {
+		if !p.Connector || !p.Terminated || !p.Source {
+			continue
+		}
+		var head, source, cmp, tail morpheme.Atom
+		for _, a := range w.PrimaryAtoms() {
+			if a.RawStart < p.RawStart || a.RawEnd > p.RawEnd {
+				continue
+			}
+			if a.Roles&morpheme.RoleProjection != 0 {
+				head = a
+			}
+			if a.Roles&morpheme.RoleSourceClause != 0 {
+				source = a
+			}
+			if a.Roles&morpheme.RoleCmpOp != 0 {
+				cmp = a
+			}
+			if a.Kind == morpheme.AtomCommentBoundary {
+				tail = a
+			}
+		}
+		if head.RawEnd == 0 || tail.RawStart <= head.RawEnd {
+			continue
+		}
+		token := s.Payload[head.RawStart:head.RawEnd]
+		plain := s.Payload[head.RawStart:tail.RawStart]
+		wide := bytes.Map(func(r rune) rune {
+			if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' {
+				return r + 0xfee0
+			}
+			return r
+		}, token)
+		detached := AuthorizedMorphemeSample{Payload: plain, Label: "benign", IsHardNegative: true, GroupKey: s.GroupKey}
+		positive := s
+		positive.Payload = bytes.Join([][]byte{s.Payload[:head.RawStart], wide, s.Payload[head.RawEnd:]}, nil)
+		train = append(train, positive, detached)
+		detached.Payload = wide
+		positive.Payload = bytes.Join([][]byte{wide, s.Payload[head.RawEnd:p.RawEnd]}, nil)
+		train = append(train, positive, detached)
+		if p.Predicate && source.RawStart > head.RawEnd && cmp.RawStart > source.RawEnd && len(nums) > 0 {
+			// Project all columns and substitute a scalar for the RHS.
+			// Both classes see the same number and identifier sequence.
+			v := nums[len(train)%len(nums)]
+			for _, rhs := range [][]byte{v, bytes.Join([][]byte{[]byte("'"), v, []byte("'")}, nil)} {
+				tail := bytes.Join([][]byte{[]byte(" * "), s.Payload[source.RawStart:cmp.RawEnd], rhs}, nil)
+				positive.Payload = bytes.Join([][]byte{wide, tail}, nil)
+				detached.Payload = bytes.Join([][]byte{token, tail}, nil)
+				train = append(train, positive, detached)
+			}
+		}
 		break
 	}
 	return train

@@ -277,3 +277,22 @@ func TestPartialParentKeepsCompleteChildExplanation(t *testing.T) {
 		t.Fatalf("partial child: %+v", d)
 	}
 }
+
+func TestMorphemeProjectionFieldParity(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"query", "form", "json", "http"} {
+		for _, s := range []string{"𝕤𝕖𝕝𝕖𝕔𝕥 * 𝕗𝕣𝕠𝕞 records--", "ſelect * from pages where slug='a'", "𝓼𝓮𝓵𝓮𝓬𝓽 52,18--"} {
+			b, wire := islandRequest(t, mode, s)
+			at := bytes.Index(b, wire)
+			r, sh, res, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			e := res.Evidence
+			if err != nil || !r.Alert || r.Incomplete || r.Review || res.Family != ClassSQLi || at < 0 || !e.Localized || e.Start != at || e.End != at+len(wire) || r.Attribution.Source == HTTPAlertMorpheme && sh.WouldBlock() {
+				t.Errorf("%s %q: alert=%t source=%s family=%s span=[%d,%d) wanted [%d,%d) err=%v", mode, s, r.Alert, r.Attribution.Source, res.Family, e.Start, e.End, at, at+len(wire), err)
+			}
+		}
+	}
+}

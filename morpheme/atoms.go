@@ -169,6 +169,8 @@ const (
 	RoleRegexMeta         RoleMask = 1 << 44 // '^', '$', '+', '?'
 	RoleSetConnector      RoleMask = 1 << 45 // binary combination of collections
 	RoleProjection        RoleMask = 1 << 46 // start of a projection
+	RoleSourceClause      RoleMask = 1 << 47 // binding to an input relation
+	RoleFilterClause      RoleMask = 1 << 48 // predicate qualifier
 )
 
 // AtomFlags stores compact boolean attributes on an Atom.
@@ -194,6 +196,7 @@ const (
 	AtomFlagContainsEscape    AtomFlags = 1 << 16 // Quoted span or identifier contains escape sequences
 	AtomFlagRepeatedLocalSym  AtomFlags = 1 << 17 // Matches an earlier symbol in the local symbol table
 	AtomFlagExactByteVerified AtomFlags = 1 << 18 // Repeat identity verified against exact raw/decoded bytes
+	AtomFlagExternalClose     AtomFlags = 1 << 19 // No visible opener in this field
 )
 
 // ScriptMask tracks Unicode script families observed within an Atom (Section 4.4).

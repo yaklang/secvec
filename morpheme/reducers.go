@@ -335,6 +335,7 @@ func (w *Workspace) processAtomAndBoundary(laneIdx int, bnd BoundaryEvidence, at
 		ln.win.count = 0
 	}
 
+	ln.observeProjection(bnd, atom)
 	switch w.cfg.Route {
 	case RouteFixedWindowA:
 		w.reduceFixedWindowA(laneIdx, bnd, atom)

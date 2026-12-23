@@ -303,7 +303,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	b := &w.frame.batch
 	b.regions, b.views = &w.budget, &w.views
-	w.budget.fold.enabled = w.wireTrace == &w.resultTrace
+	w.budget.fold.enabled = w.context.screen || w.wireTrace == &w.resultTrace
 	if t := w.wireTrace; t != nil && t.body.HTTPSourceMap != nil {
 		w.budget.source = &t.body
 	}

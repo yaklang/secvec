@@ -345,6 +345,9 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 	if s.contentMinBytes == 0 && len(b) <= summaryDecodeBytes {
 		if folded, offMap, folds := foldMathAlphanumericSlice(b, ws.mathFoldBuf, ws.mathFoldOff, true); folds >= 2 {
 			ws.mathFoldBuf, ws.mathFoldOff, ws.mathFoldCount = folded, offMap, folds
+			// Retain the pre-scan width evidence for admission. The
+			// observer reads the original stream, not these folded bytes.
+			s.islandGate.wide = true
 			scanTarget = folded
 		}
 	}

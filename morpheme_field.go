@@ -39,8 +39,21 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// normalized track. Only a declared JSON value can use this hint.
 	if m.container == httpJSON && st.RawByteMask[1]&(1<<('\\'-64)) != 0 {
 		gate.interruption = true
+		gate.projection = gate.projection || st.QuotesSingle > 0 && st.Freq[','] != 0
 	}
-	if !gate.predicate() && !hasIslandDomain(v) {
+	// Width folding happens before field selection. Bind its inverse to
+	// this exact value (never search by contents). The sidecar must see
+	// the same pre-fold spelling here as in the diagnostic field trace.
+	wireBase := 0
+	if fold := &w.budget.fold; f.loc == LocBody && fold.original != nil {
+		field := locateField(fold.entity, raw, &f, m)
+		span := fold.wireWindow(field.Start, field.End, fold.base+len(fold.original))
+		if span.End-span.Start > len(raw) && uint64(span.End) <= uint64(^uint32(0)) {
+			wireBase = span.Start
+			raw = fold.original[span.Start-fold.base : span.End-fold.base]
+		}
+	}
+	if wireBase == 0 && !gate.predicate() && !hasIslandDomain(v) {
 		return
 	}
 	x := w.embed.islands.read(raw, fieldMode(f.loc, m.container))
@@ -58,7 +71,12 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if d.family == "" || d.end <= d.start || int(d.end) > len(raw) {
 		return
 	}
+	if wireBase > 0 {
+		d.start, d.end = d.start+uint32(wireBase), d.end+uint32(wireBase)
+		d.decoded = true
+	}
 	m.keepIsland(d)
+	m.island.wire = wireBase > 0
 	if d.recover && c.islandAlert.Source == "" {
 		c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
 	}
