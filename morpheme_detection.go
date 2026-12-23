@@ -40,7 +40,7 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 type islandGate struct {
 	edge, comparison, numeric, wide, deep, fenced, structured, clause bool
 	interruption, projection, invocation, qualified                   bool
-	sourceDocument, sequence, method, transfer                        bool
+	sourceDocument, sequence, method, transfer, dispatch              bool
 }
 
 func (g *islandGate) observe(st *ragel.StreamStats) {
@@ -50,6 +50,13 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	mask := st.RawByteMask[0] | st.NormByteMask[0]
 	g.edge = g.edge || mask&edges != 0
 	g.comparison = g.comparison || mask&cmp != 0
+	// Grouped arguments need an interpreter switch, a control
+	// separator or a redirected operand. Bracketed source is ineligible.
+	const sep = 1<<';' | 1<<'&' | 1<<'>'
+	const slash = 1 << '/'
+	hi := st.RawByteMask[1] | st.NormByteMask[1]
+	g.dispatch = g.dispatch || st.RawMaxBracketNest == 0 && mask&(1<<'('|1<<')'|1<<'<'|1<<'\n'|1<<'\r') == 0 &&
+		(mask&sep != 0 || hi&(1<<('|'-64)) != 0 || mask&slash != 0 && st.Spaces+st.NormSpaces > 0)
 	const method = 1<<'.' | 1<<':' | 1<<'(' | 1<<')'
 	g.method = g.method || mask&method == method && mask&(1<<'\''|1<<'"') != 0
 	// A whole-field conditional call contains exactly one quote edge
@@ -88,7 +95,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.structured = g.structured || st.RawMaxBracketNest > 0 || st.QuotesSingle+st.QuotesDouble+st.QuotesTick > 0 || st.NullBytes > 0
 }
 func (g islandGate) predicate() bool {
-	return g.deep || g.sequence || (!g.fenced && (g.method || g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
+	return g.deep || g.sequence || (!g.fenced && (g.dispatch || g.method || g.qualified || g.invocation || g.clause || g.projection || (g.edge && (g.numeric || g.wide) && (g.comparison || g.wide)) ||
 		(g.wide || g.interruption) && g.numeric && g.comparison))
 }
 
@@ -170,6 +177,9 @@ func islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
 			return islandDecision{start: c.RawStart, end: c.RawEnd, decoded: c.View != morpheme.ViewRaw, recover: true, family: label, strength: p}
 		}
 		break
+	}
+	if d := dispatchDecision(w); d.recover {
+		return d
 	}
 	if a, ok := w.EffectiveWordApplication(); ok {
 		active, contextual := applicationEvidence(a)

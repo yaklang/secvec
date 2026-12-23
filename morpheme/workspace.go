@@ -13,6 +13,7 @@ type laneState struct {
 	projection  projectionState
 	calls       callState
 	application WordApplication
+	arguments   ArgumentList
 	literals    literalState
 	strings     stringTable
 	fences      fenceState
@@ -241,6 +242,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.projection = projectionState{}
 	ln.calls = callState{}
 	ln.application = WordApplication{}
+	ln.arguments.count = 0
 	ln.literals.length, ln.literals.next, ln.literals.count = 0, 0, 0
 	ln.fences = fenceState{}
 	ln.method.methodLen = 0
@@ -431,6 +433,7 @@ func (w *Workspace) InsertTransportBoundary() {
 		}
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
 		ln.finishWordApplication()
+		ln.finishArguments()
 		tb := BoundaryEvidence{
 			KindMask:  BoundHTTPField,
 			RawStart:  w.rawPos,
@@ -506,6 +509,7 @@ func (w *Workspace) Finish() {
 		wasUnclosedBlockComment := (ln.lexer.mode == lexBlockComment)
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
 		ln.finishWordApplication()
+		ln.finishArguments()
 		if wasUnclosedBlockComment {
 			ln.fragMask |= fragBit(FragMissingTerminator) | fragBit(FragRightOpenFragment)
 			w.Status |= StatusPartial

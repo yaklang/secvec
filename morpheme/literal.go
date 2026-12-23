@@ -249,3 +249,33 @@ func (v *LiteralForm) AssignedCall() (maxDepth int) {
 	}
 	return maxDepth
 }
+
+// ReferencedValue returns the word assigned in a declaration followed
+// by a delimited reference to that same local name. A different name,
+// concatenated suffix or additional expression cannot share the binding.
+func (v *LiteralForm) ReferencedValue() []byte {
+	n := v.Len()
+	if n < 8 || !v.Word(0) || !v.Word(1) || v.Joined(1) || v.Punct(2) != '=' || !v.Word(3) {
+		return nil
+	}
+	i := 4
+	if v.Punct(i) == '!' && v.Joined(i) {
+		i++
+	}
+	if v.Punct(i) != '&' && v.Punct(i) != ';' {
+		return nil
+	}
+	i++
+	if v.Punct(i) == '&' && v.Punct(i-1) == '&' && v.Joined(i) {
+		i++
+	}
+	if i+3 != n || v.Punct(i) != '!' || !v.Word(i+1) || !v.Joined(i+1) || v.Punct(i+2) != '!' || !v.Joined(i+2) {
+		return nil
+	}
+	x, y := v.terms[1], v.terms[i+1]
+	if x.numeric || y.numeric || x.size != y.size || string(v.data[x.start:x.start+x.size]) != string(v.data[y.start:y.start+y.size]) {
+		return nil
+	}
+	t := v.terms[3]
+	return v.data[t.start : t.start+t.size : t.start+t.size]
+}

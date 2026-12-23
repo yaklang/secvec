@@ -439,6 +439,10 @@ func predictIsland(w *morpheme.Workspace) (string, float32) {
 }
 
 func inferIsland(x *[islandDims]float32, matrix *[len(islandWeights)]islandWeightRow) (string, float32) {
+	return inferProjected(x, matrix[:])
+}
+
+func inferProjected(x *[islandDims]float32, matrix []islandWeightRow) (string, float32) {
 	var scores [len(islandWeights)]float64
 	best := 0
 	for i := range matrix {
@@ -453,7 +457,7 @@ func inferIsland(x *[islandDims]float32, matrix *[len(islandWeights)]islandWeigh
 		}
 	}
 	var den float64
-	for _, s := range scores {
+	for _, s := range scores[:len(matrix)] {
 		den += math.Exp(s - scores[best])
 	}
 	return matrix[best].Label, float32(1 / den)

@@ -42,7 +42,14 @@ func transferDecision(w *morpheme.Workspace, end uint32) (d islandDecision) {
 		return d
 	}
 	a, _, _, ok := w.CompleteSymbolicField()
-	if !ok || len(a) < 4 {
+	if !ok || len(a) < 3 {
+		return d
+	}
+	if a[0].Kind == morpheme.AtomStatementBoundary {
+		if result := dispatchDecision(w); result.recover {
+			result.start, result.end, result.decoded, result.contextual = 0, end, true, true
+			return result
+		}
 		return d
 	}
 	// Reject a detached phrase or any suffix outside the witnessed

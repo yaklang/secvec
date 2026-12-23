@@ -35,7 +35,7 @@ func (w *Workspace) EffectiveWordApplication() (WordApplication, bool) {
 		ln = &w.lanes[1]
 	}
 	p := ln.application
-	return p, w.finished && !w.Status.IsIncomplete() && w.curFieldID <= 1 && p.headLen != 0
+	return p, w.finished && !w.Status.IsIncomplete() && w.curFieldID <= 1 && p.headLen != 0 && p.RawEnd == w.rawPos
 }
 
 // Reduce the already typed, non-wrapping prefix at field close. No raw or

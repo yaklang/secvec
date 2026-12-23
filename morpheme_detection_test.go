@@ -538,3 +538,40 @@ func TestMorphemeConditionalAdmission(t *testing.T) {
 		t.Error("admitted multi-group source")
 	}
 }
+
+func TestMorphemeDispatchBindings(t *testing.T) {
+	var o islandObserver
+	for value, want := range map[string]bool{
+		"CMD.exe /c dir":                                     true,
+		"cmd^ /c^ hostname":                                  true,
+		"cmd /v:on /c \"set local=dir & !local!\"":           true,
+		"cmd /v:on /c \"set key=hostname&& !key!\"":          true,
+		"cmd /c schtasks /create /tr viewer.exe /tn preview": true,
+		"; ncat staging 611":                                 true,
+		"; head /example/file.log":                           true,
+		"printf test > /logs/sample":                         true,
+		"cmd /v:off /c \"set local=dir & !local!\"":          false,
+		"cmd /v:on /c \"set local=dir & !other!\"":           false,
+		"cmd /v:on /c \"set local=other & !local!\"":         false,
+		"cmd /c directory":                                   false,
+		"cmd /c dir notes":                                   false,
+		"cmd /c schtasks /create /tn preview /tn viewer.exe": false,
+		"cmd /c schtasks /create /tr viewer.exe /tn":         false,
+		"; ncat staging 70000":                               false,
+		"; ncat staging":                                     false,
+		"echo item > count":                                  false,
+		"field;id":                                           false,
+		"field|id":                                           false,
+		"表头;id":                                              false,
+		"whoami":                                             false,
+		"/logs/sample":                                       false,
+		"view /c dir":                                        false,
+		"~~~/c\ncmd /c dir\n~~~":                             false,
+	} {
+		w := o.read([]byte(value), morpheme.ModePayload)
+		d := dispatchDecision(w)
+		if d.recover != want || d.recover && (d.family != ClassCMDi || !d.contextual || d.start != 0 || int(d.end) != len(value)) {
+			t.Errorf("%q unexpected application %+v", value, d)
+		}
+	}
+}
