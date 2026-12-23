@@ -120,14 +120,18 @@ go run ./cmd/secvec-morpheme-triage \
 ### 3.2 完整 HTTP 原始报文多字段隔离分诊
 
 ```bash
-go run ./cmd/secvec-morpheme-triage \
+go run -tags minirehs_regions ./cmd/secvec-morpheme-triage \
   -mode http \
   -expected benign \
   -file ./testdata_req.raw \
   -json
 ```
 
-在 `-mode http` 下，脚手架会调用 `secvec.DissectHTTP` 拆解所有路径、Query、Header、Cookie 与 Body 参数，并在字段之间强制注入 `StrengthTransport`（`BoundHTTPField`）硬边界，直观验证是否存在跨字段误拼接，以及当前样本是否需要绑定特定 URL/参数位置进行上下文裁决。
+使用 `-tags minirehs_regions` 时，`surface=http_detector` 给出正式 HTTP 检测结果和 Shadow 动作。默认构建的 `surface=field_proxy` 只提供参数级诊断。Query、表单、JSON 单值模式直接传入字段内容。若要复核整个请求，请使用上面的完整 HTTP 命令。
+
+语素恢复只分析可定位的 Query 和 Body 参数值。每个字段独立归约，通过 `InsertTransportBoundary()` 清空跨字段语法状态。请求头、Cookie、文件和参数名不参与恢复。优先展示本次裁决归属字段。找不到归属字段时，工具会把显著度最高的候选标记为 `attributed=false`。
+
+`localized_span` 使用原始输入的半开字节区间。HTTP 的 `field.wire_span` 是整个值在请求中的范围，语素、局部表达式、运算符和操作数的跨度相对该值起算。若提供 `-contrast`，请给出同一字段的对立值，保持传输格式一致。任何超限都需单独复核。保留原始标签和分母，不能把复核计作命中或已确认的正常流量。
 
 ### 3.3 批量 JSONL 回归分诊汇总
 

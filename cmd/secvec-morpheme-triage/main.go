@@ -85,15 +85,25 @@ type CompositeDump struct {
 }
 
 type IslandDump struct {
-	PrimaryComp string   `json:"primary_comp"`
-	Fragments   []string `json:"fragments"`
-	Truth       string   `json:"truth"`
-	RawSpan     [2]int   `json:"raw_span"`
-	Excerpt     string   `json:"excerpt"`
-	AtomCount   uint16   `json:"atom_count"`
-	CompCount   uint16   `json:"comp_count"`
-	MaxDepth    uint8    `json:"max_depth"`
-	Salience    float32  `json:"salience"`
+	OperatorSpan *[2]int  `json:"operator_span,omitempty"`
+	OperatorGap  []string `json:"operator_gap,omitempty"`
+	OperandGap   []string `json:"operand_gap,omitempty"`
+	HeadSpan     [2]int   `json:"head_span"`
+	HeadKind     string   `json:"head_kind"`
+	Edge         string   `json:"edge,omitempty"`
+	EdgeStart    *int     `json:"edge_start,omitempty"`
+	OperandSpan  *[2]int  `json:"operand_span,omitempty"`
+	OperandTruth string   `json:"operand_truth,omitempty"`
+	Terminated   bool     `json:"terminated,omitempty"`
+	PrimaryComp  string   `json:"primary_comp"`
+	Fragments    []string `json:"fragments"`
+	Truth        string   `json:"truth"`
+	RawSpan      [2]int   `json:"raw_span"`
+	Excerpt      string   `json:"excerpt"`
+	AtomCount    uint16   `json:"atom_count"`
+	CompCount    uint16   `json:"comp_count"`
+	MaxDepth     uint8    `json:"max_depth"`
+	Salience     float32  `json:"salience"`
 }
 
 type FeatureActivation struct {
@@ -111,6 +121,7 @@ type FeatureDelta struct {
 }
 
 type ContrastDiagnosis struct {
+	Incomplete             bool           `json:"incomplete,omitempty"`
 	ContrastExcerpt        string         `json:"contrast_excerpt"`
 	LegacyPVec2xCosineSim  float64        `json:"legacy_pvec2x_cosine_sim"`
 	Semantic64CosineSim    float64        `json:"semantic64_cosine_sim"`
@@ -120,6 +131,10 @@ type ContrastDiagnosis struct {
 }
 
 type BaselineVerdict struct {
+	Surface        string  `json:"surface"`
+	ShadowAction   string  `json:"shadow_action,omitempty"`
+	Evidence       *[2]int `json:"localized_span,omitempty"`
+	Error          string  `json:"error,omitempty"`
 	Alert          bool    `json:"alert"`
 	Review         bool    `json:"review"`
 	Incomplete     bool    `json:"incomplete"`
@@ -134,7 +149,18 @@ type BaselineVerdict struct {
 	HTTPPath       string  `json:"http_path,omitempty"`
 }
 
+// Dump offsets are relative to this one field. Wire is supplied only
+// for an exact, contiguous interval in the request.
+type FieldCoordinates struct {
+	Index      int     `json:"index"`
+	Location   string  `json:"location"`
+	Wire       *[2]int `json:"wire_span,omitempty"`
+	Attributed bool    `json:"attributed"`
+}
+
 type MorphemeSummary struct {
+	Field             *FieldCoordinates   `json:"field,omitempty"`
+	OverflowFields    int                 `json:"overflow_fields,omitempty"`
 	Mode              string              `json:"mode"`
 	DerivedChanged    bool                `json:"derived_changed"`
 	StatusIncomplete  bool                `json:"status_incomplete"`
@@ -189,97 +215,105 @@ func parseInputMode(s string) (morpheme.InputMode, string) {
 	}
 }
 
-// RunTriage executes full baseline + streaming morpheme inspection and computes
-// the deterministic 4-step governance recommendation.
-func RunTriage(c CaseInput) TriageReport {
-	mMode, normMode := parseInputMode(c.Mode)
-	rawBytes := []byte(c.Input)
-
+func payloadBaseline(raw []byte) BaselineVerdict {
+	base := BaselineVerdict{Surface: "payload"}
 	det, err := secvec.DefaultPayloadModel()
 	if err != nil {
-		panic(fmt.Sprintf("secvec: load DefaultPayloadModel: %v", err))
+		base.Incomplete, base.Review, base.Error = true, true, err.Error()
+		return base
 	}
+	res, err := det.DetectPayload(raw)
+	if err != nil {
+		base.Incomplete, base.Review, base.Error = true, true, err.Error()
+		return base
+	}
+	base.Alert, base.Review, base.Incomplete = res.Alert, res.Review, res.Incomplete
+	base.Risk, base.Family, base.Source = res.Risk, res.Family, string(res.Source)
+	base.PredictedClass, base.ModelIsAttack, base.Confidence = res.Prediction.Label, res.Prediction.IsAttack, res.Prediction.Confidence
+	if res.Evidence.Localized {
+		base.Evidence = &[2]int{res.Evidence.ByteStart, res.Evidence.ByteEnd}
+	}
+	return base
+}
+
+// RunTriage compares the detector and the representation for one value.
+// For HTTP, the attributed field wins. With no attribution we display
+// the largest local island, explicitly marked as an unbound diagnostic.
+func RunTriage(c CaseInput) TriageReport {
+	mode, name := parseInputMode(c.Mode)
+	raw := []byte(c.Input)
 	ws := morpheme.NewWorkspace()
 	cfg := morpheme.DefaultConfig()
-	cfg.Mode = mMode
-
+	cfg.Mode, cfg.DeclaredOnly = mode, mode != morpheme.ModePayload
 	var base BaselineVerdict
-	if normMode == "http" {
-		fd := secvec.DissectHTTP(rawBytes, nil, secvec.FlowMeta{})
-		ws.Reset(cfg)
-		var maxRisk float32
-		var winRes secvec.PayloadDetection
-		for i, p := range fd.Params {
-			if i > 0 {
-				ws.InsertTransportBoundary()
+	var selected *secvec.MorphemeHTTPField
+	var overflow int
+	if name == "http" {
+		var fields []secvec.MorphemeHTTPField
+		base, fields = httpBaseline(raw)
+		base.HTTPFields = len(fields)
+		line, _, _ := strings.Cut(c.Input, "\n")
+		if req := strings.Fields(line); len(req) >= 2 {
+			base.HTTPMethod = req[0]
+			base.HTTPPath, _, _ = strings.Cut(req[1], "?")
+		}
+		var best float32
+		tmp := morpheme.NewWorkspace()
+		for i := range fields {
+			f := &fields[i]
+			f.ScanInto(tmp, cfg)
+			if tmp.Status.HasOverflow() {
+				overflow++
 			}
-			valBytes := []byte(p.Value)
-			ws.FeedChunk(valBytes)
-			res, _ := det.DetectPayload(valBytes)
-			if res.Alert && (!winRes.Alert || res.Risk >= maxRisk) {
-				winRes = res
-				maxRisk = res.Risk
-			} else if !winRes.Alert && (i == 0 || res.Risk > maxRisk || res.Review) {
-				winRes = res
-				if res.Risk > maxRisk {
-					maxRisk = res.Risk
-				}
+			score := tmp.ProjectVector()[morpheme.DimIslandMaxSalience]
+			if selected == nil || f.Attributed || !selected.Attributed && score > best {
+				ws, tmp = tmp, ws
+				selected, best = f, score
 			}
 		}
-		if len(fd.Params) == 0 {
-			ws.FeedChunk(rawBytes)
-			winRes, _ = det.DetectPayload(rawBytes)
-		}
-		ws.Finish()
-		base = BaselineVerdict{
-			Alert:          winRes.Alert,
-			Review:         winRes.Review,
-			Incomplete:     winRes.Incomplete,
-			Risk:           winRes.Risk,
-			Family:         winRes.Family,
-			Source:         string(winRes.Source),
-			PredictedClass: winRes.Prediction.Label,
-			ModelIsAttack:  winRes.Prediction.IsAttack,
-			Confidence:     winRes.Prediction.Confidence,
-			HTTPFields:     len(fd.Params),
-			HTTPMethod:     fd.Method,
-			HTTPPath:       fd.RawPath,
+		if selected != nil {
+			raw, cfg.Mode = selected.Raw, selected.Mode
+			c.Input = string(raw)
+		} else {
+			raw = nil
+			c.Input = ""
+			ws.Scan(nil, cfg)
 		}
 	} else {
-		ws.Scan(rawBytes, cfg)
-		res, _ := det.DetectPayload(rawBytes)
-		base = BaselineVerdict{
-			Alert:          res.Alert,
-			Review:         res.Review,
-			Incomplete:     res.Incomplete,
-			Risk:           res.Risk,
-			Family:         res.Family,
-			Source:         string(res.Source),
-			PredictedClass: res.Prediction.Label,
-			ModelIsAttack:  res.Prediction.IsAttack,
-			Confidence:     res.Prediction.Confidence,
+		if cfg.DeclaredOnly {
+			f := secvec.MorphemeHTTPField{Raw: raw, Mode: cfg.Mode}
+			f.ScanInto(ws, cfg)
+		} else {
+			ws.Scan(raw, cfg)
+		}
+		base = payloadBaseline(raw)
+		if name != "payload" {
+			base.Surface = "field_proxy"
 		}
 	}
-
-	semVec := ws.ProjectVector()
-	msum := buildMorphemeSummary(ws, semVec, rawBytes, normMode)
-
-	var contrastDiag *ContrastDiagnosis
-	if strings.TrimSpace(c.Contrast) != "" {
-		cd := analyzeContrast(rawBytes, []byte(c.Contrast), cfg, semVec)
-		contrastDiag = &cd
+	vec := ws.ProjectVector()
+	ms := buildMorphemeSummary(ws, vec, raw, name)
+	ms.OverflowFields = overflow
+	if selected != nil {
+		ms.Field = &FieldCoordinates{Index: selected.Index, Location: string(selected.Location), Attributed: selected.Attributed}
+		if s := selected.Wire; s.End > s.Start {
+			ms.Field.Wire = &[2]int{s.Start, s.End}
+		}
 	}
-
-	rec := classifyFourStepRecommendation(c, base, ws, semVec, msum, contrastDiag)
-
-	return TriageReport{
-		ID:             c.ID,
-		Expected:       strings.ToLower(strings.TrimSpace(c.Expected)),
-		Baseline:       base,
-		Morpheme:       msum,
-		Contrast:       contrastDiag,
-		Recommendation: rec,
+	if base.Surface == "field_proxy" && (ms.HasOverflow || ms.OverflowFields > 0) {
+		base.Alert, base.Review, base.Incomplete = false, true, true
+		base.Evidence = nil
 	}
+	var contrast *ContrastDiagnosis
+	if len(raw) > 0 && strings.TrimSpace(c.Contrast) != "" {
+		cd := analyzeContrast(raw, []byte(c.Contrast), cfg, vec)
+		if ws.Status.IsIncomplete() || ws.Status&morpheme.StatusInvalidEncoding != 0 {
+			cd.Incomplete, cd.SeparableInSemantic128 = true, false
+		}
+		contrast = &cd
+	}
+	return TriageReport{ID: c.ID, Expected: strings.ToLower(strings.TrimSpace(c.Expected)), Baseline: base, Morpheme: ms, Contrast: contrast,
+		Recommendation: classifyFourStepRecommendation(c, base, ws, vec, ms, contrast)}
 }
 
 func analyzeContrast(aBytes, bBytes []byte, cfg morpheme.Config, aSem morpheme.Semantic128) ContrastDiagnosis {
@@ -287,7 +321,13 @@ func analyzeContrast(aBytes, bBytes []byte, cfg morpheme.Config, aSem morpheme.S
 	p2B := secvec.EmbedPayload2x(bBytes)
 
 	wsB := morpheme.NewWorkspace()
-	wsB.Scan(bBytes, cfg)
+	if cfg.DeclaredOnly {
+		f := secvec.MorphemeHTTPField{Raw: bBytes, Mode: cfg.Mode}
+		f.ScanInto(wsB, cfg)
+	} else {
+		wsB.Scan(bBytes, cfg)
+	}
+	incomplete := wsB.Status.IsIncomplete() || wsB.Status&morpheme.StatusInvalidEncoding != 0
 	bSem := wsB.ProjectVector()
 
 	cosLegacy := cosineSimSlice(p2A[:], p2B[:])
@@ -320,7 +360,8 @@ func analyzeContrast(aBytes, bBytes []byte, cfg morpheme.Config, aSem morpheme.S
 		LegacyPVec2xCosineSim:  cosLegacy,
 		Semantic64CosineSim:    cosSem64,
 		Semantic128CosineSim:   cosSem128,
-		SeparableInSemantic128: cosSem128 < 0.90,
+		Incomplete:             incomplete,
+		SeparableInSemantic128: !incomplete && cosSem128 < 0.90,
 		TopSeparatingCoords:    deltas,
 	}
 }
@@ -352,6 +393,21 @@ func classifyFourStepRecommendation(
 		}
 	}
 
+	if base.Incomplete || base.Error != "" || msum.HasOverflow || msum.OverflowFields > 0 {
+		return TriageRecommendation{OutcomeType: "REVIEW", Step: Step2ExtendMorphemeReduction,
+			Summary:     "覆盖不完整或语素资源超限，保留复核状态，不能自动放行或阻断。",
+			RootCauses:  []string{fmt.Sprintf("检测覆盖不完整=%t，当前值超限=%t，超限字段数=%d", base.Incomplete, msum.HasOverflow, msum.OverflowFields)},
+			NextActions: []string{"核对报文覆盖、解码视图和有界归约栈，补齐相邻正常样本后复验。"},
+			Guardrails:  []string{"保留原始标签与分母，复核不得折算成命中。"}}
+	}
+	if msum.Mode == "http" && msum.Field == nil {
+		if base.Surface == "field_proxy" {
+			outcome = "EXPLORATORY"
+		}
+		return TriageRecommendation{OutcomeType: outcome, Step: Step4RequireURLHTTPContextAbstain,
+			Summary:    "请求没有可独立定位的用户参数。请核对路由、字段角色和协议解析状态。",
+			Guardrails: []string{"不能将协议头或整个报文当作单个用户值补扫。"}}
+	}
 	// Gather key structural witnesses from Semantic128 & Workspace
 	hasBreakout := semVec[48] > 0 || semVec[50] > 0 || semVec[52] > 0 || semVec[53] > 0 // left_open, isolated_pred, detached_attr, unmatched_delim
 	hasSmugglingBound := semVec[18] > 0 || semVec[20] > 0 || semVec[24] > 0 || semVec[27] > 0 || semVec[28] > 0 || semVec[14] > 0 || semVec[15] > 0
@@ -365,7 +421,7 @@ func classifyFourStepRecommendation(
 	// 2) Clean file path / host:port / filename without "../" traversal or NUL/control smuggling (e.g. "/var/log/nginx/access.log", "127.0.0.1:8080", "image_001.png")
 	isContextDependentScalarOrPath := isInherentContextAmbiguousInput(c.Input, ws, hasBreakout, hasSmugglingBound, hasExecStructure, hasTautology)
 
-	if outcome == "PASS" && !isContextDependentScalarOrPath {
+	if outcome == "PASS" && (!isContextDependentScalarOrPath || msum.Mode == "http") {
 		return TriageRecommendation{
 			OutcomeType: outcome,
 			Step:        Step1AlignedNoAction,
@@ -377,7 +433,7 @@ func classifyFourStepRecommendation(
 	}
 
 	// ---- Branch: Step 4 (Requires URL / HTTP Context or Abstain) ----
-	if isContextDependentScalarOrPath && msum.Mode != "http" {
+	if isContextDependentScalarOrPath {
 		reasons := []string{
 			"单载荷属于无引号逃逸、无畸形编码边界、无复合注入链的孤立词元 / 纯路径 / 地址字面量。",
 			"仅凭单段字节流在形式语言上无法区分业务合法参数与探针（脱离路由与字段角色强判必然造成业务误报）。",
@@ -404,7 +460,23 @@ func classifyFourStepRecommendation(
 		}
 	}
 
+	// A partial view can produce a low cosine for reasons unrelated to
+	// the distinction between the two labels.
+	if contrast != nil && contrast.Incomplete {
+		return TriageRecommendation{OutcomeType: outcome, Step: Step2ExtendMorphemeReduction,
+			Summary:     "至少一侧的语素视图不完整或编码无效，无法判断对照是否可分。",
+			NextActions: []string{"检查原始字节、解码来源和资源上限后重新分诊。"},
+			Guardrails:  []string{"不使用不完整对照的余弦相似度指导校准或训练。"}}
+	}
+
 	// ---- Check Contrast Separability (Step 2 vs Step 3) ----
+	if contrast != nil && contrast.SeparableInSemantic128 && (outcome == "FN" || outcome == "FP") {
+		return TriageRecommendation{OutcomeType: outcome, Step: Step3CalibrateOrTrainModel,
+			Summary:     "局部表征已经可分。先检查字段选择、特征投影和裁决，再使用授权训练分区做对照校准。",
+			RootCauses:  []string{fmt.Sprintf("Semantic128 余弦相似度为 %.4f，低于分诊界线 0.90。", contrast.Semantic128CosineSim)},
+			NextActions: []string{"核对最小编辑对照和字段角色，将同一模板限定在同一训练分区。"},
+			Guardrails:  []string{"禁止将评估样本、分数或标签用于训练和调阈值，不补单例规则。"}}
+	}
 	if contrast != nil && !contrast.SeparableInSemantic128 {
 		return TriageRecommendation{
 			OutcomeType: outcome,
@@ -652,7 +724,9 @@ func buildMorphemeSummary(ws *morpheme.Workspace, vec morpheme.Semantic128, raw 
 
 	islDumps := make([]IslandDump, 0, len(islands))
 	for _, isl := range islands {
-		islDumps = append(islDumps, IslandDump{
+		d := IslandDump{
+			HeadKind:    compositeKindName(isl.Head.Kind),
+			HeadSpan:    [2]int{int(isl.Head.RawStart), int(isl.Head.RawEnd)},
 			PrimaryComp: compositeKindName(isl.PrimaryComp),
 			Fragments:   fragmentMaskNames(isl.FragMask),
 			Truth:       truthName(isl.Truth),
@@ -662,7 +736,22 @@ func buildMorphemeSummary(ws *morpheme.Workspace, vec morpheme.Semantic128, raw 
 			CompCount:   isl.CompCount,
 			MaxDepth:    isl.MaxDepth,
 			Salience:    isl.Salience,
-		})
+		}
+		if b := isl.Binding; b.OperandEnd > b.OperandStart {
+			d.OperandSpan = &[2]int{int(b.OperandStart), int(b.OperandEnd)}
+			d.OperandTruth = truthName(b.OperandTruth)
+			if b.OperatorEnd > b.OperatorStart {
+				d.OperatorSpan = &[2]int{int(b.OperatorStart), int(b.OperatorEnd)}
+				d.OperatorGap = boundaryKindNames(b.OperatorGap)
+				d.OperandGap = boundaryKindNames(b.OperandGap)
+			}
+			d.Terminated = b.Terminated
+			if b.Edge != morpheme.AtomNone {
+				start := int(b.EdgeStart)
+				d.Edge, d.EdgeStart = atomKindName(b.Edge), &start
+			}
+		}
+		islDumps = append(islDumps, d)
 	}
 
 	names := morpheme.FeatureNames128()
@@ -761,7 +850,23 @@ func printHumanReport(w io.Writer, rep TriageReport) {
 	fmt.Fprintf(w, " Mode     : %s | Expected: %s | Outcome: %s\n",
 		rep.Morpheme.Mode, nonEmpty(rep.Expected, "(exploratory)"), rep.Recommendation.OutcomeType)
 	fmt.Fprintf(w, "========================================================================\n")
-	fmt.Fprintf(w, "[1] Baseline (B0) Verdict:\n")
+	fmt.Fprintf(w, "[1] Baseline (B0) Verdict (%s)\n", rep.Baseline.Surface)
+	if rep.Baseline.Error != "" {
+		fmt.Fprintf(w, "    Error %s\n", rep.Baseline.Error)
+	}
+	if rep.Baseline.ShadowAction != "" {
+		fmt.Fprintf(w, "    HTTP shadow %s\n", rep.Baseline.ShadowAction)
+	}
+	if e := rep.Baseline.Evidence; e != nil {
+		fmt.Fprintf(w, "    Localized [%d,%d)\n", e[0], e[1])
+	}
+	if f := rep.Morpheme.Field; f != nil {
+		fmt.Fprintf(w, "    Field #%d %s, attributed=%t, excerpt offsets relative to field", f.Index, f.Location, f.Attributed)
+		if s := f.Wire; s != nil {
+			fmt.Fprintf(w, ", wire [%d,%d)", s[0], s[1])
+		}
+		fmt.Fprintln(w)
+	}
 	fmt.Fprintf(w, "    Alert=%v | Review=%v | Risk=%.4f | Family=%s | Source=%s | Pred=%s (conf=%.3f)\n",
 		rep.Baseline.Alert, rep.Baseline.Review, rep.Baseline.Risk,
 		nonEmpty(rep.Baseline.Family, "-"), nonEmpty(rep.Baseline.Source, "-"),
@@ -794,6 +899,19 @@ func printHumanReport(w io.Writer, rep TriageReport) {
 			fmt.Fprintf(w, "      - [%d:%d] %s (%s) truth=%s rel=%s depth=%d excerpt=%q\n",
 				c.RawSpan[0], c.RawSpan[1], c.Kind, c.Fragment, c.Truth, c.ValRel, c.Depth, c.Excerpt)
 		}
+	}
+	for _, i := range rep.Morpheme.Islands {
+		fmt.Fprintf(w, "    Island %s [%d,%d) truth=%s", i.HeadKind, i.HeadSpan[0], i.HeadSpan[1], i.Truth)
+		if i.EdgeStart != nil {
+			fmt.Fprintf(w, " edge=%s@%d", i.Edge, *i.EdgeStart)
+		}
+		if s := i.OperatorSpan; s != nil {
+			fmt.Fprintf(w, " operator=[%d,%d) gaps=%v/%v", s[0], s[1], i.OperatorGap, i.OperandGap)
+		}
+		if s := i.OperandSpan; s != nil {
+			fmt.Fprintf(w, " operand=[%d,%d) truth=%s terminated=%t", s[0], s[1], i.OperandTruth, i.Terminated)
+		}
+		fmt.Fprintln(w)
 	}
 	if len(rep.Morpheme.TopSemanticCoords) > 0 {
 		fmt.Fprintf(w, "    Top White-Box Semantic128 Activations:\n")
@@ -1167,7 +1285,7 @@ func main() {
 		jsonlFlag    = flag.String("jsonl", "", "Path to JSONL batch file of {id, mode, expected, input, contrast}")
 		modeFlag     = flag.String("mode", "payload", "Input framing mode: payload | query | form | json | http")
 		expectedFlag = flag.String("expected", "", "Expected ground-truth label: attack | benign")
-		contrastFlag = flag.String("contrast", "", "Optional minimal-edit opposite-class counterpart string")
+		contrastFlag = flag.String("contrast", "", "Minimal-edit contrast for the selected field (field value, not a request)")
 		jsonFlag     = flag.Bool("json", false, "Emit structured JSON report")
 	)
 	flag.Parse()
