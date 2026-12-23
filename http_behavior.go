@@ -426,6 +426,8 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		p, tr = escapedJSONProof(raw), ragel.TrackDecoded
 	}
 	switch p.family {
+	case ClassSQLi:
+		return HTTPBehaviorSQL, tr
 	case ClassCMDi:
 		return HTTPBehaviorCommand, tr
 	case ClassXSS:
@@ -450,7 +452,25 @@ func escapedJSONProof(raw []byte) scalarProof {
 	if completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "inline_process"}
 	}
-	return proveScalar(b)
+	if p := proveScalar(b); p.family != "" {
+		return p
+	}
+	// JSON strings can carry literal hex escapes. Interpret at most
+	// one such layer and only for a complete positive grammar.
+	hiddenKeyword := false
+	if bytes.IndexByte(b, '\\') >= 0 {
+		p := trimScalar(b)
+		startsWithEscape := len(p) > 0 && p[0] == '\\'
+		n := foldUnicodeHexEscapes(p, p)
+		// Only an altered first token can establish an obscured
+		// statement. Escapes confined to a column name do not.
+		hiddenKeyword = startsWithEscape && n < len(p) && isASCIIAlphaByte(p[0])
+		b = p[:n]
+	}
+	if transportedSQL(b, hiddenKeyword) {
+		return scalarProof{ClassSQLi, "sql_fragment"}
+	}
+	return scalarProof{}
 }
 
 // Shared by complete scalar productions. A filename, a fragment from an
@@ -518,6 +538,14 @@ func fieldBehavior(sc *ragel.Scratch, e *payloadRulesEngine, v *PVec2x, tr ragel
 		return HTTPBehaviorSQL
 	}
 	if loc == LocPath && has('+') && flag(f.pathProjection) {
+		return HTTPBehaviorSQL
+	}
+	// A completed statement is not a partial lexical signal. Its
+	// prefix and suffix have already been bounded on the same track.
+	if scalar && flag(f.sqlFragment) && (n > 2048 || loc == LocHeader || container == httpMultipart) &&
+		loc != LocPath && meta.component == httpValueOnly && !meta.filename && !meta.fileContent &&
+		!meta.truncated && !meta.conflict && !meta.broken && !meta.overflow && meta.invalidEscapes == 0 &&
+		sc.TrackTotalFenceToggles(tr) == 0 && behaviorScalar(v) && !flag(f.leadingComment) {
 		return HTTPBehaviorSQL
 	}
 	// Weak lexical signals are common in embedded documents. Restrict

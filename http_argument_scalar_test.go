@@ -105,3 +105,29 @@ func TestIsolatedBrowserPair(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLWholeTransport(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"item'; SELECT qty FROM ledger --", strings.Repeat("x", 3300) + "' OR 12=13--"} {
+		for i, b := range scalarRequests(s) {
+			r, err := d.DetectInto(b, cfg, nil, w)
+			if err != nil || !r.Alert {
+				t.Errorf("mode %d len %d evidence=%+v err=%v", i, len(s), r.Evidence, err)
+			}
+		}
+	}
+	for _, s := range []string{`12\tand\t7=8`, `-35\tor\t45<>47`, `12 \\x61nd 3=4`} {
+		if got := escapedJSONProof([]byte(s)); got.family != ClassSQLi {
+			t.Errorf("no complete relation %q", s)
+		}
+	}
+	for _, s := range []string{`12\tand\t7=`, `report\t12 and 7=8`, `SELECT \\x63\\x61\\x74 FROM inventory`, `12\tand\t7=8\u`} {
+		if got := escapedJSONProof([]byte(s)); got.family != "" {
+			t.Errorf("unbound relation %q", s)
+		}
+	}
+}

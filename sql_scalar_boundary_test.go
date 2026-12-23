@@ -73,3 +73,32 @@ func TestSQLSyntaxFoldBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLInterruptedStatement(t *testing.T) {
+	for _, row := range []struct {
+		s    string
+		want bool
+	}{
+		{"code' --", true}, {"code') --", true}, {"code' /*", true},
+		{"code' -- next", false}, {"name's file --", false}, {"'label' --", false},
+		{"id'; SELECT qty FROM inventory --", true},
+		{"id'; SELECT sum(qty) FROM inventory --", true},
+		{"id'; SELECT (qty FROM inventory --", false},
+		{"id'; SELECT qty FROM 'inventory --", false},
+		{"id'; SELECT --", false}, {"id'; SELECTOR name --", false},
+		{"id'; see details --", false}, {"id'; SELECT qty FROM inventory", false},
+		{"' SELECT qty FROM inventory --", false},
+		{"SELECT qty FROM inventory", false}, {"-9 and 23<>8", true}, {"-9<>8", false},
+		{"7 ORDER BY IF(4>3,8,9) --", true}, {"ORDER BY IF(4>3,8,9)", false},
+		{"7 ORDER BY IF(4>3,8,9)", false}, {"7 ORDER BY IF(4>3,8) --", false},
+	} {
+		if got := transportedSQL([]byte(row.s), false); got != row.want {
+			t.Errorf("%q got %t", row.s, got)
+		}
+	}
+	for _, s := range []string{"Select item From ledger", "SELECT aBcD FROM tEsT", "sElEcT item FROM ledger", "sElEcT item FrOm"} {
+		if mixedQuery([]byte(s)) {
+			t.Errorf("partial casing evidence in %q", s)
+		}
+	}
+}
