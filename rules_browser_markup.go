@@ -8,6 +8,7 @@ type browserTag struct {
 	event                                           []byte
 	openValue, selfClosing, pendingTag              bool
 	disabled, autofocus, ambiguousEvent             bool
+	frameIneligible                                 bool
 }
 
 func takeBrowserName(b []byte) ([]byte, []byte) {
@@ -65,6 +66,9 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 		}
 		b = next
 		next = browserSpace(next)
+		if eqFoldASCII(t.name, "iframe") && (eqFoldASCII(k, "srcdoc") || eqFoldASCII(k, "hidden") || eqFoldASCII(k, "inert")) {
+			t.frameIneligible = true
+		}
 		if len(next) == 0 || next[0] != '=' {
 			// A bare sandbox is an explicit empty permission set.
 			// Keep it distinct from an absent policy.
@@ -133,6 +137,8 @@ func readBrowserTag(b []byte) (t browserTag, rest []byte, ok bool) {
 			prior, t.policy = t.policy, val
 		case eqFoldASCII(k, "style"):
 			prior, t.style = t.style, val
+		case eqFoldASCII(t.name, "iframe") && (eqFoldASCII(k, "width") || eqFoldASCII(k, "height")):
+			t.frameIneligible = t.frameIneligible || !frameExtent(val)
 		case eqFoldASCII(k, "codebase") && eqFoldASCII(t.name, "object"), eqFoldASCII(k, "content") && eqFoldASCII(t.name, "meta"),
 			eqFoldASCII(k, "href") && (eqFoldASCII(t.name, "base") || eqFoldASCII(t.name, "a") || eqFoldASCII(t.name, "link")),
 			eqFoldASCII(k, "action") && eqFoldASCII(t.name, "form"), eqFoldASCII(k, "formaction") && eqFoldASCII(t.name, "button"),
@@ -354,6 +360,9 @@ func browserFragment(b []byte) string {
 	}
 	if chain := nestedBrowserTag(t, tail); chain != "" {
 		return chain
+	}
+	if len(t.style) != 0 && transparentFrame(t, tail) {
+		return "transparent_frame_overlay"
 	}
 	if len(t.dest) > 0 {
 		if sliceHasPrefixASCII(t.dest, "intent://") && hasSuffixFoldASCII(t.dest, ";end") {

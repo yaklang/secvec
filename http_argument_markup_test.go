@@ -270,3 +270,25 @@ func TestLegacyMediaOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestTransparentFrameFieldEvidence(t *testing.T) {
+	d, cfg := businessWorker(t)
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	const layout = "position:fixed;opacity:0;inset:0"
+	for _, tc := range []struct {
+		style string
+		want  bool
+	}{
+		{layout, true},
+		{layout + ";pointer-events:none", false},
+		{"opacity:0", false},
+	} {
+		for i, req := range scalarRequests("<iframe style='" + tc.style + "' src='/preview'></iframe>")[:4] {
+			r, shadow, err := d.ShadowInto(req, cfg, nil, &w, HTTPShadowOptions{Input: HTTPInputComplete})
+			if err != nil || (r.Evidence.Kind == HTTPBehaviorActiveMarkup) != tc.want || tc.want && (!r.Alert || shadow.WouldBlock()) {
+				t.Errorf("mode %d %q alert=%t evidence=%+v shadow=%s err=%v", i, tc.style, r.Alert, r.Evidence, shadow.Action, err)
+			}
+		}
+	}
+}
