@@ -898,3 +898,20 @@ func TestMorphemeIndexedRewritePayload(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeAnnotatedOperation(t *testing.T) {
+	var o islandObserver
+	for _, input := range []string{"echo ready # note", "printf 17 # label31", "echo ready # status recorded", "echo\tready\t#\tentry"} {
+		w := o.read([]byte(input), morpheme.ModePayload)
+		d := (*familyTrace)(nil).dispatchDecision(w)
+		if !d.recover || !d.contextual || d.family != ClassCMDi || d.start != 0 || int(d.end+1) != strings.IndexByte(input, '#') {
+			t.Errorf("display operation for %q = %+v", input, d)
+		}
+	}
+	for _, text := range []string{"Echo Dot # item", "label ready # note", "echo ready", "echo # note", "printf 17 #", "echo ready# note", "echo ready #tag", "echo ready /* note */", "the echo ready # note", "echo ready # note\nmore", "echo ready # tag | alias", "echo ready # a.b", "echo ready # x # y", "echo ready # \u200bnote"} {
+		w := o.read([]byte(text), morpheme.ModePayload)
+		if d := (*familyTrace)(nil).dispatchDecision(w); d.recover {
+			t.Errorf("unbound output for %q = %+v", text, d)
+		}
+	}
+}

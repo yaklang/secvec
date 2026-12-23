@@ -66,6 +66,10 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	// delimiter count never establishes a binding or a classification.
 	g.dispatch = g.dispatch || attachedShape(st.RawTrim, st.RawByteMask) ||
 		st.HasDecoded && attachedShape(st.NormTrim, st.NormByteMask)
+	// The survey only admits a possible terminal annotation. Both
+	// word ownership and a horizontal separator must be verified later.
+	g.dispatch = g.dispatch || mask&(1<<'#') != 0 && st.Spaces+st.NormSpaces >= 2 &&
+		mask&(1<<'\r'|1<<'\n') == 0 && st.RawMaxBracketNest == 0
 	g.method = g.method || memberCallShape(st.RawTrim, st.RawByteMask) ||
 		st.HasDecoded && memberCallShape(st.NormTrim, st.NormByteMask)
 	// A whole-field conditional call contains exactly one quote edge

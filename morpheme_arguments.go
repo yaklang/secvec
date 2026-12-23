@@ -117,6 +117,14 @@ func applicationRole(l *morpheme.ArgumentList) dispatchRole {
 			return noDispatch
 		}
 	}
+	// A terminal annotation can corroborate a complete display
+	// operation. A fragment attached to a label or a directive without
+	// an operand does not supply an operation. Preserve case here.
+	if n == 3 && !l.Interrupted && a[2].Kind == morpheme.WordAnnotation &&
+		head.Kind == morpheme.WordSymbol && (head.Is("echo") || head.Is("printf")) &&
+		(a[1].Kind == morpheme.WordSymbol || a[1].Kind == morpheme.WordNumber) {
+		return controlledInvocation
+	}
 	if controlledScalar(a) {
 		return controlledInvocation
 	}
@@ -180,7 +188,12 @@ func (trace *familyTrace) dispatchDecision(w *morpheme.Workspace) (d islandDecis
 		x := dispatchFeatures(w, &v)
 		if label, p := trace.inferProjected(&x, dispatchWeights[:]); label == ClassCMDi && p > .5 {
 			a := l.Words()
-			return islandDecision{start: a[0].RawStart, end: a[len(a)-1].RawEnd, decoded: l.View != morpheme.ViewRaw,
+			end := a[len(a)-1].RawEnd
+			if a[len(a)-1].Kind == morpheme.WordAnnotation {
+				// The suffix is contextual. Localize only the invocation.
+				end = a[len(a)-2].RawEnd
+			}
+			return islandDecision{start: a[0].RawStart, end: end, decoded: l.View != morpheme.ViewRaw,
 				recover: true, contextual: true, family: label, strength: p}
 		}
 	}

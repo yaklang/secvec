@@ -1032,3 +1032,37 @@ func TestMorphemeMessageAttribution(t *testing.T) {
 		}
 	}
 }
+
+func TestAnnotatedOperationFieldScope(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const op = "printf 17"
+	for _, mode := range []string{"query", "form", "http", "json"} {
+		b, field := islandRequest(t, mode, op+" # batch")
+		_, sh, r, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+		at := bytes.Index(b, field)
+		if err != nil || !r.Alert || r.Family != ClassCMDi || sh.WouldBlock() || !r.Coverage.Complete ||
+			r.Uncertainty&RequiresFieldContext == 0 || !r.Evidence.Localized || r.Evidence.Start != at || r.Evidence.End != at+len(op) {
+			t.Errorf("%s %s %s alert=%t block=%t context=%v range=%d-%d want=%d-%d err=%v", mode, r.Attribution, r.Family, r.Alert, sh.WouldBlock(), r.Uncertainty, r.Evidence.Start, r.Evidence.End, at, at+len(op), err)
+		}
+		for _, s := range []string{"order 17 # batch", "Echo Dot # black", "printf 17#batch", "version 1.2 # changelog", "printf # item", "printf 17 # "} {
+			b, _ = islandRequest(t, mode, s)
+			h, sh, _, err := d.ShadowResultInto(b, cfg, nil, w, HTTPInputComplete)
+			if err != nil || h.Attribution.Source == HTTPAlertMorpheme || sh.WouldBlock() {
+				t.Errorf("%s detached annotation %q", mode, s)
+			}
+		}
+	}
+	for _, s := range []string{
+		"GET /?operation=printf+17&note=%23+batch HTTP/1.1\r\nHost: example.test\r\n\r\n",
+		"GET / HTTP/1.1\r\nHost: example.test\r\nUser-Agent: printf 17 # batch\r\n\r\n",
+	} {
+		h, sh, _, err := d.ShadowResultInto([]byte(s), cfg, nil, w, HTTPInputComplete)
+		if err != nil || h.Attribution.Source == HTTPAlertMorpheme || sh.WouldBlock() {
+			t.Error("operation across parameter or protocol boundary")
+		}
+	}
+}

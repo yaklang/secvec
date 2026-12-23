@@ -17,6 +17,7 @@ const (
 	WordOctets
 	WordExpansionOpen
 	WordExpansionClose
+	WordAnnotation // a spaced, single-line suffix including its marker
 )
 
 // ArgumentWord is one complete terminal group. Names are checked
@@ -80,6 +81,25 @@ func argumentBoundary(a Atom) bool {
 	return false
 }
 
+// A possible trailing annotation needs its own spaced separator and a
+// closed text suffix. Never let a fragment, an embedded operator or a
+// second line turn an incomplete application into a complete one.
+func annotationTail(a []Atom, b []BoundaryEvidence, i int) bool {
+	const prefix = RolePrefixOp | RoleSeparator
+	if i < 2 || i+1 >= len(a) || a[i].Kind != AtomCommentBoundary ||
+		a[i].Roles&prefix != prefix || a[i].Roles&RoleSuffixOp != 0 ||
+		b[i].KindMask&BoundWhitespace == 0 {
+		return false
+	}
+	for j := i + 1; j < len(a); j++ {
+		if b[j].KindMask&BoundWhitespace == 0 || b[j].KindMask&BoundCommentCandidate != 0 ||
+			!a[j].IsIdentifierLike() && a[j].Kind != AtomInteger || a[j].Roles&RoleVarSigil != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // Reduce an intact typed ring at field close. No retained prefix or
 // suffix is substituted for the whole expression. The operand stack
 // and the symbol table never outlive the current field.
@@ -99,11 +119,18 @@ func (ln *laneState) finishArguments() {
 	}
 	list.View = ln.lexer.view
 	list.Interrupted = false
-	const broken = BoundCommentCandidate | BoundDocRegion | BoundUnparseable | BoundLineBreak | BoundHTTPField | BoundTruncation
+	const broken = BoundDocRegion | BoundUnparseable | BoundLineBreak | BoundHTTPField | BoundTruncation
+	annotation := n
 	for i, t := range a {
 		if t.FieldID != 0 || t.Flags&AtomFlagComplete == 0 || b[i].KindMask&broken != 0 ||
 			t.Transform&(TransformHypothesis|TransformHTMLEntity|TransformNested) != 0 {
 			return
+		}
+		if b[i].KindMask&BoundCommentCandidate != 0 {
+			if annotation != n || !annotationTail(a, b, i) {
+				return
+			}
+			annotation = i
 		}
 		list.Interrupted = list.Interrupted || t.Transform&TransformControl != 0
 	}
@@ -121,6 +148,10 @@ func (ln *laneState) finishArguments() {
 			return
 		}
 		switch {
+		case i == annotation:
+			v.Kind = WordAnnotation
+			v.Components = uint8(n - i - 1)
+			i = n
 		case enclosed && i == 1:
 			v.Kind = WordExpansionOpen
 			i++

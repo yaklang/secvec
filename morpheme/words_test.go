@@ -103,3 +103,34 @@ func TestAttachedArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestTerminalAnnotation(t *testing.T) {
+	w := NewWorkspace()
+	for _, text := range []string{"show token # note", "show 42  #  generated text", "show\tname\t#\tlabel3"} {
+		for i := 0; i <= len(text); i++ {
+			w.Reset(DefaultConfig())
+			w.FeedChunk([]byte(text[:i]))
+			w.FeedChunk([]byte(text[i:]))
+			w.Finish()
+			l := w.EffectiveArguments()
+			if l == nil || len(l.Words()) != 3 || l.Words()[2].Kind != WordAnnotation ||
+				l.Words()[2].Components == 0 || text[l.Words()[2].RawStart] != '#' || int(l.Words()[2].RawEnd) != len(text) {
+				t.Fatalf("lost standalone annotation for %q at %d", text, i)
+			}
+		}
+	}
+	for _, text := range []string{"show token# note", "show token #note", "show token -- note", "show token // note", "show token #", "show token # note # line", "show token # word; other", "show token # note\nnext", "show token # /path", "show token # line\rword"} {
+		w.Scan([]byte(text), DefaultConfig())
+		if l := w.EffectiveArguments(); l != nil && l.Words()[len(l.Words())-1].Kind == WordAnnotation {
+			t.Errorf("accepted annotation for %q", text)
+		}
+	}
+	w.Reset(DefaultConfig())
+	w.FeedChunk([]byte("show token"))
+	w.InsertTransportBoundary()
+	w.FeedChunk([]byte(" # note"))
+	w.Finish()
+	if w.EffectiveArguments() != nil {
+		t.Fatal("annotation borrowed from another field")
+	}
+}
