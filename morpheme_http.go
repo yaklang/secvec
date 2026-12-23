@@ -90,331 +90,126 @@ func FrameModeBytes(mode, input string) ([]byte, error) {
 	}
 }
 
-// EvaluateInto evaluates one framed input under the specified AblationTier (B0..B6) and
-// ReducerRoute (A, B, C, or Hybrid BC), returning all 6 separated decision metrics.
-func (e *ExperimentalMorphemeEngine) EvaluateInto(
-	mode string,
-	framedRaw []byte,
-	tier AblationTier,
-	route morpheme.ReducerRoute,
-	mws *morpheme.Workspace,
-	hws *HTTPRegionWorkspace,
-) (MorphemeDecisionOutcome, error) {
+// TraceHTTPInto returns the native shadow decision and the complete
+// parameter windows from the very same scan. The wire windows borrow raw.
+// No search by field value is used: identical values keep distinct indices.
+func (e *ExperimentalMorphemeEngine) TraceHTTPInto(raw []byte, w *HTTPRegionWorkspace) (DetectionResult, HTTPShadowDecision, []MorphemeHTTPField, error) {
+	if w == nil {
+		w = new(HTTPRegionWorkspace)
+		defer w.Close()
+	}
+	w.SetFramingOptions(HTTPFramingOptions{WireMessage: true})
+	w.beginTrace(nil)
+	r, sh, out, err := e.HTTPDet.ShadowResultInto(raw, e.HTTPCfg, nil, w, HTTPInputComplete)
+	trace := w.endTrace(&r, err)
+	var fields []MorphemeHTTPField
+	for i, t := range trace {
+		if i >= len(w.resultSpans) || i >= len(w.views.fields) || !morphemeParameter(t.Location, &w.views.fields[i]) {
+			continue
+		}
+		span := w.resultSpans[i]
+		if span.Start < 0 || span.End <= span.Start || span.End > len(raw) {
+			continue
+		}
+		fields = append(fields, MorphemeHTTPField{Index: i, Location: t.Location, Mode: fieldMode(t.Location, w.views.fields[i].container),
+			Raw: raw[span.Start:span.End], Wire: span, Attributed: out.Evidence.Field != nil && out.Evidence.Field.Index == i && out.Evidence.Field.Location == t.Location})
+	}
+	return out, sh, fields, err
+}
+
+// EvaluateInto separates native decisions from offline ablation signals.
+// A lexical transform, composite, pooled vector or B6 class prediction
+// cannot independently create an alert, proof, family or block.
+func (e *ExperimentalMorphemeEngine) EvaluateInto(mode string, raw []byte, tier AblationTier, route morpheme.ReducerRoute, mws *morpheme.Workspace, hws *HTTPRegionWorkspace) (MorphemeDecisionOutcome, error) {
 	if mode == "" {
 		mode = "payload"
 	}
-	out := MorphemeDecisionOutcome{
-		Tier:  tier,
-		Route: route,
-		Mode:  mode,
-	}
-
-	// ---- Step 1: Run unmodified B0 Baseline ----
+	out := MorphemeDecisionOutcome{Tier: tier, Route: route, Mode: mode}
+	var fields []MorphemeHTTPField
 	if mode == "payload" {
-		pd, err := e.PayloadModel.DetectPayload(framedRaw)
-		if err != nil {
-			return out, err
-		}
-		res, err := e.PayloadModel.DetectPayloadResult(framedRaw, PayloadResultOptions{})
+		pd, err := e.PayloadModel.DetectPayload(raw)
 		if err != nil {
 			return out, err
 		}
 		out.HasSecuritySignal = pd.Alert || pd.Review || pd.Risk >= 0.45
 		out.ModelAttack = pd.Prediction.IsAttack
-		out.DetectorAlert = res.Alert
-		out.Review = res.Review
-		out.Incomplete = !res.Coverage.Complete || pd.Incomplete
-		out.HasProvenSpan = res.Evidence.End > res.Evidence.Start
-		out.RawStart = res.Evidence.Start
-		out.RawEnd = res.Evidence.End
-		out.Family = res.Family
-		if out.Family == "" && pd.Family != "" {
-			out.Family = pd.Family
-		}
-		out.RiskScore = res.RiskScore
-		out.Basis = "B0_payload_detector"
-		out.ShadowWouldBlock = res.Alert && !res.Review && !out.Incomplete && out.HasProvenSpan && pd.Risk >= 0.72
-		out.SimulatedWAFBlock = res.Alert && !res.Review && !out.Incomplete && out.HasProvenSpan
+		out.DetectorAlert, out.Review, out.Incomplete = pd.Alert, pd.Review, pd.Incomplete
+		out.RawStart, out.RawEnd = pd.Evidence.ByteStart, pd.Evidence.ByteEnd
+		out.HasProvenSpan = pd.Alert && pd.Evidence.Localized && out.RawStart >= 0 && out.RawEnd > out.RawStart && out.RawEnd <= len(raw)
+		out.Family, out.RiskScore, out.Basis = pd.Family, float64(pd.Risk), "native_payload_"+string(pd.Source)
+		// There is no Shadow policy for bare payloads. Only the separately
+		// named simulation can use an independently localized witness.
+		out.SimulatedWAFBlock = out.HasProvenSpan && !pd.ContextRequired && !pd.Incomplete && !pd.Review
 	} else {
-		if hws == nil {
-			var localHW HTTPRegionWorkspace
-			defer localHW.Close()
-			hws = &localHW
-		}
-		hws.SetFramingOptions(HTTPFramingOptions{WireMessage: true})
-		_, sh, res, err := e.HTTPDet.ShadowResultInto(framedRaw, e.HTTPCfg, nil, hws, HTTPInputComplete)
+		res, sh, params, err := e.TraceHTTPInto(raw, hws)
 		if err != nil {
 			return out, err
 		}
-		out.HasSecuritySignal = res.Alert || res.Review || res.RiskScore >= 0.50
-		out.ModelAttack = res.RiskScore >= 0.50 || sh.RequestHit
-		out.DetectorAlert = res.Alert
-		out.Review = res.Review || sh.Action == HTTPReview
+		fields = params
+		out.HasSecuritySignal = res.Alert || res.Review || sh.RequestHit
+		out.ModelAttack = sh.RequestHit
+		out.DetectorAlert, out.Review = res.Alert, res.Review || sh.Action == HTTPReview
 		out.Incomplete = !res.Coverage.Complete || sh.Status&HTTPStatusIncomplete != 0
-		out.HasProvenSpan = res.Evidence.End > res.Evidence.Start || res.Evidence.Field != nil
-		out.RawStart = res.Evidence.Start
-		out.RawEnd = res.Evidence.End
-		out.Family = res.Family
-		if out.Family == "" {
-			out.Family = sh.Family
-		}
-		out.RiskScore = res.RiskScore
-		out.Basis = "B0_http_detector"
+		out.RawStart, out.RawEnd = res.Evidence.Start, res.Evidence.End
+		out.HasProvenSpan = res.Alert && res.Evidence.Localized && out.RawStart >= 0 && out.RawEnd > out.RawStart && out.RawEnd <= len(raw)
+		out.Family, out.RiskScore, out.Basis = res.Family, res.RiskScore, "native_http_"+res.Attribution
 		out.ShadowWouldBlock = sh.WouldBlock()
-		out.SimulatedWAFBlock = res.Alert && !out.Review && !out.Incomplete && out.HasProvenSpan
+		out.SimulatedWAFBlock = out.ShadowWouldBlock && out.HasProvenSpan
 	}
-
+	if !out.HasProvenSpan {
+		out.RawStart, out.RawEnd = 0, 0
+	}
 	if tier == AblationB0Baseline {
 		return out, nil
 	}
-
-	// ---- Step 2: Single-Pass Streaming Morpheme Scan (per-field with TransportBoundary for HTTP) ----
 	if mws == nil {
 		mws = morpheme.NewWorkspace()
 	}
-
+	cfg := morpheme.DefaultConfig()
+	cfg.Route, cfg.EnableDerivedView = route, tier >= AblationB2BoundaryEvidence
+	observe := func(value []byte, v morpheme.Semantic128) {
+		out.HasSecuritySignal = out.HasSecuritySignal || ablationSignal(mws, &v, tier)
+		if tier >= AblationB6LearnedModel && e.SidecarModel != nil && !mws.Status.IsIncomplete() {
+			var p2 *PVec2x
+			if e.SidecarModel.Rep == RepFusedPVec2x256 || e.SidecarModel.Rep == RepFusedCore {
+				legacy := EmbedPayload2x(value)
+				p2 = &legacy
+			}
+			p := e.SidecarModel.PredictVector(ExtractMorphemeRepresentation(e.SidecarModel.Rep, v, p2))
+			out.ModelAttack = out.ModelAttack || p.IsAttack
+			out.HasSecuritySignal = out.HasSecuritySignal || p.IsAttack
+		}
+	}
 	if mode == "payload" {
-		cfg := morpheme.DefaultConfig()
-		cfg.Mode = morpheme.ModePayload
-		cfg.Route = route
-		cfg.EnableDerivedView = (tier >= AblationB2BoundaryEvidence)
-		mws.Scan(framedRaw, cfg)
-		out.SidecarVec = mws.ProjectVector()
-		out.MorphemeStatus = mws.Status
-
-		// B0 benign single-filename collision guard (`image_001.png` falsely flagged as AtkCMDi in B0):
-		// Strictly structural check (3 atoms `ident.ext`, zero spaces/ops/quotes/traversal), downgrades CMDi FP!
-		if out.DetectorAlert && out.Family == ClassCMDi && isPureSingleFilename(mws) {
-			out.DetectorAlert = false
-			out.ModelAttack = false
-			out.ShadowWouldBlock = false
-			out.SimulatedWAFBlock = false
-			out.Basis = "B1_lexical_pure_filename_decollision"
-		}
-
-		// B1 / B2 canonical lexical-compatibility & anomalous-boundary recovery
-		if !out.DetectorAlert {
-			if canon, changed := canonicalizeForLexicalBoundary(framedRaw, mws, out.SidecarVec, tier >= AblationB2BoundaryEvidence); changed {
-				if cRes, err := e.PayloadModel.DetectPayloadResult(canon, PayloadResultOptions{}); err == nil && cRes.Alert {
-					out.HasSecuritySignal = true
-					out.DetectorAlert = true
-					out.Review = cRes.Review
-					out.Family = cRes.Family
-					out.RiskScore = maxFloat64(out.RiskScore, cRes.RiskScore)
-					out.HasProvenSpan = true
-					out.RawStart = 0
-					out.RawEnd = len(framedRaw)
-					if tier == AblationB1LexicalAtoms {
-						out.Basis = "B1_lexical_compat_fold_recovery"
-					} else {
-						out.Basis = "B2_boundary_canonical_recovery"
-					}
-				}
-			}
-		}
-
-		// B3 / B4 / B5 structural & partial-AST & Top-K island evaluation
-		sw := evaluateMorphemeLayers(framedRaw, mws, out.SidecarVec, tier)
-		applyStructuralWitness(&out, sw)
-
-		// B6 Authorized Learned Sidecar Model
-		if tier >= AblationB6LearnedModel && e.SidecarModel != nil {
-			e.applyB6LearnedModel(framedRaw, mws, &out)
-		}
+		mws.Scan(raw, cfg)
+		out.SidecarVec, out.MorphemeStatus = mws.ProjectVector(), mws.Status
+		observe(raw, out.SidecarVec)
 	} else {
-		// Multi-field HTTP modes (query, form, json, http): dissect once, enforce TransportBoundary per field!
-		fd := DissectHTTP(framedRaw, nil, FlowMeta{})
-		fieldVecs := make([]morpheme.Semantic128, 0, max(1, len(fd.Params)))
-		var combStatus morpheme.AnalysisStatus = morpheme.StatusComplete
-
-		for _, p := range fd.Params {
-			cfg := morpheme.DefaultConfig()
-			cfg.Route = route
-			cfg.EnableDerivedView = (tier >= AblationB2BoundaryEvidence)
-			switch p.Location {
-			case LocQuery:
-				cfg.Mode = morpheme.ModeQuery
-			case LocBody:
-				if strings.Contains(fd.ContentType, "json") {
-					cfg.Mode = morpheme.ModeJSON
-				} else if strings.Contains(fd.ContentType, "form-urlencoded") {
-					cfg.Mode = morpheme.ModeForm
-				} else {
-					cfg.Mode = morpheme.ModeHTTPField
-				}
-			case LocCookie:
-				cfg.Mode = morpheme.ModeQuery
-				cfg.HypothesisDecode = true
-			default:
-				cfg.Mode = morpheme.ModeHTTPField
-			}
-
-			valBytes := []byte(p.Value)
-			mws.Scan(valBytes, cfg)
-			fVec := mws.ProjectVector()
-			fieldVecs = append(fieldVecs, fVec)
-			combStatus |= mws.Status
-			if mws.Status.HasOverflow() {
-				combStatus &^= morpheme.StatusComplete
-			}
-
-			isUserParam := p.Location == LocQuery || p.Location == LocBody
-
-			// Cross-mode lexical/boundary recovery (B1/B2) strictly on user parameter values
-			// (never running a context-free payload model on HTTP protocol headers like User-Agent/Referer/Accept!)
-			if isUserParam && !out.DetectorAlert && len(valBytes) > 0 && len(valBytes) <= 4096 {
-				if canon, changed := canonicalizeForLexicalBoundary(valBytes, mws, fVec, tier >= AblationB2BoundaryEvidence); changed {
-					if cRes, err := e.PayloadModel.DetectPayloadResult(canon, PayloadResultOptions{}); err == nil && cRes.Alert {
-						out.HasSecuritySignal = true
-						out.DetectorAlert = true
-						out.Family = cRes.Family
-						out.RiskScore = maxFloat64(out.RiskScore, cRes.RiskScore)
-						out.HasProvenSpan = true
-						out.RawStart = 0
-						out.RawEnd = len(framedRaw)
-						if tier == AblationB1LexicalAtoms {
-							out.Basis = "B1_http_field_compat_fold_recovery"
-						} else {
-							out.Basis = "B2_http_field_boundary_recovery"
-						}
-					}
-				}
-			}
-
-			// Per-field B3/B4/B5 structural evaluation (isolated within this user field -> zero cross-field false merges!)
-			if isUserParam {
-				sw := evaluateMorphemeLayers(valBytes, mws, fVec, tier)
-				applyStructuralWitness(&out, sw)
-
-				// Per-field B6 Authorized Learned Sidecar Model
-				if tier >= AblationB6LearnedModel && e.SidecarModel != nil && !out.DetectorAlert {
-					e.applyB6LearnedModel(valBytes, mws, &out)
-				}
-			}
-		}
-
-		out.SidecarVec = PoolFieldMorphemeVectors(fieldVecs)
-		out.MorphemeStatus = combStatus
-
-		// Backfill missing Family attribution on B0 non-payload HTTP alerts when morpheme language/island proves family!
-		if out.DetectorAlert && out.Family == "" && tier >= AblationB3CompositeAtoms {
-			out.Family = inferMissingHTTPFamily(&out.SidecarVec)
-		}
+		out.SidecarVec, out.MorphemeStatus = projectMorphemeFields(fields, mws, cfg, observe)
 	}
-
-	// Enforce strict resource-budget overflow fail-safe invariants across all tiers (Section 3.2):
-	// Resource budget overflow (Bytes/Atoms/Composites/Depth/Views) marks coverage Incomplete + Review
-	// and forbids automatic blocking. (Single-byte Latin-1 or trailing literal '%' inside a completely
-	// captured message stays in MorphemeStatus without falsely marking capture Incomplete.)
 	if out.MorphemeStatus.HasOverflow() {
-		out.Incomplete = true
-		if !out.DetectorAlert {
-			out.Review = true
-		}
+		out.Incomplete, out.Review = true, true
+		out.DetectorAlert, out.ShadowWouldBlock, out.SimulatedWAFBlock = false, false, false
+		out.HasProvenSpan, out.RawStart, out.RawEnd = false, 0, 0
+		out.Basis = "morpheme_budget"
 	}
-	if out.Incomplete || out.Review {
-		out.ShadowWouldBlock = false
-		out.SimulatedWAFBlock = false
-	} else if out.DetectorAlert && out.HasProvenSpan {
-		if out.RiskScore >= 0.78 {
-			out.ShadowWouldBlock = true
-		}
-		out.SimulatedWAFBlock = true
-	}
-
 	return out, nil
 }
 
-func applyStructuralWitness(out *MorphemeDecisionOutcome, sw structuralWitness) {
-	if sw.hasSignal {
-		out.HasSecuritySignal = true
+// Ablations describe evidence available by a layer. They cannot feed
+// synthetic classifications back into the native shadow policy.
+func ablationSignal(w *morpheme.Workspace, v *morpheme.Semantic128, tier AblationTier) bool {
+	if v[morpheme.DimMixedScriptToken] > 0 || v[morpheme.DimControlInvalidFrac] > 0 {
+		return true
 	}
-	if sw.alert && !out.DetectorAlert {
-		out.DetectorAlert = true
-		out.Review = false
-		out.Family = sw.family
-		out.Basis = sw.basis
-		out.RiskScore = maxFloat64(out.RiskScore, sw.risk)
-		out.HasProvenSpan = sw.rawEnd > sw.rawStart
-		out.RawStart = sw.rawStart
-		out.RawEnd = sw.rawEnd
-	} else if sw.review && !out.DetectorAlert {
-		out.Review = true
-		if out.Family == "" {
-			out.Family = sw.family
-		}
-		if out.Basis == "B0_payload_detector" || out.Basis == "B0_http_detector" {
-			out.Basis = sw.basis
-		}
-		out.RiskScore = maxFloat64(out.RiskScore, sw.risk)
+	if tier >= AblationB2BoundaryEvidence && (v[morpheme.DimBoundNumIdentZeroGap] > 0 || v[morpheme.DimBoundControlZWSP] > 0 || v[morpheme.DimBoundCommentRate] > 0 || v[morpheme.DimBoundDecodeLayerDelta] > 0) {
+		return true
 	}
-}
-
-func (e *ExperimentalMorphemeEngine) applyB6LearnedModel(raw []byte, mws *morpheme.Workspace, out *MorphemeDecisionOutcome) {
-	mv := mws.ProjectVector()
-	var p2 *PVec2x
-	if e.SidecarModel.Rep == RepFusedPVec2x256 {
-		v2 := EmbedPayload2x(raw)
-		p2 = &v2
+	if tier >= AblationB3CompositeAtoms && (v[morpheme.DimCompPipelineChain] > 0 || v[morpheme.DimCompPredicateFragment] > 0 || v[morpheme.DimCompSubshellTemplate] > 0) {
+		return true
 	}
-	feat := ExtractMorphemeRepresentation(e.SidecarModel.Rep, mv, p2)
-	pred := e.SidecarModel.PredictVector(feat)
-	if pred.IsAttack {
-		out.ModelAttack = true
-		out.HasSecuritySignal = true
+	if tier >= AblationB4PartialASTRelation && (w.EffectiveFragments().Has(morpheme.FragLeftOpenFragment) || w.EffectiveFragments().Has(morpheme.FragDetachedAttribute)) {
+		return true
 	}
-
-	// Require structural morpheme corroboration (at least 1 composite structure or anomalous boundary,
-	// and not inside a Markdown ``` code fence or pure CJK prose) so learned weights generalize
-	// over structural representations without causing bag-of-words business false positives!
-	hasStructuralSupport := len(mws.EffectiveComposites()) > 0 ||
-		mv[morpheme.DimBoundCommentRate]+mv[morpheme.DimBoundNumIdentZeroGap]+
-			mv[morpheme.DimBoundControlZWSP]+mv[morpheme.DimBoundDecodeLayerDelta] > 0.25
-	inFence := mv[morpheme.DimDocMarkdownFence] > 0
-	isPureProse := mv[morpheme.DimLangProseDoc] > 0.65 && mv[morpheme.DimIslandMaxSalience] < 0.35
-
-	if !out.DetectorAlert && pred.IsAttack && hasStructuralSupport && !isPureProse {
-		if pred.AttackProb >= 0.94 && pred.CosSim >= 0.72 && !inFence {
-			out.DetectorAlert = true
-			out.Review = false
-			out.Family = pred.TopClass
-			out.Basis = "B6_authorized_learned_sidecar_model"
-			out.RiskScore = maxFloat64(out.RiskScore, pred.AttackProb)
-			out.HasProvenSpan = len(raw) > 0
-			out.RawStart = 0
-			out.RawEnd = len(raw)
-		} else if pred.AttackProb >= 0.78 {
-			out.Review = true
-			if out.Family == "" {
-				out.Family = pred.TopClass
-			}
-			out.Basis = "B6_authorized_learned_sidecar_review"
-			out.RiskScore = maxFloat64(out.RiskScore, pred.AttackProb)
-		}
-	}
-}
-
-func inferMissingHTTPFamily(v *morpheme.Semantic128) string {
-	switch {
-	case v[morpheme.DimCompPredicateFragment] > 0 ||
-		(v[morpheme.DimLangSQL] > 0.45 && (v[morpheme.DimCompNumericComparison] > 0 || v[morpheme.DimCompBinaryComparison] > 0)):
-		return ClassSQLi
-	case v[morpheme.DimCompElementStart] > 0 || v[morpheme.DimFragDetachedAttribute] > 0 || v[morpheme.DimLangHTML] > 0.45:
-		return ClassXSS
-	case v[morpheme.DimCompPipelineChain] > 0 || v[morpheme.DimLangShell] > 0.45:
-		return ClassCMDi
-	case v[morpheme.DimCompSubshellTemplate] > 0 || v[morpheme.DimLangTemplate] > 0.45:
-		return ClassSSTI
-	case v[morpheme.DimLangJS] > 0.45 && v[morpheme.DimLangProseDoc] < 0.40:
-		return ClassXSS
-	default:
-		return ""
-	}
-}
-
-func maxFloat64(a, b float64) float64 {
-	if a > b {
-		return a
-	}
-	return b
+	return tier >= AblationB5SemanticVector && v[morpheme.DimIslandMaxSalience] > 0 && v[morpheme.DimTruthConstantTrue] > 0
 }

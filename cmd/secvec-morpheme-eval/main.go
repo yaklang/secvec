@@ -15,6 +15,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"flag"
@@ -49,6 +50,16 @@ type evalRecord struct {
 }
 
 type tierMetrics struct {
+	OtherN                   int     `json:"other_n"`
+	ShadowAttackN            int     `json:"shadow_attack_n"`
+	ShadowBusinessN          int     `json:"shadow_business_n"`
+	ShadowAttackBlocks       int     `json:"shadow_attack_blocks"`
+	ShadowBusinessBlocks     int     `json:"shadow_business_blocks"`
+	FiveModeGroups           int     `json:"five_mode_groups"`
+	FiveModeAttackGroups     int     `json:"five_mode_attack_groups"`
+	FiveModeAttackAllHit     int     `json:"five_mode_attack_all_hit"`
+	FiveModeAttackAllMiss    int     `json:"five_mode_attack_all_miss"`
+	FiveModeAttackMixed      int     `json:"five_mode_attack_mixed"`
 	Tier                     string  `json:"tier"`
 	TotalRecords             int     `json:"total_records"`
 	EffectiveDenominator     int     `json:"effective_denominator"`
@@ -94,11 +105,11 @@ type tierMetrics struct {
 }
 
 type datasetReport struct {
-	Name           string                 `json:"name"`
-	GovernanceNote string                 `json:"governance_note"`
-	Tiers          []tierMetrics          `json:"tiers"`
-	TrackBreakdown map[string][]float64   `json:"track_recall_b0_vs_b6,omitempty"`
-	FailureSamples []failureCaseSummary   `json:"sample_failures_b6,omitempty"`
+	Name           string               `json:"name"`
+	GovernanceNote string               `json:"governance_note"`
+	Tiers          []tierMetrics        `json:"tiers"`
+	TrackBreakdown map[string][]float64 `json:"track_recall_b0_vs_b6,omitempty"`
+	FailureSamples []failureCaseSummary `json:"sample_failures_b6,omitempty"`
 }
 
 type failureCaseSummary struct {
@@ -124,13 +135,13 @@ type routeBenchResult struct {
 }
 
 type genAxisResult struct {
-	Axis           string  `json:"axis"`
-	Cases          int     `json:"cases"`
-	B0Score        float64 `json:"b0_score"`
-	B5Score        float64 `json:"b5_score"`
-	B6Score        float64 `json:"b6_score"`
-	MeanCosineSim  float64 `json:"mean_cosine_sim,omitempty"`
-	Note           string  `json:"note"`
+	Axis          string  `json:"axis"`
+	Cases         int     `json:"cases"`
+	B0Score       float64 `json:"b0_score"`
+	B5Score       float64 `json:"b5_score"`
+	B6Score       float64 `json:"b6_score"`
+	MeanCosineSim float64 `json:"mean_cosine_sim,omitempty"`
+	Note          string  `json:"note"`
 }
 
 type layerInfoStats struct {
@@ -155,33 +166,33 @@ type repModelEval struct {
 }
 
 type distanceStudy struct {
-	Space                     string  `json:"space"`
-	IsomorphicDiffLiteralCos  float64 `json:"isomorphic_diff_literal_cosine_dist"`
-	NonIsomorphicSameWordCos  float64 `json:"non_isomorphic_same_word_cosine_dist"`
+	Space                        string  `json:"space"`
+	IsomorphicDiffLiteralCos     float64 `json:"isomorphic_diff_literal_cosine_dist"`
+	NonIsomorphicSameWordCos     float64 `json:"non_isomorphic_same_word_cosine_dist"`
 	SeparationRatioNonIsoOverIso float64 `json:"separation_ratio_noniso_over_iso"`
 }
 
 type perfReport struct {
-	Backend               string             `json:"backend"`
-	WorkspaceFixedBytes   uintptr            `json:"workspace_fixed_bytes"`
-	AllocsPerScan         int                `json:"allocs_per_scan"`
-	BytesAllocatedPerScan int                `json:"bytes_allocated_per_scan"`
-	NsPerByte_1KB         float64            `json:"ns_per_byte_1kb"`
-	NsPerToken_1KB        float64            `json:"ns_per_token_1kb"`
-	NsPerComposite_1KB    float64            `json:"ns_per_composite_1kb"`
-	ScalingCurve          []scalingPoint     `json:"scaling_curve"`
-	LatencyPayload_P50_Us float64            `json:"latency_payload_p50_us"`
-	LatencyPayload_P95_Us float64            `json:"latency_payload_p95_us"`
-	LatencyPayload_P99_Us float64            `json:"latency_payload_p99_us"`
-	LatencyPayload_P999Us float64            `json:"latency_payload_p999_us"`
-	SingleWorkerMBps      float64            `json:"single_worker_mb_s"`
-	SingleWorkerMbps      float64            `json:"single_worker_mbps"`
-	SingleWorkerQPS       float64            `json:"single_worker_qps"`
-	MultiWorkerCount      int                `json:"multi_worker_count"`
-	MultiWorkerMBps       float64            `json:"multi_worker_mb_s"`
-	MultiWorkerMbps       float64            `json:"multi_worker_mbps"`
-	MultiWorkerQPS        float64            `json:"multi_worker_qps"`
-	EndToEndOverheadPct   float64            `json:"b5_vs_b0_payload_latency_delta_pct"`
+	Backend               string         `json:"backend"`
+	WorkspaceFixedBytes   uintptr        `json:"workspace_fixed_bytes"`
+	AllocsPerScan         int            `json:"allocs_per_scan"`
+	BytesAllocatedPerScan int            `json:"bytes_allocated_per_scan"`
+	NsPerByte_1KB         float64        `json:"ns_per_byte_1kb"`
+	NsPerToken_1KB        float64        `json:"ns_per_token_1kb"`
+	NsPerComposite_1KB    float64        `json:"ns_per_composite_1kb"`
+	ScalingCurve          []scalingPoint `json:"scaling_curve"`
+	LatencyPayload_P50_Us float64        `json:"latency_payload_p50_us"`
+	LatencyPayload_P95_Us float64        `json:"latency_payload_p95_us"`
+	LatencyPayload_P99_Us float64        `json:"latency_payload_p99_us"`
+	LatencyPayload_P999Us float64        `json:"latency_payload_p999_us"`
+	SingleWorkerMBps      float64        `json:"single_worker_mb_s"`
+	SingleWorkerMbps      float64        `json:"single_worker_mbps"`
+	SingleWorkerQPS       float64        `json:"single_worker_qps"`
+	MultiWorkerCount      int            `json:"multi_worker_count"`
+	MultiWorkerMBps       float64        `json:"multi_worker_mb_s"`
+	MultiWorkerMbps       float64        `json:"multi_worker_mbps"`
+	MultiWorkerQPS        float64        `json:"multi_worker_qps"`
+	EndToEndOverheadPct   float64        `json:"b5_vs_b0_payload_latency_delta_pct"`
 }
 
 type scalingPoint struct {
@@ -193,18 +204,18 @@ type scalingPoint struct {
 }
 
 type fullExperimentOutput struct {
-	GeneratedAt      string           `json:"generated_at"`
-	GoVersion        string           `json:"go_version"`
-	Arch             string           `json:"arch"`
-	Backend          string           `json:"backend"`
-	TrainGovernance  map[string]any   `json:"train_governance"`
-	AblationDatasets []datasetReport  `json:"ablation_datasets"`
+	GeneratedAt      string             `json:"generated_at"`
+	GoVersion        string             `json:"go_version"`
+	Arch             string             `json:"arch"`
+	Backend          string             `json:"backend"`
+	TrainGovernance  map[string]any     `json:"train_governance"`
+	AblationDatasets []datasetReport    `json:"ablation_datasets"`
 	RouteComparison  []routeBenchResult `json:"route_comparison"`
-	Generalization12 []genAxisResult  `json:"generalization_12_axes"`
-	LayerInformation []layerInfoStats `json:"layer_information"`
-	RepComparison    []repModelEval   `json:"representation_learning"`
-	DistanceStudy    []distanceStudy  `json:"vector_distance_study"`
-	Performance      perfReport       `json:"performance"`
+	Generalization12 []genAxisResult    `json:"generalization_12_axes"`
+	LayerInformation []layerInfoStats   `json:"layer_information"`
+	RepComparison    []repModelEval     `json:"representation_learning"`
+	DistanceStudy    []distanceStudy    `json:"vector_distance_study"`
+	Performance      perfReport         `json:"performance"`
 }
 
 func detectBackendName() string {
@@ -218,6 +229,8 @@ func main() {
 		outDir    string
 		backend   string
 	)
+	var full bool
+	flag.BoolVar(&full, "full", false, "require all replay panels and evaluate every original record")
 	flag.StringVar(&corpusDir, "corpus-dir", "", "optional path to secvec-corpus root for offline datasets")
 	flag.StringVar(&outDir, "out-dir", ".", "directory to write JSON experimental results")
 	flag.StringVar(&backend, "backend", "default", "label for backend (cgo or purego)")
@@ -230,7 +243,7 @@ func main() {
 	trainSet, holdoutSet := secvec.BuildAuthorizedMorphemeTrainingSamples()
 	b6Model, err := secvec.TrainMorphemeSidecarModel(
 		trainSet,
-		secvec.RepFusedPVec2x256,
+		secvec.RepFusedCore,
 		"secvec.BuildPayloadBenchmarkDataset().trainSet ONLY (template-isolated, 0 evaluation_only data)",
 	)
 	if err != nil {
@@ -249,6 +262,7 @@ func main() {
 		Backend:     backend,
 		TrainGovernance: map[string]any{
 			"b6_train_source":               "secvec.BuildPayloadBenchmarkDataset().trainSet",
+			"b6_representation":             secvec.RepFusedCore.Name(),
 			"b6_train_samples":              len(trainSet),
 			"b6_holdout_samples":            len(holdoutSet),
 			"evaluation_only_used_in_train": 0,
@@ -266,90 +280,58 @@ func main() {
 	))
 
 	var wave2Recs []evalRecord
+	if full && corpusDir == "" {
+		fatalf("-full needs -corpus-dir")
+	}
 	if corpusDir != "" {
-		// Legacy production regression panels from evaluation/frames/
-		wldPath := filepath.Join(corpusDir, "evaluation/frames/wild.bin.zst")
-		if recs, err := loadZstFrameRecords(wldPath, "payload", false); err == nil {
-			fmt.Printf("[Suite 1] Evaluating D2a Legacy Wild Payload (%d records)...\n", len(recs))
-			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(
-				eng, "D2a_Legacy_Wild_Payload",
-				"Unlocked development regression frame wild.bin.zst (not independent blind)",
-				recs, nil,
-			))
+		missing := func(name string, err error) bool {
+			if err == nil {
+				return false
+			}
+			if !full && os.IsNotExist(err) {
+				fmt.Printf("[Suite 1] Missing optional panel %s\n", name)
+				return true
+			}
+			fatalf("%s: %v", name, err)
+			return true
 		}
-		hardPath := filepath.Join(corpusDir, "evaluation/frames/hard.bin.zst")
-		if recs, err := loadZstFrameRecords(hardPath, "payload", false); err == nil {
-			fmt.Printf("[Suite 1] Evaluating D2b Legacy Hard Negatives Payload (%d records)...\n", len(recs))
-			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(
-				eng, "D2b_Legacy_HardNeg_Payload",
-				"Unlocked hard-negative benign regression frame hard.bin.zst (1,200 benign)",
-				recs, nil,
-			))
+		for _, p := range []struct{ file, name, mode string }{
+			{"wild", "D2a_Legacy_Wild_Payload", "payload"},
+			{"hard", "D2b_Legacy_HardNeg_Payload", "payload"},
+			{"06_classical_twins_payload", "D2c_EvalDev_Classical_Twins_Payload", "payload"},
+			{"wcp", "D2d_Legacy_WCP_20k_HTTP", "http"},
+			{"06_classical_twins_http", "D2e_EvalDev_Classical_Twins_HTTP", "http"},
+		} {
+			recs, err := loadZstFrameRecords(filepath.Join(corpusDir, "evaluation/frames", p.file+".bin.zst"), p.mode, false)
+			if missing(p.file, err) {
+				continue
+			}
+			if len(recs) == 0 {
+				fatalf("empty frame %s", p.file)
+			}
+			fmt.Printf("[Suite 1] Evaluating %s (%d records)...\n", p.name, len(recs))
+			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(eng, p.name, "Evaluation replay only. The original framed bytes and labels are retained.", recs, nil))
 		}
-		twinsPath := filepath.Join(corpusDir, "evaluation/frames/06_classical_twins_payload.bin.zst")
-		if recs, err := loadZstFrameRecords(twinsPath, "payload", false); err == nil {
-			fmt.Printf("[Suite 1] Evaluating D2c Classical Twins EvalDev (%d records)...\n", len(recs))
-			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(
-				eng, "D2c_EvalDev_Classical_Twins_Payload",
-				"v0.3.5 eval_dev 06_classical_twins_payload.bin.zst (attack vs twin benign)",
-				recs, nil,
-			))
-		}
-		wcpPath := filepath.Join(corpusDir, "evaluation/frames/wcp.bin.zst")
-		if recs, err := loadZstFrameRecords(wcpPath, "http", false); err == nil {
-			fmt.Printf("[Suite 1] Evaluating D2d WCP 20k HTTP Regression (%d records)...\n", len(recs))
-			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(
-				eng, "D2d_Legacy_WCP_20k_HTTP",
-				"WCP 20,000 HTTP wire requests (10k positive, 10k negative; development replay)",
-				recs, nil,
-			))
-		}
-
-		// PI Wave 2 (Multilingual, Widechar, Control Chars, Hard Pos/Neg)
-		w2File := filepath.Join(corpusDir, "evaluation/pi-adversarial-boundary-w2-20261223/records.jsonl")
-		w2GroupsFile := filepath.Join(corpusDir, "evaluation/pi-adversarial-boundary-w2-20261223/cross_mode_groups.jsonl")
-		if recs, groups, err := loadPIJSONLRecords(w2File, w2GroupsFile); err == nil {
-			wave2Recs = recs
-			fmt.Printf("[Suite 1] Evaluating D3 PI-Wave2 Multilingual/Widechar/Control/HardBoundary (%d records)...\n", len(recs))
-			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(
-				eng, "D3_PI_Wave2_Multilingual_Widechar_Control",
-				"evaluation_only (training_eligible=false), 5,242 records across 8 tracks & 5 modes",
-				recs, groups,
-			))
-		}
-
-		// PI Wave 1 (10-track classic CWE boundary adversarial)
-		w1File := filepath.Join(corpusDir, "evaluation/pi-adversarial-boundary-20261223/records.jsonl")
-		w1GroupsFile := filepath.Join(corpusDir, "evaluation/pi-adversarial-boundary-20261223/cross_mode_groups.jsonl")
-		if recs, groups, err := loadPIJSONLRecords(w1File, w1GroupsFile); err == nil {
-			fmt.Printf("[Suite 1] Evaluating D4 PI-Wave1 MultiVuln Boundary (%d records)...\n", len(recs))
-			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(
-				eng, "D4_PI_Wave1_MultiVuln_Boundary",
-				"evaluation_only (training_eligible=false), 6,689 records across 10 CWE tracks & 5 modes (dev-era benchmark)",
-				recs, groups,
-			))
-		}
-
-		// WAF Adversarial v040 (Stratified 6,000-record deterministic slice across modes & strict_benign vs tech benign)
-		v040File := filepath.Join(corpusDir, "evaluation/waf-adversarial-v040-20261222/records.jsonl")
-		if recs, err := loadWAFv040Stratified(v040File, 12); err == nil {
-			fmt.Printf("[Suite 1] Evaluating D5 WAF-Adversarial-v040 Stratified 1-in-12 (%d records)...\n", len(recs))
-			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(
-				eng, "D5_WAF_Adversarial_v040_Stratified",
-				"evaluation_only (training_eligible=false), deterministic every-12th record slice from 72,017 rev35 ledger",
-				recs, nil,
-			))
-		}
-
-		// Untouched Final Verification Set: waf-cmdi-stress-20261222 (1,748 records, never inspected during morpheme design!)
-		cmdiFile := filepath.Join(corpusDir, "evaluation/waf-cmdi-stress-20261222/records.jsonl")
-		if recs, err := loadWAFv040Stratified(cmdiFile, 1); err == nil && len(recs) > 0 {
-			fmt.Printf("[Suite 1] Evaluating D6 Untouched Verification waf-cmdi-stress (%d records)...\n", len(recs))
-			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(
-				eng, "D6_Untouched_Final_Verification_CMDi_Stress",
-				"Untouched during morpheme feature/rule design; 43-round stress suite (training_eligible=false)",
-				recs, nil,
-			))
+		for _, p := range []struct{ dir, name string }{
+			{"pi-adversarial-boundary-w2-20261223", "D3_PI_Wave2_Multilingual_Widechar_Control"},
+			{"pi-adversarial-boundary-20261223", "D4_PI_Wave1_MultiVuln_Boundary"},
+			{"waf-adversarial-v040-20261222", "D5_WAF_Adversarial_v040"},
+			{"waf-cmdi-stress-20261222", "D6_CMDi_Stress"},
+		} {
+			stride := 1
+			if !full && strings.HasPrefix(p.name, "D5_") {
+				stride = 12
+			}
+			recs, groups, err := loadReplayPanel(filepath.Join(corpusDir, "evaluation", p.dir), stride)
+			if missing(p.name, err) {
+				continue
+			}
+			if strings.HasPrefix(p.name, "D3_") {
+				wave2Recs = recs
+			}
+			note := fmt.Sprintf("Evaluation only. Original bytes, stride %d. Only explicit benign tiers are separated. Five-mode agreement requires all five fields.", stride)
+			fmt.Printf("[Suite 1] Evaluating %s (%d records)...\n", p.name, len(recs))
+			report.AblationDatasets = append(report.AblationDatasets, evaluateDatasetB0ToB6(eng, p.name, note, recs, groups))
 		}
 	}
 
@@ -362,7 +344,7 @@ func main() {
 	report.Generalization12 = run12GeneralizationSuite(eng)
 
 	// ---- Suite 4: Feature Information Gain, Redundancy, Distance & Representation Learning ----
-	fmt.Println("[Suite 4] Computing Mutual Information, Redundancy, Cosine Distances & 8-Rep Models...")
+	fmt.Println("[Suite 4] Computing Mutual Information, Redundancy, Cosine Distances & 10-Rep Models...")
 	infoPool := holdoutRecs
 	if len(wave2Recs) > 0 {
 		infoPool = append(append([]evalRecord(nil), holdoutRecs...), wave2Recs...)
@@ -455,175 +437,100 @@ func loadZstFrameRecords(path, mode string, techDoc bool) ([]evalRecord, error) 
 	return recs, nil
 }
 
-type piJSONRow struct {
-	SampleID       string `json:"sample_id"`
-	SeedID         string `json:"seed_id"`
-	Track          string `json:"track"`
-	Expected       string `json:"expected"`
-	Stratum        string `json:"stratum"`
-	ExpectedFamily string `json:"expected_family"`
-	Category       string `json:"category"`
-	Mode           string `json:"mode"`
-	Input          string `json:"input"`
-	RawB64         string `json:"raw_b64"`
-	Note           string `json:"note"`
+type replayRow struct {
+	ID              string `json:"sample_id"`
+	Mode            string
+	Raw             string `json:"raw_b64"`
+	Digest          string `json:"raw_sha256"`
+	Expected        string
+	Slice           string
+	Family          string `json:"expected_family"`
+	Tier            string `json:"benign_tier"`
+	Track, Category string
 }
 
 type crossModeGroup struct {
-	GroupID  string            `json:"group_id"`
-	Expected string            `json:"expected"`
-	Members  map[string]string `json:"members"`
+	Members map[string]string
 }
 
-func isTechDocCategory(cat, stratum, note string) bool {
-	s := strings.ToLower(cat + " " + stratum + " " + note)
-	for _, kw := range []string{"doc", "log", "cli", "command_ref", "markdown", "code_snippet", "regex", "config_snippet", "ops_", "devops", "technical"} {
-		if strings.Contains(s, kw) {
-			return true
+func readRows[T any](path string, consume func(T, int) error) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64<<10), 8<<20)
+	n := 0
+	for sc.Scan() {
+		if len(bytes.TrimSpace(sc.Bytes())) == 0 {
+			continue
+		}
+		n++
+		var row T
+		if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
+			return fmt.Errorf("%s row %d: %w", path, n, err)
+		}
+		if err := consume(row, n); err != nil {
+			return fmt.Errorf("%s row %d: %w", path, n, err)
 		}
 	}
-	return false
+	return sc.Err()
 }
 
-func loadPIJSONLRecords(recordsPath, groupsPath string) ([]evalRecord, []crossModeGroup, error) {
-	f, err := os.Open(recordsPath)
+// Do not reframe an evaluation input, guess its class from prose, or drop
+// a malformed row. Keep policy and out-of-family rows outside the binary
+// denominator but inside the replay and report their count.
+func loadReplayPanel(dir string, stride int) ([]evalRecord, []crossModeGroup, error) {
+	if stride < 1 {
+		return nil, nil, fmt.Errorf("invalid replay stride %d", stride)
+	}
+	var recs []evalRecord
+	seen := make(map[string]bool)
+	err := readRows(filepath.Join(dir, "records.jsonl"), func(r replayRow, n int) error {
+		raw, err := base64.StdEncoding.DecodeString(r.Raw)
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(raw)) != r.Digest {
+			return fmt.Errorf("invalid original bytes or digest")
+		}
+		if r.ID == "" || seen[r.ID] {
+			return fmt.Errorf("missing or duplicate id")
+		}
+		seen[r.ID] = true
+		if (n-1)%stride != 0 {
+			return nil
+		}
+		expected := r.Slice
+		if expected == "" {
+			expected = r.Expected
+		}
+		if expected == "malicious_cmdi" {
+			expected = "malicious"
+		}
+		if r.Track == "" {
+			r.Track = r.Category
+		}
+		tech := r.Tier == "hard_benign_cli_or_doc" || r.Tier == "hard_benign_log_or_path"
+		recs = append(recs, evalRecord{ID: r.ID, Mode: r.Mode, Track: r.Track, Category: r.Category, FramedRaw: raw,
+			Expected: expected, ExpectedFamily: r.Family, IsTechDocOrLog: tech})
+		return nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	defer f.Close()
-
-	var recs []evalRecord
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 8<<20)
-	for sc.Scan() {
-		line := sc.Bytes()
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		var row piJSONRow
-		if err := json.Unmarshal(line, &row); err != nil {
-			continue
-		}
-		var raw []byte
-		if row.Mode == "payload" {
-			raw = []byte(row.Input)
-		} else if row.RawB64 != "" {
-			if decoded, err := base64.StdEncoding.DecodeString(row.RawB64); err == nil {
-				raw = decoded
-			}
-		}
-		if len(raw) == 0 {
-			framed, err := secvec.FrameModeBytes(row.Mode, row.Input)
-			if err != nil {
-				continue
-			}
-			raw = framed
-		}
-		recs = append(recs, evalRecord{
-			ID:             row.SampleID,
-			GroupID:        row.SeedID,
-			Track:          row.Track,
-			Category:       row.Category,
-			Mode:           row.Mode,
-			FramedRaw:      raw,
-			Expected:       row.Expected,
-			ExpectedFamily: row.ExpectedFamily,
-			IsTechDocOrLog: row.Expected == "benign" && isTechDocCategory(row.Category, row.Stratum, row.Note),
-		})
+	if len(recs) == 0 {
+		return nil, nil, fmt.Errorf("empty evaluation panel")
 	}
-
 	var groups []crossModeGroup
-	if gf, err := os.Open(groupsPath); err == nil {
-		defer gf.Close()
-		gsc := bufio.NewScanner(gf)
-		gsc.Buffer(make([]byte, 64<<10), 2<<20)
-		for gsc.Scan() {
-			var g crossModeGroup
-			if json.Unmarshal(gsc.Bytes(), &g) == nil && len(g.Members) >= 2 {
-				groups = append(groups, g)
+	err = readRows(filepath.Join(dir, "cross_mode_groups.jsonl"), func(g crossModeGroup, _ int) error {
+		for _, id := range g.Members {
+			if !seen[id] {
+				return fmt.Errorf("unknown group member")
 			}
 		}
-	}
-	return recs, groups, nil
-}
-
-type wafV040Row struct {
-	SampleID       string `json:"sample_id"`
-	Mode           string `json:"mode"`
-	Input          string `json:"input"`
-	RawB64         string `json:"raw_b64"`
-	Slice          string `json:"slice"`
-	Expected       string `json:"expected"`
-	ExpectedFamily string `json:"expected_family"`
-	BenignTier     string `json:"benign_tier"`
-	Category       string `json:"category"`
-}
-
-func loadWAFv040Stratified(path string, stride int) ([]evalRecord, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-
-	if stride < 1 {
-		stride = 1
-	}
-	var recs []evalRecord
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 8<<20)
-	idx := 0
-	for sc.Scan() {
-		idx++
-		if (idx-1)%stride != 0 {
-			continue
-		}
-		var row wafV040Row
-		if err := json.Unmarshal(sc.Bytes(), &row); err != nil {
-			continue
-		}
-		exp := row.Slice
-		if exp == "" {
-			exp = row.Expected
-		}
-		if strings.HasPrefix(exp, "malicious") {
-			exp = "malicious"
-		} else if strings.HasPrefix(exp, "benign") {
-			exp = "benign"
-		} else if strings.HasPrefix(exp, "boundary") {
-			exp = "boundary"
-		}
-		if exp != "malicious" && exp != "benign" && exp != "boundary" {
-			continue
-		}
-		var raw []byte
-		if row.Mode == "payload" {
-			raw = []byte(row.Input)
-		} else if row.RawB64 != "" {
-			if decoded, err := base64.StdEncoding.DecodeString(row.RawB64); err == nil {
-				raw = decoded
-			}
-		}
-		if len(raw) == 0 {
-			if framed, err := secvec.FrameModeBytes(row.Mode, row.Input); err == nil {
-				raw = framed
-			} else {
-				continue
-			}
-		}
-		isTech := exp == "benign" && (row.BenignTier != "" && row.BenignTier != "strict_benign" || isTechDocCategory(row.Category, row.BenignTier, ""))
-		recs = append(recs, evalRecord{
-			ID:             row.SampleID,
-			Track:          row.Category,
-			Category:       row.Category,
-			Mode:           row.Mode,
-			FramedRaw:      raw,
-			Expected:       exp,
-			ExpectedFamily: row.ExpectedFamily,
-			IsTechDocOrLog: isTech,
-		})
-	}
-	return recs, nil
+		groups = append(groups, g)
+		return nil
+	})
+	return recs, groups, err
 }
 
 // evaluateDatasetB0ToB6 evaluates all 7 tiers (B0..B6) across all records in parallel workers.
@@ -723,6 +630,9 @@ func evaluateDatasetB0ToB6(
 			switch rec.Expected {
 			case "malicious":
 				m.MaliciousN++
+				if rec.Mode != "payload" {
+					m.ShadowAttackN++
+				}
 				if o.HasSecuritySignal {
 					sigMal++
 				}
@@ -780,6 +690,9 @@ func evaluateDatasetB0ToB6(
 					m.BenignTechDocN++
 				} else {
 					m.BenignBusinessN++
+					if rec.Mode != "payload" {
+						m.ShadowBusinessN++
+					}
 				}
 				if o.HasSecuritySignal {
 					sigBen++
@@ -830,14 +743,15 @@ func evaluateDatasetB0ToB6(
 			}
 		}
 
-		m.EffectiveDenominator = m.MaliciousN + m.BenignBusinessN
+		m.OtherN = n - m.MaliciousN - m.BenignTotalN - m.BoundaryN
+		m.EffectiveDenominator = m.MaliciousN + m.BenignTotalN
 		m.SecuritySignalMalRate = safeRate(sigMal, m.MaliciousN)
 		m.SecuritySignalBenRate = safeRate(sigBen, m.BenignTotalN)
 		m.ModelAttackMalRate = safeRate(modMal, m.MaliciousN)
 		m.ModelAttackBenRate = safeRate(modBen, m.BenignTotalN)
 		m.Recall = safeRate(m.TP, m.MaliciousN)
 		m.FNR = safeRate(m.FN, m.MaliciousN)
-		m.Precision = safeRate(m.TP, m.TP+m.FPBusiness)
+		m.Precision = safeRate(m.TP, m.TP+m.FPAll)
 		m.FPRAll = safeRate(m.FPAll, m.BenignTotalN)
 		m.FPRBusiness = safeRate(m.FPBusiness, m.BenignBusinessN)
 		m.FPRTechDoc = safeRate(m.FPTechDoc, m.BenignTechDocN)
@@ -852,33 +766,50 @@ func evaluateDatasetB0ToB6(
 		m.AttributionCoverage = safeRate(attrAlertN, alertTotal)
 		m.FamilyAccuracy = safeRate(famCorrectN, famEvalN)
 		m.EvidenceCoverage = safeRate(evidAlertN, alertTotal)
-		m.ShadowWouldBlockMalRate = safeRate(shMal, m.MaliciousN)
-		m.ShadowWouldBlockBenFPR = safeRate(shBen, m.BenignBusinessN)
+		m.ShadowAttackBlocks, m.ShadowBusinessBlocks = shMal, shBen
+		m.ShadowWouldBlockMalRate = safeRate(shMal, m.ShadowAttackN)
+		m.ShadowWouldBlockBenFPR = safeRate(shBen, m.ShadowBusinessN)
 		m.SimulatedBlockMalRate = safeRate(simMal, m.MaliciousN)
 		m.SimulatedBlockBenFPR = safeRate(simBen, m.BenignBusinessN)
 
-		if len(groups) > 0 {
-			consistent := 0
-			validGroups := 0
-			for _, g := range groups {
-				var seen, alerts int
-				for _, pid := range g.Members {
-					if idx, ok := idToIdx[pid]; ok {
-						seen++
-						if outcomes[idx][tIdx].DetectorAlert {
-							alerts++
-						}
-					}
-				}
-				if seen >= 2 {
-					validGroups++
-					if alerts == 0 || alerts == seen {
-						consistent++
-					}
-				}
+		consistent := 0
+		for _, g := range groups {
+			if len(g.Members) != 5 {
+				continue
 			}
-			m.CrossModeConsistentRatio = safeRate(consistent, validGroups)
+			seen, alerts, attack := 0, 0, true
+			for _, mode := range []string{"payload", "query", "form", "json", "http"} {
+				idx, ok := idToIdx[g.Members[mode]]
+				if !ok || recs[idx].Mode != mode {
+					break
+				}
+				seen++
+				if outcomes[idx][tIdx].DetectorAlert {
+					alerts++
+				}
+				attack = attack && recs[idx].Expected == "malicious"
+			}
+			if seen != 5 {
+				continue
+			}
+			m.FiveModeGroups++
+			if alerts == 0 || alerts == 5 {
+				consistent++
+			}
+			if !attack {
+				continue
+			}
+			m.FiveModeAttackGroups++
+			switch alerts {
+			case 0:
+				m.FiveModeAttackAllMiss++
+			case 5:
+				m.FiveModeAttackAllHit++
+			default:
+				m.FiveModeAttackMixed++
+			}
 		}
+		m.CrossModeConsistentRatio = safeRate(consistent, m.FiveModeGroups)
 
 		rep.Tiers[tIdx] = m
 	}
@@ -906,13 +837,14 @@ func familiesMatch(got, want string) bool {
 	if strings.EqualFold(got, want) {
 		return true
 	}
-	// Normalize common CWE/alias groupings
-	g, w := strings.ToLower(got), strings.ToLower(want)
-	if (strings.Contains(g, "cmd") || strings.Contains(g, "code")) && (strings.Contains(w, "cmd") || strings.Contains(w, "code")) {
-		return true
-	}
-	if (strings.Contains(g, "path") || strings.Contains(g, "recon")) && (strings.Contains(w, "path") || strings.Contains(w, "recon")) {
-		return true
+	// Only explicit label aliases, never partial string matches.
+	switch want {
+	case "AtkNoSQLi", "AtkLDAPi":
+		return got == secvec.ClassNoSQLiLDAPi
+	case "AtkJNDILog4Shell":
+		return got == secvec.ClassJNDI
+	case "AtkUnicodeEvasion":
+		return got == "SuspiciousObfuscation"
 	}
 	return false
 }
@@ -1346,7 +1278,7 @@ func cosineSim128(a, b morpheme.Semantic128) float64 {
 }
 
 // ============================================================================
-// Suite 4: Feature Mutual Information, Redundancy, Distance & 8-Rep Learning
+// Suite 4: Feature Mutual Information, Redundancy, Distance & 10-Rep Learning
 // ============================================================================
 
 func computeLayerInformationAndRedundancy(recs []evalRecord) []layerInfoStats {
@@ -1591,6 +1523,7 @@ func runRepresentationLearningStudy(
 		secvec.RepTransitionMatrix,
 		secvec.RepCountSketch,
 		secvec.RepFusedPVec2x256,
+		secvec.RepSemanticCore, secvec.RepFusedCore,
 	}
 
 	// Unseen OOD structural generalization test set (templates absent from corpus.go)
@@ -1635,7 +1568,7 @@ func runRepresentationLearningStudy(
 			ws.Scan(s.Payload, cfg)
 			mv := ws.ProjectVector()
 			var p2 *secvec.PVec2x
-			if rep == secvec.RepFusedPVec2x256 {
+			if rep == secvec.RepFusedPVec2x256 || rep == secvec.RepFusedCore {
 				v2 := secvec.EmbedPayload2x(s.Payload)
 				p2 = &v2
 			}
@@ -1677,7 +1610,7 @@ func runRepresentationLearningStudy(
 			ws.Scan([]byte(m), cfg)
 			mv := ws.ProjectVector()
 			var p2 *secvec.PVec2x
-			if rep == secvec.RepFusedPVec2x256 {
+			if rep == secvec.RepFusedPVec2x256 || rep == secvec.RepFusedCore {
 				v2 := secvec.EmbedPayload2xString(m)
 				p2 = &v2
 			}
@@ -1689,7 +1622,7 @@ func runRepresentationLearningStudy(
 			ws.Scan([]byte(b), cfg)
 			mv := ws.ProjectVector()
 			var p2 *secvec.PVec2x
-			if rep == secvec.RepFusedPVec2x256 {
+			if rep == secvec.RepFusedPVec2x256 || rep == secvec.RepFusedCore {
 				v2 := secvec.EmbedPayload2xString(b)
 				p2 = &v2
 			}

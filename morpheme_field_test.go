@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/yaklang/secvec/morpheme"
 )
 
 func islandRequest(t *testing.T, mode, value string) ([]byte, []byte) {
@@ -156,6 +158,41 @@ func TestMorphemeEquivalentJSONControl(t *testing.T) {
 		if err != nil || !r.Alert || r.Incomplete || z.Family != ClassSQLi || !z.Evidence.Localized || pos < 0 ||
 			z.Evidence.Start != pos || z.Evidence.End != pos+len(value) || sh.WouldBlock() && r.Attribution.Source == HTTPAlertMorpheme {
 			t.Errorf("control representation: %+v %+v %v", sh, z.Evidence, err)
+		}
+	}
+}
+
+func TestMorphemeAblationsDoNotPromoteObservations(t *testing.T) {
+	e, err := NewExperimentalMorphemeEngine(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := new(HTTPRegionWorkspace)
+	defer w.Close()
+	ws := morpheme.NewWorkspace()
+	for _, probe := range []struct{ mode, input string }{
+		{"payload", "invoice total = 1+2 = 3"},
+		{"payload", "image_001.png"},
+		{"query", "amount=6%2B5%3D11&method=like"},
+		{"json", `{"doc":"Math 5+6=11","file":"image_001.png"}`},
+		{"http", "GET / HTTP/1.1\r\nHost: example.test\r\nUser-Agent: " + strings.Repeat("(", 40) + "3+4=7\r\n\r\n"},
+	} {
+		b, err := FrameModeBytes(probe.mode, probe.input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		base, err := e.EvaluateInto(probe.mode, b, AblationB0Baseline, morpheme.RouteHybridBC, ws, w)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for tier := AblationB1LexicalAtoms; tier <= AblationB6LearnedModel; tier++ {
+			got, err := e.EvaluateInto(probe.mode, b, tier, morpheme.RouteHybridBC, ws, w)
+			if err != nil || got.DetectorAlert != base.DetectorAlert || got.Review != base.Review ||
+				got.Incomplete != base.Incomplete || got.ShadowWouldBlock != base.ShadowWouldBlock ||
+				got.HasProvenSpan != base.HasProvenSpan || got.Family != base.Family ||
+				got.RawStart != base.RawStart || got.RawEnd != base.RawEnd || got.MorphemeStatus.HasOverflow() {
+				t.Errorf("mode=%s tier=%v baseline=%s got=%s err=%v", probe.mode, tier, base.Basis, got.Basis, err)
+			}
 		}
 	}
 }

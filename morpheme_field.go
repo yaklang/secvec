@@ -23,19 +23,6 @@ func (m *httpFieldMeta) keepIsland(d islandDecision) {
 	}
 }
 
-func fieldMode(loc ParamLocation, container uint8) morpheme.InputMode {
-	switch {
-	case loc == LocQuery:
-		return morpheme.ModeQuery
-	case container == httpJSON:
-		return morpheme.ModeJSON
-	case container == httpForm:
-		return morpheme.ModeForm
-	default:
-		return morpheme.ModeHTTPField
-	}
-}
-
 func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x) {
 	c := &w.context
 	if (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||

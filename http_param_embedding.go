@@ -226,6 +226,14 @@ type httpFieldMeta struct {
 	decision                                       httpFieldDecision
 }
 
+// Keep the scan plan and capture in sync. Only intact value fields can
+// enter the semantic model. Native syntax evidence still applies to every
+// retained field, including identifiers and combined name=value spans.
+func (a *httpFieldMeta) semanticValue() bool {
+	return a.component == httpValueOnly && !a.identifier && !a.broken && !a.conflict &&
+		!a.overflow && !a.truncated && !a.unfolded && !a.noTrack
+}
+
 type httpParamViews struct {
 	index  httpGroupIndex
 	short  *httpShortGroups
