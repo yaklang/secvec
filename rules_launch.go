@@ -1,6 +1,10 @@
 package secvec
 
-import "github.com/yaklang/minirehs/ragel"
+import (
+	"bytes"
+
+	"github.com/yaklang/minirehs/ragel"
+)
 
 // A prefix only wakes the reducer. Each track must finish the entire
 // invocation by itself. No joining words across fields or decode layers.
@@ -13,13 +17,15 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) },
 		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "sh", "ash", "bash", "dash", "ksh", "zsh",
 		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
-		"csh", "tcsh", "fish", "su", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid")
+		"csh", "tcsh", "fish", "su", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
+		"host", "dig", "nslookup", "ping")
 }
 
 const (
 	launchPipeline int32 = iota + 1
 	launchCommand
 	launchProcess
+	launchAddress
 )
 
 type launchPhase uint8
@@ -36,19 +42,27 @@ const (
 	launchOption
 	launchOperand
 	launchNet
+	launchNetwork
+	launchCount
+	launchTarget
+	launchSave
+	launchAnd
+	launchFileReceiver
+	launchFile
 	launchDone
 )
 
 type launchState struct {
-	result  ragel.RegID
-	start   int
-	phase   launchPhase
-	program string
-	role    int32
-	quote   byte
-	wrapped bool
-	closed  bool
-	script  inlineCall
+	result            ragel.RegID
+	start             int
+	phase             launchPhase
+	program           string
+	role              int32
+	quote             byte
+	wrapped           bool
+	closed            bool
+	output, outputEnd uint16
+	script            inlineCall
 }
 
 func (s *launchState) Reset() { *s = launchState{result: s.result} }
@@ -74,7 +88,11 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		}
 		return true
 	}
-	if s.closed && ch != ' ' && ch != '\t' && ch != '|' {
+	if s.phase == launchAnd {
+		s.phase, s.start = launchFileReceiver, i+1
+		return ch == '&'
+	}
+	if s.closed && ch != ' ' && ch != '\t' && ch != '|' && ch != ';' && ch != '&' {
 		return false
 	}
 	switch ch {
@@ -83,8 +101,8 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 			return false
 		}
 		s.quote = ch
-	case ' ', '\t', '|':
-		if i > s.start && !s.word(b[s.start:i]) {
+	case ' ', '\t', '|', ';', '&':
+		if i > s.start && !s.word(b, b[s.start:i]) {
 			return false
 		}
 		s.start, s.closed = i+1, false
@@ -93,8 +111,18 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 				return false
 			}
 			s.phase = launchReceiver
+		} else if ch == ';' || ch == '&' {
+			if s.phase != launchPipe || s.outputEnd == 0 {
+				return false
+			}
+			s.phase = launchFileReceiver
+			if ch == '&' {
+				s.phase = launchAnd
+			}
 		}
-	case ';', '#', '&', '\\', '`':
+	case '`':
+		return s.phase == launchTransfer || s.phase == launchNetwork || s.phase == launchTarget
+	case '#', '\\':
 		return false
 	default:
 		// Validate option alphabets as the scanner advances. A completed
@@ -119,7 +147,7 @@ func (s *launchState) OnEOF(c *ragel.ActionCtx) {
 }
 
 func (s *launchState) complete(b []byte) bool {
-	if len(b) > 512 || s.quote != 0 || s.start >= len(b) || !s.word(b[s.start:]) {
+	if len(b) > 512 || s.quote != 0 || s.start >= len(b) || !s.word(b, b[s.start:]) {
 		return false
 	}
 	return s.phase == launchDone || s.phase == launchStdin
@@ -165,6 +193,8 @@ func launchExecutable(b []byte) string {
 		return "r"
 	case "curl", "wget":
 		return "transfer"
+	case "dig", "nslookup", "host", "ping", "ping6":
+		return "network"
 	}
 	if versionedProgram(b, "pypy") || versionedProgram(b, "python") {
 		return "python"
@@ -178,10 +208,12 @@ func launchExecutable(b []byte) string {
 	return ""
 }
 
-func (s *launchState) word(w []byte) bool {
+func (s *launchState) word(b, w []byte) bool {
+	literal := w[0] == '\''
 	quoted := w[0] == '\'' || w[0] == '"'
 	if quoted {
-		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer {
+		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer &&
+			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchSave && s.phase != launchFile {
 			return false
 		}
 		w = w[1 : len(w)-1]
@@ -215,6 +247,8 @@ func (s *launchState) word(w []byte) bool {
 		s.phase = launchOption
 		if s.program == "transfer" {
 			s.phase = launchTransfer
+		} else if s.program == "network" {
+			s.phase = launchNetwork
 		}
 		return s.program != ""
 	case launchSignal:
@@ -238,6 +272,16 @@ func (s *launchState) word(w []byte) bool {
 	case launchOptionValue:
 		s.phase = launchOption
 		return shellSetting(w)
+	case launchNetwork, launchTarget:
+		if s.phase == launchNetwork && (string(w) == "-c" || string(w) == "-n") {
+			s.phase = launchCount
+			return true
+		}
+		s.phase, s.role = launchDone, launchAddress
+		return !literal && processAddress(w)
+	case launchCount:
+		s.phase = launchTarget
+		return len(w) <= 3 && decimalWord(w)
 	case launchTransfer:
 		if w[0] == '-' {
 			return !quoted
@@ -249,12 +293,40 @@ func (s *launchState) word(w []byte) bool {
 		case sliceHasPrefixASCII(w, "https://"):
 			host = w[8:]
 		}
+		if !literal && processAddress(w) {
+			s.phase, s.role = launchDone, launchAddress
+			return true
+		}
 		s.phase = launchPipe
 		return len(host) > 0 && (isASCIIAlphaByte(host[0]) || jsonDigit(host[0]))
-	case launchReceiver:
+	case launchPipe:
+		if s.outputEnd != 0 || quoted || string(w) != "-o" && string(w) != "-O" && string(w) != "--output" && string(w) != "--output-document" {
+			return false
+		}
+		s.phase = launchSave
+		return true
+	case launchSave:
+		if len(w) < 2 || !commandFile(w) || w[len(w)-1] == '/' {
+			return false
+		}
+		s.output = uint16(s.start)
+		if quoted {
+			s.output++
+		}
+		s.outputEnd, s.phase = s.output+uint16(len(w)), launchPipe
+		return true
+	case launchFile:
+		s.phase = launchDone
+		return s.outputEnd != 0 && bytes.Equal(b[s.output:s.outputEnd], w)
+	case launchReceiver, launchFileReceiver:
 		switch launchExecutable(w) {
 		case "shell", "python", "perl", "php", "ruby", "node", "lua":
-			s.phase, s.role = launchStdin, launchPipeline
+			if s.phase == launchFileReceiver {
+				s.phase = launchFile
+			} else {
+				s.phase = launchStdin
+			}
+			s.role = launchPipeline
 			return true
 		}
 	case launchStdin:

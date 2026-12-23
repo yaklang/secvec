@@ -20,6 +20,8 @@ func (s *payloadStream) launchWitness(r *PayloadDetection) bool {
 			role = "transfer_pipeline"
 		case launchProcess:
 			role = "inline_process"
+		case launchAddress:
+			role = "process_address"
 		default:
 			continue
 		}
