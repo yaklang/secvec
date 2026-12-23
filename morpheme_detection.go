@@ -314,7 +314,14 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	active := !r.Alert && r.Segments == 1 && s.ws.mathFoldCount == 0 && !r.Prediction.AllowlistVetoed &&
 		(s.ws.sc.TrackReg(ragel.TrackRaw, s.engine.regs.attributeEnd) != 0 || s.ws.sc.Stats.HasDecoded && s.ws.sc.TrackReg(ragel.TrackDecoded, s.engine.regs.attributeEnd) != 0)
 	transfer := gate.transfer && !r.Alert && r.Segments == 1 && s.ws.mathFoldCount == 0
-	if !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && setting == 0 {
+	// A short delimited record can resemble a split response or a
+	// disguised path. Only reconsider an unlocalized, single-segment
+	// vote without an independent chain or a conflicting primitive.
+	rows := r.Alert && !r.Review && !r.Incomplete && !r.Evidence.Localized && r.Segments == 1 &&
+		(r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (r.Family == ClassCRLF || r.Family == ClassPathTraversal) &&
+		s.ws.sc.Stats.RawByteMask[0]&(1<<','|1<<';') != 0 && !s.sum.hardExploit && !s.hasNonDeserHardPrimitive() &&
+		s.vector[Dim2xSubCRLFHeaderSplit] == 0 && s.vector[DimPrimSensitivePath] == 0
+	if !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 {
 		return
 	}
 	w := s.ws.islands.readField(s.raw, morpheme.ModePayload, transfer)
@@ -324,6 +331,16 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	}
 	if w.Status.IsIncomplete() {
 		return
+	}
+	if rows {
+		if grid, ok := w.CompleteScalarRows(s.raw); ok && (grid.Quoted || grid.Numbered) &&
+			(grid.Bracketed && r.Family == ClassPathTraversal || !grid.Bracketed && r.Family == ClassCRLF) {
+			if label, p := trace.predictRelation(w); label == "benign" && p > .5 {
+				r.Alert, r.Source = false, PayloadFromContext
+				r.finalize(s.engine, &s.sum)
+				return
+			}
+		}
 	}
 	if labels && labelRecordVote(w) || setting != 0 && settingsVote(w, setting) {
 		if setting != 0 {

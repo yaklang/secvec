@@ -9,7 +9,7 @@ type SymbolicString struct {
 	Phrase           bool
 	name             [MaxVerifySpanBytes]byte
 	n, suffix        uint8
-	tuple            bool
+	tuple, digits    bool
 }
 
 func (s *SymbolicString) IsName() bool        { return s.n > 0 }
@@ -123,6 +123,10 @@ func (ln *laneState) observeString(a Atom) {
 		copy(v.name[:], l.inlineBuf[:n])
 		v.n = n
 		return
+	}
+	if l.literal.Len() == 1 {
+		t := l.literal.terms[0]
+		v.digits = t.numeric && !t.mixed && !t.gap && !l.literal.gap && uint32(t.size)+2 == a.RawEnd-a.RawStart
 	}
 	if l.literal.Len() < 2 {
 		return
