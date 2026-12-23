@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"strings"
 	"unicode/utf8"
 
 	"github.com/yaklang/secvec/morpheme"
@@ -566,4 +567,305 @@ func isPureSingleFilename(ws *morpheme.Workspace) bool {
 		return false
 	}
 	return true
+}
+
+// EvaluatePayloadMorphemeTier evaluates a payload or dissected HTTP input under progressive
+// AblationTier (B0..B6) without requiring the minirehs_regions build tag.
+func EvaluatePayloadMorphemeTier(
+	pm *Model,
+	sidecar *MorphemeSidecarModel,
+	raw []byte,
+	mode string,
+	tier AblationTier,
+	route morpheme.ReducerRoute,
+	mws *morpheme.Workspace,
+) (MorphemeDecisionOutcome, error) {
+	if mode == "" {
+		mode = "payload"
+	}
+	out := MorphemeDecisionOutcome{
+		Tier:  tier,
+		Route: route,
+		Mode:  mode,
+	}
+	if pm == nil {
+		var err error
+		pm, err = DefaultPayloadModel()
+		if err != nil {
+			return out, err
+		}
+	}
+	if mws == nil {
+		mws = morpheme.NewWorkspace()
+	}
+
+	mMode := morpheme.ModePayload
+	switch mode {
+	case "query":
+		mMode = morpheme.ModeQuery
+	case "form":
+		mMode = morpheme.ModeForm
+	case "json":
+		mMode = morpheme.ModeJSON
+	case "http":
+		mMode = morpheme.ModeHTTPField
+	}
+
+	// HTTP multi-field dissection path when mode == "http"
+	if mode == "http" {
+		fd := DissectHTTP(raw, nil, FlowMeta{})
+		if len(fd.Params) > 0 {
+			fieldVecs := make([]morpheme.Semantic128, 0, len(fd.Params))
+			var combStatus morpheme.AnalysisStatus = morpheme.StatusComplete
+			for _, p := range fd.Params {
+				isUserParam := p.Location == LocQuery || p.Location == LocBody
+				valBytes := []byte(p.Value)
+				if isUserParam {
+					if pd, err := pm.DetectPayload(valBytes); err == nil {
+						if pd.Alert && (!out.DetectorAlert || float64(pd.Risk) > out.RiskScore) {
+							out.DetectorAlert = true
+							out.ModelAttack = pd.Prediction.IsAttack
+							out.HasSecuritySignal = true
+							out.Family = pd.Family
+							out.RiskScore = float64(pd.Risk)
+							out.Basis = "B0_http_dissected_param"
+							out.HasProvenSpan = len(valBytes) > 0
+							out.RawEnd = len(valBytes)
+						} else if !out.DetectorAlert && pd.Review {
+							out.Review = true
+							out.HasSecuritySignal = true
+							out.RiskScore = maxSidecarFloat64(out.RiskScore, float64(pd.Risk))
+						}
+					}
+				}
+				if tier == AblationB0Baseline {
+					continue
+				}
+				cfg := morpheme.DefaultConfig()
+				cfg.Route = route
+				cfg.EnableDerivedView = (tier >= AblationB2BoundaryEvidence)
+				switch p.Location {
+				case LocQuery:
+					cfg.Mode = morpheme.ModeQuery
+				case LocBody:
+					if strings.Contains(fd.ContentType, "json") {
+						cfg.Mode = morpheme.ModeJSON
+					} else if strings.Contains(fd.ContentType, "form-urlencoded") {
+						cfg.Mode = morpheme.ModeForm
+					} else {
+						cfg.Mode = morpheme.ModeHTTPField
+					}
+				default:
+					cfg.Mode = morpheme.ModeHTTPField
+				}
+				mws.Scan(valBytes, cfg)
+				fv := mws.ProjectVector()
+				fieldVecs = append(fieldVecs, fv)
+				combStatus |= mws.Status
+				if mws.Status.HasOverflow() {
+					combStatus &^= morpheme.StatusComplete
+				}
+				if isUserParam {
+					if !out.DetectorAlert && len(valBytes) > 0 && len(valBytes) <= 4096 {
+						if canon, changed := canonicalizeForLexicalBoundary(valBytes, mws, fv, tier >= AblationB2BoundaryEvidence); changed {
+							if cRes, err := pm.DetectPayloadResult(canon, PayloadResultOptions{}); err == nil && cRes.Alert {
+								out.HasSecuritySignal = true
+								out.DetectorAlert = true
+								out.Family = cRes.Family
+								out.RiskScore = maxSidecarFloat64(out.RiskScore, cRes.RiskScore)
+								out.HasProvenSpan = true
+								out.RawEnd = len(raw)
+								if tier == AblationB1LexicalAtoms {
+									out.Basis = "B1_http_field_compat_fold_recovery"
+								} else {
+									out.Basis = "B2_http_field_boundary_recovery"
+								}
+							}
+						}
+					}
+					sw := evaluateMorphemeLayers(valBytes, mws, fv, tier)
+					applySidecarWitness(&out, sw)
+					if tier >= AblationB6LearnedModel && sidecar != nil && !out.DetectorAlert {
+						applySidecarLearnedModel(sidecar, valBytes, mws, &out)
+					}
+				}
+			}
+			if tier > AblationB0Baseline {
+				out.SidecarVec = PoolFieldMorphemeVectors(fieldVecs)
+				out.MorphemeStatus = combStatus
+			}
+			finalizeSidecarOutcome(&out)
+			return out, nil
+		}
+	}
+
+	pd, err := pm.DetectPayload(raw)
+	if err != nil {
+		return out, err
+	}
+	res, err := pm.DetectPayloadResult(raw, PayloadResultOptions{})
+	if err != nil {
+		return out, err
+	}
+	out.HasSecuritySignal = pd.Alert || pd.Review || pd.Risk >= 0.45
+	out.ModelAttack = pd.Prediction.IsAttack
+	out.DetectorAlert = res.Alert
+	out.Review = res.Review
+	out.Incomplete = !res.Coverage.Complete || pd.Incomplete
+	out.HasProvenSpan = res.Evidence.End > res.Evidence.Start
+	out.RawStart = res.Evidence.Start
+	out.RawEnd = res.Evidence.End
+	out.Family = res.Family
+	if out.Family == "" && pd.Family != "" {
+		out.Family = pd.Family
+	}
+	out.RiskScore = res.RiskScore
+	out.Basis = "B0_payload_detector"
+	out.ShadowWouldBlock = res.Alert && !res.Review && !out.Incomplete && out.HasProvenSpan && pd.Risk >= 0.72
+	out.SimulatedWAFBlock = res.Alert && !res.Review && !out.Incomplete && out.HasProvenSpan
+
+	if tier == AblationB0Baseline {
+		return out, nil
+	}
+
+	cfg := morpheme.DefaultConfig()
+	cfg.Mode = mMode
+	cfg.Route = route
+	cfg.EnableDerivedView = (tier >= AblationB2BoundaryEvidence)
+	mws.Scan(raw, cfg)
+	out.SidecarVec = mws.ProjectVector()
+	out.MorphemeStatus = mws.Status
+
+	if out.DetectorAlert && out.Family == ClassCMDi && isPureSingleFilename(mws) {
+		out.DetectorAlert = false
+		out.ModelAttack = false
+		out.ShadowWouldBlock = false
+		out.SimulatedWAFBlock = false
+		out.Basis = "B1_lexical_pure_filename_decollision"
+	}
+
+	if !out.DetectorAlert {
+		if canon, changed := canonicalizeForLexicalBoundary(raw, mws, out.SidecarVec, tier >= AblationB2BoundaryEvidence); changed {
+			if cRes, err := pm.DetectPayloadResult(canon, PayloadResultOptions{}); err == nil && cRes.Alert {
+				out.HasSecuritySignal = true
+				out.DetectorAlert = true
+				out.Review = cRes.Review
+				out.Family = cRes.Family
+				out.RiskScore = maxSidecarFloat64(out.RiskScore, cRes.RiskScore)
+				out.HasProvenSpan = true
+				out.RawStart = 0
+				out.RawEnd = len(raw)
+				if tier == AblationB1LexicalAtoms {
+					out.Basis = "B1_lexical_compat_fold_recovery"
+				} else {
+					out.Basis = "B2_boundary_canonical_recovery"
+				}
+			}
+		}
+	}
+	// Also recover URL/JSON mode framing in single-value mode when B2 derived view decoded hidden payload
+	if !out.DetectorAlert && tier >= AblationB2BoundaryEvidence && (mMode == morpheme.ModeQuery || mMode == morpheme.ModeForm || mMode == morpheme.ModeJSON) && mws.DerivedChanged() {
+		sw := evaluateMorphemeLayers(raw, mws, out.SidecarVec, tier)
+		applySidecarWitness(&out, sw)
+	} else {
+		sw := evaluateMorphemeLayers(raw, mws, out.SidecarVec, tier)
+		applySidecarWitness(&out, sw)
+	}
+
+	if tier >= AblationB6LearnedModel && sidecar != nil {
+		applySidecarLearnedModel(sidecar, raw, mws, &out)
+	}
+
+	finalizeSidecarOutcome(&out)
+	return out, nil
+}
+
+func applySidecarWitness(out *MorphemeDecisionOutcome, sw structuralWitness) {
+	if sw.hasSignal {
+		out.HasSecuritySignal = true
+	}
+	if sw.alert && !out.DetectorAlert {
+		out.DetectorAlert = true
+		out.Review = false
+		out.Family = sw.family
+		out.Basis = sw.basis
+		out.RiskScore = maxSidecarFloat64(out.RiskScore, sw.risk)
+		out.HasProvenSpan = sw.rawEnd > sw.rawStart
+		out.RawStart = sw.rawStart
+		out.RawEnd = sw.rawEnd
+	} else if sw.review && !out.DetectorAlert {
+		out.Review = true
+		if out.Family == "" {
+			out.Family = sw.family
+		}
+		if out.Basis == "B0_payload_detector" || out.Basis == "B0_http_dissected_param" {
+			out.Basis = sw.basis
+		}
+		out.RiskScore = maxSidecarFloat64(out.RiskScore, sw.risk)
+	}
+}
+
+func applySidecarLearnedModel(sidecar *MorphemeSidecarModel, raw []byte, mws *morpheme.Workspace, out *MorphemeDecisionOutcome) {
+	mv := mws.ProjectVector()
+	var p2 *PVec2x
+	if sidecar.Rep == RepFusedPVec2x256 {
+		v2 := EmbedPayload2x(raw)
+		p2 = &v2
+	}
+	feat := ExtractMorphemeRepresentation(sidecar.Rep, mv, p2)
+	pred := sidecar.PredictVector(feat)
+	if pred.IsAttack {
+		out.ModelAttack = true
+		out.HasSecuritySignal = true
+	}
+	hasStructuralSupport := len(mws.EffectiveComposites()) > 0 ||
+		mv[morpheme.DimBoundCommentRate]+mv[morpheme.DimBoundNumIdentZeroGap]+
+			mv[morpheme.DimBoundControlZWSP]+mv[morpheme.DimBoundDecodeLayerDelta] > 0.25
+	inFence := mv[morpheme.DimDocMarkdownFence] > 0
+	isPureProse := mv[morpheme.DimLangProseDoc] > 0.65 && mv[morpheme.DimIslandMaxSalience] < 0.35
+
+	if !out.DetectorAlert && pred.IsAttack && hasStructuralSupport && !isPureProse {
+		if pred.AttackProb >= 0.94 && pred.CosSim >= 0.72 && !inFence {
+			out.DetectorAlert = true
+			out.Review = false
+			out.Family = pred.TopClass
+			out.Basis = "B6_authorized_learned_sidecar_model"
+			out.RiskScore = maxSidecarFloat64(out.RiskScore, pred.AttackProb)
+			out.HasProvenSpan = len(raw) > 0
+			out.RawStart = 0
+			out.RawEnd = len(raw)
+		} else if pred.AttackProb >= 0.78 {
+			out.Review = true
+			if out.Family == "" {
+				out.Family = pred.TopClass
+			}
+			out.Basis = "B6_authorized_learned_sidecar_review"
+			out.RiskScore = maxSidecarFloat64(out.RiskScore, pred.AttackProb)
+		}
+	}
+}
+
+func finalizeSidecarOutcome(out *MorphemeDecisionOutcome) {
+	if out.MorphemeStatus.HasOverflow() {
+		out.Incomplete = true
+		if !out.DetectorAlert {
+			out.Review = true
+		}
+	}
+	if out.Incomplete || out.Review {
+		out.ShadowWouldBlock = false
+		out.SimulatedWAFBlock = false
+	} else if out.DetectorAlert && out.HasProvenSpan {
+		if out.RiskScore >= 0.78 {
+			out.ShadowWouldBlock = true
+		}
+		out.SimulatedWAFBlock = true
+	}
+}
+
+func maxSidecarFloat64(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
 }
