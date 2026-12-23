@@ -99,3 +99,29 @@ func TestPassiveHTMLFieldBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestPassiveDocumentAlternatives(t *testing.T) {
+	const head = "<head><meta charset='UTF-8' /><title>目录</title></head>"
+	const page = "<html>" + head + "<body><p>Part 2</p><p>Details.</p></body></html>"
+	const data = "<script\ntype='application/ld+json'>\n{ \"@type\": \"Book\", \"@context\": \"https://schema.org/\" }\n</script>"
+	for _, v := range []string{page, strings.Replace(page, head, "", 1)} {
+		if !plainDocumentCollision([]byte(v), ClassXXE) {
+			t.Errorf("missing page %s", v)
+		}
+	}
+	if !plainDocumentCollision([]byte(data), ClassXSS) || plainDocumentCollision([]byte(data), ClassXXE) {
+		t.Error("wrong data block role")
+	}
+	for _, p := range [][3]string{
+		{page, "UTF-8", "ascii"}, {page, "charset", "http-equiv"}, {page, "<p>", "<p id='x'>"},
+		{page, "<body>", "<body>&#65;"}, {page, head, head + head},
+		{data, "type=", "src='test.js' type="}, {data, "ld+json", "javascript"},
+		{data, "schema.org", "schema.org.invalid"}, {data, "Book", "Book</script>"},
+		{data, "Book", "\\u0042ook"}, {data, "}", ", \"@type\":\"Other\"}"},
+		{data, "</script>", "</script><p>text</p>"}, {data, "\"@type\"", "'@type'"},
+	} {
+		if plainHTML([]byte(strings.Replace(p[0], p[1], p[2], 1))) != "" {
+			t.Errorf("unexpected document after replacing %s with %s", p[1], p[2])
+		}
+	}
+}

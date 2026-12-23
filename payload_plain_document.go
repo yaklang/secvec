@@ -22,10 +22,23 @@ func plainAttr(name, value string) string {
 }
 
 var pageStart = "(?:<!doctype[ \t]+html>" + htmlGap + ")?<html(?:" + plainAttr("lang", "[a-z]{2,3}(?:-[a-z]{2,4})?") + ")?>" + htmlGap +
-	"(?:<head>" + htmlGap + "<title>" + plainText + "</title>" + htmlGap + "</head>" + htmlGap + ")?<body>" + htmlGap
+	"(?:<head>" + htmlGap + "(?:<meta" + plainAttr("charset", "utf-8") + htmlGap + "/?>" + htmlGap +
+	")?<title>" + plainText + "</title>" + htmlGap + "</head>" + htmlGap + ")?<body>" + htmlGap
 
-var plainPage = regexp.MustCompile("(?i)^" + pageStart + "(?:" + plainHeading + htmlGap +
-	"(?:<p>" + plainText + "</p>" + htmlGap + ")*|" + plainText + ")</body>" + htmlGap + "</html>$")
+var plainPage = regexp.MustCompile("(?i)^" + pageStart + "(?:" + plainText + "|(?:" + plainHeading +
+	"|<p>" + plainText + "</p>)" + htmlGap + "(?:<p>" + plainText + "</p>" + htmlGap + ")*)</body>" + htmlGap + "</html>$")
+
+// A script MIME type alone proves nothing about its contents. Accept only
+// a complete data block with a fixed vocabulary, one simple type name and
+// no escapes, additional properties, nested contexts or markup.
+var schemaDeclaration = func() *regexp.Regexp {
+	context := "\"@context\"" + htmlGap + ":" + htmlGap + "\"https://schema[.]org/?\""
+	kind := "\"@type\"" + htmlGap + ":" + htmlGap + "\"[A-Za-z][A-Za-z0-9]{0,63}\""
+	sep := htmlGap + "," + htmlGap
+	return regexp.MustCompile("^(?i:<script" + plainAttr("type", "application/ld[+]json") + htmlGap + ">)" +
+		htmlGap + "[{]" + htmlGap + "(?:" + context + sep + kind + "|" + kind + sep + context + ")" +
+		htmlGap + "[}]" + htmlGap + "(?i:</script>)$")
+}()
 
 func formOpen(action, method string) string {
 	a, m := plainAttr("action", action), plainAttr("method", method)
@@ -71,7 +84,8 @@ var localImageForm = regexp.MustCompile("(?i)^<form" + plainAttr("action", "(?:/
 var pageFormStart = regexp.MustCompile("(?i)^" + pageStart + plainHeading + htmlGap)
 
 func htmlExamplePrefix(b []byte) bool {
-	return len(b) >= 24 && b[0] == '<' && (sliceHasPrefixASCII(b, "<form") || sliceHasPrefixASCII(b, "<!doctype") || sliceHasPrefixASCII(b, "<html"))
+	return len(b) >= 24 && b[0] == '<' && (sliceHasPrefixASCII(b, "<form") || sliceHasPrefixASCII(b, "<!doctype") ||
+		sliceHasPrefixASCII(b, "<html") || sliceHasPrefixASCII(b, "<script"))
 }
 
 func plainHTML(b []byte) string {
@@ -85,6 +99,12 @@ func plainHTML(b []byte) string {
 			return ""
 		}
 		rest = rest[n:]
+	}
+	if sliceHasPrefixASCII(b, "<script") {
+		if schemaDeclaration.Match(b) {
+			return "metadata"
+		}
+		return ""
 	}
 	if !sliceHasPrefixASCII(b, "<form") {
 		if plainPage.Match(b) {
@@ -233,7 +253,8 @@ func plainDocumentCollision(raw []byte, family string) bool {
 	case ClassXXE:
 		return plainHTML(raw) == "page"
 	case ClassXSS:
-		return plainHTML(raw) == "form"
+		kind := plainHTML(raw)
+		return kind == "form" || kind == "metadata"
 	}
 	return false
 }
