@@ -35,7 +35,8 @@ func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel
 	if !form && !(f.loc == LocBody && m.container == httpJSON) ||
 		!full || m.filename || m.identifier || m.noTrack || m.broken || m.conflict || m.truncated || m.overflow ||
 		m.invalidEscapes != 0 || len(raw) > 3*maxHTMLExampleBytes ||
-		!st.ValidUTF8 || st.HTMLEntCount != 0 || st.HasFences || st.CommentHits != 0 || st.NullBytes != 0 || st.HexUniEsc != 0 || st.BidiMarkHits != 0 {
+		!st.ValidUTF8 || st.HTMLEntCount != 0 || st.HasFences || st.CommentHits != 0 || st.NullBytes != 0 || st.BidiMarkHits != 0 ||
+		st.HexUniEsc != 0 && (form || st.HexUniEsc != st.JSONASCIIEscapes) {
 		return false
 	}
 	if form && bytes.IndexAny(raw, "%+") < 0 || !form && bytes.IndexByte(raw, '\\') < 0 {
@@ -54,7 +55,11 @@ func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel
 	}
 
 	if ok && len(view) <= maxHTMLExampleBytes {
-		ok = plainHTML(view) != ""
+		// JSON encoders can escape angle brackets. Accept such a
+		// component only after the strict string decoder rejects any
+		// hidden identifier and the entire element is accounted for.
+		kind := plainHTML(view)
+		ok = kind != "" && (st.HexUniEsc == 0 || kind == "component")
 	}
 	clear(buf[:len(raw)])
 	htmlExampleBuffer.Put(buf)

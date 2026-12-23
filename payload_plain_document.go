@@ -28,6 +28,10 @@ var pageStart = "(?:<!doctype[ \t]+html>" + htmlGap + ")?<html(?:" + plainAttr("
 var plainPage = regexp.MustCompile("(?i)^" + pageStart + "(?:" + plainText + "|(?:" + plainHeading +
 	"|<p>" + plainText + "</p>)" + htmlGap + "(?:<p>" + plainText + "</p>" + htmlGap + ")*)</body>" + htmlGap + "</html>$")
 
+// Only a single short label without a title, attributes or instructions.
+// The page recognizer supplies the matching heading level.
+var singleHeading = regexp.MustCompile("(?i)^<html>" + htmlGap + "<body>" + htmlGap + "<h[12]>[a-z0-9_-]{1,32}</h[12]>" + htmlGap + "</body>" + htmlGap + "</html>$")
+
 // A script MIME type alone proves nothing about its contents. Accept only
 // a complete data block with a fixed vocabulary, one simple type name and
 // no escapes, additional properties, nested contexts or markup.
@@ -111,9 +115,85 @@ var localImageForm = regexp.MustCompile("(?i)^<form" + plainAttr("action", "(?:/
 
 var pageFormStart = regexp.MustCompile("(?i)^" + pageStart + plainHeading + htmlGap)
 
+// A component can pass a handler by reference. Match all properties in
+// the same element, rejecting calls, property reads and extra attributes.
+var (
+	buttonKind  = regexp.MustCompile("^" + plainAttr("type", "button"))
+	buttonStyle = regexp.MustCompile("^" + plainAttr("className", "[A-Za-z_][A-Za-z0-9_-]*(?: +[A-Za-z_][A-Za-z0-9_-]*)*"))
+	buttonRef   = regexp.MustCompile("^[ \t\n\r]+onClick" + htmlGap + "=" + htmlGap + "[{]" + htmlGap + "[a-zA-Z_][a-zA-Z_0-9]*" + htmlGap + "[}]")
+	buttonText  = regexp.MustCompile("^" + htmlGap + ">" + plainText + "</button>$")
+)
+
+func componentButton(b []byte) bool {
+	if !operandStarts(b, "<button") {
+		return false
+	}
+	b = b[7:]
+	seen := 0
+	for i := 0; i < 3; i++ {
+		for j, part := range [...]*regexp.Regexp{buttonKind, buttonStyle, buttonRef} {
+			if seen&(1<<j) == 0 {
+				if v := part.Find(b); v != nil {
+					seen |= 1 << j
+					b = b[len(v):]
+					break
+				}
+			}
+		}
+	}
+	return seen == 7 && buttonText.Match(b)
+}
+
+// A controlled input reads its own state and forwards only the current
+// event's value to the corresponding setter. Require both bindings.
+const controlID = "([a-zA-Z_][a-zA-Z_0-9]{0,47})"
+
+var (
+	controlValue = regexp.MustCompile("^[ \t\n\r]+value" + htmlGap + "=" + htmlGap + "[{]" + htmlGap +
+		"state[.]" + controlID + htmlGap + "[}]")
+	controlChange = regexp.MustCompile("^[ \t\n\r]+onChange" + htmlGap + "=" + htmlGap + "[{]" + htmlGap +
+		"(?:[(]" + controlID + "[)]|" + controlID + ")" + htmlGap + "=>" + htmlGap +
+		"set" + controlID + "[(]" + controlID + "[.](?:target|currentTarget)[.]value[)]" + htmlGap + "[}]")
+)
+
+func controlledInput(b []byte) bool {
+	if !operandStarts(b, "<input") {
+		return false
+	}
+	b = b[6:]
+	var value, change [][]byte
+	for i := 0; i < 2; i++ {
+		if value == nil {
+			if value = controlValue.FindSubmatch(b); value != nil {
+				b = b[len(value[0]):]
+				continue
+			}
+		}
+		if change != nil {
+			return false
+		}
+		change = controlChange.FindSubmatch(b)
+		if change == nil {
+			return false
+		}
+		b = b[len(change[0]):]
+	}
+	if value == nil || change == nil || string(browserSpace(b)) != "/>" {
+		return false
+	}
+	param := change[1]
+	if len(param) == 0 {
+		param = change[2]
+	}
+	field, setter := value[1], change[3]
+	return field[0] >= 'a' && field[0] <= 'z' && field[0]-'a'+'A' == setter[0] &&
+		bytes.Equal(field[1:], setter[1:]) && bytes.Equal(param, change[4])
+}
+
 func htmlExamplePrefix(b []byte) bool {
 	return len(b) >= 24 && b[0] == '<' && (sliceHasPrefixASCII(b, "<form") || sliceHasPrefixASCII(b, "<!doctype") ||
-		sliceHasPrefixASCII(b, "<html") || sliceHasPrefixASCII(b, "<script"))
+		sliceHasPrefixASCII(b, "<html") || sliceHasPrefixASCII(b, "<script") || sliceHasPrefixASCII(b, "<button") ||
+		sliceHasPrefixASCII(b, "<input"))
 }
 
 func plainHTML(b []byte) string {
@@ -133,6 +213,9 @@ func plainHTML(b []byte) string {
 			return "metadata"
 		}
 		return ""
+	}
+	if componentButton(b) || controlledInput(b) {
+		return "component"
 	}
 	if !sliceHasPrefixASCII(b, "<form") {
 		if plainPage.Match(b) {
@@ -307,7 +390,7 @@ func plainDocumentCollision(raw []byte, family string) bool {
 		return plainHTML(raw) == "page"
 	case ClassXSS:
 		kind := plainHTML(raw)
-		return kind == "form" || kind == "metadata" || kind == "page"
+		return kind == "form" || kind == "metadata" || kind == "page" || kind == "component"
 	}
 	return false
 }

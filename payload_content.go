@@ -6,6 +6,13 @@ import "github.com/yaklang/minirehs/ragel"
 // whose placement is consistent with its benign interpretation. Consult
 // neither the content model nor the raw buffer for unrelated families.
 func (r *PayloadDetection) checkContent(s *payloadStream) error {
+	if r.Family == ClassPromptInjection && s.pre.active == 1<<(DimPrimXSSTagDOM-24) && !s.sum.hardExploit &&
+		!s.ws.sc.Stats.HasDecoded && !s.ws.sc.HasFlag(s.engine.flags.promptImperativeTok) && len(s.raw) == len(s.bytes) &&
+		onlyDocumentHits(s.ws.sc, ragel.TrackRaw, 1<<s.engine.ids.xssBreakoutTag|1<<s.engine.ids.xssDangerTagSink) &&
+		plainHTML(s.raw) == "page" && singleHeading.Match(s.raw) {
+		r.Alert, r.Review, r.Source = false, false, PayloadFromContext
+		return nil
+	}
 	variable := r.Family == ClassNoSQLiLDAPi && s.templateVariable()
 	display := r.Family == ClassSSTI && s.templateDisplay()
 	representation := r.Family == ClassSSTI && s.typeDisplay()
