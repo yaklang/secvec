@@ -164,7 +164,7 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 		if st.HasDecoded {
 			val = string(sc.NormBytes())
 		}
-		if literalAuthority && !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !routingKey([]byte(f.name)) && !httpValueIntersects(mask, unsafeURLBytes) &&
+		if literalAuthority && !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !meta.navigationTarget && !httpValueIntersects(mask, unsafeURLBytes) &&
 			!has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) &&
 			cleanProtocolRelativeURL(val, false) {
 			s.cleanBare = true

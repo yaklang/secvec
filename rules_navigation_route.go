@@ -52,6 +52,7 @@ func delegatedNavigation(origin, tail []byte, application bool) string {
 	// A nested link inside an unrelated parameter collection is often
 	// analytics or an authentication flow. Require a dispatcher or a
 	// single, unambiguous navigation instruction.
+	login := eqFoldASCII(path, "login") || eqFoldASCII(path, "signin") || eqFoldASCII(path, "logout")
 	collection := !dispatch && findByte(query, '&') >= 0
 	external := false
 	for len(query) > 0 {
@@ -75,7 +76,8 @@ func delegatedNavigation(origin, tail []byte, application bool) string {
 		if internalEndpoint(value, fetchDestination) {
 			return "delegated_service"
 		}
-		if collection || !dispatch && eqFoldASCII(key, "target") {
+		explicit := eqFoldASCII(key, "redirect") || eqFoldASCII(key, "forward") || eqFoldASCII(key, "goto")
+		if collection || !dispatch && !explicit && ((!login && len(path) != 0) || eqFoldASCII(key, "target")) {
 			continue
 		}
 		r, valid := readNavigation(value, navigationDestination)

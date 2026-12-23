@@ -47,6 +47,7 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 
 func (w *HTTPRegionWorkspace) recordDestination(index int, loc ParamLocation, p scalarProof, tr ragel.TrackKind) {
 	if p.family == ClassOpenRedirect {
+		w.views.fields[index].navigationTarget = true
 		if d := &w.context.navigation; d.Kind == 0 || index < d.Index {
 			*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: index, Location: loc, Track: tr}
 		}

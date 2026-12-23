@@ -47,6 +47,7 @@ func TestNavigationObservationAndResourceBoundaries(t *testing.T) {
 		want    bool
 	}{
 		{[]byte("GET /?returnUrl=" + url.QueryEscape(next) + " HTTP/1.1\r\n\r\n"), true},
+		{[]byte("GET /?redirectUrl=" + url.QueryEscape("//cdn.catalog.example/?src=home&lang=en") + " HTTP/1.1\r\nHost: www.catalog.example\r\n\r\n"), false},
 		{bulkRequest("application/x-www-form-urlencoded", "forward="+url.QueryEscape(next)), true},
 		{bulkRequest("application/json", `{"next":"//remote.invalid/page"}`), true},
 		{bulkRequest("application/json", `{"q":"／／remote.invalid"}`), true},
