@@ -42,8 +42,11 @@ const (
 	HTTPBehaviorDomainViolation
 	// HTTPBehaviorAuthTamper identifies corroborated token tampering.
 	HTTPBehaviorAuthTamper
+	// HTTPBehaviorOpenRedirect confirms a navigation target with an
+	// authority or scheme ambiguity. It is observation-only.
+	HTTPBehaviorOpenRedirect
 
-	httpBehaviorMax = HTTPBehaviorAuthTamper
+	httpBehaviorMax = HTTPBehaviorOpenRedirect
 )
 
 // MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
@@ -436,6 +439,8 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorAuthTamper
 	case ClassSSRF:
 		return HTTPBehaviorSSRF
+	case ClassOpenRedirect:
+		return HTTPBehaviorOpenRedirect
 	}
 	return 0
 }

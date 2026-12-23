@@ -17,6 +17,9 @@ func destinationProof(b []byte, use destinationUse) scalarProof {
 	if internalEndpoint(b, use) {
 		return scalarProof{ClassSSRF, "internal_endpoint"}
 	}
+	if edge := navigationEdge(b, use); edge != "" {
+		return scalarProof{ClassOpenRedirect, edge}
+	}
 	return scalarProof{}
 }
 

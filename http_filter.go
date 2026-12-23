@@ -157,6 +157,19 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		w.values.active, w.values.filtering = false, false
 		w.values.reviewing, w.values.blockPass, w.values.hardAnomaly = false, false, false
 	}()
+	out, err := f.filterRequest(raw, cfg, profile, w, screen, review)
+	// Navigation is observational. Preserve stronger decisions, including
+	// the original attribution of an already confirmed redirect.
+	if d := c.navigation; err == nil && d.Kind != 0 && !out.Alert && !out.Incomplete && out.Resolution == 0 && !w.budget.unsupportedLine {
+		out.Alert, out.Review, out.Evidence = true, false, d
+		out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: d.Index, Location: d.Location}
+		w.values.basis = HTTPBasisUnknown
+	}
+	return out, err
+}
+
+func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, screen bool, review *httpReviewFacts) (HTTPFilterResult, error) {
+	c := &w.context
 	r, err := prepareHTTPMulti(raw, cfg, w)
 	if err != nil {
 		return HTTPFilterResult{}, err

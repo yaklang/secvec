@@ -15,12 +15,12 @@ func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse) (scalar
 		return scalarProof{}, ragel.TrackRaw
 	}
 	const syntax = 1<<':' | 1<<'/'
-	if st.RawByteMask[0]&syntax == syntax {
+	if st.RawByteMask[0]&syntax != 0 || st.Backslashes != 0 || st.HighBytes != 0 {
 		if p := destinationProof(raw, use); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
-	if st.HasDecoded && st.NormLen > 0 && st.NormByteMask[0]&syntax == syntax &&
+	if st.HasDecoded && st.NormLen > 0 && (st.NormByteMask[0]&syntax != 0 || st.Backslashes != 0 || st.NormHighBytes != 0) &&
 		(st.URLEncBytes > 0 || st.HexUniEsc > 0 || st.HighBytes > 0) && st.NestedLayers <= 2 {
 		if p := destinationProof(sc.NormBytes(), use); p.family != "" {
 			return p, ragel.TrackDecoded

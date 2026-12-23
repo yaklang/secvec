@@ -78,6 +78,7 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 type httpContextState struct {
 	evidence             HTTPBehaviorEvidence
 	directive            HTTPBehaviorEvidence
+	navigation           HTTPBehaviorEvidence
 	evidenceTier         uint8
 	mentionIndex         int // one-based, zero means no complete reference
 	jsonBody             bool

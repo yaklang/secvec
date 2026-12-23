@@ -158,10 +158,13 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 			s.resolution = HTTPResolvedMetadataURL
 			return
 		}
+		// A resource exception requires literal URL separators after
+		// transport decoding. Compatibility folding can manufacture "//".
+		literalAuthority := strings.HasPrefix(val, "//")
 		if st.HasDecoded {
 			val = string(sc.NormBytes())
 		}
-		if !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !httpValueIntersects(mask, unsafeURLBytes) &&
+		if literalAuthority && !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !routingKey([]byte(f.name)) && !httpValueIntersects(mask, unsafeURLBytes) &&
 			!has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) &&
 			cleanProtocolRelativeURL(val, false) {
 			s.cleanBare = true

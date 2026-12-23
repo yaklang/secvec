@@ -36,6 +36,8 @@ func (b HTTPBehavior) family() string {
 		return ClassDeserialization
 	case HTTPBehaviorSSRF:
 		return ClassSSRF
+	case HTTPBehaviorOpenRedirect:
+		return ClassOpenRedirect
 	case HTTPBehaviorTrustHeaderPoison, HTTPBehaviorAuthTamper:
 		return ClassAuthTamper
 	case HTTPBehaviorSmuggling:

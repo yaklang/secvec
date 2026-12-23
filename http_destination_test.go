@@ -34,3 +34,33 @@ func TestDestinationSameEndpoint(t *testing.T) {
 		}
 	}
 }
+
+func TestNavigationObservationAndResourceBoundaries(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const next = "//remote.invalid/page"
+	for _, tc := range []struct {
+		request []byte
+		want    bool
+	}{
+		{[]byte("GET /?returnUrl=" + url.QueryEscape(next) + " HTTP/1.1\r\n\r\n"), true},
+		{bulkRequest("application/x-www-form-urlencoded", "forward="+url.QueryEscape(next)), true},
+		{bulkRequest("application/json", `{"next":"//remote.invalid/page"}`), true},
+		{bulkRequest("application/json", `{"q":"／／remote.invalid"}`), true},
+		{bulkRequest("application/json", `{"next":"\\remote.invalid"}`), false},
+		{bulkRequest("application/json", `{"next":"//","name":"remote.invalid"}`), false},
+		{bulkRequest("application/json", `{"name":"//assets.example/path"}`), false},
+		{bulkRequest("application/json", `{"destination_url":"/api/redirect?forward_url=https%3A%2F%2Fother.example"}`), false},
+		{bulkRequest("application/x-www-form-urlencoded", "TargetUrl="+url.QueryEscape(next)), false},
+		{[]byte("GET /?bcn=" + url.QueryEscape("//example.org/") + " HTTP/1.1\r\n\r\n"), false},
+		{[]byte("GET /?url=" + url.QueryEscape(next) + " HTTP/1.1\r\n\r\n"), false},
+	} {
+		r, s, err := d.ShadowInto(tc.request, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete})
+		if err != nil || r.Alert != tc.want || r.Evidence.Kind == HTTPBehaviorOpenRedirect && (s.WouldBlock() || r.Evidence.Kind.family() != ClassOpenRedirect) {
+			t.Errorf("%q got alert %v source %v res %v evidence %+v action %v err %v", tc.request, r.Alert, r.Attribution.Source, r.Resolution, r.Evidence, s.Action, err)
+		}
+	}
+}

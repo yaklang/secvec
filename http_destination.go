@@ -16,21 +16,43 @@ func (w *HTTPRegionWorkspace) captureDestination(index int, f httpParamRef, m *h
 		return
 	}
 	use := incidentalDestination
-	if isNavigationTarget(f.name) {
+	if routingKey([]byte(f.name)) {
 		use = navigationDestination
 	} else if isNavigationOrURLTarget(f.name) || fetchKey(f.name) {
 		use = fetchDestination
 	}
-	p, tr := destinationTrack(raw, sc, use)
-	if p.family == "" && m.container == httpJSON && st.Backslashes >= 2 && !w.legacyJSONStrings && len(raw) > 2 && raw[0] == '\\' && raw[1] == '\\' {
+	// An escaped JSON backslash is one delimiter. The representation
+	// inside quotes cannot establish a second separator by itself.
+	if m.container == httpJSON && st.Backslashes > 0 && !w.legacyJSONStrings {
+		if len(raw) > maxProofBytes {
+			return
+		}
 		var dst [maxProofBytes]byte
 		if value, ok := decodeJSONField(raw, dst[:0], false); ok {
-			p, tr = concealedEndpoint(value), ragel.TrackDecoded
+			p := destinationProof(value, use)
+			if p.family == "" && len(value) != 0 && value[0] == '\\' {
+				p = concealedEndpoint(value)
+			}
+			if p.family != "" {
+				w.recordDestination(index, f.loc, p, ragel.TrackDecoded)
+			}
 		}
+		return
 	}
+	p, tr := destinationTrack(raw, sc, use)
 	if p.family != "" && (tr == ragel.TrackRaw || !st.QueryPlusDecoded && (st.URLEncBytes == 0 || f.loc == LocQuery || m.container == httpForm)) {
-		w.recordFieldProof(index, f.loc, p.behavior(), tr)
+		w.recordDestination(index, f.loc, p, tr)
 	}
+}
+
+func (w *HTTPRegionWorkspace) recordDestination(index int, loc ParamLocation, p scalarProof, tr ragel.TrackKind) {
+	if p.family == ClassOpenRedirect {
+		if d := &w.context.navigation; d.Kind == 0 || index < d.Index {
+			*d = HTTPBehaviorEvidence{Kind: HTTPBehaviorOpenRedirect, Index: index, Location: loc, Track: tr}
+		}
+		return
+	}
+	w.recordFieldProof(index, loc, p.behavior(), tr)
 }
 
 func fetchKey(name string) bool {
