@@ -598,6 +598,14 @@ func authorizedSettings() ([]AuthorizedMorphemeSample, int) {
 			value := names[(i+2)%len(names)]
 			good = fmt.Sprintf(frame, marker, name, value, marker)
 			bad = fmt.Sprintf(frame, marker, name, s.Payload, marker)
+			// Keep the same route and trusted scalar. Contrast a complete
+			// length-delimited representation with a training-only split
+			// in the field list, without deriving strings from evaluation.
+			body := fmt.Sprintf("{%q:%s}", name, ports[i%len(ports)])
+			head := fmt.Sprintf("POST /%s HTTP/1.1\r\nHost: %s.example\r\nContent-Type: application/json\r\nContent-Length: %d", marker, value, len(body))
+			tail := "\r\n\r\n" + body
+			train = append(train, AuthorizedMorphemeSample{Payload: []byte(head + tail), Label: "benign", IsHardNegative: true, GroupKey: s.GroupKey},
+				AuthorizedMorphemeSample{Payload: []byte(head + string(s.Payload) + tail), Label: "risk", IsAttack: true, GroupKey: s.GroupKey})
 		case ClassPathTraversal:
 			if !bytes.HasPrefix(s.Payload, []byte("../")) {
 				continue

@@ -28,8 +28,12 @@ func (m *httpFieldMeta) keepIsland(d islandDecision) {
 // Return the workspace even on a negative proof so that attribution never needs a second read.
 func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x) (*morpheme.Workspace, int) {
 	c := &w.context
-	log := loneRecordSignal(v, DimPrimSensitivePath) && !m.conflict && m.layers <= 1 && (!m.unstable || st.URLEncBytes > 0 && (f.loc == LocQuery || m.container == httpForm))
-	text := !m.unstable && !m.conflict && m.layers <= 1 && loneRecordSignal(v, Dim2xSubCRLFHeaderSplit)
+	// A single declared URL decoding can restore all line breaks,
+	// spaces and slashes of a document. No speculative view can explain it.
+	declared := !m.conflict && m.layers <= 1 &&
+		(!m.unstable || st.URLEncBytes > 0 && (f.loc == LocQuery || m.container == httpForm))
+	log := declared && loneRecordSignal(v, DimPrimSensitivePath)
+	text := declared && loneRecordSignal(v, Dim2xSubCRLFHeaderSplit)
 	if !text && !log && (m.unstable || !loneRecordSignal(v, Dim2xFormatProtoAnomaly)) || (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
 		m.literal || m.residual || m.benignSerialized || st.NullBytes != 0 || !st.ValidUTF8 || st.HasFences ||
 		f.loc == LocBody && w.budget.fold.original != nil {

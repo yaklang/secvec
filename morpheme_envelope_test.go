@@ -15,7 +15,7 @@ func TestMorphemeTextPartOwnership(t *testing.T) {
 		for _, mode := range []morpheme.InputMode{morpheme.ModeQuery, morpheme.ModeForm} {
 			raw := url.QueryEscape(text)
 			w := o.read([]byte(raw), mode)
-			if textRecordRole(w) != 1 || !settingsVote(w, Dim2xSubCRLFHeaderSplit) || settingsVote(w, DimPrimSensitivePath) {
+			if textRecordRole(w) != recordTextPart || !settingsVote(w, Dim2xSubCRLFHeaderSplit) || settingsVote(w, DimPrimSensitivePath) {
 				t.Errorf("part lost in mode %d, role %d", mode, textRecordRole(w))
 			}
 		}
@@ -45,5 +45,34 @@ func TestMorphemeTextPartOwnership(t *testing.T) {
 			t.Fatalf("lost independent coordinate %d", d)
 		}
 		v[d] = 0
+	}
+}
+
+func TestMorphemeRecordLengthBinding(t *testing.T) {
+	var o islandObserver
+	const text = "POST /demo HTTP/1.1\r\nHost: data.test\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"n\":1}"
+	for _, v := range []string{text, strings.Replace(text, "application/json", "application/json; charset=UTF-8", 1)} {
+		for _, mode := range []morpheme.InputMode{morpheme.ModeForm, morpheme.ModeQuery} {
+			w := o.read([]byte(url.QueryEscape(v)), mode)
+			if textRecordRole(w) != recordTextMessage || !settingsVote(w, Dim2xSubCRLFHeaderSplit) {
+				t.Errorf("layout role=%d mode=%d", textRecordRole(w), mode)
+			}
+		}
+	}
+	for _, bad := range []string{
+		text + "\r\n", text + text, text + " ", strings.Replace(text, "7", "8", 1),
+		strings.Replace(text, "7", "07", 1), strings.Replace(text, "7", "6", 1),
+		strings.Replace(text, "Content-Length", "Next: data\r\nContent-Length", 1),
+		strings.Replace(text, "Content-Type", "Content-Length: 7\r\nContent-Type", 1),
+		strings.Replace(text, "Host:", " Host:", 1),
+		strings.Replace(text, "application/json", "application/xml", 1),
+		strings.Replace(text, "7\r\n\r\n{\"n\":1}", "13\r\n\r\n{\"n\":1,\"n\":2}", 1),
+		strings.Replace(text, "7\r\n\r\n{\"n\":1}", "10\r\n\r\n{\"n\":\"$!\"}", 1),
+		strings.Replace(text, "POST /demo", "POST /../demo", 1),
+	} {
+		w := o.read([]byte(url.QueryEscape(bad)), morpheme.ModeForm)
+		if textRecordRole(w) != 0 || settingsVote(w, Dim2xSubCRLFHeaderSplit) {
+			t.Errorf("invalid message accepted %q", bad)
+		}
 	}
 }

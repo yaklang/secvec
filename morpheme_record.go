@@ -18,7 +18,13 @@ func memberLabels(w *morpheme.Workspace) bool {
 // outside the claimed subtree must have a known, non-executable role.
 func verifyRecord(w *morpheme.Workspace, settings *recordSettings) bool {
 	atoms, bounds, words, ok := w.CompleteSymbolicField()
-	if !ok || len(atoms) < 5 || atoms[0].Roles&morpheme.RoleBraceOpen == 0 {
+	return ok && verifyRecordAtoms(w, atoms, bounds, words, settings, false)
+}
+
+// A nested body borrows the same grammar and exact scoped key checks.
+// Its scalar grammar is restricted to literal text and unsigned decimals.
+func verifyRecordAtoms(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.BoundaryEvidence, words []morpheme.SymbolicString, settings *recordSettings, body bool) bool {
+	if len(atoms) < 5 || len(bounds) != len(atoms) || atoms[0].Roles&morpheme.RoleBraceOpen == 0 {
 		return false
 	}
 	var g jsonGrammar
@@ -34,7 +40,7 @@ func verifyRecord(w *morpheme.Workspace, settings *recordSettings) bool {
 			return false
 		}
 		if a.Kind != morpheme.AtomStringLiteralCandidate && a.ViewEnd-a.ViewStart != 1 &&
-			(settings == nil || a.Kind != morpheme.AtomInteger && !a.IsIdentifierLike()) {
+			(settings == nil && !body || a.Kind != morpheme.AtomInteger && !a.IsIdentifierLike()) {
 			return false
 		}
 		switch a.Kind {
@@ -108,10 +114,10 @@ func verifyRecord(w *morpheme.Workspace, settings *recordSettings) bool {
 				} else if word.Is("constructor") {
 					bit = 2
 				}
+				if (body || settings != nil) && bit != 0 {
+					return false
+				}
 				if settings != nil {
-					if bit != 0 {
-						return false
-					}
 					settings.stack[depth-1].key = word
 				}
 				if seen&bit != 0 {
@@ -132,7 +138,11 @@ func verifyRecord(w *morpheme.Workspace, settings *recordSettings) bool {
 				pending = false
 			}
 		default:
-			if settings == nil || depth == 0 || !settings.stack[depth-1].scalar(w, a, nil) {
+			if body {
+				if depth == 0 || !recordDecimal(a) {
+					return false
+				}
+			} else if settings == nil || depth == 0 || !settings.stack[depth-1].scalar(w, a, nil) {
 				return false
 			}
 			g.value('v')
@@ -141,7 +151,7 @@ func verifyRecord(w *morpheme.Workspace, settings *recordSettings) bool {
 			return false
 		}
 	}
-	return depth == 0 && (settings != nil || seen&1 != 0) && !pending && next == len(words) && g.state.AfterValue()
+	return depth == 0 && (body || settings != nil || seen&1 != 0) && !pending && next == len(words) && g.state.AfterValue()
 }
 
 func labelRecordVote(w *morpheme.Workspace) bool {
@@ -219,7 +229,7 @@ func (s *recordSettings) close(depth int) bool {
 func settingsFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
 	projectCore(x[:], mv)
 	if role := textRecordRole(w); role != 0 {
-		x[coreSemanticDims+2+role] = 1
+		x[coreSemanticDims+role] = 1
 		return x
 	}
 	var s recordSettings
@@ -240,7 +250,7 @@ func settingsVote(w *morpheme.Workspace, slot int) bool {
 	x := settingsFeatures(w, &mv)
 	log, endpoint := x[coreSemanticDims+1] != 0, x[coreSemanticDims+2] != 0
 	if slot == Dim2xSubCRLFHeaderSplit {
-		if x[coreSemanticDims+3] == 0 {
+		if x[coreSemanticDims+recordTextPart] == 0 && x[coreSemanticDims+recordTextMessage] == 0 {
 			return false
 		}
 	} else if log == endpoint || log != (slot == DimPrimSensitivePath) || endpoint != (slot == DimPrimSSRFNetScheme) {
