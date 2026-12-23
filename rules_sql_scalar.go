@@ -86,6 +86,13 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 		return len(p) <= 8192 && m[0]&quote != 0 && m[0]&stop != 0 && m[0]&(1<<'=') != 0 && isASCIIAlphaByte(p[0])
 	}
 	if m[2]|m[3] == 0 && (c.Track() != ragel.TrackDecoded || c.Stats().EvasionUnicodeHits == 0) {
+		// A quoted string starting with text cannot be an interrupted
+		// prefix. Only whitespace, an optional closing parenthesis or a
+		// statement separator can follow the terminating quote.
+		if (p[0] == '\'' || p[0] == '"') && sqlNameByte(p[1]) &&
+			(c.Track() != ragel.TrackDecoded || c.Stats().CommentHits == 0 || c.Stats().URLEncBytes == 0) {
+			return false
+		}
 		if len(p) >= 15 && (p[0]|32) == 's' && m[0]&gap != 0 && m[1]&(1<<('F'-64)|1<<('f'-64)) != 0 {
 			return true
 		}

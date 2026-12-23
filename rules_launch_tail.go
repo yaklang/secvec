@@ -1,8 +1,6 @@
 package secvec
 
-import (
-	"net/netip"
-)
+import "net/netip"
 
 // A status query alone is often a field name. Give it an execution role
 // only when a separator interrupts a scalar, or a whole substitution is
@@ -35,6 +33,9 @@ func interruptedOperation(b []byte) bool {
 
 	i := 0
 	for i < len(b) && b[i] != ';' && b[i] != '|' && b[i] != '&' && b[i] != '\r' && b[i] != '\n' {
+		if !sqlNameByte(b[i]) && b[i] != '.' && b[i] != ' ' && b[i] != '\t' && b[i] != '\'' && b[i] != '"' {
+			return false
+		}
 		i++
 	}
 	if i == len(b) {

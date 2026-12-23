@@ -11,7 +11,31 @@ type scalarProof struct {
 
 const maxProofBytes = 2048
 
+// No scalar production starts with a product/version token or a URL
+// authority. A slash introducing a script comment remains eligible.
+// Native paths and registered launches are handled independently.
+func scalarProduct(b []byte) bool {
+	if len(b) < 3 || !isASCIIAlphaByte(b[0]) {
+		return false
+	}
+	for i := 1; i+1 < len(b) && i <= 16; i++ {
+		if b[i] == '/' {
+			return b[i+1] != '*' && b[i+1] != '/'
+		}
+		if b[i] == ':' {
+			return i > 1 && b[i+1] == '/'
+		}
+		if !sqlNameByte(b[i]) && b[i] != '$' {
+			break
+		}
+	}
+	return false
+}
+
 func scalarCue(b []byte, m *[4]uint64) bool {
+	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) {
+		return false
+	}
 	if len(b) >= 3 && len(b) <= 192 && tailCue(m) {
 		return true
 	}

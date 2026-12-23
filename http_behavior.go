@@ -366,20 +366,28 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	if hasNorm {
 		tr = ragel.TrackDecoded
 	}
-	// NUL elision, computed receivers and backticks do not depend on a
-	// fixed literal. A partial scan cannot certify the absence of a cue.
-	immediate := st.BytesTotal != len(rawSlice) || maskHas(viewMask, 0) || maskHas(viewMask, '`') ||
-		maskHas(viewMask, '[') && maskHas(viewMask, '(') || sc.TrackHasFlag(tr, w.engine.flags.httpExecutable)
 	var beh HTTPBehavior
-	if (f.loc != LocHeader || f.name == "user-agent") && (f.loc != LocCookie || immediate) {
-		beh = inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
+	if f.loc != LocHeader || f.name == "user-agent" {
+		// NUL elision, computed receivers and backticks do not depend on a
+		// fixed literal. A partial scan cannot certify the absence of a cue.
+		immediate := st.BytesTotal != len(rawSlice) || maskHas(viewMask, 0) || maskHas(viewMask, '`') ||
+			maskHas(viewMask, '[') && maskHas(viewMask, '(') || sc.TrackHasFlag(tr, w.engine.flags.httpExecutable)
+		if f.loc != LocCookie || immediate {
+			beh = inspectHTTPObfuscatedParameter(rawSlice, normSlice, hasNorm, rawMask, viewMask, f, meta, v, immediate)
+		}
 	}
-	// Each complete program has an argument separator. Active browser
-	// syntax needs an opening tag, call or assignment. JSON escapes
-	// can introduce any of these on the private string view.
-	const argumentCue = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'='
-	if beh == 0 && ((rawMask[0]|viewMask[0])&argumentCue != 0 || tailCue(rawMask) || hasNorm && tailCue(viewMask) ||
-		meta.container == httpJSON && maskHas(rawMask, '\\')) {
+	if beh == 0 {
+		// Every launch takes a separator. Browser expressions require a
+		// tag, a call or an assignment. JSON escapes can introduce any
+		// of these on the private field view.
+		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n'
+		if (rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
+			(meta.container != httpJSON || !maskHas(rawMask, '\\')) {
+			return
+		}
+		if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') && scalarProduct(rawSlice) {
+			return
+		}
 		beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
 	}
 	if beh == 0 || beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {

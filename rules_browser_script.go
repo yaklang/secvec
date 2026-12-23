@@ -334,17 +334,6 @@ func browserExpression(b []byte) string {
 	if len(b) == 0 || !isASCIIAlphaByte(b[0]) && b[0] != '$' && b[0] != '_' {
 		return ""
 	}
-	// A product string such as name/version would fail the lexer at
-	// the slash. Reject it before setting up a token stack. Preserve
-	// comments and division-like text inside string operands.
-	for i := 1; i+1 < len(b) && i <= 16; i++ {
-		if b[i] == '/' && b[i+1] != '*' && b[i+1] != '/' {
-			return ""
-		}
-		if !sqlNameByte(b[i]) && b[i] != '$' {
-			break
-		}
-	}
 	p := browserCode{b: b}
 	if !p.lex() {
 		if declaredRawHTML(b) {
