@@ -20,6 +20,8 @@ const (
 	RepTransitionMatrix                        // [80..103] Role-Family Markov Transition Matrix only (24d)
 	RepCountSketch                             // [104..127] Structural Bigram Count-Sketch only (24d)
 	RepFusedPVec2x256                          // [PVec2x(128) || Semantic128(128)] Full 256d fusion (10.7G/H)
+	RepSemanticCore                            // L1–L5, L6 prose/fence/context and role transitions, no sketch
+	RepFusedCore                               // PVec2x with the same 94 semantic features
 )
 
 func (r MorphemeRepKind) Name() string {
@@ -40,6 +42,10 @@ func (r MorphemeRepKind) Name() string {
 		return "StructuralCountSketch(24d)"
 	case RepFusedPVec2x256:
 		return "Fused_PVec2x_Semantic128(256d)"
+	case RepSemanticCore:
+		return "SemanticCore(94d)"
+	case RepFusedCore:
+		return "Fused_PVec2x_SemanticCore(222d)"
 	default:
 		return "UnknownRep"
 	}
@@ -59,9 +65,20 @@ func (r MorphemeRepKind) Dim() int {
 		return 24
 	case RepFusedPVec2x256:
 		return 256
+	case RepSemanticCore:
+		return coreSemanticDims
+	case RepFusedCore:
+		return DimPVec2x + coreSemanticDims
 	default:
 		return 128
 	}
+}
+
+const coreSemanticDims = 64 + (104 - 74)
+
+func projectCore(dst []float32, v *morpheme.Semantic128) {
+	copy(dst[:64], v[:64])
+	copy(dst[64:], v[74:104])
 }
 
 // ExtractMorphemeRepresentation slices or fuses the requested representation vector.
@@ -94,6 +111,13 @@ func ExtractMorphemeRepresentation(rep MorphemeRepKind, mv morpheme.Semantic128,
 	case RepCountSketch:
 		out := make([]float32, 24)
 		copy(out, mv[104:128])
+		return out
+	case RepSemanticCore, RepFusedCore:
+		out := make([]float32, rep.Dim())
+		if rep == RepFusedCore && p2 != nil {
+			copy(out[:DimPVec2x], p2[:])
+		}
+		projectCore(out[len(out)-coreSemanticDims:], &mv)
 		return out
 	case RepFusedPVec2x256:
 		out := make([]float32, 256)
@@ -154,11 +178,18 @@ func TrainMorphemeSidecarModel(
 	rep MorphemeRepKind,
 	provenance string,
 ) (*MorphemeSidecarModel, error) {
+	return trainMorpheme(samples, rep, provenance, false)
+}
+
+func trainMorpheme(samples []AuthorizedMorphemeSample, rep MorphemeRepKind, provenance string, local bool) (*MorphemeSidecarModel, error) {
 	if len(samples) < 16 {
 		return nil, errors.New("secvec: insufficient authorized training samples for MorphemeSidecarModel")
 	}
 
 	dim := rep.Dim()
+	if local {
+		dim = islandDims
+	}
 	classIndex := make(map[string]int)
 	var classes []string
 	var classAttack []bool
@@ -188,11 +219,16 @@ func TrainMorphemeSidecarModel(
 		ws.Scan(s.Payload, cfg)
 		mv := ws.ProjectVector()
 		var p2 *PVec2x
-		if rep == RepFusedPVec2x256 {
+		if rep == RepFusedPVec2x256 || rep == RepFusedCore {
 			v2 := EmbedPayload2x(s.Payload)
 			p2 = &v2
 		}
-		feats[i] = ExtractMorphemeRepresentation(rep, mv, p2)
+		if local {
+			x := islandFeatures(ws, &mv)
+			feats[i] = x[:]
+		} else {
+			feats[i] = ExtractMorphemeRepresentation(rep, mv, p2)
+		}
 	}
 
 	numC := len(classes)

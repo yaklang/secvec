@@ -1,0 +1,172 @@
+package secvec
+
+import (
+	"math"
+
+	"github.com/yaklang/secvec/morpheme"
+)
+
+//go:generate go test -mod=readonly -tags secvec_morpheme_gen -run ^TestGenerateMorphemeModel$ -count=1 .
+
+// Keep the public vector contracts separate from the small inference head.
+// Only the trainer and inference use these ten local coordinates. Each
+// conjunction is computed inside a single island, before any pooling.
+const islandDims = coreSemanticDims + 10
+
+func islandFeatures(w *morpheme.Workspace, mv *morpheme.Semantic128) (x [islandDims]float32) {
+	projectCore(x[:], mv)
+	v := x[coreSemanticDims:]
+	for _, g := range w.EffectiveIslands() {
+		h, b := g.Head, g.Binding
+		if h.Flags&morpheme.CompFlagInsideDocFence != 0 {
+			continue
+		}
+		if b.Terminated {
+			v[0] = 1
+		}
+		if h.Kind == morpheme.CompClause {
+			v[1] = 1
+		}
+		if h.Kind != morpheme.CompPredicateFragment {
+			continue
+		}
+		v[2] = 1
+		if b.Numeric {
+			v[3] = 1
+		}
+		if b.Edge != morpheme.AtomNone {
+			v[4] = 1
+		}
+		if !boundNumeric(&g) {
+			continue
+		}
+		v[5] = 1
+		if b.OperandTruth == morpheme.TruthConstantTrue {
+			v[6] = 1
+		} else {
+			v[7] = 1
+		}
+		if b.Terminated {
+			v[8] = 1
+		}
+	}
+	if scalarNotation(w) != notationNone {
+		v[9] = 1
+	}
+	return
+}
+
+// Require both a broken outer delimiter and a completed, typed comparison
+// on the RHS of the same operator. The complete predicate's truth may
+// still depend on the unobserved LHS.
+func boundNumeric(g *morpheme.GrammarIsland) bool {
+	h, b := g.Head, g.Binding
+	return h.Kind == morpheme.CompPredicateFragment && h.Flags&morpheme.CompFlagInsideDocFence == 0 &&
+		h.Flags&morpheme.CompFlagLeftExternalOpen != 0 && g.FragMask.Has(morpheme.FragLeftOpenFragment) &&
+		(b.Edge == morpheme.AtomQuote || b.Edge == morpheme.AtomBracketClose) &&
+		(h.Op == morpheme.OpOr || h.Op == morpheme.OpAnd || h.Op == morpheme.OpXor) &&
+		b.Numeric && b.EdgeStart < b.OperandStart && b.OperandStart < b.OperandEnd && b.OperandEnd == h.RawEnd &&
+		(b.OperandTruth == morpheme.TruthConstantTrue || b.OperandTruth == morpheme.TruthConstantFalse)
+}
+
+type notation uint8
+
+const (
+	notationNone notation = iota
+	notationName
+	notationSequence
+	notationPath
+	notationMember
+	notationNumberList
+)
+
+// Classify only a completely observed scalar. A prefix, a transformation
+// hypothesis, traversal, quotes, calls and field concatenation cannot use
+// the context-only disposition.
+func scalarNotation(w *morpheme.Workspace) notation {
+	if w.Status.IsIncomplete() || w.DerivedChanged() {
+		return notationNone
+	}
+	a := w.PrimaryAtoms()
+	if len(a) == 0 || uint32(len(a)) != w.Ledger.AtomsEmitted || a[0].RawStart != 0 ||
+		a[len(a)-1].RawEnd != w.Ledger.BytesScanned {
+		return notationNone
+	}
+	if len(a) == 1 {
+		if a[0].IsIdentifierLike() {
+			return notationName
+		}
+		if a[0].Kind == morpheme.AtomNumberSequence {
+			return notationSequence
+		}
+		return notationNone
+	}
+	if len(a) == 3 && a[0].IsIdentifierLike() && a[1].Op == morpheme.OpDot && a[2].IsIdentifierLike() &&
+		a[0].RawEnd == a[1].RawStart && a[1].RawEnd == a[2].RawStart {
+		return notationMember
+	}
+	if a[0].Op == morpheme.OpDiv && len(a)%2 == 0 {
+		for i := 1; i < len(a); i++ {
+			if a[i-1].RawEnd != a[i].RawStart {
+				return notationNone
+			}
+			if i%2 == 0 {
+				if a[i].Op != morpheme.OpDiv && a[i].Op != morpheme.OpDot {
+					return notationNone
+				}
+			} else if !a[i].IsIdentifierLike() && a[i].Kind != morpheme.AtomInteger {
+				return notationNone
+			}
+		}
+		return notationPath
+	}
+	if len(a) >= 4 && len(a)%2 == 0 && a[0].IsIdentifierLike() && a[0].RawEnd < a[1].RawStart {
+		for i := 1; i < len(a); i++ {
+			if i > 1 && a[i-1].RawEnd != a[i].RawStart {
+				return notationNone
+			}
+			if i%2 == 0 {
+				if a[i].Op != morpheme.OpSub {
+					return notationNone
+				}
+			} else if a[i].Kind != morpheme.AtomInteger && a[i].Kind != morpheme.AtomNonCanonicalNumber {
+				return notationNone
+			}
+		}
+		return notationNumberList
+	}
+	return notationNone
+}
+
+// The decoder, grammar and inference head share one set of observations.
+// No input text, aliases or class names enter the linear classifier.
+func predictIsland(w *morpheme.Workspace) (string, float32) {
+	v := w.ProjectVector()
+	x := islandFeatures(w, &v)
+	var scores [len(islandWeights)]float64
+	best := 0
+	for i := range islandWeights {
+		row := &islandWeights[i]
+		s := float64(row.Bias)
+		for j, t := range x {
+			s += float64(t) * float64(row.Coef[j])
+		}
+		scores[i] = s / islandScale
+		if scores[i] > scores[best] {
+			best = i
+		}
+	}
+	var den float64
+	for _, s := range scores {
+		den += math.Exp(s - scores[best])
+	}
+	return islandWeights[best].Label, float32(1 / den)
+}
+
+type islandWeightRow struct {
+	Label string
+	Bias  int16
+	Coef  [islandDims]int16
+}
+
+const islandScale = 4096
