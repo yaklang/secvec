@@ -80,3 +80,78 @@ func TestMorphemeMemberLabelsDecisions(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeScopedSettings(t *testing.T) {
+	var o islandObserver
+	m, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const log = `{"logging":{"file":"/var/log/worker_2.log","level":"debug"}}`
+	const addr = `{"worker":{"port":3210,"host":"127.0.0.2"},"enabled":true}`
+	for _, row := range []struct {
+		value string
+		slot  int
+	}{{log, DimPrimSensitivePath}, {addr, DimPrimSSRFNetScheme}} {
+		w := o.read([]byte(row.value), morpheme.ModePayload)
+		other := DimPrimSensitivePath
+		if row.slot == other {
+			other = DimPrimSSRFNetScheme
+		}
+		if !settingsVote(w, row.slot) || settingsVote(w, other) {
+			t.Errorf("unverified setting %s", row.value)
+		}
+		r, e := m.DetectPayload([]byte(row.value))
+		if e != nil || r.Alert || r.Incomplete || r.Review || r.Evidence.Localized || r.Risk != 0 {
+			t.Errorf("%s alert=%t risk=%f err=%v", row.value, r.Alert, r.Risk, e)
+		}
+		for i := 1; i < len(row.value); i++ {
+			w.Reset(morpheme.DefaultConfig())
+			w.FeedChunk([]byte(row.value[:i]))
+			w.InsertTransportBoundary()
+			w.FeedChunk([]byte(row.value[i:]))
+			w.Finish()
+			if settingsVote(w, row.slot) {
+				t.Fatalf("joined %d", i)
+			}
+		}
+	}
+	for _, v := range []string{
+		`{"job":{"host":"127.0.0.2"},"db":{"port":9}}`,
+		`{"job":{"host":"127.0.0.2","port":9,"port":10}}`,
+		`{"host":"127.0.0.2","port":9}`,
+		`{"logging":{"level":"trace"},"record":{"file":"/var/log/x.log"}}`,
+		`{"logging":{"file":"/var/log/x.log","level":"debug","file":"/var/log/y.log"}}`,
+		`{"log":{"file":"/var/log/x.log","level":"debug","constructor":"t"}}`,
+		`{"log":{"file":"/var/log/x.log","level":"debug","other":"q()"}}`,
+		`{"log":{"file":"/var/log/x.log","level":"debug","details":["ok"]}}`,
+		`{"log":{"file":"/var/log/x.log","level":"debug",}}`,
+		addr + log, log + "!", strings.Replace(addr, "true", "TRUE", 1), strings.Replace(addr, "true", "anything", 1),
+	} {
+		var s recordSettings
+		if verifyRecord(o.read([]byte(v), morpheme.ModePayload), &s) && (s.log || s.endpoint) {
+			t.Errorf("overbroad proof %s", v)
+		}
+	}
+	for _, x := range []string{"../private", "abc/../x", "x.php", "app.1", " /server", "a//b", "worker_2 ", "x%2fy", "a;call", "a?b", "x\\u002ey"} {
+		v := strings.Replace(log, "worker_2", x, 1)
+		var s recordSettings
+		if verifyRecord(o.read([]byte(v), morpheme.ModePayload), &s) {
+			t.Errorf("ambiguous path %s", v)
+		}
+	}
+	for _, x := range []string{"001", "-3", "0", "1e3", "0.3", "+3", "65536", "9999999999999999999999999", `"80"`} {
+		v := strings.Replace(addr, "3210", x, 1)
+		var s recordSettings
+		if verifyRecord(o.read([]byte(v), morpheme.ModePayload), &s) {
+			t.Errorf("invalid port %s", v)
+		}
+	}
+	for _, x := range []string{"127.00.0.1", "127.0.0.01", "127.0.0.258", "127.0.0.1 ", "127.0. 0.1", "127.0.0", "127.0.0.2:8", "169.254.0.1", "203.0.113.1", "https://127.0.0.2/"} {
+		v := strings.Replace(addr, "127.0.0.2", x, 1)
+		var s recordSettings
+		if verifyRecord(o.read([]byte(v), morpheme.ModePayload), &s) {
+			t.Errorf("ambiguous address %s", v)
+		}
+	}
+}

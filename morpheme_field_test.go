@@ -486,3 +486,35 @@ func TestMorphemeDispatchFields(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeSettingHTTPIsolation(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const inert = `{"logging":{"file":"/var/log/worker_2.log","level":"debug"}}`
+	for _, mode := range []string{"query", "form", "json", "http"} {
+		for _, row := range []struct {
+			value string
+			alert bool
+		}{
+			{inert, false},
+			{strings.Replace(inert, "worker_2", "../private", 1), true},
+			{strings.Replace(inert, "level", "unrelated", 1), true},
+		} {
+			b, _ := islandRequest(t, mode, row.value)
+			r, err := d.DetectInto(b, cfg, nil, w)
+			if err != nil || r.Incomplete || r.Alert != row.alert {
+				t.Errorf("%s %s alert=%t want=%t src=%s err=%v", mode, row.value, r.Alert, row.alert, r.Attribution.Source, err)
+			}
+		}
+	}
+	for _, v := range []string{"cfg=" + url.QueryEscape(inert) + "&file=..%2F..%2Fetc%2Fpasswd", "cfg=" + url.QueryEscape(inert) + "&other=" + url.QueryEscape("<script>confirm(9)</script>")} {
+		b := []byte("GET /orders?" + v + " HTTP/1.1\r\nHost: example.test\r\n\r\n")
+		r, err := d.DetectInto(b, cfg, nil, w)
+		if err != nil || !r.Alert || r.Incomplete {
+			t.Errorf("other field lost alert=%t err=%v", r.Alert, err)
+		}
+	}
+}

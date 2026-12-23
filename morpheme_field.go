@@ -23,26 +23,34 @@ func (m *httpFieldMeta) keepIsland(d islandDecision) {
 	}
 }
 
-// Collect the same field-local observation before classical witnesses
-// can claim two unrelated property names. Return the workspace even on
-// a negative proof so that attribution never needs a second read.
-func (w *HTTPRegionWorkspace) labelEvidence(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x) (*morpheme.Workspace, bool) {
+// Identify a sole primitive explained by a closed record. Never change
+// address signals in requests, where the route may dereference them.
+// Return the workspace even on a negative proof so that attribution never needs a second read.
+func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x) (*morpheme.Workspace, int) {
 	c := &w.context
-	if !loneMemberSignal(v) || (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
-		m.literal || m.residual || m.benignSerialized || m.unstable || st.NullBytes != 0 || !st.ValidUTF8 || st.HasFences ||
+	log := loneRecordSignal(v, DimPrimSensitivePath) && !m.conflict && m.layers <= 1 && (!m.unstable || st.URLEncBytes > 0 && (f.loc == LocQuery || m.container == httpForm))
+	if !log && (m.unstable || !loneRecordSignal(v, Dim2xFormatProtoAnomaly)) || (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
+		m.literal || m.residual || m.benignSerialized || st.NullBytes != 0 || !st.ValidUTF8 || st.HasFences ||
 		f.loc == LocBody && w.budget.fold.original != nil {
-		return nil, false
+		return nil, 0
 	}
 	raw := w.frame.batch.rawSlices[index]
 	if !wholeHTTPArgument(raw, f, m, st) {
-		return nil, false
+		return nil, 0
 	}
 	x := w.embed.islands.read(raw, fieldMode(f.loc, m.container))
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
-		return x, false
+		return x, 0
 	}
-	return x, labelRecordVote(x)
+	if log {
+		if settingsVote(x, DimPrimSensitivePath) {
+			return x, DimPrimSensitivePath
+		}
+	} else if labelRecordVote(x) {
+		return x, Dim2xFormatProtoAnomaly
+	}
+	return x, 0
 }
 
 func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {

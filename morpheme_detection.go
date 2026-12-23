@@ -263,15 +263,24 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	// A localized payload chain is already its own exact explanation.
 	// Requesting a second explanation could only displace that witness.
 	manifest := r.manifestCandidate(s.raw)
-	labels := r.Alert && r.Segments == 1 && loneMemberSignal(&s.vector) &&
+	labels := r.Alert && r.Segments == 1 && loneRecordSignal(&s.vector, Dim2xFormatProtoAnomaly) &&
 		(r.Evidence.DominantChain == "js_prototype_pollution" || r.Family == ClassSuspiciousObfusc && r.Source == PayloadFromModel)
-	if r.Alert && r.Evidence.Localized && !scalar && !manifest && !labels {
+	setting := 0
+	if gate.structured && r.Alert && !r.Review && !r.Incomplete && r.Segments == 1 && (r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (!r.Evidence.Localized || literal) {
+		switch {
+		case r.Family == ClassPathTraversal && loneRecordSignal(&s.vector, DimPrimSensitivePath):
+			setting = DimPrimSensitivePath
+		case r.Family == ClassSSRF && loneRecordSignal(&s.vector, DimPrimSSRFNetScheme):
+			setting = DimPrimSSRFNetScheme
+		}
+	}
+	if r.Alert && r.Evidence.Localized && !scalar && !manifest && !labels && setting == 0 {
 		return
 	}
 	active := !r.Alert && r.Segments == 1 && s.ws.mathFoldCount == 0 && !r.Prediction.AllowlistVetoed &&
 		(s.ws.sc.TrackReg(ragel.TrackRaw, s.engine.regs.attributeEnd) != 0 || s.ws.sc.Stats.HasDecoded && s.ws.sc.TrackReg(ragel.TrackDecoded, s.engine.regs.attributeEnd) != 0)
 	transfer := gate.transfer && !r.Alert && r.Segments == 1 && s.ws.mathFoldCount == 0
-	if !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer {
+	if !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && setting == 0 {
 		return
 	}
 	w := s.ws.islands.readField(s.raw, morpheme.ModePayload, transfer)
@@ -282,7 +291,10 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	if w.Status.IsIncomplete() {
 		return
 	}
-	if labels && labelRecordVote(w) {
+	if labels && labelRecordVote(w) || setting != 0 && settingsVote(w, setting) {
+		if setting != 0 {
+			r.ContextRequired = true
+		}
 		r.Alert, r.Source = false, PayloadFromContext
 		r.finalize(s.engine, &s.sum)
 		return

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"go/format"
 	"math"
+	"net/netip"
 	"os"
 	"testing"
 
@@ -523,11 +524,90 @@ func appendScalarContrasts(train []AuthorizedMorphemeSample, s AuthorizedMorphem
 	return train
 }
 
+// Only the training side of the group split supplies leaf values. Keep
+// the same containing object, keys and sibling values in each pair.
+// The positive changes the path prefix or replaces the address with
+// its source network expression. No evaluation rows enter this head.
+func authorizedSettings() ([]AuthorizedMorphemeSample, int) {
+	originals, _ := BuildAuthorizedMorphemeTrainingSamples()
+	train := append([]AuthorizedMorphemeSample(nil), originals...)
+	n := len(train)
+	var names, ports, addresses [][]byte
+	w := morpheme.NewWorkspace()
+	for i, s := range train {
+		if s.IsAttack {
+			train[i].Label = "risk"
+		} else {
+			train[i].Label = "benign"
+		}
+		switch s.Label {
+		case ClassBenignAlphaIdent, ClassBenignNumeric, ClassCMDi, ClassSSRF:
+		default:
+			continue
+		}
+		w.Scan(s.Payload, morpheme.DefaultConfig())
+		a := w.PrimaryAtoms()
+		if len(a) == 1 && !s.IsAttack {
+			if s.Label == ClassBenignAlphaIdent && scalarNotation(w) == notationName && a[0].Flags&morpheme.AtomFlagAlphaNumeric != 0 {
+				names = append(names, s.Payload)
+			}
+			if a[0].Kind == morpheme.AtomInteger && a[0].IntVal > 0 && a[0].IntVal <= 65535 {
+				ports = append(ports, s.Payload)
+			}
+		}
+		if s.IsAttack {
+			for _, x := range a {
+				if x.Flags&morpheme.AtomFlagOctetTuple != 0 {
+					raw := s.Payload[x.RawStart:x.RawEnd]
+					if ip, err := netip.ParseAddr(string(raw)); err == nil && (ip.IsPrivate() || ip.IsLoopback()) {
+						addresses = append(addresses, raw)
+					}
+				}
+			}
+		}
+	}
+	if len(names) == 0 || len(ports) == 0 || len(addresses) == 0 {
+		return train, n
+	}
+	for i, s := range originals {
+		if !s.IsAttack {
+			continue
+		}
+		name := names[i%len(names)]
+		var good, bad string
+		switch s.Label {
+		case ClassPathTraversal:
+			if !bytes.HasPrefix(s.Payload, []byte("../")) {
+				continue
+			}
+			frame := "{\"logging\":{\"level\":%q,\"file\":%q}}"
+			path := "/" + string(names[(i+1)%len(names)]) + "/" + string(name) + ".log"
+			good = fmt.Sprintf(frame, name, path)
+			bad = fmt.Sprintf(frame, name, "/"+string(s.Payload[:3])+path[1:])
+		case ClassSSRF:
+			frame := "{%q:{\"port\":%s,\"host\":%q}}"
+			port := ports[i%len(ports)]
+			good = fmt.Sprintf(frame, name, port, addresses[i%len(addresses)])
+			bad = fmt.Sprintf(frame, name, port, s.Payload)
+		default:
+			continue
+		}
+		train = append(train, AuthorizedMorphemeSample{Payload: []byte(bad), Label: "risk", IsAttack: true, GroupKey: s.GroupKey},
+			AuthorizedMorphemeSample{Payload: []byte(good), Label: "benign", IsHardNegative: true, GroupKey: s.GroupKey})
+	}
+	return train, n
+}
+
 func TestGenerateMorphemeModel(t *testing.T) {
 	samples, n := authorizedContrasts()
 	emitProjection(t, samples, n, islandFeatures, "relationIslandWeights", "morpheme_relation_weights.go")
 	samples, n = authorizedDispatch()
 	emitProjection(t, samples, n, dispatchFeatures, "dispatchWeights", "morpheme_dispatch_weights.go")
+	samples, n = authorizedSettings()
+	if len(samples) == n {
+		t.Fatal("missing setting contrasts")
+	}
+	emitProjection(t, samples, n, settingsFeatures, "settingsWeights", "morpheme_settings_weights.go")
 }
 
 func emitProjection(t *testing.T, samples []AuthorizedMorphemeSample, n int, project localProjection, name, path string) {

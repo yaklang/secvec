@@ -1,20 +1,89 @@
 package morpheme
 
-// SymbolicString is an exact single word, or a phrase of plain words,
-// observed inside a closed literal. Phrases carry no text. Even an
+// SymbolicString records a name, a simple phrase, a dotted tuple or
+// the suffix of a rooted sequence. Phrases carry no text. Even an
 // unrecognized literal occupies its own slot, so it cannot silently
 // disappear from a proof requiring all strings in a field.
 type SymbolicString struct {
 	RawStart, RawEnd uint32
 	Phrase           bool
 	name             [MaxVerifySpanBytes]byte
-	n                uint8
+	n, suffix        uint8
+	tuple            bool
 }
 
 func (s *SymbolicString) IsName() bool        { return s.n > 0 }
 func (s *SymbolicString) Is(word string) bool { return s.n != 0 && string(s.name[:s.n]) == word }
 func (s *SymbolicString) SameName(t *SymbolicString) bool {
 	return s.n != 0 && s.n == t.n && s.name == t.name
+}
+
+// DottedOctets yields exactly four canonical unsigned decimal octets.
+// A leading zero, omitted component, space or sign invalidates the form.
+func (s *SymbolicString) DottedOctets() ([4]byte, bool) {
+	if !s.tuple {
+		return [4]byte{}, false
+	}
+	return [4]byte(s.name[:4]), true
+}
+
+// RootedSuffixIs requires a simple rooted slash sequence of whole
+// identifiers terminated by one dotted suffix. Empty components,
+// operators, further dots and leading/trailing whitespace are excluded.
+func (s *SymbolicString) RootedSuffixIs(suffix string) bool {
+	return s.suffix > 0 && string(s.name[:s.suffix]) == suffix
+}
+
+func (s *SymbolicString) shape(f *LiteralForm) {
+	n := f.Len()
+	if n < 4 || f.terms[0].gap || f.gap {
+		return
+	}
+	for i := 1; i < n; i++ {
+		if !f.Joined(i) {
+			return
+		}
+	}
+	switch {
+	case n == 7 && f.Punct(1) == '.' && f.Punct(3) == '.' && f.Punct(5) == '.':
+		var octets [4]byte
+		for i := range octets {
+			t := f.terms[2*i]
+			if !t.numeric || t.mixed || t.size > 3 || t.size > 1 && f.data[t.start] == '0' {
+				return
+			}
+			d := f.data[t.start : t.start+t.size]
+			x := int(d[0] - '0')
+			if t.size > 1 {
+				x = x*10 + int(d[1]-'0')
+			}
+			if t.size > 2 {
+				x = x*10 + int(d[2]-'0')
+			}
+			if x > 255 {
+				return
+			}
+			octets[i] = byte(x)
+		}
+		s.tuple = true
+		copy(s.name[:], octets[:])
+	case n%2 == 0 && f.Punct(n-2) == '.' && f.Word(n-1):
+		for i := 0; i < n-2; i += 2 {
+			if f.Punct(i) != '/' || !f.Word(i+1) {
+				return
+			}
+		}
+		t := f.terms[n-1]
+		s.suffix = t.size
+		copy(s.name[:], f.data[t.start:t.start+t.size])
+	}
+}
+
+// IdentifierIs compares a symbol against the exact bytes in the atom's
+// own lane. A missing or partial symbol is never proof of spelling.
+func (w *Workspace) IdentifierIs(a Atom, name string) bool {
+	id, n := w.lanes[w.laneIndex(a.View)].targetName(a)
+	return n != 0 && string(id[:n]) == name
 }
 
 type stringTable struct {
@@ -43,6 +112,7 @@ func (ln *laneState) observeString(a Atom) {
 	if l.literal.Len() < 2 {
 		return
 	}
+	v.shape(&l.literal)
 	for i := 0; i < l.literal.Len(); i++ {
 		if !l.literal.Word(i) {
 			return
