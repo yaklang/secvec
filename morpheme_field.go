@@ -193,6 +193,17 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 			}
 		}
 	}
+	// A decision made by the independent behavior path can borrow the
+	// coordinates of its own root. Keep the label empty so that this
+	// proof can never create an alert, family candidate or shadow signal.
+	// A more precise scored witness below still takes precedence.
+	if !d.recover && wireBase == 0 && m.layers <= 1 && c.evidence.Kind == HTTPBehaviorActiveMarkup &&
+		c.evidence.Index == index && c.evidence.Location == f.loc &&
+		(c.evidence.Track == ragel.TrackDecoded) == x.DerivedChanged() {
+		if root, ok := x.CompleteRoot(); ok {
+			m.island = fieldIsland{start: root.RawStart, end: root.RawEnd, decoded: x.DerivedChanged()}
+		}
+	}
 	// The wire and value character classes may differ after an ordinary
 	// declared escape. Require a complete, single-layer transport proof
 	// before explaining that case. This path cannot recover an alert.
@@ -433,10 +444,19 @@ func (w *HTTPRegionWorkspace) attributedIsland(r *HTTPDetection) fieldIsland {
 func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetection, span HTTPFieldSpan) {
 	a := w.attributedIsland(r)
 	label := a.family()
-	if label == "" || (out.Family != "" && out.Family != label) {
+	if label == "" {
+		// Coordinates alone can refine only the same behavior that
+		// supplied them, even if the winning field changed later.
+		if a.end <= a.start || r.Attribution.Source != HTTPAlertBehavior || out.Family != ClassXSS ||
+			r.Evidence.Kind != HTTPBehaviorActiveMarkup || r.Evidence.Index != r.Attribution.Index ||
+			r.Evidence.Location != r.Attribution.Location || (r.Evidence.Track == ragel.TrackDecoded) != a.decoded {
+			return
+		}
+	} else if out.Family == "" || out.Family == label {
+		out.Family = label
+	} else {
 		return
 	}
-	out.Family = label
 	if a.contextual && r.Attribution.Source == HTTPAlertMorpheme {
 		out.Uncertainty |= RequiresFieldContext
 	}

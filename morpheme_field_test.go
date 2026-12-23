@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/morpheme"
 )
 
@@ -660,6 +661,52 @@ func TestMorphemeControlClauseFields(t *testing.T) {
 		r, sh, _, err := d.ShadowResultInto([]byte(req), cfg, nil, w, HTTPInputComplete)
 		if err != nil || r.Attribution.Source == HTTPAlertMorpheme || sh.WouldBlock() {
 			t.Errorf("cross-field promotion %+v %v", r.Attribution, err)
+		}
+	}
+}
+
+func TestMorphemeRootNeedsOriginalBehavior(t *testing.T) {
+	w := new(HTTPRegionWorkspace)
+	w.views.fields = make([]httpFieldMeta, 2)
+	w.views.fields[1].island = fieldIsland{end: 13, decoded: true}
+	var r HTTPDetection
+	r.Alert = true
+	r.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: 1, Location: LocQuery}
+	r.Evidence = HTTPBehaviorEvidence{Kind: HTTPBehaviorActiveMarkup, Track: ragel.TrackDecoded, Index: 1, Location: LocQuery}
+	if f := w.attributedIsland(&r).family(); f != "" {
+		t.Fatalf("coordinates alone must not return a family %q", f)
+	}
+	initial := DetectionResult{Alert: true, Family: ClassXSS}
+	initial.Coverage.Complete, initial.Coverage.InputBytes = true, 50
+	span := HTTPFieldSpan{Start: 10, End: 26}
+	out := initial
+	w.refineIsland(&out, &r, span)
+	if !out.Evidence.Localized || out.Evidence.Start != 10 || out.Evidence.End != 23 || !out.Evidence.Decoded {
+		t.Fatalf("root span %+v", out.Evidence)
+	}
+
+	for _, alter := range []func(*HTTPDetection, *DetectionResult, *HTTPFieldSpan){
+		func(r *HTTPDetection, _ *DetectionResult, _ *HTTPFieldSpan) { r.Attribution.Source = HTTPAlertMorpheme },
+		func(r *HTTPDetection, _ *DetectionResult, _ *HTTPFieldSpan) { r.Attribution.Index = 0 },
+		func(r *HTTPDetection, _ *DetectionResult, _ *HTTPFieldSpan) { r.Evidence.Index = 0 },
+		func(r *HTTPDetection, _ *DetectionResult, _ *HTTPFieldSpan) { r.Evidence.Location = LocBody },
+		func(r *HTTPDetection, _ *DetectionResult, _ *HTTPFieldSpan) { r.Evidence.Track = ragel.TrackRaw },
+		func(r *HTTPDetection, _ *DetectionResult, _ *HTTPFieldSpan) { r.Evidence.Kind = HTTPBehaviorSQL },
+		func(r *HTTPDetection, _ *DetectionResult, _ *HTTPFieldSpan) { r.Incomplete = true },
+		func(_ *HTTPDetection, o *DetectionResult, _ *HTTPFieldSpan) { o.Family = ClassSQLi },
+		func(_ *HTTPDetection, o *DetectionResult, _ *HTTPFieldSpan) { o.Family = "" },
+		func(_ *HTTPDetection, o *DetectionResult, _ *HTTPFieldSpan) { o.Coverage.Complete = false },
+		func(_ *HTTPDetection, o *DetectionResult, _ *HTTPFieldSpan) { o.Evidence.Localized = true },
+		func(_ *HTTPDetection, _ *DetectionResult, s *HTTPFieldSpan) { s.End = 22 },
+	} {
+		h, got, s := r, initial, span
+		alter(&h, &got, &s)
+		before := got
+		w.refineIsland(&got, &h, s)
+		if got.Family != before.Family || got.Evidence.Start != before.Evidence.Start ||
+			got.Evidence.End != before.Evidence.End || got.Evidence.Localized != before.Evidence.Localized ||
+			got.Evidence.Decoded != before.Evidence.Decoded {
+			t.Fatalf("replaced unrelated evidence %+v", got.Evidence)
 		}
 	}
 }
