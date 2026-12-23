@@ -295,10 +295,6 @@ func browserFragment(b []byte) string {
 		return ""
 	}
 	tail = trimScalar(tail)
-	if eqFoldASCII(t.name, "script") && !t.selfClosing && eqFoldASCII(tail, "</script>") && browserAuthority(t.dest) &&
-		(len(t.kind) == 0 || eqFoldASCII(t.kind, "module") || eqFoldASCII(t.kind, "text/javascript") || eqFoldASCII(t.kind, "application/javascript")) {
-		return "external_script"
-	}
 	if t.pendingTag {
 		if danglingReference(t.policy) && browserAuthority(t.dest) {
 			return "dangling_resource"

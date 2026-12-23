@@ -23,8 +23,16 @@ func TestFoldedScalarRoles(t *testing.T) {
 
 func TestScriptResourceOwnership(t *testing.T) {
 	const path = "//assets.example.invalid/tool.js"
-	if got := browserScalar([]byte("<script src=\"" + path + "\"></script>")); got != "external_script" {
+	if got := foldedScalarProof([]byte("<ｓｃｒｉｐｔ src=\"" + path + "\"></script>")).chain; got != "external_script" {
 		t.Fatalf("script src not associated: %q", got)
+	}
+	for _, v := range []string{
+		"<script src='" + path + "'></script>",
+		"<script src='" + path + "' crossorigin='anonymous'></script>",
+	} {
+		if browserScalar([]byte(v)) != "" || foldedScalarProof([]byte(v)).family != "" {
+			t.Errorf("ordinary resource promoted %q", v)
+		}
 	}
 	for _, v := range []string{
 		"<script data-src='" + path + "'></script>", "<script src='/scripts/local.js'></script>",
@@ -32,7 +40,7 @@ func TestScriptResourceOwnership(t *testing.T) {
 		"<script src='" + path + "' src='local'></script>", "<script src='" + path + "'></div>",
 		"<script src='" + path + "' />", "<span title='" + path + "'></span>",
 	} {
-		if got := browserScalar([]byte(v)); got == "external_script" {
+		if foldedScalarProof([]byte(strings.Replace(v, "<script ", "<ｓｃｒｉｐｔ ", 1))).chain == "external_script" {
 			t.Errorf("unexpected live script: %s", v)
 		}
 	}

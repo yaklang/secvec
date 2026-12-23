@@ -103,6 +103,17 @@ func foldedScalarProof(raw []byte) scalarProof {
 	if completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "folded_launch"}
 	}
+	// An ordinary external script include is common in source listings.
+	// Require the alternate view to change the tag name itself. A
+	// non-ASCII character in a path or label is not enough.
+	if sliceHasPrefixASCII(b, "<script") && !sliceHasPrefixASCII(trimScalar(raw), "<script") {
+		t, tail, ok := readBrowserTag(b)
+		if ok && eqFoldASCII(t.name, "script") && !t.selfClosing && eqFoldASCII(trimScalar(tail), "</script>") &&
+			browserAuthority(t.dest) && (len(t.kind) == 0 || eqFoldASCII(t.kind, "module") ||
+			eqFoldASCII(t.kind, "text/javascript") || eqFoldASCII(t.kind, "application/javascript")) {
+			return scalarProof{ClassXSS, "external_script"}
+		}
+	}
 	return proveScalar(b)
 }
 
