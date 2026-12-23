@@ -15,6 +15,9 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return false
 	}
+	if m[0]&(1<<':') != 0 && nativeProgramPath(b) {
+		return true
+	}
 	const syntax = (1 << '<') | (1 << '(') | (1 << '=')
 	if m[0]&syntax == 0 {
 		return false
@@ -57,10 +60,17 @@ func trimScalar(b []byte) []byte {
 	return b
 }
 
+func nativeProgramPath(b []byte) bool {
+	return len(b) >= 8 && b[1] == ':' && (b[2] == '\\' || b[2] == '/') && isASCIIAlphaByte(b[0])
+}
+
 func proveScalar(b []byte) scalarProof {
 	b = trimScalar(b)
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
+	}
+	if nativeProgramPath(b) && completeLaunchBytes(b) {
+		return scalarProof{ClassCMDi, "shell_command"}
 	}
 	if chain := browserScalar(b); chain != "" {
 		return scalarProof{ClassXSS, chain}

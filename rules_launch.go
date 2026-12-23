@@ -18,7 +18,10 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "sh", "ash", "bash", "dash", "ksh", "zsh",
 		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
 		"csh", "tcsh", "fish", "su", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
-		"host", "dig", "nslookup", "ping")
+		"host", "dig", "nslookup", "ping",
+		"whoami", "ipconfig", "tasklist", "net", "reg", "dir", "type", "wmic", "powershell", "pwsh",
+		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
+		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil")
 }
 
 const (
@@ -41,7 +44,6 @@ const (
 	launchStdin
 	launchOption
 	launchOperand
-	launchNet
 	launchNetwork
 	launchCount
 	launchTarget
@@ -49,6 +51,7 @@ const (
 	launchAnd
 	launchFileReceiver
 	launchFile
+	launchNative
 	launchDone
 )
 
@@ -63,6 +66,7 @@ type launchState struct {
 	closed            bool
 	output, outputEnd uint16
 	script            inlineCall
+	native            nativeArgs
 }
 
 func (s *launchState) Reset() { *s = launchState{result: s.result} }
@@ -97,7 +101,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	}
 	switch ch {
 	case '\'', '"':
-		if i != s.start {
+		if i != s.start && !(s.phase == launchNative && ch == '"' && (b[i-1] == ':' || b[i-1] == '=')) {
 			return false
 		}
 		s.quote = ch
@@ -107,6 +111,9 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 		}
 		s.start, s.closed = i+1, false
 		if ch == '|' {
+			if s.phase == launchNative && s.native.downloadPipe(b) {
+				s.phase = launchPipe
+			}
 			if s.phase != launchPipe {
 				return false
 			}
@@ -123,7 +130,7 @@ func (s *launchState) step(b []byte, i int, ch byte) bool {
 	case '`':
 		return s.phase == launchTransfer || s.phase == launchNetwork || s.phase == launchTarget
 	case '#', '\\':
-		return false
+		return ch != '#' && (s.phase == launchNative || s.phase == launchProgram && i >= 2 && b[1] == ':')
 	default:
 		// Validate option alphabets as the scanner advances. A completed
 		// option has to be followed by a separator, never another letter.
@@ -149,6 +156,9 @@ func (s *launchState) OnEOF(c *ragel.ActionCtx) {
 func (s *launchState) complete(b []byte) bool {
 	if len(b) > 512 || s.quote != 0 || s.start >= len(b) || !s.word(b, b[s.start:]) {
 		return false
+	}
+	if s.phase == launchNative {
+		return s.native.match(b)
 	}
 	return s.phase == launchDone || s.phase == launchStdin
 }
@@ -213,12 +223,18 @@ func (s *launchState) word(b, w []byte) bool {
 	quoted := w[0] == '\'' || w[0] == '"'
 	if quoted {
 		if len(w) < 3 || w[len(w)-1] != w[0] || s.phase != launchOperand && s.phase != launchTransfer &&
-			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchSave && s.phase != launchFile {
+			s.phase != launchNetwork && s.phase != launchTarget && s.phase != launchNative && s.phase != launchSave && s.phase != launchFile {
 			return false
 		}
 		w = w[1 : len(w)-1]
 	}
 	switch s.phase {
+	case launchNative:
+		off := s.start
+		if quoted {
+			off++
+		}
+		return s.native.add(w, off)
 	case launchProgram:
 		if !s.wrapped {
 			switch string(w) {
@@ -243,6 +259,12 @@ func (s *launchState) word(b, w []byte) bool {
 				return true
 			}
 		}
+		if len(w) > 3 && w[1] == ':' && hasSuffixFoldASCII(w, ".exe") && nativePath(w) {
+			w = w[bytes.LastIndexAny(w, "\\/")+1:]
+			if !eqFoldASCII(w, "cmd.exe") {
+				return s.beginNative(w, false)
+			}
+		}
 		s.program = launchExecutable(w)
 		s.phase = launchOption
 		if s.program == "transfer" {
@@ -250,7 +272,7 @@ func (s *launchState) word(b, w []byte) bool {
 		} else if s.program == "network" {
 			s.phase = launchNetwork
 		}
-		return s.program != ""
+		return s.program != "" || s.beginNative(w, false)
 	case launchSignal:
 		if len(w) > 8 {
 			return false
@@ -319,6 +341,10 @@ func (s *launchState) word(b, w []byte) bool {
 		s.phase = launchDone
 		return s.outputEnd != 0 && bytes.Equal(b[s.output:s.outputEnd], w)
 	case launchReceiver, launchFileReceiver:
+		if s.phase == launchReceiver && (eqFoldASCII(w, "cmd.exe") || eqFoldASCII(w, "powershell.exe") || eqFoldASCII(w, "pwsh.exe")) {
+			s.role, s.phase = launchPipeline, launchDone
+			return true
+		}
 		switch launchExecutable(w) {
 		case "shell", "python", "perl", "php", "ruby", "node", "lua":
 			if s.phase == launchFileReceiver {
@@ -340,7 +366,7 @@ func (s *launchState) word(b, w []byte) bool {
 			if eqFoldASCII(w, "/d") || eqFoldASCII(w, "/s") || eqFoldASCII(w, "/q") {
 				return true
 			}
-			if !eqFoldASCII(w, "/c") && !eqFoldASCII(w, "/k") {
+			if !eqFoldASCII(w, "/c") && !eqFoldASCII(w, "/k") && !eqFoldASCII(w, "/r") {
 				return false
 			}
 		case "python":
@@ -368,19 +394,12 @@ func (s *launchState) word(b, w []byte) bool {
 		case "shell":
 			return shellOperation(w)
 		case "windows":
-			if eqFoldASCII(w, "net") {
-				s.phase = launchNet
-				return true
-			}
-			return eqFoldASCII(w, "whoami") || eqFoldASCII(w, "ipconfig") || eqFoldASCII(w, "systeminfo") ||
-				eqFoldASCII(w, "hostname") || eqFoldASCII(w, "tasklist") || eqFoldASCII(w, "dir")
+			return s.beginNative(w, true)
 		default:
 			s.role = launchProcess
 			return quoted && s.script.found && s.script.depth == 0 && s.script.quote == 0
 		}
-	case launchNet:
-		s.phase = launchDone
-		return eqFoldASCII(w, "user") || eqFoldASCII(w, "share") || eqFoldASCII(w, "view")
+
 	}
 	return false
 }
