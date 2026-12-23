@@ -16,7 +16,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
 		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
 		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
-		"host", "dig", "nslookup", "ping",
+		"host", "dig", "nslookup", "ping", "getent",
 		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "dir.exe", "reg.exe", "type", "wmic", "powershell", "pwsh",
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
 		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
@@ -275,7 +275,7 @@ func launchExecutable(b []byte) string {
 		return "r"
 	case "curl", "wget":
 		return "transfer"
-	case "dig", "nslookup", "host", "ping", "ping6":
+	case "dig", "nslookup", "host", "ping", "ping6", "getent":
 		return "network"
 	}
 	if versionedProgram(b, "pypy") || versionedProgram(b, "python") {
@@ -399,9 +399,17 @@ func (s *launchState) word(b, w []byte) bool {
 		s.phase = launchOption
 		return shellSetting(w)
 	case launchNetwork, launchTarget:
-		if s.phase == launchNetwork && s.args.name == "dig" && string(w) == "+short" {
-			s.phase = launchTarget
-			return true
+		if s.phase == launchNetwork {
+			switch s.args.name {
+			case "getent":
+				s.phase = launchTarget
+				return string(w) == "hosts" || string(w) == "ahosts"
+			case "dig":
+				if string(w) == "+short" || dnsRecordType(w) {
+					s.phase = launchTarget
+					return true
+				}
+			}
 		}
 		if s.phase == launchNetwork && s.args.name == "ping" && len(w) >= 2 && w[0] == '-' && (w[1] == 'c' || w[1] == 'n') {
 			if len(w) > 2 {
@@ -412,7 +420,7 @@ func (s *launchState) word(b, w []byte) bool {
 			return true
 		}
 		s.phase, s.role = launchDone, launchAddress
-		return !literal && processAddress(w)
+		return !literal && processAddress(w) || probeName(w)
 	case launchCount:
 		s.phase = launchTarget
 		return len(w) <= 3 && decimalWord(w)
@@ -445,6 +453,12 @@ func (s *launchState) word(b, w []byte) bool {
 			host = w[8:]
 		}
 		if !literal && (processAddress(w) || len(host) > 0 && processDestination(w)) {
+			s.phase, s.role = launchDone, launchAddress
+			return true
+		}
+		// At EOF the transfer itself can be complete. Otherwise keep
+		// consuming its pipeline and require a matching receiver.
+		if len(host) > 0 && (s.start+len(w) == len(b) || quoted && s.start+len(w)+2 == len(b)) && transferProbe(host) {
 			s.phase, s.role = launchDone, launchAddress
 			return true
 		}

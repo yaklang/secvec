@@ -216,6 +216,8 @@ func powerShellInvocation(args [][]byte) bool {
 	}
 	op, w := args[0], args[1]
 	switch {
+	case eqFoldASCII(op, "Resolve-DnsName"):
+		return probeName(w)
 	case eqFoldASCII(op, "-command") || eqFoldASCII(op, "-c"):
 		name, operand := programWord(w)
 		if len(operand) > 0 {
@@ -246,6 +248,9 @@ func powerShellInvocation(args [][]byte) bool {
 func powerShellAction(w [][]byte) bool {
 	switch len(w) {
 	case 2:
+		if eqFoldASCII(w[0], "Resolve-DnsName") {
+			return probeName(w[1])
+		}
 		if eqFoldASCII(w[0], "Get-ChildItem") || eqFoldASCII(w[0], "gci") || eqFoldASCII(w[0], "dir") {
 			return eqFoldASCII(w[1], "Env:") || eqFoldASCII(w[1], "Env:\\")
 		}

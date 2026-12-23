@@ -104,6 +104,37 @@ func qualifiedName(w []byte) bool {
 	return dots > 0 && n > 0 && w[len(w)-1] != '-'
 }
 
+func dnsRecordType(w []byte) bool {
+	return eqFoldASCII(w, "a") || eqFoldASCII(w, "aaaa") || eqFoldASCII(w, "txt") ||
+		eqFoldASCII(w, "mx") || eqFoldASCII(w, "cname") || eqFoldASCII(w, "ns") || eqFoldASCII(w, "ptr")
+}
+
+// Require an explicit probe label with a separate identifier and a
+// qualified suffix. These labels have meaning only in a resolver's target
+// slot. A bare URL, an arbitrary subdomain or a mention in a path is data.
+func probeName(host []byte) bool {
+	if len(host) < 9 || !qualifiedName(host) {
+		return false
+	}
+	first, tail, _ := takeOperand(host, '.')
+	marker, suffix, more := takeOperand(tail, '.')
+	if !more {
+		return false
+	}
+	for _, kind := range [...]string{"oast", "dnslog", "oob", "interactsh"} {
+		if eqFoldASCII(marker, kind) && findByte(suffix, '.') > 0 ||
+			len(first) > len(kind) && sliceHasPrefixASCII(first, kind) && decimalWord(first[len(kind):]) {
+			return true
+		}
+	}
+	return false
+}
+
+func transferProbe(host []byte) bool {
+	name, rest, _ := takeOperand(host, '/')
+	return len(rest) == 0 && probeName(name)
+}
+
 // Only the program's option dialect is retained in the reducer.
 func endpointTool(w []byte) string {
 	if operandStarts(w, "/usr/bin/") {
@@ -118,6 +149,8 @@ func endpointTool(w []byte) string {
 		return "ping"
 	case "dig":
 		return "dig"
+	case "getent":
+		return "getent"
 	}
 	return ""
 }

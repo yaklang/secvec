@@ -42,11 +42,30 @@ func TestLaunchNetworkRoles(t *testing.T) {
 			check("host"+gap+"$SERVICE.team.invalid", 0)
 			check("host"+gap+"'$USER.team.invalid'", 0)
 			check("host"+gap+"$USER..team.invalid", 0)
+			const tagged = "sample.DnsLog.team.invalid"
+			for _, argv := range [][]string{
+				{"getent", "ahosts", tagged},
+				{"busybox", "nslookup", tagged},
+				{"dig", "AAAA", tagged},
+				{"ping", "-c", "2", "oast17.team.invalid"},
+				{"host", "'case.oob.team.invalid'"},
+				{"curl", "-s", "https://" + tagged + "/"},
+			} {
+				check(strings.Join(argv, gap), launchAddress)
+			}
+			check(strings.Join([]string{"pwsh", "Resolve-DnsName", tagged}, gap), launchCommand)
+			check(strings.Join([]string{"powershell", "-Command", "Resolve-DnsName", tagged}, gap), launchCommand)
 		}
 		for _, s := range []string{
 			"host $USER", "host $USER.invalid", "host $USER.team-.invalid", "host $USER.-team.invalid", "host $USER.team.invalid:443",
 			"host $USER." + strings.Repeat("a", 64) + ".invalid", "echo host $USER.team.invalid", "host $USER.team.invalid note",
 			"curl https://example.invalid/$USER.team.invalid", "curl https://example.invalid/preview | sh notes",
+			"host case.oob.invalid", "host node.aoob.team.invalid", "host node.-oob.team.invalid", "host node.oob..invalid",
+			"dig TXT sample.dnslog.team.invalid notes", "dig ALIAS sample.dnslog.team.invalid", "dig A node.team.invalid",
+			"getent passwd sample.dnslog.team.invalid", "getent hosts", "getent sample.dnslog.team.invalid",
+			"curl https://team.invalid/sample.dnslog.team.invalid", "curl https://sample.dnslog.team.invalid/file",
+			"ping oast17b.team.invalid", "host oob.team.invalid", "pwsh Resolve-DnsName node.team.invalid",
+			"note host sample.dnslog.team.invalid", "echo sample.dnslog.team.invalid", "sample.dnslog.team.invalid",
 		} {
 			check(s, 0)
 		}
