@@ -38,6 +38,8 @@ func (b HTTPBehavior) family() string {
 		return ClassSSRF
 	case HTTPBehaviorOpenRedirect:
 		return ClassOpenRedirect
+	case HTTPBehaviorQueryOperator:
+		return ClassNoSQLiLDAPi
 	case HTTPBehaviorTrustHeaderPoison, HTTPBehaviorAuthTamper:
 		return ClassAuthTamper
 	case HTTPBehaviorSmuggling:

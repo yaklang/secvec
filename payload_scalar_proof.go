@@ -61,6 +61,9 @@ func scalarProduct(b []byte) bool {
 }
 
 func scalarCue(b []byte, m *[4]uint64) bool {
+	if directoryCue(m[0]) {
+		return true
+	}
 	if len(b) >= 10 && len(b) <= 512 && b[0] == '\\' && b[len(b)-1] == '}' {
 		return true
 	}
@@ -214,6 +217,9 @@ func proveScalar(b []byte) scalarProof {
 	b = trimScalar(b)
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
+	}
+	if directoryTransition(b) {
+		return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
 	}
 	if nativeProgramPath(b) && completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "shell_command"}

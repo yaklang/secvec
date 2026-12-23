@@ -193,7 +193,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
 			s.applyTwoTierSerializationDecision(&result)
-			if (result.Alert || result.Review) && (s.captionCollision(&result) || plainDocumentCollision(raw, result.Family)) {
+			if (result.Alert || result.Review) && (s.captionCollision(&result) || plainDocumentCollision(raw, result.Family) || closedQueryCollision(raw, result.Family)) {
 				result.Alert, result.Review, result.Source = false, false, PayloadFromContext
 				result.finalize(s.engine, &s.sum)
 				return result, nil

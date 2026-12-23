@@ -45,8 +45,11 @@ const (
 	// HTTPBehaviorOpenRedirect confirms a navigation target with an
 	// authority or scheme ambiguity. It is observation-only.
 	HTTPBehaviorOpenRedirect
+	// HTTPBehaviorQueryOperator identifies a complete query-language
+	// operation or a directory filter breakout. It is observation-only.
+	HTTPBehaviorQueryOperator
 
-	httpBehaviorMax = HTTPBehaviorOpenRedirect
+	httpBehaviorMax = HTTPBehaviorQueryOperator
 )
 
 // MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
@@ -143,6 +146,9 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 		if m.filename || f.loc == LocPath {
 			w.captureLocationProof(index, f, m, sc)
 		} else if f.loc == LocQuery || f.loc == LocBody {
+			if w.captureQuerySyntax(index, f, m, sc) {
+				return
+			}
 			w.captureDestination(index, f, m, sc)
 		}
 	}
@@ -441,6 +447,8 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorSSRF
 	case ClassOpenRedirect:
 		return HTTPBehaviorOpenRedirect
+	case ClassNoSQLiLDAPi:
+		return HTTPBehaviorQueryOperator
 	}
 	return 0
 }
