@@ -149,6 +149,49 @@ func alternatingSQL(p []byte) bool {
 	return changes >= 2
 }
 
+// Only a literal, an interrupted name, or a supported clause can
+// introduce a complete SQL scalar. Delimiters inside markup, a path,
+// or a script property must not enroll that field in the SQL grammar.
+func sqlOperationLead(p []byte) bool {
+	if len(p) == 0 {
+		return false
+	}
+	if jsonDigit(p[0]) || p[0] == '\'' || p[0] == '"' {
+		return true
+	}
+	if !isASCIIAlphaByte(p[0]) && p[0] != '_' {
+		return false
+	}
+	i := 1
+	for i < len(p) && sqlNameByte(p[i]) {
+		i++
+	}
+	if i == len(p) {
+		return false
+	}
+	if p[i] == '\'' || p[i] == '"' {
+		return true
+	}
+	if !trimWSLUT[p[i]] && p[i] != '/' {
+		return false
+	}
+	switch i {
+	case 2:
+		return eqFoldASCII(p[:i], "or")
+	case 3:
+		return eqFoldASCII(p[:i], "and") || eqFoldASCII(p[:i], "xor")
+	case 4:
+		return eqFoldASCII(p[:i], "exec") || eqFoldASCII(p[:i], "call") || eqFoldASCII(p[:i], "drop")
+	case 5:
+		return eqFoldASCII(p[:i], "union")
+	case 6:
+		return eqFoldASCII(p[:i], "select") || eqFoldASCII(p[:i], "delete") || eqFoldASCII(p[:i], "insert")
+	case 7:
+		return eqFoldASCII(p[:i], "execute")
+	}
+	return false
+}
+
 func interruptedTransport(raw []byte) bool {
 	buf := numericViewPool.Get().(*[maxNumericView]byte)
 	n, _, ok := decodePercentIntoMasked(raw, buf[:])
@@ -166,7 +209,7 @@ func transportedSQL(p []byte, obscured bool) bool {
 	if len(p) > 1 && (p[0] == '-' || p[0] == '+') && jsonDigit(p[1]) {
 		p = p[1:]
 	}
-	if len(p) < 4 || len(p) > maxNumericView {
+	if len(p) < 4 || len(p) > maxNumericView || !sqlOperationLead(p) {
 		return false
 	}
 	buf := numericViewPool.Get().(*[maxNumericView]byte)

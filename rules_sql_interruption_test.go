@@ -61,3 +61,16 @@ func TestInterruptedClauseProjection(t *testing.T) {
 		}
 	}
 }
+
+func TestSQLClauseEntry(t *testing.T) {
+	for _, v := range []string{"17.8 AND 3=7", "SKU' OR 'x'='y'", "' order by 2 --", "SELECT /* field */ qty", "call procedure()", "EXEcUTE action()"} {
+		if !sqlOperationLead([]byte(v)) {
+			t.Errorf("lost a valid first token in %q", v)
+		}
+	}
+	for _, v := range []string{"", "selectable", "screen.heading='title'", "SELECT.options", "<input value='a'>", "example.invalid/?name='sku'", "ordinary sentence", "document.querySelector('input')"} {
+		if sqlOperationLead([]byte(v)) {
+			t.Errorf("unrelated delimiter introduced SQL in %q", v)
+		}
+	}
+}

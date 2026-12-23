@@ -249,7 +249,8 @@ func (d *docContextTrackState) sqlFragment(c *ragel.ActionCtx) {
 		mask = &c.Stats().NormByteMask
 	}
 	if mask[2]|mask[3] == 0 {
-		if interruptedValue(p) || mixedQuery(p) || (!isASCIIAlphaByte(p[0]) || (p[0]|32) == 'e' || (p[0]|32) == 'c') && interruptedSQL.Match(p) {
+		lead := sqlOperationLead(p)
+		if lead && (interruptedValue(p) || mixedQuery(p) || (!isASCIIAlphaByte(p[0]) || (p[0]|32) == 'e' || (p[0]|32) == 'c') && interruptedSQL.Match(p)) {
 			c.SetFlag(d.spec.flags.sqlFragment)
 			return
 		}
@@ -264,7 +265,7 @@ func (d *docContextTrackState) sqlFragment(c *ragel.ActionCtx) {
 		}
 		// Percent decoding can expose a separator inside a keyword.
 		// The normal track already collapsed that comment into a gap.
-		if c.Track() == ragel.TrackDecoded && (c.Stats().CommentHits != 0 || (p[0]|32) == 's') && c.Stats().URLEncBytes != 0 &&
+		if lead && c.Track() == ragel.TrackDecoded && (c.Stats().CommentHits != 0 || (p[0]|32) == 's') && c.Stats().URLEncBytes != 0 &&
 			len(c.RawInput()) <= 3*maxNumericView && interruptedTransport(c.RawInput()) {
 			c.SetFlag(d.spec.flags.sqlFragment)
 			return
