@@ -12,7 +12,11 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	id := b.RegisterTrackState("scalar_launch", false, func() ragel.TrackState {
 		return &launchState{result: result}
 	})
-	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) },
+	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
+		if len(c.TrackBytes()) <= 512 {
+			c.EnterSubMachine(id)
+		}
+	},
 		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
 		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
 		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
@@ -32,7 +36,7 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	}
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
 		b, z := c.TrackBytes(), c.MatchEnd()
-		if z < 2 || z > len(b) {
+		if z < 2 || z > len(b) || len(b) > 512 {
 			return
 		}
 		c.EnterSubMachine(id)

@@ -37,7 +37,9 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 		return &escapedWord{flag: f.escapedWord}
 	})
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
-		c.EnterSubMachine(escaped)
+		if n := len(c.TrackBytes()); n >= 6 && n%6 == 0 {
+			c.EnterSubMachine(escaped)
+		}
 	}, `\u`)
 	f.clockMember = literalSuffix(b, "clock_member", `"`,
 		`[a-zA-Z][a-zA-Z_0-9]{0,62}":[ \t]*"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(Z|[+-]\d{2}:\d{2})",?[ \t\n\r\v\f]*`)
@@ -63,7 +65,9 @@ func (m *docContextModule) staticContent(b *ragel.Builder) {
 		names[i] = string([]byte{'{', 'a' + byte(i)})
 	}
 	b.OnPrefixTrack(ragel.PrefixTrimSOI, ragel.TrackMaskRaw, true, func(c *ragel.ActionCtx) {
-		c.EnterSubMachine(id)
+		if len(c.TrackBytes()) <= 256 {
+			c.EnterSubMachine(id)
+		}
 	}, names[:]...)
 }
 

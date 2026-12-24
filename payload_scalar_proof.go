@@ -216,20 +216,26 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			return p, ragel.TrackDecoded
 		}
 	}
+	var proved []byte
+	checkedPercent := false
 	if st.HasDecoded && st.NormLen > 0 && (len(raw) != st.NormLen || st.QueryPlusDecoded || st.CommentHits != 0 || st.HighBytes != 0) {
 		b := sc.NormBytes()
 		if scalarCue(b, &st.NormByteMask) {
 			const maxExpression = 768
-			var original [3 * maxExpression]byte
-			if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) && len(raw) <= len(original) && len(b) <= maxExpression &&
+			if form && (st.URLEncBytes != 0 || st.QueryPlusDecoded) && len(raw) <= 3*maxExpression && len(b) <= maxExpression &&
 				maskHas(&st.NormByteMask, '.') && (maskHas(&st.NormByteMask, '(') || maskHas(&st.NormByteMask, '=')) {
-				if v, ok := singlePercentDecodeUTF8(raw, true, original[:0]); ok && eqFoldASCII(v, string(b)) {
+				var original [3 * maxExpression]byte
+				if v, ok := singlePercentDecodeUTF8(raw, true, original[:0]); ok && eqFoldASCII(v, b) {
 					b = v
+					// Strict decoding succeeded, so the spelling cannot
+					// contain a NUL that the private decoder would retain.
+					checkedPercent = true
 				}
 			}
 			if p := proveScalarMasked(b, &st.NormByteMask); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
+			proved = b
 		}
 		if st.NormHighBytes != 0 || st.NormByteMask[0]&(1<<'\r') != 0 {
 			if fp := foldedScalarProof(b); fp.family != "" {
@@ -244,10 +250,10 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			return cp, ragel.TrackDecoded
 		}
 	}
-	if st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
+	if !checkedPercent && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
 		var ubuf [3 * maxProofBytes]byte
 		var mask [4]uint64
-		if dec, ok := singlePercentDecodeKeepNulMask(raw, form, ubuf[:0], &mask); ok && len(dec) <= maxProofBytes {
+		if dec, ok := singlePercentDecodeKeepNulMask(raw, form, ubuf[:0], &mask); ok && len(dec) <= maxProofBytes && string(dec) != string(proved) {
 			if p := proveScalarMasked(dec, &mask); p.family != "" {
 				return p, ragel.TrackDecoded
 			}

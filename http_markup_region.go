@@ -13,6 +13,10 @@ func (w *HTTPRegionWorkspace) captureMarkupRegion(index int, sc *ragel.Scratch) 
 	if st.BytesTotal < 16 || st.BytesTotal > 3*maxMarkupRegion || st.NullBytes != 0 {
 		return
 	}
+	rawActive := sc.TrackReg(ragel.TrackRaw, w.engine.regs.activeMarkup) != 0
+	if !rawActive && st.URLEncBytes == 0 && st.Backslashes == 0 {
+		return
+	}
 	f, m, raw := w.frame.batch.slots[index], &w.views.fields[index], w.frame.batch.rawSlices[index]
 	opaque := f.loc == LocBody && m.container == httpOpaque && m.semanticValue() &&
 		!m.fileContent && !m.filename && isFullFieldScan(raw, f, m, st)
@@ -20,7 +24,7 @@ func (w *HTTPRegionWorkspace) captureMarkupRegion(index int, sc *ragel.Scratch) 
 		return
 	}
 	tr := ragel.TrackRaw
-	if sc.TrackReg(tr, w.engine.regs.activeMarkup) == 0 {
+	if !rawActive {
 		if len(raw) > 3*maxProofBytes {
 			return
 		}

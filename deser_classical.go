@@ -3950,7 +3950,7 @@ func parseHex16Bytes(b []byte) (uint16, bool) {
 	return out, true
 }
 
-func eqFoldASCII(b []byte, s string) bool {
+func eqFoldASCII[T string | []byte](b []byte, s T) bool {
 	if len(b) != len(s) {
 		return false
 	}
