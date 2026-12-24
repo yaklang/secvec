@@ -468,19 +468,21 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			if meta.literal || !wholeHTTPArgument(rawSlice, *f, meta, st) && !opaquePlain {
 				return
 			}
-			beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
+			if mayBeEncodedScalarMask(rawSlice, rawMask) {
+				beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
+			}
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
-				beh = encodedParameterProof(rawSlice).behavior()
+				beh = encodedParameterProof(rawSlice, st).behavior()
 			}
 			if beh == 0 && len(rawSlice) >= 6 && len(rawSlice) <= 64 && (rawSlice[0] == '/' || sliceHasPrefixASCII(rawSlice, "http/")) {
-				if p := hppNamedScalarProof([]byte(f.name), rawSlice); p.family != "" {
+				if p := hppNamedScalarMasked([]byte(f.name), rawSlice, rawMask); p.family != "" {
 					beh, tr = p.behavior(), ragel.TrackRaw
 				}
 			}
-			if beh == 0 && (rawMask[0]|viewMask[0])&(1<<'.'|1<<':'|1<<'/'|1<<';') != 0 ||
-				beh == 0 && (rawMask[1]|viewMask[1])&(1<<('\\'&63)|1<<('~'&63)) != 0 ||
-				beh == 0 && len(rawSlice) >= 3 && len(rawSlice) <= 4 {
-				if p := uploadFilenameProof(rawSlice, false); p.family != "" {
+			if beh == 0 && ((rawMask[0]|viewMask[0])&(1<<'.'|1<<':'|1<<'/'|1<<';') != 0 ||
+				(rawMask[1]|viewMask[1])&(1<<('\\'&63)|1<<('~'&63)) != 0 ||
+				len(rawSlice) >= 3 && len(rawSlice) <= 4) {
+				if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 					beh, tr = p.behavior(), ragel.TrackRaw
 				} else if p := fieldResourcePathProof(rawSlice, f.name); p.family != "" {
 					beh, tr = p.behavior(), ragel.TrackRaw
@@ -494,7 +496,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						}
 					}
 				} else if hasNorm {
-					if p := uploadFilenameProof(normSlice, false); p.family != "" {
+					if p := uploadFilenameMasked(normSlice, false, viewMask); p.family != "" {
 						beh, tr = p.behavior(), ragel.TrackDecoded
 					} else if p := fieldResourcePathProof(normSlice, f.name); p.family != "" {
 						beh, tr = p.behavior(), ragel.TrackDecoded
@@ -504,7 +506,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		} else {
 			if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') &&
 				!sc.HasFlag(w.engine.flags.headerTransition) && scalarProduct(rawSlice) {
-				if p := uploadFilenameProof(rawSlice, false); p.family != "" {
+				if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
 				} else if p := resourcePathProof(rawSlice); p.family != "" {
 					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
@@ -530,6 +532,15 @@ func fieldResourcePathProof(b []byte, fieldName string) scalarProof {
 		return scalarProof{}
 	}
 	return p
+}
+
+func hasLocalExplanation(fields []httpFieldMeta) bool {
+	for i := range fields {
+		if a := fields[i].island; a.end > a.start && a.label != 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *HTTPRegionWorkspace) recordFieldProof(index int, loc ParamLocation, beh HTTPBehavior, tr ragel.TrackKind) {
@@ -629,10 +640,10 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if f.loc == LocBody && (m.container == httpOpaque || m.container == httpMultipart && m.fileContent && !m.pagePart) &&
 		m.semanticValue() && !m.filename && !m.literal && !m.benignSerialized &&
 		st.NullBytes == 0 && !st.HasFences && (m.invalidEscapes == 0 || st.URLEncBytes == 0) && isFullFieldScan(raw, f, m, st) {
-		if p := serverScriptProof(raw); p.family != "" {
+		if p := serverScriptProofMasked(raw, &st.RawByteMask); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
 		}
-		if p := uploadConfigProof(raw); p.family != "" {
+		if p := uploadConfigMasked(raw, &st.RawByteMask); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
 		}
 		if m.container == httpOpaque {
@@ -707,11 +718,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if m.invalidEscapes != 0 {
 		if textPart && !m.literal && !st.HasFences {
 			if (m.container == httpJSON || st.URLEncBytes == 0) && st.NullBytes == 0 {
-				if p := serverScriptProof(raw); p.family != "" {
+				if p := serverScriptProofMasked(raw, &st.RawByteMask); p.family != "" {
 					return p.behavior(), ragel.TrackRaw
 				}
 				if st.URLEncBytes == 0 {
-					if p := uploadConfigProof(raw); p.family != "" {
+					if p := uploadConfigMasked(raw, &st.RawByteMask); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
 					if p := uploadPartExcerptProof(raw); p.family != "" {
@@ -937,7 +948,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				p, tr = largeEncodedJSONStructuralProof(raw, false), ragel.TrackDecoded
 			}
 		} else if st.RawByteMask[0]&(1<<'%'|1<<'$'|1<<'\r'|1<<'\n') != 0 || st.HighBytes != 0 {
-			if cp := encodedCRLFScalarProof(raw, nil, true); cp.family != "" {
+			if cp := encodedCRLFTracks(raw, nil, true, &st.RawByteMask, nil); cp.family != "" {
 				p, tr = cp, ragel.TrackDecoded
 			} else if maskHas(&st.RawByteMask, '%') && len(raw) <= maxProofBytes {
 				if hp := hppNamedScalarProof([]byte(f.name), raw); hp.family != "" {
@@ -947,7 +958,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 	}
 	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal {
-		p, tr = encodedParameterProof(raw), ragel.TrackDecoded
+		p, tr = encodedParameterProof(raw, st), ragel.TrackDecoded
 		if p.family == "" && len(raw) > maxProofBytes && len(raw) <= 24576 {
 			p, tr = largeEncodedJSONStructuralProof(raw, true), ragel.TrackDecoded
 		}
@@ -1036,14 +1047,14 @@ func pairedBrowserFragment(b []byte) bool {
 
 // Transport normalization can fold the case of a Base64 alphabet.
 // Recover its original spelling only for one full query/form field.
-func encodedParameterProof(raw []byte) scalarProof {
+func encodedParameterProof(raw []byte, st *ragel.StreamStats) scalarProof {
 	if encodedBrowserDocument(raw, true) {
 		return scalarProof{ClassXSS, "encoded_document"}
 	}
 	if shiftedSQLDocument(raw, true) {
 		return scalarProof{ClassSQLi, "encoded_statement"}
 	}
-	if len(raw) < 8 || len(raw) > 3*maxNumericView {
+	if len(raw) < 8 || len(raw) > 3*maxNumericView || nonTokenURLLayer(raw, st) {
 		return scalarProof{}
 	}
 	if bytes.IndexByte(raw, '+') < 0 && len(raw) <= 3*344 {

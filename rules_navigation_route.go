@@ -61,6 +61,7 @@ func delegatedServiceOnly(tail []byte) bool {
 		return false
 	}
 	query, _, _ = takeOperand(query, '#')
+	var buf [maxProofBytes]byte
 	for len(query) > 0 {
 		pair, next, _ := takeOperand(query, '&')
 		query = next
@@ -72,7 +73,6 @@ func delegatedServiceOnly(tail []byte) bool {
 			!eqFoldASCII(key, "to") && !eqFoldASCII(key, "u") && !eqFoldASCII(key, "src") {
 			continue
 		}
-		var buf [maxProofBytes]byte
 		if findByte(value, '%') >= 0 {
 			n, _, all := decodePercentIntoMasked(value, buf[:])
 			if !all {
@@ -110,6 +110,7 @@ func delegatedNavigationView(origin, tail []byte, application, outerRelative boo
 	login := eqFoldASCII(path, "login") || eqFoldASCII(path, "signin") || eqFoldASCII(path, "logout")
 	collection := !dispatch && !fetchSeg && findByte(query, '&') >= 0
 	external := false
+	var buf [maxProofBytes]byte
 	for len(query) > 0 {
 		pair, next, _ := takeOperand(query, '&')
 		query = next
@@ -124,7 +125,6 @@ func delegatedNavigationView(origin, tail []byte, application, outerRelative boo
 		if !routingKey(key) && !returnToSuffix && !appKey && !appRouteBypass && !((dispatch || fetchSeg || shortBackslashRoute) && resourceKey) {
 			continue
 		}
-		var buf [maxProofBytes]byte
 		if findByte(value, '%') >= 0 {
 			n, _, all := decodePercentIntoMasked(value, buf[:])
 			if !all {

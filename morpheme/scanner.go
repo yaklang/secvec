@@ -15,6 +15,9 @@ func fnvStep(h uint64, b byte) uint64 {
 }
 
 func fnvRune(h uint64, r rune) uint64 {
+	if uint32(r) < utf8.RuneSelf {
+		return (h ^ uint64(r)) * fnvPrime64
+	}
 	var buf [4]byte
 	n := utf8.EncodeRune(buf[:], r)
 	for i := 0; i < n; i++ {
@@ -371,8 +374,25 @@ func isIdentContRune(r rune) bool {
 	return isIdentStartRune(r) || (r >= 0xFF10 && r <= 0xFF19) || (r >= 0x1D7CE && r <= 0x1D7FF)
 }
 
-// feedRune advances the single-pass lane lexer by one runeEvent.
+func (l *laneLexer) canAppendASCII() bool {
+	return l.mode == lexIdent && l.tokViewEnd == l.viewPos && l.tokScripts&(ScriptHanCJK|ScriptKanaHangul) == 0
+}
+
+func asciiIdentByte(b byte) bool {
+	return b|32 >= 'a' && b|32 <= 'z' || b >= '0' && b <= '9' || b == '_'
+}
+
+// feedLaneRune advances the single-pass lane lexer by one runeEvent.
 func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
+	// Feed observers before taking this path. Controls, mixed CJK
+	// boundaries and decoded transforms require the normal reducer.
+	if l.canAppendASCII() && ev.transform == 0 && uint32(ev.r) < utf8.RuneSelf && asciiIdentByte(byte(ev.r)) && ev.validUTF8 {
+		l.viewPos++
+		l.tokViewEnd = l.viewPos
+		l.tokRawEnd = ev.rawEnd
+		l.appendIdentASCII(byte(ev.r))
+		return
+	}
 	if l.mode == lexFence && w.continueFence(l, ev) {
 		return
 	}
@@ -1843,6 +1863,10 @@ func (l *laneLexer) startIdent(firstRune rune, sigil byte, ev runeEvent, vStart,
 }
 
 func (l *laneLexer) appendIdentRune(r rune) {
+	if uint32(r) < utf8.RuneSelf {
+		l.appendIdentASCII(byte(r))
+		return
+	}
 	sc := classifyScript(r)
 	l.tokScripts |= sc
 	if r >= 0x80 {
@@ -1895,6 +1919,44 @@ func (l *laneLexer) appendIdentRune(r rune) {
 	}
 	l.homoLen = appendFoldedRune(&l.homoBuf, l.homoLen, hr)
 	l.homoFoldHash = fnvRune(l.homoFoldHash, hr)
+}
+
+// ASCII needs neither UTF-8 expansion nor compatibility lookup. An
+// earlier non-ASCII letter may have made the two folded lengths differ.
+func (l *laneLexer) appendIdentASCII(b byte) {
+	fold := b
+	switch {
+	case b >= 'A' && b <= 'Z':
+		l.tokScripts |= ScriptASCII
+		l.tokFlags |= AtomFlagHasUpper
+		fold += 'a' - 'A'
+	case b >= 'a' && b <= 'z':
+		l.tokScripts |= ScriptASCII
+		l.tokFlags |= AtomFlagHasLower
+	case b >= '0' && b <= '9':
+		l.hasDigitInID = true
+	case b == '_':
+		l.hasJoiner = true
+	}
+	l.rawHash = (l.rawHash ^ uint64(b)) * fnvPrime64
+	if l.inlineLen < MaxVerifySpanBytes {
+		l.inlineBuf[l.inlineLen] = b
+	}
+	if l.inlineLen != ^uint16(0) {
+		l.inlineLen++
+	}
+	l.foldHash = (l.foldHash ^ uint64(fold)) * fnvPrime64
+	l.homoFoldHash = (l.homoFoldHash ^ uint64(fold)) * fnvPrime64
+	l.foldLen = appendFoldedASCII(&l.foldBuf, l.foldLen, fold)
+	l.homoLen = appendFoldedASCII(&l.homoBuf, l.homoLen, fold)
+}
+
+func appendFoldedASCII(buf *[MaxVerifySpanBytes]byte, n uint16, b byte) uint16 {
+	if n >= MaxVerifySpanBytes {
+		return MaxVerifySpanBytes + 1
+	}
+	buf[n] = b
+	return n + 1
 }
 
 // A key too long to verify stays ineligible even after a 64 KiB token.

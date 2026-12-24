@@ -681,7 +681,7 @@ func singleLineRequestProof(b []byte) scalarProof {
 			if !ok || len(val) < 4 {
 				continue
 			}
-			if nidx, nlen := seekNulToken(val); nidx > 1 {
+			if nidx, nlen := seekNulToken(val, nil); nidx > 1 {
 				pfx, sfx := val[:nidx], val[nidx+nlen:]
 				dot := findLastByte(pfx, '.')
 				if (dot > 0 && isExecExt(pfx[dot+1:])) ||

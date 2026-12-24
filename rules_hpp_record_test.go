@@ -105,3 +105,42 @@ func TestHPPAuthTamperAndSmugglingProofs(t *testing.T) {
 		}
 	}
 }
+
+func TestHPPRecordFacts(t *testing.T) {
+	for raw, want := range map[string]uint64{
+		"item=green%20tea":                1 << hppEq,
+		"item=green%2Ctea":                1<<hppEq | 1<<hppComma,
+		"a=1;b=2&c=3":                     1<<hppEq | 1<<hppSemi | 1<<hppAmp,
+		"a=%26b%2526c":                    1<<hppEq | 1<<hppEscAmp | 1<<hppDoubleAmp,
+		"a=1\nb=2":                        1<<hppEq | 1<<hppBreak,
+		"%u002F":                          1 << hppOverlong,
+		"lowercasing has no side effects": 0,
+	} {
+		if got := hppRecordTokens.matches([]byte(raw)); got != want {
+			t.Errorf("facts for %q got %x want %x", raw, got, want)
+		}
+	}
+}
+
+func TestHPPDistinctBaseValues(t *testing.T) {
+	const nul = "hpp_duplicate_nul"
+	for _, tc := range []struct {
+		record string
+		outer  bool
+		want   string
+	}{
+		{"item=red%00&other=green", false, ""},
+		{"item=red%00&other=green&item=red%00", false, ""},
+		{"item=red%00&other=green&item=red%00&item=a=b", true, nul},
+		{"item=red%2500&%69tem=green", true, ""},
+		{"item=red%2500&%69tem=green", false, nul},
+		{"item=red%2500&item%5B%5D=green", false, nul},
+		{"item=red%00&Item=green", false, ""},
+		{"item=red%00&item=green&", false, ""},
+		{"item=red%00&other&item=green", false, ""},
+	} {
+		if got := hppAssignmentListProof([]byte(tc.record), tc.outer); got.chain != tc.want {
+			t.Errorf("%q outer=%t got %q want %q", tc.record, tc.outer, got.chain, tc.want)
+		}
+	}
+}

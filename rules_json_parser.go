@@ -46,8 +46,18 @@ func jsonLargeStructuralProof(b []byte) scalarProof {
 	inStr := false
 	depth, maxDepth := 0, 0
 	validTokens := true
+	// Every quoted combinator ends in of" (regardless of case).
+	// Every reference contains a dollar. A properties-only proof needs
+	// at least twelve levels.
+	// Collect the necessary cues during the existing structural walk.
+	suffixes, dollar := 0, false
 	for i := 0; i < limit; i++ {
 		c := b[i]
+		if c|32 == 'f' && i > 0 && i+1 < limit && b[i-1]|32 == 'o' && b[i+1] == '"' {
+			suffixes++
+		} else if c == '$' {
+			dollar = true
+		}
 		if inStr {
 			if c == '\\' {
 				i++
@@ -84,29 +94,33 @@ func jsonLargeStructuralProof(b []byte) scalarProof {
 			break
 		}
 	}
-	if b[0] == '{' && validTokens && jsonSchemaBomb(b[:limit], maxDepth) {
+	if b[0] == '{' && validTokens && (suffixes >= 5 || dollar || maxDepth >= 12) &&
+		jsonSchemaBomb(b[:limit], maxDepth, suffixes >= 5, dollar) {
 		return scalarProof{ClassJSONParser, "schema_bomb"}
 	}
 	return scalarProof{}
 }
 
-func jsonSchemaBomb(b []byte, maxDepth int) bool {
-	anyOf := countFoldOccurrences(b, `"anyOf"`) + countFoldOccurrences(b, `"oneOf"`) + countFoldOccurrences(b, `"allOf"`)
-	if anyOf >= 5 {
-		return true
+func jsonSchemaBomb(b []byte, maxDepth int, combinators, dollar bool) bool {
+	if combinators {
+		anyOf := countFoldOccurrences(b, `"anyOf"`) + countFoldOccurrences(b, `"oneOf"`) + countFoldOccurrences(b, `"allOf"`)
+		if anyOf >= 5 {
+			return true
+		}
 	}
-	props := countFoldOccurrences(b, `"properties"`)
-	if props >= 6 && maxDepth >= 12 && countFoldOccurrences(b, `"type"`) >= 6 {
+	if maxDepth >= 12 && countFoldOccurrences(b, `"properties"`) >= 6 && countFoldOccurrences(b, `"type"`) >= 6 {
 		return true
 	}
 	// Cyclic or self-referencing $ref inside $defs / definitions
-	refCnt := countFoldOccurrences(b, `"$ref"`)
-	if refCnt >= 1 && (containsFoldSlice(b, `"$defs"`) || containsFoldSlice(b, `"definitions"`)) {
-		if containsFoldSlice(b, `"#/$defs/`) || containsFoldSlice(b, `"#/definitions/`) {
-			return hasSelfOrMutualSchemaRef(b)
-		}
-		if refCnt >= 2 && (refCnt >= 3 || containsFoldSlice(b, `"$id"`)) && !containsFoldSlice(b, `"#/components/`) {
-			return true
+	if dollar {
+		refCnt := countFoldOccurrences(b, `"$ref"`)
+		if refCnt >= 1 && (containsFoldSlice(b, `"$defs"`) || containsFoldSlice(b, `"definitions"`)) {
+			if containsFoldSlice(b, `"#/$defs/`) || containsFoldSlice(b, `"#/definitions/`) {
+				return hasSelfOrMutualSchemaRef(b)
+			}
+			if refCnt >= 2 && (refCnt >= 3 || containsFoldSlice(b, `"$id"`)) && !containsFoldSlice(b, `"#/components/`) {
+				return true
+			}
 		}
 	}
 	return false
@@ -382,9 +396,8 @@ func isNonStandardJSONNumber(tok []byte) bool {
 }
 
 func jsonCommentOrTrailingDifferential(b []byte) scalarProof {
-	if !hasJSONActionableKey(b) {
-		return scalarProof{}
-	}
+	// First establish a structural discrepancy. Ordinary single-root
+	// objects never need the independent key proof.
 	inStr := false
 	depth := 0
 	closedAt := -1
@@ -426,7 +439,10 @@ func jsonCommentOrTrailingDifferential(b []byte) scalarProof {
 		}
 		if closedAt >= 0 {
 			// Non-comment tokens after root object closed (trailing garbage or 2nd NDJSON object)
-			return scalarProof{ClassJSONParser, "trailing_json_differential"}
+			if hasJSONActionableKey(b) {
+				return scalarProof{ClassJSONParser, "trailing_json_differential"}
+			}
+			return scalarProof{}
 		}
 		switch c {
 		case '"':
@@ -444,7 +460,7 @@ func jsonCommentOrTrailingDifferential(b []byte) scalarProof {
 		}
 		lastNonWS = c
 	}
-	if closedAt >= 0 && (sawComment || sawTrailingComma) {
+	if closedAt >= 0 && (sawComment || sawTrailingComma) && hasJSONActionableKey(b) {
 		return scalarProof{ClassJSONParser, "json5_comment_or_comma"}
 	}
 	return scalarProof{}

@@ -12,7 +12,11 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	id := b.RegisterTrackState("scalar_launch", false, func() ragel.TrackState {
 		return &launchState{result: result}
 	})
-	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) },
+	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
+		if len(c.TrackBytes()) <= 512 {
+			c.EnterSubMachine(id)
+		}
+	},
 		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
 		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
 		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
@@ -20,19 +24,24 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "dir.exe", "reg.exe", "type", "wmic", "powershell", "pwsh",
 		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
 		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
-		"tar", "git", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
-		"tee", "ffmpeg", "soffice", "libreoffice", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
+		"git", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
 		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=")
-	// Very short prefixes often start ordinary identifiers or paths.
-	// Let the trie consume the separator before waking the reducer.
-	// The action accounts for that separator exactly once.
+	// Require the first separator in the trie for programs whose
+	// production always takes arguments. Keep prefixes that can also
+	// start a setting, alias or versioned executable on the other path.
+	// The action accounts for the separator exactly once.
 	var bounded []string
-	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat"} {
+	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat",
+		"tar", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
+		"tee", "ffmpeg", "soffice", "libreoffice"} {
 		bounded = append(bounded, name+" ", name+"\t")
 	}
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
 		b, z := c.TrackBytes(), c.MatchEnd()
-		if z < 2 || z > len(b) {
+		if z < 2 || z > len(b) || len(b) > 512 {
+			return
+		}
+		if c.Track() == ragel.TrackDecoded && !decodedLaunchPossible(c, b[:z-1]) {
 			return
 		}
 		c.EnterSubMachine(id)
@@ -44,6 +53,24 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		}
 		s.start = z
 	}, bounded...)
+}
+
+// Each accepting alternative of these productions requires an option.
+// During streaming the decoded view may still be a prefix. Absence of
+// an option marker is conclusive only once the view owns the final raw
+// byte, including any trailing transport escape.
+func decodedLaunchPossible(c *ragel.ActionCtx, program []byte) bool {
+	switch string(program) {
+	case "ls", "tar", "find", "expect":
+		st := c.Stats()
+		n := len(c.TrackBytes())
+		if !st.HasDecoded || st.NormLen != n || st.BytesTotal != len(c.RawInput()) || maskHas(&st.NormByteMask, '-') {
+			return true
+		}
+		_, end := c.Scratch().NormRawRange(n-1, n)
+		return end != len(c.RawInput())
+	}
+	return true
 }
 
 const (

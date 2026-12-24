@@ -3,6 +3,7 @@ package morpheme
 import (
 	"bytes"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -396,5 +397,53 @@ func BenchmarkMorphemeScanZeroAlloc(b *testing.B) {
 	for i := 0; i < b.N; i++ {
 		ws.Scan(payload, cfg)
 		_ = ws.ProjectVector()
+	}
+}
+
+func TestIdentifierRunsRespectBudgets(t *testing.T) {
+	// A layout observer takes the ordinary per-rune path. No input in
+	// this table has a layout event or a record separator.
+	fast, observed := NewWorkspace(), NewWorkspace()
+	for _, text := range []string{
+		"prefix%20Long_AbC0123456789_" + strings.Repeat("item", 28),
+		"alpha%41beta%25more_text",
+		"word%20汉字NextPart",
+		"early_" + strings.Repeat("word ", AtomRingSize+1) + "%20tail_abc",
+	} {
+		raw := []byte(text)
+		for _, limits := range [][2]uint32{{8, 500}, {120, 500}, {500, 1}, {500, 8}, {500, 500}} {
+			c := DefaultConfig()
+			c.Mode = ModeForm
+			c.Budget.MaxInputBytes, c.Budget.MaxDecodeBytes = limits[0], limits[1]
+			fast.Scan(raw, c)
+			observed.Reset(c)
+			observed.ObserveLayout()
+			observed.FeedChunk(raw)
+			observed.Finish()
+			if fast.Status != observed.Status || fast.Ledger != observed.Ledger ||
+				!slices.Equal(fast.PrimaryAtoms(), observed.PrimaryAtoms()) ||
+				!slices.Equal(fast.DerivedAtoms(), observed.DerivedAtoms()) ||
+				fast.ProjectVector() != observed.ProjectVector() {
+				t.Fatalf("identifier reduction changed for limits %v on %q", limits, text)
+			}
+		}
+	}
+}
+
+func TestBoundaryCounterScope(t *testing.T) {
+	w := NewWorkspace()
+	ln := &w.lanes[0]
+	want := ln.boundBitCounts
+	for _, mask := range []BoundaryMask{0, 1, BoundPhysicalChunk, 1 << 63, 1<<23 | 1<<7 | 1<<2, ^BoundaryMask(0)} {
+		b := BoundaryEvidence{KindMask: mask}
+		w.recordBoundaryStats(ln, b)
+		for i := range want {
+			if b.EffectiveKindMask()&(1<<i) != 0 {
+				want[i]++
+			}
+		}
+		if ln.boundBitCounts != want {
+			t.Fatalf("mask %x got %v want %v", mask, ln.boundBitCounts, want)
+		}
 	}
 }

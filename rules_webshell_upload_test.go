@@ -188,3 +188,47 @@ func TestWebShellAndFileUploadAllModes(t *testing.T) {
 		t.Errorf("valid binary ZIP upload control: unexpected alert=%v family=%q block=%v err=%v", out.Alert, out.Family, sh.WouldBlock(), err)
 	}
 }
+
+func TestUploadPathMaskMatchesExactAlphabet(t *testing.T) {
+	for i := 0; i < 256; i++ {
+		b := []byte{'i', 'm', 'g', byte(i), '.', 'p', 'n', 'g'}
+		m := computeBytePresenceMask(b)
+		if uploadPathAlphabet(&m) != isURLPathTokenBytes(b) {
+			t.Errorf("path alphabet differs for byte %d", i)
+		}
+	}
+}
+
+func TestRuntimeTokensPreserveLeftBoundary(t *testing.T) {
+	for _, v := range []string{"reeval.me(x)", "preloadstring(x)(y)", "MYOS.EXECUTE(x)"} {
+		b := []byte(v)
+		if p := serverScriptProof(b); p.family != "" {
+			t.Errorf("borrowed a suffix from an identifier %q: %v", v, p)
+		}
+	}
+	if rtBypass >= 64 {
+		t.Fatal("compiled runtime literals exceed the first output word")
+	}
+}
+
+func TestTrackLiteralRequiresEveryFoldedByte(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"Content-TYPE", true}, {"type-CONTEN", true}, {"contenttype", false},
+		{"content-type text", true}, {"cOntent-tYPe", true},
+	} {
+		m := computeBytePresenceMask([]byte(tc.value))
+		if got := uploadContentType.possible(&m); got != tc.want {
+			t.Errorf("literal membership %q got %t want %t", tc.value, got, tc.want)
+		}
+	}
+	// Punctuation also shares bit positions across the uppercase and
+	// lowercase halves of the mask, but is always case sensitive.
+	tok := newTrackLiteral("{")
+	m := computeBytePresenceMask([]byte("["))
+	if tok.possible(&m) {
+		t.Error("folded punctuation")
+	}
+}

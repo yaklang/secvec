@@ -334,47 +334,68 @@ func countByteInSlice(b []byte, target byte) int {
 	return n
 }
 
-func hasEncodedNewlineToken(b []byte) bool {
-	for _, tok := range [...]string{"%0d", "%0a", "%250d", "%250a", "%c2%85", "%25c2%2585", "%e2%80%a8", "%e2%80%a9", `\u000d`, `\u000a`, `\r`, `\n`} {
-		if containsFoldSlice(b, tok) {
-			return true
-		}
+// Group spellings by the alphabet required in the current view.
+// Private JSON views may have no mask, so keep all groups eligible.
+var encodedBreaks = newMiniMaskAC([]miniMaskACPat{
+	{0, "%0d"}, {0, "%0a"}, {0, "%250d"}, {0, "%250a"},
+	{1, "\\u000d"}, {1, "\\u000a"}, {1, "\\r"}, {1, "\\n"},
+	{2, "%c2%85"}, {2, "%25c2%2585"}, {2, "%e2%80%a8"}, {2, "%e2%80%a9"},
+})
+
+func hasEncodedNewlineToken(b []byte, m *[4]uint64) bool {
+	var eligible uint64
+	if m == nil || maskHas(m, '%') && maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd')) {
+		eligible |= 1
 	}
-	return false
+	if m == nil || maskHas(m, '\\') {
+		eligible |= 2
+	}
+	if m == nil || maskHas(m, '%') && (maskLetter(m, 'c') || maskLetter(m, 'e')) {
+		eligible |= 4
+	}
+	return eligible != 0 && encodedBreaks.matches(b)&eligible != 0
 }
 
 // encodedCRLFScalarProof detects multi-encoded CRLF header/HTML splitting,
 // Logback JNDI-style lookups, non-SGR terminal escapes, fullwidth CRLF,
 // newline parameter forging, and 2nd-line log entry forging.
 func encodedCRLFScalarProof(raw, dec []byte, isJSONStr bool) scalarProof {
+	return encodedCRLFTracks(raw, dec, isJSONStr, nil, nil)
+}
+
+func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scalarProof {
 	if len(raw) < 6 || len(raw) > 1536 {
 		return scalarProof{}
 	}
-	if containsFoldSlice(raw, "${logback:") || (len(dec) > 0 && containsFoldSlice(dec, "${logback:")) {
+	const lookup = 1<<'$' | 1<<':'
+	if (rm == nil || rm[0]&lookup == lookup) && containsFoldSlice(raw, "${logback:") ||
+		len(dec) > 0 && (dm == nil || dm[0]&lookup == lookup) && containsFoldSlice(dec, "${logback:") {
 		return scalarProof{ClassCRLF, "logback_lookup"}
 	}
-	if containsFoldSlice(raw, "%1b") || (len(dec) > 0 && containsFoldSlice(dec, "%1b")) {
+	const esc = 1<<'%' | 1<<'1'
+	decodedEscape := len(dec) > 0 && (dm == nil || dm[0]&esc == esc && maskLetter(dm, 'b')) && containsFoldSlice(dec, "%1b")
+	if decodedEscape || (rm == nil || rm[0]&esc == esc && maskLetter(rm, 'b')) && containsFoldSlice(raw, "%1b") {
 		src := raw
-		if len(dec) > 0 && containsFoldSlice(dec, "%1b") {
+		if decodedEscape {
 			src = dec
 		}
 		if nonSGRTerminalEscape(src) {
 			return scalarProof{ClassCRLF, "terminal_escape"}
 		}
 	}
-	if len(raw) <= 512 && hasHighByte(raw) {
+	if len(raw) <= 512 && (rm == nil && hasHighByte(raw) || rm != nil && rm[2]|rm[3] != 0) {
 		if p := fullwidthOrUnicodeCRLF(raw); p.family != "" {
 			return p
 		}
 	}
-	if len(dec) > 0 && len(dec) <= 512 && hasHighByte(dec) {
+	if len(dec) > 0 && len(dec) <= 512 && (dm == nil && hasHighByte(dec) || dm != nil && dm[2]|dm[3] != 0) {
 		if p := fullwidthOrUnicodeCRLF(dec); p.family != "" {
 			return p
 		}
 	}
-	hasRawBreak := findByte(raw, '\r') >= 0 || findByte(raw, '\n') >= 0
-	hasEncTok := hasEncodedNewlineToken(raw)
-	if !hasEncTok && !hasRawBreak && !(len(dec) > 0 && hasEncodedNewlineToken(dec)) {
+	hasRawBreak := rm != nil && rm[0]&(1<<'\r'|1<<'\n') != 0 ||
+		rm == nil && (findByte(raw, '\r') >= 0 || findByte(raw, '\n') >= 0)
+	if !hasRawBreak && !hasEncodedNewlineToken(raw, rm) && (len(dec) == 0 || !hasEncodedNewlineToken(dec, dm)) {
 		return scalarProof{}
 	}
 	view := raw
@@ -387,7 +408,7 @@ func encodedCRLFScalarProof(raw, dec []byte, isJSONStr bool) scalarProof {
 	} else if findByte(raw, '%') >= 0 {
 		if v, ok := singlePercentDecodeUTF8(raw, !isJSONStr, buf1[:0]); ok {
 			view = v
-		} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0 || hasEncodedNewlineToken(dec)) {
+		} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0 || hasEncodedNewlineToken(dec, dm)) {
 			view = dec
 		}
 	} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0) {

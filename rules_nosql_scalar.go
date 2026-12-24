@@ -13,6 +13,10 @@ func jsFunctionLiteral(quoted []byte) bool {
 }
 
 func nosqlScalarProof(b []byte) scalarProof {
+	return nosqlScalarMasked(b, nil)
+}
+
+func nosqlScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	b = trimScalar(b)
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
@@ -23,7 +27,7 @@ func nosqlScalarProof(b []byte) scalarProof {
 	if mongoWhereBreakout(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "mongo_js_breakout"}
 	}
-	if nosqlEndpointOrEmbeddedOp(b) {
+	if (m == nil || b[0] == '_' || maskHas(m, '$') || maskHas(m, '*') || maskHas(m, '%')) && nosqlEndpointOrEmbeddedOp(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "nosql_operator_filter"}
 	}
 	if graphqlCyclicFragments(b) {

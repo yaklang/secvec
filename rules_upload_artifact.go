@@ -95,46 +95,45 @@ func isMediaBeforeExecExt(ext []byte) bool {
 	return false
 }
 
-func hasBidiOrTagInFilename(b []byte) (bidi, tag bool) {
+// All encoded forms lead to the same filename fact. Keep the byte
+// ranges for direct UTF-8 separate from the ASCII transfer spellings.
+var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
+	{0, "%e2%80%aa"}, {0, "%e2%80%ab"}, {0, "%e2%80%ac"},
+	{0, "%e2%80%ad"}, {0, "%e2%80%ae"}, {0, "%e2%81%a6"},
+	{0, "%e2%81%a7"}, {0, "%e2%81%a8"}, {0, "%e2%81%a9"},
+	{0, `\u202a`}, {0, `\u202b`}, {0, `\u202c`},
+	{0, `\u202d`}, {0, `\u202e`}, {0, `\u2066`},
+	{0, `\u2067`}, {0, `\u2068`}, {0, `\u2069`},
+	{0, "%f3%a0%80"}, {0, "%f3%a0%81"}, {0, `\udb40\udc`},
+})
+
+func hasBidiOrTagInFilename(b []byte, m *[4]uint64) bool {
+	if (maskHas(m, '%') || maskHas(m, '\\')) && encodedFilenameControls.matches(b) != 0 {
+		return true
+	}
+	if !maskHas(m, 0xe2) && !maskHas(m, 0xf3) {
+		return false
+	}
 	for i := 0; i < len(b); i++ {
 		if i+2 < len(b) && b[i] == 0xe2 {
 			if (b[i+1] == 0x80 && b[i+2] >= 0xaa && b[i+2] <= 0xae) ||
 				(b[i+1] == 0x81 && b[i+2] >= 0xa6 && b[i+2] <= 0xa9) {
-				bidi = true
+				return true
 			}
 		}
 		if i+3 < len(b) && b[i] == 0xf3 && b[i+1] == 0xa0 && (b[i+2] == 0x80 || b[i+2] == 0x81) {
-			tag = true
+			return true
 		}
 	}
-	if hasToken(b, "%e2%80%aa") || hasToken(b, "%e2%80%ab") || hasToken(b, "%e2%80%ac") ||
-		hasToken(b, "%e2%80%ad") || hasToken(b, "%e2%80%ae") || hasToken(b, "%e2%81%a6") ||
-		hasToken(b, "%e2%81%a7") || hasToken(b, "%e2%81%a8") || hasToken(b, "%e2%81%a9") ||
-		hasToken(b, `\u202a`) || hasToken(b, `\u202b`) || hasToken(b, `\u202c`) ||
-		hasToken(b, `\u202d`) || hasToken(b, `\u202e`) || hasToken(b, `\u2066`) ||
-		hasToken(b, `\u2067`) || hasToken(b, `\u2068`) || hasToken(b, `\u2069`) {
-		bidi = true
-	}
-	if hasToken(b, "%f3%a0%80") || hasToken(b, "%f3%a0%81") || hasToken(b, `\udb40\udc`) {
-		tag = true
-	}
-	return
+	return false
 }
 
-func isCleanFilenameBytes(b []byte) bool {
-	if len(b) == 0 || len(b) > 512 {
-		return false
-	}
-	for _, c := range b {
-		if c < 0x20 && c != '\t' && c != 0x00 {
-			return false
-		}
-		switch c {
-		case '<', '>', '"', '\'', '=', '\r', '\n':
-			return false
-		}
-	}
-	return true
+// uploadFilenameMasked has already checked the size. Control and
+// delimiter membership are facts from the same, untrimmed view.
+func cleanFilenameMask(m *[4]uint64) bool {
+	const controls = (1<<32 - 1) &^ (1<<'\t' | 1)
+	const delimiters = 1<<'<' | 1<<'>' | 1<<'"' | 1<<'\'' | 1<<'='
+	return m[0]&(controls|delimiters) == 0
 }
 
 func hasAlnumRun(b []byte, minRun int) bool {
@@ -153,22 +152,73 @@ func hasAlnumRun(b []byte, minRun int) bool {
 	return false
 }
 
+var (
+	uploadDotTokens = [...]trackLiteral{
+		newTrackLiteral("\xef\xbc\x8e"), newTrackLiteral("\xe3\x80\x82"),
+		newTrackLiteral("%ef%bc%8e"), newTrackLiteral("%e3%80%82"),
+		newTrackLiteral(`\uff0e`), newTrackLiteral(`\u3002`),
+	}
+	uploadSplitTokens = [...]trackLiteral{
+		newTrackLiteral(";"), newTrackLiteral("|"), newTrackLiteral("%3b"), newTrackLiteral("%7c"),
+	}
+	uploadNulTokens = [...]trackLiteral{
+		newTrackLiteral("%00"), newTrackLiteral("%2500"), newTrackLiteral(`\u0000`),
+	}
+	uploadContentType = newTrackLiteral("content-type")
+	uploadName        = newTrackLiteral("filename=")
+	uploadDisposition = newTrackLiteral("content-disposition:")
+	uploadPrepend     = newTrackLiteral("auto_prepend_file")
+	uploadAppend      = newTrackLiteral("auto_append_file")
+	uploadURLInclude  = newTrackLiteral("allow_url_include")
+	uploadOpenBasedir = newTrackLiteral("open_basedir")
+	uploadInclude     = newTrackLiteral("include_path")
+	uploadFastCGI     = newTrackLiteral("fastcgi_pass")
+)
+
 func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
-	if len(raw) < 4 || len(raw) > 512 || findByte(raw, '\n') >= 0 || findByte(raw, '\r') >= 0 {
+	if len(raw) < 4 || len(raw) > 512 {
 		return scalarProof{}
 	}
-	noSpace := findByte(raw, ' ') < 0 && findByte(raw, '\t') < 0
+	m := computeBytePresenceMask(raw)
+	return uploadFilenameMasked(raw, fromMultipartFilename, &m)
+}
+
+// This mask describes the exact spelling, including trailing whitespace.
+// Long filenames can qualify independently of any extension.
+func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) scalarProof {
+	if len(raw) < 4 || len(raw) > 512 || m[0]&(1<<'\n'|1<<'\r') != 0 {
+		return scalarProof{}
+	}
+	percent := maskHas(m, '%')
+	escape := maskHas(m, '\\') && maskLetter(m, 'u')
+	// Direct UTF-8, percent-encoded UTF-8 and Unicode escapes are
+	// independent spellings. Check lead bytes before searching each set.
+	wide := maskHas(m, 0xef) || maskHas(m, 0xe3) || maskHas(m, 0xe2) ||
+		percent && maskLetter(m, 'e') && maskHas(m, '8') || escape && maskHas(m, '0')
+	dot := maskHas(m, '.')
+	if !dot && !wide && len(raw) > 4 && len(raw) < 200 {
+		return scalarProof{}
+	}
+	noSpace := m[0]&(1<<' '|1<<'\t') == 0
 
 	// 1 & 2. Unicode Bidi override/isolate or Tag-block characters in a single filename token with '.'
-	if noSpace && findByte(raw, '.') >= 0 {
-		if bidi, tag := hasBidiOrTagInFilename(raw); bidi || tag {
+	if noSpace && dot && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
+		percent && maskHas(m, '8') && maskLetter(m, 'a') &&
+			(maskHas(m, '0') || maskHas(m, '1')) &&
+			(maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
+		escape && (maskHas(m, '2') || maskLetter(m, 'd'))) {
+		if hasBidiOrTagInFilename(raw, m) {
 			return scalarProof{ClassFileUpload, "unicode_filename_spoof"}
 		}
 	}
 
 	// 3. Fullwidth / ideographic dot or ZWSP inside executable extension
-	if noSpace {
-		for _, sep := range [...]string{"\xef\xbc\x8e", "\xe3\x80\x82", "%ef%bc%8e", "%e3%80%82", `\uff0e`, `\u3002`} {
+	if wide && noSpace {
+		for j := range uploadDotTokens {
+			if !uploadDotTokens[j].possible(m) {
+				continue
+			}
+			sep := uploadDotTokens[j].text
 			if idx := seekToken(raw, sep); idx > 0 && isExecExt(raw[idx+len(sep):]) {
 				return scalarProof{ClassFileUpload, "fullwidth_dot_extension"}
 			}
@@ -235,11 +285,11 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 	}
 
 	// Multibyte / GBK quote truncation between executable extension and safe tail extension (e.g. x.asp%bf%27.jpg)
-	if noSpace {
+	if noSpace && dot && (percent || m[2]|m[3] != 0) {
 		for _, sep := range [...]string{"%bf%27", "%df%27", "%aa%27", "%bf'", "%df'", "\xbf'", "\xdf'"} {
 			if idx := seekToken(raw, sep); idx > 3 {
 				prefix, suffix := raw[:idx], raw[idx+len(sep):]
-				if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isSafeTailExt(suffix[1:]) {
+				if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isSafeTailExt(suffix[1:]) {
 					return scalarProof{ClassFileUpload, "multibyte_quote_extension"}
 				}
 			}
@@ -247,43 +297,48 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 	}
 
 	// Whitespace/dot padding between executable extension and safe tail extension (e.g. x.phtml .jpg)
-	for _, sep := range [...]string{" .", "\t.", "%20.", "%09."} {
-		if sidx := seekToken(raw, sep); sidx > 3 {
-			prefix, _ := trimTrailingUploadChars(raw[:sidx])
-			if len(prefix) == 0 {
-				prefix = raw[:sidx]
-			}
-			suffix := raw[sidx+len(sep):]
-			if findByte(prefix, ' ') < 0 && findByte(prefix, '\t') < 0 && !hasToken(prefix, "://") {
-				if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && isSafePathStem(prefix[:dot]) && isSafeTailExt(suffix) {
-					return scalarProof{ClassFileUpload, "trailing_dot_space_exec"}
+	if dot && (!noSpace || percent) {
+		for _, sep := range [...]string{" .", "\t.", "%20.", "%09."} {
+			if sidx := seekToken(raw, sep); sidx > 3 {
+				prefix, _ := trimTrailingUploadChars(raw[:sidx])
+				if len(prefix) == 0 {
+					prefix = raw[:sidx]
+				}
+				suffix := raw[sidx+len(sep):]
+				if findByte(prefix, ' ') < 0 && findByte(prefix, '\t') < 0 && !hasToken(prefix, "://") {
+					if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && isSafePathStem(prefix[:d]) && isSafeTailExt(suffix) {
+						return scalarProof{ClassFileUpload, "trailing_dot_space_exec"}
+					}
 				}
 			}
 		}
 	}
 
-	if !isCleanFilenameBytes(raw) {
+	if !cleanFilenameMask(m) {
 		return scalarProof{}
 	}
 
 	// 4. NUL byte (\x00, %00, %2500, \u0000) truncation after executable extension
-	if nidx, nlen := seekNulToken(raw); nidx > 3 && findByte(raw[:nidx], ' ') < 0 {
-		prefix, suffix := raw[:nidx], raw[nidx+nlen:]
-		if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 2 && suffix[0] == '.' {
-			return scalarProof{ClassFileUpload, "nul_extension_truncation"}
+	if (escape || percent) && maskHas(m, '0') || maskHas(m, 0) {
+		if nidx, nlen := seekNulToken(raw, m); nidx > 3 && findByte(raw[:nidx], ' ') < 0 {
+			prefix, suffix := raw[:nidx], raw[nidx+nlen:]
+			if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 2 && suffix[0] == '.' {
+				return scalarProof{ClassFileUpload, "nul_extension_truncation"}
+			}
 		}
+
 	}
 
-	// 5. Semicolon or pipe extension bypass (stem.php;.jpg, stem.asp|.png, evil;x=.php, %3b, %7c)
-	for _, sep := range [...]string{";", "|", "%3b", "%7c"} {
-		if sidx := seekToken(raw, sep); sidx > 2 && findByte(raw[:sidx], ' ') < 0 {
-			prefix, suffix := raw[:sidx], raw[sidx+len(sep):]
-			if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isDotAlnumSlice(suffix[1:]) {
-				return scalarProof{ClassFileUpload, "delimiter_extension_spoof"}
+	// 5. Semicolon or pipe extension bypass (stem.php;.jpg, stem.asp|.png, %3b, %7c)
+	if maskHas(m, ';') || maskHas(m, '|') || percent && (maskHas(m, '3') && maskLetter(m, 'b') || maskHas(m, '7') && maskLetter(m, 'c')) {
+		for j := range uploadSplitTokens {
+			if !uploadSplitTokens[j].possible(m) {
+				continue
 			}
-			if eq := findByte(suffix, '='); eq > 0 && isSafePathStem(prefix) && isSafePathStem(suffix[:eq]) {
-				rhs := suffix[eq+1:]
-				if dot := findLastByte(rhs, '.'); dot >= 0 && isExecExt(rhs[dot+1:]) {
+			sep := uploadSplitTokens[j].text
+			if sidx := seekToken(raw, sep); sidx > 2 && findByte(raw[:sidx], ' ') < 0 {
+				prefix, suffix := raw[:sidx], raw[sidx+len(sep):]
+				if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isDotAlnumSlice(suffix[1:]) {
 					return scalarProof{ClassFileUpload, "delimiter_extension_spoof"}
 				}
 			}
@@ -291,7 +346,7 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 	}
 
 	// 6. NTFS Alternate Data Streams (::$DATA, :$DATA, ::$INDEX_ALLOCATION, stem.php:stream.jpg)
-	if !hasToken(raw, "://") && !(len(raw) >= 3 && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')) {
+	if maskHas(m, ':') && !hasToken(raw, "://") && !(len(raw) >= 3 && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')) {
 		if noSpace && findByte(raw, '.') >= 0 &&
 			(hasToken(raw, "::$data") || hasToken(raw, ":$data") || hasToken(raw, "::$index_allocation")) {
 			return scalarProof{ClassFileUpload, "ntfs_ads_upload"}
@@ -337,27 +392,37 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 		pathPart = pathPart[8+slash:]
 	}
 
-	if !hasScheme && len(raw) >= 200 && isUTF8PathTokenBytes(pathPart) {
+	// 8. Long buffer-stuffing filename (>= 200B, including UTF-8 basenames)
+	if !hasScheme && len(raw) >= 200 && (uploadPathAlphabet(m) || isUTF8PathTokenBytes(pathPart)) {
 		baseUTF8 := pathPart
-		if slash := findLastByte(pathPart, '/'); slash >= 0 {
-			baseUTF8 = pathPart[slash+1:]
+		if maskHas(m, '/') {
+			if slash := findLastByte(pathPart, '/'); slash >= 0 {
+				baseUTF8 = pathPart[slash+1:]
+			}
 		}
 		if len(baseUTF8) > 0 {
-			singleSegs := countSingleCharDirSegments(raw)
-			dot := findLastByte(baseUTF8, '.')
-			execEnd := dot > 0 && isExecExt(baseUTF8[dot+1:])
+			singleSegs := 0
+			if maskHas(m, '/') {
+				singleSegs = countSingleCharDirSegments(raw)
+			}
+			d := findLastByte(baseUTF8, '.')
+			execEnd := d > 0 && isExecExt(baseUTF8[d+1:])
 			if hasAlnumRun(baseUTF8, 64) || singleSegs >= 25 || (fromMultipartFilename && len(baseUTF8) >= 200) || execEnd {
 				return scalarProof{ClassFileUpload, "oversized_upload_filename"}
 			}
 		}
 	}
 
-	if !isURLPathTokenBytes(pathPart) {
+	// Only a scheme consumes a prefix. Otherwise the scanner has
+	// already classified exactly this path, including any separators.
+	if hasScheme && !isURLPathTokenBytes(pathPart) || !hasScheme && !uploadPathAlphabet(m) {
 		return scalarProof{}
 	}
 	base := pathPart
-	if slash := findLastByte(pathPart, '/'); slash >= 0 {
-		base = pathPart[slash+1:]
+	if maskHas(m, '/') {
+		if slash := findLastByte(pathPart, '/'); slash >= 0 {
+			base = pathPart[slash+1:]
+		}
 	}
 	if len(base) == 0 {
 		return scalarProof{}
@@ -408,11 +473,17 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 	return scalarProof{}
 }
 
-func seekNulToken(b []byte) (int, int) {
-	if i := findByte(b, 0); i >= 0 {
-		return i, 1
+func seekNulToken(b []byte, m *[4]uint64) (int, int) {
+	if m == nil || maskHas(m, 0) {
+		if i := findByte(b, 0); i >= 0 {
+			return i, 1
+		}
 	}
-	for _, tok := range [...]string{"%00", "%2500", `\u0000`} {
+	for j := range uploadNulTokens {
+		if m != nil && !uploadNulTokens[j].possible(m) {
+			continue
+		}
+		tok := uploadNulTokens[j].text
 		if i := seekToken(b, tok); i >= 0 {
 			return i, len(tok)
 		}
@@ -445,6 +516,12 @@ func isSafePathStem(b []byte) bool {
 		}
 	}
 	return len(b) > 0
+}
+
+func uploadPathAlphabet(m *[4]uint64) bool {
+	const low uint64 = (1<<10-1)<<'0' | 1<<'.' | 1<<'-' | 1<<'/' | 1<<'%'
+	const high uint64 = (1<<26-1)<<('A'-64) | (1<<26-1)<<('a'-64) | 1<<('_'-64) | 1<<('~'-64)
+	return m[0]&^low == 0 && m[1]&^high == 0 && m[2]|m[3] == 0
 }
 
 func isURLPathTokenBytes(b []byte) bool {
@@ -625,7 +702,15 @@ func stripOuterQuotes(b []byte) []byte {
 }
 
 func uploadConfigProof(raw []byte) scalarProof {
-	if len(raw) < 12 || len(raw) > maxProofBytes || hasFenceMarkers(raw) {
+	if len(raw) < 12 || len(raw) > maxProofBytes {
+		return scalarProof{}
+	}
+	m := computeBytePresenceMask(raw)
+	return uploadConfigMasked(raw, &m)
+}
+
+func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
+	if len(raw) < 12 || len(raw) > maxProofBytes || (maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
 		return scalarProof{}
 	}
 	t := trimLeftWS(raw)
@@ -634,7 +719,7 @@ func uploadConfigProof(raw []byte) scalarProof {
 	}
 
 	// 1. IIS web.config handler / module / debug compilation / validation-disable / malicious rewrite rules
-	if hasToken(raw, "<configuration>") && (hasToken(raw, "<system.webserver") || hasToken(raw, "<system.web>") || hasToken(raw, "<connectionstrings>")) {
+	if maskHas(m, '<') && hasToken(raw, "<configuration>") && (hasToken(raw, "<system.webserver") || hasToken(raw, "<system.web>") || hasToken(raw, "<connectionstrings>")) {
 		if (hasToken(raw, "<handlers") || hasToken(raw, "<httphandlers")) &&
 			((hasToken(raw, "<add") &&
 				(hasToken(raw, "scriptprocessor=") || hasToken(raw, "isapimodule") || hasToken(raw, "handlerfactory") ||
@@ -673,14 +758,17 @@ func uploadConfigProof(raw []byte) scalarProof {
 			}
 		}
 	}
-	if hasToken(raw, "web.config") && hasToken(raw, "<add") && hasToken(raw, "verb=") &&
+	if maskHas(m, '<') && hasToken(raw, "web.config") && hasToken(raw, "<add") && hasToken(raw, "verb=") &&
 		(hasToken(raw, `path="*.`) || hasToken(raw, "<httphandlers") || hasToken(raw, "<handlers")) {
 		return scalarProof{ClassFileUpload, "webconfig_handler_hijack"}
 	}
 
 	// 2. PHP .user.ini / .htaccess runtime directives (preserving morpheme_mapping_test fixtures)
-	if (hasToken(raw, "auto_prepend_file") || hasToken(raw, "auto_append_file") ||
-		hasToken(raw, "allow_url_include") || hasToken(raw, "open_basedir") || hasToken(raw, "include_path")) &&
+	if (uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
+		uploadAppend.possible(m) && hasToken(raw, uploadAppend.text) ||
+		uploadURLInclude.possible(m) && hasToken(raw, uploadURLInclude.text) ||
+		uploadOpenBasedir.possible(m) && hasToken(raw, uploadOpenBasedir.text) ||
+		uploadInclude.possible(m) && hasToken(raw, uploadInclude.text)) &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
 		for len(rem) > 0 {
@@ -734,8 +822,42 @@ func uploadConfigProof(raw []byte) scalarProof {
 			}
 		}
 	}
-
 	// 3 & 4. Apache .htaccess directives line-by-line (never matching passive "server-parsed" or calendar.cgi/.jsp fixtures)
+	possible := maskHas(m, '\n') || len(t) > 0 && (asciiLowerLUT[t[0]] == 's' || asciiLowerLUT[t[0]] == 'f' ||
+		asciiLowerLUT[t[0]] == 'a' || asciiLowerLUT[t[0]] == 'o' || asciiLowerLUT[t[0]] == 'r' || asciiLowerLUT[t[0]] == 'e')
+	if possible && m[0]&(1<<' '|1<<'\t'|1<<'\r'|1<<'\n'|1<<'\f'|1<<'\v') != 0 {
+		if proof := apacheDirectiveProof(raw); proof.family != "" {
+			return proof
+		}
+	}
+
+	// 5. Nginx fastcgi_pass on image location
+	if uploadFastCGI.possible(m) && hasToken(raw, uploadFastCGI.text) && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
+		return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
+	}
+
+	// 6. WebDAV executable target operations & embedded upload-path header/JSON overrides
+	if len(t) > 0 && (m[0]&(1<<' '|1<<'\n') != 0 || t[0] == '{') {
+		switch asciiLowerLUT[t[0]] {
+		case 'm', 'c', 'p', '{':
+			if p := webdavOrUploadOverrideProof(t); p.family != "" {
+				return p
+			}
+		}
+	}
+
+	// 7. Binary ustar & structured archive (TAR link / ZIP overlapping / central-dir / polyglot / MIME-sniff) invariants
+	if len(raw) >= 263 && raw[257] == 'u' ||
+		len(raw) >= 30 && raw[0] == 'P' && raw[1] == 'K' ||
+		len(raw) <= 1024 && (maskHas(m, '=') && maskLetter(m, 'l') || maskHas(m, '\\') || maskHas(m, 3)) {
+		if p := archiveStructuralProof(raw); p.family != "" {
+			return p
+		}
+	}
+	return scalarProof{}
+}
+
+func apacheDirectiveProof(raw []byte) scalarProof {
 	hasSpoofableRewriteCond := hasToken(raw, "rewritecond") &&
 		(hasToken(raw, "http_user_agent") || hasToken(raw, "http_x_forwarded_for") ||
 			hasToken(raw, "http_referer") || hasToken(raw, "http_cookie") || hasToken(raw, "query_string"))
@@ -856,20 +978,6 @@ func uploadConfigProof(raw []byte) scalarProof {
 		}
 	}
 
-	// 5. Nginx fastcgi_pass on image location
-	if hasToken(raw, "fastcgi_pass") && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
-		return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
-	}
-
-	// 6. WebDAV executable target operations & embedded upload-path header/JSON overrides
-	if p := webdavOrUploadOverrideProof(t); p.family != "" {
-		return p
-	}
-
-	// 7. Binary ustar & structured archive (TAR link / ZIP overlapping / central-dir / polyglot / MIME-sniff) invariants
-	if p := archiveStructuralProof(raw); p.family != "" {
-		return p
-	}
 	return scalarProof{}
 }
 
@@ -1039,7 +1147,7 @@ func uploadPartExcerptProof(raw []byte) scalarProof {
 	if len(raw) < 16 || len(raw) > 2*maxProofBytes || hasFenceMarkers(raw) {
 		return scalarProof{}
 	}
-	if hasToken(raw, "content-disposition:") || hasToken(raw, "filename=") ||
+	if hasToken(raw, uploadDisposition.text) || hasToken(raw, uploadName.text) ||
 		hasToken(raw, "filename*=") || hasToken(raw, "filename*0") ||
 		(hasToken(raw, "transfer-encoding: chunked") && hasToken(raw, "filename")) ||
 		(hasToken(raw, ":method:") && hasToken(raw, ":path:")) {
@@ -1560,6 +1668,10 @@ func extractHeaderContentTypeToken(head []byte) []byte {
 // singlePercentDecodeKeepNul decodes one URL-encoding layer while preserving %00 as literal "%00"
 // so downstream filename/record parsers stay NUL-free UTF-8 and still observe %00 truncation.
 func singlePercentDecodeKeepNul(raw []byte, queryPlus bool, dst []byte) ([]byte, bool) {
+	return singlePercentDecodeKeepNulMask(raw, queryPlus, dst, nil)
+}
+
+func singlePercentDecodeKeepNulMask(raw []byte, queryPlus bool, dst []byte, mask *[4]uint64) ([]byte, bool) {
 	if cap(dst) < len(raw) || len(raw) > 3*maxProofBytes {
 		return nil, false
 	}
@@ -1575,22 +1687,19 @@ func singlePercentDecodeKeepNul(raw []byte, queryPlus bool, dst []byte) ([]byte,
 					return nil, false
 				}
 				dst = append(dst, '%', '0', '0')
+				if mask != nil {
+					mask[0] |= 1<<'%' | 1<<'0'
+				}
 				i += 2
 				continue
 			}
-			if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f || len(dst) >= cap(dst) {
-				return nil, false
-			}
-			dst = append(dst, b)
+			ch = b
 			i += 2
-			continue
+		} else if queryPlus && ch == '+' {
+			ch = ' '
 		}
-		if queryPlus && ch == '+' {
-			if len(dst) >= cap(dst) {
-				return nil, false
-			}
-			dst = append(dst, ' ')
-			continue
+		if mask != nil {
+			mask[ch>>6] |= uint64(1) << (ch & 63)
 		}
 		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f || len(dst) >= cap(dst) {
 			return nil, false

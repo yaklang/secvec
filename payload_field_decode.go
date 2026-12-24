@@ -6,6 +6,12 @@ func maskHas(m *[4]uint64, c byte) bool {
 	return m[c>>6]&(uint64(1)<<(c&63)) != 0
 }
 
+// Case-preserving views may contain either ASCII case. The mask is a
+// necessary condition only. Exact matching still decides the outcome.
+func maskLetter(m *[4]uint64, lower byte) bool {
+	return m[1]&(uint64(0x100000001)<<(lower-'a'+1)) != 0
+}
+
 func decodeHexNibble(c byte) byte {
 	v, _ := hexNibble(c)
 	return v

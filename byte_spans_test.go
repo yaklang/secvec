@@ -59,7 +59,7 @@ func TestSegmentSpanClassUnion(t *testing.T) {
 }
 func TestHTTPSpanStopsBeforeDelimiter(t *testing.T) {
 	for k := 0; k < 256; k++ {
-		for _, c := range []byte{0, '\t', '\n', '"', '\\', 0x7f, 0x80, 0xff, '&', '+', '%'} {
+		for _, c := range []byte{0, '\t', '\n', '"', '\\', 0x7f, 0x80, 0xff, '&', '+', '%', '='} {
 			raw := append(bytes.Repeat([]byte("a"), k), c, '%', '+', '&', '\\', '"')
 			var f segmentFlags
 			j := 0
@@ -84,6 +84,15 @@ func TestHTTPSpanStopsBeforeDelimiter(t *testing.T) {
 			}
 			if n, seen := querySpan.Scan(raw); n != j || segmentFlags(seen) != f {
 				t.Fatalf("form n=%d c=%02x end=%d flags=%x", k, c, n, seen)
+			}
+			if c == '=' {
+				j, f = k, 0
+				if k > 0 {
+					f = segmentByte['a']
+				}
+			}
+			if n, seen := queryKeySpan.Scan(raw); n != j || segmentFlags(seen) != f {
+				t.Fatalf("key n=%d c=%02x end=%d flags=%x", k, c, n, seen)
 			}
 		}
 	}

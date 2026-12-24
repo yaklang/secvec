@@ -1,6 +1,9 @@
 package morpheme
 
-import "unsafe"
+import (
+	"math/bits"
+	"unsafe"
+)
 
 // laneState holds all O(1) pre-allocated working buffers for one view lane
 // (Lane 0 = Raw primary view, Lane 1 = Incremental derived view).
@@ -205,8 +208,14 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.ringHead = src.ringHead
 	dst.ringCount = src.ringCount
 	if src.ringCount > 0 {
-		copy(dst.atomRing[:], src.atomRing[:])
-		copy(dst.boundRing[:], src.boundRing[:])
+		// An unwrapped ring contains exactly the live prefix. After
+		// wrap preserve the physical positions of all live entries.
+		n := len(src.atomRing)
+		if src.ringHead == src.ringCount {
+			n = int(src.ringCount)
+		}
+		copy(dst.atomRing[:n], src.atomRing[:n])
+		copy(dst.boundRing[:n], src.boundRing[:n])
 	}
 	dst.totalAtoms = src.totalAtoms
 	dst.totalBounds = src.totalBounds
@@ -353,6 +362,61 @@ func (w *Workspace) prevAtomIsValueOperand(v ViewKind) bool {
 	return isValueAtom(prev) || prev.Kind == AtomBracketClose
 }
 
+// extendIdentifiers batches the same ASCII continuations accepted by
+// feedLaneRune. No continuation can fork the lane or emit an atom.
+// A pending escape, active input observer or exhausted budget always
+// returns control to the byte path without consuming the next event.
+func (w *Workspace) extendIdentifiers(b []byte) int {
+	raw, derived := &w.lanes[0].lexer, &w.lanes[1].lexer
+	both := w.lanes[1].active
+	n := len(b)
+	if limit := w.cfg.Budget.MaxInputBytes; limit != 0 && uint64(n) > uint64(limit-w.rawPos) {
+		n = int(limit - w.rawPos)
+	}
+	if both {
+		if !derived.canAppendASCII() || !w.derived.isPassthroughIdle() {
+			return 0
+		}
+		d := &w.derived.drv
+		if d.maxBytes != 0 {
+			if d.outBytes >= d.maxBytes {
+				return 0
+			}
+			if uint64(n) > uint64(d.maxBytes-d.outBytes) {
+				n = int(d.maxBytes - d.outBytes)
+			}
+		}
+	}
+	i := 0
+	for _, c := range b[:n] {
+		if !asciiIdentByte(c) {
+			break
+		}
+		raw.appendIdentASCII(c)
+		if both {
+			derived.appendIdentASCII(c)
+		}
+		i++
+	}
+	if i == 0 {
+		return 0
+	}
+	k := uint32(i)
+	w.rawPos += k
+	w.Ledger.BytesScanned += k
+	w.Ledger.RunesDecoded += k
+	w.eventsByte = 0
+	raw.viewPos += k
+	raw.tokViewEnd, raw.tokRawEnd = raw.viewPos, w.rawPos
+	if both {
+		w.derived.drv.outBytes += k
+		w.Ledger.DerivedBytesDecoded += k
+		derived.viewPos += k
+		derived.tokViewEnd, derived.tokRawEnd = derived.viewPos, w.rawPos
+	}
+	return i
+}
+
 // FeedChunk scans the next physical byte chunk of the input in single-pass streaming order.
 // Arbitrary chunk splits (including 1-byte chunks) yield bit-identical morphemes and vectors.
 func (w *Workspace) FeedChunk(chunk []byte) {
@@ -370,6 +434,7 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 	}
 
 	maxB := w.cfg.Budget.MaxInputBytes
+	batch := !w.observeColumns && !w.observeLayout && !w.observeOperand && !w.transfer
 
 	for i := 0; i < len(chunk); i++ {
 		if maxB > 0 && w.rawPos >= maxB {
@@ -377,6 +442,12 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 			return
 		}
 		b := chunk[i]
+		if b < 0x80 && batch && w.lanes[0].lexer.canAppendASCII() && w.rawUTF8.bufLen == 0 && asciiIdentByte(b) {
+			if n := w.extendIdentifiers(chunk[i:]); n > 0 {
+				i += n - 1
+				continue
+			}
+		}
 		pos := w.rawPos
 		w.rawPos++
 		w.Ledger.BytesScanned++
@@ -400,11 +471,19 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 
 		// 2. Simultaneous Incremental Derived View Lane (active only once forked!)
 		if w.lanes[1].active {
-			w.derived.feedByte(b, pos, func(ev runeEvent) {
+			d := &w.derived
+			if b >= ' ' && b < 0x7f && b != '%' && b != '\\' && b != '&' && b != '+' && d.isPassthroughIdle() &&
+				(d.drv.maxBytes == 0 || d.drv.outBytes < d.drv.maxBytes) {
+				d.drv.outBytes++
 				w.Ledger.DerivedBytesDecoded++
-				w.feedInput(&w.lanes[1].lexer, ev)
-			})
-			if w.derived.drv.overflowed {
+				w.feedInput(&w.lanes[1].lexer, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+			} else {
+				d.feedByte(b, pos, func(ev runeEvent) {
+					w.Ledger.DerivedBytesDecoded++
+					w.feedInput(&w.lanes[1].lexer, ev)
+				})
+			}
+			if d.drv.overflowed {
 				w.Status |= StatusOverflowViews | StatusPartial
 				w.lanes[1].active = false
 			}
@@ -720,11 +799,11 @@ func (w *Workspace) recordBoundaryOnly(laneIdx int, bnd BoundaryEvidence) {
 }
 
 func (w *Workspace) recordBoundaryStats(ln *laneState, bnd BoundaryEvidence) {
-	eff := bnd.EffectiveKindMask()
-	for bit := uint(0); bit < 24; bit++ {
-		if eff&(1<<bit) != 0 {
-			ln.boundBitCounts[bit]++
-		}
+	// Most boundaries carry one or two facts. Iterate just those facts
+	// while retaining the vector's existing fixed set of counters.
+	const tracked = 1<<len(ln.boundBitCounts) - 1
+	for m := uint64(bnd.EffectiveKindMask()) & tracked; m != 0; m &= m - 1 {
+		ln.boundBitCounts[bits.TrailingZeros64(m)]++
 	}
 	if bnd.Flags&BoundFlagLowersConfidence != 0 {
 		ln.lowConfBounds++
