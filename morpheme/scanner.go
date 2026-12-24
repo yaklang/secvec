@@ -2,6 +2,7 @@ package morpheme
 
 import (
 	"math"
+	"math/bits"
 	"unicode/utf8"
 )
 
@@ -184,6 +185,11 @@ const maxQuoteLookahead = 48
 // laneLexer maintains O(1) streaming lexical + boundary state for one view lane.
 // Completely deterministic per runeEvent: zero dependency on chunk boundaries.
 type laneLexer struct {
+	laneLexerCore
+	quoteBuf [maxQuoteLookahead]runeEvent
+}
+
+type laneLexerCore struct {
 	view           ViewKind
 	fieldID        uint16
 	scopeID        uint8
@@ -261,7 +267,6 @@ type laneLexer struct {
 	quoteOpenEv     runeEvent
 	quoteOpenVStart uint32
 	quoteOpenVEnd   uint32
-	quoteBuf        [maxQuoteLookahead]runeEvent
 	quoteBufLen     uint8
 	replayingQuote  bool
 	commentStar     bool
@@ -635,138 +640,146 @@ func (w *Workspace) feedIdleRune(l *laneLexer, ev runeEvent, vStart, vEnd uint32
 		return
 	}
 
-	// 1. ASCII Whitespace & Line breaks
-	switch r {
-	case ' ', '\t':
-		l.addBoundaryRune(ev, vStart, vEnd, BoundWhitespace, 0)
-		return
-	case '\v', '\f':
-		l.addBoundaryRune(ev, vStart, vEnd, BoundWhitespace|BoundControlChar, BoundFlagLowersConfidence)
-		return
-	case '\n', '\r':
-		l.addBoundaryRune(ev, vStart, vEnd, BoundLineBreak, 0)
-		if l.pendBound.Strength < StrengthSemantic {
-			l.pendBound.Strength = StrengthSemantic
+	var fullwidthFlag AtomFlags
+	if r >= ' ' && r < 0x7f {
+		if r == ' ' {
+			l.addBoundaryRune(ev, vStart, vEnd, BoundWhitespace, 0)
+			return
 		}
-		return
-	}
+		if r == '\'' || r == '"' || r == '`' {
+			if !l.replayingQuote && w.isImmediatePostOperandBreakoutQuote(l, vStart, ev) {
+				return
+			}
+			afterValOp := w.prevAtomExpectsStringValue(l.view)
+			l.pendBound.KindMask |= BoundQuote | BoundString
+			l.startQuote(r, afterValOp, ev, vStart, vEnd)
+			return
+		}
+		if r >= '0' && r <= '9' {
+			l.startNumber(r, false, false, ev, vStart, vEnd)
+			return
+		}
+		if (r|0x20) >= 'a' && (r|0x20) <= 'z' || r == '_' {
+			l.startIdent(r, 0, ev, vStart, vEnd)
+			return
+		}
+	} else {
+		// 1. ASCII Whitespace & Line breaks
+		switch r {
+		case '\t':
+			l.addBoundaryRune(ev, vStart, vEnd, BoundWhitespace, 0)
+			return
+		case '\v', '\f':
+			l.addBoundaryRune(ev, vStart, vEnd, BoundWhitespace|BoundControlChar, BoundFlagLowersConfidence)
+			return
+		case '\n', '\r':
+			l.addBoundaryRune(ev, vStart, vEnd, BoundLineBreak, 0)
+			if l.pendBound.Strength < StrengthSemantic {
+				l.pendBound.Strength = StrengthSemantic
+			}
+			return
+		}
 
-	// 2. Non-ASCII Unicode spaces
-	if isUnicodeSpace(r) {
-		bmask := BoundUnicodeSeparator | BoundWhitespace
-		if r == 0x2028 || r == 0x2029 {
-			bmask |= BoundLineBreak
+		// 2. Non-ASCII Unicode spaces
+		if r >= 0x80 && isUnicodeSpace(r) {
+			bmask := BoundUnicodeSeparator | BoundWhitespace
+			if r == 0x2028 || r == 0x2029 {
+				bmask |= BoundLineBreak
+			}
+			l.addBoundaryRune(ev, vStart, vEnd, bmask, 0)
+			return
 		}
-		l.addBoundaryRune(ev, vStart, vEnd, bmask, 0)
-		return
-	}
 
-	// 3. Control characters, C1 controls (including U+0085 NEL), Zero-Width & Bidi
-	if isControlOrZeroWidth(r) {
-		bmask := BoundControlChar
-		if r == 0x0085 {
-			bmask |= BoundLineBreak | BoundUnicodeSeparator
+		// 3. Control characters, C1 controls (including U+0085 NEL), Zero-Width & Bidi
+		if isControlOrZeroWidth(r) {
+			bmask := BoundControlChar
+			if r == 0x0085 {
+				bmask |= BoundLineBreak | BoundUnicodeSeparator
+			}
+			l.addBoundaryRune(ev, vStart, vEnd, bmask, BoundFlagLowersConfidence)
+			// Also emit an explicit ControlCharacter atom when NUL or Bidi/Tag smuggling occurs
+			if r == 0 || (r >= 0x202A && r <= 0x202E) || (r >= 0xE0000 && r <= 0xE007F) {
+				atom := Atom{
+					Kind:      AtomControlCharacter,
+					Roles:     RoleControlOrZeroW,
+					View:      l.view,
+					Transform: ev.transform,
+					Flags:     AtomFlagComplete | AtomFlagMappingExact,
+					RawStart:  ev.rawStart,
+					RawEnd:    ev.rawEnd,
+					ViewStart: vStart,
+					ViewEnd:   vEnd,
+					IntVal:    int64(r),
+					ByteLen:   uint16(ev.rawEnd - ev.rawStart),
+					FieldID:   l.fieldID,
+					ScopeID:   l.scopeID,
+				}
+				w.emitLaneAtom(l, atom)
+			}
+			return
 		}
-		l.addBoundaryRune(ev, vStart, vEnd, bmask, BoundFlagLowersConfidence)
-		// Also emit an explicit ControlCharacter atom when NUL or Bidi/Tag smuggling occurs
-		if r == 0 || (r >= 0x202A && r <= 0x202E) || (r >= 0xE0000 && r <= 0xE007F) {
+
+		// 4. Pure CJK prose punctuation ('。', '、', '「', '」', '【', '】', '《', '》')
+		if isCJKProsePunct(r) {
 			atom := Atom{
-				Kind:      AtomControlCharacter,
-				Roles:     RoleControlOrZeroW,
+				Kind:      AtomDelimiter,
+				Roles:     RoleDelimiter | RoleSeparator,
 				View:      l.view,
 				Transform: ev.transform,
-				Flags:     AtomFlagComplete | AtomFlagMappingExact,
+				Flags:     AtomFlagComplete | AtomFlagMappingExact | AtomFlagNonASCII | AtomFlagCJKOrIntlWord,
 				RawStart:  ev.rawStart,
 				RawEnd:    ev.rawEnd,
 				ViewStart: vStart,
 				ViewEnd:   vEnd,
-				IntVal:    int64(r),
 				ByteLen:   uint16(ev.rawEnd - ev.rawStart),
+				Scripts:   ScriptHanCJK,
 				FieldID:   l.fieldID,
 				ScopeID:   l.scopeID,
 			}
 			w.emitLaneAtom(l, atom)
-		}
-		return
-	}
-
-	// 4. Pure CJK prose punctuation ('。', '、', '「', '」', '【', '】', '《', '》')
-	if isCJKProsePunct(r) {
-		atom := Atom{
-			Kind:      AtomDelimiter,
-			Roles:     RoleDelimiter | RoleSeparator,
-			View:      l.view,
-			Transform: ev.transform,
-			Flags:     AtomFlagComplete | AtomFlagMappingExact | AtomFlagNonASCII | AtomFlagCJKOrIntlWord,
-			RawStart:  ev.rawStart,
-			RawEnd:    ev.rawEnd,
-			ViewStart: vStart,
-			ViewEnd:   vEnd,
-			ByteLen:   uint16(ev.rawEnd - ev.rawStart),
-			Scripts:   ScriptHanCJK,
-			FieldID:   l.fieldID,
-			ScopeID:   l.scopeID,
-		}
-		w.emitLaneAtom(l, atom)
-		return
-	}
-
-	// 5. Fullwidth / compatibility punctuation in Raw lane: map to structural roles with
-	// AtomFlagFullwidthFolded instead of letting non-ASCII bytes fuse into Identifier!
-	var fullwidthFlag AtomFlags
-	if r >= 0x80 {
-		if folded, ok := foldCompatibilityRune(r); ok && folded < 0x80 && !isASCIIAlpha(folded) && !isASCIIDigit(folded) && folded != ' ' && folded != '\n' {
-			r = folded
-			fullwidthFlag = AtomFlagNonASCII | AtomFlagFullwidthFolded
-		}
-	}
-
-	// 6. Quotes (', ", `) -> delayed disambiguation between closed StringLiteral, breakout Quote, and prose apostrophe!
-	if (r == '\'' || r == '"' || r == '`') && fullwidthFlag == 0 {
-		if !l.replayingQuote && w.isImmediatePostOperandBreakoutQuote(l, vStart, ev) {
 			return
 		}
-		afterValOp := w.prevAtomExpectsStringValue(l.view)
-		l.pendBound.KindMask |= BoundQuote | BoundString
-		l.startQuote(r, afterValOp, ev, vStart, vEnd)
-		return
-	}
-	if (r == '\'' || r == '"' || r == '`') && fullwidthFlag != 0 {
-		// Fullwidth quote in Raw lane: emit explicit Quote atom with FullwidthFolded flag
-		role := RoleQuoteSingle
-		if r == '"' {
-			role = RoleQuoteDouble
-		} else if r == '`' {
-			role = RoleQuoteBacktick
+
+		// 5. Fullwidth / compatibility punctuation in Raw lane: map to structural roles with
+		// AtomFlagFullwidthFolded instead of letting non-ASCII bytes fuse into Identifier!
+		if r >= 0x80 {
+			if folded, ok := foldCompatibilityRune(r); ok && folded < 0x80 && !isASCIIAlpha(folded) && !isASCIIDigit(folded) && folded != ' ' && folded != '\n' {
+				r = folded
+				fullwidthFlag = AtomFlagNonASCII | AtomFlagFullwidthFolded
+			}
 		}
-		w.emitLaneAtom(l, Atom{
-			Kind:      AtomQuote,
-			Roles:     role,
-			View:      l.view,
-			Transform: ev.transform,
-			Flags:     AtomFlagComplete | AtomFlagMappingExact | fullwidthFlag,
-			RawStart:  ev.rawStart,
-			RawEnd:    ev.rawEnd,
-			ViewStart: vStart,
-			ViewEnd:   vEnd,
-			ByteLen:   uint16(ev.rawEnd - ev.rawStart),
-			Scripts:   ScriptFullwidth,
-			FieldID:   l.fieldID,
-			ScopeID:   l.scopeID,
-		})
-		return
-	}
 
-	// 7. Digits -> start Numeric Morpheme
-	if isASCIIDigit(r) {
-		l.startNumber(r, false, false, ev, vStart, vEnd)
-		return
-	}
+		if (r == '\'' || r == '"' || r == '`') && fullwidthFlag != 0 {
+			// Fullwidth quote in Raw lane: emit explicit Quote atom with FullwidthFolded flag
+			role := RoleQuoteSingle
+			if r == '"' {
+				role = RoleQuoteDouble
+			} else if r == '`' {
+				role = RoleQuoteBacktick
+			}
+			w.emitLaneAtom(l, Atom{
+				Kind:      AtomQuote,
+				Roles:     role,
+				View:      l.view,
+				Transform: ev.transform,
+				Flags:     AtomFlagComplete | AtomFlagMappingExact | fullwidthFlag,
+				RawStart:  ev.rawStart,
+				RawEnd:    ev.rawEnd,
+				ViewStart: vStart,
+				ViewEnd:   vEnd,
+				ByteLen:   uint16(ev.rawEnd - ev.rawStart),
+				Scripts:   ScriptFullwidth,
+				FieldID:   l.fieldID,
+				ScopeID:   l.scopeID,
+			})
+			return
+		}
 
-	// 8. Sigil variables ($foo, @bar) or Identifiers (ASCII, CJK words, MathAlnum, etc.)
-	if isIdentStartRune(r) {
-		l.startIdent(r, 0, ev, vStart, vEnd)
-		return
+		// 8. Non-ASCII Identifiers (CJK words, MathAlnum, etc.)
+		if isIdentStartRune(r) {
+			l.startIdent(r, 0, ev, vStart, vEnd)
+			return
+		}
 	}
 
 	// 9. Brackets & single-char delimiters
@@ -1867,6 +1880,13 @@ func (l *laneLexer) appendIdentRune(r rune) {
 		l.appendIdentASCII(byte(r))
 		return
 	}
+	if l.tokFlags&AtomFlagNonASCII == 0 {
+		l.homoFoldHash = l.foldHash
+		l.homoLen = l.foldLen
+		if n := minInt(int(l.foldLen), MaxVerifySpanBytes); n > 0 {
+			copy(l.homoBuf[:n], l.foldBuf[:n])
+		}
+	}
 	sc := classifyScript(r)
 	l.tokScripts |= sc
 	if r >= 0x80 {
@@ -1925,17 +1945,16 @@ func (l *laneLexer) appendIdentRune(r rune) {
 // earlier non-ASCII letter may have made the two folded lengths differ.
 func (l *laneLexer) appendIdentASCII(b byte) {
 	fold := b
-	switch {
-	case b >= 'A' && b <= 'Z':
-		l.tokScripts |= ScriptASCII
-		l.tokFlags |= AtomFlagHasUpper
-		fold += 'a' - 'A'
-	case b >= 'a' && b <= 'z':
+	if b >= 'a' && b <= 'z' {
 		l.tokScripts |= ScriptASCII
 		l.tokFlags |= AtomFlagHasLower
-	case b >= '0' && b <= '9':
+	} else if b >= 'A' && b <= 'Z' {
+		l.tokScripts |= ScriptASCII
+		l.tokFlags |= AtomFlagHasUpper
+		fold = b + ('a' - 'A')
+	} else if b >= '0' && b <= '9' {
 		l.hasDigitInID = true
-	case b == '_':
+	} else if b == '_' {
 		l.hasJoiner = true
 	}
 	l.rawHash = (l.rawHash ^ uint64(b)) * fnvPrime64
@@ -1946,9 +1965,16 @@ func (l *laneLexer) appendIdentASCII(b byte) {
 		l.inlineLen++
 	}
 	l.foldHash = (l.foldHash ^ uint64(fold)) * fnvPrime64
-	l.homoFoldHash = (l.homoFoldHash ^ uint64(fold)) * fnvPrime64
-	l.foldLen = appendFoldedASCII(&l.foldBuf, l.foldLen, fold)
-	l.homoLen = appendFoldedASCII(&l.homoBuf, l.homoLen, fold)
+	if l.foldLen < MaxVerifySpanBytes {
+		l.foldBuf[l.foldLen] = fold
+		l.foldLen++
+	} else if l.foldLen == MaxVerifySpanBytes {
+		l.foldLen = MaxVerifySpanBytes + 1
+	}
+	if l.tokFlags&AtomFlagNonASCII != 0 {
+		l.homoFoldHash = (l.homoFoldHash ^ uint64(fold)) * fnvPrime64
+		l.homoLen = appendFoldedASCII(&l.homoBuf, l.homoLen, fold)
+	}
 }
 
 func appendFoldedASCII(buf *[MaxVerifySpanBytes]byte, n uint16, b byte) uint16 {
@@ -2169,4 +2195,833 @@ func minInt(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// feedASCIIFast scans printable non-trigger ASCII runs directly on Lane 0 when
+// Lane 1 is inactive, rawUTF8 has no carry, and no per-rune input observers are
+// attached. It preserves 100% bit-exact chunk-split determinism with FeedChunk.
+func (w *Workspace) feedASCIIFast(chunk []byte) int {
+	n := len(chunk)
+	if maxB := w.cfg.Budget.MaxInputBytes; maxB > 0 {
+		if w.rawPos >= maxB {
+			return 0
+		}
+		if uint64(n) > uint64(maxB-w.rawPos) {
+			n = int(maxB - w.rawPos)
+		}
+	}
+	l := &w.lanes[0].lexer
+	checkFork := w.derivedEnabled && !w.derivedForked
+	plusTrigger := checkFork && (w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm)
+
+	i := 0
+	for i < n {
+		if w.overflowOnly && w.Status.HasOverflow() {
+			return i
+		}
+		b := chunk[i]
+		if b < ' ' || b >= 0x7f || (checkFork && (b == '%' || b == '\\' || b == '&' || plusTrigger && b == '+')) {
+			return i
+		}
+
+		switch l.mode {
+		case lexIdent:
+			if l.canAppendASCII() {
+				if asciiIdentByte(b) {
+					j := i
+					for j < n && asciiIdentByte(chunk[j]) {
+						l.appendIdentASCII(chunk[j])
+						j++
+					}
+					k := uint32(j - i)
+					w.rawPos += k
+					w.Ledger.BytesScanned += k
+					w.Ledger.RunesDecoded += k
+					w.eventsByte = 0
+					l.viewPos += k
+					l.tokViewEnd, l.tokRawEnd = l.viewPos, w.rawPos
+					i = j
+					continue
+				}
+				if b == ' ' {
+					w.eventsByte = 0
+					w.finishIdentAtom(l)
+					if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+						w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+					}
+					j := i + 1
+					for j < n && chunk[j] == ' ' {
+						j++
+					}
+					k := uint32(j - i)
+					pos0, v0 := w.rawPos, l.viewPos
+					if l.pendBound.KindMask == 0 && l.pendBound.RawStart == l.pendBound.RawEnd {
+						l.pendBound.RawStart = pos0
+						l.pendBound.ViewStart = v0
+					}
+					if k > 1 || l.pendBound.KindMask&BoundWhitespace != 0 {
+						l.pendBound.KindMask |= BoundWhitespace | BoundWhitespaceRun
+					} else {
+						l.pendBound.KindMask |= BoundWhitespace
+					}
+					l.pendBound.Flags |= BoundFlagExplicit
+					if pos0+k > l.pendBound.RawEnd {
+						l.pendBound.RawEnd = pos0 + k
+					}
+					l.pendBound.ViewEnd = v0 + k
+					l.viewPos = v0 + k
+					w.rawPos = pos0 + k
+					w.Ledger.BytesScanned += k
+					w.Ledger.RunesDecoded += k
+					w.eventsByte = 0
+					i = j
+					continue
+				}
+			}
+
+		case lexIdle:
+			if b == ' ' {
+				j := i + 1
+				for j < n && chunk[j] == ' ' {
+					j++
+				}
+				k := uint32(j - i)
+				pos0, v0 := w.rawPos, l.viewPos
+				if l.pendBound.KindMask == 0 && l.pendBound.RawStart == l.pendBound.RawEnd {
+					l.pendBound.RawStart = pos0
+					l.pendBound.ViewStart = v0
+				}
+				if k > 1 || l.pendBound.KindMask&BoundWhitespace != 0 {
+					l.pendBound.KindMask |= BoundWhitespace | BoundWhitespaceRun
+				} else {
+					l.pendBound.KindMask |= BoundWhitespace
+				}
+				l.pendBound.Flags |= BoundFlagExplicit
+				if pos0+k > l.pendBound.RawEnd {
+					l.pendBound.RawEnd = pos0 + k
+				}
+				l.pendBound.ViewEnd = v0 + k
+				l.viewPos = v0 + k
+				w.rawPos = pos0 + k
+				w.Ledger.BytesScanned += k
+				w.Ledger.RunesDecoded += k
+				w.eventsByte = 0
+				i = j
+				continue
+			}
+			if (b|0x20) >= 'a' && (b|0x20) <= 'z' || b == '_' {
+				pos0, v0 := w.rawPos, l.viewPos
+				l.mode = lexIdent
+				l.tokRawStart = pos0
+				l.tokViewStart = v0
+				l.tokTransform = 0
+				l.tokFlags = AtomFlagMappingExact
+				l.tokScripts = 0
+				l.rawHash = fnvOffset64
+				l.foldHash = fnvOffset64
+				l.homoFoldHash = fnvOffset64
+				l.inlineLen = 0
+				l.foldLen, l.homoLen = 0, 0
+				l.sigil = 0
+				l.hasJoiner = false
+				l.hasDigitInID = false
+				j := i
+				for j < n && asciiIdentByte(chunk[j]) {
+					l.appendIdentASCII(chunk[j])
+					j++
+				}
+				k := uint32(j - i)
+				w.rawPos = pos0 + k
+				w.Ledger.BytesScanned += k
+				w.Ledger.RunesDecoded += k
+				w.eventsByte = 0
+				l.viewPos = v0 + k
+				l.tokRawEnd = pos0 + k
+				l.tokViewEnd = v0 + k
+				i = j
+				continue
+			}
+			if b >= '1' && b <= '9' {
+				pos0, v0 := w.rawPos, l.viewPos
+				acc := uint64(b - '0')
+				lim := minInt(n, i+14)
+				j := i + 1
+				for j < lim {
+					c := chunk[j]
+					if c < '0' || c > '9' {
+						break
+					}
+					acc = acc*10 + uint64(c-'0')
+					j++
+				}
+				k := j - i
+				uk := uint32(k)
+				l.mode = lexNumber
+				l.tokRawStart = pos0
+				l.tokRawEnd = pos0 + uk
+				l.tokViewStart = v0
+				l.tokViewEnd = v0 + uk
+				l.tokTransform = 0
+				l.tokFlags = AtomFlagMappingExact
+				l.numNeg = false
+				l.numExplicitSign = false
+				l.numHex = false
+				l.numHasDot = false
+				l.numDotCount = 0
+				if k <= 3 {
+					l.numPart, l.numPartDigits, l.numTuple = uint16(acc), uint8(k), acc <= 255
+				} else {
+					l.numPart, l.numPartDigits, l.numTuple = 0, uint8(k), false
+				}
+				l.numHasExp = false
+				l.numExpAwaitSign = false
+				l.numExpHasDigits = false
+				l.numLeadZero = false
+				l.numOverflow = false
+				l.numDigits = uint16(k)
+				l.numFracDigits = 0
+				l.numU64 = acc
+				l.numExpSign = 1
+				l.numExpVal = 0
+				l.numSigDigits = uint16(k)
+				l.numTop14 = acc
+				l.numTop14Count = uint8(k)
+				w.rawPos = pos0 + uk
+				w.Ledger.BytesScanned += uk
+				w.Ledger.RunesDecoded += uk
+				w.eventsByte = 0
+				l.viewPos = v0 + uk
+				i = j
+				continue
+			}
+
+		case lexQuoteBuf:
+			if !l.quoteEsc {
+				q := byte(l.quoteChar)
+				remCap := maxQuoteLookahead - int(l.quoteBufLen)
+				lim := minInt(n, i+remCap+1)
+				j := i
+				found := false
+				for j < lim {
+					c := chunk[j]
+					if c == q {
+						found = true
+						break
+					}
+					if c < ' ' || c >= 0x7f || c == '\\' || (checkFork && (c == '%' || c == '&' || plusTrigger && c == '+')) {
+						break
+					}
+					j++
+				}
+				if found {
+					feedLit := l.quoteAfterValOp || l.quoteOpenVStart == 0
+					for p := i; p < j; p++ {
+						c := chunk[p]
+						if l.inlineLen != ^uint16(0) {
+							l.inlineLen++
+						}
+						l.rawHash = (l.rawHash ^ uint64(c)) * fnvPrime64
+						l.foldHash = (l.foldHash ^ uint64(lowerASCII(c))) * fnvPrime64
+						l.observeHexRune(rune(c))
+						if feedLit {
+							l.literal.feed(rune(c))
+						}
+						l.spelling.observe(rune(c), false, l.quoteChar)
+						qn := l.quotedNameLen
+						if qn == l.quoteBufLen && qn < MaxVerifySpanBytes && ((c|0x20 >= 'a' && c|0x20 <= 'z') || c == '_' || qn > 0 && c >= '0' && c <= '9') {
+							l.inlineBuf[qn] = c
+							l.quotedNameLen++
+						} else {
+							l.quotedNameLen = 0
+						}
+						l.quoteBufLen++
+					}
+					if l.inlineLen != ^uint16(0) {
+						l.inlineLen++
+					}
+					l.rawHash = (l.rawHash ^ uint64(q)) * fnvPrime64
+					l.foldHash = (l.foldHash ^ uint64(q)) * fnvPrime64
+					l.spelling.observe(l.quoteChar, false, l.quoteChar)
+					k := uint32(j - i + 1)
+					w.rawPos += k
+					w.Ledger.BytesScanned += k
+					w.Ledger.RunesDecoded += k
+					l.viewPos += k
+					l.tokRawEnd = w.rawPos
+					l.tokViewEnd = l.viewPos
+					w.eventsByte = 0
+					l.quoteBufLen = 0
+					w.finishQuoteAtom(l, true)
+					if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+						w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+					}
+					i = j + 1
+					continue
+				}
+			}
+
+		case lexQuoteLong:
+			if !l.quoteEsc {
+				q := byte(l.quoteChar)
+				if b != q && b != '\\' {
+					feedLit := l.quoteAfterValOp
+					j := i
+					for j < n {
+						c := chunk[j]
+						if c < ' ' || c >= 0x7f || c == q || c == '\\' || (checkFork && (c == '%' || c == '&' || plusTrigger && c == '+')) {
+							break
+						}
+						l.observeHexRune(rune(c))
+						if feedLit {
+							l.literal.feed(rune(c))
+						}
+						if l.inlineLen != ^uint16(0) {
+							l.inlineLen++
+						}
+						l.rawHash = (l.rawHash ^ uint64(c)) * fnvPrime64
+						l.foldHash = (l.foldHash ^ uint64(lowerASCII(c))) * fnvPrime64
+						l.spelling.observe(rune(c), false, l.quoteChar)
+						j++
+					}
+					k := uint32(j - i)
+					w.rawPos += k
+					w.Ledger.BytesScanned += k
+					w.Ledger.RunesDecoded += k
+					w.eventsByte = 0
+					l.viewPos += k
+					l.tokRawEnd = w.rawPos
+					l.tokViewEnd = l.viewPos
+					i = j
+					continue
+				}
+			}
+
+		case lexBlockComment:
+			j := i
+			for j < n {
+				c := chunk[j]
+				if c < ' ' || c >= 0x7f || (checkFork && (c == '%' || c == '\\' || c == '&' || plusTrigger && c == '+')) {
+					break
+				}
+				if l.commentStar && c == '/' {
+					j++
+					l.pendBound.Flags |= BoundFlagComplete
+					l.pendBound.Flags &^= BoundFlagAmbiguous
+					l.mode = lexIdle
+					break
+				}
+				l.commentStar = (c == '*')
+				j++
+			}
+			if j > i {
+				k := uint32(j - i)
+				w.rawPos += k
+				w.Ledger.BytesScanned += k
+				w.Ledger.RunesDecoded += k
+				w.eventsByte = 0
+				l.viewPos += k
+				l.pendBound.RawEnd = w.rawPos
+				l.pendBound.ViewEnd = l.viewPos
+				i = j
+				continue
+			}
+
+		case lexLineComment:
+			j := i + 1
+			for j < n {
+				c := chunk[j]
+				if c < ' ' || c >= 0x7f || (checkFork && (c == '%' || c == '\\' || c == '&' || plusTrigger && c == '+')) {
+					break
+				}
+				j++
+			}
+			k := uint32(j - i)
+			w.rawPos += k
+			w.Ledger.BytesScanned += k
+			w.Ledger.RunesDecoded += k
+			w.eventsByte = 0
+			l.viewPos += k
+			l.pendBound.RawEnd = w.rawPos
+			l.pendBound.ViewEnd = l.viewPos
+			i = j
+			continue
+		}
+
+		pos := w.rawPos
+		w.rawPos = pos + 1
+		w.Ledger.BytesScanned++
+		w.Ledger.RunesDecoded++
+		w.eventsByte = 0
+		w.feedLaneRune(l, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+		if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+		}
+		i++
+	}
+	return i
+}
+
+// feedDualASCIIFast scans printable non-special ASCII runs across both active
+// lanes simultaneously when Derived is in passthrough-idle state and no input
+// observers require per-rune feedInput callbacks.
+func (w *Workspace) feedDualASCIIFast(chunk []byte, pctSpecial, bsSpecial, ampSpecial, plusSpecial bool) int {
+	n := len(chunk)
+	if maxB := w.cfg.Budget.MaxInputBytes; maxB > 0 {
+		if w.rawPos >= maxB {
+			return 0
+		}
+		if uint64(n) > uint64(maxB-w.rawPos) {
+			n = int(maxB - w.rawPos)
+		}
+	}
+	d := &w.derived.drv
+	if d.maxBytes > 0 {
+		if d.outBytes >= d.maxBytes {
+			return 0
+		}
+		if uint64(n) > uint64(d.maxBytes-d.outBytes) {
+			n = int(d.maxBytes - d.outBytes)
+		}
+	}
+	raw, drv := &w.lanes[0].lexer, &w.lanes[1].lexer
+
+	i := 0
+	for i < n {
+		if w.overflowOnly && w.Status.HasOverflow() {
+			return i
+		}
+		b := chunk[i]
+		if b < ' ' || b >= 0x7f ||
+			(pctSpecial && b == '%') || (bsSpecial && b == '\\') ||
+			(ampSpecial && b == '&') || (plusSpecial && b == '+') {
+			return i
+		}
+
+		if raw.mode == lexIdent && drv.mode == lexIdent && raw.canAppendASCII() && drv.canAppendASCII() {
+			if asciiIdentByte(b) {
+				j := i
+				for j < n && asciiIdentByte(chunk[j]) {
+					c := chunk[j]
+					raw.appendIdentASCII(c)
+					drv.appendIdentASCII(c)
+					j++
+				}
+				k := uint32(j - i)
+				w.rawPos += k
+				d.outBytes += k
+				w.Ledger.BytesScanned += k
+				w.Ledger.RunesDecoded += k
+				w.Ledger.DerivedBytesDecoded += k
+				w.eventsByte = 0
+				raw.viewPos += k
+				raw.tokViewEnd, raw.tokRawEnd = raw.viewPos, w.rawPos
+				drv.viewPos += k
+				drv.tokViewEnd, drv.tokRawEnd = drv.viewPos, w.rawPos
+				i = j
+				continue
+			}
+			if b == ' ' {
+				w.eventsByte = 0
+				w.finishIdentAtom(raw)
+				w.finishIdentAtom(drv)
+				if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+					w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+				}
+				j := i + 1
+				for j < n && chunk[j] == ' ' {
+					j++
+				}
+				k := uint32(j - i)
+				pos0 := w.rawPos
+				for _, l := range [2]*laneLexer{raw, drv} {
+					v0 := l.viewPos
+					if l.pendBound.KindMask == 0 && l.pendBound.RawStart == l.pendBound.RawEnd {
+						l.pendBound.RawStart = pos0
+						l.pendBound.ViewStart = v0
+					}
+					if k > 1 || l.pendBound.KindMask&BoundWhitespace != 0 {
+						l.pendBound.KindMask |= BoundWhitespace | BoundWhitespaceRun
+					} else {
+						l.pendBound.KindMask |= BoundWhitespace
+					}
+					l.pendBound.Flags |= BoundFlagExplicit
+					if pos0+k > l.pendBound.RawEnd {
+						l.pendBound.RawEnd = pos0 + k
+					}
+					l.pendBound.ViewEnd = v0 + k
+					l.viewPos = v0 + k
+				}
+				w.rawPos = pos0 + k
+				d.outBytes += k
+				w.Ledger.BytesScanned += k
+				w.Ledger.RunesDecoded += k
+				w.Ledger.DerivedBytesDecoded += k
+				w.eventsByte = 0
+				i = j
+				continue
+			}
+		} else if raw.mode == lexIdle && drv.mode == lexIdle {
+			if b == ' ' {
+				j := i + 1
+				for j < n && chunk[j] == ' ' {
+					j++
+				}
+				k := uint32(j - i)
+				pos0 := w.rawPos
+				for _, l := range [2]*laneLexer{raw, drv} {
+					v0 := l.viewPos
+					if l.pendBound.KindMask == 0 && l.pendBound.RawStart == l.pendBound.RawEnd {
+						l.pendBound.RawStart = pos0
+						l.pendBound.ViewStart = v0
+					}
+					if k > 1 || l.pendBound.KindMask&BoundWhitespace != 0 {
+						l.pendBound.KindMask |= BoundWhitespace | BoundWhitespaceRun
+					} else {
+						l.pendBound.KindMask |= BoundWhitespace
+					}
+					l.pendBound.Flags |= BoundFlagExplicit
+					if pos0+k > l.pendBound.RawEnd {
+						l.pendBound.RawEnd = pos0 + k
+					}
+					l.pendBound.ViewEnd = v0 + k
+					l.viewPos = v0 + k
+				}
+				w.rawPos = pos0 + k
+				d.outBytes += k
+				w.Ledger.BytesScanned += k
+				w.Ledger.RunesDecoded += k
+				w.Ledger.DerivedBytesDecoded += k
+				w.eventsByte = 0
+				i = j
+				continue
+			}
+			if (b|0x20) >= 'a' && (b|0x20) <= 'z' || b == '_' {
+				pos0, vRaw, vDrv := w.rawPos, raw.viewPos, drv.viewPos
+				raw.mode = lexIdent
+				raw.tokRawStart = pos0
+				raw.tokViewStart = vRaw
+				raw.tokTransform = 0
+				raw.tokFlags = AtomFlagMappingExact
+				raw.tokScripts = 0
+				raw.rawHash = fnvOffset64
+				raw.foldHash = fnvOffset64
+				raw.homoFoldHash = fnvOffset64
+				raw.inlineLen = 0
+				raw.foldLen, raw.homoLen = 0, 0
+				raw.sigil = 0
+				raw.hasJoiner = false
+				raw.hasDigitInID = false
+				j := i
+				for j < n && asciiIdentByte(chunk[j]) {
+					raw.appendIdentASCII(chunk[j])
+					j++
+				}
+				k := uint32(j - i)
+				raw.viewPos = vRaw + k
+				raw.tokRawEnd = pos0 + k
+				raw.tokViewEnd = vRaw + k
+
+				drv.mode = lexIdent
+				drv.tokRawStart = pos0
+				drv.tokRawEnd = pos0 + k
+				drv.tokViewStart = vDrv
+				drv.tokViewEnd = vDrv + k
+				drv.viewPos = vDrv + k
+				drv.tokTransform = 0
+				drv.tokFlags = raw.tokFlags
+				drv.tokScripts = raw.tokScripts
+				drv.rawHash = raw.rawHash
+				drv.foldHash = raw.foldHash
+				drv.homoFoldHash = raw.homoFoldHash
+				drv.inlineLen = raw.inlineLen
+				drv.foldLen = raw.foldLen
+				drv.homoLen = raw.homoLen
+				drv.sigil = 0
+				drv.hasJoiner = raw.hasJoiner
+				drv.hasDigitInID = raw.hasDigitInID
+				m := minInt(int(k), MaxVerifySpanBytes)
+				copy(drv.inlineBuf[:m], raw.inlineBuf[:m])
+				copy(drv.foldBuf[:m], raw.foldBuf[:m])
+
+				w.rawPos = pos0 + k
+				d.outBytes += k
+				w.Ledger.BytesScanned += k
+				w.Ledger.RunesDecoded += k
+				w.Ledger.DerivedBytesDecoded += k
+				w.eventsByte = 0
+				i = j
+				continue
+			}
+		}
+
+		pos := w.rawPos
+		w.rawPos = pos + 1
+		d.outBytes++
+		w.Ledger.BytesScanned++
+		w.Ledger.RunesDecoded++
+		w.Ledger.DerivedBytesDecoded++
+		w.eventsByte = 0
+		ev := runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}
+		w.feedLaneRune(raw, ev)
+		w.feedLaneRune(drv, ev)
+		if w.eventsByte > w.Ledger.MaxEventsOnSingleByte {
+			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
+		}
+		i++
+	}
+	return i
+}
+
+// Precedence bucket bits for declaredFieldCannotOverflowASCII when no open
+// brackets, tags, dots, or unary prefix operators (+, -, !, NOT) exist.
+const (
+	ovPrec5 uint16 = 1 << iota
+	ovPrec10
+	ovPrec15
+	ovPrec16
+	ovPrec20
+	ovPrec22
+	ovPrec25
+	ovPrec40
+	ovPrec45
+	ovPrec50
+	ovPrec60
+	ovPrec70
+)
+
+func nextDeclaredASCIIByte(field []byte, i int, mode InputMode) (b byte, next int, ok bool) {
+	c := field[i]
+	if c >= 0x7f || (c < ' ' && c != '\t' && c != '\n' && c != '\r') {
+		return 0, 0, false
+	}
+	if mode == ModeQuery || mode == ModeForm {
+		if c == '+' {
+			return ' ', i + 1, true
+		}
+		if c == '%' {
+			if i+2 >= len(field) {
+				return 0, 0, false
+			}
+			h0, h1 := hexVal(field[i+1]), hexVal(field[i+2])
+			if h0 < 0 || h1 < 0 {
+				return 0, 0, false
+			}
+			d := byte(h0<<4 | h1)
+			if d == '%' || d >= 0x7f || (d < ' ' && d != '\t' && d != '\n' && d != '\r') {
+				return 0, 0, false
+			}
+			return d, i + 3, true
+		}
+		return c, i + 1, true
+	}
+	if mode == ModeJSON && c == '\\' {
+		if i+1 >= len(field) {
+			return 0, 0, false
+		}
+		switch field[i+1] {
+		case 'n':
+			return '\n', i + 2, true
+		case 'r':
+			return '\r', i + 2, true
+		case 't':
+			return '\t', i + 2, true
+		case '"', '\'', '\\', '/':
+			return field[i+1], i + 2, true
+		default:
+			return 0, 0, false
+		}
+	}
+	return c, i + 1, true
+}
+
+// declaredFieldCannotOverflowASCII proves in a single zero-allocation byte pass
+// that DeclaredFieldOverflows(field, mode) is false. Returning false falls back
+// to full Workspace evaluation, guaranteeing 0.000% semantic drift.
+func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
+	n := len(field)
+	if n < 16 {
+		return true
+	}
+	if n > 16384 {
+		return false
+	}
+
+	stackers := 0
+	openOrUnary := false
+	var precMask uint16
+	var wbuf [8]byte
+
+	for i := 0; i < n; {
+		b, nextI, ok := nextDeclaredASCIIByte(field, i, mode)
+		if !ok {
+			return false
+		}
+		if (b|0x20) >= 'a' && (b|0x20) <= 'z' || b == '_' {
+			wbuf[0] = b
+			wlen := 1
+			j := nextI
+			for j < n {
+				c, nextJ, okC := nextDeclaredASCIIByte(field, j, mode)
+				if !okC {
+					return false
+				}
+				if !asciiIdentByte(c) {
+					break
+				}
+				if wlen < len(wbuf) {
+					wbuf[wlen] = c
+				}
+				wlen++
+				j = nextJ
+			}
+			if wlen >= 2 && wlen <= 7 {
+				word := wbuf[:wlen]
+				switch wlen {
+				case 2:
+					if eqFold2(word, 'o', 'r') {
+						stackers++
+						precMask |= ovPrec20
+					} else if eqFold2(word, 'i', 'n') || eqFold2(word, 'i', 's') {
+						stackers++
+						precMask |= ovPrec40
+					}
+				case 3:
+					if eqFold3(word, 'n', 'o', 't') {
+						stackers++
+						openOrUnary = true
+					} else if eqFold3(word, 'a', 'n', 'd') {
+						stackers++
+						precMask |= ovPrec25
+					} else if eqFold3(word, 'x', 'o', 'r') {
+						stackers++
+						precMask |= ovPrec22
+					} else if eqFold3(word, 'd', 'i', 'v') || eqFold3(word, 'm', 'o', 'd') {
+						stackers++
+						precMask |= ovPrec60
+					}
+				case 4:
+					if eqFold4(word, 'l', 'i', 'k', 'e') {
+						stackers++
+						precMask |= ovPrec40
+					}
+				case 5:
+					if eqFoldSlice(word, "where") {
+						stackers++
+						precMask |= ovPrec16
+					} else if eqFoldSlice(word, "ilike") || eqFoldSlice(word, "rlike") {
+						stackers++
+						precMask |= ovPrec40
+					}
+				case 6:
+					if eqFoldSlice(word, "having") {
+						stackers++
+						precMask |= ovPrec16
+					} else if eqFoldSlice(word, "regexp") {
+						stackers++
+						precMask |= ovPrec40
+					}
+				case 7:
+					if eqFoldSlice(word, "between") {
+						stackers++
+						precMask |= ovPrec40
+					}
+				}
+				if stackers > 7 && (openOrUnary || bits.OnesCount16(precMask) > 6) {
+					return false
+				}
+			}
+			i = j
+			continue
+		}
+		if b >= '0' && b <= '9' {
+			j := nextI
+			if b == '0' && j < n {
+				c, nextJ, okC := nextDeclaredASCIIByte(field, j, mode)
+				if !okC {
+					return false
+				}
+				if c == 'x' || c == 'X' {
+					j = nextJ
+					for j < n {
+						hc, nextH, okH := nextDeclaredASCIIByte(field, j, mode)
+						if !okH {
+							return false
+						}
+						if hexVal(hc) < 0 {
+							break
+						}
+						j = nextH
+					}
+					i = j
+					continue
+				}
+			}
+			for j < n {
+				c, nextJ, okC := nextDeclaredASCIIByte(field, j, mode)
+				if !okC {
+					return false
+				}
+				if c < '0' || c > '9' {
+					break
+				}
+				j = nextJ
+			}
+			if j < n {
+				c, nextJ, okC := nextDeclaredASCIIByte(field, j, mode)
+				if !okC {
+					return false
+				}
+				if c == 'e' || c == 'E' {
+					j = nextJ
+					for j < n {
+						dc, nextD, okD := nextDeclaredASCIIByte(field, j, mode)
+						if !okD {
+							return false
+						}
+						if dc < '0' || dc > '9' {
+							break
+						}
+						j = nextD
+					}
+				}
+			}
+			i = j
+			continue
+		}
+
+		switch b {
+		case '(', '[', '{', '<', '+', '-', '!', '.':
+			stackers++
+			openOrUnary = true
+		case '*', '/', '%':
+			stackers++
+			precMask |= ovPrec60
+		case '=':
+			stackers++
+			precMask |= ovPrec40
+		case '>':
+			stackers++
+			precMask |= ovPrec40 | ovPrec45
+		case '^':
+			stackers++
+			precMask |= ovPrec22
+		case '&':
+			stackers++
+			precMask |= ovPrec5 | ovPrec25
+		case '|':
+			stackers++
+			precMask |= ovPrec10 | ovPrec20 | ovPrec50
+		case ':':
+			stackers++
+			precMask |= ovPrec15 | ovPrec70
+		default:
+			i = nextI
+			continue
+		}
+		if stackers > 7 && (openOrUnary || bits.OnesCount16(precMask) > 6) {
+			return false
+		}
+		i = nextI
+	}
+	return true
 }

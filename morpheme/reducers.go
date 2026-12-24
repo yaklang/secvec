@@ -950,12 +950,12 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 				ln.fragMask |= fragBit(FragIncompleteStatement)
 			}
 			// Collapse older loose operand so stack depth never grows linearly on long prose!
-			sr.stack[sr.depth-1] = exprStackNode{
+			dst := &sr.stack[sr.depth-1]
+			*dst = exprStackNode{
 				itemKind: stkOperand,
 				atomKind: atom.Kind,
 				before:   bnd.EffectiveKindMask(),
 				roles:    atom.Roles,
-				val:      ln.lexer.operand(*atom),
 				rawStart: atom.RawStart,
 				rawEnd:   atom.RawEnd,
 				fieldID:  atom.FieldID,
@@ -964,15 +964,15 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 				decoded:  decoded,
 				inFence:  inFence,
 			}
+			ln.lexer.fillOperand(&dst.val, atom)
 			return
 		}
 
-		w.pushStackNode(laneIdx, &exprStackNode{
+		node := exprStackNode{
 			itemKind: stkOperand,
 			atomKind: atom.Kind,
 			before:   bnd.EffectiveKindMask(),
 			roles:    atom.Roles,
-			val:      ln.lexer.operand(*atom),
 			rawStart: atom.RawStart,
 			rawEnd:   atom.RawEnd,
 			fieldID:  atom.FieldID,
@@ -980,7 +980,9 @@ func (w *Workspace) reduceShiftReduceB(laneIdx int, bnd *BoundaryEvidence, atom 
 			lowConf:  lowConf,
 			decoded:  decoded,
 			inFence:  inFence,
-		})
+		}
+		ln.lexer.fillOperand(&node.val, atom)
+		w.pushStackNode(laneIdx, &node)
 		return
 	}
 

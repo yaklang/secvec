@@ -227,31 +227,105 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	src := &w.lanes[0]
 	dst := &w.lanes[1]
 	dst.active = true
-	dst.lexer = src.lexer
+	dst.lexer.laneLexerCore = src.lexer.laneLexerCore
+	if qn := src.lexer.quoteBufLen; qn > 0 {
+		copy(dst.lexer.quoteBuf[:qn], src.lexer.quoteBuf[:qn])
+	}
 	dst.lexer.view = w.derivedView
 	dst.lexer.pendBound.View = w.derivedView
-	dst.win = src.win
-	dst.sr = src.sr
+
+	dst.win.count = src.win.count
+	if src.win.count > 0 {
+		copy(dst.win.atoms[:src.win.count], src.win.atoms[:src.win.count])
+		copy(dst.win.bounds[:src.win.count], src.win.bounds[:src.win.count])
+		for i := 0; i < int(dst.win.count) && i < len(dst.win.atoms); i++ {
+			dst.win.atoms[i].View = w.derivedView
+		}
+	}
+
+	dst.sr.depth = src.sr.depth
+	dst.sr.openQuotes = src.sr.openQuotes
+	dst.sr.openTags = src.sr.openTags
+	dst.sr.pendingEdge = src.sr.pendingEdge
+	dst.sr.islandActive = src.sr.islandActive
+	dst.sr.proseRunAtoms = src.sr.proseRunAtoms
 	// The live prefix is identical in both views. Rebind only the active
 	// operands, otherwise a transform in the RHS invalidates the LHS.
-	for i := uint8(0); i < dst.sr.depth; i++ {
+	for i := uint8(0); i < src.sr.depth; i++ {
+		dst.sr.stack[i] = src.sr.stack[i]
 		dst.sr.stack[i].val.View = w.derivedView
 	}
-	for i := 0; i < int(dst.win.count) && i < len(dst.win.atoms); i++ {
-		dst.win.atoms[i].View = w.derivedView
-	}
-	if dst.sr.islandActive {
+	if src.sr.islandActive {
+		dst.sr.curIsland = src.sr.curIsland
 		dst.sr.curIsland.View = w.derivedView
 	}
+
 	dst.obs = src.obs
-	dst.projection = src.projection
-	dst.calls = src.calls
-	dst.application = src.application
-	dst.lines = src.lines
-	dst.literals = src.literals
+
+	dst.projection.cur = src.projection.cur
+	dst.projection.groupOpen = src.projection.groupOpen
+	dst.projection.closedEnd = src.projection.closedEnd
+	dst.projection.grouped = src.projection.grouped
+	dst.projection.callable = src.projection.callable
+	dst.projection.step = src.projection.step
+	dst.projection.next = src.projection.next
+	dst.projection.count = src.projection.count
+	if src.projection.count > 0 {
+		copy(dst.projection.slots[:src.projection.count], src.projection.slots[:src.projection.count])
+	}
+
+	dst.calls.headStart = src.calls.headStart
+	dst.calls.closed = src.calls.closed
+	dst.calls.next = src.calls.next
+	dst.calls.count = src.calls.count
+	if src.calls.pending.headLen != 0 || src.calls.pending.argLen != 0 {
+		dst.calls.pending = src.calls.pending
+	} else {
+		dst.calls.pending.headLen, dst.calls.pending.argLen = 0, 0
+	}
+	if src.calls.count > 0 {
+		copy(dst.calls.calls[:src.calls.count], src.calls.calls[:src.calls.count])
+	}
+
+	if src.application.headLen != 0 || src.application.RawEnd != 0 {
+		dst.application = src.application
+	} else {
+		dst.application.headLen, dst.application.RawEnd = 0, 0
+	}
+
+	if src.lines.pending || src.lines.invalid || src.lines.count != 0 || src.lines.headLen != 0 || src.lines.section != 0 {
+		dst.lines = src.lines
+	} else if dst.lines.pending || dst.lines.invalid || dst.lines.count != 0 || dst.lines.headLen != 0 || dst.lines.section != 0 {
+		dst.lines = lineLayout{}
+	}
+
+	dst.literals.start = src.literals.start
+	dst.literals.length = src.literals.length
+	dst.literals.next = src.literals.next
+	dst.literals.count = src.literals.count
+	if src.literals.length != 0 {
+		dst.literals.owner = src.literals.owner
+	}
+	if src.literals.count > 0 {
+		copy(dst.literals.bindings[:src.literals.count], src.literals.bindings[:src.literals.count])
+	}
+
 	dst.fences = src.fences
-	dst.sequences = src.sequences
-	dst.method = src.method
+	if src.method.methodLen != 0 {
+		dst.method = src.method
+	} else {
+		dst.method.methodLen = 0
+	}
+	if src.sequences.count != 0 || src.sequences.relation.Kind != CompNone ||
+		src.sequences.tail.RawEnd != 0 || src.sequences.filter.RawEnd != 0 ||
+		src.sequences.guarded.RawEnd != 0 || src.sequences.witness != (callWitness{}) {
+		dst.sequences = src.sequences
+	} else {
+		dst.sequences.next, dst.sequences.count, dst.sequences.relation = 0, 0, CompositeAtom{}
+		dst.sequences.tail.RawEnd, dst.sequences.filter.RawEnd = 0, 0
+		dst.sequences.guarded.RawEnd = 0
+		dst.sequences.witness = callWitness{}
+	}
 	if w.transfer {
 		dst.text = src.text
 	}
@@ -287,12 +361,18 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 	dst.symbolCursor = src.symbolCursor
 	copy(dst.symbols[:src.symbolCount], src.symbols[:src.symbolCount])
 
-	dst.atomHist = src.atomHist
-	dst.famHist = src.famHist
-	dst.famTrans = src.famTrans
-	dst.boundBitCounts = src.boundBitCounts
-	dst.compHist = src.compHist
-	dst.truthHist = src.truthHist
+	if src.totalAtoms != 0 {
+		dst.atomHist = src.atomHist
+		dst.famHist = src.famHist
+		dst.famTrans = src.famTrans
+	}
+	if src.totalBounds != 0 {
+		dst.boundBitCounts = src.boundBitCounts
+	}
+	if src.totalComps != 0 {
+		dst.compHist = src.compHist
+		dst.truthHist = src.truthHist
+	}
 	dst.fragMask = src.fragMask
 	dst.lowConfBounds = src.lowConfBounds
 	dst.decodedBounds = src.decodedBounds
@@ -314,9 +394,22 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active bool) {
 	ln := &w.lanes[idx]
 	ln.active = active
-	ln.projection = projectionState{}
-	ln.calls = callState{}
-	ln.application = WordApplication{}
+	if ln.projection.step != projOff || ln.projection.groupOpen != 0 || ln.projection.closedEnd != 0 || ln.projection.grouped || ln.projection.callable || ln.projection.cur.RawEnd != 0 {
+		ln.projection.cur = Projection{}
+		ln.projection.groupOpen, ln.projection.closedEnd = 0, 0
+		ln.projection.grouped, ln.projection.callable = false, false
+		ln.projection.step = projOff
+	}
+	ln.projection.next, ln.projection.count = 0, 0
+	if ln.calls.pending.headLen != 0 || ln.calls.pending.argLen != 0 || ln.calls.headStart != 0 || ln.calls.closed {
+		ln.calls.pending = StatementCall{}
+		ln.calls.headStart = 0
+		ln.calls.closed = false
+	}
+	ln.calls.next, ln.calls.count = 0, 0
+	if ln.application.headLen != 0 || ln.application.RawEnd != 0 {
+		ln.application = WordApplication{}
+	}
 	ln.arguments.count = 0
 	ln.literals.length, ln.literals.next, ln.literals.count = 0, 0, 0
 	ln.fences = fenceState{}
@@ -326,8 +419,22 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.sequences.guarded.RawEnd = 0
 	ln.sequences.witness = callWitness{}
 	ln.strings.count = 0
-	ln.lines = lineLayout{}
+	if ln.lines.pending || ln.lines.invalid || ln.lines.count != 0 || ln.lines.headLen != 0 || ln.lines.section != 0 {
+		ln.lines = lineLayout{}
+	}
 	if !active {
+		if ln.totalAtoms != 0 {
+			ln.atomHist = [NumAtomKinds]uint32{}
+			ln.famHist = [NumAtomFamilies]uint32{}
+			ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
+		}
+		if ln.totalBounds != 0 {
+			ln.boundBitCounts = [24]uint32{}
+		}
+		if ln.totalComps != 0 {
+			ln.compHist = [NumCompositeKinds]uint32{}
+			ln.truthHist = [6]uint32{}
+		}
 		ln.totalAtoms = 0
 		ln.totalBounds = 0
 		ln.totalComps = 0
@@ -345,6 +452,9 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.sr.reset()
 	ln.obs = langObserverState{}
 
+	hadAtoms := ln.totalAtoms != 0
+	hadBounds := ln.totalBounds != 0
+	hadComps := ln.totalComps != 0
 	ln.ringHead = 0
 	ln.ringCount = 0
 	ln.totalAtoms = 0
@@ -361,12 +471,18 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.sealedCount, ln.sealedEvicted, ln.sealedEnd = 0, 0, 0
 
 	if !w.overflowOnly {
-		ln.atomHist = [NumAtomKinds]uint32{}
-		ln.famHist = [NumAtomFamilies]uint32{}
-		ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
-		ln.boundBitCounts = [24]uint32{}
-		ln.compHist = [NumCompositeKinds]uint32{}
-		ln.truthHist = [6]uint32{}
+		if hadAtoms {
+			ln.atomHist = [NumAtomKinds]uint32{}
+			ln.famHist = [NumAtomFamilies]uint32{}
+			ln.famTrans = [NumAtomFamilies][NumAtomFamilies]uint32{}
+		}
+		if hadBounds {
+			ln.boundBitCounts = [24]uint32{}
+		}
+		if hadComps {
+			ln.compHist = [NumCompositeKinds]uint32{}
+			ln.truthHist = [6]uint32{}
+		}
 	}
 	ln.fragMask = 0
 	ln.lowConfBounds = 0
@@ -380,7 +496,9 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.maxQuoteDepth = 0
 	ln.maxBracketDepth = 0
 	ln.curBracketDepth = 0
-	ln.langSummary = LanguageSummary{}
+	if !w.overflowOnly && hadAtoms {
+		ln.langSummary = LanguageSummary{}
+	}
 }
 
 func (w *Workspace) laneIndex(v ViewKind) int {
@@ -483,7 +601,7 @@ func (w *Workspace) extendIdentifiers(b []byte) int {
 // stack, transform, EOF and hard field boundary as a full declared scan.
 // Route B omits the independent language counters of Hybrid BC.
 func (w *Workspace) DeclaredFieldOverflows(field []byte, mode InputMode) bool {
-	if len(field) < 16 {
+	if declaredFieldCannotOverflowASCII(field, mode) {
 		return false
 	}
 	cfg := DefaultConfig()
@@ -503,8 +621,6 @@ func (w *Workspace) DeclaredFieldOverflows(field []byte, mode InputMode) bool {
 	w.InsertTransportBoundary()
 	w.Finish()
 	over := w.Status.HasOverflow()
-	w.overflowOnly = true
-	w.resetForOverflow(DefaultConfig())
 	w.overflowOnly = false
 	return over
 }
@@ -528,6 +644,11 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 	maxB := w.cfg.Budget.MaxInputBytes
 	wire := w.lanes[0].active
 	batchIdent := wire && !w.observeColumns && !w.observeOperand && !w.transfer
+	noObserverFast := !w.observeColumns && !w.observeOperand && !w.transfer
+	pctSpecial := !w.derived.declaredOnly || w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm || (w.cfg.Mode == ModeJSON && w.cfg.HypothesisDecode)
+	bsSpecial := !w.derived.declaredOnly || w.cfg.Mode == ModeJSON
+	ampSpecial := !w.derived.declaredOnly
+	plusSpecial := w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm
 
 	for i := 0; i < len(chunk); i++ {
 		if w.overflowOnly && w.Status.HasOverflow() {
@@ -536,6 +657,20 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 		if maxB > 0 && w.rawPos >= maxB {
 			w.Status |= StatusOverflowBytes | StatusPartial | StatusTruncated
 			return
+		}
+		if wire && !w.observeColumns && !w.observeOperand && (!w.transfer || !w.lanes[1].active && w.lanes[0].text.invalid) &&
+			(!w.observeLayout || w.layout.invalid) && w.rawUTF8.bufLen == 0 {
+			if !w.lanes[1].active {
+				if n := w.feedASCIIFast(chunk[i:]); n > 0 {
+					i += n - 1
+					continue
+				}
+			} else if !w.transfer && w.derived.isPassthroughIdle() {
+				if n := w.feedDualASCIIFast(chunk[i:], pctSpecial, bsSpecial, ampSpecial, plusSpecial); n > 0 {
+					i += n - 1
+					continue
+				}
+			}
 		}
 		b := chunk[i]
 		if b < 0x80 && batchIdent && w.lanes[0].lexer.canAppendASCII() && w.rawUTF8.bufLen == 0 && asciiIdentByte(b) {
@@ -568,22 +703,22 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 					w.feedInput(&w.lanes[0].lexer, ev)
 				}
 			} else {
-				w.rawUTF8.feedByte(b, pos, func(ev runeEvent) {
-					w.Ledger.RunesDecoded++
-					w.feedInput(&w.lanes[0].lexer, ev)
-				})
+				w.rawUTF8.feedByte(b, pos, w.emitRawUTF8Rune)
 			}
 
 		}
 		// 2. Simultaneous Incremental Derived View Lane (active only once forked!)
 		if w.lanes[1].active {
 			d := &w.derived
-			if b >= ' ' && b < 0x7f && b != '%' && b != '\\' && b != '&' && b != '+' && d.isPassthroughIdle() &&
+			if b >= ' ' && b < 0x7f &&
+				!(pctSpecial && b == '%') && !(bsSpecial && b == '\\') &&
+				!(ampSpecial && b == '&') && !(plusSpecial && b == '+') &&
+				d.isPassthroughIdle() &&
 				(d.drv.maxBytes == 0 || d.drv.outBytes < d.drv.maxBytes) {
 				d.drv.outBytes++
 				w.Ledger.DerivedBytesDecoded++
 				ev := runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}
-				if batchIdent {
+				if noObserverFast {
 					if w.observeLayout && !w.layout.invalid && w.cfg.DeclaredOnly && w.derivedForked {
 						w.layout.observe(&w.lanes[1].lexer, ev)
 					}
@@ -592,10 +727,7 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 					w.feedInput(&w.lanes[1].lexer, ev)
 				}
 			} else {
-				d.feedByte(b, pos, func(ev runeEvent) {
-					w.Ledger.DerivedBytesDecoded++
-					w.feedInput(&w.lanes[1].lexer, ev)
-				})
+				d.feedByte(b, pos, w.emitDerivedRune)
 			}
 			if d.drv.overflowed {
 				w.Status |= StatusOverflowViews | StatusPartial
@@ -607,6 +739,23 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 			w.Ledger.MaxEventsOnSingleByte = w.eventsByte
 		}
 	}
+}
+
+func (w *Workspace) emitRawUTF8Rune(ev runeEvent) {
+	w.Ledger.RunesDecoded++
+	w.feedInput(&w.lanes[0].lexer, ev)
+}
+
+func (w *Workspace) emitDerivedRune(ev runeEvent) {
+	w.Ledger.DerivedBytesDecoded++
+	if !w.observeColumns && !w.observeOperand && !w.transfer && ev.r >= ' ' {
+		if w.observeLayout && !w.layout.invalid && w.cfg.DeclaredOnly && w.derivedForked {
+			w.layout.observe(&w.lanes[1].lexer, ev)
+		}
+		w.feedLaneRune(&w.lanes[1].lexer, ev)
+		return
+	}
+	w.feedInput(&w.lanes[1].lexer, ev)
 }
 
 // InsertTransportBoundary injects an impassable Layer-2 TransportBoundary (e.g. between

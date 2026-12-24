@@ -102,6 +102,40 @@ func literalPercentShape(t ragel.TrackTrimStats, mask uint64) bool {
 		mask&shape == shape && mask&(1<<'\''|1<<'"') != 0 && mask&(1<<'\n'|1<<'\r') == 0
 }
 
+func fieldCannotOverflowStats(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, wireBase int) bool {
+	if wireBase != 0 || st.BytesTotal != len(raw) || len(raw) > 16384 {
+		return false
+	}
+	if len(raw)-st.Alphas-st.Digits < 7 {
+		return true
+	}
+	if st.HighBytes == 0 && st.URLEncBytes == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
+		if st.RawByteMask[0]&(1<<'('|1<<'<') == 0 && st.RawByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 {
+			if st.Symbols+st.Slashes < 8 {
+				return true
+			}
+			const unaryOrDot0 = 1<<'+' | 1<<'-' | 1<<'!' | 1<<'.'
+			const notLetters1 = (uint64(1) << ('n' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('t' - 64))
+			const ctrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+			if st.RawByteMask[0]&(unaryOrDot0|ctrl0) == 0 && st.RawByteMask[1]&(1<<(127-64)) == 0 &&
+				(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%') == 0) &&
+				(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0) &&
+				((st.RawByteMask[1]|(st.RawByteMask[1]>>32))&notLetters1) != notLetters1 &&
+				st.RawByteMask[0]&(1<<':'|1<<'&'|1<<'>') == 0 &&
+				st.RawByteMask[1]&(1<<('|'-64)|1<<('^'-64)) == 0 {
+				return true
+			}
+		}
+	}
+	if st.SingleLayerURL && st.NullBytes == 0 && st.NormHighBytes == 0 &&
+		st.NormByteMask[0]&(1<<'('|1<<'<') == 0 && st.NormByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 &&
+		st.NormSymbols+st.NormSlashes < 8 && st.Symbols+st.Slashes-int(st.Freq['%']) < 8 &&
+		st.RawByteMask[0]&(1<<'('|1<<'<') == 0 && st.RawByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 {
+		return true
+	}
+	return false
+}
+
 func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
 	c := &w.context
 	if (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
@@ -192,6 +226,41 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	var gate islandGate
 	gate.observe(st)
+	if gate.transfer && st.BytesTotal == len(raw) && st.HighBytes == 0 && st.URLEncBytes == 0 &&
+		st.Backslashes == 0 && !st.HasDecoded && st.RawByteMask[0]&(1<<'+'|1<<'/'|1<<'='|1<<'%') == 0 &&
+		!morpheme.MayHaveTextTransferASCII(raw) {
+		gate.transfer = false
+	}
+	if sc := w.embed.sc; sc != nil && w.engine != nil && sc.Morpheme.Status != 0 &&
+		st.BytesTotal == len(raw) && st.HighBytes == 0 && st.NormHighBytes == 0 &&
+		st.HexUniEsc == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 {
+		plain := st.URLEncBytes == 0 && !st.HasDecoded &&
+			(f.loc != LocQuery && m.container != httpForm || st.RawByteMask[0]&(1<<'%'|1<<'+') == 0) &&
+			(m.container != httpJSON || st.RawByteMask[1]&(1<<('\\'-64)) == 0)
+		urlTrack := (f.loc == LocQuery || m.container == httpForm) && st.SingleLayerURL && st.HasDecoded
+		if plain || urlTrack {
+			rg := &w.engine.reactive.gate
+			if gate.qualified {
+				if plain && (st.RawByteMask[0]&(1<<',') != 0 || !sc.Morpheme.HasRawRule(rg.qualifiedHead)) ||
+					urlTrack && !sc.Morpheme.HasRule(rg.qualifiedHead) {
+					gate.qualified = false
+				}
+			}
+			if gate.dispatch {
+				mask0 := st.RawByteMask[0] | st.NormByteMask[0]
+				mask1 := st.RawByteMask[1] | st.NormByteMask[1]
+				hasCtrlSep := mask0&(1<<';'|1<<'&'|1<<'>') != 0 || mask1&(1<<('|'-64)) != 0 ||
+					attachedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && attachedShape(st.NormTrim, st.NormByteMask)
+				if !hasCtrlSep {
+					hasCmd := plain && sc.Morpheme.HasRawRule(rg.dispatchCmdHead) || urlTrack && sc.Morpheme.HasRule(rg.dispatchCmdHead)
+					hasDisp := mask0&(1<<'#') != 0 && (plain && sc.Morpheme.HasRawRule(rg.dispatchDisplayHead) || urlTrack && sc.Morpheme.HasRule(rg.dispatchDisplayHead))
+					if !hasCmd && !hasDisp {
+						gate.dispatch = false
+					}
+				}
+			}
+		}
+	}
 	service := v[DimPrimSSRFNetScheme] > 0 && !pattern && !m.markdown && c.evidence.Kind == 0 && !c.readHit &&
 		!m.fileContent && !m.filename && m.copies == 0 && len(raw) <= maxProofBytes &&
 		w.budget.fold.original == nil && declaredRecord(f, m, st) && !st.HasFences && st.HighBytes == 0
@@ -264,15 +333,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// the ordinary scan. Always check depth, even for short values.
 	if c.evidence.Kind != 0 && !escaped && !compact && !transfer && !layout && !interpolation && !hypothesis && x == nil &&
 		w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil {
-		if len(raw) < 16 || (wireBase == 0 && st.BytesTotal == len(raw) && len(raw) <= 16384 &&
-			(len(raw)-st.Alphas-st.Digits < 7 ||
-				st.HighBytes == 0 && st.URLEncBytes == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 &&
-					st.RawByteMask[0]&(1<<'('|1<<'<') == 0 && st.RawByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 &&
-					st.Symbols+st.Slashes < 8 ||
-				st.SingleLayerURL && st.NullBytes == 0 && st.NormHighBytes == 0 &&
-					st.NormByteMask[0]&(1<<'('|1<<'<') == 0 && st.NormByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 &&
-					st.NormSymbols+st.NormSlashes < 8 && st.Symbols+st.Slashes-int(st.Freq['%']) < 8 &&
-					st.RawByteMask[0]&(1<<'('|1<<'<') == 0 && st.RawByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0)) {
+		if len(raw) < 16 || fieldCannotOverflowStats(raw, f, m, st, wireBase) {
 			return
 		}
 		o := &w.embed.islands

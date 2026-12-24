@@ -1,7 +1,5 @@
 package morpheme
 
-import "encoding/base64"
-
 // TextTransform describes a tentative spelling, never a declared
 // transport. A complete field can have at most one such hypothesis.
 type TextTransform uint8
@@ -129,15 +127,63 @@ func rotateASCII(b byte) byte {
 	return b
 }
 
-var strictTransfer = base64.StdEncoding.Strict()
+var b64StrictLUT = func() (lut [256]uint8) {
+	for i := range lut {
+		lut[i] = 0xff
+	}
+	for i := uint8(0); i < 26; i++ {
+		lut['A'+i] = i
+		lut['a'+i] = 26 + i
+	}
+	for i := uint8(0); i < 10; i++ {
+		lut['0'+i] = 52 + i
+	}
+	lut['+'] = 62
+	lut['/'] = 63
+	return lut
+}()
+
+func strictDecodeQuantum(dst []byte, q [4]byte) (int, bool) {
+	v0, v1 := b64StrictLUT[q[0]], b64StrictLUT[q[1]]
+	if (v0 | v1) == 0xff {
+		return 0, false
+	}
+	if q[2] == '=' {
+		if q[3] != '=' || v1&0x0f != 0 {
+			return 0, false
+		}
+		dst[0] = (v0 << 2) | (v1 >> 4)
+		return 1, true
+	}
+	v2 := b64StrictLUT[q[2]]
+	if v2 == 0xff {
+		return 0, false
+	}
+	if q[3] == '=' {
+		if v2&0x03 != 0 {
+			return 0, false
+		}
+		dst[0] = (v0 << 2) | (v1 >> 4)
+		dst[1] = (v1 << 4) | (v2 >> 2)
+		return 2, true
+	}
+	v3 := b64StrictLUT[q[3]]
+	if v3 == 0xff {
+		return 0, false
+	}
+	dst[0] = (v0 << 2) | (v1 >> 4)
+	dst[1] = (v1 << 4) | (v2 >> 2)
+	dst[2] = (v2 << 6) | v3
+	return 3, true
+}
 
 func (c *textCandidate) quantum(q [4]byte, hex *hexReduction) {
 	if c.invalid {
 		return
 	}
 	dst := c.data[c.n : c.n+3]
-	n, err := strictTransfer.Decode(dst, q[:])
-	if err != nil {
+	n, ok := strictDecodeQuantum(dst, q)
+	if !ok {
 		c.invalid = true
 		return
 	}
@@ -152,6 +198,27 @@ func (c *textCandidate) quantum(q [4]byte, hex *hexReduction) {
 		}
 	}
 	c.n += uint16(n)
+}
+
+// MayHaveTextTransferASCII reports whether an unescaped raw ASCII slice could
+// yield a non-empty TextTransfer() hypothesis. It fails fast on the first
+// invalid 4-byte quantum without allocating or resetting a Workspace.
+func MayHaveTextTransferASCII(raw []byte) bool {
+	n := len(raw)
+	if n < 8 || n > MaxTransferToken || n%4 != 0 {
+		return false
+	}
+	var t textTransfer
+	for i := 0; i < n; i++ {
+		t.feed(runeEvent{r: rune(raw[i]), rawStart: uint32(i), rawEnd: uint32(i + 1), validUTF8: true})
+		if t.invalid {
+			return false
+		}
+	}
+	if t.fromHex && t.n%8 != 0 {
+		return false
+	}
+	return t.plain.invalid != t.rotated.invalid
 }
 
 func (t *textTransfer) feed(ev runeEvent) {
