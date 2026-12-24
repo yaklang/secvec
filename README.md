@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="site/assets/img/hero-banner.svg" alt="SecVec v0.3.9 — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
+  <img src="site/assets/img/hero-banner.svg" alt="SecVec — Context-Aware Security Detection &amp; HTTP Traffic Intelligence" width="940">
 </p>
 
 # SecVec
 
 [![CI](https://github.com/yaklang/secvec/actions/workflows/ci.yml/badge.svg)](https://github.com/yaklang/secvec/actions/workflows/ci.yml)
-[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.3.9)
-[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.3.9)
+[![Go Reference](https://pkg.go.dev/badge/github.com/yaklang/secvec.svg)](https://pkg.go.dev/github.com/yaklang/secvec@v0.4.0)
+[![Release](https://img.shields.io/github/v/release/yaklang/secvec?color=b23927)](https://github.com/yaklang/secvec/releases/tag/v0.4.0)
 [![License: AGPL-3.0 / Commercial](https://img.shields.io/badge/license-AGPL--3.0%20%7C%20Commercial-177669.svg)](LICENSE)
 
 **Context-Aware Security Detection & HTTP Traffic Intelligence**
@@ -14,6 +14,8 @@
 具备业务上下文理解能力的轻量级安全检测与 HTTP 流量分析引擎。
 
 SecVec is a Go library for examining **arbitrary bytes** or **one HTTP request**. It runs locally on the CPU and ships with its own classifiers. A gateway, WAF, NDR sensor or proxy can use the result to triage alerts, inspect an API parameter or locate evidence in a long document.
+
+**[v0.4.0](https://github.com/yaklang/secvec/releases/tag/v0.4.0)** adds a streaming [morpheme analyzer](morpheme) for selected fields and payloads. It uses local syntax and field boundaries to interpret SQL predicates, command arguments and browser expressions. The analyzer has its own budget and semantic vectors. The 64, 128 and 256 dimensional feature layouts are unchanged. Extra analysis takes CPU time. Check the release measurements and replay your traffic in shadow mode before rollout.
 
 **v0.3.9** recognizes complete numeric SQL predicates across literal values and localizes scalar subqueries and complete script elements. It distinguishes display text from executable contexts and preserves field boundaries and decoding evidence. The models, thresholds and field budgets are unchanged. `HTTPDetector.ShadowResultInto` returns scored shadow advice and a detached result in a single scan.
 
@@ -25,7 +27,7 @@ SecVec is a Go library for examining **arbitrary bytes** or **one HTTP request**
 
 **v0.3.5** added checks for UTF-16 narrowing casts (Ghost Bits), ambiguous HTTP framing, proxy trust headers, and structured XML, GraphQL, Protobuf and multipart inputs. `SerializedContentFlags` identifies serialized formats independently of threat alerts. `SentinelSwept()` reports bounded checks of omitted data. `HTTPRegionReport.VerifiedBusinessRead()` checks scan coverage and field selection together. The release also adds business context and request-response analysis with `AnalyzeExchangeInto`. Start with mirrored traffic. The caller owns enforcement. Optional semantic ranking needs separate models.
 
-[Website / 中文](https://secvec.yaklang.com/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.9)
+[Website / 中文](https://secvec.yaklang.com/) · [Examples / 中文](examples/README.md) · [Upgrade](#upgrading-from-v0212) · [Benchmarks](#detection-quality) · [Integration guide](docs/ADVANCED.md) · [Release notes](https://github.com/yaklang/secvec/releases/tag/v0.4.0)
 
 **For maintainers · 算法维护**　SecVec 基础攻击检测进入长尾维护阶段。遇到大面积漏报、误报或覆盖下降时，优先解决共同根因。参见[长尾排查与主要矛盾处理方法](CONTRIBUTING.md)。
 
@@ -36,7 +38,7 @@ Use Go **1.22.12** or later. In an existing module, run just the last command.
 ```sh
 mkdir secvec-demo && cd secvec-demo
 go mod init example.org/secvec-demo
-go get github.com/yaklang/secvec@v0.3.9
+go get github.com/yaklang/secvec@v0.4.0
 ```
 
 Both `CGO_ENABLED=0` and `CGO_ENABLED=1` work. The latter requires a C compiler. The `minirehs_regions` tag enables the structured HTTP detector with either backend. The two programs below are independent. Save one at a time as `main.go`.
@@ -134,6 +136,8 @@ Check the returned error first. [DetectionResult](detection_result.go) owns its 
 | `ProtocolAnomaly` and `PolicyViolation` | Protocol observations and HTTP profile flags. Either can occur on a benign request. |
 | `SerializedContent` | Format-verified serialized object or archive flags (`HasSerializedContent()`, `SerializedFormats()`). Populated for both benign serialized containers (`Alert=false`) and dangerous gadget chains (`Alert=true`). |
 
+For optional family diagnostics, call `Model.DetectPayloadResultWithCandidates`, `HTTPDetector.DetectResultWithCandidatesInto` or `HTTPDetector.ShadowResultWithCandidatesInto`. The [candidate result](family_candidates.go) keeps the same primary decision and separates model rankings, field signals and independent witnesses. Scores are uncalibrated and comparable only within their source model. A runner-up alone cannot establish a second attack. Ordinary calls omit these diagnostics.
+
 Call `advice, err := result.Recommend(sv.DetectionPolicy{})`. The zero policy preserves native alerts on complete, resolved inputs, recommends review on incomplete or unresolved inputs and disables block advice. A [Recommendation](detection_result.go) contains `Alert`, `Review` and `Block`.
 
 A custom `DetectionPolicy` must match the score source. Choose a positive `AlertAt` and optional `ReviewAt` and `BlockAt` using separate, representative calibration data. Cuts include ties and can change advice in either direction. Invalid policies or missing scores for an explicit policy return review and an error. `ShouldAlert`, `ShouldReview` and `ShouldBlock` discard that error. Use `Recommend` at the integration boundary. No method sends a response or drops traffic.
@@ -171,6 +175,8 @@ HTTP → single pass ┬→ global request vector ───────┐
 
 The [minirehs](https://github.com/yaklang/minirehs) Ragel scanner updates shared features while it reads the input. The HTTP detector dissects the request once. It uses field position, structure and selected local values to interpret global evidence. A query name, a Cookie value and a JSON string can contain identical text with different meanings. Decoding and mapping are bounded. Selection determines which fields receive further analysis. It does not classify them as attacks.
 
+Selected fields can also enter bounded local parsers. These use the raw spelling and eligible decoded views of that field. A transport boundary ends the previous field’s expression. Check `Coverage`, `Review` and `Uncertainty` for incomplete analysis.
+
 The payload detector combines local evidence with document features such as code, prose, configuration text and fenced examples. A frozen HTTP profile can separately flag business constraints. Review recurring errors by application, role and encoding before adapting a local model.
 
 `DefaultHTTPScreenConfig` permits up to 8,192 candidate fields, 128 KiB aggregate field payload and a 128 KiB decoding limit. The selection policy uses `MinK=2`, `MaxK=32` and `ExpandAt=0.05`, subject to available fields. `DefaultHTTPMultiConfig` starts with 1,024 fields. These caps do not replace a service-level request size limit. Changing N, K or byte budgets changes the population the model sees.
@@ -203,6 +209,8 @@ The following v0.3.9 results use the same embedded models as v0.3.8. HTTP qualit
 
 ## Performance
 
+See the [v0.4.0 release measurements](https://github.com/yaklang/secvec/releases/tag/v0.4.0) for the current detector. The historical results below use earlier detection paths.
+
 The [v0.3.7 release notes](https://github.com/yaklang/secvec/releases/tag/v0.3.7) include the single-worker HTTP measurements on the 20,000-request WCP timing panel. Complete throughput counts only bytes from fully inspected requests and includes time spent on all requests. The seven-panel quality replay above includes that panel.
 
 The table below reports **v0.3.5 end-to-end detector calls** on an Apple M1 Ultra (20 CPU cores, macOS arm64, Go 1.22.12). Each column is the median of five timed passes after a serial reference and warm-up. One worker sets `GOMAXPROCS=1`. Input loading, setup and network time are excluded.
@@ -224,7 +232,7 @@ In v0.3.5, at 16 workers, CGO HTTP reached **4,602 Mbps** (`852,856 QPS`) and sh
 
 ## Upgrading from v0.2.12
 
-Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.3.9` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.7` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
+Most users can upgrade in place with `go get github.com/yaklang/secvec@v0.4.0` and run their existing tests. Keep the tags used by the application. No model conversion is required for the shipped models. The release pins `github.com/yaklang/minirehs v0.2.7` and resolves `github.com/VillanCh/go-pcre2-lite v0.3.1` without a local workspace or replacement.
 
 | Surface | Upgrade notes |
 | --- | --- |
