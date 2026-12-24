@@ -17,7 +17,8 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 		return
 	}
 	plainBody := f.loc == LocBody && m.container == httpOpaque && m.plainText && m.invalidEscapes == 0 && isFullFieldScan(raw, f, m, st)
-	if !plainBody && !wholeHTTPArgument(raw, f, m, st) {
+	jsonRecord := f.loc == LocBody && m.container == httpJSON && wholeScalarField(raw, f, m, st)
+	if !plainBody && !jsonRecord && !wholeHTTPArgument(raw, f, m, st) {
 		return
 	}
 	b := raw

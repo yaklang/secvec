@@ -559,6 +559,17 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				return HTTPBehaviorActiveMarkup, ragel.TrackDecoded
 			}
 		}
+		// Plain-text / raw upload bodies containing '=' (e.g. .user.ini or .htaccess directives)
+		// can be sniffed into httpPair when Content-Type is not application/x-www-form-urlencoded.
+		if f.loc == LocBody && !w.context.form && !m.broken && !m.overflow && !m.truncated && !m.identifier &&
+			!m.filename && !m.literal && st.NullBytes == 0 && !st.HasFences && isFullFieldScan(raw, f, m, st) {
+			if p := serverScriptProof(raw); p.family != "" {
+				return p.behavior(), ragel.TrackRaw
+			}
+			if p := uploadConfigProof(raw); p.family != "" {
+				return p.behavior(), ragel.TrackRaw
+			}
+		}
 		return 0, 0
 	}
 	if f.loc == LocBody && m.container == httpOpaque && m.semanticValue() && !m.fileContent && !m.filename &&
@@ -573,6 +584,13 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			return p.behavior(), ragel.TrackRaw
 		}
 		if p := uploadConfigProof(raw); p.family != "" {
+			return p.behavior(), ragel.TrackRaw
+		}
+	}
+	if f.loc == LocBody && (m.container == httpOpaque || m.container == httpMultipart && m.fileContent && !m.pagePart) &&
+		m.semanticValue() && !m.filename && !m.literal && !m.benignSerialized &&
+		st.NullBytes != 0 && !st.HasFences && isFullFieldScan(raw, f, m, st) {
+		if p := archiveStructuralProof(raw); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
 		}
 	}
@@ -604,15 +622,50 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 	}
 	if m.invalidEscapes != 0 {
-		if textPart && st.URLEncBytes == 0 && !m.literal && st.NullBytes == 0 && !st.HasFences {
-			if p := serverScriptProof(raw); p.family != "" {
-				return p.behavior(), ragel.TrackRaw
+		if textPart && !m.literal && !st.HasFences {
+			if st.URLEncBytes == 0 && st.NullBytes == 0 {
+				if p := serverScriptProof(raw); p.family != "" {
+					return p.behavior(), ragel.TrackRaw
+				}
+				if p := uploadConfigProof(raw); p.family != "" {
+					return p.behavior(), ragel.TrackRaw
+				}
+				if p := uploadPartExcerptProof(raw); p.family != "" {
+					return p.behavior(), ragel.TrackRaw
+				}
 			}
-			if m.container == httpJSON && !w.legacyJSONStrings && maskHas(&st.RawByteMask, '\\') && len(raw) <= maxProofBytes {
-				var buf [maxProofBytes]byte
-				if b, ok := decodeJSONField(raw, buf[:0], false); ok {
-					if p := serverScriptProof(b); p.family != "" {
-						return p.behavior(), ragel.TrackDecoded
+			if m.container == httpJSON && !w.legacyJSONStrings && len(raw) <= 2*maxProofBytes {
+				if maskHas(&st.RawByteMask, '\\') {
+					var buf [2 * maxProofBytes]byte
+					b, ok := decodeJSONField(raw, buf[:0], false)
+					if !ok {
+						b, ok = decodeJSONKeepUploadEscapes(raw, buf[:0])
+					}
+					if ok {
+						if p := serverScriptProof(b); p.family != "" {
+							return p.behavior(), ragel.TrackDecoded
+						}
+						if p := uploadConfigProof(b); p.family != "" {
+							return p.behavior(), ragel.TrackDecoded
+						}
+						if p := uploadPartExcerptProof(b); p.family != "" {
+							return p.behavior(), ragel.TrackDecoded
+						}
+						if len(b) <= 512 {
+							if p := uploadFilenameProof(b, false); p.family != "" {
+								return p.behavior(), ragel.TrackDecoded
+							}
+						}
+					}
+				} else if st.NullBytes == 0 {
+					if p := serverScriptProof(raw); p.family != "" {
+						return p.behavior(), ragel.TrackRaw
+					}
+					if p := uploadConfigProof(raw); p.family != "" {
+						return p.behavior(), ragel.TrackRaw
+					}
+					if p := uploadPartExcerptProof(raw); p.family != "" {
+						return p.behavior(), ragel.TrackRaw
 					}
 				}
 			}

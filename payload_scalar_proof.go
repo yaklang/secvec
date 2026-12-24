@@ -92,7 +92,7 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 		return true
 	}
 	if directoryCue(m[0]) || m[0]&((1<<')')|(1<<'*')|(1<<'=')) == (1<<')')|(1<<'*')|(1<<'=') ||
-		(len(b) >= 4 && len(b) <= 512 && m[1]&(1<<('\\'&63)) != 0 && (m[0]&(1<<'*'|1<<'=') != 0 || b[0] == '\\')) {
+		(len(b) >= 4 && len(b) <= maxProofBytes && m[1]&(1<<('\\'&63)) != 0 && (m[0]&(1<<'*'|1<<'='|1<<' ') != 0 || b[0] == '\\')) {
 		return true
 	}
 	if len(b) >= 10 && len(b) <= 512 && b[0] == '\\' && b[len(b)-1] == '}' {
@@ -128,12 +128,16 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 		(m[0]&(1<<' '|1<<'\t') == 0 || b[len(b)-1] == ' ' || b[len(b)-1] == '\t' || b[len(b)-1] == '.') {
 		return true
 	}
+	if len(b) >= 30 && len(b) <= maxProofBytes && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4 {
+		return true
+	}
 	if len(b) >= 10 && len(b) <= 160 && m[0]&(1<<'\t') != 0 && m[0]&(1<<' ') == 0 && m[0]&(1<<'-') != 0 && m[0]&(1<<'.') != 0 {
 		return true
 	}
-	if len(b) >= 12 && len(b) <= maxProofBytes && m[0]&(1<<' '|1<<'\t') != 0 && m[0]&(1<<'/'|1<<'+'|1<<':'|1<<'=') != 0 {
+	if len(b) >= 12 && len(b) <= maxProofBytes && m[0]&(1<<' '|1<<'\t') != 0 &&
+		m[0]&(1<<'/'|1<<'+'|1<<':'|1<<'='|1<<'.'|1<<'(') != 0 {
 		switch asciiLowerLUT[b[0]] {
-		case 'a', 's', 'f', 'o', 'p', 'r', 'c', '.':
+		case 'a', 's', 'f', 'o', 'p', 'r', 'c', 'e', 'd', '.':
 			return true
 		}
 	}
@@ -161,7 +165,7 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if m[0]&syntax == 0 {
 		return false
 	}
-	if m[0]&((1<<'<')|(1<<'.')|(1<<'?')) != 0 {
+	if m[0]&((1<<'<')|(1<<'.')|(1<<'?')) != 0 || m[1]&(1<<('_'&63)) != 0 && m[0]&(1<<'=') != 0 {
 		return true
 	}
 	if m[0]&(1<<'(') == 0 {
@@ -459,21 +463,31 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: st.RawByteMask[0]&1 == 0}
 			return true
 		}
-		if st.RawByteMask[0]&1 == 0 {
-			if st.RawByteMask[0]&(1<<'\n') != 0 {
-				if p := requestRecordProof(s.raw); p.family != "" {
-					r.Alert, r.Review, r.Family = true, false, p.family
-					r.Source, r.Risk = PayloadFromBehavior, 1
-					r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteStart: p.start, ByteEnd: p.end, DominantChain: p.chain, Decoded: p.decoded}
-					return true
-				}
-			}
-			if p := uploadPartExcerptProof(s.raw); p.family != "" {
+		if st.RawByteMask[0]&1 == 0 && st.RawByteMask[0]&(1<<'\n') != 0 {
+			if p := requestRecordProof(s.raw); p.family != "" {
 				r.Alert, r.Review, r.Family = true, false, p.family
 				r.Source, r.Risk = PayloadFromBehavior, 1
-				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
+				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteStart: p.start, ByteEnd: p.end, DominantChain: p.chain, Decoded: p.decoded}
 				return true
 			}
+		}
+		if p := uploadConfigProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: st.RawByteMask[0]&1 == 0}
+			return true
+		}
+		if p := uploadPartExcerptProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: st.RawByteMask[0]&1 == 0}
+			return true
+		}
+		if p := serverScriptProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: st.RawByteMask[0]&1 == 0}
+			return true
 		}
 		return false
 	}

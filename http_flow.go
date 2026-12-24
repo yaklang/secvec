@@ -2196,6 +2196,9 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			dynCount++
 			tplBuf = append(tplBuf, "/{suspect}"...)
 			addPath(curIdx, emb)
+			if pb.regions != nil && pb.regions.screen {
+				pb.regions.pathField = len(pb.slots)
+			}
 			break
 		}
 
@@ -2222,7 +2225,8 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			// Extra screening regions do not change the endpoint template,
 			// dynamic segment count or legacy embedding. Charge the usual
 			// field and byte budgets and preserve the original spelling.
-			if pb.regions != nil && pb.regions.screen && ((plus >= 2 && len(seg) >= 6) || isCandidateBase64PathSeg(seg)) {
+			if pb.regions != nil && pb.regions.screen && ((plus >= 2 && len(seg) >= 6) || isCandidateBase64PathSeg(seg) ||
+				!hasMoreSegs && uploadRequestPathProof(rawPath).family != "") {
 				addPath(curIdx, seg)
 			}
 			tplBuf = append(tplBuf, '/')
@@ -2847,6 +2851,13 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 					pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
 				} else {
 					pb.wireIntegrity.recordFallback(wireAlertHPP, fStart)
+				}
+			}
+			if !formType && len(pb.slots) > fStart && pb.regions.members.proof.family == "" && len(body) <= maxProofBytes {
+				if p := serverScriptProof(body); p.family != "" {
+					pb.regions.members = memberObservation{proof: p, slot: fStart}
+				} else if p := uploadConfigProof(body); p.family != "" {
+					pb.regions.members = memberObservation{proof: p, slot: fStart}
 				}
 			}
 		}

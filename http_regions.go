@@ -364,6 +364,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		return HTTPRegionReport{}, err
 	}
 	w.observeBindingConflict(b)
+	w.observeUploadContext(&fd, b)
 	// The framer may need the final sibling to establish a relationship.
 	// Commit it only after admission, preserving stronger field evidence.
 	if p := w.budget.members; p.proof.family != "" && w.context.screen && w.context.evidence.Kind == 0 &&

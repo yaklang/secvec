@@ -108,7 +108,7 @@ func serverScriptProof(raw []byte) scalarProof {
 			if hasToken(raw, "webhandler") && (hasToken(raw, "language=") || hasToken(raw, "class=")) {
 				if endDir := seekToken(raw, "%>"); endDir >= 0 {
 					after := trimScalar(raw[endDir+2:])
-					if len(after) == 0 ||
+					if len(after) == 0 || hasEmptyProcessRequestStub(after) ||
 						hasWordToken(after, "request[") || hasWordToken(after, "request(") || hasWordToken(after, "request.") ||
 						hasToken(after, "process.start") || hasToken(after, "file.read") || hasToken(after, "file.write") ||
 						hasToken(after, "file.delete") || hasToken(after, "server.mappath") || hasToken(after, "createobject") ||
@@ -145,6 +145,7 @@ func serverScriptProof(raw []byte) scalarProof {
 				hasToken(tagBody, "processbuilder") || hasToken(tagBody, "classloader") ||
 				hasToken(tagBody, ".loadclass(") || hasToken(tagBody, "file.readalltext(") ||
 				hasToken(tagBody, "file.readallbytes(") || hasToken(tagBody, "file.writealltext(") ||
+				(hasToken(tagBody, "java.io.") && (hasToken(tagBody, "request.getparameter") || hasToken(tagBody, "request.getheader"))) ||
 				hasToken(tagBody, "executeglobal") ||
 				hasWordToken(tagBody, "eval(") || hasWordToken(tagBody, "eval ") ||
 				hasWordToken(tagBody, "execute(") || hasWordToken(tagBody, "execute ") {
@@ -157,10 +158,46 @@ func serverScriptProof(raw []byte) scalarProof {
 		}
 	}
 
+	// ASP.NET Razor code block reading HTTP request parameters (@{ ... Request[...] ... })
+	if sliceHasPrefixASCII(t, "@{") && sliceHasSuffixASCII(trimScalar(raw), "}") &&
+		(hasWordToken(t, "request[") || hasWordToken(t, "request.form") ||
+			hasWordToken(t, "request.querystring") || hasToken(t, "process.start") || hasToken(t, "wscript.shell")) {
+		return scalarProof{ClassCodeWebShell, "razor_request_block"}
+	}
+
 	// JSP Expression Language parameter sink
 	if hasToken(raw, "${pagecontext.request.") &&
 		(hasToken(raw, "getparameter") || hasToken(raw, "parametervalues") || hasToken(raw, "getheader")) {
 		return scalarProof{ClassCodeWebShell, "jsp_el_request_sink"}
+	}
+
+	// PHP tag enclosing backtick OS command execution (e.g. <?= `...`; ?> or <?php `...`; ?>)
+	if (hasToken(raw, "<?php") || hasToken(raw, "<?=")) && hasToken(raw, "?>") && findByte(raw, '`') >= 0 {
+		if b1 := findByte(raw, '`'); b1 >= 0 {
+			if b2 := findByte(raw[b1+1:], '`'); b2 > 0 && b2 <= 128 {
+				return scalarProof{ClassCodeWebShell, "php_backtick_exec"}
+			}
+		}
+	}
+
+	// Ruby string-interpolated backtick command (`#{...}` or "...#{`...`}...")
+	if findByte(raw, '`') >= 0 && hasToken(raw, "#{") && len(raw) <= 512 {
+		if b1 := findByte(raw, '`'); b1 >= 0 {
+			if b2 := findByte(raw[b1+1:], '`'); b2 > 0 {
+				bt := raw[b1+1 : b1+1+b2]
+				if hasToken(bt, "#{") {
+					return scalarProof{ClassCodeWebShell, "ruby_backtick_interp"}
+				}
+			}
+		}
+		if idx := seekToken(raw, "#{"); idx >= 0 {
+			if end := findByte(raw[idx+2:], '}'); end > 1 {
+				inner := raw[idx+2 : idx+2+end]
+				if b1 := findByte(inner, '`'); b1 >= 0 && findByte(inner[b1+1:], '`') > 0 {
+					return scalarProof{ClassCodeWebShell, "ruby_interp_backtick"}
+				}
+			}
+		}
 	}
 
 	// 2. PHP dynamic variable-function, superglobal call, backtick, GIF polyglot, braced/hex dynamic call
@@ -208,7 +245,11 @@ func serverScriptProof(raw []byte) scalarProof {
 	// 3. Bounded (<= 512B) unfenced Node/VM, Groovy, Lua, Ruby, Python, Perl, PowerShell webshells
 	if len(raw) <= 512 {
 		if hasToken(raw, "child_process") && !hasToken(raw, "ipcmain.") && !hasToken(raw, "contextbridge.") &&
-			(hasToken(raw, ".exec(") || hasToken(raw, ".execsync(") || hasToken(raw, ".spawn(") || hasToken(raw, ".spawnsync(")) {
+			(hasToken(raw, ".exec(") || hasToken(raw, ".execsync(") || hasToken(raw, ".spawn(") || hasToken(raw, ".spawnsync(") ||
+				((hasToken(raw, "require('child_process')") || hasToken(raw, `require("child_process")`) ||
+					hasToken(raw, "from 'child_process'") || hasToken(raw, `from "child_process"`)) &&
+					(hasWordToken(raw, "exec(") || hasWordToken(raw, "execsync(") || hasWordToken(raw, "spawn(") ||
+						hasWordToken(raw, "spawnsync(") || hasWordToken(raw, "execfile(") || hasWordToken(raw, "execfilesync(")))) {
 			return scalarProof{ClassCodeWebShell, "node_child_process"}
 		}
 		if (hasToken(raw, "require('vm')") || hasToken(raw, `require("vm")`)) &&
@@ -224,13 +265,15 @@ func serverScriptProof(raw []byte) scalarProof {
 		if hasToken(raw, "process.binding(") && hasToken(raw, "spawn_sync") {
 			return scalarProof{ClassCodeWebShell, "node_process_binding"}
 		}
-		if hasToken(raw, "eval(buffer.from(") && hasToken(raw, "base64") {
-			return scalarProof{ClassCodeWebShell, "node_eval_base64"}
+		if (hasToken(raw, "eval(buffer.from(") && hasToken(raw, "base64")) ||
+			(hasWordToken(raw, "eval(") && hasToken(raw, "string.fromcharcode(")) {
+			return scalarProof{ClassCodeWebShell, "node_eval_obfuscated"}
 		}
 		if hasToken(raw, "groovyshell(") && (hasToken(raw, ".evaluate(") || hasToken(raw, ".parse(")) {
 			return scalarProof{ClassCodeWebShell, "groovy_shell_eval"}
 		}
-		if hasWordToken(raw, "eval.me(") || hasWordToken(raw, "eval.x(") || hasWordToken(raw, "eval.xy(") {
+		if hasWordToken(raw, "eval.me(") || hasWordToken(raw, "eval.x(") || hasWordToken(raw, "eval.xy(") ||
+			(hasWordToken(raw, "this.evaluate(") && (findByte(raw, '"') >= 0 || findByte(raw, '\'') >= 0)) {
 			return scalarProof{ClassCodeWebShell, "groovy_eval_me"}
 		}
 		if hasToken(raw, ".execute()") && ((len(t) > 0 && (t[0] == '"' || t[0] == '\'')) || hasToken(raw, "groovyshell")) {
@@ -253,12 +296,20 @@ func serverScriptProof(raw []byte) scalarProof {
 			(hasToken(raw, "from subprocess import popen") && hasToken(raw, "popen(")) ||
 			(hasToken(raw, "pkgutil.get_loader(") && hasToken(raw, "'os'")) ||
 			(hasToken(raw, "import os") && hasToken(raw, "os.system(")) ||
-			hasToken(raw, `exec("import os`) || hasToken(raw, "exec('import os") {
+			hasToken(raw, `exec("import os`) || hasToken(raw, "exec('import os") ||
+			(hasWordToken(raw, "compile(") &&
+				(hasToken(raw, `,"eval")`) || hasToken(raw, `, "eval")`) || hasToken(raw, `,'eval')`) || hasToken(raw, `, 'eval')`) ||
+					hasToken(raw, `,"exec")`) || hasToken(raw, `, "exec")`) || hasToken(raw, `,'exec')`) || hasToken(raw, `, 'exec')`))) {
 			return scalarProof{ClassCodeWebShell, "python_eval_shell"}
 		}
 		if (hasWordToken(raw, "open(") && (hasToken(raw, `"-|"`) || hasToken(raw, `"|`) || hasToken(raw, `'|`)) && findByte(raw, ';') >= 0) ||
-			hasToken(raw, "print qx(") || hasToken(raw, "system($argv[0])") {
+			hasToken(raw, "print qx(") || hasToken(raw, "system($argv[0])") || perlExecProof(raw) {
 			return scalarProof{ClassCodeWebShell, "perl_pipe_exec"}
+		}
+		if (sliceHasPrefixASCII(t, "curl ") || sliceHasPrefixASCII(t, "wget ")) &&
+			(hasToken(t, "http://") || hasToken(t, "https://")) &&
+			(hasToken(t, "| sh ") || hasToken(t, "| bash ") || hasToken(t, "|sh ") || hasToken(t, "|bash ")) {
+			return scalarProof{ClassCodeWebShell, "shell_transfer_pipe"}
 		}
 		if (hasToken(raw, "new-object net.webclient") && (hasToken(raw, "downloadstring") || hasToken(raw, "|iex") || hasToken(raw, "| iex"))) ||
 			(hasToken(raw, "frombase64string(") && (hasToken(raw, "out-file") || hasToken(raw, "iex"))) ||
@@ -267,6 +318,42 @@ func serverScriptProof(raw []byte) scalarProof {
 		}
 	}
 	return scalarProof{}
+}
+
+func hasEmptyProcessRequestStub(after []byte) bool {
+	idx := seekToken(after, "processrequest")
+	if idx < 0 {
+		return false
+	}
+	tail := trimLeftWS(after[idx+len("processrequest"):])
+	if len(tail) < 4 || tail[0] != '(' {
+		return false
+	}
+	tail = trimLeftWS(tail[1:])
+	if len(tail) < 3 || tail[0] != ')' {
+		return false
+	}
+	tail = trimLeftWS(tail[1:])
+	if len(tail) < 2 || tail[0] != '{' {
+		return false
+	}
+	tail = trimLeftWS(tail[1:])
+	return len(tail) > 0 && tail[0] == '}'
+}
+
+func perlExecProof(raw []byte) bool {
+	if findByte(raw, '$') < 0 || findByte(raw, ';') < 0 {
+		return false
+	}
+	if hasToken(raw, "my $") && findByte(raw, '`') >= 0 {
+		if b1 := findByte(raw, '`'); b1 >= 0 && findByte(raw[b1+1:], '`') > 0 {
+			return true
+		}
+	}
+	if (hasToken(raw, "my $") || hasToken(raw, "$argv[")) && hasWordToken(raw, "system($") {
+		return true
+	}
+	return false
 }
 
 func phpVarFuncProof(raw []byte) bool {

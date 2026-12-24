@@ -12,8 +12,9 @@ import (
 // MIME parameter names are insensitive to ASCII case. Boundary values are
 // not. Parse each parameter once and keep quoted semicolons inside the value.
 type mimeParams struct {
-	boundary, altBoundary, name, filename, extended, charset []byte
-	malformed                                                bool
+	boundary, altBoundary, name, filename, altFilename, extended, charset []byte
+	cont                                                                  [4][]byte
+	hasCont, malformed                                                    bool
 }
 
 func parseMIMEParams(line []byte) mimeParams {
@@ -37,6 +38,22 @@ func parseMIMEParams(line []byte) mimeParams {
 		if len(rest) > 0 && (rest[0] == '"' || rest[0] == '\'') {
 			quoted = true
 			q := rest[0]
+			if len(rest) >= 4 && rest[1] == q && rest[2] != ';' {
+				j := 2
+				for j+1 < len(rest) && !(rest[j] == q && rest[j+1] == q) {
+					j++
+				}
+				if j+1 < len(rest) && j > 2 {
+					p.malformed = true
+					val = rest[1 : j+1]
+					var extra []byte
+					extra, rest, _ = bytes.Cut(rest[j+2:], []byte(";"))
+					if len(bytes.Trim(extra, " \t")) != 0 {
+						p.malformed = true
+					}
+					goto assignParam
+				}
+			}
 			rest = rest[1:]
 			i := 0
 			for i < len(rest) && rest[i] != q {
@@ -60,6 +77,7 @@ func parseMIMEParams(line []byte) mimeParams {
 			val, rest, _ = bytes.Cut(rest, []byte(";"))
 			val = bytes.TrimRight(val, " \t")
 		}
+	assignParam:
 		var dest *[]byte
 		switch {
 		case httpEqualFold(key, "boundary"):
@@ -75,6 +93,13 @@ func parseMIMEParams(line []byte) mimeParams {
 			dest = &p.filename
 		case httpEqualFold(key, "filename*"):
 			dest = &p.extended
+		case len(key) >= 10 && len(key) <= 11 && httpHasPrefixFold(key, "filename*"):
+			d := key[9] - '0'
+			if d < 4 && (len(key) == 10 || key[10] == '*') {
+				p.cont[d] = val
+				p.hasCont = true
+			}
+			continue
 		case httpEqualFold(key, "charset"):
 			dest = &p.charset
 		default:
@@ -84,6 +109,8 @@ func parseMIMEParams(line []byte) mimeParams {
 			p.malformed = true
 			if dest == &p.boundary && len(val) > 0 && !bytes.Equal(p.boundary, val) {
 				p.altBoundary = val
+			} else if dest == &p.filename && len(val) > 0 && !bytes.Equal(p.filename, val) {
+				p.altFilename = val
 			}
 			continue
 		}
@@ -147,6 +174,7 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 	media, _, _ := bytes.Cut(rawCT, []byte(";"))
 	media = trimASCIISpaceBytes(media)
 	requireName := !(httpEqualFold(media, "multipart/mixed") || httpEqualFold(media, "multipart/related") || httpEqualFold(media, "multipart/alternative"))
+	slotStart := len(pb.slots)
 	added, ok := dissectMultipartWithBoundary(body, params.boundary, pb, sketch, limit, false, requireName)
 	if len(params.altBoundary) > 0 && added < limit {
 		// Dual-boundary parser-differential defense (e.g., boundary=Safe; boundary=Evil):
@@ -154,6 +182,9 @@ func dissectMultipartBody2x(body, rawCT []byte, pb *httpParamBatch, sketch *http
 		altAdded, altOK := dissectMultipartWithBoundary(body, params.altBoundary, pb, sketch, limit-added, true, requireName)
 		added += altAdded
 		ok = ok || altOK
+		if altOK && pb.regions != nil && pb.regions.screen && pb.regions.members.proof.family == "" && len(pb.slots) > slotStart {
+			pb.regions.members = memberObservation{proof: scalarProof{ClassFileUpload, "dual_boundary_conflict"}, slot: slotStart}
+		}
 	}
 	return added, ok
 }
@@ -252,11 +283,27 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 	}
 	var disp mimeParams
 	var ct, cte []byte
-	var disposition bool
+	var disposition, foldedDisp bool
 	added := 0
 	for len(head) > 0 {
 		var ln []byte
 		ln, head = nextHTTPLine(head)
+		if len(head) > 0 && (head[0] == ' ' || head[0] == '\t') {
+			pb.multipartIssue()
+			unfolded := pb.decodeSpace(min(len(ln)+len(head)+4, 512))
+			unfolded = append(unfolded, ln...)
+			for len(head) > 0 && (head[0] == ' ' || head[0] == '\t') {
+				var cont []byte
+				cont, head = nextHTTPLine(head)
+				cont = trimASCIISpaceBytes(cont)
+				if len(unfolded)+1+len(cont) <= 512 {
+					unfolded = append(unfolded, ' ')
+					unfolded = append(unfolded, cont...)
+				}
+			}
+			ln = unfolded
+			foldedDisp = true
+		}
 		key, v, ok := bytes.Cut(ln, []byte(":"))
 		if !ok || !httpFieldName(key) {
 			pb.multipartIssue()
@@ -299,6 +346,19 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		sketch.addPrefixLowerBytes("MP:", disp.name)
 	}
 	screen := pb.regions != nil && pb.regions.screen
+	if screen && disp.extended == nil && disp.hasCont {
+		total := 0
+		for _, seg := range disp.cont {
+			total += len(seg)
+		}
+		if total > 0 && total <= 512 {
+			joined := pb.decodeSpace(total)
+			for _, seg := range disp.cont {
+				joined = append(joined, seg...)
+			}
+			disp.extended = joined
+		}
+	}
 	if screen && (disp.filename != nil || disp.extended != nil || cte != nil) {
 		pb.regions.timingHost = nil
 	}
@@ -308,9 +368,14 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		pb.current.component = httpValueOnly
 		added++
 	}
+	fnSlot := -1
 	pb.current.filename = true
 	if len(disp.filename) > 0 && added < limit {
+		prevSlots := len(pb.slots)
 		pb.partValue(pb.partName(name, "@filename"), disp.filename, 256)
+		if len(pb.slots) > prevSlots {
+			fnSlot = prevSlots
+		}
 		added++
 		if screen && added < limit {
 			if dec2047, ok := decodeRFC2047Word(disp.filename, pb); ok && len(dec2047) > 0 {
@@ -319,22 +384,83 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 			}
 		}
 	}
+	if screen && len(disp.altFilename) > 0 && added < limit {
+		prevSlots := len(pb.slots)
+		pb.partValue(pb.partName(name, "@filename_alt"), disp.altFilename, 256)
+		if len(pb.slots) > prevSlots && pb.regions.members.proof.family == "" {
+			pb.regions.members = memberObservation{proof: scalarProof{ClassFileUpload, "double_filename_spoof"}, slot: prevSlots}
+		}
+		added++
+	}
 	if len(disp.extended) > 0 && added < limit && (len(disp.filename) == 0 || screen) {
 		suffix := "@filename"
 		if len(disp.filename) > 0 {
 			suffix += "*"
 		}
+		prevSlots := len(pb.slots)
 		pb.partValue(pb.partName(name, suffix), disp.extended, 256)
+		if fnSlot < 0 && len(pb.slots) > prevSlots {
+			fnSlot = prevSlots
+		}
 		added++
 		if screen && added < limit {
 			if dec2231, ok := decodeRFC2231Value(disp.extended, pb); ok && len(dec2231) > 0 {
+				prevDec := len(pb.slots)
 				pb.partValue(pb.partName(name, suffix+"_decoded"), dec2231, 256)
+				if len(pb.slots) > prevDec {
+					fnSlot = prevDec
+				}
 				added++
 			}
 		}
 	}
 	pb.current.filename = false
+	checkMultipartUploadMeta := func(partBody []byte) {
+		if !screen || fnSlot < 0 || pb.regions.members.proof.family != "" {
+			return
+		}
+		fn := disp.filename
+		if len(fn) == 0 {
+			fn = disp.extended
+		}
+		if foldedDisp {
+			if dot := findLastByte(fn, '.'); dot > 0 && isExecExt(fn[dot+1:]) {
+				pb.regions.members = memberObservation{proof: scalarProof{ClassFileUpload, "folded_disposition_script_upload"}, slot: fnSlot}
+				return
+			}
+		}
+		if len(partBody) >= 30 {
+			if p := archiveStructuralProof(partBody); p.family != "" {
+				pb.regions.members = memberObservation{proof: p, slot: fnSlot}
+				return
+			}
+		}
+		if len(ct) > 0 && len(fn) >= 5 && fn[0] != '.' {
+			if dot := findLastByte(fn, '.'); dot > 0 && isSafePathStem(fn[:dot]) {
+				ext := fn[dot+1:]
+				if isPrimaryScriptExt(ext) {
+					if httpHasPrefixFold(ct, "image/") ||
+						(httpHasPrefixFold(ct, "text/plain") && !(eqFoldASCII(ext, "asp") && isPassiveASPTemplateBody(partBody))) {
+						fam := ClassFileUpload
+						if eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") || eqFoldASCII(ext, "asmx") {
+							fam = ClassCodeWebShell
+						}
+						pb.regions.members = memberObservation{proof: scalarProof{fam, "mime_disguised_script_upload"}, slot: fnSlot}
+						return
+					}
+					if httpHasPrefixFold(ct, "application/octet-stream") && eqFoldASCII(ext, "asp") && hasToken(partBody, "<%@ page") {
+						pb.regions.members = memberObservation{proof: scalarProof{ClassFileUpload, "octet_stream_script_upload"}, slot: fnSlot}
+						return
+					}
+				} else if isSafeTailExt(ext) && !isExecExt(ext) && isExecMIMEToken(ct) {
+					pb.regions.members = memberObservation{proof: scalarProof{ClassFileUpload, "mime_extension_mismatch"}, slot: fnSlot}
+					return
+				}
+			}
+		}
+	}
 	if len(body) == 0 {
+		checkMultipartUploadMeta(nil)
 		return added
 	}
 	if added >= limit {
@@ -379,6 +505,7 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 			pb.regions.timingHost = nil
 		}
 	}
+	checkMultipartUploadMeta(body)
 	if screen && pb.screenMedia(body) || !screen && pb.isPureBinaryMediaWithoutPolyglot(body) {
 		return added
 	}
