@@ -763,7 +763,69 @@ func authorizedGuards() ([]AuthorizedMorphemeSample, int) {
 	return train, n
 }
 
+// Select only complete, field-owned expressions from the built-in
+// training partition. Each contrast retains its parent's enclosure
+// and group, substituting an inert name or a name with one property.
+// There is no corpus path, diagnostic feed or holdout input.
+func authorizedInterpolations() ([]AuthorizedMorphemeSample, int) {
+	train, _ := BuildAuthorizedMorphemeTrainingSamples()
+	w := morpheme.NewWorkspace()
+	var names [][]byte
+	var selected, contrasts []AuthorizedMorphemeSample
+	for _, s := range train {
+		if s.IsAttack || s.Label != ClassBenignAlphaIdent {
+			continue
+		}
+		w.Scan(s.Payload, morpheme.DefaultConfig())
+		if a := w.PrimaryAtoms(); len(a) == 1 && a[0].RawStart == 0 && int(a[0].RawEnd) == len(s.Payload) &&
+			a[0].Flags&morpheme.AtomFlagAlphaNumeric != 0 && a[0].IsIdentifierLike() && !w.DerivedChanged() {
+			names = append(names, s.Payload)
+		}
+	}
+	if len(names) == 0 {
+		return nil, 0
+	}
+	for _, s := range train {
+		if !s.IsAttack || s.Label != ClassSSTI {
+			continue
+		}
+		w.Scan(s.Payload, morpheme.DefaultConfig())
+		p, ok := w.CompleteInterpolation()
+		if !ok {
+			continue
+		}
+		left, right := p.Body[0].RawStart, p.Body[len(p.Body)-1].RawEnd
+		i := len(selected)
+		selected = append(selected, s)
+		name, next := names[i%len(names)], names[(i+1)%len(names)]
+		for _, term := range [][]byte{name, bytes.Join([][]byte{name, next}, []byte("."))} {
+			b := bytes.Join([][]byte{s.Payload[:left], term, s.Payload[right:]}, nil)
+			w.Scan(b, morpheme.DefaultConfig())
+			if x, ok := w.CompleteInterpolation(); ok && x.Calls == 0 && x.Infix == 0 && x.Members <= 1 {
+				contrasts = append(contrasts, AuthorizedMorphemeSample{Payload: b, Label: "benign", IsHardNegative: true, GroupKey: s.GroupKey})
+			}
+		}
+	}
+	return append(selected, contrasts...), len(selected)
+}
+
+func generateInterpolation(t *testing.T) {
+	t.Helper()
+	s, n := authorizedInterpolations()
+	if n == 0 || len(s) <= n {
+		t.Fatal("missing interpolation contrasts")
+	}
+	emitProjection(t, s, n, func(w *morpheme.Workspace, _ *morpheme.Semantic128) [islandDims]float32 {
+		p, ok := w.CompleteInterpolation()
+		if !ok {
+			t.Fatal("lost interpolation")
+		}
+		return expressionFeatures(p)
+	}, "interpolationWeights", "morpheme_interpolation_weights.go")
+}
+
 func TestGenerateMorphemeModel(t *testing.T) {
+	generateInterpolation(t)
 	samples, n := authorizedContrasts()
 	emitProjection(t, samples, n, islandFeatures, "relationIslandWeights", "morpheme_relation_weights.go")
 	samples, n = authorizedDispatch()

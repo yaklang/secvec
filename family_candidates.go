@@ -265,6 +265,8 @@ func headSource(rows []islandWeightRow) string {
 		return "morpheme.relation"
 	case &guardWeights[0]:
 		return "morpheme.guard"
+	case &interpolationWeights[0]:
+		return "morpheme.interpolation"
 	case &dispatchWeights[0]:
 		return "morpheme.dispatch"
 	default:

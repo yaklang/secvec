@@ -29,7 +29,7 @@ func (m *httpFieldMeta) keepIsland(d islandDecision) {
 	}
 	for i := range islandWeights {
 		if islandWeights[i].Label == d.family {
-			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded, contextual: d.contextual}
+			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded, wire: d.wire, contextual: d.contextual}
 			return
 		}
 	}
@@ -225,6 +225,11 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.RawTrim.FirstByte == '%' && st.RawTrim.LastByte == '-' && len(raw) <= 3*morpheme.MaxTransferToken
 	mapping := gate.mapping && !pattern && wireBase == 0 && c.evidence.Kind == 0 && mappingInput(f, m, st)
 	binding := gate.binding && !pattern && !compact && !m.markdown && !m.conflict && m.layers <= 2 && wireBase == 0 && c.evidence.Kind == 0
+	// A single form decoding and width normalization may register
+	// as two layers. CompleteInterpolation accepts only the selected
+	// transport plus compatibility folds. No nested decode is tried.
+	interpolation := gate.interpolation && !pattern && c.evidence.Kind == 0 && !m.markdown && !m.plainText && !m.conflict &&
+		((f.loc == LocQuery || m.container == httpForm) && m.layers <= 2 || m.container == httpJSON && m.layers <= 1)
 	networkFile := !pattern && wireBase == 0 && c.evidence.Kind == 0 && fileReferenceInput(f, m, st)
 	relative := gate.relative && !pattern && c.evidence.Kind == 0 && !m.markdown && !m.plainText && !m.conflict && m.layers <= 1 &&
 		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
@@ -233,7 +238,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	tagged := gate.tagged && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
-	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile
+	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation
 	if layoutOnly && !layout {
 		return
 	}
@@ -417,6 +422,18 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	if !d.recover && message && !seen && !hypothesis {
 		d = messageConflict(x)
+	}
+	// An interpolation is a fallback for the final decision. Keep
+	// processing existing same-field explanations for independent alerts.
+	if interpolation && !d.recover && !seen && !hypothesis && (w.budget.fold.original == nil || wireBase != 0) {
+		if a := w.families.interpolationDecision(x); a.recover && int(a.end) <= len(raw) {
+			if wireBase != 0 {
+				a.start, a.end = a.start+uint32(wireBase), a.end+uint32(wireBase)
+				a.wire, a.decoded = true, true
+			}
+			w.families.accept(index, f.loc, a)
+			w.keepRelation(index, f.loc, a)
+		}
 	}
 	if (onlyStructure && !escaped && !compact || m.plainText) && !d.recover {
 		return
@@ -691,8 +708,8 @@ func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpField
 		return
 	}
 	confirmed := r.Attribution.Source == HTTPAlertConfirmation && (c.relationDecision.family == ClassHTTPSmuggling || c.relationDecision.family == ClassOpenRedirect || c.relationDecision.family == ClassXXE)
-	member := r.Attribution.Source == HTTPAlertValue && c.relationDecision.family == ClassProtoPollution
-	if r.Alert && (confirmed || member) && !r.Incomplete && !r.Review && r.PolicyViolation == 0 && r.Resolution == 0 &&
+	value := r.Attribution.Source == HTTPAlertValue && (c.relationDecision.family == ClassProtoPollution || c.relationDecision.family == ClassSSTI)
+	if r.Alert && (confirmed || value) && !r.Incomplete && !r.Review && r.PolicyViolation == 0 && r.Resolution == 0 &&
 		c.relationAlert.Source != "" && r.Attribution.Location == c.relationAlert.Location &&
 		r.Attribution.Index == c.relationAlert.Index && uint(r.Attribution.Index) < uint(len(fields)) {
 		// Fill only the confirmed field. Neither the shadow classifier
@@ -747,7 +764,7 @@ func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetectio
 		source := r.Attribution.Source == HTTPAlertConfirmation
 		if a.service {
 			source = r.Attribution.Source == HTTPAlertValue || r.Attribution.Source == HTTPAlertReview
-		} else if label == ClassProtoPollution {
+		} else if label == ClassProtoPollution || label == ClassSSTI {
 			source = r.Attribution.Source == HTTPAlertValue
 		}
 		if !source || out.Family != "" || !precise {
