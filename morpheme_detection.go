@@ -192,11 +192,11 @@ func (g islandGate) predicate() bool {
 }
 
 type islandDecision struct {
-	start, end                           uint32
-	decoded, recover, contextual, visual bool
-	family                               string
-	strength                             float32
-	singleLineScalar                     bool
+	start, end                                       uint32
+	decoded, recover, contextual, visual, structural bool
+	family                                           string
+	strength                                         float32
+	singleLineScalar                                 bool
 }
 
 func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
@@ -477,13 +477,14 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		(r.Source == PayloadFromModel || r.Source == PayloadFromContext) && (r.Family == ClassCRLF || r.Family == ClassPathTraversal) &&
 		s.ws.sc.Stats.RawByteMask[0]&(1<<','|1<<';') != 0 && !s.sum.hardExploit && !s.hasNonDeserHardPrimitive() &&
 		s.vector[Dim2xSubCRLFHeaderSplit] == 0 && s.vector[DimPrimSensitivePath] == 0
+	relay := gate.method && !gate.sourceDocument && !r.Review && len(s.raw) <= morpheme.MaxLayoutBytes
 	mapping := gate.mapping && !gate.sourceDocument && !r.Review
 	binding := gate.binding && !gate.sourceDocument && !r.Review
-	structure := (gate.members || gate.message || gate.escaped || mapping || binding) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
+	structure := (gate.members || gate.message || gate.escaped || mapping || binding || relay) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
 	if !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping})
+	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && relay})
 	if w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
@@ -559,6 +560,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		if gate.members {
 			d = recordConflict(w)
 		}
+		if relay && !d.recover {
+			d = scriptRelay(w)
+		}
 		if mapping && !d.recover {
 			d = mappedExtension(w)
 		}
@@ -607,7 +611,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	r.ContextRequired = d.contextual
 	r.ConfusableName = d.visual
 	r.Source = PayloadFromBehavior
-	if d.family == ClassHPP || d.family == ClassJSONParser || d.family == ClassHTTPSmuggling || d.family == ClassFileUpload || d.family == ClassOpenRedirect {
+	if d.structural || d.family == ClassHPP || d.family == ClassJSONParser || d.family == ClassHTTPSmuggling || d.family == ClassFileUpload || d.family == ClassOpenRedirect {
 		r.Source = PayloadFromStructure
 	}
 	r.Risk = d.strength

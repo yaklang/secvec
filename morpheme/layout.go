@@ -14,10 +14,10 @@ type FieldLayout struct {
 // Per-position summaries use one-based offsets. A query about a gap
 // or the interior of a literal never walks the input a second time.
 type fieldLayout struct {
-	text, ink, mark, line [MaxLayoutBytes + 1]byte
-	pos                   uint32
-	n, escapedAngles      uint8
-	cr, invalid           bool
+	text, ink, mark, line, blank [MaxLayoutBytes + 1]byte
+	pos                          uint32
+	n, escapedAngles             uint8
+	cr, invalid                  bool
 }
 
 // ObserveLayout requests a short ASCII record on the declared view.
@@ -50,8 +50,11 @@ func (r *fieldLayout) observe(l *laneLexer, ev runeEvent) {
 	}
 	r.pos, r.cr = ev.rawEnd, c == '\r'
 	r.ink[i+1], r.mark[i+1], r.line[i+1] = r.ink[i], r.mark[i], r.line[i]
+	r.blank[i+1] = r.blank[i]
 	if c > ' ' {
 		r.ink[i+1] = i + 1
+	} else {
+		r.blank[i+1] = i + 1
 	}
 	if !isASCIIAlpha(c) && !isASCIIDigit(c) && c != '_' {
 		r.mark[i+1] = i + 1
