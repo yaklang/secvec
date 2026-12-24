@@ -218,8 +218,8 @@ func (t *textTransfer) decodedBytes() uint32 {
 }
 
 func (w *Workspace) feedInput(l *laneLexer, ev runeEvent) {
-	if w.observeColumns {
-		w.observeColumn(l, ev)
+	if w.observeColumns || w.observeLayout {
+		w.observeRecordInput(l, ev)
 	}
 	if w.observeOperand {
 		w.collectOperand(l, ev)

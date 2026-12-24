@@ -76,6 +76,7 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 }
 
 type httpContextState struct {
+	settings             settingPair
 	islandAlert          HTTPAttribution
 	relationAlert        HTTPAttribution
 	relationDecision     islandDecision

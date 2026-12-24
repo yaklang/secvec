@@ -182,6 +182,7 @@ type httpRegionBudget struct {
 	dotQuote, arguments, fullTrackProof bool
 	ambiguousPrompt, historyReport      bool
 	positions, jsonRoot, jsonRPC        bool
+	flatObject                          bool // every key of a single root object owns an admitted value
 	memberPart                          bool
 	members                             memberObservation
 	indexReplacement                    int
@@ -2588,6 +2589,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	var members memberReader
 	var scalarNames scalarMemberNames
 	var bindings jsonMemberBindings
+	var keys int
+	plainKeys := true
 	bindScalars := strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict && !outer.broken &&
 		len(b) >= 8 && len(b) <= maxProofBytes && (pb.regions.jsonRoot && records == jsonSingle ||
 		records == jsonInText && plainTextDocument(pb.regions.declaredCT))
@@ -2882,6 +2885,8 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 			if j < n && b[j] == ':' {
 				if strict {
 					grammar.key()
+					keys++
+					plainKeys = plainKeys && !grammar.keyEscape && quotedToken
 					if bindMembers && !grammar.bad && !incomplete && depth > 0 && quotedToken && i >= len(strBytes)+2 {
 						members.keyAt(depth, strBytes, i-len(strBytes)-1)
 						scalarNames.key(strBytes, grammar.keyEscape, len(pb.slots))
@@ -3191,6 +3196,11 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	}
 	completeMembers := bindMembers && !grammar.bad && grammar.state.AfterValue() && !incomplete &&
 		depth == 0 && pendingKey == nil && len(pb.overflow) == overflowStart
+	// Nulls and empty collections may produce no slot. A complete
+	// scalar object requires one visible value for every member.
+	if completeMembers && extensions == 0 && records == jsonSingle && outer.container == httpOpaque && pb.regions.jsonRoot {
+		pb.regions.flatObject = plainKeys && maxDepth == 1 && keys > 0 && keys == len(pb.slots)-slotStart
+	}
 	if completeMembers && members.proof.family != "" && members.slot >= slotStart && members.slot < len(pb.slots) &&
 		pb.regions.members.proof.family == "" {
 		pb.regions.members = members.memberObservation

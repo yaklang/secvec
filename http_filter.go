@@ -376,6 +376,12 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 				}
 			}
 			if keep {
+				// As in verifiedResolution, a request vote alone cannot
+				// supply a second field cue. Require the exact name and body.
+				if screen && c.settings.name == fIdx+1 && !cfg.DisableWindows && cleanCandidateField && w.verifiedSettings(&out, slot) {
+					out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedMetadata, HTTPAttribution{}
+					return out, nil
+				}
 				if screen && (slot.computed || slot.eventLabel) && !out.Incomplete && !out.Review && out.PolicyViolation == 0 &&
 					!c.conflict && c.cues == 1 && !w.values.blockPass && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 {
 					switch {

@@ -317,6 +317,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	dissectHTTP(rawReq, nil, FlowMeta{}, rawString, &fd, &w.frame, nil, true)
 	if w.context.active {
 		w.context.begin(&fd, b)
+		if w.context.screen && (fd.Method == "GET" && !w.context.retrieve || fd.Method == "POST" || fd.Method == "PUT") {
+			w.context.settings = settingSlots(b)
+		}
 	}
 	if w.budget.business != nil {
 		w.business.method(fd.Method)
@@ -972,6 +975,11 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
 			w.values.markerIndex = w.markerCandidate(i, sc)
+			if w.context.settings.body == i+1 && !w.values.blockPass {
+				w.context.settings.layoutOnly = true
+			} else {
+				w.context.settings.layoutOnly = false
+			}
 			if !w.values.blockPass && !st.NormValidUTF8 && (meta.escapedLetters || meta.argument == ragel.SyntaxJSON) {
 				w.values.letterIndex = i + 1
 			} else {

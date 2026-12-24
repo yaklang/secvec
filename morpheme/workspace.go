@@ -84,6 +84,8 @@ type Workspace struct {
 	transfer       bool
 	observeOperand bool
 	observeColumns bool
+	observeLayout  bool
+	layout         fieldLayout
 	columns        ColumnRecord
 	operand        operandObserver
 
@@ -125,6 +127,7 @@ func (w *Workspace) Reset(cfg Config) {
 	w.transfer = false
 	w.observeOperand = false
 	w.observeColumns = false
+	w.observeLayout = false
 	w.rawPos = 0
 	w.curFieldID = 0
 	w.eventsByte = 0

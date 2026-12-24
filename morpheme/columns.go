@@ -98,9 +98,15 @@ func (w *Workspace) CompleteColumns() *ColumnRecord {
 	return r
 }
 
-func (w *Workspace) observeColumn(l *laneLexer, ev runeEvent) {
+func (w *Workspace) observeRecordInput(l *laneLexer, ev runeEvent) {
 	if (w.cfg.DeclaredOnly && w.derivedForked) != (l.view != ViewRaw) {
 		return
+	}
+	if w.observeLayout {
+		w.layout.observe(l, ev)
+		if !w.observeColumns {
+			return
+		}
 	}
 	c := &w.columns
 	const allowed = TransformURLPercent | TransformFormPlus | TransformJSONEscape
