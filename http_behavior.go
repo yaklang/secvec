@@ -498,7 +498,30 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	w.recordFieldProof(index, f.loc, beh, tr)
 }
 
+func hasLocalExplanation(fields []httpFieldMeta) bool {
+	for i := range fields {
+		if a := fields[i].island; a.end > a.start && a.label != 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func (w *HTTPRegionWorkspace) recordFieldProof(index int, loc ParamLocation, beh HTTPBehavior, tr ragel.TrackKind) {
+	// A field hint can contribute an alert but cannot displace an
+	// independently verified behavior or a localized structure.
+	switch beh {
+	case HTTPBehaviorServerScript, HTTPBehaviorSystemPath:
+		if loc != LocQuery && loc != LocBody {
+			break
+		}
+		fallthrough
+	case HTTPBehaviorEmbeddedSmuggling, HTTPBehaviorJSONParser, HTTPBehaviorFileUpload, HTTPBehaviorHPP:
+		if w.context.fieldHint.Kind == 0 || httpBehaviorTier(beh, HTTPBasisUnknown) > httpBehaviorTier(w.context.fieldHint.Kind, HTTPBasisUnknown) {
+			w.context.fieldHint = HTTPBehaviorEvidence{Kind: beh, Track: tr, Index: index, Location: loc}
+		}
+		return
+	}
 	tier := httpBehaviorTier(beh, HTTPBasisUnknown)
 	if tier > w.context.evidenceTier {
 		w.context.evidence = HTTPBehaviorEvidence{Kind: beh, Track: tr, Index: index, Location: loc}

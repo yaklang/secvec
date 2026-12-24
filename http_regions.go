@@ -389,6 +389,11 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		}
 		w.recordFieldProof(fb.fallbackSlot, b.slots[fb.fallbackSlot].loc, kind, ragel.TrackRaw)
 	}
+	if c := &w.context; c.screen && c.fieldHint.Kind != 0 && c.evidence.Kind == 0 &&
+		(b.stats.Incomplete || c.relationAlert.Source == "" && c.islandAlert.Source == "" && !hasLocalExplanation(w.views.fields)) {
+		c.evidence = c.fieldHint
+		c.evidenceTier = httpBehaviorTier(c.fieldHint.Kind, HTTPBasisUnknown)
+	}
 	ranks := w.top.Finish()
 	discarded, highest := w.top.Discarded()
 	var nameRanks []ragel.RegionRank

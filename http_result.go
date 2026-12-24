@@ -189,6 +189,12 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 			break
 		}
 		w.refineIsland(&out, r, span)
+		// A confirmed route may win on the value score before the
+		// navigation fallback. Attribute only that same complete field.
+		if out.Alert && out.Family == "" && out.Coverage.Complete && a.navigationTarget &&
+			(attr.Source == HTTPAlertValue || attr.Source == HTTPAlertConfirmation) {
+			out.Family = ClassOpenRedirect
+		}
 		// Both optional records belong to the result. Neither points
 		// into a scanner slot or another caller's writable observation.
 		if syntax.present {

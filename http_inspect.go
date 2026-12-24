@@ -82,6 +82,7 @@ type httpContextState struct {
 	relationDecision     islandDecision
 	islandOverflow       bool
 	evidence             HTTPBehaviorEvidence
+	fieldHint            HTTPBehaviorEvidence
 	directive            HTTPBehaviorEvidence
 	navigation           HTTPBehaviorEvidence
 	evidenceTier         uint8

@@ -668,7 +668,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if screen != nil {
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
 				if overlongOrUEscapeProof(rawQuery) {
-					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
+					pBatch.wireIntegrity.recordFallback(wireAlertSmuggling, qStart)
 				} else if hp := hppAssignmentListProof(rawQuery, true); hp.family != "" {
 					if hp.family == ClassHTTPSmuggling {
 						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
@@ -2841,7 +2841,7 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 			pb.emitHPPJoinedViews(LocBody, fStart)
 			cnt += len(pb.slots) - before
 			if overlongOrUEscapeProof(form) {
-				pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
+				pb.wireIntegrity.recordFallback(wireAlertSmuggling, fStart)
 			} else if hp := hppAssignmentListProof(form, true); hp.family != "" {
 				if hp.family == ClassHTTPSmuggling {
 					pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
