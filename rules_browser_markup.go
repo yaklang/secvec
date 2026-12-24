@@ -450,6 +450,9 @@ func browserFragment(b []byte) string {
 }
 
 func browserScalar(b []byte) string {
+	if len(b) < 3 {
+		return ""
+	}
 	if b[0] == '<' {
 		if chain := browserFragment(b); chain != "" {
 			return chain

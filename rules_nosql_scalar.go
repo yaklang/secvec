@@ -21,16 +21,24 @@ func nosqlScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
-	if redisCommandScalar(b) {
+	c0 := b[0] | 32
+	if (b[0] == '*' || c0 == 'e' || c0 == 's') &&
+		(m == nil || m[0]&(1<<' '|1<<'\t'|1<<'$') != 0) && redisCommandScalar(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "redis_script_eval"}
 	}
-	if mongoWhereBreakout(b) {
+	if (m == nil ||
+		(m[0]&(1<<'\''|1<<'"') != 0 && (maskHas(m, ';') || maskHas(m, '|'))) ||
+		(c0 == 't' && m[0]&(1<<'.'|1<<'(') == (1<<'.'|1<<'('))) && mongoWhereBreakout(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "mongo_js_breakout"}
 	}
-	if (m == nil || b[0] == '_' || maskHas(m, '$') || maskHas(m, '*') || maskHas(m, '%')) && nosqlEndpointOrEmbeddedOp(b) {
+	if (b[0] == '_' || (m == nil || (maskHas(m, '$') && m[0]&(1<<'\''|1<<'"') != 0))) && nosqlEndpointOrEmbeddedOp(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "nosql_operator_filter"}
 	}
-	if graphqlCyclicFragments(b) {
+	if len(b) >= 24 &&
+		(m == nil || (m[0]&(1<<' '|1<<'.') == (1<<' '|1<<'.') &&
+			m[1]&(1<<('{'&63)|1<<('}'&63)) == (1<<('{'&63)|1<<('}'&63)) &&
+			maskLetter(m, 'f') && maskLetter(m, 'g') && maskLetter(m, 'm'))) &&
+		graphqlCyclicFragments(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "graphql_fragment_cycle"}
 	}
 	return scalarProof{}

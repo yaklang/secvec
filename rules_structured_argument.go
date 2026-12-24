@@ -91,169 +91,241 @@ func (v valueSpan) same(b []byte, w valueSpan) bool {
 }
 
 type argumentScope struct {
-	roleSlot, mountSlot                       int
+	tupleCLVal                                int
+	roleSlot, mountSlot                       int32
+	seen                                      [trackedMembers]valueSpan
+	recent                                    [4]valueSpan
+	rpcMethodSpan, patchPathSpan              valueSpan
+	name, authName, childDiffName             valueSpan
+	arraySeen, arrayElevated, arrayLow        uint16
 	kind                                      byte
 	owner, key                                memberRole
-	seen                                      [trackedMembers]valueSpan
-	arraySeen, arrayElevated, arrayLow        [trackedMembers]bool
+	headerTupleIdx                            uint8
+	cursor                                    uint8
 	privileged, escalate, sysadmin, hostMount bool
 	keyEscaped, hasRole, elevated             bool
 	hasMethodOverride, hasAlgNone, hasJWTPay  bool
 	hasJSONRPC, hasPatchOp                    bool
-	rpcMethodSpan, patchPathSpan              valueSpan
 	authElevated                              bool
-	headerTupleIdx                            uint8
 	headerTupleIsCL                           bool
-	tupleCLVal                                int
 	hasTupleCL                                bool
-	name, authName, childDiffName             valueSpan
-	recent                                    [4]valueSpan
-	cursor                                    int
+}
+
+type argMemberSlot struct {
+	w0, w1, w2 uint64
+	length     uint8
+	role       memberRole
+}
+
+const argMemberTabMask = 511
+
+var (
+	argMemberLenMask [256]uint32
+	argMemberHashTab [argMemberTabMask + 1]argMemberSlot
+)
+
+func packFoldedKey24(s string) (w0, w1, w2 uint64, h uint32) {
+	h = 2166136261
+	for i := 0; i < len(s); i++ {
+		c := toLowerASCII(s[i])
+		h = (h ^ uint32(c)) * 16777619
+		switch {
+		case i < 8:
+			w0 |= uint64(c) << (uint(i) * 8)
+		case i < 16:
+			w1 |= uint64(c) << (uint(i-8) * 8)
+		default:
+			w2 |= uint64(c) << (uint(i-16) * 8)
+		}
+	}
+	return w0, w1, w2, h
+}
+
+func init() {
+	entries := [...]struct {
+		key  string
+		role memberRole
+	}{
+		{"role", accessRoleMember}, {"roles", accessRoleMember}, {"user_role", accessRoleMember}, {"account_role", accessRoleMember}, {"access_level", accessRoleMember},
+		{"admin", adminMember},
+		{"isadmin", isAdminMember}, {"is_admin", isAdminMember},
+		{"action", actionMember},
+		{"scope", scopeMember},
+		{"_method", methodOverrideMember}, {"http_method", methodOverrideMember}, {"x-http-method-override", methodOverrideMember},
+		{"user", userMember},
+		{"username", userNameMember},
+		{"cmd", cmdMember},
+		{"command", commandMember},
+		{"args", argsMember}, {"arguments", argsMember}, {"argv", argsMember},
+		{"alg", algMember},
+		{"payload", jwtPayloadMember}, {"claims", jwtPayloadMember},
+		{"permissions", permissionsMember}, {"permission", permissionsMember},
+		{"content-length", contentLengthMember}, {"content_length", contentLengthMember},
+		{"scripts", scriptsMember},
+		{"spec", specMember},
+		{"containers", containersMember}, {"initcontainers", containersMember},
+		{"securitycontext", securityMember},
+		{"privileged", privilegeMember},
+		{"allowprivilegeescalation", escalationMember},
+		{"capabilities", capabilitiesMember},
+		{"add", addMember},
+		{"volumes", volumesMember},
+		{"hostpath", hostPathMember},
+		{"path", pathMember},
+		{"jsonrpc", jsonrpcMember},
+		{"method", rpcMethodMember},
+		{"op", patchOpMember},
+		{"kid", kidMember},
+		{"url", fetchURLMember}, {"uri", fetchURLMember}, {"endpoint", fetchURLMember}, {"artifact_uri", fetchURLMember},
+		{"run", instructionMember}, {"exec", instructionMember}, {"script", instructionMember}, {"shell", instructionMember}, {"sh", instructionMember},
+		{"inline", instructionMember}, {"entrypoint", instructionMember}, {"pre_hook", instructionMember}, {"post_hook", instructionMember},
+		{"preinstall", instructionMember}, {"install", instructionMember}, {"postinstall", instructionMember},
+		{"execstart", instructionMember}, {"execstartpre", instructionMember}, {"execstartpost", instructionMember}, {"execstop", instructionMember},
+		{"_id", identityMember}, {"id", identityMember}, {"uid", identityMember}, {"user_id", identityMember}, {"userid", identityMember},
+		{"login", identityMember}, {"email", identityMember}, {"password", identityMember}, {"passwd", identityMember}, {"pwd", identityMember},
+		{"pass", identityMember}, {"secret", identityMember}, {"token", identityMember}, {"access_token", identityMember}, {"api_key", identityMember},
+		{"apikey", identityMember}, {"credential", identityMember}, {"tenant_id", identityMember}, {"account_id", identityMember}, {"auth", identityMember},
+		{"privileges", roleListMember}, {"groups", roleListMember},
+		{"$where", queryExecMember}, {"$eval", queryExecMember}, {"$accumulator", queryExecMember}, {"$function", queryExecMember}, {"$jsonschema", queryExecMember},
+		{"$unset", queryMutateMember}, {"$rename", queryMutateMember},
+		{"mapreduce", queryScriptOwnerMember},
+		{"map", queryScriptFnMember}, {"reduce", queryScriptFnMember}, {"init", queryScriptFnMember}, {"accumulate", queryScriptFnMember}, {"finalize", queryScriptFnMember}, {"body", queryScriptFnMember},
+		{"match_all", queryMatchAllMember},
+		{"wildcard", queryWildcardMember},
+		{"$size", querySizeMember},
+		{"$ne", queryCompareMember},
+		{"$regex", queryRegexMember},
+		{"$mod", queryModMember},
+		{"$or", queryLogicalMember}, {"$and", queryLogicalMember},
+		{"where", whereClauseMember},
+		{"$in", queryListMember},
+		{"$all", queryAllMember},
+		{"$nin", queryNinMember},
+		{"$not", queryNotMember},
+		{"$nor", queryNorMember},
+		{"$eq", queryEqualMember},
+		{"$gt", queryRangeLowMember}, {"$gte", queryRangeLowMember},
+		{"$lt", queryRangeHighMember}, {"$lte", queryRangeHighMember},
+		{"$push", queryWriteMember}, {"$addtoset", queryWriteMember}, {"$set", queryWriteMember},
+		{"$type", queryTypeMember},
+		{"$exists", queryExistsMember},
+		{"$elemmatch", queryElementMember},
+	}
+	for _, e := range entries {
+		n := len(e.key)
+		c0 := toLowerASCII(e.key[0])
+		bit := uint32(1) << uint(n)
+		argMemberLenMask[c0] |= bit
+		if c0 >= 'a' && c0 <= 'z' {
+			argMemberLenMask[c0-'a'+'A'] |= bit
+		}
+		w0, w1, w2, h := packFoldedKey24(e.key)
+		slot := (h ^ (h >> 16)) & argMemberTabMask
+		for argMemberHashTab[slot].length != 0 {
+			slot = (slot + 1) & argMemberTabMask
+		}
+		argMemberHashTab[slot] = argMemberSlot{
+			w0:     w0,
+			w1:     w1,
+			w2:     w2,
+			length: uint8(n),
+			role:   e.role,
+		}
+	}
+}
+
+func argumentMemberCleanTrimmed(b []byte) memberRole {
+	n := len(b)
+	if n < 2 || n > 24 || argMemberLenMask[b[0]]&(uint32(1)<<uint(n)) == 0 {
+		return otherMember
+	}
+	var w0, w1, w2 uint64
+	h := uint32(2166136261)
+	if n <= 8 {
+		for i := 0; i < n; i++ {
+			c := asciiLowerLUT[b[i]]
+			h = (h ^ uint32(c)) * 16777619
+			w0 |= uint64(c) << (uint(i) * 8)
+		}
+	} else if n <= 16 {
+		for i := 0; i < 8; i++ {
+			c := asciiLowerLUT[b[i]]
+			h = (h ^ uint32(c)) * 16777619
+			w0 |= uint64(c) << (uint(i) * 8)
+		}
+		for i := 8; i < n; i++ {
+			c := asciiLowerLUT[b[i]]
+			h = (h ^ uint32(c)) * 16777619
+			w1 |= uint64(c) << (uint(i-8) * 8)
+		}
+	} else {
+		for i := 0; i < 8; i++ {
+			c := asciiLowerLUT[b[i]]
+			h = (h ^ uint32(c)) * 16777619
+			w0 |= uint64(c) << (uint(i) * 8)
+		}
+		for i := 8; i < 16; i++ {
+			c := asciiLowerLUT[b[i]]
+			h = (h ^ uint32(c)) * 16777619
+			w1 |= uint64(c) << (uint(i-8) * 8)
+		}
+		for i := 16; i < n; i++ {
+			c := asciiLowerLUT[b[i]]
+			h = (h ^ uint32(c)) * 16777619
+			w2 |= uint64(c) << (uint(i-16) * 8)
+		}
+	}
+	slot := (h ^ (h >> 16)) & argMemberTabMask
+	nl := uint8(n)
+	for {
+		e := &argMemberHashTab[slot]
+		if e.length == 0 {
+			return otherMember
+		}
+		if e.length == nl && e.w0 == w0 && e.w1 == w1 && e.w2 == w2 {
+			return e.role
+		}
+		slot = (slot + 1) & argMemberTabMask
+	}
+}
+
+func argumentMemberKnownEscape(b []byte, hasEscape bool) memberRole {
+	if len(b) < 2 || len(b) > 128 {
+		return otherMember
+	}
+	if !hasEscape {
+		if trimWSLUT[b[0]] || trimWSLUT[b[len(b)-1]] {
+			b = trimScalar(b)
+		}
+		return argumentMemberCleanTrimmed(b)
+	}
+	var decoded [128]byte
+	n, _ := unescapeJSONIntoStackBufMasked(b, decoded[:])
+	b = trimScalar(decoded[:n])
+	if len(b) == 9 && b[0] == '_' && eqFoldASCII(b, "__proto__") {
+		return escapedProtoMember
+	}
+	return argumentMemberCleanTrimmed(b)
 }
 
 func argumentMember(b []byte) memberRole {
-	if len(b) == 0 || len(b) > 128 {
+	n := len(b)
+	if n < 2 || n > 128 {
 		return otherMember
 	}
-	hasEscape := findByte(b, '\\') >= 0
-	var decoded [128]byte
-	if hasEscape {
-		n, _ := unescapeJSONIntoStackBufMasked(b, decoded[:])
-		b = decoded[:n]
+	if n <= 24 && !trimWSLUT[b[0]] && !trimWSLUT[b[n-1]] {
+		if argMemberLenMask[b[0]]&(uint32(1)<<uint(n)) == 0 {
+			if findByte(b, '\\') < 0 {
+				return otherMember
+			}
+			return argumentMemberKnownEscape(b, true)
+		}
+		if findByte(b, '\\') < 0 {
+			return argumentMemberCleanTrimmed(b)
+		}
+		return argumentMemberKnownEscape(b, true)
 	}
-	b = trimScalar(b)
-	if len(b) < 2 || len(b) > 24 {
-		return otherMember
-	}
-	var name [24]byte
-	for i, c := range b {
-		name[i] = asciiLowerLUT[c]
-	}
-	s := string(name[:len(b)])
-	if hasEscape && s == "__proto__" {
-		return escapedProtoMember
-	}
-	switch s {
-	case "role", "roles", "user_role", "account_role", "access_level":
-		return accessRoleMember
-	case "admin":
-		return adminMember
-	case "isadmin", "is_admin":
-		return isAdminMember
-	case "action":
-		return actionMember
-	case "scope":
-		return scopeMember
-	case "_method", "http_method", "x-http-method-override":
-		return methodOverrideMember
-	case "user":
-		return userMember
-	case "username":
-		return userNameMember
-	case "cmd":
-		return cmdMember
-	case "command":
-		return commandMember
-	case "args", "arguments", "argv":
-		return argsMember
-	case "alg":
-		return algMember
-	case "payload", "claims":
-		return jwtPayloadMember
-	case "permissions", "permission":
-		return permissionsMember
-	case "content-length", "content_length":
-		return contentLengthMember
-	case "scripts":
-		return scriptsMember
-	case "spec":
-		return specMember
-	case "containers", "initcontainers":
-		return containersMember
-	case "securitycontext":
-		return securityMember
-	case "privileged":
-		return privilegeMember
-	case "allowprivilegeescalation":
-		return escalationMember
-	case "capabilities":
-		return capabilitiesMember
-	case "add":
-		return addMember
-	case "volumes":
-		return volumesMember
-	case "hostpath":
-		return hostPathMember
-	case "path":
-		return pathMember
-	case "jsonrpc":
-		return jsonrpcMember
-	case "method":
-		return rpcMethodMember
-	case "op":
-		return patchOpMember
-	case "kid":
-		return kidMember
-	case "url", "uri", "endpoint", "artifact_uri":
-		return fetchURLMember
-	case "run", "exec", "script", "shell", "sh", "inline", "entrypoint",
-		"pre_hook", "post_hook", "preinstall", "install", "postinstall",
-		"execstart", "execstartpre", "execstartpost", "execstop":
-		return instructionMember
-	case "_id", "id", "uid", "user_id", "userid", "login", "email", "password", "passwd", "pwd", "pass", "secret", "token", "access_token", "api_key", "apikey", "credential", "tenant_id", "account_id", "auth":
-		return identityMember
-	case "privileges", "groups":
-		return roleListMember
-	case "$where", "$eval", "$accumulator", "$function", "$jsonschema":
-		return queryExecMember
-	case "$unset", "$rename":
-		return queryMutateMember
-	case "mapreduce":
-		return queryScriptOwnerMember
-	case "map", "reduce", "init", "accumulate", "finalize", "body":
-		return queryScriptFnMember
-	case "match_all":
-		return queryMatchAllMember
-	case "wildcard":
-		return queryWildcardMember
-	case "$size":
-		return querySizeMember
-	case "$ne":
-		return queryCompareMember
-	case "$regex":
-		return queryRegexMember
-	case "$mod":
-		return queryModMember
-	case "$or", "$and":
-		return queryLogicalMember
-	case "where":
-		return whereClauseMember
-	case "$in":
-		return queryListMember
-	case "$all":
-		return queryAllMember
-	case "$nin":
-		return queryNinMember
-	case "$not":
-		return queryNotMember
-	case "$nor":
-		return queryNorMember
-	case "$eq":
-		return queryEqualMember
-	case "$gt", "$gte":
-		return queryRangeLowMember
-	case "$lt", "$lte":
-		return queryRangeHighMember
-	case "$push", "$addtoset", "$set":
-		return queryWriteMember
-	case "$type":
-		return queryTypeMember
-	case "$exists":
-		return queryExistsMember
-	case "$elemmatch":
-		return queryElementMember
-	}
-	return otherMember
+	return argumentMemberKnownEscape(b, findByte(b, '\\') >= 0)
 }
 
 func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scalarProof {
@@ -278,13 +350,18 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 		if key > otherMember && key < trackedMembers {
 			high := privilegedMember(key, b[lo:hi])
 			low := lowPrivilegeMember(key, b[lo:hi])
-			a.arraySeen[key] = true
-			a.arrayElevated[key] = a.arrayElevated[key] || high
-			a.arrayLow[key] = a.arrayLow[key] || low
-			if (key == accessRoleMember || key == adminMember || key == isAdminMember) && a.arrayElevated[key] && a.arrayLow[key] {
+			kbit := uint16(1) << key
+			a.arraySeen |= kbit
+			if high {
+				a.arrayElevated |= kbit
+			}
+			if low {
+				a.arrayLow |= kbit
+			}
+			if (key == accessRoleMember || key == adminMember || key == isAdminMember) && a.arrayElevated&kbit != 0 && a.arrayLow&kbit != 0 {
 				return scalarProof{ClassHPP, "conflicting_role_array"}
 			}
-			if key == permissionsMember && a.arrayElevated[key] && a.arrayLow[key] {
+			if key == permissionsMember && a.arrayElevated&kbit != 0 && a.arrayLow&kbit != 0 {
 				return scalarProof{ClassJSONParser, "conflicting_permission_array"}
 			}
 			if key == actionMember && text && len(b[lo:hi]) > 8 && transportedSQL(b[lo+1:hi-1], true) {
@@ -326,7 +403,7 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 		}
 		if key == accessRoleMember || key == adminMember || key == isAdminMember ||
 			key == actionMember || key == scopeMember || key == methodOverrideMember {
-			a.hasRole, a.elevated, a.roleSlot = true, a.elevated || high, slot
+			a.hasRole, a.elevated, a.roleSlot = true, a.elevated || high, int32(slot)
 			if high && a.keyEscaped && (key == accessRoleMember || key == adminMember || key == isAdminMember) {
 				return scalarProof{ClassAuthTamper, "escaped_privilege"}
 			}
@@ -343,7 +420,8 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 		if a.hasAlgNone && a.hasJWTPay {
 			return scalarProof{ClassAuthTamper, "unencoded_jwt_alg_none"}
 		}
-		if a.arraySeen[key] && high != a.arrayElevated[key] {
+		kbit := uint16(1) << key
+		if a.arraySeen&kbit != 0 && high != (a.arrayElevated&kbit != 0) {
 			return scalarProof{ClassAuthTamper, "conflicting_member"}
 		}
 		prev := a.seen[key]
@@ -420,7 +498,7 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 				}
 			}
 		}
-		a.recent[a.cursor%len(a.recent)] = a.name
+		a.recent[a.cursor&3] = a.name
 		a.cursor++
 	}
 	// In a scripts object the member's value is the instruction.
@@ -444,7 +522,7 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 		if a.owner == hostPathMember && text {
 			switch string(b[lo+1 : hi-1]) {
 			case "/", "/proc", "/sys", "/dev", "/etc", "/var/run", "/var/run/docker.sock":
-				a.hostMount, a.mountSlot = true, slot
+				a.hostMount, a.mountSlot = true, int32(slot)
 			}
 		}
 		if text && lo+1 < hi-1 {
@@ -630,10 +708,11 @@ func (a *argumentScope) close(parent *argumentScope, b []byte) scalarProof {
 		parent.hasTupleCL = true
 		parent.tupleCLVal = a.tupleCLVal
 	}
-	if a.kind == '[' && parent.kind == '{' && a.owner > otherMember && a.owner < trackedMembers && a.arraySeen[a.owner] {
-		parent.arraySeen[a.owner] = true
-		parent.arrayElevated[a.owner] = parent.arrayElevated[a.owner] || a.arrayElevated[a.owner]
-		if prev := parent.seen[a.owner]; prev.hi != 0 && a.arrayElevated[a.owner] != privilegedMember(a.owner, b[prev.lo:prev.hi]) {
+	if a.kind == '[' && parent.kind == '{' && a.owner > otherMember && a.owner < trackedMembers && a.arraySeen&(uint16(1)<<a.owner) != 0 {
+		obit := uint16(1) << a.owner
+		parent.arraySeen |= obit
+		parent.arrayElevated |= a.arrayElevated & obit
+		if prev := parent.seen[a.owner]; prev.hi != 0 && (a.arrayElevated&obit != 0) != privilegedMember(a.owner, b[prev.lo:prev.hi]) {
 			parent.roleSlot = a.roleSlot
 			return scalarProof{ClassAuthTamper, "conflicting_member"}
 		}
@@ -770,10 +849,15 @@ func (r *memberReader) open(depth int, c byte) {
 }
 
 func (r *memberReader) keyAt(depth int, v []byte, from int) {
+	hasEscape := findByte(v, '\\') >= 0
+	r.keyAtKnownEscape(depth, v, from, hasEscape)
+}
+
+func (r *memberReader) keyAtKnownEscape(depth int, v []byte, from int, hasEscape bool) {
 	a := &r.stack[depth]
-	a.key = argumentMember(v)
+	a.key = argumentMemberKnownEscape(v, hasEscape)
 	r.search.key(depth, v, a.key)
-	a.keyEscaped = findByte(v, '\\') >= 0
+	a.keyEscaped = hasEscape
 	a.name = valueSpan{uint16(from), uint16(from + len(v))}
 }
 
@@ -804,12 +888,85 @@ func (r *memberReader) valueAt(depth int, b []byte, lo, hi int, text bool, slot 
 func (r *memberReader) closeAt(depth int, b []byte) {
 	a := &r.stack[depth]
 	if p := a.close(&r.stack[depth-1], b); p.family != "" && r.proof.family == "" {
-		slot := a.roleSlot
+		slot := int(a.roleSlot)
 		if a.owner == specMember {
-			slot = a.mountSlot
+			slot = int(a.mountSlot)
 		}
 		r.memberObservation = memberObservation{p, slot, false}
 	}
+}
+
+func readArgJSONString(b []byte, startQuote int) (v []byte, next int, escaped bool) {
+	start := startQuote + 1
+	i := start
+	for i < len(b) {
+		c := b[i]
+		if c == '"' {
+			return b[start:i], i + 1, escaped
+		}
+		if c == '\\' {
+			escaped = true
+			if i+1 < len(b) {
+				i += 2
+				continue
+			}
+			return b[start : i+1], len(b), true
+		}
+		i++
+	}
+	return b[start:], len(b), escaped
+}
+
+// structuredArgumentCanSkipFast performs a stack-free single-pass check over b
+// before allocating the 3.3KB memberReader stack. It returns true ONLY when
+// every JSON key is unescaped otherMember and no string value or array tuple
+// can trigger any value-level observation.
+func structuredArgumentCanSkipFast(b []byte) bool {
+	n := len(b)
+	for i := 0; i < n; {
+		if b[i] != '"' {
+			i++
+			continue
+		}
+		start := i + 1
+		j := start
+		for j < n {
+			c := b[j]
+			if c == '"' {
+				break
+			}
+			if c == '\\' || c == ';' || c == '\n' || c == '\r' || c == '\'' || c == '$' || c == '*' || c == '?' || c >= 0x80 {
+				return false
+			}
+			j++
+		}
+		if j >= n {
+			return true
+		}
+		v := b[start:j]
+		k := j + 1
+		for k < n && (b[k] == ' ' || b[k] == '\t' || b[k] == '\n' || b[k] == '\r') {
+			k++
+		}
+		if k < n && b[k] == ':' {
+			if argumentMemberKnownEscape(v, false) != otherMember {
+				return false
+			}
+			i = k + 1
+			continue
+		}
+		if len(v) >= 8 {
+			tv := trimScalar(v)
+			if len(tv) == 14 && (tv[0]|32) == 'c' && eqFoldASCII(tv, "content-length") {
+				return false
+			}
+			if findByte(v, '(') >= 0 || (len(v) >= 16 && (findByte(v, ' ') >= 0 || findByte(v, '\t') >= 0)) {
+				return false
+			}
+		}
+		i = k
+	}
+	return true
 }
 
 // Reuse the scan grammar's token ordering for a JSON document inside a
@@ -820,6 +977,12 @@ func structuredArgument(b []byte) scalarProof {
 }
 
 func analyzeArgument(b []byte) (scalarProof, bool) {
+	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
+		return scalarProof{}, false
+	}
+	if structuredArgumentCanSkipFast(b) {
+		return scalarProof{}, false
+	}
 	return readStructuredArgument(b, nil)
 }
 
@@ -867,7 +1030,7 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 		default:
 			start := i
 			if c == '"' {
-				v, end := readJSONStringBytes(b, i)
+				v, end, esc := readArgJSONString(b, i)
 				if end <= i+1 || end != i+len(v)+2 || b[end-1] != '"' {
 					return scalarProof{}, false
 				}
@@ -876,7 +1039,7 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 					if !state.Key() {
 						return scalarProof{}, false
 					}
-					r.keyAt(depth, v, start+1)
+					r.keyAtKnownEscape(depth, v, start+1, esc)
 					continue
 				}
 			} else {

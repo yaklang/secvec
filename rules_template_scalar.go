@@ -165,6 +165,13 @@ func scalarTemplate(b []byte) (string, bool) {
 	if len(b) < 5 {
 		return "", false
 	}
+	if b[0] < 0x80 {
+		switch b[0] {
+		case '{', '$', '#', '%', '*', '@', '<', '_', 'D':
+		default:
+			return "", false
+		}
+	}
 	if role := templateOperationKind(b, false); role != "" {
 		return role, false
 	}

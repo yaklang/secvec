@@ -38,6 +38,9 @@ func isModSecOrRuleExcerptMasked(b []byte, m *[4]uint64) bool {
 	if b[0] == '#' && sliceHasPrefixASCII(b, "# owasp crs") {
 		return true
 	}
+	if len(b) < 16 {
+		return false
+	}
 	if m != nil && (!maskHas(m, ' ') || !maskLetter(m, 's') || !maskLetter(m, 'e') ||
 		!maskLetter(m, 'c') || !maskLetter(m, 'r') || !maskLetter(m, 'u') || !maskLetter(m, 'l') ||
 		!(maskHas(m, '@') || maskHas(m, ':') && maskHas(m, '9'))) {
@@ -65,33 +68,34 @@ func objectTemplateScalarProof(b []byte) scalarProof {
 
 func objectTemplateScalarProofMasked(b []byte, m *[4]uint64) scalarProof {
 	b = trimScalar(b)
-	if len(b) < 6 || len(b) > maxProofBytes || isModSecOrRuleExcerptMasked(b, m) {
+	if len(b) < 6 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
 	c0 := b[0] | 32
-	if b[0] == '{' || b[0] == '<' || b[0] == '#' || b[0] == '$' || b[0] == '%' || b[0] == '@' || b[0] == '[' ||
+	if b[0] == '{' || b[0] == '<' || b[0] == '#' || b[0] == '$' || b[0] == '%' || b[0] == '@' ||
+		b[0] == '[' && (m == nil || (m[0]&(1<<'.'|1<<'('|1<<')') == (1<<'.'|1<<'('|1<<')') && maskLetter(m, 'x'))) ||
 		c0 == 'b' && len(b) >= 14 && b[6] == ':' ||
 		(c0 == 'n' || c0 == 'd') && (m == nil || maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '.')) ||
 		jsonDigit(b[0]) && (m == nil || maskHas(m, '\n') && maskHas(m, '{') && maskHas(m, '}')) {
-		if chain := objectTemplateSSTIProof(b); chain != "" {
+		if chain := objectTemplateSSTIProof(b); chain != "" && !isModSecOrRuleExcerptMasked(b, m) {
 			return scalarProof{ClassSSTI, chain}
 		}
 	}
 	if b[0] == '<' || c0 == 's' && (m == nil || maskHas(m, '<')) {
-		if chain := objectTemplateXMLSOAPProofMasked(b, m); chain != "" {
+		if chain := objectTemplateXMLSOAPProofMasked(b, m); chain != "" && !isModSecOrRuleExcerptMasked(b, m) {
 			return scalarProof{ClassXXE, chain}
 		}
 	}
-	if chain := objectTemplateDeserProofMasked(b, m); chain != "" {
+	if chain := objectTemplateDeserProofMasked(b, m); chain != "" && !isModSecOrRuleExcerptMasked(b, m) {
 		return scalarProof{ClassDeserialization, chain}
 	}
 	if c0 == 'c' && b[len(b)-1] == ')' {
-		if chain := verifyStoredProcedureCommandCall(b); chain != "" {
+		if chain := verifyStoredProcedureCommandCall(b); chain != "" && !isModSecOrRuleExcerptMasked(b, m) {
 			return scalarProof{ClassCMDi, chain}
 		}
 	}
 	if c0 == 's' && b[len(b)-1] == '-' && sliceHasPrefixASCII(b, "select ") && otHas(b, " from ") && otHas(b, " where ") &&
-		(sliceHasSuffixASCII(b, "; --") || sliceHasSuffixASCII(b, ";--")) {
+		(sliceHasSuffixASCII(b, "; --") || sliceHasSuffixASCII(b, ";--")) && !isModSecOrRuleExcerptMasked(b, m) {
 		return scalarProof{ClassSQLi, "sql_stacked_comment_termination"}
 	}
 	return scalarProof{}
@@ -513,7 +517,8 @@ func objectTemplateXMLSOAPProofMasked(b []byte, m *[4]uint64) string {
 	}
 
 	// 2c. WSDL external definition import (`<wsdl:import location="http(s)://..."/>`)
-	if (otHas(b, "<wsdl:definitions") || otHas(b, "<definitions")) &&
+	if (m == nil || (maskHas(m, '=') && maskLetter(m, 'd') && maskLetter(m, 'f') && maskLetter(m, 'm') && maskLetter(m, 'p'))) &&
+		(otHas(b, "<wsdl:definitions") || otHas(b, "<definitions")) &&
 		(otHas(b, "<wsdl:import") || otHas(b, "<import")) && otHas(b, "location=") {
 		if hasExternalXMLAttributeURI(b, "location=") {
 			return "wsdl_external_import"
@@ -521,7 +526,8 @@ func objectTemplateXMLSOAPProofMasked(b []byte, m *[4]uint64) string {
 	}
 
 	// 2d. OOXML package relationship external template / content-type charset injection
-	if otHas(b, "schemas.openxmlformats.org/") {
+	if (m == nil || (m[0]&(1<<'.'|1<<'/') == (1<<'.'|1<<'/') && maskLetter(m, 'x') && maskLetter(m, 'f') && maskLetter(m, 'm'))) &&
+		otHas(b, "schemas.openxmlformats.org/") {
 		if otHas(b, "<relationship") && (otHas(b, "targetmode=\"external\"") || otHas(b, "targetmode='external'")) &&
 			(otHas(b, "/attachedtemplate") || otHas(b, "/oleobject") || otHas(b, "/subdocument") || hasExternalXMLAttributeURI(b, "target=")) {
 			return "ooxml_external_relationship"
@@ -532,12 +538,14 @@ func objectTemplateXMLSOAPProofMasked(b []byte, m *[4]uint64) string {
 	}
 
 	// 2e. SAML / SOAP custom undeclared XML entity expansion (`<saml:Assertion>...&xxe;...`, `<soap:Body>...&xxe;...`)
-	if (otHas(b, "<saml:") || otHas(b, "<saml2:") || otHas(b, "<soap:") || otHas(b, "<soapenv:")) && hasCustomXMLEntityRef(b) {
+	if (m == nil || (m[0]&(1<<':'|1<<'&'|1<<';') == (1<<':'|1<<'&'|1<<';') && maskLetter(m, 's') && maskLetter(m, 'a'))) &&
+		(otHas(b, "<saml:") || otHas(b, "<saml2:") || otHas(b, "<soap:") || otHas(b, "<soapenv:")) && hasCustomXMLEntityRef(b) {
 		return "xml_custom_entity_reference"
 	}
 
 	// 2f. SOAP Envelope Header/Body/WS-Addressing/WS-Security/WS-MEX semantic & parser-differential checks
-	if otHas(b, "<soap:envelope") || otHas(b, "<soapenv:envelope") {
+	if (m == nil || (maskHas(m, ':') && maskLetter(m, 's') && maskLetter(m, 'p') && maskLetter(m, 'v'))) &&
+		(otHas(b, "<soap:envelope") || otHas(b, "<soapenv:envelope")) {
 		if chain := verifySOAPEnvelopeAnomalies(b); chain != "" {
 			return chain
 		}
@@ -857,26 +865,19 @@ const (
 
 var deserScalarLiterals = newLiteralSet([]miniMaskACPat{
 	{deserBitBinaryFormatter, "binaryformatter.deserialize("},
-	{deserBitSpring4Shell, "classloader"},
 	{deserBitProtoPollution, "[prototype]["},
-	{deserBitProtoPollution, "__proto__:"},
 	{deserBitProtoPollution, "constructor:\n"},
-	{deserBitPHPSession, "session.serialize_handler"},
-	{deserBitPHPSession, "php_session_upload_progress"},
+	{deserBitPHPSession, "session.upload_progress.enabled=1"},
 	{deserBitViewState, "__viewstate="},
 	{deserBitViewState, "__eventvalidation="},
 	{deserBitViewState, `validation="none"`},
 	{deserBitViewState, `enableviewstatemac="false"`},
-	{deserBitHessian, "java.util.priorityqueue"},
-	{deserBitHessian, "java.util.hashmap"},
 	{deserBitNestedJSON, `"gasv`},
 	{deserBitNestedJSON, `o:8:\"stdclass\"`},
 	{deserBitGadget, "ysoserial:"},
 	{deserBitGadget, "ysoserial."},
 	{deserBitGadget, "ysoserial "},
-	{deserBitGadget, "dgcimpl_stub"},
-	{deserBitGadget, "remoteobjectinvocationhandler"},
-	{deserBitGadget, "node-serialize"},
+	{deserBitGadget, "unserialize("},
 	{deserBitGadget, "_$$nd_func$$_"},
 	{deserBitGadget, "channelservices+crossappdomaindelegate"},
 	{deserBitGadget, "new objectinputstream("},
@@ -884,7 +885,7 @@ var deserScalarLiterals = newLiteralSet([]miniMaskACPat{
 	{deserBitGadget, "xstream.fromxml("},
 	{deserBitGadget, "setregistrationrequired(false)"},
 	{deserBitGadget, "kryo.readclassandobject("},
-	{deserBitGadget, "marshal.load"},
+	{deserBitGadget, "marshal.load("},
 	{deserBitGadget, `\x80\x04\x95`},
 	{deserBitGadget, `"__lambda__"`},
 	{deserBitGadget, "keras.models.load_model("},
@@ -892,8 +893,237 @@ var deserScalarLiterals = newLiteralSet([]miniMaskACPat{
 	{deserBitGadget, "onnxruntime.inferencesession("},
 	{deserBitGadget, "torch.load("},
 	{deserBitGadget, "torch.jit.load("},
-	{deserBitGadget, "tokenizer_config.json"},
+	{deserBitGadget, `"trust_remote_code":true`},
 })
+
+const deserLitFastM0 = (uint64(1) << '(') | (uint64(1) << '\n') | (uint64(1) << '=') |
+	(uint64(1) << '"') | (uint64(1) << '$') | (uint64(1) << '+')
+const deserLitFastM1 = (uint64(1) << ('[' - 64)) | (uint64(1) << ('\\' - 64)) |
+	(uint64(1) << ('y' - 64)) | (uint64(1) << ('Y' - 64))
+
+const gasvLettersMask = (uint64(1) << ('g' - 64)) | (uint64(1) << ('a' - 64)) |
+	(uint64(1) << ('s' - 64)) | (uint64(1) << ('v' - 64))
+
+const lambdaLettersMask = (uint64(1) << ('l' - 64)) | (uint64(1) << ('a' - 64)) |
+	(uint64(1) << ('m' - 64)) | (uint64(1) << ('b' - 64)) | (uint64(1) << ('d' - 64))
+
+const trustRemoteLettersMask = (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) |
+	(uint64(1) << ('u' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('e' - 64)) |
+	(uint64(1) << ('m' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('c' - 64)) |
+	(uint64(1) << ('d' - 64))
+
+const ysoserialLettersMask = (uint64(1) << ('y' - 64)) | (uint64(1) << ('s' - 64)) |
+	(uint64(1) << ('o' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('r' - 64)) |
+	(uint64(1) << ('i' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('l' - 64))
+
+const chanServLettersMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('d' - 64)) |
+	(uint64(1) << ('g' - 64)) | (uint64(1) << ('m' - 64)) | (uint64(1) << ('p' - 64)) |
+	(uint64(1) << ('v' - 64))
+
+func deserLitPreGate(b []byte, m *[4]uint64) bool {
+	if m == nil {
+		return true
+	}
+	m0, m1 := m[0], m[1]
+	if (m0&deserLitFastM0) == 0 && (m1&deserLitFastM1) == 0 {
+		return false
+	}
+	if m1&(uint64(1)<<('\\'-64)) != 0 {
+		return true
+	}
+	const bracketPair = (uint64(1) << ('[' - 64)) | (uint64(1) << (']' - 64))
+	if m1&bracketPair == bracketPair {
+		return true
+	}
+	const colonNL = (uint64(1) << ':') | (uint64(1) << '\n')
+	if m0&colonNL == colonNL {
+		return true
+	}
+	hasUnderscore := m1&(uint64(1)<<('_'-64)) != 0
+	if m0&(uint64(1)<<'=') != 0 && (hasUnderscore || m0&(uint64(1)<<'"') != 0) {
+		return true
+	}
+	if hasUnderscore && m0&(uint64(1)<<'$') != 0 {
+		return true
+	}
+	low1 := m1 | ((m1 & 0x07fffffe) << 32)
+	if m0&(uint64(1)<<'"') != 0 {
+		if (low1&gasvLettersMask) == gasvLettersMask {
+			return true
+		}
+		if hasUnderscore && ((low1&lambdaLettersMask) == lambdaLettersMask ||
+			(m0&(uint64(1)<<':') != 0 && (low1&trustRemoteLettersMask) == trustRemoteLettersMask)) {
+			return true
+		}
+	}
+	if m0&(uint64(1)<<'+') != 0 && (low1&chanServLettersMask) == chanServLettersMask {
+		return true
+	}
+	if (low1&ysoserialLettersMask) == ysoserialLettersMask && hasYsoserialFast(b) {
+		return true
+	}
+	if m0&(uint64(1)<<'(') != 0 {
+		for pos := 0; pos < len(b); {
+			idx := findByte(b[pos:], '(')
+			if idx < 0 {
+				break
+			}
+			p := pos + idx
+			if p >= 9 {
+				c1, c2 := b[p-1]|32, b[p-2]|32
+				switch c1 {
+				case 'd':
+					if c2 == 'a' || c2 == 'e' {
+						return true
+					}
+				case 'e':
+					if c2 == 'z' {
+						return true
+					}
+				case 'g':
+					if c2 == 'n' {
+						return true
+					}
+				case 'l':
+					if c2 == 'm' || c2 == 'e' {
+						return true
+					}
+				case 'm':
+					if c2 == 'a' {
+						return true
+					}
+				case 'n':
+					if c2 == 'o' {
+						return true
+					}
+				case 't':
+					if c2 == 'c' {
+						return true
+					}
+				}
+			}
+			pos = p + 1
+		}
+	}
+	return false
+}
+
+const spring4ShellLettersMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('l' - 64)) |
+	(uint64(1) << ('a' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('o' - 64)) |
+	(uint64(1) << ('d' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('r' - 64))
+
+const spring4ShellModuleMask = (uint64(1) << ('m' - 64)) | (uint64(1) << ('u' - 64))
+
+const hessianJavaLettersMask = (uint64(1) << ('h' - 64)) | (uint64(1) << ('e' - 64)) |
+	(uint64(1) << ('s' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('a' - 64)) |
+	(uint64(1) << ('n' - 64)) | (uint64(1) << ('j' - 64)) | (uint64(1) << ('v' - 64)) |
+	(uint64(1) << ('u' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('l' - 64))
+
+const unicastRefLettersMask = (uint64(1) << ('u' - 64)) | (uint64(1) << ('n' - 64)) |
+	(uint64(1) << ('i' - 64)) | (uint64(1) << ('c' - 64)) | (uint64(1) << ('a' - 64)) |
+	(uint64(1) << ('s' - 64)) | (uint64(1) << ('t' - 64)) | (uint64(1) << ('r' - 64)) |
+	(uint64(1) << ('e' - 64)) | (uint64(1) << ('f' - 64))
+
+const dgcStubLettersMask = (uint64(1) << ('d' - 64)) | (uint64(1) << ('g' - 64)) | (uint64(1) << ('b' - 64))
+const rmiHandlerLettersMask = (uint64(1) << ('j' - 64)) | (uint64(1) << ('v' - 64)) | (uint64(1) << ('h' - 64))
+
+const marshalLoadLettersMask = (uint64(1) << ('m' - 64)) | (uint64(1) << ('a' - 64)) |
+	(uint64(1) << ('r' - 64)) | (uint64(1) << ('s' - 64)) | (uint64(1) << ('h' - 64)) |
+	(uint64(1) << ('l' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('d' - 64))
+
+func spring4ShellMaskPossible(m *[4]uint64) bool {
+	if m == nil {
+		return true
+	}
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	if (low1 & spring4ShellLettersMask) != spring4ShellLettersMask {
+		return false
+	}
+	if maskHas(m, '%') {
+		return true
+	}
+	return (maskHas(m, '.') || maskHas(m, '\\')) && (low1&spring4ShellModuleMask) == spring4ShellModuleMask
+}
+
+func hessianMaskPossible(m *[4]uint64) bool {
+	if m == nil {
+		return true
+	}
+	const need0 = (uint64(1) << ' ') | (uint64(1) << '1') | (uint64(1) << '.') | (uint64(1) << '0')
+	if (m[0] & need0) != need0 {
+		return false
+	}
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	return (low1 & hessianJavaLettersMask) == hessianJavaLettersMask
+}
+
+func rmiDGCMaskPossible(m *[4]uint64) bool {
+	if m == nil {
+		return true
+	}
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	return (low1&unicastRefLettersMask) == unicastRefLettersMask &&
+		((maskHas(m, '_') && (low1&dgcStubLettersMask) == dgcStubLettersMask) ||
+			(low1&rmiHandlerLettersMask) == rmiHandlerLettersMask)
+}
+
+func hasYsoserialFast(b []byte) bool {
+	for pos := 0; pos+10 <= len(b); {
+		i1 := findByte(b[pos:], 'y')
+		i2 := findByte(b[pos:], 'Y')
+		var idx int
+		if i1 >= 0 && (i2 < 0 || i1 < i2) {
+			idx = i1
+		} else if i2 >= 0 {
+			idx = i2
+		} else {
+			return false
+		}
+		p := pos + idx
+		if p+10 <= len(b) && (b[p+1]|32) == 's' && sliceHasPrefixASCII(b[p:], "ysoserial") {
+			return true
+		}
+		pos = p + 1
+	}
+	return false
+}
+
+func hasDotMarshalLoadFast(b []byte) bool {
+	for pos := 7; pos+5 <= len(b); {
+		idx := findByte(b[pos:], '.')
+		if idx < 0 {
+			return false
+		}
+		p := pos + idx
+		if p >= 7 && p+5 <= len(b) && (b[p+1]|32) == 'l' && sliceHasPrefixASCII(b[p-7:], "marshal.load") {
+			return true
+		}
+		pos = p + 1
+	}
+	return false
+}
+
+func marshalBareMaskPossible(m *[4]uint64) bool {
+	if m == nil {
+		return true
+	}
+	if !maskHas(m, '.') {
+		return false
+	}
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	if (low1 & marshalLoadLettersMask) != marshalLoadLettersMask {
+		return false
+	}
+	const hex0408 = (uint64(1) << '0') | (uint64(1) << '4') | (uint64(1) << '8')
+	return (maskHas(m, '\\') && (m[0]&hex0408) == hex0408) || (low1&(uint64(1)<<('b'-64))) != 0
+}
+
+func phpSerializeHandlerMaskPossible(m *[4]uint64) bool {
+	if m == nil {
+		return true
+	}
+	return maskHas(m, '|') && maskHas(m, ':') && maskHas(m, '.') && maskHas(m, '_')
+}
 
 func objectTemplateDeserProof(b []byte) string {
 	return objectTemplateDeserProofMasked(b, nil)
@@ -901,11 +1131,10 @@ func objectTemplateDeserProof(b []byte) string {
 
 func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 	c0 := b[0] | 32
-	// Fast check whether any literal-set candidate can possibly match:
-	// every pattern in deserScalarLiterals contains at least one punctuation
-	// byte in {'.', '(', ':', '=', '<', '"', '+', ' ', '[', '_', '\\'}, OR
-	// "unicastref" + "remoteobjectinvocationhandler" (letters 'u','r','j','h').
-	hits := deserScalarLiterals.matchesMasked(b, m)
+	var hits uint64
+	if deserLitPreGate(b, m) {
+		hits = deserScalarLiterals.matchesMasked(b, m)
+	}
 
 	// BinaryFormatter.Deserialize is unconditionally unsafe (CA2300 / SYSLIB0011).
 	if hits&(1<<deserBitBinaryFormatter) != 0 && otHas(b, "binaryformatter.deserialize(") {
@@ -913,12 +1142,13 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 	}
 
 	// 3a. Spring4Shell Java BeanWrapper ClassLoader property-binding path
-	if hits&(1<<deserBitSpring4Shell) != 0 && hasSpring4ShellBinding(b) {
+	if len(b) >= 24 && spring4ShellMaskPossible(m) && hasSpring4ShellBinding(b) {
 		return "spring4shell_classloader_binding"
 	}
 
 	// 3b. Prototype pollution assignment
-	if hits&(1<<deserBitProtoPollution) != 0 && hasPrototypePollutionAssignment(b) {
+	if (hits&(1<<deserBitProtoPollution) != 0 || (b[0] == '_' && (m == nil || maskHas(m, '\n')) && sliceHasPrefixASCII(b, "__proto__:"))) &&
+		hasPrototypePollutionAssignment(b) {
 		return "prototype_pollution_assignment"
 	}
 
@@ -926,9 +1156,8 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 	if c0 == 'p' && len(b) >= 12 && sliceHasPrefixASCII(b, "phar://") && findByte(b[7:], '/') > 0 {
 		return "php_phar_stream_wrapper"
 	}
-	if hits&(1<<deserBitPHPSession) != 0 &&
-		((otHas(b, "session.serialize_handler") && findByte(b, '|') > 0 && (otHas(b, "|a:") || otHas(b, "|o:"))) ||
-			(otHas(b, "php_session_upload_progress") && otHas(b, "session.upload_progress.enabled=1"))) {
+	if (phpSerializeHandlerMaskPossible(m) && otHas(b, "session.serialize_handler") && findByte(b, '|') > 0 && (otHas(b, "|a:") || otHas(b, "|o:"))) ||
+		(hits&(1<<deserBitPHPSession) != 0 && otHas(b, "php_session_upload_progress") && otHas(b, "session.upload_progress.enabled=1")) {
 		return "php_session_serializer_injection"
 	}
 
@@ -941,8 +1170,11 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 
 	// 3e. Literal-escaped Python Pickle v0/v4/v5 opcode streams & nested JSON serialization envelopes
 	if (m == nil || maskHas(m, '\\') && maskHas(m, '.')) ||
-		b[0] == 0x80 || b[0] == 0xc2 || c0 == 'g' || c0 == 'y' ||
-		hits&(1<<deserBitHessian|1<<deserBitNestedJSON) != 0 {
+		b[0] == 0x80 || b[0] == 0xc2 ||
+		(c0 == 'g' && len(b) >= 16 && (b[1]|32) == 'a') ||
+		(c0 == 'y' && len(b) >= 24 && (b[1]|32) == 'w') ||
+		(len(b) >= 28 && hessianMaskPossible(m)) ||
+		hits&(1<<deserBitNestedJSON) != 0 {
 		if chain := verifyEscapedPickleOrNestedDeser(b); chain != "" {
 			return chain
 		}
@@ -953,6 +1185,14 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 		if chain := verifyDeserializerInvocationOrMLGadget(b); chain != "" {
 			return chain
 		}
+	}
+	if len(b) >= 24 && rmiDGCMaskPossible(m) && otHas(b, "unicastref") &&
+		(otHas(b, "dgcimpl_stub") || otHas(b, "remoteobjectinvocationhandler")) {
+		return "java_rmi_dgc_deserialization"
+	}
+	if len(b) >= 15 && marshalBareMaskPossible(m) && hasDotMarshalLoadFast(b) &&
+		(otHas(b, "\\x04\\x08") || otHas(b, "bah")) {
+		return "ruby_marshal_load_gadget"
 	}
 
 	// 3g. Non-canonical multi-layer serialization header evasions
