@@ -34,8 +34,27 @@ func TestMorphemeMappingFieldScope(t *testing.T) {
 		body := "--demo\r\nContent-Disposition: form-data; name=\"page\"" + name + "\r\nContent-Type: text/plain\r\n\r\n" + content + "\r\n--demo--\r\n"
 		return fmt.Sprintf("POST /pages HTTP/1.1\r\nHost: example.test\r\nContent-Type: multipart/form-data; boundary=demo\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 	}
+	dispatch := localeFilter + "\r\n" + localePage
+	quotedDispatch, _ := json.Marshal(dispatch)
+	controlled := url.QueryEscape(dispatch)
 	const name = "; filename=\"pages.conf\""
 	for _, tc := range []struct{ mode, input, evidence string }{
+		{"query", "file=page.conf&content=" + url.QueryEscape(calendarBlock), url.QueryEscape(calendarBlock)},
+		{"form", "file=page.ini&content=" + url.QueryEscape(localStartup), url.QueryEscape(localStartup)},
+		{"json", "{\"filename\":\"page.ini\",\"content\":\"" + localStartup + "\"}", localStartup},
+		{"http", attachment(name, calendarBlock), calendarBlock},
+		{"query", "file=page.conf&content=" + controlled, controlled},
+		{"form", "content=" + controlled + "&filename=page.conf", controlled},
+		{"json", "{\"file\":\"sample.conf\",\"content\":" + string(quotedDispatch) + "}", string(quotedDispatch[1 : len(quotedDispatch)-1])},
+		{"json", "{\"file\":\"sample.conf\",\"content\":" + string(quotedDispatch) + ",\"content\":null}", ""},
+		{"http", attachment(name, dispatch), dispatch},
+		{"http", attachment("", dispatch), ""},
+		{"query", "note=" + controlled + "&filename=list.txt", ""},
+		{"form", "file=config.txt&content=" + url.QueryEscape(controlled), ""},
+		{"form", "file=config.txt&content=" + strings.Replace(controlled, "%25", "%", 1), ""},
+		{"form", "file=config.txt&content=" + controlled + "&data=no", ""},
+		{"form", "file=config.txt&content=" + controlled + "&filename=extra", ""},
+		{"json", "{\"file\":\"sample.conf\",\"child\":{\"content\":" + string(quotedDispatch) + "}}", ""},
 		{"query", "file=page.conf&content=" + escape, escaped},
 		{"form", "content=" + escape + "&file=page.conf", escaped},
 		{"json", `{"filename":"page.conf","content":` + quoted + `}`, js},

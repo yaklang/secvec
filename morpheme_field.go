@@ -23,7 +23,7 @@ func (a fieldIsland) family() string {
 func (m *httpFieldMeta) keepIsland(d islandDecision) {
 	for i, family := range structuralLabels {
 		if d.family == family {
-			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, contextual: true, visual: d.visual}
+			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, contextual: true, visual: d.visual, percentLiteral: d.percentLiteral}
 			return
 		}
 	}
@@ -54,7 +54,7 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 	if !wholeHTTPArgument(raw, f, m, st) {
 		return nil, 0
 	}
-	x := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{columns: mappingInput(f, m, st), operand: bindingShape(st), layout: c.settings.observe(index)})
+	x := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{columns: mappingInput(f, m, st), operand: bindingShape(st), layout: c.settings.observe(index) || mappingInput(f, m, st)})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return x, 0
@@ -119,6 +119,9 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	pattern := m.residual || m.invalidEscapes != 0
 	if pattern {
+		if w.observeMappingLiteral(index, f, m, st, raw, x) {
+			return
+		}
 		if c.evidence.Kind != 0 || w.budget.fold.original != nil || !literalPercentCandidate(f, m, st) || !wholeScalarField(raw, f, m, st) {
 			return
 		}
@@ -179,7 +182,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
 		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || relay})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || relay || mapping})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true

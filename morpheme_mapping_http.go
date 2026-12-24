@@ -64,17 +64,49 @@ func (w *HTTPRegionWorkspace) uploadPair(index int, f httpParamRef, m *httpField
 func (w *HTTPRegionWorkspace) observeFileMapping(index int, f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) {
 	c := &w.context
 	if f.loc != LocBody || m.container != httpMultipart || !m.semanticValue() || m.filename ||
-		m.residual || m.invalidEscapes != 0 || m.layers != 0 || m.markdown || m.plainText ||
+		m.layers != 0 || m.markdown || m.plainText ||
 		c.evidence.Kind != 0 || w.budget.fold.original != nil || w.frame.batch.stats.Incomplete ||
 		!isFullFieldScan(raw, f, m, st) || st.HasFences || !mappingShape(st) {
 		return
 	}
-	x := w.embed.islands.readView(raw, morpheme.ModeHTTPField, islandView{columns: true})
+	x := w.embed.islands.readView(raw, morpheme.ModeHTTPField, islandView{columns: true, layout: true})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return
 	}
-	if d := mappedExtension(x); d.recover {
+	// In multipart content no percent decoder is declared. A format
+	// sigil must be explained in place by a complete literal binding.
+	if d := mappedExtension(x); d.recover && (d.percentLiteral || !m.residual && m.invalidEscapes == 0) {
 		w.keepRelation(index, f.loc, d)
 	}
+}
+
+// A format sigil in a configuration file can look like another
+// transport escape. Only the typed record, in a complete named upload,
+// can own it. Never relax decoding for another consumer of the field.
+func (w *HTTPRegionWorkspace) observeMappingLiteral(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, raw []byte, x *morpheme.Workspace) bool {
+	c := &w.context
+	if c.evidence.Kind != 0 || c.settings.body != index+1 || w.budget.fold.original != nil || st.HasFences ||
+		!mappingInput(f, m, st) || !wholeScalarField(raw, f, m, st) {
+		return false
+	}
+	json := m.container == httpJSON
+	if json && st.URLEncBytes != 0 || !json && (m.invalidEscapes != 0 || !m.residual) {
+		return false
+	}
+	if !conditionalTrack(st.RawTrim, st.RawByteMask, json && m.layoutEscapes > 0) &&
+		!(st.HasDecoded && conditionalTrack(st.NormTrim, st.NormByteMask, false)) {
+		return false
+	}
+	if x == nil {
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{columns: true})
+	}
+	if x.Status.HasOverflow() {
+		c.islandOverflow = true
+		return true
+	}
+	if d := conditionalMapping(x.CompleteColumns()); d.recover && w.uploadPair(index, f, m) {
+		w.keepRelation(index, f.loc, d)
+	}
+	return true
 }

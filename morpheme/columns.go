@@ -6,6 +6,7 @@ package morpheme
 type Column struct {
 	RawStart, RawEnd          uint32
 	data                      [MaxVerifySpanBytes]byte
+	punctuation               uint32 // one bit per non-word glyph, retained on input
 	size, firstMark, lastMark uint8
 	word, run, broken         bool
 	digits                    uint8
@@ -167,6 +168,7 @@ func (w *Workspace) observeRecordInput(l *laneLexer, ev runeEvent) {
 		t.digits++
 	default:
 		t.digits = 0
+		t.punctuation |= uint32(1) << (t.size - 1)
 		if t.firstMark == 0 {
 			t.firstMark = t.size
 		}

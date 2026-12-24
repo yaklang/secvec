@@ -196,7 +196,7 @@ type islandDecision struct {
 	decoded, recover, contextual, visual, structural bool
 	family                                           string
 	strength                                         float32
-	singleLineScalar                                 bool
+	singleLineScalar, percentLiteral                 bool
 }
 
 func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
@@ -484,7 +484,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	if !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && relay})
+	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (relay || mapping)})
 	if w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
