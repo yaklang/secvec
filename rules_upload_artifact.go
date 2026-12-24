@@ -288,7 +288,8 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// Multibyte / GBK quote truncation between executable extension and safe tail extension (e.g. x.asp%bf%27.jpg)
-	if noSpace && dot && (percent || m[2]|m[3] != 0) {
+	if noSpace && dot && (percent || m[2]|m[3] != 0) &&
+		(maskHas(m, '\'') || percent && maskHas(m, '2') && maskHas(m, '7')) {
 		for _, sep := range [...]string{"%bf%27", "%df%27", "%aa%27", "%bf'", "%df'", "\xbf'", "\xdf'"} {
 			if idx := seekToken(raw, sep); idx > 3 {
 				prefix, suffix := raw[:idx], raw[idx+len(sep):]
@@ -301,13 +302,42 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	// Whitespace/dot padding between executable extension and safe tail extension (e.g. x.phtml .jpg)
 	if dot && (!noSpace || percent) {
-		for _, sep := range [...]string{" .", "\t.", "%20.", "%09."} {
-			if sidx := seekToken(raw, sep); sidx > 3 {
+		win := raw
+		if !noSpace {
+			if ws := findFirstAny2(raw, ' ', '\t'); ws >= 0 {
+				k := ws
+				for k < len(raw) {
+					if raw[k] == ' ' || raw[k] == '\t' || raw[k] == '.' {
+						k++
+						continue
+					}
+					if k+3 <= len(raw) && (sliceHasPrefixASCII(raw[k:], "%20") || sliceHasPrefixASCII(raw[k:], "%09")) {
+						k += 3
+						continue
+					}
+					break
+				}
+				win = raw[:min(len(raw), k+4)]
+			}
+		}
+		for _, sep := range [...]struct {
+			tok string
+			ok  bool
+		}{
+			{" .", maskHas(m, ' ')},
+			{"\t.", maskHas(m, '\t')},
+			{"%20.", percent && maskHas(m, '2') && maskHas(m, '0')},
+			{"%09.", percent && maskHas(m, '0') && maskHas(m, '9')},
+		} {
+			if !sep.ok {
+				continue
+			}
+			if sidx := seekToken(win, sep.tok); sidx > 3 {
 				prefix, _ := trimTrailingUploadChars(raw[:sidx])
 				if len(prefix) == 0 {
 					prefix = raw[:sidx]
 				}
-				suffix := raw[sidx+len(sep):]
+				suffix := raw[sidx+len(sep.tok):]
 				if findByte(prefix, ' ') < 0 && findByte(prefix, '\t') < 0 && !hasToken(prefix, "://") {
 					if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && isSafePathStem(prefix[:d]) && isSafeTailExt(suffix) {
 						return scalarProof{ClassFileUpload, "trailing_dot_space_exec"}

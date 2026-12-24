@@ -333,7 +333,10 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			return cp, ragel.TrackDecoded
 		}
 	}
-	if !checkedPercent && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
+	if !checkedPercent && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes &&
+		!(proved != nil && plainURLLayer(raw, st) &&
+			st.RawByteMask[1]&0x07fffffe == 0 && !maskHas(&st.RawByteMask, '4') && !maskHas(&st.RawByteMask, '5') &&
+			!(maskHas(&st.NormByteMask, '{') && maskHas(&st.NormByteMask, '}')) && !maskHas(&st.NormByteMask, '\r')) {
 		if len(raw) <= 512 {
 			var smallBuf [512]byte
 			var mask [4]uint64
