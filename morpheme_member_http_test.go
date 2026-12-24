@@ -110,3 +110,32 @@ func TestMemberWriteProtectedReview(t *testing.T) {
 		t.Fatal("missing confirmed observation")
 	}
 }
+
+// The percent placeholder belongs to the scalar. A true transport
+// error or fields in different locations cannot supply that proof.
+func TestMemberPropertyList(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, e := DefaultHTTPDetector()
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, mode := range []string{"query", "form", "http", "json"} {
+		req, span := islandRequest(t, mode, palettePair)
+		out, sh, r, e := d.ShadowResultInto(req, cfg, nil, w, HTTPInputComplete)
+		if e != nil || !out.Alert || out.Incomplete || out.Review || out.Attribution.Source != HTTPAlertMorpheme || r.Family != ClassDeserialization || sh.WouldBlock() ||
+			r.Uncertainty&RequiresFieldContext == 0 || !r.Evidence.Localized || r.Evidence.Start < 0 || r.Evidence.End > len(req) || r.Evidence.End <= r.Evidence.Start || !bytes.Equal(req[r.Evidence.Start:r.Evidence.End], span) {
+			t.Errorf("mode %s alert=%v attribution=%s family=%s observed=%v err=%v", mode, out.Alert, out.Attribution.Source, r.Family, !sh.WouldBlock(), e)
+		}
+	}
+	parts := bytes.Split([]byte(palettePair), []byte("&"))
+	for _, request := range []string{
+		"GET /?a=" + url.QueryEscape(string(parts[0])) + "&b=" + url.QueryEscape(string(parts[1])) + " HTTP/1.1\r\nHost: example.test\r\n\r\n",
+		"GET / HTTP/1.1\r\nHost: example.test\r\nAccept: " + palettePair + "\r\n\r\n",
+		"GET /?a=" + url.QueryEscape(url.QueryEscape(palettePair)) + " HTTP/1.1\r\nHost: example.test\r\n\r\n",
+	} {
+		out, _, _, e := d.ShadowResultInto([]byte(request), cfg, nil, w, HTTPInputComplete)
+		if e != nil || out.Attribution.Source == HTTPAlertMorpheme {
+			t.Errorf("unexpected field ownership %#v %v", out.Attribution, e)
+		}
+	}
+}

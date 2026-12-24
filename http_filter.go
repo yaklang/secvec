@@ -333,7 +333,7 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 				// The source genre of a typed scalar describes its contents.
 				// Only its own complete declaration can explain a sole code
 				// vote. Preserve every independent syntax or policy finding.
-				typedSource = c.cues == 1 && c.relationDecision.family == ClassDeserialization &&
+				typedSource = c.cues == 1 && c.relationDecision.typedSource &&
 					c.relationAlert.Index == fIdx && c.relationAlert.Location == r.Regions.Fields[i].Location &&
 					slot.codeOrDocSuppressed && slot.verifiedCodeDoc && !slot.proseOrSearchSuppressed &&
 					cleanCandidateField && slot.verified == 0 && !verifiedSyntax

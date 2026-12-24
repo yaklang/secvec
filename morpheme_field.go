@@ -143,6 +143,22 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		if w.observeMappingLiteral(index, f, m, st, raw, x) {
 			return
 		}
+		// The placeholder itself must account for the percent character.
+		// Never let this alternative relax the general decoding policy.
+		if x == nil && c.evidence.Kind == 0 && w.budget.fold.original == nil && !m.markdown && !m.plainText &&
+			!st.HasFences && wholeScalarField(raw, f, m, st) && declaredRecord(f, m, st) &&
+			(m.container == httpJSON || (m.container == httpForm || f.loc == LocQuery) && m.invalidEscapes == 0) &&
+			propertyShape(st) && !literalPercentCandidate(f, m, st) {
+			value := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{layout: true})
+			if value.Status.HasOverflow() {
+				c.islandOverflow = true
+				return
+			}
+			if d := propertyDecision(value); d.recover && d.percentLiteral {
+				w.keepRelation(index, f.loc, d)
+			}
+			return
+		}
 		if c.evidence.Kind != 0 || w.budget.fold.original != nil || !literalPercentCandidate(f, m, st) || !wholeScalarField(raw, f, m, st) {
 			return
 		}
@@ -210,7 +226,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
 		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || relay || mapping || tagged, pair: linePair})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true

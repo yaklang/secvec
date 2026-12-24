@@ -16,5 +16,5 @@ func taggedCallableDecision(w *morpheme.Workspace) islandDecision {
 	if !ok || !d.TypeIs("js", "function") {
 		return islandDecision{}
 	}
-	return islandDecision{start: d.RawStart, end: d.RawEnd, decoded: d.View != morpheme.ViewRaw, family: ClassDeserialization, contextual: true, structural: true, recover: true}
+	return islandDecision{start: d.RawStart, end: d.RawEnd, decoded: d.View != morpheme.ViewRaw, family: ClassDeserialization, typedSource: true, contextual: true, structural: true, recover: true}
 }

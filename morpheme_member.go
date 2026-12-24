@@ -25,7 +25,7 @@ func sharedReceiver(path morpheme.MemberPath) bool {
 func memberWriteDecision(w *morpheme.Workspace) islandDecision {
 	hit, ok := w.MatchMemberWrite(sharedReceiver)
 	if !ok {
-		return islandDecision{}
+		return propertyDecision(w)
 	}
 	return islandDecision{family: ClassProtoPollution, start: hit.RawStart, end: hit.RawEnd,
 		decoded: hit.Transform != 0, structural: true, contextual: true, recover: true}
@@ -46,4 +46,25 @@ func memberPathTrack(t ragel.TrackTrimStats, mask [4]uint64, spaces int, wide, t
 	const widthLead = 1 << (0xef & 63) // UTF-8 lead for fullwidth punctuation
 	return mask[0]&(1<<'=') != 0 && (mask[0]&(1<<'.') != 0 || mask[1]&brackets == brackets || wide) ||
 		wide && (transformed || mask[3]&widthLead != 0)
+}
+
+// A dotted name alone (including a reflection API name) may be ordinary
+// documentation. Require different assignments below the same runtime
+// receiver. The existence of a server-side binder remains unknown.
+func propertyDecision(w *morpheme.Workspace) islandDecision {
+	p := w.CompleteLayout().CompletePropertyList()
+	if !(p.StartsWith("class", "classLoader") || p.StartsWith("class", "module", "classLoader") || p.StartsWith("class", "protectionDomain", "classLoader")) {
+		return islandDecision{}
+	}
+	lo, hi, view := p.Span()
+	return islandDecision{start: lo, end: hi, decoded: view != morpheme.ViewRaw, contextual: true, structural: true, recover: true, family: ClassDeserialization, percentLiteral: p.IsFormatted()}
+}
+
+func propertyShape(st *ragel.StreamStats) bool {
+	const bind = 1<<'.' | 1<<'='
+	const delim = 1<<'&' | 1<<';'
+	track := func(mask uint64) bool {
+		return mask&bind == bind && mask&delim != 0 && mask&(1<<' '|1<<'\r'|1<<'\n'|1<<'\t'|1<<'"'|1<<'\'') == 0
+	}
+	return st.BytesTotal <= 3*morpheme.MaxLayoutBytes && (track(st.RawByteMask[0]) || st.HasDecoded && track(st.NormByteMask[0]))
 }

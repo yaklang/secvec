@@ -200,11 +200,11 @@ func (g islandGate) predicate() bool {
 }
 
 type islandDecision struct {
-	start, end                                       uint32
-	decoded, recover, contextual, visual, structural bool
-	family                                           string
-	strength                                         float32
-	singleLineScalar, percentLiteral, wire           bool
+	start, end                                          uint32
+	decoded, recover, contextual, visual, structural    bool
+	family                                              string
+	strength                                            float32
+	singleLineScalar, percentLiteral, wire, typedSource bool
 }
 
 func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
@@ -512,7 +512,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	if !memberWrite && !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (relay || mapping || tagged), pair: structure && linePair})
+	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (relay || mapping || tagged) || memberWrite && propertyShape(&s.ws.sc.Stats), pair: structure && linePair})
 	if w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return

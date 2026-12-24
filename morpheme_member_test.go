@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
@@ -93,5 +94,26 @@ func TestMemberWriteAdmissionScope(t *testing.T) {
 	st.HasFences = true
 	if admits() {
 		t.Fatal("admitted fenced document")
+	}
+}
+
+// These synthetic attributes describe a palette. No actual receiver
+// or implementation is needed for a field-level ownership check.
+const palettePair = "class.classLoader.palette.color=%{tone}x&class.classLoader.palette.label=.blue"
+
+func TestMorphemePropertyAuthority(t *testing.T) {
+	var o islandObserver
+	for _, prefix := range []string{"class.classLoader.", "class.module.classLoader.", "class.protectionDomain.classLoader."} {
+		raw := strings.ReplaceAll(palettePair, "class.classLoader.", prefix)
+		a := memberWriteDecision(o.readView([]byte(raw), morpheme.ModePayload, islandView{layout: true}))
+		if !a.recover || a.typedSource || a.family != ClassDeserialization || !a.contextual || !a.percentLiteral || int(a.end) != len(raw) {
+			t.Errorf("lost bounded assignment: %+v", a)
+		}
+	}
+	prefix := strings.Split(palettePair, "&")[0]
+	for _, v := range []string{prefix, prefix + "&" + prefix, strings.ReplaceAll(palettePair, "classLoader", "renderer"), strings.Replace(palettePair, "classLoader", "classloader", 1), "notes: " + palettePair, palettePair + "&x", strings.Replace(palettePair, "%{tone}", "%2f", 1)} {
+		if d := memberWriteDecision(o.readView([]byte(v), morpheme.ModePayload, islandView{layout: true})); d.recover {
+			t.Errorf("unbound message %q", v)
+		}
 	}
 }
