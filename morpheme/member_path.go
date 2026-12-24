@@ -37,30 +37,10 @@ type MemberWrite struct {
 // be pure because it may run before the end of an assignment list. No
 // match escapes if a later component is incomplete or ambiguous.
 func (w *Workspace) MatchMemberWrite(accept func(MemberPath) bool) (MemberWrite, bool) {
-	if accept == nil || !w.finished || w.Status.IsIncomplete() || w.Status&StatusInvalidEncoding != 0 ||
-		w.curFieldID > 1 || w.cfg.HypothesisDecode {
+	if accept == nil {
 		return MemberWrite{}, false
 	}
-	ln := &w.lanes[0]
-	if w.DerivedChanged() {
-		allow := TransformUnicodeCompat
-		if w.cfg.DeclaredOnly {
-			switch w.cfg.Mode {
-			case ModeForm, ModeQuery:
-				allow |= TransformURLPercent | TransformFormPlus
-			case ModeJSON:
-				allow |= TransformJSONEscape
-			}
-		}
-		if w.derived.applied & ^allow != 0 || w.derived.pendingControl != 0 {
-			return MemberWrite{}, false
-		}
-		ln = &w.lanes[1]
-	}
-	if ln.fences.seen || w.curFieldID == 1 && ln.sealedEnd != w.rawPos {
-		return MemberWrite{}, false
-	}
-	a, g, s, ok := w.retainedField(ln)
+	a, g, s, ok := w.structuralField()
 	if !ok || len(a) < 5 {
 		return MemberWrite{}, false
 	}

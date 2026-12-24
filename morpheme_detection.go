@@ -60,7 +60,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 // together, never operation or field evidence. This permits predicates
 // that straddle a physical document cut.
 type islandGate struct {
-	mapping, binding, linePair, memberWrite, tagged, markup                         bool
+	mapping, binding, linePair, memberWrite, tagged, markup, relative               bool
 	edge, comparison, numeric, wide, deep, fenced, structured, clause               bool
 	interruption, projection, invocation, qualified, filter, indexed                bool
 	sourceDocument, sequence, method, transfer, dispatch, members, message, escaped bool
@@ -92,6 +92,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.dispatch = g.dispatch || mask&(1<<'#') != 0 && st.Spaces+st.NormSpaces >= 2 &&
 		mask&(1<<'\r'|1<<'\n') == 0 && st.RawMaxBracketNest == 0
 	g.markup = g.markup || qualifiedMarkupShape(st)
+	g.relative = g.relative || relativeShape(st)
 	// A typed callable must own both its tag and body on one field.
 	g.tagged = g.tagged || taggedShape(st.RawByteMask) || st.HasDecoded && taggedShape(st.NormByteMask)
 	g.method = g.method || memberCallShape(st.RawTrim, st.RawByteMask) ||
@@ -510,7 +511,8 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	memberWrite := gate.memberWrite && !gate.sourceDocument && !r.Alert && !r.Incomplete && r.Segments == 1 &&
 		(!r.Review || r.Source == PayloadFromContext && r.Prediction.IsAttack && !r.Prediction.AllowlistVetoed && !r.Evidence.Localized)
 	markup := gate.markup && !gate.sourceDocument && !r.Review && !r.Prediction.AllowlistVetoed && len(s.raw) <= morpheme.MaxLayoutBytes
-	structure := (markup || gate.members || gate.message || gate.escaped || mapping || binding || relay || tagged || linePair) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
+	relative := gate.relative && !gate.sourceDocument && !r.Review && !r.Prediction.AllowlistVetoed
+	structure := (relative || markup || gate.members || gate.message || gate.escaped || mapping || binding || relay || tagged || linePair) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
 	if !memberWrite && !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
@@ -600,6 +602,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		}
 		if tagged && !d.recover {
 			d = taggedCallableDecision(w)
+		}
+		if relative && !d.recover {
+			d = relativeDecision(w, 0)
 		}
 		if markup && !d.recover {
 			d = stylesheetReference(w)

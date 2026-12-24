@@ -225,12 +225,14 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.RawTrim.FirstByte == '%' && st.RawTrim.LastByte == '-' && len(raw) <= 3*morpheme.MaxTransferToken
 	mapping := gate.mapping && !pattern && wireBase == 0 && c.evidence.Kind == 0 && mappingInput(f, m, st)
 	binding := gate.binding && !pattern && !compact && !m.markdown && !m.conflict && m.layers <= 2 && wireBase == 0 && c.evidence.Kind == 0
+	relative := gate.relative && !pattern && c.evidence.Kind == 0 && !m.markdown && !m.plainText && !m.conflict && m.layers <= 1 &&
+		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
 	markup := gate.markup && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) &&
 		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
 	tagged := gate.tagged && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
-	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup
+	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup && !relative
 	if layoutOnly && !layout {
 		return
 	}
@@ -363,8 +365,15 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	if !d.recover && gate.indexed && !seen && !m.conflict && m.layers <= 1 && wireBase == 0 && !hypothesis {
 		d = assignmentDecision(x)
 	}
-	if memberWrite && !d.recover && !seen && !hypothesis && (w.budget.fold.original == nil || wireBase != 0) {
-		if a := memberWriteDecision(x); a.recover && int(a.end) <= len(raw) {
+	if (memberWrite || relative) && !d.recover && !seen && !hypothesis && (w.budget.fold.original == nil || wireBase != 0) {
+		var a islandDecision
+		if memberWrite {
+			a = memberWriteDecision(x)
+		}
+		if relative && !a.recover {
+			a = relativeDecision(x, 0)
+		}
+		if a.recover && int(a.end) <= len(raw) {
 			if wireBase != 0 {
 				a.start, a.end = a.start+uint32(wireBase), a.end+uint32(wireBase)
 				a.wire, a.decoded = true, true

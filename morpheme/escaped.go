@@ -10,6 +10,9 @@ type EscapedOperand struct {
 	RawStart, RawEnd uint32
 	Transform        TransformMask
 	Nested           bool
+	// SeparatorTransform retains the source of separators that would
+	// otherwise be indistinguishable after the operand reduction.
+	SeparatorTransform TransformMask
 }
 
 // The observer follows one transport view, including the shared prefix
@@ -21,6 +24,7 @@ type operandObserver struct {
 	data                [MaxTransferToken]byte
 	start, end          uint32
 	n                   uint16
+	separators          TransformMask
 	closed, bad, nested bool
 	whole, extraEqual   bool
 }
@@ -73,6 +77,9 @@ func (o *operandObserver) emit(ev runeEvent) {
 		ev.transform & ^(TransformURLPercent|TransformFormPlus|TransformUnicodeCompat) != 0 {
 		o.bad = true
 		return
+	}
+	if ev.r == '/' || ev.r == '\\' {
+		o.separators |= ev.transform
 	}
 	o.nested = o.nested || ev.r == '%'
 	n := utf8.RuneLen(ev.r)
@@ -180,7 +187,7 @@ func (w *Workspace) EscapedSection() (LineRecord, EscapedOperand, bool) {
 	if !ok {
 		return LineRecord{}, EscapedOperand{}, false
 	}
-	return r, EscapedOperand{Bytes: o.data[:o.n:o.n], RawStart: o.start, RawEnd: o.end, Transform: o.decoder.applied, Nested: o.nested}, true
+	return r, EscapedOperand{Bytes: o.data[:o.n:o.n], RawStart: o.start, RawEnd: o.end, Transform: o.decoder.applied, Nested: o.nested, SeparatorTransform: o.separators}, true
 }
 
 // EscapedBinding is a compact path and one named operand. Head and Key

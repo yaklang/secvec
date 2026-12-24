@@ -441,6 +441,15 @@ func (trace *familyTrace) requestRelation(w *morpheme.Workspace) islandDecision 
 	cfg.DeclaredOnly = true
 	cfg.EnableDerivedView = v.Nested
 	w.Scan(reduced[:n], cfg)
+	// A complete request can supply one declared, reduced query
+	// operand. The outer coordinates and the separator transform
+	// must both belong to that value. Never use a second hypothesis.
+	if !v.Nested && v.SeparatorTransform&morpheme.TransformUnicodeCompat != 0 {
+		if d := relativeDecision(w, v.SeparatorTransform); d.recover {
+			d.start, d.end = v.RawStart, v.RawEnd
+			return d
+		}
+	}
 	if v.Nested && !w.DerivedChanged() {
 		return islandDecision{}
 	}
