@@ -1488,6 +1488,7 @@ func summaryStreamOptions(eng *payloadRulesEngine, n int) ragel.StreamOptions {
 		RoleLUT:               &syntaxRoleLUT,
 		EnableWindowEntropy:   true,
 		EnableSketch12:        true,
+		EnableMorpheme:        true,
 		SkipSubMachines:       skipSubs,
 		SkipLegacyMaterialize: true,
 	}

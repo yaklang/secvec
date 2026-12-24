@@ -198,6 +198,7 @@ func (projection payloadProjection) batch(inputs [][]byte, profile SensitivityPr
 			RoleLUT:               &syntaxRoleLUT,
 			EnableWindowEntropy:   true,
 			EnableSketch12:        true,
+			EnableMorpheme:        true,
 			SkipSubMachines:       skipSubs,
 			SkipLegacyMaterialize: true,
 		}
@@ -633,6 +634,7 @@ func (projection payloadProjection) projectScannedSegment(
 			RoleLUT:               &syntaxRoleLUT,
 			EnableWindowEntropy:   true,
 			EnableSketch12:        true,
+			EnableMorpheme:        true,
 			SkipSubMachines:       needleSkip,
 			SkipLegacyMaterialize: true,
 		}, ws.sc)

@@ -559,7 +559,7 @@ func (w *HTTPRegionWorkspace) scan() error {
 		EnableSyntaxWindow:    w.collectWindows,
 		EnableInlineDecode:    true, MaxDecodeBytes: w.decodeLimit(), EnableBase64Peek: true,
 		CollectMorphology: true, RoleLUT: &syntaxRoleLUT, EnableWindowEntropy: true,
-		EnableSketch12: true, SkipLegacyMaterialize: true,
+		EnableSketch12: true, EnableMorpheme: true, SkipLegacyMaterialize: true,
 		SkipSubMachines: (uint64(1) << e.subs.regexDef) | (uint64(1) << e.subs.configLog),
 	}
 	// The shared budget was applied during framing, before growing storage.

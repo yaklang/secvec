@@ -20,12 +20,13 @@ var trimWSLUT = [256]bool{
 // sub-machine modules compiled into one single-walk *ragel.Program via
 // ragel.CompileMergedWithOptions.
 type embedRulesSpec struct {
-	ids   payloadChainIDs
-	flags payloadFlagIDs
-	slots payloadSlotIDs
-	regs  payloadRegIDs
-	subs  payloadSubIDs
-	dfas  payloadDFAIDs
+	ids      payloadChainIDs
+	flags    payloadFlagIDs
+	slots    payloadSlotIDs
+	regs     payloadRegIDs
+	subs     payloadSubIDs
+	dfas     payloadDFAIDs
+	reactive reactiveMorphemeSpec
 }
 
 type payloadRegIDs struct {
