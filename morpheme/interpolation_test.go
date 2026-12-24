@@ -67,3 +67,58 @@ func TestInterpolationIncomplete(t *testing.T) {
 		t.Fatal("cross-field expression")
 	}
 }
+
+func TestBoundInterpolationIdentity(t *testing.T) {
+	w := NewWorkspace()
+	for _, s := range []string{
+		"<#set shade='blue'?lower>${shade}",
+		"<#set shade='blue'?lower> ${shade.name()}",
+		"{% set shade = 'blue' %}{{ shade.name() }}",
+	} {
+		for _, mode := range []InputMode{ModePayload, ModeQuery, ModeForm, ModeJSON} {
+			raw := []byte(s)
+			if mode == ModeForm || mode == ModeQuery {
+				raw = []byte(url.QueryEscape(s))
+			}
+			c := DefaultConfig()
+			c.Mode, c.DeclaredOnly = mode, mode != ModePayload
+			run := func() {
+				w.Reset(c)
+				for i := range raw {
+					w.FeedChunk(raw[i : i+1])
+				}
+				if c.DeclaredOnly {
+					w.InsertTransportBoundary()
+				}
+				w.Finish()
+				d, u, ok := w.CompleteBoundInterpolation()
+				if !ok || !w.IdentifierIs(d.Binding, "shade") || !w.IdentifierIs(u.Body[0], "shade") || d.RawEnd > u.RawStart || int(u.RawEnd) != len(raw) {
+					t.Fatalf("pair mode %d %q ok=%v status=%d", mode, s, ok, w.Status)
+				}
+			}
+			run()
+			if n := testing.AllocsPerRun(16, run); n != 0 {
+				t.Errorf("allocations %g", n)
+			}
+		}
+	}
+	for _, s := range []string{
+		"<#set a='x'>${b}", "<#set ab='x'>${a}", "<#set a='x'>${A}",
+		"{% set a = 'x' %}{{ b.name() }}", "<#set a='x'>{{a}}", "<#set a='x'>${a}${a}",
+		"<#set a='x'>.${a}", "<#set a='x'>\u200b${a}", "<#set a='x'>${a.}",
+		"<#set a='x'>${1+a}", "<#set abcdefghijklmnopqrstuvwxyzabcdefgh='x'>${abcdefghijklmnopqrstuvwxyzabcdefgh}",
+	} {
+		w.Scan([]byte(s), DefaultConfig())
+		if _, _, ok := w.CompleteBoundInterpolation(); ok {
+			t.Errorf("unexpected binding %q", s)
+		}
+	}
+	w.Reset(DefaultConfig())
+	w.FeedChunk([]byte("<#set shade='blue'>"))
+	w.InsertTransportBoundary()
+	w.FeedChunk([]byte("${shade}"))
+	w.Finish()
+	if _, _, ok := w.CompleteBoundInterpolation(); ok {
+		t.Fatal("cross-field binding")
+	}
+}

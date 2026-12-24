@@ -9,6 +9,7 @@ const (
 	SigilBraceExpression
 	PercentAngleExpression
 	AssignedAngleExpression
+	AssignedBraceExpression
 )
 
 // Interpolation is a bounded summary of one complete expression. Postfix
@@ -58,6 +59,10 @@ func (p *Interpolation) delimit(a []Atom) bool {
 		a[2].IsIdentifierLike() && joined(2) && a[3].IsIdentifierLike() && !joined(3) &&
 		a[4].Op == OpEq && width(4) == 1 && a[n-1].Op == OpGt:
 		p.Form, left, p.Head, p.Binding = AssignedAngleExpression, 5, a[2], a[3]
+	case n >= 8 && a[0].Roles&RoleBraceOpen != 0 && width(0) == 1 && a[1].Op == OpMod && joined(1) &&
+		a[2].IsIdentifierLike() && a[3].IsIdentifierLike() && !joined(3) && a[4].Op == OpEq && width(4) == 1 &&
+		a[n-2].Op == OpMod && a[n-1].Roles&RoleBraceClose != 0 && width(n-1) == 1 && joined(n-1):
+		p.Form, left, right, p.Head, p.Binding = AssignedBraceExpression, 5, n-2, a[2], a[3]
 	default:
 		return false
 	}
@@ -76,9 +81,16 @@ func (p *Interpolation) delimit(a []Atom) bool {
 // CompleteInterpolation works solely on one retained field. It rejects
 // prose, sibling roots, missing values and incomplete transport evidence.
 func (w *Workspace) CompleteInterpolation() (Interpolation, bool) {
-	var p Interpolation
 	a, g, _, ok := w.structuralField()
-	if !ok || len(a) < 3 || !p.delimit(a) {
+	if !ok {
+		return Interpolation{}, false
+	}
+	return w.interpolationRange(a, g)
+}
+
+func (w *Workspace) interpolationRange(a []Atom, g []BoundaryEvidence) (Interpolation, bool) {
+	var p Interpolation
+	if len(a) < 3 || !p.delimit(a) {
 		return Interpolation{}, false
 	}
 	const damaged = BoundHTTPField | BoundDocRegion | BoundControlChar | BoundUnparseable | BoundTruncation | BoundUnicodeSeparator
@@ -87,7 +99,7 @@ func (w *Workspace) CompleteInterpolation() (Interpolation, bool) {
 		t := &a[i]
 		if t.FieldID != 0 || t.Flags&(AtomFlagComplete|incomplete) != AtomFlagComplete || g[i].BlocksReduction() || g[i].KindMask&damaged != 0 ||
 			g[i].KindMask&BoundCommentCandidate != 0 && t.Kind != AtomCommentBoundary ||
-			i > 0 && t.ViewStart != a[i-1].ViewEnd && g[i].KindMask&BoundWhitespace == 0 {
+			i > 0 && t.ViewStart != a[i-1].ViewEnd && g[i].KindMask&(BoundWhitespace|BoundWhitespaceRun) == 0 {
 			return Interpolation{}, false
 		}
 		if t.IsIdentifierLike() {
@@ -101,6 +113,44 @@ func (w *Workspace) CompleteInterpolation() (Interpolation, bool) {
 	}
 	p.RawStart, p.RawEnd, p.View = a[0].RawStart, a[len(a)-1].RawEnd, a[0].View
 	return p, true
+}
+
+// CompleteBoundInterpolation recognizes a declaration followed by a
+// single output expression rooted at the declared symbol. Adjacent
+// expressions on their own are insufficient. Both proofs must retain
+// exact symbol bytes on the same lane and field.
+func (w *Workspace) CompleteBoundInterpolation() (decl, use Interpolation, ok bool) {
+	a, g, _, good := w.structuralField()
+	if !good || len(a) < 10 || a[len(a)-1].Roles&RoleBraceClose == 0 {
+		return
+	}
+	var from, to InterpolationForm
+	switch {
+	case a[0].Op == OpLt && a[1].Kind == AtomCommentBoundary:
+		from, to = AssignedAngleExpression, SigilBraceExpression
+	case a[0].Roles&RoleBraceOpen != 0 && a[1].Op == OpMod:
+		from, to = AssignedBraceExpression, DoubleBraceExpression
+	default:
+		return
+	}
+	for i := 7; i+2 < len(a); i++ {
+		if a[i].Roles&(RoleTemplateDelim|RoleBraceOpen) != RoleTemplateDelim|RoleBraceOpen {
+			continue
+		}
+		if a[i].ViewStart != a[i-1].ViewEnd && g[i].KindMask&(BoundWhitespace|BoundWhitespaceRun) == 0 {
+			return
+		}
+		d, valid := w.interpolationRange(a[:i], g[:i])
+		if !valid || d.Form != from {
+			return
+		}
+		u, valid := w.interpolationRange(a[i:], g[i:])
+		if !valid || u.Form != to || !u.Body[0].IsIdentifierLike() || !w.SameIdentifier(d.Binding, u.Body[0]) {
+			return
+		}
+		return d, u, true
+	}
+	return
 }
 
 // Each opening consumes one bounded frame. A call may have no

@@ -18,7 +18,8 @@ func interpolationShape(st *ragel.StreamStats) bool {
 		case '{', '$', '#', '%':
 			return m[1]&braces == braces && t.LastByte == '}' && m[0]&(1<<':') == 0
 		case '<':
-			return t.LastByte == '>' && m[0]&angles == angles && (m[0]&(1<<'#'|1<<'%') != 0 || st.HighBytes+st.NormHighBytes >= 3)
+			return (t.LastByte == '>' || t.LastByte == '}' && m[1]&braces == braces && m[0]&(1<<'$') != 0) &&
+				m[0]&angles == angles && (m[0]&(1<<'#'|1<<'%') != 0 || st.HighBytes+st.NormHighBytes >= 3)
 		}
 		return false
 	}
@@ -62,9 +63,54 @@ func activeInterpolation(w *morpheme.Workspace, p morpheme.Interpolation) bool {
 	return !p.Statement && p.Calls > 1 && p.Members > 0 && p.Literals > 0
 }
 
+// A literal must flow through a dynamic operator, not just a display
+// formatter. Only trust the exact def-use edge from this field. Project
+// the active expression, but preserve both ends of the proof.
+func boundInterpolation(w *morpheme.Workspace) (morpheme.Interpolation, bool) {
+	p, use, ok := w.CompleteBoundInterpolation()
+	if !ok || len(p.Body) == 0 || p.Body[0].Kind != morpheme.AtomStringLiteralCandidate ||
+		p.Body[0].ViewEnd-p.Body[0].ViewStart <= 2 {
+		return morpheme.Interpolation{}, false
+	}
+	switch p.Form {
+	case morpheme.AssignedAngleExpression:
+		if !w.IdentifierIs(p.Head, "assign") || p.Filters != 1 {
+			return morpheme.Interpolation{}, false
+		}
+		compute := len(p.Body) == 3 && activeInterpolation(w, p)
+		construct := len(p.Body) == 5 && w.IdentifierIs(p.Body[2], "new") && p.Calls == 1 &&
+			use.Calls == 1 && use.Literals == 1 && use.Members == 0 && use.Body[1].Roles&morpheme.RoleParenOpen != 0
+		if !compute && !construct {
+			return morpheme.Interpolation{}, false
+		}
+		p.RawEnd = use.RawEnd
+		return p, true
+	case morpheme.AssignedBraceExpression:
+		if !w.IdentifierIs(p.Head, "set") || len(p.Body) != 1 || use.Calls != 1 || use.Members != 1 ||
+			len(use.Body) != 5 || use.Body[1].Op != morpheme.OpDot || !w.IdentifierIs(use.Body[2], "execute") {
+			return morpheme.Interpolation{}, false
+		}
+		// Require one verified literal name. No further percent
+		// sequences can hide in its quoted contents.
+		_, _, words, exact := w.CompleteSymbolicField()
+		if !exact || len(words) != 1 || !words[0].IsName() || words[0].RawStart != p.Body[0].RawStart {
+			return morpheme.Interpolation{}, false
+		}
+		use.RawStart = p.RawStart
+		return use, true
+	}
+	return morpheme.Interpolation{}, false
+}
+
 func (trace *familyTrace) interpolationDecision(w *morpheme.Workspace) islandDecision {
 	p, ok := w.CompleteInterpolation()
-	if !ok || !activeInterpolation(w, p) {
+	bound := !ok
+	if bound {
+		p, ok = boundInterpolation(w)
+	} else {
+		ok = activeInterpolation(w, p)
+	}
+	if !ok {
 		return islandDecision{}
 	}
 	x := expressionFeatures(p)
@@ -72,5 +118,6 @@ func (trace *familyTrace) interpolationDecision(w *morpheme.Workspace) islandDec
 	if label != ClassSSTI || score <= .5 {
 		return islandDecision{}
 	}
-	return islandDecision{start: p.RawStart, end: p.RawEnd, decoded: p.View != morpheme.ViewRaw, contextual: true, structural: true, recover: true, family: label, strength: score}
+	return islandDecision{start: p.RawStart, end: p.RawEnd, decoded: p.View != morpheme.ViewRaw, contextual: true, structural: true, recover: true,
+		percentLiteral: bound && p.Form == morpheme.DoubleBraceExpression, family: label, strength: score}
 }

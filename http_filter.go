@@ -167,6 +167,9 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 		w.values.basis = HTTPBasisUnknown
 	}
 	if screen && err == nil {
+		if out.Resolution == HTTPResolvedTemplate {
+			w.confirmTemplateBinding(&out)
+		}
 		c.finishIslands(&out, w.views.fields)
 	}
 	return out, err

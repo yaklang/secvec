@@ -29,7 +29,7 @@ func (m *httpFieldMeta) keepIsland(d islandDecision) {
 	}
 	for i := range islandWeights {
 		if islandWeights[i].Label == d.family {
-			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded, wire: d.wire, contextual: d.contextual}
+			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded, wire: d.wire, contextual: d.contextual, percentLiteral: d.percentLiteral}
 			return
 		}
 	}
@@ -155,7 +155,8 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	pattern := m.residual || m.invalidEscapes != 0
 	if pattern {
-		if w.observeMappingLiteral(index, f, m, st, raw, x) {
+		if w.observeMappingLiteral(index, f, m, st, raw, x) ||
+			w.observeLiteralInterpolation(index, f, m, st, raw, x) {
 			return
 		}
 		// The placeholder itself must account for the percent character.
