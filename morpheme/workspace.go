@@ -400,11 +400,19 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 
 		// 2. Simultaneous Incremental Derived View Lane (active only once forked!)
 		if w.lanes[1].active {
-			w.derived.feedByte(b, pos, func(ev runeEvent) {
+			d := &w.derived
+			if b >= ' ' && b < 0x7f && b != '%' && b != '\\' && b != '&' && b != '+' && d.isPassthroughIdle() &&
+				(d.drv.maxBytes == 0 || d.drv.outBytes < d.drv.maxBytes) {
+				d.drv.outBytes++
 				w.Ledger.DerivedBytesDecoded++
-				w.feedInput(&w.lanes[1].lexer, ev)
-			})
-			if w.derived.drv.overflowed {
+				w.feedInput(&w.lanes[1].lexer, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+			} else {
+				d.feedByte(b, pos, func(ev runeEvent) {
+					w.Ledger.DerivedBytesDecoded++
+					w.feedInput(&w.lanes[1].lexer, ev)
+				})
+			}
+			if d.drv.overflowed {
 				w.Status |= StatusOverflowViews | StatusPartial
 				w.lanes[1].active = false
 			}

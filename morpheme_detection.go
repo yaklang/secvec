@@ -109,10 +109,14 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 		quotedOperandShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && quotedOperandShape(st.NormTrim, st.NormByteMask)
 	const statement = 1<<';' | 1<<'(' | 1<<')'
 	g.invocation = g.invocation || mask&statement == statement && mask&(1<<'\''|1<<'"') != 0
-	// A closed juxtaposition has an operand separator and at least one
-	// qualification dot. No full input strings are inspected here.
-	g.qualified = g.qualified || mask&(1<<'.') != 0 && (st.Spaces+st.NormSpaces > 0 || mask&(1<<'+'|1<<'\t') != 0) &&
-		mask&(1<<'<'|1<<'>'|1<<'='|1<<';'|1<<'('|1<<')'|1<<'"'|1<<'\'') == 0
+	// Check the endpoints on the same track as the qualification dot.
+	// Independent evidence for a local predicate never needs this gate.
+	if !g.qualified && mask&(1<<'.') != 0 && (st.Spaces+st.NormSpaces > 0 || mask&(1<<'+'|1<<'\t') != 0) &&
+		mask&(1<<'<'|1<<'>'|1<<'='|1<<';'|1<<'('|1<<')'|1<<'"'|1<<'\'') == 0 {
+		g.qualified = st.HighBytes != 0 || st.NormHighBytes != 0 || st.HexUniEsc != 0 ||
+			qualifiedTrack(st.RawTrim, st.RawByteMask[0]) ||
+			st.HasDecoded && qualifiedTrack(st.NormTrim, st.NormByteMask[0])
+	}
 	g.numeric = g.numeric || st.Digits+st.NormDigits > 0
 	// A word operator with two explicit block separators can be
 	// percent-encoded before its payload track is materialized.
@@ -195,6 +199,19 @@ func attachedShape(t ragel.TrackTrimStats, mask [4]uint64) bool {
 	}
 	const expansion = 1<<'$' | 1<<'(' | 1<<')'
 	return t.LastByte == ')' && mask[0]&expansion == expansion || t.LastByte == '`'
+}
+
+// EffectiveWordApplication consumes one entire view from an identifier
+// through the last term. A terminal dot can belong to a path, but never
+// to a bare qualified name. Preserve unusual encodings for the reducer.
+func qualifiedTrack(t ragel.TrackTrimStats, mask uint64) bool {
+	if mask&(1<<'.') == 0 || mask&(1<<'\r'|1<<'\n') != 0 || t.LeadWS != 0 || t.TrailWS != 0 {
+		return false
+	}
+	if !isASCIIAlphaByte(t.FirstByte) && t.FirstByte != '%' && t.FirstByte != '\\' && t.FirstByte != '&' {
+		return false
+	}
+	return t.LastByte != '.' || mask&(1<<'/'|1<<'%') != 0
 }
 
 func (g islandGate) predicate() bool {

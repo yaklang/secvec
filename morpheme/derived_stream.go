@@ -35,6 +35,14 @@ func (dd *derivedDecoder) hypMask() TransformMask {
 	return 0
 }
 
+// Plain ASCII may bypass the decoding state machine only between complete
+// escapes. The next byte can still finish a presentation control sequence
+// or inherit a suppressed separator from the previous chunk.
+func (dd *derivedDecoder) isPassthroughIdle() bool {
+	return dd.drv.state == drvNormal && !dd.drv.overflowed && dd.u8.bufLen == 0 &&
+		dd.pct.n == 0 && dd.pendingControl == 0 && dd.presentationN == 0
+}
+
 // feedByte consumes one raw byte at rawPos in O(1) time and emits zero or more derived runeEvents.
 func (dd *derivedDecoder) feedByte(b byte, rawPos uint32, emit func(runeEvent)) {
 	if dd.drv.overflowed {

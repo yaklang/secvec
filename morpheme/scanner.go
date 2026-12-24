@@ -376,6 +376,17 @@ func isIdentContRune(r rune) bool {
 
 // feedRune advances the single-pass lane lexer by one runeEvent.
 func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
+	// Feed observers before taking this path. Controls, mixed CJK
+	// boundaries and decoded transforms require the normal reducer.
+	if l.mode == lexIdent && ev.transform == 0 && uint32(ev.r) < utf8.RuneSelf &&
+		l.tokViewEnd == l.viewPos && l.tokScripts&(ScriptHanCJK|ScriptKanaHangul) == 0 &&
+		(isASCIIAlpha(ev.r) || isASCIIDigit(ev.r) || ev.r == '_') && ev.validUTF8 {
+		l.viewPos++
+		l.tokViewEnd = l.viewPos
+		l.tokRawEnd = ev.rawEnd
+		l.appendIdentASCII(byte(ev.r))
+		return
+	}
 	if l.mode == lexFence && w.continueFence(l, ev) {
 		return
 	}

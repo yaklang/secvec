@@ -22,6 +22,14 @@ func transferShape(st *ragel.StreamStats) bool {
 		lo & ^digits == 0 && hi != 0 && hi & ^hexLetters == 0 {
 		return true
 	}
+	// A literal percent cannot be part of the encoded alphabet. If the
+	// complete single URL layer contains a dot or a space, neither text
+	// transfer can accept it. A decoded plus can be a literal, so leave
+	// plus ambiguity and nested transformations to the original reducer.
+	if lo&(1<<'%') != 0 && st.HasDecoded && st.URLEncBytes != 0 && st.NestedLayers <= 1 &&
+		!st.QueryPlusDecoded && st.NormByteMask[0]&(1<<'.'|1<<' ') != 0 {
+		return false
+	}
 	return n >= 8 && n <= 3*morpheme.MaxTransferToken && st.HighBytes == 0 &&
 		(n%4 == 0 && n <= morpheme.MaxTransferToken || lo&(1<<'%') != 0) &&
 		lo & ^allowed == 0 && hi & ^(upper|lower) == 0 && hi&upper != 0 && hi&lower != 0

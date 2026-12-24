@@ -1048,3 +1048,56 @@ func TestMorphemeScalarAuthorityPayload(t *testing.T) {
 		}
 	}
 }
+
+func TestMorphemeWholeFieldAdmission(t *testing.T) {
+	for _, tc := range []struct {
+		value       string
+		lead, trail int
+		want        bool
+	}{
+		{"read the latest report.", 0, 0, false},
+		{"Read about news.test today. ", 0, 1, false},
+		{"first line\nnews.test", 0, 0, false},
+		{" view news.test", 1, 0, false},
+		{"view news.test", 0, 0, true},
+		{"view https://news.test/docs/.", 0, 0, true},
+	} {
+		v := strings.TrimSpace(tc.value)
+		st := ragel.StreamStats{
+			RawByteMask: ragel.BuildByteSetMask(tc.value),
+			RawTrim: ragel.TrackTrimStats{
+				FirstByte: v[0], LastByte: v[len(v)-1], LeadWS: tc.lead, TrailWS: tc.trail,
+			},
+			Spaces: strings.Count(tc.value, " "),
+		}
+		var g islandGate
+		g.observe(&st)
+		if g.qualified != tc.want {
+			t.Errorf("whole field %q admitted=%t", tc.value, g.qualified)
+		}
+	}
+}
+
+func TestMorphemeTransferAdmissionUsesDeclaredView(t *testing.T) {
+	st := ragel.StreamStats{BytesTotal: 16, RawByteMask: ragel.BuildByteSetMask("ABcdEFgh%20abCDE"), HasDecoded: true, URLEncBytes: 1}
+	for _, c := range []byte{' ', '.'} {
+		st.NormByteMask = ragel.BuildByteSetMask("ABcdEFgh" + string(c) + "abCDE")
+		if transferShape(&st) {
+			t.Errorf("accepted %q in declared token", c)
+		}
+		st.QueryPlusDecoded = true
+		if !transferShape(&st) {
+			t.Error("lost ambiguous plus")
+		}
+		st.QueryPlusDecoded = false
+		st.NestedLayers = 2
+		if !transferShape(&st) {
+			t.Error("lost nested spelling")
+		}
+		st.NestedLayers = 0
+	}
+	st.NormByteMask = ragel.BuildByteSetMask("ABcdEFgh+abCDE")
+	if !transferShape(&st) {
+		t.Error("lost valid transfer alphabet")
+	}
+}
