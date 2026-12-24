@@ -511,7 +511,14 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	// used a width-folded spelling. Never apply that exception to other productions.
 	memberWrite := gate.memberWrite && !gate.sourceDocument && !r.Alert && !r.Incomplete && r.Segments == 1 &&
 		(!r.Review || r.Source == PayloadFromContext && r.Prediction.IsAttack && !r.Prediction.AllowlistVetoed && !r.Evidence.Localized)
-	interpolation := gate.interpolation && !gate.sourceDocument && !r.Alert && !r.Review && !r.Incomplete && !r.Prediction.AllowlistVetoed && r.Segments == 1
+	// Every plain application admitted by activeInterpolation or a
+	// binding requires a literal. Do not invoke an unrelated bounded
+	// reducer for unquoted display expressions. An actual overflow
+	// below still makes the result incomplete and requires review.
+	st := &s.ws.sc.Stats
+	hasLiteral := st.RawByteMask[0]&(1<<'\''|1<<'"') != 0 || st.RawByteMask[1]&(1<<('`'-64)) != 0
+	interpolation := gate.interpolation && (gate.wide || hasLiteral) && !gate.sourceDocument &&
+		!r.Alert && !r.Review && !r.Incomplete && !r.Prediction.AllowlistVetoed && r.Segments == 1
 	markup := gate.markup && !gate.sourceDocument && !r.Review && !r.Prediction.AllowlistVetoed && len(s.raw) <= morpheme.MaxLayoutBytes
 	relative := gate.relative && !gate.sourceDocument && !r.Review && !r.Prediction.AllowlistVetoed
 	structure := (relative || markup || gate.members || gate.message || gate.escaped || mapping || binding || relay || tagged || linePair) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0

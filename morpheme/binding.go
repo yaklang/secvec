@@ -199,6 +199,27 @@ func (ln *laneState) prepareShift(node *exprStackNode) {
 			s.foldRecordPath(node)
 		}
 	case stkOperand:
+		// A leading .name in a parenthesized expression has no left
+		// operand. Retain it as one opaque selector. Leaving an unfillable
+		// binary operator per selector consumes the bounded stack even
+		// when nesting is shallow. Keep an explicit prefix operator.
+		if prev.itemKind == stkOperator && prev.op == OpDot && d >= 2 &&
+			node.atomKind != AtomNone && node.roles&RoleIdentifier != 0 && node.compKind == CompNone &&
+			prev.rawEnd == node.rawStart && prev.fieldID == node.fieldID && prev.scopeID == node.scopeID {
+			i := d - 2
+			if i > 0 && s.stack[i].itemKind == stkOperator && s.stack[i].roles&RoleLogicalOp != 0 &&
+				prev.before&(BoundWhitespace|BoundWhitespaceRun) != 0 {
+				i--
+			}
+			if s.stack[i].itemKind == stkOpenDelim && s.stack[i].roles&RoleParenOpen != 0 {
+				node.rawStart, node.before = prev.rawStart, prev.before
+				node.val = AbstractValue{Kind: absUnknown, Truth: TruthUnknown, FieldID: node.fieldID, View: ln.lexer.view, ScopeID: node.scopeID}
+				node.decoded, node.inFence = node.decoded || prev.decoded, node.inFence || prev.inFence
+				node.lowConf = true
+				s.depth--
+				return
+			}
+		}
 		// A pair of dots or a dot after a parameter separator has
 		// no selector owner. Defer the choice until a value rules
 		// out a relative path segment. Do not absorb a lone dot

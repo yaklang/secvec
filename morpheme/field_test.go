@@ -565,3 +565,45 @@ func TestQualifiedWordOperatorsStayLocal(t *testing.T) {
 		}
 	}
 }
+
+func TestLeadingSelectorKeepsOnlyItsOwnOperand(t *testing.T) {
+	w := NewWorkspace()
+	for _, s := range []string{
+		"{{title " + strings.Repeat("(or .X.Y (index $.X) ", 4) + ".Page" + strings.Repeat(")", 4) + "}}",
+		"(.blue)=(.blue)", "(or .entry)=(or .entry)", "(.green.name)=(.green.name)",
+	} {
+		for _, chunk := range []int{1, 7, len(s)} {
+			w.Reset(DefaultConfig())
+			raw := []byte(s)
+			for len(raw) > 0 {
+				n := min(len(raw), chunk)
+				w.FeedChunk(raw[:n])
+				raw = raw[n:]
+			}
+			w.Finish()
+			if w.Status.IsIncomplete() || w.Ledger.StackOverflows != 0 {
+				t.Fatalf("unbound selector consumed operator stack: %v depth %d", w.Status, w.Ledger.PeakStackDepth)
+			}
+			for _, v := range w.EffectiveComposites() {
+				if v.Truth == TruthConstantTrue || v.Truth == TruthConstantFalse {
+					t.Fatalf("unknown selector exported a constant: %+v", v)
+				}
+			}
+		}
+	}
+	// Dot pairs, fractional numbers and explicit member owners are
+	// handled by their own productions.
+	w.Scan([]byte("(.5+.5)=1"), DefaultConfig())
+	if c := w.EffectiveComposites(); len(c) == 0 || c[len(c)-1].Truth != TruthConstantTrue {
+		t.Fatal("lost fractional expression")
+	}
+	w.Scan([]byte("(palette.blue)"), DefaultConfig())
+	if c := w.EffectiveComposites(); len(c) < 2 || c[0].Kind != CompMemberAccess || c[0].RawStart != 1 || c[0].RawEnd != 13 {
+		t.Fatalf("lost owner: %+v", c)
+	}
+	n := MaxExprStackDepth + 1
+	w.Scan([]byte(strings.Repeat("(", n)+".name"+strings.Repeat(")", n)), DefaultConfig())
+	if w.Status&StatusOverflowDepth == 0 || !w.Status.IsIncomplete() {
+		t.Fatal("real depth limit ignored")
+	}
+}

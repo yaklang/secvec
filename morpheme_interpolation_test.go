@@ -2,6 +2,7 @@ package secvec
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/yaklang/secvec/morpheme"
@@ -51,5 +52,23 @@ func TestMorphemeBoundInterpolationWitness(t *testing.T) {
 		if !d.recover || d.family != ClassSSTI || !d.contextual || d.start != 0 || int(d.end) != len(s) {
 			t.Errorf("lost use of %q: %+v", s, d)
 		}
+	}
+}
+
+func TestInterpolationAdmissionAndOverflow(t *testing.T) {
+	model, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	display := "{{title " + strings.Repeat("(or .A.B (index $.C) ", 4) + ".Label" + strings.Repeat(")", 4) + "}}"
+	r, err := model.DetectPayloadResult([]byte(display), PayloadResultOptions{})
+	if err != nil || r.Review || r.Alert || !r.Coverage.Complete {
+		t.Fatalf("display coverage %v %+v", err, r.Coverage)
+	}
+	n := morpheme.MaxExprStackDepth + 2
+	deep := "{{ " + strings.Repeat("item(", n) + "'blue'" + strings.Repeat(")", n) + " }}"
+	r, err = model.DetectPayloadResult([]byte(deep), PayloadResultOptions{})
+	if err != nil || !r.Review || r.Alert || r.Coverage.Complete {
+		t.Fatalf("depth coverage %v %+v", err, r.Coverage)
 	}
 }
