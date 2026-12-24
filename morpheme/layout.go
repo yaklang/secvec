@@ -67,6 +67,12 @@ func (r *fieldLayout) observe(l *laneLexer, ev runeEvent) {
 // CompleteLayout rejects a prefix, a second field, hidden separators,
 // lost atoms, malformed CRLF and transformations outside the enclosure.
 func (w *Workspace) CompleteLayout() FieldLayout {
+	return w.checkedLayout(false)
+}
+
+// Only a production which proves its own enclosing delimiters may use
+// an explicit quote terminal at the edge of the bounded quote window.
+func (w *Workspace) checkedLayout(explicitQuotes bool) FieldLayout {
 	r := &w.layout
 	if !w.observeLayout || !w.finished || w.Status.IsIncomplete() || w.Status&StatusInvalidEncoding != 0 ||
 		r.invalid || r.cr || r.pos != w.rawPos || w.curFieldID > 1 || w.curFieldID == 1 && w.lanes[0].sealedEnd != w.rawPos {
@@ -87,7 +93,8 @@ func (w *Workspace) CompleteLayout() FieldLayout {
 	for i := range terms {
 		t := &terms[i]
 		if t.FieldID != 0 || t.ViewStart < end || t.ViewStart >= t.ViewEnd || t.ViewEnd > uint32(r.n) ||
-			uint32(r.ink[t.ViewStart]) > end || t.Flags&(AtomFlagComplete|AtomFlagContainsEscape|AtomFlagUnclosedQuote) != AtomFlagComplete {
+			uint32(r.ink[t.ViewStart]) > end || t.Flags&(AtomFlagComplete|AtomFlagContainsEscape) != AtomFlagComplete ||
+			t.Flags&AtomFlagUnclosedQuote != 0 && !(explicitQuotes && t.Kind == AtomQuote && t.ViewEnd == t.ViewStart+1) {
 			return FieldLayout{}
 		}
 		end = t.ViewEnd

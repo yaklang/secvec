@@ -60,7 +60,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 // together, never operation or field evidence. This permits predicates
 // that straddle a physical document cut.
 type islandGate struct {
-	mapping, binding, linePair, memberWrite                                         bool
+	mapping, binding, linePair, memberWrite, tagged                                 bool
 	edge, comparison, numeric, wide, deep, fenced, structured, clause               bool
 	interruption, projection, invocation, qualified, filter, indexed                bool
 	sourceDocument, sequence, method, transfer, dispatch, members, message, escaped bool
@@ -91,6 +91,8 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	// word ownership and a horizontal separator must be verified later.
 	g.dispatch = g.dispatch || mask&(1<<'#') != 0 && st.Spaces+st.NormSpaces >= 2 &&
 		mask&(1<<'\r'|1<<'\n') == 0 && st.RawMaxBracketNest == 0
+	// A typed callable must own both its tag and body on one field.
+	g.tagged = g.tagged || taggedShape(st.RawByteMask) || st.HasDecoded && taggedShape(st.NormByteMask)
 	g.method = g.method || memberCallShape(st.RawTrim, st.RawByteMask) ||
 		st.HasDecoded && memberCallShape(st.NormTrim, st.NormByteMask)
 	// A whole-field conditional call contains exactly one quote edge
@@ -438,9 +440,12 @@ func (trace *familyTrace) activeIsland(w *morpheme.Workspace, sc *ragel.Scratch,
 
 func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpan, trace *familyTrace) {
 	gate := s.islandGate
+	// A short, type-tagged scalar may contain compact source by
+	// construction. A genuine source region or document is ineligible.
+	tagged := gate.tagged && !gate.sourceDocument && s.vector[Dim2xSuppressSourceCode] == 0 &&
+		!r.Alert && !r.Review && !r.Prediction.AllowlistVetoed && len(s.raw) <= morpheme.MaxLayoutBytes &&
+		r.Segments == 1 && s.ws.mathFoldCount == 0
 	// Single-segment source scores also cover well framed messages.
-	// Keep actual document regions excluded. In this case only a
-	// closed conflicting section can add a contextual observation.
 	messageOnly := gate.message && !gate.sourceDocument && !r.Alert && !r.Review &&
 		r.Segments == 1 && s.ws.mathFoldCount == 0
 	// A single segment returns before payloadDocument.finish. Reuse the
@@ -453,7 +458,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	// Do not reinterpret an already resolved source document, fenced
 	// example or serialized value as a raw standalone parameter.
 	if r.HasSerializedContent() || r.Evidence.InCodeFence || gate.fenced ||
-		gate.sourceDocument && !r.Alert && !r.Review && !messageOnly {
+		gate.sourceDocument && !r.Alert && !r.Review && !messageOnly && !tagged {
 		return
 	}
 	// A chain that locates a sensitive path or an address alone says
@@ -503,11 +508,11 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	// used a width-folded spelling. Never apply that exception to other productions.
 	memberWrite := gate.memberWrite && !gate.sourceDocument && !r.Alert && !r.Incomplete && r.Segments == 1 &&
 		(!r.Review || r.Source == PayloadFromContext && r.Prediction.IsAttack && !r.Prediction.AllowlistVetoed && !r.Evidence.Localized)
-	structure := (gate.members || gate.message || gate.escaped || mapping || binding || relay || linePair) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
+	structure := (gate.members || gate.message || gate.escaped || mapping || binding || relay || tagged || linePair) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
 	if !memberWrite && !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (relay || mapping), pair: structure && linePair})
+	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (relay || mapping || tagged), pair: structure && linePair})
 	if w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
@@ -558,8 +563,13 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		}
 	}
 	var d islandDecision
-	if messageOnly && gate.sourceDocument {
-		d = messageConflict(w)
+	if (messageOnly || tagged) && gate.sourceDocument {
+		if messageOnly {
+			d = messageConflict(w)
+		}
+		if tagged && !d.recover {
+			d = taggedCallableDecision(w)
+		}
 		if !d.recover {
 			return
 		}
@@ -585,6 +595,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		}
 		if relay && !d.recover {
 			d = scriptRelay(w)
+		}
+		if tagged && !d.recover {
+			d = taggedCallableDecision(w)
 		}
 		if mapping && !d.recover {
 			d = mappedExtension(w)

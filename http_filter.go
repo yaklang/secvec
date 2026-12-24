@@ -279,7 +279,7 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
 	candidate, uncertain := false, false
 	var resolved, strongResolved HTTPResolution
-	var marker, isolatedLink, clickCaption, timing bool
+	var marker, isolatedLink, clickCaption, timing, typedSource bool
 	nresolved, nCandidateResolved, nSecondaryBenign, recorded := 0, 0, 0, 0
 	bestIdx := -1
 	var bestTier uint8
@@ -330,6 +330,13 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 					resolved |= slot.verified
 				}
 				nresolved++
+				// The source genre of a typed scalar describes its contents.
+				// Only its own complete declaration can explain a sole code
+				// vote. Preserve every independent syntax or policy finding.
+				typedSource = c.cues == 1 && c.relationDecision.family == ClassDeserialization &&
+					c.relationAlert.Index == fIdx && c.relationAlert.Location == r.Regions.Fields[i].Location &&
+					slot.codeOrDocSuppressed && slot.verifiedCodeDoc && !slot.proseOrSearchSuppressed &&
+					cleanCandidateField && slot.verified == 0 && !verifiedSyntax
 				isolatedLink = slot.isolatedLink && r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0
 			}
 			if verifiedSyntax {
@@ -540,6 +547,12 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 		if screen && !out.Incomplete && !c.conflict && resolved != 0 && nresolved == c.cues &&
 			(resolved&HTTPResolvedTitle == 0 || c.page) {
 			out.Review, out.Resolution = false, resolved
+			if typedSource && resolved == HTTPResolvedMetadata && !c.structuralConflict && !c.readHit &&
+				c.flags == 0 && out.PolicyViolation == 0 && !w.values.hardAnomaly &&
+				r.Regions.MaxDeselected < minHTTPValueRank && r.Vector[117] == 0 {
+				// Let finishIslands publish the contextual observation.
+				out.Resolution = 0
+			}
 		}
 		if screen && out.Review && !out.Incomplete && !c.structuralConflict && !c.readHit &&
 			!w.values.hardAnomaly && c.flags == 0 && out.PolicyViolation == 0 &&
