@@ -1260,7 +1260,7 @@ func TestMorphemeAuthorityOwnership(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, pair := range []string{"role=viewer&page=4&role=administrator", "isAdmin=false&isAdmin=true", "admin=1&admin=0"} {
+	for _, pair := range []string{"role=viewer&page=4&role=administrator", "isAdmin=false&isAdmin=true", "admin=1&admin=0", "_method=GET&page=3&_method=PUT"} {
 		for _, mode := range []string{"http", "query", "form", "json", "native"} {
 			const pre = "lang=en&"
 			var req, span []byte
@@ -1288,11 +1288,54 @@ func TestMorphemeAuthorityOwnership(t *testing.T) {
 		{"user=reader&user=administrator", ""}, {"tag=viewer&tag=administrator", ""},
 		{"is_admin=0&is_admin=unknown", ""}, {"role=reader&role='administrator'", ""}, {"admin=0&admin=1&unfinished", ""},
 		{"", "is_admin=false&is_admin=false"},
+		{"_method=PATCH", "_method=GET"}, {"_method=GET&_method=get", ""},
+		{"_method=GET&method=PUT", ""}, {"_method=PATCH&_method=GET&_method[]=POST", ""},
+		{"method=GET&method=PUT", ""}, {"_method=one&_method=two", ""},
 	} {
 		req := []byte(fmt.Sprintf("POST /form?%s HTTP/1.1\r\nHost: example.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", tc[0], len(tc[1]), tc[1]))
 		r, sh, result, e := d.ShadowResultInto(req, cfg, nil, w, HTTPInputComplete)
 		if e != nil || r.Alert && result.Family == ClassHPP || sh.WouldBlock() {
 			t.Errorf("crossed setting boundary %q family=%s", tc, result.Family)
+		}
+	}
+}
+
+func TestMorphemeMethodConflictOwnership(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pair = "_method=GET&tag=one&_method=PATCH"
+	const form = "application/x-www-form-urlencoded"
+	const text = "text/plain"
+	for _, tc := range []struct {
+		media, body string
+		want        bool
+	}{
+		{text, "?" + pair, true}, {text, "?lang=en&" + pair + "&item-type=id", true},
+		{form, "link=/&" + pair, true}, {form, pair + "&link=/folder", true},
+		{form, "key-name=word&" + pair, true}, {form, "?" + pair, false}, {text, "??" + pair, false},
+		{text, "?" + pair + "&", false}, {text, pair + "&_method=/", false},
+		{form, "_method=/&" + pair, false}, {text, "?" + pair + "&item-=one", false},
+		{form, "tag=one&tag=two", false}, {form, "_method=GET&_method=get", false},
+		{form, pair + "&link=/&link=folder", false}, {form, pair + "&x=/%2f", false},
+		{form, "_method=GET&_method=unknown", false},
+		{form, "_method=GET&form_method=PATCH", false},
+	} {
+		req := []byte(fmt.Sprintf("POST /form HTTP/1.1\r\nHost: example.test\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", tc.media, len(tc.body), tc.body))
+		r, sh, x, e := d.ShadowResultInto(req, cfg, nil, w, HTTPInputComplete)
+		ok := r.Alert && x.Family == ClassHPP
+		if e != nil || sh.WouldBlock() || ok != tc.want || ok && (r.Review || r.Incomplete || x.Uncertainty&RequiresFieldContext == 0 || !x.Evidence.Localized || x.Evidence.Start != bytes.Index(req, []byte("PATCH")) || x.Evidence.End != x.Evidence.Start+5) {
+			t.Errorf("media=%s body=%s alert=%v family=%s review=%v block=%v span=%d..%d err=%v", tc.media, tc.body, r.Alert, x.Family, r.Review, sh.WouldBlock(), x.Evidence.Start, x.Evidence.End, e)
+		}
+	}
+	for _, mode := range []string{"query", "json", "form", "http"} {
+		req, _ := islandRequest(t, mode, "?request-id=x&"+pair+"&link=/")
+		_, want := islandRequest(t, mode, pair)
+		r, sh, x, e := d.ShadowResultInto(req, cfg, nil, w, HTTPInputComplete)
+		if e != nil || !r.Alert || r.Review || r.Incomplete || x.Family != ClassHPP || sh.WouldBlock() || !x.Evidence.Localized || x.Evidence.Start != bytes.Index(req, want) || x.Evidence.End-x.Evidence.Start != len(want) {
+			t.Errorf("%s alert=%v family=%s err=%v", mode, r.Alert, x.Family, e)
 		}
 	}
 }

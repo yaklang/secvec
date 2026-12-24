@@ -58,7 +58,7 @@ func (k *httpKeyState) address(name string) (string, bool) {
 	}
 	plain := int(byte(k.shape)) + int(byte(k.shape>>16)) + int(byte(k.shape>>24))
 	n := len(name) - int(s.bytes)
-	if plain+2*int(s.depth) != len(name) || n <= 0 || n > morpheme.MaxVerifySpanBytes || !isASCIIAlpha(name[0]) && name[0] != '_' {
+	if k.afterJoin || k.joins != 0 && s.depth != 0 || plain+int(k.joins)+2*int(s.depth) != len(name) || n <= 0 || n > morpheme.MaxVerifySpanBytes || !isASCIIAlpha(name[0]) && name[0] != '_' {
 		return "", false
 	}
 	return name[:n], true
@@ -75,7 +75,7 @@ type indexedParams struct {
 	settingAt          int
 }
 
-func (a *indexedParams) record(k *httpKeyState, b *httpParamBatch, i int, seen segmentFlags) bool {
+func (a *indexedParams) record(k *httpKeyState, name string, b *httpParamBatch, i int, seen segmentFlags, rooted bool) bool {
 	if len(b.slots) != i+1 || seen&(segmentInspected|segmentOtherComponent|segmentPercent|segmentPlus) != segmentInspected {
 		return false
 	}
@@ -83,11 +83,14 @@ func (a *indexedParams) record(k *httpKeyState, b *httpParamBatch, i int, seen s
 	if len(f.value) == 0 || len(f.value) > morpheme.MaxVerifySpanBytes || len(b.rawSlices[i]) != len(f.value) {
 		return false
 	}
-	root, valid := k.address(f.name)
+	root, valid := k.address(name)
 	if !valid {
 		return false
 	}
 	owner := a.identity(root)
+	if rooted || k.joins != 0 {
+		return k.index.depth == 0 && a.order.Isolate(owner)
+	}
 	var path [morpheme.MaxExprStackDepth]morpheme.IndexStep
 	off := len(root)
 	for j, part := range k.index.parts[:k.index.depth] {
@@ -95,7 +98,7 @@ func (a *indexedParams) record(k *httpKeyState, b *httpParamBatch, i int, seen s
 		switch {
 		case part.member:
 			t.Kind = morpheme.IndexMember
-			t.Slot = uint32(a.identity(f.name[off+1 : off+1+int(part.width)]))
+			t.Slot = uint32(a.identity(name[off+1 : off+1+int(part.width)]))
 		case part.width != 0:
 			t.Kind, t.Slot = morpheme.IndexExplicit, part.slot
 		default:

@@ -411,9 +411,11 @@ var httpKeySymbols = func() (table [256]httpKeySymbol) {
 }()
 
 type httpKeyState struct {
-	index    indexSuffix
-	shape    httpNameShape
-	prefixes uint16
+	joins     uint8
+	afterJoin bool
+	index     indexSuffix
+	shape     httpNameShape
+	prefixes  uint16
 }
 
 func advanceKeyPrefixes(prefixes, positions uint16) uint16 {
@@ -428,6 +430,20 @@ func (k *httpKeyState) suspicious() bool {
 
 func (k *httpKeyState) step(c byte) {
 	if !k.suspicious() {
+		// Count complete word joins for the binding ledger only.
+		// The legacy identifier features still use the original shape.
+		if c == '-' {
+			if k.shape == 0 || k.afterJoin || k.index.open || k.joins == 255 {
+				k.index.invalid = true
+			}
+			k.joins++
+			k.afterJoin = true
+		} else if k.afterJoin {
+			if !isASCIIAlpha(c) && c != '_' {
+				k.index.invalid = true
+			}
+			k.afterJoin = false
+		}
 		if c == '[' || k.index.open {
 			k.index.observe(c)
 		}

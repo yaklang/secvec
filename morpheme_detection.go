@@ -361,6 +361,12 @@ func authorityConflict(name, a, b []byte) bool {
 	if len(a) == 0 || len(b) == 0 || a[0] == '"' || a[0] == '\'' || b[0] == '"' || b[0] == '\'' {
 		return false
 	}
+	// A repeated explicit method override supplies two routing choices.
+	// Its effect still depends on the receiver. A generic method list,
+	// two different aliases or a case variant of one verb cannot qualify.
+	if string(name) == "_method" {
+		return overrideVerb(a) && overrideVerb(b) && !eqFoldASCII(a, string(b))
+	}
 	role := argumentMember(name)
 	if privilegedMember(role, a) {
 		a, b = b, a
@@ -376,6 +382,12 @@ func authorityConflict(name, a, b []byte) bool {
 		return eqFoldASCII(a, "false") || string(a) == "0"
 	}
 	return false
+}
+
+// This classifies conflicting values only. It does not extend the set
+// of override methods accepted by the wire integrity policy.
+func overrideVerb(v []byte) bool {
+	return isStandardHTTPMethodOverride(v) || httpEqualFold(v, "CONNECT") || httpEqualFold(v, "TRACE")
 }
 
 // The effect of a closed symbolic call depends on its interpreter.

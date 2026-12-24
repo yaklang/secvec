@@ -14,6 +14,8 @@ func TestIndexedWrites(t *testing.T) {
 		slot                 int
 	}{
 		{"", "color[]=blue&color[0]=red", "", 0},
+		{"?", "color[]=blue&color[0]=red", "", 0},
+		{"?label=blue&", "n[2]=3&n[2]=4", "", 2},
 		{"color=blue&", "color[]=red&color[0]=rose", "", 0},
 		{"", "n[12]=21&n[12]=22", "", 12},
 		{"", "row[left][]=1&row[left][0]=2", "", 0},
@@ -69,7 +71,7 @@ func TestIndexedWriteRequiresCompleteIdentity(t *testing.T) {
 		"a[b][2]=1&a[b][2]=3&y[m][=1", "a[b][2]=1&a[b][2]=3&z" + strings.Repeat("[n]", MaxExprStackDepth+1) + "=x",
 		"color[0]=blue&color[]=red", "color[]=blue&shade[0]=red", "color[]=blue&Color[0]=red",
 		"color[]=blue&color[00]=red", "color[]=blue&color[-1]=red", "color[]=blue&color[+0]=red",
-		"color[]=blue&color[0]=red&", "color[]=blue&color[0]=red more", "color[]=blue& color[0]=red",
+		"??color[]=blue&color[0]=red", "a?color[]=blue&color[0]=red", "color[]=blue&?color[0]=red", "color[]=blue&color[0]=red&", "color[]=blue&color[0]=red more", "color[]=blue& color[0]=red",
 		"color[]=blue&color[0]==red", "color[]=blue&color[0]=", "color[]=blue&color[0]=red\n",
 		"color[]=blue&color[0]=red&color=green", "color=blue&color[]=red&color[1]=rose", "option[shade]=blue&option[Shade]=red", "option[shade]=blue&option[shade]=blue", "option[01]=a&option[01]=b", "option[a]=b&option[1]=c",
 		"color[]=blue&color[0]=red" + strings.Repeat("&a=1", MaxRetainedAtoms),
@@ -207,5 +209,52 @@ func TestIndexOrderPathOwnership(t *testing.T) {
 		if ok != (i < maxIndexNodes) {
 			t.Fatal("address limit", i)
 		}
+	}
+}
+
+func TestIsolatedAssignmentSiblings(t *testing.T) {
+	w := NewWorkspace()
+	const pair = "mode=alpha&mode=beta"
+	for _, tc := range []struct {
+		prefix, suffix string
+		ok             bool
+	}{
+		{"?", "", true}, {"?link=/&", "&request-id=key", true},
+		{"left-tag=x&", "&folder=/notes", true}, {"", "&folder=/notes/one", true},
+		{"?doc-type=book&", "&path=/", true},
+		{"??", "", false}, {"?&", "", false}, {"&", "", false},
+		{"link=/&", "&link=home", false}, {"link=home&", "&link=/", false},
+		{"link=/&", "&link[0]=item", false}, {"link[0]=x&", "&link=/home", false},
+		{"mode=/&", "", false}, {"", "&mode=/", false},
+		{"item-=a&", "", false}, {"item--key=a&", "", false}, {"item-name=&", "", false},
+		{"", "&item-name[1]=a", false}, {"", "&next=//", false}, {"", "&link=/home?filter=x", false},
+		{"", "&link=/&", false}, {"", "&link=/bad path", false}, {"", "&link=/../file", false},
+		{"", "&note=/a?b", false}, {"", "&broken", false},
+	} {
+		raw := []byte(tc.prefix + pair + tc.suffix)
+		for i := 0; i <= len(raw); i++ {
+			w.Reset(DefaultConfig())
+			w.FeedChunk(raw[:i])
+			w.FeedChunk(raw[i:])
+			w.Finish()
+			list := w.AssignmentRewrites()
+			if (list.ScalarCount() != 0) != tc.ok {
+				t.Fatalf("raw=%q split=%d count=%d", raw, i, list.ScalarCount())
+			}
+			if tc.ok {
+				k, x, y := list.Scalar(0)
+				if !w.IdentifierIs(k, "mode") || !w.IdentifierIs(x, "alpha") || !w.IdentifierIs(y, "beta") || int(k.RawStart) != len(tc.prefix) || int(y.RawEnd) != len(tc.prefix)+len(pair) {
+					t.Fatalf("sibling joined proof in %q at %d", raw, i)
+				}
+			}
+		}
+	}
+	w.Reset(DefaultConfig())
+	w.FeedChunk([]byte("?mode=alpha&"))
+	w.InsertTransportBoundary()
+	w.FeedChunk([]byte("mode=beta"))
+	w.Finish()
+	if p := w.AssignmentRewrites(); p.ScalarCount() != 0 {
+		t.Fatal("crossed field boundary")
 	}
 }

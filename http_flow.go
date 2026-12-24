@@ -663,7 +663,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 		if len(rawQuery) > 0 {
 			qStart := len(pBatch.slots)
-			_ = extractPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48)
+			_ = extractPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48, false)
 			if screen != nil {
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
 			}
@@ -887,7 +887,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if httpBlock[Dim2xHTTPHasAuth-88] < 0.8 {
 					httpBlock[Dim2xHTTPHasAuth-88] = 0.8
 				}
-				extractPairs(vBytes, rawReq, reqStr, LocCookie, pBatch, 24)
+				extractPairs(vBytes, rawReq, reqStr, LocCookie, pBatch, 24, false)
 			case "content-length":
 				if screen != nil && len(vBytes) == 0 {
 					pBatch.stats.mark(HTTPBodyLengthMismatch)
@@ -2191,7 +2191,7 @@ func hasSuspiciousOverflowBytes(b []byte) bool {
 
 // extractPairs walks each key while finding its boundary. Query and form
 // separators have URL semantics. Cookies use semicolons and literal pluses.
-func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int) int {
+func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int, textQuery bool) int {
 	cookie := loc == LocCookie
 	var indexes indexedParams
 	track := !cookie && pb.regions != nil && pb.regions.screen && pb.regions.indexReplacement == 0
@@ -2221,7 +2221,7 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 		var observed segmentFlags
 		hasValue := eq < len(raw) && raw[eq] == '='
 		end := eq
-		var eventCandidate, boundEvent bool
+		var eventCandidate, boundEvent, rooted bool
 		if hasValue {
 			value := raw[eq+1:]
 			if len(value) >= 24 && value[0] == '%' && pb.regions != nil && pb.regions.screen && httpHasPrefixFold(value, "%7b%22") {
@@ -2244,6 +2244,12 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 				// used by semantic ranking, in the existing boundary walk.
 				observed = segmentInspected
 				end = eq + 1
+				// A leading root separator is separate from the component.
+				// Restore it to the field's flags after the same value walk.
+				if track && end < len(raw) && raw[end] == '/' {
+					rooted = true
+					end++
+				}
 				if len(raw)-end >= 48 && raw[end] != '&' && raw[end+1] != '&' && raw[end+2] != '&' && raw[end+3] != '&' {
 					n, seen := querySpan.Scan(raw[end:])
 					end += n
@@ -2261,6 +2267,10 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 					}
 				}
 			}
+		}
+		bindingFlags := observed
+		if rooted {
+			observed |= segmentByte['/']
 		}
 		pair := raw[:end]
 		if !hasValue || plus || end+1 == len(raw) {
@@ -2346,7 +2356,13 @@ func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *htt
 			ordinal := len(pb.slots)
 			pb.addBytes(loc, name, v, embed)
 			if track {
-				track = indexes.record(&key, pb, ordinal, observed)
+				binding := name
+				// Only a query in a whole declared text body owns an
+				// introducer. Preserve the framed name for all other uses.
+				if first && textQuery && len(binding) > 0 && binding[0] == '?' {
+					binding = binding[1:]
+				}
+				track = indexes.record(&key, binding, pb, ordinal, bindingFlags, rooted)
 			}
 			pb.current.observed = 0
 			pb.current.eventCandidate = false
@@ -2517,7 +2533,8 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 		pb.admitBulkBody(len(form), true)
 		pb.current.container = httpForm
 		fStart := len(pb.slots)
-		cnt := extractPairs(form, reqBase, reqStr, LocBody, pb, limit)
+		textQuery := !formType && len(form) == len(body) && len(body) > 0 && body[0] == '?' && &form[0] == &body[0] && plainTextDocument(contentType)
+		cnt := extractPairs(form, reqBase, reqStr, LocBody, pb, limit, textQuery)
 		if pb.regions != nil && pb.regions.screen {
 			// Preserve the original inferred form result. Only a single
 			// unchanged pair can also be the exact declared text record.

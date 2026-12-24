@@ -84,10 +84,36 @@ func (w *Workspace) readAssignments(a []Atom, b []BoundaryEvidence, list *Assign
 	}
 	var order IndexOrder
 	var valueAt [MaxRetainedAtoms]uint8
-	for i := 0; i < len(a); {
+	// One leading parameter delimiter can introduce a whole list.
+	// It belongs to the container, never to the first name or its span.
+	i := 0
+	if a[0].Kind == AtomSeparator && a[0].Roles&RoleWildcard != 0 && b[0].KindMask&BoundParameter != 0 && a[0].ViewEnd == 1 {
+		i++
+	}
+	for start := i; i < len(a); {
+		if i != start {
+			if a[i].Op != OpBitAnd || a[i].ViewEnd-a[i].ViewStart != 1 || i+1 == len(a) {
+				return false
+			}
+			i++
+		}
 		key := i
 		if _, n := w.identifierName(a[key]); n == 0 {
 			return false
+		}
+		// A compound name cannot be the simple root of another
+		// binding. A rooted path is allowed only at an isolated name.
+		// Neither value enters the rewrite proof.
+		if i+2 < len(a) && (a[i+1].Roles&RoleIdentJoiner != 0 || a[i+1].Op == OpEq && a[i+2].Roles&RolePathSlash != 0) {
+			if a[i+1].Op == OpEq && !order.Isolate(a[key].SymSlot) {
+				return false
+			}
+			n, ok := w.siblingAssignment(a[i:])
+			if !ok {
+				return false
+			}
+			i += n
+			continue
 		}
 		var path [MaxExprStackDepth]IndexStep
 		depth := 0
@@ -146,13 +172,6 @@ func (w *Workspace) readAssignments(a []Atom, b []BoundaryEvidence, list *Assign
 			}
 		}
 		i++
-		if i == len(a) {
-			break
-		}
-		if a[i].Op != OpBitAnd || a[i].ViewEnd-a[i].ViewStart != 1 || i+1 == len(a) {
-			return false
-		}
-		i++
 	}
 	// Once a scalar becomes a collection its receiver can discard
 	// earlier values. Do not expose those as stable scalar bindings.
@@ -165,6 +184,48 @@ func (w *Workspace) readAssignments(a []Atom, b []BoundaryEvidence, list *Assign
 	}
 	list.count = n
 	return true
+}
+
+// siblingAssignment consumes only contiguous typed components from the
+// already validated field. A dangling joiner or an empty segment fails.
+func (w *Workspace) siblingAssignment(a []Atom) (int, bool) {
+	i := 1
+	for i < len(a) && a[i].Op == OpSub && a[i].Roles&RoleIdentJoiner != 0 {
+		if a[i].ViewEnd-a[i].ViewStart != 1 || i+1 >= len(a) {
+			return 0, false
+		}
+		if _, n := w.identifierName(a[i+1]); n == 0 {
+			return 0, false
+		}
+		i += 2
+	}
+	if i+1 >= len(a) || a[i-1].ViewEnd-a[0].ViewStart > MaxVerifySpanBytes || a[i].Op != OpEq || a[i].ViewEnd-a[i].ViewStart != 1 {
+		return 0, false
+	}
+	i++
+	start := i
+	for {
+		rooted := a[i].Op == OpDiv && a[i].Roles&RolePathSlash != 0
+		if rooted {
+			if a[i].ViewEnd-a[i].ViewStart != 1 {
+				return 0, false
+			}
+			i++
+			if i == len(a) || a[i].Op == OpBitAnd {
+				break // root or complete directory path
+			}
+		}
+		if !indexInteger(a[i]) {
+			if _, n := w.identifierName(a[i]); n == 0 {
+				return 0, false
+			}
+		}
+		i++
+		if !rooted || i == len(a) || a[i].Op != OpDiv {
+			break
+		}
+	}
+	return i, a[i-1].ViewEnd-a[start].ViewStart <= MaxVerifySpanBytes
 }
 
 func (w *Workspace) sameAssignmentValue(a, b Atom) bool {
@@ -196,16 +257,27 @@ const maxIndexNodes = MaxRetainedAtoms / 5
 // across records. No values or field slices are retained.
 type IndexOrder struct {
 	// Root names and subsequent path nodes have disjoint addresses.
-	next               [MaxSymbolSlots + maxIndexNodes + 1]uint32
-	first              [MaxSymbolSlots + 1]int
-	scalar, collection [MaxSymbolSlots + 1]bool
-	nodes              [maxIndexNodes]struct {
+	next                         [MaxSymbolSlots + maxIndexNodes + 1]uint32
+	first                        [MaxSymbolSlots + 1]int
+	scalar, collection, isolated [MaxSymbolSlots + 1]bool
+	nodes                        [maxIndexNodes]struct {
 		slot                     uint32
 		parent                   uint8
 		member, repeated, branch bool
 		item                     int // -1 until a scalar has been written
 	}
 	count int
+}
+
+// Isolate reserves a name used by a complete sibling outside the scalar
+// grammar. A previous or subsequent write under that name revokes the
+// proof, even if it used an indexed address.
+func (s *IndexOrder) Isolate(owner uint8) bool {
+	if owner == 0 || owner > MaxSymbolSlots || s.scalar[owner] || s.collection[owner] || s.isolated[owner] {
+		return false
+	}
+	s.isolated[owner] = true
+	return true
 }
 
 // FirstScalar identifies the first scalar write. A collection at the
@@ -236,7 +308,7 @@ func (s *IndexOrder) Record(owner uint8, kind IndexKind, slot uint32, item int) 
 // A new child may supersede a single scalar, never a previously reported
 // pair. A scalar that resets a container invalidates the old addresses.
 func (s *IndexOrder) RecordPath(owner uint8, path []IndexStep, item int) (int, bool) {
-	if owner == 0 || owner > MaxSymbolSlots || item < 0 || len(path) > MaxExprStackDepth {
+	if owner == 0 || owner > MaxSymbolSlots || s.isolated[owner] || item < 0 || len(path) > MaxExprStackDepth {
 		return -1, false
 	}
 	if len(path) == 0 {

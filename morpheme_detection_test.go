@@ -1027,6 +1027,12 @@ func TestMorphemeScalarAuthorityPayload(t *testing.T) {
 	}{
 		{"role=viewer&page=4&role=administrator", true},
 		{"isAdmin=false&isAdmin=true", true},
+		{"_method=GET&page=3&_method=PUT", true},
+		{"_method=patch&_method=PATCH", false},
+		{"_method=online&_method=offline", false},
+		{"_method=PATCH&_method[]=GET", false},
+		{"method=GET&method=PATCH", false},
+		{"_method=GET&method=PATCH", false},
 		{"admin=1&admin=0", true},
 		{"admin=true&admin=1", false},
 		{"role=reader&role=viewer", false},
