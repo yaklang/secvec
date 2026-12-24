@@ -84,30 +84,37 @@ func isMediaBeforeExecExt(ext []byte) bool {
 	return false
 }
 
-func hasBidiOrTagInFilename(b []byte) (bidi, tag bool) {
+// All encoded forms lead to the same filename fact. Keep the byte
+// ranges for direct UTF-8 separate from the ASCII transfer spellings.
+var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
+	{0, "%e2%80%aa"}, {0, "%e2%80%ab"}, {0, "%e2%80%ac"},
+	{0, "%e2%80%ad"}, {0, "%e2%80%ae"}, {0, "%e2%81%a6"},
+	{0, "%e2%81%a7"}, {0, "%e2%81%a8"}, {0, "%e2%81%a9"},
+	{0, `\u202a`}, {0, `\u202b`}, {0, `\u202c`},
+	{0, `\u202d`}, {0, `\u202e`}, {0, `\u2066`},
+	{0, `\u2067`}, {0, `\u2068`}, {0, `\u2069`},
+	{0, "%f3%a0%80"}, {0, "%f3%a0%81"}, {0, `\udb40\udc`},
+})
+
+func hasBidiOrTagInFilename(b []byte, m *[4]uint64) bool {
+	if (maskHas(m, '%') || maskHas(m, '\\')) && encodedFilenameControls.matches(b) != 0 {
+		return true
+	}
+	if !maskHas(m, 0xe2) && !maskHas(m, 0xf3) {
+		return false
+	}
 	for i := 0; i < len(b); i++ {
 		if i+2 < len(b) && b[i] == 0xe2 {
 			if (b[i+1] == 0x80 && b[i+2] >= 0xaa && b[i+2] <= 0xae) ||
 				(b[i+1] == 0x81 && b[i+2] >= 0xa6 && b[i+2] <= 0xa9) {
-				bidi = true
+				return true
 			}
 		}
 		if i+3 < len(b) && b[i] == 0xf3 && b[i+1] == 0xa0 && (b[i+2] == 0x80 || b[i+2] == 0x81) {
-			tag = true
+			return true
 		}
 	}
-	if hasToken(b, "%e2%80%aa") || hasToken(b, "%e2%80%ab") || hasToken(b, "%e2%80%ac") ||
-		hasToken(b, "%e2%80%ad") || hasToken(b, "%e2%80%ae") || hasToken(b, "%e2%81%a6") ||
-		hasToken(b, "%e2%81%a7") || hasToken(b, "%e2%81%a8") || hasToken(b, "%e2%81%a9") ||
-		hasToken(b, `\u202a`) || hasToken(b, `\u202b`) || hasToken(b, `\u202c`) ||
-		hasToken(b, `\u202d`) || hasToken(b, `\u202e`) || hasToken(b, `\u2066`) ||
-		hasToken(b, `\u2067`) || hasToken(b, `\u2068`) || hasToken(b, `\u2069`) {
-		bidi = true
-	}
-	if hasToken(b, "%f3%a0%80") || hasToken(b, "%f3%a0%81") || hasToken(b, `\udb40\udc`) {
-		tag = true
-	}
-	return
+	return false
 }
 
 // uploadFilenameMasked has already checked the size. Control and
@@ -166,7 +173,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 			(maskHas(m, '0') || maskHas(m, '1')) &&
 			(maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
 		escape && (maskHas(m, '2') || maskLetter(m, 'd'))) {
-		if bidi, tag := hasBidiOrTagInFilename(raw); bidi || tag {
+		if hasBidiOrTagInFilename(raw, m) {
 			return scalarProof{ClassFileUpload, "unicode_filename_spoof"}
 		}
 	}
@@ -288,12 +295,16 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 		pathPart = pathPart[8+slash:]
 	}
 
-	if !isURLPathTokenBytes(pathPart) {
+	// Only a scheme consumes a prefix. Otherwise the scanner has
+	// already classified exactly this path, including any separators.
+	if hasScheme && !isURLPathTokenBytes(pathPart) || !hasScheme && !uploadPathAlphabet(m) {
 		return scalarProof{}
 	}
 	base := pathPart
-	if slash := findLastByte(pathPart, '/'); slash >= 0 {
-		base = pathPart[slash+1:]
+	if maskHas(m, '/') {
+		if slash := findLastByte(pathPart, '/'); slash >= 0 {
+			base = pathPart[slash+1:]
+		}
 	}
 	if len(base) == 0 {
 		return scalarProof{}
@@ -301,7 +312,10 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	// 8. Long buffer-stuffing filename (>= 200B with >=64 repeated alnum run, >=25 single-char path segments, multipart @filename, or .execExt)
 	if !hasScheme && len(raw) >= 200 {
-		singleSegs := countSingleCharDirSegments(raw)
+		singleSegs := 0
+		if maskHas(m, '/') {
+			singleSegs = countSingleCharDirSegments(raw)
+		}
 		dot := findLastByte(base, '.')
 		execEnd := dot > 0 && isExecExt(base[dot+1:])
 		if hasAlnumRun(base, 64) || singleSegs >= 25 || (fromMultipartFilename && len(base) >= 200) || execEnd {
@@ -387,6 +401,12 @@ func isSafePathStem(b []byte) bool {
 		}
 	}
 	return len(b) > 0
+}
+
+func uploadPathAlphabet(m *[4]uint64) bool {
+	const low uint64 = (1<<10-1)<<'0' | 1<<'.' | 1<<'-' | 1<<'/' | 1<<'%'
+	const high uint64 = (1<<26-1)<<('A'-64) | (1<<26-1)<<('a'-64) | 1<<('_'-64) | 1<<('~'-64)
+	return m[0]&^low == 0 && m[1]&^high == 0 && m[2]|m[3] == 0
 }
 
 func isURLPathTokenBytes(b []byte) bool {

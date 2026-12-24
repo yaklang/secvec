@@ -228,71 +228,148 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 		}
 	}
 
-	// 3. Bounded (<= 512B) unfenced Node/VM, Groovy, Lua, Ruby, Python, Perl, PowerShell webshells
+	// 3. A single compiled matcher owns all of the bounded runtime
+	// literals. Preserve the order of the proofs and the left boundary
+	// checks for words (including a later occurrence of the same word).
+	if !call && !shell {
+		return scalarProof{}
+	}
+	flags := runtimeTokens.matches(raw)
+	if flags == 0 {
+		return scalarProof{}
+	}
+	has := func(bit uint) bool { return flags&(uint64(1)<<bit) != 0 }
 	if call {
-		if hasToken(raw, "child_process") && !hasToken(raw, "ipcmain.") && !hasToken(raw, "contextbridge.") &&
-			(hasToken(raw, ".exec(") || hasToken(raw, ".execsync(") || hasToken(raw, ".spawn(") || hasToken(raw, ".spawnsync(")) {
+		switch {
+		case has(rtChild) && !has(rtBridge) && has(rtSpawn):
 			return scalarProof{ClassCodeWebShell, "node_child_process"}
-		}
-		if (hasToken(raw, "require('vm')") || hasToken(raw, `require("vm")`)) &&
-			(hasToken(raw, ".runinnewcontext(") || hasToken(raw, ".runinthiscontext(") || hasToken(raw, ".runincontext(")) {
+		case has(rtVM) && has(rtContext):
 			return scalarProof{ClassCodeWebShell, "node_vm_eval"}
-		}
-		if hasToken(raw, ".constructor.constructor(") && (hasToken(raw, "return process") || hasToken(raw, ".process")) {
+		case has(rtConstructor) && (has(rtReturn) || has(rtProcess)):
 			return scalarProof{ClassCodeWebShell, "node_constructor_escape"}
-		}
-		if hasToken(raw, "new function(") && (hasToken(raw, "return process") || hasToken(raw, "child_process")) {
+		case has(rtFunction) && (has(rtReturn) || has(rtChild)):
 			return scalarProof{ClassCodeWebShell, "node_function_process"}
-		}
-		if hasToken(raw, "process.binding(") && hasToken(raw, "spawn_sync") {
+		case has(rtBinding) && has(rtSync):
 			return scalarProof{ClassCodeWebShell, "node_process_binding"}
-		}
-		if hasToken(raw, "eval(buffer.from(") && hasToken(raw, "base64") {
+		case has(rtBuffer) && has(rtBase64):
 			return scalarProof{ClassCodeWebShell, "node_eval_base64"}
-		}
-		if hasToken(raw, "groovyshell(") && (hasToken(raw, ".evaluate(") || hasToken(raw, ".parse(")) {
+		case has(rtGroovyCall) && has(rtGroovyEval):
 			return scalarProof{ClassCodeWebShell, "groovy_shell_eval"}
-		}
-		if hasWordToken(raw, "eval.me(") || hasWordToken(raw, "eval.x(") || hasWordToken(raw, "eval.xy(") {
+		case has(rtEval) && (hasWordToken(raw, "eval.me(") || hasWordToken(raw, "eval.x(") || hasWordToken(raw, "eval.xy(")):
 			return scalarProof{ClassCodeWebShell, "groovy_eval_me"}
-		}
-		if hasToken(raw, ".execute()") && ((len(t) > 0 && (t[0] == '"' || t[0] == '\'')) || hasToken(raw, "groovyshell")) {
+		case has(rtExecute) && (len(t) > 0 && (t[0] == '"' || t[0] == '\'') || has(rtGroovy)):
 			return scalarProof{ClassCodeWebShell, "groovy_string_execute"}
-		}
-		if hasWordToken(raw, "loadstring(") && hasToken(raw, ")(") {
+		case has(rtLoad) && has(rtChain) && hasWordToken(raw, "loadstring("):
 			return scalarProof{ClassCodeWebShell, "lua_loadstring_exec"}
-		}
-		if hasWordToken(raw, "os.execute(") || hasToken(raw, `require("os").execute(`) || hasToken(raw, "require('os').execute(") {
+		case has(rtOSCommand) && hasWordToken(raw, "os.execute("), has(rtRequire):
 			return scalarProof{ClassCodeWebShell, "lua_os_execute"}
-		}
-		if hasToken(raw, "kernel.send(:system") || hasToken(raw, "kernel.system(") ||
-			hasToken(raw, "kernel.exec(") || hasToken(raw, "eval(base64.decode64(") {
+		case has(rtKernel):
 			return scalarProof{ClassCodeWebShell, "ruby_kernel_eval"}
-		}
-		if (hasToken(raw, `open("|`) || hasToken(raw, "open('|")) && hasToken(raw, ".read") {
+		case has(rtOpenPipe) && has(rtRead):
 			return scalarProof{ClassCodeWebShell, "ruby_pipe_open"}
-		}
-		if hasToken(raw, "exec(base64.b64decode(") || hasToken(raw, "eval(base64.b64decode(") ||
-			(hasToken(raw, "from subprocess import popen") && hasToken(raw, "popen(")) ||
-			(hasToken(raw, "pkgutil.get_loader(") && hasToken(raw, "'os'")) ||
-			(hasToken(raw, "import os") && hasToken(raw, "os.system(")) ||
-			hasToken(raw, `exec("import os`) || hasToken(raw, "exec('import os") {
+		case has(rtPython), has(rtPopenImport) && has(rtPopen),
+			has(rtLoader) && has(rtOS), has(rtImport) && has(rtSystem):
 			return scalarProof{ClassCodeWebShell, "python_eval_shell"}
-		}
-		if (hasWordToken(raw, "open(") && (hasToken(raw, `"-|"`) || hasToken(raw, `"|`) || hasToken(raw, `'|`)) && findByte(raw, ';') >= 0) ||
-			hasToken(raw, "print qx(") || hasToken(raw, "system($argv[0])") {
+		case has(rtPerl), has(rtOpen) && has(rtPipe) && maskHas(m, ';') && hasWordToken(raw, "open("):
 			return scalarProof{ClassCodeWebShell, "perl_pipe_exec"}
 		}
 	}
-	if shell || call && maskHas(m, '6') && maskHas(m, '4') {
-		if (shell && hasToken(raw, "new-object net.webclient") && (hasToken(raw, "downloadstring") || hasToken(raw, "|iex") || hasToken(raw, "| iex"))) ||
-			(call && hasToken(raw, "frombase64string(") && (hasToken(raw, "out-file") || hasToken(raw, "iex"))) ||
-			(shell && hasToken(raw, "powershell") && hasToken(raw, "-ep bypass") && hasToken(raw, "iex")) {
-			return scalarProof{ClassCodeWebShell, "powershell_stager"}
-		}
+	if shell && has(rtClient) && has(rtDownload) || call && has(rtFromString) && (has(rtOutput) || has(rtIEX)) ||
+		shell && has(rtPowerShell) && has(rtBypass) && has(rtIEX) {
+		return scalarProof{ClassCodeWebShell, "powershell_stager"}
 	}
 	return scalarProof{}
 }
+
+const (
+	rtChild = iota
+	rtBridge
+	rtSpawn
+	rtVM
+	rtContext
+	rtConstructor
+	rtReturn
+	rtProcess
+	rtFunction
+	rtBinding
+	rtSync
+	rtBuffer
+	rtBase64
+	rtGroovyCall
+	rtGroovyEval
+	rtEval
+	rtExecute
+	rtGroovy
+	rtLoad
+	rtChain
+	rtOSCommand
+	rtRequire
+	rtKernel
+	rtOpenPipe
+	rtRead
+	rtPython
+	rtPopenImport
+	rtPopen
+	rtLoader
+	rtOS
+	rtImport
+	rtSystem
+	rtPerl
+	rtOpen
+	rtPipe
+	rtClient
+	rtDownload
+	rtFromString
+	rtOutput
+	rtIEX
+	rtPowerShell
+	rtBypass
+)
+
+var runtimeTokens = newMiniMaskAC([]miniMaskACPat{
+	{rtChild, "child_process"},
+	{rtBridge, "ipcmain."}, {rtBridge, "contextbridge."},
+	{rtSpawn, ".exec("}, {rtSpawn, ".execsync("}, {rtSpawn, ".spawn("}, {rtSpawn, ".spawnsync("},
+	{rtVM, "require('vm')"}, {rtVM, "require(\"vm\")"},
+	{rtContext, ".runinnewcontext("}, {rtContext, ".runinthiscontext("}, {rtContext, ".runincontext("},
+	{rtConstructor, ".constructor.constructor("},
+	{rtReturn, "return process"},
+	{rtProcess, ".process"},
+	{rtFunction, "new function("},
+	{rtBinding, "process.binding("},
+	{rtSync, "spawn_sync"},
+	{rtBuffer, "eval(buffer.from("},
+	{rtBase64, "base64"},
+	{rtGroovyCall, "groovyshell("},
+	{rtGroovyEval, ".evaluate("}, {rtGroovyEval, ".parse("},
+	{rtEval, "eval.me("}, {rtEval, "eval.x("}, {rtEval, "eval.xy("},
+	{rtExecute, ".execute()"},
+	{rtGroovy, "groovyshell"},
+	{rtLoad, "loadstring("},
+	{rtChain, ")("},
+	{rtOSCommand, "os.execute("},
+	{rtRequire, "require(\"os\").execute("}, {rtRequire, "require('os').execute("},
+	{rtKernel, "kernel.send(:system"}, {rtKernel, "kernel.system("}, {rtKernel, "kernel.exec("}, {rtKernel, "eval(base64.decode64("},
+	{rtOpenPipe, "open(\"|"}, {rtOpenPipe, "open('|"},
+	{rtRead, ".read"},
+	{rtPython, "exec(base64.b64decode("}, {rtPython, "eval(base64.b64decode("}, {rtPython, "exec(\"import os"}, {rtPython, "exec('import os"},
+	{rtPopenImport, "from subprocess import popen"},
+	{rtPopen, "popen("},
+	{rtLoader, "pkgutil.get_loader("},
+	{rtOS, "'os'"},
+	{rtImport, "import os"},
+	{rtSystem, "os.system("},
+	{rtPerl, "print qx("}, {rtPerl, "system($argv[0])"},
+	{rtOpen, "open("},
+	{rtPipe, "\"-|\""}, {rtPipe, "\"|"}, {rtPipe, "'|"},
+	{rtClient, "new-object net.webclient"},
+	{rtDownload, "downloadstring"}, {rtDownload, "|iex"}, {rtDownload, "| iex"},
+	{rtFromString, "frombase64string("},
+	{rtOutput, "out-file"},
+	{rtIEX, "iex"},
+	{rtPowerShell, "powershell"},
+	{rtBypass, "-ep bypass"},
+})
 
 func phpVarFuncProof(raw []byte) bool {
 	for i := 0; i+6 < len(raw); i++ {

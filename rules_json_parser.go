@@ -46,8 +46,17 @@ func jsonLargeStructuralProof(b []byte) scalarProof {
 	inStr := false
 	depth, maxDepth := 0, 0
 	validTokens := true
+	// A combinator name ends in F and each reference contains a
+	// dollar. A properties-only proof needs at least twelve levels.
+	// Collect the necessary cues during the existing structural walk.
+	fs, dollar := 0, false
 	for i := 0; i < limit; i++ {
 		c := b[i]
+		if c|32 == 'f' {
+			fs++
+		} else if c == '$' {
+			dollar = true
+		}
 		if inStr {
 			if c == '\\' {
 				i++
@@ -84,7 +93,7 @@ func jsonLargeStructuralProof(b []byte) scalarProof {
 			break
 		}
 	}
-	if b[0] == '{' && validTokens && jsonSchemaBomb(b[:limit], maxDepth) {
+	if b[0] == '{' && validTokens && (fs >= 5 || dollar || maxDepth >= 12) && jsonSchemaBomb(b[:limit], maxDepth) {
 		return scalarProof{ClassJSONParser, "schema_bomb"}
 	}
 	return scalarProof{}
@@ -354,9 +363,8 @@ func isNonStandardJSONNumber(tok []byte) bool {
 }
 
 func jsonCommentOrTrailingDifferential(b []byte) scalarProof {
-	if !hasJSONActionableKey(b) {
-		return scalarProof{}
-	}
+	// First establish a structural discrepancy. Ordinary single-root
+	// objects never need the independent key proof.
 	inStr := false
 	depth := 0
 	closedAt := -1
@@ -398,7 +406,10 @@ func jsonCommentOrTrailingDifferential(b []byte) scalarProof {
 		}
 		if closedAt >= 0 {
 			// Non-comment tokens after root object closed (trailing garbage or 2nd NDJSON object)
-			return scalarProof{ClassJSONParser, "trailing_json_differential"}
+			if hasJSONActionableKey(b) {
+				return scalarProof{ClassJSONParser, "trailing_json_differential"}
+			}
+			return scalarProof{}
 		}
 		switch c {
 		case '"':
@@ -416,7 +427,7 @@ func jsonCommentOrTrailingDifferential(b []byte) scalarProof {
 		}
 		lastNonWS = c
 	}
-	if closedAt >= 0 && (sawComment || sawTrailingComma) {
+	if closedAt >= 0 && (sawComment || sawTrailingComma) && hasJSONActionableKey(b) {
 		return scalarProof{ClassJSONParser, "json5_comment_or_comma"}
 	}
 	return scalarProof{}

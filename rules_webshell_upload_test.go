@@ -98,3 +98,25 @@ func TestWebShellAndFileUploadAllModes(t *testing.T) {
 		}
 	}
 }
+
+func TestUploadPathMaskMatchesExactAlphabet(t *testing.T) {
+	for i := 0; i < 256; i++ {
+		b := []byte{'i', 'm', 'g', byte(i), '.', 'p', 'n', 'g'}
+		m := computeBytePresenceMask(b)
+		if uploadPathAlphabet(&m) != isURLPathTokenBytes(b) {
+			t.Errorf("path alphabet differs for byte %d", i)
+		}
+	}
+}
+
+func TestRuntimeTokensPreserveLeftBoundary(t *testing.T) {
+	for _, v := range []string{"reeval.me(x)", "preloadstring(x)(y)", "MYOS.EXECUTE(x)"} {
+		b := []byte(v)
+		if p := serverScriptProof(b); p.family != "" {
+			t.Errorf("borrowed a suffix from an identifier %q: %v", v, p)
+		}
+	}
+	if rtBypass >= 64 {
+		t.Fatal("compiled runtime literals exceed the first output word")
+	}
+}
