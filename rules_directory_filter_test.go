@@ -49,6 +49,11 @@ func TestDirectoryTransitionScope(t *testing.T) {
 		`\28objectClass=*\29`,
 		`cn=*\\00*&(objectClass=*)`,
 		`\5c00*`,
+		`\5c2a(|(uid=\5c2a`,
+		`\5c28cn\5c3d*\5c29`,
+		`admin)(&)`,
+		`search=(|(cn=*))`,
+		`username=*&password=*`,
 	} {
 		if !directoryTransition([]byte(v)) {
 			t.Errorf("missing operator %q", v)
@@ -59,6 +64,8 @@ func TestDirectoryTransitionScope(t *testing.T) {
 		"(cn=East)(cn=*)", "(|(cn=East)(cn=*))",
 		`cn=Doe\, John,ou=People,dc=corp,dc=local`,
 		`char *p = "\00";`,
+		"username=alice&password=*",
+		"page=*&limit=*",
 	} {
 		if directoryTransition([]byte(v)) {
 			t.Errorf("ambiguous transition %q", v)

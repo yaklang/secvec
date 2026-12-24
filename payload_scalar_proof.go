@@ -128,6 +128,9 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 		(m[0]&(1<<' '|1<<'\t') == 0 || b[len(b)-1] == ' ' || b[len(b)-1] == '\t' || b[len(b)-1] == '.') {
 		return true
 	}
+	if len(b) >= 10 && len(b) <= 160 && m[0]&(1<<'\t') != 0 && m[0]&(1<<' ') == 0 && m[0]&(1<<'-') != 0 && m[0]&(1<<'.') != 0 {
+		return true
+	}
 	if len(b) >= 12 && len(b) <= maxProofBytes && m[0]&(1<<' '|1<<'\t') != 0 && m[0]&(1<<'/'|1<<'+'|1<<':'|1<<'=') != 0 {
 		switch asciiLowerLUT[b[0]] {
 		case 'a', 's', 'f', 'o', 'p', 'r', 'c', '.':
@@ -226,6 +229,11 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			if p := proveScalar(dec); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
+			if hasHighByte(dec) || findByte(dec, '\r') >= 0 {
+				if fp := foldedScalarProof(dec); fp.family != "" {
+					return fp, ragel.TrackDecoded
+				}
+			}
 		}
 	}
 	return scalarProof{}, ragel.TrackRaw
@@ -241,7 +249,7 @@ func foldedScalarProof(raw []byte) scalarProof {
 		return scalarProof{}
 	}
 	b := view[:n]
-	if completeLaunchBytes(b) {
+	if completeLaunchBytes(b) || !foldedDiagnosticLaunch(raw) && foldedDiagnosticLaunch(b) {
 		return scalarProof{ClassCMDi, "folded_launch"}
 	}
 	// A compatibility glyph can change a tag, an attribute, or the
@@ -329,6 +337,18 @@ func nativeProgramPath(b []byte) bool {
 	return len(b) >= 8 && b[1] == ':' && (b[2] == '\\' || b[2] == '/') && isASCIIAlphaByte(b[0])
 }
 
+func foldedDiagnosticLaunch(b []byte) bool {
+	b = trimScalar(b)
+	name, rest := programWord(b)
+	if eqFoldASCII(name, "ping") {
+		name = []byte("ping")
+	} else if eqFoldASCII(name, "ping6") {
+		name = []byte("ping6")
+	}
+	rest = trimScalar(rest)
+	return endpointTool(name) == "ping" && len(rest) > 0 && rest[0] == '-' && networkOperand("ping", rest)
+}
+
 func proveScalar(b []byte) scalarProof {
 	if linkedCommand(b) || embeddedOperation(b) || quotedOperation(b) || nativeExpression(trimScalar(b)) {
 		return scalarProof{ClassCMDi, "linked_command"}
@@ -370,6 +390,12 @@ func proveScalar(b []byte) scalarProof {
 		if directoryTransition(b) {
 			return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
 		}
+		if findByte(b, '\t') >= 0 && findByte(b, ' ') < 0 && foldedDiagnosticLaunch(b) {
+			return scalarProof{ClassCMDi, "folded_launch"}
+		}
+	}
+	if p := log4jLookupProof(b); p.family != "" {
+		return p
 	}
 	if len(b) >= 6 && len(b) < 8 {
 		return serverScriptProof(b)

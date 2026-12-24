@@ -49,6 +49,27 @@ func (w *Workspace) MatchMemberWrite(accept func(MemberPath) bool) (MemberWrite,
 	const incomplete = AtomFlagUnclosedQuote | AtomFlagEmbeddedControl | AtomFlagContainsEscape | AtomFlagNonASCII
 
 	r := memberReader{path: MemberPath{w: w, terms: a, words: s}}
+	isHashSep := func(idx int) bool {
+		t := &a[idx]
+		return t.Kind == AtomCommentBoundary && t.Roles&RoleSeparator != 0 && t.ViewEnd-t.ViewStart == 1 &&
+			t.FieldID == 0 && t.Flags&(AtomFlagComplete|incomplete) == AtomFlagComplete &&
+			t.Transform&TransformControl == 0 && !g[idx].BlocksReduction() &&
+			g[idx].KindMask&(damaged&^BoundCommentCandidate) == 0
+	}
+	isQueryLead := func() bool {
+		t := &a[0]
+		return t.Kind == AtomSeparator && t.Roles&RoleWildcard != 0 && t.ViewEnd-t.ViewStart == 1 &&
+			t.FieldID == 0 && t.Flags&(AtomFlagComplete|incomplete) == AtomFlagComplete &&
+			t.Transform&TransformControl == 0 && !g[0].BlocksReduction() && g[0].KindMask&damaged == 0
+	}
+	urlFragment := false
+	if !object && len(a) >= 6 && a[1].ViewStart == a[0].ViewEnd {
+		if isQueryLead() {
+			r.i = 1
+		} else if isHashSep(0) {
+			r.i, urlFragment = 1, true
+		}
+	}
 	var hit MemberWrite
 	for r.i < len(a) {
 		r.path.size = 0
@@ -78,10 +99,24 @@ func (w *Workspace) MatchMemberWrite(accept func(MemberPath) bool) (MemberWrite,
 		if r.i == len(a) {
 			break
 		}
-		if a[r.i].ViewStart != a[r.i-1].ViewEnd || g[r.i].BlocksReduction() || g[r.i].KindMask&damaged != 0 ||
-			!r.operator(OpBitAnd) || r.i == len(a) {
+		if a[r.i].ViewStart != a[r.i-1].ViewEnd || g[r.i].BlocksReduction() {
 			return MemberWrite{}, false
 		}
+		if g[r.i].KindMask&damaged == 0 && r.operator(OpBitAnd) {
+			if r.i == len(a) {
+				return MemberWrite{}, false
+			}
+			continue
+		}
+		if !object && !urlFragment && isHashSep(r.i) {
+			urlFragment = true
+			r.i++
+			if r.i == len(a) {
+				return MemberWrite{}, false
+			}
+			continue
+		}
+		return MemberWrite{}, false
 	}
 	if r.next != len(s) {
 		return MemberWrite{}, false

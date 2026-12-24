@@ -58,6 +58,27 @@ func (b HTTPBehavior) family() string {
 	}
 }
 
+func refineBehaviorFamily(beh HTTPBehavior, v *HTTPParamVector, cur string) string {
+	switch beh {
+	case HTTPBehaviorSystemPath:
+		if v[DimPrimPathTraversal] >= minHTTPValueRisk {
+			return ClassPathTraversal
+		}
+	case HTTPBehaviorTemplateProbe:
+		if v[Dim2xSubJNDILookup] >= minHTTPValueRisk && v[Dim2xSubSSTIEngine] < minHTTPValueRisk {
+			return ClassJNDI
+		}
+	case HTTPBehaviorSQL:
+		if v[DimPrimNoSQLLDAP] >= minHTTPValueRisk &&
+			v[DimPrimSQLDML] < minHTTPValueRisk && v[DimPrimSQLFunc] < minHTTPValueRisk &&
+			v[DimPrimTautology] < minHTTPValueRisk && v[Dim2xSubSQLiUnionStack] < minHTTPValueRisk &&
+			v[Dim2xSubSQLiTimeError] < minHTTPValueRisk {
+			return ClassNoSQLiLDAPi
+		}
+	}
+	return cur
+}
+
 // DetectResultInto returns one detached observation of an HTTP request.
 // The risk score is the original request forest's sigmoid margin, before
 // value confirmation, contextual resolution, behavior and review. It is
@@ -178,8 +199,8 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 				continue
 			}
 			field.Rank, field.Role = j+1, v.Vector.Role()
-			if bound && !v.Identifier && r.Evidence.Kind == HTTPBehaviorSystemPath && v.Vector[DimPrimPathTraversal] >= minHTTPValueRisk {
-				out.Family = ClassPathTraversal
+			if bound && !v.Identifier {
+				out.Family = refineBehaviorFamily(r.Evidence.Kind, &v.Vector, out.Family)
 			}
 			if w.semantic != nil {
 				syntax = w.semantic.syntax(w, j)

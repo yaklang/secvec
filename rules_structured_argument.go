@@ -58,7 +58,23 @@ const (
 	queryMatchAllMember
 	queryWildcardMember
 	querySizeMember
+	queryLogicalMember
+	queryRegexMember
+	queryModMember
+	whereClauseMember
 )
+
+func isMongoDollarOperatorRole(role memberRole) bool {
+	switch role {
+	case queryCompareMember, queryRegexMember, queryModMember, queryListMember,
+		queryAllMember, queryNotMember, queryWriteMember, queryTypeMember,
+		queryExistsMember, queryRangeLowMember, queryRangeHighMember,
+		queryElementMember, queryNinMember, queryNorMember, queryLogicalMember,
+		queryEqualMember, queryExecMember, queryMutateMember, querySizeMember:
+		return true
+	}
+	return false
+}
 
 type valueSpan struct{ lo, hi uint16 }
 
@@ -229,6 +245,14 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 				}
 				if jp := jsonParserDifferential(tInner, false); jp.family != "" {
 					return jp
+				}
+			} else if len(tInner) >= 8 && len(tInner) <= maxNumericView && operandStarts(tInner, "\xef\xbd\x9b") {
+				var folded [maxNumericView]byte
+				if n := foldScalarSyntax(tInner, &folded, false); n != 0 {
+					fb := trimScalar(folded[:n])
+					if sp := structuredArgument(fb); sp.family != "" {
+						return sp
+					}
 				}
 			}
 		}
@@ -411,6 +435,9 @@ func (r *memberReader) open(depth int, c byte) {
 		owner = parent.owner
 	}
 	r.stack[depth+1] = argumentScope{kind: c, owner: owner}
+	if (c == '{' || c == '[') && parent.keyEscaped && isMongoDollarOperatorRole(parent.key) && r.proof.family == "" {
+		r.memberObservation = memberObservation{scalarProof{ClassNoSQLiLDAPi, "escaped_query_operator"}, 0, true}
+	}
 	if c == '{' && (owner == queryExecMember || owner == queryMatchAllMember) && r.proof.family == "" {
 		r.memberObservation = memberObservation{scalarProof{ClassNoSQLiLDAPi, "query_operator_object"}, 0, parent.keyEscaped}
 	}
@@ -431,8 +458,18 @@ func (r *memberReader) valueAt(depth int, b []byte, lo, hi int, text bool, slot 
 	a := &r.stack[depth]
 	r.search.value(depth, b[lo:hi], text)
 	p := a.observe(b, lo, hi, text, slot)
-	if p.family == "" && depth > 0 && r.queryOperand(depth, b[lo:hi], text) {
-		p = scalarProof{ClassNoSQLiLDAPi, "query_operator"}
+	if p.family == "" && depth > 0 {
+		switch {
+		case a.kind == '{' && a.keyEscaped && isMongoDollarOperatorRole(a.key):
+			p = scalarProof{ClassNoSQLiLDAPi, "escaped_query_operator"}
+		case depth >= 2 && a.kind == '{' && r.stack[depth-1].kind == '[' &&
+			(r.stack[depth-1].owner == queryLogicalMember || r.stack[depth-1].owner == queryNorMember) &&
+			(a.key == adminMember || a.key == isAdminMember || a.key == accessRoleMember || a.key == userMember || a.key == userNameMember) &&
+			privilegedMember(a.key, b[lo:hi]):
+			p = scalarProof{ClassNoSQLiLDAPi, "logical_privilege_branch"}
+		case r.queryOperand(depth, b[lo:hi], text):
+			p = scalarProof{ClassNoSQLiLDAPi, "query_operator"}
+		}
 	}
 	if p.family != "" && (r.proof.family == "" || r.slot == 0 && slot != 0 || p.family == ClassCMDi && r.proof.family != ClassCMDi) {
 		r.memberObservation = memberObservation{p, slot, a.keyEscaped || text && findByte(b[lo:hi], '\\') >= 0}

@@ -26,6 +26,9 @@ func nosqlScalarProof(b []byte) scalarProof {
 	if nosqlEndpointOrEmbeddedOp(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "nosql_operator_filter"}
 	}
+	if graphqlCyclicFragments(b) {
+		return scalarProof{ClassNoSQLiLDAPi, "graphql_fragment_cycle"}
+	}
 	return scalarProof{}
 }
 
@@ -272,4 +275,218 @@ func nosqlEndpointOrEmbeddedOp(b []byte) bool {
 		}
 	}
 	return false
+}
+
+func nextGraphQLToken(b []byte) (tok, rest []byte) {
+	for len(b) > 0 {
+		c := b[0]
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == ',' {
+			b = b[1:]
+			continue
+		}
+		if c == '#' {
+			for len(b) > 0 && b[0] != '\n' && b[0] != '\r' {
+				b = b[1:]
+			}
+			continue
+		}
+		if c == '"' {
+			i := 1
+			for i < len(b) {
+				if b[i] == '\\' {
+					i += 2
+					continue
+				}
+				if b[i] == '"' {
+					i++
+					break
+				}
+				i++
+			}
+			return b[:min(i, len(b))], b[min(i, len(b)):]
+		}
+		if len(b) >= 3 && b[0] == '.' && b[1] == '.' && b[2] == '.' {
+			return b[:3], b[3:]
+		}
+		if isASCIIAlphaByte(c) || c == '_' {
+			i := 1
+			for i < len(b) && sqlNameByte(b[i]) {
+				i++
+			}
+			return b[:i], b[i:]
+		}
+		return b[:1], b[1:]
+	}
+	return nil, nil
+}
+
+// graphqlCyclicFragments checks GraphQL §5.5.2.2 fragment spread acyclicity
+// using a bounded 8-node adjacency bitmask without heap allocation.
+func graphqlCyclicFragments(b []byte) bool {
+	if len(b) < 24 || !containsFoldSlice(b, "fragment ") || !containsFoldSlice(b, "...") {
+		return false
+	}
+	type spreadEdge struct {
+		from   uint8
+		target []byte
+	}
+	var names [8][]byte
+	var spreads [16]spreadEdge
+	fragCount, spCount := 0, 0
+	curFrag, braceDepth := -1, 0
+	rem := b
+	for steps := 0; len(rem) > 0 && steps < 256; steps++ {
+		var tok []byte
+		tok, rem = nextGraphQLToken(rem)
+		if len(tok) == 0 {
+			break
+		}
+		switch {
+		case len(tok) == 1 && tok[0] == '{':
+			braceDepth++
+		case len(tok) == 1 && tok[0] == '}':
+			if braceDepth == 0 {
+				return false
+			}
+			braceDepth--
+			if braceDepth == 0 {
+				curFrag = -1
+			}
+		case braceDepth == 0 && string(tok) == "fragment":
+			var fragName, kwOn, typeName, openBrace []byte
+			fragName, rem = nextGraphQLToken(rem)
+			kwOn, rem = nextGraphQLToken(rem)
+			typeName, rem = nextGraphQLToken(rem)
+			if len(fragName) == 0 || !isASCIIAlphaByte(fragName[0]) && fragName[0] != '_' ||
+				string(kwOn) != "on" || string(fragName) == "on" ||
+				len(typeName) == 0 || !isASCIIAlphaByte(typeName[0]) && typeName[0] != '_' {
+				return false
+			}
+			for len(rem) > 0 {
+				openBrace, rem = nextGraphQLToken(rem)
+				if len(openBrace) == 0 {
+					return false
+				}
+				if len(openBrace) == 1 && openBrace[0] == '@' {
+					_, rem = nextGraphQLToken(rem)
+					continue
+				}
+				if len(openBrace) == 1 && openBrace[0] == '{' {
+					break
+				}
+				return false
+			}
+			if fragCount >= len(names) {
+				return false
+			}
+			names[fragCount] = fragName
+			curFrag = fragCount
+			fragCount++
+			braceDepth = 1
+		case curFrag >= 0 && braceDepth > 0 && string(tok) == "...":
+			var target []byte
+			target, rem = nextGraphQLToken(rem)
+			if len(target) == 0 {
+				return false
+			}
+			if string(target) == "on" {
+				// Inline fragment (... on Type { ... }), not a named fragment spread.
+				_, rem = nextGraphQLToken(rem)
+				continue
+			}
+			if (isASCIIAlphaByte(target[0]) || target[0] == '_') && spCount < len(spreads) {
+				spreads[spCount] = spreadEdge{from: uint8(curFrag), target: target}
+				spCount++
+			}
+		}
+	}
+	if braceDepth != 0 || fragCount < 2 || spCount < 2 {
+		return false
+	}
+	var adj [8]uint8
+	for i := 0; i < spCount; i++ {
+		e := spreads[i]
+		for j := 0; j < fragCount; j++ {
+			if len(names[j]) == len(e.target) && string(names[j]) == string(e.target) {
+				adj[e.from] |= 1 << uint(j)
+				break
+			}
+		}
+	}
+	for k := 0; k < fragCount; k++ {
+		for i := 0; i < fragCount; i++ {
+			if adj[i]&(1<<uint(k)) != 0 {
+				adj[i] |= adj[k]
+			}
+		}
+	}
+	for i := 0; i < fragCount; i++ {
+		if adj[i]&(1<<uint(i)) != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// log4jLookupProof recognizes a whole-scalar Log4j2 StrSubstitutor lookup
+// expression (${<plugin>:<key>} or $${<plugin>:<key>} or nested ${${...}...}).
+func log4jLookupProof(b []byte) scalarProof {
+	b = trimScalar(b)
+	if len(b) < 7 || len(b) > 512 {
+		return scalarProof{}
+	}
+	if b[0] == '$' && len(b) > 2 && b[1] == '$' && b[2] == '{' {
+		b = b[1:]
+	}
+	if len(b) < 7 || b[0] != '$' || b[1] != '{' || b[len(b)-1] != '}' {
+		return scalarProof{}
+	}
+	depth := 1
+	colonAt := -1
+	nested := false
+	for i := 2; i < len(b); i++ {
+		c := b[i]
+		if c <= ' ' || c == 0x7f {
+			return scalarProof{}
+		}
+		switch {
+		case c == '$' && i+1 < len(b) && b[i+1] == '{':
+			nested = true
+			depth++
+			i++
+		case c == '{':
+			depth++
+		case c == '}':
+			depth--
+			if depth == 0 && i != len(b)-1 {
+				return scalarProof{}
+			}
+		case c == ':' && depth == 1 && colonAt < 0:
+			colonAt = i
+		}
+	}
+	if depth != 0 {
+		return scalarProof{}
+	}
+	if nested && findByte(b[2:len(b)-1], ':') >= 0 {
+		return scalarProof{ClassJNDI, "log4j_lookup"}
+	}
+	if colonAt <= 2 || colonAt+1 >= len(b)-1 {
+		return scalarProof{}
+	}
+	plugin := b[2:colonAt]
+	key := b[colonAt+1 : len(b)-1]
+	if len(plugin) < 3 || len(plugin) > 12 || key[0] == '-' {
+		return scalarProof{}
+	}
+	for _, c := range plugin {
+		if !isASCIIAlphaByte(c) && !jsonDigit(c) {
+			return scalarProof{}
+		}
+	}
+	if eqFoldASCII(plugin, "jndi") || eqFoldASCII(plugin, "ctx") ||
+		eqFoldASCII(plugin, "log4j") || eqFoldASCII(plugin, "jvmrunargs") {
+		return scalarProof{ClassJNDI, "log4j_lookup"}
+	}
+	return scalarProof{}
 }

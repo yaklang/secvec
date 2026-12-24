@@ -177,7 +177,8 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 		switch {
 		case eqFoldASCII(r.media, "application/x-www-form-urlencoded"):
 			return recordPairs(r.body, off)
-		case eqFoldASCII(r.media, "application/json"), len(r.media) == 0 && len(trimScalar(r.body)) >= 8 && (trimScalar(r.body)[0] == '{' || trimScalar(r.body)[0] == '['):
+		case eqFoldASCII(r.media, "application/json"),
+			len(r.media) == 0 && len(trimScalar(r.body)) >= 8 && (trimScalar(r.body)[0] == '{' || trimScalar(r.body)[0] == '[' || operandStarts(trimScalar(r.body), "\xef\xbd\x9b")):
 			start := off
 			for start < len(raw) && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
 				start++
@@ -193,6 +194,18 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 			}
 			if jp := jsonParserDifferential(raw[start:], true); jp.family != "" {
 				return recordMatch{jp, off, len(raw), false}
+			}
+			if len(raw[start:]) <= maxNumericView && hasHighByte(raw[start:]) {
+				var folded [maxNumericView]byte
+				if n := foldScalarSyntax(raw[start:], &folded, false); n != 0 {
+					fb := trimScalar(folded[:n])
+					if p, _ := readStructuredArgument(fb, nil); p.family != "" {
+						return recordMatch{p, off, len(raw), true}
+					}
+					if jp := jsonParserDifferential(fb, true); jp.family != "" {
+						return recordMatch{jp, off, len(raw), true}
+					}
+				}
 			}
 		case r.chunked && hasToken(r.body, "filename="):
 			return recordMatch{scalarProof{ClassFileUpload, "chunked_multipart_upload"}, off, len(raw), false}

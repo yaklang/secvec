@@ -511,7 +511,7 @@ func (w *HTTPRegionWorkspace) recordFieldProof(index int, loc ParamLocation, beh
 
 func (p scalarProof) behavior() HTTPBehavior {
 	switch p.family {
-	case ClassSSTI:
+	case ClassSSTI, ClassJNDI:
 		return HTTPBehaviorTemplateProbe
 	case ClassSQLi:
 		return HTTPBehaviorSQL
@@ -642,6 +642,10 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				return p.behavior(), ragel.TrackDecoded
 			}
 			if m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && len(raw) <= 2*maxProofBytes {
+				if st.RawByteMask[0]&1 == 0 && !maskHas(&st.RawByteMask, '\n') && !maskHas(&st.RawByteMask, '\r') &&
+					jsonLeadingNulFilterToken(raw) {
+					return HTTPBehaviorQueryOperator, ragel.TrackDecoded
+				}
 				var jbuf [2 * maxProofBytes]byte
 				if dec, ok := decodeJSONKeepUploadEscapes(raw, jbuf[:0]); ok {
 					if p := uploadPartExcerptProof(dec); p.family != "" {
@@ -706,6 +710,17 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			}
 			if fp := foldedScalarProof(b); fp.family != "" {
 				return fp.behavior(), ragel.TrackDecoded
+			}
+		}
+		if hasNorm && st.NestedLayers >= 3 && maskHas(&st.NormByteMask, '%') && len(sc.NormBytes()) <= maxNumericView {
+			var decBuf [maxNumericView]byte
+			if dec, ok := singlePercentDecodeUTF8(sc.NormBytes(), false, decBuf[:0]); ok && len(dec) < len(sc.NormBytes()) {
+				if dp := proveScalar(dec); dp.family != "" {
+					return dp.behavior(), ragel.TrackDecoded
+				}
+				if inlineBrowserAction(dec) {
+					return HTTPBehaviorActiveMarkup, ragel.TrackDecoded
+				}
 			}
 		}
 	}
@@ -807,6 +822,19 @@ func encodedParameterProof(raw []byte) scalarProof {
 		return scalarProof{}
 	}
 	return encodedScalar(dst[:n])
+}
+
+func jsonLeadingNulFilterToken(raw []byte) bool {
+	if len(raw) < 7 || len(raw) > 72 || !sliceHasPrefixASCII(raw, `\u0000`) {
+		return false
+	}
+	tail := raw[6:]
+	for _, c := range tail {
+		if !sqlNameByte(c) && c != '*' && c != '(' && c != ')' && c != '=' && c != '|' && c != '&' && c != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func escapedJSONProof(raw []byte) scalarProof {

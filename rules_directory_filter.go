@@ -156,10 +156,38 @@ func unescapeLDAPFilter(b []byte, dst *[512]byte) (out []byte, escapedDelims, es
 				i += 3
 				continue
 			}
-			if (b[i+1] == '5' && (b[i+2]|32) == 'c') && i+4 < len(b) && b[i+3] == '0' && b[i+4] == '0' {
-				escapedNul = true
-				i += 4
-				continue
+			if (b[i+1] == '5' && (b[i+2]|32) == 'c') && i+4 < len(b) {
+				d1, d2 := b[i+3], b[i+4]|32
+				switch {
+				case d1 == '0' && d2 == '0':
+					escapedNul = true
+					i += 4
+					continue
+				case d1 == '2' && d2 == '8':
+					dst[n] = '('
+					n++
+					escapedDelims = true
+					i += 4
+					continue
+				case d1 == '2' && d2 == '9':
+					dst[n] = ')'
+					n++
+					escapedDelims = true
+					i += 4
+					continue
+				case d1 == '2' && d2 == 'a':
+					dst[n] = '*'
+					n++
+					escapedDelims = true
+					i += 4
+					continue
+				case d1 == '3' && d2 == 'd':
+					dst[n] = '='
+					n++
+					escapedDelims = true
+					i += 4
+					continue
+				}
 			}
 			c1, c2 := b[i+1], b[i+2]|32
 			switch {
@@ -281,9 +309,48 @@ func directoryTransition(b []byte) bool {
 	return directoryTransitionPlain(b)
 }
 
+func directoryIdentityKey(k []byte) bool {
+	return eqFoldASCII(k, "username") || eqFoldASCII(k, "user") || eqFoldASCII(k, "uid") ||
+		eqFoldASCII(k, "login") || eqFoldASCII(k, "cn") || eqFoldASCII(k, "samaccountname") ||
+		eqFoldASCII(k, "mail") || eqFoldASCII(k, "email")
+}
+
+func directoryCredentialKey(k []byte) bool {
+	return eqFoldASCII(k, "password") || eqFoldASCII(k, "passwd") || eqFoldASCII(k, "pwd") ||
+		eqFoldASCII(k, "pass") || eqFoldASCII(k, "userPassword")
+}
+
+func pairedDirectoryWildcard(b []byte) bool {
+	first, second, ok := takeOperand(b, '&')
+	if !ok || findByte(second, '&') >= 0 {
+		return false
+	}
+	k1, v1, ok1 := takeOperand(first, '=')
+	k2, v2, ok2 := takeOperand(second, '=')
+	if !ok1 || !ok2 || string(trimScalar(v1)) != "*" || string(trimScalar(v2)) != "*" {
+		return false
+	}
+	k1, k2 = trimScalar(k1), trimScalar(k2)
+	return directoryIdentityKey(k1) && directoryCredentialKey(k2) ||
+		directoryCredentialKey(k1) && directoryIdentityKey(k2)
+}
+
+func parameterCompoundWildcard(b []byte) bool {
+	key, rest, ok := takeOperand(b, '=')
+	if !ok || len(key) == 0 || len(key) > 32 || !nativeName(key) {
+		return false
+	}
+	rest = trimScalar(rest)
+	return len(rest) >= 8 && rest[0] == '(' && (rest[1] == '|' || rest[1] == '&') &&
+		directoryEscapedFilter(rest, true)
+}
+
 func directoryTransitionPlain(b []byte) bool {
 	if len(b) < 7 || len(b) > 512 || b[0] == '(' {
 		return false
+	}
+	if pairedDirectoryWildcard(b) || parameterCompoundWildcard(b) {
+		return true
 	}
 	d := directoryReader{b: b}
 	attrPrefix := false
@@ -310,7 +377,7 @@ func directoryTransitionPlain(b []byte) bool {
 			if !d.take('|') && !d.take('&') {
 				return false
 			}
-		} else if valLen == 0 || (!d.take('|') && !d.take('&')) {
+		} else if !d.take('|') && !d.take('&') {
 			return false
 		}
 	} else if !d.take(')') {
@@ -321,6 +388,23 @@ func directoryTransitionPlain(b []byte) bool {
 		d.space()
 		if len(d.b) == 0 {
 			return true
+		}
+	}
+	if valLen > 0 || star {
+		r := d
+		if r.take('(') {
+			r.space()
+			if r.take('&') || r.take('|') {
+				r.space()
+				if r.take(')') {
+					r.space()
+					_ = r.take(')')
+					r.space()
+					if len(r.b) == 0 {
+						return true
+					}
+				}
+			}
 		}
 	}
 	for level := 0; level < 5; level++ {
