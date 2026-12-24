@@ -776,7 +776,10 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 	if ln.sr.islandActive && ln.sr.curIsland.AtomCount < 0xffff {
 		ln.sr.curIsland.AtomCount++
 	}
-	w.processAtomAndBoundary(laneIdx, bnd, atom)
+	// The ring and retained prefix already own the original bytes. Pass the
+	// local copy by reference so a context-specific operator can be reduced
+	// without copying an entire atom across every internal call.
+	w.processAtomAndBoundary(laneIdx, &bnd, &atom)
 
 	l.hasPrevAtom = true
 	l.prevAtomEnd = atom.RawEnd

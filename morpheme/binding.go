@@ -122,7 +122,7 @@ func (w *Workspace) reduceRelativeSegment(idx int, a Atom) bool {
 	}
 	w.recordComposite(idx, CompositeAtom{Kind: CompPathSequence, Frag: FragCompleteExpression, Flags: flags,
 		Op: a.Op, FieldID: a.FieldID, View: a.View, RawStart: at, RawEnd: a.RawEnd, RightRole: RolePathSlash})
-	w.pushStackNode(idx, exprStackNode{itemKind: stkOperand, compKind: CompPathSequence, roles: RolePathSlash,
+	w.pushStackNode(idx, &exprStackNode{itemKind: stkOperand, compKind: CompPathSequence, roles: RolePathSlash,
 		val: AbstractValue{Kind: absSymbol, View: a.View, FieldID: a.FieldID, ScopeID: a.ScopeID}, fieldID: a.FieldID,
 		scopeID: a.ScopeID, rawStart: at, rawEnd: a.RawEnd, decoded: a.View != ViewRaw, inFence: ln.lexer.inFenceRegion})
 	return true
