@@ -1,0 +1,53 @@
+package secvec
+
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/morpheme"
+)
+
+// Admit a possible length-prefixed object on one transport track.
+// The statistical scan supplies this hint without fetching the input.
+func countedShape(t ragel.TrackTrimStats, mask [4]uint64) bool {
+	const punctuation = 1<<':' | 1<<';' | 1<<'"'
+	return (t.FirstByte == 'a' || t.FirstByte == 'O' || t.FirstByte == 'o') && t.LastByte == '}' && mask[0]&punctuation == punctuation
+}
+
+func countedMap(v morpheme.CountedValue) bool {
+	return v.Text == nil && (v.Tag == 'a' && v.TypeName == nil || v.Tag == 'O' && v.TypeName != nil && v.TypeName.Is("stdClass"))
+}
+
+// An ordinary value carrier establishes the format only. Keep quoted
+// operations contextual and require the role and the entire operand in
+// the same pair. No inference about the consumer or execution is made.
+func countedDecision(w *morpheme.Workspace, n int) islandDecision {
+	c, ok := w.CompleteCountedRecord()
+	if !ok || !countedMap(c.Root) {
+		return islandDecision{}
+	}
+	found := false
+	for _, p := range c.Pairs() {
+		if p.Key.Tag != 's' {
+			return islandDecision{}
+		}
+		if p.Value.Text == nil {
+			if !countedMap(p.Value) {
+				return islandDecision{}
+			}
+			continue
+		}
+		if p.Value.Tag != 's' {
+			return islandDecision{}
+		}
+		name := p.Key.Text
+		if name.Is("cmd") || name.Is("command") || name.Is("exec") || name.Is("execute") || name.Is("shell") || name.Is("spawn") {
+			buf, size := p.Value.Text.ScalarBytes()
+			if p.Value.Text.IsName() && shellOperation(buf[:size]) {
+				found = true
+			}
+		}
+	}
+	if !found {
+		return islandDecision{}
+	}
+	return islandDecision{family: ClassDeserialization, end: uint32(n), decoded: w.DerivedChanged(), recover: true, contextual: true, structural: true}
+}

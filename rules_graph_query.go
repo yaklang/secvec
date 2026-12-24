@@ -4,22 +4,24 @@ import "github.com/yaklang/minirehs/ragel"
 
 // A typed GraphQL variable declaration can look exactly like a document
 // database operator. Prove that it is the declaration, then check every
-// reference in a closed selection. Restrict this proof to named queries
-// with one variable, no literals, fragments, directives or introspection.
+// reference in a closed selection. A query without arguments or
+// variables has a separate, non-offset result for the payload reader.
 func (m *docContextModule) graphQueries(b *ragel.Builder) {
 	pos := b.Reg("graph_variable")
 	m.spec.regs.graphVariable = pos
 	id := b.RegisterTrackState("graph_query", false, func() ragel.TrackState {
 		return &graphQuery{pos: pos}
 	})
-	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) }, "query ")
+	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) }, "query ", "query\t")
 }
 
+const graphSelectionOnly int32 = -1
+
 type graphQuery struct {
-	pos             ragel.RegID
-	phase, depth, n int
-	start, size     int
-	used, escape    bool
+	pos                         ragel.RegID
+	phase, depth, n             int
+	start, size                 int
+	used, escape, selectionOnly bool
 }
 
 // Positive tokens below 128 represent required punctuation.
@@ -89,12 +91,15 @@ func (q *graphQuery) consume(c *ragel.ActionCtx, b byte) bool {
 		}
 		q.n = 0
 	}
-	if b == ' ' || b == '\\' {
+	if b == ' ' || b == '\t' || b == '\\' {
 		q.escape = b == '\\'
 		return true
 	}
 	switch b {
 	case '(':
+		if q.selectionOnly {
+			return false
+		}
 		switch q.phase {
 		case '(':
 			q.phase = '$'
@@ -136,6 +141,9 @@ func (q *graphQuery) consume(c *ragel.ActionCtx, b byte) bool {
 			q.phase = graphUsed
 		}
 	case '{':
+		if q.depth == 0 && (q.phase == graphOperation || q.phase == '(') {
+			q.phase, q.selectionOnly = '{', true
+		}
 		if q.depth == 16 || q.phase != '{' && q.phase != graphAfterField && q.phase != graphUsed {
 			return false
 		}
@@ -157,7 +165,12 @@ func (q *graphQuery) consume(c *ragel.ActionCtx, b byte) bool {
 }
 
 func (q *graphQuery) OnEOF(c *ragel.ActionCtx) {
-	if q.phase == graphEnd && q.used && q.n == 0 && !q.escape {
+	if q.phase != graphEnd || q.n != 0 || q.escape {
+		return
+	}
+	if q.selectionOnly {
+		c.SetReg(q.pos, graphSelectionOnly)
+	} else if q.used {
 		// One plus the offset of the declaration's dollar sign.
 		c.SetReg(q.pos, int32(q.start))
 	}

@@ -23,15 +23,21 @@ func (s *payloadStream) locateNumericSQL(r *PayloadDetection) {
 			role = "numeric_predicate"
 		case sc.TrackHasFlag(tr, f.numericOrdinals):
 			role = "numeric_ordinals"
+		case sc.TrackHasFlag(tr, f.sqlFragment):
+			role = "sql_fragment"
+		case sc.TrackHasFlag(tr, f.interruptedClause):
+			role = "interrupted_clause"
 		default:
 			continue
 		}
-		if !r.Alert {
+		// A complete predicate takes precedence over an unlocalized
+		// model label. Keep the classifier prediction for diagnostics.
+		if !r.Alert || r.Family != ClassSQLi {
 			r.Alert, r.Review, r.Family = true, false, ClassSQLi
 			r.Risk, r.Source = 1, PayloadFromBehavior
 		}
 		r.Evidence = PayloadMatch{ByteEnd: len(s.raw), Localized: true, DominantChain: role,
-			Decoded: tr == ragel.TrackDecoded || sc.TrackHasFlag(tr, f.encodedPredicate)}
+			Decoded: s.ws.mathFoldCount != 0 || tr == ragel.TrackDecoded || sc.TrackHasFlag(tr, f.encodedPredicate)}
 		return
 	}
 }
@@ -44,7 +50,7 @@ func (s *payloadStream) resolveWitness(r *PayloadDetection) {
 		s.ghostBitsWitness(r) || s.deserAndClassicalWitness(r) || r.Alert {
 		return
 	}
-	if s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) || s.callbackWitness(r) {
+	if s.launchWitness(r) || s.scalarWitness(r) || s.binaryWitness(r) || s.resultWitness(r) || s.lineWitness(r) || s.callbackWitness(r) {
 		return
 	}
 	s.directiveWitness(r)
@@ -370,4 +376,28 @@ func (s *payloadStream) documentWitness(r *PayloadDetection) bool {
 	ev.Localized, ev.Decoded = true, m.needleFromDecoded
 	ev.DominantChain = e.prog.ChainName(witness.id)
 	return strong
+}
+
+func (s *payloadStream) locateScalarOperation(r *PayloadDetection) {
+	tr, role := templateOperationTrack(s.ws.sc, &s.engine.flags)
+	family := ClassSSTI
+	if role == "" {
+		tr, role = assemblyTrack(s.ws.sc, &s.engine.flags)
+		family = ClassCMDi
+	}
+	if role == "" {
+		var ok bool
+		if tr, ok = headerTransitionTrack(s.ws.sc, &s.engine.flags); !ok {
+			return
+		}
+		family, role = ClassCRLF, "scalar_header_transition"
+	}
+	if r.Prediction.AllowlistVetoed || s.sum.benignSerialized || s.sum.inCodeFence || s.ws.sc.Stats.HasFences || s.ws.sc.Stats.NullBytes != 0 ||
+		len(s.bytes) != len(s.raw) || s.ws.sc.Stats.BytesTotal != len(s.lexicalBytes()) {
+		return
+	}
+	if !r.Alert || r.Family != family {
+		r.Alert, r.Review, r.Family, r.Risk, r.Source = true, false, family, 1, PayloadFromBehavior
+	}
+	r.Evidence = PayloadMatch{ByteEnd: len(s.raw), Localized: true, DominantChain: role, Decoded: tr == ragel.TrackDecoded || s.ws.mathFoldCount != 0}
 }

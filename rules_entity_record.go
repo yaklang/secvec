@@ -73,31 +73,7 @@ func (s *entityRecordState) consume(b byte) bool {
 	}
 	if b == '&' && s.width == 0 {
 		s.want = "quot;"
-		if !s.quoted {
-			s.quoted, s.key = true, s.g.state == '{' || s.g.state == 'o'
-			s.size, s.prev, s.hash, s.dot = 0, 0, 0, false
-			return !s.number
-		}
-		s.quoted = false
-		if s.key {
-			if s.size == 0 || s.count == len(s.seen) {
-				return false
-			}
-			for _, h := range s.seen[s.stack[s.depth-1].start:s.count] {
-				if h == s.hash {
-					return false
-				}
-			}
-			s.seen[s.count] = s.hash
-			s.count++
-			s.g.key()
-		} else {
-			if s.prev == '.' {
-				return false
-			}
-			s.g.value('v')
-		}
-		return !s.g.bad
+		return s.quote()
 	}
 	if s.quoted {
 		if s.key {
@@ -141,6 +117,34 @@ func (s *entityRecordState) consume(b byte) bool {
 		s.g.close(b)
 	default:
 		return false
+	}
+	return !s.g.bad
+}
+
+func (s *entityRecordState) quote() bool {
+	if !s.quoted {
+		s.quoted, s.key = true, s.g.state == '{' || s.g.state == 'o'
+		s.size, s.prev, s.hash, s.dot = 0, 0, 0, false
+		return !s.number
+	}
+	s.quoted = false
+	if s.key {
+		if s.size == 0 || s.count == len(s.seen) {
+			return false
+		}
+		for _, h := range s.seen[s.stack[s.depth-1].start:s.count] {
+			if h == s.hash {
+				return false
+			}
+		}
+		s.seen[s.count] = s.hash
+		s.count++
+		s.g.key()
+	} else {
+		if s.prev == '.' {
+			return false
+		}
+		s.g.value('v')
 	}
 	return !s.g.bad
 }

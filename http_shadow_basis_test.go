@@ -113,3 +113,33 @@ func TestHTTPShadowReducerOwnership(t *testing.T) {
 		t.Fatal("linked read target")
 	}
 }
+
+func TestHTTPShadowPrefersBoundTrack(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The complete numeric comparison binds on the decoded track only.
+	// Splitting it at a JSON boundary must never supply that relation.
+	const spaced = "18' AND 51=23-- -"
+	for _, tc := range []struct {
+		body  string
+		want  bool
+		track ragel.TrackKind
+	}{
+		{`{"item":"18'/**/AnD/**/51=23-- -"}`, true, ragel.TrackDecoded},
+		{`{"item":"` + spaced + `"}`, true, ragel.TrackRaw},
+		{`{"item":"18'/**/AnD/**/","other":"51=23-- -"}`, false, 0},
+		{`{"item":"18'/**/AnD/**/51","other":"=23-- -"}`, false, 0},
+		{`{"item":"51=23","other":"18"}`, false, 0},
+	} {
+		raw := bulkRequest("application/json", tc.body)
+		r, s, err := d.ShadowInto(raw, cfg, nil, w, HTTPShadowOptions{Input: HTTPInputComplete})
+		if err != nil || (s.Basis == HTTPBasisPredicate) != tc.want ||
+			tc.want && (!r.Alert || r.Evidence.Kind != HTTPBehaviorSQL || r.Evidence.Track != tc.track) ||
+			!tc.want && s.WouldBlock() {
+			t.Errorf("want predicate %t on track %d, got evidence %+v basis %d action %v error %v", tc.want, tc.track, r.Evidence, s.Basis, s.Action, err)
+		}
+	}
+}

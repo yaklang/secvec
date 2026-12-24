@@ -26,7 +26,9 @@ func (m *docContextModule) reportQueries(b *ragel.Builder) {
 		return &reportQueryState{result: result}
 	})
 	b.OnPrefix(ragel.PrefixTrimSOI, true, func(c *ragel.ActionCtx) {
-		c.EnterSubMachine(id)
+		if len(c.TrackBytes()) <= 512 {
+			c.EnterSubMachine(id)
+		}
 	}, "select ")
 }
 

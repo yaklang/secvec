@@ -13,9 +13,11 @@ import (
 // of the integers establishes that it belongs to a predicate.
 const (
 	sqlHorizontal = `[ \t\v\f]`
-	sqlGap        = sqlHorizontal + `+`
-	sqlSpace      = sqlHorizontal + `*`
-	sqlEnd        = sqlSpace + `(?:(?:--|#)` + sqlSpace + `-?` + sqlSpace + `)?`
+	// In an attack witness a closed comment can separate two tokens.
+	// Never erase one inside a word or reuse this as a benign separator.
+	sqlGap   = `(?:` + sqlHorizontal + `|/\*[^*/!+\r\n]*\*/)+`
+	sqlSpace = sqlHorizontal + `*`
+	sqlEnd   = sqlSpace + `(?:(?:--|#)` + sqlSpace + `-?` + sqlSpace + `)?`
 )
 
 func numericPredicateExpr() string {
@@ -49,10 +51,14 @@ func numericPredicateExpr() string {
 	return `(?:(?:\.[0-9]+){1,3}|` + ws + `=` + ws + number + `)?` + `(?:` + gap + `(?:and|or|xor)` + gap + test + `)+`
 }
 
+const sqlOrdinal = `[1-9][0-9]*(?:` + sqlGap + `(?:asc|desc))?`
+
 var ordinalView = regexp.MustCompile(`(?i)^[0-9]+` + sqlGap + `(?:order|group)` + sqlGap + `by` + sqlGap +
-	`[1-9][0-9]*(?:` + sqlSpace + `,` + sqlSpace + `[1-9][0-9]*)*` + sqlEnd + `$`)
+	sqlOrdinal + `(?:` + sqlSpace + `,` + sqlSpace + sqlOrdinal + `)*` + sqlEnd + `$`)
 
 func (m *docContextModule) numericSQL(b *ragel.Builder) {
+	m.spec.flags.sqlFragment = b.Flag("sql_fragment")
+	m.spec.flags.interruptedClause = b.Flag("interrupted_clause")
 	m.spec.flags.numericPredicate = b.Flag("numeric_predicate")
 	m.spec.flags.numericOrdinals = b.Flag("numeric_ordinals")
 	m.spec.flags.encodedPredicate = b.Flag("encoded_numeric_predicate")
@@ -103,7 +109,9 @@ func numericTextCandidate(c *ragel.ActionCtx) bool {
 	}
 	const gap = 1<<' ' | 1<<'\t' | 1<<'\f' | 1<<'\v'
 	const initial = 1<<('A'-64) | 1<<('O'-64) | 1<<('D'-64) | 1<<('G'-64) | 1<<('X'-64)
-	return mask[0]&gap != 0 && mask[0]&(1023<<'0') != 0 && mask[1]&(initial|initial<<32) != 0 &&
+	const comment = 1<<'/' | 1<<'*'
+	separated := mask[0]&gap != 0 || len(p) <= maxNumericView && mask[0]&comment == comment
+	return separated && mask[0]&(1023<<'0') != 0 && mask[1]&(initial|initial<<32) != 0 &&
 		(mask[0]&(1<<'=') != 0 || jsonDigit(p[0]) || p[0] <= ' ')
 }
 
@@ -169,13 +177,15 @@ const maxNumericView = 256
 // transformed scalar passed to regexp needs reusable backing storage.
 var numericViewPool = sync.Pool{New: func() any { return new([maxNumericView]byte) }}
 
-func decodedNumericPredicate(p []byte) bool {
+// HTTP can report either operation as SQL. Scoring a transformed
+// comparison must not turn an ordinal into a predicate.
+func decodedNumericSQL(p []byte, allowOrdinals bool) bool {
 	if len(p) < 8 || len(p) > maxNumericView || !jsonDigit(p[0]) {
 		return false
 	}
 	buf := numericViewPool.Get().(*[maxNumericView]byte)
 	n := copy(buf[:], p)
-	ok := numericView.Match(buf[:n])
+	ok := numericView.Match(buf[:n]) || allowOrdinals && ordinalView.Match(buf[:n])
 	clear(buf[:n])
 	numericViewPool.Put(buf)
 	return ok
@@ -202,10 +212,14 @@ func numericViewCandidate(c *ragel.ActionCtx) bool {
 // This view is for scoring only. Keep the original for logs, byte ranges
 // and transport decisions. Do not apply to a whole request or a field name.
 func NumericSQLScoringView(s string) string {
-	if len(s) < 8 || len(s) > maxNumericView || s[0] != 0xef && !jsonDigit(s[0]) {
+	if len(s) < 8 || len(s) > maxNumericView || s[0] < utf8.RuneSelf && !jsonDigit(s[0]) {
 		return s
 	}
 	var buf [maxNumericView]byte
+	// Prefer the same syntax view as the in-scan role projection.
+	if n := foldSQLSyntax([]byte(s), &buf); n != 0 && decodedNumericSQL(buf[:n], false) {
+		return string(buf[:n])
+	}
 	if n := foldNumeric([]byte(s), &buf); n != 0 {
 		return string(buf[:n])
 	}
@@ -246,7 +260,7 @@ func foldNumeric(p []byte, buf *[maxNumericView]byte) int {
 		}
 		n++
 	}
-	if !changed || !decodedNumericPredicate(buf[:n]) {
+	if !changed || !decodedNumericSQL(buf[:n], false) {
 		return 0
 	}
 	return n

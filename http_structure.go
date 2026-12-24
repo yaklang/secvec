@@ -150,12 +150,34 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 	if m.truncated || m.broken || m.conflict || m.overflow || m.identifier {
 		return 0
 	}
+	if m.closedSearch {
+		if dst != nil {
+			dst.verifiedStructuredDoc = true
+		}
+		return HTTPResolvedMetadata
+	}
+	if v[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
+		verifiedLineRecord(w.frame.batch.rawSlices[index], f, m, sc) {
+		if dst != nil {
+			dst.verifiedStructuredDoc = true
+		}
+		return HTTPResolvedMetadata
+	}
 	if (sc.Stats.HighBytes >= 6 || sc.Stats.NormHighBytes >= 6) && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
 		verifiedCaption(w.frame.batch.rawSlices[index], f, m, sc) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}
 		return HTTPResolvedMetadata
+	}
+	if uint(index) < uint(len(w.frame.batch.rawSlices)) && (v[DimPrimXXEEntity] >= minHTTPValueRisk || v[DimPrimXSSTagDOM] >= minHTTPValueRisk) &&
+		!reservedHTTPKey([]byte(f.name)) && !linkRole([]byte(f.name)) && !isNavigationTarget(f.name) {
+		if verifiedHTMLExample(w.frame.batch.rawSlices[index], f, m, sc) {
+			if dst != nil {
+				dst.verifiedStructuredDoc = true
+			}
+			return HTTPResolvedMetadata
+		}
 	}
 	if m.dotQuote && verifiedMetricQuery(f, m, sc, v) {
 		return HTTPResolvedReportQuery

@@ -41,15 +41,23 @@ var jsonSpan = func() *asciispan.Table {
 
 // URL form fields substitute spaces for '+'. Carry the substitution
 // separately so it cannot leak into the interpreted alphabet.
-var querySpan = func() *asciispan.Table {
+var (
+	querySpan    = newQuerySpan(false)
+	queryKeySpan = newQuerySpan(true)
+)
+
+func newQuerySpan(key bool) *asciispan.Table {
 	var class [256]uint16
 	for b, f := range segmentByte {
 		class[b] = uint16(f)
 	}
 	class['&'] = asciispan.Stop
+	if key {
+		class['='] = asciispan.Stop
+	}
 	class['+'] = uint16(segmentByte[' '] | segmentPlus)
 	return asciispan.New(class)
-}()
+}
 
 // A quoted assignment must start with "o or %22o, with either case
 // of o. A veto starts with +, ( or %28. Include both wire separators

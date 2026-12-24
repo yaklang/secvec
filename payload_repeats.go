@@ -8,12 +8,33 @@ import (
 )
 
 func (d *payloadDocument) observe(s *payloadStream, result *PayloadDetection) {
+	if d.segments == 0 && len(s.raw) >= 16 && browserRegionPrefix(s.raw) {
+		d.markupFrom, d.markupEnd = activeMarkupRegion(s.raw)
+	}
 	confirmed := s.documentWitness(result)
 	d.add(s, result, confirmed)
+	// The raw HTML reader has already excluded comments, examples and
+	// inert elements, even when those span more than one model segment.
+	if d.markupEnd != 0 && d.markupFrom >= s.sum.span.Start && d.markupFrom < s.sum.span.End &&
+		!result.Prediction.AllowlistVetoed && !s.sum.benignSerialized {
+		matched := *result
+		matched.markupRegionMatch(d.markupFrom, d.markupEnd)
+		for _, slot := range [...]*payloadCandidate{&d.plain, &d.source} {
+			if !slot.result.Alert {
+				*slot = payloadCandidate{result: matched, rank: matched.Risk}
+			}
+		}
+	}
 	if !d.plain.result.Alert && s.attributeWitness(result) {
 		// Document-level source classification still wins. This fallback
 		// is only evidence for the ordinary text view.
 		d.plain = payloadCandidate{result: *result, rank: result.Risk}
+	}
+	if !d.plain.result.Alert && !d.checkedInterruption && interruptedFieldMask(&s.ws.sc.Stats.RawByteMask) {
+		d.checkedInterruption = true
+		if s.fieldWitness(result) {
+			d.plain = payloadCandidate{result: *result, rank: result.Risk}
+		}
 	}
 	d.serialized |= result.SerializedContent
 	d.bytes += len(s.bytes)
@@ -83,5 +104,5 @@ func (m *Model) detectDocument(s *payloadStream) (PayloadDetection, error) {
 	if s.err != nil {
 		return doc.incomplete(), s.err
 	}
-	return doc.finish(), nil
+	return doc.finish(&s.islandGate), nil
 }

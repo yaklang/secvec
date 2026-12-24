@@ -4,7 +4,6 @@ package secvec
 
 import (
 	"bytes"
-	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -235,61 +234,8 @@ func hasPugExtensionCue(rawSlices [][]byte, index int, sc *ragel.Scratch) bool {
 	return sc != nil && sc.Stats.HasDecoded && hasPugExtension(sc.NormBytes())
 }
 
-func isSafeJSONUnicodeCodepoint(cp uint16) bool {
-	if cp < 0x80 {
-		b := byte(cp)
-		return b >= 0x20 && b < 0x7f && !isASCIIAlphaByte(b) && !jsonDigit(b) &&
-			b != '_' && b != '"' && b != '\'' && b != '`' && b != '\\'
-	}
-	if cp < 0x00a0 || cp == 0x00ad || cp == 0x061c || cp == 0x180e ||
-		(cp >= 0x2000 && cp <= 0x200f) || (cp >= 0x2028 && cp <= 0x206f) || cp >= 0xd800 {
-		return false
-	}
-	return true
-}
-
 func unescapeJSONFieldView(raw []byte, dst []byte) ([]byte, bool) {
-	if cap(dst) < len(raw) {
-		if len(raw) > 16384 {
-			return nil, false
-		}
-		dst = make([]byte, 0, len(raw))
-	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] != '\\' {
-			dst = append(dst, raw[i])
-			continue
-		}
-		if i+1 >= len(raw) {
-			return nil, false
-		}
-		i++
-		switch raw[i] {
-		case '"', '\\', '/':
-			dst = append(dst, raw[i])
-		case 'n':
-			dst = append(dst, '\n')
-		case 'r':
-			dst = append(dst, '\r')
-		case 't':
-			dst = append(dst, '\t')
-		case 'u':
-			if i+4 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) || !isHexChar(raw[i+3]) || !isHexChar(raw[i+4]) {
-				return nil, false
-			}
-			hi := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			lo := (decodeHexNibble(raw[i+3]) << 4) | decodeHexNibble(raw[i+4])
-			cp := (uint16(hi) << 8) | uint16(lo)
-			if !isSafeJSONUnicodeCodepoint(cp) {
-				return nil, false
-			}
-			dst = utf8.AppendRune(dst, rune(cp))
-			i += 4
-		default:
-			return nil, false
-		}
-	}
-	return dst, true
+	return decodeJSONField(raw, dst, true)
 }
 
 func hasUnsafeJSONUnicodeEscape(raw []byte) bool {
@@ -454,11 +400,6 @@ func hasTemplateLiteralComparisonTautology(expr []byte) bool {
 		}
 	}
 	return false
-}
-
-func decodeHexNibble(c byte) byte {
-	v, _ := hexNibble(c)
-	return v
 }
 
 func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEntities bool) bool {
@@ -1649,42 +1590,6 @@ func checkDeclarativeMakoTemplate(view []byte, checkPartialPaths bool) bool {
 		}
 	}
 	return lineDepth == 0
-}
-
-func singlePercentDecodeUTF8(raw []byte, queryPlus bool, dst []byte) ([]byte, bool) {
-	if cap(dst) < len(raw) {
-		if len(raw) > 16384 {
-			return nil, false
-		}
-		dst = make([]byte, 0, len(raw))
-	}
-	for i := 0; i < len(raw); i++ {
-		ch := raw[i]
-		if ch == '%' {
-			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
-				return nil, false
-			}
-			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
-			if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
-				return nil, false
-			}
-			dst = append(dst, b)
-			i += 2
-			continue
-		}
-		if queryPlus && ch == '+' {
-			dst = append(dst, ' ')
-			continue
-		}
-		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f {
-			return nil, false
-		}
-		dst = append(dst, ch)
-	}
-	if !utf8.Valid(dst) {
-		return nil, false
-	}
-	return dst, true
 }
 
 func checkMultiExprTemplateMathSheet(view []byte) bool {

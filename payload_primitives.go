@@ -12,9 +12,9 @@ import (
 // recognizer. The active track of a decoded segment can differ from raw.
 func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
-		f.numericPredicate, f.numericOrdinals, f.scalarSubquery,
+		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment, f.templateRuntime, f.sliceProgram, f.nativeWord, f.nativeBinding,
 		f.openAPIRef, f.systemdUnit, f.xmlNsScriptSink, f.inlineTagOnEvent,
-		f.schemeRelJS, f.urlAuthCue, f.openRedirHint, f.hasEncNewline, f.morphTrailingDotJWT,
+		f.schemeRelJS, f.urlAuthCue, f.openRedirHint, f.hasEncNewline, f.headerTransition, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot,
 		f.trailingBareShellCmd, f.trailingBareShellSuf, f.trailingNewlineShellSuf,
 		f.exactBareIDCmd, f.trailingAmpID, f.trailingEscShellSuf, f.winNetstatLit,
@@ -25,9 +25,9 @@ func primitiveFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 // corroborate an HTTP scalar primitive even when no attack chain completed.
 func corroboratedFlagMask(f *payloadFlagIDs) [ragel.FlagWords]uint64 {
 	return ragel.BuildFlagMask(
-		f.numericPredicate, f.numericOrdinals, f.scalarSubquery,
+		f.numericPredicate, f.numericOrdinals, f.scalarSubquery, f.sqlFragment, f.templateRuntime, f.sliceProgram, f.nativeWord, f.nativeBinding,
 		f.xmlNsScriptSink, f.inlineTagOnEvent, f.hardXSS, f.vbsOrDataHTML,
-		f.schemeRelJS, f.hasEncNewline, f.crlfSynthHeader, f.morphTrailingDotJWT,
+		f.schemeRelJS, f.hasEncNewline, f.crlfSynthHeader, f.headerTransition, f.morphTrailingDotJWT,
 		f.midSlashDotDot, f.trailingDotDot, f.dotDotSlash, f.hasDotDotSlash, f.tripleDotDot,
 		f.maskedSystemPath, f.highRiskFile, f.sensFileAnyHit, f.encDotOrFileScheme,
 		f.highRiskSSRF, f.internalSSRFHost, f.oastCanaryHost, f.uriSchemeGopher, f.nonFileDangerScheme,
@@ -113,7 +113,7 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	mutDML := getChain(ids.sqlMutateTarget)
 	orderByProbe := getChain(ids.sqlOrderBy)
 	subquery := has(flags.scalarSubquery)
-	if subquery {
+	if subquery || has(flags.sqlFragment) {
 		selFrom = maxF32(selFrom, oneSQLMatch)
 	}
 	if has(flags.numericOrdinals) {
@@ -210,6 +210,9 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	} else {
 		crlfScore = getChain(ids.crlfSplit)
 	}
+	if has(flags.headerTransition) {
+		crlfScore = maxF32(crlfScore, 0.90)
+	}
 	if crlfScore < 0.75 || ssrfRaw >= 0.85 || isWellFormedMultipartPayloadBlock(morphSrc) {
 		crlfScore = 0
 	}
@@ -270,6 +273,13 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	cmdSub := getChain(ids.cmdSubshell)
 	cmdUnix := getChain(ids.cmdUnixDirect)
 	cmdWin := getChain(ids.cmdWinPS)
+	if has(flags.nativeWord) || has(flags.nativeBinding) {
+		cmdWin = maxF32(cmdWin, 0.90)
+		cmdExec = maxF32(cmdExec, 0.90)
+	}
+	if has(flags.sliceProgram) {
+		cmdSub = maxF32(cmdSub, 0.87)
+	}
 	if cleanSystemd {
 		cmdExec = 0
 		cmdSub = 0
@@ -373,6 +383,9 @@ func (eng *payloadRulesEngine) projectPrimitives(
 	// 34: prim_template_expr, 72: sub_jndi_lookup, 73: sub_ssti_engine
 	jndiScore := getChain(ids.jndiLookup)
 	sstiScore := maxF32(maxF32(getChain(ids.sstiExprGadget), getChain(ids.sstiReflect)), arithProbe)
+	if has(flags.templateRuntime) {
+		sstiScore = maxF32(sstiScore, .92)
+	}
 	if sstiScore > 0 && getChain(ids.sstiReflect) == 0 {
 		if has(flags.styleDoubleBrace) {
 			sstiScore = 0

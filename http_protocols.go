@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaklang/secvec/internal/asciispan"
+	"github.com/yaklang/secvec/morpheme"
 )
 
 // HTTPGraphQLFlags records GraphQL protocol-level abuse and amplification patterns.
@@ -177,17 +178,30 @@ func unescapeJSONRawSlice(src []byte, pb *httpParamBatch, maxOut int) ([]byte, b
 	if bytes.IndexByte(src, '\\') < 0 {
 		return nil, false
 	}
+	return decodeEscapedSlice(src, pb, maxOut, nil)
+}
+
+// The key caller already knows an escape is present. Collect its
+// optional mixed-script form at the existing decoder events. A raw
+// non-ASCII byte or a non-Unicode escape cannot supply the form.
+func decodeEscapedSlice(src []byte, pb *httpParamBatch, maxOut int, form *morpheme.ShortSpelling) ([]byte, bool) {
 	capHint := min(len(src), maxOut)
 	out := pb.decodeSpace(capHint)
 	changed := false
 	metaEscaped := false
 	for i := 0; i < len(src) && len(out) < maxOut; i++ {
 		if src[i] != '\\' || i+1 >= len(src) {
+			if form != nil {
+				form.Add(rune(src[i]))
+			}
 			out = append(out, src[i])
 			continue
 		}
 		i++
 		changed = true
+		if form != nil && src[i] != 'u' {
+			form.Add(0)
+		}
 		switch src[i] {
 		case '"', '\\', '/':
 			out = append(out, src[i])
@@ -214,6 +228,9 @@ func unescapeJSONRawSlice(src []byte, pb *httpParamBatch, maxOut int) ([]byte, b
 								i += 6
 							}
 						}
+					}
+					if form != nil {
+						form.Add(r)
 					}
 					if r < 0x80 && isExploitMetaByte(byte(r)) {
 						metaEscaped = true

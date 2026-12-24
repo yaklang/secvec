@@ -7,9 +7,10 @@ import (
 )
 
 // PayloadMatch uses half-open byte offsets in the original input, including
-// when the winning chain was decoded. Only a chain in the decision's
-// family is localized. All other spans cover the winning segment. No
-// input bytes are retained.
+// when the winning chain was decoded. A matching chain or verified
+// local expression is localized. Other spans cover the winning segment. No
+// input bytes are retained. For an independently verified field behavior
+// across a segment cut, Index identifies the opening delimiter's segment.
 type PayloadMatch struct {
 	Index         int    `json:"index"`
 	ByteStart     int    `json:"byte_start"`
@@ -30,6 +31,9 @@ const (
 	// PayloadFromBehavior identifies an ordered syntax witness independent
 	// of the winning segment's classifier label.
 	PayloadFromBehavior PayloadSource = "behavior"
+	// PayloadFromStructure denotes an exact, unscored structural
+	// conflict. The application owns the binding semantics.
+	PayloadFromStructure PayloadSource = "structure"
 	// PayloadFromBinary means only an entropy/control-byte heuristic
 	// supported the classification of opaque bytes. No container or
 	// compression format is inferred or unpacked by DetectPayload.
@@ -41,6 +45,11 @@ const (
 // that segment, not the entire document. Use Alert and Family for detections.
 // Risk is evidence strength in [0,1], not a calibrated probability.
 type PayloadDetection struct {
+	// ContextRequired preserves a literal-only observation without
+	// authorizing a block. A consuming route and field role are required.
+	ContextRequired bool `json:"context_required,omitempty"`
+	// ConfusableName marks an escaped mixed-script comparison only.
+	ConfusableName    bool                   `json:"confusable_name,omitempty"`
 	Alert             bool                   `json:"alert"`
 	Review            bool                   `json:"review"`
 	Incomplete        bool                   `json:"incomplete"`
@@ -69,7 +78,8 @@ func (r PayloadDetection) SerializedFormats() []string {
 // scan over each disjoint segment. The legacy classifier can also sample
 // up to 96 lexical positions per segment. There is no document sampling,
 // repeated-run collapse, early exit or second localization pass. Chains
-// cannot span segment boundaries. Empty input is explicitly incomplete.
+// cannot span segment boundaries. A field behavior may verify a complete
+// operand on the contiguous raw input. Empty input is explicitly incomplete.
 func (m *Model) DetectPayload(raw []byte) (PayloadDetection, error) {
 	return m.detectPayload(raw, ContentOff, nil, nil, nil)
 }
@@ -107,7 +117,11 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 	return m.detectPayloadUsing(raw, mode, visit, views, structure, nil)
 }
 
-func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace) (PayloadDetection, error) {
+func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace) (decision PayloadDetection, detectErr error) {
+	return m.detectPayloadObserved(raw, mode, visit, views, structure, ws, nil)
+}
+
+func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace, trace *familyTrace) (decision PayloadDetection, detectErr error) {
 	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
 		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
 		len(m.FeatureWeights) != m.effectiveDim() {
@@ -131,6 +145,15 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 		s.contentMinBytes = 1
 	}
 	defer s.close()
+	segments := s.spans
+	defer func() {
+		if detectErr == nil && !decision.Incomplete {
+			s.finishIslands(&decision, segments, trace)
+			if trace != nil && decision.Alert && decision.Segments == 1 {
+				trace.observeSignals(&s.vector, -1, "")
+			}
+		}
+	}()
 	if structure != nil {
 		var err error
 		if structure.whole != nil {
@@ -175,7 +198,12 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 		} else if views != nil {
 			views(s.offset-len(s.bytes), describeViews(s.engine, s.ws.sc, summaryDecodeBytes, mode))
 		}
-		p := m.predictWithPayload(s.vector[:], s.lexicalBytes(), false, true)
+		// A local classifier is not a ranking for a multi-segment document.
+		var head *familyTrace
+		if len(s.bytes) == len(raw) {
+			head = trace
+		}
+		p := m.predictObserved(s.vector[:], s.lexicalBytes(), false, true, nil, head)
 		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)
 		if len(s.bytes) == len(raw) {
 			if err := result.checkContext(s.engine, s.ws.sc, &s.sum, &s.vector, s.pre); err != nil {
@@ -191,18 +219,23 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
 			s.applyTwoTierSerializationDecision(&result)
-			if (result.Alert || result.Review) && s.captionCollision(&result) {
+			if (result.Alert || result.Review) && (s.captionCollision(&result) || plainDocumentCollision(raw, result.Family) || closedQueryCollision(raw, result.Family)) {
 				result.Alert, result.Review, result.Source = false, false, PayloadFromContext
 				result.finalize(s.engine, &s.sum)
 				return result, nil
 			}
 			result.finalize(s.engine, &s.sum)
-			if !result.Alert || result.Family == ClassSQLi {
+			if !result.Alert || result.Family == ClassSQLi || !result.Evidence.Localized && (result.Source == PayloadFromModel ||
+				result.Source == PayloadFromContext && s.ws.sc.HasFlag(s.engine.flags.encodedPredicate)) {
 				s.locateNumericSQL(&result)
+			}
+			if !result.Alert || !result.Evidence.Localized || result.Family == ClassSSTI || result.Family == ClassCRLF || result.Family == ClassCMDi {
+				s.locateScalarOperation(&result)
 			}
 			if raw[0] == '<' && (!result.Alert || result.Family == ClassXSS || result.Family == ClassPromptInjection) {
 				s.locateScript(&result)
 			}
+			s.locateMarkupRegion(&result)
 			if result.Alert && result.Family == ClassPromptInjection {
 				s.refinePrompt(&result)
 			}
@@ -224,7 +257,7 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 	if s.err != nil {
 		return doc.incomplete(), s.err
 	}
-	return doc.finish(), nil
+	return doc.finish(&s.islandGate), nil
 }
 
 // Training and inference use the very same dissection, context and
@@ -241,6 +274,7 @@ type payloadStream struct {
 	contentMinBytes int
 	sum             segmentSummary
 	pre             payloadCues
+	islandGate      islandGate
 	vector          PVec2x
 	err             error
 }
@@ -328,6 +362,9 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 	if s.contentMinBytes == 0 && len(b) <= summaryDecodeBytes {
 		if folded, offMap, folds := foldMathAlphanumericSlice(b, ws.mathFoldBuf, ws.mathFoldOff, true); folds >= 2 {
 			ws.mathFoldBuf, ws.mathFoldOff, ws.mathFoldCount = folded, offMap, folds
+			// Retain the pre-scan width evidence for admission. The
+			// observer reads the original stream, not these folded bytes.
+			s.islandGate.wide = true
 			scanTarget = folded
 		}
 	}
@@ -340,6 +377,7 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 		s.err = errors.New("secvec: segment scan incomplete")
 		return part, 0, false
 	}
+	s.islandGate.observe(&ws.sc.Stats)
 	initial = s.ctx
 	s.bytes, s.offset, s.ctx = b, part.End, next
 	return part, initial, true
@@ -380,6 +418,7 @@ func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFl
 	if primitives && len(b) == len(s.raw) {
 		s.pre = payloadSignals(&s.vector)
 	}
+	s.islandGate.clause = s.islandGate.clause || s.islandGate.numeric && (s.vector[DimPrimSQLDML] > 0 || s.vector[Dim2xSubSQLiUnionStack] > 0)
 	finalizeSingleSegmentGenre(&s.vector, &s.sum, SensitivityBalanced)
 }
 

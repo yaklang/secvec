@@ -245,3 +245,38 @@ func TestGraphQueryGrammar(t *testing.T) {
 		}
 	}
 }
+
+func TestScreenScalarMemberOwnership(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Selection = ragel.RegionSelection{MaxK: 16}
+	for _, v := range []struct {
+		s      string
+		n      int
+		attack bool
+	}{
+		{`{"item":{"constructor":"Model","prototype":"rev3","label":"sample"}}`, 2, false},
+		{`{"profile":{"prototype":"rev3","label":"sample"}}`, 1, false},
+		{`{"item":{"constructor":{"prototype":{"elevated":true}}}}`, 0, true},
+		{`{"item":{"__proto__":{"elevated":true},"prototype":"rev3"}}`, 0, true},
+		{`{"prototype":"rev3","prototype":{"enabled":true}}`, 0, true},
+		{`{"prototype":{"flag":true},"prototype":"rev3"}`, 0, true},
+		{`{"prototype":"rev3","constructor":[{"prototype":"rev4"}]}`, 0, true},
+		{`{"constructor":{},"prototype":"rev4"}`, 0, true},
+		{`{"constructor":"factory","prototype":"v4","q":"<script>confirm(1)</script>"}`, 2, true},
+	} {
+		r, e := d.DetectInto([]byte("POST / HTTP/1.1\r\nContent-Type: application/json\r\n\r\n"+v.s), cfg, nil, w)
+		names := 0
+		for _, f := range r.Regions.Fields {
+			if (f.Name == "constructor" || f.Name == "prototype") && f.Identifier {
+				names++
+			}
+		}
+		if e != nil || r.Incomplete || r.Alert != v.attack || names != v.n {
+			t.Errorf("body=%s names=%d want=%d alert=%t want=%t source=%s err=%v", v.s, names, v.n, r.Alert, v.attack, r.Attribution.Source, e)
+		}
+	}
+}

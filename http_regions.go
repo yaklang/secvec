@@ -84,6 +84,7 @@ func (r *HTTPRegionReport) VerifiedBusinessRead() bool {
 // eight independent lanes and the dense feature buffers scale with K.
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
+	families, familyScratch       *familyTrace
 	semantic                      *httpSemanticState
 	business                      *httpBusinessCapture
 	audit                         httpFeatureAudit
@@ -104,6 +105,7 @@ type HTTPRegionWorkspace struct {
 	wireTrace                     *httpWireTrace
 	resultTrace                   httpWireTrace
 	resultSpans                   []HTTPFieldSpan
+	foldedTrace                   map[int]HTTPFieldSpan // optional whole-field windows for offline diagnostics
 	structure                     *httpStructures
 	probe                         *httpSelectionProbe
 	proofPlan                     func(int) (ragel.SyntaxOptions, ragel.TokenReducer)
@@ -302,6 +304,7 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	}
 	b := &w.frame.batch
 	b.regions, b.views = &w.budget, &w.views
+	w.budget.fold.enabled = w.context.screen || w.wireTrace == &w.resultTrace
 	if t := w.wireTrace; t != nil && t.body.HTTPSourceMap != nil {
 		w.budget.source = &t.body
 	}
@@ -314,6 +317,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	dissectHTTP(rawReq, nil, FlowMeta{}, rawString, &fd, &w.frame, nil, true)
 	if w.context.active {
 		w.context.begin(&fd, b)
+		if w.context.screen && (fd.Method == "GET" && !w.context.retrieve || fd.Method == "POST" || fd.Method == "PUT") {
+			w.context.settings = settingSlots(b)
+		}
 	}
 	if w.budget.business != nil {
 		w.business.method(fd.Method)
@@ -356,6 +362,37 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if err := w.scan(); err != nil {
 		clear(w.late)
 		return HTTPRegionReport{}, err
+	}
+	w.observeBindingConflict(b)
+	// The framer may need the final sibling to establish a relationship.
+	// Commit it only after admission, preserving stronger field evidence.
+	if p := w.budget.members; p.proof.family != "" && w.context.screen && w.context.evidence.Kind == 0 &&
+		!w.context.telemetry.active && !w.context.securityReport.active && uint(p.slot) < uint(len(w.views.fields)) {
+		m := &w.views.fields[p.slot]
+		if (m.container == httpJSON && m.semanticValue() && m.invalidEscapes == 0) ||
+			p.proof.family == ClassJSONParser || p.proof.family == ClassFileUpload || p.proof.family == ClassCodeWebShell ||
+			p.proof.family == ClassHPP || p.proof.family == ClassHTTPSmuggling || p.proof.family == ClassAuthTamper {
+			tr := ragel.TrackRaw
+			if p.decoded {
+				tr = ragel.TrackDecoded
+			}
+			w.recordFieldProof(p.slot, LocBody, p.proof.behavior(), tr)
+		}
+	}
+	if fb := &b.wireIntegrity; fb.fallbackKind != wireAlertNone && w.context.screen && w.context.evidence.Kind == 0 &&
+		!w.context.telemetry.active && !w.context.securityReport.active && uint(fb.fallbackSlot) < uint(len(b.slots)) {
+		kind := HTTPBehaviorSmuggling
+		if fb.fallbackKind == wireAlertHPP {
+			kind = HTTPBehaviorHPP
+		} else if fb.fallbackKind == wireAlertTrustHeader {
+			kind = HTTPBehaviorTrustHeaderPoison
+		}
+		w.recordFieldProof(fb.fallbackSlot, b.slots[fb.fallbackSlot].loc, kind, ragel.TrackRaw)
+	}
+	if c := &w.context; c.screen && c.fieldHint.Kind != 0 && c.evidence.Kind == 0 &&
+		(b.stats.Incomplete || c.relationAlert.Source == "" && c.islandAlert.Source == "" && !hasLocalExplanation(w.views.fields)) {
+		c.evidence = c.fieldHint
+		c.evidenceTier = httpBehaviorTier(c.fieldHint.Kind, HTTPBasisUnknown)
 	}
 	ranks := w.top.Finish()
 	discarded, highest := w.top.Discarded()
@@ -456,6 +493,7 @@ func (w *HTTPRegionWorkspace) releaseInput() {
 		r.bulkHeld = false
 	}
 	w.budget.source = nil
+	w.budget.fold = httpFoldTrace{}
 	w.budget.timingHost = nil
 	b := &w.frame.batch
 	clear(b.rawSlices)
@@ -954,6 +992,11 @@ func (w *HTTPRegionWorkspace) captureLane(i, n int, sc *ragel.Scratch) {
 		if st.NullBytes > 0 || st.Ctrls > 0 || !st.ValidUTF8 ||
 			st.HasDecoded && (!st.NormValidUTF8 || st.NormByteMask[0]&0xffffffff != 0 || st.NormByteMask[1]>>63 != 0) {
 			w.values.markerIndex = w.markerCandidate(i, sc)
+			if w.context.settings.body == i+1 && !w.values.blockPass {
+				w.context.settings.layoutOnly = true
+			} else {
+				w.context.settings.layoutOnly = false
+			}
 			if !w.values.blockPass && !st.NormValidUTF8 && (meta.escapedLetters || meta.argument == ragel.SyntaxJSON) {
 				w.values.letterIndex = i + 1
 			} else {
@@ -1012,16 +1055,26 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 // They still own any decoded token evidence at their original index.
 func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
 	raw := w.frame.batch.rawSlices[index]
-	if len(raw) < 12 || w.context.securityReport.active || w.context.telemetry.active {
+	if len(raw) < 8 || w.context.securityReport.active || w.context.telemetry.active {
 		return
 	}
 	var kind HTTPBehavior
 	switch loc {
 	case LocPath:
 		kind = peelURLPathBase64(raw)
-	case LocQuery, LocBody:
-		if w.views.fields[index].component == httpValueOnly && hasMixedNonHexBase64(raw) {
-			kind = tryDecodeBase64ExploitToken(raw)
+	case LocQuery, LocBody, LocHeader, LocCookie:
+		m := &w.views.fields[index]
+		if m.semanticValue() && !m.filename && !m.fileContent && !m.literal && m.invalidEscapes == 0 {
+			kind = encodedScalar(raw).behavior()
+		}
+		if kind == 0 && (loc == LocQuery || loc == LocBody) && m.component == httpValueOnly {
+			mixed := hasMixedNonHexBase64(raw)
+			if mixed {
+				kind = tryDecodeBase64ExploitToken(raw)
+			}
+			if kind == 0 && (mixed || hexTransferSize(len(raw), raw[0])) {
+				w.observeScalarTransfer(index, m, raw)
+			}
 		}
 	}
 	if kind != 0 {
@@ -1034,15 +1087,30 @@ func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
 
 func (w *HTTPRegionWorkspace) observe(index int, v *PVec2x, st *ragel.StreamStats, window ragel.SyntaxWindow, pending *pendingSpectrum, decimal bool) {
 	f := w.frame.batch.slots[index]
+	if w.context.screen && w.context.evidence.Kind == 0 && (f.loc == LocHeader || f.loc == LocCookie) &&
+		!w.context.securityReport.active && !w.context.telemetry.active {
+		m, raw := &w.views.fields[index], w.frame.batch.rawSlices[index]
+		if m.terminalCommand && m.semanticValue() && len(raw) == len(f.value) &&
+			(st == nil || !st.HasFences && st.BytesTotal == len(raw) && st.NullBytes == 0) {
+			w.recordFieldProof(index, f.loc, HTTPBehaviorCommand, ragel.TrackRaw)
+		}
+	}
 	if w.context.screen && w.context.evidence.Kind == 0 &&
 		(st == nil && !decimal || st != nil && f.loc == LocPath && w.views.fields[index].identifier) {
 		w.inspectScalarToken(index, f.loc)
 	}
 	if st != nil && w.context.screen && !w.views.fields[index].identifier {
-		if w.context.evidence.Kind == 0 {
-			w.captureBehavior(index, w.embed.sc, v)
-		}
 		meta := &w.views.fields[index]
+		observed, explained := w.recordEvidence(index, f, meta, st, v)
+		if w.context.evidence.Kind == 0 {
+			w.captureBehavior(index, w.embed.sc, v, explained == Dim2xFormatProtoAnomaly)
+		}
+		if explained != 0 {
+			// The scalar role discharged the sole primitive. A derived
+			// confirmation cannot survive after its parent disappears.
+			v[explained], v[Dim2xMultiPrimConfirm] = 0, 0
+		}
+		w.observeIsland(index, f, meta, st, v, observed)
 		if meta.argument == ragel.SyntaxJSON {
 			meta.encodedLabels = verifiedLabels(f, meta, w.embed.sc, v)
 		}

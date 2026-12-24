@@ -194,22 +194,24 @@ const (
 )
 
 type httpFieldMeta struct {
+	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool
-	dotQuote, privateSyntax, unfolded              bool
-	fileContent, fastScalar                        bool
+	dotQuote, privateSyntax, unfolded, pagePart    bool
+	fileContent, fastScalar, terminalCommand       bool
 	argument                                       ragel.SyntaxLanguage
 	component, envelope                            uint8
 	layoutEscapes                                  uint16
 	document                                       uint32 // first slot of this JSON frame or part
 	reportEntry                                    int    // one-based entry ordinal, shared by nested failure data
 	observed                                       segmentFlags
-	quotedRecord                                   bool
+	quotedRecord, markdown, plainText, textPair    bool
 	linkedTypes, extraCopies                       uint8
 	literal, querySeparator, policyList            bool
 	versionEscapes                                 uint8
 	encodedLabels, eventCandidate                  bool
 	boundEvent, historyURL, benignSerialized       bool
 	benignUnsignedJWT, cleanBareResource           bool
+	navigationTarget, closedSearch                 bool
 	inputRole                                      uint8
 	businessScalar                                 byte // initial byte of a scalar, '.' for fraction/exponent, zero for strings
 	scope                                          int
@@ -222,6 +224,14 @@ type httpFieldMeta struct {
 	layers, shape, copies, repeatSlot              uint8
 	fit, risk                                      float32
 	decision                                       httpFieldDecision
+}
+
+// Keep the scan plan and capture in sync. Only intact value fields can
+// enter the semantic model. Native syntax evidence still applies to every
+// retained field, including identifiers and combined name=value spans.
+func (a *httpFieldMeta) semanticValue() bool {
+	return a.component == httpValueOnly && !a.identifier && !a.broken && !a.conflict &&
+		!a.overflow && !a.truncated && !a.unfolded && !a.noTrack
 }
 
 type httpParamViews struct {

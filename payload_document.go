@@ -6,10 +6,12 @@ import "github.com/yaklang/minirehs/ragel"
 // evidence was scanned. Keep the winner under each interpretation. Both
 // paths use the same observations and retain no segment buffers.
 type payloadDocument struct {
-	bytes, segments   int
-	js, code, article int
-	serialized        SerializedContentFlags
-	plain, source     payloadCandidate
+	checkedInterruption   bool
+	markupFrom, markupEnd int
+	bytes, segments       int
+	js, code, article     int
+	serialized            SerializedContentFlags
+	plain, source         payloadCandidate
 }
 
 type payloadCandidate struct {
@@ -21,10 +23,11 @@ func (d *payloadDocument) incomplete() PayloadDetection {
 	return PayloadDetection{Segments: d.segments, ScannedBytes: d.bytes, Incomplete: true, Review: true}
 }
 
-func (d *payloadDocument) finish() PayloadDetection {
+func (d *payloadDocument) finish(gate *islandGate) PayloadDetection {
 	r := d.plain.result
 	if float64(d.code) >= .18*float64(d.segments) || (d.js >= 2 && d.js > 2*d.article) ||
 		(r.Family == ClassReconScanner && float64(d.article) >= .25*float64(max(1, d.segments))) {
+		gate.sourceDocument = true
 		r = d.source.result
 	}
 	r.Segments, r.ScannedBytes = d.segments, d.bytes
@@ -109,7 +112,7 @@ func (w *payloadCandidate) consider(e *payloadRulesEngine, r *PayloadDetection, 
 	}
 	alert := proof || whole
 	review := !alert && !p.AllowlistVetoed && !m.inCodeFence && p.IsAttack && (!code || m.hardExploit) && m.unfencedAtkScore >= .45
-	if !first && !w.prefer(alert, review, rank) {
+	if !first && !w.prefer(r, alert, review, rank) {
 		return
 	}
 	w.result, w.rank = *r, rank
@@ -126,12 +129,21 @@ func (w *payloadCandidate) consider(e *payloadRulesEngine, r *PayloadDetection, 
 
 // Disposition takes priority over strength. A high-ranking pass cannot
 // hide a lower-ranking review, even when a later segment changes genre.
-func (w *payloadCandidate) prefer(alert, review bool, rank float32) bool {
+func (w *payloadCandidate) prefer(r *PayloadDetection, alert, review bool, rank float32) bool {
 	if alert != w.result.Alert {
 		return alert
 	}
 	if review != w.result.Review {
 		return review
+	}
+	// The model allows 1e-5 numerical variation in either head (nearHeadTie).
+	// For two unlocalized passes with the same label, keep the first window
+	// when only the weighted credibility term can distinguish them. Never
+	// change the ordering of proofs, alerts or reviews.
+	if !alert && !review && !w.result.Evidence.Localized && !r.Evidence.Localized &&
+		w.result.Prediction.Label == r.Prediction.Label {
+		const credibilityRoundoff = .03 * 2e-5
+		return rank-w.rank > credibilityRoundoff
 	}
 	return rank > w.rank
 }

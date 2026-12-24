@@ -170,6 +170,8 @@ type payloadFlagIDs struct {
 	pathDelay           ragel.FlagID
 	boundComparison     ragel.FlagID
 	numericPredicate    ragel.FlagID
+	sqlFragment         ragel.FlagID
+	interruptedClause   ragel.FlagID
 	scalarSubquery      ragel.FlagID
 	encodedPredicate    ragel.FlagID
 	numericOrdinals     ragel.FlagID
@@ -220,6 +222,12 @@ type payloadFlagIDs struct {
 	winNetstatLit         ragel.FlagID
 	sstiDoubleBraceGadget ragel.FlagID
 	hardSSTIStandalone    ragel.FlagID
+	templateProduct       ragel.FlagID
+	templateRuntime       ragel.FlagID
+	templateFolded        ragel.FlagID
+	sliceProgram          ragel.FlagID
+	nativeWord            ragel.FlagID
+	nativeBinding         ragel.FlagID
 	vulnAssessProbe       ragel.FlagID
 	templateOperand       ragel.FlagID
 	annotatedLiterals     ragel.FlagID
@@ -278,6 +286,7 @@ type payloadFlagIDs struct {
 	mdSOIPipeOrH1           ragel.FlagID
 	startsMarkupEsc         ragel.FlagID
 	crlfSynthHeader         ragel.FlagID
+	headerTransition        ragel.FlagID
 	numericSleepCall        ragel.FlagID
 	trailingBareShellSuf    ragel.FlagID
 	trailingNewlineShellSuf ragel.FlagID
@@ -404,6 +413,7 @@ type payloadRulesEngine struct {
 func (e *payloadRulesEngine) http() *httpRules { return e.httpOnce() }
 
 type embedWorkspace struct {
+	islands      islandObserver
 	sc           *ragel.Scratch
 	cv           canonicalView
 	docOuterJSON bool
@@ -2052,6 +2062,12 @@ func registerPayloadFlagsAndSlots(b *ragel.Builder, spec *embedRulesSpec) {
 	f.winNetstatLit = b.Flag("win_netstat_lit")
 	f.sstiDoubleBraceGadget = b.Flag("ssti_double_brace_gadget")
 	f.hardSSTIStandalone = b.Flag("hard_ssti_standalone")
+	f.templateProduct = b.Flag("template_scalar_product")
+	f.templateRuntime = b.Flag("template_scalar_runtime")
+	f.templateFolded = b.Flag("template_scalar_folded")
+	f.sliceProgram = b.Flag("environment_word_assembly")
+	f.nativeWord = b.Flag("escaped_native_word")
+	f.nativeBinding = b.Flag("native_program_binding")
 	f.vulnAssessProbe = b.Flag("vuln_assess_probe")
 	f.redirPathAuthCue = b.Flag("redir_path_auth_cue")
 	f.xmlNsScriptSink = b.Flag("xml_ns_script_sink")

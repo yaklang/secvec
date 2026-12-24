@@ -18,10 +18,6 @@ var nonB64Mask0, nonB64Mask1 = func() (uint64, uint64) {
 	return m0, m1
 }()
 
-func maskHas(m *[4]uint64, c byte) bool {
-	return m[c>>6]&(uint64(1)<<(c&63)) != 0
-}
-
 func isPureBase64Mask(m *[4]uint64) bool {
 	return (m[2]|m[3]) == 0 && (m[0]&nonB64Mask0) == 0 && (m[1]&nonB64Mask1) == 0
 }
@@ -176,10 +172,14 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 			// An outer form encoding can leave one URL layer on the
 			// normalized view. Never infer another plus-to-space rewrite.
 			if hasNorm && !meta.conflict && !meta.broken && !meta.overflow && !meta.filename &&
-				len(view) <= maxNumericView && jsonDigit(view[0]) && maskHas(viewMask, '%') && peeledNumericPredicate(view) {
+				len(view) <= maxNumericView && jsonDigit(view[0]) && maskHas(viewMask, '%') && peeledNumericSQL(view) {
 				return HTTPBehaviorSQL
 			}
 			hasSlash := maskHas(rawMask, '\\')
+			if hasSlash && meta.container == httpJSON && !meta.conflict && !meta.broken && !meta.overflow && !meta.truncated &&
+				!meta.filename && meta.invalidEscapes == 0 && (jsonDigit(rawSlice[0]) || rawSlice[0] == '\\') && jsonNumericSQL(rawSlice) {
+				return HTTPBehaviorSQL
+			}
 			hasPct := maskHas(rawMask, '%')
 			hasQuote := maskHas(rawMask, '"')
 			if !hasSlash && !hasQuote && !hasPct {
@@ -196,19 +196,32 @@ func inspectHTTPObfuscatedParameter(rawSlice, normSlice []byte, hasNorm bool, ra
 	return 0
 }
 
-func peeledNumericPredicate(view []byte) bool {
+// Interpret JSON string escapes before any embedded byte escapes.
+// Neither view can grow. Consume the whole scalar or keep the original
+// decision, and never expose this speculative view to a benign verifier.
+func jsonNumericSQL(raw []byte) bool {
+	if len(raw) > maxNumericView {
+		return false
+	}
+	var buf [maxNumericView]byte
+	field, ok := unescapeJSONFieldView(raw, buf[:0])
+	if !ok {
+		return false
+	}
+	if bytes.IndexByte(field, '\\') >= 0 {
+		n := foldUnicodeHexEscapes(field, buf[:])
+		field = buf[:n]
+	}
+	return decodedNumericSQL(field, true)
+}
+
+func peeledNumericSQL(view []byte) bool {
 	if len(view) > maxNumericView {
 		return false
 	}
 	var buf [maxNumericView]byte
 	n := urlDecodeCasePreservingImpl(view, buf[:], false)
-	return n < len(view) && decodedNumericPredicate(buf[:n])
-}
-
-// Case-preserving views may contain either ASCII case. The mask is a
-// necessary condition only. Exact matching still decides the outcome.
-func maskLetter(m *[4]uint64, lower byte) bool {
-	return m[1]&(uint64(0x100000001)<<(lower-'a'+1)) != 0
+	return n < len(view) && decodedNumericSQL(buf[:n], true)
 }
 
 func isOffensiveScannerUA(ua []byte, m *[4]uint64, v *PVec2x) bool {
@@ -1779,36 +1792,6 @@ func urlDecodeCasePreservingImpl(src, dst []byte, plusAsSpace bool) int {
 	return n
 }
 
-func foldUnicodeHexEscapes(src, dst []byte) int {
-	n := 0
-	for i := 0; i < len(src) && n < len(dst); i++ {
-		if src[i] == '\\' && i+3 < len(src) {
-			if (src[i+1] == 'u' || src[i+1] == 'U') && i+5 < len(src) && src[i+2] == '0' && src[i+3] == '0' {
-				hi, ok1 := hexNibble(src[i+4])
-				lo, ok2 := hexNibble(src[i+5])
-				if ok1 && ok2 {
-					dst[n] = (hi << 4) | lo
-					n++
-					i += 5
-					continue
-				}
-			} else if src[i+1] == 'x' || src[i+1] == 'X' {
-				hi, ok1 := hexNibble(src[i+2])
-				lo, ok2 := hexNibble(src[i+3])
-				if ok1 && ok2 {
-					dst[n] = (hi << 4) | lo
-					n++
-					i += 3
-					continue
-				}
-			}
-		}
-		dst[n] = src[i]
-		n++
-	}
-	return n
-}
-
 func hasMixedNonHexBase64(b []byte) bool {
 	if len(b) < 16 || len(b) > 1536 || len(b)%4 == 1 {
 		return false
@@ -2226,12 +2209,12 @@ func matchPeeledCore(p []byte, cues peelCue) HTTPBehavior {
 			return HTTPBehaviorSQL
 		}
 	}
+	// A complete numeric scalar can contain tabs or block comments
+	// instead of the literal spaces used by the cue dictionary.
+	if len(p) >= 8 && (jsonDigit(p[0]) || cues&cuePredicate != 0) && decodedNumericSQL(trimASCIISpaceBytes(p), true) {
+		return HTTPBehaviorSQL
+	}
 	if cues&cuePredicate != 0 {
-		// Preserve the previous field-edge whitespace handling. Never
-		// collapse a line break or join fragments inside a predicate.
-		if decodedNumericPredicate(trimASCIISpaceBytes(p)) {
-			return HTTPBehaviorSQL
-		}
 		if (bytes.IndexAny(p, "'\"") >= 0 && (hasQuotedSQLComparison(p) || containsAnyFold(p, "waitfor delay", "pg_sleep(", "benchmark(", "extractvalue("))) ||
 			(bytes.Contains(p, []byte(") #")) && containsAnyFold(p, "\nor ", " or ")) {
 			return HTTPBehaviorSQL
@@ -2265,24 +2248,6 @@ func hasMailCRLFCommand(p []byte) bool {
 }
 
 func isArithmeticTemplateProbe(expr []byte) bool {
-	star := bytes.IndexByte(expr, '*')
-	if star < 2 || star+2 >= len(expr) {
-		return false
-	}
-	left := trimASCIISpaceBytes(expr[:star])
-	right := trimASCIISpaceBytes(expr[star+1:])
-	if len(left) < 2 || len(left) > 10 || len(right) < 2 || len(right) > 10 {
-		return false
-	}
-	for i := 0; i < len(left); i++ {
-		if left[i] < '0' || left[i] > '9' {
-			return false
-		}
-	}
-	for i := 0; i < len(right); i++ {
-		if right[i] < '0' || right[i] > '9' {
-			return false
-		}
-	}
-	return true
+	// A substring in a larger input needs both wider numeric operands.
+	return templateProduct(expr, 2)
 }

@@ -314,14 +314,6 @@ func (s *httpSemanticState) syntax(w *HTTPRegionWorkspace, rank int) semanticSyn
 	return s.slots[ranks[rank].Slot].syntax
 }
 
-// Keep the scan plan and capture in sync. Only intact value fields can
-// enter the semantic model. Native syntax evidence still applies to every
-// retained field, including identifiers and combined name=value spans.
-func (a *httpFieldMeta) semanticValue() bool {
-	return a.component == httpValueOnly && !a.identifier && !a.broken && !a.conflict &&
-		!a.overflow && !a.truncated && !a.unfolded && !a.noTrack
-}
-
 // Capture before lane reuse, after the bounded heap has accepted the
 // field. Each eviction replaces only that slot. Defer all forest walks
 // until final selection. Previously allocated parts are never read for

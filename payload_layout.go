@@ -12,8 +12,11 @@ func indexLiteral(b []byte) bool {
 	if b[0] == '$' {
 		return (b[1] == '[' || b[1] == '.') && z == ']'
 	}
-	if len(b) < 8 || !isASCIIAlphaByte(b[0]) {
+	if !isASCIIAlphaByte(b[0]) {
 		return false
+	}
+	if len(b) < 8 {
+		return jsonDigit(z) || isASCIIAlphaByte(z) && b[len(b)-4] == '.'
 	}
 	return isASCIIAlphaByte(z) || jsonDigit(z) || z == ')' || z == ';' && b[len(b)-2] == ')'
 }
@@ -60,11 +63,29 @@ func (s *payloadStream) structuredLiteral(label string) bool {
 		(argumentLayout{s.bytes, sc.TrackRuns(ragel.TrackRaw)}).closedDataCall() {
 		return true
 	}
-	if l == nil || l.Count < 2 {
+	if l == nil || l.Count == 0 {
 		return false
 	}
 	t := literalLayout{s.bytes, l}
 	h := &st.Freq
+	if label == ClassCMDi && h[':'] == 1 && h['+'] == 1 && t.contactURI() {
+		return true
+	}
+	if label == ClassReconScanner && h[':'] == 3 && n >= 25 && labelledTimestamp(s.bytes) {
+		return true
+	}
+	switch label {
+	case ClassCMDi, ClassCodeWebShell, ClassOpenRedirect:
+		if h['.'] == 1 && t.displayFile() {
+			return true
+		}
+	}
+	if (label == ClassCMDi || label == ClassReconScanner) && h[','] >= 1 && t.displayNumber() {
+		return true
+	}
+	if l.Count < 2 {
+		return false
+	}
 	if label == ClassCMDi && h['('] == 1 && h[')'] == 1 && h['.'] == 1 && t.numberedFile() {
 		return true
 	}
@@ -83,7 +104,7 @@ func (s *payloadStream) structuredLiteral(label string) bool {
 	if label == ClassReconScanner && n >= 24 && st.Alphas >= 10 && st.Lowers >= 3 && st.Uppers >= 2 && st.CaseFlips >= 2 && st.Digits >= 4 && h['_'] > 0 && h['-'] > 0 && t.segmentedID() {
 		return true
 	}
-	if label == ClassSuspiciousObfusc && n >= 24 && st.Alphas >= 12 && sc.HasFlag(f.morphFormKV) && h['='] >= 2 && t.arrayPairs() {
+	if label == ClassSuspiciousObfusc && n >= 24 && st.Alphas >= 12 && sc.HasFlag(f.morphFormKV) && h['='] >= 2 && (t.arrayPairs() || t.memberPairs()) {
 		return true
 	}
 	if (label == ClassCMDi || label == ClassReconScanner) && n >= 24 && st.Alphas >= 12 && st.Digits >= 3 && h['|'] >= 2 && t.typedRecord() {
@@ -112,6 +133,65 @@ type literalRun struct {
 func (r literalRun) number() bool { return r.digits > 0 && r.digits == len(r.text) }
 func (r literalRun) name() bool   { return len(r.text) > 0 && isASCIIAlphaByte(r.text[0]) }
 
+// A single international number, optionally followed by one plain SMS
+// body. No service codes, second destination, escapes or parameters.
+func (t literalLayout) contactURI() bool {
+	sms := eqFoldASCII(t.at(0).text, "sms")
+	if !sms && !eqFoldASCII(t.at(0).text, "tel") || t.at(0).after != ':' ||
+		len(t.at(1).text) != 0 || t.at(1).after != '+' || len(t.at(2).text) == 0 || t.at(2).text[0] == '0' {
+		return false
+	}
+	digits := 0
+	for i := 2; i <= int(t.l.Count); i++ {
+		r := t.at(i)
+		if !r.number() {
+			return false
+		}
+		digits += r.digits
+		if r.after == '-' {
+			continue
+		}
+		if digits < 7 || digits > 15 {
+			return false
+		}
+		return r.after == 0 || sms && r.after == '?' && i+2 == int(t.l.Count) &&
+			t.at(i+1).after == '=' && eqFoldASCII(t.at(i+1).text, "body") && t.at(i+2).name()
+	}
+	return false
+}
+
+// A record submitted as key[field]=literal pairs. Require a single
+// owner, distinct named members and both a name and a number. Empty
+// indices and numeric array positions have their own grammar.
+func (t literalLayout) memberPairs() bool {
+	var named, numbered bool
+	for i := 0; i+3 <= int(t.l.Count); i += 4 {
+		key, member, eq, value := t.at(i), t.at(i+1), t.at(i+2), t.at(i+3)
+		if !key.name() || len(key.text) < 2 || key.after != '[' || string(key.text) != string(t.at(0).text) ||
+			!member.name() || member.after != ']' || len(eq.text) != 0 || eq.after != '=' ||
+			eqFoldASCII(member.text, "constructor") || eqFoldASCII(member.text, "prototype") ||
+			eqFoldASCII(key.text, "constructor") || eqFoldASCII(key.text, "prototype") {
+			return false
+		}
+		for j := 1; j < i; j += 4 {
+			if string(t.at(j).text) == string(member.text) {
+				return false
+			}
+		}
+		if value.number() {
+			numbered = true
+		} else if value.name() {
+			named = true
+		} else {
+			return false
+		}
+		if value.after != '&' {
+			return value.after == 0 && named && numbered
+		}
+	}
+	return false
+}
+
 // Document and image copies have a numeric suffix followed by a file
 // extension. Require that entire layout and no independent command cue.
 func (t literalLayout) numberedFile() bool {
@@ -132,12 +212,70 @@ func (t literalLayout) numberedFile() bool {
 	if t.at(i).after != '(' || !copyNo.number() || copyNo.after != ')' || len(dot.text) != 0 || dot.after != '.' {
 		return false
 	}
-	for _, suffix := range [...]string{"pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "png", "gif", "jpg", "jpeg"} {
-		if eqFoldASCII(ext.text, suffix) {
+	return displayExtension(ext.text)
+}
+
+func displayExtension(ext []byte) bool {
+	for _, suffix := range [...]string{"pdf", "txt", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "png", "gif", "jpg", "jpeg", "csv", "css", "webp"} {
+		if eqFoldASCII(ext, suffix) {
 			return true
 		}
 	}
 	return false
+}
+
+// Use the indexed runs from the original scan. Every separator must
+// belong to the basename. Paths, extra extensions and options cannot fit.
+func (t literalLayout) displayFile() bool {
+	if !t.at(0).name() {
+		return false
+	}
+	last := int(t.l.Count)
+	for i := 0; i < last-1; i++ {
+		if sep := t.at(i).after; sep != '_' && sep != '-' || len(t.at(i+1).text) == 0 {
+			return false
+		}
+	}
+	return last > 0 && t.at(last-1).after == '.' && displayExtension(t.at(last).text)
+}
+
+// A label and one decimal field, or a labelled currency amount. Group
+// separators are permitted only inside the currency amount.
+func (t literalLayout) displayNumber() bool {
+	i := t.identifierEnd(0)
+	if i < 0 {
+		return false
+	}
+	switch t.at(i).after {
+	case ',':
+		i++
+	case ':':
+		if gap, currency := t.at(i+1), t.at(i+2); len(gap.text)+len(currency.text) != 0 || gap.after != ' ' || currency.after != '$' {
+			return false
+		}
+		i += 3
+		if !t.at(i).number() || len(t.at(i).text) > 3 {
+			return false
+		}
+		for t.at(i).after == ',' {
+			i++
+			if !t.at(i).number() || len(t.at(i).text) != 3 {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	if !t.at(i).number() {
+		return false
+	}
+	if t.at(i).after == '.' {
+		i++
+		if !t.at(i).number() {
+			return false
+		}
+	}
+	return i == int(t.l.Count)
 }
 
 // identifierEnd consumes an ASCII identifier starting with a letter.

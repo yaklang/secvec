@@ -270,3 +270,53 @@ func TestLegacyMediaOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestTransparentFrameFieldEvidence(t *testing.T) {
+	d, cfg := businessWorker(t)
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	const layout = "position:fixed;opacity:0;inset:0"
+	for _, tc := range []struct {
+		style string
+		want  bool
+	}{
+		{layout, true},
+		{layout + ";pointer-events:none", false},
+		{"opacity:0", false},
+	} {
+		for i, req := range scalarRequests("<iframe style='" + tc.style + "' src='/preview'></iframe>")[:4] {
+			r, shadow, err := d.ShadowInto(req, cfg, nil, &w, HTTPShadowOptions{Input: HTTPInputComplete})
+			if err != nil || (r.Evidence.Kind == HTTPBehaviorActiveMarkup) != tc.want || tc.want && (!r.Alert || shadow.WouldBlock()) {
+				t.Errorf("mode %d %q alert=%t evidence=%+v shadow=%s err=%v", i, tc.style, r.Alert, r.Evidence, shadow.Action, err)
+			}
+		}
+	}
+}
+
+func TestVerifiedComponentTextScopes(t *testing.T) {
+	d, cfg := businessWorker(t)
+	var w HTTPRegionWorkspace
+	defer w.Close()
+	for _, v := range []string{
+		"<button className='primary' type='button' onClick={handleOpen}>Open</button>",
+		"<input value={state.title} onChange={event => setTitle(event.target.value)}/>",
+	} {
+		for i, req := range scalarRequests(v)[:3] {
+			r, err := d.DetectInto(req, cfg, nil, &w)
+			if err != nil || r.Alert {
+				t.Errorf("transport %d input %q alert=%t evidence=%+v err=%v", i, v, r.Alert, r.Evidence, err)
+			}
+		}
+	}
+	const field = `{"v":"\u003cbutton type='button' className='primary' onClick={handleOpen}\u003eOpen\u003c/button\u003e"}`
+	for _, change := range [][2]string{
+		{"handleOpen", `\u0068andleOpen`}, {"handleOpen", "handleOpen()"},
+		{"onClick", "onFocus={another} onClick"}, {"className", "class"},
+	} {
+		body := strings.Replace(field, change[0], change[1], 1)
+		r, err := d.DetectInto(bulkRequest("application/json", body), cfg, nil, &w)
+		if err != nil || r.Resolution == HTTPResolvedMetadata {
+			t.Errorf("unverified markup received metadata resolution for %q err=%v", change[1], err)
+		}
+	}
+}

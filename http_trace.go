@@ -144,12 +144,44 @@ func (w *HTTPRegionWorkspace) initTrace(n int) {
 	}
 }
 
+// wireWindow maps a half-open interval through the exact offset table
+// captured on a contiguous wire body. A transformed buffer alone does
+// not establish an association with any occurrence in the request.
+func (f *httpFoldTrace) wireWindow(start, end, limit int) HTTPFieldSpan {
+	if start < 0 || end <= start || end >= len(f.offsets) || f.base <= 0 {
+		return HTTPFieldSpan{}
+	}
+	left, right := f.base+int(f.offsets[start]), f.base+int(f.offsets[end])
+	if left < f.base || right <= left || right > limit {
+		return HTTPFieldSpan{}
+	}
+	return HTTPFieldSpan{left, right}
+}
+
 func (w *HTTPRegionWorkspace) traceField(i int, score, risk float32) {
 	b := &w.frame.batch
 	f, m := &b.slots[i], &w.views.fields[i]
 	if t := w.wireTrace; t != nil {
 		raw := b.rawSlices[i]
 		wire := locateField(t.raw, raw, f, m)
+		if f.loc == LocBody && wire.End <= wire.Start && w.budget.fold.entity != nil &&
+			(m.island.label != 0 || w.trace != nil) {
+			fold := &w.budget.fold
+			field := locateField(fold.entity, raw, f, m)
+			if w.trace != nil {
+				if w.foldedTrace == nil {
+					w.foldedTrace = make(map[int]HTTPFieldSpan)
+				}
+				w.foldedTrace[i] = fold.wireWindow(field.Start, field.End, len(t.raw))
+			}
+			a := &m.island
+			if a.label != 0 && !a.wire && field.End > field.Start && int(a.end) <= field.End-field.Start {
+				span := fold.wireWindow(field.Start+int(a.start), field.Start+int(a.end), len(t.raw))
+				if span.End > span.Start && uint64(span.End) <= uint64(^uint32(0)) {
+					a.start, a.end, a.decoded, a.wire = uint32(span.Start), uint32(span.End), true, true
+				}
+			}
+		}
 		if s := t.body.HTTPSourceMap; s != nil {
 			s.Fields[i].Wire = wire
 			if f.loc == LocBody {

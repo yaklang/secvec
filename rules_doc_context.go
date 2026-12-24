@@ -174,6 +174,13 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 		ctx.SetFlag(d.spec.flags.scalarSubquery)
 	}
 	d.numericText(ctx)
+	d.templateScalar(ctx)
+	d.commandAssembly(ctx)
+	d.markupRegion(ctx)
+	if headerTransitionCandidate(ctx) && headerTransition(ctx.TrackBytes()) {
+		ctx.SetFlag(d.spec.flags.headerTransition)
+	}
+	d.sqlFragment(ctx)
 	if numericViewCandidate(ctx) && (matchNumericEncoding(ctx.TrackBytes()) ||
 		ctx.Track() == ragel.TrackDecoded && ctx.Stats().HexUniEsc != 0 && escapedComparison.Match(ctx.TrackBytes())) {
 		ctx.SetFlag(d.spec.flags.numericPredicate)
@@ -293,6 +300,7 @@ func (d *docContextTrackState) OnEOF(ctx *ragel.ActionCtx) {
 func (m *docContextModule) Register(b *ragel.Builder) {
 	m.contextPrefixes(b)
 	m.reportQueries(b)
+	m.scalarLaunches(b)
 	m.graphQueries(b)
 	m.displayExpressions(b)
 	m.scalarArrays(b)
@@ -321,6 +329,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	f.mdSOIPipeOrH1 = b.Flag("md_soi_pipe_or_h1")
 	f.startsMarkupEsc = b.Flag("starts_markup_esc")
 	f.crlfSynthHeader = b.Flag("crlf_synth_header")
+	f.headerTransition = b.Flag("scalar_header_transition")
 	f.numericSleepCall = b.Flag("numeric_sleep_call")
 	f.trailingBareShellSuf = b.Flag("trailing_bare_shell_suf")
 	f.trailingNewlineShellSuf = b.Flag("trailing_nl_shell_suf")

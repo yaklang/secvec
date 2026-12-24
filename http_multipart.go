@@ -237,6 +237,14 @@ func (pb *httpParamBatch) partValue(name string, b []byte, legacyLimit int) {
 	pb.addBytes(LocBody, name, pb.fieldString(value), b)
 }
 
+func pageFile(name, media []byte) bool {
+	if len(name) > 255 || !httpEqualFold(media, "application/octet-stream") && !httpEqualFold(media, "text/html") {
+		return false
+	}
+	base, ext, ok := bytes.Cut(name, []byte("."))
+	return ok && len(base) > 0 && (httpEqualFold(ext, "html") || httpEqualFold(ext, "htm")) && dataFilename(base)
+}
+
 func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordinal, limit int, requireName bool) int {
 	head, body := splitHTTPHeadBody(part)
 	if body == nil {
@@ -393,7 +401,13 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		return added
 	}
 	if declaredJSON || screen && looksLikeJSONContainer(trim) || !screen && (trim[0] == '{' || trim[0] == '[') {
+		if screen {
+			pb.regions.memberPart = disp.filename == nil && disp.extended == nil && len(disp.name) > 0
+		}
 		c, _ := scanJSONLeaves2x(trim, nil, "", pb, sketch, limit-added, format)
+		if screen {
+			pb.regions.memberPart = false
+		}
 		return added + c
 	}
 	if screen {
@@ -418,8 +432,13 @@ func (pb *httpParamBatch) addMIMEPart(part []byte, sketch *httpTokenSketch, ordi
 		pb.current.truncated = true
 	}
 	pb.current.fileContent = len(disp.filename) > 0 || len(disp.extended) > 0
+	// Bind the declared file role before releasing this part. A sibling
+	// filename, an alternate disposition or a transfer codec cannot confer it.
+	pb.current.pagePart = screen && requireName && disp.extended == nil && cte == nil &&
+		len(disp.name) > 0 && len(disp.filename) > 0 && len(body) <= maxHTMLExampleBytes &&
+		pagePrefix(body) && pageFile(disp.filename, ct)
 	pb.partValue(name, body, 512)
-	pb.current.fileContent = false
+	pb.current.fileContent, pb.current.pagePart = false, false
 	pb.current.truncated = false
 	return added + 1
 }

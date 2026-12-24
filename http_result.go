@@ -36,10 +36,22 @@ func (b HTTPBehavior) family() string {
 		return ClassDeserialization
 	case HTTPBehaviorSSRF:
 		return ClassSSRF
+	case HTTPBehaviorOpenRedirect:
+		return ClassOpenRedirect
+	case HTTPBehaviorQueryOperator:
+		return ClassNoSQLiLDAPi
 	case HTTPBehaviorTrustHeaderPoison, HTTPBehaviorAuthTamper:
 		return ClassAuthTamper
-	case HTTPBehaviorSmuggling:
+	case HTTPBehaviorSmuggling, HTTPBehaviorHeaderBoundary:
 		return ClassCRLF
+	case HTTPBehaviorJSONParser:
+		return ClassJSONParser
+	case HTTPBehaviorFileUpload:
+		return ClassFileUpload
+	case HTTPBehaviorHPP:
+		return ClassHPP
+	case HTTPBehaviorEmbeddedSmuggling:
+		return ClassHTTPSmuggling
 	default:
 		// Callback addresses and domain-only anomalies do not establish an attack family alone.
 		return ""
@@ -132,6 +144,9 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 		UnsupportedRequestLine: w.budget.unsupportedLine,
 	}
 	out.Alert, out.Review = r.Alert, r.Review
+	if w.families != nil && out.Alert && out.Coverage.Complete {
+		w.observeFamilySignals(r.Regions.Fields)
+	}
 	out.ProtocolAnomaly = w.budget.unsupportedLine || r.wireAnomaly(issues)
 	out.PolicyViolation = uint16(r.PolicyViolation)
 	out.SerializedContent = stats.SerializedContent
@@ -172,6 +187,13 @@ func (w *HTTPRegionWorkspace) finishResult(out DetectionResult, input HTTPInputS
 				syntax = semanticSyntax{value: detectionSyntax(p), present: true}
 			}
 			break
+		}
+		w.refineIsland(&out, r, span)
+		// A confirmed route may win on the value score before the
+		// navigation fallback. Attribute only that same complete field.
+		if out.Alert && out.Family == "" && out.Coverage.Complete && a.navigationTarget &&
+			(attr.Source == HTTPAlertValue || attr.Source == HTTPAlertConfirmation) {
+			out.Family = ClassOpenRedirect
 		}
 		// Both optional records belong to the result. Neither points
 		// into a scanner slot or another caller's writable observation.

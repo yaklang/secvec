@@ -158,12 +158,18 @@ func (s *httpValueSlot) context(f httpParamRef, meta *httpFieldMeta, sc *ragel.S
 			s.resolution = HTTPResolvedMetadataURL
 			return
 		}
-		if st.HasDecoded {
-			val = string(sc.NormBytes())
+		// A resource exception requires literal URL separators after
+		// transport decoding. Compatibility folding can manufacture "//".
+		transportVal := f.value
+		if st.HasDecoded && (f.loc == LocQuery || meta.container == httpForm || f.loc == LocCookie) {
+			if dec, ok := singlePercentDecodeUTF8([]byte(f.value), false, decBuf[:0]); ok {
+				transportVal = string(dec)
+			}
 		}
-		if !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !httpValueIntersects(mask, unsafeURLBytes) &&
+		literalAuthority := strings.HasPrefix(transportVal, "//")
+		if literalAuthority && !s.template && s.bare && !s.redirect && !isNavigationOrURLTarget(f.name) && !meta.navigationTarget && !httpValueIntersects(mask, unsafeURLBytes) &&
 			!has(DimValueNewOperators) && singleFamily(v[:], 1<<(DimPrimSSRFNetScheme-24)|1<<(Dim2xSubOpenRedirect-24)) &&
-			cleanProtocolRelativeURL(val, false) {
+			cleanProtocolRelativeURL(transportVal, false) {
 			s.cleanBare = true
 			s.resolution = HTTPResolvedMetadataURL
 			return
