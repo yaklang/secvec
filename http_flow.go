@@ -2518,6 +2518,13 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 		fStart := len(pb.slots)
 		cnt := extractPairs(form, reqBase, reqStr, LocBody, pb, limit)
 		if pb.regions != nil && pb.regions.screen {
+			// Preserve the original inferred form result. Only a single
+			// unchanged pair can also be the exact declared text record.
+			if !formType && cnt == 1 && pb.views != nil && !pb.stats.Incomplete && len(pb.slots) == fStart+1 &&
+				len(pb.rawSlices[fStart]) == len(body) && &pb.rawSlices[fStart][0] == &body[0] && plainTextDocument(contentType) {
+				m := &pb.views.fields[fStart]
+				m.textPair = m.component == httpPair && !m.formPlus
+			}
 			before := len(pb.slots)
 			pb.emitHPPJoinedViews(LocBody, fStart)
 			cnt += len(pb.slots) - before

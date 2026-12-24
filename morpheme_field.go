@@ -8,7 +8,7 @@ import (
 )
 
 // Keep structural labels separate from the learned classifier rows.
-var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling, ClassFileUpload}
+var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling, ClassFileUpload, ClassOpenRedirect}
 
 func (a fieldIsland) family() string {
 	if int(a.label) > len(islandWeights) {
@@ -54,7 +54,7 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 	if !wholeHTTPArgument(raw, f, m, st) {
 		return nil, 0
 	}
-	x := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{columns: mappingInput(f, m, st)})
+	x := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{columns: mappingInput(f, m, st), operand: bindingShape(st)})
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return x, 0
@@ -109,6 +109,10 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		return
 	}
 	raw := w.frame.batch.rawSlices[index]
+	if m.textPair {
+		w.observeTextReference(index, f, m, raw, st)
+		return
+	}
 	if m.fileContent {
 		w.observeFileMapping(index, f, m, raw, st)
 		return
@@ -125,7 +129,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	var gate islandGate
 	gate.observe(st)
-	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate() && !gate.message) {
+	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate() && !gate.message && !gate.binding) {
 		return
 	}
 	// Short JSON escapes and format escapes may not activate the
@@ -159,7 +163,8 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		c.evidence.Kind == 0 && m.layers == 2 && (f.loc == LocQuery || m.container == httpForm) &&
 		st.RawTrim.FirstByte == '%' && st.RawTrim.LastByte == '-' && len(raw) <= 3*morpheme.MaxTransferToken
 	mapping := gate.mapping && !pattern && wireBase == 0 && c.evidence.Kind == 0 && mappingInput(f, m, st)
-	if onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping {
+	binding := gate.binding && !pattern && !compact && !m.markdown && !m.conflict && m.layers <= 2 && wireBase == 0 && c.evidence.Kind == 0
+	if onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding {
 		return
 	}
 	// The outer JSON decoder did not touch this value. Select a
@@ -171,7 +176,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
 		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped, compact: compact, columns: mapping})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
@@ -254,6 +259,12 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	if !d.recover && mapping && !seen && !hypothesis {
 		if a := mappedExtension(x); a.recover && w.uploadPair(index, f, m) {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if !d.recover && binding && !seen && !hypothesis {
+		if a := routeReference(x, w.frame.batch.wireIntegrity.firstHost); a.recover {
 			w.keepRelation(index, f.loc, a)
 			return
 		}
@@ -533,13 +544,25 @@ func explainNumericOperand(x *morpheme.Workspace, v *PVec2x, p float32) islandDe
 	return islandDecision{}
 }
 
+// These observations are secondary to existing alerts, reviews, policy
+// and frame findings. Preserve the priority of a nested message.
+func (w *HTTPRegionWorkspace) keepRelation(index int, loc ParamLocation, d islandDecision) {
+	c := &w.context
+	if c.relationAlert.Source == "" || c.relationDecision.family != ClassHTTPSmuggling && d.family == ClassHTTPSmuggling {
+		c.relationAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: loc}
+		c.relationDecision = d
+	}
+}
+
 func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpFieldMeta) {
 	if c.islandOverflow {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
 	}
 	if r.Alert && r.Attribution.Source == HTTPAlertConfirmation && !r.Incomplete && !r.Review && r.PolicyViolation == 0 && r.Resolution == 0 &&
-		c.relationDecision.family == ClassHTTPSmuggling && c.relationAlert.Source != "" && r.Attribution.Location == c.relationAlert.Location && r.Attribution.Index == c.relationAlert.Index && uint(r.Attribution.Index) < uint(len(fields)) {
+		(c.relationDecision.family == ClassHTTPSmuggling || c.relationDecision.family == ClassOpenRedirect) &&
+		c.relationAlert.Source != "" && r.Attribution.Location == c.relationAlert.Location &&
+		r.Attribution.Index == c.relationAlert.Index && uint(r.Attribution.Index) < uint(len(fields)) {
 		// Fill only the confirmed field. Neither the shadow classifier
 		// nor the score policy may consume an explanation as evidence.
 		f := &fields[r.Attribution.Index]
@@ -658,4 +681,24 @@ func (w *HTTPRegionWorkspace) observeBindingConflict(b *httpParamBatch) {
 	}
 	m.keepIsland(islandDecision{family: family, end: uint32(len(f.value)), contextual: true, decoded: decoded, visual: family == ClassJSONParser && w.budget.memberVisual})
 	c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: i, Location: f.loc}
+}
+
+// The form inference retained the whole original text record as a
+// joint pair. Inspect that one record in its declared plain spelling.
+// No key, partial value or unrelated sibling can establish a route.
+func (w *HTTPRegionWorkspace) observeTextReference(index int, f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) {
+	c := &w.context
+	if f.loc != LocBody || m.container != httpForm || m.component != httpPair || m.broken || m.overflow || m.truncated ||
+		m.conflict || m.noTrack || m.invalidEscapes != 0 || m.formPlus || m.layers > 1 || c.evidence.Kind != 0 ||
+		w.budget.fold.original != nil || w.frame.batch.stats.Incomplete || st.BytesTotal != len(raw) || !bindingShape(st) {
+		return
+	}
+	x := w.embed.islands.readView(raw, morpheme.ModeHTTPField, islandView{operand: true})
+	if x.Status.HasOverflow() {
+		c.islandOverflow = true
+		return
+	}
+	if d := routeReference(x, w.frame.batch.wireIntegrity.firstHost); d.recover {
+		w.keepRelation(index, f.loc, d)
+	}
 }

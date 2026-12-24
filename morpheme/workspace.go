@@ -529,7 +529,10 @@ func (w *Workspace) Finish() {
 		w.Status |= StatusOverflowViews | StatusPartial
 	}
 
-	if w.observeOperand && w.operand.whole && !w.operand.bad {
+	// An assignment may finish at the field boundary, without the
+	// horizontal separator used by a request-line operand.
+	if w.observeOperand && !w.operand.bad && !w.operand.closed &&
+		(w.operand.whole || w.operand.start != 0 && w.operand.end == w.rawPos) {
 		w.operand.close()
 		w.checkOperandBudget()
 	}

@@ -112,11 +112,12 @@ func (e *ExperimentalMorphemeEngine) TraceHTTPInto(raw []byte, w *HTTPRegionWork
 		if i >= len(w.resultSpans) || i >= len(w.views.fields) {
 			continue
 		}
-		// An attachment is visible to this diagnostic only when it
-		// already owns the winning, complete structural observation.
-		file := w.views.fields[i].fileContent && t.Location == LocBody && out.Family == ClassFileUpload &&
+		// An attachment or inferred pair can appear here only as
+		// the owner of a complete structural observation.
+		m := &w.views.fields[i]
+		special := (m.fileContent && out.Family == ClassFileUpload || m.textPair && out.Family == ClassOpenRedirect) && t.Location == LocBody &&
 			out.Alert && out.Coverage.Complete && out.Evidence.Localized && out.Evidence.Field != nil && out.Evidence.Field.Index == i
-		if !file && !morphemeParameter(t.Location, &w.views.fields[i]) {
+		if !special && !morphemeParameter(t.Location, &w.views.fields[i]) {
 			continue
 		}
 		// A parsed suffix with conflicting framing is not a complete
@@ -132,7 +133,11 @@ func (e *ExperimentalMorphemeEngine) TraceHTTPInto(raw []byte, w *HTTPRegionWork
 		if span.Start < 0 || span.End <= span.Start || span.End > len(raw) {
 			continue
 		}
-		fields = append(fields, MorphemeHTTPField{Index: i, Location: t.Location, Mode: fieldMode(t.Location, w.views.fields[i].container),
+		mode := fieldMode(t.Location, m.container)
+		if m.textPair {
+			mode = morpheme.ModeHTTPField
+		}
+		fields = append(fields, MorphemeHTTPField{Index: i, Location: t.Location, Mode: mode,
 			Raw: raw[span.Start:span.End], Wire: span, Attributed: out.Evidence.Field != nil && out.Evidence.Field.Index == i && out.Evidence.Field.Location == t.Location})
 	}
 	return out, sh, fields, err

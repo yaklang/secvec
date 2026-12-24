@@ -78,13 +78,3 @@ func (w *HTTPRegionWorkspace) observeFileMapping(index int, f httpParamRef, m *h
 		w.keepRelation(index, f.loc, d)
 	}
 }
-
-// These observations are secondary to existing alerts, reviews, policy
-// and frame findings. Preserve the priority of a nested message.
-func (w *HTTPRegionWorkspace) keepRelation(index int, loc ParamLocation, d islandDecision) {
-	c := &w.context
-	if c.relationAlert.Source == "" || c.relationDecision.family == ClassFileUpload && d.family == ClassHTTPSmuggling {
-		c.relationAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: loc}
-		c.relationDecision = d
-	}
-}

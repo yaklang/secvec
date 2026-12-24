@@ -21,7 +21,7 @@ type operandObserver struct {
 	start, end          uint32
 	n                   uint16
 	closed, bad, nested bool
-	whole               bool
+	whole, extraEqual   bool
 }
 
 // ObserveEscapedOperand enables optional value reduction for this field.
@@ -117,6 +117,7 @@ func (w *Workspace) collectOperand(l *laneLexer, ev runeEvent) {
 	if ev.r == ' ' {
 		o.close()
 	} else {
+		o.extraEqual = o.extraEqual || ev.r == '='
 		if ev.r == '&' || ev.r == '#' || ev.r == '?' {
 			o.bad = true
 			return
@@ -171,4 +172,65 @@ func (w *Workspace) EscapedSection() (LineRecord, EscapedOperand, bool) {
 		return LineRecord{}, EscapedOperand{}, false
 	}
 	return r, EscapedOperand{Bytes: o.data[:o.n:o.n], RawStart: o.start, RawEnd: o.end, Transform: o.decoder.applied, Nested: o.nested}, true
+}
+
+// EscapedBinding is a compact path and one named operand. Head and Key
+// are the outer terms. Value is reduced from that assignment only and
+// always has a strictly shorter spelling than its source. The data is
+// borrowed until Reset.
+type EscapedBinding struct {
+	Head  []Atom
+	Key   Atom
+	Value EscapedOperand
+}
+
+// CompleteEscapedBinding joins the existing assignment observer to an
+// adjacent path and question separator in the declared transport. Extra
+// assignments, fragments, gaps in the parent, and residual escapes do
+// not constitute one complete binding.
+func (w *Workspace) CompleteEscapedBinding() (EscapedBinding, bool) {
+	o := &w.operand
+	if !w.observeOperand || !w.finished || w.Status.IsIncomplete() || w.Status&StatusInvalidEncoding != 0 ||
+		o.whole || o.bad || o.extraEqual || !o.closed || o.nested || o.start == 0 || o.n == 0 || o.end <= o.start || o.end != w.rawPos ||
+		uint32(o.n) >= o.end-o.start || o.decoder.applied != TransformURLPercent ||
+		w.curFieldID > 1 || w.curFieldID == 1 && w.lanes[0].sealedEnd != w.rawPos {
+		return EscapedBinding{}, false
+	}
+	ln := &w.lanes[0]
+	if w.cfg.DeclaredOnly && w.DerivedChanged() {
+		if !w.DeclaredTransportOnly() {
+			return EscapedBinding{}, false
+		}
+		ln = &w.lanes[1]
+	}
+	if ln.fences.seen || ln.totalAtoms != uint32(ln.retainedAtomN) {
+		return EscapedBinding{}, false
+	}
+	atoms := ln.retainedAtoms[:ln.retainedAtomN]
+	var pos uint32
+	for i, a := range atoms {
+		if a.FieldID != 0 || a.RawStart != pos || a.RawEnd > o.start || a.RawEnd <= pos ||
+			a.Flags&(AtomFlagComplete|AtomFlagNonASCII) != AtomFlagComplete ||
+			a.Transform & ^(TransformURLPercent|TransformFormPlus|TransformJSONEscape) != 0 {
+			return EscapedBinding{}, false
+		}
+		pos = a.RawEnd
+		if pos != o.start {
+			continue
+		}
+		if i < 3 || a.Op != OpEq || a.ViewEnd-a.ViewStart != 1 || i+1 >= len(atoms) || atoms[i+1].RawStart != pos {
+			return EscapedBinding{}, false
+		}
+		q, key := atoms[i-2], atoms[i-1]
+		if q.Kind != AtomSeparator || q.Roles&RoleWildcard == 0 || q.ViewEnd-q.ViewStart != 1 ||
+			!key.IsIdentifierLike() || key.Roles&RoleVarSigil != 0 {
+			return EscapedBinding{}, false
+		}
+		if _, n := w.identifierName(key); n == 0 {
+			return EscapedBinding{}, false
+		}
+		v := EscapedOperand{Bytes: o.data[:o.n:o.n], RawStart: o.start, RawEnd: o.end, Transform: o.decoder.applied}
+		return EscapedBinding{Head: atoms[: i-2 : i-2], Key: key, Value: v}, true
+	}
+	return EscapedBinding{}, false
 }

@@ -234,3 +234,9 @@ func (w *Workspace) completeField(literal bool) ([]Atom, []BoundaryEvidence, []S
 	}
 	return ln.retainedAtoms[:n], ln.retainedBounds[:n], ln.strings.words[:ln.strings.count], true
 }
+
+// IdentifierSpelling copies a bounded, verified symbol from its own
+// lane. A zero length means that an exact spelling is unavailable.
+func (w *Workspace) IdentifierSpelling(a Atom) ([MaxVerifySpanBytes]byte, uint8) {
+	return w.identifierName(a)
+}
