@@ -55,11 +55,15 @@ func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel
 	}
 
 	if ok && len(view) <= maxHTMLExampleBytes {
-		// JSON encoders can escape angle brackets. Accept such a
-		// component only after the strict string decoder rejects any
-		// hidden identifier and the entire element is accounted for.
-		kind := plainHTML(view)
-		ok = kind != "" && (st.HexUniEsc == 0 || kind == "component")
+		// A JSON encoder may escape all angle brackets in a complete
+		// page. Require a uniform spelling and reject any other Unicode
+		// unit. The strict decoder has already checked identifiers.
+		if st.HexUniEsc != 0 && pagePrefix(view) {
+			ok = st.RawByteMask[0]&(1<<'<'|1<<'>') == 0 && plainHTMLRecord(view, st.HexUniEsc) != ""
+		} else {
+			kind := plainHTML(view)
+			ok = kind != "" && (st.HexUniEsc == 0 || kind == "component")
+		}
 	}
 	clear(buf[:len(raw)])
 	htmlExampleBuffer.Put(buf)

@@ -113,7 +113,9 @@ var localImageForm = regexp.MustCompile("(?i)^<form" + plainAttr("action", "(?:/
 	formInput(plainAttr("type", "file")+plainAttr("name", "[a-z][a-z0-9_-]*")+
 		plainAttr("accept", "image/(?:png|jpeg|webp)(?:,image/(?:png|jpeg|webp))*")) + formButton + "</form>$")
 
-var pageFormStart = regexp.MustCompile("(?i)^" + pageStart + plainHeading + htmlGap)
+// A heading is optional in a standalone form page. The complete local
+// form grammar still has to account for the entire body.
+var pageFormStart = regexp.MustCompile("(?i)^" + pageStart + "(?:" + plainHeading + htmlGap + ")?")
 
 // A component can pass a handler by reference. Match all properties in
 // the same element, rejecting calls, property reads and extra attributes.
@@ -190,23 +192,52 @@ func controlledInput(b []byte) bool {
 		bytes.Equal(field[1:], setter[1:]) && bytes.Equal(param, change[4])
 }
 
-func htmlExamplePrefix(b []byte) bool {
-	return len(b) >= 24 && b[0] == '<' && (sliceHasPrefixASCII(b, "<form") || sliceHasPrefixASCII(b, "<!doctype") ||
-		sliceHasPrefixASCII(b, "<html") || sliceHasPrefixASCII(b, "<script") || sliceHasPrefixASCII(b, "<button") ||
-		sliceHasPrefixASCII(b, "<input"))
+func pagePrefix(b []byte) bool {
+	return sliceHasPrefixASCII(b, "<html") || sliceHasPrefixASCII(b, "<!doctype")
 }
 
-func plainHTML(b []byte) string {
-	if !htmlExamplePrefix(b) || len(b) > 512 || b[len(b)-1] != '>' {
+func htmlExamplePrefix(b []byte) bool {
+	return len(b) >= 24 && b[0] == '<' && (sliceHasPrefixASCII(b, "<form") || pagePrefix(b) ||
+		sliceHasPrefixASCII(b, "<script") || sliceHasPrefixASCII(b, "<button") || sliceHasPrefixASCII(b, "<input"))
+}
+
+func plainHTML(b []byte) string { return plainHTMLRecord(b, 0) }
+
+// When the enclosing string quotes angle delimiters, account for every
+// Unicode escape during the existing character validation.
+func plainHTMLRecord(b []byte, escapedAngles int) string {
+	if !htmlExamplePrefix(b) || len(b) > 512 {
+		return ""
+	}
+	// A text file can end its closing line with LF or CRLF. Only a
+	// complete page owns that terminator. Never trim arbitrary whitespace
+	// or change the bounds of a standalone component or script.
+	if b[len(b)-1] == '\n' {
+		b = b[:len(b)-1]
+		if b[len(b)-1] == '\r' {
+			b = b[:len(b)-1]
+		}
+		if !httpHasSuffixFold(b, "</html>") {
+			return ""
+		}
+	}
+	if b[len(b)-1] != '>' {
 		return ""
 	}
 	// Keep Unicode case folding out of tag names and attribute roles.
+	angles := 0
 	for rest := b; len(rest) != 0; {
 		r, n := utf8.DecodeRune(rest)
 		if r >= 128 && !unicode.Is(unicode.Han, r) && r != '，' && r != '。' && r != '！' && r != '？' {
 			return ""
 		}
+		if r == '<' || r == '>' {
+			angles++
+		}
 		rest = rest[n:]
+	}
+	if escapedAngles != 0 && escapedAngles != angles {
+		return ""
 	}
 	if sliceHasPrefixASCII(b, "<script") {
 		if schemaDeclaration.Match(b) {
