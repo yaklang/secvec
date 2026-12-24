@@ -91,7 +91,8 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 			(b[2] == ' ' || b[2] == '\t') && (string(b[:2]) == "mv" || string(b[:2]) == "cp" || string(b[:2]) == "dd")) {
 		return true
 	}
-	if len(b) >= 8 && len(b) <= maxProofBytes && (b[0] == '{' || b[0] == '[') && m[0]&(1<<':'|1<<'"') == 1<<':'|1<<'"' {
+	if len(b) >= 8 && len(b) <= 16384 && (b[0] == '{' || b[0] == '[' || operandStarts(b, "\xef\xbb\xbf{")) &&
+		(m[0]&(1<<':'|1<<'"') == 1<<':'|1<<'"' || b[0] == '[' && m[1]&(1<<('['&63)) != 0 || b[0] == '{' && m[0]&(1<<':'|1<<'\'') == 1<<':'|1<<'\'') {
 		return true
 	}
 	if len(b) >= 12 && len(b) <= maxProofBytes && (m[0]&(1<<'\n') != 0 || m[1]&(1<<(0x60&63)) != 0 && m[0]&(1<<'=') != 0) {
@@ -176,7 +177,16 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			}
 		}
 		if st.NormHighBytes != 0 || st.NormByteMask[0]&(1<<'\r') != 0 {
-			return foldedScalarProof(b), ragel.TrackDecoded
+			if fp := foldedScalarProof(b); fp.family != "" {
+				return fp, ragel.TrackDecoded
+			}
+		}
+		if cp := encodedCRLFScalarProof(raw, b, false); cp.family != "" {
+			return cp, ragel.TrackDecoded
+		}
+	} else if st.RawByteMask[0]&(1<<'%'|1<<'$') != 0 || st.HighBytes != 0 {
+		if cp := encodedCRLFScalarProof(raw, nil, false); cp.family != "" {
+			return cp, ragel.TrackDecoded
 		}
 	}
 	return scalarProof{}, ragel.TrackRaw
@@ -303,6 +313,9 @@ func proveScalar(b []byte) scalarProof {
 		return scalarProof{ClassCMDi, "embedded_command"}
 	}
 	b = trimScalar(b)
+	if p := jsonLargeStructuralProof(b); p.family != "" {
+		return p
+	}
 	if len(b) >= 4 && len(b) <= 512 && directoryTransition(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
 	}
@@ -313,6 +326,9 @@ func proveScalar(b []byte) scalarProof {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
 	if p := structuredArgument(b); p.family != "" {
+		return p
+	}
+	if p := jsonParserDifferential(b, true); p.family != "" {
 		return p
 	}
 	if p := nosqlScalarProof(b); p.family != "" {

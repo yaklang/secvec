@@ -16,9 +16,12 @@ const (
 	actionMember
 	userMember
 	userNameMember
+	scopeMember
+	methodOverrideMember
 	cmdMember
 	commandMember
 	trackedMembers
+	escapedProtoMember
 	scriptsMember
 	instructionMember
 	specMember
@@ -66,10 +69,11 @@ type argumentScope struct {
 	kind                                      byte
 	owner, key                                memberRole
 	seen                                      [trackedMembers]valueSpan
+	arraySeen, arrayElevated                  [trackedMembers]bool
 	privileged, escalate, sysadmin, hostMount bool
 	keyEscaped, hasRole, elevated             bool
 	authElevated                              bool
-	name, authName                            valueSpan
+	name, authName, childDiffName             valueSpan
 	recent                                    [4]valueSpan
 	cursor                                    int
 }
@@ -79,11 +83,15 @@ func argumentMember(b []byte) memberRole {
 	if len(b) > len(decoded) {
 		return otherMember
 	}
-	if findByte(b, '\\') >= 0 {
+	hasEscape := findByte(b, '\\') >= 0
+	if hasEscape {
 		n, _ := unescapeJSONIntoStackBufMasked(b, decoded[:])
 		b = decoded[:n]
 	}
 	b = trimScalar(b)
+	if hasEscape && eqFoldASCII(b, "__proto__") {
+		return escapedProtoMember
+	}
 	switch {
 	case eqFoldASCII(b, "role"):
 		return accessRoleMember
@@ -93,6 +101,10 @@ func argumentMember(b []byte) memberRole {
 		return isAdminMember
 	case eqFoldASCII(b, "action"):
 		return actionMember
+	case eqFoldASCII(b, "scope"):
+		return scopeMember
+	case eqFoldASCII(b, "_method"), eqFoldASCII(b, "http_method"), eqFoldASCII(b, "x-http-method-override"):
+		return methodOverrideMember
 	case eqFoldASCII(b, "user"):
 		return userMember
 	case eqFoldASCII(b, "username"):
@@ -133,14 +145,26 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 	key := a.key
 	if a.kind == '[' {
 		key = a.owner
+		if key > otherMember && key < trackedMembers {
+			high := privilegedMember(key, b[lo:hi])
+			a.arraySeen[key] = true
+			a.arrayElevated[key] = a.arrayElevated[key] || high
+			if key == actionMember && text && len(b[lo:hi]) > 8 && transportedSQL(b[lo+1:hi-1], true) {
+				return scalarProof{ClassJSONParser, "action_array_predicate"}
+			}
+		}
 	} else if key > otherMember && key < trackedMembers {
 		raw := b[lo:hi]
 		high := privilegedMember(key, raw)
-		if key == accessRoleMember || key == adminMember || key == isAdminMember {
+		if key == accessRoleMember || key == adminMember || key == isAdminMember ||
+			key == actionMember || key == scopeMember || key == methodOverrideMember {
 			a.hasRole, a.elevated, a.roleSlot = true, a.elevated || high, slot
-			if high && a.keyEscaped {
+			if high && a.keyEscaped && (key == accessRoleMember || key == adminMember || key == isAdminMember) {
 				return scalarProof{ClassAuthTamper, "escaped_privilege"}
 			}
+		}
+		if a.arraySeen[key] && high != a.arrayElevated[key] {
+			return scalarProof{ClassAuthTamper, "conflicting_member"}
 		}
 		prev := a.seen[key]
 		a.seen[key] = valueSpan{uint16(lo), uint16(hi)}
@@ -163,6 +187,15 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 			}
 			if np := nosqlScalarProof(inner); np.family != "" {
 				return np
+			}
+			tInner := trimScalar(inner)
+			if len(tInner) >= 8 && len(tInner) <= 512 && tInner[0] == '{' && tInner[len(tInner)-1] == '}' {
+				if sp := structuredArgument(tInner); sp.family != "" {
+					return sp
+				}
+				if jp := jsonParserDifferential(tInner, false); jp.family != "" {
+					return jp
+				}
 			}
 		}
 		// For ordinary keys a duplicate proves nothing by itself.
@@ -217,7 +250,16 @@ func privilegedMember(key memberRole, raw []byte) bool {
 			eqFoldASCII(value, "administrator") || eqFoldASCII(value, "superuser")
 	case actionMember:
 		return eqFoldASCII(value, "delete") || eqFoldASCII(value, "update") ||
-			eqFoldASCII(value, "grant") || eqFoldASCII(value, "write")
+			eqFoldASCII(value, "grant") || eqFoldASCII(value, "write") ||
+			eqFoldASCII(value, "drop") || eqFoldASCII(value, "destroy") || eqFoldASCII(value, "exec") ||
+			sliceHasPrefixASCII(value, "delete_") || sliceHasPrefixASCII(value, "drop_")
+	case scopeMember:
+		return eqFoldASCII(value, "write") || eqFoldASCII(value, "admin") ||
+			eqFoldASCII(value, "all") || string(value) == "*" ||
+			eqFoldASCII(value, "root") || eqFoldASCII(value, "superuser") ||
+			eqFoldASCII(value, "delete") || sliceHasPrefixASCII(value, "admin:")
+	case methodOverrideMember:
+		return eqFoldASCII(value, "delete") || eqFoldASCII(value, "put") || eqFoldASCII(value, "patch")
 	}
 	return false
 }
@@ -231,11 +273,25 @@ func separatedStatus(value []byte) bool {
 // container definitions cannot supply pieces of one security context,
 // and two workload specs cannot share permissions or mounts.
 func (a *argumentScope) close(parent *argumentScope, b []byte) scalarProof {
+	if a.kind == '[' && parent.kind == '{' && a.owner > otherMember && a.owner < trackedMembers && a.arraySeen[a.owner] {
+		parent.arraySeen[a.owner] = true
+		parent.arrayElevated[a.owner] = parent.arrayElevated[a.owner] || a.arrayElevated[a.owner]
+		if prev := parent.seen[a.owner]; prev.hi != 0 && a.arrayElevated[a.owner] != privilegedMember(a.owner, b[prev.lo:prev.hi]) {
+			parent.roleSlot = a.roleSlot
+			return scalarProof{ClassAuthTamper, "conflicting_member"}
+		}
+	}
 	if a.kind == '{' && parent.kind == '{' && a.hasRole {
 		if parent.name.same(b, parent.authName) && parent.authElevated != a.elevated {
 			return scalarProof{ClassAuthTamper, "conflicting_authority"}
 		}
+		if parent.hasRole && parent.elevated != a.elevated {
+			parent.childDiffName = parent.name
+		}
 		parent.authName, parent.authElevated = parent.name, a.elevated
+	}
+	if a.kind == '{' && parent.kind == '{' && a.childDiffName.hi != 0 && parent.name.same(b, a.childDiffName) {
+		return scalarProof{ClassJSONParser, "self_nested_conflict"}
 	}
 	switch a.owner {
 	case addMember:
@@ -312,6 +368,9 @@ func (r *memberReader) open(depth int, c byte) {
 	r.stack[depth+1] = argumentScope{kind: c, owner: owner}
 	if c == '{' && (owner == queryExecMember || owner == queryMatchAllMember) && r.proof.family == "" {
 		r.memberObservation = memberObservation{scalarProof{ClassNoSQLiLDAPi, "query_operator_object"}, 0, parent.keyEscaped}
+	}
+	if c == '{' && owner == escapedProtoMember && r.proof.family == "" {
+		r.memberObservation = memberObservation{scalarProof{ClassJSONParser, "escaped_proto_member"}, 0, true}
 	}
 }
 

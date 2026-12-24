@@ -87,6 +87,12 @@ type recordMatch struct {
 }
 
 func requestRecordProof(raw []byte) (out recordMatch) {
+	if p := requestRecordProtocolProof(raw); p.family != "" {
+		return recordMatch{p, 0, len(raw), false}
+	}
+	if p := bodyExcerptJSONProof(raw); p.family != "" {
+		return recordMatch{p, 0, len(raw), false}
+	}
 	r, ok := readRequestRecord(raw)
 	if !ok {
 		return
@@ -115,6 +121,9 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 				}
 				return recordMatch{p, off, len(raw), false}
 			}
+			if jp := jsonParserDifferential(raw[start:], true); jp.family != "" {
+				return recordMatch{jp, off, len(raw), false}
+			}
 		}
 	}
 	return
@@ -142,6 +151,11 @@ func recordJSONValue(raw []byte, start int) (out recordMatch) {
 		}
 	}
 	out.scalarProof, changed = recordPredicate(trimScalar(b), changed)
+	if out.family == "" {
+		if cp := encodedCRLFScalarProof(raw, b, true); cp.family != "" {
+			out.scalarProof, changed = cp, true
+		}
+	}
 	if out.family == "" {
 		return
 	}
@@ -179,6 +193,9 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	changed := len(raw) != len(b) || findByte(raw, '+') >= 0
 	if headerTransition(b) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}, changed
+	}
+	if cp := encodedCRLFScalarProof(raw, b, false); cp.family != "" {
+		return cp, true
 	}
 	b = trimScalar(b)
 	if role := assembledProgram(b); role != "" {
@@ -283,4 +300,121 @@ func recordPredicate(b []byte, changed bool) (scalarProof, bool) {
 		return scalarProof{ClassSQLi, "request_predicate"}, true
 	}
 	return scalarProof{}, false
+}
+
+func requestRecordProtocolProof(raw []byte) scalarProof {
+	if len(raw) > maxProofBytes || !recordMethod(raw) {
+		return scalarProof{}
+	}
+	line, rest, found := takeOperand(raw, '\n')
+	if !found || len(line) < 12 {
+		return scalarProof{}
+	}
+	tLine := trimScalar(line)
+	// 1. Explicit HTTP/0.9 with headers
+	if sliceHasSuffixASCII(tLine, " HTTP/0.9") && containsFoldSlice(rest, "host:") {
+		return scalarProof{ClassJSONParser, "http09_header_differential"}
+	}
+	// 2. Framed inline header on request line: "GET /path HTTP/1.1 Host: app.example\r\n\r\n"
+	if len(trimScalar(rest)) == 0 && (sliceHasSuffixASCII(raw, "\r\n\r\n") || sliceHasSuffixASCII(raw, "\n\n")) {
+		if inlineRequestLineHeader(tLine) {
+			return scalarProof{ClassJSONParser, "inline_request_line_header"}
+		}
+	}
+	// 3. Security-critical obs-fold header continuation
+	var prevHdr []byte
+	for j := 0; j < 32 && len(rest) > 0; j++ {
+		var ln []byte
+		ln, rest, found = takeOperand(rest, '\n')
+		if len(ln) > 0 && ln[len(ln)-1] == '\r' {
+			ln = ln[:len(ln)-1]
+		}
+		if len(ln) == 0 {
+			break
+		}
+		if ln[0] == ' ' || ln[0] == '\t' {
+			if criticalObsFoldLine(prevHdr, ln) {
+				return scalarProof{ClassJSONParser, "critical_obs_fold"}
+			}
+			continue
+		}
+		h, _, colon := takeOperand(ln, ':')
+		if colon {
+			prevHdr = trimScalar(h)
+		} else {
+			prevHdr = nil
+		}
+		if !found {
+			break
+		}
+	}
+	return scalarProof{}
+}
+
+func inlineRequestLineHeader(line []byte) bool {
+	for _, ver := range [...]string{" HTTP/1.1 ", " HTTP/1.0 "} {
+		for i := 4; i+len(ver) < len(line); i++ {
+			if sliceHasPrefixASCII(line[i:], ver) {
+				tail := skipHorizontalWS(line[i+len(ver):])
+				hn, hv, ok := takeOperand(tail, ':')
+				if ok && len(trimScalar(hv)) > 0 &&
+					(eqFoldASCII(hn, "host") || eqFoldASCII(hn, "content-length") ||
+						eqFoldASCII(hn, "transfer-encoding") || eqFoldASCII(hn, "x-forwarded-for") ||
+						eqFoldASCII(hn, "authorization")) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func criticalObsFoldLine(prevHdr, foldedLine []byte) bool {
+	cont := trimScalar(foldedLine)
+	if len(cont) == 0 {
+		return false
+	}
+	if hn, hv, colon := takeOperand(cont, ':'); colon && len(hn) >= 2 && len(hn) <= 32 && compactHeaderToken(hn) && len(trimScalar(hv)) > 0 {
+		return true
+	}
+	if len(prevHdr) == 0 {
+		return false
+	}
+	switch {
+	case eqFoldASCII(prevHdr, "authorization"), eqFoldASCII(prevHdr, "proxy-authorization"),
+		eqFoldASCII(prevHdr, "transfer-encoding"), eqFoldASCII(prevHdr, "x-http-method-override"),
+		eqFoldASCII(prevHdr, "x-method-override"), eqFoldASCII(prevHdr, "x-forwarded-host"):
+		return true
+	case eqFoldASCII(prevHdr, "x-forwarded-for"):
+		return cont[0] == ',' || containsFoldSlice(cont, "127.0.0.1") || containsFoldSlice(cont, "localhost")
+	}
+	return false
+}
+
+func bodyExcerptJSONProof(raw []byte) scalarProof {
+	if len(raw) < 28 || len(raw) > 512 || !sliceHasPrefixASCII(raw, "content-type:") {
+		return scalarProof{}
+	}
+	idx := -1
+	for i := 12; i+3 < len(raw); i++ {
+		if raw[i] == '\r' && raw[i+1] == '\n' && raw[i+2] == '\r' && raw[i+3] == '\n' {
+			idx = i + 4
+			break
+		}
+		if raw[i] == '\n' && raw[i+1] == '\n' {
+			idx = i + 2
+			break
+		}
+	}
+	if idx < 0 || idx >= len(raw) {
+		return scalarProof{}
+	}
+	body := trimScalar(raw[idx:])
+	if len(body) >= 8 && body[0] == '{' {
+		if p := structuredArgument(body); p.family != "" {
+			return p
+		}
+		return jsonParserDifferential(body, true)
+	}
+	return scalarProof{}
 }

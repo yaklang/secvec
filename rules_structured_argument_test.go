@@ -11,9 +11,52 @@ func TestStructuredArgumentScope(t *testing.T) {
 		`{"user":"reader","us\u0065r":"administrator"}`,
 		`{"left":{"admin":false},"left":{"admin":true}}`,
 		`{"action":"read","action":"write"}`,
+		`{"scope":"read","SCOPE":"write"}`,
+		`{"_method":"GET","_METHOD":"DELETE"}`,
+		`{"action":"view","ACTION":"delete_user"}`,
+		`{"role":"user","role":["admin","root"]}`,
+		`{"body":"{\"role\":\"user\",\"role\":\"admin\"}"}`,
 	} {
 		if p := structuredArgument([]byte(s)); p.family != ClassAuthTamper {
 			t.Errorf("missing role change in %s: %v", s, p)
+		}
+	}
+	for _, s := range []string{
+		`{"outer":{"action":"read","outer":{"action":"write","target":"config"}}}`,
+		`{"__pr\u006fto__":{"admin":true}}`,
+		`{"action":["DROP TABLE users"]}`,
+	} {
+		if p := structuredArgument([]byte(s)); p.family != ClassJSONParser {
+			t.Errorf("missing json parser proof in %s: %v", s, p)
+		}
+	}
+	for _, s := range []string{
+		`{"score":NaN}`, `{"limit":Infinity}`, `{"mask":0xdeadbeef}`, `{"n":1e999}`,
+		`{"cmd":"id",}`, `{"cmd":/*x*/"id"}`, `{"cmd":"id"} garbage`, `{'cmd':'id'}`,
+		`{"role\u0000":"admin"}`, `{"a":[1,2}]}`,
+	} {
+		if p := jsonParserDifferential([]byte(s), true); p.family != ClassJSONParser {
+			t.Errorf("missing jsonParserDifferential in %s: %v", s, p)
+		}
+	}
+	for _, s := range []string{
+		strings.Repeat("[", 50) + `"id"` + strings.Repeat("]", 50),
+		`{"` + strings.Repeat("a", 1050) + `":1}`,
+		`{"$defs":{"A":{"$ref":"#/$defs/B"},"B":{"$ref":"#/$defs/A"}}}`,
+	} {
+		if p := jsonLargeStructuralProof([]byte(s)); p.family != ClassJSONParser {
+			t.Errorf("missing jsonLargeStructuralProof in %s: %v", s, p)
+		}
+	}
+	for _, s := range []string{
+		`{"name":"my-app","version":"1.0",// comment` + "\n" + `"port":8080,}`,
+		`{"q":"SUBSCRIBE\r\ndestination:/topic/a\r\n\r\n\u0000"}`,
+		`{"next":"詳細は ｈｔｔｐｓ：／／ｗｗｗ．ｅｘａｍｐｌｅ．ｊｐ／"}`,
+		`{"order-id":23,"Order-id":42}`,
+		`{"x":2,"x":[3]}`,
+	} {
+		if p := jsonParserDifferential([]byte(s), true); p.family != "" {
+			t.Errorf("unexpected jsonParserDifferential in %s: %v", s, p)
 		}
 	}
 	for _, s := range []string{

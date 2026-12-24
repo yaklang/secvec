@@ -21,6 +21,43 @@ func TestHeaderTransitionScalar(t *testing.T) {
 	if !headerTransition([]byte("X-Color: green\u2028X-Category: tea")) {
 		t.Error("unusual separator inside the value of a header")
 	}
+	for _, pos := range []string{
+		"https://site.example/\r\nReferer: https://evil.example/",
+		"Hi\r\nFrom: admin@example.com",
+		`photo.jpg" filename="a.jpg` + "\nContent-Type: application/x-php",
+		"name: x\u0085Set-Cookie: y=1",
+		"a: b\u2028\u2028Header: injected",
+		"\r\nHTTP/1.1 200 OK",
+		"foo\r\n\r\nHTTP/1.1 302 Found",
+		"Authorization: Basic YWRtaW46cGFzcw==\r\n\tX-Admin: true",
+	} {
+		if !headerTransition([]byte(pos)) {
+			t.Errorf("missing headerTransition in %q", pos)
+		}
+	}
+	for _, enc := range []string{
+		"foo%250d%250aConnection%3A%20close%250d%250aCache-Control%3A%20no-store",
+		"foo%250d%250a%250d%250a%3C!DOCTYPE%20html%3E",
+		"next%3D%2Fhome%250d%250a%26next%3D%2Fadmin",
+		"normal%250d%250a2026-12-23%20INFO%20admin%20login%20success",
+		"${logback:env:DB_PASSWORD}",
+		"foo＼ｒ＼ｎSet-Cookie: a=1",
+		"next： X-Test: 1",
+		"%1b%5d0;pwned%07tail",
+	} {
+		if p := encodedCRLFScalarProof([]byte(enc), nil, false); p.family != ClassCRLF {
+			t.Errorf("missing encodedCRLFScalarProof in %q: %+v", enc, p)
+		}
+	}
+	for _, safeEnc := range []string{
+		"Authorization: HMAC-SHA256 sign=9f86\r\nX-Nonce: 123456\r\nX-Timestamp: 1735000000",
+		"Content-Type: text/html; charset=utf-8\r\n\r\n<!DOCTYPE html><html lang=\"zh\">",
+		"%1B%5B32mPASS%1B%5B0m+45+tests",
+	} {
+		if p := encodedCRLFScalarProof([]byte(safeEnc), nil, false); p.family != "" {
+			t.Errorf("unexpected encodedCRLFScalarProof in %q: %+v", safeEnc, p)
+		}
+	}
 	for _, s := range []string{
 		"X-Color: green\r\nX-Category: tea", "X-Color: green\nX-Category: tea",
 		"label: green\nX-Field: tea", "Tea time\nX-Field: green", "item=green\u2028Owner: tea", "green\nList: items",

@@ -53,7 +53,11 @@ const (
 	// parameter. It makes no assertion about the outer wire framing.
 	HTTPBehaviorHeaderBoundary
 
-	httpBehaviorMax = HTTPBehaviorHeaderBoundary
+	// HTTPBehaviorJSONParser identifies parser-differential JSON structures.
+	// It is observation-only.
+	HTTPBehaviorJSONParser
+
+	httpBehaviorMax = HTTPBehaviorJSONParser
 )
 
 // MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
@@ -99,7 +103,7 @@ func httpBehaviorTier(kind HTTPBehavior, basis HTTPBehaviorBasis) uint8 {
 		return 4
 	}
 	switch kind {
-	case HTTPBehaviorCallback:
+	case HTTPBehaviorCallback, HTTPBehaviorJSONParser:
 		return 1
 	case HTTPBehaviorSQL, HTTPBehaviorTemplateProbe, HTTPBehaviorTrustHeaderPoison, HTTPBehaviorPromptDirective:
 		return 2
@@ -423,10 +427,10 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// Every launch takes a separator. Browser expressions require a
 		// tag, a call or an assignment. JSON escapes can introduce any
 		// of these on the private field view.
-		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*'
+		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*' | 1<<'%' | 1<<'$'
 		if !sc.HasFlag(w.engine.flags.headerTransition) && !sc.HasFlag(w.engine.flags.templateRuntime) &&
 			!sc.HasFlag(w.engine.flags.sliceProgram) && !sc.HasFlag(w.engine.flags.nativeWord) && !sc.HasFlag(w.engine.flags.nativeBinding) &&
-			(rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)) == 0 &&
+			(rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)|1<<('{'&63)|1<<('['&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (rawMask[0]|viewMask[0])&(1<<8|1<<'\f'|1<<'\v') == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
@@ -438,7 +442,8 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				beh = encodedParameterProof(rawSlice).behavior()
 			}
 		} else {
-			if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') && scalarProduct(rawSlice) {
+			if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') &&
+				!sc.HasFlag(w.engine.flags.headerTransition) && scalarProduct(rawSlice) {
 				return
 			}
 			beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
@@ -483,6 +488,8 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorQueryOperator
 	case ClassPathTraversal:
 		return HTTPBehaviorSystemPath
+	case ClassJSONParser:
+		return HTTPBehaviorJSONParser
 	}
 	return 0
 }
@@ -613,8 +620,14 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 	}
 	p, tr := scalarTrackProof(raw, sc, f.loc == LocQuery || m.container == httpForm)
-	if p.family == "" && m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && !m.literal && !w.legacyJSONStrings {
-		p, tr = escapedJSONProof(raw), ragel.TrackDecoded
+	if p.family == "" && m.container == httpJSON && !m.literal && !w.legacyJSONStrings {
+		if maskHas(&st.RawByteMask, '\\') {
+			p, tr = escapedJSONProof(raw), ragel.TrackDecoded
+		} else if st.RawByteMask[0]&(1<<'%'|1<<'$'|1<<'\r'|1<<'\n') != 0 || st.HighBytes != 0 {
+			if cp := encodedCRLFScalarProof(raw, nil, true); cp.family != "" {
+				p, tr = cp, ragel.TrackDecoded
+			}
+		}
 	}
 	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal {
 		p, tr = encodedParameterProof(raw), ragel.TrackDecoded
@@ -717,6 +730,9 @@ func escapedJSONProof(raw []byte) scalarProof {
 	}
 	if headerTransition(b) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}
+	}
+	if cp := encodedCRLFScalarProof(raw, b, true); cp.family != "" {
+		return cp
 	}
 	if role, _ := scalarTemplate(b); role != "" {
 		return scalarProof{ClassSSTI, role}

@@ -44,6 +44,8 @@ func (b HTTPBehavior) family() string {
 		return ClassAuthTamper
 	case HTTPBehaviorSmuggling, HTTPBehaviorHeaderBoundary:
 		return ClassCRLF
+	case HTTPBehaviorJSONParser:
+		return ClassJSONParser
 	default:
 		// Callback addresses and domain-only anomalies do not establish an attack family alone.
 		return ""

@@ -735,6 +735,24 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		sawCRLF := reqHasLF && reqTerm >= 2
 		sawBareLF := reqHasLF && reqTerm == 1
 		var kLowStack [48]byte
+		var prevHdrStack [48]byte
+		var prevHdrLow []byte
+		if screen != nil {
+			tReq := trimScalar(reqLine)
+			if sliceHasSuffixASCII(tReq, " HTTP/0.9") && containsFoldSlice(remLines[:min(len(remLines), 512)], "host:") {
+				prev := len(pBatch.slots)
+				pBatch.addBytes(LocPath, "_protocol", reqSliceString(rawReq, reqStr, reqLine), reqLine)
+				if len(pBatch.slots) > prev {
+					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocPath)
+				}
+			} else if inlineEncodedRequestLineHeader(target) {
+				prev := len(pBatch.slots)
+				pBatch.addBytes(LocPath, "_protocol", reqSliceString(rawReq, reqStr, target), target)
+				if len(pBatch.slots) > prev {
+					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocPath)
+				}
+			}
+		}
 		for len(remLines) > 0 {
 			block := remLines
 			var ln []byte
@@ -764,10 +782,16 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			if colon <= 0 {
 				pBatch.stats.mark(HTTPMalformedHeader)
 				if pBatch.regions != nil && pBatch.regions.screen {
+					prev := len(pBatch.slots)
 					addHeaderParam("_raw", ln)
+					if (ln[0] == ' ' || ln[0] == '\t') && criticalObsFoldLine(prevHdrLow, ln) && len(pBatch.slots) > prev {
+						pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocHeader)
+					}
 				}
 				continue
 			}
+			prevHdrLow = prevHdrStack[:copy(prevHdrStack[:], kLow)]
 			hdrCount++
 			if screen != nil && !validName {
 				pBatch.stats.mark(HTTPMalformedHeader)
@@ -1019,7 +1043,25 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 					continue
 				}
+				if screen != nil && (string(kLow) == "set-cookie" || string(kLow) == "location" || string(kLow) == "x-mailer") && len(vBytes) > 0 {
+					prev := len(pBatch.slots)
+					addHeaderParam(pBatch.headerName(kLow), vBytes)
+					if len(pBatch.slots) > prev {
+						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocHeader)
+					}
+					continue
+				}
 				if screen != nil && screen.regions.framing.UnfoldHeaders && startsContinuation(remLines) {
+					var foldLine []byte
+					foldLine, _ = nextHTTPLine(remLines)
+					if len(foldLine) > 0 && (foldLine[0] == ' ' || foldLine[0] == '\t') && criticalObsFoldLine(kLow, foldLine) {
+						prev := len(pBatch.slots)
+						addHeaderParam(pBatch.headerName(kLow), foldLine)
+						if len(pBatch.slots) > prev {
+							pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocHeader)
+						}
+					}
 					if rest, ok := screen.unfoldHeader(kLow, block, ln, remLines, colon); ok {
 						remLines = rest
 						continue
@@ -1043,6 +1085,21 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		if screen != nil && body == nil {
 			pBatch.stats.mark(HTTPMalformedHeader)
+		}
+		if screen != nil && fd.Method == "GET" && hasTE && isChunkedReq && !hasCL && len(body) == 0 {
+			slot := pBatch.wireIntegrity.teSlot
+			if slot < 0 && len(rawTE) > 0 {
+				prev := len(pBatch.slots)
+				addHeaderParam("transfer-encoding", rawTE)
+				if len(pBatch.slots) > prev {
+					slot = len(pBatch.slots) - 1
+					pBatch.wireIntegrity.teSlot = slot
+				}
+			}
+			if slot >= 0 {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, slot, LocHeader)
+			}
 		}
 		if (hasCL && hasTE) || clCount > 1 {
 			if screen != nil {
@@ -2563,6 +2620,18 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 		// The 512-byte display cap on owned legacy values must not make
 		// a fully scanned opaque field appear to be truncated.
 		pb.addBytes(LocBody, "_body", pb.fieldString(body), body)
+		if plainTextDocument(contentType) && pb.regions.members.proof.family == "" {
+			tb := trimScalar(body)
+			if len(tb) >= 8 && len(tb) <= maxProofBytes && tb[0] == '{' {
+				jp := structuredArgument(tb)
+				if jp.family == "" {
+					jp = jsonParserDifferential(tb, true)
+				}
+				if jp.family != "" {
+					pb.regions.members = memberObservation{proof: jp, slot: len(pb.slots) - 1}
+				}
+			}
+		}
 	} else {
 		pb.addBytes(LocBody, "_body", reqSliceString(reqBase, reqStr, body[:minInt(len(body), 512)]), body)
 	}
@@ -3232,6 +3301,20 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	if completeMembers && members.proof.family != "" && members.slot >= slotStart && members.slot < len(pb.slots) &&
 		pb.regions.members.proof.family == "" {
 		pb.regions.members = members.memberObservation
+	}
+	if strict && pb.regions.members.proof.family == "" {
+		jp := jsonLargeStructuralProof(b)
+		if jp.family == "" {
+			jp = jsonParserDifferential(b, true)
+		}
+		if jp.family != "" {
+			if len(pb.slots) <= slotStart {
+				pb.addBytes(LocBody, "_json", pb.fieldString(b[:minInt(len(b), 512)]), b)
+			}
+			if slotStart < len(pb.slots) {
+				pb.regions.members = memberObservation{proof: jp, slot: slotStart}
+			}
+		}
 	}
 	if completeMembers && members.proof.family == "" && extensions == 0 {
 		scalarNames.bind(pb)

@@ -71,6 +71,12 @@ func family(v string) uint8 {
 		return 13
 	case sv.ClassJNDI:
 		return 14
+	case sv.ClassOpenRedirect:
+		return 15
+	case sv.ClassNoSQLiLDAPi:
+		return 16
+	case sv.ClassJSONParser:
+		return 17
 	}
 	return 0
 }

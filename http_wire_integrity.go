@@ -181,6 +181,25 @@ func (s *httpWireIntegrityState) beginRequest(rawReq, reqLine, target, rawPath [
 	}
 }
 
+func inlineEncodedRequestLineHeader(target []byte) bool {
+	if len(target) < 16 || len(target) > 512 {
+		return false
+	}
+	for _, pat := range [...]string{"%20http/1.1%20", "%20http/1.0%20"} {
+		for i := 1; i+len(pat) < len(target); i++ {
+			if httpHasPrefixFold(target[i:], pat) {
+				tail := target[i+len(pat):]
+				for _, hdr := range [...]string{"host:", "host%3a", "content-length:", "content-length%3a", "transfer-encoding:", "transfer-encoding%3a", "x-forwarded-for:", "x-forwarded-for%3a", "authorization:", "authorization%3a"} {
+					if httpHasPrefixFold(tail, hdr) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
 func hasMixedBareLFHeaders(raw []byte, afterReqLine int) bool {
 	sawCRLF := afterReqLine >= 2 && afterReqLine <= len(raw) && raw[afterReqLine-1] == '\r'
 	sawBareLF := false
