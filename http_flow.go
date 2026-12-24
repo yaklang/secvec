@@ -667,10 +667,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			_ = extractPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48, false)
 			if screen != nil {
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
-				if len(pBatch.slots)-qStart >= 2 || len(rawQuery) > maxProofBytes ||
-					findByte(rawQuery, '%') >= 0 || findByte(rawQuery, ';') >= 0 || findByte(rawQuery, ',') >= 0 {
-					if !(len(rawQuery) <= maxProofBytes && findByte(rawQuery, '%') < 0 && findByte(rawQuery, ';') < 0 &&
-						findByte(rawQuery, '\n') < 0 && findByte(rawQuery, '\r') < 0 && hppPlainDistinctAssignments(trimScalar(rawQuery), 0)) {
+				longQuery := len(rawQuery) > maxProofBytes
+				multiSlots := len(pBatch.slots)-qStart >= 2
+				hasPct := bytes.IndexByte(rawQuery, '%') >= 0
+				hasSemi := bytes.IndexByte(rawQuery, ';') >= 0
+				if multiSlots || longQuery || hasPct || hasSemi || bytes.IndexByte(rawQuery, ',') >= 0 {
+					if !(!longQuery && !hasPct && !hasSemi &&
+						bytes.IndexByte(rawQuery, '\n') < 0 && bytes.IndexByte(rawQuery, '\r') < 0 && hppPlainDistinctAssignments(trimScalar(rawQuery), 0)) {
 						if hp, overlong := hppRecordProof(rawQuery, true); overlong {
 							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
 						} else if hp.family != "" {
@@ -999,9 +1002,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if httpBlock[Dim2xHTTPHasAuth-88] < 0.8 {
 					httpBlock[Dim2xHTTPHasAuth-88] = 0.8
 				}
-				extractPairs(vBytes, rawReq, reqStr, LocCookie, pBatch, 24, false)
+				_, orphanHdrInject := extractCookiePairs(vBytes, rawReq, reqStr, pBatch, 24)
 				if screen != nil && ((cookieHdrCount > 1 && !bytes.HasSuffix(trimScalar(reqLine), []byte(" HTTP/2"))) ||
-					hasOrphanCookieHeaderInject(vBytes)) {
+					orphanHdrInject) {
 					pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict
 					pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocCookie)
 				}
@@ -1347,7 +1350,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocQuery)
 			}
-			if len(body) > 0 && (containsMIMEFoldASCII(rawCT, "multipart/") || containsMIMEFoldASCII(rawCT, "boundary=")) {
+			if len(body) > 0 && len(rawCT) >= 9 && (strings.Contains(fd.ContentType, "multipart/") || containsMIMEFoldASCII(rawCT, "boundary=")) {
 				if (containsMIMEFoldASCII(rawCT, "boundary=--") && (bytes.HasSuffix(rawCT, []byte("boundary=--")) || bytes.HasSuffix(rawCT, []byte(`boundary="--"`)))) ||
 					hasRecordMultipartBoundaryAnomaly(rawCT, body) {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
@@ -2511,18 +2514,17 @@ func scoreBodySemanticSignals2x(sample []byte, tsc *httpProtocolFlags, hb *[40]f
 }
 
 func isNonTrivialHeaderBytes(kLow, val []byte) bool {
-	if headerParameterDelimiters.Contains(val) {
-		return string(kLow) != "accept" || !isAcceptNegotiation(val)
-	}
 	if len(kLow) >= 2 && kLow[0] == 'x' && kLow[1] == '-' {
 		return true
 	}
 	switch string(kLow) {
-	case "accept", "accept-encoding", "connection", "cache-control", "pragma",
+	case "accept":
+		return headerParameterDelimiters.Contains(val) && !isAcceptNegotiation(val)
+	case "accept-encoding", "connection", "cache-control", "pragma",
 		"upgrade-insecure-requests", "dnt", "te", "priority",
 		"sec-fetch-site", "sec-fetch-dest", "sec-fetch-user",
 		"sec-ch-ua-mobile", "sec-ch-ua-platform":
-		return false
+		return headerParameterDelimiters.Contains(val)
 	}
 	return true
 }
@@ -2589,9 +2591,157 @@ func hasSuspiciousOverflowBytes(b []byte) bool {
 	return containsMIMEFoldASCII(b, "__proto__") || containsMIMEFoldASCII(b, "constructor")
 }
 
+// extractCookiePairs specializes semicolon-delimited Cookie pair framing on the
+// hot path without URL-form plus/index tracking or a second orphan-header pass.
+func extractCookiePairs(raw, reqBase []byte, reqStr string, pb *httpParamBatch, limit int) (count int, orphanHdrInject bool) {
+	screen := pb.regions != nil && pb.regions.screen
+	for first := true; len(raw) > 0; first = false {
+		for len(raw) > 0 && (raw[0] == ' ' || raw[0] == '\t' || raw[0] == '\r' || raw[0] == '\n') {
+			raw = raw[1:]
+		}
+		if len(raw) == 0 {
+			break
+		}
+		var shape httpNameShape
+		var prefixes uint16
+		eq := 0
+		for eq < len(raw) {
+			c := raw[eq]
+			if c == ';' || c == '=' {
+				break
+			}
+			if prefixes&(keyWords|keyDelimiter) == 0 {
+				s := httpKeySymbols[c]
+				shape += s.shape
+				prefixes = (prefixes<<1 | keyStarts) & s.positions
+			}
+			eq++
+		}
+		hasValue := eq < len(raw) && raw[eq] == '='
+		end := eq
+		var eventCandidate, boundEvent bool
+		if hasValue {
+			value := raw[eq+1:]
+			scannedObj := false
+			if screen && len(value) >= 24 && value[0] == '%' {
+				if httpHasPrefixFold(value, "%7b%22") {
+					n, _, candidate := encodedObjectEnd(value, ';')
+					end = eq + 1 + n
+					eventCandidate = candidate
+					scannedObj = true
+				} else if len(value) >= 40 && httpHasPrefixFold(value, "%257b%2522") {
+					n, _, candidate := repeatedObjectEnd(value, ';')
+					end = eq + 1 + n
+					boundEvent = candidate
+					scannedObj = true
+				}
+			}
+			if !scannedObj {
+				end = len(raw)
+				if j := bytes.IndexByte(value, ';'); j >= 0 {
+					end = eq + 1 + j
+				}
+			}
+		}
+		pair := raw[:end]
+		if end < len(raw) {
+			raw = raw[end+1:]
+		} else {
+			raw = nil
+		}
+		if len(pair) == 0 {
+			continue
+		}
+		for len(pair) > 0 {
+			last := pair[len(pair)-1]
+			if last != ' ' && last != '\t' && last != '\r' && last != '\n' {
+				break
+			}
+			pair = pair[:len(pair)-1]
+		}
+		if !hasValue || eq == 0 {
+			if !first && !hasValue && len(pair) >= 8 && !orphanHdrInject && isOrphanCookieHeaderInjectSeg(pair) {
+				orphanHdrInject = true
+			}
+			if screen && len(pair) > 0 {
+				pb.current.terminalCommand = !first && !hasValue && orphanOperation(pair)
+				pb.addBytes(LocCookie, "_raw", reqSliceString(reqBase, reqStr, pair), pair)
+				pb.current.terminalCommand = false
+				count++
+			}
+			continue
+		}
+		count++
+		k, value := pair[:eq], pair[eq+1:]
+		embed := pair
+		suspicious := prefixes&(keyWords|keyDelimiter) != 0
+		if !suspicious && !(len(k) >= 5 && (k[0] == '_' || k[0] == 'c' || k[0] == 'p' || k[0] == '@') && reservedHTTPKey(k)) {
+			embed = value
+		}
+		if pb.regions != nil {
+			if len(embed) > len(value) {
+				pb.current.component = httpPair
+			}
+			pb.current.eventCandidate = eventCandidate
+			pb.current.boundEvent = boundEvent
+			name := reqSliceString(reqBase, reqStr, k)
+			v := reqSliceString(reqBase, reqStr, value)
+			pb.addBytes(LocCookie, name, v, embed)
+			pb.current.eventCandidate = false
+			pb.current.boundEvent = false
+			pb.current.component = httpValueOnly
+			if screen && len(embed) == len(value) && shape.identifier(len(k)) {
+				pb.addIdentifier(LocCookie, name)
+			}
+			continue
+		}
+		over := pb.cookies >= limit
+		if over && len(embed) == len(value) && isTrivialSafeCookieValue(value) {
+			pb.stats.FilteredCookies++
+			continue
+		}
+		over = pb.cookies >= limit+40
+		pb.cookies++
+		if over && !pb.reserveOverflow(LocCookie, len(k)+len(value), embed) {
+			continue
+		}
+		name := reqSliceString(reqBase, reqStr, k)
+		v := reqSliceString(reqBase, reqStr, value)
+		if over {
+			pb.addOverflow(LocCookie, name, v, embed)
+			pb.current.formPlus = false
+		} else {
+			if len(embed) > len(value) {
+				pb.current.component = httpPair
+			}
+			pb.current.eventCandidate = eventCandidate
+			pb.current.boundEvent = boundEvent
+			pb.addBytes(LocCookie, name, v, embed)
+			pb.current.eventCandidate = false
+			pb.current.boundEvent = false
+			pb.current.component = httpValueOnly
+		}
+	}
+	return count, orphanHdrInject
+}
+
+func isOrphanCookieHeaderInjectSeg(seg []byte) bool {
+	if hk, hv, colon := takeOperand(seg, ':'); colon {
+		hk = trimASCIISpaceBytes(hk)
+		hv = trimASCIISpaceBytes(hv)
+		return len(hv) > 0 && (httpEqualFold(hk, "host") || httpEqualFold(hk, "set-cookie") ||
+			httpEqualFold(hk, "location") || httpEqualFold(hk, "transfer-encoding") || httpEqualFold(hk, "content-length"))
+	}
+	return false
+}
+
 // extractPairs walks each key while finding its boundary. Query and form
 // separators have URL semantics. Cookies use semicolons and literal pluses.
 func extractPairs(raw, reqBase []byte, reqStr string, loc ParamLocation, pb *httpParamBatch, limit int, textQuery bool) int {
+	if loc == LocCookie {
+		cnt, _ := extractCookiePairs(raw, reqBase, reqStr, pb, limit)
+		return cnt
+	}
 	cookie := loc == LocCookie
 	var indexes indexedParams
 	track := !cookie && pb.regions != nil && pb.regions.screen && pb.regions.indexReplacement == 0
