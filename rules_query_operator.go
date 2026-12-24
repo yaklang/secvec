@@ -9,10 +9,24 @@ func queryMember(b []byte) memberRole {
 		name[i] = asciiLowerLUT[c]
 	}
 	switch string(name[:len(b)]) {
-	case "_id", "id", "uid", "user_id", "userid", "login", "email", "password", "passwd", "pwd", "pass", "secret", "token", "access_token", "api_key", "apikey", "credential", "tenant_id", "account_id":
+	case "_id", "id", "uid", "user_id", "userid", "login", "email", "password", "passwd", "pwd", "pass", "secret", "token", "access_token", "api_key", "apikey", "credential", "tenant_id", "account_id", "auth":
 		return identityMember
 	case "roles", "permissions", "privileges", "groups":
 		return roleListMember
+	case "$where", "$eval", "$accumulator", "$function", "$jsonschema":
+		return queryExecMember
+	case "$unset", "$rename":
+		return queryMutateMember
+	case "mapreduce", "script":
+		return queryScriptOwnerMember
+	case "map", "reduce", "init", "accumulate", "finalize", "body":
+		return queryScriptFnMember
+	case "match_all":
+		return queryMatchAllMember
+	case "wildcard":
+		return queryWildcardMember
+	case "$size":
+		return querySizeMember
 	case "$ne", "$regex", "$mod":
 		return queryCompareMember
 	case "$in":
@@ -70,8 +84,35 @@ func (r *memberReader) queryOperand(depth int, value []byte, text bool) bool {
 		if key == queryEqualMember && owner == queryNorMember && parent.kind == '[' {
 			return true
 		}
-		if owner == queryNotMember {
+		if key == queryExecMember {
+			return !text || len(value) > 2
+		}
+		if key == queryScriptFnMember && text && jsFunctionLiteral(value) &&
+			(owner == queryExecMember || owner == queryScriptOwnerMember || containsFoldSlice(value, "this.") || containsFoldSlice(value, "emit(")) {
+			return true
+		}
+		if owner == queryScriptOwnerMember && key == queryScriptOwnerMember && text && len(value) > 2 {
+			return true
+		}
+		if owner == queryWildcardMember && parent.owner == queryWildcardMember ||
+			(owner == queryWildcardMember && text && string(value) == `"*"` && parent.kind == '{') {
+			return true
+		}
+		if key == querySizeMember && !text && string(value) == "0" {
+			return true
+		}
+		if owner == queryMutateMember && (identityTarget(key) || string(value) != `""`) {
+			return true
+		}
+		notWrap := owner == queryNotMember
+		if notWrap {
 			owner = parent.owner
+		}
+		if !identityTarget(owner) {
+			return false
+		}
+		if notWrap && key == queryEqualMember {
+			return true
 		}
 	}
 	if !identityTarget(owner) {

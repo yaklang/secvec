@@ -104,7 +104,10 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 		return true
 	}
 	if len(b) >= 4 && len(b) <= maxNumericView && m[0]&(1<<'\''|1<<'"') != 0 &&
-		(len(b) <= 64 || m[0]&(1<<'>'|1<<'?'|1<<'(') != 0) {
+		(len(b) <= 64 || m[0]&(1<<'>'|1<<'?'|1<<'('|1<<'=') != 0 || b[0] == 'e' || b[0] == 'E' || b[0] == 's' || b[0] == 'S') {
+		return true
+	}
+	if len(b) >= 10 && len(b) <= 256 && ((b[0] == '_' && m[0]&(1<<'?') != 0) || (b[0] == '*' && m[0]&(1<<'$') != 0) || ((b[0]|32) == 'e' && m[0]&(1<<' ') != 0)) {
 		return true
 	}
 	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) {
@@ -310,6 +313,9 @@ func proveScalar(b []byte) scalarProof {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
 	if p := structuredArgument(b); p.family != "" {
+		return p
+	}
+	if p := nosqlScalarProof(b); p.family != "" {
 		return p
 	}
 	if sqlDocumentPredicate(b) {

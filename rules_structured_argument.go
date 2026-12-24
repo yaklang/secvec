@@ -46,6 +46,13 @@ const (
 	queryNinMember
 	queryNorMember
 	queryEqualMember
+	queryExecMember
+	queryMutateMember
+	queryScriptOwnerMember
+	queryScriptFnMember
+	queryMatchAllMember
+	queryWildcardMember
+	querySizeMember
 )
 
 type valueSpan struct{ lo, hi uint16 }
@@ -146,6 +153,17 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 	if a.kind == '{' {
 		if text && quotedOperation(b[lo+1:hi-1]) {
 			return scalarProof{ClassCMDi, "interrupted_member"}
+		}
+		if text && len(b[lo+1:hi-1]) >= 8 {
+			inner := b[lo+1 : hi-1]
+			if findByte(inner, '\\') >= 0 && len(inner) <= 1024 {
+				var ubuf [1024]byte
+				n, _ := unescapeJSONIntoStackBufMasked(inner, ubuf[:])
+				inner = ubuf[:n]
+			}
+			if np := nosqlScalarProof(inner); np.family != "" {
+				return np
+			}
 		}
 		// For ordinary keys a duplicate proves nothing by itself.
 		// Require an operation in the new value, within this object.
@@ -292,6 +310,9 @@ func (r *memberReader) open(depth int, c byte) {
 		owner = parent.owner
 	}
 	r.stack[depth+1] = argumentScope{kind: c, owner: owner}
+	if c == '{' && (owner == queryExecMember || owner == queryMatchAllMember) && r.proof.family == "" {
+		r.memberObservation = memberObservation{scalarProof{ClassNoSQLiLDAPi, "query_operator_object"}, 0, parent.keyEscaped}
+	}
 }
 
 func (r *memberReader) keyAt(depth int, v []byte, from int) {
@@ -309,8 +330,10 @@ func (r *memberReader) valueAt(depth int, b []byte, lo, hi int, text bool, slot 
 	if p.family == "" && depth > 0 && r.queryOperand(depth, b[lo:hi], text) {
 		p = scalarProof{ClassNoSQLiLDAPi, "query_operator"}
 	}
-	if p.family != "" && (r.proof.family == "" || p.family == ClassCMDi && r.proof.family != ClassCMDi) {
+	if p.family != "" && (r.proof.family == "" || r.slot == 0 && slot != 0 || p.family == ClassCMDi && r.proof.family != ClassCMDi) {
 		r.memberObservation = memberObservation{p, slot, a.keyEscaped || text && findByte(b[lo:hi], '\\') >= 0}
+	} else if r.proof.family != "" && r.slot == 0 && slot != 0 {
+		r.slot = slot
 	}
 }
 

@@ -101,7 +101,7 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 		switch {
 		case eqFoldASCII(r.media, "application/x-www-form-urlencoded"):
 			return recordPairs(r.body, off)
-		case eqFoldASCII(r.media, "application/json"):
+		case eqFoldASCII(r.media, "application/json"), len(r.media) == 0 && len(trimScalar(r.body)) >= 8 && (trimScalar(r.body)[0] == '{' || trimScalar(r.body)[0] == '['):
 			start := off
 			for start < len(raw) && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
 				start++
@@ -275,6 +275,9 @@ func recordPredicate(b []byte, changed bool) (scalarProof, bool) {
 	}
 	if directoryTransition(b) {
 		return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}, changed
+	}
+	if p := nosqlScalarProof(b); p.family != "" {
+		return p, changed
 	}
 	if foldedSQLRole(b) != noSQLRole {
 		return scalarProof{ClassSQLi, "request_predicate"}, true
