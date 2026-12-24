@@ -5,17 +5,22 @@ package secvec
 // before decoding values. Never pass the excerpt back to a detector or
 // use it to establish anything about the *outer* request's framing.
 type requestRecord struct {
-	target, body, media, contentType []byte
-	targetAt                         int
-	chunked                          bool
+	method, target, body, media, contentType []byte
+	targetAt                                 int
+	chunked, depthInfinity, targetEtc        bool
+}
+
+func isWebDAVRecordMethod(m []byte) bool {
+	return eqFoldASCII(m, "propfind") || eqFoldASCII(m, "proppatch") || eqFoldASCII(m, "mkcol") ||
+		eqFoldASCII(m, "copy") || eqFoldASCII(m, "move") || eqFoldASCII(m, "lock") || eqFoldASCII(m, "unlock")
 }
 
 func recordMethod(raw []byte) bool {
 	if len(raw) < 18 || len(raw) > 3*maxProofBytes {
 		return false
 	}
-	i := findByte(raw[:8], ' ')
-	return i >= 3 && isStandardHTTPMethodOverride(raw[:i])
+	i := findByte(raw[:min(len(raw), 10)], ' ')
+	return i >= 3 && (isStandardHTTPMethodOverride(raw[:i]) || isWebDAVRecordMethod(raw[:i]))
 }
 
 func readHTTP2RequestRecord(raw []byte) (r requestRecord, ok bool) {
@@ -91,7 +96,9 @@ func readRequestRecord(raw []byte) (r requestRecord, ok bool) {
 		return
 	}
 	line = trimScalar(line)
-	r.targetAt = findByte(line, ' ') + 1
+	sp := findByte(line, ' ')
+	r.method = line[:sp]
+	r.targetAt = sp + 1
 	r.target = line[r.targetAt:]
 	if len(r.target) < 2 || r.target[0] != '/' || findByte(r.target, '\r') >= 0 {
 		return
@@ -142,6 +149,15 @@ func readRequestRecord(raw []byte) (r requestRecord, ok bool) {
 			if hasToken(value, "chunked") {
 				r.chunked = true
 			}
+		case eqFoldASCII(key, "depth"):
+			if eqFoldASCII(trimScalar(value), "infinity") {
+				r.depthInfinity = true
+			}
+		case eqFoldASCII(key, "x-target"), eqFoldASCII(key, "destination"):
+			tv := trimScalar(value)
+			if sliceHasPrefixASCII(tv, "/etc/") || sliceHasPrefixASCII(tv, "/proc/") || sliceHasPrefixASCII(tv, "/var/run/") {
+				r.targetEtc = true
+			}
 		}
 		if !found {
 			break
@@ -167,6 +183,20 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 	if !ok {
 		return
 	}
+	if isWebDAVRecordMethod(r.method) && (r.depthInfinity || r.targetEtc) {
+		return recordMatch{scalarProof{ClassPathTraversal, "webdav_propfind_traversal"}, 0, len(raw), false}
+	}
+	targetPath, _, _ := takeOperand(r.target, '?')
+	if hasToken(targetPath, "/../") || sliceHasSuffixASCII(targetPath, "/..") ||
+		hasToken(targetPath, "..%2f") || hasToken(targetPath, "%2e%2e") {
+		return recordMatch{scalarProof{ClassPathTraversal, "request_record_path_traversal"}, r.targetAt, r.targetAt + len(targetPath), false}
+	}
+	if p := pathNormalizationProof(targetPath, true); p.family != "" {
+		return recordMatch{p, r.targetAt, r.targetAt + len(targetPath), false}
+	}
+	if sliceHasSuffixASCII(targetPath, "/actuator/env") || sliceHasSuffixASCII(targetPath, "/actuator/heapdump") {
+		return recordMatch{scalarProof{ClassPathTraversal, "actuator_env_exposure"}, r.targetAt, r.targetAt + len(targetPath), false}
+	}
 	if i := findByte(r.target, '?'); i >= 0 {
 		if m := recordPairs(r.target[i+1:], r.targetAt+i+1); m.family != "" {
 			return m
@@ -177,7 +207,7 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 		switch {
 		case eqFoldASCII(r.media, "application/x-www-form-urlencoded"):
 			return recordPairs(r.body, off)
-		case eqFoldASCII(r.media, "application/json"),
+		case eqFoldASCII(r.media, "application/json"), eqFoldASCII(r.media, "application/json-patch+json"),
 			len(r.media) == 0 && len(trimScalar(r.body)) >= 8 && (trimScalar(r.body)[0] == '{' || trimScalar(r.body)[0] == '[' || operandStarts(trimScalar(r.body), "\xef\xbd\x9b")):
 			start := off
 			for start < len(raw) && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
@@ -297,7 +327,7 @@ func recordPairs(query []byte, off int) (out recordMatch) {
 		off += len(pair)
 		key, raw, has := takeOperand(pair, '=')
 		if has && len(key) > 0 && len(key) <= 80 && len(raw) >= 4 && len(raw) <= 3*maxNumericView {
-			if p, decoded := recordArgument(raw); p.family != "" {
+			if p, decoded := recordArgumentKeyed(key, raw); p.family != "" {
 				return recordMatch{p, off - len(raw), off, decoded}
 			}
 		}
@@ -364,9 +394,13 @@ func inlineHTMLCharRefLen(b []byte) int {
 	return 0
 }
 
+func recordArgument(raw []byte) (scalarProof, bool) {
+	return recordArgumentKeyed(nil, raw)
+}
+
 // Bind an operation to one complete argument. The same unaltered or
 // folded grammar is used for direct values and nested values.
-func recordArgument(raw []byte) (scalarProof, bool) {
+func recordArgumentKeyed(key, raw []byte) (scalarProof, bool) {
 	var decoded [3 * maxNumericView]byte
 	b, ok := singlePercentDecodeUTF8(raw, true, decoded[:0])
 	if !ok || len(b) > maxNumericView {
@@ -381,13 +415,13 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 		}
 		var overlong [maxNumericView]byte
 		if n, hasOverlong := decodeOverlongASCIIPercent(raw, overlong[:]); hasOverlong {
-			if p, _ := evalDecodedRecordArg(raw, overlong[:n], true); p.family != "" {
+			if p, _ := evalDecodedRecordArg(key, raw, overlong[:n], true); p.family != "" {
 				return p, true
 			}
 		}
 		var iis [maxNumericView]byte
 		if n, hasIIS := foldIISUnicodePercent(raw, iis[:]); hasIIS {
-			if p, _ := evalDecodedRecordArg(raw, iis[:n], true); p.family != "" {
+			if p, _ := evalDecodedRecordArg(key, raw, iis[:n], true); p.family != "" {
 				return p, true
 			}
 			if iisActiveTagElement(iis[:n]) {
@@ -397,14 +431,14 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 		return scalarProof{}, false
 	}
 	changed := len(raw) != len(b) || findByte(raw, '+') >= 0
-	if p, dec := evalDecodedRecordArg(raw, b, changed); p.family != "" {
+	if p, dec := evalDecodedRecordArg(key, raw, b, changed); p.family != "" {
 		return p, dec
 	}
 	cur := b
 	var nested [2][maxNumericView]byte
 	for pass := 0; pass < 2 && findByte(cur, '%') >= 0; pass++ {
 		if n, hasIIS := foldIISUnicodePercent(cur, nested[pass][:]); hasIIS {
-			if p, _ := evalDecodedRecordArg(raw, nested[pass][:n], true); p.family != "" {
+			if p, _ := evalDecodedRecordArg(key, raw, nested[pass][:n], true); p.family != "" {
 				return p, true
 			}
 			if iisActiveTagElement(nested[pass][:n]) {
@@ -416,7 +450,7 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 			break
 		}
 		cur = nxt
-		if p, _ := evalDecodedRecordArg(raw, cur, true); p.family != "" {
+		if p, _ := evalDecodedRecordArg(key, raw, cur, true); p.family != "" {
 			return p, true
 		}
 		if eq := findByte(cur, '='); eq >= 1 && eq <= 24 && eq+4 < len(cur) && isASCIIAlphaByte(cur[0]) {
@@ -428,7 +462,7 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 				}
 			}
 			if keyOK {
-				if p, _ := evalDecodedRecordArg(raw, cur[eq+1:], true); p.family != "" {
+				if p, _ := evalDecodedRecordArg(cur[:eq], raw, cur[eq+1:], true); p.family != "" {
 					return p, true
 				}
 			}
@@ -438,7 +472,7 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 		var ubuf [maxNumericView]byte
 		n := foldUnicodeHexEscapes(b, ubuf[:])
 		if n >= 4 && n < len(b) {
-			if p, _ := evalDecodedRecordArg(raw, ubuf[:n], true); p.family != "" {
+			if p, _ := evalDecodedRecordArg(key, raw, ubuf[:n], true); p.family != "" {
 				return p, true
 			}
 		}
@@ -452,7 +486,7 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 				break
 			}
 			entCur = entBuf[pass][:n]
-			if p, _ := evalDecodedRecordArg(raw, entCur, true); p.family != "" {
+			if p, _ := evalDecodedRecordArg(key, raw, entCur, true); p.family != "" {
 				return p, true
 			}
 		}
@@ -460,7 +494,7 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	return scalarProof{}, false
 }
 
-func evalDecodedRecordArg(raw, b []byte, changed bool) (scalarProof, bool) {
+func evalDecodedRecordArg(key, raw, b []byte, changed bool) (scalarProof, bool) {
 	if headerTransition(b) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}, changed
 	}
@@ -498,7 +532,13 @@ func evalDecodedRecordArg(raw, b []byte, changed bool) (scalarProof, bool) {
 	if p := hppScalarProof(raw); p.family != "" {
 		return p, true
 	}
-	if p := destinationProof(b, navigationDestination, nil); p.family != "" {
+	use := navigationDestination
+	if len(key) > 0 && !routingKey(key) && (eqFoldASCII(key, "url") || eqFoldASCII(key, "uri") ||
+		eqFoldASCII(key, "src") || eqFoldASCII(key, "endpoint") || eqFoldASCII(key, "webhook") ||
+		eqFoldASCII(key, "proxy") || eqFoldASCII(key, "fetch")) {
+		use = fetchDestination
+	}
+	if p := destinationProof(b, use, nil); p.family != "" {
 		return p, changed
 	}
 	if sliceHasPrefixASCII(b, "javascript:") {
@@ -767,7 +807,7 @@ func requestRecordProtocolProof(raw []byte) scalarProof {
 		return p
 	}
 	if len(raw) > maxProofBytes || !recordMethod(raw) {
-		return scalarProof{}
+		return resourceMultilineLogProof(raw)
 	}
 	line, rest, found := takeOperand(raw, '\n')
 	if !found || len(line) < 12 {

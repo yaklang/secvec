@@ -71,3 +71,27 @@ func TestNavigationObservationAndResourceBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestWirePathNormalizationAndStructuredRPCBoundaries(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		request []byte
+		want    bool
+		loc     ParamLocation
+	}{
+		{[]byte("GET //admin HTTP/1.1\r\nHost: shop.example\r\n\r\n"), true, LocPath},
+		{[]byte("GET /%2e%2e;/admin HTTP/1.1\r\nHost: shop.example\r\n\r\n"), true, LocPath},
+		{[]byte("GET //static/app.js HTTP/1.1\r\nHost: shop.example\r\n\r\n"), false, ""},
+		{bulkRequest("application/json", `{"jsonrpc":"2.0","method":"../../internal/admin","id":1}`), true, LocBody},
+		{bulkRequest("application/json", `{"jsonrpc":"2.0","method":"user.getProfile","id":1}`), false, ""},
+	} {
+		r, err := d.DetectInto(tc.request, cfg, nil, w)
+		if err != nil || r.Alert != tc.want || (tc.want && r.Evidence.Location != tc.loc) {
+			t.Errorf("%q got alert=%t evidence=%+v err=%v", tc.request, r.Alert, r.Evidence, err)
+		}
+	}
+}

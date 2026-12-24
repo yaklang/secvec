@@ -385,7 +385,11 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 		}
 	}
 
-	// 12. Multipart Content-Disposition filename explicitly uploading binary executable
+	// 12. Multipart Content-Disposition filename explicitly uploading binary executable or absolute system config/cron drop
+	if fromMultipartFilename && len(raw) >= 6 && raw[0] == '/' &&
+		(sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
+		return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
+	}
 	if fromMultipartFilename && base[0] != '.' {
 		if dot := findLastByte(base, '.'); dot > 0 {
 			ext := base[dot+1:]

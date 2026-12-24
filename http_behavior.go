@@ -454,25 +454,35 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (rawMask[0]|viewMask[0])&(1<<8|1<<'\f'|1<<'\v') == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
-			if meta.literal || !wholeHTTPArgument(rawSlice, *f, meta, st) {
+			opaquePlain := f.loc == LocBody && meta.container == httpOpaque && meta.plainText && !meta.markdown &&
+				meta.semanticValue() && !meta.fileContent && !meta.filename && meta.invalidEscapes == 0 && isFullFieldScan(rawSlice, *f, meta, st)
+			if meta.literal || !wholeHTTPArgument(rawSlice, *f, meta, st) && !opaquePlain {
 				return
 			}
 			beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
 				beh = encodedParameterProof(rawSlice).behavior()
 			}
-			if beh == 0 && (rawMask[0]|viewMask[0])&(1<<'.'|1<<':') != 0 {
+			if beh == 0 && (rawMask[0]|viewMask[0])&(1<<'.'|1<<':'|1<<'/'|1<<';') != 0 ||
+				beh == 0 && (rawMask[1]|viewMask[1])&(1<<('\\'&63)|1<<('~'&63)) != 0 ||
+				beh == 0 && len(rawSlice) >= 3 && len(rawSlice) <= 4 {
 				if p := uploadFilenameProof(rawSlice, false); p.family != "" {
+					beh, tr = p.behavior(), ragel.TrackRaw
+				} else if p := fieldResourcePathProof(rawSlice, f.name); p.family != "" {
 					beh, tr = p.behavior(), ragel.TrackRaw
 				} else if st.URLEncBytes != 0 && len(rawSlice) <= 512 {
 					var ubuf [512]byte
 					if dec, ok := singlePercentDecodeKeepNul(rawSlice, f.loc == LocQuery || meta.container == httpForm, ubuf[:0]); ok {
 						if p := uploadFilenameProof(dec, false); p.family != "" {
 							beh, tr = p.behavior(), ragel.TrackDecoded
+						} else if p := fieldResourcePathProof(dec, f.name); p.family != "" {
+							beh, tr = p.behavior(), ragel.TrackDecoded
 						}
 					}
 				} else if hasNorm {
 					if p := uploadFilenameProof(normSlice, false); p.family != "" {
+						beh, tr = p.behavior(), ragel.TrackDecoded
+					} else if p := fieldResourcePathProof(normSlice, f.name); p.family != "" {
 						beh, tr = p.behavior(), ragel.TrackDecoded
 					}
 				}
@@ -481,6 +491,8 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') &&
 				!sc.HasFlag(w.engine.flags.headerTransition) && scalarProduct(rawSlice) {
 				if p := uploadFilenameProof(rawSlice, false); p.family != "" {
+					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
+				} else if p := resourcePathProof(rawSlice); p.family != "" {
 					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
 				}
 				return
@@ -496,6 +508,14 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		return
 	}
 	w.recordFieldProof(index, f.loc, beh, tr)
+}
+
+func fieldResourcePathProof(b []byte, fieldName string) scalarProof {
+	p := resourcePathProof(b)
+	if p.chain == "protocol_relative_rfi" && passiveResourceKey(fieldName) {
+		return scalarProof{}
+	}
+	return p
 }
 
 func (w *HTTPRegionWorkspace) recordFieldProof(index int, loc ParamLocation, beh HTTPBehavior, tr ragel.TrackKind) {
@@ -596,6 +616,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 		if p := uploadConfigProof(raw); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
+		}
+		if m.container == httpOpaque && m.plainText && !m.markdown {
+			if p := resourcePathProof(raw); p.family != "" {
+				return p.behavior(), ragel.TrackRaw
+			}
 		}
 	}
 	if f.loc == LocBody && (m.container == httpOpaque || m.container == httpMultipart && m.fileContent && !m.pagePart) &&
@@ -708,6 +733,17 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			if st.RawByteMask[0]&1 == 0 {
 				if p := percentNulSQLProof(raw, f.loc == LocQuery || m.container == httpForm); p.family != "" {
 					return p.behavior(), ragel.TrackDecoded
+				}
+				if p := resourcePathProof(raw); p.family != "" {
+					return p.behavior(), ragel.TrackDecoded
+				}
+				if (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
+					var ubuf [3 * maxProofBytes]byte
+					if dec, ok := singlePercentDecodeKeepNul(raw, true, ubuf[:0]); ok && len(dec) <= maxProofBytes {
+						if p := resourcePathProof(dec); p.family != "" {
+							return p.behavior(), ragel.TrackDecoded
+						}
+					}
 				}
 			}
 			if m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && len(raw) <= 2*maxProofBytes {

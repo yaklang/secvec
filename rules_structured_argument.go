@@ -63,6 +63,11 @@ const (
 	queryModMember
 	whereClauseMember
 	argsMember
+	jsonrpcMember
+	rpcMethodMember
+	patchOpMember
+	kidMember
+	fetchURLMember
 )
 
 func isMongoDollarOperatorRole(role memberRole) bool {
@@ -92,6 +97,8 @@ type argumentScope struct {
 	privileged, escalate, sysadmin, hostMount bool
 	keyEscaped, hasRole, elevated             bool
 	hasMethodOverride, hasAlgNone, hasJWTPay  bool
+	hasJSONRPC, hasPatchOp                    bool
+	rpcMethodSpan, patchPathSpan              valueSpan
 	authElevated                              bool
 	name, authName, childDiffName             valueSpan
 	recent                                    [4]valueSpan
@@ -162,6 +169,16 @@ func argumentMember(b []byte) memberRole {
 		return hostPathMember
 	case eqFoldASCII(b, "path"):
 		return pathMember
+	case eqFoldASCII(b, "jsonrpc"):
+		return jsonrpcMember
+	case eqFoldASCII(b, "method"):
+		return rpcMethodMember
+	case eqFoldASCII(b, "op"):
+		return patchOpMember
+	case eqFoldASCII(b, "kid"):
+		return kidMember
+	case eqFoldASCII(b, "url"), eqFoldASCII(b, "uri"), eqFoldASCII(b, "endpoint"), eqFoldASCII(b, "artifact_uri"):
+		return fetchURLMember
 	case instructionName(b):
 		return instructionMember
 	}
@@ -297,8 +314,58 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 				a.hostMount, a.mountSlot = true, slot
 			}
 		}
+		if text && lo+1 < hi-1 {
+			a.patchPathSpan = valueSpan{uint16(lo + 1), uint16(hi - 1)}
+			if a.hasPatchOp && jsonPatchTraversalPath(b[lo+1:hi-1]) {
+				return scalarProof{ClassPathTraversal, "json_patch_path_traversal"}
+			}
+		}
+	case jsonrpcMember:
+		if text && (string(b[lo+1:hi-1]) == "2.0" || string(b[lo+1:hi-1]) == "1.0") {
+			a.hasJSONRPC = true
+			if a.rpcMethodSpan.hi > a.rpcMethodSpan.lo && jsonrpcTraversalMethod(b[a.rpcMethodSpan.lo:a.rpcMethodSpan.hi]) {
+				return scalarProof{ClassPathTraversal, "jsonrpc_method_traversal"}
+			}
+		}
+	case rpcMethodMember:
+		if text && lo+1 < hi-1 {
+			a.rpcMethodSpan = valueSpan{uint16(lo + 1), uint16(hi - 1)}
+			if a.hasJSONRPC && jsonrpcTraversalMethod(b[lo+1:hi-1]) {
+				return scalarProof{ClassPathTraversal, "jsonrpc_method_traversal"}
+			}
+		}
+	case patchOpMember:
+		if text && isJSONPatchOp(b[lo+1:hi-1]) {
+			a.hasPatchOp = true
+			if a.patchPathSpan.hi > a.patchPathSpan.lo && jsonPatchTraversalPath(b[a.patchPathSpan.lo:a.patchPathSpan.hi]) {
+				return scalarProof{ClassPathTraversal, "json_patch_path_traversal"}
+			}
+		}
+	case kidMember:
+		if text && lo+1 < hi-1 {
+			if p := sensitiveRuntimePathProof(b[lo+1 : hi-1]); p.family != "" {
+				return p
+			}
+		}
+	case fetchURLMember:
+		if text && lo+1 < hi-1 && internalEndpoint(b[lo+1:hi-1], fetchDestination) {
+			return scalarProof{ClassSSRF, "structured_internal_endpoint"}
+		}
 	}
 	return scalarProof{}
+}
+
+func jsonrpcTraversalMethod(v []byte) bool {
+	return hasToken(v, "..") || findByte(v, '/') >= 0 || findByte(v, '\\') >= 0 || hasToken(v, "__proto__") || hasToken(v, "constructor")
+}
+
+func isJSONPatchOp(v []byte) bool {
+	return eqFoldASCII(v, "add") || eqFoldASCII(v, "replace") || eqFoldASCII(v, "remove") ||
+		eqFoldASCII(v, "move") || eqFoldASCII(v, "copy") || eqFoldASCII(v, "test")
+}
+
+func jsonPatchTraversalPath(v []byte) bool {
+	return hasToken(v, "__proto__") || hasToken(v, "constructor/prototype") || hasToken(v, "/../") || sliceHasSuffixASCII(v, "/..")
 }
 
 // Duplicates alone can be compatibility aliases. Require a change to a

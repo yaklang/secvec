@@ -18,6 +18,16 @@ func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse, origin 
 		if st.Freq[0] == 0 && len(raw) <= 256 && nulEncodedNavigation(raw) {
 			return scalarProof{ClassOpenRedirect, "scheme_boundary"}, ragel.TrackDecoded
 		}
+		if st.Freq[0] == 0 && len(raw) <= 3*maxNumericView &&
+			(sliceHasPrefixASCII(raw, "%ff%fe") || sliceHasPrefixASCII(raw, "%fe%ff") || sliceHasPrefixASCII(raw, "%25ff%25fe") || sliceHasPrefixASCII(raw, "%25fe%25ff")) {
+			if p := obscuredPercentNavigation(raw, urlCarrier, use, origin); p.family != "" {
+				tr := ragel.TrackRaw
+				if urlCarrier {
+					tr = ragel.TrackDecoded
+				}
+				return p, tr
+			}
+		}
 		return scalarProof{}, ragel.TrackRaw
 	}
 	const syntax = 1<<':' | 1<<'/'
@@ -134,13 +144,20 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) >= 30 && len(b) <= maxProofBytes && b[0] == 'P' && b[1] == 'K' && b[2] == 3 && b[3] == 4 {
 		return true
 	}
+	if len(b) >= 3 && len(b) <= 512 && m[0]&(1<<'\n'|1<<'\r'|1<<' '|1<<'\t') == 0 &&
+		(m[0]&(1<<'/'|1<<';'|1<<'%') != 0 || m[1]&(1<<('\\'&63)|1<<('~'&63)) != 0 || len(b) <= 4 && b[0] >= 'A' && b[0] <= 'Z') {
+		return true
+	}
+	if len(b) >= 24 && len(b) <= maxProofBytes && b[0] == '0' && (b[1]|32) == 'x' && m[0]&(1<<' ') != 0 {
+		return true
+	}
 	if len(b) >= 10 && len(b) <= 160 && m[0]&(1<<'\t') != 0 && m[0]&(1<<' ') == 0 && m[0]&(1<<'-') != 0 && m[0]&(1<<'.') != 0 {
 		return true
 	}
 	if len(b) >= 12 && len(b) <= maxProofBytes && m[0]&(1<<' '|1<<'\t') != 0 &&
 		m[0]&(1<<'/'|1<<'+'|1<<':'|1<<'='|1<<'.'|1<<'(') != 0 {
 		switch asciiLowerLUT[b[0]] {
-		case 'a', 's', 'f', 'o', 'p', 'r', 'c', 'e', 'd', '.':
+		case 'a', 's', 'f', 'o', 'p', 'r', 'c', 'e', 'd', '.', 'g', 'm', 'x', '0', 'l':
 			return true
 		}
 	}
@@ -306,6 +323,9 @@ func foldedScalarProof(raw []byte) scalarProof {
 	if p := proveScalar(b); p.family != "" {
 		return p
 	}
+	if p := foldedPromptSSRFProof(raw, b); p.family != "" {
+		return p
+	}
 	tb := trimScalar(b)
 	if directoryFoldedWildcard(tb) {
 		return scalarProof{ClassNoSQLiLDAPi, "folded_directory_filter"}
@@ -347,7 +367,7 @@ func foldedSystemTraversal(b []byte) bool {
 	if !dots {
 		return false
 	}
-	for _, target := range [...]string{"/etc/passwd", "/etc/password", "/etc/shadow", "/etc/hosts", "/proc/self/", "windows/win.ini", "windows\\win.ini"} {
+	for _, target := range [...]string{"/etc/passwd", "/etc/password", "/etc/shadow", "/etc/hosts", "\\etc\\passwd", "\\etc\\shadow", "\\etc\\hosts", "/proc/self/", "windows/win.ini", "windows\\win.ini"} {
 		if sliceHasSuffixASCII(b, target) {
 			return true
 		}
@@ -429,6 +449,9 @@ func proveScalar(b []byte) scalarProof {
 	if p := log4jLookupProof(b); p.family != "" {
 		return p
 	}
+	if p := resourcePathProof(b); p.family != "" {
+		return p
+	}
 	if len(b) >= 6 && len(b) < 8 {
 		return serverScriptProof(b)
 	}
@@ -494,12 +517,20 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: st.RawByteMask[0]&1 == 0}
 			return true
 		}
-		if st.RawByteMask[0]&1 == 0 && st.RawByteMask[0]&(1<<'\n') != 0 {
-			if p := requestRecordProof(s.raw); p.family != "" {
+		if st.RawByteMask[0]&1 == 0 {
+			if p := resourcePathProof(s.raw); p.family != "" {
 				r.Alert, r.Review, r.Family = true, false, p.family
 				r.Source, r.Risk = PayloadFromBehavior, 1
-				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteStart: p.start, ByteEnd: p.end, DominantChain: p.chain, Decoded: p.decoded}
+				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
 				return true
+			}
+			if st.RawByteMask[0]&(1<<'\n') != 0 {
+				if p := requestRecordProof(s.raw); p.family != "" {
+					r.Alert, r.Review, r.Family = true, false, p.family
+					r.Source, r.Risk = PayloadFromBehavior, 1
+					r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteStart: p.start, ByteEnd: p.end, DominantChain: p.chain, Decoded: p.decoded}
+					return true
+				}
 			}
 			if p := percentNulSQLProof(s.raw, false); p.family != "" {
 				r.Alert, r.Review, r.Family = true, false, p.family
@@ -554,6 +585,9 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	}
 	if p.family == "" && folded && foldedSQLRole(s.raw) != noSQLRole {
 		p, tr = scalarProof{ClassSQLi, "obscured_query"}, ragel.TrackDecoded
+	}
+	if p.family == "" {
+		p = windowsResourcePathProof(trimScalar(lexical), true)
 	}
 	if p.family == "" {
 		return false

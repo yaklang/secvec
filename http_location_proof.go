@@ -13,6 +13,21 @@ import (
 func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) {
 	raw := w.frame.batch.rawSlices[index]
 	st := &sc.Stats
+	if f.loc == LocPath && !m.truncated && !m.overflow && !m.broken {
+		if reqPath := w.frame.batch.wireIntegrity.reqPath; len(reqPath) >= 4 && len(reqPath) <= 576 {
+			if p := pathNormalizationProof(reqPath, true); p.family != "" {
+				tr := ragel.TrackRaw
+				if st.URLEncBytes != 0 || findByte(reqPath, '%') >= 0 {
+					tr = ragel.TrackDecoded
+				}
+				w.recordFieldProof(index, f.loc, p.behavior(), tr)
+				return
+			}
+		}
+		if f.name == "_uri_path" {
+			return
+		}
+	}
 	if !m.semanticValue() || m.fileContent || (m.invalidEscapes != 0 && !(m.filename && m.container == httpMultipart && st.URLEncBytes == 0)) || !isFullFieldScan(raw, f, m, st) {
 		return
 	}
