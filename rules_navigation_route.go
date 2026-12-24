@@ -72,6 +72,9 @@ func delegatedNavigationView(origin, tail []byte, application, outerRelative boo
 	login := eqFoldASCII(path, "login") || eqFoldASCII(path, "signin") || eqFoldASCII(path, "logout")
 	collection := !dispatch && findByte(query, '&') >= 0
 	external := false
+	// Decoded targets are consumed synchronously. Reuse a single stack
+	// buffer for all pairs in this route, including nested dispatches.
+	var buf [maxProofBytes]byte
 	for len(query) > 0 {
 		pair, next, _ := takeOperand(query, '&')
 		query = next
@@ -85,7 +88,6 @@ func delegatedNavigationView(origin, tail []byte, application, outerRelative boo
 			!(dispatch && (eqFoldASCII(key, "url") || eqFoldASCII(key, "uri") || eqFoldASCII(key, "to") || eqFoldASCII(key, "u"))) {
 			continue
 		}
-		var buf [maxProofBytes]byte
 		if findByte(value, '%') >= 0 {
 			n, _, all := decodePercentIntoMasked(value, buf[:])
 			if !all {

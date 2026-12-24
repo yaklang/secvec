@@ -171,6 +171,28 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	return sliceHasPrefixASCII(b, "new") && len(b) > 3 && trimWSLUT[b[3]] || sliceHasPrefixASCII(b, "javascript:") || sliceHasPrefixASCII(b, "vbscript:")
 }
 
+// nonEncodedScalarMask0 / nonEncodedScalarMask1 mark ASCII bytes (< 128) outside
+// the union of Base64 ([A-Za-z0-9+/=-_]) and percent ('%'). Any raw input
+// containing a byte outside that union (or >= 128) cannot pass encodedScalar.
+var nonEncodedScalarMask0, nonEncodedScalarMask1 = func() (uint64, uint64) {
+	var m0, m1 uint64 = ^uint64(0), ^uint64(0)
+	const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=-_%"
+	for i := 0; i < len(alpha); i++ {
+		c := alpha[i]
+		if c < 64 {
+			m0 &^= uint64(1) << c
+		} else {
+			m1 &^= uint64(1) << (c - 64)
+		}
+	}
+	return m0, m1
+}()
+
+func mayBeEncodedScalarMask(raw []byte, m *[4]uint64) bool {
+	return len(raw) >= 8 && len(raw) <= 384 &&
+		(m[2]|m[3]) == 0 && (m[0]&nonEncodedScalarMask0) == 0 && (m[1]&nonEncodedScalarMask1) == 0
+}
+
 // Case alone never creates a new candidate. On a form track with a
 // member expression, retain the spelling of identifiers after transport
 // decoding. The search view can conflate distinct callback parameters.
@@ -179,11 +201,13 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 	if encodedBrowserDocument(raw, false) || shiftedBrowserDocument(raw, form) {
 		return scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
-	if p := encodedScalar(raw); p.family != "" {
-		return p, ragel.TrackDecoded
+	if mayBeEncodedScalarMask(raw, &st.RawByteMask) {
+		if p := encodedScalar(raw); p.family != "" {
+			return p, ragel.TrackDecoded
+		}
 	}
 	if scalarCue(raw, &st.RawByteMask) {
-		if p := proveScalar(raw); p.family != "" {
+		if p := proveScalarMasked(raw, &st.RawByteMask); p.family != "" {
 			return p, ragel.TrackRaw
 		}
 	}
@@ -203,7 +227,7 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 					b = v
 				}
 			}
-			if p := proveScalar(b); p.family != "" {
+			if p := proveScalarMasked(b, &st.NormByteMask); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 		}
@@ -222,8 +246,9 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 	}
 	if st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
 		var ubuf [3 * maxProofBytes]byte
-		if dec, ok := singlePercentDecodeKeepNul(raw, form, ubuf[:0]); ok && len(dec) <= maxProofBytes {
-			if p := proveScalar(dec); p.family != "" {
+		var mask [4]uint64
+		if dec, ok := singlePercentDecodeKeepNulMask(raw, form, ubuf[:0], &mask); ok && len(dec) <= maxProofBytes {
+			if p := proveScalarMasked(dec, &mask); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
 		}
@@ -330,6 +355,13 @@ func nativeProgramPath(b []byte) bool {
 }
 
 func proveScalar(b []byte) scalarProof {
+	m := computeBytePresenceMask(b)
+	return proveScalarMasked(b, &m)
+}
+
+// Reuse the track's presence mask. Decoded private views accumulate a
+// separate mask as they are written. None of these gates supplies evidence.
+func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	if linkedCommand(b) || embeddedOperation(b) || quotedOperation(b) || nativeExpression(trimScalar(b)) {
 		return scalarProof{ClassCMDi, "linked_command"}
 	}
@@ -357,7 +389,7 @@ func proveScalar(b []byte) scalarProof {
 		return p
 	}
 	if len(orig) >= 4 && len(orig) <= 512 {
-		if p := uploadFilenameProof(orig, false); p.family != "" {
+		if p := uploadFilenameMasked(orig, false, m); p.family != "" {
 			return p
 		}
 	}
@@ -372,18 +404,24 @@ func proveScalar(b []byte) scalarProof {
 		}
 	}
 	if len(b) >= 6 && len(b) < 8 {
-		return serverScriptProof(b)
+		return serverScriptProofMasked(b, m)
 	}
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
-	if p := uploadConfigProof(b); p.family != "" {
-		return p
+	// Config directives have a tag, a whitespace separator, an
+	// underscored option, a key/value attribute or an archive signature.
+	if m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<'='|1<<3) != 0 || maskHas(m, '_') || maskHas(m, '\\') {
+		if p := uploadConfigProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := uploadPartExcerptProof(b); p.family != "" {
-		return p
+	if m[0]&(1<<'='|1<<':') != 0 && maskHas(m, '-') {
+		if p := uploadPartExcerptProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := hppScalarProof(b); p.family != "" {
+	if p := hppNamedScalarMasked(nil, b, m); p.family != "" {
 		return p
 	}
 	if nativeProgramPath(b) && completeLaunchBytes(b) {
@@ -395,8 +433,10 @@ func proveScalar(b []byte) scalarProof {
 	if p := jsonParserDifferential(b, true); p.family != "" {
 		return p
 	}
-	if p := nosqlScalarProof(b); p.family != "" {
-		return p
+	if b[0] == '*' || b[0] == '_' || m[0]&(1<<' '|1<<'\t'|1<<'('|1<<'\''|1<<'"'|1<<'$') != 0 {
+		if p := nosqlScalarProof(b); p.family != "" {
+			return p
+		}
 	}
 	if sqlDocumentPredicate(b) {
 		return scalarProof{ClassSQLi, "document_predicate"}
@@ -407,10 +447,7 @@ func proveScalar(b []byte) scalarProof {
 		}
 		return scalarProof{ClassXSS, chain}
 	}
-	if p := serverScriptProof(b); p.family != "" {
-		return p
-	}
-	return scalarProof{}
+	return serverScriptProofMasked(b, m)
 }
 
 func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {

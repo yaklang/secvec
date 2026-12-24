@@ -133,6 +133,9 @@ func parseSimpleDecimal(b []byte) (float64, bool) {
 }
 
 func overlongOrUEscapeProof(raw []byte) bool {
+	if len(raw) < 6 || findByte(raw, '%') < 0 {
+		return false
+	}
 	for _, pat := range [...]string{"%c0%af", "%e0%80%af", "%f0%80%80%af", "%c0%ae", "%u0027", "%u0022", "%u002f", "%u003c", "%u005c"} {
 		if hasToken(raw, pat) {
 			return true
@@ -1327,16 +1330,27 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 	if eqFoldASCII(fieldName, "markdown") {
 		return jwtScalarTamperProof(val, fieldName)
 	}
-	if p := jwtScalarTamperProof(val, fieldName); p.family != "" {
-		return p
+	return hppNamedScalarMasked(fieldName, val, nil)
+}
+
+func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
+	if m == nil || maskHas(m, '.') {
+		if p := jwtScalarTamperProof(val, fieldName); p.family != "" {
+			return p
+		}
 	}
-	if p := hppAssignmentListProof(val, false); p.family != "" {
-		return p
+	percent := m == nil || maskHas(m, '%')
+	if percent || maskHas(m, '=') && m[0]&(1<<'&'|1<<';'|1<<',') != 0 {
+		if p := hppAssignmentListProof(val, false); p.family != "" {
+			return p
+		}
 	}
-	if p := embeddedHTTPProtocolOrHeaderProof(val); p.family != "" {
-		return p
+	if m == nil || m[0]&(1<<':'|1<<'\n'|1<<' ') != 0 {
+		if p := embeddedHTTPProtocolOrHeaderProof(val); p.family != "" {
+			return p
+		}
 	}
-	if (hasToken(val, "%0d%0a") || hasToken(val, "%0a")) && len(val) <= maxProofBytes {
+	if percent && len(val) <= maxProofBytes && (hasToken(val, "%0d%0a") || hasToken(val, "%0a")) {
 		cand := val
 		if eq := findByte(val[:min(len(val), 16)], '='); eq > 0 && findByte(val[:eq], '%') < 0 {
 			cand = val[eq+1:]
@@ -1355,7 +1369,7 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 			return scalarProof{ClassAuthTamper, "path_normalization_bypass"}
 		}
 	}
-	if hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
+	if (m == nil || maskHas(m, ':') && maskHas(m, ';')) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
 		if p := multipartDuplicateAuthorityProof(val); p.family != "" {
 			return p
 		}

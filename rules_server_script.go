@@ -87,7 +87,28 @@ func hasCompactPair(b []byte, left, right string) bool {
 }
 
 func serverScriptProof(raw []byte) scalarProof {
-	if len(raw) < 6 || len(raw) > maxProofBytes || hasFenceMarkers(raw) {
+	if len(raw) < 6 || len(raw) > maxProofBytes {
+		return scalarProof{}
+	}
+	m := computeBytePresenceMask(raw)
+	return serverScriptProofMasked(raw, &m)
+}
+
+// Use only necessary delimiters from the same track. An enclosing mask
+// may include extra whitespace removed by trimScalar.
+func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
+	if len(raw) < 6 || len(raw) > maxProofBytes {
+		return scalarProof{}
+	}
+	tag := m[0]&(1<<'<'|1<<'%') == 1<<'<'|1<<'%'
+	dynamic := maskHas(m, '$') || maskHas(m, '\\')
+	// All runtime call forms require '(' except the two hyphenated
+	// command forms, both of which include a literal space.
+	call := len(raw) <= 512 && (maskHas(m, '(') || m[0]&(1<<'-'|1<<' ') == 1<<'-'|1<<' ')
+	if !tag && !dynamic && !call {
+		return scalarProof{}
+	}
+	if (maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
 		return scalarProof{}
 	}
 	t := trimLeftWS(raw)
@@ -97,7 +118,7 @@ func serverScriptProof(raw []byte) scalarProof {
 	}
 
 	// 1. Classic ASP, ASP.NET ASHX/ASMX/Assembly directives, and JSP scriptlets (<% ... %>)
-	if seekToken(raw, "<%") >= 0 {
+	if tag && seekToken(raw, "<%") >= 0 {
 		if seekToken(raw, "<%@") >= 0 {
 			if hasToken(raw, "webservice") && (hasToken(raw, "language=") || hasToken(raw, "class=")) {
 				return scalarProof{ClassCodeWebShell, "aspnet_webservice_directive"}
@@ -158,13 +179,13 @@ func serverScriptProof(raw []byte) scalarProof {
 	}
 
 	// JSP Expression Language parameter sink
-	if hasToken(raw, "${pagecontext.request.") &&
+	if dynamic && hasToken(raw, "${pagecontext.request.") &&
 		(hasToken(raw, "getparameter") || hasToken(raw, "parametervalues") || hasToken(raw, "getheader")) {
 		return scalarProof{ClassCodeWebShell, "jsp_el_request_sink"}
 	}
 
 	// 2. PHP dynamic variable-function, superglobal call, backtick, GIF polyglot, braced/hex dynamic call
-	if findByte(raw, '$') >= 0 || hasToken(raw, `\x`) {
+	if dynamic && (maskHas(m, '$') || hasToken(raw, `\x`)) {
 		for _, sg := range [...]string{"$_get[", "$_post[", "$_request[", "$_cookie["} {
 			if p := seekToken(raw, sg); p >= 0 {
 				if rb := findByte(raw[p+len(sg):], ']'); rb >= 0 {
@@ -206,7 +227,7 @@ func serverScriptProof(raw []byte) scalarProof {
 	}
 
 	// 3. Bounded (<= 512B) unfenced Node/VM, Groovy, Lua, Ruby, Python, Perl, PowerShell webshells
-	if len(raw) <= 512 {
+	if call {
 		if hasToken(raw, "child_process") && !hasToken(raw, "ipcmain.") && !hasToken(raw, "contextbridge.") &&
 			(hasToken(raw, ".exec(") || hasToken(raw, ".execsync(") || hasToken(raw, ".spawn(") || hasToken(raw, ".spawnsync(")) {
 			return scalarProof{ClassCodeWebShell, "node_child_process"}

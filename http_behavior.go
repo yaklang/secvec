@@ -457,12 +457,14 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			if meta.literal || !wholeHTTPArgument(rawSlice, *f, meta, st) {
 				return
 			}
-			beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
+			if mayBeEncodedScalarMask(rawSlice, rawMask) {
+				beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
+			}
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
 				beh = encodedParameterProof(rawSlice).behavior()
 			}
 			if beh == 0 && (rawMask[0]|viewMask[0])&(1<<'.'|1<<':') != 0 {
-				if p := uploadFilenameProof(rawSlice, false); p.family != "" {
+				if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 					beh, tr = p.behavior(), ragel.TrackRaw
 				} else if st.URLEncBytes != 0 && len(rawSlice) <= 512 {
 					var ubuf [512]byte
@@ -472,7 +474,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 						}
 					}
 				} else if hasNorm {
-					if p := uploadFilenameProof(normSlice, false); p.family != "" {
+					if p := uploadFilenameMasked(normSlice, false, viewMask); p.family != "" {
 						beh, tr = p.behavior(), ragel.TrackDecoded
 					}
 				}
@@ -480,7 +482,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		} else {
 			if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') &&
 				!sc.HasFlag(w.engine.flags.headerTransition) && scalarProduct(rawSlice) {
-				if p := uploadFilenameProof(rawSlice, false); p.family != "" {
+				if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
 				}
 				return
