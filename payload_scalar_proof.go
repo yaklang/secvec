@@ -803,8 +803,16 @@ func proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits 
 	if nativeProgramPath(b) && completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
+	var morphTrack ragel.TrackKind
+	var webSpec *reactiveWebDataSpec
+	if morph != nil && hits != nil {
+		if hits == &morph.NormHits {
+			morphTrack = ragel.TrackDecoded
+		}
+		webSpec = &getRulesEngine().reactive.web
+	}
 	if b[0] == '{' && m[0]&(1<<'"'|1<<':') == (1<<'"'|1<<':') || b[0] == '[' && maskHas(m, '"') {
-		if p := structuredArgument(b); p.family != "" {
+		if p := StructuredArgumentReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
 			return p
 		}
 	}
@@ -814,7 +822,7 @@ func proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits 
 		}
 	}
 	if (!caseFoldProved || m[0]&(1<<'\''|1<<'=') == 1<<'\''|1<<'=' && maskHas(m, '|')) && canNoSQLScalar(b, m) {
-		if p := nosqlScalarMasked(b, m); p.family != "" {
+		if p := NoSQLScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
 			return p
 		}
 	}
@@ -826,7 +834,7 @@ func proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits 
 		!(m[0]&(1<<'/'|1<<':') != 0 && scalarProduct(b) &&
 			m[0]&(1<<';'|1<<'='|1<<'"'|1<<'\''|1<<'<'|1<<'$'|1<<'%'|1<<'\n'|1<<'\r') == 0 &&
 			m[1]&(1<<(0x60&63)|1<<('['&63)|1<<('{'&63)|1<<('\\'&63)) == 0) {
-		if chain := browserScalar(b); chain != "" {
+		if chain := BrowserScalarReactive(b, m, morph, morphTrack, webSpec); chain != "" {
 			if chain == "process_invocation" {
 				return scalarProof{ClassCMDi, chain}
 			}
@@ -840,7 +848,7 @@ func proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits 
 	}
 	if (!caseFoldProved || (b[0]|32) == 'g' || b[0] == '{' || b[0] == '%' || b[0] == '\\' || b[0] == '&') &&
 		canObjectTemplateWithMorpheme(b, m, noSwallowed, hits, proto) {
-		if p := objectTemplateScalarProofMasked(b, m); p.family != "" {
+		if p := ObjectTemplateScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
 			return p
 		}
 	}
