@@ -98,3 +98,62 @@ func TestOutputOperandBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchOptionTrackCompleteness(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		for _, width := range []int{1, 3, 360, 385, 482, 497, 505} {
+			// The option can appear after the decoded prefix consumed by
+			// the streaming recognizer. Preserve the trailing argument.
+			for _, tail := range []string{"-la ~", "nearest store.", "label later"} {
+				b := []byte("ls%20" + strings.Repeat(" ", width) + tail)
+				if _, err := p.ScanStream(b, 0, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, sc); err != nil {
+					t.Fatal(err)
+				}
+				v := sc.NormBytes()
+				if len(v) == 0 {
+					t.Fatalf("missing normalized track at width %d", width)
+				}
+				if want, got := completeLaunchBytes(v), sc.TrackReg(ragel.TrackDecoded, e.regs.scalarLaunch) != 0; got != want {
+					t.Errorf("width %d tail %q got %t want %t", width, tail, got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestPlainURLLayerExclusions(t *testing.T) {
+	e := getRulesEngine()
+	for _, p := range []*ragel.Program{e.prog, e.prog.PureGoView()} {
+		sc, err := p.NewScratch()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sc.Close()
+		for value, want := range map[string]bool{
+			"weekly%20status%2E": true,
+			"weekly%2Fstatus":    false,
+			"weekly%2520status":  false,
+			"weekly%20a+b":       false,
+			"weekly%20a%00":      false,
+			"weekly%20a%25":      false,
+			"weekly%20a%zz":      false,
+		} {
+			b := []byte(value)
+			if _, err := p.ScanStream(b, 0, ragel.StreamOptions{CollectMorphology: true, EnableInlineDecode: true}, sc); err != nil {
+				t.Fatal(err)
+			}
+			if got := nonTokenURLLayer(b, &sc.Stats); got != want {
+				t.Errorf("alphabet exclusion for %q got %t want %t", value, got, want)
+			}
+			if nonTokenURLLayer(b[1:], &sc.Stats) {
+				t.Errorf("used the mask for a partial field %q", value)
+			}
+		}
+	}
+}

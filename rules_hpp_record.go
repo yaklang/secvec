@@ -132,16 +132,30 @@ func parseSimpleDecimal(b []byte) (float64, bool) {
 	return val, true
 }
 
+// Raw list properties are shared by wire integrity, list parsing and the
+// escaped fallback. Private URL layers get their own independent facts.
+const (
+	hppOverlong = iota
+	hppAmp
+	hppSemi
+	hppComma
+	hppEq
+	hppBreak
+	hppEscAmp
+	hppDoubleAmp
+)
+
+var hppRecordTokens = newMiniMaskAC([]miniMaskACPat{
+	{hppOverlong, "%c0%af"}, {hppOverlong, "%e0%80%af"}, {hppOverlong, "%f0%80%80%af"},
+	{hppOverlong, "%c0%ae"}, {hppOverlong, "%u0027"}, {hppOverlong, "%u0022"},
+	{hppOverlong, "%u002f"}, {hppOverlong, "%u003c"}, {hppOverlong, "%u005c"},
+	{hppAmp, "&"}, {hppSemi, ";"}, {hppComma, ","}, {hppComma, "%2c"}, {hppEq, "="},
+	{hppBreak, "\n"}, {hppBreak, "\r"}, {hppBreak, "<"},
+	{hppEscAmp, "%26"}, {hppDoubleAmp, "%2526"},
+})
+
 func overlongOrUEscapeProof(raw []byte) bool {
-	if len(raw) < 6 || findByte(raw, '%') < 0 {
-		return false
-	}
-	for _, pat := range [...]string{"%c0%af", "%e0%80%af", "%f0%80%80%af", "%c0%ae", "%u0027", "%u0022", "%u002f", "%u003c", "%u005c"} {
-		if hasToken(raw, pat) {
-			return true
-		}
-	}
-	return false
+	return len(raw) >= 6 && findByte(raw, '%') >= 0 && hppRecordTokens.matches(raw)&(1<<hppOverlong) != 0
 }
 
 func isHPPIdent(b []byte) bool {
@@ -254,29 +268,49 @@ const (
 )
 
 func hppAssignmentListProof(s []byte, isOuter bool) scalarProof {
-	if p := hppAssignmentListCore(s, isOuter); p.family != "" {
-		return p
-	}
+	p, _ := hppRecordProof(s, isOuter)
+	return p
+}
+
+func hppRecordProof(s []byte, isOuter bool) (scalarProof, bool) {
 	s = trimScalar(s)
-	if len(s) < 5 || len(s) > 1024 || findByte(s, '&') >= 0 || findByte(s, '\n') >= 0 || findByte(s, '\r') >= 0 || findByte(s, '<') >= 0 {
+	if len(s) < 5 {
+		return scalarProof{}, false
+	}
+	if len(s) > maxProofBytes {
+		return scalarProof{}, isOuter && overlongOrUEscapeProof(s)
+	}
+	facts := hppRecordTokens.matches(s)
+	if isOuter && facts&(1<<hppOverlong) != 0 {
+		return scalarProof{}, true
+	}
+	return hppListWithFacts(s, isOuter, facts, true), false
+}
+
+func hppListWithFacts(s []byte, isOuter bool, facts uint64, allowEscape bool) scalarProof {
+	if len(s) < 5 || len(s) > maxProofBytes || facts&(1<<hppBreak) != 0 ||
+		sliceHasPrefixASCII(s, "http://") || sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "data:") {
 		return scalarProof{}
 	}
-	if sliceHasPrefixASCII(s, "http://") || sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "data:") {
-		return scalarProof{}
-	}
+	escaped := allowEscape && len(s) <= 1024 && facts&(1<<hppAmp) == 0 && facts&(1<<hppEscAmp|1<<hppDoubleAmp) != 0
 	if s[0] == '?' && !isOuter {
-		if len(s) > 1 && s[1] == '?' {
+		if s[1] == '?' {
 			return scalarProof{}
 		}
 		s = s[1:]
 	}
-	if !hasToken(s, "%26") && !hasToken(s, "%2526") {
+	if facts&(1<<hppEq) != 0 && facts&(1<<hppAmp|1<<hppSemi|1<<hppComma) != 0 {
+		if p := hppAssignmentListCore(s, isOuter, facts); p.family != "" {
+			return p
+		}
+	}
+	if !escaped {
 		return scalarProof{}
 	}
 	var u1buf, u2buf [1024]byte
 	u1 := urlUnquoteLoose(s, true, u1buf[:0])
 	u2 := urlUnquoteLoose(u1, true, u2buf[:0])
-	if findByte(s, '=') >= 0 {
+	if facts&(1<<hppEq) != 0 {
 		outerK, outerV, _ := takeOperand(s, '=')
 		if !sliceHasPrefixASCII(outerV, "http%3a") && !sliceHasPrefixASCII(outerV, "https%3a") &&
 			!sliceHasPrefixASCII(outerV, "http://") && !sliceHasPrefixASCII(outerV, "https://") {
@@ -285,8 +319,10 @@ func hppAssignmentListProof(s []byte, isOuter bool) scalarProof {
 				if pass == 1 {
 					cand = u2
 				}
-				if findByte(cand, '&') >= 0 && findByte(cand, '=') >= 0 && string(cand) != string(s) {
-					if p := hppAssignmentListCore(cand, false); p.family != "" {
+				trimmed := trimScalar(cand)
+				child := hppRecordTokens.matches(trimmed)
+				if child&(1<<hppAmp|1<<hppEq) == 1<<hppAmp|1<<hppEq && string(cand) != string(s) {
+					if p := hppListWithFacts(trimmed, false, child, false); p.family != "" {
 						return p
 					}
 					var kbuf [64]byte
@@ -298,7 +334,7 @@ func hppAssignmentListProof(s []byte, isOuter bool) scalarProof {
 							sk0, sv0, ok0 := takeOperand(s0, '=')
 							sk1, sv1, ok1 := takeOperand(rest, '=')
 							if ok1 && eqFoldASCII(sk0, string(uk)) && eqFoldASCII(sk1, string(uk)) &&
-								(hasToken(s, "%2526") || eqFoldASCII(uk, "cmd") || eqFoldASCII(uk, "role") ||
+								(facts&(1<<hppDoubleAmp) != 0 || eqFoldASCII(uk, "cmd") || eqFoldASCII(uk, "role") ||
 									eqFoldASCII(uk, "admin") || eqFoldASCII(uk, "is_admin") || eqFoldASCII(uk, "user") || eqFoldASCII(uk, "id")) {
 								if !ok0 || string(sv0) != string(sv1) {
 									return scalarProof{ClassHPP, "hpp_smuggled_separator"}
@@ -345,27 +381,12 @@ func hppAddParentKind(parents *[32]struct {
 	}
 }
 
-func hppAssignmentListCore(s []byte, isOuter bool) scalarProof {
-	s = trimScalar(s)
-	if len(s) < 5 || len(s) > maxProofBytes || findByte(s, '\n') >= 0 || findByte(s, '\r') >= 0 || findByte(s, '<') >= 0 {
-		return scalarProof{}
-	}
-	if sliceHasPrefixASCII(s, "http://") || sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "data:") {
-		return scalarProof{}
-	}
-	if s[0] == '?' && !isOuter {
-		if len(s) > 1 && s[1] == '?' {
-			return scalarProof{}
-		}
-		s = s[1:]
-	}
-
-	hasAmp := findByte(s, '&') >= 0
-	hasSemi := findByte(s, ';') >= 0
-	hasEq := findByte(s, '=') >= 0
+func hppAssignmentListCore(s []byte, isOuter bool, facts uint64) scalarProof {
+	hasAmp := facts&(1<<hppAmp) != 0
+	hasSemi := facts&(1<<hppSemi) != 0
 
 	// 1. Single key=v1,v2 comma-joined authority conflict
-	if !hasAmp && !hasSemi && hasEq {
+	if !hasAmp && !hasSemi {
 		k1, v1, _ := takeOperand(s, '=')
 		var vbuf [512]byte
 		if len(v1) <= len(vbuf) {
@@ -379,20 +400,24 @@ func hppAssignmentListCore(s []byte, isOuter bool) scalarProof {
 	}
 
 	// 2. Semicolon / mixed [&;] parameter list
-	if hasSemi && hasEq {
+	if hasSemi {
 		if p := hppSemicolonListProof(s); p.family != "" {
 			return p
 		}
 	}
 
-	if !hasAmp || !hasEq {
+	if !hasAmp {
 		return scalarProof{}
 	}
 
+	return hppAmpersandList(s, isOuter)
+}
+
+func hppAmpersandList(s []byte, isOuter bool) scalarProof {
 	// 3. '&'-separated assignment list (2..32 pairs) using integer arena offsets (0 pointer escapes)
 	type span struct{ a, b int }
 	type kvPair struct {
-		rawK, rawV     span
+		rawK, rawV        span
 		uk, ukDec, uv, u2 span
 	}
 	var pairs [32]kvPair

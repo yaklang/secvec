@@ -105,3 +105,19 @@ func TestHPPAuthTamperAndSmugglingProofs(t *testing.T) {
 		}
 	}
 }
+
+func TestHPPRecordFacts(t *testing.T) {
+	for raw, want := range map[string]uint64{
+		"item=green%20tea":                1 << hppEq,
+		"item=green%2Ctea":                1<<hppEq | 1<<hppComma,
+		"a=1;b=2&c=3":                     1<<hppEq | 1<<hppSemi | 1<<hppAmp,
+		"a=%26b%2526c":                    1<<hppEq | 1<<hppEscAmp | 1<<hppDoubleAmp,
+		"a=1\nb=2":                        1<<hppEq | 1<<hppBreak,
+		"%u002F":                          1 << hppOverlong,
+		"lowercasing has no side effects": 0,
+	} {
+		if got := hppRecordTokens.matches([]byte(raw)); got != want {
+			t.Errorf("facts for %q got %x want %x", raw, got, want)
+		}
+	}
+}

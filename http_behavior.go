@@ -461,7 +461,7 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
 			}
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
-				beh = encodedParameterProof(rawSlice).behavior()
+				beh = encodedParameterProof(rawSlice, st).behavior()
 			}
 			if beh == 0 && (rawMask[0]|viewMask[0])&(1<<'.'|1<<':') != 0 {
 				if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
@@ -594,10 +594,10 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if f.loc == LocBody && (m.container == httpOpaque || m.container == httpMultipart && m.fileContent && !m.pagePart) &&
 		m.semanticValue() && !m.filename && !m.literal && !m.benignSerialized &&
 		st.NullBytes == 0 && !st.HasFences && (m.invalidEscapes == 0 || st.URLEncBytes == 0) && isFullFieldScan(raw, f, m, st) {
-		if p := serverScriptProof(raw); p.family != "" {
+		if p := serverScriptProofMasked(raw, &st.RawByteMask); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
 		}
-		if p := uploadConfigProof(raw); p.family != "" {
+		if p := uploadConfigMasked(raw, &st.RawByteMask); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
 		}
 	}
@@ -630,7 +630,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	}
 	if m.invalidEscapes != 0 {
 		if textPart && st.URLEncBytes == 0 && !m.literal && st.NullBytes == 0 && !st.HasFences {
-			if p := serverScriptProof(raw); p.family != "" {
+			if p := serverScriptProofMasked(raw, &st.RawByteMask); p.family != "" {
 				return p.behavior(), ragel.TrackRaw
 			}
 			if m.container == httpJSON && !w.legacyJSONStrings && maskHas(&st.RawByteMask, '\\') && len(raw) <= maxProofBytes {
@@ -739,13 +739,13 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		if maskHas(&st.RawByteMask, '\\') {
 			p, tr = escapedJSONProof(raw), ragel.TrackDecoded
 		} else if st.RawByteMask[0]&(1<<'%'|1<<'$'|1<<'\r'|1<<'\n') != 0 || st.HighBytes != 0 {
-			if cp := encodedCRLFScalarProof(raw, nil, true); cp.family != "" {
+			if cp := encodedCRLFTracks(raw, nil, true, &st.RawByteMask, nil); cp.family != "" {
 				p, tr = cp, ragel.TrackDecoded
 			}
 		}
 	}
 	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal {
-		p, tr = encodedParameterProof(raw), ragel.TrackDecoded
+		p, tr = encodedParameterProof(raw, st), ragel.TrackDecoded
 	}
 	if p.family == "" && f.loc == LocBody && w.budget.fold.original != nil && !m.literal {
 		fold := &w.budget.fold
@@ -819,11 +819,11 @@ func pairedBrowserFragment(b []byte) bool {
 
 // Transport normalization can fold the case of a Base64 alphabet.
 // Recover its original spelling only for one full query/form field.
-func encodedParameterProof(raw []byte) scalarProof {
+func encodedParameterProof(raw []byte, st *ragel.StreamStats) scalarProof {
 	if encodedBrowserDocument(raw, true) {
 		return scalarProof{ClassXSS, "encoded_document"}
 	}
-	if len(raw) < 8 || len(raw) > 3*344 || bytes.IndexByte(raw, '+') >= 0 {
+	if len(raw) < 8 || len(raw) > 3*344 || maskHas(&st.RawByteMask, '+') || nonTokenURLLayer(raw, st) {
 		return scalarProof{}
 	}
 	var dst [344]byte

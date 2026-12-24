@@ -104,8 +104,10 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	dynamic := maskHas(m, '$') || maskHas(m, '\\')
 	// All runtime call forms require '(' except the two hyphenated
 	// command forms, both of which include a literal space.
-	call := len(raw) <= 512 && (maskHas(m, '(') || m[0]&(1<<'-'|1<<' ') == 1<<'-'|1<<' ')
-	if !tag && !dynamic && !call {
+	call := len(raw) <= 512 && maskHas(m, '(')
+	const hyphenated = 1<<'-' | 1<<' '
+	shell := len(raw) <= 512 && m[0]&hyphenated == hyphenated && (maskHas(m, '.') || maskLetter(m, 'x'))
+	if !tag && !dynamic && !call && !shell {
 		return scalarProof{}
 	}
 	if (maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
@@ -179,7 +181,7 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// JSP Expression Language parameter sink
-	if dynamic && hasToken(raw, "${pagecontext.request.") &&
+	if maskHas(m, '$') && maskHas(m, '{') && maskHas(m, '.') && hasToken(raw, "${pagecontext.request.") &&
 		(hasToken(raw, "getparameter") || hasToken(raw, "parametervalues") || hasToken(raw, "getheader")) {
 		return scalarProof{ClassCodeWebShell, "jsp_el_request_sink"}
 	}
@@ -281,9 +283,11 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 			hasToken(raw, "print qx(") || hasToken(raw, "system($argv[0])") {
 			return scalarProof{ClassCodeWebShell, "perl_pipe_exec"}
 		}
-		if (hasToken(raw, "new-object net.webclient") && (hasToken(raw, "downloadstring") || hasToken(raw, "|iex") || hasToken(raw, "| iex"))) ||
-			(hasToken(raw, "frombase64string(") && (hasToken(raw, "out-file") || hasToken(raw, "iex"))) ||
-			(hasToken(raw, "powershell") && hasToken(raw, "-ep bypass") && hasToken(raw, "iex")) {
+	}
+	if shell || call && maskHas(m, '6') && maskHas(m, '4') {
+		if (shell && hasToken(raw, "new-object net.webclient") && (hasToken(raw, "downloadstring") || hasToken(raw, "|iex") || hasToken(raw, "| iex"))) ||
+			(call && hasToken(raw, "frombase64string(") && (hasToken(raw, "out-file") || hasToken(raw, "iex"))) ||
+			(shell && hasToken(raw, "powershell") && hasToken(raw, "-ep bypass") && hasToken(raw, "iex")) {
 			return scalarProof{ClassCodeWebShell, "powershell_stager"}
 		}
 	}

@@ -71,3 +71,19 @@ func TestHeaderTransitionScalar(t *testing.T) {
 		}
 	}
 }
+
+func TestHeaderTransitionMasksAgreeWithPrivateViews(t *testing.T) {
+	for _, text := range []string{"Green tea.", "line%20two", "line%0ATwo", "meta%250Div", "A\u0085B", "item=green\nX-Sample-Label: tea", `a\r\nb`} {
+		raw := []byte(text)
+		rm := computeBytePresenceMask(raw)
+		for _, dec := range [][]byte{nil, raw, []byte("item=green\nX-Sample-Label: tea")} {
+			dm := computeBytePresenceMask(dec)
+			for _, isJSON := range []bool{false, true} {
+				want := encodedCRLFScalarProof(raw, dec, isJSON)
+				if got := encodedCRLFTracks(raw, dec, isJSON, &rm, &dm); got != want {
+					t.Fatalf("raw=%q dec=%q json=%t got %v want %v", raw, dec, isJSON, got, want)
+				}
+			}
+		}
+	}
+}

@@ -43,9 +43,14 @@ func destinationTrack(raw []byte, sc *ragel.Scratch, use destinationUse, origin 
 			return p, ragel.TrackDecoded
 		}
 	}
-	if st.URLEncBytes != 0 || findByte(raw, '%') >= 0 {
-		if p := obscuredPercentNavigation(raw, urlCarrier, use, origin); p.family != "" {
-			return p, ragel.TrackDecoded
+	if st.URLEncBytes != 0 || maskHas(&st.RawByteMask, '%') {
+		// A carrier would have to expose another percent layer. A
+		// non-carrier can instead expose an actual navigation delimiter.
+		if !plainURLLayer(raw, st) || !urlCarrier &&
+			(st.NormByteMask[0]&syntax != 0 || maskHas(&st.NormByteMask, '\\')) {
+			if p := obscuredPercentNavigation(raw, urlCarrier, use, origin); p.family != "" {
+				return p, ragel.TrackDecoded
+			}
 		}
 	}
 	if st.URLEncBytes != 0 && st.HighBytes == 0 && len(raw) <= 3*maxNumericView &&
@@ -193,6 +198,27 @@ func mayBeEncodedScalarMask(raw []byte, m *[4]uint64) bool {
 		(m[2]|m[3]) == 0 && (m[0]&nonEncodedScalarMask0) == 0 && (m[1]&nonEncodedScalarMask1) == 0
 }
 
+// plainURLLayer accounts for every escape and the size of one entire
+// transport layer. The normalized spelling may differ in letter case, so
+// this permits only case-insensitive alphabet or delimiter exclusions.
+func plainURLLayer(raw []byte, st *ragel.StreamStats) bool {
+	if !st.HasDecoded || st.URLEncBytes == 0 || st.BytesTotal != len(raw) || st.NormLen <= 0 ||
+		st.NestedLayers > 1 || st.QueryPlusDecoded || st.NullBytes != 0 ||
+		st.HexUniEsc != 0 || st.CommentHits != 0 || st.EvasionUnicodeHits != 0 || st.HTMLEntCount != 0 ||
+		st.HighBytes != 0 || st.NormHighBytes != 0 || maskHas(&st.RawByteMask, '+') ||
+		maskHas(&st.NormByteMask, '%') {
+		return false
+	}
+	escapes := int(st.Freq['%'])
+	return 3*escapes == st.URLEncBytes && len(raw)-st.NormLen == 2*escapes
+}
+
+func nonTokenURLLayer(raw []byte, st *ragel.StreamStats) bool {
+	return st.URLEncBytes != 0 &&
+		(st.NormByteMask[0]&nonEncodedScalarMask0 != 0 || st.NormByteMask[1]&nonEncodedScalarMask1 != 0) &&
+		plainURLLayer(raw, st)
+}
+
 // Case alone never creates a new candidate. On a form track with a
 // member expression, retain the spelling of identifiers after transport
 // decoding. The search view can conflate distinct callback parameters.
@@ -201,7 +227,7 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 	if encodedBrowserDocument(raw, false) || shiftedBrowserDocument(raw, form) {
 		return scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
-	if mayBeEncodedScalarMask(raw, &st.RawByteMask) {
+	if mayBeEncodedScalarMask(raw, &st.RawByteMask) && !nonTokenURLLayer(raw, st) {
 		if p := encodedScalar(raw); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
@@ -242,11 +268,11 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 				return fp, ragel.TrackDecoded
 			}
 		}
-		if cp := encodedCRLFScalarProof(raw, b, false); cp.family != "" {
+		if cp := encodedCRLFTracks(raw, b, false, &st.RawByteMask, &st.NormByteMask); cp.family != "" {
 			return cp, ragel.TrackDecoded
 		}
 	} else if st.RawByteMask[0]&(1<<'%'|1<<'$') != 0 || st.HighBytes != 0 {
-		if cp := encodedCRLFScalarProof(raw, nil, false); cp.family != "" {
+		if cp := encodedCRLFTracks(raw, nil, false, &st.RawByteMask, nil); cp.family != "" {
 			return cp, ragel.TrackDecoded
 		}
 	}
@@ -385,7 +411,10 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	if len(b) >= 4 && len(b) <= 192 && (splitProgram(b) || boundProgram(b)) {
 		return scalarProof{ClassCMDi, "constructed_program"}
 	}
-	if interruptedOperation(b) {
+	// Whole substitutions, command boundaries, quoted byte sequences
+	// and interrupted addresses each require their own punctuation.
+	if (tailCue(m) || m[0]&(1<<'$'|1<<'\'') == 1<<'$'|1<<'\'' ||
+		maskHas(m, '.') && (m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || maskHas(m, 0x85) || maskHas(m, 0xe2))) && interruptedOperation(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
 	if (maskHas(m, '\n') || maskHas(m, '=') && (maskHas(m, 0x60) || maskHas(m, '$'))) && commandRecord(b) {

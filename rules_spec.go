@@ -120,7 +120,8 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 		}
 		cur := 0
 		for i := 0; i < len(p.lit); i++ {
-			c := asciiLowerLUT[p.lit[i]]
+			// Pattern tables may be built before init populates asciiLowerLUT.
+			c := toLowerASCII(p.lit[i])
 			used[c] = true
 			nx := nodes[cur].next[c]
 			if nx < 0 {
@@ -232,4 +233,16 @@ func (ac *miniMaskAC) step(state uint16, b byte) (uint16, uint64, uint64) {
 	}
 	nxt := raw & 0x7fff
 	return nxt, ac.out0[nxt], ac.out1[nxt]
+}
+
+// matches collects the first 64 output bits of a compiled literal set
+// in one pass. The lifetime and the alphabet are those of this view.
+func (ac *miniMaskAC) matches(b []byte) (out uint64) {
+	var state uint16
+	for _, ch := range b {
+		var bits uint64
+		state, bits, _ = ac.step(state, ch)
+		out |= bits
+	}
+	return
 }

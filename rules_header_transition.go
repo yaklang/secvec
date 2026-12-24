@@ -244,45 +244,58 @@ func headerTransitionTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKin
 	return ragel.TrackDecoded, sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.headerTransition)
 }
 
-func hasEncodedNewlineToken(b []byte) bool {
-	for _, tok := range [...]string{"%0d", "%0a", "%250d", "%250a", `\u000d`, `\u000a`, `\r`, `\n`} {
-		if containsFoldSlice(b, tok) {
+// Both URL and backslash spellings belong to a single track. Unknown
+// masks are possible for private JSON views and preserve the full check.
+func hasEncodedNewlineToken(b []byte, m *[4]uint64) bool {
+	if m == nil || maskHas(m, '%') && maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd')) {
+		if containsFoldSlice(b, "%0d") || containsFoldSlice(b, "%0a") ||
+			containsFoldSlice(b, "%250d") || containsFoldSlice(b, "%250a") {
 			return true
 		}
 	}
-	return false
+	return (m == nil || maskHas(m, '\\')) && (containsFoldSlice(b, `\u000d`) ||
+		containsFoldSlice(b, `\u000a`) || containsFoldSlice(b, `\r`) || containsFoldSlice(b, `\n`))
 }
 
 // encodedCRLFScalarProof detects multi-encoded CRLF header/HTML splitting,
 // Logback JNDI-style lookups, non-SGR terminal escapes, fullwidth CRLF,
 // newline parameter forging, and 2nd-line log entry forging.
 func encodedCRLFScalarProof(raw, dec []byte, isJSONStr bool) scalarProof {
+	return encodedCRLFTracks(raw, dec, isJSONStr, nil, nil)
+}
+
+func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scalarProof {
 	if len(raw) < 6 || len(raw) > 1536 {
 		return scalarProof{}
 	}
-	if containsFoldSlice(raw, "${logback:") || (len(dec) > 0 && containsFoldSlice(dec, "${logback:")) {
+	const lookup = 1<<'$' | 1<<':'
+	if (rm == nil || rm[0]&lookup == lookup) && containsFoldSlice(raw, "${logback:") ||
+		len(dec) > 0 && (dm == nil || dm[0]&lookup == lookup) && containsFoldSlice(dec, "${logback:") {
 		return scalarProof{ClassCRLF, "logback_lookup"}
 	}
-	if containsFoldSlice(raw, "%1b") || (len(dec) > 0 && containsFoldSlice(dec, "%1b")) {
+	const esc = 1<<'%' | 1<<'1'
+	decodedEscape := len(dec) > 0 && (dm == nil || dm[0]&esc == esc && maskLetter(dm, 'b')) && containsFoldSlice(dec, "%1b")
+	if decodedEscape || (rm == nil || rm[0]&esc == esc && maskLetter(rm, 'b')) && containsFoldSlice(raw, "%1b") {
 		src := raw
-		if len(dec) > 0 && containsFoldSlice(dec, "%1b") {
+		if decodedEscape {
 			src = dec
 		}
 		if nonSGRTerminalEscape(src) {
 			return scalarProof{ClassCRLF, "terminal_escape"}
 		}
 	}
-	checkHigh := raw
+	checkHigh, highMask := raw, rm
 	if len(dec) > 0 {
-		checkHigh = dec
+		checkHigh, highMask = dec, dm
 	}
-	if len(checkHigh) <= 512 && hasHighByte(checkHigh) {
+	if len(checkHigh) <= 512 && (highMask == nil && hasHighByte(checkHigh) || highMask != nil && highMask[2]|highMask[3] != 0) {
 		if p := fullwidthOrUnicodeCRLF(checkHigh); p.family != "" {
 			return p
 		}
 	}
-	hasRawBreak := findByte(raw, '\r') >= 0 || findByte(raw, '\n') >= 0
-	if !hasEncodedNewlineToken(raw) && !(isJSONStr && hasRawBreak) && !(len(dec) > 0 && hasEncodedNewlineToken(dec)) {
+	hasRawBreak := isJSONStr && (rm != nil && rm[0]&(1<<'\r'|1<<'\n') != 0 ||
+		rm == nil && (findByte(raw, '\r') >= 0 || findByte(raw, '\n') >= 0))
+	if !hasRawBreak && !hasEncodedNewlineToken(raw, rm) && (len(dec) == 0 || !hasEncodedNewlineToken(dec, dm)) {
 		return scalarProof{}
 	}
 	view := raw

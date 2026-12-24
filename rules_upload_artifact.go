@@ -110,20 +110,12 @@ func hasBidiOrTagInFilename(b []byte) (bidi, tag bool) {
 	return
 }
 
-func isCleanFilenameBytes(b []byte) bool {
-	if len(b) == 0 || len(b) > 512 {
-		return false
-	}
-	for _, c := range b {
-		if c < 0x20 && c != '\t' && c != 0x00 {
-			return false
-		}
-		switch c {
-		case '<', '>', '"', '\'', '=', '\r', '\n':
-			return false
-		}
-	}
-	return true
+// uploadFilenameMasked has already checked the size. Control and
+// delimiter membership are facts from the same, untrimmed view.
+func cleanFilenameMask(m *[4]uint64) bool {
+	const controls = (1<<32 - 1) &^ (1<<'\t' | 1)
+	const delimiters = 1<<'<' | 1<<'>' | 1<<'"' | 1<<'\'' | 1<<'='
+	return m[0]&(controls|delimiters) == 0
 }
 
 func hasAlnumRun(b []byte, minRun int) bool {
@@ -170,7 +162,9 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	// 1 & 2. Unicode Bidi override/isolate or Tag-block characters in a single filename token with '.'
 	if noSpace && dot && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
-		percent && (maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
+		percent && maskHas(m, '8') && maskLetter(m, 'a') &&
+			(maskHas(m, '0') || maskHas(m, '1')) &&
+			(maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
 		escape && (maskHas(m, '2') || maskLetter(m, 'd'))) {
 		if bidi, tag := hasBidiOrTagInFilename(raw); bidi || tag {
 			return scalarProof{ClassFileUpload, "unicode_filename_spoof"}
@@ -219,7 +213,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 		}
 	}
 
-	if !isCleanFilenameBytes(raw) {
+	if !cleanFilenameMask(m) {
 		return scalarProof{}
 	}
 
@@ -571,7 +565,7 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// 2. PHP .user.ini / .htaccess auto_prepend_file & auto_append_file (preserving morpheme_mapping_test fixtures)
-	if maskHas(m, '_') && (hasToken(raw, "auto_prepend_file") || hasToken(raw, "auto_append_file")) &&
+	if maskHas(m, '_') && maskLetter(m, 'f') && maskLetter(m, 'p') && maskLetter(m, 'u') && (hasToken(raw, "auto_prepend_file") || hasToken(raw, "auto_append_file")) &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
 		for len(rem) > 0 {
@@ -603,11 +597,40 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 			}
 		}
 	}
-	if maskHas(m, '_') && hasToken(raw, "php_value") && hasToken(raw, "include_path") && !hasToken(raw, "/opt/demo/calendar.inc") {
+	if maskHas(m, '_') && maskLetter(m, 'p') && maskLetter(m, 'v') && maskLetter(m, 'u') && hasToken(raw, "php_value") && hasToken(raw, "include_path") && !hasToken(raw, "/opt/demo/calendar.inc") {
 		return scalarProof{ClassFileUpload, "htaccess_php_include_path"}
 	}
 
 	// 3 & 4. Apache .htaccess directives line-by-line (never matching passive "server-parsed" or calendar.cgi/.jsp fixtures)
+	// A directive takes a space-separated argument. In a single-line
+	// view the first non-blank byte must also start a directive.
+	possible := maskHas(m, '\n') || len(t) > 0 && (asciiLowerLUT[t[0]] == 's' || asciiLowerLUT[t[0]] == 'f' ||
+		asciiLowerLUT[t[0]] == 'a' || asciiLowerLUT[t[0]] == 'o' || asciiLowerLUT[t[0]] == 'r')
+	if possible && m[0]&(1<<' '|1<<'\t'|1<<'\r'|1<<'\n'|1<<'\f'|1<<'\v') != 0 {
+		if proof := apacheDirectiveProof(raw); proof.family != "" {
+			return proof
+		}
+	}
+
+	// 5. Nginx fastcgi_pass on image location
+	if maskHas(m, '_') && maskLetter(m, 'f') && maskLetter(m, 'g') && maskLetter(m, 'p') && hasToken(raw, "fastcgi_pass") && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
+		return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
+	}
+
+	// 6. Bounded archive symlink / ZIP-PE polyglot headers (<= 320B)
+	if len(raw) <= 320 {
+		if maskHas(m, '=') && maskLetter(m, 'y') && hasToken(raw, "symlink") && hasToken(raw, "linkname=") && (hasToken(raw, "tar ") || hasToken(raw, "typeflag=")) {
+			return scalarProof{ClassFileUpload, "tar_symlink_upload"}
+		}
+		if (maskHas(m, '\\') || maskHas(m, 3)) && (hasToken(raw, `pk\x03\x04`) || hasToken(raw, "pk\x03\x04")) &&
+			(hasToken(raw, "mz") || hasToken(raw, "../shell.")) {
+			return scalarProof{ClassFileUpload, "zip_polyglot_upload"}
+		}
+	}
+	return scalarProof{}
+}
+
+func apacheDirectiveProof(raw []byte) scalarProof {
 	rem := raw
 	for len(rem) > 0 {
 		line, tail, _ := takeOperand(rem, '\n')
@@ -694,21 +717,6 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 		}
 	}
 
-	// 5. Nginx fastcgi_pass on image location
-	if maskHas(m, '_') && hasToken(raw, "fastcgi_pass") && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
-		return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
-	}
-
-	// 6. Bounded archive symlink / ZIP-PE polyglot headers (<= 320B)
-	if len(raw) <= 320 {
-		if maskHas(m, '=') && maskLetter(m, 'y') && hasToken(raw, "symlink") && hasToken(raw, "linkname=") && (hasToken(raw, "tar ") || hasToken(raw, "typeflag=")) {
-			return scalarProof{ClassFileUpload, "tar_symlink_upload"}
-		}
-		if (maskHas(m, '\\') || maskHas(m, 3)) && (hasToken(raw, `pk\x03\x04`) || hasToken(raw, "pk\x03\x04")) &&
-			(hasToken(raw, "mz") || hasToken(raw, "../shell.")) {
-			return scalarProof{ClassFileUpload, "zip_polyglot_upload"}
-		}
-	}
 	return scalarProof{}
 }
 
