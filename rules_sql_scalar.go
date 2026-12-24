@@ -181,7 +181,7 @@ func syntaxGlyph(r rune, src []byte) byte {
 		return ' '
 	case r == 0x2044 || r == 0x2215:
 		return '/'
-	case r == 0x3002 || r == 0xff61:
+	case r == 0x3002 || r == 0xff61 || r == 0x2024:
 		return '.'
 	default:
 		return foldedSyntaxLetter(r)

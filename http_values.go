@@ -149,6 +149,7 @@ type httpValueSlot struct {
 	evidenceTier                                            uint8
 	vector                                                  HTTPValueVector
 	redirect, obfuscated, bare, canary, template, eventAttr bool
+	tripleSlash                                             bool
 }
 
 func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *PVec2x, risk float32, st *ragel.StreamStats) {
@@ -202,6 +203,17 @@ func (s *httpValueScratch) capture(slot, index int, w *HTTPRegionWorkspace, v *P
 				dst.obfuscated = dst.obfuscated || sc.TrackReg(tr, e.regs.obfRedirRisk) > 0
 				dst.redirect = dst.redirect || sc.TrackChainHits(tr, e.ids.openRedirect) > 0
 				dst.canary = dst.canary || sc.TrackHasFlag(tr, e.flags.oastCanaryHost)
+			}
+			rawSlice := w.frame.batch.rawSlices[index]
+			checkSlash := rawSlice
+			var sBuf [512]byte
+			if (f.loc == LocQuery || meta.container == httpForm) && len(rawSlice) <= len(sBuf) && findByte(rawSlice, '%') >= 0 {
+				if dec, ok := singlePercentDecodeUTF8(rawSlice, false, sBuf[:0]); ok {
+					checkSlash = dec
+				}
+			}
+			if rNav, ok := readNavigation(checkSlash, navigationDestination); ok && rNav.relative && rNav.slashes >= 3 {
+				dst.tripleSlash = true
 			}
 		}
 		if v[DimPrimXSSEventProto] > 0 || v[DimPrimXSSTagDOM] > 0 {

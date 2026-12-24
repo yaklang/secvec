@@ -161,7 +161,8 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	out, err := f.filterRequest(raw, cfg, profile, w, screen, review)
 	// Navigation is observational. Preserve stronger decisions, including
 	// the original attribution of an already confirmed redirect.
-	if d := c.navigation; err == nil && d.Kind != 0 && !out.Alert && !out.Incomplete && out.Resolution == 0 && !w.budget.unsupportedLine {
+	morphemeRoute := screen && c.relationAlert.Source != "" && c.relationDecision.family == ClassOpenRedirect && !out.Review
+	if d := c.navigation; err == nil && d.Kind != 0 && !morphemeRoute && !out.Alert && !out.Incomplete && out.Resolution == 0 && !w.budget.unsupportedLine {
 		out.Alert, out.Review, out.Evidence = true, false, d
 		out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: d.Index, Location: d.Location}
 		w.values.basis = HTTPBasisUnknown
@@ -656,7 +657,7 @@ func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, 
 	// A nested landing URL in metadata can activate the contextual
 	// redirect primitive alone. Look for a separate target or chain.
 	if has(Dim2xSubOpenRedirect) {
-		if slot.canary || slot.bare && slot.obfuscated {
+		if slot.canary || slot.tripleSlash || slot.bare && slot.obfuscated {
 			return true, nil
 		}
 		if !has(DimValueDecodedEnvelope) && !slot.macroURL && (slot.redirect || slot.bare && has(DimValueNewCategories)) {
