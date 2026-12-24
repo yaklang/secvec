@@ -374,13 +374,19 @@ func isIdentContRune(r rune) bool {
 	return isIdentStartRune(r) || (r >= 0xFF10 && r <= 0xFF19) || (r >= 0x1D7CE && r <= 0x1D7FF)
 }
 
-// feedRune advances the single-pass lane lexer by one runeEvent.
+func (l *laneLexer) canAppendASCII() bool {
+	return l.mode == lexIdent && l.tokViewEnd == l.viewPos && l.tokScripts&(ScriptHanCJK|ScriptKanaHangul) == 0
+}
+
+func asciiIdentByte(b byte) bool {
+	return b|32 >= 'a' && b|32 <= 'z' || b >= '0' && b <= '9' || b == '_'
+}
+
+// feedLaneRune advances the single-pass lane lexer by one runeEvent.
 func (w *Workspace) feedLaneRune(l *laneLexer, ev runeEvent) {
 	// Feed observers before taking this path. Controls, mixed CJK
 	// boundaries and decoded transforms require the normal reducer.
-	if l.mode == lexIdent && ev.transform == 0 && uint32(ev.r) < utf8.RuneSelf &&
-		l.tokViewEnd == l.viewPos && l.tokScripts&(ScriptHanCJK|ScriptKanaHangul) == 0 &&
-		(isASCIIAlpha(ev.r) || isASCIIDigit(ev.r) || ev.r == '_') && ev.validUTF8 {
+	if l.canAppendASCII() && ev.transform == 0 && uint32(ev.r) < utf8.RuneSelf && asciiIdentByte(byte(ev.r)) && ev.validUTF8 {
 		l.viewPos++
 		l.tokViewEnd = l.viewPos
 		l.tokRawEnd = ev.rawEnd
