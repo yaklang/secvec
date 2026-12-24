@@ -121,6 +121,10 @@ func (s HTTPShadowDecision) WouldBlock() bool {
 // independent error even if a disposition is available. Missing evidence,
 // limits and upstream uncertainty never authorize an automatic decision.
 func (d *HTTPDetector) ShadowInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, opts HTTPShadowOptions) (HTTPDetection, HTTPShadowDecision, error) {
+	return d.shadowIntoWithScore(raw, cfg, profile, w, opts, nil)
+}
+
+func (d *HTTPDetector) shadowIntoWithScore(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, opts HTTPShadowOptions, scoreOut *float64) (HTTPDetection, HTTPShadowDecision, error) {
 	if w != nil {
 		w.values.shadowing, w.values.basis = true, HTTPBasisUnknown
 	}
@@ -128,12 +132,17 @@ func (d *HTTPDetector) ShadowInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 	var dst *float64
 	if opts.Scores {
 		dst = &score
+	} else if scoreOut != nil {
+		dst = &score
 	}
 	r, err := d.detectInto(raw, cfg, profile, w, dst)
 	if w != nil {
 		w.values.shadowing = false
 	}
 	if err != nil {
+		if scoreOut != nil {
+			*scoreOut = 0
+		}
 		s := HTTPShadowDecision{Action: HTTPReview, Status: HTTPStatusIncomplete, Reasons: HTTPUnclearCoverage}
 		if opts.Input != HTTPInputComplete || len(raw) == 0 {
 			s.Status |= HTTPStatusUnknownContext
@@ -150,6 +159,9 @@ func (d *HTTPDetector) ShadowInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 			s.Reasons |= HTTPInvalidConfiguration
 		}
 		return r, s, err
+	}
+	if scoreOut != nil {
+		*scoreOut = score
 	}
 	s := HTTPShadowDecision{
 		Issues: r.Regions.CoverageIssues(), Source: r.Attribution.Source,

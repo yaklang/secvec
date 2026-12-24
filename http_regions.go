@@ -92,6 +92,8 @@ type HTTPRegionWorkspace struct {
 	work                          *HTTPWork
 	execution                     []FieldExecution // optional, diagnostic workers only
 	families, familyScratch       *familyTrace
+	svec                          svecCollector
+	svecOn                        bool
 	semantic                      *httpSemanticState
 	business                      *httpBusinessCapture
 	audit                         httpFeatureAudit
@@ -335,6 +337,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		maxBytes:           cfg.Limits.MaxBytes,
 		decodeBytes:        w.context.decodeBytes,
 		contentDecoded:     w.context.contentDecoded,
+	}
+	if w.svecOn {
+		w.budget.svec = &w.svec
 	}
 	b := &w.frame.batch
 	b.init()
