@@ -43,6 +43,30 @@ func TestMorphemeHTTPDeclaredSingleView(t *testing.T) {
 	}
 }
 
+func TestMorphemeHTTPPrivateViewsInLiteralJSON(t *testing.T) {
+	var o islandObserver
+	for _, single := range []bool{false, true} {
+		const head, tail = "/notes?theme=", "day%2Dlight"
+		x := o.readView([]byte(head+tail), morpheme.ModeJSON, islandView{singleView: single, operand: true})
+		b, ok := x.CompleteEscapedBinding()
+		if !ok || string(b.Value.Bytes) != "day-light" || int(b.Value.RawStart) != len(head) || int(b.Value.RawEnd) != len(head+tail) {
+			t.Errorf("lost inner binding or source range, single=%t", single)
+		}
+		const line = "alpha%0D%0Abeta:%20gamma%0d%0a"
+		x = o.readView([]byte(line), morpheme.ModeJSON, islandView{singleView: single, pair: true})
+		p := x.CompleteEscapedLinePair()
+		if p == nil || p.Outer || !p.Terminated || p.BreakStart != 5 || p.BreakEnd != 11 || int(p.RawEnd) != len(line) {
+			t.Errorf("lost inner pair or source range, single=%t", single)
+		}
+		// Reusing the workspace for a literal field must not promote
+		// the same punctuation into an unrequested decoded view.
+		x = o.readView([]byte(line), morpheme.ModeJSON, islandView{singleView: single})
+		if x.CompleteEscapedLinePair() != nil || x.DerivedChanged() {
+			t.Errorf("private view escaped its field, single=%t", single)
+		}
+	}
+}
+
 func islandRequest(t *testing.T, mode, value string) ([]byte, []byte) {
 	t.Helper()
 	x := url.QueryEscape(value)
