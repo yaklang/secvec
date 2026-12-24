@@ -157,7 +157,8 @@ func (w *HTTPRegionWorkspace) verifyStructure(index int, m *httpFieldMeta, sc *r
 		return HTTPResolvedMetadata
 	}
 	if v[Dim2xSubCRLFHeaderSplit] >= minHTTPValueRisk && uint(index) < uint(len(w.frame.batch.rawSlices)) &&
-		verifiedLineRecord(w.frame.batch.rawSlices[index], f, m, sc) {
+		(verifiedLineRecord(w.frame.batch.rawSlices[index], f, m, sc) ||
+			verifiedHTTPMessageRecord(w.frame.batch.rawSlices[index], f, m, sc, e, v)) {
 		if dst != nil {
 			dst.verifiedStructuredDoc = true
 		}

@@ -62,6 +62,7 @@ const (
 	queryRegexMember
 	queryModMember
 	whereClauseMember
+	argsMember
 )
 
 func isMongoDollarOperatorRole(role memberRole) bool {
@@ -133,6 +134,8 @@ func argumentMember(b []byte) memberRole {
 		return cmdMember
 	case eqFoldASCII(b, "command"):
 		return commandMember
+	case eqFoldASCII(b, "args"), eqFoldASCII(b, "arguments"), eqFoldASCII(b, "argv"):
+		return argsMember
 	case eqFoldASCII(b, "alg"):
 		return algMember
 	case eqFoldASCII(b, "payload"), eqFoldASCII(b, "claims"):
@@ -181,6 +184,8 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 			if key == actionMember && text && len(b[lo:hi]) > 8 && transportedSQL(b[lo+1:hi-1], true) {
 				return scalarProof{ClassJSONParser, "action_array_predicate"}
 			}
+		} else if key == argsMember && text && hi > lo+8 && cliExecOptionElement(b[lo+1:hi-1]) {
+			return scalarProof{ClassCMDi, "execution_option"}
 		}
 	} else if key > otherMember && key < trackedMembers {
 		raw := b[lo:hi]
@@ -410,6 +415,35 @@ func commandMemberValue(v []byte, explicit, script bool) bool {
 	}
 	v = trimScalar(v)
 	return explicit && (shellOperation(v) || separatedStatus(v)) || instructionCommand(v) || script && scriptedTransfer(v)
+}
+
+func cliExecOptionElement(v []byte) bool {
+	if len(v) < 8 || len(v) > 512 {
+		return false
+	}
+	var buf [512]byte
+	if findByte(v, '\\') >= 0 {
+		n, _ := unescapeJSONIntoStackBufMasked(v, buf[:])
+		v = buf[:n]
+	}
+	v = trimScalar(v)
+	if len(v) < 8 || v[0] != '-' {
+		return false
+	}
+	if executionOption(v) {
+		return true
+	}
+	opt, arg, ok := takeOperand(v, '=')
+	if !ok || len(arg) == 0 {
+		return false
+	}
+	switch string(opt) {
+	case "--upload-pack", "--receive-pack", "--to-command", "--use-compress-program", "--rsh-command", "--unzip-command":
+		return instructionCommand(unquoteOperand(arg))
+	case "--checkpoint-action":
+		return operandStarts(arg, "exec=") && instructionCommand(unquoteOperand(arg[5:]))
+	}
+	return false
 }
 
 // Both the wire scanner and a record inside a string supply the same

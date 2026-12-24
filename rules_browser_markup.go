@@ -170,6 +170,19 @@ func browserAuthority(b []byte) bool {
 	return ok
 }
 
+func browserAuthoritySlashNormalized(b []byte) bool {
+	if len(b) <= 3 || !operandStarts(b, "/\\") {
+		return false
+	}
+	var norm [256]byte
+	if len(b) > len(norm) {
+		return false
+	}
+	copy(norm[:], b)
+	norm[1] = '/'
+	return browserAuthority(norm[:len(b)])
+}
+
 // Stop at the end of the authority. Return the remaining suffix so a
 // consumer can distinguish a path operand from a query or fragment.
 func networkReference(b []byte) ([]byte, bool) {
@@ -399,7 +412,9 @@ func browserFragment(b []byte) string {
 			browserRelation(t.policy, "allow-popups-to-escape-sandbox")) {
 			return "scripted_frame"
 		}
-		if (eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "object")) && browserAuthority(t.dest) && eqFoldASCII(t.policy, "always") {
+		if (eqFoldASCII(t.name, "embed") || eqFoldASCII(t.name, "object")) &&
+			((browserAuthority(t.dest) && eqFoldASCII(t.policy, "always")) ||
+				(operandStarts(t.dest, "/\\") && len(t.dest) > 3 && browserAuthoritySlashNormalized(t.dest))) {
 			return "plugin_script_permission"
 		}
 	}

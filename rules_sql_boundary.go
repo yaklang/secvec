@@ -31,15 +31,24 @@ func interruptedValue(b []byte) bool {
 	for i < len(head) && sqlNameByte(head[i]) {
 		i++
 	}
-	if i == len(head) || head[i] != '\'' && head[i] != '"' {
+	qIdx := i
+	escapedQuote := false
+	if i == 0 && qIdx < len(head) && head[qIdx] == '\\' {
+		qIdx++
+		if qIdx < len(head) && head[qIdx] == '\\' {
+			qIdx++
+		}
+		escapedQuote = true
+	}
+	if qIdx == len(head) || head[qIdx] != '\'' && head[qIdx] != '"' {
 		return false
 	}
-	rest := trimScalar(head[i+1:])
+	rest := trimScalar(head[qIdx+1:])
 	if len(rest) != 0 && rest[0] == ')' {
 		rest = trimScalar(rest[1:])
 	}
 	if len(rest) == 0 || len(rest) == 1 && rest[0] == '#' {
-		return i >= 2 && i <= 64 && isASCIIAlphaByte(head[0]) && head[i] == '\''
+		return !escapedQuote && i >= 2 && i <= 64 && isASCIIAlphaByte(head[0]) && head[qIdx] == '\''
 	}
 	if len(rest) < 5 {
 		return false
@@ -47,14 +56,14 @@ func interruptedValue(b []byte) bool {
 	if rest[0] != ';' {
 		// A bounded identifier may precede a complete predicate in
 		// place of a decimal. Use the existing grammar from the quote.
-		return i != 0 && isASCIIAlphaByte(head[0]) && interruptedSQL.Match(b[i:])
+		return !escapedQuote && i != 0 && isASCIIAlphaByte(head[0]) && interruptedSQL.Match(b[qIdx:])
 	}
 	rest = trimScalar(rest[1:])
 	j := 0
 	for j < len(rest) && isASCIIAlphaByte(rest[j]) {
 		j++
 	}
-	if j == 0 || j == len(rest) || !trimWSLUT[rest[j]] {
+	if j == 0 || j == len(rest) || (!trimWSLUT[rest[j]] && rest[j] != '\'' && rest[j] != '"') {
 		return false
 	}
 	switch {
@@ -159,6 +168,17 @@ func sqlOperationLead(p []byte) bool {
 	if jsonDigit(p[0]) || p[0] == '\'' || p[0] == '"' {
 		return true
 	}
+	if p[0] == '\\' {
+		k := 1
+		if k < len(p) && p[k] == '\\' {
+			k++
+		}
+		return k < len(p) && (p[k] == '\'' || p[k] == '"')
+	}
+	if p[0] == '(' {
+		rest := trimScalar(p[1:])
+		return len(rest) >= 6 && eqFoldASCII(rest[:6], "select") && (len(rest) == 6 || !sqlNameByte(rest[6]))
+	}
 	if !isASCIIAlphaByte(p[0]) && p[0] != '_' {
 		return false
 	}
@@ -239,7 +259,7 @@ func transportSQLRole(p []byte, obscured bool) sqlTransportRole {
 		role = ordinalSQLRole
 	default:
 		clause, _ := interruptedClause(b)
-		if clause || interruptedValue(b) || interruptedSQL.Match(b) || obscured && obscuredQuery.Match(b) {
+		if clause || interruptedValue(b) || interruptedSQL.Match(b) || (b[0] == '(' && scalarSubquery(b)) || obscured && obscuredQuery.Match(b) {
 			role = fragmentSQLRole
 		}
 	}

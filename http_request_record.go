@@ -12,7 +12,7 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 		return
 	}
 	raw := w.frame.batch.rawSlices[index]
-	if (st.NullBytes != 0 || st.BidiMarkHits != 0) && !hasToken(raw, "filename") &&
+	if (st.RawByteMask[0]&1 != 0 || st.BidiMarkHits != 0) && !hasToken(raw, "filename") &&
 		!hasToken(raw, "upload") && !hasToken(raw, "multipart") {
 		return
 	}
@@ -35,7 +35,7 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 			return
 		}
 		tr = ragel.TrackDecoded
-	case m.container == httpJSON && st.Backslashes > 0 && !w.legacyJSONStrings:
+	case m.container == httpJSON && (st.Backslashes > 0 || maskHas(&st.RawByteMask, '\\')) && !w.legacyJSONStrings:
 		b, ok = decodeJSONField(raw, buf[:0], false)
 		if !ok {
 			b, ok = decodeJSONKeepUploadEscapes(raw, buf[:0])

@@ -41,6 +41,99 @@ func shiftedBrowserDocument(raw []byte, form bool) bool {
 	return ok && len(path) > 1 && path[0] == '/'
 }
 
+// shiftedSQLDocument decodes RFC 2152 UTF-7 shifted-base64 tokens (+ACc-,
+// +ADs-, +ADw-, etc.) into a fixed stack buffer with zero heap allocations
+// and requires a complete SQL interruption or predicate grammar witness.
+func shiftedSQLDocument(raw []byte, form bool) bool {
+	if len(raw) < 12 || len(raw) > 3*maxNumericView {
+		return false
+	}
+	b := raw
+	var buf [3 * maxNumericView]byte
+	if form && (findByte(raw, '%') >= 0 || findByte(raw, '+') >= 0) {
+		// Decode %XX first without collapsing '+' so +ADw- / +ACc- UTF-7 shifts remain intact.
+		var ok bool
+		b, ok = singlePercentDecodeUTF8(raw, false, buf[:0])
+		if !ok {
+			return false
+		}
+	}
+	b = trimScalar(b)
+	if len(b) < 12 || len(b) > maxNumericView || !operandStarts(b, "+A") {
+		return false
+	}
+	var out [maxNumericView]byte
+	n, shifts := 0, 0
+	for i := 0; i < len(b); {
+		if b[i] == '+' && i+4 < len(b) && b[i+1] == 'A' && b[i+2] >= 'C' && b[i+2] <= 'H' {
+			j := i + 1
+			for j < len(b) && j-(i+1) <= 64 && isUTF7Base64Byte(b[j]) {
+				j++
+			}
+			if j > i+1 && j-(i+1) <= 64 && j < len(b) && b[j] == '-' {
+				var raw16 [64]byte
+				dn, err := strictUTF7Encoding.Decode(raw16[:], b[i+1:j])
+				if err == nil && dn >= 2 && dn%2 == 0 {
+					asciiOK := true
+					for k := 0; k < dn; k += 2 {
+						if raw16[k] != 0 || raw16[k+1] < 0x20 || raw16[k+1] >= 0x7f {
+							asciiOK = false
+							break
+						}
+					}
+					if asciiOK && n+dn/2 <= len(out) {
+						for k := 0; k < dn; k += 2 {
+							out[n] = raw16[k+1]
+							n++
+						}
+						shifts++
+						i = j + 1
+						continue
+					}
+				}
+			}
+		}
+		if n >= len(out) {
+			return false
+		}
+		if b[i] == '+' {
+			out[n] = ' '
+		} else {
+			out[n] = b[i]
+		}
+		n++
+		i++
+	}
+	if shifts == 0 {
+		return false
+	}
+	doc := trimScalar(out[:n])
+	// Strip an XML/HTML charset declaration prologue (e.g. <?charset=UTF-8) before a quote interruption.
+	if operandStarts(doc, "<?") {
+		if q := findByte(doc, '\''); q > 2 && q <= 32 {
+			doc = doc[q:]
+		} else if q := findByte(doc, '"'); q > 2 && q <= 32 {
+			doc = doc[q:]
+		}
+	}
+	if len(doc) < 4 {
+		return false
+	}
+	if (doc[0] == '\'' || doc[0] == '"') && len(doc) < len(out) {
+		// Prepend a synthetic 1-byte identifier prefix in-place only if doc starts with a bare quote
+		// followed by '; <DML>' or 'OR/AND <predicate>' so interruptedValue / interruptedSQL sees <prefix>'...
+		if len(doc)+1 <= len(out) {
+			copy(out[1:1+len(doc)], doc)
+			out[0] = 'x'
+			prefixed := out[:1+len(doc)]
+			if transportedSQL(prefixed, true) {
+				return true
+			}
+		}
+	}
+	return transportedSQL(doc, true)
+}
+
 // A compatibility spelling of the tag plus a second spelling of the
 // call punctuation can describe an attempted action. This is a separate
 // positive signal, not HTML entity decoding of ordinary script text.

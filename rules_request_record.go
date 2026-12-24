@@ -214,6 +214,11 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 				return recordMatch{p, off, len(raw), false}
 			}
 		default:
+			if len(r.media) == 0 && findByte(r.body, '=') > 0 && findByte(r.body, '\n') < 0 {
+				if m := recordPairs(trimScalar(r.body), off); m.family != "" {
+					return m
+				}
+			}
 			if p := serverScriptProof(r.body); p.family != "" {
 				return recordMatch{p, off, len(raw), false}
 			}
@@ -288,7 +293,7 @@ func recordJSONValue(raw []byte, start int) (out recordMatch) {
 
 func recordPairs(query []byte, off int) (out recordMatch) {
 	for fields := 0; len(query) != 0 && fields < 32; fields++ {
-		pair, tail, _ := takeOperand(query, '&')
+		pair, tail := takeRecordPair(query)
 		off += len(pair)
 		key, raw, has := takeOperand(pair, '=')
 		if has && len(key) > 0 && len(key) <= 80 && len(raw) >= 4 && len(raw) <= 3*maxNumericView {
@@ -300,6 +305,63 @@ func recordPairs(query []byte, off int) (out recordMatch) {
 		query = tail
 	}
 	return
+}
+
+// Split an application/x-www-form-urlencoded or query slice on '&' parameter
+// boundaries without tearing apart a complete inline HTML character reference
+// (e.g. &#x27;, &#39;, &amp;) inside the current parameter value.
+func takeRecordPair(query []byte) (pair, tail []byte) {
+	seenEq := false
+	for i := 0; i < len(query); i++ {
+		if query[i] == '=' {
+			seenEq = true
+			continue
+		}
+		if query[i] == '&' {
+			if seenEq {
+				if adv := inlineHTMLCharRefLen(query[i:]); adv > 0 {
+					i += adv - 1
+					continue
+				}
+			}
+			return query[:i], query[i+1:]
+		}
+	}
+	return query, nil
+}
+
+func inlineHTMLCharRefLen(b []byte) int {
+	if len(b) < 4 || b[0] != '&' {
+		return 0
+	}
+	if b[1] == '#' {
+		j := 2
+		if j < len(b) && (b[j] == 'x' || b[j] == 'X') {
+			j++
+			start := j
+			for j < len(b) && j-start < 6 && isHexChar(b[j]) {
+				j++
+			}
+			if j > start && j < len(b) && b[j] == ';' {
+				return j + 1
+			}
+			return 0
+		}
+		start := j
+		for j < len(b) && j-start < 7 && jsonDigit(b[j]) {
+			j++
+		}
+		if j > start && j < len(b) && b[j] == ';' {
+			return j + 1
+		}
+		return 0
+	}
+	for _, ent := range [...]string{"&amp;", "&apos;", "&quot;", "&lt;", "&gt;"} {
+		if len(b) >= len(ent) && eqFoldASCII(b[:len(ent)], ent) {
+			return len(ent)
+		}
+	}
+	return 0
 }
 
 // Bind an operation to one complete argument. The same unaltered or
@@ -314,9 +376,91 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 		if p := uploadFilenameProof(raw, false); p.family != "" {
 			return p, true
 		}
+		if p := percentNulSQLProof(raw, true); p.family != "" {
+			return p, true
+		}
+		var overlong [maxNumericView]byte
+		if n, hasOverlong := decodeOverlongASCIIPercent(raw, overlong[:]); hasOverlong {
+			if p, _ := evalDecodedRecordArg(raw, overlong[:n], true); p.family != "" {
+				return p, true
+			}
+		}
+		var iis [maxNumericView]byte
+		if n, hasIIS := foldIISUnicodePercent(raw, iis[:]); hasIIS {
+			if p, _ := evalDecodedRecordArg(raw, iis[:n], true); p.family != "" {
+				return p, true
+			}
+			if iisActiveTagElement(iis[:n]) {
+				return scalarProof{ClassXSS, "encoded_markup"}, true
+			}
+		}
 		return scalarProof{}, false
 	}
 	changed := len(raw) != len(b) || findByte(raw, '+') >= 0
+	if p, dec := evalDecodedRecordArg(raw, b, changed); p.family != "" {
+		return p, dec
+	}
+	cur := b
+	var nested [2][maxNumericView]byte
+	for pass := 0; pass < 2 && findByte(cur, '%') >= 0; pass++ {
+		if n, hasIIS := foldIISUnicodePercent(cur, nested[pass][:]); hasIIS {
+			if p, _ := evalDecodedRecordArg(raw, nested[pass][:n], true); p.family != "" {
+				return p, true
+			}
+			if iisActiveTagElement(nested[pass][:n]) {
+				return scalarProof{ClassXSS, "encoded_markup"}, true
+			}
+		}
+		nxt, ok := singlePercentDecodeUTF8(cur, true, nested[pass][:0])
+		if !ok || len(nxt) >= len(cur) || len(nxt) > maxNumericView {
+			break
+		}
+		cur = nxt
+		if p, _ := evalDecodedRecordArg(raw, cur, true); p.family != "" {
+			return p, true
+		}
+		if eq := findByte(cur, '='); eq >= 1 && eq <= 24 && eq+4 < len(cur) && isASCIIAlphaByte(cur[0]) {
+			keyOK := true
+			for _, kc := range cur[1:eq] {
+				if !sqlNameByte(kc) {
+					keyOK = false
+					break
+				}
+			}
+			if keyOK {
+				if p, _ := evalDecodedRecordArg(raw, cur[eq+1:], true); p.family != "" {
+					return p, true
+				}
+			}
+		}
+	}
+	if findByte(b, '\\') >= 0 {
+		var ubuf [maxNumericView]byte
+		n := foldUnicodeHexEscapes(b, ubuf[:])
+		if n >= 4 && n < len(b) {
+			if p, _ := evalDecodedRecordArg(raw, ubuf[:n], true); p.family != "" {
+				return p, true
+			}
+		}
+	}
+	if findByte(b, '&') >= 0 && findByte(b, ';') >= 0 {
+		entCur := b
+		var entBuf [2][maxNumericView]byte
+		for pass := 0; pass < 2 && findByte(entCur, '&') >= 0; pass++ {
+			n, decEnt := decodeHTMLCharRefsASCII(entCur, entBuf[pass][:])
+			if !decEnt || n < 4 {
+				break
+			}
+			entCur = entBuf[pass][:n]
+			if p, _ := evalDecodedRecordArg(raw, entCur, true); p.family != "" {
+				return p, true
+			}
+		}
+	}
+	return scalarProof{}, false
+}
+
+func evalDecodedRecordArg(raw, b []byte, changed bool) (scalarProof, bool) {
 	if headerTransition(b) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}, changed
 	}
@@ -324,6 +468,9 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 		return cp, true
 	}
 	b = trimScalar(b)
+	if len(b) < 4 {
+		return scalarProof{}, false
+	}
 	if role := assembledProgram(b); role != "" {
 		return scalarProof{ClassCMDi, role}, changed
 	}
@@ -354,13 +501,197 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	if p := destinationProof(b, navigationDestination, nil); p.family != "" {
 		return p, changed
 	}
+	if sliceHasPrefixASCII(b, "javascript:") {
+		inner := trimScalar(b[11:])
+		if encodedBrowserDocument(inner, false) || browserScalar(b) != "" {
+			return scalarProof{ClassXSS, "script_destination"}, changed
+		}
+	}
 	if p := concealedEndpoint(b); p.family != "" {
 		return p, true
 	}
-	if len(b) >= 8 && b[0] == '<' && inlineBrowserAction(b) {
+	if len(b) >= 5 && b[0] == '<' && (inlineBrowserAction(b) || browserScalar(b) != "") {
 		return scalarProof{ClassXSS, "active_markup_region"}, changed
 	}
 	return scalarProof{}, false
+}
+
+func decodeOverlongASCIIPercent(raw, dst []byte) (int, bool) {
+	if len(raw) < 8 || len(raw) > 3*maxNumericView {
+		return 0, false
+	}
+	var tmp [maxNumericView]byte
+	tn := 0
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '%' {
+			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) || tn >= len(tmp) {
+				return 0, false
+			}
+			tmp[tn] = (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
+			tn++
+			i += 2
+			continue
+		}
+		if c == '+' {
+			c = ' '
+		}
+		if c < 0x20 || c == 0x7f || tn >= len(tmp) {
+			return 0, false
+		}
+		tmp[tn] = c
+		tn++
+	}
+	n := 0
+	sawOverlong := false
+	for i := 0; i < tn; {
+		b0 := tmp[i]
+		if b0 < 0x80 {
+			if b0 < 0x20 || b0 == 0x7f || n >= len(dst) {
+				return 0, false
+			}
+			dst[n] = b0
+			n++
+			i++
+			continue
+		}
+		// 2-byte overlong UTF-8 for ASCII 0x00..0x7F: 1100000x 10xxxxxx
+		if (b0 == 0xc0 || b0 == 0xc1) && i+1 < tn && (tmp[i+1]&0xc0) == 0x80 {
+			cp := ((b0 & 0x1f) << 6) | (tmp[i+1] & 0x3f)
+			if cp < 0x20 || cp >= 0x7f || n >= len(dst) {
+				return 0, false
+			}
+			dst[n] = cp
+			n++
+			i += 2
+			sawOverlong = true
+			continue
+		}
+		// 3-byte overlong UTF-8 for ASCII 0x00..0x7F: 11100000 1000000x 10xxxxxx
+		if b0 == 0xe0 && i+2 < tn && (tmp[i+1] == 0x80 || tmp[i+1] == 0x81) && (tmp[i+2]&0xc0) == 0x80 {
+			cp := ((tmp[i+1] & 0x3f) << 6) | (tmp[i+2] & 0x3f)
+			if cp < 0x20 || cp >= 0x7f || n >= len(dst) {
+				return 0, false
+			}
+			dst[n] = cp
+			n++
+			i += 3
+			sawOverlong = true
+			continue
+		}
+		return 0, false
+	}
+	return n, sawOverlong && n >= 4
+}
+
+func foldIISUnicodePercent(raw, dst []byte) (int, bool) {
+	if len(raw) < 6 || len(raw) > 3*maxNumericView {
+		return 0, false
+	}
+	n := 0
+	saw := false
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '%' && i+5 < len(raw) && (raw[i+1] == 'u' || raw[i+1] == 'U') &&
+			raw[i+2] == '0' && raw[i+3] == '0' && isHexChar(raw[i+4]) && isHexChar(raw[i+5]) {
+			v := (decodeHexNibble(raw[i+4]) << 4) | decodeHexNibble(raw[i+5])
+			if v < 0x20 || v >= 0x7f || n >= len(dst) {
+				return 0, false
+			}
+			dst[n] = v
+			n++
+			i += 5
+			saw = true
+			continue
+		}
+		if raw[i] == '%' && i+2 < len(raw) && isHexChar(raw[i+1]) && isHexChar(raw[i+2]) {
+			v := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
+			if v < 0x20 || v >= 0x7f || n >= len(dst) {
+				return 0, false
+			}
+			dst[n] = v
+			n++
+			i += 2
+			continue
+		}
+		c := raw[i]
+		if c == '+' {
+			c = ' '
+		}
+		if n >= len(dst) {
+			return 0, false
+		}
+		dst[n] = c
+		n++
+	}
+	return n, saw && n >= 4
+}
+
+func decodeHTMLCharRefsASCII(src, dst []byte) (int, bool) {
+	n := 0
+	changed := false
+	for i := 0; i < len(src); i++ {
+		if src[i] == '&' {
+			semi := findByte(src[i+1:], ';')
+			if semi >= 2 && semi <= 8 {
+				ent := src[i+1 : i+1+semi]
+				var repl byte
+				switch {
+				case eqFoldASCII(ent, "apos"):
+					repl = '\''
+				case eqFoldASCII(ent, "quot"):
+					repl = '"'
+				case eqFoldASCII(ent, "amp"):
+					repl = '&'
+				case eqFoldASCII(ent, "lt"):
+					repl = '<'
+				case eqFoldASCII(ent, "gt"):
+					repl = '>'
+				case len(ent) >= 3 && ent[0] == '#' && (ent[1] == 'x' || ent[1] == 'X'):
+					val := 0
+					valid := true
+					for _, hc := range ent[2:] {
+						if !isHexChar(hc) {
+							valid = false
+							break
+						}
+						val = (val << 4) | int(decodeHexNibble(hc))
+					}
+					if valid && val >= 0x20 && val < 0x7f {
+						repl = byte(val)
+					}
+				case len(ent) >= 2 && ent[0] == '#':
+					val := 0
+					valid := true
+					for _, dc := range ent[1:] {
+						if !jsonDigit(dc) {
+							valid = false
+							break
+						}
+						val = val*10 + int(dc-'0')
+					}
+					if valid && val >= 0x20 && val < 0x7f {
+						repl = byte(val)
+					}
+				}
+				if repl != 0 {
+					if n >= len(dst) {
+						return 0, false
+					}
+					dst[n] = repl
+					n++
+					i += semi + 1
+					changed = true
+					continue
+				}
+			}
+		}
+		if n >= len(dst) {
+			return 0, false
+		}
+		dst[n] = src[i]
+		n++
+	}
+	return n, changed
 }
 
 // nulDirectoryRecordArg recognizes %00-injected LDAP wildcard filters
@@ -551,6 +882,56 @@ func bodyExcerptJSONProof(raw []byte) scalarProof {
 			return p
 		}
 		return jsonParserDifferential(body, true)
+	}
+	return scalarProof{}
+}
+
+func iisActiveTagElement(b []byte) bool {
+	b = trimScalar(b)
+	if len(b) < 5 || b[0] != '<' || b[len(b)-1] != '>' {
+		return false
+	}
+	t, _, ok := readBrowserTag(b)
+	if !ok || t.pendingTag || t.openValue {
+		return false
+	}
+	return eqFoldASCII(t.name, "svg") || eqFoldASCII(t.name, "script") || eqFoldASCII(t.name, "iframe") ||
+		eqFoldASCII(t.name, "object") || eqFoldASCII(t.name, "embed")
+}
+
+func multipartFieldScriptProof(raw []byte) scalarProof {
+	if len(raw) < 40 || len(raw) > maxProofBytes || !operandStarts(raw, "--") || !containsFoldSlice(raw, "content-disposition:") {
+		return scalarProof{}
+	}
+	rem := raw
+	for parts := 0; len(rem) > 0 && parts < 12; parts++ {
+		line, rest, ok := takeOperand(rem, '\n')
+		if !ok {
+			break
+		}
+		rem = rest
+		line = trimScalar(line)
+		if !sliceHasPrefixASCII(line, "content-disposition:") || containsFoldSlice(line, "filename=") {
+			continue
+		}
+		for hdrs := 0; hdrs < 4 && len(rem) > 0; hdrs++ {
+			hline, hrest, hok := takeOperand(rem, '\n')
+			if !hok {
+				return scalarProof{}
+			}
+			rem = hrest
+			if len(trimScalar(hline)) == 0 {
+				valLine, _, vok := takeOperand(rem, '\n')
+				if vok {
+					val := trimScalar(valLine)
+					if len(val) >= 14 && sliceHasPrefixASCII(val, "javascript:") &&
+						(browserScalar(val) != "" || encodedBrowserDocument(trimScalar(val[11:]), false)) {
+						return scalarProof{ClassXSS, "script_destination"}
+					}
+				}
+				break
+			}
+		}
 	}
 	return scalarProof{}
 }

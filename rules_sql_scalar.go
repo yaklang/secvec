@@ -29,7 +29,7 @@ var interruptedSQL = func() *regexp.Regexp {
 		conditional = `order` + sqlGap + `by` + sqlGap + branch
 		order       = sqlBreak + sqlGap + `(?:` + sqlOrdinals + `|` + conditional + `|` + sqlOffset + `)` + sqlStop
 		// Both sides of a quoted comparison use the same delimiter.
-		equal = `(?:[0-9]{1,20}` + sqlCmpOp + `[0-9]{1,20}|'[a-z0-9_]+'` + sqlCmpOp + `'[a-z0-9_]+'?|"[a-z0-9_]+"` + sqlCmpOp + `"[a-z0-9_]+"?)`
+		equal = `(?:[0-9]{1,20}` + sqlCmpOp + `[0-9]{1,20}|[0-9]{1,20}'` + sqlCmpOp + `'[0-9]{1,20}'?|'[a-z0-9_ ]*'` + sqlCmpOp + `'[a-z0-9_]+'?|"[a-z0-9_ ]*"` + sqlCmpOp + `"[a-z0-9_]+"?)`
 		// Vertical space can separate an interrupted string predicate.
 		// Never use it to join a numeric caption to another line.
 		join      = "(?:" + sqlGap + "|[\r\n]+)"
@@ -43,8 +43,8 @@ var interruptedSQL = func() *regexp.Regexp {
 	word := func(k string) string { return strings.Join(strings.Split(k, ""), "(?:/[*][^*/!+\r\n]*[*]/)?") }
 	separated := sqlBreak + sqlGap + word("union") + sqlGap + word("select") + sqlGap +
 		"(?:[0-9]+|null)(?:" + sqlSpace + "," + sqlSpace + "(?:[0-9]+|null))+" + sqlStop
-	projection := sqlBreak + sqlGap + word("union") + sqlGap + word("select") + sqlGap + sqlIdent +
-		"(?:" + sqlSpace + "," + sqlSpace + sqlIdent + ")*" + sqlGap + "from" + sqlGap + sqlIdent + sqlStop
+	projection := sqlBreak + sqlGap + word("union") + sqlGap + "(?:" + word("all") + sqlGap + ")?" + word("select") + sqlGap + sqlIdent +
+		"(?:" + sqlSpace + "," + sqlSpace + sqlIdent + ")*" + sqlGap + "from" + sqlGap + sqlIdent + sqlEnd
 	stored := `(?:call|exec|execute)` + sqlGap + sqlIdent + sqlSpace + `\(` + sqlSpace + `'` + sqlIdent + `'` + sqlSpace + `,` + sqlSpace + `'select` + sqlGap + `[0-9]+'` + sqlSpace + `\)` + sqlStop
 	return regexp.MustCompile(`(?i)^(?:` + stored + `|` + order + `|` + predicate + `|` + statement + "|" + separated + "|" + projection + "|" + callTest + `)$`)
 }()
@@ -58,13 +58,17 @@ var obscuredQuery = func() *regexp.Regexp {
 		items      = item + `(?:` + sqlSpace + `,` + sqlSpace + item + `)*`
 		projection = `select` + sqlGap + items
 		source     = sqlGap + `from` + sqlGap + sqlIdent
-		filter     = sqlGap + `where` + sqlGap + `(?:` + sqlIdent + `|[0-9]+)` + sqlCmpOp + `[0-9]+`
-		union      = `(?:` + sqlBreak + sqlGap + `)?union` + sqlGap + `(?:all` + sqlGap + `)?` + projection + `(?:` + source + `)?`
+		quotedTaut = `'[a-z0-9_]*'(?:` + sqlSpace + `(?:or|and)` + sqlSpace + `'?[a-z0-9_]+'=` + sqlSpace + `'[a-z0-9_]+')?`
+		filter     = sqlGap + `where` + sqlGap + `(?:` + sqlIdent + `|[0-9]+)` + sqlCmpOp + `(?:[0-9]+|` + quotedTaut + `)`
+		unionLead  = `(?:[0-9]{0,20}['"]\)?` + sqlSpace + `|[0-9]+` + sqlSpace + `)?`
+		union      = unionLead + `union` + sqlGap + `(?:all` + sqlGap + `)?` + projection + `(?:` + source + `)?`
 		mutation   = `(?:drop` + sqlGap + `(?:table|database)|delete` + sqlGap + `from)` + sqlGap + sqlIdent
 		insert     = "insert" + sqlGap + "into" + sqlGap + sqlIdent + sqlGap + "values" + sqlSpace + "\\(" + sqlSpace + "[0-9]+" + sqlSpace + "\\)"
 		condition  = "(?:or|and|xor)" + sqlGap + "[0-9]+" + sqlCmpOp + "[0-9]+" + sqlStop
+		numWhere   = "[0-9]+" + sqlGap + "where" + sqlGap + "[0-9]+" + sqlCmpOp + "[0-9]+" + sqlStop
+		numDelay   = `[0-9]+['"]?` + sqlGap + `(?:and|or)` + sqlGap + `(?:[0-9]+` + sqlCmpOp + `[0-9]+` + sqlGap + `(?:` + sqlIdent + sqlGap + `)?)?(?:(?:sleep|pg_sleep|benchmark)` + sqlSpace + `\(` + sqlSpace + `[0-9]+` + sqlSpace + `\)|` + sqlIdent + `)` + sqlStop
 	)
-	return regexp.MustCompile("(?i)^(?:(?:" + projection + source + "(?:" + filter + ")?|" + union + "|(?:[0-9]+;" + sqlSpace + ")?" + mutation + "|" + insert + ")" + sqlEnd + "|" + condition + ")$")
+	return regexp.MustCompile("(?i)^(?:(?:" + projection + source + "(?:" + filter + ")?|" + union + "|(?:[0-9]+;" + sqlSpace + ")?" + mutation + "|" + insert + ")" + sqlEnd + "|" + condition + "|" + numWhere + "|" + numDelay + ")$")
 }()
 
 func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
@@ -101,7 +105,7 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 		if m[0]&quote != 0 && (m[0]&gap != 0 && m[0]&(1<<'='|1<<'<'|1<<'>') != 0 || jsonDigit(p[0]) && m[0]&stop != 0) {
 			return true
 		}
-		if m[0]&quote != 0 && (m[0]&stop != 0 || m[0]&comment == comment) && (isASCIIAlphaByte(p[0]) || m[0]&(1<<';') != 0) {
+		if m[0]&quote != 0 && (m[0]&stop != 0 || m[0]&comment == comment) && (isASCIIAlphaByte(p[0]) || p[0] == '\\' || m[0]&(1<<';') != 0) {
 			return true
 		}
 		if len(p) < 7 {
@@ -128,7 +132,7 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 	case 's', 'u', 'd', 'i', 'o', 'a', 'x':
 		return true
 	}
-	return p[0] >= 0x80 || p[0] == '\'' || p[0] == '"' || jsonDigit(p[0])
+	return p[0] >= 0x80 || p[0] == '\'' || p[0] == '"' || p[0] == '\\' || p[0] == '(' || jsonDigit(p[0])
 }
 
 // The scoring view is single-use and never replaces a raw or decoded
@@ -196,7 +200,7 @@ func controlGap(r rune) bool {
 }
 
 func alteredSQLToken(b []byte) bool {
-	for _, w := range [...]string{"select", "union", "from", "where", "and", "or", "xor", "order", "by", "group", "limit", "offset", "set", "delete", "drop", "table", "database", "insert", "into", "values"} {
+	for _, w := range [...]string{"select", "union", "from", "where", "and", "or", "xor", "order", "by", "group", "limit", "offset", "set", "delete", "drop", "table", "database", "insert", "into", "values", "sleep", "waitfor", "case", "when", "then", "else", "end"} {
 		if eqFoldASCII(b, w) {
 			return true
 		}
@@ -247,8 +251,33 @@ func foldScalarSyntax(p []byte, buf *[maxNumericView]byte, sql bool) int {
 			ch = ' '
 		case r == 0xad || (r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2060 && r <= 0x2069) || r == 0xfe0f || r == 0xfeff || r == 0xe0001 || (r >= 0x300 && r <= 0x36f):
 			if sql {
-				if n == 0 || !isASCIIAlphaByte(buf[n-1]) || len(p) == 0 || !isASCIIAlphaByte(p[0]) {
+				if r >= 0x300 && r <= 0x36f {
+					if n == 0 || !isASCIIAlphaByte(buf[n-1]) || len(p) == 0 || !isASCIIAlphaByte(p[0]) {
+						return 0
+					}
+					altered = true
+					continue
+				}
+				if n == 0 && len(p) == 0 {
 					return 0
+				}
+				if n > 0 && len(p) > 0 {
+					prev, next := buf[n-1], p[0]
+					if (jsonDigit(prev) && isASCIIAlphaByte(next)) || (isASCIIAlphaByte(prev) && jsonDigit(next)) ||
+						(isASCIIAlphaByte(prev) && isASCIIAlphaByte(next) && alteredSQLToken(buf[word:n])) {
+						if n >= len(buf) {
+							return 0
+						}
+						buf[n] = ' '
+						n++
+						changed = true
+						word, altered = n, false
+						continue
+					}
+					if prev == '\'' || prev == '"' || next == '\'' || next == '"' {
+						changed = true
+						continue
+					}
 				}
 				altered = true
 				continue

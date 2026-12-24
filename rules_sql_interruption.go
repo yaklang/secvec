@@ -32,20 +32,35 @@ func interruptedClause(b []byte) (ok, transformed bool) {
 	for i < len(head) && sqlNameByte(head[i]) {
 		i++
 	}
-	if i == 0 || i > 64 || i == len(head) || head[i] != '\'' && head[i] != '"' {
+	escapedQuote := false
+	qIdx := i
+	if stop && i == 0 && qIdx < len(head) && head[qIdx] == '\\' {
+		qIdx++
+		if qIdx < len(head) && head[qIdx] == '\\' {
+			qIdx++
+		}
+		escapedQuote = true
+	}
+	if i > 64 || qIdx == len(head) || head[qIdx] != '\'' && head[qIdx] != '"' {
 		return false, false
 	}
-	numeric := jsonDigit(head[0])
+	if !stop && i >= 2 && i <= 32 && isASCIIAlphaByte(head[0]) && head[qIdx] == '\'' && closedIdentifierCommentTail(head[qIdx+1:]) {
+		return true, false
+	}
+	if i == 0 && !stop {
+		return false, false
+	}
+	numeric := i > 0 && jsonDigit(head[0])
 	if numeric && (i > 20 || !decimalWord(head[:i])) {
 		return false, false
 	}
-	s := sqlScalarReader{p: head[i+1:]}
+	s := sqlScalarReader{p: head[qIdx+1:], allowColumn: stop}
 	if len(s.p) > 0 && s.p[0] == ')' {
 		s.p = s.p[1:]
 	}
 	if len(s.p) == 0 {
 		// A numeric quote and a line comment must both be present.
-		return numeric && stop && head[i] == '\'' && !sliceHasSuffixASCII(trimScalar(b), "/*"), false
+		return !escapedQuote && numeric && stop && head[qIdx] == '\'' && !sliceHasSuffixASCII(trimScalar(b), "/*"), false
 	}
 	if !s.relationGap() {
 		return false, false
@@ -63,6 +78,9 @@ func interruptedClause(b []byte) (ok, transformed bool) {
 		transformed = true
 	}
 	if !s.relationGap() || len(s.p) == 0 {
+		return false, false
+	}
+	if i == 0 && !escapedQuote {
 		return false, false
 	}
 	if stop && jsonDigit(s.p[0]) && !transformed {
@@ -108,4 +126,17 @@ func (s *sqlScalarReader) relationGap() bool {
 		s.skip()
 	}
 	return len(s.p) < n
+}
+
+func closedIdentifierCommentTail(b []byte) bool {
+	if len(b) < 5 || len(b) > 36 || b[0] != '/' || b[1] != '*' || b[len(b)-2] != '*' || b[len(b)-1] != '/' {
+		return false
+	}
+	inner := b[2 : len(b)-2]
+	for _, c := range inner {
+		if !sqlNameByte(c) {
+			return false
+		}
+	}
+	return true
 }

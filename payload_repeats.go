@@ -104,5 +104,5 @@ func (m *Model) detectDocument(s *payloadStream) (PayloadDetection, error) {
 	if s.err != nil {
 		return doc.incomplete(), s.err
 	}
-	return doc.finish(&s.islandGate), nil
+	return doc.finishRaw(s.raw, &s.islandGate), nil
 }

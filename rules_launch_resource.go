@@ -18,6 +18,9 @@ func streamConfiguration(w [][]byte) bool {
 		}
 		w = w[1:]
 	}
+	if len(w) == 3 && (string(w[0]) == "-K" || string(w[0]) == "--config") {
+		return stagedFile(w[1]) && unbrokenTransfer(w[2]) && browserAuthority(w[2])
+	}
 	if len(w) != 5 || string(w[0]) != "-K" && string(w[0]) != "--config" {
 		return false
 	}

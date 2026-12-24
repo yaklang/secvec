@@ -174,7 +174,7 @@ func (w *HTTPRegionWorkspace) captureBehavior(index int, sc *ragel.Scratch, v *P
 			w.captureLocationProof(index, f, m, sc)
 		} else if f.loc == LocQuery || f.loc == LocBody {
 			if (sc.Stats.RawByteMask[0]|sc.Stats.NormByteMask[0])&(1<<'\n') != 0 ||
-				m.container == httpJSON && sc.Stats.Backslashes != 0 {
+				m.container == httpJSON && (sc.Stats.Backslashes != 0 || maskHas(&sc.Stats.RawByteMask, '\\')) {
 				w.captureRequestRecord(index, f, m, sc)
 			}
 			if w.captureQuerySyntax(index, f, m, sc) {
@@ -573,9 +573,20 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		return 0, 0
 	}
 	if f.loc == LocBody && m.container == httpOpaque && m.semanticValue() && !m.fileContent && !m.filename &&
-		!m.literal && st.NullBytes == 0 && m.invalidEscapes == 0 && isFullFieldScan(raw, f, m, st) &&
-		commandRecord(raw) {
-		return HTTPBehaviorCommand, ragel.TrackRaw
+		!m.literal && st.NullBytes == 0 && m.invalidEscapes == 0 && isFullFieldScan(raw, f, m, st) {
+		if commandRecord(raw) {
+			return HTTPBehaviorCommand, ragel.TrackRaw
+		}
+		if m.plainText && !st.HasFences {
+			tb := trimScalar(raw)
+			if len(tb) >= 6 && len(tb) <= 512 && findByte(tb, '\n') < 0 && findByte(tb, '\r') < 0 &&
+				(completeLaunchBytes(tb) || (tb[0] == '-' && executionOption(tb)) || addressCommand(tb)) {
+				return HTTPBehaviorCommand, ragel.TrackRaw
+			}
+		}
+		if !st.HasFences && len(raw) <= maxNumericView && shiftedSQLDocument(raw, false) {
+			return HTTPBehaviorSQL, ragel.TrackDecoded
+		}
 	}
 	if f.loc == LocBody && (m.container == httpOpaque || m.container == httpMultipart && m.fileContent && !m.pagePart) &&
 		m.semanticValue() && !m.filename && !m.literal && !m.benignSerialized &&
@@ -694,6 +705,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			if p := uploadFilenameProof(raw, false); p.family != "" {
 				return p.behavior(), ragel.TrackDecoded
 			}
+			if st.RawByteMask[0]&1 == 0 {
+				if p := percentNulSQLProof(raw, f.loc == LocQuery || m.container == httpForm); p.family != "" {
+					return p.behavior(), ragel.TrackDecoded
+				}
+			}
 			if m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && len(raw) <= 2*maxProofBytes {
 				if st.RawByteMask[0]&1 == 0 && !maskHas(&st.RawByteMask, '\n') && !maskHas(&st.RawByteMask, '\r') &&
 					jsonLeadingNulFilterToken(raw) {
@@ -802,6 +818,9 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 	}
 	if p.family == ClassCMDi && tr == ragel.TrackDecoded && !commandView(f, m, st) {
+		if !m.literal && (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes > 0 && st.NestedLayers <= 3 && p.chain == "encoded_command" {
+			return HTTPBehaviorCommand, tr
+		}
 		if !m.literal && (f.loc == LocQuery || m.container == httpForm) && st.NestedLayers == 2 && st.URLEncBytes > 0 && !st.QueryPlusDecoded &&
 			p.chain == "shell_command" && interruptedOperation(sc.NormBytes()) {
 			return HTTPBehaviorCommand, tr
@@ -865,6 +884,9 @@ func pairedBrowserFragment(b []byte) bool {
 func encodedParameterProof(raw []byte) scalarProof {
 	if encodedBrowserDocument(raw, true) {
 		return scalarProof{ClassXSS, "encoded_document"}
+	}
+	if shiftedSQLDocument(raw, true) {
+		return scalarProof{ClassSQLi, "encoded_statement"}
 	}
 	if len(raw) < 8 || len(raw) > 3*344 || bytes.IndexByte(raw, '+') >= 0 {
 		return scalarProof{}

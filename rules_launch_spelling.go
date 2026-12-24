@@ -28,6 +28,9 @@ func escapedNativeProgram(b []byte) bool {
 	if len(b) < 4 || len(b) > 512 {
 		return false
 	}
+	if caretDoubledCmdLaunch(b) || caretPipedStatusCommand(b) {
+		return true
+	}
 	var word [512]byte
 	var s nativeSegment
 	var quote, escape byte
@@ -44,14 +47,31 @@ func escapedNativeProgram(b []byte) bool {
 			}
 			escape = c
 			i++
+			// Under cmd /c (or /k), a second cmd.exe parse pass collapses doubled carets (^^)
+			// inside the child command word. Single-pass invocations without cmd /c reject ^^.
+			if escape == '^' && quote == 0 && b[i] == '^' && s.n >= 2 && i+1 < len(b) && isASCIIAlphaByte(b[i+1]) &&
+				launchExecutable(word[s.words[0].lo:s.words[0].hi]) == "windows" &&
+				(eqFoldASCII(word[s.words[1].lo:s.words[1].hi], "/c") || eqFoldASCII(word[s.words[1].lo:s.words[1].hi], "/k")) {
+				i++
+				s.childMarks++
+				word[s.used] = b[i]
+				s.used++
+				continue
+			}
 			// A marked word boundary may still separate two typed
 			// operands. Never erase it, or turn a quoted operator into
 			// a new statement.
 			if escape == '^' && b[i] == ' ' && quote == 0 && s.start < s.used && i+1 < len(b) &&
-				isASCIIAlphaByte(b[i+1]) {
+				(isASCIIAlphaByte(b[i+1]) || b[i+1] == '/' && (s.n == 0 && launchExecutable(word[s.start:s.used]) == "windows")) {
 				if s.n == 0 {
 					s.marks++
 				}
+				if !s.finishWord() {
+					return false
+				}
+				continue
+			}
+			if escape == '^' && b[i] == ' ' && quote == 0 && s.start < s.used && i+1 < len(b) && isASCIIAlphaByte(b[i+1]) {
 				if !s.finishWord() {
 					return false
 				}
@@ -167,4 +187,50 @@ func powerShellWord(word []byte, args [][]byte, marks int) bool {
 		return len(args) == 3 && eqFoldASCII(args[1], "-Value") && nativeName(args[2])
 	}
 	return false
+}
+
+// caretDoubledCmdLaunch recognizes cmd.exe two-pass caret-delimited launcher
+// syntax without spaces (e.g. cmd^^/c^^whoami, cmd.exe^^/c^^dir).
+func caretDoubledCmdLaunch(b []byte) bool {
+	c1 := findByte(b, '^')
+	if c1 < 3 || c1+6 >= len(b) || b[c1+1] != '^' || launchExecutable(b[:c1]) != "windows" {
+		return false
+	}
+	rest := b[c1+2:]
+	if len(rest) < 5 || rest[0] != '/' || (rest[1]|32 != 'c' && rest[1]|32 != 'k') || rest[2] != '^' || rest[3] != '^' {
+		return false
+	}
+	target := rest[4:]
+	var clean [64]byte
+	n := 0
+	for i := 0; i < len(target); i++ {
+		if target[i] == '^' {
+			if i+1 >= len(target) || target[i+1] != '^' || i+2 >= len(target) || !isASCIIAlphaByte(target[i+2]) {
+				return false
+			}
+			i++
+			continue
+		}
+		if n >= len(clean) {
+			return false
+		}
+		clean[n] = target[i]
+		n++
+	}
+	return nativeStatus(clean[:n]) || completeLaunchBytes(clean[:n])
+}
+
+// caretPipedStatusCommand recognizes cmd.exe caret-escaped pipe chains
+// between a native status command and a native pager/filter (e.g. dir^|more).
+func caretPipedStatusCommand(b []byte) bool {
+	c := findByte(b, '^')
+	if c < 2 || c+3 >= len(b) || b[c+1] != '|' {
+		return false
+	}
+	left, right := trimScalar(b[:c]), trimScalar(b[c+2:])
+	if !nativeStatus(left) {
+		return false
+	}
+	return eqFoldASCII(right, "more") || eqFoldASCII(right, "more.com") ||
+		eqFoldASCII(right, "sort") || eqFoldASCII(right, "clip")
 }

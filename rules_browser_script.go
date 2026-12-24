@@ -296,7 +296,7 @@ func (p *browserCode) flow() string {
 		if (p.kind(i+1) == '=' || p.kind(i+1) == jsAppend) && i+2 < z {
 			j := p.end(i + 2)
 			if p.kind(i-1) == '.' && (p.word(i, "innerHTML") || p.word(i, "outerHTML") || p.word(i, "srcdoc")) &&
-				(p.input(i+2, j, param) || p.namedHTMLInput(i+2, j) || p.composed(i+2, j, true) || p.markupBinding(i, j)) {
+				(p.input(i+2, j, param) || p.namedHTMLInput(i+2, j) || p.composed(i+2, j, true) || p.markupBinding(i, j) || p.literalActiveHTML(i+2, j)) {
 				return "browser_html_assignment"
 			}
 			if (p.word(i, "location") || p.property(i-2, "location", "href")) && p.input(i+2, j, param) {
@@ -370,6 +370,9 @@ func browserExpression(b []byte) string {
 		if declaredRawHTML(b) {
 			return "framework_raw_html"
 		}
+		if windowNameScriptGadget(b) {
+			return "browser_script_gadget"
+		}
 		return ""
 	}
 	if b[0] == '(' && !p.groupedCall() {
@@ -433,4 +436,60 @@ func browserExpression(b []byte) string {
 
 func (p *browserCode) dynamicConstructor() bool {
 	return p.property(0, "constructor", "constructor") && p.kind(3) == '(' && p.kind(4) == jsString && p.kind(5) == ')' && p.callEndsAt(6, p.n)
+}
+
+func (p *browserCode) literalActiveHTML(a, z int) bool {
+	if z != a+1 || p.kind(a) != jsString {
+		return false
+	}
+	s := trimScalar(p.text(a))
+	if len(s) < 8 || s[0] != '<' || s[len(s)-1] != '>' {
+		return false
+	}
+	if inlineBrowserAction(s) {
+		return true
+	}
+	t, _, ok := readBrowserTag(s)
+	if !ok || t.pendingTag || t.openValue {
+		return false
+	}
+	return (eqFoldASCII(t.name, "iframe") || eqFoldASCII(t.name, "script") ||
+		eqFoldASCII(t.name, "object") || eqFoldASCII(t.name, "embed")) && len(t.dest) > 0
+}
+
+func windowNameScriptGadget(b []byte) bool {
+	semi := findByte(b, ';')
+	if semi < 14 || semi+16 >= len(b) {
+		return false
+	}
+	assign := trimScalar(b[:semi])
+	if !sliceHasPrefixASCII(assign, "window.name") {
+		return false
+	}
+	rhs := trimScalar(assign[len("window.name"):])
+	if len(rhs) < 4 || rhs[0] != '=' {
+		return false
+	}
+	rhs = trimScalar(rhs[1:])
+	if len(rhs) < 3 || (rhs[0] != '\'' && rhs[0] != '"') || rhs[len(rhs)-1] != rhs[0] {
+		return false
+	}
+	markup := trimScalar(b[semi+1:])
+	t, tail, ok := readBrowserTag(markup)
+	if !ok || !eqFoldASCII(t.name, "script") || t.selfClosing || len(t.dest) == 0 || !eqFoldASCII(trimScalar(tail), "</script>") {
+		return false
+	}
+	_, q, hasQ := takeOperand(t.dest, '?')
+	if !hasQ {
+		return false
+	}
+	for len(q) > 0 {
+		pair, rest, _ := takeOperand(q, '&')
+		k, v, hasEq := takeOperand(pair, '=')
+		if hasEq && (eqFoldASCII(k, "callback") || eqFoldASCII(k, "jsonp") || eqFoldASCII(k, "cb")) && eqFoldASCII(v, "window.name") {
+			return true
+		}
+		q = rest
+	}
+	return false
 }

@@ -103,6 +103,12 @@ func (p *browserCode) runtimeEffect() string {
 			return "process_invocation"
 		}
 	case (p.hostMember(0, "chrome", "tabs") || p.hostMember(0, "browser", "tabs")) && p.kind(3) == '.' && p.callEndsAt(5, n):
+		if p.word(4, "query") {
+			if p.tabsQueryUpdate(6, n-1) {
+				return "browser_state_navigation"
+			}
+			return ""
+		}
 		first := 6
 		if p.word(4, "update") {
 			if j := p.end(first); p.kind(j) == ',' {
@@ -112,9 +118,139 @@ func (p *browserCode) runtimeEffect() string {
 			return ""
 		}
 		a, z := p.literalProperty(first, n-1, "url")
-		if a >= 0 && p.kind(a) == jsString && browserAuthority(p.text(a)) && p.kind(a+1) == '+' &&
-			z == a+5 && p.hostMember(a+2, "document", "cookie") {
+		if a >= 0 && ((p.kind(a) == jsString && browserAuthority(p.text(a)) && p.kind(a+1) == '+' &&
+			z == a+5 && p.hostMember(a+2, "document", "cookie")) || p.untrustedTabURL(a, z, -1, -1)) {
 			return "browser_state_navigation"
+		}
+	case (p.hostMember(0, "chrome", "runtime") || p.hostMember(0, "browser", "runtime")) && p.kind(3) == '.' &&
+		(p.hostMember(4, "onMessageExternal", "addListener") || p.hostMember(4, "onMessage", "addListener")) && p.callEndsAt(7, n):
+		if eff := p.unverifiedRuntimeListener(p.word(4, "onMessageExternal"), 8, n-1); eff != "" {
+			return eff
+		}
+	}
+	return ""
+}
+
+func (p *browserCode) untrustedTabURL(a, z, bound1, bound2 int) bool {
+	if a < 0 || a >= z {
+		return false
+	}
+	if z == a+1 && p.kind(a) == jsString {
+		s := trimScalar(p.text(a))
+		return len(s) > 11 && eqFoldASCII(s[:11], "javascript:")
+	}
+	for k := a; k < z; k++ {
+		if p.kind(k) == jsString {
+			return false
+		}
+	}
+	if p.input(a, z, -1) || p.locationParameter(a, z) {
+		return true
+	}
+	if z == a+1 && p.kind(a) == jsIdent &&
+		!p.word(a, "undefined") && !p.word(a, "null") && !p.word(a, "true") && !p.word(a, "false") {
+		if (bound1 >= 0 && p.sameName(a, bound1)) || (bound2 >= 0 && p.sameName(a, bound2)) {
+			return false
+		}
+		return true
+	}
+	return false
+}
+
+func (p *browserCode) tabsQueryUpdate(argStart, callClose int) bool {
+	j := p.end(argStart)
+	if p.kind(argStart) != '{' || p.kind(j) != ',' || j+1 >= callClose {
+		return false
+	}
+	tabsParam, body1, stop1 := p.arrowBody(j+1, callClose)
+	if tabsParam < 0 || !p.sameName(body1, tabsParam) || p.kind(body1+1) != '.' ||
+		!p.word(body1+2, "forEach") || !p.callEndsAt(body1+3, stop1) {
+		return false
+	}
+	tabParam, body2, stop2 := p.arrowBody(body1+4, stop1-1)
+	if tabParam < 0 || !(p.hostMember(body2, "chrome", "tabs") || p.hostMember(body2, "browser", "tabs")) ||
+		p.kind(body2+3) != '.' || !p.callEndsAt(body2+5, stop2) {
+		return false
+	}
+	first := body2 + 6
+	if p.word(body2+4, "update") {
+		if k := p.end(first); p.kind(k) == ',' {
+			first = k + 1
+		}
+	} else if !p.word(body2+4, "create") {
+		return false
+	}
+	a, z := p.literalProperty(first, stop2-1, "url")
+	return p.untrustedTabURL(a, z, tabsParam, tabParam)
+}
+
+func (p *browserCode) unverifiedRuntimeListener(external bool, i, end int) string {
+	fn := p.word(i, "function")
+	if fn {
+		i++
+	}
+	if p.kind(i) != '(' || p.kind(i+1) != jsIdent || p.kind(i+2) != ',' || p.kind(i+3) != jsIdent ||
+		p.sameName(i+1, i+3) {
+		return ""
+	}
+	msgParam, senderParam, respParam := i+1, i+3, -1
+	closeParen := i + 4
+	if p.kind(closeParen) == ',' && p.kind(closeParen+1) == jsIdent {
+		respParam = closeParen + 1
+		if p.sameName(respParam, msgParam) || p.sameName(respParam, senderParam) {
+			return ""
+		}
+		closeParen += 2
+	}
+	if p.kind(closeParen) != ')' {
+		return ""
+	}
+	bodyPos := closeParen + 1
+	if !fn {
+		if p.kind(bodyPos) != jsArrow {
+			return ""
+		}
+		bodyPos++
+	}
+	var bStart, bEnd int
+	if p.kind(bodyPos) == '{' {
+		if int(p.t[bodyPos].match) != end-1 {
+			return ""
+		}
+		bStart, bEnd = bodyPos+1, end-1
+	} else if !fn {
+		bStart, bEnd = bodyPos, end
+	} else {
+		return ""
+	}
+	for k := bStart; k+2 < bEnd; k++ {
+		if p.sameName(k, senderParam) && p.kind(k+1) == '.' && (p.word(k+2, "id") || p.word(k+2, "origin")) {
+			return ""
+		}
+	}
+	if external {
+		for k := bStart; k+3 < bEnd; k++ {
+			if p.kind(k) == jsIdent && !p.sameName(k, senderParam) && !p.sameName(k, msgParam) &&
+				p.kind(k+1) == '(' && p.sameName(k+2, msgParam) &&
+				(p.kind(k+3) == ')' || p.kind(k+3) == ',' || p.kind(k+3) == '.') {
+				return "unverified_external_message"
+			}
+		}
+	}
+	if respParam >= 0 {
+		for k := bStart; k+3 < bEnd; k++ {
+			if p.sameName(k, respParam) && p.kind(k+1) == '(' && p.kind(k+2) == '{' {
+				objEnd := int(p.t[k+2].match)
+				if objEnd > k+3 && objEnd < bEnd && p.kind(objEnd+1) == ')' {
+					for m := k + 3; m+2 < objEnd; m++ {
+						if p.kind(m+1) == ':' && p.kind(m+2) == jsIdent &&
+							!p.word(m+2, "true") && !p.word(m+2, "false") && !p.word(m+2, "null") && !p.word(m+2, "undefined") &&
+							!p.sameName(m+2, msgParam) && !p.sameName(m+2, senderParam) && !p.sameName(m+2, respParam) {
+							return "unverified_message_response"
+						}
+					}
+				}
+			}
 		}
 	}
 	return ""

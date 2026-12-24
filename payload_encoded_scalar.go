@@ -14,6 +14,18 @@ func encodedScalar(raw []byte) scalarProof {
 	}
 	var buf [2][258]byte
 	b := raw
+	if eq := findByte(b, '='); eq >= 1 && eq <= 24 && eq+8 <= len(b) && b[eq+1] != '=' && isASCIIAlphaByte(b[0]) {
+		validKey := true
+		for _, kc := range b[1:eq] {
+			if !sqlNameByte(kc) {
+				validKey = false
+				break
+			}
+		}
+		if validKey {
+			b = b[eq+1:]
+		}
+	}
 	sawBase64 := false
 	for depth := 0; depth < 3; depth++ {
 		if len(b) < 4 {
@@ -111,7 +123,7 @@ func printableBase64Token(b, dst []byte) int {
 	for n := 0; n < 2 && len(src) > 0 && src[len(src)-1] == '='; n++ {
 		src = src[:len(src)-1]
 	}
-	if len(src) != len(b) && len(b)%4 != 0 {
+	if len(src) < 4 || len(src)%4 == 1 || len(src) != len(b) && len(b)%4 != 0 {
 		return 0
 	}
 	codec := base64.RawStdEncoding

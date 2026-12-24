@@ -46,8 +46,12 @@ func commandRecord(b []byte) bool {
 			continue
 		}
 		if v[0] == '=' || v[0] == ':' {
+			isEq := v[0] == '='
 			v = trimScalar(v[1:])
 			if !instructionName(key) {
+				if isEq && iniInterruptedAssignment(v) {
+					return true
+				}
 				continue
 			}
 		} else if !eqFoldASCII(key, "run") && !eqFoldASCII(key, "sh") {
@@ -149,4 +153,12 @@ func assignedSubstitution(line []byte) bool {
 		line = v
 	}
 	return false
+}
+
+func iniInterruptedAssignment(v []byte) bool {
+	semi := findByte(v, ';')
+	if semi < 1 || semi > 64 || findByte(v[:semi], ' ') >= 0 || findByte(v[:semi], '\t') >= 0 {
+		return false
+	}
+	return interruptedOperation(v)
 }

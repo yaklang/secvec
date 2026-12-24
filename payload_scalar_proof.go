@@ -110,7 +110,10 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) >= 12 && len(b) <= maxProofBytes && (m[0]&(1<<'\n') != 0 || m[1]&(1<<(0x60&63)) != 0 && m[0]&(1<<'=') != 0) {
 		return true
 	}
-	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && m[0]&(1<<' '|1<<'\t'|1<<'=') != 0 {
+	if len(b) >= 7 && len(b) <= 512 && b[0] == '-' && m[0]&(1<<' '|1<<'\t'|1<<'=') != 0 {
+		return true
+	}
+	if len(b) >= 8 && len(b) <= 512 && m[1]&(1<<('^'&63)) != 0 && (m[1]&(1<<('|'&63)) != 0 || m[0]&(1<<'/') != 0) {
 		return true
 	}
 	if len(b) >= 12 && len(b) <= 8192 && m[1]&(1<<('|'&63)) != 0 {
@@ -186,6 +189,9 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 	if encodedBrowserDocument(raw, false) || shiftedBrowserDocument(raw, form) {
 		return scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
+	if shiftedSQLDocument(raw, form) {
+		return scalarProof{ClassSQLi, "encoded_statement"}, ragel.TrackDecoded
+	}
 	if p := encodedScalar(raw); p.family != "" {
 		return p, ragel.TrackDecoded
 	}
@@ -236,6 +242,28 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			if hasHighByte(dec) || findByte(dec, '\r') >= 0 {
 				if fp := foldedScalarProof(dec); fp.family != "" {
 					return fp, ragel.TrackDecoded
+				}
+			}
+			if findByte(dec, 0) < 0 && len(dec) <= maxNumericView {
+				if form && st.CommentHits != 0 && transportedSQL(dec, false) {
+					return scalarProof{ClassSQLi, "encoded_statement"}, ragel.TrackDecoded
+				}
+				if hasHighByte(dec) && foldedSQLRole(dec) != noSQLRole {
+					return scalarProof{ClassSQLi, "encoded_statement"}, ragel.TrackDecoded
+				}
+				if form && findByte(dec, '%') >= 0 {
+					cur := dec
+					var nested [2][maxNumericView]byte
+					for pass := 0; pass < 2 && findByte(cur, '%') >= 0; pass++ {
+						nxt, ok := singlePercentDecodeUTF8(cur, true, nested[pass][:0])
+						if !ok || len(nxt) >= len(cur) || len(nxt) > maxNumericView {
+							break
+						}
+						cur = nxt
+						if transportedSQL(cur, false) || foldedSQLRole(cur) != noSQLRole {
+							return scalarProof{ClassSQLi, "encoded_statement"}, ragel.TrackDecoded
+						}
+					}
 				}
 			}
 		}
@@ -357,7 +385,7 @@ func proveScalar(b []byte) scalarProof {
 	if linkedCommand(b) || embeddedOperation(b) || quotedOperation(b) || nativeExpression(trimScalar(b)) {
 		return scalarProof{ClassCMDi, "linked_command"}
 	}
-	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
+	if len(b) >= 7 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
 		return scalarProof{ClassCMDi, "execution_option"}
 	}
 	if len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
@@ -413,6 +441,9 @@ func proveScalar(b []byte) scalarProof {
 	if p := uploadPartExcerptProof(b); p.family != "" {
 		return p
 	}
+	if p := multipartFieldScriptProof(b); p.family != "" {
+		return p
+	}
 	if p := hppScalarProof(b); p.family != "" {
 		return p
 	}
@@ -428,7 +459,7 @@ func proveScalar(b []byte) scalarProof {
 	if p := nosqlScalarProof(b); p.family != "" {
 		return p
 	}
-	if sqlDocumentPredicate(b) {
+	if sqlDocumentPredicate(b) || loggedRequestTargetSQL(b) {
 		return scalarProof{ClassSQLi, "document_predicate"}
 	}
 	if chain := browserScalar(b); chain != "" {
@@ -468,6 +499,12 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 				r.Alert, r.Review, r.Family = true, false, p.family
 				r.Source, r.Risk = PayloadFromBehavior, 1
 				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteStart: p.start, ByteEnd: p.end, DominantChain: p.chain, Decoded: p.decoded}
+				return true
+			}
+			if p := percentNulSQLProof(s.raw, false); p.family != "" {
+				r.Alert, r.Review, r.Family = true, false, p.family
+				r.Source, r.Risk = PayloadFromBehavior, 1
+				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
 				return true
 			}
 		}
@@ -525,4 +562,96 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	r.Source, r.Risk = PayloadFromBehavior, 1
 	r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: folded || tr == ragel.TrackDecoded}
 	return true
+}
+
+func percentNulSQLProof(raw []byte, queryPlus bool) scalarProof {
+	if len(raw) < 12 || len(raw) > 3*maxNumericView {
+		return scalarProof{}
+	}
+	var clean [maxNumericView]byte
+	n := 0
+	sawNul := false
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == 0 {
+			return scalarProof{}
+		}
+		if c == '%' {
+			if i+2 >= len(raw) || !isHexChar(raw[i+1]) || !isHexChar(raw[i+2]) {
+				return scalarProof{}
+			}
+			v := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
+			i += 2
+			if v == 0 {
+				sawNul = true
+				continue
+			}
+			if (v < 0x20 && v != '\t' && v != '\n' && v != '\r') || v == 0x7f || n >= len(clean) {
+				return scalarProof{}
+			}
+			clean[n] = v
+			n++
+			continue
+		}
+		if queryPlus && c == '+' {
+			c = ' '
+		}
+		if (c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f || n >= len(clean) {
+			return scalarProof{}
+		}
+		clean[n] = c
+		n++
+	}
+	if !sawNul || n < 8 {
+		return scalarProof{}
+	}
+	if transportedSQL(clean[:n], true) {
+		return scalarProof{ClassSQLi, "nul_split_sql"}
+	}
+	return scalarProof{}
+}
+
+func loggedRequestTargetSQL(b []byte) bool {
+	if len(b) < 24 || len(b) > maxNumericView || findByte(b, '\n') >= 0 || findByte(b, '\r') >= 0 || !recordMethod(b) {
+		return false
+	}
+	sp := findByte(b[:8], ' ')
+	if sp < 3 || sp+2 >= len(b) || b[sp+1] != '/' {
+		return false
+	}
+	target := b[sp+1:]
+	if i := findLastByte(target, ' '); i >= 0 && operandStarts(target[i+1:], "HTTP/") {
+		target = target[:i]
+	}
+	qIdx := findByte(target, '?')
+	if qIdx < 1 || qIdx+12 >= len(target) {
+		return false
+	}
+	rem := target[qIdx+1:]
+	var dbuf [maxNumericView]byte
+	for pairs := 0; len(rem) > 0 && pairs < 16; pairs++ {
+		var pair []byte
+		if amp := findByte(rem, '&'); amp >= 0 {
+			pair, rem = rem[:amp], rem[amp+1:]
+		} else {
+			pair, rem = rem, nil
+		}
+		eq := findByte(pair, '=')
+		if eq < 1 || eq+10 >= len(pair) {
+			continue
+		}
+		val := pair[eq+1:]
+		if findByte(val, '%') >= 0 || findByte(val, '+') >= 0 {
+			dec, ok := singlePercentDecodeUTF8(val, true, dbuf[:0])
+			if !ok {
+				continue
+			}
+			val = dec
+		}
+		val = trimScalar(val)
+		if len(val) >= 12 && val[0] == '(' && scalarSubquery(val) {
+			return true
+		}
+	}
+	return false
 }

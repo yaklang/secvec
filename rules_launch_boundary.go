@@ -39,6 +39,9 @@ func addressCommand(b []byte) bool {
 		gap = 6
 	case pair && (sliceHasPrefixASCII(v, "%e2%80%a8") || sliceHasPrefixASCII(v, "%e2%80%a9")):
 		gap = 9
+	case len(v) >= 4 && v[0] == 0x60 && v[len(v)-1] == 0x60 && findByte(v[1:len(v)-1], 0x60) < 0:
+		addr, err := netip.ParseAddr(string(b[:i]))
+		return err == nil && addr.Is4() && substitutedOperation(trimScalar(v[1:len(v)-1]))
 	default:
 		return false
 	}

@@ -219,7 +219,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 			}
 			result.Segments, result.ScannedBytes = 1, len(raw)
 			s.applyTwoTierSerializationDecision(&result)
-			if (result.Alert || result.Review) && (s.captionCollision(&result) || plainDocumentCollision(raw, result.Family) || closedQueryCollision(raw, result.Family)) {
+			if (result.Alert || result.Review) && (s.captionCollision(&result) || plainDocumentCollision(raw, result.Family) || closedQueryCollision(raw, result.Family) || s.plainHTTPMessageCollision(raw, result.Family)) {
 				result.Alert, result.Review, result.Source = false, false, PayloadFromContext
 				result.finalize(s.engine, &s.sum)
 				return result, nil
@@ -257,7 +257,7 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	if s.err != nil {
 		return doc.incomplete(), s.err
 	}
-	return doc.finish(&s.islandGate), nil
+	return doc.finishRaw(raw, &s.islandGate), nil
 }
 
 // Training and inference use the very same dissection, context and
@@ -508,4 +508,44 @@ func (s *payloadStream) hasNonDeserHardPrimitive() bool {
 		v[Dim2xSubSSTIEngine] >= 0.75 || v[DimPrimXXEEntity] >= 0.70 ||
 		v[DimPrimWebShellCode] >= 0.70 || v[Dim2xSubCRLFHeaderSplit] >= 0.75 ||
 		v[Dim2xSubAuthJWTTamper] >= 0.75
+}
+
+func (s *payloadStream) hasNonCRLFSegmentSignal(allowRedirect, allowHTML bool) bool {
+	v := &s.vector
+	allowed := uint64(1 << (Dim2xSubCRLFHeaderSplit - 24))
+	if allowRedirect {
+		allowed |= 1<<(Dim2xSubOpenRedirect-24) | 1<<(DimPrimSSRFNetScheme-24) | 1<<(Dim2xSubURLAuthorityRisk-24)
+	}
+	if allowHTML {
+		allowed |= 1 << (DimPrimXSSTagDOM - 24)
+	}
+	for _, interval := range [...][2]int{{24, 40}, {64, 76}, {84, 88}} {
+		for d := interval[0]; d < interval[1]; d++ {
+			if v[d] >= 0.1 && allowed&(1<<(d-24)) == 0 {
+				return true
+			}
+		}
+	}
+	if v[DimReconScannerSignal] >= 0.1 {
+		return true
+	}
+	sc, id := s.ws.sc, &s.engine.ids
+	return sc.TrackUnfencedHits(ragel.TrackRaw, id.reconScanner) != 0 ||
+		sc.TrackUnfencedHits(ragel.TrackDecoded, id.reconScanner) != 0 ||
+		sc.TrackUnfencedHits(ragel.TrackRaw, id.pathSensitiveFile) != 0 ||
+		sc.TrackUnfencedHits(ragel.TrackDecoded, id.pathSensitiveFile) != 0
+}
+
+func (s *payloadStream) plainHTTPMessageCollision(raw []byte, family string) bool {
+	if family != ClassCRLF || len(raw) > 1024 {
+		return false
+	}
+	kind := plainHTTPMessageKind(raw)
+	if kind == "" {
+		return false
+	}
+	if s.hasNonCRLFSegmentSignal(kind == "redirect", kind == "html_response") {
+		return false
+	}
+	return requestRecordProof(raw).family == ""
 }

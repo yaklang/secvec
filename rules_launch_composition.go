@@ -41,7 +41,7 @@ func linkedCommand(b []byte) bool {
 		delay, end, ok := takeOperand(body, ';')
 		return ok && string(kw) == "do" && delayOperation(trimScalar(delay)) && string(trimScalar(end)) == "done"
 	}
-	if redirectedCommand(b) {
+	if redirectedCommand(b) || assignedVariableExec(b) {
 		return true
 	}
 	if findByte(op, '^') >= 0 {
@@ -159,4 +159,49 @@ func nativeEscapedLaunch(op, args []byte) bool {
 	n++
 	n += copy(b[n:], args)
 	return completeLaunchBytes(b[:n])
+}
+
+// assignedVariableExec recognizes shell variable indirect execution
+// x=';id';$x or x="id";${x} where a single variable is assigned a quoted
+// shell operation and immediately expanded in command position.
+func assignedVariableExec(b []byte) bool {
+	eq := findByte(b, '=')
+	if eq < 1 || eq > 24 || eq+5 >= len(b) || !isASCIIAlphaByte(b[0]) {
+		return false
+	}
+	varName := b[:eq]
+	for _, c := range varName[1:] {
+		if !sqlNameByte(c) {
+			return false
+		}
+	}
+	rest := b[eq+1:]
+	q := rest[0]
+	if q != '\'' && q != '"' {
+		return false
+	}
+	val, after, ok := takeOperand(rest[1:], q)
+	if !ok {
+		return false
+	}
+	after = trimScalar(after)
+	if len(after) < 2 || after[0] != ';' {
+		return false
+	}
+	ref := trimScalar(after[1:])
+	if len(ref) < 2 || ref[0] != '$' {
+		return false
+	}
+	ref = ref[1:]
+	if len(ref) >= 3 && ref[0] == '{' && ref[len(ref)-1] == '}' {
+		ref = ref[1 : len(ref)-1]
+	}
+	if string(ref) != string(varName) {
+		return false
+	}
+	val = trimScalar(val)
+	if len(val) > 0 && (val[0] == ';' || val[0] == '|' || val[0] == '&') {
+		val = trimScalar(val[1:])
+	}
+	return shellOperation(val) || completeLaunchBytes(val)
 }
