@@ -122,3 +122,35 @@ func TestBoundInterpolationIdentity(t *testing.T) {
 		t.Fatal("cross-field binding")
 	}
 }
+
+func TestCompleteMemberApplication(t *testing.T) {
+	w := NewWorkspace()
+	for _, s := range []string{
+		"make Color().name('green')", "make diagram.Color().show(title: 'yellow')",
+		"['small','blue'].list().first", "['blue'].list().item.name",
+	} {
+		for _, mode := range []InputMode{ModePayload, ModeForm, ModeQuery, ModeJSON} {
+			c := DefaultConfig()
+			c.Mode, c.DeclaredOnly = mode, mode != ModePayload
+			raw := []byte(s)
+			if mode == ModeQuery || mode == ModeForm {
+				raw = []byte(url.QueryEscape(s))
+			}
+			w.Scan(raw, c)
+			p, ok := w.CompleteMemberApplication()
+			if !ok || p.Calls == 0 || p.Members == 0 || p.RawStart != 0 || int(p.RawEnd) != len(raw) {
+				t.Errorf("application mode=%d %q ok=%t", mode, s, ok)
+			}
+		}
+	}
+	for _, s := range []string{
+		"make Color().name(1: 2)", "make Color().name(c:)", "make Color().name(c: c: 'red')",
+		"make Color().name(c : 'red') text", "['red'].list().item.", "['red',].list().first",
+		"[] .list().first", "['red']\u200b.list().first", "['red').list().first", "make Color().name(a:+)",
+	} {
+		w.Scan([]byte(s), DefaultConfig())
+		if _, ok := w.CompleteMemberApplication(); ok {
+			t.Errorf("admitted %q", s)
+		}
+	}
+}

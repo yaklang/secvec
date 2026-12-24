@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
+
+	"github.com/yaklang/secvec/morpheme"
 )
 
 func TestMorphemeInterpolationFieldEvidence(t *testing.T) {
@@ -116,5 +118,67 @@ func TestBoundInterpolationRespectsResolution(t *testing.T) {
 	w.confirmTemplateBinding(&r)
 	if !r.Alert || r.Resolution != 0 || r.Attribution != c.relationAlert || !w.views.fields[0].island.percentLiteral {
 		t.Fatal("missing dynamic template observation")
+	}
+}
+
+func TestMemberApplicationNeedsContext(t *testing.T) {
+	e, err := NewExperimentalMorphemeEngine(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := new(HTTPRegionWorkspace)
+	defer w.Close()
+	for _, s := range []string{
+		"new Palette().evaluate('blue')",
+		"new Widget().execute(command: 'blue')",
+		"['blue','green'].execute().first",
+	} {
+		for _, mode := range []string{"query", "form", "json"} {
+			term := url.QueryEscape(s)
+			value := "expression=" + term
+			if mode == "json" {
+				term = s
+				value = `{"expression":"` + s + `"}`
+			}
+			raw, err := FrameModeBytes(mode, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, sh, r, err := e.HTTPDet.ShadowResultWithCandidatesInto(raw, e.HTTPCfg, nil, w, HTTPInputComplete)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, prior, p, err := e.HTTPDet.ShadowResultInto(raw, e.HTTPCfg, nil, w, HTTPInputComplete)
+			start := bytes.Index(raw, []byte(term))
+			if err != nil || !reflect.DeepEqual(prior, sh) || !reflect.DeepEqual(r.DetectionResult, p) ||
+				!r.Alert || r.Family != ClassSSTI || r.Uncertainty&RequiresFieldContext == 0 || sh.WouldBlock() ||
+				!r.Evidence.Localized || r.Evidence.Start != start || r.Evidence.End != start+len(term) ||
+				len(r.Candidates) != 1 || r.Candidates[0].Source != "morpheme.interpolation" {
+				t.Errorf("application %s %q family=%s src=%s span=%+v candidates=%v", mode, s, r.Family, r.Attribution, r.Evidence, r.Candidates)
+			}
+		}
+		for _, raw := range [][]byte{
+			bulkRequest("application/json", `{"message":"`+s+`"}`),
+			bulkRequest("application/json", `{"expression":"blue","notes":"`+s+`"}`),
+			bulkRequest("text/plain", s),
+			[]byte("GET / HTTP/1.1\r\nHost: site.test\r\nUser-Agent: " + s + "\r\n\r\n"),
+		} {
+			_, _, r, err := e.HTTPDet.ShadowResultWithCandidatesInto(raw, e.HTTPCfg, nil, w, HTTPInputComplete)
+			if err != nil || r.Attribution == string(HTTPAlertMorpheme) && r.Family == ClassSSTI ||
+				len(r.Candidates) > 0 && r.Candidates[0].Source == "morpheme.interpolation" {
+				t.Errorf("borrowed field role %v %+v", err, r.Evidence)
+			}
+		}
+	}
+	var o islandObserver
+	for _, s := range []string{
+		"new Palette().render('blue')", "old Palette().evaluate('blue')",
+		"new Widget().execute(color: 'blue')", "new Widget().execute('blue')",
+		"['blue','gray'].list().first", "['blue'].execute()",
+		"new Widget().execute(command: '')", "new Palette().evaluate('blue') extra",
+	} {
+		if d := (*familyTrace)(nil).applicationDecision(o.read([]byte(s), morpheme.ModePayload)); d.recover {
+			t.Errorf("accepted application %q", s)
+		}
 	}
 }

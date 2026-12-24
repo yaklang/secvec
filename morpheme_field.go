@@ -231,6 +231,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// transport plus compatibility folds. No nested decode is tried.
 	interpolation := gate.interpolation && !pattern && c.evidence.Kind == 0 && !m.markdown && !m.plainText && !m.conflict &&
 		((f.loc == LocQuery || m.container == httpForm) && m.layers <= 2 || m.container == httpJSON && m.layers <= 1)
+	application := !pattern && c.evidence.Kind == 0 && w.budget.fold.original == nil && applicationInput(f, m, st)
 	networkFile := !pattern && wireBase == 0 && c.evidence.Kind == 0 && fileReferenceInput(f, m, st)
 	relative := gate.relative && !pattern && c.evidence.Kind == 0 && !m.markdown && !m.plainText && !m.conflict && m.layers <= 1 &&
 		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
@@ -239,7 +240,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	tagged := gate.tagged && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
-	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation
+	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation && !application
 	if layoutOnly && !layout {
 		return
 	}
@@ -426,8 +427,14 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	// An interpolation is a fallback for the final decision. Keep
 	// processing existing same-field explanations for independent alerts.
-	if interpolation && !d.recover && !seen && !hypothesis && (w.budget.fold.original == nil || wireBase != 0) {
-		if a := w.families.interpolationDecision(x); a.recover && int(a.end) <= len(raw) {
+	if (interpolation || application) && !d.recover && !seen && !hypothesis && (w.budget.fold.original == nil || wireBase != 0) {
+		var a islandDecision
+		if interpolation {
+			a = w.families.interpolationDecision(x)
+		} else {
+			a = w.families.applicationDecision(x)
+		}
+		if a.recover && int(a.end) <= len(raw) {
 			if wireBase != 0 {
 				a.start, a.end = a.start+uint32(wireBase), a.end+uint32(wireBase)
 				a.wire, a.decoded = true, true

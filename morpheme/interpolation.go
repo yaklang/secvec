@@ -1,6 +1,6 @@
 package morpheme
 
-// InterpolationForm describes the lexical enclosure. A form does not
+// InterpolationForm describes the lexical frame. A form does not
 // identify a particular language, a host application or an active sink.
 type InterpolationForm uint8
 
@@ -10,6 +10,8 @@ const (
 	PercentAngleExpression
 	AssignedAngleExpression
 	AssignedBraceExpression
+	PrefixedApplication
+	SequenceApplication
 )
 
 // Interpolation is a bounded summary of one complete expression. Postfix
@@ -93,6 +95,10 @@ func (w *Workspace) interpolationRange(a []Atom, g []BoundaryEvidence) (Interpol
 	if len(a) < 3 || !p.delimit(a) {
 		return Interpolation{}, false
 	}
+	return w.reduceExpression(p, a, g)
+}
+
+func (w *Workspace) reduceExpression(p Interpolation, a []Atom, g []BoundaryEvidence) (Interpolation, bool) {
 	const damaged = BoundHTTPField | BoundDocRegion | BoundControlChar | BoundUnparseable | BoundTruncation | BoundUnicodeSeparator
 	const incomplete = AtomFlagUnclosedQuote | AtomFlagEmbeddedControl | AtomFlagContainsEscape | AtomFlagNonASCII
 	for i := range a {
@@ -153,6 +159,80 @@ func (w *Workspace) CompleteBoundInterpolation() (decl, use Interpolation, ok bo
 	return
 }
 
+// CompleteMemberApplication retains a free expression with an explicit
+// receiver. It conveys syntax only. In particular this is not proof
+// that the surrounding field actually evaluates expressions.
+func (w *Workspace) CompleteMemberApplication() (Interpolation, bool) {
+	a, g, _, ok := w.structuralField()
+	if !ok || len(a) < 7 {
+		return Interpolation{}, false
+	}
+	var p Interpolation
+	switch {
+	case a[0].IsIdentifierLike() && a[1].IsIdentifierLike() && a[0].ViewEnd < a[1].ViewStart:
+		p.Head, p.Form, p.Body = a[0], PrefixedApplication, a[1:len(a):len(a)]
+	case a[0].Roles&RoleSquareOpen != 0:
+		p.Form, p.Body = SequenceApplication, a[:len(a):len(a)]
+	default:
+		return Interpolation{}, false
+	}
+	q, ok := w.reduceExpression(p, a, g)
+	if !ok || q.Calls == 0 || q.Members == 0 || q.Filters != 0 || q.Infix != 0 || q.Indexes != 0 {
+		return Interpolation{}, false
+	}
+	return q, true
+}
+
+// AppliedMember binds a single member operator to a literal source.
+// Either a constructed receiver accepts the literal in a method,
+// or a sequence of literals is called and its result is projected.
+// A zero key means the argument is positional.
+func (p *Interpolation) AppliedMember() (method, key Atom, ok bool) {
+	a := p.Body
+	if len(a) < 7 || p.Numbers != 0 || p.Literals == 0 {
+		return
+	}
+	switch p.Form {
+	case PrefixedApplication:
+		if p.Calls != 2 || p.Literals != 1 || a[len(a)-1].Roles&RoleParenClose == 0 {
+			return
+		}
+		lit := a[len(a)-2]
+		if lit.Kind != AtomStringLiteralCandidate || lit.ViewEnd-lit.ViewStart <= 2 {
+			return
+		}
+		i := len(a) - 3
+		var argument Atom
+		if a[i].Kind == AtomColon {
+			argument = a[i-1]
+			i -= 2
+		}
+		if i < 5 || a[i].Roles&RoleParenOpen == 0 || a[i-2].Op != OpDot || a[i-3].Roles&RoleParenClose == 0 ||
+			a[i-4].Roles&RoleParenOpen == 0 || !a[i-5].IsIdentifierLike() {
+			return
+		}
+		return a[i-1], argument, true
+	case SequenceApplication:
+		if p.Calls != 1 || p.Members < 2 || a[0].Roles&RoleSquareOpen == 0 {
+			return
+		}
+		for i := 1; i < len(a); i += 2 {
+			if a[i].Kind != AtomStringLiteralCandidate || a[i].ViewEnd-a[i].ViewStart <= 2 || i+1 >= len(a) {
+				return
+			}
+			if a[i+1].Kind == AtomComma {
+				continue
+			}
+			if i+7 >= len(a) || a[i+1].Roles&RoleSquareClose == 0 || a[i+2].Op != OpDot ||
+				a[i+4].Roles&RoleParenOpen == 0 || a[i+5].Roles&RoleParenClose == 0 || a[i+6].Op != OpDot {
+				return
+			}
+			return a[i+3], Atom{}, true
+		}
+	}
+	return
+}
+
 // Each opening consumes one bounded frame. A call may have no
 // arguments. Grouping and indexing always require an expression.
 func (p *Interpolation) expression() bool {
@@ -189,7 +269,8 @@ func (p *Interpolation) expression() bool {
 			}
 			value, name = true, false
 		case t.Kind == AtomBracketOpen && t.Roles&RoleTemplateDelim == 0:
-			if depth == len(stack) || t.Roles&RoleSquareOpen != 0 && !value || value && (!joined || t.Roles&RoleBraceOpen != 0 || p.Body[i-1].IsNumeric()) {
+			sequence := i == 0 && p.Form == SequenceApplication
+			if depth == len(stack) || t.Roles&RoleSquareOpen != 0 && !value && !sequence || value && (!joined || t.Roles&RoleBraceOpen != 0 || p.Body[i-1].IsNumeric()) {
 				return false
 			}
 			f := frame{open: t.Roles}
@@ -224,8 +305,14 @@ func (p *Interpolation) expression() bool {
 				p.Filters++
 			}
 			value, name = false, true
+		case t.Kind == AtomColon && p.Form == PrefixedApplication:
+			if !value || depth == 0 || !stack[depth-1].call || i < 2 || !p.Body[i-1].IsIdentifierLike() ||
+				p.Body[i-2].Roles&RoleParenOpen == 0 && p.Body[i-2].Kind != AtomComma {
+				return false
+			}
+			value = false
 		case t.Kind == AtomComma:
-			if depth == 0 || !stack[depth-1].call || !value {
+			if depth == 0 || !value || !stack[depth-1].call && !(depth == 1 && p.Form == SequenceApplication) {
 				return false
 			}
 			value = false

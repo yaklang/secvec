@@ -113,11 +113,15 @@ func (trace *familyTrace) interpolationDecision(w *morpheme.Workspace) islandDec
 	if !ok {
 		return islandDecision{}
 	}
+	return trace.projectInterpolation(p, bound && p.Form == morpheme.DoubleBraceExpression)
+}
+
+func (trace *familyTrace) projectInterpolation(p morpheme.Interpolation, percent bool) islandDecision {
 	x := expressionFeatures(p)
 	label, score := trace.inferProjected(&x, interpolationWeights[:])
 	if label != ClassSSTI || score <= .5 {
 		return islandDecision{}
 	}
 	return islandDecision{start: p.RawStart, end: p.RawEnd, decoded: p.View != morpheme.ViewRaw, contextual: true, structural: true, recover: true,
-		percentLiteral: bound && p.Form == morpheme.DoubleBraceExpression, family: label, strength: score}
+		percentLiteral: percent, family: label, strength: score}
 }
