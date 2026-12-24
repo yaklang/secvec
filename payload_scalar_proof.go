@@ -368,7 +368,9 @@ func proveScalar(b []byte) scalarProof {
 // Reuse the track's presence mask. Decoded private views accumulate a
 // separate mask as they are written. None of these gates supplies evidence.
 func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
-	if linkedCommand(b) || embeddedOperation(b) || quotedOperation(b) || nativeExpression(trimScalar(b)) {
+	if linkedCommand(b) || embeddedOperation(b) ||
+		m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
+		maskHas(m, '(') && nativeExpression(trimScalar(b)) {
 		return scalarProof{ClassCMDi, "linked_command"}
 	}
 	if len(b) >= 8 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
@@ -377,7 +379,7 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	if len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
 		return scalarProof{ClassXSS, "script_destination"}
 	}
-	if transferReceiver(b) {
+	if maskHas(m, '|') && transferReceiver(b) {
 		return scalarProof{ClassCMDi, "transfer_pipeline"}
 	}
 	if len(b) >= 4 && len(b) <= 192 && (splitProgram(b) || boundProgram(b)) {
@@ -386,7 +388,7 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	if interruptedOperation(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
-	if commandRecord(b) {
+	if (maskHas(m, '\n') || maskHas(m, '=') && (maskHas(m, 0x60) || maskHas(m, '$'))) && commandRecord(b) {
 		return scalarProof{ClassCMDi, "embedded_command"}
 	}
 	orig := b
@@ -418,7 +420,7 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	// Config directives have a tag, a whitespace separator, an
 	// underscored option, a key/value attribute or an archive signature.
 	if m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<'='|1<<3) != 0 || maskHas(m, '_') || maskHas(m, '\\') {
-		if p := uploadConfigProof(b); p.family != "" {
+		if p := uploadConfigMasked(b, m); p.family != "" {
 			return p
 		}
 	}

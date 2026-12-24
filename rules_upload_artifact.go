@@ -156,23 +156,29 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	if len(raw) < 4 || len(raw) > 512 || m[0]&(1<<'\n'|1<<'\r') != 0 {
 		return scalarProof{}
 	}
-	escaped := maskHas(m, '%') || maskHas(m, '\\')
-	unicode := m[3] != 0 || escaped
+	percent := maskHas(m, '%')
+	escape := maskHas(m, '\\') && maskLetter(m, 'u')
+	// Direct UTF-8, percent-encoded UTF-8 and Unicode escapes are
+	// independent spellings. Check lead bytes before searching each set.
+	wide := maskHas(m, 0xef) || maskHas(m, 0xe3) || maskHas(m, 0xe2) ||
+		percent && maskLetter(m, 'e') && maskHas(m, '8') || escape && maskHas(m, '0')
 	dot := maskHas(m, '.')
-	if !dot && !unicode && len(raw) < 200 {
+	if !dot && !wide && len(raw) < 200 {
 		return scalarProof{}
 	}
 	noSpace := m[0]&(1<<' '|1<<'\t') == 0
 
 	// 1 & 2. Unicode Bidi override/isolate or Tag-block characters in a single filename token with '.'
-	if unicode && noSpace && dot {
+	if noSpace && dot && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
+		percent && (maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
+		escape && (maskHas(m, '2') || maskLetter(m, 'd'))) {
 		if bidi, tag := hasBidiOrTagInFilename(raw); bidi || tag {
 			return scalarProof{ClassFileUpload, "unicode_filename_spoof"}
 		}
 	}
 
 	// 3. Fullwidth / ideographic dot or ZWSP inside executable extension
-	if unicode && noSpace {
+	if wide && noSpace {
 		for _, sep := range [...]string{"\xef\xbc\x8e", "\xe3\x80\x82", "%ef%bc%8e", "%e3%80%82", `\uff0e`, `\u3002`} {
 			if idx := seekToken(raw, sep); idx > 0 && isExecExt(raw[idx+len(sep):]) {
 				return scalarProof{ClassFileUpload, "fullwidth_dot_extension"}
@@ -218,7 +224,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// 4. NUL byte (\x00, %00, %2500, \u0000) truncation after executable extension
-	if escaped || maskHas(m, 0) {
+	if (escape || percent) && maskHas(m, '0') || maskHas(m, 0) {
 		if nidx, nlen := seekNulToken(raw); nidx > 3 && findByte(raw[:nidx], ' ') < 0 {
 			prefix, suffix := raw[:nidx], raw[nidx+nlen:]
 			if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 2 && suffix[0] == '.' {
@@ -229,7 +235,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// 5. Semicolon or pipe extension bypass (stem.php;.jpg, stem.asp|.png, %3b, %7c)
-	if m[0]&(1<<';'|1<<'%') != 0 || maskHas(m, '|') {
+	if maskHas(m, ';') || maskHas(m, '|') || percent && (maskHas(m, '3') && maskLetter(m, 'b') || maskHas(m, '7') && maskLetter(m, 'c')) {
 		for _, sep := range [...]string{";", "|", "%3b", "%7c"} {
 			if sidx := seekToken(raw, sep); sidx > 3 && findByte(raw[:sidx], ' ') < 0 {
 				prefix, suffix := raw[:sidx], raw[sidx+len(sep):]
@@ -517,7 +523,15 @@ func stripOuterQuotes(b []byte) []byte {
 }
 
 func uploadConfigProof(raw []byte) scalarProof {
-	if len(raw) < 12 || len(raw) > maxProofBytes || hasFenceMarkers(raw) {
+	if len(raw) < 12 || len(raw) > maxProofBytes {
+		return scalarProof{}
+	}
+	m := computeBytePresenceMask(raw)
+	return uploadConfigMasked(raw, &m)
+}
+
+func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
+	if len(raw) < 12 || len(raw) > maxProofBytes || (maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
 		return scalarProof{}
 	}
 	t := trimLeftWS(raw)
@@ -526,7 +540,7 @@ func uploadConfigProof(raw []byte) scalarProof {
 	}
 
 	// 1. IIS web.config handler / module / debug compilation / malicious rewrite rules
-	if hasToken(raw, "<configuration>") && (hasToken(raw, "<system.webserver") || hasToken(raw, "<system.web>")) {
+	if maskHas(m, '<') && hasToken(raw, "<configuration>") && (hasToken(raw, "<system.webserver") || hasToken(raw, "<system.web>")) {
 		if hasToken(raw, "<handlers") && hasToken(raw, "<add") &&
 			(hasToken(raw, "scriptprocessor=") || hasToken(raw, "isapimodule") || hasToken(raw, "handlerfactory") ||
 				hasToken(raw, `path="*.jpg"`) || hasToken(raw, `path="*.png"`) || hasToken(raw, `path="*.gif"`) ||
@@ -557,7 +571,7 @@ func uploadConfigProof(raw []byte) scalarProof {
 	}
 
 	// 2. PHP .user.ini / .htaccess auto_prepend_file & auto_append_file (preserving morpheme_mapping_test fixtures)
-	if (hasToken(raw, "auto_prepend_file") || hasToken(raw, "auto_append_file")) &&
+	if maskHas(m, '_') && (hasToken(raw, "auto_prepend_file") || hasToken(raw, "auto_append_file")) &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
 		for len(rem) > 0 {
@@ -589,7 +603,7 @@ func uploadConfigProof(raw []byte) scalarProof {
 			}
 		}
 	}
-	if hasToken(raw, "php_value") && hasToken(raw, "include_path") && !hasToken(raw, "/opt/demo/calendar.inc") {
+	if maskHas(m, '_') && hasToken(raw, "php_value") && hasToken(raw, "include_path") && !hasToken(raw, "/opt/demo/calendar.inc") {
 		return scalarProof{ClassFileUpload, "htaccess_php_include_path"}
 	}
 
@@ -681,16 +695,16 @@ func uploadConfigProof(raw []byte) scalarProof {
 	}
 
 	// 5. Nginx fastcgi_pass on image location
-	if hasToken(raw, "fastcgi_pass") && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
+	if maskHas(m, '_') && hasToken(raw, "fastcgi_pass") && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
 		return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
 	}
 
 	// 6. Bounded archive symlink / ZIP-PE polyglot headers (<= 320B)
 	if len(raw) <= 320 {
-		if hasToken(raw, "symlink") && hasToken(raw, "linkname=") && (hasToken(raw, "tar ") || hasToken(raw, "typeflag=")) {
+		if maskHas(m, '=') && maskLetter(m, 'y') && hasToken(raw, "symlink") && hasToken(raw, "linkname=") && (hasToken(raw, "tar ") || hasToken(raw, "typeflag=")) {
 			return scalarProof{ClassFileUpload, "tar_symlink_upload"}
 		}
-		if (hasToken(raw, `pk\x03\x04`) || hasToken(raw, "pk\x03\x04")) &&
+		if (maskHas(m, '\\') || maskHas(m, 3)) && (hasToken(raw, `pk\x03\x04`) || hasToken(raw, "pk\x03\x04")) &&
 			(hasToken(raw, "mz") || hasToken(raw, "../shell.")) {
 			return scalarProof{ClassFileUpload, "zip_polyglot_upload"}
 		}

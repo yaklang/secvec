@@ -1334,23 +1334,26 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 }
 
 func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
-	if m == nil || maskHas(m, '.') {
+	if m == nil || maskHas(m, '.') && maskLetter(m, 'j') && maskLetter(m, 'y') {
 		if p := jwtScalarTamperProof(val, fieldName); p.family != "" {
 			return p
 		}
 	}
 	percent := m == nil || maskHas(m, '%')
-	if percent || maskHas(m, '=') && m[0]&(1<<'&'|1<<';'|1<<',') != 0 {
+	// Escaped lists contain %26 or %2526. An unescaped assignment
+	// can also carry a comma through a single URL decode.
+	if m == nil || percent && maskHas(m, '2') && maskHas(m, '6') ||
+		maskHas(m, '=') && (m[0]&(1<<'&'|1<<';'|1<<',') != 0 || percent && maskHas(m, '2') && maskLetter(m, 'c')) {
 		if p := hppAssignmentListProof(val, false); p.family != "" {
 			return p
 		}
 	}
-	if m == nil || m[0]&(1<<':'|1<<'\n'|1<<' ') != 0 {
+	if m == nil || m[0]&(1<<':'|1<<'\n') != 0 || m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/' {
 		if p := embeddedHTTPProtocolOrHeaderProof(val); p.family != "" {
 			return p
 		}
 	}
-	if percent && len(val) <= maxProofBytes && (hasToken(val, "%0d%0a") || hasToken(val, "%0a")) {
+	if percent && len(val) <= maxProofBytes && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasToken(val, "%0a") {
 		cand := val
 		if eq := findByte(val[:min(len(val), 16)], '='); eq > 0 && findByte(val[:eq], '%') < 0 {
 			cand = val[eq+1:]
