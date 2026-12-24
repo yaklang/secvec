@@ -30,6 +30,7 @@ type httpParamBatch struct {
 	budget              [5]overflowBudget
 	overflow            []overflowField
 	current             httpFieldMeta
+	hppJoined           bool
 	views               *httpParamViews
 	formHint            bool
 	jsonLDKnown, jsonLD bool
@@ -51,6 +52,7 @@ func (b *httpParamBatch) init() {
 	b.jsonLDKnown, b.jsonLD = false, false
 	b.budget = [5]overflowBudget{}
 	b.current = httpFieldMeta{}
+	b.hppJoined = false
 	if b.rawSlices == nil {
 		b.rawSlices = b.sliceStack[:0]
 	}
@@ -164,6 +166,7 @@ type httpFoldTrace struct {
 }
 type httpRegionBudget struct {
 	fold                                httpFoldTrace
+	svec                                *svecCollector
 	framing                             HTTPFramingOptions
 	checkEnvelope, unsupportedLine      bool
 	unfoldFailed                        bool
@@ -242,6 +245,9 @@ func (b *httpParamBatch) skipRegion(loc ParamLocation, size int) bool {
 		b.stats.OmittedFields++
 		b.stats.mark(issue)
 		b.budget[locationIndex(loc)].partial = true
+		if b.regions != nil && b.regions.svec != nil {
+			b.regions.svec.onOmittedParam(loc)
+		}
 		return true
 	}
 	return false
@@ -254,6 +260,9 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 			return
 		}
 		b.regions.used += len(embedRaw)
+		if b.regions.svec != nil {
+			b.regions.svec.addParam(len(b.slots), loc, name, embedRaw, b.current.container, b.current.depth, b.hppJoined)
+		}
 	}
 	b.slots = append(b.slots, httpParamRef{loc, name, valStr})
 	b.rawSlices = append(b.rawSlices, embedRaw)
@@ -628,6 +637,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 
 		pBatch := &sc.batch
 		pBatch.init()
+		if pBatch.regions != nil && pBatch.regions.svec != nil {
+			pBatch.regions.svec.setMethod(m)
+		}
 		unfoldHdrs := pBatch.regions != nil && pBatch.regions.screen && pBatch.regions.framing.UnfoldHeaders
 		pBatch.wireIntegrity.beginRequest(rawReq, reqLine, target, rawPath, unfoldHdrs)
 		untrustedEdge := false
@@ -644,6 +656,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		sc.endpoint = append(sc.endpoint[:0], m...)
 		sc.endpoint = append(sc.endpoint, ' ')
 		endpoint, depth, dynCount := normalizePathInto(rawPath, rawReq, reqStr, sc.endpoint, pBatch)
+		if pBatch.regions != nil && pBatch.regions.svec != nil {
+			pBatch.regions.svec.finishRoute(endpoint)
+		}
 		pathSlots := len(pBatch.slots)
 		// Preserve the empty-slice representation for a header-only request.
 		hasFields := pathSlots > 0 || len(rawQuery) > 0 || len(remLines) > 2
@@ -666,7 +681,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			qStart := len(pBatch.slots)
 			_ = extractPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48, false)
 			if screen != nil {
+				pBatch.hppJoined = true
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
+				pBatch.hppJoined = false
 				if hp, overlong := hppRecordProof(rawQuery, true); overlong {
 					pBatch.wireIntegrity.recordFallback(wireAlertSmuggling, qStart)
 				} else if hp.family != "" {
@@ -843,6 +860,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			vBytes := trimASCIISpaceBytes(ln[colon+1:])
 			if wireSketch {
 				sketch.addPrefixLowerBytes("H:", kBytes)
+			}
+			if pBatch.regions != nil && pBatch.regions.svec != nil {
+				pBatch.regions.svec.addHeader(kLow, vBytes)
 			}
 
 			switch string(kLow) {
@@ -2037,6 +2057,9 @@ func (b *httpParamBatch) insert(i int, loc ParamLocation, name, val string, raw 
 	if b.views != nil {
 		moveLastTo(b.views.fields, i)
 	}
+	if b.regions != nil && b.regions.svec != nil {
+		b.regions.svec.moveField(len(b.slots)-1, i)
+	}
 	b.wireIntegrity.onInsert(i)
 }
 
@@ -2195,6 +2218,9 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 			depth++
 			dynCount++
 			tplBuf = append(tplBuf, "/{suspect}"...)
+			if pb.regions != nil && pb.regions.svec != nil {
+				pb.regions.svec.addPathDynamic(svecPathSuspect, emb, !hasMoreSegs)
+			}
 			addPath(curIdx, emb)
 			break
 		}
@@ -2205,23 +2231,38 @@ func normalizePathInto(rawPath, reqBase []byte, reqStr string, tplBuf []byte, pb
 		case mask&pathNonDigit == 0:
 			tplBuf = append(tplBuf, "/{int}"...)
 			dynCount++
+			if pb.regions != nil && pb.regions.svec != nil {
+				pb.regions.svec.addPathDynamic(svecPathInt, seg, !hasMoreSegs)
+			}
 			addPath(curIdx, seg)
 		case isUUIDSegBytes(seg):
 			tplBuf = append(tplBuf, "/{uuid}"...)
 			dynCount++
+			if pb.regions != nil && pb.regions.svec != nil {
+				pb.regions.svec.addPathDynamic(svecPathUUID, seg, !hasMoreSegs)
+			}
 			addPath(curIdx, seg)
 		case len(seg) >= 16 && mask&pathNonHex == 0:
 			tplBuf = append(tplBuf, "/{hex}"...)
 			dynCount++
+			if pb.regions != nil && pb.regions.svec != nil {
+				pb.regions.svec.addPathDynamic(svecPathHex, seg, !hasMoreSegs)
+			}
 			addPath(curIdx, seg)
 		case mask&pathSpecial != 0 || (len(seg) == 2 && seg[0] == '.' && seg[1] == '.') || isEmbeddedHostAuthoritySeg(seg):
 			tplBuf = append(tplBuf, "/{suspect}"...)
 			dynCount++
+			if pb.regions != nil && pb.regions.svec != nil {
+				pb.regions.svec.addPathDynamic(svecPathSuspect, seg, !hasMoreSegs)
+			}
 			addPath(curIdx, seg)
 		default:
 			// Extra screening regions do not change the endpoint template,
 			// dynamic segment count or legacy embedding. Charge the usual
 			// field and byte budgets and preserve the original spelling.
+			if pb.regions != nil && pb.regions.svec != nil {
+				pb.regions.svec.addPathStatic(seg, !hasMoreSegs)
+			}
 			if pb.regions != nil && pb.regions.screen && ((plus >= 2 && len(seg) >= 6) || isCandidateBase64PathSeg(seg)) {
 				addPath(curIdx, seg)
 			}
@@ -2838,7 +2879,9 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 				m.textPair = m.component == httpPair && !m.formPlus
 			}
 			before := len(pb.slots)
+			pb.hppJoined = true
 			pb.emitHPPJoinedViews(LocBody, fStart)
+			pb.hppJoined = false
 			cnt += len(pb.slots) - before
 			if hp, overlong := hppRecordProof(form, true); overlong {
 				pb.wireIntegrity.recordFallback(wireAlertSmuggling, fStart)

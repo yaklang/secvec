@@ -85,6 +85,8 @@ func (r *HTTPRegionReport) VerifiedBusinessRead() bool {
 // Do not copy a workspace after first use.
 type HTTPRegionWorkspace struct {
 	families, familyScratch       *familyTrace
+	svec                          svecCollector
+	svecOn                        bool
 	semantic                      *httpSemanticState
 	business                      *httpBusinessCapture
 	audit                         httpFeatureAudit
@@ -282,6 +284,9 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		checkEnvelope:      w.values.shadowing || w.wireTrace != nil && w.wireTrace.checkEnvelope,
 		screen:             w.context.screen, maxFields: cfg.Limits.MaxRegions, maxBytes: cfg.Limits.MaxBytes,
 		decodeBytes: w.context.decodeBytes, contentDecoded: w.context.contentDecoded,
+	}
+	if w.svecOn {
+		w.budget.svec = &w.svec
 	}
 	if w.business != nil && w.business.active {
 		w.budget.business = &w.business.variables
