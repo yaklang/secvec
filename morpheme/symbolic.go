@@ -228,6 +228,10 @@ func (w *Workspace) completeField(literal bool) ([]Atom, []BoundaryEvidence, []S
 		}
 		ln = &w.lanes[1]
 	}
+	return w.retainedField(ln)
+}
+
+func (w *Workspace) retainedField(ln *laneState) ([]Atom, []BoundaryEvidence, []SymbolicString, bool) {
 	n := ln.totalAtoms
 	if n == 0 || n != uint32(ln.retainedAtomN) || n > uint32(ln.retainedBoundN) || int(ln.strings.count) > len(ln.strings.words) || ln.retainedAtoms[0].RawStart != 0 || ln.retainedAtoms[n-1].RawEnd != w.rawPos || ln.retainedAtoms[n-1].FieldID != 0 {
 		return nil, nil, nil, false

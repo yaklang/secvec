@@ -8,7 +8,7 @@ import (
 )
 
 // Keep structural labels separate from the learned classifier rows.
-var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling, ClassFileUpload, ClassOpenRedirect, ClassCRLF}
+var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling, ClassFileUpload, ClassOpenRedirect, ClassCRLF, ClassProtoPollution}
 
 func (a fieldIsland) family() string {
 	if int(a.label) > len(islandWeights) {
@@ -23,7 +23,7 @@ func (a fieldIsland) family() string {
 func (m *httpFieldMeta) keepIsland(d islandDecision) {
 	for i, family := range structuralLabels {
 		if d.family == family {
-			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, contextual: true, visual: d.visual, percentLiteral: d.percentLiteral}
+			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, wire: d.wire, contextual: true, visual: d.visual, percentLiteral: d.percentLiteral}
 			return
 		}
 	}
@@ -156,6 +156,8 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	service := v[DimPrimSSRFNetScheme] > 0 && !pattern && !m.markdown && c.evidence.Kind == 0 && !c.readHit &&
 		!m.fileContent && !m.filename && m.copies == 0 && len(raw) <= maxProofBytes &&
 		w.budget.fold.original == nil && declaredRecord(f, m, st) && !st.HasFences && st.HighBytes == 0
+	memberWrite := gate.memberWrite && !m.markdown && !m.plainText && !m.conflict && !pattern && m.layers <= 2 && c.evidence.Kind == 0 &&
+		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
 	linePair := (gate.linePair || jsonRecord) && !m.markdown && !m.conflict && !pattern && m.layers <= 2 && c.evidence.Kind == 0 && w.budget.fold.original == nil
 	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate() && !gate.message && !gate.binding && !service && !linePair) {
 		return
@@ -194,7 +196,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	binding := gate.binding && !pattern && !compact && !m.markdown && !m.conflict && m.layers <= 2 && wireBase == 0 && c.evidence.Kind == 0
 	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
-	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair
+	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite
 	if layoutOnly && !layout {
 		return
 	}
@@ -314,6 +316,16 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	if !d.recover && gate.indexed && !seen && !m.conflict && m.layers <= 1 && wireBase == 0 && !hypothesis {
 		d = assignmentDecision(x)
+	}
+	if memberWrite && !d.recover && !seen && !hypothesis && (w.budget.fold.original == nil || wireBase != 0) {
+		if a := memberWriteDecision(x); a.recover && int(a.end) <= len(raw) {
+			if wireBase != 0 {
+				a.start, a.end = a.start+uint32(wireBase), a.end+uint32(wireBase)
+				a.wire, a.decoded = true, true
+			}
+			w.keepRelation(index, f.loc, a)
+			return
+		}
 	}
 	if linePair && !d.recover && !seen && !hypothesis {
 		if a := splitReference(x); a.recover {
@@ -616,8 +628,9 @@ func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpField
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
 	}
-	if r.Alert && r.Attribution.Source == HTTPAlertConfirmation && !r.Incomplete && !r.Review && r.PolicyViolation == 0 && r.Resolution == 0 &&
-		(c.relationDecision.family == ClassHTTPSmuggling || c.relationDecision.family == ClassOpenRedirect) &&
+	confirmed := r.Attribution.Source == HTTPAlertConfirmation && (c.relationDecision.family == ClassHTTPSmuggling || c.relationDecision.family == ClassOpenRedirect)
+	member := r.Attribution.Source == HTTPAlertValue && c.relationDecision.family == ClassProtoPollution
+	if r.Alert && (confirmed || member) && !r.Incomplete && !r.Review && r.PolicyViolation == 0 && r.Resolution == 0 &&
 		c.relationAlert.Source != "" && r.Attribution.Location == c.relationAlert.Location &&
 		r.Attribution.Index == c.relationAlert.Index && uint(r.Attribution.Index) < uint(len(fields)) {
 		// Fill only the confirmed field. Neither the shadow classifier
@@ -630,6 +643,16 @@ func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpField
 	}
 	if r.Alert || r.Incomplete || r.PolicyViolation != 0 || r.Resolution != 0 {
 		return
+	}
+	// Keep a complete structural observation private until the normal
+	// review path has had the chance to resolve this exact field.
+	if r.Review && r.BaseAlert && c.relationDecision.family == ClassProtoPollution && c.relationAlert.Source != "" &&
+		uint(c.relationAlert.Index) < uint(len(fields)) {
+		f := &fields[c.relationAlert.Index]
+		if f.island.label == 0 && f.island.end == 0 {
+			f.keepIsland(c.relationDecision)
+			f.island.explanation = true
+		}
 	}
 	if c.islandAlert.Source != "" {
 		r.Attribution = c.islandAlert
@@ -662,6 +685,8 @@ func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetectio
 		source := r.Attribution.Source == HTTPAlertConfirmation
 		if a.service {
 			source = r.Attribution.Source == HTTPAlertValue || r.Attribution.Source == HTTPAlertReview
+		} else if label == ClassProtoPollution {
+			source = r.Attribution.Source == HTTPAlertValue
 		}
 		if !source || out.Family != "" || !precise {
 			return

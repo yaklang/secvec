@@ -60,7 +60,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 // together, never operation or field evidence. This permits predicates
 // that straddle a physical document cut.
 type islandGate struct {
-	mapping, binding, linePair                                                      bool
+	mapping, binding, linePair, memberWrite                                         bool
 	edge, comparison, numeric, wide, deep, fenced, structured, clause               bool
 	interruption, projection, invocation, qualified, filter, indexed                bool
 	sourceDocument, sequence, method, transfer, dispatch, members, message, escaped bool
@@ -116,6 +116,18 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 		st.Digits+st.NormDigits > 0 && st.Alphas+st.NormAlphas > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
 	const brackets = 1<<('['-64) | 1<<(']'-64)
+	// The retained path must still establish ownership and a scalar.
+	// A one-to-one width fold can hide every delimiter on the raw track.
+	const braces = 1<<('{'-64) | 1<<('}'-64)
+	// The UTF-8 lead for fullwidth punctuation can be present before
+	// any ASCII punctuation is visible. This bit only admits the field.
+	const widthLead = 1 << (0xef & 63)
+	widthForm := g.wide && (st.EvasionUnicodeHits > 0 || st.Spaces+st.NormSpaces == 0 &&
+		(st.NormHighBytes > 0 || st.RawByteMask[3]&widthLead != 0))
+	g.memberWrite = g.memberWrite || st.BytesTotal <= maxProofBytes && !st.HasFences &&
+		(mask&(1<<'=') != 0 && (mask&(1<<'.') != 0 || hi&brackets == brackets || g.wide) ||
+			hi&braces == braces && mask&(1<<':'|1<<'"') == 1<<':'|1<<'"' ||
+			widthForm)
 	const assignments = 1<<'&' | 1<<'='
 	// Flat assignments already pass through the dispatch gate. An
 	// embedded multivalue record still needs a separate role proof.
@@ -199,7 +211,7 @@ type islandDecision struct {
 	decoded, recover, contextual, visual, structural bool
 	family                                           string
 	strength                                         float32
-	singleLineScalar, percentLiteral                 bool
+	singleLineScalar, percentLiteral, wire           bool
 }
 
 func (trace *familyTrace) islandDecisionFor(w *morpheme.Workspace) (d islandDecision) {
@@ -484,8 +496,12 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	mapping := gate.mapping && !gate.sourceDocument && !r.Review
 	binding := gate.binding && !gate.sourceDocument && !r.Review
 	linePair := gate.linePair && !gate.sourceDocument && !r.Review
+	// Member paths use the original field even when the main scanner
+	// used a width-folded spelling. Never apply that exception to other productions.
+	memberWrite := gate.memberWrite && !gate.sourceDocument && !r.Alert && !r.Incomplete && r.Segments == 1 &&
+		(!r.Review || r.Source == PayloadFromContext && r.Prediction.IsAttack && !r.Prediction.AllowlistVetoed && !r.Evidence.Localized)
 	structure := (gate.members || gate.message || gate.escaped || mapping || binding || relay || linePair) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
-	if !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
+	if !memberWrite && !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
 	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (relay || mapping), pair: structure && linePair})
@@ -586,6 +602,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 				return
 			}
 		}
+	}
+	if memberWrite && !d.recover {
+		d = memberWriteDecision(w)
 	}
 	// A complete scalar expression with no line break can correct
 	// an unlocalized line-break heuristic. Never replace a real chain.

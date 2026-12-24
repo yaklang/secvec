@@ -91,7 +91,7 @@ func TestServiceObservationNeedsSoleIntactField(t *testing.T) {
 		r.BaseAlert, r.Review = true, true
 		r.Regions.Fields = []HTTPRegion{region}
 		vary(&r, &r.Regions.Fields[0])
-		w.confirmService(&r, 0)
+		w.confirmReviewedField(&r, 0)
 		if r.Alert || !r.Review || !m.island.explanation {
 			t.Fatal("unrelated or protected review was lost")
 		}
@@ -99,7 +99,7 @@ func TestServiceObservationNeedsSoleIntactField(t *testing.T) {
 	var r HTTPDetection
 	r.BaseAlert, r.Review = true, true
 	r.Regions.Fields = []HTTPRegion{region}
-	w.confirmService(&r, 0)
+	w.confirmReviewedField(&r, 0)
 	if !r.Alert || r.Review || r.Outcome != HTTPReviewAlerted || m.island.explanation || r.Attribution.Source != HTTPAlertMorpheme {
 		t.Fatal("intact service observation lost")
 	}

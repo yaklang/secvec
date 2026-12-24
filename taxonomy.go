@@ -46,6 +46,7 @@ const (
 	ClassFileUpload       = "AtkFileUpload"
 	ClassHPP              = "AtkHPP"
 	ClassJSONParser       = "AtkJSONParser"
+	ClassProtoPollution   = "AtkProtoPollution"
 	ClassHTTPSmuggling    = "AtkHTTPSmuggling"
 	ClassSQLi             = "AtkSQLi"
 	ClassXSS              = "AtkXSS"
@@ -206,6 +207,11 @@ var builtinTaxonomy = map[string]ClassMeta{
 		Name: ClassHTTPSmuggling, CNName: "内层消息长度冲突", Category: "attack", IsAttack: true, Severity: 2,
 		Description:   "Conflicting length or transfer declarations in a single embedded message",
 		CNDescription: "单个字段内的消息存在长度或编码冲突，需确认业务是否按协议转发或解析",
+	},
+	ClassProtoPollution: {
+		Name: ClassProtoPollution, CNName: "对象原型链属性写入", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "A property assignment through a shared prototype path, requiring receiver-specific binding semantics",
+		CNDescription: "完整的原型链属性赋值，需结合接收端的路径绑定与对象合并方式判断",
 	},
 	ClassJSONParser: {
 		Name: ClassJSONParser, CNName: "JSON 成员写入冲突", Category: "attack", IsAttack: true, Severity: 2,
