@@ -6,6 +6,10 @@ import "encoding/base64"
 // spelling and yield printable data. No decoded view is pooled with
 // another field, used as a negative signal, or retained for reporting.
 func encodedScalar(raw []byte) scalarProof {
+	return encodedScalarMasked(raw, nil)
+}
+
+func encodedScalarMasked(raw []byte, m *[4]uint64) scalarProof {
 	if encodedCommand(raw) {
 		return scalarProof{ClassCMDi, "encoded_command"}
 	}
@@ -31,7 +35,7 @@ func encodedScalar(raw []byte) scalarProof {
 			if n < 8 || n == len(dst) || findByte(dst[:n], '\\') >= 0 || dst[0] != '<' || dst[n-1] != '>' {
 				return scalarProof{}
 			}
-		case findByte(b, '%') >= 0:
+		case scalarHasPercent(b, depth, m):
 			// Preserve plus in decoded data. At the transport boundary
 			// leave ambiguous form separators to the field parser.
 			if len(b) > len(dst) || !sawBase64 && findByte(b, '+') >= 0 {
@@ -56,7 +60,7 @@ func encodedScalar(raw []byte) scalarProof {
 		}
 		b = dst[:n]
 		for _, c := range b {
-			if c < ' ' && c != '\t' || c > 126 {
+			if !scalarPrintable(c) {
 				return scalarProof{}
 			}
 		}
@@ -100,11 +104,33 @@ func encodedHexWord(b []byte, intermediate bool) bool {
 	return letter
 }
 
+func scalarHasPercent(b []byte, depth int, m *[4]uint64) bool {
+	if depth == 0 && m != nil {
+		return maskHas(m, '%')
+	}
+	return findByte(b, '%') >= 0
+}
+
+var scalarBase64Digits = func() [256]byte {
+	d := stdB64DecLUT
+	d['-'], d['_'] = 62, 63
+	return d
+}()
+
+func scalarPrintable(c byte) bool { return c == '\t' || c >= ' ' && c <= '~' }
+
 func printableBase64Token(b, dst []byte) int {
 	if len(b) < 4 || len(b) > 344 || len(b)%4 == 1 {
 		return 0
 	}
 	if b[0] != 'C' && !(b[0] >= 'I' && b[0] <= 'Z' || b[0] >= 'a' && b[0] <= 'f') {
+		return 0
+	}
+	// A usable layer must decode to at least three printable bytes.
+	// Reject impossible first groups before checking the entire alphabet.
+	x, y := scalarBase64Digits[b[0]], scalarBase64Digits[b[1]]
+	z, w := scalarBase64Digits[b[2]], scalarBase64Digits[b[3]]
+	if x|y|z|w > 63 || !scalarPrintable(x<<2|y>>4) || !scalarPrintable(y<<4|z>>2) || !scalarPrintable(z<<6|w) {
 		return 0
 	}
 	src := b

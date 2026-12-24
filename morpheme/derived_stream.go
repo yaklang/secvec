@@ -48,6 +48,23 @@ func (dd *derivedDecoder) feedByte(b byte, rawPos uint32, emit func(runeEvent)) 
 	if dd.drv.overflowed {
 		return
 	}
+	if b < utf8.RuneSelf && dd.u8.bufLen == 0 {
+		// A complete ASCII hex digit needs neither a UTF-8 carry nor
+		// the malformed escape recovery path. Consume exactly this byte.
+		d := &dd.drv
+		if d.state == drvPct1 && hexVal(b) >= 0 {
+			d.escBuf[0], d.escEnd, d.state = b, rawPos+1, drvPct2
+			return
+		}
+		if d.state == drvPct2 && hexVal(b) >= 0 {
+			d.state = drvNormal
+			decoded := byte(hexVal(d.escBuf[0])<<4 | hexVal(b))
+			dd.feedPercentByte(decoded, d.escStart, rawPos+1, TransformURLPercent|dd.hypMask(), emit)
+			return
+		}
+		dd.feedRawRune(runeEvent{r: rune(b), rawStart: rawPos, rawEnd: rawPos + 1, validUTF8: true}, emit)
+		return
+	}
 	dd.u8.feedByte(b, rawPos, func(ev runeEvent) {
 		dd.feedRawRune(ev, emit)
 	})

@@ -85,18 +85,20 @@ type pctUTF8State struct {
 	xf    TransformMask
 }
 
-func hexVal(b byte) int {
-	switch {
-	case b >= '0' && b <= '9':
-		return int(b - '0')
-	case b >= 'a' && b <= 'f':
-		return int(b-'a') + 10
-	case b >= 'A' && b <= 'F':
-		return int(b-'A') + 10
-	default:
-		return -1
+var hexValues = func() (digits [256]int8) {
+	for i := range digits {
+		digits[i] = -1
 	}
-}
+	for i := int8(0); i < 10; i++ {
+		digits['0'+i] = i
+	}
+	for i := int8(0); i < 6; i++ {
+		digits['a'+i], digits['A'+i] = 10+i, 10+i
+	}
+	return digits
+}()
+
+func hexVal(b byte) int { return int(hexValues[b]) }
 
 // classifyScript identifies the Unicode script family of a rune in O(1) range checks.
 func classifyScript(r rune) ScriptMask {

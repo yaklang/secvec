@@ -3955,15 +3955,8 @@ func eqFoldASCII[T string | []byte](b []byte, s T) bool {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
-		cb := b[i]
-		if cb >= 'A' && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
-		cs := s[i]
-		if cs >= 'A' && cs <= 'Z' {
-			cs += 'a' - 'A'
-		}
-		if cb != cs {
+		cb, cs := b[i], s[i]
+		if cb != cs && (cb^cs != 0x20 || cb|0x20 < 'a' || cb|0x20 > 'z') {
 			return false
 		}
 	}

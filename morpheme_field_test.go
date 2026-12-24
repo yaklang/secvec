@@ -7,12 +7,65 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/morpheme"
 )
+
+func TestMorphemeHTTPDeclaredSingleView(t *testing.T) {
+	var normal, single islandObserver
+	limit := int(morpheme.DefaultBudget().MaxDecodeBytes)
+	for _, s := range []string{
+		"tea & coffee 25% off",
+		"items%20%26%20prices & (price + 1) = 2",
+		"%26" + strings.Repeat("a", limit-3),
+		"%26" + strings.Repeat("a", limit-2),
+	} {
+		for _, hypothesis := range []bool{false, true} {
+			view := islandView{hypothesis: hypothesis}
+			a := normal.readView([]byte(s), morpheme.ModeJSON, view)
+			view.singleView = true
+			b := single.readView([]byte(s), morpheme.ModeJSON, view)
+			if a.Status != b.Status || a.DerivedChanged() != b.DerivedChanged() ||
+				!slices.Equal(a.EffectiveAtomsForCheck(), b.EffectiveAtomsForCheck()) ||
+				!slices.Equal(a.EffectiveIslands(), b.EffectiveIslands()) ||
+				!slices.Equal(a.PrimaryBoundaries(), b.PrimaryBoundaries()) ||
+				a.ProjectVector() != b.ProjectVector() {
+				t.Fatalf("declared view mismatch for %d bytes, hypothesis=%t", len(s), hypothesis)
+			}
+			if !hypothesis && len(s) > limit && !b.Status.HasOverflow() {
+				t.Fatal("a long JSON field bypassed the derived-byte limit")
+			}
+		}
+	}
+}
+
+func TestMorphemeHTTPPrivateViewsInLiteralJSON(t *testing.T) {
+	var o islandObserver
+	for _, single := range []bool{false, true} {
+		const head, tail = "/notes?theme=", "day%2Dlight"
+		x := o.readView([]byte(head+tail), morpheme.ModeJSON, islandView{singleView: single, operand: true})
+		b, ok := x.CompleteEscapedBinding()
+		if !ok || string(b.Value.Bytes) != "day-light" || int(b.Value.RawStart) != len(head) || int(b.Value.RawEnd) != len(head+tail) {
+			t.Errorf("lost inner binding or source range, single=%t", single)
+		}
+		const line = "alpha%0D%0Abeta:%20gamma%0d%0a"
+		x = o.readView([]byte(line), morpheme.ModeJSON, islandView{singleView: single, pair: true})
+		p := x.CompleteEscapedLinePair()
+		if p == nil || p.Outer || !p.Terminated || p.BreakStart != 5 || p.BreakEnd != 11 || int(p.RawEnd) != len(line) {
+			t.Errorf("lost inner pair or source range, single=%t", single)
+		}
+		// Reusing the workspace for a literal field must not promote
+		// the same punctuation into an unrequested decoded view.
+		x = o.readView([]byte(line), morpheme.ModeJSON, islandView{singleView: single})
+		if x.CompleteEscapedLinePair() != nil || x.DerivedChanged() {
+			t.Errorf("private view escaped its field, single=%t", single)
+		}
+	}
+}
 
 func islandRequest(t *testing.T, mode, value string) ([]byte, []byte) {
 	t.Helper()

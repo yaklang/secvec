@@ -246,20 +246,34 @@ func headerTransitionTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKin
 
 // Group spellings by the alphabet required in the current view.
 // Private JSON views may have no mask, so keep both groups eligible.
-var encodedBreaks = newMiniMaskAC([]miniMaskACPat{
+var encodedBreaks = newLiteralSet([]miniMaskACPat{
 	{0, "%0d"}, {0, "%0a"}, {0, "%250d"}, {0, "%250a"},
 	{1, "\\u000d"}, {1, "\\u000a"}, {1, "\\r"}, {1, "\\n"},
+	{2, "%1b"},
 })
 
-func hasEncodedNewlineToken(b []byte, m *[4]uint64) bool {
+const (
+	linePercent uint64 = 1 << iota
+	lineSlash
+	lineEscape
+)
+
+func encodedLineFacts(b []byte, m *[4]uint64) uint64 {
 	var eligible uint64
 	if m == nil || maskHas(m, '%') && maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd')) {
-		eligible |= 1
+		eligible |= linePercent
 	}
 	if m == nil || maskHas(m, '\\') {
-		eligible |= 2
+		eligible |= lineSlash
 	}
-	return eligible != 0 && encodedBreaks.matches(b)&eligible != 0
+	const esc = 1<<'%' | 1<<'1'
+	if m == nil || m[0]&esc == esc && maskLetter(m, 'b') {
+		eligible |= lineEscape
+	}
+	if eligible == 0 {
+		return 0
+	}
+	return encodedBreaks.matches(b) & eligible
 }
 
 // encodedCRLFScalarProof detects multi-encoded CRLF header/HTML splitting,
@@ -278,11 +292,14 @@ func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scala
 		len(dec) > 0 && (dm == nil || dm[0]&lookup == lookup) && containsFoldSlice(dec, "${logback:") {
 		return scalarProof{ClassCRLF, "logback_lookup"}
 	}
-	const esc = 1<<'%' | 1<<'1'
-	decodedEscape := len(dec) > 0 && (dm == nil || dm[0]&esc == esc && maskLetter(dm, 'b')) && containsFoldSlice(dec, "%1b")
-	if decodedEscape || (rm == nil || rm[0]&esc == esc && maskLetter(rm, 'b')) && containsFoldSlice(raw, "%1b") {
+	rawFacts := encodedLineFacts(raw, rm)
+	var decFacts uint64
+	if len(dec) != 0 {
+		decFacts = encodedLineFacts(dec, dm)
+	}
+	if (rawFacts|decFacts)&lineEscape != 0 {
 		src := raw
-		if decodedEscape {
+		if decFacts&lineEscape != 0 {
 			src = dec
 		}
 		if nonSGRTerminalEscape(src) {
@@ -300,7 +317,7 @@ func encodedCRLFTracks(raw, dec []byte, isJSONStr bool, rm, dm *[4]uint64) scala
 	}
 	hasRawBreak := isJSONStr && (rm != nil && rm[0]&(1<<'\r'|1<<'\n') != 0 ||
 		rm == nil && (findByte(raw, '\r') >= 0 || findByte(raw, '\n') >= 0))
-	if !hasRawBreak && !hasEncodedNewlineToken(raw, rm) && (len(dec) == 0 || !hasEncodedNewlineToken(dec, dm)) {
+	if !hasRawBreak && (rawFacts|decFacts)&(linePercent|lineSlash) == 0 {
 		return scalarProof{}
 	}
 	view := raw

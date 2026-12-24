@@ -2,11 +2,15 @@ package secvec
 
 // Only accept one transition between two complete productions. In
 // particular a final word, a path or a naked status label is not a pipe.
-func linkedCommand(b []byte) bool {
+func linkedCommandMasked(b []byte, m *[4]uint64) bool {
 	if len(b) < 6 || len(b) > 512 {
 		return false
 	}
-	op, args := programWord(b)
+	// The whole field is the first word if its track contains no gap.
+	op, args := b, b[len(b):]
+	if m[0]&(1<<' '|1<<'\t') != 0 {
+		op, args = programWord(b)
+	}
 	if len(op) == 0 {
 		return false
 	}
@@ -41,11 +45,14 @@ func linkedCommand(b []byte) bool {
 		delay, end, ok := takeOperand(body, ';')
 		return ok && string(kw) == "do" && delayOperation(trimScalar(delay)) && string(trimScalar(end)) == "done"
 	}
-	if redirectedCommand(b) {
+	if maskHas(m, '>') && redirectedCommand(b) {
 		return true
 	}
-	if findByte(op, '^') >= 0 {
+	if maskHas(m, '^') && findByte(op, '^') >= 0 {
 		return nativeEscapedLaunch(op, args)
+	}
+	if !maskHas(m, '|') {
+		return false
 	}
 	src, dst, ok := takeOperand(b, '|')
 	if !ok {

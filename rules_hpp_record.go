@@ -148,14 +148,16 @@ const (
 	hppDoubleAmp
 )
 
-var hppRecordTokens = newMiniMaskAC([]miniMaskACPat{
+var hppRecordPatterns = []miniMaskACPat{
 	{hppOverlong, "%c0%af"}, {hppOverlong, "%e0%80%af"}, {hppOverlong, "%f0%80%80%af"},
 	{hppOverlong, "%c0%ae"}, {hppOverlong, "%u0027"}, {hppOverlong, "%u0022"},
 	{hppOverlong, "%u002f"}, {hppOverlong, "%u003c"}, {hppOverlong, "%u005c"},
 	{hppAmp, "&"}, {hppSemi, ";"}, {hppComma, ","}, {hppComma, "%2c"}, {hppEq, "="},
 	{hppBreak, "\n"}, {hppBreak, "\r"}, {hppBreak, "<"},
 	{hppEscAmp, "%26"}, {hppDoubleAmp, "%2526"},
-})
+}
+
+var hppRecordTokens = newLiteralSet(hppRecordPatterns)
 
 func overlongOrUEscapeProof(raw []byte) bool {
 	return len(raw) >= 6 && findByte(raw, '%') >= 0 && hppRecordTokens.matches(raw)&(1<<hppOverlong) != 0
@@ -312,7 +314,7 @@ func hppListWithFacts(s []byte, isOuter bool, facts uint64, allowEscape bool) sc
 	}
 	var u1buf, u2buf [1024]byte
 	u1 := urlUnquoteLoose(s, true, u1buf[:0])
-	u2 := urlUnquoteLoose(u1, true, u2buf[:0])
+
 	if facts&(1<<hppEq) != 0 {
 		outerK, outerV, _ := takeOperand(s, '=')
 		if !sliceHasPrefixASCII(outerV, "http%3a") && !sliceHasPrefixASCII(outerV, "https%3a") &&
@@ -320,7 +322,10 @@ func hppListWithFacts(s []byte, isOuter bool, facts uint64, allowEscape bool) sc
 			for pass := 0; pass < 2; pass++ {
 				cand := u1
 				if pass == 1 {
-					cand = u2
+					if findByte(u1, '%') < 0 && findByte(u1, '+') < 0 {
+						break
+					}
+					cand = urlUnquoteLoose(u1, true, u2buf[:0])
 				}
 				trimmed := trimScalar(cand)
 				child := hppRecordTokens.matches(trimmed)
@@ -416,8 +421,66 @@ func hppAssignmentListCore(s []byte, isOuter bool, facts uint64) scalarProof {
 	return hppAmpersandList(s, isOuter, facts)
 }
 
+func hppOverrideKey(k []byte) bool {
+	return eqFoldASCII(k, "_method") || eqFoldASCII(k, "http_method") || eqFoldASCII(k, "x-http-method-override")
+}
+
+func hppCommaKey(k []byte) bool {
+	return eqFoldASCII(k, "role") || eqFoldASCII(k, "roles") || eqFoldASCII(k, "user_role") || eqFoldASCII(k, "access_level")
+}
+
+type hppPairBounds struct {
+	pos, eq, end         int
+	keyFlags, valueFlags uint16
+}
+
 func hppAmpersandList(s []byte, isOuter bool, facts uint64) scalarProof {
-	// 3. '&'-separated assignment list (2..32 pairs) using integer arena offsets (0 pointer escapes)
+	// Without encoded separators, authority lists or method overrides,
+	// every remaining proof needs a repeated base or a structured key.
+	// For distinct plain names, stop before copying or decoding values.
+	// A collision in the one-bit key signature only requests the full
+	// resolver. It never supplies evidence or merges two keys.
+	var fields [32]hppPairBounds
+	var names [4]uint64
+	resolve := facts&(1<<hppEscAmp|1<<hppDoubleAmp) != 0
+	nPairs := 0
+	pos := 0
+	for pos < len(s) {
+		// A key stops at either delimiter. A value owns any subsequent '='.
+		// Reuse escape flags from delimiting each span for both decode layers.
+		eq, keyFlags := queryKeySpan.Scan(s[pos:])
+		if eq <= 0 || eq > 48 || pos+eq >= len(s) || s[pos+eq] != '=' || nPairs >= len(fields) {
+			return scalarProof{}
+		}
+		valueAt := pos + eq + 1
+		size, valueFlags := querySpan.Scan(s[valueAt:])
+		segEnd := valueAt + size
+		hasNext := segEnd < len(s)
+		if !resolve {
+			k := s[pos : pos+eq]
+			tag := byte(len(k)*23) + k[0]*7 + k[len(k)-1]
+			bit := uint64(1) << (tag & 63)
+			seen := &names[tag>>6]
+			resolve = *seen&bit != 0 || !isHPPIdent(k) || hppOverrideKey(k) || (facts&(1<<hppComma) != 0 && hppCommaKey(k))
+			*seen |= bit
+		}
+		fields[nPairs] = hppPairBounds{pos, valueAt - 1, segEnd, keyFlags, valueFlags}
+		nPairs++
+		if !hasNext {
+			break
+		}
+		pos = segEnd + 1
+		if pos == len(s) {
+			return scalarProof{}
+		}
+	}
+	if nPairs < 2 || !resolve {
+		return scalarProof{}
+	}
+	return hppResolvePairs(s, isOuter, facts, fields[:nPairs])
+}
+
+func hppResolvePairs(s []byte, isOuter bool, facts uint64, fields []hppPairBounds) scalarProof {
 	type span struct{ a, b int }
 	type kvPair struct {
 		rawK, rawV        span
@@ -428,23 +491,12 @@ func hppAmpersandList(s []byte, isOuter bool, facts uint64) scalarProof {
 	arenaUsed := copy(decArena[:], s)
 	sView := decArena[:arenaUsed]
 
-	nPairs := 0
-	pos := 0
-	for pos < len(sView) {
-		// A key stops at either delimiter. A value owns any subsequent '='.
-		// Reuse escape flags from delimiting each span for both decode layers.
+	nPairs := len(fields)
+	for idx, field := range fields {
 		const escapes = uint16(segmentPercent | segmentPlus)
-		eq, keyFlags := queryKeySpan.Scan(sView[pos:])
-		if eq <= 0 || eq > 48 || pos+eq >= len(sView) || sView[pos+eq] != '=' || nPairs >= len(pairs) {
-			return scalarProof{}
-		}
-		valueAt := pos + eq + 1
-		size, valueFlags := querySpan.Scan(sView[valueAt:])
-		segEnd := valueAt + size
-		hasNext := segEnd < len(sView)
-		rkSpan := span{pos, pos + eq}
-		rvSpan := span{valueAt, segEnd}
-
+		keyFlags, valueFlags := field.keyFlags, field.valueFlags
+		rkSpan := span{field.pos, field.eq}
+		rvSpan := span{field.eq + 1, field.end}
 		ukDecSpan := rkSpan
 		if keyFlags&escapes != 0 {
 			if arenaUsed+(rkSpan.b-rkSpan.a) <= len(decArena) {
@@ -475,18 +527,7 @@ func hppAmpersandList(s []byte, isOuter bool, facts uint64) scalarProof {
 			}
 		}
 
-		pairs[nPairs] = kvPair{rawK: rkSpan, rawV: rvSpan, uk: ukSpan, ukDec: ukDecSpan, uv: uvSpan, u2: u2Span}
-		nPairs++
-		if !hasNext {
-			break
-		}
-		pos = segEnd + 1
-		if pos == len(sView) {
-			return scalarProof{}
-		}
-	}
-	if nPairs < 2 {
-		return scalarProof{}
+		pairs[idx] = kvPair{rawK: rkSpan, rawV: rvSpan, uk: ukSpan, ukDec: ukDecSpan, uv: uvSpan, u2: u2Span}
 	}
 
 	var parents [32]struct {
@@ -536,7 +577,7 @@ func hppAmpersandList(s []byte, isOuter bool, facts uint64) scalarProof {
 		uv := decArena[p.uv.a:p.uv.b]
 		u2 := decArena[p.u2.a:p.u2.b]
 
-		if (eqFoldASCII(rawK, "_method") || eqFoldASCII(rawK, "http_method") || eqFoldASCII(rawK, "x-http-method-override")) &&
+		if hppOverrideKey(rawK) &&
 			(eqFoldASCII(rawV, "delete") || eqFoldASCII(rawV, "put") || eqFoldASCII(rawV, "patch")) {
 			hasOverrideVerb = true
 		}
@@ -577,7 +618,7 @@ func hppAmpersandList(s []byte, isOuter bool, facts uint64) scalarProof {
 		}
 
 		if cidx := findByte(uv, ','); cidx > 0 && findByte(uv[cidx+1:], ',') < 0 &&
-			(eqFoldASCII(uk, "role") || eqFoldASCII(uk, "roles") || eqFoldASCII(uk, "user_role") || eqFoldASCII(uk, "access_level")) {
+			hppCommaKey(uk) {
 			if hppAuthorityConflict(uk, uv[:cidx], uv[cidx+1:]) {
 				return scalarProof{ClassHPP, "hpp_comma_role"}
 			}
@@ -1360,7 +1401,11 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 }
 
 func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
-	if m == nil || maskHas(m, '.') && maskLetter(m, 'j') && maskLetter(m, 'y') {
+	return hppScalarTokens(fieldName, val, m, unknownScalarFacts)
+}
+
+func hppScalarTokens(fieldName, val []byte, m *[4]uint64, facts scalarFacts) scalarProof {
+	if (m == nil || maskHas(m, '.') && maskLetter(m, 'j') && maskLetter(m, 'y') && maskLetter(m, 'e')) && facts.has(sfJWT) {
 		if p := jwtScalarTamperProof(val, fieldName); p.family != "" {
 			return p
 		}
@@ -1370,7 +1415,13 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 	// can also carry a comma through a single URL decode.
 	if m == nil || percent && maskHas(m, '2') && maskHas(m, '6') ||
 		maskHas(m, '=') && (m[0]&(1<<'&'|1<<';'|1<<',') != 0 || percent && maskHas(m, '2') && maskLetter(m, 'c')) {
-		if p := hppAssignmentListProof(val, false); p.family != "" {
+		var p scalarProof
+		if facts == unknownScalarFacts {
+			p = hppAssignmentListProof(val, false)
+		} else {
+			p = hppListWithFacts(val, false, uint64(facts), true)
+		}
+		if p.family != "" {
 			return p
 		}
 	}
@@ -1385,7 +1436,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if percent && len(val) <= maxProofBytes && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasToken(val, "%0a") {
+	if percent && len(val) <= maxProofBytes && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && facts.has(sfLF) && hasToken(val, "%0a") {
 		cand := val
 		if eq := findByte(val[:min(len(val), 16)], '='); eq > 0 && findByte(val[:eq], '%') < 0 {
 			cand = val[eq+1:]
@@ -1404,7 +1455,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return scalarProof{ClassAuthTamper, "path_normalization_bypass"}
 		}
 	}
-	if (m == nil || maskHas(m, ':') && maskHas(m, ';')) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
+	if (m == nil || maskHas(m, ':') && maskHas(m, ';') && uploadDisposition.possible(m)) && facts.has(sfDisposition) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
 		if p := multipartDuplicateAuthorityProof(val); p.family != "" {
 			return p
 		}
@@ -1582,6 +1633,12 @@ func checkSmuggledLineCandidate(ln, afterLine []byte) bool {
 
 func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 	if len(bs) < 12 || len(bs) > maxProofBytes {
+		return scalarProof{}
+	}
+	// Only a header name, pseudo-header or method can start this production.
+	switch asciiLowerLUT[bs[0]] {
+	case ':', 't', 'h', 'x', 's', 'c', 'p', 'd', 'g', 'u':
+	default:
 		return scalarProof{}
 	}
 	// 1. Transfer-Encoding single-line obfuscation or inline CL

@@ -2,7 +2,7 @@ package morpheme
 
 // A bound operand belongs to this exact operator, including when the
 // expression has outlived the retained prefix of atom and relation records.
-func (op *exprStackNode) binding(rhs exprStackNode) Binding {
+func (op *exprStackNode) binding(rhs *exprStackNode) Binding {
 	return Binding{Edge: op.edge.kind, EdgeStart: op.edge.start, EdgeGap: op.edge.gap,
 		EdgeAfterPhrase: op.edge.afterPhrase, QualifiedEdge: op.edge.qualified, Numeric: rhs.numericRelation, ProjectionComparison: rhs.projectionComparison,
 		OperatorStart: op.rawStart, OperatorEnd: op.rawEnd, OperatorGap: op.before, OperandGap: rhs.before,
@@ -122,7 +122,7 @@ func (w *Workspace) reduceRelativeSegment(idx int, a Atom) bool {
 	}
 	w.recordComposite(idx, CompositeAtom{Kind: CompPathSequence, Frag: FragCompleteExpression, Flags: flags,
 		Op: a.Op, FieldID: a.FieldID, View: a.View, RawStart: at, RawEnd: a.RawEnd, RightRole: RolePathSlash})
-	w.pushStackNode(idx, exprStackNode{itemKind: stkOperand, compKind: CompPathSequence, roles: RolePathSlash,
+	w.pushStackNode(idx, &exprStackNode{itemKind: stkOperand, compKind: CompPathSequence, roles: RolePathSlash,
 		val: AbstractValue{Kind: absSymbol, View: a.View, FieldID: a.FieldID, ScopeID: a.ScopeID}, fieldID: a.FieldID,
 		scopeID: a.ScopeID, rawStart: at, rawEnd: a.RawEnd, decoded: a.View != ViewRaw, inFence: ln.lexer.inFenceRegion})
 	return true
