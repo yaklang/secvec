@@ -187,6 +187,7 @@ type httpRegionBudget struct {
 	members                             memberObservation
 	indexReplacement                    int
 	memberReplacement                   int
+	descriptorWitness                   int
 	memberDecoded, memberVisual         bool
 	declaredCT                          string
 	rpc                                 rpcFormat
@@ -2606,6 +2607,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	var members memberReader
 	var scalarNames scalarMemberNames
 	var bindings jsonMemberBindings
+	var descriptor messageDescriptor
 	var keys int
 	plainKeys := true
 	bindScalars := strict && pb.views != nil && outer.container == httpOpaque && !outer.conflict && !outer.broken &&
@@ -2757,6 +2759,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					bindMembers = depth+1 < len(members.stack) && !grammar.bad
 					if bindMembers {
 						members.open(depth, c)
+						descriptor.open(depth, c)
 					}
 				}
 				*scope = jsonScope{delimiter: c, offset: i, typeStart: len(pb.jsonTypes)}
@@ -2801,6 +2804,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				grammar.close(c)
 				if bindMembers && !grammar.bad && depth > 0 {
 					members.closeAt(depth, b)
+					descriptor.close(depth)
 				}
 				if history.active {
 					history.close(depth, pb)
@@ -2906,6 +2910,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 					plainKeys = plainKeys && !grammar.keyEscape && quotedToken
 					if bindMembers && !grammar.bad && !incomplete && depth > 0 && quotedToken && i >= len(strBytes)+2 {
 						members.keyAt(depth, strBytes, i-len(strBytes)-1)
+						descriptor.name(depth, strBytes)
 						scalarNames.key(strBytes, grammar.keyEscape, len(pb.slots))
 					}
 					if r := pb.regions; r.timingHost != nil {
@@ -3079,6 +3084,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 						bindMembers = len(pb.slots) == slot+1 && quotedToken && i >= len(strBytes)+2
 						if bindMembers {
 							members.valueAt(depth, b, i-len(strBytes)-2, i, true, slot)
+							descriptor.scalar(depth, descriptorValue{text: strBytes, quoted: true}, slot+1)
 						}
 					}
 					pb.current.observed = 0
@@ -3134,6 +3140,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 				// certifying a homogeneous data filter.
 				if bindMembers && c == 'n' {
 					members.search.phase = searchInvalid
+					descriptor.scalar(depth, descriptorValue{}, 0)
 				}
 				if history.active {
 					history.member(depth, pendingKey, c, litBytes, len(pb.slots))
@@ -3168,6 +3175,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 							bindMembers = len(pb.slots) == slot+1 && i > start
 							if bindMembers {
 								members.valueAt(depth, b, start, i, false, slot)
+								descriptor.scalar(depth, grammar.descriptorNumber(c), slot+1)
 							}
 						}
 						pb.current.businessScalar = 0
@@ -3217,6 +3225,9 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 	// scalar object requires one visible value for every member.
 	if completeMembers && extensions == 0 && records == jsonSingle && outer.container == httpOpaque && pb.regions.jsonRoot {
 		pb.regions.flatObject = plainKeys && maxDepth == 1 && keys > 0 && keys == len(pb.slots)-slotStart
+		if j := descriptor.conflict(); plainKeys && j > slotStart && j <= len(pb.slots) {
+			pb.regions.descriptorWitness = j
+		}
 	}
 	if completeMembers && members.proof.family != "" && members.slot >= slotStart && members.slot < len(pb.slots) &&
 		pb.regions.members.proof.family == "" {

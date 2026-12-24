@@ -69,6 +69,7 @@ func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.
 				return false
 			}
 			if writes != nil {
+				writes.message.open(depth, open[depth])
 				writes.key = nil // a container cannot bind a scalar
 			}
 			g.value(open[depth])
@@ -77,6 +78,9 @@ func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.
 		case morpheme.AtomBracketClose:
 			if depth == 0 || pending {
 				return false
+			}
+			if writes != nil {
+				writes.message.close(depth)
 			}
 			depth--
 			if settings != nil && !settings.close(depth) {
@@ -116,10 +120,19 @@ func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.
 				if g.state.WantsKey() {
 					writes.key = word
 					writes.escaped = a.Flags&morpheme.AtomFlagContainsEscape != 0
+					name, n := word.ScalarBytes()
+					if writes.escaped {
+						writes.message.invalid = true
+					}
+					writes.message.name(depth, name[:n])
 					g.key()
 				} else {
 					value, n := word.ScalarBytes()
 					writes.bind(scope[depth-1], a, value[:n])
+					if a.Flags&morpheme.AtomFlagContainsEscape != 0 {
+						n = 0
+					}
+					writes.message.scalar(depth, descriptorValue{text: value[:n], quoted: true}, i+1)
 					g.value('v')
 				}
 			} else if g.state.WantsKey() {
@@ -164,7 +177,7 @@ func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.
 			}
 		default:
 			if writes != nil {
-				if depth == 0 || !writes.primitive(w, scope[depth-1], a) {
+				if depth == 0 || !writes.primitive(w, scope[depth-1], a, depth, i+1) {
 					return false
 				}
 			} else if body {
@@ -190,6 +203,7 @@ func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.
 // delimiters for a quoted value in the enclosing field.
 type recordWrites struct {
 	table    morpheme.MemberTable
+	message  messageDescriptor
 	key      *morpheme.SymbolicString
 	escaped  bool
 	conflict islandDecision
@@ -218,15 +232,17 @@ func (r *recordWrites) bind(scope int, a morpheme.Atom, value []byte) {
 	}
 }
 
-func (r *recordWrites) primitive(w *morpheme.Workspace, scope int, a morpheme.Atom) bool {
+func (r *recordWrites) primitive(w *morpheme.Workspace, scope int, a morpheme.Atom, depth, ordinal int) bool {
 	switch {
 	case a.Roles&morpheme.RoleNumericValue != 0:
 		key, n := a.DecimalIdentity()
 		if n == 0 {
 			return false
 		}
+		r.message.scalar(depth, descriptorValue{integer: a.Kind == morpheme.AtomInteger || a.Kind == morpheme.AtomSignedNumberCandidate, n: a.IntVal}, ordinal)
 		a.Kind = morpheme.AtomInteger // one identity domain for exact decimals
 		r.bind(scope, a, key[:n])
+		return true
 	case w.IdentifierIs(a, "true"):
 		a.Kind = morpheme.AtomKeywordCandidate
 		r.bind(scope, a, []byte("true"))
@@ -238,6 +254,7 @@ func (r *recordWrites) primitive(w *morpheme.Workspace, scope int, a morpheme.At
 	default:
 		return false
 	}
+	r.message.scalar(depth, descriptorValue{}, ordinal)
 	return true
 }
 
@@ -249,6 +266,10 @@ func recordConflict(w *morpheme.Workspace) islandDecision {
 	var writes recordWrites
 	if !walkRecord(w, atoms, bounds, words, nil, false, &writes) {
 		return islandDecision{}
+	}
+	if j := writes.message.conflict(); !writes.conflict.recover && j > 0 {
+		a := atoms[j-1]
+		return islandDecision{family: ClassHTTPSmuggling, start: a.RawStart, end: a.RawEnd, decoded: a.View != morpheme.ViewRaw, contextual: true, recover: true}
 	}
 	return writes.conflict
 }

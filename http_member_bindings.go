@@ -47,6 +47,17 @@ type jsonDecimal struct {
 	negative, exhausted bool
 }
 
+func (g *jsonGrammar) descriptorNumber(first byte) descriptorValue {
+	if !jsonDigit(first) && first != '-' || g.realNumber || g.decimal.exhausted || g.decimal.coefficient > math.MaxInt64 {
+		return descriptorValue{}
+	}
+	n := int64(g.decimal.coefficient)
+	if g.decimal.negative {
+		n = -n
+	}
+	return descriptorValue{integer: true, n: n}
+}
+
 func (n *jsonDecimal) digit(c byte) {
 	d := uint64(c - '0')
 	if n.coefficient > (math.MaxUint64-d)/10 {

@@ -745,9 +745,9 @@ func (w *HTTPRegionWorkspace) observeScalarTransfer(index int, m *httpFieldMeta,
 	}
 }
 
-// Commit an address conflict only after the complete collection has
-// passed admission. The replacement value owns the explanation. Never
-// extend a byte range over the intervening fields or create a chain.
+// Commit a structural conflict only after the complete collection has
+// passed admission. Existing parameter and member evidence has priority.
+// Each explanation belongs to one scalar, never a range across fields.
 func (w *HTTPRegionWorkspace) observeBindingConflict(b *httpParamBatch) {
 	c := &w.context
 	i := w.budget.indexReplacement - 1
@@ -756,13 +756,17 @@ func (w *HTTPRegionWorkspace) observeBindingConflict(b *httpParamBatch) {
 		i = w.budget.memberReplacement - 1
 		family, decoded = ClassJSONParser, w.budget.memberDecoded
 	}
+	if i < 0 {
+		i = w.budget.descriptorWitness - 1
+		family, decoded = ClassHTTPSmuggling, false
+	}
 	if uint(i) >= uint(len(w.views.fields)) || !c.screen || c.evidence.Kind != 0 || c.islandAlert.Source != "" || c.securityReport.active || c.telemetry.active || b.stats.Incomplete || w.budget.fold.original != nil {
 		return
 	}
 	f, m := b.slots[i], &w.views.fields[i]
 	if !m.semanticValue() || m.island.label != 0 ||
 		family == ClassHPP && f.loc != LocQuery && (f.loc != LocBody || m.container != httpForm) ||
-		family == ClassJSONParser && (f.loc != LocBody || m.container != httpJSON) {
+		family != ClassHPP && (f.loc != LocBody || m.container != httpJSON) {
 		return
 	}
 	m.keepIsland(islandDecision{family: family, end: uint32(len(f.value)), contextual: true, decoded: decoded, visual: family == ClassJSONParser && w.budget.memberVisual})
