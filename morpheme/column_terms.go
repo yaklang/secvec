@@ -203,7 +203,11 @@ func (c Column) QuotedPattern(close byte) (PatternTerm, bool) {
 // directory and a final extension. A second root, ambiguous dot
 // segments, a line break or any unconsumed suffix invalidates it.
 func (r FieldLayout) AbsoluteFile(start int) bool {
-	if !r.Is(start, "/") {
+	return r.rootedFile(start, "/")
+}
+
+func (r FieldLayout) rootedFile(start int, separator string) bool {
+	if !r.Is(start, separator) {
 		return false
 	}
 	i := start + 1
@@ -211,7 +215,7 @@ func (r FieldLayout) AbsoluteFile(start int) bool {
 		if r.Is(i+1, ".") {
 			return i > start+1 && i+3 == r.Len() && r.Joined(i+2) && r.Word(i+2)
 		}
-		if !r.Is(i+1, "/") {
+		if !r.Is(i+1, separator) {
 			return false
 		}
 		i += 2

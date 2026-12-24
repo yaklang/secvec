@@ -57,3 +57,20 @@ func TestCompleteRelativePath(t *testing.T) {
 		t.Fatal("bridged two fields")
 	}
 }
+
+func TestNetworkFileTerms(t *testing.T) {
+	w := NewWorkspace()
+	for i, value := range []string{
+		`\\docs\team\report.txt`, `\\docs.example.test\team\reports\draft.txt`, `\\192.0.2.4\shared\file.bin`,
+		`\\docs\report.txt`, `\\docs \team\report.txt`, `\\docs\team\report.txt `, `\\docs\team\report.txt:abc`, `\docs\team\report.txt`, `\\docs\team/other\report.txt`, `\\docs\team\report..`, `\\docs\team\\draft.txt`,
+	} {
+		w.Reset(DefaultConfig())
+		w.ObserveLayout()
+		w.FeedChunk([]byte(value))
+		w.Finish()
+		r := w.CompleteLayout()
+		if r.NetworkFile() != (i < 3) {
+			t.Errorf("entry %d terms=%d", i, r.Len())
+		}
+	}
+}

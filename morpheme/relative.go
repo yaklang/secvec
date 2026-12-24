@@ -95,3 +95,25 @@ func (w *Workspace) CompleteRelativePath() (RelativePath, bool) {
 	path.RawStart, path.RawEnd = a[0].RawStart, a[len(a)-1].RawEnd
 	return path, true
 }
+
+// NetworkFile requires a complete double-rooted name, an authority,
+// at least one directory and a file extension. No qualification may
+// span whitespace. The extension remains a term in its original view.
+func (r FieldLayout) NetworkFile() bool {
+	if !r.Tight() || r.Len() < 9 || !r.Is(0, "\\") || !r.Is(1, "\\") || !r.Joined(1) || !r.Joined(2) {
+		return false
+	}
+	i := 3
+	if r.atoms[2].Flags&AtomFlagOctetTuple == 0 {
+		if !r.Word(2) {
+			return false
+		}
+		for r.Is(i, ".") || r.Is(i, "-") {
+			if !r.Joined(i) || !r.Joined(i+1) || !r.Word(i+1) {
+				return false
+			}
+			i += 2
+		}
+	}
+	return r.Joined(i) && r.rootedFile(i, "\\")
+}
