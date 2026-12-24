@@ -10,16 +10,53 @@ func (m *docContextModule) scalarArrays(b *ragel.Builder) {
 	f := b.Flag("scalar_array")
 	m.spec.flags.scalarArray = f
 	id := b.RegisterTrackState("scalar_array", false, func() ragel.TrackState { return &scalarArrayState{flag: f} })
+	// Require the complete top-level "a:<0..128>:{" header in the SOI trie so
+	// ordinary key-value tags like "a:1" or "a:0,b:1" never yield out of C99.
+	var prefixes [129]string
+	for i := 0; i <= 128; i++ {
+		var num [3]byte
+		w := len(num)
+		v := i
+		for {
+			w--
+			num[w] = '0' + byte(v%10)
+			v /= 10
+			if v == 0 {
+				break
+			}
+		}
+		prefixes[i] = "a:" + string(num[w:]) + ":{"
+	}
 	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) {
 		buf, z := c.TrackBytes(), c.MatchEnd()
-		if z < 3 || z > len(buf) || len(buf) > 4096 {
+		if z < 5 || z > len(buf) || len(buf) > 4096 {
+			return
+		}
+		count := 0
+		for i := 2; i < z-2; i++ {
+			count = count*10 + int(buf[i]-'0')
+		}
+		var probe scalarArrayState
+		probe.left[0] = count * 2
+		probe.depth = 1
+		probe.phase = 'v'
+		for i := z; i < len(buf); i++ {
+			if !probe.step(buf[i]) {
+				return
+			}
+		}
+		if c.Track() != ragel.TrackDecoded {
+			if probe.phase == '!' {
+				c.SetFlag(f)
+			}
 			return
 		}
 		c.EnterSubMachine(id)
 		s := c.TrackState(id).(*scalarArrayState)
-		s.number = int(buf[z-1] - '0')
-		s.digits = 1
-	}, "a:0", "a:1", "a:2", "a:3", "a:4", "a:5", "a:6", "a:7", "a:8", "a:9")
+		s.left[0] = count * 2
+		s.depth = 1
+		s.phase = 'v'
+	}, prefixes[:]...)
 }
 
 type scalarArrayState struct {

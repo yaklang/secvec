@@ -12,7 +12,7 @@ func (m *docContextModule) computedOutput(b *ragel.Builder) {
 	id := b.RegisterTrackState("computed_output", false, func() ragel.TrackState {
 		return &computedOutput{flag: f}
 	})
-	b.OnMatch(ragel.Alt(b.Lit("(\x60echo"), b.Lit("(\x60printf")), func(c *ragel.ActionCtx) {
+	b.OnMatch(b.GuardFlagClear(f, b.GuardNotInFence(b.GuardPrevInSet(cbAlphaMask, b.GuardNextInSet(cbSpaceTabMask, ragel.Alt(b.Lit("(\x60echo"), b.Lit("(\x60printf")))))), func(c *ragel.ActionCtx) {
 		if isASCIIAlphaByte(c.PrevByte()) && !c.InCodeFence() {
 			c.EnterSubMachine(id)
 		}

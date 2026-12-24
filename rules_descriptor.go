@@ -13,19 +13,23 @@ import "github.com/yaklang/minirehs/ragel"
 func (m *docContextModule) descriptorLiterals(b *ragel.Builder) {
 	f := b.Flag("descriptor_literal")
 	m.spec.flags.descriptorLiteral = f
-	id := b.RegisterTrackState("descriptor_literal", false, func() ragel.TrackState {
-		return &descriptorLiteral{flag: f}
-	})
+	// First decoded length byte must be in [2..63], so \\ (92) and \x40..\xff
+	// can never match and stay completely inside C99 Batch8.
 	b.OnPrefixTrack(ragel.PrefixSOI, ragel.TrackMaskRaw, false, func(c *ragel.ActionCtx) {
 		v := c.TrackBytes()
-		if len(v) >= 12 && len(v) <= 512 && v[len(v)-2] == '\\' && v[len(v)-1] == 'n' {
-			c.EnterSubMachine(id)
-			s := c.TrackState(id).(*descriptorLiteral)
-			if !s.Step(c, v[1]) {
-				c.ParkSubMachine(id)
+		if len(v) < 12 || len(v) > 512 || v[len(v)-2] != '\\' || v[len(v)-1] != 'n' {
+			return
+		}
+		s := descriptorLiteral{escape: 1}
+		for i := 1; i < len(v); i++ {
+			if s.phase == descriptorDone || !s.unescape(v[i]) {
+				return
 			}
 		}
-	}, `\x`, `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"`, `\\`)
+		if s.phase == descriptorDone && s.escape == 0 {
+			c.SetFlag(f)
+		}
+	}, `\x0`, `\x1`, `\x2`, `\x3`, `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"`)
 }
 
 type descriptorLiteral struct {
@@ -66,25 +70,6 @@ const (
 	descriptorMapValue
 	descriptorMapNext
 )
-
-func (s *descriptorLiteral) Reset() {
-	*s = descriptorLiteral{flag: s.flag, escape: 1}
-}
-
-func (s *descriptorLiteral) Step(_ *ragel.ActionCtx, c byte) bool {
-	if s.phase != descriptorDone && s.unescape(c) {
-		return true
-	}
-	s.phase = descriptorInvalid
-	clear(s.name[:])
-	return false
-}
-func (s *descriptorLiteral) OnEOF(c *ragel.ActionCtx) {
-	clear(s.name[:])
-	if s.phase == descriptorDone && s.escape == 0 && c.Track() == ragel.TrackRaw {
-		c.SetFlag(s.flag)
-	}
-}
 
 func (s *descriptorLiteral) unescape(c byte) bool {
 	switch s.escape {

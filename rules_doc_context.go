@@ -378,10 +378,19 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	b.TrimSuffixFlag(true, f.trailingAmpID, "&id")
 	b.ExactTrimFlag(true, f.exactBareIDCmd, "id|", "id;", "\\nid")
 
-	// 2. Detect header names immediately after a decoded line break.
-	b.OnLinePrefixAfterBreakTrack(ragel.TrackMaskDecoded, true, func(ctx *ragel.ActionCtx) {
-		ctx.SetFlag(f.crlfSynthHeader)
-	}, "location:", "refresh:", "server:", "status:")
+	// 2. Detect header names immediately after a decoded line break in pure C99.
+	fixedHeader := b.DefineParallelDFA("crlf_fixed_hdr_dfa", false, func(d *ragel.ParallelDFABuilder) {
+		d.OnByte(d.Start(), ':', ragel.DeadDFAState, ragel.EffectSetFlag(f.crlfSynthHeader))
+	})
+	if line, ok := any(b).(interface {
+		LinePrefixAfterBreakEnterDFA(ragel.TrackMask, bool, ragel.DFAID, ...string)
+	}); ok {
+		line.LinePrefixAfterBreakEnterDFA(ragel.TrackMaskDecoded, true, fixedHeader, "location", "refresh", "server", "status")
+	} else {
+		b.OnLinePrefixAfterBreakTrack(ragel.TrackMaskDecoded, true, func(ctx *ragel.ActionCtx) {
+			ctx.SetFlag(f.crlfSynthHeader)
+		}, "location:", "refresh:", "server:", "status:")
+	}
 
 	// The prefix trie consumed the first ASCII letter. Count that byte
 	// toward the 4..29 byte limit. A line break always retires this
@@ -422,7 +431,7 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 	}
 
 	// 3. XML <ns:script ...> bounded window (evaluated lazily at OnEOF via docXMLScriptSinkAC)
-	b.OnMatch(b.LitI(":script"), func(ctx *ragel.ActionCtx) {
+	b.OnMatch(b.GuardFlagClear(f.xmlNsScriptSink, b.GuardPrevInSet(cbXMLNsMask, b.LitI(":script"))), func(ctx *ragel.ActionCtx) {
 		if ctx.HasFlag(f.xmlNsScriptSink) {
 			return
 		}
@@ -462,11 +471,36 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 		}
 	})
 
-	// 4. Causal {{ ... }} & fuzztag checks (evaluated lazily from firstBraceOff at OnEOF via docFuzztagAC)
-	b.OnMatch(b.Lit("{{"), func(ctx *ragel.ActionCtx) {
-		ctx.SetFlag(f.doubleBraceOpen)
-		if ctx.MatchStart() == 0 || (ctx.PrevByte() != '=' && ctx.PrevByte() != '$') {
-			ctx.SetFlag(f.nonPropDoubleBrace)
+	// 4. Causal {{ ... }} & fuzztag checks. Pure C99 sets doubleBraceOpen and
+	// nonPropDoubleBrace on every match; only the first "{{" per track yields.
+	firstBraceSeen := b.Flag("doc_first_brace_seen")
+	b.RuleFlag(f.doubleBraceOpen, b.Lit("{{"))
+	b.RuleFlag(f.nonPropDoubleBrace, b.GuardPrevNot('=', b.GuardPrevNot('$', b.Lit("{{"))))
+	b.OnMatch(b.GuardFlagClear(firstBraceSeen, b.Lit("{{")), func(ctx *ragel.ActionCtx) {
+		ctx.SetFlag(firstBraceSeen)
+		if ctx.Track() == ragel.TrackRaw && !ctx.InCodeFence() {
+			sub := ctx.TrackBytes()[ctx.MatchStart():]
+			inBrace := false
+			var st uint16
+			for k := 0; k < len(sub); k++ {
+				ch := sub[k]
+				if k > 0 {
+					if sub[k-1] == '{' && ch == '{' {
+						inBrace = true
+					} else if sub[k-1] == '}' && ch == '}' {
+						inBrace = false
+					}
+				}
+				var o0 uint64
+				st, o0, _ = docFuzztagAC.step(st, ch)
+				if o0 != 0 && inBrace {
+					ctx.SetFlag(f.fuzztagBadInside)
+				}
+			}
+			if inBrace {
+				ctx.SetFlag(f.unclosedDoubleBrace)
+			}
+			return
 		}
 		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
 		if !dc.hasDoubleBrace {
@@ -477,10 +511,11 @@ func (m *docContextModule) Register(b *ragel.Builder) {
 
 	// 5. Causal ../ benign relative path vs sensitive target / CJK24 windows (evaluated at OnEOF via docRelWinAC)
 	// Record every occurrence, including an unfenced occurrence after a
-	// fenced one. Only the relative-path windows stop when this track
-	// has already ruled out a benign reference.
+	// fenced one. Pure C99 marks SOI and disallowed preceding bytes invalid
+	// without yielding; only candidate relative-path windows yield to Go.
 	b.RuleFlag(f.hasDotDotSlash, b.Lit("../"))
-	b.OnMatch(b.GuardFlagClear(f.relPathInvalid, b.Lit("../")), func(ctx *ragel.ActionCtx) {
+	b.RuleFlag(f.relPathInvalid, b.GuardPrevBoundary(cbRelInvalidPrevMask, b.Lit("../")))
+	b.OnMatch(b.GuardFlagClear(f.relPathInvalid, b.GuardPrevInSet(cbRelValidOrChainPrevMask, b.Lit("../"))), func(ctx *ragel.ActionCtx) {
 		dc := ctx.TrackState(subs.docCtx).(*docContextTrackState)
 		mf, mt := ctx.MatchStart(), ctx.MatchEnd()
 		lead := mf
