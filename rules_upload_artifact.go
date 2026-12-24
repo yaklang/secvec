@@ -251,18 +251,21 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// Embedded Content-Disposition filename parameter injection (e.g. a.php"; filename="b.jpg)
-	for _, sep := range [...]string{`"; filename=`, `'; filename=`, `";filename=`, `';filename=`, "%22%3b%20filename%3d", "%22%3bfilename%3d"} {
-		if idx := seekToken(raw, sep); idx > 2 && findByte(raw[:idx], ' ') < 0 {
-			first := stripOuterQuotes(raw[:idx])
-			second := stripOuterQuotes(trimScalar(raw[idx+len(sep):]))
-			if d1 := findLastByte(first, '.'); d1 > 0 && isExecExt(first[d1+1:]) {
-				return scalarProof{ClassFileUpload, "double_filename_spoof"}
-			}
-			if d2 := findLastByte(second, '.'); d2 > 0 && isExecExt(second[d2+1:]) {
-				return scalarProof{ClassFileUpload, "double_filename_spoof"}
-			}
-			if hasToken(first, "../") || hasToken(first, `..\`) || hasToken(second, "../") || hasToken(second, `..\`) {
-				return scalarProof{ClassFileUpload, "double_filename_spoof"}
+	if maskLetter(m, 'f') && maskLetter(m, 'n') && maskLetter(m, 'm') &&
+		(maskHas(m, ';') && maskHas(m, '=') || percent && maskHas(m, '3') && maskLetter(m, 'b') && maskLetter(m, 'd')) {
+		for _, sep := range [...]string{`"; filename=`, `'; filename=`, `";filename=`, `';filename=`, "%22%3b%20filename%3d", "%22%3bfilename%3d"} {
+			if idx := seekToken(raw, sep); idx > 2 && findByte(raw[:idx], ' ') < 0 {
+				first := stripOuterQuotes(raw[:idx])
+				second := stripOuterQuotes(trimScalar(raw[idx+len(sep):]))
+				if d1 := findLastByte(first, '.'); d1 > 0 && isExecExt(first[d1+1:]) {
+					return scalarProof{ClassFileUpload, "double_filename_spoof"}
+				}
+				if d2 := findLastByte(second, '.'); d2 > 0 && isExecExt(second[d2+1:]) {
+					return scalarProof{ClassFileUpload, "double_filename_spoof"}
+				}
+				if hasToken(first, "../") || hasToken(first, `..\`) || hasToken(second, "../") || hasToken(second, `..\`) {
+					return scalarProof{ClassFileUpload, "double_filename_spoof"}
+				}
 			}
 		}
 	}
@@ -1154,6 +1157,19 @@ func uploadPartExcerptProof(raw []byte) scalarProof {
 		return inspectEmbeddedPartSnippet(raw)
 	}
 	return scalarProof{}
+}
+
+func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
+	if len(raw) < 16 || len(raw) > 2*maxProofBytes {
+		return scalarProof{}
+	}
+	if m != nil &&
+		!(maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') && maskLetter(m, 'e') && maskLetter(m, 'n')) &&
+		!uploadDisposition.possible(m) &&
+		!(maskHas(m, ':') && maskLetter(m, 'm') && maskLetter(m, 'p') && maskLetter(m, 't') && maskLetter(m, 'h')) {
+		return scalarProof{}
+	}
+	return uploadPartExcerptProof(raw)
 }
 
 func hasFoldedDispositionFilename(b []byte) bool {

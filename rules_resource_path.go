@@ -6,75 +6,135 @@ package secvec
 // HTTP/cloud control-plane excerpts, and MLflow/ECS/proxy SSRF vectors.
 // Zero "bytes" imports, zero imperative strings rescans, zero heap allocations.
 func resourcePathProof(b []byte) scalarProof {
+	return resourcePathProofMasked(b, nil)
+}
+
+func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
 	if len(b) < 3 || len(b) > maxProofBytes {
 		return scalarProof{}
 	}
-	if findByte(b, '\n') >= 0 || findByte(b, '\r') >= 0 {
+	if (m == nil || m[0]&(1<<'\n'|1<<'\r') != 0) && (findByte(b, '\n') >= 0 || findByte(b, '\r') >= 0) {
 		return resourceMultilineLogProof(b)
 	}
-	noSpace := findByte(b, ' ') < 0 && findByte(b, '\t') < 0
+	noSpace := m != nil && m[0]&(1<<' '|1<<'\t') == 0 || (findByte(b, ' ') < 0 && findByte(b, '\t') < 0)
+	c0 := b[0] | 32
 	if noSpace {
-		if p := dosReservedDeviceProof(b); p.family != "" {
-			return p
+		if len(b) <= 4 {
+			if p := dosReservedDeviceProof(b); p.family != "" {
+				return p
+			}
 		}
-		if p := resourceWrapperProof(b); p.family != "" {
-			return p
+		if len(b) >= 7 && (m == nil || maskHas(m, ':')) && isCleanResourceTokenMasked(b, m) {
+			if p := resourceWrapperProof(b); p.family != "" {
+				return p
+			}
 		}
-		if p := sensitiveRuntimePathProof(b); p.family != "" {
-			return p
+		if len(b) >= 11 && (b[0] == '/' || b[0] == '\\') && isCleanResourceTokenMasked(b, m) {
+			if p := sensitiveRuntimePathProof(b); p.family != "" {
+				return p
+			}
 		}
-		if p := windowsResourcePathProof(b, false); p.family != "" {
-			return p
+		if len(b) >= 7 && (b[0] == '\\' || b[0] == '/' && (m == nil || maskHas(m, '~')) || len(b) > 12 && b[1] == ':') && isCleanResourceTokenMasked(b, m) {
+			if p := windowsResourcePathProof(b, false); p.family != "" {
+				return p
+			}
 		}
-		if p := remoteFileInclusionProof(b, false); p.family != "" {
-			return p
+		if len(b) >= 9 && (b[0] == '/' && b[1] == '/' || (c0 == 'h' || c0 == 'f') && (m == nil || maskHas(m, ':'))) && isCleanResourceTokenMasked(b, m) {
+			if p := remoteFileInclusionProof(b, false); p.family != "" {
+				return p
+			}
 		}
-		if p := pathNormalizationProof(b, false); p.family != "" {
-			return p
+		if b[0] == '/' {
+			if p := pathNormalizationProofMasked(b, false, m); p.family != "" {
+				return p
+			}
 		}
-		if p := combiningMarkTraversalProof(b); p.family != "" {
-			return p
+		if m == nil || maskHas(m, 0xcc) || maskHas(m, 0xcd) {
+			if p := combiningMarkTraversalProof(b); p.family != "" {
+				return p
+			}
 		}
-		if p := ecsLambdaCredEnvProof(b); p.family != "" {
-			return p
+		if m == nil || maskHas(m, '=') {
+			if c0 == 'a' {
+				if p := ecsLambdaCredEnvProof(b); p.family != "" {
+					return p
+				}
+			}
+			if c0 == 'p' || c0 == 'e' || c0 == 'w' {
+				if p := proxyAssignmentSSRFProof(b); p.family != "" {
+					return p
+				}
+			}
 		}
-		if p := proxyAssignmentSSRFProof(b); p.family != "" {
-			return p
-		}
-		if p := mlflowRegistrySSRFProof(b); p.family != "" {
-			return p
+		if m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a') {
+			if p := mlflowRegistrySSRFProof(b); p.family != "" {
+				return p
+			}
 		}
 		return scalarProof{}
 	}
 	// Single-line structured protocol excerpts & headers (containing spaces, no newlines).
-	if p := gopherRawSelectorSSRFProof(b); p.family != "" {
-		return p
+	if c0 == 'g' && (m == nil || maskHas(m, ':')) {
+		if p := gopherRawSelectorSSRFProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := singleLineRequestProof(b); p.family != "" {
-		return p
+	if (c0 == 'g' || c0 == 'p' || c0 == 'd') && (m == nil || maskHas(m, '/')) {
+		if p := singleLineRequestProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := setCookiePathScopeEscapeProof(b); p.family != "" {
-		return p
+	if c0 == 's' && (m == nil || maskHas(m, ':')) {
+		if p := setCookiePathScopeEscapeProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := proxyTrustHeaderScalarProof(b); p.family != "" {
-		return p
+	if (c0 == 'x' || c0 == 'f') && (m == nil || maskHas(m, ':')) {
+		if p := proxyTrustHeaderScalarProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := mlflowRegistrySSRFProof(b); p.family != "" {
-		return p
+	if m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a') {
+		if p := mlflowRegistrySSRFProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := thriftCompactHexTraversalProof(b); p.family != "" {
-		return p
+	if b[0] == '0' {
+		if p := thriftCompactHexTraversalProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := curlPunycodeSSRFProof(b); p.family != "" {
-		return p
+	if c0 == 'c' {
+		if p := curlPunycodeSSRFProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := archiveExcerptTraversalProof(b); p.family != "" {
-		return p
+	if len(b) <= 256 && (m == nil || maskHas(m, '.') && (maskHas(m, '/') || maskHas(m, '\\')) && maskLetter(m, 'u')) {
+		if p := archiveExcerptTraversalProof(b); p.family != "" {
+			return p
+		}
 	}
-	if p := foldedPromptSSRFProof(b, b); p.family != "" {
-		return p
+	if len(b) >= 18 && len(b) <= 256 && (m == nil || m[2]|m[3] != 0 || maskHas(m, '-') && maskLetter(m, 'x')) {
+		if p := foldedPromptSSRFProof(b, b); p.family != "" {
+			return p
+		}
 	}
 	return scalarProof{}
+}
+
+const (
+	cleanResourceDisallowed0 = (uint64(1) << 33) - 1 | 1<<'"' | 1<<'\'' | 1<<'<' | 1<<'>'
+	cleanResourceDisallowed1 = 1<<(0x60&63) | 1<<(127&63)
+)
+
+func isCleanResourceTokenMasked(b []byte, m *[4]uint64) bool {
+	if len(b) == 0 || len(b) > 512 {
+		return false
+	}
+	if m != nil && m[0]&cleanResourceDisallowed0 == 0 && m[1]&cleanResourceDisallowed1 == 0 {
+		return true
+	}
+	return isCleanResourceToken(b)
 }
 
 func isCleanResourceToken(b []byte) bool {
@@ -440,6 +500,10 @@ func hasApacheMultiViewsLangExt(path []byte) bool {
 }
 
 func pathNormalizationProof(b []byte, isWireRequestPath bool) scalarProof {
+	return pathNormalizationProofMasked(b, isWireRequestPath, nil)
+}
+
+func pathNormalizationProofMasked(b []byte, isWireRequestPath bool, m *[4]uint64) scalarProof {
 	if len(b) < 4 || len(b) > 512 || b[0] != '/' {
 		return scalarProof{}
 	}
@@ -461,13 +525,24 @@ func pathNormalizationProof(b []byte, isWireRequestPath bool) scalarProof {
 		trimmedRight = trimmedRight[:len(trimmedRight)-1]
 		hadTrailSpace = true
 	}
-	for _, c := range trimmedRight {
-		if c <= ' ' || c == 127 || c == '<' || c == '>' || c == '"' || c == '\'' || c == 0x60 {
-			return scalarProof{}
+	if m == nil || m[0]&cleanResourceDisallowed0 != 0 || m[1]&cleanResourceDisallowed1 != 0 {
+		for _, c := range trimmedRight {
+			if c <= ' ' || c == 127 || c == '<' || c == '>' || c == '"' || c == '\'' || c == 0x60 {
+				return scalarProof{}
+			}
 		}
 	}
-	pathPart, _, hasQ := takeOperand(trimmedRight, '?')
-	if hasToken(pathPart, "://") {
+	hasPct := m == nil || maskHas(m, '%')
+	hasSemi := m == nil || maskHas(m, ';')
+	hasDot := m == nil || maskHas(m, '.')
+	var pathPart []byte
+	var hasQ bool
+	if m == nil || maskHas(m, '?') {
+		pathPart, _, hasQ = takeOperand(trimmedRight, '?')
+	} else {
+		pathPart = trimmedRight
+	}
+	if (m == nil || maskHas(m, ':')) && hasToken(pathPart, "://") {
 		return scalarProof{}
 	}
 	// 1. Merged double-slash ACL bypass targeting //admin
@@ -480,52 +555,56 @@ func pathNormalizationProof(b []byte, isWireRequestPath bool) scalarProof {
 	if hadTrailSpace && !hasQ && findByte(pathPart[1:], '/') < 0 && len(pathPart) >= 4 {
 		return scalarProof{ClassPathTraversal, "trailing_space_route_norm"}
 	}
-	// 2. Percent-encoded NUL truncation (%00, %2500) or overlong UTF-8 slash (%c0%af, %e0%80%af)
-	if hasToken(pathPart, "%00") || hasToken(pathPart, "%2500") {
-		return scalarProof{ClassPathTraversal, "path_nul_truncation"}
-	}
-	if hasToken(pathPart, "%c0%af") || hasToken(pathPart, "%e0%80%af") || hasToken(pathPart, "%f0%80%80%af") {
-		return scalarProof{ClassPathTraversal, "overlong_utf8_slash"}
-	}
-	// 3. Percent-encoded dot segments (%2e%2e, .%2e, /%2e/, or trailing %2e)
-	if hasToken(pathPart, "%2e%2e") || hasToken(pathPart, "%252e%252e") ||
-		hasToken(pathPart, ".%2e") || hasToken(pathPart, "%2e.") ||
-		hasToken(pathPart, ".%252e") || hasToken(pathPart, "%252e.") ||
-		hasToken(pathPart, "/%2e/") || hasToken(pathPart, "/%252e/") ||
-		sliceHasSuffixASCII(pathPart, "%2e") || sliceHasSuffixASCII(pathPart, "%252e") {
-		return scalarProof{ClassPathTraversal, "encoded_dot_segment"}
-	}
-	// 4. Percent-encoded slash route-normalization bypass (/%2f<route> or /api/%2f<route>, <=2 encoded slashes,
-	//    followed by route identifier letter, excluding multi-segment encoded image CDN paths and /* SQL comments)
-	if (hasToken(pathPart, "/%2f") || hasToken(pathPart, "/%252f")) &&
-		findByte(pathPart, ':') < 0 && !hasToken(pathPart, "%3a") && findByte(pathPart, '$') < 0 && findByte(pathPart, '=') < 0 &&
-		!sliceHasSuffixASCII(pathPart, ".jpg") && !sliceHasSuffixASCII(pathPart, ".jpeg") &&
-		!sliceHasSuffixASCII(pathPart, ".png") && !sliceHasSuffixASCII(pathPart, ".gif") && !sliceHasSuffixASCII(pathPart, ".webp") {
-		encIdx, patLen := seekToken(pathPart, "/%2f"), 4
-		if encIdx < 0 {
-			encIdx, patLen = seekToken(pathPart, "/%252f"), 6
+	if hasPct {
+		// 2. Percent-encoded NUL truncation (%00, %2500) or overlong UTF-8 slash (%c0%af, %e0%80%af)
+		if hasToken(pathPart, "%00") || hasToken(pathPart, "%2500") {
+			return scalarProof{ClassPathTraversal, "path_nul_truncation"}
 		}
-		if encIdx >= 0 && encIdx+patLen < len(pathPart) && isASCIIAlphaByte(pathPart[encIdx+patLen]) &&
-			seekToken(pathPart[encIdx+patLen:], "%2f") < 0 && seekToken(pathPart[encIdx+patLen:], "%252f") < 0 {
-			return scalarProof{ClassPathTraversal, "encoded_slash_route_norm"}
+		if hasToken(pathPart, "%c0%af") || hasToken(pathPart, "%e0%80%af") || hasToken(pathPart, "%f0%80%80%af") {
+			return scalarProof{ClassPathTraversal, "overlong_utf8_slash"}
+		}
+		// 3. Percent-encoded dot segments (%2e%2e, .%2e, /%2e/, or trailing %2e)
+		if hasToken(pathPart, "%2e%2e") || hasToken(pathPart, "%252e%252e") ||
+			hasToken(pathPart, ".%2e") || hasToken(pathPart, "%2e.") ||
+			hasToken(pathPart, ".%252e") || hasToken(pathPart, "%252e.") ||
+			hasToken(pathPart, "/%2e/") || hasToken(pathPart, "/%252e/") ||
+			sliceHasSuffixASCII(pathPart, "%2e") || sliceHasSuffixASCII(pathPart, "%252e") {
+			return scalarProof{ClassPathTraversal, "encoded_dot_segment"}
+		}
+		// 4. Percent-encoded slash route-normalization bypass (/%2f<route> or /api/%2f<route>, <=2 encoded slashes,
+		//    followed by route identifier letter, excluding multi-segment encoded image CDN paths and /* SQL comments)
+		if (hasToken(pathPart, "/%2f") || hasToken(pathPart, "/%252f")) &&
+			findByte(pathPart, ':') < 0 && !hasToken(pathPart, "%3a") && findByte(pathPart, '$') < 0 && findByte(pathPart, '=') < 0 &&
+			!sliceHasSuffixASCII(pathPart, ".jpg") && !sliceHasSuffixASCII(pathPart, ".jpeg") &&
+			!sliceHasSuffixASCII(pathPart, ".png") && !sliceHasSuffixASCII(pathPart, ".gif") && !sliceHasSuffixASCII(pathPart, ".webp") {
+			encIdx, patLen := seekToken(pathPart, "/%2f"), 4
+			if encIdx < 0 {
+				encIdx, patLen = seekToken(pathPart, "/%252f"), 6
+			}
+			if encIdx >= 0 && encIdx+patLen < len(pathPart) && isASCIIAlphaByte(pathPart[encIdx+patLen]) &&
+				seekToken(pathPart[encIdx+patLen:], "%2f") < 0 && seekToken(pathPart[encIdx+patLen:], "%252f") < 0 {
+				return scalarProof{ClassPathTraversal, "encoded_slash_route_norm"}
+			}
 		}
 	}
 	// 5. Tomcat / Spring semicolon matrix-parameter route bypass
-	if hasToken(pathPart, "/;/") || hasToken(pathPart, "/..;/") || sliceHasPrefixASCII(pathPart, "/..;") {
-		return scalarProof{ClassPathTraversal, "semicolon_dot_segment_bypass"}
-	}
-	if semi := findByte(pathPart, ';'); semi > 1 && findLastByte(pathPart, ';') == semi &&
-		findByte(pathPart[1:semi], '/') < 0 && findByte(pathPart[1:semi], '.') < 0 {
-		paramPart := pathPart[semi+1:]
-		paramPart, _, _ = takeOperand(paramPart, '/')
-		k, v, hasEq := takeOperand(paramPart, '=')
-		if hasEq && len(v) > 0 && (eqFoldASCII(k, "jsessionid") || eqFoldASCII(k, "role") ||
-			eqFoldASCII(k, "admin") || eqFoldASCII(k, "auth") || eqFoldASCII(k, "user")) {
-			return scalarProof{ClassPathTraversal, "matrix_param_route_bypass"}
+	if hasSemi {
+		if hasToken(pathPart, "/;/") || hasToken(pathPart, "/..;/") || sliceHasPrefixASCII(pathPart, "/..;") {
+			return scalarProof{ClassPathTraversal, "semicolon_dot_segment_bypass"}
+		}
+		if semi := findByte(pathPart, ';'); semi > 1 && findLastByte(pathPart, ';') == semi &&
+			findByte(pathPart[1:semi], '/') < 0 && findByte(pathPart[1:semi], '.') < 0 {
+			paramPart := pathPart[semi+1:]
+			paramPart, _, _ = takeOperand(paramPart, '/')
+			k, v, hasEq := takeOperand(paramPart, '=')
+			if hasEq && len(v) > 0 && (eqFoldASCII(k, "jsessionid") || eqFoldASCII(k, "role") ||
+				eqFoldASCII(k, "admin") || eqFoldASCII(k, "auth") || eqFoldASCII(k, "user")) {
+				return scalarProof{ClassPathTraversal, "matrix_param_route_bypass"}
+			}
 		}
 	}
 	// 6. Trailing dot or %20/%2520 on single root route segment (/admin. or /admin%20 or /admin%2520)
-	if !hasQ && findByte(pathPart[1:], '/') < 0 && len(pathPart) >= 5 {
+	if !hasQ && (hasDot || hasPct) && len(pathPart) >= 5 && findByte(pathPart[1:], '/') < 0 {
 		seg := pathPart[1:]
 		if seg[len(seg)-1] == '.' && findByte(seg[:len(seg)-1], '.') < 0 {
 			allWord := true
@@ -539,19 +618,21 @@ func pathNormalizationProof(b []byte, isWireRequestPath bool) scalarProof {
 				return scalarProof{ClassPathTraversal, "trailing_dot_route_norm"}
 			}
 		}
-		if sliceHasSuffixASCII(seg, "%20") || sliceHasSuffixASCII(seg, "%2520") {
+		if hasPct && (sliceHasSuffixASCII(seg, "%20") || sliceHasSuffixASCII(seg, "%2520")) {
 			return scalarProof{ClassPathTraversal, "trailing_space_route_norm"}
 		}
 	}
 	// 7. Apache AcceptPathInfo /.htaccess/ or MultiViews .php.<lang> or partial-% script extension (.ph%70)
-	if sliceHasSuffixASCII(pathPart, "/.htaccess/") || eqFoldASCII(pathPart, "/.htaccess") {
-		return scalarProof{ClassPathTraversal, "htaccess_pathinfo_bypass"}
-	}
-	if hasApacheMultiViewsLangExt(pathPart) {
-		return scalarProof{ClassPathTraversal, "apache_multiviews_negotiation"}
-	}
-	if hasPercentEncodedScriptExt(pathPart) {
-		return scalarProof{ClassPathTraversal, "partial_encoded_script_ext"}
+	if hasDot {
+		if sliceHasSuffixASCII(pathPart, "/.htaccess/") || eqFoldASCII(pathPart, "/.htaccess") {
+			return scalarProof{ClassPathTraversal, "htaccess_pathinfo_bypass"}
+		}
+		if hasApacheMultiViewsLangExt(pathPart) {
+			return scalarProof{ClassPathTraversal, "apache_multiviews_negotiation"}
+		}
+		if hasPct && hasPercentEncodedScriptExt(pathPart) {
+			return scalarProof{ClassPathTraversal, "partial_encoded_script_ext"}
+		}
 	}
 	return scalarProof{}
 }

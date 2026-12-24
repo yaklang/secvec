@@ -9,12 +9,16 @@ func shiftedBrowserDocument(raw []byte, form bool) bool {
 	if len(raw) < 14 || len(raw) > 3*maxNumericView {
 		return false
 	}
-	b := raw
-	var buf [3 * maxNumericView]byte
 	if form {
 		if !sliceHasPrefixASCII(raw, "%2b") {
 			return false
 		}
+	} else if !operandStarts(raw, "+A") {
+		return false
+	}
+	b := raw
+	var buf [3 * maxNumericView]byte
+	if form {
 		var ok bool
 		b, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
 		if !ok {

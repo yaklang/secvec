@@ -725,11 +725,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 					if p := uploadConfigMasked(raw, &st.RawByteMask); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
-					if p := uploadPartExcerptProof(raw); p.family != "" {
+					if p := uploadPartExcerptProofMasked(raw, &st.RawByteMask); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
 				}
-				if p := objectTemplateScalarProof(raw); p.family != "" {
+				if p := objectTemplateScalarProofMasked(raw, &st.RawByteMask); p.family != "" {
 					return p.behavior(), ragel.TrackRaw
 				}
 			}
@@ -742,36 +742,41 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 						b, ok = decodeJSONKeepUploadEscapes(raw, buf[:0])
 					}
 					if ok {
-						if p := serverScriptProof(b); p.family != "" {
+						bMask := computeBytePresenceMask(b)
+						if p := serverScriptProofMasked(b, &bMask); p.family != "" {
 							return p.behavior(), ragel.TrackDecoded
 						}
-						if p := uploadConfigProof(b); p.family != "" {
+						if p := uploadConfigMasked(b, &bMask); p.family != "" {
 							return p.behavior(), ragel.TrackDecoded
 						}
-						if p := uploadPartExcerptProof(b); p.family != "" {
+						if p := uploadPartExcerptProofMasked(b, &bMask); p.family != "" {
 							return p.behavior(), ragel.TrackDecoded
 						}
 						if len(b) <= 512 {
-							if p := uploadFilenameProof(b, false); p.family != "" {
+							if p := uploadFilenameMasked(b, false, &bMask); p.family != "" {
 								return p.behavior(), ragel.TrackDecoded
 							}
 						}
 						if strictJSON {
-							if p := objectTemplateScalarProof(b); p.family != "" {
+							if p := objectTemplateScalarProofMasked(b, &bMask); p.family != "" {
 								return p.behavior(), ragel.TrackDecoded
 							}
+							if len(raw) <= maxProofBytes {
+								if p := escapedJSONProofDecoded(raw, b, &bMask); p.family != "" {
+									return p.behavior(), ragel.TrackDecoded
+								}
+							}
 						}
-					}
-					if len(raw) <= maxProofBytes {
+					} else if len(raw) <= maxProofBytes {
 						if p := escapedJSONProof(raw); p.family != "" {
 							return p.behavior(), ragel.TrackDecoded
 						}
 					}
 				} else if st.NullBytes == 0 {
-					if p := uploadConfigProof(raw); p.family != "" {
+					if p := uploadConfigMasked(raw, &st.RawByteMask); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
-					if p := uploadPartExcerptProof(raw); p.family != "" {
+					if p := uploadPartExcerptProofMasked(raw, &st.RawByteMask); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
 				}
@@ -1122,13 +1127,23 @@ func escapedJSONProof(raw []byte) scalarProof {
 	if !ok || len(b) >= len(raw) {
 		return scalarProof{}
 	}
-	if np := binaryNulDeserProof(b); np.family != "" {
-		return np
+	bMask := computeBytePresenceMask(b)
+	return escapedJSONProofDecoded(raw, b, &bMask)
+}
+
+func escapedJSONProofDecoded(raw, b []byte, bMask *[4]uint64) scalarProof {
+	if len(b) >= len(raw) {
+		return scalarProof{}
+	}
+	if maskHas(bMask, 0) {
+		if np := binaryNulDeserProof(b); np.family != "" {
+			return np
+		}
 	}
 	if role := assembledProgram(trimScalar(b)); role != "" {
 		return scalarProof{ClassCMDi, role}
 	}
-	if headerTransition(b) {
+	if bMask[0]&(1<<'\n'|1<<'\r') != 0 && headerTransition(b) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}
 	}
 	if cp := encodedCRLFScalarProof(raw, b, true); cp.family != "" {
@@ -1140,16 +1155,18 @@ func escapedJSONProof(raw []byte) scalarProof {
 	if completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "inline_process"}
 	}
-	if p := proveScalar(b); p.family != "" {
+	if p := proveScalarMasked(b, bMask); p.family != "" {
 		return p
 	}
-	if p := foldedScalarProof(b); p.family != "" {
-		return p
+	if bMask[2]|bMask[3] != 0 || maskHas(bMask, '\r') {
+		if p := foldedScalarProof(b); p.family != "" {
+			return p
+		}
 	}
 	// JSON strings can carry literal hex escapes. Interpret at most
 	// one such layer and only for a complete positive grammar.
 	hiddenKeyword := false
-	if bytes.IndexByte(b, '\\') >= 0 {
+	if maskHas(bMask, '\\') {
 		p := trimScalar(b)
 		startsWithEscape := len(p) > 0 && p[0] == '\\'
 		n := foldUnicodeHexEscapes(p, p)

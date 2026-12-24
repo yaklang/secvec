@@ -1522,7 +1522,24 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 	// can also carry a comma through a single URL decode.
 	if m == nil || percent && maskHas(m, '2') && maskHas(m, '6') ||
 		maskHas(m, '=') && (m[0]&(1<<'&'|1<<';'|1<<',') != 0 || percent && maskHas(m, '2') && maskLetter(m, 'c')) {
-		if p := hppAssignmentListProof(val, false); p.family != "" {
+		if m != nil && m[0]&(1<<'%'|1<<'\r'|1<<'\n') == 0 {
+			tv := trimScalar(val)
+			if len(tv) >= 5 && len(tv) <= maxProofBytes && !maskHas(m, '<') {
+				var facts uint64 = 1 << hppEq
+				if maskHas(m, '&') {
+					facts |= 1 << hppAmp
+				}
+				if maskHas(m, ';') {
+					facts |= 1 << hppSemi
+				}
+				if maskHas(m, ',') {
+					facts |= 1 << hppComma
+				}
+				if p := hppListWithFacts(tv, false, facts, false, false); p.family != "" {
+					return p
+				}
+			}
+		} else if p := hppAssignmentListProof(val, false); p.family != "" {
 			return p
 		}
 	}
@@ -1548,7 +1565,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if len(val) <= maxProofBytes && findByte(val, '&') < 0 && findByte(val, '\n') < 0 && findByte(val, '%') >= 0 {
+	if percent && (m == nil || m[0]&(1<<'&'|1<<'\n') == 0) && len(val) <= maxProofBytes && findByte(val, '&') < 0 && findByte(val, '\n') < 0 && findByte(val, '%') >= 0 {
 		if eq := findByte(val[:min(len(val), 24)], '='); eq > 0 && isHPPIdent(val[:eq]) {
 			var ubuf [maxProofBytes]byte
 			uval := trimScalar(urlUnquoteLoose(val[eq+1:], true, ubuf[:0]))

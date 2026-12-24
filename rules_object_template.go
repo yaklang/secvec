@@ -34,9 +34,18 @@ func otCount(b []byte, pat string) int {
 	return cnt
 }
 
+func isModSecOrRuleExcerptMasked(b []byte, m *[4]uint64) bool {
+	if b[0] == '#' && sliceHasPrefixASCII(b, "# owasp crs") {
+		return true
+	}
+	if m != nil && (!maskHas(m, ' ') || !maskLetter(m, 's') || !maskLetter(m, 'r')) {
+		return false
+	}
+	return otHas(b, "secrule ") && (otHas(b, "@rx ") || otHas(b, "@pm ") || otHas(b, "id:9"))
+}
+
 func isModSecOrRuleExcerpt(b []byte) bool {
-	return (otHas(b, "secrule ") && (otHas(b, "@rx ") || otHas(b, "@pm ") || otHas(b, "id:9"))) ||
-		sliceHasPrefixASCII(b, "# owasp crs")
+	return isModSecOrRuleExcerptMasked(b, nil)
 }
 
 func isDefensiveAllowlistProse(b []byte) bool {
@@ -49,23 +58,37 @@ func isDefensiveAllowlistProse(b []byte) bool {
 // objectTemplateScalarProof evaluates complete bounded scalar payloads across
 // multi-block SSTI, XML/SOAP/WSDL/OOXML XXE, and Deserialization grammars.
 func objectTemplateScalarProof(b []byte) scalarProof {
+	return objectTemplateScalarProofMasked(b, nil)
+}
+
+func objectTemplateScalarProofMasked(b []byte, m *[4]uint64) scalarProof {
 	b = trimScalar(b)
-	if len(b) < 6 || len(b) > maxProofBytes || isModSecOrRuleExcerpt(b) {
+	if len(b) < 6 || len(b) > maxProofBytes || isModSecOrRuleExcerptMasked(b, m) {
 		return scalarProof{}
 	}
-	if chain := objectTemplateSSTIProof(b); chain != "" {
-		return scalarProof{ClassSSTI, chain}
+	c0 := b[0] | 32
+	if b[0] == '{' || b[0] == '<' || b[0] == '#' || b[0] == '$' || b[0] == '%' || b[0] == '@' || b[0] == '[' ||
+		c0 == 'b' && len(b) >= 14 && b[6] == ':' ||
+		(c0 == 'n' || c0 == 'd') && (m == nil || maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '.')) ||
+		jsonDigit(b[0]) && (m == nil || maskHas(m, '\n') && maskHas(m, '{') && maskHas(m, '}')) {
+		if chain := objectTemplateSSTIProof(b); chain != "" {
+			return scalarProof{ClassSSTI, chain}
+		}
 	}
-	if chain := objectTemplateXMLSOAPProof(b); chain != "" {
-		return scalarProof{ClassXXE, chain}
+	if b[0] == '<' || c0 == 's' && (m == nil || maskHas(m, '<')) {
+		if chain := objectTemplateXMLSOAPProofMasked(b, m); chain != "" {
+			return scalarProof{ClassXXE, chain}
+		}
 	}
-	if chain := objectTemplateDeserProof(b); chain != "" {
+	if chain := objectTemplateDeserProofMasked(b, m); chain != "" {
 		return scalarProof{ClassDeserialization, chain}
 	}
-	if chain := verifyStoredProcedureCommandCall(b); chain != "" {
-		return scalarProof{ClassCMDi, chain}
+	if c0 == 'c' && b[len(b)-1] == ')' {
+		if chain := verifyStoredProcedureCommandCall(b); chain != "" {
+			return scalarProof{ClassCMDi, chain}
+		}
 	}
-	if sliceHasPrefixASCII(b, "select ") && otHas(b, " from ") && otHas(b, " where ") &&
+	if c0 == 's' && b[len(b)-1] == '-' && sliceHasPrefixASCII(b, "select ") && otHas(b, " from ") && otHas(b, " where ") &&
 		(sliceHasSuffixASCII(b, "; --") || sliceHasSuffixASCII(b, ";--")) {
 		return scalarProof{ClassSQLi, "sql_stacked_comment_termination"}
 	}
@@ -457,6 +480,10 @@ func verifyChunkedSplitTemplateProduct(b []byte) bool {
 // ---------------------------------------------------------------------------
 
 func objectTemplateXMLSOAPProof(b []byte) string {
+	return objectTemplateXMLSOAPProofMasked(b, nil)
+}
+
+func objectTemplateXMLSOAPProofMasked(b []byte, m *[4]uint64) string {
 	// Check inline SOAPAction/SOAPJMS header+envelope excerpt (`SOAPAction: "...";\r\n...<soap:Envelope`)
 	if b[0] != '<' {
 		if (sliceHasPrefixASCII(b, "soapaction:") || sliceHasPrefixASCII(b, "soapjms_")) && otHas(b, "<soap") {
@@ -479,7 +506,7 @@ func objectTemplateXMLSOAPProof(b []byte) string {
 	}
 
 	// 2b. XML comment splitting an element/declaration tag name (`<so<!--x-->ap:Envelope`)
-	if hasXMLCommentInsideTagName(b) {
+	if (m == nil || maskHas(m, '!') && maskHas(m, '-')) && hasXMLCommentInsideTagName(b) {
 		return "xml_comment_tag_split"
 	}
 
@@ -815,54 +842,124 @@ func utf16XMLDTDProof(raw []byte) scalarProof {
 // 3. Deserialization Property-Binding, Stream-Wrapper & Wire-Token Verifiers
 // ---------------------------------------------------------------------------
 
+const (
+	deserBitBinaryFormatter = iota
+	deserBitSpring4Shell
+	deserBitProtoPollution
+	deserBitPHPSession
+	deserBitViewState
+	deserBitHessian
+	deserBitNestedJSON
+	deserBitGadget
+)
+
+var deserScalarLiterals = newLiteralSet([]miniMaskACPat{
+	{deserBitBinaryFormatter, "binaryformatter.deserialize("},
+	{deserBitSpring4Shell, "classloader"},
+	{deserBitProtoPollution, "[prototype]["},
+	{deserBitProtoPollution, "__proto__:"},
+	{deserBitProtoPollution, "constructor:\n"},
+	{deserBitPHPSession, "session.serialize_handler"},
+	{deserBitPHPSession, "php_session_upload_progress"},
+	{deserBitViewState, "__viewstate"},
+	{deserBitViewState, "__eventvalidation"},
+	{deserBitHessian, "hessian 1.0"},
+	{deserBitNestedJSON, `"gasv`},
+	{deserBitNestedJSON, `o:8:\"stdclass\"`},
+	{deserBitGadget, "ysoserial"},
+	{deserBitGadget, "unicastref"},
+	{deserBitGadget, "node-serialize"},
+	{deserBitGadget, "_$$nd_func$$_"},
+	{deserBitGadget, "channelservices+crossappdomaindelegate"},
+	{deserBitGadget, "new objectinputstream("},
+	{deserBitGadget, "objectmapper.enabledefaulttyping("},
+	{deserBitGadget, "xstream.fromxml("},
+	{deserBitGadget, "kryo"},
+	{deserBitGadget, "marshal.load"},
+	{deserBitGadget, `\x80\x04\x95`},
+	{deserBitGadget, `"__lambda__"`},
+	{deserBitGadget, "keras.models.load_model("},
+	{deserBitGadget, "onnx.load("},
+	{deserBitGadget, "onnxruntime.inferencesession("},
+	{deserBitGadget, "torch.load("},
+	{deserBitGadget, "torch.jit.load("},
+	{deserBitGadget, "tokenizer_config.json"},
+})
+
 func objectTemplateDeserProof(b []byte) string {
+	return objectTemplateDeserProofMasked(b, nil)
+}
+
+func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
+	c0 := b[0] | 32
+	// Fast check whether any literal-set candidate can possibly match:
+	// every pattern in deserScalarLiterals contains at least one punctuation
+	// byte in {'.', '(', ':', '=', '<', '"', '+', ' ', '[', '_', '\\'}, OR
+	// "unicastref" + "remoteobjectinvocationhandler" (letters 'u','r','j','h').
+	var hits uint64
+	if m == nil ||
+		m[0]&(1<<'.'|1<<'('|1<<':'|1<<'='|1<<'<'|1<<'"'|1<<'+'|1<<' ') != 0 ||
+		m[1]&(1<<('['&63)|1<<('_'&63)|1<<('\\'&63)) != 0 ||
+		maskLetter(m, 'u') && maskLetter(m, 'j') {
+		hits = deserScalarLiterals.matches(b)
+	}
+
 	// BinaryFormatter.Deserialize is unconditionally unsafe (CA2300 / SYSLIB0011).
-	if otHas(b, "binaryformatter.deserialize(") {
+	if hits&(1<<deserBitBinaryFormatter) != 0 && otHas(b, "binaryformatter.deserialize(") {
 		return "dotnet_binaryformatter_deserialize"
 	}
 
 	// 3a. Spring4Shell Java BeanWrapper ClassLoader property-binding path
-	//     (`class.module.classLoader.*`, including `\u002e` and `%2e` / `%5b` / `%255b` encodings)
-	if hasSpring4ShellBinding(b) {
+	if hits&(1<<deserBitSpring4Shell) != 0 && hasSpring4ShellBinding(b) {
 		return "spring4shell_classloader_binding"
 	}
 
-	// 3b. Prototype pollution assignment (`a[prototype][...]=...`, `__proto__[...]=...`,
-	//     or YAML root mapping `__proto__:\n  ...` / `constructor:\n  prototype:`)
-	if hasPrototypePollutionAssignment(b) {
+	// 3b. Prototype pollution assignment
+	if hits&(1<<deserBitProtoPollution) != 0 && hasPrototypePollutionAssignment(b) {
 		return "prototype_pollution_assignment"
 	}
 
 	// 3c. PHP `phar://` archive wrapper URI & PHP cross-handler session upload_progress injection
-	if sliceHasPrefixASCII(b, "phar://") && len(b) >= 12 && findByte(b[7:], '/') > 0 {
+	if c0 == 'p' && len(b) >= 12 && sliceHasPrefixASCII(b, "phar://") && findByte(b[7:], '/') > 0 {
 		return "php_phar_stream_wrapper"
 	}
-	if (otHas(b, "session.serialize_handler") && findByte(b, '|') > 0 && (otHas(b, "|a:") || otHas(b, "|o:"))) ||
-		(otHas(b, "php_session_upload_progress") && otHas(b, "session.upload_progress.enabled=1")) {
+	if hits&(1<<deserBitPHPSession) != 0 &&
+		((otHas(b, "session.serialize_handler") && findByte(b, '|') > 0 && (otHas(b, "|a:") || otHas(b, "|o:"))) ||
+			(otHas(b, "php_session_upload_progress") && otHas(b, "session.upload_progress.enabled=1"))) {
 		return "php_session_serializer_injection"
 	}
 
 	// 3d. ASP.NET LosFormatter `__VIEWSTATE` / `__EVENTVALIDATION` unsigned / truncated / MAC-disabled wire tokens
-	if b[0] == '_' || otHas(b, "__viewstate") || otHas(b, "__eventvalidation") {
+	if b[0] == '_' || hits&(1<<deserBitViewState) != 0 {
 		if chain := verifyDotNetViewStateThreat(b); chain != "" {
 			return chain
 		}
 	}
 
 	// 3e. Literal-escaped Python Pickle v0/v4/v5 opcode streams & nested JSON serialization envelopes
-	if chain := verifyEscapedPickleOrNestedDeser(b); chain != "" {
-		return chain
+	if (m == nil || maskHas(m, '\\') && maskHas(m, '.')) ||
+		b[0] == 0x80 || b[0] == 0xc2 || c0 == 'g' || c0 == 'y' ||
+		hits&(1<<deserBitHessian|1<<deserBitNestedJSON) != 0 {
+		if chain := verifyEscapedPickleOrNestedDeser(b); chain != "" {
+			return chain
+		}
 	}
 
 	// 3f. Explicit ysoserial / RMI-DGC / unsafe deserializer sink / ML model RCE descriptors
-	if chain := verifyDeserializerInvocationOrMLGadget(b); chain != "" {
-		return chain
+	if hits&(1<<deserBitGadget) != 0 {
+		if chain := verifyDeserializerInvocationOrMLGadget(b); chain != "" {
+			return chain
+		}
 	}
 
-	// 3g. Non-canonical multi-layer serialization header evasions (overlong 2-byte UTF-8,
-	//     ASCII `\u00HH` / `&#xHH;` escapes, quote-escaped URL-encoded PHP object, remote JNDI env)
-	if chain := verifyObfuscatedSerializationHeader(b); chain != "" {
-		return chain
+	// 3g. Non-canonical multi-layer serialization header evasions
+	if c0 == 'a' && len(b) >= 26 && b[1] == ':' ||
+		c0 == 'j' && len(b) >= 17 && b[4] == ':' ||
+		c0 == 'o' && (m == nil || maskHas(m, '%')) ||
+		b[0] == '%' || b[0] == '\\' || b[0] == '&' {
+		if chain := verifyObfuscatedSerializationHeader(b); chain != "" {
+			return chain
+		}
 	}
 
 	return ""
