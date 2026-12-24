@@ -1571,7 +1571,7 @@ func (w *Workspace) tryContinueNumber(l *laneLexer, ev runeEvent, vStart, vEnd u
 		l.numExpAwaitSign = false
 		if isASCIIDigit(r) {
 			l.numExpHasDigits = true
-			if l.numExpVal < 10000 {
+			if l.numExpVal <= MaxDecimalExponent {
 				l.numExpVal = l.numExpVal*10 + int32(r-'0')
 			}
 			l.tokRawEnd = ev.rawEnd
@@ -1611,7 +1611,7 @@ func (w *Workspace) tryContinueNumber(l *laneLexer, ev runeEvent, vStart, vEnd u
 			}
 			l.appendIntegerDigit(10, d)
 		}
-		if l.numHasDot && l.numFracDigits <= 12 && !l.numOverflow {
+		if l.numHasDot && l.numFracDigits <= MaxFractionDigits && !l.numOverflow {
 			l.appendIntegerDigit(10, d)
 		}
 		return true
@@ -1738,7 +1738,7 @@ func (w *Workspace) finishNumberAtom(l *laneLexer) {
 			// Decimal or scientific float approximation
 			f := float64(l.numU64)
 			if l.numHasDot && l.numFracDigits > 0 {
-				f /= math.Pow10(int(minU16(l.numFracDigits, 12)))
+				f /= math.Pow10(int(minU16(l.numFracDigits, MaxFractionDigits)))
 			}
 			if l.numHasExp && l.numExpHasDigits {
 				exp := int(l.numExpVal) * int(l.numExpSign)
@@ -1748,7 +1748,7 @@ func (w *Workspace) finishNumberAtom(l *laneLexer) {
 				f = -f
 			}
 			floatVal = f
-			if !l.numOverflow && l.numFracDigits <= 12 && l.numU64 < 1<<53 && (f != 0 || l.numU64 == 0) && !math.IsInf(f, 0) && !math.IsNaN(f) {
+			if !l.numOverflow && l.numFracDigits <= MaxFractionDigits && l.numU64 < 1<<53 && (f != 0 || l.numU64 == 0) && !math.IsInf(f, 0) && !math.IsNaN(f) {
 				flags |= AtomFlagFiniteExact
 				if f == math.Trunc(f) && f >= math.MinInt64 && f < math.MaxInt64 {
 					intVal = int64(f)
@@ -1766,7 +1766,7 @@ func (w *Workspace) finishNumberAtom(l *laneLexer) {
 		}
 	}
 
-	w.emitLaneAtom(l, Atom{
+	a := Atom{
 		Kind:      kind,
 		Roles:     RoleNumericValue,
 		View:      l.view,
@@ -1784,7 +1784,9 @@ func (w *Workspace) finishNumberAtom(l *laneLexer) {
 		Scripts:   ScriptASCII,
 		FieldID:   l.fieldID,
 		ScopeID:   l.scopeID,
-	})
+	}
+	l.decimalWitness(&a)
+	w.emitLaneAtom(l, a)
 }
 
 func padTop14(val uint64, count uint8) uint64 {

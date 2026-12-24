@@ -116,3 +116,54 @@ func TestMemberVisualConflictIsNotAnIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestMemberKnownKindAndUnknownValue(t *testing.T) {
+	var m MemberTable
+	k := []byte("reading")
+	const str, num = AtomStringLiteralCandidate, AtomInteger
+	first := m.CompareType(3, k, str, true)
+	if first.Relation != ValRelUnknown {
+		t.Fatal(first)
+	}
+	if d := m.Compare(3, nil, k, num, []byte("45"), false); d.VisualConflict {
+		t.Fatal("type-only key reused as visual evidence")
+	}
+	if d := m.CompareType(3, k, str, false); d.Relation != ValRelUnknown {
+		t.Fatal(d)
+	}
+	if d := m.CompareType(3, k, num, false); d.Relation != ValRelNotEqual || !d.Decoded || d.VisualConflict {
+		t.Fatal(d)
+	}
+	if d := m.CompareType(4, k, num, false); d.Relation != ValRelUnknown {
+		t.Fatal(d)
+	}
+	for _, tc := range []struct {
+		value    string
+		relation ValueRelation
+	}{{"x", ValRelUnknown}, {"x", ValRelEqual}, {"y", ValRelNotEqual}} {
+		if d := m.Compare(3, k, nil, str, []byte(tc.value), false); d.Relation != tc.relation || d.Decoded {
+			t.Fatal(d)
+		}
+	}
+	if d := m.CompareType(3, k, num, false); d.Relation != ValRelNotEqual || d.Decoded {
+		t.Fatal(d)
+	}
+	if d := m.CompareType(3, k, str, false); d.Relation != ValRelUnknown {
+		t.Fatal(d)
+	}
+	if r, _ := m.Bind(3, k, str, []byte("x"), false); r != ValRelEqual {
+		t.Fatal(r)
+	}
+}
+
+func TestMemberCompleteBindingPreferredOverPartial(t *testing.T) {
+	var table MemberTable
+	key := []byte("index")
+	for i := 0; i < MaxSymbolSlots; i++ {
+		table.CompareType(i, key, AtomStringLiteralCandidate, false)
+	}
+	table.Bind(72, key, AtomInteger, []byte("3"), false)
+	if rel, _ := table.Bind(72, key, AtomInteger, []byte("4"), false); rel != ValRelNotEqual {
+		t.Fatal(rel)
+	}
+}

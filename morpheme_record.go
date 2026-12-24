@@ -2,7 +2,6 @@ package secvec
 
 import (
 	"net/netip"
-	"strconv"
 
 	"github.com/yaklang/secvec/morpheme"
 )
@@ -48,7 +47,7 @@ func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.
 			return false
 		}
 		if a.Kind != morpheme.AtomStringLiteralCandidate && a.ViewEnd-a.ViewStart != 1 {
-			primitive := a.IsIdentifierLike() || a.Kind == morpheme.AtomInteger || writes != nil && a.Kind == morpheme.AtomSignedNumberCandidate
+			primitive := a.IsIdentifierLike() || a.Kind == morpheme.AtomInteger || writes != nil && a.Roles&morpheme.RoleNumericValue != 0
 			if !primitive || settings == nil && !body && writes == nil {
 				return false
 			}
@@ -185,7 +184,8 @@ func walkRecord(w *morpheme.Workspace, atoms []morpheme.Atom, bounds []morpheme.
 }
 
 // recordWrites only consumes the exact field's retained typed terms.
-// A null, opaque string or unverifiable name contributes no identity.
+// A null or unverifiable name contributes no identity. A complete
+// quoted value may retain a type even when its spelling is unknown.
 // The reported span belongs to the replacement value, including its
 // delimiters for a quoted value in the enclosing field.
 type recordWrites struct {
@@ -198,7 +198,7 @@ type recordWrites struct {
 func (r *recordWrites) bind(scope int, a morpheme.Atom, value []byte) {
 	key := r.key
 	r.key = nil
-	if key == nil || len(value) == 0 || r.conflict.recover && !r.conflict.visual {
+	if key == nil || r.conflict.recover && !r.conflict.visual {
 		return
 	}
 	name, n := key.ScalarBytes()
@@ -207,7 +207,12 @@ func (r *recordWrites) bind(scope int, a morpheme.Atom, value []byte) {
 		m = 0
 	}
 	decoded := r.escaped || a.Flags&morpheme.AtomFlagContainsEscape != 0 || a.View != morpheme.ViewRaw
-	match := r.table.Compare(scope, name[:n], form[:m], a.Kind, value, decoded)
+	var match morpheme.MemberComparison
+	if len(value) != 0 {
+		match = r.table.Compare(scope, name[:n], form[:m], a.Kind, value, decoded)
+	} else if a.Kind == morpheme.AtomStringLiteralCandidate && a.ViewEnd-a.ViewStart <= morpheme.MaxVerifySpanBytes+2 {
+		match = r.table.CompareType(scope, name[:n], a.Kind, decoded)
+	}
 	if match.Relation == morpheme.ValRelNotEqual || match.VisualConflict && !r.conflict.recover {
 		r.conflict = islandDecision{start: a.RawStart, end: a.RawEnd, decoded: match.Decoded, visual: match.VisualConflict, family: ClassJSONParser, contextual: true, recover: true}
 	}
@@ -215,20 +220,13 @@ func (r *recordWrites) bind(scope int, a morpheme.Atom, value []byte) {
 
 func (r *recordWrites) primitive(w *morpheme.Workspace, scope int, a morpheme.Atom) bool {
 	switch {
-	case a.Kind == morpheme.AtomInteger || a.Kind == morpheme.AtomSignedNumberCandidate:
-		// The unary minus belongs to the number. A plus, padding
-		// or an overflow is not a canonical integer binding.
-		width := uint32(a.DigitLen)
-		if a.Flags&morpheme.AtomFlagSignedNeg != 0 {
-			width++
-		}
-		const flags = morpheme.AtomFlagFiniteExact | morpheme.AtomFlagLeadingZero | morpheme.AtomFlagSignedPos | morpheme.AtomFlagNumericOverflow
-		if a.Flags&flags != morpheme.AtomFlagFiniteExact || width != a.ViewEnd-a.ViewStart {
+	case a.Roles&morpheme.RoleNumericValue != 0:
+		key, n := a.DecimalIdentity()
+		if n == 0 {
 			return false
 		}
-		var digits [20]byte
-		a.Kind = morpheme.AtomInteger // -0 and 0 are the same binding
-		r.bind(scope, a, strconv.AppendInt(digits[:0], a.IntVal, 10))
+		a.Kind = morpheme.AtomInteger // one identity domain for exact decimals
+		r.bind(scope, a, key[:n])
 	case w.IdentifierIs(a, "true"):
 		a.Kind = morpheme.AtomKeywordCandidate
 		r.bind(scope, a, []byte("true"))

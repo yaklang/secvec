@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/morpheme"
 )
 
 // Preserve the original dissection limit outside the screening API.
@@ -29,6 +30,7 @@ type jsonGrammar struct {
 	letterEscapes                     int
 	dotQuote, keyEscape, keySurrogate bool
 	realNumber                        bool
+	decimal                           jsonDecimal
 	escapedScalar                     escapedMemberValue
 }
 
@@ -402,7 +404,8 @@ func (g *jsonGrammar) readScalar(b []byte, i int) int {
 		g.bad = true
 		return jsonFragmentEnd(b, i)
 	}
-	if b[i] == '-' {
+	g.decimal = jsonDecimal{negative: b[i] == '-'}
+	if g.decimal.negative {
 		i++
 	}
 	if i == len(b) || !jsonDigit(b[i]) {
@@ -413,6 +416,7 @@ func (g *jsonGrammar) readScalar(b []byte, i int) int {
 		i++
 	} else {
 		for i < len(b) && jsonDigit(b[i]) {
+			g.decimal.digit(b[i])
 			i++
 		}
 	}
@@ -423,21 +427,38 @@ func (g *jsonGrammar) readScalar(b []byte, i int) int {
 			g.bad = true
 		}
 		for i < len(b) && jsonDigit(b[i]) {
+			g.decimal.digit(b[i])
+			if g.decimal.power > -morpheme.MaxFractionDigits {
+				g.decimal.power--
+			} else {
+				g.decimal.exhausted = true
+			}
 			i++
 		}
 	}
 	if i < len(b) && (b[i] == 'e' || b[i] == 'E') {
 		g.realNumber = true
 		i++
-		if i < len(b) && (b[i] == '+' || b[i] == '-') {
+		negative := i < len(b) && b[i] == '-'
+		if i < len(b) && (b[i] == '+' || negative) {
 			i++
 		}
 		if i == len(b) || !jsonDigit(b[i]) {
 			g.bad = true
 		}
+		var exp int16
 		for i < len(b) && jsonDigit(b[i]) {
+			if exp > morpheme.MaxDecimalExponent/10 {
+				g.decimal.exhausted = true
+			} else {
+				exp = exp*10 + int16(b[i]-'0')
+			}
 			i++
 		}
+		if negative {
+			exp = -exp
+		}
+		g.decimal.power += exp
 	}
 	return i
 }

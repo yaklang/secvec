@@ -60,8 +60,12 @@ func (v AbstractValue) negateNumber() AbstractValue {
 	if v.Kind != absNumber {
 		return v
 	}
-	if v.Overflow {
+	if v.IsFloat || v.Overflow {
 		v.wide.negative = !v.wide.negative
+		if v.IsFloat {
+			v.FloatVal = -v.FloatVal
+			v.IntVal = -v.IntVal
+		}
 	} else if !v.IsFloat && v.IntVal == math.MinInt64 {
 		v.Overflow = true
 		v.wide = wideInteger{words: [4]uint64{1 << 63}}

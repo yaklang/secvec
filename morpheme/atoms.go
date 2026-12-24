@@ -294,6 +294,8 @@ type Atom struct {
 	//   FloatBits holds IEEE-754 float64 bits, DigitLen holds significant digit count,
 	//   and MagKey holds an order-preserving magnitude summary that remains comparable
 	//   even when AtomFlagNumericOverflow is set!
+	// - Decimal and scientific atoms use RawHash and FoldHash for the exact
+	//   coefficient and tagged scale accessed via DecimalIdentity.
 	// - For identifier/string atoms: RawHash holds exact case-sensitive FNV-1a 64-bit hash,
 	//   FoldHash holds case-insensitive/compatibility-folded FNV-1a 64-bit hash,
 	//   SymSlot (1-based; 0 = unassigned) links to Workspace's collision-checked local symbol table.

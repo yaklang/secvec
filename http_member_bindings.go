@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"math"
 	"unicode/utf8"
 
 	"github.com/yaklang/secvec/morpheme"
@@ -37,13 +38,30 @@ func (s *jsonMemberBindings) key(raw, unescaped []byte, g *jsonGrammar) {
 	}
 }
 
+// jsonDecimal borrows the grammar's digit events without interpreting a
+// second copy of the field. Exhaustion only invalidates the real-number
+// witness. A validated integer may still use its exact inline spelling.
+type jsonDecimal struct {
+	coefficient         uint64
+	power               int16
+	negative, exhausted bool
+}
+
+func (n *jsonDecimal) digit(c byte) {
+	d := uint64(c - '0')
+	if n.coefficient > (math.MaxUint64-d)/10 {
+		n.exhausted = true
+		return
+	}
+	n.coefficient = n.coefficient*10 + d
+}
+
 // Only a scalar with an actual admitted field may own the explanation.
 // Integral spellings are canonical after validation except for -0.
-// Other numeric spellings and unresolved string escapes are unknown.
 func (s *jsonMemberBindings) scalar(scope int, g *jsonGrammar, value []byte, quoted bool, slot int) {
 	name := s.name
 	s.name = nil
-	if len(name) == 0 || s.replacement != 0 && !s.visual || len(value) == 0 || g.bad {
+	if len(name) == 0 || s.replacement != 0 && !s.visual || !quoted && len(value) == 0 || g.bad {
 		return
 	}
 	kind := morpheme.AtomInteger
@@ -60,8 +78,14 @@ func (s *jsonMemberBindings) scalar(scope int, g *jsonGrammar, value []byte, quo
 		kind = morpheme.AtomStringLiteralCandidate
 	} else if value[0] == 't' || value[0] == 'f' {
 		kind = morpheme.AtomKeywordCandidate
-	} else if g.realNumber || value[0] == 'n' {
+	} else if value[0] == 'n' {
 		return
+	} else if g.realNumber {
+		if g.decimal.exhausted {
+			return
+		}
+		key, n := morpheme.DecimalIdentity(g.decimal.coefficient, g.decimal.power, g.decimal.negative)
+		value = key[:n]
 	} else if string(value) == "-0" {
 		value = value[1:]
 	}
@@ -69,7 +93,13 @@ func (s *jsonMemberBindings) scalar(scope int, g *jsonGrammar, value []byte, quo
 	if s.escaped {
 		mixed = s.spelling.Mixed()
 	}
-	r := s.table.Compare(scope, name, mixed, kind, value, s.escaped || quoted && g.keyEscape)
+	var r morpheme.MemberComparison
+	decoded := s.escaped || quoted && g.keyEscape
+	if quoted && len(value) == 0 {
+		r = s.table.CompareType(scope, name, kind, decoded)
+	} else {
+		r = s.table.Compare(scope, name, mixed, kind, value, decoded)
+	}
 	if r.Relation == morpheme.ValRelNotEqual || r.VisualConflict && s.replacement == 0 {
 		s.replacement = slot + 1
 		s.decoded, s.visual = r.Decoded, r.VisualConflict
