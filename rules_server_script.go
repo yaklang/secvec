@@ -28,7 +28,23 @@ func seekToken(b []byte, needle string) int {
 	}
 	c0 := needle[0]
 	limit := len(b) - n
+	var lower byte
+	if c0 >= 'a' && c0 <= 'z' {
+		lower = 0x20
+	}
 	for i := 0; i <= limit; i++ {
+		if limit-i >= 24 && n >= 2 {
+			i += foldedPairStart(b[i:limit+2], c0, needle[1])
+			if i > limit {
+				return -1
+			}
+		} else if limit-i >= 24 {
+			skip := firstByteSpan(b[i:limit+1], c0, lower)
+			if skip < 0 {
+				return -1
+			}
+			i += skip
+		}
 		if asciiLowerLUT[b[i]] != c0 {
 			continue
 		}
@@ -188,12 +204,14 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 
 	// 2. PHP dynamic variable-function, superglobal call, backtick, GIF polyglot, braced/hex dynamic call
 	if dynamic && (maskHas(m, '$') || hasToken(raw, `\x`)) {
-		for _, sg := range [...]string{"$_get[", "$_post[", "$_request[", "$_cookie["} {
-			if p := seekToken(raw, sg); p >= 0 {
-				if rb := findByte(raw[p+len(sg):], ']'); rb >= 0 {
-					tail := trimLeftWS(raw[p+len(sg)+rb+1:])
-					if len(tail) > 0 && tail[0] == '(' {
-						return scalarProof{ClassCodeWebShell, "php_superglobal_call"}
+		if maskHas(m, '$') && maskHas(m, '_') && maskHas(m, '[') && maskHas(m, ']') && maskHas(m, '(') {
+			for _, sg := range [...]string{"$_get[", "$_post[", "$_request[", "$_cookie["} {
+				if p := seekToken(raw, sg); p >= 0 {
+					if rb := findByte(raw[p+len(sg):], ']'); rb >= 0 {
+						tail := trimLeftWS(raw[p+len(sg)+rb+1:])
+						if len(tail) > 0 && tail[0] == '(' {
+							return scalarProof{ClassCodeWebShell, "php_superglobal_call"}
+						}
 					}
 				}
 			}
@@ -220,7 +238,7 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 				}
 			}
 		}
-		if (hasToken(raw, `("\x`) || hasToken(raw, `('\x`)) && (hasToken(raw, `)("`) || hasToken(raw, `)('`)) {
+		if maskHas(m, '\\') && maskHas(m, '(') && maskHas(m, ')') && (hasToken(raw, `("\x`) || hasToken(raw, `('\x`)) && (hasToken(raw, `)("`) || hasToken(raw, `)('`)) {
 			return scalarProof{ClassCodeWebShell, "php_hex_dynamic_call"}
 		}
 		if phpVarFuncProof(raw) {

@@ -1,7 +1,10 @@
 package secvec
 
 import (
+	"math/bits"
+
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/asciispan"
 )
 
 var trimWSLUT = [256]bool{
@@ -271,7 +274,11 @@ func (ac *miniMaskAC) matches(b []byte) (out uint64) {
 // private to a call. Store row offsets in place when the table fits in
 // 16 bits, removing a dependent shift from every transition. Streaming
 // observers keep their original state IDs and both output words.
-type literalSet miniMaskAC
+type literalSet struct {
+	*miniMaskAC
+	ends   *asciispan.Pairs
+	maxLen int
+}
 
 func newLiteralSet(pats []miniMaskACPat) *literalSet {
 	ac := newMiniMaskAC(pats)
@@ -280,12 +287,45 @@ func newLiteralSet(pats []miniMaskACPat) *literalSet {
 			ac.trans[i] = (n & 0x7fff) << ac.alphaShift
 		}
 	}
-	return (*literalSet)(ac)
+	set := &literalSet{miniMaskAC: ac}
+	// A literal cannot end before its final pair. A compressed pair
+	// table may over-admit, so only discard impossible prefix bytes.
+	// Unsupported alphabets and single-byte patterns use the full DFA.
+	var rows [256]uint64
+	for _, p := range pats {
+		n := len(p.lit)
+		if n < 2 || p.lit[n-1] >= 128 || p.lit[n-2] >= 128 {
+			return set
+		}
+		set.maxLen = max(set.maxLen, n)
+		a, z := toLowerASCII(p.lit[n-2]), toLowerASCII(p.lit[n-1])
+		pair := uint64(1) << (z & 63)
+		if z >= 'a' && z <= 'z' {
+			pair |= 1 << ((z - 32) & 63)
+		}
+		rows[a] |= pair
+		if a >= 'a' && a <= 'z' {
+			rows[a-32] |= pair
+		}
+	}
+	if set.maxLen >= 2 {
+		set.ends = asciispan.NewPairs(&rows)
+	}
+	return set
 }
 
 func (ac *literalSet) matches(b []byte) (out uint64) {
 	if len(ac.trans) > 1<<16 {
-		return (*miniMaskAC)(ac).matches(b)
+		return ac.miniMaskAC.matches(b)
+	}
+	if ac.ends != nil && len(b) >= 64 {
+		k, hits := ac.ends.Scan(b)
+		if hits != 0 {
+			k += bits.TrailingZeros32(hits) - 32
+		}
+		// The first still possible terminal starts at k. Preserve
+		// enough of the preceding block for the longest literal.
+		b = b[max(0, k+2-ac.maxLen):]
 	}
 	var offset uint16
 	for _, ch := range b {

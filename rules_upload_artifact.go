@@ -345,21 +345,29 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 		return scalarProof{}
 	}
 
+	// Directory separators are already removed. Every extension
+	// grammar below has the same final dot, even after a scheme.
+	last := -1
+	if dot {
+		last = findLastByte(base, '.')
+	}
 	// 8. Long buffer-stuffing filename (>= 200B with >=64 repeated alnum run, >=25 single-char path segments, multipart @filename, or .execExt)
 	if !hasScheme && len(raw) >= 200 {
 		singleSegs := 0
 		if maskHas(m, '/') {
 			singleSegs = countSingleCharDirSegments(raw)
 		}
-		dot := findLastByte(base, '.')
-		execEnd := dot > 0 && isExecExt(base[dot+1:])
+		execEnd := last > 0 && isExecExt(base[last+1:])
 		if hasAlnumRun(base, 64) || singleSegs >= 25 || (fromMultipartFilename && len(base) >= 200) || execEnd {
 			return scalarProof{ClassFileUpload, "oversized_upload_filename"}
 		}
 	}
 
+	if last <= 0 {
+		return scalarProof{}
+	}
 	// 9. Double extension on basename (stem.execExt.safeExt or stem.mediaExt.execExt)
-	if !hasScheme && base[0] != '.' {
+	if !hasScheme && (!percent || maskHas(m, '/')) && base[0] != '.' {
 		if fam := doubleExtensionFamily(base); fam != "" {
 			return scalarProof{fam, "double_extension_upload"}
 		}
@@ -367,8 +375,8 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 
 	// 10. Alternate standalone PHP/ASP interpreter extensions (.phar -> CodeWebShell, .phtml/.php3..8/.asa/.cer -> FileUpload)
 	if !hasScheme && base[0] != '.' {
-		if dot := findLastByte(base, '.'); dot > 0 && isAltStandaloneExecExt(base[dot+1:]) {
-			if eqFoldASCII(base[dot+1:], "phar") {
+		if isAltStandaloneExecExt(base[last+1:]) {
+			if eqFoldASCII(base[last+1:], "phar") {
 				return scalarProof{ClassCodeWebShell, "phar_extension_upload"}
 			}
 			return scalarProof{ClassFileUpload, "alt_script_extension"}
@@ -377,8 +385,8 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 
 	// 11. Primary server script placed inside upload/ or uploads/ directory
 	if base[0] != '.' {
-		if dot := findLastByte(base, '.'); dot > 0 && isPrimaryScriptExt(base[dot+1:]) && hasUploadDirSegment(pathPart) {
-			ext := base[dot+1:]
+		if isPrimaryScriptExt(base[last+1:]) && hasUploadDirSegment(pathPart) {
+			ext := base[last+1:]
 			if eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") || eqFoldASCII(ext, "asmx") {
 				return scalarProof{ClassCodeWebShell, "uploaded_script_path"}
 			}
@@ -388,12 +396,10 @@ func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, 
 
 	// 12. Multipart Content-Disposition filename explicitly uploading binary executable
 	if fromMultipartFilename && base[0] != '.' {
-		if dot := findLastByte(base, '.'); dot > 0 {
-			ext := base[dot+1:]
-			if eqFoldASCII(ext, "exe") || eqFoldASCII(ext, "war") || eqFoldASCII(ext, "dll") ||
-				eqFoldASCII(ext, "bat") || eqFoldASCII(ext, "cmd") || eqFoldASCII(ext, "msi") {
-				return scalarProof{ClassFileUpload, "multipart_binary_executable"}
-			}
+		ext := base[last+1:]
+		if eqFoldASCII(ext, "exe") || eqFoldASCII(ext, "war") || eqFoldASCII(ext, "dll") ||
+			eqFoldASCII(ext, "bat") || eqFoldASCII(ext, "cmd") || eqFoldASCII(ext, "msi") {
+			return scalarProof{ClassFileUpload, "multipart_binary_executable"}
 		}
 	}
 	return scalarProof{}
@@ -788,11 +794,11 @@ func apacheDirectiveProof(raw []byte) scalarProof {
 
 // uploadPartExcerptProof inspects embedded Content-Disposition / filename=... Content-Type:... upload excerpts.
 func uploadPartExcerptProof(raw []byte) scalarProof {
-	if len(raw) < 16 || len(raw) > 2*maxProofBytes || hasFenceMarkers(raw) {
+	if len(raw) < 16 || len(raw) > 2*maxProofBytes {
 		return scalarProof{}
 	}
 	if (hasToken(raw, uploadName.text) || hasToken(raw, uploadDisposition.text)) &&
-		(hasToken(raw, "content-type:") || hasToken(raw, "content-type=")) {
+		(hasToken(raw, "content-type:") || hasToken(raw, "content-type=")) && !hasFenceMarkers(raw) {
 		return inspectEmbeddedPartSnippet(raw)
 	}
 	return scalarProof{}

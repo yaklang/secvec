@@ -228,7 +228,7 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 		return scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
 	if mayBeEncodedScalarMask(raw, &st.RawByteMask) && !nonTokenURLLayer(raw, st) {
-		if p := encodedScalar(raw); p.family != "" {
+		if p := encodedScalarMasked(raw, &st.RawByteMask); p.family != "" {
 			return p, ragel.TrackDecoded
 		}
 	}
@@ -409,7 +409,7 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 		}
 		return hppScalarTokens(nil, b, m, facts)
 	}
-	if (m[0]&(1<<' '|1<<'\t'|1<<'>') != 0 || maskHas(m, '|') || maskHas(m, '^')) && linkedCommand(b) || embeddedOperation(b) ||
+	if (m[0]&(1<<' '|1<<'\t'|1<<'>') != 0 || maskHas(m, '|') || maskHas(m, '^')) && linkedCommandMasked(b, m) || embeddedOperation(b) ||
 		m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
 		maskHas(m, '(') && nativeExpression(trimScalar(b)) {
 		return scalarProof{ClassCMDi, "linked_command"}
@@ -430,7 +430,7 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	// Whole substitutions, command boundaries, quoted byte sequences
 	// and interrupted addresses each require their own punctuation.
 	if (tailCue(m) || m[0]&(1<<'$'|1<<'\'') == 1<<'$'|1<<'\'' ||
-		maskHas(m, '.') && (m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || maskHas(m, 0x85) || maskHas(m, 0xe2))) && interruptedOperation(b) {
+		maskHas(m, '.') && (m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || maskHas(m, 0x85) || maskHas(m, 0xe2))) && interruptedOperationMasked(b, m) {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
 	if (maskHas(m, '\n') || maskHas(m, '=') && (maskHas(m, 0x60) || maskHas(m, '$'))) && commandRecord(b) {

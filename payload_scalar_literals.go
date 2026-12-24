@@ -47,6 +47,29 @@ var scalarRecords = func() *literalSet {
 }()
 
 func classifyScalarLiterals(b []byte, m *[4]uint64) scalarFacts {
+	// Without a percent, all list separators are single bytes in the
+	// current mask. A CR or LF may have been trimmed, so fall back when
+	// either is present. The non-list bits are only admission hints:
+	// leave the independent token checks enabled.
+	if m[0]&(1<<'%'|1<<'\r'|1<<'\n') == 0 {
+		f := unknownScalarFacts &^ ((1 << sfJWT) - 1)
+		if maskHas(m, '&') {
+			f |= 1 << hppAmp
+		}
+		if maskHas(m, ';') {
+			f |= 1 << hppSemi
+		}
+		if maskHas(m, ',') {
+			f |= 1 << hppComma
+		}
+		if maskHas(m, '=') {
+			f |= 1 << hppEq
+		}
+		if maskHas(m, '<') {
+			f |= 1 << hppBreak
+		}
+		return f
+	}
 	if len(b) < 36 || len(b) > maxProofBytes || (m[0]&(1<<'%'|1<<'=') == 0 && !maskHas(m, '_')) {
 		return unknownScalarFacts
 	}

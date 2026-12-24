@@ -12,6 +12,10 @@ func tailCue(m *[4]uint64) bool {
 }
 
 func interruptedOperation(b []byte) bool {
+	return interruptedOperationMasked(b, nil)
+}
+
+func interruptedOperationMasked(b []byte, m *[4]uint64) bool {
 	if len(b) < 3 || len(b) > 192 {
 		return false
 	}
@@ -24,7 +28,7 @@ func interruptedOperation(b []byte) bool {
 	if len(b) < 3 {
 		return false
 	}
-	if addressCommand(b) || quotedProgramBytes(b) || networkSequence(b) || redirectedRead(b) {
+	if addressCommand(b) || quotedProgramBytes(b) || (m == nil || m[0]&(1<<' '|1<<'\t') != 0) && networkSequence(b) || redirectedRead(b) {
 		return true
 	}
 	if b[0] == 0x60 && b[len(b)-1] == 0x60 {

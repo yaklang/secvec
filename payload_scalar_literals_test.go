@@ -31,6 +31,37 @@ func TestLiteralSetStreamingParity(t *testing.T) {
 	}
 }
 
+func TestLiteralSetTerminalParity(t *testing.T) {
+	// Cover hits on both sides of each 32-start block, a late hit whose
+	// prefix begins in the preceding block, and spurious low-six-bit hits.
+	pats := []miniMaskACPat{
+		{0, "ab"}, {1, "abc"}, {2, "defghijklabc"}, {3, "%0d"},
+		{4, "bc"}, {5, "a\x00b"}, {6, "c5"}, {63, "efghijklabc"},
+	}
+	stream, set := newMiniMaskAC(pats), newLiteralSet(pats)
+	r := rand.New(rand.NewSource(1784))
+	var b [257]byte
+	for i := 0; i < 128; i++ {
+		for _, term := range []string{"AB", "DeFGhiJKLABC", "%0D", "\x00A\x00b", "c5", "a\x22\xff", ""} {
+			for j := range b {
+				b[j] = '!'
+			}
+			copy(b[i:], term)
+			for _, field := range [][]byte{b[:i+len(term)], b[:min(128, i+len(term)+64)], b[:]} {
+				if got, want := set.matches(field), stream.matches(field); got != want {
+					t.Fatalf("offset %d length %d term %q: %x vs %x", i, len(field), term, got, want)
+				}
+			}
+			r.Read(b[:])
+			copy(b[i:], term)
+			copy(b[244:], "DEFGHIJKLABC")
+			if got, want := set.matches(b[:]), stream.matches(b[:]); got != want {
+				t.Fatalf("binary field at %d: %x vs %x", i, got, want)
+			}
+		}
+	}
+}
+
 func TestScalarRecordFactsAndFallback(t *testing.T) {
 	for _, suffix := range []string{"tea%2cmilk", "value%2526", "leaf=value&role=reader", "notes&item[0]=red&item[1]=blue", "item.zip%00.txt", "file%EF%BC%8Etxt", "eyJ.%0D%0A", "ok;z=42", "a%26b%3Dc", "name\u200b.txt"} {
 		field := []byte("category=seasonal&department=delivery&choice=" + suffix)
@@ -97,6 +128,25 @@ func TestSharedJSONStructure(t *testing.T) {
 	for k, want := range map[string]memberRole{"AllowPrivilegeEscalation": escalationMember, "  Account_ROLE  ": accessRoleMember, "SCRIPT": instructionMember, "UsEr_Id": identityMember, "catalogItem": otherMember} {
 		if got := argumentMember([]byte(k)); got != want {
 			t.Errorf("%q: %v, want %v", k, got, want)
+		}
+	}
+}
+
+func TestFilenameExtensionUsesLocalSpelling(t *testing.T) {
+	// A percent in the basename disqualifies a clean double extension,
+	// but the standalone suffix has no stem alphabet requirement.
+	for _, tc := range []struct{ value, want string }{
+		{"monthly%20report.PHTML", "alt_script_extension"},
+		{"year%2024/photo.phtml", "alt_script_extension"},
+		{"monthly%20report.png", ""},
+		{"monthly%20report.php.png", ""},
+		{"year%2024/photo.php.png", "double_extension_upload"},
+		{"image_001.png", ""},
+	} {
+		raw := []byte(tc.value)
+		mask := computeBytePresenceMask(raw)
+		if got := uploadFilenameTokens(raw, false, &mask, classifyScalarLiterals(raw, &mask)); got.chain != tc.want {
+			t.Fatalf("filename %q produced %q, want %q", tc.value, got.chain, tc.want)
 		}
 	}
 }

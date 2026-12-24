@@ -1405,7 +1405,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 }
 
 func hppScalarTokens(fieldName, val []byte, m *[4]uint64, facts scalarFacts) scalarProof {
-	if (m == nil || maskHas(m, '.') && maskLetter(m, 'j') && maskLetter(m, 'y')) && facts.has(sfJWT) {
+	if (m == nil || maskHas(m, '.') && maskLetter(m, 'j') && maskLetter(m, 'y') && maskLetter(m, 'e')) && facts.has(sfJWT) {
 		if p := jwtScalarTamperProof(val, fieldName); p.family != "" {
 			return p
 		}
@@ -1455,7 +1455,7 @@ func hppScalarTokens(fieldName, val []byte, m *[4]uint64, facts scalarFacts) sca
 			return scalarProof{ClassAuthTamper, "path_normalization_bypass"}
 		}
 	}
-	if (m == nil || maskHas(m, ':') && maskHas(m, ';')) && facts.has(sfDisposition) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
+	if (m == nil || maskHas(m, ':') && maskHas(m, ';') && uploadDisposition.possible(m)) && facts.has(sfDisposition) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
 		if p := multipartDuplicateAuthorityProof(val); p.family != "" {
 			return p
 		}
@@ -1633,6 +1633,12 @@ func checkSmuggledLineCandidate(ln, afterLine []byte) bool {
 
 func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 	if len(bs) < 12 || len(bs) > maxProofBytes {
+		return scalarProof{}
+	}
+	// Only a header name, pseudo-header or method can start this production.
+	switch asciiLowerLUT[bs[0]] {
+	case ':', 't', 'h', 'x', 's', 'c', 'p', 'd', 'g', 'u':
+	default:
 		return scalarProof{}
 	}
 	// 1. Transfer-Encoding single-line obfuscation or inline CL
