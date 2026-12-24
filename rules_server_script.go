@@ -253,7 +253,7 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	if !call && !shell {
 		return scalarProof{}
 	}
-	flags := runtimeTokens.matches(raw)
+	flags := runtimeTokens.matchesMasked(raw, m)
 	if flags == 0 {
 		return scalarProof{}
 	}

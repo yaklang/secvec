@@ -3,8 +3,6 @@
 package secvec
 
 import (
-	"bytes"
-
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -153,9 +151,9 @@ func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSli
 		(sc.Stats.HasDecoded && !meta.truncated && sc.Stats.NormLen > 0 && hasWrappedMapperOrPingSQLPrefix(sc.NormBytes()))) {
 		return false
 	}
-	if bytes.Contains(rawSlice, []byte("; --")) || bytes.Contains(rawSlice, []byte(";--")) ||
+	if hasSemiDashSQLTail(rawSlice, &sc.Stats.RawByteMask, sc.Stats.BytesTotal == len(rawSlice)) ||
 		(sc.Stats.HasDecoded && !meta.truncated && sc.Stats.NormLen > 0 &&
-			(bytes.Contains(sc.NormBytes(), []byte("; --")) || bytes.Contains(sc.NormBytes(), []byte(";--")))) {
+			hasSemiDashSQLTail(sc.NormBytes(), &sc.Stats.NormByteMask, true)) {
 		return false
 	}
 	if meta.container == httpJSON && sc.Stats.URLEncBytes == 0 {
@@ -165,6 +163,26 @@ func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSli
 		return isVerifiedORMQueryBytes(sc.NormBytes())
 	}
 	return isVerifiedORMQueryBytes(rawSlice)
+}
+
+func hasSemiDashSQLTail(b []byte, m *[4]uint64, fullMask bool) bool {
+	if fullMask && m[0]&(1<<';'|1<<'-') != (1<<';'|1<<'-') {
+		return false
+	}
+	for i := 0; i+2 < len(b); {
+		j := findByte(b[i:], ';')
+		if j < 0 {
+			return false
+		}
+		i += j + 1
+		if i+1 < len(b) && b[i] == '-' && b[i+1] == '-' {
+			return true
+		}
+		if i+2 < len(b) && b[i] == ' ' && b[i+1] == '-' && b[i+2] == '-' {
+			return true
+		}
+	}
+	return false
 }
 
 // captureBehavior runs before top-K admission and before the scanner reuses
@@ -482,33 +500,40 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			if beh == 0 && ((rawMask[0]|viewMask[0])&(1<<'.'|1<<':'|1<<'/'|1<<';') != 0 ||
 				(rawMask[1]|viewMask[1])&(1<<('\\'&63)|1<<('~'&63)) != 0 ||
 				len(rawSlice) >= 3 && len(rawSlice) <= 4) {
+				pureLongDot := st.URLEncBytes == 0 && !hasNorm && len(rawSlice) > 4 &&
+					(rawMask[0]|viewMask[0])&(1<<':'|1<<'/'|1<<';'|1<<'=') == 0 &&
+					(rawMask[1]|viewMask[1])&(1<<('\\'&63)|1<<('~'&63)) == 0 &&
+					(rawMask[2]|rawMask[3]|viewMask[2]|viewMask[3]) == 0
 				if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 					beh, tr = p.behavior(), ragel.TrackRaw
-				} else if p := fieldResourcePathProof(rawSlice, f.name); p.family != "" {
-					beh, tr = p.behavior(), ragel.TrackRaw
-				} else if st.URLEncBytes != 0 && len(rawSlice) <= 512 {
-					var ubuf [512]byte
-					if dec, ok := singlePercentDecodeKeepNul(rawSlice, f.loc == LocQuery || meta.container == httpForm, ubuf[:0]); ok {
-						if p := uploadFilenameProof(dec, false); p.family != "" {
+				} else if !pureLongDot {
+					if p := fieldResourcePathProofMasked(rawSlice, f.name, rawMask); p.family != "" {
+						beh, tr = p.behavior(), ragel.TrackRaw
+					} else if st.URLEncBytes != 0 && len(rawSlice) <= 512 {
+						var ubuf [512]byte
+						var umask [4]uint64
+						if dec, ok := singlePercentDecodeKeepNulMask(rawSlice, f.loc == LocQuery || meta.container == httpForm, ubuf[:0], &umask); ok {
+							if p := uploadFilenameMasked(dec, false, &umask); p.family != "" {
+								beh, tr = p.behavior(), ragel.TrackDecoded
+							} else if p := fieldResourcePathProofMasked(dec, f.name, &umask); p.family != "" {
+								beh, tr = p.behavior(), ragel.TrackDecoded
+							}
+						}
+					} else if hasNorm {
+						if p := uploadFilenameMasked(normSlice, false, viewMask); p.family != "" {
 							beh, tr = p.behavior(), ragel.TrackDecoded
-						} else if p := fieldResourcePathProof(dec, f.name); p.family != "" {
+						} else if p := fieldResourcePathProofMasked(normSlice, f.name, viewMask); p.family != "" {
 							beh, tr = p.behavior(), ragel.TrackDecoded
 						}
-					}
-				} else if hasNorm {
-					if p := uploadFilenameMasked(normSlice, false, viewMask); p.family != "" {
-						beh, tr = p.behavior(), ragel.TrackDecoded
-					} else if p := fieldResourcePathProof(normSlice, f.name); p.family != "" {
-						beh, tr = p.behavior(), ragel.TrackDecoded
 					}
 				}
 			}
 		} else {
-			if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') &&
+			if !hasNorm && (meta.container != httpJSON || !maskHas(rawMask, '\\')) && maskHas(rawMask, '/') &&
 				!sc.HasFlag(w.engine.flags.headerTransition) && scalarProduct(rawSlice) {
 				if p := uploadFilenameMasked(rawSlice, false, rawMask); p.family != "" {
 					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
-				} else if p := resourcePathProof(rawSlice); p.family != "" {
+				} else if p := resourcePathProofMasked(rawSlice, rawMask); p.family != "" {
 					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
 				}
 				return
@@ -527,7 +552,11 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 }
 
 func fieldResourcePathProof(b []byte, fieldName string) scalarProof {
-	p := resourcePathProof(b)
+	return fieldResourcePathProofMasked(b, fieldName, nil)
+}
+
+func fieldResourcePathProofMasked(b []byte, fieldName string, m *[4]uint64) scalarProof {
+	p := resourcePathProofMasked(b, m)
 	if p.chain == "protocol_relative_rfi" && passiveResourceKey(fieldName) {
 		return scalarProof{}
 	}
@@ -1028,7 +1057,7 @@ func paddedTailBehavior(raw []byte, f httpParamRef, m *httpFieldMeta) HTTPBehavi
 	case m.container == httpJSON:
 		b, ok = decodeJSONField(raw[i:], buf[:0], false)
 	}
-	if !ok || len(b) < 3 || len(b) >= len(raw)-i || bytes.IndexByte(b, 0) >= 0 {
+	if !ok || len(b) < 3 || len(b) >= len(raw)-i || findByte(b, 0) >= 0 {
 		return 0
 	}
 	if b[0] == ';' || b[0] == '|' || b[0] == '&' {
@@ -1076,7 +1105,8 @@ func encodedParameterProof(raw []byte, st *ragel.StreamStats) scalarProof {
 	if len(raw) < 8 || len(raw) > 3*maxNumericView || nonTokenURLLayer(raw, st) {
 		return scalarProof{}
 	}
-	if bytes.IndexByte(raw, '+') < 0 && len(raw) <= 3*344 {
+	noPlus := st.BytesTotal == len(raw) && !maskHas(&st.RawByteMask, '+') || st.BytesTotal != len(raw) && findByte(raw, '+') < 0
+	if noPlus && len(raw) <= 3*344 {
 		var dst [344]byte
 		if n, _, ok := decodePercentIntoMasked(raw, dst[:]); ok && n < len(raw) {
 			if p := encodedScalar(dst[:n]); p.family != "" {
@@ -1201,7 +1231,7 @@ func escapedJSONProofDecoded(raw, b []byte, bMask *[4]uint64) scalarProof {
 				return op
 			}
 		}
-		if n < len(p) && bytes.IndexByte(b, 0) < 0 {
+		if n < len(p) && findByte(b, 0) < 0 {
 			if role, _ := scalarTemplate(b); role != "" {
 				return scalarProof{ClassSSTI, role}
 			}

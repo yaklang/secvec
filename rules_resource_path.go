@@ -66,10 +66,8 @@ func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
 				}
 			}
 		}
-		if m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a') {
-			if p := mlflowRegistrySSRFProof(b); p.family != "" {
-				return p
-			}
+		if p := mlflowRegistrySSRFProofMasked(b, m); p.family != "" {
+			return p
 		}
 		return scalarProof{}
 	}
@@ -95,7 +93,7 @@ func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
 		}
 	}
 	if m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a') {
-		if p := mlflowRegistrySSRFProof(b); p.family != "" {
+		if p := mlflowRegistrySSRFProofMasked(b, m); p.family != "" {
 			return p
 		}
 	}
@@ -847,24 +845,36 @@ func proxyTrustHeaderScalarProof(b []byte) scalarProof {
 }
 
 func mlflowRegistrySSRFProof(b []byte) scalarProof {
-	if hasToken(b, "models:/http://") || hasToken(b, "models:/https://") || hasToken(b, "models:/ftp://") {
-		return scalarProof{ClassSSRF, "mlflow_models_uri_smuggling"}
-	}
-	if hasToken(b, "mlflow.set_tracking_uri(") && hasToken(b, "models:/") &&
-		(hasToken(b, "http://") || hasToken(b, "https://")) {
-		return scalarProof{ClassSSRF, "mlflow_tracking_uri_override"}
-	}
-	if idx := seekToken(b, "artifact_uri="); idx >= 0 {
-		val := b[idx+len("artifact_uri="):]
-		end := len(val)
-		for i, c := range val {
-			if c <= ' ' || c == ';' || c == '"' || c == '\'' {
-				end = i
-				break
+	return mlflowRegistrySSRFProofMasked(b, nil)
+}
+
+func mlflowRegistrySSRFProofMasked(b []byte, m *[4]uint64) scalarProof {
+	if m == nil || (maskHas(m, ':') && maskHas(m, '/') && maskLetter(m, 'm') && maskLetter(m, 'o') &&
+		maskLetter(m, 'd') && maskLetter(m, 'e') && maskLetter(m, 'l') && maskLetter(m, 's')) {
+		if idx := seekToken(b, "models:/"); idx >= 0 {
+			rest := b[idx+len("models:/"):]
+			if sliceHasPrefixASCII(rest, "http://") || sliceHasPrefixASCII(rest, "https://") || sliceHasPrefixASCII(rest, "ftp://") {
+				return scalarProof{ClassSSRF, "mlflow_models_uri_smuggling"}
+			}
+			if hasToken(b, "mlflow.set_tracking_uri(") && (hasToken(b, "http://") || hasToken(b, "https://")) {
+				return scalarProof{ClassSSRF, "mlflow_tracking_uri_override"}
 			}
 		}
-		if internalEndpoint(val[:end], fetchDestination) {
-			return scalarProof{ClassSSRF, "mlflow_internal_artifact_uri"}
+	}
+	if m == nil || (maskHas(m, '_') && maskHas(m, '=') && maskLetter(m, 'a') && maskLetter(m, 'r') &&
+		maskLetter(m, 't') && maskLetter(m, 'i') && maskLetter(m, 'f') && maskLetter(m, 'c') && maskLetter(m, 'u')) {
+		if idx := seekToken(b, "artifact_uri="); idx >= 0 {
+			val := b[idx+len("artifact_uri="):]
+			end := len(val)
+			for i, c := range val {
+				if c <= ' ' || c == ';' || c == '"' || c == '\'' {
+					end = i
+					break
+				}
+			}
+			if internalEndpoint(val[:end], fetchDestination) {
+				return scalarProof{ClassSSRF, "mlflow_internal_artifact_uri"}
+			}
 		}
 	}
 	return scalarProof{}

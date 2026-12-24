@@ -38,7 +38,9 @@ func isModSecOrRuleExcerptMasked(b []byte, m *[4]uint64) bool {
 	if b[0] == '#' && sliceHasPrefixASCII(b, "# owasp crs") {
 		return true
 	}
-	if m != nil && (!maskHas(m, ' ') || !maskLetter(m, 's') || !maskLetter(m, 'r')) {
+	if m != nil && (!maskHas(m, ' ') || !maskLetter(m, 's') || !maskLetter(m, 'e') ||
+		!maskLetter(m, 'c') || !maskLetter(m, 'r') || !maskLetter(m, 'u') || !maskLetter(m, 'l') ||
+		!(maskHas(m, '@') || maskHas(m, ':') && maskHas(m, '9'))) {
 		return false
 	}
 	return otHas(b, "secrule ") && (otHas(b, "@rx ") || otHas(b, "@pm ") || otHas(b, "id:9"))
@@ -861,20 +863,27 @@ var deserScalarLiterals = newLiteralSet([]miniMaskACPat{
 	{deserBitProtoPollution, "constructor:\n"},
 	{deserBitPHPSession, "session.serialize_handler"},
 	{deserBitPHPSession, "php_session_upload_progress"},
-	{deserBitViewState, "__viewstate"},
-	{deserBitViewState, "__eventvalidation"},
-	{deserBitHessian, "hessian 1.0"},
+	{deserBitViewState, "__viewstate="},
+	{deserBitViewState, "__eventvalidation="},
+	{deserBitViewState, `validation="none"`},
+	{deserBitViewState, `enableviewstatemac="false"`},
+	{deserBitHessian, "java.util.priorityqueue"},
+	{deserBitHessian, "java.util.hashmap"},
 	{deserBitNestedJSON, `"gasv`},
 	{deserBitNestedJSON, `o:8:\"stdclass\"`},
-	{deserBitGadget, "ysoserial"},
-	{deserBitGadget, "unicastref"},
+	{deserBitGadget, "ysoserial:"},
+	{deserBitGadget, "ysoserial."},
+	{deserBitGadget, "ysoserial "},
+	{deserBitGadget, "dgcimpl_stub"},
+	{deserBitGadget, "remoteobjectinvocationhandler"},
 	{deserBitGadget, "node-serialize"},
 	{deserBitGadget, "_$$nd_func$$_"},
 	{deserBitGadget, "channelservices+crossappdomaindelegate"},
 	{deserBitGadget, "new objectinputstream("},
 	{deserBitGadget, "objectmapper.enabledefaulttyping("},
 	{deserBitGadget, "xstream.fromxml("},
-	{deserBitGadget, "kryo"},
+	{deserBitGadget, "setregistrationrequired(false)"},
+	{deserBitGadget, "kryo.readclassandobject("},
 	{deserBitGadget, "marshal.load"},
 	{deserBitGadget, `\x80\x04\x95`},
 	{deserBitGadget, `"__lambda__"`},
@@ -896,13 +905,7 @@ func objectTemplateDeserProofMasked(b []byte, m *[4]uint64) string {
 	// every pattern in deserScalarLiterals contains at least one punctuation
 	// byte in {'.', '(', ':', '=', '<', '"', '+', ' ', '[', '_', '\\'}, OR
 	// "unicastref" + "remoteobjectinvocationhandler" (letters 'u','r','j','h').
-	var hits uint64
-	if m == nil ||
-		m[0]&(1<<'.'|1<<'('|1<<':'|1<<'='|1<<'<'|1<<'"'|1<<'+'|1<<' ') != 0 ||
-		m[1]&(1<<('['&63)|1<<('_'&63)|1<<('\\'&63)) != 0 ||
-		maskLetter(m, 'u') && maskLetter(m, 'j') {
-		hits = deserScalarLiterals.matches(b)
-	}
+	hits := deserScalarLiterals.matchesMasked(b, m)
 
 	// BinaryFormatter.Deserialize is unconditionally unsafe (CA2300 / SYSLIB0011).
 	if hits&(1<<deserBitBinaryFormatter) != 0 && otHas(b, "binaryformatter.deserialize(") {

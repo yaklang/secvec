@@ -104,23 +104,55 @@ func templateProduct(b []byte, min int) bool {
 		min == 1 && productOperand(left, min, true) && productOperand(right, min, false))
 }
 
+func hasFoldableTemplateByte(b []byte) bool {
+	for _, c := range b {
+		if c >= 0x80 || c == '\r' {
+			return true
+		}
+	}
+	return false
+}
+
 func templateScalarCandidate(ctx *ragel.ActionCtx) bool {
-	if ctx.Track() == ragel.TrackBase64 {
+	tr := ctx.Track()
+	if tr == ragel.TrackBase64 {
 		return false
 	}
 	b := ctx.TrackBytes()
 	if len(b) < 5 || len(b) > maxNumericView {
 		return false
 	}
+	st := ctx.Stats()
+	m := &st.RawByteMask
+	if tr == ragel.TrackDecoded {
+		m = &st.NormByteMask
+	}
 	b = trimScalar(b)
-	if len(b) < 5 {
+	n := len(b)
+	if n < 5 {
 		return false
 	}
-	switch b[0] {
-	case '{', '$', '#', '%', '*', '@', '<', '_':
-		return true
+	if (m[2]|m[3]) != 0 || m[0]&(1<<'\r') != 0 {
+		switch b[0] {
+		case '{', '$', '#', '%', '*', '@', '<', '_':
+			return true
+		}
+		return b[0] >= 0x80
 	}
-	return b[0] >= 0x80
+	last := b[n-1]
+	switch b[0] {
+	case '{':
+		return (b[1] == '{' || b[1] == '%') && last == '}'
+	case '$', '#', '%', '*':
+		return b[1] == '{' && last == '}'
+	case '@':
+		return b[1] == '{' && last == '}' || b[1] == '(' && last == ')'
+	case '<':
+		return (b[1] == '%' || b[1] == '#') && last == '>'
+	case '_':
+		return n >= 9 && b[1] == '_' && b[n-2] == '_' && last == '_'
+	}
+	return false
 }
 
 // Only a private, whole expression may use compatibility punctuation.
@@ -130,8 +162,14 @@ func scalarTemplate(b []byte) (string, bool) {
 		return "", false
 	}
 	b = trimScalar(b)
+	if len(b) < 5 {
+		return "", false
+	}
 	if role := templateOperationKind(b, false); role != "" {
 		return role, false
+	}
+	if !hasFoldableTemplateByte(b) {
+		return "", false
 	}
 	var tmp [maxNumericView]byte
 	n := foldScalarSyntax(b, &tmp, false)

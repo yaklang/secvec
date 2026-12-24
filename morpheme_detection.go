@@ -36,7 +36,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	// operand or line pair. Those observers need the decoder even when
 	// the outer JSON layer leaves every byte unchanged.
 	privateView := view.operand || view.pair || view.compact || view.transfer || view.hypothesis
-	if view.singleView && mode == morpheme.ModeJSON && !privateView && len(raw) <= int(cfg.Budget.MaxDecodeBytes) {
+	if view.singleView && mode != morpheme.ModePayload && !privateView && len(raw) <= int(cfg.Budget.MaxDecodeBytes) {
 		cfg.EnableDerivedView = false
 	}
 	w.Reset(cfg)

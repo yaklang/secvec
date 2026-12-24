@@ -10,7 +10,16 @@ func (m *docContextModule) scalarArrays(b *ragel.Builder) {
 	f := b.Flag("scalar_array")
 	m.spec.flags.scalarArray = f
 	id := b.RegisterTrackState("scalar_array", false, func() ragel.TrackState { return &scalarArrayState{flag: f} })
-	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) { c.EnterSubMachine(id) }, "a:")
+	b.OnPrefix(ragel.PrefixSOI, false, func(c *ragel.ActionCtx) {
+		buf, z := c.TrackBytes(), c.MatchEnd()
+		if z < 3 || z > len(buf) || len(buf) > 4096 {
+			return
+		}
+		c.EnterSubMachine(id)
+		s := c.TrackState(id).(*scalarArrayState)
+		s.number = int(buf[z-1] - '0')
+		s.digits = 1
+	}, "a:0", "a:1", "a:2", "a:3", "a:4", "a:5", "a:6", "a:7", "a:8", "a:9")
 }
 
 type scalarArrayState struct {

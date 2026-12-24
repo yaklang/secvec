@@ -112,87 +112,148 @@ type argumentScope struct {
 }
 
 func argumentMember(b []byte) memberRole {
-	var decoded [128]byte
-	if len(b) > len(decoded) {
+	if len(b) == 0 || len(b) > 128 {
 		return otherMember
 	}
 	hasEscape := findByte(b, '\\') >= 0
+	var decoded [128]byte
 	if hasEscape {
 		n, _ := unescapeJSONIntoStackBufMasked(b, decoded[:])
 		b = decoded[:n]
 	}
 	b = trimScalar(b)
-	if hasEscape && eqFoldASCII(b, "__proto__") {
+	if len(b) < 2 || len(b) > 24 {
+		return otherMember
+	}
+	var name [24]byte
+	for i, c := range b {
+		name[i] = asciiLowerLUT[c]
+	}
+	s := string(name[:len(b)])
+	if hasEscape && s == "__proto__" {
 		return escapedProtoMember
 	}
-	switch {
-	case eqFoldASCII(b, "role"), eqFoldASCII(b, "roles"), eqFoldASCII(b, "user_role"),
-		eqFoldASCII(b, "account_role"), eqFoldASCII(b, "access_level"):
+	switch s {
+	case "role", "roles", "user_role", "account_role", "access_level":
 		return accessRoleMember
-	case eqFoldASCII(b, "admin"):
+	case "admin":
 		return adminMember
-	case eqFoldASCII(b, "isadmin"), eqFoldASCII(b, "is_admin"):
+	case "isadmin", "is_admin":
 		return isAdminMember
-	case eqFoldASCII(b, "action"):
+	case "action":
 		return actionMember
-	case eqFoldASCII(b, "scope"):
+	case "scope":
 		return scopeMember
-	case eqFoldASCII(b, "_method"), eqFoldASCII(b, "http_method"), eqFoldASCII(b, "x-http-method-override"):
+	case "_method", "http_method", "x-http-method-override":
 		return methodOverrideMember
-	case eqFoldASCII(b, "user"):
+	case "user":
 		return userMember
-	case eqFoldASCII(b, "username"):
+	case "username":
 		return userNameMember
-	case eqFoldASCII(b, "cmd"):
+	case "cmd":
 		return cmdMember
-	case eqFoldASCII(b, "command"):
+	case "command":
 		return commandMember
-	case eqFoldASCII(b, "args"), eqFoldASCII(b, "arguments"), eqFoldASCII(b, "argv"):
+	case "args", "arguments", "argv":
 		return argsMember
-	case eqFoldASCII(b, "alg"):
+	case "alg":
 		return algMember
-	case eqFoldASCII(b, "payload"), eqFoldASCII(b, "claims"):
+	case "payload", "claims":
 		return jwtPayloadMember
-	case eqFoldASCII(b, "permissions"), eqFoldASCII(b, "permission"):
+	case "permissions", "permission":
 		return permissionsMember
-	case eqFoldASCII(b, "content-length"), eqFoldASCII(b, "content_length"):
+	case "content-length", "content_length":
 		return contentLengthMember
-	case eqFoldASCII(b, "scripts"):
+	case "scripts":
 		return scriptsMember
-	case eqFoldASCII(b, "spec"):
+	case "spec":
 		return specMember
-	case eqFoldASCII(b, "containers"), eqFoldASCII(b, "initContainers"):
+	case "containers", "initcontainers":
 		return containersMember
-	case eqFoldASCII(b, "securityContext"):
+	case "securitycontext":
 		return securityMember
-	case eqFoldASCII(b, "privileged"):
+	case "privileged":
 		return privilegeMember
-	case eqFoldASCII(b, "allowPrivilegeEscalation"):
+	case "allowprivilegeescalation":
 		return escalationMember
-	case eqFoldASCII(b, "capabilities"):
+	case "capabilities":
 		return capabilitiesMember
-	case eqFoldASCII(b, "add"):
+	case "add":
 		return addMember
-	case eqFoldASCII(b, "volumes"):
+	case "volumes":
 		return volumesMember
-	case eqFoldASCII(b, "hostPath"):
+	case "hostpath":
 		return hostPathMember
-	case eqFoldASCII(b, "path"):
+	case "path":
 		return pathMember
-	case eqFoldASCII(b, "jsonrpc"):
+	case "jsonrpc":
 		return jsonrpcMember
-	case eqFoldASCII(b, "method"):
+	case "method":
 		return rpcMethodMember
-	case eqFoldASCII(b, "op"):
+	case "op":
 		return patchOpMember
-	case eqFoldASCII(b, "kid"):
+	case "kid":
 		return kidMember
-	case eqFoldASCII(b, "url"), eqFoldASCII(b, "uri"), eqFoldASCII(b, "endpoint"), eqFoldASCII(b, "artifact_uri"):
+	case "url", "uri", "endpoint", "artifact_uri":
 		return fetchURLMember
-	case instructionName(b):
+	case "run", "exec", "script", "shell", "sh", "inline", "entrypoint",
+		"pre_hook", "post_hook", "preinstall", "install", "postinstall",
+		"execstart", "execstartpre", "execstartpost", "execstop":
 		return instructionMember
+	case "_id", "id", "uid", "user_id", "userid", "login", "email", "password", "passwd", "pwd", "pass", "secret", "token", "access_token", "api_key", "apikey", "credential", "tenant_id", "account_id", "auth":
+		return identityMember
+	case "privileges", "groups":
+		return roleListMember
+	case "$where", "$eval", "$accumulator", "$function", "$jsonschema":
+		return queryExecMember
+	case "$unset", "$rename":
+		return queryMutateMember
+	case "mapreduce":
+		return queryScriptOwnerMember
+	case "map", "reduce", "init", "accumulate", "finalize", "body":
+		return queryScriptFnMember
+	case "match_all":
+		return queryMatchAllMember
+	case "wildcard":
+		return queryWildcardMember
+	case "$size":
+		return querySizeMember
+	case "$ne":
+		return queryCompareMember
+	case "$regex":
+		return queryRegexMember
+	case "$mod":
+		return queryModMember
+	case "$or", "$and":
+		return queryLogicalMember
+	case "where":
+		return whereClauseMember
+	case "$in":
+		return queryListMember
+	case "$all":
+		return queryAllMember
+	case "$nin":
+		return queryNinMember
+	case "$not":
+		return queryNotMember
+	case "$nor":
+		return queryNorMember
+	case "$eq":
+		return queryEqualMember
+	case "$gt", "$gte":
+		return queryRangeLowMember
+	case "$lt", "$lte":
+		return queryRangeHighMember
+	case "$push", "$addtoset", "$set":
+		return queryWriteMember
+	case "$type":
+		return queryTypeMember
+	case "$exists":
+		return queryExistsMember
+	case "$elemmatch":
+		return queryElementMember
 	}
-	return queryMember(b)
+	return otherMember
 }
 
 func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scalarProof {

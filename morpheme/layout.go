@@ -64,6 +64,31 @@ func (r *fieldLayout) observe(l *laneLexer, ev runeEvent) {
 	}
 }
 
+func (r *fieldLayout) observeIdentASCII(span []byte, fieldID uint16, rawStart uint32) {
+	if r.invalid || len(span) == 0 {
+		return
+	}
+	if fieldID != 0 || rawStart != r.pos || r.cr || int(r.n)+len(span) >= len(r.ink) {
+		r.invalid = true
+		return
+	}
+	for _, c := range span {
+		i := r.n
+		r.n++
+		r.text[i] = c
+		r.ink[i+1] = i + 1
+		r.blank[i+1] = r.blank[i]
+		r.line[i+1] = r.line[i]
+		if c == '$' {
+			r.mark[i+1] = i + 1
+		} else {
+			r.mark[i+1] = r.mark[i]
+		}
+	}
+	r.pos = rawStart + uint32(len(span))
+	r.cr = false
+}
+
 // CompleteLayout rejects a prefix, a second field, hidden separators,
 // lost atoms, malformed CRLF and transformations outside the enclosure.
 func (w *Workspace) CompleteLayout() FieldLayout {

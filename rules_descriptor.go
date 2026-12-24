@@ -20,8 +20,12 @@ func (m *docContextModule) descriptorLiterals(b *ragel.Builder) {
 		v := c.TrackBytes()
 		if len(v) >= 12 && len(v) <= 512 && v[len(v)-2] == '\\' && v[len(v)-1] == 'n' {
 			c.EnterSubMachine(id)
+			s := c.TrackState(id).(*descriptorLiteral)
+			if !s.Step(c, v[1]) {
+				c.ParkSubMachine(id)
+			}
 		}
-	}, "\\")
+	}, `\x`, `\a`, `\b`, `\t`, `\n`, `\v`, `\f`, `\r`, `\"`, `\\`)
 }
 
 type descriptorLiteral struct {

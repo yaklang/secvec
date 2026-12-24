@@ -11,6 +11,19 @@ func tailCue(m *[4]uint64) bool {
 	return m[0]&low != 0 || m[1]&high != 0 || m[0]&(1<<'$'|1<<'(') == 1<<'$'|1<<'('
 }
 
+func interruptedAddressOperation(b []byte) bool {
+	if len(b) < 10 || len(b) > 192 {
+		return false
+	}
+	for len(b) > 0 && (b[0] == ' ' || b[0] == '\t') {
+		b = b[1:]
+	}
+	for len(b) > 0 && trimWSLUT[b[len(b)-1]] {
+		b = b[:len(b)-1]
+	}
+	return addressCommand(b)
+}
+
 func interruptedOperation(b []byte) bool {
 	if len(b) < 3 || len(b) > 192 {
 		return false

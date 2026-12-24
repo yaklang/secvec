@@ -18,6 +18,10 @@ func TestZeroImperativeStringRescans(t *testing.T) {
 	files := []string{
 		"payload_embed.go",
 		"payload_primitives.go",
+		"payload_scalar_proof.go",
+		"http_behavior.go",
+		"morpheme_field.go",
+		"morpheme_detection.go",
 		"document.go",
 		"segmenter.go",
 		"canonical.go",

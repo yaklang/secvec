@@ -264,6 +264,17 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	// the ordinary scan. Always check depth, even for short values.
 	if c.evidence.Kind != 0 && !escaped && !compact && !transfer && !layout && !interpolation && !hypothesis && x == nil &&
 		w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil {
+		if len(raw) < 16 || (wireBase == 0 && st.BytesTotal == len(raw) && len(raw) <= 16384 &&
+			(len(raw)-st.Alphas-st.Digits < 7 ||
+				st.HighBytes == 0 && st.URLEncBytes == 0 && st.Backslashes == 0 && st.HTMLEntCount == 0 &&
+					st.RawByteMask[0]&(1<<'('|1<<'<') == 0 && st.RawByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 &&
+					st.Symbols+st.Slashes < 8 ||
+				st.SingleLayerURL && st.NullBytes == 0 && st.NormHighBytes == 0 &&
+					st.NormByteMask[0]&(1<<'('|1<<'<') == 0 && st.NormByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0 &&
+					st.NormSymbols+st.NormSlashes < 8 && st.Symbols+st.Slashes-int(st.Freq['%']) < 8 &&
+					st.RawByteMask[0]&(1<<'('|1<<'<') == 0 && st.RawByteMask[1]&(1<<('['-64)|1<<('{'-64)) == 0)) {
+			return
+		}
 		o := &w.embed.islands
 		if o.ws == nil {
 			o.ws = morpheme.NewWorkspace()
@@ -278,8 +289,11 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		// A literal percent or ampersand does not start a JSON escape.
 		// Only use the lane's own complete ASCII mask. A mapped wire
 		// spelling, another decode hypothesis or a control needs both views.
-		single := mode == morpheme.ModeJSON && wireBase == 0 && st.BytesTotal == len(raw) &&
-			st.HighBytes == 0 && st.Backslashes == 0 && st.RawByteMask[0]&(1<<8|1<<27) == 0
+		single := wireBase == 0 && st.BytesTotal == len(raw) &&
+			st.HighBytes == 0 && st.RawByteMask[0]&(1<<8|1<<27) == 0 &&
+			(mode == morpheme.ModeJSON && st.Backslashes == 0 && !hypothesis ||
+				(mode == morpheme.ModeQuery || mode == morpheme.ModeForm) && !maskHas(&st.RawByteMask, '%') && !maskHas(&st.RawByteMask, '+') ||
+				mode == morpheme.ModeHTTPField)
 		x = w.embed.islands.readView(raw, mode, islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair, singleView: single})
 	}
 	if x.Status.HasOverflow() {

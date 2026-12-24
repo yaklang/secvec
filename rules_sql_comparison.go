@@ -271,6 +271,18 @@ func comparisonSuffix(gap string) string {
 	return gap + integer + gap + `(?:=|<>|!=|[<>]=?)` + gap + integer + gap + `(?:--|#)` + gap + `-?` + gap
 }
 
+func ruleRestartDFA(b *ragel.Builder, id ragel.DFAID, e ragel.Expr) {
+	if r, ok := any(b).(interface {
+		RuleRestartDFA(ragel.DFAID, ragel.Expr)
+	}); ok {
+		r.RuleRestartDFA(id, e)
+		return
+	}
+	b.OnMatch(e, func(c *ragel.ActionCtx) {
+		c.RestartDFA(id)
+	})
+}
+
 // Preserve the public chain vocabulary. Comparisons between arbitrary
 // numeric constants need not be tautologies. Keep the entire predicate
 // on the same track, beginning at a quote and ending at a line comment.
@@ -284,11 +296,7 @@ func (m *docContextModule) quotedComparison(b *ragel.Builder) {
 	}
 	lead := safeLitGroupOpt(b, false, "' or ", "\" or ", "' and ", "\" and ", "' xor ", "\" xor ",
 		"') or ", "\") or ", "') and ", "\") and ")
-	b.OnMatch(lead, func(c *ragel.ActionCtx) {
-		if c.PrevByte() != '\\' && !c.InCodeFence() {
-			c.RestartDFA(id)
-		}
-	})
+	ruleRestartDFA(b, id, b.GuardNotInFence(b.GuardPrevNot('\\', lead)))
 }
 
 // A complete comparison or constant projection in one original path.
@@ -323,11 +331,7 @@ func (m *docContextModule) pathProjection(b *ragel.Builder) {
 		panic(err)
 	}
 	boundary := ragel.BuildByteSetMask("+\t )'\"")
-	b.OnMatch(b.GuardPrevInSet(boundary, b.AnyLitI("union+", "union ")), func(c *ragel.ActionCtx) {
-		if !c.InCodeFence() {
-			c.RestartDFA(id)
-		}
-	})
+	ruleRestartDFA(b, id, b.GuardNotInFence(b.GuardPrevInSet(boundary, b.AnyLitI("union+", "union "))))
 }
 
 // A literal plus is also valid in a path. Require two separators,
@@ -342,9 +346,6 @@ func (m *docContextModule) pathPredicate(b *ragel.Builder) {
 		panic(err)
 	}
 	left := ragel.BuildByteSetMask("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_)'\"")
-	b.OnMatch(b.GuardPrevInSet(left, b.AnyLitI("+and+", "+or+", "+xor+", " and ", " or ", " xor ")), func(c *ragel.ActionCtx) {
-		if (c.CurrentByte() == '+' || c.Track() == ragel.TrackDecoded) && !c.InCodeFence() {
-			c.RestartDFA(id)
-		}
-	})
+	ruleRestartDFA(b, id, b.GuardNotInFence(b.GuardPrevInSet(left, b.AnyLitI("+and+", "+or+", "+xor+"))))
+	ruleRestartDFA(b, id, b.GuardTrack(ragel.TrackMaskDecoded, b.GuardNotInFence(b.GuardPrevInSet(left, b.AnyLitI(" and ", " or ", " xor ")))))
 }

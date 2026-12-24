@@ -353,7 +353,7 @@ func hasEncodedNewlineToken(b []byte, m *[4]uint64) bool {
 	if m == nil || maskHas(m, '%') && (maskLetter(m, 'c') || maskLetter(m, 'e')) {
 		eligible |= 4
 	}
-	return eligible != 0 && encodedBreaks.matches(b)&eligible != 0
+	return eligible != 0 && encodedBreaks.matchesMasked(b, m)&eligible != 0
 }
 
 // encodedCRLFScalarProof detects multi-encoded CRLF header/HTML splitting,

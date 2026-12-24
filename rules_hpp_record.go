@@ -229,17 +229,74 @@ const (
 	hppDoubleAmp
 )
 
-var hppRecordTokens = newMiniMaskAC([]miniMaskACPat{
+var hppPercentTokens = newMiniMaskAC([]miniMaskACPat{
 	{hppOverlong, "%c0%af"}, {hppOverlong, "%e0%80%af"}, {hppOverlong, "%f0%80%80%af"},
 	{hppOverlong, "%c0%ae"}, {hppOverlong, "%u0027"}, {hppOverlong, "%u0022"},
 	{hppOverlong, "%u002f"}, {hppOverlong, "%u003c"}, {hppOverlong, "%u005c"},
-	{hppAmp, "&"}, {hppSemi, ";"}, {hppComma, ","}, {hppComma, "%2c"}, {hppEq, "="},
-	{hppBreak, "\n"}, {hppBreak, "\r"}, {hppBreak, "<"},
-	{hppEscAmp, "%26"}, {hppDoubleAmp, "%2526"},
+	{hppComma, "%2c"}, {hppEscAmp, "%26"}, {hppDoubleAmp, "%2526"},
 })
 
+type hppRecordMatcher struct{}
+
+var hppRecordTokens hppRecordMatcher
+
+func (hppRecordMatcher) matches(s []byte) uint64 {
+	var facts uint64
+	hasPct := false
+	for _, c := range s {
+		switch c {
+		case '&':
+			facts |= 1 << hppAmp
+		case ';':
+			facts |= 1 << hppSemi
+		case ',':
+			facts |= 1 << hppComma
+		case '=':
+			facts |= 1 << hppEq
+		case '\n', '\r', '<':
+			facts |= 1 << hppBreak
+		case '%':
+			hasPct = true
+		}
+	}
+	if hasPct {
+		facts |= hppPercentTokens.matches(s)
+	}
+	return facts
+}
+
+// matchesMasked uses the untrimmed track byte-presence mask m to resolve all
+// non-whitespace single-byte facts in O(1), checking '\n'/'\r' or '%'-tokens
+// only when m proves they can exist in s.
+func (hppRecordMatcher) matchesMasked(s []byte, m *[4]uint64) uint64 {
+	if m == nil {
+		return hppRecordTokens.matches(s)
+	}
+	m0 := m[0]
+	var facts uint64
+	if m0&(1<<'&') != 0 {
+		facts |= 1 << hppAmp
+	}
+	if m0&(1<<';') != 0 {
+		facts |= 1 << hppSemi
+	}
+	if m0&(1<<',') != 0 {
+		facts |= 1 << hppComma
+	}
+	if m0&(1<<'=') != 0 {
+		facts |= 1 << hppEq
+	}
+	if m0&(1<<'<') != 0 || m0&(1<<'\n'|1<<'\r') != 0 && (findByte(s, '\n') >= 0 || findByte(s, '\r') >= 0) {
+		facts |= 1 << hppBreak
+	}
+	if m0&(1<<'%') != 0 {
+		facts |= hppPercentTokens.matchesMasked(s, m)
+	}
+	return facts
+}
+
 func overlongOrUEscapeProof(raw []byte) bool {
-	return len(raw) >= 6 && findByte(raw, '%') >= 0 && hppRecordTokens.matches(raw)&(1<<hppOverlong) != 0
+	return len(raw) >= 6 && findByte(raw, '%') >= 0 && hppPercentTokens.matches(raw)&(1<<hppOverlong) != 0
 }
 
 func isHPPIdent(b []byte) bool {
@@ -366,6 +423,10 @@ func hppRecordProof(s []byte, isOuter bool) (scalarProof, bool) {
 }
 
 func hppRecordProofMode(s []byte, isOuter, allowFullScalarAuthority bool) (scalarProof, bool) {
+	return hppRecordProofMasked(s, isOuter, allowFullScalarAuthority, nil)
+}
+
+func hppRecordProofMasked(s []byte, isOuter, allowFullScalarAuthority bool, m *[4]uint64) (scalarProof, bool) {
 	s = trimScalar(s)
 	if len(s) < 5 {
 		return scalarProof{}, false
@@ -373,7 +434,10 @@ func hppRecordProofMode(s []byte, isOuter, allowFullScalarAuthority bool) (scala
 	if len(s) > maxProofBytes {
 		return scalarProof{}, isOuter && overlongOrUEscapeProof(s)
 	}
-	facts := hppRecordTokens.matches(s)
+	if !isOuter && (sliceHasPrefixASCII(s, "http://") || sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "data:")) {
+		return scalarProof{}, false
+	}
+	facts := hppRecordTokens.matchesMasked(s, m)
 	if isOuter && facts&(1<<hppOverlong) != 0 {
 		return scalarProof{}, true
 	}
@@ -508,7 +572,77 @@ func hppAssignmentListCore(s []byte, isOuter bool, facts uint64, allowFullScalar
 	return hppAmpersandList(s, isOuter, facts, allowFullScalarAuthority)
 }
 
+// hppPlainDistinctAssignments returns true when s consists solely of 2..32
+// distinct case-folded plain-identifier `key=value` pairs with no bracketed,
+// dotted, space-padded, escaped, method-override, Content-Length, or comma-role
+// triggers, allowing benign multi-parameter queries/forms to skip the 24 KiB
+// hppAmpersandListSlow arena.
+func hppPlainDistinctAssignments(s []byte, facts uint64) bool {
+	const escapes = uint16(segmentPercent | segmentPlus)
+	var hashes [32]uint32
+	n := 0
+	pos := 0
+	for pos < len(s) {
+		if n >= len(hashes) {
+			return false
+		}
+		eq, keyFlags := queryKeySpan.Scan(s[pos:])
+		if eq <= 0 || eq > 48 || pos+eq >= len(s) || s[pos+eq] != '=' {
+			return true // invalid assignment syntax: hppAmpersandListSlow immediately returns {}
+		}
+		if keyFlags&escapes != 0 {
+			return false
+		}
+		k := s[pos : pos+eq]
+		h := uint32(2166136261)
+		for i := 0; i < len(k); i++ {
+			c := k[i]
+			if !isIdentByteASCII(c) && c != '-' {
+				return false
+			}
+			h = (h ^ uint32(asciiLowerLUT[c])) * 16777619
+		}
+		if eqFoldASCII(k, "_method") || eqFoldASCII(k, "http_method") || eqFoldASCII(k, "x-http-method-override") ||
+			eqFoldASCII(k, "content-length") || eqFoldASCII(k, "content_length") {
+			return false
+		}
+		valueAt := pos + eq + 1
+		size, valueFlags := querySpan.Scan(s[valueAt:])
+		segEnd := valueAt + size
+		v := s[valueAt:segEnd]
+		if valueFlags&uint16(segmentPercent) != 0 && facts&(1<<hppEscAmp|1<<hppDoubleAmp) != 0 {
+			return false
+		}
+		if (findByte(v, ',') >= 0 || valueFlags&uint16(segmentPercent) != 0) &&
+			(eqFoldASCII(k, "role") || eqFoldASCII(k, "roles") || eqFoldASCII(k, "user_role") || eqFoldASCII(k, "access_level")) {
+			return false
+		}
+		for j := 0; j < n; j++ {
+			if hashes[j] == h {
+				return false
+			}
+		}
+		hashes[n] = h
+		n++
+		if segEnd >= len(s) {
+			break
+		}
+		pos = segEnd + 1
+		if pos == len(s) {
+			return true
+		}
+	}
+	return true
+}
+
 func hppAmpersandList(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
+	if hppPlainDistinctAssignments(s, facts) {
+		return scalarProof{}
+	}
+	return hppAmpersandListSlow(s, isOuter, facts, allowFullScalarAuthority)
+}
+
+func hppAmpersandListSlow(s []byte, isOuter bool, facts uint64, allowFullScalarAuthority bool) scalarProof {
 	// 3. '&'-separated assignment list (2..32 pairs) using integer arena offsets (0 pointer escapes)
 	type span struct{ a, b int }
 	type kvPair struct {
@@ -1512,7 +1646,9 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 }
 
 func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
-	if m == nil || maskLetter(m, 'j') && (maskHas(m, '.') && maskLetter(m, 'y') || maskLetter(m, 'w') && maskLetter(m, 't')) {
+	if m == nil ||
+		(maskLetter(m, 'e') && maskLetter(m, 'y') && maskLetter(m, 'j') && maskHas(m, '.')) ||
+		(maskHas(m, '{') && maskHas(m, '=') && maskHas(m, ':')) {
 		if p := jwtScalarTamperProof(val, fieldName); p.family != "" {
 			return p
 		}
@@ -1525,21 +1661,24 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 		if m != nil && m[0]&(1<<'%'|1<<'\r'|1<<'\n') == 0 {
 			tv := trimScalar(val)
 			if len(tv) >= 5 && len(tv) <= maxProofBytes && !maskHas(m, '<') {
-				var facts uint64 = 1 << hppEq
-				if maskHas(m, '&') {
-					facts |= 1 << hppAmp
-				}
-				if maskHas(m, ';') {
-					facts |= 1 << hppSemi
-				}
-				if maskHas(m, ',') {
-					facts |= 1 << hppComma
-				}
-				if p := hppListWithFacts(tv, false, facts, false, false); p.family != "" {
-					return p
+				if eq := findByte(tv[:min(len(tv), 49)], '='); eq > 0 &&
+					(m[0]&(1<<'&'|1<<';') == 0 || maskHas(m, 0) || findByte(tv[eq+1:], '=') >= 0) {
+					var facts uint64 = 1 << hppEq
+					if maskHas(m, '&') {
+						facts |= 1 << hppAmp
+					}
+					if maskHas(m, ';') {
+						facts |= 1 << hppSemi
+					}
+					if maskHas(m, ',') {
+						facts |= 1 << hppComma
+					}
+					if p := hppListWithFacts(tv, false, facts, false, false); p.family != "" {
+						return p
+					}
 				}
 			}
-		} else if p := hppAssignmentListProof(val, false); p.family != "" {
+		} else if p, _ := hppRecordProofMasked(val, false, false, m); p.family != "" {
 			return p
 		}
 	}
@@ -1814,6 +1953,20 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 	if len(bs) < 12 || len(bs) > maxProofBytes {
 		return scalarProof{}
 	}
+	var leadOK bool
+	switch bs[0] | 32 {
+	case ':', 't', 'c', 'f', 'x', 's', 'p', 'd', 'g', 'u', 'a':
+		leadOK = true
+	case 'h':
+		leadOK = (bs[1] | 32) == 'o'
+	}
+	if !leadOK {
+		if len(bs) >= 23 && findByte(bs, ',') >= 8 && findByte(bs, ':') >= 7 &&
+			(hasToken(bs, "upgrade: websocket, h2c") || hasToken(bs, "upgrade: h2c, websocket")) {
+			return scalarProof{ClassHTTPSmuggling, "single_line_multi_protocol_upgrade"}
+		}
+		return scalarProof{}
+	}
 	// 1. Transfer-Encoding single-line obfuscation or inline CL
 	if sliceHasPrefixASCII(bs, "transfer-encoding") {
 		rest := bs[17:]
@@ -1954,7 +2107,8 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 		}
 	}
 	// 6. Single-line malformed or space-collapsed Upgrade: websocket / h2c
-	if hasToken(bs, "upgrade: websocket, h2c") || hasToken(bs, "upgrade: h2c, websocket") {
+	if len(bs) >= 23 && findByte(bs, ',') >= 8 &&
+		(hasToken(bs, "upgrade: websocket, h2c") || hasToken(bs, "upgrade: h2c, websocket")) {
 		return scalarProof{ClassHTTPSmuggling, "single_line_multi_protocol_upgrade"}
 	}
 	if sliceHasPrefixASCII(bs, "get /") && !hasToken(bs, " http/") && hasToken(bs, " sec-websocket-key:") {

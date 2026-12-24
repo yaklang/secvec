@@ -219,13 +219,15 @@ func (w *HTTPRegionWorkspace) fieldPlan(i int) (ragel.SyntaxOptions, ragel.Token
 	// collect only the private proof. Observation never changes a vote.
 	var required ragel.SyntaxOptions
 	var reduce ragel.TokenReducer
+	localEligible := h == nil && w.budget.business == nil
 	if m.dotQuote && f.loc == LocBody && m.container == httpJSON && m.component == httpValueOnly && !m.broken && !m.conflict && !m.identifier && !m.literal && len(b) <= 1024 {
-		required = ragel.SyntaxOptions{Languages: ragel.SyntaxPromQL, Field: ragel.FieldJSONString, MaxBytes: 1024}
+		required = ragel.SyntaxOptions{Languages: ragel.SyntaxPromQL, Field: ragel.FieldJSONString, MaxBytes: 1024, LocalField: localEligible}
 		m.privateSyntax = true
 	}
 	if m.argument != 0 && !m.privateSyntax {
 		n := max(maxArgumentBytes, len(b))
-		required = ragel.SyntaxOptions{Languages: m.argument, Field: argumentEncoding(f.loc, m), MaxBytes: n, MaxTokens: n}
+		localField := localEligible && !(f.loc == LocHeader || f.loc == LocCookie && m.argument != ragel.SyntaxJSON || m.boundEvent)
+		required = ragel.SyntaxOptions{Languages: m.argument, Field: argumentEncoding(f.loc, m), MaxBytes: n, MaxTokens: n, LocalField: localField}
 		m.privateSyntax = true
 		reduce = reduceArgument
 		if m.historyURL && m.argument == ragel.SyntaxTokens {

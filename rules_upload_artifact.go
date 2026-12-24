@@ -108,7 +108,7 @@ var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
 })
 
 func hasBidiOrTagInFilename(b []byte, m *[4]uint64) bool {
-	if (maskHas(m, '%') || maskHas(m, '\\')) && encodedFilenameControls.matches(b) != 0 {
+	if (maskHas(m, '%') || maskHas(m, '\\')) && encodedFilenameControls.matchesMasked(b, m) != 0 {
 		return true
 	}
 	if !maskHas(m, 0xe2) && !maskHas(m, 0xf3) {
@@ -137,6 +137,23 @@ func cleanFilenameMask(m *[4]uint64) bool {
 }
 
 func hasAlnumRun(b []byte, minRun int) bool {
+	if len(b) < minRun {
+		return false
+	}
+	if minRun >= 8 {
+		step := minRun - 1
+		hit := false
+		for p := step; p < len(b); p += step {
+			c := asciiLowerLUT[b[p]]
+			if c == asciiLowerLUT[b[p-1]] && ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+				hit = true
+				break
+			}
+		}
+		if !hit {
+			return false
+		}
+	}
 	run := 1
 	for i := 1; i < len(b); i++ {
 		c := asciiLowerLUT[b[i]]
@@ -251,7 +268,8 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// Embedded Content-Disposition filename parameter injection (e.g. a.php"; filename="b.jpg)
-	if maskLetter(m, 'f') && maskLetter(m, 'n') && maskLetter(m, 'm') &&
+	if (m[0]&(1<<'"'|1<<'\'') != 0 || percent && maskHas(m, '2')) &&
+		maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') && maskLetter(m, 'e') && maskLetter(m, 'n') && maskLetter(m, 'a') && maskLetter(m, 'm') &&
 		(maskHas(m, ';') && maskHas(m, '=') || percent && maskHas(m, '3') && maskLetter(m, 'b') && maskLetter(m, 'd')) {
 		for _, sep := range [...]string{`"; filename=`, `'; filename=`, `";filename=`, `';filename=`, "%22%3b%20filename%3d", "%22%3bfilename%3d"} {
 			if idx := seekToken(raw, sep); idx > 2 && findByte(raw[:idx], ' ') < 0 {
@@ -303,11 +321,19 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	// Whitespace/dot padding between executable extension and safe tail extension (e.g. x.phtml .jpg)
 	if dot && (!noSpace || percent) {
 		win := raw
+		eligible := true
 		if !noSpace {
-			if ws := findFirstAny2(raw, ' ', '\t'); ws >= 0 {
+			eligible = false
+			if ws := findFirstAny2(raw, ' ', '\t'); ws > 3 {
+				sawDotAfterWS := false
 				k := ws
 				for k < len(raw) {
-					if raw[k] == ' ' || raw[k] == '\t' || raw[k] == '.' {
+					if raw[k] == '.' {
+						sawDotAfterWS = true
+						k++
+						continue
+					}
+					if raw[k] == ' ' || raw[k] == '\t' {
 						k++
 						continue
 					}
@@ -317,30 +343,37 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 					}
 					break
 				}
-				win = raw[:min(len(raw), k+4)]
-			}
-		}
-		for _, sep := range [...]struct {
-			tok string
-			ok  bool
-		}{
-			{" .", maskHas(m, ' ')},
-			{"\t.", maskHas(m, '\t')},
-			{"%20.", percent && maskHas(m, '2') && maskHas(m, '0')},
-			{"%09.", percent && maskHas(m, '0') && maskHas(m, '9')},
-		} {
-			if !sep.ok {
-				continue
-			}
-			if sidx := seekToken(win, sep.tok); sidx > 3 {
-				prefix, _ := trimTrailingUploadChars(raw[:sidx])
-				if len(prefix) == 0 {
-					prefix = raw[:sidx]
+				if sawDotAfterWS && findLastByte(raw[:ws], '.') > 0 {
+					win = raw[:min(len(raw), k+4)]
+					eligible = true
 				}
-				suffix := raw[sidx+len(sep.tok):]
-				if findByte(prefix, ' ') < 0 && findByte(prefix, '\t') < 0 && !hasToken(prefix, "://") {
-					if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && isSafePathStem(prefix[:d]) && isSafeTailExt(suffix) {
-						return scalarProof{ClassFileUpload, "trailing_dot_space_exec"}
+			}
+		} else if !(maskHas(m, '2') && maskHas(m, '0') || maskHas(m, '0') && maskHas(m, '9')) {
+			eligible = false
+		}
+		if eligible {
+			for _, sep := range [...]struct {
+				tok string
+				ok  bool
+			}{
+				{" .", maskHas(m, ' ')},
+				{"\t.", maskHas(m, '\t')},
+				{"%20.", percent && maskHas(m, '2') && maskHas(m, '0')},
+				{"%09.", percent && maskHas(m, '0') && maskHas(m, '9')},
+			} {
+				if !sep.ok {
+					continue
+				}
+				if sidx := seekToken(win, sep.tok); sidx > 3 {
+					prefix, _ := trimTrailingUploadChars(raw[:sidx])
+					if len(prefix) == 0 {
+						prefix = raw[:sidx]
+					}
+					suffix := raw[sidx+len(sep.tok):]
+					if findByte(prefix, ' ') < 0 && findByte(prefix, '\t') < 0 && !hasToken(prefix, "://") {
+						if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && isSafePathStem(prefix[:d]) && isSafeTailExt(suffix) {
+							return scalarProof{ClassFileUpload, "trailing_dot_space_exec"}
+						}
 					}
 				}
 			}
@@ -380,7 +413,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	// 6. NTFS Alternate Data Streams (::$DATA, :$DATA, ::$INDEX_ALLOCATION, stem.php:stream.jpg)
 	if maskHas(m, ':') && !hasToken(raw, "://") && !(len(raw) >= 3 && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')) {
-		if noSpace && findByte(raw, '.') >= 0 &&
+		if noSpace && maskHas(m, '$') && findByte(raw, '.') >= 0 &&
 			(hasToken(raw, "::$data") || hasToken(raw, ":$data") || hasToken(raw, "::$index_allocation")) {
 			return scalarProof{ClassFileUpload, "ntfs_ads_upload"}
 		}
@@ -393,13 +426,15 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// 7. Trailing dot / space / tab / %20 / %09 after executable extension or config filename
-	trimmed, hadTrail := trimTrailingUploadChars(raw)
-	if hadTrail && len(trimmed) > 0 && findByte(trimmed, ' ') < 0 && findByte(trimmed, '\t') < 0 && !hasToken(trimmed, "://") {
-		if sliceHasSuffixASCII(trimmed, ".htaccess") || sliceHasSuffixASCII(trimmed, ".user.ini") || sliceHasSuffixASCII(trimmed, "web.config") {
-			return scalarProof{ClassFileUpload, "trailing_dot_space_config"}
-		}
-		if dot := findLastByte(trimmed, '.'); dot > 0 && isExecExt(trimmed[dot+1:]) && isSafePathStem(trimmed[:dot]) {
-			return scalarProof{ClassFileUpload, "trailing_dot_space_exec"}
+	if last := raw[len(raw)-1]; last == ' ' || last == '\t' || last == '.' || last == '0' || last == '9' {
+		trimmed, hadTrail := trimTrailingUploadChars(raw)
+		if hadTrail && len(trimmed) > 0 && findByte(trimmed, ' ') < 0 && findByte(trimmed, '\t') < 0 && !hasToken(trimmed, "://") {
+			if sliceHasSuffixASCII(trimmed, ".htaccess") || sliceHasSuffixASCII(trimmed, ".user.ini") || sliceHasSuffixASCII(trimmed, "web.config") {
+				return scalarProof{ClassFileUpload, "trailing_dot_space_config"}
+			}
+			if dot := findLastByte(trimmed, '.'); dot > 0 && isExecExt(trimmed[dot+1:]) && isSafePathStem(trimmed[:dot]) {
+				return scalarProof{ClassFileUpload, "trailing_dot_space_exec"}
+			}
 		}
 	}
 
@@ -448,7 +483,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	// Only a scheme consumes a prefix. Otherwise the scanner has
 	// already classified exactly this path, including any separators.
-	if hasScheme && !isURLPathTokenBytes(pathPart) || !hasScheme && !uploadPathAlphabet(m) {
+	if !hasScheme && !uploadPathAlphabet(m) {
 		return scalarProof{}
 	}
 	base := pathPart
@@ -460,33 +495,75 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	if len(base) == 0 {
 		return scalarProof{}
 	}
+	if hasScheme {
+		if base[0] == '.' {
+			return scalarProof{}
+		}
+		dot := findLastByte(base, '.')
+		if dot <= 0 {
+			return scalarProof{}
+		}
+		ext := base[dot+1:]
+		primaryUpload := isPrimaryScriptExt(ext) && hasUploadDirSegment(pathPart)
+		if !primaryUpload && !fromMultipartFilename {
+			return scalarProof{}
+		}
+		if !isURLPathTokenBytes(pathPart) {
+			return scalarProof{}
+		}
+	}
+
+	if base[0] == '.' || !dot {
+		if fromMultipartFilename && len(raw) >= 6 && raw[0] == '/' &&
+			(sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
+			return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
+		}
+		return scalarProof{}
+	}
+	lastDot := findLastByte(base, '.')
+	if lastDot <= 0 {
+		if fromMultipartFilename && len(raw) >= 6 && raw[0] == '/' &&
+			(sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
+			return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
+		}
+		return scalarProof{}
+	}
+	lastExt := base[lastDot+1:]
+	isExecLast := isExecExt(lastExt)
+	hasInnerDot := !hasScheme && findByte(base[:lastDot], '.') > 0
+	isSafeLast := false
+	if !isExecLast && (hasInnerDot || fromMultipartFilename && len(raw) >= 6 && raw[0] == '/') {
+		isSafeLast = isSafeTailExt(lastExt)
+	}
+	if !isExecLast && !isSafeLast {
+		if fromMultipartFilename && len(raw) >= 6 && raw[0] == '/' &&
+			(sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
+			return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
+		}
+		return scalarProof{}
+	}
 
 	// 9. Double extension on basename (stem.execExt.safeExt or stem.mediaExt.execExt)
-	if !hasScheme && base[0] != '.' {
+	if hasInnerDot {
 		if fam := doubleExtensionFamily(base); fam != "" {
 			return scalarProof{fam, "double_extension_upload"}
 		}
 	}
 
 	// 10. Alternate standalone PHP/ASP interpreter extensions (.phar -> CodeWebShell, .phtml/.php3..8/.asa/.cer -> FileUpload)
-	if !hasScheme && base[0] != '.' {
-		if dot := findLastByte(base, '.'); dot > 0 && isAltStandaloneExecExt(base[dot+1:]) {
-			if eqFoldASCII(base[dot+1:], "phar") {
-				return scalarProof{ClassCodeWebShell, "phar_extension_upload"}
-			}
-			return scalarProof{ClassFileUpload, "alt_script_extension"}
+	if !hasScheme && isExecLast && isAltStandaloneExecExt(lastExt) {
+		if eqFoldASCII(lastExt, "phar") {
+			return scalarProof{ClassCodeWebShell, "phar_extension_upload"}
 		}
+		return scalarProof{ClassFileUpload, "alt_script_extension"}
 	}
 
 	// 11. Primary server script placed inside upload/ or uploads/ directory
-	if base[0] != '.' {
-		if dot := findLastByte(base, '.'); dot > 0 && isPrimaryScriptExt(base[dot+1:]) && hasUploadDirSegment(pathPart) {
-			ext := base[dot+1:]
-			if eqFoldASCII(ext, "asp") || eqFoldASCII(ext, "aspx") || eqFoldASCII(ext, "ashx") || eqFoldASCII(ext, "asmx") {
-				return scalarProof{ClassCodeWebShell, "uploaded_script_path"}
-			}
-			return scalarProof{ClassFileUpload, "uploaded_script_path"}
+	if isExecLast && isPrimaryScriptExt(lastExt) && hasUploadDirSegment(pathPart) {
+		if eqFoldASCII(lastExt, "asp") || eqFoldASCII(lastExt, "aspx") || eqFoldASCII(lastExt, "ashx") || eqFoldASCII(lastExt, "asmx") {
+			return scalarProof{ClassCodeWebShell, "uploaded_script_path"}
 		}
+		return scalarProof{ClassFileUpload, "uploaded_script_path"}
 	}
 
 	// 12. Multipart Content-Disposition filename explicitly uploading binary executable or absolute system config/cron drop
@@ -494,13 +571,10 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 		(sliceHasPrefixASCII(raw, "/etc/") || sliceHasPrefixASCII(raw, "/root/.ssh/") || sliceHasPrefixASCII(raw, "/var/spool/cron/")) {
 		return scalarProof{ClassPathTraversal, "multipart_absolute_system_path"}
 	}
-	if fromMultipartFilename && base[0] != '.' {
-		if dot := findLastByte(base, '.'); dot > 0 {
-			ext := base[dot+1:]
-			if eqFoldASCII(ext, "exe") || eqFoldASCII(ext, "war") || eqFoldASCII(ext, "dll") ||
-				eqFoldASCII(ext, "bat") || eqFoldASCII(ext, "cmd") || eqFoldASCII(ext, "msi") {
-				return scalarProof{ClassFileUpload, "multipart_binary_executable"}
-			}
+	if fromMultipartFilename && isExecLast {
+		if eqFoldASCII(lastExt, "exe") || eqFoldASCII(lastExt, "war") || eqFoldASCII(lastExt, "dll") ||
+			eqFoldASCII(lastExt, "bat") || eqFoldASCII(lastExt, "cmd") || eqFoldASCII(lastExt, "msi") {
+			return scalarProof{ClassFileUpload, "multipart_binary_executable"}
 		}
 	}
 	return scalarProof{}
@@ -511,6 +585,16 @@ func seekNulToken(b []byte, m *[4]uint64) (int, int) {
 		if i := findByte(b, 0); i >= 0 {
 			return i, 1
 		}
+	}
+	has00 := false
+	for i := 0; i+1 < len(b); i++ {
+		if b[i] == '0' && b[i+1] == '0' {
+			has00 = true
+			break
+		}
+	}
+	if !has00 {
+		return -1, 0
 	}
 	for j := range uploadNulTokens {
 		if m != nil && !uploadNulTokens[j].possible(m) {
@@ -656,6 +740,10 @@ func uploadRequestPathProof(rawPath []byte) scalarProof {
 }
 
 func doubleExtensionFamily(base []byte) string {
+	d1 := findByte(base, '.')
+	if d1 <= 0 || findByte(base[d1+1:], '.') <= 0 {
+		return ""
+	}
 	var parts [16][]byte
 	n := 0
 	rem := base
@@ -797,11 +885,12 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// 2. PHP .user.ini / .htaccess runtime directives (preserving morpheme_mapping_test fixtures)
-	if (uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
-		uploadAppend.possible(m) && hasToken(raw, uploadAppend.text) ||
-		uploadURLInclude.possible(m) && hasToken(raw, uploadURLInclude.text) ||
-		uploadOpenBasedir.possible(m) && hasToken(raw, uploadOpenBasedir.text) ||
-		uploadInclude.possible(m) && hasToken(raw, uploadInclude.text)) &&
+	if (maskHas(m, '=') || maskLetter(m, 'p') && maskLetter(m, 'h') && m[0]&(1<<' '|1<<'\t') != 0) &&
+		(uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
+			uploadAppend.possible(m) && hasToken(raw, uploadAppend.text) ||
+			uploadURLInclude.possible(m) && hasToken(raw, uploadURLInclude.text) ||
+			uploadOpenBasedir.possible(m) && hasToken(raw, uploadOpenBasedir.text) ||
+			uploadInclude.possible(m) && hasToken(raw, uploadInclude.text)) &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
 		for len(rem) > 0 {
@@ -891,10 +980,8 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 }
 
 func apacheDirectiveProof(raw []byte) scalarProof {
-	hasSpoofableRewriteCond := hasToken(raw, "rewritecond") &&
-		(hasToken(raw, "http_user_agent") || hasToken(raw, "http_x_forwarded_for") ||
-			hasToken(raw, "http_referer") || hasToken(raw, "http_cookie") || hasToken(raw, "query_string"))
-	hasPermissiveAccess := hasToken(raw, "allow from all") || hasToken(raw, "require all granted") || hasToken(raw, "allowoverride all")
+	var checkedRewriteCond, hasSpoofableRewriteCond bool
+	var checkedPermissive, hasPermissiveAccess bool
 	rem := raw
 	for len(rem) > 0 {
 		line, tail, _ := takeOperand(rem, '\n')
@@ -936,8 +1023,14 @@ func apacheDirectiveProof(raw []byte) scalarProof {
 				if eqFoldASCII(opt, "+execcgi") || eqFoldASCII(opt, "execcgi") || eqFoldASCII(opt, "+includes") {
 					return scalarProof{ClassFileUpload, "htaccess_options_execcgi"}
 				}
-				if (optIdx == 0 && eqFoldASCII(opt, "all") || eqFoldASCII(opt, "+indexes")) && hasPermissiveAccess && !hasToken(raw, "<filesmatch") {
-					return scalarProof{ClassFileUpload, "htaccess_options_permissive"}
+				if optIdx == 0 && eqFoldASCII(opt, "all") || eqFoldASCII(opt, "+indexes") {
+					if !checkedPermissive {
+						checkedPermissive = true
+						hasPermissiveAccess = hasToken(raw, "allow from all") || hasToken(raw, "require all granted") || hasToken(raw, "allowoverride all")
+					}
+					if hasPermissiveAccess && !hasToken(raw, "<filesmatch") {
+						return scalarProof{ClassFileUpload, "htaccess_options_permissive"}
+					}
 				}
 				optIdx++
 			}
@@ -1000,9 +1093,18 @@ func apacheDirectiveProof(raw []byte) scalarProof {
 			if (sliceHasSuffixASCII(dstPath, ".php") || sliceHasSuffixASCII(dstPath, ".cgi") ||
 				sliceHasSuffixASCII(dstPath, ".pl") || sliceHasSuffixASCII(dstPath, ".aspx") ||
 				sliceHasSuffixASCII(dstPath, ".ashx") || sliceHasSuffixASCII(dstPath, ".asp") ||
-				sliceHasSuffixASCII(dstPath, ".jsp")) &&
-				(!isIndexPHP || (hasQuery && findByte(dstQuery, '$') >= 0) || hasSpoofableRewriteCond) {
-				return scalarProof{ClassFileUpload, "htaccess_rewrite_script"}
+				sliceHasSuffixASCII(dstPath, ".jsp")) {
+				if isIndexPHP && !(hasQuery && findByte(dstQuery, '$') >= 0) {
+					if !checkedRewriteCond {
+						checkedRewriteCond = true
+						hasSpoofableRewriteCond = hasToken(raw, "rewritecond") &&
+							(hasToken(raw, "http_user_agent") || hasToken(raw, "http_x_forwarded_for") ||
+								hasToken(raw, "http_referer") || hasToken(raw, "http_cookie") || hasToken(raw, "query_string"))
+					}
+				}
+				if !isIndexPHP || (hasQuery && findByte(dstQuery, '$') >= 0) || hasSpoofableRewriteCond {
+					return scalarProof{ClassFileUpload, "htaccess_rewrite_script"}
+				}
 			}
 			if (hasToken(pat, ".jpg") || hasToken(pat, ".png") || hasToken(pat, ".gif")) &&
 				(hasToken(dstPath, ".php") || hasToken(dstPath, ".cgi") || hasToken(dstPath, ".asp") || hasToken(dstPath, ".jsp")) {
@@ -1177,29 +1279,33 @@ func binaryZIPStructuralProof(raw []byte) scalarProof {
 
 // uploadPartExcerptProof inspects embedded Content-Disposition / filename=... / multipart framing upload excerpts.
 func uploadPartExcerptProof(raw []byte) scalarProof {
-	if len(raw) < 16 || len(raw) > 2*maxProofBytes || hasFenceMarkers(raw) {
-		return scalarProof{}
-	}
-	if hasToken(raw, uploadDisposition.text) || hasToken(raw, uploadName.text) ||
-		hasToken(raw, "filename*=") || hasToken(raw, "filename*0") ||
-		(hasToken(raw, "transfer-encoding: chunked") && hasToken(raw, "filename")) ||
-		(hasToken(raw, ":method:") && hasToken(raw, ":path:")) {
-		return inspectEmbeddedPartSnippet(raw)
-	}
-	return scalarProof{}
+	return uploadPartExcerptProofMasked(raw, nil)
 }
 
 func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	if len(raw) < 16 || len(raw) > 2*maxProofBytes {
 		return scalarProof{}
 	}
-	if m != nil &&
-		!(maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') && maskLetter(m, 'e') && maskLetter(m, 'n')) &&
-		!uploadDisposition.possible(m) &&
-		!(maskHas(m, ':') && maskLetter(m, 'm') && maskLetter(m, 'p') && maskLetter(m, 't') && maskLetter(m, 'h')) {
+	hasFilenameChars := m == nil || (maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') &&
+		maskLetter(m, 'e') && maskLetter(m, 'n') && maskLetter(m, 'a') && maskLetter(m, 'm') &&
+		(maskHas(m, '=') || maskHas(m, '*') || maskHas(m, ':')))
+	hasDisp := m == nil || uploadDisposition.possible(m)
+	hasH2 := m == nil || (maskHas(m, ':') && maskLetter(m, 'm') && maskLetter(m, 'e') && maskLetter(m, 't') &&
+		maskLetter(m, 'h') && maskLetter(m, 'o') && maskLetter(m, 'd') && maskLetter(m, 'p') && maskLetter(m, 'a'))
+	if !hasFilenameChars && !hasDisp && !hasH2 {
 		return scalarProof{}
 	}
-	return uploadPartExcerptProof(raw)
+	if (m == nil || maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
+		return scalarProof{}
+	}
+	if (hasDisp && hasToken(raw, uploadDisposition.text)) ||
+		(hasFilenameChars && ((m == nil || maskHas(m, '=')) && hasToken(raw, uploadName.text) ||
+			(m == nil || maskHas(m, '*')) && (hasToken(raw, "filename*=") || hasToken(raw, "filename*0")) ||
+			(m == nil || maskHas(m, ':') && maskLetter(m, 'c') && maskLetter(m, 'k')) && hasToken(raw, "transfer-encoding: chunked") && hasToken(raw, "filename"))) ||
+		(hasH2 && hasToken(raw, ":method:") && hasToken(raw, ":path:")) {
+		return inspectEmbeddedPartSnippet(raw)
+	}
+	return scalarProof{}
 }
 
 func hasFoldedDispositionFilename(b []byte) bool {

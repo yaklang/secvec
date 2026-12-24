@@ -667,13 +667,19 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			_ = extractPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48, false)
 			if screen != nil {
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
-				if hp, overlong := hppRecordProof(rawQuery, true); overlong {
-					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
-				} else if hp.family != "" {
-					if hp.family == ClassHTTPSmuggling {
-						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
-					} else {
-						pBatch.wireIntegrity.recordFallback(wireAlertHPP, qStart)
+				if len(pBatch.slots)-qStart >= 2 || len(rawQuery) > maxProofBytes ||
+					findByte(rawQuery, '%') >= 0 || findByte(rawQuery, ';') >= 0 || findByte(rawQuery, ',') >= 0 {
+					if !(len(rawQuery) <= maxProofBytes && findByte(rawQuery, '%') < 0 && findByte(rawQuery, ';') < 0 &&
+						findByte(rawQuery, '\n') < 0 && findByte(rawQuery, '\r') < 0 && hppPlainDistinctAssignments(trimScalar(rawQuery), 0)) {
+						if hp, overlong := hppRecordProof(rawQuery, true); overlong {
+							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
+						} else if hp.family != "" {
+							if hp.family == ClassHTTPSmuggling {
+								pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
+							} else {
+								pBatch.wireIntegrity.recordFallback(wireAlertHPP, qStart)
+							}
+						}
 					}
 				}
 			}
@@ -887,6 +893,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			case "content-type":
 				prevMultipart := rawCT != nil && containsMIMEFoldASCII(rawCT, "multipart/")
+				curMultipart := containsMIMEFoldASCII(vBytes, "multipart/")
 				if screen != nil && (fd.ContentType != "" || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPFramingConflict)
 					if rawCT != nil && len(vBytes) > 0 && !httpEqualFold(rawCT, string(vBytes)) {
@@ -894,7 +901,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 						pBatch.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
 					}
 				}
-				if !prevMultipart || containsMIMEFoldASCII(vBytes, "multipart/") {
+				if !prevMultipart || curMultipart {
 					rawCT = vBytes
 				}
 				// The boundary is opaque. Avoid lowercasing its value or
@@ -903,12 +910,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				// (e.g., "application/x-www-form-urlencoded, multipart/form-data; boundary=...").
 				const multipart = "multipart/form-data"
 				if screen != nil && ((httpHasPrefixFold(vBytes, multipart) && (len(vBytes) == len(multipart) || vBytes[len(multipart)] == ';')) ||
-					(prevMultipart && !containsMIMEFoldASCII(vBytes, "multipart/"))) {
+					(prevMultipart && !curMultipart)) {
 					fd.ContentType = multipart
 				} else {
 					fd.ContentType = screen.lowerContentType(vBytes)
 				}
-				if strings.Contains(fd.ContentType, "multipart/") || strings.Contains(fd.ContentType, "octet-stream") {
+				if curMultipart || prevMultipart || containsMIMEFoldASCII(vBytes, "octet-stream") {
 					isUpload = 0.95
 				}
 				if screen != nil {

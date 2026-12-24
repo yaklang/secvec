@@ -20,8 +20,8 @@ func (m *docContextModule) catalogText(b *ragel.Builder) {
 	f := b.Flag("numbered_titles")
 	m.spec.flags.numberedTitles = f
 	id := b.RegisterTrackState("numbered_titles", false, func() ragel.TrackState { return &numberedTitles{flag: f} })
-	b.OnMatch(b.Lit(firstOrdinal), func(c *ragel.ActionCtx) {
-		if c.Track() != ragel.TrackBase64 && c.MatchStart() <= maxTitlePrefix && len(c.TrackBytes()) <= 1024 {
+	b.OnMatch(b.GuardTrack(ragel.TrackMaskRaw|ragel.TrackMaskDecoded, b.GuardOffsetBelow(int32(maxTitlePrefix+1), b.Lit(firstOrdinal))), func(c *ragel.ActionCtx) {
+		if c.MatchStart() <= maxTitlePrefix && len(c.TrackBytes()) <= 1024 {
 			c.EnterSubMachine(id)
 		}
 	})

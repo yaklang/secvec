@@ -12,29 +12,45 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	id := b.RegisterTrackState("scalar_launch", false, func() ragel.TrackState {
 		return &launchState{result: result}
 	})
+	unbounded := []string{
+		"/bin/", "/usr/bin/",
+		"LD_PRELOAD=", "LD_LIBRARY_PATH=", "DYLD_INSERT_LIBRARIES=", "DYLD_LIBRARY_PATH=",
+		"PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
+		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=", "GIT_SSH_COMMAND=",
+	}
+	for _, interp := range [...]string{"python", "pypy", "perl"} {
+		for d := byte('0'); d <= '9'; d++ {
+			unbounded = append(unbounded, interp+string(d))
+		}
+	}
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
 		if len(c.TrackBytes()) <= 512 {
 			c.EnterSubMachine(id)
 		}
-	},
-		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
-		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
-		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
-		"host", "dig", "nslookup", "ping", "getent",
-		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "dir.exe", "reg.exe", "type", "wmic", "powershell", "pwsh",
-		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
-		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
-		"git", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
-		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=")
+	}, unbounded...)
 	// Require the first separator in the trie for programs whose
 	// production always takes arguments. Keep prefixes that can also
 	// start a setting, alias or versioned executable on the other path.
 	// The action accounts for the separator exactly once.
 	var bounded []string
-	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat",
+	for _, name := range [...]string{
+		".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat",
 		"tar", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
-		"tee", "ffmpeg", "soffice", "libreoffice"} {
+		"tee", "ffmpeg", "soffice", "libreoffice",
+		"busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
+		"wget", "python", "pypy", "php", "perl", "node", "nodejs", "ruby", "lua", "luajit", "rscript",
+		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
+		"host", "dig", "nslookup", "ping", "ping6", "getent", "git",
+		"dir.exe", "reg.exe",
+	} {
 		bounded = append(bounded, name+" ", name+"\t")
+	}
+	for _, name := range [...]string{
+		"cmd", "curl", "whoami", "ipconfig", "tasklist", "net", "net1", "netstat", "regsvr32", "type", "wmic", "powershell", "pwsh",
+		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
+		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
+	} {
+		bounded = append(bounded, name+" ", name+"\t", name+".exe ", name+".exe\t")
 	}
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
 		b, z := c.TrackBytes(), c.MatchEnd()

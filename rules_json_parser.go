@@ -9,6 +9,10 @@ import "github.com/yaklang/minirehs/ragel"
 // Must remain free of bytes imports and imperative strings rescans.
 
 func jsonLargeStructuralProof(b []byte) scalarProof {
+	return jsonLargeStructuralProofMasked(b, nil)
+}
+
+func jsonLargeStructuralProofMasked(b []byte, m *[4]uint64) scalarProof {
 	b = trimScalar(b)
 	if len(b) < 32 || len(b) > 16384 {
 		return scalarProof{}
@@ -38,11 +42,35 @@ func jsonLargeStructuralProof(b []byte) scalarProof {
 		}
 	}
 
-	// 2. Single-pass depth & JSON Schema recursion / combinator bomb check
 	limit := len(b)
 	if limit > 8192 {
 		limit = 8192
 	}
+	if m != nil {
+		wantSchema := b[0] == '{' && maskHas(m, '"') &&
+			(maskHas(m, '$') ||
+				len(b) >= 45 && maskLetter(m, 'o') && maskLetter(m, 'f') ||
+				len(b) >= 120 && maskLetter(m, 'p') && maskLetter(m, 't'))
+		if !wantSchema {
+			if limit < 45 {
+				return scalarProof{}
+			}
+			opens := 0
+			for i := 0; i < limit; i++ {
+				if c := b[i]; c == '{' || c == '[' {
+					opens++
+					if opens >= 45 {
+						break
+					}
+				}
+			}
+			if opens < 45 {
+				return scalarProof{}
+			}
+		}
+	}
+
+	// 2. Single-pass depth & JSON Schema recursion / combinator bomb check
 	inStr := false
 	depth, maxDepth := 0, 0
 	validTokens := true
