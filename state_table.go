@@ -467,21 +467,24 @@ func normalizeStateSignalPolicy(p, def StateSignalPolicy) StateSignalPolicy {
 // rounded up to a power-of-two number of sets across 64 shards so a random-key
 // flood can never grow memory.
 type StateClusterConfig struct {
-	ActorSlots         int
-	IPCompanionSlots   int
-	RouteParentSlots   int
-	RouteChildSlots    int
-	CampaignSlots      int
-	CampaignMinCue     float32
-	MinBenignActors    uint32
-	MaxDilutionSpike   float32
-	DisableVectorMerge bool
-	VectorMergeCosine  float32
-	HalfLife           time.Duration
-	IdleExpire         time.Duration
-	DisableDecay       bool
-	MergePolicy        StateMergePolicy
-	SignalPolicy       StateSignalPolicy
+	ActorSlots          int
+	IPCompanionSlots    int
+	RouteParentSlots    int
+	RouteChildSlots     int
+	CampaignSlots       int
+	CampaignMinCue      float32
+	MinBenignActors     uint32
+	MaxDilutionSpike    float32
+	DisableVectorMerge  bool
+	VectorMergeCosine   float32
+	HalfLife            time.Duration
+	IdleExpire          time.Duration
+	DisableDecay        bool
+	MergePolicy         StateMergePolicy
+	SignalPolicy        StateSignalPolicy
+	Model               *StateClusterModel
+	DisableDefaultModel bool
+	RawResolver         RawResolverFunc
 }
 
 func DefaultStateClusterConfig() StateClusterConfig {
@@ -536,6 +539,7 @@ type clusterSlot struct {
 	reps            [3]uint64
 	bestCueRisk     float32
 	maxDeviation    float32
+	modelCache      slotModelCache
 }
 
 type ipCompanionSlot struct {
@@ -735,27 +739,43 @@ const (
 	StateSignalDistributedCampaign
 	StateSignalRareRouteOutlier
 	StateSignalAutomatedCadence
+	StateSignalReconScan
 )
 
 type StateLiveAssessment struct {
 	Refs                  StateClusterRefs
 	Action                StateLiveAction
+	ThreatFamily          StateThreatFamily
 	Signals               StateAnomalyFlags
 	TriggerView           ClusterViewKind
 	TriggerKey            uint64
 	RouteMayResolveBenign bool
 	JustResolvedBenign    bool
+	ModelEvaluated        bool
 }
 
 func (a *StateLiveAssessment) addSignal(sig StateAnomalyFlags, action StateLiveAction, view ClusterViewKind, key uint64) {
+	a.addSignalWithFamily(sig, action, view, key, StateThreatNone)
+}
+
+func (a *StateLiveAssessment) addSignalWithFamily(sig StateAnomalyFlags, action StateLiveAction, view ClusterViewKind, key uint64, family StateThreatFamily) {
 	a.Signals |= sig
+	if family == StateThreatNone {
+		family = stateSignalThreatFamily(sig)
+	}
 	if action > a.Action {
 		a.Action = action
 		a.TriggerView = view
 		a.TriggerKey = key
+		if family != StateThreatNone {
+			a.ThreatFamily = family
+		}
 	} else if a.Action == action && a.TriggerKey == 0 && action > StateActionNone {
 		a.TriggerView = view
 		a.TriggerKey = key
+	}
+	if a.ThreatFamily == StateThreatNone && family != StateThreatNone {
+		a.ThreatFamily = family
 	}
 }
 
@@ -764,6 +784,7 @@ func (a *StateLiveAssessment) addSignal(sig StateAnomalyFlags, action StateLiveA
 type StateClusterer struct {
 	initOnce sync.Once
 	cfg      StateClusterConfig
+	model    *StateClusterModel
 
 	ipShards    [stateShardCount]ipShard
 	actorShards [stateShardCount]actorShard
@@ -789,6 +810,13 @@ func (sc *StateClusterer) ensureInit() {
 	}
 	sc.initOnce.Do(func() {
 		sc.cfg = normalizeStateClusterConfig(sc.cfg)
+		if sc.cfg.Model != nil {
+			sc.model = sc.cfg.Model
+		} else if !sc.cfg.DisableDefaultModel {
+			if m, err := DefaultStateClusterModel(); err == nil {
+				sc.model = m
+			}
+		}
 		ipSets, ipMask := shardSetCount(clusterSetCount(sc.cfg.IPCompanionSlots))
 		actorSets, actorMask := shardSetCount(clusterSetCount(sc.cfg.ActorSlots))
 		parentSets, parentMask := shardSetCount(clusterSetCount(sc.cfg.RouteParentSlots))
@@ -1536,6 +1564,8 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 	flags := env.Flags()
 	ts := obs.Envelope.TimestampNs
 	sp := &sc.cfg.SignalPolicy
+	var pendingRaw [3]statePendingRawResolver
+	pendingRawN := 0
 
 	ipKey := uint64(env.IPHash32())
 	session := env.SessionHash
@@ -1588,6 +1618,24 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 	sc.updateSlot(as, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, 0, ipKey, false, ClusterViewActor)
 	assess.Refs.ActorKey, assess.Refs.ActorCount = actorKey, as.count
 	evaluateActorSignals(&assess, as, actorKey, sp)
+	if sc.model != nil {
+		pred, evaluated := sc.evaluateSlotModel(ClusterViewActor, as, nil, false)
+		if evaluated {
+			assess.ModelEvaluated = true
+		}
+		if pred.Action == StateActionEscalateReview && sc.cfg.RawResolver != nil && as.reps[0] != 0 && pendingRawN < len(pendingRaw) {
+			pendingRaw[pendingRawN] = statePendingRawResolver{
+				view:      ClusterViewActor,
+				key:       as.key,
+				fam:       pred.TopFamily,
+				sig:       pred.Signals,
+				mayBenign: false,
+			}
+			pendingRawN++
+		} else {
+			applyStateModelPrediction(&assess, ClusterViewActor, as, pred)
+		}
+	}
 	ash.mu.Unlock()
 
 	// Campaign sparse gate.
@@ -1635,7 +1683,28 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 	sc.updateSlot(cs, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, parentKey, ipKey, true, ClusterViewRouteShape)
 	assess.Refs.RouteKey, assess.Refs.RouteCount = cs.key, cs.count
 
-	nowBenign := sc.slotMayResolveBenign(cs)
+	routeSlotMay := sc.slotMayResolveBenign(cs)
+	routeModelAuto := false
+	if sc.model != nil {
+		pred, evaluated := sc.evaluateSlotModel(ClusterViewRouteShape, cs, ps, routeSlotMay)
+		if evaluated {
+			assess.ModelEvaluated = true
+		}
+		if pred.Action == StateActionEscalateReview && sc.cfg.RawResolver != nil && cs.reps[0] != 0 && pendingRawN < len(pendingRaw) {
+			pendingRaw[pendingRawN] = statePendingRawResolver{
+				view:      ClusterViewRouteShape,
+				key:       cs.key,
+				fam:       pred.TopFamily,
+				sig:       pred.Signals,
+				mayBenign: routeSlotMay,
+			}
+			pendingRawN++
+		} else {
+			applyStateModelPrediction(&assess, ClusterViewRouteShape, cs, pred)
+			routeModelAuto = pred.Action == StateActionAutoResolveBenign
+		}
+	}
+	nowBenign := routeSlotMay && (sc.model == nil || routeModelAuto)
 	if nowBenign {
 		if !cs.resolvedBenign {
 			cs.resolvedBenign = true
@@ -1703,6 +1772,24 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 		camp := sc.touchCampaign(csh, campShardIdx, exactCampKey, campAnchor, &v, flags, ts)
 		sc.updateSlot(camp, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, 0, ipKey, false, ClusterViewCampaign)
 		assess.Refs.CampaignKey, assess.Refs.CampaignCount = camp.key, camp.count
+		if sc.model != nil {
+			pred, evaluated := sc.evaluateSlotModel(ClusterViewCampaign, camp, nil, false)
+			if evaluated {
+				assess.ModelEvaluated = true
+			}
+			if pred.Action == StateActionEscalateReview && sc.cfg.RawResolver != nil && camp.reps[0] != 0 && pendingRawN < len(pendingRaw) {
+				pendingRaw[pendingRawN] = statePendingRawResolver{
+					view:      ClusterViewCampaign,
+					key:       camp.key,
+					fam:       pred.TopFamily,
+					sig:       pred.Signals,
+					mayBenign: false,
+				}
+				pendingRawN++
+			} else {
+				applyStateModelPrediction(&assess, ClusterViewCampaign, camp, pred)
+			}
+		}
 		if camp.count >= sp.DistributedCampaignMinObs && clampCardToCount(camp.uniqueActors.Count(), camp.count) >= sp.DistributedCampaignMinActors {
 			maxPeak := slotMaxCuePeak(camp)
 			if maxPeak >= sp.DistributedCampaignPeakCue ||
@@ -1714,9 +1801,30 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 		csh.mu.Unlock()
 	}
 
+	// Resolve optional gray-zone raw-evidence callbacks only after every
+	// shard lock has been released, so user callbacks can safely call back
+	// into sc.InspectCluster without ever deadlocking a shard mutex.
+	for i := 0; i < pendingRawN; i++ {
+		p := &pendingRaw[i]
+		summary, ok := sc.InspectCluster(p.view, p.key)
+		resolved := StateActionNone
+		if ok {
+			resolved = sc.cfg.RawResolver(p.view, summary)
+		}
+		if applyResolvedStateAction(&assess, p.view, p.key, p.fam, p.sig, resolved, p.mayBenign) {
+			if p.view == ClusterViewRouteShape && p.mayBenign {
+				if !assess.RouteMayResolveBenign {
+					assess.JustResolvedBenign = true
+				}
+				assess.RouteMayResolveBenign = true
+			}
+		}
+	}
+
 	// Monotonic safety law: alert observations never auto-resolve benign.
 	if assess.RouteMayResolveBenign && assess.Signals == 0 &&
-		flags&StateFlagAlert == 0 && flags&StateFlagReview != 0 {
+		flags&StateFlagAlert == 0 && flags&StateFlagReview != 0 &&
+		assess.Action < StateActionEscalateReview {
 		assess.Action = StateActionAutoResolveBenign
 	}
 	return assess
