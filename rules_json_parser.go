@@ -13,6 +13,10 @@ func jsonLargeStructuralProof(b []byte) scalarProof {
 }
 
 func jsonLargeStructuralProofMasked(b []byte, m *[4]uint64) scalarProof {
+	return jsonLargeStructuralProofCore(b, m, true)
+}
+
+func jsonLargeStructuralProofCore(b []byte, m *[4]uint64, schemaPossible bool) scalarProof {
 	b = trimScalar(b)
 	if len(b) < 32 || len(b) > 16384 {
 		return scalarProof{}
@@ -56,7 +60,7 @@ func jsonLargeStructuralProofMasked(b []byte, m *[4]uint64) scalarProof {
 			propMask = uint64(1)<<('p'-64) | uint64(1)<<('r'-64) | uint64(1)<<('o'-64) | uint64(1)<<('e'-64) | uint64(1)<<('t'-64) | uint64(1)<<('i'-64) | uint64(1)<<('s'-64) | uint64(1)<<('y'-64)
 			refMask  = uint64(1)<<('r'-64) | uint64(1)<<('e'-64) | uint64(1)<<('f'-64) | uint64(1)<<('d'-64) | uint64(1)<<('s'-64)
 		)
-		wantSchema := b[0] == '{' && maskHas(m, '"') &&
+		wantSchema := schemaPossible && b[0] == '{' && maskHas(m, '"') &&
 			(maskHas(m, '$') && low1&refMask == refMask ||
 				len(b) >= 45 && (low1&anyMask == anyMask || low1&oneMask == oneMask || low1&allMask == allMask) ||
 				len(b) >= 120 && low1&propMask == propMask)
@@ -224,19 +228,26 @@ func hasSelfOrMutualSchemaRef(b []byte) bool {
 	return refs >= 2 || (refs == 1 && !containsFoldSlice(b, `"type"`))
 }
 
-func jsonMayHaveCtrlOrNonStdNum(m *[4]uint64) bool {
+func jsonMayHaveCtrl(m *[4]uint64) bool {
 	const badCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+	return m[0]&badCtrl0 != 0 || (maskHas(m, '\\') && maskLetter(m, 'u'))
+}
+
+func jsonMayHaveCtrlOrNonStdNum(m *[4]uint64) bool {
+	if jsonMayHaveCtrl(m) {
+		return true
+	}
+	if maskHas(m, 'N') && maskHas(m, 'a') {
+		return true
+	}
+	if maskHas(m, 'I') && maskHas(m, 'n') && maskHas(m, 'f') && maskHas(m, 'i') && maskHas(m, 't') && maskHas(m, 'y') {
+		return true
+	}
 	const digits0 = uint64(0x3ff) << '0'
-	if m[0]&badCtrl0 != 0 {
-		return true
-	}
-	if maskHas(m, '\\') && maskLetter(m, 'u') {
-		return true
-	}
-	if maskLetter(m, 'n') && maskLetter(m, 'a') || maskLetter(m, 'i') && maskLetter(m, 'n') {
-		return true
-	}
-	return m[0]&digits0 != 0 && (maskHas(m, '+') || maskHas(m, '0') && maskLetter(m, 'x') || maskLetter(m, 'e'))
+	const expHighDigits0 = (uint64(0x7f) << '3') | (1 << '1')
+	return m[0]&digits0 != 0 && (maskHas(m, '+') ||
+		maskHas(m, '0') && maskLetter(m, 'x') ||
+		maskLetter(m, 'e') && m[0]&expHighDigits0 != 0)
 }
 
 func jsonMayHaveActionableKey(m *[4]uint64) bool {
@@ -285,9 +296,9 @@ func jsonParserDifferentialMasked(b []byte, allowInner bool, m *[4]uint64) scala
 			return p
 		}
 	}
-	if len(b) <= 512 {
+		if len(b) <= 512 {
 		if m == nil || jsonMayHaveCtrlOrNonStdNum(m) {
-			if p := jsonControlOrNumberDifferential(b); p.family != "" {
+			if p := jsonControlOrNumberDifferentialMasked(b, m == nil || jsonMayHaveCtrl(m)); p.family != "" {
 				return p
 			}
 		}
@@ -374,6 +385,10 @@ func isScopedJSONControlMember(role memberRole) bool {
 }
 
 func jsonControlOrNumberDifferential(b []byte) scalarProof {
+	return jsonControlOrNumberDifferentialMasked(b, true)
+}
+
+func jsonControlOrNumberDifferentialMasked(b []byte, checkCtrl bool) scalarProof {
 	expectKey := true
 	afterColon := false
 	var curRole memberRole
@@ -397,11 +412,11 @@ func jsonControlOrNumberDifferential(b []byte) scalarProof {
 			j := i + 1
 			for j < len(b) {
 				ch := b[j]
-				if ch < 0x20 && ch != '\t' && ch != '\r' && ch != '\n' {
+				if checkCtrl && ch < 0x20 && ch != '\t' && ch != '\r' && ch != '\n' {
 					hasBadCtrl = true
 				}
 				if ch == '\\' && j+1 < len(b) {
-					if b[j+1] == 'u' && j+5 < len(b) {
+					if checkCtrl && b[j+1] == 'u' && j+5 < len(b) {
 						esc := b[j+2 : j+6]
 						if eqFoldASCII(esc, "0000") || eqFoldASCII(esc, "0001") || eqFoldASCII(esc, "2028") || eqFoldASCII(esc, "2029") {
 							hasBadCtrl = true
@@ -418,12 +433,13 @@ func jsonControlOrNumberDifferential(b []byte) scalarProof {
 			if j >= len(b) {
 				return scalarProof{}
 			}
-			span := b[i+1 : j]
 			if expectKey {
 				if hasBadCtrl {
 					return scalarProof{ClassJSONParser, "control_in_key"}
 				}
-				curRole = argumentMember(span)
+				if checkCtrl {
+					curRole = argumentMember(b[i+1 : j])
+				}
 				expectKey = false
 			} else if afterColon {
 				if hasBadCtrl && isScopedJSONControlMember(curRole) {

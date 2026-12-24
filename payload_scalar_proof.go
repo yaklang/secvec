@@ -712,7 +712,12 @@ func proveScalarCore(b []byte, m *[4]uint64, morph *ragel.MorphemeSummary, hits 
 	orig := b
 	b = trimScalar(b)
 	if !caseFoldProved && len(b) >= 32 && len(b) <= 16384 && (b[0] == '{' || b[0] == '[') {
-		if p := jsonLargeStructuralProofMasked(b, m); p.family != "" {
+		schemaPossible := true
+		if morph != nil && hits != nil && proto != nil && !morph.Status.HasOverflow() &&
+			(m[0]&(1<<0|1<<'%')) == 0 && !maskHas(m, '\\') && (m[2]|m[3]) == 0 {
+			schemaPossible = morphHitsAny(hits, &proto.jsonParserMask)
+		}
+		if p := jsonLargeStructuralProofCore(b, m, schemaPossible); p.family != "" {
 			return p
 		}
 	}
