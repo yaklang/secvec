@@ -46,14 +46,15 @@ func jsonLargeStructuralProof(b []byte) scalarProof {
 	inStr := false
 	depth, maxDepth := 0, 0
 	validTokens := true
-	// A combinator name ends in F and each reference contains a
-	// dollar. A properties-only proof needs at least twelve levels.
+	// Every quoted combinator ends in of" (regardless of case).
+	// Every reference contains a dollar. A properties-only proof needs
+	// at least twelve levels.
 	// Collect the necessary cues during the existing structural walk.
-	fs, dollar := 0, false
+	suffixes, dollar := 0, false
 	for i := 0; i < limit; i++ {
 		c := b[i]
-		if c|32 == 'f' {
-			fs++
+		if c|32 == 'f' && i > 0 && i+1 < limit && b[i-1]|32 == 'o' && b[i+1] == '"' {
+			suffixes++
 		} else if c == '$' {
 			dollar = true
 		}
@@ -93,23 +94,25 @@ func jsonLargeStructuralProof(b []byte) scalarProof {
 			break
 		}
 	}
-	if b[0] == '{' && validTokens && (fs >= 5 || dollar || maxDepth >= 12) && jsonSchemaBomb(b[:limit], maxDepth) {
+	if b[0] == '{' && validTokens && (suffixes >= 5 || dollar || maxDepth >= 12) &&
+		jsonSchemaBomb(b[:limit], maxDepth, suffixes >= 5, dollar) {
 		return scalarProof{ClassJSONParser, "schema_bomb"}
 	}
 	return scalarProof{}
 }
 
-func jsonSchemaBomb(b []byte, maxDepth int) bool {
-	anyOf := countFoldOccurrences(b, `"anyOf"`) + countFoldOccurrences(b, `"oneOf"`) + countFoldOccurrences(b, `"allOf"`)
-	if anyOf >= 5 {
-		return true
+func jsonSchemaBomb(b []byte, maxDepth int, combinators, dollar bool) bool {
+	if combinators {
+		anyOf := countFoldOccurrences(b, `"anyOf"`) + countFoldOccurrences(b, `"oneOf"`) + countFoldOccurrences(b, `"allOf"`)
+		if anyOf >= 5 {
+			return true
+		}
 	}
-	props := countFoldOccurrences(b, `"properties"`)
-	if props >= 6 && maxDepth >= 12 && countFoldOccurrences(b, `"type"`) >= 6 {
+	if maxDepth >= 12 && countFoldOccurrences(b, `"properties"`) >= 6 && countFoldOccurrences(b, `"type"`) >= 6 {
 		return true
 	}
 	// Cyclic or self-referencing $ref inside $defs / definitions
-	if countFoldOccurrences(b, `"$ref"`) >= 1 && (containsFoldSlice(b, `"$defs"`) || containsFoldSlice(b, `"definitions"`)) {
+	if dollar && countFoldOccurrences(b, `"$ref"`) >= 1 && (containsFoldSlice(b, `"$defs"`) || containsFoldSlice(b, `"definitions"`)) {
 		if containsFoldSlice(b, `"#/$defs/`) || containsFoldSlice(b, `"#/definitions/`) {
 			return hasSelfOrMutualSchemaRef(b)
 		}

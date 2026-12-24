@@ -244,17 +244,22 @@ func headerTransitionTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKin
 	return ragel.TrackDecoded, sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.headerTransition)
 }
 
-// Both URL and backslash spellings belong to a single track. Unknown
-// masks are possible for private JSON views and preserve the full check.
+// Group spellings by the alphabet required in the current view.
+// Private JSON views may have no mask, so keep both groups eligible.
+var encodedBreaks = newMiniMaskAC([]miniMaskACPat{
+	{0, "%0d"}, {0, "%0a"}, {0, "%250d"}, {0, "%250a"},
+	{1, "\\u000d"}, {1, "\\u000a"}, {1, "\\r"}, {1, "\\n"},
+})
+
 func hasEncodedNewlineToken(b []byte, m *[4]uint64) bool {
+	var eligible uint64
 	if m == nil || maskHas(m, '%') && maskHas(m, '0') && (maskLetter(m, 'a') || maskLetter(m, 'd')) {
-		if containsFoldSlice(b, "%0d") || containsFoldSlice(b, "%0a") ||
-			containsFoldSlice(b, "%250d") || containsFoldSlice(b, "%250a") {
-			return true
-		}
+		eligible |= 1
 	}
-	return (m == nil || maskHas(m, '\\')) && (containsFoldSlice(b, `\u000d`) ||
-		containsFoldSlice(b, `\u000a`) || containsFoldSlice(b, `\r`) || containsFoldSlice(b, `\n`))
+	if m == nil || maskHas(m, '\\') {
+		eligible |= 2
+	}
+	return eligible != 0 && encodedBreaks.matches(b)&eligible != 0
 }
 
 // encodedCRLFScalarProof detects multi-encoded CRLF header/HTML splitting,

@@ -87,3 +87,20 @@ func TestHeaderTransitionMasksAgreeWithPrivateViews(t *testing.T) {
 		}
 	}
 }
+
+func TestEncodedBreakView(t *testing.T) {
+	for _, token := range []string{"%0D", "%0a", "%250D", "%250a", "\\u000D", "\\u000a", "\\R", "\\n"} {
+		for i := 0; i < len(token); i++ {
+			b := []byte("label-" + token[:i])
+			m := computeBytePresenceMask(b)
+			if hasEncodedNewlineToken(b, &m) || hasEncodedNewlineToken(b, nil) {
+				t.Fatalf("incomplete token at %d in %q", i, token)
+			}
+		}
+		b := []byte("label-" + token + "-teal")
+		m := computeBytePresenceMask(b)
+		if !hasEncodedNewlineToken(b, &m) || !hasEncodedNewlineToken(b, nil) {
+			t.Fatalf("missing %q", token)
+		}
+	}
+}

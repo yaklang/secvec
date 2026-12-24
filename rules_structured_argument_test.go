@@ -118,3 +118,12 @@ func TestRecordValueOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaCombinatorCounts(t *testing.T) {
+	for n := 4; n <= 5; n++ {
+		s := "{" + strings.Repeat(`"AnyOf":[],`, n-2) + `"oneOf":[],"aLLoF":[],"proof":"off"}`
+		if p := jsonLargeStructuralProof([]byte(s)); (p.chain == "schema_bomb") != (n == 5) {
+			t.Fatalf("count %d, got %q", n, p.chain)
+		}
+	}
+}
