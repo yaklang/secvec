@@ -173,92 +173,92 @@ type recordMatch struct {
 }
 
 func requestRecordProof(raw []byte) (out recordMatch) {
+	if r, ok := readRequestRecord(raw); ok {
+		if isWebDAVRecordMethod(r.method) && (r.depthInfinity || r.targetEtc) {
+			return recordMatch{scalarProof{ClassPathTraversal, "webdav_propfind_traversal"}, 0, len(raw), false}
+		}
+		targetPath, _, _ := takeOperand(r.target, '?')
+		if hasToken(targetPath, "/../") || sliceHasSuffixASCII(targetPath, "/..") ||
+			hasToken(targetPath, "..%2f") || hasToken(targetPath, "%2e%2e") {
+			return recordMatch{scalarProof{ClassPathTraversal, "request_record_path_traversal"}, r.targetAt, r.targetAt + len(targetPath), false}
+		}
+		if p := pathNormalizationProof(targetPath, true); p.family != "" {
+			return recordMatch{p, r.targetAt, r.targetAt + len(targetPath), false}
+		}
+		if sliceHasSuffixASCII(targetPath, "/actuator/env") || sliceHasSuffixASCII(targetPath, "/actuator/heapdump") {
+			return recordMatch{scalarProof{ClassPathTraversal, "actuator_env_exposure"}, r.targetAt, r.targetAt + len(targetPath), false}
+		}
+		if i := findByte(r.target, '?'); i >= 0 {
+			if m := recordPairs(r.target[i+1:], r.targetAt+i+1); m.family != "" {
+				return m
+			}
+		}
+		if len(r.body) > 0 {
+			off := len(raw) - len(r.body)
+			switch {
+			case eqFoldASCII(r.media, "application/x-www-form-urlencoded"):
+				if m := recordPairs(r.body, off); m.family != "" {
+					return m
+				}
+			case eqFoldASCII(r.media, "application/json"), eqFoldASCII(r.media, "application/json-patch+json"),
+				len(r.media) == 0 && len(trimScalar(r.body)) >= 8 && (trimScalar(r.body)[0] == '{' || trimScalar(r.body)[0] == '[' || operandStarts(trimScalar(r.body), "\xef\xbd\x9b")):
+				start := off
+				for start < len(raw) && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
+					start++
+				}
+				var leaf recordMatch
+				if p, _ := readStructuredArgument(raw[start:], &leaf); p.family != "" {
+					if leaf.family != "" {
+						leaf.start += start
+						leaf.end += start
+						return leaf
+					}
+					return recordMatch{p, off, len(raw), false}
+				}
+				if jp := jsonParserDifferential(raw[start:], true); jp.family != "" {
+					return recordMatch{jp, off, len(raw), false}
+				}
+				if len(raw[start:]) <= maxNumericView && hasHighByte(raw[start:]) {
+					var folded [maxNumericView]byte
+					if n := foldScalarSyntax(raw[start:], &folded, false); n != 0 {
+						fb := trimScalar(folded[:n])
+						if p, _ := readStructuredArgument(fb, nil); p.family != "" {
+							return recordMatch{p, off, len(raw), true}
+						}
+						if jp := jsonParserDifferential(fb, true); jp.family != "" {
+							return recordMatch{jp, off, len(raw), true}
+						}
+					}
+				}
+			case r.chunked && hasToken(r.body, "filename="):
+				return recordMatch{scalarProof{ClassFileUpload, "chunked_multipart_upload"}, off, len(raw), false}
+			case eqFoldASCII(r.media, "multipart/form-data"):
+				if p := inspectMultipartRecordBody(r.body); p.family != "" {
+					return recordMatch{p, off, len(raw), false}
+				}
+			default:
+				if len(r.media) == 0 && findByte(r.body, '=') > 0 && findByte(r.body, '\n') < 0 {
+					if m := recordPairs(trimScalar(r.body), off); m.family != "" {
+						return m
+					}
+				}
+				if p := serverScriptProof(r.body); p.family != "" {
+					return recordMatch{p, off, len(raw), false}
+				}
+				if p := uploadConfigProof(r.body); p.family != "" {
+					return recordMatch{p, off, len(raw), false}
+				}
+				if p := objectTemplateScalarProof(r.body); p.family != "" {
+					return recordMatch{p, off, len(raw), false}
+				}
+			}
+		}
+	}
 	if p := requestRecordProtocolProof(raw); p.family != "" {
 		return recordMatch{p, 0, len(raw), false}
 	}
 	if p := bodyExcerptJSONProof(raw); p.family != "" {
 		return recordMatch{p, 0, len(raw), false}
-	}
-	r, ok := readRequestRecord(raw)
-	if !ok {
-		return
-	}
-	if isWebDAVRecordMethod(r.method) && (r.depthInfinity || r.targetEtc) {
-		return recordMatch{scalarProof{ClassPathTraversal, "webdav_propfind_traversal"}, 0, len(raw), false}
-	}
-	targetPath, _, _ := takeOperand(r.target, '?')
-	if hasToken(targetPath, "/../") || sliceHasSuffixASCII(targetPath, "/..") ||
-		hasToken(targetPath, "..%2f") || hasToken(targetPath, "%2e%2e") {
-		return recordMatch{scalarProof{ClassPathTraversal, "request_record_path_traversal"}, r.targetAt, r.targetAt + len(targetPath), false}
-	}
-	if p := pathNormalizationProof(targetPath, true); p.family != "" {
-		return recordMatch{p, r.targetAt, r.targetAt + len(targetPath), false}
-	}
-	if sliceHasSuffixASCII(targetPath, "/actuator/env") || sliceHasSuffixASCII(targetPath, "/actuator/heapdump") {
-		return recordMatch{scalarProof{ClassPathTraversal, "actuator_env_exposure"}, r.targetAt, r.targetAt + len(targetPath), false}
-	}
-	if i := findByte(r.target, '?'); i >= 0 {
-		if m := recordPairs(r.target[i+1:], r.targetAt+i+1); m.family != "" {
-			return m
-		}
-	}
-	if len(r.body) > 0 {
-		off := len(raw) - len(r.body)
-		switch {
-		case eqFoldASCII(r.media, "application/x-www-form-urlencoded"):
-			return recordPairs(r.body, off)
-		case eqFoldASCII(r.media, "application/json"), eqFoldASCII(r.media, "application/json-patch+json"),
-			len(r.media) == 0 && len(trimScalar(r.body)) >= 8 && (trimScalar(r.body)[0] == '{' || trimScalar(r.body)[0] == '[' || operandStarts(trimScalar(r.body), "\xef\xbd\x9b")):
-			start := off
-			for start < len(raw) && (raw[start] == ' ' || raw[start] == '\t' || raw[start] == '\r' || raw[start] == '\n') {
-				start++
-			}
-			var leaf recordMatch
-			if p, _ := readStructuredArgument(raw[start:], &leaf); p.family != "" {
-				if leaf.family != "" {
-					leaf.start += start
-					leaf.end += start
-					return leaf
-				}
-				return recordMatch{p, off, len(raw), false}
-			}
-			if jp := jsonParserDifferential(raw[start:], true); jp.family != "" {
-				return recordMatch{jp, off, len(raw), false}
-			}
-			if len(raw[start:]) <= maxNumericView && hasHighByte(raw[start:]) {
-				var folded [maxNumericView]byte
-				if n := foldScalarSyntax(raw[start:], &folded, false); n != 0 {
-					fb := trimScalar(folded[:n])
-					if p, _ := readStructuredArgument(fb, nil); p.family != "" {
-						return recordMatch{p, off, len(raw), true}
-					}
-					if jp := jsonParserDifferential(fb, true); jp.family != "" {
-						return recordMatch{jp, off, len(raw), true}
-					}
-				}
-			}
-		case r.chunked && hasToken(r.body, "filename="):
-			return recordMatch{scalarProof{ClassFileUpload, "chunked_multipart_upload"}, off, len(raw), false}
-		case eqFoldASCII(r.media, "multipart/form-data"):
-			if p := inspectMultipartRecordBody(r.body); p.family != "" {
-				return recordMatch{p, off, len(raw), false}
-			}
-		default:
-			if len(r.media) == 0 && findByte(r.body, '=') > 0 && findByte(r.body, '\n') < 0 {
-				if m := recordPairs(trimScalar(r.body), off); m.family != "" {
-					return m
-				}
-			}
-			if p := serverScriptProof(r.body); p.family != "" {
-				return recordMatch{p, off, len(raw), false}
-			}
-			if p := uploadConfigProof(r.body); p.family != "" {
-				return recordMatch{p, off, len(raw), false}
-			}
-			if p := objectTemplateScalarProof(r.body); p.family != "" {
-				return recordMatch{p, off, len(raw), false}
-			}
-		}
 	}
 	return
 }
@@ -831,7 +831,7 @@ func requestRecordProtocolProof(raw []byte) scalarProof {
 	}
 	tLine := trimScalar(line)
 	// 1. Explicit HTTP/0.9 with headers
-	if sliceHasSuffixASCII(tLine, " HTTP/0.9") && containsFoldSlice(rest, "host:") {
+	if sliceHasSuffixASCII(tLine, " http/0.9") && containsFoldSlice(rest, "host:") {
 		return scalarProof{ClassJSONParser, "http09_header_differential"}
 	}
 	// 2. Framed inline header on request line: "GET /path HTTP/1.1 Host: app.example\r\n\r\n"
@@ -871,7 +871,7 @@ func requestRecordProtocolProof(raw []byte) scalarProof {
 }
 
 func inlineRequestLineHeader(line []byte) bool {
-	for _, ver := range [...]string{" HTTP/1.1 ", " HTTP/1.0 "} {
+	for _, ver := range [...]string{" http/1.1 ", " http/1.0 "} {
 		for i := 4; i+len(ver) < len(line); i++ {
 			if sliceHasPrefixASCII(line[i:], ver) {
 				tail := skipHorizontalWS(line[i+len(ver):])
@@ -908,7 +908,7 @@ func criticalObsFoldLine(prevHdr, foldedLine []byte) bool {
 		eqFoldASCII(prevHdr, "x-http-method"), eqFoldASCII(prevHdr, "x-original-url"),
 		eqFoldASCII(prevHdr, "x-rewrite-url"), eqFoldASCII(prevHdr, "x-forwarded-host"):
 		return true
-	case eqFoldASCII(prevHdr, "x-forwarded-for"):
+	case eqFoldASCII(prevHdr, "x-forwarded-for"), eqFoldASCII(prevHdr, "via"):
 		return cont[0] == ',' || containsFoldSlice(cont, "127.0.0.1") || containsFoldSlice(cont, "localhost")
 	}
 	return false

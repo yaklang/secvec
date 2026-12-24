@@ -257,7 +257,15 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	if s.err != nil {
 		return doc.incomplete(), s.err
 	}
-	return doc.finishRaw(raw, &s.islandGate), nil
+	res := doc.finishRaw(raw, &s.islandGate)
+	if !res.Alert && !res.Prediction.AllowlistVetoed && !res.Evidence.InCodeFence && !s.islandGate.fenced && len(raw) <= 16384 {
+		if p := jsonLargeStructuralProof(raw); p.family != "" {
+			res.Alert, res.Review, res.Incomplete, res.Family = true, false, false, p.family
+			res.Source, res.Risk = PayloadFromBehavior, 1
+			res.Evidence = PayloadMatch{Localized: true, ByteEnd: len(raw), DominantChain: p.chain}
+		}
+	}
+	return res, nil
 }
 
 // Training and inference use the very same dissection, context and

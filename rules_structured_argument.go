@@ -22,6 +22,8 @@ const (
 	commandMember
 	algMember
 	jwtPayloadMember
+	permissionsMember
+	contentLengthMember
 	trackedMembers
 	escapedProtoMember
 	scriptsMember
@@ -100,6 +102,10 @@ type argumentScope struct {
 	hasJSONRPC, hasPatchOp                    bool
 	rpcMethodSpan, patchPathSpan              valueSpan
 	authElevated                              bool
+	headerTupleIdx                            uint8
+	headerTupleIsCL                           bool
+	tupleCLVal                                int
+	hasTupleCL                                bool
 	name, authName, childDiffName             valueSpan
 	recent                                    [4]valueSpan
 	cursor                                    int
@@ -147,6 +153,10 @@ func argumentMember(b []byte) memberRole {
 		return algMember
 	case eqFoldASCII(b, "payload"), eqFoldASCII(b, "claims"):
 		return jwtPayloadMember
+	case eqFoldASCII(b, "permissions"), eqFoldASCII(b, "permission"):
+		return permissionsMember
+	case eqFoldASCII(b, "content-length"), eqFoldASCII(b, "content_length"):
+		return contentLengthMember
 	case eqFoldASCII(b, "scripts"):
 		return scriptsMember
 	case eqFoldASCII(b, "spec"):
@@ -188,6 +198,21 @@ func argumentMember(b []byte) memberRole {
 func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scalarProof {
 	key := a.key
 	if a.kind == '[' {
+		if text && a.headerTupleIdx < 2 {
+			val := trimScalar(unquoteOperand(b[lo:hi]))
+			if a.headerTupleIdx == 0 {
+				a.headerTupleIsCL = eqFoldASCII(val, "content-length")
+			} else if a.headerTupleIdx == 1 && a.headerTupleIsCL {
+				if cl, neg, ok := parseSignedHeaderInt(val); ok {
+					if neg {
+						return scalarProof{ClassHTTPSmuggling, "negative_content_length"}
+					}
+					a.hasTupleCL = true
+					a.tupleCLVal = cl
+				}
+			}
+		}
+		a.headerTupleIdx++
 		key = a.owner
 		if key > otherMember && key < trackedMembers {
 			high := privilegedMember(key, b[lo:hi])
@@ -198,6 +223,9 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 			if (key == accessRoleMember || key == adminMember || key == isAdminMember) && a.arrayElevated[key] && a.arrayLow[key] {
 				return scalarProof{ClassHPP, "conflicting_role_array"}
 			}
+			if key == permissionsMember && a.arrayElevated[key] && a.arrayLow[key] {
+				return scalarProof{ClassJSONParser, "conflicting_permission_array"}
+			}
 			if key == actionMember && text && len(b[lo:hi]) > 8 && transportedSQL(b[lo+1:hi-1], true) {
 				return scalarProof{ClassJSONParser, "action_array_predicate"}
 			}
@@ -206,9 +234,28 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 		}
 	} else if key > otherMember && key < trackedMembers {
 		raw := b[lo:hi]
+		if key == contentLengthMember {
+			val := trimScalar(unquoteOperand(raw))
+			if cl, neg, ok := parseSignedHeaderInt(val); ok {
+				if neg {
+					return scalarProof{ClassHTTPSmuggling, "negative_content_length"}
+				}
+				prev := a.seen[key]
+				a.seen[key] = valueSpan{uint16(lo), uint16(hi)}
+				if prev.hi != 0 {
+					if pcl, pneg, pok := parseSignedHeaderInt(trimScalar(unquoteOperand(b[prev.lo:prev.hi]))); pok && !pneg && pcl != cl {
+						return scalarProof{ClassHTTPSmuggling, "duplicate_content_length"}
+					}
+				}
+			}
+			return scalarProof{}
+		}
 		high := privilegedMember(key, raw)
 		if key == methodOverrideMember && high {
 			a.hasMethodOverride = true
+			if a.seen[key].hi == 0 && text && eqFoldASCII(trimScalar(unquoteOperand(raw)), "delete") {
+				return scalarProof{ClassHTTPSmuggling, "json_method_override_delete"}
+			}
 		}
 		if key == algMember && eqFoldASCII(trimScalar(unquoteOperand(raw)), "none") {
 			a.hasAlgNone = true
@@ -251,14 +298,26 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 			return scalarProof{ClassCMDi, "interrupted_member"}
 		}
 		if text && len(b[lo+1:hi-1]) >= 8 {
-			inner := b[lo+1 : hi-1]
-			if findByte(inner, '\\') >= 0 && len(inner) <= 1024 {
+			rawInner := b[lo+1 : hi-1]
+			inner := rawInner
+			wasEscaped := findByte(rawInner, '\\') >= 0
+			if wasEscaped && len(rawInner) <= 1024 {
 				var ubuf [1024]byte
-				n, _ := unescapeJSONIntoStackBufMasked(inner, ubuf[:])
+				n, _ := unescapeJSONIntoStackBufMasked(rawInner, ubuf[:])
 				inner = ubuf[:n]
 			}
 			if np := nosqlScalarProof(inner); np.family != "" {
 				return np
+			}
+			if findByte(inner, '\n') >= 0 || findByte(inner, '\r') >= 0 {
+				if wasEscaped {
+					if cp := inspectDecodedCRLFView(inner); cp.family != "" {
+						return cp
+					}
+				}
+				if rp := requestRecordProof(inner); rp.family != "" {
+					return rp.scalarProof
+				}
 			}
 			tInner := trimScalar(inner)
 			if len(tInner) >= 8 && len(tInner) <= 512 && tInner[0] == '{' && tInner[len(tInner)-1] == '}' {
@@ -267,6 +326,19 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 				}
 				if jp := jsonParserDifferential(tInner, false); jp.family != "" {
 					return jp
+				}
+				if wasEscaped && isDoubleEncodedQueryOperatorJSON(tInner) {
+					return scalarProof{ClassJSONParser, "double_encoded_query_operator"}
+				}
+				if wasEscaped && findByte(tInner, '\\') >= 0 {
+					var fbuf [512]byte
+					copy(fbuf[:], tInner)
+					fn := foldUnicodeHexEscapes(fbuf[:len(tInner)], fbuf[:len(tInner)])
+					if fn < len(tInner) && findByte(fbuf[:fn], 0) < 0 {
+						if sp := innerUnescapedStringSQLProof(fbuf[:fn]); sp.family != "" {
+							return sp
+						}
+					}
 				}
 			} else if len(tInner) >= 8 && len(tInner) <= maxNumericView && operandStarts(tInner, "\xef\xbd\x9b") {
 				var folded [maxNumericView]byte
@@ -388,6 +460,10 @@ func privilegedMember(key memberRole, raw []byte) bool {
 			eqFoldASCII(value, "all") || string(value) == "*" ||
 			eqFoldASCII(value, "root") || eqFoldASCII(value, "superuser") ||
 			eqFoldASCII(value, "delete") || sliceHasPrefixASCII(value, "admin:")
+	case permissionsMember:
+		return sliceHasPrefixASCII(value, "admin:") || eqFoldASCII(value, "admin") ||
+			string(value) == "*" || string(value) == "*:*" ||
+			eqFoldASCII(value, "root") || eqFoldASCII(value, "superuser")
 	case methodOverrideMember:
 		return eqFoldASCII(value, "delete") || eqFoldASCII(value, "put") || eqFoldASCII(value, "patch")
 	}
@@ -401,8 +477,80 @@ func lowPrivilegeMember(key memberRole, raw []byte) bool {
 		return isBoolFalseVal(value)
 	case accessRoleMember:
 		return isLowRoleVal(value)
+	case permissionsMember:
+		return (findByte(value, ':') > 0 && !sliceHasPrefixASCII(value, "admin:") && !sliceHasPrefixASCII(value, "*:")) ||
+			eqFoldASCII(value, "read") || eqFoldASCII(value, "user") || eqFoldASCII(value, "viewer")
 	}
 	return false
+}
+
+func parseSignedHeaderInt(b []byte) (val int, neg bool, ok bool) {
+	if len(b) == 0 || len(b) > 12 {
+		return 0, false, false
+	}
+	i := 0
+	if b[0] == '-' {
+		neg = true
+		i = 1
+	} else if b[0] == '+' {
+		i = 1
+	}
+	if i >= len(b) {
+		return 0, false, false
+	}
+	for ; i < len(b); i++ {
+		if !jsonDigit(b[i]) {
+			return 0, false, false
+		}
+		val = val*10 + int(b[i]-'0')
+	}
+	return val, neg && val > 0, true
+}
+
+func isDoubleEncodedQueryOperatorJSON(b []byte) bool {
+	if len(b) < 9 || b[0] != '{' || b[len(b)-1] != '}' {
+		return false
+	}
+	inner := trimScalar(b[1 : len(b)-1])
+	for _, op := range [...]string{`"$gt":`, `"$gte":`, `"$lt":`, `"$lte":`, `"$ne":`, `"$nin":`, `"$regex":`, `"$where":`, `"$expr":`} {
+		if sliceHasPrefixASCII(inner, op) {
+			val := trimScalar(inner[len(op):])
+			if len(val) >= 2 && val[0] == '"' {
+				_, end := readJSONStringBytes(val, 0)
+				return end == len(val) && val[end-1] == '"'
+			}
+			return isValidJSONPrimitiveLiteral(val)
+		}
+	}
+	return false
+}
+
+func innerUnescapedStringSQLProof(b []byte) scalarProof {
+	// Inspect string values of a double-encoded JSON object after Unicode hex-escape folding
+	inStr := false
+	strStart := 0
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if inStr {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == '"' {
+				val := trimScalar(b[strStart:i])
+				if len(val) >= 16 && transportedSQL(val, true) {
+					return scalarProof{ClassSQLi, "encoded_statement"}
+				}
+				inStr = false
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+			strStart = i + 1
+		}
+	}
+	return scalarProof{}
 }
 
 func separatedStatus(value []byte) bool {
@@ -414,6 +562,13 @@ func separatedStatus(value []byte) bool {
 // container definitions cannot supply pieces of one security context,
 // and two workload specs cannot share permissions or mounts.
 func (a *argumentScope) close(parent *argumentScope, b []byte) scalarProof {
+	if a.kind == '[' && parent.kind == '[' && a.headerTupleIdx == 2 && a.hasTupleCL {
+		if parent.hasTupleCL && parent.tupleCLVal != a.tupleCLVal {
+			return scalarProof{ClassHTTPSmuggling, "duplicate_content_length"}
+		}
+		parent.hasTupleCL = true
+		parent.tupleCLVal = a.tupleCLVal
+	}
 	if a.kind == '[' && parent.kind == '{' && a.owner > otherMember && a.owner < trackedMembers && a.arraySeen[a.owner] {
 		parent.arraySeen[a.owner] = true
 		parent.arrayElevated[a.owner] = parent.arrayElevated[a.owner] || a.arrayElevated[a.owner]
@@ -538,6 +693,12 @@ func (r *memberReader) open(depth int, c byte) {
 	r.stack[depth+1] = argumentScope{kind: c, owner: owner}
 	if (c == '{' || c == '[') && parent.keyEscaped && isMongoDollarOperatorRole(parent.key) && r.proof.family == "" {
 		r.memberObservation = memberObservation{scalarProof{ClassNoSQLiLDAPi, "escaped_query_operator"}, 0, true}
+	}
+	if c == '{' && owner == jwtPayloadMember {
+		parent.hasJWTPay = true
+		if parent.hasAlgNone && r.proof.family == "" {
+			r.memberObservation = memberObservation{scalarProof{ClassAuthTamper, "unencoded_jwt_alg_none"}, 0, parent.keyEscaped}
+		}
 	}
 	if c == '{' && (owner == queryExecMember || owner == queryMatchAllMember) && r.proof.family == "" {
 		r.memberObservation = memberObservation{scalarProof{ClassNoSQLiLDAPi, "query_operator_object"}, 0, parent.keyEscaped}

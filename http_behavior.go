@@ -371,7 +371,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			decThreat := w.frame.batch.stats.tokenThreat(cmDec, f, sc.NormBytes())
 			if okDec && decThreat {
 				threat = true
-				if cmDec.family == ClassCodeWebShell && cmDec.behavior == 0 {
+				if (cmDec.family == ClassCodeWebShell || (st.URLEncBytes != 0 && maskHas(&st.NormByteMask, '{'))) && cmDec.behavior == 0 {
 					unrecordedScript = true
 				}
 			}
@@ -471,6 +471,11 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			beh, tr = encodedScalar(rawSlice).behavior(), ragel.TrackDecoded
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
 				beh = encodedParameterProof(rawSlice).behavior()
+			}
+			if beh == 0 && len(rawSlice) >= 6 && len(rawSlice) <= 64 && (rawSlice[0] == '/' || sliceHasPrefixASCII(rawSlice, "http/")) {
+				if p := hppNamedScalarProof([]byte(f.name), rawSlice); p.family != "" {
+					beh, tr = p.behavior(), ragel.TrackRaw
+				}
 			}
 			if beh == 0 && (rawMask[0]|viewMask[0])&(1<<'.'|1<<':'|1<<'/'|1<<';') != 0 ||
 				beh == 0 && (rawMask[1]|viewMask[1])&(1<<('\\'&63)|1<<('~'&63)) != 0 ||
@@ -642,6 +647,16 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			if p := objectTemplateScalarProof(raw); p.family != "" {
 				return p.behavior(), ragel.TrackRaw
 			}
+			if !m.markdown && !m.fileContent && len(raw) <= 3*maxProofBytes {
+				if p := embeddedHTTPProtocolOrHeaderProof(raw); p.family != "" {
+					return p.behavior(), ragel.TrackRaw
+				}
+				if trRaw := trimScalar(raw); len(trRaw) >= 8 && len(trRaw) <= maxProofBytes && trRaw[0] == '{' {
+					if p := structuredArgument(trRaw); p.family != "" {
+						return p.behavior(), ragel.TrackRaw
+					}
+				}
+			}
 		}
 	}
 	if f.loc == LocBody && (m.container == httpOpaque || m.container == httpMultipart && m.fileContent && !m.pagePart) &&
@@ -652,6 +667,17 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 	}
 	if len(raw) < 3 || !wholeScalarField(raw, f, m, st) {
+		if len(raw) > maxProofBytes && len(raw) <= 24576 && m.semanticValue() && !m.filename && !m.fileContent &&
+			!m.literal && !m.truncated && !m.overflow && m.invalidEscapes == 0 && !st.HasFences &&
+			w.frame.batch.stats.Issues&HTTPJSONDepthLimit == 0 {
+			isURL := (f.loc == LocQuery || f.loc == LocBody && m.container == httpForm) && len(raw) == len(f.value)
+			isJSON := f.loc == LocBody && m.container == httpJSON && len(f.value) > 0 && len(f.value) <= len(raw)
+			if isURL || isJSON {
+				if jp := largeEncodedJSONStructuralProof(raw, isURL); jp.family != "" {
+					return jp.behavior(), ragel.TrackDecoded
+				}
+			}
+		}
 		return 0, 0
 	}
 	// A percent may be literal syntax in a JSON string or text part.
@@ -777,10 +803,24 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				if p := resourcePathProof(raw); p.family != "" {
 					return p.behavior(), ragel.TrackDecoded
 				}
+				if p := jsonParserDifferential(raw, true); p.family != "" {
+					return p.behavior(), ragel.TrackDecoded
+				}
+				if p := hppScalarProof(raw); p.family != "" {
+					return p.behavior(), ragel.TrackDecoded
+				}
 				if (f.loc == LocQuery || m.container == httpForm) && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
 					var ubuf [3 * maxProofBytes]byte
-					if dec, ok := singlePercentDecodeKeepNul(raw, true, ubuf[:0]); ok && len(dec) <= maxProofBytes {
-						if p := resourcePathProof(dec); p.family != "" {
+					if dec, ok := singlePercentDecodeKeepNul(raw, true, ubuf[:0]); ok {
+						if len(dec) <= maxProofBytes {
+							if p := resourcePathProof(dec); p.family != "" {
+								return p.behavior(), ragel.TrackDecoded
+							}
+						}
+						if p := hppScalarProof(dec); p.family != "" {
+							return p.behavior(), ragel.TrackDecoded
+						}
+						if p := jsonParserDifferential(dec, true); p.family != "" {
 							return p.behavior(), ragel.TrackDecoded
 						}
 					}
@@ -797,6 +837,12 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 						return p.behavior(), ragel.TrackDecoded
 					}
 					if p := requestRecordProof(dec); p.family != "" {
+						return p.behavior(), ragel.TrackDecoded
+					}
+					if p := jsonParserDifferential(dec, true); p.family != "" {
+						return p.behavior(), ragel.TrackDecoded
+					}
+					if p := hppScalarProof(dec); p.family != "" {
 						return p.behavior(), ragel.TrackDecoded
 					}
 				}
@@ -880,14 +926,24 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	if p.family == "" && m.container == httpJSON && !m.literal && !w.legacyJSONStrings {
 		if maskHas(&st.RawByteMask, '\\') {
 			p, tr = escapedJSONProof(raw), ragel.TrackDecoded
+			if p.family == "" && len(raw) > maxProofBytes && len(raw) <= 24576 {
+				p, tr = largeEncodedJSONStructuralProof(raw, false), ragel.TrackDecoded
+			}
 		} else if st.RawByteMask[0]&(1<<'%'|1<<'$'|1<<'\r'|1<<'\n') != 0 || st.HighBytes != 0 {
 			if cp := encodedCRLFScalarProof(raw, nil, true); cp.family != "" {
 				p, tr = cp, ragel.TrackDecoded
+			} else if maskHas(&st.RawByteMask, '%') && len(raw) <= maxProofBytes {
+				if hp := hppNamedScalarProof([]byte(f.name), raw); hp.family != "" {
+					p, tr = hp, ragel.TrackDecoded
+				}
 			}
 		}
 	}
 	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal {
 		p, tr = encodedParameterProof(raw), ragel.TrackDecoded
+		if p.family == "" && len(raw) > maxProofBytes && len(raw) <= 24576 {
+			p, tr = largeEncodedJSONStructuralProof(raw, true), ragel.TrackDecoded
+		}
 	}
 	if p.family == "" && f.loc == LocBody && w.budget.fold.original != nil && !m.literal {
 		fold := &w.budget.fold

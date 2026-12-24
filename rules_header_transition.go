@@ -72,11 +72,8 @@ func hasURLPrefix(b []byte) bool {
 }
 
 func validHeaderValueLine(val []byte) bool {
-	if len(val) > 0 && val[len(val)-1] == '\n' {
+	for len(val) > 0 && (val[len(val)-1] == '\n' || val[len(val)-1] == '\r') {
 		val = val[:len(val)-1]
-		if len(val) > 0 && val[len(val)-1] == '\r' {
-			val = val[:len(val)-1]
-		}
 	}
 	for len(val) != 0 && (val[0] == ' ' || val[0] == '\t') {
 		val = val[1:]
@@ -156,13 +153,79 @@ func headerTransition(b []byte) bool {
 	if (operandStarts(rs, "HTTP/1.1 ") || operandStarts(rs, "HTTP/1.0 ")) && len(rs) >= 12 && rs[9] >= '1' && rs[9] <= '5' {
 		return true
 	}
-	name, val, ok := takeOperand(rest, ':')
-	return ok && headerTransitionNameMode(name, unusual && brkIdx > 0) && validHeaderValueLine(val)
+	return validInjectedHeaderLines(rest, unusual && brkIdx > 0)
+}
+
+func validInjectedHeaderLines(rem []byte, allowShortX bool) bool {
+	hdrs := 0
+	var firstName []byte
+	for len(rem) > 0 {
+		var ln []byte
+		nl := -1
+		for i := 0; i < len(rem); i++ {
+			if rem[i] == '\r' || rem[i] == '\n' {
+				nl = i
+				break
+			}
+		}
+		if nl >= 0 {
+			ln = rem[:nl]
+			nxt := nl + 1
+			if rem[nl] == '\r' && nxt < len(rem) && rem[nxt] == '\n' {
+				nxt++
+			}
+			rem = rem[nxt:]
+		} else {
+			ln, rem = rem, nil
+		}
+		if len(ln) == 0 && len(rem) == 0 && hdrs > 0 {
+			break
+		}
+		name, val, ok := takeOperand(ln, ':')
+		if !ok || !headerTransitionNameMode(name, allowShortX) || !validHeaderValueLine(val) {
+			return false
+		}
+		tName := skipHorizontalWS(name)
+		if hdrs == 0 {
+			firstName = tName
+		} else if eqFoldASCII(tName, string(firstName)) && !isInjectedTrustOrResponseHeader(tName) {
+			return false
+		}
+		hdrs++
+		if hdrs > 3 {
+			return false
+		}
+	}
+	return hdrs >= 1
+}
+
+func isInjectedTrustOrResponseHeader(name []byte) bool {
+	name = skipHorizontalWS(name)
+	if sliceHasPrefixASCII(name, "x-forwarded-") || sliceHasPrefixASCII(name, "x-real-") || sliceHasPrefixASCII(name, "x-remote-") {
+		return headerTransitionName(name)
+	}
+	for _, w := range [...]string{"forwarded", "set-cookie", "location", "refresh", "transfer-encoding", "content-length"} {
+		if eqFoldASCII(name, w) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMailTransitionHeader(name []byte) bool {
+	name = skipHorizontalWS(name)
+	for _, w := range [...]string{"to", "cc", "bcc", "from", "subject"} {
+		if eqFoldASCII(name, w) {
+			return true
+		}
+	}
+	return false
 }
 
 func afterHeaderBreakExt(b []byte) (rest []byte, unusual bool, brkIdx int, authFold bool, ok bool) {
 	header := uint8(0)
 	isURL := hasURLPrefix(b)
+	sawWideSpace := false
 	for i := 0; i < len(b) && i <= 128; i++ {
 		c := b[i]
 		switch {
@@ -170,18 +233,34 @@ func afterHeaderBreakExt(b []byte) (rest []byte, unusual bool, brkIdx int, authF
 			brkIdx = i
 			if header != 0 {
 				if header == 1 {
-					hname, _, _ := takeOperand(b[:i], ':')
+					hname, hval, _ := takeOperand(b[:i], ':')
 					nxt := i + 1
 					if c == '\r' && nxt < len(b) && b[nxt] == '\n' {
 						nxt++
 					}
-					if (eqFoldASCII(hname, "authorization") || eqFoldASCII(hname, "proxy-authorization")) &&
-						nxt < len(b) && (b[nxt] == ' ' || b[nxt] == '\t') {
-						folded := trimScalar(b[nxt:])
-						if findByte(folded, ':') < 0 && len(folded) >= 4 && findByte(folded, '\n') < 0 && findByte(folded, '\r') < 0 {
-							return nil, false, brkIdx, true, true
+					if eqFoldASCII(hname, "authorization") || eqFoldASCII(hname, "proxy-authorization") {
+						if nxt < len(b) && (b[nxt] == ' ' || b[nxt] == '\t') {
+							folded := trimScalar(b[nxt:])
+							if findByte(folded, ':') < 0 && len(folded) >= 4 && findByte(folded, '\n') < 0 && findByte(folded, '\r') < 0 {
+								return nil, false, brkIdx, true, true
+							}
+							return folded, false, brkIdx, false, true
 						}
-						return folded, false, brkIdx, false, true
+						if c == '\r' && i+1 < len(b) && b[i+1] == '\n' && findByte(hval, '<') < 0 {
+							if n2, _, has2 := takeOperand(b[nxt:], ':'); has2 && isInjectedTrustOrResponseHeader(n2) {
+								return b[nxt:], false, brkIdx, false, true
+							}
+						}
+					}
+					if isMailTransitionHeader(hname) {
+						if n2, v2, has2 := takeOperand(b[nxt:], ':'); has2 {
+							n2t := trimScalar(n2)
+							firstLine2, _, _ := takeOperand(v2, '\n')
+							if eqFoldASCII(n2t, "bcc") || eqFoldASCII(n2t, "cc") ||
+								(eqFoldASCII(n2t, "to") && findByte(firstLine2, ',') >= 0 && countByteInSlice(firstLine2, '@') >= 2) {
+								return b[nxt:], false, brkIdx, false, true
+							}
+						}
 					}
 				}
 				return nil, false, 0, false, false
@@ -189,7 +268,7 @@ func afterHeaderBreakExt(b []byte) (rest []byte, unusual bool, brkIdx int, authF
 			if c == '\r' && i+1 < len(b) && b[i+1] == '\n' {
 				i++
 			}
-			return b[i+1:], false, brkIdx, false, true
+			return b[i+1:], sawWideSpace, brkIdx, false, true
 		case c == '\v' || c == '\f':
 			if header == 2 {
 				return nil, false, 0, false, false
@@ -202,6 +281,7 @@ func afterHeaderBreakExt(b []byte) (rest []byte, unusual bool, brkIdx int, authF
 			case operandStarts(b[i:], "\u2028"), operandStarts(b[i:], "\u2029"):
 				return b[i+3:], true, i, false, true
 			case operandStarts(b[i:], "\u3000"):
+				sawWideSpace = true
 				i += 2
 				continue
 			}
@@ -244,8 +324,18 @@ func headerTransitionTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKin
 	return ragel.TrackDecoded, sc.Stats.HasDecoded && sc.TrackHasFlag(ragel.TrackDecoded, f.headerTransition)
 }
 
+func countByteInSlice(b []byte, target byte) int {
+	n := 0
+	for _, c := range b {
+		if c == target {
+			n++
+		}
+	}
+	return n
+}
+
 func hasEncodedNewlineToken(b []byte) bool {
-	for _, tok := range [...]string{"%0d", "%0a", "%250d", "%250a", `\u000d`, `\u000a`, `\r`, `\n`} {
+	for _, tok := range [...]string{"%0d", "%0a", "%250d", "%250a", "%c2%85", "%25c2%2585", "%e2%80%a8", "%e2%80%a9", `\u000d`, `\u000a`, `\r`, `\n`} {
 		if containsFoldSlice(b, tok) {
 			return true
 		}
@@ -272,35 +362,40 @@ func encodedCRLFScalarProof(raw, dec []byte, isJSONStr bool) scalarProof {
 			return scalarProof{ClassCRLF, "terminal_escape"}
 		}
 	}
-	checkHigh := raw
-	if len(dec) > 0 {
-		checkHigh = dec
+	if len(raw) <= 512 && hasHighByte(raw) {
+		if p := fullwidthOrUnicodeCRLF(raw); p.family != "" {
+			return p
+		}
 	}
-	if len(checkHigh) <= 512 && hasHighByte(checkHigh) {
-		if p := fullwidthOrUnicodeCRLF(checkHigh); p.family != "" {
+	if len(dec) > 0 && len(dec) <= 512 && hasHighByte(dec) {
+		if p := fullwidthOrUnicodeCRLF(dec); p.family != "" {
 			return p
 		}
 	}
 	hasRawBreak := findByte(raw, '\r') >= 0 || findByte(raw, '\n') >= 0
-	if !hasEncodedNewlineToken(raw) && !(isJSONStr && hasRawBreak) && !(len(dec) > 0 && hasEncodedNewlineToken(dec)) {
+	hasEncTok := hasEncodedNewlineToken(raw)
+	if !hasEncTok && !hasRawBreak && !(len(dec) > 0 && hasEncodedNewlineToken(dec)) {
 		return scalarProof{}
 	}
 	view := raw
 	var buf1 [1536]byte
 	var buf2 [1536]byte
-	if isJSONStr && findByte(raw, '\\') >= 0 {
+	if (isJSONStr || containsFoldSlice(raw, `\u000d`) || containsFoldSlice(raw, `\u000a`)) && findByte(raw, '\\') >= 0 {
 		if v, ok := decodeJSONField(raw, buf1[:0], false); ok {
 			view = v
 		}
-	} else if len(dec) > 0 {
-		view = dec
 	} else if findByte(raw, '%') >= 0 {
-		if v, ok := singlePercentDecodeUTF8(raw, true, buf1[:0]); ok {
+		if v, ok := singlePercentDecodeUTF8(raw, !isJSONStr, buf1[:0]); ok {
 			view = v
+		} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0 || hasEncodedNewlineToken(dec)) {
+			view = dec
 		}
+	} else if len(dec) > 0 && (findByte(dec, '\r') >= 0 || findByte(dec, '\n') >= 0) {
+		view = dec
 	}
 	for round := 0; round < 2; round++ {
-		if containsFoldSlice(view, "%0d") || containsFoldSlice(view, "%0a") || containsFoldSlice(view, "%250d") || containsFoldSlice(view, "%250a") {
+		if containsFoldSlice(view, "%0d") || containsFoldSlice(view, "%0a") || containsFoldSlice(view, "%250d") || containsFoldSlice(view, "%250a") ||
+			containsFoldSlice(view, "%c2%85") || containsFoldSlice(view, "%25c2%2585") || containsFoldSlice(view, "%e2%80%a8") || containsFoldSlice(view, "%e2%80%a9") {
 			dst := buf2[:0]
 			if round == 1 {
 				dst = buf1[:0]
@@ -311,6 +406,11 @@ func encodedCRLFScalarProof(raw, dec []byte, isJSONStr bool) scalarProof {
 			}
 		}
 		break
+	}
+	if len(view) <= 512 && hasHighByte(view) {
+		if p := fullwidthOrUnicodeCRLF(view); p.family != "" {
+			return p
+		}
 	}
 	return inspectDecodedCRLFView(view)
 }
@@ -363,22 +463,29 @@ func fullwidthOrUnicodeCRLF(b []byte) scalarProof {
 	if containsFoldSlice(b, "\xef\xbc\xbc\xef\xbd\x92\xef\xbc\xbc\xef\xbd\x8e") {
 		return scalarProof{ClassCRLF, "fullwidth_crlf"}
 	}
-	if sliceHasPrefixASCII(b, "username=") || sliceHasPrefixASCII(b, "GET /log?") || sliceHasPrefixASCII(b, "POST /log?") {
-		for i := 0; i < len(b); i++ {
-			var tail []byte
-			switch {
-			case operandStarts(b[i:], "\u0085"):
-				tail = b[i+2:]
-			case operandStarts(b[i:], "\u2028"), operandStarts(b[i:], "\u2029"):
-				tail = b[i+3:]
+	isReqLogLine := sliceHasPrefixASCII(b, "get /log?") || sliceHasPrefixASCII(b, "post /log?")
+	for i := 0; i < len(b); i++ {
+		var tail []byte
+		switch {
+		case operandStarts(b[i:], "\u0085"):
+			tail = b[i+2:]
+		case operandStarts(b[i:], "\u2028"), operandStarts(b[i:], "\u2029"):
+			tail = b[i+3:]
+		}
+		if len(tail) > 4 {
+			hasKVPrefix := false
+			if eq := findByte(b[:i], '='); eq > 0 && eq < i-1 && isSimpleParamKey(b[:eq]) {
+				hasKVPrefix = true
 			}
-			if len(tail) > 4 && (sliceHasPrefixASCII(tail, "INFO ") || sliceHasPrefixASCII(tail, "WARN ") ||
-				sliceHasPrefixASCII(tail, "ERROR ") || containsFoldSlice(tail, "forged")) {
+			if (isReqLogLine || hasKVPrefix) &&
+				(sliceHasPrefixASCII(tail, "info ") || sliceHasPrefixASCII(tail, "warn ") ||
+					sliceHasPrefixASCII(tail, "error ") || looksLikeForgedLogEntry(tail) ||
+					(hasKVPrefix && len(tail) >= 6 && isASCIIAlphaByte(tail[0]) && findByte(tail, ' ') > 0)) {
 				return scalarProof{ClassCRLF, "unicode_log_separator"}
 			}
 		}
 	}
-	// Fullwidth colon header prefix: e.g. "next： X-Test: 1"
+	// Fullwidth colon header boundary: e.g. "next： X-Test: 1", "q=1：：Set-Cookie: c=3", "a：X：1"
 	for i := 1; i+3 < len(b) && i <= 24; i++ {
 		if operandStarts(b[i:], "\xef\xbc\x9a") {
 			okPrefix := true
@@ -390,12 +497,38 @@ func fullwidthOrUnicodeCRLF(b []byte) scalarProof {
 			}
 			if okPrefix {
 				rest := skipHorizontalWS(b[i+3:])
-				name, val, has := takeOperand(rest, ':')
-				if has && headerTransitionNameMode(name, true) && validHeaderValueLine(val) {
+				if operandStarts(rest, "\xef\xbc\x9a") {
+					rest = skipHorizontalWS(rest[3:])
+				}
+				if name, val, has := takeOperand(rest, ':'); has && headerTransitionNameMode(name, true) && validHeaderValueLine(val) {
 					return scalarProof{ClassCRLF, "fullwidth_header_transition"}
+				}
+				// Fullwidth second colon: <name>：<val>
+				for j := 1; j+3 <= len(rest) && j <= 48; j++ {
+					if operandStarts(rest[j:], "\xef\xbc\x9a") {
+						if headerTransitionNameMode(rest[:j], true) && validHeaderValueLine(rest[j+3:]) {
+							return scalarProof{ClassCRLF, "fullwidth_header_transition"}
+						}
+						break
+					}
 				}
 			}
 			break
+		}
+	}
+	// Fold fullwidth ASCII (including fullwidth control-hex escapes ％０－ / ％０＊ -> %0d / %0a)
+	var wbuf [maxNumericView]byte
+	if wn := foldFullwidthCRLFBytes(b, wbuf[:0]); len(wn) > 0 {
+		if headerTransition(wn) {
+			return scalarProof{ClassCRLF, "fullwidth_header_transition"}
+		}
+		if findByte(wn, '%') >= 0 {
+			var dbuf [maxNumericView]byte
+			if dec, ok := singlePercentDecodeUTF8(wn, false, dbuf[:0]); ok {
+				if headerTransition(dec) || inspectDecodedCRLFView(dec).family != "" {
+					return scalarProof{ClassCRLF, "fullwidth_header_transition"}
+				}
+			}
 		}
 	}
 	var fbuf [maxNumericView]byte
@@ -406,12 +539,63 @@ func fullwidthOrUnicodeCRLF(b []byte) scalarProof {
 		}
 		if findByte(fb, '%') >= 0 {
 			var dbuf [maxNumericView]byte
-			if dec, ok := singlePercentDecodeUTF8(fb, false, dbuf[:0]); ok && headerTransition(dec) {
-				return scalarProof{ClassCRLF, "fullwidth_header_transition"}
+			if dec, ok := singlePercentDecodeUTF8(fb, false, dbuf[:0]); ok {
+				if headerTransition(dec) || inspectDecodedCRLFView(dec).family != "" {
+					return scalarProof{ClassCRLF, "fullwidth_header_transition"}
+				}
 			}
 		}
 	}
 	return scalarProof{}
+}
+
+func foldFullwidthCRLFBytes(b, dst []byte) []byte {
+	changed := false
+	for i := 0; i < len(b); {
+		// Fullwidth percent + fullwidth '0' + fullwidth control offset (U+FF00+0x0D = EF BC 8D, U+FF00+0x0A = EF BC 8A)
+		if i+9 <= len(b) && b[i] == 0xef && b[i+1] == 0xbc && b[i+2] == 0x85 &&
+			b[i+3] == 0xef && b[i+4] == 0xbc && b[i+5] == 0x90 &&
+			b[i+6] == 0xef && b[i+7] == 0xbc && (b[i+8] == 0x8d || b[i+8] == 0x8a) {
+			if len(dst)+3 > cap(dst) {
+				return nil
+			}
+			hexCh := byte('d')
+			if b[i+8] == 0x8a {
+				hexCh = 'a'
+			}
+			dst = append(dst, '%', '0', hexCh)
+			changed = true
+			i += 9
+			continue
+		}
+		// General U+FF01..U+FF5E fullwidth ASCII -> 0x21..0x7E
+		if i+3 <= len(b) && b[i] == 0xef && (b[i+1] == 0xbc || b[i+1] == 0xbd) {
+			var ch byte
+			if b[i+1] == 0xbc && b[i+2] >= 0x81 && b[i+2] <= 0xbf {
+				ch = (b[i+2] - 0x81) + 0x21
+			} else if b[i+1] == 0xbd && b[i+2] >= 0x80 && b[i+2] <= 0x9e {
+				ch = (b[i+2] - 0x80) + 0x60
+			}
+			if ch != 0 {
+				if len(dst)+1 > cap(dst) {
+					return nil
+				}
+				dst = append(dst, ch)
+				changed = true
+				i += 3
+				continue
+			}
+		}
+		if len(dst)+1 > cap(dst) {
+			return nil
+		}
+		dst = append(dst, b[i])
+		i++
+	}
+	if !changed {
+		return nil
+	}
+	return dst
 }
 
 func inspectDecodedCRLFView(b []byte) scalarProof {
@@ -430,17 +614,25 @@ func inspectDecodedCRLFView(b []byte) scalarProof {
 	}
 	prefix := b[:brk]
 	// Angle-bracketed mail recipients (<addr>%0D%0aCc: <addr>) are owned by payload_line_binding.go.
-	if prefix[0] == '<' {
+	// Multipart Content-Disposition slices ("upload";\r\nContent-Type: ...) are not CRLF splits.
+	if prefix[0] == '<' || prefix[0] == '"' || sliceHasPrefixASCII(prefix, "--") || containsFoldSlice(b, "content-disposition:") {
 		return scalarProof{}
 	}
 	// Skip full HTTP request records whose first line ends in HTTP/1.x or HTTP/2
-	if sliceHasSuffixASCII(prefix, " HTTP/1.1") || sliceHasSuffixASCII(prefix, " HTTP/1.0") ||
-		sliceHasSuffixASCII(prefix, " HTTP/2") || sliceHasSuffixASCII(prefix, " HTTP/2.0") {
+	if sliceHasSuffixASCII(prefix, " http/1.1") || sliceHasSuffixASCII(prefix, " http/1.0") ||
+		sliceHasSuffixASCII(prefix, " http/2") || sliceHasSuffixASCII(prefix, " http/2.0") {
 		return scalarProof{}
 	}
 	rest := b[brk+1:]
 	if b[brk] == '\r' && len(rest) > 0 && rest[0] == '\n' {
 		rest = rest[1:]
+	}
+	for operandStarts(rest, "\u0085") || operandStarts(rest, "\u2028") || operandStarts(rest, "\u2029") {
+		if operandStarts(rest, "\u0085") {
+			rest = rest[2:]
+		} else {
+			rest = rest[3:]
+		}
 	}
 	if len(rest) == 0 {
 		return scalarProof{}
@@ -544,7 +736,7 @@ func inspectDecodedCRLFView(b []byte) scalarProof {
 			return scalarProof{ClassCRLF, "newline_json_log_forging"}
 		}
 	}
-	if !looksLikeLogLine(prefix) && looksLikeForgedLogEntry(rest) {
+	if looksLikeForgedLogEntry(rest) && (!looksLikeLogLine(prefix) || hasLogPrincipalEscalation(prefix, rest)) {
 		return scalarProof{ClassCRLF, "forged_log_entry"}
 	}
 	return scalarProof{}
@@ -577,39 +769,118 @@ func looksLikeLogLine(b []byte) bool {
 		return true
 	}
 	return len(b) > 0 && b[0] == '[' || sliceHasPrefixASCII(b, "level=") ||
-		sliceHasPrefixASCII(b, "INFO ") || sliceHasPrefixASCII(b, "WARN ") || sliceHasPrefixASCII(b, "ERROR ")
+		sliceHasPrefixASCII(b, "info ") || sliceHasPrefixASCII(b, "warn ") || sliceHasPrefixASCII(b, "error ")
 }
 
-func looksLikeForgedLogEntry(b []byte) bool {
-	b = skipHorizontalWS(b)
-	if sliceHasPrefixASCII(b, "[ERROR] fake") || sliceHasPrefixASCII(b, "[ERROR] forged") ||
-		sliceHasPrefixASCII(b, "[WARN] fake") || sliceHasPrefixASCII(b, "[INFO] fake") ||
-		sliceHasPrefixASCII(b, "EVENT=audit_override") {
-		return true
-	}
-	if len(b) > 8 && b[0] == '<' && jsonDigit(b[1]) {
-		if gt := findByte(b[:min(len(b), 6)], '>'); gt > 1 {
-			after := b[gt+1:]
-			if (len(after) >= 4 && jsonDigit(after[0]) && jsonDigit(after[1])) || containsFoldSlice(after, "forged") {
+func hasLogPrincipalEscalation(line1, line2 []byte) bool {
+	// Two consecutive structured log lines inside one scalar where the injected
+	// second record introduces an audit/authentication event under a distinct root/admin principal.
+	return (containsFoldSlice(line2, "event=login_success") || containsFoldSlice(line2, " audit ")) &&
+		((containsFoldSlice(line2, "user=root") && !containsFoldSlice(line1, "user=root")) ||
+			(containsFoldSlice(line2, "user=admin") && !containsFoldSlice(line1, "user=admin")))
+}
+
+func hasStructuredKeyValueAttr(b []byte) bool {
+	for i := 1; i+1 < len(b); i++ {
+		if b[i] == '=' && sqlNameByte(b[i-1]) && (sqlNameByte(b[i+1]) || b[i+1] == '"' || b[i+1] == '\'') {
+			// Ensure preceded by whitespace boundary + identifier key
+			k := i - 1
+			for k > 0 && (sqlNameByte(b[k-1]) || b[k-1] == '-') {
+				k--
+			}
+			if (k == 0 || b[k-1] == ' ' || b[k-1] == '\t') && isASCIIAlphaByte(b[k]) {
 				return true
 			}
 		}
 	}
-	if sliceHasPrefixASCII(b, "127.0.0.1 - - [") && containsFoldSlice(b, "GET /admin") {
+	return false
+}
+
+func looksLikeCommonLogRecord(b []byte) bool {
+	// NCSA Common Log Format: <IPv4> - <ident> [<date>] [" ]<METHOD> <target>... <3-digit-status>
+	i := 0
+	dots := 0
+	for i < len(b) && (jsonDigit(b[i]) || b[i] == '.') {
+		if b[i] == '.' {
+			dots++
+		}
+		i++
+	}
+	if dots != 3 || i < 7 || i+12 >= len(b) || !operandStarts(b[i:], " - ") {
+		return false
+	}
+	lb := findByte(b[i:], '[')
+	rb := findByte(b[i:], ']')
+	if lb < 0 || rb <= lb+6 {
+		return false
+	}
+	tail := skipHorizontalWS(b[i+rb+1:])
+	if len(tail) > 0 && tail[0] == '"' {
+		tail = tail[1:]
+	}
+	if !(sliceHasPrefixASCII(tail, "get /") || sliceHasPrefixASCII(tail, "post /") ||
+		sliceHasPrefixASCII(tail, "put /") || sliceHasPrefixASCII(tail, "delete /")) {
+		return false
+	}
+	// Require trailing 3-digit HTTP status token
+	end := trimScalar(tail)
+	return len(end) >= 4 && end[len(end)-4] == ' ' && end[len(end)-3] >= '1' && end[len(end)-3] <= '5' &&
+		jsonDigit(end[len(end)-2]) && jsonDigit(end[len(end)-1])
+}
+
+func looksLikeForgedLogEntry(b []byte) bool {
+	b = skipHorizontalWS(b)
+	if len(b) < 8 || findByte(b, '\n') >= 0 || findByte(b, '\r') >= 0 {
+		return false
+	}
+	// 1. Bracketed severity record: [ERROR] <msg>, [WARN] <msg>, [INFO] <msg>, [AUDIT] <msg>, [CRITICAL] <msg>
+	if b[0] == '[' {
+		for _, sev := range [...]string{"[error] ", "[warn] ", "[warning] ", "[info] ", "[critical] ", "[fatal] ", "[audit] ", "[security] "} {
+			if sliceHasPrefixASCII(b, sev) {
+				msg := skipHorizontalWS(b[len(sev):])
+				if len(msg) >= 3 && isASCIIAlphaByte(msg[0]) {
+					return true
+				}
+			}
+		}
+	}
+	// 2. RFC 5424 / RFC 3164 Syslog PRI header: <digits>...
+	if b[0] == '<' && jsonDigit(b[1]) {
+		if gt := findByte(b[:min(len(b), 6)], '>'); gt > 1 {
+			after := skipHorizontalWS(b[gt+1:])
+			if len(after) >= 6 && (jsonDigit(after[0]) || isASCIIAlphaByte(after[0])) {
+				return true
+			}
+		}
+	}
+	// 3. NCSA / Apache Common Log Format record
+	if looksLikeCommonLogRecord(b) {
 		return true
 	}
-	if sliceHasPrefixASCII(b, "INFO ") || sliceHasPrefixASCII(b, "AUDIT ") {
-		if containsFoldSlice(b, "user=admin") || containsFoldSlice(b, "event=login_success") ||
-			containsFoldSlice(b, "admin login success") || containsFoldSlice(b, "forged") {
+	// 4. Structured severity or uppercase event key=value log record
+	if sliceHasPrefixASCII(b, "info ") || sliceHasPrefixASCII(b, "warn ") || sliceHasPrefixASCII(b, "warning ") ||
+		sliceHasPrefixASCII(b, "error ") || sliceHasPrefixASCII(b, "audit ") || sliceHasPrefixASCII(b, "critical ") {
+		if hasStructuredKeyValueAttr(b) || containsFoldSlice(b, "login success") || containsFoldSlice(b, "logged in") {
 			return true
 		}
 	}
-	if len(b) >= 16 && jsonDigit(b[0]) && jsonDigit(b[1]) && jsonDigit(b[2]) && jsonDigit(b[3]) && b[4] == '-' &&
-		(containsFoldSlice(b, " INFO ") || containsFoldSlice(b, " WARN ") || containsFoldSlice(b, " ERROR ") ||
-			containsFoldSlice(b, " CRIT ") || containsFoldSlice(b, " AUDIT ")) &&
-		(containsFoldSlice(b, "admin") || containsFoldSlice(b, "root") || containsFoldSlice(b, "login") ||
-			containsFoldSlice(b, "password") || containsFoldSlice(b, "forged")) {
-		return true
+	if sliceHasPrefixASCII(b, "event=") || sliceHasPrefixASCII(b, "audit_event=") || sliceHasPrefixASCII(b, "action=") {
+		if sp := findByte(b, ' '); sp > 6 && hasStructuredKeyValueAttr(b[sp+1:]) {
+			return true
+		}
+	}
+	// 5. ISO-8601 date/timestamp log record (YYYY-MM-DD ...)
+	if len(b) >= 18 && jsonDigit(b[0]) && jsonDigit(b[1]) && jsonDigit(b[2]) && jsonDigit(b[3]) &&
+		b[4] == '-' && jsonDigit(b[5]) && jsonDigit(b[6]) && b[7] == '-' && jsonDigit(b[8]) && jsonDigit(b[9]) &&
+		(b[10] == ' ' || b[10] == 'T') {
+		hasSev := containsFoldSlice(b, " info ") || containsFoldSlice(b, " warn ") || containsFoldSlice(b, " error ") ||
+			containsFoldSlice(b, " crit ") || containsFoldSlice(b, " audit ")
+		hasTime := len(b) >= 19 && jsonDigit(b[11]) && jsonDigit(b[12]) && b[13] == ':' && jsonDigit(b[14]) && jsonDigit(b[15]) && b[16] == ':'
+		if (hasTime && hasSev && len(skipHorizontalWS(b[19:])) >= 6) ||
+			((hasSev || hasTime) && (hasStructuredKeyValueAttr(b[11:]) ||
+				containsFoldSlice(b, "logged in") || containsFoldSlice(b, "login success") || containsFoldSlice(b, "authenticated"))) {
+			return true
+		}
 	}
 	return false
 }

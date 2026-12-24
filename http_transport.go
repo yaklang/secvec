@@ -139,7 +139,7 @@ func (pb *httpParamBatch) chunkTrailers(rem []byte) {
 		if len(line) == 0 {
 			if len(rem) != 0 {
 				pb.stats.mark(HTTPChunkFraming)
-				if hasEmbeddedHTTPRequestLine(rem) {
+				if hasEmbeddedHTTPRequestLine(rem) || httpHasPrefixFold(trimASCIISpaceBytes(rem), "<script") {
 					pb.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
 					surplus := rem[:min(len(rem), 1024)]
 					if pb.regions == nil || (len(surplus) <= pb.regions.decodeBytes && !pb.skipRegion(LocBody, len(surplus))) {

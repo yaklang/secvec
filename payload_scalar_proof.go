@@ -166,7 +166,12 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	}
 	if len(b) >= 5 && len(b) <= maxProofBytes &&
 		(m[0]&(1<<'&'|1<<';'|1<<',') != 0 && m[0]&(1<<'=') != 0 ||
-			m[0]&(1<<':'|1<<'%') != 0 && (m[0]&(1<<' '|1<<'=') != 0 || b[0] == ':' || b[0] == '/' || sliceHasPrefixASCII(b, "eyj"))) {
+			m[0]&(1<<'%') != 0 && (hasToken(b, "%26") || hasToken(b, "%3d")) ||
+			m[0]&(1<<':'|1<<'%') != 0 && (m[0]&(1<<' '|1<<'\t'|1<<'=') != 0 || b[0] == ':' || b[0] == '/' || sliceHasPrefixASCII(b, "eyj"))) {
+		return true
+	}
+	if (len(b) >= 6 && len(b) <= 64 && b[0] == '/') ||
+		(len(b) >= 8 && len(b) <= 9 && sliceHasPrefixASCII(b, "http/")) {
 		return true
 	}
 	if len(b) >= 6 && len(b) <= maxProofBytes && (b[0] == '{' || b[0] == '$' || b[0] == '#' || b[0] == '%' || b[0] == '<' || b[0] == '_' || b[0] == '[' || b[0] == '@' || b[0] >= 0x80) &&
@@ -471,6 +476,17 @@ func proveScalar(b []byte) scalarProof {
 	if p := resourcePathProof(b); p.family != "" {
 		return p
 	}
+	if len(orig) >= 6 && len(orig) <= 1536 && orig[0] != '"' && orig[0] != '-' &&
+		(findByte(orig, '\n') >= 0 || findByte(orig, '\r') >= 0) {
+		if cp := encodedCRLFScalarProof(orig, nil, false); cp.family != "" {
+			return cp
+		}
+	}
+	if len(b) >= 6 && len(b) <= maxProofBytes {
+		if p := hppScalarProof(b); p.family != "" {
+			return p
+		}
+	}
 	if len(b) >= 6 && len(b) < 8 {
 		return serverScriptProof(b)
 	}
@@ -484,9 +500,6 @@ func proveScalar(b []byte) scalarProof {
 		return p
 	}
 	if p := multipartFieldScriptProof(b); p.family != "" {
-		return p
-	}
-	if p := hppScalarProof(b); p.family != "" {
 		return p
 	}
 	if nativeProgramPath(b) && completeLaunchBytes(b) {
@@ -567,6 +580,18 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 				}
 			}
 			if p := percentNulSQLProof(s.raw, false); p.family != "" {
+				r.Alert, r.Review, r.Family = true, false, p.family
+				r.Source, r.Risk = PayloadFromBehavior, 1
+				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
+				return true
+			}
+			if p := jsonParserDifferential(s.raw, true); p.family != "" {
+				r.Alert, r.Review, r.Family = true, false, p.family
+				r.Source, r.Risk = PayloadFromBehavior, 1
+				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
+				return true
+			}
+			if p := hppScalarProof(s.raw); p.family != "" {
 				r.Alert, r.Review, r.Family = true, false, p.family
 				r.Source, r.Risk = PayloadFromBehavior, 1
 				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}

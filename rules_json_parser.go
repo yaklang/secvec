@@ -100,12 +100,40 @@ func jsonSchemaBomb(b []byte, maxDepth int) bool {
 		return true
 	}
 	// Cyclic or self-referencing $ref inside $defs / definitions
-	if countFoldOccurrences(b, `"$ref"`) >= 1 && (containsFoldSlice(b, `"$defs"`) || containsFoldSlice(b, `"definitions"`)) {
+	refCnt := countFoldOccurrences(b, `"$ref"`)
+	if refCnt >= 1 && (containsFoldSlice(b, `"$defs"`) || containsFoldSlice(b, `"definitions"`)) {
 		if containsFoldSlice(b, `"#/$defs/`) || containsFoldSlice(b, `"#/definitions/`) {
 			return hasSelfOrMutualSchemaRef(b)
 		}
+		if refCnt >= 2 && (refCnt >= 3 || containsFoldSlice(b, `"$id"`)) && !containsFoldSlice(b, `"#/components/`) {
+			return true
+		}
 	}
 	return false
+}
+
+func largeEncodedJSONStructuralProof(raw []byte, isURL bool) scalarProof {
+	if len(raw) <= 64 || len(raw) > 24576 {
+		return scalarProof{}
+	}
+	var buf [16384]byte
+	var dec []byte
+	var ok bool
+	if isURL {
+		if !(sliceHasPrefixASCII(raw, "%7b") || sliceHasPrefixASCII(raw, "%5b") || raw[0] == '{' || raw[0] == '[') {
+			return scalarProof{}
+		}
+		dec, ok = singlePercentDecodeUTF8(raw, true, buf[:0])
+	} else {
+		if raw[0] != '{' && raw[0] != '[' {
+			return scalarProof{}
+		}
+		dec, ok = decodeJSONField(raw, buf[:0], false)
+	}
+	if !ok || len(dec) < 32 {
+		return scalarProof{}
+	}
+	return jsonLargeStructuralProof(dec)
 }
 
 func countFoldOccurrences(hay []byte, needle string) int {
@@ -482,6 +510,90 @@ func hasMismatchedJSONClose(b []byte) bool {
 			if i == start || !isValidJSONPrimitiveLiteral(b[start:i]) || !state.Value('v') {
 				return false
 			}
+		}
+	}
+	return false
+}
+
+func hasDuplicateTypedJSONKey(b []byte) bool {
+	b = trimScalar(b)
+	if len(b) < 10 || b[0] != '{' || b[len(b)-1] != '}' {
+		return false
+	}
+	type kvEntry struct {
+		key []byte
+		val []byte
+	}
+	var seen [16]kvEntry
+	nSeen := 0
+	i := 1
+	endObj := len(b) - 1
+	for i < endObj {
+		for i < endObj && (trimWSLUT[b[i]] || b[i] == ',') {
+			i++
+		}
+		if i >= endObj || b[i] != '"' {
+			return false
+		}
+		key, kEnd := readJSONStringBytes(b, i)
+		if kEnd <= i+1 || b[kEnd-1] != '"' {
+			return false
+		}
+		i = kEnd
+		for i < endObj && trimWSLUT[b[i]] {
+			i++
+		}
+		if i >= endObj || b[i] != ':' {
+			return false
+		}
+		i++
+		for i < endObj && trimWSLUT[b[i]] {
+			i++
+		}
+		if i >= endObj {
+			return false
+		}
+		vStart := i
+		if b[i] == '"' {
+			_, vEnd := readJSONStringBytes(b, i)
+			if vEnd <= i+1 || b[vEnd-1] != '"' {
+				return false
+			}
+			i = vEnd
+		} else {
+			depth := 0
+			for i < endObj {
+				c := b[i]
+				if c == '"' {
+					_, sEnd := readJSONStringBytes(b, i)
+					if sEnd <= i+1 {
+						return false
+					}
+					i = sEnd
+					continue
+				}
+				if c == '{' || c == '[' {
+					depth++
+				} else if c == '}' || c == ']' {
+					if depth == 0 {
+						break
+					}
+					depth--
+				} else if c == ',' && depth == 0 {
+					break
+				}
+				i++
+			}
+		}
+		val := trimScalar(b[vStart:i])
+		for s := 0; s < nSeen; s++ {
+			if string(seen[s].key) == string(key) && string(seen[s].val) != string(val) {
+				return true
+			}
+		}
+		if nSeen < len(seen) {
+			seen[nSeen] = kvEntry{key: key, val: val}
+			nSeen++
 		}
 	}
 	return false

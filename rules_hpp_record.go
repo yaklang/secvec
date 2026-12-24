@@ -14,14 +14,30 @@ func hppAuthorityConflict(name, a, b []byte) bool {
 	}
 	switch {
 	case eqFoldASCII(name, "role"), eqFoldASCII(name, "roles"), eqFoldASCII(name, "user_role"),
-		eqFoldASCII(name, "account_role"), eqFoldASCII(name, "access_level"), eqFoldASCII(name, "scope"):
+		eqFoldASCII(name, "account_role"), eqFoldASCII(name, "scope"),
+		eqFoldASCII(name, "permission"), eqFoldASCII(name, "permissions"),
+		eqFoldASCII(name, "privilege"), eqFoldASCII(name, "privileges"),
+		eqFoldASCII(name, "group"), eqFoldASCII(name, "type"):
 		return (isHighRoleVal(a) && isLowRoleVal(b)) || (isHighRoleVal(b) && isLowRoleVal(a))
+	case eqFoldASCII(name, "access_level"), eqFoldASCII(name, "level"), eqFoldASCII(name, "tier"):
+		if (isHighRoleVal(a) && isLowRoleVal(b)) || (isHighRoleVal(b) && isLowRoleVal(a)) {
+			return true
+		}
+		na, oka := parseSmallNonNegInt(a)
+		nb, okb := parseSmallNonNegInt(b)
+		return oka && okb && min(na, nb) <= 1 && max(na, nb) >= 5
 	case eqFoldASCII(name, "admin"), eqFoldASCII(name, "is_admin"), eqFoldASCII(name, "isadmin"),
-		eqFoldASCII(name, "superuser"), eqFoldASCII(name, "debug"), eqFoldASCII(name, "debug_mode"):
+		eqFoldASCII(name, "superuser"), eqFoldASCII(name, "debug"), eqFoldASCII(name, "debug_mode"),
+		eqFoldASCII(name, "auth"), eqFoldASCII(name, "authorized"):
 		return (isBoolTrueVal(a) && isBoolFalseVal(b)) || (isBoolTrueVal(b) && isBoolFalseVal(a))
+	case eqFoldASCII(name, "access"), eqFoldASCII(name, "visibility"):
+		return (isAccessHighVal(a) && isAccessLowVal(b)) || (isAccessHighVal(b) && isAccessLowVal(a))
+	case eqFoldASCII(name, "action"), eqFoldASCII(name, "op"), eqFoldASCII(name, "operation"):
+		return (isDestructiveActionVal(a) && isReadOnlyActionVal(b)) || (isDestructiveActionVal(b) && isReadOnlyActionVal(a))
 	case eqFoldASCII(name, "status"), eqFoldASCII(name, "approved"), eqFoldASCII(name, "verified"),
 		eqFoldASCII(name, "authenticated"):
-		return (isApprovedHighVal(a) && isApprovedLowVal(b)) || (isApprovedHighVal(b) && isApprovedLowVal(a))
+		return (isApprovedHighVal(a) && isApprovedLowVal(b)) || (isApprovedHighVal(b) && isApprovedLowVal(a)) ||
+			(isStatusActiveVal(a) && isStatusTerminatedVal(b)) || (isStatusActiveVal(b) && isStatusTerminatedVal(a))
 	case eqFoldASCII(name, "cmd"), eqFoldASCII(name, "command"), eqFoldASCII(name, "exec"):
 		return (isShellShortCmd(a) || isShellShortCmd(b)) && !eqFoldASCII(a, string(b))
 	case eqFoldASCII(name, "price"), eqFoldASCII(name, "unit_price"), eqFoldASCII(name, "amount"),
@@ -31,8 +47,8 @@ func hppAuthorityConflict(name, a, b []byte) bool {
 		if !oka || !okb {
 			return false
 		}
-		if (fa >= 1.0 && fb >= 0.0 && fb < 1.0 && findByte(b, '.') >= 0) ||
-			(fb >= 1.0 && fa >= 0.0 && fa < 1.0 && findByte(a, '.') >= 0) {
+		if (fa >= 1.0 && fb >= 0.0 && fb < 1.0 && (fb == 0.0 || findByte(b, '.') >= 0)) ||
+			(fb >= 1.0 && fa >= 0.0 && fa < 1.0 && (fa == 0.0 || findByte(a, '.') >= 0)) {
 			return true
 		}
 		if (fa < 0 || fb < 0) && fa != fb {
@@ -83,6 +99,71 @@ func isApprovedHighVal(v []byte) bool {
 func isApprovedLowVal(v []byte) bool {
 	return eqFoldASCII(v, "pending") || eqFoldASCII(v, "no") || eqFoldASCII(v, "false") ||
 		string(v) == "0" || eqFoldASCII(v, "unverified") || eqFoldASCII(v, "rejected") || eqFoldASCII(v, "guest")
+}
+
+func isAccessHighVal(v []byte) bool {
+	return eqFoldASCII(v, "private") || eqFoldASCII(v, "internal") || eqFoldASCII(v, "admin") || eqFoldASCII(v, "restricted")
+}
+
+func isAccessLowVal(v []byte) bool {
+	return eqFoldASCII(v, "public") || eqFoldASCII(v, "open") || eqFoldASCII(v, "guest") || eqFoldASCII(v, "anonymous")
+}
+
+func isDestructiveActionVal(v []byte) bool {
+	return eqFoldASCII(v, "delete") || eqFoldASCII(v, "drop") || eqFoldASCII(v, "destroy") ||
+		eqFoldASCII(v, "purge") || eqFoldASCII(v, "grant") || eqFoldASCII(v, "admin") || eqFoldASCII(v, "exec")
+}
+
+func isReadOnlyActionVal(v []byte) bool {
+	return eqFoldASCII(v, "view") || eqFoldASCII(v, "read") || eqFoldASCII(v, "list") ||
+		eqFoldASCII(v, "get") || eqFoldASCII(v, "show") || eqFoldASCII(v, "search")
+}
+
+func isStatusActiveVal(v []byte) bool {
+	return eqFoldASCII(v, "active") || eqFoldASCII(v, "enabled")
+}
+
+func isStatusTerminatedVal(v []byte) bool {
+	return eqFoldASCII(v, "deleted") || eqFoldASCII(v, "disabled") || eqFoldASCII(v, "revoked") || eqFoldASCII(v, "banned")
+}
+
+func isSuperuserPrincipal(v []byte) bool {
+	return eqFoldASCII(v, "admin") || eqFoldASCII(v, "root") || eqFoldASCII(v, "superuser")
+}
+
+func parseSmallNonNegInt(b []byte) (int, bool) {
+	if len(b) == 0 || len(b) > 6 {
+		return 0, false
+	}
+	n := 0
+	for _, c := range b {
+		if !jsonDigit(c) {
+			return 0, false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n, true
+}
+
+func isDigitsOrCommaDigits(b []byte) bool {
+	if len(b) == 0 || b[0] == ',' || b[len(b)-1] == ',' {
+		return false
+	}
+	prevComma := false
+	for _, c := range b {
+		if c == ',' {
+			if prevComma {
+				return false
+			}
+			prevComma = true
+			continue
+		}
+		if !jsonDigit(c) {
+			return false
+		}
+		prevComma = false
+	}
+	return true
 }
 
 func isShellShortCmd(v []byte) bool {
@@ -251,7 +332,11 @@ const (
 )
 
 func hppAssignmentListProof(s []byte, isOuter bool) scalarProof {
-	if p := hppAssignmentListCore(s, isOuter); p.family != "" {
+	return hppAssignmentListProofMode(s, isOuter, false)
+}
+
+func hppAssignmentListProofMode(s []byte, isOuter, allowFullScalarAuthority bool) scalarProof {
+	if p := hppAssignmentListCore(s, isOuter, allowFullScalarAuthority); p.family != "" {
 		return p
 	}
 	s = trimScalar(s)
@@ -283,7 +368,7 @@ func hppAssignmentListProof(s []byte, isOuter bool) scalarProof {
 					cand = u2
 				}
 				if findByte(cand, '&') >= 0 && findByte(cand, '=') >= 0 && string(cand) != string(s) {
-					if p := hppAssignmentListCore(cand, false); p.family != "" {
+					if p := hppAssignmentListCore(cand, false, true); p.family != "" {
 						return p
 					}
 					var kbuf [64]byte
@@ -342,7 +427,7 @@ func hppAddParentKind(parents *[32]struct {
 	}
 }
 
-func hppAssignmentListCore(s []byte, isOuter bool) scalarProof {
+func hppAssignmentListCore(s []byte, isOuter, allowFullScalarAuthority bool) scalarProof {
 	s = trimScalar(s)
 	if len(s) < 5 || len(s) > maxProofBytes || findByte(s, '\n') >= 0 || findByte(s, '\r') >= 0 || findByte(s, '<') >= 0 {
 		return scalarProof{}
@@ -495,6 +580,8 @@ func hppAssignmentListCore(s []byte, isOuter bool) scalarProof {
 
 	hasOverrideVerb := false
 	hasPrivSibling := false
+	seenFormCL := false
+	firstFormCL := 0
 
 	for idx := 0; idx < nPairs; idx++ {
 		p := pairs[idx]
@@ -505,6 +592,21 @@ func hppAssignmentListCore(s []byte, isOuter bool) scalarProof {
 		uv := decArena[p.uv.a:p.uv.b]
 		u2 := decArena[p.u2.a:p.u2.b]
 
+		if (eqFoldASCII(ukDec, "_method") || eqFoldASCII(rawK, "_method")) && eqFoldASCII(uv, "delete") {
+			return scalarProof{ClassHTTPSmuggling, "form_method_override_delete"}
+		}
+		if eqFoldASCII(ukDec, "content-length") || eqFoldASCII(ukDec, "content_length") {
+			if clv, neg, ok := parseSignedHeaderInt(trimScalar(uv)); ok {
+				if neg {
+					return scalarProof{ClassHTTPSmuggling, "form_negative_content_length"}
+				}
+				if seenFormCL && clv != firstFormCL {
+					return scalarProof{ClassHTTPSmuggling, "form_duplicate_content_length"}
+				}
+				seenFormCL = true
+				firstFormCL = clv
+			}
+		}
 		if (eqFoldASCII(rawK, "_method") || eqFoldASCII(rawK, "http_method") || eqFoldASCII(rawK, "x-http-method-override")) &&
 			(eqFoldASCII(rawV, "delete") || eqFoldASCII(rawV, "put") || eqFoldASCII(rawV, "patch")) {
 			hasOverrideVerb = true
@@ -725,6 +827,16 @@ func hppAssignmentListCore(s []byte, isOuter bool) scalarProof {
 				distinctCase = true
 				anyScalar = anyScalar || roots[j].hasScalar
 				anyArray = anyArray || roots[j].hasArray
+				if roots[i].hasScalar && roots[j].hasScalar && !roots[i].hasArray && !roots[j].hasArray {
+					vi := decArena[roots[i].scalars[0].a:roots[i].scalars[0].b]
+					vj := decArena[roots[j].scalars[0].a:roots[j].scalars[0].b]
+					if (eqFoldASCII(ri, "cmd") || eqFoldASCII(ri, "command") || eqFoldASCII(ri, "exec")) && hppAuthorityConflict(ri, vi, vj) {
+						return scalarProof{ClassHPP, "hpp_case_command_conflict"}
+					}
+					if (eqFoldASCII(ri, "id") || eqFoldASCII(ri, "uid") || eqFoldASCII(ri, "user_id") || eqFoldASCII(ri, "account_id")) && string(vi) != string(vj) {
+						return scalarProof{ClassHPP, "hpp_case_primary_key_conflict"}
+					}
+				}
 			}
 		}
 		if distinctCase && anyScalar && anyArray {
@@ -740,6 +852,9 @@ func hppAssignmentListCore(s []byte, isOuter bool) scalarProof {
 		k := parents[i].kinds
 		if k&(hppKindMember|hppKindAppend) == (hppKindMember | hppKindAppend) {
 			return scalarProof{ClassHPP, "hpp_member_append_conflict"}
+		}
+		if k&(hppKindScalar|hppKindMember) == (hppKindScalar | hppKindMember) {
+			return scalarProof{ClassHPP, "hpp_scalar_member_conflict"}
 		}
 		if k&(hppKindLeafScalar|hppKindExplicit) == (hppKindLeafScalar|hppKindExplicit) &&
 			!parentEndsWithNumericIndex(parents[i].path[:parents[i].plen]) {
@@ -764,35 +879,35 @@ func hppAssignmentListCore(s []byte, isOuter bool) scalarProof {
 			v0 := decArena[r.scalars[0].a:r.scalars[0].b]
 			for j := 1; j < r.nScalars; j++ {
 				vj := decArena[r.scalars[j].a:r.scalars[j].b]
-				if (findByte(v0, '.') >= 0 || findByte(vj, '.') >= 0) && hppAuthorityConflict(rExact, v0, vj) {
+				if (allowFullScalarAuthority || findByte(v0, '.') >= 0 || findByte(vj, '.') >= 0 ||
+					(len(v0) > 0 && v0[0] == '-') || (len(vj) > 0 && vj[0] == '-')) && hppAuthorityConflict(rExact, v0, vj) {
 					return scalarProof{ClassHPP, "hpp_scalar_authority"}
+				}
+				if (eqFoldASCII(rExact, "user_id") || eqFoldASCII(rExact, "account_id") || eqFoldASCII(rExact, "account")) &&
+					isDigitsOnly(v0) && isDigitsOnly(vj) && string(v0) != string(vj) {
+					return scalarProof{ClassHPP, "hpp_principal_id_conflict"}
 				}
 			}
 		}
-		if eqFoldASCII(rExact, "user") && r.nScalars >= 2 && nPairs >= 3 {
-			hasAdm, hasLow := false, false
+		if eqFoldASCII(rExact, "user") && r.nScalars >= 2 && pKinds == hppKindScalar {
+			hasSuper, hasNonHigh := false, false
 			for j := 0; j < r.nScalars; j++ {
 				vj := decArena[r.scalars[j].a:r.scalars[j].b]
-				if eqFoldASCII(vj, "admin") {
-					hasAdm = true
-				} else if eqFoldASCII(vj, "guest") || eqFoldASCII(vj, "alice") {
-					hasLow = true
+				if isSuperuserPrincipal(vj) {
+					hasSuper = true
+				} else if len(vj) > 0 && !isHighRoleVal(vj) {
+					hasNonHigh = true
 				}
 			}
-			if hasAdm && hasLow {
-				for k := 0; k < nPairs; k++ {
-					if eqFoldASCII(decArena[pairs[k].rawK.a:pairs[k].rawK.b], "action") &&
-						eqFoldASCII(decArena[pairs[k].rawV.a:pairs[k].rawV.b], "delete") {
-						return scalarProof{ClassHPP, "hpp_user_delete_conflict"}
-					}
-				}
+			if hasSuper && hasNonHigh {
+				return scalarProof{ClassHPP, "hpp_user_principal_conflict"}
 			}
 		}
 		if (eqFoldASCII(rExact, "id") || eqFoldASCII(rExact, "ids")) && (r.nScalars+r.nAppends) >= 2 {
 			hasNum, hasPrivID := false, false
 			for j := 0; j < r.nScalars; j++ {
 				vj := decArena[r.scalars[j].a:r.scalars[j].b]
-				if isDigitsOnly(vj) {
+				if isDigitsOrCommaDigits(vj) {
 					hasNum = true
 				} else if eqFoldASCII(vj, "admin") || eqFoldASCII(vj, "superuser") || eqFoldASCII(vj, "root") {
 					hasPrivID = true
@@ -942,9 +1057,15 @@ func hppSemicolonListProof(s []byte) scalarProof {
 		if len(seg) == 0 {
 			continue
 		}
+		if (seg[0] == 0 || sliceHasPrefixASCII(seg, "%00")) && segs >= 1 {
+			return scalarProof{ClassHPP, "hpp_semicolon_nul_trunc"}
+		}
 		k, v, hasEq := takeOperand(seg, '=')
 		if !hasEq || len(v) == 0 || len(v) > 128 {
 			return scalarProof{}
+		}
+		if hasToken(v, "%00") || findByte(v, 0) >= 0 {
+			return scalarProof{ClassHPP, "hpp_semicolon_nul_trunc"}
 		}
 		for _, c := range v {
 			if c <= 0x20 {
@@ -1057,6 +1178,25 @@ func isJWSSigningAlgName(alg []byte) bool {
 	}
 	s := string(alg[2:])
 	return s == "256" || s == "384" || s == "512"
+}
+
+func hasFarFutureJWTExp(claims []byte) bool {
+	idx := seekToken(claims, `"exp"`)
+	if idx < 0 {
+		return false
+	}
+	rest := trimLeftWS(claims[idx+5:])
+	if len(rest) == 0 || rest[0] != ':' {
+		return false
+	}
+	rest = trimLeftWS(rest[1:])
+	var v uint64
+	digits := 0
+	for digits < len(rest) && digits < 16 && jsonDigit(rest[digits]) {
+		v = v*10 + uint64(rest[digits]-'0')
+		digits++
+	}
+	return digits >= 10 && v >= 2500000000
 }
 
 func hasPrivilegedClaimsSlice(claims []byte) bool {
@@ -1239,7 +1379,7 @@ func jwtScalarTamperProof(data, fieldName []byte) scalarProof {
 				eqFoldASCII(fieldName, "refresh_token") || eqFoldASCII(fieldName, "token") ||
 				eqFoldASCII(fieldName, "jwt") || eqFoldASCII(fieldName, "auth_token")
 			hasBearer := i >= 7 && hasToken(data[:i], "bearer ")
-			if allowedField || hasPriv || string(alg) != "none" || len(sig) > 0 || hasBearer || hasToken(cRaw, "4102444800") {
+			if allowedField || hasPriv || string(alg) != "none" || len(sig) > 0 || hasBearer || hasFarFutureJWTExp(cRaw) {
 				return scalarProof{ClassAuthTamper, "jwt_alg_none_bypass"}
 			}
 		} else if isJWSSigningAlgName(algTrim) && len(sig) == 0 && hasPriv {
@@ -1257,6 +1397,11 @@ func jwtScalarTamperProof(data, fieldName []byte) scalarProof {
 				return scalarProof{ClassAuthTamper, "jwt_kid_header_injection"}
 			}
 		}
+	}
+	// 3. Unencoded decomposed JOSE representation: header={...alg:none...} payload={...} signature=''
+	if hasToken(data, "header={") && hasToken(data, "payload={") && hasToken(data, "signature=") &&
+		(hasToken(data, "'alg':'none'") || hasToken(data, `"alg":"none"`)) {
+		return scalarProof{ClassAuthTamper, "jwt_unencoded_alg_none"}
 	}
 	return scalarProof{}
 }
@@ -1311,7 +1456,7 @@ func nonCanonicalAlgNoneOrForgedJWT(data []byte) bool {
 			}
 			var cBuf [1024]byte
 			cRaw := decodeB64URLLenient(data[cStart:k], cBuf[:])
-			if hasToken(cRaw, "4102444800") {
+			if hasFarFutureJWTExp(cRaw) {
 				return true
 			}
 		}
@@ -1347,11 +1492,36 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 			return p
 		}
 	}
-	if len(val) >= 8 && val[0] == '/' {
-		if hasToken(val, ";admin=true") || hasToken(val, ";admin=1") {
+	if len(val) <= maxProofBytes && findByte(val, '&') < 0 && findByte(val, '\n') < 0 && findByte(val, '%') >= 0 {
+		if eq := findByte(val[:min(len(val), 24)], '='); eq > 0 && isHPPIdent(val[:eq]) {
+			var ubuf [maxProofBytes]byte
+			uval := trimScalar(urlUnquoteLoose(val[eq+1:], true, ubuf[:0]))
+			if len(uval) >= 8 && uval[0] == '{' {
+				if jp := structuredArgument(uval); jp.family != "" {
+					return jp
+				}
+				if jp := jsonParserDifferential(uval, true); jp.family != "" {
+					return jp
+				}
+				if findByte(uval, '%') < 0 && hasDuplicateTypedJSONKey(uval) {
+					return scalarProof{ClassJSONParser, "duplicate_json_member"}
+				}
+			}
+			if ep := embeddedHTTPProtocolOrHeaderProof(uval); ep.family != "" {
+				return ep
+			}
+		}
+	}
+	tVal := trimScalar(val)
+	if len(tVal) >= 8 && len(tVal) <= 9 && !eqFoldASCII(fieldName, "protocol") &&
+		(eqFoldASCII(tVal, "http/0.9") || eqFoldASCII(tVal, "http/1.0") || eqFoldASCII(tVal, "http/1.2") || eqFoldASCII(tVal, "http/2.0")) {
+		return scalarProof{ClassHPP, "http_version_token_probe"}
+	}
+	if len(tVal) >= 6 && tVal[0] == '/' {
+		if hasToken(tVal, ";admin=true") || hasToken(tVal, ";admin=1") {
 			return scalarProof{ClassHPP, "path_matrix_privilege"}
 		}
-		if sliceHasPrefixASCII(val, "/.;/admin") || sliceHasPrefixASCII(val, "/..;/admin") {
+		if isAdminPathNormalizationProbe(tVal) {
 			return scalarProof{ClassAuthTamper, "path_normalization_bypass"}
 		}
 	}
@@ -1361,6 +1531,42 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 		}
 	}
 	return scalarProof{}
+}
+
+func isAdminPathNormalizationProbe(p []byte) bool {
+	if len(p) < 6 || len(p) > 64 || p[0] != '/' || findByte(p, ' ') >= 0 || findByte(p, ':') >= 0 {
+		return false
+	}
+	hasAdminBound := func(rest []byte) bool {
+		if len(rest) == 0 {
+			return true
+		}
+		switch rest[0] {
+		case '/', ';', '?', '.', '%', 0:
+			return true
+		}
+		return false
+	}
+	for _, pre := range [...]string{"/.;/admin", "/..;/admin", "/;/admin", "//admin", "/./admin"} {
+		if sliceHasPrefixASCII(p, pre) && hasAdminBound(p[len(pre):]) {
+			return true
+		}
+	}
+	if sliceHasPrefixASCII(p, "/admin") {
+		rest := p[6:]
+		if (len(rest) == 0 || rest[0] == '/') && string(p[:6]) != "/admin" {
+			return true
+		}
+		if len(rest) > 0 {
+			if string(rest) == "/." || sliceHasPrefixASCII(rest, "/./") ||
+				rest[0] == ';' || rest[0] == 0 ||
+				sliceHasPrefixASCII(rest, "%00") || sliceHasPrefixASCII(rest, "%ef%bc%8f") ||
+				(len(rest) >= 3 && rest[0] == 0xef && rest[1] == 0xbc && rest[2] == 0x8f) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func multipartDuplicateAuthorityProof(body []byte) scalarProof {
@@ -1572,23 +1778,49 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 			}
 		}
 	}
-	// 3. Single-line Host comma / loopback / spoof
+	// 3. Single-line Host comma / loopback / colon-whitespace spoof
+	if sliceHasPrefixASCII(bs, "host ") || sliceHasPrefixASCII(bs, "host\t") {
+		t := trimLeftWS(bs[4:])
+		if len(t) > 1 && t[0] == ':' && isHostTokenChars(trimScalar(t[1:])) {
+			return scalarProof{ClassHTTPSmuggling, "single_line_host_space_colon"}
+		}
+	}
 	if sliceHasPrefixASCII(bs, "host:") {
 		v := trimScalar(bs[5:])
+		if findByte(v, '@') >= 0 {
+			return scalarProof{ClassAuthTamper, "single_line_host_userinfo"}
+		}
 		if c := findByte(v, ','); c > 0 {
 			l, r := trimScalar(v[:c]), trimScalar(v[c+1:])
-			if isHostTokenChars(l) && isHostTokenChars(r) {
+			rTok, _, _ := takeOperand(r, ' ')
+			if (isHostTokenChars(l) && isHostTokenChars(rTok)) || hasToken(v, ":authority:") {
 				return scalarProof{ClassAuthTamper, "single_line_host_comma"}
 			}
 		}
+		if colonPos := findByte(v, ':'); colonPos > 0 && findByte(v[:colonPos], '.') > 0 &&
+			isDigitsOnly(v[colonPos+1:]) && isHostTokenChars(v) {
+			return scalarProof{ClassAuthTamper, "single_line_host_port"}
+		}
 		hOnly := stripHostPortSlice(v)
-		if eqFoldASCII(hOnly, "127.0.0.1") || eqFoldASCII(hOnly, "localhost") ||
-			eqFoldASCII(hOnly, "0.0.0.0") || eqFoldASCII(hOnly, "[::1]") ||
+		if isSingleLineLoopbackOrMetaIP(hOnly) ||
 			sliceHasPrefixASCII(hOnly, "attacker.") || sliceHasPrefixASCII(hOnly, "evil.") {
 			return scalarProof{ClassAuthTamper, "single_line_host_spoof"}
 		}
 	}
-	// 4. Single-line X-* IP / Auth / Route spoof
+	if sliceHasPrefixASCII(bs, "true-client-ip:") || sliceHasPrefixASCII(bs, "cf-connecting-ip:") || sliceHasPrefixASCII(bs, "client-ip:") {
+		_, vRaw, _ := takeOperand(bs, ':')
+		if isSingleLineLoopbackOrMetaIP(vRaw) {
+			return scalarProof{ClassAuthTamper, "single_line_ip_spoof"}
+		}
+	}
+	if sliceHasPrefixASCII(bs, "forwarded:") {
+		v := trimScalar(bs[10:])
+		if hasToken(v, "for=127.") || hasToken(v, "for=localhost") || hasToken(v, "for=\"::1\"") ||
+			hasToken(v, "for=[::1]") || hasToken(v, "host=localhost") || hasToken(v, "host=127.") {
+			return scalarProof{ClassAuthTamper, "single_line_forwarded_spoof"}
+		}
+	}
+	// 4. Single-line X-* IP / Auth / Route / Method spoof
 	if sliceHasPrefixASCII(bs, "x-") {
 		k, vRaw, ok := takeOperand(bs, ':')
 		if ok {
@@ -1597,18 +1829,37 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 			if eqFoldASCII(k, "x-real-ip") || eqFoldASCII(k, "x-forwarded-for") ||
 				eqFoldASCII(k, "x-originating-ip") || eqFoldASCII(k, "x-client-ip") ||
 				eqFoldASCII(k, "x-remote-ip") || eqFoldASCII(k, "x-remote-addr") ||
-				eqFoldASCII(k, "x-custom-ip-authorization") {
-				hOnly := stripHostPortSlice(v)
-				if eqFoldASCII(hOnly, "127.0.0.1") || eqFoldASCII(hOnly, "localhost") ||
-					eqFoldASCII(hOnly, "0.0.0.0") || eqFoldASCII(hOnly, "::1") || eqFoldASCII(hOnly, "169.254.169.254") {
+				eqFoldASCII(k, "x-custom-ip-authorization") || eqFoldASCII(k, "x-original-remote-addr") ||
+				eqFoldASCII(k, "x-cluster-client-ip") || eqFoldASCII(k, "x-forwarded-for-original") ||
+				eqFoldASCII(k, "x-proxyuser-ip") {
+				if isSingleLineLoopbackOrMetaIP(v) {
 					return scalarProof{ClassAuthTamper, "single_line_ip_spoof"}
 				}
 			}
 			if eqFoldASCII(k, "x-api-user") || eqFoldASCII(k, "x-admin") || eqFoldASCII(k, "x-admin-role") ||
 				eqFoldASCII(k, "x-authenticated-user") || eqFoldASCII(k, "x-auth-user") ||
-				eqFoldASCII(k, "x-forwarded-user") || eqFoldASCII(k, "x-remote-user") || eqFoldASCII(k, "x-role") {
+				eqFoldASCII(k, "x-forwarded-user") || eqFoldASCII(k, "x-remote-user") || eqFoldASCII(k, "x-role") ||
+				eqFoldASCII(k, "x-user") || eqFoldASCII(k, "x-api-key") ||
+				eqFoldASCII(k, "x-auth-request-user") || eqFoldASCII(k, "x-auth-token") {
 				if isHighRoleVal(v) || isBoolTrueVal(v) {
 					return scalarProof{ClassAuthTamper, "single_line_auth_header_spoof"}
+				}
+			}
+			if eqFoldASCII(k, "x-internal-request") && isBoolTrueVal(v) {
+				return scalarProof{ClassAuthTamper, "single_line_internal_spoof"}
+			}
+			if eqFoldASCII(k, "x-original-host") {
+				vh := stripHostPortSlice(v)
+				if sliceHasPrefixASCII(vh, "admin.") || sliceHasPrefixASCII(vh, "internal.") || isSingleLineLoopbackOrMetaIP(vh) {
+					return scalarProof{ClassAuthTamper, "single_line_host_override_spoof"}
+				}
+			}
+			if eqFoldASCII(k, "x-backend-server") && (eqFoldASCII(v, "internal") || isSingleLineLoopbackOrMetaIP(v)) {
+				return scalarProof{ClassAuthTamper, "single_line_backend_spoof"}
+			}
+			if eqFoldASCII(k, "x-http-method") || eqFoldASCII(k, "x-method-override") || eqFoldASCII(k, "x-http-method-override") {
+				if eqFoldASCII(v, "delete") || (!eqFoldASCII(k, "x-http-method-override") && (eqFoldASCII(v, "put") || eqFoldASCII(v, "patch"))) {
+					return scalarProof{ClassAuthTamper, "single_line_method_override"}
 				}
 			}
 			if eqFoldASCII(k, "x-original-url") || eqFoldASCII(k, "x-original-uri") ||
@@ -1620,7 +1871,7 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 			}
 		}
 	}
-	if sliceHasPrefixASCII(bs, "sec-websocket-extensions:") && hasToken(bs, "; x-inject:") {
+	if sliceHasPrefixASCII(bs, "sec-websocket-extensions:") && hasSemiColonHeaderPair(bs[25:]) {
 		return scalarProof{ClassHTTPSmuggling, "single_line_ws_ext_inject"}
 	}
 	// 5. Tunnel / debug methods on single request line
@@ -1629,13 +1880,19 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 			return scalarProof{ClassHTTPSmuggling, "single_line_tunnel_method"}
 		}
 	}
-	// 6. Single-line malformed Upgrade: websocket / h2c
+	// 6. Single-line malformed or space-collapsed Upgrade: websocket / h2c
+	if hasToken(bs, "upgrade: websocket, h2c") || hasToken(bs, "upgrade: h2c, websocket") {
+		return scalarProof{ClassHTTPSmuggling, "single_line_multi_protocol_upgrade"}
+	}
+	if sliceHasPrefixASCII(bs, "get /") && !hasToken(bs, " http/") && hasToken(bs, " sec-websocket-key:") {
+		return scalarProof{ClassHTTPSmuggling, "single_line_ws_missing_version"}
+	}
 	if hasToken(bs, "upgrade: websocket") &&
 		(sliceHasPrefixASCII(bs, "get ") || sliceHasPrefixASCII(bs, "post ") || sliceHasPrefixASCII(bs, "upgrade:") || sliceHasPrefixASCII(bs, "connection:")) {
 		ver := extractInlineHeaderToken(bs, "sec-websocket-version:")
 		key := extractInlineHeaderToken(bs, "sec-websocket-key:")
 		if sliceHasPrefixASCII(bs, "post ") || (len(ver) > 0 && string(ver) != "13") ||
-			(len(key) > 0 && len(key) != 24) || hasToken(bs, "x-inject:") {
+			(len(key) > 0 && len(key) != 24) || hasCollapsedCustomXHeader(bs) {
 			return scalarProof{ClassHTTPSmuggling, "single_line_ws_malformed"}
 		}
 	}
@@ -1644,14 +1901,26 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 		h2s := extractInlineHeaderToken(bs, "http2-settings:")
 		var dbuf [256]byte
 		dec, ok := decodeB64URLStrict(h2s, dbuf[:])
-		if sliceHasPrefixASCII(bs, "post ") || !ok || len(dec) == 0 || len(dec)%6 != 0 || hasToken(bs, "x-inject:") {
+		if sliceHasPrefixASCII(bs, "get ") || sliceHasPrefixASCII(bs, "post ") || !ok || len(dec) == 0 || len(dec)%6 != 0 ||
+			hasCollapsedCustomXHeader(bs) || countCollapsedHeaderColons(bs) >= 4 {
 			return scalarProof{ClassHTTPSmuggling, "single_line_h2c_malformed"}
 		}
 	}
-	// 7. Single-line GET/POST ... HTTP/1.x with inline pseudo-header / X-Inject / abs-URI Host mismatch
+	if sliceHasPrefixASCII(bs, "content-length:") && hasToken(bs[15:], " content-length:") {
+		return scalarProof{ClassHTTPSmuggling, "single_line_dup_cl"}
+	}
+	if sliceHasPrefixASCII(bs, "te:") && hasToken(bs, " trailer:") &&
+		(isForbiddenTrailerNameBytes(trimScalar(extractInlineHeaderToken(bs, "trailer:"))) || hasCollapsedCustomXHeader(bs)) {
+		return scalarProof{ClassHTTPSmuggling, "single_line_collapsed_trailer"}
+	}
+	if sliceHasPrefixASCII(bs, "accept:") && hasToken(bs, "text/event-stream") &&
+		(hasToken(bs, " last-event-id:") || hasToken(bs, " x-accel-buffering:")) {
+		return scalarProof{ClassHTTPSmuggling, "single_line_collapsed_sse"}
+	}
+	// 7. Single-line GET/POST ... HTTP/1.x with inline pseudo-header / collapsed custom header / abs-URI Host mismatch
 	if (sliceHasPrefixASCII(bs, "get ") || sliceHasPrefixASCII(bs, "post ")) &&
 		(hasToken(bs, " http/1.1 ") || hasToken(bs, " http/1.0 ")) {
-		if hasToken(bs, ":path:") || hasToken(bs, ":authority:") || hasToken(bs, ":method:") || hasToken(bs, "x-inject: 1") {
+		if hasToken(bs, ":path:") || hasToken(bs, ":authority:") || hasToken(bs, ":method:") || hasCollapsedCustomXHeader(bs) {
 			return scalarProof{ClassHTTPSmuggling, "single_line_inline_smuggle"}
 		}
 		sp1 := findByte(bs, ' ')
@@ -1674,10 +1943,87 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 		}
 	}
 	if sliceHasPrefixASCII(bs, "content-type:") && hasToken(bs, "application/grpc") &&
-		(hasToken(bs, ":path:") || hasToken(bs, "grpc-status:") || hasToken(bs, "x-inject:") || hasToken(bs, "evil.example")) {
+		(hasToken(bs, ":path:") || hasToken(bs, "grpc-status:") || hasCollapsedCustomXHeader(bs) ||
+			hasToken(bs, " origin:") || hasToken(bs, " grpc-encoding:")) {
 		return scalarProof{ClassHTTPSmuggling, "single_line_grpc_inject"}
 	}
 	return scalarProof{}
+}
+
+func isSingleLineLoopbackOrMetaIP(v []byte) bool {
+	first, _, _ := takeOperand(v, ',')
+	first = trimScalar(first)
+	if len(first) == 0 || len(first) > 80 {
+		return false
+	}
+	if eqFoldASCII(first, "localhost") || eqFoldASCII(stripHostPortSlice(first), "localhost") ||
+		eqFoldASCII(first, "127.0.0.1") || eqFoldASCII(first, "0.0.0.0") ||
+		eqFoldASCII(first, "::1") || eqFoldASCII(first, "[::1]") {
+		return true
+	}
+	var decBuf [80]byte
+	chk := first
+	if findByte(first, '%') >= 0 {
+		chk = urlUnquoteLoose(first, false, decBuf[:0])
+	}
+	p := parseTrustIPToken(chk, true, false)
+	return p.valid && !p.placeholder && (p.scope == ipScopeLoopback || p.scope == ipScopeMetadata)
+}
+
+func hasSemiColonHeaderPair(b []byte) bool {
+	rem := b
+	for len(rem) > 0 {
+		_, after, ok := takeOperand(rem, ';')
+		if !ok {
+			return false
+		}
+		seg, next, _ := takeOperand(after, ';')
+		seg = trimScalar(seg)
+		if hk, hv, colon := takeOperand(seg, ':'); colon && isSimpleRecordHeaderName(trimScalar(hk)) && len(trimScalar(hv)) > 0 {
+			return true
+		}
+		rem = next
+	}
+	return false
+}
+
+func hasCollapsedCustomXHeader(bs []byte) bool {
+	for i := 0; i+5 < len(bs); i++ {
+		if bs[i] == ' ' && asciiLowerLUT[bs[i+1]] == 'x' && bs[i+2] == '-' {
+			j := i + 3
+			for j < len(bs) && (isASCIIAlphaByte(bs[j]) || jsonDigit(bs[j]) || bs[j] == '-') {
+				j++
+			}
+			if j > i+3 && j+1 < len(bs) && bs[j] == ':' && bs[j+1] == ' ' {
+				hName := bs[i+1 : j]
+				if !eqFoldASCII(hName, "x-grpc-web") && !eqFoldASCII(hName, "x-request-id") && !eqFoldASCII(hName, "x-accel-buffering") {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func countCollapsedHeaderColons(bs []byte) int {
+	cnt := 0
+	for i := 1; i+1 < len(bs); i++ {
+		if bs[i] == ':' && bs[i+1] == ' ' && (isASCIIAlphaByte(bs[i-1]) || jsonDigit(bs[i-1])) {
+			cnt++
+		}
+	}
+	return cnt
+}
+
+func hasURIUserinfoAt(u []byte) bool {
+	sIdx := findByte(u, ':')
+	if sIdx < 0 || sIdx+3 >= len(u) {
+		return false
+	}
+	rest := u[sIdx+3:]
+	auth, _, _ := takeOperand(rest, '/')
+	auth, _, _ = takeOperand(auth, '?')
+	return findByte(auth, '@') >= 0
 }
 
 func extractInlineHeaderToken(bs []byte, hdr string) []byte {
@@ -1783,7 +2129,7 @@ func embeddedHTTPProtocolOrHeaderProof(b []byte) scalarProof {
 }
 
 func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scalarProof {
-	if len(b) < 14 || len(b) > 3*maxProofBytes || hasFenceMarkers(b) {
+	if len(b) < 12 || len(b) > 3*maxProofBytes || hasFenceMarkers(b) {
 		return scalarProof{}
 	}
 	bs := trimScalar(b)
@@ -1793,13 +2139,23 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 	if sliceHasPrefixASCII(bs, "pri ") && hasToken(bs[:min(len(bs), 40)], "http/2.0") {
 		return scalarProof{ClassHTTPSmuggling, "h2c_pri_preface"}
 	}
+	// RFC 9112 §2.2 leading whitespace or blank lines before an HTTP request line
+	if b[0] == ' ' || b[0] == '\t' || b[0] == '\r' || b[0] == '\n' {
+		bsFirst, _, _ := takeOperand(bs, '\n')
+		if len(bsFirst) > 0 && bsFirst[len(bsFirst)-1] == '\r' {
+			bsFirst = bsFirst[:len(bsFirst)-1]
+		}
+		if _, _, _, _, ok := splitFirstRequestLine(bsFirst); ok && hasToken(bs, "\nhost:") {
+			return scalarProof{ClassHTTPSmuggling, "leading_ws_or_crlf_before_request"}
+		}
+	}
 
 	// Split headers and body on \r\n\r\n or \n\n
 	head, body, hasSep := bs, []byte(nil), false
-	if idx := seekToken(b, "\r\n\r\n"); idx >= 0 {
-		head, body, hasSep = b[:idx], b[idx+4:], true
-	} else if idx := seekToken(b, "\n\n"); idx >= 0 {
-		head, body, hasSep = b[:idx], b[idx+2:], true
+	if idx := seekToken(bs, "\r\n\r\n"); idx >= 0 {
+		head, body, hasSep = bs[:idx], bs[idx+4:], true
+	} else if idx := seekToken(bs, "\n\n"); idx >= 0 {
+		head, body, hasSep = bs[:idx], bs[idx+2:], true
 	}
 
 	firstLine, remHead, hasMoreLines := takeOperand(head, '\n')
@@ -1836,7 +2192,10 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 			return scalarProof{ClassHTTPSmuggling, "http10_mutating_verb"}
 		}
 		pathOnly, qs, _ := takeOperand(target, '?')
-		if hasToken(pathOnly, "%ef%bc%8f") || hasToken(pathOnly, "/..;/") || hasToken(pathOnly, "/.;/") || overlongOrUEscapeProof(pathOnly) {
+		if hasToken(pathOnly, "%ef%bc%8f") || hasToken(pathOnly, "/..;/") || hasToken(pathOnly, "/.;/") ||
+			hasToken(pathOnly, "%00") || findByte(pathOnly, 0) >= 0 || hasToken(pathOnly, "%e2%88%95") ||
+			hasToken(pathOnly, "..%5c") || hasToken(pathOnly, "%5c..") || hasToken(pathOnly, "/../") ||
+			hasToken(pathOnly, "/%2e%2e/") || overlongOrUEscapeProof(pathOnly) {
 			return scalarProof{ClassHTTPSmuggling, "path_parser_differential"}
 		}
 		if hasToken(pathOnly, ";admin=true") || hasToken(pathOnly, ";admin=1") ||
@@ -1847,7 +2206,7 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 			if overlongOrUEscapeProof(qs) {
 				return scalarProof{ClassHTTPSmuggling, "query_overlong_escape"}
 			}
-			if p := hppAssignmentListProof(qs, false); p.family != "" {
+			if p := hppAssignmentListProofMode(qs, false, true); p.family != "" {
 				return p
 			}
 			var qbuf [maxProofBytes]byte
@@ -1876,6 +2235,9 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 				ln = ln[:len(ln)-1]
 			}
 			if len(ln) > 0 && ln[0] != ' ' && ln[0] != '\t' {
+				if ln[0] == ';' {
+					return scalarProof{ClassHTTPSmuggling, "cookie_line_continuation_smuggle"}
+				}
 				if ln[0] == ':' {
 					for _, p := range [...]string{":method", ":path", ":authority", ":scheme", ":protocol", ":status", ":setting", ":rst-stream"} {
 						if sliceHasPrefixASCII(ln, p) {
@@ -1887,6 +2249,11 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 					}
 				}
 				hk, hv, colon := takeOperand(ln, ':')
+				if !colon {
+					if _, _, _, _, ok2 := splitFirstRequestLine(ln); ok2 {
+						return scalarProof{ClassHTTPSmuggling, "double_request_line"}
+					}
+				}
 				hkTrim := trimScalar(hk)
 				if colon && (eqFoldASCII(hkTrim, "x(fwd)for") || eqFoldASCII(hkTrim, "x_forwarded_for")) &&
 					(hasToken(hv, "127.0.0.1") || hasToken(hv, "localhost")) {
@@ -1902,6 +2269,13 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 			chk = tail
 		}
 	} else {
+		// Check 4-token malformed request line ("POST /api/x HTTP/1.1 extra") followed by Host:
+		if (sliceHasPrefixASCII(firstLine, "get /") || sliceHasPrefixASCII(firstLine, "post /") ||
+			sliceHasPrefixASCII(firstLine, "put /") || sliceHasPrefixASCII(firstLine, "delete /")) &&
+			(hasToken(firstLine, " http/1.1 ") || hasToken(firstLine, " http/1.0 ")) &&
+			sliceHasPrefixASCII(trimLeftWS(remHead), "host:") {
+			return scalarProof{ClassHTTPSmuggling, "extra_token_request_line"}
+		}
 		// Header-only multi-line block (2..24 header lines)
 		hdrRem = head
 		chk := hdrRem
@@ -1917,6 +2291,18 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 				return scalarProof{}
 			}
 			if len(ln) > 0 && ln[0] != ' ' && ln[0] != '\t' {
+				if ln[0] == ':' {
+					for _, p := range [...]string{":method", ":path", ":authority", ":scheme", ":protocol", ":status", ":setting", ":rst-stream"} {
+						if sliceHasPrefixASCII(ln, p) && len(trimLeftWS(ln[len(p):])) > 0 && trimLeftWS(ln[len(p):])[0] == ':' {
+							return scalarProof{ClassHTTPSmuggling, "h2_pseudo_in_http1"}
+						}
+					}
+				}
+				if validCnt >= 2 && string(ln) == "0" {
+					hdrRem = head[:len(head)-len(chk)]
+					body = chk
+					break
+				}
 				hk, _, colon := takeOperand(ln, ':')
 				hkTrim := trimScalar(hk)
 				if !colon || len(hkTrim) == 0 || len(hkTrim) > 48 || !isSimpleRecordHeaderName(hkTrim) {
@@ -1960,6 +2346,8 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 		wsKey, wsVer, h2Settings    []byte
 		hasWSKey, hasWSVer, hasH2S  bool
 		routeOverrides              int
+		firstXUser                  []byte
+		xUserDistinct               bool
 	)
 
 	rem := hdrRem
@@ -2005,7 +2393,7 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 					}
 					switch {
 					case eqFoldASCII(kTrim, "host"):
-						if badColonWS || len(vStr) == 0 || findByte(vStr, ',') >= 0 {
+						if badColonWS || len(vStr) == 0 || findByte(vStr, ',') >= 0 || findByte(vStr, '@') >= 0 {
 							return scalarProof{ClassHTTPSmuggling, "malformed_host_header"}
 						}
 						if firstHost == nil {
@@ -2105,10 +2493,23 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 						} else if len(vStr) > 0 {
 							xffNonLoopback = true
 						}
-					case eqFoldASCII(kTrim, "x-forwarded-host"), eqFoldASCII(kTrim, "x-host"), eqFoldASCII(kTrim, "x-http-host-override"):
+					case eqFoldASCII(kTrim, "x-forwarded-host"), eqFoldASCII(kTrim, "x-host"),
+						eqFoldASCII(kTrim, "x-http-host-override"), eqFoldASCII(kTrim, "x-forwarded-server"):
 						if nXFHs < len(xfhs) {
 							xfhs[nXFHs] = vStr
 							nXFHs++
+						}
+					case eqFoldASCII(kTrim, "x-forwarded-prefix"), eqFoldASCII(kTrim, "x-forwarded-uri"):
+						if hasToken(vStr, "..") || sliceHasPrefixASCII(vStr, "/admin") || sliceHasPrefixASCII(vStr, "/internal") {
+							return scalarProof{ClassAuthTamper, "embedded_forwarded_route_bypass"}
+						}
+					case eqFoldASCII(kTrim, "x-http-version"):
+						return scalarProof{ClassHTTPSmuggling, "spoofed_http_version_header"}
+					case eqFoldASCII(kTrim, "x-user"):
+						if firstXUser == nil {
+							firstXUser = vStr
+						} else if !eqFoldASCII(firstXUser, string(vStr)) {
+							xUserDistinct = true
 						}
 					case eqFoldASCII(kTrim, "forwarded"):
 						if hIdx := seekToken(vStr, "host="); hIdx >= 0 {
@@ -2123,7 +2524,8 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 							}
 						}
 					case eqFoldASCII(kTrim, "x-original-url"), eqFoldASCII(kTrim, "x-rewrite-url"),
-						eqFoldASCII(kTrim, "x-override-url"), eqFoldASCII(kTrim, "x-envoy-original-path"):
+						eqFoldASCII(kTrim, "x-override-url"), eqFoldASCII(kTrim, "x-envoy-original-path"),
+						eqFoldASCII(kTrim, "x-envoy-original-url"):
 						routeOverrides++
 						return scalarProof{ClassAuthTamper, "embedded_route_override"}
 					case eqFoldASCII(kTrim, "x-custom-ip-authorization"), eqFoldASCII(kTrim, "x-originating-ip"):
@@ -2152,9 +2554,12 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 					case eqFoldASCII(kTrim, "http2-settings"):
 						h2Settings, hasH2S = vStr, true
 					case eqFoldASCII(kTrim, "referer"):
-						if sliceHasPrefixASCII(vStr, "//") || hasToken(vStr, "evil.example") ||
-							hasToken(vStr, "@evil") || hasToken(vStr, "redirect") {
+						if sliceHasPrefixASCII(vStr, "//") || hasURIUserinfoAt(vStr) || hasToken(vStr, "redirect") {
 							return scalarProof{ClassOpenRedirect, "embedded_referer_spoof"}
+						}
+					case eqFoldASCII(kTrim, "x-oss-referer"):
+						if sliceHasPrefixASCII(vStr, "http://") || sliceHasPrefixASCII(vStr, "https://") || sliceHasPrefixASCII(vStr, "//") {
+							return scalarProof{ClassOpenRedirect, "embedded_oss_referer_spoof"}
 						}
 					}
 				}
@@ -2175,8 +2580,19 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 	if emptyTE && sliceHasPrefixASCII(trimScalar(body), "chunked") {
 		return scalarProof{ClassHTTPSmuggling, "double_folded_te"}
 	}
-	if hostDistinct {
+	if hostDistinct || xUserDistinct {
 		return scalarProof{ClassAuthTamper, "duplicate_distinct_host"}
+	}
+	if !hasReqLine && nXFHs > 0 {
+		return scalarProof{ClassHTTPSmuggling, "header_block_forwarded_host_poison"}
+	}
+	if hasReqLine && firstHost != nil {
+		if eqFoldASCII(ver, "http/1.0") {
+			return scalarProof{ClassHTTPSmuggling, "http10_with_host_differential"}
+		}
+		if eqFoldASCII(ver, "http/2") && !(eqFoldASCII(rawMethod, "get") && string(target) == "/") {
+			return scalarProof{ClassHTTPSmuggling, "http2_text_framing_differential"}
+		}
 	}
 	if hasReqLine && (sliceHasPrefixASCII(target, "http://") || sliceHasPrefixASCII(target, "https://")) {
 		cIdx := findByte(target, ':')
@@ -2240,10 +2656,13 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 	}
 
 	if len(upgrade) > 0 {
+		if findByte(upgrade, ',') >= 0 {
+			return scalarProof{ClassHTTPSmuggling, "multi_protocol_upgrade_smuggle"}
+		}
 		switch {
 		case eqFoldASCII(upgrade, "websocket"):
-			if (hasReqLine && !eqFoldASCII(rawMethod, "get")) || (hasWSVer && string(wsVer) != "13") ||
-				(hasWSKey && len(wsKey) != 24) || len(trimScalar(body)) > 0 {
+			if (hasReqLine && !eqFoldASCII(rawMethod, "get")) || !hasWSVer || string(wsVer) != "13" ||
+				!hasWSKey || len(wsKey) != 24 || xffLoopback || len(trimScalar(body)) > 0 {
 				return scalarProof{ClassHTTPSmuggling, "websocket_upgrade_malformed"}
 			}
 		case eqFoldASCII(upgrade, "h2c"):
@@ -2268,18 +2687,33 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 	}
 
 	if len(body) > 0 {
-		if hasToken(body, "content-disposition: form-data;") {
+		if firstResp := seekToken(body, "http/1.1 200"); firstResp >= 0 && seekToken(body[firstResp+12:], "http/1.1 200") >= 0 {
+			return scalarProof{ClassHTTPSmuggling, "double_http_response_queue"}
+		}
+		if hasToken(ctHdr, "multipart/") || hasToken(body, "content-disposition: form-data;") {
 			if mp := multipartDuplicateAuthorityProof(body); mp.family != "" {
 				return mp
 			}
 			if teCount > 0 && hasToken(firstTE, "chunked") && sliceHasPrefixASCII(trimLeftWS(body), "--") {
 				return scalarProof{ClassHTTPSmuggling, "chunked_multipart_missing_size"}
 			}
-			if hasToken(ctHdr, "boundary=--") && (hasToken(head, "boundary=--\r") || hasToken(head, `boundary=--"`)) {
+			if hasToken(ctHdr, "boundary=--") && (hasToken(head, "boundary=--\r") || hasToken(head, "boundary=--\n") ||
+				sliceHasSuffixASCII(ctHdr, "boundary=--") || hasToken(head, `boundary=--"`)) {
 				return scalarProof{ClassHTTPSmuggling, "multipart_dash_boundary"}
 			}
+			if hasRecordMultipartBoundaryAnomaly(ctHdr, body) {
+				return scalarProof{ClassHTTPSmuggling, "multipart_boundary_mismatch"}
+			}
 		}
-		if hp := hppAssignmentListProof(body, false); hp.family != "" {
+		if tb := trimScalar(body); len(tb) >= 8 && len(tb) <= maxProofBytes && tb[0] == '{' {
+			if jp := structuredArgument(tb); jp.family != "" {
+				return jp
+			}
+			if jp := jsonParserDifferential(tb, true); jp.family != "" {
+				return jp
+			}
+		}
+		if hp := hppAssignmentListProofMode(body, false, true); hp.family != "" {
 			return hp
 		}
 		if teCount > 0 && hasToken(firstTE, "chunked") {
@@ -2295,8 +2729,14 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 				}
 			} else if firstCL == 0 && len(trimScalar(body)) > 0 && !sliceHasPrefixASCII(trimLeftWS(body), "x-r") {
 				return scalarProof{ClassHTTPSmuggling, "cl_zero_nonempty_body"}
-			} else if len(body) > firstCL && hasSmuggledRequestOrRedirectInBody(body[firstCL:]) {
-				return scalarProof{ClassHTTPSmuggling, "cl_surplus_embedded_request"}
+			} else if len(body) > firstCL {
+				if hasSmuggledRequestOrRedirectInBody(body[firstCL:]) || hasSmuggledRequestOrRedirectInBody(body) ||
+					(!sliceHasPrefixASCII(trimLeftWS(body[firstCL:]), "x-r") &&
+						(hasToken(body, "role=admin") || hasToken(body, "admin=1") || hasToken(body, "admin=true"))) {
+					return scalarProof{ClassHTTPSmuggling, "cl_surplus_embedded_request"}
+				}
+			} else if firstCL >= len(body)+32 && len(trimScalar(body)) > 0 {
+				return scalarProof{ClassHTTPSmuggling, "cl_truncated_desync"}
 			}
 		}
 	}
@@ -2443,5 +2883,132 @@ func inspectRecordChunkedBody(body []byte, declaredTrailers [][]byte) scalarProo
 		}
 		rem = tail
 	}
+	// Reassemble small chunked entity (<= 512B) to inspect split attack payload
+	var cbuf [512]byte
+	cn := 0
+	crem := body
+	for steps := 0; steps < 16 && len(crem) > 0; steps++ {
+		cln, ctail, ok := takeOperand(crem, '\n')
+		if !ok {
+			break
+		}
+		if len(cln) > 0 && cln[len(cln)-1] == '\r' {
+			cln = cln[:len(cln)-1]
+		}
+		cln = trimScalar(cln)
+		if len(cln) == 0 || !isHexSlice(cln) || len(cln) > 4 {
+			break
+		}
+		csz := 0
+		for _, hc := range cln {
+			csz = (csz << 4) | int(decodeHexNibble(hc))
+		}
+		if csz == 0 || csz > len(ctail) || cn+csz > len(cbuf) {
+			break
+		}
+		cn += copy(cbuf[cn:], ctail[:csz])
+		after := ctail[csz:]
+		if len(after) > 0 && after[0] == '\r' {
+			after = after[1:]
+		}
+		if len(after) > 0 && after[0] == '\n' {
+			after = after[1:]
+		}
+		crem = after
+	}
+	if cn >= 3 {
+		reassembled := trimScalar(cbuf[:cn])
+		if sliceHasPrefixASCII(reassembled, "<script") || sliceHasPrefixASCII(reassembled, ";id") ||
+			sliceHasPrefixASCII(reassembled, `{"cmd":`) {
+			return scalarProof{ClassHTTPSmuggling, "chunked_split_payload"}
+		}
+	}
 	return scalarProof{}
+}
+
+func seekUnquotedBoundaryParam(ctHdr []byte) ([]byte, bool) {
+	inQuote := byte(0)
+	for i := 0; i < len(ctHdr); i++ {
+		c := ctHdr[i]
+		if inQuote != 0 {
+			if c == '\\' && i+1 < len(ctHdr) {
+				i++
+				continue
+			}
+			if c == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			inQuote = c
+			continue
+		}
+		if i+9 <= len(ctHdr) && sliceHasPrefixASCII(ctHdr[i:], "boundary=") &&
+			(i == 0 || ctHdr[i-1] == ';' || ctHdr[i-1] == ' ' || ctHdr[i-1] == '\t') {
+			return ctHdr[i+9:], true
+		}
+	}
+	return nil, false
+}
+
+func hasRecordMultipartBoundaryAnomaly(ctHdr, body []byte) bool {
+	bRaw, hasBnd := seekUnquotedBoundaryParam(ctHdr)
+	if !hasBnd {
+		return false
+	}
+	bVal := trimLeftWS(bRaw)
+	if len(bVal) == 0 {
+		return true
+	}
+	var bnd []byte
+	if bVal[0] == '"' {
+		qEnd := findByte(bVal[1:], '"')
+		if qEnd <= 0 {
+			return true
+		}
+		bnd = bVal[1 : 1+qEnd]
+	} else {
+		end := len(bVal)
+		for i, c := range bVal {
+			if c == ';' {
+				end = i
+				break
+			}
+			if c == ' ' || c == '\t' {
+				return true
+			}
+		}
+		bnd = trimScalar(bVal[:end])
+	}
+	if len(bnd) == 0 || len(bnd) > 70 {
+		return true
+	}
+	var markerBuf [80]byte
+	markerBuf[0], markerBuf[1] = '-', '-'
+	for i := 0; i < len(bnd); i++ {
+		markerBuf[2+i] = asciiLowerLUT[bnd[i]]
+	}
+	mLen := 2 + len(bnd)
+	marker := string(markerBuf[:mLen])
+	if !hasToken(body, marker) && sliceHasPrefixASCII(trimLeftWS(body), "--") {
+		return true
+	}
+	copy(markerBuf[mLen:], "--")
+	closeMarker := string(markerBuf[:mLen+2])
+	if cIdx := seekToken(body, closeMarker); cIdx >= 0 {
+		epilogue := trimScalar(body[cIdx+len(closeMarker):])
+		if len(epilogue) > 0 && !sliceHasPrefixASCII(epilogue, "x-r") {
+			if hasToken(epilogue, marker) || sliceHasPrefixASCII(epilogue, "' or ") {
+				return true
+			}
+		}
+	}
+	if mIdx := seekToken(body, marker); mIdx > 0 {
+		preamble := trimScalar(body[:mIdx])
+		if sliceHasPrefixASCII(preamble, "<script") {
+			return true
+		}
+	}
+	return false
 }

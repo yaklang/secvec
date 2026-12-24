@@ -728,6 +728,9 @@ func (w *HTTPRegionWorkspace) keepRelation(index int, loc ParamLocation, d islan
 
 func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpFieldMeta) {
 	if c.islandOverflow {
+		if r.Alert && r.Attribution.Source == HTTPAlertBehavior && r.Evidence.Kind == HTTPBehaviorJSONParser {
+			return
+		}
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
 	}
