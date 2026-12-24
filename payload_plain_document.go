@@ -192,6 +192,8 @@ func controlledInput(b []byte) bool {
 		bytes.Equal(field[1:], setter[1:]) && bytes.Equal(param, change[4])
 }
 
+const maxHTMLExampleBytes = 512
+
 func pagePrefix(b []byte) bool {
 	return sliceHasPrefixASCII(b, "<html") || sliceHasPrefixASCII(b, "<!doctype")
 }
@@ -206,7 +208,7 @@ func plainHTML(b []byte) string { return plainHTMLRecord(b, 0) }
 // When the enclosing string quotes angle delimiters, account for every
 // Unicode escape during the existing character validation.
 func plainHTMLRecord(b []byte, escapedAngles int) string {
-	if !htmlExamplePrefix(b) || len(b) > 512 {
+	if !htmlExamplePrefix(b) || len(b) > maxHTMLExampleBytes {
 		return ""
 	}
 	// A text file can end its closing line with LF or CRLF. Only a

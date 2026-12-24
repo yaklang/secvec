@@ -196,7 +196,7 @@ const (
 type httpFieldMeta struct {
 	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool
-	dotQuote, privateSyntax, unfolded              bool
+	dotQuote, privateSyntax, unfolded, pagePart    bool
 	fileContent, fastScalar, terminalCommand       bool
 	argument                                       ragel.SyntaxLanguage
 	component, envelope                            uint8

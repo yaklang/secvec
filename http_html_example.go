@@ -9,8 +9,6 @@ import (
 	"github.com/yaklang/minirehs/ragel"
 )
 
-const maxHTMLExampleBytes = 512
-
 var htmlExampleBuffer = sync.Pool{New: func() any { return new([3 * maxHTMLExampleBytes]byte) }}
 
 // Some unkeyed fragments contain a literal '='. Only accept one
@@ -32,6 +30,12 @@ func verifiedHTMLExample(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel
 	}
 	form := f.loc == LocQuery || f.loc == LocBody && m.container == httpForm
 	full := m.component == httpValueOnly && isFullFieldScan(raw, f, m, st) || completeFormPair(raw, f, m, st)
+	if m.pagePart {
+		return f.loc == LocBody && m.container == httpMultipart && m.fileContent && full &&
+			m.semanticValue() && !m.filename && !m.literal && !m.unstable && !m.residual && m.layers == 0 &&
+			m.invalidEscapes == 0 && !st.HasDecoded && st.ValidUTF8 && !st.HasFences &&
+			len(raw) <= maxHTMLExampleBytes && plainHTML(raw) == "page"
+	}
 	if !form && !(f.loc == LocBody && m.container == httpJSON) ||
 		!full || m.filename || m.identifier || m.noTrack || m.broken || m.conflict || m.truncated || m.overflow ||
 		m.invalidEscapes != 0 || len(raw) > 3*maxHTMLExampleBytes ||
