@@ -457,10 +457,16 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	if r.Segments == 1 && !gate.deep && (s.vector[Dim2xSuppressSourceCode] > 0 || s.vector[Dim2xSuppressMinifiedJS] > 0) {
 		gate.sourceDocument = true
 	}
+	// A complete counted record can own an operation even when the
+	// outer carrier has a known data-only type. Never expose this
+	// record to the ordinary text recovery path.
+	counted := r.Segments == 1 && !r.Alert && !r.Review && !r.Prediction.AllowlistVetoed &&
+		s.ws.mathFoldCount == 0 && len(s.raw) <= maxProofBytes &&
+		countedShape(s.ws.sc.Stats.RawTrim, s.ws.sc.Stats.RawByteMask)
 	// This observer supplies evidence for the ordinary-text view only.
 	// Do not reinterpret an already resolved source document, fenced
 	// example or serialized value as a raw standalone parameter.
-	if r.HasSerializedContent() || r.Evidence.InCodeFence || gate.fenced ||
+	if r.HasSerializedContent() && !counted || r.Evidence.InCodeFence || gate.fenced ||
 		gate.sourceDocument && !r.Alert && !r.Review && !messageOnly && !tagged {
 		return
 	}
@@ -522,7 +528,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	markup := gate.markup && !gate.sourceDocument && !r.Review && !r.Prediction.AllowlistVetoed && len(s.raw) <= morpheme.MaxLayoutBytes
 	relative := gate.relative && !gate.sourceDocument && !r.Review && !r.Prediction.AllowlistVetoed
 	structure := (relative || markup || gate.members || gate.message || gate.escaped || mapping || binding || relay || tagged || linePair) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
-	if !interpolation && !memberWrite && !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
+	if !counted && !interpolation && !memberWrite && !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
 	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (markup || relay || mapping || tagged) || memberWrite && propertyShape(&s.ws.sc.Stats), pair: structure && linePair})
@@ -576,7 +582,13 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		}
 	}
 	var d islandDecision
-	if (messageOnly || tagged) && gate.sourceDocument {
+	if counted {
+		d = countedDecision(w, len(s.raw))
+		if !d.recover && r.HasSerializedContent() {
+			return
+		}
+	}
+	if !d.recover && (messageOnly || tagged) && gate.sourceDocument {
 		if messageOnly {
 			d = messageConflict(w)
 		}
@@ -586,7 +598,7 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		if !d.recover {
 			return
 		}
-	} else if gate.predicate() || active || transfer {
+	} else if !d.recover && (gate.predicate() || active || transfer) {
 		d = trace.islandDecisionFor(w)
 	}
 	if !d.recover && !r.Alert && gate.indexed {

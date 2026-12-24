@@ -105,10 +105,17 @@ func literalPercentShape(t ragel.TrackTrimStats, mask uint64) bool {
 func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
 	c := &w.context
 	if (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
-		m.literal || m.benignSerialized || !st.ValidUTF8 {
+		m.literal || !st.ValidUTF8 {
 		return
 	}
 	raw := w.frame.batch.rawSlices[index]
+	counted := len(raw) <= 3*maxProofBytes && (countedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && countedShape(st.NormTrim, st.NormByteMask)) &&
+		c.evidence.Kind == 0 && w.budget.fold.original == nil && !m.markdown && !m.plainText && !m.residual && !m.textPair && m.copies == 0 &&
+		st.NullBytes == 0 && !st.HasFences && declaredRecord(f, m, st) && (f.loc == LocQuery || m.container == httpJSON || m.container == httpForm) &&
+		wholeHTTPArgument(raw, f, m, st)
+	if m.benignSerialized && !counted {
+		return
+	}
 	const pairPunctuation = 1<<':' | 1<<'-'
 	jsonRecord := f.loc == LocBody && m.container == httpJSON && m.layoutEscapes >= 2 && st.RawByteMask[0]&pairPunctuation == pairPunctuation && len(raw) <= 3*morpheme.MaxTransferToken
 	if st.NullBytes != 0 {
@@ -241,7 +248,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
 	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation && !application
-	if layoutOnly && !layout {
+	if layoutOnly && !layout && !counted {
 		return
 	}
 	// The outer JSON decoder did not touch this value. Select a
@@ -261,6 +268,15 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	if x.Status.IsIncomplete() {
 		return
+	}
+	if counted {
+		if proof := countedDecision(x, len(raw)); proof.recover {
+			w.keepRelation(index, f.loc, proof)
+			return
+		}
+		if m.benignSerialized {
+			return
+		}
 	}
 	if layout && !hypothesis {
 		w.captureSetting(index, x.CompleteLayout(), v)
@@ -733,10 +749,13 @@ func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpField
 	}
 	// Keep a complete structural observation private until the normal
 	// review path has had the chance to resolve this exact field.
-	if r.Review && r.BaseAlert && c.relationDecision.family == ClassProtoPollution && c.relationAlert.Source != "" &&
+	if r.Review && r.BaseAlert && c.relationAlert.Source != "" &&
 		uint(c.relationAlert.Index) < uint(len(fields)) {
 		f := &fields[c.relationAlert.Index]
-		if f.island.label == 0 && f.island.end == 0 {
+		d := c.relationDecision
+		counted := d.family == ClassDeserialization && f.benignSerialized && d.structural && d.contextual &&
+			d.recover && d.start == 0 && d.end != 0 && !c.conflict && !c.structuralConflict && c.islandAlert.Source == ""
+		if (d.family == ClassProtoPollution || counted) && f.island.label == 0 && f.island.end == 0 {
 			f.keepIsland(c.relationDecision)
 			f.island.explanation = true
 		}
