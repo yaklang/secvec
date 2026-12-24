@@ -121,3 +121,26 @@ func TestHPPRecordFacts(t *testing.T) {
 		}
 	}
 }
+
+func TestHPPDistinctBaseValues(t *testing.T) {
+	const nul = "hpp_duplicate_nul"
+	for _, tc := range []struct {
+		record string
+		outer  bool
+		want   string
+	}{
+		{"item=red%00&other=green", false, ""},
+		{"item=red%00&other=green&item=red%00", false, ""},
+		{"item=red%00&other=green&item=red%00&item=a=b", true, nul},
+		{"item=red%2500&%69tem=green", true, ""},
+		{"item=red%2500&%69tem=green", false, nul},
+		{"item=red%2500&item%5B%5D=green", false, nul},
+		{"item=red%00&Item=green", false, ""},
+		{"item=red%00&item=green&", false, ""},
+		{"item=red%00&other&item=green", false, ""},
+	} {
+		if got := hppAssignmentListProof([]byte(tc.record), tc.outer); got.chain != tc.want {
+			t.Errorf("%q outer=%t got %q want %q", tc.record, tc.outer, got.chain, tc.want)
+		}
+	}
+}

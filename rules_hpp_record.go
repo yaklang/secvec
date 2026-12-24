@@ -1,6 +1,9 @@
 package secvec
 
-import "encoding/base64"
+import (
+	"encoding/base64"
+	"math/bits"
+)
 
 func hppAuthorityConflict(name, a, b []byte) bool {
 	if len(a) == 0 || len(b) == 0 || a[0] == '"' || a[0] == '\'' || b[0] == '"' || b[0] == '\'' {
@@ -410,10 +413,10 @@ func hppAssignmentListCore(s []byte, isOuter bool, facts uint64) scalarProof {
 		return scalarProof{}
 	}
 
-	return hppAmpersandList(s, isOuter)
+	return hppAmpersandList(s, isOuter, facts)
 }
 
-func hppAmpersandList(s []byte, isOuter bool) scalarProof {
+func hppAmpersandList(s []byte, isOuter bool, facts uint64) scalarProof {
 	// 3. '&'-separated assignment list (2..32 pairs) using integer arena offsets (0 pointer escapes)
 	type span struct{ a, b int }
 	type kvPair struct {
@@ -428,22 +431,22 @@ func hppAmpersandList(s []byte, isOuter bool) scalarProof {
 	nPairs := 0
 	pos := 0
 	for pos < len(sView) {
-		segEnd := len(sView)
-		hasNext := false
-		if amp := findByte(sView[pos:], '&'); amp >= 0 {
-			segEnd = pos + amp
-			hasNext = true
-		}
-		seg := sView[pos:segEnd]
-		eq := findByte(seg, '=')
-		if eq <= 0 || eq > 48 || nPairs >= len(pairs) {
+		// A key stops at either delimiter. A value owns any subsequent '='.
+		// Reuse escape flags from delimiting each span for both decode layers.
+		const escapes = uint16(segmentPercent | segmentPlus)
+		eq, keyFlags := queryKeySpan.Scan(sView[pos:])
+		if eq <= 0 || eq > 48 || pos+eq >= len(sView) || sView[pos+eq] != '=' || nPairs >= len(pairs) {
 			return scalarProof{}
 		}
+		valueAt := pos + eq + 1
+		size, valueFlags := querySpan.Scan(sView[valueAt:])
+		segEnd := valueAt + size
+		hasNext := segEnd < len(sView)
 		rkSpan := span{pos, pos + eq}
-		rvSpan := span{pos + eq + 1, segEnd}
+		rvSpan := span{valueAt, segEnd}
 
 		ukDecSpan := rkSpan
-		if findByte(sView[rkSpan.a:rkSpan.b], '%') >= 0 || findByte(sView[rkSpan.a:rkSpan.b], '+') >= 0 {
+		if keyFlags&escapes != 0 {
 			if arenaUsed+(rkSpan.b-rkSpan.a) <= len(decArena) {
 				out := urlUnquoteLoose(sView[rkSpan.a:rkSpan.b], true, decArena[arenaUsed:arenaUsed])
 				ukDecSpan = span{arenaUsed, arenaUsed + len(out)}
@@ -456,7 +459,7 @@ func hppAmpersandList(s []byte, isOuter bool) scalarProof {
 		}
 
 		uvSpan := rvSpan
-		if findByte(sView[rvSpan.a:rvSpan.b], '%') >= 0 || findByte(sView[rvSpan.a:rvSpan.b], '+') >= 0 {
+		if valueFlags&escapes != 0 {
 			if arenaUsed+(rvSpan.b-rvSpan.a) <= len(decArena) {
 				out := urlUnquoteLoose(sView[rvSpan.a:rvSpan.b], true, decArena[arenaUsed:arenaUsed])
 				uvSpan = span{arenaUsed, arenaUsed + len(out)}
@@ -464,7 +467,7 @@ func hppAmpersandList(s []byte, isOuter bool) scalarProof {
 			}
 		}
 		u2Span := uvSpan
-		if findByte(decArena[uvSpan.a:uvSpan.b], '%') >= 0 || findByte(decArena[uvSpan.a:uvSpan.b], '+') >= 0 {
+		if valueFlags&uint16(segmentPercent) != 0 && (findByte(decArena[uvSpan.a:uvSpan.b], '%') >= 0 || findByte(decArena[uvSpan.a:uvSpan.b], '+') >= 0) {
 			if arenaUsed+(uvSpan.b-uvSpan.a) <= len(decArena) {
 				out := urlUnquoteLoose(decArena[uvSpan.a:uvSpan.b], true, decArena[arenaUsed:arenaUsed])
 				u2Span = span{arenaUsed, arenaUsed + len(out)}
@@ -543,7 +546,8 @@ func hppAmpersandList(s []byte, isOuter bool) scalarProof {
 		}
 
 		// Inner double-encoded & repeating same base key
-		if hasToken(rawV, "%2526") || (!isOuter && hasToken(rawV, "%26")) {
+		if facts&(1<<hppDoubleAmp) != 0 && hasToken(rawV, "%2526") ||
+			(!isOuter && facts&(1<<hppEscAmp) != 0 && hasToken(rawV, "%26")) {
 			if !sliceHasPrefixASCII(rawV, "http%3a") && !sliceHasPrefixASCII(rawV, "https%3a") &&
 				!sliceHasPrefixASCII(rawV, "http://") && !sliceHasPrefixASCII(rawV, "https://") {
 				baseK, _, _ := takeOperand(uk, '[')
@@ -861,54 +865,51 @@ func hppAmpersandList(s []byte, isOuter bool) scalarProof {
 		}
 	}
 
-	// Duplicate base key with %00/NUL, split UNION + SELECT, or shell delimiter + curl/wget/sh
+	// Only a repeated base with distinct raw values can qualify. Compute
+	// each base once, preserving the outer vs decoded key distinction.
+	// Visit groups in first-seen order to keep the original proof priority.
+	var bases [len(pairs)][]byte
 	for i := 0; i < nPairs; i++ {
-		ukI := decArena[pairs[i].uk.a:pairs[i].uk.b]
-		rawVI := decArena[pairs[i].rawV.a:pairs[i].rawV.b]
-		u2I := decArena[pairs[i].u2.a:pairs[i].u2.b]
-		baseI, _, _ := takeOperand(ukI, '[')
-		if len(baseI) == 0 {
+		k := pairs[i].uk
+		bases[i], _, _ = takeOperand(decArena[k.a:k.b], '[')
+	}
+	for i := 0; i+1 < nPairs; i++ {
+		if len(bases[i]) == 0 {
 			continue
 		}
-		distinctRaw := false
-		sawNul := hasToken(rawVI, "%00") || findByte(rawVI, 0) >= 0 || findByte(u2I, 0) >= 0
-		sawUnionOnly := hasToken(u2I, "union") && !hasToken(u2I, "select")
-		sawSelectOnly := hasToken(u2I, "select") && !hasToken(u2I, "union")
-		sawShellFrag := isHPPShellSplitFrag(u2I)
+		first := pairs[i].rawV
+		members := uint32(1) << i
+		distinct := false
 		for j := i + 1; j < nPairs; j++ {
-			ukJ := decArena[pairs[j].uk.a:pairs[j].uk.b]
-			rawVJ := decArena[pairs[j].rawV.a:pairs[j].rawV.b]
-			u2J := decArena[pairs[j].u2.a:pairs[j].u2.b]
-			baseJ, _, _ := takeOperand(ukJ, '[')
-			if string(baseI) != string(baseJ) {
+			if string(bases[i]) != string(bases[j]) {
 				continue
 			}
-			if string(rawVI) != string(rawVJ) {
-				distinctRaw = true
-			}
-			if hasToken(rawVJ, "%00") || findByte(rawVJ, 0) >= 0 || findByte(u2J, 0) >= 0 {
-				sawNul = true
-			}
-			if hasToken(u2J, "union") && !hasToken(u2J, "select") {
-				sawUnionOnly = true
-			}
-			if hasToken(u2J, "select") && !hasToken(u2J, "union") {
-				sawSelectOnly = true
-			}
-			if isHPPShellSplitFrag(u2J) {
-				sawShellFrag = true
-			}
+			bases[j] = nil
+			members |= 1 << j
+			v := pairs[j].rawV
+			distinct = distinct || string(decArena[first.a:first.b]) != string(decArena[v.a:v.b])
 		}
-		if distinctRaw {
-			if sawNul {
+		if !distinct {
+			continue
+		}
+		var unionOnly, selectOnly, shell bool
+		for ; members != 0; members &= members - 1 {
+			p := &pairs[bits.TrailingZeros32(members)]
+			wire := decArena[p.rawV.a:p.rawV.b]
+			value := decArena[p.u2.a:p.u2.b]
+			if hasToken(wire, "%00") || findByte(wire, 0) >= 0 || findByte(value, 0) >= 0 {
 				return scalarProof{ClassHPP, "hpp_duplicate_nul"}
 			}
-			if sawUnionOnly && sawSelectOnly {
-				return scalarProof{ClassHPP, "hpp_split_sql"}
-			}
-			if sawShellFrag {
-				return scalarProof{ClassHPP, "hpp_split_command"}
-			}
+			u, s := hasToken(value, "union"), hasToken(value, "select")
+			unionOnly = unionOnly || u && !s
+			selectOnly = selectOnly || s && !u
+			shell = shell || isHPPShellSplitFrag(value)
+		}
+		if unionOnly && selectOnly {
+			return scalarProof{ClassHPP, "hpp_split_sql"}
+		}
+		if shell {
+			return scalarProof{ClassHPP, "hpp_split_command"}
 		}
 	}
 	return scalarProof{}
