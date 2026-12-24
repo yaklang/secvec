@@ -1095,21 +1095,11 @@ func sliceHasSuffixASCII(a []byte, s string) bool {
 }
 
 func findByte(b []byte, ch byte) int {
-	for i, c := range b {
-		if c == ch {
-			return i
-		}
-	}
-	return -1
+	return fastFindByte(b, ch)
 }
 
 func findLastByte(b []byte, ch byte) int {
-	for i := len(b) - 1; i >= 0; i-- {
-		if b[i] == ch {
-			return i
-		}
-	}
-	return -1
+	return fastFindLastByte(b, ch)
 }
 
 func findFirstAny2(b []byte, c1, c2 byte) int {

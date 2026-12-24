@@ -88,7 +88,17 @@ const (
 )
 
 // Family returns the coarse family of an AtomKind.
-func (k AtomKind) Family() AtomFamily {
+func (k AtomKind) Family() AtomFamily { return atomFamilies[k] }
+
+var atomFamilies = func() [256]AtomFamily {
+	var classes [256]AtomFamily
+	for i := range classes {
+		classes[i] = atomFamily(AtomKind(i))
+	}
+	return classes
+}()
+
+func atomFamily(k AtomKind) AtomFamily {
 	switch {
 	case k >= AtomInteger && k <= AtomNonCanonicalNumber:
 		return FamilyNumeric

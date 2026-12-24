@@ -22,28 +22,7 @@ func trimLeftWS(b []byte) []byte {
 
 // seekToken performs an allocation-free case-insensitive search for a lowercase ASCII needle.
 func seekToken(b []byte, needle string) int {
-	n := len(needle)
-	if n == 0 || len(b) < n {
-		return -1
-	}
-	c0 := needle[0]
-	limit := len(b) - n
-	for i := 0; i <= limit; i++ {
-		if asciiLowerLUT[b[i]] != c0 {
-			continue
-		}
-		match := true
-		for j := 1; j < n; j++ {
-			if asciiLowerLUT[b[i+j]] != needle[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return i
-		}
-	}
-	return -1
+	return fastSeekLowerNeedle(b, needle)
 }
 
 func hasToken(b []byte, needle string) bool {

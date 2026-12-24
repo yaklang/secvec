@@ -46,7 +46,8 @@ func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxB
 		return dec, true, issue
 	}
 	if looksLikeUTF7Evasion(body, contentType) {
-		dec, changed, issue := decodeUTF7Bounded(body, maxBytes, screen && !strings.Contains(contentType, "utf-7"))
+		out := pb.decodeSpace(min(len(body), maxBytes))
+		dec, changed, issue := decodeUTF7BoundedInto(body, maxBytes, screen && !strings.Contains(contentType, "utf-7"), out)
 		if !strings.Contains(contentType, "utf-7") {
 			issue &^= HTTPCharsetError
 		}
@@ -282,8 +283,12 @@ func isUTF7Base64Byte(c byte) bool {
 }
 
 func decodeUTF7Bounded(b []byte, maxBytes int, implicit bool) ([]byte, bool, HTTPScanIssue) {
+	return decodeUTF7BoundedInto(b, maxBytes, implicit, make([]byte, 0, min(len(b), maxBytes)))
+}
+
+func decodeUTF7BoundedInto(b []byte, maxBytes int, implicit bool, out []byte) ([]byte, bool, HTTPScanIssue) {
 	limit := min(len(b), maxBytes*2)
-	out := make([]byte, 0, min(len(b), maxBytes))
+	out = out[:0]
 	changed := false
 	var issue HTTPScanIssue
 	i := 0

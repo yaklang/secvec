@@ -44,17 +44,7 @@ func skipHorizontalWS(b []byte) []byte {
 }
 
 func containsFoldSlice(hay []byte, needle string) bool {
-	if len(needle) == 0 || len(hay) < len(needle) {
-		return false
-	}
-	limit := len(hay) - len(needle)
-	c0 := asciiLowerLUT[needle[0]]
-	for i := 0; i <= limit; i++ {
-		if asciiLowerLUT[hay[i]] == c0 && eqFoldASCII(hay[i:i+len(needle)], needle) {
-			return true
-		}
-	}
-	return false
+	return fastSeekTokenAnyFold(hay, needle) >= 0
 }
 
 func takeQuotedSpan(b []byte) (inner, rest []byte, ok bool) {

@@ -9,28 +9,7 @@ package secvec
 // (strictly compliant with TestZeroImperativeStringRescans).
 
 func otIndexAt(b []byte, pat string) int {
-	m := len(pat)
-	if m == 0 || len(b) < m {
-		return -1
-	}
-	p0 := asciiLowerLUT[pat[0]]
-	limit := len(b) - m
-	for i := 0; i <= limit; i++ {
-		if asciiLowerLUT[b[i]] != p0 {
-			continue
-		}
-		ok := true
-		for j := 1; j < m; j++ {
-			if asciiLowerLUT[b[i+j]] != asciiLowerLUT[pat[j]] {
-				ok = false
-				break
-			}
-		}
-		if ok {
-			return i
-		}
-	}
-	return -1
+	return fastSeekTokenAnyFold(b, pat)
 }
 
 func otHas(b []byte, pat string) bool {

@@ -356,6 +356,36 @@ func TestResourceBudgetOverflowNeverSilent(t *testing.T) {
 	}
 }
 
+func TestDeclaredFieldOverflowParity(t *testing.T) {
+	full, limits := NewWorkspace(), NewWorkspace()
+	for _, mode := range []InputMode{ModeForm, ModeQuery, ModeJSON, ModeHTTPField} {
+		cfg := DefaultConfig()
+		cfg.Mode, cfg.DeclaredOnly = mode, true
+		check := func(text string) {
+			t.Helper()
+			raw := []byte(text)
+			full.Reset(cfg)
+			full.FeedChunk(raw)
+			full.InsertTransportBoundary()
+			full.Finish()
+			if got := limits.DeclaredFieldOverflows(raw, mode); got != full.Status.HasOverflow() {
+				t.Fatalf("mode %d length %d: limits=%t full=%#x", mode, len(raw), got, full.Status)
+			}
+		}
+		for _, head := range []string{"%20", "%28", "%2f", "%7b", "%1B", "%E2%80%8B", "%Q1", "+", "ref%20"} {
+			for _, depth := range []int{1, MaxExprStackDepth - 1, MaxExprStackDepth, MaxExprStackDepth + 1} {
+				check(head + strings.Repeat("%28", depth) + "v")
+				check(head + strings.Repeat("(", depth) + "v)")
+				check(head + strings.Repeat("1 + 2 * ", depth) + "3")
+			}
+		}
+		for _, n := range []int{4095, 4096, 4097, int(cfg.Budget.MaxDecodeBytes) + 4} {
+			check("%2F" + strings.Repeat("a", n-3))
+		}
+		check("plain value")
+	}
+}
+
 func TestStructuralIsomorphismVectorSimilarity(t *testing.T) {
 	ws := NewWorkspace()
 

@@ -164,9 +164,9 @@ func verifiedDeclarativeTemplate(raw []byte, f httpParamRef, m *httpFieldMeta, s
 		}
 	}
 
-	var jsonBuf [4096]byte
+	var jsonBuf [16384]byte
 	view := raw
-	if m.container == httpJSON && !hasNonLiteralPercentHexEscape(raw) && bytes.IndexByte(raw, '\\') >= 0 {
+	if m.container == httpJSON && len(raw) <= len(jsonBuf) && !hasNonLiteralPercentHexEscape(raw) && bytes.IndexByte(raw, '\\') >= 0 {
 		var ok bool
 		view, ok = unescapeJSONFieldView(raw, jsonBuf[:0])
 		if !ok || hasNonLiteralPercentHexEscape(view) {

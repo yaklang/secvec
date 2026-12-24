@@ -25,7 +25,8 @@ func shiftedBrowserDocument(raw []byte, form bool) bool {
 		findByte(b, '<') >= 0 || findByte(b, '>') >= 0 {
 		return false
 	}
-	doc, changed, issue := decodeUTF7Bounded(b, maxNumericView, true)
+	var docBuf [maxNumericView]byte
+	doc, changed, issue := decodeUTF7BoundedInto(b, maxNumericView, true, docBuf[:0])
 	if !changed || issue != 0 || findByte(doc, '+') >= 0 || findByte(doc, 0) >= 0 {
 		return false
 	}
@@ -41,16 +42,48 @@ func shiftedBrowserDocument(raw []byte, form bool) bool {
 	return ok && len(path) > 1 && path[0] == '/'
 }
 
+func hasShiftedUTF7Lead(raw []byte, form bool) bool {
+	i := 0
+	for i < len(raw) {
+		c := raw[i]
+		if trimWSLUT[c] || form && c == '+' && !(i+1 < len(raw) && raw[i+1] == 'A') && !(i+3 < len(raw) && raw[i+1] == '%' && raw[i+2] == '4' && raw[i+3] == '1') {
+			// In form mode, '+' is whitespace unless it starts "+A" (kept literal since queryPlus=false in shiftedSQLDocument).
+			if c == '+' {
+				break
+			}
+			i++
+			continue
+		}
+		if c == '%' && i+2 < len(raw) && raw[i+1] == '0' && (raw[i+2] == '9' || (raw[i+2]|32) == 'a' || (raw[i+2]|32) == 'd' || raw[i+2] == 'c' || raw[i+2] == 'b') {
+			i += 3
+			continue
+		}
+		if c == '%' && i+2 < len(raw) && raw[i+1] == '2' && raw[i+2] == '0' {
+			i += 3
+			continue
+		}
+		break
+	}
+	if i >= len(raw) {
+		return false
+	}
+	rem := raw[i:]
+	if rem[0] == '+' {
+		return len(rem) >= 2 && (rem[1] == 'A' || rem[1] == '%')
+	}
+	return form && sliceHasPrefixASCII(rem, "%2b")
+}
+
 // shiftedSQLDocument decodes RFC 2152 UTF-7 shifted-base64 tokens (+ACc-,
 // +ADs-, +ADw-, etc.) into a fixed stack buffer with zero heap allocations
 // and requires a complete SQL interruption or predicate grammar witness.
 func shiftedSQLDocument(raw []byte, form bool) bool {
-	if len(raw) < 12 || len(raw) > 3*maxNumericView {
+	if len(raw) < 12 || len(raw) > 3*maxNumericView || !hasShiftedUTF7Lead(raw, form) {
 		return false
 	}
 	b := raw
 	var buf [3 * maxNumericView]byte
-	if form && (findByte(raw, '%') >= 0 || findByte(raw, '+') >= 0) {
+	if form && findByte(raw, '%') >= 0 {
 		// Decode %XX first without collapsing '+' so +ADw- / +ACc- UTF-7 shifts remain intact.
 		var ok bool
 		b, ok = singlePercentDecodeUTF8(raw, false, buf[:0])

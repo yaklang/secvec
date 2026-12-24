@@ -20,6 +20,7 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 
 type islandView struct {
 	transfer, hypothesis, operand, compact, columns, layout, pair bool
+	singleView                                                    bool
 }
 
 func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
@@ -31,6 +32,13 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	cfg.Mode = mode
 	cfg.HypothesisDecode = view.hypothesis
 	cfg.DeclaredOnly = mode != morpheme.ModePayload
+	// A literal JSON string may still have an independently escaped
+	// operand or line pair. Those observers need the decoder even when
+	// the outer JSON layer leaves every byte unchanged.
+	privateView := view.operand || view.pair || view.compact || view.transfer || view.hypothesis
+	if view.singleView && mode == morpheme.ModeJSON && !privateView && len(raw) <= int(cfg.Budget.MaxDecodeBytes) {
+		cfg.EnableDerivedView = false
+	}
 	w.Reset(cfg)
 	if view.layout && !view.hypothesis {
 		w.ObserveLayout()

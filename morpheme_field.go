@@ -259,8 +259,28 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		m.layers == 1 && st.HighBytes == 0 && (st.NormHighBytes > 0 || st.EvasionUnicodeHits > 0 || st.NormLen+2*(st.URLEncBytes/3) < st.BytesTotal) &&
 		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
 		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
+	// Only the overflow channel remains live for a confirmed inline
+	// alert. All readers with evidence, layout or auxiliary views retain
+	// the ordinary scan. Always check depth, even for short values.
+	if c.evidence.Kind != 0 && !escaped && !compact && !transfer && !layout && !interpolation && !hypothesis && x == nil &&
+		w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil {
+		o := &w.embed.islands
+		if o.ws == nil {
+			o.ws = morpheme.NewWorkspace()
+		}
+		if o.ws.DeclaredFieldOverflows(raw, fieldMode(f.loc, m.container)) {
+			c.islandOverflow = true
+		}
+		return
+	}
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair})
+		mode := fieldMode(f.loc, m.container)
+		// A literal percent or ampersand does not start a JSON escape.
+		// Only use the lane's own complete ASCII mask. A mapped wire
+		// spelling, another decode hypothesis or a control needs both views.
+		single := mode == morpheme.ModeJSON && wireBase == 0 && st.BytesTotal == len(raw) &&
+			st.HighBytes == 0 && st.Backslashes == 0 && st.RawByteMask[0]&(1<<8|1<<27) == 0
+		x = w.embed.islands.readView(raw, mode, islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair, singleView: single})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
@@ -282,6 +302,14 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		w.captureSetting(index, x.CompleteLayout(), v)
 	}
 	if layoutOnly {
+		return
+	}
+	// A confirmed behavior owns the inline decision. Its attribution
+	// cannot be replaced by a relation or an island. Keep the actual
+	// reduction and overflow checks above, including any requested layout.
+	// A later operand/transfer decoder can still exhaust a budget.
+	if c.evidence.Kind != 0 && !escaped && !compact && !transfer && !interpolation &&
+		w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil {
 		return
 	}
 	// A quoted Unicode unit inside a percent-framed object may

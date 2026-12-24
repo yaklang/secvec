@@ -1070,12 +1070,12 @@ func encodedParameterProof(raw []byte, st *ragel.StreamStats) scalarProof {
 	}
 	// Bounded second/third-layer URL decoding only when `%25` double-escaped delimiters remain
 	if containsMIMEFoldASCII(raw, "%25") {
-		var d1 [maxNumericView]byte
+		var d1 [3 * maxNumericView]byte
 		if b1, ok := singlePercentDecodeUTF8(raw, true, d1[:0]); ok && len(b1) < len(raw) && findByte(b1, '%') >= 0 {
 			if p := objectTemplateScalarProof(b1); p.family != "" {
 				return p
 			}
-			var d2 [maxNumericView]byte
+			var d2 [2 * maxNumericView]byte
 			if b2, ok2 := singlePercentDecodeUTF8(b1, true, d2[:0]); ok2 && len(b2) < len(b1) {
 				if role, _ := scalarTemplate(b2); role != "" {
 					return scalarProof{ClassSSTI, role}
