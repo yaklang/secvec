@@ -394,6 +394,21 @@ func proveScalar(b []byte) scalarProof {
 // Reuse the track's presence mask. Decoded private views accumulate a
 // separate mask as they are written. None of these gates supplies evidence.
 func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
+	// A path alphabet has no assignment, quote, grouping, command
+	// separator or control. Percent-encoded records and a literal filename
+	// still belong to this view. Keep option and native grammars separate.
+	if len(b) >= 8 && len(b) <= maxProofBytes && b[0] != '-' && uploadPathAlphabet(m) {
+		facts := classifyScalarLiterals(b, m)
+		if p := uploadFilenameTokens(b, false, m, facts); p.family != "" {
+			return p
+		}
+		if maskHas(m, '_') {
+			if p := uploadConfigTokens(b, m, facts); p.family != "" {
+				return p
+			}
+		}
+		return hppScalarTokens(nil, b, m, facts)
+	}
 	if (m[0]&(1<<' '|1<<'\t'|1<<'>') != 0 || maskHas(m, '|') || maskHas(m, '^')) && linkedCommand(b) || embeddedOperation(b) ||
 		m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
 		maskHas(m, '(') && nativeExpression(trimScalar(b)) {
@@ -408,7 +423,8 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	if maskHas(m, '|') && transferReceiver(b) {
 		return scalarProof{ClassCMDi, "transfer_pipeline"}
 	}
-	if len(b) >= 4 && len(b) <= 192 && (splitProgram(b) || boundProgram(b)) {
+	const binding = 1<<'=' | 1<<';' | 1<<'$'
+	if len(b) >= 4 && len(b) <= 192 && (m[0]&(1<<'\''|1<<'"') != 0 && splitProgram(b) || m[0]&binding == binding && boundProgram(b)) {
 		return scalarProof{ClassCMDi, "constructed_program"}
 	}
 	// Whole substitutions, command boundaries, quoted byte sequences
@@ -422,17 +438,32 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	}
 	orig := b
 	b = trimScalar(b)
-	if p := jsonLargeStructuralProof(b); p.family != "" {
-		return p
+	var parsed scalarProof
+	var jsonFacts argumentFacts
+	read := len(b) >= 8 && len(b) <= 1024 && (b[0] == '{' || b[0] == '[') && m[2]|m[3] == 0 &&
+		m[0]&((1<<32-1)|1<<'\''|1<<'$') == 0 && !maskHas(m, '\\')
+	if read {
+		parsed, _ = readArgumentView(b, nil, &jsonFacts)
 	}
+	if !jsonFacts.ordinary {
+		if p := jsonLargeStructuralProof(b); p.family != "" {
+			return p
+		}
+	}
+	facts := classifyScalarLiterals(b, m)
 	if len(orig) >= 4 && len(orig) <= 512 {
-		if p := uploadFilenameMasked(orig, false, m); p.family != "" {
+		fileFacts := facts
+		if len(b) != len(orig) {
+			fileFacts = unknownScalarFacts
+		}
+		if p := uploadFilenameTokens(orig, false, m, fileFacts); p.family != "" {
 			return p
 		}
 	}
 	if len(b) >= 4 && len(b) <= 512 {
 		if len(b) != len(orig) {
-			if p := uploadFilenameProof(b, false); p.family != "" {
+			pm := computeBytePresenceMask(b)
+			if p := uploadFilenameTokens(b, false, &pm, facts); p.family != "" {
 				return p
 			}
 		}
@@ -449,41 +480,48 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 	// Config directives have a tag, a whitespace separator, an
 	// underscored option, a key/value attribute or an archive signature.
 	if m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<'='|1<<3) != 0 || maskHas(m, '_') || maskHas(m, '\\') {
-		if p := uploadConfigMasked(b, m); p.family != "" {
+		if p := uploadConfigTokens(b, m, facts); p.family != "" {
 			return p
 		}
 	}
-	if m[0]&(1<<'='|1<<':') != 0 && uploadContentType.possible(m) &&
+	if m[0]&(1<<'='|1<<':') != 0 && facts.has(sfType) && uploadContentType.possible(m) &&
 		(uploadName.possible(m) || uploadDisposition.possible(m)) {
 		if p := uploadPartExcerptProof(b); p.family != "" {
 			return p
 		}
 	}
-	if p := hppNamedScalarMasked(nil, b, m); p.family != "" {
+	if p := hppScalarTokens(nil, b, m, facts); p.family != "" {
 		return p
 	}
 	if nativeProgramPath(b) && completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
 	}
-	if p := structuredArgument(b); p.family != "" {
-		return p
+	if !read {
+		parsed = structuredArgument(b)
 	}
-	if p := jsonParserDifferential(b, true); p.family != "" {
-		return p
+	if parsed.family != "" {
+		return parsed
+	}
+	if !jsonFacts.ordinary {
+		if p := jsonParserDifferential(b, true); p.family != "" {
+			return p
+		}
 	}
 	if b[0] == '*' || b[0] == '_' || m[0]&(1<<' '|1<<'\t'|1<<'('|1<<'\''|1<<'"'|1<<'$') != 0 {
 		if p := nosqlScalarMasked(b, m); p.family != "" {
 			return p
 		}
 	}
-	if sqlDocumentPredicate(b) {
+	if m[0]&(1<<'*'|1<<'('|1<<'>'|1<<'<'|1<<'?') != 0 && sqlDocumentPredicate(b) {
 		return scalarProof{ClassSQLi, "document_predicate"}
 	}
-	if chain := browserScalar(b); chain != "" {
-		if chain == "process_invocation" {
-			return scalarProof{ClassCMDi, chain}
+	if b[0] == '<' || m[0]&(1<<'('|1<<'=') != 0 {
+		if chain := browserScalar(b); chain != "" {
+			if chain == "process_invocation" {
+				return scalarProof{ClassCMDi, chain}
+			}
+			return scalarProof{ClassXSS, chain}
 		}
-		return scalarProof{ClassXSS, chain}
 	}
 	return serverScriptProofMasked(b, m)
 }

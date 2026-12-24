@@ -86,7 +86,7 @@ func isMediaBeforeExecExt(ext []byte) bool {
 
 // All encoded forms lead to the same filename fact. Keep the byte
 // ranges for direct UTF-8 separate from the ASCII transfer spellings.
-var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
+var encodedFilenamePatterns = []miniMaskACPat{
 	{0, "%e2%80%aa"}, {0, "%e2%80%ab"}, {0, "%e2%80%ac"},
 	{0, "%e2%80%ad"}, {0, "%e2%80%ae"}, {0, "%e2%81%a6"},
 	{0, "%e2%81%a7"}, {0, "%e2%81%a8"}, {0, "%e2%81%a9"},
@@ -94,7 +94,9 @@ var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
 	{0, `\u202d`}, {0, `\u202e`}, {0, `\u2066`},
 	{0, `\u2067`}, {0, `\u2068`}, {0, `\u2069`},
 	{0, "%f3%a0%80"}, {0, "%f3%a0%81"}, {0, `\udb40\udc`},
-})
+}
+
+var encodedFilenameControls = newLiteralSet(encodedFilenamePatterns)
 
 func hasBidiOrTagInFilename(b []byte, m *[4]uint64) bool {
 	if (maskHas(m, '%') || maskHas(m, '\\')) && encodedFilenameControls.matches(b) != 0 {
@@ -173,6 +175,10 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 // This mask describes the exact spelling, including trailing whitespace.
 // Long filenames can qualify independently of any extension.
 func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) scalarProof {
+	return uploadFilenameTokens(raw, fromMultipartFilename, m, unknownScalarFacts)
+}
+
+func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, facts scalarFacts) scalarProof {
 	if len(raw) < 4 || len(raw) > 512 || m[0]&(1<<'\n'|1<<'\r') != 0 {
 		return scalarProof{}
 	}
@@ -189,7 +195,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	noSpace := m[0]&(1<<' '|1<<'\t') == 0
 
 	// 1 & 2. Unicode Bidi override/isolate or Tag-block characters in a single filename token with '.'
-	if noSpace && dot && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
+	if noSpace && dot && (facts.has(sfEncodedControl) || maskHas(m, 0xe2) || maskHas(m, 0xf3)) && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
 		percent && maskHas(m, '8') && maskLetter(m, 'a') &&
 			(maskHas(m, '0') || maskHas(m, '1')) &&
 			(maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
@@ -200,7 +206,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// 3. Fullwidth / ideographic dot or ZWSP inside executable extension
-	if wide && noSpace {
+	if wide && noSpace && facts.has(sfWideDot) {
 		for j := range uploadDotTokens {
 			if !uploadDotTokens[j].possible(m) {
 				continue
@@ -250,7 +256,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// 4. NUL byte (\x00, %00, %2500, \u0000) truncation after executable extension
-	if (escape || percent) && maskHas(m, '0') || maskHas(m, 0) {
+	if (escape || percent) && maskHas(m, '0') && facts.has(sfZero) || maskHas(m, 0) {
 		if nidx, nlen := seekNulToken(raw, m); nidx > 3 && findByte(raw[:nidx], ' ') < 0 {
 			prefix, suffix := raw[:nidx], raw[nidx+nlen:]
 			if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 2 && suffix[0] == '.' {
@@ -261,7 +267,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// 5. Semicolon or pipe extension bypass (stem.php;.jpg, stem.asp|.png, %3b, %7c)
-	if maskHas(m, ';') || maskHas(m, '|') || percent && (maskHas(m, '3') && maskLetter(m, 'b') || maskHas(m, '7') && maskLetter(m, 'c')) {
+	if maskHas(m, ';') || maskHas(m, '|') || percent && facts.has(sfSplit) && (maskHas(m, '3') && maskLetter(m, 'b') || maskHas(m, '7') && maskLetter(m, 'c')) {
 		for j := range uploadSplitTokens {
 			if !uploadSplitTokens[j].possible(m) {
 				continue
@@ -278,7 +284,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// 6. NTFS Alternate Data Streams (::$DATA, :$DATA, ::$INDEX_ALLOCATION, stem.php:stream.jpg)
-	if maskHas(m, ':') && !hasToken(raw, "://") && !(len(raw) >= 3 && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')) {
+	if dot && noSpace && maskHas(m, ':') && !hasToken(raw, "://") && !(len(raw) >= 3 && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')) {
 		if noSpace && findByte(raw, '.') >= 0 &&
 			(hasToken(raw, "::$data") || hasToken(raw, ":$data") || hasToken(raw, "::$index_allocation")) {
 			return scalarProof{ClassFileUpload, "ntfs_ads_upload"}
@@ -580,6 +586,10 @@ func uploadConfigProof(raw []byte) scalarProof {
 }
 
 func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
+	return uploadConfigTokens(raw, m, unknownScalarFacts)
+}
+
+func uploadConfigTokens(raw []byte, m *[4]uint64, facts scalarFacts) scalarProof {
 	if len(raw) < 12 || len(raw) > maxProofBytes || (maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
 		return scalarProof{}
 	}
@@ -620,7 +630,7 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// 2. PHP .user.ini / .htaccess auto_prepend_file & auto_append_file (preserving morpheme_mapping_test fixtures)
-	if (uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
+	if facts.has(sfPrepend) && (uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
 		uploadAppend.possible(m) && hasToken(raw, uploadAppend.text)) &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
@@ -653,7 +663,7 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 			}
 		}
 	}
-	if uploadInclude.possible(m) && maskLetter(m, 'v') && hasToken(raw, "php_value") && hasToken(raw, uploadInclude.text) && !hasToken(raw, "/opt/demo/calendar.inc") {
+	if facts.has(sfInclude) && uploadInclude.possible(m) && maskLetter(m, 'v') && hasToken(raw, "php_value") && hasToken(raw, uploadInclude.text) && !hasToken(raw, "/opt/demo/calendar.inc") {
 		return scalarProof{ClassFileUpload, "htaccess_php_include_path"}
 	}
 
@@ -669,13 +679,13 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// 5. Nginx fastcgi_pass on image location
-	if uploadFastCGI.possible(m) && hasToken(raw, uploadFastCGI.text) && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
+	if facts.has(sfFastCGI) && uploadFastCGI.possible(m) && hasToken(raw, uploadFastCGI.text) && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
 		return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
 	}
 
 	// 6. Bounded archive symlink / ZIP-PE polyglot headers (<= 320B)
 	if len(raw) <= 320 {
-		if maskHas(m, '=') && maskLetter(m, 'y') && hasToken(raw, "symlink") && hasToken(raw, "linkname=") && (hasToken(raw, "tar ") || hasToken(raw, "typeflag=")) {
+		if facts.has(sfSymlink) && maskHas(m, '=') && maskLetter(m, 'y') && hasToken(raw, "symlink") && hasToken(raw, "linkname=") && (hasToken(raw, "tar ") || hasToken(raw, "typeflag=")) {
 			return scalarProof{ClassFileUpload, "tar_symlink_upload"}
 		}
 		if (maskHas(m, '\\') || maskHas(m, 3)) && (hasToken(raw, `pk\x03\x04`) || hasToken(raw, "pk\x03\x04")) &&

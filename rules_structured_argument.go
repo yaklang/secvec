@@ -95,58 +95,68 @@ func argumentMember(b []byte) memberRole {
 	if hasEscape && eqFoldASCII(b, "__proto__") {
 		return escapedProtoMember
 	}
-	switch {
-	case eqFoldASCII(b, "role"), eqFoldASCII(b, "roles"), eqFoldASCII(b, "user_role"),
-		eqFoldASCII(b, "account_role"), eqFoldASCII(b, "access_level"):
+	// Match one ASCII spelling per member. Query and instruction roles
+	// share that spelling, but keep the existing precedence of each grammar.
+	var name [24]byte
+	if len(b) > len(name) {
+		return otherMember
+	}
+	for i, c := range b {
+		name[i] = asciiLowerLUT[c]
+	}
+	key := name[:len(b)]
+	switch string(key) {
+	case "role", "roles", "user_role", "account_role", "access_level":
 		return accessRoleMember
-	case eqFoldASCII(b, "admin"):
+	case "admin":
 		return adminMember
-	case eqFoldASCII(b, "isadmin"), eqFoldASCII(b, "is_admin"):
+	case "isadmin", "is_admin":
 		return isAdminMember
-	case eqFoldASCII(b, "action"):
+	case "action":
 		return actionMember
-	case eqFoldASCII(b, "scope"):
+	case "scope":
 		return scopeMember
-	case eqFoldASCII(b, "_method"), eqFoldASCII(b, "http_method"), eqFoldASCII(b, "x-http-method-override"):
+	case "_method", "http_method", "x-http-method-override":
 		return methodOverrideMember
-	case eqFoldASCII(b, "user"):
+	case "user":
 		return userMember
-	case eqFoldASCII(b, "username"):
+	case "username":
 		return userNameMember
-	case eqFoldASCII(b, "cmd"):
+	case "cmd":
 		return cmdMember
-	case eqFoldASCII(b, "command"):
+	case "command":
 		return commandMember
-	case eqFoldASCII(b, "alg"):
+	case "alg":
 		return algMember
-	case eqFoldASCII(b, "payload"), eqFoldASCII(b, "claims"):
+	case "payload", "claims":
 		return jwtPayloadMember
-	case eqFoldASCII(b, "scripts"):
+	case "scripts":
 		return scriptsMember
-	case eqFoldASCII(b, "spec"):
+	case "spec":
 		return specMember
-	case eqFoldASCII(b, "containers"), eqFoldASCII(b, "initContainers"):
+	case "containers", "initcontainers":
 		return containersMember
-	case eqFoldASCII(b, "securityContext"):
+	case "securitycontext":
 		return securityMember
-	case eqFoldASCII(b, "privileged"):
+	case "privileged":
 		return privilegeMember
-	case eqFoldASCII(b, "allowPrivilegeEscalation"):
+	case "allowprivilegeescalation":
 		return escalationMember
-	case eqFoldASCII(b, "capabilities"):
+	case "capabilities":
 		return capabilitiesMember
-	case eqFoldASCII(b, "add"):
+	case "add":
 		return addMember
-	case eqFoldASCII(b, "volumes"):
+	case "volumes":
 		return volumesMember
-	case eqFoldASCII(b, "hostPath"):
+	case "hostpath":
 		return hostPathMember
-	case eqFoldASCII(b, "path"):
+	case "path":
 		return pathMember
-	case instructionName(b):
+	}
+	if instructionKey(key) {
 		return instructionMember
 	}
-	return queryMember(b)
+	return queryKeyRole(key)
 }
 
 func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scalarProof {
@@ -466,6 +476,16 @@ func analyzeArgument(b []byte) (scalarProof, bool) {
 // A request excerpt can attribute a finding to the precise bytes of
 // a nested scalar. Keep the match provisional until the envelope closes.
 func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
+	return readArgumentView(b, match, nil)
+}
+
+// With no escapes or control bytes, a complete read already verifies
+// member boundaries and delimiter pairing. Retain the independent
+// differential checks for exceptional depths, schema terms, exponents
+// and all malformed inputs.
+type argumentFacts struct{ ordinary bool }
+
+func readArgumentView(b []byte, match *recordMatch, facts *argumentFacts) (scalarProof, bool) {
 	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
 		return scalarProof{}, false
 	}
@@ -473,6 +493,7 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 	var leaf recordMatch
 	var state ragel.JSONState
 	depth := 0
+	ordinary := facts != nil
 	for i := 0; i < len(b); {
 		c := b[i]
 		a := &r.stack[depth]
@@ -482,6 +503,9 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 		case '{', '[':
 			if depth+1 == len(r.stack) || !state.Value(c) {
 				return scalarProof{}, false
+			}
+			if depth >= 11 {
+				ordinary = false
 			}
 			r.open(depth, c)
 			depth++
@@ -511,6 +535,9 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 				if end <= i+1 || end != i+len(v)+2 || b[end-1] != '"' {
 					return scalarProof{}, false
 				}
+				if ordinary && len(v) == 5 && (eqFoldASCII(v, "anyOf") || eqFoldASCII(v, "oneOf") || eqFoldASCII(v, "allOf")) {
+					ordinary = false
+				}
 				i = end
 				if state.WantsKey() {
 					if !state.Key() {
@@ -522,6 +549,9 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 			} else {
 				for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && !trimWSLUT[b[i]] {
 					i++
+				}
+				if ordinary && isNonStandardJSONNumber(b[start:i]) {
+					ordinary = false
 				}
 				if i == start || !isValidJSONPrimitiveLiteral(b[start:i]) {
 					return scalarProof{}, false
@@ -538,6 +568,9 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 	}
 	if depth != 0 || !state.AfterValue() {
 		return scalarProof{}, false
+	}
+	if facts != nil {
+		facts.ordinary = ordinary
 	}
 	if match != nil && r.proof.family == "" && leaf.family != "" {
 		*match = leaf

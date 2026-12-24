@@ -246,7 +246,7 @@ func headerTransitionTrack(sc *ragel.Scratch, f *payloadFlagIDs) (ragel.TrackKin
 
 // Group spellings by the alphabet required in the current view.
 // Private JSON views may have no mask, so keep both groups eligible.
-var encodedBreaks = newMiniMaskAC([]miniMaskACPat{
+var encodedBreaks = newLiteralSet([]miniMaskACPat{
 	{0, "%0d"}, {0, "%0a"}, {0, "%250d"}, {0, "%250a"},
 	{1, "\\u000d"}, {1, "\\u000a"}, {1, "\\r"}, {1, "\\n"},
 })

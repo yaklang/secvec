@@ -161,7 +161,9 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 
 	var alphaMap [256]uint8
 	var reps []byte
-	reps = append(reps, 0) // class 0 = any unused byte
+	// Class zero always resets the state. Its placeholder must never
+	// enter the failure queue, even if a pattern has a literal NUL.
+	reps = append(reps, 0)
 	for b := 0; b < 256; b++ {
 		if b >= 'A' && b <= 'Z' {
 			continue
@@ -184,7 +186,7 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 
 	// Build failure links via BFS and materialize total goto transitions.
 	queue := make([]int, 0, len(nodes))
-	for _, rep := range reps {
+	for _, rep := range reps[1:] {
 		c := int(rep)
 		nx := nodes[0].next[c]
 		if nx >= 0 {
@@ -196,7 +198,7 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 	}
 	for head := 0; head < len(queue); head++ {
 		r := queue[head]
-		for _, rep := range reps {
+		for _, rep := range reps[1:] {
 			c := int(rep)
 			u := nodes[r].next[c]
 			if u >= 0 {
@@ -229,7 +231,7 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 		ac.out0[s] = nodes[s].o0
 		ac.out1[s] = nodes[s].o1
 		row := s * stride
-		for ci, rep := range reps {
+		for ci, rep := range reps[1:] {
 			nx := nodes[s].next[rep]
 			if nx < 0 {
 				nx = 0
@@ -238,7 +240,7 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 			if nodes[nx].o0 != 0 || nodes[nx].o1 != 0 {
 				v |= 0x8000
 			}
-			ac.trans[row+ci] = v
+			ac.trans[row+ci+1] = v
 		}
 	}
 	return ac
@@ -261,6 +263,34 @@ func (ac *miniMaskAC) matches(b []byte) (out uint64) {
 		var bits uint64
 		state, bits, _ = ac.step(state, ch)
 		out |= bits
+	}
+	return
+}
+
+// literalSet is a whole-view consumer of the same automaton. States are
+// private to a call. Store row offsets in place when the table fits in
+// 16 bits, removing a dependent shift from every transition. Streaming
+// observers keep their original state IDs and both output words.
+type literalSet miniMaskAC
+
+func newLiteralSet(pats []miniMaskACPat) *literalSet {
+	ac := newMiniMaskAC(pats)
+	if len(ac.trans) <= 1<<16 {
+		for i, n := range ac.trans {
+			ac.trans[i] = (n & 0x7fff) << ac.alphaShift
+		}
+	}
+	return (*literalSet)(ac)
+}
+
+func (ac *literalSet) matches(b []byte) (out uint64) {
+	if len(ac.trans) > 1<<16 {
+		return (*miniMaskAC)(ac).matches(b)
+	}
+	var offset uint16
+	for _, ch := range b {
+		offset = ac.trans[offset|uint16(ac.alphaMap[ch])]
+		out |= ac.out0[offset>>ac.alphaShift]
 	}
 	return
 }
