@@ -32,3 +32,37 @@ func TestElementLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestQualifiedElementLayout(t *testing.T) {
+	w := NewWorkspace()
+	read := func(s string) FieldLayout {
+		w.Reset(DefaultConfig())
+		w.ObserveLayout()
+		for i := range s {
+			w.FeedChunk([]byte{s[i]})
+		}
+		w.Finish()
+		return w.CompleteLayout()
+	}
+	doc := "<a:Book id='1' b:a='two' type='T' c:k=\"Z\"><a:Page/></a:Book>"
+	r := read(doc)
+	tree, legacy := r.QualifiedTree(0), r.ElementTree(0)
+	nodes := tree.Nodes()
+	p, l := tree.Name(0)
+	q, b := tree.Name(1)
+	if len(legacy.Nodes()) != 0 || len(nodes) != 2 || !r.SameWord(p, q) || !r.Is(l, "Book") || !r.Is(b, "Page") || nodes[1].Parent != 0 || nodes[0].Attributes() != 4 {
+		t.Fatalf("legacy=%v nodes=%v", legacy.Nodes(), nodes)
+	}
+	for i, key := range []string{"id", "b", "type", "c"} {
+		k, v := nodes[0].Attribute(i)
+		if !r.Is(k, key) || v-k != 2+2*(i%2) || string(r.QuotedToken(v)) != []string{"1", "two", "T", "Z"}[i] {
+			t.Errorf("attribute %d => %d %d", i, k, v)
+		}
+	}
+	for _, s := range []string{"<a:B></b:B>", "<a :B/>", "<a: B/>", "<a:B k :p='q'/>", "<a:B k: p='q'/>", "<a:B k:p:q='v'/>", "<a:B k:p='v'z='1'/>", "<a:B k:p='v'", "<a:B k:p='v'></a:b>"} {
+		tree := read(s).QualifiedTree(0)
+		if len(tree.Nodes()) != 0 {
+			t.Errorf("accepted %q", s)
+		}
+	}
+}

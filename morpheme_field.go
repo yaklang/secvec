@@ -138,6 +138,21 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		w.observeFileMapping(index, f, m, raw, st)
 		return
 	}
+	// The opaque XML document has no parameter grammar. Do not admit
+	// this container to any other parameter-only production.
+	if c.xml && f.loc == LocBody && m.container == httpOpaque && f.name == "_body" && !m.plainText && !m.markdown {
+		if x == nil && c.evidence.Kind == 0 && w.budget.fold.original == nil && m.semanticValue() &&
+			!m.unstable && !m.residual && m.invalidEscapes == 0 && !st.HasDecoded && len(raw) <= morpheme.MaxLayoutBytes &&
+			isFullFieldScan(raw, f, m, st) && qualifiedMarkupShape(st) {
+			value := w.embed.islands.readView(raw, morpheme.ModeHTTPField, islandView{layout: true})
+			if value.Status.HasOverflow() {
+				c.islandOverflow = true
+			} else if d := stylesheetReference(value); d.recover {
+				w.keepRelation(index, f.loc, d)
+			}
+		}
+		return
+	}
 	pattern := m.residual || m.invalidEscapes != 0
 	if pattern {
 		if w.observeMappingLiteral(index, f, m, st, raw, x) {
@@ -210,10 +225,12 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.RawTrim.FirstByte == '%' && st.RawTrim.LastByte == '-' && len(raw) <= 3*morpheme.MaxTransferToken
 	mapping := gate.mapping && !pattern && wireBase == 0 && c.evidence.Kind == 0 && mappingInput(f, m, st)
 	binding := gate.binding && !pattern && !compact && !m.markdown && !m.conflict && m.layers <= 2 && wireBase == 0 && c.evidence.Kind == 0
+	markup := gate.markup && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) &&
+		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
 	tagged := gate.tagged && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
-	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged
+	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup
 	if layoutOnly && !layout {
 		return
 	}
@@ -226,7 +243,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
 		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || markup || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
@@ -315,6 +332,12 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	if !d.recover && relay && !seen && !hypothesis {
 		if a := scriptRelay(x); a.recover {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if markup && !d.recover && !seen && !hypothesis {
+		if a := stylesheetReference(x); a.recover {
 			w.keepRelation(index, f.loc, a)
 			return
 		}
@@ -651,7 +674,7 @@ func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpField
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
 	}
-	confirmed := r.Attribution.Source == HTTPAlertConfirmation && (c.relationDecision.family == ClassHTTPSmuggling || c.relationDecision.family == ClassOpenRedirect)
+	confirmed := r.Attribution.Source == HTTPAlertConfirmation && (c.relationDecision.family == ClassHTTPSmuggling || c.relationDecision.family == ClassOpenRedirect || c.relationDecision.family == ClassXXE)
 	member := r.Attribution.Source == HTTPAlertValue && c.relationDecision.family == ClassProtoPollution
 	if r.Alert && (confirmed || member) && !r.Incomplete && !r.Review && r.PolicyViolation == 0 && r.Resolution == 0 &&
 		c.relationAlert.Source != "" && r.Attribution.Location == c.relationAlert.Location &&
