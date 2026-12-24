@@ -274,12 +274,18 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 		}
 	}
 
-	// 5. Semicolon or pipe extension bypass (stem.php;.jpg, stem.asp|.png, %3b, %7c)
+	// 5. Semicolon or pipe extension bypass (stem.php;.jpg, stem.asp|.png, evil;x=.php, %3b, %7c)
 	for _, sep := range [...]string{";", "|", "%3b", "%7c"} {
-		if sidx := seekToken(raw, sep); sidx > 3 && findByte(raw[:sidx], ' ') < 0 {
+		if sidx := seekToken(raw, sep); sidx > 2 && findByte(raw[:sidx], ' ') < 0 {
 			prefix, suffix := raw[:sidx], raw[sidx+len(sep):]
 			if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isDotAlnumSlice(suffix[1:]) {
 				return scalarProof{ClassFileUpload, "delimiter_extension_spoof"}
+			}
+			if eq := findByte(suffix, '='); eq > 0 && isSafePathStem(prefix) && isSafePathStem(suffix[:eq]) {
+				rhs := suffix[eq+1:]
+				if dot := findLastByte(rhs, '.'); dot >= 0 && isExecExt(rhs[dot+1:]) {
+					return scalarProof{ClassFileUpload, "delimiter_extension_spoof"}
+				}
 			}
 		}
 	}

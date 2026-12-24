@@ -1626,6 +1626,7 @@ func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, compl
 		"activesupport::deprecation", "activesupport::broadcastlogger",
 		"net::writeadapter", "net::bufferedio", "net::protocol",
 		"webrick", "drb::", "open3", "kernel", "tempfile",
+		":system", ":exec", ":eval", ":spawn", ":popen",
 		"/bin/sh", "/bin/bash") {
 		return true, true, complete
 	}

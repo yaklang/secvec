@@ -188,14 +188,19 @@ func objectTemplateSSTIProof(b []byte) string {
 	}
 
 	// 1e. Nested variable lookup substitution `${${lower:...}}` / `${${upper:...}}` / `${${::-...}}`
-	//     and OGNL `%{#...=@pkg.Class@...}`
-	if (b[0] == '$' || b[0] == '%') && len(b) >= 10 && b[1] == '{' && b[len(b)-1] == '}' {
+	//     and OGNL `%{#...=@pkg.Class@...}` / `${(#var=expr)}`
+	if (b[0] == '$' || b[0] == '%') && len(b) >= 9 && b[1] == '{' && b[len(b)-1] == '}' {
 		inner := trimScalar(b[2 : len(b)-1])
 		if otHas(inner, "${lower:") || otHas(inner, "${upper:") || otHas(inner, "${::-") || otHas(inner, "${env:") {
 			return "nested_lookup_interpolation"
 		}
 		if b[0] == '%' && (otHas(inner, "@ognl.") || otHas(inner, "@java.lang.") || otHas(inner, "methodaccessor") || otHas(inner, "_memberaccess")) {
 			return "ognl_context_eval"
+		}
+		if len(inner) >= 6 && inner[0] == '(' && inner[1] == '#' && inner[len(inner)-1] == ')' {
+			if lhs, rhs, eq := takeOperand(inner[2:len(inner)-1], '='); eq && nativeName(trimScalar(lhs)) && len(trimScalar(rhs)) > 0 {
+				return "ognl_context_var_assign"
+			}
 		}
 	}
 
@@ -419,6 +424,9 @@ func verifyChunkedSplitTemplateProduct(b []byte) bool {
 	for len(rem) > 0 && chunks < 8 {
 		line, rest, found := takeOperand(rem, '\n')
 		if !found {
+			if len(rem) == 1 && rem[0] == '0' {
+				break
+			}
 			return false
 		}
 		if len(line) > 0 && line[len(line)-1] == '\r' {
@@ -454,8 +462,15 @@ func verifyChunkedSplitTemplateProduct(b []byte) bool {
 	if chunks < 2 || n < 5 {
 		return false
 	}
-	role, _ := scalarTemplate(out[:n])
-	return role != ""
+	if role, _ := scalarTemplate(out[:n]); role != "" {
+		return true
+	}
+	if n >= 6 && out[0] == '{' && out[1] == '{' && out[n-1] == '}' {
+		if role, _ := scalarTemplate(out[:n-1]); role != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------
@@ -1119,9 +1134,10 @@ func binaryNulDeserProof(raw []byte) scalarProof {
 	if len(raw) < 12 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
-	// Ruby Marshal 4.8 header (0x04 0x08 'm' 0x00) + Marshal.load
-	if raw[0] == 0x04 && raw[1] == 0x08 && otHas(raw, "marshal.load") {
-		return scalarProof{ClassDeserialization, "ruby_marshal_load_gadget"}
+	// Ruby Marshal 4.8 binary header (0x04 0x08 + object/module type tag + embedded NUL frame)
+	if raw[0] == 0x04 && raw[1] == 0x08 &&
+		(raw[2] == 'o' || raw[2] == 'u' || raw[2] == 'U' || raw[2] == 'C' || raw[2] == 'e' || raw[2] == 'm' || raw[2] == 'M') {
+		return scalarProof{ClassDeserialization, "ruby_marshal_binary_stream"}
 	}
 	// Caucho Hessian 1.0 binary call header ('c' 0x00 0x0c / 'c' 0x01 0x00 / 'c' 0x02 0x00)
 	if raw[0] == 'c' && (raw[1] == 0x00 || raw[1] == 0x01 || raw[1] == 0x02) && otHas(raw, "hessian") {

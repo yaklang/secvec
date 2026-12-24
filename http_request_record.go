@@ -78,6 +78,10 @@ func decodeJSONKeepUploadEscapes(raw, dst []byte) ([]byte, bool) {
 		switch raw[i] {
 		case '"', '\\', '/':
 			dst = append(dst, raw[i])
+		case 'b':
+			dst = append(dst, '\b')
+		case 'f':
+			dst = append(dst, '\f')
 		case 'n':
 			dst = append(dst, '\n')
 		case 'r':

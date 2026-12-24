@@ -833,6 +833,9 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				}
 				var jbuf [2 * maxProofBytes]byte
 				if dec, ok := decodeJSONKeepUploadEscapes(raw, jbuf[:0]); ok {
+					if p := binaryNulDeserProof(dec); p.family != "" {
+						return p.behavior(), ragel.TrackDecoded
+					}
 					if p := uploadPartExcerptProof(dec); p.family != "" {
 						return p.behavior(), ragel.TrackDecoded
 					}
@@ -874,10 +877,14 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	// Replay only the transport layer, retaining escapes for the reader.
 	if !m.literal && st.URLEncBytes > 0 && hasNorm && (f.loc == LocQuery || m.container == httpForm) &&
 		(st.HexUniEsc != 0 && maskHas(&st.NormByteMask, '{') ||
+			st.CommentHits != 0 && maskHas(&st.NormByteMask, '{') ||
 			maskHas(&st.NormByteMask, '\n') && maskHas(&st.NormByteMask, '|')) && len(raw) <= 3*maxProofBytes {
 		var buf [3 * maxProofBytes]byte
 		if b, ok := singlePercentDecodeUTF8(raw, true, buf[:0]); ok {
 			if p := structuredArgument(trimScalar(b)); p.family != "" {
+				return p.behavior(), ragel.TrackDecoded
+			}
+			if p := jsonParserDifferential(trimScalar(b), true); p.family != "" {
 				return p.behavior(), ragel.TrackDecoded
 			}
 			// An option's case can select a different output stream.
@@ -1070,6 +1077,9 @@ func encodedParameterProof(raw []byte) scalarProof {
 					if b3, ok3 := singlePercentDecodeUTF8(b2, true, d3[:0]); ok3 && len(b3) < len(b2) {
 						if cm, _ := inspectDeserializationAndClassical(b3, "", false); cm.serialized != 0 {
 							return scalarProof{ClassDeserialization, "triple_url_encoded_serialized_object"}
+						}
+						if p := objectTemplateScalarProof(b3); p.family != "" {
+							return p
 						}
 					}
 				}

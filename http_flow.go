@@ -1356,6 +1356,12 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 			}
+			if strings.HasPrefix(fd.ContentType, "text/plain") && len(body) >= 24 &&
+				(body[0] == ' ' || body[0] == '\t' || body[0] == '\r' || body[0] == '\n') &&
+				hasEmbeddedHTTPRequestLine(body) {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+			}
 			if hasTE && isChunkedReq && bytes.Contains(body, []byte("\r\n0\r\n:")) {
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
