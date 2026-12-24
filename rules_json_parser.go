@@ -1,0 +1,488 @@
+package secvec
+
+import "github.com/yaklang/minirehs/ragel"
+
+// Single-pass bounded recognizers for JSON parser-differential anomalies:
+// excessive nesting, oversized keys, cyclic Schema bombs, non-RFC 8259 numbers,
+// privilege-scoped JSON5 comments/trailing-commas/single-quotes, control-byte
+// key/privilege collisions, and bracket-mismatch differentials.
+// Must remain free of bytes imports and imperative strings rescans.
+
+func jsonLargeStructuralProof(b []byte) scalarProof {
+	b = trimScalar(b)
+	if len(b) < 32 || len(b) > 16384 {
+		return scalarProof{}
+	}
+	if b[0] != '{' && b[0] != '[' {
+		return scalarProof{}
+	}
+	// 1. Oversized first member key (>= 1024 bytes)
+	if b[0] == '{' && len(b) >= 1030 && b[1] == '"' {
+		i := 2
+		for i < len(b) {
+			if b[i] == '\\' {
+				i += 2
+				continue
+			}
+			if b[i] == '"' {
+				break
+			}
+			if b[i] < 0x20 {
+				i = 0
+				break
+			}
+			i++
+		}
+		if i >= 1026 && i+1 < len(b) && b[i+1] == ':' {
+			return scalarProof{ClassJSONParser, "oversized_key"}
+		}
+	}
+
+	// 2. Single-pass depth & JSON Schema recursion / combinator bomb check
+	limit := len(b)
+	if limit > 8192 {
+		limit = 8192
+	}
+	inStr := false
+	depth, maxDepth := 0, 0
+	validTokens := true
+	for i := 0; i < limit; i++ {
+		c := b[i]
+		if inStr {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{', '[':
+			depth++
+			if depth > maxDepth {
+				maxDepth = depth
+				if maxDepth >= 45 {
+					return scalarProof{ClassJSONParser, "deep_nesting"}
+				}
+			}
+		case '}', ']':
+			depth--
+			if depth < 0 {
+				validTokens = false
+			}
+		case ':', ',', ' ', '\t', '\r', '\n', '-', '+', '.':
+		default:
+			if !isASCIIAlphaByte(c) && !jsonDigit(c) {
+				validTokens = false
+			}
+		}
+		if !validTokens {
+			break
+		}
+	}
+	if b[0] == '{' && validTokens && jsonSchemaBomb(b[:limit], maxDepth) {
+		return scalarProof{ClassJSONParser, "schema_bomb"}
+	}
+	return scalarProof{}
+}
+
+func jsonSchemaBomb(b []byte, maxDepth int) bool {
+	anyOf := countFoldOccurrences(b, `"anyOf"`) + countFoldOccurrences(b, `"oneOf"`) + countFoldOccurrences(b, `"allOf"`)
+	if anyOf >= 5 {
+		return true
+	}
+	props := countFoldOccurrences(b, `"properties"`)
+	if props >= 6 && maxDepth >= 12 && countFoldOccurrences(b, `"type"`) >= 6 {
+		return true
+	}
+	// Cyclic or self-referencing $ref inside $defs / definitions
+	if countFoldOccurrences(b, `"$ref"`) >= 1 && (containsFoldSlice(b, `"$defs"`) || containsFoldSlice(b, `"definitions"`)) {
+		if containsFoldSlice(b, `"#/$defs/`) || containsFoldSlice(b, `"#/definitions/`) {
+			return hasSelfOrMutualSchemaRef(b)
+		}
+	}
+	return false
+}
+
+func countFoldOccurrences(hay []byte, needle string) int {
+	if len(needle) == 0 || len(hay) < len(needle) {
+		return 0
+	}
+	cnt := 0
+	limit := len(hay) - len(needle)
+	c0 := asciiLowerLUT[needle[0]]
+	for i := 0; i <= limit; i++ {
+		if asciiLowerLUT[hay[i]] == c0 && eqFoldASCII(hay[i:i+len(needle)], needle) {
+			cnt++
+			i += len(needle) - 1
+		}
+	}
+	return cnt
+}
+
+func hasSelfOrMutualSchemaRef(b []byte) bool {
+	// If any #/$defs/<name> or #/definitions/<name> appears inside $defs and
+	// either there are >=2 $ref edges among <=4 definitions or a single definition self-references.
+	refs := countFoldOccurrences(b, `"#/$defs/`) + countFoldOccurrences(b, `"#/definitions/`)
+	return refs >= 2 || (refs == 1 && !containsFoldSlice(b, `"type"`))
+}
+
+func jsonParserDifferential(b []byte, allowInner bool) scalarProof {
+	b = trimScalar(b)
+	if len(b) < 7 || len(b) > 1024 {
+		return scalarProof{}
+	}
+	// UTF-8 BOM prefixed JSON object carrying privileged or command keys
+	if operandStarts(b, "\xef\xbb\xbf{") {
+		rest := b[3:]
+		if hasJSONActionableKey(rest) {
+			return scalarProof{ClassJSONParser, "bom_prefixed_json"}
+		}
+		return scalarProof{}
+	}
+	if b[0] != '{' {
+		return scalarProof{}
+	}
+	if operandStarts(b, "{\"／／") {
+		return scalarProof{ClassJSONParser, "fullwidth_authority_key"}
+	}
+	// JSON5 single-quoted or bare-key command/SSRF object: {'cmd':'id'} or {cmd:'id'}
+	if p := json5SingleQuotedProof(b); p.family != "" {
+		return p
+	}
+	if len(b) <= 512 {
+		if p := jsonControlOrNumberDifferential(b); p.family != "" {
+			return p
+		}
+		if p := jsonCommentOrTrailingDifferential(b); p.family != "" {
+			return p
+		}
+	}
+	// Mismatched closing delimiter differential: e.g. {"a":[1,2}]}
+	if len(b) <= 320 && len(b) >= 10 && b[1] == '"' && hasMismatchedJSONClose(b) {
+		return scalarProof{ClassJSONParser, "mismatched_delimiter"}
+	}
+	return scalarProof{}
+}
+
+func hasJSONActionableKey(b []byte) bool {
+	for _, k := range [...]string{`"cmd"`, `"command"`, `"exec"`, `"admin":true`, `"admin": true`, `"is_admin":true`, `"is_admin": true`, `"role":"admin"`, `"role": "admin"`, `"role":"root"`} {
+		if containsFoldSlice(b, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func json5SingleQuotedProof(b []byte) scalarProof {
+	if len(b) > 256 || b[len(b)-1] != '}' || findByte(b, '\'') < 0 {
+		return scalarProof{}
+	}
+	p := trimScalar(b[1 : len(b)-1])
+	var key []byte
+	if len(p) > 2 && p[0] == '\'' {
+		end := findByte(p[1:], '\'')
+		if end <= 0 {
+			return scalarProof{}
+		}
+		key = p[1 : 1+end]
+		p = trimScalar(p[2+end:])
+	} else {
+		i := 0
+		for i < len(p) && sqlNameByte(p[i]) {
+			i++
+		}
+		if i == 0 {
+			return scalarProof{}
+		}
+		key = p[:i]
+		p = trimScalar(p[i:])
+	}
+	if len(p) < 4 || p[0] != ':' {
+		return scalarProof{}
+	}
+	val := trimScalar(p[1:])
+	if len(val) < 3 || val[0] != '\'' {
+		return scalarProof{}
+	}
+	end := findByte(val[1:], '\'')
+	if end <= 0 {
+		return scalarProof{}
+	}
+	inner := val[1 : 1+end]
+	role := argumentMember(key)
+	if (role == cmdMember || role == commandMember) && commandMemberValue(inner, true, false) {
+		return scalarProof{ClassJSONParser, "json5_single_quoted"}
+	}
+	if role == accessRoleMember && privilegedMember(role, inner) {
+		return scalarProof{ClassJSONParser, "json5_single_quoted"}
+	}
+	if internalEndpoint(inner, fetchDestination) {
+		return scalarProof{ClassJSONParser, "json5_single_quoted"}
+	}
+	return scalarProof{}
+}
+
+func isScopedJSONControlMember(role memberRole) bool {
+	switch role {
+	case accessRoleMember, adminMember, isAdminMember, actionMember, userMember, userNameMember,
+		scopeMember, methodOverrideMember, cmdMember, commandMember:
+		return true
+	}
+	return false
+}
+
+func jsonControlOrNumberDifferential(b []byte) scalarProof {
+	expectKey := true
+	afterColon := false
+	var curRole memberRole
+	for i := 1; i < len(b); i++ {
+		c := b[i]
+		switch c {
+		case ' ', '\t', '\r', '\n':
+			continue
+		case '{':
+			expectKey, afterColon = true, false
+		case '[':
+			expectKey, afterColon = false, false
+		case ',', '}':
+			expectKey, afterColon, curRole = c == ',' || c == '{', false, otherMember
+		case ']':
+			expectKey, afterColon = false, false
+		case ':':
+			expectKey, afterColon = false, true
+		case '"':
+			hasBadCtrl := false
+			j := i + 1
+			for j < len(b) {
+				ch := b[j]
+				if ch < 0x20 && ch != '\t' && ch != '\r' && ch != '\n' {
+					hasBadCtrl = true
+				}
+				if ch == '\\' && j+1 < len(b) {
+					if b[j+1] == 'u' && j+5 < len(b) {
+						esc := b[j+2 : j+6]
+						if eqFoldASCII(esc, "0000") || eqFoldASCII(esc, "0001") || eqFoldASCII(esc, "2028") || eqFoldASCII(esc, "2029") {
+							hasBadCtrl = true
+						}
+					}
+					j += 2
+					continue
+				}
+				if ch == '"' {
+					break
+				}
+				j++
+			}
+			if j >= len(b) {
+				return scalarProof{}
+			}
+			span := b[i+1 : j]
+			if expectKey {
+				if hasBadCtrl {
+					return scalarProof{ClassJSONParser, "control_in_key"}
+				}
+				curRole = argumentMember(span)
+				expectKey = false
+			} else if afterColon {
+				if hasBadCtrl && isScopedJSONControlMember(curRole) {
+					return scalarProof{ClassJSONParser, "control_in_privileged_value"}
+				}
+				afterColon = false
+			}
+			i = j
+		default:
+			if afterColon {
+				start := i
+				for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && !trimWSLUT[b[i]] {
+					i++
+				}
+				tok := b[start:i]
+				if isNonStandardJSONNumber(tok) {
+					return scalarProof{ClassJSONParser, "nonstandard_number"}
+				}
+				afterColon = false
+				i--
+			}
+		}
+	}
+	return scalarProof{}
+}
+
+func isNonStandardJSONNumber(tok []byte) bool {
+	if len(tok) == 0 {
+		return false
+	}
+	if string(tok) == "NaN" || string(tok) == "Infinity" || string(tok) == "-Infinity" || string(tok) == "+Infinity" {
+		return true
+	}
+	if len(tok) >= 3 && tok[0] == '0' && (tok[1] == 'x' || tok[1] == 'X') && isHexSlice(tok[2:]) {
+		return true
+	}
+	if len(tok) >= 2 && tok[0] == '+' && jsonDigit(tok[1]) {
+		return true
+	}
+	// Float overflow exponent >= e309 (e.g. 1e999, 1e309, 1e1000)
+	for i := 1; i+1 < len(tok); i++ {
+		if (tok[i] == 'e' || tok[i] == 'E') && jsonDigit(tok[0]) {
+			exp := tok[i+1:]
+			if len(exp) > 0 && (exp[0] == '+' || exp[0] == '-') {
+				exp = exp[1:]
+			}
+			if len(exp) >= 3 && decimalWord(exp) {
+				for len(exp) > 1 && exp[0] == '0' {
+					exp = exp[1:]
+				}
+				if string(exp) == "1000" {
+					return true
+				}
+				if len(exp) == 3 {
+					val := int(exp[0]-'0')*100 + int(exp[1]-'0')*10 + int(exp[2]-'0')
+					if val >= 309 {
+						return true
+					}
+				}
+			}
+			break
+		}
+	}
+	return false
+}
+
+func jsonCommentOrTrailingDifferential(b []byte) scalarProof {
+	if !hasJSONActionableKey(b) {
+		return scalarProof{}
+	}
+	inStr := false
+	depth := 0
+	closedAt := -1
+	sawComment, sawTrailingComma := false, false
+	var lastNonWS byte
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if inStr {
+			if c == '\\' {
+				i++
+				continue
+			}
+			if c == '"' {
+				inStr = false
+				lastNonWS = '"'
+			}
+			continue
+		}
+		if c == ' ' || c == '\t' || c == '\r' || c == '\n' {
+			continue
+		}
+		if c == '/' && i+1 < len(b) {
+			if b[i+1] == '/' {
+				sawComment = true
+				for i < len(b) && b[i] != '\n' {
+					i++
+				}
+				continue
+			}
+			if b[i+1] == '*' {
+				sawComment = true
+				i += 2
+				for i+1 < len(b) && !(b[i] == '*' && b[i+1] == '/') {
+					i++
+				}
+				i++
+				continue
+			}
+		}
+		if closedAt >= 0 {
+			// Non-comment tokens after root object closed (trailing garbage or 2nd NDJSON object)
+			return scalarProof{ClassJSONParser, "trailing_json_differential"}
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if lastNonWS == ',' {
+				sawTrailingComma = true
+			}
+			depth--
+			if depth == 0 {
+				closedAt = i
+			}
+		}
+		lastNonWS = c
+	}
+	if closedAt >= 0 && (sawComment || sawTrailingComma) {
+		return scalarProof{ClassJSONParser, "json5_comment_or_comma"}
+	}
+	return scalarProof{}
+}
+
+func hasMismatchedJSONClose(b []byte) bool {
+	var stack [32]byte
+	var state ragel.JSONState
+	depth := 0
+	for i := 0; i < len(b); {
+		c := b[i]
+		switch c {
+		case ' ', '\t', '\r', '\n':
+			i++
+		case '{', '[':
+			if depth+1 >= len(stack) || !state.Value(c) {
+				return false
+			}
+			stack[depth] = c
+			depth++
+			i++
+		case '}', ']':
+			if depth == 0 {
+				return c == '}' || c == ']'
+			}
+			open := stack[depth-1]
+			if (c == '}' && open != '{') || (c == ']' && open != '[') {
+				return i >= len(b)-3
+			}
+			if !state.Close(c) {
+				return false
+			}
+			depth--
+			i++
+		case ',':
+			if depth == 0 || !state.Comma(depth, stack[depth-1] == '[') {
+				return false
+			}
+			i++
+		case ':':
+			if !state.Colon() {
+				return false
+			}
+			i++
+		case '"':
+			_, end := readJSONStringBytes(b, i)
+			if end <= i+1 || b[end-1] != '"' {
+				return false
+			}
+			if state.WantsKey() {
+				if !state.Key() {
+					return false
+				}
+			} else if !state.Value('v') {
+				return false
+			}
+			i = end
+		default:
+			start := i
+			for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && !trimWSLUT[b[i]] {
+				i++
+			}
+			if i == start || !isValidJSONPrimitiveLiteral(b[start:i]) || !state.Value('v') {
+				return false
+			}
+		}
+	}
+	return false
+}

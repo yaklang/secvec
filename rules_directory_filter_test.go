@@ -39,12 +39,27 @@ func TestClosedDirectorySearch(t *testing.T) {
 }
 
 func TestDirectoryTransitionScope(t *testing.T) {
-	for _, v := range []string{"sample) ( department = * )", "note) ( | ( mail = * ) )"} {
+	for _, v := range []string{
+		"sample) ( department = * )",
+		"note) ( | ( mail = * ) )",
+		"cn=*)(uid=*",
+		"cn=admin)*",
+		`\2a\29(uid\3d\2a`,
+		`\28cn=admin\29`,
+		`\28objectClass=*\29`,
+		`cn=*\\00*&(objectClass=*)`,
+		`\5c00*`,
+	} {
 		if !directoryTransition([]byte(v)) {
 			t.Errorf("missing operator %q", v)
 		}
 	}
-	for _, v := range []string{"(*)", "*", "(cn=*)", "report (cn=*)", "team) (count=*)", "value) (cn=x)", "(cn=East)(cn=*)", "(|(cn=East)(cn=*))"} {
+	for _, v := range []string{
+		"(*)", "*", "(cn=*)", "report (cn=*)", "team) (count=*)", "value) (cn=x)",
+		"(cn=East)(cn=*)", "(|(cn=East)(cn=*))",
+		`cn=Doe\, John,ou=People,dc=corp,dc=local`,
+		`char *p = "\00";`,
+	} {
 		if directoryTransition([]byte(v)) {
 			t.Errorf("ambiguous transition %q", v)
 		}

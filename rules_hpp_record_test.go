@@ -1,0 +1,107 @@
+//go:build minirehs_regions
+
+package secvec
+
+import (
+	"encoding/base64"
+	"net/url"
+	"testing"
+)
+
+func TestHPPAuthTamperAndSmugglingProofs(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	w.SetFramingOptions(HTTPFramingOptions{WireMessage: true})
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pm, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hppAndJWT := []struct {
+		name, value, wantFamily string
+	}{
+		{"jwt_alg_none_upper_dummy_sig", `eyJhbGciOiJOT05FIiwidHlwIjoiSldUIn0.eyJzdWIiOiJhZG1pbiJ9.kIXplqiZoT6w`, ClassAuthTamper},
+		{"jwt_alg_none_space", `eyJhbGciOiJub25lICIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhZG1pbiJ9.94_ERsf4e6C`, ClassAuthTamper},
+		{"jwt_cleartext_http_jku", `eyJhbGciOiJSUzI1NiIsImprdSI6Imh0dHA6Ly9ldmlsLmV4YW1wbGUuY29tL2p3a3MuanNvbiJ9.eyJzdWIiOiJhZG1pbiJ9.sig`, ClassAuthTamper},
+		{"jwt_unencoded_header_kid", `{"alg":"RS256","kid":"/proc/sys/kernel/core_pattern"}.eyJzdWIiOiJhZG1pbiJ9.sig`, ClassAuthTamper},
+		{"hpp_array_is_admin", `is_admin[]=false&is_admin[]=true&user_id=7`, ClassHPP},
+		{"hpp_semicolon_privilege", `id=1;admin=1;role=superuser`, ClassHPP},
+		{"hpp_price_fraction_override", `price=99.00&price=0.01&qty=1`, ClassHPP},
+		{"hpp_member_append_mix", `filters[a]=1&filters[]=2&filters[3]=3`, ClassHPP},
+		{"hpp_php_space_key_collision", `cmd%20=ls&cmd=id`, ClassHPP},
+		{"hpp_double_encoded_sep", `role=user%2526role%253Dadmin`, ClassHPP},
+		{"hpp_json_role_array", `{"role":["user","admin"],"id":9}`, ClassHPP},
+		{"header_only_dup_cl", "Content-Length: 0\r\nContent-Length: 105\r\nContent-Type: text/plain\r\n", ClassHTTPSmuggling},
+		{"header_only_dup_auth", "Authorization: Bearer user\r\nAuthorization: Bearer admin\r\n", ClassAuthTamper},
+	}
+
+	for _, tc := range hppAndJWT {
+		r, err := pm.DetectPayload([]byte(tc.value))
+		if err != nil || !r.Alert {
+			t.Errorf("%s [payload]: got alert=%v family=%q err=%v", tc.name, r.Alert, r.Family, err)
+		}
+		for _, mode := range []string{"query", "form", "json"} {
+			in := tc.value
+			if mode == "query" || mode == "form" {
+				in = "token=" + url.QueryEscape(tc.value)
+			}
+			raw, err := FrameModeBytes(mode, in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, sh, out, err := d.ShadowResultInto(raw, cfg, nil, w, HTTPInputComplete)
+			if err != nil || !out.Alert || sh.WouldBlock() {
+				t.Errorf("%s [%s]: got alert=%v family=%q block=%v err=%v", tc.name, mode, out.Alert, out.Family, sh.WouldBlock(), err)
+			}
+		}
+	}
+
+	wireAttacks := []struct {
+		name, raw string
+	}{
+		{"wire_dup_auth_headers", "GET /api/v1/me HTTP/1.1\r\nHost: app.example\r\nAuthorization: Bearer user\r\nAuthorization: Bearer admin\r\n\r\n"},
+		{"wire_double_fold_te", "POST / HTTP/1.1\r\nHost: app.example\r\nTransfer-Encoding:\r\n\r\n chunked\r\n\r\n0\r\n\r\n"},
+		{"wire_h2_pri_smuggle", "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\nPOST /admin HTTP/1.1\r\nHost: app.example\r\n\r\n"},
+		{"wire_http10_chunked", "POST / HTTP/1.0\r\nHost: app.example\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"},
+		{"wire_xfh_mismatch", "GET / HTTP/1.1\r\nHost: app.example\r\nX-Forwarded-Host: evil.example\r\n\r\n"},
+	}
+	for _, tc := range wireAttacks {
+		_, sh, out, err := d.ShadowResultInto([]byte(tc.raw), cfg, nil, w, HTTPInputComplete)
+		if err != nil || !out.Alert || sh.WouldBlock() {
+			t.Errorf("%s [http]: got alert=%v family=%q block=%v err=%v", tc.name, out.Alert, out.Family, sh.WouldBlock(), err)
+		}
+	}
+
+	httpsHeader := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"RS256","jku":"https://keys.example.test/keys.json"}`))
+	httpsClaims := base64.RawURLEncoding.EncodeToString([]byte(`{"iss":"https://keys.example.test/"}`))
+	benign := []struct {
+		name, mode, wire string
+	}{
+		{"benign_multiselect_tags", "payload", "tag=python&tag=security&limit=10"},
+		{"benign_semicolon_distinct", "payload", "status=ok;count=84"},
+		{"benign_case_indexed", "payload", "color[]=blue&Color[0]=red"},
+		{"benign_member_numeric_index", "payload", "option[a]=b&option[1]=c"},
+		{"benign_identical_dup_host_record", "payload", "GET /?q=hello HTTP/1.1\r\nHost: shop.example\r\nHost: shop.example\r\n\r\n"},
+		{"benign_https_jku_jwt", "http", "GET /catalog HTTP/1.1\r\nHost: shop.test\r\nAuthorization: Bearer " + httpsHeader + "." + httpsClaims + ".example\r\n\r\n"},
+		{"benign_ws_upgrade", "http", "GET /ws HTTP/1.1\r\nHost: app.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"},
+		{"benign_h2c_upgrade", "http", "GET / HTTP/1.1\r\nHost: app.example\r\nUpgrade: h2c\r\nConnection: Upgrade, HTTP2-Settings\r\nHTTP2-Settings: AAMAAABkAAQAAP__\r\n\r\n"},
+		{"benign_declared_trailer", "http", "POST /upload HTTP/1.1\r\nHost: app.example\r\nTransfer-Encoding: chunked\r\nTrailer: X-Checksum\r\n\r\n4\r\ndata\r\n0\r\nX-Checksum: abc123\r\n\r\n"},
+		{"benign_markdown_api_doc", "http", "POST /docs HTTP/1.1\r\nHost: app.example\r\nContent-Type: application/json\r\nContent-Length: 108\r\n\r\n{\"markdown\":\"GET /api/v1/search HTTP/1.1\\r\\nHost: api.example\\r\\n\\r\\nHTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\n\"}"},
+	}
+	for _, tc := range benign {
+		if tc.mode == "payload" {
+			r, err := pm.DetectPayload([]byte(tc.wire))
+			if err != nil || r.Alert {
+				t.Errorf("%s [payload] unexpected alert: %+v (%v)", tc.name, r, err)
+			}
+			continue
+		}
+		_, sh, out, err := d.ShadowResultInto([]byte(tc.wire), cfg, nil, w, HTTPInputComplete)
+		if err != nil || out.Alert || sh.WouldBlock() {
+			t.Errorf("%s [http] unexpected alert/block: out=%+v sh=%+v err=%v", tc.name, out, sh, err)
+		}
+	}
+}

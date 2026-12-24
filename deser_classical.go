@@ -3645,7 +3645,10 @@ func inspectJWTHdrTamperCold(tok []byte) (string, bool) {
 	}
 	remote := false
 	for _, u := range [...][]byte{h.jku, h.x5u} {
-		if !hasPrefixFoldASCII(u, "https://") && !hasPrefixFoldASCII(u, "http://") {
+		if hasPrefixFoldASCII(u, "http://") {
+			return "jwt_remote_key_url_injection", true
+		}
+		if !hasPrefixFoldASCII(u, "https://") {
 			continue
 		}
 		remote = true
@@ -3654,13 +3657,49 @@ func inspectJWTHdrTamperCold(tok []byte) (string, bool) {
 		}
 	}
 	sig := tok[dot1+1+dot2Rel+1:]
-	if eqFoldASCII(h.alg, "none") && (len(sig) == 0 || sig[0] <= ' ' || sig[0] == '"' || sig[0] == '&') {
+	algTrim := trimASCIISpaceBytes(h.alg)
+	if eqFoldASCII(algTrim, "none") && validJWTTokenTail(sig) {
+		return "jwt_alg_none_bypass", true
+	}
+	if isJWSSigningAlgName(algTrim) && isEmptyJWTSigTail(sig) && hasPrivilegedJWTClaims(tok) {
 		return "jwt_alg_none_bypass", true
 	}
 	if remote {
 		return "jwt_key_reference", false
 	}
 	return "", false
+}
+
+func validJWTTokenTail(sig []byte) bool {
+	for i := 0; i < len(sig); i++ {
+		if isB64URLByte(sig[i]) {
+			continue
+		}
+		return isJWTBoundaryAfter(sig[i])
+	}
+	return true
+}
+
+func isEmptyJWTSigTail(sig []byte) bool {
+	return len(sig) == 0 || isJWTBoundaryAfter(sig[0])
+}
+
+func hasPrivilegedJWTClaims(tok []byte) bool {
+	dot1 := bytes.IndexByte(tok, '.')
+	if dot1 < 8 || dot1+4 >= len(tok) {
+		return false
+	}
+	rest := tok[dot1+1:]
+	dot2 := bytes.IndexByte(rest, '.')
+	if dot2 < 4 || dot2 > 1024 {
+		return false
+	}
+	var claims [768]byte
+	n, err := base64.RawURLEncoding.Decode(claims[:], rest[:min(dot2, 1024)])
+	if err != nil && n == 0 {
+		return false
+	}
+	return containsAnyFold(claims[:n], `"admin"`, `"root"`, `"superuser"`, `"system"`, `"role":"admin"`, `"is_admin":true`)
 }
 
 // matchSSRFDifferential detects multi-parser URL authority differentials (RFC 3986 vs WHATWG vs Java URL vs curl)

@@ -361,32 +361,7 @@ func assignmentDecision(w *morpheme.Workspace) islandDecision {
 // setting can disambiguate a scalar rewrite. Multi-select and user lists
 // may legitimately repeat. Neither side establishes which value wins.
 func authorityConflict(name, a, b []byte) bool {
-	// Both the native framer and the embedded record must supply
-	// bare scalars. Quoted HTTP values have separate semantics.
-	if len(a) == 0 || len(b) == 0 || a[0] == '"' || a[0] == '\'' || b[0] == '"' || b[0] == '\'' {
-		return false
-	}
-	// A repeated explicit method override supplies two routing choices.
-	// Its effect still depends on the receiver. A generic method list,
-	// two different aliases or a case variant of one verb cannot qualify.
-	if string(name) == "_method" {
-		return overrideVerb(a) && overrideVerb(b) && !eqFoldASCII(a, string(b))
-	}
-	role := argumentMember(name)
-	if privilegedMember(role, a) {
-		a, b = b, a
-	} else if !privilegedMember(role, b) {
-		return false
-	}
-	// The other side must convey an explicit lower privilege.
-	switch role {
-	case accessRoleMember:
-		return eqFoldASCII(a, "user") || eqFoldASCII(a, "guest") || eqFoldASCII(a, "member") ||
-			eqFoldASCII(a, "reader") || eqFoldASCII(a, "viewer")
-	case adminMember, isAdminMember:
-		return eqFoldASCII(a, "false") || string(a) == "0"
-	}
-	return false
+	return hppAuthorityConflict(name, a, b)
 }
 
 // This classifies conflicting values only. It does not extend the set

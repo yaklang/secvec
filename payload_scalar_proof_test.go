@@ -11,9 +11,26 @@ func TestFoldedScalarRoles(t *testing.T) {
 			t.Errorf("missing interrupted operation with %q", gap)
 		}
 	}
+	for _, tc := range []struct {
+		raw  string
+		want string
+	}{
+		{"αdmin＊（｜（ｕｉｄ＝＊））", ClassNoSQLiLDAPi},
+		{"𝐜𝐧＝＊）（ｕｉｄ＝＊", ClassNoSQLiLDAPi},
+		{"(ｏｂｊｅｃｔＣｌａｓｓ=*)", ClassNoSQLiLDAPi},
+		{"c\u0301m\u0301d\u0301 \u0301/\u0301c\u0301 \u0301w\u0301h\u0301o\u0301a\u0301m\u0301i\u0301", ClassCMDi},
+		{"a\u0301d\u0301m\u0301i\u0301n\u0301'\u0301-\u0301-\u0301", ClassSQLi},
+		{"αdmιn'--", ClassSQLi},
+		{"％２ｅ％２ｅ／％２ｅ％２ｅ／ｅｔｃ／ｐａｓｓｗｏｒｄ", ClassPathTraversal},
+	} {
+		if p := foldedScalarProof([]byte(tc.raw)); p.family != tc.want {
+			t.Errorf("foldedScalarProof(%q) = %+v, want %s", tc.raw, p, tc.want)
+		}
+	}
 	for _, input := range []string{
 		"看板：订单查询", "商品　１２３", "book\u200bmark;id", "Report \u00a0 27",
 		"ｉｄ", "Ｄｉｒ", "资料；ｐｗｄ", "12;\xffpwd", "5;ｐｗｄ report", "7;" + strings.Repeat(" ", maxNumericView) + "ｐｗｄ",
+		"(cn=*)", "café", "https://example.org/path",
 	} {
 		if p := foldedScalarProof([]byte(input)); p.family != "" {
 			t.Errorf("unbound folded proof %q: %v", input, p)
