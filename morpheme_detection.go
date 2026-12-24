@@ -19,7 +19,7 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 }
 
 type islandView struct {
-	transfer, hypothesis, operand, compact, columns, layout bool
+	transfer, hypothesis, operand, compact, columns, layout, pair bool
 }
 
 func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
@@ -45,6 +45,8 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 		w.ObserveEscapedFormValue()
 	} else if view.operand && !view.hypothesis {
 		w.ObserveEscapedOperand()
+	} else if view.pair && !view.hypothesis {
+		w.ObserveEscapedLinePair()
 	}
 	w.FeedChunk(raw)
 	if cfg.DeclaredOnly {
@@ -58,7 +60,7 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 // together, never operation or field evidence. This permits predicates
 // that straddle a physical document cut.
 type islandGate struct {
-	mapping, binding                                                                bool
+	mapping, binding, linePair                                                      bool
 	edge, comparison, numeric, wide, deep, fenced, structured, clause               bool
 	interruption, projection, invocation, qualified, filter, indexed                bool
 	sourceDocument, sequence, method, transfer, dispatch, members, message, escaped bool
@@ -68,6 +70,7 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 	g.transfer = g.transfer || transferShape(st)
 	g.mapping = g.mapping || mappingShape(st)
 	g.binding = g.binding || bindingShape(st)
+	g.linePair = g.linePair || linePairShape(st)
 	const edges = 1<<'\'' | 1<<'"' | 1<<')'
 	const cmp = 1<<'=' | 1<<'>' | 1<<'<'
 	mask := st.RawByteMask[0] | st.NormByteMask[0]
@@ -480,11 +483,12 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 	relay := gate.method && !gate.sourceDocument && !r.Review && len(s.raw) <= morpheme.MaxLayoutBytes
 	mapping := gate.mapping && !gate.sourceDocument && !r.Review
 	binding := gate.binding && !gate.sourceDocument && !r.Review
-	structure := (gate.members || gate.message || gate.escaped || mapping || binding || relay) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
+	linePair := gate.linePair && !gate.sourceDocument && !r.Review
+	structure := (gate.members || gate.message || gate.escaped || mapping || binding || relay || linePair) && !r.Alert && !r.Incomplete && r.Segments == 1 && s.ws.mathFoldCount == 0
 	if !structure && !gate.predicate() && !scalar && !manifest && !active && !labels && !transfer && !rows && setting == 0 && !header {
 		return
 	}
-	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (relay || mapping)})
+	w := s.ws.islands.readView(s.raw, morpheme.ModePayload, islandView{transfer: transfer, operand: structure && (gate.escaped || binding), columns: structure && mapping, layout: structure && (relay || mapping), pair: structure && linePair})
 	if w.Status.HasOverflow() {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
@@ -568,6 +572,9 @@ func (s *payloadStream) finishIslands(r *PayloadDetection, segments []SegmentSpa
 		}
 		if binding && !d.recover {
 			d = routeReference(w, nil)
+		}
+		if linePair && !d.recover {
+			d = splitReference(w)
 		}
 		if gate.message && !r.Review && !d.recover {
 			d = messageConflict(w)

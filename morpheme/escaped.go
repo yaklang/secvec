@@ -17,6 +17,7 @@ type EscapedOperand struct {
 // line only. The decoder uses the ordinary, strict percent production.
 type operandObserver struct {
 	decoder             derivedDecoder
+	pair                pairObserver
 	data                [MaxTransferToken]byte
 	start, end          uint32
 	n                   uint16
@@ -64,6 +65,10 @@ func (o *operandObserver) emit(ev runeEvent) {
 	if o.bad {
 		return
 	}
+	if o.pair.active {
+		o.emitLinePair(ev)
+		return
+	}
 	if !ev.validUTF8 || ev.r < ' ' || ev.r == 0x7f || ev.r == '%' && ev.transform&TransformURLPercent == 0 ||
 		ev.transform & ^(TransformURLPercent|TransformFormPlus|TransformUnicodeCompat) != 0 {
 		o.bad = true
@@ -88,6 +93,10 @@ func (w *Workspace) collectOperand(l *laneLexer, ev runeEvent) {
 			return
 		}
 	} else if l.view != ViewRaw {
+		return
+	}
+	if o.pair.active {
+		w.collectLinePair(l, ev)
 		return
 	}
 	if l.fieldID != 0 || !ev.validUTF8 || ev.r < ' ' || ev.r >= 0x7f ||
@@ -163,7 +172,7 @@ func (w *Workspace) EscapedFormValue() (EscapedOperand, bool) {
 // boundary and its owning grammar against the returned line terms.
 func (w *Workspace) EscapedSection() (LineRecord, EscapedOperand, bool) {
 	o := &w.operand
-	if !w.observeOperand || o.whole || !o.closed || o.bad || o.n == 0 || uint32(o.n) >= o.end-o.start ||
+	if !w.observeOperand || o.pair.active || o.whole || !o.closed || o.bad || o.n == 0 || uint32(o.n) >= o.end-o.start ||
 		o.decoder.applied&TransformURLPercent == 0 || w.cfg.DeclaredOnly && w.DerivedChanged() && !w.DeclaredTransportOnly() {
 		return LineRecord{}, EscapedOperand{}, false
 	}
@@ -191,7 +200,7 @@ type EscapedBinding struct {
 func (w *Workspace) CompleteEscapedBinding() (EscapedBinding, bool) {
 	o := &w.operand
 	if !w.observeOperand || !w.finished || w.Status.IsIncomplete() || w.Status&StatusInvalidEncoding != 0 ||
-		o.whole || o.bad || o.extraEqual || !o.closed || o.nested || o.start == 0 || o.n == 0 || o.end <= o.start || o.end != w.rawPos ||
+		o.pair.active || o.whole || o.bad || o.extraEqual || !o.closed || o.nested || o.start == 0 || o.n == 0 || o.end <= o.start || o.end != w.rawPos ||
 		uint32(o.n) >= o.end-o.start || o.decoder.applied != TransformURLPercent ||
 		w.curFieldID > 1 || w.curFieldID == 1 && w.lanes[0].sealedEnd != w.rawPos {
 		return EscapedBinding{}, false

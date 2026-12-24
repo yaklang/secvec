@@ -8,7 +8,7 @@ import (
 )
 
 // Keep structural labels separate from the learned classifier rows.
-var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling, ClassFileUpload, ClassOpenRedirect}
+var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling, ClassFileUpload, ClassOpenRedirect, ClassCRLF}
 
 func (a fieldIsland) family() string {
 	if int(a.label) > len(islandWeights) {
@@ -105,10 +105,31 @@ func literalPercentShape(t ragel.TrackTrimStats, mask uint64) bool {
 func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
 	c := &w.context
 	if (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
-		m.literal || m.benignSerialized || st.NullBytes != 0 || !st.ValidUTF8 {
+		m.literal || m.benignSerialized || !st.ValidUTF8 {
 		return
 	}
 	raw := w.frame.batch.rawSlices[index]
+	const pairPunctuation = 1<<':' | 1<<'-'
+	jsonRecord := f.loc == LocBody && m.container == httpJSON && m.layoutEscapes >= 2 && st.RawByteMask[0]&pairPunctuation == pairPunctuation && len(raw) <= 3*morpheme.MaxTransferToken
+	if st.NullBytes != 0 {
+		// Only the declared row reducer can account for a null inside a
+		// name. Never expose a shortened value to another production.
+		if !jsonRecord || x != nil || st.NullBytes != 1 || st.RawByteMask[0]&1 != 0 || m.residual || m.layers > 2 ||
+			c.evidence.Kind != 0 || w.budget.fold.original != nil || !wholeHTTPArgument(raw, f, m, st) {
+			return
+		}
+		value := w.embed.islands.readView(raw, morpheme.ModeJSON, islandView{pair: true})
+		if value.Status.HasOverflow() {
+			c.islandOverflow = true
+			return
+		}
+		if p := value.CompleteEscapedLinePair(); p != nil && p.InterruptedEnd > p.InterruptedStart {
+			if d := splitReference(value); d.recover {
+				w.keepRelation(index, f.loc, d)
+			}
+		}
+		return
+	}
 	if m.textPair {
 		w.observeTextReference(index, f, m, raw, st)
 		return
@@ -135,7 +156,8 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	service := v[DimPrimSSRFNetScheme] > 0 && !pattern && !m.markdown && c.evidence.Kind == 0 && !c.readHit &&
 		!m.fileContent && !m.filename && m.copies == 0 && len(raw) <= maxProofBytes &&
 		w.budget.fold.original == nil && declaredRecord(f, m, st) && !st.HasFences && st.HighBytes == 0
-	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate() && !gate.message && !gate.binding && !service) {
+	linePair := (gate.linePair || jsonRecord) && !m.markdown && !m.conflict && !pattern && m.layers <= 2 && c.evidence.Kind == 0 && w.budget.fold.original == nil
+	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate() && !gate.message && !gate.binding && !service && !linePair) {
 		return
 	}
 	// Short JSON escapes and format escapes may not activate the
@@ -172,7 +194,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	binding := gate.binding && !pattern && !compact && !m.markdown && !m.conflict && m.layers <= 2 && wireBase == 0 && c.evidence.Kind == 0
 	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
-	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service
+	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair
 	if layoutOnly && !layout {
 		return
 	}
@@ -185,7 +207,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
 		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
 	if x == nil {
-		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || relay || mapping})
+		x = w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || relay || mapping, pair: linePair})
 	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
@@ -292,6 +314,12 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	if !d.recover && gate.indexed && !seen && !m.conflict && m.layers <= 1 && wireBase == 0 && !hypothesis {
 		d = assignmentDecision(x)
+	}
+	if linePair && !d.recover && !seen && !hypothesis {
+		if a := splitReference(x); a.recover {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
 	}
 	if service && !d.recover && !hypothesis && !seen && d.family == "" {
 		if proof := w.families.serviceReference(x); proof.family != "" {
