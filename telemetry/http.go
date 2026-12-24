@@ -77,6 +77,8 @@ func family(v string) uint8 {
 		return 16
 	case sv.ClassJSONParser:
 		return 17
+	case sv.ClassFileUpload:
+		return 18
 	}
 	return 0
 }

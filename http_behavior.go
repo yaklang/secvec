@@ -57,7 +57,12 @@ const (
 	// It is observation-only.
 	HTTPBehaviorJSONParser
 
-	httpBehaviorMax = HTTPBehaviorJSONParser
+	// HTTPBehaviorFileUpload confirms a spoofed executable filename,
+	// server-side upload configuration hijack, or disguised file upload.
+	// It is observation-only.
+	HTTPBehaviorFileUpload
+
+	httpBehaviorMax = HTTPBehaviorFileUpload
 )
 
 // MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
@@ -103,7 +108,7 @@ func httpBehaviorTier(kind HTTPBehavior, basis HTTPBehaviorBasis) uint8 {
 		return 4
 	}
 	switch kind {
-	case HTTPBehaviorCallback, HTTPBehaviorJSONParser:
+	case HTTPBehaviorCallback, HTTPBehaviorJSONParser, HTTPBehaviorFileUpload:
 		return 1
 	case HTTPBehaviorSQL, HTTPBehaviorTemplateProbe, HTTPBehaviorTrustHeaderPoison, HTTPBehaviorPromptDirective:
 		return 2
@@ -314,6 +319,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		serFlags := ghostSer | cm.serialized
 		serState := mergeSerializationState(ghostSerState, cm.serialState)
 		threat := w.frame.batch.stats.tokenThreat(cm, f)
+		unrecordedScript := ok && threat && cm.family == ClassCodeWebShell && cm.behavior == 0
 		if ok && threat && cm.behavior != 0 && !(labels && cm.chain == "js_prototype_pollution") {
 			kind := HTTPBehavior(cm.behavior)
 			tier := httpBehaviorTier(kind, HTTPBasisUnknown)
@@ -346,6 +352,9 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			decThreat := w.frame.batch.stats.tokenThreat(cmDec, f)
 			if okDec && decThreat {
 				threat = true
+				if cmDec.family == ClassCodeWebShell && cmDec.behavior == 0 {
+					unrecordedScript = true
+				}
 			}
 			if okDec && decThreat && cmDec.behavior != 0 && !(labels && cmDec.chain == "js_prototype_pollution") {
 				kind := HTTPBehavior(cmDec.behavior)
@@ -387,7 +396,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			v[Dim2xSubDeserJavaJSON] >= 0.70 && isStructuredLogOrBuildJavaMention(rawSlice) {
 			meta.benignSerialized = true
 		}
-		if allowSSRF && !threat {
+		if allowSSRF && (!threat || unrecordedScript) {
 			w.captureObfuscation(index, sc, v)
 		}
 	}
@@ -441,9 +450,28 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			if beh == 0 && st.URLEncBytes != 0 && (f.loc == LocQuery || meta.container == httpForm) {
 				beh = encodedParameterProof(rawSlice).behavior()
 			}
+			if beh == 0 && (rawMask[0]|viewMask[0])&(1<<'.'|1<<':') != 0 {
+				if p := uploadFilenameProof(rawSlice, false); p.family != "" {
+					beh, tr = p.behavior(), ragel.TrackRaw
+				} else if st.URLEncBytes != 0 && len(rawSlice) <= 512 {
+					var ubuf [512]byte
+					if dec, ok := singlePercentDecodeKeepNul(rawSlice, f.loc == LocQuery || meta.container == httpForm, ubuf[:0]); ok {
+						if p := uploadFilenameProof(dec, false); p.family != "" {
+							beh, tr = p.behavior(), ragel.TrackDecoded
+						}
+					}
+				} else if hasNorm {
+					if p := uploadFilenameProof(normSlice, false); p.family != "" {
+						beh, tr = p.behavior(), ragel.TrackDecoded
+					}
+				}
+			}
 		} else {
 			if !hasNorm && meta.container != httpJSON && maskHas(rawMask, '/') &&
 				!sc.HasFlag(w.engine.flags.headerTransition) && scalarProduct(rawSlice) {
+				if p := uploadFilenameProof(rawSlice, false); p.family != "" {
+					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
+				}
 				return
 			}
 			beh, tr = w.completeArgument(*f, meta, sc, rawSlice, hasNorm)
@@ -488,6 +516,10 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorQueryOperator
 	case ClassPathTraversal:
 		return HTTPBehaviorSystemPath
+	case ClassCodeWebShell:
+		return HTTPBehaviorServerScript
+	case ClassFileUpload:
+		return HTTPBehaviorFileUpload
 	case ClassJSONParser:
 		return HTTPBehaviorJSONParser
 	}
@@ -514,6 +546,16 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		!m.literal && st.NullBytes == 0 && m.invalidEscapes == 0 && isFullFieldScan(raw, f, m, st) &&
 		commandRecord(raw) {
 		return HTTPBehaviorCommand, ragel.TrackRaw
+	}
+	if f.loc == LocBody && (m.container == httpOpaque || m.container == httpMultipart && m.fileContent && !m.pagePart) &&
+		m.semanticValue() && !m.filename && !m.literal && !m.benignSerialized &&
+		st.NullBytes == 0 && !st.HasFences && (m.invalidEscapes == 0 || st.URLEncBytes == 0) && isFullFieldScan(raw, f, m, st) {
+		if p := serverScriptProof(raw); p.family != "" {
+			return p.behavior(), ragel.TrackRaw
+		}
+		if p := uploadConfigProof(raw); p.family != "" {
+			return p.behavior(), ragel.TrackRaw
+		}
 	}
 	if len(raw) < 3 || !wholeScalarField(raw, f, m, st) {
 		return 0, 0
@@ -543,6 +585,19 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 	}
 	if m.invalidEscapes != 0 {
+		if textPart && st.URLEncBytes == 0 && !m.literal && st.NullBytes == 0 && !st.HasFences {
+			if p := serverScriptProof(raw); p.family != "" {
+				return p.behavior(), ragel.TrackRaw
+			}
+			if m.container == httpJSON && !w.legacyJSONStrings && maskHas(&st.RawByteMask, '\\') && len(raw) <= maxProofBytes {
+				var buf [maxProofBytes]byte
+				if b, ok := decodeJSONField(raw, buf[:0], false); ok {
+					if p := serverScriptProof(b); p.family != "" {
+						return p.behavior(), ragel.TrackDecoded
+					}
+				}
+			}
+		}
 		return 0, 0
 	}
 	if !m.literal && st.NullBytes == 0 && !st.HasFences {
@@ -563,6 +618,22 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		return HTTPBehaviorCommand, ragel.TrackDecoded
 	}
 	if st.NullBytes != 0 {
+		if !m.literal {
+			if p := uploadFilenameProof(raw, false); p.family != "" {
+				return p.behavior(), ragel.TrackDecoded
+			}
+			if m.container == httpJSON && maskHas(&st.RawByteMask, '\\') && len(raw) <= 2*maxProofBytes {
+				var jbuf [2 * maxProofBytes]byte
+				if dec, ok := decodeJSONKeepUploadEscapes(raw, jbuf[:0]); ok {
+					if p := uploadPartExcerptProof(dec); p.family != "" {
+						return p.behavior(), ragel.TrackDecoded
+					}
+					if p := requestRecordProof(dec); p.family != "" {
+						return p.behavior(), ragel.TrackDecoded
+					}
+				}
+			}
+		}
 		return 0, 0
 	}
 	if !m.literal && sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.interruptedClause) {

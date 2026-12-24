@@ -46,6 +46,8 @@ func (b HTTPBehavior) family() string {
 		return ClassCRLF
 	case HTTPBehaviorJSONParser:
 		return ClassJSONParser
+	case HTTPBehaviorFileUpload:
+		return ClassFileUpload
 	default:
 		// Callback addresses and domain-only anomalies do not establish an attack family alone.
 		return ""

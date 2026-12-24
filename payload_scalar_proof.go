@@ -123,6 +123,20 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) >= 10 && len(b) <= 256 && ((b[0] == '_' && m[0]&(1<<'?') != 0) || (b[0] == '*' && m[0]&(1<<'$') != 0) || ((b[0]|32) == 'e' && m[0]&(1<<' ') != 0)) {
 		return true
 	}
+	if len(b) >= 4 && len(b) <= 512 && m[0]&(1<<'\n'|1<<'\r') == 0 &&
+		(m[0]&(1<<'.'|1<<':') != 0 || m[3] != 0) &&
+		(m[0]&(1<<' '|1<<'\t') == 0 || b[len(b)-1] == ' ' || b[len(b)-1] == '\t' || b[len(b)-1] == '.') {
+		return true
+	}
+	if len(b) >= 12 && len(b) <= maxProofBytes && m[0]&(1<<' '|1<<'\t') != 0 && m[0]&(1<<'/'|1<<'+'|1<<':'|1<<'=') != 0 {
+		switch asciiLowerLUT[b[0]] {
+		case 'a', 's', 'f', 'o', 'p', 'r', 'c', '.':
+			return true
+		}
+	}
+	if len(b) >= 6 && len(b) <= maxProofBytes && m[1]&(1<<(0x60&63)) != 0 && m[0]&(1<<'$'|1<<'#') != 0 {
+		return true
+	}
 	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) {
 		return false
 	}
@@ -199,6 +213,14 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 	} else if st.RawByteMask[0]&(1<<'%'|1<<'$') != 0 || st.HighBytes != 0 {
 		if cp := encodedCRLFScalarProof(raw, nil, false); cp.family != "" {
 			return cp, ragel.TrackDecoded
+		}
+	}
+	if st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
+		var ubuf [3 * maxProofBytes]byte
+		if dec, ok := singlePercentDecodeKeepNul(raw, form, ubuf[:0]); ok && len(dec) <= maxProofBytes {
+			if p := proveScalar(dec); p.family != "" {
+				return p, ragel.TrackDecoded
+			}
 		}
 	}
 	return scalarProof{}, ragel.TrackRaw
@@ -324,15 +346,39 @@ func proveScalar(b []byte) scalarProof {
 	if commandRecord(b) {
 		return scalarProof{ClassCMDi, "embedded_command"}
 	}
+	orig := b
 	b = trimScalar(b)
 	if p := jsonLargeStructuralProof(b); p.family != "" {
 		return p
 	}
-	if len(b) >= 4 && len(b) <= 512 && directoryTransition(b) {
-		return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
+	if len(orig) >= 4 && len(orig) <= 512 {
+		if p := uploadFilenameProof(orig, false); p.family != "" {
+			return p
+		}
+	}
+	if len(b) >= 4 && len(b) <= 512 {
+		if len(b) != len(orig) {
+			if p := uploadFilenameProof(b, false); p.family != "" {
+				return p
+			}
+		}
+		if directoryTransition(b) {
+			return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
+		}
+	}
+	if len(b) >= 6 && len(b) <= maxProofBytes {
+		if p := serverScriptProof(b); p.family != "" {
+			return p
+		}
 	}
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
+	}
+	if p := uploadConfigProof(b); p.family != "" {
+		return p
+	}
+	if p := uploadPartExcerptProof(b); p.family != "" {
+		return p
 	}
 	if nativeProgramPath(b) && completeLaunchBytes(b) {
 		return scalarProof{ClassCMDi, "shell_command"}
@@ -371,6 +417,28 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 			r.Source, r.Risk = PayloadFromBehavior, 1
 			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: "scheme_boundary", Decoded: true}
 			return true
+		}
+		if p := uploadFilenameProof(s.raw, false); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: st.RawByteMask[0]&1 == 0}
+			return true
+		}
+		if st.RawByteMask[0]&1 == 0 {
+			if st.RawByteMask[0]&(1<<'\n') != 0 {
+				if p := requestRecordProof(s.raw); p.family != "" {
+					r.Alert, r.Review, r.Family = true, false, p.family
+					r.Source, r.Risk = PayloadFromBehavior, 1
+					r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteStart: p.start, ByteEnd: p.end, DominantChain: p.chain, Decoded: p.decoded}
+					return true
+				}
+			}
+			if p := uploadPartExcerptProof(s.raw); p.family != "" {
+				r.Alert, r.Review, r.Family = true, false, p.family
+				r.Source, r.Risk = PayloadFromBehavior, 1
+				r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
+				return true
+			}
 		}
 		return false
 	}

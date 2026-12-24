@@ -5,8 +5,9 @@ package secvec
 // before decoding values. Never pass the excerpt back to a detector or
 // use it to establish anything about the *outer* request's framing.
 type requestRecord struct {
-	target, body, media []byte
-	targetAt            int
+	target, body, media, contentType []byte
+	targetAt                         int
+	chunked                          bool
 }
 
 func recordMethod(raw []byte) bool {
@@ -17,8 +18,72 @@ func recordMethod(raw []byte) bool {
 	return i >= 3 && isStandardHTTPMethodOverride(raw[:i])
 }
 
+func readHTTP2RequestRecord(raw []byte) (r requestRecord, ok bool) {
+	if len(raw) < 24 || len(raw) > 2*maxProofBytes || !sliceHasPrefixASCII(raw, ":method:") {
+		return
+	}
+	rest := raw
+	var methodOK, hostOK bool
+	for j := 0; j < 24 && len(rest) > 0; j++ {
+		var line []byte
+		var found bool
+		line, rest, found = takeOperand(rest, '\n')
+		if len(line) > 0 && line[len(line)-1] == '\r' {
+			line = line[:len(line)-1]
+		}
+		if len(line) == 0 {
+			r.body = rest
+			return r, methodOK && len(r.target) >= 1
+		}
+		if line[0] == ':' {
+			key, val, colon := takeOperand(line[1:], ':')
+			if !colon {
+				return
+			}
+			val = trimScalar(val)
+			switch {
+			case eqFoldASCII(key, "method"):
+				methodOK = isStandardHTTPMethodOverride(val)
+			case eqFoldASCII(key, "path"):
+				if len(val) == 0 || val[0] != '/' {
+					return
+				}
+				r.target = val
+				r.targetAt = len(raw) - len(rest) - len(line) + (len(line) - len(val))
+			case eqFoldASCII(key, "authority"):
+				hostOK = navigationHost(val)
+			}
+		} else {
+			key, value, colon := takeOperand(line, ':')
+			if !colon || len(key) == 0 || len(key) > 80 {
+				return
+			}
+			switch {
+			case eqFoldASCII(key, "host"):
+				hostOK = hostOK || navigationHost(trimScalar(value))
+			case eqFoldASCII(key, "content-type"):
+				r.contentType = trimScalar(value)
+				media, _, _ := takeOperand(value, ';')
+				r.media = trimScalar(media)
+			case eqFoldASCII(key, "transfer-encoding"):
+				if hasToken(value, "chunked") {
+					r.chunked = true
+				}
+			}
+		}
+		if !found {
+			break
+		}
+	}
+	_ = hostOK
+	return r, methodOK && len(r.target) >= 1 && len(rest) == 0
+}
+
 func readRequestRecord(raw []byte) (r requestRecord, ok bool) {
-	if len(raw) > maxProofBytes || !recordMethod(raw) {
+	if !recordMethod(raw) {
+		return readHTTP2RequestRecord(raw)
+	}
+	if len(raw) > maxProofBytes && (!hasToken(raw, "multipart/form-data") || len(raw) > 2*maxProofBytes) {
 		return
 	}
 	line, rest, found := takeOperand(raw, '\n')
@@ -70,8 +135,13 @@ func readRequestRecord(raw []byte) (r requestRecord, ok bool) {
 			if r.media != nil {
 				return
 			}
+			r.contentType = trimScalar(value)
 			media, _, _ := takeOperand(value, ';')
 			r.media = trimScalar(media)
+		case eqFoldASCII(key, "transfer-encoding"):
+			if hasToken(value, "chunked") {
+				r.chunked = true
+			}
 		}
 		if !found {
 			break
@@ -124,9 +194,44 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 			if jp := jsonParserDifferential(raw[start:], true); jp.family != "" {
 				return recordMatch{jp, off, len(raw), false}
 			}
+		case r.chunked && hasToken(r.body, "filename="):
+			return recordMatch{scalarProof{ClassFileUpload, "chunked_multipart_upload"}, off, len(raw), false}
+		case eqFoldASCII(r.media, "multipart/form-data"):
+			if p := inspectMultipartRecordBody(r.body); p.family != "" {
+				return recordMatch{p, off, len(raw), false}
+			}
+		default:
+			if p := serverScriptProof(r.body); p.family != "" {
+				return recordMatch{p, off, len(raw), false}
+			}
+			if p := uploadConfigProof(r.body); p.family != "" {
+				return recordMatch{p, off, len(raw), false}
+			}
 		}
 	}
 	return
+}
+
+func inspectMultipartRecordBody(body []byte) scalarProof {
+	rem := body
+	for parts := 0; len(rem) > 0 && parts < 16; parts++ {
+		idx := seekToken(rem, "\n--")
+		var chunk []byte
+		if idx >= 0 {
+			chunk, rem = rem[:idx], rem[idx+3:]
+		} else {
+			chunk, rem = rem, nil
+		}
+		if hasToken(chunk, "content-disposition:") || hasToken(chunk, "filename=") {
+			if p := inspectEmbeddedPartSnippet(chunk); p.family != "" {
+				return p
+			}
+		}
+	}
+	if p := serverScriptProof(body); p.family != "" {
+		return p
+	}
+	return uploadConfigProof(body)
 }
 
 // A quoted JSON value owns one JSON escape layer, never a form layer.
@@ -154,6 +259,11 @@ func recordJSONValue(raw []byte, start int) (out recordMatch) {
 	if out.family == "" {
 		if cp := encodedCRLFScalarProof(raw, b, true); cp.family != "" {
 			out.scalarProof, changed = cp, true
+		}
+	}
+	if out.family == "" {
+		if p := proveScalar(b); p.family != "" {
+			out.scalarProof = p
 		}
 	}
 	if out.family == "" {
@@ -187,6 +297,9 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	if !ok || len(b) > maxNumericView {
 		if nulDirectoryRecordArg(raw) {
 			return scalarProof{ClassNoSQLiLDAPi, "directory_nul_filter"}, true
+		}
+		if p := uploadFilenameProof(raw, false); p.family != "" {
+			return p, true
 		}
 		return scalarProof{}, false
 	}

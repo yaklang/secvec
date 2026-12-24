@@ -369,7 +369,8 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 	if p := w.budget.members; p.proof.family != "" && w.context.screen && w.context.evidence.Kind == 0 &&
 		!w.context.telemetry.active && !w.context.securityReport.active && uint(p.slot) < uint(len(w.views.fields)) {
 		m := &w.views.fields[p.slot]
-		if (m.container == httpJSON && m.semanticValue() && m.invalidEscapes == 0) || p.proof.family == ClassJSONParser {
+		if (m.container == httpJSON && m.semanticValue() && m.invalidEscapes == 0) ||
+			p.proof.family == ClassJSONParser || p.proof.family == ClassFileUpload || p.proof.family == ClassCodeWebShell {
 			tr := ragel.TrackRaw
 			if p.decoded {
 				tr = ragel.TrackDecoded
