@@ -20,6 +20,7 @@ func (o *islandObserver) readField(raw []byte, mode morpheme.InputMode, transfer
 
 type islandView struct {
 	transfer, hypothesis, operand, compact, columns, layout, pair bool
+	singleView                                                    bool
 }
 
 func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view islandView) *morpheme.Workspace {
@@ -31,6 +32,9 @@ func (o *islandObserver) readView(raw []byte, mode morpheme.InputMode, view isla
 	cfg.Mode = mode
 	cfg.HypothesisDecode = view.hypothesis
 	cfg.DeclaredOnly = mode != morpheme.ModePayload
+	if view.singleView && cfg.DeclaredOnly && !view.hypothesis && len(raw) <= int(cfg.Budget.MaxDecodeBytes) {
+		cfg.EnableDerivedView = false
+	}
 	w.Reset(cfg)
 	if view.layout && !view.hypothesis {
 		w.ObserveLayout()

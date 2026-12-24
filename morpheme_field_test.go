@@ -7,12 +7,41 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/morpheme"
 )
+
+func TestMorphemeHTTPDeclaredSingleView(t *testing.T) {
+	var normal, single islandObserver
+	limit := int(morpheme.DefaultBudget().MaxDecodeBytes)
+	for _, s := range []string{
+		"tea & coffee 25% off",
+		"items%20%26%20prices & (price + 1) = 2",
+		"%26" + strings.Repeat("a", limit-3),
+		"%26" + strings.Repeat("a", limit-2),
+	} {
+		for _, hypothesis := range []bool{false, true} {
+			view := islandView{hypothesis: hypothesis}
+			a := normal.readView([]byte(s), morpheme.ModeJSON, view)
+			view.singleView = true
+			b := single.readView([]byte(s), morpheme.ModeJSON, view)
+			if a.Status != b.Status || a.DerivedChanged() != b.DerivedChanged() ||
+				!slices.Equal(a.EffectiveAtomsForCheck(), b.EffectiveAtomsForCheck()) ||
+				!slices.Equal(a.EffectiveIslands(), b.EffectiveIslands()) ||
+				!slices.Equal(a.PrimaryBoundaries(), b.PrimaryBoundaries()) ||
+				a.ProjectVector() != b.ProjectVector() {
+				t.Fatalf("declared view mismatch for %d bytes, hypothesis=%t", len(s), hypothesis)
+			}
+			if !hypothesis && len(s) > limit && !b.Status.HasOverflow() {
+				t.Fatal("a long JSON field bypassed the derived-byte limit")
+			}
+		}
+	}
+}
 
 func islandRequest(t *testing.T, mode, value string) ([]byte, []byte) {
 	t.Helper()

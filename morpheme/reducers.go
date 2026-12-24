@@ -1108,10 +1108,10 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 		avail := d - (floorIdx + 1)
 		// Unary prefix reduction: [OpNot / unary -] [Operand]
 		if avail >= 2 && sr.stack[d-1].itemKind == stkOperand && sr.stack[d-2].itemKind == stkOperator {
-			opNode := sr.stack[d-2]
+			opNode := &sr.stack[d-2]
 			hasLeftOperand := (avail >= 3 && sr.stack[d-3].itemKind == stkOperand)
 			if !hasLeftOperand && (opNode.op == OpNot || opNode.op == OpSub || opNode.op == OpAdd) && opNode.prec >= minPrec {
-				rhs := sr.stack[d-1]
+				rhs := &sr.stack[d-1]
 				resVal := rhs.val
 				compKind := CompArithmeticExpr
 				if opNode.op == OpNot {
@@ -1144,15 +1144,15 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 			if opNode.op == OpAssign && opNode.member && opNode.prec >= minPrec {
 				key := exprStackNode{itemKind: stkOperand, roles: RoleIdentifier, val: opNode.val,
 					rawStart: opNode.keyStart, rawEnd: opNode.rawStart, fieldID: opNode.fieldID, scopeID: opNode.scopeID}
-				rhs := sr.stack[d-1]
+				rhs := &sr.stack[d-1]
 				sr.depth -= 2
-				w.applyBinaryReduction(laneIdx, key, opNode, rhs, notifyObservers)
+				w.applyBinaryReduction(laneIdx, &key, opNode, rhs, notifyObservers)
 				continue
 			}
 
 			// Isolated right-hand predicate with missing LHS (e.g. `OR 1=1` reduced after `1=1` completes!)
 			if !hasLeftOperand && opNode.roles&RoleLogicalOp != 0 && opNode.prec >= minPrec {
-				rhs := sr.stack[d-1]
+				rhs := &sr.stack[d-1]
 				truth := foldLogical(TruthUnknown, opNode.op, rhs.val.Truth)
 				sr.depth -= 2
 				flags := CompositeFlags(CompFlagLeftExternalOpen)
@@ -1198,7 +1198,7 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 		if avail < 3 {
 			break
 		}
-		lhs, opNode, rhs := sr.stack[d-3], sr.stack[d-2], sr.stack[d-1]
+		lhs, opNode, rhs := &sr.stack[d-3], &sr.stack[d-2], &sr.stack[d-1]
 		if lhs.itemKind != stkOperand || opNode.itemKind != stkOperator || rhs.itemKind != stkOperand {
 			break
 		}
@@ -1211,7 +1211,9 @@ func (w *Workspace) reduceStackAbove(laneIdx int, floorIdx int, minPrec uint8, n
 	}
 }
 
-func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs exprStackNode, notifyObservers bool) {
+// The popped nodes stay readable until the final push. Materialize
+// the result before that push reuses the first free stack slot.
+func (w *Workspace) applyBinaryReduction(laneIdx int, lhs, opNode, rhs *exprStackNode, notifyObservers bool) {
 	ln := &w.lanes[laneIdx]
 	view := ln.lexer.view
 

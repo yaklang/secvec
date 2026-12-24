@@ -417,6 +417,32 @@ func (w *Workspace) extendIdentifiers(b []byte) int {
 	return i
 }
 
+// DeclaredFieldOverflows checks only the default limits on an isolated
+// field, without retaining an analysis for the caller. It uses the same
+// stack, transform, EOF and hard field boundary as a full declared scan.
+// Route B omits the independent language counters of Hybrid BC.
+func (w *Workspace) DeclaredFieldOverflows(field []byte, mode InputMode) bool {
+	cfg := DefaultConfig()
+	cfg.Mode, cfg.DeclaredOnly, cfg.Route = mode, true, RouteShiftReduceB
+	w.Reset(cfg)
+	// A complete leading transport escape changes the effective lane
+	// before any expression can form on the wire. Subsequent raw atoms
+	// do not enter the reducer. Even one atom per byte is well below
+	// the default lexical ceiling on a short field.
+	if (mode == ModeQuery || mode == ModeForm) && len(field) >= 3 && len(field) <= 4096 &&
+		field[0] == '%' && field[1] >= '2' && field[1] <= '7' && hexVal(field[2]) >= 0 {
+		w.derivedForked = true
+		w.lanes[0].active = false
+		w.resetLane(1, w.derivedView, 0, true)
+	}
+	w.FeedChunk(field)
+	w.InsertTransportBoundary()
+	w.Finish()
+	over := w.Status.HasOverflow()
+	w.Reset(DefaultConfig())
+	return over
+}
+
 // FeedChunk scans the next physical byte chunk of the input in single-pass streaming order.
 // Arbitrary chunk splits (including 1-byte chunks) yield bit-identical morphemes and vectors.
 func (w *Workspace) FeedChunk(chunk []byte) {
@@ -434,7 +460,8 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 	}
 
 	maxB := w.cfg.Budget.MaxInputBytes
-	batch := !w.observeColumns && !w.observeLayout && !w.observeOperand && !w.transfer
+	wire := w.lanes[0].active
+	batch := wire && !w.observeColumns && !w.observeLayout && !w.observeOperand && !w.transfer
 
 	for i := 0; i < len(chunk); i++ {
 		if maxB > 0 && w.rawPos >= maxB {
@@ -458,17 +485,24 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 			w.forkDerivedLaneFromRaw()
 		}
 
-		// 1. Primary Raw Lane (fast ASCII direct dispatch; multi-byte via utf8StreamState)
-		if b < 0x80 && w.rawUTF8.bufLen == 0 {
-			w.Ledger.RunesDecoded++
-			w.feedInput(&w.lanes[0].lexer, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
-		} else {
-			w.rawUTF8.feedByte(b, pos, func(ev runeEvent) {
+		if wire {
+			// 1. Primary Raw Lane (fast ASCII direct dispatch; multi-byte via utf8StreamState)
+			if b < 0x80 && w.rawUTF8.bufLen == 0 {
 				w.Ledger.RunesDecoded++
-				w.feedInput(&w.lanes[0].lexer, ev)
-			})
-		}
+				ev := runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}
+				if batch && b >= ' ' {
+					w.feedLaneRune(&w.lanes[0].lexer, ev)
+				} else {
+					w.feedInput(&w.lanes[0].lexer, ev)
+				}
+			} else {
+				w.rawUTF8.feedByte(b, pos, func(ev runeEvent) {
+					w.Ledger.RunesDecoded++
+					w.feedInput(&w.lanes[0].lexer, ev)
+				})
+			}
 
+		}
 		// 2. Simultaneous Incremental Derived View Lane (active only once forked!)
 		if w.lanes[1].active {
 			d := &w.derived
@@ -476,7 +510,12 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 				(d.drv.maxBytes == 0 || d.drv.outBytes < d.drv.maxBytes) {
 				d.drv.outBytes++
 				w.Ledger.DerivedBytesDecoded++
-				w.feedInput(&w.lanes[1].lexer, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+				ev := runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}
+				if batch {
+					w.feedLaneRune(&w.lanes[1].lexer, ev)
+				} else {
+					w.feedInput(&w.lanes[1].lexer, ev)
+				}
 			} else {
 				d.feedByte(b, pos, func(ev runeEvent) {
 					w.Ledger.DerivedBytesDecoded++
