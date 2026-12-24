@@ -544,6 +544,20 @@ func hasLocalExplanation(fields []httpFieldMeta) bool {
 }
 
 func (w *HTTPRegionWorkspace) recordFieldProof(index int, loc ParamLocation, beh HTTPBehavior, tr ragel.TrackKind) {
+	// A field hint can contribute an alert but cannot displace an
+	// independently verified behavior or a localized structure.
+	switch beh {
+	case HTTPBehaviorServerScript, HTTPBehaviorSystemPath:
+		if loc != LocQuery && loc != LocBody {
+			break
+		}
+		fallthrough
+	case HTTPBehaviorEmbeddedSmuggling, HTTPBehaviorJSONParser, HTTPBehaviorFileUpload, HTTPBehaviorHPP:
+		if w.context.fieldHint.Kind == 0 || httpBehaviorTier(beh, HTTPBasisUnknown) > httpBehaviorTier(w.context.fieldHint.Kind, HTTPBasisUnknown) {
+			w.context.fieldHint = HTTPBehaviorEvidence{Kind: beh, Track: tr, Index: index, Location: loc}
+		}
+		return
+	}
 	tier := httpBehaviorTier(beh, HTTPBasisUnknown)
 	if tier > w.context.evidenceTier {
 		w.context.evidence = HTTPBehaviorEvidence{Kind: beh, Track: tr, Index: index, Location: loc}
@@ -1143,7 +1157,7 @@ func escapedJSONProofDecoded(raw, b []byte, bMask *[4]uint64) scalarProof {
 	if role := assembledProgram(trimScalar(b)); role != "" {
 		return scalarProof{ClassCMDi, role}
 	}
-	if bMask[0]&(1<<'\n'|1<<'\r') != 0 && headerTransition(b) {
+	if (bMask[0]&(1<<'\n'|1<<'\r') != 0 || bMask[2]|bMask[3] != 0) && headerTransition(b) {
 		return scalarProof{ClassCRLF, "scalar_header_transition"}
 	}
 	if cp := encodedCRLFScalarProof(raw, b, true); cp.family != "" {
