@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/yaklang/minirehs/ragel"
 	"github.com/yaklang/secvec/morpheme"
 )
 
@@ -52,5 +53,45 @@ func TestMorphemeMemberPayloadResult(t *testing.T) {
 	if err != nil || !r.Alert || r.Review || !r.Coverage.Complete || r.Family != ClassProtoPollution || r.Uncertainty&RequiresFieldContext == 0 ||
 		!r.Evidence.Localized || !r.Evidence.Decoded || r.Evidence.Start != 0 || r.Evidence.End != len(v) {
 		t.Fatalf("lost contextual assignment: %+v %v", r, err)
+	}
+}
+
+func TestMemberWriteAdmissionScope(t *testing.T) {
+	var st ragel.StreamStats
+	st.RawByteMask[0] = 1<<'.' | 1<<'='
+	st.BytesTotal = 35
+	admits := func() bool { var g islandGate; g.observe(&st); return g.memberWrite }
+	if !admits() {
+		t.Fatal("lost compact assignment")
+	}
+	st.RawByteMask[0] |= 1<<'\n' | 1<<':' | 1<<'"'
+	st.Spaces = 1
+	if admits() {
+		t.Fatal("admitted multiline source")
+	}
+	st.RawTrim.FirstByte, st.RawTrim.LastByte = '{', '}'
+	if admits() {
+		t.Fatal("admitted a field containing assignments as a scalar object")
+	}
+	st.RawByteMask[0] &^= 1 << '='
+	if !admits() {
+		t.Fatal("lost a single object containing layout")
+	}
+	st.RawByteMask[0] |= 1 << ','
+	if admits() {
+		t.Fatal("admitted multiple branches")
+	}
+	st.RawByteMask[0], st.Spaces = 1<<'.', 0
+	st.NormByteMask[0], st.HasDecoded = 1<<'=', true
+	if admits() {
+		t.Fatal("borrowed delimiters from other view")
+	}
+	st.NormByteMask[0] |= 1 << '.'
+	if !admits() {
+		t.Fatal("lost intact transformed view")
+	}
+	st.HasFences = true
+	if admits() {
+		t.Fatal("admitted fenced document")
 	}
 }

@@ -1,6 +1,9 @@
 package secvec
 
-import "github.com/yaklang/secvec/morpheme"
+import (
+	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/morpheme"
+)
 
 // A name has no authority by itself. The receiver and target must
 // occur consecutively in one complete write. Keep exact case and
@@ -26,4 +29,21 @@ func memberWriteDecision(w *morpheme.Workspace) islandDecision {
 	}
 	return islandDecision{family: ClassProtoPollution, start: hit.RawStart, end: hit.RawEnd,
 		decoded: hit.Transform != 0, structural: true, contextual: true, recover: true}
+}
+
+// Admit a single view only. Compact assignments cannot include layout.
+// A one-branch object may include layout but must have no sibling.
+// A width fold can hide even the delimiters on the original track.
+func memberPathTrack(t ragel.TrackTrimStats, mask [4]uint64, spaces int, wide, transformed bool) bool {
+	const member = 1<<':' | 1<<'"'
+	if t.FirstByte == '{' && t.LastByte == '}' && mask[0]&member == member && mask[0]&(1<<','|1<<'=') == 0 {
+		return true
+	}
+	if spaces != 0 || mask[0]&(1<<'\r'|1<<'\n'|1<<'\t') != 0 {
+		return false
+	}
+	const brackets = 1<<('['-64) | 1<<(']'-64)
+	const widthLead = 1 << (0xef & 63) // UTF-8 lead for fullwidth punctuation
+	return mask[0]&(1<<'=') != 0 && (mask[0]&(1<<'.') != 0 || mask[1]&brackets == brackets || wide) ||
+		wide && (transformed || mask[3]&widthLead != 0)
 }

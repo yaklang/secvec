@@ -116,18 +116,9 @@ func (g *islandGate) observe(st *ragel.StreamStats) {
 		st.Digits+st.NormDigits > 0 && st.Alphas+st.NormAlphas > 0
 	g.wide = g.wide || st.HighBytes+st.NormHighBytes > 0
 	const brackets = 1<<('['-64) | 1<<(']'-64)
-	// The retained path must still establish ownership and a scalar.
-	// A one-to-one width fold can hide every delimiter on the raw track.
-	const braces = 1<<('{'-64) | 1<<('}'-64)
-	// The UTF-8 lead for fullwidth punctuation can be present before
-	// any ASCII punctuation is visible. This bit only admits the field.
-	const widthLead = 1 << (0xef & 63)
-	widthForm := g.wide && (st.EvasionUnicodeHits > 0 || st.Spaces+st.NormSpaces == 0 &&
-		(st.NormHighBytes > 0 || st.RawByteMask[3]&widthLead != 0))
 	g.memberWrite = g.memberWrite || st.BytesTotal <= maxProofBytes && !st.HasFences &&
-		(mask&(1<<'=') != 0 && (mask&(1<<'.') != 0 || hi&brackets == brackets || g.wide) ||
-			hi&braces == braces && mask&(1<<':'|1<<'"') == 1<<':'|1<<'"' ||
-			widthForm)
+		(memberPathTrack(st.RawTrim, st.RawByteMask, st.Spaces, st.HighBytes > 0, st.EvasionUnicodeHits > 0) ||
+			st.HasDecoded && memberPathTrack(st.NormTrim, st.NormByteMask, st.NormSpaces, st.NormHighBytes > 0, st.NormHighBytes > 0))
 	const assignments = 1<<'&' | 1<<'='
 	// Flat assignments already pass through the dispatch gate. An
 	// embedded multivalue record still needs a separate role proof.
