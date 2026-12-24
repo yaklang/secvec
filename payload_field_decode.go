@@ -108,7 +108,8 @@ func decodeJSONField(raw []byte, dst []byte, benign bool) ([]byte, bool) {
 			// field grammar may bind them to a new token. They remain
 			// ineligible for data-only or template exemptions.
 			line := cp == '\r' || cp == '\n' || cp == '\b' || cp == '\f' || cp == 0x85 || cp == 0x2028 || cp == 0x2029
-			if !isSafeJSONUnicodeCodepoint(cp) && (benign || !line && (cp < 0x20 || cp > 0x7e)) {
+			format := cp == 0x00ad || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0x202a && cp <= 0x202e) || (cp >= 0x2060 && cp <= 0x2069)
+			if !isSafeJSONUnicodeCodepoint(cp) && (benign || !line && !format && (cp < 0x20 || cp > 0x7e)) {
 				return nil, false
 			}
 			dst = utf8.AppendRune(dst, rune(cp))

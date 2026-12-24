@@ -171,6 +171,9 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	var decoded [3 * maxNumericView]byte
 	b, ok := singlePercentDecodeUTF8(raw, true, decoded[:0])
 	if !ok || len(b) > maxNumericView {
+		if nulDirectoryRecordArg(raw) {
+			return scalarProof{ClassNoSQLiLDAPi, "directory_nul_filter"}, true
+		}
 		return scalarProof{}, false
 	}
 	changed := len(raw) != len(b) || findByte(raw, '+') >= 0
@@ -202,10 +205,68 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	if p := proveScalar(b); p.family != "" {
 		return p, changed
 	}
+	if p := destinationProof(b, navigationDestination, nil); p.family != "" {
+		return p, changed
+	}
+	if p := concealedEndpoint(b); p.family != "" {
+		return p, true
+	}
 	if len(b) >= 8 && b[0] == '<' && inlineBrowserAction(b) {
 		return scalarProof{ClassXSS, "active_markup_region"}, changed
 	}
 	return scalarProof{}, false
+}
+
+// nulDirectoryRecordArg recognizes %00-injected LDAP wildcard filters
+// (e.g. admin%00(cn=*) or (uid=%00*)) inside embedded request records.
+func nulDirectoryRecordArg(raw []byte) bool {
+	if len(raw) < 9 || len(raw) > 256 {
+		return false
+	}
+	var clean [256]byte
+	n := 0
+	sawNul := false
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == '%' && i+2 < len(raw) && isHexChar(raw[i+1]) && isHexChar(raw[i+2]) {
+			v := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
+			i += 2
+			if v == 0 {
+				sawNul = true
+				continue
+			}
+			if v < 0x20 || v >= 0x7f {
+				return false
+			}
+			clean[n] = v
+			n++
+			continue
+		}
+		if raw[i] == 0 {
+			sawNul = true
+			continue
+		}
+		if raw[i] < 0x20 || raw[i] >= 0x7f {
+			return false
+		}
+		clean[n] = raw[i]
+		n++
+	}
+	if !sawNul || findByte(clean[:n], '*') < 0 {
+		return false
+	}
+	c := clean[:n]
+	if directoryEscapedFilter(c, true) {
+		return true
+	}
+	if i := findByte(c, '('); i > 0 {
+		for _, ch := range c[:i] {
+			if !sqlNameByte(ch) && ch != '-' && ch != '.' {
+				return false
+			}
+		}
+		return directoryEscapedFilter(c[i:], true)
+	}
+	return false
 }
 
 func recordPredicate(b []byte, changed bool) (scalarProof, bool) {

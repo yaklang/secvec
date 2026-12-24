@@ -155,8 +155,32 @@ func concealedEndpoint(raw []byte) scalarProof {
 	} else {
 		n = foldScalarSyntax(raw, &dst, false)
 	}
-	if n > 0 && internalEndpoint(dst[:n], fetchDestination) {
-		return scalarProof{ClassSSRF, "obscured_endpoint"}
+	if n > 0 {
+		out := dst[:n]
+		if internalEndpoint(out, fetchDestination) {
+			return scalarProof{ClassSSRF, "obscured_endpoint"}
+		}
+		if n > 11 && sliceHasPrefixASCII(out, "javascript:") && !sliceHasPrefixASCII(raw, "javascript:") && browserActionCall(out[11:]) {
+			return scalarProof{ClassXSS, "script_destination"}
+		}
+		if r, ok := readNavigation(out, navigationDestination); ok {
+			headLen := n - len(r.tail)
+			if headLen > 0 && !equalRawPrefix(raw, out[:headLen]) {
+				return scalarProof{ClassOpenRedirect, "scheme_boundary"}
+			}
+		}
 	}
 	return scalarProof{}
+}
+
+func equalRawPrefix(raw, prefix []byte) bool {
+	if len(raw) < len(prefix) {
+		return false
+	}
+	for i := 0; i < len(prefix); i++ {
+		if raw[i] != prefix[i] {
+			return false
+		}
+	}
+	return true
 }

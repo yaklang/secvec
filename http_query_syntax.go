@@ -10,12 +10,14 @@ import "github.com/yaklang/minirehs/ragel"
 func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) bool {
 	st := &sc.Stats
 	const syntax = 1<<'(' | 1<<')' | 1<<'='
-	object := (st.RawByteMask[0]|st.NormByteMask[0])&(1<<'$'|1<<':') == 1<<'$'|1<<':'
-	if !object && (st.RawByteMask[0]|st.NormByteMask[0])&syntax != syntax && st.HighBytes == 0 {
+	mask0 := st.RawByteMask[0] | st.NormByteMask[0]
+	object := mask0&(1<<'$'|1<<':') == 1<<'$'|1<<':'
+	ldapEsc := st.Backslashes != 0 && mask0&(1<<'*'|1<<'=') != 0 || mask0&((1<<')')|(1<<'*')|(1<<'=')) == (1<<')')|(1<<'*')|(1<<'=')
+	if !object && !ldapEsc && mask0&syntax != syntax && st.HighBytes == 0 {
 		return false
 	}
 	raw := w.frame.batch.rawSlices[index]
-	if len(raw) < 7 || len(raw) > 3072 || m.literal || !wholeHTTPArgument(raw, f, m, st) || st.NullBytes != 0 || st.NestedLayers > 1 || st.BidiMarkHits != 0 {
+	if len(raw) < 4 || len(raw) > 3072 || m.literal || !wholeHTTPArgument(raw, f, m, st) || st.NullBytes != 0 || st.NestedLayers > 1 || st.BidiMarkHits != 0 {
 		return false
 	}
 	b, tr := raw, ragel.TrackRaw
@@ -26,6 +28,10 @@ func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *h
 			return false
 		}
 		b, tr = view, ragel.TrackDecoded
+	} else if m.container == httpJSON && st.Backslashes != 0 && !w.legacyJSONStrings {
+		if view, ok := decodeJSONField(raw, buf[:0], false); ok {
+			b, tr = view, ragel.TrackDecoded
+		}
 	}
 	b = trimScalar(b)
 	if object && len(b) > 0 && b[0] == '{' && !identityTarget(argumentMember([]byte(f.name))) {
@@ -36,11 +42,14 @@ func (w *HTTPRegionWorkspace) captureQuerySyntax(index int, f httpParamRef, m *h
 		w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, tr)
 		return true
 	}
-	if st.HighBytes > 0 || st.NormHighBytes > 0 {
+	if st.HighBytes > 0 || st.NormHighBytes > 0 || tr == ragel.TrackDecoded {
 		var folded [maxNumericView]byte
-		if n := foldScalarSyntax(b, &folded, false); n != 0 && directoryTransition(trimScalar(folded[:n])) {
-			w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, ragel.TrackDecoded)
-			return true
+		if n := foldScalarSyntax(b, &folded, false); n != 0 {
+			fb := trimScalar(folded[:n])
+			if directoryTransition(fb) || directoryFoldedWildcard(fb) {
+				w.recordFieldProof(index, f.loc, HTTPBehaviorQueryOperator, ragel.TrackDecoded)
+				return true
+			}
 		}
 	}
 	if eqFoldASCII([]byte(f.name), "filter") || eqFoldASCII([]byte(f.name), "ldapFilter") || eqFoldASCII([]byte(f.name), "ldap_filter") {

@@ -481,6 +481,8 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorHeaderBoundary
 	case ClassNoSQLiLDAPi:
 		return HTTPBehaviorQueryOperator
+	case ClassPathTraversal:
+		return HTTPBehaviorSystemPath
 	}
 	return 0
 }
@@ -601,9 +603,12 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			// Removing a directional mark on the search track counts as
 			// another transformation. Preserve actual line boundaries in
 			// the original field and require a complete instruction there.
-			if quotedProgramBytes(b) || transferReceiver(b) || foldedScalarProof(b).family == ClassCMDi ||
+			if quotedProgramBytes(b) || transferReceiver(b) ||
 				!st.HasFences && maskHas(&st.NormByteMask, '\n') && !hasPercentHexEscape(b) && commandRecord(b) {
 				return HTTPBehaviorCommand, ragel.TrackDecoded
+			}
+			if fp := foldedScalarProof(b); fp.family != "" {
+				return fp.behavior(), ragel.TrackDecoded
 			}
 		}
 	}
@@ -613,6 +618,17 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	}
 	if p.family == "" && st.URLEncBytes != 0 && (f.loc == LocQuery || m.container == httpForm) && !m.literal {
 		p, tr = encodedParameterProof(raw), ragel.TrackDecoded
+	}
+	if p.family == "" && f.loc == LocBody && w.budget.fold.original != nil && !m.literal {
+		fold := &w.budget.fold
+		field := locateField(fold.entity, raw, &f, m)
+		span := fold.wireWindow(field.Start, field.End, fold.base+len(fold.original))
+		if span.End-span.Start > len(raw) && uint64(span.End) <= uint64(^uint32(0)) {
+			orig := fold.original[span.Start-fold.base : span.End-fold.base]
+			if foldedSQLRole(orig) != noSQLRole {
+				p, tr = scalarProof{ClassSQLi, "obscured_query"}, ragel.TrackDecoded
+			}
+		}
 	}
 	if p.family == ClassCMDi && tr == ragel.TrackDecoded && !commandView(f, m, st) {
 		if !m.literal && (f.loc == LocQuery || m.container == httpForm) && st.NestedLayers == 2 && st.URLEncBytes > 0 && !st.QueryPlusDecoded &&
@@ -709,6 +725,9 @@ func escapedJSONProof(raw []byte) scalarProof {
 		return scalarProof{ClassCMDi, "inline_process"}
 	}
 	if p := proveScalar(b); p.family != "" {
+		return p
+	}
+	if p := foldedScalarProof(b); p.family != "" {
 		return p
 	}
 	// JSON strings can carry literal hex escapes. Interpret at most

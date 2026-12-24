@@ -137,13 +137,13 @@ func sqlFragmentCandidate(c *ragel.ActionCtx) bool {
 // letters. Unknown code points and malformed sequences abort the proof.
 func foldedSyntaxLetter(r rune) byte {
 	switch r {
-	case 'Α', 'А', 'а':
+	case 'Α', 'α', 'А', 'а':
 		return 'a'
 	case 'С', 'с':
 		return 'c'
 	case 'Ε', 'Е', 'е':
 		return 'e'
-	case 'Ι', 'І', 'і', 'İ', 'ı':
+	case 'Ι', 'ι', 'І', 'і', 'İ', 'ı':
 		return 'i'
 	case 'K':
 		return 'k'
@@ -181,6 +181,8 @@ func syntaxGlyph(r rune, src []byte) byte {
 		return ' '
 	case r == 0x2044 || r == 0x2215:
 		return '/'
+	case r == 0x3002 || r == 0xff61:
+		return '.'
 	default:
 		return foldedSyntaxLetter(r)
 	}
@@ -243,12 +245,18 @@ func foldScalarSyntax(p []byte, buf *[maxNumericView]byte, sql bool) int {
 			continue
 		case sql && controlGap(r) && n > 0 && len(p) > 0 && sqlNameByte(buf[n-1]) && sqlNameByte(p[0]):
 			ch = ' '
-		case r == 0xad || r == 0x200b || r == 0x200c || r == 0x200d || r == 0x2060 || r == 0xfe0f || r == 0x202e || r == 0xe0001 || r >= 0x300 && r <= 0x36f:
-			if n == 0 || !isASCIIAlphaByte(buf[n-1]) || len(p) == 0 || !isASCIIAlphaByte(p[0]) {
+		case r == 0xad || (r >= 0x200b && r <= 0x200f) || (r >= 0x202a && r <= 0x202e) || (r >= 0x2060 && r <= 0x2069) || r == 0xfe0f || r == 0xfeff || r == 0xe0001 || (r >= 0x300 && r <= 0x36f):
+			if sql {
+				if n == 0 || !isASCIIAlphaByte(buf[n-1]) || len(p) == 0 || !isASCIIAlphaByte(p[0]) {
+					return 0
+				}
+				altered = true
+				continue
+			}
+			if r >= 0x300 && r <= 0x36f && (n == 0 || buf[n-1] < ' ' || buf[n-1] >= 0x7f) {
 				return 0
 			}
-			altered = true
-			changed = changed || !sql
+			changed = true
 			continue
 		default:
 			ch = syntaxGlyph(r, src)
