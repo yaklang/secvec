@@ -83,7 +83,7 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	phpTag := m[0]&(1<<'<'|1<<'?') == 1<<'<'|1<<'?'
 	razor := maskHas(m, '@') && maskHas(m, '{') && maskHas(m, '}')
 	backtick := maskHas(m, '`') && (phpTag || maskHas(m, '#') || maskHas(m, '$'))
-	dynamic := maskHas(m, '$') || maskHas(m, '\\')
+	dynamic := (maskHas(m, '$') || maskHas(m, '\\') && maskLetter(m, 'x')) && (maskHas(m, '(') || maskHas(m, '`') || phpTag)
 	call := len(raw) <= 512 && maskHas(m, '(')
 	const hyphenated = 1<<'-' | 1<<' '
 	shell := len(raw) <= 512 && (m[0]&hyphenated == hyphenated && (maskHas(m, '.') || maskLetter(m, 'x')) ||
@@ -206,43 +206,52 @@ func serverScriptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// 2. PHP dynamic variable-function, superglobal call, backtick, GIF polyglot, braced/hex dynamic call
-	if dynamic && (maskHas(m, '$') || hasToken(raw, `\x`)) {
-		for _, sg := range [...]string{"$_get[", "$_post[", "$_request[", "$_cookie["} {
-			if p := seekToken(raw, sg); p >= 0 {
-				if rb := findByte(raw[p+len(sg):], ']'); rb >= 0 {
-					tail := trimLeftWS(raw[p+len(sg)+rb+1:])
-					if len(tail) > 0 && tail[0] == '(' {
-						return scalarProof{ClassCodeWebShell, "php_superglobal_call"}
+	if dynamic {
+		if maskHas(m, '$') && maskHas(m, '_') && maskHas(m, '[') && maskHas(m, ']') && maskHas(m, '(') {
+			for _, sg := range [...]string{"$_get[", "$_post[", "$_request[", "$_cookie["} {
+				if p := seekToken(raw, sg); p >= 0 {
+					if rb := findByte(raw[p+len(sg):], ']'); rb >= 0 {
+						tail := trimLeftWS(raw[p+len(sg)+rb+1:])
+						if len(tail) > 0 && tail[0] == '(' {
+							return scalarProof{ClassCodeWebShell, "php_superglobal_call"}
+						}
 					}
 				}
 			}
 		}
-		if b1 := findByte(raw, '`'); b1 >= 0 {
-			if b2 := findByte(raw[b1+1:], '`'); b2 > 0 {
-				bt := raw[b1+1 : b1+1+b2]
-				if hasToken(bt, "$_get") || hasToken(bt, "$_post") || hasToken(bt, "$_request") ||
-					hasToken(bt, "$_cookie") || hasToken(bt, "$argv[") || hasToken(bt, "#{") {
-					return scalarProof{ClassCodeWebShell, "backtick_input_exec"}
+		if maskHas(m, '`') && (maskHas(m, '$') || maskHas(m, '#')) {
+			if b1 := findByte(raw, '`'); b1 >= 0 {
+				if b2 := findByte(raw[b1+1:], '`'); b2 > 0 {
+					bt := raw[b1+1 : b1+1+b2]
+					if hasToken(bt, "$_get") || hasToken(bt, "$_post") || hasToken(bt, "$_request") ||
+						hasToken(bt, "$_cookie") || hasToken(bt, "$argv[") || hasToken(bt, "#{") {
+						return scalarProof{ClassCodeWebShell, "backtick_input_exec"}
+					}
 				}
 			}
 		}
-		if (sliceHasPrefixASCII(raw, "gif89a") || sliceHasPrefixASCII(raw, "gif87a")) && hasToken(raw, "<?") &&
+		if phpTag && maskHas(m, '$') && maskHas(m, '_') && (raw[0]|32) == 'g' &&
+			(sliceHasPrefixASCII(raw, "gif89a") || sliceHasPrefixASCII(raw, "gif87a")) && hasToken(raw, "<?") &&
 			(hasToken(raw, "$_get") || hasToken(raw, "$_post") || hasToken(raw, "$_request") || hasToken(raw, "$_cookie")) {
 			return scalarProof{ClassCodeWebShell, "gif_php_polyglot"}
 		}
-		if p := seekToken(raw, "${"); p >= 0 {
-			if rb := findByte(raw[p+2:], '}'); rb > 0 {
-				expr := raw[p+2 : p+2+rb]
-				tail := trimLeftWS(raw[p+2+rb+1:])
-				if len(tail) > 0 && tail[0] == '(' && (findByte(expr, '.') >= 0 || hasToken(expr, "$_") || hasToken(expr, `\x`)) {
-					return scalarProof{ClassCodeWebShell, "php_braced_dynamic_call"}
+		if maskHas(m, '$') && maskHas(m, '{') && maskHas(m, '}') && maskHas(m, '(') {
+			if p := seekToken(raw, "${"); p >= 0 {
+				if rb := findByte(raw[p+2:], '}'); rb > 0 {
+					expr := raw[p+2 : p+2+rb]
+					tail := trimLeftWS(raw[p+2+rb+1:])
+					if len(tail) > 0 && tail[0] == '(' && (findByte(expr, '.') >= 0 || hasToken(expr, "$_") || hasToken(expr, `\x`)) {
+						return scalarProof{ClassCodeWebShell, "php_braced_dynamic_call"}
+					}
 				}
 			}
 		}
-		if (hasToken(raw, `("\x`) || hasToken(raw, `('\x`)) && (hasToken(raw, `)("`) || hasToken(raw, `)('`)) {
-			return scalarProof{ClassCodeWebShell, "php_hex_dynamic_call"}
+		if maskHas(m, '\\') && maskLetter(m, 'x') && maskHas(m, '(') && maskHas(m, ')') && m[0]&(1<<'"'|1<<'\'') != 0 {
+			if (hasToken(raw, `("\x`) || hasToken(raw, `('\x`)) && (hasToken(raw, `)("`) || hasToken(raw, `)('`)) {
+				return scalarProof{ClassCodeWebShell, "php_hex_dynamic_call"}
+			}
 		}
-		if phpVarFuncProof(raw) {
+		if maskHas(m, '$') && maskHas(m, '=') && maskHas(m, ';') && maskHas(m, '(') && phpVarFuncProof(raw) {
 			return scalarProof{ClassCodeWebShell, "php_dynamic_varfunc"}
 		}
 	}

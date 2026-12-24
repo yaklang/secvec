@@ -108,10 +108,56 @@ var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
 })
 
 func hasBidiOrTagInFilename(b []byte, m *[4]uint64) bool {
-	if (maskHas(m, '%') || maskHas(m, '\\')) && encodedFilenameControls.matchesMasked(b, m) != 0 {
-		return true
+	if maskHas(m, '%') {
+		rem := b
+		for len(rem) >= 9 {
+			idx := findByte(rem, '%')
+			if idx < 0 || idx+9 > len(rem) {
+				break
+			}
+			s := rem[idx:]
+			if sliceHasPrefixASCII(s, "%e2%80%a") && len(s) >= 9 {
+				if c := s[8] | 32; c >= 'a' && c <= 'e' {
+					return true
+				}
+			} else if sliceHasPrefixASCII(s, "%e2%81%a") && len(s) >= 9 {
+				if c := s[8]; c >= '6' && c <= '9' {
+					return true
+				}
+			} else if sliceHasPrefixASCII(s, "%f3%a0%80") || sliceHasPrefixASCII(s, "%f3%a0%81") {
+				return true
+			}
+			rem = rem[idx+1:]
+		}
 	}
-	if !maskHas(m, 0xe2) && !maskHas(m, 0xf3) {
+	if maskHas(m, '\\') {
+		rem := b
+		for len(rem) >= 6 {
+			idx := findByte(rem, '\\')
+			if idx < 0 || idx+6 > len(rem) {
+				break
+			}
+			s := rem[idx:]
+			if sliceHasPrefixASCII(s, `\u202`) {
+				if c := s[5] | 32; c >= 'a' && c <= 'e' {
+					return true
+				}
+			} else if sliceHasPrefixASCII(s, `\u206`) {
+				if c := s[5]; c >= '6' && c <= '9' {
+					return true
+				}
+			} else if sliceHasPrefixASCII(s, `\udb40\udc`) {
+				return true
+			}
+			rem = rem[idx+1:]
+		}
+	}
+	const bidi80Mask = uint64(0x1f) << (0xaa - 128)
+	const bidi81Mask = uint64(0x0f) << (0xa6 - 128)
+	const tagA0Mask = uint64(0x03) << (0x80 - 128)
+	hasDirectE2 := maskHas(m, 0xe2) && (maskHas(m, 0x80) && m[2]&bidi80Mask != 0 || maskHas(m, 0x81) && m[2]&bidi81Mask != 0)
+	hasDirectF3 := maskHas(m, 0xf3) && maskHas(m, 0xa0) && m[2]&tagA0Mask != 0
+	if !hasDirectE2 && !hasDirectF3 {
 		return false
 	}
 	for i := 0; i < len(b); i++ {
@@ -181,16 +227,170 @@ var (
 	uploadNulTokens = [...]trackLiteral{
 		newTrackLiteral("%00"), newTrackLiteral("%2500"), newTrackLiteral(`\u0000`),
 	}
-	uploadContentType = newTrackLiteral("content-type")
-	uploadName        = newTrackLiteral("filename=")
-	uploadDisposition = newTrackLiteral("content-disposition:")
-	uploadPrepend     = newTrackLiteral("auto_prepend_file")
-	uploadAppend      = newTrackLiteral("auto_append_file")
-	uploadURLInclude  = newTrackLiteral("allow_url_include")
-	uploadOpenBasedir = newTrackLiteral("open_basedir")
-	uploadInclude     = newTrackLiteral("include_path")
-	uploadFastCGI     = newTrackLiteral("fastcgi_pass")
+	uploadContentType      = newTrackLiteral("content-type")
+	uploadName             = newTrackLiteral("filename=")
+	uploadDisposition      = newTrackLiteral("content-disposition:")
+	uploadPrepend          = newTrackLiteral("auto_prepend_file")
+	uploadAppend           = newTrackLiteral("auto_append_file")
+	uploadURLInclude       = newTrackLiteral("allow_url_include")
+	uploadOpenBasedir      = newTrackLiteral("open_basedir")
+	uploadInclude          = newTrackLiteral("include_path")
+	uploadFastCGI          = newTrackLiteral("fastcgi_pass")
+	uploadLocation         = newTrackLiteral("location")
+	uploadWebConfiguration = newTrackLiteral("<configuration>")
+	uploadWebConfigFile    = newTrackLiteral("web.config")
+	uploadLinkname         = newTrackLiteral("linkname=")
+	uploadDirJSON          = newTrackLiteral(`"upload_dir"`)
+	uploadTargetDirJSON    = newTrackLiteral(`"target_dir"`)
+	uploadH2Method         = newTrackLiteral(":method:")
+	uploadH2Path           = newTrackLiteral(":path:")
 )
+
+func apacheDirectiveMaskPossible(m *[4]uint64) bool {
+	if m == nil {
+		return true
+	}
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	const (
+		mSetHandler = uint64(1)<<('s'-64) | uint64(1)<<('e'-64) | uint64(1)<<('t'-64) | uint64(1)<<('h'-64) | uint64(1)<<('a'-64) | uint64(1)<<('n'-64) | uint64(1)<<('d'-64) | uint64(1)<<('l'-64) | uint64(1)<<('r'-64)
+		mForceType  = uint64(1)<<('f'-64) | uint64(1)<<('o'-64) | uint64(1)<<('r'-64) | uint64(1)<<('c'-64) | uint64(1)<<('e'-64) | uint64(1)<<('t'-64) | uint64(1)<<('y'-64) | uint64(1)<<('p'-64)
+		mAddHandler = uint64(1)<<('a'-64) | uint64(1)<<('d'-64) | uint64(1)<<('h'-64) | uint64(1)<<('n'-64) | uint64(1)<<('l'-64) | uint64(1)<<('e'-64) | uint64(1)<<('r'-64)
+		mAddType    = uint64(1)<<('a'-64) | uint64(1)<<('d'-64) | uint64(1)<<('t'-64) | uint64(1)<<('y'-64) | uint64(1)<<('p'-64) | uint64(1)<<('e'-64)
+		mOptions    = uint64(1)<<('o'-64) | uint64(1)<<('p'-64) | uint64(1)<<('t'-64) | uint64(1)<<('i'-64) | uint64(1)<<('n'-64) | uint64(1)<<('s'-64)
+		mErrorDoc   = uint64(1)<<('e'-64) | uint64(1)<<('r'-64) | uint64(1)<<('o'-64) | uint64(1)<<('d'-64) | uint64(1)<<('c'-64) | uint64(1)<<('u'-64) | uint64(1)<<('m'-64) | uint64(1)<<('n'-64) | uint64(1)<<('t'-64)
+		mSetEnv     = uint64(1)<<('s'-64) | uint64(1)<<('e'-64) | uint64(1)<<('t'-64) | uint64(1)<<('n'-64) | uint64(1)<<('v'-64)
+		mRewriteMap = uint64(1)<<('r'-64) | uint64(1)<<('e'-64) | uint64(1)<<('w'-64) | uint64(1)<<('i'-64) | uint64(1)<<('t'-64) | uint64(1)<<('m'-64) | uint64(1)<<('a'-64) | uint64(1)<<('p'-64)
+		mRewriteRul = uint64(1)<<('r'-64) | uint64(1)<<('e'-64) | uint64(1)<<('w'-64) | uint64(1)<<('i'-64) | uint64(1)<<('t'-64) | uint64(1)<<('u'-64) | uint64(1)<<('l'-64)
+	)
+	return low1&mSetHandler == mSetHandler || low1&mForceType == mForceType ||
+		low1&mAddHandler == mAddHandler || low1&mAddType == mAddType ||
+		low1&mOptions == mOptions || low1&mErrorDoc == mErrorDoc ||
+		low1&mSetEnv == mSetEnv || low1&mRewriteMap == mRewriteMap ||
+		low1&mRewriteRul == mRewriteRul
+}
+
+func hasApacheDirectiveCandidateLine(raw []byte) bool {
+	rem := raw
+	for len(rem) > 0 {
+		line, tail, _ := takeOperand(rem, '\n')
+		rem = tail
+		ls := trimLeftWS(line)
+		if len(ls) < 8 || ls[0] == '#' {
+			continue
+		}
+		c0, c1 := asciiLowerLUT[ls[0]], asciiLowerLUT[ls[1]]
+		if !((c0 == 's' && c1 == 'e') || (c0 == 'f' && c1 == 'o') ||
+			(c0 == 'a' && c1 == 'd') || (c0 == 'o' && c1 == 'p') ||
+			(c0 == 'e' && c1 == 'r') || (c0 == 'r' && c1 == 'e')) {
+			continue
+		}
+		cmd, rest := nextWSField(ls)
+		if len(rest) == 0 {
+			continue
+		}
+		switch len(cmd) {
+		case 6:
+			if eqFoldASCII(cmd, "setenv") {
+				return true
+			}
+		case 7:
+			if eqFoldASCII(cmd, "addtype") || eqFoldASCII(cmd, "options") {
+				return true
+			}
+		case 8:
+			if eqFoldASCII(cmd, "setenvif") {
+				return true
+			}
+		case 9:
+			if eqFoldASCII(cmd, "forcetype") {
+				return true
+			}
+		case 10:
+			if eqFoldASCII(cmd, "sethandler") || eqFoldASCII(cmd, "addhandler") || eqFoldASCII(cmd, "rewritemap") {
+				return true
+			}
+		case 11:
+			if eqFoldASCII(cmd, "rewriterule") {
+				return true
+			}
+		case 13:
+			if eqFoldASCII(cmd, "errordocument") {
+				return true
+			}
+		case 14:
+			if eqFoldASCII(cmd, "setenvifnocase") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+const (
+	upExcerptDisp = iota
+	upExcerptFnameEq
+	upExcerptFnameStar
+	upExcerptFnameStar0
+	upExcerptTEChunked
+)
+
+var uploadPartExcerptSet = newLiteralSet([]miniMaskACPat{
+	{upExcerptDisp, "content-disposition:"},
+	{upExcerptFnameEq, "filename="},
+	{upExcerptFnameStar, "filename*="},
+	{upExcerptFnameStar0, "filename*0"},
+	{upExcerptTEChunked, "transfer-encoding: chunked"},
+})
+
+func hasTailPrimaryScriptExt(raw []byte) bool {
+	n := len(raw)
+	if n < 4 || !isASCIIAlphaByte(raw[n-1]) {
+		return false
+	}
+	for extLen := 2; extLen <= 4 && extLen < n; extLen++ {
+		if raw[n-1-extLen] == '.' {
+			return isPrimaryScriptExt(raw[n-extLen:])
+		}
+	}
+	return false
+}
+
+func hasTailExecExt(raw []byte) bool {
+	n := len(raw)
+	if n < 3 {
+		return false
+	}
+	cLast := raw[n-1]
+	if !isASCIIAlphaByte(cLast) && !jsonDigit(cLast) {
+		return false
+	}
+	for extLen := 2; extLen <= 5 && extLen < n; extLen++ {
+		if isExecExt(raw[n-extLen:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func tailSafeExtDot(raw []byte) int {
+	n := len(raw)
+	if n < 4 {
+		return -1
+	}
+	cLast := raw[n-1]
+	if !isASCIIAlphaByte(cLast) && cLast != 'z' && cLast != 'Z' {
+		return -1
+	}
+	for extLen := 2; extLen <= 5 && extLen < n; extLen++ {
+		if raw[n-1-extLen] == '.' {
+			if isSafeTailExt(raw[n-extLen:]) {
+				return n - 1 - extLen
+			}
+			return -1
+		}
+	}
+	return -1
+}
 
 func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 	if len(raw) < 4 || len(raw) > 512 {
@@ -231,16 +431,20 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	// 3. Fullwidth / ideographic dot or ZWSP inside executable extension
 	if wide && noSpace {
-		for j := range uploadDotTokens {
-			if !uploadDotTokens[j].possible(m) {
-				continue
-			}
-			sep := uploadDotTokens[j].text
-			if idx := seekToken(raw, sep); idx > 0 && isExecExt(raw[idx+len(sep):]) {
-				return scalarProof{ClassFileUpload, "fullwidth_dot_extension"}
+		if hasTailExecExt(raw) {
+			for j := range uploadDotTokens {
+				if !uploadDotTokens[j].possible(m) {
+					continue
+				}
+				sep := uploadDotTokens[j].text
+				if idx := seekToken(raw, sep); idx > 0 && isExecExt(raw[idx+len(sep):]) {
+					return scalarProof{ClassFileUpload, "fullwidth_dot_extension"}
+				}
 			}
 		}
-		if (hasToken(raw, "\xe2\x80\x8b") || hasToken(raw, "%e2%80%8b") || hasToken(raw, `\u200b`)) && findByte(raw, '.') >= 0 {
+		if dot && ((maskHas(m, 0xe2) && maskHas(m, 0x80) && maskHas(m, 0x8b) && hasToken(raw, "\xe2\x80\x8b")) ||
+			(percent && maskLetter(m, 'e') && maskHas(m, '2') && maskHas(m, '8') && maskHas(m, '0') && maskLetter(m, 'b') && hasToken(raw, "%e2%80%8b")) ||
+			(escape && maskHas(m, '2') && maskHas(m, '0') && maskLetter(m, 'b') && hasToken(raw, `\u200b`))) {
 			var stripped [512]byte
 			n := 0
 			for i := 0; i < len(raw) && n < len(stripped); {
@@ -268,21 +472,23 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// Embedded Content-Disposition filename parameter injection (e.g. a.php"; filename="b.jpg)
-	if (m[0]&(1<<'"'|1<<'\'') != 0 || percent && maskHas(m, '2')) &&
-		maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') && maskLetter(m, 'e') && maskLetter(m, 'n') && maskLetter(m, 'a') && maskLetter(m, 'm') &&
-		(maskHas(m, ';') && maskHas(m, '=') || percent && maskHas(m, '3') && maskLetter(m, 'b') && maskLetter(m, 'd')) {
-		for _, sep := range [...]string{`"; filename=`, `'; filename=`, `";filename=`, `';filename=`, "%22%3b%20filename%3d", "%22%3bfilename%3d"} {
-			if idx := seekToken(raw, sep); idx > 2 && findByte(raw[:idx], ' ') < 0 {
-				first := stripOuterQuotes(raw[:idx])
-				second := stripOuterQuotes(trimScalar(raw[idx+len(sep):]))
-				if d1 := findLastByte(first, '.'); d1 > 0 && isExecExt(first[d1+1:]) {
-					return scalarProof{ClassFileUpload, "double_filename_spoof"}
-				}
-				if d2 := findLastByte(second, '.'); d2 > 0 && isExecExt(second[d2+1:]) {
-					return scalarProof{ClassFileUpload, "double_filename_spoof"}
-				}
-				if hasToken(first, "../") || hasToken(first, `..\`) || hasToken(second, "../") || hasToken(second, `..\`) {
-					return scalarProof{ClassFileUpload, "double_filename_spoof"}
+	if (m[0]&(1<<'"'|1<<'\'') != 0 && maskHas(m, ';') && maskHas(m, '=') ||
+		percent && maskHas(m, '2') && maskHas(m, '3') && maskLetter(m, 'b') && maskLetter(m, 'd')) &&
+		maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') && maskLetter(m, 'e') && maskLetter(m, 'n') && maskLetter(m, 'a') && maskLetter(m, 'm') {
+		if fnIdx := seekToken(raw, "filename"); fnIdx >= 4 {
+			for _, sep := range [...]string{`"; filename=`, `'; filename=`, `";filename=`, `';filename=`, "%22%3b%20filename%3d", "%22%3bfilename%3d"} {
+				if idx := seekToken(raw, sep); idx > 2 && findByte(raw[:idx], ' ') < 0 {
+					first := stripOuterQuotes(raw[:idx])
+					second := stripOuterQuotes(trimScalar(raw[idx+len(sep):]))
+					if d1 := findLastByte(first, '.'); d1 > 0 && isExecExt(first[d1+1:]) {
+						return scalarProof{ClassFileUpload, "double_filename_spoof"}
+					}
+					if d2 := findLastByte(second, '.'); d2 > 0 && isExecExt(second[d2+1:]) {
+						return scalarProof{ClassFileUpload, "double_filename_spoof"}
+					}
+					if hasToken(first, "../") || hasToken(first, `..\`) || hasToken(second, "../") || hasToken(second, `..\`) {
+						return scalarProof{ClassFileUpload, "double_filename_spoof"}
+					}
 				}
 			}
 		}
@@ -306,8 +512,10 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// Multibyte / GBK quote truncation between executable extension and safe tail extension (e.g. x.asp%bf%27.jpg)
-	if noSpace && dot && (percent || m[2]|m[3] != 0) &&
-		(maskHas(m, '\'') || percent && maskHas(m, '2') && maskHas(m, '7')) {
+	if noSpace && dot && ((maskHas(m, 0xbf) || maskHas(m, 0xdf)) && maskHas(m, '\'') ||
+		percent && (maskHas(m, '\'') || maskHas(m, '2') && maskHas(m, '7')) &&
+			(maskLetter(m, 'f') && (maskLetter(m, 'b') || maskLetter(m, 'd')) || maskLetter(m, 'a'))) &&
+		tailSafeExtDot(raw) > 5 {
 		for _, sep := range [...]string{"%bf%27", "%df%27", "%aa%27", "%bf'", "%df'", "\xbf'", "\xdf'"} {
 			if idx := seekToken(raw, sep); idx > 3 {
 				prefix, suffix := raw[:idx], raw[idx+len(sep):]
@@ -319,7 +527,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// Whitespace/dot padding between executable extension and safe tail extension (e.g. x.phtml .jpg)
-	if dot && (!noSpace || percent) {
+	if dot && (!noSpace || percent && (maskHas(m, '2') && maskHas(m, '0') || maskHas(m, '0') && maskHas(m, '9'))) && tailSafeExtDot(raw) > 4 {
 		win := raw
 		eligible := true
 		if !noSpace {
@@ -348,8 +556,6 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 					eligible = true
 				}
 			}
-		} else if !(maskHas(m, '2') && maskHas(m, '0') || maskHas(m, '0') && maskHas(m, '9')) {
-			eligible = false
 		}
 		if eligible {
 			for _, sep := range [...]struct {
@@ -385,48 +591,60 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	}
 
 	// 4. NUL byte (\x00, %00, %2500, \u0000) truncation after executable extension
-	if (escape || percent) && maskHas(m, '0') || maskHas(m, 0) {
+	if dot && ((escape || percent) && maskHas(m, '0') || maskHas(m, 0)) {
 		if nidx, nlen := seekNulToken(raw, m); nidx > 3 && findByte(raw[:nidx], ' ') < 0 {
 			prefix, suffix := raw[:nidx], raw[nidx+nlen:]
-			if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 2 && suffix[0] == '.' {
+			if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && len(suffix) >= 2 && suffix[0] == '.' {
 				return scalarProof{ClassFileUpload, "nul_extension_truncation"}
 			}
 		}
-
 	}
 
 	// 5. Semicolon or pipe extension bypass (stem.php;.jpg, stem.asp|.png, %3b, %7c)
-	if maskHas(m, ';') || maskHas(m, '|') || percent && (maskHas(m, '3') && maskLetter(m, 'b') || maskHas(m, '7') && maskLetter(m, 'c')) {
-		for j := range uploadSplitTokens {
-			if !uploadSplitTokens[j].possible(m) {
-				continue
+	if dot && (maskHas(m, ';') || maskHas(m, '|') || percent && (maskHas(m, '3') && maskLetter(m, 'b') || maskHas(m, '7') && maskLetter(m, 'c'))) {
+		i := len(raw) - 1
+		for i >= 0 && (isASCIIAlphaByte(raw[i]) || jsonDigit(raw[i]) || raw[i] == '.') {
+			i--
+		}
+		if i > 2 {
+			sidx, sepLen := -1, 0
+			if raw[i] == ';' || raw[i] == '|' {
+				sidx, sepLen = i, 1
+			} else if raw[i] == '%' && i+3 < len(raw) &&
+				(raw[i+1] == '3' && (raw[i+2]|32) == 'b' || raw[i+1] == '7' && (raw[i+2]|32) == 'c') {
+				sidx, sepLen = i, 3
 			}
-			sep := uploadSplitTokens[j].text
-			if sidx := seekToken(raw, sep); sidx > 2 && findByte(raw[:sidx], ' ') < 0 {
-				prefix, suffix := raw[:sidx], raw[sidx+len(sep):]
-				if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isDotAlnumSlice(suffix[1:]) {
-					return scalarProof{ClassFileUpload, "delimiter_extension_spoof"}
+			if sidx > 2 {
+				prefix, suffix := raw[:sidx], raw[sidx+sepLen:]
+				if len(suffix) >= 3 && suffix[0] == '.' && findByte(prefix, ' ') < 0 {
+					if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) {
+						return scalarProof{ClassFileUpload, "delimiter_extension_spoof"}
+					}
 				}
 			}
 		}
 	}
 
 	// 6. NTFS Alternate Data Streams (::$DATA, :$DATA, ::$INDEX_ALLOCATION, stem.php:stream.jpg)
-	if maskHas(m, ':') && !hasToken(raw, "://") && !(len(raw) >= 3 && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')) {
-		if noSpace && maskHas(m, '$') && findByte(raw, '.') >= 0 &&
+	if noSpace && dot && maskHas(m, ':') &&
+		!sliceHasPrefixASCII(raw, "http://") && !sliceHasPrefixASCII(raw, "https://") &&
+		!(len(raw) >= 3 && raw[1] == ':' && (raw[2] == '\\' || raw[2] == '/')) {
+		if maskHas(m, '$') &&
+			(maskLetter(m, 'd') && maskLetter(m, 'a') && maskLetter(m, 't') || maskLetter(m, 'i') && maskLetter(m, 'x')) &&
+			!hasToken(raw, "://") &&
 			(hasToken(raw, "::$data") || hasToken(raw, ":$data") || hasToken(raw, "::$index_allocation")) {
 			return scalarProof{ClassFileUpload, "ntfs_ads_upload"}
 		}
-		if cidx := findByte(raw, ':'); cidx > 3 && noSpace {
+		if cidx := findByte(raw, ':'); cidx > 3 {
 			prefix, suffix := raw[:cidx], raw[cidx+1:]
-			if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && findByte(suffix, '.') >= 0 && isStreamSuffixBytes(suffix) {
+			if d := findLastByte(prefix, '.'); d > 0 && isExecExt(prefix[d+1:]) && findByte(suffix, '.') >= 0 && isStreamSuffixBytes(suffix) && !hasToken(raw, "://") {
 				return scalarProof{ClassFileUpload, "ntfs_stream_extension"}
 			}
 		}
 	}
 
 	// 7. Trailing dot / space / tab / %20 / %09 after executable extension or config filename
-	if last := raw[len(raw)-1]; last == ' ' || last == '\t' || last == '.' || last == '0' || last == '9' {
+	if last := raw[len(raw)-1]; last == ' ' || last == '\t' || last == '.' || percent && (last == '0' || last == '9') {
 		trimmed, hadTrail := trimTrailingUploadChars(raw)
 		if hadTrail && len(trimmed) > 0 && findByte(trimmed, ' ') < 0 && findByte(trimmed, '\t') < 0 && !hasToken(trimmed, "://") {
 			if sliceHasSuffixASCII(trimmed, ".htaccess") || sliceHasSuffixASCII(trimmed, ".user.ini") || sliceHasSuffixASCII(trimmed, "web.config") {
@@ -444,20 +662,20 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	pathPart := raw
 	hasScheme := false
-	if sliceHasPrefixASCII(pathPart, "http://") {
+	if (pathPart[0]|32) == 'h' && (sliceHasPrefixASCII(pathPart, "http://") || sliceHasPrefixASCII(pathPart, "https://")) {
+		if !fromMultipartFilename && (m[0]&(1<<'?'|1<<'='|1<<'&'|1<<'#') != 0 || !hasTailPrimaryScriptExt(pathPart)) {
+			return scalarProof{}
+		}
 		hasScheme = true
-		slash := findByte(pathPart[7:], '/')
+		schemeLen := 7
+		if (pathPart[4] | 32) == 's' {
+			schemeLen = 8
+		}
+		slash := findByte(pathPart[schemeLen:], '/')
 		if slash < 0 {
 			return scalarProof{}
 		}
-		pathPart = pathPart[7+slash:]
-	} else if sliceHasPrefixASCII(pathPart, "https://") {
-		hasScheme = true
-		slash := findByte(pathPart[8:], '/')
-		if slash < 0 {
-			return scalarProof{}
-		}
-		pathPart = pathPart[8+slash:]
+		pathPart = pathPart[schemeLen+slash:]
 	}
 
 	// 8. Long buffer-stuffing filename (>= 200B, including UTF-8 basenames)
@@ -831,16 +1049,33 @@ func uploadConfigProof(raw []byte) scalarProof {
 }
 
 func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
-	if len(raw) < 12 || len(raw) > maxProofBytes || (maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
+	if len(raw) < 12 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
-	t := trimLeftWS(raw)
-	if sliceHasPrefixASCII(t, "rule ") || sliceHasPrefixASCII(t, "alert tcp ") || sliceHasPrefixASCII(t, "# snort ") {
-		return scalarProof{}
+	var vetoChecked bool
+	var t []byte
+	vetoed := func() bool {
+		if !vetoChecked {
+			vetoChecked = true
+			if (maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
+				t = nil
+				return true
+			}
+			t = trimLeftWS(raw)
+			if sliceHasPrefixASCII(t, "rule ") || sliceHasPrefixASCII(t, "alert tcp ") || sliceHasPrefixASCII(t, "# snort ") {
+				t = nil
+				return true
+			}
+		}
+		return t == nil && len(raw) > 0
 	}
 
 	// 1. IIS web.config handler / module / debug compilation / validation-disable / malicious rewrite rules
-	if maskHas(m, '<') && hasToken(raw, "<configuration>") && (hasToken(raw, "<system.webserver") || hasToken(raw, "<system.web>") || hasToken(raw, "<connectionstrings>")) {
+	if maskHas(m, '<') && uploadWebConfiguration.possible(m) && hasToken(raw, "<configuration>") &&
+		(hasToken(raw, "<system.webserver") || hasToken(raw, "<system.web>") || hasToken(raw, "<connectionstrings>")) {
+		if vetoed() {
+			return scalarProof{}
+		}
 		if (hasToken(raw, "<handlers") || hasToken(raw, "<httphandlers")) &&
 			((hasToken(raw, "<add") &&
 				(hasToken(raw, "scriptprocessor=") || hasToken(raw, "isapimodule") || hasToken(raw, "handlerfactory") ||
@@ -879,9 +1114,11 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 			}
 		}
 	}
-	if maskHas(m, '<') && hasToken(raw, "web.config") && hasToken(raw, "<add") && hasToken(raw, "verb=") &&
+	if maskHas(m, '<') && uploadWebConfigFile.possible(m) && hasToken(raw, "web.config") && hasToken(raw, "<add") && hasToken(raw, "verb=") &&
 		(hasToken(raw, `path="*.`) || hasToken(raw, "<httphandlers") || hasToken(raw, "<handlers")) {
-		return scalarProof{ClassFileUpload, "webconfig_handler_hijack"}
+		if !vetoed() {
+			return scalarProof{ClassFileUpload, "webconfig_handler_hijack"}
+		}
 	}
 
 	// 2. PHP .user.ini / .htaccess runtime directives (preserving morpheme_mapping_test fixtures)
@@ -891,6 +1128,7 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 			uploadURLInclude.possible(m) && hasToken(raw, uploadURLInclude.text) ||
 			uploadOpenBasedir.possible(m) && hasToken(raw, uploadOpenBasedir.text) ||
 			uploadInclude.possible(m) && hasToken(raw, uploadInclude.text)) &&
+		!vetoed() &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
 		for len(rem) > 0 {
@@ -945,33 +1183,56 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 		}
 	}
 	// 3 & 4. Apache .htaccess directives line-by-line (never matching passive "server-parsed" or calendar.cgi/.jsp fixtures)
-	possible := maskHas(m, '\n') || len(t) > 0 && (asciiLowerLUT[t[0]] == 's' || asciiLowerLUT[t[0]] == 'f' ||
-		asciiLowerLUT[t[0]] == 'a' || asciiLowerLUT[t[0]] == 'o' || asciiLowerLUT[t[0]] == 'r' || asciiLowerLUT[t[0]] == 'e')
-	if possible && m[0]&(1<<' '|1<<'\t'|1<<'\r'|1<<'\n'|1<<'\f'|1<<'\v') != 0 {
+	if m[0]&(1<<' '|1<<'\t') != 0 && apacheDirectiveMaskPossible(m) && hasApacheDirectiveCandidateLine(raw) && !vetoed() {
 		if proof := apacheDirectiveProof(raw); proof.family != "" {
 			return proof
 		}
 	}
 
 	// 5. Nginx fastcgi_pass on image location
-	if uploadFastCGI.possible(m) && hasToken(raw, uploadFastCGI.text) && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
-		return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
+	if uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
+		hasToken(raw, uploadFastCGI.text) && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
+		if !vetoed() {
+			return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
+		}
 	}
 
 	// 6. WebDAV executable target operations & embedded upload-path header/JSON overrides
-	if len(t) > 0 && (m[0]&(1<<' '|1<<'\n') != 0 || t[0] == '{') {
-		switch asciiLowerLUT[t[0]] {
-		case 'm', 'c', 'p', '{':
-			if p := webdavOrUploadOverrideProof(t); p.family != "" {
-				return p
+	if m[0]&(1<<' '|1<<'\n') != 0 || maskHas(m, '{') && (uploadDirJSON.possible(m) || uploadTargetDirJSON.possible(m)) &&
+		maskHas(m, '.') && (maskHas(m, '/') || maskHas(m, '\\')) {
+		cand := raw
+		for len(cand) > 0 && trimWSLUT[cand[0]] {
+			cand = cand[1:]
+		}
+		if len(cand) >= 6 {
+			c0 := asciiLowerLUT[cand[0]]
+			eligible := false
+			switch c0 {
+			case '{':
+				eligible = (uploadDirJSON.possible(m) || uploadTargetDirJSON.possible(m)) &&
+					maskHas(m, '.') && (maskHas(m, '/') || maskHas(m, '\\'))
+			case 'm':
+				eligible = sliceHasPrefixASCII(cand, "mkcol /") || sliceHasPrefixASCII(cand, "move /")
+			case 'c':
+				eligible = sliceHasPrefixASCII(cand, "copy /")
+			case 'p':
+				eligible = sliceHasPrefixASCII(cand, "proppatch /") || sliceHasPrefixASCII(cand, "post /") || sliceHasPrefixASCII(cand, "put /")
+			}
+			if eligible && !vetoed() {
+				if p := webdavOrUploadOverrideProof(t); p.family != "" {
+					return p
+				}
 			}
 		}
 	}
 
 	// 7. Binary ustar & structured archive (TAR link / ZIP overlapping / central-dir / polyglot / MIME-sniff) invariants
-	if len(raw) >= 263 && raw[257] == 'u' ||
-		len(raw) >= 30 && raw[0] == 'P' && raw[1] == 'K' ||
-		len(raw) <= 1024 && (maskHas(m, '=') && maskLetter(m, 'l') || maskHas(m, '\\') || maskHas(m, 3)) {
+	hasBinaryZIP := len(raw) >= 30 && maskLetter(m, 'p') && maskLetter(m, 'k') && m[0]&(1<<1|1<<3|1<<5) != 0
+	hasTarUstar := len(raw) >= 263 && raw[257] == 'u'
+	hasArchiveText := len(raw) <= 1024 && (uploadLinkname.possible(m) ||
+		maskLetter(m, 'p') && maskLetter(m, 'k') &&
+			(maskHas(m, 3) && maskHas(m, 4) || maskHas(m, '\\') && maskLetter(m, 'x') && maskHas(m, '3') && maskHas(m, '4')))
+	if (hasTarUstar || hasBinaryZIP || hasArchiveText) && !vetoed() {
 		if p := archiveStructuralProof(raw); p.family != "" {
 			return p
 		}
@@ -1286,26 +1547,20 @@ func uploadPartExcerptProofMasked(raw []byte, m *[4]uint64) scalarProof {
 	if len(raw) < 16 || len(raw) > 2*maxProofBytes {
 		return scalarProof{}
 	}
-	hasFilenameChars := m == nil || (maskLetter(m, 'f') && maskLetter(m, 'i') && maskLetter(m, 'l') &&
-		maskLetter(m, 'e') && maskLetter(m, 'n') && maskLetter(m, 'a') && maskLetter(m, 'm') &&
-		(maskHas(m, '=') || maskHas(m, '*') || maskHas(m, ':')))
-	hasDisp := m == nil || uploadDisposition.possible(m)
-	hasH2 := m == nil || (maskHas(m, ':') && maskLetter(m, 'm') && maskLetter(m, 'e') && maskLetter(m, 't') &&
-		maskLetter(m, 'h') && maskLetter(m, 'o') && maskLetter(m, 'd') && maskLetter(m, 'p') && maskLetter(m, 'a'))
-	if !hasFilenameChars && !hasDisp && !hasH2 {
+	bits := uploadPartExcerptSet.matchesMasked(raw, m)
+	const directMask = (uint64(1) << upExcerptDisp) | (uint64(1) << upExcerptFnameEq) |
+		(uint64(1) << upExcerptFnameStar) | (uint64(1) << upExcerptFnameStar0)
+	h2Match := bits == 0 && (m == nil || uploadH2Method.possible(m) && uploadH2Path.possible(m)) &&
+		hasToken(raw, ":method:") && hasToken(raw, ":path:")
+	if bits&directMask == 0 &&
+		!(bits&(uint64(1)<<upExcerptTEChunked) != 0 && hasToken(raw, "filename")) &&
+		!h2Match {
 		return scalarProof{}
 	}
 	if (m == nil || maskHas(m, 0x60) || maskHas(m, '~')) && hasFenceMarkers(raw) {
 		return scalarProof{}
 	}
-	if (hasDisp && hasToken(raw, uploadDisposition.text)) ||
-		(hasFilenameChars && ((m == nil || maskHas(m, '=')) && hasToken(raw, uploadName.text) ||
-			(m == nil || maskHas(m, '*')) && (hasToken(raw, "filename*=") || hasToken(raw, "filename*0")) ||
-			(m == nil || maskHas(m, ':') && maskLetter(m, 'c') && maskLetter(m, 'k')) && hasToken(raw, "transfer-encoding: chunked") && hasToken(raw, "filename"))) ||
-		(hasH2 && hasToken(raw, ":method:") && hasToken(raw, ":path:")) {
-		return inspectEmbeddedPartSnippet(raw)
-	}
-	return scalarProof{}
+	return inspectEmbeddedPartSnippet(raw)
 }
 
 func hasFoldedDispositionFilename(b []byte) bool {

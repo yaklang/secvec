@@ -24,23 +24,36 @@ func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
 				return p
 			}
 		}
-		if len(b) >= 7 && (m == nil || maskHas(m, ':')) && isCleanResourceTokenMasked(b, m) {
-			if p := resourceWrapperProof(b); p.family != "" {
+		cleanChecked, cleanOK := false, false
+		isClean := func() bool {
+			if !cleanChecked {
+				cleanChecked = true
+				cleanOK = isCleanResourceTokenMasked(b, m)
+			}
+			return cleanOK
+		}
+		if len(b) >= 7 && (m == nil || maskHas(m, ':')) {
+			switch c0 {
+			case 'p', 'r', 'z', 'b', 'c', 'e', 'o', 'j', 'f':
+				if isClean() {
+					if p := resourceWrapperProofClean(b); p.family != "" {
+						return p
+					}
+				}
+			}
+		}
+		if len(b) >= 11 && (b[0] == '/' || b[0] == '\\') && isClean() {
+			if p := sensitiveRuntimePathProofClean(b); p.family != "" {
 				return p
 			}
 		}
-		if len(b) >= 11 && (b[0] == '/' || b[0] == '\\') && isCleanResourceTokenMasked(b, m) {
-			if p := sensitiveRuntimePathProof(b); p.family != "" {
+		if len(b) >= 7 && (b[0] == '\\' || b[0] == '/' && (m == nil || maskHas(m, '~')) || len(b) > 12 && b[1] == ':') && isClean() {
+			if p := windowsResourcePathProofClean(b, false); p.family != "" {
 				return p
 			}
 		}
-		if len(b) >= 7 && (b[0] == '\\' || b[0] == '/' && (m == nil || maskHas(m, '~')) || len(b) > 12 && b[1] == ':') && isCleanResourceTokenMasked(b, m) {
-			if p := windowsResourcePathProof(b, false); p.family != "" {
-				return p
-			}
-		}
-		if len(b) >= 9 && (b[0] == '/' && b[1] == '/' || (c0 == 'h' || c0 == 'f') && (m == nil || maskHas(m, ':'))) && isCleanResourceTokenMasked(b, m) {
-			if p := remoteFileInclusionProof(b, false); p.family != "" {
+		if len(b) >= 9 && (b[0] == '/' && b[1] == '/' || (c0 == 'h' || c0 == 'f') && (m == nil || maskHas(m, ':'))) && isClean() {
+			if p := remoteFileInclusionProofClean(b, false); p.family != "" {
 				return p
 			}
 		}
@@ -66,8 +79,10 @@ func resourcePathProofMasked(b []byte, m *[4]uint64) scalarProof {
 				}
 			}
 		}
-		if p := mlflowRegistrySSRFProofMasked(b, m); p.family != "" {
-			return p
+		if m == nil || maskHas(m, ':') && maskLetter(m, 'm') || maskHas(m, '=') && maskLetter(m, 'a') {
+			if p := mlflowRegistrySSRFProofMasked(b, m); p.family != "" {
+				return p
+			}
 		}
 		return scalarProof{}
 	}
@@ -169,58 +184,88 @@ func resourceWrapperProof(b []byte) scalarProof {
 	if len(b) < 7 || !isCleanResourceToken(b) {
 		return scalarProof{}
 	}
-	if sliceHasPrefixASCII(b, "php://") {
-		rest := b[len("php://"):]
-		for _, target := range [...]string{
-			"stdin", "stdout", "stderr", "input", "output", "memory", "temp", "filter", "fd/",
-		} {
-			if eqFoldASCII(rest, target) || sliceHasPrefixASCII(rest, target) {
-				return scalarProof{ClassPathTraversal, "php_stream_wrapper"}
+	return resourceWrapperProofClean(b)
+}
+
+func resourceWrapperProofClean(b []byte) scalarProof {
+	switch b[0] | 32 {
+	case 'p':
+		if sliceHasPrefixASCII(b, "php://") {
+			rest := b[len("php://"):]
+			for _, target := range [...]string{
+				"stdin", "stdout", "stderr", "input", "output", "memory", "temp", "filter", "fd/",
+			} {
+				if eqFoldASCII(rest, target) || sliceHasPrefixASCII(rest, target) {
+					return scalarProof{ClassPathTraversal, "php_stream_wrapper"}
+				}
 			}
 		}
-	}
-	for _, scheme := range [...]string{
-		"phar://", "rar://", "zip://", "zlib://", "bzip2://",
-		"compress.zlib://", "compress.bzip2://", "expect://", "ogg://",
-	} {
-		if sliceHasPrefixASCII(b, scheme) && len(b) > len(scheme)+2 {
+		if sliceHasPrefixASCII(b, "phar://") && len(b) > len("phar://")+2 {
 			return scalarProof{ClassPathTraversal, "archive_stream_wrapper"}
 		}
-	}
-	if sliceHasPrefixASCII(b, "jar:") && hasToken(b, "!/") {
-		rest := b[len("jar:"):]
-		if operandStarts(rest, "//") {
-			rest = rest[2:]
+	case 'r':
+		if sliceHasPrefixASCII(b, "rar://") && len(b) > len("rar://")+2 {
+			return scalarProof{ClassPathTraversal, "archive_stream_wrapper"}
 		}
-		if sliceHasPrefixASCII(rest, "http://") || sliceHasPrefixASCII(rest, "https://") ||
-			sliceHasPrefixASCII(rest, "ftp://") || sliceHasPrefixASCII(rest, "file:") {
-			return scalarProof{ClassPathTraversal, "jar_archive_wrapper"}
+	case 'z':
+		if (sliceHasPrefixASCII(b, "zip://") && len(b) > len("zip://")+2) ||
+			(sliceHasPrefixASCII(b, "zlib://") && len(b) > len("zlib://")+2) {
+			return scalarProof{ClassPathTraversal, "archive_stream_wrapper"}
 		}
-	}
-	if sliceHasPrefixASCII(b, "jrt:/") && (sliceHasPrefixASCII(b[5:], "java.") || sliceHasPrefixASCII(b[5:], "jdk.") || sliceHasPrefixASCII(b[5:], "javax.")) {
-		return scalarProof{ClassPathTraversal, "java_jrt_module_resource"}
-	}
-	if sliceHasPrefixASCII(b, "classpath:") {
-		rest := b[len("classpath:"):]
-		for len(rest) > 0 && rest[0] == '/' {
-			rest = rest[1:]
+	case 'b':
+		if sliceHasPrefixASCII(b, "bzip2://") && len(b) > len("bzip2://")+2 {
+			return scalarProof{ClassPathTraversal, "archive_stream_wrapper"}
 		}
-		if eqFoldASCII(rest, "application.yml") || eqFoldASCII(rest, "application.yaml") ||
-			eqFoldASCII(rest, "application.properties") || eqFoldASCII(rest, "bootstrap.yml") ||
-			eqFoldASCII(rest, "bootstrap.properties") || sliceHasPrefixASCII(rest, "boot-inf/") ||
-			sliceHasPrefixASCII(rest, "meta-inf/") {
-			return scalarProof{ClassPathTraversal, "java_classpath_config"}
+	case 'e':
+		if sliceHasPrefixASCII(b, "expect://") && len(b) > len("expect://")+2 {
+			return scalarProof{ClassPathTraversal, "archive_stream_wrapper"}
 		}
-	}
-	if sliceHasPrefixASCII(b, "content://") {
-		rest := b[len("content://"):]
-		slash := findByte(rest, '/')
-		if slash >= 5 && findByte(rest[:slash], '.') > 0 && qualifiedName(rest[:slash]) && len(rest[slash:]) > 1 {
-			return scalarProof{ClassPathTraversal, "android_content_provider"}
+	case 'o':
+		if sliceHasPrefixASCII(b, "ogg://") && len(b) > len("ogg://")+2 {
+			return scalarProof{ClassPathTraversal, "archive_stream_wrapper"}
 		}
-	}
-	if sliceHasPrefixASCII(b, "file:///android_asset/") {
-		return scalarProof{ClassPathTraversal, "android_asset_file_uri"}
+	case 'j':
+		if sliceHasPrefixASCII(b, "jar:") && hasToken(b, "!/") {
+			rest := b[len("jar:"):]
+			if operandStarts(rest, "//") {
+				rest = rest[2:]
+			}
+			if sliceHasPrefixASCII(rest, "http://") || sliceHasPrefixASCII(rest, "https://") ||
+				sliceHasPrefixASCII(rest, "ftp://") || sliceHasPrefixASCII(rest, "file:") {
+				return scalarProof{ClassPathTraversal, "jar_archive_wrapper"}
+			}
+		}
+		if sliceHasPrefixASCII(b, "jrt:/") && (sliceHasPrefixASCII(b[5:], "java.") || sliceHasPrefixASCII(b[5:], "jdk.") || sliceHasPrefixASCII(b[5:], "javax.")) {
+			return scalarProof{ClassPathTraversal, "java_jrt_module_resource"}
+		}
+	case 'c':
+		if (sliceHasPrefixASCII(b, "compress.zlib://") && len(b) > len("compress.zlib://")+2) ||
+			(sliceHasPrefixASCII(b, "compress.bzip2://") && len(b) > len("compress.bzip2://")+2) {
+			return scalarProof{ClassPathTraversal, "archive_stream_wrapper"}
+		}
+		if sliceHasPrefixASCII(b, "classpath:") {
+			rest := b[len("classpath:"):]
+			for len(rest) > 0 && rest[0] == '/' {
+				rest = rest[1:]
+			}
+			if eqFoldASCII(rest, "application.yml") || eqFoldASCII(rest, "application.yaml") ||
+				eqFoldASCII(rest, "application.properties") || eqFoldASCII(rest, "bootstrap.yml") ||
+				eqFoldASCII(rest, "bootstrap.properties") || sliceHasPrefixASCII(rest, "boot-inf/") ||
+				sliceHasPrefixASCII(rest, "meta-inf/") {
+				return scalarProof{ClassPathTraversal, "java_classpath_config"}
+			}
+		}
+		if sliceHasPrefixASCII(b, "content://") {
+			rest := b[len("content://"):]
+			slash := findByte(rest, '/')
+			if slash >= 5 && findByte(rest[:slash], '.') > 0 && qualifiedName(rest[:slash]) && len(rest[slash:]) > 1 {
+				return scalarProof{ClassPathTraversal, "android_content_provider"}
+			}
+		}
+	case 'f':
+		if sliceHasPrefixASCII(b, "file:///android_asset/") {
+			return scalarProof{ClassPathTraversal, "android_asset_file_uri"}
+		}
 	}
 	return scalarProof{}
 }
@@ -229,12 +274,24 @@ func sensitiveRuntimePathProof(b []byte) scalarProof {
 	if len(b) < 11 || !isCleanResourceToken(b) {
 		return scalarProof{}
 	}
+	return sensitiveRuntimePathProofClean(b)
+}
+
+func sensitiveRuntimePathProofClean(b []byte) scalarProof {
 	// Backslash-normalized POSIX /etc/passwd or /etc/shadow
-	if eqFoldASCII(b, `\etc\passwd`) || eqFoldASCII(b, `\\etc\\passwd`) ||
-		eqFoldASCII(b, `\etc\shadow`) || eqFoldASCII(b, `\\etc\\shadow`) {
-		return scalarProof{ClassPathTraversal, "posix_backslash_passwd"}
+	if b[0] == '\\' {
+		if eqFoldASCII(b, `\etc\passwd`) || eqFoldASCII(b, `\\etc\\passwd`) ||
+			eqFoldASCII(b, `\etc\shadow`) || eqFoldASCII(b, `\\etc\\shadow`) {
+			return scalarProof{ClassPathTraversal, "posix_backslash_passwd"}
+		}
+		return scalarProof{}
 	}
 	if b[0] != '/' {
+		return scalarProof{}
+	}
+	switch b[1] | 32 {
+	case 't', 'v', 'r', 'p':
+	default:
 		return scalarProof{}
 	}
 	// PHP session file inclusion targets
@@ -288,6 +345,10 @@ func windowsResourcePathProof(b []byte, payloadModeOnly bool) scalarProof {
 	if len(b) < 7 || !isCleanResourceToken(b) {
 		return scalarProof{}
 	}
+	return windowsResourcePathProofClean(b, payloadModeOnly)
+}
+
+func windowsResourcePathProofClean(b []byte, payloadModeOnly bool) scalarProof {
 	// Win32 extended-length / device namespace prefix \\?\ or \\.\
 	if operandStarts(b, `\\?\`) || operandStarts(b, `\\.\`) {
 		return scalarProof{ClassPathTraversal, "win32_device_namespace"}
@@ -383,6 +444,10 @@ func remoteFileInclusionProof(b []byte, explicitFileParam bool) scalarProof {
 	if len(b) < 9 || !isCleanResourceToken(b) {
 		return scalarProof{}
 	}
+	return remoteFileInclusionProofClean(b, explicitFileParam)
+}
+
+func remoteFileInclusionProofClean(b []byte, explicitFileParam bool) scalarProof {
 	// Protocol-relative remote server script include: //<host>/<path>.(php|inc|jsp|asp|aspx)
 	if operandStarts(b, "//") && !operandStarts(b, "///") {
 		rest := b[2:]

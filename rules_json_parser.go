@@ -47,21 +47,44 @@ func jsonLargeStructuralProofMasked(b []byte, m *[4]uint64) scalarProof {
 		limit = 8192
 	}
 	if m != nil {
+		low1 := (m[1] | ((m[1] & 0x07fffffe) << 32))
+		const (
+			ofMask   = uint64(1)<<('o'-64) | uint64(1)<<('f'-64)
+			anyMask  = ofMask | uint64(1)<<('a'-64) | uint64(1)<<('n'-64) | uint64(1)<<('y'-64)
+			oneMask  = ofMask | uint64(1)<<('n'-64) | uint64(1)<<('e'-64)
+			allMask  = ofMask | uint64(1)<<('a'-64) | uint64(1)<<('l'-64)
+			propMask = uint64(1)<<('p'-64) | uint64(1)<<('r'-64) | uint64(1)<<('o'-64) | uint64(1)<<('e'-64) | uint64(1)<<('t'-64) | uint64(1)<<('i'-64) | uint64(1)<<('s'-64) | uint64(1)<<('y'-64)
+			refMask  = uint64(1)<<('r'-64) | uint64(1)<<('e'-64) | uint64(1)<<('f'-64) | uint64(1)<<('d'-64) | uint64(1)<<('s'-64)
+		)
 		wantSchema := b[0] == '{' && maskHas(m, '"') &&
-			(maskHas(m, '$') ||
-				len(b) >= 45 && maskLetter(m, 'o') && maskLetter(m, 'f') ||
-				len(b) >= 120 && maskLetter(m, 'p') && maskLetter(m, 't'))
+			(maskHas(m, '$') && low1&refMask == refMask ||
+				len(b) >= 45 && (low1&anyMask == anyMask || low1&oneMask == oneMask || low1&allMask == allMask) ||
+				len(b) >= 120 && low1&propMask == propMask)
 		if !wantSchema {
 			if limit < 45 {
 				return scalarProof{}
 			}
 			opens := 0
-			for i := 0; i < limit; i++ {
-				if c := b[i]; c == '{' || c == '[' {
-					opens++
-					if opens >= 45 {
+			if maskHas(m, '{') {
+				rem := b[:limit]
+				for len(rem) > 0 && opens < 45 {
+					idx := findByte(rem, '{')
+					if idx < 0 {
 						break
 					}
+					opens++
+					rem = rem[idx+1:]
+				}
+			}
+			if opens < 45 && maskHas(m, '[') {
+				rem := b[:limit]
+				for len(rem) > 0 && opens < 45 {
+					idx := findByte(rem, '[')
+					if idx < 0 {
+						break
+					}
+					opens++
+					rem = rem[idx+1:]
 				}
 			}
 			if opens < 45 {
@@ -201,7 +224,43 @@ func hasSelfOrMutualSchemaRef(b []byte) bool {
 	return refs >= 2 || (refs == 1 && !containsFoldSlice(b, `"type"`))
 }
 
+func jsonMayHaveCtrlOrNonStdNum(m *[4]uint64) bool {
+	const badCtrl0 = (uint64(1)<<32 - 1) &^ (1<<'\t' | 1<<'\n' | 1<<'\r')
+	const digits0 = uint64(0x3ff) << '0'
+	if m[0]&badCtrl0 != 0 {
+		return true
+	}
+	if maskHas(m, '\\') && maskLetter(m, 'u') {
+		return true
+	}
+	if maskLetter(m, 'n') && maskLetter(m, 'a') || maskLetter(m, 'i') && maskLetter(m, 'n') {
+		return true
+	}
+	return m[0]&digits0 != 0 && (maskHas(m, '+') || maskHas(m, '0') && maskLetter(m, 'x') || maskLetter(m, 'e'))
+}
+
+func jsonMayHaveActionableKey(m *[4]uint64) bool {
+	if !maskHas(m, '"') {
+		return false
+	}
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	const (
+		cmMask  = uint64(1)<<('c'-64) | uint64(1)<<('m'-64) | uint64(1)<<('d'-64)
+		cmdMask = uint64(1)<<('c'-64) | uint64(1)<<('o'-64) | uint64(1)<<('m'-64) | uint64(1)<<('a'-64) | uint64(1)<<('n'-64) | uint64(1)<<('d'-64)
+		exMask  = uint64(1)<<('e'-64) | uint64(1)<<('x'-64) | uint64(1)<<('c'-64)
+		admMask = uint64(1)<<('a'-64) | uint64(1)<<('d'-64) | uint64(1)<<('m'-64) | uint64(1)<<('i'-64) | uint64(1)<<('n'-64)
+		rolMask = uint64(1)<<('r'-64) | uint64(1)<<('o'-64) | uint64(1)<<('l'-64) | uint64(1)<<('e'-64)
+	)
+	return low1&cmMask == cmMask || low1&cmdMask == cmdMask || low1&exMask == exMask ||
+		low1&admMask == admMask || low1&rolMask == rolMask
+}
+
 func jsonParserDifferential(b []byte, allowInner bool) scalarProof {
+	return jsonParserDifferentialMasked(b, allowInner, nil)
+}
+
+func jsonParserDifferentialMasked(b []byte, allowInner bool, m *[4]uint64) scalarProof {
+	_ = allowInner
 	b = trimScalar(b)
 	if len(b) < 7 || len(b) > 1024 {
 		return scalarProof{}
@@ -209,7 +268,7 @@ func jsonParserDifferential(b []byte, allowInner bool) scalarProof {
 	// UTF-8 BOM prefixed JSON object carrying privileged or command keys
 	if operandStarts(b, "\xef\xbb\xbf{") {
 		rest := b[3:]
-		if hasJSONActionableKey(rest) {
+		if (m == nil || jsonMayHaveActionableKey(m)) && hasJSONActionableKey(rest) {
 			return scalarProof{ClassJSONParser, "bom_prefixed_json"}
 		}
 		return scalarProof{}
@@ -221,19 +280,27 @@ func jsonParserDifferential(b []byte, allowInner bool) scalarProof {
 		return scalarProof{ClassJSONParser, "fullwidth_authority_key"}
 	}
 	// JSON5 single-quoted or bare-key command/SSRF object: {'cmd':'id'} or {cmd:'id'}
-	if p := json5SingleQuotedProof(b); p.family != "" {
-		return p
-	}
-	if len(b) <= 512 {
-		if p := jsonControlOrNumberDifferential(b); p.family != "" {
+	if m == nil || maskHas(m, '\'') {
+		if p := json5SingleQuotedProof(b); p.family != "" {
 			return p
 		}
-		if p := jsonCommentOrTrailingDifferential(b); p.family != "" {
-			return p
+	}
+	if len(b) <= 512 {
+		if m == nil || jsonMayHaveCtrlOrNonStdNum(m) {
+			if p := jsonControlOrNumberDifferential(b); p.family != "" {
+				return p
+			}
+		}
+		if m == nil || jsonMayHaveActionableKey(m) {
+			if p := jsonCommentOrTrailingDifferential(b); p.family != "" {
+				return p
+			}
 		}
 	}
 	// Mismatched closing delimiter differential: e.g. {"a":[1,2}]}
-	if len(b) <= 320 && len(b) >= 10 && b[1] == '"' && hasMismatchedJSONClose(b) {
+	if len(b) <= 320 && len(b) >= 10 && b[1] == '"' &&
+		(m == nil || maskHas(m, '[') || maskHas(m, ']') || findByte(b, '}') != len(b)-1) &&
+		hasMismatchedJSONClose(b) {
 		return scalarProof{ClassJSONParser, "mismatched_delimiter"}
 	}
 	return scalarProof{}

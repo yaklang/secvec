@@ -265,10 +265,57 @@ func (hppRecordMatcher) matches(s []byte) uint64 {
 	return facts
 }
 
+func scanInnerHPPPercent(s []byte) uint64 {
+	var facts uint64
+	rem := s
+	for len(rem) >= 3 {
+		idx := findByte(rem, '%')
+		if idx < 0 || idx+3 > len(rem) {
+			break
+		}
+		if rem[idx+1] == '2' {
+			c2 := rem[idx+2]
+			if c2 == '6' {
+				facts |= 1 << hppEscAmp
+			} else if c2|32 == 'c' {
+				facts |= 1 << hppComma
+			} else if c2 == '5' && idx+5 <= len(rem) && rem[idx+3] == '2' && rem[idx+4] == '6' {
+				facts |= 1 << hppDoubleAmp
+			}
+		}
+		rem = rem[idx+1:]
+	}
+	return facts
+}
+
+func hasPercent0A(s []byte) bool {
+	rem := s
+	for len(rem) >= 3 {
+		idx := findByte(rem, '%')
+		if idx < 0 || idx+3 > len(rem) {
+			return false
+		}
+		if rem[idx+1] == '0' && (rem[idx+2]|32) == 'a' {
+			return true
+		}
+		rem = rem[idx+1:]
+	}
+	return false
+}
+
+var (
+	jwtDecomposedHeader = newTrackLiteral("header={")
+	jwtDecomposedSig    = newTrackLiteral("signature=")
+)
+
 // matchesMasked uses the untrimmed track byte-presence mask m to resolve all
 // non-whitespace single-byte facts in O(1), checking '\n'/'\r' or '%'-tokens
 // only when m proves they can exist in s.
 func (hppRecordMatcher) matchesMasked(s []byte, m *[4]uint64) uint64 {
+	return hppRecordTokens.matchesModeMasked(s, true, m)
+}
+
+func (hppRecordMatcher) matchesModeMasked(s []byte, isOuter bool, m *[4]uint64) uint64 {
 	if m == nil {
 		return hppRecordTokens.matches(s)
 	}
@@ -290,7 +337,11 @@ func (hppRecordMatcher) matchesMasked(s []byte, m *[4]uint64) uint64 {
 		facts |= 1 << hppBreak
 	}
 	if m0&(1<<'%') != 0 {
-		facts |= hppPercentTokens.matchesMasked(s, m)
+		if isOuter {
+			facts |= hppPercentTokens.matchesMasked(s, m)
+		} else if maskHas(m, '2') && (maskHas(m, '6') || facts&(1<<hppComma) == 0 && maskLetter(m, 'c')) {
+			facts |= scanInnerHPPPercent(s)
+		}
 	}
 	return facts
 }
@@ -437,7 +488,7 @@ func hppRecordProofMasked(s []byte, isOuter, allowFullScalarAuthority bool, m *[
 	if !isOuter && (sliceHasPrefixASCII(s, "http://") || sliceHasPrefixASCII(s, "https://") || sliceHasPrefixASCII(s, "data:")) {
 		return scalarProof{}, false
 	}
-	facts := hppRecordTokens.matchesMasked(s, m)
+	facts := hppRecordTokens.matchesModeMasked(s, isOuter, m)
 	if isOuter && facts&(1<<hppOverlong) != 0 {
 		return scalarProof{}, true
 	}
@@ -455,6 +506,13 @@ func hppListWithFacts(s []byte, isOuter bool, facts uint64, allowEscape, allowFu
 			return scalarProof{}
 		}
 		s = s[1:]
+	}
+	if len(s) < 5 {
+		return scalarProof{}
+	}
+	c0 := s[0]
+	if !(isASCIIAlphaByte(c0) || c0 == '_' || c0 == '%' || c0 == '+' || c0 == '.') {
+		return scalarProof{}
 	}
 	if facts&(1<<hppEq) != 0 && facts&(1<<hppAmp|1<<hppSemi|1<<hppComma) != 0 {
 		if p := hppAssignmentListCore(s, isOuter, facts, allowFullScalarAuthority); p.family != "" {
@@ -1196,6 +1254,10 @@ func parentEndsWithNumericIndex(path []byte) bool {
 }
 
 func hppSemicolonListProof(s []byte) scalarProof {
+	if !(isASCIIAlphaByte(s[0]) || s[0] == '_' || s[0] == '%') ||
+		findByte(s, ' ') >= 0 || findByte(s, '\t') >= 0 {
+		return scalarProof{}
+	}
 	type seenKV struct {
 		baseLow [33]byte
 		blen    int
@@ -1488,8 +1550,14 @@ func extractFlatJSONStringField(obj []byte, field string, dst []byte) ([]byte, b
 
 func jwtScalarTamperProof(data, fieldName []byte) scalarProof {
 	// 1. Standard eyJ...eyJ...sig JWS scan
-	for i := 0; i+12 < len(data); i++ {
-		if data[i] != 'e' || data[i+1] != 'y' || data[i+2] != 'J' {
+	for off := 0; off+12 < len(data); {
+		rel := findByte(data[off+2:], 'J')
+		if rel < 0 {
+			break
+		}
+		i := off + rel
+		off = i + 1
+		if i+12 >= len(data) || data[i] != 'e' || data[i+1] != 'y' {
 			continue
 		}
 		if i > 0 && isB64URLByte(data[i-1]) {
@@ -1558,13 +1626,15 @@ func jwtScalarTamperProof(data, fieldName []byte) scalarProof {
 	}
 
 	// 2. Unencoded raw JSON JOSE header before .eyJ...
-	if idx := seekToken(data, "}.eyj"); idx > 8 && idx <= 512 && idx+5 < len(data) && data[idx+4] == 'J' {
-		openIdx := findLastByte(data[:idx], '{')
-		if openIdx >= 0 {
-			var uKid [256]byte
-			kid, _, badKid := extractFlatJSONStringField(data[openIdx:idx+1], "kid", uKid[:])
-			if !badKid && len(kid) > 0 && hasKidInjectionToken(kid) {
-				return scalarProof{ClassAuthTamper, "jwt_kid_header_injection"}
+	if findByte(data[:min(len(data), 513)], '}') > 8 {
+		if idx := seekToken(data, "}.eyj"); idx > 8 && idx <= 512 && idx+5 < len(data) && data[idx+4] == 'J' {
+			openIdx := findLastByte(data[:idx], '{')
+			if openIdx >= 0 {
+				var uKid [256]byte
+				kid, _, badKid := extractFlatJSONStringField(data[openIdx:idx+1], "kid", uKid[:])
+				if !badKid && len(kid) > 0 && hasKidInjectionToken(kid) {
+					return scalarProof{ClassAuthTamper, "jwt_kid_header_injection"}
+				}
 			}
 		}
 	}
@@ -1647,8 +1717,8 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 
 func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 	if m == nil ||
-		(maskLetter(m, 'e') && maskLetter(m, 'y') && maskLetter(m, 'j') && maskHas(m, '.')) ||
-		(maskHas(m, '{') && maskHas(m, '=') && maskHas(m, ':')) {
+		(maskLetter(m, 'j') && maskHas(m, '.') && maskLetter(m, 'e') && maskLetter(m, 'y')) ||
+		(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m)) {
 		if p := jwtScalarTamperProof(val, fieldName); p.family != "" {
 			return p
 		}
@@ -1660,9 +1730,11 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 		maskHas(m, '=') && (m[0]&(1<<'&'|1<<';'|1<<',') != 0 || percent && maskHas(m, '2') && maskLetter(m, 'c')) {
 		if m != nil && m[0]&(1<<'%'|1<<'\r'|1<<'\n') == 0 {
 			tv := trimScalar(val)
-			if len(tv) >= 5 && len(tv) <= maxProofBytes && !maskHas(m, '<') {
+			if len(tv) >= 5 && len(tv) <= maxProofBytes && !maskHas(m, '<') &&
+				(isASCIIAlphaByte(tv[0]) || tv[0] == '_' || tv[0] == '?' || tv[0] == '+' || tv[0] == '.') {
 				if eq := findByte(tv[:min(len(tv), 49)], '='); eq > 0 &&
-					(m[0]&(1<<'&'|1<<';') == 0 || maskHas(m, 0) || findByte(tv[eq+1:], '=') >= 0) {
+					(m[0]&(1<<'&'|1<<';') == 0 && eq <= 16 ||
+						m[0]&(1<<'&'|1<<';') != 0 && (maskHas(m, 0) || findByte(tv[eq+1:], '=') >= 0)) {
 					var facts uint64 = 1 << hppEq
 					if maskHas(m, '&') {
 						facts |= 1 << hppAmp
@@ -1676,6 +1748,16 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 					if p := hppListWithFacts(tv, false, facts, false, false); p.family != "" {
 						return p
 					}
+				}
+			}
+		} else if m != nil && m[0]&(1<<'&'|1<<';') == 0 && !(maskHas(m, '2') && maskHas(m, '6')) {
+			// Comma-only authority candidate with '%': key before '=' is an unescaped authority identifier (<=14 chars).
+			tv := trimScalar(val)
+			if len(tv) >= 5 && len(tv) <= maxProofBytes && !maskHas(m, '<') &&
+				(isASCIIAlphaByte(tv[0]) || tv[0] == '_' || tv[0] == '?') &&
+				findByte(tv[:min(len(tv), 16)], '=') > 0 {
+				if p, _ := hppRecordProofMasked(tv, false, false, m); p.family != "" {
+					return p
 				}
 			}
 		} else if p, _ := hppRecordProofMasked(val, false, false, m); p.family != "" {
@@ -1693,7 +1775,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if percent && len(val) <= maxProofBytes && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasToken(val, "%0a") {
+	if percent && len(val) <= maxProofBytes && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasPercent0A(val) {
 		cand := val
 		if eq := findByte(val[:min(len(val), 16)], '='); eq > 0 && findByte(val[:eq], '%') < 0 {
 			cand = val[eq+1:]
@@ -1704,8 +1786,11 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if percent && (m == nil || m[0]&(1<<'&'|1<<'\n') == 0) && len(val) <= maxProofBytes && findByte(val, '&') < 0 && findByte(val, '\n') < 0 && findByte(val, '%') >= 0 {
-		if eq := findByte(val[:min(len(val), 24)], '='); eq > 0 && isHPPIdent(val[:eq]) {
+	if percent && len(val) >= 6 && len(val) <= maxProofBytes &&
+		(m == nil || maskHas(m, '=') && m[0]&(1<<'&'|1<<'\n') == 0) &&
+		(isASCIIAlphaByte(val[0]) || val[0] == '_') {
+		if eq := findByte(val[:min(len(val), 24)], '='); eq > 0 && isHPPIdent(val[:eq]) &&
+			(m != nil || findByte(val, '&') < 0 && findByte(val, '\n') < 0) && findByte(val[eq+1:], '%') >= 0 {
 			var ubuf [maxProofBytes]byte
 			uval := trimScalar(urlUnquoteLoose(val[eq+1:], true, ubuf[:0]))
 			if len(uval) >= 8 && uval[0] == '{' {
@@ -1737,7 +1822,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return scalarProof{ClassAuthTamper, "path_normalization_bypass"}
 		}
 	}
-	if (m == nil || maskHas(m, ':') && maskHas(m, ';')) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
+	if (m == nil || maskHas(m, ';') && uploadDisposition.possible(m)) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
 		if p := multipartDuplicateAuthorityProof(val); p.family != "" {
 			return p
 		}
