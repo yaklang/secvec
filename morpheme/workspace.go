@@ -1,6 +1,9 @@
 package morpheme
 
-import "unsafe"
+import (
+	"math/bits"
+	"unsafe"
+)
 
 // laneState holds all O(1) pre-allocated working buffers for one view lane
 // (Lane 0 = Raw primary view, Lane 1 = Incremental derived view).
@@ -796,11 +799,11 @@ func (w *Workspace) recordBoundaryOnly(laneIdx int, bnd BoundaryEvidence) {
 }
 
 func (w *Workspace) recordBoundaryStats(ln *laneState, bnd BoundaryEvidence) {
-	eff := bnd.EffectiveKindMask()
-	for bit := uint(0); bit < 24; bit++ {
-		if eff&(1<<bit) != 0 {
-			ln.boundBitCounts[bit]++
-		}
+	// Most boundaries carry one or two facts. Iterate just those facts
+	// while retaining the vector's existing fixed set of counters.
+	const tracked = 1<<len(ln.boundBitCounts) - 1
+	for m := uint64(bnd.EffectiveKindMask()) & tracked; m != 0; m &= m - 1 {
+		ln.boundBitCounts[bits.TrailingZeros64(m)]++
 	}
 	if bnd.Flags&BoundFlagLowersConfidence != 0 {
 		ln.lowConfBounds++

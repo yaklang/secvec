@@ -429,3 +429,21 @@ func TestIdentifierRunsRespectBudgets(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundaryCounterScope(t *testing.T) {
+	w := NewWorkspace()
+	ln := &w.lanes[0]
+	want := ln.boundBitCounts
+	for _, mask := range []BoundaryMask{0, 1, BoundPhysicalChunk, 1 << 63, 1<<23 | 1<<7 | 1<<2, ^BoundaryMask(0)} {
+		b := BoundaryEvidence{KindMask: mask}
+		w.recordBoundaryStats(ln, b)
+		for i := range want {
+			if b.EffectiveKindMask()&(1<<i) != 0 {
+				want[i]++
+			}
+		}
+		if ln.boundBitCounts != want {
+			t.Fatalf("mask %x got %v want %v", mask, ln.boundBitCounts, want)
+		}
+	}
+}
