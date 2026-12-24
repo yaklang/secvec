@@ -429,6 +429,10 @@ func inspectDecodedCRLFView(b []byte) scalarProof {
 		return scalarProof{}
 	}
 	prefix := b[:brk]
+	// Angle-bracketed mail recipients (<addr>%0D%0aCc: <addr>) are owned by payload_line_binding.go.
+	if prefix[0] == '<' {
+		return scalarProof{}
+	}
 	// Skip full HTTP request records whose first line ends in HTTP/1.x or HTTP/2
 	if sliceHasSuffixASCII(prefix, " HTTP/1.1") || sliceHasSuffixASCII(prefix, " HTTP/1.0") ||
 		sliceHasSuffixASCII(prefix, " HTTP/2") || sliceHasSuffixASCII(prefix, " HTTP/2.0") {

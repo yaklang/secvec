@@ -20,6 +20,8 @@ const (
 	methodOverrideMember
 	cmdMember
 	commandMember
+	algMember
+	jwtPayloadMember
 	trackedMembers
 	escapedProtoMember
 	scriptsMember
@@ -69,9 +71,10 @@ type argumentScope struct {
 	kind                                      byte
 	owner, key                                memberRole
 	seen                                      [trackedMembers]valueSpan
-	arraySeen, arrayElevated                  [trackedMembers]bool
+	arraySeen, arrayElevated, arrayLow        [trackedMembers]bool
 	privileged, escalate, sysadmin, hostMount bool
 	keyEscaped, hasRole, elevated             bool
+	hasMethodOverride, hasAlgNone, hasJWTPay  bool
 	authElevated                              bool
 	name, authName, childDiffName             valueSpan
 	recent                                    [4]valueSpan
@@ -93,7 +96,8 @@ func argumentMember(b []byte) memberRole {
 		return escapedProtoMember
 	}
 	switch {
-	case eqFoldASCII(b, "role"):
+	case eqFoldASCII(b, "role"), eqFoldASCII(b, "roles"), eqFoldASCII(b, "user_role"),
+		eqFoldASCII(b, "account_role"), eqFoldASCII(b, "access_level"):
 		return accessRoleMember
 	case eqFoldASCII(b, "admin"):
 		return adminMember
@@ -113,6 +117,10 @@ func argumentMember(b []byte) memberRole {
 		return cmdMember
 	case eqFoldASCII(b, "command"):
 		return commandMember
+	case eqFoldASCII(b, "alg"):
+		return algMember
+	case eqFoldASCII(b, "payload"), eqFoldASCII(b, "claims"):
+		return jwtPayloadMember
 	case eqFoldASCII(b, "scripts"):
 		return scriptsMember
 	case eqFoldASCII(b, "spec"):
@@ -147,8 +155,13 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 		key = a.owner
 		if key > otherMember && key < trackedMembers {
 			high := privilegedMember(key, b[lo:hi])
+			low := lowPrivilegeMember(key, b[lo:hi])
 			a.arraySeen[key] = true
 			a.arrayElevated[key] = a.arrayElevated[key] || high
+			a.arrayLow[key] = a.arrayLow[key] || low
+			if (key == accessRoleMember || key == adminMember || key == isAdminMember) && a.arrayElevated[key] && a.arrayLow[key] {
+				return scalarProof{ClassHPP, "conflicting_role_array"}
+			}
 			if key == actionMember && text && len(b[lo:hi]) > 8 && transportedSQL(b[lo+1:hi-1], true) {
 				return scalarProof{ClassJSONParser, "action_array_predicate"}
 			}
@@ -156,12 +169,33 @@ func (a *argumentScope) observe(b []byte, lo, hi int, text bool, slot int) scala
 	} else if key > otherMember && key < trackedMembers {
 		raw := b[lo:hi]
 		high := privilegedMember(key, raw)
+		if key == methodOverrideMember && high {
+			a.hasMethodOverride = true
+		}
+		if key == algMember && eqFoldASCII(trimScalar(unquoteOperand(raw)), "none") {
+			a.hasAlgNone = true
+		}
+		if key == jwtPayloadMember {
+			a.hasJWTPay = true
+		}
 		if key == accessRoleMember || key == adminMember || key == isAdminMember ||
 			key == actionMember || key == scopeMember || key == methodOverrideMember {
 			a.hasRole, a.elevated, a.roleSlot = true, a.elevated || high, slot
 			if high && a.keyEscaped && (key == accessRoleMember || key == adminMember || key == isAdminMember) {
 				return scalarProof{ClassAuthTamper, "escaped_privilege"}
 			}
+		}
+		if a.hasMethodOverride && (key == accessRoleMember || key == adminMember || key == isAdminMember) && high {
+			return scalarProof{ClassHTTPSmuggling, "json_method_override_privilege"}
+		}
+		if key == methodOverrideMember && high && a.elevated &&
+			(a.seen[accessRoleMember].hi != 0 && privilegedMember(accessRoleMember, b[a.seen[accessRoleMember].lo:a.seen[accessRoleMember].hi]) ||
+				a.seen[adminMember].hi != 0 && privilegedMember(adminMember, b[a.seen[adminMember].lo:a.seen[adminMember].hi]) ||
+				a.seen[isAdminMember].hi != 0 && privilegedMember(isAdminMember, b[a.seen[isAdminMember].lo:a.seen[isAdminMember].hi])) {
+			return scalarProof{ClassHTTPSmuggling, "json_method_override_privilege"}
+		}
+		if a.hasAlgNone && a.hasJWTPay {
+			return scalarProof{ClassAuthTamper, "unencoded_jwt_alg_none"}
 		}
 		if a.arraySeen[key] && high != a.arrayElevated[key] {
 			return scalarProof{ClassAuthTamper, "conflicting_member"}
@@ -260,6 +294,17 @@ func privilegedMember(key memberRole, raw []byte) bool {
 			eqFoldASCII(value, "delete") || sliceHasPrefixASCII(value, "admin:")
 	case methodOverrideMember:
 		return eqFoldASCII(value, "delete") || eqFoldASCII(value, "put") || eqFoldASCII(value, "patch")
+	}
+	return false
+}
+
+func lowPrivilegeMember(key memberRole, raw []byte) bool {
+	value := unquoteOperand(raw)
+	switch key {
+	case adminMember, isAdminMember:
+		return isBoolFalseVal(value)
+	case accessRoleMember:
+		return isLowRoleVal(value)
 	}
 	return false
 }

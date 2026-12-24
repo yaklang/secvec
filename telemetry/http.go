@@ -79,6 +79,10 @@ func family(v string) uint8 {
 		return 17
 	case sv.ClassFileUpload:
 		return 18
+	case sv.ClassHPP:
+		return 19
+	case sv.ClassHTTPSmuggling:
+		return 20
 	}
 	return 0
 }

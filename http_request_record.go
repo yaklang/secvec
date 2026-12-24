@@ -8,7 +8,7 @@ import "github.com/yaklang/minirehs/ragel"
 // request reader will handle any escaping inside individual arguments.
 func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m *httpFieldMeta, sc *ragel.Scratch) {
 	st := &sc.Stats
-	if m.literal || st.BytesTotal < 18 || st.BytesTotal > 3*maxProofBytes || st.RawByteMask[0]&1 != 0 {
+	if m.literal || m.markdown || eqFoldASCII([]byte(f.name), "markdown") || st.BytesTotal < 14 || st.BytesTotal > 3*maxProofBytes || st.RawByteMask[0]&1 != 0 {
 		return
 	}
 	raw := w.frame.batch.rawSlices[index]
@@ -16,7 +16,8 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 		!hasToken(raw, "upload") && !hasToken(raw, "multipart") {
 		return
 	}
-	if !wholeHTTPArgument(raw, f, m, st) {
+	plainBody := f.loc == LocBody && m.container == httpOpaque && m.plainText && m.invalidEscapes == 0 && isFullFieldScan(raw, f, m, st)
+	if !plainBody && !wholeHTTPArgument(raw, f, m, st) {
 		return
 	}
 	b := raw
@@ -44,6 +45,11 @@ func (w *HTTPRegionWorkspace) captureRequestRecord(index int, f httpParamRef, m 
 		tr = ragel.TrackDecoded
 	}
 	p := requestRecordProof(b)
+	if p.family == "" && w.frame.batch.stats.Incomplete {
+		if sp := embeddedHTTPProtocolOrHeaderProofMode(b, false); sp.family != "" {
+			p = recordMatch{sp, 0, len(b), tr == ragel.TrackDecoded}
+		}
+	}
 	if p.decoded {
 		tr = ragel.TrackDecoded
 	}

@@ -796,11 +796,8 @@ func extractHeaderContentTypeToken(head []byte) []byte {
 // singlePercentDecodeKeepNul decodes one URL-encoding layer while preserving %00 as literal "%00"
 // so downstream filename/record parsers stay NUL-free UTF-8 and still observe %00 truncation.
 func singlePercentDecodeKeepNul(raw []byte, queryPlus bool, dst []byte) ([]byte, bool) {
-	if cap(dst) < len(raw) {
-		if len(raw) > 3*maxProofBytes {
-			return nil, false
-		}
-		dst = make([]byte, 0, len(raw))
+	if cap(dst) < len(raw) || len(raw) > 3*maxProofBytes {
+		return nil, false
 	}
 	for i := 0; i < len(raw); i++ {
 		ch := raw[i]
@@ -810,11 +807,14 @@ func singlePercentDecodeKeepNul(raw []byte, queryPlus bool, dst []byte) ([]byte,
 			}
 			b := (decodeHexNibble(raw[i+1]) << 4) | decodeHexNibble(raw[i+2])
 			if b == 0 {
+				if len(dst)+3 > cap(dst) {
+					return nil, false
+				}
 				dst = append(dst, '%', '0', '0')
 				i += 2
 				continue
 			}
-			if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f {
+			if (b < 0x20 && b != '\t' && b != '\n' && b != '\r') || b == 0x7f || len(dst) >= cap(dst) {
 				return nil, false
 			}
 			dst = append(dst, b)
@@ -822,10 +822,13 @@ func singlePercentDecodeKeepNul(raw []byte, queryPlus bool, dst []byte) ([]byte,
 			continue
 		}
 		if queryPlus && ch == '+' {
+			if len(dst) >= cap(dst) {
+				return nil, false
+			}
 			dst = append(dst, ' ')
 			continue
 		}
-		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f {
+		if (ch < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || ch == 0x7f || len(dst) >= cap(dst) {
 			return nil, false
 		}
 		dst = append(dst, ch)

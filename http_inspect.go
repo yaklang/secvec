@@ -135,6 +135,9 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 			if w.alertKind == wireAlertSmuggling {
 				kind = HTTPBehaviorSmuggling
 				tier = 5
+			} else if w.alertKind == wireAlertHPP {
+				kind = HTTPBehaviorHPP
+				tier = 3
 			}
 			c.evidence = HTTPBehaviorEvidence{
 				Kind:     kind,

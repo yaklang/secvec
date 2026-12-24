@@ -335,6 +335,9 @@ func recordArgument(raw []byte) (scalarProof, bool) {
 	if p := proveScalar(b); p.family != "" {
 		return p, changed
 	}
+	if p := hppScalarProof(raw); p.family != "" {
+		return p, true
+	}
 	if p := destinationProof(b, navigationDestination, nil); p.family != "" {
 		return p, changed
 	}
@@ -416,6 +419,9 @@ func recordPredicate(b []byte, changed bool) (scalarProof, bool) {
 }
 
 func requestRecordProtocolProof(raw []byte) scalarProof {
+	if p := embeddedHTTPProtocolOrHeaderProof(raw); p.family != "" {
+		return p
+	}
 	if len(raw) > maxProofBytes || !recordMethod(raw) {
 		return scalarProof{}
 	}
@@ -495,8 +501,12 @@ func criticalObsFoldLine(prevHdr, foldedLine []byte) bool {
 	}
 	switch {
 	case eqFoldASCII(prevHdr, "authorization"), eqFoldASCII(prevHdr, "proxy-authorization"),
-		eqFoldASCII(prevHdr, "transfer-encoding"), eqFoldASCII(prevHdr, "x-http-method-override"),
-		eqFoldASCII(prevHdr, "x-method-override"), eqFoldASCII(prevHdr, "x-forwarded-host"):
+		eqFoldASCII(prevHdr, "transfer-encoding"), eqFoldASCII(prevHdr, "content-length"),
+		eqFoldASCII(prevHdr, "content-type"), eqFoldASCII(prevHdr, "x-api-key"),
+		eqFoldASCII(prevHdr, "host"), eqFoldASCII(prevHdr, "cookie"),
+		eqFoldASCII(prevHdr, "x-http-method-override"), eqFoldASCII(prevHdr, "x-method-override"),
+		eqFoldASCII(prevHdr, "x-http-method"), eqFoldASCII(prevHdr, "x-original-url"),
+		eqFoldASCII(prevHdr, "x-rewrite-url"), eqFoldASCII(prevHdr, "x-forwarded-host"):
 		return true
 	case eqFoldASCII(prevHdr, "x-forwarded-for"):
 		return cont[0] == ',' || containsFoldSlice(cont, "127.0.0.1") || containsFoldSlice(cont, "localhost")

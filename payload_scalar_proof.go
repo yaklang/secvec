@@ -137,6 +137,11 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 	if len(b) >= 6 && len(b) <= maxProofBytes && m[1]&(1<<(0x60&63)) != 0 && m[0]&(1<<'$'|1<<'#') != 0 {
 		return true
 	}
+	if len(b) >= 5 && len(b) <= maxProofBytes &&
+		(m[0]&(1<<'&'|1<<';'|1<<',') != 0 && m[0]&(1<<'=') != 0 ||
+			m[0]&(1<<':'|1<<'%') != 0 && (m[0]&(1<<' '|1<<'=') != 0 || b[0] == ':' || b[0] == '/' || sliceHasPrefixASCII(b, "eyj"))) {
+		return true
+	}
 	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) {
 		return false
 	}
@@ -366,10 +371,8 @@ func proveScalar(b []byte) scalarProof {
 			return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
 		}
 	}
-	if len(b) >= 6 && len(b) <= maxProofBytes {
-		if p := serverScriptProof(b); p.family != "" {
-			return p
-		}
+	if len(b) >= 6 && len(b) < 8 {
+		return serverScriptProof(b)
 	}
 	if len(b) < 8 || len(b) > maxProofBytes {
 		return scalarProof{}
@@ -378,6 +381,9 @@ func proveScalar(b []byte) scalarProof {
 		return p
 	}
 	if p := uploadPartExcerptProof(b); p.family != "" {
+		return p
+	}
+	if p := hppScalarProof(b); p.family != "" {
 		return p
 	}
 	if nativeProgramPath(b) && completeLaunchBytes(b) {
@@ -400,6 +406,9 @@ func proveScalar(b []byte) scalarProof {
 			return scalarProof{ClassCMDi, chain}
 		}
 		return scalarProof{ClassXSS, chain}
+	}
+	if p := serverScriptProof(b); p.family != "" {
+		return p
 	}
 	return scalarProof{}
 }

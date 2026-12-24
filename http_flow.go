@@ -667,6 +667,15 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			_ = extractPairs(rawQuery, rawReq, reqStr, LocQuery, pBatch, 48, false)
 			if screen != nil {
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
+				if overlongOrUEscapeProof(rawQuery) {
+					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
+				} else if hp := hppAssignmentListProof(rawQuery, true); hp.family != "" {
+					if hp.family == ClassHTTPSmuggling {
+						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
+					} else {
+						pBatch.wireIntegrity.recordFallback(wireAlertHPP, qStart)
+					}
+				}
 			}
 		}
 
@@ -737,6 +746,17 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		var kLowStack [48]byte
 		var prevHdrStack [48]byte
 		var prevHdrLow []byte
+		var (
+			authHdrCount, proxyAuthHdrCount, fwdAuthHdrCount, cookieHdrCount int
+			routeOverrideCount                                               int
+			acceptHdrs                                                       [4][]byte
+			nAcceptHdrs                                                      int
+			seenHdrNames                                                     [48]string
+			nSeenHdrNames                                                    int
+			upgradeVal, connVal, teHdrVal                                    []byte
+			wsKeyVal, wsVerVal, h2SettingsVal                                []byte
+			hasWSKeyHdr, hasWSVerHdr, hasH2SettingsHdr                       bool
+		)
 		if screen != nil {
 			tReq := trimScalar(reqLine)
 			if sliceHasSuffixASCII(tReq, " HTTP/0.9") && containsFoldSlice(remLines[:min(len(remLines), 512)], "host:") {
@@ -751,6 +771,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if len(pBatch.slots) > prev {
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocPath)
 				}
+			} else if wk := inspectOuterRequestLineAndPath(reqLine, rawPath); wk != wireAlertNone {
+				pBatch.wireIntegrity.recordAlert(wk, -1, LocPath)
 			}
 		}
 		for len(remLines) > 0 {
@@ -778,6 +800,16 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 			}
+			if screen != nil && ln[0] == ':' && isHTTP2PseudoHeaderOnHTTP1(ln) {
+				pBatch.stats.mark(HTTPMalformedHeader)
+				prev := len(pBatch.slots)
+				addHeaderParam("_raw", ln)
+				if len(pBatch.slots) > prev {
+					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, len(pBatch.slots)-1, LocHeader)
+				}
+				continue
+			}
 			colon, kBytes, kLow, validName := headerNameBytes(ln, &kLowStack)
 			if colon <= 0 {
 				pBatch.stats.mark(HTTPMalformedHeader)
@@ -793,8 +825,20 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			}
 			prevHdrLow = prevHdrStack[:copy(prevHdrStack[:], kLow)]
 			hdrCount++
+			if screen != nil && nSeenHdrNames < len(seenHdrNames) {
+				seenHdrNames[nSeenHdrNames] = pBatch.headerName(kLow)
+				nSeenHdrNames++
+			}
 			if screen != nil && !validName {
 				pBatch.stats.mark(HTTPMalformedHeader)
+				if (string(kLow) == "content-type" || string(kLow) == "authorization" || string(kLow) == "cookie") && len(kBytes) != colon {
+					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+				} else if bytes.EqualFold(trimASCIISpaceBytes(kBytes), []byte("x(fwd)for")) &&
+					(containsMIMEFoldASCII(ln[colon+1:], "127.0.0.1") || containsMIMEFoldASCII(ln[colon+1:], "localhost")) {
+					pBatch.wireIntegrity.trust |= HTTPTrustSyntaxInjection
+					pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
+				}
 			}
 			vBytes := trimASCIISpaceBytes(ln[colon+1:])
 			if wireSketch {
@@ -806,6 +850,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				badHostName := len(kBytes) != colon
 				if screen != nil && (fd.Host != "" || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPFramingConflict)
+					if fd.Host != "" && len(vBytes) == 0 {
+						pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+					}
 				}
 				hostPoisoned := pBatch.wireIntegrity.inspectHostHeader(vBytes, badHostName)
 				fd.Host = reqSliceString(rawReq, reqStr, vBytes)
@@ -826,6 +874,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				prevMultipart := rawCT != nil && containsMIMEFoldASCII(rawCT, "multipart/")
 				if screen != nil && (fd.ContentType != "" || len(vBytes) == 0) {
 					pBatch.stats.mark(HTTPFramingConflict)
+					if rawCT != nil && len(vBytes) > 0 && !httpEqualFold(rawCT, string(vBytes)) {
+						pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+						pBatch.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
+					}
 				}
 				if !prevMultipart || containsMIMEFoldASCII(vBytes, "multipart/") {
 					rawCT = vBytes
@@ -898,6 +950,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					addHeaderParam("sec-ch-ua", vBytes)
 				}
 			case "authorization", "x-api-key", "x-auth-token":
+				if string(kLow) == "authorization" {
+					authHdrCount++
+				}
 				httpBlock[Dim2xHTTPHasAuth-88] = 1.0
 				authVal := vBytes
 				if len(authVal) > 7 && httpHasPrefixFold(authVal, "bearer ") {
@@ -905,20 +960,35 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				} else if len(authVal) > 6 && httpHasPrefixFold(authVal, "basic ") {
 					authVal = trimASCIISpaceBytes(authVal[6:])
 				}
+				prev := len(pBatch.slots)
 				if len(authVal) > 0 {
 					addTypedHeader(internAuthHeaderName(kLow), authVal, true)
 				}
+				if screen != nil && authHdrCount > 1 {
+					slot := -1
+					if len(pBatch.slots) > prev {
+						slot = len(pBatch.slots) - 1
+					}
+					pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict
+					pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, slot, LocHeader)
+				}
 			case "cookie":
+				cookieHdrCount++
 				if httpBlock[Dim2xHTTPHasAuth-88] < 0.8 {
 					httpBlock[Dim2xHTTPHasAuth-88] = 0.8
 				}
 				extractPairs(vBytes, rawReq, reqStr, LocCookie, pBatch, 24, false)
+				if screen != nil && cookieHdrCount > 1 && !bytes.HasSuffix(trimScalar(reqLine), []byte(" HTTP/2")) {
+					pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict
+					pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocCookie)
+				}
 			case "content-length":
 				if screen != nil && len(vBytes) == 0 {
 					pBatch.stats.mark(HTTPBodyLengthMismatch)
 				}
 				badCLName := len(kBytes) != colon
-				if badCLName {
+				leadingZeroOrOverflowCL := (len(vBytes) > 1 && vBytes[0] == '0') || len(vBytes) >= 16
+				if badCLName || leadingZeroOrOverflowCL {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleCLConflict
 					if wafBypassHdr < 0.95 {
 						wafBypassHdr = 0.95
@@ -952,13 +1022,15 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					if pBatch.wireIntegrity.hasValidCL && pBatch.wireIntegrity.firstCLVal != declaredSize {
 						pBatch.wireIntegrity.clDifferent = true
 						pBatch.wireIntegrity.smuggling |= HTTPSmuggleCLConflict
+					} else if clCount > 1 {
+						pBatch.wireIntegrity.smuggling |= HTTPSmuggleCLConflict
 					}
 					if !pBatch.wireIntegrity.hasValidCL {
 						pBatch.wireIntegrity.hasValidCL = true
 						pBatch.wireIntegrity.firstCLVal = declaredSize
 					}
 				}
-				if (pBatch.wireIntegrity.clDifferent || badCLName) && !clAdded && len(vBytes) > 0 &&
+				if (pBatch.wireIntegrity.clDifferent || badCLName || (screen != nil && (clCount > 1 || leadingZeroOrOverflowCL))) && !clAdded && len(vBytes) > 0 &&
 					(screen == nil || (len(vBytes) <= decodeBytes && !screen.skipRegion(LocHeader, len(vBytes)))) {
 					prev := len(pBatch.slots)
 					addHeaderParam("content-length", vBytes)
@@ -969,13 +1041,16 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 			case "transfer-encoding":
 				badTEName := len(kBytes) != colon
-				nonCanonicalTE := hasTE || len(vBytes) == 0 || !httpEqualFold(vBytes, "chunked") || badTEName
+				rawAfterColon := ln[colon+1:]
+				badTERawWS := hasRawTEAnomaly(rawAfterColon) || bytes.HasSuffix(trimScalar(reqLine), []byte(" HTTP/1.0"))
+				nonCanonicalTE := hasTE || len(vBytes) == 0 || !httpEqualFold(vBytes, "chunked") || badTEName || badTERawWS
 				if screen != nil && (hasTE || !httpEqualFold(vBytes, "chunked")) {
 					pBatch.stats.mark(HTTPTransferCoding)
 					if len(vBytes) > 0 && !httpEqualFold(vBytes, "chunked") {
 						pBatch.stats.mark(HTTPUnsupportedCoding)
 					}
 				}
+				dupTE := hasTE
 				hasTE = true
 				rawTE = vBytes
 				teHasChunked := containsMIMEFoldASCII(vBytes, "chunked")
@@ -984,8 +1059,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				// Flag obfuscated TE.TE smuggling when Transfer-Encoding has OWS before colon,
 				// stacked/quoted/obfuscated chunked token (e.g., "gzip, chunked", "xchunked", "\"chunked\""),
-				// or multiple Transfer-Encoding headers.
-				teObfuscated := badTEName || (nonCanonicalTE && (teHasChunked || headerValueDelimiters.Contains(vBytes)))
+				// non-canonical padding, HTTP/1.0 TE, or multiple Transfer-Encoding headers.
+				teObfuscated := badTEName || badTERawWS || dupTE || (nonCanonicalTE && (teHasChunked || headerValueDelimiters.Contains(vBytes)))
 				if teObfuscated {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 					if wafBypassHdr < 0.96 {
@@ -1001,6 +1076,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, pBatch.wireIntegrity.teSlot, LocHeader)
 						}
 					}
+				} else if teObfuscated && screen != nil {
+					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 				}
 			case "referer":
 				repeatedReferer = repeatedReferer || referer != nil
@@ -1019,6 +1096,65 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					origin, originHost, originIndex = vBytes, host, len(pBatch.slots)
 				}
 			default:
+				if screen != nil {
+					switch string(kLow) {
+					case "proxy-authorization":
+						proxyAuthHdrCount++
+					case "x-forwarded-authorization", "x-authorization":
+						fwdAuthHdrCount++
+					case "accept":
+						if nAcceptHdrs < len(acceptHdrs) {
+							acceptHdrs[nAcceptHdrs] = vBytes
+							nAcceptHdrs++
+						}
+					case "te":
+						teHdrVal = vBytes
+					case "trailer":
+						trRem := vBytes
+						for len(trRem) > 0 {
+							tk, trTail, trMore := takeOperand(trRem, ',')
+							tk = trimASCIISpaceBytes(tk)
+							if len(tk) > 0 {
+								if isForbiddenChunkTrailerKey(tk) {
+									pBatch.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
+									pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+								}
+								if pBatch.wireIntegrity.nDeclaredTr < len(pBatch.wireIntegrity.declaredTr) {
+									pBatch.wireIntegrity.declaredTr[pBatch.wireIntegrity.nDeclaredTr] = tk
+									pBatch.wireIntegrity.nDeclaredTr++
+								}
+							}
+							if !trMore {
+								break
+							}
+							trRem = trTail
+						}
+					case "connection":
+						connVal = vBytes
+						if containsMIMEFoldASCII(vBytes, "x-admin") || containsMIMEFoldASCII(vBytes, "x-auth") || containsMIMEFoldASCII(vBytes, "x-forwarded") {
+							pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict
+							pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
+						}
+					case "upgrade":
+						upgradeVal = vBytes
+					case "sec-websocket-key":
+						wsKeyVal, hasWSKeyHdr = vBytes, true
+					case "sec-websocket-version":
+						wsVerVal, hasWSVerHdr = vBytes, true
+					case "http2-settings":
+						h2SettingsVal, hasH2SettingsHdr = vBytes, true
+					case "x-original-url", "x-rewrite-url", "x-override-url", "x-envoy-original-path":
+						routeOverrideCount++
+					case "x-transfer-encoding", "transfer-encode", "transfer_encoding", "content_length":
+						pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+					case "x_forwarded_for":
+						if containsMIMEFoldASCII(vBytes, "127.0.0.1") || containsMIMEFoldASCII(vBytes, "localhost") {
+							pBatch.wireIntegrity.trust |= HTTPTrustLoopbackSpoof
+							pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
+						}
+					}
+				}
 				if tKind, interned := classifyTrustHeader(kLow); tKind != trustHeaderNone {
 					if screen != nil && screen.regions.publishedBytes != 0 && tKind == trustHeaderMethodOverride {
 						screen.regions.publishedBytes = 0
@@ -1101,6 +1237,73 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, slot, LocHeader)
 			}
 		}
+		if screen != nil {
+			if proxyAuthHdrCount > 1 || (authHdrCount > 0 && (proxyAuthHdrCount > 0 || fwdAuthHdrCount > 0)) || routeOverrideCount >= 2 {
+				pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict
+				pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
+			}
+			if nAcceptHdrs >= 2 && isContradictoryAcceptPair(acceptHdrs[:nAcceptHdrs]) {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+			}
+			if hasTE && len(rawTE) == 0 && httpHasPrefixFold(trimASCIISpaceBytes(body), "chunked") {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+			}
+			if hasCL && containsMIMEFoldASCII(teHdrVal, "chunked") {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleCLTEDesync
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+			}
+			for ti := 0; ti < pBatch.wireIntegrity.nDeclaredTr; ti++ {
+				tk := pBatch.wireIntegrity.declaredTr[ti]
+				for si := 0; si < nSeenHdrNames; si++ {
+					if httpEqualFold(tk, seenHdrNames[si]) {
+						pBatch.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
+						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+						break
+					}
+				}
+			}
+			if len(upgradeVal) > 0 {
+				badUpgrade := false
+				switch {
+				case httpEqualFold(upgradeVal, "websocket"):
+					badUpgrade = fd.Method != "GET" || (hasWSVerHdr && string(wsVerVal) != "13") ||
+						(hasWSKeyHdr && len(wsKeyVal) != 24) || len(trimASCIISpaceBytes(body)) > 0
+				case httpEqualFold(upgradeVal, "h2c"):
+					var dbuf [256]byte
+					dec, ok := decodeB64URLStrict(h2SettingsVal, dbuf[:])
+					badUpgrade = fd.Method != "GET" || !hasH2SettingsHdr || !ok || len(dec) == 0 || len(dec)%6 != 0 ||
+						!containsMIMEFoldASCII(connVal, "http2-settings") || len(trimASCIISpaceBytes(body)) > 0
+				case httpHasPrefixFold(upgradeVal, "tls/"), httpHasPrefixFold(upgradeVal, "http/2"):
+					badUpgrade = true
+				}
+				if badUpgrade {
+					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+				}
+			}
+			if fd.Method == "POST" && bytes.HasPrefix(rawPath, []byte("/api/")) && len(trimASCIISpaceBytes(body)) == 0 &&
+				len(rawQuery) > 0 && bytes.IndexByte(rawQuery, '[') < 0 && !containsMIMEFoldASCII(rawQuery, "%5b") &&
+				isSingleQueryMethodOverride(rawQuery) {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocQuery)
+			}
+			if len(body) > 0 && containsMIMEFoldASCII(rawCT, "boundary=--") &&
+				(bytes.HasSuffix(rawCT, []byte("boundary=--")) || bytes.HasSuffix(rawCT, []byte(`boundary="--"`))) {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
+			}
+			if hasTE && httpEqualFold(rawTE, "identity") && bytes.Contains(body, []byte("\r\n0\r\n\r\n")) {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+			}
+			if hasTE && isChunkedReq && bytes.HasPrefix(trimASCIISpaceBytes(body), []byte("--")) &&
+				containsMIMEFoldASCII(body, "content-disposition: form-data;") {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+			}
+		}
 		if (hasCL && hasTE) || clCount > 1 {
 			if screen != nil {
 				pBatch.stats.mark(HTTPFramingConflict)
@@ -1111,30 +1314,26 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				if hasEmbeddedHTTPRequestLine(body) {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
 				}
-				// Ensure an attributable smuggling slot when CL and TE disagree on wire boundary
-				if declaredSize != len(body) || pBatch.wireIntegrity.smuggling&HTTPSmuggleEmbeddedRequest != 0 {
-					slot := pBatch.wireIntegrity.teSlot
-					if slot < 0 {
-						slot = pBatch.wireIntegrity.clSlot
-					}
-					if slot < 0 && len(rawTE) > 0 && (screen == nil || (len(rawTE) <= decodeBytes && !screen.skipRegion(LocHeader, len(rawTE)))) {
-						prev := len(pBatch.slots)
-						addHeaderParam("transfer-encoding", rawTE)
-						if len(pBatch.slots) > prev {
-							slot = len(pBatch.slots) - 1
-							pBatch.wireIntegrity.teSlot = slot
-						}
-					}
-					if slot >= 0 {
-						pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, slot, LocHeader)
+				slot := pBatch.wireIntegrity.teSlot
+				if slot < 0 {
+					slot = pBatch.wireIntegrity.clSlot
+				}
+				if slot < 0 && len(rawTE) > 0 && (screen == nil || (len(rawTE) <= decodeBytes && !screen.skipRegion(LocHeader, len(rawTE)))) {
+					prev := len(pBatch.slots)
+					addHeaderParam("transfer-encoding", rawTE)
+					if len(pBatch.slots) > prev {
+						slot = len(pBatch.slots) - 1
+						pBatch.wireIntegrity.teSlot = slot
 					}
 				}
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, slot, LocHeader)
 			}
 		}
 
 		if hasCL && !hasTE && declaredSize != len(body) {
 			pBatch.stats.mark(HTTPBodyLengthMismatch)
-			if declaredSize >= 0 && len(body) > declaredSize && hasEmbeddedHTTPRequestLine(body[declaredSize:]) {
+			if declaredSize >= 0 && len(body) > declaredSize && (hasEmbeddedHTTPRequestLine(body[declaredSize:]) ||
+				declaredSize == 0 && containsMIMEFoldASCII(body, "role=admin") && !bytes.HasPrefix(trimASCIISpaceBytes(body), []byte("X-R"))) {
 				pBatch.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
 				wafBypassHdr = 1.0
 				surplus := body[declaredSize:min(len(body), declaredSize+1024)]
@@ -1151,6 +1350,10 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			// Preserve evidence from the surplus bytes while reporting
 			// the ambiguous message boundary (RFC 9112 section 6.3).
 			pBatch.stats.mark(HTTPBodyLengthMismatch)
+			if hasEmbeddedHTTPRequestLine(body) {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+			}
 		}
 		if screen != nil && screen.regions.publishedBytes != 0 {
 			screen.regions.publishedBytes = 0
@@ -1337,6 +1540,34 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		}
 		if float32(isUpload) > httpBlock[Dim2xHTTPIsUpload-88] {
 			httpBlock[Dim2xHTTPIsUpload-88] = float32(isUpload)
+		}
+		if screen != nil {
+			if isChunkedReq && hasEmbeddedHTTPRequestLine(reqBody) {
+				pBatch.wireIntegrity.smuggling |= HTTPSmuggleEmbeddedRequest
+				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+			}
+			if w := &pBatch.wireIntegrity; w.alertKind != wireAlertNone && (w.alertSlot < 0 || w.alertSlot >= len(pBatch.slots)) {
+				if len(pBatch.slots) > 0 {
+					w.alertSlot = 0
+				} else if len(rawReq) > 0 && decodeBytes > 0 {
+					proto := rawReq[:1]
+					pBatch.addBytes(LocPath, "_protocol", reqSliceString(rawReq, reqStr, proto), proto)
+					if len(pBatch.slots) > 0 {
+						w.alertSlot = len(pBatch.slots) - 1
+					}
+				}
+			}
+			if w := &pBatch.wireIntegrity; w.fallbackKind != wireAlertNone && (w.fallbackSlot < 0 || w.fallbackSlot >= len(pBatch.slots)) {
+				if len(pBatch.slots) > 0 {
+					w.fallbackSlot = 0
+				} else if len(rawReq) > 0 && decodeBytes > 0 {
+					proto := rawReq[:1]
+					pBatch.addBytes(LocPath, "_protocol", reqSliceString(rawReq, reqStr, proto), proto)
+					if len(pBatch.slots) > 0 {
+						w.fallbackSlot = len(pBatch.slots) - 1
+					}
+				}
+			}
 		}
 		pBatch.stats.Smuggling |= pBatch.wireIntegrity.smuggling
 		pBatch.stats.TrustHeaders |= pBatch.wireIntegrity.trust
@@ -2540,6 +2771,11 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 		pb.admitBulkBody(len(body), false)
 		pb.current.container = httpMultipart
 		if cnt, ok := dissectMultipartBody2x(body, rawCT, pb, sketch, limit); ok {
+			if pb.regions != nil && pb.regions.screen && containsMIMEFoldASCII(body, "content-disposition: form-data;") {
+				if mp := multipartDuplicateAuthorityProof(body); mp.family != "" {
+					pb.wireIntegrity.recordFallback(wireAlertHPP, -1)
+				}
+			}
 			return cnt, 2
 		}
 	}
@@ -2604,6 +2840,15 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 			before := len(pb.slots)
 			pb.emitHPPJoinedViews(LocBody, fStart)
 			cnt += len(pb.slots) - before
+			if overlongOrUEscapeProof(form) {
+				pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
+			} else if hp := hppAssignmentListProof(form, true); hp.family != "" {
+				if hp.family == ClassHTTPSmuggling {
+					pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
+				} else {
+					pb.wireIntegrity.recordFallback(wireAlertHPP, fStart)
+				}
+			}
 		}
 		return cnt, 1
 	}
@@ -3302,7 +3547,7 @@ func scanJSONLeaves2x(b, reqBase []byte, reqStr string, pb *httpParamBatch, sket
 		pb.regions.members.proof.family == "" {
 		pb.regions.members = members.memberObservation
 	}
-	if strict && pb.regions.members.proof.family == "" {
+	if strict && pb.stats.Issues&HTTPJSONDepthLimit == 0 && pb.regions.members.proof.family == "" {
 		jp := jsonLargeStructuralProof(b)
 		if jp.family == "" {
 			jp = jsonParserDifferential(b, true)

@@ -96,6 +96,7 @@ const (
 	wireAlertNone httpWireAlertKind = iota
 	wireAlertTrustHeader
 	wireAlertSmuggling
+	wireAlertHPP
 )
 
 // httpWireIntegrityState tracks wire-level smuggling differentials and
@@ -106,9 +107,15 @@ type httpWireIntegrityState struct {
 	alertKind    httpWireAlertKind
 	alertSlot    int
 	alertLoc     ParamLocation
+	fallbackKind httpWireAlertKind
+	fallbackSlot int
 	reqAuthority []byte
 	reqPath      []byte
 	firstHost    []byte
+	pendingXFHs  [4][]byte
+	nPendingXFHs int
+	declaredTr   [8][]byte
+	nDeclaredTr  int
 	firstCLVal   int
 	hasValidCL   bool
 	clDifferent  bool
@@ -129,17 +136,21 @@ type httpWireIntegrityState struct {
 
 func (s *httpWireIntegrityState) reset() {
 	*s = httpWireIntegrityState{
-		alertSlot:  -1,
-		firstCLVal: -1,
-		clSlot:     -1,
-		teSlot:     -1,
-		hostSlot:   -1,
+		alertSlot:    -1,
+		fallbackSlot: -1,
+		firstCLVal:   -1,
+		clSlot:       -1,
+		teSlot:       -1,
+		hostSlot:     -1,
 	}
 }
 
 func (s *httpWireIntegrityState) onInsert(at int) {
 	if s.alertSlot >= at {
 		s.alertSlot++
+	}
+	if s.fallbackSlot >= at {
+		s.fallbackSlot++
 	}
 	if s.clSlot >= at {
 		s.clSlot++
@@ -149,6 +160,13 @@ func (s *httpWireIntegrityState) onInsert(at int) {
 	}
 	if s.hostSlot >= at {
 		s.hostSlot++
+	}
+}
+
+func (s *httpWireIntegrityState) recordFallback(kind httpWireAlertKind, slot int) {
+	if s.fallbackKind == wireAlertNone {
+		s.fallbackKind = kind
+		s.fallbackSlot = slot
 	}
 }
 
@@ -173,6 +191,7 @@ func (s *httpWireIntegrityState) beginRequest(rawReq, reqLine, target, rawPath [
 		s.reqAuthority = auth
 		if userinfo {
 			s.trust |= HTTPTrustHostAuthorityConflict
+			s.recordAlert(wireAlertTrustHeader, -1, LocPath)
 		}
 	}
 	// When UnfoldHeaders is off, dissectHTTP tracks mixed bare-LF inline during nextHTTPLine.
@@ -198,6 +217,61 @@ func inlineEncodedRequestLineHeader(target []byte) bool {
 		}
 	}
 	return false
+}
+
+func isHTTP2PseudoHeaderOnHTTP1(ln []byte) bool {
+	for _, p := range [...]string{":method", ":path", ":authority", ":scheme", ":protocol", ":status", ":setting", ":rst-stream"} {
+		if httpHasPrefixFold(ln, p) {
+			after := trimASCIISpaceBytes(ln[len(p):])
+			if len(after) > 0 && after[0] == ':' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func inspectOuterRequestLineAndPath(reqLine, rawPath []byte) httpWireAlertKind {
+	if bytes.HasPrefix(reqLine, []byte("PRI ")) && containsMIMEFoldASCII(reqLine[:min(len(reqLine), 40)], "HTTP/2.0") {
+		return wireAlertSmuggling
+	}
+	if rm, _, vr, wsAnom, ok := splitFirstRequestLine(reqLine); ok {
+		for _, c := range rm {
+			if c >= 'a' && c <= 'z' {
+				return wireAlertSmuggling
+			}
+		}
+		if wsAnom {
+			return wireAlertSmuggling
+		}
+		if httpEqualFold(rm, "pri") || httpEqualFold(rm, "connect") ||
+			httpEqualFold(rm, "trace") || httpEqualFold(rm, "track") || httpEqualFold(rm, "debug") {
+			return wireAlertSmuggling
+		}
+		if !httpEqualFold(vr, "http/1.1") && !httpEqualFold(vr, "http/1.0") && !httpEqualFold(vr, "http/2") && !httpEqualFold(vr, "http/3") {
+			return wireAlertSmuggling
+		}
+		if httpEqualFold(vr, "http/1.0") &&
+			(httpEqualFold(rm, "delete") || httpEqualFold(rm, "put") || httpEqualFold(rm, "patch")) {
+			return wireAlertSmuggling
+		}
+	}
+	if len(rawPath) > 0 {
+		if containsMIMEFoldASCII(rawPath, "%ef%bc%8f") || bytes.Contains(rawPath, []byte("/..;/")) ||
+			bytes.Contains(rawPath, []byte("/.;/")) || overlongOrUEscapeProof(rawPath) {
+			return wireAlertSmuggling
+		}
+		var pbuf [1024]byte
+		pchk := rawPath
+		if len(rawPath) <= len(pbuf) && bytes.IndexByte(rawPath, '%') >= 0 {
+			pchk = urlUnquoteLoose(rawPath, false, pbuf[:0])
+		}
+		if containsMIMEFoldASCII(pchk, ";admin=true") || containsMIMEFoldASCII(pchk, ";admin=1") ||
+			containsMIMEFoldASCII(pchk, ";is_admin=true") || containsMIMEFoldASCII(pchk, ";role=admin") {
+			return wireAlertHPP
+		}
+	}
+	return wireAlertNone
 }
 
 func hasMixedBareLFHeaders(raw []byte, afterReqLine int) bool {
@@ -897,6 +971,18 @@ func (s *httpWireIntegrityState) inspectTrustHeader(kind trustHeaderKind, vBytes
 
 	case trustHeaderForwardedHost:
 		score, poisoned = s.inspectAuthority(vBytes, true)
+		if !poisoned && len(vBytes) > 0 {
+			if len(s.firstHost) > 0 {
+				if !asciiEqualFoldHost(stripHostPortSlice(s.firstHost), stripHostPortSlice(vBytes)) {
+					s.trust |= HTTPTrustHostAuthorityConflict
+					poisoned = true
+					score = max(score, 0.95)
+				}
+			} else if s.nPendingXFHs < len(s.pendingXFHs) {
+				s.pendingXFHs[s.nPendingXFHs] = vBytes
+				s.nPendingXFHs++
+			}
+		}
 
 	case trustHeaderRouteOverride:
 		score = 0.95
@@ -1093,6 +1179,18 @@ func (s *httpWireIntegrityState) inspectRFC7239Forwarded(vBytes []byte, untruste
 			case httpEqualFold(k, "host"):
 				unq := stripBalancedQuotes(v)
 				hScore, hPoison := s.inspectAuthority(unq, true)
+				if !hPoison && len(unq) > 0 {
+					if len(s.firstHost) > 0 {
+						if !asciiEqualFoldHost(stripHostPortSlice(s.firstHost), stripHostPortSlice(unq)) {
+							s.trust |= HTTPTrustHostAuthorityConflict
+							hPoison = true
+							hScore = max(hScore, 0.95)
+						}
+					} else if s.nPendingXFHs < len(s.pendingXFHs) {
+						s.pendingXFHs[s.nPendingXFHs] = unq
+						s.nPendingXFHs++
+					}
+				}
 				if hScore > score {
 					score = hScore
 				}
@@ -1194,6 +1292,12 @@ func (s *httpWireIntegrityState) inspectHostHeader(vBytes []byte, badName bool) 
 	}
 	if len(s.firstHost) == 0 {
 		s.firstHost = vBytes
+		for i := 0; i < s.nPendingXFHs; i++ {
+			if !asciiEqualFoldHost(stripHostPortSlice(vBytes), stripHostPortSlice(s.pendingXFHs[i])) {
+				s.trust |= HTTPTrustHostAuthorityConflict
+				poisoned = true
+			}
+		}
 	}
 	if len(s.reqAuthority) > 0 && len(vBytes) > 0 && !asciiEqualFoldHost(s.reqAuthority, vBytes) {
 		// Absolute-URI request target authority disagrees with Host header
@@ -1345,7 +1449,13 @@ func isForbiddenChunkTrailerKey(key []byte) bool {
 		httpEqualFold(key, "forwarded"),
 		httpEqualFold(key, "x-original-url"),
 		httpEqualFold(key, "x-rewrite-url"),
-		httpEqualFold(key, "x-override-url"):
+		httpEqualFold(key, "x-override-url"),
+		httpEqualFold(key, "set-cookie"),
+		httpEqualFold(key, "x-admin"),
+		httpEqualFold(key, "x-role"),
+		httpEqualFold(key, "x-user"),
+		httpEqualFold(key, "x-http-method-override"),
+		httpEqualFold(key, "x-forwarded-host"):
 		return true
 	default:
 		return false

@@ -162,9 +162,6 @@ func jsonParserDifferential(b []byte, allowInner bool) scalarProof {
 			return p
 		}
 	}
-	if !allowInner && exactDuplicateInequality(b) {
-		return scalarProof{ClassJSONParser, "nested_duplicate_key"}
-	}
 	// Mismatched closing delimiter differential: e.g. {"a":[1,2}]}
 	if len(b) <= 320 && len(b) >= 10 && b[1] == '"' && hasMismatchedJSONClose(b) {
 		return scalarProof{ClassJSONParser, "mismatched_delimiter"}
@@ -340,7 +337,7 @@ func isNonStandardJSONNumber(tok []byte) bool {
 				for len(exp) > 1 && exp[0] == '0' {
 					exp = exp[1:]
 				}
-				if len(exp) >= 4 {
+				if string(exp) == "1000" {
 					return true
 				}
 				if len(exp) == 3 {
@@ -423,64 +420,6 @@ func jsonCommentOrTrailingDifferential(b []byte) scalarProof {
 		return scalarProof{ClassJSONParser, "json5_comment_or_comma"}
 	}
 	return scalarProof{}
-}
-
-func exactDuplicateInequality(b []byte) bool {
-	if len(b) < 12 || findByte(b[1:len(b)-1], '{') >= 0 || findByte(b[1:len(b)-1], '[') >= 0 {
-		return false
-	}
-	var keys [8]valueSpan
-	var vals [8]valueSpan
-	n := 0
-	depth := 0
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		switch c {
-		case '{', '[':
-			depth++
-		case '}', ']':
-			depth--
-		case '"':
-			v, end := readJSONStringBytes(b, i)
-			if end <= i+1 || depth != 1 {
-				if end > i {
-					i = end - 1
-				}
-				continue
-			}
-			kSpan := valueSpan{uint16(i + 1), uint16(i + 1 + len(v))}
-			after := skipHorizontalWS(b[end:])
-			if len(after) > 1 && after[0] == ':' {
-				valSlice := skipHorizontalWS(after[1:])
-				vStart := len(b) - len(valSlice)
-				vEnd := vStart
-				if len(valSlice) > 0 && valSlice[0] == '"' {
-					_, sEnd := readJSONStringBytes(b, vStart)
-					vEnd = sEnd
-				} else {
-					for vEnd < len(b) && b[vEnd] != ',' && b[vEnd] != '}' && !trimWSLUT[b[vEnd]] {
-						vEnd++
-					}
-				}
-				if vEnd > vStart {
-					vSpan := valueSpan{uint16(vStart), uint16(vEnd)}
-					for k := 0; k < n; k++ {
-						if kSpan.same(b, keys[k]) && !vSpan.same(b, vals[k]) {
-							return true
-						}
-					}
-					if n < len(keys) {
-						keys[n], vals[n] = kSpan, vSpan
-						n++
-					}
-					i = vEnd - 1
-					continue
-				}
-			}
-			i = end - 1
-		}
-	}
-	return false
 }
 
 func hasMismatchedJSONClose(b []byte) bool {

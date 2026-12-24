@@ -44,6 +44,13 @@ func (w *HTTPRegionWorkspace) captureLocationProof(index int, f httpParamRef, m 
 					w.recordFieldProof(index, f.loc, p.behavior(), ragel.TrackRaw)
 					return
 				}
+				if len(raw) >= 5 && raw[0] != '.' {
+					if dot := findLastByte(raw, '.'); dot > 0 && isSafePathStem(raw[:dot]) &&
+						(eqFoldASCII(raw[dot+1:], "php") || eqFoldASCII(raw[dot+1:], "jsp") || eqFoldASCII(raw[dot+1:], "jspx")) {
+						w.recordFieldProof(index, f.loc, HTTPBehaviorFileUpload, ragel.TrackRaw)
+						return
+					}
+				}
 				if st.HasDecoded && st.NormLen > 0 {
 					nb := sc.NormBytes()
 					if p := serverScriptProof(nb); p.family != "" {

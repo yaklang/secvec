@@ -370,13 +370,24 @@ func selectHTTPRegionsInto(rawReq []byte, cfg HTTPRegionConfig, w *HTTPRegionWor
 		!w.context.telemetry.active && !w.context.securityReport.active && uint(p.slot) < uint(len(w.views.fields)) {
 		m := &w.views.fields[p.slot]
 		if (m.container == httpJSON && m.semanticValue() && m.invalidEscapes == 0) ||
-			p.proof.family == ClassJSONParser || p.proof.family == ClassFileUpload || p.proof.family == ClassCodeWebShell {
+			p.proof.family == ClassJSONParser || p.proof.family == ClassFileUpload || p.proof.family == ClassCodeWebShell ||
+			p.proof.family == ClassHPP || p.proof.family == ClassHTTPSmuggling || p.proof.family == ClassAuthTamper {
 			tr := ragel.TrackRaw
 			if p.decoded {
 				tr = ragel.TrackDecoded
 			}
 			w.recordFieldProof(p.slot, LocBody, p.proof.behavior(), tr)
 		}
+	}
+	if fb := &b.wireIntegrity; fb.fallbackKind != wireAlertNone && w.context.screen && w.context.evidence.Kind == 0 &&
+		!w.context.telemetry.active && !w.context.securityReport.active && uint(fb.fallbackSlot) < uint(len(b.slots)) {
+		kind := HTTPBehaviorSmuggling
+		if fb.fallbackKind == wireAlertHPP {
+			kind = HTTPBehaviorHPP
+		} else if fb.fallbackKind == wireAlertTrustHeader {
+			kind = HTTPBehaviorTrustHeaderPoison
+		}
+		w.recordFieldProof(fb.fallbackSlot, b.slots[fb.fallbackSlot].loc, kind, ragel.TrackRaw)
 	}
 	ranks := w.top.Finish()
 	discarded, highest := w.top.Discarded()

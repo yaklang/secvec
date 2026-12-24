@@ -4,7 +4,6 @@ package secvec
 
 import (
 	"bytes"
-	"encoding/base64"
 
 	"github.com/yaklang/minirehs/ragel"
 )
@@ -62,7 +61,15 @@ const (
 	// It is observation-only.
 	HTTPBehaviorFileUpload
 
-	httpBehaviorMax = HTTPBehaviorFileUpload
+	// HTTPBehaviorHPP identifies parameter-pollution container, separator,
+	// or authority conflicts. It is observation-only.
+	HTTPBehaviorHPP
+
+	// HTTPBehaviorEmbeddedSmuggling identifies protocol framing or desync
+	// conflicts inside a field record. It is observation-only.
+	HTTPBehaviorEmbeddedSmuggling
+
+	httpBehaviorMax = HTTPBehaviorEmbeddedSmuggling
 )
 
 // MaxHTTPBehavior returns the highest defined HTTPBehavior ordinal for closed-schema telemetry.
@@ -81,7 +88,7 @@ type HTTPBehaviorEvidence struct {
 // Auth headers carry a credential contract. An unsigned object in an
 // arbitrary application field has no such contract. Preserve the observation
 // and let independent evidence, including the request model, decide.
-func (s *HTTPScanStats) tokenThreat(m classicalInspectMatch, f httpParamRef) bool {
+func (s *HTTPScanStats) tokenThreat(m classicalInspectMatch, f httpParamRef, data []byte) bool {
 	if m.chain == "" {
 		return m.isThreat
 	}
@@ -89,7 +96,11 @@ func (s *HTTPScanStats) tokenThreat(m classicalInspectMatch, f httpParamRef) boo
 	s.JWT |= obs
 	if obs == JWTUnsigned {
 		switch f.name {
-		case "authorization", "proxy-authorization", "x-auth-token", "access_token", "id_token", "refresh_token":
+		case "authorization", "proxy-authorization", "x-auth-token", "access_token", "id_token", "refresh_token",
+			"token", "jwt", "auth_token":
+			return true
+		}
+		if hasPrivilegedJWTClaims(data) || nonCanonicalAlgNoneOrForgedJWT(data) {
 			return true
 		}
 		return false
@@ -108,7 +119,7 @@ func httpBehaviorTier(kind HTTPBehavior, basis HTTPBehaviorBasis) uint8 {
 		return 4
 	}
 	switch kind {
-	case HTTPBehaviorCallback, HTTPBehaviorJSONParser, HTTPBehaviorFileUpload:
+	case HTTPBehaviorCallback, HTTPBehaviorJSONParser, HTTPBehaviorFileUpload, HTTPBehaviorHPP, HTTPBehaviorEmbeddedSmuggling:
 		return 1
 	case HTTPBehaviorSQL, HTTPBehaviorTemplateProbe, HTTPBehaviorTrustHeaderPoison, HTTPBehaviorPromptDirective:
 		return 2
@@ -318,7 +329,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		}
 		serFlags := ghostSer | cm.serialized
 		serState := mergeSerializationState(ghostSerState, cm.serialState)
-		threat := w.frame.batch.stats.tokenThreat(cm, f)
+		threat := w.frame.batch.stats.tokenThreat(cm, f, rawSlice)
 		unrecordedScript := ok && threat && cm.family == ClassCodeWebShell && cm.behavior == 0
 		if ok && threat && cm.behavior != 0 && !(labels && cm.chain == "js_prototype_pollution") {
 			kind := HTTPBehavior(cm.behavior)
@@ -349,7 +360,7 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {
 				serState = mergeSerializationState(serState, cmDec.serialState)
 			}
-			decThreat := w.frame.batch.stats.tokenThreat(cmDec, f)
+			decThreat := w.frame.batch.stats.tokenThreat(cmDec, f, sc.NormBytes())
 			if okDec && decThreat {
 				threat = true
 				if cmDec.family == ClassCodeWebShell && cmDec.behavior == 0 {
@@ -480,6 +491,10 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 	if beh == 0 || beh == HTTPBehaviorSQL && isBenignStandaloneORMField(sc, w.engine, rawSlice, *f, meta) {
 		return
 	}
+	if (meta.markdown || eqFoldASCII([]byte(f.name), "markdown")) &&
+		(beh == HTTPBehaviorEmbeddedSmuggling || beh == HTTPBehaviorHPP || beh == HTTPBehaviorAuthTamper) {
+		return
+	}
 	w.recordFieldProof(index, f.loc, beh, tr)
 }
 
@@ -522,6 +537,10 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorFileUpload
 	case ClassJSONParser:
 		return HTTPBehaviorJSONParser
+	case ClassHPP:
+		return HTTPBehaviorHPP
+	case ClassHTTPSmuggling:
+		return HTTPBehaviorEmbeddedSmuggling
 	}
 	return 0
 }
@@ -721,6 +740,9 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		}
 		return 0, 0
 	}
+	if p.family == ClassJSONParser && w.frame.batch.stats.Issues&HTTPJSONDepthLimit != 0 {
+		return 0, 0
+	}
 	return p.behavior(), tr
 }
 
@@ -868,24 +890,6 @@ func wholeScalarField(raw []byte, f httpParamRef, m *httpFieldMeta, st *ragel.St
 		return m.container == httpForm || m.container == httpJSON || m.container == httpMultipart
 	}
 	return false
-}
-
-func hasPrivilegedJWTClaims(tok []byte) bool {
-	dot1 := bytes.IndexByte(tok, '.')
-	if dot1 < 8 || dot1+4 >= len(tok) {
-		return false
-	}
-	rest := tok[dot1+1:]
-	dot2 := bytes.IndexByte(rest, '.')
-	if dot2 < 4 || dot2 > 1024 {
-		return false
-	}
-	var claims [768]byte
-	n, err := base64.RawURLEncoding.Decode(claims[:], rest[:min(dot2, 1024)])
-	if err != nil && n == 0 {
-		return false
-	}
-	return containsAnyFold(claims[:n], `"admin"`, `"root"`, `"superuser"`, `"system"`, `"role":"admin"`, `"is_admin":true`)
 }
 
 func isExtractedProtocolLeafField(name string) bool {

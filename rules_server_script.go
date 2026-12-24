@@ -207,7 +207,7 @@ func serverScriptProof(raw []byte) scalarProof {
 
 	// 3. Bounded (<= 512B) unfenced Node/VM, Groovy, Lua, Ruby, Python, Perl, PowerShell webshells
 	if len(raw) <= 512 {
-		if hasToken(raw, "child_process") &&
+		if hasToken(raw, "child_process") && !hasToken(raw, "ipcmain.") && !hasToken(raw, "contextbridge.") &&
 			(hasToken(raw, ".exec(") || hasToken(raw, ".execsync(") || hasToken(raw, ".spawn(") || hasToken(raw, ".spawnsync(")) {
 			return scalarProof{ClassCodeWebShell, "node_child_process"}
 		}
