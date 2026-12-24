@@ -169,8 +169,24 @@ func scalarCue(b []byte, m *[4]uint64) bool {
 			m[0]&(1<<':'|1<<'%') != 0 && (m[0]&(1<<' '|1<<'=') != 0 || b[0] == ':' || b[0] == '/' || sliceHasPrefixASCII(b, "eyj"))) {
 		return true
 	}
-	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) {
+	if len(b) >= 6 && len(b) <= maxProofBytes && (b[0] == '{' || b[0] == '$' || b[0] == '#' || b[0] == '%' || b[0] == '<' || b[0] == '_' || b[0] == '[' || b[0] == '@' || b[0] >= 0x80) &&
+		(m[1]&(1<<('{'&63)|1<<('['&63)|1<<('@'&63)) != 0 || m[0]&(1<<'<'|1<<'='|1<<'('|1<<'/'|1<<'%') != 0 || m[2]|m[3] != 0) {
+		return true
+	}
+	if len(b) >= 24 && b[0] == '&' && m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' {
+		return true
+	}
+	if len(b) >= 12 && len(b) <= maxProofBytes && (m[0]&(1<<' '|1<<'\t'|1<<':'|1<<'.'|1<<'('|1<<'=') != 0 || m[1]&(1<<('{'&63)) != 0) {
+		switch asciiLowerLUT[b[0]] {
+		case 'a', 'b', 'c', 'd', 'i', 'j', 'k', 'm', 'n', 'o', 'p', 'r', 's', 't', 'x', 'y':
+			return true
+		}
+	}
+	if m[0]&((1<<'/')|(1<<':')) != 0 && scalarProduct(b) && !sliceHasPrefixASCII(b, "phar://") {
 		return false
+	}
+	if len(b) >= 12 && sliceHasPrefixASCII(b, "phar://") {
+		return true
 	}
 	if len(b) >= 3 && len(b) <= 192 && tailCue(m) {
 		return true
@@ -253,6 +269,9 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 	if st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes {
 		var ubuf [3 * maxProofBytes]byte
 		if dec, ok := singlePercentDecodeKeepNul(raw, form, ubuf[:0]); ok && len(dec) <= maxProofBytes {
+			if role, _ := scalarTemplate(dec); role != "" {
+				return scalarProof{ClassSSTI, role}, ragel.TrackDecoded
+			}
 			if p := proveScalar(dec); p.family != "" {
 				return p, ragel.TrackDecoded
 			}
@@ -494,6 +513,9 @@ func proveScalar(b []byte) scalarProof {
 	if p := serverScriptProof(b); p.family != "" {
 		return p
 	}
+	if p := objectTemplateScalarProof(b); p.family != "" {
+		return p
+	}
 	return scalarProof{}
 }
 
@@ -505,6 +527,18 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 		return false
 	}
 	if st.NullBytes != 0 {
+		if p := utf16XMLDTDProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: true}
+			return true
+		}
+		if p := binaryNulDeserProof(s.raw); p.family != "" {
+			r.Alert, r.Review, r.Family = true, false, p.family
+			r.Source, r.Risk = PayloadFromBehavior, 1
+			r.Evidence = PayloadMatch{Index: r.Evidence.Index, Localized: true, ByteEnd: len(s.bytes), DominantChain: p.chain, Decoded: false}
+			return true
+		}
 		if st.Freq[0] == 0 && len(lexical) >= 9 && len(lexical) <= 256 && nulEncodedNavigation(lexical) {
 			r.Alert, r.Review, r.Family = true, false, ClassOpenRedirect
 			r.Source, r.Risk = PayloadFromBehavior, 1
@@ -582,6 +616,11 @@ func (s *payloadStream) scalarWitness(r *PayloadDetection) bool {
 	}
 	if p.family == "" && st.URLEncBytes > 0 && encodedBrowserDocument(lexical, true) {
 		p, tr = scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
+	}
+	if p.family == "" && st.URLEncBytes > 0 {
+		if dp := payloadRawPercentDeserProof(lexical); dp.family != "" {
+			p, tr = dp, ragel.TrackDecoded
+		}
 	}
 	if p.family == "" && folded && foldedSQLRole(s.raw) != noSQLRole {
 		p, tr = scalarProof{ClassSQLi, "obscured_query"}, ragel.TrackDecoded

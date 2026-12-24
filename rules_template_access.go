@@ -4,12 +4,22 @@ package secvec
 // token index for strings, selectors and matched parentheses. Quoted
 // names by themselves cannot establish a member read or invocation.
 func templateRuntime(expr []byte, doubleBrace bool) bool {
+	return templateRuntimeKind(expr, doubleBrace, false)
+}
+
+func templateRuntimeKind(expr []byte, doubleBrace, converted bool) bool {
+	if templateSpecialSyntax(expr, doubleBrace) {
+		return true
+	}
 	p := browserCode{b: expr}
 	if !p.lex() || p.n == 0 {
 		return false
 	}
-	if doubleBrace && p.n == 1 && (p.word(0, "config") || p.word(0, "settings") || p.word(0, "request") || p.word(0, "self")) {
-		return true // Same roots as hardSSTIStandalone.
+	if (doubleBrace || converted) && p.n == 1 && (p.word(0, "config") || p.word(0, "settings") || p.word(0, "request") || p.word(0, "self") || p.word(0, "session") || (doubleBrace && p.kind(0) == '.')) {
+		return true // Same roots as hardSSTIStandalone + standalone Go root context {{ . }}.
+	}
+	if !doubleBrace && p.n == 1 && p.word(0, "session") {
+		return true
 	}
 	if p.templateRead() || p.processLaunch() {
 		return true
@@ -17,9 +27,161 @@ func templateRuntime(expr []byte, doubleBrace bool) bool {
 	return p.templateCall()
 }
 
+func templateStatementTag(expr []byte, converted bool) bool {
+	p := browserCode{b: expr}
+	if !p.lex() || p.n == 0 {
+		return false
+	}
+	if p.n == 1 && (p.word(0, "debug") || converted && (p.word(0, "config") || p.word(0, "settings") || p.word(0, "self"))) {
+		return true
+	}
+	if p.word(0, "import") && p.n >= 2 && p.kind(1) == jsIdent {
+		// Distinguish Python/Mako module import (`{% import os %}`, `<% import os %>`) from Jinja2 macro `{% import 'forms.html' as forms %}`
+		return true
+	}
+	if p.word(0, "from") && p.n >= 4 && p.kind(1) == jsIdent && p.word(2, "import") && p.kind(3) == jsIdent {
+		return true
+	}
+	if p.word(0, "templatetag") && p.n == 2 && (p.word(1, "openblock") || p.word(1, "openvariable") || p.word(1, "closeblock") || p.word(1, "closevariable")) {
+		return true
+	}
+	if p.n == 1 && p.word(0, "csrf_token") {
+		return true
+	}
+	if p.n == 2 && p.word(0, "load") && p.kind(1) == jsIdent {
+		return true
+	}
+	if p.n == 2 && (p.word(0, "now") || p.word(0, "extends")) && p.kind(1) == jsString {
+		return true
+	}
+	if p.word(0, "include") && p.n == 2 && p.kind(1) == jsString {
+		target := p.text(1)
+		return sliceHasPrefixASCII(target, "/etc/") || sliceHasPrefixASCII(target, "/proc/") ||
+			sliceHasPrefixASCII(target, "file://") || findByte(target, '.') < 0
+	}
+	return false
+}
+
+// templateSpecialSyntax handles non-JS template AST constructs inside closed delimiters
+// (Handlebars subexpressions/helpers, OGNL static/context access, FreeMarker ?new/?eval/?interpret,
+// Go text/template space-applied call/printf, Ruby ERB command invocation).
+func templateSpecialSyntax(expr []byte, doubleBrace bool) bool {
+	if len(expr) < 3 {
+		return false
+	}
+	// Handlebars block helper / prototype lookup: {{#blockHelperMissing}}, {{lookup ... "constructor"}}, {{lookup this ...}}
+	if doubleBrace {
+		if sliceHasPrefixASCII(expr, "#blockHelperMissing") || sliceHasPrefixASCII(expr, "lookup this ") ||
+			eqFoldASCII(expr, "log") || sliceHasPrefixASCII(expr, "log ") ||
+			(sliceHasPrefixASCII(expr, "!--") && sliceHasSuffixASCII(expr, "--")) {
+			return true
+		}
+		if findByte(expr, '(') >= 0 || sliceHasPrefixASCII(expr, "lookup ") || sliceHasPrefixASCII(expr, "#with ") {
+			if hasToken(expr, "lookup") && (hasToken(expr, "\"constructor\"") || hasToken(expr, "'constructor'") || hasToken(expr, "\"__proto__\"") || hasToken(expr, "'__proto__'")) {
+				return true
+			}
+		}
+		// Go text/template space-delimited pipeline/call: `call .Fn ...`, `printf "%..." ...`, `template "..." .`
+		if sliceHasPrefixASCII(expr, "call .") && len(expr) > 6 && isASCIIAlphaByte(expr[6]) {
+			return true
+		}
+		if sliceHasPrefixASCII(expr, "printf ") && findByte(expr, '"') > 0 {
+			return true
+		}
+		if sliceHasPrefixASCII(expr, "template ") && expr[len(expr)-1] == '.' && findByte(expr, '"') > 0 {
+			return true
+		}
+	} else {
+		// Inside `${...}` / `#{...}`: leading quoted literal (`${ "123" }`, `${"a":1}`) or OGNL context variable (`${#rt}`)
+		if (expr[0] == '"' || expr[0] == '\'') && findByte(expr, '.') < 0 {
+			return true
+		}
+		if expr[0] == '#' && len(expr) >= 2 && isASCIIAlphaByte(expr[1]) && nativeName(expr[1:]) {
+			return true
+		}
+	}
+	// OGNL static class access `@pkg.Class@MEMBER` or `#context['xwork.MethodAccessor...']` / `#request.getSession`
+	if expr[0] == '@' || findByte(expr, '@') >= 0 {
+		for i := 0; i+8 < len(expr); i++ {
+			if expr[i] == '@' && isASCIIAlphaByte(expr[i+1]) {
+				j := i + 2
+				dots := 0
+				for j < len(expr) && (isASCIIAlphaByte(expr[j]) || jsonDigit(expr[j]) || expr[j] == '.' || expr[j] == '_' || expr[j] == '$') {
+					if expr[j] == '.' {
+						dots++
+					}
+					j++
+				}
+				if dots >= 1 && j+1 < len(expr) && expr[j] == '@' && (isASCIIAlphaByte(expr[j+1]) || expr[j+1] == '_') {
+					return true
+				}
+			}
+		}
+	}
+	if findByte(expr, '#') >= 0 && (hasToken(expr, "MethodAccessor") || hasToken(expr, "_memberAccess") || hasToken(expr, "#request.getSession")) {
+		return true
+	}
+	// FreeMarker built-ins `?new()`, `?eval`, `?interpret`
+	if q := findByte(expr, '?'); q > 0 && q+4 <= len(expr) {
+		tail := expr[q+1:]
+		if sliceHasPrefixASCII(tail, "new(") || eqFoldASCII(tail, "eval") || eqFoldASCII(tail, "interpret") ||
+			sliceHasPrefixASCII(tail, "eval(") || sliceHasPrefixASCII(tail, "interpret(") {
+			return true
+		}
+	}
+	// SpEL `T(pkg.Class)` with mixed-script Greek/Cyrillic homoglyphs (e.g. `T(jαvα.lαng.Runtιmε)`)
+	if findByte(expr, '(') > 0 && (expr[0] == 'T' || hasToken(expr, "T(")) {
+		for i := 0; i+8 < len(expr); i++ {
+			if expr[i] == 'T' && expr[i+1] == '(' && (i == 0 || !isASCIIAlphaByte(expr[i-1])) {
+				closeIdx := findByte(expr[i+2:], ')')
+				if closeIdx >= 8 && closeIdx <= 64 {
+					inner := expr[i+2 : i+2+closeIdx]
+					dots, high := 0, 0
+					for _, c := range inner {
+						if c == '.' {
+							dots++
+						} else if c >= 0x80 {
+							high++
+						}
+					}
+					if dots >= 2 && high >= 2 {
+						return true
+					}
+				}
+			}
+		}
+	}
+	// Ruby ERB space-applied shell helper: `run 'id'`
+	if sliceHasPrefixASCII(expr, "run ") && len(expr) >= 7 {
+		arg := trimScalar(expr[4:])
+		if len(arg) >= 3 && (arg[0] == '\'' || arg[0] == '"') && arg[len(arg)-1] == arg[0] && explicitShellBody(arg[1:len(arg)-1]) {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *browserCode) templateRead() bool {
+	if p.n >= 3 && p.property(0, "pageContext", "request") {
+		if p.n == 5 && p.kind(3) == '.' && (p.word(4, "contextPath") || p.word(4, "locale") || p.word(4, "requestURI") || p.word(4, "scheme") || p.word(4, "serverName")) {
+			return false
+		}
+		return true
+	}
+	if p.n >= 3 && (p.property(0, "_self", "env") ||
+		p.property(0, "pageContext", "servletContext") || p.property(0, "pageContext", "session")) {
+		return true
+	}
+	if p.n >= 1 && p.word(0, "applicationScope") && (p.n == 1 || p.kind(1) == '.' || p.kind(1) == '[') {
+		return true
+	}
+	if p.n == 2 && p.kind(0) == '.' && (p.word(1, "data_model") || p.word(1, "globals") || p.word(1, "main")) {
+		return true
+	}
 	if p.n == 3 && (p.property(0, "request", "environ") || p.property(0, "request", "application") ||
-		p.property(0, "process", "env") || p.property(0, "os", "environ")) {
+		p.property(0, "request", "args") || p.property(0, "request", "cookies") || p.property(0, "request", "user") ||
+		p.property(0, "process", "env") || p.property(0, "os", "environ") || p.property(0, "self", "class") ||
+		(p.word(0, "param") && p.kind(1) == '.' && p.kind(2) == jsIdent)) {
 		return true
 	}
 	if p.n == 3 && p.kind(0) == jsIdent && p.kind(1) == '.' && (p.word(2, "__class__") || p.word(2, "__globals__") || p.word(2, "__builtins__")) {
@@ -155,6 +317,25 @@ func (p *browserCode) templateCall() bool {
 			}
 		}
 		if end == i+3 && p.kind(i+2) == jsString && p.templateLauncher(i) && explicitShellBody(p.text(i+2)) {
+			return true
+		}
+		// Java/Servlet/Velocity reflection & sensitive package instantiation inside template interpolation:
+		// `new java.net.URL(...)`, `new java.io.FileInputStream(...)`, `new java.lang.ProcessBuilder(...)`,
+		// `application.getRealPath(...)`, `request.getSession()`, `class.inspect(...)`, `beans.get(...)`
+		// (Explicitly excludes benign value types such as `new java.util.Date()`).
+		if i >= 5 && p.word(i-5, "new") && p.kind(i-3) == '.' && p.kind(i-2) == jsIdent && p.kind(i-1) == '.' {
+			if (p.word(i-4, "java") && (p.word(i-2, "net") || p.word(i-2, "io") || p.word(i-2, "nio") ||
+				(p.word(i-2, "lang") && (p.word(i, "ProcessBuilder") || p.word(i, "Runtime") || p.word(i, "String"))))) ||
+				(p.word(i-4, "javax") && (p.word(i-2, "script") || p.word(i-2, "naming"))) {
+				return true
+			}
+		}
+		if n == 5 && i == 2 && p.kind(0) == jsString && p.kind(1) == '.' && p.word(2, "toString") && end == 4 {
+			return true
+		}
+		if p.kind(i-1) == '.' && (p.word(i, "getRealPath") || p.word(i, "getSession") || p.word(i, "getServletContext") ||
+			(p.word(i, "inspect") && p.word(i-2, "class")) ||
+			(p.word(i, "get") && p.word(i-2, "beans") && end == i+3 && p.kind(i+2) == jsString)) {
 			return true
 		}
 	}

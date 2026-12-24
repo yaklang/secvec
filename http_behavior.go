@@ -153,6 +153,11 @@ func isBenignStandaloneORMField(sc *ragel.Scratch, e *payloadRulesEngine, rawSli
 		(sc.Stats.HasDecoded && !meta.truncated && sc.Stats.NormLen > 0 && hasWrappedMapperOrPingSQLPrefix(sc.NormBytes()))) {
 		return false
 	}
+	if bytes.Contains(rawSlice, []byte("; --")) || bytes.Contains(rawSlice, []byte(";--")) ||
+		(sc.Stats.HasDecoded && !meta.truncated && sc.Stats.NormLen > 0 &&
+			(bytes.Contains(sc.NormBytes(), []byte("; --")) || bytes.Contains(sc.NormBytes(), []byte(";--")))) {
+		return false
+	}
 	if meta.container == httpJSON && sc.Stats.URLEncBytes == 0 {
 		return isVerifiedORMQueryView(rawSlice, true)
 	}
@@ -351,10 +356,13 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		}
 		normPureCaseFold := st.BytesTotal == len(rawSlice) && st.NormLen == st.BytesTotal &&
 			!st.QueryPlusDecoded && st.RawByteMask[0]&((1<<'%')|(1<<'&')|(1<<'+')) == 0 && st.RawByteMask[1]&(1<<('\\'-64)) == 0
-		if st.HasDecoded && st.NormLen > 0 && !meta.truncated && !normPureCaseFold {
+		if st.HasDecoded && st.NormLen > 0 && (!meta.truncated || maskHas(&st.NormByteMask, '<') && maskHas(&st.NormByteMask, '!')) && !normPureCaseFold {
 			cmDec, okDec := cache.decoded, cache.decodedOK
 			if !reuse || !cache.decodedReady || (!allowSSRF && cmDec.family == ClassSSRF) {
 				cmDec, okDec = inspectMaskedClassicalKey(sc.NormBytes(), f.name, st.NormByteMask, st.NormLen, allowSSRF)
+			}
+			if meta.truncated && (!okDec || !cmDec.isThreat || cmDec.behavior != clsBehXXE) {
+				cmDec, okDec = classicalInspectMatch{}, false
 			}
 			serFlags |= cmDec.serialized
 			if cmDec.serialized != 0 || cmDec.serialState != serialStateNone {
@@ -390,7 +398,8 @@ func (w *HTTPRegionWorkspace) inspectFieldBehavior(index int, sc *ragel.Scratch,
 		if !threat && !hasPendingGhost && ok && cm.jwtObservation() == JWTUnsigned && !hasPrivilegedJWTClaims(rawSlice) {
 			meta.benignUnsignedJWT = true
 		}
-		if serFlags != 0 && serState == serialStateVerifiedBenign && !threat && !hasPendingGhost && !meta.truncated && !meta.broken {
+		if serFlags != 0 && serState == serialStateVerifiedBenign && !threat && !hasPendingGhost && !meta.truncated && !meta.broken &&
+			st.HTMLEntCount == 0 && (meta.container == httpJSON || (!maskHas(&st.NormByteMask, '\\') && st.HexUniEsc == 0)) {
 			meta.benignSerialized = true
 			// Also mark any companion httpNameOnly discriminator slot ("@type", "@class", "$type") in the same JSON scope
 			if index > 0 && meta.container == httpJSON {
@@ -447,10 +456,10 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		// Every launch takes a separator. Browser expressions require a
 		// tag, a call or an assignment. JSON escapes can introduce any
 		// of these on the private field view.
-		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'(' | 1<<'=' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*' | 1<<'%' | 1<<'$'
+		const syntax = 1<<' ' | 1<<'\t' | 1<<'<' | 1<<'>' | 1<<'(' | 1<<'=' | 1<<':' | 1<<'+' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'\n' | 1<<'*' | 1<<'%' | 1<<'$'
 		if !sc.HasFlag(w.engine.flags.headerTransition) && !sc.HasFlag(w.engine.flags.templateRuntime) &&
 			!sc.HasFlag(w.engine.flags.sliceProgram) && !sc.HasFlag(w.engine.flags.nativeWord) && !sc.HasFlag(w.engine.flags.nativeBinding) &&
-			(rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)|1<<('{'&63)|1<<('['&63)) == 0 &&
+			(rawMask[0]|viewMask[0])&syntax == 0 && (rawMask[1]|viewMask[1])&(1<<('|'&63)|1<<(0x60&63)|1<<('{'&63)|1<<('['&63)|1<<('@'&63)) == 0 &&
 			(rawMask[0]|viewMask[0])&(1<<'\''|1<<'"') == 0 &&
 			st.HighBytes == 0 && (rawMask[0]|viewMask[0])&(1<<8|1<<'\f'|1<<'\v') == 0 && (!hasNorm || st.NormHighBytes == 0) && (meta.container != httpJSON || !maskHas(rawMask, '\\')) &&
 			!(maskHas(viewMask, '\\') && maskHas(viewMask, '{') && maskHas(viewMask, '}')) {
@@ -559,6 +568,10 @@ func (p scalarProof) behavior() HTTPBehavior {
 		return HTTPBehaviorJSONParser
 	case ClassHPP:
 		return HTTPBehaviorHPP
+	case ClassDeserialization:
+		return HTTPBehaviorDeserialization
+	case ClassXXE:
+		return HTTPBehaviorExternalEntity
 	case ClassHTTPSmuggling:
 		return HTTPBehaviorEmbeddedSmuggling
 	}
@@ -617,8 +630,16 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 		if p := uploadConfigProof(raw); p.family != "" {
 			return p.behavior(), ragel.TrackRaw
 		}
-		if m.container == httpOpaque && m.plainText && !m.markdown {
-			if p := resourcePathProof(raw); p.family != "" {
+		if m.container == httpOpaque {
+			if m.plainText && !m.markdown {
+				if p := resourcePathProof(raw); p.family != "" {
+					return p.behavior(), ragel.TrackRaw
+				}
+			}
+			if role, _ := scalarTemplate(raw); role != "" {
+				return HTTPBehaviorTemplateProbe, ragel.TrackRaw
+			}
+			if p := objectTemplateScalarProof(raw); p.family != "" {
 				return p.behavior(), ragel.TrackRaw
 			}
 		}
@@ -659,14 +680,19 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	}
 	if m.invalidEscapes != 0 {
 		if textPart && !m.literal && !st.HasFences {
-			if st.URLEncBytes == 0 && st.NullBytes == 0 {
+			if (m.container == httpJSON || st.URLEncBytes == 0) && st.NullBytes == 0 {
 				if p := serverScriptProof(raw); p.family != "" {
 					return p.behavior(), ragel.TrackRaw
 				}
-				if p := uploadConfigProof(raw); p.family != "" {
-					return p.behavior(), ragel.TrackRaw
+				if st.URLEncBytes == 0 {
+					if p := uploadConfigProof(raw); p.family != "" {
+						return p.behavior(), ragel.TrackRaw
+					}
+					if p := uploadPartExcerptProof(raw); p.family != "" {
+						return p.behavior(), ragel.TrackRaw
+					}
 				}
-				if p := uploadPartExcerptProof(raw); p.family != "" {
+				if p := objectTemplateScalarProof(raw); p.family != "" {
 					return p.behavior(), ragel.TrackRaw
 				}
 			}
@@ -674,6 +700,7 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				if maskHas(&st.RawByteMask, '\\') {
 					var buf [2 * maxProofBytes]byte
 					b, ok := decodeJSONField(raw, buf[:0], false)
+					strictJSON := ok
 					if !ok {
 						b, ok = decodeJSONKeepUploadEscapes(raw, buf[:0])
 					}
@@ -692,11 +719,18 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 								return p.behavior(), ragel.TrackDecoded
 							}
 						}
+						if strictJSON {
+							if p := objectTemplateScalarProof(b); p.family != "" {
+								return p.behavior(), ragel.TrackDecoded
+							}
+						}
+					}
+					if len(raw) <= maxProofBytes {
+						if p := escapedJSONProof(raw); p.family != "" {
+							return p.behavior(), ragel.TrackDecoded
+						}
 					}
 				} else if st.NullBytes == 0 {
-					if p := serverScriptProof(raw); p.family != "" {
-						return p.behavior(), ragel.TrackRaw
-					}
 					if p := uploadConfigProof(raw); p.family != "" {
 						return p.behavior(), ragel.TrackRaw
 					}
@@ -727,6 +761,12 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 	}
 	if st.NullBytes != 0 {
 		if !m.literal {
+			if p := utf16XMLDTDProof(raw); p.family != "" {
+				return p.behavior(), ragel.TrackDecoded
+			}
+			if p := binaryNulDeserProof(raw); p.family != "" {
+				return p.behavior(), ragel.TrackRaw
+			}
 			if p := uploadFilenameProof(raw, false); p.family != "" {
 				return p.behavior(), ragel.TrackDecoded
 			}
@@ -778,9 +818,10 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 			return p.behavior(), ragel.TrackRaw
 		}
 	}
-	if !m.literal && len(raw) >= 256 && (st.URLEncBytes > 0 || m.container == httpJSON && maskHas(&st.RawByteMask, '\\')) &&
-		paddedCommand(raw, f, m) {
-		return HTTPBehaviorCommand, ragel.TrackDecoded
+	if !m.literal && len(raw) >= 256 && (st.URLEncBytes > 0 || m.container == httpJSON && maskHas(&st.RawByteMask, '\\')) {
+		if pbeh := paddedTailBehavior(raw, f, m); pbeh != 0 {
+			return pbeh, ragel.TrackDecoded
+		}
 	}
 	// URL encoding and an escaped JSON token are separate grammars.
 	// The flattened search track has lost which escape was in the key.
@@ -813,8 +854,14 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 				!st.HasFences && maskHas(&st.NormByteMask, '\n') && !hasPercentHexEscape(b) && commandRecord(b) {
 				return HTTPBehaviorCommand, ragel.TrackDecoded
 			}
+			if role, _ := scalarTemplate(b); role != "" {
+				return HTTPBehaviorTemplateProbe, ragel.TrackDecoded
+			}
 			if fp := foldedScalarProof(b); fp.family != "" {
 				return fp.behavior(), ragel.TrackDecoded
+			}
+			if op := objectTemplateScalarProof(b); op.family != "" {
+				return op.behavior(), ragel.TrackDecoded
 			}
 		}
 		if hasNorm && st.NestedLayers >= 3 && maskHas(&st.NormByteMask, '%') && len(sc.NormBytes()) <= maxNumericView {
@@ -873,11 +920,11 @@ func (w *HTTPRegionWorkspace) completeArgument(f httpParamRef, m *httpFieldMeta,
 // the complete suffix after its first delimiter, including option case.
 // A partial view cannot establish an operation. Never treat a literal
 // plus in JSON as a form space, or peel an arbitrary number of layers.
-func paddedCommand(raw []byte, f httpParamRef, m *httpFieldMeta) bool {
+func paddedTailBehavior(raw []byte, f httpParamRef, m *httpFieldMeta) HTTPBehavior {
 	const tailMax = 3 * maxProofBytes
 	i, padded := fieldPrefix(raw)
 	if !padded || len(raw)-i > tailMax {
-		return false
+		return 0
 	}
 	var buf [tailMax]byte
 	var b []byte
@@ -889,13 +936,22 @@ func paddedCommand(raw []byte, f httpParamRef, m *httpFieldMeta) bool {
 		b, ok = decodeJSONField(raw[i:], buf[:0], false)
 	}
 	if !ok || len(b) < 3 || len(b) >= len(raw)-i || bytes.IndexByte(b, 0) >= 0 {
-		return false
+		return 0
 	}
 	if b[0] == ';' || b[0] == '|' || b[0] == '&' {
-		return interruptedOperation(b) || transferReceiver(b)
+		if interruptedOperation(b) || transferReceiver(b) {
+			return HTTPBehaviorCommand
+		}
+		return 0
+	}
+	if role, _ := scalarTemplate(b); role != "" {
+		return HTTPBehaviorTemplateProbe
 	}
 	b = trimScalar(b)
-	return len(b) > 0 && b[0] == ';' && transferReceiver(b)
+	if len(b) > 0 && b[0] == ';' && transferReceiver(b) {
+		return HTTPBehaviorCommand
+	}
+	return 0
 }
 
 // A normalized command may only take its argument boundaries from the
@@ -924,15 +980,47 @@ func encodedParameterProof(raw []byte) scalarProof {
 	if shiftedSQLDocument(raw, true) {
 		return scalarProof{ClassSQLi, "encoded_statement"}
 	}
-	if len(raw) < 8 || len(raw) > 3*344 || bytes.IndexByte(raw, '+') >= 0 {
+	if len(raw) < 8 || len(raw) > 3*maxNumericView {
 		return scalarProof{}
 	}
-	var dst [344]byte
-	n, _, ok := decodePercentIntoMasked(raw, dst[:])
-	if !ok || n >= len(raw) {
-		return scalarProof{}
+	if bytes.IndexByte(raw, '+') < 0 && len(raw) <= 3*344 {
+		var dst [344]byte
+		if n, _, ok := decodePercentIntoMasked(raw, dst[:]); ok && n < len(raw) {
+			if p := encodedScalar(dst[:n]); p.family != "" {
+				return p
+			}
+			if p := objectTemplateScalarProof(dst[:n]); p.family != "" {
+				return p
+			}
+		}
 	}
-	return encodedScalar(dst[:n])
+	// Bounded second/third-layer URL decoding only when `%25` double-escaped delimiters remain
+	if containsMIMEFoldASCII(raw, "%25") {
+		var d1 [maxNumericView]byte
+		if b1, ok := singlePercentDecodeUTF8(raw, true, d1[:0]); ok && len(b1) < len(raw) && findByte(b1, '%') >= 0 {
+			if p := objectTemplateScalarProof(b1); p.family != "" {
+				return p
+			}
+			var d2 [maxNumericView]byte
+			if b2, ok2 := singlePercentDecodeUTF8(b1, true, d2[:0]); ok2 && len(b2) < len(b1) {
+				if role, _ := scalarTemplate(b2); role != "" {
+					return scalarProof{ClassSSTI, role}
+				}
+				if p := objectTemplateScalarProof(b2); p.family != "" {
+					return p
+				}
+				if findByte(b2, '%') >= 0 {
+					var d3 [maxNumericView]byte
+					if b3, ok3 := singlePercentDecodeUTF8(b2, true, d3[:0]); ok3 && len(b3) < len(b2) {
+						if cm, _ := inspectDeserializationAndClassical(b3, "", false); cm.serialized != 0 {
+							return scalarProof{ClassDeserialization, "triple_url_encoded_serialized_object"}
+						}
+					}
+				}
+			}
+		}
+	}
+	return scalarProof{}
 }
 
 func jsonLeadingNulFilterToken(raw []byte) bool {
@@ -956,6 +1044,9 @@ func escapedJSONProof(raw []byte) scalarProof {
 	b, ok := decodeJSONField(raw, buf[:0], false)
 	if !ok || len(b) >= len(raw) {
 		return scalarProof{}
+	}
+	if np := binaryNulDeserProof(b); np.family != "" {
+		return np
 	}
 	if role := assembledProgram(trimScalar(b)); role != "" {
 		return scalarProof{ClassCMDi, role}
@@ -989,11 +1080,30 @@ func escapedJSONProof(raw []byte) scalarProof {
 		// statement. Escapes confined to a column name do not.
 		hiddenKeyword = startsWithEscape && n < len(p) && isASCIIAlphaByte(p[0])
 		b = p[:n]
+		if n < len(p) {
+			if np := binaryNulDeserProof(b); np.family != "" {
+				return np
+			}
+			if cm, okCm := inspectDeserializationAndClassical(b, "", false); okCm && cm.isThreat && cm.family != "" {
+				return scalarProof{cm.family, cm.chain}
+			} else if startsWithEscape && cm.serialized != 0 {
+				return scalarProof{ClassDeserialization, "escaped_serialized_object"}
+			}
+			if op := objectTemplateScalarProof(b); op.family != "" {
+				return op
+			}
+		}
 		if n < len(p) && bytes.IndexByte(b, 0) < 0 {
+			if role, _ := scalarTemplate(b); role != "" {
+				return scalarProof{ClassSSTI, role}
+			}
 			if completeLaunchBytes(b) {
 				return scalarProof{ClassCMDi, "inline_process"}
 			}
 			if v := proveScalar(b); v.family != "" {
+				return v
+			}
+			if v := foldedScalarProof(b); v.family != "" {
 				return v
 			}
 			switch matchPeeledHighCertaintyExploit(b) {

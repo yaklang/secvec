@@ -132,6 +132,9 @@ func verifiedORMQuery(raw []byte, f httpParamRef, m *httpFieldMeta, sc *ragel.Sc
 	if v[DimPrimPathTraversal] >= minHTTPValueRisk && !bytes.Contains(view, []byte(`\..`)) {
 		return false
 	}
+	if bytes.Contains(view, []byte("; --")) || bytes.Contains(view, []byte(";--")) {
+		return false
+	}
 	// Canonicalization may have consumed a comment between tokens.
 	// Require the existing explicit ORM witness on that track.
 	allowRecord := st.CommentHits == 0

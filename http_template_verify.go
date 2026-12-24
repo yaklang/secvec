@@ -587,6 +587,17 @@ func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEnt
 		return false
 	}
 	hasBlocks := curlyTags > 0 || ejsTags > 0 || curlyBlocks > 0
+	if curlyTags > 0 && curlyExprs == 0 && ejsTags == 0 && outsideAlphaRuns == 0 {
+		// Single standalone directive tag (`{% csrf_token %}`, `{% load x %}`, `{% extends "x" %}`)
+		// or prose-free filter wrapper (`{% filter upper %}x{% endfilter %}`), excluding contextual `{% set var = ... %}` bindings.
+		if (curlyTags == 1 && !containsAnyFold(view, "set ")) || (curlyTags == 2 && outsideAlphaRuns == 0) {
+			return false
+		}
+	}
+	if curlyTags == 2 && curlyExprs == 1 && outsideAlphaRuns == 0 &&
+		(containsAnyFold(view, "endwith", "endfilter")) {
+		return false
+	}
 	if !hasBlocks {
 		if hasHTMLEntities || hasOutsideBackslash || hasDisplayHelper {
 			return false
@@ -599,7 +610,7 @@ func checkDeclarativeTemplateAST(view []byte, checkPartialPaths bool, hasHTMLEnt
 	if !hasBlocks && !hasIdentInExpr && !multiLineExprSuite &&
 		!(emptyTrimExprs > 0 && outsideAlphaRuns >= 4) &&
 		!(hasDotContext && outsideAlphaRuns >= 3) &&
-		!(curlyComments > 0 && curlyExprs == 0 && n >= 12) {
+		!(curlyComments > 0 && curlyExprs == 0 && outsideAlphaRuns >= 1 && n >= 12) {
 		return false
 	}
 	return true
@@ -752,13 +763,14 @@ func hasTemplateExploitToken(body []byte) bool {
 	if containsAnyFold(body,
 		"_self.env", "_context", "_charset",
 		"self.module", "self.template", "self.context", "self.attr",
-		"request.application", "config.items", "config.iteritems",
+		"request.application", "request.user", "config.items", "config.iteritems",
 		"_memberaccess", "allowstaticmethodaccess",
 		"getclass", "getdeclared", "class.forname", ".class.", "classloader", "forname",
 		"runtime", "processbuilder", "subprocess", "os.popen", "os.system",
 		".popen(", "passthru", "shell_exec", "call_user_func", "registerundefined",
+		"|system", "|passthru", "|shell_exec", "|popen",
 		"|map(", "|filter(", "|reduce(", "|sort(", "|attr(",
-		"exec(", "system(", "eval(", "cycler", "lipsum", "joiner") {
+		"exec(", "system(", "eval(", "cycler", "lipsum", "joiner", "(lookup ") {
 		return true
 	}
 	for i := 0; i < len(body); i++ {
@@ -843,13 +855,17 @@ func validateCurlyExprTag(body []byte, stack *[24]templateBlockKind, depth *int,
 	}
 	// Mustache/Handlebars comment {{! ... }} or delimiter change {{= ... =}}
 	if t[0] == '!' || (t[0] == '=' && t[len(t)-1] == '=') {
-		return true, false, false, false, false, !hasTemplateExploitToken(t)
+		return false, false, false, false, false, !hasTemplateExploitToken(t)
 	}
-	if hasTemplateExploitToken(t) {
+	if hasTemplateExploitToken(t) || eqFoldASCII(t, "session") || eqFoldASCII(t, "log") || hasPrefixFoldBytes(t, "log ") {
 		return false, false, false, false, false, false
 	}
 	// Mustache/Handlebars section open {{#name}} / {{^name}} and close {{/name}}
 	if t[0] == '#' || t[0] == '^' {
+		sec := trimASCIISpaceBytes(t[1:])
+		if eqFoldASCII(sec, "if true") || eqFoldASCII(sec, "if false") || eqFoldASCII(sec, "each this") {
+			return false, false, false, false, false, false
+		}
 		if *depth >= len(stack) {
 			return false, false, false, false, false, false
 		}

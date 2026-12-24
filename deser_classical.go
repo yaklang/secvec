@@ -240,10 +240,14 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 	// Only direct objects require the compiled prefixes. XML may join
 	// tokens across comments, Jackson allows whitespace after '[', and
 	// escape decoding may introduce an entirely new object or key.
-	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\')
+	canStructure := absent&checkStructure == 0 || has('<') || has('[') || has('\\') ||
+		((has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) && (has('d') || has('D')) && has('0') && has('5')) ||
+		(has('@') && has(':') && has('r') && has('O') && has('0'))
 	if canStructure && ((has('<') && (has('.') || has('-') || has('j') || has('J'))) ||
 		(has('!') && (has('.') || has('/'))) ||
-		(has('\\') && (has('u') || has('U') || has('x') || has('X') || (has('"') && mayHaveQuoteEscapedStructure(mask)))) ||
+		(has('\\') && (has('u') || has('U') || has('x') || has('X') || (has('n') && has('.')) || (has('"') && mayHaveQuoteEscapedStructure(mask)))) ||
+		((has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) && (has('d') || has('D')) && has('0') && has('5')) ||
+		(has('@') && has(':') && has('r') && has('O') && has('0')) ||
 		(has('"') && (has('@') || has('$') || (has('_') && has(':') && ((mask[1]&protoLower) == protoLower || (has('t') && has('y')))) || (has('[') && has('.') && has(',')) ||
 			(has(':') && (mask[0]&digitBits != 0) && (has('O') || has('o') || has('C') || has('c'))) || (has('c') && has('p')))) ||
 		(has('.') && (has('"') || has(':') || has('{') || has('<')) && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters &&
@@ -254,9 +258,11 @@ func mayHaveClassicalMask(raw []byte, mask [4]uint64, n int, allowSSRF bool, abs
 		(has('%') && has('7') && (has('5') || has('2') || has('+') || has('~')))) {
 		plan |= checkExpression
 	}
-	if absent&checkMarkupAuth == 0 && (has('<') && (has(':') || has('!')) ||
-		has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) ||
-		has('J') && has('e') && has('y') && has('.')) {
+	if ((absent&checkMarkupAuth == 0 || (has('<') && has('!')) || (has('c') && has('l') && has('.'))) &&
+		(has('<') && (has(':') || has('!')) ||
+			has(')') && has('(') && has('=') && (has('*') || has('|') || has('&')) ||
+			has('J') && has('e') && has('y') && has('.') ||
+			has('c') && has('l') && has('s') && has('.'))) {
 		plan |= checkMarkupAuth
 	}
 	if allowSSRF && absent&checkAuthority == 0 {
@@ -613,8 +619,8 @@ func inspectClassicalPlanMaskedFixed(raw []byte, keyName string, allowSSRF bool,
 		}
 	}
 	// 3. Text/Structured Deserialization: PHP POP, Jackson @class / 2-tuple, Fastjson @type,
-	//    .NET $type, XMLDecoder / XStream / SnakeYAML, Prototype Pollution
-	if plan&checkStructure != 0 && (hasMask || bytes.IndexAny(sample, `{[<:"!\@$`) >= 0) {
+	//    .NET $type, XMLDecoder / XStream / SnakeYAML, Prototype Pollution, Hex Java Stream
+	if plan&checkStructure != 0 {
 		if ser, chain, st := matchTextualTrack(sample, mask, hasMask, directObject); ser != 0 || st == serialStateConfirmedThreat {
 			accSer |= ser
 			accState = mergeSerializationState(accState, st)
@@ -691,11 +697,21 @@ func runtimeFactoryRef(s []byte) bool {
 	return false
 }
 
+func hasBeanOrBracketPrototypePath(key string) bool {
+	if len(key) >= 14 && strings.IndexByte(key, '[') >= 0 && containsScalarFold(key, "[prototype][") {
+		return true
+	}
+	return len(key) >= 24 && strings.IndexByte(key, '.') > 0 && containsScalarFold(key, "class.module.classloader.")
+}
+
 func hasPrototypePollutionPath(key string) bool {
 	// Most keys can be ruled out by length and punctuation without
 	// materialising a mutable copy in the HTTP field loop.
 	if len(key) < 9 {
 		return false
+	}
+	if hasBeanOrBracketPrototypePath(key) {
+		return true
 	}
 	if len(key) < len("constructorprototype") {
 		// Only __proto__ fits. Its underscore pairs start seven bytes
@@ -1002,10 +1018,15 @@ func matchUncompressedBinaryDeserState(b []byte) (SerializedContentFlags, string
 		}
 	}
 	// 6. Caucho Hessian / Hessian 2 RPC & Map/Object Serialization
-	if ((b[0] == 'H' && b[1] == 0x02 && b[2] == 0x00) || (b[0] == 'c' && (b[1] == 0x01 || b[1] == 0x02) && b[2] == 0x00) ||
+	if b[0] == 'c' && (b[1] == 0x00 || b[1] == 0x01 || b[1] == 0x02) && len(b) > 12 && (b[2] == 0x00 || b[2] == 0x0c) &&
+		containsMIMEFoldASCII(b, "hessian") && containsMIMEFoldASCII(b, "gadget") {
+		return SerializedJavaHessian, "java_hessian_gadget_rpc", serialStateConfirmedThreat
+	}
+	if ((b[0] == 'H' && b[1] == 0x02 && b[2] == 0x00) || (b[0] == 'c' && (b[1] == 0x00 || b[1] == 0x01 || b[1] == 0x02) && (len(b) > 2 && (b[2] == 0x00 || b[2] == 0x0c))) ||
 		(b[0] == 'M' && b[1] == 't' && b[2] == 0x00 && b[3] >= 4)) &&
 		containsAnyFold(b, "com.", "org.", "java.", "javax.", "jakarta.", "sun.") {
-		if hasDangerousJavaStreamGadget(b) || isDangerousJavaPolymorphicSink(b, b) {
+		if hasDangerousJavaStreamGadget(b) || isDangerousJavaPolymorphicSink(b, b) ||
+			containsAnyFold(b, "java.util.hashmap", "java.util.hashtable", "java.util.hashset") {
 			return SerializedJavaHessian, "java_hessian_gadget_rpc", serialStateConfirmedThreat
 		}
 		if len(b) < 16 || b[len(b)-1] != 'z' && b[len(b)-1] != 'Z' {
@@ -1156,6 +1177,12 @@ func validateJavaNativeStream(b []byte) serializationState {
 	if pos+1 >= len(b) || b[pos] != 0x78 || (b[pos+1] != 0x70 && b[pos+1] != 0x71 && b[pos+1] != 0x72) {
 		return serialStateIncomplete
 	}
+	// JVM Serialization Spec §6.4: SC_WRITE_METHOD (0x01) or SC_EXTERNALIZABLE (0x04)
+	// invokes custom readObject()/readExternal() on trailing TC_BLOCKDATA / nested TC_OBJECT
+	// bytes after superClassDesc (e.g. HashSet/ArrayList/HashMap readObject).
+	if flags&(0x01|0x04) != 0 && b[pos+1] == 0x70 && pos+2 < len(b) {
+		return serialStateUnknown
+	}
 	return classifyJavaClassBenignTrust(clsName)
 }
 
@@ -1212,9 +1239,9 @@ func hasDangerousJavaStreamGadget(b []byte) bool {
 		"ldap://", "ldaps://", "rmi://", "iiop://", "jdbc:") {
 		return true
 	}
-	// URLDNS gadget chain: java.net.URL inside HashMap / Hashtable (distinct from benign java.net.URI)
+	// URLDNS gadget chain: java.net.URL inside HashMap / Hashtable / HashSet (distinct from benign java.net.URI)
 	if bytes.Contains(b, []byte("java.net.URL")) &&
-		(bytes.Contains(b, []byte("HashMap")) || bytes.Contains(b, []byte("Hashtable")) || containsMIMEFoldASCII(b, "urlstreamhandler")) {
+		(bytes.Contains(b, []byte("HashMap")) || bytes.Contains(b, []byte("Hashtable")) || bytes.Contains(b, []byte("HashSet")) || containsMIMEFoldASCII(b, "urlstreamhandler")) {
 		return true
 	}
 	return false
@@ -1228,7 +1255,8 @@ func hasDangerousDotNetGadget(b []byte) bool {
 		"system.configuration.install", "diagnostics.process", "cmd.exe", "powershell",
 		"expandedwrapper", "filesystemutils", "gettersettingspropertyvalue", "psobject",
 		"system.management.automation", "losformatter", "binaryformatter", "soapformatter",
-		"objectstateformatter", "roleprincipal", " tempdata")
+		"objectstateformatter", "roleprincipal", " tempdata",
+		"system.data.dataset", "system.io.fileinfo", "crossappdomaindelegate", "system.design.parser")
 }
 
 // classifyPickleBytecode validates Python Pickle Protocol 0..5 opcode syntax and separates
@@ -1267,6 +1295,9 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 		// a truncated frame, so check sizes before advancing.
 		case 0x95, 'G': // FRAME header or BINFLOAT
 			if len(ops)-i < 9 {
+				if !isProto0 && sawCallable && unsafeCallable {
+					return true, true, false
+				}
 				return false, false, false
 			}
 			if op == 'G' {
@@ -1275,6 +1306,9 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 			i += 8
 		case 'J', 'j', 'r', 0x84:
 			if len(ops)-i < 5 {
+				if !isProto0 && sawCallable && unsafeCallable {
+					return true, true, false
+				}
 				return false, false, false
 			}
 			switch op {
@@ -1325,21 +1359,34 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 			switch op {
 			case 'U', 'C', 0x8c, 0x8a:
 				if len(rest) < 1 {
+					if !isProto0 && sawCallable && unsafeCallable {
+						return true, true, false
+					}
 					return false, false, false
 				}
 				width, size = 1, uint64(rest[0])
 			case 0x8d, 0x8e, 0x96:
 				if len(rest) < 8 {
+					if !isProto0 && sawCallable && unsafeCallable {
+						return true, true, false
+					}
 					return false, false, false
 				}
 				width, size = 8, binary.LittleEndian.Uint64(rest)
 			default:
 				if len(rest) < 4 {
+					if !isProto0 && sawCallable && unsafeCallable {
+						return true, true, false
+					}
 					return false, false, false
 				}
 				width, size = 4, uint64(binary.LittleEndian.Uint32(rest))
 			}
 			if size > uint64(len(rest)-width) {
+				if !isProto0 && ((sawCallable && unsafeCallable) ||
+					(op == 0x8c && len(rest) >= 10 && containsAnyFold(rest[width:], "os.system", "posix.system", "subprocess.popen", "builtins.eval", "builtins.exec"))) {
+					return true, true, false
+				}
 				return false, false, false
 			}
 			if (op == 0x8c || op == 'U' || op == 'X' || op == 'T') && size > 0 && size <= 64 {
@@ -1385,18 +1432,33 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 				unsafeCallable = true
 			}
 			i += 1 + nl1 + 1 + nl2
-		case 0x93: // STACK_GLOBAL (Pickle v4/v5)
+		case 0x93: // STACK_GLOBAL (Pickle v4/v5): CPython _pickle.c requires two valid string identifiers on stack
 			if !isProto0 {
-				sawCallable = true
-				safe := len(prevStr) > 0 && len(lastStr) > 0 &&
-					isIdentifierModuleBytes(prevStr) && isIdentifierModuleBytes(lastStr) &&
-					isSafePickleCallable(prevStr, lastStr)
-				if !safe && !hasOnlySafeStackGlobalBefore(ops[:i]) {
+				hasValidPair := len(prevStr) > 0 && len(lastStr) > 0 &&
+					isIdentifierModuleBytes(prevStr) && isIdentifierModuleBytes(lastStr)
+				hasExplicitDanger := !hasValidPair && containsAnyFold(ops[:i],
+					"os", "posix", "nt", "subprocess", "builtins", "__builtin__", "importlib", "commands", "pty", "marshal", "codecs")
+				if hasValidPair {
+					sawCallable = true
+					if !isSafePickleCallable(prevStr, lastStr) {
+						unsafeCallable = true
+					}
+				} else if hasExplicitDanger && !hasOnlySafeStackGlobalBefore(ops[:i]) {
+					sawCallable = true
 					unsafeCallable = true
 				}
 				prevStr, lastStr, justPushedStr = nil, nil, false
 			}
-		case 'R', 'o', 0x81, 0x92: // REDUCE, OBJ, NEWOBJ, NEWOBJ_EX
+		case 'R', 'o', 'b', 0x81, 0x92: // REDUCE, OBJ, BUILD, NEWOBJ, NEWOBJ_EX
+			if !isProto0 && !sawCallable {
+				if !hasOnlySafeStackGlobalBefore(ops[:i]) &&
+					containsAnyFold(ops[:i], "os\nsystem", "posix\nsystem", "subprocess\n", "builtins\n", "__builtin__\n") {
+					sawCallable, unsafeCallable = true, true
+				} else if (bytes.IndexByte(ops[:i], 0x82) >= 0 || bytes.IndexByte(ops[:i], 0x83) >= 0 || bytes.IndexByte(ops[:i], 0x84) >= 0) &&
+					containsAnyFold(ops, "system", "popen", "eval", "exec", "subprocess") {
+					sawCallable, unsafeCallable = true, true
+				}
+			}
 			if sawCallable {
 				sawInvoke = true
 			}
@@ -1417,12 +1479,19 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 				return true, unsafeCallable, true
 			}
 			if !isProto0 && sawStructOp && !sawCallable {
+				if containsAnyFold(ops[:i], "os\nsystem", "posix\nsystem", "subprocess", "builtins", "__builtin__") {
+					return true, true, true
+				}
 				return true, false, true
 			}
 		}
 	}
-	if sawCallable && sawInvoke {
+	if sawCallable && (sawInvoke || (!isProto0 && unsafeCallable)) {
 		return true, unsafeCallable, false
+	}
+	if !isProto0 && ((len(lastStr) >= 7 && containsAnyFold(lastStr, "os.system", "posix.system", "subprocess.popen", "builtins.eval", "builtins.exec", "__builtin__.eval")) ||
+		(bytes.IndexByte(ops, 0x8c) >= 0 && containsAnyFold(ops, "os.system", "posix.system", "subprocess.popen", "builtins.eval"))) {
+		return true, true, false
 	}
 	return false, false, false
 }
@@ -1501,7 +1570,7 @@ func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, compl
 		return false, false, false
 	}
 	switch b[0] {
-	case 'o', 'u', 'U', 'C', 'e', '{', '[', '"', 'i', ':', 'I', 'T', 'F', '0':
+	case 'o', 'u', 'U', 'C', 'e', 'm', 'M', '{', '[', '"', 'i', ':', 'I', 'T', 'F', '0':
 	default:
 		return false, false, false
 	}
@@ -1533,7 +1602,7 @@ func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, compl
 					}
 				}
 			}
-		case '{', '[':
+		case '{', '[', 'I', 'm', 'M':
 			if i == 0 && len(b) >= 4 {
 				hasSymOrObj = true
 			}
@@ -1542,14 +1611,22 @@ func classifyRubyMarshalStreamState(b []byte) (valid bool, dangerous bool, compl
 	if !hasSymOrObj {
 		return false, false, false
 	}
+	// Ruby Marshal TYPE_MODULE_OLD ('m', deprecated Ruby <=1.8 dynamic module loader frame):
+	// must be a bounded frame carrying a valid ASCII Ruby constant path ([A-Z][A-Za-z0-9_:]+).
+	if b[0] == 'm' && len(b) >= 4 && len(b) <= 128 {
+		if validRubyModuleFrame(b[1:]) {
+			return true, true, complete
+		}
+	}
 	// Symbols in a session hash can contain arbitrary framework names.
-	// Require an object/class binding for broad namespace indicators.
+	// Require an object/class binding or explicit shell executable target.
 	if containsAnyFold(b,
 		"gem::installer", "gem::specfetcher", "gem::requirement", "gem::package",
 		"gem::stubspecification", "gem::source", "deprecatedinstancevariableproxy",
 		"activesupport::deprecation", "activesupport::broadcastlogger",
 		"net::writeadapter", "net::bufferedio", "net::protocol",
-		"webrick", "drb::", "open3", "kernel", "tempfile") {
+		"webrick", "drb::", "open3", "kernel", "tempfile",
+		"/bin/sh", "/bin/bash") {
 		return true, true, complete
 	}
 	for i := 0; i+4 < len(b); i++ {
@@ -1781,6 +1858,52 @@ func peelCleanBase64DeserWithFixed(s []byte, allowDynamic bool, prefixBits uint3
 	return ser, chain, st == serialStateConfirmedThreat
 }
 
+func validRubyModuleFrame(rest []byte) bool {
+	// Accept either Ruby Marshal fixnum length (b[0]-5) or 1/2-byte raw length prefix,
+	// provided the module path is a valid UpperCamelCase Ruby constant occupying the frame.
+	for _, cand := range [3][2]int{
+		{1, int(int8(rest[0])) - 5},
+		{1, int(rest[0])},
+		{2, func() int {
+			if len(rest) >= 3 && rest[0] <= 2 {
+				return int(rest[1])
+			}
+			return -1
+		}()},
+	} {
+		off, mLen := cand[0], cand[1]
+		if mLen < 2 || mLen > 64 || off+mLen > len(rest) {
+			continue
+		}
+		mod := rest[off : off+mLen]
+		if mod[0] < 'A' || mod[0] > 'Z' {
+			continue
+		}
+		allValid := true
+		for _, c := range mod {
+			if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == ':') {
+				allValid = false
+				break
+			}
+		}
+		if !allValid {
+			continue
+		}
+		tail := rest[off+mLen:]
+		tailPrintable := true
+		for _, c := range tail {
+			if c > 0x7e || (c < 0x20 && c != '\n' && c != '\r' && c != '\t' && c != 0) {
+				tailPrintable = false
+				break
+			}
+		}
+		if tailPrintable && len(tail) <= 32 {
+			return true
+		}
+	}
+	return false
+}
+
 func isCleanBase64OuterEnvelope(prefix, suffix []byte) bool {
 	return bytes.IndexAny(prefix, "<>(") < 0 && bytes.IndexAny(suffix, "<>)") < 0
 }
@@ -1826,8 +1949,13 @@ func peelCleanBase64DeserWithFixedState(s []byte, allowDynamic bool, prefixBits 
 			suffix := cand[min(len(cand), consumed):]
 			if bytes.HasPrefix(suffix, []byte("...")) {
 				st = serialStateIncomplete
-			} else if st == serialStateVerifiedBenign && !isCleanBase64OuterEnvelope(prefix, suffix) {
-				st = serialStateUnknown
+			} else if st == serialStateVerifiedBenign {
+				if !isCleanBase64OuterEnvelope(prefix, suffix) {
+					st = serialStateUnknown
+				} else if ts := trimASCIISpaceBytes(suffix); len(ts) > 0 &&
+					((ts[0] >= 'a' && ts[0] <= 'z') || (ts[0] >= 'A' && ts[0] <= 'Z') || (ts[0] >= '0' && ts[0] <= '9')) {
+					st = serialStateIncomplete
+				}
 			}
 			accState = mergeSerializationState(accState, st)
 		}
@@ -1866,6 +1994,9 @@ func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) 
 	for i := 0; i < len(cand) && cn < limit; i++ {
 		c := cand[i]
 		if c == ' ' {
+			if cn > 0 && b64Clean[cn-1] == '=' {
+				break
+			}
 			if cn > 0 {
 				sawSpace = true
 			}
@@ -1880,6 +2011,9 @@ func decodeBase64CandidateMode(cand, b64Clean, rawDec []byte, spaceAsPlus bool) 
 				continue
 			}
 		} else if c == '\r' || c == '\n' || c == '\t' {
+			if cn > 0 && b64Clean[cn-1] == '=' {
+				break
+			}
 			consumed = i + 1
 			continue
 		}
@@ -2178,6 +2312,7 @@ func matchTextualDeserialization(sample []byte) (SerializedContentFlags, string,
 // unescaped view. Stop on the first witness. Consume escape pairs even
 // when they don't qualify so an escaped backslash can't start a lead.
 func needsTextUnescape(sample []byte, quotes bool) bool {
+	hasDot := bytes.IndexByte(sample, '.') > 0
 	rem := sample
 	for len(rem) >= 2 {
 		idx := bytes.IndexByte(rem, '\\')
@@ -2187,9 +2322,21 @@ func needsTextUnescape(sample []byte, quotes bool) bool {
 		switch rem[idx+1] {
 		case 'u', 'U', 'x', 'X':
 			return true
+		case 'n':
+			if hasDot {
+				return true
+			}
 		case '"':
 			if quotes {
 				return true
+			}
+		case '\\':
+			// Double-escaped binary NUL (`\\x00`) or consecutive double-escaped hex stream (`\\xHH\\xHH`)
+			if idx+4 < len(rem) && (rem[idx+2] == 'x' || rem[idx+2] == 'X') && isHexChar(rem[idx+3]) && isHexChar(rem[idx+4]) {
+				if (rem[idx+3] == '0' && rem[idx+4] == '0') ||
+					(idx+9 < len(rem) && rem[idx+5] == '\\' && rem[idx+6] == '\\' && (rem[idx+7] == 'x' || rem[idx+7] == 'X') && isHexChar(rem[idx+8]) && isHexChar(rem[idx+9])) {
+					return true
+				}
 			}
 		}
 		rem = rem[idx+2:]
@@ -2221,7 +2368,7 @@ func matchTextualTrack(sample []byte, mask [4]uint64, hasMask, directObject bool
 		}
 		st = mergeSerializationState(st, st1)
 	}
-	const escFollow = (uint64(1) << ('u' - 64)) | (uint64(1) << ('U' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('X' - 64))
+	const escFollow = (uint64(1) << ('u' - 64)) | (uint64(1) << ('U' - 64)) | (uint64(1) << ('x' - 64)) | (uint64(1) << ('X' - 64)) | (uint64(1) << ('n' - 64))
 	if !hasMask || mask['\\'>>6]&(uint64(1)<<('\\'&63)) != 0 {
 		quotes := !hasMask || mask[0]&(uint64(1)<<'"') != 0 && mayHaveQuoteEscapedStructure(mask)
 		if (quotes || mask[1]&escFollow != 0) && needsTextUnescape(sample, quotes) {
@@ -2233,6 +2380,13 @@ func matchTextualTrack(sample []byte, mask [4]uint64, hasMask, directObject bool
 				st = mergeSerializationState(st, st2)
 			}
 		}
+	}
+	if sHex, chainHex, stHex := matchHexOrLatin1JavaStreamState(sample, mask, hasMask); sHex != 0 || stHex == serialStateConfirmedThreat {
+		ser |= sHex
+		if stHex == serialStateConfirmedThreat {
+			return ser, chainHex, serialStateConfirmedThreat
+		}
+		st = mergeSerializationState(st, stHex)
 	}
 	return ser, "", st
 }
@@ -2247,7 +2401,7 @@ func mayHaveQuoteEscapedStructure(mask [4]uint64) bool {
 	foldedAlpha := mask[1] | ((mask[1] & (uint64(0x3ffffff) << 1)) << 32)
 	return has('@') || has('$') || has('<') || has('!') ||
 		(has('[') && has('.') && has(',')) ||
-		(has('_') && has(':') && (mask[1]&protoLower) == protoLower) ||
+		(has('_') && has(':')) ||
 		((mask[1] & ctorProtoLowerMask) == ctorProtoLowerMask) ||
 		(has(':') && mask[0]&digitBits != 0 && (has('O') || has('o') || has('C') || has('c'))) ||
 		(has('.') && (foldedAlpha&invokerCommonLetters) == invokerCommonLetters)
@@ -2260,7 +2414,211 @@ func matchTextualDeserializationEscapedState(sample []byte) (SerializedContentFl
 	if n == 0 {
 		return 0, "", serialStateNone
 	}
-	return matchTextualDeserializationViewMaskedState(buf[:n], umask, true)
+	view := buf[:n]
+	var buf2 [1024]byte
+	doubleHexEsc := false
+	if n < len(sample) && n <= len(buf2) && umask[1]&(1<<('\\'&63)) != 0 {
+		if bytes.Contains(view, []byte("\\xac\\xed")) || bytes.Contains(view, []byte("\\xAC\\xED")) {
+			doubleHexEsc = true
+		}
+		if n2, umask2 := unescapeJSONIntoStackBufMasked(view, buf2[:]); n2 > 0 && n2 < n {
+			view, umask = buf2[:n2], umask2
+		}
+	}
+	ser, chain, st := matchTextualDeserializationViewMaskedState(view, umask, true)
+	if st == serialStateConfirmedThreat {
+		return ser, chain, st
+	}
+	if s2, chain2, st2 := matchEmbeddedBinaryOrPickleState(view); s2 != 0 || st2 == serialStateConfirmedThreat {
+		ser |= s2
+		if st2 == serialStateConfirmedThreat {
+			return ser, chain2, serialStateConfirmedThreat
+		}
+		if doubleHexEsc && s2&SerializedJavaNative != 0 {
+			return ser, "java_escaped_binary_stream", serialStateConfirmedThreat
+		}
+		st = mergeSerializationState(st, st2)
+	}
+	if s3, chain3, st3 := matchHexOrLatin1JavaStreamState(view, umask, true); s3 != 0 || st3 == serialStateConfirmedThreat {
+		ser |= s3
+		if st3 == serialStateConfirmedThreat {
+			return ser, chain3, serialStateConfirmedThreat
+		}
+		st = mergeSerializationState(st, st3)
+	}
+	return ser, "", st
+}
+
+func matchEmbeddedBinaryOrPickleState(view []byte) (SerializedContentFlags, string, serializationState) {
+	if len(view) < 6 {
+		return 0, "", serialStateNone
+	}
+	if s, chain, st := matchUncompressedBinaryDeserState(view); s != 0 || st == serialStateConfirmedThreat {
+		if st != serialStateConfirmedThreat && s == SerializedJavaHessian && containsMIMEFoldASCII(view, "hessian") && containsMIMEFoldASCII(view, "gadget") {
+			return s, "java_hessian_gadget_rpc", serialStateConfirmedThreat
+		}
+		return s, chain, st
+	}
+	// Collapse UTF-8 encoded Latin-1 binary magic (e.g. 0xC2 0xAC 0xC3 0xAD 0x00 0x05 -> 0xAC 0xED 0x00 0x05, or 0xC2 0x80 <1..5> -> 0x80 <1..5>)
+	if bytes.IndexByte(view, 0xc2) >= 0 {
+		var rawBin [512]byte
+		rn := collapseUTF8Latin1Bytes(view, rawBin[:])
+		if rn >= 6 {
+			for off := 0; off+6 <= rn; off++ {
+				b := rawBin[off:rn]
+				if (b[0] == 0xac && b[1] == 0xed && b[2] == 0x00 && b[3] == 0x05) ||
+					(b[0] == 0x80 && b[1] >= 1 && b[1] <= 5) ||
+					(b[0] == 0x04 && b[1] == 0x08) {
+					if s, chain, st := matchUncompressedBinaryDeserState(b); s != 0 || st == serialStateConfirmedThreat {
+						return s, chain, st
+					}
+					break
+				}
+			}
+		}
+	}
+	// Embedded Pickle v4/v5 SHORT_BINUNICODE + STACK_GLOBAL stream (0x8c <len> <mod> 0x8c <len> <attr> 0x93 ... 'R' '.')
+	if idx := bytes.IndexByte(view, 0x8c); idx >= 0 && bytes.IndexByte(view[idx:], 0x93) > 0 {
+		if valid, dangerous, _ := classifyPickleBytecodeState(view[idx:], false); valid && dangerous {
+			return SerializedPythonPickle, "python_pickle_gadget_bytecode", serialStateConfirmedThreat
+		}
+	}
+	// Embedded Pickle v0/v5 ASCII GLOBAL/INST stream (c<module>\n<attr>\n...R. or C<module>\n<attr>\n...b.)
+	if bytes.IndexByte(view, '\n') > 0 && bytes.IndexByte(view, '.') > 0 {
+		limit := min(len(view), 512)
+		for i := 0; i+8 < limit; i++ {
+			c := view[i]
+			if c != 'c' && c != 'C' && c != '(' {
+				continue
+			}
+			if i > 0 && ((view[i-1] >= 'a' && view[i-1] <= 'z') || (view[i-1] >= 'A' && view[i-1] <= 'Z') || (view[i-1] >= '0' && view[i-1] <= '9') || view[i-1] == '_') {
+				continue
+			}
+			sub := view[i:]
+			if c == 'C' {
+				// Protocol 5 text notation C<mod>\n<attr>\n(...b. -> normalize leading 'C' to 'c' for v0 opcode validation
+				var tmp [256]byte
+				m := copy(tmp[:], sub)
+				tmp[0] = 'c'
+				sub = tmp[:m]
+			}
+			if valid, dangerous, _ := classifyPickleBytecodeState(sub, true); valid && dangerous {
+				return SerializedPythonPickle, "python_pickle_v0_gadget", serialStateConfirmedThreat
+			}
+		}
+	}
+	return 0, "", serialStateNone
+}
+
+func collapseUTF8Latin1Bytes(src, dst []byte) int {
+	n := 0
+	for i := 0; i < len(src) && n < len(dst); i++ {
+		if (src[i] == 0xc2 || src[i] == 0xc3) && i+1 < len(src) && src[i+1] >= 0x80 && src[i+1] <= 0xbf {
+			dst[n] = ((src[i] & 0x03) << 6) | (src[i+1] & 0x3f)
+			n++
+			i++
+			continue
+		}
+		dst[n] = src[i]
+		n++
+	}
+	return n
+}
+
+// matchHexOrLatin1JavaStreamState validates hex-framed (aced0005... / AC ED 00 05 ...) and
+// UTF-8 Latin-1-framed (0xC2 0xAC 0xC3 0xAD 0x00 0x05 ...) Java ObjectInputStream wire headers
+// against JVM ObjectStreamConstants (STREAM_MAGIC 0xACED, STREAM_VERSION 0x0005, TC_* 0x70..0x7E).
+func matchHexOrLatin1JavaStreamState(sample []byte, mask [4]uint64, hasMask bool) (SerializedContentFlags, string, serializationState) {
+	if len(sample) < 8 {
+		return 0, "", serialStateNone
+	}
+	has := func(c byte) bool { return !hasMask || mask[c>>6]&(uint64(1)<<(c&63)) != 0 }
+	if has(0xc2) && has(0xc3) && has(0x05) && bytes.Contains(sample, []byte{0xc2, 0xac, 0xc3, 0xad, 0x00, 0x05}) {
+		var rawBin [512]byte
+		idx := bytes.Index(sample, []byte{0xc2, 0xac, 0xc3, 0xad, 0x00, 0x05})
+		rn := collapseUTF8Latin1Bytes(sample[idx:], rawBin[:])
+		if rn >= 6 {
+			if s, chain, st := matchUncompressedBinaryDeserState(rawBin[:rn]); s != 0 {
+				if st == serialStateConfirmedThreat || st == serialStateIncomplete {
+					return SerializedJavaNative, firstNonEmptyChain(chain, "java_latin1_serialization_stream"), serialStateConfirmedThreat
+				}
+				return s, chain, st
+			}
+		}
+	}
+	if has('@') && has(':') && has('r') && has('O') && has('0') && containsMIMEFoldASCII(sample, "@deserialize:") && bytes.Contains(sample, []byte("rO0AB")) {
+		return SerializedJavaNative, "java_explicit_deserialize_stream", serialStateConfirmedThreat
+	}
+	if !((has('a') || has('A')) && (has('c') || has('C')) && (has('e') || has('E')) && (has('d') || has('D')) && has('0') && has('5')) {
+		return 0, "", serialStateNone
+	}
+	limit := min(len(sample), 1024)
+	for i := 0; i+8 <= limit; i++ {
+		if (sample[i]|0x20) != 'a' || (sample[i+1]|0x20) != 'c' {
+			continue
+		}
+		if i > 0 && isHexChar(sample[i-1]) {
+			continue
+		}
+		var decoded [256]byte
+		dn, consumed, spaced := decodeHexJavaStreamPrefix(sample[i:], decoded[:])
+		if dn < 4 || decoded[0] != 0xac || decoded[1] != 0xed || decoded[2] != 0x00 || decoded[3] != 0x05 {
+			continue
+		}
+		if dn == 4 {
+			// Hybrid hex magic + raw ASCII TC_OBJECT TC_CLASSDESC ("aced0005sr..." or bare magic token "aced0005" / "AC ED 00 05")
+			tail := sample[i+consumed:]
+			if len(tail) >= 6 && tail[0] == 's' && tail[1] == 'r' {
+				return SerializedJavaNative, "java_hex_serialization_stream", serialStateConfirmedThreat
+			}
+			// Standalone exact STREAM_MAGIC + STREAM_VERSION probe ("aced0005" / "AC ED 00 05")
+			trimmed := trimASCIISpaceBytes(sample)
+			if len(trimmed) == consumed || (len(trimmed) <= consumed+2 && trimmed[0] == '"' && trimmed[len(trimmed)-1] == '"') {
+				return SerializedJavaNative, "java_hex_magic_probe", serialStateConfirmedThreat
+			}
+			continue
+		}
+		tc := decoded[4]
+		if tc < 0x70 || tc > 0x7e {
+			continue
+		}
+		if hasDangerousJavaStreamGadget(decoded[:dn]) || hasDangerousJavaStreamGadget(sample[i:]) {
+			return SerializedJavaNative, "java_hex_gadget_stream", serialStateConfirmedThreat
+		}
+		vst := validateJavaNativeStream(decoded[:dn])
+		if spaced || vst != serialStateVerifiedBenign {
+			return SerializedJavaNative, "java_hex_serialization_stream", serialStateConfirmedThreat
+		}
+		return SerializedJavaNative, "", serialStateVerifiedBenign
+	}
+	return 0, "", serialStateNone
+}
+
+func firstNonEmptyChain(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+func decodeHexJavaStreamPrefix(src, dst []byte) (n int, consumed int, spaced bool) {
+	i := 0
+	for i+1 < len(src) && n < len(dst) {
+		if (src[i] == ' ' || src[i] == '\t') && n > 0 {
+			spaced = true
+			i++
+			continue
+		}
+		hi, ok1 := hexNibble(src[i])
+		lo, ok2 := hexNibble(src[i+1])
+		if !ok1 || !ok2 {
+			break
+		}
+		dst[n] = (hi << 4) | lo
+		n++
+		i += 2
+	}
+	return n, i, spaced
 }
 
 func unescapeJSONIntoStackBufMasked(src, dst []byte) (int, [4]uint64) {
@@ -2288,6 +2646,18 @@ func unescapeJSONIntoStackBufMasked(src, dst []byte) (int, [4]uint64) {
 				n++
 				i++
 				continue
+			case 'b':
+				dst[n] = '\b'
+				m[0] |= uint64(1) << '\b'
+				n++
+				i++
+				continue
+			case 'f':
+				dst[n] = '\f'
+				m[0] |= uint64(1) << '\f'
+				n++
+				i++
+				continue
 			case 't':
 				dst[n] = '\t'
 				m[0] |= uint64(1) << '\t'
@@ -2309,7 +2679,7 @@ func unescapeJSONIntoStackBufMasked(src, dst []byte) (int, [4]uint64) {
 				}
 			case 'u', 'U':
 				if i+5 < len(src) {
-					if u, ok := parseHex16Bytes(src[i+2 : i+6]); ok && u < 0x80 {
+					if u, ok := parseHex16Bytes(src[i+2 : i+6]); ok && u <= 0xff {
 						b := byte(u)
 						dst[n] = b
 						m[b>>6] |= uint64(1) << (b & 63)
@@ -2526,9 +2896,62 @@ func classifyPHPSerializedObjectState(b []byte) (found bool, dangerous bool, com
 		}
 		if pEnd == 0 || pEnd+2 >= len(rest) || rest[pEnd] != ':' || rest[pEnd+1] != '{' || bytes.LastIndexByte(rest[pEnd+2:], '}') < 0 {
 			complete = false
+			if hasPHPStdClassMaliciousBody(rest) {
+				return true, true, false
+			}
+			continue
+		}
+		if threatBody, validBody := inspectPHPStdClassFields(rest[pEnd+2:]); threatBody {
+			return true, true, true
+		} else if !validBody {
+			complete = false
 		}
 	}
 	return found, false, complete
+}
+
+func hasPHPStdClassMaliciousBody(rest []byte) bool {
+	return bytes.Contains(rest, []byte("{S:")) || bytes.Contains(rest, []byte(";S:")) ||
+		(containsAnyFold(rest, "\"cmd\"", "\"command\"", "\"exec\"", "\"shell\"") && containsAnyFold(rest, "\"id\"", "\"whoami\"", "\"uname\"", "\"ls\"")) ||
+		(bytes.Contains(rest, []byte("s:2:\"id\"")) && bytes.Contains(rest, []byte("s:2:\"ls\"")))
+}
+
+func inspectPHPStdClassFields(body []byte) (threat bool, valid bool) {
+	// Well-formed canonical stdClass maps are owned by morpheme_counted.go (countedDecision)
+	// so contextual attribution & RequiresFieldContext are preserved. Only flag non-canonical
+	// PHP 'S:' hex-string evasion or length-corrupted stdClass frames carrying shell commands.
+	if len(body) >= 4 && (body[0] == 'S' && body[1] == ':' || bytes.Contains(body, []byte(";S:"))) {
+		return true, true
+	}
+	valid = true
+	for i := 0; i < len(body); {
+		if body[i] == '}' {
+			break
+		}
+		switch body[i] {
+		case 's':
+			if i+4 >= len(body) || body[i+1] != ':' {
+				return false, false
+			}
+			k := i + 2
+			sLen := 0
+			for k < len(body) && body[k] >= '0' && body[k] <= '9' && k-(i+2) < 6 {
+				sLen = sLen*10 + int(body[k]-'0')
+				k++
+			}
+			if k == i+2 || k+1+sLen+2 > len(body) || body[k] != ':' || body[k+1] != '"' ||
+				body[k+2+sLen] != '"' || body[k+2+sLen+1] != ';' {
+				if hasPHPStdClassMaliciousBody(body) {
+					return true, false
+				}
+				return false, false
+			}
+			i = k + 2 + sLen + 2
+		default:
+			return false, valid
+		}
+	}
+	return false, valid
 }
 
 func isBenignPHPValueClass(cls []byte) bool {
@@ -2615,7 +3038,38 @@ func isValidJavaFQCN(s []byte) bool {
 	}
 	firstChar := s[0]
 	lastFirst := s[segStart]
-	return (firstChar >= 'a' && firstChar <= 'z') && (lastFirst >= 'A' && lastFirst <= 'Z')
+	if !(firstChar >= 'a' && firstChar <= 'z') {
+		return false
+	}
+	if lastFirst >= 'A' && lastFirst <= 'Z' {
+		return true
+	}
+	return hasCanonicalJavaRootPackage(s, s[segStart:])
+}
+
+func hasCanonicalJavaRootPackage(s, lastSeg []byte) bool {
+	if len(lastSeg) < 3 {
+		return false
+	}
+	switch string(lastSeg) {
+	case "yaml", "yml", "json", "xml", "xsd", "wsdl", "html", "htm", "txt", "log",
+		"properties", "conf", "cfg", "ini", "jar", "war", "class", "java", "jsp",
+		"php", "sql", "csv", "png", "jpg", "svg", "pdf", "zip", "tar", "dtd":
+		return false
+	}
+	for _, pfx := range [...]string{
+		"java.", "javax.", "jakarta.", "jdk.", "sun.", "com.sun.",
+		"org.apache.", "org.springframework.", "org.codehaus.", "org.hibernate.",
+		"org.jboss.", "org.quartz.", "org.mozilla.", "org.aspectj.", "org.python.", "org.yaml.",
+		"com.alibaba.", "com.fasterxml.", "com.mchange.", "com.mysql.", "com.zaxxer.",
+		"com.caucho.", "com.thoughtworks.", "ch.qos.logback.",
+		"ognl.", "bsh.", "groovy.", "clojure.", "scala.",
+	} {
+		if hasPrefixFoldASCII(s, pfx) {
+			return true
+		}
+	}
+	return false
 }
 
 // isDangerousJavaPolymorphicSink distinguishes dangerous Fastjson / Jackson / XStream / Hessian
@@ -2626,7 +3080,7 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 		return true
 	}
 	if containsAnyFold(fqcn,
-		"jndi", "rowset", "datasource", ".driver", "drivermanager",
+		"jndi", "rowset", "datasource", ".driver", "drivermanager", ".jdbc.", "java.lang.autocloseable",
 		"transactionmanager", "usertransaction", "jta.",
 		"rmi.", "rmiconnector", "corba", "iiop", "naming.",
 		"referenceindirector", "referencemaker", "referenceable", "referencebean",
@@ -2642,6 +3096,7 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 		"c3p0", "mchange.v2", "hikari", "druid.pool.", "druiddatasource", "druidxadatasource", "druidabstractdatasource", "ibatis.datasource", "commons.dbcp",
 		"catalina.realm", "shiro.realm", "logback.classic.sift", "logback.core.db",
 		"commons.configuration", "xalan.", "unixprintservice",
+		"nashorn.", "nativestring", "cipherinputstream", "xmlmessage$xmldatasource",
 		"java.net.inet", "java.net.url", "classloader", " filewriter", "fileoutputstream") {
 		return true
 	}
@@ -2971,20 +3426,28 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 				return SerializedRubyMarshal, "", serialStateUnknown
 			}
 		}
-		// 1. SnakeYAML / PyYAML polymorphic `!!pkg.Class` or `!<tag:yaml.org,2002:python/object:...>`
+		// 1. SnakeYAML / PyYAML / Symfony YAML polymorphic `!!pkg.Class` or `!<tag:yaml.org,2002:...>`
+		var yamlRest []byte
 		if idx := bytes.Index(b, []byte("!!")); idx >= 0 {
-			rest := b[idx+2:]
+			yamlRest = b[idx+2:]
+		} else if idx := bytes.Index(b, []byte("!<tag:yaml.org,2002:")); idx >= 0 {
+			yamlRest = b[idx+len("!<tag:yaml.org,2002:"):]
+		}
+		if len(yamlRest) > 0 {
 			end := 0
-			for end < len(rest) && end < 160 {
-				c := rest[end]
+			for end < len(yamlRest) && end < 160 {
+				c := yamlRest[end]
 				if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '$' || c == '/' || c == ':' {
 					end++
 				} else {
 					break
 				}
 			}
-			tag := rest[:end]
-			if hasPrefixFoldASCII(tag, "python/object") {
+			tag := yamlRest[:end]
+			if hasPrefixFoldASCII(tag, "php/object") {
+				return SerializedPHPObject, "yaml_php_object_gadget", serialStateConfirmedThreat
+			}
+			if hasPrefixFoldASCII(tag, "python/object") || hasPrefixFoldASCII(tag, "python/name") || hasPrefixFoldASCII(tag, "python/module") {
 				if containsAnyFold(tag, "apply:", "new:", "os.", "posix.", "subprocess.", "builtins.", "eval", "exec") ||
 					containsAnyFold(b, "os.system", "subprocess", "popen") {
 					return SerializedPythonPickle, "pyyaml_object_gadget", serialStateConfirmedThreat
@@ -3370,14 +3833,21 @@ func matchFoundationalClassicalGapsMasked(sample []byte, allowSSRF bool, mask [4
 					chain: "esi_include_ssrf", isThreat: true,
 				}, true
 			}
-			// 4. XSLT Runtime / Extension Gadget Execution
+			// 4. XSLT Runtime / Extension Gadget Execution & External document() XXE
 			if (!hasMask || (foldedAlpha&xslAlpha) == xslAlpha) &&
-				(containsMIMEFoldASCII(sample, "<xsl:stylesheet") || containsMIMEFoldASCII(sample, "<xsl:transform")) &&
-				containsAnyFold(sample, "java.lang.runtime", "processbuilder", "http://xml.apache.org/xalan/java", "php:function", "msxsl:script") {
-				return classicalInspectMatch{
-					family: ClassSSTI, behavior: clsBehTemplate,
-					chain: "xslt_extension_exec", isThreat: true,
-				}, true
+				(containsMIMEFoldASCII(sample, "<xsl:stylesheet") || containsMIMEFoldASCII(sample, "<xsl:transform")) {
+				if containsAnyFold(sample, "java.lang.runtime", "processbuilder", "http://xml.apache.org/xalan/java", "php:function", "msxsl:script") {
+					return classicalInspectMatch{
+						family: ClassSSTI, behavior: clsBehTemplate,
+						chain: "xslt_extension_exec", isThreat: true,
+					}, true
+				}
+				if containsAnyFold(sample, "document('", "document(\"", "document(&quot;", "document(&apos;") {
+					return classicalInspectMatch{
+						family: ClassXXE, behavior: clsBehXXE,
+						chain: "xxe_xslt_document", isThreat: true,
+					}, true
+				}
 			}
 		}
 		// 2. Server-Side Includes (SSI)
@@ -3389,6 +3859,15 @@ func matchFoundationalClassicalGapsMasked(sample []byte, allowSSRF bool, mask [4
 				family: ClassCMDi, behavior: clsBehCommand,
 				chain: "ssi_directive_injection", isThreat: true,
 			}, true
+		}
+		// 2b. XML DTD External Entity / Remote DTD / Internal Entity Expansion Bomb (Billion Laughs)
+		if has('!') && (containsMIMEFoldASCII(sample, "<!doctype") || containsMIMEFoldASCII(sample, "<!entity")) {
+			if chain := classifyClassicalDTDThreat(sample); chain != "" {
+				return classicalInspectMatch{
+					family: ClassXXE, behavior: clsBehXXE,
+					chain: chain, isThreat: true,
+				}, true
+			}
 		}
 	}
 
@@ -3415,7 +3894,248 @@ func matchFoundationalClassicalGapsMasked(sample []byte, allowSSRF bool, mask [4
 		}, true
 	}
 
+	// 7. Spring4Shell Java BeanWrapper ClassLoader property binding (`class.module.classLoader...`)
+	if has('c') && has('l') && has('s') && has('.') && len(sample) <= 1024 && hasSpring4ShellBinding(sample) {
+		return classicalInspectMatch{
+			family: ClassDeserialization, behavior: clsBehDeser,
+			chain: "spring4shell_classloader_binding", isThreat: true,
+		}, true
+	}
+
 	return observed, false
+}
+
+// classifyClassicalDTDThreat parses W3C XML 1.0 DTD & EntityDecl syntax (after XML comment stripping)
+// to detect external SYSTEM/PUBLIC entity resolution, parameter-entity DTD injection, internal entity
+// expansion amplification (Billion Laughs / Quadratic Blowup), and remote untrusted DTD loading.
+func classifyClassicalDTDThreat(sample []byte) string {
+	rawScan := sample[:min(len(sample), 4096)]
+	scan := rawScan
+	var xmlCleanBuf [4096]byte
+	if bytes.Contains(rawScan, []byte("<!--")) {
+		scan = stripXMLCommentsInto(xmlCleanBuf[:], rawScan)
+		if len(scan) == 0 {
+			return ""
+		}
+	}
+	entityDecls := 0
+	entityRefsInValues := 0
+	hasLargeEntityLiteral := false
+	hasParamEntityDecl := false
+
+	for i := 0; i+9 <= len(scan); i++ {
+		if scan[i] != '<' || scan[i+1] != '!' {
+			continue
+		}
+		if hasPrefixFoldASCII(scan[i:], "<!entity") && (scan[i+8] <= ' ' || scan[i+8] == '%') {
+			entityDecls++
+			j := i + 8
+			for j < len(scan) && scan[j] <= ' ' {
+				j++
+			}
+			isParam := false
+			if j < len(scan) && scan[j] == '%' {
+				isParam = true
+				hasParamEntityDecl = true
+				j++
+				for j < len(scan) && scan[j] <= ' ' {
+					j++
+				}
+			}
+			// Consume entity Name
+			for j < len(scan) && scan[j] > ' ' && scan[j] != '>' && scan[j] != '"' && scan[j] != '\'' {
+				j++
+			}
+			for j < len(scan) && scan[j] <= ' ' {
+				j++
+			}
+			if j >= len(scan) {
+				break
+			}
+			if hasPrefixFoldASCII(scan[j:], "system") || hasPrefixFoldASCII(scan[j:], "public") {
+				isPub := hasPrefixFoldASCII(scan[j:], "public")
+				j += 6
+				if isPub {
+					// Skip PubidLiteral first, then inspect SystemLiteral
+					_, next, ok := readDTDQuotedLiteral(scan, j)
+					if ok {
+						j = next
+					}
+				}
+				sysLit, _, ok := readDTDQuotedLiteral(scan, j)
+				if ok && isExternalOrSensitiveSystemURI(sysLit) {
+					return "xxe_external_entity"
+				}
+				if isParam && ok && len(sysLit) > 0 {
+					return "xxe_parameter_entity_dtd"
+				}
+				continue
+			}
+			val, next, ok := readDTDQuotedLiteral(scan, j)
+			if !ok {
+				continue
+			}
+			if containsMIMEFoldASCII(val, "<!entity") || containsMIMEFoldASCII(val, "&#x25;") || containsMIMEFoldASCII(val, "&#37;") {
+				return "xxe_parameter_entity_expansion"
+			}
+			refs := countXMLReferencesInLiteral(val)
+			entityRefsInValues += refs
+			if refs >= 2 {
+				return "xxe_entity_expansion"
+			}
+			if len(val) >= 128 {
+				hasLargeEntityLiteral = true
+			}
+			i = next - 1
+		}
+	}
+	if (entityDecls >= 2 && entityRefsInValues >= 1) || (hasLargeEntityLiteral && countXMLReferencesInLiteral(scan) >= 2) {
+		return "xxe_entity_expansion"
+	}
+	if hasParamEntityDecl && hasParameterEntityInvocation(scan) {
+		return "xxe_parameter_entity_expansion"
+	}
+	// Root <!DOCTYPE Name SYSTEM/PUBLIC ...> remote DTD load check when no benign public schema FPI matches.
+	for i := 0; i+10 <= len(scan); i++ {
+		if scan[i] != '<' || scan[i+1] != '!' || !hasPrefixFoldASCII(scan[i:], "<!doctype") || scan[i+9] > ' ' {
+			continue
+		}
+		j := i + 9
+		for j < len(scan) && scan[j] <= ' ' {
+			j++
+		}
+		for j < len(scan) && scan[j] > ' ' && scan[j] != '[' && scan[j] != '>' {
+			j++
+		}
+		for j < len(scan) && scan[j] <= ' ' {
+			j++
+		}
+		if hasPrefixFoldASCII(scan[j:], "system") && (j+6 < len(scan) && (scan[j+6] <= ' ' || scan[j+6] == '"' || scan[j+6] == '\'')) {
+			sysLit, _, ok := readDTDQuotedLiteral(scan, j+6)
+			if ok && isRemoteOrFileDTDURI(sysLit) {
+				return "xxe_remote_dtd"
+			}
+		} else if hasPrefixFoldASCII(scan[j:], "public") && (j+6 < len(scan) && (scan[j+6] <= ' ' || scan[j+6] == '"' || scan[j+6] == '\'')) {
+			fpi, next, ok1 := readDTDQuotedLiteral(scan, j+6)
+			sysLit, _, ok2 := readDTDQuotedLiteral(scan, next)
+			if ok1 && ok2 && isRemoteOrFileDTDURI(sysLit) && !isStandardPublicSchemaCatalog(fpi, sysLit) {
+				return "xxe_remote_dtd"
+			}
+		}
+		break
+	}
+	return ""
+}
+
+func readDTDQuotedLiteral(b []byte, start int) (lit []byte, next int, ok bool) {
+	j := start
+	for j < len(b) && b[j] <= ' ' {
+		j++
+	}
+	escaped := false
+	if j+1 < len(b) && b[j] == '\\' && (b[j+1] == '"' || b[j+1] == '\'') {
+		escaped = true
+		j++
+	}
+	if j >= len(b) || (b[j] != '"' && b[j] != '\'') {
+		return nil, start, false
+	}
+	q := b[j]
+	j++
+	if escaped {
+		for k := j; k < len(b); k++ {
+			if b[k] == '\\' && k+1 < len(b) && b[k+1] == q {
+				return b[j:k], k + 2, true
+			}
+			if b[k] == q {
+				return b[j:k], k + 1, true
+			}
+		}
+		return nil, start, false
+	}
+	end := bytes.IndexByte(b[j:], q)
+	if end < 0 {
+		return nil, start, false
+	}
+	return b[j : j+end], j + end + 1, true
+}
+
+func isExternalOrSensitiveSystemURI(u []byte) bool {
+	u = trimASCIISpaceBytes(u)
+	if len(u) == 0 {
+		return false
+	}
+	if u[0] == '/' || (len(u) >= 3 && u[1] == ':' && (u[2] == '/' || u[2] == '\\')) || (len(u) >= 2 && u[0] == '\\' && u[1] == '\\') {
+		return true
+	}
+	return containsAnyFold(u,
+		"file:", "http://", "https://", "ftp://", "php:", "expect:", "jar:",
+		"netdoc:", "gopher:", "data:", "dict:", "ldap:", "ldaps:", "rmi:")
+}
+
+func isRemoteOrFileDTDURI(u []byte) bool {
+	u = trimASCIISpaceBytes(u)
+	return containsAnyFold(u,
+		"http://", "https://", "ftp://", "file:", "php:", "expect:", "jar:", "netdoc:", "gopher:")
+}
+
+func isStandardPublicSchemaCatalog(fpi, uri []byte) bool {
+	if containsAnyFold(uri, "file:", "ftp://", "php:", "expect:", "jar:", "netdoc:", "gopher:") {
+		return false
+	}
+	return containsAnyFold(fpi,
+		"-//w3c//", "-//apple//", "-//sun microsystems//", "-//apache", "-//oasis//",
+		"-//hibernate//", "-//mybatis.org//", "-//spring//", "-//jboss//", "-//ietf//",
+		"-//wapforum//", "-//netscape//", "-//freedesktop//") &&
+		containsAnyFold(uri,
+			"w3.org/", "apple.com/", "java.sun.com/", "oracle.com/", "apache.org/",
+			"oasis-open.org/", "hibernate.org/", "mybatis.org/", "springframework.org/",
+			"jboss.org/", "freedesktop.org/")
+}
+
+func countXMLReferencesInLiteral(b []byte) int {
+	cnt := 0
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] != '&' && b[i] != '%' {
+			continue
+		}
+		if b[i+1] == '#' {
+			continue
+		}
+		j := i + 1
+		for j < len(b) && j-i <= 48 && ((b[j] >= 'a' && b[j] <= 'z') || (b[j] >= 'A' && b[j] <= 'Z') || (b[j] >= '0' && b[j] <= '9') || b[j] == '_' || b[j] == '-' || b[j] == '.') {
+			j++
+		}
+		if j > i+1 && j < len(b) && b[j] == ';' {
+			ref := b[i+1 : j]
+			if b[i] == '&' && (bytes.EqualFold(ref, []byte("lt")) || bytes.EqualFold(ref, []byte("gt")) || bytes.EqualFold(ref, []byte("amp")) || bytes.EqualFold(ref, []byte("quot")) || bytes.EqualFold(ref, []byte("apos"))) {
+				i = j
+				continue
+			}
+			cnt++
+			i = j
+		}
+	}
+	return cnt
+}
+
+func hasParameterEntityInvocation(b []byte) bool {
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] != '%' {
+			continue
+		}
+		j := i + 1
+		if !((b[j] >= 'a' && b[j] <= 'z') || (b[j] >= 'A' && b[j] <= 'Z') || b[j] == '_') {
+			continue
+		}
+		for j < len(b) && j-i <= 48 && ((b[j] >= 'a' && b[j] <= 'z') || (b[j] >= 'A' && b[j] <= 'Z') || (b[j] >= '0' && b[j] <= '9') || b[j] == '_' || b[j] == '-') {
+			j++
+		}
+		if j < len(b) && b[j] == ';' {
+			return true
+		}
+	}
+	return false
 }
 
 // joseStrings borrows unescaped top-level strings from the validated

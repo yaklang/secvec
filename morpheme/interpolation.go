@@ -159,6 +159,87 @@ func (w *Workspace) CompleteBoundInterpolation() (decl, use Interpolation, ok bo
 	return
 }
 
+// CompleteCoupledInterpolation recognizes two adjacent DoubleBraceExpression
+// blocks on one complete field that mutate and invoke the same 2-level runtime
+// receiver object (e.g. {{ recv.env.register(...) }}{{ recv.env.invoke(...) }})
+// or a {% for v in ['...'] %}{{ v | filter }}{% endfor %} loop-bound pipe.
+func (w *Workspace) CompleteCoupledInterpolation() (Interpolation, bool) {
+	a, g, _, good := w.structuralField()
+	if !good || len(a) < 12 {
+		return Interpolation{}, false
+	}
+	// Form 1: {{ recv.prop.m1('...') }}{{ e2 }}
+	// Either e2 also invokes the same 2-level receiver object, or e1 registers an execution callback on _self.env
+	// followed immediately by an evaluation/filter/literal trigger expression e2.
+	if a[0].Roles&(RoleTemplateDelim|RoleBraceOpen) == RoleTemplateDelim|RoleBraceOpen &&
+		a[len(a)-1].Roles&(RoleTemplateDelim|RoleBraceClose) == RoleTemplateDelim|RoleBraceClose {
+		for i := 6; i+3 <= len(a); i++ {
+			if a[i].Roles&(RoleTemplateDelim|RoleBraceOpen) != RoleTemplateDelim|RoleBraceOpen ||
+				a[i-1].Roles&(RoleTemplateDelim|RoleBraceClose) != RoleTemplateDelim|RoleBraceClose {
+				continue
+			}
+			if a[i].ViewStart != a[i-1].ViewEnd && g[i].KindMask&(BoundWhitespace|BoundWhitespaceRun) == 0 {
+				return Interpolation{}, false
+			}
+			e1, ok1 := w.interpolationRange(a[:i], g[:i])
+			if !ok1 || e1.Form != DoubleBraceExpression || e1.Members < 2 || e1.Calls < 1 || e1.Literals < 1 || len(e1.Body) < 6 {
+				return Interpolation{}, false
+			}
+			e2, ok2 := w.interpolationRange(a[i:], g[i:])
+			if !ok2 || e2.Form != DoubleBraceExpression || len(e2.Body) == 0 {
+				return Interpolation{}, false
+			}
+			sameRecv := len(e2.Body) >= 6 && e2.Members >= 2 && e2.Calls >= 1 && e2.Literals >= 1 &&
+				e1.Body[0].IsIdentifierLike() && e2.Body[0].IsIdentifierLike() && w.SameIdentifier(e1.Body[0], e2.Body[0]) &&
+				e1.Body[1].Op == OpDot && e2.Body[1].Op == OpDot &&
+				e1.Body[2].IsIdentifierLike() && e2.Body[2].IsIdentifierLike() && w.SameIdentifier(e1.Body[2], e2.Body[2])
+			envSetupTrigger := !sameRecv && e1.Body[0].IsIdentifierLike() && w.IdentifierIs(e1.Body[0], "_self") &&
+				e1.Body[1].Op == OpDot && e1.Body[2].IsIdentifierLike() && w.IdentifierIs(e1.Body[2], "env") &&
+				(e2.Literals >= 1 || e2.Filters >= 1 || e2.Calls >= 1)
+			if !sameRecv && !envSetupTrigger {
+				return Interpolation{}, false
+			}
+			e1.RawEnd = e2.RawEnd
+			return e1, true
+		}
+	}
+	// Form 2: {% for v in ['...'] %}{{ v | filter }}{% endfor %}
+	if len(a) >= 16 && a[0].Roles&RoleBraceOpen != 0 && a[1].Op == OpMod &&
+		a[len(a)-1].Roles&RoleBraceClose != 0 && a[len(a)-2].Op == OpMod &&
+		a[2].IsIdentifierLike() && w.IdentifierIs(a[2], "for") && a[3].IsIdentifierLike() &&
+		a[4].IsIdentifierLike() && w.IdentifierIs(a[4], "in") && a[5].Roles&RoleSquareOpen != 0 {
+		loopVar := a[3]
+		// Find closing '%}' of the for-header
+		hdrEnd := -1
+		hasLit := false
+		for j := 6; j+7 < len(a); j++ {
+			if a[j].Kind == AtomStringLiteralCandidate && a[j].ViewEnd-a[j].ViewStart > 2 {
+				hasLit = true
+			}
+			if a[j].Op == OpMod && a[j+1].Roles&RoleBraceClose != 0 && a[j+1].ViewStart == a[j].ViewEnd {
+				hdrEnd = j + 2
+				break
+			}
+		}
+		if hdrEnd > 0 && hasLit && len(a)-hdrEnd >= 8 {
+			// Verify trailing {% endfor %}
+			endStart := len(a) - 5
+			if a[endStart].Roles&RoleBraceOpen != 0 && a[endStart+1].Op == OpMod &&
+				a[endStart+2].IsIdentifierLike() && w.IdentifierIs(a[endStart+2], "endfor") {
+				mid, ok := w.interpolationRange(a[hdrEnd:endStart], g[hdrEnd:endStart])
+				if ok && mid.Form == DoubleBraceExpression && mid.Filters >= 1 && len(mid.Body) >= 3 &&
+					mid.Body[0].IsIdentifierLike() && w.SameIdentifier(loopVar, mid.Body[0]) {
+					mid.Literals++
+					mid.RawStart = a[0].RawStart
+					mid.RawEnd = a[len(a)-1].RawEnd
+					return mid, true
+				}
+			}
+		}
+	}
+	return Interpolation{}, false
+}
+
 // CompleteMemberApplication retains a free expression with an explicit
 // receiver. It conveys syntax only. In particular this is not proof
 // that the surrounding field actually evaluates expressions.
@@ -239,6 +320,7 @@ func (p *Interpolation) expression() bool {
 	type frame struct {
 		open RoleMask
 		call bool
+		seq  bool
 	}
 	var stack [MaxExprStackDepth]frame
 	depth := 0
@@ -250,7 +332,8 @@ func (p *Interpolation) expression() bool {
 		}
 		switch {
 		case t.IsIdentifierLike() || t.IsNumeric() || t.Kind == AtomStringLiteralCandidate:
-			if value || name && !joined {
+			pipeFilter := name && i > 0 && p.Body[i-1].Op == OpPipe
+			if value || name && !joined && !pipeFilter {
 				return false
 			}
 			switch {
@@ -269,11 +352,11 @@ func (p *Interpolation) expression() bool {
 			}
 			value, name = true, false
 		case t.Kind == AtomBracketOpen && t.Roles&RoleTemplateDelim == 0:
-			sequence := i == 0 && p.Form == SequenceApplication
+			sequence := !value && t.Roles&RoleSquareOpen != 0 && p.Form != PrefixedApplication && (i == 0 || p.Form != SequenceApplication)
 			if depth == len(stack) || t.Roles&RoleSquareOpen != 0 && !value && !sequence || value && (!joined || t.Roles&RoleBraceOpen != 0 || p.Body[i-1].IsNumeric()) {
 				return false
 			}
-			f := frame{open: t.Roles}
+			f := frame{open: t.Roles, seq: sequence}
 			if value {
 				if t.Roles&RoleSquareOpen != 0 {
 					p.Indexes++
@@ -291,7 +374,8 @@ func (p *Interpolation) expression() bool {
 			}
 			depth--
 			f := stack[depth]
-			if !matchesCloser(f.open, t.Roles) || !value && (!f.call || i == 0 || p.Body[i-1].Kind != AtomBracketOpen) {
+			emptyCallOrSeq := (f.call || f.seq) && i > 0 && p.Body[i-1].Kind == AtomBracketOpen
+			if !matchesCloser(f.open, t.Roles) || !value && !emptyCallOrSeq {
 				return false
 			}
 			value = true
@@ -305,6 +389,12 @@ func (p *Interpolation) expression() bool {
 				p.Filters++
 			}
 			value, name = false, true
+		case t.Op == OpPipe && p.Form != PrefixedApplication && p.Form != SequenceApplication:
+			if !value {
+				return false
+			}
+			p.Filters++
+			value, name = false, true
 		case t.Kind == AtomColon && p.Form == PrefixedApplication:
 			if !value || depth == 0 || !stack[depth-1].call || i < 2 || !p.Body[i-1].IsIdentifierLike() ||
 				p.Body[i-2].Roles&RoleParenOpen == 0 && p.Body[i-2].Kind != AtomComma {
@@ -312,7 +402,7 @@ func (p *Interpolation) expression() bool {
 			}
 			value = false
 		case t.Kind == AtomComma:
-			if depth == 0 || !value || !stack[depth-1].call && !(depth == 1 && p.Form == SequenceApplication) {
+			if depth == 0 || !value || !stack[depth-1].call && !stack[depth-1].seq {
 				return false
 			}
 			value = false

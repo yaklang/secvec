@@ -255,6 +255,9 @@ func requestRecordProof(raw []byte) (out recordMatch) {
 			if p := uploadConfigProof(r.body); p.family != "" {
 				return recordMatch{p, off, len(raw), false}
 			}
+			if p := objectTemplateScalarProof(r.body); p.family != "" {
+				return recordMatch{p, off, len(raw), false}
+			}
 		}
 	}
 	return
@@ -510,6 +513,16 @@ func evalDecodedRecordArg(key, raw, b []byte, changed bool) (scalarProof, bool) 
 	}
 	if role, folded := scalarTemplate(b); role != "" {
 		return scalarProof{ClassSSTI, role}, changed || folded
+	}
+	if findByte(b, '\\') >= 0 && len(b) <= maxNumericView {
+		var hbuf [maxNumericView]byte
+		m := copy(hbuf[:], b)
+		n := foldUnicodeHexEscapes(hbuf[:m], hbuf[:m])
+		if n < m {
+			if role, _ := scalarTemplate(hbuf[:n]); role != "" {
+				return scalarProof{ClassSSTI, role}, true
+			}
+		}
 	}
 	if p, decoded := recordPredicate(b, changed); p.family != "" {
 		return p, decoded
@@ -804,6 +817,9 @@ func recordPredicate(b []byte, changed bool) (scalarProof, bool) {
 
 func requestRecordProtocolProof(raw []byte) scalarProof {
 	if p := embeddedHTTPProtocolOrHeaderProof(raw); p.family != "" {
+		return p
+	}
+	if p := requestRecordSOAPProof(raw); p.family != "" {
 		return p
 	}
 	if len(raw) > maxProofBytes || !recordMethod(raw) {

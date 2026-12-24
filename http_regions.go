@@ -1050,8 +1050,19 @@ func (w *HTTPRegionWorkspace) observeSharedBatch(start, end int, captured bool, 
 // Scalars and identifiers bypass ordinary field behavior inspection.
 // They still own any decoded token evidence at their original index.
 func (w *HTTPRegionWorkspace) inspectScalarToken(index int, loc ParamLocation) {
+	if w.context.securityReport.active || w.context.telemetry.active {
+		return
+	}
+	if (loc == LocQuery || loc == LocBody) && len(w.frame.batch.slots[index].name) >= 14 &&
+		hasBeanOrBracketPrototypePath(w.frame.batch.slots[index].name) {
+		if tier := httpBehaviorTier(HTTPBehaviorDeserialization, HTTPBasisUnknown); tier > w.context.evidenceTier {
+			w.context.evidence = HTTPBehaviorEvidence{Kind: HTTPBehaviorDeserialization, Track: ragel.TrackRaw, Index: index, Location: loc}
+			w.context.evidenceTier = tier
+		}
+		return
+	}
 	raw := w.frame.batch.rawSlices[index]
-	if len(raw) < 8 || w.context.securityReport.active || w.context.telemetry.active {
+	if len(raw) < 8 {
 		return
 	}
 	var kind HTTPBehavior
@@ -1335,7 +1346,7 @@ func (w *HTTPRegionWorkspace) projectRawWord(raw []byte, v2 *PVec2x, pending *pe
 	if shape, full := eng.fieldEffects(sc, ragel.TrackRaw); shape || full {
 		return false
 	}
-	if eng.wordNeedsClassical(raw, sc) {
+	if eng.wordNeedsClassical(raw, sc) || (n >= 8 && (raw[0]|0x20) == 'a' && (raw[1]|0x20) == 'c' && (raw[2]|0x20) == 'e' && (raw[3]|0x20) == 'd') {
 		absent := absentClassical(sc, ragel.TrackRaw, eng)
 		if cm, ok := inspectClassicalField(raw, st.RawByteMask, true, absent); ok || cm != (classicalInspectMatch{}) {
 			return false

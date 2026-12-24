@@ -800,7 +800,9 @@ func (eng *payloadRulesEngine) projectGhostBitsAndClassicalVector(
 		case ClassNoSQLiLDAPi:
 			raise(DimPrimNoSQLLDAP, 0.92)
 		}
-	} else if outSum.serializedContent != 0 && serState == serialStateVerifiedBenign && !ghostOK && !(clsOK && cm.isThreat) {
+	} else if outSum.serializedContent != 0 && serState == serialStateVerifiedBenign && !ghostOK && !(clsOK && cm.isThreat) &&
+		st.URLEncBytes == 0 && st.HTMLEntCount == 0 && st.HexUniEsc == 0 &&
+		!(outSum.serializedContent == SerializedPHPObject && len(morphSrc) > 0 && morphSrc[0] == '{') {
 		outSum.benignSerialized = true
 	}
 	return activated

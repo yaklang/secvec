@@ -67,7 +67,7 @@ func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpF
 		if settingsVote(x, DimPrimSensitivePath) {
 			return x, DimPrimSensitivePath
 		}
-	} else if labelRecordVote(x) {
+	} else if labelRecordVote(x) && !countedDecision(x, len(raw)).recover {
 		return x, Dim2xFormatProtoAnomaly
 	}
 	return x, 0

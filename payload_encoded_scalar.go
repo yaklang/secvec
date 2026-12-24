@@ -162,6 +162,15 @@ func decodedScalarOperation(b []byte) scalarProof {
 	if role := templateOperation(b); role != "" {
 		return scalarProof{ClassSSTI, role}
 	}
+	if matchPHPSerializedObject(b) {
+		return scalarProof{ClassDeserialization, "encoded_php_object"}
+	}
+	if ser, _, _ := matchHexOrLatin1JavaStreamState(b, [4]uint64{}, false); ser != 0 {
+		return scalarProof{ClassDeserialization, "encoded_hex_java_stream"}
+	}
+	if ser, _, _ := peelCleanBase64DeserWithFixedState(b, false, allFixedPrefixBits); ser != 0 {
+		return scalarProof{ClassDeserialization, "double_base64_serialized_stream"}
+	}
 	if transportedSQL(b, false) {
 		return scalarProof{ClassSQLi, "encoded_statement"}
 	}
