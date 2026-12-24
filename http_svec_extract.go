@@ -403,7 +403,8 @@ func svecSourceNetKeyFromMeta(meta ObserveMeta) uint64 {
 }
 
 // svecValueSlotsEncMask folds value-slot encodings into the envelope mask while
-// isolating ambient credential encodings from clean traffic.
+// isolating all ambient header and cookie encodings from clean traffic unless
+// that ambient slot itself was elected as the suspicious focus.
 func svecValueSlotsEncMask(w *HTTPRegionWorkspace, c *svecCollector, focusSlotIdx int) StateEncodingMask {
 	if w == nil {
 		return 0
@@ -425,7 +426,7 @@ func svecValueSlotsEncMask(w *HTTPRegionWorkspace, c *svecCollector, focusSlotId
 			if slot == 0 && f.index != 0 {
 				slot = f.index
 			}
-			if f.ambient && f.credential && !(focusSuspicious && slot == focusSlotIdx) {
+			if f.ambient && !(focusSuspicious && slot == focusSlotIdx) {
 				continue
 			}
 		}
@@ -758,10 +759,9 @@ func svecDeriveHTTPOutcome(w *HTTPRegionWorkspace, input HTTPInputState, alert, 
 // DetectionResult together with its 128-byte StateObservation.
 func (d *HTTPDetector) ObserveResultInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, input HTTPInputState, meta ObserveMeta) (DetectionResult, StateObservation, error) {
 	if w == nil {
-		res, err := d.DetectResultInto(raw, cfg, profile, nil, input)
-		out := svecDeriveHTTPOutcome(nil, input, res.Alert, res.Review, res.Coverage.Complete,
-			res.ProtocolAnomaly, res.SerializedContent, res.Coverage.Issues, res.RiskScore, res.PolicyViolation != 0)
-		return res, finalizeHTTPState(nil, out, meta), err
+		localW := new(HTTPRegionWorkspace)
+		defer localW.Close()
+		w = localW
 	}
 	w.svec.begin(meta)
 	w.svecOn = true
@@ -781,13 +781,9 @@ func (d *HTTPDetector) ObserveResultInto(raw []byte, cfg HTTPMultiConfig, profil
 // returning the same first-pass StateObservation.
 func (d *HTTPDetector) ShadowStateInto(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfile, w *HTTPRegionWorkspace, opts HTTPShadowOptions, meta ObserveMeta) (HTTPDetection, HTTPShadowDecision, StateObservation, error) {
 	if w == nil {
-		var score float64
-		r, advice, err := d.shadowIntoWithScore(raw, cfg, profile, nil, opts, &score)
-		issues := r.Regions.CoverageIssues()
-		out := svecDeriveHTTPOutcome(nil, opts.Input, r.Alert, r.Review,
-			opts.Input == HTTPInputComplete && !r.Incomplete && issues == 0,
-			r.wireAnomaly(issues), r.Regions.Stats.SerializedContent, issues, score, r.PolicyViolation != 0)
-		return r, advice, finalizeHTTPState(nil, out, meta), err
+		localW := new(HTTPRegionWorkspace)
+		defer localW.Close()
+		w = localW
 	}
 	w.svec.begin(meta)
 	w.svecOn = true

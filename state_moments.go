@@ -552,19 +552,19 @@ func AllClusterDimSpecs() [DimClusterVec]ClusterDimSpec {
 	add(DimClusterMeanTLSStackCoherence, "cluster_mean_tls_stack_coherence", "TLS栈一致性均值", "c_mean_s1", InterpWhiteBox, ClusterMonotonicNeg, "浏览器 UA 与 TLS/HTTP2 栈一致性均值")
 	add(DimClusterMeanSessionEntropy, "cluster_mean_session_entropy", "会话凭据质量均值", "c_mean_s1", InterpWhiteBox, ClusterMonotonicNone, "会话/鉴权凭据值熵与 token 质量均值")
 
-	add(DimClusterMeanActionMutability, "cluster_mean_action_mutability", "动作变更度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicPos, "HTTP 方法写操作变更度均值")
+	add(DimClusterMeanActionMutability, "cluster_mean_action_mutability", "动作变更度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicNone, "HTTP 方法写操作变更度均值")
 	add(DimClusterMeanResourceGranularity, "cluster_mean_resource_granularity", "资源粒度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicNone, "接口资源对象粒度均值")
-	add(DimClusterMeanDynSlotNumeric, "cluster_mean_dyn_slot_numeric", "动态整数槽强度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicPos, "路径/参数动态整数槽强度均值")
+	add(DimClusterMeanDynSlotNumeric, "cluster_mean_dyn_slot_numeric", "动态整数槽强度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicNone, "路径/参数动态整数槽强度均值")
 	add(DimClusterMeanDynSlotOpaque, "cluster_mean_dyn_slot_opaque", "动态不透明槽强度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicNone, "UUID/哈希动态不透明槽强度均值")
-	add(DimClusterMeanContainerComplexity, "cluster_mean_container_complexity", "容器复杂度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicPos, "请求容器嵌套复杂度均值")
+	add(DimClusterMeanContainerComplexity, "cluster_mean_container_complexity", "容器复杂度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicNone, "请求容器嵌套复杂度均值")
 	add(DimClusterMeanParamCountLog, "cluster_mean_param_count_log", "参数数量对数均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicNone, "归一化参数数量对数均值")
-	add(DimClusterMeanBizAuthSensitive, "cluster_mean_biz_auth_sensitive", "业务鉴权敏感度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicPos, "业务鉴权/登录/凭据接口敏感度均值")
-	add(DimClusterMeanBizContentIO, "cluster_mean_biz_content_io", "业务内容IO度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicPos, "富文本/上传/Webhook/RPC 工作负载均值")
+	add(DimClusterMeanBizAuthSensitive, "cluster_mean_biz_auth_sensitive", "业务鉴权敏感度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicNone, "业务鉴权/登录/凭据接口敏感度均值")
+	add(DimClusterMeanBizContentIO, "cluster_mean_biz_content_io", "业务内容IO度均值", "c_mean_s2", InterpWhiteBox, ClusterMonotonicNone, "富文本/上传/Webhook/RPC 工作负载均值")
 
 	add(DimClusterMeanFocusScalarPurity, "cluster_mean_focus_scalar_purity", "焦点标量纯度均值", "c_mean_s3", InterpWhiteBox, ClusterMonotonicNone, "焦点字段标量/标识符纯度均值")
 	add(DimClusterMeanFocusProseNat, "cluster_mean_focus_prose_nat", "焦点自然文本度均值", "c_mean_s3", InterpWhiteBox, ClusterMonotonicNeg, "焦点字段自然语言文本度均值")
 	add(DimClusterMeanFocusLenLog, "cluster_mean_focus_len_log", "焦点长度对数均值", "c_mean_s3", InterpWhiteBox, ClusterMonotonicNone, "焦点字段归一化长度对数均值")
-	add(DimClusterMeanFocusEntropy, "cluster_mean_focus_entropy", "焦点信息熵均值", "c_mean_s3", InterpWhiteBox, ClusterMonotonicPos, "焦点字段归一化 Shannon 熵均值")
+	add(DimClusterMeanFocusEntropy, "cluster_mean_focus_entropy", "焦点信息熵均值", "c_mean_s3", InterpWhiteBox, ClusterMonotonicNone, "焦点字段归一化 Shannon 熵均值")
 	add(DimClusterMeanFocusEntropyJump, "cluster_mean_focus_entropy_jump", "焦点熵跳变均值", "c_mean_s3", InterpWhiteBox, ClusterMonotonicPos, "焦点字段局部滑窗熵跳变均值")
 	add(DimClusterMeanFocusSymbolDensity, "cluster_mean_focus_symbol_density", "焦点符号密度均值", "c_mean_s3", InterpWhiteBox, ClusterMonotonicPos, "焦点字段特殊符号密度均值")
 	add(DimClusterMeanFocusQuoteImbalance, "cluster_mean_focus_quote_imbalance", "焦点引号失衡均值", "c_mean_s3", InterpWhiteBox, ClusterMonotonicPos, "焦点字段引号密度与失衡均值")
@@ -595,7 +595,7 @@ func AllClusterDimSpecs() [DimClusterVec]ClusterDimSpec {
 	add(DimClusterStdFocusScalarPurity, "cluster_std_focus_scalar_purity", "焦点标量纯度标准差", "c_jitter", InterpWhiteBox, ClusterMonotonicNone, "焦点标量纯度在窗口内的波动标准差")
 	add(DimClusterStdFocusProseNat, "cluster_std_focus_prose_nat", "焦点自然文本度标准差", "c_jitter", InterpWhiteBox, ClusterMonotonicNone, "焦点自然文本度波动标准差")
 	add(DimClusterStdFocusLenLog, "cluster_std_focus_len_log", "焦点长度对数标准差", "c_jitter", InterpWhiteBox, ClusterMonotonicNone, "焦点字段长度对数波动标准差")
-	add(DimClusterStdFocusEntropy, "cluster_std_focus_entropy", "焦点信息熵标准差", "c_jitter", InterpWhiteBox, ClusterMonotonicPos, "焦点信息熵波动标准差")
+	add(DimClusterStdFocusEntropy, "cluster_std_focus_entropy", "焦点信息熵标准差", "c_jitter", InterpWhiteBox, ClusterMonotonicNone, "焦点信息熵波动标准差")
 	add(DimClusterStdFocusSymbolDensity, "cluster_std_focus_symbol_density", "焦点符号密度标准差", "c_jitter", InterpWhiteBox, ClusterMonotonicPos, "焦点特殊符号密度波动标准差")
 	add(DimClusterStdFocusQuoteImbalance, "cluster_std_focus_quote_imbalance", "焦点引号失衡标准差", "c_jitter", InterpWhiteBox, ClusterMonotonicPos, "引号失衡震荡标准差，盲注注入高")
 	add(DimClusterStdFocusBracketDepth, "cluster_std_focus_bracket_depth", "焦点括号嵌套标准差", "c_jitter", InterpWhiteBox, ClusterMonotonicPos, "括号嵌套波动标准差")
@@ -640,11 +640,11 @@ func AllClusterDimSpecs() [DimClusterVec]ClusterDimSpec {
 	// [80..95] relational, cardinality, monotonicity, outcome & timing.
 	add(DimClusterParentReqShare, "cluster_parent_req_share", "子路由占父路由请求比", "c_relational", InterpWhiteBox, ClusterMonotonicNone, "子路由簇请求数占父路由基线请求数比例")
 	add(DimClusterParentActorShare, "cluster_parent_actor_share", "子路由占父路由主体比", "c_relational", InterpWhiteBox, ClusterMonotonicNone, "子路由簇独立主体数占父路由主体数比例")
-	add(DimClusterVolumeLog, "cluster_volume_log", "簇请求量对数", "c_relational", InterpWhiteBox, ClusterMonotonicPos, "簇请求总数归一化对数")
-	add(DimClusterRouteDiversity, "cluster_route_diversity", "路由多样性", "c_relational", InterpWhiteBox, ClusterMonotonicPos, "独立路由数占簇请求数比例")
-	add(DimClusterTargetDiversity, "cluster_target_diversity", "目标多样性", "c_relational", InterpWhiteBox, ClusterMonotonicPos, "独立目标数占簇请求数比例")
-	add(DimClusterFocusValDiversity, "cluster_focus_val_diversity", "焦点值多样性", "c_relational", InterpWhiteBox, ClusterMonotonicPos, "独立焦点值数占簇请求数比例")
-	add(DimClusterActorSpreadLog, "cluster_actor_spread_log", "主体散布对数", "c_relational", InterpWhiteBox, ClusterMonotonicPos, "独立主体数归一化对数，分布式攻击高")
+	add(DimClusterVolumeLog, "cluster_volume_log", "簇请求量对数", "c_relational", InterpWhiteBox, ClusterMonotonicNone, "簇请求总数归一化对数")
+	add(DimClusterRouteDiversity, "cluster_route_diversity", "路由多样性", "c_relational", InterpWhiteBox, ClusterMonotonicNone, "独立路由数占簇请求数比例")
+	add(DimClusterTargetDiversity, "cluster_target_diversity", "目标多样性", "c_relational", InterpWhiteBox, ClusterMonotonicNone, "独立目标数占簇请求数比例")
+	add(DimClusterFocusValDiversity, "cluster_focus_val_diversity", "焦点值多样性", "c_relational", InterpWhiteBox, ClusterMonotonicNone, "独立焦点值数占簇请求数比例")
+	add(DimClusterActorSpreadLog, "cluster_actor_spread_log", "主体散布对数", "c_relational", InterpWhiteBox, ClusterMonotonicNone, "独立主体数归一化对数，分布式攻击高")
 	add(DimClusterSharedIPSessionLog, "cluster_shared_ip_session_log", "共享IP会话数对数", "c_relational", InterpWhiteBox, ClusterMonotonicPos, "单 IP 最大并发会话数归一化对数")
 	add(DimClusterIntIDMonotonicity, "cluster_int_id_monotonicity", "整数ID单调步进率", "c_relational", InterpWhiteBox, ClusterMonotonicPos, "主整数 ID 小步单调变化占转移比例")
 	add(DimClusterAlertRatio, "cluster_alert_ratio", "告警占比", "c_relational", InterpWhiteBox, ClusterMonotonicPos, "携带 Alert 标记观测占簇比例")
@@ -652,7 +652,7 @@ func AllClusterDimSpecs() [DimClusterVec]ClusterDimSpec {
 	add(DimClusterAllMayResolveBenign, "cluster_all_may_resolve_benign", "全簇可判良性标识", "c_relational", InterpWhiteBox, ClusterMonotonicNeg, "1 表示簇满足所有良性自动消解约束")
 	add(DimClusterEncodingDiversity, "cluster_encoding_diversity", "编码多样性", "c_relational", InterpWhiteBox, ClusterMonotonicPos, "簇内编码掩码去重位数占比")
 	add(DimClusterIATMeanLog, "cluster_iat_mean_log", "IAT均值对数", "c_timing", InterpWhiteBox, ClusterMonotonicNone, "Welford 到达间隔均值归一化对数")
-	add(DimClusterIATRegularity, "cluster_iat_regularity", "IAT节律规整度", "c_timing", InterpWhiteBox, ClusterMonotonicPos, "Welford IAT 规整度 1-CV*2.5，自动化机械节律高")
+	add(DimClusterIATRegularity, "cluster_iat_regularity", "IAT节律规整度", "c_timing", InterpWhiteBox, ClusterMonotonicNone, "Welford IAT 规整度 1-CV*2.5，自动化机械节律高")
 	add(DimClusterTimingBeaconAICadence, "cluster_timing_beacon_ai_cadence", "信标/AI节律最大值", "c_timing", InterpWhiteBox, ClusterMonotonicPos, "信标抖动或 AI 900ms 节律命中比例最大值")
 
 	return specs
@@ -748,6 +748,8 @@ func svecBuildClusterVec(s *StateClusterSummary, timing welfordTiming, encoding 
 	}
 	if hasParent && parentActors > 0 {
 		f[DimClusterParentActorShare] = svecClamp01(float64(s.UniqueActors) / float64(parentActors))
+	} else {
+		f[DimClusterParentActorShare] = 1.0
 	}
 	f[DimClusterVolumeLog] = svecClamp01(math.Log1p(float64(s.Count)) / math.Log1p(clusterVolumeLogScale))
 	f[DimClusterRouteDiversity] = svecClamp01(float64(s.UniqueRoutes) / float64(count))

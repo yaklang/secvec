@@ -527,6 +527,7 @@ type clusterSlot struct {
 	incompleteCount uint32
 	maxSessionsOnIP uint32
 	prevIntID       int64
+	prevIntActorID  uint64
 	hasPrevIntID    bool
 	intTransitions  uint32
 	monotonicSteps  uint32
@@ -1064,11 +1065,18 @@ func slotMaxCuePeak(s *clusterSlot) float32 {
 	return max
 }
 
+func clampCardToCount(est, count uint32) uint32 {
+	if est > count {
+		return count
+	}
+	return est
+}
+
 func (sc *StateClusterer) slotMayResolveBenign(s *clusterSlot) bool {
 	if s == nil || s.count == 0 || s.hardBlockBenign {
 		return false
 	}
-	if s.uniqueActors.Count() < sc.cfg.MinBenignActors {
+	if clampCardToCount(s.uniqueActors.Count(), s.count) < sc.cfg.MinBenignActors {
 		return false
 	}
 	sp := &sc.cfg.SignalPolicy
@@ -1085,7 +1093,7 @@ func (sc *StateClusterer) slotMayResolveBenign(s *clusterSlot) bool {
 	return true
 }
 
-func (sc *StateClusterer) updateSlot(slot *clusterSlot, obs *StateObservation, v *SVec, actorID, routeParentKey, targetID, focusVal uint64, maxSess uint32, storedParentKey, ipKey uint64, isChild bool) {
+func (sc *StateClusterer) updateSlot(slot *clusterSlot, obs *StateObservation, v *SVec, actorID, routeParentKey, targetID, focusVal uint64, maxSess uint32, storedParentKey, ipKey uint64, isChild bool, view ClusterViewKind) {
 	if slot == nil {
 		return
 	}
@@ -1144,7 +1152,8 @@ func (sc *StateClusterer) updateSlot(slot *clusterSlot, obs *StateObservation, v
 	}
 	if flags&StateFlagHasPrimaryIntID != 0 {
 		curr := env.PrimaryIntID
-		if slot.hasPrevIntID && curr != slot.prevIntID {
+		sameActor := view != ClusterViewRouteShape || actorID == 0 || slot.prevIntActorID == actorID
+		if slot.hasPrevIntID && sameActor && curr != slot.prevIntID {
 			slot.intTransitions++
 			diff := curr - slot.prevIntID
 			if diff < 0 {
@@ -1155,6 +1164,7 @@ func (sc *StateClusterer) updateSlot(slot *clusterSlot, obs *StateObservation, v
 			}
 		}
 		slot.prevIntID = curr
+		slot.prevIntActorID = actorID
 		slot.hasPrevIntID = true
 	}
 	// Representative record #1: highest max(PrimaryRisk, peak cue).
@@ -1432,7 +1442,7 @@ func evaluateActorSignals(assess *StateLiveAssessment, s *clusterSlot, key uint6
 		return
 	}
 	maxPeak := slotMaxCuePeak(s)
-	if count >= sp.SubThresholdMinObs && s.uniqueFocusVals.Count() >= sp.SubThresholdMinFocusVals {
+	if count >= sp.SubThresholdMinObs && clampCardToCount(s.uniqueFocusVals.Count(), count) >= sp.SubThresholdMinFocusVals {
 		varMin := float32(float64(sp.SubThresholdMinCueStd) * float64(sp.SubThresholdMinCueStd))
 		inv := float32(1) / float32(count)
 		meanCueOK := true
@@ -1457,7 +1467,7 @@ func evaluateActorSignals(assess *StateLiveAssessment, s *clusterSlot, key uint6
 		}
 	}
 	if count >= sp.SequentialIDMinObs && s.intTransitions >= sp.SequentialIDMinTransitions &&
-		s.uniqueTargets.Count() >= sp.MultiTargetMinRoutes &&
+		clampCardToCount(s.uniqueTargets.Count(), count) >= sp.MultiTargetMinRoutes &&
 		s.moments.mean[DimSVecDynSlotNumeric] >= sp.SequentialIDMinDynNumeric {
 		if float32(s.monotonicSteps)/float32(s.intTransitions) >= sp.SequentialIDMonotonicity {
 			action := StateActionEscalateReview
@@ -1559,7 +1569,8 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 	untrustedSession := status == 401 ||
 		(ipKey != 0 && maxSess >= sp.UntrustedIPMinSessions &&
 			(ipAuthFails >= sp.UntrustedIPMinAuthFails ||
-				(maxSess >= sp.UntrustedIPChurnSessions && maxSess*sp.UntrustedIPChurnMultiplier >= ipCount)))
+				((status == 0 || status >= 400 || flags&(StateFlagAlert|StateFlagProtocolAnomaly) != 0) &&
+					maxSess >= sp.UntrustedIPChurnSessions && maxSess*sp.UntrustedIPChurnMultiplier >= ipCount)))
 	var actorKey uint64
 	if session != 0 && !untrustedSession {
 		actorKey = svecMix64(0x9f66418aa8df5e4e ^ session)
@@ -1574,7 +1585,7 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 	}
 	aset := ash.sets[(actorKey>>stateShardBits)&ash.setMask][:]
 	as := touchSimpleSlot(aset, actorKey, ts, &sc.cfg, &ash.expiredReclaims, &ash.actorEvictions)
-	sc.updateSlot(as, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, 0, ipKey, false)
+	sc.updateSlot(as, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, 0, ipKey, false, ClusterViewActor)
 	assess.Refs.ActorKey, assess.Refs.ActorCount = actorKey, as.count
 	evaluateActorSignals(&assess, as, actorKey, sp)
 	ash.mu.Unlock()
@@ -1617,11 +1628,11 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 	}
 	pset := rsh.parents[(parentHash>>stateShardBits)&rsh.parentSetMask][:]
 	ps := touchSimpleSlot(pset, parentKey, ts, &sc.cfg, &rsh.expiredReclaims, &rsh.parentEvictions)
-	sc.updateSlot(ps, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, 0, ipKey, false)
+	sc.updateSlot(ps, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, 0, ipKey, false, ClusterViewRouteShape)
 	assess.Refs.ParentRouteKey, assess.Refs.ParentRouteCount = parentKey, ps.count
 
 	cs := sc.touchRouteChild(rsh, routeShardIdx, parentHash, parentKey, exactChildKey, &v, flags, ts)
-	sc.updateSlot(cs, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, parentKey, ipKey, true)
+	sc.updateSlot(cs, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, parentKey, ipKey, true, ClusterViewRouteShape)
 	assess.Refs.RouteKey, assess.Refs.RouteCount = cs.key, cs.count
 
 	nowBenign := sc.slotMayResolveBenign(cs)
@@ -1690,9 +1701,9 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 			csh.maxSeenNs = ts
 		}
 		camp := sc.touchCampaign(csh, campShardIdx, exactCampKey, campAnchor, &v, flags, ts)
-		sc.updateSlot(camp, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, 0, ipKey, false)
+		sc.updateSlot(camp, &obs, &v, actorID, parentKey, targetID, focusVal, maxSess, 0, ipKey, false, ClusterViewCampaign)
 		assess.Refs.CampaignKey, assess.Refs.CampaignCount = camp.key, camp.count
-		if camp.count >= sp.DistributedCampaignMinObs && camp.uniqueActors.Count() >= sp.DistributedCampaignMinActors {
+		if camp.count >= sp.DistributedCampaignMinObs && clampCardToCount(camp.uniqueActors.Count(), camp.count) >= sp.DistributedCampaignMinActors {
 			maxPeak := slotMaxCuePeak(camp)
 			if maxPeak >= sp.DistributedCampaignPeakCue ||
 				camp.moments.mean[DimSVecEvasionEncoding] >= sp.DistributedCampaignMeanEvasion ||
@@ -1758,7 +1769,7 @@ func (sc *StateClusterer) summarizeSlot(view ClusterViewKind, slot *clusterSlot,
 	cent := slot.moments.CentroidSVec()
 	std := slot.moments.StdSVec()
 	peak := slot.moments.PeakSVec()
-	uniqueActors := slot.uniqueActors.Count()
+	uniqueActors := clampCardToCount(slot.uniqueActors.Count(), slot.count)
 	mono := float32(0)
 	if slot.intTransitions > 0 {
 		mono = svecClamp01(float64(slot.monotonicSteps) / float64(slot.intTransitions))
@@ -1770,9 +1781,9 @@ func (sc *StateClusterer) summarizeSlot(view ClusterViewKind, slot *clusterSlot,
 		ParentRouteKey:      slot.parentKey,
 		Count:               slot.count,
 		UniqueActors:        uniqueActors,
-		UniqueRoutes:        slot.uniqueRoutes.Count(),
-		UniqueTargets:       slot.uniqueTargets.Count(),
-		UniqueFocusVals:     slot.uniqueFocusVals.Count(),
+		UniqueRoutes:        clampCardToCount(slot.uniqueRoutes.Count(), slot.count),
+		UniqueTargets:       clampCardToCount(slot.uniqueTargets.Count(), slot.count),
+		UniqueFocusVals:     clampCardToCount(slot.uniqueFocusVals.Count(), slot.count),
 		MaxSessionsOnIP:     slot.maxSessionsOnIP,
 		IntIDMonotonicRatio: mono,
 		AlertCount:          slot.alertCount,
@@ -1795,7 +1806,7 @@ func (sc *StateClusterer) summarizeSlot(view ClusterViewKind, slot *clusterSlot,
 		hasParent = true
 		parentCent = parent.moments.CentroidSVec()
 		parentCount = parent.count
-		parentActors = parent.uniqueActors.Count()
+		parentActors = clampCardToCount(parent.uniqueActors.Count(), parent.count)
 	}
 	s.Features = svecBuildClusterVec(&s, slot.timing, slot.encodingUnion, &parentCent, hasParent, parentCount, parentActors)
 	return s

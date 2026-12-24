@@ -846,22 +846,32 @@ func (lex *StateExtractLexicon) UAScore(ua []byte) (browser bool, automation flo
 	}
 	for _, kw := range lex.ScannerUATokens {
 		if asciiContainsFold(ua, kw) {
-			return browser, .95, "scanner"
+			return false, .95, "scanner"
 		}
 	}
 	for _, kw := range lex.AIAgentUATokens {
 		if asciiContainsFold(ua, kw) {
-			return browser, .85, "aiagent"
+			return false, .85, "aiagent"
 		}
 	}
 	for _, kw := range lex.CLISDKSigTokens {
 		if asciiContainsFold(ua, kw) {
-			return browser, .80, "sdk"
+			return false, .80, "sdk"
 		}
 	}
 	for _, kw := range crawlerUATokens {
 		if asciiContainsFold(ua, kw) {
-			return browser, .60, "bot"
+			return false, .60, "bot"
+		}
+	}
+	if asciiContainsFold(ua, "compatible;") {
+		hasModernEngine := asciiContainsFold(ua, "chrome/") ||
+			asciiContainsFold(ua, "firefox/") ||
+			asciiContainsFold(ua, "safari/") ||
+			asciiContainsFold(ua, "edg/") ||
+			asciiContainsFold(ua, "opr/")
+		if !hasModernEngine {
+			return false, .50, "bot"
 		}
 	}
 	if browser {
