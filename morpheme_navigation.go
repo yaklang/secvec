@@ -93,3 +93,23 @@ func routeReference(w *morpheme.Workspace, origin []byte) islandDecision {
 	}
 	return islandDecision{family: ClassOpenRedirect, start: x.Value.RawStart, end: x.Value.RawEnd, recover: true, decoded: true, contextual: true}
 }
+
+// A typed non-default service binding can corroborate a request-level
+// review. A URI alone, including a numeric host or a nonstandard port,
+// carries no fetch intent. Require a complete operand and an independent
+// field classification. This observation cannot authorize blocking.
+func (trace *familyTrace) serviceReference(w *morpheme.Workspace) islandDecision {
+	p, ok := w.CompleteReference()
+	if !ok || !p.Octets || p.Port == 0 || !p.PathTerm || p.Interpolated {
+		return islandDecision{}
+	}
+	if !(p.SchemeIs("dict") && p.Port != 2628 || p.SchemeIs("gopher") && p.Port != 70) {
+		return islandDecision{}
+	}
+	label, score := trace.predictIsland(w)
+	if label != ClassSSRF || score <= .5 {
+		return islandDecision{}
+	}
+	return islandDecision{family: label, strength: score, start: p.RawStart, end: p.RawEnd,
+		decoded: p.View != morpheme.ViewRaw, contextual: true}
+}

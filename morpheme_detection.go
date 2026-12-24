@@ -625,5 +625,5 @@ type fieldIsland struct {
 	start, end                                     uint32
 	label                                          uint8
 	decoded, wire, contextual, visual, explanation bool
-	percentLiteral                                 bool
+	percentLiteral, service                        bool
 }

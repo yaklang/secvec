@@ -132,7 +132,10 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	var gate islandGate
 	gate.observe(st)
-	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate() && !gate.message && !gate.binding) {
+	service := v[DimPrimSSRFNetScheme] > 0 && !pattern && !m.markdown && c.evidence.Kind == 0 && !c.readHit &&
+		!m.fileContent && !m.filename && m.copies == 0 && len(raw) <= maxProofBytes &&
+		w.budget.fold.original == nil && declaredRecord(f, m, st) && !st.HasFences && st.HighBytes == 0
+	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate() && !gate.message && !gate.binding && !service) {
 		return
 	}
 	// Short JSON escapes and format escapes may not activate the
@@ -169,7 +172,7 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	binding := gate.binding && !pattern && !compact && !m.markdown && !m.conflict && m.layers <= 2 && wireBase == 0 && c.evidence.Kind == 0
 	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
 	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
-	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding
+	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service
 	if layoutOnly && !layout {
 		return
 	}
@@ -289,6 +292,14 @@ func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFi
 	}
 	if !d.recover && gate.indexed && !seen && !m.conflict && m.layers <= 1 && wireBase == 0 && !hypothesis {
 		d = assignmentDecision(x)
+	}
+	if service && !d.recover && !hypothesis && !seen && d.family == "" {
+		if proof := w.families.serviceReference(x); proof.family != "" {
+			w.families.accept(index, f.loc, proof)
+			m.keepIsland(proof)
+			m.island.service, m.island.explanation = true, true
+			return
+		}
 	}
 	if m.plainText && !message && !d.recover {
 		return
@@ -620,7 +631,11 @@ func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetectio
 	precise := out.Coverage.Complete && !out.Evidence.Localized && span.Start >= 0 && span.End > span.Start &&
 		span.End <= out.Coverage.InputBytes && a.end > a.start && uint64(a.end) <= uint64(span.End-span.Start)
 	if a.explanation {
-		if r.Attribution.Source != HTTPAlertConfirmation || out.Family != "" || !precise {
+		source := r.Attribution.Source == HTTPAlertConfirmation
+		if a.service {
+			source = r.Attribution.Source == HTTPAlertValue || r.Attribution.Source == HTTPAlertReview
+		}
+		if !source || out.Family != "" || !precise {
 			return
 		}
 	} else if int(a.label) > len(islandWeights) && r.Attribution.Source != HTTPAlertMorpheme {

@@ -8,7 +8,7 @@ type WordApplication struct {
 	FieldID                              uint16
 	View                                 ViewKind
 	Octets, Qualified, Path, Count, Dash bool
-	Interpolated                         bool
+	Interpolated, PathTerm               bool
 	Port                                 uint16
 	head, prefix, scheme                 [MaxVerifySpanBytes]byte
 	headLen, prefixLen, schemeLen        uint8
@@ -89,18 +89,60 @@ func (ln *laneState) finishWordApplication() {
 			return
 		}
 	}
-	// A compound operand has no unclaimed whitespace or operators.
-	for j := i + 1; j < n; j++ {
-		if !joined(j) {
-			return
-		}
-	}
-	if i+4 < n && a[i+1].Kind == AtomColon && a[i+2].Op == OpDiv && a[i+3].Op == OpDiv {
+	if qualifiedScheme(a[i:]) {
 		p.scheme, p.schemeLen = ln.targetName(a[i])
 		if p.schemeLen == 0 {
 			return
 		}
-		i += 4
+	}
+	if p.qualifiedOperand(a[i:]) {
+		ln.application = p
+	}
+}
+
+// CompleteReference reuses the operand grammar without manufacturing an
+// application head. A complete reference owns one scheme, authority and
+// optional path on the declared view. No fragment of a longer input, a
+// second transport field or a hypothetical decoding can supply a term.
+func (w *Workspace) CompleteReference() (WordApplication, bool) {
+	a, gaps, _, ok := w.CompleteSymbolicField()
+	if !ok || !qualifiedScheme(a) || a[0].Flags&AtomFlagAlphaNumeric == 0 || w.DerivedChanged() && !w.DeclaredTransportOnly() {
+		return WordApplication{}, false
+	}
+	const broken = BoundCommentCandidate | BoundLineBreak | BoundControlChar | BoundDocRegion | BoundUnparseable | BoundTruncation | BoundWhitespace
+	for i, t := range a {
+		if t.FieldID != 0 || t.View != a[0].View || t.Flags&(AtomFlagComplete|AtomFlagContainsEscape) != AtomFlagComplete ||
+			gaps[i].KindMask&broken != 0 || i > 0 && a[i-1].RawEnd != t.RawStart {
+			return WordApplication{}, false
+		}
+	}
+	p := WordApplication{RawStart: a[0].RawStart, RawEnd: a[len(a)-1].RawEnd, View: a[0].View}
+	p.scheme, p.schemeLen = w.identifierName(a[0])
+	if !p.HasScheme() || !p.qualifiedOperand(a) {
+		return WordApplication{}, false
+	}
+	return p, true
+}
+
+func qualifiedScheme(a []Atom) bool {
+	return len(a) >= 5 && a[1].Kind == AtomColon && a[2].Op == OpDiv && a[3].Op == OpDiv
+}
+
+// qualifiedOperand operates only on bounded terms. In either use the
+// authority and all of its operands must end at the field boundary.
+func (p *WordApplication) qualifiedOperand(a []Atom) bool {
+	i, n := 0, len(a)
+	if n == 0 || p.HasScheme() && n < 5 {
+		return false
+	}
+	// A compound operand has no unclaimed whitespace or operators.
+	for j := 1; j < n; j++ {
+		if a[j-1].ViewEnd != a[j].ViewStart {
+			return false
+		}
+	}
+	if p.HasScheme() {
+		i = 4
 	}
 	if a[i].Flags&AtomFlagOctetTuple != 0 {
 		p.Octets = true
@@ -110,7 +152,7 @@ func (ln *laneState) finishWordApplication() {
 			return j < n && a[j].IsIdentifierLike() && a[j].Flags&AtomFlagAlphaNumeric != 0 && a[j].ByteLen <= 63
 		}
 		if !word(i) {
-			return
+			return false
 		}
 		start := a[i].ViewStart
 		for i++; i+1 < n && (a[i].Op == OpDot || a[i].Op == OpSub) && word(i+1); i += 2 {
@@ -119,7 +161,7 @@ func (ln *laneState) finishWordApplication() {
 			}
 		}
 		if !p.Qualified || a[i-1].ByteLen < 2 || a[i-1].ViewEnd-start > 253 {
-			return
+			return false
 		}
 	}
 	if p.HasScheme() && i+1 < n && a[i].Kind == AtomColon && a[i+1].Kind == AtomInteger && a[i+1].IntVal > 0 && a[i+1].IntVal <= 65535 {
@@ -128,6 +170,7 @@ func (ln *laneState) finishWordApplication() {
 	}
 	if p.HasScheme() && i < n && a[i].Op == OpDiv {
 		p.Path = true
+		p.PathTerm = a[n-1].IsIdentifierLike() || a[n-1].IsNumeric()
 		i++
 		for i < n {
 			switch {
@@ -135,14 +178,12 @@ func (ln *laneState) finishWordApplication() {
 				p.Interpolated = true
 			case a[i].IsIdentifierLike() && a[i].Roles&RoleVarSigil == 0, a[i].IsNumeric(), a[i].Op == OpDiv, a[i].Op == OpDot, a[i].Op == OpSub:
 			default:
-				return
+				return false
 			}
 			i++
 		}
 	}
-	if i == n {
-		ln.application = p
-	}
+	return i == n
 }
 
 // VersionedTail reduces a whole, untransformed sequence of the form

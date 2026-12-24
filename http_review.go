@@ -269,6 +269,9 @@ func (d *HTTPDetector) detectInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 			return out, nil
 		}
 		d.resolve(&out, candidates, w, inline)
+		if out.Review && len(candidates) == 1 {
+			w.confirmService(&out, candidates[0].Field)
+		}
 	}
 	return out, nil
 }
