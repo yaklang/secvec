@@ -3049,6 +3049,9 @@ func isValidJavaFQCN(s []byte) bool {
 }
 
 func hasCanonicalJavaRootPackage(s, lastSeg []byte) bool {
+	if eqFoldASCII(s, "java.lang.class") {
+		return true
+	}
 	if len(lastSeg) < 3 {
 		return false
 	}
@@ -3081,7 +3084,7 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 		return true
 	}
 	if containsAnyFold(fqcn,
-		"jndi", "rowset", "datasource", ".driver", "drivermanager", ".jdbc.", "java.lang.autocloseable",
+		"jndi", "rowset", "datasource", ".driver", "drivermanager", ".jdbc.", "java.lang.autocloseable", "java.lang.class",
 		"transactionmanager", "usertransaction", "jta.",
 		"rmi.", "rmiconnector", "corba", "iiop", "naming.",
 		"referenceindirector", "referencemaker", "referenceable", "referencebean",
@@ -3095,7 +3098,7 @@ func isDangerousJavaPolymorphicSink(fqcn, fullView []byte) bool {
 		"aspectj.weaver", "storeablecachingmap",
 		"diskfileitem", "deferredfileoutputstream",
 		"c3p0", "mchange.v2", "hikari", "druid.pool.", "druiddatasource", "druidxadatasource", "druidabstractdatasource", "ibatis.datasource", "commons.dbcp",
-		"catalina.realm", "shiro.realm", "logback.classic.sift", "logback.core.db",
+		"catalina.realm", "catalina.users", "userdatabase", "shiro.realm", "logback.classic.sift", "logback.core.db",
 		"commons.configuration", "xalan.", "unixprintservice",
 		"nashorn.", "nativestring", "cipherinputstream", "xmlmessage$xmldatasource",
 		"java.net.inet", "java.net.url", "classloader", " filewriter", "fileoutputstream") {
@@ -3428,13 +3431,24 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 			}
 		}
 		// 1. SnakeYAML / PyYAML / Symfony YAML polymorphic `!!pkg.Class` or `!<tag:yaml.org,2002:...>`
-		var yamlRest []byte
-		if idx := bytes.Index(b, []byte("!!")); idx >= 0 {
-			yamlRest = b[idx+2:]
-		} else if idx := bytes.Index(b, []byte("!<tag:yaml.org,2002:")); idx >= 0 {
-			yamlRest = b[idx+len("!<tag:yaml.org,2002:"):]
-		}
-		if len(yamlRest) > 0 {
+		var sawYAMLSer SerializedContentFlags
+		var yamlState serializationState
+		yRem := b
+		for yamlTags := 0; len(yRem) > 4 && yamlTags < 8; yamlTags++ {
+			var yamlRest []byte
+			if idx := bytes.Index(yRem, []byte("!!")); idx >= 0 {
+				yamlRest = yRem[idx+2:]
+				yRem = yRem[idx+2:]
+			} else if idx := bytes.Index(yRem, []byte("!<tag:yaml.org,2002:")); idx >= 0 {
+				off := idx + len("!<tag:yaml.org,2002:")
+				yamlRest = yRem[off:]
+				yRem = yRem[off:]
+			} else {
+				break
+			}
+			if len(yamlRest) == 0 {
+				break
+			}
 			end := 0
 			for end < len(yamlRest) && end < 160 {
 				c := yamlRest[end]
@@ -3453,14 +3467,20 @@ func classifyXMLAndYAMLDeserializationMaskedState(b []byte, mask [4]uint64, hasM
 					containsAnyFold(b, "os.system", "subprocess", "popen") {
 					return SerializedPythonPickle, "pyyaml_object_gadget", serialStateConfirmedThreat
 				}
-				return SerializedPythonPickle, "", serialStateUnknown
+				sawYAMLSer |= SerializedPythonPickle
+				yamlState = mergeSerializationState(yamlState, serialStateUnknown)
+				continue
 			}
 			if isValidJavaFQCN(tag) {
 				if isDangerousJavaPolymorphicSink(tag, b) || containsMIMEFoldASCII(tag, "scriptengine") {
 					return SerializedJavaXML, "snakeyaml_constructor_gadget", serialStateConfirmedThreat
 				}
-				return SerializedJavaXML, "", classifyJavaClassBenignTrust(tag)
+				sawYAMLSer |= SerializedJavaXML
+				yamlState = mergeSerializationState(yamlState, classifyJavaClassBenignTrust(tag))
 			}
+		}
+		if sawYAMLSer != 0 && !has('<') {
+			return sawYAMLSer, "", yamlState
 		}
 	}
 

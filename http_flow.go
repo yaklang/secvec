@@ -1367,10 +1367,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 			}
 			if fd.Method == "GET" && !hasCL && !hasTE {
-				if len(body) == 0 && httpHasPrefixFold(rawCT, "text/html") {
-					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
-					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
-				} else if tb := trimASCIISpaceBytes(body); len(tb) > 0 && hasHeaderAfterBlankLine(tb) {
+				if tb := trimASCIISpaceBytes(body); len(tb) > 0 && hasHeaderAfterBlankLine(tb) {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 				}

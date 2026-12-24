@@ -451,10 +451,11 @@ func navigationEdge(b []byte, use destinationUse, origin []byte) string {
 			return "scheme_boundary"
 		}
 	}
-	if sliceHasPrefixASCII(b, "http%3a%2f%2f") && findByte(b, '&') < 0 && findByte(b, ' ') < 0 && len(b) <= 256 {
+	if use == navigationDestination && sliceHasPrefixASCII(b, "http%3a%2f%2f") && findByte(b, '&') < 0 && findByte(b, ' ') < 0 && len(b) <= 256 {
 		var pbuf [256]byte
 		if dec, ok := singlePercentDecodeUTF8(b, false, pbuf[:0]); ok {
-			if rEnc, okEnc := readNavigation(dec, navigationDestination); okEnc && !rEnc.relative {
+			if rEnc, okEnc := readNavigation(dec, navigationDestination); okEnc && !rEnc.relative &&
+				(len(origin) == 0 || !sameNavigationDomain(origin, rEnc.host)) {
 				return "scheme_boundary"
 			}
 		}

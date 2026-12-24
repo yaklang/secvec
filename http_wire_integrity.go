@@ -259,10 +259,11 @@ func inspectOuterRequestLineAndPath(reqLine, rawPath []byte) httpWireAlertKind {
 		}
 	}
 	if len(rawPath) > 0 {
-		if containsMIMEFoldASCII(rawPath, "%ef%bc%8f") || containsMIMEFoldASCII(rawPath, "/%2f") ||
-			containsMIMEFoldASCII(rawPath, "%00") || containsMIMEFoldASCII(rawPath, "%e2%88%95") ||
-			containsMIMEFoldASCII(rawPath, "..%5c") || bytes.Contains(rawPath, []byte("/..;/")) ||
-			bytes.Contains(rawPath, []byte("/.;/")) || overlongOrUEscapeProof(rawPath) {
+		if containsMIMEFoldASCII(rawPath, "%ef%bc%8f") || containsMIMEFoldASCII(rawPath, "/..%2f") ||
+			containsMIMEFoldASCII(rawPath, "%2e%2e%2f") || containsMIMEFoldASCII(rawPath, "%00") ||
+			containsMIMEFoldASCII(rawPath, "%e2%88%95") || containsMIMEFoldASCII(rawPath, "..%5c") ||
+			bytes.Contains(rawPath, []byte("/..;/")) || bytes.Contains(rawPath, []byte("/.;/")) ||
+			overlongOrUEscapeProof(rawPath) {
 			return wireAlertSmuggling
 		}
 		var pbuf [1024]byte

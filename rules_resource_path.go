@@ -487,14 +487,28 @@ func pathNormalizationProof(b []byte, isWireRequestPath bool) scalarProof {
 	if hasToken(pathPart, "%c0%af") || hasToken(pathPart, "%e0%80%af") || hasToken(pathPart, "%f0%80%80%af") {
 		return scalarProof{ClassPathTraversal, "overlong_utf8_slash"}
 	}
-	// 3. Percent-encoded dot segments (%2e, %252e)
-	if hasToken(pathPart, "%2e") || hasToken(pathPart, "%252e") {
+	// 3. Percent-encoded dot segments (%2e%2e, .%2e, /%2e/, or trailing %2e)
+	if hasToken(pathPart, "%2e%2e") || hasToken(pathPart, "%252e%252e") ||
+		hasToken(pathPart, ".%2e") || hasToken(pathPart, "%2e.") ||
+		hasToken(pathPart, ".%252e") || hasToken(pathPart, "%252e.") ||
+		hasToken(pathPart, "/%2e/") || hasToken(pathPart, "/%252e/") ||
+		sliceHasSuffixASCII(pathPart, "%2e") || sliceHasSuffixASCII(pathPart, "%252e") {
 		return scalarProof{ClassPathTraversal, "encoded_dot_segment"}
 	}
-	// 4. Percent-encoded slash at segment boundary (/%2f<ident> or /%252f<ident>) without embedded URL/macro (: %3a $ =)
+	// 4. Percent-encoded slash route-normalization bypass (/%2f<route> or /api/%2f<route>, <=2 encoded slashes,
+	//    followed by route identifier letter, excluding multi-segment encoded image CDN paths and /* SQL comments)
 	if (hasToken(pathPart, "/%2f") || hasToken(pathPart, "/%252f")) &&
-		findByte(pathPart, ':') < 0 && !hasToken(pathPart, "%3a") && findByte(pathPart, '$') < 0 && findByte(pathPart, '=') < 0 {
-		return scalarProof{ClassPathTraversal, "encoded_slash_route_norm"}
+		findByte(pathPart, ':') < 0 && !hasToken(pathPart, "%3a") && findByte(pathPart, '$') < 0 && findByte(pathPart, '=') < 0 &&
+		!sliceHasSuffixASCII(pathPart, ".jpg") && !sliceHasSuffixASCII(pathPart, ".jpeg") &&
+		!sliceHasSuffixASCII(pathPart, ".png") && !sliceHasSuffixASCII(pathPart, ".gif") && !sliceHasSuffixASCII(pathPart, ".webp") {
+		encIdx, patLen := seekToken(pathPart, "/%2f"), 4
+		if encIdx < 0 {
+			encIdx, patLen = seekToken(pathPart, "/%252f"), 6
+		}
+		if encIdx >= 0 && encIdx+patLen < len(pathPart) && isASCIIAlphaByte(pathPart[encIdx+patLen]) &&
+			seekToken(pathPart[encIdx+patLen:], "%2f") < 0 && seekToken(pathPart[encIdx+patLen:], "%252f") < 0 {
+			return scalarProof{ClassPathTraversal, "encoded_slash_route_norm"}
+		}
 	}
 	// 5. Tomcat / Spring semicolon matrix-parameter route bypass
 	if hasToken(pathPart, "/;/") || hasToken(pathPart, "/..;/") || sliceHasPrefixASCII(pathPart, "/..;") {
