@@ -85,6 +85,24 @@ func trackCharCounts(st *ragel.StreamStats, isDec bool) (alphas, digits, vowels,
 	return st.Alphas, st.Digits, st.Vowels, blanks, st.Spaces, int(st.Freq['\n']), st.Slashes, st.HighBytes, st.Symbols, st.HighBytes == 0 || st.ValidUTF8
 }
 
+// A literal on a completed track can be rejected from its alphabet
+// before a positional check. Only fold ASCII letters. In particular,
+// case folding must not merge punctuation with bytes 32 positions away.
+type trackLiteral struct {
+	text string
+	need [4]uint64
+}
+
+func newTrackLiteral(lower string) trackLiteral {
+	return trackLiteral{text: lower, need: ragel.BuildByteSetMask(lower)}
+}
+
+func (t *trackLiteral) possible(m *[4]uint64) bool {
+	const upper uint64 = (1<<26 - 1) << ('A' - 64)
+	return t.need[0]&^m[0] == 0 && t.need[1]&^(m[1]|(m[1]&upper)<<32) == 0 &&
+		t.need[2]&^m[2] == 0 && t.need[3]&^m[3] == 0
+}
+
 // miniMaskAC is a zero-allocation, compile-time-built case-insensitive Aho-Corasick
 // bitmask automaton used inside complex multi-branch TrackState lexers (such as
 // defensive rule inspection and config/log classification) so literal recognition

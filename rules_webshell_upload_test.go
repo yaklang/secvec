@@ -120,3 +120,25 @@ func TestRuntimeTokensPreserveLeftBoundary(t *testing.T) {
 		t.Fatal("compiled runtime literals exceed the first output word")
 	}
 }
+
+func TestTrackLiteralRequiresEveryFoldedByte(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{
+		{"Content-TYPE", true}, {"type-CONTEN", true}, {"contenttype", false},
+		{"content-type text", true}, {"cOntent-tYPe", true},
+	} {
+		m := computeBytePresenceMask([]byte(tc.value))
+		if got := uploadContentType.possible(&m); got != tc.want {
+			t.Errorf("literal membership %q got %t want %t", tc.value, got, tc.want)
+		}
+	}
+	// Punctuation also shares bit positions across the uppercase and
+	// lowercase halves of the mask, but is always case sensitive.
+	tok := newTrackLiteral("{")
+	m := computeBytePresenceMask([]byte("["))
+	if tok.possible(&m) {
+		t.Error("folded punctuation")
+	}
+}

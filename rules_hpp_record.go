@@ -1373,8 +1373,14 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if m == nil || m[0]&(1<<':'|1<<'\n') != 0 || m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/' {
+	if m == nil || maskHas(m, '\n') {
 		if p := embeddedHTTPProtocolOrHeaderProof(val); p.family != "" {
+			return p
+		}
+	} else if len(val) >= 14 && (maskHas(m, ':') || m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/') {
+		// Without a line break, only the single-line grammar applies.
+		// A fence veto matters only if it has a positive to suppress.
+		if p := singleLineHeaderSpoofProof(trimScalar(val)); p.family != "" && !hasFenceMarkers(val) {
 			return p
 		}
 	}
@@ -1672,8 +1678,8 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 		}
 	}
 	// 6. Single-line malformed Upgrade: websocket / h2c
-	if hasToken(bs, "upgrade: websocket") &&
-		(sliceHasPrefixASCII(bs, "get ") || sliceHasPrefixASCII(bs, "post ") || sliceHasPrefixASCII(bs, "upgrade:") || sliceHasPrefixASCII(bs, "connection:")) {
+	upgrade := (sliceHasPrefixASCII(bs, "get ") || sliceHasPrefixASCII(bs, "post ") || sliceHasPrefixASCII(bs, "upgrade:") || sliceHasPrefixASCII(bs, "connection:"))
+	if upgrade && hasToken(bs, "upgrade: websocket") {
 		ver := extractInlineHeaderToken(bs, "sec-websocket-version:")
 		key := extractInlineHeaderToken(bs, "sec-websocket-key:")
 		if sliceHasPrefixASCII(bs, "post ") || (len(ver) > 0 && string(ver) != "13") ||
@@ -1681,8 +1687,7 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 			return scalarProof{ClassHTTPSmuggling, "single_line_ws_malformed"}
 		}
 	}
-	if hasToken(bs, "upgrade: h2c") &&
-		(sliceHasPrefixASCII(bs, "get ") || sliceHasPrefixASCII(bs, "post ") || sliceHasPrefixASCII(bs, "upgrade:") || sliceHasPrefixASCII(bs, "connection:")) {
+	if upgrade && hasToken(bs, "upgrade: h2c") {
 		h2s := extractInlineHeaderToken(bs, "http2-settings:")
 		var dbuf [256]byte
 		dec, ok := decodeB64URLStrict(h2s, dbuf[:])

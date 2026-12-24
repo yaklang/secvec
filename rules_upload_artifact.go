@@ -141,6 +141,27 @@ func hasAlnumRun(b []byte, minRun int) bool {
 	return false
 }
 
+var (
+	uploadDotTokens = [...]trackLiteral{
+		newTrackLiteral("\xef\xbc\x8e"), newTrackLiteral("\xe3\x80\x82"),
+		newTrackLiteral("%ef%bc%8e"), newTrackLiteral("%e3%80%82"),
+		newTrackLiteral(`\uff0e`), newTrackLiteral(`\u3002`),
+	}
+	uploadSplitTokens = [...]trackLiteral{
+		newTrackLiteral(";"), newTrackLiteral("|"), newTrackLiteral("%3b"), newTrackLiteral("%7c"),
+	}
+	uploadNulTokens = [...]trackLiteral{
+		newTrackLiteral("%00"), newTrackLiteral("%2500"), newTrackLiteral(`\u0000`),
+	}
+	uploadContentType = newTrackLiteral("content-type")
+	uploadName        = newTrackLiteral("filename=")
+	uploadDisposition = newTrackLiteral("content-disposition:")
+	uploadPrepend     = newTrackLiteral("auto_prepend_file")
+	uploadAppend      = newTrackLiteral("auto_append_file")
+	uploadInclude     = newTrackLiteral("include_path")
+	uploadFastCGI     = newTrackLiteral("fastcgi_pass")
+)
+
 func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 	if len(raw) < 4 || len(raw) > 512 {
 		return scalarProof{}
@@ -180,7 +201,11 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	// 3. Fullwidth / ideographic dot or ZWSP inside executable extension
 	if wide && noSpace {
-		for _, sep := range [...]string{"\xef\xbc\x8e", "\xe3\x80\x82", "%ef%bc%8e", "%e3%80%82", `\uff0e`, `\u3002`} {
+		for j := range uploadDotTokens {
+			if !uploadDotTokens[j].possible(m) {
+				continue
+			}
+			sep := uploadDotTokens[j].text
 			if idx := seekToken(raw, sep); idx > 0 && isExecExt(raw[idx+len(sep):]) {
 				return scalarProof{ClassFileUpload, "fullwidth_dot_extension"}
 			}
@@ -226,7 +251,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	// 4. NUL byte (\x00, %00, %2500, \u0000) truncation after executable extension
 	if (escape || percent) && maskHas(m, '0') || maskHas(m, 0) {
-		if nidx, nlen := seekNulToken(raw); nidx > 3 && findByte(raw[:nidx], ' ') < 0 {
+		if nidx, nlen := seekNulToken(raw, m); nidx > 3 && findByte(raw[:nidx], ' ') < 0 {
 			prefix, suffix := raw[:nidx], raw[nidx+nlen:]
 			if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 2 && suffix[0] == '.' {
 				return scalarProof{ClassFileUpload, "nul_extension_truncation"}
@@ -237,7 +262,11 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 
 	// 5. Semicolon or pipe extension bypass (stem.php;.jpg, stem.asp|.png, %3b, %7c)
 	if maskHas(m, ';') || maskHas(m, '|') || percent && (maskHas(m, '3') && maskLetter(m, 'b') || maskHas(m, '7') && maskLetter(m, 'c')) {
-		for _, sep := range [...]string{";", "|", "%3b", "%7c"} {
+		for j := range uploadSplitTokens {
+			if !uploadSplitTokens[j].possible(m) {
+				continue
+			}
+			sep := uploadSplitTokens[j].text
 			if sidx := seekToken(raw, sep); sidx > 3 && findByte(raw[:sidx], ' ') < 0 {
 				prefix, suffix := raw[:sidx], raw[sidx+len(sep):]
 				if dot := findLastByte(prefix, '.'); dot > 0 && isExecExt(prefix[dot+1:]) && len(suffix) >= 3 && suffix[0] == '.' && isDotAlnumSlice(suffix[1:]) {
@@ -364,11 +393,17 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	return scalarProof{}
 }
 
-func seekNulToken(b []byte) (int, int) {
-	if i := findByte(b, 0); i >= 0 {
-		return i, 1
+func seekNulToken(b []byte, m *[4]uint64) (int, int) {
+	if maskHas(m, 0) {
+		if i := findByte(b, 0); i >= 0 {
+			return i, 1
+		}
 	}
-	for _, tok := range [...]string{"%00", "%2500", `\u0000`} {
+	for j := range uploadNulTokens {
+		if !uploadNulTokens[j].possible(m) {
+			continue
+		}
+		tok := uploadNulTokens[j].text
 		if i := seekToken(b, tok); i >= 0 {
 			return i, len(tok)
 		}
@@ -585,7 +620,8 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// 2. PHP .user.ini / .htaccess auto_prepend_file & auto_append_file (preserving morpheme_mapping_test fixtures)
-	if maskHas(m, '_') && maskLetter(m, 'f') && maskLetter(m, 'p') && maskLetter(m, 'u') && (hasToken(raw, "auto_prepend_file") || hasToken(raw, "auto_append_file")) &&
+	if (uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
+		uploadAppend.possible(m) && hasToken(raw, uploadAppend.text)) &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
 		for len(rem) > 0 {
@@ -617,7 +653,7 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 			}
 		}
 	}
-	if maskHas(m, '_') && maskLetter(m, 'p') && maskLetter(m, 'v') && maskLetter(m, 'u') && hasToken(raw, "php_value") && hasToken(raw, "include_path") && !hasToken(raw, "/opt/demo/calendar.inc") {
+	if uploadInclude.possible(m) && maskLetter(m, 'v') && hasToken(raw, "php_value") && hasToken(raw, uploadInclude.text) && !hasToken(raw, "/opt/demo/calendar.inc") {
 		return scalarProof{ClassFileUpload, "htaccess_php_include_path"}
 	}
 
@@ -633,7 +669,7 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// 5. Nginx fastcgi_pass on image location
-	if maskHas(m, '_') && maskLetter(m, 'f') && maskLetter(m, 'g') && maskLetter(m, 'p') && hasToken(raw, "fastcgi_pass") && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
+	if uploadFastCGI.possible(m) && hasToken(raw, uploadFastCGI.text) && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
 		return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}
 	}
 
@@ -745,7 +781,7 @@ func uploadPartExcerptProof(raw []byte) scalarProof {
 	if len(raw) < 16 || len(raw) > 2*maxProofBytes || hasFenceMarkers(raw) {
 		return scalarProof{}
 	}
-	if (hasToken(raw, "filename=") || hasToken(raw, "content-disposition:")) &&
+	if (hasToken(raw, uploadName.text) || hasToken(raw, uploadDisposition.text)) &&
 		(hasToken(raw, "content-type:") || hasToken(raw, "content-type=")) {
 		return inspectEmbeddedPartSnippet(raw)
 	}

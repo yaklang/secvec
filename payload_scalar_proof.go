@@ -394,7 +394,7 @@ func proveScalar(b []byte) scalarProof {
 // Reuse the track's presence mask. Decoded private views accumulate a
 // separate mask as they are written. None of these gates supplies evidence.
 func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
-	if linkedCommand(b) || embeddedOperation(b) ||
+	if (m[0]&(1<<' '|1<<'\t'|1<<'>') != 0 || maskHas(m, '|') || maskHas(m, '^')) && linkedCommand(b) || embeddedOperation(b) ||
 		m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
 		maskHas(m, '(') && nativeExpression(trimScalar(b)) {
 		return scalarProof{ClassCMDi, "linked_command"}
@@ -436,7 +436,7 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 				return p
 			}
 		}
-		if directoryTransition(b) {
+		if (maskHas(m, '\\') || maskHas(m, '*') && m[0]&(1<<'('|1<<')') != 0) && directoryTransition(b) {
 			return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
 		}
 	}
@@ -453,7 +453,8 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if m[0]&(1<<'='|1<<':') != 0 && maskHas(m, '-') {
+	if m[0]&(1<<'='|1<<':') != 0 && uploadContentType.possible(m) &&
+		(uploadName.possible(m) || uploadDisposition.possible(m)) {
 		if p := uploadPartExcerptProof(b); p.family != "" {
 			return p
 		}
@@ -471,7 +472,7 @@ func proveScalarMasked(b []byte, m *[4]uint64) scalarProof {
 		return p
 	}
 	if b[0] == '*' || b[0] == '_' || m[0]&(1<<' '|1<<'\t'|1<<'('|1<<'\''|1<<'"'|1<<'$') != 0 {
-		if p := nosqlScalarProof(b); p.family != "" {
+		if p := nosqlScalarMasked(b, m); p.family != "" {
 			return p
 		}
 	}
