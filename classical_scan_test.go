@@ -281,3 +281,14 @@ func TestEmbeddedSerializationTextBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestMixedProtocolValueRetainsItsFormat(t *testing.T) {
+	// A benign datetime value uses a text GLOBAL and a binary argument.
+	value := []byte("cdatetime\ndate\nU\x04\x07\xe8\x0c\x18\x85R.")
+	for _, b := range [][]byte{value, append([]byte{0x80, 2}, value...)} {
+		flags, chain, st := matchUncompressedBinaryDeserState(b)
+		if flags != SerializedPythonPickle || chain != "" || st != serialStateVerifiedBenign {
+			t.Fatalf("value lost its serialization evidence: %v %q %v", flags, chain, st)
+		}
+	}
+}

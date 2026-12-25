@@ -1276,6 +1276,12 @@ func classifyPickleBytecode(ops []byte, isProto0 bool) (valid bool, dangerous bo
 }
 
 func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangerous bool, complete bool) {
+	return classifyPickleStream(ops, isProto0, false)
+}
+
+// Only an unframed token found inside text needs the extra lexical
+// check. A complete stream may mix text GLOBAL with binary opcodes.
+func classifyPickleStream(ops []byte, isProto0, embedded bool) (valid, dangerous, complete bool) {
 	if isProto0 {
 		// Protocol 0 must have valid ASCII pickle framing and either a '.' STOP or REDUCE/INST sequence
 		hasStop := bytes.IndexByte(ops, '.') >= 0
@@ -1430,7 +1436,7 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 			// GLOBAL. Require a valid operand boundary before treating a
 			// letter from the next line as an invocation.
 			if !isIdentifierModuleBytes(mod) || !isIdentifierModuleBytes(attr) ||
-				isProto0 && i == 0 && op == 'c' && !pickleAfterGlobal(afterMod[nl2+1:]) {
+				embedded && isProto0 && i == 0 && op == 'c' && !pickleAfterGlobal(afterMod[nl2+1:]) {
 				if isProto0 && i == 0 {
 					return false, false, false
 				}
@@ -1515,6 +1521,10 @@ func pickleAfterGlobal(rest []byte) bool {
 	switch rest[0] {
 	case 'p', 'g': // PUT / GET use decimal memo indices
 		return len(rest) > 1 && rest[1] >= '0' && rest[1] <= '9'
+	case 'q', 'h': // One-byte binary memo index.
+		return len(rest) >= 2
+	case 'r', 'j':
+		return len(rest) >= 5
 	case 'S':
 		return len(rest) > 1 && (rest[1] == '\'' || rest[1] == '"')
 	case '(', ')', 'V', 'I', 'L', 'F', 'N', 'c', 'R', 't', '0', '1', '2', '.', 'P':
@@ -2553,7 +2563,7 @@ func matchEmbeddedBinaryOrPickleState(view []byte) (SerializedContentFlags, stri
 				tmp[0] = 'c'
 				sub = tmp[:m]
 			}
-			if valid, dangerous, _ := classifyPickleBytecodeState(sub, true); valid && dangerous {
+			if valid, dangerous, _ := classifyPickleStream(sub, true, true); valid && dangerous {
 				return SerializedPythonPickle, "python_pickle_v0_gadget", serialStateConfirmedThreat
 			}
 		}
