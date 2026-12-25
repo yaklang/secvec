@@ -510,6 +510,7 @@ type clusterSlot struct {
 	parentKey  uint64
 	ipKey      uint64
 	count      uint32
+	totalObs   uint32
 	lastSeenNs int64
 
 	moments svecMoments
@@ -934,6 +935,14 @@ func applyLazyDecay(s *clusterSlot, nowNs int64, cfg *StateClusterConfig) {
 	if s.moments.count > 0 {
 		s.moments.count = scaleCountMin1(s.moments.count, factor)
 	}
+	if s.timing.count > 0 {
+		s.timing.count = scaleCountMin1(s.timing.count, factor)
+		s.timing.m2 *= factor
+		s.timing.aiBandHits = scaleCount(s.timing.aiBandHits, factor)
+		if s.timing.aiBandHits > s.timing.count {
+			s.timing.aiBandHits = s.timing.count
+		}
+	}
 	f32 := float32(factor)
 	for d := 0; d < DimSVec; d++ {
 		if s.moments.m2[d] != 0 {
@@ -1135,8 +1144,11 @@ func (sc *StateClusterer) updateSlot(slot *clusterSlot, obs *StateObservation, v
 		slot.reps[0] = obs.Envelope.RecordID
 	}
 	slot.count++
+	if slot.totalObs != ^uint32(0) {
+		slot.totalObs++
+	}
 	slot.lastSeenNs = obs.Envelope.TimestampNs
-	slot.moments.Update(v)
+	dev := slot.moments.UpdateAndDeviation(v)
 	slot.timing.Add(obs.Envelope.TimestampNs)
 	env := &obs.Envelope
 	flags := env.Flags()
@@ -1211,11 +1223,6 @@ func (sc *StateClusterer) updateSlot(slot *clusterSlot, obs *StateObservation, v
 		slot.reps[1] = obs.Envelope.RecordID
 	}
 	// Representative record #2: largest squared deviation from running mean.
-	var dev float32
-	for d := 0; d < DimSVec; d++ {
-		diff := v[d] - slot.moments.mean[d]
-		dev += diff * diff
-	}
 	if slot.count == 1 || dev > slot.maxDeviation {
 		slot.maxDeviation = dev
 		slot.reps[2] = obs.Envelope.RecordID
@@ -1470,7 +1477,8 @@ func evaluateActorSignals(assess *StateLiveAssessment, s *clusterSlot, key uint6
 		return
 	}
 	maxPeak := slotMaxCuePeak(s)
-	if count >= sp.SubThresholdMinObs && clampCardToCount(s.uniqueFocusVals.Count(), count) >= sp.SubThresholdMinFocusVals {
+	totalObs := max(count, s.totalObs)
+	if count >= sp.SubThresholdMinObs && clampCardToCount(s.uniqueFocusVals.Count(), totalObs) >= sp.SubThresholdMinFocusVals {
 		varMin := float32(float64(sp.SubThresholdMinCueStd) * float64(sp.SubThresholdMinCueStd))
 		inv := float32(1) / float32(count)
 		meanCueOK := true
@@ -1495,7 +1503,7 @@ func evaluateActorSignals(assess *StateLiveAssessment, s *clusterSlot, key uint6
 		}
 	}
 	if count >= sp.SequentialIDMinObs && s.intTransitions >= sp.SequentialIDMinTransitions &&
-		clampCardToCount(s.uniqueTargets.Count(), count) >= sp.MultiTargetMinRoutes &&
+		clampCardToCount(s.uniqueTargets.Count(), totalObs) >= sp.MultiTargetMinRoutes &&
 		s.moments.mean[DimSVecDynSlotNumeric] >= sp.SequentialIDMinDynNumeric {
 		if float32(s.monotonicSteps)/float32(s.intTransitions) >= sp.SequentialIDMonotonicity {
 			action := StateActionEscalateReview
@@ -1790,7 +1798,7 @@ func (sc *StateClusterer) ObserveLive(obs StateObservation) StateLiveAssessment 
 				applyStateModelPrediction(&assess, ClusterViewCampaign, camp, pred)
 			}
 		}
-		if camp.count >= sp.DistributedCampaignMinObs && clampCardToCount(camp.uniqueActors.Count(), camp.count) >= sp.DistributedCampaignMinActors {
+		if camp.count >= sp.DistributedCampaignMinObs && clampCardToCount(camp.uniqueActors.Count(), max(camp.count, camp.totalObs)) >= sp.DistributedCampaignMinActors {
 			maxPeak := slotMaxCuePeak(camp)
 			if maxPeak >= sp.DistributedCampaignPeakCue ||
 				camp.moments.mean[DimSVecEvasionEncoding] >= sp.DistributedCampaignMeanEvasion ||
@@ -1852,6 +1860,7 @@ type StateClusterSummary struct {
 	Key                 uint64
 	ParentRouteKey      uint64
 	Count               uint32
+	TotalCount          uint32
 	UniqueActors        uint32
 	UniqueRoutes        uint32
 	UniqueTargets       uint32
@@ -1877,7 +1886,8 @@ func (sc *StateClusterer) summarizeSlot(view ClusterViewKind, slot *clusterSlot,
 	cent := slot.moments.CentroidSVec()
 	std := slot.moments.StdSVec()
 	peak := slot.moments.PeakSVec()
-	uniqueActors := clampCardToCount(slot.uniqueActors.Count(), slot.count)
+	totalCount := max(slot.count, slot.totalObs)
+	uniqueActors := clampCardToCount(slot.uniqueActors.Count(), totalCount)
 	mono := float32(0)
 	if slot.intTransitions > 0 {
 		mono = svecClamp01(float64(slot.monotonicSteps) / float64(slot.intTransitions))
@@ -1888,10 +1898,11 @@ func (sc *StateClusterer) summarizeSlot(view ClusterViewKind, slot *clusterSlot,
 		Key:                 slot.key,
 		ParentRouteKey:      slot.parentKey,
 		Count:               slot.count,
+		TotalCount:          totalCount,
 		UniqueActors:        uniqueActors,
-		UniqueRoutes:        clampCardToCount(slot.uniqueRoutes.Count(), slot.count),
-		UniqueTargets:       clampCardToCount(slot.uniqueTargets.Count(), slot.count),
-		UniqueFocusVals:     clampCardToCount(slot.uniqueFocusVals.Count(), slot.count),
+		UniqueRoutes:        clampCardToCount(slot.uniqueRoutes.Count(), totalCount),
+		UniqueTargets:       clampCardToCount(slot.uniqueTargets.Count(), totalCount),
+		UniqueFocusVals:     clampCardToCount(slot.uniqueFocusVals.Count(), totalCount),
 		MaxSessionsOnIP:     slot.maxSessionsOnIP,
 		IntIDMonotonicRatio: mono,
 		AlertCount:          slot.alertCount,
@@ -1914,7 +1925,7 @@ func (sc *StateClusterer) summarizeSlot(view ClusterViewKind, slot *clusterSlot,
 		hasParent = true
 		parentCent = parent.moments.CentroidSVec()
 		parentCount = parent.count
-		parentActors = clampCardToCount(parent.uniqueActors.Count(), parent.count)
+		parentActors = clampCardToCount(parent.uniqueActors.Count(), max(parent.count, parent.totalObs))
 	}
 	s.Features = svecBuildClusterVec(&s, slot.timing, slot.encodingUnion, &parentCent, hasParent, parentCount, parentActors)
 	return s

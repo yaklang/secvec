@@ -60,6 +60,9 @@ func (s *cardinalitySketch64) Count() uint32 {
 	if z == 0 {
 		return 0
 	}
+	if z <= 7 {
+		return uint32(z)
+	}
 	if z <= 52 {
 		est := -64.0 * math.Log(1.0-float64(z)/64.0)
 		if est <= 0 {
@@ -74,7 +77,11 @@ func (s *cardinalitySketch64) Count() uint32 {
 			zeros++
 			continue
 		}
-		sum += math.Exp2(-float64(r))
+		if r <= 63 {
+			sum += 1.0 / float64(uint64(1)<<r)
+		} else {
+			sum += math.Exp2(-float64(r))
+		}
 	}
 	if sum == 0 {
 		return 0
@@ -215,6 +222,37 @@ func (m *svecMoments) Update(v *SVec) {
 			m.peak[d] = x
 		}
 	}
+}
+
+// UpdateAndDeviation folds v into the running moments and returns the squared
+// Euclidean deviation of v from the updated mean vector.
+func (m *svecMoments) UpdateAndDeviation(v *SVec) float32 {
+	if m == nil || v == nil {
+		return 0
+	}
+	if m.count == 0 {
+		m.count = 1
+		m.mean = *v
+		m.peak = *v
+		m.m2 = [DimSVec]float32{}
+		return 0
+	}
+	m.count++
+	n := float32(m.count)
+	var dev float32
+	for d := 0; d < DimSVec; d++ {
+		x := v[d]
+		delta := x - m.mean[d]
+		mean := m.mean[d] + delta/n
+		m.mean[d] = mean
+		m.m2[d] += delta * (x - mean)
+		if x > m.peak[d] {
+			m.peak[d] = x
+		}
+		diff := x - mean
+		dev += diff * diff
+	}
+	return dev
 }
 
 // Merge combines two streaming 64d vector moment accumulators using exact
@@ -752,9 +790,10 @@ func svecBuildClusterVec(s *StateClusterSummary, timing welfordTiming, encoding 
 		f[DimClusterParentActorShare] = 1.0
 	}
 	f[DimClusterVolumeLog] = svecClamp01(math.Log1p(float64(s.Count)) / math.Log1p(clusterVolumeLogScale))
-	f[DimClusterRouteDiversity] = svecClamp01(float64(s.UniqueRoutes) / float64(count))
-	f[DimClusterTargetDiversity] = svecClamp01(float64(s.UniqueTargets) / float64(count))
-	f[DimClusterFocusValDiversity] = svecClamp01(float64(s.UniqueFocusVals) / float64(count))
+	divDenom := max(count, s.TotalCount)
+	f[DimClusterRouteDiversity] = svecClamp01(float64(s.UniqueRoutes) / float64(divDenom))
+	f[DimClusterTargetDiversity] = svecClamp01(float64(s.UniqueTargets) / float64(divDenom))
+	f[DimClusterFocusValDiversity] = svecClamp01(float64(s.UniqueFocusVals) / float64(divDenom))
 	f[DimClusterActorSpreadLog] = svecClamp01(math.Log1p(float64(s.UniqueActors)) / math.Log1p(clusterActorLogScale))
 	f[DimClusterSharedIPSessionLog] = svecClamp01(math.Log1p(float64(s.MaxSessionsOnIP)) / math.Log1p(clusterSharedIPSessionLogScale))
 	f[DimClusterIntIDMonotonicity] = svecClamp01f(s.IntIDMonotonicRatio)

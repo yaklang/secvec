@@ -666,6 +666,65 @@ func TestStateClustererContinuousDecayAndSlowAttack(t *testing.T) {
 	}
 }
 
+func TestStateClustererDecayPreservesDiversityDenominator(t *testing.T) {
+	cfg := DefaultStateClusterConfig()
+	cfg.HalfLife = 2 * time.Minute
+	cfg.IdleExpire = 10 * time.Minute
+	cfg.DisableDecay = false
+	sc := NewStateClusterer(cfg)
+
+	var v SVec
+	v[DimSVecAuthPresence] = .6
+	v[DimSVecActionMutability] = .2
+	v[DimSVecResourceGranularity] = .85
+
+	session := uint64(0x777788889999aaaa)
+	baseNs := int64(1_700_000_000_000_000_000)
+	routes := []uint64{0x1010101010101010, 0x2020202020202020, 0x3030303030303030}
+	rec := uint64(1)
+	for i := 0; i < 30; i++ {
+		route := routes[i%len(routes)]
+		env := StateEnvelope{
+			RecordID:      rec,
+			TimestampNs:   baseNs + int64(i)*int64(time.Millisecond),
+			SessionHash:   session,
+			ExactRouteKey: route,
+			FieldAndValID: rec,
+			FlagsMeta:     svecPackFlagsMeta(StateFlagMayResolveBenign, 0, 200, 12),
+		}
+		sc.Observe(stateTestObs(v, env))
+		rec++
+	}
+	laterNs := baseNs + int64(6*time.Minute)
+	env := StateEnvelope{
+		RecordID:      rec,
+		TimestampNs:   laterNs,
+		SessionHash:   session,
+		ExactRouteKey: routes[0],
+		FieldAndValID: rec,
+		FlagsMeta:     svecPackFlagsMeta(StateFlagMayResolveBenign, 0, 200, 12),
+	}
+	sc.Observe(stateTestObs(v, env))
+
+	actorKey := svecMix64(0x9f66418aa8df5e4e ^ session)
+	sum, ok := sc.InspectCluster(ClusterViewActor, actorKey)
+	if !ok {
+		t.Fatal("actor cluster missing after decayed observation")
+	}
+	if sum.Count >= 10 {
+		t.Fatalf("decayed Count=%d, want <10", sum.Count)
+	}
+	if sum.TotalCount != 31 {
+		t.Fatalf("TotalCount=%d, want 31", sum.TotalCount)
+	}
+	if sum.UniqueRoutes != 3 {
+		t.Fatalf("UniqueRoutes=%d, want 3", sum.UniqueRoutes)
+	}
+	if got := sum.Features[DimClusterRouteDiversity]; got > 0.15 {
+		t.Fatalf("DimClusterRouteDiversity=%v, want <=0.15 (3/31)", got)
+	}
+}
+
 func typeContainsPointers(rt reflect.Type) bool {
 	switch rt.Kind() {
 	case reflect.Ptr, reflect.Slice, reflect.Map, reflect.Chan, reflect.Func,
@@ -779,6 +838,14 @@ func TestStateMomentsStreamingStats(t *testing.T) {
 	}
 	if c := (&cardinalitySketch64{}).Count(); c != 0 {
 		t.Fatalf("empty cardinality = %d", c)
+	}
+	for z := 0; z <= 7; z++ {
+		var s cardinalitySketch64
+		s.bits = (uint64(1) << uint(z)) - 1
+		want := uint32(math.Round(-64.0 * math.Log(1.0-float64(z)/64.0)))
+		if got := s.Count(); got != want {
+			t.Fatalf("cardinality z=%d fast-path=%d want=%d", z, got, want)
+		}
 	}
 	var timing welfordTiming
 	start := int64(1_000_000_000)
