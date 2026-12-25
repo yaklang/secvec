@@ -243,7 +243,15 @@ func (w *HTTPRegionWorkspace) captureDestinationStats(index int, f httpParamRef,
 	if use != navigationDestination && len(origin) > 0 && m.depth <= 1 && !m.historyURL &&
 		(f.loc == LocQuery || f.loc == LocBody) && (textBody || !passiveResourceKey(f.name)) &&
 		protocolRelativeNavigationCandidate(raw, urlCarrier) {
-		use = navigationDestination
+		// Version metadata on a static asset is not itself a redirect.
+		// Keep the original role for destinationProof so endpoint and
+		// explicit routing evidence still applies.
+		assetVersion := use == incidentalDestination && f.loc == LocQuery &&
+			(httpVersionKey(f.name) || httpEqualFold([]byte(f.name), "ver") || httpEqualFold([]byte(f.name), "v")) &&
+			staticOrScriptResourceTail(reqPath) && !hasDynamicScriptExt(reqPath) && !dispatchRequestPath(reqPath)
+		if !assetVersion {
+			use = navigationDestination
+		}
 	}
 	// An escaped JSON backslash is one delimiter. The representation
 	// inside quotes cannot establish a second separator by itself.

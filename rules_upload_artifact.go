@@ -1492,7 +1492,10 @@ func binaryZIPStructuralProof(raw []byte) scalarProof {
 	if len(raw) < 30 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
-	var lfhStarts, lfhEnds [16]uint32
+	// Local headers are visited in increasing byte order. Only the end of
+	// the preceding span is needed to prove overlap. Count every header,
+	// even when an archive has more than 16 small entries.
+	var previousEnd uint64
 	lfhCount := 0
 	cdhCount := 0
 	hasEOCD := false
@@ -1515,21 +1518,16 @@ func binaryZIPStructuralProof(raw []byte) scalarProof {
 					return scalarProof{ClassFileUpload, "zip_slip_binary_entry"}
 				}
 			}
-			endOff := fnStart + fnLen + extraLen + compSize
-			for k := 0; k < lfhCount; k++ {
-				if uint32(i) < lfhEnds[k] && endOff > lfhStarts[k] {
-					return scalarProof{ClassFileUpload, "zip_overlapping_entries"}
-				}
+			if uint64(i) < previousEnd {
+				return scalarProof{ClassFileUpload, "zip_overlapping_entries"}
 			}
-			if lfhCount < len(lfhStarts) {
-				lfhStarts[lfhCount] = uint32(i)
-				lfhEnds[lfhCount] = endOff
-				lfhCount++
-			}
+			// ZIP size fields are uint32, and may exceed the observed prefix.
+			previousEnd = uint64(fnStart+fnLen+extraLen) + uint64(compSize)
+			lfhCount++
 		case b2 == 1 && b3 == 2 && i+46 <= len(raw):
 			cdhCount++
 			localOff := readLE32(raw[i+42 : i+46])
-			if localOff == 0xFFFFFFFF || int(localOff)+4 > len(raw) ||
+			if localOff > uint32(len(raw)-4) ||
 				raw[localOff] != 'P' || raw[localOff+1] != 'K' || raw[localOff+2] != 3 || raw[localOff+3] != 4 {
 				return scalarProof{ClassFileUpload, "zip_central_dir_mismatch"}
 			}
@@ -1541,7 +1539,7 @@ func binaryZIPStructuralProof(raw []byte) scalarProof {
 	}
 	if hasEOCD && (lfhCount > 0 || cdhCount > 0) {
 		if int(eocdEntries) != cdhCount || int(eocdEntries) != lfhCount ||
-			eocdCDOffset == 0xFFFFFFFF || int(eocdCDOffset) >= len(raw) {
+			eocdCDOffset >= uint32(len(raw)) {
 			return scalarProof{ClassFileUpload, "zip_central_dir_mismatch"}
 		}
 	}

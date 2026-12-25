@@ -3,8 +3,10 @@
 package secvec
 
 import (
+	"archive/zip"
 	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -248,5 +250,24 @@ func TestHTTPUploadHandlerPathIsNotAnUploadedFilename(t *testing.T) {
 		if r, err := d.DetectInto(req, cfg, nil, w); err != nil || r.Alert {
 			t.Errorf("ordinary submission to %s: alert=%v behavior=%d err=%v", endpoint, r.Alert, r.Evidence.Kind, err)
 		}
+	}
+}
+
+func TestSmallArchiveManyLocalHeaders(t *testing.T) {
+	var data strings.Builder
+	z := zip.NewWriter(&data)
+	for i := 0; i < 18; i++ {
+		if _, err := z.CreateHeader(&zip.FileHeader{Name: fmt.Sprintf("%02d", i), Method: zip.Store}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data.Len() > maxProofBytes {
+		t.Fatalf("test fixture exceeds proof limit: %d", data.Len())
+	}
+	if p := binaryZIPStructuralProof([]byte(data.String())); p.family != "" {
+		t.Errorf("valid multi-entry archive classified as %s (%s)", p.family, p.chain)
 	}
 }

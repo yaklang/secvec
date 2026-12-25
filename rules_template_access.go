@@ -81,14 +81,12 @@ func templateSpecialSyntax(expr []byte, doubleBrace bool) bool {
 				return true
 			}
 		}
-		// Go text/template space-delimited pipeline/call: `call .Fn ...`, `printf "%..." ...`, `template "..." .`
+		// A named Go template inclusion is a rendering operation. Let the
+		// regular token checks inspect its arguments for independent evidence.
 		if sliceHasPrefixASCII(expr, "call .") && len(expr) > 6 && isASCIIAlphaByte(expr[6]) {
 			return true
 		}
 		if sliceHasPrefixASCII(expr, "printf ") && findByte(expr, '"') > 0 {
-			return true
-		}
-		if sliceHasPrefixASCII(expr, "template ") && expr[len(expr)-1] == '.' && findByte(expr, '"') > 0 {
 			return true
 		}
 	} else {

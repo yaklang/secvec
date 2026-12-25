@@ -150,6 +150,9 @@ func TestPassiveLinksKeepTheirFieldRole(t *testing.T) {
 		{"/catalog?banner=//cdn.example.test/media&lang=en", false},
 		{"/articles/metadata?cover=%2F%2Fcdn.example.test%2Fimages%2Fpreview", false},
 		{"/settings?caption=//news.example.test/archive", false},
+		{"/assets/widget.js?ver=//cdn.example.test/release", false},
+		{"/assets/widget.css?Version=%2F%2Fcdn.example.test%2Frelease", false},
+		{"/assets/widget.js?next=//cdn.example.test/release", true},
 		{"/catalog?next=//cdn.example.test/media&lang=en", true},
 		{"/redirect?url=//cdn.example.test/media", true},
 	} {
