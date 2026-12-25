@@ -68,11 +68,21 @@ func commandRecord(b []byte) bool {
 }
 
 func instructionName(key []byte) bool {
-	for _, role := range [...]string{"run", "cmd", "command", "exec", "script", "shell", "sh", "inline", "entrypoint",
-		"pre_hook", "post_hook", "preinstall", "install", "postinstall", "execstart", "execstartpre", "execstartpost", "execstop"} {
-		if eqFoldASCII(key, role) {
-			return true
-		}
+	var name [24]byte
+	if len(key) > len(name) {
+		return false
+	}
+	for i, c := range key {
+		name[i] = asciiLowerLUT[c]
+	}
+	return instructionKey(name[:len(key)])
+}
+
+func instructionKey(key []byte) bool {
+	switch string(key) {
+	case "run", "cmd", "command", "exec", "script", "shell", "sh", "inline", "entrypoint",
+		"pre_hook", "post_hook", "preinstall", "install", "postinstall", "execstart", "execstartpre", "execstartpost", "execstop":
+		return true
 	}
 	return false
 }

@@ -229,12 +229,14 @@ const (
 	hppDoubleAmp
 )
 
-var hppPercentTokens = newMiniMaskAC([]miniMaskACPat{
+var hppPercentPatterns = []miniMaskACPat{
 	{hppOverlong, "%c0%af"}, {hppOverlong, "%e0%80%af"}, {hppOverlong, "%f0%80%80%af"},
 	{hppOverlong, "%c0%ae"}, {hppOverlong, "%u0027"}, {hppOverlong, "%u0022"},
 	{hppOverlong, "%u002f"}, {hppOverlong, "%u003c"}, {hppOverlong, "%u005c"},
 	{hppComma, "%2c"}, {hppEscAmp, "%26"}, {hppDoubleAmp, "%2526"},
-})
+}
+
+var hppPercentTokens = newLiteralSet(hppPercentPatterns)
 
 type hppRecordMatcher struct{}
 
@@ -1716,6 +1718,10 @@ func hppNamedScalarProof(fieldName, val []byte) scalarProof {
 }
 
 func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
+	return hppScalarTokens(fieldName, val, m, unknownScalarFacts)
+}
+
+func hppScalarTokens(fieldName, val []byte, m *[4]uint64, shared scalarFacts) scalarProof {
 	if m == nil ||
 		(maskLetter(m, 'j') && maskHas(m, '.') && maskLetter(m, 'e') && maskLetter(m, 'y')) ||
 		(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m)) {
@@ -1726,7 +1732,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 	percent := m == nil || maskHas(m, '%')
 	// Escaped lists contain %26 or %2526. An unescaped assignment
 	// can also carry a comma through a single URL decode.
-	if m == nil || percent && maskHas(m, '2') && maskHas(m, '6') ||
+	if m == nil || shared&(1<<hppEscAmp|1<<hppDoubleAmp) != 0 && percent && maskHas(m, '2') && maskHas(m, '6') ||
 		maskHas(m, '=') && (m[0]&(1<<'&'|1<<';'|1<<',') != 0 || percent && maskHas(m, '2') && maskLetter(m, 'c')) {
 		if m != nil && m[0]&(1<<'%'|1<<'\r'|1<<'\n') == 0 {
 			tv := trimScalar(val)
@@ -1775,7 +1781,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return p
 		}
 	}
-	if percent && len(val) <= maxProofBytes && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasPercent0A(val) {
+	if percent && len(val) <= maxProofBytes && shared.has(sfLF) && (m == nil || maskHas(m, '0') && maskLetter(m, 'a')) && hasPercent0A(val) {
 		cand := val
 		if eq := findByte(val[:min(len(val), 16)], '='); eq > 0 && findByte(val[:eq], '%') < 0 {
 			cand = val[eq+1:]
@@ -1822,7 +1828,7 @@ func hppNamedScalarMasked(fieldName, val []byte, m *[4]uint64) scalarProof {
 			return scalarProof{ClassAuthTamper, "path_normalization_bypass"}
 		}
 	}
-	if (m == nil || maskHas(m, ';') && uploadDisposition.possible(m)) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
+	if shared.has(sfDisposition) && (m == nil || maskHas(m, ';') && uploadDisposition.possible(m)) && hasToken(val, "content-disposition:") && hasToken(val, "form-data;") {
 		if p := multipartDuplicateAuthorityProof(val); p.family != "" {
 			return p
 		}

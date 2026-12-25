@@ -414,7 +414,7 @@ const (
 	rtBypass
 )
 
-var runtimeTokens = newMiniMaskAC([]miniMaskACPat{
+var runtimeTokens = newLiteralSet([]miniMaskACPat{
 	{rtChild, "child_process"},
 	{rtBridge, "ipcmain."}, {rtBridge, "contextbridge."},
 	{rtSpawn, ".exec("}, {rtSpawn, ".execsync("}, {rtSpawn, ".spawn("}, {rtSpawn, ".spawnsync("},

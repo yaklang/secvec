@@ -989,6 +989,16 @@ func analyzeArgument(b []byte) (scalarProof, bool) {
 // A request excerpt can attribute a finding to the precise bytes of
 // a nested scalar. Keep the match provisional until the envelope closes.
 func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
+	return readArgumentView(b, match, nil)
+}
+
+// With no escapes or control bytes, a complete read already verifies
+// member boundaries and delimiter pairing. Retain the independent
+// differential checks for exceptional depths, schema terms, exponents
+// and all malformed inputs.
+type argumentFacts struct{ ordinary bool }
+
+func readArgumentView(b []byte, match *recordMatch, facts *argumentFacts) (scalarProof, bool) {
 	if len(b) < 8 || len(b) > maxProofBytes || b[0] != '{' && b[0] != '[' {
 		return scalarProof{}, false
 	}
@@ -996,6 +1006,7 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 	var leaf recordMatch
 	var state ragel.JSONState
 	depth := 0
+	ordinary := facts != nil
 	for i := 0; i < len(b); {
 		c := b[i]
 		a := &r.stack[depth]
@@ -1005,6 +1016,9 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 		case '{', '[':
 			if depth+1 == len(r.stack) || !state.Value(c) {
 				return scalarProof{}, false
+			}
+			if depth >= 11 {
+				ordinary = false
 			}
 			r.open(depth, c)
 			depth++
@@ -1034,6 +1048,9 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 				if end <= i+1 || end != i+len(v)+2 || b[end-1] != '"' {
 					return scalarProof{}, false
 				}
+				if ordinary && len(v) == 5 && (eqFoldASCII(v, "anyOf") || eqFoldASCII(v, "oneOf") || eqFoldASCII(v, "allOf")) {
+					ordinary = false
+				}
 				i = end
 				if state.WantsKey() {
 					if !state.Key() {
@@ -1045,6 +1062,9 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 			} else {
 				for i < len(b) && b[i] != ',' && b[i] != '}' && b[i] != ']' && !trimWSLUT[b[i]] {
 					i++
+				}
+				if ordinary && isNonStandardJSONNumber(b[start:i]) {
+					ordinary = false
 				}
 				if i == start || !isValidJSONPrimitiveLiteral(b[start:i]) {
 					return scalarProof{}, false
@@ -1061,6 +1081,9 @@ func readStructuredArgument(b []byte, match *recordMatch) (scalarProof, bool) {
 	}
 	if depth != 0 || !state.AfterValue() {
 		return scalarProof{}, false
+	}
+	if facts != nil {
+		facts.ordinary = ordinary
 	}
 	if match != nil && r.proof.family == "" && leaf.family != "" {
 		*match = leaf

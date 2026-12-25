@@ -255,6 +255,10 @@ func transferReceiver(b []byte) bool {
 }
 
 func programWord(b []byte) ([]byte, []byte) {
+	if len(b) >= 48 {
+		i, _ := wordDelimiters.Scan(b)
+		return b[:i], trimScalar(b[i:])
+	}
 	i := 0
 	for i < len(b) && b[i] != ' ' && b[i] != '\t' {
 		i++

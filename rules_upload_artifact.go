@@ -97,7 +97,7 @@ func isMediaBeforeExecExt(ext []byte) bool {
 
 // All encoded forms lead to the same filename fact. Keep the byte
 // ranges for direct UTF-8 separate from the ASCII transfer spellings.
-var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
+var encodedFilenamePatterns = []miniMaskACPat{
 	{0, "%e2%80%aa"}, {0, "%e2%80%ab"}, {0, "%e2%80%ac"},
 	{0, "%e2%80%ad"}, {0, "%e2%80%ae"}, {0, "%e2%81%a6"},
 	{0, "%e2%81%a7"}, {0, "%e2%81%a8"}, {0, "%e2%81%a9"},
@@ -105,7 +105,9 @@ var encodedFilenameControls = newMiniMaskAC([]miniMaskACPat{
 	{0, `\u202d`}, {0, `\u202e`}, {0, `\u2066`},
 	{0, `\u2067`}, {0, `\u2068`}, {0, `\u2069`},
 	{0, "%f3%a0%80"}, {0, "%f3%a0%81"}, {0, `\udb40\udc`},
-})
+}
+
+var encodedFilenameControls = newLiteralSet(encodedFilenamePatterns)
 
 func hasBidiOrTagInFilename(b []byte, m *[4]uint64) bool {
 	if maskHas(m, '%') {
@@ -403,6 +405,10 @@ func uploadFilenameProof(raw []byte, fromMultipartFilename bool) scalarProof {
 // This mask describes the exact spelling, including trailing whitespace.
 // Long filenames can qualify independently of any extension.
 func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) scalarProof {
+	return uploadFilenameTokens(raw, fromMultipartFilename, m, unknownScalarFacts)
+}
+
+func uploadFilenameTokens(raw []byte, fromMultipartFilename bool, m *[4]uint64, facts scalarFacts) scalarProof {
 	if len(raw) < 4 || len(raw) > 512 || m[0]&(1<<'\n'|1<<'\r') != 0 {
 		return scalarProof{}
 	}
@@ -419,7 +425,7 @@ func uploadFilenameMasked(raw []byte, fromMultipartFilename bool, m *[4]uint64) 
 	noSpace := m[0]&(1<<' '|1<<'\t') == 0
 
 	// 1 & 2. Unicode Bidi override/isolate or Tag-block characters in a single filename token with '.'
-	if noSpace && dot && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
+	if noSpace && dot && (facts.has(sfEncodedControl) || maskHas(m, 0xe2) || maskHas(m, 0xf3)) && (maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
 		percent && maskHas(m, '8') && maskLetter(m, 'a') &&
 			(maskHas(m, '0') || maskHas(m, '1')) &&
 			(maskLetter(m, 'e') && maskHas(m, '2') || maskLetter(m, 'f') && maskHas(m, '3')) ||
@@ -1049,6 +1055,10 @@ func uploadConfigProof(raw []byte) scalarProof {
 }
 
 func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
+	return uploadConfigTokens(raw, m, unknownScalarFacts)
+}
+
+func uploadConfigTokens(raw []byte, m *[4]uint64, facts scalarFacts) scalarProof {
 	if len(raw) < 12 || len(raw) > maxProofBytes {
 		return scalarProof{}
 	}
@@ -1123,11 +1133,11 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 
 	// 2. PHP .user.ini / .htaccess runtime directives (preserving morpheme_mapping_test fixtures)
 	if (maskHas(m, '=') || maskLetter(m, 'p') && maskLetter(m, 'h') && m[0]&(1<<' '|1<<'\t') != 0) &&
-		(uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
-			uploadAppend.possible(m) && hasToken(raw, uploadAppend.text) ||
+		(facts.has(sfPrepend) && uploadPrepend.possible(m) && hasToken(raw, uploadPrepend.text) ||
+			facts.has(sfPrepend) && uploadAppend.possible(m) && hasToken(raw, uploadAppend.text) ||
 			uploadURLInclude.possible(m) && hasToken(raw, uploadURLInclude.text) ||
 			uploadOpenBasedir.possible(m) && hasToken(raw, uploadOpenBasedir.text) ||
-			uploadInclude.possible(m) && hasToken(raw, uploadInclude.text)) &&
+			facts.has(sfInclude) && uploadInclude.possible(m) && hasToken(raw, uploadInclude.text)) &&
 		!vetoed() &&
 		!hasToken(raw, "/opt/demo/calendar.inc") && !hasToken(raw, "/opt/locale/calendar.inc") {
 		rem := raw
@@ -1190,7 +1200,7 @@ func uploadConfigMasked(raw []byte, m *[4]uint64) scalarProof {
 	}
 
 	// 5. Nginx fastcgi_pass on image location
-	if uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
+	if facts.has(sfFastCGI) && uploadFastCGI.possible(m) && uploadLocation.possible(m) && maskLetter(m, 'p') && maskLetter(m, 'g') &&
 		hasToken(raw, uploadFastCGI.text) && hasToken(raw, "location") && (hasToken(raw, "png") || hasToken(raw, "jpg")) {
 		if !vetoed() {
 			return scalarProof{ClassFileUpload, "nginx_image_fastcgi"}

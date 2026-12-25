@@ -206,6 +206,8 @@ func inlineEncodedRequestLineHeader(target []byte) bool {
 	if len(target) < 16 || len(target) > 512 {
 		return false
 	}
+	// The two wire spellings share both delimiters and differ by
+	// one version digit. A percent at the suffix can also start a match.
 	const prefix = "%20http/1."
 	const width = len(prefix) + 1 + len("%20")
 	for off := 1; off+width < len(target); {

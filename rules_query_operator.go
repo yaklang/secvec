@@ -1,14 +1,8 @@
 package secvec
 
-func queryMember(b []byte) memberRole {
-	var name [24]byte
-	if len(b) > len(name) {
-		return otherMember
-	}
-	for i, c := range b {
-		name[i] = asciiLowerLUT[c]
-	}
-	switch string(name[:len(b)]) {
+// The argument reader has already unescaped and folded the member name.
+func queryKeyRole(key []byte) memberRole {
+	switch string(key) {
 	case "_id", "id", "uid", "user_id", "userid", "login", "email", "password", "passwd", "pwd", "pass", "secret", "token", "access_token", "api_key", "apikey", "credential", "tenant_id", "account_id", "auth":
 		return identityMember
 	case "roles", "permissions", "privileges", "groups":
