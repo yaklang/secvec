@@ -799,7 +799,7 @@ func (trace *familyTrace) explainField(x *morpheme.Workspace, v *PVec2x) (out is
 			}
 		}
 	}
-	mv := x.ProjectVector()
+	mv := x.ProjectCoreVector()
 	call := containedCall(x)
 	features := projectIslands(x, &mv, call)
 	label, p := trace.inferIsland(&features, &islandWeights)

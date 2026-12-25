@@ -192,7 +192,7 @@ func InspectMorphemeFields(fields []MorphemeHTTPField, cfg morpheme.Config, scra
 		if scratch.Status.HasOverflow() {
 			overflows++
 		}
-		score := scratch.ProjectVector()[morpheme.DimIslandMaxSalience]
+		score := scratch.ProjectCoreVector()[morpheme.DimIslandMaxSalience]
 		if selected == nil || f.Attributed || !selected.Attributed && score > best {
 			view, scratch = scratch, view
 			selected, best = f, score

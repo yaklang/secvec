@@ -198,7 +198,7 @@ func (trace *familyTrace) filterDecision(w *morpheme.Workspace, f morpheme.Scala
 		return islandDecision{}
 	}
 	var x [islandDims]float32
-	mv := w.ProjectContentVector()
+	mv := w.ProjectContentCoreVector()
 	projectCore(x[:], &mv)
 	v := x[coreSemanticDims:]
 	v[0], v[2], v[3] = 1, 1, 1
@@ -512,7 +512,7 @@ func projectStatementTail(t *morpheme.StatementTail, mv *morpheme.Semantic128) (
 }
 
 func (trace *familyTrace) statementTailDecision(w *morpheme.Workspace, t *morpheme.StatementTail) islandDecision {
-	mv := w.ProjectContentVector()
+	mv := w.ProjectContentCoreVector()
 	x := projectStatementTail(t, &mv)
 	if x[coreSemanticDims+32] == 0 {
 		return islandDecision{}
@@ -543,7 +543,7 @@ func projectQuotedOperand(q morpheme.QuotedOperand, mv *morpheme.Semantic128) (x
 }
 
 func (trace *familyTrace) quotedOperandDecision(w *morpheme.Workspace, q morpheme.QuotedOperand) islandDecision {
-	mv := w.ProjectContentVector()
+	mv := w.ProjectContentCoreVector()
 	x := projectQuotedOperand(q, &mv)
 	if x[coreSemanticDims+22] != 0 {
 		if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
@@ -654,7 +654,7 @@ func projectCallPredicate(w *morpheme.Workspace, c morpheme.CallPredicate, mv *m
 }
 
 func (trace *familyTrace) callPredicateDecision(w *morpheme.Workspace, c morpheme.CallPredicate) islandDecision {
-	mv := w.ProjectContentVector()
+	mv := w.ProjectContentCoreVector()
 	x := projectCallPredicate(w, c, &mv)
 	if x[coreSemanticDims+18] == 0 {
 		return islandDecision{}
@@ -670,7 +670,7 @@ func (trace *familyTrace) scalarDecision(w *morpheme.Workspace) islandDecision {
 	if !ok || !(s.Projection && s.Groups > 1 || splitFault(s)) {
 		return islandDecision{}
 	}
-	mv := w.ProjectContentVector()
+	mv := w.ProjectContentCoreVector()
 	x := projectScalarExpression(s, &mv)
 	if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
 		return islandDecision{start: s.RawStart, end: s.RawEnd, decoded: s.View != morpheme.ViewRaw, family: label, strength: p, recover: true, contextual: true, singleLineScalar: splitFault(s)}
@@ -683,7 +683,7 @@ func constantGuard(c morpheme.ProjectedChoice) bool {
 }
 
 func (trace *familyTrace) guardDecision(w *morpheme.Workspace, c morpheme.ProjectedChoice) islandDecision {
-	mv := w.ProjectContentVector()
+	mv := w.ProjectContentCoreVector()
 	x := projectGuard(c, &mv)
 	if label, p := trace.inferProjected(&x, guardWeights[:]); label == ClassSQLi && p > .5 {
 		start, end := c.RawStart, c.RawEnd
@@ -698,13 +698,13 @@ func (trace *familyTrace) guardDecision(w *morpheme.Workspace, c morpheme.Projec
 // The decoder, grammar and inference head share one set of observations.
 // No input text, aliases or class names enter the linear classifier.
 func (trace *familyTrace) predictRelation(w *morpheme.Workspace) (string, float32) {
-	v := w.ProjectContentVector()
+	v := w.ProjectContentCoreVector()
 	x := islandFeatures(w, &v)
 	return trace.inferIsland(&x, &relationIslandWeights)
 }
 
 func (trace *familyTrace) predictIsland(w *morpheme.Workspace) (string, float32) {
-	v := w.ProjectVector()
+	v := w.ProjectCoreVector()
 	x := islandFeatures(w, &v)
 	return trace.inferIsland(&x, &islandWeights)
 }
