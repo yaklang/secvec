@@ -448,7 +448,9 @@ func projectHTTPScalarCandidate(raw []byte, kind scalarKind, v *PVec2x, pending 
 		pending.grams = pending.grams[:(n+3)/4]
 	} else if n < 3 {
 		shortGram(gram, n, dst)
-	} else if !delayGrams {
+	} else if !delayGrams && (pending == nil || n > 256) {
+		// With at most 255 transitions finishScalar owns normalization.
+		// A wider scalar materializes immediately unless it has packed keys.
 		normalizeGram(dst)
 	}
 	if n > 1 {
@@ -627,7 +629,7 @@ func embedFastCleanUUIDOrHex(raw []byte) (v PVec2x) {
 
 // projectHTTPDelimitedTelemetryScalar computes the exact 0.0 ULP PVec2x prefix
 // for a 1-pass verified clean delimited or single-layer %7C/%3A/%2C telemetry
-// scalar (5 <= len(raw) <= 256, 3 <= len(norm) <= 256, rawShape == false,
+// scalar (5 <= len(raw) <= 384, 3 <= len(norm) <= 384, rawShape == false,
 // decShape == false, B64Len == 0, Quotes == 0, Brackets == 0, Spaces == 0).
 func projectHTTPDelimitedTelemetryScalar(raw, norm []byte, pctCount int, structLike float32, v *PVec2x, pending *pendingSpectrum) {
 	n := len(raw)
@@ -725,7 +727,8 @@ func projectHTTPDelimitedTelemetryScalar(raw, norm []byte, pctCount int, structL
 		pending.grams = pending.grams[:viewLen-2]
 	} else if viewLen < 3 {
 		shortGram(gram, viewLen, dst)
-	} else if pending == nil {
+	} else if pending == nil || n > 256 {
+		// Transition packing is bounded by raw width, including escapes.
 		normalizeGram(dst)
 	}
 
@@ -908,7 +911,7 @@ func projectHTTPBrowserHeaderScalar(raw []byte, maxBracketNest, bracketImb, quot
 			pending.grams[(n-1)>>2] = gram
 		}
 		pending.grams = pending.grams[:(n+3)/4]
-	} else if !delayGrams && pending == nil {
+	} else if !delayGrams && (pending == nil || n > 256) {
 		normalizeGram(dst)
 	}
 

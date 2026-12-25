@@ -33,11 +33,13 @@ func TestWebShellAndFileUploadAllModes(t *testing.T) {
 		{"ruby_kernel_send", `Kernel.send(:system, params[:cmd])`, ClassCodeWebShell},
 		{"bidi_filename_spoof", "photo\u202egpj.php", ClassFileUpload},
 		{"tag_block_filename", "avatar\U000e0001.php.jpg", ClassFileUpload},
-		{"nul_byte_filename", "doc.php%00.jpg", ClassFileUpload},
+		{"nul_byte_filename", "shell.php%00.jpg", ClassFileUpload},
+		{"nul_byte_filename_neutral_stem", "doc.php%00.jpg", ClassFileUpload},
 		{"double_ext_phtml", "avatar.phtml.jpg", ClassFileUpload},
 		{"multi_ext_chain_tar_gz", "archive.phtml.tar.gz", ClassFileUpload},
 		{"multi_ext_htaccess_txt", "config.htaccess.txt", ClassFileUpload},
-		{"ntfs_ads_filename", "doc.php::$DATA", ClassFileUpload},
+		{"ntfs_ads_filename", "shell.php::$DATA", ClassFileUpload},
+		{"ntfs_ads_filename_neutral_stem", "doc.php::$DATA", ClassFileUpload},
 		{"trailing_dot_filename", "report.php.", ClassFileUpload},
 		{"htaccess_addtype_php", "AddType application/x-httpd-php .jpg", ClassFileUpload},
 		{"htaccess_options_includes", "Options +Includes", ClassFileUpload},
@@ -54,7 +56,8 @@ func TestWebShellAndFileUploadAllModes(t *testing.T) {
 		{"node_destructured_exec", `const { exec } = require('child_process'); exec(cmd);`, ClassCodeWebShell},
 		{"razor_request_block", `@{ var c = Request["c"]; }`, ClassCodeWebShell},
 		{"python_compile_exec", `eval(compile(src, "<string>", "exec"))`, ClassCodeWebShell},
-		{"embedded_multipart_record", "POST /upload HTTP/1.1\r\nHost: app.example\r\nContent-Type: multipart/form-data; boundary=b1\r\n\r\n--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"doc.php.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nGIF89a\r\n--b1--\r\n", ClassFileUpload},
+		{"embedded_multipart_record", "POST /upload HTTP/1.1\r\nHost: app.example\r\nContent-Type: multipart/form-data; boundary=b1\r\n\r\n--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"shell.php.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nGIF89a\r\n--b1--\r\n", ClassFileUpload},
+		{"embedded_multipart_record_neutral_stem", "POST /upload HTTP/1.1\r\nHost: app.example\r\nContent-Type: multipart/form-data; boundary=b1\r\n\r\n--b1\r\nContent-Disposition: form-data; name=\"f\"; filename=\"doc.php.jpg\"\r\nContent-Type: image/jpeg\r\n\r\nGIF89a\r\n--b1--\r\n", ClassFileUpload},
 	}
 
 	for _, tc := range positives {

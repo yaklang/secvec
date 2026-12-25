@@ -3,7 +3,9 @@
 package secvec
 
 import (
+	"fmt"
 	"math"
+	"strings"
 	"testing"
 )
 
@@ -39,6 +41,16 @@ func TestFastHTTPASCIIZeroULPParity(t *testing.T) {
 			"Cookie: _clck=dkpj2n%7C2%7Cfpx%7C0%7C1745; octane%2Fshopify%2Fid=06c528a1-3b7e-4c91-8a10-991122334455; b64sess=eyJpZCI6IjFlZGI2NDY1LTQ5YTAtNDIwZC04NWI5LThjY2I2NTcxMTI4NCJ9; cart_json={%22customer%22:1728672419%2C%22cart%22:%22empty%22%2C%22region%22:%22US-CA%22}\r\n\r\n",
 	}
 
+	// Exercise both sides of the deferred transition and sketch boundaries.
+	// A repeated alphabet also exposes rounding differences in local entropy.
+	for _, width := range []int{48, 64, 65, 128, 255, 256, 257, 384, 511, 512, 513, 2047, 2048} {
+		for _, token := range []string{"Blue", "FR-FR", "12.50", "a%7Cb%7C", "en-US,es,"} {
+			v := strings.Repeat(token, 1+width/len(token))[:width]
+			reqs = append(reqs, "GET /store/products?color="+v+" HTTP/1.1\r\nHost: shop.test\r\nAccept: application/json\r\nCookie: locale=en; color="+v+"\r\n\r\n")
+			body := "region=" + v
+			reqs = append(reqs, fmt.Sprintf("POST /orders HTTP/1.1\r\nHost: shop.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+		}
+	}
 	det, err := DefaultHTTPDetector()
 	if err != nil {
 		t.Fatal(err)
@@ -48,12 +60,13 @@ func TestFastHTTPASCIIZeroULPParity(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	previous := disableExtendedFastScalar
+	defer func() { disableExtendedFastScalar = previous }()
+	var wFast, wRef HTTPRegionWorkspace
+	defer wFast.Close()
+	defer wRef.Close()
 	for idx, req := range reqs {
 		raw := []byte(req)
-
-		var wFast, wRef HTTPRegionWorkspace
-		defer wFast.Close()
-		defer wRef.Close()
 
 		disableExtendedFastScalar = false
 		detFast, err := det.DetectInto(raw, screenCfg, nil, &wFast)
@@ -95,6 +108,58 @@ func TestFastHTTPASCIIZeroULPParity(t *testing.T) {
 		if detFast.Alert != detRef.Alert || detFast.Review != detRef.Review || detFast.Incomplete != detRef.Incomplete ||
 			detFast.Outcome != detRef.Outcome || detFast.Evidence != detRef.Evidence || detFast.Attribution != detRef.Attribution {
 			t.Fatalf("req[%d] DetectInto mismatch:\n fast=%+v\n  ref=%+v", idx, detFast, detRef)
+		}
+	}
+}
+
+func TestDelayedHTTPScalarProjectionParity(t *testing.T) {
+	for _, n := range []int{48, 64, 65, 127, 248, 255, 256, 257, 301, 384, 512, 513, maxHTTPFastScalarBytes} {
+		v := []byte(strings.Repeat("Blue", n/4+1)[:n])
+		for _, style := range []string{"plain", "delimited", "encoded"} {
+			if style != "plain" && n > 384 {
+				continue
+			}
+			raw, norm, pct := v, v, 0
+			if style != "plain" {
+				raw = append([]byte(nil), v...)
+				raw[4] = '|'
+				norm = raw
+				if style == "encoded" {
+					raw = []byte(strings.Replace(string(norm), "|", "%7C", 1))
+					pct = 1
+				}
+			}
+			project := func(p *pendingSpectrum) (out PVec2x) {
+				if style == "plain" {
+					projectHTTPScalarCandidate(raw, cleanIdent, &out, p)
+				} else {
+					projectHTTPDelimitedTelemetryScalar(raw, norm, pct, 0, &out, p)
+				}
+				if p != nil && p.n > 0 {
+					p.finish(&out, nil)
+				}
+				return out
+			}
+			ref := project(nil)
+			for _, withKeys := range []bool{false, true} {
+				var p pendingSpectrum
+				if withKeys {
+					if pct == 0 && n <= maxPendingScalar {
+						p.grams = make([]uint32, maxPendingScalar-2)
+					} else {
+						p.grams = make([]uint32, (n+3)/4)
+						p.packedKeyBytes = uint16(n)
+					}
+				}
+				if got := project(&p); got != ref {
+					for d := range got {
+						if got[d] != ref[d] {
+							t.Errorf("%s n=%d keys=%t dim=%d got=%g want=%g", style, n, withKeys, d, got[d], ref[d])
+							break
+						}
+					}
+				}
+			}
 		}
 	}
 }
