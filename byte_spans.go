@@ -1,6 +1,7 @@
 package secvec
 
 import (
+	"encoding/binary"
 	"math/bits"
 
 	"github.com/yaklang/secvec/internal/asciispan"
@@ -41,15 +42,23 @@ var jsonSpan = func() *asciispan.Table {
 
 // URL form fields substitute spaces for '+'. Carry the substitution
 // separately so it cannot leak into the interpreted alphabet.
-var querySpan = func() *asciispan.Table {
+var (
+	querySpan    = newQuerySpan(false)
+	queryKeySpan = newQuerySpan(true)
+)
+
+func newQuerySpan(key bool) *asciispan.Table {
 	var class [256]uint16
 	for b, f := range segmentByte {
 		class[b] = uint16(f)
 	}
 	class['&'] = asciispan.Stop
+	if key {
+		class['='] = asciispan.Stop
+	}
 	class['+'] = uint16(segmentByte[' '] | segmentPlus)
 	return asciispan.New(class)
-}()
+}
 
 // A quoted assignment must start with "o or %22o, with either case
 // of o. A veto starts with +, ( or %28. Include both wire separators
@@ -82,8 +91,9 @@ func headerDelimiters(chars string) *asciispan.Table {
 	return asciispan.New(class)
 }
 
-// Header character sets.
+// Token and header character sets.
 var (
+	wordDelimiters            = headerDelimiters(" \t")
 	hostDelimiters            = headerDelimiters("'\"${}<>;/\\@")
 	headerValueDelimiters     = headerDelimiters("<>'\"`${}()\\|%@")
 	headerStatementDelimiters = headerDelimiters("<>'\"`${}();|\\%@")
@@ -116,3 +126,52 @@ var (
 	lineCommentSpan  = extendedSegmentSpan("\n", false)
 	blockCommentSpan = extendedSegmentSpan("\n*", false)
 )
+
+// firstByteSpan checks eight candidate starts at a time. A borrow can
+// mark later lanes too. Little-endian order keeps the first hit exact.
+// Only lowercase ASCII letters admit the optional case bit.
+func firstByteSpan(b []byte, ch, fold byte) int {
+	const ones = 0x0101010101010101
+	key, lower := uint64(ch)*ones, uint64(fold)*ones
+	i := 0
+	for i <= len(b)-8 {
+		diff := (binary.LittleEndian.Uint64(b[i:i+8]) | lower) ^ key
+		if hits := (diff - ones) &^ diff & (0x80 * ones); hits != 0 {
+			return i + bits.TrailingZeros64(hits)/8
+		}
+		i += 8
+	}
+	for ; i < len(b); i++ {
+		if b[i]|fold == ch {
+			return i
+		}
+	}
+	return -1
+}
+
+// foldedPairStart skips whole groups of impossible starts. The two
+// overlapping words cover the first and second byte at eight successive
+// positions. Only ASCII letters admit the upper-case alternative.
+// A hit is always checked by the literal matcher, including the tail.
+func foldedPairStart(b []byte, a, z byte) int {
+	const ones = 0x0101010101010101
+	var ma, mz uint64
+	if 'a' <= a && a <= 'z' {
+		ma = ones * 32
+	}
+	if 'a' <= z && z <= 'z' {
+		mz = ones * 32
+	}
+	ka, kz := ones*uint64(a), ones*uint64(z)
+	i := 0
+	for i+9 <= len(b) {
+		x := binary.LittleEndian.Uint64(b[i : i+8])
+		y := binary.LittleEndian.Uint64(b[i+1 : i+9])
+		diff := ((x | ma) ^ ka) | ((y | mz) ^ kz)
+		if hits := (diff - ones) &^ diff & (ones * 128); hits != 0 {
+			return i + bits.TrailingZeros64(hits)/8
+		}
+		i += 8
+	}
+	return i
+}

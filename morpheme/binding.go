@@ -2,9 +2,9 @@ package morpheme
 
 // A bound operand belongs to this exact operator, including when the
 // expression has outlived the retained prefix of atom and relation records.
-func (op *exprStackNode) binding(rhs exprStackNode) Binding {
+func (op *exprStackNode) binding(rhs *exprStackNode) Binding {
 	return Binding{Edge: op.edge.kind, EdgeStart: op.edge.start, EdgeGap: op.edge.gap,
-		EdgeAfterPhrase: op.edge.afterPhrase, Numeric: rhs.numericRelation,
+		EdgeAfterPhrase: op.edge.afterPhrase, QualifiedEdge: op.edge.qualified, Numeric: rhs.numericRelation, ProjectionComparison: rhs.projectionComparison,
 		OperatorStart: op.rawStart, OperatorEnd: op.rawEnd, OperatorGap: op.before, OperandGap: rhs.before,
 		OperandStart: rhs.rawStart, OperandEnd: rhs.rawEnd, OperandTruth: rhs.val.Truth}
 }
@@ -122,7 +122,7 @@ func (w *Workspace) reduceRelativeSegment(idx int, a Atom) bool {
 	}
 	w.recordComposite(idx, CompositeAtom{Kind: CompPathSequence, Frag: FragCompleteExpression, Flags: flags,
 		Op: a.Op, FieldID: a.FieldID, View: a.View, RawStart: at, RawEnd: a.RawEnd, RightRole: RolePathSlash})
-	w.pushStackNode(idx, exprStackNode{itemKind: stkOperand, compKind: CompPathSequence, roles: RolePathSlash,
+	w.pushStackNode(idx, &exprStackNode{itemKind: stkOperand, compKind: CompPathSequence, roles: RolePathSlash,
 		val: AbstractValue{Kind: absSymbol, View: a.View, FieldID: a.FieldID, ScopeID: a.ScopeID}, fieldID: a.FieldID,
 		scopeID: a.ScopeID, rawStart: at, rawEnd: a.RawEnd, decoded: a.View != ViewRaw, inFence: ln.lexer.inFenceRegion})
 	return true
@@ -199,6 +199,53 @@ func (ln *laneState) prepareShift(node *exprStackNode) {
 			s.foldRecordPath(node)
 		}
 	case stkOperand:
+		// A leading .name in a parenthesized expression has no left
+		// operand. Retain it as one opaque selector. Leaving an unfillable
+		// binary operator per selector consumes the bounded stack even
+		// when nesting is shallow. Keep an explicit prefix operator.
+		if prev.itemKind == stkOperator && prev.op == OpDot && d >= 2 &&
+			node.atomKind != AtomNone && node.roles&RoleIdentifier != 0 && node.compKind == CompNone &&
+			prev.rawEnd == node.rawStart && prev.fieldID == node.fieldID && prev.scopeID == node.scopeID {
+			i := d - 2
+			if i > 0 && s.stack[i].itemKind == stkOperator && s.stack[i].roles&RoleLogicalOp != 0 &&
+				prev.before&(BoundWhitespace|BoundWhitespaceRun) != 0 {
+				i--
+			}
+			if s.stack[i].itemKind == stkOpenDelim && s.stack[i].roles&RoleParenOpen != 0 {
+				node.rawStart, node.before = prev.rawStart, prev.before
+				node.val = AbstractValue{Kind: absUnknown, Truth: TruthUnknown, FieldID: node.fieldID, View: ln.lexer.view, ScopeID: node.scopeID}
+				node.decoded, node.inFence = node.decoded || prev.decoded, node.inFence || prev.inFence
+				node.lowConf = true
+				s.depth--
+				return
+			}
+		}
+		// A pair of dots or a dot after a parameter separator has
+		// no selector owner. Defer the choice until a value rules
+		// out a relative path segment. Do not absorb a lone dot
+		// after a slash or after a valid owner. The damaged span
+		// cannot lend its final number or name to a constant fold.
+		if prev.itemKind == stkOperator && prev.op == OpDot && d >= 2 && s.stack[d-2].itemKind == stkOperator &&
+			(s.stack[d-2].op == OpDot || s.stack[d-2].roles&(RoleBitwiseOp|RoleSeparator) == RoleBitwiseOp|RoleSeparator) {
+			ln.fragMask |= fragBit(FragMissingOperand)
+			i := d - 1
+			if s.stack[i-1].op == OpDot {
+				i--
+				if i > 0 && s.stack[i-1].itemKind == stkOperand {
+					i--
+				}
+			}
+			node.rawStart, node.before = s.stack[i].rawStart, s.stack[i].before
+			node.val = AbstractValue{Kind: absUnknown, Truth: TruthUnknown, FieldID: node.fieldID, View: ln.lexer.view, ScopeID: node.scopeID}
+			node.numericRelation, node.projectionComparison, node.projectionOperand = false, false, false
+			node.lowConf = true
+			for j := i; j < d; j++ {
+				node.decoded = node.decoded || s.stack[j].decoded
+				node.inFence = node.inFence || s.stack[j].inFence
+			}
+			s.depth = uint8(i)
+			return
+		}
 		if prev.itemKind == stkOperand {
 			// Adjacent completed groups have no binary operator. Retain only
 			// the last operand, and never fold an apparent implicit operation.
@@ -225,12 +272,16 @@ func (ln *laneState) prepareShift(node *exprStackNode) {
 		if prev.itemKind != stkOperator {
 			return
 		}
-		// A wildcard qualifier immediately before a dot is an owner,
-		// not a pending product. Keep numeric and other infix operands
-		// intact. Completed selectors separated by space are siblings.
-		if node.op == OpDot && prev.roles&RoleWildcard != 0 && prev.rawEnd == node.rawStart &&
-			(d == 1 || s.stack[d-2].itemKind != stkOperand || prev.before&(BoundWhitespace|BoundLineBreak) != 0) {
-			prev.itemKind, prev.op, prev.roles = stkOperand, OpNone, RoleWildcard
+		// A wildcard or an arithmetic word immediately qualifying a
+		// member can own the selector. A decimal fraction is already a
+		// number atom. Only punctuation needs a separate left-edge check.
+		owner := prev.roles & RoleWildcard
+		if prev.roles&(RoleKeyword|RoleArithOp) == RoleKeyword|RoleArithOp {
+			owner = RoleIdentifier
+		}
+		if node.op == OpDot && owner != 0 && prev.rawEnd == node.rawStart &&
+			(owner == RoleIdentifier || d == 1 || s.stack[d-2].itemKind != stkOperand || prev.before&(BoundWhitespace|BoundLineBreak) != 0) {
+			prev.itemKind, prev.op, prev.roles = stkOperand, OpNone, owner
 			if d > 1 && s.stack[d-2].itemKind == stkOperand {
 				s.stack[d-2] = *prev
 				s.depth--
@@ -261,6 +312,8 @@ func matchesCloser(open, close RoleMask) bool {
 // has no pending expression. Keep the outer delimiter as a single
 // source prefix on the child's frame. This is not recursive: a frame can
 // own at most one such prefix, never a call, list or pending operator.
+// Loose siblings invalidate a parenthesized constant. A plain brace
+// cannot export a constant, so it needs no loose-operand marker.
 type recordPrefix struct {
 	start, end, key                   uint32
 	member, lowConf, decoded, inFence bool
@@ -270,7 +323,7 @@ func (s *shiftReduceState) foldRecordPath(child *exprStackNode) {
 	parent := &s.stack[s.depth-1]
 	if (child.op != OpColonKV && child.op != OpNone) || child.roles != RoleBraceOpen || parent.itemKind != stkOpenDelim ||
 		parent.roles != RoleBraceOpen || parent.member && parent.op != OpColonKV ||
-		parent.argCount != 0 || parent.looseOperand || parent.parent.end != 0 ||
+		parent.argCount != 0 || parent.parent.end != 0 ||
 		parent.fieldID != child.fieldID || parent.scopeID+1 != child.scopeID {
 		return
 	}
@@ -313,4 +366,30 @@ func (s *shiftReduceState) popGroup(idx int, group exprStackNode) {
 	}
 	s.stack[idx] = parent
 	s.depth++
+}
+
+// Retain a leading open quote across precisely one altered identifier.
+// Both the identifier and a structural token must be marked independently.
+// Ordinary transport encoding and arbitrary natural words are insufficient.
+func (ln *laneState) qualifiedEdge(op Atom, gap BoundaryEvidence, lhs exprStackNode) delimiterEdge {
+	if ln.ringCount < 3 || lhs.compKind != CompNone || gap.BlocksReduction() {
+		return delimiterEdge{}
+	}
+	i := (int(ln.ringHead) + AtomRingSize - 2) % AtomRingSize
+	id := ln.atomRing[i]
+	q := ln.atomRing[(i+AtomRingSize-1)%AtomRingSize]
+	const damage = BoundLineBreak | BoundParameter | BoundHTTPField | BoundDocRegion | BoundUnparseable | BoundTruncation
+	if id.FieldID != op.FieldID || q.FieldID != op.FieldID || lhs.rawStart != id.RawStart || lhs.rawEnd != id.RawEnd ||
+		id.Roles&RoleIdentifier == 0 || id.Roles&RoleVarSigil != 0 || q.RawStart != 0 || q.Kind != AtomQuote ||
+		q.Flags&AtomFlagUnclosedQuote == 0 || q.Roles&(RoleQuoteSingle|RoleQuoteDouble) == 0 ||
+		ln.boundRing[i].BlocksReduction() || (ln.boundRing[i].KindMask|gap.KindMask)&damage != 0 {
+		return delimiterEdge{}
+	}
+	marked := func(a Atom) bool {
+		return a.Flags&AtomFlagMixedScriptToken != 0 || a.Transform&(TransformUnicodeCompat|TransformControl) != 0
+	}
+	if !marked(id) || !marked(q) && !marked(op) {
+		return delimiterEdge{}
+	}
+	return delimiterEdge{kind: q.Kind, start: q.RawStart, qualified: true, gap: ln.boundRing[i].EffectiveKindMask()}
 }

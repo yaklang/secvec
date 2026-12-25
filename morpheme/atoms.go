@@ -88,7 +88,17 @@ const (
 )
 
 // Family returns the coarse family of an AtomKind.
-func (k AtomKind) Family() AtomFamily {
+func (k AtomKind) Family() AtomFamily { return atomFamilies[k] }
+
+var atomFamilies = func() [256]AtomFamily {
+	var classes [256]AtomFamily
+	for i := range classes {
+		classes[i] = atomFamily(AtomKind(i))
+	}
+	return classes
+}()
+
+func atomFamily(k AtomKind) AtomFamily {
 	switch {
 	case k >= AtomInteger && k <= AtomNonCanonicalNumber:
 		return FamilyNumeric
@@ -169,6 +179,14 @@ const (
 	RoleRegexMeta         RoleMask = 1 << 44 // '^', '$', '+', '?'
 	RoleSetConnector      RoleMask = 1 << 45 // binary combination of collections
 	RoleProjection        RoleMask = 1 << 46 // start of a projection
+	RoleSourceClause      RoleMask = 1 << 47 // binding to an input relation
+	RoleFilterClause      RoleMask = 1 << 48 // predicate qualifier
+	RoleDollarSigil       RoleMask = 1 << 49 // Retain the actual sigil of a variable token
+	RoleChoice            RoleMask = 1 << 50
+	RoleGuard             RoleMask = 1 << 51
+	RoleConsequent        RoleMask = 1 << 52
+	RoleAlternative       RoleMask = 1 << 53
+	RoleEnd               RoleMask = 1 << 54
 )
 
 // AtomFlags stores compact boolean attributes on an Atom.
@@ -194,6 +212,12 @@ const (
 	AtomFlagContainsEscape    AtomFlags = 1 << 16 // Quoted span or identifier contains escape sequences
 	AtomFlagRepeatedLocalSym  AtomFlags = 1 << 17 // Matches an earlier symbol in the local symbol table
 	AtomFlagExactByteVerified AtomFlags = 1 << 18 // Repeat identity verified against exact raw/decoded bytes
+	AtomFlagExternalClose     AtomFlags = 1 << 19 // No visible opener in this field
+	AtomFlagHexOctets         AtomFlags = 1 << 20 // A closed, escape-free literal of complete printable octets
+	AtomFlagOctetTuple        AtomFlags = 1 << 21 // Exactly four canonical decimal octets separated by dots
+	AtomFlagAlphaNumeric      AtomFlags = 1 << 22 // ASCII letters and digits only, no sigil or joiner
+	AtomFlagDottedPrefix      AtomFlags = 1 << 23 // Two or more canonical decimal octets with a terminal dot
+	AtomFlagEmbeddedControl   AtomFlags = 1 << 24 // A literal contains a C0 byte in this view
 )
 
 // ScriptMask tracks Unicode script families observed within an Atom (Section 4.4).
@@ -254,6 +278,7 @@ const (
 	OpBitAnd    // &
 	OpBitShift  // <<, >>
 	OpConcat    // || or + on strings
+	OpFilter    // leading filter on an external relation
 )
 
 // Atom is a compact, fixed-width, pointer-free Layer-1 lexical morpheme.
@@ -279,6 +304,8 @@ type Atom struct {
 	//   FloatBits holds IEEE-754 float64 bits, DigitLen holds significant digit count,
 	//   and MagKey holds an order-preserving magnitude summary that remains comparable
 	//   even when AtomFlagNumericOverflow is set!
+	// - Decimal and scientific atoms use RawHash and FoldHash for the exact
+	//   coefficient and tagged scale accessed via DecimalIdentity.
 	// - For identifier/string atoms: RawHash holds exact case-sensitive FNV-1a 64-bit hash,
 	//   FoldHash holds case-insensitive/compatibility-folded FNV-1a 64-bit hash,
 	//   SymSlot (1-based; 0 = unassigned) links to Workspace's collision-checked local symbol table.

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/morpheme"
 )
 
 // Preserve the original dissection limit outside the screening API.
@@ -20,15 +21,17 @@ const (
 // Validate tokens as they are extracted. Parent containers are tracked
 // by the leaf scanner, so no parse tree or second validation pass is needed.
 type jsonGrammar struct {
-	observed            segmentFlags
-	state               ragel.JSONState
-	bad                 bool
-	quotedRecord        bool
-	linkedTypes         uint8
-	layoutEscapes       uint16
-	letterEscapes       int
-	dotQuote, keyEscape bool
-	realNumber          bool
+	observed                          segmentFlags
+	state                             ragel.JSONState
+	bad                               bool
+	quotedRecord                      bool
+	linkedTypes                       uint8
+	layoutEscapes                     uint16
+	letterEscapes                     int
+	dotQuote, keyEscape, keySurrogate bool
+	realNumber                        bool
+	decimal                           jsonDecimal
+	escapedScalar                     escapedMemberValue
 }
 
 // jsonRPCShape observes only root members of a conservative JSON-RPC 2.0
@@ -243,7 +246,7 @@ func jsonASCIIEnd(b []byte, i int) int {
 func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, policy, boundariesOnly bool) ([]byte, int) {
 	start := i + 1
 	g.letterEscapes = 0
-	g.dotQuote, g.keyEscape = false, false
+	g.dotQuote, g.keyEscape, g.keySurrogate = false, false, false
 	g.layoutEscapes = 0
 	g.quotedRecord, g.linkedTypes = false, 0
 	i = start
@@ -256,6 +259,11 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 		if i != start {
 			g.letterEscapes = -1
 		}
+	}
+	runStart := i
+	g.escapedScalar.n = 0
+	if i != start || g.state.WantsKey() {
+		g.escapedScalar.n = -1
 	}
 	// Prefix parsers and escapes can consume bytes outside this loop.
 	// Use the full candidate set unless the entire string was observed.
@@ -281,12 +289,18 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 		}
 		c := b[i]
 		if c == '"' {
+			if g.keyEscape && g.escapedScalar.n >= 0 {
+				g.escapedScalar.literal(b[runStart:i])
+			}
 			g.observed = observed
 			return b[start:i], i + 1
 		}
 		observed |= segmentByte[c]
 		switch {
 		case c == '\\':
+			if g.escapedScalar.n >= 0 {
+				g.escapedScalar.literal(b[runStart:i])
+			}
 			g.keyEscape = true
 			observed &^= segmentInspected
 			i++
@@ -310,6 +324,7 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 				fallthrough
 			case '"', '\\', '/', 'b', 'f':
 				g.letterEscapes = -1
+				g.escapedScalar.n = -1
 				i++
 			case 'u':
 				i++
@@ -326,6 +341,13 @@ func (g *jsonGrammar) readStringPlan(b []byte, i int, entry *httpFieldMeta, poli
 					}
 					value = value<<4 | rune(d)
 					i++
+				}
+				if g.escapedScalar.n >= 0 {
+					g.escapedScalar.unit(value)
+				}
+				runStart = i
+				if value >= 0xd800 && value <= 0xdfff {
+					g.keySurrogate = true
 				}
 				// A single-byte low projection of a Unicode letter can
 				// look like invalid UTF-8. Never mark ASCII escapes,
@@ -382,7 +404,8 @@ func (g *jsonGrammar) readScalar(b []byte, i int) int {
 		g.bad = true
 		return jsonFragmentEnd(b, i)
 	}
-	if b[i] == '-' {
+	g.decimal = jsonDecimal{negative: b[i] == '-'}
+	if g.decimal.negative {
 		i++
 	}
 	if i == len(b) || !jsonDigit(b[i]) {
@@ -393,6 +416,7 @@ func (g *jsonGrammar) readScalar(b []byte, i int) int {
 		i++
 	} else {
 		for i < len(b) && jsonDigit(b[i]) {
+			g.decimal.digit(b[i])
 			i++
 		}
 	}
@@ -403,21 +427,38 @@ func (g *jsonGrammar) readScalar(b []byte, i int) int {
 			g.bad = true
 		}
 		for i < len(b) && jsonDigit(b[i]) {
+			g.decimal.digit(b[i])
+			if g.decimal.power > -morpheme.MaxFractionDigits {
+				g.decimal.power--
+			} else {
+				g.decimal.exhausted = true
+			}
 			i++
 		}
 	}
 	if i < len(b) && (b[i] == 'e' || b[i] == 'E') {
 		g.realNumber = true
 		i++
-		if i < len(b) && (b[i] == '+' || b[i] == '-') {
+		negative := i < len(b) && b[i] == '-'
+		if i < len(b) && (b[i] == '+' || negative) {
 			i++
 		}
 		if i == len(b) || !jsonDigit(b[i]) {
 			g.bad = true
 		}
+		var exp int16
 		for i < len(b) && jsonDigit(b[i]) {
+			if exp > morpheme.MaxDecimalExponent/10 {
+				g.decimal.exhausted = true
+			} else {
+				exp = exp*10 + int16(b[i]-'0')
+			}
 			i++
 		}
+		if negative {
+			exp = -exp
+		}
+		g.decimal.power += exp
 	}
 	return i
 }
@@ -850,4 +891,85 @@ func simpleJSONType(name string) bool {
 		}
 	}
 	return name != "true" && name != "false" && name != "null"
+}
+
+// scalarMemberNames tracks only reserved names with a directly assigned
+// quoted label. A duplicate, escaped spelling or container loses this
+// proof, including when a nested member emits no field of its own.
+type scalarMemberNames struct {
+	slots       [2]int
+	names       [2][]byte
+	seen, label uint8
+	ambiguous   bool
+}
+
+func scalarMemberBit(k []byte) uint8 {
+	switch string(k) {
+	case "constructor":
+		return 1
+	case "prototype":
+		return 2
+	}
+	return 0
+}
+
+func (p *scalarMemberNames) key(k []byte, escaped bool, index int) {
+	if escaped || string(k) == "__proto__" {
+		p.ambiguous = true
+		return
+	}
+	bit := scalarMemberBit(k)
+	if bit == 0 {
+		return
+	}
+	p.ambiguous = p.ambiguous || p.seen&bit != 0
+	p.seen |= bit
+	p.slots[bit-1], p.names[bit-1] = index, k
+}
+
+func (p *scalarMemberNames) value(k, v []byte, index int) {
+	bit := scalarMemberBit(k)
+	if bit != 0 && p.seen&bit != 0 && p.slots[bit-1]+1 == index && simpleJSONType(string(v)) {
+		p.label |= bit
+	}
+}
+
+func (p *scalarMemberNames) bind(b *httpParamBatch) {
+	if p.ambiguous || p.seen == 0 || p.seen != p.label || len(b.views.fields) < len(b.slots) {
+		return
+	}
+	for bit := uint8(1); bit <= 2; bit++ {
+		if p.seen&bit == 0 {
+			continue
+		}
+		i := p.slots[bit-1]
+		if i+1 >= len(b.slots) || b.slots[i].name != string(p.names[bit-1]) {
+			return
+		}
+		m, next := &b.views.fields[i], &b.views.fields[i+1]
+		if m.component != httpNameOnly || m.broken || m.conflict || m.truncated || next.container != httpJSON || !next.semanticValue() ||
+			next.conflict || next.depth != m.depth || next.scope != m.scope || next.parent != m.parent || b.slots[i+1].name != b.slots[i].name {
+			return
+		}
+	}
+	// Restore the original key bytes only once the complete grammar
+	// has established ownership. No synthetic member becomes evidence.
+	// Inspect all scalar values and siblings independently.
+	for bit := uint8(1); bit <= 2; bit++ {
+		if p.seen&bit == 0 {
+			continue
+		}
+		i := p.slots[bit-1]
+		b.slots[i].value = b.slots[i].name
+		b.rawSlices[i] = p.names[bit-1]
+		b.views.fields[i].argument = 0
+		b.views.fields[i].identifier = true
+		b.regions.inlineName = true
+	}
+}
+
+// Only a fully declared plain text record admits an inferred binding.
+func plainTextDocument(contentType string) bool {
+	media, params, _ := strings.Cut(contentType, ";")
+	return strings.TrimSpace(media) == "text/plain" && (params == "" || strings.TrimSpace(params) == "charset=utf-8" || strings.TrimSpace(params) == "charset=us-ascii")
 }

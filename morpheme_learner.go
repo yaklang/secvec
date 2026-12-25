@@ -179,16 +179,18 @@ func TrainMorphemeSidecarModel(
 	rep MorphemeRepKind,
 	provenance string,
 ) (*MorphemeSidecarModel, error) {
-	return trainMorpheme(samples, rep, provenance, false)
+	return trainMorpheme(samples, rep, provenance, nil)
 }
 
-func trainMorpheme(samples []AuthorizedMorphemeSample, rep MorphemeRepKind, provenance string, local bool) (*MorphemeSidecarModel, error) {
+type localProjection func(*morpheme.Workspace, *morpheme.Semantic128) [islandDims]float32
+
+func trainMorpheme(samples []AuthorizedMorphemeSample, rep MorphemeRepKind, provenance string, local localProjection) (*MorphemeSidecarModel, error) {
 	if len(samples) < 16 {
 		return nil, errors.New("secvec: insufficient authorized training samples for MorphemeSidecarModel")
 	}
 
 	dim := rep.Dim()
-	if local {
+	if local != nil {
 		dim = islandDims
 	}
 	classIndex := make(map[string]int)
@@ -218,14 +220,19 @@ func trainMorpheme(samples []AuthorizedMorphemeSample, rep MorphemeRepKind, prov
 		}
 
 		ws.Scan(s.Payload, cfg)
-		mv := ws.ProjectVector()
+		var mv morpheme.Semantic128
+		if local != nil {
+			mv = ws.ProjectContentVector()
+		} else {
+			mv = ws.ProjectVector()
+		}
 		var p2 *PVec2x
 		if rep == RepFusedPVec2x256 || rep == RepFusedCore {
 			v2 := EmbedPayload2x(s.Payload)
 			p2 = &v2
 		}
-		if local {
-			x := islandFeatures(ws, &mv)
+		if local != nil {
+			x := local(ws, &mv)
 			feats[i] = x[:]
 		} else {
 			feats[i] = ExtractMorphemeRepresentation(rep, mv, p2)

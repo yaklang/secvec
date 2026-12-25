@@ -184,6 +184,10 @@ void sv_predict_2x_batch(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
 // (ungated) lexical projection, valid until the next use of this scratch.
 int sv_predict_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
                        const uint8_t* payload, size_t length);
+// Optional caller-owned buffer receives numC unmodified fused scores only
+// for a complete head. A negative first entry indicates no complete ranking.
+int sv_predict_observed(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
+                        const uint8_t* payload, size_t length, double* observed);
 // Process [first,count) through the first tie, returning its index or count.
 size_t sv_predict_2x_checked(const sv_infer_ctx_t* ctx, sv_infer_scratch_t* sc,
                              const float* vecs, size_t first, size_t count, sv_infer_out_t* results,

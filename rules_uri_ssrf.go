@@ -1095,6 +1095,9 @@ func sliceHasSuffixASCII(a []byte, s string) bool {
 }
 
 func findByte(b []byte, ch byte) int {
+	if len(b) >= 24 {
+		return firstByteSpan(b, ch, 0)
+	}
 	for i, c := range b {
 		if c == ch {
 			return i

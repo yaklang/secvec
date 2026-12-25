@@ -151,9 +151,32 @@ func sat32(count uint32, half float64) float32 {
 	return clampUnit(x / (x + half))
 }
 
-// ProjectCoreVector computes coordinates [0..103] of Semantic128 (Layers 1–6 and Layer 7D
-// Role-Family Markov Transitions) in O(1) time without running the [104..127] bigram Count-Sketch.
+// ProjectVector computes the 128-dimensional Semantic128 feature vector from a finished Workspace
+// in O(1) time (zero input rescan, zero heap allocations).
+func (w *Workspace) ProjectVector() Semantic128 {
+	return w.projectVector(false, true)
+}
+
+// ProjectContentVector is the effective syntax projection. Use this
+// for comparing the same expression across declared input formats.
+// ProjectVector retains all original transport and evidence channels.
+func (w *Workspace) ProjectContentVector() Semantic128 {
+	return w.projectVector(true, true)
+}
+
+// ProjectCoreVector matches ProjectVector through coordinate 103. The
+// unused sketch coordinates [104:128] remain zero for island inference.
 func (w *Workspace) ProjectCoreVector() Semantic128 {
+	return w.projectVector(false, false)
+}
+
+// ProjectContentCoreVector is the same restriction of ProjectContentVector.
+// It preserves the content view's treatment of transport and evidence.
+func (w *Workspace) ProjectContentCoreVector() Semantic128 {
+	return w.projectVector(true, false)
+}
+
+func (w *Workspace) projectVector(contentOnly, withSketch bool) Semantic128 {
 	var v Semantic128
 	if !w.finished {
 		w.Finish()
@@ -166,8 +189,17 @@ func (w *Workspace) ProjectCoreVector() Semantic128 {
 	}
 
 	bytesN := float64(maxU32(w.Ledger.BytesScanned, 1))
+	if contentOnly {
+		rawLn = effLn
+		bytesN = float64(maxU32(effLn.lexer.viewPos, 1))
+	}
 	atomsN := float64(maxU32(effLn.totalAtoms, 1))
 	boundsN := float64(maxU32(effLn.totalBounds, 1))
+	if contentOnly {
+		// Exactly one boundary per atom plus EOF. A transport flush
+		// isolates readers but is not part of the expression's density.
+		boundsN = float64(effLn.totalAtoms) + 1
+	}
 
 	// ---- [0..15] Layer 1: Basic Atom Distribution & Entropy ----
 	if effLn.totalAtoms > 0 {
@@ -237,12 +269,14 @@ func (w *Workspace) ProjectCoreVector() Semantic128 {
 	v[23] = sat32(effLn.boundBitCounts[10], 1.5)                          // BoundTag
 	v[24] = sat32(rawLn.boundBitCounts[11]+effLn.boundBitCounts[11], 1.0) // BoundControlChar (C0/C1/ZWSP/Bidi)
 	v[25] = sat32(rawLn.boundBitCounts[12], 1.5)                          // BoundUnicodeSeparator
-	v[26] = sat32(effLn.boundBitCounts[13], 2.0)                          // BoundEncodingEscape
-	if w.DerivedChanged() {
-		compDelta := absDiffU32(w.lanes[1].totalComps, w.lanes[0].totalComps)
-		atomDelta := absDiffU32(w.lanes[1].totalAtoms, w.lanes[0].totalAtoms)
-		v[27] = sat32(compDelta*2+effLn.decodedBounds, 2.0)
-		v[31] = clampUnit(float64(atomDelta) / float64(maxU32(w.lanes[1].totalAtoms, 1)))
+	if !contentOnly {
+		v[26] = sat32(effLn.boundBitCounts[13], 2.0) // BoundEncodingEscape
+		if w.DerivedChanged() {
+			compDelta := absDiffU32(w.lanes[1].totalComps, w.lanes[0].totalComps)
+			atomDelta := absDiffU32(w.lanes[1].totalAtoms, w.lanes[0].totalAtoms)
+			v[27] = sat32(compDelta*2+effLn.decodedBounds, 2.0)
+			v[31] = clampUnit(float64(atomDelta) / float64(maxU32(w.lanes[1].totalAtoms, 1)))
+		}
 	}
 	v[28] = sat32(rawLn.lowConfBounds+effLn.lowConfBounds, 1.5)
 	v[29] = clampUnit(float64(effLn.maxQuoteDepth) / 2.0)
@@ -297,6 +331,11 @@ func (w *Workspace) ProjectCoreVector() Semantic128 {
 	var top1, top2, top3 float32
 	for i := range islands {
 		s := islands[i].Salience
+		if contentOnly && islands[i].Head.Flags&CompFlagFromDecodedView != 0 {
+			head := islands[i].Head
+			head.Flags &^= CompFlagFromDecodedView
+			s = computeCompositeSalience(&head)
+		}
 		if s > top1 {
 			top3 = top2
 			top2 = top1
@@ -368,16 +407,8 @@ func (w *Workspace) ProjectCoreVector() Semantic128 {
 		}
 	}
 
-	return v
-}
-
-// ProjectVector computes the full 128-dimensional Semantic128 feature vector from a finished Workspace
-// in O(1) time (zero input rescan, zero heap allocations).
-func (w *Workspace) ProjectVector() Semantic128 {
-	v := w.ProjectCoreVector()
-	effLn := &w.lanes[0]
-	if w.DerivedChanged() {
-		effLn = &w.lanes[1]
+	if !withSketch {
+		return v
 	}
 
 	// ---- [104..127] Layer 7C: Bounded Count-Sketch of Structural Composite & Atom-Kind Bigrams ----

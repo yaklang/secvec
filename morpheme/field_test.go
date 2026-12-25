@@ -236,7 +236,8 @@ func TestOperandGapsKeepEffectiveOrigin(t *testing.T) {
 	for _, p := range []struct {
 		mode InputMode
 		gap  string
-	}{{ModePayload, "\u0085"}, {ModeQuery, "%C2%85"}, {ModeForm, "%C2%85"}, {ModeJSON, `\u0085`}} {
+	}{{ModePayload, "\u0085"}, {ModeQuery, "%C2%85"}, {ModeForm, "%C2%85"}, {ModeJSON, `\u0085`},
+		{ModePayload, "\u200b"}, {ModeQuery, "%E2%80%8C"}, {ModeForm, "%E2%80%8D"}, {ModeJSON, "\\u200b"}} {
 		cfg := DefaultConfig()
 		cfg.Mode = p.mode
 		cfg.DeclaredOnly = p.mode != ModePayload
@@ -396,5 +397,213 @@ func TestResidualPercentIsOpaqueAtDeclaredDepth(t *testing.T) {
 				t.Fatalf("%q split=%d status=%d trips=%d mod=%d", x, split, w.Status, trips, mods)
 			}
 		}
+	}
+}
+
+func TestStructuralBoundariesAndTokenWidth(t *testing.T) {
+	w := NewWorkspace()
+	for _, tc := range []struct {
+		input string
+		want  []RoleMask
+	}{
+		{"O\u200bR\u200b④", []RoleMask{RoleLogicalOp, RoleNumericValue}},
+		{"se\u200dlect\u200citem", []RoleMask{RoleProjection, RoleIdentifier}},
+		{"un\u200bion\u200bſelect\u200b⓪", []RoleMask{RoleSetConnector, RoleProjection, RoleNumericValue}},
+		{"ſеleсt", []RoleMask{RoleProjection}}, // mixed Cyrillic and Latin
+		{"acc\u200bount42", []RoleMask{RoleIdentifier}},
+		{"cаt", []RoleMask{RoleIdentifier}},
+	} {
+		for _, chunk := range []int{1, 2, 3, len(tc.input)} {
+			cfg := DefaultConfig()
+			w.Reset(cfg)
+			b := []byte(tc.input)
+			for i := 0; i < len(b); i += chunk {
+				w.FeedChunk(b[i:min(i+chunk, len(b))])
+			}
+			w.Finish()
+			ats := w.EffectiveAtomsForCheck()
+			if len(ats) != len(tc.want) {
+				t.Fatalf("chunk=%d %q: %d atoms, want %d", chunk, tc.input, len(ats), len(tc.want))
+			}
+			for i, a := range ats {
+				if a.Roles&tc.want[i] == 0 || i > 0 && a.RawStart <= ats[i-1].RawEnd {
+					t.Fatalf("chunk=%d %q atom %d got %v roles=%#x, want %#x", chunk, tc.input, i, a.Kind, a.Roles, tc.want[i])
+				}
+			}
+		}
+	}
+	for _, s := range []string{"іѕ", "іſѕѕ", "оі", "order42", "ſelector", strings.Repeat("q", 65536) + "or"} {
+		w.Scan([]byte(s), DefaultConfig())
+		for _, a := range w.EffectiveAtomsForCheck() {
+			if a.Kind == AtomKeywordCandidate {
+				t.Errorf("%q became a structural token", s[:min(22, len(s))])
+			}
+		}
+	}
+}
+
+func TestIncompleteSelectorsAreFlatAndUnknown(t *testing.T) {
+	w := NewWorkspace()
+	for _, sep := range []string{"..", "%2E%2E", "..%01"} {
+		cfg := DefaultConfig()
+		cfg.Mode = ModeQuery
+		input := []byte(strings.Repeat(sep+"label", 80) + sep + "0x3D=61")
+		w.Reset(cfg)
+		for i := range input {
+			w.FeedChunk(input[i : i+1])
+		}
+		w.Finish()
+		if w.Status.HasOverflow() || !w.EffectiveFragments().Has(FragMissingOperand) {
+			t.Errorf("prefix %q status %d fragments %x", sep, w.Status, w.EffectiveFragments())
+		}
+		for _, v := range w.EffectiveComposites() {
+			if v.Truth == TruthConstantTrue || v.Truth == TruthConstantFalse {
+				t.Fatalf("invalid selector folded: %+v", v)
+			}
+		}
+	}
+	for s, kind := range map[string]CompositeKind{"path.leaf": CompMemberAccess, "../one": CompPathSequence, "../../records/.config": CompPathSequence} {
+		w.Scan([]byte(s), DefaultConfig())
+		seen := false
+		for _, v := range w.EffectiveComposites() {
+			seen = seen || v.Kind == kind
+		}
+		if !seen {
+			t.Fatalf("lost valid reduction %q", s)
+		}
+	}
+}
+
+func TestNegationAndHyphenatedNames(t *testing.T) {
+	w := NewWorkspace()
+	for _, part := range []string{" > not-ready", "=!active", "&.name"} {
+		w.Scan([]byte("key"+strings.Repeat(part, 75)), DefaultConfig())
+		if w.Status.HasOverflow() || w.Ledger.PeakStackDepth >= MaxExprStackDepth {
+			t.Errorf("flat names %q used depth %d", part, w.Ledger.PeakStackDepth)
+		}
+	}
+	for _, expr := range []string{"NOT 4=4", "NOT (5=5)", "!(3=3)"} {
+		w.Scan([]byte(expr), DefaultConfig())
+		c := w.EffectiveComposites()
+		if len(c) == 0 || c[len(c)-1].Op != OpNot || c[len(c)-1].Truth != TruthConstantFalse {
+			t.Errorf("lost negation in %q: %+v", expr, c)
+		}
+	}
+	w.Scan([]byte(strings.Repeat("not ", MaxExprStackDepth+1)+"(1=2)"), DefaultConfig())
+	if !w.Status.HasOverflow() {
+		t.Error("genuine unary nesting must report overflow")
+	}
+}
+
+// A child of a brace block may follow several sibling names or a
+// completed condition. Neither consumes an argument frame of its own.
+func TestCompletedBlockHeadersAreLocal(t *testing.T) {
+	w := NewWorkspace()
+	for _, tc := range []struct {
+		head  string
+		depth int
+	}{
+		{" first second child {", 19},
+		{" state.phase == current {", 9},
+	} {
+		s := strings.Repeat(tc.head, tc.depth) + " total + 1 " + strings.Repeat("} ", tc.depth)
+		for _, chunk := range []int{1, len(s)} {
+			w.Reset(DefaultConfig())
+			for i := 0; i < len(s); i += chunk {
+				w.FeedChunk([]byte(s[i:min(i+chunk, len(s))]))
+			}
+			w.Finish()
+			if w.Status.HasOverflow() || w.EffectiveFragments().Has(FragUnmatchedDelimiter) {
+				t.Errorf("header %q depth %d status %d fragments %x", tc.head, tc.depth, w.Status, w.EffectiveFragments())
+			}
+			count := 0
+			for _, c := range w.EffectiveComposites() {
+				if c.Kind != CompGroupExpr {
+					continue
+				}
+				count++
+				if c.Truth == TruthConstantTrue || c.Truth == TruthConstantFalse || int(c.RawStart) != (tc.depth-count+1)*len(tc.head)-1 || int(c.RawEnd) != len(s)-1-2*(tc.depth-count) {
+					t.Fatalf("header %q group %d invalid span or leaked truth %+v", tc.head, count, c)
+				}
+			}
+			if count != tc.depth {
+				t.Errorf("header %q closed %d of %d blocks", tc.head, count, tc.depth)
+			}
+		}
+	}
+}
+
+func TestQualifiedWordOperatorsStayLocal(t *testing.T) {
+	w := NewWorkspace()
+	for _, part := range []string{"div.item ", "mod.element ", "div.item%20", "mod.element%20"} {
+		input := []byte(strings.Repeat(part, 40))
+		cfg := DefaultConfig()
+		cfg.Mode = ModeQuery
+		w.Reset(cfg)
+		for i := range input {
+			w.FeedChunk(input[i : i+1])
+		}
+		w.Finish()
+		if w.Status.HasOverflow() {
+			t.Errorf("qualified names %q overflow depth %d", part, w.Ledger.PeakStackDepth)
+		}
+		members := 0
+		for _, c := range w.EffectiveComposites() {
+			if c.Kind == CompMemberAccess {
+				members++
+			}
+		}
+		if members == 0 {
+			t.Errorf("no qualified names for %q", part)
+		}
+	}
+	for _, s := range []string{"8 div 2 = 4", "8div.5=16", "11 mod 3 = 2", "8 / 2 = 4", "11 % 3 = 2"} {
+		w.Scan([]byte(s), DefaultConfig())
+		cs := w.EffectiveComposites()
+		if len(cs) == 0 || cs[len(cs)-1].Truth != TruthConstantTrue {
+			t.Errorf("lost infix arithmetic %q", s)
+		}
+	}
+}
+
+func TestLeadingSelectorKeepsOnlyItsOwnOperand(t *testing.T) {
+	w := NewWorkspace()
+	for _, s := range []string{
+		"{{title " + strings.Repeat("(or .X.Y (index $.X) ", 4) + ".Page" + strings.Repeat(")", 4) + "}}",
+		"(.blue)=(.blue)", "(or .entry)=(or .entry)", "(.green.name)=(.green.name)",
+	} {
+		for _, chunk := range []int{1, 7, len(s)} {
+			w.Reset(DefaultConfig())
+			raw := []byte(s)
+			for len(raw) > 0 {
+				n := min(len(raw), chunk)
+				w.FeedChunk(raw[:n])
+				raw = raw[n:]
+			}
+			w.Finish()
+			if w.Status.IsIncomplete() || w.Ledger.StackOverflows != 0 {
+				t.Fatalf("unbound selector consumed operator stack: %v depth %d", w.Status, w.Ledger.PeakStackDepth)
+			}
+			for _, v := range w.EffectiveComposites() {
+				if v.Truth == TruthConstantTrue || v.Truth == TruthConstantFalse {
+					t.Fatalf("unknown selector exported a constant: %+v", v)
+				}
+			}
+		}
+	}
+	// Dot pairs, fractional numbers and explicit member owners are
+	// handled by their own productions.
+	w.Scan([]byte("(.5+.5)=1"), DefaultConfig())
+	if c := w.EffectiveComposites(); len(c) == 0 || c[len(c)-1].Truth != TruthConstantTrue {
+		t.Fatal("lost fractional expression")
+	}
+	w.Scan([]byte("(palette.blue)"), DefaultConfig())
+	if c := w.EffectiveComposites(); len(c) < 2 || c[0].Kind != CompMemberAccess || c[0].RawStart != 1 || c[0].RawEnd != 13 {
+		t.Fatalf("lost owner: %+v", c)
+	}
+	n := MaxExprStackDepth + 1
+	w.Scan([]byte(strings.Repeat("(", n)+".name"+strings.Repeat(")", n)), DefaultConfig())
+	if w.Status&StatusOverflowDepth == 0 || !w.Status.IsIncomplete() {
+		t.Fatal("real depth limit ignored")
 	}
 }

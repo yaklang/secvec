@@ -224,12 +224,6 @@ func peeledNumericSQL(view []byte) bool {
 	return n < len(view) && decodedNumericSQL(buf[:n], true)
 }
 
-// Case-preserving views may contain either ASCII case. The mask is a
-// necessary condition only. Exact matching still decides the outcome.
-func maskLetter(m *[4]uint64, lower byte) bool {
-	return m[1]&(uint64(0x100000001)<<(lower-'a'+1)) != 0
-}
-
 func isOffensiveScannerUA(ua []byte, m *[4]uint64, v *PVec2x) bool {
 	if v[DimReconScannerSignal] >= 0.70 {
 		return true

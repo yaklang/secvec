@@ -14,10 +14,15 @@ type derivedDecoder struct {
 	u8             utf8StreamState
 	declaredOnly   bool
 	pendingControl TransformMask
+	applied        TransformMask
+	presentation   [MaxCarryBytes]runeEvent
+	presentationN  uint8
 }
 
 func (dd *derivedDecoder) reset(mode InputMode, hypothesis bool, maxBytes uint32) {
 	dd.drv.reset(mode, hypothesis, maxBytes)
+	dd.presentationN = 0
+	dd.applied = 0
 	dd.pendingControl = 0
 	dd.pct = pctUTF8State{}
 	dd.u8.reset()
@@ -30,14 +35,34 @@ func (dd *derivedDecoder) hypMask() TransformMask {
 	return 0
 }
 
+// Plain ASCII may bypass the decoding state machine only between complete
+// escapes. The next byte can still finish a presentation control sequence
+// or inherit a suppressed separator from the previous chunk.
 func (dd *derivedDecoder) isPassthroughIdle() bool {
-	return !dd.drv.overflowed && dd.drv.state == drvNormal &&
-		dd.u8.bufLen == 0 && dd.pct.n == 0 && dd.pendingControl == 0
+	return dd.drv.state == drvNormal && !dd.drv.overflowed && dd.u8.bufLen == 0 &&
+		dd.pct.n == 0 && dd.pendingControl == 0 && dd.presentationN == 0
 }
 
 // feedByte consumes one raw byte at rawPos in O(1) time and emits zero or more derived runeEvents.
 func (dd *derivedDecoder) feedByte(b byte, rawPos uint32, emit func(runeEvent)) {
 	if dd.drv.overflowed {
+		return
+	}
+	if b < utf8.RuneSelf && dd.u8.bufLen == 0 {
+		// A complete ASCII hex digit needs neither a UTF-8 carry nor
+		// the malformed escape recovery path. Consume exactly this byte.
+		d := &dd.drv
+		if d.state == drvPct1 && hexVal(b) >= 0 {
+			d.escBuf[0], d.escEnd, d.state = b, rawPos+1, drvPct2
+			return
+		}
+		if d.state == drvPct2 && hexVal(b) >= 0 {
+			d.state = drvNormal
+			decoded := byte(hexVal(d.escBuf[0])<<4 | hexVal(b))
+			dd.feedPercentByte(decoded, d.escStart, rawPos+1, TransformURLPercent|dd.hypMask(), emit)
+			return
+		}
+		dd.feedRawRune(runeEvent{r: rune(b), rawStart: rawPos, rawEnd: rawPos + 1, validUTF8: true}, emit)
 		return
 	}
 	dd.u8.feedByte(b, rawPos, func(ev runeEvent) {
@@ -74,6 +99,12 @@ func (dd *derivedDecoder) feedPercentByte(decodedByte byte, rawStart, rawEnd uin
 			return
 		}
 		if decodedByte < 0xC2 || decodedByte > 0xF4 {
+			// Outside a UTF-8 sequence a C1 octet is ambiguous. Keep
+			// the invalid atom and status. Record the alternate control
+			// role without replacing the byte or joining adjacent words.
+			if decodedByte >= 0x80 && decodedByte <= 0x9f {
+				xf |= TransformControl | TransformHypothesis
+			}
 			dd.emitFolded(runeEvent{
 				r:         utf8.RuneError,
 				rawStart:  rawStart,
@@ -107,7 +138,53 @@ func (dd *derivedDecoder) feedPercentByte(decodedByte byte, rawStart, rawEnd uin
 	}
 }
 
+// Only the effective view can elide a formatting control. The raw
+// lane retains all events. A complete CSI has a leader, optional
+// parameters and a final byte. An incomplete sequence is literal, and
+// the bounded pending events are never read across a transport flush.
 func (dd *derivedDecoder) emitFolded(ev runeEvent, emit func(runeEvent)) {
+	if n := int(dd.presentationN); n > 0 {
+		wantBracket := n == 1 && dd.presentation[0].r == 0x1b
+		switch {
+		case ev.validUTF8 && !wantBracket && ev.r >= 0x40 && ev.r <= 0x7e:
+			dd.drv.changed = true
+			dd.pendingControl |= TransformControl | ev.transform | dd.hypMask()
+			for _, p := range dd.presentation[:n] {
+				dd.pendingControl |= p.transform
+			}
+			dd.presentationN = 0
+			return
+		case ev.validUTF8 && n < len(dd.presentation) && (wantBracket && ev.r == '[' || !wantBracket && ev.r >= 0x30 && ev.r <= 0x3f):
+			dd.presentation[n] = ev
+			dd.presentationN++
+			return
+		default:
+			dd.flushPresentation(emit)
+		}
+	}
+	if ev.validUTF8 {
+		switch ev.r {
+		case 0x1b, 0x9b:
+			dd.presentation[0] = ev
+			dd.presentationN = 1
+			return
+		case '\b':
+			dd.drv.changed = true
+			dd.pendingControl |= ev.transform | TransformControl | dd.hypMask()
+			return
+		}
+	}
+	dd.emitVisible(ev, emit)
+}
+
+func (dd *derivedDecoder) flushPresentation(emit func(runeEvent)) {
+	for _, p := range dd.presentation[:dd.presentationN] {
+		dd.emitVisible(p, emit)
+	}
+	dd.presentationN = 0
+}
+
+func (dd *derivedDecoder) emitVisible(ev runeEvent, emit func(runeEvent)) {
 	if dd.drv.overflowed {
 		return
 	}
@@ -135,6 +212,7 @@ func (dd *derivedDecoder) emitFolded(ev runeEvent, emit func(runeEvent)) {
 	ev.transform |= dd.pendingControl
 	dd.pendingControl = 0
 	if ev.transform != 0 {
+		dd.applied |= ev.transform
 		dd.drv.changed = true
 	}
 	dd.drv.outBytes++
@@ -166,7 +244,7 @@ func (dd *derivedDecoder) feedRawRune(ev runeEvent, emit func(runeEvent)) {
 				return
 			}
 			// URL '%XX'
-			if ev.r == '%' && (!dd.declaredOnly || d.mode == ModeQuery || d.mode == ModeForm) {
+			if ev.r == '%' && (!dd.declaredOnly || d.mode == ModeQuery || d.mode == ModeForm || d.mode == ModeJSON && d.hypothesis) {
 				d.state = drvPct1
 				d.escStart = ev.rawStart
 				d.escEnd = ev.rawEnd
@@ -440,6 +518,7 @@ func (dd *derivedDecoder) flushLiteralEntity(emit func(runeEvent)) {
 // flushEOF flushes any incomplete UTF-8 or trailing incomplete escape at stream end.
 // Returns true if an escape or UTF-8 sequence was truncated at EOF.
 func (dd *derivedDecoder) flushEOF(emit func(runeEvent)) bool {
+	defer dd.flushPresentation(emit)
 	truncated := dd.u8.flushEOF(func(ev runeEvent) {
 		dd.feedRawRune(ev, emit)
 	})

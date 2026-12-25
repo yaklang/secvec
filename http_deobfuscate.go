@@ -62,6 +62,7 @@ func (pb *httpParamBatch) normalizeCharset(body []byte, contentType string, maxB
 		if folds >= 2 {
 			if trace {
 				pb.regions.fold.entity, pb.regions.fold.offsets = dec, offsets
+				pb.regions.fold.original = body
 			}
 			return dec, true, 0
 		}

@@ -1518,7 +1518,7 @@ func (m *Model) predictGoBatch(vecs []PVec2x, out []Prediction) {
 			out[i] = out[last]
 			continue
 		}
-		out[i] = m.predictHeadsWithRows(vecs[i][:], &residual, true, false, false, nil, rows)
+		out[i] = m.predictHeadsWithRows(vecs[i][:], &residual, true, false, false, nil, rows, nil)
 		if !out[i].IsAttack && !out[i].IsOOD {
 			last = i
 		}
@@ -1769,6 +1769,10 @@ func (m *Model) predictWithPayload(rawIn []float32, payload []byte, withExplain,
 // During residual fitting the caller needs the unmodified posterior before any
 // policy veto, abstention, or label selection.
 func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, allowCFast bool, posterior []float64) Prediction {
+	return m.predictObserved(rawIn, payload, withExplain, allowCFast, posterior, nil)
+}
+
+func (m *Model) predictObserved(rawIn []float32, payload []byte, withExplain, allowCFast bool, posterior []float64, trace *familyTrace) Prediction {
 	if m == nil || len(m.Classes) == 0 || len(rawIn) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
 	}
@@ -1777,25 +1781,25 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 	_, builtinLexical := m.lexical.(*quantizedLexical)
 	if posterior == nil && !withExplain && allowCFast && m.canFuseFastVerdicts() && (vectorOnly || m.lexical == nil || builtinLexical) {
 		d := m.effectiveDim()
-		v, tie := m.cFast.runCFusedFastVerdict(rawIn, d, payload, &residual)
+		v, tie := m.cFast.runCFusedObserved(rawIn, d, payload, &residual, trace, m.Classes)
 		if !tie {
 			return m.finishFastVerdict(rawIn, d, v, vectorOnly)
 		}
-		return m.predictHeads(rawIn, &residual, vectorOnly, false, false, nil)
+		return m.predictHeadsWithRows(rawIn, &residual, vectorOnly, false, false, nil, headRows{}, trace)
 	}
 	if !vectorOnly && m.logitFusion && m.DeepV3 != nil && m.DeepV3.OutClasses > 0 && m.DeepV3.Hidden1 > 0 && m.DeepV3.Hidden2 > 0 {
 		m.projectLexical(payload, &residual, minInt(m.DeepV3.OutClasses, len(m.Classes)))
 	}
-	return m.predictHeads(rawIn, &residual, vectorOnly, withExplain, allowCFast, posterior)
+	return m.predictHeadsWithRows(rawIn, &residual, vectorOnly, withExplain, allowCFast, posterior, headRows{}, trace)
 }
 
 // The reference path never needs the original bytes. Preserve vectorOnly
 // independently of the residual since a nonempty payload can project to zero.
 func (m *Model) predictHeads(rawIn []float32, residual *[64]float32, vectorOnly, withExplain, allowCFast bool, posterior []float64) Prediction {
-	return m.predictHeadsWithRows(rawIn, residual, vectorOnly, withExplain, allowCFast, posterior, headRows{})
+	return m.predictHeadsWithRows(rawIn, residual, vectorOnly, withExplain, allowCFast, posterior, headRows{}, nil)
 }
 
-func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vectorOnly, withExplain, allowCFast bool, posterior []float64, rows headRows) Prediction {
+func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vectorOnly, withExplain, allowCFast bool, posterior []float64, rows headRows, trace *familyTrace) Prediction {
 	D := m.effectiveDim()
 	numC := len(m.Classes)
 	useLogitFusion := m.logitFusion
@@ -2301,7 +2305,10 @@ func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vec
 	}
 
 	if allowCFast && hasCFastNN && m.cFast != nil && numC <= 64 && m.nearHeadTie(order, finalScore, atkMass) {
-		return m.predictHeads(rawIn, residual, vectorOnly, withExplain, false, posterior)
+		return m.predictHeadsWithRows(rawIn, residual, vectorOnly, withExplain, false, posterior, headRows{}, trace)
+	}
+	if trace != nil {
+		trace.observePayload(m.Classes, finalScore)
 	}
 	winIdx := order[0]
 	allowlistVetoed := false

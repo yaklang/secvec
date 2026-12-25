@@ -1,32 +1,15 @@
 package secvec
 
-var scalarB64LUT = func() [256]uint16 {
-	var t [256]uint16
-	for i := range t {
-		t[i] = 0x100
-	}
-	for i := 0; i < 26; i++ {
-		t['A'+i] = uint16(i)
-		t['a'+i] = uint16(26 + i)
-	}
-	for i := 0; i < 10; i++ {
-		t['0'+i] = uint16(52 + i)
-	}
-	t['+'] = 62 | 0x40
-	t['/'] = 63 | 0x40
-	t['-'] = 62 | 0x80
-	t['_'] = 63 | 0x80
-	return t
-}()
-
-func isPrintableScalarByte(c byte) bool {
-	return (c >= ' ' && c <= 126) || c == '\t'
-}
+import "encoding/base64"
 
 // Decode only complete token encodings. Each step must shrink the
 // spelling and yield printable data. No decoded view is pooled with
 // another field, used as a negative signal, or retained for reporting.
 func encodedScalar(raw []byte) scalarProof {
+	return encodedScalarMasked(raw, nil)
+}
+
+func encodedScalarMasked(raw []byte, m *[4]uint64) scalarProof {
 	if encodedCommand(raw) {
 		return scalarProof{ClassCMDi, "encoded_command"}
 	}
@@ -42,7 +25,6 @@ func encodedScalar(raw []byte) scalarProof {
 		}
 		dst := buf[depth&1][:]
 		var n int
-		var checkedPrintable bool
 		markup := sawBase64 && b[0] == '\\'
 		switch {
 		case markup:
@@ -53,7 +35,7 @@ func encodedScalar(raw []byte) scalarProof {
 			if n < 8 || n == len(dst) || findByte(dst[:n], '\\') >= 0 || dst[0] != '<' || dst[n-1] != '>' {
 				return scalarProof{}
 			}
-		case findByte(b, '%') >= 0:
+		case scalarHasPercent(b, depth, m):
 			// Preserve plus in decoded data. At the transport boundary
 			// leave ambiguous form separators to the field parser.
 			if len(b) > len(dst) || !sawBase64 && findByte(b, '+') >= 0 {
@@ -70,19 +52,16 @@ func encodedScalar(raw []byte) scalarProof {
 				dst[i] = decodeHexNibble(b[2*i])<<4 | decodeHexNibble(b[2*i+1])
 			}
 		default:
-			n = printableASCIIBase64Token(b, dst)
+			n = printableBase64Token(b, dst)
 			sawBase64 = true
-			checkedPrintable = true
 		}
 		if n < 3 || n > maxNumericView || n >= len(b) {
 			break
 		}
 		b = dst[:n]
-		if !checkedPrintable {
-			for _, c := range b {
-				if !isPrintableScalarByte(c) {
-					return scalarProof{}
-				}
+		for _, c := range b {
+			if !scalarPrintable(c) {
+				return scalarProof{}
 			}
 		}
 		if markup {
@@ -125,19 +104,33 @@ func encodedHexWord(b []byte, intermediate bool) bool {
 	return letter
 }
 
+func scalarHasPercent(b []byte, depth int, m *[4]uint64) bool {
+	if depth == 0 && m != nil {
+		return maskHas(m, '%')
+	}
+	return findByte(b, '%') >= 0
+}
+
+var scalarBase64Digits = func() [256]byte {
+	d := stdB64DecLUT
+	d['-'], d['_'] = 62, 63
+	return d
+}()
+
+func scalarPrintable(c byte) bool { return c == '\t' || c >= ' ' && c <= '~' }
+
 func printableBase64Token(b, dst []byte) int {
-	return decodeStrictBase64Token(b, dst, false)
-}
-
-func printableASCIIBase64Token(b, dst []byte) int {
-	return decodeStrictBase64Token(b, dst, true)
-}
-
-func decodeStrictBase64Token(b, dst []byte, requirePrintable bool) int {
 	if len(b) < 4 || len(b) > 344 || len(b)%4 == 1 {
 		return 0
 	}
 	if b[0] != 'C' && !(b[0] >= 'I' && b[0] <= 'Z' || b[0] >= 'a' && b[0] <= 'f') {
+		return 0
+	}
+	// A usable layer must decode to at least three printable bytes.
+	// Reject impossible first groups before checking the entire alphabet.
+	x, y := scalarBase64Digits[b[0]], scalarBase64Digits[b[1]]
+	z, w := scalarBase64Digits[b[2]], scalarBase64Digits[b[3]]
+	if x|y|z|w > 63 || !scalarPrintable(x<<2|y>>4) || !scalarPrintable(y<<4|z>>2) || !scalarPrintable(z<<6|w) {
 		return 0
 	}
 	src := b
@@ -147,61 +140,24 @@ func decodeStrictBase64Token(b, dst []byte, requirePrintable bool) int {
 	if len(src) != len(b) && len(b)%4 != 0 {
 		return 0
 	}
-	if len(src)%4 == 1 {
+	codec := base64.RawStdEncoding
+	for _, c := range src {
+		if c == '-' || c == '_' {
+			codec = base64.RawURLEncoding
+			continue
+		}
+		if !isBase64AlphaNum(c) && c != '+' && c != '/' {
+			return 0
+		}
+	}
+	if codec.DecodedLen(len(src)) > len(dst) {
 		return 0
 	}
-	decLen := (len(src) * 3) / 4
-	if decLen > len(dst) {
+	n, err := codec.Strict().Decode(dst, src)
+	if err != nil {
 		return 0
 	}
-	var alphaFlags uint16
-	di, si := 0, 0
-	for si+4 <= len(src) {
-		u0, u1, u2, u3 := scalarB64LUT[src[si]], scalarB64LUT[src[si+1]], scalarB64LUT[src[si+2]], scalarB64LUT[src[si+3]]
-		alphaFlags |= (u0 | u1 | u2 | u3) & 0x1c0
-		if alphaFlags >= 0xc0 {
-			return 0
-		}
-		v0, v1, v2, v3 := byte(u0&0x3f), byte(u1&0x3f), byte(u2&0x3f), byte(u3&0x3f)
-		b0 := (v0 << 2) | (v1 >> 4)
-		b1 := (v1 << 4) | (v2 >> 2)
-		b2 := (v2 << 6) | v3
-		if requirePrintable && (!isPrintableScalarByte(b0) || !isPrintableScalarByte(b1) || !isPrintableScalarByte(b2)) {
-			return 0
-		}
-		dst[di], dst[di+1], dst[di+2] = b0, b1, b2
-		di += 3
-		si += 4
-	}
-	switch len(src) - si {
-	case 2:
-		u0, u1 := scalarB64LUT[src[si]], scalarB64LUT[src[si+1]]
-		alphaFlags |= (u0 | u1) & 0x1c0
-		if alphaFlags >= 0xc0 || (u1&0x0f) != 0 {
-			return 0
-		}
-		b0 := byte((u0&0x3f)<<2 | (u1&0x3f)>>4)
-		if requirePrintable && !isPrintableScalarByte(b0) {
-			return 0
-		}
-		dst[di] = b0
-		di++
-	case 3:
-		u0, u1, u2 := scalarB64LUT[src[si]], scalarB64LUT[src[si+1]], scalarB64LUT[src[si+2]]
-		alphaFlags |= (u0 | u1 | u2) & 0x1c0
-		if alphaFlags >= 0xc0 || (u2&0x03) != 0 {
-			return 0
-		}
-		v0, v1, v2 := byte(u0&0x3f), byte(u1&0x3f), byte(u2&0x3f)
-		b0 := (v0 << 2) | (v1 >> 4)
-		b1 := (v1 << 4) | (v2 >> 2)
-		if requirePrintable && (!isPrintableScalarByte(b0) || !isPrintableScalarByte(b1)) {
-			return 0
-		}
-		dst[di], dst[di+1] = b0, b1
-		di += 2
-	}
-	return di
+	return n
 }
 
 func decodedScalarOperation(b []byte) scalarProof {

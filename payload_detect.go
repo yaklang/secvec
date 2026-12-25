@@ -31,6 +31,9 @@ const (
 	// PayloadFromBehavior identifies an ordered syntax witness independent
 	// of the winning segment's classifier label.
 	PayloadFromBehavior PayloadSource = "behavior"
+	// PayloadFromStructure denotes an exact, unscored structural
+	// conflict. The application owns the binding semantics.
+	PayloadFromStructure PayloadSource = "structure"
 	// PayloadFromBinary means only an entropy/control-byte heuristic
 	// supported the classification of opaque bytes. No container or
 	// compression format is inferred or unpacked by DetectPayload.
@@ -44,7 +47,9 @@ const (
 type PayloadDetection struct {
 	// ContextRequired preserves a literal-only observation without
 	// authorizing a block. A consuming route and field role are required.
-	ContextRequired   bool                   `json:"context_required,omitempty"`
+	ContextRequired bool `json:"context_required,omitempty"`
+	// ConfusableName marks an escaped mixed-script comparison only.
+	ConfusableName    bool                   `json:"confusable_name,omitempty"`
 	Alert             bool                   `json:"alert"`
 	Review            bool                   `json:"review"`
 	Incomplete        bool                   `json:"incomplete"`
@@ -113,6 +118,10 @@ func (m *Model) detectPayload(raw []byte, mode ContentMode, visit func(int, Cont
 }
 
 func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace) (decision PayloadDetection, detectErr error) {
+	return m.detectPayloadObserved(raw, mode, visit, views, structure, ws, nil)
+}
+
+func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace, trace *familyTrace) (decision PayloadDetection, detectErr error) {
 	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
 		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
 		len(m.FeatureWeights) != m.effectiveDim() {
@@ -139,7 +148,10 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 	segments := s.spans
 	defer func() {
 		if detectErr == nil && !decision.Incomplete {
-			s.finishIslands(&decision, segments)
+			s.finishIslands(&decision, segments, trace)
+			if trace != nil && decision.Alert && decision.Segments == 1 {
+				trace.observeSignals(&s.vector, -1, "")
+			}
 		}
 	}()
 	if structure != nil {
@@ -186,7 +198,12 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 		} else if views != nil {
 			views(s.offset-len(s.bytes), describeViews(s.engine, s.ws.sc, summaryDecodeBytes, mode))
 		}
-		p := m.predictWithPayload(s.vector[:], s.lexicalBytes(), false, true)
+		// A local classifier is not a ranking for a multi-segment document.
+		var head *familyTrace
+		if len(s.bytes) == len(raw) {
+			head = trace
+		}
+		p := m.predictObserved(s.vector[:], s.lexicalBytes(), false, true, nil, head)
 		result := segmentDecision(s.engine, &s.sum, s.sum.span, doc.segments, &p)
 		if len(s.bytes) == len(raw) {
 			if err := result.checkContext(s.engine, s.ws.sc, &s.sum, &s.vector, s.pre); err != nil {
@@ -345,6 +362,9 @@ func (s *payloadStream) scanSegment() (part SegmentSpan, initial ragel.ContextFl
 	if s.contentMinBytes == 0 && len(b) <= summaryDecodeBytes {
 		if folded, offMap, folds := foldMathAlphanumericSlice(b, ws.mathFoldBuf, ws.mathFoldOff, true); folds >= 2 {
 			ws.mathFoldBuf, ws.mathFoldOff, ws.mathFoldCount = folded, offMap, folds
+			// Retain the pre-scan width evidence for admission. The
+			// observer reads the original stream, not these folded bytes.
+			s.islandGate.wide = true
 			scanTarget = folded
 		}
 	}

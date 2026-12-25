@@ -196,7 +196,7 @@ const (
 type httpFieldMeta struct {
 	island                                         fieldIsland
 	identifier, filename, formPlus, escapedLetters bool
-	dotQuote, privateSyntax, unfolded              bool
+	dotQuote, privateSyntax, unfolded, pagePart    bool
 	fileContent, fastScalar, terminalCommand       bool
 	argument                                       ragel.SyntaxLanguage
 	component, envelope                            uint8
@@ -204,7 +204,7 @@ type httpFieldMeta struct {
 	document                                       uint32 // first slot of this JSON frame or part
 	reportEntry                                    int    // one-based entry ordinal, shared by nested failure data
 	observed                                       segmentFlags
-	quotedRecord                                   bool
+	quotedRecord, markdown, plainText, textPair    bool
 	linkedTypes, extraCopies                       uint8
 	literal, querySeparator, policyList            bool
 	versionEscapes                                 uint8

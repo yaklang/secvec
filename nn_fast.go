@@ -567,6 +567,10 @@ type cFastVerdict struct {
 // Only a numerical tie needs the unscaled residual. It must be copied
 // before recycling scratch, since the reference pass never reads payload.
 func (cm *cFastModel) runCFusedFastVerdict(rawIn []float32, D int, payload []byte, residual *[64]float32) (cFastVerdict, bool) {
+	return cm.runCFusedObserved(rawIn, D, payload, residual, nil, nil)
+}
+
+func (cm *cFastModel) runCFusedObserved(rawIn []float32, D int, payload []byte, residual *[64]float32, trace *familyTrace, classes []ClassEntry) (cFastVerdict, bool) {
 	buf := cInferBufPool.Get().(*cInferBuf)
 	sc := buf.sc
 
@@ -584,7 +588,15 @@ func (cm *cFastModel) runCFusedFastVerdict(rawIn []float32, D int, payload []byt
 	if len(payload) == 0 {
 		ctx = cm.vectorCtx
 	}
-	tie := C.sv_predict_checked(ctx, sc, (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(payload))), C.size_t(len(payload))) != 0
+	// The heads-only log buffer is unused during a fused verdict.
+	var observed *C.double
+	if trace != nil {
+		observed = &sc.logProtoProb[0]
+	}
+	tie := C.sv_predict_observed(ctx, sc, (*C.uint8_t)(unsafe.Pointer(unsafe.SliceData(payload))), C.size_t(len(payload)), observed) != 0
+	if observed != nil && !tie && *observed >= 0 {
+		trace.observePayload(classes, unsafe.Slice((*float64)(unsafe.Pointer(observed)), len(classes)))
+	}
 	if tie && len(payload) > 0 {
 		*residual = *(*[64]float32)(unsafe.Pointer(&sc.dots[0]))
 	}

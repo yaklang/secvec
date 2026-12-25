@@ -1,15 +1,29 @@
 package morpheme
 
-import "unsafe"
+import (
+	"math/bits"
+	"unsafe"
+)
 
 // laneState holds all O(1) pre-allocated working buffers for one view lane
 // (Lane 0 = Raw primary view, Lane 1 = Incremental derived view).
 type laneState struct {
-	active bool
-	lexer  laneLexer
-	win    fixedWindowState
-	sr     shiftReduceState
-	obs    langObserverState
+	active      bool
+	lexer       laneLexer
+	win         fixedWindowState
+	sr          shiftReduceState
+	obs         langObserverState
+	projection  projectionState
+	calls       callState
+	application WordApplication
+	arguments   ArgumentList
+	literals    literalState
+	strings     stringTable
+	lines       lineLayout
+	fences      fenceState
+	sequences   sequenceState
+	method      MemberCall
+	text        textTransfer
 
 	// Rolling O(1) ring buffers + prefix/salient retained evidence arrays
 	atomRing    [AtomRingSize]Atom
@@ -33,9 +47,12 @@ type laneState struct {
 	islandCount    uint8
 
 	// Bounded 16-slot collision-checked local symbol table
-	symbols      [MaxSymbolSlots]SymbolEntry
-	symbolCount  uint8
-	symbolCursor uint8
+	symbols       [MaxSymbolSlots]SymbolEntry
+	symbolCount   uint8
+	symbolCursor  uint8
+	sealedCount   uint8
+	sealedEvicted uint8
+	sealedEnd     uint32
 
 	// Incremental O(1) statistical accumulators for fast vector projection
 	atomHist        [NumAtomKinds]uint32
@@ -63,10 +80,17 @@ type laneState struct {
 // Workspace is a reusable, lock-free, worker-local streaming morpheme analyzer.
 // Steady-state calls to Reset() -> FeedChunk() -> Finish() allocate ZERO heap bytes.
 type Workspace struct {
-	cfg      Config
-	Status   AnalysisStatus
-	Ledger   ResourceLedger
-	finished bool
+	cfg            Config
+	Status         AnalysisStatus
+	Ledger         ResourceLedger
+	finished       bool
+	transfer       bool
+	observeOperand bool
+	observeColumns bool
+	observeLayout  bool
+	layout         fieldLayout
+	columns        ColumnRecord
+	operand        operandObserver
 
 	rawPos     uint32
 	curFieldID uint16
@@ -103,6 +127,10 @@ func (w *Workspace) Reset(cfg Config) {
 	w.Status = 0
 	w.Ledger = ResourceLedger{}
 	w.finished = false
+	w.transfer = false
+	w.observeOperand = false
+	w.observeColumns = false
+	w.observeLayout = false
 	w.rawPos = 0
 	w.curFieldID = 0
 	w.eventsByte = 0
@@ -131,18 +159,11 @@ func (w *Workspace) Reset(cfg Config) {
 }
 
 func (w *Workspace) isDerivedTriggerByte(b byte) bool {
-	if b >= 0x80 {
+	if b >= 0x80 || b == '%' || b == '\\' || b == '&' || b == '\b' || b == 0x1b {
 		return true
 	}
-	switch b {
-	case '%':
-		return !w.cfg.DeclaredOnly || w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm
-	case '\\':
-		return !w.cfg.DeclaredOnly || w.cfg.Mode == ModeJSON
-	case '&':
-		return !w.cfg.DeclaredOnly
-	case '+':
-		return w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm
+	if b == '+' && (w.cfg.Mode == ModeQuery || w.cfg.Mode == ModeForm) {
+		return true
 	}
 	return false
 }
@@ -171,16 +192,30 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 		dst.sr.curIsland.View = w.derivedView
 	}
 	dst.obs = src.obs
+	dst.projection = src.projection
+	dst.calls = src.calls
+	dst.application = src.application
+	dst.lines = src.lines
+	dst.literals = src.literals
+	dst.fences = src.fences
+	dst.sequences = src.sequences
+	dst.method = src.method
+	if w.transfer {
+		dst.text = src.text
+	}
+	dst.strings.count = src.strings.count
+	copy(dst.strings.words[:], src.strings.words[:min(int(src.strings.count), len(src.strings.words))])
 	dst.ringHead = src.ringHead
 	dst.ringCount = src.ringCount
 	if src.ringCount > 0 {
-		if int(src.ringHead) == int(src.ringCount) {
-			copy(dst.atomRing[:src.ringCount], src.atomRing[:src.ringCount])
-			copy(dst.boundRing[:src.ringCount], src.boundRing[:src.ringCount])
-		} else {
-			copy(dst.atomRing[:], src.atomRing[:])
-			copy(dst.boundRing[:], src.boundRing[:])
+		// An unwrapped ring contains exactly the live prefix. After
+		// wrap preserve the physical positions of all live entries.
+		n := len(src.atomRing)
+		if src.ringHead == src.ringCount {
+			n = int(src.ringCount)
 		}
+		copy(dst.atomRing[:n], src.atomRing[:n])
+		copy(dst.boundRing[:n], src.boundRing[:n])
 	}
 	dst.totalAtoms = src.totalAtoms
 	dst.totalBounds = src.totalBounds
@@ -227,6 +262,19 @@ func (w *Workspace) forkDerivedLaneFromRaw() {
 func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active bool) {
 	ln := &w.lanes[idx]
 	ln.active = active
+	ln.projection = projectionState{}
+	ln.calls = callState{}
+	ln.application = WordApplication{}
+	ln.arguments.count = 0
+	ln.literals.length, ln.literals.next, ln.literals.count = 0, 0, 0
+	ln.fences = fenceState{}
+	ln.method.methodLen = 0
+	ln.sequences.next, ln.sequences.count, ln.sequences.relation = 0, 0, CompositeAtom{}
+	ln.sequences.tail.RawEnd, ln.sequences.filter.RawEnd = 0, 0
+	ln.sequences.guarded.RawEnd = 0
+	ln.sequences.witness = callWitness{}
+	ln.strings.count = 0
+	ln.lines = lineLayout{}
 	if !active {
 		ln.totalAtoms = 0
 		ln.totalBounds = 0
@@ -258,6 +306,7 @@ func (w *Workspace) resetLane(idx int, view ViewKind, fieldID uint16, active boo
 	ln.islandCount = 0
 	ln.symbolCount = 0
 	ln.symbolCursor = 0
+	ln.sealedCount, ln.sealedEvicted, ln.sealedEnd = 0, 0, 0
 
 	ln.atomHist = [NumAtomKinds]uint32{}
 	ln.famHist = [NumAtomFamilies]uint32{}
@@ -305,7 +354,93 @@ func (w *Workspace) prevAtomIsValueOperand(v ViewKind) bool {
 	// whereas `a - 5` or `10 - 5` has a value operand immediately preceding!
 	last := (int(ln.ringHead) + AtomRingSize - 1) % AtomRingSize
 	prev := &ln.atomRing[last]
+	// A clause introducer followed by a lexical gap expects a new
+	// expression. A continuous hyphenated identifier keeps its infix.
+	if prev.Roles&(RoleProjection|RoleFilterClause) != 0 && ln.lexer.pendBound.KindMask&(BoundWhitespace|BoundLineBreak) != 0 {
+		return false
+	}
 	return isValueAtom(prev) || prev.Kind == AtomBracketClose
+}
+
+// extendIdentifiers batches the same ASCII continuations accepted by
+// feedLaneRune. No continuation can fork the lane or emit an atom.
+// A pending escape, active input observer or exhausted budget always
+// returns control to the byte path without consuming the next event.
+func (w *Workspace) extendIdentifiers(b []byte) int {
+	raw, derived := &w.lanes[0].lexer, &w.lanes[1].lexer
+	both := w.lanes[1].active
+	n := len(b)
+	if limit := w.cfg.Budget.MaxInputBytes; limit != 0 && uint64(n) > uint64(limit-w.rawPos) {
+		n = int(limit - w.rawPos)
+	}
+	if both {
+		if !derived.canAppendASCII() || !w.derived.isPassthroughIdle() {
+			return 0
+		}
+		d := &w.derived.drv
+		if d.maxBytes != 0 {
+			if d.outBytes >= d.maxBytes {
+				return 0
+			}
+			if uint64(n) > uint64(d.maxBytes-d.outBytes) {
+				n = int(d.maxBytes - d.outBytes)
+			}
+		}
+	}
+	i := 0
+	for _, c := range b[:n] {
+		if !asciiIdentByte(c) {
+			break
+		}
+		raw.appendIdentASCII(c)
+		if both {
+			derived.appendIdentASCII(c)
+		}
+		i++
+	}
+	if i == 0 {
+		return 0
+	}
+	k := uint32(i)
+	w.rawPos += k
+	w.Ledger.BytesScanned += k
+	w.Ledger.RunesDecoded += k
+	w.eventsByte = 0
+	raw.viewPos += k
+	raw.tokViewEnd, raw.tokRawEnd = raw.viewPos, w.rawPos
+	if both {
+		w.derived.drv.outBytes += k
+		w.Ledger.DerivedBytesDecoded += k
+		derived.viewPos += k
+		derived.tokViewEnd, derived.tokRawEnd = derived.viewPos, w.rawPos
+	}
+	return i
+}
+
+// DeclaredFieldOverflows checks only the default limits on an isolated
+// field, without retaining an analysis for the caller. It uses the same
+// stack, transform, EOF and hard field boundary as a full declared scan.
+// Route B omits the independent language counters of Hybrid BC.
+func (w *Workspace) DeclaredFieldOverflows(field []byte, mode InputMode) bool {
+	cfg := DefaultConfig()
+	cfg.Mode, cfg.DeclaredOnly, cfg.Route = mode, true, RouteShiftReduceB
+	w.Reset(cfg)
+	// A complete leading transport escape changes the effective lane
+	// before any expression can form on the wire. Subsequent raw atoms
+	// do not enter the reducer. Even one atom per byte is well below
+	// the default lexical ceiling on a short field.
+	if (mode == ModeQuery || mode == ModeForm) && len(field) >= 3 && len(field) <= 4096 &&
+		field[0] == '%' && field[1] >= '2' && field[1] <= '7' && hexVal(field[2]) >= 0 {
+		w.derivedForked = true
+		w.lanes[0].active = false
+		w.resetLane(1, w.derivedView, 0, true)
+	}
+	w.FeedChunk(field)
+	w.InsertTransportBoundary()
+	w.Finish()
+	over := w.Status.HasOverflow()
+	w.Reset(DefaultConfig())
+	return over
 }
 
 // FeedChunk scans the next physical byte chunk of the input in single-pass streaming order.
@@ -325,8 +460,8 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 	}
 
 	maxB := w.cfg.Budget.MaxInputBytes
-	l0 := &w.lanes[0].lexer
-	l1 := &w.lanes[1].lexer
+	wire := w.lanes[0].active
+	batch := wire && !w.observeColumns && !w.observeLayout && !w.observeOperand && !w.transfer
 
 	for i := 0; i < len(chunk); i++ {
 		if maxB > 0 && w.rawPos >= maxB {
@@ -334,109 +469,12 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 			return
 		}
 		b := chunk[i]
-
-		// Batch fast-path when no UTF-8/escape carry is pending (either single Raw lane,
-		// or Raw + passthrough-idle Derived lane simultaneously):
-		lane1Active := w.lanes[1].active
-		if w.rawUTF8.bufLen == 0 && b < 0x80 && (!lane1Active || w.derived.isPassthroughIdle()) {
-			if l0.mode == lexIdent && l0.tokScripts&(ScriptHanCJK|ScriptKanaHangul) == 0 &&
-				(!lane1Active || (l1.mode == lexIdent && l1.tokScripts&(ScriptHanCJK|ScriptKanaHangul) == 0)) &&
-				(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_') {
-				end := len(chunk)
-				if maxB > 0 && uint32(end-i) > maxB-w.rawPos {
-					end = i + int(maxB-w.rawPos)
-				}
-				if lane1Active && w.derived.drv.maxBytes > 0 {
-					remDrv := w.derived.drv.maxBytes - w.derived.drv.outBytes
-					if uint32(end-i) > remDrv {
-						end = i + int(remDrv)
-					}
-				}
-				j := i
-				for j < end {
-					c := chunk[j]
-					if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_') {
-						break
-					}
-					l0.appendIdentRune(rune(c))
-					if lane1Active {
-						l1.appendIdentRune(rune(c))
-					}
-					j++
-				}
-				if j > i {
-					n := uint32(j - i)
-					w.rawPos += n
-					w.Ledger.BytesScanned += n
-					w.Ledger.RunesDecoded += n
-					l0.viewPos += n
-					l0.tokRawEnd = w.rawPos
-					l0.tokViewEnd = l0.viewPos
-					if lane1Active {
-						w.derived.drv.outBytes += n
-						w.Ledger.DerivedBytesDecoded += n
-						l1.viewPos += n
-						l1.tokRawEnd = w.rawPos
-						l1.tokViewEnd = l1.viewPos
-					}
-					i = j - 1
-					continue
-				}
-			}
-			if l0.mode == lexIdle && (!lane1Active || l1.mode == lexIdle) && (b == ' ' || b == '\t') {
-				end := len(chunk)
-				if maxB > 0 && uint32(end-i) > maxB-w.rawPos {
-					end = i + int(maxB-w.rawPos)
-				}
-				if lane1Active && w.derived.drv.maxBytes > 0 {
-					remDrv := w.derived.drv.maxBytes - w.derived.drv.outBytes
-					if uint32(end-i) > remDrv {
-						end = i + int(remDrv)
-					}
-				}
-				j := i
-				for j < end && (chunk[j] == ' ' || chunk[j] == '\t') {
-					j++
-				}
-				if j > i {
-					n := uint32(j - i)
-					rawStart := w.rawPos
-					rawEnd := rawStart + n
-					addWSRun := func(lx *laneLexer) {
-						vStart := lx.viewPos
-						vEnd := vStart + n
-						lx.backtickRun = 0
-						kind := BoundWhitespace
-						if n > 1 || lx.pendBound.KindMask&BoundWhitespace != 0 {
-							kind |= BoundWhitespaceRun
-						}
-						if lx.pendBound.KindMask == 0 && lx.pendBound.RawStart == lx.pendBound.RawEnd {
-							lx.pendBound.RawStart = rawStart
-							lx.pendBound.ViewStart = vStart
-						}
-						if rawEnd > lx.pendBound.RawEnd {
-							lx.pendBound.RawEnd = rawEnd
-						}
-						lx.pendBound.ViewEnd = vEnd
-						lx.pendBound.KindMask |= kind
-						lx.pendBound.Flags |= BoundFlagExplicit
-						lx.viewPos = vEnd
-					}
-					addWSRun(l0)
-					if lane1Active {
-						addWSRun(l1)
-						w.derived.drv.outBytes += n
-						w.Ledger.DerivedBytesDecoded += n
-					}
-					w.rawPos = rawEnd
-					w.Ledger.BytesScanned += n
-					w.Ledger.RunesDecoded += n
-					i = j - 1
-					continue
-				}
+		if b < 0x80 && batch && w.lanes[0].lexer.canAppendASCII() && w.rawUTF8.bufLen == 0 && asciiIdentByte(b) {
+			if n := w.extendIdentifiers(chunk[i:]); n > 0 {
+				i += n - 1
+				continue
 			}
 		}
-
 		pos := w.rawPos
 		w.rawPos++
 		w.Ledger.BytesScanned++
@@ -447,38 +485,46 @@ func (w *Workspace) FeedChunk(chunk []byte) {
 			w.forkDerivedLaneFromRaw()
 		}
 
-		// 1. Primary Raw Lane (fast ASCII direct dispatch; multi-byte via utf8StreamState)
-		if b < 0x80 && w.rawUTF8.bufLen == 0 {
-			w.Ledger.RunesDecoded++
-			w.feedLaneRune(l0, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
-		} else {
-			w.rawUTF8.feedByte(b, pos, func(ev runeEvent) {
+		if wire {
+			// 1. Primary Raw Lane (fast ASCII direct dispatch; multi-byte via utf8StreamState)
+			if b < 0x80 && w.rawUTF8.bufLen == 0 {
 				w.Ledger.RunesDecoded++
-				w.feedLaneRune(l0, ev)
-			})
-		}
-
-		// 2. Simultaneous Incremental Derived View Lane (active only once forked!)
-		if w.lanes[1].active {
-			if b < 0x80 && b != '%' && b != '\\' && b != '&' && b != '+' && w.derived.isPassthroughIdle() {
-				if w.derived.drv.maxBytes > 0 && w.derived.drv.outBytes >= w.derived.drv.maxBytes {
-					w.derived.drv.overflowed = true
-					w.Status |= StatusOverflowViews | StatusPartial
-					w.lanes[1].active = false
+				ev := runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}
+				if batch && b >= ' ' {
+					w.feedLaneRune(&w.lanes[0].lexer, ev)
 				} else {
-					w.derived.drv.outBytes++
-					w.Ledger.DerivedBytesDecoded++
-					w.feedLaneRune(l1, runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true})
+					w.feedInput(&w.lanes[0].lexer, ev)
 				}
 			} else {
-				w.derived.feedByte(b, pos, func(ev runeEvent) {
-					w.Ledger.DerivedBytesDecoded++
-					w.feedLaneRune(l1, ev)
+				w.rawUTF8.feedByte(b, pos, func(ev runeEvent) {
+					w.Ledger.RunesDecoded++
+					w.feedInput(&w.lanes[0].lexer, ev)
 				})
-				if w.derived.drv.overflowed {
-					w.Status |= StatusOverflowViews | StatusPartial
-					w.lanes[1].active = false
+			}
+
+		}
+		// 2. Simultaneous Incremental Derived View Lane (active only once forked!)
+		if w.lanes[1].active {
+			d := &w.derived
+			if b >= ' ' && b < 0x7f && b != '%' && b != '\\' && b != '&' && b != '+' && d.isPassthroughIdle() &&
+				(d.drv.maxBytes == 0 || d.drv.outBytes < d.drv.maxBytes) {
+				d.drv.outBytes++
+				w.Ledger.DerivedBytesDecoded++
+				ev := runeEvent{r: rune(b), rawStart: pos, rawEnd: pos + 1, validUTF8: true}
+				if batch {
+					w.feedLaneRune(&w.lanes[1].lexer, ev)
+				} else {
+					w.feedInput(&w.lanes[1].lexer, ev)
 				}
+			} else {
+				d.feedByte(b, pos, func(ev runeEvent) {
+					w.Ledger.DerivedBytesDecoded++
+					w.feedInput(&w.lanes[1].lexer, ev)
+				})
+			}
+			if d.drv.overflowed {
+				w.Status |= StatusOverflowViews | StatusPartial
+				w.lanes[1].active = false
 			}
 		}
 
@@ -507,22 +553,25 @@ func (w *Workspace) InsertTransportBoundary() {
 		}
 		if i == 0 {
 			if w.rawUTF8.flushEOF(func(ev runeEvent) {
-				w.feedLaneRune(&ln.lexer, ev)
+				w.feedInput(&ln.lexer, ev)
 			}) {
 				w.Status |= StatusInvalidEncoding | StatusPartial | StatusTruncated
 			}
 		} else {
 			if w.derived.flushEOF(func(ev runeEvent) {
-				w.feedLaneRune(&ln.lexer, ev)
+				w.feedInput(&ln.lexer, ev)
 			}) {
 				w.Status |= StatusPartial | StatusTruncated
 			}
 			if w.derived.drv.overflowed {
 				w.Status |= StatusOverflowViews | StatusPartial
 			}
+			w.derived.applied |= w.derived.pendingControl
 			w.derived.pendingControl = 0
 		}
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
+		ln.finishWordApplication()
+		ln.finishArguments()
 		tb := BoundaryEvidence{
 			KindMask:  BoundHTTPField,
 			RawStart:  w.rawPos,
@@ -542,7 +591,25 @@ func (w *Workspace) InsertTransportBoundary() {
 		ln.win.count = 0
 		ln.sr.reset()
 		ln.ringCount, ln.ringHead, ln.curBracketDepth = 0, 0, 0
+		ln.projection.step = projOff
+		ln.calls.cancel()
+		ln.literals.length = 0
+		// A terminal field retains read-only names for its committed
+		// structures. The live reducer still starts with no symbols.
+		if w.curFieldID == 1 {
+			ln.sealedEnd = w.rawPos
+			// Only the prefix of the table has been overwritten in a
+			// partial rotation. A completely retained field bounds the
+			// number of insertions below the cursor wrap point.
+			if ln.totalAtoms <= MaxRetainedAtoms && ln.symbolCursor < MaxSymbolSlots {
+				ln.sealedCount, ln.sealedEvicted = ln.symbolCount, ln.symbolCursor
+			}
+		}
 		ln.symbolCount, ln.symbolCursor = 0, 0
+		ln.sequences.relation = CompositeAtom{}
+		ln.sequences.witness = callWitness{}
+		ln.fences.unclosed = ln.fences.unclosed || ln.fences.open != 0
+		ln.fences.open = 0
 		ln.lexer.reset(ln.lexer.view, w.curFieldID)
 		ln.lexer.viewPos = pos
 		ln.lexer.prevAtomEnd, ln.lexer.prevViewEnd = w.rawPos, pos
@@ -564,7 +631,7 @@ func (w *Workspace) Finish() {
 	// Flush Raw UTF-8 carry
 	if w.rawUTF8.flushEOF(func(ev runeEvent) {
 		w.Ledger.RunesDecoded++
-		w.feedLaneRune(&w.lanes[0].lexer, ev)
+		w.feedInput(&w.lanes[0].lexer, ev)
 	}) {
 		w.Status |= StatusInvalidEncoding | StatusTruncated | StatusPartial
 	}
@@ -573,7 +640,7 @@ func (w *Workspace) Finish() {
 	if w.lanes[1].active {
 		if w.derived.flushEOF(func(ev runeEvent) {
 			w.Ledger.DerivedBytesDecoded++
-			w.feedLaneRune(&w.lanes[1].lexer, ev)
+			w.feedInput(&w.lanes[1].lexer, ev)
 		}) {
 			w.Status |= StatusTruncated | StatusPartial
 		}
@@ -581,6 +648,14 @@ func (w *Workspace) Finish() {
 
 	if w.derived.drv.overflowed {
 		w.Status |= StatusOverflowViews | StatusPartial
+	}
+
+	// An assignment may finish at the field boundary, without the
+	// horizontal separator used by a request-line operand.
+	if w.observeOperand && !w.operand.bad && !w.operand.closed &&
+		(w.operand.whole || w.operand.pair.active || w.operand.start != 0 && w.operand.end == w.rawPos) {
+		w.operand.close()
+		w.checkOperandBudget()
 	}
 
 	// Finalize each active lane at EOF
@@ -591,6 +666,8 @@ func (w *Workspace) Finish() {
 		}
 		wasUnclosedBlockComment := (ln.lexer.mode == lexBlockComment)
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
+		ln.finishWordApplication()
+		ln.finishArguments()
 		if wasUnclosedBlockComment {
 			ln.fragMask |= fragBit(FragMissingTerminator) | fragBit(FragRightOpenFragment)
 			w.Status |= StatusPartial
@@ -696,8 +773,12 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 		if ln.curBracketDepth > ln.maxBracketDepth {
 			ln.maxBracketDepth = ln.curBracketDepth
 		}
-	} else if atom.Kind == AtomBracketClose && ln.curBracketDepth > 0 {
-		ln.curBracketDepth--
+	} else if atom.Kind == AtomBracketClose {
+		if ln.curBracketDepth > 0 {
+			ln.curBracketDepth--
+		} else {
+			atom.Flags |= AtomFlagExternalClose
+		}
 	}
 	if atom.Kind == AtomStringLiteralCandidate || atom.Kind == AtomQuotedSpan || atom.Kind == AtomQuote {
 		if ln.maxQuoteDepth == 0 {
@@ -734,7 +815,10 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 	if ln.sr.islandActive && ln.sr.curIsland.AtomCount < 0xffff {
 		ln.sr.curIsland.AtomCount++
 	}
-	w.processAtomAndBoundary(laneIdx, bnd, atom)
+	// The ring and retained prefix already own the original bytes. Pass the
+	// local copy by reference so a context-specific operator can be reduced
+	// without copying an entire atom across every internal call.
+	w.processAtomAndBoundary(laneIdx, &bnd, &atom)
 
 	l.hasPrevAtom = true
 	l.prevAtomEnd = atom.RawEnd
@@ -757,11 +841,11 @@ func (w *Workspace) recordBoundaryOnly(laneIdx int, bnd BoundaryEvidence) {
 }
 
 func (w *Workspace) recordBoundaryStats(ln *laneState, bnd BoundaryEvidence) {
-	eff := bnd.EffectiveKindMask()
-	for bit := uint(0); bit < 24; bit++ {
-		if eff&(1<<bit) != 0 {
-			ln.boundBitCounts[bit]++
-		}
+	// Most boundaries carry one or two facts. Iterate just those facts
+	// while retaining the vector's existing fixed set of counters.
+	const tracked = 1<<len(ln.boundBitCounts) - 1
+	for m := uint64(bnd.EffectiveKindMask()) & tracked; m != 0; m &= m - 1 {
+		ln.boundBitCounts[bits.TrailingZeros64(m)]++
 	}
 	if bnd.Flags&BoundFlagLowersConfidence != 0 {
 		ln.lowConfBounds++
@@ -782,6 +866,17 @@ func (w *Workspace) recordBoundComposite(laneIdx int, comp CompositeAtom, b Bind
 		return
 	}
 	ln.totalComps++
+	if comp.Kind == CompNumericComparison {
+		ln.sequences.relation = comp
+		ln.sequences.witness = callWitness{}
+	} else if comp.Kind == CompFunctionCall || comp.Kind == CompPredicateFragment {
+		ln.sequences.observeCallWitness(comp, b)
+	}
+	if comp.Kind == CompFunctionCall {
+		ln.bindMethod(comp)
+	}
+	ln.calls.reduce(comp)
+	ln.literals.closeElement(comp)
 	w.Ledger.CompositesReduced++
 	ln.compHist[comp.Kind]++
 	if int(comp.Truth) < len(ln.truthHist) {
@@ -915,6 +1010,25 @@ func (w *Workspace) EffectiveLanguages() LanguageSummary {
 		return w.lanes[1].langSummary
 	}
 	return w.lanes[0].langSummary
+}
+
+// DeclaredTransportOnly reports that a complete, single field changed
+// only through the enclosing transport's decoding. A trailing control
+// that produces no rune is still a transformation. The byte distribution
+// of the spelling need not resemble the distribution of the value.
+func (w *Workspace) DeclaredTransportOnly() bool {
+	if !w.finished || !w.cfg.DeclaredOnly || !w.DerivedChanged() || w.Status.IsIncomplete() ||
+		w.Status&StatusInvalidEncoding != 0 || w.curFieldID > 1 || w.curFieldID == 1 && w.lanes[0].sealedEnd != w.rawPos {
+		return false
+	}
+	t := w.derived.applied | w.derived.pendingControl
+	switch w.cfg.Mode {
+	case ModeQuery, ModeForm:
+		return t != 0 && t & ^(TransformURLPercent|TransformFormPlus) == 0
+	case ModeJSON:
+		return t == TransformJSONEscape
+	}
+	return false
 }
 
 // DerivedChanged reports whether controlled decoding / compatibility folding altered the stream.

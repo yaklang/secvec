@@ -161,13 +161,25 @@ func (f *HTTPFilter) filter(raw []byte, cfg HTTPMultiConfig, profile *HTTPProfil
 	out, err := f.filterRequest(raw, cfg, profile, w, screen, review)
 	// Navigation is observational. Preserve stronger decisions, including
 	// the original attribution of an already confirmed redirect.
-	if d := c.navigation; err == nil && d.Kind != 0 && !out.Alert && !out.Incomplete && out.Resolution == 0 && !w.budget.unsupportedLine {
+	morphemeRoute := screen && c.relationAlert.Source != "" && c.relationDecision.family == ClassOpenRedirect && !out.Review
+	if d := c.navigation; err == nil && d.Kind != 0 && !morphemeRoute && !out.Alert && !out.Incomplete && out.Resolution == 0 && !w.budget.unsupportedLine {
 		out.Alert, out.Review, out.Evidence = true, false, d
 		out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: d.Index, Location: d.Location}
 		w.values.basis = HTTPBasisUnknown
 	}
 	if screen && err == nil {
-		c.finishIslands(&out)
+		if out.Resolution == HTTPResolvedTemplate {
+			w.confirmTemplateBinding(&out)
+		}
+		c.finishIslands(&out, w.views.fields)
+		// Reports can contain full, independently supported field evidence
+		// even when the outer envelope is incomplete. Resource overflow
+		// always requires review and never admits this fallback.
+		if h := c.fieldHint; h.Kind != 0 && !c.islandOverflow && !out.Alert && out.Resolution == 0 && out.PolicyViolation == 0 {
+			out.Alert, out.Review, out.Evidence = true, false, h
+			out.Attribution = HTTPAttribution{Source: HTTPAlertBehavior, Index: h.Index, Location: h.Location}
+			w.values.basis = HTTPBasisUnknown
+		}
 	}
 	return out, err
 }
@@ -279,7 +291,7 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 	many := screen && !high && r.Regions.Stats.InputFields-w.totals.identifiers >= 64
 	candidate, uncertain := false, false
 	var resolved, strongResolved HTTPResolution
-	var marker, isolatedLink, clickCaption, timing bool
+	var marker, isolatedLink, clickCaption, timing, typedSource bool
 	nresolved, nCandidateResolved, nSecondaryBenign, recorded := 0, 0, 0, 0
 	bestIdx := -1
 	var bestTier uint8
@@ -330,6 +342,13 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 					resolved |= slot.verified
 				}
 				nresolved++
+				// The source genre of a typed scalar describes its contents.
+				// Only its own complete declaration can explain a sole code
+				// vote. Preserve every independent syntax or policy finding.
+				typedSource = c.cues == 1 && c.relationDecision.typedSource &&
+					c.relationAlert.Index == fIdx && c.relationAlert.Location == r.Regions.Fields[i].Location &&
+					slot.codeOrDocSuppressed && slot.verifiedCodeDoc && !slot.proseOrSearchSuppressed &&
+					cleanCandidateField && slot.verified == 0 && !verifiedSyntax
 				isolatedLink = slot.isolatedLink && r.Regions.Fields[i].Vector[DimHTTPParamRepeated] == 0
 			}
 			if verifiedSyntax {
@@ -376,6 +395,12 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 				}
 			}
 			if keep {
+				// As in verifiedResolution, a request vote alone cannot
+				// supply a second field cue. Require the exact name and body.
+				if screen && c.settings.name == fIdx+1 && !cfg.DisableWindows && cleanCandidateField && w.verifiedSettings(&out, slot) {
+					out.Alert, out.Resolution, out.Attribution = false, HTTPResolvedMetadata, HTTPAttribution{}
+					return out, nil
+				}
 				if screen && (slot.computed || slot.eventLabel) && !out.Incomplete && !out.Review && out.PolicyViolation == 0 &&
 					!c.conflict && c.cues == 1 && !w.values.blockPass && r.Regions.Fields[i].Vector[DimHTTPParamIncomplete] == 0 {
 					switch {
@@ -534,6 +559,12 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 		if screen && !out.Incomplete && !c.conflict && resolved != 0 && nresolved == c.cues &&
 			(resolved&HTTPResolvedTitle == 0 || c.page) {
 			out.Review, out.Resolution = false, resolved
+			if typedSource && resolved == HTTPResolvedMetadata && !c.structuralConflict && !c.readHit &&
+				c.flags == 0 && out.PolicyViolation == 0 && !w.values.hardAnomaly &&
+				r.Regions.MaxDeselected < minHTTPValueRank && r.Vector[117] == 0 {
+				// Let finishIslands publish the contextual observation.
+				out.Resolution = 0
+			}
 		}
 		if screen && out.Review && !out.Incomplete && !c.structuralConflict && !c.readHit &&
 			!w.values.hardAnomaly && c.flags == 0 && out.PolicyViolation == 0 &&
@@ -650,7 +681,7 @@ func (f *HTTPFilter) confirmation(slot *httpValueSlot, highRequest bool) (bool, 
 	// A nested landing URL in metadata can activate the contextual
 	// redirect primitive alone. Look for a separate target or chain.
 	if has(Dim2xSubOpenRedirect) {
-		if slot.canary || slot.bare && slot.obfuscated {
+		if slot.canary || slot.tripleSlash || slot.bare && slot.obfuscated {
 			return true, nil
 		}
 		if !has(DimValueDecodedEnvelope) && !slot.macroURL && (slot.redirect || slot.bare && has(DimValueNewCategories)) {

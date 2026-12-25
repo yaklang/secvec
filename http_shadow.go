@@ -170,7 +170,9 @@ func (d *HTTPDetector) ShadowInto(raw []byte, cfg HTTPMultiConfig, profile *HTTP
 		s.corroborate(&r, w, d.filter, opts.Scores)
 		// Explanation must not influence independent corroboration.
 		if s.Family == "" {
-			s.Family = w.attributedIsland(&r).family()
+			if a := w.attributedIsland(&r); !a.explanation {
+				s.Family = a.family()
+			}
 		}
 	} else {
 		s.Reasons |= HTTPNoAlert

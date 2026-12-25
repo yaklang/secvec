@@ -1,7 +1,10 @@
 package secvec
 
 import (
+	"math/bits"
+
 	"github.com/yaklang/minirehs/ragel"
+	"github.com/yaklang/secvec/internal/asciispan"
 )
 
 var trimWSLUT = [256]bool{
@@ -85,6 +88,24 @@ func trackCharCounts(st *ragel.StreamStats, isDec bool) (alphas, digits, vowels,
 	return st.Alphas, st.Digits, st.Vowels, blanks, st.Spaces, int(st.Freq['\n']), st.Slashes, st.HighBytes, st.Symbols, st.HighBytes == 0 || st.ValidUTF8
 }
 
+// A literal on a completed track can be rejected from its alphabet
+// before a positional check. Only fold ASCII letters. In particular,
+// case folding must not merge punctuation with bytes 32 positions away.
+type trackLiteral struct {
+	text string
+	need [4]uint64
+}
+
+func newTrackLiteral(lower string) trackLiteral {
+	return trackLiteral{text: lower, need: ragel.BuildByteSetMask(lower)}
+}
+
+func (t *trackLiteral) possible(m *[4]uint64) bool {
+	const upper uint64 = (1<<26 - 1) << ('A' - 64)
+	return t.need[0]&^m[0] == 0 && t.need[1]&^(m[1]|(m[1]&upper)<<32) == 0 &&
+		t.need[2]&^m[2] == 0 && t.need[3]&^m[3] == 0
+}
+
 // miniMaskAC is a zero-allocation, compile-time-built case-insensitive Aho-Corasick
 // bitmask automaton used inside complex multi-branch TrackState lexers (such as
 // defensive rule inspection and config/log classification) so literal recognition
@@ -120,7 +141,8 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 		}
 		cur := 0
 		for i := 0; i < len(p.lit); i++ {
-			c := asciiLowerLUT[p.lit[i]]
+			// Pattern tables may be built before init populates asciiLowerLUT.
+			c := toLowerASCII(p.lit[i])
 			used[c] = true
 			nx := nodes[cur].next[c]
 			if nx < 0 {
@@ -142,7 +164,9 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 
 	var alphaMap [256]uint8
 	var reps []byte
-	reps = append(reps, 0) // class 0 = any unused byte
+	// Class zero always resets the state. Its placeholder must never
+	// enter the failure queue, even if a pattern has a literal NUL.
+	reps = append(reps, 0)
 	for b := 0; b < 256; b++ {
 		if b >= 'A' && b <= 'Z' {
 			continue
@@ -165,7 +189,7 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 
 	// Build failure links via BFS and materialize total goto transitions.
 	queue := make([]int, 0, len(nodes))
-	for _, rep := range reps {
+	for _, rep := range reps[1:] {
 		c := int(rep)
 		nx := nodes[0].next[c]
 		if nx >= 0 {
@@ -177,7 +201,7 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 	}
 	for head := 0; head < len(queue); head++ {
 		r := queue[head]
-		for _, rep := range reps {
+		for _, rep := range reps[1:] {
 			c := int(rep)
 			u := nodes[r].next[c]
 			if u >= 0 {
@@ -210,7 +234,7 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 		ac.out0[s] = nodes[s].o0
 		ac.out1[s] = nodes[s].o1
 		row := s * stride
-		for ci, rep := range reps {
+		for ci, rep := range reps[1:] {
 			nx := nodes[s].next[rep]
 			if nx < 0 {
 				nx = 0
@@ -219,7 +243,7 @@ func newMiniMaskAC(pats []miniMaskACPat) *miniMaskAC {
 			if nodes[nx].o0 != 0 || nodes[nx].o1 != 0 {
 				v |= 0x8000
 			}
-			ac.trans[row+ci] = v
+			ac.trans[row+ci+1] = v
 		}
 	}
 	return ac
@@ -232,4 +256,81 @@ func (ac *miniMaskAC) step(state uint16, b byte) (uint16, uint64, uint64) {
 	}
 	nxt := raw & 0x7fff
 	return nxt, ac.out0[nxt], ac.out1[nxt]
+}
+
+// matches collects the first 64 output bits of a compiled literal set
+// in one pass. The lifetime and the alphabet are those of this view.
+func (ac *miniMaskAC) matches(b []byte) (out uint64) {
+	var state uint16
+	for _, ch := range b {
+		var bits uint64
+		state, bits, _ = ac.step(state, ch)
+		out |= bits
+	}
+	return
+}
+
+// literalSet is a whole-view consumer of the same automaton. States are
+// private to a call. Store row offsets in place when the table fits in
+// 16 bits, removing a dependent shift from every transition. Streaming
+// observers keep their original state IDs and both output words.
+type literalSet struct {
+	*miniMaskAC
+	ends   *asciispan.Pairs
+	maxLen int
+}
+
+func newLiteralSet(pats []miniMaskACPat) *literalSet {
+	ac := newMiniMaskAC(pats)
+	if len(ac.trans) <= 1<<16 {
+		for i, n := range ac.trans {
+			ac.trans[i] = (n & 0x7fff) << ac.alphaShift
+		}
+	}
+	set := &literalSet{miniMaskAC: ac}
+	// A literal cannot end before its final pair. A compressed pair
+	// table may over-admit, so only discard impossible prefix bytes.
+	// Unsupported alphabets and single-byte patterns use the full DFA.
+	var rows [256]uint64
+	for _, p := range pats {
+		n := len(p.lit)
+		if n < 2 || p.lit[n-1] >= 128 || p.lit[n-2] >= 128 {
+			return set
+		}
+		set.maxLen = max(set.maxLen, n)
+		a, z := toLowerASCII(p.lit[n-2]), toLowerASCII(p.lit[n-1])
+		pair := uint64(1) << (z & 63)
+		if z >= 'a' && z <= 'z' {
+			pair |= 1 << ((z - 32) & 63)
+		}
+		rows[a] |= pair
+		if a >= 'a' && a <= 'z' {
+			rows[a-32] |= pair
+		}
+	}
+	if set.maxLen >= 2 {
+		set.ends = asciispan.NewPairs(&rows)
+	}
+	return set
+}
+
+func (ac *literalSet) matches(b []byte) (out uint64) {
+	if len(ac.trans) > 1<<16 {
+		return ac.miniMaskAC.matches(b)
+	}
+	if ac.ends != nil && len(b) >= 64 {
+		k, hits := ac.ends.Scan(b)
+		if hits != 0 {
+			k += bits.TrailingZeros32(hits) - 32
+		}
+		// The first still possible terminal starts at k. Preserve
+		// enough of the preceding block for the longest literal.
+		b = b[max(0, k+2-ac.maxLen):]
+	}
+	var offset uint16
+	for _, ch := range b {
+		offset = ac.trans[offset|uint16(ac.alphaMap[ch])]
+		out |= ac.out0[offset>>ac.alphaShift]
+	}
+	return
 }

@@ -25,6 +25,8 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 	rem := bytes.TrimLeft(raw, "\r\n \t")
 	if screen != nil && len(rem) != len(raw) {
 		screen.stats.mark(HTTPChunkFraming)
+		screen.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+		screen.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
 	}
 	var out []byte
 	micro := 0
@@ -39,6 +41,8 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 			line = line[:len(line)-1]
 		} else if screen != nil {
 			screen.stats.mark(HTTPChunkFraming)
+			screen.wireIntegrity.smuggling |= HTTPSmuggleBareLF
+			screen.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
 		}
 		size, ext, hasExt := bytes.Cut(line, []byte(";"))
 		hex := bytes.Trim(size, " \t")
@@ -49,6 +53,12 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 			if badSize || badExt {
 				screen.stats.mark(HTTPChunkFraming)
 			}
+			badChunkSyntax := badSize || len(hex) == 0 || !isHexSlice(hex) || hex[0] == '-' || hex[0] == '+' ||
+				httpHasPrefixFold(hex, "0x") || len(hex) >= 8 || (len(hex) >= 2 && hex[0] == '0' && hex[1] == '0')
+			if badChunkSyntax || badExt {
+				screen.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
+				screen.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+			}
 		}
 		n, err := strconv.ParseUint(string(hex), 16, 63)
 		if err != nil {
@@ -56,9 +66,15 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 		}
 		if n == 0 {
 			if screen != nil {
+				if hasExt {
+					screen.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
+				}
 				screen.chunkTrailers(rem)
 			}
 			return out, micro, true
+		}
+		if screen != nil && hasExt {
+			screen.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
 		}
 		if n <= 3 {
 			micro++
@@ -76,6 +92,13 @@ func readHTTPChunks(raw []byte, maxBytes int, screen *httpParamBatch) ([]byte, i
 			if screen != nil {
 				if uint64(len(rem)) < n {
 					screen.stats.mark(HTTPChunkFraming)
+					if idx0 := bytes.Index(rem, []byte("\r\n0\r\n")); idx0 >= 0 {
+						trPart := rem[idx0+5:]
+						if hasForbiddenTrailerLineInSlice(trPart) || hasEmbeddedHTTPRequestLine(rem) {
+							screen.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
+							screen.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocBody)
+						}
+					}
 				}
 				if len(out) == maxBytes {
 					screen.stats.mark(HTTPBodyDecodeLimit)
@@ -134,6 +157,10 @@ func (pb *httpParamBatch) chunkTrailers(rem []byte) {
 		if !found || !httpFieldName(key) {
 			pb.stats.mark(HTTPMalformedHeader)
 			pb.addBytes(LocHeader, "_raw", pb.fieldString(line), line)
+			if !found && isSimpleRecordHeaderName(trimScalar(line)) {
+				pb.wireIntegrity.smuggling |= HTTPSmuggleTrailerFraming
+				pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
+			}
 			continue
 		}
 		forbiddenTrailer := isForbiddenChunkTrailerKey(key)
@@ -150,6 +177,17 @@ func (pb *httpParamBatch) chunkTrailers(rem []byte) {
 			if len(pb.slots) > prev {
 				pb.wireIntegrity.recordAlert(wireAlertSmuggling, len(pb.slots)-1, LocHeader)
 			}
+		} else {
+			declared := false
+			for i := 0; i < pb.wireIntegrity.nDeclaredTr; i++ {
+				if httpEqualFold(key, string(pb.wireIntegrity.declaredTr[i])) {
+					declared = true
+					break
+				}
+			}
+			if !declared && len(pb.slots) > prev {
+				pb.wireIntegrity.recordFallback(wireAlertSmuggling, len(pb.slots)-1)
+			}
 		}
 	}
 	pb.stats.mark(HTTPChunkFraming)
@@ -157,6 +195,24 @@ func (pb *httpParamBatch) chunkTrailers(rem []byte) {
 
 func httpEqualFold(b []byte, token string) bool {
 	return len(b) == len(token) && httpHasPrefixFold(b, token)
+}
+
+func hasForbiddenTrailerLineInSlice(b []byte) bool {
+	rem := b
+	for i := 0; i < 8 && len(rem) > 0; i++ {
+		ln, rest, ok := bytes.Cut(rem, []byte("\r\n"))
+		if len(ln) == 0 {
+			break
+		}
+		if k, _, found := bytes.Cut(ln, []byte(":")); found && isForbiddenChunkTrailerKey(trimASCIISpaceBytes(k)) {
+			return true
+		}
+		if !ok {
+			break
+		}
+		rem = rest
+	}
+	return false
 }
 
 func httpFieldName(key []byte) bool {

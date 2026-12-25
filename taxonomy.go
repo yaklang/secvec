@@ -42,6 +42,12 @@ type ClassMeta struct {
 // Note: ClassBenignContact is consolidated into ClassBenignURIPath pre-GA to eliminate
 // email/URI overlap and make room for dedicated JS/Code, Rich-Article/HTML, and Crawler/Bot anchors.
 const (
+	// Structural families have no row in the fixed payload model or its training roster.
+	ClassFileUpload       = "AtkFileUpload"
+	ClassHPP              = "AtkHPP"
+	ClassJSONParser       = "AtkJSONParser"
+	ClassProtoPollution   = "AtkProtoPollution"
+	ClassHTTPSmuggling    = "AtkHTTPSmuggling"
 	ClassSQLi             = "AtkSQLi"
 	ClassXSS              = "AtkXSS"
 	ClassCMDi             = "AtkCMDi"
@@ -196,6 +202,31 @@ var builtinTaxonomy = map[string]ClassMeta{
 		CWE: "CWE-943", AttackID: "T1190", AttackTactic: "TA0001",
 		Description:   "NoSQL & LDAP Operator Injection ($ne, $gt, $where, $regex, LDAP wildcards)",
 		CNDescription: "非关系型数据库与目录查询操作符注入（MongoDB $ne/$gt/$where/$regex 认证绕过及 LDAP 过滤器通配符注入）",
+	},
+	ClassHTTPSmuggling: {
+		Name: ClassHTTPSmuggling, CNName: "内层消息长度冲突", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "Conflicting length or transfer declarations in a single embedded message",
+		CNDescription: "单个字段内的消息存在长度或编码冲突，需确认业务是否按协议转发或解析",
+	},
+	ClassProtoPollution: {
+		Name: ClassProtoPollution, CNName: "对象原型链属性写入", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "A property assignment through a shared prototype path, requiring receiver-specific binding semantics",
+		CNDescription: "完整的原型链属性赋值，需结合接收端的路径绑定与对象合并方式判断",
+	},
+	ClassJSONParser: {
+		Name: ClassJSONParser, CNName: "JSON 成员写入冲突", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "Conflicting scalar values under identical or visually confusable JSON names",
+		CNDescription: "同一对象内的同名或近形成员具有相互冲突的值，需确认解析器和业务的处理方式",
+	},
+	ClassFileUpload: {
+		Name: ClassFileUpload, CNName: "上传内容中的执行映射", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "A complete server configuration associates an extension with an executable handler",
+		CNDescription: "配置将文件后缀绑定到执行处理程序，需另行确认上传目的与解释环境",
+	},
+	ClassHPP: {
+		Name: ClassHPP, CNName: "参数写入冲突", Category: "attack", IsAttack: true, Severity: 2,
+		Description:   "Conflicting writes under indexed parameter binding",
+		CNDescription: "追加元素后以不同值改写同一下标，需结合参数绑定语义判断",
 	},
 	ClassCRLF: {
 		Name: ClassCRLF, CNName: "CRLF 响应拆分与头部注入", Category: "attack", IsAttack: true, Severity: 2,

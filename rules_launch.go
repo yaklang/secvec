@@ -13,36 +13,35 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 		return &launchState{result: result}
 	})
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
-		if canCompleteLaunch(c) {
+		if len(c.TrackBytes()) <= 512 {
 			c.EnterSubMachine(id)
 		}
 	},
-		"/bin/", "/usr/bin/",
-		"python", "pypy", "perl", "node", "lua", "ping",
-		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "wmic", "powershell", "pwsh",
-		"msiexec", "cscript", "wscript", "mshta", "rundll32", "certutil", "bitsadmin", "msbuild",
-		"pcalua", "mavinject", "odbcconf", "xwizard", "installutil",
-		"LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
+		"/bin/", "/usr/bin/", "busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
+		"cmd", "curl", "wget", "python", "pypy", "php", "perl", "node", "ruby", "lua", "rscript",
+		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv", "source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
+		"host", "dig", "nslookup", "ping", "getent",
+		"whoami", "ipconfig", "tasklist", "net", "regsvr32", "dir.exe", "reg.exe", "type", "wmic", "powershell", "pwsh",
+		"msiexec", "cscript", "wscript", "mshta", "hh", "rundll32", "certutil", "bitsadmin", "msbuild",
+		"pcalua", "cdb", "mavinject", "odbcconf", "xwizard", "installutil",
+		"git", "LD_", "DYLD_", "PYTHONPATH=", "PATH=", "NODE_OPTIONS=", "RUBYOPT=",
 		"JAVA_TOOL_OPTIONS=", "JDK_JAVA_OPTIONS=", "_JAVA_OPTIONS=", "BASH_ENV=")
-	// Push exact-word separators into the C99 anchored SOI trie so ordinary
-	// identifiers and URL-encoded words (e.g. "find%20...", "type=1", "target",
-	// "hostname", "zipcode", "github") stay inside C99 Batch8 without a Go callback.
+	// Require the first separator in the trie for programs whose
+	// production always takes arguments. Keep prefixes that can also
+	// start a setting, alias or versioned executable on the other path.
+	// The action accounts for the separator exactly once.
 	var bounded []string
-	for _, name := range [...]string{
-		".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat",
-		"busybox", "timeout", "env", "ash", "bash", "dash", "ksh", "zsh",
-		"csh", "tcsh", "fish", "mksh", "builtin", "xargs", "chroot", "setpriv",
-		"source", "doas", "sudo", "nohup", "exec", "command", "eval", "setsid",
-		"php", "ruby", "rscript", "wget", "host", "dig", "nslookup", "getent",
-		"dir.exe", "reg.exe", "tar", "git", "zip", "sendmail", "find", "sed", "awk", "gawk",
-		"convert", "magick", "expect", "tclsh", "tee", "ffmpeg", "soffice", "libreoffice",
-		"cmd", "cmd.exe", "curl", "curl.exe", "type", "type.exe", "hh", "hh.exe", "cdb", "cdb.exe",
-	} {
+	for _, name := range [...]string{".", "gs", "sh", "su", "dir", "reg", "cat", "ps", "ls", "sc", "nc", "ncat", "netcat",
+		"tar", "zip", "sendmail", "find", "sed", "awk", "gawk", "convert", "magick", "expect", "tclsh",
+		"tee", "ffmpeg", "soffice", "libreoffice"} {
 		bounded = append(bounded, name+" ", name+"\t")
 	}
 	b.OnPrefix(ragel.PrefixSOI, true, func(c *ragel.ActionCtx) {
 		b, z := c.TrackBytes(), c.MatchEnd()
-		if z < 2 || z > len(b) || !canCompleteLaunch(c) {
+		if z < 2 || z > len(b) || len(b) > 512 {
+			return
+		}
+		if c.Track() == ragel.TrackDecoded && !decodedLaunchPossible(c, b[:z-1]) {
 			return
 		}
 		c.EnterSubMachine(id)
@@ -56,47 +55,22 @@ func (m *docContextModule) scalarLaunches(b *ragel.Builder) {
 	}, bounded...)
 }
 
-// canCompleteLaunch verifies whether a <=512-byte track starting with a launch
-// prefix can reach a complete terminal launch state before activating the
-// per-byte TrackState SubMachine. Keeping activeSubMask == 0 on non-matching
-// words (e.g. "find%20the...", "type=1", "hostname") preserves minirehs's C99
-// SIMD batch fast path instead of falling back to per-byte CGO stepping.
-func canCompleteLaunch(c *ragel.ActionCtx) bool {
-	b := c.TrackBytes()
-	if len(b) < 4 || len(b) > 512 {
-		return false
-	}
-	if b[1] != ':' {
-		limit := len(b)
-		if limit > 40 {
-			limit = 40
+// Each accepting alternative of these productions requires an option.
+// During streaming the decoded view may still be a prefix. Absence of
+// an option marker is conclusive only once the view owns the final raw
+// byte, including any trailing transport escape.
+func decodedLaunchPossible(c *ragel.ActionCtx, program []byte) bool {
+	switch string(program) {
+	case "ls", "tar", "find", "expect":
+		st := c.Stats()
+		n := len(c.TrackBytes())
+		if !st.HasDecoded || st.NormLen != n || st.BytesTotal != len(c.RawInput()) || maskHas(&st.NormByteMask, '-') {
+			return true
 		}
-		hasSepOrEq := false
-		for i := 0; i < limit; i++ {
-			ch := b[i]
-			if ch == ' ' || ch == '\t' || ch == '=' {
-				hasSepOrEq = true
-				break
-			}
-			if ch == '%' || ch < 32 || ch >= 127 {
-				return false
-			}
-		}
-		if !hasSepOrEq {
-			return false
-		}
+		_, end := c.Scratch().NormRawRange(n-1, n)
+		return end != len(c.RawInput())
 	}
-	var s launchState
-	for i, ch := range b {
-		if !s.step(b, i, ch) {
-			return false
-		}
-	}
-	if s.phase == launchArguments && c.Track() == ragel.TrackDecoded &&
-		(s.args.name == "zip" || s.args.name == "sendmail" || s.args.name == "curl_config") {
-		return true
-	}
-	return s.complete(b)
+	return true
 }
 
 const (

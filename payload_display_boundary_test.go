@@ -175,3 +175,27 @@ func TestPassiveProfileOwnership(t *testing.T) {
 		}
 	}
 }
+
+func TestClosedPageDocumentBoundary(t *testing.T) {
+	const start = "<!doctype html><html lang='en'><head><title>Catalog</title></head><body>"
+	const end = "</body></html>"
+	const page = start + "<h2>Updates</h2><p>New items.</p>" + end
+	const search = "<form action='/search'><input name='query' value='Summer'></form>"
+	for _, tail := range []string{"", "\n", "\r\n"} {
+		if !plainDocumentCollision([]byte(page+tail), ClassXXE) ||
+			!plainDocumentCollision([]byte(start+search+end+tail), ClassXSS) {
+			t.Errorf("closed page with terminator %q", tail)
+		}
+	}
+	for _, invalid := range []string{
+		page + "\r", page + "\n ", page + "\n\n", page + "\nmore", page + "\n" + page, page + "\x00\n",
+		search + "\n", start + search + "\n", start + search + search + end,
+		start + strings.Replace(search, "/search", "//other", 1) + end,
+		start + strings.Replace(search, "<input", "<input disabled", 1) + end,
+		start + strings.Replace(search, "</form>", "", 1) + end + "\n",
+	} {
+		if plainHTML([]byte(invalid)) != "" {
+			t.Errorf("accepted an open or unrelated record %q", invalid)
+		}
+	}
+}

@@ -149,8 +149,8 @@ type MorphemeHTTPField struct {
 
 func morphemeParameter(loc ParamLocation, m *httpFieldMeta) bool {
 	return (loc == LocQuery || loc == LocBody) && m.semanticValue() &&
-		!m.filename && !m.fileContent && !m.residual && m.invalidEscapes == 0 &&
-		(loc == LocQuery || m.container == httpForm || m.container == httpJSON || m.container == httpMultipart)
+		!m.filename && !m.fileContent && (!m.residual && m.invalidEscapes == 0 || m.island.percentLiteral) &&
+		(loc == LocQuery || m.container == httpForm || m.container == httpJSON || m.container == httpMultipart || m.container == httpOpaque && (m.markdown || m.plainText))
 }
 
 // DissectMorphemeFields is the detector-independent diagnostic path. It
@@ -192,7 +192,7 @@ func InspectMorphemeFields(fields []MorphemeHTTPField, cfg morpheme.Config, scra
 		if scratch.Status.HasOverflow() {
 			overflows++
 		}
-		score := scratch.ProjectVector()[morpheme.DimIslandMaxSalience]
+		score := scratch.ProjectCoreVector()[morpheme.DimIslandMaxSalience]
 		if selected == nil || f.Attributed || !selected.Attributed && score > best {
 			view, scratch = scratch, view
 			selected, best = f, score

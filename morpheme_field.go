@@ -7,7 +7,13 @@ import (
 	"github.com/yaklang/secvec/morpheme"
 )
 
+// Keep structural labels separate from the learned classifier rows.
+var structuralLabels = [...]string{ClassHPP, ClassJSONParser, ClassHTTPSmuggling, ClassFileUpload, ClassOpenRedirect, ClassCRLF, ClassProtoPollution, ClassDeserialization}
+
 func (a fieldIsland) family() string {
+	if int(a.label) > len(islandWeights) {
+		return structuralLabels[int(a.label)-len(islandWeights)-1]
+	}
 	if a.label == 0 {
 		return ""
 	}
@@ -15,77 +21,610 @@ func (a fieldIsland) family() string {
 }
 
 func (m *httpFieldMeta) keepIsland(d islandDecision) {
+	for i, family := range structuralLabels {
+		if d.family == family {
+			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(len(islandWeights) + 1 + i), decoded: d.decoded, wire: d.wire, contextual: true, visual: d.visual, percentLiteral: d.percentLiteral}
+			return
+		}
+	}
 	for i := range islandWeights {
 		if islandWeights[i].Label == d.family {
-			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded}
+			m.island = fieldIsland{start: d.start, end: d.end, label: uint8(i + 1), decoded: d.decoded, wire: d.wire, contextual: d.contextual, percentLiteral: d.percentLiteral}
 			return
 		}
 	}
 }
 
-func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x) {
+// Identify a sole primitive explained by a closed record. Never change
+// address signals in requests, where the route may dereference them.
+// Return the workspace even on a negative proof so that attribution never needs a second read.
+func (w *HTTPRegionWorkspace) recordEvidence(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x) (*morpheme.Workspace, int) {
 	c := &w.context
-	if (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
-		m.literal || m.residual || m.benignSerialized || st.NullBytes != 0 || !st.ValidUTF8 {
-		return
+	// A single declared URL decoding can restore all line breaks,
+	// spaces and slashes of a document. No speculative view can explain it.
+	declared := declaredRecord(f, m, st)
+	log := declared && loneRecordSignal(v, DimPrimSensitivePath)
+	text := declared && loneRecordSignal(v, Dim2xSubCRLFHeaderSplit)
+	if !text && !log && (m.unstable || !loneRecordSignal(v, Dim2xFormatProtoAnomaly)) || (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
+		m.literal || m.residual || m.benignSerialized || st.NullBytes != 0 || !st.ValidUTF8 || st.HasFences ||
+		f.loc == LocBody && w.budget.fold.original != nil {
+		return nil, 0
 	}
 	raw := w.frame.batch.rawSlices[index]
 	if !wholeHTTPArgument(raw, f, m, st) {
+		return nil, 0
+	}
+	x := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{columns: mappingInput(f, m, st), operand: bindingShape(st), layout: c.settings.observe(index) || mappingInput(f, m, st)})
+	if x.Status.HasOverflow() {
+		c.islandOverflow = true
+		return x, 0
+	}
+	if text {
+		if settingsVote(x, Dim2xSubCRLFHeaderSplit) {
+			return x, Dim2xSubCRLFHeaderSplit
+		}
+	} else if log {
+		if settingsVote(x, DimPrimSensitivePath) {
+			return x, DimPrimSensitivePath
+		}
+	} else if labelRecordVote(x) {
+		return x, Dim2xFormatProtoAnomaly
+	}
+	return x, 0
+}
+
+// A percent sign may be data inside a quoted pattern. Let only a
+// declared single-layer parameter attempt that production. Raw invalid
+// percent escapes in a form or query are never admitted by this path.
+func literalPercentCandidate(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats) bool {
+	// EffectiveCallNullTest accepts one flat call with scalar arguments.
+	// Literal nested brackets cannot disappear in a declared form or JSON
+	// decoding. Reject that shape before starting this optional observer.
+	if m.layers > 1 || m.conflict || m.markdown || m.plainText || st.HasFences || st.RawMaxBracketNest > 1 {
+		return false
+	}
+	if f.loc == LocQuery || m.container == httpForm {
+		if !m.residual || m.invalidEscapes != 0 {
+			return false
+		}
+	} else if f.loc != LocBody || m.container != httpJSON || st.URLEncBytes != 0 {
+		return false
+	}
+	return literalPercentShape(st.RawTrim, st.RawByteMask[0]) ||
+		st.HasDecoded && literalPercentShape(st.NormTrim, st.NormByteMask[0])
+}
+
+// Both endpoints and all punctuation must occur on one track. An
+// arbitrary document containing a percentage cannot start this test.
+func literalPercentShape(t ragel.TrackTrimStats, mask uint64) bool {
+	const shape = 1<<'%' | 1<<'(' | 1<<')' | 1<<','
+	return t.FirstByte >= '0' && t.FirstByte <= '9' && (t.LastByte == '-' || t.LastByte == '#') &&
+		mask&shape == shape && mask&(1<<'\''|1<<'"') != 0 && mask&(1<<'\n'|1<<'\r') == 0
+}
+
+func (w *HTTPRegionWorkspace) observeIsland(index int, f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, v *PVec2x, x *morpheme.Workspace) {
+	c := &w.context
+	if (f.loc != LocQuery && f.loc != LocBody) || c.securityReport.active || c.telemetry.active ||
+		m.literal || !st.ValidUTF8 {
+		return
+	}
+	raw := w.frame.batch.rawSlices[index]
+	counted := len(raw) <= 3*maxProofBytes && (countedShape(st.RawTrim, st.RawByteMask) || st.HasDecoded && countedShape(st.NormTrim, st.NormByteMask)) &&
+		c.evidence.Kind == 0 && w.budget.fold.original == nil && !m.markdown && !m.plainText && !m.residual && !m.textPair && m.copies == 0 &&
+		st.NullBytes == 0 && !st.HasFences && declaredRecord(f, m, st) && (f.loc == LocQuery || m.container == httpJSON || m.container == httpForm) &&
+		wholeHTTPArgument(raw, f, m, st)
+	if m.benignSerialized && !counted {
+		return
+	}
+	const pairPunctuation = 1<<':' | 1<<'-'
+	jsonRecord := f.loc == LocBody && m.container == httpJSON && m.layoutEscapes >= 2 && st.RawByteMask[0]&pairPunctuation == pairPunctuation && len(raw) <= 3*morpheme.MaxTransferToken
+	if st.NullBytes != 0 {
+		// Only the declared row reducer can account for a null inside a
+		// name. Never expose a shortened value to another production.
+		if !jsonRecord || x != nil || st.NullBytes != 1 || st.RawByteMask[0]&1 != 0 || m.residual || m.layers > 2 ||
+			c.evidence.Kind != 0 || w.budget.fold.original != nil || !wholeHTTPArgument(raw, f, m, st) {
+			return
+		}
+		value := w.embed.islands.readView(raw, morpheme.ModeJSON, islandView{pair: true})
+		if value.Status.HasOverflow() {
+			c.islandOverflow = true
+			return
+		}
+		if p := value.CompleteEscapedLinePair(); p != nil && p.InterruptedEnd > p.InterruptedStart {
+			if d := splitReference(value); d.recover {
+				w.keepRelation(index, f.loc, d)
+			}
+		}
+		return
+	}
+	if m.textPair {
+		w.observeTextReference(index, f, m, raw, st)
+		return
+	}
+	if m.fileContent {
+		w.observeFileMapping(index, f, m, raw, st)
+		return
+	}
+	// The opaque XML document has no parameter grammar. Do not admit
+	// this container to any other parameter-only production.
+	if c.xml && f.loc == LocBody && m.container == httpOpaque && f.name == "_body" && !m.plainText && !m.markdown {
+		if x == nil && c.evidence.Kind == 0 && w.budget.fold.original == nil && m.semanticValue() &&
+			!m.unstable && !m.residual && m.invalidEscapes == 0 && !st.HasDecoded && len(raw) <= morpheme.MaxLayoutBytes &&
+			isFullFieldScan(raw, f, m, st) && qualifiedMarkupShape(st) {
+			value := w.embed.islands.readView(raw, morpheme.ModeHTTPField, islandView{layout: true})
+			if value.Status.HasOverflow() {
+				c.islandOverflow = true
+			} else if d := stylesheetReference(value); d.recover {
+				w.keepRelation(index, f.loc, d)
+			}
+		}
+		return
+	}
+	pattern := m.residual || m.invalidEscapes != 0
+	if pattern {
+		if w.observeMappingLiteral(index, f, m, st, raw, x) ||
+			w.observeLiteralInterpolation(index, f, m, st, raw, x) {
+			return
+		}
+		// The placeholder itself must account for the percent character.
+		// Never let this alternative relax the general decoding policy.
+		if x == nil && c.evidence.Kind == 0 && w.budget.fold.original == nil && !m.markdown && !m.plainText &&
+			!st.HasFences && wholeScalarField(raw, f, m, st) && declaredRecord(f, m, st) &&
+			(m.container == httpJSON || (m.container == httpForm || f.loc == LocQuery) && m.invalidEscapes == 0) &&
+			propertyShape(st) && !literalPercentCandidate(f, m, st) {
+			value := w.embed.islands.readView(raw, fieldMode(f.loc, m.container), islandView{layout: true})
+			if value.Status.HasOverflow() {
+				c.islandOverflow = true
+				return
+			}
+			if d := propertyDecision(value); d.recover && d.percentLiteral {
+				w.keepRelation(index, f.loc, d)
+			}
+			return
+		}
+		if c.evidence.Kind != 0 || w.budget.fold.original != nil || !literalPercentCandidate(f, m, st) || !wholeScalarField(raw, f, m, st) {
+			return
+		}
+	} else if !wholeHTTPArgument(raw, f, m, st) &&
+		!((m.markdown || m.plainText) && f.loc == LocBody && f.name == "_body" && morphemeParameter(f.loc, m) &&
+			!m.unstable && isFullFieldScan(raw, f, m, st)) {
 		return
 	}
 	var gate islandGate
 	gate.observe(st)
-	domain := hasIslandDomain(v)
-	if !gate.predicate() && !domain {
+	service := v[DimPrimSSRFNetScheme] > 0 && !pattern && !m.markdown && c.evidence.Kind == 0 && !c.readHit &&
+		!m.fileContent && !m.filename && m.copies == 0 && len(raw) <= maxProofBytes &&
+		w.budget.fold.original == nil && declaredRecord(f, m, st) && !st.HasFences && st.HighBytes == 0
+	memberWrite := gate.memberWrite && !m.markdown && !m.plainText && !m.conflict && !pattern && m.layers <= 2 && c.evidence.Kind == 0 &&
+		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
+	linePair := (gate.linePair || jsonRecord) && !m.markdown && !m.conflict && !pattern && m.layers <= 2 && c.evidence.Kind == 0 && w.budget.fold.original == nil
+	if m.markdown && !gate.sequence && !gate.deep || m.plainText && (gate.fenced || !gate.predicate() && !gate.message && !gate.binding && !service && !linePair) {
 		return
 	}
-	// In HTTP DeclaredOnly mode, morpheme never decodes HTML entities; only raw
-	// stack-growing tokens, %XX, backslash escapes, or multi-byte compatibility
-	// glyphs can push shift-reduce frames onto the expression stack.
-	const stackGrowLow = 1<<'(' | 1<<'<' | 1<<'+' | 1<<'-' | 1<<'!'
-	const stackGrowHigh = 1<<('['-64) | 1<<('{'-64)
-	union0 := st.RawByteMask[0] | st.NormByteMask[0]
-	union1 := st.RawByteMask[1] | st.NormByteMask[1]
-	hasStackGrower := union0&stackGrowLow != 0 || union1&stackGrowHigh != 0 || st.HighBytes+st.NormHighBytes >= morpheme.MaxExprStackDepth*2
-	maxFrames := int(st.Freq['(']) + int(st.Freq['[']) + int(st.Freq['{']) + int(st.Freq['<']) +
-		int(st.Freq['+']) + int(st.Freq['-']) + int(st.Freq['!']) +
-		st.URLEncBytes/3 + st.Backslashes + st.HighBytes/2
-	canOverflow := gate.deep || len(raw) > 16384 || (hasStackGrower && maxFrames >= morpheme.MaxExprStackDepth-2)
-	hasNumeric := gate.numeric || gate.wide || st.Backslashes > 0 || st.URLEncBytes > 0
-	canRecover := c.islandAlert.Source == "" && !gate.fenced && hasNumeric &&
-		(gate.predicate() || gate.comparison || gate.wide || st.Backslashes > 0 || st.URLEncBytes > 0 ||
-			v[DimPrimSQLDML] > 0 || v[Dim2xSubSQLiUnionStack] > 0)
-	var needExplain bool
-	if domain && !m.unstable && !gate.fenced && hasExplainableDomainSyntax(v, union0, union1, st) {
-		switch {
-		case w.wireTrace != nil || w.trace != nil:
-			needExplain = c.evidence.Kind == 0 || c.evidence.Index == index
-		case w.values.shadowing:
-			needExplain = c.evidence.Kind == 0 || (c.evidence.Index == index && c.evidence.Kind.family() == "")
+	// Short JSON escapes and format escapes may not activate the
+	// normalized track. Only a declared JSON value can use this hint.
+	if m.container == httpJSON && st.RawByteMask[1]&(1<<('\\'-64)) != 0 {
+		gate.interruption = true
+		gate.mapping = gate.mapping || m.layoutEscapes > 0 && mappingTrack(st.RawTrim, st.RawByteMask, true)
+		// The JSON reader has already accounted for layout-only
+		// escapes. A remaining escape can change a structural word.
+		nonLayout := m.layoutEscapes == 0 || st.Backslashes > int(m.layoutEscapes)
+		gate.projection = gate.projection || nonLayout && st.RawByteMask[0]&(1<<'*'|1<<',') != 0 || st.QuotesSingle > 0 && st.Freq[','] != 0
+	}
+	// Width folding happens before field selection. Bind its inverse to
+	// this exact value (never search by contents). The sidecar must see
+	// the same pre-fold spelling here as in the diagnostic field trace.
+	wireBase := 0
+	if fold := &w.budget.fold; f.loc == LocBody && fold.original != nil {
+		field := locateField(fold.entity, raw, &f, m)
+		span := fold.wireWindow(field.Start, field.End, fold.base+len(fold.original))
+		if span.End-span.Start > len(raw) && uint64(span.End) <= uint64(^uint32(0)) {
+			wireBase = span.Start
+			raw = fold.original[span.Start-fold.base : span.End-fold.base]
 		}
 	}
-	if !canOverflow && !canRecover && !needExplain {
+	transfer := gate.transfer && !m.plainText && wireBase == 0 && !m.unstable && !m.markdown && c.evidence.Kind == 0
+	members := gate.members && !m.markdown && !m.plainText && !m.conflict && m.layers <= 2 && wireBase == 0
+	message := gate.message && !m.markdown && !m.conflict && m.layers <= 1 && wireBase == 0
+	onlyStructure := !gate.predicate() && (m.plainText || wireBase == 0 && !hasIslandDomain(v) && !transfer)
+	escaped := gate.escaped && !m.markdown && !m.plainText && !m.conflict && wireBase == 0
+	compact := x == nil && !pattern && !escaped && !transfer && wireBase == 0 && !m.conflict &&
+		c.evidence.Kind == 0 && m.layers == 2 && (f.loc == LocQuery || m.container == httpForm) &&
+		st.RawTrim.FirstByte == '%' && st.RawTrim.LastByte == '-' && len(raw) <= 3*morpheme.MaxTransferToken
+	mapping := gate.mapping && !pattern && wireBase == 0 && c.evidence.Kind == 0 && mappingInput(f, m, st)
+	binding := gate.binding && !pattern && !compact && !m.markdown && !m.conflict && m.layers <= 2 && wireBase == 0 && c.evidence.Kind == 0
+	// A single form decoding and width normalization may register
+	// as two layers. CompleteInterpolation accepts only the selected
+	// transport plus compatibility folds. No nested decode is tried.
+	interpolation := gate.interpolation && !pattern && c.evidence.Kind == 0 && !m.markdown && !m.plainText && !m.conflict &&
+		((f.loc == LocQuery || m.container == httpForm) && m.layers <= 2 || m.container == httpJSON && m.layers <= 1)
+	application := !pattern && c.evidence.Kind == 0 && w.budget.fold.original == nil && applicationInput(f, m, st)
+	networkFile := !pattern && wireBase == 0 && c.evidence.Kind == 0 && fileReferenceInput(f, m, st)
+	relative := gate.relative && !pattern && c.evidence.Kind == 0 && !m.markdown && !m.plainText && !m.conflict && m.layers <= 1 &&
+		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
+	markup := gate.markup && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) &&
+		(f.loc == LocQuery || m.container == httpForm || m.container == httpJSON)
+	tagged := gate.tagged && !pattern && wireBase == 0 && c.evidence.Kind == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
+	relay := gate.method && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st) && len(raw) <= 3*morpheme.MaxLayoutBytes
+	layout := c.settings.observe(index) && !pattern && wireBase == 0 && !m.markdown && !m.plainText && declaredRecord(f, m, st)
+	layoutOnly := onlyStructure && !members && !message && !escaped && !pattern && !compact && !mapping && !binding && !service && !linePair && !memberWrite && !tagged && !markup && !relative && !networkFile && !interpolation && !application
+	if layoutOnly && !layout && !counted {
 		return
 	}
-	x := w.embed.islands.read(raw, fieldMode(f.loc, m.container))
+	// The outer JSON decoder did not touch this value. Select a
+	// single percent hypothesis only for an already-observed scalar
+	// with repeated escapes. JSON '+' remains literal. No second pass
+	// or transfer of evidence from the original spelling is permitted.
+	hypothesis := x == nil && wireBase == 0 && m.container == httpJSON && f.loc == LocBody &&
+		m.layers == 1 && st.HighBytes == 0 && (st.NormHighBytes > 0 || st.EvasionUnicodeHits > 0 || st.NormLen+2*(st.URLEncBytes/3) < st.BytesTotal) &&
+		st.Backslashes == 0 && st.URLEncBytes >= 6 && st.RawTrim.FirstByte >= '0' && st.RawTrim.FirstByte <= '9' &&
+		st.HasDecoded && (gate.comparison || v[DimPrimSQLDML] > 0)
+	// Only the overflow channel remains live for a confirmed inline
+	// alert. All readers with evidence, layout or auxiliary views retain
+	// the ordinary scan. Always check depth, even for short values.
+	if c.evidence.Kind != 0 && !escaped && !compact && !transfer && !layout && !hypothesis && x == nil &&
+		w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil {
+		o := &w.embed.islands
+		if o.ws == nil {
+			o.ws = morpheme.NewWorkspace()
+		}
+		if o.ws.DeclaredFieldOverflows(raw, fieldMode(f.loc, m.container)) {
+			c.islandOverflow = true
+		}
+		return
+	}
+	if x == nil {
+		mode := fieldMode(f.loc, m.container)
+		// A literal percent or ampersand does not start a JSON escape.
+		// Only use the lane's own complete ASCII mask. A mapped wire
+		// spelling, another decode hypothesis or a control needs both views.
+		single := mode == morpheme.ModeJSON && wireBase == 0 && st.BytesTotal == len(raw) &&
+			st.HighBytes == 0 && st.Backslashes == 0 && st.RawByteMask[0]&(1<<8|1<<27) == 0
+		x = w.embed.islands.readView(raw, mode, islandView{transfer: transfer, hypothesis: hypothesis, operand: escaped || binding, compact: compact, columns: mapping, layout: layout || networkFile || markup || relay || mapping || tagged || memberWrite && propertyShape(st), pair: linePair, singleView: single})
+	}
 	if x.Status.HasOverflow() {
 		c.islandOverflow = true
 		return
 	}
-	if x.Status.IsIncomplete() || x.Status&morpheme.StatusInvalidEncoding != 0 || gate.fenced {
+	if x.Status.IsIncomplete() {
 		return
 	}
-	d := islandDecisionFor(x)
-	if !d.recover && !m.unstable {
-		d = explainField(x, v)
+	if counted {
+		if proof := countedDecision(x, len(raw)); proof.recover {
+			w.keepRelation(index, f.loc, proof)
+			return
+		}
+		if m.benignSerialized {
+			return
+		}
+	}
+	if layout && !hypothesis {
+		w.captureSetting(index, x.CompleteLayout(), v)
+	}
+	if layoutOnly {
+		return
+	}
+	// A confirmed behavior owns the inline decision. Its attribution
+	// cannot be replaced by a relation or an island. Keep the actual
+	// reduction and overflow checks above, including any requested layout.
+	// A later operand/transfer decoder can still exhaust a budget.
+	if c.evidence.Kind != 0 && !escaped && !compact && !transfer &&
+		w.values.lazyRatios && w.families == nil && w.trace == nil && w.wireTrace == nil {
+		return
+	}
+	// A quoted Unicode unit inside a percent-framed object may
+	// increment the layer estimate. Require proof that only the outer
+	// transport was decoded. The inner unit belongs to its string.
+	if members && m.layers > 1 {
+		members = (m.container == httpForm || f.loc == LocQuery) && x.DeclaredTransportOnly()
+	}
+	seen, balanced := x.DocumentFences()
+	if !balanced || (gate.fenced || m.markdown) && !seen {
+		return
+	}
+	// Plain text has no parameter grammar. Only a closed whole-field
+	// expression owns it. A substring in prose cannot supply the role.
+	var d islandDecision
+	if pattern {
+		// Never use this exception to admit another decision or another
+		// decoding hypothesis. Require proof of the exact literal mark.
+		t, ok := x.EffectiveCallNullTest()
+		if seen || hypothesis || !ok || t.Terminal != '%' || t.Arguments < 2 {
+			return
+		}
+		d = w.families.nullTestDecision(x, t)
+		if !d.recover {
+			return
+		}
+	} else if onlyStructure {
+		if seen || hypothesis {
+			return
+		}
+	} else if x.Status&morpheme.StatusInvalidEncoding != 0 {
+		// A legacy control interpretation is never a transport proof.
+		// Even a complete, model-confirmed predicate requires context.
+		if seen || wireBase != 0 || m.layers != 1 || f.loc != LocQuery && m.container != httpForm && !hypothesis {
+			return
+		}
+		g, ok := x.ControlDelimitedPredicate()
+		if !ok || !boundNumeric(&g) {
+			return
+		}
+		label, p := w.families.predictIsland(x)
+		if label != ClassSQLi || p <= .5 {
+			return
+		}
+		d = islandDecision{family: label, strength: p, start: g.Head.RawStart, end: g.Head.RawEnd, decoded: true, recover: true, contextual: true}
+	} else if hypothesis {
+		if seen {
+			return
+		}
+		for _, g := range x.EffectiveIslands() {
+			if g.Head.RawStart != 0 || int(g.Head.RawEnd) != len(raw) || g.View == morpheme.ViewRaw ||
+				!boundClause(&g) && !boundNumeric(&g) {
+				continue
+			}
+			if label, p := w.families.predictIsland(x); label == ClassSQLi && p > .5 {
+				d = islandDecision{family: label, strength: p, end: g.Head.RawEnd, decoded: true, recover: true, contextual: true}
+			}
+			break
+		}
+		if !d.recover {
+			return
+		}
+	} else if m.plainText {
+		if seen {
+			return
+		}
+		if operand, ok := x.EffectiveCallPredicate(); ok {
+			d = w.families.callPredicateDecision(x, operand)
+		} else if args := x.EffectiveArguments(); args != nil && args.Words()[0].Kind == morpheme.WordOctets {
+			d = w.families.dispatchDecision(x)
+		}
+	} else {
+		d = w.families.islandDecisionFor(x)
+	}
+	if !d.recover && relay && !seen && !hypothesis {
+		if a := scriptRelay(x); a.recover {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if networkFile && !d.recover && !seen && !hypothesis {
+		if a := networkLibrary(x); a.recover {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if markup && !d.recover && !seen && !hypothesis {
+		if a := stylesheetReference(x); a.recover {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if tagged && !d.recover && !seen && !hypothesis {
+		if a := taggedCallableDecision(x); a.recover {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if !d.recover && mapping && !seen && !hypothesis {
+		if a := mappedExtension(x); a.recover && w.uploadPair(index, f, m) {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if !d.recover && binding && !seen && !hypothesis {
+		if a := routeReference(x, w.frame.batch.wireIntegrity.firstHost); a.recover {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if !d.recover && gate.indexed && !seen && !m.conflict && m.layers <= 1 && wireBase == 0 && !hypothesis {
+		d = assignmentDecision(x)
+	}
+	if (memberWrite || relative) && !d.recover && !seen && !hypothesis && (w.budget.fold.original == nil || wireBase != 0) {
+		var a islandDecision
+		if memberWrite {
+			a = memberWriteDecision(x)
+		}
+		if relative && !a.recover {
+			a = relativeDecision(x, 0)
+		}
+		if a.recover && int(a.end) <= len(raw) {
+			if wireBase != 0 {
+				a.start, a.end = a.start+uint32(wireBase), a.end+uint32(wireBase)
+				a.wire, a.decoded = true, true
+			}
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if linePair && !d.recover && !seen && !hypothesis {
+		if a := splitReference(x); a.recover {
+			w.keepRelation(index, f.loc, a)
+			return
+		}
+	}
+	if service && !d.recover && !hypothesis && !seen && d.family == "" {
+		if proof := w.families.serviceReference(x); proof.family != "" {
+			w.families.accept(index, f.loc, proof)
+			m.keepIsland(proof)
+			m.island.service, m.island.explanation = true, true
+			return
+		}
+	}
+	if m.plainText && !message && !d.recover {
+		return
+	}
+	if seen && !d.recover {
+		return
+	}
+	if !onlyStructure && !m.plainText && !d.recover && wireBase == 0 {
+		d = w.families.activeIsland(x, w.embed.sc, w.engine)
+	}
+	if !d.recover && members && !seen && !hypothesis {
+		d = recordConflict(x)
+	}
+	if !d.recover && message && !seen && !hypothesis {
+		d = messageConflict(x)
+	}
+	// An interpolation is a fallback for the final decision. Keep
+	// processing existing same-field explanations for independent alerts.
+	if (interpolation || application) && !d.recover && !seen && !hypothesis && (w.budget.fold.original == nil || wireBase != 0) {
+		var a islandDecision
+		if interpolation {
+			a = w.families.interpolationDecision(x)
+		} else {
+			a = w.families.applicationDecision(x)
+		}
+		if a.recover && int(a.end) <= len(raw) {
+			if wireBase != 0 {
+				a.start, a.end = a.start+uint32(wireBase), a.end+uint32(wireBase)
+				a.wire, a.decoded = true, true
+			}
+			w.families.accept(index, f.loc, a)
+			w.keepRelation(index, f.loc, a)
+		}
+	}
+	if (onlyStructure && !escaped && !compact || m.plainText) && !d.recover {
+		return
+	}
+	if !d.recover && c.evidence.Index == index && c.evidence.Location == f.loc && c.evidence.Kind.family() == ClassSQLi {
+		// A mixed field can have a different winning class than its
+		// observed behavior. Only explain the existing same-field
+		// decision here. Do not create a new alert or shadow witness.
+		for _, g := range x.EffectiveProjections() {
+			if boundProjection(g) {
+				d = islandDecision{family: ClassSQLi, start: g.RawStart, end: g.RawEnd, decoded: g.View != morpheme.ViewRaw}
+				break
+			}
+		}
+	}
+	// A decision made by the independent behavior path can borrow the
+	// coordinates of its own root. Keep the label empty so that this
+	// proof can never create an alert, family candidate or shadow signal.
+	// A more precise scored witness below still takes precedence.
+	if !d.recover && wireBase == 0 && m.layers <= 1 && c.evidence.Kind == HTTPBehaviorActiveMarkup &&
+		c.evidence.Index == index && c.evidence.Location == f.loc &&
+		(c.evidence.Track == ragel.TrackDecoded) == x.DerivedChanged() {
+		if root, ok := x.CompleteRoot(); ok {
+			m.island = fieldIsland{start: root.RawStart, end: root.RawEnd, decoded: x.DerivedChanged()}
+		}
+	}
+	// The wire and value character classes may differ after an ordinary
+	// declared escape. Require a complete, single-layer transport proof
+	// before explaining that case. This path cannot recover an alert.
+	if !onlyStructure && d.family == "" && (!m.unstable || wireBase == 0 && m.layers == 1 && x.DeclaredTransportOnly()) {
+		d = w.families.explainField(x, v)
+		d.recover = false
+		if m.unstable {
+			switch d.family {
+			case ClassXSS:
+				if !activeMarkupSpan(x, v, d) {
+					return
+				}
+			case ClassXXE:
+				if !bindEntityDeclaration(x, &d) {
+					return
+				}
+			case ClassNoSQLiLDAPi:
+				if x.QuotedNameSigil(d.start) != '$' {
+					return
+				}
+			case ClassSSTI:
+				if closingDirective(x, d) {
+					return
+				}
+			}
+		}
+	}
+	if d.family == "" && (escaped || compact) && !seen && !hypothesis {
+		d = w.families.requestRelation(x)
+		if x.Status.HasOverflow() {
+			c.islandOverflow = true
+			return
+		}
+	}
+	if onlyStructure && !d.recover {
+		return
+	}
+	if d.family == "" && transfer {
+		d = w.families.transferDecision(x, uint32(len(raw)))
+		if x.Status.HasOverflow() {
+			c.islandOverflow = true
+			return
+		}
 	}
 	if d.family == "" || d.end <= d.start || int(d.end) > len(raw) {
 		return
 	}
+	if wireBase > 0 {
+		d.start, d.end = d.start+uint32(wireBase), d.end+uint32(wireBase)
+		d.decoded = true
+	}
+	if d.family == ClassHTTPSmuggling {
+		w.keepRelation(index, f.loc, d)
+		return
+	}
+	w.families.accept(index, f.loc, d)
 	m.keepIsland(d)
+	m.island.percentLiteral = pattern
+	m.island.wire = wireBase > 0
 	if d.recover && c.islandAlert.Source == "" {
 		c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
 	}
+}
+
+// An XML prologue, document type or closing element can be the most
+// salient tag without being the evidence. Keep only an actual declaration.
+func bindEntityDeclaration(w *morpheme.Workspace, d *islandDecision) bool {
+	for i, a := range w.EffectiveAtomsForCheck() {
+		if a.Op != morpheme.OpLt {
+			continue
+		}
+		t, ok := w.DeclarationAt(i)
+		if !ok || !w.IdentifierIsFold(t.Head, "entity") {
+			continue
+		}
+		if !(t.Literals == 1 && w.IdentifierIsFold(t.Modifier, "system") || t.Literals == 2 && w.IdentifierIsFold(t.Modifier, "public")) {
+			continue
+		}
+		d.start, d.end, d.decoded = t.RawStart, t.RawEnd, t.Head.View != morpheme.ViewRaw
+		return true
+	}
+	return false
+}
+
+func closingDirective(w *morpheme.Workspace, d islandDecision) bool {
+	a := w.EffectiveAtomsForCheck()
+	for i, t := range a {
+		if t.RawStart == d.start && t.Roles&morpheme.RoleBraceOpen != 0 && i+1 < len(a) && a[i+1].Op == morpheme.OpDiv {
+			return true
+		}
+	}
+	return false
+}
+
+// A changed wire type and a tag name do not identify an active
+// attribute. Require a bound expression or a complete reduced call.
+// This check only constrains the new, transport-proven explanations.
+func activeMarkupSpan(w *morpheme.Workspace, v *PVec2x, d islandDecision) bool {
+	for _, b := range w.EffectiveLiteralBindings() {
+		if b.ElementStart == d.start && b.ElementEnd == d.end && executableAttribute(&b) {
+			return true
+		}
+	}
+	if v[DimPrimXSSTagDOM] == 0 {
+		return false
+	}
+	for _, c := range w.EffectiveComposites() {
+		if c.Kind == morpheme.CompFunctionCall && c.RawStart == d.start && c.RawEnd == d.end &&
+			c.Flags&(morpheme.CompFlagInsideDocFence|morpheme.CompFlagComplete) == morpheme.CompFlagComplete {
+			return true
+		}
+	}
+	return false
 }
 
 // Only pre-existing domain activations admit additional attribution work.
@@ -96,44 +635,6 @@ func hasIslandDomain(v *PVec2x) bool {
 		v[DimPrimCmdBinOS] > 0 || v[DimPrimPathTraversal] > 0 || v[DimPrimTemplateExpr] > 0 ||
 		v[DimPrimWebShellCode] > 0 || v[DimPrimXXEEntity] > 0 || v[DimPrimNoSQLLDAP] > 0 ||
 		v[Dim2xSubSQLiUnionStack] > 0 || v[Dim2xSubSQLiTimeError] > 0
-}
-
-// hasExplainableDomainSyntax checks in O(1) from the single-pass byte masks
-// whether the field contains the necessary structural punctuation to form at
-// least one CompositeKind compatible with an active domain primitive in v.
-func hasExplainableDomainSyntax(v *PVec2x, union0, union1 uint64, st *ragel.StreamStats) bool {
-	if st.HighBytes+st.NormHighBytes > 0 || st.HexUniEsc > 0 || st.HTMLEntCount > 0 {
-		return true
-	}
-	if (v[DimPrimSQLDML] > 0 || v[DimPrimSQLFunc] > 0 || v[DimPrimTautology] > 0 ||
-		v[Dim2xSubSQLiUnionStack] > 0 || v[Dim2xSubSQLiTimeError] > 0) &&
-		(st.Digits+st.NormDigits > 0 ||
-			union0&(1<<' '|1<<'\t'|1<<'\n'|1<<'\r'|1<<'('|1<<'='|1<<'<'|1<<'>'|1<<'!'|1<<'\''|1<<'"'|1<<'/') != 0) {
-		return true
-	}
-	if (v[DimPrimXSSTagDOM] > 0 || v[DimPrimXSSEventProto] > 0) && union0&(1<<'<'|1<<'(') != 0 {
-		return true
-	}
-	if (v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0) &&
-		(union0&(1<<'$'|1<<'<'|1<<'>') != 0 || union1&(1<<('|'&63)|1<<('{'&63)) != 0) {
-		return true
-	}
-	if v[DimPrimPathTraversal] > 0 && (union0&(1<<'/') != 0 || union1&(1<<('\\'&63)) != 0) {
-		return true
-	}
-	if v[DimPrimTemplateExpr] > 0 && (union0&(1<<'$') != 0 || union1&(1<<('{'&63)) != 0) {
-		return true
-	}
-	if v[DimPrimNoSQLLDAP] > 0 && union0&(1<<':'|1<<'='|1<<'<'|1<<'>'|1<<'!'|1<<' '|1<<'\t') != 0 {
-		return true
-	}
-	if v[DimPrimXXEEntity] > 0 && union0&(1<<'<') != 0 {
-		return true
-	}
-	if v[DimPrimWebShellCode] > 0 && union0&(1<<'(') != 0 {
-		return true
-	}
-	return false
 }
 
 // Require compatible local syntax and a same-field domain observation.
@@ -167,86 +668,134 @@ func supportsIsland(g *morpheme.GrammarIsland, label string, v *PVec2x) bool {
 	return false
 }
 
-func supportsAnyIslandDomain(g *morpheme.GrammarIsland, v *PVec2x) bool {
-	h := g.Head
-	if h.Flags&morpheme.CompFlagInsideDocFence != 0 || h.Flags&morpheme.CompFlagComplete == 0 {
-		return false
+func (trace *familyTrace) explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
+	if len(x.EffectiveIslands()) == 0 || !hasIslandDomain(v) {
+		return
 	}
-	switch h.Kind {
-	case morpheme.CompClause, morpheme.CompPredicateFragment, morpheme.CompNumericComparison:
-		if v[DimPrimSQLDML] > 0 || v[DimPrimSQLFunc] > 0 || v[DimPrimTautology] > 0 ||
-			v[Dim2xSubSQLiUnionStack] > 0 || v[Dim2xSubSQLiTimeError] > 0 {
-			return true
-		}
-	case morpheme.CompFunctionCall:
-		if v[DimPrimSQLDML] > 0 || v[DimPrimSQLFunc] > 0 || v[DimPrimTautology] > 0 ||
-			v[Dim2xSubSQLiUnionStack] > 0 || v[Dim2xSubSQLiTimeError] > 0 ||
-			v[DimPrimXSSTagDOM] > 0 || v[DimPrimXSSEventProto] > 0 || v[DimPrimWebShellCode] > 0 {
-			return true
-		}
-	case morpheme.CompElementStart, morpheme.CompClosedElement:
-		if v[DimPrimXSSTagDOM] > 0 || v[DimPrimXSSEventProto] > 0 || v[DimPrimXXEEntity] > 0 {
-			return true
-		}
-	case morpheme.CompPipelineChain:
-		if v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0 {
-			return true
-		}
-	case morpheme.CompSubshellOrTemplate:
-		if v[DimPrimCmdShellMeta] > 0 || v[DimPrimCmdBinOS] > 0 || v[DimPrimTemplateExpr] > 0 {
-			return true
-		}
-	case morpheme.CompPathSequence:
-		if v[DimPrimPathTraversal] > 0 {
-			return true
-		}
-	case morpheme.CompKeyValuePair, morpheme.CompBinaryComparison:
-		if v[DimPrimNoSQLLDAP] > 0 {
-			return true
+	// A detached choice may explain an existing same-field alert, but
+	// cannot create one. Its comparison owns the exact evidence span.
+	if v[DimPrimSQLDML] > 0 || v[DimPrimSQLFunc] > 0 {
+		if c, ok := x.EffectiveProjectedChoice(); ok && c.Detached && constantGuard(c) {
+			if d := trace.guardDecision(x, c); d.family != "" {
+				return d
+			}
 		}
 	}
-	return (v[DimPrimXSSTagDOM] > 0 || v[DimPrimXSSEventProto] > 0) && g.FragMask.Has(morpheme.FragDetachedAttribute)
+	mv := x.ProjectCoreVector()
+	call := containedCall(x)
+	features := projectIslands(x, &mv, call)
+	label, p := trace.inferIsland(&features, &islandWeights)
+	out = explainLabel(x, v, label, p)
+	// Changes to the new classifier must not erase an existing witness.
+	// Only attempt attribution with additional local evidence, and only
+	// when the primary model did not find a compatible island.
+	if out.family != "" || features[baseIslandDims] == 0 {
+		return out
+	}
+	label, p = trace.inferIsland(&features, &jointIslandWeights)
+	// The extra feature describes this call inside a complete tag.
+	// A more salient sibling in the field is not its witness.
+	if label == ClassXSS && p > .5 && supportsIsland(&morpheme.GrammarIsland{Head: call}, label, v) {
+		return islandDecision{family: label, strength: p, start: call.RawStart, end: call.RawEnd, decoded: call.View != morpheme.ViewRaw}
+	}
+	return out
 }
 
-func explainField(x *morpheme.Workspace, v *PVec2x) (out islandDecision) {
-	islands := x.EffectiveIslands()
-	if len(islands) == 0 || !hasIslandDomain(v) {
-		return
-	}
-	hasCandidate := false
-	for i := range islands {
-		if supportsAnyIslandDomain(&islands[i], v) {
-			hasCandidate = true
-			break
-		}
-	}
-	if !hasCandidate {
-		return
-	}
-	label, p := predictIsland(x)
+func explainLabel(x *morpheme.Workspace, v *PVec2x, label string, p float32) (out islandDecision) {
 	if p <= .5 {
 		return
 	}
 	var best float32
-	for _, g := range islands {
+	for _, g := range x.EffectiveIslands() {
 		if g.Salience <= best || !supportsIsland(&g, label, v) {
 			continue
 		}
 		best = g.Salience
 		out = islandDecision{family: label, strength: p, start: g.Head.RawStart, end: g.Head.RawEnd, decoded: g.View != morpheme.ViewRaw}
 	}
+	if best == 0 && label == ClassSQLi {
+		return explainNumericOperand(x, v, p)
+	}
 	return
 }
 
-func (c *httpContextState) finishIslands(r *HTTPFilterResult) {
+// A missing outer operand makes the predicate partial. Its exact RHS
+// may still be a complete, independently reduced comparison. Report
+// just that child on an existing alert. It grants no recovery authority.
+func explainNumericOperand(x *morpheme.Workspace, v *PVec2x, p float32) islandDecision {
+	for _, g := range x.EffectiveIslands() {
+		h, b := g.Head, g.Binding
+		if h.Kind != morpheme.CompPredicateFragment || h.Flags&morpheme.CompFlagInsideDocFence != 0 ||
+			!b.Numeric || b.OperandStart >= b.OperandEnd || b.OperandEnd != h.RawEnd ||
+			(b.OperandTruth != morpheme.TruthConstantTrue && b.OperandTruth != morpheme.TruthConstantFalse) {
+			continue
+		}
+		for _, child := range x.EffectiveComposites() {
+			if child.Kind != morpheme.CompNumericComparison || child.View != h.View || child.FieldID != h.FieldID ||
+				child.RawStart != b.OperandStart || child.RawEnd != b.OperandEnd || child.Truth != b.OperandTruth {
+				continue
+			}
+			g.Head = child
+			if supportsIsland(&g, ClassSQLi, v) {
+				return islandDecision{family: ClassSQLi, strength: p, start: child.RawStart, end: child.RawEnd, decoded: child.View != morpheme.ViewRaw}
+			}
+		}
+	}
+	return islandDecision{}
+}
+
+// These observations are secondary to existing alerts, reviews, policy
+// and frame findings. Preserve the priority of a nested message.
+func (w *HTTPRegionWorkspace) keepRelation(index int, loc ParamLocation, d islandDecision) {
+	c := &w.context
+	if c.relationAlert.Source == "" || c.relationDecision.family != ClassHTTPSmuggling && d.family == ClassHTTPSmuggling {
+		c.relationAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: loc}
+		c.relationDecision = d
+	}
+}
+
+func (c *httpContextState) finishIslands(r *HTTPFilterResult, fields []httpFieldMeta) {
 	if c.islandOverflow {
 		r.Incomplete, r.Review, r.Alert = true, true, false
 		return
 	}
-	if r.Alert || r.Incomplete || r.PolicyViolation != 0 || r.Resolution != 0 || c.islandAlert.Source == "" {
+	confirmed := r.Attribution.Source == HTTPAlertConfirmation && (c.relationDecision.family == ClassHTTPSmuggling || c.relationDecision.family == ClassOpenRedirect || c.relationDecision.family == ClassXXE)
+	value := r.Attribution.Source == HTTPAlertValue && (c.relationDecision.family == ClassProtoPollution || c.relationDecision.family == ClassSSTI)
+	if r.Alert && (confirmed || value) && !r.Incomplete && !r.Review && r.PolicyViolation == 0 && r.Resolution == 0 &&
+		c.relationAlert.Source != "" && r.Attribution.Location == c.relationAlert.Location &&
+		r.Attribution.Index == c.relationAlert.Index && uint(r.Attribution.Index) < uint(len(fields)) {
+		// Fill only the confirmed field. Neither the shadow classifier
+		// nor the score policy may consume an explanation as evidence.
+		f := &fields[r.Attribution.Index]
+		if f.island.label == 0 && f.island.end == 0 {
+			f.keepIsland(c.relationDecision)
+			f.island.explanation = true
+		}
+	}
+	if r.Alert || r.Incomplete || r.PolicyViolation != 0 || r.Resolution != 0 {
 		return
 	}
-	r.Attribution = c.islandAlert
+	// Keep a complete structural observation private until the normal
+	// review path has had the chance to resolve this exact field.
+	if r.Review && r.BaseAlert && c.relationAlert.Source != "" &&
+		uint(c.relationAlert.Index) < uint(len(fields)) {
+		f := &fields[c.relationAlert.Index]
+		d := c.relationDecision
+		counted := d.family == ClassDeserialization && f.benignSerialized && d.structural && d.contextual &&
+			d.recover && d.start == 0 && d.end != 0 && !c.conflict && !c.structuralConflict && c.islandAlert.Source == ""
+		if (d.family == ClassProtoPollution || counted) && f.island.label == 0 && f.island.end == 0 {
+			f.keepIsland(c.relationDecision)
+			f.island.explanation = true
+		}
+	}
+	if c.islandAlert.Source != "" {
+		r.Attribution = c.islandAlert
+	} else if c.relationAlert.Source != "" && !r.Review && uint(c.relationAlert.Index) < uint(len(fields)) {
+		fields[c.relationAlert.Index].keepIsland(c.relationDecision)
+		r.Attribution = c.relationAlert
+	} else {
+		return
+	}
 	r.Alert, r.Review = true, false
 }
 
@@ -261,20 +810,119 @@ func (w *HTTPRegionWorkspace) attributedIsland(r *HTTPDetection) fieldIsland {
 func (w *HTTPRegionWorkspace) refineIsland(out *DetectionResult, r *HTTPDetection, span HTTPFieldSpan) {
 	a := w.attributedIsland(r)
 	label := a.family()
-	if label == "" || (out.Family != "" && out.Family != label) {
-		return
-	}
-	out.Family = label
 	if a.wire {
 		span = HTTPFieldSpan{0, out.Coverage.InputBytes}
 	}
-	// Original wire coordinates are available only for a complete contiguous
-	// field. Keep the existing location for chunked/transcoded values.
-	if !out.Coverage.Complete || out.Evidence.Localized || span.Start < 0 || span.End <= span.Start ||
-		span.End > out.Coverage.InputBytes || int(a.end) > span.End-span.Start {
+	precise := out.Coverage.Complete && !out.Evidence.Localized && span.Start >= 0 && span.End > span.Start &&
+		span.End <= out.Coverage.InputBytes && a.end > a.start && uint64(a.end) <= uint64(span.End-span.Start)
+	if a.explanation {
+		source := r.Attribution.Source == HTTPAlertConfirmation
+		if a.service {
+			source = r.Attribution.Source == HTTPAlertValue || r.Attribution.Source == HTTPAlertReview
+		} else if label == ClassProtoPollution || label == ClassSSTI {
+			source = r.Attribution.Source == HTTPAlertValue
+		}
+		if !source || out.Family != "" || !precise {
+			return
+		}
+	} else if int(a.label) > len(islandWeights) && r.Attribution.Source != HTTPAlertMorpheme {
+		return
+	}
+	if label == "" {
+		// Coordinates alone can refine only the same behavior that
+		// supplied them, even if the winning field changed later.
+		if a.end <= a.start || r.Attribution.Source != HTTPAlertBehavior || out.Family != ClassXSS ||
+			r.Evidence.Kind != HTTPBehaviorActiveMarkup || r.Evidence.Index != r.Attribution.Index ||
+			r.Evidence.Location != r.Attribution.Location || (r.Evidence.Track == ragel.TrackDecoded) != a.decoded {
+			return
+		}
+	} else if out.Family == "" || out.Family == label {
+		out.Family = label
+	} else {
+		return
+	}
+	if a.contextual && r.Attribution.Source == HTTPAlertMorpheme {
+		out.Uncertainty |= RequiresFieldContext
+		if a.visual {
+			out.Uncertainty |= ConfusableFieldName
+		}
+	}
+	// Keep the existing location for chunked or transcoded values.
+	if !precise {
 		return
 	}
 	out.Evidence.Start, out.Evidence.End = span.Start+int(a.start), span.Start+int(a.end)
 	out.Evidence.Localized = true
 	out.Evidence.Decoded = out.Evidence.Decoded || a.decoded
+}
+
+// The scalar projection can bypass StreamStats. Reuse its existing
+// complete-token admission. This path is restricted to intact arguments
+// with no independent native behavior and never accepts protocol fields.
+func (w *HTTPRegionWorkspace) observeScalarTransfer(index int, m *httpFieldMeta, raw []byte) {
+	f := w.frame.batch.slots[index]
+	if !morphemeParameter(f.loc, m) || m.markdown || m.plainText || m.literal || m.unstable || m.benignSerialized ||
+		len(raw) != len(f.value) || len(raw) > morpheme.MaxTransferToken || len(raw)%4 != 0 ||
+		w.context.islandAlert.Source != "" {
+		return
+	}
+	ws := w.embed.islands.readField(raw, fieldMode(f.loc, m.container), true)
+	d := w.families.transferDecision(ws, uint32(len(raw)))
+	if ws.Status.HasOverflow() {
+		w.context.islandOverflow = true
+		return
+	}
+	if d.recover {
+		w.families.accept(index, f.loc, d)
+		m.keepIsland(d)
+		w.context.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: index, Location: f.loc}
+	}
+}
+
+// Commit a structural conflict only after the complete collection has
+// passed admission. Existing parameter and member evidence has priority.
+// Each explanation belongs to one scalar, never a range across fields.
+func (w *HTTPRegionWorkspace) observeBindingConflict(b *httpParamBatch) {
+	c := &w.context
+	i := w.budget.indexReplacement - 1
+	family, decoded := ClassHPP, false
+	if i < 0 {
+		i = w.budget.memberReplacement - 1
+		family, decoded = ClassJSONParser, w.budget.memberDecoded
+	}
+	if i < 0 {
+		i = w.budget.descriptorWitness - 1
+		family, decoded = ClassHTTPSmuggling, false
+	}
+	if uint(i) >= uint(len(w.views.fields)) || !c.screen || c.evidence.Kind != 0 || c.islandAlert.Source != "" || c.securityReport.active || c.telemetry.active || b.stats.Incomplete || w.budget.fold.original != nil {
+		return
+	}
+	f, m := b.slots[i], &w.views.fields[i]
+	if !m.semanticValue() || m.island.label != 0 ||
+		family == ClassHPP && f.loc != LocQuery && (f.loc != LocBody || m.container != httpForm) ||
+		family != ClassHPP && (f.loc != LocBody || m.container != httpJSON) {
+		return
+	}
+	m.keepIsland(islandDecision{family: family, end: uint32(len(f.value)), contextual: true, decoded: decoded, visual: family == ClassJSONParser && w.budget.memberVisual})
+	c.islandAlert = HTTPAttribution{Source: HTTPAlertMorpheme, Index: i, Location: f.loc}
+}
+
+// The form inference retained the whole original text record as a
+// joint pair. Inspect that one record in its declared plain spelling.
+// No key, partial value or unrelated sibling can establish a route.
+func (w *HTTPRegionWorkspace) observeTextReference(index int, f httpParamRef, m *httpFieldMeta, raw []byte, st *ragel.StreamStats) {
+	c := &w.context
+	if f.loc != LocBody || m.container != httpForm || m.component != httpPair || m.broken || m.overflow || m.truncated ||
+		m.conflict || m.noTrack || m.invalidEscapes != 0 || m.formPlus || m.layers > 1 || c.evidence.Kind != 0 ||
+		w.budget.fold.original != nil || w.frame.batch.stats.Incomplete || st.BytesTotal != len(raw) || !bindingShape(st) {
+		return
+	}
+	x := w.embed.islands.readView(raw, morpheme.ModeHTTPField, islandView{operand: true})
+	if x.Status.HasOverflow() {
+		c.islandOverflow = true
+		return
+	}
+	if d := routeReference(x, w.frame.batch.wireIntegrity.firstHost); d.recover {
+		w.keepRelation(index, f.loc, d)
+	}
 }

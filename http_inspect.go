@@ -76,9 +76,13 @@ func (c *httpContextState) disposition(alert, incomplete bool) (bool, bool) {
 }
 
 type httpContextState struct {
+	settings             settingPair
 	islandAlert          HTTPAttribution
+	relationAlert        HTTPAttribution
+	relationDecision     islandDecision
 	islandOverflow       bool
 	evidence             HTTPBehaviorEvidence
+	fieldHint            HTTPBehaviorEvidence
 	directive            HTTPBehaviorEvidence
 	navigation           HTTPBehaviorEvidence
 	evidenceTier         uint8
@@ -132,6 +136,9 @@ func (c *httpContextState) begin(fd *FlowDissection, b *httpParamBatch) {
 			if w.alertKind == wireAlertSmuggling {
 				kind = HTTPBehaviorSmuggling
 				tier = 5
+			} else if w.alertKind == wireAlertHPP {
+				kind = HTTPBehaviorHPP
+				tier = 3
 			}
 			c.evidence = HTTPBehaviorEvidence{
 				Kind:     kind,

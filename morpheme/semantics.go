@@ -140,6 +140,10 @@ func abstractValueFromAtom(a Atom) AbstractValue {
 		av.MagKey = a.MagKey
 		av.IsFloat = (a.Kind == AtomDecimal || a.Kind == AtomScientificNumberCandidate || a.Kind == AtomNonCanonicalNumber && a.FloatVal() != float64(a.IntVal))
 		av.Overflow = (a.Flags&AtomFlagNumericOverflow != 0)
+		if av.IsFloat {
+			av.RawHash, av.FoldHash = a.RawHash, a.FoldHash
+			av.wide.negative = a.Flags&AtomFlagSignedNeg != 0
+		}
 	case a.Kind == AtomStringLiteralCandidate && a.Flags&AtomFlagComplete != 0:
 		av.Kind = absString
 		av.RawHash = a.RawHash
@@ -174,41 +178,17 @@ func foldArithmetic(left AbstractValue, op OperatorCode, right AbstractValue) Ab
 		// String concatenation ('a' + 'b' or 'a' || 'b') stays symbolic without executing/allocating strings
 		return out
 	}
+	if left.IsFloat || right.IsFloat {
+		switch op {
+		case OpAdd, OpSub, OpMul, OpDiv:
+			return foldDecimal(out, left, op, right)
+		}
+		return out
+	}
 	if left.Overflow || right.Overflow {
 		out.Kind = absNumber
 		out.Overflow = true
 		out.Truth = TruthOverflow
-		return out
-	}
-	if left.IsFloat || right.IsFloat {
-		lf, rf := left.FloatVal, right.FloatVal
-		var res float64
-		switch op {
-		case OpAdd:
-			res = lf + rf
-		case OpSub:
-			res = lf - rf
-		case OpMul:
-			res = lf * rf
-		case OpDiv:
-			if rf == 0 {
-				out.Kind = absInvalid
-				out.Truth = TruthInvalid
-				return out
-			}
-			res = lf / rf
-		default:
-			return out
-		}
-		if math.IsInf(res, 0) || math.IsNaN(res) {
-			out.Kind = absNumber
-			out.Overflow = true
-			out.Truth = TruthOverflow
-			return out
-		}
-		out.Kind = absNumber
-		out.IsFloat = true
-		out.FloatVal = res
 		return out
 	}
 
@@ -318,28 +298,19 @@ func (w *Workspace) evaluateComparison(left AbstractValue, op OperatorCode, righ
 	// 1. Numeric vs Numeric (including overflow comparison via order-preserving MagKey!)
 	if left.Kind == absNumber && right.Kind == absNumber {
 		var cmp int
-		if !left.Overflow && !right.Overflow {
-			if left.IsFloat || right.IsFloat {
-				if math.IsNaN(left.FloatVal) || math.IsNaN(right.FloatVal) {
-					return ValRelNonComparable, TruthInvalid, false
-				}
-				switch {
-				case left.FloatVal < right.FloatVal:
-					cmp = -1
-				case left.FloatVal > right.FloatVal:
-					cmp = 1
-				default:
-					cmp = 0
-				}
-			} else {
-				switch {
-				case left.IntVal < right.IntVal:
-					cmp = -1
-				case left.IntVal > right.IntVal:
-					cmp = 1
-				default:
-					cmp = 0
-				}
+		if left.IsFloat || right.IsFloat {
+			x, xok := left.decimalValue()
+			y, yok := right.decimalValue()
+			if !xok || !yok {
+				return ValRelComparable, TruthOverflow, false
+			}
+			cmp = compareDecimal(x, y)
+		} else if !left.Overflow && !right.Overflow {
+			switch {
+			case left.IntVal < right.IntVal:
+				cmp = -1
+			case left.IntVal > right.IntVal:
+				cmp = 1
 			}
 		} else {
 			var proven bool
@@ -447,6 +418,8 @@ func applyRelOpTruth(cmp int, op OperatorCode) EvalTruth {
 // foldLogical evaluates 4-valued Kleene/SQL-aware boolean combinations (AND, OR, NOT).
 func foldLogical(left EvalTruth, op OperatorCode, right EvalTruth) EvalTruth {
 	switch op {
+	case OpFilter:
+		return right
 	case OpNot:
 		switch right {
 		case TruthConstantTrue:
