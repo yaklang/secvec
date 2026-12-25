@@ -312,6 +312,42 @@ func (projection payloadProjection) embed(raw []byte, profile SensitivityProfile
 	return rep.AggregatedVec
 }
 
+// embedUsingWorkspace is embed with a caller-owned workspace. It avoids the
+// pooled workspace transition on hot worker paths. Large inputs fall back to
+// the standalone document path.
+func (projection payloadProjection) embedUsingWorkspace(raw []byte, profile SensitivityProfile, ws *embedWorkspace) PVec2x {
+	if len(raw) == 0 || ws == nil {
+		return projection.embed(raw, profile)
+	}
+	if len(raw) <= defaultTargetSegmentBytes {
+		if len(raw) <= 64 {
+			if len(raw) <= 24 && isStrictCleanNumericScalar(raw) {
+				return embedFastCleanNumeric(raw)
+			}
+			if isStrictCleanUUIDOrHex(raw) {
+				return embedFastCleanUUIDOrHex(raw)
+			}
+		}
+		eng := getRulesEngine()
+		if len(raw) <= 23 && isStrictCleanAlphaIdent(raw, eng) {
+			return embedFastCleanAlphaIdent(raw)
+		}
+		spans, splitInfo := splitSegmentsInto(raw, defaultTargetSegmentBytes, ws.spans[:0])
+		if len(spans) == 1 {
+			ws.docOuterJSON = splitInfo.docOuterJSON
+			var sum segmentSummary
+			v2 := projection.evaluateSegmentVector(eng, ws, raw, raw, spans[0], 0, profile, splitInfo.unclosedQ, splitInfo.bracketImb, true, false, &sum)
+			finalizeSingleSegmentGenre(&v2, &sum, profile)
+			return v2
+		}
+		if len(raw) < 2048 || !hasLongIdenticalByteRun(raw, 1024) {
+			rep := projection.analyzeSegments(eng, ws, raw, profile, false, DefaultTopNFindings, spans, splitInfo)
+			return rep.AggregatedVec
+		}
+	}
+	return projection.embed(raw, profile)
+}
+
 func finalizeSingleSegmentGenre(v2 *PVec2x, sum *segmentSummary, profile SensitivityProfile) {
 	effAtk := sum.unfencedAtkScore
 	if profile == SensitivityStrict || (sum.unfencedProseByte < 48 && sum.fencedAtkScore > effAtk && profile != SensitivityCodeAndDocSafe) {

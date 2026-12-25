@@ -121,7 +121,22 @@ func (m *Model) detectPayloadUsing(raw []byte, mode ContentMode, visit func(int,
 	return m.detectPayloadObserved(raw, mode, visit, views, structure, ws, nil)
 }
 
+func (m *Model) detectPayloadWithVecUsing(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace, vecOut *PVec2x) (decision PayloadDetection, detectErr error) {
+	return m.detectPayloadObservedWithVec(raw, mode, visit, views, structure, ws, nil, vecOut)
+}
+
 func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace, trace *familyTrace) (decision PayloadDetection, detectErr error) {
+	return m.detectPayloadObservedWithVec(raw, mode, visit, views, structure, ws, trace, nil)
+}
+
+// detectPayloadObservedWithVec is detectPayloadObserved with an optional
+// PVec2x sink captured from the same segment scans. A non-nil vecOut
+// disables the repeated-run prediction cache so every segment vector is
+// folded in a single scan without rescanning the input.
+func (m *Model) detectPayloadObservedWithVec(raw []byte, mode ContentMode, visit func(int, ContentProfile), views func(int, ContentViews), structure *payloadStructureObserver, ws *embedWorkspace, trace *familyTrace, vecOut *PVec2x) (decision PayloadDetection, detectErr error) {
+	if vecOut != nil {
+		*vecOut = PVec2x{}
+	}
 	if m == nil || m.Space != SpacePayload || len(m.Classes) == 0 ||
 		(m.effectiveDim() != DimPVec && m.effectiveDim() != DimPVec2x) ||
 		len(m.FeatureWeights) != m.effectiveDim() {
@@ -170,11 +185,20 @@ func (m *Model) detectPayloadObserved(raw []byte, mode ContentMode, visit func(i
 	// Only a closed, multi-segment call can reuse a prediction.
 	// A visitor or a custom lexical projector can observe or change
 	// state between predictions. Keep their per-segment calls intact.
-	if len(s.spans) >= 4 && structure == nil && visit == nil && views == nil && mode == ContentOff && m.canReuseDocumentPredictions() {
+	if vecOut == nil && len(s.spans) >= 4 && structure == nil && visit == nil && views == nil && mode == ContentOff && m.canReuseDocumentPredictions() {
 		return m.detectDocument(&s)
 	}
 	var doc payloadDocument
+	vecCaptured := false
 	for s.next() {
+		if vecOut != nil {
+			if !vecCaptured {
+				*vecOut = s.vector
+				vecCaptured = true
+			} else {
+				foldPayloadVec2x(vecOut, &s.vector)
+			}
+		}
 		if structure != nil && structure.whole != nil {
 			structure.whole.observe(s.ws.sc, &s.vector)
 		} else if structure != nil && structure.interpretations != nil {
@@ -420,6 +444,21 @@ func (s *payloadStream) projectSegment(part SegmentSpan, initial ragel.ContextFl
 	}
 	s.islandGate.clause = s.islandGate.clause || s.islandGate.numeric && (s.vector[DimPrimSQLDML] > 0 || s.vector[Dim2xSubSQLiUnionStack] > 0)
 	finalizeSingleSegmentGenre(&s.vector, &s.sum, SensitivityBalanced)
+}
+
+// foldPayloadVec2x folds a scanned segment vector into the single-pass
+// document vector. Coordinates are non-negative feature peaks, so the
+// element-wise maximum preserves the strongest observed signal without
+// allocating or rescanning segment bytes.
+func foldPayloadVec2x(dst, src *PVec2x) {
+	if dst == nil || src == nil {
+		return
+	}
+	for d := 0; d < DimPVec2x; d++ {
+		if src[d] > dst[d] {
+			dst[d] = src[d]
+		}
+	}
 }
 
 func segmentDecision(e *payloadRulesEngine, sum *segmentSummary, sp SegmentSpan, index int, p *Prediction) PayloadDetection {

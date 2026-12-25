@@ -35,6 +35,21 @@ func (m *Model) DetectPayloadResultWithCandidates(raw []byte, options PayloadRes
 }
 
 func (m *Model) detectPayloadResult(raw []byte, options PayloadResultOptions, trace *familyTrace) (DetectionResult, error) {
+	return m.detectPayloadResultObservedWithVecUsing(raw, options, trace, nil, nil)
+}
+
+func (m *Model) detectPayloadResultUsing(raw []byte, options PayloadResultOptions, ws *embedWorkspace) (DetectionResult, error) {
+	return m.detectPayloadResultObservedWithVecUsing(raw, options, nil, ws, nil)
+}
+
+func (m *Model) detectPayloadResultWithVecUsing(raw []byte, options PayloadResultOptions, ws *embedWorkspace, vecOut *PVec2x) (DetectionResult, error) {
+	return m.detectPayloadResultObservedWithVecUsing(raw, options, nil, ws, vecOut)
+}
+
+func (m *Model) detectPayloadResultObservedWithVecUsing(raw []byte, options PayloadResultOptions, trace *familyTrace, ws *embedWorkspace, vecOut *PVec2x) (DetectionResult, error) {
+	if vecOut != nil {
+		*vecOut = PVec2x{}
+	}
 	var out DetectionResult
 	out.Coverage.InputBytes = len(raw)
 	var candidates payloadRankCandidates
@@ -56,7 +71,7 @@ func (m *Model) detectPayloadResult(raw []byte, options PayloadResultOptions, tr
 		}
 		observer = &payloadStructureObserver{options: opts, rank: &candidates}
 	}
-	r, err := m.detectPayloadObserved(raw, ContentOff, nil, nil, observer, nil, trace)
+	r, err := m.detectPayloadObservedWithVec(raw, ContentOff, nil, nil, observer, ws, trace, vecOut)
 	var syntax *DetectionSyntax
 	if observer != nil {
 		if q := candidates.winner(r.Evidence.Index); q != nil {
