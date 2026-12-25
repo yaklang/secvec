@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/klauspost/compress/flate"
 	"github.com/klauspost/compress/gzip"
@@ -1418,7 +1419,11 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 				return false, false, false
 			}
 			attr := bytes.TrimRight(afterMod[:nl2], "\r")
-			if !isIdentifierModuleBytes(mod) || !isIdentifierModuleBytes(attr) {
+			// Two adjacent lines in ordinary text can also look like a
+			// GLOBAL. Require a valid operand boundary before treating a
+			// letter from the next line as an invocation.
+			if !isIdentifierModuleBytes(mod) || !isIdentifierModuleBytes(attr) ||
+				isProto0 && i == 0 && op == 'c' && !pickleAfterGlobal(afterMod[nl2+1:]) {
 				if isProto0 && i == 0 {
 					return false, false, false
 				}
@@ -1494,6 +1499,21 @@ func classifyPickleBytecodeState(ops []byte, isProto0 bool) (valid bool, dangero
 		return true, true, false
 	}
 	return false, false, false
+}
+
+func pickleAfterGlobal(rest []byte) bool {
+	if len(rest) == 0 {
+		return false
+	}
+	switch rest[0] {
+	case 'p', 'g': // PUT / GET use decimal memo indices
+		return len(rest) > 1 && rest[1] >= '0' && rest[1] <= '9'
+	case 'S':
+		return len(rest) > 1 && (rest[1] == '\'' || rest[1] == '"')
+	case '(', ')', 'V', 'I', 'L', 'F', 'N', 'c', 'R', 't', '0', '1', '2', '.', 'P':
+		return true
+	}
+	return false
 }
 
 func isIdentifierModuleBytes(b []byte) bool {
@@ -2450,6 +2470,29 @@ func matchTextualDeserializationEscapedState(sample []byte) (SerializedContentFl
 	return ser, "", st
 }
 
+// Embedded binary tokens have no outer frame to establish their offset.
+// A continuation byte inside a valid text rune cannot start an opcode.
+// Decode only the candidate's enclosing rune, even in a clipped view.
+func firstEmbeddedPickleString(view []byte) int {
+	for off := 0; off < len(view); {
+		n := bytes.IndexByte(view[off:], 0x8c)
+		if n < 0 {
+			break
+		}
+		i := off + n
+		start := i
+		for start > 0 && i-start < utf8.UTFMax-1 && !utf8.RuneStart(view[start]) {
+			start--
+		}
+		_, size := utf8.DecodeRune(view[start:])
+		if start == i || start+size <= i {
+			return i
+		}
+		off = start + size
+	}
+	return -1
+}
+
 func matchEmbeddedBinaryOrPickleState(view []byte) (SerializedContentFlags, string, serializationState) {
 	if len(view) < 6 {
 		return 0, "", serialStateNone
@@ -2479,7 +2522,7 @@ func matchEmbeddedBinaryOrPickleState(view []byte) (SerializedContentFlags, stri
 		}
 	}
 	// Embedded Pickle v4/v5 SHORT_BINUNICODE + STACK_GLOBAL stream (0x8c <len> <mod> 0x8c <len> <attr> 0x93 ... 'R' '.')
-	if idx := bytes.IndexByte(view, 0x8c); idx >= 0 && bytes.IndexByte(view[idx:], 0x93) > 0 {
+	if idx := firstEmbeddedPickleString(view); idx >= 0 && bytes.IndexByte(view[idx:], 0x93) > 0 {
 		if valid, dangerous, _ := classifyPickleBytecodeState(view[idx:], false); valid && dangerous {
 			return SerializedPythonPickle, "python_pickle_gadget_bytecode", serialStateConfirmedThreat
 		}

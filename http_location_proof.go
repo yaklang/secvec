@@ -126,7 +126,11 @@ func (w *HTTPRegionWorkspace) observeUploadContext(fd *FlowDissection, b *httpPa
 	}
 	if (fd.Method == "GET" || fd.Method == "HEAD" || fd.Method == "POST") && len(fd.RawPath) >= 10 && w.budget.pathField > 0 {
 		rawPath := unsafe.Slice(unsafe.StringData(fd.RawPath), len(fd.RawPath))
-		if p := uploadRequestPathProof(rawPath); p.family != "" {
+		// A form handler under an upload directory is a destination. On
+		// submission the script extension alone says nothing about what
+		// the client sent. Preserve filename, content and stronger path
+		// evidence, including double extensions.
+		if p := uploadRequestPathProof(rawPath); p.family != "" && !(fd.Method == "POST" && p.chain == "uploaded_script_path") {
 			slot := w.budget.pathField - 1
 			if uint(slot) < uint(len(b.slots)) && b.slots[slot].loc == LocPath {
 				w.recordFieldProof(slot, LocPath, p.behavior(), ragel.TrackRaw)

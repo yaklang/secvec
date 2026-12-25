@@ -259,3 +259,17 @@ func TestClassicalFieldQualifiedName(t *testing.T) {
 		}
 	}
 }
+
+func TestEmbeddedSerializationTextBoundaries(t *testing.T) {
+	for _, s := range []string{
+		"收件地址，\nPost cards输入区。",
+		"Weekly report，\nPost code: Boston\n请输入详细地址。",
+		"填写收件人地址，\nPlease enter postal code and confirm: 输入地址。",
+		"Monthly catalogue\nCategory\nProduct\nbrochures.",
+		"Menu\ncoffee\ntea\norders on the next page.",
+	} {
+		if flags, chain, st := matchEmbeddedBinaryOrPickleState([]byte(s)); st == serialStateConfirmedThreat || flags&SerializedPythonPickle != 0 {
+			t.Errorf("ordinary text classified as serialized code: %q flags=%v chain=%q state=%v", s, flags, chain, st)
+		}
+	}
+}
