@@ -1,6 +1,8 @@
 package secvec
 
 import (
+	"math/bits"
+
 	"github.com/yaklang/minirehs/ragel"
 )
 
@@ -432,7 +434,7 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 				st.NormByteMask[1]&upperSensitiveMask1 == 0 &&
 				!(st.NormTrim.FirstByte == '/' && st.NormLen <= 64) &&
 				st.NormTrim.FirstByte != 'r' &&
-				!(st.NormTrim.FirstByte == 'g' && st.NormLen >= 16) &&
+				!(st.NormTrim.FirstByte == 'g' && st.NormLen >= 16 && maskLetter(&st.NormByteMask, 'a') && maskLetter(&st.NormByteMask, 's') && maskLetter(&st.NormByteMask, 'v')) &&
 				!(maskHas(&st.NormByteMask, '/') && maskHas(&st.NormByteMask, '.') && st.NormByteMask[0]&(1<<' '|1<<'\t') == 0) &&
 				!(maskHas(&st.NormByteMask, '.') && maskLetter(&st.NormByteMask, 'e') && maskLetter(&st.NormByteMask, 'y') && maskLetter(&st.NormByteMask, 'j')))
 	if !checkedPercent && st.URLEncBytes != 0 && len(raw) <= 3*maxProofBytes &&
@@ -685,13 +687,13 @@ func canNoSQLScalar(b []byte, m *[4]uint64) bool {
 		m[0]&(1<<' '|1<<'\t') != 0 && maskLetter(m, 'f') && maskLetter(m, 'g') && maskLetter(m, 'm')
 }
 
-func canObjectTemplateWithMorpheme(b []byte, m *[4]uint64, noSwallowed bool, hits *[4]uint64, proto *reactiveProtocolIOSpec) bool {
+func canObjectTemplateCorePreMask(b []byte, m *[4]uint64) bool {
 	c0 := b[0] | 32
 	switch b[0] {
 	case '{', '<', '#', '$', '%', '@', '[', '_', '\\', '&', 0x80, 0xc2:
 		return true
 	}
-	if maskHas(m, '<') ||
+	return maskHas(m, '<') ||
 		(c0 == 'b' && len(b) >= 14 && b[6] == ':') ||
 		((c0 == 'n' || c0 == 'd') && maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '.')) ||
 		(jsonDigit(b[0]) && maskHas(m, '\n') && maskHas(m, '{') && maskHas(m, '}')) ||
@@ -700,8 +702,23 @@ func canObjectTemplateWithMorpheme(b []byte, m *[4]uint64, noSwallowed bool, hit
 		(c0 == 'p' && len(b) >= 12 && b[4] == ':') ||
 		(c0 == 'a' && len(b) >= 26 && b[1] == ':') ||
 		(c0 == 'j' && len(b) >= 17 && b[4] == ':') ||
-		(c0 == 'o' && maskHas(m, '%')) ||
-		((c0 == 'g' || c0 == 'y') && len(b) >= 16) {
+		(c0 == 'o' && len(b) >= 12 && maskHas(m, '%') && (b[1] == '%' || b[1] == ':')) ||
+		(c0 == 'g' && len(b) >= 16 && (b[1]|32) == 'a' && (b[2]|32) == 's' && (b[3]|32) == 'v') ||
+		(c0 == 'y' && len(b) >= 24 && (b[1]|32) == 'w')
+}
+
+func canObjectTemplatePreMask(b []byte, m *[4]uint64) bool {
+	return canObjectTemplateCorePreMask(b, m) ||
+		(maskHas(m, '\\') && maskHas(m, '.')) ||
+		phpSerializeHandlerMaskPossible(m) ||
+		(len(b) >= 15 && marshalBareMaskPossible(m)) ||
+		(len(b) >= 24 && (spring4ShellMaskPossible(m) || rmiDGCMaskPossible(m))) ||
+		(len(b) >= 28 && hessianMaskPossible(m)) ||
+		deserLitPreGate(b, m)
+}
+
+func canObjectTemplateWithMorpheme(b []byte, m *[4]uint64, noSwallowed bool, hits *[4]uint64, proto *reactiveProtocolIOSpec) bool {
+	if canObjectTemplateCorePreMask(b, m) {
 		return true
 	}
 	if !noSwallowed {
@@ -738,17 +755,59 @@ func canLinkedCommandMasked(b []byte, m *[4]uint64) bool {
 	return c0 < 26 && (leadMask&(uint32(1)<<c0)) != 0 && m[0]&(1<<' '|1<<'\t') != 0
 }
 
-func canUploadFilenamePreMask(raw []byte, m *[4]uint64) bool {
+func jsonMaskMayNeedSchemaCheck(n int, m *[4]uint64) bool {
+	low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+	const (
+		ofMask   = uint64(1)<<('o'-64) | uint64(1)<<('f'-64)
+		anyMask  = ofMask | uint64(1)<<('a'-64) | uint64(1)<<('n'-64) | uint64(1)<<('y'-64)
+		oneMask  = ofMask | uint64(1)<<('n'-64) | uint64(1)<<('e'-64)
+		allMask  = ofMask | uint64(1)<<('a'-64) | uint64(1)<<('l'-64)
+		propMask = uint64(1)<<('p'-64) | uint64(1)<<('r'-64) | uint64(1)<<('o'-64) | uint64(1)<<('e'-64) | uint64(1)<<('t'-64) | uint64(1)<<('i'-64) | uint64(1)<<('s'-64) | uint64(1)<<('y'-64)
+		refMask  = uint64(1)<<('r'-64) | uint64(1)<<('e'-64) | uint64(1)<<('f'-64) | uint64(1)<<('d'-64) | uint64(1)<<('s'-64)
+	)
+	return (maskHas(m, '$') && low1&refMask == refMask) ||
+		(n >= 45 && (low1&anyMask == anyMask || low1&oneMask == oneMask || low1&allMask == allMask)) ||
+		(n >= 120 && low1&propMask == propMask)
+}
+
+func canUploadFilenamePreMask(raw []byte, trimmedLen int, m *[4]uint64) bool {
 	if len(raw) < 4 || len(raw) > 512 || m[0]&(1<<'\n'|1<<'\r') != 0 {
 		return false
 	}
-	if maskHas(m, '.') || len(raw) <= 4 || len(raw) >= 200 {
-		return true
-	}
 	percent := maskHas(m, '%')
 	escape := maskHas(m, '\\') && maskLetter(m, 'u')
-	return maskHas(m, 0xef) || maskHas(m, 0xe3) || maskHas(m, 0xe2) ||
-		percent && maskLetter(m, 'e') && maskHas(m, '8') || escape && maskHas(m, '0')
+	wide := maskHas(m, 0xef) || maskHas(m, 0xe3) || maskHas(m, 0xe2) || maskHas(m, 0xf3) ||
+		(percent && maskLetter(m, 'e') && maskHas(m, '8')) ||
+		(escape && (maskHas(m, '0') || maskHas(m, '2') || maskLetter(m, 'd')))
+	dot := maskHas(m, '.')
+	if !dot && !wide && len(raw) > 4 && len(raw) < 200 {
+		return false
+	}
+	if trimmedLen != len(raw) {
+		return true
+	}
+	contentDisp := (m[0]&(1<<'"'|1<<'\'') != 0 && maskHas(m, ';') && maskHas(m, '=')) ||
+		(percent && maskHas(m, '2') && maskHas(m, '3') && maskLetter(m, 'b') && maskLetter(m, 'd'))
+	if m[0]&(1<<' '|1<<'\t') != 0 {
+		last := raw[len(raw)-1]
+		return contentDisp ||
+			(dot && tailSafeExtDot(raw) > 4) ||
+			((last == '.' || (percent && (last == '0' || last == '9'))) && cleanFilenameMask(m))
+	}
+	if wide || len(raw) <= 4 || contentDisp ||
+		(raw[0] == '"' && raw[len(raw)-1] == '"') ||
+		((maskHas(m, 0xbf) || maskHas(m, 0xdf) || percent) &&
+			(maskHas(m, '\'') || (maskHas(m, '2') && (maskHas(m, '7') || maskHas(m, '0'))) || (maskHas(m, '0') && maskHas(m, '9')))) {
+		return true
+	}
+	if !cleanFilenameMask(m) {
+		return false
+	}
+	if maskHas(m, 0) || maskHas(m, ';') || maskHas(m, '|') || maskHas(m, ':') ||
+		(len(raw) >= 200 && (m[2]|m[3]) != 0) {
+		return true
+	}
+	return uploadPathAlphabet(m)
 }
 
 func canResourcePathPreMask(b []byte, m *[4]uint64) bool {
@@ -817,170 +876,167 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 		}
 	}
 
-	if (canLinkedCommandMasked(b, m) && linkedCommand(b)) ||
-		(len(b) >= 6 && len(b) <= 512 && ((b[0] == '\\' && maskHas(m, '{') && maskHas(m, '}')) || ((b[0]|32) == 's' && m[0]&(1<<'('|1<<')') == 1<<'('|1<<')') || ((b[0]|32) == 'h' && m[0]&(1<<'?'|1<<'='|1<<';'|1<<'#') == 1<<'?'|1<<'='|1<<';'|1<<'#')) && embeddedOperation(b)) ||
-		m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
-		maskHas(m, '(') && nativeExpression(trimScalar(b)) {
-		return scalarProof{ClassCMDi, "linked_command"}
-	}
-	if len(b) >= 7 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
-		return scalarProof{ClassCMDi, "execution_option"}
-	}
-	if len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
-		return scalarProof{ClassXSS, "script_destination"}
-	}
-	if maskHas(m, '|') && m[0]&(1<<' '|1<<'\t'|1<<'/'|1<<':'|1<<'.'|1<<'\''|1<<'"') != 0 {
-		loadMorph(false)
-		if (!noSwallowed || morphHitsRule(hits, proto.cmdShellRule)) && transferReceiver(b) {
-			return scalarProof{ClassCMDi, "transfer_pipeline"}
+	const (
+		pfJSONLarge uint32 = 1 << iota
+		pfUploadFile
+		pfDirOrTabCmd
+		pfLog4j
+		pfResourcePath
+		pfCRLF
+		pfHPP
+		pfShortServer
+		pfUploadCfg
+		pfUploadPart
+		pfMultipartScript
+		pfNativeCmd
+		pfStructuredJSON
+		pfNoSQL
+		pfSQLDoc
+		pfBrowserXSS
+		pfServerScript
+		pfObjectTemplate
+	)
+
+	const preCmdMask0 = 1<<'>' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'(' | 1<<')' | 1<<'-' | 1<<'\'' | 1<<'"' | 1<<'=' | 1<<'$' | 1<<'\n' | 1<<' ' | 1<<'\t' | 1<<'#' | 1<<'.' | 1<<'/' | 1<<':' | 1<<'%' | 1<<8 | 1<<'\f' | 1<<'\v'
+	const preCmdMask1 = 1<<('|'&63) | 1<<('^'&63) | 1<<('\\'&63) | 1<<(0x60&63)
+	if len(b) >= 3 && ((m[0]&preCmdMask0) != 0 || (m[1]&preCmdMask1) != 0 || (m[2]|m[3]) != 0 || b[0] <= ' ') {
+		if (canLinkedCommandMasked(b, m) && linkedCommand(b)) ||
+			(len(b) >= 6 && len(b) <= 512 && ((b[0] == '\\' && maskHas(m, '{') && maskHas(m, '}')) || ((b[0]|32) == 's' && m[0]&(1<<'('|1<<')') == 1<<'('|1<<')') || ((b[0]|32) == 'h' && m[0]&(1<<'?'|1<<'='|1<<';'|1<<'#') == 1<<'?'|1<<'='|1<<';'|1<<'#')) && embeddedOperation(b)) ||
+			m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
+			maskHas(m, '(') && nativeExpression(trimScalar(b)) {
+			return scalarProof{ClassCMDi, "linked_command"}
+		}
+		if len(b) >= 7 && len(b) <= 512 && b[0] == '-' && executionOption(b) {
+			return scalarProof{ClassCMDi, "execution_option"}
+		}
+		if len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:") && browserActionCall(b[9:]) {
+			return scalarProof{ClassXSS, "script_destination"}
+		}
+		if maskHas(m, '|') && m[0]&(1<<' '|1<<'\t'|1<<'/'|1<<':'|1<<'.'|1<<'\''|1<<'"') != 0 {
+			loadMorph(false)
+			if (!noSwallowed || morphHitsRule(hits, proto.cmdShellRule)) && transferReceiver(b) {
+				return scalarProof{ClassCMDi, "transfer_pipeline"}
+			}
+		}
+		const splitProgramForbidden0 = (uint64(0x3ff) << '0') | 1<<':' | 1<<',' | 1<<'.' | 1<<'/' | 1<<'=' | 1<<'-'
+		if len(b) <= 192 &&
+			(len(b) <= 64 && m[0]&(1<<'\''|1<<'"') != 0 && m[0]&splitProgramForbidden0 == 0 && splitProgram(b) ||
+				m[0]&(1<<'='|1<<';'|1<<'$') == 1<<'='|1<<';'|1<<'$' && boundProgram(b)) {
+			return scalarProof{ClassCMDi, "constructed_program"}
+		}
+		// Whole substitutions, command boundaries, quoted byte sequences
+		// and interrupted addresses each require their own punctuation.
+		if ((tailCue(m) || m[0]&(1<<'$'|1<<'\'') == 1<<'$'|1<<'\'') && interruptedOperationMasked(b, m)) ||
+			(len(b) >= 10 && len(b) <= 192 && m[0]&(0x3ff<<'0') != 0 && maskHas(m, '.') &&
+				(m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || maskHas(m, 0x85) || maskHas(m, 0xe2)) && interruptedAddressOperation(b)) {
+			return scalarProof{ClassCMDi, "shell_command"}
+		}
+		if (maskHas(m, '\n') || maskHas(m, '=') && (maskHas(m, 0x60) || maskHas(m, '$'))) && commandRecord(b) {
+			return scalarProof{ClassCMDi, "embedded_command"}
 		}
 	}
-	const splitProgramForbidden0 = (uint64(0x3ff) << '0') | 1<<':' | 1<<',' | 1<<'.' | 1<<'/' | 1<<'=' | 1<<'-'
-	if len(b) >= 4 && len(b) <= 192 &&
-		(len(b) <= 64 && m[0]&(1<<'\''|1<<'"') != 0 && m[0]&splitProgramForbidden0 == 0 && splitProgram(b) ||
-			m[0]&(1<<'='|1<<';'|1<<'$') == 1<<'='|1<<';'|1<<'$' && boundProgram(b)) {
-		return scalarProof{ClassCMDi, "constructed_program"}
-	}
-	// Whole substitutions, command boundaries, quoted byte sequences
-	// and interrupted addresses each require their own punctuation.
-	if ((tailCue(m) || m[0]&(1<<'$'|1<<'\'') == 1<<'$'|1<<'\'') && interruptedOperationMasked(b, m)) ||
-		(len(b) >= 10 && len(b) <= 192 && m[0]&(0x3ff<<'0') != 0 && maskHas(m, '.') &&
-			(m[0]&(1<<8|1<<'\f'|1<<'\v'|1<<'%') != 0 || maskHas(m, 0x85) || maskHas(m, 0xe2)) && interruptedAddressOperation(b)) {
-		return scalarProof{ClassCMDi, "shell_command"}
-	}
-	if (maskHas(m, '\n') || maskHas(m, '=') && (maskHas(m, 0x60) || maskHas(m, '$'))) && commandRecord(b) {
-		return scalarProof{ClassCMDi, "embedded_command"}
-	}
+
 	orig := b
 	b = trimScalar(b)
-	if !caseFoldProved && len(b) >= 32 && len(b) <= 16384 && (b[0] == '{' || b[0] == '[') {
-		loadMorph(true)
-		schemaPossible := true
-		if morph != nil && hits != nil && proto != nil && !morph.Status.HasOverflow() &&
-			(m[0]&(1<<0|1<<'%')) == 0 && !maskHas(m, '\\') && (m[2]|m[3]) == 0 {
-			schemaPossible = morphHitsAny(hits, &proto.jsonParserMask)
-		}
-		if p := jsonLargeStructuralProofCore(b, m, schemaPossible); p.family != "" {
-			return p
-		}
+	n := len(b)
+	if n == 0 {
+		return scalarProof{}
 	}
-	if !caseFoldProved && canUploadFilenamePreMask(orig, m) {
-		loadMorph(false)
-		canUploadExt := !noSwallowed || len(orig) >= 200 || morphHitsAny(hits, &proto.uploadExtMask)
-		if canUploadExt {
-			if p := uploadFilenameMasked(orig, false, m); p.family != "" {
-				return p
-			}
-			if len(b) >= 4 && len(b) <= 512 && len(b) != len(orig) {
-				if p := uploadFilenameProof(b, false); p.family != "" {
-					return p
-				}
-			}
-		}
+
+	var famMask uint32
+	if !caseFoldProved && n >= 32 && n <= 16384 && (b[0] == '{' || b[0] == '[') {
+		famMask |= pfJSONLarge
 	}
-	if len(b) >= 4 && len(b) <= 512 {
-		if (maskHas(m, '\\') || m[0]&(1<<'('|1<<')') != 0 || m[0]&(1<<'*'|1<<'='|1<<'&') == 1<<'*'|1<<'='|1<<'&') && directoryTransition(b) {
-			return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
-		}
-		if maskHas(m, '\t') && findByte(b, '\t') >= 0 && findByte(b, ' ') < 0 && foldedDiagnosticLaunch(b) {
-			return scalarProof{ClassCMDi, "folded_launch"}
-		}
+	if !caseFoldProved && canUploadFilenamePreMask(orig, n, m) {
+		famMask |= pfUploadFile
 	}
-	if len(b) >= 7 && len(b) <= 512 && b[0] == '$' && m[0]&(1<<'$'|1<<':') == 1<<'$'|1<<':' &&
+	if n >= 4 && n <= 512 && (maskHas(m, '\\') || m[0]&(1<<'('|1<<')'|1<<'\t') != 0 || m[0]&(1<<'*'|1<<'='|1<<'&') == (1<<'*'|1<<'='|1<<'&')) {
+		famMask |= pfDirOrTabCmd
+	}
+	if n >= 7 && n <= 512 && b[0] == '$' && m[0]&(1<<'$'|1<<':') == 1<<'$'|1<<':' &&
 		m[1]&(1<<('{'&63)|1<<('}'&63)) == 1<<('{'&63)|1<<('}'&63) {
-		if p := log4jLookupProof(b); p.family != "" {
-			return p
-		}
+		famMask |= pfLog4j
 	}
-	if (!caseFoldProved || len(b) <= 4 || maskHas(m, '/') && maskHas(m, '.') && m[0]&(1<<' '|1<<'\t') == 0) &&
+	if (!caseFoldProved || n <= 4 || maskHas(m, '/') && maskHas(m, '.') && m[0]&(1<<' '|1<<'\t') == 0) &&
 		canResourcePathPreMask(b, m) {
-		if b[0] != '/' && b[0] != '\\' {
-			loadMorph(false)
-		}
-		if b[0] == '/' || b[0] == '\\' || !noSwallowed || morphHitsAny(hits, &proto.pathMask) {
-			if p := resourcePathProofMasked(b, m); p.family != "" {
-				return p
-			}
-		}
+		famMask |= pfResourcePath
 	}
-	if len(orig) >= 6 && len(orig) <= 1536 && orig[0] != '"' && orig[0] != '-' &&
-		m[0]&(1<<'\n'|1<<'\r') != 0 && (findByte(orig, '\n') >= 0 || findByte(orig, '\r') >= 0) {
-		if cp := encodedCRLFScalarProof(orig, nil, false); cp.family != "" {
-			return cp
-		}
+	if len(orig) >= 6 && len(orig) <= 1536 && orig[0] != '"' && orig[0] != '-' && m[0]&(1<<'\n'|1<<'\r') != 0 {
+		famMask |= pfCRLF
 	}
-	if len(b) >= 6 && len(b) <= maxProofBytes &&
+	if n >= 6 && n <= maxProofBytes &&
 		(!caseFoldProved ||
 			maskHas(m, '.') && maskLetter(m, 'j') && maskLetter(m, 'e') && maskLetter(m, 'y') ||
 			maskHas(m, '=') && m[0]&(1<<'&'|1<<';') != 0 ||
 			maskHas(m, '\n') ||
-			len(b) <= 64 && b[0] == '/' ||
-			len(b) <= 9 && (b[0]|32) == 'h' && maskHas(m, '/')) &&
+			n <= 64 && b[0] == '/' ||
+			n <= 9 && (b[0]|32) == 'h' && maskHas(m, '/')) &&
 		(m[0]&(1<<'='|1<<'%'|1<<'\n') != 0 ||
 			m[0]&(1<<'.') != 0 && maskLetter(m, 'j') && maskLetter(m, 'e') && maskLetter(m, 'y') ||
 			(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m)) ||
-			len(b) <= 64 && b[0] == '/' ||
-			len(b) <= 9 && (b[0]|32) == 'h' && maskHas(m, '/') ||
-			len(b) >= 12 && (b[0] == ':' || isASCIIAlphaByte(b[0]) || (len(b) >= 23 && m[0]&(1<<','|1<<':'|1<<' ') == (1<<','|1<<':'|1<<' '))) &&
+			n <= 64 && b[0] == '/' ||
+			n <= 9 && (b[0]|32) == 'h' && maskHas(m, '/') ||
+			n >= 12 && (b[0] == ':' || isASCIIAlphaByte(b[0]) || (n >= 23 && m[0]&(1<<','|1<<':'|1<<' ') == (1<<','|1<<':'|1<<' '))) &&
 				(m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/' ||
 					maskHas(m, ':') && !((b[0]|32) == 'h' && m[0]&(1<<' '|1<<'\t') == 0 && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://"))))) {
-		if p := hppNamedScalarMasked(nil, b, m); p.family != "" {
-			return p
-		}
+		famMask |= pfHPP
 	}
 	srvPre := !caseFoldProved && canServerScriptPreMask(b, m)
-	if len(b) >= 6 && len(b) < 8 {
-		if !srvPre {
-			return scalarProof{}
+	if n >= 6 && n < 8 {
+		if srvPre {
+			famMask |= pfShortServer
 		}
-		loadMorph(false)
-		if !noSwallowed || maskHas(m, '@') || maskHas(m, '<') && maskHas(m, '?') ||
-			(morph.PairFlags&(ragel.MorphPairDoubleBrace|ragel.MorphPairDollarBrace)) != 0 ||
-			morphHitsAny(hits, &proto.serverMask) {
-			return serverScriptProofMasked(b, m)
+	} else if n >= 8 && n <= maxProofBytes {
+		if (!caseFoldProved || m[0]&(1<<1|1<<3|1<<5) != 0) &&
+			(m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<'='|1<<3|1<<'\n') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
+				(n >= 263 && b[257] == 'u') || (n >= 30 && b[0] == 'P' && b[1] == 'K')) {
+			famMask |= pfUploadCfg
 		}
-		return scalarProof{}
-	}
-	if len(b) < 8 || len(b) > maxProofBytes {
-		return scalarProof{}
-	}
-	// Config directives have a tag, a whitespace separator, an
-	// underscored option, a key/value attribute or an archive signature.
-	if (!caseFoldProved || m[0]&(1<<1|1<<3|1<<5) != 0) &&
-		(m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<'='|1<<3|1<<'\n') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
-			(len(b) >= 263 && b[257] == 'u') || (len(b) >= 30 && b[0] == 'P' && b[1] == 'K')) {
-		loadMorph(false)
-		if !noSwallowed || m[0]&(1<<1|1<<3|1<<5) != 0 || (len(b) >= 263 && b[257] == 'u') ||
-			morphHitsAny(hits, &proto.uploadCfgMask) || morphHitsAny(hits, &proto.uploadExtMask) {
-			if p := uploadConfigMasked(b, m); p.family != "" {
-				return p
+		if !caseFoldProved && n >= 16 && m[0]&(1<<'='|1<<':') != 0 {
+			low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
+			const needEN = (uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64))
+			const fiMask = (uint64(1) << ('f' - 64)) | (uint64(1) << ('i' - 64))
+			const dsMask = (uint64(1) << ('d' - 64)) | (uint64(1) << ('s' - 64))
+			const mhMask = (uint64(1) << ('m' - 64)) | (uint64(1) << ('h' - 64))
+			const ckMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('k' - 64))
+			if low1&needEN != 0 && (low1&fiMask == fiMask || low1&dsMask == dsMask || low1&mhMask == mhMask || low1&ckMask == ckMask) {
+				famMask |= pfUploadPart
 			}
 		}
-	}
-	if !caseFoldProved && len(b) >= 16 && m[0]&(1<<'='|1<<':') != 0 {
-		low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
-		const needEN = (uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64))
-		const fiMask = (uint64(1) << ('f' - 64)) | (uint64(1) << ('i' - 64))
-		const dsMask = (uint64(1) << ('d' - 64)) | (uint64(1) << ('s' - 64))
-		const mhMask = (uint64(1) << ('m' - 64)) | (uint64(1) << ('h' - 64))
-		const ckMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('k' - 64))
-		if low1&needEN != 0 && (low1&fiMask == fiMask || low1&dsMask == dsMask || low1&mhMask == mhMask || low1&ckMask == ckMask) {
-			loadMorph(false)
-			if !noSwallowed || morphHitsAny(hits, &proto.uploadPartMask) {
-				if p := uploadPartExcerptProofMasked(b, m); p.family != "" {
-					return p
-				}
-			}
+		if maskHas(m, '-') && (maskHas(m, ':') || maskHas(m, '=')) {
+			famMask |= pfMultipartScript
+		}
+		if m[0]&(1<<':') != 0 && nativeProgramPath(b) {
+			famMask |= pfNativeCmd
+		}
+		if (b[0] == '{' && m[0]&(1<<'"'|1<<':') == (1<<'"'|1<<':')) || (b[0] == '[' && maskHas(m, '"')) || (n <= 1024 && (b[0] == '{' || b[0] == 0xef)) {
+			famMask |= pfStructuredJSON
+		}
+		if (!caseFoldProved ||
+			(m[0]&(1<<'\''|1<<'=') == 1<<'\''|1<<'=' && maskHas(m, '|')) ||
+			(maskHas(m, '.') && maskHas(m, '{') && maskHas(m, '}'))) && canNoSQLScalar(b, m) {
+			famMask |= pfNoSQL
+		}
+		if n <= maxNumericView && (((isASCIIAlphaByte(b[0]) || b[0] == '_') && m[0]&(1<<'*'|1<<'('|1<<':'|1<<'>'|1<<'<') != 0) ||
+			(n >= 24 && m[0]&(1<<' '|1<<'/'|1<<'?'|1<<'=') == (1<<' '|1<<'/'|1<<'?'|1<<'='))) {
+			famMask |= pfSQLDoc
+		}
+		if b[0] == '<' || (n >= 9 && n <= 768 && (m[0]&(1<<'('|1<<'='|1<<'<') != 0 || maskHas(m, 0x60))) {
+			famMask |= pfBrowserXSS
+		}
+		if srvPre {
+			famMask |= pfServerScript
+		}
+		if (!caseFoldProved || (b[0]|32) == 'g' || b[0] == '{' || b[0] == '%' || b[0] == '\\' || b[0] == '&') &&
+			canObjectTemplatePreMask(b, m) {
+			famMask |= pfObjectTemplate
 		}
 	}
-	if maskHas(m, '-') && (maskHas(m, ':') || maskHas(m, '=')) {
-		if p := multipartFieldScriptProof(b); p.family != "" {
-			return p
-		}
+
+	if famMask == 0 {
+		return scalarProof{}
 	}
-	if nativeProgramPath(b) && completeLaunchBytes(b) {
-		return scalarProof{ClassCMDi, "shell_command"}
-	}
+
 	morphTrackOf := func(force bool) (ragel.TrackKind, *reactiveWebDataSpec) {
 		loadMorph(force)
 		var tr ragel.TrackKind
@@ -993,56 +1049,152 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 		}
 		return tr, webSpec
 	}
-	if b[0] == '{' && m[0]&(1<<'"'|1<<':') == (1<<'"'|1<<':') || b[0] == '[' && maskHas(m, '"') {
-		morphTrack, webSpec := morphTrackOf(true)
-		if p := StructuredArgumentReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
-			return p
-		}
-	}
-	if len(b) <= 1024 && (b[0] == '{' || b[0] == 0xef) {
-		if p := jsonParserDifferentialMasked(b, true, m); p.family != "" {
-			return p
-		}
-	}
-	if (!caseFoldProved ||
-		(m[0]&(1<<'\''|1<<'=') == 1<<'\''|1<<'=' && maskHas(m, '|')) ||
-		(maskHas(m, '.') && maskHas(m, '{') && maskHas(m, '}'))) && canNoSQLScalar(b, m) {
-		morphTrack, webSpec := morphTrackOf(false)
-		if p := NoSQLScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
-			return p
-		}
-	}
-	if (len(b) <= maxNumericView && (isASCIIAlphaByte(b[0]) || b[0] == '_') && m[0]&(1<<'*'|1<<'('|1<<':'|1<<'>'|1<<'<') != 0 && sqlDocumentPredicate(b)) ||
-		(len(b) >= 24 && len(b) <= maxNumericView && m[0]&(1<<' '|1<<'/'|1<<'?'|1<<'=') == 1<<' '|1<<'/'|1<<'?'|1<<'=' && loggedRequestTargetSQL(b)) {
-		return scalarProof{ClassSQLi, "document_predicate"}
-	}
-	if (b[0] == '<' || (len(b) >= 9 && len(b) <= 768 && (m[0]&(1<<'('|1<<'='|1<<'<') != 0 || maskHas(m, 0x60)))) &&
-		!(m[0]&(1<<'/'|1<<':') != 0 && scalarProduct(b) &&
-			m[0]&(1<<';'|1<<'='|1<<'"'|1<<'\''|1<<'<'|1<<'$'|1<<'%'|1<<'\n'|1<<'\r') == 0 &&
-			m[1]&(1<<(0x60&63)|1<<('['&63)|1<<('{'&63)|1<<('\\'&63)) == 0) {
-		morphTrack, webSpec := morphTrackOf(false)
-		if chain := BrowserScalarReactive(b, m, morph, morphTrack, webSpec); chain != "" {
-			if chain == "process_invocation" {
-				return scalarProof{ClassCMDi, chain}
+
+	for famMask != 0 {
+		bit := uint32(1) << bits.TrailingZeros32(famMask)
+		famMask &^= bit
+		switch bit {
+		case pfJSONLarge:
+			schemaPossible := true
+			if b[0] == '{' && maskHas(m, '"') && (m[0]&(1<<0|1<<'%')) == 0 && !maskHas(m, '\\') && (m[2]|m[3]) == 0 &&
+				jsonMaskMayNeedSchemaCheck(n, m) {
+				loadMorph(true)
+				if morph != nil && hits != nil && proto != nil && !morph.Status.HasOverflow() {
+					schemaPossible = morphHitsAny(hits, &proto.jsonParserMask)
+				}
 			}
-			return scalarProof{ClassXSS, chain}
-		}
-	}
-	if srvPre {
-		loadMorph(false)
-		if !noSwallowed || maskHas(m, '@') || maskHas(m, '<') && maskHas(m, '?') ||
-			(morph.PairFlags&(ragel.MorphPairDoubleBrace|ragel.MorphPairDollarBrace)) != 0 ||
-			morphHitsAny(hits, &proto.serverMask) {
-			if p := serverScriptProofMasked(b, m); p.family != "" {
+			if p := jsonLargeStructuralProofCore(b, m, schemaPossible); p.family != "" {
 				return p
 			}
-		}
-	}
-	if !caseFoldProved || (b[0]|32) == 'g' || b[0] == '{' || b[0] == '%' || b[0] == '\\' || b[0] == '&' {
-		morphTrack, webSpec := morphTrackOf(false)
-		if canObjectTemplateWithMorpheme(b, m, noSwallowed, hits, proto) {
-			if p := ObjectTemplateScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
+		case pfUploadFile:
+			loadMorph(false)
+			canUploadExt := !noSwallowed || len(orig) >= 200 || morphHitsAny(hits, &proto.uploadExtMask)
+			if canUploadExt {
+				if p := uploadFilenameMasked(orig, false, m); p.family != "" {
+					return p
+				}
+				if n >= 4 && n <= 512 && n != len(orig) {
+					if p := uploadFilenameProof(b, false); p.family != "" {
+						return p
+					}
+				}
+			}
+		case pfDirOrTabCmd:
+			if (maskHas(m, '\\') || m[0]&(1<<'('|1<<')') != 0 || m[0]&(1<<'*'|1<<'='|1<<'&') == 1<<'*'|1<<'='|1<<'&') && directoryTransition(b) {
+				return scalarProof{ClassNoSQLiLDAPi, "directory_boundary"}
+			}
+			if maskHas(m, '\t') && findByte(b, '\t') >= 0 && findByte(b, ' ') < 0 && foldedDiagnosticLaunch(b) {
+				return scalarProof{ClassCMDi, "folded_launch"}
+			}
+		case pfLog4j:
+			if p := log4jLookupProof(b); p.family != "" {
 				return p
+			}
+		case pfResourcePath:
+			if b[0] != '/' && b[0] != '\\' {
+				loadMorph(false)
+			}
+			if b[0] == '/' || b[0] == '\\' || !noSwallowed || morphHitsAny(hits, &proto.pathMask) {
+				if p := resourcePathProofMasked(b, m); p.family != "" {
+					return p
+				}
+			}
+		case pfCRLF:
+			if findByte(orig, '\n') >= 0 || findByte(orig, '\r') >= 0 {
+				if cp := encodedCRLFScalarProof(orig, nil, false); cp.family != "" {
+					return cp
+				}
+			}
+		case pfHPP:
+			if p := hppNamedScalarMasked(nil, b, m); p.family != "" {
+				return p
+			}
+		case pfShortServer:
+			loadMorph(false)
+			if !noSwallowed || maskHas(m, '@') || maskHas(m, '<') && maskHas(m, '?') ||
+				(morph.PairFlags&(ragel.MorphPairDoubleBrace|ragel.MorphPairDollarBrace)) != 0 ||
+				morphHitsAny(hits, &proto.serverMask) {
+				return serverScriptProofMasked(b, m)
+			}
+			return scalarProof{}
+		case pfUploadCfg:
+			loadMorph(false)
+			if !noSwallowed || m[0]&(1<<1|1<<3|1<<5) != 0 || (n >= 263 && b[257] == 'u') ||
+				morphHitsAny(hits, &proto.uploadCfgMask) || morphHitsAny(hits, &proto.uploadExtMask) {
+				if p := uploadConfigMasked(b, m); p.family != "" {
+					return p
+				}
+			}
+		case pfUploadPart:
+			loadMorph(false)
+			if !noSwallowed || morphHitsAny(hits, &proto.uploadPartMask) {
+				if p := uploadPartExcerptProofMasked(b, m); p.family != "" {
+					return p
+				}
+			}
+		case pfMultipartScript:
+			if p := multipartFieldScriptProof(b); p.family != "" {
+				return p
+			}
+		case pfNativeCmd:
+			if completeLaunchBytes(b) {
+				return scalarProof{ClassCMDi, "shell_command"}
+			}
+		case pfStructuredJSON:
+			if b[0] == '{' && m[0]&(1<<'"'|1<<':') == (1<<'"'|1<<':') || b[0] == '[' && maskHas(m, '"') {
+				var morphTrack ragel.TrackKind
+				var webSpec *reactiveWebDataSpec
+				if !maskHas(m, '\\') && (m[2]|m[3]) == 0 &&
+					m[0]&(1<<';'|1<<'\''|1<<'\n'|1<<'\r'|1<<'*'|1<<'?'|1<<'$'|1<<'\v'|1<<'\f') == 0 &&
+					m[0]&(1<<'('|1<<')'|1<<'.') != (1<<'('|1<<')'|1<<'.') {
+					morphTrack, webSpec = morphTrackOf(true)
+				}
+				if p := StructuredArgumentReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
+					return p
+				}
+			}
+			if n <= 1024 && (b[0] == '{' || b[0] == 0xef) {
+				if p := jsonParserDifferentialMasked(b, true, m); p.family != "" {
+					return p
+				}
+			}
+		case pfNoSQL:
+			morphTrack, webSpec := morphTrackOf(false)
+			if p := NoSQLScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
+				return p
+			}
+		case pfSQLDoc:
+			if ((isASCIIAlphaByte(b[0]) || b[0] == '_') && m[0]&(1<<'*'|1<<'('|1<<':'|1<<'>'|1<<'<') != 0 && sqlDocumentPredicate(b)) ||
+				(n >= 24 && m[0]&(1<<' '|1<<'/'|1<<'?'|1<<'=') == 1<<' '|1<<'/'|1<<'?'|1<<'=' && loggedRequestTargetSQL(b)) {
+				return scalarProof{ClassSQLi, "document_predicate"}
+			}
+		case pfBrowserXSS:
+			if !(m[0]&(1<<'/'|1<<':') != 0 && scalarProduct(b) &&
+				m[0]&(1<<';'|1<<'='|1<<'"'|1<<'\''|1<<'<'|1<<'$'|1<<'%'|1<<'\n'|1<<'\r') == 0 &&
+				m[1]&(1<<(0x60&63)|1<<('['&63)|1<<('{'&63)|1<<('\\'&63)) == 0) {
+				morphTrack, webSpec := morphTrackOf(false)
+				if chain := BrowserScalarReactive(b, m, morph, morphTrack, webSpec); chain != "" {
+					if chain == "process_invocation" {
+						return scalarProof{ClassCMDi, chain}
+					}
+					return scalarProof{ClassXSS, chain}
+				}
+			}
+		case pfServerScript:
+			loadMorph(false)
+			if !noSwallowed || maskHas(m, '@') || maskHas(m, '<') && maskHas(m, '?') ||
+				(morph.PairFlags&(ragel.MorphPairDoubleBrace|ragel.MorphPairDollarBrace)) != 0 ||
+				morphHitsAny(hits, &proto.serverMask) {
+				if p := serverScriptProofMasked(b, m); p.family != "" {
+					return p
+				}
+			}
+		case pfObjectTemplate:
+			morphTrack, webSpec := morphTrackOf(false)
+			if !noSwallowed || canObjectTemplateCorePreMask(b, m) || morphHitsRule(hits, proto.objDeserRule) {
+				if p := ObjectTemplateScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
+					return p
+				}
 			}
 		}
 	}

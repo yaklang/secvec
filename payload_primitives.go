@@ -615,27 +615,26 @@ func (eng *payloadRulesEngine) wordNeedsClassical(raw []byte, sc *ragel.Scratch)
 // the text checks. A grammar score or a chain always needs the full
 // projection, independent of the flag result.
 func (eng *payloadRulesEngine) fieldEffects(sc *ragel.Scratch, tr ragel.TrackKind) (shape, full bool) {
+	if sc.ZeroTrackEffects() {
+		return false, false
+	}
 	n := eng.prog.NumChains()
-	if q, ok := any(sc).(interface {
-		TrackEffects(ragel.TrackKind, *[ragel.FlagWords]uint64, *[ragel.MaxSlots / 64]uint64) (bool, bool, uint64)
-	}); ok && n <= 64 {
-		shape, slot, chains := q.TrackEffects(tr, &eng.wordReject, &eng.wordSlots)
-		return shape, slot || chains != 0
+	shape, hasSlot, chains := sc.TrackEffects(tr, &eng.wordReject, &eng.wordSlots)
+	if hasSlot {
+		return false, true
 	}
-	// Also support scanners without the combined query.
-	for w, mask := range eng.wordSlots {
-		for ; mask != 0; mask &= mask - 1 {
-			if sc.TrackSlot(tr, ragel.SlotID(64*w+bits.TrailingZeros64(mask))) != 0 {
-				return false, true
-			}
-		}
+	if n <= 64 {
+		return shape, bits.OnesCount64(chains) != 0
 	}
-	return sc.TrackHasAnyFlag(tr, &eng.wordReject), hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
+	return shape, hasAnyChainActivity(sc, n, tr == ragel.TrackDecoded, false)
 }
 
 // When fieldEffects found neither a shape nor a full projection, the
 // only classical flag allowed by wordRejectFlags is classicalMarkup.
 func (eng *payloadRulesEngine) fieldAbsent(sc *ragel.Scratch, tr ragel.TrackKind, shape bool) classicalPlan {
+	if sc.ZeroTrackEffects() {
+		return checkEncoded | checkExpression | checkAuthority | checkStructure | checkMarkupAuth
+	}
 	if shape {
 		return absentClassical(sc, tr, eng)
 	}

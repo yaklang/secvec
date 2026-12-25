@@ -206,15 +206,22 @@ func inlineEncodedRequestLineHeader(target []byte) bool {
 	if len(target) < 16 || len(target) > 512 {
 		return false
 	}
-	for _, pat := range [...]string{"%20http/1.1%20", "%20http/1.0%20"} {
-		for i := 1; i+len(pat) < len(target); i++ {
-			if httpHasPrefixFold(target[i:], pat) {
-				tail := target[i+len(pat):]
-				for _, hdr := range [...]string{"host:", "host%3a", "content-length:", "content-length%3a", "transfer-encoding:", "transfer-encoding%3a", "x-forwarded-for:", "x-forwarded-for%3a", "authorization:", "authorization%3a"} {
-					if httpHasPrefixFold(tail, hdr) {
-						return true
-					}
-				}
+	const prefix = "%20http/1."
+	const width = len(prefix) + 1 + len("%20")
+	for off := 1; off+width < len(target); {
+		pos := bytes.IndexByte(target[off:len(target)-width], '%')
+		if pos < 0 {
+			break
+		}
+		i := off + pos
+		off = i + 1
+		if v := target[i+len(prefix)]; (v != '0' && v != '1') || string(target[i+width-3:i+width]) != "%20" || !httpHasPrefixFold(target[i:], prefix) {
+			continue
+		}
+		tail := target[i+width:]
+		for _, hdr := range [...]string{"host:", "host%3a", "content-length:", "content-length%3a", "transfer-encoding:", "transfer-encoding%3a", "x-forwarded-for:", "x-forwarded-for%3a", "authorization:", "authorization%3a"} {
+			if httpHasPrefixFold(tail, hdr) {
+				return true
 			}
 		}
 	}

@@ -59,7 +59,7 @@ func neutralRankedField(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats,
 }
 
 func neutralRankedFieldStats(f httpParamRef, m *httpFieldMeta, st *ragel.StreamStats, fastNoChains bool, sc *ragel.Scratch) bool {
-	return st != nil && (fastNoChains || sc != nil && sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{}) &&
+	return st != nil && (fastNoChains || sc != nil && (sc.ZeroTrackEffects() || sc.TrackActiveChainWords(ragel.TrackRaw) == [ragel.DirtyChainWords]uint64{})) &&
 		m.risk == 0 && !m.noTrack && !m.overflow && !m.filename &&
 		(f.loc == LocQuery || f.loc == LocBody) && m.component == httpValueOnly &&
 		!st.HasDecoded && st.B64Len == 0 && st.BytesTotal == len(f.value) && st.Alphas > 0 &&

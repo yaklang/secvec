@@ -86,7 +86,7 @@ type headerProjectionCache struct {
 	// The region visitor consumes probes in order. Reserve each direct-
 	// mapped bucket until its callback, including on a miss. Collisions
 	// in the same batch take the ordinary scan path.
-	pending     [8]headerProbe
+	pending     [64]headerProbe
 	read, write int
 }
 

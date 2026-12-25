@@ -2038,12 +2038,33 @@ func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 	if len(bs) < 12 || len(bs) > maxProofBytes {
 		return scalarProof{}
 	}
+	c0, c1 := bs[0]|32, bs[1]|32
 	var leadOK bool
-	switch bs[0] | 32 {
-	case ':', 't', 'c', 'f', 'x', 's', 'p', 'd', 'g', 'u', 'a':
-		leadOK = true
-	case 'h':
-		leadOK = (bs[1] | 32) == 'o'
+	switch {
+	case bs[0] == ':':
+		leadOK = c1 == 'a' || c1 == 'm' || c1 == 'p' || c1 == 's' || c1 == 'r'
+	case c0 == 't':
+		leadOK = c1 == 'r' || c1 == 'e'
+	case c0 == 'h':
+		leadOK = c1 == 'o'
+	case c0 == 'c':
+		leadOK = c1 == 'f' || c1 == 'l' || c1 == 'o'
+	case c0 == 'f':
+		leadOK = c1 == 'o'
+	case c0 == 'x':
+		leadOK = bs[1] == '-'
+	case c0 == 's':
+		leadOK = c1 == 'e'
+	case c0 == 'p':
+		leadOK = c1 == 'r' || c1 == 'o'
+	case c0 == 'd':
+		leadOK = c1 == 'e'
+	case c0 == 'g':
+		leadOK = c1 == 'e'
+	case c0 == 'u':
+		leadOK = c1 == 'p'
+	case c0 == 'a':
+		leadOK = c1 == 'c'
 	}
 	if !leadOK {
 		if len(bs) >= 23 && findByte(bs, ',') >= 8 && findByte(bs, ':') >= 7 &&
