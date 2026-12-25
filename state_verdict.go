@@ -83,7 +83,7 @@ func shouldWakeStateModel(slot *clusterSlot, view ClusterViewKind, maxPeak float
 	if cache.evalCount == 0 {
 		return true
 	}
-	if bits.Len32(slot.count)-bits.TrailingZeros32(slot.count) <= 2 {
+	if slot.count&63 == 0 || bits.Len32(slot.count)-bits.TrailingZeros32(slot.count) <= 2 {
 		return true
 	}
 	if int(quantizeUnitByte(maxPeak)) > int(cache.cachedPeakQ)+5 {

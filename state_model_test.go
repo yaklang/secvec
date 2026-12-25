@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"math"
+	"math/rand"
 	"net/netip"
 	"os"
 	"testing"
@@ -372,8 +373,9 @@ func TestDefaultStateClusterModelLoad(t *testing.T) {
 		if head == nil {
 			t.Fatalf("stage-2 head %d missing", i+1)
 		}
-		if len(head.blocks) == 0 && head.fallback == nil {
-			t.Fatalf("stage-2 head %d has neither compiled blocks nor compact fallback", i+1)
+		if head.fallback != nil || len(head.blocks) != 3 {
+			t.Fatalf("stage-2 head %d compiled blocks=%d fallback=%v, want 3 branchless blocks/nil fallback",
+				i+1, len(head.blocks), head.fallback != nil)
 		}
 	}
 }
@@ -432,6 +434,33 @@ func TestObserveLiveMilestoneCacheAndBreakGlass(t *testing.T) {
 	}
 	if !a7.ModelEvaluated {
 		t.Fatal("break-glass peak flame jump at count=7 did not wake model evaluation")
+	}
+}
+
+func TestObserveLivePeriodic64Wakeup(t *testing.T) {
+	var v SVec
+	v[DimSVecAuthPresence] = .7
+	v[DimSVecActionMutability] = .2
+	v[DimSVecFocusScalarPurity] = .9
+	v[DimSVecCueSQLi] = .10
+
+	sc := NewStateClusterer(DefaultStateClusterConfig())
+	evals := make(map[int]bool)
+	for i := 1; i <= 321; i++ {
+		a := sc.ObserveLive(stateModelMilestoneObs(i, v, 0x777788889999aaaa))
+		if a.Refs.ActorCount != uint32(i) {
+			t.Fatalf("packet %d ActorCount=%d want %d", i, a.Refs.ActorCount, i)
+		}
+		evals[i] = a.ModelEvaluated
+	}
+	if !evals[320] {
+		t.Fatal("count=320 (periodic multiple of 64) did not wake model evaluation")
+	}
+	if evals[319] {
+		t.Fatal("count=319 unexpectedly woke model evaluation")
+	}
+	if evals[321] {
+		t.Fatal("count=321 unexpectedly woke model evaluation")
 	}
 }
 
@@ -516,5 +545,128 @@ func TestObserveLiveModelZeroAlloc(t *testing.T) {
 		_ = sc.ObserveLive(obs)
 	}); allocs != 0 {
 		t.Fatalf("ObserveLive with model allocs/run=%v want 0", allocs)
+	}
+}
+
+func TestStateClusterModelMonotonicPerturbation10k(t *testing.T) {
+	model, err := DefaultStateClusterModel()
+	if err != nil {
+		t.Fatalf("DefaultStateClusterModel: %v", err)
+	}
+	specs := AllStateModelDimSpecs()
+	posDims := make([]int, 0, DimClusterVec)
+	negDims := make([]int, 0, DimClusterVec)
+	for i := 0; i < DimStateModelActive; i++ {
+		switch specs[i].Monotonic {
+		case 1:
+			posDims = append(posDims, i)
+		case -1:
+			negDims = append(negDims, i)
+		}
+	}
+	if len(posDims) == 0 || len(negDims) == 0 {
+		t.Fatalf("expected both +1 and -1 monotonic dimensions: +%d -%d", len(posDims), len(negDims))
+	}
+	rng := rand.New(rand.NewSource(0x5ec7ec))
+	views := []ClusterViewKind{ClusterViewActor, ClusterViewRouteShape, ClusterViewCampaign}
+	type outcome struct {
+		baseMargin float64
+		newMargin  float64
+	}
+	for trial := 0; trial < 10000; trial++ {
+		view := views[trial%len(views)]
+		mayResolve := trial%3 == 0
+		var base StateModelVector
+		for i := 0; i < DimStateModelActive; i++ {
+			if i >= DimStateModelViewActor {
+				continue
+			}
+			v := float32(rng.Float64())
+			if specs[i].Monotonic > 0 {
+				v *= 0.75 // room to perturb upward
+			} else if specs[i].Monotonic < 0 {
+				v = 0.25 + 0.75*v // room to perturb downward
+			}
+			base[i] = v
+		}
+		switch view {
+		case ClusterViewActor:
+			base[DimStateModelViewActor] = 1
+		case ClusterViewRouteShape:
+			base[DimStateModelViewRouteShape] = 1
+		case ClusterViewCampaign:
+			base[DimStateModelViewCampaign] = 1
+		}
+		basePred := model.PredictVector(&base, view, mayResolve)
+
+		next := base
+		steps := 1 + rng.Intn(16)
+		for s := 0; s < steps; s++ {
+			if rng.Intn(2) == 0 {
+				idx := posDims[rng.Intn(len(posDims))]
+				delta := float32(0.001 + rng.Float64()*0.20)
+				next[idx] = min(float32(1.0), next[idx]+delta)
+			} else {
+				idx := negDims[rng.Intn(len(negDims))]
+				delta := float32(0.001 + rng.Float64()*0.20)
+				next[idx] = max(float32(0.0), next[idx]-delta)
+			}
+		}
+		nextPred := model.PredictVector(&next, view, mayResolve)
+		if nextPred.Margin+1e-12 < basePred.Margin {
+			t.Fatalf("trial %d view=%d monotonic perturbation decreased margin: base=%g new=%g",
+				trial, view, basePred.Margin, nextPred.Margin)
+		}
+	}
+	_ = outcome{}
+}
+
+func TestStateClusterModelPythonFloat64Parity(t *testing.T) {
+	const goldenPath = "/tmp/secvec-cluster-data/golden_val.bin"
+	const rowBytes = 440
+	if _, err := os.Stat(goldenPath); err != nil {
+		if os.IsNotExist(err) {
+			t.Skip("golden parity fixture not present")
+		}
+		t.Fatalf("stat %s: %v", goldenPath, err)
+	}
+	data, err := os.ReadFile(goldenPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", goldenPath, err)
+	}
+	if len(data) == 0 || len(data)%rowBytes != 0 {
+		t.Fatalf("golden file length %d not a non-zero multiple of %d", len(data), rowBytes)
+	}
+	model, err := DefaultStateClusterModel()
+	if err != nil {
+		t.Fatalf("DefaultStateClusterModel: %v", err)
+	}
+	for row := 0; row*rowBytes < len(data); row++ {
+		rec := data[row*rowBytes : (row+1)*rowBytes]
+		var vec StateModelVector
+		for i := 0; i < DimStateModelVec; i++ {
+			vec[i] = math.Float32frombits(binary.LittleEndian.Uint32(rec[4*i:]))
+		}
+		view := ClusterViewKind(rec[416])
+		mayResolve := rec[417] != 0
+		wantAction := StateLiveAction(rec[418])
+		wantFamily := StateThreatFamily(rec[419])
+		wantMargin := math.Float64frombits(binary.LittleEndian.Uint64(rec[424:432]))
+		wantFamilyMargin := math.Float64frombits(binary.LittleEndian.Uint64(rec[432:440]))
+		pred := model.PredictVector(&vec, view, mayResolve)
+		if math.Abs(pred.Margin-wantMargin) >= 1e-9 {
+			t.Fatalf("golden row %d view=%d margin=%0.12f want %0.12f", row, view, pred.Margin, wantMargin)
+		}
+		if pred.Action != wantAction {
+			t.Fatalf("golden row %d action=%d want %d (margin=%g)", row, pred.Action, wantAction, pred.Margin)
+		}
+		if pred.Action >= StateActionEscalateReview {
+			if pred.TopFamily != wantFamily {
+				t.Fatalf("golden row %d top_family=%d want %d", row, pred.TopFamily, wantFamily)
+			}
+			if math.Abs(pred.FamilyMargin-wantFamilyMargin) >= 1e-9 {
+				t.Fatalf("golden row %d family_margin=%0.12f want %0.12f", row, pred.FamilyMargin, wantFamilyMargin)
+			}
+		}
 	}
 }
