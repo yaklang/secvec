@@ -86,6 +86,9 @@ type TrainConfig struct {
 	ServerHighCapacity   bool // Wider DeepV3, depth-6 trees, 63 histogram bins and up to 128 centers/class.
 	UseLogitFusion       bool // Enable uncertainty-weighted logit fusion for a new DeepV3 payload model.
 	TrainLexicalResidual bool // Fit a quantized residual from samples with RawPayload.
+	BoundedSuppression   bool // Enable v0.4.2 Bounded-Suppression Partial Monotonicity escape envelope on SpacePayload.
+	MonotonicAttackTrees bool // Enforce exact partial monotonicity on TreeV3 symmetric leaves for I_+ escape/attack dimensions.
+	CoherentCalibration  bool // Reconcile AttackProb monotonically with final IsAttack / IsOOD verdicts.
 
 	Space               SpaceKind
 	InputDim            int     // 64, 128, or 256 (0 = auto-detect from samples, default 64)
@@ -330,7 +333,14 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		if !finiteFloat32(s.Weight) {
 			return nil, errors.New("secvec: non-finite training sample weight")
 		}
-		byLabel[s.Label] = append(byLabel[s.Label], s.adaptedVector(D))
+		av := s.adaptedVector(D)
+		if cfg.BoundedSuppression && cfg.Space == SpacePayload {
+			if applyBoundedSuppressionSlice(av, av, D) {
+				s.VecSlice = av
+				copy(s.Vec[:], av[:minInt(len(av), DimPVec)])
+			}
+		}
+		byLabel[s.Label] = append(byLabel[s.Label], av)
 		if _, exists := metaMap[s.Label]; !exists {
 			if s.Meta.Name != "" {
 				metaMap[s.Label] = EnrichClassMeta(s.Meta)
@@ -406,8 +416,10 @@ func Train(samples []Sample, cfg TrainConfig) (*Model, error) {
 		protoTemp = float32(0.11 * math.Log(14.0) / math.Log(float64(numC)))
 	}
 	m := &Model{
-		Version:        "2.0",
-		Space:          cfg.Space,
+		boundedSuppression:  cfg.BoundedSuppression && cfg.Space == SpacePayload,
+		coherentCalibration: cfg.CoherentCalibration,
+		Version:             "2.0",
+		Space:               cfg.Space,
 		InputDim:       D,
 		Classes:        classes,
 		FeatureWeights: fw,

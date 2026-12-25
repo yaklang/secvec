@@ -195,6 +195,28 @@ func (f *HTTPFilter) filterRequest(raw []byte, cfg HTTPMultiConfig, profile *HTT
 		review.cues, review.blockPass = c.cues, w.values.blockPass
 		review.conflict = c.conflict || r.Vector[117] != 0
 	}
+	if w.zeroActiveRequest && !out.Incomplete &&
+		(review == nil || review.requestScore == nil) &&
+		c.evidence.Kind == 0 && (c.flags&^httpProfileFlags) == 0 && c.cues == 0 &&
+		!c.conflict && !c.unresolvedConflict && !w.values.blockPass &&
+		r.Vector[117] == 0 {
+		w.values.requestHit, w.values.requestHigh = false, false
+		if profile != nil {
+			separate := screen && profile.separatePolicy
+			out.PolicyViolation = c.policy()
+			if separate {
+				c.flags &^= httpProfileFlags
+			} else {
+				out.BaseAlert, out.Review = c.disposition(false, false)
+				out.Signals, out.Alert = c.flags, out.BaseAlert
+				if out.PolicyViolation != 0 {
+					out.Attribution.Source = HTTPAlertPolicy
+					out.Alert, out.Review = true, false
+				}
+			}
+		}
+		return out, nil
+	}
 	// A complete score always consumes the suffix. Pool once for those
 	// callers and keep deferred projection for decision-only requests.
 	steps := f.pool.steps

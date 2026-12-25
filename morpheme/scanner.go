@@ -2004,6 +2004,86 @@ func (l *laneLexer) mixedLetterScripts() bool {
 	return l.tokScripts&ScriptASCII != 0 && l.tokScripts&(ScriptCyrillic|ScriptGreek) != 0
 }
 
+func classifyUniversalLiteralWord(foldBytes []byte) (RoleMask, OperatorCode, bool) {
+	switch len(foldBytes) {
+	case 4:
+		if eqFold4(foldBytes, 'n', 'u', 'l', 'l') {
+			return RoleKeyword | RoleNullLiteral, OpNone, true
+		}
+		if eqFold4(foldBytes, 't', 'r', 'u', 'e') {
+			return RoleKeyword | RoleBoolLiteral, OpNone, true
+		}
+	case 5:
+		if eqFoldSlice(foldBytes, "false") {
+			return RoleKeyword | RoleBoolLiteral, OpNone, true
+		}
+	}
+	return 0, OpNone, false
+}
+
+func (l *laneLexer) structuralWordFor(cfg Config) (RoleMask, OperatorCode, bool) {
+	sqlOn := cfg.astEnabled(GrammarASTSQL) || cfg.grammarEnabled(GrammarLangObservers)
+	if !sqlOn {
+		if !cfg.astEnabled(GrammarASTCalls | GrammarASTTemplate | GrammarASTShell) {
+			if l.foldLen <= MaxVerifySpanBytes {
+				return classifyUniversalLiteralWord(l.foldBuf[:l.foldLen])
+			}
+			return 0, OpNone, false
+		}
+		// Non-SQL mode: retain universal literals and JS/template/shell structural words,
+		// physically skipping SQL-only clause/comparison/DDL keywords!
+		checkNonSQL := func(fb []byte) (RoleMask, OperatorCode, bool) {
+			if r, op, ok := classifyUniversalLiteralWord(fb); ok {
+				return r, op, true
+			}
+			switch len(fb) {
+			case 2:
+				if eqFold2(fb, 'i', 'f') || eqFold2(fb, 'i', 'n') || eqFold2(fb, 'd', 'o') {
+					return classifyStructuralWord(fb)
+				}
+			case 3:
+				if eqFold3(fb, 'f', 'o', 'r') || eqFold3(fb, 'v', 'a', 'r') || eqFold3(fb, 'l', 'e', 't') ||
+					eqFold3(fb, 'n', 'e', 'w') || eqFold3(fb, 's', 'e', 't') || eqFold3(fb, 'e', 'n', 'd') {
+					return RoleKeyword, OpNone, true
+				}
+			case 4:
+				if eqFold4(fb, 'e', 'v', 'a', 'l') || eqFold4(fb, 'e', 'x', 'e', 'c') ||
+					eqFold4(fb, 'e', 'l', 's', 'e') || eqFold4(fb, 'w', 'i', 't', 'h') {
+					return classifyStructuralWord(fb)
+				}
+			case 5:
+				if eqFoldSlice(fb, "while") || eqFoldSlice(fb, "async") || eqFoldSlice(fb, "await") ||
+					eqFoldSlice(fb, "const") || eqFoldSlice(fb, "class") {
+					return RoleKeyword, OpNone, true
+				}
+			case 6:
+				if eqFoldSlice(fb, "return") || eqFoldSlice(fb, "import") || eqFoldSlice(fb, "typeof") || eqFoldSlice(fb, "export") {
+					return RoleKeyword, OpNone, true
+				}
+			case 7:
+				if eqFoldSlice(fb, "default") {
+					return RoleKeyword, OpNone, true
+				}
+			case 8:
+				if eqFoldSlice(fb, "function") {
+					return RoleKeyword, OpNone, true
+				}
+			}
+			return 0, OpNone, false
+		}
+		if l.foldLen <= MaxVerifySpanBytes {
+			if roles, op, ok := checkNonSQL(l.foldBuf[:l.foldLen]); ok {
+				return roles, op, true
+			}
+		}
+		if l.homoLen <= MaxVerifySpanBytes && l.mixedLetterScripts() {
+			return checkNonSQL(l.homoBuf[:l.homoLen])
+		}
+		return 0, OpNone, false
+	}
+	return l.structuralWord()
+}
+
 func (l *laneLexer) structuralWord() (RoleMask, OperatorCode, bool) {
 	if l.foldLen <= MaxVerifySpanBytes {
 		if roles, op, ok := classifyStructuralWord(l.foldBuf[:l.foldLen]); ok {
@@ -2957,9 +3037,43 @@ const (
 	ovPrec70
 )
 
+func classifySafeDeclaredRune(r rune) (byte, bool) {
+	if r == utf8.RuneError || isControlOrZeroWidth(r) {
+		return 0, false
+	}
+	if folded, ok := foldCompatibilityRune(r); ok {
+		if folded == '\n' || folded == '\r' || folded == '\t' || (folded >= ' ' && folded < 0x7f) {
+			return byte(folded), true
+		}
+		return 0, false
+	}
+	if hg, ok := foldHomoglyphASCII(r); ok {
+		return hg, true
+	}
+	if isCJKProsePunct(r) {
+		return ' ', true
+	}
+	// All other valid non-control, non-compatibility Unicode codepoints (Latin-Ext,
+	// Cyrillic, Greek, Arabic, CJK, Kana, Hangul, symbols/emoji) never map to
+	// morpheme shift-reduce operators or delimiters.
+	if (r >= 0x00A1 && r <= 0x00BF) || (r >= 0x2000 && r <= 0x2BFF) || (r >= 0x3000 && r <= 0x303F) {
+		return ' ', true
+	}
+	return 'a', true
+}
+
 func nextDeclaredASCIIByte(field []byte, i int, mode InputMode) (b byte, next int, ok bool) {
 	c := field[i]
-	if c >= 0x7f || (c < ' ' && c != '\t' && c != '\n' && c != '\r') {
+	if c >= 0x80 {
+		r, sz := utf8.DecodeRune(field[i:])
+		if sz > 1 {
+			if out, safe := classifySafeDeclaredRune(r); safe {
+				return out, i + sz, true
+			}
+		}
+		return 0, 0, false
+	}
+	if c == 0x7f || (c < ' ' && c != '\t' && c != '\n' && c != '\r') {
 		return 0, 0, false
 	}
 	if mode == ModeQuery || mode == ModeForm {
@@ -2975,6 +3089,40 @@ func nextDeclaredASCIIByte(field []byte, i int, mode InputMode) (b byte, next in
 				return 0, 0, false
 			}
 			d := byte(h0<<4 | h1)
+			if d >= 0xC2 && d <= 0xF4 {
+				need := 2
+				if d >= 0xF0 {
+					need = 4
+				} else if d >= 0xE0 {
+					need = 3
+				}
+				if i+3*need <= len(field) {
+					var ubuf [4]byte
+					ubuf[0] = d
+					uok := true
+					for k := 1; k < need; k++ {
+						off := i + 3*k
+						if field[off] != '%' {
+							uok = false
+							break
+						}
+						hk0, hk1 := hexVal(field[off+1]), hexVal(field[off+2])
+						if hk0 < 0 || hk1 < 0 {
+							uok = false
+							break
+						}
+						ubuf[k] = byte(hk0<<4 | hk1)
+					}
+					if uok {
+						r, sz := utf8.DecodeRune(ubuf[:need])
+						if sz == need {
+							if out, safe := classifySafeDeclaredRune(r); safe && out != '%' {
+								return out, i + 3*need, true
+							}
+						}
+					}
+				}
+			}
 			if d == '%' || d >= 0x7f || (d < ' ' && d != '\t' && d != '\n' && d != '\r') {
 				return 0, 0, false
 			}
@@ -2995,6 +3143,23 @@ func nextDeclaredASCIIByte(field []byte, i int, mode InputMode) (b byte, next in
 			return '\t', i + 2, true
 		case '"', '\'', '\\', '/':
 			return field[i+1], i + 2, true
+		case 'u':
+			if i+5 < len(field) {
+				u0, u1 := hexVal(field[i+2]), hexVal(field[i+3])
+				u2, u3 := hexVal(field[i+4]), hexVal(field[i+5])
+				if u0 >= 0 && u1 >= 0 && u2 >= 0 && u3 >= 0 {
+					r := rune(u0)<<12 | rune(u1)<<8 | rune(u2)<<4 | rune(u3)
+					if r >= ' ' && r < 0x7f && r != '\\' {
+						return byte(r), i + 6, true
+					}
+					if r >= 0x80 && (r < 0xD800 || r > 0xDFFF) {
+						if out, safe := classifySafeDeclaredRune(r); safe && out != '\\' {
+							return out, i + 6, true
+						}
+					}
+				}
+			}
+			return 0, 0, false
 		default:
 			return 0, 0, false
 		}
@@ -3002,9 +3167,13 @@ func nextDeclaredASCIIByte(field []byte, i int, mode InputMode) (b byte, next in
 	return c, i + 1, true
 }
 
-// declaredFieldCannotOverflowASCII proves in a single zero-allocation byte pass
+// DeclaredFieldCannotOverflowASCII proves in a single zero-allocation byte pass
 // that DeclaredFieldOverflows(field, mode) is false. Returning false falls back
 // to full Workspace evaluation, guaranteeing 0.000% semantic drift.
+func DeclaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
+	return declaredFieldCannotOverflowASCII(field, mode)
+}
+
 func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 	n := len(field)
 	if n < 16 {
@@ -3014,15 +3183,76 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 		return false
 	}
 
+	singleStream := true
+	if mode == ModeQuery || mode == ModeForm {
+		for k := 0; k < n; k++ {
+			if field[k] == '%' || field[k] == '+' {
+				singleStream = false
+				break
+			}
+		}
+	} else if mode == ModeJSON {
+		for k := 0; k < n; k++ {
+			if field[k] == '\\' {
+				singleStream = false
+				break
+			}
+		}
+	}
+
 	stackers := 0
 	openOrUnary := false
+	prevWasOperand := false
 	var precMask uint16
 	var wbuf [8]byte
+
+	scopeClean := true
+	delimDepth := 0
+	var scopeStack [7]uint32
+	packScope := func(st int, ou bool, pm uint16) uint32 {
+		v := uint32(st&0xff) | (uint32(pm) << 16)
+		if ou {
+			v |= 1 << 8
+		}
+		return v
+	}
+	unpackScope := func(v uint32) (int, bool, uint16) {
+		return int(v & 0xff), (v & (1 << 8)) != 0, uint16(v >> 16)
+	}
 
 	for i := 0; i < n; {
 		b, nextI, ok := nextDeclaredASCIIByte(field, i, mode)
 		if !ok {
 			return false
+		}
+		if b == '"' || b == '\'' {
+			q := b
+			closedNext := -1
+			steps := 0
+			for k := nextI; k < n && steps < 47; {
+				ck, nextK, okK := nextDeclaredASCIIByte(field, k, mode)
+				if !okK {
+					return false
+				}
+				if ck == q {
+					closedNext = nextK
+					break
+				}
+				if ck < ' ' || ck >= 0x7f || ck == '\\' {
+					break
+				}
+				k = nextK
+				steps++
+			}
+			if closedNext >= 0 {
+				prevWasOperand = true
+				i = closedNext
+				continue
+			}
+			scopeClean = false
+			prevWasOperand = false
+			i = nextI
+			continue
 		}
 		if (b|0x20) >= 'a' && (b|0x20) <= 'z' || b == '_' {
 			wbuf[0] = b
@@ -3034,6 +3264,14 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 					return false
 				}
 				if !asciiIdentByte(c) {
+					if c == '-' && nextJ < n {
+						nc, _, okN := nextDeclaredASCIIByte(field, nextJ, mode)
+						if okN && ((nc|0x20) >= 'a' && (nc|0x20) <= 'z' || nc == '_') {
+							wlen = 8 // mixed hyphenated identifier cannot match any keyword
+							j = nextJ
+							continue
+						}
+					}
 					break
 				}
 				if wlen < len(wbuf) {
@@ -3042,61 +3280,84 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 				wlen++
 				j = nextJ
 			}
+			isOpWord := false
 			if wlen >= 2 && wlen <= 7 {
 				word := wbuf[:wlen]
 				switch wlen {
 				case 2:
 					if eqFold2(word, 'o', 'r') {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec20
 					} else if eqFold2(word, 'i', 'n') || eqFold2(word, 'i', 's') {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec40
 					}
 				case 3:
 					if eqFold3(word, 'n', 'o', 't') {
+						isOpWord = true
 						stackers++
 						openOrUnary = true
 					} else if eqFold3(word, 'a', 'n', 'd') {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec25
 					} else if eqFold3(word, 'x', 'o', 'r') {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec22
 					} else if eqFold3(word, 'd', 'i', 'v') || eqFold3(word, 'm', 'o', 'd') {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec60
 					}
 				case 4:
 					if eqFold4(word, 'l', 'i', 'k', 'e') {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec40
 					}
 				case 5:
 					if eqFoldSlice(word, "where") {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec16
 					} else if eqFoldSlice(word, "ilike") || eqFoldSlice(word, "rlike") {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec40
 					}
 				case 6:
 					if eqFoldSlice(word, "having") {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec16
 					} else if eqFoldSlice(word, "regexp") {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec40
 					}
 				case 7:
 					if eqFoldSlice(word, "between") {
+						isOpWord = true
 						stackers++
 						precMask |= ovPrec40
 					}
 				}
-				if stackers > 7 && (openOrUnary || bits.OnesCount16(precMask) > 6) {
-					return false
+				if isOpWord {
+					if !prevWasOperand {
+						openOrUnary = true
+					}
+					prevWasOperand = false
+					maxSt := 7 - delimDepth
+					if stackers > maxSt && (openOrUnary || bits.OnesCount16(precMask) > maxSt-1) {
+						return false
+					}
 				}
+			}
+			if !isOpWord {
+				prevWasOperand = true
 			}
 			i = j
 			continue
@@ -3120,6 +3381,7 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 						}
 						j = nextH
 					}
+					prevWasOperand = true
 					i = j
 					continue
 				}
@@ -3153,40 +3415,198 @@ func declaredFieldCannotOverflowASCII(field []byte, mode InputMode) bool {
 					}
 				}
 			}
+			prevWasOperand = true
 			i = j
 			continue
 		}
 
+		if scopeClean {
+			switch b {
+			case '#':
+				scopeClean = false
+			case '-':
+				if nextI < n && field[nextI] == '-' {
+					scopeClean = false
+				}
+			case '/':
+				if nextI < n && (field[nextI] == '*' || field[nextI] == '/') {
+					scopeClean = false
+				}
+			case '<':
+				if !(prevWasOperand && nextI < n && (field[nextI] == ' ' || field[nextI] == '=' || (field[nextI] >= '0' && field[nextI] <= '9'))) {
+					scopeClean = false
+				}
+			case '(', '[', '{':
+				if delimDepth >= len(scopeStack) {
+					return false
+				}
+				scopeStack[delimDepth] = packScope(stackers, openOrUnary, precMask)
+				delimDepth++
+				stackers, openOrUnary, precMask, prevWasOperand = 0, false, 0, false
+				i = nextI
+				continue
+			case ')', ']', '}':
+				if delimDepth > 0 {
+					delimDepth--
+					stackers, openOrUnary, precMask = unpackScope(scopeStack[delimDepth])
+					prevWasOperand = true
+				} else {
+					scopeClean = false
+					prevWasOperand = false
+				}
+				i = nextI
+				continue
+			case ',':
+				stackers, openOrUnary, precMask, prevWasOperand = 0, false, 0, false
+				i = nextI
+				continue
+			case ';':
+				if delimDepth == 0 {
+					stackers, openOrUnary, precMask, prevWasOperand = 0, false, 0, false
+				} else {
+					prevWasOperand = false
+				}
+				i = nextI
+				continue
+			}
+		}
+
 		switch b {
-		case '(', '[', '{', '<', '+', '-', '!', '.':
+		case ' ', '\t', '\n', '\r':
+			i = nextI
+			continue
+		case '(', '[', '{':
 			stackers++
 			openOrUnary = true
+			prevWasOperand = false
+		case '!':
+			stackers++
+			if prevWasOperand && singleStream && nextI < n && field[nextI] == '=' {
+				nextI++
+				precMask |= ovPrec40
+			} else {
+				openOrUnary = true
+			}
+			prevWasOperand = false
+		case '.':
+			stackers++
+			if prevWasOperand {
+				precMask |= ovPrec70
+			} else {
+				openOrUnary = true
+			}
+			prevWasOperand = false
+		case '+', '-':
+			stackers++
+			if prevWasOperand && !(singleStream && b == '-' && nextI < n && field[nextI] == '-') {
+				if singleStream && b == '-' && nextI < n && field[nextI] == '>' {
+					nextI++
+					precMask |= ovPrec70
+				} else {
+					precMask |= ovPrec50
+				}
+			} else {
+				openOrUnary = true
+			}
+			prevWasOperand = false
+		case '<':
+			stackers++
+			if prevWasOperand && singleStream && nextI < n && (field[nextI] == ' ' || field[nextI] == '=' || field[nextI] == '>' || field[nextI] == '<' || (field[nextI] >= '0' && field[nextI] <= '9')) {
+				if field[nextI] == '=' || field[nextI] == '>' {
+					nextI++
+					precMask |= ovPrec40
+				} else if field[nextI] == '<' {
+					nextI++
+					precMask |= ovPrec45
+				} else {
+					precMask |= ovPrec40
+				}
+			} else {
+				openOrUnary = true
+			}
+			prevWasOperand = false
 		case '*', '/', '%':
 			stackers++
+			if !prevWasOperand {
+				openOrUnary = true
+			}
 			precMask |= ovPrec60
+			prevWasOperand = false
 		case '=':
 			stackers++
+			if singleStream && nextI < n && (field[nextI] == '=' || field[nextI] == '>') {
+				nextI++
+			}
+			if !prevWasOperand {
+				openOrUnary = true
+			}
 			precMask |= ovPrec40
+			prevWasOperand = false
 		case '>':
 			stackers++
+			if singleStream && nextI < n && (field[nextI] == '=' || field[nextI] == '>') {
+				nextI++
+			}
+			if !prevWasOperand {
+				openOrUnary = true
+			}
 			precMask |= ovPrec40 | ovPrec45
+			prevWasOperand = false
 		case '^':
 			stackers++
+			if !prevWasOperand {
+				openOrUnary = true
+			}
 			precMask |= ovPrec22
+			prevWasOperand = false
 		case '&':
 			stackers++
+			if singleStream && nextI < n && field[nextI] == '&' {
+				nextI++
+			}
+			if !prevWasOperand {
+				openOrUnary = true
+			}
 			precMask |= ovPrec5 | ovPrec25
+			prevWasOperand = false
 		case '|':
 			stackers++
+			if singleStream && nextI < n && field[nextI] == '|' {
+				nextI++
+			}
+			if !prevWasOperand {
+				openOrUnary = true
+			}
 			precMask |= ovPrec10 | ovPrec20 | ovPrec50
+			prevWasOperand = false
 		case ':':
 			stackers++
+			if singleStream && nextI < n && (field[nextI] == ':' || field[nextI] == '=') {
+				nextI++
+			}
+			if !prevWasOperand {
+				openOrUnary = true
+			}
 			precMask |= ovPrec15 | ovPrec70
+			prevWasOperand = false
 		default:
+			prevWasOperand = false
 			i = nextI
 			continue
 		}
-		if stackers > 7 && (openOrUnary || bits.OnesCount16(precMask) > 6) {
+		maxSt := 7 - delimDepth
+		if !scopeClean && delimDepth > 0 {
+			// Conservatively fold all unpopped outer scopes back into stackers.
+			for d := 0; d < delimDepth; d++ {
+				ost, oou, opm := unpackScope(scopeStack[d])
+				stackers += ost + 1
+				openOrUnary = openOrUnary || oou || true
+				precMask |= opm
+			}
+			delimDepth = 0
+			maxSt = 7
+		}
+		if stackers > maxSt && (openOrUnary || bits.OnesCount16(precMask) > maxSt-1) {
 			return false
 		}
 		i = nextI

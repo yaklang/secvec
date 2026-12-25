@@ -258,6 +258,8 @@ type Model struct {
 	prefixTemp                 float32
 	prefixBias                 []float32
 	logitFusion                bool
+	boundedSuppression         bool
+	coherentCalibration        bool
 	lexical                    LexicalResidualProjector
 	Version                    string             `json:"version"`
 	Space                      SpaceKind          `json:"space"`
@@ -831,10 +833,12 @@ func (m *Model) Downgrade(targetDim int) (*Model, error) {
 		ver = "2.0"
 	}
 	out := &Model{
-		dampLexical:    m.dampLexical,
-		lexical:        m.lexical,
-		logitFusion:    m.logitFusion,
-		Version:        ver,
+		dampLexical:         m.dampLexical,
+		lexical:             m.lexical,
+		logitFusion:         m.logitFusion,
+		boundedSuppression:  m.boundedSuppression,
+		coherentCalibration: m.coherentCalibration,
+		Version:             ver,
 		Space:          m.Space,
 		InputDim:       targetDim,
 		FeatureWeights: append([]float32(nil), m.FeatureWeights[:targetDim]...),
@@ -985,9 +989,11 @@ func (m *Model) Upgrade(targetDim int) (*Model, error) {
 	out := &Model{
 		vectorCal: m.vectorCal.clone(), prefixVectorCal: m.prefixVectorCal.clone(),
 		prefixTemp: m.prefixTemp, prefixBias: append([]float32(nil), m.prefixBias...),
-		dampLexical:    m.dampLexical,
-		lexical:        m.lexical,
-		logitFusion:    m.logitFusion,
+		dampLexical:         m.dampLexical,
+		lexical:             m.lexical,
+		logitFusion:         m.logitFusion,
+		boundedSuppression:  m.boundedSuppression,
+		coherentCalibration: m.coherentCalibration,
 		Version:        ver,
 		Space:          m.Space,
 		InputDim:       targetDim,
@@ -1518,7 +1524,12 @@ func (m *Model) predictGoBatch(vecs []PVec2x, out []Prediction) {
 			out[i] = out[last]
 			continue
 		}
-		out[i] = m.predictHeadsWithRows(vecs[i][:], &residual, true, false, false, nil, rows, nil)
+		inSlice := vecs[i][:]
+		var envBuf [DimPVec2x]float32
+		if m.boundedSuppression && m.Space == SpacePayload && applyBoundedSuppressionSlice(envBuf[:], inSlice, m.effectiveDim()) {
+			inSlice = envBuf[:]
+		}
+		out[i] = m.predictHeadsWithRows(inSlice, &residual, true, false, false, nil, rows, nil)
 		if !out[i].IsAttack && !out[i].IsOOD {
 			last = i
 		}
@@ -1724,13 +1735,17 @@ func (m *Model) finishFastVerdict(rawIn []float32, D int, v cFastVerdict, vector
 	}
 
 	isAttack := winEntry.Meta.IsAttack && !isOOD
+	atkProb := clamp01(atkMass)
+	if m.coherentCalibration {
+		atkProb = reconcileCoherentAttackProb(atkMass, isAttack, isOOD)
+	}
 	pred := Prediction{
 		Label:           winEntry.Meta.Name,
 		CNName:          winEntry.Meta.CNName,
 		CNDescription:   winEntry.Meta.CNDescription,
 		Meta:            winEntry.Meta,
 		Confidence:      conf,
-		AttackProb:      clamp01(atkMass),
+		AttackProb:      atkProb,
 		ProtoSimilarity: winSim,
 		EvaluatedDim:    evalLen,
 		IsAttack:        isAttack,
@@ -1775,6 +1790,10 @@ func (m *Model) predictPosterior(rawIn []float32, payload []byte, withExplain, a
 func (m *Model) predictObserved(rawIn []float32, payload []byte, withExplain, allowCFast bool, posterior []float64, trace *familyTrace) Prediction {
 	if m == nil || len(m.Classes) == 0 || len(rawIn) == 0 {
 		return Prediction{IsOOD: true, Tier: TierBenign}
+	}
+	var envBuf [DimPVec4x]float32
+	if m.boundedSuppression && m.Space == SpacePayload && applyBoundedSuppressionSlice(envBuf[:], rawIn, m.effectiveDim()) {
+		rawIn = envBuf[:minInt(len(rawIn), DimPVec4x)]
 	}
 	var residual [64]float32
 	vectorOnly := len(payload) == 0
@@ -2514,13 +2533,17 @@ func (m *Model) predictHeadsWithRows(rawIn []float32, residual *[64]float32, vec
 		}
 	} else {
 		isAttack := winEntry.Meta.IsAttack && !isOOD
+		atkProb := clamp01(atkMass)
+		if m.coherentCalibration {
+			atkProb = reconcileCoherentAttackProb(atkMass, isAttack, isOOD)
+		}
 		pred = Prediction{
 			Label:           winEntry.Meta.Name,
 			CNName:          winEntry.Meta.CNName,
 			CNDescription:   winEntry.Meta.CNDescription,
 			Meta:            winEntry.Meta,
 			Confidence:      conf,
-			AttackProb:      clamp01(atkMass),
+			AttackProb:      atkProb,
 			ProtoSimilarity: winSim,
 			EvaluatedDim:    minInt(len(rawIn), D),
 			IsAttack:        isAttack,
@@ -3199,20 +3222,31 @@ type neuralCalibration struct {
 }
 
 type modelExtensionHeader struct {
-	VectorCal       *neuralCalibration `json:"vector_calibration,omitempty"`
-	PrefixVectorCal *neuralCalibration `json:"downgrade64_vector_calibration,omitempty"`
-	DowngradeTemp   float32            `json:"downgrade64_mlp_temp,omitempty"`
-	DowngradeBias   []float32          `json:"downgrade64_class_bias,omitempty"`
-	DampLexical     bool               `json:"suppressor_gated_lexical,omitempty"`
-	PrefixTemp      float32            `json:"prefix64_temperature,omitempty"`
-	PrefixBias      []float32          `json:"prefix64_bias,omitempty"`
-	LogitFusion     bool               `json:"logit_fusion,omitempty"`
-	LexicalClasses  int                `json:"lexical_classes,omitempty"`
-	LexicalScale    float32            `json:"lexical_scale,omitempty"`
+	VectorCal           *neuralCalibration `json:"vector_calibration,omitempty"`
+	PrefixVectorCal     *neuralCalibration `json:"downgrade64_vector_calibration,omitempty"`
+	DowngradeTemp       float32            `json:"downgrade64_mlp_temp,omitempty"`
+	DowngradeBias       []float32          `json:"downgrade64_class_bias,omitempty"`
+	DampLexical         bool               `json:"suppressor_gated_lexical,omitempty"`
+	PrefixTemp          float32            `json:"prefix64_temperature,omitempty"`
+	PrefixBias          []float32          `json:"prefix64_bias,omitempty"`
+	LogitFusion         bool               `json:"logit_fusion,omitempty"`
+	BoundedSuppression  bool               `json:"bounded_suppression,omitempty"`
+	CoherentCalibration bool               `json:"coherent_calibration,omitempty"`
+	LexicalClasses      int                `json:"lexical_classes,omitempty"`
+	LexicalScale        float32            `json:"lexical_scale,omitempty"`
 }
 
 func (m *Model) extensionHeader() (modelExtensionHeader, *quantizedLexical, error) {
-	h := modelExtensionHeader{VectorCal: m.vectorCal, PrefixVectorCal: m.prefixVectorCal, DampLexical: m.dampLexical, PrefixTemp: m.prefixTemp, PrefixBias: m.prefixBias, LogitFusion: m.logitFusion}
+	h := modelExtensionHeader{
+		VectorCal:           m.vectorCal,
+		PrefixVectorCal:     m.prefixVectorCal,
+		DampLexical:         m.dampLexical,
+		PrefixTemp:          m.prefixTemp,
+		PrefixBias:          m.prefixBias,
+		LogitFusion:         m.logitFusion,
+		BoundedSuppression:  m.boundedSuppression,
+		CoherentCalibration: m.coherentCalibration,
+	}
 	if m.dampLexical {
 		h.DowngradeTemp, h.DowngradeBias = h.PrefixTemp, h.PrefixBias
 		h.PrefixTemp, h.PrefixBias = 0, nil
@@ -3252,6 +3286,8 @@ func (m *Model) applyExtensionHeader(hdr modelExtensionHeader, ver uint16) error
 	m.prefixTemp, m.prefixBias = hdr.PrefixTemp, hdr.PrefixBias
 	m.logitFusion = hdr.LogitFusion
 	m.dampLexical = hdr.DampLexical
+	m.boundedSuppression = hdr.BoundedSuppression
+	m.coherentCalibration = hdr.CoherentCalibration
 	m.lexical = nil
 	if m.logitFusion && (ver != modelFormatVersionV3 || m.DeepV3 == nil || m.DeepV3.OutClasses > 64 || m.Space != SpacePayload) {
 		return errInvalidModelFile

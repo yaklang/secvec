@@ -458,6 +458,11 @@ type httpFieldTotals struct {
 }
 
 func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, name string, v *PVec2x, risk float32) {
+	shape, fit := fieldShape(v)
+	t.observeShape(w, i, loc, name, shape, fit, risk)
+}
+
+func (t *httpFieldTotals) observeShape(w *httpParamViews, i int, loc ParamLocation, name string, shape uint8, fit, risk float32) {
 	t.counts[locationIndex(loc)]++
 	t.sum += float64(risk)
 	if risk >= t.first {
@@ -466,7 +471,7 @@ func (t *httpFieldTotals) observe(w *httpParamViews, i int, loc ParamLocation, n
 		t.second = risk
 	}
 	m := &w.fields[i]
-	m.shape, m.fit = fieldShape(v)
+	m.shape, m.fit = shape, fit
 	m.risk = risk
 	if s := w.short; s != nil {
 		slot := s.entry(w, i)

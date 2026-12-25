@@ -770,6 +770,9 @@ func trainObliviousForestV3WithBase(
 				dst[c] = val
 			}
 		}
+		if cfg.MonotonicAttackTrees {
+			enforceMonotoneObliviousLeaves(outLeaves[treeLeafBase:treeLeafBase+numLeaves*numC], tFeats, depth, numC, isAttackU8)
+		}
 
 		// Update running logits[0..N*numC) in parallel for next boosting round
 		var uwg sync.WaitGroup
@@ -919,6 +922,9 @@ func (base *Model) RefineResidualTrees(samples []Sample, extraTrees int, shrinka
 		rv := samples[i].inputVector()
 		var raw [DimPVec4x]float32
 		copy(raw[:D], rv[:minInt(len(rv), D)])
+		if m.boundedSuppression && m.Space == SpacePayload {
+			applyBoundedSuppressionSlice(raw[:D], raw[:D], D)
+		}
 		TierUnitInto(uBuf[:D], raw[:D])
 		prepareMLPInputInto(xBuf[:D], raw[:D], uBuf[:D], m.Space)
 		allX = append(allX, xBuf[:D]...)
@@ -958,6 +964,9 @@ func (base *Model) RefineResidualTrees(samples []Sample, extraTrees int, shrinka
 	N := len(allY)
 	cfg := DefaultTrainConfig(m.Space)
 	cfg.InputDim = D
+	cfg.BoundedSuppression = m.boundedSuppression
+	cfg.MonotonicAttackTrees = m.boundedSuppression
+	cfg.CoherentCalibration = m.coherentCalibration
 	cfg.TreeCount = extraTrees
 	cfg.TreeDepth = m.TreeV3.Depth
 	cfg.TreeShrinkage = shrinkage

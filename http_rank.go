@@ -16,9 +16,18 @@ import (
 // Ranking priority is separate from the final request decision.
 type HTTPRegionRanker struct {
 	httpForest
-	bands    []httpRankBand
-	deferred []httpRankGuard
-	shallow  []httpTreeBlock
+	bands              []httpRankBand
+	deferred           []httpRankGuard
+	shallow            []httpTreeBlock
+	zeroSignalFast     bool
+	safeBandMask       uint16
+	emptyScore         float32
+	maxDecimalScore    float32
+	maxBand0Score      float32
+	band0Through       float32
+	maxNoSpectrumScore float32
+	noSpectrumThrough  float32
+	decimalScores      [maxPendingDecimal + 1]float32
 }
 
 //go:embed assets/http_rank.svhf
@@ -37,12 +46,14 @@ func DecodeHTTPRegionRanker(data []byte) (*HTTPRegionRanker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &HTTPRegionRanker{
+	out := &HTTPRegionRanker{
 		httpForest: *m,
 		bands:      compileRankBands(m),
 		deferred:   compileRankDeferral(m),
 		shallow:    compileHTTPBlocks(m.trees, 3),
-	}, nil
+	}
+	out.compileZeroSignalFastTables()
+	return out, nil
 }
 
 func (m *HTTPRegionRanker) rank(prefix []float32, evidence float32) float32 {

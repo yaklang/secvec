@@ -2034,6 +2034,67 @@ func checkSmuggledLineCandidate(ln, afterLine []byte) bool {
 	return true
 }
 
+func mayBeSingleLineHeaderSpoofLead(bs []byte, m *[4]uint64) bool {
+	if len(bs) < 12 || len(bs) > maxProofBytes {
+		return false
+	}
+	c0, c1 := bs[0]|32, bs[1]|32
+	switch {
+	case bs[0] == ':':
+		if c1 == 'a' || c1 == 'm' || c1 == 'p' || c1 == 's' || c1 == 'r' {
+			return true
+		}
+	case c0 == 't':
+		if c1 == 'r' || c1 == 'e' {
+			return true
+		}
+	case c0 == 'h':
+		if c1 == 'o' {
+			return true
+		}
+	case c0 == 'c':
+		if c1 == 'f' || c1 == 'l' || c1 == 'o' {
+			return true
+		}
+	case c0 == 'f':
+		if c1 == 'o' {
+			return true
+		}
+	case c0 == 'x':
+		if bs[1] == '-' {
+			return true
+		}
+	case c0 == 's':
+		if c1 == 'e' {
+			return true
+		}
+	case c0 == 'p':
+		if c1 == 'r' || c1 == 'o' {
+			return true
+		}
+	case c0 == 'd':
+		if c1 == 'e' {
+			return true
+		}
+	case c0 == 'g':
+		if c1 == 'e' {
+			return true
+		}
+	case c0 == 'u':
+		if c1 == 'p' {
+			return true
+		}
+	case c0 == 'a':
+		if c1 == 'c' {
+			return true
+		}
+	}
+	if len(bs) >= 23 && (m == nil || (m[0]&(1<<','|1<<':'|1<<' ') == (1<<','|1<<':'|1<<' ') && maskLetter(m, 'u') && maskLetter(m, 'w') && maskHas(m, '2'))) {
+		return true
+	}
+	return false
+}
+
 func singleLineHeaderSpoofProof(bs []byte) scalarProof {
 	if len(bs) < 12 || len(bs) > maxProofBytes {
 		return scalarProof{}

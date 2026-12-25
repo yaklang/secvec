@@ -151,7 +151,11 @@ func (w *Workspace) resetForOverflow(cfg Config) {
 	w.derivedEnabled = enableDerived
 	w.derivedForked = false
 	w.derivedView = derivedView
-	if wasDerivedDirty {
+	if cfg.PreForkDerived && enableDerived && cfg.DeclaredOnly && cfg.Mode != ModePayload {
+		w.derivedForked = true
+		w.lanes[0].active = false
+		w.resetLane(1, derivedView, 0, true)
+	} else if wasDerivedDirty {
 		w.resetLane(1, derivedView, 0, false)
 	} else {
 		w.lanes[1].active = false
@@ -198,7 +202,11 @@ func (w *Workspace) Reset(cfg Config) {
 	w.derivedEnabled = enableDerived
 	w.derivedForked = false
 	w.derivedView = derivedView
-	if wasDerivedDirty {
+	if cfg.PreForkDerived && enableDerived && cfg.DeclaredOnly && cfg.Mode != ModePayload {
+		w.derivedForked = true
+		w.lanes[0].active = false
+		w.resetLane(1, derivedView, 0, true)
+	} else if wasDerivedDirty {
 		w.resetLane(1, derivedView, 0, false)
 	} else {
 		w.lanes[1].active = false
@@ -800,6 +808,9 @@ func (w *Workspace) InsertTransportBoundary() {
 	for i := 0; i < MaxActiveViews; i++ {
 		ln := &w.lanes[i]
 		if !ln.active {
+			if i == 0 && w.curFieldID == 1 {
+				ln.sealedEnd = w.rawPos
+			}
 			continue
 		}
 		if i == 0 {
@@ -821,8 +832,10 @@ func (w *Workspace) InsertTransportBoundary() {
 			w.derived.pendingControl = 0
 		}
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
-		ln.finishWordApplication()
-		ln.finishArguments()
+		if w.cfg.grammarEnabled(GrammarApplication) {
+			ln.finishWordApplication()
+			ln.finishArguments()
+		}
 		tb := BoundaryEvidence{
 			KindMask:  BoundHTTPField,
 			RawStart:  w.rawPos,
@@ -917,8 +930,10 @@ func (w *Workspace) Finish() {
 		}
 		wasUnclosedBlockComment := (ln.lexer.mode == lexBlockComment)
 		w.flushInFlightToken(&ln.lexer, ln.lexer.viewPos, w.rawPos)
-		ln.finishWordApplication()
-		ln.finishArguments()
+		if w.cfg.grammarEnabled(GrammarApplication) {
+			ln.finishWordApplication()
+			ln.finishArguments()
+		}
 		if wasUnclosedBlockComment {
 			ln.fragMask |= fragBit(FragMissingTerminator) | fragBit(FragRightOpenFragment)
 			w.Status |= StatusPartial
@@ -928,8 +943,10 @@ func (w *Workspace) Finish() {
 		eofBnd.RawEnd = w.rawPos
 		eofBnd.ViewEnd = ln.lexer.viewPos
 		w.recordBoundaryOnly(i, eofBnd)
-		w.flushShiftReduceAtBarrier(i, eofBnd)
-		if !w.overflowOnly {
+		if w.cfg.grammarEnabled(GrammarShiftReduce) {
+			w.flushShiftReduceAtBarrier(i, eofBnd)
+		}
+		if !w.overflowOnly && w.cfg.grammarEnabled(GrammarLangObservers) {
 			ln.langSummary = finalizeLanguageSummary(&ln.obs, ln.totalAtoms)
 			if ln.langSummary.Ambiguity > 0.72 {
 				w.Status |= StatusAmbiguous
@@ -1041,7 +1058,7 @@ func (w *Workspace) emitLaneAtom(l *laneLexer, atom Atom) {
 	if !w.overflowOnly {
 		ln.atomHist[atom.Kind]++
 		ln.famHist[newFam]++
-		if l.hasPrevAtom {
+		if l.hasPrevAtom && w.cfg.grammarEnabled(GrammarLangObservers) {
 			ln.famTrans[l.prevAtomFam][newFam]++
 		}
 		if atom.Flags&AtomFlagFromDecoded != 0 {
@@ -1129,17 +1146,21 @@ func (w *Workspace) recordBoundComposite(laneIdx int, comp CompositeAtom, b Bind
 		return
 	}
 	ln.totalComps++
-	if comp.Kind == CompNumericComparison {
-		ln.sequences.relation = comp
-		ln.sequences.witness = callWitness{}
-	} else if comp.Kind == CompFunctionCall || comp.Kind == CompPredicateFragment {
-		ln.sequences.observeCallWitness(comp, b)
+	if w.cfg.grammarEnabled(GrammarSequences) {
+		if comp.Kind == CompNumericComparison {
+			ln.sequences.relation = comp
+			ln.sequences.witness = callWitness{}
+		} else if comp.Kind == CompFunctionCall || comp.Kind == CompPredicateFragment {
+			ln.sequences.observeCallWitness(comp, b)
+		}
 	}
-	if comp.Kind == CompFunctionCall {
-		ln.bindMethod(comp)
+	if w.cfg.grammarEnabled(GrammarCallsAndLiterals) {
+		if comp.Kind == CompFunctionCall {
+			ln.bindMethod(comp)
+		}
+		ln.calls.reduce(comp)
+		ln.literals.closeElement(comp)
 	}
-	ln.calls.reduce(comp)
-	ln.literals.closeElement(comp)
 	w.Ledger.CompositesReduced++
 	ln.compHist[comp.Kind]++
 	if int(comp.Truth) < len(ln.truthHist) {

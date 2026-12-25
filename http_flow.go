@@ -260,7 +260,7 @@ func (b *httpParamBatch) addBytes(loc ParamLocation, name, valStr string, embedR
 	if b.views != nil {
 		meta := b.current
 		meta.truncated = meta.truncated || loc == LocBody && meta.container != httpForm && meta.container != httpJSON && len(embedRaw) > len(valStr)
-		if b.regions != nil && b.regions.screen {
+		if b.regions != nil && b.regions.screen && !meta.identifier && meta.component == httpValueOnly && len(embedRaw) >= 3 {
 			meta.argument = argumentCandidate(loc, &meta, embedRaw)
 			if meta.argument != 0 {
 				b.regions.arguments = true
@@ -669,11 +669,19 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				pBatch.emitHPPJoinedViews(LocQuery, qStart)
 				longQuery := len(rawQuery) > maxProofBytes
 				multiSlots := len(pBatch.slots)-qStart >= 2
-				var hasPct, hasSemi, hasComma, hasCRLF bool
-				for _, qc := range rawQuery {
-					switch qc {
+				var hasPct, hasPctSep, hasAmp, hasSemi, hasComma, hasCRLF bool
+				for qi := 0; qi < len(rawQuery); qi++ {
+					switch rawQuery[qi] {
 					case '%':
 						hasPct = true
+						if qi+2 < len(rawQuery) {
+							c1 := rawQuery[qi+1]
+							if c1 == '0' || c1 == '2' || c1 == '3' {
+								hasPctSep = true
+							}
+						}
+					case '&':
+						hasAmp = true
 					case ';':
 						hasSemi = true
 					case ',':
@@ -682,7 +690,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 						hasCRLF = true
 					}
 				}
-				if multiSlots || longQuery || hasPct || hasSemi || hasComma {
+				if multiSlots || longQuery || hasSemi || hasComma || hasCRLF || (hasPct && (hasAmp || hasPctSep)) {
 					if !(!longQuery && !hasPct && !hasSemi && !hasCRLF && hppPlainDistinctAssignments(trimScalar(rawQuery), 0)) {
 						if hp, overlong := hppRecordProof(rawQuery, true); overlong {
 							pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, qStart, LocQuery)
@@ -764,7 +772,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 		sawBareLF := reqHasLF && reqTerm == 1
 		var kLowStack [48]byte
 		var prevHdrStack [48]byte
-		var prevHdrLow []byte
+		var prevHdrRaw []byte
 		var (
 			authHdrCount, proxyAuthHdrCount, fwdAuthHdrCount, cookieHdrCount int
 			routeOverrideCount                                               int
@@ -848,6 +856,13 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					if len(pBatch.slots) > prev {
 						slot = len(pBatch.slots) - 1
 					}
+					var prevHdrLow []byte
+					if pn := min(len(prevHdrRaw), len(prevHdrStack)); pn > 0 {
+						for pi := 0; pi < pn; pi++ {
+							prevHdrStack[pi] = asciiLowerLUT[prevHdrRaw[pi]]
+						}
+						prevHdrLow = prevHdrStack[:pn]
+					}
 					if ((ln[0] == ' ' || ln[0] == '\t') && criticalObsFoldLine(prevHdrLow, ln)) ||
 						ln[0] == ':' || (ln[0] == ';' && string(prevHdrLow) == "cookie") ||
 						looksLikeForgedLogEntry(ln) {
@@ -857,7 +872,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 				}
 				continue
 			}
-			prevHdrLow = prevHdrStack[:copy(prevHdrStack[:], kLow)]
+			prevHdrRaw = kBytes
 			hdrCount++
 			if screen != nil && nSeenHdrNames < len(seenHdrNames) {
 				seenHdrNames[nSeenHdrNames] = kBytes
@@ -872,7 +887,7 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					(containsMIMEFoldASCII(ln[colon+1:], "127.0.0.1") || containsMIMEFoldASCII(ln[colon+1:], "localhost")) {
 					pBatch.wireIntegrity.trust |= HTTPTrustSyntaxInjection
 					pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
-				} else if ((ln[0] == ' ' || ln[0] == '\t') && criticalObsFoldLine(prevHdrLow, ln)) || looksLikeForgedLogEntry(ln) {
+				} else if ((ln[0] == ' ' || ln[0] == '\t') && criticalObsFoldLine(kLow, ln)) || looksLikeForgedLogEntry(ln) {
 					pBatch.wireIntegrity.smuggling |= HTTPSmuggleTEObfuscated
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 				}
@@ -908,6 +923,19 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					}
 				}
 			case "content-type":
+				if rawCT == nil && fd.ContentType == "" && screen != nil &&
+					(httpEqualFold(vBytes, "application/json") || httpEqualFold(vBytes, "application/x-www-form-urlencoded")) {
+					rawCT = vBytes
+					if len(vBytes) == len("application/json") {
+						fd.ContentType = "application/json"
+					} else {
+						fd.ContentType = "application/x-www-form-urlencoded"
+					}
+					screen.regions.declaredCT = fd.ContentType
+					screen.regions.rpc = 0
+					addTypedHeader("content-type", vBytes, false)
+					break
+				}
 				prevMultipart := rawCT != nil && containsMIMEFoldASCII(rawCT, "multipart/")
 				curMultipart := containsMIMEFoldASCII(vBytes, "multipart/")
 				if screen != nil && (fd.ContentType != "" || len(vBytes) == 0) {
@@ -1170,7 +1198,8 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 						}
 					case "connection":
 						connVal = vBytes
-						if containsMIMEFoldASCII(vBytes, "x-admin") || containsMIMEFoldASCII(vBytes, "x-auth") || containsMIMEFoldASCII(vBytes, "x-forwarded") {
+						if !httpEqualFold(vBytes, "keep-alive") && !httpEqualFold(vBytes, "close") &&
+							(containsMIMEFoldASCII(vBytes, "x-admin") || containsMIMEFoldASCII(vBytes, "x-auth") || containsMIMEFoldASCII(vBytes, "x-forwarded")) {
 							pBatch.wireIntegrity.trust |= HTTPTrustMultiHeaderConflict
 							pBatch.wireIntegrity.recordAlert(wireAlertTrustHeader, -1, LocHeader)
 						}
@@ -1702,10 +1731,9 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 			pBatch.prepareOverflow()
 		}
 		if len(pBatch.rawSlices) > 0 {
-			vecs := embedPayload2xBatch(pBatch.rawSlices, SensitivityBalanced, sc.vecs, &sc.embed, pBatch)
-			sc.vecs = vecs
+			sc.vecs = embedPayload2xBatch(pBatch.rawSlices, SensitivityBalanced, sc.vecs, &sc.embed, pBatch)
 			if len(pBatch.overflow) > 0 {
-				pBatch.finishOverflow(vecs)
+				pBatch.finishOverflow(sc.vecs)
 			}
 		}
 		if n := len(pBatch.slots); n > 0 {
@@ -3194,13 +3222,32 @@ func extractBodyParams2x(body, form, reqBase []byte, reqStr, contentType string,
 			before := len(pb.slots)
 			pb.emitHPPJoinedViews(LocBody, fStart)
 			cnt += len(pb.slots) - before
-			if hp, overlong := hppRecordProof(form, true); overlong {
-				pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
-			} else if hp.family != "" {
-				if hp.family == ClassHTTPSmuggling {
-					pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
-				} else {
-					pb.wireIntegrity.recordFallback(wireAlertHPP, fStart)
+			multiFormSlots := cnt > 1
+			longForm := len(form) >= 24
+			var formHasPct, formHasSemi, formHasComma, formHasCRLF bool
+			for _, c := range form {
+				switch c {
+				case '%':
+					formHasPct = true
+				case ';':
+					formHasSemi = true
+				case ',':
+					formHasComma = true
+				case '\n', '\r':
+					formHasCRLF = true
+				}
+			}
+			if multiFormSlots || longForm || formHasPct || formHasSemi || formHasComma {
+				if !(!longForm && !formHasPct && !formHasSemi && !formHasCRLF && hppPlainDistinctAssignments(trimScalar(form), 0)) {
+					if hp, overlong := hppRecordProof(form, true); overlong {
+						pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
+					} else if hp.family != "" {
+						if hp.family == ClassHTTPSmuggling {
+							pb.wireIntegrity.recordAlert(wireAlertSmuggling, fStart, LocBody)
+						} else {
+							pb.wireIntegrity.recordFallback(wireAlertHPP, fStart)
+						}
+					}
 				}
 			}
 			if !formType && len(pb.slots) > fStart && pb.regions.members.proof.family == "" && len(body) <= maxProofBytes {
@@ -4019,8 +4066,14 @@ func poolParamVectors2x(params []ParamSlot, hb *[40]float32) [88]float32 {
 
 	for idx := range params {
 		p := &params[idx]
+		v2 := p.Vec2x
+		var pvBuf PVec
 		pv := &p.Vec
-		pAtk := maxParamSlotAttack(&p.Vec2x)
+		if applyBoundedSuppressionSlice(v2[:88], p.Vec2x[:88], 88) {
+			pvBuf = v2.ToPVec()
+			pv = &pvBuf
+		}
+		pAtk := maxParamSlotAttack(&v2)
 		var maxSupp float32
 		if pv[DimPrimPromptInj] < 0.45 {
 			for d := Dim2xSuppressProse; d <= Dim2xSuppressCleanStruct; d++ {

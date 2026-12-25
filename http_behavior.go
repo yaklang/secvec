@@ -726,7 +726,7 @@ func isStrictCleanPublicHTTPURL(view []byte, m *[4]uint64) bool {
 	const bad0 = (uint64(1) << 33) - 1 | (1 << '"') | (1 << '\'') | (1 << '%') | (1 << '$') | (1 << '<') | (1 << '>')
 	const bad1 = (1 << ('@' & 63)) | (1 << ('[' & 63)) | (1 << ('\\' & 63)) | (1 << (']' & 63)) |
 		(1 << (0x60 & 63)) | (1 << ('{' & 63)) | (1 << ('|' & 63)) | (1 << ('}' & 63)) | (uint64(1) << 63)
-	if len(view) < 11 || len(view) > 512 || (m[0]&bad0)|(m[1]&bad1)|m[2]|m[3] != 0 {
+	if len(view) < 11 || len(view) > 4096 || (m[0]&bad0)|(m[1]&bad1)|m[2]|m[3] != 0 {
 		return false
 	}
 	last := view[len(view)-1]
@@ -774,6 +774,50 @@ func isStrictCleanPublicHTTPURL(view []byte, m *[4]uint64) bool {
 	return true
 }
 
+// isStrictCleanPublicHTTPURLSafeQueryPct extends isStrictCleanPublicHTTPURL for post-destination
+// obfuscation checks when a URL's query string contains residual benign RFC 3986 percent-escapes
+// (e.g. %20, %2C, %3A, %3B, %2F, %3F, %3D, %26, %2B, %7C from nested analytics query parameters).
+func isStrictCleanPublicHTTPURLSafeQueryPct(view []byte, m *[4]uint64) bool {
+	if !maskHas(m, '%') {
+		return isStrictCleanPublicHTTPURL(view, m)
+	}
+	const bad0 = (uint64(1) << 33) - 1 | (1 << '"') | (1 << '\'') | (1 << '$') | (1 << '<') | (1 << '>')
+	const bad1 = (1 << ('@' & 63)) | (1 << ('[' & 63)) | (1 << ('\\' & 63)) | (1 << (']' & 63)) |
+		(1 << (0x60 & 63)) | (1 << ('{' & 63)) | (1 << ('|' & 63)) | (1 << ('}' & 63)) | (uint64(1) << 63)
+	if len(view) < 14 || len(view) > 4096 || (m[0]&bad0)|(m[1]&bad1)|m[2]|m[3] != 0 {
+		return false
+	}
+	qIdx := findByte(view, '?')
+	if qIdx < 10 || findByte(view[:qIdx], '%') >= 0 {
+		return false
+	}
+	q := view[qIdx+1:]
+	for i := 0; i < len(q); i++ {
+		if q[i] != '%' {
+			continue
+		}
+		if i+2 >= len(q) {
+			return false
+		}
+		h1, h2 := fastHexNibble(q[i+1]), fastHexNibble(q[i+2])
+		if h1 < 0 || h2 < 0 {
+			return false
+		}
+		switch byte(h1<<4 | h2) {
+		case ' ', ',', ':', ';', '/', '?', '=', '&', '+', '|':
+		default:
+			return false
+		}
+		i += 2
+	}
+	noPctMask := *m
+	noPctMask[0] &^= 1 << '%'
+	return isStrictCleanPublicHTTPURL(view[:qIdx], &noPctMask) &&
+		!hasToken(view, "..") && !(maskHas(m, ';') && hasToken(view, ";.")) &&
+		!(maskLetter(m, 'm') && hasToken(view, "models:/")) &&
+		!(maskHas(m, '_') && maskHas(m, '=') && hasToken(view, "artifact_uri="))
+}
+
 func isBlockedFastJSONCookieKey(k []byte) bool {
 	switch string(k) {
 	case "constructor", "prototype",
@@ -785,7 +829,7 @@ func isBlockedFastJSONCookieKey(k []byte) bool {
 		"cmd", "command", "args", "arguments", "argv",
 		"alg", "payload", "claims",
 		"permissions", "permission",
-		"content-length", "content_length",
+		"content-length", "content_length", "transfer-encoding", "transfer_encoding",
 		"scripts", "spec", "containers", "initcontainers",
 		"securitycontext", "privileged", "allowprivilegeescalation",
 		"capabilities", "add", "volumes", "hostpath", "path",
@@ -866,13 +910,13 @@ func isStrictCleanFlatJSONCookie(view []byte, allowValSpace bool) bool {
 	if n < 7 || n > 1536 || view[0] != '{' || view[n-1] != '}' {
 		return false
 	}
-	var keys [20][]byte
-	var keyScope [20]uint8
+	var keys [32][]byte
+	var keyScope [32]uint8
 	keyCnt := 0
 	depth := 1
 	scopeSeq := uint8(1)
 	curScope := uint8(1)
-	var parentScope [3]uint8
+	var parentScope [5]uint8
 	i := 1
 	for {
 		if i >= n-1 || view[i] != '"' || keyCnt >= len(keys) {
@@ -975,7 +1019,7 @@ func isStrictCleanFlatJSONCookie(view []byte, allowValSpace bool) bool {
 			if i+1 < n-1 && view[i+1] == '}' {
 				i += 2
 			} else {
-				if depth >= 2 {
+				if depth >= 4 {
 					return false
 				}
 				parentScope[depth] = curScope
@@ -1065,11 +1109,11 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 				if (f.name == "referer" || f.name == "origin") && isStrictCleanPublicHTTPURL(rawSlice, rawMask) {
 					return
 				}
-			} else if st.SingleLayerURL && (f.name == "referer" || f.name == "origin") &&
+			} else if (f.name == "referer" || f.name == "origin") &&
 				rawMask[0]&(1<<'\n'|1<<'\r'|1<<0|1<<'<'|1<<'>'|1<<'\''|1<<'"'|1<<'$') == 0 &&
 				rawMask[1]&(1<<('\\'&63)|1<<('|'&63)|1<<('{'&63)|1<<(0x60&63)) == 0 &&
 				!hasTailExecExt(rawSlice) && !(maskHas(rawMask, ';') && hasToken(rawSlice, ";.")) &&
-				isStrictCleanPublicHTTPURL(normSlice, &st.NormByteMask) {
+				isStrictCleanPublicHTTPURLSafeQueryPct(normSlice, &st.NormByteMask) {
 				return
 			}
 		} else if f.loc == LocCookie && len(rawSlice) >= 5 {
@@ -1132,6 +1176,23 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 		}
 	}
 	if beh == 0 {
+		if w.context.evidenceTier >= 3 {
+			return
+		}
+		noExecAndLaunch := verifiedClean &&
+			!sc.TrackHasFlag(tr, w.engine.flags.httpExecutable) &&
+			!sc.HasFlag(w.engine.flags.headerTransition) &&
+			!sc.HasFlag(w.engine.flags.templateRuntime) &&
+			!sc.HasFlag(w.engine.flags.sliceProgram) &&
+			!sc.HasFlag(w.engine.flags.nativeWord) &&
+			!sc.HasFlag(w.engine.flags.nativeBinding) &&
+			sc.TrackReg(ragel.TrackRaw, w.engine.regs.scalarLaunch) == 0 &&
+			(!hasNorm || sc.TrackReg(ragel.TrackDecoded, w.engine.regs.scalarLaunch) == 0) &&
+			!sc.TrackHasFlag(ragel.TrackRaw, w.engine.flags.interruptedClause) &&
+			(!hasNorm || !sc.TrackHasFlag(ragel.TrackDecoded, w.engine.flags.interruptedClause))
+		if noExecAndLaunch && canSkipPostC99Obfuscation(sc, rawSlice, normSlice, hasNorm, *f, meta, st) {
+			return
+		}
 		// Every launch takes a separator. Browser expressions require a
 		// tag, a call or an assignment. JSON escapes can introduce any
 		// of these on the private field view.
@@ -1216,7 +1277,8 @@ func (w *HTTPRegionWorkspace) captureObfuscation(index int, sc *ragel.Scratch, v
 			if hasNorm {
 				av = normSlice
 			}
-			if len(av) >= 5 && len(av) <= 1024 && (av[0]|32) != 'g' && (av[0]|32) != 'y' && (av[0]|32) != 'r' && (av[0]|32) != 'b' &&
+			if len(av) >= 5 && len(av) <= 4096 &&
+				(maskHas(viewMask, ' ') || ((av[0]|32) != 'g' && (av[0]|32) != 'y' && (av[0]|32) != 'r' && (av[0]|32) != 'b')) &&
 				!(maskHas(viewMask, '.') && maskLetter(viewMask, 'e') && maskLetter(viewMask, 'y') && maskLetter(viewMask, 'j')) &&
 				!mayBeEncodedScalarMask(rawSlice, rawMask) && (!hasNorm || !mayBeEncodedScalarMask(av, viewMask)) {
 				if av[0] == ':' || (av[0]|32) == 't' || (av[0]|32) == 'h' || (av[0]|32) == 'c' || (av[0]|32) == 'x' {

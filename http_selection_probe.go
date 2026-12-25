@@ -134,6 +134,9 @@ func (p *httpSelectionProbe) finish(w *HTTPRegionWorkspace, route *httpTokenSket
 	report.Regions.Fields = p.fields
 	report.pool()
 	dropped, highest := p.top.Discarded()
+	if w.sparseActive {
+		dropped += w.zeroSignalSkipped
+	}
 	p.options.Visit(HTTPSelectionSample{
 		Vector: report.Vector, Fields: p.fields[:len(p.fields):len(p.fields)], Deselected: dropped, MaxDeselected: highest,
 		SelectionCapped: dropped > 0 && highest >= p.options.Selection.ExpandAt,

@@ -151,16 +151,55 @@ func DefaultBudget() ResourceBudget {
 	}
 }
 
+// Selective L3 grammar module flags for Config.ActiveGrammars.
+// Zero (default) enables all modules; set GrammarCustom | desired modules to
+// power on only the sub-grammars ignited by L1 reactive lamps.
+const (
+	GrammarShiftReduce      uint32 = 1 << 0
+	GrammarLangObservers    uint32 = 1 << 1
+	GrammarProjection       uint32 = 1 << 2
+	GrammarCallsAndLiterals uint32 = 1 << 3
+	GrammarSequences        uint32 = 1 << 4
+	GrammarApplication      uint32 = 1 << 5
+	GrammarStringsOnly      uint32 = 1 << 6
+
+	// Fine-grained L3 physical AST subtree masks inside shift-reduce & lexer.
+	// When any GrammarAST* bit is set alongside GrammarCustom, unlit AST subtrees
+	// are physically pruned (no HTML tag stack, no 48-keyword SQL lookup, etc.).
+	GrammarASTSQL      uint32 = 1 << 7
+	GrammarASTMarkup   uint32 = 1 << 8
+	GrammarASTShell    uint32 = 1 << 9
+	GrammarASTTemplate uint32 = 1 << 10
+	GrammarASTPath     uint32 = 1 << 11
+	GrammarASTCalls    uint32 = 1 << 12
+	GrammarASTAll      uint32 = GrammarASTSQL | GrammarASTMarkup | GrammarASTShell | GrammarASTTemplate | GrammarASTPath | GrammarASTCalls
+
+	GrammarCustom uint32 = 1 << 31
+)
+
 // Config controls a streaming morpheme scan pass.
 type Config struct {
 	Mode              InputMode
 	Route             ReducerRoute
 	Budget            ResourceBudget
-	EnableDerivedView bool // Enable single-pass incremental derived view alongside raw view
-	DeclaredOnly      bool // Only the declared transport view supplies syntax after a transform.
-	HypothesisDecode  bool // Mark derived decoding (e.g. Cookie percent-encoding) as hypothesis
-	StopOnOverflow    bool // Stop FeedChunk immediately once Status.HasOverflow() is proven
-	StopAfterRetained bool // Switch to overflow-only checking once effective lane exceeds MaxRetainedAtoms
+	ActiveGrammars    uint32 // 0 = all modules active; GrammarCustom|mask = L3 on-demand modules
+	EnableDerivedView bool   // Enable single-pass incremental derived view alongside raw view
+	PreForkDerived    bool   // Start directly on derived lane when transport transform is pre-certified
+	DeclaredOnly      bool   // Only the declared transport view supplies syntax after a transform.
+	HypothesisDecode  bool   // Mark derived decoding (e.g. Cookie percent-encoding) as hypothesis
+	StopOnOverflow    bool   // Stop FeedChunk immediately once Status.HasOverflow() is proven
+	StopAfterRetained bool   // Switch to overflow-only checking once effective lane exceeds MaxRetainedAtoms
+}
+
+func (c Config) grammarEnabled(mask uint32) bool {
+	return c.ActiveGrammars == 0 || c.ActiveGrammars&mask != 0
+}
+
+func (c Config) astEnabled(sub uint32) bool {
+	if c.ActiveGrammars == 0 || c.ActiveGrammars&GrammarASTAll == 0 {
+		return true
+	}
+	return c.ActiveGrammars&sub != 0
 }
 
 // DefaultConfig returns the default Hybrid-BC single-pass configuration for a standalone payload.

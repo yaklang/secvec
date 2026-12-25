@@ -199,7 +199,7 @@ func (w *HTTPRegionWorkspace) tryProjectFastHTTPASCII(
 	n := len(raw)
 	if n == 0 || n > 768 || raw[0] < 0x20 || raw[0] > 0x7e || raw[n-1] < 0x20 || raw[n-1] > 0x7e ||
 		n > w.decodeLimit() || w.refocus || w.audit.contentMin() != 0 || w.content.mode != ContentOff ||
-		memo != nil || probeValues || w.structure != nil || w.probe != nil ||
+		memo != nil || probeValues || w.structure != nil ||
 		w.budget.business != nil || w.budget.fold.original != nil {
 		return nil, false
 	}
@@ -228,10 +228,10 @@ func (w *HTTPRegionWorkspace) tryProjectFastHTTPASCII(
 			}
 		}
 	}
-	if cache != nil && f.loc == LocHeader && n >= 8 && n == len(f.value) &&
+	if f.loc == LocHeader && n >= 8 && n == len(f.value) &&
 		m.component == httpValueOnly && m.container == httpOpaque &&
 		!m.broken && !m.overflow && !m.conflict && !m.identifier {
-		if f.name == "user-agent" || (!cache.agentOnly && recurringHeader(f.name)) {
+		if f.name == "user-agent" || recurringHeader(f.name) {
 			return nil, false
 		}
 	}
@@ -242,7 +242,7 @@ func (w *HTTPRegionWorkspace) tryProjectFastHTTPASCII(
 
 	e := w.engine
 	tables := getHTTPFastScalarTables(e)
-	fs := &w.fast
+	fs := w.ensureFast()
 	outNorm, usedKeys, pkBytes, ok := e.prog.TryScanHTTPFieldASCIIWithScratch(
 		raw,
 		&syntaxRoleLUT,
@@ -658,7 +658,8 @@ func (w *HTTPRegionWorkspace) observeFastASCIIMorph(
 	window ragel.SyntaxWindow,
 	pending *pendingSpectrum,
 ) {
-	st := &w.fast.Stats
+	fs := w.ensureFast()
+	st := &fs.Stats
 	meta := &w.views.fields[index]
 	if p := int(st.Freq['%']); p > 0 {
 		meta.invalidEscapes = 1 - clamp01(float64(st.URLEncBytes/3)/float64(p))
@@ -668,7 +669,7 @@ func (w *HTTPRegionWorkspace) observeFastASCIIMorph(
 		meta.residual = st.NormByteMask['%'>>6]&(uint64(1)<<('%'&63)) != 0
 		meta.unstable = charType(st.BytesTotal, st.Digits, st.Alphas, st.Slashes, st.Spaces) !=
 			charType(st.NormLen, st.NormDigits, st.NormAlphas, st.NormSlashes, st.NormSpaces)
-		rawCatMask, decCatMask := w.fast.RawCatMask, w.fast.DecCatMask
+		rawCatMask, decCatMask := fs.RawCatMask, fs.DecCatMask
 		if union := bits.OnesCount32(rawCatMask | decCatMask); union > 0 {
 			meta.agreement = float32(bits.OnesCount32(rawCatMask&decCatMask)) / float32(union)
 		}

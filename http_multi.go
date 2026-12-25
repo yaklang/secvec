@@ -47,6 +47,11 @@ type HTTPMultiConfig struct {
 	// Set only when a trusted upstream already removed Content-Encoding.
 	// Transfer framing and any Content-Length must match the supplied bytes.
 	ContentDecoded bool
+	// SparseActive is enabled by default in v0.4.2 for EmbedHTTPMultiInto,
+	// FilterInto, ScreenInto and DetectInto. Set DisableSparseActive only
+	// when explicitly benchmarking or testing legacy dense field pooling.
+	SparseActive        bool
+	DisableSparseActive bool
 }
 
 // EmbedHTTPMultiInto visits each nontrivial payload once. No response,
@@ -64,7 +69,11 @@ func prepareHTTPMulti(raw []byte, cfg HTTPMultiConfig, w *HTTPRegionWorkspace) (
 		return HTTPMultiReport{}, errors.New("secvec: empty HTTP request")
 	}
 	fields, err := selectHTTPRegionsInto(raw, HTTPRegionConfig{
-		Ranker: cfg.Ranker, Limits: cfg.Limits, Selection: cfg.Selection,
+		Ranker:              cfg.Ranker,
+		Limits:              cfg.Limits,
+		Selection:           cfg.Selection,
+		SparseActive:        !cfg.DisableSparseActive,
+		DisableSparseActive: cfg.DisableSparseActive,
 	}, w, true, !cfg.DisableWindows)
 	if err != nil {
 		return HTTPMultiReport{}, err
@@ -181,6 +190,10 @@ func (g *HTTPGlobalVector) observeSelected(v *PVec2x, loc ParamLocation, risk, e
 // No route, host, header name or raw token identity is a model input.
 func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) {
 	copy(g[88:104], w.budget.block[:16])
+	if w.sparseActive {
+		g[89] = clamp01(math.Log1p(float64(w.zeroSignalValues)) / math.Log1p(256))
+		g[90] = clamp01(math.Log1p(float64(w.zeroSignalBytes)) / math.Log1p(65536))
+	}
 	g[117] = w.budget.block[Dim2xHTTPWAFBypassHdr-88]
 	g[118], g[119] = count, httpBit(w.frame.batch.stats.Incomplete)
 	if n == 0 {
@@ -188,16 +201,25 @@ func (g *HTTPGlobalVector) finish(w *HTTPRegionWorkspace, n int, count float32) 
 	}
 	t := &w.totals
 	inv := 1 / float32(n)
-	for j := 48; j < 60; j++ {
-		g[j] *= inv
+	active := n - w.zeroSignalValues
+	if active > 0 {
+		invActive := 1 / float32(active)
+		for j := 48; j < 60; j++ {
+			g[j] *= invActive
+		}
+		for j := 114; j <= 116; j++ {
+			g[j] *= invActive
+		}
+		g[122] = float32(t.sum / float64(active))
+	} else {
+		clear(g[48:60])
+		clear(g[114:117])
+		g[122] = 0
 	}
 	for j, c := range t.counts {
 		g[104+j] = float32(c) * inv
 	}
-	for j := 114; j <= 116; j++ {
-		g[j] *= inv
-	}
-	g[120], g[121], g[122] = t.first, t.second, float32(t.sum/float64(n))
+	g[120], g[121] = t.first, t.second
 	g[123] = t.first - t.second
 	g[124] = httpBit(n > t.groups)
 	g[125] = httpBit(t.typeConflict)

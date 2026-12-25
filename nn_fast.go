@@ -634,6 +634,31 @@ func vectorOnlyAt(ends []uintptr, i int) bool {
 }
 
 func (m *Model) predictBatchViaC(vecs []PVec2x, out []Prediction, raw []byte, ends []uintptr) {
+	if m.boundedSuppression && m.Space == SpacePayload {
+		evalD := m.effectiveDim()
+		needCopy := false
+		for i := range vecs {
+			if ComputeEscapeEnergy2x(vecs[i][:minInt(DimPVec2x, evalD)]) >= boundedSuppressionEscapeFloor {
+				needCopy = true
+				break
+			}
+		}
+		if needCopy {
+			var stackVecs [16]PVec2x
+			var adj []PVec2x
+			if len(vecs) <= len(stackVecs) {
+				adj = stackVecs[:len(vecs)]
+			} else {
+				adj = make([]PVec2x, len(vecs))
+			}
+			for i := range vecs {
+				if !applyBoundedSuppressionSlice(adj[i][:], vecs[i][:], evalD) {
+					adj[i] = vecs[i]
+				}
+			}
+			vecs = adj
+		}
+	}
 	buf := cInferBufPool.Get().(*cInferBuf)
 	if cap(buf.batch) < len(vecs) {
 		buf.batch = make([]C.sv_infer_out_t, len(vecs))

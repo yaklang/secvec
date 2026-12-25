@@ -293,10 +293,13 @@ func nonTokenURLLayer(raw []byte, st *ragel.StreamStats) bool {
 // decoding. The search view can conflate distinct callback parameters.
 func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ragel.TrackKind) {
 	st := &sc.Stats
-	if encodedBrowserDocument(raw, false) || shiftedBrowserDocument(raw, form) {
+	const dataHTMLReq0 = 1<<':' | 1<<'/' | 1<<';' | 1<<','
+	const shiftUTF7Req0 = 1<<'+' | 1<<'%'
+	if (st.RawByteMask[0]&dataHTMLReq0 == dataHTMLReq0 && encodedBrowserDocument(raw, false)) ||
+		(st.RawByteMask[0]&shiftUTF7Req0 != 0 && shiftedBrowserDocument(raw, form)) {
 		return scalarProof{ClassXSS, "encoded_document"}, ragel.TrackDecoded
 	}
-	if shiftedSQLDocument(raw, form) {
+	if st.RawByteMask[0]&shiftUTF7Req0 != 0 && shiftedSQLDocument(raw, form) {
 		return scalarProof{ClassSQLi, "encoded_statement"}, ragel.TrackDecoded
 	}
 	if mayBeEncodedScalarMask(raw, &st.RawByteMask) && !nonTokenURLLayer(raw, st) {
@@ -341,8 +344,7 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 		if sc.MorphemeReady() {
 			return true
 		}
-		total := len(raw) + st.NormLen
-		return total >= 2048 || (force && total >= 1024)
+		return force && len(raw)+st.NormLen >= 4096
 	}
 	rawLoader := func(force bool) (*ragel.MorphemeSummary, *[4]uint64, *reactiveProtocolIOSpec) {
 		if !canUseLazyMorph(force) || !ensureMorph() {
@@ -350,7 +352,25 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 		}
 		return rawMorph, &sc.Morpheme.RawHits, proto
 	}
-	if scalarCue(raw, &st.RawByteMask) {
+	singleURL := st.SingleLayerURL && st.BytesTotal == len(raw) &&
+		st.NormLen > 0 && st.NullBytes == 0 &&
+		(!maskHas(&st.RawByteMask, '+') || form == st.QueryPlusDecoded)
+	exactSingleURL := singleURL && !st.URLDecodedUpper && (st.RawByteMask[1]&0x07fffffe) == 0
+	cleanRawToNormHigh := (st.HighBytes == 0 && st.NormHighBytes == 0) ||
+		(st.HighBytes == 0 && st.ValidUTF8 && st.NormValidUTF8 && st.EvasionUnicodeHits == 0 &&
+			!maskHas(&st.NormByteMask, 0xc2) && !maskHas(&st.NormByteMask, 0xe2) && !maskHas(&st.NormByteMask, 0xef))
+	skipRedundantRawProve := singleURL && !st.URLDecodedUpper && st.HasDecoded &&
+		(len(raw) != st.NormLen || st.QueryPlusDecoded) &&
+		st.Backslashes == 0 && cleanRawToNormHigh && st.CommentHits == 0 &&
+		!hasMagicB64OrSerLead(raw) && !(len(raw) >= 2 && raw[0] == 'P' && raw[1] == 'K') && (len(raw) == 0 || (raw[0]|32) != 'y') &&
+		st.RawByteMask[0]&(1<<'\r'|1<<'\n'|1<<0|1<<'$') == 0 &&
+		!maskHas(&st.NormByteMask, '%') &&
+		(st.NormByteMask[0]&0xffffffff) == 0 &&
+		!maskHas(&st.RawByteMask, '.') && !maskHas(&st.RawByteMask, '=') &&
+		!(maskHas(&st.RawByteMask, '2') && (maskHas(&st.RawByteMask, '6') || maskLetter(&st.RawByteMask, 'c'))) &&
+		!(maskHas(&st.RawByteMask, '0') && (maskLetter(&st.RawByteMask, 'a') || maskLetter(&st.RawByteMask, 'd'))) &&
+		!(maskLetter(&st.RawByteMask, 'e') && maskHas(&st.RawByteMask, '8'))
+	if !skipRedundantRawProve && scalarCue(raw, &st.RawByteMask) {
 		if p := proveScalarCoreLazy(raw, &st.RawByteMask, rawLoader, false); p.family != "" {
 			return p, ragel.TrackRaw
 		}
@@ -360,10 +380,6 @@ func scalarTrackProof(raw []byte, sc *ragel.Scratch, form bool) (scalarProof, ra
 			return p, ragel.TrackDecoded
 		}
 	}
-	singleURL := st.SingleLayerURL && st.BytesTotal == len(raw) &&
-		st.NormLen > 0 && st.NullBytes == 0 &&
-		(!maskHas(&st.RawByteMask, '+') || form == st.QueryPlusDecoded)
-	exactSingleURL := singleURL && !st.URLDecodedUpper && (st.RawByteMask[1]&0x07fffffe) == 0
 	var proved []byte
 	checkedPercent := false
 	normChecked := false
@@ -690,15 +706,27 @@ func canNoSQLScalar(b []byte, m *[4]uint64) bool {
 func canObjectTemplateCorePreMask(b []byte, m *[4]uint64) bool {
 	c0 := b[0] | 32
 	switch b[0] {
-	case '{', '<', '#', '$', '%', '@', '[', '_', '\\', '&', 0x80, 0xc2:
+	case '{':
+		if len(b) >= 2 && b[1] != '"' && b[1] != '}' {
+			return true
+		}
+	case '[':
+		if m[0]&(1<<'.'|1<<'('|1<<')') == (1<<'.'|1<<'('|1<<')') && maskLetter(m, 'x') {
+			return true
+		}
+	case '&':
+		if len(b) >= 2 && b[1] == '#' {
+			return true
+		}
+	case '<', '#', '$', '%', '@', '_', '\\', 0x80, 0xc2:
 		return true
 	}
 	return maskHas(m, '<') ||
 		(c0 == 'b' && len(b) >= 14 && b[6] == ':') ||
 		((c0 == 'n' || c0 == 'd') && maskHas(m, '(') && maskHas(m, ')') && maskHas(m, '.')) ||
 		(jsonDigit(b[0]) && maskHas(m, '\n') && maskHas(m, '{') && maskHas(m, '}')) ||
-		(c0 == 'c' && b[len(b)-1] == ')') ||
-		(c0 == 's' && b[len(b)-1] == '-') ||
+		(c0 == 'c' && b[len(b)-1] == ')' && sliceHasPrefixASCII(b, "call ")) ||
+		(c0 == 's' && b[len(b)-1] == '-' && sliceHasPrefixASCII(b, "select ")) ||
 		(c0 == 'p' && len(b) >= 12 && b[4] == ':') ||
 		(c0 == 'a' && len(b) >= 26 && b[1] == ':') ||
 		(c0 == 'j' && len(b) >= 17 && b[4] == ':') ||
@@ -876,6 +904,13 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 		}
 	}
 
+	canCleanNoSwallowed := (m[0]&(1<<0|1<<'%')) == 0 && !maskHas(m, '\\') && (m[2]|m[3]) == 0
+	loadCleanMorph := func() {
+		if canCleanNoSwallowed {
+			loadMorph(false)
+		}
+	}
+
 	const (
 		pfJSONLarge uint32 = 1 << iota
 		pfUploadFile
@@ -899,7 +934,9 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 
 	const preCmdMask0 = 1<<'>' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'(' | 1<<')' | 1<<'-' | 1<<'\'' | 1<<'"' | 1<<'=' | 1<<'$' | 1<<'\n' | 1<<' ' | 1<<'\t' | 1<<'#' | 1<<'.' | 1<<'/' | 1<<':' | 1<<'%' | 1<<8 | 1<<'\f' | 1<<'\v'
 	const preCmdMask1 = 1<<('|'&63) | 1<<('^'&63) | 1<<('\\'&63) | 1<<(0x60&63)
-	if len(b) >= 3 && ((m[0]&preCmdMask0) != 0 || (m[1]&preCmdMask1) != 0 || (m[2]|m[3]) != 0 || b[0] <= ' ') {
+	const preCmdSyntax0 = 1<<'>' | 1<<';' | 1<<'&' | 1<<'\r' | 1<<'(' | 1<<')' | 1<<'\'' | 1<<'"' | 1<<'$' | 1<<'\n' | 1<<' ' | 1<<'\t' | 1<<'#' | 1<<'%' | 1<<8 | 1<<'\f' | 1<<'\v'
+	if len(b) >= 3 && ((m[0]&preCmdSyntax0) != 0 || (m[1]&preCmdMask1) != 0 || (m[2]|m[3]) != 0 || b[0] <= ' ' || b[0] == '-' || ((b[0]|32) == 'v' && len(b) > 9 && sliceHasPrefixASCII(b, "vbscript:"))) &&
+		((m[0]&preCmdMask0) != 0 || (m[1]&preCmdMask1) != 0 || (m[2]|m[3]) != 0 || b[0] <= ' ') {
 		if (canLinkedCommandMasked(b, m) && linkedCommand(b)) ||
 			(len(b) >= 6 && len(b) <= 512 && ((b[0] == '\\' && maskHas(m, '{') && maskHas(m, '}')) || ((b[0]|32) == 's' && m[0]&(1<<'('|1<<')') == 1<<'('|1<<')') || ((b[0]|32) == 'h' && m[0]&(1<<'?'|1<<'='|1<<';'|1<<'#') == 1<<'?'|1<<'='|1<<';'|1<<'#')) && embeddedOperation(b)) ||
 			m[0]&(1<<'#'|1<<';') == 1<<'#'|1<<';' && quotedOperation(b) ||
@@ -913,7 +950,7 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 			return scalarProof{ClassXSS, "script_destination"}
 		}
 		if maskHas(m, '|') && m[0]&(1<<' '|1<<'\t'|1<<'/'|1<<':'|1<<'.'|1<<'\''|1<<'"') != 0 {
-			loadMorph(false)
+			loadCleanMorph()
 			if (!noSwallowed || morphHitsRule(hits, proto.cmdShellRule)) && transferReceiver(b) {
 				return scalarProof{ClassCMDi, "transfer_pipeline"}
 			}
@@ -971,14 +1008,16 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 			maskHas(m, '\n') ||
 			n <= 64 && b[0] == '/' ||
 			n <= 9 && (b[0]|32) == 'h' && maskHas(m, '/')) &&
-		(m[0]&(1<<'='|1<<'%'|1<<'\n') != 0 ||
+		(maskHas(m, '\n') ||
+			(maskHas(m, '=') && m[0]&(1<<'&'|1<<';'|1<<','|1<<'%') != 0) ||
+			(maskHas(m, '%') && ((maskHas(m, '2') && (maskHas(m, '6') || maskLetter(m, 'c'))) || (maskHas(m, '0') && maskLetter(m, 'a')))) ||
 			m[0]&(1<<'.') != 0 && maskLetter(m, 'j') && maskLetter(m, 'e') && maskLetter(m, 'y') ||
 			(maskHas(m, '}') && m[0]&(1<<'\''|1<<'"') != 0 && jwtDecomposedHeader.possible(m) && jwtDecomposedSig.possible(m)) ||
 			n <= 64 && b[0] == '/' ||
 			n <= 9 && (b[0]|32) == 'h' && maskHas(m, '/') ||
 			n >= 12 && (b[0] == ':' || isASCIIAlphaByte(b[0]) || (n >= 23 && m[0]&(1<<','|1<<':'|1<<' ') == (1<<','|1<<':'|1<<' '))) &&
-				(m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/' ||
-					maskHas(m, ':') && !((b[0]|32) == 'h' && m[0]&(1<<' '|1<<'\t') == 0 && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://"))))) {
+				((m[0]&(1<<' '|1<<'/') == 1<<' '|1<<'/' && !((b[0]|32) == 'h' && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://")))) ||
+					maskHas(m, ':') && mayBeSingleLineHeaderSpoofLead(b, m) && !((b[0]|32) == 'h' && m[0]&(1<<' '|1<<'\t') == 0 && (sliceHasPrefixASCII(b, "https://") || sliceHasPrefixASCII(b, "http://"))))) {
 		famMask |= pfHPP
 	}
 	srvPre := !caseFoldProved && canServerScriptPreMask(b, m)
@@ -988,22 +1027,26 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 		}
 	} else if n >= 8 && n <= maxProofBytes {
 		if (!caseFoldProved || m[0]&(1<<1|1<<3|1<<5) != 0) &&
+			(m[0]&(1<<'<'|1<<'='|1<<3|1<<'\n'|1<<'\r'|1<<'/'|1<<'+'|1<<'.'|1<<':'|1<<';') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
+				(n >= 263 && b[257] == 'u') || (n >= 30 && b[0] == 'P' && b[1] == 'K')) &&
 			(m[0]&(1<<'<'|1<<' '|1<<'\t'|1<<'='|1<<3|1<<'\n') != 0 || maskHas(m, '_') || maskHas(m, '\\') ||
 				(n >= 263 && b[257] == 'u') || (n >= 30 && b[0] == 'P' && b[1] == 'K')) {
 			famMask |= pfUploadCfg
 		}
-		if !caseFoldProved && n >= 16 && m[0]&(1<<'='|1<<':') != 0 {
+		if !caseFoldProved && n >= 16 && m[0]&(1<<'='|1<<':'|1<<'*') != 0 {
 			low1 := m[1] | ((m[1] & 0x07fffffe) << 32)
-			const needEN = (uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64))
-			const fiMask = (uint64(1) << ('f' - 64)) | (uint64(1) << ('i' - 64))
-			const dsMask = (uint64(1) << ('d' - 64)) | (uint64(1) << ('s' - 64))
-			const mhMask = (uint64(1) << ('m' - 64)) | (uint64(1) << ('h' - 64))
-			const ckMask = (uint64(1) << ('c' - 64)) | (uint64(1) << ('k' - 64))
-			if low1&needEN != 0 && (low1&fiMask == fiMask || low1&dsMask == dsMask || low1&mhMask == mhMask || low1&ckMask == ckMask) {
+			const fnameLetters = (uint64(1) << ('f' - 64)) | (uint64(1) << ('i' - 64)) | (uint64(1) << ('l' - 64)) |
+				(uint64(1) << ('e' - 64)) | (uint64(1) << ('n' - 64)) | (uint64(1) << ('a' - 64)) | (uint64(1) << ('m' - 64))
+			const cdispLetters = (uint64(1) << ('c' - 64)) | (uint64(1) << ('o' - 64)) | (uint64(1) << ('n' - 64)) |
+				(uint64(1) << ('t' - 64)) | (uint64(1) << ('e' - 64)) | (uint64(1) << ('d' - 64)) | (uint64(1) << ('i' - 64)) |
+				(uint64(1) << ('s' - 64)) | (uint64(1) << ('p' - 64))
+			canFname := (low1&fnameLetters) == fnameLetters && (m[0]&((1<<'=')|(1<<'*')|(1<<':')) != 0) && hasToken(b, "file")
+			canCDisp := (low1&cdispLetters) == cdispLetters && (m[0]&((1<<':')|(1<<'-')) == ((1 << ':') | (1 << '-'))) && hasToken(b, "disp")
+			if canFname || canCDisp || (uploadH2Method.possible(m) && uploadH2Path.possible(m) && hasToken(b, ":path")) {
 				famMask |= pfUploadPart
 			}
 		}
-		if maskHas(m, '-') && (maskHas(m, ':') || maskHas(m, '=')) {
+		if n >= 40 && b[0] == '-' && b[1] == '-' && maskHas(m, '\n') && (maskHas(m, ':') || maskHas(m, '=')) {
 			famMask |= pfMultipartScript
 		}
 		if m[0]&(1<<':') != 0 && nativeProgramPath(b) {
@@ -1067,16 +1110,12 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 				return p
 			}
 		case pfUploadFile:
-			loadMorph(false)
-			canUploadExt := !noSwallowed || len(orig) >= 200 || morphHitsAny(hits, &proto.uploadExtMask)
-			if canUploadExt {
-				if p := uploadFilenameMasked(orig, false, m); p.family != "" {
+			if p := uploadFilenameMasked(orig, false, m); p.family != "" {
+				return p
+			}
+			if n >= 4 && n <= 512 && n != len(orig) {
+				if p := uploadFilenameProof(b, false); p.family != "" {
 					return p
-				}
-				if n >= 4 && n <= 512 && n != len(orig) {
-					if p := uploadFilenameProof(b, false); p.family != "" {
-						return p
-					}
 				}
 			}
 		case pfDirOrTabCmd:
@@ -1091,10 +1130,10 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 				return p
 			}
 		case pfResourcePath:
-			if b[0] != '/' && b[0] != '\\' {
-				loadMorph(false)
+			if b[0] != '/' && b[0] != '\\' && len(b) > 64 {
+				loadCleanMorph()
 			}
-			if b[0] == '/' || b[0] == '\\' || !noSwallowed || morphHitsAny(hits, &proto.pathMask) {
+			if b[0] == '/' || b[0] == '\\' || len(b) <= 64 || !noSwallowed || morphHitsAny(hits, &proto.pathMask) {
 				if p := resourcePathProofMasked(b, m); p.family != "" {
 					return p
 				}
@@ -1110,7 +1149,7 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 				return p
 			}
 		case pfShortServer:
-			loadMorph(false)
+			loadCleanMorph()
 			if !noSwallowed || maskHas(m, '@') || maskHas(m, '<') && maskHas(m, '?') ||
 				(morph.PairFlags&(ragel.MorphPairDoubleBrace|ragel.MorphPairDollarBrace)) != 0 ||
 				morphHitsAny(hits, &proto.serverMask) {
@@ -1118,7 +1157,7 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 			}
 			return scalarProof{}
 		case pfUploadCfg:
-			loadMorph(false)
+			loadCleanMorph()
 			if !noSwallowed || m[0]&(1<<1|1<<3|1<<5) != 0 || (n >= 263 && b[257] == 'u') ||
 				morphHitsAny(hits, &proto.uploadCfgMask) || morphHitsAny(hits, &proto.uploadExtMask) {
 				if p := uploadConfigMasked(b, m); p.family != "" {
@@ -1126,7 +1165,7 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 				}
 			}
 		case pfUploadPart:
-			loadMorph(false)
+			loadCleanMorph()
 			if !noSwallowed || morphHitsAny(hits, &proto.uploadPartMask) {
 				if p := uploadPartExcerptProofMasked(b, m); p.family != "" {
 					return p
@@ -1159,7 +1198,11 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 				}
 			}
 		case pfNoSQL:
-			morphTrack, webSpec := morphTrackOf(false)
+			var morphTrack ragel.TrackKind
+			var webSpec *reactiveWebDataSpec
+			if !maskHas(m, '\\') {
+				morphTrack, webSpec = morphTrackOf(false)
+			}
 			if p := NoSQLScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
 				return p
 			}
@@ -1172,7 +1215,25 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 			if !(m[0]&(1<<'/'|1<<':') != 0 && scalarProduct(b) &&
 				m[0]&(1<<';'|1<<'='|1<<'"'|1<<'\''|1<<'<'|1<<'$'|1<<'%'|1<<'\n'|1<<'\r') == 0 &&
 				m[1]&(1<<(0x60&63)|1<<('['&63)|1<<('{'&63)|1<<('\\'&63)) == 0) {
-				morphTrack, webSpec := morphTrackOf(false)
+				isTmpl := operandStarts(b, "{{") && sliceHasSuffixASCII(b, "}}")
+				checkExpr := b
+				if b[0] == '?' {
+					if k, v, ok := takeOperand(b[1:], '='); ok && (eqFoldASCII(k, "callback") || eqFoldASCII(k, "jsonp")) {
+						checkExpr = v
+					} else {
+						break
+					}
+				} else if isTmpl {
+					checkExpr = trimScalar(b[2 : len(b)-2])
+				}
+				if b[0] != '<' && !browserExprPreGate(checkExpr, b[0] == '?', isTmpl) {
+					break
+				}
+				var morphTrack ragel.TrackKind
+				var webSpec *reactiveWebDataSpec
+				if !maskHas(m, '\\') {
+					morphTrack, webSpec = morphTrackOf(false)
+				}
 				if chain := BrowserScalarReactive(b, m, morph, morphTrack, webSpec); chain != "" {
 					if chain == "process_invocation" {
 						return scalarProof{ClassCMDi, chain}
@@ -1181,7 +1242,7 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 				}
 			}
 		case pfServerScript:
-			loadMorph(false)
+			loadCleanMorph()
 			if !noSwallowed || maskHas(m, '@') || maskHas(m, '<') && maskHas(m, '?') ||
 				(morph.PairFlags&(ragel.MorphPairDoubleBrace|ragel.MorphPairDollarBrace)) != 0 ||
 				morphHitsAny(hits, &proto.serverMask) {
@@ -1190,7 +1251,11 @@ func proveScalarCoreLazy(b []byte, m *[4]uint64, loader func(bool) (*ragel.Morph
 				}
 			}
 		case pfObjectTemplate:
-			morphTrack, webSpec := morphTrackOf(false)
+			var morphTrack ragel.TrackKind
+			var webSpec *reactiveWebDataSpec
+			if !maskHas(m, '\\') {
+				morphTrack, webSpec = morphTrackOf(false)
+			}
 			if !noSwallowed || canObjectTemplateCorePreMask(b, m) || morphHitsRule(hits, proto.objDeserRule) {
 				if p := ObjectTemplateScalarReactive(b, m, morph, morphTrack, webSpec); p.family != "" {
 					return p

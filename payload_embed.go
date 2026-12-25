@@ -1275,6 +1275,22 @@ type pendingSpectrum struct {
 	normalized, merge, normalizedKeys bool
 	packedKeyBytes                    uint16
 	grams                             []uint32
+	lazyRaw                           []byte
+}
+
+func projectLazyRawGrams(raw []byte, dst *[SketchDimCount]float32) {
+	clear(dst[:])
+	var gram uint32
+	for i, b := range raw {
+		gram = gram<<8 | uint32(asciiLowerLUT[b])
+		if i >= 2 {
+			if i >= 3 {
+				sketchGram4(uint64(gram), dst)
+			}
+			sketchGram3(uint64(gram&0xffffff), dst)
+		}
+	}
+	normalizeGram(dst)
 }
 
 func (p *pendingSpectrum) finishScalar(v []float32) {
@@ -1286,7 +1302,9 @@ func (p *pendingSpectrum) finishScalar(v []float32) {
 		return
 	}
 	dst := (*[SketchDimCount]float32)(v[SketchDimStart : SketchDimStart+SketchDimCount])
-	if p.packedKeyBytes != 0 {
+	if len(p.lazyRaw) >= 3 {
+		projectLazyRawGrams(p.lazyRaw[:n], dst)
+	} else if p.packedKeyBytes != 0 {
 		projectRegionGrams(dst, p.grams, p.packedKeyBytes)
 	} else if p.grams != nil {
 		klen := n - 2

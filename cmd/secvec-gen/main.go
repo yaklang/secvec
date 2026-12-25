@@ -355,18 +355,21 @@ func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int
 
 				label := rec.Label
 				if meta.IsAttack {
-					if len(raw) < 4 || p2[secvec.DimAlphaIdentPurity] >= 0.85 || p2[secvec.DimNumericPurity] >= 0.85 || p2[secvec.DimHashLike] >= 0.85 {
+					if len(raw) < 4 || p2[secvec.DimAlphaIdentPurity] >= 0.85 || p2[secvec.DimNumericPurity] >= 0.85 || p2[secvec.DimHashLike] >= 0.85 || p2[secvec.DimCrawlerBotSignal] >= 0.75 {
 						continue
 					}
-					if p2[secvec.Dim2xSuppressSafeURI] > 0.45 || p2[secvec.Dim2xSuppressCleanStruct] > 0.45 || p2[secvec.DimCrawlerBotSignal] >= 0.75 {
-						continue
-					}
-					hasTextCodeSupp := p2[secvec.Dim2xSuppressProse] > 0.45 ||
-						p2[secvec.Dim2xSuppressMinifiedJS] > 0.45 ||
-						p2[secvec.Dim2xSuppressSourceCode] > 0.45 ||
-						p2[secvec.Dim2xSuppressArticleHTML] > 0.45
-					if hasTextCodeSupp && p2[secvec.DimPrimPromptInj] < 0.40 && label != secvec.ClassCodeWebShell {
-						continue
+					confirmedSmuggleEscape := p2[secvec.Dim2xMultiPrimConfirm] >= 0.35 || secvec.ComputeEscapeEnergy2x(p2[:]) >= 0.55
+					if !confirmedSmuggleEscape {
+						if p2[secvec.Dim2xSuppressSafeURI] > 0.45 || p2[secvec.Dim2xSuppressCleanStruct] > 0.45 {
+							continue
+						}
+						hasTextCodeSupp := p2[secvec.Dim2xSuppressProse] > 0.45 ||
+							p2[secvec.Dim2xSuppressMinifiedJS] > 0.45 ||
+							p2[secvec.Dim2xSuppressSourceCode] > 0.45 ||
+							p2[secvec.Dim2xSuppressArticleHTML] > 0.45
+						if hasTextCodeSupp && p2[secvec.DimPrimPromptInj] < 0.40 && label != secvec.ClassCodeWebShell {
+							continue
+						}
 					}
 					if label == secvec.ClassSSRF && strings.Contains(raw, "@") && p2[secvec.DimPrimSSRFNetScheme] < 0.85 {
 						continue
@@ -418,7 +421,11 @@ func loadExtraCorpusParallel(path string, maxPerClass int) ([]secvec.Sample, int
 					}
 				}
 				sample := sourceSample(label, p2[:], rec.IsHardNegative, rec.Source)
-				sample.RawPayload = []byte(rec.Payload)
+				if !strings.HasPrefix(rec.Source, "synth_v042:") {
+					sample.RawPayload = []byte(rec.Payload)
+				} else {
+					sample.Weight = 0.65
+				}
 				bin[label] = append(bin[label], sample)
 			}
 		}(w, s0, s1)
@@ -453,10 +460,10 @@ type externalFlowEntry struct {
 	IsHardNeg  bool    `json:"is_hard_negative"`
 }
 
-func loadFlowCorpusParallel(path string) (reqTr, reqHo, respTr, respHo, tfcTr, tfcHo []secvec.Sample, err error) {
+func loadFlowCorpusParallel(path string) (reqTr, reqHo, respTr, respHo, tfcTr, tfcCal, tfcHo []secvec.Sample, err error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, nil, nil, nil, nil, nil, err
+		return nil, nil, nil, nil, nil, nil, nil, err
 	}
 	defer f.Close()
 
@@ -473,25 +480,35 @@ func loadFlowCorpusParallel(path string) (reqTr, reqHo, respTr, respHo, tfcTr, t
 		}
 		var rec externalFlowEntry
 		if uErr := json.Unmarshal([]byte(b), &rec); uErr != nil {
-			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: %w", path, lineNo, uErr)
+			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: %w", path, lineNo, uErr)
+		}
+		isCal := rec.Split == "calibration"
+		switch rec.Split {
+		case "calibration":
+			rec.Split = "train"
+		case "validation":
+			rec.Split = "holdout"
 		}
 		if rec.Split != "train" && rec.Split != "holdout" {
-			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: invalid split %q", path, lineNo, rec.Split)
+			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: invalid split %q", path, lineNo, rec.Split)
 		}
 		if rec.RouteGroup == "" || rec.RawReq == "" {
-			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: missing route_group or raw_req", path, lineNo)
+			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: missing route_group or raw_req", path, lineNo)
+		}
+		if isCal {
+			rec.Split = "calibration"
 		}
 		if prev, exists := routeSplits[rec.RouteGroup]; exists && prev != rec.Split {
-			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: route_group %q leaks across %s and %s", path, lineNo, rec.RouteGroup, prev, rec.Split)
+			return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("%s:%d: route_group %q leaks across %s and %s", path, lineNo, rec.RouteGroup, prev, rec.Split)
 		}
 		routeSplits[rec.RouteGroup] = rec.Split
 		rows = append(rows, rec)
 	}
 	if scErr := sc.Err(); scErr != nil {
-		return nil, nil, nil, nil, nil, nil, scErr
+		return nil, nil, nil, nil, nil, nil, nil, scErr
 	}
 	if len(rows) == 0 {
-		return nil, nil, nil, nil, nil, nil, fmt.Errorf("%s: empty flow corpus", path)
+		return nil, nil, nil, nil, nil, nil, nil, fmt.Errorf("%s: empty flow corpus", path)
 	}
 
 	nWorkers := runtime.NumCPU()
@@ -502,7 +519,7 @@ func loadFlowCorpusParallel(path string) (reqTr, reqHo, respTr, respHo, tfcTr, t
 		nWorkers = 8
 	}
 	type flowChunk struct {
-		reqTr, reqHo, respTr, respHo, tfcTr, tfcHo []secvec.Sample
+		reqTr, reqHo, respTr, respHo, tfcTr, tfcCal, tfcHo []secvec.Sample
 	}
 	chunks := make([]flowChunk, nWorkers)
 	var wg sync.WaitGroup
@@ -522,17 +539,23 @@ func loadFlowCorpusParallel(path string) (reqTr, reqHo, respTr, respHo, tfcTr, t
 
 				sReq1 := secvec.NewSampleSlice(r.ReqClass, vFull[:], r.IsHardNeg)
 				sReq1.GroupKey = r.RouteGroup
+				sReq1.Weight = 0.35
 				sReq2 := secvec.NewSampleSlice(r.ReqClass, vReqOnly[:], r.IsHardNeg)
 				sReq2.GroupKey = r.RouteGroup
+				sReq2.Weight = 0.35
 				sResp := secvec.NewSampleSlice(r.RespClass, vFull[:], r.IsHardNeg)
 				sResp.GroupKey = r.RouteGroup
+				sResp.Weight = 0.35
 				sTfc := secvec.NewSampleSlice(r.TfcClass, vFull[:], r.IsHardNeg)
 				sTfc.GroupKey = r.RouteGroup
+				sTfc.Weight = 0.35
 
 				if r.Split == "holdout" {
 					ch.reqHo = append(ch.reqHo, sReq1, sReq2)
 					ch.respHo = append(ch.respHo, sResp)
 					ch.tfcHo = append(ch.tfcHo, sTfc)
+				} else if r.Split == "calibration" {
+					ch.tfcCal = append(ch.tfcCal, sTfc)
 				} else {
 					ch.reqTr = append(ch.reqTr, sReq1, sReq2)
 					ch.respTr = append(ch.respTr, sResp)
@@ -544,15 +567,31 @@ func loadFlowCorpusParallel(path string) (reqTr, reqHo, respTr, respHo, tfcTr, t
 	}
 	wg.Wait()
 
+	reqByCls := make(map[string][]secvec.Sample, 12)
+	respByCls := make(map[string][]secvec.Sample, 12)
+	tfcByCls := make(map[string][]secvec.Sample, 12)
 	for w := 0; w < nWorkers; w++ {
-		reqTr = append(reqTr, chunks[w].reqTr...)
+		for _, s := range chunks[w].reqTr {
+			s.Weight = 1.0
+			reqByCls[s.Label] = append(reqByCls[s.Label], s)
+		}
+		for _, s := range chunks[w].respTr {
+			s.Weight = 1.0
+			respByCls[s.Label] = append(respByCls[s.Label], s)
+		}
+		for _, s := range chunks[w].tfcTr {
+			s.Weight = 1.0
+			tfcByCls[s.Label] = append(tfcByCls[s.Label], s)
+		}
+		tfcCal = append(tfcCal, chunks[w].tfcCal...)
 		reqHo = append(reqHo, chunks[w].reqHo...)
-		respTr = append(respTr, chunks[w].respTr...)
 		respHo = append(respHo, chunks[w].respHo...)
-		tfcTr = append(tfcTr, chunks[w].tfcTr...)
 		tfcHo = append(tfcHo, chunks[w].tfcHo...)
 	}
-	return reqTr, reqHo, respTr, respHo, tfcTr, tfcHo, nil
+	reqTr = capTrainingClasses(reqByCls, 100)
+	respTr = capTrainingClasses(respByCls, 100)
+	tfcTr = capTrainingClasses(tfcByCls, 80)
+	return reqTr, reqHo, respTr, respHo, tfcTr, tfcCal, tfcHo, nil
 }
 
 type externalWireEntry struct {
@@ -588,6 +627,12 @@ func loadWireCorpusParallel(path string) (wTr, wHo []secvec.Sample, err error) {
 		var rec externalWireEntry
 		if uErr := json.Unmarshal([]byte(b), &rec); uErr != nil {
 			return nil, nil, fmt.Errorf("%s:%d: %w", path, lineNo, uErr)
+		}
+		switch rec.Split {
+		case "calibration":
+			rec.Split = "train"
+		case "validation":
+			rec.Split = "holdout"
 		}
 		if rec.Split != "train" && rec.Split != "holdout" {
 			return nil, nil, fmt.Errorf("%s:%d: invalid split %q", path, lineNo, rec.Split)
@@ -822,8 +867,12 @@ func main() {
 	npBiasCalFlag := flag.Bool("np-bias-cal", true, "Run Neyman-Pearson per-class bias calibration on independent calibration split")
 	server := flag.Bool("server-high-capacity", false, "Enable the high-capacity server training profile")
 	lexical := flag.Bool("lexical-residual", false, "Fit a signed lexical residual and enable adaptive logit fusion")
+	boundedSupp := flag.Bool("bounded-suppression", true, "Enable v0.4.2 Bounded-Suppression Partial Monotonicity escape envelope")
+	monoTrees := flag.Bool("monotonic-trees", true, "Enforce exact partial monotonicity on symmetric TreeV3 leaves for I_+ escape/attack dimensions")
+	coherentCal := flag.Bool("coherent-calibration", true, "Enable v0.4.2 coherent tri-state AttackProb calibration")
 	skipComparisons := flag.Bool("skip-comparisons", false, "Skip training standalone 64d and 256d comparison models")
 	skipFlow := flag.Bool("skip-flow", false, "Skip retraining Flow (request/response/traffic) and Wire models")
+	flowOnly := flag.Bool("flow-only", false, "Retrain only Flow (request/response/traffic) and Wire models")
 	outDir := flag.String("out-dir", "", "Output directory (default: assets; experimental profiles use a temporary candidate directory)")
 	flag.Parse()
 	if *graftBase != "" {
@@ -903,6 +952,7 @@ func main() {
 	}
 
 	// ==================== 1. Payload Benchmark: 64d vs 128d (V3) vs 256d + Downgrade ====================
+	if !*flowOnly {
 	pTrain, pHold := secvec.BuildPayloadBenchmarkDataset()
 	wildTrain, totalWildSuite := loadWildTrainSamples()
 	if len(wildTrain) > 0 {
@@ -1050,6 +1100,9 @@ func main() {
 	cfg128.ServerHighCapacity = *server
 	cfg128.UseLogitFusion = *lexical
 	cfg128.TrainLexicalResidual = *lexical
+	cfg128.BoundedSuppression = *boundedSupp
+	cfg128.MonotonicAttackTrees = *monoTrees
+	cfg128.CoherentCalibration = *coherentCal
 	cfg128.SubCenters = 3
 	cfg128.CosScale = 12.0
 	cfg128.CosAlpha = 0.35
@@ -1254,13 +1307,14 @@ func main() {
 	if *skipFlow {
 		return
 	}
+	}
 
 	// ==================== 2. HTTP Flow Models (128d PVec2x) ====================
 	reqTrain, reqHold, respTrain, respHold, tfcTrain, tfcHold := secvec.BuildFlowBenchmarkDataset()
-	var extReqHold, extRespHold, extTfcHold []secvec.Sample
+	var extReqHold, extRespHold, extTfcCal, extTfcHold []secvec.Sample
 	if *flowCorpusPath != "" {
 		tFlow := time.Now()
-		eReqTr, eReqHo, eRespTr, eRespHo, eTfcTr, eTfcHo, fErr := loadFlowCorpusParallel(*flowCorpusPath)
+		eReqTr, eReqHo, eRespTr, eRespHo, eTfcTr, eTfcCal, eTfcHo, fErr := loadFlowCorpusParallel(*flowCorpusPath)
 		if fErr != nil {
 			panic(fErr)
 		}
@@ -1274,7 +1328,7 @@ func main() {
 		reqTrain = append(reqTrain, eReqTr...)
 		respTrain = append(respTrain, eRespTr...)
 		tfcTrain = append(tfcTrain, eTfcTr...)
-		extReqHold, extRespHold, extTfcHold = eReqHo, eRespHo, eTfcHo
+		extReqHold, extRespHold, extTfcCal, extTfcHold = eReqHo, eRespHo, eTfcCal, eTfcHo
 		fmt.Printf("Augmented HTTP Flow Training Set from %s in %v: ReqTrain=%d (ExtHold=%d), RespTrain=%d (ExtHold=%d), TfcTrain=%d (ExtHold=%d)\n",
 			*flowCorpusPath, time.Since(tFlow).Round(time.Millisecond),
 			len(reqTrain), len(extReqHold), len(respTrain), len(extRespHold), len(tfcTrain), len(extTfcHold))
@@ -1283,17 +1337,19 @@ func main() {
 
 	fCfg := secvec.DefaultTrainConfig(secvec.SpaceFlow)
 	fCfg.InputDim = secvec.DimPVec2x
+	fCfg.MonotonicAttackTrees = *monoTrees
+	fCfg.CoherentCalibration = *coherentCal
 	fCfg.HiddenDim = 64
 	fCfg.Epochs = 80
-	if len(respTrain) >= 2000 {
+	if len(respTrain) >= 500 {
 		fCfg.UseDeepV3 = true
 		fCfg.CrossRank = 8
 		fCfg.HiddenDim = 56
 		fCfg.Hidden2 = 40
-		fCfg.SubCenters = 2
+		fCfg.SubCenters = 3
 		fCfg.PrototypesPerClass = 6
-		fCfg.BatchSize = 128
-		fCfg.Epochs = 36
+		fCfg.BatchSize = 32
+		fCfg.Epochs = 60
 		fCfg.LearningRate = 0.0085
 		fCfg.DistillTeachers = 2
 		if *treeCountFlag > 0 {
@@ -1309,6 +1365,14 @@ func main() {
 		m, err := secvec.Train(tr, cfg)
 		if err != nil {
 			panic(err)
+		}
+		if filename == "traffic.svmodel" && len(extTfcCal) > 0 && *npBiasCalFlag {
+			if mCal, cErr := m.CalibrateAttackTemperature(extTfcCal); cErr == nil {
+				m = mCal
+			}
+			if mCal, cErr := m.CalibrateNeymanPearsonBiases(extTfcCal); cErr == nil {
+				m = mCal
+			}
 		}
 		rep := secvec.Evaluate(m, ho)
 		fmt.Print(rep.FormatTable(title))
@@ -1357,6 +1421,9 @@ func main() {
 	}
 	wCfg := secvec.DefaultTrainConfig(secvec.SpaceWire)
 	wCfg.InputDim = secvec.DimPVec4x
+	wCfg.MonotonicAttackTrees = *monoTrees
+	wCfg.CoherentCalibration = *coherentCal
+	wCfg.PrototypesPerClass = 6
 	wCfg.HiddenDim = 64
 	wCfg.Epochs = 80
 	if len(wTrain) >= 1000 {
@@ -1364,10 +1431,10 @@ func main() {
 		wCfg.CrossRank = 8
 		wCfg.HiddenDim = 64
 		wCfg.Hidden2 = 48
-		wCfg.SubCenters = 2
+		wCfg.SubCenters = 3
 		wCfg.PrototypesPerClass = 6
-		wCfg.BatchSize = 128
-		wCfg.Epochs = 40
+		wCfg.BatchSize = 64
+		wCfg.Epochs = 48
 		wCfg.LearningRate = 0.0085
 		wCfg.DistillTeachers = 2
 		if *treeCountFlag > 0 {
