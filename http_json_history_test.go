@@ -136,3 +136,26 @@ func TestRecordedPathPreservesArguments(t *testing.T) {
 		}
 	}
 }
+
+func TestPassiveLinksKeepTheirFieldRole(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		target string
+		alert  bool
+	}{
+		{"/catalog?banner=//cdn.example.test/media&lang=en", false},
+		{"/articles/metadata?cover=%2F%2Fcdn.example.test%2Fimages%2Fpreview", false},
+		{"/settings?caption=//news.example.test/archive", false},
+		{"/catalog?next=//cdn.example.test/media&lang=en", true},
+		{"/redirect?url=//cdn.example.test/media", true},
+	} {
+		raw := []byte("GET " + tc.target + " HTTP/1.1\r\nHost: store.test\r\n\r\n")
+		if r, err := d.DetectInto(raw, cfg, nil, w); err != nil || r.Alert != tc.alert {
+			t.Errorf("%s: alert=%v want=%v behavior=%d err=%v", tc.target, r.Alert, tc.alert, r.Evidence.Kind, err)
+		}
+	}
+}
