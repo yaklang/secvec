@@ -1341,14 +1341,6 @@ func dissectHTTP(rawReq, rawResp []byte, meta FlowMeta, reqStr string, fd *FlowD
 					pBatch.wireIntegrity.recordAlert(wireAlertSmuggling, -1, LocHeader)
 				}
 			}
-			if fd.Host != "" {
-				tReqLine := trimScalar(reqLine)
-				if bytes.HasSuffix(tReqLine, []byte(" HTTP/1.0")) {
-					pBatch.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
-				} else if bytes.HasSuffix(tReqLine, []byte(" HTTP/2")) && !(fd.Method == "GET" && string(rawPath) == "/") {
-					pBatch.wireIntegrity.recordFallback(wireAlertSmuggling, -1)
-				}
-			}
 			if fd.Method == "POST" && bytes.HasPrefix(rawPath, []byte("/api/")) && len(trimASCIISpaceBytes(body)) == 0 &&
 				len(rawQuery) > 0 && bytes.IndexByte(rawQuery, '[') < 0 && !containsMIMEFoldASCII(rawQuery, "%5b") &&
 				isSingleQueryMethodOverride(rawQuery) {

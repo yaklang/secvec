@@ -2924,14 +2924,8 @@ func embeddedHTTPProtocolOrHeaderProofMode(b []byte, canDeferMorpheme bool) scal
 	if !hasReqLine && nXFHs > 0 {
 		return scalarProof{ClassHTTPSmuggling, "header_block_forwarded_host_poison"}
 	}
-	if hasReqLine && firstHost != nil {
-		if eqFoldASCII(ver, "http/1.0") {
-			return scalarProof{ClassHTTPSmuggling, "http10_with_host_differential"}
-		}
-		if eqFoldASCII(ver, "http/2") && !(eqFoldASCII(rawMethod, "get") && string(target) == "/") {
-			return scalarProof{ClassHTTPSmuggling, "http2_text_framing_differential"}
-		}
-	}
+	// A Host field and a request version alone do not establish
+	// conflicting framing. Validate transfer headers independently.
 	if hasReqLine && (sliceHasPrefixASCII(target, "http://") || sliceHasPrefixASCII(target, "https://")) {
 		cIdx := findByte(target, ':')
 		rest := target[cIdx+3:]
@@ -3290,6 +3284,9 @@ func seekUnquotedBoundaryParam(ctHdr []byte) ([]byte, bool) {
 	return nil, false
 }
 
+// Match the bounded delimiter accepted by the HTTP multipart reader.
+const maxMultipartBoundaryBytes = 514
+
 func hasRecordMultipartBoundaryAnomaly(ctHdr, body []byte) bool {
 	bRaw, hasBnd := seekUnquotedBoundaryParam(ctHdr)
 	if !hasBnd {
@@ -3319,8 +3316,25 @@ func hasRecordMultipartBoundaryAnomaly(ctHdr, body []byte) bool {
 		}
 		bnd = trimScalar(bVal[:end])
 	}
-	if len(bnd) == 0 || len(bnd) > 70 {
+	if len(bnd) == 0 || len(bnd) > maxMultipartBoundaryBytes {
 		return true
+	}
+	if len(bnd) > 70 {
+		// An unusually long delimiter is only a framing witness when
+		// the declaration and actual delimiter lines disagree. The HTTP
+		// reader still parses each part and reports incomplete coverage.
+		end := len(body)
+		if end >= 2 && string(body[end-2:]) == "\r\n" {
+			end -= 2
+		}
+		width := 2 + len(bnd)
+		if end < 2*width+6 {
+			return true
+		}
+		closeAt := end - 2 - width
+		return string(body[:2]) != "--" || string(body[2:width]) != string(bnd) ||
+			string(body[width:width+2]) != "\r\n" || string(body[closeAt-2:closeAt]) != "\r\n" ||
+			string(body[closeAt:end-2]) != string(body[:width]) || string(body[end-2:end]) != "--"
 	}
 	var markerBuf [80]byte
 	markerBuf[0], markerBuf[1] = '-', '-'

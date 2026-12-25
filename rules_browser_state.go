@@ -101,10 +101,10 @@ func (p *browserCode) routeOverride() bool {
 }
 
 func sensitiveRoute(path []byte) bool {
-	if len(path) < 2 || path[0] != '/' {
-		return false
-	}
-	path = path[1:]
+	return len(path) >= 2 && path[0] == '/' && sensitiveRouteSegments(path[1:])
+}
+
+func sensitiveRouteSegments(path []byte) bool {
 	for len(path) > 0 {
 		part, rest, ok := takeOperand(path, '/')
 		if eqFoldASCII(part, "admin") || eqFoldASCII(part, "login") || eqFoldASCII(part, "signin") || eqFoldASCII(part, "auth") || eqFoldASCII(part, "account") || eqFoldASCII(part, "oauth") || eqFoldASCII(part, "session") {

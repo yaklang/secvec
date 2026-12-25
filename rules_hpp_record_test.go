@@ -4,7 +4,9 @@ package secvec
 
 import (
 	"encoding/base64"
+	"fmt"
 	"net/url"
+	"strings"
 	"testing"
 )
 
@@ -156,6 +158,49 @@ func TestEncodingEvidencePriority(t *testing.T) {
 		state.observeParameterRecord([]byte("label=%u002F"), 4, loc)
 		if state.alertKind != wireAlertTrustHeader || state.alertSlot != 3 || state.fallbackSlot != 2 {
 			t.Fatalf("encoding displaced independent evidence in %s", loc)
+		}
+	}
+}
+
+func TestOrdinaryWireFramingAndPaths(t *testing.T) {
+	_, cfg, w := screenWorker(t)
+	d, err := DefaultHTTPDetector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := DefaultPayloadModel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"GET /products HTTP/1.0",
+		"GET /catalog/items HTTP/2",
+		"GET /assets/%2Fposts/annual-report.pdf HTTP/1.1",
+		"GET /%2Fdocs/guide/v2 HTTP/1.1",
+		"GET /files/%252Fcalendar HTTP/1.1",
+		"GET /store/categories/%2Fshoes HTTP/1.1",
+	} {
+		req := []byte(line + "\r\nHost: shop.test\r\n\r\n")
+		if r, e := d.DetectInto(req, cfg, nil, w); e != nil || r.Alert {
+			t.Errorf("%s HTTP: alert=%v behavior=%d err=%v", line, r.Alert, r.Evidence.Kind, e)
+		}
+		if r, e := p.DetectPayload(req); e != nil || r.Alert {
+			t.Errorf("%s record: alert=%v family=%v err=%v", line, r.Alert, r.Family, e)
+		}
+	}
+	for _, n := range []int{68, 70, 71, 128, 256, 512} {
+		boundary := strings.Repeat("b", n)
+		body := "--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nAnnual report\r\n--" + boundary + "--\r\n"
+		ct := "multipart/form-data; boundary=" + boundary
+		if hasRecordMultipartBoundaryAnomaly([]byte(ct), []byte(body)) {
+			t.Errorf("matched boundary width %d", n)
+		}
+		if !hasRecordMultipartBoundaryAnomaly([]byte(ct+"Z"), []byte(body)) {
+			t.Errorf("mismatched boundary width %d", n)
+		}
+		req := []byte(fmt.Sprintf("POST /reports HTTP/1.1\r\nHost: shop.test\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n%s", ct, len(body), body))
+		if r, e := d.DetectInto(req, cfg, nil, w); e != nil || r.Alert {
+			t.Errorf("matched boundary width %d alert=%v behavior=%d err=%v", n, r.Alert, r.Evidence.Kind, e)
 		}
 	}
 }
